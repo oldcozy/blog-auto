@@ -159,6 +159,8 @@ const json = (method: string, body?: unknown): RequestInit => ({
 });
 
 export const api = {
+  createCover: (id: number, body: { photo_ids: number[]; title: string; subtitle: string }) =>
+    request<{ url: string }>(`/posts/${id}/cover`, json("POST", body)),
   session: () => request<{ authenticated: boolean; locked: boolean }>("/session", { cache: "no-store" }),
   login: (password: string) => request<void>("/login", json("POST", { password })),
   logout: () => request<void>("/logout", json("POST")),

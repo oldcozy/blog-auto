@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState, type ChangeEvent } from "react";
 
 import { BodyPreview, bodyAsHtml, bodyForPaste } from "@/components/BodyPreview";
 import { DecorFields } from "@/components/DecorFields";
+import { CoverMaker } from "@/components/CoverMaker";
 import { RevisionPanel } from "@/components/RevisionPanel";
 import { api, EMPTY_DECOR, isWorking, pickDecor, STATUS_LABEL, type Memo, type Photo, type Post } from "@/lib/api";
 import { copyRich, copyText } from "@/lib/clipboard";
@@ -342,6 +343,8 @@ export default function PostPage() {
           </div>
         </div>
       )}
+
+      {(post.status === "approved" || post.status === "published") && !editing && <CoverMaker key={post.id} post={post} />}
 
       {!working && (
         <div className="actions">

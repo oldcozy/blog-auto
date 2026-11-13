@@ -23,6 +23,7 @@
 - `backend/app/auth.py` — 환경변수 비밀번호 잠금, 서명 세션 쿠키와 로그인 실패 제한. 프런트 요청 가로채기는 `frontend/proxy.ts`.
 - `backend/app/routes.py` — `/api/*`. 업로드, 목록, 수정, 승인, 삭제, 사진 내려주기.
 - `backend/app/images.py` — 사진 전처리(회전 보정, 리사이즈, HEIC 변환, EXIF/GPS 제거).
+- `backend/app/cover.py` — 사진 1~4장과 한글 문구로 900×900 대표 이미지 생성.
 - `backend/app/worker.py` — 대기 글을 꺼내 초안을 만든다. 백엔드와 같은 이미지를 명령만 바꿔 쓴다.
 - `backend/app/ai/` — 제공자와 지시문(`base.py`의 `build_prompt`). 문체 샘플(`style_samples` 테이블, 최대 5편, 편당 앞 2000자)이 있으면 기본 말투 규칙 대신 샘플 말투를 따르게 한다.
 - `frontend/app/style/` — 문체 샘플 관리 화면(`/style`).
@@ -80,7 +81,7 @@ cd ..\frontend && npm install && npm run dev                  # 터미널 3
    - 컨셉(꾸미기): 네이버 감성(기본), 담백하게, 맛집 리뷰형, 참고 블로그(`ref:<id>`, `ref:auto`) — 완료. 가게 정보(찾아가는 길, 주차 포함)와 별점은 사용자가 적은 값만 쓴다. 실제 Codex로 리뷰형 초안 확인.
    - 수정 요청(전체/부분 다시 쓰기)과 되돌리기 — 완료(가짜 제공자 테스트). 실제 Codex로는 아직 안 돌려 봄.
    - 참고 블로그 등록(`/style` 아래, 구성 뼈대만 저장) — 완료. 컨테이너에서 실제 글 읽기 확인.
-   - 대표 이미지 자동 생성 — **미완**. 작업 지시서 `docs/tasks/cover-image.md`. 회사 PC에서 Codex 워커가 `cover-image` 브랜치로 작업하다 퇴근으로 중단될 수 있음. 집에서는 지시서로 새로 시작한다.
+   - 대표 이미지 자동 생성(승인 화면 "대표 이미지" 카드) — 완료(Codex 워커, 테스트 통과). **Docker 이미지 재빌드(한글 글꼴 설치)와 실제 화면, 휴대폰 저장은 아직 확인 안 함.**
 5. 네이버에 올리기 — 복사 방식으로 확정. 승인 화면의 제목/본문/태그 복사, 사진 저장. PC 네이버 에디터에 붙여넣으면 소제목(굵게), 문단, 문단 사이 빈 줄이 유지되는 것을 확인. **휴대폰 네이버 블로그 앱에 붙여넣었을 때 서식 유지 여부는 미확인.**
 6. 휴대폰 전체 흐름 테스트 — 아직. 집 PC에서 한다(회사 PC에는 VPN인 Tailscale을 깔지 않는다). 집 PC 호스트(Windows)에 Tailscale을 설치하고 `tailscale serve`로 `localhost:3000`을 HTTPS로 연다(휴대폰 브라우저 복사 기능은 HTTPS가 필요).
 7. 서버 노트북 배포 — 아직(Tailscale, Caddy, Dozzle, Uptime Kuma, 백업은 별도 인프라 묶음으로 관리).
@@ -88,7 +89,7 @@ cd ..\frontend && npm install && npm run dev                  # 터미널 3
 ### 이어서 할 일
 
 - `docker compose up --build`로 집 PC에서도 실행되는지만 확인(코드 쪽은 회사 PC에서 확인 완료). 프런트 코드 즉시 반영은 아직 직접 확인 안 함.
-- 대표 이미지 자동 생성(`docs/tasks/cover-image.md`).
+- 대표 이미지: `docker compose up --build`로 재빌드(Dockerfile에 한글 글꼴 추가) 후 실제 화면에서 만들고 저장해 보기.
 - 휴대폰에서 복사 → 네이버 블로그 앱 붙여넣기 확인. 서식이 깨지면 앱용으로 글자만 복사를 기본으로 하는 등 휴대폰 흐름을 다듬는다.
 - 본인 글 샘플을 받아 지시문에 반영(AI 글 느낌 줄이기).
 - 스키마 변경은 Alembic(`backend/alembic/`)으로 한다. `models.py`를 고친 뒤 `cd backend && .venv\Scripts\alembic revision --autogenerate -m "영문_요약"`으로 리비전을 만들고 내용을 검토한다(개발용 override가 `backend/alembic`도 연결하므로 리비전 파일을 호스트에서 만들면 컨테이너 재시작만으로 반영된다). 적용은 백엔드/워커 시작 시 `init_db()`가 자동으로 한다(`alembic upgrade head`, 동시 실행 잠금 포함). `alembic.ini`는 ASCII로만 쓴다(Windows에서 cp949로 읽힘).

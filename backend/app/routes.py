@@ -1,14 +1,18 @@
 import logging
 import shutil
+import os
+import tempfile
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from pydantic import BaseModel, Field
 
 from app import models, references
 from app.config import get_settings
+from app.cover import CoverError, CoverFontError, create_cover
 from app.db import check_db, get_session
 from app.images import InvalidImage, process_image
 from app.schemas import (
@@ -340,3 +344,59 @@ def get_photo(photo_id: int, session: Session = Depends(get_session)) -> FileRes
     if not path.is_file():
         raise HTTPException(404, "사진 파일이 없습니다")
     return FileResponse(path, media_type="image/jpeg")
+
+
+class CoverRequest(BaseModel):
+    photo_ids: list[int] = Field(default_factory=list, max_length=4)
+    title: str = Field(default="", max_length=200)
+    subtitle: str = Field(default="", max_length=100)
+
+
+@router.post("/posts/{post_id}/cover")
+def make_cover(post_id: int, body: CoverRequest, session: Session = Depends(get_session)) -> dict:
+    post = _get_post(post_id, session)
+    photos = {photo.id: photo for photo in post.photos}
+    ids = body.photo_ids or [photo.id for photo in post.photos[:4]]
+    if not ids:
+        raise HTTPException(422, "대표 이미지를 만들 사진이 없습니다. 먼저 사진을 올려 주세요.")
+    if len(set(ids)) != len(ids) or any(photo_id not in photos for photo_id in ids):
+        raise HTTPException(422, "이 글의 사진만 중복 없이 선택해 주세요.")
+    title = body.title.strip() or (getattr(post, "store_name", "") or "").strip() or post.place.strip()
+    if not title:
+        raise HTTPException(422, "대표 이미지 제목을 입력해 주세요.")
+    if len(title) > 200:
+        raise HTTPException(422, "대표 이미지 제목은 200자까지 쓸 수 있습니다.")
+    context = {"job_id": post_id, "stage": "cover"}
+    logger.info("대표 이미지 생성 시작", extra=context)
+    try:
+        data = create_cover([_upload_root() / photos[i].filename for i in ids], title,
+                            body.subtitle, settings.cover_font_path)
+    except CoverFontError as exc:
+        logger.warning("대표 이미지 글꼴 설정 오류", extra=context)
+        raise HTTPException(503, str(exc)) from exc
+    except CoverError as exc:
+        logger.warning("대표 이미지 생성 불가", extra=context)
+        raise HTTPException(422, str(exc)) from exc
+    path = _upload_root() / str(post_id) / "cover.jpg"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # 읽는 도중 파일이 반쯤 바뀌지 않도록 같은 폴더에서 원자적으로 교체한다.
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=path.parent, suffix=".jpg", delete=False) as output:
+            temporary = Path(output.name)
+            output.write(data)
+        os.replace(temporary, path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+    logger.info("대표 이미지 생성 완료", extra=context)
+    return {"url": f"/api/posts/{post_id}/cover?v={path.stat().st_mtime_ns}"}
+
+
+@router.get("/posts/{post_id}/cover")
+def get_cover(post_id: int, session: Session = Depends(get_session)) -> FileResponse:
+    _get_post(post_id, session)
+    path = _upload_root() / str(post_id) / "cover.jpg"
+    if not path.is_file():
+        raise HTTPException(404, "아직 대표 이미지가 없습니다. 먼저 만들어 주세요.")
+    return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "no-cache"})
