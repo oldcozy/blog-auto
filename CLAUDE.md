@@ -75,7 +75,9 @@ cd ..\frontend && npm install && npm run dev                  # 터미널 3
 3. AI 초안 생성 — 완료. 회사 PC에서 Docker 없이 실제 Codex로 업로드부터 초안까지 확인(사진 2장, 약 32초, 토큰 약 2만).
 4. 미리보기, 수정, 승인 화면 — 완료. 브라우저에서 확인. 디자인은 기본 수준이며 frontend design 플러그인으로 다듬을 예정.
    - 문체 샘플, 메모 고쳐서 다시 쓰기 화면 — 완료(fake 제공자로 브라우저 확인). 실제 샘플로 Codex 결과 말투는 아직 확인 안 함.
-5. 네이버에 올리기 — **직접 붙여넣기 방식만 완료**(승인 화면의 제목/본문/태그 복사, 사진 저장). 본문은 서식째 복사되며 클립보드 내용까지 확인했지만, **네이버 에디터에 실제로 붙여넣어 서식이 유지되는지는 미확인**. 임시저장 자동화는 미구현.
+   - 업로드 화면 사진 순서 바꾸기, 빼기, 사진별 메모(지시문 반영) — 완료. Alembic 도입, Postgres에서 기존 DB stamp 후 마이그레이션 확인.
+   - 접속 보호(`APP_PASSWORD`) — 완료. Docker에서 미로그인 401/로그인 화면 이동, 로그인 후 접근 확인.
+5. 네이버에 올리기 — **직접 붙여넣기 방식만 완료**(승인 화면의 제목/본문/태그 복사, 사진 저장). 본문은 서식째 복사된다. 네이버 에디터에 붙여넣으면 소제목(굵게), 문단이 유지되는 것을 확인했고, 문단 사이 빈 줄을 넣도록 고쳤다. 임시저장 자동화는 미구현.
 6. 휴대폰 전체 흐름 테스트 — 아직.
 7. 서버 노트북 배포 — 아직(Tailscale, Caddy, Dozzle, Uptime Kuma, 백업은 별도 인프라 묶음으로 관리).
 
@@ -84,7 +86,7 @@ cd ..\frontend && npm install && npm run dev                  # 터미널 3
 - `docker compose up --build`로 집 PC에서도 실행되는지만 확인(코드 쪽은 회사 PC에서 확인 완료). 프런트 코드 즉시 반영은 아직 직접 확인 안 함.
 - 5단계 네이버 임시저장 자동화: Playwright로 구현. 사용자가 네이버에 직접 로그인한 브라우저 프로필을 재사용하고, 에디터 화면 구조는 로그인한 상태에서 직접 확인하며 만든다. 임시저장한 글이 휴대폰 네이버 앱에서도 보이는지 확인한다. 브라우저가 필요하므로 컨테이너 밖(호스트)에서 돌릴지 여부도 그때 정한다.
 - 본인 글 샘플을 받아 지시문에 반영(AI 글 느낌 줄이기).
-- 스키마 변경은 Alembic(`backend/alembic/`)으로 한다. `models.py`를 고친 뒤 `cd backend && .venv\Scripts\alembic revision --autogenerate -m "영문_요약"`으로 리비전을 만들고 내용을 검토한다(개발용 override는 `backend/app`만 컨테이너에 연결하므로 리비전 파일은 호스트에서 만들고 `docker compose up --build`로 이미지에 넣는다). 적용은 백엔드/워커 시작 시 `init_db()`가 자동으로 한다(`alembic upgrade head`, 동시 실행 잠금 포함). `alembic.ini`는 ASCII로만 쓴다(Windows에서 cp949로 읽힘).
+- 스키마 변경은 Alembic(`backend/alembic/`)으로 한다. `models.py`를 고친 뒤 `cd backend && .venv\Scripts\alembic revision --autogenerate -m "영문_요약"`으로 리비전을 만들고 내용을 검토한다(개발용 override가 `backend/alembic`도 연결하므로 리비전 파일을 호스트에서 만들면 컨테이너 재시작만으로 반영된다). 적용은 백엔드/워커 시작 시 `init_db()`가 자동으로 한다(`alembic upgrade head`, 동시 실행 잠금 포함). `alembic.ini`는 ASCII로만 쓴다(Windows에서 cp949로 읽힘).
 
 ## 작업 환경
 

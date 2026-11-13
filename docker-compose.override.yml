@@ -7,10 +7,12 @@ services:
       WATCHFILES_FORCE_POLLING: "true"
     volumes:
       - ./backend/app:/app/app
+      - ./backend/alembic:/app/alembic
 
   worker:
     volumes:
       - ./backend/app:/app/app
+      - ./backend/alembic:/app/alembic
 
   frontend:
     build:
