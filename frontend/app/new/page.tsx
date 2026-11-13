@@ -3,14 +3,16 @@
 import { useRouter } from "next/navigation";
 import { useRef, useState, type ChangeEvent, type FormEvent } from "react";
 
+import { DecorFields } from "@/components/DecorFields";
 import { PhotoPicker, type PickedPhoto } from "@/components/PhotoPicker";
-import { api } from "@/lib/api";
+import { api, EMPTY_DECOR, type Decor } from "@/lib/api";
 
 const MAX_PHOTOS = 20;
 
 export default function NewPost() {
   const router = useRouter();
   const [photos, setPhotos] = useState<PickedPhoto[]>([]);
+  const [decor, setDecor] = useState<Decor>(EMPTY_DECOR);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
   const nextKey = useRef(1);
@@ -35,6 +37,7 @@ export default function NewPost() {
       form.append("photos", photo.file);
       form.append("notes", photo.note.trim());
     });
+    Object.entries(decor).forEach(([field, value]) => form.append(field, value.trim()));
 
     setSubmitting(true);
     setError("");
@@ -93,6 +96,8 @@ export default function NewPost() {
           글 방향 <span className="hint">(예: 분위기 위주로 짧게)</span>
         </label>
         <input id="direction" name="direction" type="text" />
+
+        <DecorFields value={decor} onChange={setDecor} disabled={submitting} />
 
         <p className="muted" style={{ marginTop: 16 }}>
           사진의 위치 정보는 저장할 때 지워집니다. 메모를 자세히 쓸수록 글이 내 경험에 가까워집니다.

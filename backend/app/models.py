@@ -13,6 +13,11 @@ FAILED = "failed"  # 초안 생성 실패
 APPROVED = "approved"  # 사용자가 승인, 네이버에 올릴 차례
 PUBLISHED = "published"  # 네이버에 올림
 
+# 꾸미기 스타일
+STYLE_NAVER = "naver"  # 가운데 짧은 줄, 이모지, 강조 문장 등 네이버 블로그식 꾸미기
+STYLE_PLAIN = "plain"  # 소제목과 문단 위주, 꾸미기 최소
+DECOR_STYLES = (STYLE_NAVER, STYLE_PLAIN)
+
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
@@ -29,6 +34,13 @@ class Post(Base):
     impression: Mapped[str] = mapped_column(Text, default="")
     highlights: Mapped[str] = mapped_column(Text, default="")
     direction: Mapped[str] = mapped_column(Text, default="")
+    decor_style: Mapped[str] = mapped_column(String(20), default=STYLE_NAVER)
+
+    # 가게 정보(선택). 본문의 [가게정보] 자리에 정보 상자로 들어간다. AI가 지어내지 않도록 사용자가 적은 값만 쓴다
+    store_name: Mapped[str] = mapped_column(String(200), default="")
+    store_address: Mapped[str] = mapped_column(String(300), default="")
+    store_phone: Mapped[str] = mapped_column(String(50), default="")
+    store_hours: Mapped[str] = mapped_column(Text, default="")
 
     # AI가 만들고 사용자가 고치는 결과
     title: Mapped[str] = mapped_column(String(300), default="")

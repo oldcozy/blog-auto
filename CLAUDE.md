@@ -31,7 +31,7 @@
 - `docker-compose.yml` — 서버에서도 그대로 쓰는 기본 구성. `docker-compose.override.yml` — 개발 전용(코드 즉시 반영).
 
 글 상태: `queued` → `generating` → `draft`(또는 `failed`) → `approved` → `published`.
-본문은 마크다운 소제목(`##`)과 사진 자리 표시(`[사진1]`)를 쓴다.
+본문 표시 형식: `## 소제목`, `[사진1]`, `[가게정보]`(업로드 때 적은 가게 정보로 정보 상자를 그림, AI가 정보를 지어내지 않게), `:::center` ~ `:::`(가운데 짧은 줄), `> 강조 문장`, `---`, `**굵게**`, `==형광펜==`. 해석은 `frontend/components/BodyPreview.tsx`(미리보기, 서식 복사, 글자 복사 공용), AI 규칙은 `backend/app/ai/base.py`의 `FORMAT_RULES`와 꾸미기 스타일 규칙(`naver` 기본, `plain`). 쓰는 서식은 `/paste-test`(붙여넣기 시험 화면)에서 PC 네이버 에디터에 살아남는 것만 골랐다(취소선은 빠짐).
 
 ## 실행
 
@@ -93,4 +93,5 @@ cd ..\frontend && npm install && npm run dev                  # 터미널 3
 - 집 개발 데스크톱(RTX 5060 8GB, Docker 있음)과 회사 PC를 같은 개발 환경으로 본다(2026-11-13 사용자 결정). 어느 쪽에서든 Docker 실행, 네이버 로그인, 자동화 작업을 한다.
 - 회사 PC: WSL2 Ubuntu 26.04 안에 Docker Engine(Docker Desktop 아님, 라이선스 때문). `wsl -d Ubuntu --cd /mnt/d/dev/blog-auto -- docker compose ...`로 실행한다. 열린 WSL 창이 없으면 Ubuntu가 꺼지므로 `%USERPROFILE%\.wslconfig`에 `instanceIdleTimeout=-1`, `vmIdleTimeout=-1`을 넣었다. Docker 볼륨은 C(SSD)에 있다.
 - 워커는 코드를 저장해도 자동 재시작되지 않는다. 워커 코드를 고치면 `docker compose restart worker`.
+- 프런트에 새 페이지(폴더)를 추가하면 Docker 개발 환경에서는 `docker compose restart frontend`를 해야 인식된다(기존 파일 수정은 바로 반영).
 - Claude Code 플러그인 context mode, frontend design을 PC마다 설치해서 쓴다.

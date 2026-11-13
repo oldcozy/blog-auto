@@ -317,6 +317,22 @@ textarea:focus-visible,
   display: block;
 }
 
+/* 꾸미기 블록: 서식은 BodyPreview의 인라인 스타일(복사와 같은 모양)을 쓰고 간격만 맞춘다 */
+.preview hr {
+  border: none;
+  border-top: 1px solid var(--muted);
+  opacity: 0.4;
+  margin: 24px 0;
+}
+
+.preview .decor-store {
+  margin: 0 0 14px;
+}
+
+.preview .decor-store p {
+  margin: 0 0 4px;
+}
+
 .preview figcaption {
   color: var(--muted);
   font-size: 13px;

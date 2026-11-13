@@ -10,6 +10,9 @@ export type Photo = {
 
 export type PostStatus = "queued" | "generating" | "draft" | "failed" | "approved" | "published";
 
+/** naver: 네이버 감성(가운데 짧은 줄, 이모지, 강조 문장) · plain: 담백하게 */
+export type DecorStyle = "naver" | "plain";
+
 export type Post = {
   id: number;
   status: PostStatus;
@@ -17,6 +20,12 @@ export type Post = {
   impression: string;
   highlights: string;
   direction: string;
+  decor_style: DecorStyle;
+  // 가게 정보(선택). 본문의 [가게정보] 자리에 정보 상자로 들어간다
+  store_name: string;
+  store_address: string;
+  store_phone: string;
+  store_hours: string;
   title: string;
   body: string;
   tags: string[];
@@ -26,7 +35,11 @@ export type Post = {
   photos: Photo[];
 };
 
-export type Memo = Pick<Post, "place" | "impression" | "highlights" | "direction">;
+export type Decor = Pick<Post, "decor_style" | "store_name" | "store_address" | "store_phone" | "store_hours">;
+
+export const EMPTY_DECOR: Decor = { decor_style: "naver", store_name: "", store_address: "", store_phone: "", store_hours: "" };
+
+export type Memo = Pick<Post, "place" | "impression" | "highlights" | "direction"> & Decor;
 
 export type StyleSample = {
   id: number;

@@ -1,0 +1,84 @@
+"""꾸미기 스타일과 가게 정보: 저장, 검증, 다시 쓰기, 지시문 반영."""
+
+import io
+
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from app import worker
+from app.ai.base import Memo, StoreInfo, build_prompt
+from app.main import app
+
+
+def _photo() -> list:
+    buf = io.BytesIO()
+    Image.new("RGB", (300, 200), "skyblue").save(buf, "JPEG")
+    return [("photos", ("1.jpg", buf.getvalue(), "image/jpeg"))]
+
+
+@pytest.fixture
+def client():
+    with TestClient(app) as c:
+        yield c
+
+
+def test_default_style_is_naver_and_store_info_is_saved(client: TestClient):
+    data = {"place": "대게집", "store_name": " 대게멋진날 ", "store_hours": "평일 16:00 ~ 23:00\n주말 10:00 ~ 24:00"}
+    created = client.post("/api/posts", files=_photo(), data=data)
+    assert created.status_code == 201, created.text
+    post = created.json()
+    assert post["decor_style"] == "naver"
+    assert post["store_name"] == "대게멋진날"
+    assert post["store_hours"] == "평일 16:00 ~ 23:00\n주말 10:00 ~ 24:00"
+    assert post["store_phone"] == ""
+
+    worker.process_one()
+    body = client.get(f"/api/posts/{post['id']}").json()["body"]
+    # 가짜 제공자는 가게 정보가 있으면 [가게정보], 네이버 감성이면 꾸미기 블록을 넣는다
+    assert "[가게정보]" in body and ":::center" in body and "> " in body
+
+
+def test_plain_style_without_store_info(client: TestClient):
+    created = client.post("/api/posts", files=_photo(), data={"decor_style": "plain"})
+    assert created.status_code == 201, created.text
+    worker.process_one()
+    body = client.get(f"/api/posts/{created.json()['id']}").json()["body"]
+    assert "[가게정보]" not in body and ":::center" not in body
+
+
+def test_unknown_style_is_rejected(client: TestClient):
+    response = client.post("/api/posts", files=_photo(), data={"decor_style": "fancy"})
+    assert response.status_code == 422
+
+
+def test_regenerate_can_change_style_and_store_info(client: TestClient):
+    created = client.post("/api/posts", files=_photo(), data={"decor_style": "plain"}).json()
+    worker.process_one()
+    response = client.post(
+        f"/api/posts/{created['id']}/regenerate", json={"decor_style": "naver", "store_phone": " 031-000-0000 "}
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["decor_style"] == "naver"
+    assert response.json()["store_phone"] == "031-000-0000"
+    assert client.post(f"/api/posts/{created['id']}/regenerate", json={"decor_style": "fancy"}).status_code == 422
+    # 다른 테스트의 워커 처리 순서에 끼어들지 않도록 대기열을 비운다
+    worker.process_one()
+
+
+def test_prompt_includes_store_info_and_style_rules():
+    store = StoreInfo(name="대게멋진날", phone="031-223-0110", hours="평일 16:00 ~ 23:00\n주말 10:00 ~ 24:00")
+    naver = build_prompt(Memo("대게", "", "", "", store=store), 1)
+    assert "- 이름: 대게멋진날" in naver
+    assert "- 영업시간: 평일 16:00 ~ 23:00 / 주말 10:00 ~ 24:00" in naver
+    assert "- 위치:" not in naver  # 비어 있는 항목은 넣지 않는다
+    assert "[꾸미기: 네이버 감성]" in naver and "`[가게정보]`를 한 번 넣고" in naver
+
+    plain = build_prompt(Memo("대게", "", "", "", decor_style="plain"), 1)
+    assert "[꾸미기: 담백하게]" in plain and "[가게 정보]\n" not in plain
+    assert "`[가게정보]`는 넣지 마" in plain
+
+
+def test_samples_take_priority_for_emoji_amount():
+    assert "샘플을 우선해" in build_prompt(Memo("", "", "", ""), 1, ["제가 쓴 글입니다. " * 10])
+    assert "샘플을 우선해" not in build_prompt(Memo("", "", "", ""), 1, [])

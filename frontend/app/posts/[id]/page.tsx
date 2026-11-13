@@ -4,7 +4,8 @@ import { useParams, useRouter } from "next/navigation";
 import { useCallback, useEffect, useState, type ChangeEvent } from "react";
 
 import { BodyPreview, bodyAsHtml, bodyForPaste } from "@/components/BodyPreview";
-import { api, isWorking, STATUS_LABEL, type Memo, type Photo, type Post } from "@/lib/api";
+import { DecorFields } from "@/components/DecorFields";
+import { api, EMPTY_DECOR, isWorking, STATUS_LABEL, type Memo, type Photo, type Post } from "@/lib/api";
 import { copyRich, copyText } from "@/lib/clipboard";
 
 const REFRESH_MS = 3000;
@@ -42,7 +43,7 @@ export default function PostPage() {
 
   // 다시 쓰기 전에 고치는 메모
   const [editingMemo, setEditingMemo] = useState(false);
-  const [memo, setMemo] = useState<Memo>({ place: "", impression: "", highlights: "", direction: "" });
+  const [memo, setMemo] = useState<Memo>({ place: "", impression: "", highlights: "", direction: "", ...EMPTY_DECOR });
   const setMemoField = (field: keyof Memo) => (e: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
     setMemo((current) => ({ ...current, [field]: e.target.value }));
 
@@ -115,7 +116,17 @@ export default function PostPage() {
 
   function startMemoEditing() {
     if (!post) return;
-    setMemo({ place: post.place, impression: post.impression, highlights: post.highlights, direction: post.direction });
+    setMemo({
+      place: post.place,
+      impression: post.impression,
+      highlights: post.highlights,
+      direction: post.direction,
+      decor_style: post.decor_style,
+      store_name: post.store_name,
+      store_address: post.store_address,
+      store_phone: post.store_phone,
+      store_hours: post.store_hours,
+    });
     setEditingMemo(true);
   }
 
@@ -203,6 +214,7 @@ export default function PostPage() {
             글 방향 <span className="hint">(예: 분위기 위주로 짧게)</span>
           </label>
           <input id="memo-direction" type="text" value={memo.direction} onChange={setMemoField("direction")} />
+          <DecorFields value={memo} onChange={(decor) => setMemo((current) => ({ ...current, ...decor }))} disabled={busy} idPrefix="memo" />
           {post.photos.some((photo) => photo.note) && (
             <>
               <label>
@@ -225,7 +237,7 @@ export default function PostPage() {
       {hasDraft && !editing && (
         <article className="card">
           <h1>{post.title}</h1>
-          <BodyPreview body={post.body} photos={post.photos} />
+          <BodyPreview body={post.body} photos={post.photos} store={post} />
           <div className="tags">
             {post.tags.map((tag) => (
               <span key={tag}>#{tag}</span>
@@ -247,7 +259,11 @@ export default function PostPage() {
           </label>
           <input id="title" type="text" value={title} onChange={(e) => setTitle(e.target.value)} />
           <label htmlFor="body">
-            본문 <span className="hint">(## 은 소제목, [사진1] 은 사진 자리)</span>
+            본문{" "}
+            <span className="hint">
+              (## 소제목 · [사진1] 사진 자리 · [가게정보] 정보 상자 · :::center ~ ::: 가운데 줄 · &gt; 강조 문장 · --- 구분선 ·
+              **굵게** · ==형광펜==)
+            </span>
           </label>
           <textarea id="body" rows={18} value={body} onChange={(e) => setBody(e.target.value)} />
           <label htmlFor="tags">
@@ -290,7 +306,7 @@ export default function PostPage() {
             <button className="btn grow" onClick={() => copy("제목", post.title)}>
               제목 복사
             </button>
-            <button className="btn grow" onClick={() => copy("본문", bodyForPaste(post.body), bodyAsHtml(post.body))}>
+            <button className="btn grow" onClick={() => copy("본문", bodyForPaste(post.body, post), bodyAsHtml(post.body, post))}>
               본문 복사
             </button>
             <button className="btn grow" onClick={() => copy("태그", post.tags.map((tag) => `#${tag}`).join(" "))}>

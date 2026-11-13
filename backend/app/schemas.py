@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, computed_field, field_serializer, field_validator
 
@@ -35,6 +36,11 @@ class PostOut(BaseModel):
     impression: str
     highlights: str
     direction: str
+    decor_style: str
+    store_name: str
+    store_address: str
+    store_phone: str
+    store_hours: str
     title: str
     body: str
     tags: list[str]
@@ -59,6 +65,11 @@ class MemoUpdate(BaseModel):
     impression: str | None = None
     highlights: str | None = None
     direction: str | None = None
+    decor_style: Literal["naver", "plain"] | None = None
+    store_name: str | None = Field(None, max_length=200)
+    store_address: str | None = Field(None, max_length=300)
+    store_phone: str | None = Field(None, max_length=50)
+    store_hours: str | None = Field(None, max_length=500)
 
 
 class StyleSampleIn(BaseModel):

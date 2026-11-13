@@ -10,7 +10,7 @@ from pathlib import Path
 from sqlalchemy import select, update
 
 from app import models
-from app.ai import AIError, Memo, get_provider
+from app.ai import AIError, Memo, StoreInfo, get_provider
 from app.config import get_settings
 from app.db import SessionLocal, init_db
 from app.logging_config import setup_logging
@@ -68,7 +68,13 @@ def process_one() -> bool:
     with SessionLocal() as session:
         post = session.get(models.Post, post_id)
         memo = Memo(
-            post.place, post.impression, post.highlights, post.direction, [photo.note for photo in post.photos]
+            place=post.place,
+            impression=post.impression,
+            highlights=post.highlights,
+            direction=post.direction,
+            photo_notes=[photo.note for photo in post.photos],
+            decor_style=post.decor_style,
+            store=StoreInfo(post.store_name, post.store_address, post.store_phone, post.store_hours),
         )
         photo_paths = [Path(settings.upload_dir) / photo.filename for photo in post.photos]
         style_samples = list(session.scalars(select(models.StyleSample.body).order_by(models.StyleSample.id)))

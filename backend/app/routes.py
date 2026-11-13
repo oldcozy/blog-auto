@@ -60,12 +60,19 @@ def create_post(
     highlights: str = Form(""),
     direction: str = Form(""),
     notes: list[str] | None = Form(None),
+    decor_style: str = Form(models.STYLE_NAVER),
+    store_name: str = Form("", max_length=200),
+    store_address: str = Form("", max_length=300),
+    store_phone: str = Form("", max_length=50),
+    store_hours: str = Form("", max_length=500),
     session: Session = Depends(get_session),
 ) -> models.Post:
     """사진과 메모를 받아 글을 만들고 초안 생성을 대기열에 넣는다.
 
     notes는 사진별 한 줄 메모로, photos와 같은 순서·같은 개수로 보낸다. 빠지면 전부 빈 메모로 본다.
     """
+    if decor_style not in models.DECOR_STYLES:
+        raise HTTPException(422, f"꾸미기 스타일은 {', '.join(models.DECOR_STYLES)} 중 하나입니다")
     if len(photos) > MAX_PHOTOS:
         raise HTTPException(400, f"사진은 한 번에 {MAX_PHOTOS}장까지 올릴 수 있습니다")
     if notes is None:
@@ -82,6 +89,11 @@ def create_post(
         impression=impression.strip(),
         highlights=highlights.strip(),
         direction=direction.strip(),
+        decor_style=decor_style,
+        store_name=store_name.strip(),
+        store_address=store_address.strip(),
+        store_phone=store_phone.strip(),
+        store_hours=store_hours.strip(),
     )
     session.add(post)
     session.flush()  # id 확보
