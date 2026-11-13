@@ -92,7 +92,7 @@ class MemoUpdate(BaseModel):
     impression: str | None = None
     highlights: str | None = None
     direction: str | None = None
-    decor_style: Literal["naver", "plain", "review"] | None = None
+    decor_style: str | None = Field(None, pattern=r"^(naver|plain|review|ref:(auto|\d{1,9}))$")
     store_name: str | None = Field(None, max_length=200)
     store_address: str | None = Field(None, max_length=300)
     store_phone: str | None = Field(None, max_length=50)
@@ -113,6 +113,24 @@ class StyleSampleIn(BaseModel):
     @classmethod
     def _strip(cls, value: str) -> str:
         return value.strip()
+
+
+class ReferenceIn(BaseModel):
+    url: str = Field(min_length=10, max_length=500)
+
+
+class ReferenceOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    url: str
+    title: str
+    skeleton: str
+    created_at: datetime
+
+    @field_serializer("created_at")
+    def _as_utc(self, value: datetime) -> str:
+        return _as_utc_iso(value)
 
 
 class StyleSampleOut(BaseModel):

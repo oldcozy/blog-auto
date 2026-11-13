@@ -7,7 +7,7 @@ import logging
 import time
 from pathlib import Path
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 
 from app import models
 from app.ai import AIError, Draft, Memo, Ratings, Revision, StoreInfo, get_provider
@@ -55,6 +55,22 @@ def _with_all_photo_markers(body: str, photo_count: int) -> str:
     return body if not missing else body + "\n\n" + "\n\n".join(missing)
 
 
+def _reference_skeleton(session, decor_style: str, log: dict) -> str:
+    """컨셉이 참고 블로그(ref:<id> / ref:auto)면 그 구성 뼈대를 돌려준다. 없으면 빈 문자열(기본 꾸미기로 씀)."""
+    if not decor_style.startswith("ref:"):
+        return ""
+    if decor_style == models.REF_AUTO:
+        # 글마다 다른 참고 글을 써서 글들이 비슷해지지 않게 한다
+        ref = session.scalars(select(models.ReferenceStyle).order_by(func.random()).limit(1)).first()
+    else:
+        ref = session.get(models.ReferenceStyle, int(decor_style.split(":", 1)[1]))
+    if ref is None:
+        logger.warning("reference not found, using default decoration", extra=log)
+        return ""
+    log["reference_id"] = ref.id
+    return ref.skeleton
+
+
 def _finish_revision(post: models.Post, status: str, error: str) -> None:
     post.status = status
     post.error = error
@@ -87,6 +103,7 @@ def process_one() -> bool:
             ),
             ratings=Ratings(post.rating_taste, post.rating_value, post.rating_mood, post.rating_access),
         )
+        memo.reference_skeleton = _reference_skeleton(session, post.decor_style, log)
         photo_paths = [Path(settings.upload_dir) / photo.filename for photo in post.photos]
         style_samples = list(session.scalars(select(models.StyleSample.body).order_by(models.StyleSample.id)))
         revision = (

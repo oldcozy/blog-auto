@@ -1,8 +1,8 @@
 "use client";
 
-import type { ChangeEvent } from "react";
+import { useEffect, useState, type ChangeEvent } from "react";
 
-import { RATING_FIELDS, type Decor, type DecorStyle } from "@/lib/api";
+import { api, RATING_FIELDS, type Decor, type DecorStyle, type Reference } from "@/lib/api";
 
 const STYLES: { value: DecorStyle; label: string; hint: string }[] = [
   { value: "naver", label: "네이버 감성", hint: "가운데 짧은 줄, 이모지, 강조 문장" },
@@ -37,12 +37,22 @@ export function DecorFields({
     onChange({ ...value, [field]: e.target.value });
   const hasStore = STORE_FIELDS.some(({ field }) => value[field]);
   const hasRating = RATING_FIELDS.some(([field]) => value[field] > 0);
+  const [refs, setRefs] = useState<Reference[]>([]);
+  useEffect(() => {
+    // 참고 블로그가 없거나 불러오지 못해도 기본 컨셉은 쓸 수 있다
+    api.listReferences().then(setRefs).catch(() => setRefs([]));
+  }, []);
+  const options = [
+    ...STYLES,
+    ...refs.map((ref) => ({ value: `ref:${ref.id}` as DecorStyle, label: `참고: ${ref.title.slice(0, 16)}`, hint: "등록한 참고 블로그 글의 구성(정렬, 강조, 줄 길이, 사진 배치)을 따릅니다" })),
+    ...(refs.length > 1 ? [{ value: "ref:auto" as DecorStyle, label: "참고 글 돌아가며", hint: "글마다 등록한 참고 글 중 하나를 골라 따라서 글들이 비슷해지지 않게 합니다" }] : []),
+  ];
 
   return (
     <>
       <label>컨셉</label>
       <div className="actions" role="radiogroup" style={{ marginTop: 0, flexWrap: "wrap" }}>
-        {STYLES.map((style) => (
+        {options.map((style) => (
           <button
             key={style.value}
             type="button"
@@ -57,7 +67,7 @@ export function DecorFields({
         ))}
       </div>
       <p className="muted" style={{ margin: "4px 0 0" }}>
-        {STYLES.find((style) => style.value === value.decor_style)?.hint}
+        {options.find((style) => style.value === value.decor_style)?.hint ?? (value.decor_style.startsWith("ref:") ? "참고 블로그(지워졌으면 기본 꾸미기로 씁니다)" : "")}
       </p>
 
       <details open={hasStore || value.decor_style === "review"} style={{ marginTop: 12 }}>

@@ -51,6 +51,8 @@ class Memo:
     decor_style: str = "naver"
     store: StoreInfo = field(default_factory=StoreInfo)
     ratings: "Ratings" = field(default_factory=lambda: Ratings())
+    # 참고 블로그 컨셉(ref:...)일 때 워커가 채우는 구성 뼈대. 비어 있으면 참고 글 없이 쓴다
+    reference_skeleton: str = ""
 
 
 @dataclass
@@ -151,6 +153,16 @@ REVIEW_STYLE_RULES = """[꾸미기: 맛집 리뷰형] 글 전체가 가운데 �
 
 STYLE_RULES = {"naver": NAVER_STYLE_RULES, "plain": PLAIN_STYLE_RULES, "review": REVIEW_STYLE_RULES}
 
+REFERENCE_STYLE_RULES = """[꾸미기: 참고 글 구성 따라 하기]
+아래 [참고 구성]은 다른 블로그 글에서 문장을 모두 지우고 남긴 구성 뼈대야. 블록 순서, 정렬, 강조 방식(굵게, 색), 문단의 줄 수와 줄 길이, 사진과 글의 리듬을 이 뼈대와 비슷하게 만들어.
+- 내용은 이번 메모와 사진으로만 써. 뼈대와 사진 수가 다르면 사진 사이 글의 리듬만 맞춰.
+- 뼈대 표시를 [본문 서식]으로 옮기는 법: [가운데 …] 줄 → `:::center` 블록(색 줄은 블록 안에서 `{파랑:…}`처럼), [가운데 굵게 크기24] 다음 [가운데 굵게 회색] → `:::title`, [구분선] → `---`, [지도] → `[지도]`, [별점 줄] → `:::rating`, [해시태그 줄] → `[해시태그]`, [사진] → 이번 글의 `[사진N]`, 가게 정보 묶음 → `[가게정보]`.
+- [스티커], [사진 여러 장 묶음]의 묶음 형태, 첫 사진(대표 이미지)은 이번 글에서는 따라 하지 마.
+- 뼈대에 소제목(크기19 이상의 굵은 왼쪽 줄)이 없으면 `##`를 쓰지 마.
+
+[참고 구성]
+{skeleton}"""
+
 SAMPLE_DECOR_NOTE = "- [문체 샘플]이 있으면 이모지와 'ㅎㅎ' 같은 표현을 쓰는 양은 꾸미기 규칙보다 샘플을 우선해."
 
 
@@ -196,7 +208,11 @@ def build_prompt(memo: Memo, photo_count: int, style_samples: list[str] | None =
         if store_lines
         else "- [가게 정보]가 없으므로 `[가게정보]`는 넣지 마.\n"
     )
-    decor_rules = STYLE_RULES.get(memo.decor_style, NAVER_STYLE_RULES)
+    use_reference = memo.decor_style.startswith("ref:") and bool(memo.reference_skeleton.strip())
+    if use_reference:
+        decor_rules = REFERENCE_STYLE_RULES.replace("{skeleton}", memo.reference_skeleton.strip())
+    else:
+        decor_rules = STYLE_RULES.get(memo.decor_style, NAVER_STYLE_RULES)
     sample_decor_note = SAMPLE_DECOR_NOTE + "\n" if style_section else ""
     rating_items = memo.ratings.items()
     rating_section = (
@@ -207,7 +223,9 @@ def build_prompt(memo: Memo, photo_count: int, style_samples: list[str] | None =
         else ""
     )
     rating_rule = "" if rating_items else "- [별점]이 없으므로 `:::rating`은 넣지 마.\n"
-    if memo.decor_style == "review":
+    if use_reference:
+        length, heading_rule = "1000~1600자", "소제목(##)은 [참고 구성]에 있을 때만 써."
+    elif memo.decor_style == "review":
         length, heading_rule = "1000~1600자", "소제목(##)은 쓰지 마."
     else:
         length, heading_rule = "800~1200자", "소제목(##) 2~3개."

@@ -11,7 +11,16 @@ export type Photo = {
 export type PostStatus = "queued" | "generating" | "draft" | "failed" | "approved" | "published";
 
 /** naver: 네이버 감성(가운데 짧은 줄, 이모지, 강조 문장) · plain: 담백하게 · review: 맛집 리뷰형 */
-export type DecorStyle = "naver" | "plain" | "review";
+export type DecorStyle = "naver" | "plain" | "review" | `ref:${number}` | "ref:auto";
+
+/** 참고 블로그 글의 구성 뼈대(문장은 저장하지 않음). 컨셉 "ref:<id>"로 고른다. */
+export type Reference = {
+  id: number;
+  url: string;
+  title: string;
+  skeleton: string;
+  created_at: string;
+};
 
 export type Post = {
   id: number;
@@ -167,6 +176,9 @@ export const api = {
   unapprove: (id: number) => request<Post>(`/posts/${id}/unapprove`, json("POST")),
   markPublished: (id: number) => request<Post>(`/posts/${id}/published`, json("POST")),
   deletePost: (id: number) => request<void>(`/posts/${id}`, json("DELETE")),
+  listReferences: () => request<Reference[]>("/references"),
+  createReference: (url: string) => request<Reference>("/references", json("POST", { url })),
+  deleteReference: (id: number) => request<void>(`/references/${id}`, json("DELETE")),
   listStyleSamples: () => request<StyleSample[]>("/style-samples"),
   createStyleSample: (sample: { title: string; body: string }) =>
     request<StyleSample>("/style-samples", json("POST", sample)),

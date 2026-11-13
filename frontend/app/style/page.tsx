@@ -2,6 +2,7 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 
+import { ReferenceManager } from "@/components/ReferenceManager";
 import { api, type StyleSample } from "@/lib/api";
 
 const MAX_SAMPLES = 5;
@@ -104,6 +105,8 @@ export default function StylePage() {
             </div>
           </form>
         ))}
+
+      <ReferenceManager />
     </main>
   );
 }

@@ -7,11 +7,20 @@ from fastapi.responses import FileResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app import models
+from app import models, references
 from app.config import get_settings
 from app.db import check_db, get_session
 from app.images import InvalidImage, process_image
-from app.schemas import MemoUpdate, PostOut, PostUpdate, RevisionIn, StyleSampleIn, StyleSampleOut
+from app.schemas import (
+    MemoUpdate,
+    PostOut,
+    PostUpdate,
+    ReferenceIn,
+    ReferenceOut,
+    RevisionIn,
+    StyleSampleIn,
+    StyleSampleOut,
+)
 
 MAX_PHOTOS = 20
 MAX_PHOTO_BYTES = 25 * 1024 * 1024
@@ -77,8 +86,8 @@ def create_post(
 
     notes는 사진별 한 줄 메모로, photos와 같은 순서·같은 개수로 보낸다. 빠지면 전부 빈 메모로 본다.
     """
-    if decor_style not in models.DECOR_STYLES:
-        raise HTTPException(422, f"꾸미기 스타일은 {', '.join(models.DECOR_STYLES)} 중 하나입니다")
+    if not models.is_valid_decor_style(decor_style):
+        raise HTTPException(422, f"컨셉은 {', '.join(models.DECOR_STYLES)}, ref:<번호>, ref:auto 중 하나입니다")
     if len(photos) > MAX_PHOTOS:
         raise HTTPException(400, f"사진은 한 번에 {MAX_PHOTOS}장까지 올릴 수 있습니다")
     if notes is None:
@@ -283,6 +292,42 @@ def delete_style_sample(sample_id: int, session: Session = Depends(get_session))
     if row is None:
         raise HTTPException(404, "문체 샘플을 찾을 수 없습니다")
     session.delete(row)
+    session.commit()
+
+
+MAX_REFERENCES = 10
+
+
+@router.get("/references", response_model=list[ReferenceOut])
+def list_references(session: Session = Depends(get_session)) -> list[models.ReferenceStyle]:
+    return list(session.scalars(select(models.ReferenceStyle).order_by(models.ReferenceStyle.id)))
+
+
+@router.post("/references", status_code=201, response_model=ReferenceOut)
+def create_reference(data: ReferenceIn, session: Session = Depends(get_session)) -> models.ReferenceStyle:
+    """공개 네이버 블로그 글을 읽어 구성 뼈대만 저장한다(문장은 저장하지 않음)."""
+    count = len(session.scalars(select(models.ReferenceStyle.id)).all())
+    if count >= MAX_REFERENCES:
+        raise HTTPException(400, f"참고 블로그는 {MAX_REFERENCES}개까지 등록할 수 있습니다")
+    try:
+        ref = references.fetch(data.url)
+    except references.ReferenceError_ as exc:
+        raise HTTPException(400, str(exc))
+    if session.scalars(select(models.ReferenceStyle).where(models.ReferenceStyle.url == ref.url)).first():
+        raise HTTPException(409, "이미 등록한 글입니다")
+    item = models.ReferenceStyle(url=ref.url, title=ref.title, skeleton=ref.skeleton)
+    session.add(item)
+    session.commit()
+    logger.info("reference added", extra={"stage": "reference"})
+    return item
+
+
+@router.delete("/references/{reference_id}", status_code=204)
+def delete_reference(reference_id: int, session: Session = Depends(get_session)) -> None:
+    item = session.get(models.ReferenceStyle, reference_id)
+    if item is None:
+        raise HTTPException(404, "참고 블로그를 찾을 수 없습니다")
+    session.delete(item)
     session.commit()
 
 

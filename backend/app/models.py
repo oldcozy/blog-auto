@@ -18,6 +18,14 @@ STYLE_NAVER = "naver"  # 가운데 짧은 줄, 이모지, 강조 문장 등 네�
 STYLE_PLAIN = "plain"  # 소제목과 문단 위주, 꾸미기 최소
 STYLE_REVIEW = "review"  # 맛집 리뷰형: 전체 가운데 정렬, 제목·정보 블록, 색 강조, 별점, 해시태그
 DECOR_STYLES = (STYLE_NAVER, STYLE_PLAIN, STYLE_REVIEW)
+# 참고 블로그 컨셉: "ref:<reference_styles.id>" 또는 글마다 하나를 고르는 "ref:auto"
+REF_AUTO = "ref:auto"
+
+
+def is_valid_decor_style(value: str) -> bool:
+    import re
+
+    return value in DECOR_STYLES or re.fullmatch(r"ref:(auto|\d{1,9})", value) is not None
 
 
 def _now() -> datetime:
@@ -99,3 +107,15 @@ class Photo(Base):
     note: Mapped[str] = mapped_column(Text, default="", server_default="")
 
     post: Mapped[Post] = relationship(back_populates="photos")
+
+
+class ReferenceStyle(Base):
+    """참고 블로그 글의 구성 뼈대(문장은 저장하지 않음). 컨셉 'ref:<id>'로 골라 쓴다."""
+
+    __tablename__ = "reference_styles"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    url: Mapped[str] = mapped_column(String(300), unique=True)
+    title: Mapped[str] = mapped_column(String(200), default="")
+    skeleton: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
