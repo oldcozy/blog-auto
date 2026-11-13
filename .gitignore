@@ -1,0 +1,28 @@
+# 시크릿
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+
+# Node
+node_modules/
+.next/
+next-env.d.ts
+*.tsbuildinfo
+
+# 로컬 데이터
+data/
+
+# 편집기 / OS
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
+
+# Claude Code 개인 설정
+.claude/settings.local.json
