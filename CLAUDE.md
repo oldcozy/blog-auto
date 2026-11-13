@@ -20,6 +20,7 @@
 ## 구조
 
 - `backend/app/main.py` — FastAPI 앱. `/health`(가동 감시용).
+- `backend/app/auth.py` — 환경변수 비밀번호 잠금, 서명 세션 쿠키와 로그인 실패 제한. 프런트 요청 가로채기는 `frontend/proxy.ts`.
 - `backend/app/routes.py` — `/api/*`. 업로드, 목록, 수정, 승인, 삭제, 사진 내려주기.
 - `backend/app/images.py` — 사진 전처리(회전 보정, 리사이즈, HEIC 변환, EXIF/GPS 제거).
 - `backend/app/worker.py` — 대기 글을 꺼내 초안을 만든다. 백엔드와 같은 이미지를 명령만 바꿔 쓴다.

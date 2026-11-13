@@ -45,6 +45,20 @@ export const STATUS_LABEL: Record<PostStatus, string> = {
 
 export const isWorking = (status: PostStatus) => status === "queued" || status === "generating";
 
+export function loginDestination(): string {
+  return `/login?next=${encodeURIComponent(window.location.pathname + window.location.search + window.location.hash)}`;
+}
+
+export function returnDestination(value: string | null): string {
+  try {
+    const url = new URL(value ?? "/", window.location.origin);
+    return url.origin === window.location.origin && !url.pathname.startsWith("/login")
+      ? url.pathname + url.search + url.hash : "/";
+  } catch {
+    return "/";
+  }
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response;
   try {
@@ -53,6 +67,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     throw new Error("서버에 연결할 수 없습니다.");
   }
   if (!res.ok) {
+    if (res.status === 401 && path !== "/login" && typeof window !== "undefined") {
+      window.location.replace(loginDestination());
+    }
     let detail = `요청 실패 (${res.status})`;
     try {
       const data = await res.json();
@@ -72,6 +89,9 @@ const json = (method: string, body?: unknown): RequestInit => ({
 });
 
 export const api = {
+  session: () => request<{ authenticated: boolean; locked: boolean }>("/session", { cache: "no-store" }),
+  login: (password: string) => request<void>("/login", json("POST", { password })),
+  logout: () => request<void>("/logout", json("POST")),
   listPosts: () => request<Post[]>("/posts"),
   getPost: (id: number) => request<Post>(`/posts/${id}`),
   createPost: (form: FormData) => request<Post>("/posts", { method: "POST", body: form }),
