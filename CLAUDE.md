@@ -31,7 +31,7 @@
 - `docker-compose.yml` — 서버에서도 그대로 쓰는 기본 구성. `docker-compose.override.yml` — 개발 전용(코드 즉시 반영).
 
 글 상태: `queued` → `generating` → `draft`(또는 `failed`) → `approved` → `published`.
-본문 표시 형식: `## 소제목`, `[사진1]`, `[가게정보]`(업로드 때 적은 가게 정보로 정보 상자를 그림, AI가 정보를 지어내지 않게), `:::center` ~ `:::`(가운데 짧은 줄), `> 강조 문장`, `---`, `**굵게**`, `==형광펜==`. 해석은 `frontend/components/BodyPreview.tsx`(미리보기, 서식 복사, 글자 복사 공용), AI 규칙은 `backend/app/ai/base.py`의 `FORMAT_RULES`와 꾸미기 스타일 규칙(`naver` 기본, `plain`). 쓰는 서식은 `/paste-test`(붙여넣기 시험 화면)에서 PC 네이버 에디터에 살아남는 것만 골랐다(취소선은 빠짐).
+본문 표시 형식: `## 소제목`, `[사진1]`, `[가게정보]`(업로드 때 적은 가게 정보로 정보 블록을 그림, AI가 정보를 지어내지 않게), `[지도]`, `[해시태그]`, `:::center`/`:::title`/`:::rating` ~ `:::`, `> 강조 문장`, `---`, `**굵게**`, `==형광펜==`, `{파랑:…}` `{분홍:…}` `{보라:…}` `{회색:…}`. 해석은 `frontend/components/BodyPreview.tsx`(미리보기, 서식 복사, 글자 복사 공용), AI 규칙은 `backend/app/ai/base.py`의 `FORMAT_RULES`와 컨셉별 규칙(`STYLE_RULES`, 참고 블로그는 `REFERENCE_STYLE_RULES`). 수정 요청 지시문은 `build_revise_prompt`, 참고 글 뼈대 추출은 `backend/app/references.py`. 쓰는 서식은 `/paste-test`(붙여넣기 시험 화면)에서 PC 네이버 에디터에 살아남는 것만 골랐다(취소선은 빠짐).
 
 ## 실행
 
@@ -77,6 +77,10 @@ cd ..\frontend && npm install && npm run dev                  # 터미널 3
    - 문체 샘플, 메모 고쳐서 다시 쓰기 화면 — 완료(fake 제공자로 브라우저 확인). 실제 샘플로 Codex 결과 말투는 아직 확인 안 함.
    - 업로드 화면 사진 순서 바꾸기, 빼기, 사진별 메모(지시문 반영) — 완료. Alembic 도입, Postgres에서 기존 DB stamp 후 마이그레이션 확인.
    - 접속 보호(`APP_PASSWORD`) — 완료. Docker에서 미로그인 401/로그인 화면 이동, 로그인 후 접근 확인.
+   - 컨셉(꾸미기): 네이버 감성(기본), 담백하게, 맛집 리뷰형, 참고 블로그(`ref:<id>`, `ref:auto`) — 완료. 가게 정보(찾아가는 길, 주차 포함)와 별점은 사용자가 적은 값만 쓴다. 실제 Codex로 리뷰형 초안 확인.
+   - 수정 요청(전체/부분 다시 쓰기)과 되돌리기 — 완료(가짜 제공자 테스트). 실제 Codex로는 아직 안 돌려 봄.
+   - 참고 블로그 등록(`/style` 아래, 구성 뼈대만 저장) — 완료. 컨테이너에서 실제 글 읽기 확인.
+   - 대표 이미지 자동 생성 — **미완**. 작업 지시서 `docs/tasks/cover-image.md`. 회사 PC에서 Codex 워커가 `cover-image` 브랜치로 작업하다 퇴근으로 중단될 수 있음. 집에서는 지시서로 새로 시작한다.
 5. 네이버에 올리기 — 복사 방식으로 확정. 승인 화면의 제목/본문/태그 복사, 사진 저장. PC 네이버 에디터에 붙여넣으면 소제목(굵게), 문단, 문단 사이 빈 줄이 유지되는 것을 확인. **휴대폰 네이버 블로그 앱에 붙여넣었을 때 서식 유지 여부는 미확인.**
 6. 휴대폰 전체 흐름 테스트 — 아직. 집 PC에서 한다(회사 PC에는 VPN인 Tailscale을 깔지 않는다). 집 PC 호스트(Windows)에 Tailscale을 설치하고 `tailscale serve`로 `localhost:3000`을 HTTPS로 연다(휴대폰 브라우저 복사 기능은 HTTPS가 필요).
 7. 서버 노트북 배포 — 아직(Tailscale, Caddy, Dozzle, Uptime Kuma, 백업은 별도 인프라 묶음으로 관리).
@@ -84,6 +88,7 @@ cd ..\frontend && npm install && npm run dev                  # 터미널 3
 ### 이어서 할 일
 
 - `docker compose up --build`로 집 PC에서도 실행되는지만 확인(코드 쪽은 회사 PC에서 확인 완료). 프런트 코드 즉시 반영은 아직 직접 확인 안 함.
+- 대표 이미지 자동 생성(`docs/tasks/cover-image.md`).
 - 휴대폰에서 복사 → 네이버 블로그 앱 붙여넣기 확인. 서식이 깨지면 앱용으로 글자만 복사를 기본으로 하는 등 휴대폰 흐름을 다듬는다.
 - 본인 글 샘플을 받아 지시문에 반영(AI 글 느낌 줄이기).
 - 스키마 변경은 Alembic(`backend/alembic/`)으로 한다. `models.py`를 고친 뒤 `cd backend && .venv\Scripts\alembic revision --autogenerate -m "영문_요약"`으로 리비전을 만들고 내용을 검토한다(개발용 override가 `backend/alembic`도 연결하므로 리비전 파일을 호스트에서 만들면 컨테이너 재시작만으로 반영된다). 적용은 백엔드/워커 시작 시 `init_db()`가 자동으로 한다(`alembic upgrade head`, 동시 실행 잠금 포함). `alembic.ini`는 ASCII로만 쓴다(Windows에서 cp949로 읽힘).

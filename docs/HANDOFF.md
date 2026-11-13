@@ -132,3 +132,58 @@ Docker와 네이버 로그인 없이 가능한 것(회사 PC에서도 가능):
 6. 네이버 자동화를 서버에서 돌리려면 브라우저와 네이버 로그인 세션 유지가 필요하다. 방식은 5단계 구현 때 정한다.
 
 필요해지면: GitHub Actions 자동 배포, Loki + Grafana.
+
+---
+
+# 인계 기록 2 (2026-11-13 오후, 회사 PC 세션)
+
+이 세션에서 바뀐 결정은 `CLAUDE.md`에 반영했다. 여기에는 경위, 겪은 문제, 집에서 이어서 할 순서를 남긴다.
+
+## 1. 이 세션에서 한 일 (커밋 순서)
+
+| 내용 | 비고 |
+|---|---|
+| 회사 PC에 WSL2 Ubuntu 26.04 + Docker Engine 설치, Docker 전체 실행 확인 | Docker Desktop은 회사 라이선스 조건 때문에 쓰지 않음 |
+| 접속 보호(`APP_PASSWORD`), 업로드 화면 보강(사진 순서/빼기/사진별 메모), Alembic 도입 | Orca 워커 2개(Codex, Claude)로 병렬 작업 후 합침 |
+| 복사 HTML: 문단 사이 빈 줄, 모든 글자에 크기 지정 | 네이버 에디터가 크기 없는 글자를 커서 위치 크기로 붙임 |
+| 꾸미기 블록과 컨셉: 네이버 감성(기본), 담백하게, **맛집 리뷰형**, **참고 블로그** | 참고 글: https://m.blog.naver.com/khjrich99/224475466552 를 분석해 맛집 리뷰형을 만듦 |
+| 수정 요청(전체/부분 다시 쓰기), 되돌리기 | 부분 수정은 사진을 첨부하지 않아 사용량을 아낌 |
+| 참고 블로그 등록(구성 뼈대만 저장) | `/style` 화면 아래쪽 |
+| 대표 이미지 자동 생성(사진 2×2 + 가게 이름/특징 글자) | Codex 워커가 `cover-image` 브랜치에서 작업. 합친 여부는 아래 5절 |
+| 붙여넣기 시험 화면 `/paste-test` | 어떤 서식이 네이버 에디터에 살아남는지 확인용 |
+
+## 2. 겪은 문제와 교훈
+
+- **네이버 계정 보호조치**: Playwright가 띄운 Chrome(원격 디버깅 포트, "자동화 소프트웨어가 제어 중")에서 사용자가 네이버에 로그인하자 '아이디 보호조치'가 걸렸다. 사용자가 해제하고 비밀번호를 바꿨다. 이후 브라우저 자동화를 접고 복사 방식으로 확정했다. 다시 제안하지 않는다.
+- Chrome 확장(Claude in Chrome)은 `blog.naver.com` 접근이 정책상 막혀 있다.
+- **WSL 설치**: `wsl --install` 뒤 일반 "다시 시작"을 누르면 Windows 업데이트와 함께 밀린 VirtualMachinePlatform 켜기가 적용되지 않았다. "업데이트 및 다시 시작"으로 해결했다.
+- **WSL 유휴 종료**: 열린 WSL 창이 없으면 Ubuntu가 몇 초 뒤 꺼져 컨테이너도 같이 내려갔다. `%USERPROFILE%\.wslconfig`에 `instanceIdleTimeout=-1`, `vmIdleTimeout=-1`.
+- **Orca 워커를 코디네이터 탭에 띄우기**: `orca terminal create`로 현재 작업 공간에 탭을 만들고 다른 worktree로 `cd` 한 뒤 Codex를 실행하는 방식을 시도했다. Orca는 터미널과 작업 공간이 다르면 `worker-start --worktree <그 worktree>`를 거부하고, `--worktree current`로 붙이면 Codex 샌드박스 안에서 `orca`(PATH 밖)를 실행하지 못해 보고를 못 한다. **워커는 `worker-start --worktree new-child`(또는 해당 worktree 경로)로 Orca가 직접 띄우게 한다.** 또 Codex는 새 폴더에서 처음 실행할 때 "Trust this folder?"를 묻는다(사용자가 직접 선택).
+- 워커가 브라우저 시험 중 실제 Docker 앱(3000/8000)에 글을 올려 Codex 사용량을 쓴 일이 있었다. 작업 지시서에 "원래 저장소의 Docker 앱에 요청하지 말 것"을 넣는다.
+- Windows 터미널의 curl로 한글 폼 값을 보내면 깨진다. 시험할 때는 UTF-8 파일(`-F "field=<file"`)로 보낸다.
+
+## 3. 집 PC에서 이어서 할 순서
+
+1. `git pull`
+2. `.env` 만들기: `copy .env.example .env` 후 `APP_PASSWORD`(원하는 비밀번호), `SESSION_SECRET`(32바이트 이상 무작위, 예: `python -c "import secrets;print(secrets.token_hex(32))"`)을 채운다. 회사 PC `.env`의 `testpass123`은 시험용이다.
+3. `docker compose up --build` → 백엔드가 시작하면서 Alembic 마이그레이션(0001~0006)을 자동 적용한다.
+4. `docker compose exec worker codex login --device-auth` (최초 1회, 회사 ChatGPT Business 계정)
+5. 브라우저 http://localhost:3000 → 로그인 → 새 글 → 컨셉 "맛집 리뷰형"으로 실제 사진 몇 장 올려 보기
+6. `/style` 아래 "참고 블로그"에 마음에 드는 글 주소 등록 → 컨셉 "참고: …"로 써 보기
+7. 대표 이미지: 승인 화면의 "대표 이미지" 카드에서 만들고 저장(합쳐졌을 때)
+8. 휴대폰 테스트: 집 PC 호스트(Windows)에 Tailscale 설치 → `tailscale serve`로 `localhost:3000`을 HTTPS로 → 휴대폰 Tailscale 앱으로 접속 → `/paste-test`와 실제 글을 네이버 블로그 앱에 붙여넣어 서식 확인
+
+## 4. 남은 작업 후보
+
+- 휴대폰 네이버 블로그 앱 붙여넣기 결과에 따라 휴대폰용 복사 방식 조정(서식이 깨지면 글자 복사 기본 등)
+- 실제 사진으로 맛집 리뷰형/참고 블로그 컨셉 결과 다듬기(지시문 `backend/app/ai/base.py`)
+- 참고 블로그 컨셉의 정렬: 지금은 AI가 `:::center`로 감싸야 가운데 정렬이 된다. 참고 글이 전부 가운데면 맛집 리뷰형처럼 앱이 전체를 가운데로 그리게 할 수 있다(참고 글 저장 시 가운데 비율 계산)
+- 본인 글 샘플(문체) 받아서 반영
+- 화면 다듬기(frontend design 플러그인)
+- 서버 노트북 배포(인계 기록 1의 8절)
+
+## 5. 회사 PC에 남아 있는 것
+
+- WSL2 Ubuntu(사용자 `jyahn`) + Docker Engine, `.wslconfig`, Docker 볼륨(시험 글 1~7번, 컨테이너 안 Codex 로그인)
+- Orca worktree: `C:\Users\jy.ahn\orca\workspaces\blog-auto\{upload-photos,auth-lock,cover-image}` 와 같은 이름의 브랜치(합친 뒤에는 지워도 됨)
+- 메모리: `C:\Users\jy.ahn\.claude\projects\D--dev-blog-auto\memory\` (네이버 자동화 보호조치 기록)
