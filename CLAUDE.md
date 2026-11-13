@@ -106,5 +106,6 @@ cd ..\frontend && npm install && npm run dev                  # 터미널 3
 - 워커는 코드를 저장해도 자동 재시작되지 않는다. 워커 코드를 고치면 `docker compose restart worker`.
 - 프런트에 새 페이지(폴더)를 추가하면 Docker 개발 환경에서는 `docker compose restart frontend`를 해야 인식된다(기존 파일 수정은 바로 반영).
 - Claude Code 플러그인 context mode, frontend design을 PC마다 설치해서 쓴다(`/plugin install frontend-design@claude-plugins-official`). 집 PC는 frontend design만 설치됨.
+- 커밋 작성자는 PC와 상관없이 개인 계정 `oldcozy <young1007450@gmail.com>`(GitHub 연동 계정, 2026-11-13 사용자 결정). 저장소 로컬 설정이라 PC마다 한 번 `git config user.name oldcozy` / `git config user.email young1007450@gmail.com`. 회사 PC도 이 저장소에서 설정해야 한다(그 전 회사 PC 커밋은 회사 계정으로 남아 있음).
 - 집 PC: Windows + Docker Desktop. 호스트에 Python, Node, Codex CLI 없음(전부 컨테이너에서). GitHub 로그인 정보가 아직 없어 푸시 전 `git fetch`로 로그인 필요.
 - 에이전트 분담(2026-11-13 사용자 결정): `.claude/agents/`의 `ui-ux`, `backend`, `ai-writing`. 메인 세션은 조정 담당(작업 나누기, 계약 정하기, 테스트·반영·커밋, 문서 갱신). 공통 규칙은 `.claude/agent-rules.md`(담당 파일만 고침, 커밋·실행 중인 앱 요청·실제 Codex 호출 금지). 에이전트가 돌 때 Claude Code를 다시 시작하면 작업이 끊긴다.
