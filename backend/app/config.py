@@ -15,6 +15,7 @@ class Settings(BaseSettings):
     database_url: str = "sqlite:///./data/dev.db"
     log_level: str = "INFO"
     upload_dir: str = "./data/uploads"
+    cover_font_path: str = ""
 
     app_password: str = ""
     session_secret: str = ""
