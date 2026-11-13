@@ -176,3 +176,46 @@ def test_worker_state_migration_upgrades_and_downgrades(tmp_path: Path):
         config.attributes["connection"] = conn
         command.downgrade(config, "0007")
     assert "worker_state" not in inspect(engine).get_table_names()
+
+
+def test_post_versions_migration_upgrades_and_downgrades(tmp_path: Path):
+    """0009: post_versions 테이블(posts 외래 키, post_id 인덱스) 추가와 되돌리기. 기존 글은 그대로."""
+    engine = create_engine(f"sqlite:///{tmp_path / 'versions.db'}")
+    config = Config(str(ALEMBIC_INI))
+    config.attributes["from_app"] = True
+
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.upgrade(config, "0008")
+        conn.execute(
+            text(
+                "INSERT INTO posts (id, status, place, impression, highlights, direction, title, body, tags, error,"
+                " created_at, updated_at) VALUES (1, 'draft', '', '', '', '', '옛 글', '본문', '[]', '',"
+                " '2026-11-01 00:00:00', '2026-11-01 00:00:00')"
+            )
+        )
+    assert "post_versions" not in inspect(engine).get_table_names()
+
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.upgrade(config, "0009")
+    inspector = inspect(engine)
+    columns = {column["name"] for column in inspector.get_columns("post_versions")}
+    assert columns == {"id", "post_id", "title", "body", "tags", "reason", "created_at"}
+    assert [fk["referred_table"] for fk in inspector.get_foreign_keys("post_versions")] == ["posts"]
+    assert inspector.get_foreign_keys("post_versions")[0]["options"].get("ondelete") == "CASCADE"
+    assert {ix["name"] for ix in inspector.get_indexes("post_versions")} == {"ix_post_versions_post_id"}
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO post_versions (post_id, title, body, tags, reason, created_at)"
+                " VALUES (1, '옛 글', '본문', '[]', '직접 수정 전', '2026-11-13 00:00:00')"
+            )
+        )
+
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.downgrade(config, "0008")
+    assert "post_versions" not in inspect(engine).get_table_names()
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT title FROM posts WHERE id = 1")).scalar_one() == "옛 글"

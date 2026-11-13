@@ -105,11 +105,13 @@ export default function PasteTestPage() {
 
   return (
     <main>
-      <h1>붙여넣기 시험</h1>
+      <div className="page-head">
+        <h1>붙여넣기 시험</h1>
+      </div>
       <p className="muted">
         복사한 뒤 네이버 블로그 글쓰기(PC 또는 휴대폰 앱)에 붙여넣고 <b>저장하지 말고</b> 결과를 확인해 주세요. 각 블록 앞의 [번호]로 어느 블록인지 구분합니다.
       </p>
-      <div style={{ position: "sticky", top: 0, zIndex: 1, background: "var(--bg, #fff)", padding: "8px 0" }}>
+      <div style={{ position: "sticky", top: 56, zIndex: 1, background: "var(--canvas)", padding: "8px 0" }}>
         <button className="btn primary" onClick={() => copy("전체", ALL_HTML, ALL_TEXT)}>
           전체 복사 (1~12)
         </button>

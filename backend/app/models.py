@@ -81,6 +81,26 @@ class Post(Base):
     photos: Mapped[list["Photo"]] = relationship(
         back_populates="post", order_by="Photo.position", cascade="all, delete-orphan"
     )
+    # 글을 지우면 버전 기록도 함께 지운다(SQLite는 외래 키 CASCADE를 강제하지 않으므로 ORM에서도 지운다)
+    versions: Mapped[list["PostVersion"]] = relationship(
+        back_populates="post", order_by="PostVersion.id", cascade="all, delete-orphan"
+    )
+
+
+class PostVersion(Base):
+    """글의 이전 버전(제목, 본문, 태그). 직접 수정, 다시 쓰기, 수정 요청, 되돌리기 직전 내용을 남긴다."""
+
+    __tablename__ = "post_versions"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    post_id: Mapped[int] = mapped_column(ForeignKey("posts.id", ondelete="CASCADE"), index=True)
+    title: Mapped[str] = mapped_column(String(300), default="")
+    body: Mapped[str] = mapped_column(Text, default="")
+    tags: Mapped[list[str]] = mapped_column(JSON, default=list)
+    reason: Mapped[str] = mapped_column(String(40), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+    post: Mapped[Post] = relationship(back_populates="versions")
 
 
 class StyleSample(Base):

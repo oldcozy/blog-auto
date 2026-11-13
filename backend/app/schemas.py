@@ -69,16 +69,23 @@ class PostOut(BaseModel):
         return _as_utc_iso(value)
 
 
+# 덮어쓰기 방지: 화면이 글을 불러올 때 받은 updated_at(PostOut의 문자열 그대로).
+# 주어졌는데 글의 지금 updated_at과 다르면 409. 비우면 검사하지 않는다.
+# PostUpdate, RevisionIn, MemoUpdate, RestoreIn의 base_updated_at이 이것이다.
+
+
 class PostUpdate(BaseModel):
     title: str | None = Field(None, max_length=300)  # posts.title 길이
     body: str | None = None
     tags: list[str] | None = None
+    base_updated_at: str | None = Field(None, max_length=64)
 
 
 class RevisionIn(BaseModel):
     instruction: str = Field(min_length=1, max_length=2000)
     # 비우면 글 전체, 아니면 본문에서 고칠 부분(블록)의 원문 그대로
     target: str = Field("", max_length=20000)
+    base_updated_at: str | None = Field(None, max_length=64)
 
     @field_validator("instruction")
     @classmethod
@@ -104,6 +111,47 @@ class MemoUpdate(BaseModel):
     rating_value: int | None = Field(None, ge=0, le=5)
     rating_mood: int | None = Field(None, ge=0, le=5)
     rating_access: int | None = Field(None, ge=0, le=5)
+    base_updated_at: str | None = Field(None, max_length=64)
+
+
+class RestoreIn(BaseModel):
+    base_updated_at: str | None = Field(None, max_length=64)
+
+
+class VersionSummary(BaseModel):
+    """버전 목록 한 줄. preview는 본문 앞 80자(서식 표시 그대로)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    reason: str
+    created_at: datetime
+    title: str
+    body: str = Field("", exclude=True)
+
+    @computed_field
+    @property
+    def preview(self) -> str:
+        return self.body[:80]
+
+    @field_serializer("created_at")
+    def _as_utc(self, value: datetime) -> str:
+        return _as_utc_iso(value)
+
+
+class VersionOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    reason: str
+    created_at: datetime
+    title: str
+    body: str
+    tags: list[str]
+
+    @field_serializer("created_at")
+    def _as_utc(self, value: datetime) -> str:
+        return _as_utc_iso(value)
 
 
 class StyleSampleIn(BaseModel):

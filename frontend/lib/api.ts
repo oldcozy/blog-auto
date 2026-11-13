@@ -112,8 +112,44 @@ export const STATUS_LABEL: Record<PostStatus, string> = {
   draft: "초안",
   failed: "실패",
   approved: "승인됨",
-  published: "발행 완료",
+  published: "올림 완료",
 };
+
+/** 버전 기록 목록의 한 줄(최신순). reason 예: "직접 수정 전", "다시 쓰기 전", "수정 요청 전", "되돌리기 전". */
+export type VersionSummary = {
+  id: number;
+  reason: string;
+  created_at: string;
+  title: string;
+  preview: string;
+};
+
+export type Version = {
+  id: number;
+  reason: string;
+  created_at: string;
+  title: string;
+  body: string;
+  tags: string[];
+};
+
+export type CoverStyle = { id: string; label: string };
+/** style, style_label은 예전 백엔드 응답에는 없다. */
+export type CoverResult = { url: string; style?: string; style_label?: string };
+
+/** 서버가 돌려준 오류. status로 409(다른 곳에서 먼저 고침), 401(로그인 풀림) 등을 구분한다. */
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
+export const isConflict = (e: unknown) => e instanceof ApiError && e.status === 409;
+
+let redirectingToLogin = false;
+/** 로그인이 풀려 로그인 화면으로 넘어가는 중인지. 이때는 "나가시겠어요?" 확인을 띄우지 않는다. */
+export const isRedirectingToLogin = () => redirectingToLogin;
 
 /** 글을 쓰는 프로그램(워커) 상태. alive는 마지막 신호가 30초 이내인지. */
 export type WorkerStatus = {
@@ -186,10 +222,13 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   try {
     res = await fetch(`/api${path}`, init);
   } catch {
-    throw new Error("서버에 연결할 수 없습니다.");
+    throw new ApiError("서버에 연결할 수 없습니다.", 0);
   }
   if (!res.ok) {
     if (res.status === 401 && path !== "/login" && typeof window !== "undefined") {
+      redirectingToLogin = true;
+      // 화면이 편집 내용을 임시 보관할 수 있게 알린다(글 화면이 듣는다)
+      window.dispatchEvent(new Event("blog-auto:logged-out"));
       window.location.replace(loginDestination());
     }
     let detail = `요청 실패 (${res.status})`;
@@ -200,7 +239,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     } catch {
       // 본문이 JSON이 아니면 기본 메시지를 쓴다
     }
-    throw new Error(detail);
+    throw new ApiError(detail, res.status);
   }
   return res.status === 204 ? (undefined as T) : res.json();
 }
@@ -212,8 +251,20 @@ const json = (method: string, body?: unknown): RequestInit => ({
 });
 
 export const api = {
-  createCover: (id: number, body: { photo_ids: number[]; title: string; subtitle: string }) =>
-    request<{ url: string }>(`/posts/${id}/cover`, json("POST", body)),
+  /** 대표 이미지 만들기. style 기본 "random", previous_style은 직전에 나온 스타일(다른 스타일로 다시 만들 때). */
+  createCover: (
+    id: number,
+    body: { photo_ids: number[]; title: string; subtitle: string; style?: string; previous_style?: string; seed?: number },
+  ) => request<CoverResult>(`/posts/${id}/cover`, json("POST", body)),
+  /** 대표 이미지 꾸밈 스타일 목록. 맨 앞은 {id:"random", label:"랜덤"}. 못 읽으면 빈 목록(예전 백엔드). */
+  coverStyles: async (): Promise<CoverStyle[]> => {
+    try {
+      const styles = await request<CoverStyle[]>("/cover/styles");
+      return Array.isArray(styles) ? styles : [];
+    } catch {
+      return [];
+    }
+  },
   session: () => request<{ authenticated: boolean; locked: boolean }>("/session", { cache: "no-store" }),
   login: (password: string) => request<void>("/login", json("POST", { password })),
   logout: () => request<void>("/logout", json("POST")),
@@ -229,13 +280,18 @@ export const api = {
   listPosts:() => request<Post[]>("/posts"),
   getPost: (id: number) => request<Post>(`/posts/${id}`),
   createPost: (form: FormData) => request<Post>("/posts", { method: "POST", body: form }),
-  updatePost: (id: number, changes: { title?: string; body?: string; tags?: string[] }) =>
-    request<Post>(`/posts/${id}`, json("PATCH", changes)),
-  regenerate: (id: number, memo?: Partial<Memo>) =>
-    request<Post>(`/posts/${id}/regenerate`, json("POST", memo ?? {})),
-  revise: (id: number, instruction: string, target = "") =>
-    request<Post>(`/posts/${id}/revise`, json("POST", { instruction, target })),
+  /** base는 화면에 있는 글의 updated_at 그대로. 서버 글이 그사이 바뀌었으면 409. */
+  updatePost: (id: number, changes: { title?: string; body?: string; tags?: string[] }, base?: string) =>
+    request<Post>(`/posts/${id}`, json("PATCH", { ...changes, base_updated_at: base })),
+  regenerate: (id: number, memo?: Partial<Memo>, base?: string) =>
+    request<Post>(`/posts/${id}/regenerate`, json("POST", { ...(memo ?? {}), base_updated_at: base })),
+  revise: (id: number, instruction: string, target = "", base?: string) =>
+    request<Post>(`/posts/${id}/revise`, json("POST", { instruction, target, base_updated_at: base })),
   undo: (id: number) => request<Post>(`/posts/${id}/undo`, json("POST")),
+  listVersions: (id: number) => request<VersionSummary[]>(`/posts/${id}/versions`, { cache: "no-store" }),
+  getVersion: (id: number, vid: number) => request<Version>(`/posts/${id}/versions/${vid}`, { cache: "no-store" }),
+  restoreVersion: (id: number, vid: number, base?: string) =>
+    request<Post>(`/posts/${id}/versions/${vid}/restore`, json("POST", { base_updated_at: base })),
   approve: (id: number) => request<Post>(`/posts/${id}/approve`, json("POST")),
   unapprove: (id: number) => request<Post>(`/posts/${id}/unapprove`, json("POST")),
   markPublished: (id: number) => request<Post>(`/posts/${id}/published`, json("POST")),
