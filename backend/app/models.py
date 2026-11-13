@@ -44,6 +44,8 @@ class Post(Base):
     highlights: Mapped[str] = mapped_column(Text, default="")
     direction: Mapped[str] = mapped_column(Text, default="")
     decor_style: Mapped[str] = mapped_column(String(20), default=STYLE_NAVER)
+    # 참고 블로그 컨셉으로 쓸 때 실제로 고른 참고 글 제목(ref:auto면 무작위로 고른 것). 아니면 빈 문자열
+    reference_title: Mapped[str] = mapped_column(String(200), default="")
 
     # 가게 정보(선택). 본문의 [가게정보] 자리에 정보 상자로 들어간다. AI가 지어내지 않도록 사용자가 적은 값만 쓴다
     store_name: Mapped[str] = mapped_column(String(200), default="")

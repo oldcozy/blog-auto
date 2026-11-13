@@ -61,6 +61,9 @@ def test_upload_generate_edit_approve_publish(client: TestClient):
     photo = client.get(post["photos"][0]["url"])
     assert photo.status_code == 200 and photo.headers["content-type"] == "image/jpeg"
 
+    # 참고 블로그 컨셉이 아니면 참고 글 제목은 비어 있다
+    assert client.get(f"/api/posts/{post_id}").json()["reference_title"] == ""
+
     # 초안이 없을 때는 승인할 수 없다
     assert client.post(f"/api/posts/{post_id}/approve").status_code == 409
 

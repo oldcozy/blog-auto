@@ -2,6 +2,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
+from app.references import fit_skeleton
+
 
 class AIError(RuntimeError):
     """초안 생성 실패. 메시지는 사용자 화면에 그대로 보인다."""
@@ -144,7 +146,7 @@ REVIEW_STYLE_RULES = """[꾸미기: 맛집 리뷰형] 글 전체가 가운데 �
   1. 도입: "오늘 소개할 곳은 ~" 같은 짧은 줄 3~5줄 문단
   2. `---` → `:::title`(첫 줄은 가게 이름 또는 장소, 다음 2~3줄은 특징 요약) → `---`
   3. `[가게정보]`(가게 정보가 있을 때), 바로 뒤에 `[지도]`(주소가 있을 때)
-  4. 사진마다 `[사진N]` 다음에 그 사진 이야기를 짧은 줄 문단 2~6줄로. 사진 순서대로.
+  4. 사진마다 `[사진N]` 다음에 그 사진 이야기를 짧은 줄 문단 1~4줄로. 사진 순서대로. 메모에 없는 사진은 1줄이면 돼.
   5. 솔직한 총평 문단(좋았던 점과 아쉬운 점)
   6. `:::rating`([별점]이 있을 때) → `---` → `[해시태그]`
 - 색 강조: `{파랑:}`은 메뉴 이름과 핵심 정보, `{분홍:}`은 감탄이나 놓치면 안 될 점(1~2번), `{보라:}`는 알게 된 사실(0~2번). 합쳐서 5~10번.
@@ -154,14 +156,22 @@ REVIEW_STYLE_RULES = """[꾸미기: 맛집 리뷰형] 글 전체가 가운데 �
 STYLE_RULES = {"naver": NAVER_STYLE_RULES, "plain": PLAIN_STYLE_RULES, "review": REVIEW_STYLE_RULES}
 
 REFERENCE_STYLE_RULES = """[꾸미기: 참고 글 구성 따라 하기]
-아래 [참고 구성]은 다른 블로그 글에서 문장을 모두 지우고 남긴 구성 뼈대야. 블록 순서, 정렬, 강조 방식(굵게, 색), 문단의 줄 수와 줄 길이, 사진과 글의 리듬을 이 뼈대와 비슷하게 만들어.
-- 내용은 이번 메모와 사진으로만 써. 뼈대와 사진 수가 다르면 사진 사이 글의 리듬만 맞춰.
-- 뼈대 표시를 [본문 서식]으로 옮기는 법: [가운데 …] 줄 → `:::center` 블록(색 줄은 블록 안에서 `{파랑:…}`처럼), [가운데 굵게 크기24] 다음 [가운데 굵게 회색] → `:::title`, [구분선] → `---`, [지도] → `[지도]`, [별점 줄] → `:::rating`, [해시태그 줄] → `[해시태그]`, [사진] → 이번 글의 `[사진N]`, 가게 정보 묶음 → `[가게정보]`.
+아래 [참고 구성]은 다른 블로그 글에서 문장을 모두 지우고 남긴 구성 뼈대를 이번 글 사진 수에 맞게 줄인 거야. 블록 순서, 정렬, 강조 방식(굵게, 색), 줄 길이, 사진과 글의 리듬을 이 뼈대와 비슷하게 만들어.
+- 내용은 이번 메모와 사진으로만 써. 뼈대의 줄 수는 최대치야. 분량과 메모가 우선이니 할 말이 없으면 줄이나 블록을 줄여.
+- 뼈대 표시를 [본문 서식]으로 옮기는 법: [가운데 …] 줄 → `:::center` 블록(색 줄은 블록 안에서 `{파랑:…}`처럼), [가운데 굵게 크기24] 다음 [가운데 굵게 회색] → `:::title`, [인용구] → `> 문장`, [구분선] → `---`, [지도] → `[지도]`, [별점 줄] → `:::rating`, [해시태그 줄] → `[해시태그]`, [사진] → 이번 글의 `[사진N]`, 가게 정보 묶음 → `[가게정보]`.
 - [스티커], [사진 여러 장 묶음]의 묶음 형태, 첫 사진(대표 이미지)은 이번 글에서는 따라 하지 마.
 - 뼈대에 소제목(크기19 이상의 굵은 왼쪽 줄)이 없으면 `##`를 쓰지 마.
 
 [참고 구성]
 {skeleton}"""
+
+# 분량(표시를 뺀 본문 글자 수): 메모 양과 사진 수로 정한다. 메모가 짧은데 분량만 크면 같은 말 반복과 사진 묘사로 채우게 된다.
+LENGTH_BASE = 200  # 도입과 마무리
+LENGTH_PER_PHOTO = 60  # 사진 한 장당 1~2줄
+LENGTH_PER_MEMO_CHAR = 2.5  # 메모 한 글자가 본문에서 풀어지는 정도
+LENGTH_PER_RATING = 25  # :::rating 한 줄
+LENGTH_MIN = 400
+LENGTH_MAX = {"naver": 1200, "plain": 1200, "review": 1600, "ref": 1600}
 
 SAMPLE_DECOR_NOTE = "- [문체 샘플]이 있으면 이모지와 'ㅎㅎ' 같은 표현을 쓰는 양은 꾸미기 규칙보다 샘플을 우선해."
 
@@ -180,6 +190,27 @@ def _photo_notes_section(photo_notes: list[str]) -> str:
     if not lines:
         return ""
     return "[사진별 메모]\n" + "\n".join(lines) + "\n\n"
+
+
+def memo_chars(memo: Memo) -> int:
+    """메모에 적힌 글자 수(공백 제외). 장소, 감상, 강조할 점, 글 방향, 사진별 메모."""
+    texts = [memo.place, memo.impression, memo.highlights, memo.direction, *memo.photo_notes]
+    return sum(len("".join(text.split())) for text in texts)
+
+
+def body_length(memo: Memo, photo_count: int, concept: str) -> tuple[int, int]:
+    """본문 분량 (최소, 최대) 글자. 50자 단위."""
+    target = (
+        LENGTH_BASE
+        + LENGTH_PER_PHOTO * photo_count
+        + LENGTH_PER_MEMO_CHAR * memo_chars(memo)
+        + LENGTH_PER_RATING * len(memo.ratings.items())
+    )
+    cap = LENGTH_MAX.get(concept, LENGTH_MAX["naver"])
+    target = min(max(target, LENGTH_MIN), cap)
+    low = max(round(target * 0.8 / 50) * 50, LENGTH_MIN - 100)
+    high = min(round(target * 1.2 / 50) * 50, cap)
+    return low, high
 
 
 def build_prompt(memo: Memo, photo_count: int, style_samples: list[str] | None = None) -> str:
@@ -210,7 +241,7 @@ def build_prompt(memo: Memo, photo_count: int, style_samples: list[str] | None =
     )
     use_reference = memo.decor_style.startswith("ref:") and bool(memo.reference_skeleton.strip())
     if use_reference:
-        decor_rules = REFERENCE_STYLE_RULES.replace("{skeleton}", memo.reference_skeleton.strip())
+        decor_rules = REFERENCE_STYLE_RULES.replace("{skeleton}", fit_skeleton(memo.reference_skeleton, photo_count))
     else:
         decor_rules = STYLE_RULES.get(memo.decor_style, NAVER_STYLE_RULES)
     sample_decor_note = SAMPLE_DECOR_NOTE + "\n" if style_section else ""
@@ -224,11 +255,12 @@ def build_prompt(memo: Memo, photo_count: int, style_samples: list[str] | None =
     )
     rating_rule = "" if rating_items else "- [별점]이 없으므로 `:::rating`은 넣지 마.\n"
     if use_reference:
-        length, heading_rule = "1000~1600자", "소제목(##)은 [참고 구성]에 있을 때만 써."
+        concept, heading_rule = "ref", "소제목(##)은 [참고 구성]에 있을 때만 써."
     elif memo.decor_style == "review":
-        length, heading_rule = "1000~1600자", "소제목(##)은 쓰지 마."
+        concept, heading_rule = "review", "소제목(##)은 쓰지 마."
     else:
-        length, heading_rule = "800~1200자", "소제목(##) 2~3개."
+        concept, heading_rule = memo.decor_style, "소제목(##)은 0~3개, 글이 짧으면 쓰지 않아도 돼."
+    low, high = body_length(memo, photo_count, concept)
     markers = ", ".join(f"[사진{i}]" for i in range(1, photo_count + 1))
 
     return f"""너는 개인 블로그 글을 대신 써주는 작가야. 첨부한 사진 {photo_count}장(첨부 순서대로 사진1부터)과 아래 메모로 네이버 블로그에 올릴 한국어 글을 써줘.
@@ -243,9 +275,11 @@ def build_prompt(memo: Memo, photo_count: int, style_samples: list[str] | None =
 [규칙]
 - 명령 실행이나 파일 수정은 하지 말고 결과만 출력해.
 - 메모에 적힌 내용과 사진에서 실제로 보이는 것만 근거로 써. 가격, 영업시간, 주소, 날짜처럼 메모와 사진으로 알 수 없는 사실은 지어내지 마.
-- 메모의 감상과 강조할 점을 글의 중심으로 삼고, 사진 묘사는 그것을 뒷받침하는 정도로만 써.
+- 메모의 감상과 강조할 점을 글의 중심으로 삼아. 분량은 메모 양에 맞춘 거라 메모가 짧으면 글도 짧아도 돼. 분량을 채우려고 같은 사실을 되풀이하거나 사진을 묘사하지 마(예: '~에 눈길이 갔어요').
+- 같은 사실(메뉴 이름, 추천 이유, 주문 팁 등)은 강조 블록에서 1번, 본문에서 1번까지만 말해. 도입, 요약, 총평에서 같은 말을 다시 하지 마.
+- 독자에게 글이나 사진을 해설하는 문장('~적어둡니다', '사진 속 ~', '정리해 보면')은 쓰지 마. 블로그 주인이 겪은 일을 이야기하듯 써.
 {photo_notes_rule}{store_rule}{rating_rule}{tone_rule}
-{sample_decor_note}- body: 표시를 뺀 글자 기준 {length}. [본문 서식]만 써. {heading_rule} 사진이 들어갈 자리에 {markers} 를 각각 한 번씩, 한 줄에 단독으로 넣어.
+{sample_decor_note}- body: 표시를 뺀 글자 기준 {low}~{high}자(메모 양과 사진 수로 정한 분량이야. 넘기지 마). [본문 서식]만 써. {heading_rule} 사진이 들어갈 자리에 {markers} 를 각각 한 번씩, 한 줄에 단독으로 넣어.
 - title: 검색에 걸릴 만한 자연스러운 제목 1개
 - tags: 5~8개, '#' 없이
 - photo_captions: 사진 순서대로 한 줄 설명 {photo_count}개

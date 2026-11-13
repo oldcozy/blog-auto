@@ -88,7 +88,8 @@ def test_reference_api_and_concept(client: TestClient):
 def test_reference_prompt_uses_skeleton():
     skeleton = references.extract_skeleton(SAMPLE)
     prompt = build_prompt(Memo("시험", "", "", "", decor_style="ref:1", reference_skeleton=skeleton), 1)
-    assert "[꾸미기: 참고 글 구성 따라 하기]" in prompt and "[참고 구성]\n[사진]" in prompt
+    assert "[꾸미기: 참고 글 구성 따라 하기]" in prompt and "[참고 구성]\n(참고 글은 사진 1장, 이번 글은 사진 1장" in prompt
+    assert "[인용구] → `> 문장`" in prompt
     assert "소제목(##)은 [참고 구성]에 있을 때만" in prompt
     # 뼈대가 없으면(참고 글이 지워짐) 기본 꾸미기로
     fallback = build_prompt(Memo("시험", "", "", "", decor_style="ref:1"), 1)

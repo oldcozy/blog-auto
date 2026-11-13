@@ -50,7 +50,7 @@ export function PhotoPicker({
                 className={styles.note}
                 value={photo.note}
                 maxLength={MAX_PHOTO_NOTE_CHARS}
-                placeholder="이 사진 한 줄 메모 (선택)"
+                placeholder="예: 국물이 진하고 면이 쫄깃 (선택)"
                 aria-label={`${label} 메모`}
                 disabled={disabled}
                 onChange={(e) => setNote(index, e.target.value)}

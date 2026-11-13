@@ -12,10 +12,18 @@ const STYLES: { value: DecorStyle; label: string; hint: string }[] = [
 
 type StoreField = "store_name" | "store_address" | "store_transit" | "store_hours" | "store_phone" | "store_parking";
 
-const STORE_FIELDS: { field: StoreField; label: string; max: number; multiline?: boolean; type?: string; hint?: string }[] = [
+const STORE_FIELDS: {
+  field: StoreField;
+  label: string;
+  max: number;
+  multiline?: boolean;
+  type?: string;
+  hint?: string;
+  placeholder?: string;
+}[] = [
   { field: "store_name", label: "가게 이름", max: 200 },
-  { field: "store_address", label: "위치", max: 300 },
-  { field: "store_transit", label: "찾아가는 길", max: 300, hint: "예: 수원시청역 8번 출구 도보 5분" },
+  { field: "store_address", label: "위치", max: 300, placeholder: "예: 수원시 팔달구 효원로 123" },
+  { field: "store_transit", label: "찾아가는 길", max: 300, hint: "주소 말고 길 안내, 없으면 비워 두기", placeholder: "예: 수원시청역 8번 출구 도보 5분" },
   { field: "store_hours", label: "영업시간", max: 500, multiline: true, hint: "여러 줄 가능" },
   { field: "store_phone", label: "전화번호", max: 50, type: "tel" },
   { field: "store_parking", label: "주차", max: 300 },
@@ -74,15 +82,15 @@ export function DecorFields({
         <summary>
           가게 정보 <span className="hint">(선택 · 적은 내용만 정보 블록에 들어갑니다)</span>
         </summary>
-        {STORE_FIELDS.map(({ field, label, max, multiline, type, hint }) => (
+        {STORE_FIELDS.map(({ field, label, max, multiline, type, hint, placeholder }) => (
           <div key={field}>
             <label htmlFor={`${idPrefix}-${field}`}>
               {label} {hint && <span className="hint">({hint})</span>}
             </label>
             {multiline ? (
-              <textarea id={`${idPrefix}-${field}`} rows={2} maxLength={max} value={value[field]} onChange={set(field)} disabled={disabled} />
+              <textarea id={`${idPrefix}-${field}`} rows={2} maxLength={max} value={value[field]} onChange={set(field)} disabled={disabled} placeholder={placeholder} />
             ) : (
-              <input id={`${idPrefix}-${field}`} type={type ?? "text"} maxLength={max} value={value[field]} onChange={set(field)} disabled={disabled} />
+              <input id={`${idPrefix}-${field}`} type={type ?? "text"} maxLength={max} value={value[field]} onChange={set(field)} disabled={disabled} placeholder={placeholder} />
             )}
           </div>
         ))}

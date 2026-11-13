@@ -159,3 +159,164 @@ def extract_skeleton(page: str) -> str:
             continue
         merged.append(line)
     return "\n".join(merged)[:6000]
+
+
+# ---- 지시문에 넣기 전에 뼈대를 이번 글에 맞게 줄이기 (저장된 뼈대는 그대로 둔다) ----
+
+_TEXT_LINE = re.compile(r"^\[(?P<style>[^\]]+)\] (?P<n>\d+)줄 \(줄당 약 (?P<avg>\d+)자\)$")
+# 이 글자만으로 된 꾸밈은 '그냥 글 문단'으로 본다(사진마다 반복되는 틀의 재료)
+_PLAIN_WORDS = {"기본", "가운데", "왼쪽", "오른쪽"}
+
+
+@dataclass
+class _Line:
+    kind: str  # "photo" | "text" | "mark"
+    label: str  # text면 꾸밈(예: "가운데 굵게"), mark면 표시 전체(예: "[구분선]")
+    lines: int = 0
+    chars: int = 0  # 줄 길이 합
+
+    @property
+    def plain(self) -> bool:
+        return self.kind == "text" and set(self.label.split()) <= _PLAIN_WORDS
+
+    def render(self) -> str:
+        if self.kind == "photo":
+            return "[사진]"
+        if self.kind == "text":
+            return f"[{self.label}] {self.lines}줄 (줄당 약 {round(self.chars / self.lines)}자)"
+        return self.label
+
+
+def _parse(skeleton: str) -> list[_Line]:
+    """뼈대 줄을 읽는다. 첫 사진(대표 이미지)과 스티커는 따라 하지 않으므로 빼고, 같은 꾸밈의 연속 줄은 합친다."""
+    items: list[_Line] = []
+    for raw in skeleton.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("[스티커]") or "← 첫 사진" in line:
+            continue
+        if line.startswith("[사진"):
+            items.append(_Line("photo", "[사진]"))
+            continue
+        match = _TEXT_LINE.match(line)
+        if match:
+            style, n, avg = match["style"], int(match["n"]), int(match["avg"])
+            if items and items[-1].kind == "text" and items[-1].label == style:
+                items[-1].lines += n
+                items[-1].chars += n * avg
+            else:
+                items.append(_Line("text", style, n, n * avg))
+            continue
+        if items and items[-1].kind == "mark" and items[-1].label == line:
+            continue
+        items.append(_Line("mark", line))
+    return items
+
+
+def _units(items: list[_Line]) -> tuple[list[_Line], list[list[_Line]]]:
+    """(첫 사진 앞 부분, 사진 묶음 단위들). 단위 = 연달은 사진 + 다음 사진 전까지의 줄."""
+    head: list[_Line] = []
+    units: list[list[_Line]] = []
+    for item in items:
+        if item.kind == "photo" and (not units or any(i.kind != "photo" for i in units[-1])):
+            units.append([item])
+        elif units:
+            units[-1].append(item)
+        else:
+            head.append(item)
+    return head, units
+
+
+def _is_repeat(unit: list[_Line]) -> bool:
+    """사진 + 그냥 글 문단(+구분선)으로만 된 단위. 사진마다 반복되는 틀이다."""
+    rest = [i for i in unit if i.kind != "photo"]
+    return bool(rest) and all(i.plain or i.label == "[구분선]" for i in rest)
+
+
+def _pattern(unit: list[_Line]) -> tuple[str, ...]:
+    """단위의 모양(줄 수는 빼고 블록 순서만)."""
+    shape: list[str] = []
+    for item in unit:
+        key = "[사진]" if item.kind == "photo" else (f"[{item.label}]" if item.kind == "text" else item.label)
+        if not shape or shape[-1] != key:
+            shape.append(key)
+    return tuple(shape)
+
+
+def _describe(units: list[list[_Line]]) -> str:
+    """같은 모양의 단위들을 '[사진] → [기본] 1~3줄(줄당 약 40자) → [구분선]'처럼 한 줄로."""
+    parts: list[str] = []
+    for key in _pattern(units[0]):
+        if key == "[사진]":
+            counts = [sum(1 for i in u if i.kind == "photo") for u in units]
+            parts.append("[사진]" if max(counts) == 1 else f"[사진] {min(counts)}~{max(counts)}장")
+            continue
+        texts = [i for u in units for i in u if i.kind == "text" and f"[{i.label}]" == key]
+        if not texts:
+            parts.append(key)
+            continue
+        per_unit = sorted(sum(i.lines for i in u if i.kind == "text" and f"[{i.label}]" == key) for u in units)
+        # 튀는 값 하나 때문에 범위가 넓어지지 않게 가운데 절반만 보여 준다
+        lo, hi = per_unit[len(per_unit) // 4], per_unit[(len(per_unit) * 3) // 4]
+        avg = round(sum(i.chars for i in texts) / sum(i.lines for i in texts))
+        parts.append(f"{key} {lo if lo == hi else f'{lo}~{hi}'}줄(줄당 약 {avg}자)")
+    return " → ".join(parts)
+
+
+def fit_skeleton(skeleton: str, photo_count: int) -> str:
+    """저장된 뼈대를 이번 글(사진 photo_count장)에 맞게 줄인다.
+
+    참고 글은 사진이 10장 넘게 이어지는 경우가 많아 그대로 주면 AI가 블록을 다 채우려고 같은 말을 되풀이한다.
+    도입부, 사진마다 반복되는 틀(대표 1~2개), 마무리부로 정리하고 사진 수 차이를 알려 준다.
+    """
+    items = _parse(skeleton)
+    head, units = _units(items)
+    # 알려 주는 장수에는 따라 하지 않는 첫 사진도 센다(참고 글 실제 장수)
+    ref_photos = sum(1 for line in skeleton.splitlines() if line.strip().startswith("[사진"))
+    if not units or not any(_is_repeat(u) for u in units):
+        # 반복 틀을 찾지 못하면 합치기만 한 뼈대를 그대로 쓴다
+        body = "\n".join(i.render() for i in items)
+        return f"(참고 글은 사진 {ref_photos}장, 이번 글은 사진 {photo_count}장)\n{body}"
+
+    start = next(n for n, u in enumerate(units) if _is_repeat(u))
+    end = max(n for n, u in enumerate(units) if _is_repeat(u)) + 1
+    intro = head + [i for u in units[:start] for i in u]
+    middle = units[start:end]
+    outro = [i for u in units[end:] for i in u]
+    intro_photos = sum(1 for i in intro if i.kind == "photo")
+    outro_photos = sum(1 for i in outro if i.kind == "photo")
+    middle_photos = max(photo_count - intro_photos - outro_photos, 0)
+
+    groups: dict[tuple[str, ...], list[list[_Line]]] = {}
+    for unit in middle:
+        groups.setdefault(_pattern(unit), []).append(unit)
+    ranked = sorted(groups.values(), key=len, reverse=True)
+    shown = [g for g in ranked[:2] if g is ranked[0] or len(g) >= 2]
+    shown_units = {id(u) for g in shown for u in g}
+    # 대표 틀에 안 든 단위에서 나온 특별한 블록(인용구, 색 줄 등)은 횟수만 이번 글 비율로 알려 준다
+    extras: dict[str, int] = {}
+    for unit in middle:
+        if id(unit) in shown_units:
+            continue
+        for item in unit:
+            if item.kind != "photo" and not item.plain and item.label != "[구분선]":
+                key = item.label if item.kind == "mark" else f"[{item.label}] 줄"
+                extras[key] = extras.get(key, 0) + 1
+    scale = middle_photos / max(sum(1 for u in middle for i in u if i.kind == "photo"), 1)
+    extras = {key: round(count * scale) for key, count in extras.items() if round(count * scale) > 0}
+
+    if middle_photos:
+        repeat_note = f"이번 글에서는 사진 {middle_photos}장에 맞춰 반복"
+    else:
+        repeat_note = "이번 글은 사진이 적어 이 틀은 빼고, 남는 [사진] 자리도 빼"
+    lines = [
+        f"(참고 글은 사진 {ref_photos}장, 이번 글은 사진 {photo_count}장. 참고 글을 이번 글 분량에 맞게 줄인 구성이야)",
+        "<도입부>",
+        *(i.render() for i in intro),
+        f"<사진마다 반복되는 틀> 참고 글에서 {len(middle)}번 반복. {repeat_note}",
+        *(f"- {_describe(g)}" for g in shown),
+    ]
+    if extras:
+        notes = ", ".join(f"{key} {count}번" for key, count in extras.items())
+        lines.append(f"- 틀 사이사이(이번 글 기준 최대): {notes}")
+    lines += ["<마무리부>", *(i.render() for i in outro)] if outro else []
+    return "\n".join(lines)

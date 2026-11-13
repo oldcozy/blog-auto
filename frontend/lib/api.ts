@@ -49,6 +49,8 @@ export type Post = {
   revision_instruction: string;
   revision_target: string;
   can_undo: boolean; // 바로 앞 버전으로 되돌릴 수 있는지
+  // 참고 블로그 컨셉(ref:)으로 실제 따라 쓴 참고 글 제목. 없으면 "" (예전 응답에는 빠져 있을 수 있다)
+  reference_title?: string;
   error: string;
   created_at: string;
   updated_at: string;

@@ -37,6 +37,7 @@ class PostOut(BaseModel):
     highlights: str
     direction: str
     decor_style: str
+    reference_title: str
     store_name: str
     store_address: str
     store_phone: str

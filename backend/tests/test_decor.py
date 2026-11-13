@@ -115,7 +115,7 @@ def test_review_prompt_rules():
 
     store = StoreInfo(name="예시식당", transit="역에서 5분", parking="가능")
     prompt = build_prompt(Memo("예시", "", "", "", decor_style="review", store=store, ratings=Ratings(taste=5)), 2)
-    assert "[꾸미기: 맛집 리뷰형]" in prompt and "소제목(##)은 쓰지 마" in prompt and "1000~1600자" in prompt
+    assert "[꾸미기: 맛집 리뷰형]" in prompt and "소제목(##)은 쓰지 마" in prompt and "자(메모 양과 사진 수로 정한 분량" in prompt
     assert "- 찾아가는 길: 역에서 5분" in prompt and "- 주차: 가능" in prompt
     assert "- 맛: 5/5" in prompt and "가성비" not in prompt.split("[별점]")[1].split("\n\n")[0]
     no_rating = build_prompt(Memo("예시", "", "", ""), 1)

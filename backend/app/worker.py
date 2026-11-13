@@ -55,20 +55,34 @@ def _with_all_photo_markers(body: str, photo_count: int) -> str:
     return body if not missing else body + "\n\n" + "\n\n".join(missing)
 
 
-def _reference_skeleton(session, decor_style: str, log: dict) -> str:
-    """컨셉이 참고 블로그(ref:<id> / ref:auto)면 그 구성 뼈대를 돌려준다. 없으면 빈 문자열(기본 꾸미기로 씀)."""
+REFERENCE_TITLE_MAX = 200  # posts.reference_title 길이
+
+
+def _pick_reference(session, decor_style: str, current_title: str, log: dict) -> models.ReferenceStyle | None:
+    """컨셉이 참고 블로그(ref:<id> / ref:auto)면 쓸 참고 글을 고른다. 없으면 None(기본 꾸미기로 씀).
+
+    ref:auto에서 current_title(수정 요청 때 지금 초안이 따른 참고 글)이 주어지면 같은 글을 다시 쓴다.
+    """
     if not decor_style.startswith("ref:"):
-        return ""
+        return None
+    ref = None
     if decor_style == models.REF_AUTO:
-        # 글마다 다른 참고 글을 써서 글들이 비슷해지지 않게 한다
-        ref = session.scalars(select(models.ReferenceStyle).order_by(func.random()).limit(1)).first()
+        if current_title:
+            ref = session.scalars(
+                select(models.ReferenceStyle).where(models.ReferenceStyle.title == current_title).limit(1)
+            ).first()
+        if ref is None:
+            # 글마다 다른 참고 글을 써서 글들이 비슷해지지 않게 한다
+            ref = session.scalars(select(models.ReferenceStyle).order_by(func.random()).limit(1)).first()
     else:
         ref = session.get(models.ReferenceStyle, int(decor_style.split(":", 1)[1]))
     if ref is None:
         logger.warning("reference not found, using default decoration", extra=log)
-        return ""
+        return None
     log["reference_id"] = ref.id
-    return ref.skeleton
+    # JSON 로그는 job_id, stage만 따로 남기므로 고른 참고 글 번호는 문구에 넣는다
+    logger.info("reference %d chosen", ref.id, extra=log)
+    return ref
 
 
 def _finish_revision(post: models.Post, status: str, error: str) -> None:
@@ -103,7 +117,8 @@ def process_one() -> bool:
             ),
             ratings=Ratings(post.rating_taste, post.rating_value, post.rating_mood, post.rating_access),
         )
-        memo.reference_skeleton = _reference_skeleton(session, post.decor_style, log)
+        ref = _pick_reference(session, post.decor_style, post.reference_title if post.revision_instruction else "", log)
+        memo.reference_skeleton = ref.skeleton if ref else ""
         photo_paths = [Path(settings.upload_dir) / photo.filename for photo in post.photos]
         style_samples = list(session.scalars(select(models.StyleSample.body).order_by(models.StyleSample.id)))
         revision = (
@@ -149,6 +164,7 @@ def process_one() -> bool:
         else:
             post.title = draft.title
             post.body = _with_all_photo_markers(draft.body, len(post.photos))
+            post.reference_title = (ref.title if ref else "")[:REFERENCE_TITLE_MAX]
             post.tags = draft.tags
             if len(draft.captions) == len(post.photos):
                 for photo, caption in zip(post.photos, draft.captions):

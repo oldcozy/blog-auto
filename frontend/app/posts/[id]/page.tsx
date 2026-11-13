@@ -9,6 +9,7 @@ import { CoverMaker } from "@/components/CoverMaker";
 import { RevisionPanel } from "@/components/RevisionPanel";
 import { api, EMPTY_DECOR, isWorking, pickDecor, STATUS_LABEL, type Memo, type Photo, type Post } from "@/lib/api";
 import { copyRich, copyText } from "@/lib/clipboard";
+import { MEMO_HINTS } from "@/lib/memo";
 
 const REFRESH_MS = 3000;
 
@@ -157,6 +158,11 @@ export default function PostPage() {
       <p>
         <span className={`badge ${post.status}`}>{STATUS_LABEL[post.status]}</span>
       </p>
+      {post.decor_style.startsWith("ref:") && post.reference_title && (
+        <p className="muted" style={{ margin: "0 0 12px", fontSize: 13, overflowWrap: "anywhere" }}>
+          참고한 글: {post.reference_title}
+        </p>
+      )}
       {error && <p className="notice error">{error}</p>}
 
       {working && (
@@ -206,13 +212,25 @@ export default function PostPage() {
           </label>
           <input id="memo-place" type="text" maxLength={200} value={memo.place} onChange={setMemoField("place")} />
           <label htmlFor="memo-impression">
-            한 줄 감상 <span className="hint">(무엇이 좋았는지, 누구와 갔는지)</span>
+            한 줄 감상 <span className="hint">({MEMO_HINTS.impression.hint})</span>
           </label>
-          <textarea id="memo-impression" rows={2} value={memo.impression} onChange={setMemoField("impression")} />
+          <textarea
+            id="memo-impression"
+            rows={2}
+            value={memo.impression}
+            onChange={setMemoField("impression")}
+            placeholder={MEMO_HINTS.impression.placeholder}
+          />
           <label htmlFor="memo-highlights">
-            강조할 점 <span className="hint">(꼭 들어가야 할 내용)</span>
+            강조할 점 <span className="hint">({MEMO_HINTS.highlights.hint})</span>
           </label>
-          <textarea id="memo-highlights" rows={2} value={memo.highlights} onChange={setMemoField("highlights")} />
+          <textarea
+            id="memo-highlights"
+            rows={2}
+            value={memo.highlights}
+            onChange={setMemoField("highlights")}
+            placeholder={MEMO_HINTS.highlights.placeholder}
+          />
           <label htmlFor="memo-direction">
             글 방향 <span className="hint">(예: 분위기 위주로 짧게)</span>
           </label>
