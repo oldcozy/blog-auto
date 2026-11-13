@@ -98,14 +98,20 @@ function storeItems(store: Store): [string, string[]][] {
 const hasStore = (store: Store) => Boolean(store.store_name.trim()) || storeItems(store).length > 0;
 
 // 서식 (붙여넣기 시험 [2] 세로줄 상자, [5] 가운데 정렬, [7] 구분선, [12] 강조 문장)
+// 글씨 크기는 모든 글자에 직접 준다. 안 주면 네이버 에디터가 붙여넣는 커서 위치의 크기를 따라가서
+// 소제목과 본문 크기가 같아지거나 정보 상자가 본문보다 작아진다. 크기는 에디터의 단계(15, 16, 19, 24 …) 중에서 고른다.
 const STYLE = {
+  text: "font-size:16px",
   heading: "font-size:19px;font-weight:bold",
   storeBox: "border-left:4px solid #555;padding:4px 0 4px 16px",
   storeName: "font-size:19px;font-weight:bold",
-  storeLine: "font-size:15px",
+  storeLine: "font-size:16px",
   center: "text-align:center",
-  quote: "font-size:22px;color:#555",
+  quote: "font-size:24px;color:#555",
 };
+
+/** 본문 글자 크기를 지정한 span으로 감싼다. */
+const sized = (html: string) => `<span style="${STYLE.text}">${html}</span>`;
 
 function storeHtml(store: Store): string {
   const name = store.store_name.trim()
@@ -122,17 +128,17 @@ function blockHtml(block: Block, store: Store): string {
     case "heading":
       return `<p><b><span style="${STYLE.heading}">${escapeHtml(stripInline(block.text))}</span></b></p>`;
     case "photo":
-      return `<p>(사진 ${block.position})</p>`;
+      return `<p>${sized(`(사진 ${block.position})`)}</p>`;
     case "store":
       return hasStore(store) ? storeHtml(store) : "";
     case "center":
-      return `<p style="${STYLE.center}">${block.lines.map(inlineHtml).join("<br>")}</p>`;
+      return `<p style="${STYLE.center}">${sized(block.lines.map(inlineHtml).join("<br>"))}</p>`;
     case "quote":
       return `<p style="${STYLE.center}"><span style="${STYLE.quote}">“ ${inlineHtml(block.text)} ”</span></p>`;
     case "divider":
       return "<hr>";
     case "paragraph":
-      return `<p>${inlineHtml(block.text).replace(/\n/g, "<br>")}</p>`;
+      return `<p>${sized(inlineHtml(block.text).replace(/\n/g, "<br>"))}</p>`;
   }
 }
 
