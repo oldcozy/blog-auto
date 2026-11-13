@@ -70,7 +70,7 @@ class PostOut(BaseModel):
 
 
 class PostUpdate(BaseModel):
-    title: str | None = None
+    title: str | None = Field(None, max_length=300)  # posts.title 길이
     body: str | None = None
     tags: list[str] | None = None
 
@@ -89,7 +89,7 @@ class RevisionIn(BaseModel):
 
 
 class MemoUpdate(BaseModel):
-    place: str | None = None
+    place: str | None = Field(None, max_length=200)  # posts.place 길이
     impression: str | None = None
     highlights: str | None = None
     direction: str | None = None

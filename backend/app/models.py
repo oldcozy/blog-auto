@@ -121,3 +121,22 @@ class ReferenceStyle(Base):
     title: Mapped[str] = mapped_column(String(200), default="")
     skeleton: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+# 워커 상태
+WORKER_IDLE = "idle"  # 대기 글을 기다리는 중
+WORKER_WORKING = "working"  # 글을 쓰는 중
+WORKER_PAUSED = "paused"  # 대기열 일시 정지(로그인 만료, 한도 초과 등)
+
+
+class WorkerState(Base):
+    """워커의 마지막 활동(한 줄, id=1). 워커가 주기적으로 갱신하고 /api/status가 읽는다."""
+
+    __tablename__ = "worker_state"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    state: Mapped[str] = mapped_column(String(20), default=WORKER_IDLE, server_default=WORKER_IDLE)
+    message: Mapped[str] = mapped_column(Text, default="", server_default="")
+    # 작성 중인 글 번호(없으면 NULL). 글이 지워져도 기록은 남도록 외래 키로 묶지 않는다
+    post_id: Mapped[int | None] = mapped_column(nullable=True)

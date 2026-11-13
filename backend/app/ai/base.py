@@ -9,6 +9,14 @@ class AIError(RuntimeError):
     """초안 생성 실패. 메시지는 사용자 화면에 그대로 보인다."""
 
 
+class AIAuthError(AIError):
+    """AI 로그인이 풀렸거나 안 됨. 글 탓이 아니므로 워커는 글을 대기열로 되돌리고 잠시 쉰다."""
+
+
+class AIQuotaError(AIError):
+    """사용 한도 초과나 요청 제한. 워커는 글을 대기열로 되돌리고 한참 쉰다."""
+
+
 @dataclass
 class StoreInfo:
     """사용자가 적은 가게 정보. 본문의 [가게정보] 자리에 정보 상자로 들어간다."""

@@ -7,11 +7,25 @@ import { BodyPreview, bodyAsHtml, bodyForPaste } from "@/components/BodyPreview"
 import { DecorFields } from "@/components/DecorFields";
 import { CoverMaker } from "@/components/CoverMaker";
 import { RevisionPanel } from "@/components/RevisionPanel";
-import { api, EMPTY_DECOR, isWorking, pickDecor, STATUS_LABEL, type Memo, type Photo, type Post } from "@/lib/api";
+import { WorkerNotice, workerStuck } from "@/components/WorkerNotice";
+import {
+  api,
+  EMPTY_DECOR,
+  isWorking,
+  pickDecor,
+  STATUS_LABEL,
+  type Memo,
+  type Photo,
+  type Post,
+  type WorkerStatus,
+} from "@/lib/api";
 import { copyRich, copyText } from "@/lib/clipboard";
 import { MEMO_HINTS } from "@/lib/memo";
+import { startPolling } from "@/lib/poll";
 
 const REFRESH_MS = 3000;
+/** 이보다 오래 걸리면 "평소보다 오래 걸려요"와 작성 취소 버튼을 보인다 */
+const SLOW_MINUTES = 3;
 
 /** 올릴 때 적은 사진별 한 줄 메모. 메모가 있는 사진만 보인다. */
 function PhotoNotes({ photos }: { photos: Photo[] }) {
@@ -38,6 +52,11 @@ export default function PostPage() {
   const [editing, setEditing] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [copied, setCopied] = useState("");
+  const [confirmingUnpublish, setConfirmingUnpublish] = useState(false);
+  const [loadError, setLoadError] = useState(""); // 자동으로 다시 읽기 실패(계속 다시 시도한다)
+  const [worker, setWorker] = useState<WorkerStatus | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+  const [dismissedError, setDismissedError] = useState(""); // 닫은 오류 문구(화면에서만 숨김)
 
   // 수정 중인 값
   const [title, setTitle] = useState("");
@@ -52,28 +71,42 @@ export default function PostPage() {
 
   const working = post ? isWorking(post.status) : false;
 
-  // 처음 불러오고, 초안 작성 중이면 끝날 때까지 주기적으로 다시 읽는다
+  // 처음 불러오고, 초안 작성 중이면 끝날 때까지 주기적으로 다시 읽는다.
+  // 못 읽어도(휴대폰 잠금, 앱 전환) 간격을 늘려 계속 시도하고, 화면이 다시 보이면 바로 읽는다
   useEffect(() => {
+    if (post !== null && !working) return;
     let cancelled = false;
-    let timer: ReturnType<typeof setTimeout>;
-    const load = async () => {
+    const stop = startPolling(async () => {
+      let data: Post;
       try {
-        const data = await api.getPost(id);
-        if (cancelled) return;
-        setPost(data);
-        if (isWorking(data.status)) timer = setTimeout(load, REFRESH_MS);
+        data = await api.getPost(id);
       } catch (e) {
-        if (!cancelled) setError((e as Error).message);
+        if (!cancelled) setLoadError((e as Error).message);
+        throw e;
       }
-    };
-    if (post === null || working) load();
+      const stillWorking = isWorking(data.status);
+      const workerStatus = stillWorking ? await api.workerStatus() : null;
+      if (cancelled) return false;
+      setPost(data);
+      setWorker(workerStatus);
+      setLoadError("");
+      setNow(Date.now());
+      return stillWorking;
+    }, REFRESH_MS);
     return () => {
       cancelled = true;
-      clearTimeout(timer);
+      stop();
     };
     // post 전체가 아니라 '작성 중인지'가 바뀔 때만 다시 시작한다
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id, working]);
+
+  // 작성 중에는 경과 시간을 갱신한다
+  useEffect(() => {
+    if (!working) return;
+    const timer = setInterval(() => setNow(Date.now()), 15000);
+    return () => clearInterval(timer);
+  }, [working]);
 
   /** 서버 작업을 실행하고 결과로 화면을 갱신한다. */
   const run = useCallback(async (action: () => Promise<Post>) => {
@@ -117,6 +150,10 @@ export default function PostPage() {
     }
   }
 
+  async function unpublish() {
+    if (await run(() => api.unpublish(id))) setConfirmingUnpublish(false);
+  }
+
   function startMemoEditing() {
     if (!post) return;
     setMemo({
@@ -148,10 +185,21 @@ export default function PostPage() {
     }
   }
 
-  if (error && !post) return <p className="notice error">{error}</p>;
-  if (!post) return <p className="muted">불러오는 중…</p>;
+  if (!post) {
+    return loadError ? (
+      <p className="notice error">{loadError} 다시 시도하는 중…</p>
+    ) : (
+      <p className="muted">불러오는 중…</p>
+    );
+  }
 
   const hasDraft = post.status === "draft" || post.status === "approved" || post.status === "published";
+  const shared = post.status === "approved" || post.status === "published";
+
+  // 대기/작성 중 경과 시간. updated_at은 상태가 바뀔 때(대기 → 작성 중) 갱신된다
+  const minutes = Math.max(0, Math.floor((now - Date.parse(post.updated_at)) / 60000));
+  const slow = minutes >= SLOW_MINUTES;
+  const stuck = workerStuck(worker);
 
   return (
     <main>
@@ -173,6 +221,23 @@ export default function PostPage() {
               : "AI가 사진을 보고 초안을 쓰고 있습니다."}{" "}
             보통 1분 안에 끝나며, 이 화면은 자동으로 바뀝니다.
           </p>
+          <p className="muted" style={{ margin: "0 0 8px" }}>
+            {STATUS_LABEL[post.status]} · {minutes < 1 ? "방금 시작했어요" : `${minutes}분째`}
+          </p>
+          {loadError && (
+            <p className="muted" role="status" style={{ margin: "0 0 8px" }}>
+              연결이 잠깐 끊겼어요. 다시 연결하는 중…
+            </p>
+          )}
+          <WorkerNotice worker={worker} />
+          {slow && !stuck && <p className="notice warn">평소보다 오래 걸려요. 조금 더 기다리거나 작성을 취소할 수 있어요.</p>}
+          {(slow || stuck) && (
+            <div className="actions" style={{ marginBottom: 12 }}>
+              <button className="btn grow" disabled={busy} onClick={() => run(() => api.cancel(id))}>
+                작성 취소
+              </button>
+            </div>
+          )}
           <div className="thumbs">
             {post.photos.map((photo) => (
               <div key={photo.id} className="thumb">
@@ -255,6 +320,15 @@ export default function PostPage() {
         </div>
       )}
 
+      {post.status === "draft" && post.error && post.error !== dismissedError && (
+        <div className="notice warn notice-row" role="status">
+          <p>{post.error}</p>
+          <button type="button" className="notice-close" onClick={() => setDismissedError(post.error)}>
+            닫기
+          </button>
+        </div>
+      )}
+
       {hasDraft && !editing && (
         <article className="card">
           <h1>{post.title}</h1>
@@ -302,8 +376,6 @@ export default function PostPage() {
         </div>
       )}
 
-      {post.status === "draft" && post.error && <p className="notice error">{post.error}</p>}
-
       {post.status === "draft" && !editing && !editingMemo && (
         <div className="actions">
           <button className="btn primary grow" disabled={busy} onClick={() => run(() => api.approve(id))}>
@@ -320,9 +392,12 @@ export default function PostPage() {
 
       {post.status === "draft" && !editing && !editingMemo && <RevisionPanel post={post} busy={busy} run={run} />}
 
-      {post.status === "approved" && !editing && (
+      {shared && !editing && (
         <div className="card">
-          <h2 style={{ marginTop: 0 }}>네이버에 올리기</h2>
+          <h2 style={{ marginTop: 0 }}>{post.status === "published" ? "네이버에 올린 글" : "네이버에 올리기"}</h2>
+          {post.status === "published" && (
+            <p className="notice">네이버에 올린 글입니다. 다시 붙여넣어야 하면 아래에서 그대로 복사하고 사진을 저장할 수 있어요.</p>
+          )}
           <p className="muted">
             네이버 블로그 글쓰기 화면에서 아래 내용을 순서대로 붙여넣으세요. 본문은 소제목과 문단 서식이 함께 복사됩니다. 본문의
             (사진 N) 자리에 해당 사진을 넣으면 됩니다.
@@ -348,23 +423,48 @@ export default function PostPage() {
               </a>
             ))}
           </div>
-          <div className="actions">
-            <button className="btn primary grow" disabled={busy} onClick={() => run(() => api.markPublished(id))}>
-              네이버에 올렸음
-            </button>
-            <button className="btn grow" disabled={busy} onClick={startEditing}>
-              수정
-            </button>
-            <button className="btn grow" disabled={busy} onClick={() => run(() => api.unapprove(id))}>
-              승인 취소
-            </button>
-          </div>
+          {post.status === "approved" && (
+            <div className="actions">
+              <button className="btn primary grow" disabled={busy} onClick={() => run(() => api.markPublished(id))}>
+                네이버에 올렸음
+              </button>
+              <button className="btn grow" disabled={busy} onClick={startEditing}>
+                수정
+              </button>
+              <button className="btn grow" disabled={busy} onClick={() => run(() => api.unapprove(id))}>
+                승인 취소
+              </button>
+            </div>
+          )}
+          {post.status === "published" && (
+            <div className="actions">
+              {confirmingUnpublish ? (
+                <>
+                  <button className="btn primary grow" disabled={busy} onClick={unpublish}>
+                    올리기 전 상태로 되돌립니다
+                  </button>
+                  <button className="btn grow" disabled={busy} onClick={() => setConfirmingUnpublish(false)}>
+                    그대로 두기
+                  </button>
+                </>
+              ) : (
+                <button className="btn grow" disabled={busy} onClick={() => setConfirmingUnpublish(true)}>
+                  올림 취소
+                </button>
+              )}
+            </div>
+          )}
+          {post.status === "published" && confirmingUnpublish && (
+            <p className="muted" style={{ margin: "8px 0 0" }}>
+              우리 앱에서만 &quot;승인됨&quot;으로 돌아갑니다. 네이버에 올린 글은 그대로 있으니 필요하면 네이버에서 직접 지워 주세요.
+            </p>
+          )}
         </div>
       )}
 
-      {(post.status === "approved" || post.status === "published") && !editing && <CoverMaker key={post.id} post={post} />}
+      {shared && !editing && <CoverMaker key={post.id} post={post} />}
 
-      {!working && (
+      {post.status !== "generating" && (
         <div className="actions">
           {confirmingDelete ? (
             <>

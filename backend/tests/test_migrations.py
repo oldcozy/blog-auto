@@ -149,3 +149,30 @@ def test_reference_title_migration_upgrades_and_downgrades(tmp_path: Path):
     assert "reference_title" not in _post_columns()
     with engine.connect() as conn:
         assert conn.execute(text("SELECT title FROM posts WHERE id = 1")).scalar_one() == "옛 글"
+
+
+def test_worker_state_migration_upgrades_and_downgrades(tmp_path: Path):
+    """0008: worker_state 테이블 추가와 되돌리기."""
+    engine = create_engine(f"sqlite:///{tmp_path / 'worker.db'}")
+    config = Config(str(ALEMBIC_INI))
+    config.attributes["from_app"] = True
+
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.upgrade(config, "0007")
+    assert "worker_state" not in inspect(engine).get_table_names()
+
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.upgrade(config, "0008")
+    columns = {column["name"] for column in inspect(engine).get_columns("worker_state")}
+    assert columns == {"id", "last_seen_at", "state", "message", "post_id"}
+    with engine.begin() as conn:
+        conn.execute(text("INSERT INTO worker_state (id, last_seen_at) VALUES (1, '2026-11-13 00:00:00')"))
+        row = conn.execute(text("SELECT state, message, post_id FROM worker_state")).one()
+    assert tuple(row) == ("idle", "", None)
+
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.downgrade(config, "0007")
+    assert "worker_state" not in inspect(engine).get_table_names()

@@ -10,7 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from pydantic import BaseModel, Field
 
-from app import models, references
+from app import models, references, worker_state
 from app.config import get_settings
 from app.cover import CoverError, CoverFontError, create_cover
 from app.db import check_db, get_session
@@ -41,34 +41,54 @@ def _upload_root() -> Path:
     return Path(settings.upload_dir)
 
 
-def _get_post(post_id: int, session: Session) -> models.Post:
-    post = session.get(models.Post, post_id)
+def _get_post(post_id: int, session: Session, *, lock: bool = False) -> models.Post:
+    """글을 읽는다. lock=True면 커밋까지 행을 잠가(Postgres) 워커가 그사이 대기 글을 집어가지 못하게 한다."""
+    post = session.get(models.Post, post_id, with_for_update=lock)
     if post is None:
         raise HTTPException(404, "글을 찾을 수 없습니다")
     return post
 
 
+STATUS_LABELS = {
+    models.QUEUED: "대기 중",
+    models.GENERATING: "작성 중",
+    models.DRAFT: "초안",
+    models.FAILED: "실패",
+    models.APPROVED: "승인됨",
+    models.PUBLISHED: "올림 완료",
+}
+
+CANCELLED_MESSAGE = "작성을 취소했습니다"
+
+
 def _require_status(post: models.Post, *allowed: str) -> None:
     if post.status not in allowed:
-        raise HTTPException(409, f"현재 상태({post.status})에서는 할 수 없는 작업입니다")
+        label = STATUS_LABELS.get(post.status, post.status)
+        raise HTTPException(409, f"지금 상태({label})에서는 할 수 없는 작업입니다")
 
 
 @router.get("/status")
-def status() -> dict:
-    """화면에 보여줄 연결 상태."""
+def status(session: Session = Depends(get_session)) -> dict:
+    """화면에 보여줄 연결 상태와 워커 상태."""
     try:
         check_db()
         db = "ok"
     except Exception:
         logger.exception("db check failed")
         db = "error"
-    return {"backend": "ok", "db": db, "ai_provider": settings.ai_provider}
+    worker = {"alive": False, "state": "unknown", "message": "", "post_id": None, "last_seen_at": None}
+    if db == "ok":  # DB가 내려가 있으면 연결 대기를 한 번 더 하지 않는다
+        try:
+            worker = worker_state.read(session)
+        except Exception:
+            logger.exception("worker state read failed")
+    return {"backend": "ok", "db": db, "ai_provider": settings.ai_provider, "worker": worker}
 
 
 @router.post("/posts", status_code=201, response_model=PostOut)
 def create_post(
     photos: list[UploadFile] = File(...),
-    place: str = Form(""),
+    place: str = Form("", max_length=200),
     impression: str = Form(""),
     highlights: str = Form(""),
     direction: str = Form(""),
@@ -138,7 +158,7 @@ def create_post(
                 models.Photo(
                     position=position,
                     filename=relative,
-                    original_name=upload.filename or "",
+                    original_name=(upload.filename or "")[:300],  # photos.original_name 길이
                     width=width,
                     height=height,
                     note=note,
@@ -262,10 +282,46 @@ def mark_published(post_id: int, session: Session = Depends(get_session)) -> mod
     return post
 
 
+@router.post("/posts/{post_id}/unpublish", response_model=PostOut)
+def unpublish(post_id: int, session: Session = Depends(get_session)) -> models.Post:
+    """올림 완료 표시를 취소하고 승인 상태로 되돌린다(잘못 눌렀을 때, 다시 복사해 올릴 때)."""
+    post = _get_post(post_id, session)
+    _require_status(post, models.PUBLISHED)
+    post.status = models.APPROVED
+    session.commit()
+    logger.info("post unpublished", extra={"job_id": post.id, "stage": "publish"})
+    return post
+
+
+@router.post("/posts/{post_id}/cancel", response_model=PostOut)
+def cancel(post_id: int, session: Session = Depends(get_session)) -> models.Post:
+    """대기 중이거나 작성 중인 글의 작성을 취소한다.
+
+    이미 초안이 있으면(수정 요청, 다시 쓰기) 그 초안으로 돌아가고, 없으면 실패로 둔다.
+    워커가 이미 쓰고 있어도 상태는 바로 바꾼다. 워커는 끝난 뒤 상태가 바뀐 것을 보고 결과를 버린다.
+    """
+    post = _get_post(post_id, session, lock=True)
+    _require_status(post, models.QUEUED, models.GENERATING)
+    post.status = models.DRAFT if post.body.strip() else models.FAILED
+    post.error = CANCELLED_MESSAGE
+    post.revision_instruction = ""
+    post.revision_target = ""
+    # 요청 때 보관한 이전 버전이 지금과 같으면 되돌려도 바뀌는 게 없으므로 비운다(can_undo false)
+    if (post.prev_title, post.prev_body, list(post.prev_tags or [])) == (post.title, post.body, list(post.tags or [])):
+        post.prev_title, post.prev_body, post.prev_tags = "", "", []
+    session.commit()
+    logger.info("generation cancelled", extra={"job_id": post.id, "stage": "cancel"})
+    return post
+
+
 @router.delete("/posts/{post_id}", status_code=204)
 def delete_post(post_id: int, session: Session = Depends(get_session)) -> None:
-    post = _get_post(post_id, session)
-    _require_status(post, models.DRAFT, models.FAILED, models.APPROVED, models.PUBLISHED)
+    """글과 사진을 지운다. 작성 중인 글은 먼저 작성을 취소해야 한다.
+
+    대기 중인 글은 지울 수 있다. 행을 잠근 채 상태를 확인하므로 워커가 그사이 집어가지 못한다.
+    """
+    post = _get_post(post_id, session, lock=True)
+    _require_status(post, models.QUEUED, models.DRAFT, models.FAILED, models.APPROVED, models.PUBLISHED)
     session.delete(post)
     session.commit()
     shutil.rmtree(_upload_root() / str(post_id), ignore_errors=True)
@@ -317,9 +373,11 @@ def create_reference(data: ReferenceIn, session: Session = Depends(get_session))
         ref = references.fetch(data.url)
     except references.ReferenceError_ as exc:
         raise HTTPException(400, str(exc))
+    if len(ref.url) > 300:  # reference_styles.url 길이
+        raise HTTPException(400, "글 주소가 너무 깁니다. 다른 글 주소를 넣어 주세요")
     if session.scalars(select(models.ReferenceStyle).where(models.ReferenceStyle.url == ref.url)).first():
         raise HTTPException(409, "이미 등록한 글입니다")
-    item = models.ReferenceStyle(url=ref.url, title=ref.title, skeleton=ref.skeleton)
+    item = models.ReferenceStyle(url=ref.url, title=ref.title[:200], skeleton=ref.skeleton)
     session.add(item)
     session.commit()
     logger.info("reference added", extra={"stage": "reference"})

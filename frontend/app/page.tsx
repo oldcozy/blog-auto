@@ -3,42 +3,50 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 
-import { api, isWorking, STATUS_LABEL, type Post } from "@/lib/api";
+import { WorkerNotice } from "@/components/WorkerNotice";
+import { api, isWorking, STATUS_LABEL, type Post, type WorkerStatus } from "@/lib/api";
+import { startPolling } from "@/lib/poll";
 
 const REFRESH_MS = 4000;
 
 export default function Home() {
   const [posts, setPosts] = useState<Post[] | null>(null);
   const [error, setError] = useState("");
+  const [worker, setWorker] = useState<WorkerStatus | null>(null);
 
   useEffect(() => {
-    let timer: ReturnType<typeof setTimeout>;
     let cancelled = false;
-
-    const load = async () => {
-      try {
-        const data = await api.listPosts();
-        if (cancelled) return;
-        setPosts(data);
-        setError("");
-        // 작성 중인 글이 있으면 끝날 때까지 주기적으로 새로 읽는다
-        if (data.some((post) => isWorking(post.status))) timer = setTimeout(load, REFRESH_MS);
-      } catch (e) {
-        if (!cancelled) setError((e as Error).message);
-      }
-    };
-    load();
+    // 작성 중인 글이 있으면 끝날 때까지 주기적으로 새로 읽는다. 못 읽어도 간격을 늘려 계속 시도한다
+    const stop = startPolling(async () => {
+      const [data, workerStatus] = await Promise.all([
+        api.listPosts().catch((e: Error) => {
+          if (!cancelled) setError(e.message);
+          throw e;
+        }),
+        api.workerStatus(),
+      ]);
+      if (cancelled) return false;
+      setPosts(data);
+      setWorker(workerStatus);
+      setError("");
+      return data.some((post) => isWorking(post.status));
+    }, REFRESH_MS);
 
     return () => {
       cancelled = true;
-      clearTimeout(timer);
+      stop();
     };
   }, []);
 
   return (
     <main>
       <h1>내 글</h1>
-      {error && <p className="notice error">{error}</p>}
+      <WorkerNotice worker={worker} />
+      {error && (
+        <p className="notice error">
+          {error} 다시 연결하는 중…
+        </p>
+      )}
       {!error && posts === null && <p className="muted">불러오는 중…</p>}
       {posts?.length === 0 && (
         <div className="card">

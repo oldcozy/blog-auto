@@ -365,3 +365,34 @@ textarea:focus-visible,
   border-color: var(--accent);
   color: var(--accent);
 }
+
+/* 눈에 띄지만 과하지 않은 안내(다시 쓰기 실패, 오래 걸림, 워커 상태) */
+.notice.warn {
+  background: var(--warn-bg);
+  color: var(--warn-text);
+  overflow-wrap: anywhere;
+}
+
+.notice-row {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+}
+
+.notice-row > p {
+  flex: 1;
+  margin: 0;
+  min-width: 0;
+}
+
+.notice-close {
+  flex: none;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 14px;
+  padding: 0 4px;
+  cursor: pointer;
+  text-decoration: underline;
+}

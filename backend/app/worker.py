@@ -4,18 +4,24 @@
 """
 
 import logging
+import threading
 import time
 from pathlib import Path
 
 from sqlalchemy import func, select, update
 
-from app import models
-from app.ai import AIError, Draft, Memo, Ratings, Revision, StoreInfo, get_provider
+from app import models, worker_state
+from app.ai import AIAuthError, AIError, AIQuotaError, Draft, Memo, Ratings, Revision, StoreInfo, get_provider
 from app.config import get_settings
 from app.db import SessionLocal, init_db
 from app.logging_config import setup_logging
 
 POLL_SECONDS = 3
+# 워커 상태 기록 간격. worker_state.ALIVE_SECONDS(30초)보다 충분히 짧아야 한다
+BEAT_SECONDS = 10
+# 로그인 만료, 사용 한도 초과 때 대기열을 쉬는 시간(초). 테스트에서 줄일 수 있게 모듈 값으로 둔다
+AUTH_PAUSE_SECONDS = 60
+QUOTA_PAUSE_SECONDS = 300
 
 settings = get_settings()
 logger = logging.getLogger("worker")
@@ -92,6 +98,61 @@ def _finish_revision(post: models.Post, status: str, error: str) -> None:
     post.revision_target = ""
 
 
+def _friendly(exc: Exception) -> str:
+    """화면에 보일 오류 문구. AIError는 이미 쉬운 문구로 만들어져 있다."""
+    if isinstance(exc, AIError):
+        return str(exc)
+    return f"예상하지 못한 오류로 글을 쓰지 못했어요. 다시 시도해 주세요. (원문: {exc})"
+
+
+def _still_generating(session, post_id: int, log: dict) -> models.Post | None:
+    """AI 호출이 끝난 뒤 글을 새로 읽는다. 그사이 취소(상태 변경)되거나 삭제됐으면 None.
+
+    행을 잠가(Postgres) 결과를 쓰는 동안 취소 요청이 끼어들지 못하게 한다.
+    """
+    post = session.get(models.Post, post_id, with_for_update=True, populate_existing=True)
+    if post is None:
+        logger.info("post deleted while generating, result dropped", extra=log)
+        return None
+    if post.status != models.GENERATING:
+        logger.info("post became %s while generating, result dropped", post.status, extra=log)
+        return None
+    return post
+
+
+class _Heartbeat:
+    """긴 AI 호출 동안 별도 스레드에서 주기적으로 '작성 중'을 기록해 워커가 살아 있는 것으로 보이게 한다."""
+
+    def __init__(self, post_id: int):
+        self.post_id = post_id
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="heartbeat", daemon=True)
+
+    def _run(self) -> None:
+        while not self._stop.wait(BEAT_SECONDS):
+            worker_state.beat(models.WORKER_WORKING, post_id=self.post_id)
+
+    def __enter__(self) -> "_Heartbeat":
+        worker_state.beat(models.WORKER_WORKING, post_id=self.post_id)
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self._stop.set()
+        self._thread.join(timeout=BEAT_SECONDS)
+
+
+def _pause(seconds: float, message: str) -> None:
+    """대기열을 잠시 멈춘다. 기다리는 동안에도 상태를 기록해 화면에 '일시 정지'로 보이게 한다."""
+    deadline = time.monotonic() + seconds
+    while True:
+        worker_state.beat(models.WORKER_PAUSED, message)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return
+        time.sleep(min(BEAT_SECONDS, remaining))
+
+
 def process_one() -> bool:
     """대기 글 하나를 처리한다. 처리할 글이 없으면 False."""
     post_id = _claim_next()
@@ -102,8 +163,12 @@ def process_one() -> bool:
     logger.info("generation started", extra=log)
     started = time.monotonic()
 
+    # 1) 필요한 값만 읽고 세션을 닫는다. 긴 AI 호출 동안 트랜잭션을 열어 두지 않고,
+    #    호출 뒤에는 글을 새로 읽어 그사이 취소·삭제됐는지 확인한다.
     with SessionLocal() as session:
         post = session.get(models.Post, post_id)
+        if post is None:
+            return True
         memo = Memo(
             place=post.place,
             impression=post.impression,
@@ -119,6 +184,7 @@ def process_one() -> bool:
         )
         ref = _pick_reference(session, post.decor_style, post.reference_title if post.revision_instruction else "", log)
         memo.reference_skeleton = ref.skeleton if ref else ""
+        ref_title = (ref.title if ref else "")[:REFERENCE_TITLE_MAX]
         photo_paths = [Path(settings.upload_dir) / photo.filename for photo in post.photos]
         style_samples = list(session.scalars(select(models.StyleSample.body).order_by(models.StyleSample.id)))
         revision = (
@@ -130,8 +196,13 @@ def process_one() -> bool:
             if post.revision_instruction
             else None
         )
-        if revision:
-            log["stage"] = "revise"
+    if revision:
+        log["stage"] = "revise"
+
+    # 2) AI 호출
+    draft: Draft | None = None
+    failure: Exception | None = None
+    with _Heartbeat(post_id):
         try:
             provider = get_provider()
             if revision:
@@ -139,40 +210,59 @@ def process_one() -> bool:
             else:
                 draft = provider.generate(memo, photo_paths, style_samples)
         except Exception as exc:
-            message = str(exc) if isinstance(exc, AIError) else f"예상하지 못한 오류: {exc}"
+            failure = exc
+
+    # 3) 결과 쓰기
+    pause: tuple[float, str] | None = None
+    with SessionLocal() as session:
+        post = _still_generating(session, post_id, log)
+        if post is None:
+            return True
+        if isinstance(failure, (AIAuthError, AIQuotaError)):
+            # 글 탓이 아니므로 실패로 만들지 않는다. 요청 내용(수정 요청 등)은 그대로 둔 채 대기열로 돌리고 쉰다.
+            post.status = models.QUEUED
+            post.error = str(failure)
+            wait = AUTH_PAUSE_SECONDS if isinstance(failure, AIAuthError) else QUOTA_PAUSE_SECONDS
+            pause = (wait, str(failure))
+            logger.warning("%s paused for %ss: %s", log["stage"], wait, type(failure).__name__, extra=log)
+        elif failure is not None:
+            message = _friendly(failure)
             if revision:
                 # 수정 요청이 실패하면 지금 초안은 그대로 두고 오류만 알린다
                 _finish_revision(post, models.DRAFT, f"수정 요청을 처리하지 못했습니다: {message}")
+            elif post.body.strip():
+                # 메모 고쳐서 다시 쓰기가 실패해도 기존 초안(제목, 본문, 태그)은 남긴다
+                _finish_revision(post, models.DRAFT, f"다시 쓰기를 하지 못했습니다: {message}")
             else:
                 post.status = models.FAILED
                 post.error = message
-            session.commit()
-            if isinstance(exc, AIError):
-                logger.error("%s failed: %s", log["stage"], exc, extra=log)
+            if isinstance(failure, AIError):
+                logger.error("%s failed: %s", log["stage"], failure, extra=log)
             else:
-                logger.exception("%s crashed", log["stage"], extra=log)
-            return True
-
-        if revision and not revision.whole:
+                logger.error("%s crashed", log["stage"], exc_info=failure, extra=log)
+        elif revision and not revision.whole:
             replacement = draft.body.strip()
             if revision.target not in post.body or not replacement:
                 _finish_revision(post, models.DRAFT, "고칠 부분을 본문에서 찾지 못해 반영하지 못했습니다. 다시 요청해 주세요.")
-                session.commit()
                 logger.error("revision target missing", extra=log)
-                return True
-            post.body = _with_all_photo_markers(post.body.replace(revision.target, replacement, 1), len(post.photos))
+            else:
+                post.body = _with_all_photo_markers(post.body.replace(revision.target, replacement, 1), len(post.photos))
+                _finish_revision(post, models.DRAFT, "")
         else:
             post.title = draft.title
             post.body = _with_all_photo_markers(draft.body, len(post.photos))
-            post.reference_title = (ref.title if ref else "")[:REFERENCE_TITLE_MAX]
+            post.reference_title = ref_title
             post.tags = draft.tags
             if len(draft.captions) == len(post.photos):
                 for photo, caption in zip(post.photos, draft.captions):
                     photo.caption = caption
-        _finish_revision(post, models.DRAFT, "")
+            _finish_revision(post, models.DRAFT, "")
         session.commit()
 
-    logger.info("%s finished in %.0fs", log["stage"], time.monotonic() - started, extra=log)
+    if pause:
+        _pause(*pause)
+    elif failure is None:
+        logger.info("%s finished in %.0fs", log["stage"], time.monotonic() - started, extra=log)
     return True
 
 
@@ -181,10 +271,16 @@ def main() -> None:
     init_db()
     recover_interrupted()
     logger.info("worker started (provider=%s)", settings.ai_provider)
+    last_idle_beat = float("-inf")
     while True:
         try:
-            if not process_one():
-                time.sleep(POLL_SECONDS)
+            if process_one():
+                last_idle_beat = float("-inf")  # 일을 마치면 다음 빈 차례에 바로 '대기 중'을 기록한다
+                continue
+            if time.monotonic() - last_idle_beat >= BEAT_SECONDS:
+                worker_state.beat(models.WORKER_IDLE)
+                last_idle_beat = time.monotonic()
+            time.sleep(POLL_SECONDS)
         except Exception:
             # DB 일시 장애 등. 잠시 쉬고 계속한다.
             logger.exception("worker loop error")
@@ -193,3 +289,5 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
+

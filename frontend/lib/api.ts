@@ -115,6 +115,22 @@ export const STATUS_LABEL: Record<PostStatus, string> = {
   published: "발행 완료",
 };
 
+/** 글을 쓰는 프로그램(워커) 상태. alive는 마지막 신호가 30초 이내인지. */
+export type WorkerStatus = {
+  alive: boolean;
+  state: "idle" | "working" | "paused" | "unknown";
+  message: string; // paused일 때 쉬운 이유(예: Codex 로그인이 풀림)
+  post_id: number | null;
+  last_seen_at: string | null;
+};
+
+export type AppStatus = {
+  backend: string;
+  db: string;
+  ai_provider: string;
+  worker?: WorkerStatus; // 예전 백엔드 응답에는 없다
+};
+
 export const isWorking = (status: PostStatus) => status === "queued" || status === "generating";
 
 export function loginDestination(): string {
@@ -129,6 +145,40 @@ export function returnDestination(value: string | null): string {
   } catch {
     return "/";
   }
+}
+
+const FIELD_LABEL: Record<string, string> = {
+  title: "제목",
+  body: "본문",
+  tags: "태그",
+  place: "장소",
+  impression: "한 줄 감상",
+  highlights: "강조할 점",
+  direction: "글 방향",
+  store_name: "가게 이름",
+  store_address: "주소",
+  store_phone: "전화번호",
+  store_hours: "영업시간",
+  store_transit: "찾아가는 길",
+  store_parking: "주차",
+  instruction: "수정 요청",
+  target: "고른 부분",
+  url: "주소",
+  password: "비밀번호",
+};
+
+/** FastAPI 검증 오류 목록([{loc, msg, type}])을 쉬운 한국어 한 줄로 바꾼다. */
+function validationMessage(items: unknown[]): string {
+  const lines = items.map((item) => {
+    const { loc, type } = (item ?? {}) as { loc?: unknown[]; type?: string };
+    const key = Array.isArray(loc) ? loc.filter((part) => typeof part === "string").at(-1) : undefined;
+    const field = typeof key === "string" && FIELD_LABEL[key] ? `${FIELD_LABEL[key]}: ` : "";
+    if (type?.endsWith("too_long")) return `${field}입력한 내용이 너무 길어요.`;
+    if (type?.endsWith("too_short")) return `${field}입력한 내용이 너무 짧아요.`;
+    if (type === "missing") return `${field}빠진 입력이 있어요.`;
+    return `${field}입력한 내용을 확인해 주세요.`;
+  });
+  return [...new Set(lines)].join(" ") || "입력한 내용을 확인해 주세요.";
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -146,6 +196,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     try {
       const data = await res.json();
       if (typeof data.detail === "string") detail = data.detail;
+      else if (Array.isArray(data.detail)) detail = validationMessage(data.detail);
     } catch {
       // 본문이 JSON이 아니면 기본 메시지를 쓴다
     }
@@ -166,7 +217,16 @@ export const api = {
   session: () => request<{ authenticated: boolean; locked: boolean }>("/session", { cache: "no-store" }),
   login: (password: string) => request<void>("/login", json("POST", { password })),
   logout: () => request<void>("/logout", json("POST")),
-  listPosts: () => request<Post[]>("/posts"),
+  status: () => request<AppStatus>("/status", { cache: "no-store" }),
+  /** 워커 상태. 못 읽으면 null(화면에는 아무것도 안 보인다). */
+  workerStatus: async (): Promise<WorkerStatus | null> => {
+    try {
+      return (await request<AppStatus>("/status", { cache: "no-store" })).worker ?? null;
+    } catch {
+      return null;
+    }
+  },
+  listPosts:() => request<Post[]>("/posts"),
   getPost: (id: number) => request<Post>(`/posts/${id}`),
   createPost: (form: FormData) => request<Post>("/posts", { method: "POST", body: form }),
   updatePost: (id: number, changes: { title?: string; body?: string; tags?: string[] }) =>
@@ -179,6 +239,8 @@ export const api = {
   approve: (id: number) => request<Post>(`/posts/${id}/approve`, json("POST")),
   unapprove: (id: number) => request<Post>(`/posts/${id}/unapprove`, json("POST")),
   markPublished: (id: number) => request<Post>(`/posts/${id}/published`, json("POST")),
+  unpublish: (id: number) => request<Post>(`/posts/${id}/unpublish`, json("POST")),
+  cancel: (id: number) => request<Post>(`/posts/${id}/cancel`, json("POST")),
   deletePost: (id: number) => request<void>(`/posts/${id}`, json("DELETE")),
   listReferences: () => request<Reference[]>("/references"),
   createReference: (url: string) => request<Reference>("/references", json("POST", { url })),
