@@ -5,6 +5,9 @@ import type { NextConfig } from "next";
 const backendUrl = process.env.BACKEND_URL ?? "http://localhost:8000";
 
 const nextConfig: NextConfig = {
+  // 개발 서버는 localhost 밖의 주소에서 오는 요청을 막는다. 휴대폰 시험용 Tailscale 주소(*.ts.net)를 허용한다.
+  // 다른 주소가 필요하면 DEV_ALLOWED_ORIGINS에 쉼표로 적는다(운영 빌드에는 영향 없음).
+  allowedDevOrigins: (process.env.DEV_ALLOWED_ORIGINS ?? "**.ts.net").split(",").map((s) => s.trim()).filter(Boolean),
   async rewrites() {
     return [{ source: "/api/:path*", destination: `${backendUrl}/api/:path*` }];
   },
