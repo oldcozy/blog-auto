@@ -69,7 +69,7 @@ cd ..\frontend && npm install && npm run dev                  # 터미널 3
 
 ## 진행 상황 (2026-11-13)
 
-1. 뼈대 — 완료. **Docker 실행은 아직 한 번도 확인하지 못했다**(작성한 회사 PC에 Docker 없음).
+1. 뼈대 — 완료. 2026-11-13 회사 PC(WSL2 Ubuntu + Docker Engine)에서 `docker compose up --build`로 확인: 이미지 빌드, Postgres, 컨테이너 안 Codex 로그인(`--device-auth`)과 `codex exec`, 업로드부터 초안까지(사진 2장, 약 42초), 백엔드 코드 즉시 반영.
 2. 사진 업로드와 전처리 — 완료. 테스트로 확인.
 3. AI 초안 생성 — 완료. 회사 PC에서 Docker 없이 실제 Codex로 업로드부터 초안까지 확인(사진 2장, 약 32초, 토큰 약 2만).
 4. 미리보기, 수정, 승인 화면 — 완료. 브라우저에서 확인. 디자인은 기본 수준이며 frontend design 플러그인으로 다듬을 예정.
@@ -78,18 +78,16 @@ cd ..\frontend && npm install && npm run dev                  # 터미널 3
 6. 휴대폰 전체 흐름 테스트 — 아직.
 7. 서버 노트북 배포 — 아직(Tailscale, Caddy, Dozzle, Uptime Kuma, 백업은 별도 인프라 묶음으로 관리).
 
-### 집 개발 PC에서 이어서 할 일
+### 이어서 할 일
 
-- `docker compose up --build`로 전체 실행 확인. 특히 확인할 것:
-  - 백엔드 이미지의 Codex CLI 설치(Node를 node 이미지에서 복사하는 방식)와 컨테이너 안에서의 `codex login --device-auth`, `codex exec` 읽기 전용 샌드박스 동작
-  - Postgres에서의 동작(지금까지는 SQLite로만 확인)
-  - 코드 저장 시 즉시 반영(`WATCHFILES_FORCE_POLLING`, `WATCHPACK_POLLING`)
+- `docker compose up --build`로 집 PC에서도 실행되는지만 확인(코드 쪽은 회사 PC에서 확인 완료). 프런트 코드 즉시 반영은 아직 직접 확인 안 함.
 - 5단계 네이버 임시저장 자동화: Playwright로 구현. 사용자가 네이버에 직접 로그인한 브라우저 프로필을 재사용하고, 에디터 화면 구조는 로그인한 상태에서 직접 확인하며 만든다. 임시저장한 글이 휴대폰 네이버 앱에서도 보이는지 확인한다. 브라우저가 필요하므로 컨테이너 밖(호스트)에서 돌릴지 여부도 그때 정한다.
 - 본인 글 샘플을 받아 지시문에 반영(AI 글 느낌 줄이기).
 - 스키마 변경 관리(Alembic)는 테이블을 처음 바꿀 때 도입한다. 지금은 시작할 때 `create_all`만 한다.
 
 ## 작업 환경
 
-- 집 개발 데스크톱이 메인(RTX 5060 8GB, Docker 있음). 회사 PC에는 Docker가 없어 코드 작성과 개별 실행만 가능하다.
-- 회사 PC에는 실제 시크릿을 두지 않는다.
+- 집 개발 데스크톱(RTX 5060 8GB, Docker 있음)과 회사 PC를 같은 개발 환경으로 본다(2026-11-13 사용자 결정). 어느 쪽에서든 Docker 실행, 네이버 로그인, 자동화 작업을 한다.
+- 회사 PC: WSL2 Ubuntu 26.04 안에 Docker Engine(Docker Desktop 아님, 라이선스 때문). `wsl -d Ubuntu --cd /mnt/d/dev/blog-auto -- docker compose ...`로 실행한다. 열린 WSL 창이 없으면 Ubuntu가 꺼지므로 `%USERPROFILE%\.wslconfig`에 `instanceIdleTimeout=-1`, `vmIdleTimeout=-1`을 넣었다. Docker 볼륨은 C(SSD)에 있다.
+- 워커는 코드를 저장해도 자동 재시작되지 않는다. 워커 코드를 고치면 `docker compose restart worker`.
 - Claude Code 플러그인 context mode, frontend design을 PC마다 설치해서 쓴다.
