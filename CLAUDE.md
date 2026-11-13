@@ -23,7 +23,9 @@
 - `backend/app/routes.py` — `/api/*`. 업로드, 목록, 수정, 승인, 삭제, 사진 내려주기.
 - `backend/app/images.py` — 사진 전처리(회전 보정, 리사이즈, HEIC 변환, EXIF/GPS 제거).
 - `backend/app/worker.py` — 대기 글을 꺼내 초안을 만든다. 백엔드와 같은 이미지를 명령만 바꿔 쓴다.
-- `backend/app/ai/` — 제공자와 지시문(`base.py`의 `build_prompt`).
+- `backend/app/ai/` — 제공자와 지시문(`base.py`의 `build_prompt`). 문체 샘플(`style_samples` 테이블, 최대 5편, 편당 앞 2000자)이 있으면 기본 말투 규칙 대신 샘플 말투를 따르게 한다.
+- `frontend/app/style/` — 문체 샘플 관리 화면(`/style`).
+- `frontend/lib/clipboard.ts` — 복사. 본문은 HTML(소제목 굵게, 인라인 스타일)과 일반 글자를 함께 복사한다.
 - `frontend/` — Next.js. 브라우저의 `/api/*` 요청은 프런트가 백엔드로 넘긴다(`next.config.ts`).
 - `docker-compose.yml` — 서버에서도 그대로 쓰는 기본 구성. `docker-compose.override.yml` — 개발 전용(코드 즉시 반영).
 
@@ -71,7 +73,8 @@ cd ..\frontend && npm install && npm run dev                  # 터미널 3
 2. 사진 업로드와 전처리 — 완료. 테스트로 확인.
 3. AI 초안 생성 — 완료. 회사 PC에서 Docker 없이 실제 Codex로 업로드부터 초안까지 확인(사진 2장, 약 32초, 토큰 약 2만).
 4. 미리보기, 수정, 승인 화면 — 완료. 브라우저에서 확인. 디자인은 기본 수준이며 frontend design 플러그인으로 다듬을 예정.
-5. 네이버에 올리기 — **직접 붙여넣기 방식만 완료**(승인 화면의 제목/본문/태그 복사, 사진 저장). 임시저장 자동화는 미구현.
+   - 문체 샘플, 메모 고쳐서 다시 쓰기 화면 — 완료(fake 제공자로 브라우저 확인). 실제 샘플로 Codex 결과 말투는 아직 확인 안 함.
+5. 네이버에 올리기 — **직접 붙여넣기 방식만 완료**(승인 화면의 제목/본문/태그 복사, 사진 저장). 본문은 서식째 복사되며 클립보드 내용까지 확인했지만, **네이버 에디터에 실제로 붙여넣어 서식이 유지되는지는 미확인**. 임시저장 자동화는 미구현.
 6. 휴대폰 전체 흐름 테스트 — 아직.
 7. 서버 노트북 배포 — 아직(Tailscale, Caddy, Dozzle, Uptime Kuma, 백업은 별도 인프라 묶음으로 관리).
 

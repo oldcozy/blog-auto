@@ -23,9 +23,14 @@ export default function RootLayout({ children }: { children: ReactNode }) {
             <Link href="/" className="brand">
               blog-auto
             </Link>
-            <Link href="/new" className="btn primary">
-              새 글
-            </Link>
+            <nav className="topnav">
+              <Link href="/style" className="btn">
+                내 문체
+              </Link>
+              <Link href="/new" className="btn primary">
+                새 글
+              </Link>
+            </nav>
           </header>
           {children}
         </div>

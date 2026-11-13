@@ -33,6 +33,30 @@ export function BodyPreview({ body, photos }: { body: string; photos: Photo[] })
   );
 }
 
+const escapeHtml = (text: string) =>
+  text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+/**
+ * 네이버 에디터에 서식째 붙여넣을 HTML. 소제목은 굵고 큰 글씨, 문단은 <p>, 사진 자리는 (사진 N).
+ * 에디터가 제목 태그(h2, h3)를 버리더라도 남도록 글자 서식을 인라인 스타일로 직접 준다.
+ */
+export function bodyAsHtml(body: string): string {
+  return body
+    .split(/\n\s*\n/)
+    .map((block) => block.trim())
+    .filter(Boolean)
+    .map((block) => {
+      const marker = block.match(PHOTO_MARKER);
+      if (marker) return `<p>(사진 ${marker[1]})</p>`;
+      if (block.startsWith("#")) {
+        const heading = escapeHtml(block.replace(/^#+\s*/, ""));
+        return `<p><br></p><p><b><span style="font-size:19px;font-weight:bold">${heading}</span></b></p>`;
+      }
+      return `<p>${escapeHtml(block).replace(/\n/g, "<br>")}</p>`;
+    })
+    .join("");
+}
+
 /** 네이버 에디터에 붙여넣을 수 있게 마크다운 기호를 뺀 본문. 사진 자리는 (사진 N) 으로 남긴다. */
 export function bodyForPaste(body: string): string {
   return body

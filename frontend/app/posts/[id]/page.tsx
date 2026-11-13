@@ -1,10 +1,11 @@
 "use client";
 
 import { useParams, useRouter } from "next/navigation";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type ChangeEvent } from "react";
 
-import { BodyPreview, bodyForPaste } from "@/components/BodyPreview";
-import { api, isWorking, STATUS_LABEL, type Post } from "@/lib/api";
+import { BodyPreview, bodyAsHtml, bodyForPaste } from "@/components/BodyPreview";
+import { api, isWorking, STATUS_LABEL, type Memo, type Post } from "@/lib/api";
+import { copyRich, copyText } from "@/lib/clipboard";
 
 const REFRESH_MS = 3000;
 
@@ -23,6 +24,12 @@ export default function PostPage() {
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
   const [tags, setTags] = useState("");
+
+  // 다시 쓰기 전에 고치는 메모
+  const [editingMemo, setEditingMemo] = useState(false);
+  const [memo, setMemo] = useState<Memo>({ place: "", impression: "", highlights: "", direction: "" });
+  const setMemoField = (field: keyof Memo) => (e: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
+    setMemo((current) => ({ ...current, [field]: e.target.value }));
 
   const working = post ? isWorking(post.status) : false;
 
@@ -91,23 +98,26 @@ export default function PostPage() {
     }
   }
 
-  async function copy(label: string, text: string) {
+  function startMemoEditing() {
+    if (!post) return;
+    setMemo({ place: post.place, impression: post.impression, highlights: post.highlights, direction: post.direction });
+    setEditingMemo(true);
+  }
+
+  async function regenerateWithMemo() {
+    if (await run(() => api.regenerate(id, memo))) setEditingMemo(false);
+  }
+
+  async function copy(label: string, text: string, html?: string) {
     try {
-      if (navigator.clipboard) {
-        await navigator.clipboard.writeText(text);
+      if (html === undefined) {
+        await copyText(text);
+        setCopied(`${label}을(를) 복사했습니다.`);
+      } else if (await copyRich(html, text)) {
+        setCopied(`${label}을(를) 서식과 함께 복사했습니다.`);
       } else {
-        // http 주소(같은 와이파이의 휴대폰 등)에서는 clipboard API가 없어 예전 방식으로 복사한다
-        const area = document.createElement("textarea");
-        area.value = text;
-        area.style.position = "fixed";
-        area.style.opacity = "0";
-        document.body.appendChild(area);
-        area.select();
-        const ok = document.execCommand("copy");
-        area.remove();
-        if (!ok) throw new Error("copy failed");
+        setCopied(`${label}을(를) 글자만 복사했습니다. 이 브라우저에서는 서식 복사가 되지 않습니다.`);
       }
-      setCopied(label);
     } catch {
       setError("복사하지 못했습니다. 수정 화면에서 글자를 길게 눌러 직접 복사해 주세요.");
     }
@@ -140,13 +150,49 @@ export default function PostPage() {
         </div>
       )}
 
-      {post.status === "failed" && (
+      {post.status === "failed" && !editingMemo && (
         <div className="card">
           <p>초안을 만들지 못했습니다.</p>
           <p className="notice error">{post.error}</p>
           <div className="actions">
             <button className="btn primary grow" disabled={busy} onClick={() => run(() => api.regenerate(id))}>
               다시 시도
+            </button>
+            <button className="btn grow" disabled={busy} onClick={startMemoEditing}>
+              메모 고쳐서 다시 시도
+            </button>
+          </div>
+        </div>
+      )}
+
+      {editingMemo && (post.status === "draft" || post.status === "failed") && (
+        <div className="card">
+          <h2 style={{ marginTop: 0 }}>메모 고쳐서 다시 쓰기</h2>
+          {post.status === "draft" && (
+            <p className="notice">지금 초안은 새 초안으로 바뀝니다. 직접 고친 내용도 함께 사라집니다.</p>
+          )}
+          <label htmlFor="memo-place">
+            장소 / 주제 <span className="hint">(예: 양평 한옥 카페)</span>
+          </label>
+          <input id="memo-place" type="text" maxLength={200} value={memo.place} onChange={setMemoField("place")} />
+          <label htmlFor="memo-impression">
+            한 줄 감상 <span className="hint">(무엇이 좋았는지, 누구와 갔는지)</span>
+          </label>
+          <textarea id="memo-impression" rows={2} value={memo.impression} onChange={setMemoField("impression")} />
+          <label htmlFor="memo-highlights">
+            강조할 점 <span className="hint">(꼭 들어가야 할 내용)</span>
+          </label>
+          <textarea id="memo-highlights" rows={2} value={memo.highlights} onChange={setMemoField("highlights")} />
+          <label htmlFor="memo-direction">
+            글 방향 <span className="hint">(예: 분위기 위주로 짧게)</span>
+          </label>
+          <input id="memo-direction" type="text" value={memo.direction} onChange={setMemoField("direction")} />
+          <div className="actions">
+            <button className="btn primary grow" disabled={busy} onClick={regenerateWithMemo}>
+              이 메모로 다시 쓰기
+            </button>
+            <button className="btn grow" disabled={busy} onClick={() => setEditingMemo(false)}>
+              취소
             </button>
           </div>
         </div>
@@ -189,7 +235,7 @@ export default function PostPage() {
         </div>
       )}
 
-      {post.status === "draft" && !editing && (
+      {post.status === "draft" && !editing && !editingMemo && (
         <div className="actions">
           <button className="btn primary grow" disabled={busy} onClick={() => run(() => api.approve(id))}>
             승인
@@ -197,7 +243,7 @@ export default function PostPage() {
           <button className="btn grow" disabled={busy} onClick={startEditing}>
             수정
           </button>
-          <button className="btn grow" disabled={busy} onClick={() => run(() => api.regenerate(id))}>
+          <button className="btn grow" disabled={busy} onClick={startMemoEditing}>
             다시 쓰기
           </button>
         </div>
@@ -207,20 +253,21 @@ export default function PostPage() {
         <div className="card">
           <h2 style={{ marginTop: 0 }}>네이버에 올리기</h2>
           <p className="muted">
-            네이버 블로그 글쓰기 화면에서 아래 내용을 순서대로 붙여넣으세요. 본문의 (사진 N) 자리에 해당 사진을 넣으면 됩니다.
+            네이버 블로그 글쓰기 화면에서 아래 내용을 순서대로 붙여넣으세요. 본문은 소제목과 문단 서식이 함께 복사됩니다. 본문의
+            (사진 N) 자리에 해당 사진을 넣으면 됩니다.
           </p>
           <div className="actions">
             <button className="btn grow" onClick={() => copy("제목", post.title)}>
               제목 복사
             </button>
-            <button className="btn grow" onClick={() => copy("본문", bodyForPaste(post.body))}>
+            <button className="btn grow" onClick={() => copy("본문", bodyForPaste(post.body), bodyAsHtml(post.body))}>
               본문 복사
             </button>
             <button className="btn grow" onClick={() => copy("태그", post.tags.map((tag) => `#${tag}`).join(" "))}>
               태그 복사
             </button>
           </div>
-          {copied && <p className="muted" role="status">{copied}을(를) 복사했습니다.</p>}
+          {copied && <p className="muted" role="status">{copied}</p>}
           <div className="thumbs">
             {post.photos.map((photo) => (
               <a key={photo.id} className="thumb" href={photo.url} download={`사진${photo.position}.jpg`}>

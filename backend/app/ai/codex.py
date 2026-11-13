@@ -27,7 +27,7 @@ OUTPUT_SCHEMA = {
 
 
 class CodexProvider:
-    def generate(self, memo: Memo, photos: list[Path]) -> Draft:
+    def generate(self, memo: Memo, photos: list[Path], style_samples: list[str]) -> Draft:
         settings = get_settings()
         exe = shutil.which(settings.codex_bin)
         if exe is None:
@@ -50,7 +50,7 @@ class CodexProvider:
             try:
                 proc = subprocess.run(
                     cmd,
-                    input=build_prompt(memo, len(photos)),
+                    input=build_prompt(memo, len(photos), style_samples),
                     capture_output=True,
                     text=True,
                     encoding="utf-8",

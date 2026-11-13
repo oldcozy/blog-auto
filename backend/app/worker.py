@@ -69,8 +69,9 @@ def process_one() -> bool:
         post = session.get(models.Post, post_id)
         memo = Memo(post.place, post.impression, post.highlights, post.direction)
         photo_paths = [Path(settings.upload_dir) / photo.filename for photo in post.photos]
+        style_samples = list(session.scalars(select(models.StyleSample.body).order_by(models.StyleSample.id)))
         try:
-            draft = get_provider().generate(memo, photo_paths)
+            draft = get_provider().generate(memo, photo_paths, style_samples)
         except AIError as exc:
             post.status = models.FAILED
             post.error = str(exc)

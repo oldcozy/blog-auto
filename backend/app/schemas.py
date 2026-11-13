@@ -1,6 +1,13 @@
 from datetime import datetime, timezone
 
-from pydantic import BaseModel, ConfigDict, computed_field, field_serializer
+from pydantic import BaseModel, ConfigDict, Field, computed_field, field_serializer, field_validator
+
+
+def _as_utc_iso(value: datetime) -> str:
+    # SQLite는 시간대 정보를 버리므로 UTC로 간주한다
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value.isoformat()
 
 
 class PhotoOut(BaseModel):
@@ -37,10 +44,7 @@ class PostOut(BaseModel):
 
     @field_serializer("created_at", "updated_at")
     def _as_utc(self, value: datetime) -> str:
-        # SQLite는 시간대 정보를 버리므로 UTC로 간주한다
-        if value.tzinfo is None:
-            value = value.replace(tzinfo=timezone.utc)
-        return value.isoformat()
+        return _as_utc_iso(value)
 
 
 class PostUpdate(BaseModel):
@@ -54,3 +58,26 @@ class MemoUpdate(BaseModel):
     impression: str | None = None
     highlights: str | None = None
     direction: str | None = None
+
+
+class StyleSampleIn(BaseModel):
+    title: str = Field("", max_length=200)
+    body: str = Field(max_length=20000)
+
+    @field_validator("title", "body")
+    @classmethod
+    def _strip(cls, value: str) -> str:
+        return value.strip()
+
+
+class StyleSampleOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    title: str
+    body: str
+    created_at: datetime
+
+    @field_serializer("created_at")
+    def _as_utc(self, value: datetime) -> str:
+        return _as_utc_iso(value)

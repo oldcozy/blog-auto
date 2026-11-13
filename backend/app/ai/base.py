@@ -24,10 +24,32 @@ class Draft:
 
 
 class Provider(Protocol):
-    def generate(self, memo: Memo, photos: list[Path]) -> Draft: ...
+    def generate(self, memo: Memo, photos: list[Path], style_samples: list[str]) -> Draft: ...
 
 
-def build_prompt(memo: Memo, photo_count: int) -> str:
+# 샘플 한 편에서 지시문에 넣는 최대 글자 수. 말투를 파악하기에 충분하고 토큰을 과하게 쓰지 않는 길이.
+STYLE_SAMPLE_MAX_CHARS = 2000
+
+DEFAULT_TONE_RULE = (
+    "- 1인칭, 편안한 존댓말. 문장 끝을 '~했어요'로만 반복하지 말고 길이와 어미를 섞어. 광고 문구나 과장된 감탄은 피해."
+)
+SAMPLE_TONE_RULE = (
+    "- [문체 샘플]은 블로그 주인이 직접 쓴 글이야. 말투, 어미, 문장 길이, 문단 호흡, 이모티콘이나 줄임말을 쓰는 정도를 "
+    "샘플과 같게 맞춰. 샘플에서 가져올 것은 문체뿐이야. 샘플에 나오는 장소, 사건, 표현을 이번 글의 내용으로 옮기지 마."
+)
+
+
+def _style_section(style_samples: list[str]) -> str:
+    samples = [sample.strip()[:STYLE_SAMPLE_MAX_CHARS] for sample in style_samples if sample.strip()]
+    if not samples:
+        return ""
+    parts = [f"<샘플{i}>\n{sample}\n</샘플{i}>" for i, sample in enumerate(samples, start=1)]
+    return "[문체 샘플]\n" + "\n\n".join(parts) + "\n\n"
+
+
+def build_prompt(memo: Memo, photo_count: int, style_samples: list[str] | None = None) -> str:
+    style_section = _style_section(style_samples or [])
+    tone_rule = SAMPLE_TONE_RULE if style_section else DEFAULT_TONE_RULE
     lines = []
     if memo.place:
         lines.append(f"- 장소/주제: {memo.place}")
@@ -45,11 +67,11 @@ def build_prompt(memo: Memo, photo_count: int) -> str:
 [메모]
 {memo_text}
 
-[규칙]
+{style_section}[규칙]
 - 명령 실행이나 파일 수정은 하지 말고 결과만 출력해.
 - 메모에 적힌 내용과 사진에서 실제로 보이는 것만 근거로 써. 가격, 영업시간, 주소, 날짜처럼 메모와 사진으로 알 수 없는 사실은 지어내지 마.
 - 메모의 감상과 강조할 점을 글의 중심으로 삼고, 사진 묘사는 그것을 뒷받침하는 정도로만 써.
-- 1인칭, 편안한 존댓말. 문장 끝을 '~했어요'로만 반복하지 말고 길이와 어미를 섞어. 광고 문구나 과장된 감탄은 피해.
+{tone_rule}
 - body: 800~1200자, 마크다운. 소제목(##) 2~3개. 사진이 들어갈 자리에 {markers} 를 각각 한 번씩, 한 줄에 단독으로 넣어.
 - title: 검색에 걸릴 만한 자연스러운 제목 1개
 - tags: 5~8개, '#' 없이

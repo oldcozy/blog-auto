@@ -11,10 +11,12 @@ from app import models
 from app.config import get_settings
 from app.db import check_db, get_session
 from app.images import InvalidImage, process_image
-from app.schemas import MemoUpdate, PostOut, PostUpdate
+from app.schemas import MemoUpdate, PostOut, PostUpdate, StyleSampleIn, StyleSampleOut
 
 MAX_PHOTOS = 20
 MAX_PHOTO_BYTES = 25 * 1024 * 1024
+MAX_STYLE_SAMPLES = 5
+MIN_STYLE_SAMPLE_CHARS = 100
 
 settings = get_settings()
 logger = logging.getLogger("app")
@@ -177,6 +179,34 @@ def delete_post(post_id: int, session: Session = Depends(get_session)) -> None:
     session.delete(post)
     session.commit()
     shutil.rmtree(_upload_root() / str(post_id), ignore_errors=True)
+
+
+@router.get("/style-samples", response_model=list[StyleSampleOut])
+def list_style_samples(session: Session = Depends(get_session)) -> list[models.StyleSample]:
+    return list(session.scalars(select(models.StyleSample).order_by(models.StyleSample.id)))
+
+
+@router.post("/style-samples", status_code=201, response_model=StyleSampleOut)
+def create_style_sample(sample: StyleSampleIn, session: Session = Depends(get_session)) -> models.StyleSample:
+    """사용자가 직접 쓴 글을 문체 샘플로 저장한다. 이후 만드는 초안부터 반영된다."""
+    if len(sample.body) < MIN_STYLE_SAMPLE_CHARS:
+        raise HTTPException(400, f"말투를 알 수 있도록 {MIN_STYLE_SAMPLE_CHARS}자 이상 넣어 주세요")
+    count = len(session.scalars(select(models.StyleSample.id)).all())
+    if count >= MAX_STYLE_SAMPLES:
+        raise HTTPException(400, f"문체 샘플은 {MAX_STYLE_SAMPLES}편까지 저장할 수 있습니다. 하나를 지운 뒤 추가하세요")
+    row = models.StyleSample(title=sample.title, body=sample.body)
+    session.add(row)
+    session.commit()
+    return row
+
+
+@router.delete("/style-samples/{sample_id}", status_code=204)
+def delete_style_sample(sample_id: int, session: Session = Depends(get_session)) -> None:
+    row = session.get(models.StyleSample, sample_id)
+    if row is None:
+        raise HTTPException(404, "문체 샘플을 찾을 수 없습니다")
+    session.delete(row)
+    session.commit()
 
 
 @router.get("/photos/{photo_id}")

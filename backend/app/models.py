@@ -44,6 +44,17 @@ class Post(Base):
     )
 
 
+class StyleSample(Base):
+    """사용자가 직접 쓴 글. 초안을 쓸 때 말투를 따라 하도록 지시문에 넣는다."""
+
+    __tablename__ = "style_samples"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    title: Mapped[str] = mapped_column(String(200), default="")
+    body: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
 class Photo(Base):
     __tablename__ = "photos"
 

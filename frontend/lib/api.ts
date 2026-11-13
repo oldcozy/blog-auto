@@ -25,6 +25,15 @@ export type Post = {
   photos: Photo[];
 };
 
+export type Memo = Pick<Post, "place" | "impression" | "highlights" | "direction">;
+
+export type StyleSample = {
+  id: number;
+  title: string;
+  body: string;
+  created_at: string;
+};
+
 export const STATUS_LABEL: Record<PostStatus, string> = {
   queued: "대기 중",
   generating: "작성 중",
@@ -68,10 +77,14 @@ export const api = {
   createPost: (form: FormData) => request<Post>("/posts", { method: "POST", body: form }),
   updatePost: (id: number, changes: { title?: string; body?: string; tags?: string[] }) =>
     request<Post>(`/posts/${id}`, json("PATCH", changes)),
-  regenerate: (id: number, memo?: Partial<Pick<Post, "place" | "impression" | "highlights" | "direction">>) =>
+  regenerate: (id: number, memo?: Partial<Memo>) =>
     request<Post>(`/posts/${id}/regenerate`, json("POST", memo ?? {})),
   approve: (id: number) => request<Post>(`/posts/${id}/approve`, json("POST")),
   unapprove: (id: number) => request<Post>(`/posts/${id}/unapprove`, json("POST")),
   markPublished: (id: number) => request<Post>(`/posts/${id}/published`, json("POST")),
   deletePost: (id: number) => request<void>(`/posts/${id}`, json("DELETE")),
+  listStyleSamples: () => request<StyleSample[]>("/style-samples"),
+  createStyleSample: (sample: { title: string; body: string }) =>
+    request<StyleSample>("/style-samples", json("POST", sample)),
+  deleteStyleSample: (id: number) => request<void>(`/style-samples/${id}`, json("DELETE")),
 };

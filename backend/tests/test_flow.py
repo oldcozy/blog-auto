@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from app import worker
+from app.ai.base import Memo, build_prompt
 from app.config import get_settings
 from app.images import InvalidImage, process_image
 from app.main import app
@@ -98,6 +99,44 @@ def test_regenerate_requeues_with_updated_memo(client: TestClient):
     assert again["status"] == "queued" and again["place"] == "바닷가"
     worker.process_one()
     assert "바닷가" in client.get(f"/api/posts/{created['id']}").json()["title"]
+
+
+def test_style_samples_are_stored_and_used_in_draft(client: TestClient):
+    assert client.post("/api/style-samples", json={"body": "너무 짧음"}).status_code == 400
+
+    sample = client.post("/api/style-samples", json={"title": "지난 글", "body": "주말에 다녀왔는데요, 진짜 좋았음. " * 10})
+    assert sample.status_code == 201, sample.text
+    sample_id = sample.json()["id"]
+    assert [s["id"] for s in client.get("/api/style-samples").json()] == [sample_id]
+
+    created = client.post("/api/posts", files=[("photos", ("a.jpg", _jpeg((800, 600)), "image/jpeg"))]).json()
+    worker.process_one()
+    assert "문체 샘플 1편" in client.get(f"/api/posts/{created['id']}").json()["body"]
+
+    assert client.delete(f"/api/style-samples/{sample_id}").status_code == 204
+    assert client.get("/api/style-samples").json() == []
+    assert client.delete(f"/api/style-samples/{sample_id}").status_code == 404
+
+
+def test_style_sample_count_is_limited(client: TestClient):
+    ids = []
+    for _ in range(5):
+        ids.append(client.post("/api/style-samples", json={"body": "가" * 100}).json()["id"])
+    assert client.post("/api/style-samples", json={"body": "가" * 100}).status_code == 400
+    for sample_id in ids:
+        client.delete(f"/api/style-samples/{sample_id}")
+
+
+def test_prompt_uses_samples_for_tone_only_when_present():
+    memo = Memo("호수 공원", "", "", "")
+    plain = build_prompt(memo, 1)
+    assert "[문체 샘플]" not in plain and "편안한 존댓말" in plain
+
+    styled = build_prompt(memo, 1, ["내 말투 글", "   ", "긴 글" * 2000])
+    assert "<샘플1>\n내 말투 글\n</샘플1>" in styled
+    assert "<샘플3>" not in styled  # 빈 샘플은 뺀다
+    assert "편안한 존댓말" not in styled  # 기본 말투 규칙 대신 샘플을 따른다
+    assert len(styled) < len(plain) + 2500  # 긴 샘플은 잘라서 넣는다
 
 
 def test_missing_photo_markers_are_appended():

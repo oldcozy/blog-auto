@@ -71,6 +71,21 @@ a {
   text-decoration: none;
 }
 
+.topnav {
+  display: flex;
+  gap: 8px;
+}
+
+.sample-body {
+  margin: 8px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  color: var(--muted);
+  max-height: 7.5em;
+  overflow: hidden;
+}
+
 h1 {
   font-size: 22px;
   margin: 8px 0 16px;
