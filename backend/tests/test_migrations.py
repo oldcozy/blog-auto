@@ -113,3 +113,109 @@ def test_migrations_match_models(tmp_path: Path):
     init_db(engine)
     with engine.connect() as conn:
         assert compare_metadata(MigrationContext.configure(conn), Base.metadata) == []
+
+
+def test_reference_title_migration_upgrades_and_downgrades(tmp_path: Path):
+    """0007: posts.reference_title 추가(기존 행은 빈 문자열)와 되돌리기."""
+    engine = create_engine(f"sqlite:///{tmp_path / 'ref.db'}")
+    config = Config(str(ALEMBIC_INI))
+    config.attributes["from_app"] = True
+
+    def _post_columns() -> set[str]:
+        return {column["name"] for column in inspect(engine).get_columns("posts")}
+
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.upgrade(config, "0006")
+        conn.execute(
+            text(
+                "INSERT INTO posts (id, status, place, impression, highlights, direction, title, body, tags, error,"
+                " created_at, updated_at) VALUES (1, 'draft', '', '', '', '', '옛 글', '', '[]', '',"
+                " '2026-11-01 00:00:00', '2026-11-01 00:00:00')"
+            )
+        )
+    assert "reference_title" not in _post_columns()
+
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.upgrade(config, "0007")
+    assert "reference_title" in _post_columns()
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT reference_title FROM posts WHERE id = 1")).scalar_one() == ""
+
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.downgrade(config, "0006")
+    assert "reference_title" not in _post_columns()
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT title FROM posts WHERE id = 1")).scalar_one() == "옛 글"
+
+
+def test_worker_state_migration_upgrades_and_downgrades(tmp_path: Path):
+    """0008: worker_state 테이블 추가와 되돌리기."""
+    engine = create_engine(f"sqlite:///{tmp_path / 'worker.db'}")
+    config = Config(str(ALEMBIC_INI))
+    config.attributes["from_app"] = True
+
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.upgrade(config, "0007")
+    assert "worker_state" not in inspect(engine).get_table_names()
+
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.upgrade(config, "0008")
+    columns = {column["name"] for column in inspect(engine).get_columns("worker_state")}
+    assert columns == {"id", "last_seen_at", "state", "message", "post_id"}
+    with engine.begin() as conn:
+        conn.execute(text("INSERT INTO worker_state (id, last_seen_at) VALUES (1, '2026-11-13 00:00:00')"))
+        row = conn.execute(text("SELECT state, message, post_id FROM worker_state")).one()
+    assert tuple(row) == ("idle", "", None)
+
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.downgrade(config, "0007")
+    assert "worker_state" not in inspect(engine).get_table_names()
+
+
+def test_post_versions_migration_upgrades_and_downgrades(tmp_path: Path):
+    """0009: post_versions 테이블(posts 외래 키, post_id 인덱스) 추가와 되돌리기. 기존 글은 그대로."""
+    engine = create_engine(f"sqlite:///{tmp_path / 'versions.db'}")
+    config = Config(str(ALEMBIC_INI))
+    config.attributes["from_app"] = True
+
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.upgrade(config, "0008")
+        conn.execute(
+            text(
+                "INSERT INTO posts (id, status, place, impression, highlights, direction, title, body, tags, error,"
+                " created_at, updated_at) VALUES (1, 'draft', '', '', '', '', '옛 글', '본문', '[]', '',"
+                " '2026-11-01 00:00:00', '2026-11-01 00:00:00')"
+            )
+        )
+    assert "post_versions" not in inspect(engine).get_table_names()
+
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.upgrade(config, "0009")
+    inspector = inspect(engine)
+    columns = {column["name"] for column in inspector.get_columns("post_versions")}
+    assert columns == {"id", "post_id", "title", "body", "tags", "reason", "created_at"}
+    assert [fk["referred_table"] for fk in inspector.get_foreign_keys("post_versions")] == ["posts"]
+    assert inspector.get_foreign_keys("post_versions")[0]["options"].get("ondelete") == "CASCADE"
+    assert {ix["name"] for ix in inspector.get_indexes("post_versions")} == {"ix_post_versions_post_id"}
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO post_versions (post_id, title, body, tags, reason, created_at)"
+                " VALUES (1, '옛 글', '본문', '[]', '직접 수정 전', '2026-11-13 00:00:00')"
+            )
+        )
+
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.downgrade(config, "0008")
+    assert "post_versions" not in inspect(engine).get_table_names()
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT title FROM posts WHERE id = 1")).scalar_one() == "옛 글"

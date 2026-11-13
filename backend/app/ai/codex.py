@@ -5,12 +5,13 @@ ChatGPT 계정으로 로그인한 Codex CLI가 설치되어 있어야 한다 (`c
 """
 
 import json
+import re
 import shutil
 import subprocess
 import tempfile
 from pathlib import Path
 
-from app.ai.base import AIError, Draft, Memo, Revision, build_prompt, build_revise_prompt
+from app.ai.base import AIAuthError, AIError, AIQuotaError, Draft, Memo, Revision, build_prompt, build_revise_prompt
 from app.config import get_settings
 
 OUTPUT_SCHEMA = {
@@ -67,11 +68,10 @@ class CodexProvider:
                     cwd=tmp,
                 )
             except subprocess.TimeoutExpired:
-                raise AIError(f"Codex가 {settings.codex_timeout_seconds}초 안에 끝나지 않았습니다.")
+                raise AIError(f"Codex가 {settings.codex_timeout_seconds}초 안에 끝나지 않았어요. 다시 시도해 주세요.")
 
             if proc.returncode != 0:
-                tail = (proc.stderr or proc.stdout or "").strip()[-500:]
-                raise AIError(f"Codex 실행 실패(코드 {proc.returncode}): {tail}")
+                raise classify_failure(proc.returncode, f"{proc.stdout or ''}\n{proc.stderr or ''}")
 
             try:
                 data = json.loads(out_path.read_text(encoding="utf-8"))
@@ -82,4 +82,34 @@ class CodexProvider:
                     captions=[str(caption).strip() for caption in data["photo_captions"]],
                 )
             except (OSError, ValueError, KeyError, TypeError) as exc:
-                raise AIError(f"Codex 결과를 읽을 수 없습니다: {exc}")
+                raise AIError(f"Codex가 보낸 결과를 읽지 못했어요. 다시 시도해 주세요. (원문: {exc})")
+
+
+# Codex CLI 오류 문구. 정확한 문구는 버전마다 달라 넓게 잡는다.
+# 출력 앞부분에는 지시문(메모)이 되풀이될 수 있어 끝부분만 보고, 메모에 섞일 만한 숫자 하나(401 등)만으로는 판단하지 않는다.
+_AUTH_PATTERNS = re.compile(
+    r"not logged in|(?:log ?in|sign in) again|please (?:log ?in|sign in)|codex login|unauthori[sz]ed|status:? ?401|\b401\b.{0,20}unauthori"
+    r"|refresh token|token (?:is )?expired|could not be refreshed|invalid[_ ]grant|authentication (?:failed|required)",
+    re.IGNORECASE,
+)
+_QUOTA_PATTERNS = re.compile(
+    r"usage limit|rate.?limit|quota|too many requests|status:? ?429|\b429\b.{0,20}too many|hit your .{0,20}limit"
+    r"|limit (?:reached|exceeded)",
+    re.IGNORECASE,
+)
+AUTH_MESSAGE = (
+    "Codex 로그인이 풀렸어요. 서버에서 `docker compose exec worker codex login --device-auth`로 다시 로그인해 주세요. "
+    "로그인하면 기다리던 글을 자동으로 이어서 써요."
+)
+QUOTA_MESSAGE = "Codex 사용 한도에 걸렸어요. 잠시 뒤 자동으로 다시 시도해요."
+
+
+def classify_failure(returncode: int, output: str) -> AIError:
+    """Codex가 0이 아닌 코드로 끝났을 때 출력 끝부분을 보고 오류 종류를 고른다."""
+    tail = output.strip()[-3000:]
+    if _AUTH_PATTERNS.search(tail):
+        return AIAuthError(AUTH_MESSAGE)
+    if _QUOTA_PATTERNS.search(tail):
+        return AIQuotaError(QUOTA_MESSAGE)
+    excerpt = " ".join(tail[-300:].split())
+    return AIError(f"Codex가 글을 쓰다가 오류로 멈췄어요(코드 {returncode}). 다시 시도해 주세요. (원문: {excerpt})")

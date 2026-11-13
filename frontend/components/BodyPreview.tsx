@@ -108,10 +108,18 @@ const stripInline = (text: string) =>
 
 type StoreItem = [label: string, values: string[]];
 
+/** 띄어쓰기·문장부호 차이만 있는 같은 값인지 비교할 때 쓴다. */
+const sameText = (a: string, b: string) => {
+  const norm = (text: string) => text.replace(/[\s,.·\-]/g, "").toLowerCase();
+  return norm(a) !== "" && norm(a) === norm(b);
+};
+
 function storeItems(ctx: BodyContext): StoreItem[] {
+  // "찾아가는 길"에 주소를 그대로 다시 적었으면 같은 줄이 두 번 나오지 않게 뺀다(미리보기·서식 복사·글자 복사 공통)
+  const transit = sameText(ctx.store_transit, ctx.store_address) ? "" : ctx.store_transit;
   const items: [string, string][] = [
     ["위치", ctx.store_address],
-    ["찾아가는 길", ctx.store_transit],
+    ["찾아가는 길", transit],
     ["영업시간", ctx.store_hours],
     ["전화번호", ctx.store_phone],
     ["주차", ctx.store_parking],

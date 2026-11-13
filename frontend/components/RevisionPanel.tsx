@@ -3,7 +3,7 @@
 import { useState } from "react";
 
 import { rawBlocks } from "@/components/BodyPreview";
-import { api, type Post } from "@/lib/api";
+import type { Post } from "@/lib/api";
 
 const EXAMPLES = ["두 번째 사진 문단을 더 짧게", "가격 이야기는 빼줘", "마무리를 더 유쾌하게", "말투를 조금 더 친근하게"];
 
@@ -20,52 +20,39 @@ function blockLabel(block: string, index: number): string {
 }
 
 /**
- * 수정 요청: 요청을 적고 글 전체나 고른 부분만 AI가 다시 쓰게 한다. 바로 앞 버전으로 되돌릴 수 있다.
- * run은 서버 작업을 실행하고 화면을 갱신하는 부모의 함수.
+ * 수정 요청: 지금 초안을 두고 "이렇게 고쳐 줘"라고 AI에게 부탁한다(글 전체 또는 고른 부분만).
+ * 메모부터 새로 쓰는 "처음부터 다시 쓰기"와는 다르다. send는 부모가 저장 안 한 수정을 먼저 저장한 뒤 요청을 보낸다.
  */
 export function RevisionPanel({
   post,
   busy,
-  run,
+  dirty,
+  send,
 }: {
   post: Post;
   busy: boolean;
-  run: (action: () => Promise<Post>) => Promise<boolean>;
+  dirty: boolean; // 직접 고친 내용이 아직 저장되지 않았는지
+  send: (instruction: string, target: string) => Promise<boolean>;
 }) {
   const [instruction, setInstruction] = useState("");
   const [target, setTarget] = useState(""); // 빈 문자열 = 글 전체
   // 사진 자리 하나뿐인 블록처럼 고칠 글이 없는 블록은 고르지 않게 한다
   const blocks = rawBlocks(post.body).filter((block) => !/^\[[^\]]+\]$/.test(block.trim()) && !/^-{3,}$/.test(block.trim()));
 
-  async function send() {
-    if (await run(() => api.revise(post.id, instruction, target))) {
+  async function submit() {
+    if (await send(instruction, target)) {
       setInstruction("");
       setTarget("");
     }
   }
 
   return (
-    <div className="card">
-      <h2 style={{ marginTop: 0 }}>수정 요청</h2>
-      <label htmlFor="revision-target" style={{ marginTop: 0 }}>
-        고칠 범위
-      </label>
-      <select id="revision-target" value={target} onChange={(e) => setTarget(e.target.value)} disabled={busy}>
-        <option value="">글 전체 다시 쓰기 (요청을 반영해 전체를 고침)</option>
-        {blocks.map((block, index) => (
-          <option key={index} value={block}>
-            {blockLabel(block, index)}
-          </option>
-        ))}
-      </select>
-      {target && (
-        <p className="muted" style={{ whiteSpace: "pre-wrap", margin: "6px 0 0" }}>
-          이 부분만 고치고 나머지는 그대로 둡니다:{"\n"}
-          {target.length > 200 ? `${target.slice(0, 200)}…` : target}
-        </p>
-      )}
-      <label htmlFor="revision-instruction">
-        요청 <span className="hint">(예: {EXAMPLES.join(" / ")})</span>
+    <section className="card" aria-labelledby="revise-heading">
+      <h2 id="revise-heading">AI에게 고쳐 달라고 하기</h2>
+      <p className="card-sub">지금 초안을 바탕으로 원하는 부분만 고쳐요. 고치기 전 글은 버전 기록에 남아요.</p>
+      <label htmlFor="revision-instruction" style={{ marginTop: 0 }}>
+        무엇을 바꿀까요?
+        <span className="hint">구체적일수록 좋아요. 예: {EXAMPLES.join(" / ")}</span>
       </label>
       <textarea
         id="revision-instruction"
@@ -75,21 +62,30 @@ export function RevisionPanel({
         onChange={(e) => setInstruction(e.target.value)}
         disabled={busy}
       />
-      <div className="actions">
-        <button className="btn primary grow" disabled={busy || !instruction.trim()} onClick={send}>
-          {target ? "이 부분만 고치기" : "전체 다시 쓰기"}
-        </button>
-        {post.can_undo && (
-          <button className="btn grow" disabled={busy} onClick={() => run(() => api.undo(post.id))}>
-            이전 버전으로 되돌리기
-          </button>
-        )}
-      </div>
-      {post.can_undo && (
-        <p className="muted" style={{ margin: "6px 0 0" }}>
-          되돌리기를 한 번 더 누르면 되돌리기 전 글로 돌아갑니다. 직접 수정한 내용도 수정 요청 전에 저장해 두세요.
+      <label htmlFor="revision-target">
+        고칠 범위
+        <span className="hint">한 부분만 고르면 나머지는 그대로 둬요</span>
+      </label>
+      <select id="revision-target" value={target} onChange={(e) => setTarget(e.target.value)} disabled={busy}>
+        <option value="">글 전체</option>
+        {blocks.map((block, index) => (
+          <option key={index} value={block}>
+            {blockLabel(block, index)}
+          </option>
+        ))}
+      </select>
+      {target && (
+        <p className="muted small" style={{ whiteSpace: "pre-wrap", margin: "8px 0 0", padding: "8px 10px", background: "var(--canvas)", borderRadius: 6 }}>
+          {target.length > 200 ? `${target.slice(0, 200)}…` : target}
         </p>
       )}
-    </div>
+      {dirty && <p className="notice warn">직접 고친 내용을 먼저 저장한 뒤 요청을 보내요.</p>}
+      <div className="actions">
+        <button type="button" className="btn soft grow" disabled={busy || !instruction.trim()} onClick={submit}>
+          {dirty ? "저장하고 " : ""}
+          {target ? "이 부분만 고치기 요청" : "글 전체 고치기 요청"}
+        </button>
+      </div>
+    </section>
   );
 }

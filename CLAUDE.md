@@ -26,6 +26,9 @@
 - `backend/app/cover.py` — 사진 1~4장과 한글 문구로 900×900 대표 이미지 생성.
 - `backend/app/worker.py` — 대기 글을 꺼내 초안을 만든다. 백엔드와 같은 이미지를 명령만 바꿔 쓴다.
 - `backend/app/ai/` — 제공자와 지시문(`base.py`의 `build_prompt`). 문체 샘플(`style_samples` 테이블, 최대 5편, 편당 앞 2000자)이 있으면 기본 말투 규칙 대신 샘플 말투를 따르게 한다.
+- `backend/app/worker_state.py` — 워커가 10초마다 남기는 상태(`worker_state` 테이블). `/api/status`의 `worker`(30초 넘게 신호가 없으면 꺼짐으로 표시).
+- `backend/app/cover.py` — 대표 이미지. 꾸밈 스타일 6종(`STYLES`), 다시 만들 때 직전과 다른 스타일. 글꼴(OFL 5종)은 Dockerfile이 google/fonts 커밋 고정 주소에서 받는다. 제목은 가게 이름(사용자 결정, AI 문구 제안은 하지 않음).
+- 글 버전 기록(`post_versions`, 글당 20개)과 덮어쓰기 방지(`base_updated_at`이 다르면 409)는 `routes.py`.
 - `frontend/app/style/` — 문체 샘플 관리 화면(`/style`).
 - `frontend/lib/clipboard.ts` — 복사. 본문은 HTML(소제목 굵게, 인라인 스타일)과 일반 글자를 함께 복사한다.
 - `frontend/` — Next.js. 브라우저의 `/api/*` 요청은 프런트가 백엔드로 넘긴다(`next.config.ts`).
@@ -58,7 +61,7 @@ python -m venv .venv
 cd ..\frontend && npm install && npm run dev                  # 터미널 3
 ```
 
-테스트: `cd backend && .venv\Scripts\python -m pytest`
+테스트: `cd backend && .venv\Scripts\python -m pytest`. 호스트에 Python이 없는 집 PC에서는 일회용 컨테이너로 돌린다(명령은 `.claude/agent-rules.md`).
 
 ## 지킬 것 (서버 노트북 이전 대비)
 
@@ -74,22 +77,24 @@ cd ..\frontend && npm install && npm run dev                  # 터미널 3
 1. 뼈대 — 완료. 2026-11-13 회사 PC(WSL2 Ubuntu + Docker Engine)에서 `docker compose up --build`로 확인: 이미지 빌드, Postgres, 컨테이너 안 Codex 로그인(`--device-auth`)과 `codex exec`, 업로드부터 초안까지(사진 2장, 약 42초), 백엔드 코드 즉시 반영.
 2. 사진 업로드와 전처리 — 완료. 테스트로 확인.
 3. AI 초안 생성 — 완료. 회사 PC에서 Docker 없이 실제 Codex로 업로드부터 초안까지 확인(사진 2장, 약 32초, 토큰 약 2만).
-4. 미리보기, 수정, 승인 화면 — 완료. 브라우저에서 확인. 디자인은 기본 수준이며 frontend design 플러그인으로 다듬을 예정.
+4. 미리보기, 수정, 승인 화면 — 완료. 2026-11-13 집 PC에서 frontend design 플러그인으로 네이버 블로그 느낌 재디자인, 사용자가 화면 확인 후 만족.
+   - 사용성 점검(`docs/tasks/usability-audit.md`) 묶음 A~D 반영: 작성/올림 취소, 다시 쓰기 실패 시 초안 유지, Codex 로그인·한도 오류 시 대기열 일시 정지, 워커 상태 표시, 버전 기록, 충돌 방지, 올리기 5단계 체크, 사진 여러 장 공유, 목록 상태 탭. 남은 것은 묶음 E.
+   - 글 분량을 메모 양과 사진 수로 정하고 반복·사진 묘사·해설 문장을 금지, 참고 뼈대를 사진 수에 맞게 압축(앙호두 사례: 1747자 → 목표 600~950자). **실제 Codex로 전후 비교는 아직.**
    - 문체 샘플, 메모 고쳐서 다시 쓰기 화면 — 완료(fake 제공자로 브라우저 확인). 실제 샘플로 Codex 결과 말투는 아직 확인 안 함.
    - 업로드 화면 사진 순서 바꾸기, 빼기, 사진별 메모(지시문 반영) — 완료. Alembic 도입, Postgres에서 기존 DB stamp 후 마이그레이션 확인.
    - 접속 보호(`APP_PASSWORD`) — 완료. Docker에서 미로그인 401/로그인 화면 이동, 로그인 후 접근 확인.
    - 컨셉(꾸미기): 네이버 감성(기본), 담백하게, 맛집 리뷰형, 참고 블로그(`ref:<id>`, `ref:auto`) — 완료. 가게 정보(찾아가는 길, 주차 포함)와 별점은 사용자가 적은 값만 쓴다. 실제 Codex로 리뷰형 초안 확인.
    - 수정 요청(전체/부분 다시 쓰기)과 되돌리기 — 완료(가짜 제공자 테스트). 실제 Codex로는 아직 안 돌려 봄.
    - 참고 블로그 등록(`/style` 아래, 구성 뼈대만 저장) — 완료. 컨테이너에서 실제 글 읽기 확인.
-   - 대표 이미지 자동 생성(승인 화면 "대표 이미지" 카드) — 완료(Codex 워커, 테스트 통과). **Docker 이미지 재빌드(한글 글꼴 설치)와 실제 화면, 휴대폰 저장은 아직 확인 안 함.**
+   - 대표 이미지 자동 생성 — 완료. 집 PC에서 재빌드(글꼴 포함)와 꾸밈 스타일 샘플 확인. **휴대폰 저장·공유는 아직 확인 안 함.**
 5. 네이버에 올리기 — 복사 방식으로 확정. 승인 화면의 제목/본문/태그 복사, 사진 저장. PC 네이버 에디터에 붙여넣으면 소제목(굵게), 문단, 문단 사이 빈 줄이 유지되는 것을 확인. **휴대폰 네이버 블로그 앱에 붙여넣었을 때 서식 유지 여부는 미확인.**
 6. 휴대폰 전체 흐름 테스트 — 아직. 집 PC에서 한다(회사 PC에는 VPN인 Tailscale을 깔지 않는다). 집 PC 호스트(Windows)에 Tailscale을 설치하고 `tailscale serve`로 `localhost:3000`을 HTTPS로 연다(휴대폰 브라우저 복사 기능은 HTTPS가 필요).
 7. 서버 노트북 배포 — 아직(Tailscale, Caddy, Dozzle, Uptime Kuma, 백업은 별도 인프라 묶음으로 관리).
 
 ### 이어서 할 일
 
-- `docker compose up --build`로 집 PC에서도 실행되는지만 확인(코드 쪽은 회사 PC에서 확인 완료). 프런트 코드 즉시 반영은 아직 직접 확인 안 함.
-- 대표 이미지: `docker compose up --build`로 재빌드(Dockerfile에 한글 글꼴 추가) 후 실제 화면에서 만들고 저장해 보기.
+- 앙호두 글을 같은 메모로 다시 써서 바뀐 지시문 효과 비교(참고 컨셉의 "굵게 7줄" 요약 블록이 여전히 반복을 만드는지).
+- Codex 로그인 만료·한도 초과 오류 문구 분류(`codex.py`의 `classify_failure`)는 실제 출력으로 확인 못 함. 실제로 겪으면 로그로 확인.
 - 휴대폰에서 복사 → 네이버 블로그 앱 붙여넣기 확인. 서식이 깨지면 앱용으로 글자만 복사를 기본으로 하는 등 휴대폰 흐름을 다듬는다.
 - 본인 글 샘플을 받아 지시문에 반영(AI 글 느낌 줄이기).
 - 스키마 변경은 Alembic(`backend/alembic/`)으로 한다. `models.py`를 고친 뒤 `cd backend && .venv\Scripts\alembic revision --autogenerate -m "영문_요약"`으로 리비전을 만들고 내용을 검토한다(개발용 override가 `backend/alembic`도 연결하므로 리비전 파일을 호스트에서 만들면 컨테이너 재시작만으로 반영된다). 적용은 백엔드/워커 시작 시 `init_db()`가 자동으로 한다(`alembic upgrade head`, 동시 실행 잠금 포함). `alembic.ini`는 ASCII로만 쓴다(Windows에서 cp949로 읽힘).
@@ -100,4 +105,6 @@ cd ..\frontend && npm install && npm run dev                  # 터미널 3
 - 회사 PC: WSL2 Ubuntu 26.04 안에 Docker Engine(Docker Desktop 아님, 라이선스 때문). `wsl -d Ubuntu --cd /mnt/d/dev/blog-auto -- docker compose ...`로 실행한다. 열린 WSL 창이 없으면 Ubuntu가 꺼지므로 `%USERPROFILE%\.wslconfig`에 `instanceIdleTimeout=-1`, `vmIdleTimeout=-1`을 넣었다. Docker 볼륨은 C(SSD)에 있다.
 - 워커는 코드를 저장해도 자동 재시작되지 않는다. 워커 코드를 고치면 `docker compose restart worker`.
 - 프런트에 새 페이지(폴더)를 추가하면 Docker 개발 환경에서는 `docker compose restart frontend`를 해야 인식된다(기존 파일 수정은 바로 반영).
-- Claude Code 플러그인 context mode, frontend design을 PC마다 설치해서 쓴다.
+- Claude Code 플러그인 context mode, frontend design을 PC마다 설치해서 쓴다(`/plugin install frontend-design@claude-plugins-official`). 집 PC는 frontend design만 설치됨.
+- 집 PC: Windows + Docker Desktop. 호스트에 Python, Node, Codex CLI 없음(전부 컨테이너에서). GitHub 로그인 정보가 아직 없어 푸시 전 `git fetch`로 로그인 필요.
+- 에이전트 분담(2026-11-13 사용자 결정): `.claude/agents/`의 `ui-ux`, `backend`, `ai-writing`. 메인 세션은 조정 담당(작업 나누기, 계약 정하기, 테스트·반영·커밋, 문서 갱신). 공통 규칙은 `.claude/agent-rules.md`(담당 파일만 고침, 커밋·실행 중인 앱 요청·실제 Codex 호출 금지). 에이전트가 돌 때 Claude Code를 다시 시작하면 작업이 끊긴다.

@@ -44,6 +44,8 @@ class Post(Base):
     highlights: Mapped[str] = mapped_column(Text, default="")
     direction: Mapped[str] = mapped_column(Text, default="")
     decor_style: Mapped[str] = mapped_column(String(20), default=STYLE_NAVER)
+    # 참고 블로그 컨셉으로 쓸 때 실제로 고른 참고 글 제목(ref:auto면 무작위로 고른 것). 아니면 빈 문자열
+    reference_title: Mapped[str] = mapped_column(String(200), default="")
 
     # 가게 정보(선택). 본문의 [가게정보] 자리에 정보 상자로 들어간다. AI가 지어내지 않도록 사용자가 적은 값만 쓴다
     store_name: Mapped[str] = mapped_column(String(200), default="")
@@ -79,6 +81,26 @@ class Post(Base):
     photos: Mapped[list["Photo"]] = relationship(
         back_populates="post", order_by="Photo.position", cascade="all, delete-orphan"
     )
+    # 글을 지우면 버전 기록도 함께 지운다(SQLite는 외래 키 CASCADE를 강제하지 않으므로 ORM에서도 지운다)
+    versions: Mapped[list["PostVersion"]] = relationship(
+        back_populates="post", order_by="PostVersion.id", cascade="all, delete-orphan"
+    )
+
+
+class PostVersion(Base):
+    """글의 이전 버전(제목, 본문, 태그). 직접 수정, 다시 쓰기, 수정 요청, 되돌리기 직전 내용을 남긴다."""
+
+    __tablename__ = "post_versions"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    post_id: Mapped[int] = mapped_column(ForeignKey("posts.id", ondelete="CASCADE"), index=True)
+    title: Mapped[str] = mapped_column(String(300), default="")
+    body: Mapped[str] = mapped_column(Text, default="")
+    tags: Mapped[list[str]] = mapped_column(JSON, default=list)
+    reason: Mapped[str] = mapped_column(String(40), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+    post: Mapped[Post] = relationship(back_populates="versions")
 
 
 class StyleSample(Base):
@@ -119,3 +141,22 @@ class ReferenceStyle(Base):
     title: Mapped[str] = mapped_column(String(200), default="")
     skeleton: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+# 워커 상태
+WORKER_IDLE = "idle"  # 대기 글을 기다리는 중
+WORKER_WORKING = "working"  # 글을 쓰는 중
+WORKER_PAUSED = "paused"  # 대기열 일시 정지(로그인 만료, 한도 초과 등)
+
+
+class WorkerState(Base):
+    """워커의 마지막 활동(한 줄, id=1). 워커가 주기적으로 갱신하고 /api/status가 읽는다."""
+
+    __tablename__ = "worker_state"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    state: Mapped[str] = mapped_column(String(20), default=WORKER_IDLE, server_default=WORKER_IDLE)
+    message: Mapped[str] = mapped_column(Text, default="", server_default="")
+    # 작성 중인 글 번호(없으면 NULL). 글이 지워져도 기록은 남도록 외래 키로 묶지 않는다
+    post_id: Mapped[int | None] = mapped_column(nullable=True)

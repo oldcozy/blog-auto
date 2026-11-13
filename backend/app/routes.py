@@ -2,16 +2,18 @@ import logging
 import shutil
 import os
 import tempfile
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
-from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy import delete, select
+from sqlalchemy.orm import Session, selectinload
 from pydantic import BaseModel, Field
 
-from app import models, references
+from app import models, references, worker_state
 from app.config import get_settings
+from app.cover import STYLES as COVER_STYLES
 from app.cover import CoverError, CoverFontError, create_cover
 from app.db import check_db, get_session
 from app.images import InvalidImage, process_image
@@ -21,9 +23,12 @@ from app.schemas import (
     PostUpdate,
     ReferenceIn,
     ReferenceOut,
+    RestoreIn,
     RevisionIn,
     StyleSampleIn,
     StyleSampleOut,
+    VersionOut,
+    VersionSummary,
 )
 
 MAX_PHOTOS = 20
@@ -41,34 +46,119 @@ def _upload_root() -> Path:
     return Path(settings.upload_dir)
 
 
-def _get_post(post_id: int, session: Session) -> models.Post:
-    post = session.get(models.Post, post_id)
+def _get_post(post_id: int, session: Session, *, lock: bool = False) -> models.Post:
+    """글을 읽는다. lock=True면 커밋까지 행을 잠가(Postgres) 워커가 그사이 대기 글을 집어가지 못하게 한다."""
+    post = session.get(models.Post, post_id, with_for_update=lock)
     if post is None:
         raise HTTPException(404, "글을 찾을 수 없습니다")
     return post
 
 
+STATUS_LABELS = {
+    models.QUEUED: "대기 중",
+    models.GENERATING: "작성 중",
+    models.DRAFT: "초안",
+    models.FAILED: "실패",
+    models.APPROVED: "승인됨",
+    models.PUBLISHED: "올림 완료",
+}
+
+CANCELLED_MESSAGE = "작성을 취소했습니다"
+
+
 def _require_status(post: models.Post, *allowed: str) -> None:
     if post.status not in allowed:
-        raise HTTPException(409, f"현재 상태({post.status})에서는 할 수 없는 작업입니다")
+        label = STATUS_LABELS.get(post.status, post.status)
+        raise HTTPException(409, f"지금 상태({label})에서는 할 수 없는 작업입니다")
+
+
+STALE_MESSAGE = "다른 곳에서 먼저 고쳤어요. 새로 불러온 뒤 다시 해 주세요"
+# 브라우저(JS Date)를 거치며 마이크로초가 밀리초로 잘려도 같은 값으로 본다
+_STALE_TOLERANCE = timedelta(milliseconds=1)
+
+
+def _as_utc(value: datetime) -> datetime:
+    # SQLite는 시간대 정보를 버리므로 시간대 없는 값은 UTC로 간주한다(schemas._as_utc_iso와 같은 규칙)
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+
+
+def _check_not_stale(post: models.Post, base_updated_at: str | None) -> None:
+    """덮어쓰기 방지. 화면이 불러온 뒤 글이 바뀌었으면 409. 값이 없으면 검사하지 않는다(하위 호환).
+
+    문자열이 아니라 시각으로 비교해 시간대 표기(Z, +00:00, +09:00), 마이크로초 자릿수 차이로 오탐하지 않는다.
+    """
+    if base_updated_at is None or not base_updated_at.strip():
+        return
+    try:
+        base = datetime.fromisoformat(base_updated_at.strip())
+    except ValueError:
+        raise HTTPException(422, "base_updated_at 형식이 올바르지 않습니다")
+    if abs(_as_utc(base) - _as_utc(post.updated_at)) >= _STALE_TOLERANCE:
+        raise HTTPException(409, STALE_MESSAGE)
+
+
+MAX_VERSIONS = 20  # 글당 남기는 버전 수
+VERSION_DIRECT_EDIT = "직접 수정 전"
+VERSION_REGENERATE = "다시 쓰기 전"
+VERSION_REVISE = "수정 요청 전"
+VERSION_RESTORE = "되돌리기 전"
+
+
+def _content(title: str, body: str, tags) -> tuple[str, str, list[str]]:
+    return title or "", body or "", list(tags or [])
+
+
+def _record_version(session: Session, post: models.Post, reason: str) -> None:
+    """지금 제목, 본문, 태그를 버전으로 남긴다.
+
+    본문이 없으면(초안 전) 남기지 않는다. 직전 버전과 같으면 남기지 않는다. 글당 최근 MAX_VERSIONS개만 둔다.
+    """
+    if not post.body:
+        return
+    current = _content(post.title, post.body, post.tags)
+    latest = session.scalars(
+        select(models.PostVersion)
+        .where(models.PostVersion.post_id == post.id)
+        .order_by(models.PostVersion.id.desc())
+        .limit(1)
+    ).first()
+    if latest is not None and _content(latest.title, latest.body, latest.tags) == current:
+        return
+    title, body, tags = current
+    session.add(models.PostVersion(post_id=post.id, title=title, body=body, tags=tags, reason=reason))
+    session.flush()
+    old_ids = session.scalars(
+        select(models.PostVersion.id)
+        .where(models.PostVersion.post_id == post.id)
+        .order_by(models.PostVersion.id.desc())
+        .offset(MAX_VERSIONS)
+    ).all()
+    if old_ids:
+        session.execute(delete(models.PostVersion).where(models.PostVersion.id.in_(old_ids)))
 
 
 @router.get("/status")
-def status() -> dict:
-    """화면에 보여줄 연결 상태."""
+def status(session: Session = Depends(get_session)) -> dict:
+    """화면에 보여줄 연결 상태와 워커 상태."""
     try:
         check_db()
         db = "ok"
     except Exception:
         logger.exception("db check failed")
         db = "error"
-    return {"backend": "ok", "db": db, "ai_provider": settings.ai_provider}
+    worker = {"alive": False, "state": "unknown", "message": "", "post_id": None, "last_seen_at": None}
+    if db == "ok":  # DB가 내려가 있으면 연결 대기를 한 번 더 하지 않는다
+        try:
+            worker = worker_state.read(session)
+        except Exception:
+            logger.exception("worker state read failed")
+    return {"backend": "ok", "db": db, "ai_provider": settings.ai_provider, "worker": worker}
 
 
 @router.post("/posts", status_code=201, response_model=PostOut)
 def create_post(
     photos: list[UploadFile] = File(...),
-    place: str = Form(""),
+    place: str = Form("", max_length=200),
     impression: str = Form(""),
     highlights: str = Form(""),
     direction: str = Form(""),
@@ -138,7 +228,7 @@ def create_post(
                 models.Photo(
                     position=position,
                     filename=relative,
-                    original_name=upload.filename or "",
+                    original_name=(upload.filename or "")[:300],  # photos.original_name 길이
                     width=width,
                     height=height,
                     note=note,
@@ -156,7 +246,9 @@ def create_post(
 
 @router.get("/posts", response_model=list[PostOut])
 def list_posts(session: Session = Depends(get_session)) -> list[models.Post]:
-    return list(session.scalars(select(models.Post).order_by(models.Post.id.desc())))
+    # 사진을 글마다 따로 불러오지 않도록 한 번에 읽는다(N+1 방지)
+    query = select(models.Post).options(selectinload(models.Post.photos)).order_by(models.Post.id.desc())
+    return list(session.scalars(query))
 
 
 @router.get("/posts/{post_id}", response_model=PostOut)
@@ -166,12 +258,22 @@ def get_post(post_id: int, session: Session = Depends(get_session)) -> models.Po
 
 @router.patch("/posts/{post_id}", response_model=PostOut)
 def update_post(post_id: int, changes: PostUpdate, session: Session = Depends(get_session)) -> models.Post:
-    """초안의 제목, 본문, 태그를 고친다."""
-    post = _get_post(post_id, session)
+    """초안의 제목, 본문, 태그를 고친다. 저장하면 남아 있던 오류 문구(error)도 비운다."""
+    post = _get_post(post_id, session, lock=True)
     _require_status(post, models.DRAFT, models.APPROVED)
-    for field, value in changes.model_dump(exclude_unset=True).items():
-        if value is not None:
-            setattr(post, field, value)
+    _check_not_stale(post, changes.base_updated_at)
+    updates = {
+        field: value
+        for field, value in changes.model_dump(exclude_unset=True, exclude={"base_updated_at"}).items()
+        if value is not None
+    }
+    before = _content(post.title, post.body, post.tags)
+    after = _content(updates.get("title", post.title), updates.get("body", post.body), updates.get("tags", post.tags))
+    if after != before:
+        _record_version(session, post, VERSION_DIRECT_EDIT)
+    for field, value in updates.items():
+        setattr(post, field, value)
+    post.error = ""
     session.commit()
     return post
 
@@ -179,12 +281,14 @@ def update_post(post_id: int, changes: PostUpdate, session: Session = Depends(ge
 @router.post("/posts/{post_id}/regenerate", response_model=PostOut)
 def regenerate(post_id: int, memo: MemoUpdate | None = None, session: Session = Depends(get_session)) -> models.Post:
     """메모를 (선택적으로) 고친 뒤 초안을 다시 만든다. 기존 초안은 덮어쓴다."""
-    post = _get_post(post_id, session)
+    post = _get_post(post_id, session, lock=True)
     _require_status(post, models.DRAFT, models.FAILED)
     if memo:
-        for field, value in memo.model_dump(exclude_unset=True).items():
+        _check_not_stale(post, memo.base_updated_at)
+        for field, value in memo.model_dump(exclude_unset=True, exclude={"base_updated_at"}).items():
             if value is not None:
                 setattr(post, field, value.strip() if isinstance(value, str) else value)
+    _record_version(session, post, VERSION_REGENERATE)
     _snapshot(post)
     post.revision_instruction = ""
     post.revision_target = ""
@@ -203,10 +307,12 @@ def _snapshot(post: models.Post) -> None:
 @router.post("/posts/{post_id}/revise", response_model=PostOut)
 def revise(post_id: int, request: RevisionIn, session: Session = Depends(get_session)) -> models.Post:
     """수정 요청을 대기열에 넣는다. target이 있으면 본문의 그 부분만 고친다."""
-    post = _get_post(post_id, session)
+    post = _get_post(post_id, session, lock=True)
     _require_status(post, models.DRAFT)
+    _check_not_stale(post, request.base_updated_at)
     if request.target.strip() and request.target.strip() not in post.body:
         raise HTTPException(409, "고칠 부분을 본문에서 찾을 수 없습니다. 화면을 새로고침한 뒤 다시 골라 주세요")
+    _record_version(session, post, VERSION_REVISE)
     _snapshot(post)
     post.revision_instruction = request.instruction
     post.revision_target = request.target.strip()
@@ -228,6 +334,51 @@ def undo(post_id: int, session: Session = Depends(get_session)) -> models.Post:
     post.body, post.prev_body = post.prev_body, post.body
     post.tags, post.prev_tags = list(post.prev_tags or []), list(post.tags or [])
     session.commit()
+    return post
+
+
+def _get_version(post_id: int, version_id: int, session: Session) -> models.PostVersion:
+    version = session.get(models.PostVersion, version_id)
+    if version is None or version.post_id != post_id:
+        raise HTTPException(404, "이전 버전을 찾을 수 없습니다")
+    return version
+
+
+@router.get("/posts/{post_id}/versions", response_model=list[VersionSummary])
+def list_versions(post_id: int, session: Session = Depends(get_session)) -> list[models.PostVersion]:
+    """이전 버전 목록(최신순)."""
+    _get_post(post_id, session)
+    query = (
+        select(models.PostVersion)
+        .where(models.PostVersion.post_id == post_id)
+        .order_by(models.PostVersion.id.desc())
+    )
+    return list(session.scalars(query))
+
+
+@router.get("/posts/{post_id}/versions/{version_id}", response_model=VersionOut)
+def get_version(post_id: int, version_id: int, session: Session = Depends(get_session)) -> models.PostVersion:
+    _get_post(post_id, session)
+    return _get_version(post_id, version_id, session)
+
+
+@router.post("/posts/{post_id}/versions/{version_id}/restore", response_model=PostOut)
+def restore_version(
+    post_id: int, version_id: int, request: RestoreIn | None = None, session: Session = Depends(get_session)
+) -> models.Post:
+    """이전 버전의 제목, 본문, 태그로 되돌린다. 지금 내용은 '되돌리기 전' 버전으로 남긴다."""
+    post = _get_post(post_id, session, lock=True)
+    _require_status(post, models.DRAFT)
+    _check_not_stale(post, request.base_updated_at if request else None)
+    version = _get_version(post_id, version_id, session)
+    # 버전 수 제한으로 이 버전이 지워질 수 있으므로 내용을 먼저 꺼내 둔다
+    title, body, tags = _content(version.title, version.body, version.tags)
+    _record_version(session, post, VERSION_RESTORE)
+    _snapshot(post)  # 바로 앞 버전 되돌리기(undo)로도 돌아갈 수 있게
+    post.title, post.body, post.tags = title, body, tags
+    post.error = ""
+    session.commit()
+    logger.info("version restored", extra={"job_id": post.id, "stage": "restore"})
     return post
 
 
@@ -262,10 +413,46 @@ def mark_published(post_id: int, session: Session = Depends(get_session)) -> mod
     return post
 
 
+@router.post("/posts/{post_id}/unpublish", response_model=PostOut)
+def unpublish(post_id: int, session: Session = Depends(get_session)) -> models.Post:
+    """올림 완료 표시를 취소하고 승인 상태로 되돌린다(잘못 눌렀을 때, 다시 복사해 올릴 때)."""
+    post = _get_post(post_id, session)
+    _require_status(post, models.PUBLISHED)
+    post.status = models.APPROVED
+    session.commit()
+    logger.info("post unpublished", extra={"job_id": post.id, "stage": "publish"})
+    return post
+
+
+@router.post("/posts/{post_id}/cancel", response_model=PostOut)
+def cancel(post_id: int, session: Session = Depends(get_session)) -> models.Post:
+    """대기 중이거나 작성 중인 글의 작성을 취소한다.
+
+    이미 초안이 있으면(수정 요청, 다시 쓰기) 그 초안으로 돌아가고, 없으면 실패로 둔다.
+    워커가 이미 쓰고 있어도 상태는 바로 바꾼다. 워커는 끝난 뒤 상태가 바뀐 것을 보고 결과를 버린다.
+    """
+    post = _get_post(post_id, session, lock=True)
+    _require_status(post, models.QUEUED, models.GENERATING)
+    post.status = models.DRAFT if post.body.strip() else models.FAILED
+    post.error = CANCELLED_MESSAGE
+    post.revision_instruction = ""
+    post.revision_target = ""
+    # 요청 때 보관한 이전 버전이 지금과 같으면 되돌려도 바뀌는 게 없으므로 비운다(can_undo false)
+    if (post.prev_title, post.prev_body, list(post.prev_tags or [])) == (post.title, post.body, list(post.tags or [])):
+        post.prev_title, post.prev_body, post.prev_tags = "", "", []
+    session.commit()
+    logger.info("generation cancelled", extra={"job_id": post.id, "stage": "cancel"})
+    return post
+
+
 @router.delete("/posts/{post_id}", status_code=204)
 def delete_post(post_id: int, session: Session = Depends(get_session)) -> None:
-    post = _get_post(post_id, session)
-    _require_status(post, models.DRAFT, models.FAILED, models.APPROVED, models.PUBLISHED)
+    """글과 사진을 지운다. 작성 중인 글은 먼저 작성을 취소해야 한다.
+
+    대기 중인 글은 지울 수 있다. 행을 잠근 채 상태를 확인하므로 워커가 그사이 집어가지 못한다.
+    """
+    post = _get_post(post_id, session, lock=True)
+    _require_status(post, models.QUEUED, models.DRAFT, models.FAILED, models.APPROVED, models.PUBLISHED)
     session.delete(post)
     session.commit()
     shutil.rmtree(_upload_root() / str(post_id), ignore_errors=True)
@@ -317,9 +504,11 @@ def create_reference(data: ReferenceIn, session: Session = Depends(get_session))
         ref = references.fetch(data.url)
     except references.ReferenceError_ as exc:
         raise HTTPException(400, str(exc))
+    if len(ref.url) > 300:  # reference_styles.url 길이
+        raise HTTPException(400, "글 주소가 너무 깁니다. 다른 글 주소를 넣어 주세요")
     if session.scalars(select(models.ReferenceStyle).where(models.ReferenceStyle.url == ref.url)).first():
         raise HTTPException(409, "이미 등록한 글입니다")
-    item = models.ReferenceStyle(url=ref.url, title=ref.title, skeleton=ref.skeleton)
+    item = models.ReferenceStyle(url=ref.url, title=ref.title[:200], skeleton=ref.skeleton)
     session.add(item)
     session.commit()
     logger.info("reference added", extra={"stage": "reference"})
@@ -350,6 +539,22 @@ class CoverRequest(BaseModel):
     photo_ids: list[int] = Field(default_factory=list, max_length=4)
     title: str = Field(default="", max_length=200)
     subtitle: str = Field(default="", max_length=100)
+    # 꾸밈 스타일 id(GET /api/cover/styles) 또는 "random". 알 수 없는 값이면 422
+    style: str = Field(default="random", max_length=40)
+    # 랜덤일 때 바로 앞에 쓴 스타일은 피한다
+    previous_style: str = Field(default="", max_length=40)
+    seed: int | None = None
+
+
+COVER_RANDOM = "random"
+
+
+@router.get("/cover/styles")
+def cover_styles() -> list[dict]:
+    """대표 이미지 꾸밈 스타일 목록. 맨 앞은 랜덤."""
+    return [{"id": COVER_RANDOM, "label": "랜덤"}] + [
+        {"id": style_id, "label": label} for style_id, label in COVER_STYLES.items()
+    ]
 
 
 @router.post("/posts/{post_id}/cover")
@@ -369,8 +574,10 @@ def make_cover(post_id: int, body: CoverRequest, session: Session = Depends(get_
     context = {"job_id": post_id, "stage": "cover"}
     logger.info("대표 이미지 생성 시작", extra=context)
     try:
-        data = create_cover([_upload_root() / photos[i].filename for i in ids], title,
-                            body.subtitle, settings.cover_font_path)
+        data, used_style = create_cover(
+            [_upload_root() / photos[i].filename for i in ids], title, body.subtitle, settings.cover_font_path,
+            style=body.style, previous_style=body.previous_style, seed=body.seed,
+        )
     except CoverFontError as exc:
         logger.warning("대표 이미지 글꼴 설정 오류", extra=context)
         raise HTTPException(503, str(exc)) from exc
@@ -390,7 +597,11 @@ def make_cover(post_id: int, body: CoverRequest, session: Session = Depends(get_
         if temporary is not None:
             temporary.unlink(missing_ok=True)
     logger.info("대표 이미지 생성 완료", extra=context)
-    return {"url": f"/api/posts/{post_id}/cover?v={path.stat().st_mtime_ns}"}
+    return {
+        "url": f"/api/posts/{post_id}/cover?v={path.stat().st_mtime_ns}",
+        "style": used_style,
+        "style_label": COVER_STYLES.get(used_style, used_style),
+    }
 
 
 @router.get("/posts/{post_id}/cover")

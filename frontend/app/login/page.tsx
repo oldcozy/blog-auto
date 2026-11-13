@@ -16,26 +16,42 @@ export default function LoginPage() {
       await api.login(password);
       window.location.replace(returnDestination(new URLSearchParams(window.location.search).get("next")));
     } catch (error) {
-      setError(error instanceof Error ? error.message : "로그인에 실패했습니다.");
+      setError(error instanceof Error ? error.message : "로그인하지 못했어요.");
       setBusy(false);
     }
   }
 
   return (
-    <main className="card" style={{ marginTop: 32 }}>
-      <h1>블로그 잠금 해제</h1>
-      <p className="muted">계속하려면 서비스 비밀번호를 입력해 주세요.</p>
-      <form onSubmit={submit}>
-        <label htmlFor="password">비밀번호</label>
-        <input id="password" type="password" autoComplete="current-password" autoFocus required
-          value={password} onChange={(event) => setPassword(event.target.value)}
-          style={{ width: "100%", padding: "12px", border: "1px solid var(--border)", borderRadius: 10,
-            background: "var(--surface)", color: "var(--text)", font: "inherit" }} />
-        {error && <p className="notice error" role="alert">{error}</p>}
-        <div className="actions">
-          <button className="btn primary grow" disabled={busy}>{busy ? "확인 중…" : "잠금 해제"}</button>
-        </div>
-      </form>
+    <main className="login">
+      <div className="card">
+        <div className="login-mark" aria-hidden="true" />
+        <h1>잠금 해제</h1>
+        <p className="card-sub" style={{ marginTop: 6 }}>
+          서비스 비밀번호를 넣어 주세요. 고치던 글이 있었다면 로그인한 뒤 그대로 이어서 고칠 수 있어요.
+        </p>
+        <form onSubmit={submit}>
+          <label htmlFor="password">비밀번호</label>
+          <input
+            id="password"
+            type="password"
+            autoComplete="current-password"
+            autoFocus
+            required
+            value={password}
+            onChange={(event) => setPassword(event.target.value)}
+          />
+          {error && (
+            <p className="notice error" role="alert">
+              {error}
+            </p>
+          )}
+          <div className="actions">
+            <button className="btn primary grow" disabled={busy}>
+              {busy ? "확인 중…" : "잠금 해제"}
+            </button>
+          </div>
+        </form>
+      </div>
     </main>
   );
 }
