@@ -2,14 +2,26 @@
 
 import type { ChangeEvent } from "react";
 
-import type { Decor, DecorStyle } from "@/lib/api";
+import { RATING_FIELDS, type Decor, type DecorStyle } from "@/lib/api";
 
 const STYLES: { value: DecorStyle; label: string; hint: string }[] = [
   { value: "naver", label: "네이버 감성", hint: "가운데 짧은 줄, 이모지, 강조 문장" },
+  { value: "review", label: "맛집 리뷰형", hint: "전체 가운데 정렬, 가게 이름·정보 블록, 색 강조, 별점, 해시태그" },
   { value: "plain", label: "담백하게", hint: "소제목과 문단 위주" },
 ];
 
-/** 꾸미기 스타일과 가게 정보 입력. 새 글 화면과 다시 쓰기 화면이 함께 쓴다. */
+type StoreField = "store_name" | "store_address" | "store_transit" | "store_hours" | "store_phone" | "store_parking";
+
+const STORE_FIELDS: { field: StoreField; label: string; max: number; multiline?: boolean; type?: string; hint?: string }[] = [
+  { field: "store_name", label: "가게 이름", max: 200 },
+  { field: "store_address", label: "위치", max: 300 },
+  { field: "store_transit", label: "찾아가는 길", max: 300, hint: "예: 수원시청역 8번 출구 도보 5분" },
+  { field: "store_hours", label: "영업시간", max: 500, multiline: true, hint: "여러 줄 가능" },
+  { field: "store_phone", label: "전화번호", max: 50, type: "tel" },
+  { field: "store_parking", label: "주차", max: 300 },
+];
+
+/** 컨셉(꾸미기 스타일), 가게 정보, 별점 입력. 새 글 화면과 다시 쓰기 화면이 함께 쓴다. */
 export function DecorFields({
   value,
   onChange,
@@ -21,14 +33,15 @@ export function DecorFields({
   disabled?: boolean;
   idPrefix?: string;
 }) {
-  const set = (field: keyof Decor) => (e: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
+  const set = (field: StoreField) => (e: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
     onChange({ ...value, [field]: e.target.value });
-  const hasStore = Boolean(value.store_name || value.store_address || value.store_phone || value.store_hours);
+  const hasStore = STORE_FIELDS.some(({ field }) => value[field]);
+  const hasRating = RATING_FIELDS.some(([field]) => value[field] > 0);
 
   return (
     <>
-      <label>꾸미기</label>
-      <div className="actions" role="radiogroup" style={{ marginTop: 0 }}>
+      <label>컨셉</label>
+      <div className="actions" role="radiogroup" style={{ marginTop: 0, flexWrap: "wrap" }}>
         {STYLES.map((style) => (
           <button
             key={style.value}
@@ -47,20 +60,51 @@ export function DecorFields({
         {STYLES.find((style) => style.value === value.decor_style)?.hint}
       </p>
 
-      <details open={hasStore} style={{ marginTop: 12 }}>
+      <details open={hasStore || value.decor_style === "review"} style={{ marginTop: 12 }}>
         <summary>
-          가게 정보 <span className="hint">(선택 · 적은 내용만 글 앞의 정보 상자에 들어갑니다)</span>
+          가게 정보 <span className="hint">(선택 · 적은 내용만 정보 블록에 들어갑니다)</span>
         </summary>
-        <label htmlFor={`${idPrefix}-store-name`}>가게 이름</label>
-        <input id={`${idPrefix}-store-name`} type="text" maxLength={200} value={value.store_name} onChange={set("store_name")} disabled={disabled} />
-        <label htmlFor={`${idPrefix}-store-address`}>위치</label>
-        <input id={`${idPrefix}-store-address`} type="text" maxLength={300} value={value.store_address} onChange={set("store_address")} disabled={disabled} />
-        <label htmlFor={`${idPrefix}-store-phone`}>전화번호</label>
-        <input id={`${idPrefix}-store-phone`} type="tel" maxLength={50} value={value.store_phone} onChange={set("store_phone")} disabled={disabled} />
-        <label htmlFor={`${idPrefix}-store-hours`}>
-          영업시간 <span className="hint">(여러 줄 가능)</span>
-        </label>
-        <textarea id={`${idPrefix}-store-hours`} rows={2} maxLength={500} value={value.store_hours} onChange={set("store_hours")} disabled={disabled} />
+        {STORE_FIELDS.map(({ field, label, max, multiline, type, hint }) => (
+          <div key={field}>
+            <label htmlFor={`${idPrefix}-${field}`}>
+              {label} {hint && <span className="hint">({hint})</span>}
+            </label>
+            {multiline ? (
+              <textarea id={`${idPrefix}-${field}`} rows={2} maxLength={max} value={value[field]} onChange={set(field)} disabled={disabled} />
+            ) : (
+              <input id={`${idPrefix}-${field}`} type={type ?? "text"} maxLength={max} value={value[field]} onChange={set(field)} disabled={disabled} />
+            )}
+          </div>
+        ))}
+      </details>
+
+      <details open={hasRating} style={{ marginTop: 12 }}>
+        <summary>
+          별점 <span className="hint">(선택 · 매긴 항목만 글 끝 별점 블록에 들어갑니다)</span>
+        </summary>
+        {RATING_FIELDS.map(([field, label]) => (
+          <div key={field} style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 8 }}>
+            <span style={{ width: 56 }}>{label}</span>
+            <div role="radiogroup" aria-label={`${label} 별점`} style={{ display: "flex", gap: 2 }}>
+              {[1, 2, 3, 4, 5].map((score) => (
+                <button
+                  key={score}
+                  type="button"
+                  role="radio"
+                  aria-checked={value[field] === score}
+                  aria-label={`${score}점`}
+                  disabled={disabled}
+                  // 같은 별을 다시 누르면 매기지 않음(0)으로 되돌린다
+                  onClick={() => onChange({ ...value, [field]: value[field] === score ? 0 : score })}
+                  style={{ fontSize: 24, lineHeight: 1, padding: "4px 2px", background: "none", border: "none", cursor: "pointer" }}
+                >
+                  {score <= value[field] ? "★" : "☆"}
+                </button>
+              ))}
+            </div>
+            <span className="muted">{value[field] ? `${value[field]}점` : "안 매김"}</span>
+          </div>
+        ))}
       </details>
     </>
   );

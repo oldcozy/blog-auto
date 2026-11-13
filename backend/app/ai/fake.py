@@ -2,26 +2,18 @@
 
 from pathlib import Path
 
-from app.ai.base import Draft, Memo
+from app.ai.base import Draft, Memo, Revision
 
 
 class FakeProvider:
     def generate(self, memo: Memo, photos: list[Path], style_samples: list[str]) -> Draft:
         subject = memo.place or "테스트 글"
-        naver = memo.decor_style != "plain"
-        parts = [f"## {subject} 이야기"]
-        if memo.store.items():
-            parts.append("[가게정보]")
-        parts.append(memo.impression or "가짜 제공자가 만든 초안입니다.")
-        if naver:
-            # 꾸미기 블록이 화면과 복사에서 어떻게 보이는지 확인할 수 있게 하나씩 넣는다
-            parts.append(":::center\n짧은 줄로 쓴 감상이에요 😋\n가운데 정렬로 보여요\n:::")
+        if memo.decor_style == "review":
+            parts = _review_body(memo, subject, len(photos))
+        else:
+            parts = _basic_body(memo, subject, len(photos), naver=memo.decor_style != "plain")
         if style_samples:
             parts.append(f"문체 샘플 {len(style_samples)}편을 참고했습니다.")
-        for i in range(1, len(photos) + 1):
-            parts += [f"[사진{i}]", f"사진 {i}에 대한 **설명** 문단입니다."]
-        if naver:
-            parts += ["---", "> 또 오고 싶은 곳이에요"]
         return Draft(
             title=f"{subject} 기록",
             body="\n\n".join(parts),
@@ -29,6 +21,54 @@ class FakeProvider:
             # 사진별 메모가 있으면 그대로 설명으로 써서 메모가 제공자까지 전달되는지 확인할 수 있게 한다
             captions=[_note(memo, i) or f"사진 {i}" for i in range(1, len(photos) + 1)],
         )
+
+    def revise(self, memo: Memo, photos: list[Path], style_samples: list[str], request: Revision) -> Draft:
+        current = request.current
+        if request.whole:
+            body = current.body + f"\n\n(전체 수정: {request.instruction})"
+            return Draft(current.title + " (수정)", body, current.tags, current.captions)
+        # 부분 수정: 고칠 부분을 대신할 내용만 돌려준다. 자리 표시 줄은 그대로 둔다
+        kept = [line for line in request.target.splitlines() if line.strip().startswith("[")]
+        replacement = "\n\n".join([*kept, f"(부분 수정: {request.instruction})"])
+        return Draft(current.title, replacement, current.tags, current.captions)
+
+
+def _basic_body(memo: Memo, subject: str, photo_count: int, naver: bool) -> list[str]:
+    parts = [f"## {subject} 이야기"]
+    if memo.store.items():
+        parts.append("[가게정보]")
+    parts.append(memo.impression or "가짜 제공자가 만든 초안입니다.")
+    if naver:
+        # 꾸미기 블록이 화면과 복사에서 어떻게 보이는지 확인할 수 있게 하나씩 넣는다
+        parts.append(":::center\n짧은 줄로 쓴 감상이에요 😋\n가운데 정렬로 보여요\n:::")
+    for i in range(1, photo_count + 1):
+        parts += [f"[사진{i}]", f"사진 {i}에 대한 **설명** 문단입니다."]
+    if naver:
+        parts += ["---", "> 또 오고 싶은 곳이에요"]
+    if memo.ratings.items():
+        parts.append(_rating_block(memo))
+    return parts
+
+
+def _review_body(memo: Memo, subject: str, photo_count: int) -> list[str]:
+    parts = [f"오늘 소개할 곳은\n{subject}이에요.\n가짜 제공자가 만든 리뷰형 초안이에요.", "---"]
+    parts += [f":::title\n{memo.store.name or subject}\n특징 한 줄 요약\n:::", "---"]
+    if memo.store.items():
+        parts.append("[가게정보]")
+        if memo.store.address:
+            parts.append("[지도]")
+    for i in range(1, photo_count + 1):
+        parts += [f"[사진{i}]", f"{{파랑:사진 {i} 이야기}}\n짧은 줄로 쓴 설명이에요.\n{{분홍:놓치면 안 될 점!}}"]
+    parts.append("솔직한 총평 문단이에요.")
+    if memo.ratings.items():
+        parts.append(_rating_block(memo))
+    parts += ["---", "[해시태그]"]
+    return parts
+
+
+def _rating_block(memo: Memo) -> str:
+    lines = [f"{label}: {label}에 대한 한 줄 이유" for label, _ in memo.ratings.items()]
+    return ":::rating\n" + "\n".join(lines) + "\n:::"
 
 
 def _note(memo: Memo, position: int) -> str:

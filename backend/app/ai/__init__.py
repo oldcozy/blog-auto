@@ -1,9 +1,9 @@
 """AI 초안 생성. 제공자는 AI_PROVIDER 설정으로 고른다."""
 
-from app.ai.base import AIError, Draft, Memo, Provider, StoreInfo
+from app.ai.base import AIError, Draft, Memo, Provider, Ratings, Revision, StoreInfo
 from app.config import get_settings
 
-__all__ = ["AIError", "Draft", "Memo", "Provider", "StoreInfo", "get_provider"]
+__all__ = ["AIError", "Draft", "Memo", "Provider", "Ratings", "Revision", "StoreInfo", "get_provider"]
 
 
 def get_provider() -> Provider:

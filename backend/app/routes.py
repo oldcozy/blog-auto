@@ -11,7 +11,7 @@ from app import models
 from app.config import get_settings
 from app.db import check_db, get_session
 from app.images import InvalidImage, process_image
-from app.schemas import MemoUpdate, PostOut, PostUpdate, StyleSampleIn, StyleSampleOut
+from app.schemas import MemoUpdate, PostOut, PostUpdate, RevisionIn, StyleSampleIn, StyleSampleOut
 
 MAX_PHOTOS = 20
 MAX_PHOTO_BYTES = 25 * 1024 * 1024
@@ -65,6 +65,12 @@ def create_post(
     store_address: str = Form("", max_length=300),
     store_phone: str = Form("", max_length=50),
     store_hours: str = Form("", max_length=500),
+    store_transit: str = Form("", max_length=300),
+    store_parking: str = Form("", max_length=300),
+    rating_taste: int = Form(0, ge=0, le=5),
+    rating_value: int = Form(0, ge=0, le=5),
+    rating_mood: int = Form(0, ge=0, le=5),
+    rating_access: int = Form(0, ge=0, le=5),
     session: Session = Depends(get_session),
 ) -> models.Post:
     """사진과 메모를 받아 글을 만들고 초안 생성을 대기열에 넣는다.
@@ -94,6 +100,12 @@ def create_post(
         store_address=store_address.strip(),
         store_phone=store_phone.strip(),
         store_hours=store_hours.strip(),
+        store_transit=store_transit.strip(),
+        store_parking=store_parking.strip(),
+        rating_taste=rating_taste,
+        rating_value=rating_value,
+        rating_mood=rating_mood,
+        rating_access=rating_access,
     )
     session.add(post)
     session.flush()  # id 확보
@@ -159,9 +171,49 @@ def regenerate(post_id: int, memo: MemoUpdate | None = None, session: Session = 
     if memo:
         for field, value in memo.model_dump(exclude_unset=True).items():
             if value is not None:
-                setattr(post, field, value.strip())
+                setattr(post, field, value.strip() if isinstance(value, str) else value)
+    _snapshot(post)
+    post.revision_instruction = ""
+    post.revision_target = ""
     post.status = models.QUEUED
     post.error = ""
+    session.commit()
+    return post
+
+
+def _snapshot(post: models.Post) -> None:
+    """되돌리기용으로 지금 제목, 본문, 태그를 보관한다. 본문이 없으면(초안 전) 보관하지 않는다."""
+    if post.body:
+        post.prev_title, post.prev_body, post.prev_tags = post.title, post.body, list(post.tags or [])
+
+
+@router.post("/posts/{post_id}/revise", response_model=PostOut)
+def revise(post_id: int, request: RevisionIn, session: Session = Depends(get_session)) -> models.Post:
+    """수정 요청을 대기열에 넣는다. target이 있으면 본문의 그 부분만 고친다."""
+    post = _get_post(post_id, session)
+    _require_status(post, models.DRAFT)
+    if request.target.strip() and request.target.strip() not in post.body:
+        raise HTTPException(409, "고칠 부분을 본문에서 찾을 수 없습니다. 화면을 새로고침한 뒤 다시 골라 주세요")
+    _snapshot(post)
+    post.revision_instruction = request.instruction
+    post.revision_target = request.target.strip()
+    post.status = models.QUEUED
+    post.error = ""
+    session.commit()
+    logger.info("revision queued", extra={"job_id": post.id, "stage": "revise"})
+    return post
+
+
+@router.post("/posts/{post_id}/undo", response_model=PostOut)
+def undo(post_id: int, session: Session = Depends(get_session)) -> models.Post:
+    """바로 앞 버전으로 되돌린다. 한 번 더 누르면 되돌리기 전으로 돌아간다(서로 바꾼다)."""
+    post = _get_post(post_id, session)
+    _require_status(post, models.DRAFT)
+    if not post.prev_body:
+        raise HTTPException(409, "되돌릴 이전 버전이 없습니다")
+    post.title, post.prev_title = post.prev_title, post.title
+    post.body, post.prev_body = post.prev_body, post.body
+    post.tags, post.prev_tags = list(post.prev_tags or []), list(post.tags or [])
     session.commit()
     return post
 

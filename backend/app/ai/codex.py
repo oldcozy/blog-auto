@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from app.ai.base import AIError, Draft, Memo, build_prompt
+from app.ai.base import AIError, Draft, Memo, Revision, build_prompt, build_revise_prompt
 from app.config import get_settings
 
 OUTPUT_SCHEMA = {
@@ -28,6 +28,14 @@ OUTPUT_SCHEMA = {
 
 class CodexProvider:
     def generate(self, memo: Memo, photos: list[Path], style_samples: list[str]) -> Draft:
+        return self._run(build_prompt(memo, len(photos), style_samples), photos)
+
+    def revise(self, memo: Memo, photos: list[Path], style_samples: list[str], request: Revision) -> Draft:
+        # 부분 수정은 사진을 다시 볼 필요가 적어 첨부하지 않는다(사용량 절약)
+        attached = photos if request.whole else []
+        return self._run(build_revise_prompt(memo, len(photos), style_samples, request, len(attached) > 0), attached)
+
+    def _run(self, prompt: str, photos: list[Path]) -> Draft:
         settings = get_settings()
         exe = shutil.which(settings.codex_bin)
         if exe is None:
@@ -50,7 +58,7 @@ class CodexProvider:
             try:
                 proc = subprocess.run(
                     cmd,
-                    input=build_prompt(memo, len(photos), style_samples),
+                    input=prompt,
                     capture_output=True,
                     text=True,
                     encoding="utf-8",

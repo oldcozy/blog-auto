@@ -16,7 +16,8 @@ PUBLISHED = "published"  # 네이버에 올림
 # 꾸미기 스타일
 STYLE_NAVER = "naver"  # 가운데 짧은 줄, 이모지, 강조 문장 등 네이버 블로그식 꾸미기
 STYLE_PLAIN = "plain"  # 소제목과 문단 위주, 꾸미기 최소
-DECOR_STYLES = (STYLE_NAVER, STYLE_PLAIN)
+STYLE_REVIEW = "review"  # 맛집 리뷰형: 전체 가운데 정렬, 제목·정보 블록, 색 강조, 별점, 해시태그
+DECOR_STYLES = (STYLE_NAVER, STYLE_PLAIN, STYLE_REVIEW)
 
 
 def _now() -> datetime:
@@ -41,11 +42,27 @@ class Post(Base):
     store_address: Mapped[str] = mapped_column(String(300), default="")
     store_phone: Mapped[str] = mapped_column(String(50), default="")
     store_hours: Mapped[str] = mapped_column(Text, default="")
+    store_transit: Mapped[str] = mapped_column(String(300), default="")  # 지하철, 버스 등 찾아가는 길
+    store_parking: Mapped[str] = mapped_column(String(300), default="")
+
+    # 별점(0 = 매기지 않음, 1~5). 사용자가 직접 매긴 값만 별점 블록에 쓴다
+    rating_taste: Mapped[int] = mapped_column(default=0)
+    rating_value: Mapped[int] = mapped_column(default=0)
+    rating_mood: Mapped[int] = mapped_column(default=0)
+    rating_access: Mapped[int] = mapped_column(default=0)
 
     # AI가 만들고 사용자가 고치는 결과
     title: Mapped[str] = mapped_column(String(300), default="")
     body: Mapped[str] = mapped_column(Text, default="")
     tags: Mapped[list[str]] = mapped_column(JSON, default=list)
+
+    # 수정 요청(워커가 처리할 때까지 보관). target이 비어 있으면 글 전체, 아니면 본문의 그 부분만 고친다
+    revision_instruction: Mapped[str] = mapped_column(Text, default="")
+    revision_target: Mapped[str] = mapped_column(Text, default="")
+    # 바로 앞 버전(되돌리기용). 수정 요청이나 다시 쓰기 직전의 제목, 본문, 태그
+    prev_title: Mapped[str] = mapped_column(String(300), default="")
+    prev_body: Mapped[str] = mapped_column(Text, default="")
+    prev_tags: Mapped[list[str]] = mapped_column(JSON, default=list)
 
     error: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)

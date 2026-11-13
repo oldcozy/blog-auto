@@ -1,27 +1,38 @@
-import type { CSSProperties } from "react";
-
-import type { Decor, Photo } from "@/lib/api";
+import { RATING_FIELDS, type Decor, type Photo } from "@/lib/api";
 
 /*
  * 본문 표시 형식 (AI 지시문 backend/app/ai/base.py 의 FORMAT_RULES 와 맞춘다)
- *   ## 소제목 · [사진N] · [가게정보] · :::center ~ ::: · > 강조 문장 · --- · **굵게** · ==형광펜==
- * 블록은 빈 줄로 나눈다. 미리보기, 서식 복사(HTML), 글자 복사가 모두 같은 해석을 쓴다.
+ *   블록: ## 소제목 · [사진N] · [가게정보] · [지도] · [해시태그] · > 강조 문장 · ---
+ *         :::center ~ ::: (가운데 짧은 줄) · :::title ~ ::: (제목 블록) · :::rating ~ ::: (별점, "항목: 이유")
+ *   문장 안: **굵게** · ==형광펜== · {파랑:…} {분홍:…} {보라:…} {회색:…}
+ * 블록은 빈 줄로 나눈다. 미리보기와 서식 복사는 같은 HTML(blockHtml)을 쓰고, 글자 복사는 bodyForPaste를 쓴다.
  * 서식은 네이버 에디터 붙여넣기 시험(/paste-test)에서 살아남는 것만 쓴다.
+ * 컨셉이 review(맛집 리뷰형)이면 글 전체를 가운데 정렬하고 가게 정보를 가운데 블록으로 그린다.
  */
 
 type Block =
   | { kind: "heading"; text: string }
   | { kind: "photo"; position: number }
   | { kind: "store" }
+  | { kind: "map" }
+  | { kind: "hashtags" }
   | { kind: "center"; lines: string[] }
+  | { kind: "title"; lines: string[] }
+  | { kind: "rating"; lines: string[] }
   | { kind: "quote"; text: string }
   | { kind: "divider" }
   | { kind: "paragraph"; text: string };
 
-type Store = Pick<Decor, "store_name" | "store_address" | "store_phone" | "store_hours">;
+/** 본문을 그리는 데 필요한 글의 값: 컨셉, 가게 정보, 별점, 태그. */
+export type BodyContext = Decor & { tags: string[] };
 
 const PHOTO_MARKER = /^\[사진\s*(\d+)\]$/;
-const STORE_MARKER = /^\[가게\s*정보\]$/;
+const SINGLE_MARKERS: [RegExp, Block][] = [
+  [/^\[가게\s*정보\]$/, { kind: "store" }],
+  [/^\[지도\]$/, { kind: "map" }],
+  [/^\[해시\s*태그\]$/, { kind: "hashtags" }],
+];
+const FENCES = ["center", "title", "rating"] as const;
 
 export function parseBody(body: string): Block[] {
   const blocks: Block[] = [];
@@ -38,24 +49,26 @@ export function parseBody(body: string): Block[] {
       flush();
       continue;
     }
-    if (/^:::\s*center$/i.test(line)) {
+    const fence = line.match(/^:::\s*([a-z]+)$/i);
+    if (fence && (FENCES as readonly string[]).includes(fence[1].toLowerCase())) {
       flush();
-      const centered: string[] = [];
+      const inner: string[] = [];
       for (i++; i < lines.length && lines[i].trim() !== ":::"; i++) {
-        if (lines[i].trim()) centered.push(lines[i].trim());
+        if (lines[i].trim()) inner.push(lines[i].trim());
       }
-      if (centered.length) blocks.push({ kind: "center", lines: centered });
+      if (inner.length) blocks.push({ kind: fence[1].toLowerCase() as (typeof FENCES)[number], lines: inner });
       continue;
     }
-    if (line === ":::") continue; // 짝이 맞지 않는 닫는 표시는 버린다
+    if (line.startsWith(":::")) continue; // 모르는 블록 표시나 짝이 맞지 않는 닫는 표시는 버린다
     const photo = line.match(PHOTO_MARKER);
+    const single = SINGLE_MARKERS.find(([pattern]) => pattern.test(line));
     if (photo) {
       flush();
       blocks.push({ kind: "photo", position: Number(photo[1]) });
-    } else if (STORE_MARKER.test(line)) {
+    } else if (single) {
       flush();
-      blocks.push({ kind: "store" });
-    } else if (line.startsWith("#")) {
+      blocks.push(single[1]);
+    } else if (/^#{1,6}\s/.test(line)) {
       flush();
       blocks.push({ kind: "heading", text: line.replace(/^#+\s*/, "") });
     } else if (/^(-{3,}|\*{3,})$/.test(line)) {
@@ -75,122 +88,153 @@ export function parseBody(body: string): Block[] {
 const escapeHtml = (text: string) =>
   text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
-/** 문장 안의 **굵게**, ==형광펜== 을 HTML로. */
+// 참고한 맛집 블로그의 강조 색
+const COLORS: Record<string, string> = { 파랑: "#0076c8", 분홍: "#f02c8c", 보라: "#93338f", 회색: "#999999" };
+const COLOR_PATTERN = /\{(파랑|분홍|보라|회색):(.+?)\}/g;
+
+/** 문장 안의 **굵게**, ==형광펜==, {색:문구} 를 HTML로. */
 function inlineHtml(text: string): string {
   return escapeHtml(text)
     .replace(/\*\*(.+?)\*\*/g, "<b>$1</b>")
-    .replace(/==(.+?)==/g, '<span style="background-color:#fff3a0">$1</span>');
+    .replace(/==(.+?)==/g, '<span style="background-color:#fff3a0">$1</span>')
+    .replace(COLOR_PATTERN, (_, color: string, words: string) => `<b><span style="color:${COLORS[color]}">${words}</span></b>`);
 }
 
-const stripInline = (text: string) => text.replace(/\*\*(.+?)\*\*/g, "$1").replace(/==(.+?)==/g, "$1");
+const stripInline = (text: string) =>
+  text
+    .replace(/\*\*(.+?)\*\*/g, "$1")
+    .replace(/==(.+?)==/g, "$1")
+    .replace(COLOR_PATTERN, "$2");
 
-function storeItems(store: Store): [string, string[]][] {
+type StoreItem = [label: string, values: string[]];
+
+function storeItems(ctx: BodyContext): StoreItem[] {
   const items: [string, string][] = [
-    ["위치", store.store_address],
-    ["전화번호", store.store_phone],
-    ["영업시간", store.store_hours],
+    ["위치", ctx.store_address],
+    ["찾아가는 길", ctx.store_transit],
+    ["영업시간", ctx.store_hours],
+    ["전화번호", ctx.store_phone],
+    ["주차", ctx.store_parking],
   ];
   return items
-    .map(([label, value]) => [label, value.split("\n").map((l) => l.trim()).filter(Boolean)] as [string, string[]])
+    .map(([label, value]) => [label, value.split("\n").map((l) => l.trim()).filter(Boolean)] as StoreItem)
     .filter(([, values]) => values.length > 0);
 }
 
-const hasStore = (store: Store) => Boolean(store.store_name.trim()) || storeItems(store).length > 0;
+const hasStore = (ctx: BodyContext) => Boolean(ctx.store_name.trim()) || storeItems(ctx).length > 0;
 
-// 서식 (붙여넣기 시험 [2] 세로줄 상자, [5] 가운데 정렬, [7] 구분선, [12] 강조 문장)
-// 글씨 크기는 모든 글자에 직접 준다. 안 주면 네이버 에디터가 붙여넣는 커서 위치의 크기를 따라가서
-// 소제목과 본문 크기가 같아지거나 정보 상자가 본문보다 작아진다. 크기는 에디터의 단계(15, 16, 19, 24 …) 중에서 고른다.
+/** 별점 블록의 "항목: 이유" 줄을 사용자가 매긴 점수와 짝짓는다. 점수가 없는 항목은 뺀다. */
+function ratingRows(lines: string[], ctx: BodyContext): [label: string, score: number, reason: string][] {
+  return lines.flatMap((line) => {
+    const match = line.match(/^([^:：]+)[:：]\s*(.*)$/);
+    const label = (match ? match[1] : line).replace(/[⭐★☆\d/]/g, "").trim();
+    const field = RATING_FIELDS.find(([, name]) => name === label);
+    const score = field ? ctx[field[0]] : 0;
+    return score > 0 ? [[label, score, match ? match[2].trim() : ""] as [string, number, string]] : [];
+  });
+}
+
+const stars = (score: number) => "⭐".repeat(score);
+const hashtags = (ctx: BodyContext) => ctx.tags.map((tag) => `#${tag.replace(/\s+/g, "")}`).join(" ");
+
+// 서식. 글씨 크기는 모든 글자에 직접 준다. 안 주면 네이버 에디터가 붙여넣는 커서 위치의 크기를 따라가서
+// 소제목과 본문 크기가 같아지거나 정보 블록이 본문보다 작아진다. 크기는 에디터의 단계(13, 15, 16, 19, 24 …) 중에서 고른다.
 const STYLE = {
   text: "font-size:16px",
+  small: "font-size:13px;color:#999999",
   heading: "font-size:19px;font-weight:bold",
+  title: "font-size:24px;font-weight:bold",
+  subtitle: "font-size:16px;font-weight:bold;color:#999999",
   storeBox: "border-left:4px solid #555;padding:4px 0 4px 16px",
   storeName: "font-size:19px;font-weight:bold",
-  storeLine: "font-size:16px",
+  storeLabel: "font-size:16px;font-weight:bold;color:#0076c8",
   center: "text-align:center",
   quote: "font-size:24px;color:#555",
 };
 
-/** 본문 글자 크기를 지정한 span으로 감싼다. */
-const sized = (html: string) => `<span style="${STYLE.text}">${html}</span>`;
+const span = (style: string, html: string) => `<span style="${style}">${html}</span>`;
+const sized = (html: string) => span(STYLE.text, html);
 
-function storeHtml(store: Store): string {
-  const name = store.store_name.trim()
-    ? `<p><b><span style="${STYLE.storeName}">${escapeHtml(store.store_name.trim())}</span></b></p>`
-    : "";
-  const rows = storeItems(store)
-    .map(([label, values]) => `<p><span style="${STYLE.storeLine}">${escapeHtml(label)} : ${values.map(escapeHtml).join("<br>")}</span></p>`)
+function storeHtml(ctx: BodyContext, review: boolean): string {
+  const name = ctx.store_name.trim();
+  if (review) {
+    // 맛집 리뷰형: 가게 이름은 :::title 블록이 맡고, 여기는 파란 항목명과 값을 가운데로 쌓는다
+    return storeItems(ctx)
+      .map(([label, values]) => `<p style="${STYLE.center}"><b>${span(STYLE.storeLabel, escapeHtml(label))}</b><br>${sized(values.map(escapeHtml).join("<br>"))}</p>`)
+      .join("");
+  }
+  const title = name ? `<p><b>${span(STYLE.storeName, escapeHtml(name))}</b></p>` : "";
+  const rows = storeItems(ctx)
+    .map(([label, values]) => `<p>${sized(`${escapeHtml(label)} : ${values.map(escapeHtml).join("<br>")}`)}</p>`)
     .join("");
-  return `<div style="${STYLE.storeBox}">${name}${rows}</div>`;
+  return `<div style="${STYLE.storeBox}">${title}${rows}</div>`;
 }
 
-function blockHtml(block: Block, store: Store): string {
+/** 블록 하나의 HTML. 사진은 붙여넣기용 자리 표시 "(사진 N)"이 된다. 그릴 것이 없으면 빈 문자열. */
+function blockHtml(block: Block, ctx: BodyContext): string {
+  const review = ctx.decor_style === "review";
+  const p = (html: string) => (review ? `<p style="${STYLE.center}">${html}</p>` : `<p>${html}</p>`);
   switch (block.kind) {
     case "heading":
-      return `<p><b><span style="${STYLE.heading}">${escapeHtml(stripInline(block.text))}</span></b></p>`;
+      return p(`<b>${span(STYLE.heading, escapeHtml(stripInline(block.text)))}</b>`);
     case "photo":
-      return `<p>${sized(`(사진 ${block.position})`)}</p>`;
+      return p(sized(`(사진 ${block.position})`));
     case "store":
-      return hasStore(store) ? storeHtml(store) : "";
+      return hasStore(ctx) ? storeHtml(ctx, review) : "";
+    case "map":
+      return ctx.store_address.trim() ? p(span(STYLE.small, "(지도: 네이버 글쓰기의 '장소' 버튼으로 추가)")) : "";
+    case "hashtags":
+      return ctx.tags.length ? p(sized(escapeHtml(hashtags(ctx)))) : "";
     case "center":
       return `<p style="${STYLE.center}">${sized(block.lines.map(inlineHtml).join("<br>"))}</p>`;
+    case "title": {
+      const [first, ...rest] = block.lines;
+      const sub = rest.map((line) => span(STYLE.subtitle, inlineHtml(line))).join("<br>");
+      return `<p style="${STYLE.center}"><b>${span(STYLE.title, inlineHtml(first))}</b></p>${sub ? `<p style="${STYLE.center}"><b>${sub}</b></p>` : ""}`;
+    }
+    case "rating": {
+      const rows = ratingRows(block.lines, ctx);
+      if (!rows.length) return "";
+      return rows
+        .map(([label, score, reason]) => p(sized(`<b>${escapeHtml(label)}</b> ${stars(score)}${reason ? `<br>${inlineHtml(reason)}` : ""}`)))
+        .join("");
+    }
     case "quote":
-      return `<p style="${STYLE.center}"><span style="${STYLE.quote}">“ ${inlineHtml(block.text)} ”</span></p>`;
+      return `<p style="${STYLE.center}">${span(STYLE.quote, `“ ${inlineHtml(block.text)} ”`)}</p>`;
     case "divider":
       return "<hr>";
     case "paragraph":
-      return `<p>${sized(inlineHtml(block.text).replace(/\n/g, "<br>"))}</p>`;
+      return p(sized(inlineHtml(block.text).replace(/\n/g, "<br>")));
   }
 }
 
-/** React 미리보기에서 쓰는 style 객체 (위 STYLE 문자열과 같은 모양). */
-const css = (rule: string): CSSProperties =>
-  Object.fromEntries(
-    rule
-      .split(";")
-      .filter(Boolean)
-      .map((pair) => {
-        const [key, value] = pair.split(":");
-        return [key.trim().replace(/-([a-z])/g, (_, c: string) => c.toUpperCase()), value.trim()];
-      }),
-  );
-
-/** 본문을 블로그에 올라갈 모습에 가깝게 보여준다. 복사(bodyAsHtml)와 같은 서식을 쓴다. */
-export function BodyPreview({ body, photos, store }: { body: string; photos: Photo[]; store: Store }) {
+/** 본문을 블로그에 올라갈 모습으로 보여준다. 사진 말고는 복사(bodyAsHtml)와 같은 HTML을 그린다. */
+export function BodyPreview({ body, photos, ctx }: { body: string; photos: Photo[]; ctx: BodyContext }) {
   const byPosition = new Map(photos.map((photo) => [photo.position, photo]));
   return (
     <div className="preview">
       {parseBody(body).map((block, index) => {
-        switch (block.kind) {
-          case "photo": {
-            const photo = byPosition.get(block.position);
-            if (!photo) return <p key={index} className="muted">[사진{block.position}] (해당 사진 없음)</p>;
-            return (
-              <figure key={index}>
-                {/* 업로드한 사진은 백엔드가 직접 내려준다 */}
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={photo.url} alt={photo.caption} width={photo.width} height={photo.height} loading="lazy" />
-                {photo.caption && <figcaption>{photo.caption}</figcaption>}
-              </figure>
-            );
-          }
-          case "heading":
-            return <h3 key={index}>{stripInline(block.text)}</h3>;
-          case "store":
-            if (!hasStore(store)) return <p key={index} className="muted">[가게정보] (업로드 화면에서 가게 정보를 적지 않았습니다)</p>;
-            return <div key={index} className="decor-store" dangerouslySetInnerHTML={{ __html: storeHtml(store) }} />;
-          case "center":
-            return <p key={index} style={css(STYLE.center)} dangerouslySetInnerHTML={{ __html: block.lines.map(inlineHtml).join("<br>") }} />;
-          case "quote":
-            return (
-              <p key={index} style={css(STYLE.center)}>
-                <span style={css(STYLE.quote)} dangerouslySetInnerHTML={{ __html: `“ ${inlineHtml(block.text)} ”` }} />
-              </p>
-            );
-          case "divider":
-            return <hr key={index} />;
-          case "paragraph":
-            return <p key={index} dangerouslySetInnerHTML={{ __html: inlineHtml(block.text).replace(/\n/g, "<br>") }} />;
+        if (block.kind === "photo") {
+          const photo = byPosition.get(block.position);
+          if (!photo) return <p key={index} className="muted">[사진{block.position}] (해당 사진 없음)</p>;
+          return (
+            <figure key={index}>
+              {/* 업로드한 사진은 백엔드가 직접 내려준다 */}
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={photo.url} alt={photo.caption} width={photo.width} height={photo.height} loading="lazy" />
+              {photo.caption && <figcaption>{photo.caption}</figcaption>}
+            </figure>
+          );
         }
+        if (block.kind === "divider") return <hr key={index} />;
+        if (block.kind === "store" && !hasStore(ctx)) {
+          return <p key={index} className="muted">[가게정보] (가게 정보를 적지 않아 붙여넣을 때는 빠집니다)</p>;
+        }
+        if (block.kind === "rating" && !ratingRows(block.lines, ctx).length) {
+          return <p key={index} className="muted">[별점] (별점을 매기지 않아 붙여넣을 때는 빠집니다)</p>;
+        }
+        const html = blockHtml(block, ctx);
+        return html ? <div key={index} className="decor-block" dangerouslySetInnerHTML={{ __html: html }} /> : null;
       })}
     </div>
   );
@@ -200,14 +244,14 @@ export function BodyPreview({ body, photos, store }: { body: string; photos: Pho
  * 네이버 에디터에 서식째 붙여넣을 HTML. 에디터가 제목 태그를 버려도 남도록 서식을 인라인 스타일로 준다.
  * 블록 사이에는 빈 줄(<p><br></p>)을 하나씩 넣는다. 소제목 바로 뒤에는 넣지 않는다.
  */
-export function bodyAsHtml(body: string, store: Store): string {
+export function bodyAsHtml(body: string, ctx: BodyContext): string {
   const BLANK = "<p><br></p>";
   let html = "";
   let afterHeading = false;
-  parseBody(body).forEach((block, index) => {
-    const part = blockHtml(block, store);
+  parseBody(body).forEach((block) => {
+    const part = blockHtml(block, ctx);
     if (!part) return;
-    if (index > 0 && html && !afterHeading) html += BLANK;
+    if (html && !afterHeading) html += BLANK;
     html += part;
     afterHeading = block.kind === "heading";
   });
@@ -215,7 +259,7 @@ export function bodyAsHtml(body: string, store: Store): string {
 }
 
 /** 서식을 받지 못하는 곳에 붙여넣을 글자. 표시 기호를 빼고 사진 자리는 (사진 N) 으로 남긴다. */
-export function bodyForPaste(body: string, store: Store): string {
+export function bodyForPaste(body: string, ctx: BodyContext): string {
   return parseBody(body)
     .map((block) => {
       switch (block.kind) {
@@ -224,12 +268,21 @@ export function bodyForPaste(body: string, store: Store): string {
         case "photo":
           return `(사진 ${block.position})`;
         case "store":
-          if (!hasStore(store)) return "";
-          return [store.store_name.trim(), ...storeItems(store).map(([label, values]) => `${label} : ${values.join(" / ")}`)]
+          if (!hasStore(ctx)) return "";
+          return [ctx.store_name.trim(), ...storeItems(ctx).map(([label, values]) => `${label} : ${values.join(" / ")}`)]
             .filter(Boolean)
             .join("\n");
+        case "map":
+          return ctx.store_address.trim() ? "(지도: 네이버 글쓰기의 '장소' 버튼으로 추가)" : "";
+        case "hashtags":
+          return hashtags(ctx);
         case "center":
+        case "title":
           return block.lines.map(stripInline).join("\n");
+        case "rating":
+          return ratingRows(block.lines, ctx)
+            .map(([label, score, reason]) => `${label} ${stars(score)}${reason ? `\n${stripInline(reason)}` : ""}`)
+            .join("\n");
         case "quote":
           return `“ ${stripInline(block.text)} ”`;
         case "divider":
@@ -240,4 +293,39 @@ export function bodyForPaste(body: string, store: Store): string {
     })
     .filter(Boolean)
     .join("\n\n");
+}
+
+/**
+ * 본문을 블록 단위 원문으로 나눈다(빈 줄 기준, ::: 블록은 안의 빈 줄과 상관없이 한 덩어리).
+ * 수정 요청에서 "이 부분만 고치기"의 대상으로 쓰며, 서버는 이 원문을 본문에서 찾아 바꾼다.
+ */
+export function rawBlocks(body: string): string[] {
+  const blocks: string[] = [];
+  let current: string[] = [];
+  let inFence = false;
+  const flush = () => {
+    if (current.some((line) => line.trim())) blocks.push(current.join("\n").trim());
+    current = [];
+  };
+  for (const line of body.replace(/\r\n?/g, "\n").split("\n")) {
+    const trimmed = line.trim();
+    if (!inFence && /^:::\s*[a-z]+$/i.test(trimmed)) {
+      flush();
+      inFence = true;
+      current.push(line);
+      continue;
+    }
+    if (inFence) {
+      current.push(line);
+      if (trimmed === ":::") {
+        inFence = false;
+        flush();
+      }
+      continue;
+    }
+    if (!trimmed) flush();
+    else current.push(line);
+  }
+  flush();
+  return blocks;
 }

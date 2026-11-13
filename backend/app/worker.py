@@ -10,7 +10,7 @@ from pathlib import Path
 from sqlalchemy import select, update
 
 from app import models
-from app.ai import AIError, Memo, StoreInfo, get_provider
+from app.ai import AIError, Draft, Memo, Ratings, Revision, StoreInfo, get_provider
 from app.config import get_settings
 from app.db import SessionLocal, init_db
 from app.logging_config import setup_logging
@@ -55,6 +55,13 @@ def _with_all_photo_markers(body: str, photo_count: int) -> str:
     return body if not missing else body + "\n\n" + "\n\n".join(missing)
 
 
+def _finish_revision(post: models.Post, status: str, error: str) -> None:
+    post.status = status
+    post.error = error
+    post.revision_instruction = ""
+    post.revision_target = ""
+
+
 def process_one() -> bool:
     """대기 글 하나를 처리한다. 처리할 글이 없으면 False."""
     post_id = _claim_next()
@@ -74,35 +81,65 @@ def process_one() -> bool:
             direction=post.direction,
             photo_notes=[photo.note for photo in post.photos],
             decor_style=post.decor_style,
-            store=StoreInfo(post.store_name, post.store_address, post.store_phone, post.store_hours),
+            store=StoreInfo(
+                post.store_name, post.store_address, post.store_phone, post.store_hours,
+                post.store_transit, post.store_parking,
+            ),
+            ratings=Ratings(post.rating_taste, post.rating_value, post.rating_mood, post.rating_access),
         )
         photo_paths = [Path(settings.upload_dir) / photo.filename for photo in post.photos]
         style_samples = list(session.scalars(select(models.StyleSample.body).order_by(models.StyleSample.id)))
+        revision = (
+            Revision(
+                instruction=post.revision_instruction,
+                current=Draft(post.title, post.body, list(post.tags or []), [p.caption for p in post.photos]),
+                target=post.revision_target,
+            )
+            if post.revision_instruction
+            else None
+        )
+        if revision:
+            log["stage"] = "revise"
         try:
-            draft = get_provider().generate(memo, photo_paths, style_samples)
-        except AIError as exc:
-            post.status = models.FAILED
-            post.error = str(exc)
-            session.commit()
-            logger.error("generation failed: %s", exc, extra=log)
-            return True
+            provider = get_provider()
+            if revision:
+                draft = provider.revise(memo, photo_paths, style_samples, revision)
+            else:
+                draft = provider.generate(memo, photo_paths, style_samples)
         except Exception as exc:
-            post.status = models.FAILED
-            post.error = f"예상하지 못한 오류: {exc}"
+            message = str(exc) if isinstance(exc, AIError) else f"예상하지 못한 오류: {exc}"
+            if revision:
+                # 수정 요청이 실패하면 지금 초안은 그대로 두고 오류만 알린다
+                _finish_revision(post, models.DRAFT, f"수정 요청을 처리하지 못했습니다: {message}")
+            else:
+                post.status = models.FAILED
+                post.error = message
             session.commit()
-            logger.exception("generation crashed", extra=log)
+            if isinstance(exc, AIError):
+                logger.error("%s failed: %s", log["stage"], exc, extra=log)
+            else:
+                logger.exception("%s crashed", log["stage"], extra=log)
             return True
 
-        post.title = draft.title
-        post.body = _with_all_photo_markers(draft.body, len(post.photos))
-        post.tags = draft.tags
-        for photo, caption in zip(post.photos, draft.captions):
-            photo.caption = caption
-        post.status = models.DRAFT
-        post.error = ""
+        if revision and not revision.whole:
+            replacement = draft.body.strip()
+            if revision.target not in post.body or not replacement:
+                _finish_revision(post, models.DRAFT, "고칠 부분을 본문에서 찾지 못해 반영하지 못했습니다. 다시 요청해 주세요.")
+                session.commit()
+                logger.error("revision target missing", extra=log)
+                return True
+            post.body = _with_all_photo_markers(post.body.replace(revision.target, replacement, 1), len(post.photos))
+        else:
+            post.title = draft.title
+            post.body = _with_all_photo_markers(draft.body, len(post.photos))
+            post.tags = draft.tags
+            if len(draft.captions) == len(post.photos):
+                for photo, caption in zip(post.photos, draft.captions):
+                    photo.caption = caption
+        _finish_revision(post, models.DRAFT, "")
         session.commit()
 
-    logger.info("generation finished in %.0fs", time.monotonic() - started, extra=log)
+    logger.info("%s finished in %.0fs", log["stage"], time.monotonic() - started, extra=log)
     return True
 
 

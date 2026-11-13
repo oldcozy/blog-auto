@@ -15,10 +15,19 @@ class StoreInfo:
     address: str = ""
     phone: str = ""
     hours: str = ""
+    transit: str = ""
+    parking: str = ""
 
     def items(self) -> list[tuple[str, str]]:
         """(항목, 값) 목록. 값이 있는 것만. 영업시간처럼 여러 줄인 값은 ' / '로 잇는다."""
-        pairs = [("이름", self.name), ("위치", self.address), ("전화번호", self.phone), ("영업시간", self.hours)]
+        pairs = [
+            ("이름", self.name),
+            ("위치", self.address),
+            ("찾아가는 길", self.transit),
+            ("영업시간", self.hours),
+            ("전화번호", self.phone),
+            ("주차", self.parking),
+        ]
         result = []
         for label, value in pairs:
             parts = [line.strip() for line in value.splitlines() if line.strip()]
@@ -38,9 +47,25 @@ class Memo:
     direction: str
     # 사진별 한 줄 메모. 사진 순서대로, 없으면 빈 문자열
     photo_notes: list[str] = field(default_factory=list)
-    # 꾸미기 스타일: naver(네이버 감성) | plain(담백하게)
+    # 꾸미기 스타일(컨셉): naver(네이버 감성) | plain(담백하게) | review(맛집 리뷰형)
     decor_style: str = "naver"
     store: StoreInfo = field(default_factory=StoreInfo)
+    ratings: "Ratings" = field(default_factory=lambda: Ratings())
+
+
+@dataclass
+class Ratings:
+    """사용자가 매긴 별점(0 = 매기지 않음, 1~5). 본문의 :::rating 블록에서 앱이 별을 그린다."""
+
+    taste: int = 0
+    value: int = 0
+    mood: int = 0
+    access: int = 0
+
+    LABELS = (("맛", "taste"), ("가성비", "value"), ("분위기", "mood"), ("접근성", "access"))
+
+    def items(self) -> list[tuple[str, int]]:
+        return [(label, getattr(self, attr)) for label, attr in self.LABELS if getattr(self, attr) > 0]
 
 
 @dataclass
@@ -51,8 +76,25 @@ class Draft:
     captions: list[str]  # 사진 순서대로
 
 
+@dataclass
+class Revision:
+    """사용자의 수정 요청. target이 비어 있으면 글 전체, 아니면 본문의 그 부분(블록)만 고친다."""
+
+    instruction: str
+    current: Draft
+    target: str = ""
+
+    @property
+    def whole(self) -> bool:
+        return not self.target.strip()
+
+
 class Provider(Protocol):
     def generate(self, memo: Memo, photos: list[Path], style_samples: list[str]) -> Draft: ...
+
+    def revise(self, memo: Memo, photos: list[Path], style_samples: list[str], request: Revision) -> Draft:
+        """수정 요청을 반영한 결과. 부분 수정이면 body에는 target을 대신할 내용만 담는다."""
+        ...
 
 
 # 샘플 한 편에서 지시문에 넣는 최대 글자 수. 말투를 파악하기에 충분하고 토큰을 과하게 쓰지 않는 길이.
@@ -74,18 +116,40 @@ FORMAT_RULES = """[본문 서식] body에서 쓸 수 있는 표시. 블록 사�
 - `:::center`로 시작하고 `:::`로 끝나는 블록: 안의 줄을 줄바꿈 그대로 가운데 정렬로 보여줘. 한 줄은 25자 안팎으로 짧게.
 - `> 문장`: 가운데 큰 글씨 강조 문장. 한 줄짜리.
 - `---`: 구분선.
+- `:::title`로 시작하고 `:::`로 끝나는 블록: 첫 줄은 큰 굵은 제목(가게 이름 등), 다음 줄들은 회색 굵은 특징 문구(한 줄 20자 안팎).
+- `[지도]`: 네이버 지도 자리 표시. 한 줄에 단독으로. 주소가 주어졌을 때만 `[가게정보]` 바로 뒤에 넣어(사용자가 네이버 '장소' 기능으로 직접 넣는다).
+- `:::rating`으로 시작하고 `:::`로 끝나는 블록: 한 줄에 `항목: 한 줄 이유`. 항목은 [별점]에 있는 것만 그대로 쓰고, 별은 앱이 그리므로 점수나 ⭐를 쓰지 마.
+- `[해시태그]`: 글 끝 해시태그 줄 자리(앱이 tags로 채움). 한 줄에 단독으로.
 - 문장 안에서 `**굵게**`, `==형광펜==`: 메뉴 이름이나 핵심 단어에만 써.
+- 문장 안에서 색 강조 `{파랑:문구}`, `{분홍:문구}`, `{보라:문구}`, `{회색:문구}`: 굵은 색 글씨가 된다.
 - 위에 없는 마크다운(표, 목록, 링크, 이미지, ### 이하 제목)은 쓰지 마."""
 
 NAVER_STYLE_RULES = """[꾸미기: 네이버 감성]
 - 감상과 분위기를 말하는 부분은 `:::center` 짧은 줄 블록으로 써(글 전체에서 2~4개). 정보나 설명이 많은 부분은 일반 문단으로.
 - 이모지는 내용과 맞는 것만, 블록마다 많아야 1개, 글 전체 4~8개. 'ㅎㅎ' 같은 표현은 1~2번까지.
 - 글 마지막 부분에 `> 문장` 강조 문장을 한 번 넣어. `---` 구분선은 큰 흐름이 바뀔 때만 0~1번.
-- `**굵게**`와 `==형광펜==`은 합쳐서 3~5번."""
+- `**굵게**`와 `==형광펜==`은 합쳐서 3~5번. 색 강조, `:::title`, `[지도]`는 쓰지 마.
+- [별점]이 있으면 글 끝에 `:::rating` 블록을 넣어."""
 
 PLAIN_STYLE_RULES = """[꾸미기: 담백하게]
-- 소제목과 일반 문단 위주로 써. `:::center`, `>` 강조 문장, `---`, `==형광펜==`, 이모지는 쓰지 마.
-- `**굵게**`는 꼭 필요한 곳에만 2번 이하."""
+- 소제목과 일반 문단 위주로 써. `:::center`, `:::title`, `>` 강조 문장, `---`, `==형광펜==`, 색 강조, `[지도]`, 이모지는 쓰지 마.
+- `**굵게**`는 꼭 필요한 곳에만 2번 이하.
+- [별점]이 있으면 글 끝에 `:::rating` 블록을 넣어."""
+
+REVIEW_STYLE_RULES = """[꾸미기: 맛집 리뷰형] 글 전체가 가운데 정렬로 보인다. 모든 문단을 한 줄 25자 안팎에서 줄바꿈해 짧은 줄로 써.
+- 소제목(##)은 쓰지 마. 흐름은 `{파랑:짧은 강조 줄}`로 나눠(메뉴 이름이나 다음 이야기의 제목처럼).
+- 구성 순서:
+  1. 도입: "오늘 소개할 곳은 ~" 같은 짧은 줄 3~5줄 문단
+  2. `---` → `:::title`(첫 줄은 가게 이름 또는 장소, 다음 2~3줄은 특징 요약) → `---`
+  3. `[가게정보]`(가게 정보가 있을 때), 바로 뒤에 `[지도]`(주소가 있을 때)
+  4. 사진마다 `[사진N]` 다음에 그 사진 이야기를 짧은 줄 문단 2~6줄로. 사진 순서대로.
+  5. 솔직한 총평 문단(좋았던 점과 아쉬운 점)
+  6. `:::rating`([별점]이 있을 때) → `---` → `[해시태그]`
+- 색 강조: `{파랑:}`은 메뉴 이름과 핵심 정보, `{분홍:}`은 감탄이나 놓치면 안 될 점(1~2번), `{보라:}`는 알게 된 사실(0~2번). 합쳐서 5~10번.
+- 이모지는 0~3개만. `==형광펜==`과 `>` 강조 문장은 쓰지 마.
+- 가격, 메뉴 구성처럼 메모와 사진으로 확인되는 정보는 줄을 나눠 또렷하게 적어."""
+
+STYLE_RULES = {"naver": NAVER_STYLE_RULES, "plain": PLAIN_STYLE_RULES, "review": REVIEW_STYLE_RULES}
 
 SAMPLE_DECOR_NOTE = "- [문체 샘플]이 있으면 이모지와 'ㅎㅎ' 같은 표현을 쓰는 양은 꾸미기 규칙보다 샘플을 우선해."
 
@@ -132,8 +196,21 @@ def build_prompt(memo: Memo, photo_count: int, style_samples: list[str] | None =
         if store_lines
         else "- [가게 정보]가 없으므로 `[가게정보]`는 넣지 마.\n"
     )
-    decor_rules = PLAIN_STYLE_RULES if memo.decor_style == "plain" else NAVER_STYLE_RULES
+    decor_rules = STYLE_RULES.get(memo.decor_style, NAVER_STYLE_RULES)
     sample_decor_note = SAMPLE_DECOR_NOTE + "\n" if style_section else ""
+    rating_items = memo.ratings.items()
+    rating_section = (
+        "[별점] (블로그 주인이 매긴 점수. 이유는 이 점수와 어울리게 써)\n"
+        + "\n".join(f"- {label}: {score}/5" for label, score in rating_items)
+        + "\n\n"
+        if rating_items
+        else ""
+    )
+    rating_rule = "" if rating_items else "- [별점]이 없으므로 `:::rating`은 넣지 마.\n"
+    if memo.decor_style == "review":
+        length, heading_rule = "1000~1600자", "소제목(##)은 쓰지 마."
+    else:
+        length, heading_rule = "800~1200자", "소제목(##) 2~3개."
     markers = ", ".join(f"[사진{i}]" for i in range(1, photo_count + 1))
 
     return f"""너는 개인 블로그 글을 대신 써주는 작가야. 첨부한 사진 {photo_count}장(첨부 순서대로 사진1부터)과 아래 메모로 네이버 블로그에 올릴 한국어 글을 써줘.
@@ -141,7 +218,7 @@ def build_prompt(memo: Memo, photo_count: int, style_samples: list[str] | None =
 [메모]
 {memo_text}
 
-{store_section}{photo_notes_section}{style_section}{FORMAT_RULES}
+{store_section}{rating_section}{photo_notes_section}{style_section}{FORMAT_RULES}
 
 {decor_rules}
 
@@ -149,9 +226,41 @@ def build_prompt(memo: Memo, photo_count: int, style_samples: list[str] | None =
 - 명령 실행이나 파일 수정은 하지 말고 결과만 출력해.
 - 메모에 적힌 내용과 사진에서 실제로 보이는 것만 근거로 써. 가격, 영업시간, 주소, 날짜처럼 메모와 사진으로 알 수 없는 사실은 지어내지 마.
 - 메모의 감상과 강조할 점을 글의 중심으로 삼고, 사진 묘사는 그것을 뒷받침하는 정도로만 써.
-{photo_notes_rule}{store_rule}{tone_rule}
-{sample_decor_note}- body: 표시를 뺀 글자 기준 800~1200자. [본문 서식]만 써. 소제목(##) 2~3개. 사진이 들어갈 자리에 {markers} 를 각각 한 번씩, 한 줄에 단독으로 넣어.
+{photo_notes_rule}{store_rule}{rating_rule}{tone_rule}
+{sample_decor_note}- body: 표시를 뺀 글자 기준 {length}. [본문 서식]만 써. {heading_rule} 사진이 들어갈 자리에 {markers} 를 각각 한 번씩, 한 줄에 단독으로 넣어.
 - title: 검색에 걸릴 만한 자연스러운 제목 1개
 - tags: 5~8개, '#' 없이
 - photo_captions: 사진 순서대로 한 줄 설명 {photo_count}개
 """
+
+
+def build_revise_prompt(
+    memo: Memo, photo_count: int, style_samples: list[str] | None, request: Revision, photos_attached: bool
+) -> str:
+    """수정 요청 지시문. 글을 쓸 때의 규칙(메모, 서식, 컨셉)을 그대로 깔고 그 위에 현재 초안과 요청을 얹는다."""
+    base = build_prompt(memo, photo_count, style_samples)
+    if not photos_attached:
+        base = base.replace(f"첨부한 사진 {photo_count}장(첨부 순서대로 사진1부터)과", f"사진 {photo_count}장(이번에는 첨부하지 않음)에 대해 쓴 글과", 1)
+    current = request.current
+    draft_section = (
+        "[현재 초안]\n"
+        f"title: {current.title}\n"
+        f"tags: {', '.join(current.tags)}\n"
+        "body:\n<<<\n" + current.body + "\n>>>\n"
+    )
+    if request.whole:
+        task = (
+            "[이번 작업: 글 전체 고치기]\n"
+            "- 위 규칙으로 새로 쓰는 대신, [현재 초안]을 [수정 요청]에 맞게 고쳐서 글 전체를 다시 내줘.\n"
+            "- 요청이 언급하지 않은 부분 중 좋은 문장과 구성은 살려. 요청과 규칙이 부딪히면 요청을 따라.\n"
+            "- title, tags, photo_captions도 바뀐 글에 맞게 내줘."
+        )
+    else:
+        task = (
+            "[이번 작업: 일부분만 고치기]\n"
+            "[고칠 부분]\n<<<\n" + request.target + "\n>>>\n"
+            "- [현재 초안]에서 [고칠 부분]만 [수정 요청]에 맞게 고쳐. body에는 [고칠 부분]을 대신할 내용만 담아(나머지 본문은 넣지 마).\n"
+            "- [고칠 부분]에 있던 `[사진N]`, `[가게정보]` 같은 자리 표시는 빠짐없이 그대로 남겨.\n"
+            "- 앞뒤 문맥과 말투가 자연스럽게 이어지게 써. title, tags, photo_captions는 현재 값을 그대로 내줘."
+        )
+    return f"{base}\n{draft_section}\n[수정 요청]\n{request.instruction.strip()}\n\n{task}\n"

@@ -5,7 +5,8 @@ import { useCallback, useEffect, useState, type ChangeEvent } from "react";
 
 import { BodyPreview, bodyAsHtml, bodyForPaste } from "@/components/BodyPreview";
 import { DecorFields } from "@/components/DecorFields";
-import { api, EMPTY_DECOR, isWorking, STATUS_LABEL, type Memo, type Photo, type Post } from "@/lib/api";
+import { RevisionPanel } from "@/components/RevisionPanel";
+import { api, EMPTY_DECOR, isWorking, pickDecor, STATUS_LABEL, type Memo, type Photo, type Post } from "@/lib/api";
 import { copyRich, copyText } from "@/lib/clipboard";
 
 const REFRESH_MS = 3000;
@@ -121,11 +122,7 @@ export default function PostPage() {
       impression: post.impression,
       highlights: post.highlights,
       direction: post.direction,
-      decor_style: post.decor_style,
-      store_name: post.store_name,
-      store_address: post.store_address,
-      store_phone: post.store_phone,
-      store_hours: post.store_hours,
+      ...pickDecor(post),
     });
     setEditingMemo(true);
   }
@@ -163,7 +160,12 @@ export default function PostPage() {
 
       {working && (
         <div className="card">
-          <p className="notice">AI가 사진을 보고 초안을 쓰고 있습니다. 보통 1분 안에 끝나며, 이 화면은 자동으로 바뀝니다.</p>
+          <p className="notice">
+            {post.revision_instruction
+              ? `수정 요청을 반영하고 있습니다: "${post.revision_instruction}" ${post.revision_target ? "(고른 부분만)" : "(글 전체)"}`
+              : "AI가 사진을 보고 초안을 쓰고 있습니다."}{" "}
+            보통 1분 안에 끝나며, 이 화면은 자동으로 바뀝니다.
+          </p>
           <div className="thumbs">
             {post.photos.map((photo) => (
               <div key={photo.id} className="thumb">
@@ -237,7 +239,7 @@ export default function PostPage() {
       {hasDraft && !editing && (
         <article className="card">
           <h1>{post.title}</h1>
-          <BodyPreview body={post.body} photos={post.photos} store={post} />
+          <BodyPreview body={post.body} photos={post.photos} ctx={post} />
           <div className="tags">
             {post.tags.map((tag) => (
               <span key={tag}>#{tag}</span>
@@ -261,8 +263,8 @@ export default function PostPage() {
           <label htmlFor="body">
             본문{" "}
             <span className="hint">
-              (## 소제목 · [사진1] 사진 자리 · [가게정보] 정보 상자 · :::center ~ ::: 가운데 줄 · &gt; 강조 문장 · --- 구분선 ·
-              **굵게** · ==형광펜==)
+              (## 소제목 · [사진1] 사진 · [가게정보] 정보 블록 · [지도] · [해시태그] · :::center / :::title / :::rating ~ ::: ·
+              &gt; 강조 문장 · --- 구분선 · **굵게** · ==형광펜== · {"{파랑:문구}"} {"{분홍:…}"} {"{보라:…}"} {"{회색:…}"})
             </span>
           </label>
           <textarea id="body" rows={18} value={body} onChange={(e) => setBody(e.target.value)} />
@@ -281,6 +283,8 @@ export default function PostPage() {
         </div>
       )}
 
+      {post.status === "draft" && post.error && <p className="notice error">{post.error}</p>}
+
       {post.status === "draft" && !editing && !editingMemo && (
         <div className="actions">
           <button className="btn primary grow" disabled={busy} onClick={() => run(() => api.approve(id))}>
@@ -294,6 +298,8 @@ export default function PostPage() {
           </button>
         </div>
       )}
+
+      {post.status === "draft" && !editing && !editingMemo && <RevisionPanel post={post} busy={busy} run={run} />}
 
       {post.status === "approved" && !editing && (
         <div className="card">

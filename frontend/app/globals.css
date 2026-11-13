@@ -325,12 +325,13 @@ textarea:focus-visible,
   margin: 24px 0;
 }
 
-.preview .decor-store {
+.preview .decor-block {
   margin: 0 0 14px;
 }
 
-.preview .decor-store p {
+.preview .decor-block p {
   margin: 0 0 4px;
+  white-space: normal;
 }
 
 .preview figcaption {

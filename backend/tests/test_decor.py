@@ -82,3 +82,41 @@ def test_prompt_includes_store_info_and_style_rules():
 def test_samples_take_priority_for_emoji_amount():
     assert "샘플을 우선해" in build_prompt(Memo("", "", "", ""), 1, ["제가 쓴 글입니다. " * 10])
     assert "샘플을 우선해" not in build_prompt(Memo("", "", "", ""), 1, [])
+
+
+def test_review_concept_with_ratings_and_extra_store_fields(client: TestClient):
+    data = {
+        "decor_style": "review",
+        "store_name": "예시식당",
+        "store_address": "수원시 예시로 1",
+        "store_transit": "수원시청역 8번 출구 도보 5분",
+        "store_parking": "지하주차장 2시간 무료",
+        "rating_taste": "5",
+        "rating_access": "4",
+    }
+    created = client.post("/api/posts", files=_photo(), data=data)
+    assert created.status_code == 201, created.text
+    post = created.json()
+    assert (post["decor_style"], post["rating_taste"], post["rating_value"], post["rating_access"]) == ("review", 5, 0, 4)
+    assert post["store_transit"].startswith("수원시청역") and post["store_parking"].startswith("지하")
+
+    worker.process_one()
+    body = client.get(f"/api/posts/{post['id']}").json()["body"]
+    assert ":::title" in body and "[지도]" in body and "[해시태그]" in body and "{파랑:" in body
+    assert ":::rating\n맛:" in body and "접근성:" in body and "가성비:" not in body
+
+
+def test_rating_out_of_range_is_rejected(client: TestClient):
+    assert client.post("/api/posts", files=_photo(), data={"rating_taste": "6"}).status_code == 422
+
+
+def test_review_prompt_rules():
+    from app.ai.base import Ratings
+
+    store = StoreInfo(name="예시식당", transit="역에서 5분", parking="가능")
+    prompt = build_prompt(Memo("예시", "", "", "", decor_style="review", store=store, ratings=Ratings(taste=5)), 2)
+    assert "[꾸미기: 맛집 리뷰형]" in prompt and "소제목(##)은 쓰지 마" in prompt and "1000~1600자" in prompt
+    assert "- 찾아가는 길: 역에서 5분" in prompt and "- 주차: 가능" in prompt
+    assert "- 맛: 5/5" in prompt and "가성비" not in prompt.split("[별점]")[1].split("\n\n")[0]
+    no_rating = build_prompt(Memo("예시", "", "", ""), 1)
+    assert "`:::rating`은 넣지 마" in no_rating and "[별점]" not in no_rating.split("[본문 서식]")[0]

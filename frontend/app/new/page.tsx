@@ -37,7 +37,7 @@ export default function NewPost() {
       form.append("photos", photo.file);
       form.append("notes", photo.note.trim());
     });
-    Object.entries(decor).forEach(([field, value]) => form.append(field, value.trim()));
+    Object.entries(decor).forEach(([field, value]) => form.append(field, String(value).trim()));
 
     setSubmitting(true);
     setError("");
