@@ -86,7 +86,7 @@ cd ..\frontend && npm install && npm run dev                  # 터미널 3
   - 코드 저장 시 즉시 반영(`WATCHFILES_FORCE_POLLING`, `WATCHPACK_POLLING`)
 - 5단계 네이버 임시저장 자동화: Playwright로 구현. 사용자가 네이버에 직접 로그인한 브라우저 프로필을 재사용하고, 에디터 화면 구조는 로그인한 상태에서 직접 확인하며 만든다. 임시저장한 글이 휴대폰 네이버 앱에서도 보이는지 확인한다. 브라우저가 필요하므로 컨테이너 밖(호스트)에서 돌릴지 여부도 그때 정한다.
 - 본인 글 샘플을 받아 지시문에 반영(AI 글 느낌 줄이기).
-- 스키마 변경 관리(Alembic)는 테이블을 처음 바꿀 때 도입한다. 지금은 시작할 때 `create_all`만 한다.
+- 스키마 변경은 Alembic(`backend/alembic/`)으로 한다. `models.py`를 고친 뒤 `cd backend && .venv\Scripts\alembic revision --autogenerate -m "영문_요약"`으로 리비전을 만들고 내용을 검토한다(개발용 override는 `backend/app`만 컨테이너에 연결하므로 리비전 파일은 호스트에서 만들고 `docker compose up --build`로 이미지에 넣는다). 적용은 백엔드/워커 시작 시 `init_db()`가 자동으로 한다(`alembic upgrade head`, 동시 실행 잠금 포함). `alembic.ini`는 ASCII로만 쓴다(Windows에서 cp949로 읽힘).
 
 ## 작업 환경
 

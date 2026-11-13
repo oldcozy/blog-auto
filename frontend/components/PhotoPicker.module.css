@@ -1,0 +1,81 @@
+/* 올리기 전 사진 목록: 휴대폰에서 한 줄에 사진 하나 */
+.list {
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.item {
+  display: grid;
+  grid-template-columns: 72px 1fr;
+  gap: 10px;
+  align-items: start;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+}
+
+.thumb {
+  position: relative;
+  width: 72px;
+  height: 72px;
+}
+
+.thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 8px;
+  display: block;
+}
+
+.order {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  background: rgba(0, 0, 0, 0.65);
+  color: #fff;
+  border-radius: 6px;
+  padding: 0 6px;
+  font-size: 12px;
+}
+
+.body {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.note {
+  width: 100%;
+}
+
+.controls {
+  display: flex;
+  gap: 6px;
+}
+
+/* 손가락으로 누르기 쉬운 크기(44px)를 유지하면서 좁은 화면에 셋이 들어가게 한다 */
+.controls button {
+  min-height: 40px;
+  min-width: 44px;
+  padding: 0 10px;
+  font-size: 15px;
+}
+
+.remove {
+  margin-left: auto;
+}
+
+.name {
+  font-size: 12px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

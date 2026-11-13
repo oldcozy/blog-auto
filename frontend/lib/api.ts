@@ -2,6 +2,7 @@ export type Photo = {
   id: number;
   position: number;
   caption: string;
+  note: string; // 올릴 때 적은 사진별 한 줄 메모
   width: number;
   height: number;
   url: string;

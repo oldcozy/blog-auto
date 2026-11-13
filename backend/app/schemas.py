@@ -16,6 +16,7 @@ class PhotoOut(BaseModel):
     id: int
     position: int
     caption: str
+    note: str
     width: int
     height: int
 

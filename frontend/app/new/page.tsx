@@ -1,30 +1,40 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useRef, useState, type ChangeEvent, type FormEvent } from "react";
 
+import { PhotoPicker, type PickedPhoto } from "@/components/PhotoPicker";
 import { api } from "@/lib/api";
 
 const MAX_PHOTOS = 20;
 
 export default function NewPost() {
   const router = useRouter();
-  const [files, setFiles] = useState<File[]>([]);
+  const [photos, setPhotos] = useState<PickedPhoto[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
+  const nextKey = useRef(1);
 
-  // 고른 사진의 미리보기 주소. 화면을 떠나거나 사진을 바꾸면 해제한다.
-  const previews = useMemo(() => files.map((file) => URL.createObjectURL(file)), [files]);
-  useEffect(() => () => previews.forEach((url) => URL.revokeObjectURL(url)), [previews]);
+  const tooMany = photos.length > MAX_PHOTOS;
 
-  const tooMany = files.length > MAX_PHOTOS;
+  /** 고른 사진을 목록 끝에 붙인다. 여러 번 나눠 골라도 된다. */
+  function addFiles(event: ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(event.target.files ?? []);
+    event.target.value = ""; // 같은 사진을 뺐다가 다시 고를 수 있게 비운다
+    if (files.length === 0) return;
+    const added = files.map((file) => ({ key: nextKey.current++, file, note: "" }));
+    setPhotos((current) => [...current, ...added]);
+  }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (files.length === 0 || tooMany) return;
+    if (photos.length === 0 || tooMany) return;
+    // 장소 등 메모 칸은 폼에서, 사진과 사진별 메모는 목록 순서대로 같은 개수만큼 넣는다
     const form = new FormData(event.currentTarget);
-    form.delete("photos");
-    files.forEach((file) => form.append("photos", file));
+    photos.forEach((photo) => {
+      form.append("photos", photo.file);
+      form.append("notes", photo.note.trim());
+    });
 
     setSubmitting(true);
     setError("");
@@ -42,28 +52,27 @@ export default function NewPost() {
       <h1>새 글</h1>
       <form onSubmit={submit} className="card">
         <label htmlFor="photos" style={{ marginTop: 0 }}>
-          사진 <span className="hint">(최대 {MAX_PHOTOS}장, 고른 순서대로 글에 들어갑니다)</span>
+          사진 <span className="hint">(최대 {MAX_PHOTOS}장, 목록 순서대로 글에 들어갑니다)</span>
         </label>
         <input
           id="photos"
-          name="photos"
           type="file"
           accept="image/*,.heic,.heif"
           multiple
-          onChange={(e) => setFiles(Array.from(e.target.files ?? []))}
+          disabled={submitting}
+          onChange={addFiles}
         />
-        {tooMany && <p className="notice error">사진은 {MAX_PHOTOS}장까지 올릴 수 있습니다. 지금 {files.length}장을 골랐습니다.</p>}
-        {files.length > 0 && (
-          <div className="thumbs">
-            {previews.map((url, index) => (
-              <div key={url} className="thumb">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={url} alt={files[index].name} />
-                <span className="order">{index + 1}</span>
-              </div>
-            ))}
-          </div>
+        {photos.length > 0 && (
+          <p className="muted" style={{ margin: "8px 0 0" }}>
+            {photos.length}장 · 더 고르면 뒤에 붙습니다. ↑↓로 순서를 바꾸고, 사진마다 한 줄 메모를 남길 수 있습니다.
+          </p>
         )}
+        {tooMany && (
+          <p className="notice error">
+            사진은 {MAX_PHOTOS}장까지 올릴 수 있습니다. 지금 {photos.length}장이니 {photos.length - MAX_PHOTOS}장을 빼 주세요.
+          </p>
+        )}
+        {photos.length > 0 && <PhotoPicker photos={photos} onChange={setPhotos} disabled={submitting} />}
 
         <label htmlFor="place">
           장소 / 주제 <span className="hint">(예: 양평 한옥 카페)</span>
@@ -90,7 +99,7 @@ export default function NewPost() {
         </p>
         {error && <p className="notice error">{error}</p>}
         <div className="actions">
-          <button type="submit" className="btn primary grow" disabled={files.length === 0 || tooMany || submitting}>
+          <button type="submit" className="btn primary grow" disabled={photos.length === 0 || tooMany || submitting}>
             {submitting ? "올리는 중…" : "올리고 초안 만들기"}
           </button>
         </div>

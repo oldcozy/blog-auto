@@ -66,5 +66,7 @@ class Photo(Base):
     width: Mapped[int]
     height: Mapped[int]
     caption: Mapped[str] = mapped_column(Text, default="")
+    # 사용자가 올릴 때 적은 사진별 한 줄 메모. 초안 지시문에 들어간다.
+    note: Mapped[str] = mapped_column(Text, default="", server_default="")
 
     post: Mapped[Post] = relationship(back_populates="photos")

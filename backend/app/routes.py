@@ -15,6 +15,7 @@ from app.schemas import MemoUpdate, PostOut, PostUpdate, StyleSampleIn, StyleSam
 
 MAX_PHOTOS = 20
 MAX_PHOTO_BYTES = 25 * 1024 * 1024
+MAX_PHOTO_NOTE_CHARS = 300
 MAX_STYLE_SAMPLES = 5
 MIN_STYLE_SAMPLE_CHARS = 100
 
@@ -58,11 +59,22 @@ def create_post(
     impression: str = Form(""),
     highlights: str = Form(""),
     direction: str = Form(""),
+    notes: list[str] | None = Form(None),
     session: Session = Depends(get_session),
 ) -> models.Post:
-    """사진과 메모를 받아 글을 만들고 초안 생성을 대기열에 넣는다."""
+    """사진과 메모를 받아 글을 만들고 초안 생성을 대기열에 넣는다.
+
+    notes는 사진별 한 줄 메모로, photos와 같은 순서·같은 개수로 보낸다. 빠지면 전부 빈 메모로 본다.
+    """
     if len(photos) > MAX_PHOTOS:
         raise HTTPException(400, f"사진은 한 번에 {MAX_PHOTOS}장까지 올릴 수 있습니다")
+    if notes is None:
+        notes = [""] * len(photos)
+    if len(notes) != len(photos):
+        raise HTTPException(422, f"사진별 메모 개수({len(notes)})가 사진 수({len(photos)})와 다릅니다")
+    notes = [note.strip() for note in notes]
+    if any(len(note) > MAX_PHOTO_NOTE_CHARS for note in notes):
+        raise HTTPException(422, f"사진별 메모는 {MAX_PHOTO_NOTE_CHARS}자까지 쓸 수 있습니다")
 
     post = models.Post(
         status=models.QUEUED,
@@ -76,7 +88,7 @@ def create_post(
 
     post_dir = _upload_root() / str(post.id)
     try:
-        for position, upload in enumerate(photos, start=1):
+        for position, (upload, note) in enumerate(zip(photos, notes), start=1):
             data = upload.file.read(MAX_PHOTO_BYTES + 1)
             if len(data) > MAX_PHOTO_BYTES:
                 raise HTTPException(413, f"{upload.filename}: 사진 한 장은 25MB까지 올릴 수 있습니다")
@@ -92,6 +104,7 @@ def create_post(
                     original_name=upload.filename or "",
                     width=width,
                     height=height,
+                    note=note,
                 )
             )
         session.commit()

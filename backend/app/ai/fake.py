@@ -17,5 +17,10 @@ class FakeProvider:
             title=f"{subject} 기록",
             body="\n\n".join(parts),
             tags=["테스트", "초안"],
-            captions=[f"사진 {i}" for i in range(1, len(photos) + 1)],
+            # 사진별 메모가 있으면 그대로 설명으로 써서 메모가 제공자까지 전달되는지 확인할 수 있게 한다
+            captions=[_note(memo, i) or f"사진 {i}" for i in range(1, len(photos) + 1)],
         )
+
+
+def _note(memo: Memo, position: int) -> str:
+    return memo.photo_notes[position - 1].strip() if position <= len(memo.photo_notes) else ""

@@ -67,7 +67,9 @@ def process_one() -> bool:
 
     with SessionLocal() as session:
         post = session.get(models.Post, post_id)
-        memo = Memo(post.place, post.impression, post.highlights, post.direction)
+        memo = Memo(
+            post.place, post.impression, post.highlights, post.direction, [photo.note for photo in post.photos]
+        )
         photo_paths = [Path(settings.upload_dir) / photo.filename for photo in post.photos]
         style_samples = list(session.scalars(select(models.StyleSample.body).order_by(models.StyleSample.id)))
         try:
