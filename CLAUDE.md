@@ -8,7 +8,9 @@
 - **스택**: 백엔드 Python 3.12 + FastAPI, 프런트 Next.js(반응형, 휴대폰 우선), DB Postgres, 전부 Docker Compose.
 - **발행 흐름**: 초안 생성 → 미리보기/수정 → 승인 → 발행. 승인 없는 완전 자동 발행은 하지 않는다.
 - **AI**: 제공자를 설정으로 교체할 수 있게 만든다(anthropic, gemini, ollama). 본문 작성은 API, 사진 분석 같은 보조 단계는 Ollama 선택 가능. 기본값은 전부 API.
-- **AI 비용**: 사용 가능한 계정은 회사 ChatGPT Business와 Claude Team뿐이고 개인 구독은 없다. "Sign in with ChatGPT" 구독 사용량 연동은 Plus/Pro 전용이라 쓰지 않는다. 3단계에서 제공자 후보로 `codex`(Codex CLI를 ChatGPT 계정으로 로그인해 비대화형 실행, Business에 포함)를 실험하되, 언제든 API로 되돌릴 수 있어야 한다. 사진 첨부 옵션은 `codex exec --help`로 먼저 확인한다.
+- **AI 비용**: 사용 가능한 계정은 회사 ChatGPT Business와 Claude Team뿐이고 개인 구독은 없다. 3단계에서 구독 사용량을 쓰는 제공자를 실험하되, 언제든 API로 되돌릴 수 있어야 한다.
+  - 1순위 `codex`: Codex CLI를 ChatGPT 계정으로 로그인해 비대화형 실행(Business에 포함). 사진 첨부 옵션은 `codex exec --help`로 먼저 확인한다.
+  - 2순위 "Sign in with ChatGPT" 직접 연동: Business도 구독 사용량 연동 대상이지만(2026-11-13 OpenAI 도움말 기준) 참여 앱과 등록된 오픈소스 클라이언트만 가능하고, 워크스페이스 관리자가 앱별로 허용해야 한다. 자체 제작 비공개 앱이 등록 가능한지는 미확인(개발 문서 https://developers.openai.com/siwc/quickstart 는 오픈소스 앱의 사용량 연동을 Plus/Pro로 안내).
 - **작업 큐**: 별도 큐 서버 없이 Postgres 테이블을 워커가 꺼내 처리한다.
 
 ## 구조
