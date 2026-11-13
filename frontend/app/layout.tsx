@@ -1,5 +1,8 @@
 import type { Metadata, Viewport } from "next";
+import Link from "next/link";
 import type { ReactNode } from "react";
+
+import "./globals.css";
 
 export const metadata: Metadata = {
   title: "blog-auto",
@@ -14,7 +17,19 @@ export const viewport: Viewport = {
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="ko">
-      <body style={{ margin: 0, fontFamily: "system-ui, sans-serif" }}>{children}</body>
+      <body>
+        <div className="shell">
+          <header className="topbar">
+            <Link href="/" className="brand">
+              blog-auto
+            </Link>
+            <Link href="/new" className="btn primary">
+              새 글
+            </Link>
+          </header>
+          {children}
+        </div>
+      </body>
     </html>
   );
 }

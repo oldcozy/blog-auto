@@ -1,0 +1,77 @@
+export type Photo = {
+  id: number;
+  position: number;
+  caption: string;
+  width: number;
+  height: number;
+  url: string;
+};
+
+export type PostStatus = "queued" | "generating" | "draft" | "failed" | "approved" | "published";
+
+export type Post = {
+  id: number;
+  status: PostStatus;
+  place: string;
+  impression: string;
+  highlights: string;
+  direction: string;
+  title: string;
+  body: string;
+  tags: string[];
+  error: string;
+  created_at: string;
+  updated_at: string;
+  photos: Photo[];
+};
+
+export const STATUS_LABEL: Record<PostStatus, string> = {
+  queued: "대기 중",
+  generating: "작성 중",
+  draft: "초안",
+  failed: "실패",
+  approved: "승인됨",
+  published: "발행 완료",
+};
+
+export const isWorking = (status: PostStatus) => status === "queued" || status === "generating";
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(`/api${path}`, init);
+  } catch {
+    throw new Error("서버에 연결할 수 없습니다.");
+  }
+  if (!res.ok) {
+    let detail = `요청 실패 (${res.status})`;
+    try {
+      const data = await res.json();
+      if (typeof data.detail === "string") detail = data.detail;
+    } catch {
+      // 본문이 JSON이 아니면 기본 메시지를 쓴다
+    }
+    throw new Error(detail);
+  }
+  return res.status === 204 ? (undefined as T) : res.json();
+}
+
+const json = (method: string, body?: unknown): RequestInit => ({
+  method,
+  headers: body === undefined ? undefined : { "Content-Type": "application/json" },
+  body: body === undefined ? undefined : JSON.stringify(body),
+});
+
+export const api = {
+  listPosts: () => request<Post[]>("/posts"),
+  getPost: (id: number) => request<Post>(`/posts/${id}`),
+  createPost: (form: FormData) => request<Post>("/posts", { method: "POST", body: form }),
+  updatePost: (id: number, changes: { title?: string; body?: string; tags?: string[] }) =>
+    request<Post>(`/posts/${id}`, json("PATCH", changes)),
+  regenerate: (id: number, memo?: Partial<Pick<Post, "place" | "impression" | "highlights" | "direction">>) =>
+    request<Post>(`/posts/${id}/regenerate`, json("POST", memo ?? {})),
+  approve: (id: number) => request<Post>(`/posts/${id}/approve`, json("POST")),
+  unapprove: (id: number) => request<Post>(`/posts/${id}/unapprove`, json("POST")),
+  markPublished: (id: number) => request<Post>(`/posts/${id}/published`, json("POST")),
+  deletePost: (id: number) => request<void>(`/posts/${id}`, json("DELETE")),
+};

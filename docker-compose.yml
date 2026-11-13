@@ -38,6 +38,7 @@ services:
       timeout: 3s
       retries: 5
 
+  # 워커는 1개만 실행한다 (scale 금지: 작성 중이던 글 복구 로직이 워커 1개를 전제로 한다)
   worker:
     build: ./backend
     restart: unless-stopped
@@ -46,10 +47,12 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
     depends_on:
-      postgres:
+      backend:
         condition: service_healthy
     volumes:
       - uploads:/data/uploads
+      # Codex CLI 로그인 정보. 최초 1회: docker compose exec worker codex login --device-auth
+      - codex_home:/root/.codex
 
   frontend:
     build:
@@ -64,3 +67,4 @@ services:
 volumes:
   pgdata:
   uploads:
+  codex_home:

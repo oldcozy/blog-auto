@@ -1,0 +1,190 @@
+import logging
+import shutil
+from pathlib import Path
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi.responses import FileResponse
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app import models
+from app.config import get_settings
+from app.db import check_db, get_session
+from app.images import InvalidImage, process_image
+from app.schemas import MemoUpdate, PostOut, PostUpdate
+
+MAX_PHOTOS = 20
+MAX_PHOTO_BYTES = 25 * 1024 * 1024
+
+settings = get_settings()
+logger = logging.getLogger("app")
+router = APIRouter(prefix="/api")
+
+
+def _upload_root() -> Path:
+    return Path(settings.upload_dir)
+
+
+def _get_post(post_id: int, session: Session) -> models.Post:
+    post = session.get(models.Post, post_id)
+    if post is None:
+        raise HTTPException(404, "글을 찾을 수 없습니다")
+    return post
+
+
+def _require_status(post: models.Post, *allowed: str) -> None:
+    if post.status not in allowed:
+        raise HTTPException(409, f"현재 상태({post.status})에서는 할 수 없는 작업입니다")
+
+
+@router.get("/status")
+def status() -> dict:
+    """화면에 보여줄 연결 상태."""
+    try:
+        check_db()
+        db = "ok"
+    except Exception:
+        logger.exception("db check failed")
+        db = "error"
+    return {"backend": "ok", "db": db, "ai_provider": settings.ai_provider}
+
+
+@router.post("/posts", status_code=201, response_model=PostOut)
+def create_post(
+    photos: list[UploadFile] = File(...),
+    place: str = Form(""),
+    impression: str = Form(""),
+    highlights: str = Form(""),
+    direction: str = Form(""),
+    session: Session = Depends(get_session),
+) -> models.Post:
+    """사진과 메모를 받아 글을 만들고 초안 생성을 대기열에 넣는다."""
+    if len(photos) > MAX_PHOTOS:
+        raise HTTPException(400, f"사진은 한 번에 {MAX_PHOTOS}장까지 올릴 수 있습니다")
+
+    post = models.Post(
+        status=models.QUEUED,
+        place=place.strip(),
+        impression=impression.strip(),
+        highlights=highlights.strip(),
+        direction=direction.strip(),
+    )
+    session.add(post)
+    session.flush()  # id 확보
+
+    post_dir = _upload_root() / str(post.id)
+    try:
+        for position, upload in enumerate(photos, start=1):
+            data = upload.file.read(MAX_PHOTO_BYTES + 1)
+            if len(data) > MAX_PHOTO_BYTES:
+                raise HTTPException(413, f"{upload.filename}: 사진 한 장은 25MB까지 올릴 수 있습니다")
+            relative = f"{post.id}/{position}.jpg"
+            try:
+                width, height = process_image(data, _upload_root() / relative, settings.max_image_px)
+            except InvalidImage:
+                raise HTTPException(400, f"{upload.filename}: 이미지 파일이 아니거나 열 수 없습니다")
+            post.photos.append(
+                models.Photo(
+                    position=position,
+                    filename=relative,
+                    original_name=upload.filename or "",
+                    width=width,
+                    height=height,
+                )
+            )
+        session.commit()
+    except Exception:
+        session.rollback()
+        shutil.rmtree(post_dir, ignore_errors=True)
+        raise
+
+    logger.info("post created", extra={"job_id": post.id, "stage": "upload"})
+    return post
+
+
+@router.get("/posts", response_model=list[PostOut])
+def list_posts(session: Session = Depends(get_session)) -> list[models.Post]:
+    return list(session.scalars(select(models.Post).order_by(models.Post.id.desc())))
+
+
+@router.get("/posts/{post_id}", response_model=PostOut)
+def get_post(post_id: int, session: Session = Depends(get_session)) -> models.Post:
+    return _get_post(post_id, session)
+
+
+@router.patch("/posts/{post_id}", response_model=PostOut)
+def update_post(post_id: int, changes: PostUpdate, session: Session = Depends(get_session)) -> models.Post:
+    """초안의 제목, 본문, 태그를 고친다."""
+    post = _get_post(post_id, session)
+    _require_status(post, models.DRAFT, models.APPROVED)
+    for field, value in changes.model_dump(exclude_unset=True).items():
+        if value is not None:
+            setattr(post, field, value)
+    session.commit()
+    return post
+
+
+@router.post("/posts/{post_id}/regenerate", response_model=PostOut)
+def regenerate(post_id: int, memo: MemoUpdate | None = None, session: Session = Depends(get_session)) -> models.Post:
+    """메모를 (선택적으로) 고친 뒤 초안을 다시 만든다. 기존 초안은 덮어쓴다."""
+    post = _get_post(post_id, session)
+    _require_status(post, models.DRAFT, models.FAILED)
+    if memo:
+        for field, value in memo.model_dump(exclude_unset=True).items():
+            if value is not None:
+                setattr(post, field, value.strip())
+    post.status = models.QUEUED
+    post.error = ""
+    session.commit()
+    return post
+
+
+@router.post("/posts/{post_id}/approve", response_model=PostOut)
+def approve(post_id: int, session: Session = Depends(get_session)) -> models.Post:
+    post = _get_post(post_id, session)
+    _require_status(post, models.DRAFT)
+    post.status = models.APPROVED
+    session.commit()
+    logger.info("post approved", extra={"job_id": post.id, "stage": "approve"})
+    return post
+
+
+@router.post("/posts/{post_id}/unapprove", response_model=PostOut)
+def unapprove(post_id: int, session: Session = Depends(get_session)) -> models.Post:
+    """승인을 취소하고 초안 상태로 되돌린다."""
+    post = _get_post(post_id, session)
+    _require_status(post, models.APPROVED)
+    post.status = models.DRAFT
+    session.commit()
+    return post
+
+
+@router.post("/posts/{post_id}/published", response_model=PostOut)
+def mark_published(post_id: int, session: Session = Depends(get_session)) -> models.Post:
+    """네이버에 올린 뒤 사용자가 발행 완료로 표시한다."""
+    post = _get_post(post_id, session)
+    _require_status(post, models.APPROVED)
+    post.status = models.PUBLISHED
+    session.commit()
+    logger.info("post published", extra={"job_id": post.id, "stage": "publish"})
+    return post
+
+
+@router.delete("/posts/{post_id}", status_code=204)
+def delete_post(post_id: int, session: Session = Depends(get_session)) -> None:
+    post = _get_post(post_id, session)
+    _require_status(post, models.DRAFT, models.FAILED, models.APPROVED, models.PUBLISHED)
+    session.delete(post)
+    session.commit()
+    shutil.rmtree(_upload_root() / str(post_id), ignore_errors=True)
+
+
+@router.get("/photos/{photo_id}")
+def get_photo(photo_id: int, session: Session = Depends(get_session)) -> FileResponse:
+    photo = session.get(models.Photo, photo_id)
+    if photo is None:
+        raise HTTPException(404, "사진을 찾을 수 없습니다")
+    path = _upload_root() / photo.filename
+    if not path.is_file():
+        raise HTTPException(404, "사진 파일이 없습니다")
+    return FileResponse(path, media_type="image/jpeg")

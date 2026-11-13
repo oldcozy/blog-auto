@@ -1,0 +1,59 @@
+from datetime import datetime, timezone
+
+from sqlalchemy import JSON, DateTime, ForeignKey, String, Text
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.db import Base
+
+# 글의 진행 상태
+QUEUED = "queued"  # 초안 생성 대기
+GENERATING = "generating"  # 워커가 초안 작성 중
+DRAFT = "draft"  # 초안 완성, 검토 대기
+FAILED = "failed"  # 초안 생성 실패
+APPROVED = "approved"  # 사용자가 승인, 네이버에 올릴 차례
+PUBLISHED = "published"  # 네이버에 올림
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class Post(Base):
+    __tablename__ = "posts"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    status: Mapped[str] = mapped_column(String(20), default=QUEUED, index=True)
+
+    # 사용자가 입력한 메모
+    place: Mapped[str] = mapped_column(String(200), default="")
+    impression: Mapped[str] = mapped_column(Text, default="")
+    highlights: Mapped[str] = mapped_column(Text, default="")
+    direction: Mapped[str] = mapped_column(Text, default="")
+
+    # AI가 만들고 사용자가 고치는 결과
+    title: Mapped[str] = mapped_column(String(300), default="")
+    body: Mapped[str] = mapped_column(Text, default="")
+    tags: Mapped[list[str]] = mapped_column(JSON, default=list)
+
+    error: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+    photos: Mapped[list["Photo"]] = relationship(
+        back_populates="post", order_by="Photo.position", cascade="all, delete-orphan"
+    )
+
+
+class Photo(Base):
+    __tablename__ = "photos"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    post_id: Mapped[int] = mapped_column(ForeignKey("posts.id", ondelete="CASCADE"), index=True)
+    position: Mapped[int]  # 1부터 시작. 본문의 [사진N]과 대응한다
+    filename: Mapped[str] = mapped_column(String(300))  # 업로드 폴더 기준 상대 경로
+    original_name: Mapped[str] = mapped_column(String(300), default="")
+    width: Mapped[int]
+    height: Mapped[int]
+    caption: Mapped[str] = mapped_column(Text, default="")
+
+    post: Mapped[Post] = relationship(back_populates="photos")
