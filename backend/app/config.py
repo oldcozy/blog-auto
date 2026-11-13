@@ -1,5 +1,6 @@
 from functools import lru_cache
 
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -14,6 +15,17 @@ class Settings(BaseSettings):
     database_url: str = "sqlite:///./data/dev.db"
     log_level: str = "INFO"
     upload_dir: str = "./data/uploads"
+
+    app_password: str = ""
+    session_secret: str = ""
+    session_days: int = Field(default=30, ge=1)
+    session_cookie_secure: bool = False
+
+    @model_validator(mode="after")
+    def validate_session_secret(self):
+        if self.app_password and len(self.session_secret.encode()) < 32:
+            raise ValueError("잠금을 켜려면 SESSION_SECRET을 32바이트 이상으로 설정하세요")
+        return self
 
     # 사진 전처리: 긴 변을 이 픽셀 수 이하로 줄인다
     max_image_px: int = 1600

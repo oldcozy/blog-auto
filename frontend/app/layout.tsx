@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import Link from "next/link";
 import type { ReactNode } from "react";
+import LogoutButton from "./login/logout-button";
 
 import "./globals.css";
 
@@ -32,6 +33,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
               </Link>
             </nav>
           </header>
+          <LogoutButton />
           {children}
         </div>
       </body>

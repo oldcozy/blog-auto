@@ -1,8 +1,10 @@
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 
+from app.auth import authenticated, router as auth_router
 from app.config import get_settings
 from app.db import init_db
 from app.logging_config import setup_logging
@@ -26,7 +28,18 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="blog-auto", lifespan=lifespan)
+app.include_router(auth_router)
 app.include_router(router)
+
+
+@app.middleware("http")
+async def password_lock(request: Request, call_next):
+    path = request.url.path
+    if (path == "/api" or path.startswith("/api/")) and path not in {"/api/login", "/api/session"}:
+        if not authenticated(request):
+            return JSONResponse({"detail": "로그인이 필요합니다"}, status_code=401,
+                                headers={"Cache-Control": "no-store"})
+    return await call_next(request)
 
 
 @app.get("/health")
