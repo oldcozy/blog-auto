@@ -4,10 +4,25 @@ import { useParams, useRouter } from "next/navigation";
 import { useCallback, useEffect, useState, type ChangeEvent } from "react";
 
 import { BodyPreview, bodyAsHtml, bodyForPaste } from "@/components/BodyPreview";
-import { api, isWorking, STATUS_LABEL, type Memo, type Post } from "@/lib/api";
+import { api, isWorking, STATUS_LABEL, type Memo, type Photo, type Post } from "@/lib/api";
 import { copyRich, copyText } from "@/lib/clipboard";
 
 const REFRESH_MS = 3000;
+
+/** 올릴 때 적은 사진별 한 줄 메모. 메모가 있는 사진만 보인다. */
+function PhotoNotes({ photos }: { photos: Photo[] }) {
+  const withNotes = photos.filter((photo) => photo.note);
+  if (withNotes.length === 0) return null;
+  return (
+    <ul className="muted" style={{ margin: "8px 0 0", paddingLeft: 20 }}>
+      {withNotes.map((photo) => (
+        <li key={photo.id}>
+          사진 {photo.position}: {photo.note}
+        </li>
+      ))}
+    </ul>
+  );
+}
 
 export default function PostPage() {
   const router = useRouter();
@@ -147,6 +162,7 @@ export default function PostPage() {
               </div>
             ))}
           </div>
+          <PhotoNotes photos={post.photos} />
         </div>
       )}
 
@@ -187,6 +203,14 @@ export default function PostPage() {
             글 방향 <span className="hint">(예: 분위기 위주로 짧게)</span>
           </label>
           <input id="memo-direction" type="text" value={memo.direction} onChange={setMemoField("direction")} />
+          {post.photos.some((photo) => photo.note) && (
+            <>
+              <label>
+                사진별 메모 <span className="hint">(올릴 때 적은 그대로 다시 쓰기에 들어갑니다)</span>
+              </label>
+              <PhotoNotes photos={post.photos} />
+            </>
+          )}
           <div className="actions">
             <button className="btn primary grow" disabled={busy} onClick={regenerateWithMemo}>
               이 메모로 다시 쓰기
@@ -207,6 +231,12 @@ export default function PostPage() {
               <span key={tag}>#{tag}</span>
             ))}
           </div>
+          {post.photos.some((photo) => photo.note) && (
+            <details style={{ marginTop: 12 }}>
+              <summary className="muted">올릴 때 적은 사진 메모</summary>
+              <PhotoNotes photos={post.photos} />
+            </details>
+          )}
         </article>
       )}
 

@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
@@ -13,6 +13,8 @@ class Memo:
     impression: str
     highlights: str
     direction: str
+    # 사진별 한 줄 메모. 사진 순서대로, 없으면 빈 문자열
+    photo_notes: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -47,6 +49,14 @@ def _style_section(style_samples: list[str]) -> str:
     return "[문체 샘플]\n" + "\n\n".join(parts) + "\n\n"
 
 
+def _photo_notes_section(photo_notes: list[str]) -> str:
+    """메모가 있는 사진만 "[사진N] 메모" 한 줄씩 넣는다."""
+    lines = [f"[사진{i}] {note.strip()}" for i, note in enumerate(photo_notes, start=1) if note.strip()]
+    if not lines:
+        return ""
+    return "[사진별 메모]\n" + "\n".join(lines) + "\n\n"
+
+
 def build_prompt(memo: Memo, photo_count: int, style_samples: list[str] | None = None) -> str:
     style_section = _style_section(style_samples or [])
     tone_rule = SAMPLE_TONE_RULE if style_section else DEFAULT_TONE_RULE
@@ -60,6 +70,12 @@ def build_prompt(memo: Memo, photo_count: int, style_samples: list[str] | None =
     if memo.direction:
         lines.append(f"- 글 방향: {memo.direction}")
     memo_text = "\n".join(lines) or "- (메모 없음. 사진에서 보이는 것만으로 써줘)"
+    photo_notes_section = _photo_notes_section(memo.photo_notes)
+    photo_notes_rule = (
+        "- [사진별 메모]는 그 사진에 대해 블로그 주인이 직접 적은 내용이야. 해당 사진 자리 앞뒤 문단과 사진 설명에 반영해.\n"
+        if photo_notes_section
+        else ""
+    )
     markers = ", ".join(f"[사진{i}]" for i in range(1, photo_count + 1))
 
     return f"""너는 개인 블로그 글을 대신 써주는 작가야. 첨부한 사진 {photo_count}장(첨부 순서대로 사진1부터)과 아래 메모로 네이버 블로그에 올릴 한국어 글을 써줘.
@@ -67,11 +83,11 @@ def build_prompt(memo: Memo, photo_count: int, style_samples: list[str] | None =
 [메모]
 {memo_text}
 
-{style_section}[규칙]
+{photo_notes_section}{style_section}[규칙]
 - 명령 실행이나 파일 수정은 하지 말고 결과만 출력해.
 - 메모에 적힌 내용과 사진에서 실제로 보이는 것만 근거로 써. 가격, 영업시간, 주소, 날짜처럼 메모와 사진으로 알 수 없는 사실은 지어내지 마.
 - 메모의 감상과 강조할 점을 글의 중심으로 삼고, 사진 묘사는 그것을 뒷받침하는 정도로만 써.
-{tone_rule}
+{photo_notes_rule}{tone_rule}
 - body: 800~1200자, 마크다운. 소제목(##) 2~3개. 사진이 들어갈 자리에 {markers} 를 각각 한 번씩, 한 줄에 단독으로 넣어.
 - title: 검색에 걸릴 만한 자연스러운 제목 1개
 - tags: 5~8개, '#' 없이

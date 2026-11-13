@@ -1,0 +1,115 @@
+"""init_db(alembic upgrade head): 새 DB, Alembic 도입 전 create_all로 만든 DB, 동시 실행."""
+
+import threading
+from pathlib import Path
+
+from alembic import command
+from alembic.config import Config
+from alembic.script import ScriptDirectory
+from sqlalchemy import create_engine, inspect, text
+
+from app.db import ALEMBIC_INI, init_db
+
+
+def _head() -> str:
+    return ScriptDirectory.from_config(Config(str(ALEMBIC_INI))).get_current_head()
+
+
+def _version(engine) -> str:
+    with engine.connect() as conn:
+        return conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
+
+
+def _photo_columns(engine) -> set[str]:
+    return {column["name"] for column in inspect(engine).get_columns("photos")}
+
+
+def _make_pre_alembic_db(engine) -> None:
+    """Alembic 도입 전 코드(create_all)로 만든 것과 같은 DB: 초기 스키마 테이블만 있고 alembic_version은 없다."""
+    config = Config(str(ALEMBIC_INI))
+    config.attributes["from_app"] = True
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.upgrade(config, "0001")
+        conn.execute(text("DROP TABLE alembic_version"))
+        conn.execute(
+            text(
+                "INSERT INTO posts (id, status, place, impression, highlights, direction, title, body, tags, error,"
+                " created_at, updated_at) VALUES (1, 'draft', '', '', '', '', '옛 글', '', '[]', '',"
+                " '2026-11-01 00:00:00', '2026-11-01 00:00:00')"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO photos (post_id, position, filename, original_name, width, height, caption)"
+                " VALUES (1, 1, '1/1.jpg', 'a.jpg', 10, 10, '옛 설명')"
+            )
+        )
+
+
+def test_init_db_creates_fresh_db_at_head(tmp_path: Path):
+    engine = create_engine(f"sqlite:///{tmp_path / 'sub' / 'fresh.db'}")
+    init_db(engine)
+    assert _version(engine) == _head()
+    assert {"posts", "photos", "style_samples"} <= set(inspect(engine).get_table_names())
+    assert "note" in _photo_columns(engine)
+
+    init_db(engine)  # 두 번 불러도 아무 일 없다
+    assert _version(engine) == _head()
+
+
+def test_init_db_stamps_existing_create_all_db(tmp_path: Path):
+    engine = create_engine(f"sqlite:///{tmp_path / 'old.db'}")
+    _make_pre_alembic_db(engine)
+    assert "alembic_version" not in inspect(engine).get_table_names()
+    assert "note" not in _photo_columns(engine)
+
+    init_db(engine)
+
+    assert _version(engine) == _head()
+    assert "note" in _photo_columns(engine)
+    with engine.connect() as conn:
+        row = conn.execute(text("SELECT caption, note FROM photos")).one()
+    assert tuple(row) == ("옛 설명", "")  # 기존 행은 그대로 두고 빈 메모로 채운다
+
+
+def test_init_db_is_safe_when_backend_and_worker_start_together(tmp_path: Path):
+    db_file = tmp_path / "race.db"
+    errors: list[BaseException] = []
+    barrier = threading.Barrier(4)
+
+    def start():
+        # 백엔드와 워커는 각자 엔진을 만든다
+        engine = create_engine(f"sqlite:///{db_file}")
+        try:
+            barrier.wait()
+            init_db(engine)
+        except BaseException as exc:  # noqa: BLE001  테스트에서 모아서 확인한다
+            errors.append(exc)
+        finally:
+            engine.dispose()
+
+    threads = [threading.Thread(target=start) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert errors == []
+    engine = create_engine(f"sqlite:///{db_file}")
+    assert _version(engine) == _head()
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT count(*) FROM alembic_version")).scalar_one() == 1
+
+
+def test_migrations_match_models(tmp_path: Path):
+    """마이그레이션으로 만든 스키마와 models.py가 어긋나지 않는다(리비전을 빠뜨리면 실패)."""
+    from alembic.autogenerate import compare_metadata
+    from alembic.migration import MigrationContext
+
+    from app.db import Base
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'diff.db'}")
+    init_db(engine)
+    with engine.connect() as conn:
+        assert compare_metadata(MigrationContext.configure(conn), Base.metadata) == []
