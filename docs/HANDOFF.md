@@ -187,3 +187,58 @@ Docker와 네이버 로그인 없이 가능한 것(회사 PC에서도 가능):
 - WSL2 Ubuntu(사용자 `jyahn`) + Docker Engine, `.wslconfig`, Docker 볼륨(시험 글 1~7번, 컨테이너 안 Codex 로그인)
 - Orca worktree: `C:\Users\jy.ahn\orca\workspaces\blog-auto\{upload-photos,auth-lock,cover-image}` 와 같은 이름의 브랜치(합친 뒤에는 지워도 됨)
 - 메모리: `C:\Users\jy.ahn\.claude\projects\D--dev-blog-auto\memory\` (네이버 자동화 보호조치 기록)
+
+---
+
+# 인계 기록 3 (2026-11-13 저녁 ~ 11-15, 집 PC 주말 세션)
+
+회사 PC의 Claude가 바로 이어받도록 남긴다. 바뀐 결정은 `CLAUDE.md`에도 반영했다. 이 세션의 작업은 전부 main에 합쳐 푸시했다(마지막 `09992f7`). 작업 브랜치는 지웠다.
+
+## 1. 한 일 (main 커밋 순서)
+
+| 내용 | 계약/문서 |
+|---|---|
+| 글 분량을 메모 양·사진 수로 정함, 반복·사진 묘사·해설 금지, 참고 뼈대 압축, 참고 글 제목 기록(`posts.reference_title`) | 계기: 앙호두 글(참고 3개)이 어색함 |
+| 막다른 길 없애기(묶음 A): 작성/올림 취소, 다시 쓰기 실패 시 초안 유지, Codex 로그인·한도 오류 시 대기열 일시 정지, 워커 상태(`worker_state`) | `docs/tasks/usability-audit.md` (남은 것 묶음 E) |
+| 네이버 블로그 느낌 재디자인(frontend-design 플러그인), 버전 기록(`post_versions`), 충돌 방지(`base_updated_at` → 409), 올리기 5단계 체크, 대표 이미지 꾸밈 스타일 6종(제목은 항상 가게 이름) | 사용자가 화면 확인 후 만족 |
+| 인프라 설계 초안 | `docs/INFRA.md` |
+| 인스타 카드뉴스: 글 N개(1~8) → 카드(1080×1350) + 캡션, 매거진 사진 스타일 기본, 브랜드 설정(계정 이름 임시 `@yourmagazine`, 포인트 색 `#F5BA28`, 회차, 고정 해시태그), 가게별 메뉴 사진, 같은 스타일로 새로 만들기, 올림 완료 | `docs/tasks/insta-cards.md` |
+| 상단 메뉴: 내 글 / 카드뉴스 / 내 문체, 카드뉴스 탭에서는 "+ 새 카드뉴스" | |
+| 휴대폰 업로드 500 수정: `proxy.ts`를 거치는 요청 본문 한도 10MB → 300MB(`next.config.ts`의 `proxyClientMaxBodySize`) | |
+| 새 글 입력 보호: 글자 localStorage + 사진 IndexedDB 자동 임시 저장(7일), 실패 시 화면 유지·다시 올리기, 올리기 전 사진 긴 변 2000px로 줄이기, 진행률 | 계기: 휴대폰에서 다 쓴 글이 실패 후 사라짐(복구 불가였음) |
+| 글 옵션 6가지: 기타 요청(`posts.extra_request`), 참고 글 여러 개(`ref:a,b,…` 중 무작위 하나, `ref:auto`는 예전 글용), 얼굴 모자이크(사진별 체크, OpenCV YuNet, 원본 보존, `<이름>.blur.jpg`), 본문 `[해시태그]` 제거, 가게 정보 이모지 형식(📍위치/📍찾아가는 길/⏰영업시간/📞전화번호/🅿️주차), 제목 `장소 \| 문구` 고정(워커가 `fix_title`로 보정) | `docs/tasks/post-options.md` |
+
+마이그레이션은 0007~0012까지 늘었다(백엔드/워커 시작 시 자동 적용).
+
+## 2. 일하는 방식 (사용자 결정, 이 PC 메모리에만 있던 것)
+
+- **에이전트 3개 분담**: `.claude/agents/`의 `ui-ux`, `backend`, `ai-writing`을 동시에 백그라운드로 돌린다. 메인 세션은 계약 문서(`docs/tasks/*.md`) 작성 → 에이전트 배분 → 반영·커밋. 공통 규칙 `.claude/agent-rules.md`.
+- **에이전트가 끝나면 묻지 않고 바로 반영**: 백엔드 테스트 + 프런트 `tsc` → 필요한 재빌드/재시작 → 동작 확인 → 작업 브랜치에 커밋. **main 합치기와 푸시는 사용자에게 묻는다.**
+- 프런트를 크게 바꾼 뒤에는 Next 개발 캐시를 지우고 재시작한다(`docker compose exec -T frontend sh -c 'rm -rf .next/* .next/.[!.]*'` → `docker compose restart frontend`). 안 그러면 "Export … doesn't exist" 오류가 났다.
+- 테스트는 `.env`의 `APP_PASSWORD`와 상관없이 돈다(`conftest.py`가 비움).
+- 커밋 작성자 `oldcozy <young1007450@gmail.com>`.
+
+## 3. 회사 PC에서 이어서 시작하는 순서
+
+1. `git pull` (main). 회사 PC 저장소에서 `git config user.name oldcozy`, `git config user.email young1007450@gmail.com`이 되어 있는지 확인.
+2. **Docker 이미지 재빌드가 필요하다**: 백엔드에 `opencv-python-headless`와 얼굴 찾기 모델(YuNet, Dockerfile이 커밋 고정 주소 + SHA-256 확인으로 받음), 글꼴이 추가됐다.
+   `wsl -d Ubuntu --cd /mnt/d/dev/blog-auto -- docker compose up -d --build`
+   → 시작하면서 마이그레이션 0007~0012 자동 적용. 회사 PC의 DB·사진·Codex 로그인은 회사 PC Docker 볼륨에 있어 집 데이터와는 별개다.
+3. Docker 없이(SQLite) 돌릴 때: `pip install -r requirements-dev.txt`로 opencv가 깔린다. YuNet 모델 파일이 없으면 Haar cascade로 대체된다(정확도 낮음). 모델을 쓰려면 받아서 `.env`의 `FACE_MODEL_PATH`에 경로를 적는다(주소와 SHA는 `backend/Dockerfile`).
+4. 회사 PC에는 Tailscale을 깔지 않는다(사용자 결정). 휴대폰 시험은 집 PC(`https://ahn.tail3c793c.ts.net`, `tailscale serve --bg 3000`)에서만.
+
+## 4. 확인하지 못한 것 (실제 Codex·실기기)
+
+- 실제 Codex로: 바뀐 지시문의 앙호두 전후 비교, 제목 `장소 | 문구` 형식 준수, 기타 요청 반영, 카드뉴스 문구 생성, 수정 요청.
+- 실제 사람 얼굴 사진으로 모자이크 정도(사용자 휴대폰 사진으로 확인 필요).
+- 가게 정보 이모지 형식을 PC 네이버 에디터에 붙였을 때 빈 줄과 🅿️ 유지.
+- 휴대폰 네이버 블로그 앱 붙여넣기, 대표 이미지·카드 휴대폰 저장/공유, 새 글 임시 저장(비행기 모드 실패 → 다시 올리기).
+
+## 5. 남은 일과 열린 제안
+
+- 제목 예시의 "내돈내산"을 협찬 글에도 따라 쓸 수 있음 → 메모에 있을 때만 쓰게 할지 사용자에게 제안해 둠(답 없음).
+- 집 PC 보안: 집 PC 이더넷이 공인 IP라 3000/8000 포트가 Windows 방화벽만으로 막혀 있다. compose 포트를 `127.0.0.1:`로 묶자고 제안(아직 안 함). Tailscale serve는 localhost로 넘기므로 묶어도 휴대폰 접속은 된다.
+- 블로그를 같이 관리하는 사람 1명 공유: 그 사람이 Tailscale 앱 설치(3안). tailnet 멤버 초대가 "Needs Approval" 상태였다. 멤버 대신 기기 공유(Share)를 권했고, 멤버로 승인하면 ACL로 `ahn:443`만 허용하자고 제안.
+- 카드뉴스: 스크린샷 검은 띠 자동 자르기, 가게 4곳 마무리 카드 샘플, 빈 목록의 "글 골라서 카드뉴스 만들기" 버튼 정리(제안만).
+- 사용성 점검 묶음 E, 본인 글 문체 샘플 받기, 서버 노트북 배포와 도메인(`docs/INFRA.md`).
+- 하지 않기로 한 것: 피클 AI 등 제3자 에이전트로 네이버 자동 발행(계정 위험, 결정사항 위배), 인스타 비공식 로그인 자동화.

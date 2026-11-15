@@ -2,7 +2,7 @@
 
 사진과 메모를 올리면 AI가 블로그 초안을 작성하고, 사용자가 미리보기에서 수정·승인한 뒤 네이버 블로그에 올리는 개인용 서비스. 사용자는 1명이다.
 
-기획 배경, 결정 이유, 검토하고 버린 선택지, 다음 작업 후보, 사용자에게 받아야 할 것은 `docs/HANDOFF.md`에 있다. 다음 작업을 정하기 전에 읽는다.
+기획 배경, 결정 이유, 검토하고 버린 선택지, 다음 작업 후보, 사용자에게 받아야 할 것은 `docs/HANDOFF.md`에 있다. 다음 작업을 정하기 전에 읽는다. **가장 최근 기록은 맨 아래 "인계 기록 3"(2026-11-15 집 PC 주말 세션: 회사 PC에서 이어서 시작하는 순서, 일하는 방식, 미확인 항목).**
 서버 인프라(도메인, 서브도메인, Caddy, Tailscale, 모니터링, 백업) 설계는 `docs/INFRA.md`.
 
 ## 결정사항
@@ -23,7 +23,8 @@
 - `backend/app/main.py` — FastAPI 앱. `/health`(가동 감시용).
 - `backend/app/auth.py` — 환경변수 비밀번호 잠금, 서명 세션 쿠키와 로그인 실패 제한. 프런트 요청 가로채기는 `frontend/proxy.ts`.
 - `backend/app/routes.py` — `/api/*`. 업로드, 목록, 수정, 승인, 삭제, 사진 내려주기.
-- `backend/app/images.py` — 사진 전처리(회전 보정, 리사이즈, HEIC 변환, EXIF/GPS 제거).
+- `backend/app/images.py` — 사진 전처리(회전 보정, 리사이즈, HEIC 변환, EXIF/GPS 제거), 얼굴 모자이크(OpenCV YuNet, 없으면 Haar. 원본은 두고 `<이름>.blur.jpg`를 따로 만들며 `display_path(photo)`가 앱 전체에서 쓸 사진 경로를 고른다).
+- `backend/app/cards.py` — 인스타 카드뉴스 렌더러(1080×1350, 스타일 5종, 기본 `magazine`). 모음 API는 `routes.py`의 `/api/collections`, 브랜드 설정은 `insta_brand.py`.
 - `backend/app/cover.py` — 사진 1~4장과 한글 문구로 900×900 대표 이미지 생성.
 - `backend/app/worker.py` — 대기 글을 꺼내 초안을 만든다. 백엔드와 같은 이미지를 명령만 바꿔 쓴다.
 - `backend/app/ai/` — 제공자와 지시문(`base.py`의 `build_prompt`). 문체 샘플(`style_samples` 테이블, 최대 5편, 편당 앞 2000자)이 있으면 기본 말투 규칙 대신 샘플 말투를 따르게 한다.
@@ -36,7 +37,7 @@
 - `docker-compose.yml` — 서버에서도 그대로 쓰는 기본 구성. `docker-compose.override.yml` — 개발 전용(코드 즉시 반영).
 
 글 상태: `queued` → `generating` → `draft`(또는 `failed`) → `approved` → `published`.
-본문 표시 형식: `## 소제목`, `[사진1]`, `[가게정보]`(업로드 때 적은 가게 정보로 정보 블록을 그림, AI가 정보를 지어내지 않게), `[지도]`, `[해시태그]`, `:::center`/`:::title`/`:::rating` ~ `:::`, `> 강조 문장`, `---`, `**굵게**`, `==형광펜==`, `{파랑:…}` `{분홍:…}` `{보라:…}` `{회색:…}`. 해석은 `frontend/components/BodyPreview.tsx`(미리보기, 서식 복사, 글자 복사 공용), AI 규칙은 `backend/app/ai/base.py`의 `FORMAT_RULES`와 컨셉별 규칙(`STYLE_RULES`, 참고 블로그는 `REFERENCE_STYLE_RULES`). 수정 요청 지시문은 `build_revise_prompt`, 참고 글 뼈대 추출은 `backend/app/references.py`. 쓰는 서식은 `/paste-test`(붙여넣기 시험 화면)에서 PC 네이버 에디터에 살아남는 것만 골랐다(취소선은 빠짐).
+본문 표시 형식: `## 소제목`, `[사진1]`, `[가게정보]`(업로드 때 적은 가게 정보로 정보 블록을 그림, AI가 정보를 지어내지 않게), `[지도]`, `:::center`/`:::title`/`:::rating` ~ `:::`, `> 강조 문장`, `---`, `**굵게**`, `==형광펜==`, `{파랑:…}` `{분홍:…}` `{보라:…}` `{회색:…}`. 해석은 `frontend/components/BodyPreview.tsx`(미리보기, 서식 복사, 글자 복사 공용), AI 규칙은 `backend/app/ai/base.py`의 `FORMAT_RULES`와 컨셉별 규칙(`STYLE_RULES`, 참고 블로그는 `REFERENCE_STYLE_RULES`). 수정 요청 지시문은 `build_revise_prompt`, 참고 글 뼈대 추출은 `backend/app/references.py`. 쓰는 서식은 `/paste-test`(붙여넣기 시험 화면)에서 PC 네이버 에디터에 살아남는 것만 골랐다(취소선은 빠짐). `[해시태그]`는 2026-11-15부터 본문에 넣지 않는다(예전 글의 줄은 미리보기·복사에서 무시). 제목은 `장소 | 문구`(장소 = 지역 + 업종 + 가게 이름) 형식으로 고정하고 워커가 `fix_title`로 보정한다.
 
 ## 실행
 
@@ -73,7 +74,7 @@ cd ..\frontend && npm install && npm run dev                  # 터미널 3
 - `/health`는 가동 감시용으로 유지한다.
 - 데이터(DB, 업로드 사진, Codex 로그인 정보)는 Docker 볼륨에만 둔다.
 
-## 진행 상황 (2026-11-13)
+## 진행 상황 (2026-11-15)
 
 1. 뼈대 — 완료. 2026-11-13 회사 PC(WSL2 Ubuntu + Docker Engine)에서 `docker compose up --build`로 확인: 이미지 빌드, Postgres, 컨테이너 안 Codex 로그인(`--device-auth`)과 `codex exec`, 업로드부터 초안까지(사진 2장, 약 42초), 백엔드 코드 즉시 반영.
 2. 사진 업로드와 전처리 — 완료. 테스트로 확인.
@@ -84,7 +85,7 @@ cd ..\frontend && npm install && npm run dev                  # 터미널 3
    - 문체 샘플, 메모 고쳐서 다시 쓰기 화면 — 완료(fake 제공자로 브라우저 확인). 실제 샘플로 Codex 결과 말투는 아직 확인 안 함.
    - 업로드 화면 사진 순서 바꾸기, 빼기, 사진별 메모(지시문 반영) — 완료. Alembic 도입, Postgres에서 기존 DB stamp 후 마이그레이션 확인.
    - 접속 보호(`APP_PASSWORD`) — 완료. Docker에서 미로그인 401/로그인 화면 이동, 로그인 후 접근 확인.
-   - 컨셉(꾸미기): 네이버 감성(기본), 담백하게, 맛집 리뷰형, 참고 블로그(`ref:<id>`, `ref:auto`) — 완료. 가게 정보(찾아가는 길, 주차 포함)와 별점은 사용자가 적은 값만 쓴다. 실제 Codex로 리뷰형 초안 확인.
+   - 컨셉(꾸미기): 네이버 감성(기본), 담백하게, 맛집 리뷰형, 참고 블로그(`ref:<id>`, 여러 개 `ref:a,b,…`는 글마다 무작위 하나. `ref:auto`는 예전 글용) — 완료. 업로드 때 기타 요청(`extra_request`)과 사진별 얼굴 가리기도 받는다(2026-11-15). 가게 정보(찾아가는 길, 주차 포함)와 별점은 사용자가 적은 값만 쓴다. 실제 Codex로 리뷰형 초안 확인.
    - 수정 요청(전체/부분 다시 쓰기)과 되돌리기 — 완료(가짜 제공자 테스트). 실제 Codex로는 아직 안 돌려 봄.
    - 참고 블로그 등록(`/style` 아래, 구성 뼈대만 저장) — 완료. 컨테이너에서 실제 글 읽기 확인.
    - 새 글 입력 보호 — 완료(2026-11-15). 글자는 localStorage, 사진은 IndexedDB에 자동 임시 저장(7일), 실패 시 화면 유지와 다시 올리기, 올리기 전 사진 줄이기(긴 변 2000px). `proxy.ts`를 거치는 본문 한도를 300MB로(`next.config.ts`, 기본 10MB라 휴대폰 업로드가 500).
@@ -110,5 +111,5 @@ cd ..\frontend && npm install && npm run dev                  # 터미널 3
 - 프런트에 새 페이지(폴더)를 추가하면 Docker 개발 환경에서는 `docker compose restart frontend`를 해야 인식된다(기존 파일 수정은 바로 반영).
 - Claude Code 플러그인 context mode, frontend design을 PC마다 설치해서 쓴다(`/plugin install frontend-design@claude-plugins-official`). 집 PC는 frontend design만 설치됨.
 - 커밋 작성자는 PC와 상관없이 개인 계정 `oldcozy <young1007450@gmail.com>`(GitHub 연동 계정, 2026-11-13 사용자 결정). 저장소 로컬 설정이라 PC마다 한 번 `git config user.name oldcozy` / `git config user.email young1007450@gmail.com`. 회사 PC도 이 저장소에서 설정해야 한다(그 전 회사 PC 커밋은 회사 계정으로 남아 있음).
-- 집 PC: Windows + Docker Desktop. 호스트에 Python, Node, Codex CLI 없음(전부 컨테이너에서). GitHub 로그인 정보가 아직 없어 푸시 전 `git fetch`로 로그인 필요.
+- 집 PC: Windows + Docker Desktop. 호스트에 Python, Node, Codex CLI 없음(전부 컨테이너에서). GitHub는 `gh auth login` + `gh auth setup-git`으로 로그인됨. Docker Desktop 자동 시작 켬. Tailscale serve로 `https://ahn.tail3c793c.ts.net` → `localhost:3000`(휴대폰 시험).
 - 에이전트 분담(2026-11-13 사용자 결정): `.claude/agents/`의 `ui-ux`, `backend`, `ai-writing`. 메인 세션은 조정 담당(작업 나누기, 계약 정하기, 테스트·반영·커밋, 문서 갱신). 공통 규칙은 `.claude/agent-rules.md`(담당 파일만 고침, 커밋·실행 중인 앱 요청·실제 Codex 호출 금지). 에이전트가 돌 때 Claude Code를 다시 시작하면 작업이 끊긴다.
