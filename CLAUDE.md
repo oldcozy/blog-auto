@@ -92,7 +92,7 @@ cd ..\frontend && npm install && npm run dev                  # 터미널 3
    - 인스타 카드뉴스 — 완료(2026-11-15, 계약은 `docs/tasks/insta-cards.md`). 글 N개를 묶어 카드(1080×1350, `backend/app/cards.py`, 기본 매거진 사진 스타일)와 캡션 생성, 브랜드 설정(`/style` 아래, 계정 이름은 임시 `@yourmagazine`), 올림 완료. 인스타 업로드는 직접. **실제 Codex로 카드 문구 생성은 아직.**
    - 대표 이미지 자동 생성 — 완료. 집 PC에서 재빌드(글꼴 포함)와 꾸밈 스타일 샘플 확인. **휴대폰 저장·공유는 아직 확인 안 함.**
 5. 네이버에 올리기 — 복사 방식으로 확정. 승인 화면의 제목/본문/태그 복사, 사진 저장. PC 네이버 에디터에 붙여넣으면 소제목(굵게), 문단, 문단 사이 빈 줄이 유지되는 것을 확인. **휴대폰 네이버 블로그 앱에 붙여넣었을 때 서식 유지 여부는 미확인.**
-6. 휴대폰 전체 흐름 테스트 — 아직. 집 PC에서 한다(회사 PC에는 VPN인 Tailscale을 깔지 않는다). 집 PC 호스트(Windows)에 Tailscale을 설치하고 `tailscale serve`로 `localhost:3000`을 HTTPS로 연다(휴대폰 브라우저 복사 기능은 HTTPS가 필요).
+6. 휴대폰 전체 흐름 테스트 — 진행 중(2026-11-15 집 PC Tailscale로 휴대폰 접속·업로드 확인, 네이버 앱 붙여넣기와 저장·공유는 아직). 집 PC에서 한다(회사 PC에는 VPN인 Tailscale을 깔지 않는다). 집 PC 호스트(Windows)에 Tailscale을 설치하고 `tailscale serve`로 `localhost:3000`을 HTTPS로 연다(휴대폰 브라우저 복사 기능은 HTTPS가 필요).
 7. 서버 노트북 배포 — 아직(Tailscale, Caddy, Dozzle, Uptime Kuma, 백업은 별도 인프라 묶음으로 관리).
 
 ### 이어서 할 일
@@ -112,4 +112,4 @@ cd ..\frontend && npm install && npm run dev                  # 터미널 3
 - Claude Code 플러그인 context mode, frontend design을 PC마다 설치해서 쓴다(`/plugin install frontend-design@claude-plugins-official`). 집 PC는 frontend design만 설치됨.
 - 커밋 작성자는 PC와 상관없이 개인 계정 `oldcozy <young1007450@gmail.com>`(GitHub 연동 계정, 2026-11-13 사용자 결정). 저장소 로컬 설정이라 PC마다 한 번 `git config user.name oldcozy` / `git config user.email young1007450@gmail.com`. 회사 PC도 이 저장소에서 설정해야 한다(그 전 회사 PC 커밋은 회사 계정으로 남아 있음).
 - 집 PC: Windows + Docker Desktop. 호스트에 Python, Node, Codex CLI 없음(전부 컨테이너에서). GitHub는 `gh auth login` + `gh auth setup-git`으로 로그인됨. Docker Desktop 자동 시작 켬. Tailscale serve로 `https://ahn.tail3c793c.ts.net` → `localhost:3000`(휴대폰 시험).
-- 에이전트 분담(2026-11-13 사용자 결정): `.claude/agents/`의 `ui-ux`, `backend`, `ai-writing`. 메인 세션은 조정 담당(작업 나누기, 계약 정하기, 테스트·반영·커밋, 문서 갱신). 공통 규칙은 `.claude/agent-rules.md`(담당 파일만 고침, 커밋·실행 중인 앱 요청·실제 Codex 호출 금지). 에이전트가 돌 때 Claude Code를 다시 시작하면 작업이 끊긴다.
+- 에이전트 분담(2026-11-13 사용자 결정): `.claude/agents/`의 `ui-ux`, `backend`, `ai-writing`. 메인 세션은 조정 담당(작업 나누기, 계약 정하기, 테스트·반영·커밋, 문서 갱신). 공통 규칙은 `.claude/agent-rules.md`(담당 파일만 고침, 커밋·실행 중인 앱 요청·실제 Codex 호출 금지). 에이전트가 돌 때 Claude Code를 다시 시작하면 작업이 끊긴다. 에이전트가 끝나면 묻지 않고 테스트·재시작·작업 브랜치 커밋까지 바로 반영하고, main 합치기와 푸시는 사용자에게 묻는다(사용자 결정).
