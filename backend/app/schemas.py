@@ -193,3 +193,158 @@ class StyleSampleOut(BaseModel):
     @field_serializer("created_at")
     def _as_utc(self, value: datetime) -> str:
         return _as_utc_iso(value)
+
+
+# ---- 인스타 카드뉴스 모음 (docs/tasks/insta-cards.md) ----
+
+MAX_COLLECTION_POSTS = 8
+
+
+class CollectionCreate(BaseModel):
+    title: str = Field(max_length=100)  # collections.title 길이
+    post_ids: list[int] = Field(min_length=1, max_length=MAX_COLLECTION_POSTS)
+
+    @field_validator("title")
+    @classmethod
+    def _title(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("모음 주제를 적어 주세요")
+        return value.strip()
+
+
+# 카드 문구. 글자 수 기준(kicker 12, title 16, subtitle 24, line 24, menu 20, outro.line 24)은
+# 화면과 AI가 맞추는 권장값이고, 저장 제한은 AI가 조금 넘겨 쓴 문구를 그대로 저장할 수 있게 넉넉히 둔다.
+_CARD_TEXT_MAX = 80
+
+
+class CardCover(BaseModel):
+    kicker: str = Field("", max_length=_CARD_TEXT_MAX)
+    title: str = Field("", max_length=_CARD_TEXT_MAX)
+    subtitle: str = Field("", max_length=_CARD_TEXT_MAX)
+
+
+class CardItem(BaseModel):
+    post_id: int
+    line: str = Field("", max_length=_CARD_TEXT_MAX)
+    menu: str = Field("", max_length=_CARD_TEXT_MAX)
+
+
+class CardOutro(BaseModel):
+    line: str = Field("", max_length=_CARD_TEXT_MAX)
+    show: bool = True
+
+
+class CardsIn(BaseModel):
+    cover: CardCover = Field(default_factory=CardCover)
+    items: list[CardItem] = Field(default_factory=list, max_length=MAX_COLLECTION_POSTS)
+    outro: CardOutro = Field(default_factory=CardOutro)
+
+
+class CollectionItemIn(BaseModel):
+    post_id: int
+    photo_id: int | None = None
+
+
+class CollectionUpdate(BaseModel):
+    title: str | None = Field(None, max_length=100)
+    cards: CardsIn | None = None
+    caption: str | None = Field(None, max_length=2200)  # 인스타 캡션 최대 길이
+    hashtags: list[str] | None = Field(None, max_length=30)
+    # 새 순서. 모음에 든 글 전부를 한 번씩(빼거나 더할 수 없음). photo_id를 비우면 그 글의 첫 사진
+    items: list[CollectionItemIn] | None = Field(None, min_length=1, max_length=MAX_COLLECTION_POSTS)
+    base_updated_at: str | None = Field(None, max_length=64)
+
+    @field_validator("title")
+    @classmethod
+    def _title(cls, value: str | None) -> str | None:
+        if value is not None and not value.strip():
+            raise ValueError("모음 주제를 적어 주세요")
+        return value.strip() if value is not None else None
+
+    @field_validator("hashtags")
+    @classmethod
+    def _hashtags(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        cleaned: list[str] = []
+        for tag in value:
+            tag = tag.strip().lstrip("#").strip()
+            if len(tag) > 50:
+                raise ValueError("해시태그 하나는 50자까지 쓸 수 있습니다")
+            if tag and tag not in cleaned:
+                cleaned.append(tag)
+        return cleaned
+
+
+class CollectionRegenerateIn(BaseModel):
+    base_updated_at: str | None = Field(None, max_length=64)
+
+
+class CardRenderIn(BaseModel):
+    style: str = Field("random", max_length=40)  # GET /api/cards/styles의 id 또는 "random"
+    previous_style: str = Field("", max_length=40)  # 랜덤일 때 피할 직전 스타일
+    seed: int | None = None
+
+
+class CollectionPhotoOut(BaseModel):
+    id: int
+    url: str
+
+
+class CollectionItemOut(BaseModel):
+    post_id: int
+    position: int
+    photo_id: int | None
+    store_name: str
+    place: str
+    rating_taste: int
+    store_address: str
+    photos: list[CollectionPhotoOut]  # 그 글의 사진 전부(카드 사진 고르기용)
+
+
+class CollectionOut(BaseModel):
+    id: int
+    title: str
+    status: str
+    error: str
+    cards: dict
+    caption: str
+    hashtags: list[str]
+    card_style: str
+    card_count: int = 0  # 마지막으로 만든 카드 이미지 수(저장된 card-*.jpg 개수). 없으면 0
+    created_at: datetime
+    updated_at: datetime
+    items: list[CollectionItemOut]
+
+    @field_serializer("created_at", "updated_at")
+    def _as_utc(self, value: datetime) -> str:
+        return _as_utc_iso(value)
+
+    @classmethod
+    def from_model(cls, collection, card_count: int = 0) -> "CollectionOut":
+        return cls(
+            card_count=card_count,
+            id=collection.id,
+            title=collection.title,
+            status=collection.status,
+            error=collection.error or "",
+            cards=collection.cards or {},
+            caption=collection.caption or "",
+            hashtags=list(collection.hashtags or []),
+            card_style=collection.card_style or "",
+            created_at=collection.created_at,
+            updated_at=collection.updated_at,
+            items=[
+                CollectionItemOut(
+                    post_id=item.post_id,
+                    position=item.position,
+                    photo_id=item.photo_id,
+                    store_name=item.post.store_name,
+                    place=item.post.place,
+                    rating_taste=item.post.rating_taste,
+                    store_address=item.post.store_address,
+                    photos=[CollectionPhotoOut(id=p.id, url=f"/api/photos/{p.id}") for p in item.post.photos],
+                )
+                for item in collection.items
+            ],
+        )

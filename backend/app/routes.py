@@ -12,12 +12,19 @@ from sqlalchemy.orm import Session, selectinload
 from pydantic import BaseModel, Field
 
 from app import models, references, worker_state
+from app.cards import STYLES as CARD_STYLES
+from app.cards import CardDeck, CardError, CardStore, render_cards, short_area
 from app.config import get_settings
 from app.cover import STYLES as COVER_STYLES
 from app.cover import CoverError, CoverFontError, create_cover
 from app.db import check_db, get_session
 from app.images import InvalidImage, process_image
 from app.schemas import (
+    CardRenderIn,
+    CollectionCreate,
+    CollectionOut,
+    CollectionRegenerateIn,
+    CollectionUpdate,
     MemoUpdate,
     PostOut,
     PostUpdate,
@@ -610,4 +617,264 @@ def get_cover(post_id: int, session: Session = Depends(get_session)) -> FileResp
     path = _upload_root() / str(post_id) / "cover.jpg"
     if not path.is_file():
         raise HTTPException(404, "아직 대표 이미지가 없습니다. 먼저 만들어 주세요.")
+    return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "no-cache"})
+
+
+# ---- 인스타 카드뉴스 모음 (docs/tasks/insta-cards.md) ----
+
+COLLECTIONS_DIR = "collections"  # 업로드 폴더 아래 collections/{id}/card-{index}.jpg
+
+
+def _collection_dir(collection_id: int) -> Path:
+    return _upload_root() / COLLECTIONS_DIR / str(collection_id)
+
+
+def _card_count(collection_id: int) -> int:
+    """마지막으로 만든 카드 수. 만들 때 남는 옛 파일을 지우므로 card-*.jpg 개수와 같다."""
+    folder = _collection_dir(collection_id)
+    return sum(1 for _ in folder.glob("card-*.jpg")) if folder.is_dir() else 0
+
+
+def _collection_query():
+    return select(models.Collection).options(
+        selectinload(models.Collection.items)
+        .selectinload(models.CollectionItem.post)
+        .selectinload(models.Post.photos)
+    )
+
+
+def _get_collection(collection_id: int, session: Session, *, lock: bool = False) -> models.Collection:
+    """모음을 읽는다. lock=True면 커밋까지 행을 잠근다(_get_post와 같은 이유)."""
+    collection = session.get(models.Collection, collection_id, with_for_update=lock)
+    if collection is None:
+        raise HTTPException(404, "모음을 찾을 수 없습니다")
+    return collection
+
+
+def _collection_out(session: Session, collection_id: int) -> CollectionOut:
+    session.expire_all()  # 커밋 뒤 항목, 글, 사진을 새로 읽는다
+    collection = session.scalars(_collection_query().where(models.Collection.id == collection_id)).one()
+    return CollectionOut.from_model(collection, _card_count(collection_id))
+
+
+def _post_name(post: models.Post) -> str:
+    return (post.store_name or "").strip() or (post.place or "").strip()
+
+
+def _collection_log(collection_id: int, stage: str) -> dict:
+    return {"job_id": f"collection-{collection_id}", "stage": stage}
+
+
+@router.post("/collections", status_code=201, response_model=CollectionOut)
+def create_collection(data: CollectionCreate, session: Session = Depends(get_session)) -> CollectionOut:
+    """글 여러 개(1~8개, 이 순서대로)를 묶어 모음을 만들고 문구 생성을 대기열에 넣는다."""
+    if len(set(data.post_ids)) != len(data.post_ids):
+        raise HTTPException(422, "같은 글을 두 번 넣을 수 없습니다")
+    posts = {
+        post.id: post
+        for post in session.scalars(
+            select(models.Post).options(selectinload(models.Post.photos)).where(models.Post.id.in_(data.post_ids))
+        )
+    }
+    for post_id in data.post_ids:
+        post = posts.get(post_id)
+        if post is None:
+            raise HTTPException(422, f"{post_id}번 글을 찾을 수 없습니다. 목록을 새로고침해 주세요")
+        if not post.photos:
+            raise HTTPException(400, f"{post_id}번 글에 사진이 없어 카드를 만들 수 없습니다")
+        if not _post_name(post):
+            raise HTTPException(400, f"{post_id}번 글에 가게 이름이나 장소가 없어요. 글에서 먼저 적어 주세요")
+    collection = models.Collection(title=data.title, status=models.QUEUED)
+    collection.items = [
+        models.CollectionItem(post_id=post_id, position=position)
+        for position, post_id in enumerate(data.post_ids, start=1)
+    ]
+    session.add(collection)
+    session.commit()
+    logger.info("collection created", extra=_collection_log(collection.id, "upload"))
+    return _collection_out(session, collection.id)
+
+
+@router.get("/collections", response_model=list[CollectionOut])
+def list_collections(session: Session = Depends(get_session)) -> list[CollectionOut]:
+    query = _collection_query().order_by(models.Collection.id.desc())
+    return [CollectionOut.from_model(c, _card_count(c.id)) for c in session.scalars(query)]
+
+
+@router.get("/collections/{collection_id}", response_model=CollectionOut)
+def get_collection(collection_id: int, session: Session = Depends(get_session)) -> CollectionOut:
+    _get_collection(collection_id, session)
+    return _collection_out(session, collection_id)
+
+
+@router.patch("/collections/{collection_id}", response_model=CollectionOut)
+def update_collection(
+    collection_id: int, changes: CollectionUpdate, session: Session = Depends(get_session)
+) -> CollectionOut:
+    """주제, 카드 문구, 캡션, 해시태그, 가게 순서와 카드 사진을 고친다(초안에서만)."""
+    collection = _get_collection(collection_id, session, lock=True)
+    _require_status(collection, models.DRAFT)
+    _check_not_stale(collection, changes.base_updated_at)
+    items = {item.post_id: item for item in collection.items}
+
+    if changes.items is not None:
+        new_ids = [item.post_id for item in changes.items]
+        if len(set(new_ids)) != len(new_ids) or set(new_ids) != set(items):
+            raise HTTPException(422, "가게 순서에는 모음에 든 글을 빠짐없이 한 번씩 넣어 주세요")
+        for change in changes.items:
+            photo_ids = {photo.id for photo in items[change.post_id].post.photos}
+            if change.photo_id is not None and change.photo_id not in photo_ids:
+                raise HTTPException(422, f"{change.post_id}번 글의 사진만 고를 수 있습니다")
+        for position, change in enumerate(changes.items, start=1):
+            items[change.post_id].position = position
+            items[change.post_id].photo_id = change.photo_id
+    if changes.cards is not None:
+        card_ids = [card.post_id for card in changes.cards.items]
+        if len(set(card_ids)) != len(card_ids) or not set(card_ids) <= set(items):
+            raise HTTPException(422, "카드 문구에는 모음에 든 글만 한 번씩 넣어 주세요")
+        collection.cards = changes.cards.model_dump()
+    if changes.title is not None:
+        collection.title = changes.title
+    if changes.caption is not None:
+        collection.caption = changes.caption
+    if changes.hashtags is not None:
+        collection.hashtags = changes.hashtags
+    collection.error = ""
+    # 항목(순서, 사진)만 바뀌어도 모음의 updated_at이 바뀌어야 덮어쓰기 방지가 동작한다
+    collection.updated_at = datetime.now(timezone.utc)
+    session.commit()
+    return _collection_out(session, collection_id)
+
+
+@router.post("/collections/{collection_id}/regenerate", response_model=CollectionOut)
+def regenerate_collection(
+    collection_id: int, request: CollectionRegenerateIn | None = None, session: Session = Depends(get_session)
+) -> CollectionOut:
+    """카드 문구와 캡션을 다시 만든다(초안이나 실패에서). 기존 문구는 워커가 덮어쓴다."""
+    collection = _get_collection(collection_id, session, lock=True)
+    _require_status(collection, models.DRAFT, models.FAILED)
+    _check_not_stale(collection, request.base_updated_at if request else None)
+    if not collection.items:
+        raise HTTPException(409, "모음에 남은 글이 없습니다. 새 모음을 만들어 주세요")
+    collection.status = models.QUEUED
+    collection.error = ""
+    session.commit()
+    logger.info("collection queued", extra=_collection_log(collection_id, "regenerate"))
+    return _collection_out(session, collection_id)
+
+
+@router.post("/collections/{collection_id}/cancel", response_model=CollectionOut)
+def cancel_collection(collection_id: int, session: Session = Depends(get_session)) -> CollectionOut:
+    """대기 중이거나 작성 중인 모음의 작성을 취소한다. 문구가 이미 있으면 초안으로, 없으면 실패로 둔다.
+
+    워커가 이미 쓰고 있어도 상태는 바로 바꾼다(글 취소와 같은 규칙).
+    """
+    collection = _get_collection(collection_id, session, lock=True)
+    _require_status(collection, models.QUEUED, models.GENERATING)
+    collection.status = models.DRAFT if collection.cards else models.FAILED
+    collection.error = CANCELLED_MESSAGE
+    session.commit()
+    logger.info("collection cancelled", extra=_collection_log(collection_id, "cancel"))
+    return _collection_out(session, collection_id)
+
+
+@router.delete("/collections/{collection_id}", status_code=204)
+def delete_collection(collection_id: int, session: Session = Depends(get_session)) -> None:
+    """모음과 카드 이미지를 지운다. 묶인 글은 그대로 둔다. 작성 중이면 먼저 취소해야 한다."""
+    collection = _get_collection(collection_id, session, lock=True)
+    _require_status(collection, models.QUEUED, models.DRAFT, models.FAILED)
+    session.delete(collection)
+    session.commit()
+    shutil.rmtree(_collection_dir(collection_id), ignore_errors=True)
+
+
+@router.get("/cards/styles")
+def card_styles() -> list[dict]:
+    """카드뉴스 스타일 목록. 맨 앞은 랜덤."""
+    return [{"id": COVER_RANDOM, "label": "랜덤"}] + [
+        {"id": style_id, "label": label} for style_id, label in CARD_STYLES.items()
+    ]
+
+
+def _card_deck(collection: models.Collection) -> CardDeck:
+    """모음을 렌더러 입력으로 바꾼다. 가게 이름, 동네, 별점은 글에 사용자가 적은 값에서 가져온다."""
+    stores = []
+    for item in collection.items:
+        post = item.post
+        photo = next((p for p in post.photos if p.id == item.photo_id), None) or (post.photos[0] if post.photos else None)
+        stores.append(
+            CardStore(
+                photo=_upload_root() / photo.filename if photo else None,
+                name=_post_name(post),
+                area=short_area(post.store_address),
+                rating=post.rating_taste,
+                post_id=post.id,
+            )
+        )
+    return CardDeck.from_cards(collection.cards or {}, stores, fallback_title=collection.title)
+
+
+def _write_atomic(path: Path, data: bytes) -> None:
+    """읽는 도중 파일이 반쯤 바뀌지 않도록 같은 폴더에서 원자적으로 교체한다."""
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=path.parent, suffix=".jpg", delete=False) as output:
+            temporary = Path(output.name)
+            output.write(data)
+        os.replace(temporary, path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+@router.post("/collections/{collection_id}/render")
+def render_collection_cards(
+    collection_id: int, body: CardRenderIn | None = None, session: Session = Depends(get_session)
+) -> dict:
+    """카드 이미지(표지, 가게마다 1장, 마무리)를 만들어 collections/{id}/card-{index}.jpg로 저장한다(초안에서만)."""
+    body = body or CardRenderIn()
+    collection = _get_collection(collection_id, session)
+    _require_status(collection, models.DRAFT)
+    collection = session.scalars(_collection_query().where(models.Collection.id == collection_id)).one()
+    context = _collection_log(collection_id, "cards")
+    logger.info("카드 생성 시작", extra=context)
+    try:
+        cards, used_style = render_cards(
+            _card_deck(collection), style=body.style, previous_style=body.previous_style, seed=body.seed,
+            font_path=settings.cover_font_path,
+        )
+    except CoverFontError as exc:
+        logger.warning("카드 글꼴 설정 오류", extra=context)
+        raise HTTPException(503, str(exc)) from exc
+    except CardError as exc:
+        logger.warning("카드 생성 불가", extra=context)
+        raise HTTPException(422, str(exc)) from exc
+
+    folder = _collection_dir(collection_id)
+    folder.mkdir(parents=True, exist_ok=True)
+    keep = {f"card-{index}.jpg" for index in range(len(cards))}
+    for old in folder.glob("card-*.jpg"):
+        if old.name not in keep:
+            old.unlink(missing_ok=True)
+    result = []
+    for index, (kind, data) in enumerate(cards):
+        path = folder / f"card-{index}.jpg"
+        _write_atomic(path, data)
+        result.append({
+            "index": index,
+            "kind": kind,
+            "url": f"/api/collections/{collection_id}/cards/{index}?v={path.stat().st_mtime_ns}",
+        })
+    collection.card_style = used_style
+    session.commit()
+    logger.info("카드 생성 완료", extra=context)
+    return {"cards": result, "style": used_style, "style_label": CARD_STYLES.get(used_style, used_style)}
+
+
+@router.get("/collections/{collection_id}/cards/{index}")
+def get_card(collection_id: int, index: int, session: Session = Depends(get_session)) -> FileResponse:
+    _get_collection(collection_id, session)
+    path = _collection_dir(collection_id) / f"card-{index}.jpg"
+    if index < 0 or not path.is_file():
+        raise HTTPException(404, "카드 이미지가 없습니다. 먼저 카드를 만들어 주세요.")
     return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "no-cache"})

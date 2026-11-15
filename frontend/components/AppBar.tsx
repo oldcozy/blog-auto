@@ -6,7 +6,7 @@ import { useEffect, useState } from "react";
 
 import { api } from "@/lib/api";
 
-/** 위쪽 막대: 앱 이름(목록으로), 내 문체, 새 글, 로그아웃(잠금을 켰을 때만). */
+/** 위쪽 막대: 앱 이름(목록으로), 모음(인스타 카드), 내 문체, 새 글, 로그아웃(잠금을 켰을 때만). */
 export function AppBar() {
   const pathname = usePathname();
   const [canLogout, setCanLogout] = useState(false);
@@ -61,6 +61,13 @@ export function AppBar() {
           blog-auto
         </Link>
         <nav aria-label="주요 메뉴" style={{ display: "flex", alignItems: "center" }}>
+          <Link
+            href="/collections"
+            className="appbar-link"
+            aria-current={pathname.startsWith("/collections") ? "page" : undefined}
+          >
+            모음
+          </Link>
           <Link href="/style" className="appbar-link" aria-current={pathname === "/style" ? "page" : undefined}>
             내 문체
           </Link>

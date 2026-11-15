@@ -201,6 +201,9 @@ const FIELD_LABEL: Record<string, string> = {
   target: "고른 부분",
   url: "주소",
   password: "비밀번호",
+  post_ids: "고른 글",
+  caption: "캡션",
+  hashtags: "해시태그",
 };
 
 /** FastAPI 검증 오류 목록([{loc, msg, type}])을 쉬운 한국어 한 줄로 바꾼다. */
@@ -277,7 +280,7 @@ export const api = {
       return null;
     }
   },
-  listPosts:() => request<Post[]>("/posts"),
+  listPosts: () => request<Post[]>("/posts"),
   getPost: (id: number) => request<Post>(`/posts/${id}`),
   createPost: (form: FormData) => request<Post>("/posts", { method: "POST", body: form }),
   /** base는 화면에 있는 글의 updated_at 그대로. 서버 글이 그사이 바뀌었으면 409. */
@@ -305,4 +308,99 @@ export const api = {
   createStyleSample: (sample: { title: string; body: string }) =>
     request<StyleSample>("/style-samples", json("POST", sample)),
   deleteStyleSample: (id: number) => request<void>(`/style-samples/${id}`, json("DELETE")),
+};
+
+/* ───────── 인스타 카드뉴스 모음 ───────── */
+
+export type CollectionStatus = "queued" | "generating" | "draft" | "failed";
+
+export const COLLECTION_STATUS_LABEL: Record<CollectionStatus, string> = {
+  queued: "대기 중",
+  generating: "작성 중",
+  draft: "완성",
+  failed: "실패",
+};
+
+export const isCollectionWorking = (status: CollectionStatus) => status === "queued" || status === "generating";
+
+/** 카드에 들어가는 문구. 가게 이름, 별점, 동네는 여기 없고 그 글에서 가져와 그린다. */
+export type CollectionCards = {
+  cover: { kicker: string; title: string; subtitle: string };
+  items: { post_id: number; line: string; menu: string }[];
+  outro: { line: string; show: boolean };
+};
+
+/** 카드 문구 글자 수 기준(넘으면 카드에서 작아지거나 잘릴 수 있다). */
+export const CARD_LIMITS = { kicker: 12, title: 16, subtitle: 24, line: 24, menu: 20, outro: 24 } as const;
+
+export type CollectionItem = {
+  post_id: number;
+  position: number;
+  photo_id: number | null; // 카드에 쓸 사진. 비면 그 글의 첫 사진
+  store_name: string;
+  place: string;
+  rating_taste: number;
+  store_address: string;
+  photos: { id: number; url: string }[];
+};
+
+export type Collection = {
+  id: number;
+  title: string;
+  status: CollectionStatus;
+  error: string;
+  cards: Partial<CollectionCards>; // 문구를 만들기 전에는 {}
+  caption: string;
+  hashtags: string[];
+  card_style: string;
+  created_at: string;
+  updated_at: string;
+  items: CollectionItem[];
+};
+
+export type CardStyle = { id: string; label: string };
+export type RenderedCard = { index: number; kind: "cover" | "item" | "outro"; url: string };
+export type RenderResult = { cards: RenderedCard[]; style: string; style_label: string };
+
+/** 모음으로 묶을 수 있는 글: 사진이 있고 가게 이름이나 장소가 적혀 있다. */
+export const canCollect = (post: Post) => post.photos.length > 0 && Boolean(post.store_name.trim() || post.place.trim());
+
+export const MAX_COLLECTION_ITEMS = 8;
+
+export const isNotFound = (e: unknown) => e instanceof ApiError && e.status === 404;
+
+export const collectionApi = {
+  list: () => request<Collection[]>("/collections", { cache: "no-store" }),
+  get: (id: number) => request<Collection>(`/collections/${id}`, { cache: "no-store" }),
+  create: (title: string, postIds: number[]) =>
+    request<Collection>("/collections", json("POST", { title, post_ids: postIds })),
+  /** base는 화면에 있는 모음의 updated_at 그대로. 서버 쪽이 그사이 바뀌었으면 409. items는 새 순서. */
+  update: (
+    id: number,
+    changes: {
+      title?: string;
+      cards?: CollectionCards;
+      caption?: string;
+      hashtags?: string[];
+      items?: { post_id: number; photo_id: number | null }[];
+    },
+    base?: string,
+  ) => request<Collection>(`/collections/${id}`, json("PATCH", { ...changes, base_updated_at: base })),
+  regenerate: (id: number, base?: string) =>
+    request<Collection>(`/collections/${id}/regenerate`, json("POST", { base_updated_at: base })),
+  cancel: (id: number) => request<Collection>(`/collections/${id}/cancel`, json("POST")),
+  remove: (id: number) => request<void>(`/collections/${id}`, json("DELETE")),
+  render: (id: number, body: { style: string; previous_style?: string; seed?: number | null }) =>
+    request<RenderResult>(`/collections/${id}/render`, json("POST", { previous_style: "", seed: null, ...body })),
+  cardUrl: (id: number, index: number, version = "") =>
+    `/api/collections/${id}/cards/${index}${version ? `?v=${encodeURIComponent(version)}` : ""}`,
+  /** 카드 꾸밈 스타일 목록. 맨 앞은 {id:"random", label:"랜덤"}. 못 읽으면 빈 목록. */
+  styles: async (): Promise<CardStyle[]> => {
+    try {
+      const styles = await request<CardStyle[]>("/cards/styles");
+      return Array.isArray(styles) ? styles : [];
+    } catch {
+      return [];
+    }
+  },
 };

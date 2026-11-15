@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from app.ai.base import Draft, Memo, Revision
+from app.ai.base import CollectionDraft, CollectionRequest, Draft, Memo, Revision, finish_collection
 
 
 class FakeProvider:
@@ -31,6 +31,28 @@ class FakeProvider:
         kept = [line for line in request.target.splitlines() if line.strip().startswith("[")]
         replacement = "\n\n".join([*kept, f"(부분 수정: {request.instruction})"])
         return Draft(current.title, replacement, current.tags, current.captions)
+
+    def collect(self, request: CollectionRequest) -> CollectionDraft:
+        """메모 첫 줄을 한 줄 소개로 쓴다. 지어내는 내용 없이 형식만 맞춘다."""
+        areas = {store.area for store in request.stores if store.area}
+        items = []
+        caption = [f"{request.title.strip() or '가게 모음'} 모아봤어요", ""]
+        for store in request.stores:
+            lines = (store.highlights or store.impression).splitlines()
+            first = next((line.strip().lstrip("0123456789. -") for line in lines if line.strip()), "")
+            items.append({"post_id": store.post_id, "line": first, "menu": ""})
+            caption.append(f"🍽️ {store.name} {first}".rstrip())
+        caption += ["", "저장해 두고 다음에 꺼내 보세요"]
+        raw = {
+            "cards": {
+                "cover": {"kicker": areas.pop() if len(areas) == 1 else "가짜 제공자", "title": request.title, "subtitle": ""},
+                "items": items,
+                "outro": {"line": "자세한 후기는 블로그에서", "show": True},
+            },
+            "caption": "\n".join(caption),
+            "hashtags": ["맛집", "카드뉴스", *(store.name for store in request.stores), "테스트", "모음"],
+        }
+        return finish_collection(raw, request)
 
 
 def _basic_body(memo: Memo, subject: str, photo_count: int, naver: bool) -> list[str]:

@@ -85,6 +85,10 @@ class Post(Base):
     versions: Mapped[list["PostVersion"]] = relationship(
         back_populates="post", order_by="PostVersion.id", cascade="all, delete-orphan"
     )
+    # 글을 지우면 그 글이 든 모음 항목도 지운다(위와 같은 이유로 ORM에서도 지운다)
+    collection_items: Mapped[list["CollectionItem"]] = relationship(
+        back_populates="post", cascade="all, delete-orphan"
+    )
 
 
 class PostVersion(Base):
@@ -160,3 +164,44 @@ class WorkerState(Base):
     message: Mapped[str] = mapped_column(Text, default="", server_default="")
     # 작성 중인 글 번호(없으면 NULL). 글이 지워져도 기록은 남도록 외래 키로 묶지 않는다
     post_id: Mapped[int | None] = mapped_column(nullable=True)
+
+
+class Collection(Base):
+    """인스타 카드뉴스 모음. 기존 글(가게 1곳 = 글 1편) 여러 개를 묶어 카드와 캡션을 만든다.
+
+    status는 posts와 같은 뜻(queued → generating → draft 또는 failed). 승인·올림 단계는 없다.
+    cards 형식은 docs/tasks/insta-cards.md의 "cards JSON 형식"(비어 있으면 {}).
+    """
+
+    __tablename__ = "collections"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    title: Mapped[str] = mapped_column(String(100), default="")  # 사용자가 적은 주제
+    status: Mapped[str] = mapped_column(String(20), default=QUEUED, index=True)
+    error: Mapped[str] = mapped_column(Text, default="")
+    cards: Mapped[dict] = mapped_column(JSON, default=dict)
+    caption: Mapped[str] = mapped_column(Text, default="")
+    hashtags: Mapped[list[str]] = mapped_column(JSON, default=list)  # '#' 없이
+    card_style: Mapped[str] = mapped_column(String(40), default="")  # 마지막으로 만든 카드 스타일
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+    items: Mapped[list["CollectionItem"]] = relationship(
+        back_populates="collection", order_by="CollectionItem.position", cascade="all, delete-orphan"
+    )
+
+
+class CollectionItem(Base):
+    """모음에 든 글 하나(가게 하나). position 순서로 카드가 나온다."""
+
+    __tablename__ = "collection_items"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    collection_id: Mapped[int] = mapped_column(ForeignKey("collections.id", ondelete="CASCADE"), index=True)
+    post_id: Mapped[int] = mapped_column(ForeignKey("posts.id", ondelete="CASCADE"), index=True)
+    position: Mapped[int]  # 1부터
+    # 카드에 쓸 사진(photos.id). 비면 그 글의 첫 사진
+    photo_id: Mapped[int | None] = mapped_column(nullable=True)
+
+    collection: Mapped[Collection] = relationship(back_populates="items")
+    post: Mapped[Post] = relationship(back_populates="collection_items")

@@ -1302,3 +1302,442 @@ details[open] > summary::after {
   background: var(--green);
   margin-bottom: 20px;
 }
+
+/* ───────── 좁은 휴대폰에서 상단 막대 메뉴가 넘치지 않게 ───────── */
+@media (max-width: 400px) {
+  .appbar-inner {
+    gap: 0;
+  }
+
+  .appbar-link {
+    padding: 0 7px;
+    font-size: 14px;
+  }
+
+  .appbar-new {
+    padding: 0 11px;
+    font-size: 14px;
+  }
+}
+
+.page-head-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.page-head-row > .btn {
+  flex: none;
+  margin-top: 2px;
+}
+
+/* ───────── 모음 만들기: 글 고르기 ───────── */
+.pick-row {
+  width: 100%;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  align-items: center;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.pick-row .info > span {
+  display: block;
+}
+
+.pick-row .info > .meta {
+  display: flex;
+}
+
+.pick-row[aria-pressed="true"] {
+  background: var(--green-wash);
+}
+
+.pick-row:disabled {
+  cursor: default;
+}
+
+.pick-row:disabled .info,
+.pick-row:disabled img {
+  opacity: 0.45;
+}
+
+.pick-order {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 2px solid var(--border-strong);
+  border-radius: 50%;
+  background: var(--surface);
+  color: #fff;
+  font-size: 14px;
+  font-weight: 800;
+}
+
+.pick-row[aria-pressed="true"] .pick-order {
+  border-color: var(--green);
+  background: var(--green);
+}
+
+.pick-row:disabled .pick-order {
+  opacity: 0.45;
+}
+
+.pick-blocker {
+  color: var(--danger);
+  font-weight: 700;
+}
+
+.pick-list + .notice,
+.pick-list {
+  margin-bottom: 8px;
+}
+
+/* ───────── 모음 목록 ───────── */
+.collection-thumb {
+  display: block;
+  flex: none;
+  width: 64px;
+  height: 80px; /* 4:5 */
+  object-fit: cover;
+  border-radius: var(--radius-sm);
+  background: var(--canvas);
+}
+
+.post-row img.collection-thumb {
+  width: 64px;
+  height: 80px;
+}
+
+/* ───────── 카드 미리보기(가로로 넘기는 4:5 슬라이드) ───────── */
+.deck-wrap {
+  position: relative;
+  margin: 4px calc(var(--gutter) * -1) 0;
+}
+
+.deck {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+  scroll-padding: 0 var(--gutter);
+  padding: 0 var(--gutter) 4px;
+  scrollbar-width: none;
+  overscroll-behavior-x: contain;
+}
+
+.deck::-webkit-scrollbar {
+  display: none;
+}
+
+.deck:focus-visible {
+  outline: 2px solid var(--green);
+  outline-offset: -2px;
+}
+
+.deck-slide {
+  position: relative;
+  flex: 0 0 84%;
+  max-width: 420px;
+  margin: 0;
+  aspect-ratio: 4 / 5;
+  scroll-snap-align: start;
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  background: var(--canvas);
+  border: 1px solid var(--border);
+}
+
+.deck-slide img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.deck-missing {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  padding: 16px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.deck-page {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.55);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.deck-wrap.stale .deck-slide img {
+  opacity: 0.4;
+  filter: grayscale(0.6);
+}
+
+.deck-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 0 var(--gutter);
+}
+
+.deck-dots {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 5px;
+}
+
+.deck-dots > span[aria-hidden] {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--border-strong);
+}
+
+.deck-dots > span.on {
+  background: var(--green);
+}
+
+@media (min-width: 720px) {
+  .deck-wrap {
+    margin: 4px 0 0;
+  }
+
+  .deck {
+    padding: 0 0 4px;
+    scroll-padding: 0;
+  }
+
+  .deck-slide {
+    flex-basis: 46%;
+  }
+
+  .deck-nav {
+    padding: 0;
+  }
+}
+
+/* ───────── 모음 화면: 문구 편집 ───────── */
+.count-label {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.count-label > span:first-child {
+  min-width: 0;
+}
+
+.char-count {
+  flex: none;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.char-count.over {
+  color: var(--danger);
+}
+
+.field-warn {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--danger);
+}
+
+.warn-text {
+  color: var(--warn-text);
+  font-weight: 700;
+}
+
+.words-sub {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 28px 0 0;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+  font-size: 16px;
+}
+
+.page-no {
+  display: inline-block;
+  min-width: 26px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--text);
+  color: var(--surface);
+  font-size: 12px;
+  font-weight: 800;
+  line-height: 1.6;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.store-list {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+}
+
+.store-item {
+  padding: 14px 0 16px;
+  border-top: 1px dashed var(--border);
+}
+
+.store-item:first-child {
+  border-top: 0;
+}
+
+.store-item .count-field label {
+  margin-top: 12px;
+}
+
+.store-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.store-name {
+  flex: 1;
+  min-width: 0;
+}
+
+.store-name strong,
+.store-name span {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.move-btns {
+  display: flex;
+  gap: 4px;
+  flex: none;
+}
+
+.move-btns .btn {
+  width: 40px;
+  padding: 0;
+  font-size: 18px;
+}
+
+.store-link {
+  display: inline-block;
+  margin-top: 8px;
+}
+
+.photo-strip {
+  display: flex;
+  gap: 6px;
+  margin-top: 10px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.photo-strip::-webkit-scrollbar {
+  display: none;
+}
+
+.photo-strip button {
+  flex: none;
+  padding: 0;
+  border: 3px solid transparent;
+  border-radius: 6px;
+  background: none;
+  cursor: pointer;
+}
+
+.photo-strip button[aria-checked="true"] {
+  border-color: var(--green);
+}
+
+.photo-strip img {
+  display: block;
+  width: 60px;
+  height: 75px; /* 카드처럼 4:5 */
+  object-fit: cover;
+  border-radius: 3px;
+}
+
+.check-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  margin-top: 12px;
+  font-weight: 700;
+}
+
+.check-row input {
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.check-row .hint {
+  flex-basis: 100%;
+  margin-left: 28px;
+}
+
+.store-chips {
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 12px 0 0;
+  padding: 0;
+}
+
+.store-chips li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px 4px 4px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.store-chips img {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  object-fit: cover;
+}
+
+.caption-preview {
+  margin: 4px 0 0;
+  padding: 12px;
+  border-radius: var(--radius-sm);
+  background: var(--canvas);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+}
+
+.card-thumbs img {
+  aspect-ratio: 4 / 5;
+}
