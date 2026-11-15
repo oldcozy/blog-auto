@@ -59,3 +59,37 @@
 - 새 페이지 `/collections`(모음 목록), `/collections/[id]`(모음 화면). 상단 막대에 "모음" 이동.
 - 모음 화면: 생성 대기·작성 중·실패 표시(글 화면과 같은 방식), 카드 문구 편집(표지, 가게별 line/menu, 마무리), 가게 순서 바꾸기, 가게별 카드 사진 고르기, 캡션·해시태그 편집, "카드 만들기"(스타일 칩 + 다른 스타일로 다시 만들기), 카드 미리보기(가로 넘김), "카드 N장 한 번에 공유", 캡션 복사(해시태그 포함), 인스타 올리기 순서 체크(카드 저장/공유 → 캡션 복사 → 인스타 앱에서 게시).
 - 문구를 고치면 카드는 다시 만들어야 한다는 표시.
+
+## 2차: 매거진 사진 스타일 붙이기 (2026-11-15)
+
+사용자 결정: 카드는 사진을 꽉 채우고 흰 글씨, 카드마다 배치를 바꾸는 "매거진 사진"(`magazine`) 스타일을 기본으로. 통일감은 글꼴·흰 글씨·포인트 색 하나·계정 이름·쪽 번호·회차로 잡는다.
+
+### 계약 (이름·형식 고정)
+**브랜드 설정 (백엔드, 마이그레이션 0011)**
+- 테이블 `insta_brand`(한 줄, id=1): handle String(40) 기본 ""(예 "@yourmagazine", 비면 카드에 안 찍힘), accent String(7) 기본 "#F5BA28"(머스터드), default_style String(40) 기본 "magazine", next_issue int 기본 1, fixed_hashtags JSON 기본 [], caption_footer Text 기본 "".
+- `GET /api/insta/brand` → 위 필드 JSON(행이 없으면 기본값). `PUT /api/insta/brand` 같은 형식(부분 아님, 전체) → 저장 후 같은 JSON. 검증: accent는 `#RRGGBB`, default_style은 cards.STYLES의 id, next_issue 1 이상, 해시태그 정리 규칙은 모음과 같다(최대 10개).
+- 모음을 만들 때 `collections.issue`(int, nullable)에 next_issue를 넣고 next_issue를 1 올린다(같은 트랜잭션). PATCH로 issue를 고칠 수 있다(1 이상 또는 null).
+
+**가게별 메뉴 사진 (백엔드)**
+- `collection_items.extra_photo_ids` JSON 기본 [] — 그 글의 사진 id 최대 3개, 중복 금지, photo_id(메인)와 같으면 안 됨.
+- PATCH의 `items: [{post_id, photo_id?, extra_photo_ids?}]`.
+- cards JSON의 items 항목에 선택 필드 `menu_labels: list[str]`(최대 3개, 각 12자, 메뉴 사진 순서와 짝).
+- CollectionOut: `issue` 추가, items[]에 `extra_photo_ids`, items[].photos[]에 `note`(사진별 메모) 추가.
+
+**렌더링 연결 (백엔드 → cards.py)**
+- `CardDeck.handle` = 브랜드 handle, `issue` = str(collection.issue) 또는 "", `accent` = 브랜드 accent를 (r,g,b)로.
+- `CardStore.extra_photos` = extra_photo_ids 사진 경로, `menu_labels` = cards 항목의 menu_labels가 있으면 그것, 없으면 메뉴 사진들의 사진별 메모(빈 건 빼지 말고 "" 유지), 그것도 없으면 빈 목록(렌더러가 추천 메뉴를 나눠 씀).
+- render 요청의 style 기본값은 브랜드 default_style(요청이 "random"이면 지금처럼 랜덤).
+
+**렌더러 다듬기 (AI 글 품질, cards.py)**
+- handle이 ""이면 계정 이름을 그리지 않는다(임시 `@yourmagazine` 대체 제거). issue가 ""이면 회차 표시를 뺀다.
+- 큰 번호 배치: 밝은 사진에서도 보이게(외곽선이나 그림자, 사진 밝기에 따라 조절).
+- 설명선 배치: 무작위 지점을 가리키는 선을 없애고 동그란 메뉴 사진 + 이름표만.
+- 표지 배치 3종 이상(예: 큰 제목 아래/위, 가게 사진 3장 콜라주 표지, 큰 회차 번호 표지), 마무리 2종 이상. seed로 고른다.
+
+**캡션 (AI 글 품질, worker)**
+- 모음 문구를 저장할 때 브랜드 fixed_hashtags를 해시태그 앞에 합치고(중복 제거, 전체 30개 이내), caption_footer가 있으면 캡션 끝에 빈 줄 하나 두고 붙인다.
+
+**화면 (UI/UX)**
+- `/style` 화면 아래에 "인스타 브랜드" 칸: 계정 이름, 포인트 색(색 고르기 + 머스터드/코랄/살구 바로 고르기), 기본 카드 스타일, 다음 회차 번호, 고정 해시태그, 캡션 끝 고정 문구.
+- 모음 화면: 가게마다 메인 사진 1장 + 메뉴 사진 최대 3장 고르기, 메뉴 이름표 칸(사진별 메모로 미리 채움), 회차 번호 표시·수정, 스타일 칩 기본값은 브랜드 default_style.
