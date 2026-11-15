@@ -220,29 +220,72 @@ function validationMessage(items: unknown[]): string {
   return [...new Set(lines)].join(" ") || "입력한 내용을 확인해 주세요.";
 }
 
+const CONNECT_FAILED = "서버에 연결할 수 없습니다.";
+
+/** 실패한 응답을 ApiError로 바꾼다. 401이면 로그인 화면으로 보낸다(fetch, XMLHttpRequest 공용). */
+function failure(path: string, status: number, text: string): ApiError {
+  if (status === 401 && path !== "/login" && typeof window !== "undefined") {
+    redirectingToLogin = true;
+    // 화면이 편집 내용을 임시 보관할 수 있게 알린다(글 화면, 새 글 화면이 듣는다)
+    window.dispatchEvent(new Event("blog-auto:logged-out"));
+    window.location.replace(loginDestination());
+  }
+  let detail = `요청 실패 (${status})`;
+  if (status === 413) detail = "보내는 사진 용량이 너무 커요. 사진 수를 줄여서 다시 올려 주세요.";
+  else if (status === 502 || status === 503 || status === 504) detail = "서버가 잠시 응답하지 않아요. 잠시 뒤 다시 해 주세요.";
+  try {
+    const data = JSON.parse(text);
+    if (typeof data.detail === "string") detail = data.detail;
+    else if (Array.isArray(data.detail)) detail = validationMessage(data.detail);
+  } catch {
+    // 본문이 JSON이 아니면 기본 메시지를 쓴다
+  }
+  return new ApiError(detail, status);
+}
+
+/**
+ * 파일 올리기. fetch는 올리는 진행률을 알려 주지 않아서 XMLHttpRequest를 쓴다.
+ * onProgress는 0~1(보낸 양 / 전체). 오류 처리는 request와 같다.
+ */
+function upload<T>(path: string, form: FormData, onProgress?: (ratio: number) => void): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `/api${path}`);
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable && event.total > 0) onProgress?.(event.loaded / event.total);
+    };
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        try {
+          resolve(xhr.status === 204 || !xhr.responseText ? (undefined as T) : (JSON.parse(xhr.responseText) as T));
+        } catch {
+          reject(new ApiError("서버 응답을 읽지 못했어요.", xhr.status));
+        }
+      } else {
+        reject(failure(path, xhr.status, xhr.responseText));
+      }
+    };
+    xhr.onerror = () => reject(new ApiError(CONNECT_FAILED, 0));
+    xhr.onabort = () => reject(new ApiError(CONNECT_FAILED, 0));
+    xhr.send(form);
+  });
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response;
   try {
     res = await fetch(`/api${path}`, init);
   } catch {
-    throw new ApiError("서버에 연결할 수 없습니다.", 0);
+    throw new ApiError(CONNECT_FAILED, 0);
   }
   if (!res.ok) {
-    if (res.status === 401 && path !== "/login" && typeof window !== "undefined") {
-      redirectingToLogin = true;
-      // 화면이 편집 내용을 임시 보관할 수 있게 알린다(글 화면이 듣는다)
-      window.dispatchEvent(new Event("blog-auto:logged-out"));
-      window.location.replace(loginDestination());
-    }
-    let detail = `요청 실패 (${res.status})`;
+    let text = "";
     try {
-      const data = await res.json();
-      if (typeof data.detail === "string") detail = data.detail;
-      else if (Array.isArray(data.detail)) detail = validationMessage(data.detail);
+      text = await res.text();
     } catch {
-      // 본문이 JSON이 아니면 기본 메시지를 쓴다
+      // 본문을 못 읽으면 기본 메시지를 쓴다
     }
-    throw new ApiError(detail, res.status);
+    throw failure(path, res.status, text);
   }
   return res.status === 204 ? (undefined as T) : res.json();
 }
@@ -282,7 +325,8 @@ export const api = {
   },
   listPosts: () => request<Post[]>("/posts"),
   getPost: (id: number) => request<Post>(`/posts/${id}`),
-  createPost: (form: FormData) => request<Post>("/posts", { method: "POST", body: form }),
+  /** onProgress를 주면 올리는 진행률(0~1)을 알려 준다. */
+  createPost: (form: FormData, onProgress?: (ratio: number) => void) => upload<Post>("/posts", form, onProgress),
   /** base는 화면에 있는 글의 updated_at 그대로. 서버 글이 그사이 바뀌었으면 409. */
   updatePost: (id: number, changes: { title?: string; body?: string; tags?: string[] }, base?: string) =>
     request<Post>(`/posts/${id}`, json("PATCH", { ...changes, base_updated_at: base })),

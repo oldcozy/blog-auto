@@ -1,32 +1,162 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useRef, useState, type ChangeEvent, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 
 import { DecorFields } from "@/components/DecorFields";
 import { PhotoPicker, type PickedPhoto } from "@/components/PhotoPicker";
-import { api, EMPTY_DECOR, type Decor } from "@/lib/api";
+import { api, ApiError, EMPTY_DECOR, isRedirectingToLogin, type Decor } from "@/lib/api";
+import {
+  clearDraft,
+  loadPhotos,
+  prunePhotos,
+  readDraft,
+  savePhotos,
+  writeDraft,
+  type MemoFields,
+  type NewDraft,
+} from "@/lib/draftStore";
 import { MANY_PHOTOS, MEMO_HINTS, SHORT_MEMO_CHARS } from "@/lib/memo";
+import { shrinkPhotos } from "@/lib/photoPrep";
+import { useLeaveGuard } from "@/lib/useLeaveGuard";
 
 const MAX_PHOTOS = 20;
+const EMPTY_MEMO: MemoFields = { place: "", impression: "", highlights: "", direction: "" };
+const SAVE_DELAY_MS = 500;
+
+type Progress = { kind: "prep"; done: number; total: number } | { kind: "upload"; ratio: number };
+
+/** 적은 것이 하나라도 있는지(빈 화면은 임시 저장하지 않는다). */
+function hasContent(memo: MemoFields, decor: Decor, photoCount: number): boolean {
+  if (photoCount > 0) return true;
+  if (Object.values(memo).some((value) => value.trim())) return true;
+  return (Object.keys(EMPTY_DECOR) as (keyof Decor)[]).some((key) => {
+    const value = decor[key];
+    return typeof value === "string" ? value.trim() !== String(EMPTY_DECOR[key]).trim() : value !== EMPTY_DECOR[key];
+  });
+}
+
+const savedAtLabel = (time: number) =>
+  new Date(time).toLocaleString("ko-KR", { month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit" });
 
 export default function NewPost() {
   const router = useRouter();
+  // checking: 남은 임시 저장 확인 중, offer: 이어서 쓸지 묻는 중, editing: 입력 화면
+  const [phase, setPhase] = useState<"checking" | "offer" | "editing">("checking");
+  const [offer, setOffer] = useState<NewDraft | null>(null);
+  const [restoring, setRestoring] = useState(false);
+  const [restoreNote, setRestoreNote] = useState("");
+  const [photoStoreFailed, setPhotoStoreFailed] = useState(false);
+
+  const [memo, setMemo] = useState<MemoFields>(EMPTY_MEMO);
   const [photos, setPhotos] = useState<PickedPhoto[]>([]);
   const [decor, setDecor] = useState<Decor>(EMPTY_DECOR);
   const [submitting, setSubmitting] = useState(false);
+  const [progress, setProgress] = useState<Progress | null>(null);
   const [error, setError] = useState("");
+  const [errorIsNetwork, setErrorIsNetwork] = useState(false); // 연결 문제(다시 해 보면 될 수 있음)
   const nextKey = useRef(1);
-  // 짧은 메모 안내용 글자 수(감상 + 강조할 점)
-  const [memoChars, setMemoChars] = useState({ impression: 0, highlights: 0 });
-  const countMemo = (field: "impression" | "highlights") => (e: ChangeEvent<HTMLTextAreaElement>) =>
-    setMemoChars((current) => ({ ...current, [field]: e.target.value.trim().length }));
+  const done = useRef(false); // 올리기에 성공하면 더 저장하지 않는다
+
+  useLeaveGuard(submitting, "사진을 올리는 중이에요. 지금 나가면 올리기가 멈춰요. 적은 내용은 이 기기에 임시 저장돼 있어요.");
+
+  // ───────── 임시 저장 ─────────
+
+  const latest = useRef({ phase, memo, decor, photos });
+  useEffect(() => {
+    latest.current = { phase, memo, decor, photos };
+  });
+
+  /** 지금 입력을 바로 저장한다(입력 지연 저장, 화면 숨김, 로그인 풀림, 올리기 직전에 부른다). */
+  const saveNow = useCallback(() => {
+    const { phase, memo, decor, photos } = latest.current;
+    if (phase !== "editing" || done.current) return;
+    if (!hasContent(memo, decor, photos.length)) {
+      void clearDraft();
+      return;
+    }
+    writeDraft({
+      v: 1,
+      saved_at: Date.now(),
+      memo,
+      decor,
+      photos: photos.map((photo) => ({ key: photo.key, note: photo.note, name: photo.file.name })),
+    });
+    void prunePhotos(photos.map((photo) => photo.key));
+  }, []);
+
+  // 처음 들어오면 남은 임시 저장이 있는지 본다
+  useEffect(() => {
+    const draft = readDraft();
+    if (draft && hasContent({ ...EMPTY_MEMO, ...draft.memo }, { ...EMPTY_DECOR, ...draft.decor }, draft.photos.length)) {
+      setOffer(draft);
+      setPhase("offer");
+    } else {
+      void clearDraft(); // 지난번에 지우다 남은 사진이 있으면 정리
+      setPhase("editing");
+    }
+  }, []);
+
+  // 입력이 멈추면 잠시 뒤 저장
+  useEffect(() => {
+    if (phase !== "editing") return;
+    const timer = window.setTimeout(saveNow, SAVE_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [phase, memo, decor, photos, saveNow]);
+
+  // 화면을 떠나거나(휴대폰에서 다른 앱으로) 로그인이 풀리면 바로 저장
+  useEffect(() => {
+    const onHide = () => {
+      if (document.visibilityState === "hidden") saveNow();
+    };
+    document.addEventListener("visibilitychange", onHide);
+    window.addEventListener("pagehide", saveNow);
+    window.addEventListener("blog-auto:logged-out", saveNow);
+    return () => {
+      document.removeEventListener("visibilitychange", onHide);
+      window.removeEventListener("pagehide", saveNow);
+      window.removeEventListener("blog-auto:logged-out", saveNow);
+    };
+  }, [saveNow]);
+
+  async function continueDraft() {
+    if (!offer) return;
+    setRestoring(true);
+    const files = await loadPhotos(offer.photos.map((photo) => photo.key));
+    const restored = offer.photos
+      .filter((photo) => files.has(photo.key))
+      .map((photo) => ({ key: photo.key, file: files.get(photo.key)!, note: photo.note ?? "" }));
+    nextKey.current = Math.max(0, ...offer.photos.map((photo) => photo.key)) + 1;
+    setMemo({ ...EMPTY_MEMO, ...offer.memo });
+    setDecor({ ...EMPTY_DECOR, ...offer.decor });
+    setPhotos(restored);
+    const missing = offer.photos.length - restored.length;
+    setRestoreNote(missing > 0 ? `사진 ${missing}장은 불러오지 못했어요. 그 사진은 다시 골라 주세요.` : "");
+    setOffer(null);
+    setRestoring(false);
+    setPhase("editing");
+  }
+
+  async function discardDraft() {
+    setRestoring(true);
+    await clearDraft();
+    setOffer(null);
+    setRestoring(false);
+    setPhase("editing");
+  }
+
+  // ───────── 입력 ─────────
+
+  const setField = (field: keyof MemoFields) => (e: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
+    setMemo((current) => ({ ...current, [field]: e.target.value }));
 
   const tooMany = photos.length > MAX_PHOTOS;
   // 사진이 많은데 메모가 짧고 사진별 메모도 거의 없으면 부드럽게 안내만 한다(제출은 막지 않는다)
   const notedPhotos = photos.filter((photo) => photo.note.trim()).length;
   const memoTooShort =
-    photos.length >= MANY_PHOTOS && memoChars.impression + memoChars.highlights < SHORT_MEMO_CHARS && notedPhotos < 2;
+    photos.length >= MANY_PHOTOS &&
+    memo.impression.trim().length + memo.highlights.trim().length < SHORT_MEMO_CHARS &&
+    notedPhotos < 2;
 
   /** 고른 사진을 목록 끝에 붙인다. 여러 번 나눠 골라도 된다. */
   function addFiles(event: ChangeEvent<HTMLInputElement>) {
@@ -35,29 +165,57 @@ export default function NewPost() {
     if (files.length === 0) return;
     const added = files.map((file) => ({ key: nextKey.current++, file, note: "" }));
     setPhotos((current) => [...current, ...added]);
+    void savePhotos(added).then((ok) => {
+      if (!ok) setPhotoStoreFailed(true);
+    });
   }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (photos.length === 0 || tooMany) return;
-    // 장소 등 메모 칸은 폼에서, 사진과 사진별 메모는 목록 순서대로 같은 개수만큼 넣는다
-    const form = new FormData(event.currentTarget);
-    photos.forEach((photo) => {
-      form.append("photos", photo.file);
-      form.append("notes", photo.note.trim());
-    });
-    Object.entries(decor).forEach(([field, value]) => form.append(field, String(value).trim()));
+    if (photos.length === 0 || tooMany || submitting) return;
+    saveNow(); // 실패하거나 화면이 꺼져도 이어서 쓸 수 있게 먼저 저장
 
     setSubmitting(true);
     setError("");
     try {
-      const post = await api.createPost(form);
+      // 큰 사진은 브라우저에서 줄여서 보낸다(못 여는 형식은 원본 그대로)
+      const files = await shrinkPhotos(
+        photos.map((photo) => photo.file),
+        (count, total) => setProgress({ kind: "prep", done: count, total }),
+      );
+      const form = new FormData();
+      Object.entries(memo).forEach(([field, value]) => form.append(field, value));
+      // 사진과 사진별 메모는 목록 순서대로 같은 개수만큼 넣는다
+      photos.forEach((photo, index) => {
+        form.append("photos", files[index]);
+        form.append("notes", photo.note.trim());
+      });
+      Object.entries(decor).forEach(([field, value]) => form.append(field, String(value).trim()));
+
+      setProgress({ kind: "upload", ratio: 0 });
+      const post = await api.createPost(form, (ratio) => setProgress({ kind: "upload", ratio }));
+      done.current = true;
+      await clearDraft();
       router.push(`/posts/${post.id}`);
     } catch (e) {
-      setError((e as Error).message);
+      if (isRedirectingToLogin()) return; // 로그인 화면으로 넘어가는 중. 입력은 임시 저장돼 있다
+      setError((e as Error).message || "알 수 없는 오류가 났어요.");
+      setErrorIsNetwork(!(e instanceof ApiError) || e.status === 0 || e.status >= 500);
       setSubmitting(false);
+      setProgress(null);
     }
   }
+
+  const busyLabel =
+    progress?.kind === "prep"
+      ? `사진 준비 중 ${Math.min(progress.done + 1, progress.total)}/${progress.total}`
+      : progress?.kind === "upload"
+        ? progress.ratio < 1
+          ? `올리는 중 ${Math.round(progress.ratio * 100)}%`
+          : "초안 요청 중…"
+        : "올리는 중…";
+  const barRatio =
+    progress?.kind === "prep" ? progress.done / Math.max(1, progress.total) : progress?.kind === "upload" ? progress.ratio : 0;
 
   return (
     <main>
@@ -65,99 +223,171 @@ export default function NewPost() {
         <h1>새 글</h1>
         <p className="page-lead">사진과 메모를 올리면 AI가 초안을 써요. 메모를 자세히 쓸수록 내 경험에 가까운 글이 나와요.</p>
       </div>
-      <form onSubmit={submit}>
-        <section className="card" aria-labelledby="photos-heading">
-          <div className="card-head">
-            <h2 id="photos-heading">사진</h2>
-            <span className="muted small">
-              {photos.length}/{MAX_PHOTOS}장
-            </span>
+
+      {phase === "offer" && offer && (
+        <div className="notice warn" role="status">
+          <p>
+            작성 중이던 내용이 있어요(사진 {offer.photos.length}장, {savedAtLabel(offer.saved_at)} 저장).
+            {offer.memo?.place?.trim() ? ` 장소: ${offer.memo.place.trim()}` : ""}
+          </p>
+          <div className="actions">
+            <button type="button" className="btn primary grow" disabled={restoring} onClick={continueDraft}>
+              {restoring ? "불러오는 중…" : "이어서 쓰기"}
+            </button>
+            <button
+              type="button"
+              className="btn grow"
+              disabled={restoring}
+              onClick={() => {
+                if (window.confirm("작성 중이던 내용과 사진을 지울까요?")) void discardDraft();
+              }}
+            >
+              버리기
+            </button>
           </div>
-          <p className="card-sub">목록 순서대로 글에 들어가요. 사진 옆 메모는 그 사진 부분의 글 내용이 돼요.</p>
-          <label htmlFor="photos" className="sr-only">
-            사진 고르기
-          </label>
-          <input
-            id="photos"
-            type="file"
-            accept="image/*,.heic,.heif"
-            multiple
-            disabled={submitting}
-            onChange={addFiles}
-          />
-          {photos.length > 0 && (
-            <p className="muted small" style={{ margin: "8px 0 0" }}>
-              더 고르면 뒤에 붙어요. 위치 정보는 저장할 때 지워져요.
-            </p>
-          )}
-          {tooMany && (
-            <p className="notice error">
-              사진은 {MAX_PHOTOS}장까지 올릴 수 있어요. 지금 {photos.length}장이니 {photos.length - MAX_PHOTOS}장을 빼 주세요.
-            </p>
-          )}
-          {photos.length > 0 && <PhotoPicker photos={photos} onChange={setPhotos} disabled={submitting} />}
-        </section>
-
-        <section className="card" aria-labelledby="memo-heading">
-          <h2 id="memo-heading">메모</h2>
-          <p className="card-sub">짧아도 괜찮아요. 내가 직접 느낀 것을 적으면 AI가 지어내지 않아요.</p>
-
-          <label htmlFor="place" style={{ marginTop: 0 }}>
-            장소 / 주제
-            <span className="hint">어디인지 한 줄로. 예: 양평 한옥 카페</span>
-          </label>
-          <input id="place" name="place" type="text" maxLength={200} />
-
-          <label htmlFor="impression">
-            한 줄 감상
-            <span className="hint">{MEMO_HINTS.impression.hint}</span>
-          </label>
-          <textarea
-            id="impression"
-            name="impression"
-            rows={2}
-            placeholder={MEMO_HINTS.impression.placeholder}
-            onChange={countMemo("impression")}
-          />
-
-          <label htmlFor="highlights">
-            강조할 점
-            <span className="hint">{MEMO_HINTS.highlights.hint}</span>
-          </label>
-          <textarea
-            id="highlights"
-            name="highlights"
-            rows={3}
-            placeholder={MEMO_HINTS.highlights.placeholder}
-            onChange={countMemo("highlights")}
-          />
-
-          <label htmlFor="direction">
-            글 방향
-            <span className="hint">길이나 분위기 요청. 예: 분위기 위주로 짧게</span>
-          </label>
-          <input id="direction" name="direction" type="text" />
-
-          {memoTooShort && (
-            <p className="notice" role="status">
-              메모가 짧으면 글도 짧게 나와요. 사진별 메모를 몇 개 적으면 더 자연스러워요.
-            </p>
-          )}
-        </section>
-
-        <section className="card" aria-labelledby="decor-heading">
-          <h2 id="decor-heading">꾸미기</h2>
-          <p className="card-sub">글 모양과, 정보 블록에 들어갈 가게 정보예요. 적은 것만 들어가요.</p>
-          <DecorFields value={decor} onChange={setDecor} disabled={submitting} />
-        </section>
-
-        {error && <p className="notice error">{error}</p>}
-        <div className="dock">
-          <button type="submit" className="btn primary" disabled={photos.length === 0 || tooMany || submitting}>
-            {submitting ? "올리는 중…" : photos.length === 0 ? "사진을 먼저 골라 주세요" : "올리고 초안 만들기"}
-          </button>
         </div>
-      </form>
+      )}
+
+      {phase === "editing" && (
+        <form onSubmit={submit}>
+          {restoreNote && (
+            <div className="notice warn notice-row" role="status">
+              <p>{restoreNote}</p>
+              <button type="button" className="notice-close" onClick={() => setRestoreNote("")}>
+                닫기
+              </button>
+            </div>
+          )}
+
+          <section className="card" aria-labelledby="photos-heading">
+            <div className="card-head">
+              <h2 id="photos-heading">사진</h2>
+              <span className="muted small">
+                {photos.length}/{MAX_PHOTOS}장
+              </span>
+            </div>
+            <p className="card-sub">목록 순서대로 글에 들어가요. 사진 옆 메모는 그 사진 부분의 글 내용이 돼요.</p>
+            <label htmlFor="photos" className="sr-only">
+              사진 고르기
+            </label>
+            <input
+              id="photos"
+              type="file"
+              accept="image/*,.heic,.heif"
+              multiple
+              disabled={submitting}
+              onChange={addFiles}
+            />
+            {photos.length > 0 && (
+              <p className="muted small" style={{ margin: "8px 0 0" }}>
+                더 고르면 뒤에 붙어요. 위치 정보는 저장할 때 지워져요.
+              </p>
+            )}
+            {tooMany && (
+              <p className="notice error">
+                사진은 {MAX_PHOTOS}장까지 올릴 수 있어요. 지금 {photos.length}장이니 {photos.length - MAX_PHOTOS}장을 빼 주세요.
+              </p>
+            )}
+            {photos.length > 0 && <PhotoPicker photos={photos} onChange={setPhotos} disabled={submitting} />}
+          </section>
+
+          <section className="card" aria-labelledby="memo-heading">
+            <h2 id="memo-heading">메모</h2>
+            <p className="card-sub">짧아도 괜찮아요. 내가 직접 느낀 것을 적으면 AI가 지어내지 않아요.</p>
+
+            <label htmlFor="place" style={{ marginTop: 0 }}>
+              장소 / 주제
+              <span className="hint">어디인지 한 줄로. 예: 양평 한옥 카페</span>
+            </label>
+            <input id="place" name="place" type="text" maxLength={200} value={memo.place} onChange={setField("place")} disabled={submitting} />
+
+            <label htmlFor="impression">
+              한 줄 감상
+              <span className="hint">{MEMO_HINTS.impression.hint}</span>
+            </label>
+            <textarea
+              id="impression"
+              name="impression"
+              rows={2}
+              placeholder={MEMO_HINTS.impression.placeholder}
+              value={memo.impression}
+              onChange={setField("impression")}
+              disabled={submitting}
+            />
+
+            <label htmlFor="highlights">
+              강조할 점
+              <span className="hint">{MEMO_HINTS.highlights.hint}</span>
+            </label>
+            <textarea
+              id="highlights"
+              name="highlights"
+              rows={3}
+              placeholder={MEMO_HINTS.highlights.placeholder}
+              value={memo.highlights}
+              onChange={setField("highlights")}
+              disabled={submitting}
+            />
+
+            <label htmlFor="direction">
+              글 방향
+              <span className="hint">길이나 분위기 요청. 예: 분위기 위주로 짧게</span>
+            </label>
+            <input id="direction" name="direction" type="text" value={memo.direction} onChange={setField("direction")} disabled={submitting} />
+
+            {memoTooShort && (
+              <p className="notice" role="status">
+                메모가 짧으면 글도 짧게 나와요. 사진별 메모를 몇 개 적으면 더 자연스러워요.
+              </p>
+            )}
+          </section>
+
+          <section className="card" aria-labelledby="decor-heading">
+            <h2 id="decor-heading">꾸미기</h2>
+            <p className="card-sub">글 모양과, 정보 블록에 들어갈 가게 정보예요. 적은 것만 들어가요.</p>
+            <DecorFields value={decor} onChange={setDecor} disabled={submitting} />
+          </section>
+
+          {error && (
+            <div className="notice error" role="alert">
+              <p>올리지 못했어요. {error}</p>
+              <p className="small" style={{ marginTop: 6 }}>
+                적은 내용과 사진은 그대로 있어요.
+                {errorIsNetwork ? " 인터넷 연결을 확인하고 다시 올려 주세요." : " 내용을 고친 뒤 다시 올려 주세요."}
+              </p>
+            </div>
+          )}
+
+          {submitting ? (
+            <div className="upload-progress" role="status" aria-live="polite">
+              <div className="progress-bar" aria-hidden="true">
+                <span style={{ width: `${Math.round(barRatio * 100)}%` }} />
+              </div>
+              <p className="muted small">
+                {busyLabel}. 다 올라갈 때까지 화면을 켜 두세요.
+              </p>
+            </div>
+          ) : (
+            <p className="muted small" style={{ margin: "12px 0" }}>
+              {photoStoreFailed
+                ? "이 기기에 사진을 임시 저장하지 못했어요. 글자만 임시 저장돼요."
+                : "적은 내용과 사진은 이 기기에 임시 저장돼요(7일). 올리다 실패해도 이어서 쓸 수 있어요."}
+            </p>
+          )}
+
+          <div className="dock">
+            <button type="submit" className="btn primary" disabled={photos.length === 0 || tooMany || submitting}>
+              {submitting
+                ? busyLabel
+                : photos.length === 0
+                  ? "사진을 먼저 골라 주세요"
+                  : error
+                    ? "다시 올리기"
+                    : "올리고 초안 만들기"}
+            </button>
+          </div>
+        </form>
+      )}
     </main>
   );
 }

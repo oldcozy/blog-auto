@@ -711,6 +711,35 @@ details[open] > summary::after {
   min-width: 0;
 }
 
+/* 올리는 중 진행 막대(새 글 화면) */
+.upload-progress {
+  margin: 12px 0;
+}
+
+.upload-progress p {
+  margin: 6px 0 0;
+}
+
+.progress-bar {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--border);
+  overflow: hidden;
+}
+
+.progress-bar > span {
+  display: block;
+  height: 100%;
+  background: var(--green);
+  transition: width 0.2s ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .progress-bar > span {
+    transition: none;
+  }
+}
+
 .notice-close {
   flex: none;
   border: 0;
