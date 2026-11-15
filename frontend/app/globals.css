@@ -216,6 +216,11 @@ select {
   text-decoration: none;
 }
 
+/* '새 카드뉴스'는 휴대폰(480px 이하)에서 '새 카드'로 줄인다 */
+.appbar-new-short {
+  display: none;
+}
+
 /* ───────── 본문 틀 ───────── */
 .shell {
   max-width: 720px;
@@ -1443,6 +1448,31 @@ details[open] > summary::after {
     margin-left: 2px;
     padding: 0 11px;
     font-size: 14px;
+  }
+
+  .appbar-new-full {
+    display: none;
+  }
+
+  .appbar-new-short {
+    display: inline;
+  }
+}
+
+/* 400px 이하: 카드뉴스 탭의 '+ 새 카드' 버튼까지 한 줄에 들어가게 간격을 조금 더 줄인다 */
+@media (max-width: 400px) {
+  .appbar-link,
+  .appbar-logout {
+    padding: 0 6px;
+  }
+
+  .appbar-link[aria-current="page"]::after {
+    left: 6px;
+    right: 6px;
+  }
+
+  .appbar-new {
+    padding: 0 10px;
   }
 }
 

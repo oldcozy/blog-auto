@@ -13,7 +13,10 @@ const MENU: { href: string; label: string; match: (path: string) => boolean }[] 
   { href: "/style", label: "내 문체", match: (path) => path.startsWith("/style") },
 ];
 
-/** 위쪽 막대: 앱 이름, 내 글, 카드뉴스, 내 문체, 로그아웃(잠금을 켰을 때만), 새 글. 좁은 휴대폰에서는 앱 이름과 로그아웃을 줄여 보여 준다. */
+/**
+ * 위쪽 막대: 앱 이름, 내 글, 카드뉴스, 내 문체, 로그아웃(잠금을 켰을 때만), 새 글(카드뉴스 탭에서는 새 카드뉴스).
+ * 좁은 휴대폰에서는 앱 이름, 로그아웃, 새 카드뉴스 글자를 줄여 보여 준다.
+ */
 export function AppBar() {
   const pathname = usePathname();
   const [canLogout, setCanLogout] = useState(false);
@@ -61,6 +64,9 @@ export function AppBar() {
     );
   }
 
+  // 카드뉴스 탭에서는 오른쪽 버튼이 '새 카드뉴스'로 바뀐다
+  const inCollections = pathname.startsWith("/collections");
+
   return (
     <header className="appbar">
       <div className="appbar-inner">
@@ -104,11 +110,20 @@ export function AppBar() {
             <span className="appbar-logout-text">로그아웃</span>
           </button>
         )}
-        {pathname !== "/new" && (
-          <Link href="/new" className="appbar-new">
-            + 새 글
-          </Link>
-        )}
+        {inCollections
+          ? pathname !== "/collections/new" && (
+              <Link href="/collections/new" className="appbar-new" aria-label="새 카드뉴스 만들기">
+                <span className="appbar-new-full">+ 새 카드뉴스</span>
+                <span className="appbar-new-short" aria-hidden="true">
+                  + 새 카드
+                </span>
+              </Link>
+            )
+          : pathname !== "/new" && (
+              <Link href="/new" className="appbar-new">
+                + 새 글
+              </Link>
+            )}
       </div>
       {error && (
         <p className="notice error" role="alert" style={{ margin: 0, borderRadius: 0 }}>

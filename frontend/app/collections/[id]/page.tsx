@@ -110,6 +110,20 @@ function neighborhood(address: string): string {
   return parts.slice(0, 2).join(" ");
 }
 
+/** 문구 확인 → 카드 만들기 → 인스타에 올림 중 지금 어디인지(글 화면의 단계 표시와 같은 모양). at: 0~2 */
+function Flow({ at }: { at: number }) {
+  const labels = ["문구 확인", "카드 만들기", "인스타에 올림"];
+  return (
+    <ol className="flow" aria-label="진행 단계">
+      {labels.map((label, index) => (
+        <li key={label} data-state={index < at ? "done" : index === at ? "now" : "todo"} aria-current={index === at ? "step" : undefined}>
+          {label}
+        </li>
+      ))}
+    </ol>
+  );
+}
+
 function CountField({
   id,
   label,
@@ -244,6 +258,7 @@ export default function CollectionPage() {
   const [conflict, setConflict] = useState("");
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [confirmingRegenerate, setConfirmingRegenerate] = useState(false);
+  const [confirmingUnpublish, setConfirmingUnpublish] = useState(false);
 
   const [draft, setDraft] = useState<Draft | null>(null);
   const [original, setOriginal] = useState<Draft | null>(null);
@@ -418,6 +433,26 @@ export default function CollectionPage() {
     if (done) setConfirmingRegenerate(false);
   }
 
+  /** 인스타에 올렸다고 표시. 카드가 없으면 서버가 409로 거절한다(문구는 서버 것을 그대로 보여 준다). */
+  async function publish() {
+    setBusy(true);
+    setError("");
+    try {
+      apply(await collectionApi.publish(id));
+      setConflict("");
+    } catch (e) {
+      setError(isNotFound(e) ? "서버가 아직 올림 완료 표시를 지원하지 않아요. 서버를 새로 올린 뒤 다시 해 주세요." : (e as Error).message);
+    } finally {
+      setBusy(false);
+      // 결과(올림 완료 안내나 오류)는 화면 위쪽에 보인다
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+  }
+
+  async function unpublish() {
+    if (await call(() => collectionApi.unpublish(id))) setConfirmingUnpublish(false);
+  }
+
   async function remove() {
     setBusy(true);
     try {
@@ -534,6 +569,8 @@ export default function CollectionPage() {
   }
 
   const isDraft = collection.status === "draft";
+  const isPublished = collection.status === "published";
+  const ready = isDraft || isPublished; // 문구가 있어 카드와 올리기 순서를 보여 줄 수 있음
   const info = new Map(collection.items.map((item) => [item.post_id, item]));
   const minutes = Math.max(0, Math.floor((now - Date.parse(collection.updated_at)) / 60000));
   const slow = minutes >= SLOW_MINUTES;
@@ -552,6 +589,8 @@ export default function CollectionPage() {
       : null;
   const shownCards = record?.cards ?? guessedCards;
   const stale = record ? record.signature !== signatureOf(draft) : false;
+  const cardsReady = Boolean(shownCards?.length) && !stale;
+  const flowAt = isPublished ? 2 : cardsReady ? 1 : 0;
   const captionText = captionTextOf(draft);
   const hashtagCount = textToHashtags(draft.hashtags).length;
   const lastStyle = record?.style || collection.card_style;
@@ -578,6 +617,7 @@ export default function CollectionPage() {
         <span className={`badge ${collection.status === "draft" ? "approved" : collection.status}`}>
           {COLLECTION_STATUS_LABEL[collection.status]}
         </span>
+        {ready && <Flow at={flowAt} />}
         {collection.issue ? <span>Vol.{collection.issue}</span> : null}
         <span>가게 {collection.items.length}곳</span>
         {isDraft && dirty && <span>저장 안 됨</span>}
@@ -655,7 +695,36 @@ export default function CollectionPage() {
         </section>
       )}
 
-      {isDraft && (
+      {isPublished && (
+        <div className="notice ok">
+          <p>
+            인스타에 올린 카드뉴스예요. 문구 고치기와 카드 다시 만들기는 잠겨 있어요. 카드 저장·공유와 캡션 복사는 아래에서 그대로 할 수 있어요.
+          </p>
+          {confirmingUnpublish ? (
+            <>
+              <p style={{ marginTop: 6 }}>
+                우리 앱에서만 &quot;완성&quot;으로 돌아가 다시 고칠 수 있어요. 인스타에 올린 게시물은 그대로 있으니 필요하면 인스타에서 직접 지워 주세요.
+              </p>
+              <div className="actions">
+                <button type="button" className="btn primary grow" disabled={busy} onClick={unpublish}>
+                  올리기 전으로 되돌리기
+                </button>
+                <button type="button" className="btn grow" disabled={busy} onClick={() => setConfirmingUnpublish(false)}>
+                  그대로 두기
+                </button>
+              </div>
+            </>
+          ) : (
+            <div className="actions">
+              <button type="button" className="btn grow" disabled={busy} onClick={() => setConfirmingUnpublish(true)}>
+                올림 취소
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {ready && (
         <>
           {/* ───── 카드 ───── */}
           <section className="card" aria-labelledby="cards-heading">
@@ -689,7 +758,7 @@ export default function CollectionPage() {
               </p>
             )}
 
-            {styles.length > 0 && (
+            {isDraft && styles.length > 0 && (
               <>
                 <span className="label" id="card-style-label">
                   꾸밈 스타일
@@ -715,7 +784,11 @@ export default function CollectionPage() {
                 </div>
               </>
             )}
-            {!shownCards ? (
+            {isPublished ? (
+              <p className="muted small" style={{ margin: "8px 0 0" }}>
+                올림 완료라 카드 다시 만들기가 잠겨 있어요. 바꾸려면 위에서 올림 취소를 먼저 눌러 주세요.
+              </p>
+            ) : !shownCards ? (
               <div className="actions">
                 <button type="button" className="btn primary grow" disabled={locked} onClick={() => makeCards({ style })}>
                   {rendering ? "카드 만드는 중… (몇 초 걸려요)" : "카드 만들기"}
@@ -748,255 +821,279 @@ export default function CollectionPage() {
                 </div>
               </>
             )}
-            {dirty && (
+            {isDraft && dirty && (
               <p className="muted small" style={{ margin: "8px 0 0" }}>
                 저장하지 않은 수정은 카드를 만들 때 먼저 저장돼요.
               </p>
             )}
           </section>
 
-          {/* ───── 카드 문구 ───── */}
-          <section className="card" aria-labelledby="words-heading">
-            <h2 id="words-heading">카드 문구</h2>
-            <p className="card-sub">
-              AI가 메모와 글에서 뽑은 문구예요. 짧을수록 카드에서 잘 읽혀요. 가게 이름, 별점, 동네는 글에 적은 그대로 들어가요.
-            </p>
+          {isPublished && (
+            <section className="card" aria-labelledby="locked-heading">
+              <h2 id="locked-heading">문구와 캡션 고치기</h2>
+              <p className="card-sub" style={{ marginBottom: 0 }}>
+                올림 완료라 잠겨 있어요. 고치려면 위에서 올림 취소를 누르면 다시 고칠 수 있어요.
+              </p>
+            </section>
+          )}
 
-            <label htmlFor="col-title" style={{ marginTop: 0 }}>
-              주제
-              <span className="hint">카드뉴스 목록에 보이는 이름이에요. 표지 문구는 바로 아래에서 따로 고쳐요.</span>
-            </label>
-            <input
-              id="col-title"
-              type="text"
-              maxLength={100}
-              value={draft.title}
-              disabled={locked}
-              onChange={(e) => setDraft({ ...draft, title: e.target.value })}
-            />
+          {isDraft && (
+            <>
+              {/* ───── 카드 문구 ───── */}
+              <section className="card" aria-labelledby="words-heading">
+                <h2 id="words-heading">카드 문구</h2>
+                <p className="card-sub">
+                  AI가 메모와 글에서 뽑은 문구예요. 짧을수록 카드에서 잘 읽혀요. 가게 이름, 별점, 동네는 글에 적은 그대로 들어가요.
+                </p>
 
-            <h3 className="words-sub">
-              <span className="page-no">01</span> 표지
-            </h3>
-            <label htmlFor="col-issue" style={{ marginTop: 12 }}>
-              회차 번호
-              <span className="hint">카드에 Vol.처럼 찍혀요. 비우면 안 찍혀요. 새 카드뉴스는 내 문체 화면의 다음 회차 번호로 자동으로 붙어요</span>
-            </label>
-            <input
-              id="col-issue"
-              type="text"
-              inputMode="numeric"
-              className="short-input"
-              placeholder="없음"
-              value={draft.issue}
-              disabled={locked}
-              onChange={(e) => setDraft({ ...draft, issue: e.target.value.replace(/[^0-9]/g, "").replace(/^0+/, "") })}
-            />
-            <CountField
-              id="cover-kicker"
-              label="머리말"
-              hint="작은 글씨. 지역이나 분위기. 예: 구미 송정동"
-              value={draft.cards.cover.kicker}
-              max={CARD_LIMITS.kicker}
-              disabled={locked}
-              onChange={setCover("kicker")}
-            />
-            <CountField
-              id="cover-title"
-              label="큰 제목"
-              hint="한눈에 무슨 카드뉴스인지. 예: 디저트 맛집 3곳"
-              value={draft.cards.cover.title}
-              max={CARD_LIMITS.title}
-              disabled={locked}
-              onChange={setCover("title")}
-            />
-            <CountField
-              id="cover-subtitle"
-              label="작은 제목"
-              hint="선택. 비워 두면 안 나와요"
-              value={draft.cards.cover.subtitle}
-              max={CARD_LIMITS.subtitle}
-              disabled={locked}
-              onChange={setCover("subtitle")}
-            />
+                <label htmlFor="col-title" style={{ marginTop: 0 }}>
+                  주제
+                  <span className="hint">카드뉴스 목록에 보이는 이름이에요. 표지 문구는 바로 아래에서 따로 고쳐요.</span>
+                </label>
+                <input
+                  id="col-title"
+                  type="text"
+                  maxLength={100}
+                  value={draft.title}
+                  disabled={locked}
+                  onChange={(e) => setDraft({ ...draft, title: e.target.value })}
+                />
 
-            <h3 className="words-sub">가게 카드</h3>
-            <p className="muted small" style={{ margin: 0 }}>
-              화살표로 순서를 바꿔요. 가게마다 메인 사진 1장과, 원하면 메뉴 사진을 3장까지 골라요.
-            </p>
-            <ol className="store-list">
-              {draft.items.map((ref, index) => {
-                const item = info.get(ref.post_id);
-                const words = draft.cards.items.find((entry) => entry.post_id === ref.post_id) ?? { line: "", menu: "", menu_labels: [] as string[] };
-                if (!item) return null;
-                const name = item.store_name || item.place;
-                const area = neighborhood(item.store_address);
-                return (
-                  <li key={ref.post_id} className="store-item">
-                    <div className="store-head">
-                      <span className="page-no">{String(index + 2).padStart(2, "0")}</span>
-                      <div className="store-name">
-                        <strong>{name}</strong>
-                        <span className="muted small">
-                          {[area, item.rating_taste > 0 ? `맛 ${"★".repeat(item.rating_taste)}` : ""].filter(Boolean).join(" · ") ||
-                            "동네·별점 없음"}
-                        </span>
-                      </div>
-                      <div className="move-btns">
-                        <button
-                          type="button"
-                          className="btn small"
-                          disabled={locked || index === 0}
-                          onClick={() => move(index, -1)}
-                          aria-label={`${name} 앞으로`}
-                        >
-                          ↑
-                        </button>
-                        <button
-                          type="button"
-                          className="btn small"
-                          disabled={locked || index === draft.items.length - 1}
-                          onClick={() => move(index, 1)}
-                          aria-label={`${name} 뒤로`}
-                        >
-                          ↓
-                        </button>
-                      </div>
-                    </div>
-                    <PhotoChoice
-                      item={item}
-                      selected={ref.photo_id}
-                      extras={ref.extra_photo_ids}
-                      disabled={locked}
-                      onSelect={(photoId) => setPhoto(ref.post_id, photoId)}
-                      onToggleExtra={(photoId) => toggleExtra(item, photoId)}
-                    />
-                    {ref.extra_photo_ids.map((photoId, labelIndex) => {
-                      const photo = item.photos.find((entry) => entry.id === photoId);
-                      return (
-                        <div key={photoId} className="menu-label-row">
-                          {photo && (
-                            // eslint-disable-next-line @next/next/no-img-element
-                            <img src={photo.url} alt="" loading="lazy" />
-                          )}
-                          <CountField
-                            id={`menu-label-${ref.post_id}-${labelIndex}`}
-                            label={`메뉴 ${labelIndex + 1} 이름`}
-                            hint={labelIndex === 0 ? "사진 옆에 붙는 짧은 이름. 사진별 메모로 미리 채웠어요" : undefined}
-                            value={words.menu_labels?.[labelIndex] ?? ""}
-                            max={CARD_LIMITS.menu_label}
-                            placeholder="예: 앙버터"
-                            disabled={locked}
-                            onChange={setMenuLabel(ref.post_id, labelIndex)}
-                          />
+                <h3 className="words-sub">
+                  <span className="page-no">01</span> 표지
+                </h3>
+                <label htmlFor="col-issue" style={{ marginTop: 12 }}>
+                  회차 번호
+                  <span className="hint">카드에 Vol.처럼 찍혀요. 비우면 안 찍혀요. 새 카드뉴스는 내 문체 화면의 다음 회차 번호로 자동으로 붙어요</span>
+                </label>
+                <input
+                  id="col-issue"
+                  type="text"
+                  inputMode="numeric"
+                  className="short-input"
+                  placeholder="없음"
+                  value={draft.issue}
+                  disabled={locked}
+                  onChange={(e) => setDraft({ ...draft, issue: e.target.value.replace(/[^0-9]/g, "").replace(/^0+/, "") })}
+                />
+                <CountField
+                  id="cover-kicker"
+                  label="머리말"
+                  hint="작은 글씨. 지역이나 분위기. 예: 구미 송정동"
+                  value={draft.cards.cover.kicker}
+                  max={CARD_LIMITS.kicker}
+                  disabled={locked}
+                  onChange={setCover("kicker")}
+                />
+                <CountField
+                  id="cover-title"
+                  label="큰 제목"
+                  hint="한눈에 무슨 카드뉴스인지. 예: 디저트 맛집 3곳"
+                  value={draft.cards.cover.title}
+                  max={CARD_LIMITS.title}
+                  disabled={locked}
+                  onChange={setCover("title")}
+                />
+                <CountField
+                  id="cover-subtitle"
+                  label="작은 제목"
+                  hint="선택. 비워 두면 안 나와요"
+                  value={draft.cards.cover.subtitle}
+                  max={CARD_LIMITS.subtitle}
+                  disabled={locked}
+                  onChange={setCover("subtitle")}
+                />
+
+                <h3 className="words-sub">가게 카드</h3>
+                <p className="muted small" style={{ margin: 0 }}>
+                  화살표로 순서를 바꿔요. 가게마다 메인 사진 1장과, 원하면 메뉴 사진을 3장까지 골라요.
+                </p>
+                <ol className="store-list">
+                  {draft.items.map((ref, index) => {
+                    const item = info.get(ref.post_id);
+                    const words = draft.cards.items.find((entry) => entry.post_id === ref.post_id) ?? { line: "", menu: "", menu_labels: [] as string[] };
+                    if (!item) return null;
+                    const name = item.store_name || item.place;
+                    const area = neighborhood(item.store_address);
+                    return (
+                      <li key={ref.post_id} className="store-item">
+                        <div className="store-head">
+                          <span className="page-no">{String(index + 2).padStart(2, "0")}</span>
+                          <div className="store-name">
+                            <strong>{name}</strong>
+                            <span className="muted small">
+                              {[area, item.rating_taste > 0 ? `맛 ${"★".repeat(item.rating_taste)}` : ""].filter(Boolean).join(" · ") ||
+                                "동네·별점 없음"}
+                            </span>
+                          </div>
+                          <div className="move-btns">
+                            <button
+                              type="button"
+                              className="btn small"
+                              disabled={locked || index === 0}
+                              onClick={() => move(index, -1)}
+                              aria-label={`${name} 앞으로`}
+                            >
+                              ↑
+                            </button>
+                            <button
+                              type="button"
+                              className="btn small"
+                              disabled={locked || index === draft.items.length - 1}
+                              onClick={() => move(index, 1)}
+                              aria-label={`${name} 뒤로`}
+                            >
+                              ↓
+                            </button>
+                          </div>
                         </div>
-                      );
-                    })}
-                    <CountField
-                      id={`line-${ref.post_id}`}
-                      label="한 줄"
-                      hint="이 가게를 고른 이유. 예: 앙버터는 따로 주문 필수"
-                      value={words.line}
-                      max={CARD_LIMITS.line}
-                      disabled={locked}
-                      onChange={setItemText(ref.post_id, "line")}
-                    />
-                    <CountField
-                      id={`menu-${ref.post_id}`}
-                      label="추천 메뉴"
-                      hint="가운뎃점(·)으로 나눠요. 예: 고구마 · 앙버터"
-                      value={words.menu}
-                      max={CARD_LIMITS.menu}
-                      disabled={locked}
-                      onChange={setItemText(ref.post_id, "menu")}
-                    />
-                    <Link href={`/posts/${ref.post_id}`} className="muted small store-link">
-                      이 가게 글 보기
-                    </Link>
-                  </li>
-                );
-              })}
-            </ol>
+                        <PhotoChoice
+                          item={item}
+                          selected={ref.photo_id}
+                          extras={ref.extra_photo_ids}
+                          disabled={locked}
+                          onSelect={(photoId) => setPhoto(ref.post_id, photoId)}
+                          onToggleExtra={(photoId) => toggleExtra(item, photoId)}
+                        />
+                        {ref.extra_photo_ids.map((photoId, labelIndex) => {
+                          const photo = item.photos.find((entry) => entry.id === photoId);
+                          return (
+                            <div key={photoId} className="menu-label-row">
+                              {photo && (
+                                // eslint-disable-next-line @next/next/no-img-element
+                                <img src={photo.url} alt="" loading="lazy" />
+                              )}
+                              <CountField
+                                id={`menu-label-${ref.post_id}-${labelIndex}`}
+                                label={`메뉴 ${labelIndex + 1} 이름`}
+                                hint={labelIndex === 0 ? "사진 옆에 붙는 짧은 이름. 사진별 메모로 미리 채웠어요" : undefined}
+                                value={words.menu_labels?.[labelIndex] ?? ""}
+                                max={CARD_LIMITS.menu_label}
+                                placeholder="예: 앙버터"
+                                disabled={locked}
+                                onChange={setMenuLabel(ref.post_id, labelIndex)}
+                              />
+                            </div>
+                          );
+                        })}
+                        <CountField
+                          id={`line-${ref.post_id}`}
+                          label="한 줄"
+                          hint="이 가게를 고른 이유. 예: 앙버터는 따로 주문 필수"
+                          value={words.line}
+                          max={CARD_LIMITS.line}
+                          disabled={locked}
+                          onChange={setItemText(ref.post_id, "line")}
+                        />
+                        <CountField
+                          id={`menu-${ref.post_id}`}
+                          label="추천 메뉴"
+                          hint="가운뎃점(·)으로 나눠요. 예: 고구마 · 앙버터"
+                          value={words.menu}
+                          max={CARD_LIMITS.menu}
+                          disabled={locked}
+                          onChange={setItemText(ref.post_id, "menu")}
+                        />
+                        <Link href={`/posts/${ref.post_id}`} className="muted small store-link">
+                          이 가게 글 보기
+                        </Link>
+                      </li>
+                    );
+                  })}
+                </ol>
 
-            <h3 className="words-sub">
-              <span className="page-no">{String(draft.items.length + 2).padStart(2, "0")}</span> 마무리
-            </h3>
-            <label className="check-row">
-              <input
-                type="checkbox"
-                checked={draft.cards.outro.show}
-                disabled={locked}
-                onChange={(e) => editCards((cards) => ({ ...cards, outro: { ...cards.outro, show: e.target.checked } }))}
-              />
-              마무리 카드 넣기 <span className="hint">한 줄과 가게 목록이 들어가요</span>
-            </label>
-            {draft.cards.outro.show && (
-              <CountField
-                id="outro-line"
-                label="마무리 한 줄"
-                hint="예: 자세한 후기는 블로그에서"
-                value={draft.cards.outro.line}
-                max={CARD_LIMITS.outro}
-                disabled={locked}
-                onChange={(value) => editCards((cards) => ({ ...cards, outro: { ...cards.outro, line: value } }))}
-              />
-            )}
-          </section>
+                <h3 className="words-sub">
+                  <span className="page-no">{String(draft.items.length + 2).padStart(2, "0")}</span> 마무리
+                </h3>
+                <label className="check-row">
+                  <input
+                    type="checkbox"
+                    checked={draft.cards.outro.show}
+                    disabled={locked}
+                    onChange={(e) => editCards((cards) => ({ ...cards, outro: { ...cards.outro, show: e.target.checked } }))}
+                  />
+                  마무리 카드 넣기 <span className="hint">한 줄과 가게 목록이 들어가요</span>
+                </label>
+                {draft.cards.outro.show && (
+                  <CountField
+                    id="outro-line"
+                    label="마무리 한 줄"
+                    hint="예: 자세한 후기는 블로그에서"
+                    value={draft.cards.outro.line}
+                    max={CARD_LIMITS.outro}
+                    disabled={locked}
+                    onChange={(value) => editCards((cards) => ({ ...cards, outro: { ...cards.outro, line: value } }))}
+                  />
+                )}
+              </section>
 
-          {/* ───── 캡션 ───── */}
-          <section className="card" aria-labelledby="caption-heading">
-            <h2 id="caption-heading">캡션</h2>
-            <label htmlFor="caption" style={{ marginTop: 0 }}>
-              본문 <span className="char-count">{charCount(draft.caption)}/2200</span>
-              <span className="hint">첫 줄이 피드에 먼저 보여요. 첫 줄을 궁금하게 쓰면 더 눌러 봐요.</span>
-            </label>
-            <textarea
-              id="caption"
-              rows={9}
-              maxLength={2200}
-              value={draft.caption}
-              disabled={locked}
-              onChange={(e) => setDraft({ ...draft, caption: e.target.value })}
-            />
-            <label htmlFor="hashtags">
-              해시태그 <span className={`char-count${hashtagCount > 15 ? " over" : ""}`}>{hashtagCount}개</span>
-              <span className="hint">띄어 쓰거나 쉼표로 나눠요. 동네+종류(예: #구미디저트) 위주로 5~15개가 알맞아요.</span>
-            </label>
-            <textarea
-              id="hashtags"
-              rows={3}
-              value={draft.hashtags}
-              disabled={locked}
-              onChange={(e) => setDraft({ ...draft, hashtags: e.target.value })}
-            />
-          </section>
+              {/* ───── 캡션 ───── */}
+              <section className="card" aria-labelledby="caption-heading">
+                <h2 id="caption-heading">캡션</h2>
+                <label htmlFor="caption" style={{ marginTop: 0 }}>
+                  본문 <span className="char-count">{charCount(draft.caption)}/2200</span>
+                  <span className="hint">첫 줄이 피드에 먼저 보여요. 첫 줄을 궁금하게 쓰면 더 눌러 봐요.</span>
+                </label>
+                <textarea
+                  id="caption"
+                  rows={9}
+                  maxLength={2200}
+                  value={draft.caption}
+                  disabled={locked}
+                  onChange={(e) => setDraft({ ...draft, caption: e.target.value })}
+                />
+                <label htmlFor="hashtags">
+                  해시태그 <span className={`char-count${hashtagCount > 15 ? " over" : ""}`}>{hashtagCount}개</span>
+                  <span className="hint">띄어 쓰거나 쉼표로 나눠요. 동네+종류(예: #구미디저트) 위주로 5~15개가 알맞아요.</span>
+                </label>
+                <textarea
+                  id="hashtags"
+                  rows={3}
+                  value={draft.hashtags}
+                  disabled={locked}
+                  onChange={(e) => setDraft({ ...draft, hashtags: e.target.value })}
+                />
+              </section>
+            </>
+          )}
 
-          <InstaSteps collectionId={id} cards={shownCards} stale={stale} captionText={captionText} unsaved={dirty} />
+          <InstaSteps
+            collectionId={id}
+            cards={shownCards}
+            stale={stale}
+            captionText={captionText}
+            unsaved={dirty}
+            published={isPublished}
+            busy={locked}
+            onPublish={publish}
+          />
 
-          {/* ───── 다시 쓰기 ───── */}
-          <section className="card" aria-labelledby="regen-heading">
-            <h2 id="regen-heading">AI에게 처음부터 다시 쓰기</h2>
-            <p className="card-sub">카드 문구와 캡션, 해시태그를 AI가 새로 써요. 가게 순서와 고른 사진은 그대로예요.</p>
-            {confirmingRegenerate ? (
-              <div className="confirm" role="alert">
-                <p>지금 문구와 캡션은 사라지고 되돌릴 수 없어요.{dirty ? " 저장하지 않은 수정도 사라져요." : ""}</p>
-                <div className="actions">
-                  <button className="btn danger solid grow" disabled={busy} onClick={regenerate}>
+          {isDraft && (
+            /* ───── 다시 쓰기 ───── */
+            <section className="card" aria-labelledby="regen-heading">
+              <h2 id="regen-heading">AI에게 처음부터 다시 쓰기</h2>
+              <p className="card-sub">카드 문구와 캡션, 해시태그를 AI가 새로 써요. 가게 순서와 고른 사진은 그대로예요.</p>
+              {confirmingRegenerate ? (
+                <div className="confirm" role="alert">
+                  <p>지금 문구와 캡션은 사라지고 되돌릴 수 없어요.{dirty ? " 저장하지 않은 수정도 사라져요." : ""}</p>
+                  <div className="actions">
+                    <button className="btn danger solid grow" disabled={busy} onClick={regenerate}>
+                      다시 쓰기
+                    </button>
+                    <button className="btn grow" disabled={busy} onClick={() => setConfirmingRegenerate(false)}>
+                      그만두기
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="actions" style={{ marginTop: 0 }}>
+                  <button className="btn grow" disabled={locked} onClick={() => setConfirmingRegenerate(true)}>
                     다시 쓰기
                   </button>
-                  <button className="btn grow" disabled={busy} onClick={() => setConfirmingRegenerate(false)}>
-                    그만두기
-                  </button>
                 </div>
-              </div>
-            ) : (
-              <div className="actions" style={{ marginTop: 0 }}>
-                <button className="btn grow" disabled={locked} onClick={() => setConfirmingRegenerate(true)}>
-                  다시 쓰기
-                </button>
-              </div>
-            )}
-          </section>
+              )}
+            </section>
+          )}
         </>
       )}
 
@@ -1035,18 +1132,14 @@ export default function CollectionPage() {
       )}
       {isDraft && !dirty && (
         <div className="dock">
-          {shownCards && !stale ? (
+          {cardsReady ? (
             <>
-              <button
-                className="btn"
-                disabled={locked}
-                onClick={() => makeCards({ style: "random", previous_style: lastStyle })}
-              >
-                {rendering ? "만드는 중…" : "다른 스타일"}
-              </button>
-              <a className="btn primary" href="#insta-steps">
-                인스타에 올리기
+              <a className="btn" href="#insta-steps">
+                올리는 순서
               </a>
+              <button className="btn primary" disabled={locked} onClick={publish}>
+                인스타에 올렸어요
+              </button>
             </>
           ) : (
             <button

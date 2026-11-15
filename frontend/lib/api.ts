@@ -312,12 +312,13 @@ export const api = {
 
 /* ───────── 인스타 카드뉴스 모음 ───────── */
 
-export type CollectionStatus = "queued" | "generating" | "draft" | "failed";
+export type CollectionStatus = "queued" | "generating" | "draft" | "published" | "failed";
 
 export const COLLECTION_STATUS_LABEL: Record<CollectionStatus, string> = {
   queued: "대기 중",
   generating: "작성 중",
   draft: "완성",
+  published: "올림 완료",
   failed: "실패",
 };
 
@@ -396,6 +397,10 @@ export const collectionApi = {
   regenerate: (id: number, base?: string) =>
     request<Collection>(`/collections/${id}/regenerate`, json("POST", { base_updated_at: base })),
   cancel: (id: number) => request<Collection>(`/collections/${id}/cancel`, json("POST")),
+  /** 인스타에 올렸다고 표시. 완성 + 카드 1장 이상일 때만(아니면 409). 올린 뒤에는 편집·카드 만들기가 막힌다. */
+  publish: (id: number) => request<Collection>(`/collections/${id}/publish`, json("POST")),
+  /** 올림 취소: 다시 완성(편집 가능) 상태로. */
+  unpublish: (id: number) => request<Collection>(`/collections/${id}/unpublish`, json("POST")),
   remove: (id: number) => request<void>(`/collections/${id}`, json("DELETE")),
   render: (id: number, body: { style: string; previous_style?: string; seed?: number | null }) =>
     request<RenderResult>(`/collections/${id}/render`, json("POST", { previous_style: "", seed: null, ...body })),

@@ -169,7 +169,8 @@ class WorkerState(Base):
 class Collection(Base):
     """인스타 카드뉴스 모음. 기존 글(가게 1곳 = 글 1편) 여러 개를 묶어 카드와 캡션을 만든다.
 
-    status는 posts와 같은 뜻(queued → generating → draft 또는 failed). 승인·올림 단계는 없다.
+    status는 posts와 같은 뜻(queued → generating → draft 또는 failed). 승인 단계는 없고,
+    카드를 만든 초안을 인스타에 올린 뒤 published(올림 완료)로 표시한다. published에서는 고치지 못한다.
     cards 형식은 docs/tasks/insta-cards.md의 "cards JSON 형식"(비어 있으면 {}).
     """
 

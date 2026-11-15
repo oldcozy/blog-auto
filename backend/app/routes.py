@@ -805,11 +805,38 @@ def cancel_collection(collection_id: int, session: Session = Depends(get_session
     return _collection_out(session, collection_id)
 
 
+NO_CARDS_MESSAGE = "카드를 먼저 만들어 주세요"
+
+
+@router.post("/collections/{collection_id}/publish", response_model=CollectionOut)
+def publish_collection(collection_id: int, session: Session = Depends(get_session)) -> CollectionOut:
+    """인스타에 올린 뒤 사용자가 올림 완료로 표시한다. 카드 이미지가 있는 초안에서만. 이후에는 고치지 못한다."""
+    collection = _get_collection(collection_id, session, lock=True)
+    _require_status(collection, models.DRAFT)
+    if _card_count(collection_id) == 0:
+        raise HTTPException(409, NO_CARDS_MESSAGE)
+    collection.status = models.PUBLISHED
+    session.commit()
+    logger.info("collection published", extra=_collection_log(collection_id, "publish"))
+    return _collection_out(session, collection_id)
+
+
+@router.post("/collections/{collection_id}/unpublish", response_model=CollectionOut)
+def unpublish_collection(collection_id: int, session: Session = Depends(get_session)) -> CollectionOut:
+    """올림 완료 표시를 취소하고 초안으로 되돌린다(잘못 눌렀을 때, 고쳐서 다시 올릴 때)."""
+    collection = _get_collection(collection_id, session, lock=True)
+    _require_status(collection, models.PUBLISHED)
+    collection.status = models.DRAFT
+    session.commit()
+    logger.info("collection unpublished", extra=_collection_log(collection_id, "publish"))
+    return _collection_out(session, collection_id)
+
+
 @router.delete("/collections/{collection_id}", status_code=204)
 def delete_collection(collection_id: int, session: Session = Depends(get_session)) -> None:
     """모음과 카드 이미지를 지운다. 묶인 글은 그대로 둔다. 작성 중이면 먼저 취소해야 한다."""
     collection = _get_collection(collection_id, session, lock=True)
-    _require_status(collection, models.QUEUED, models.DRAFT, models.FAILED)
+    _require_status(collection, models.QUEUED, models.DRAFT, models.FAILED, models.PUBLISHED)
     session.delete(collection)
     session.commit()
     shutil.rmtree(_collection_dir(collection_id), ignore_errors=True)

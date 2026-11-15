@@ -20,13 +20,14 @@ import { readJson, writeJson } from "@/lib/storage";
 const REFRESH_MS = 4000;
 const TAB_KEY = "blog-auto:collections-tab";
 
-type TabId = "all" | "working" | "done" | "failed";
+type TabId = "all" | "working" | "done" | "published" | "failed";
 
 /** 내 글 목록과 같은 모양의 상태 탭. */
 const TABS: { id: TabId; label: string; statuses: CollectionStatus[] | null; empty: string }[] = [
   { id: "all", label: "전체", statuses: null, empty: "" },
   { id: "working", label: "쓰는 중", statuses: ["queued", "generating"], empty: "AI가 쓰고 있는 카드뉴스가 없어요." },
   { id: "done", label: "완성", statuses: ["draft"], empty: "완성된 카드뉴스가 없어요." },
+  { id: "published", label: "올림 완료", statuses: ["published"], empty: "아직 인스타에 올린 카드뉴스가 없어요." },
   { id: "failed", label: "실패", statuses: ["failed"], empty: "실패한 카드뉴스가 없어요." },
 ];
 
@@ -108,16 +109,9 @@ export default function CollectionsPage() {
 
   return (
     <main>
-      <div className="page-head page-head-row">
-        <div>
-          <h1>카드뉴스</h1>
-          <p className="page-lead">가게 글 여러 개를 묶어 인스타에 올릴 카드뉴스와 캡션을 만들어요.</p>
-        </div>
-        {!unsupported && (
-          <Link href="/?pick=1" className="btn soft small">
-            카드뉴스 만들기
-          </Link>
-        )}
+      <div className="page-head">
+        <h1>카드뉴스</h1>
+        <p className="page-lead">가게 글 여러 개를 묶어 인스타에 올릴 카드뉴스와 캡션을 만들어요.</p>
       </div>
       <WorkerNotice worker={worker} />
       {error && <p className="notice error">{error} 다시 연결하는 중…</p>}
@@ -133,7 +127,7 @@ export default function CollectionsPage() {
             <br />
             AI가 카드 문구와 캡션을 써 줘요.
           </p>
-          <Link href="/?pick=1" className="btn primary">
+          <Link href="/collections/new" className="btn primary">
             글 골라서 카드뉴스 만들기
           </Link>
         </div>

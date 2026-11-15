@@ -15,6 +15,7 @@ const cardFileName = (index: number) => `카드${String(index + 1).padStart(2, "
 /**
  * 인스타에 올리는 순서(카드 저장/공유 → 캡션 복사 → 인스타 앱에서 게시).
  * 공유/복사하면 자동으로 체크되고 손으로도 체크할 수 있다. 체크는 모음별로 이 브라우저에만 기억한다.
+ * 마지막 단계의 '인스타에 올렸어요'는 서버에 올림 완료로 남긴다(onPublish). 올림 완료면 모든 단계가 끝난 것으로 보인다.
  */
 export function InstaSteps({
   collectionId,
@@ -22,12 +23,18 @@ export function InstaSteps({
   stale,
   captionText,
   unsaved,
+  published,
+  busy,
+  onPublish,
 }: {
   collectionId: number;
   cards: RenderedCard[] | null;
   stale: boolean; // 카드가 지금 문구와 다름
   captionText: string; // 캡션 + 해시태그
   unsaved: boolean; // 저장하지 않은 수정이 있음
+  published: boolean; // 인스타에 올렸다고 표시함
+  busy: boolean;
+  onPublish: () => void; // "인스타에 올렸어요"
 }) {
   const [done, setDone] = useState<StepId[]>([]);
   const [message, setMessage] = useState<{ step: StepId; text: string; error?: boolean } | null>(null);
@@ -84,8 +91,18 @@ export function InstaSteps({
     }
   }
 
-  const count = done.length;
+  // 올림 완료면 순서는 모두 끝난 것으로 보인다(체크 기록은 그대로 둔다)
+  const isDone = (step: StepId) => published || done.includes(step);
+  const count = STEP_IDS.filter(isDone).length;
   const hasCards = Boolean(cards?.length);
+  // 올림 완료로 표시할 수 없는 이유(없으면 "")
+  const publishBlocker = !hasCards
+    ? "카드를 먼저 만들어 주세요."
+    : stale
+      ? "카드를 다시 만든 뒤에 누를 수 있어요."
+      : unsaved
+        ? "고친 내용을 저장한 뒤에 누를 수 있어요."
+        : "";
 
   const steps: { id: StepId; title: string; note?: string; body: ReactNode }[] = [
     {
@@ -155,8 +172,27 @@ export function InstaSteps({
     {
       id: "post",
       title: "인스타 앱에서 게시",
-      note: "인스타 앱에서 + → 게시물 → 저장한 카드를 1번부터 순서대로 여러 장 고르고, 캡션 칸에 붙여넣은 뒤 공유해요. 끝나면 체크해 두세요.",
-      body: null,
+      note: published
+        ? "인스타에 올렸어요. 카드와 캡션은 계속 다시 저장하고 복사할 수 있어요."
+        : "인스타 앱에서 + → 게시물 → 저장한 카드를 1번부터 순서대로 여러 장 고르고, 캡션 칸에 붙여넣은 뒤 공유해요. 다 올렸으면 아래 버튼을 눌러 주세요.",
+      body: published ? null : (
+        <>
+          <div className="actions">
+            <button type="button" className="btn primary grow" disabled={busy || Boolean(publishBlocker)} onClick={onPublish}>
+              인스타에 올렸어요
+            </button>
+          </div>
+          {publishBlocker ? (
+            <p className="muted small" style={{ margin: "6px 0 0" }}>
+              {publishBlocker}
+            </p>
+          ) : (
+            <p className="muted small" style={{ margin: "6px 0 0" }}>
+              누르면 &apos;올림 완료&apos;로 바뀌고 문구 고치기와 카드 다시 만들기가 잠겨요. 나중에 올림 취소로 풀 수 있어요.
+            </p>
+          )}
+        </>
+      ),
     },
   ];
 
@@ -176,7 +212,7 @@ export function InstaSteps({
       </div>
       <ol className="steps">
         {steps.map((step, index) => {
-          const checked = done.includes(step.id);
+          const checked = isDone(step.id);
           return (
             <li key={step.id} className={`step${checked ? " done" : ""}`}>
               <label className="step-check">
@@ -184,6 +220,7 @@ export function InstaSteps({
                   type="checkbox"
                   className="sr-only"
                   checked={checked}
+                  disabled={published}
                   onChange={(e) => setStep(step.id, e.target.checked)}
                   aria-label={`${step.title} ${checked ? "끝냄" : "끝냈으면 체크"}`}
                 />
