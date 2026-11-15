@@ -2,13 +2,16 @@
 
 import { useEffect, useState, type ChangeEvent } from "react";
 
-import { api, RATING_FIELDS, type Decor, type DecorStyle, type Reference } from "@/lib/api";
+import { api, RATING_FIELDS, refIds, type Decor, type DecorStyle, type Reference } from "@/lib/api";
 
-const STYLES: { value: DecorStyle; label: string; hint: string }[] = [
+const STYLES: { value: "naver" | "plain" | "review"; label: string; hint: string }[] = [
   { value: "naver", label: "네이버 감성", hint: "가운데 짧은 줄, 이모지, 강조 문장" },
-  { value: "review", label: "맛집 리뷰형", hint: "전체 가운데 정렬, 가게 이름·정보 블록, 색 강조, 별점, 해시태그" },
+  { value: "review", label: "맛집 리뷰형", hint: "전체 가운데 정렬, 가게 이름·정보 블록, 색 강조, 별점" },
   { value: "plain", label: "담백하게", hint: "소제목과 문단 위주" },
 ];
+
+/** 참고 글은 한 번에 이만큼까지 고를 수 있다(백엔드 형식 ref:a,b,... 최대 5개). */
+const MAX_REFS = 5;
 
 type StoreField = "store_name" | "store_address" | "store_transit" | "store_hours" | "store_phone" | "store_parking";
 
@@ -46,15 +49,40 @@ export function DecorFields({
   const hasStore = STORE_FIELDS.some(({ field }) => value[field]);
   const hasRating = RATING_FIELDS.some(([field]) => value[field] > 0);
   const [refs, setRefs] = useState<Reference[]>([]);
+  const [refsLoaded, setRefsLoaded] = useState(false);
   useEffect(() => {
     // 참고 블로그가 없거나 불러오지 못해도 기본 컨셉은 쓸 수 있다
-    api.listReferences().then(setRefs).catch(() => setRefs([]));
+    api
+      .listReferences()
+      .then((list) => {
+        setRefs(list);
+        setRefsLoaded(true);
+      })
+      .catch(() => setRefs([]));
   }, []);
-  const options = [
-    ...STYLES,
-    ...refs.map((ref) => ({ value: `ref:${ref.id}` as DecorStyle, label: `참고: ${ref.title.slice(0, 16)}`, hint: "등록한 참고 블로그 글의 구성(정렬, 강조, 줄 길이, 사진 배치)을 따라요" })),
-    ...(refs.length > 1 ? [{ value: "ref:auto" as DecorStyle, label: "참고 글 돌아가며", hint: "글마다 참고 글 하나를 골라 따라 해서 글들이 비슷해지지 않게 해요" }] : []),
-  ];
+  const style = value.decor_style;
+  const picked = refIds(style); // 고른 참고 글(고른 순서)
+  const knownIds = new Set(refs.map((ref) => ref.id));
+  const missing = refsLoaded ? picked.filter((id) => !knownIds.has(id)).length : 0;
+
+  /** 참고 글 하나를 고르거나 뺀다. 다 빼면 기본 컨셉(네이버 감성)으로 돌아간다. */
+  function toggleRef(id: number) {
+    // 지워진 참고 글은 고를 때 정리한다
+    const current = picked.filter((pickedId) => !refsLoaded || knownIds.has(pickedId));
+    const next = current.includes(id) ? current.filter((pickedId) => pickedId !== id) : [...current, id].slice(0, MAX_REFS);
+    onChange({ ...value, decor_style: next.length ? (`ref:${next.join(",")}` as DecorStyle) : "naver" });
+  }
+
+  const baseStyle = STYLES.find((option) => option.value === style);
+  const styleHint = baseStyle
+    ? baseStyle.hint
+    : style === "ref:auto"
+      ? "지금은 예전 방식(참고 글 돌아가며)이에요. 그대로 두면 같은 방식으로 쓰고, 참고 글을 고르면 바뀌어요."
+      : picked.length > 1
+        ? `고른 참고 글 ${picked.length}개 중 하나를 무작위로 골라 그 구성을 따라 써요. 글마다 달라져서 서로 비슷해지지 않아요.`
+        : picked.length === 1
+          ? "등록한 참고 블로그 글의 구성(정렬, 강조, 줄 길이, 사진 배치)을 따라요"
+          : "";
   const ratedCount = RATING_FIELDS.filter(([field]) => value[field] > 0).length;
 
   return (
@@ -63,22 +91,51 @@ export function DecorFields({
         컨셉
       </span>
       <div className="chips" role="radiogroup" aria-labelledby={`${idPrefix}-style-label`}>
-        {options.map((style) => (
+        {STYLES.map((option) => (
           <button
-            key={style.value}
+            key={option.value}
             type="button"
             role="radio"
-            aria-checked={value.decor_style === style.value}
+            aria-checked={style === option.value}
             className="chip"
             disabled={disabled}
-            onClick={() => onChange({ ...value, decor_style: style.value })}
+            onClick={() => onChange({ ...value, decor_style: option.value })}
           >
-            {style.label}
+            {option.label}
           </button>
         ))}
       </div>
+      {refs.length > 0 && (
+        <>
+          <span className="muted small" id={`${idPrefix}-refs-label`} style={{ display: "block", margin: "12px 0 0", fontWeight: 700 }}>
+            또는 참고 블로그 따라 쓰기 · 여러 개 고를 수 있어요(최대 {MAX_REFS}개)
+          </span>
+          <div className="chips" role="group" aria-labelledby={`${idPrefix}-refs-label`}>
+            {refs.map((ref) => {
+              const on = picked.includes(ref.id);
+              return (
+                <button
+                  key={ref.id}
+                  type="button"
+                  aria-pressed={on}
+                  className="chip"
+                  disabled={disabled || (!on && picked.length >= MAX_REFS)}
+                  onClick={() => toggleRef(ref.id)}
+                  title={ref.title}
+                  style={{ maxWidth: "100%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+                >
+                  {on ? "✓ " : ""}
+                  {ref.title.slice(0, 16) || `참고 글 ${ref.id}`}
+                </button>
+              );
+            })}
+          </div>
+        </>
+      )}
       <p className="muted small" style={{ margin: "8px 0 0" }}>
-        {options.find((style) => style.value === value.decor_style)?.hint ?? (value.decor_style.startsWith("ref:") ? "참고 블로그(지워졌으면 기본 꾸미기로 써요)" : "")}
+        {styleHint}
+        {missing > 0 && ` 고른 참고 글 중 ${missing}개는 지워져서 빼고 써요.`}
+        {picked.length > 0 && refsLoaded && missing === picked.length && " 남은 참고 글이 없으면 기본 꾸미기로 써요."}
       </p>
 
       <details className="fold" open={hasStore || value.decor_style === "review"}>

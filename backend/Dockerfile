@@ -28,6 +28,23 @@ for path, digest in fonts.items():
     (target / path.split("/")[1]).write_bytes(data)
 EOF
 
+# 얼굴 모자이크용 얼굴 찾기 모델(YuNet 2023mar, MIT, opencv_zoo 저장소). 커밋을 고정하고 SHA-256을 확인한다.
+# Git LFS 파일이라 raw 주소가 아닌 media 주소에서 받는다. 받기나 확인이 실패하면 빌드가 실패한다.
+RUN python - <<'EOF'
+import hashlib, pathlib, urllib.request
+url = (
+    "https://media.githubusercontent.com/media/opencv/opencv_zoo/f12e12798e8314f7c074a6656816c048dcc95b7a/"
+    "models/face_detection_yunet/face_detection_yunet_2023mar.onnx"
+)
+digest = "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4"
+data = urllib.request.urlopen(url, timeout=60).read()
+if hashlib.sha256(data).hexdigest() != digest:
+    raise SystemExit("얼굴 찾기 모델 해시가 다릅니다")
+target = pathlib.Path("/opt/models")
+target.mkdir(parents=True, exist_ok=True)
+(target / "face_detection_yunet_2023mar.onnx").write_bytes(data)
+EOF
+
 WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1

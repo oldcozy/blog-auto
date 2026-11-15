@@ -7,3 +7,4 @@ python-multipart>=0.0.9
 pillow>=11.0
 pillow-heif>=0.20
 alembic>=1.14
+opencv-python-headless==4.14.0.94

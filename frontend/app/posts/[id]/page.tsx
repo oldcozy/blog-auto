@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "reac
 
 import { BodyPreview } from "@/components/BodyPreview";
 import { DecorFields } from "@/components/DecorFields";
+import { PhotoBlurPanel } from "@/components/PhotoBlurPanel";
 import { PublishSteps } from "@/components/PublishSteps";
 import { RevisionPanel } from "@/components/RevisionPanel";
 import { VersionHistory } from "@/components/VersionHistory";
@@ -16,6 +17,7 @@ import {
   isConflict,
   isWorking,
   pickDecor,
+  refIds,
   STATUS_LABEL,
   type Memo,
   type Photo,
@@ -48,7 +50,6 @@ const FORMAT_HELP: [string, string][] = [
   ["[사진1]", "1번 사진 자리"],
   ["[가게정보]", "적어 둔 가게 정보 블록"],
   ["[지도]", "지도 자리 안내"],
-  ["[해시태그]", "태그 줄"],
   [":::center ~ :::", "가운데 정렬 줄들"],
   [":::title ~ :::", "큰 제목 블록"],
   [":::rating ~ :::", "별점(항목: 이유)"],
@@ -60,6 +61,14 @@ const FORMAT_HELP: [string, string][] = [
 ];
 
 const DECOR_LABEL: Record<string, string> = { naver: "네이버 감성", plain: "담백하게", review: "맛집 리뷰형", "ref:auto": "참고 글 돌아가며" };
+
+/** 글 화면에 보이는 컨셉 이름. 참고 글을 여러 개 골랐으면 "참고 블로그 N개 중". */
+function decorLabelOf(style: string): string {
+  if (DECOR_LABEL[style]) return DECOR_LABEL[style];
+  if (!style.startsWith("ref:")) return "";
+  const count = refIds(style).length;
+  return count > 1 ? `참고 블로그 ${count}개 중` : "참고 블로그";
+}
 
 /** 올릴 때 적은 사진별 한 줄 메모. 메모가 있는 사진만 보인다. */
 function PhotoNotes({ photos }: { photos: Photo[] }) {
@@ -123,7 +132,7 @@ export default function PostPage() {
 
   // 처음부터 다시 쓰기(메모 고쳐서)
   const [editingMemo, setEditingMemo] = useState(false);
-  const [memo, setMemo] = useState<Memo>({ place: "", impression: "", highlights: "", direction: "", ...EMPTY_DECOR });
+  const [memo, setMemo] = useState<Memo>({ place: "", impression: "", highlights: "", direction: "", extra_request: "", ...EMPTY_DECOR });
   const setMemoField = (field: keyof Memo) => (e: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
     setMemo((current) => ({ ...current, [field]: e.target.value }));
 
@@ -294,6 +303,7 @@ export default function PostPage() {
       impression: post.impression,
       highlights: post.highlights,
       direction: post.direction,
+      extra_request: post.extra_request ?? "",
       ...pickDecor(post),
     });
     setEditingMemo(true);
@@ -334,7 +344,7 @@ export default function PostPage() {
   const minutes = Math.max(0, Math.floor((now - Date.parse(post.updated_at)) / 60000));
   const slow = minutes >= SLOW_MINUTES;
   const stuck = workerStuck(worker);
-  const decorLabel = DECOR_LABEL[post.decor_style] ?? (post.decor_style.startsWith("ref:") ? "참고 블로그" : "");
+  const decorLabel = decorLabelOf(post.decor_style);
 
   return (
     <main>
@@ -530,6 +540,18 @@ export default function PostPage() {
             <span className="hint">길이나 분위기 요청. 예: 분위기 위주로 짧게</span>
           </label>
           <input id="memo-direction" type="text" value={memo.direction} onChange={setMemoField("direction")} />
+          <label htmlFor="memo-extra">
+            기타 요청
+            <span className="hint">{MEMO_HINTS.extra_request.hint}</span>
+          </label>
+          <textarea
+            id="memo-extra"
+            rows={2}
+            maxLength={1000}
+            value={memo.extra_request}
+            onChange={setMemoField("extra_request")}
+            placeholder={MEMO_HINTS.extra_request.placeholder}
+          />
           <hr className="divide" />
           <DecorFields value={memo} onChange={(decor) => setMemo((current) => ({ ...current, ...decor }))} disabled={busy} idPrefix="memo" />
           {post.photos.some((photo) => photo.note) && (
@@ -664,6 +686,18 @@ export default function PostPage() {
             저장 전 글은 버전 기록에 남아요. 저장하지 않고 나가도 이 기기에 임시로 남아요.
           </p>
         </section>
+      )}
+
+      {!working && !editing && (
+        <PhotoBlurPanel
+          post={post}
+          disabled={busy}
+          onPhoto={(photo) =>
+            setPost((current) =>
+              current ? { ...current, photos: current.photos.map((p) => (p.id === photo.id ? { ...p, ...photo } : p)) } : current,
+            )
+          }
+        />
       )}
 
       {/* 주요 동작: 휴대폰에서 아래에 붙는다 */}

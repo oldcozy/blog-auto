@@ -80,3 +80,23 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* 얼굴 가리기 체크: 손가락으로 누르기 쉽게 줄 전체를 누를 수 있다 */
+.blur {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  align-self: flex-start;
+  min-height: 36px;
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.blur input {
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  accent-color: var(--accent);
+}

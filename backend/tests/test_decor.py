@@ -102,7 +102,7 @@ def test_review_concept_with_ratings_and_extra_store_fields(client: TestClient):
 
     worker.process_one()
     body = client.get(f"/api/posts/{post['id']}").json()["body"]
-    assert ":::title" in body and "[지도]" in body and "[해시태그]" in body and "{파랑:" in body
+    assert ":::title" in body and "[지도]" in body and "[해시태그]" not in body and "{파랑:" in body
     assert ":::rating\n맛:" in body and "접근성:" in body and "가성비:" not in body
 
 

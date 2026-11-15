@@ -8,11 +8,12 @@ export type PickedPhoto = {
   key: number; // 화면에서만 쓰는 고유 번호(순서를 바꿔도 그대로)
   file: File;
   note: string;
+  blurFaces: boolean; // 얼굴 가리기(올린 뒤 서버가 얼굴만 미세 모자이크)
 };
 
 export const MAX_PHOTO_NOTE_CHARS = 300;
 
-/** 고른 사진 목록. 순서 바꾸기, 빼기, 사진별 한 줄 메모. */
+/** 고른 사진 목록. 순서 바꾸기, 빼기, 사진별 한 줄 메모, 얼굴 가리기. */
 export function PhotoPicker({
   photos,
   onChange,
@@ -33,6 +34,8 @@ export function PhotoPicker({
   const remove = (index: number) => onChange(photos.filter((_, i) => i !== index));
   const setNote = (index: number, note: string) =>
     onChange(photos.map((photo, i) => (i === index ? { ...photo, note } : photo)));
+  const setBlur = (index: number, blurFaces: boolean) =>
+    onChange(photos.map((photo, i) => (i === index ? { ...photo, blurFaces } : photo)));
 
   return (
     <ol className={styles.list}>
@@ -55,6 +58,16 @@ export function PhotoPicker({
                 disabled={disabled}
                 onChange={(e) => setNote(index, e.target.value)}
               />
+              <label className={styles.blur}>
+                <input
+                  type="checkbox"
+                  checked={photo.blurFaces}
+                  aria-label={`${label} 얼굴 가리기`}
+                  disabled={disabled}
+                  onChange={(e) => setBlur(index, e.target.checked)}
+                />
+                얼굴 가리기
+              </label>
               <div className={styles.controls}>
                 <button
                   type="button"

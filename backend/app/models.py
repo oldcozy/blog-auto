@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 
-from sqlalchemy import JSON, DateTime, ForeignKey, String, Text
+from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, String, Text
+from sqlalchemy import false as sa_false
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db import Base
@@ -18,14 +19,33 @@ STYLE_NAVER = "naver"  # 가운데 짧은 줄, 이모지, 강조 문장 등 네�
 STYLE_PLAIN = "plain"  # 소제목과 문단 위주, 꾸미기 최소
 STYLE_REVIEW = "review"  # 맛집 리뷰형: 전체 가운데 정렬, 제목·정보 블록, 색 강조, 별점, 해시태그
 DECOR_STYLES = (STYLE_NAVER, STYLE_PLAIN, STYLE_REVIEW)
-# 참고 블로그 컨셉: "ref:<reference_styles.id>" 또는 글마다 하나를 고르는 "ref:auto"
+# 참고 블로그 컨셉: "ref:<reference_styles.id>", 여러 개 중 글마다 하나를 고르는 "ref:<id>,<id>,..."(2~5개),
+# 예전 글의 "ref:auto"(등록된 참고 글 전체에서 하나)
 REF_AUTO = "ref:auto"
+MAX_REF_IDS = 5
+DECOR_STYLE_PATTERN = r"ref:(auto|\d{1,9}(,\d{1,9}){0,4})"
+DECOR_STYLE_ERROR = (
+    "컨셉은 naver, plain, review, 참고 글 ref:<번호> 또는 ref:<번호>,<번호>,...(2~5개, 중복 없이), ref:auto 중 하나입니다"
+)
+DECOR_STYLE_MAX_LEN = 60  # "ref:" + 9자리 번호 5개 + 쉼표 4개 = 53
+
+
+def reference_ids(value: str) -> list[int] | None:
+    """참고 블로그 컨셉의 번호 목록. "ref:3" → [3], "ref:3,7" → [3, 7]. "ref:auto"나 다른 컨셉 → None."""
+    if not value.startswith("ref:") or value == REF_AUTO:
+        return None
+    return [int(part) for part in value[4:].split(",")]
 
 
 def is_valid_decor_style(value: str) -> bool:
     import re
 
-    return value in DECOR_STYLES or re.fullmatch(r"ref:(auto|\d{1,9})", value) is not None
+    if value in DECOR_STYLES:
+        return True
+    if re.fullmatch(DECOR_STYLE_PATTERN, value) is None:
+        return False
+    ids = reference_ids(value)
+    return ids is None or len(set(ids)) == len(ids)
 
 
 def _now() -> datetime:
@@ -43,9 +63,11 @@ class Post(Base):
     impression: Mapped[str] = mapped_column(Text, default="")
     highlights: Mapped[str] = mapped_column(Text, default="")
     direction: Mapped[str] = mapped_column(Text, default="")
-    decor_style: Mapped[str] = mapped_column(String(20), default=STYLE_NAVER)
+    decor_style: Mapped[str] = mapped_column(String(DECOR_STYLE_MAX_LEN), default=STYLE_NAVER)
     # 참고 블로그 컨셉으로 쓸 때 실제로 고른 참고 글 제목(ref:auto면 무작위로 고른 것). 아니면 빈 문자열
     reference_title: Mapped[str] = mapped_column(String(200), default="")
+    # 기타 추가 요청(선택, 1000자까지). 분량·말투·구성·강조 같은 요청을 AI 지시문의 [추가 요청] 칸에 넣는다
+    extra_request: Mapped[str] = mapped_column(Text, default="", server_default="")
 
     # 가게 정보(선택). 본문의 [가게정보] 자리에 정보 상자로 들어간다. AI가 지어내지 않도록 사용자가 적은 값만 쓴다
     store_name: Mapped[str] = mapped_column(String(200), default="")
@@ -131,6 +153,10 @@ class Photo(Base):
     caption: Mapped[str] = mapped_column(Text, default="")
     # 사용자가 올릴 때 적은 사진별 한 줄 메모. 초안 지시문에 들어간다.
     note: Mapped[str] = mapped_column(Text, default="", server_default="")
+    # 얼굴 모자이크. 켜면 앱의 모든 곳이 모자이크 파일(images.display_path)을 쓴다. 원본은 그대로 둔다
+    blur_faces: Mapped[bool] = mapped_column(Boolean, default=False, server_default=sa_false())
+    # 모자이크를 만들 때 찾은 얼굴 수. 아직 만들지 않았으면 None
+    faces_found: Mapped[int | None] = mapped_column(nullable=True)
 
     post: Mapped[Post] = relationship(back_populates="photos")
 

@@ -6,14 +6,15 @@
 import type { Decor } from "@/lib/api";
 import { readJson, removeKey, writeJson } from "@/lib/storage";
 
-export type MemoFields = { place: string; impression: string; highlights: string; direction: string };
+export type MemoFields = { place: string; impression: string; highlights: string; direction: string; extra_request: string };
 
 export type NewDraft = {
   v: 1;
   saved_at: number;
   memo: MemoFields;
   decor: Decor;
-  photos: { key: number; note: string; name: string }[]; // 목록 순서대로. 파일은 IndexedDB에 key로
+  // 목록 순서대로. 파일은 IndexedDB에 key로. blur_faces는 예전 임시 저장에는 없다
+  photos: { key: number; note: string; name: string; blur_faces?: boolean }[];
 };
 
 const DRAFT_KEY = "blog-auto:new-draft";

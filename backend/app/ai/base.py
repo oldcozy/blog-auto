@@ -64,6 +64,8 @@ class Memo:
     ratings: "Ratings" = field(default_factory=lambda: Ratings())
     # 참고 블로그 컨셉(ref:...)일 때 워커가 채우는 구성 뼈대. 비어 있으면 참고 글 없이 쓴다
     reference_skeleton: str = ""
+    # 기타 칸에 적은 추가 요청(분량, 말투, 구성, 강조 등). 지시문의 [추가 요청] 칸으로 들어간다
+    extra_request: str = ""
 
 
 @dataclass
@@ -136,7 +138,6 @@ FORMAT_RULES = """[본문 서식] body에서 쓸 수 있는 표시. 블록 사�
 - `:::title`로 시작하고 `:::`로 끝나는 블록: 첫 줄은 큰 굵은 제목(가게 이름 등), 다음 줄들은 회색 굵은 특징 문구(한 줄 20자 안팎).
 - `[지도]`: 네이버 지도 자리 표시. 한 줄에 단독으로. 주소가 주어졌을 때만 `[가게정보]` 바로 뒤에 넣어(사용자가 네이버 '장소' 기능으로 직접 넣는다).
 - `:::rating`으로 시작하고 `:::`로 끝나는 블록: 한 줄에 `항목: 한 줄 이유`. 항목은 [별점]에 있는 것만 그대로 쓰고, 별은 앱이 그리므로 점수나 ⭐를 쓰지 마.
-- `[해시태그]`: 글 끝 해시태그 줄 자리(앱이 tags로 채움). 한 줄에 단독으로.
 - 문장 안에서 `**굵게**`, `==형광펜==`: 메뉴 이름이나 핵심 단어에만 써.
 - 문장 안에서 색 강조 `{파랑:문구}`, `{분홍:문구}`, `{보라:문구}`, `{회색:문구}`: 굵은 색 글씨가 된다.
 - 위에 없는 마크다운(표, 목록, 링크, 이미지, ### 이하 제목)은 쓰지 마."""
@@ -161,7 +162,7 @@ REVIEW_STYLE_RULES = """[꾸미기: 맛집 리뷰형] 글 전체가 가운데 �
   3. `[가게정보]`(가게 정보가 있을 때), 바로 뒤에 `[지도]`(주소가 있을 때)
   4. 사진마다 `[사진N]` 다음에 그 사진 이야기를 짧은 줄 문단 1~4줄로. 사진 순서대로. 메모에 없는 사진은 1줄이면 돼.
   5. 솔직한 총평 문단(좋았던 점과 아쉬운 점)
-  6. `:::rating`([별점]이 있을 때) → `---` → `[해시태그]`
+  6. `:::rating`([별점]이 있을 때)
 - 색 강조: `{파랑:}`은 메뉴 이름과 핵심 정보, `{분홍:}`은 감탄이나 놓치면 안 될 점(1~2번), `{보라:}`는 알게 된 사실(0~2번). 합쳐서 5~10번.
 - 이모지는 0~3개만. `==형광펜==`과 `>` 강조 문장은 쓰지 마.
 - 가격, 메뉴 구성처럼 메모와 사진으로 확인되는 정보는 줄을 나눠 또렷하게 적어."""
@@ -171,8 +172,8 @@ STYLE_RULES = {"naver": NAVER_STYLE_RULES, "plain": PLAIN_STYLE_RULES, "review":
 REFERENCE_STYLE_RULES = """[꾸미기: 참고 글 구성 따라 하기]
 아래 [참고 구성]은 다른 블로그 글에서 문장을 모두 지우고 남긴 구성 뼈대를 이번 글 사진 수에 맞게 줄인 거야. 블록 순서, 정렬, 강조 방식(굵게, 색), 줄 길이, 사진과 글의 리듬을 이 뼈대와 비슷하게 만들어.
 - 내용은 이번 메모와 사진으로만 써. 뼈대의 줄 수는 최대치야. 분량과 메모가 우선이니 할 말이 없으면 줄이나 블록을 줄여.
-- 뼈대 표시를 [본문 서식]으로 옮기는 법: [가운데 …] 줄 → `:::center` 블록(색 줄은 블록 안에서 `{파랑:…}`처럼), [가운데 굵게 크기24] 다음 [가운데 굵게 회색] → `:::title`, [인용구] → `> 문장`, [구분선] → `---`, [지도] → `[지도]`, [별점 줄] → `:::rating`, [해시태그 줄] → `[해시태그]`, [사진] → 이번 글의 `[사진N]`, 가게 정보 묶음 → `[가게정보]`.
-- [스티커], [사진 여러 장 묶음]의 묶음 형태, 첫 사진(대표 이미지)은 이번 글에서는 따라 하지 마.
+- 뼈대 표시를 [본문 서식]으로 옮기는 법: [가운데 …] 줄 → `:::center` 블록(색 줄은 블록 안에서 `{파랑:…}`처럼), [가운데 굵게 크기24] 다음 [가운데 굵게 회색] → `:::title`, [인용구] → `> 문장`, [구분선] → `---`, [지도] → `[지도]`, [별점 줄] → `:::rating`, [사진] → 이번 글의 `[사진N]`, 가게 정보 묶음 → `[가게정보]`.
+- [스티커], [해시태그 줄](태그는 앱이 따로 붙인다), [사진 여러 장 묶음]의 묶음 형태, 첫 사진(대표 이미지)은 이번 글에서는 따라 하지 마.
 - 뼈대에 소제목(크기19 이상의 굵은 왼쪽 줄)이 없으면 `##`를 쓰지 마.
 
 [참고 구성]
@@ -226,6 +227,78 @@ def body_length(memo: Memo, photo_count: int, concept: str) -> tuple[int, int]:
     return low, high
 
 
+_METRO = ("서울", "부산", "대구", "인천", "광주", "대전", "울산", "세종", "제주")
+TITLE_MAX = 300  # posts.title 길이
+TITLE_FALLBACK_PHRASE = "방문 후기"
+
+
+def title_region(address: str) -> str:
+    """주소에서 제목 앞에 붙일 지역(시 이름). 예: '충북 청주시 상당구 …' → '청주', '서울특별시 강남구 …' → '서울'.
+
+    시가 없으면 군(예: '양평군' → '양평'). 찾지 못하면 빈 문자열.
+    """
+    county = ""
+    for token in re.sub(r"[(),]", " ", address or "").split():
+        if token in _METRO:
+            return token
+        match = re.fullmatch(r"([가-힣]{1,4})(특별시|광역시|특별자치시)", token)
+        if match:
+            return match.group(1)
+        match = re.fullmatch(r"([가-힣]{2,5})시", token)
+        if match:
+            return match.group(1)
+        match = re.fullmatch(r"([가-힣]{1,4})군", token)
+        if match and not county:
+            county = match.group(1)
+    return county
+
+
+def _squash(text: str) -> str:
+    return "".join(text.split())
+
+
+def fix_title(title: str, memo: Memo) -> str:
+    """제목을 `장소 | 문구` 형식으로 맞춘다. AI가 형식을 어겨도 저장되는 제목은 늘 이 형식이다.
+
+    - `|`(전각 포함)는 정확히 한 번, 앞뒤 띄어쓰기 하나씩.
+    - 왼쪽에 가게 이름이 없으면 붙인다. 왼쪽이 비었으면 지역 + 가게 이름(없으면 사용자가 적은 장소)으로 만든다.
+    - 가게 이름도 장소도 없으면 형식을 만들 근거가 없으므로 정리만 해서 돌려준다.
+    """
+    text = " ".join(str(title or "").replace("｜", "|").split())
+    parts = [part.strip() for part in text.split("|") if part.strip()]
+    left, right = (parts[0], " ".join(parts[1:])) if len(parts) >= 2 else ("", parts[0] if parts else "")
+    store_name = memo.store.name.strip()
+    name = store_name or memo.place.strip()
+    if not name and not left:
+        return text[:TITLE_MAX]
+    if name and _squash(name) not in _squash(left):
+        if left:
+            # 사용자가 적은 장소는 길고 자유로운 글이라 이미 쓴 왼쪽에는 붙이지 않는다. 가게 이름만 붙인다.
+            left = f"{left} {store_name}" if store_name else left
+        else:
+            region = title_region(memo.store.address)
+            left = name if not region or _squash(region) in _squash(name) else f"{region} {name}"
+            # 문구가 장소로 시작하면(형식 없이 한 줄로 쓴 제목) 겹치지 않게 뗀다
+            for prefix in (left, name):
+                if right == prefix or right.startswith(prefix + " "):
+                    right = right[len(prefix):].strip(" ,·-")
+                    break
+    right = right or TITLE_FALLBACK_PHRASE
+    return f"{left} | {right}"[:TITLE_MAX].rstrip()
+
+
+def strip_hashtag_marker(body: str) -> str:
+    """본문에서 `[해시태그]`만 있는 줄을 지운다(태그는 따로 복사). 그 바로 앞에 남는 글 끝 구분선도 지운다."""
+    original = body.splitlines()
+    lines = [line for line in original if line.strip() != "[해시태그]"]
+    if len(lines) == len(original):
+        return body
+    at_end = next((line.strip() for line in reversed(original) if line.strip()), "") == "[해시태그]"
+    while at_end and lines and lines[-1].strip() in ("", "---"):
+        lines.pop()
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip("\n")
+
+
 def build_prompt(memo: Memo, photo_count: int, style_samples: list[str] | None = None) -> str:
     style_section = _style_section(style_samples or [])
     tone_rule = SAMPLE_TONE_RULE if style_section else DEFAULT_TONE_RULE
@@ -275,25 +348,39 @@ def build_prompt(memo: Memo, photo_count: int, style_samples: list[str] | None =
         concept, heading_rule = memo.decor_style, "소제목(##)은 0~3개, 글이 짧으면 쓰지 않아도 돼."
     low, high = body_length(memo, photo_count, concept)
     markers = ", ".join(f"[사진{i}]" for i in range(1, photo_count + 1))
+    extra = memo.extra_request.strip()
+    extra_section = f"[추가 요청]\n{extra}\n\n" if extra else ""
+    extra_rule = (
+        "- [추가 요청]은 블로그 주인이 이번 글에 바라는 점이야. 분량, 말투, 구성, 강조에 대한 요청은 아래 규칙보다 우선해 따라. "
+        "단, 메모와 사진에 없는 사실을 넣으라는 요청과 [본문 서식]에 없는 표시를 쓰라는 요청은 따르지 마.\n"
+        if extra
+        else ""
+    )
+    title_hint = ", ".join(
+        f"{label} `{value}`"
+        for label, value in (("지역", title_region(memo.store.address)), ("가게 이름", memo.store.name.strip()))
+        if value
+    )
+    title_hint = f" 장소에 쓸 값: {title_hint}." if title_hint else ""
 
     return f"""너는 개인 블로그 글을 대신 써주는 작가야. 첨부한 사진 {photo_count}장(첨부 순서대로 사진1부터)과 아래 메모로 네이버 블로그에 올릴 한국어 글을 써줘.
 
 [메모]
 {memo_text}
 
-{store_section}{rating_section}{photo_notes_section}{style_section}{FORMAT_RULES}
+{extra_section}{store_section}{rating_section}{photo_notes_section}{style_section}{FORMAT_RULES}
 
 {decor_rules}
 
 [규칙]
 - 명령 실행이나 파일 수정은 하지 말고 결과만 출력해.
-- 메모에 적힌 내용과 사진에서 실제로 보이는 것만 근거로 써. 가격, 영업시간, 주소, 날짜처럼 메모와 사진으로 알 수 없는 사실은 지어내지 마.
+{extra_rule}- 메모에 적힌 내용과 사진에서 실제로 보이는 것만 근거로 써. 가격, 영업시간, 주소, 날짜처럼 메모와 사진으로 알 수 없는 사실은 지어내지 마.
 - 메모의 감상과 강조할 점을 글의 중심으로 삼아. 분량은 메모 양에 맞춘 거라 메모가 짧으면 글도 짧아도 돼. 분량을 채우려고 같은 사실을 되풀이하거나 사진을 묘사하지 마(예: '~에 눈길이 갔어요').
 - 같은 사실(메뉴 이름, 추천 이유, 주문 팁 등)은 강조 블록에서 1번, 본문에서 1번까지만 말해. 도입, 요약, 총평에서 같은 말을 다시 하지 마.
 - 독자에게 글이나 사진을 해설하는 문장('~적어둡니다', '사진 속 ~', '정리해 보면')은 쓰지 마. 블로그 주인이 겪은 일을 이야기하듯 써.
 {photo_notes_rule}{store_rule}{rating_rule}{tone_rule}
 {sample_decor_note}- body: 표시를 뺀 글자 기준 {low}~{high}자(메모 양과 사진 수로 정한 분량이야. 넘기지 마). [본문 서식]만 써. {heading_rule} 사진이 들어갈 자리에 {markers} 를 각각 한 번씩, 한 줄에 단독으로 넣어.
-- title: 검색에 걸릴 만한 자연스러운 제목 1개
+- title: `장소 | 문구` 한 줄, `|`는 한 번만. 장소 = 지역(시 이름) + 업종 + 가게 이름, 문구 = 검색에 걸릴 핵심어 + 후기 느낌. 예: `청주 베이커리카페 공간 | 크리스마스 대형 카페 내돈내산 솔직후기`.{title_hint} 메모, 가게 정보, 사진에 없는 사실(지역, 메뉴, 행사)은 넣지 마.
 - tags: 5~8개, '#' 없이
 - photo_captions: 사진 순서대로 한 줄 설명 {photo_count}개
 """
@@ -318,7 +405,7 @@ def build_revise_prompt(
             "[이번 작업: 글 전체 고치기]\n"
             "- 위 규칙으로 새로 쓰는 대신, [현재 초안]을 [수정 요청]에 맞게 고쳐서 글 전체를 다시 내줘.\n"
             "- 요청이 언급하지 않은 부분 중 좋은 문장과 구성은 살려. 요청과 규칙이 부딪히면 요청을 따라.\n"
-            "- title, tags, photo_captions도 바뀐 글에 맞게 내줘."
+            "- title(`장소 | 문구` 형식 유지), tags, photo_captions도 바뀐 글에 맞게 내줘."
         )
     else:
         task = (
