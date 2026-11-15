@@ -267,7 +267,9 @@ def fit_skeleton(skeleton: str, photo_count: int) -> str:
 
     참고 글은 사진이 10장 넘게 이어지는 경우가 많아 그대로 주면 AI가 블록을 다 채우려고 같은 말을 되풀이한다.
     도입부, 사진마다 반복되는 틀(대표 1~2개), 마무리부로 정리하고 사진 수 차이를 알려 준다.
+    본문에 해시태그 줄은 넣지 않으므로(태그는 따로 복사) 뼈대의 [해시태그 줄]은 버린다.
     """
+    skeleton = "\n".join(line for line in skeleton.splitlines() if not line.strip().startswith("[해시태그"))
     items = _parse(skeleton)
     head, units = _units(items)
     # 알려 주는 장수에는 따라 하지 않는 첫 사진도 센다(참고 글 실제 장수)

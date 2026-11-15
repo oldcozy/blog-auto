@@ -5,13 +5,28 @@ export type Photo = {
   note: string; // 올릴 때 적은 사진별 한 줄 메모
   width: number;
   height: number;
-  url: string;
+  url: string; // 얼굴 가리기를 켜면 모자이크 사진 주소(바뀌면 ?v= 가 달라진다)
+  blur_faces: boolean; // 얼굴 가리기(미세 모자이크) 켬
+  faces_found: number | null; // 모자이크를 만들 때 찾은 얼굴 수. 아직 안 만들었으면 null
 };
 
 export type PostStatus = "queued" | "generating" | "draft" | "failed" | "approved" | "published";
 
-/** naver: 네이버 감성(가운데 짧은 줄, 이모지, 강조 문장) · plain: 담백하게 · review: 맛집 리뷰형 */
-export type DecorStyle = "naver" | "plain" | "review" | `ref:${number}` | "ref:auto";
+/**
+ * naver: 네이버 감성(가운데 짧은 줄, 이모지, 강조 문장) · plain: 담백하게 · review: 맛집 리뷰형
+ * ref:<id> 참고 글 하나 · ref:<id>,<id>,... 참고 글 여러 개(2~5개) 중 글마다 하나 · ref:auto 예전 "참고 글 돌아가며"(새로 고를 수 없음)
+ */
+export type DecorStyle = "naver" | "plain" | "review" | `ref:${string}`;
+
+/** 컨셉에서 고른 참고 글 id 목록. 참고 글 컨셉이 아니거나 ref:auto면 빈 목록. */
+export function refIds(style: string): number[] {
+  if (!style.startsWith("ref:") || style === "ref:auto") return [];
+  return style
+    .slice(4)
+    .split(",")
+    .map(Number)
+    .filter((id) => Number.isInteger(id) && id > 0);
+}
 
 /** 참고 블로그 글의 구성 뼈대(문장은 저장하지 않음). 컨셉 "ref:<id>"로 고른다. */
 export type Reference = {
@@ -29,6 +44,7 @@ export type Post = {
   impression: string;
   highlights: string;
   direction: string;
+  extra_request: string; // 기타 요청(선택). AI에게 함께 전하는 자유 요청
   decor_style: DecorStyle;
   // 가게 정보(선택). 본문의 [가게정보] 자리에 정보 상자로 들어간다
   store_name: string;
@@ -97,7 +113,7 @@ export const RATING_FIELDS = [
   ["rating_access", "접근성"],
 ] as const;
 
-export type Memo = Pick<Post, "place" | "impression" | "highlights" | "direction"> & Decor;
+export type Memo = Pick<Post, "place" | "impression" | "highlights" | "direction" | "extra_request"> & Decor;
 
 export type StyleSample = {
   id: number;
@@ -191,6 +207,7 @@ const FIELD_LABEL: Record<string, string> = {
   impression: "한 줄 감상",
   highlights: "강조할 점",
   direction: "글 방향",
+  extra_request: "기타 요청",
   store_name: "가게 이름",
   store_address: "주소",
   store_phone: "전화번호",
@@ -334,6 +351,9 @@ export const api = {
     request<Post>(`/posts/${id}/regenerate`, json("POST", { ...(memo ?? {}), base_updated_at: base })),
   revise: (id: number, instruction: string, target = "", base?: string) =>
     request<Post>(`/posts/${id}/revise`, json("POST", { instruction, target, base_updated_at: base })),
+  /** 사진 얼굴 가리기 켜고 끄기. 켜면 서버가 그때 모자이크를 만든다. */
+  setPhotoBlur: (id: number, photoId: number, blurFaces: boolean) =>
+    request<Photo>(`/posts/${id}/photos/${photoId}`, json("PATCH", { blur_faces: blurFaces })),
   undo: (id: number) => request<Post>(`/posts/${id}/undo`, json("POST")),
   listVersions: (id: number) => request<VersionSummary[]>(`/posts/${id}/versions`, { cache: "no-store" }),
   getVersion: (id: number, vid: number) => request<Version>(`/posts/${id}/versions/${vid}`, { cache: "no-store" }),

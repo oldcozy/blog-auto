@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from app.ai.base import CollectionDraft, CollectionRequest, Draft, Memo, Revision, finish_collection
+from app.ai.base import CollectionDraft, CollectionRequest, Draft, Memo, Revision, finish_collection, title_region
 
 
 class FakeProvider:
@@ -14,8 +14,11 @@ class FakeProvider:
             parts = _basic_body(memo, subject, len(photos), naver=memo.decor_style != "plain")
         if style_samples:
             parts.append(f"문체 샘플 {len(style_samples)}편을 참고했습니다.")
+        if memo.extra_request.strip():
+            # 추가 요청이 제공자까지 전달되는지 확인할 수 있게 그대로 남긴다
+            parts.append(f"(추가 요청: {memo.extra_request.strip()})")
         return Draft(
-            title=f"{subject} 기록",
+            title=_title(memo, subject),
             body="\n\n".join(parts),
             tags=["테스트", "초안"],
             # 사진별 메모가 있으면 그대로 설명으로 써서 메모가 제공자까지 전달되는지 확인할 수 있게 한다
@@ -84,8 +87,15 @@ def _review_body(memo: Memo, subject: str, photo_count: int) -> list[str]:
     parts.append("솔직한 총평 문단이에요.")
     if memo.ratings.items():
         parts.append(_rating_block(memo))
-    parts += ["---", "[해시태그]"]
     return parts
+
+
+def _title(memo: Memo, subject: str) -> str:
+    """실제 제공자와 같은 `장소 | 문구` 형식. 장소는 지역 + 가게 이름(없으면 장소)."""
+    name = memo.store.name.strip() or subject
+    region = title_region(memo.store.address)
+    place = f"{region} {name}" if region and region not in name else name
+    return f"{place} | 가짜 제공자 초안 솔직후기"
 
 
 def _rating_block(memo: Memo) -> str:

@@ -11,6 +11,11 @@ def _as_utc_iso(value: datetime) -> str:
     return value.isoformat()
 
 
+def photo_url(photo_id: int, blur_faces: bool) -> str:
+    """사진 주소. 모자이크를 켜고 끄면 주소가 바뀌어 브라우저 캐시에 남은 다른 쪽 사진이 보이지 않는다."""
+    return f"/api/photos/{photo_id}?v=blur" if blur_faces else f"/api/photos/{photo_id}"
+
+
 class PhotoOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -20,11 +25,16 @@ class PhotoOut(BaseModel):
     note: str
     width: int
     height: int
+    blur_faces: bool = False
+    faces_found: int | None = None  # 모자이크를 만들 때 찾은 얼굴 수. 아직 안 만들었으면 null, 0이면 못 찾음
 
     @computed_field
     @property
     def url(self) -> str:
-        return f"/api/photos/{self.id}"
+        return photo_url(self.id, self.blur_faces)
+
+
+MAX_EXTRA_REQUEST_CHARS = 1000  # 기타 추가 요청 최대 글자 수
 
 
 class PostOut(BaseModel):
@@ -38,6 +48,7 @@ class PostOut(BaseModel):
     direction: str
     decor_style: str
     reference_title: str
+    extra_request: str
     store_name: str
     store_address: str
     store_phone: str
@@ -78,6 +89,7 @@ class PostUpdate(BaseModel):
     title: str | None = Field(None, max_length=300)  # posts.title 길이
     body: str | None = None
     tags: list[str] | None = None
+    extra_request: str | None = Field(None, max_length=MAX_EXTRA_REQUEST_CHARS)
     base_updated_at: str | None = Field(None, max_length=64)
 
 
@@ -100,7 +112,10 @@ class MemoUpdate(BaseModel):
     impression: str | None = None
     highlights: str | None = None
     direction: str | None = None
-    decor_style: str | None = Field(None, pattern=r"^(naver|plain|review|ref:(auto|\d{1,9}))$")
+    # naver | plain | review | ref:<id> | ref:<id>,<id>,...(2~5개, 중복 없음) | ref:auto.
+    # 정규식 ^(naver|plain|review|ref:(auto|\d{1,9}(,\d{1,9}){0,4}))$ + 중복 검사는 아래 _decor_style(한국어 오류 문구)
+    decor_style: str | None = Field(None, max_length=60)
+    extra_request: str | None = Field(None, max_length=MAX_EXTRA_REQUEST_CHARS)
     store_name: str | None = Field(None, max_length=200)
     store_address: str | None = Field(None, max_length=300)
     store_phone: str | None = Field(None, max_length=50)
@@ -112,6 +127,15 @@ class MemoUpdate(BaseModel):
     rating_mood: int | None = Field(None, ge=0, le=5)
     rating_access: int | None = Field(None, ge=0, le=5)
     base_updated_at: str | None = Field(None, max_length=64)
+
+    @field_validator("decor_style")
+    @classmethod
+    def _decor_style(cls, value: str | None) -> str | None:
+        from app.models import DECOR_STYLE_ERROR, is_valid_decor_style
+
+        if value is not None and not is_valid_decor_style(value):
+            raise ValueError(DECOR_STYLE_ERROR)
+        return value
 
 
 class RestoreIn(BaseModel):
@@ -375,7 +399,7 @@ class CollectionOut(BaseModel):
                     rating_taste=item.post.rating_taste,
                     store_address=item.post.store_address,
                     photos=[
-                        CollectionPhotoOut(id=p.id, url=f"/api/photos/{p.id}", note=p.note or "")
+                        CollectionPhotoOut(id=p.id, url=photo_url(p.id, bool(p.blur_faces)), note=p.note or "")
                         for p in item.post.photos
                     ],
                 )
@@ -439,3 +463,12 @@ class InstaBrandOut(BaseModel):
     next_issue: int
     fixed_hashtags: list[str]
     caption_footer: str
+
+
+# ---- 사진 하나 고치기 (docs/tasks/post-options.md 3번) ----
+
+
+class PhotoUpdate(BaseModel):
+    """PATCH /api/posts/{id}/photos/{photo_id}. 켜면 그때 모자이크 파일을 만든다(이미 있으면 재사용)."""
+
+    blur_faces: bool

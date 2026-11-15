@@ -6,11 +6,10 @@
 import logging
 import threading
 import time
-from pathlib import Path
 
 from sqlalchemy import func, select, update
 
-from app import models, worker_state
+from app import images, models, worker_state
 from app.ai import (
     AIAuthError,
     AIError,
@@ -25,7 +24,7 @@ from app.ai import (
     StoreInfo,
     get_provider,
 )
-from app.ai.base import finish_collection, plain_body
+from app.ai.base import finish_collection, fix_title, plain_body, strip_hashtag_marker
 from app.cards import short_area
 from app.config import get_settings
 from app.db import SessionLocal, init_db
@@ -82,23 +81,27 @@ REFERENCE_TITLE_MAX = 200  # posts.reference_title 길이
 
 
 def _pick_reference(session, decor_style: str, current_title: str, log: dict) -> models.ReferenceStyle | None:
-    """컨셉이 참고 블로그(ref:<id> / ref:auto)면 쓸 참고 글을 고른다. 없으면 None(기본 꾸미기로 씀).
+    """컨셉이 참고 블로그(ref:<id> / ref:<id>,<id>,... / ref:auto)면 쓸 참고 글을 고른다.
+    없으면 None(기본 꾸미기로 씀).
 
-    ref:auto에서 current_title(수정 요청 때 지금 초안이 따른 참고 글)이 주어지면 같은 글을 다시 쓴다.
+    여러 개(또는 auto, 곧 전부) 중에서는 남아 있는 글 하나를 무작위로 고른다. 글마다 다른 참고 글을 써서
+    글들이 비슷해지지 않게 하려는 것. current_title(수정 요청 때 지금 초안이 따른 참고 글)이 후보에 있으면 그 글을 다시 쓴다.
     """
     if not decor_style.startswith("ref:"):
         return None
+    spec = decor_style.split(":", 1)[1]
+    ids = [int(part) for part in spec.split(",") if part.strip().isdigit()]
     ref = None
-    if decor_style == models.REF_AUTO:
+    if len(ids) == 1:
+        ref = session.get(models.ReferenceStyle, ids[0])
+    elif ids or spec == "auto":
+        pool = select(models.ReferenceStyle)
+        if ids:
+            pool = pool.where(models.ReferenceStyle.id.in_(ids))
         if current_title:
-            ref = session.scalars(
-                select(models.ReferenceStyle).where(models.ReferenceStyle.title == current_title).limit(1)
-            ).first()
+            ref = session.scalars(pool.where(models.ReferenceStyle.title == current_title).limit(1)).first()
         if ref is None:
-            # 글마다 다른 참고 글을 써서 글들이 비슷해지지 않게 한다
-            ref = session.scalars(select(models.ReferenceStyle).order_by(func.random()).limit(1)).first()
-    else:
-        ref = session.get(models.ReferenceStyle, int(decor_style.split(":", 1)[1]))
+            ref = session.scalars(pool.order_by(func.random()).limit(1)).first()
     if ref is None:
         logger.warning("reference not found, using default decoration", extra=log)
         return None
@@ -199,11 +202,13 @@ def process_post() -> bool:
                 post.store_transit, post.store_parking,
             ),
             ratings=Ratings(post.rating_taste, post.rating_value, post.rating_mood, post.rating_access),
+            extra_request=post.extra_request or "",
         )
         ref = _pick_reference(session, post.decor_style, post.reference_title if post.revision_instruction else "", log)
         memo.reference_skeleton = ref.skeleton if ref else ""
         ref_title = (ref.title if ref else "")[:REFERENCE_TITLE_MAX]
-        photo_paths = [Path(settings.upload_dir) / photo.filename for photo in post.photos]
+        # 얼굴 모자이크를 켠 사진은 모자이크 파일을 보낸다(앱의 다른 곳과 같은 사진)
+        photo_paths = [images.display_path(photo) for photo in post.photos]
         style_samples = list(session.scalars(select(models.StyleSample.body).order_by(models.StyleSample.id)))
         revision = (
             Revision(
@@ -214,6 +219,8 @@ def process_post() -> bool:
             if post.revision_instruction
             else None
         )
+        # display_path가 모자이크를 새로 만들었으면 찾은 얼굴 수(faces_found)를 남긴다
+        session.commit()
     if revision:
         log["stage"] = "revise"
 
@@ -264,11 +271,12 @@ def process_post() -> bool:
                 _finish_revision(post, models.DRAFT, "고칠 부분을 본문에서 찾지 못해 반영하지 못했습니다. 다시 요청해 주세요.")
                 logger.error("revision target missing", extra=log)
             else:
-                post.body = _with_all_photo_markers(post.body.replace(revision.target, replacement, 1), len(post.photos))
+                body = strip_hashtag_marker(post.body.replace(revision.target, strip_hashtag_marker(replacement), 1))
+                post.body = _with_all_photo_markers(body, len(post.photos))
                 _finish_revision(post, models.DRAFT, "")
         else:
-            post.title = draft.title
-            post.body = _with_all_photo_markers(draft.body, len(post.photos))
+            post.title = fix_title(draft.title, memo)
+            post.body = _with_all_photo_markers(strip_hashtag_marker(draft.body), len(post.photos))
             post.reference_title = ref_title
             post.tags = draft.tags
             if len(draft.captions) == len(post.photos):

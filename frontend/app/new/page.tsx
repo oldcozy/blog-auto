@@ -21,7 +21,7 @@ import { shrinkPhotos } from "@/lib/photoPrep";
 import { useLeaveGuard } from "@/lib/useLeaveGuard";
 
 const MAX_PHOTOS = 20;
-const EMPTY_MEMO: MemoFields = { place: "", impression: "", highlights: "", direction: "" };
+const EMPTY_MEMO: MemoFields = { place: "", impression: "", highlights: "", direction: "", extra_request: "" };
 const SAVE_DELAY_MS = 500;
 
 type Progress = { kind: "prep"; done: number; total: number } | { kind: "upload"; ratio: number };
@@ -80,7 +80,7 @@ export default function NewPost() {
       saved_at: Date.now(),
       memo,
       decor,
-      photos: photos.map((photo) => ({ key: photo.key, note: photo.note, name: photo.file.name })),
+      photos: photos.map((photo) => ({ key: photo.key, note: photo.note, name: photo.file.name, blur_faces: photo.blurFaces })),
     });
     void prunePhotos(photos.map((photo) => photo.key));
   }, []);
@@ -125,7 +125,7 @@ export default function NewPost() {
     const files = await loadPhotos(offer.photos.map((photo) => photo.key));
     const restored = offer.photos
       .filter((photo) => files.has(photo.key))
-      .map((photo) => ({ key: photo.key, file: files.get(photo.key)!, note: photo.note ?? "" }));
+      .map((photo) => ({ key: photo.key, file: files.get(photo.key)!, note: photo.note ?? "", blurFaces: photo.blur_faces === true }));
     nextKey.current = Math.max(0, ...offer.photos.map((photo) => photo.key)) + 1;
     setMemo({ ...EMPTY_MEMO, ...offer.memo });
     setDecor({ ...EMPTY_DECOR, ...offer.decor });
@@ -163,7 +163,7 @@ export default function NewPost() {
     const files = Array.from(event.target.files ?? []);
     event.target.value = ""; // 같은 사진을 뺐다가 다시 고를 수 있게 비운다
     if (files.length === 0) return;
-    const added = files.map((file) => ({ key: nextKey.current++, file, note: "" }));
+    const added = files.map((file) => ({ key: nextKey.current++, file, note: "", blurFaces: false }));
     setPhotos((current) => [...current, ...added]);
     void savePhotos(added).then((ok) => {
       if (!ok) setPhotoStoreFailed(true);
@@ -189,6 +189,7 @@ export default function NewPost() {
       photos.forEach((photo, index) => {
         form.append("photos", files[index]);
         form.append("notes", photo.note.trim());
+        form.append("blur_faces", photo.blurFaces ? "1" : "0");
       });
       Object.entries(decor).forEach(([field, value]) => form.append(field, String(value).trim()));
 
@@ -266,7 +267,7 @@ export default function NewPost() {
                 {photos.length}/{MAX_PHOTOS}장
               </span>
             </div>
-            <p className="card-sub">목록 순서대로 글에 들어가요. 사진 옆 메모는 그 사진 부분의 글 내용이 돼요.</p>
+            <p className="card-sub">목록 순서대로 글에 들어가요. 사진 옆 메모는 그 사진 부분의 글 내용이 돼요. 사람 얼굴이 나온 사진은 &quot;얼굴 가리기&quot;를 켜면 얼굴만 살짝 모자이크해요.</p>
             <label htmlFor="photos" className="sr-only">
               사진 고르기
             </label>
@@ -334,6 +335,21 @@ export default function NewPost() {
               <span className="hint">길이나 분위기 요청. 예: 분위기 위주로 짧게</span>
             </label>
             <input id="direction" name="direction" type="text" value={memo.direction} onChange={setField("direction")} disabled={submitting} />
+
+            <label htmlFor="extra_request">
+              기타 요청
+              <span className="hint">{MEMO_HINTS.extra_request.hint}</span>
+            </label>
+            <textarea
+              id="extra_request"
+              name="extra_request"
+              rows={2}
+              maxLength={1000}
+              placeholder={MEMO_HINTS.extra_request.placeholder}
+              value={memo.extra_request}
+              onChange={setField("extra_request")}
+              disabled={submitting}
+            />
 
             {memoTooShort && (
               <p className="notice" role="status">

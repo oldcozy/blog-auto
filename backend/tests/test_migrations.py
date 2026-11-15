@@ -324,3 +324,46 @@ def test_insta_brand_migration_upgrades_and_downgrades(tmp_path: Path):
     with engine.connect() as conn:
         assert conn.execute(text("SELECT title FROM collections WHERE id = 1")).scalar_one() == "옛 모음"
         assert conn.execute(text("SELECT post_id FROM collection_items WHERE id = 1")).scalar_one() == 1
+
+
+def test_post_options_migration_upgrades_and_downgrades(tmp_path: Path):
+    """0012: posts.extra_request, photos.blur_faces/faces_found 추가, decor_style 길이 60. 되돌리면 긴 컨셉은 첫 참고 글로."""
+    engine = create_engine(f"sqlite:///{tmp_path / 'options.db'}")
+    config = Config(str(ALEMBIC_INI))
+    config.attributes["from_app"] = True
+
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.upgrade(config, "0011")
+        conn.execute(
+            text(
+                "INSERT INTO posts (id, status, place, impression, highlights, direction, title, body, tags, error,"
+                " created_at, updated_at) VALUES (1, 'draft', '', '', '', '', '옛 글', '', '[]', '',"
+                " '2026-11-01 00:00:00', '2026-11-01 00:00:00')"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO photos (id, post_id, position, filename, original_name, width, height, caption)"
+                " VALUES (1, 1, 1, '1/1.jpg', 'a.jpg', 10, 10, '')"
+            )
+        )
+
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.upgrade(config, "0012")
+    with engine.begin() as conn:
+        assert conn.execute(text("SELECT extra_request, decor_style FROM posts WHERE id = 1")).one() == ("", "naver")
+        row = conn.execute(text("SELECT blur_faces, faces_found FROM photos WHERE id = 1")).one()
+        assert (bool(row[0]), row[1]) == (False, None)
+        conn.execute(text("UPDATE posts SET decor_style = 'ref:123456789,23,4' WHERE id = 1"))
+    columns = {column["name"]: column for column in inspect(engine).get_columns("posts")}
+    assert columns["decor_style"]["type"].length == 60
+
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.downgrade(config, "0011")
+    assert "extra_request" not in {column["name"] for column in inspect(engine).get_columns("posts")}
+    assert not {"blur_faces", "faces_found"} & _photo_columns(engine)
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT title, decor_style FROM posts WHERE id = 1")).one() == ("옛 글", "ref:123456789")

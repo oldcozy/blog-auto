@@ -31,6 +31,9 @@ class Settings(BaseSettings):
     # 사진 전처리: 긴 변을 이 픽셀 수 이하로 줄인다
     max_image_px: int = 1600
 
+    # 얼굴 모자이크용 YuNet 모델(ONNX). Docker 이미지에 들어 있다. 파일이 없으면 OpenCV의 Haar cascade로 찾는다
+    face_model_path: str = "/opt/models/face_detection_yunet_2023mar.onnx"
+
     # AI 제공자: codex | fake
     ai_provider: str = "codex"
     codex_bin: str = "codex"

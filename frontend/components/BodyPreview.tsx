@@ -2,7 +2,8 @@ import { RATING_FIELDS, type Decor, type Photo } from "@/lib/api";
 
 /*
  * 본문 표시 형식 (AI 지시문 backend/app/ai/base.py 의 FORMAT_RULES 와 맞춘다)
- *   블록: ## 소제목 · [사진N] · [가게정보] · [지도] · [해시태그] · > 강조 문장 · ---
+ *   블록: ## 소제목 · [사진N] · [가게정보] · [지도] · > 강조 문장 · ---
+ *         [해시태그] 는 예전 글에만 있다. 태그는 따로 복사하므로 미리보기·서식 복사·글자 복사 모두에서 뺀다
  *         :::center ~ ::: (가운데 짧은 줄) · :::title ~ ::: (제목 블록) · :::rating ~ ::: (별점, "항목: 이유")
  *   문장 안: **굵게** · ==형광펜== · {파랑:…} {분홍:…} {보라:…} {회색:…}
  * 블록은 빈 줄로 나눈다. 미리보기와 서식 복사는 같은 HTML(blockHtml)을 쓰고, 글자 복사는 bodyForPaste를 쓴다.
@@ -106,7 +107,8 @@ const stripInline = (text: string) =>
     .replace(/==(.+?)==/g, "$1")
     .replace(COLOR_PATTERN, "$2");
 
-type StoreItem = [label: string, values: string[]];
+/** inline: 값을 항목 이름과 같은 줄에(전화번호, 주차). 아니면 값을 다음 문단에(위치, 찾아가는 길, 영업시간). */
+type StoreItem = [label: string, values: string[], inline: boolean];
 
 /** 띄어쓰기·문장부호 차이만 있는 같은 값인지 비교할 때 쓴다. */
 const sameText = (a: string, b: string) => {
@@ -117,15 +119,15 @@ const sameText = (a: string, b: string) => {
 function storeItems(ctx: BodyContext): StoreItem[] {
   // "찾아가는 길"에 주소를 그대로 다시 적었으면 같은 줄이 두 번 나오지 않게 뺀다(미리보기·서식 복사·글자 복사 공통)
   const transit = sameText(ctx.store_transit, ctx.store_address) ? "" : ctx.store_transit;
-  const items: [string, string][] = [
-    ["위치", ctx.store_address],
-    ["찾아가는 길", transit],
-    ["영업시간", ctx.store_hours],
-    ["전화번호", ctx.store_phone],
-    ["주차", ctx.store_parking],
+  const items: [string, string, boolean][] = [
+    ["📍위치", ctx.store_address, false],
+    ["📍찾아가는 길", transit, false],
+    ["⏰영업시간", ctx.store_hours, false],
+    ["📞전화번호", ctx.store_phone, true],
+    ["🅿️주차", ctx.store_parking, true],
   ];
   return items
-    .map(([label, value]) => [label, value.split("\n").map((l) => l.trim()).filter(Boolean)] as StoreItem)
+    .map(([label, value, inline]) => [label, value.split("\n").map((l) => l.trim()).filter(Boolean), inline] as StoreItem)
     .filter(([, values]) => values.length > 0);
 }
 
@@ -143,7 +145,6 @@ function ratingRows(lines: string[], ctx: BodyContext): [label: string, score: n
 }
 
 const stars = (score: number) => "⭐".repeat(score);
-const hashtags = (ctx: BodyContext) => ctx.tags.map((tag) => `#${tag.replace(/\s+/g, "")}`).join(" ");
 
 // 서식. 글씨 크기는 모든 글자에 직접 준다. 안 주면 네이버 에디터가 붙여넣는 커서 위치의 크기를 따라가서
 // 소제목과 본문 크기가 같아지거나 정보 블록이 본문보다 작아진다. 크기는 에디터의 단계(13, 15, 16, 19, 24 …) 중에서 고른다.
@@ -155,7 +156,6 @@ const STYLE = {
   subtitle: "font-size:16px;font-weight:bold;color:#999999",
   storeBox: "border-left:4px solid #555;padding:4px 0 4px 16px",
   storeName: "font-size:19px;font-weight:bold",
-  storeLabel: "font-size:16px;font-weight:bold;color:#0076c8",
   center: "text-align:center",
   quote: "font-size:24px;color:#555",
 };
@@ -163,19 +163,28 @@ const STYLE = {
 const span = (style: string, html: string) => `<span style="${style}">${html}</span>`;
 const sized = (html: string) => span(STYLE.text, html);
 
+/**
+ * 가게 정보 상자의 문단들(각 문단은 줄 목록). 문단 사이에는 빈 줄이 들어간다.
+ *   📍위치 : / (빈 줄) / 주소 / (빈 줄) / … / 📞전화번호 : 0507-… / (빈 줄) / 🅿️주차 : …
+ * 위치·찾아가는 길·영업시간은 값을 다음 문단에(영업시간 여러 줄은 줄 유지), 전화·주차는 같은 줄에.
+ */
+function storeParagraphs(ctx: BodyContext): string[][] {
+  return storeItems(ctx).flatMap(([label, values, inline]) =>
+    inline ? [[`${label} : ${values.join(" / ")}`]] : [[`${label} : `], values],
+  );
+}
+
+/** 문단 사이 빈 줄. 네이버 에디터에 붙여도 빈 줄이 남는 모양(bodyAsHtml과 같다). */
+const BLANK = "<p><br></p>";
+
 function storeHtml(ctx: BodyContext, review: boolean): string {
   const name = ctx.store_name.trim();
-  if (review) {
-    // 맛집 리뷰형: 가게 이름은 :::title 블록이 맡고, 여기는 파란 항목명과 값을 가운데로 쌓는다
-    return storeItems(ctx)
-      .map(([label, values]) => `<p style="${STYLE.center}"><b>${span(STYLE.storeLabel, escapeHtml(label))}</b><br>${sized(values.map(escapeHtml).join("<br>"))}</p>`)
-      .join("");
-  }
-  const title = name ? `<p><b>${span(STYLE.storeName, escapeHtml(name))}</b></p>` : "";
-  const rows = storeItems(ctx)
-    .map(([label, values]) => `<p>${sized(`${escapeHtml(label)} : ${values.map(escapeHtml).join("<br>")}`)}</p>`)
-    .join("");
-  return `<div style="${STYLE.storeBox}">${title}${rows}</div>`;
+  const p = (html: string) => (review ? `<p style="${STYLE.center}">${html}</p>` : `<p>${html}</p>`);
+  const rows = storeParagraphs(ctx).map((lines) => p(sized(lines.map(escapeHtml).join("<br>"))));
+  // 맛집 리뷰형: 가게 이름은 :::title 블록이 맡고, 항목을 가운데로 쌓는다
+  if (review) return rows.join(BLANK);
+  const title = name ? [`<p><b>${span(STYLE.storeName, escapeHtml(name))}</b></p>`] : [];
+  return `<div style="${STYLE.storeBox}">${[...title, ...rows].join(BLANK)}</div>`;
 }
 
 /** 블록 하나의 HTML. 사진은 붙여넣기용 자리 표시 "(사진 N)"이 된다. 그릴 것이 없으면 빈 문자열. */
@@ -192,7 +201,7 @@ function blockHtml(block: Block, ctx: BodyContext): string {
     case "map":
       return ctx.store_address.trim() ? p(span(STYLE.small, "(지도: 네이버 글쓰기의 '장소' 버튼으로 추가)")) : "";
     case "hashtags":
-      return ctx.tags.length ? p(sized(escapeHtml(hashtags(ctx)))) : "";
+      return ""; // 태그는 따로 복사한다(예전 글의 [해시태그] 줄)
     case "center":
       return `<p style="${STYLE.center}">${sized(block.lines.map(inlineHtml).join("<br>"))}</p>`;
     case "title": {
@@ -253,7 +262,6 @@ export function BodyPreview({ body, photos, ctx }: { body: string; photos: Photo
  * 블록 사이에는 빈 줄(<p><br></p>)을 하나씩 넣는다. 소제목 바로 뒤에는 넣지 않는다.
  */
 export function bodyAsHtml(body: string, ctx: BodyContext): string {
-  const BLANK = "<p><br></p>";
   let html = "";
   let afterHeading = false;
   parseBody(body).forEach((block) => {
@@ -277,13 +285,13 @@ export function bodyForPaste(body: string, ctx: BodyContext): string {
           return `(사진 ${block.position})`;
         case "store":
           if (!hasStore(ctx)) return "";
-          return [ctx.store_name.trim(), ...storeItems(ctx).map(([label, values]) => `${label} : ${values.join(" / ")}`)]
+          return [ctx.store_name.trim(), ...storeParagraphs(ctx).map((lines) => lines.join("\n"))]
             .filter(Boolean)
-            .join("\n");
+            .join("\n\n");
         case "map":
           return ctx.store_address.trim() ? "(지도: 네이버 글쓰기의 '장소' 버튼으로 추가)" : "";
         case "hashtags":
-          return hashtags(ctx);
+          return ""; // 태그는 따로 복사한다
         case "center":
         case "title":
           return block.lines.map(stripInline).join("\n");

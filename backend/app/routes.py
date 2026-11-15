@@ -18,7 +18,7 @@ from app.config import get_settings
 from app.cover import STYLES as COVER_STYLES
 from app.cover import CoverError, CoverFontError, create_cover
 from app.db import check_db, get_session
-from app.images import InvalidImage, process_image
+from app.images import FaceBlurError, InvalidImage, display_path, ensure_blurred, process_image
 from app.schemas import (
     CardRenderIn,
     CollectionCreate,
@@ -28,6 +28,8 @@ from app.schemas import (
     InstaBrandIn,
     InstaBrandOut,
     MemoUpdate,
+    PhotoOut,
+    PhotoUpdate,
     PostOut,
     PostUpdate,
     ReferenceIn,
@@ -44,6 +46,7 @@ from app.schemas import MAX_MENU_PHOTOS
 MAX_PHOTOS = 20
 MAX_PHOTO_BYTES = 25 * 1024 * 1024
 MAX_PHOTO_NOTE_CHARS = 300
+MAX_EXTRA_REQUEST_CHARS = 1000
 MAX_STYLE_SAMPLES = 5
 MIN_STYLE_SAMPLE_CHARS = 100
 
@@ -174,6 +177,8 @@ def create_post(
     direction: str = Form(""),
     notes: list[str] | None = Form(None),
     decor_style: str = Form(models.STYLE_NAVER),
+    extra_request: str = Form("", max_length=MAX_EXTRA_REQUEST_CHARS),
+    blur_faces: list[str] | None = Form(None),
     store_name: str = Form("", max_length=200),
     store_address: str = Form("", max_length=300),
     store_phone: str = Form("", max_length=50),
@@ -189,9 +194,10 @@ def create_post(
     """사진과 메모를 받아 글을 만들고 초안 생성을 대기열에 넣는다.
 
     notes는 사진별 한 줄 메모로, photos와 같은 순서·같은 개수로 보낸다. 빠지면 전부 빈 메모로 본다.
+    blur_faces는 사진별 얼굴 모자이크 여부("0"/"1")로, notes와 같은 방식이다. 빠지면 전부 끔.
     """
     if not models.is_valid_decor_style(decor_style):
-        raise HTTPException(422, f"컨셉은 {', '.join(models.DECOR_STYLES)}, ref:<번호>, ref:auto 중 하나입니다")
+        raise HTTPException(422, models.DECOR_STYLE_ERROR)
     if len(photos) > MAX_PHOTOS:
         raise HTTPException(400, f"사진은 한 번에 {MAX_PHOTOS}장까지 올릴 수 있습니다")
     if notes is None:
@@ -201,6 +207,13 @@ def create_post(
     notes = [note.strip() for note in notes]
     if any(len(note) > MAX_PHOTO_NOTE_CHARS for note in notes):
         raise HTTPException(422, f"사진별 메모는 {MAX_PHOTO_NOTE_CHARS}자까지 쓸 수 있습니다")
+    if blur_faces is None:
+        blur_faces = ["0"] * len(photos)
+    if len(blur_faces) != len(photos):
+        raise HTTPException(422, f"얼굴 모자이크 개수({len(blur_faces)})가 사진 수({len(photos)})와 다릅니다")
+    if any(flag.strip() not in ("0", "1") for flag in blur_faces):
+        raise HTTPException(422, "얼굴 모자이크는 사진마다 0 또는 1로 보내 주세요")
+    blur_flags = [flag.strip() == "1" for flag in blur_faces]
 
     post = models.Post(
         status=models.QUEUED,
@@ -209,6 +222,7 @@ def create_post(
         highlights=highlights.strip(),
         direction=direction.strip(),
         decor_style=decor_style,
+        extra_request=extra_request.strip(),
         store_name=store_name.strip(),
         store_address=store_address.strip(),
         store_phone=store_phone.strip(),
@@ -225,7 +239,7 @@ def create_post(
 
     post_dir = _upload_root() / str(post.id)
     try:
-        for position, (upload, note) in enumerate(zip(photos, notes), start=1):
+        for position, (upload, note, blur) in enumerate(zip(photos, notes, blur_flags), start=1):
             data = upload.file.read(MAX_PHOTO_BYTES + 1)
             if len(data) > MAX_PHOTO_BYTES:
                 raise HTTPException(413, f"{upload.filename}: 사진 한 장은 25MB까지 올릴 수 있습니다")
@@ -242,8 +256,15 @@ def create_post(
                     width=width,
                     height=height,
                     note=note,
+                    blur_faces=blur,
                 )
             )
+            if blur:
+                try:
+                    ensure_blurred(post.photos[-1], _upload_root())
+                except FaceBlurError as exc:
+                    logger.exception("face blur failed", extra={"job_id": post.id, "stage": "upload"})
+                    raise HTTPException(500, f"{upload.filename}: {exc}") from exc
         session.commit()
     except Exception:
         session.rollback()
@@ -268,7 +289,7 @@ def get_post(post_id: int, session: Session = Depends(get_session)) -> models.Po
 
 @router.patch("/posts/{post_id}", response_model=PostOut)
 def update_post(post_id: int, changes: PostUpdate, session: Session = Depends(get_session)) -> models.Post:
-    """초안의 제목, 본문, 태그를 고친다. 저장하면 남아 있던 오류 문구(error)도 비운다."""
+    """초안의 제목, 본문, 태그(와 기타 추가 요청)를 고친다. 저장하면 남아 있던 오류 문구(error)도 비운다."""
     post = _get_post(post_id, session, lock=True)
     _require_status(post, models.DRAFT, models.APPROVED)
     _check_not_stale(post, changes.base_updated_at)
@@ -277,6 +298,8 @@ def update_post(post_id: int, changes: PostUpdate, session: Session = Depends(ge
         for field, value in changes.model_dump(exclude_unset=True, exclude={"base_updated_at"}).items()
         if value is not None
     }
+    if "extra_request" in updates:
+        updates["extra_request"] = updates["extra_request"].strip()
     before = _content(post.title, post.body, post.tags)
     after = _content(updates.get("title", post.title), updates.get("body", post.body), updates.get("tags", post.tags))
     if after != before:
@@ -539,10 +562,54 @@ def get_photo(photo_id: int, session: Session = Depends(get_session)) -> FileRes
     photo = session.get(models.Photo, photo_id)
     if photo is None:
         raise HTTPException(404, "사진을 찾을 수 없습니다")
-    path = _upload_root() / photo.filename
-    if not path.is_file():
+    if not (_upload_root() / photo.filename).is_file():
         raise HTTPException(404, "사진 파일이 없습니다")
+    # 얼굴 모자이크가 켜져 있으면 모자이크 파일(없으면 이때 만든다). 원본은 내보내지 않는다
+    path = _photo_file(photo, session)
     return FileResponse(path, media_type="image/jpeg")
+
+
+def _photo_file(photo: models.Photo, session: Session) -> Path:
+    """보여 주거나 쓸 사진 파일(images.display_path). 모자이크를 이때 만들었으면 찾은 얼굴 수를 저장한다."""
+    if not (_upload_root() / photo.filename).is_file():
+        return _upload_root() / photo.filename  # 원본이 없으면 예전처럼(부르는 쪽이 없는 파일을 처리)
+    before = photo.faces_found
+    try:
+        path = display_path(photo, _upload_root())
+    except FaceBlurError as exc:
+        logger.exception("face blur failed", extra={"job_id": photo.post_id, "stage": "blur"})
+        raise HTTPException(500, str(exc)) from exc
+    if photo.faces_found != before:
+        session.commit()
+    return path
+
+
+@router.patch("/posts/{post_id}/photos/{photo_id}", response_model=PhotoOut)
+def update_photo(
+    post_id: int, photo_id: int, changes: PhotoUpdate, session: Session = Depends(get_session)
+) -> models.Photo:
+    """사진 하나의 얼굴 모자이크를 켜고 끈다. 켜면 그때 모자이크 파일을 만든다(이미 있으면 재사용).
+
+    끄면 원본을 쓰고 모자이크 파일은 남겨 둔다(다시 켤 때 재사용).
+    """
+    post = _get_post(post_id, session)
+    photo = session.get(models.Photo, photo_id)
+    if photo is None or photo.post_id != post.id:
+        raise HTTPException(404, "사진을 찾을 수 없습니다")
+    if changes.blur_faces:
+        if not (_upload_root() / photo.filename).is_file():
+            raise HTTPException(404, "사진 파일이 없습니다")
+        try:
+            ensure_blurred(photo, _upload_root())
+        except FaceBlurError as exc:
+            logger.exception("face blur failed", extra={"job_id": post.id, "stage": "blur"})
+            raise HTTPException(500, str(exc)) from exc
+    photo.blur_faces = changes.blur_faces
+    session.commit()
+    logger.info(
+        f"photo {photo.id} blur {'on' if photo.blur_faces else 'off'}", extra={"job_id": post.id, "stage": "blur"}
+    )
+    return photo
 
 
 class CoverRequest(BaseModel):
@@ -585,7 +652,7 @@ def make_cover(post_id: int, body: CoverRequest, session: Session = Depends(get_
     logger.info("대표 이미지 생성 시작", extra=context)
     try:
         data, used_style = create_cover(
-            [_upload_root() / photos[i].filename for i in ids], title, body.subtitle, settings.cover_font_path,
+            [_photo_file(photos[i], session) for i in ids], title, body.subtitle, settings.cover_font_path,
             style=body.style, previous_style=body.previous_style, seed=body.seed,
         )
     except CoverFontError as exc:
@@ -870,6 +937,20 @@ def _menu_labels(card_item: dict, extra_photos: list[models.Photo]) -> list[str]
     return notes if any(notes) else []
 
 
+def _card_photo(photo: models.Photo) -> Path:
+    """카드에 쓸 사진 파일. 얼굴 모자이크가 켜져 있으면 모자이크 파일(images.display_path).
+
+    원본이 없으면 예전처럼 없는 경로를 그대로 넘긴다(렌더러가 처리). 찾은 얼굴 수는 부르는 쪽 커밋에 함께 저장된다.
+    """
+    if not (_upload_root() / photo.filename).is_file():
+        return _upload_root() / photo.filename
+    try:
+        return display_path(photo, _upload_root())
+    except FaceBlurError as exc:
+        logger.exception("face blur failed", extra={"job_id": photo.post_id, "stage": "blur"})
+        raise HTTPException(500, str(exc)) from exc
+
+
 def _card_deck(collection: models.Collection, brand: dict | None = None) -> CardDeck:
     """모음을 렌더러 입력으로 바꾼다. 가게 이름, 동네, 별점은 글에 사용자가 적은 값에서 가져온다.
 
@@ -887,12 +968,12 @@ def _card_deck(collection: models.Collection, brand: dict | None = None) -> Card
         extra = [by_id[pid] for pid in (item.extra_photo_ids or []) if pid in by_id][:MAX_MENU_PHOTOS]
         stores.append(
             CardStore(
-                photo=_upload_root() / photo.filename if photo else None,
+                photo=_card_photo(photo) if photo else None,
                 name=_post_name(post),
                 area=short_area(post.store_address),
                 rating=post.rating_taste,
                 post_id=post.id,
-                extra_photos=[_upload_root() / p.filename for p in extra],
+                extra_photos=[_card_photo(p) for p in extra],
                 menu_labels=_menu_labels(card_items.get(post.id) or {}, extra),
             )
         )
