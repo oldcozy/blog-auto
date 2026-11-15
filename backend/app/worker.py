@@ -1,6 +1,6 @@
-"""백그라운드 워커: 대기 중인 글을 하나씩 꺼내 AI 초안을 만든다.
+"""백그라운드 워커: 대기 중인 글을 하나씩 꺼내 AI 초안을 만든다. 대기 글이 없으면 대기 모음의 카드 문구를 만든다.
 
-별도 큐 서버 없이 posts 테이블의 status 를 대기열로 쓴다.
+별도 큐 서버 없이 posts, collections 테이블의 status 를 대기열로 쓴다.
 """
 
 import logging
@@ -11,9 +11,25 @@ from pathlib import Path
 from sqlalchemy import func, select, update
 
 from app import models, worker_state
-from app.ai import AIAuthError, AIError, AIQuotaError, Draft, Memo, Ratings, Revision, StoreInfo, get_provider
+from app.ai import (
+    AIAuthError,
+    AIError,
+    AIQuotaError,
+    CollectionDraft,
+    CollectionRequest,
+    CollectionStore,
+    Draft,
+    Memo,
+    Ratings,
+    Revision,
+    StoreInfo,
+    get_provider,
+)
+from app.ai.base import finish_collection, plain_body
+from app.cards import short_area
 from app.config import get_settings
 from app.db import SessionLocal, init_db
+from app.insta_brand import get_brand
 from app.logging_config import setup_logging
 
 POLL_SECONDS = 3
@@ -28,14 +44,15 @@ logger = logging.getLogger("worker")
 
 
 def recover_interrupted() -> None:
-    """워커가 작성 도중 죽었던 글을 다시 대기열로 돌린다. (워커는 1개만 실행한다)"""
+    """워커가 작성 도중 죽었던 글과 모음을 다시 대기열로 돌린다. (워커는 1개만 실행한다)"""
     with SessionLocal() as session:
-        result = session.execute(
-            update(models.Post).where(models.Post.status == models.GENERATING).values(status=models.QUEUED)
-        )
+        for model, name in ((models.Post, "post"), (models.Collection, "collection")):
+            result = session.execute(
+                update(model).where(model.status == models.GENERATING).values(status=models.QUEUED)
+            )
+            if result.rowcount:
+                logger.info("requeued %d interrupted %s(s)", result.rowcount, name)
         session.commit()
-        if result.rowcount:
-            logger.info("requeued %d interrupted post(s)", result.rowcount)
 
 
 def _claim_next() -> int | None:
@@ -123,17 +140,18 @@ def _still_generating(session, post_id: int, log: dict) -> models.Post | None:
 class _Heartbeat:
     """긴 AI 호출 동안 별도 스레드에서 주기적으로 '작성 중'을 기록해 워커가 살아 있는 것으로 보이게 한다."""
 
-    def __init__(self, post_id: int):
+    def __init__(self, post_id: int | None, message: str = ""):
         self.post_id = post_id
+        self.message = message
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, name="heartbeat", daemon=True)
 
     def _run(self) -> None:
         while not self._stop.wait(BEAT_SECONDS):
-            worker_state.beat(models.WORKER_WORKING, post_id=self.post_id)
+            worker_state.beat(models.WORKER_WORKING, self.message, post_id=self.post_id)
 
     def __enter__(self) -> "_Heartbeat":
-        worker_state.beat(models.WORKER_WORKING, post_id=self.post_id)
+        worker_state.beat(models.WORKER_WORKING, self.message, post_id=self.post_id)
         self._thread.start()
         return self
 
@@ -153,7 +171,7 @@ def _pause(seconds: float, message: str) -> None:
         time.sleep(min(BEAT_SECONDS, remaining))
 
 
-def process_one() -> bool:
+def process_post() -> bool:
     """대기 글 하나를 처리한다. 처리할 글이 없으면 False."""
     post_id = _claim_next()
     if post_id is None:
@@ -264,6 +282,161 @@ def process_one() -> bool:
     elif failure is None:
         logger.info("%s finished in %.0fs", log["stage"], time.monotonic() - started, extra=log)
     return True
+
+
+def process_one() -> bool:
+    """대기 글을 먼저, 없으면 대기 모음을 하나 처리한다. 처리할 것이 없으면 False."""
+    return process_post() or process_collection()
+
+
+
+# ---------- 인스타 카드뉴스 모음 ----------
+
+def _claim_next_collection() -> int | None:
+    """가장 오래된 대기 모음을 '작성 중'으로 바꾸고 id를 돌려준다."""
+    with SessionLocal() as session:
+        collection = session.scalars(
+            select(models.Collection)
+            .where(models.Collection.status == models.QUEUED)
+            .order_by(models.Collection.id)
+            .limit(1)
+            .with_for_update(skip_locked=True)
+        ).first()
+        if collection is None:
+            return None
+        collection.status = models.GENERATING
+        session.commit()
+        return collection.id
+
+
+def _collection_request(session, collection: models.Collection) -> CollectionRequest:
+    """모음의 글들을 AI 입력으로 바꾼다. 사진은 넣지 않는다(글자만)."""
+    stores = []
+    items = session.scalars(
+        select(models.CollectionItem)
+        .where(models.CollectionItem.collection_id == collection.id)
+        .order_by(models.CollectionItem.position)
+    )
+    for item in items:
+        post = session.get(models.Post, item.post_id)
+        if post is None:
+            continue
+        stores.append(
+            CollectionStore(
+                post_id=post.id,
+                name=(post.store_name or post.place).strip(),
+                area=short_area(post.store_address),
+                impression=post.impression,
+                highlights=post.highlights,
+                photo_notes=[photo.note for photo in post.photos],
+                body=plain_body(post.body),
+                rating_taste=post.rating_taste,
+            )
+        )
+    return CollectionRequest(title=collection.title, stores=stores)
+
+
+def _collection_still_generating(session, collection_id: int, log: dict) -> models.Collection | None:
+    collection = session.get(models.Collection, collection_id, with_for_update=True, populate_existing=True)
+    if collection is None:
+        logger.info("collection deleted while generating, result dropped", extra=log)
+        return None
+    if collection.status != models.GENERATING:
+        logger.info("collection became %s while generating, result dropped", collection.status, extra=log)
+        return None
+    return collection
+
+
+def process_collection() -> bool:
+    """대기 모음 하나의 카드 문구와 캡션을 만든다. 처리할 모음이 없으면 False."""
+    collection_id = _claim_next_collection()
+    if collection_id is None:
+        return False
+
+    log = {"job_id": f"collection-{collection_id}", "stage": "collect"}
+    logger.info("collection started", extra=log)
+    started = time.monotonic()
+    with SessionLocal() as session:
+        collection = session.get(models.Collection, collection_id)
+        if collection is None:
+            return True
+        request = _collection_request(session, collection)
+
+    result: CollectionDraft | None = None
+    failure: Exception | None = None
+    if not request.stores:
+        failure = AIError("모음에 남은 글이 없어요. 글을 다시 골라 새 모음을 만들어 주세요.")
+    else:
+        with _Heartbeat(None, f"모음 {collection_id} 문구 작성 중"):
+            try:
+                result = finish_collection_draft(get_provider().collect(request), request)
+            except Exception as exc:
+                failure = exc
+
+    pause: tuple[float, str] | None = None
+    with SessionLocal() as session:
+        collection = _collection_still_generating(session, collection_id, log)
+        if collection is None:
+            return True
+        if isinstance(failure, (AIAuthError, AIQuotaError)):
+            collection.status = models.QUEUED
+            collection.error = str(failure)
+            wait = AUTH_PAUSE_SECONDS if isinstance(failure, AIAuthError) else QUOTA_PAUSE_SECONDS
+            pause = (wait, str(failure))
+            logger.warning("collect paused for %ss: %s", wait, type(failure).__name__, extra=log)
+        elif failure is not None:
+            message = _friendly(failure)
+            if collection.cards:
+                # 다시 만들기가 실패해도 지금 문구는 남긴다
+                collection.status = models.DRAFT
+                collection.error = f"문구를 다시 만들지 못했어요: {message}"
+            else:
+                collection.status = models.FAILED
+                collection.error = message
+            if isinstance(failure, AIError):
+                logger.error("collect failed: %s", failure, extra=log)
+            else:
+                logger.error("collect crashed", exc_info=failure, extra=log)
+        else:
+            caption, hashtags = apply_brand(result.caption, result.hashtags, get_brand(session))
+            collection.cards = result.cards
+            collection.caption = caption
+            collection.hashtags = hashtags
+            collection.status = models.DRAFT
+            collection.error = ""
+        session.commit()
+
+    if pause:
+        _pause(*pause)
+    elif failure is None:
+        logger.info("collect finished in %.0fs", time.monotonic() - started, extra=log)
+    return True
+
+
+BRAND_HASHTAGS_MAX = 30  # 인스타 해시태그 한도
+CAPTION_LIMIT = 2200  # 인스타 캡션 한도
+
+
+def apply_brand(caption: str, hashtags: list[str], brand: dict) -> tuple[str, list[str]]:
+    """브랜드 고정 해시태그를 AI 해시태그 앞에 합치고(중복 제거, 30개 이내),
+    캡션 끝 고정 문구가 있으면 빈 줄 하나 두고 붙인다(넘치면 AI 캡션 쪽을 줄인다)."""
+    tags: list[str] = []
+    for tag in list(brand.get("fixed_hashtags") or []) + list(hashtags or []):
+        tag = "".join(str(tag).split()).lstrip("#")
+        if tag and tag not in tags:
+            tags.append(tag)
+    caption = (caption or "").strip()
+    footer = (brand.get("caption_footer") or "").strip()
+    if footer:
+        room = max(0, CAPTION_LIMIT - len(footer) - 2)
+        caption = f"{caption[:room].rstrip()}\n\n{footer}" if caption else footer
+    return caption, tags[:BRAND_HASHTAGS_MAX]
+
+
+def finish_collection_draft(draft: CollectionDraft, request: CollectionRequest) -> CollectionDraft:
+    """어떤 제공자가 돌려주든 계약 형식과 글자 수를 한 번 더 맞춘다."""
+    raw = {"cards": draft.cards, "caption": draft.caption, "hashtags": draft.hashtags}
+    return finish_collection(raw, request)
 
 
 def main() -> None:

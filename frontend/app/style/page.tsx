@@ -2,6 +2,7 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 
+import { InstaBrandSettings } from "@/components/InstaBrandSettings";
 import { ReferenceManager } from "@/components/ReferenceManager";
 import { api, type StyleSample } from "@/lib/api";
 
@@ -63,7 +64,7 @@ export default function StylePage() {
     <main>
       <div className="page-head">
         <h1>내 문체</h1>
-        <p className="page-lead">내가 쓴 글의 말투와, 따라 하고 싶은 블로그의 꾸밈을 등록해 두는 곳이에요.</p>
+        <p className="page-lead">내가 쓴 글의 말투, 따라 하고 싶은 블로그의 꾸밈, 인스타 카드뉴스 공통 설정을 정해 두는 곳이에요.</p>
       </div>
 
       <section className="card" aria-labelledby="samples-heading">
@@ -145,6 +146,8 @@ export default function StylePage() {
       </section>
 
       <ReferenceManager />
+
+      <InstaBrandSettings />
     </main>
   );
 }

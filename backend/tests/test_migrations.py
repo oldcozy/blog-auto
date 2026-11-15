@@ -219,3 +219,108 @@ def test_post_versions_migration_upgrades_and_downgrades(tmp_path: Path):
     assert "post_versions" not in inspect(engine).get_table_names()
     with engine.connect() as conn:
         assert conn.execute(text("SELECT title FROM posts WHERE id = 1")).scalar_one() == "옛 글"
+
+
+def test_collections_migration_upgrades_and_downgrades(tmp_path: Path):
+    """0010: collections, collection_items 테이블(외래 키 CASCADE, 인덱스) 추가와 되돌리기. 기존 글은 그대로."""
+    engine = create_engine(f"sqlite:///{tmp_path / 'collections.db'}")
+    config = Config(str(ALEMBIC_INI))
+    config.attributes["from_app"] = True
+
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.upgrade(config, "0009")
+        conn.execute(
+            text(
+                "INSERT INTO posts (id, status, place, impression, highlights, direction, title, body, tags, error,"
+                " created_at, updated_at) VALUES (1, 'draft', '', '', '', '', '옛 글', '본문', '[]', '',"
+                " '2026-11-01 00:00:00', '2026-11-01 00:00:00')"
+            )
+        )
+    assert "collections" not in inspect(engine).get_table_names()
+
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.upgrade(config, "0010")
+    inspector = inspect(engine)
+    assert {column["name"] for column in inspector.get_columns("collections")} == {
+        "id", "title", "status", "error", "cards", "caption", "hashtags", "card_style", "created_at", "updated_at",
+    }
+    item_columns = {column["name"]: column for column in inspector.get_columns("collection_items")}
+    assert set(item_columns) == {"id", "collection_id", "post_id", "position", "photo_id"}
+    assert item_columns["photo_id"]["nullable"] is True
+    fks = {fk["referred_table"]: fk["options"].get("ondelete") for fk in inspector.get_foreign_keys("collection_items")}
+    assert fks == {"collections": "CASCADE", "posts": "CASCADE"}
+    assert {ix["name"] for ix in inspector.get_indexes("collection_items")} == {
+        "ix_collection_items_collection_id", "ix_collection_items_post_id",
+    }
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO collections (id, title, status, error, cards, caption, hashtags, card_style,"
+                " created_at, updated_at) VALUES (1, '모음', 'queued', '', '{}', '', '[]', '',"
+                " '2026-11-15 00:00:00', '2026-11-15 00:00:00')"
+            )
+        )
+        conn.execute(text("INSERT INTO collection_items (collection_id, post_id, position) VALUES (1, 1, 1)"))
+
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.downgrade(config, "0009")
+    tables = set(inspect(engine).get_table_names())
+    assert "collections" not in tables and "collection_items" not in tables
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT title FROM posts WHERE id = 1")).scalar_one() == "옛 글"
+
+
+def test_insta_brand_migration_upgrades_and_downgrades(tmp_path: Path):
+    """0011: insta_brand 테이블, collections.issue, collection_items.extra_photo_ids 추가와 되돌리기. 기존 모음은 그대로."""
+    engine = create_engine(f"sqlite:///{tmp_path / 'brand.db'}")
+    config = Config(str(ALEMBIC_INI))
+    config.attributes["from_app"] = True
+
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.upgrade(config, "0010")
+        conn.execute(
+            text(
+                "INSERT INTO posts (id, status, place, impression, highlights, direction, title, body, tags, error,"
+                " created_at, updated_at) VALUES (1, 'draft', '', '', '', '', '옛 글', '', '[]', '',"
+                " '2026-11-01 00:00:00', '2026-11-01 00:00:00')"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO collections (id, title, status, error, cards, caption, hashtags, card_style,"
+                " created_at, updated_at) VALUES (1, '옛 모음', 'draft', '', '{}', '', '[]', '',"
+                " '2026-11-01 00:00:00', '2026-11-01 00:00:00')"
+            )
+        )
+        conn.execute(
+            text("INSERT INTO collection_items (id, collection_id, post_id, position) VALUES (1, 1, 1, 1)")
+        )
+    assert "insta_brand" not in inspect(engine).get_table_names()
+
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.upgrade(config, "0011")
+    columns = {column["name"] for column in inspect(engine).get_columns("insta_brand")}
+    assert columns == {"id", "handle", "accent", "default_style", "next_issue", "fixed_hashtags", "caption_footer"}
+    with engine.begin() as conn:
+        assert conn.execute(text("SELECT issue FROM collections WHERE id = 1")).scalar_one() is None
+        assert conn.execute(text("SELECT extra_photo_ids FROM collection_items WHERE id = 1")).scalar_one() == "[]"
+        conn.execute(text("INSERT INTO insta_brand (id) VALUES (1)"))
+        row = conn.execute(
+            text("SELECT handle, accent, default_style, next_issue, fixed_hashtags, caption_footer FROM insta_brand")
+        ).one()
+    assert tuple(row) == ("", "#F5BA28", "magazine", 1, "[]", "")
+
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.downgrade(config, "0010")
+    assert "insta_brand" not in inspect(engine).get_table_names()
+    assert "issue" not in {column["name"] for column in inspect(engine).get_columns("collections")}
+    assert "extra_photo_ids" not in {column["name"] for column in inspect(engine).get_columns("collection_items")}
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT title FROM collections WHERE id = 1")).scalar_one() == "옛 모음"
+        assert conn.execute(text("SELECT post_id FROM collection_items WHERE id = 1")).scalar_one() == 1

@@ -14,7 +14,6 @@ import {
   api,
   EMPTY_DECOR,
   isConflict,
-  isRedirectingToLogin,
   isWorking,
   pickDecor,
   STATUS_LABEL,
@@ -27,6 +26,7 @@ import { copyText } from "@/lib/clipboard";
 import { MEMO_HINTS } from "@/lib/memo";
 import { startPolling } from "@/lib/poll";
 import { clearStash, readStash, writeStash, type EditStash } from "@/lib/storage";
+import { useLeaveGuard } from "@/lib/useLeaveGuard";
 
 const REFRESH_MS = 3000;
 /** 이보다 오래 걸리면 "평소보다 오래 걸려요"와 작성 취소 버튼을 보인다 */
@@ -185,31 +185,7 @@ export default function PostPage() {
   }, [editing, dirty, draft, editBase, id]);
 
   // 저장하지 않은 수정이 있으면 창 닫기/새로고침과 앱 안 이동 전에 묻는다
-  useEffect(() => {
-    if (!dirty) return;
-    const onBeforeUnload = (event: BeforeUnloadEvent) => {
-      if (isRedirectingToLogin()) return; // 로그인이 풀린 경우: 내용은 임시 보관돼 있다
-      event.preventDefault();
-      event.returnValue = "";
-    };
-    const onClick = (event: MouseEvent) => {
-      const anchor = (event.target as Element | null)?.closest?.("a[href]") as HTMLAnchorElement | null;
-      if (!anchor || anchor.target === "_blank" || anchor.hasAttribute("download")) return;
-      if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-      const url = new URL(anchor.href, window.location.href);
-      if (url.origin !== window.location.origin || url.pathname === window.location.pathname) return;
-      if (!window.confirm("저장하지 않은 수정이 있어요. 나가도 이 기기에 임시로 남아서 다음에 이어서 고칠 수 있어요. 나갈까요?")) {
-        event.preventDefault();
-        event.stopPropagation();
-      }
-    };
-    window.addEventListener("beforeunload", onBeforeUnload);
-    document.addEventListener("click", onClick, true);
-    return () => {
-      window.removeEventListener("beforeunload", onBeforeUnload);
-      document.removeEventListener("click", onClick, true);
-    };
-  }, [dirty]);
+  useLeaveGuard(dirty, "저장하지 않은 수정이 있어요. 나가도 이 기기에 임시로 남아서 다음에 이어서 고칠 수 있어요. 나갈까요?");
 
   /** 서버 작업을 실행하고 결과로 화면을 갱신한다. 실패하면 null. 409면 새로 불러오기 안내를 띄운다. */
   const call = useCallback(

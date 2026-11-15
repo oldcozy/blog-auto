@@ -11,7 +11,20 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from app.ai.base import AIAuthError, AIError, AIQuotaError, Draft, Memo, Revision, build_prompt, build_revise_prompt
+from app.ai.base import (
+    AIAuthError,
+    AIError,
+    AIQuotaError,
+    CollectionDraft,
+    CollectionRequest,
+    Draft,
+    Memo,
+    Revision,
+    build_collection_prompt,
+    build_prompt,
+    build_revise_prompt,
+    finish_collection,
+)
 from app.config import get_settings
 
 OUTPUT_SCHEMA = {
@@ -27,16 +40,40 @@ OUTPUT_SCHEMA = {
 }
 
 
+def _strict(properties: dict) -> dict:
+    return {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
+
+
+# 모음 카드 문구와 캡션. 글자 수 제한은 지시문으로 걸고, 넘으면 finish_collection이 자른다.
+COLLECTION_SCHEMA = _strict({
+    "cards": _strict({
+        "cover": _strict({"kicker": {"type": "string"}, "title": {"type": "string"}, "subtitle": {"type": "string"}}),
+        "items": {
+            "type": "array",
+            "items": _strict({"post_id": {"type": "integer"}, "line": {"type": "string"}, "menu": {"type": "string"}}),
+        },
+        "outro": _strict({"line": {"type": "string"}, "show": {"type": "boolean"}}),
+    }),
+    "caption": {"type": "string"},
+    "hashtags": {"type": "array", "items": {"type": "string"}},
+})
+
+
 class CodexProvider:
     def generate(self, memo: Memo, photos: list[Path], style_samples: list[str]) -> Draft:
-        return self._run(build_prompt(memo, len(photos), style_samples), photos)
+        return _to_draft(self._run(build_prompt(memo, len(photos), style_samples), photos, OUTPUT_SCHEMA))
 
     def revise(self, memo: Memo, photos: list[Path], style_samples: list[str], request: Revision) -> Draft:
         # 부분 수정은 사진을 다시 볼 필요가 적어 첨부하지 않는다(사용량 절약)
         attached = photos if request.whole else []
-        return self._run(build_revise_prompt(memo, len(photos), style_samples, request, len(attached) > 0), attached)
+        prompt = build_revise_prompt(memo, len(photos), style_samples, request, len(attached) > 0)
+        return _to_draft(self._run(prompt, attached, OUTPUT_SCHEMA))
 
-    def _run(self, prompt: str, photos: list[Path]) -> Draft:
+    def collect(self, request: CollectionRequest) -> CollectionDraft:
+        # 사진은 보내지 않는다(글자만, 사용량 절약)
+        return finish_collection(self._run(build_collection_prompt(request), [], COLLECTION_SCHEMA), request)
+
+    def _run(self, prompt: str, photos: list[Path], schema: dict = OUTPUT_SCHEMA) -> dict:
         settings = get_settings()
         exe = shutil.which(settings.codex_bin)
         if exe is None:
@@ -45,7 +82,7 @@ class CodexProvider:
         with tempfile.TemporaryDirectory() as tmp:
             schema_path = Path(tmp) / "schema.json"
             out_path = Path(tmp) / "out.json"
-            schema_path.write_text(json.dumps(OUTPUT_SCHEMA), encoding="utf-8")
+            schema_path.write_text(json.dumps(schema), encoding="utf-8")
 
             # 읽기 전용 샌드박스 + 빈 임시 폴더에서 실행해 Codex가 파일을 건드리지 못하게 한다.
             cmd = [exe, "exec", "--skip-git-repo-check", "--ephemeral", "-s", "read-only", "--color", "never"]
@@ -75,14 +112,23 @@ class CodexProvider:
 
             try:
                 data = json.loads(out_path.read_text(encoding="utf-8"))
-                return Draft(
-                    title=str(data["title"]).strip(),
-                    body=str(data["body"]).strip(),
-                    tags=[str(tag).strip().lstrip("#") for tag in data["tags"] if str(tag).strip()],
-                    captions=[str(caption).strip() for caption in data["photo_captions"]],
-                )
-            except (OSError, ValueError, KeyError, TypeError) as exc:
+            except (OSError, ValueError) as exc:
                 raise AIError(f"Codex가 보낸 결과를 읽지 못했어요. 다시 시도해 주세요. (원문: {exc})")
+            if not isinstance(data, dict):
+                raise AIError("Codex가 보낸 결과를 읽지 못했어요. 다시 시도해 주세요.")
+            return data
+
+
+def _to_draft(data: dict) -> Draft:
+    try:
+        return Draft(
+            title=str(data["title"]).strip(),
+            body=str(data["body"]).strip(),
+            tags=[str(tag).strip().lstrip("#") for tag in data["tags"] if str(tag).strip()],
+            captions=[str(caption).strip() for caption in data["photo_captions"]],
+        )
+    except (KeyError, TypeError) as exc:
+        raise AIError(f"Codex가 보낸 결과를 읽지 못했어요. 다시 시도해 주세요. (원문: {exc})")
 
 
 # Codex CLI 오류 문구. 정확한 문구는 버전마다 달라 넓게 잡는다.

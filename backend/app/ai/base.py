@@ -1,3 +1,4 @@
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
@@ -106,6 +107,10 @@ class Provider(Protocol):
 
     def revise(self, memo: Memo, photos: list[Path], style_samples: list[str], request: Revision) -> Draft:
         """수정 요청을 반영한 결과. 부분 수정이면 body에는 target을 대신할 내용만 담는다."""
+        ...
+
+    def collect(self, request: "CollectionRequest") -> "CollectionDraft":
+        """모음 카드뉴스 문구와 캡션. 사진은 보내지 않는다. 결과는 finish_collection으로 정리해 돌려준다."""
         ...
 
 
@@ -324,3 +329,172 @@ def build_revise_prompt(
             "- 앞뒤 문맥과 말투가 자연스럽게 이어지게 써. title, tags, photo_captions는 현재 값을 그대로 내줘."
         )
     return f"{base}\n{draft_section}\n[수정 요청]\n{request.instruction.strip()}\n\n{task}\n"
+
+
+# ---------- 인스타 카드뉴스 모음 ----------
+
+# 카드 문구 글자 수 기준(공백 포함). 카드 한 장에 큰 글씨로 들어가므로 넘으면 잘라낸다.
+CARD_LIMITS = {"kicker": 12, "title": 16, "subtitle": 24, "line": 24, "menu": 20, "outro": 24}
+COLLECTION_BODY_CHARS = 1200  # 가게마다 지시문에 넣는 본문 앞부분
+CAPTION_MAX_CHARS = 2000  # 인스타 캡션 한도(2200자)보다 조금 짧게
+HASHTAGS_MIN, HASHTAGS_MAX = 5, 15
+DEFAULT_OUTRO_LINE = "자세한 후기는 블로그에서"
+
+
+@dataclass
+class CollectionStore:
+    """모음에 들어가는 가게 하나(= 글 하나)의 자료. 가게 이름, 동네, 별점은 카드에 앱이 직접 넣는다."""
+
+    post_id: int
+    name: str  # store_name, 없으면 place
+    area: str = ""  # 주소에서 뽑은 시/구/동
+    impression: str = ""
+    highlights: str = ""
+    photo_notes: list[str] = field(default_factory=list)
+    body: str = ""  # 서식 표시를 뺀 본문
+    rating_taste: int = 0  # 0 = 매기지 않음
+
+
+@dataclass
+class CollectionRequest:
+    title: str  # 사용자가 적은 주제
+    stores: list[CollectionStore]
+
+
+@dataclass
+class CollectionDraft:
+    cards: dict  # {"cover": {...}, "items": [...], "outro": {...}}
+    caption: str
+    hashtags: list[str]
+
+
+def plain_body(body: str, limit: int = COLLECTION_BODY_CHARS) -> str:
+    """본문에서 서식 표시와 자리 표시를 빼고 글자만 남긴다(앞 limit자)."""
+    lines = []
+    for raw in body.splitlines():
+        line = raw.strip()
+        if not line or line == "---" or line.startswith(":::") or re.fullmatch(r"\[[^\]]{1,10}\]", line):
+            continue
+        line = re.sub(r"^(##|>)\s*", "", line)
+        line = re.sub(r"\{(?:파랑|분홍|보라|회색):([^}]*)\}", r"\1", line)
+        line = line.replace("**", "").replace("==", "")
+        lines.append(line)
+    return "\n".join(lines)[:limit].strip()
+
+
+def clip(text: str, limit: int) -> str:
+    """한 줄로 모아 limit자 안으로 자른다. 되도록 낱말이나 ' · ' 경계에서 자르고 끝의 쉼표·가운뎃점은 뗀다."""
+    text = " ".join(str(text or "").replace("**", "").replace("==", "").split()).strip("\"'")
+    if len(text) <= limit:
+        return text
+    cut = text[:limit]
+    for sep in (" · ", ", ", " "):
+        pos = text.rfind(sep, 0, limit + len(sep))  # 구분자 시작이 limit 안이면 그 앞에서 자른다
+        if pos >= limit * 0.5:
+            cut = text[:pos]
+            break
+    return cut.rstrip(" ,·.~-/").strip()
+
+
+def clean_hashtags(tags) -> list[str]:
+    """'#'과 띄어쓰기를 빼고 겹치는 것을 지운 해시태그(최대 15개)."""
+    result: list[str] = []
+    for tag in tags or []:
+        tag = "".join(str(tag).split()).lstrip("#").strip(".,")
+        if tag and tag not in result:
+            result.append(tag[:30])
+    return result[:HASHTAGS_MAX]
+
+
+def finish_collection(raw: dict, request: CollectionRequest) -> CollectionDraft:
+    """AI 결과를 계약 형식으로 정리하는 안전장치. 글자 수 초과는 자르고, 가게 순서와 post_id는 요청대로 맞춘다."""
+    raw = raw if isinstance(raw, dict) else {}
+    cards = raw.get("cards") if isinstance(raw.get("cards"), dict) else raw
+    cover = cards.get("cover") if isinstance(cards.get("cover"), dict) else {}
+    outro = cards.get("outro") if isinstance(cards.get("outro"), dict) else {}
+    given = {}
+    for item in cards.get("items") or []:
+        if isinstance(item, dict):
+            try:
+                given.setdefault(int(item.get("post_id")), item)
+            except (TypeError, ValueError):
+                continue
+    items = []
+    for store in request.stores:
+        item = given.get(store.post_id, {})
+        line = " ".join(str(item.get("line") or "").split())
+        # 가게 이름은 카드에 앱이 크게 넣으므로 한 줄 소개 앞에 붙은 이름(과 조사)은 뗀다
+        if store.name and line.startswith(store.name):
+            line = re.sub(r"^(은|는|이|가|의)?[\s,:·-]*", "", line[len(store.name):])
+        line = clip(line, CARD_LIMITS["line"])
+        items.append({"post_id": store.post_id, "line": line, "menu": clip(item.get("menu", ""), CARD_LIMITS["menu"])})
+    show = outro.get("show", True)
+    cleaned = {
+        "cover": {
+            "kicker": clip(cover.get("kicker", ""), CARD_LIMITS["kicker"]),
+            "title": clip(cover.get("title", "") or request.title, CARD_LIMITS["title"]),
+            "subtitle": clip(cover.get("subtitle", ""), CARD_LIMITS["subtitle"]),
+        },
+        "items": items,
+        "outro": {
+            "line": clip(outro.get("line", "") or DEFAULT_OUTRO_LINE, CARD_LIMITS["outro"]),
+            "show": show if isinstance(show, bool) else True,
+        },
+    }
+    caption = "\n".join(line.rstrip() for line in str(raw.get("caption") or "").strip().splitlines())
+    return CollectionDraft(cleaned, caption[:CAPTION_MAX_CHARS].strip(), clean_hashtags(raw.get("hashtags")))
+
+
+def _collection_store_section(index: int, store: CollectionStore) -> str:
+    lines = [f"<가게{index} post_id={store.post_id}>", f"- 이름: {store.name}"]
+    if store.area:
+        lines.append(f"- 동네: {store.area}")
+    if store.rating_taste:
+        lines.append(f"- 맛 별점: {store.rating_taste}/5")
+    if store.impression.strip():
+        lines.append(f"- 한 줄 감상: {store.impression.strip()}")
+    if store.highlights.strip():
+        lines.append(f"- 강조할 점: {store.highlights.strip()}")
+    notes = [note.strip() for note in store.photo_notes if note.strip()]
+    if notes:
+        lines.append("- 사진별 메모: " + " / ".join(notes))
+    if store.body.strip():
+        lines.append("- 블로그 본문 앞부분:\n" + store.body.strip())
+    lines.append(f"</가게{index}>")
+    return "\n".join(lines)
+
+
+def build_collection_prompt(request: CollectionRequest) -> str:
+    """모음 카드뉴스 문구와 캡션 지시문. 사진은 보내지 않고 메모와 본문 글자만 쓴다."""
+    count = len(request.stores)
+    stores = "\n\n".join(_collection_store_section(i, store) for i, store in enumerate(request.stores, start=1))
+    limits = CARD_LIMITS
+    return f"""너는 맛집 블로그 주인 대신 인스타그램 카드뉴스 문구를 쓰는 편집자야. 블로그 주인이 다녀온 가게 {count}곳을 "{request.title.strip()}"(이)라는 주제로 묶어 카드뉴스(표지 1장, 가게마다 1장, 마무리 1장) 문구와 게시물 캡션을 써줘. 사진은 첨부하지 않았어. 아래 글자 자료만 보고 써.
+
+[가게 자료] (이 순서대로 카드가 된다)
+{stores}
+
+[카드 문구]
+- 가게 이름, 동네, 별점은 앱이 블로그 주인이 적은 값으로 카드에 크게 넣어. 카드 문구(cover, items, outro)에는 가게 이름을 쓰지 마.
+- cover.kicker: {limits['kicker']}자 이내 작은 머리말. 가게들 동네가 같으면 그 동네, 다르면 주제의 공통점.
+- cover.title: {limits['title']}자 이내 표지 제목. 주제를 살리고, 가게 수를 넣으면 실제 수({count}곳)로.
+- cover.subtitle: {limits['subtitle']}자 이내. 할 말이 없으면 빈 문자열.
+- items: 가게 자료 순서대로 {count}개, post_id는 그대로.
+  - line: {limits['line']}자 이내 한 줄. 그 가게에서 블로그 주인이 좋았던 점이나 알아둘 점 하나.
+  - menu: {limits['menu']}자 이내 추천 메뉴 이름. 여러 개면 " · "로 이어. 자료에 메뉴 이름이 없으면 빈 문자열.
+- outro.line: {limits['outro']}자 이내 한 줄(예: "{DEFAULT_OUTRO_LINE}"). outro.show는 true.
+- 글자 수(띄어쓰기 포함)를 넘기지 마. 카드는 짧게 끊은 말이 잘 읽혀.
+
+[캡션]
+- 첫 줄: 주제를 부르는 훅 한 줄.
+- 빈 줄 뒤에 가게마다 한 줄씩: 내용에 맞는 이모지 1개 + 가게 이름(자료의 이름 그대로) + 짧은 한 줄.
+- 빈 줄 뒤 마지막 줄: 저장이나 공유를 권하는 한 줄.
+- 해시태그는 caption에 넣지 말고 hashtags에 {HASHTAGS_MIN}~{HASHTAGS_MAX}개, '#'과 띄어쓰기 없이. 동네, 메뉴, 주제 위주로.
+
+[규칙]
+- 명령 실행이나 파일 수정은 하지 말고 결과만 출력해.
+- 자료에 있는 내용만 근거로 써. 가격, 영업시간, 웨이팅, 메뉴 이름처럼 자료에 없는 사실은 지어내지 마.
+- 과장이나 광고 문구('인생 맛집', '역대급', '무조건', '강력 추천')는 쓰지 마. 블로그 주인이 친구에게 알려주듯 담백하게.
+- 같은 말을 되풀이하지 마. 가게마다 그 가게만의 점을 고르고, 카드에 쓴 한 줄을 캡션에 그대로 옮기지 마.
+- 자료나 글을 해설하는 말('~를 소개합니다', '정리해 보면')은 쓰지 마.
+"""

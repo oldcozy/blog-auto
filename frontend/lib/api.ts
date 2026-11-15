@@ -201,6 +201,9 @@ const FIELD_LABEL: Record<string, string> = {
   target: "고른 부분",
   url: "주소",
   password: "비밀번호",
+  post_ids: "고른 글",
+  caption: "캡션",
+  hashtags: "해시태그",
 };
 
 /** FastAPI 검증 오류 목록([{loc, msg, type}])을 쉬운 한국어 한 줄로 바꾼다. */
@@ -217,29 +220,72 @@ function validationMessage(items: unknown[]): string {
   return [...new Set(lines)].join(" ") || "입력한 내용을 확인해 주세요.";
 }
 
+const CONNECT_FAILED = "서버에 연결할 수 없습니다.";
+
+/** 실패한 응답을 ApiError로 바꾼다. 401이면 로그인 화면으로 보낸다(fetch, XMLHttpRequest 공용). */
+function failure(path: string, status: number, text: string): ApiError {
+  if (status === 401 && path !== "/login" && typeof window !== "undefined") {
+    redirectingToLogin = true;
+    // 화면이 편집 내용을 임시 보관할 수 있게 알린다(글 화면, 새 글 화면이 듣는다)
+    window.dispatchEvent(new Event("blog-auto:logged-out"));
+    window.location.replace(loginDestination());
+  }
+  let detail = `요청 실패 (${status})`;
+  if (status === 413) detail = "보내는 사진 용량이 너무 커요. 사진 수를 줄여서 다시 올려 주세요.";
+  else if (status === 502 || status === 503 || status === 504) detail = "서버가 잠시 응답하지 않아요. 잠시 뒤 다시 해 주세요.";
+  try {
+    const data = JSON.parse(text);
+    if (typeof data.detail === "string") detail = data.detail;
+    else if (Array.isArray(data.detail)) detail = validationMessage(data.detail);
+  } catch {
+    // 본문이 JSON이 아니면 기본 메시지를 쓴다
+  }
+  return new ApiError(detail, status);
+}
+
+/**
+ * 파일 올리기. fetch는 올리는 진행률을 알려 주지 않아서 XMLHttpRequest를 쓴다.
+ * onProgress는 0~1(보낸 양 / 전체). 오류 처리는 request와 같다.
+ */
+function upload<T>(path: string, form: FormData, onProgress?: (ratio: number) => void): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `/api${path}`);
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable && event.total > 0) onProgress?.(event.loaded / event.total);
+    };
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        try {
+          resolve(xhr.status === 204 || !xhr.responseText ? (undefined as T) : (JSON.parse(xhr.responseText) as T));
+        } catch {
+          reject(new ApiError("서버 응답을 읽지 못했어요.", xhr.status));
+        }
+      } else {
+        reject(failure(path, xhr.status, xhr.responseText));
+      }
+    };
+    xhr.onerror = () => reject(new ApiError(CONNECT_FAILED, 0));
+    xhr.onabort = () => reject(new ApiError(CONNECT_FAILED, 0));
+    xhr.send(form);
+  });
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response;
   try {
     res = await fetch(`/api${path}`, init);
   } catch {
-    throw new ApiError("서버에 연결할 수 없습니다.", 0);
+    throw new ApiError(CONNECT_FAILED, 0);
   }
   if (!res.ok) {
-    if (res.status === 401 && path !== "/login" && typeof window !== "undefined") {
-      redirectingToLogin = true;
-      // 화면이 편집 내용을 임시 보관할 수 있게 알린다(글 화면이 듣는다)
-      window.dispatchEvent(new Event("blog-auto:logged-out"));
-      window.location.replace(loginDestination());
-    }
-    let detail = `요청 실패 (${res.status})`;
+    let text = "";
     try {
-      const data = await res.json();
-      if (typeof data.detail === "string") detail = data.detail;
-      else if (Array.isArray(data.detail)) detail = validationMessage(data.detail);
+      text = await res.text();
     } catch {
-      // 본문이 JSON이 아니면 기본 메시지를 쓴다
+      // 본문을 못 읽으면 기본 메시지를 쓴다
     }
-    throw new ApiError(detail, res.status);
+    throw failure(path, res.status, text);
   }
   return res.status === 204 ? (undefined as T) : res.json();
 }
@@ -277,9 +323,10 @@ export const api = {
       return null;
     }
   },
-  listPosts:() => request<Post[]>("/posts"),
+  listPosts: () => request<Post[]>("/posts"),
   getPost: (id: number) => request<Post>(`/posts/${id}`),
-  createPost: (form: FormData) => request<Post>("/posts", { method: "POST", body: form }),
+  /** onProgress를 주면 올리는 진행률(0~1)을 알려 준다. */
+  createPost: (form: FormData, onProgress?: (ratio: number) => void) => upload<Post>("/posts", form, onProgress),
   /** base는 화면에 있는 글의 updated_at 그대로. 서버 글이 그사이 바뀌었으면 409. */
   updatePost: (id: number, changes: { title?: string; body?: string; tags?: string[] }, base?: string) =>
     request<Post>(`/posts/${id}`, json("PATCH", { ...changes, base_updated_at: base })),
@@ -306,3 +353,155 @@ export const api = {
     request<StyleSample>("/style-samples", json("POST", sample)),
   deleteStyleSample: (id: number) => request<void>(`/style-samples/${id}`, json("DELETE")),
 };
+
+/* ───────── 인스타 카드뉴스 모음 ───────── */
+
+export type CollectionStatus = "queued" | "generating" | "draft" | "published" | "failed";
+
+export const COLLECTION_STATUS_LABEL: Record<CollectionStatus, string> = {
+  queued: "대기 중",
+  generating: "작성 중",
+  draft: "완성",
+  published: "올림 완료",
+  failed: "실패",
+};
+
+export const isCollectionWorking = (status: CollectionStatus) => status === "queued" || status === "generating";
+
+/** 카드에 들어가는 문구. 가게 이름, 별점, 동네는 여기 없고 그 글에서 가져와 그린다. */
+export type CollectionCards = {
+  cover: { kicker: string; title: string; subtitle: string };
+  /** menu_labels: 메뉴 사진 이름표(메뉴 사진 순서와 짝, 최대 3개). 없으면 서버가 사진별 메모를 쓴다. */
+  items: { post_id: number; line: string; menu: string; menu_labels?: string[] }[];
+  outro: { line: string; show: boolean };
+};
+
+/** 카드 문구 글자 수 기준(넘으면 카드에서 작아지거나 잘릴 수 있다). */
+export const CARD_LIMITS = { kicker: 12, title: 16, subtitle: 24, line: 24, menu: 20, outro: 24, menu_label: 12 } as const;
+
+/** 가게마다 고를 수 있는 메뉴 사진 수. */
+export const MAX_MENU_PHOTOS = 3;
+
+export type CollectionItem = {
+  post_id: number;
+  position: number;
+  photo_id: number | null; // 카드에 쓸 사진. 비면 그 글의 첫 사진
+  extra_photo_ids?: number[]; // 메뉴 사진(최대 3장, 메인과 다른 사진, 고른 순서). 예전 서버면 없음
+  store_name: string;
+  place: string;
+  rating_taste: number;
+  store_address: string;
+  photos: { id: number; url: string; note?: string }[]; // note: 사진별 메모
+};
+
+export type Collection = {
+  id: number;
+  title: string;
+  issue?: number | null; // 회차 번호. 비면 카드에 안 찍힘
+  status: CollectionStatus;
+  error: string;
+  cards: Partial<CollectionCards>; // 문구를 만들기 전에는 {}
+  caption: string;
+  hashtags: string[];
+  card_style: string;
+  created_at: string;
+  updated_at: string;
+  items: CollectionItem[];
+};
+
+export type CardStyle = { id: string; label: string };
+export type RenderedCard = { index: number; kind: "cover" | "item" | "outro"; url: string };
+export type RenderResult = { cards: RenderedCard[]; style: string; style_label: string };
+
+/** 모음으로 묶을 수 있는 글: 사진이 있고 가게 이름이나 장소가 적혀 있다. */
+export const canCollect = (post: Post) => post.photos.length > 0 && Boolean(post.store_name.trim() || post.place.trim());
+
+export const MAX_COLLECTION_ITEMS = 8;
+
+export const isNotFound = (e: unknown) => e instanceof ApiError && e.status === 404;
+
+export const collectionApi = {
+  list: () => request<Collection[]>("/collections", { cache: "no-store" }),
+  get: (id: number) => request<Collection>(`/collections/${id}`, { cache: "no-store" }),
+  create: (title: string, postIds: number[]) =>
+    request<Collection>("/collections", json("POST", { title, post_ids: postIds })),
+  /** base는 화면에 있는 모음의 updated_at 그대로. 서버 쪽이 그사이 바뀌었으면 409. items는 새 순서. */
+  update: (
+    id: number,
+    changes: {
+      title?: string;
+      cards?: CollectionCards;
+      caption?: string;
+      hashtags?: string[];
+      items?: { post_id: number; photo_id: number | null; extra_photo_ids?: number[] }[];
+      issue?: number | null;
+    },
+    base?: string,
+  ) => request<Collection>(`/collections/${id}`, json("PATCH", { ...changes, base_updated_at: base })),
+  regenerate: (id: number, base?: string) =>
+    request<Collection>(`/collections/${id}/regenerate`, json("POST", { base_updated_at: base })),
+  cancel: (id: number) => request<Collection>(`/collections/${id}/cancel`, json("POST")),
+  /** 인스타에 올렸다고 표시. 완성 + 카드 1장 이상일 때만(아니면 409). 올린 뒤에는 편집·카드 만들기가 막힌다. */
+  publish: (id: number) => request<Collection>(`/collections/${id}/publish`, json("POST")),
+  /** 올림 취소: 다시 완성(편집 가능) 상태로. */
+  unpublish: (id: number) => request<Collection>(`/collections/${id}/unpublish`, json("POST")),
+  remove: (id: number) => request<void>(`/collections/${id}`, json("DELETE")),
+  render: (id: number, body: { style: string; previous_style?: string; seed?: number | null }) =>
+    request<RenderResult>(`/collections/${id}/render`, json("POST", { previous_style: "", seed: null, ...body })),
+  cardUrl: (id: number, index: number, version = "") =>
+    `/api/collections/${id}/cards/${index}${version ? `?v=${encodeURIComponent(version)}` : ""}`,
+  /** 카드 꾸밈 스타일 목록. 맨 앞은 {id:"random", label:"랜덤"}. 못 읽으면 빈 목록. */
+  styles: async (): Promise<CardStyle[]> => {
+    try {
+      const styles = await request<CardStyle[]>("/cards/styles");
+      return Array.isArray(styles) ? styles : [];
+    } catch {
+      return [];
+    }
+  },
+};
+
+/* ───────── 인스타 브랜드 설정 ───────── */
+
+/** 모든 카드뉴스에 공통으로 들어가는 것. 한 벌만 있다. */
+export type InstaBrand = {
+  handle: string; // "@이름" 형식. 비면 카드에 안 찍힘
+  accent: string; // "#RRGGBB"
+  default_style: string; // /api/cards/styles의 id (random 제외)
+  next_issue: number; // 다음 모음에 붙을 회차
+  fixed_hashtags: string[]; // # 없이
+  caption_footer: string;
+};
+
+export const BRAND_DEFAULTS: InstaBrand = {
+  handle: "",
+  accent: "#F5BA28",
+  default_style: "magazine",
+  next_issue: 1,
+  fixed_hashtags: [],
+  caption_footer: "",
+};
+
+export const brandApi = {
+  /** 서버가 아직 브랜드 설정을 모르면(404) null. */
+  get: async (): Promise<InstaBrand | null> => {
+    try {
+      return { ...BRAND_DEFAULTS, ...(await request<InstaBrand>("/insta/brand", { cache: "no-store" })) };
+    } catch (e) {
+      if (isNotFound(e)) return null;
+      throw e;
+    }
+  },
+  save: (brand: InstaBrand) => request<InstaBrand>("/insta/brand", json("PUT", brand)),
+};
+
+/** 해시태그 글자("#a #b, c")와 목록(["a","b","c"]) 사이 변환. 모음 화면과 브랜드 설정이 같이 쓴다. */
+export const hashtagsToText = (tags: string[]) => tags.map((tag) => `#${tag}`).join(" ");
+export const textToHashtags = (text: string) => [
+  ...new Set(
+    text
+      .split(/[\s,#]+/)
+      .map((tag) => tag.trim())
+      .filter(Boolean),
+  ),
+];

@@ -1,11 +1,19 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 
 import { bodyForPaste } from "@/components/BodyPreview";
 import { WorkerNotice } from "@/components/WorkerNotice";
-import { api, isWorking, STATUS_LABEL, type Post, type PostStatus, type WorkerStatus } from "@/lib/api";
+import {
+  api,
+  isWorking,
+  STATUS_LABEL,
+  type Post,
+  type PostStatus,
+  type WorkerStatus,
+} from "@/lib/api";
 import { startPolling } from "@/lib/poll";
 import { readJson, writeJson } from "@/lib/storage";
 
@@ -40,15 +48,21 @@ const dateLabel = (iso: string) =>
   new Date(iso).toLocaleString("ko-KR", { month: "long", day: "numeric", hour: "numeric", minute: "2-digit" });
 
 export default function Home() {
+  const router = useRouter();
   const [posts, setPosts] = useState<Post[] | null>(null);
   const [error, setError] = useState("");
   const [worker, setWorker] = useState<WorkerStatus | null>(null);
   const [tab, setTab] = useState<TabId>("all");
 
   useEffect(() => {
+    // 예전 주소(/?pick=1, 글 고르기 모드)는 새 카드뉴스 화면으로 보낸다
+    if (new URLSearchParams(window.location.search).get("pick") === "1") {
+      router.replace("/collections/new");
+      return;
+    }
     const saved = readJson<TabId>(TAB_KEY);
     if (saved && TABS.some((t) => t.id === saved)) setTab(saved);
-  }, []);
+  }, [router]);
 
   useEffect(() => {
     let cancelled = false;
@@ -88,6 +102,7 @@ export default function Home() {
     <main>
       <div className="page-head">
         <h1>내 글</h1>
+        <p className="page-lead">사진과 메모로 AI가 쓴 블로그 초안을 다듬고 네이버에 올려요.</p>
       </div>
       <WorkerNotice worker={worker} />
       {error && <p className="notice error">{error} 다시 연결하는 중…</p>}
