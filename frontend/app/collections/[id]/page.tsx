@@ -39,7 +39,8 @@ type ItemRef = { post_id: number; photo_id: number | null; extra_photo_ids: numb
 type Draft = { title: string; issue: string; cards: CollectionCards; caption: string; hashtags: string; items: ItemRef[] };
 
 /** 이 기기에서 마지막으로 만든 카드. signature는 그때의 카드 문구·순서·사진(달라지면 다시 만들어야 한다). */
-type RenderRecord = { signature: string; cards: RenderedCard[]; style: string; style_label: string };
+/** version: 같은 스타일로 연달아 만든 몇 번째 버전인지(스타일이 바뀌면 1부터). 예전 기록에는 없다. */
+type RenderRecord = { signature: string; cards: RenderedCard[]; style: string; style_label: string; version?: number };
 const renderKey = (id: number) => `blog-auto:collection-cards:${id}`;
 const stepsKey = (id: number) => `blog-auto:insta-steps:${id}`;
 
@@ -254,6 +255,8 @@ export default function CollectionPage() {
   const [styleTouched, setStyleTouched] = useState(false);
   const [defaultStyle, setDefaultStyle] = useState("");
   const [rendering, setRendering] = useState(false);
+  /** 어느 버튼으로 만드는 중인지(그 버튼에만 '만드는 중' 표시). */
+  const [renderMode, setRenderMode] = useState<"variant" | "other" | null>(null);
   const [record, setRecord] = useState<RenderRecord | null>(null);
 
   const working = collection ? isCollectionWorking(collection.status) : false;
@@ -376,18 +379,27 @@ export default function CollectionPage() {
   }
 
   /** 카드 만들기. 저장 안 한 수정이 있으면 먼저 저장한다. */
-  async function makeCards(options: { style: string; previous_style?: string }) {
+  async function makeCards(options: { style: string; previous_style?: string; mode?: "variant" | "other" }) {
     let base = collection;
     if (dirty) base = await save();
     if (!base) return;
     const saved = draftOf(base);
     setRendering(true);
+    setRenderMode(options.mode ?? null);
     setError("");
     try {
+      // seed는 매번 새로 뽑는다: 같은 스타일이어도 배치·꾸밈이 다른 버전이 나온다
       const result = await collectionApi.render(id, { style: options.style, previous_style: options.previous_style ?? "", seed: newSeed() });
       const stamp = Date.now();
       const cards = result.cards.map((card) => ({ ...card, url: card.url.includes("?") ? card.url : `${card.url}?v=${stamp}` }));
-      const next: RenderRecord = { signature: signatureOf(saved), cards, style: result.style, style_label: result.style_label };
+      const version = record && record.style === result.style ? (record.version ?? 1) + 1 : 1;
+      const next: RenderRecord = {
+        signature: signatureOf(saved),
+        cards,
+        style: result.style,
+        style_label: result.style_label,
+        version,
+      };
       setRecord(next);
       writeJson(renderKey(id), next);
       // card_style, updated_at을 맞춘다(실패해도 카드는 이미 만들어졌다)
@@ -396,6 +408,7 @@ export default function CollectionPage() {
       setError(isNotFound(e) ? "서버가 아직 카드 만들기를 지원하지 않아요." : (e as Error).message);
     } finally {
       setRendering(false);
+      setRenderMode(null);
     }
   }
 
@@ -502,9 +515,9 @@ export default function CollectionPage() {
     return (
       <main>
         <Link href="/collections" className="back">
-          모음
+          카드뉴스
         </Link>
-        <p className="notice warn">이 모음을 찾을 수 없어요. 지워졌거나 서버가 아직 모음 기능을 지원하지 않아요.</p>
+        <p className="notice warn">이 카드뉴스를 찾을 수 없어요. 지워졌거나 서버가 아직 카드뉴스 기능을 지원하지 않아요.</p>
       </main>
     );
   }
@@ -513,7 +526,7 @@ export default function CollectionPage() {
     return (
       <main>
         <Link href="/collections" className="back">
-          모음
+          카드뉴스
         </Link>
         {loadError ? <p className="notice error">{loadError} 다시 시도하는 중…</p> : <p className="muted">불러오는 중…</p>}
       </main>
@@ -542,11 +555,24 @@ export default function CollectionPage() {
   const captionText = captionTextOf(draft);
   const hashtagCount = textToHashtags(draft.hashtags).length;
   const lastStyle = record?.style || collection.card_style;
+  // '같은 스타일로 새로 만들기'의 대상: 칩에서 고른 스타일, 랜덤이면 지금 카드의 스타일
+  const variantStyle = style !== "random" ? style : lastStyle && lastStyle !== "random" ? lastStyle : "";
+  const sameAsShown = Boolean(variantStyle) && variantStyle === lastStyle;
+  const styleLabel = (styleId: string) =>
+    styles.find((item) => item.id === styleId)?.label || (styleId === record?.style ? record.style_label : styleId);
+  const variantName = `‘${styleLabel(variantStyle)}’`;
+  const variantText = !variantStyle
+    ? { main: "같은 스타일로 새로 만들기", sub: "위에서 스타일을 하나 고르면 쓸 수 있어요" }
+    : !sameAsShown
+      ? { main: `${variantName} 스타일로 만들기`, sub: "고른 스타일로 카드를 새로 만들어요" }
+      : stale
+        ? { main: "카드 다시 만들기", sub: `바꾼 내용을 넣어 ${variantName} 스타일로 새로 만들어요` }
+        : { main: "같은 스타일로 새로 만들기", sub: `${variantName} 큰 틀은 그대로, 사진 배치와 꾸밈만 바꿔요` };
 
   return (
     <main>
       <Link href="/collections" className="back">
-        모음
+        카드뉴스
       </Link>
       <div className="status-strip">
         <span className={`badge ${collection.status === "draft" ? "approved" : collection.status}`}>
@@ -635,7 +661,12 @@ export default function CollectionPage() {
           <section className="card" aria-labelledby="cards-heading">
             <div className="card-head">
               <h2 id="cards-heading">카드</h2>
-              {record?.style_label && <span className="muted small">{record.style_label}</span>}
+              {record?.style_label && (
+                <span className="muted small">
+                  {record.style_label}
+                  {record.version ? <span className="version-tag">버전 {record.version}</span> : null}
+                </span>
+              )}
             </div>
             {shownCards ? (
               <>
@@ -662,7 +693,7 @@ export default function CollectionPage() {
               <>
                 <span className="label" id="card-style-label">
                   꾸밈 스타일
-                  <span className="hint">처음엔 내 문체 화면에서 정한 기본 스타일이 골라져 있어요. 랜덤이면 만들 때마다 다른 모양이 나와요.</span>
+                  <span className="hint">처음엔 내 문체 화면에서 정한 기본 스타일이 골라져 있어요. 랜덤이면 만들 때마다 다른 모양이 나와요. 스타일이 마음에 들면 아래 버튼으로 같은 스타일의 다른 버전을 볼 수 있어요.</span>
                 </span>
                 <div className="chips" role="radiogroup" aria-labelledby="card-style-label">
                   {styles.map((item) => (
@@ -684,26 +715,39 @@ export default function CollectionPage() {
                 </div>
               </>
             )}
-            <div className="actions">
-              <button
-                type="button"
-                className={`btn grow${shownCards && !stale ? "" : " primary"}`}
-                disabled={locked}
-                onClick={() => makeCards({ style })}
-              >
-                {rendering ? "카드 만드는 중… (몇 초 걸려요)" : shownCards ? "이 스타일로 다시 만들기" : "카드 만들기"}
-              </button>
-              {shownCards && (
+            {!shownCards ? (
+              <div className="actions">
+                <button type="button" className="btn primary grow" disabled={locked} onClick={() => makeCards({ style })}>
+                  {rendering ? "카드 만드는 중… (몇 초 걸려요)" : "카드 만들기"}
+                </button>
+              </div>
+            ) : (
+              <>
+                {/* 같은 스타일 새 버전: 스타일은 그대로, 무작위 값(seed)만 바꿔 배치·꾸밈을 새로 뽑는다 */}
                 <button
                   type="button"
-                  className="btn soft grow"
-                  disabled={locked}
-                  onClick={() => makeCards({ style: "random", previous_style: lastStyle })}
+                  className="btn primary variant-btn"
+                  disabled={locked || !variantStyle}
+                  onClick={() => makeCards({ style: variantStyle, mode: "variant" })}
                 >
-                  다른 스타일로 다시 만들기
+                  <span className="variant-main">
+                    <span aria-hidden="true">↻</span>{" "}
+                    {renderMode === "variant" ? "카드 만드는 중… (몇 초 걸려요)" : variantText.main}
+                  </span>
+                  <span className="variant-sub">{variantText.sub}</span>
                 </button>
-              )}
-            </div>
+                <div className="actions" style={{ marginTop: 8 }}>
+                  <button
+                    type="button"
+                    className="btn soft grow"
+                    disabled={locked}
+                    onClick={() => makeCards({ style: "random", previous_style: lastStyle, mode: "other" })}
+                  >
+                    {renderMode === "other" ? "만드는 중…" : "다른 스타일로 다시 만들기"}
+                  </button>
+                </div>
+              </>
+            )}
             {dirty && (
               <p className="muted small" style={{ margin: "8px 0 0" }}>
                 저장하지 않은 수정은 카드를 만들 때 먼저 저장돼요.
@@ -720,7 +764,7 @@ export default function CollectionPage() {
 
             <label htmlFor="col-title" style={{ marginTop: 0 }}>
               주제
-              <span className="hint">모음 목록에 보이는 이름이에요. 표지 문구는 바로 아래에서 따로 고쳐요.</span>
+              <span className="hint">카드뉴스 목록에 보이는 이름이에요. 표지 문구는 바로 아래에서 따로 고쳐요.</span>
             </label>
             <input
               id="col-title"
@@ -736,7 +780,7 @@ export default function CollectionPage() {
             </h3>
             <label htmlFor="col-issue" style={{ marginTop: 12 }}>
               회차 번호
-              <span className="hint">카드에 Vol.처럼 찍혀요. 비우면 안 찍혀요. 새 모음은 내 문체 화면의 다음 회차 번호로 자동으로 붙어요</span>
+              <span className="hint">카드에 Vol.처럼 찍혀요. 비우면 안 찍혀요. 새 카드뉴스는 내 문체 화면의 다음 회차 번호로 자동으로 붙어요</span>
             </label>
             <input
               id="col-issue"
@@ -760,7 +804,7 @@ export default function CollectionPage() {
             <CountField
               id="cover-title"
               label="큰 제목"
-              hint="한눈에 무슨 모음인지. 예: 디저트 맛집 3곳"
+              hint="한눈에 무슨 카드뉴스인지. 예: 디저트 맛집 3곳"
               value={draft.cards.cover.title}
               max={CARD_LIMITS.title}
               disabled={locked}
@@ -960,7 +1004,7 @@ export default function CollectionPage() {
         <div style={{ marginTop: 24 }}>
           {confirmingDelete ? (
             <div className="confirm" role="alert">
-              <p>모음과 만든 카드를 지워요. 묶었던 글은 그대로 남아요.</p>
+              <p>이 카드뉴스와 만든 카드를 지워요. 묶었던 글은 그대로 남아요.</p>
               <div className="actions">
                 <button className="btn danger solid grow" disabled={busy} onClick={remove}>
                   삭제하기
@@ -972,7 +1016,7 @@ export default function CollectionPage() {
             </div>
           ) : (
             <button type="button" className="link-btn danger" disabled={locked} onClick={() => setConfirmingDelete(true)}>
-              이 모음 삭제
+              이 카드뉴스 삭제
             </button>
           )}
         </div>
@@ -1005,7 +1049,11 @@ export default function CollectionPage() {
               </a>
             </>
           ) : (
-            <button className="btn primary" disabled={locked} onClick={() => makeCards({ style })}>
+            <button
+              className="btn primary"
+              disabled={locked}
+              onClick={() => (shownCards && variantStyle ? makeCards({ style: variantStyle, mode: "variant" }) : makeCards({ style }))}
+            >
               {rendering ? "카드 만드는 중…" : shownCards ? "카드 다시 만들기" : "카드 만들기"}
             </button>
           )}

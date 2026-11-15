@@ -111,7 +111,7 @@ export function InstaBrandSettings() {
     <section className="card" aria-labelledby="brand-heading">
       <h2 id="brand-heading">인스타 브랜드</h2>
       <p className="card-sub">
-        카드뉴스마다 똑같이 들어가는 것들이에요. 한 번 정해 두면 모든 모음이 같은 계정, 같은 색으로 묶여 보여요.
+        카드뉴스마다 똑같이 들어가는 것들이에요. 한 번 정해 두면 모든 카드뉴스가 같은 계정, 같은 색으로 묶여 보여요.
       </p>
 
       {unsupported && <p className="notice warn">서버가 아직 브랜드 설정을 지원하지 않아요. 서버를 새로 올린 뒤 다시 열어 주세요.</p>}
@@ -179,7 +179,7 @@ export function InstaBrandSettings() {
             <>
               <span className="label" id="brand-style-label">
                 기본 카드 스타일
-                <span className="hint">모음 화면에서 처음 골라져 있는 스타일이에요. 그때그때 바꿀 수 있어요</span>
+                <span className="hint">카드뉴스 화면에서 처음 골라져 있는 스타일이에요. 그때그때 바꿀 수 있어요</span>
               </span>
               <div className="chips" role="radiogroup" aria-labelledby="brand-style-label">
                 {styles.map((style) => (
@@ -201,7 +201,7 @@ export function InstaBrandSettings() {
 
           <label htmlFor="brand-issue">
             다음 회차 번호
-            <span className="hint">새 모음을 만들 때마다 이 번호가 붙고 1씩 올라가요. 카드에 Vol.처럼 찍혀요</span>
+            <span className="hint">새 카드뉴스를 만들 때마다 이 번호가 붙고 1씩 올라가요. 카드에 Vol.처럼 찍혀요</span>
           </label>
           <input
             id="brand-issue"

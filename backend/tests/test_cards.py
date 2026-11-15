@@ -115,8 +115,16 @@ def test_no_font_at_all(photos, monkeypatch):
         render_cards(_deck(photos))
 
 
-def test_text_readable_on_white_photo(photos):
-    """흰 사진 위 흰 글씨(사진 꽉 채움)도 글자 영역은 충분히 어두워진다."""
+def test_text_readable_on_white_photo(photos, monkeypatch):
+    """흰 사진 위 흰 글씨(사진 꽉 채움, 글자 아래 배치)도 글자 영역은 충분히 어두워진다.
+    다른 배치는 test_cards_variants.py에서 글자 영역별로 확인한다."""
+    original = cards._pick_variants
+
+    def bottom(ctx, style):
+        original(ctx, style)
+        ctx.plan = ["bottom"] * len(ctx.plan)
+
+    monkeypatch.setattr(cards, "_pick_variants", bottom)
     deck = _deck(photos, 1)
     deck.stores[0].photo = photos[1]  # 흰 사진
     images, _ = render_cards(deck, style="fullbleed", seed=1)

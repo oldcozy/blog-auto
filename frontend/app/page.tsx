@@ -75,7 +75,7 @@ export default function Home() {
   useEffect(() => {
     const saved = readJson<TabId>(TAB_KEY);
     if (saved && TABS.some((t) => t.id === saved)) setTab(saved);
-    // 모음 화면에서 "모음 만들기"로 넘어오면 바로 고르기 모드로 연다
+    // 카드뉴스 화면에서 "카드뉴스 만들기"로 넘어오면 바로 고르기 모드로 연다
     if (new URLSearchParams(window.location.search).get("pick") === "1") setPicking(true);
   }, []);
 
@@ -145,7 +145,7 @@ export default function Home() {
       const created = await collectionApi.create(topic.trim(), picked);
       router.push(`/collections/${created.id}`);
     } catch (e) {
-      setPickError(isNotFound(e) ? "서버가 아직 모음 기능을 지원하지 않아요. 서버를 새로 올린 뒤 다시 해 주세요." : (e as Error).message);
+      setPickError(isNotFound(e) ? "서버가 아직 카드뉴스 기능을 지원하지 않아요. 서버를 새로 올린 뒤 다시 해 주세요." : (e as Error).message);
       setCreating(false);
     }
   }
@@ -163,7 +163,7 @@ export default function Home() {
     return (
       <main>
         <div className="page-head">
-          <h1>모음 만들기</h1>
+          <h1>카드뉴스 만들기</h1>
           <p className="page-lead">
             인스타에 올릴 카드뉴스로 묶을 가게 글을 골라요. 누른 순서가 카드 순서가 되고, 순서는 나중에 바꿀 수 있어요.
           </p>
@@ -193,12 +193,12 @@ export default function Home() {
         {posts === null && !error && <p className="muted">불러오는 중…</p>}
         {posts && collectable.length === 0 && (
           <p className="notice warn">
-            고를 수 있는 글이 없어요. 사진이 있고 가게 이름(또는 장소)을 적은 글만 모음에 넣을 수 있어요.
+            고를 수 있는 글이 없어요. 사진이 있고 가게 이름(또는 장소)을 적은 글만 카드뉴스에 넣을 수 있어요.
           </p>
         )}
 
         {posts && pickList.length > 0 && (
-          <ul className="post-list pick-list" aria-label="모음에 넣을 글">
+          <ul className="post-list pick-list" aria-label="카드뉴스에 넣을 글">
             {pickList.map((post) => {
               const blocker = pickBlocker(post);
               const order = picked.indexOf(post.id);
@@ -252,7 +252,7 @@ export default function Home() {
             그만두기
           </button>
           <button type="button" className="btn primary" disabled={creating || picked.length === 0} onClick={createCollection}>
-            {creating ? "만드는 중…" : picked.length ? `${picked.length}곳으로 모음 만들기` : "글을 골라 주세요"}
+            {creating ? "만드는 중…" : picked.length ? `${picked.length}곳으로 카드뉴스 만들기` : "글을 골라 주세요"}
           </button>
         </div>
       </main>
@@ -265,7 +265,7 @@ export default function Home() {
         <h1>내 글</h1>
         {collectable.length > 0 && (
           <button type="button" className="btn soft small" onClick={startPicking}>
-            모음 만들기
+            카드뉴스 만들기
           </button>
         )}
       </div>

@@ -6,7 +6,14 @@ import { useEffect, useState } from "react";
 
 import { api } from "@/lib/api";
 
-/** 위쪽 막대: 앱 이름(목록으로), 모음(인스타 카드), 내 문체, 새 글, 로그아웃(잠금을 켰을 때만). */
+/** 상단 메뉴. match: 이 메뉴에 속하는 주소인지(현재 위치 표시용). */
+const MENU: { href: string; label: string; match: (path: string) => boolean }[] = [
+  { href: "/", label: "내 글", match: (path) => path === "/" || path.startsWith("/posts") },
+  { href: "/collections", label: "카드뉴스", match: (path) => path.startsWith("/collections") },
+  { href: "/style", label: "내 문체", match: (path) => path.startsWith("/style") },
+];
+
+/** 위쪽 막대: 앱 이름, 내 글, 카드뉴스, 내 문체, 로그아웃(잠금을 켰을 때만), 새 글. 좁은 휴대폰에서는 앱 이름과 로그아웃을 줄여 보여 준다. */
 export function AppBar() {
   const pathname = usePathname();
   const [canLogout, setCanLogout] = useState(false);
@@ -57,31 +64,51 @@ export function AppBar() {
   return (
     <header className="appbar">
       <div className="appbar-inner">
-        <Link href="/" className="brand">
-          blog-auto
+        <Link href="/" className="brand" aria-label="blog-auto 처음 화면">
+          <span className="brand-full">blog-auto</span>
+          <span className="brand-mark" aria-hidden="true">
+            b
+          </span>
         </Link>
-        <nav aria-label="주요 메뉴" style={{ display: "flex", alignItems: "center" }}>
-          <Link
-            href="/collections"
-            className="appbar-link"
-            aria-current={pathname.startsWith("/collections") ? "page" : undefined}
-          >
-            모음
-          </Link>
-          <Link href="/style" className="appbar-link" aria-current={pathname === "/style" ? "page" : undefined}>
-            내 문체
-          </Link>
-          {canLogout && (
-            <button type="button" className="appbar-link" disabled={busy} onClick={logout}>
-              로그아웃
-            </button>
-          )}
-          {pathname !== "/new" && (
-            <Link href="/new" className="appbar-new">
-              + 새 글
+        <nav aria-label="주요 메뉴" className="appbar-nav">
+          {MENU.map((item) => (
+            <Link
+              key={item.href}
+              href={item.href}
+              className="appbar-link"
+              aria-current={item.match(pathname) ? "page" : undefined}
+            >
+              {item.label}
             </Link>
-          )}
+          ))}
         </nav>
+        {canLogout && (
+          <button
+            type="button"
+            className="appbar-link appbar-logout"
+            disabled={busy}
+            onClick={logout}
+            aria-label="로그아웃"
+            title="로그아웃"
+          >
+            <svg className="appbar-icon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+              <path
+                d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 16l-4-4 4-4M6 12h10"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+            <span className="appbar-logout-text">로그아웃</span>
+          </button>
+        )}
+        {pathname !== "/new" && (
+          <Link href="/new" className="appbar-new">
+            + 새 글
+          </Link>
+        )}
       </div>
       {error && (
         <p className="notice error" role="alert" style={{ margin: 0, borderRadius: 0 }}>

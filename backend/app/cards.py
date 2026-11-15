@@ -392,11 +392,12 @@ class _Ctx:
     rng: random.Random
     total: int
     cover_photos: list = field(default_factory=list)
-    plan: list = field(default_factory=list)  # 매거진 사진: 가게 카드마다 고른 배치
-    boxes: list = field(default_factory=list)  # 매거진 사진: 사진 위 흰 글씨 영역 [(page, box)] (대비 확인용)
+    plan: list = field(default_factory=list)  # 가게 카드마다 고른 배치(MAG_LAYOUTS, VARIANTS[style][0])
+    boxes: list = field(default_factory=list)  # 사진 위 흰 글씨 영역 [(page, box)] (대비 확인용)
     numbers: list = field(default_factory=list)  # 매거진 사진: 큰 번호 영역 [(page, box)] (대비 확인용)
-    cover_kind: str = "bottom"  # 매거진 사진: 표지 배치(MAG_COVERS)
-    outro_kind: str = "list"  # 매거진 사진: 마무리 배치(MAG_OUTROS)
+    cover_kind: str = "bottom"  # 표지 배치(MAG_COVERS, VARIANTS[style][1])
+    outro_kind: str = "list"  # 마무리 배치(MAG_OUTROS, VARIANTS[style][2])
+    variant: dict = field(default_factory=dict)  # 덱 전체 규칙(정렬, 여백, 머리줄, 좌우 뒤집기)
 
 
 def _palette(style: str, hue: float, rng: random.Random) -> dict:
@@ -417,18 +418,243 @@ def _palette(style: str, hue: float, rng: random.Random) -> dict:
             "on_accent": bg}
 
 
-# ---------- 매거진 지면(editorial) ----------
-# 따뜻한 종이색 바탕, 위쪽 머리말 줄과 얇은 선, 큰 사진, 명조 큰 제목을 왼쪽 정렬.
+# ---------- 공용: 배치 고르기, 머리줄, 글자 묶음 ----------
+# 매거진 사진 외 4종도 seed로 표지·가게 카드·마무리 배치를 고른다. 바탕, 글꼴, 선, 색 같은 스타일의 정체성은 그대로 두고
+# 사진과 글자의 자리, 사진 모양만 바꾼다. 가게 카드는 바로 앞 카드와 같은 배치를 피한다.
 
 M = 72  # 바깥 여백
+
+ED_LAYOUTS = ("top", "bottom", "pair", "side")  # 사진 위 / 글 위 사진 아래 / 사진 두 장 나란히 / 사진 한쪽 세로
+ED_COVERS = ("below", "above", "side")  # 사진 아래 제목 / 제목 아래 사진 / 사진 왼쪽 제목 오른쪽
+ED_OUTROS = ("left", "center")  # 정렬(덱 정렬을 따른다)
+FB_LAYOUTS = ("bottom", "top", "center", "left")  # 글자 아래 / 위 / 가운데 / 왼쪽 세로 그러데이션
+FB_COVERS = ("slices", "rows", "single")  # 세로 띠 + 아래 제목 / 가로 띠 + 가운데 제목 / 사진 한 장 + 위 제목
+FB_OUTROS = ("left", "center")
+FR_LAYOUTS = ("tall", "square", "wide", "pair")  # 사진 비율: 세로로 길게 / 정사각 / 가로 / 두 장 나란히
+FR_COVERS = ("grid", "single", "title_top")
+FR_OUTROS = ("center", "left")
+BL_LAYOUTS = ("arch", "circle", "round", "side")  # 사진 창: 아치 / 원 / 둥근 사각 / 한쪽 아치 + 큰 번호
+BL_COVERS = ("circles", "arch", "title_top")
+BL_OUTROS = ("pills", "plain")
+VARIANTS = {
+    "editorial": (ED_LAYOUTS, ED_COVERS, ED_OUTROS),
+    "fullbleed": (FB_LAYOUTS, FB_COVERS, FB_OUTROS),
+    "frame": (FR_LAYOUTS, FR_COVERS, FR_OUTROS),
+    "block": (BL_LAYOUTS, BL_COVERS, BL_OUTROS),
+}
+STAR_W = 15 * 2.3 * 4 + 30  # 반지름 15 별 5개 폭
+
+
+def _spread(rng: random.Random, count: int, weights_for) -> list[str]:
+    """가게 카드마다 배치를 고른다. 바로 앞 카드와 같은 배치는 빼고(후보가 하나뿐이면 허용) 이미 쓴 배치는 덜 나오게 한다."""
+    plan: list[str] = []
+    used: dict[str, int] = {}
+    for i in range(count):
+        weights = {key: w for key, w in weights_for(i).items() if w > 0}
+        options = [key for key in weights if not plan or key != plan[-1]] or list(weights)
+        pick = rng.choices(options, [weights[key] / (1 + 1.5 * used.get(key, 0)) for key in options])[0]
+        used[pick] = used.get(pick, 0) + 1
+        plan.append(pick)
+    return plan
+
+
+def _pick_variants(ctx: "_Ctx", style: str) -> None:
+    """매거진 사진 외 스타일의 덱 규칙(ctx.variant), 가게 카드 배치(ctx.plan), 표지·마무리 배치를 고른다."""
+    rng, photos, stores = ctx.rng, ctx.photos, ctx.deck.stores
+    _, covers, outros = VARIANTS[style]
+    tall = [_tall(photos, store.photo) for store in stores]
+    extra = [1.0 if _mg_extras(photos, store) else 0.0 for store in stores]
+    if style == "editorial":
+        ctx.variant = {"align": rng.choice(("left", "left", "center")), "head": rng.choice(("rule", "double")),
+                       "flip": rng.random() < 0.5}
+        weights = lambda i: {"top": 3, "bottom": 2, "pair": 1.5 + extra[i], "side": 2.5 if tall[i] else 1}
+    elif style == "fullbleed":
+        ctx.variant = {}
+        weights = lambda i: {"bottom": 3, "top": 2, "center": 2, "left": 2}
+    elif style == "frame":
+        ctx.variant = {"margin": rng.choice((80, 96, 116)), "align": rng.choice(("center", "center", "left"))}
+        weights = lambda i: {"tall": 3 if tall[i] else 1, "wide": 1 if tall[i] else 3, "square": 2,
+                             "pair": 1.5 + 1.5 * extra[i]}
+    else:
+        ctx.variant = {"flip": rng.random() < 0.5}
+        weights = lambda i: {"arch": 3, "circle": 2.5, "round": 2, "side": 2}
+    ctx.plan = _spread(rng, len(stores), weights)
+    options = [kind for kind in covers if not (kind == "rows" and len(ctx.cover_photos) < 2)]
+    ctx.cover_kind = rng.choice(options)
+    # 매거진 지면·흰 테두리의 마무리는 덱 정렬을 따른다(한 세트 안에서 정렬이 섞이지 않게)
+    ctx.outro_kind = ctx.variant["align"] if "align" in ctx.variant else rng.choice(outros)
+
+
+def _tall(photos: _Photos, path) -> bool:
+    image = photos.source(path)
+    return image is None or image.height >= image.width
+
+
+def _layout(ctx: "_Ctx", number: int, default: str) -> str:
+    return ctx.plan[number - 1] if number - 1 < len(ctx.plan) else default
+
+
+def _second(ctx: "_Ctx", store: CardStore, size) -> Image.Image:
+    """두 번째 사진: 메뉴 사진 첫 장, 없으면 같은 사진의 한 부분을 크게 잘라 쓴다."""
+    extras = _mg_extras(ctx.photos, store)
+    return ctx.photos.fit(extras[0], size) if extras else _mg_zoom(ctx, store.photo, size)
+
+
+def _fit_spaced(text: str, font, spacing: float, max_w: float) -> str:
+    """자간 벌린 한 줄이 max_w를 넘으면 끝을 '…'로 줄인다."""
+    text = _clean(text)
+    if _spaced_width(text, font, spacing) <= max_w:
+        return text
+    while text:
+        text = text[:-1].rstrip()
+        if text and _spaced_width(text + "…", font, spacing) <= max_w:
+            return text + "…"
+    return ""
+
+
+def _kicker(ctx: "_Ctx", page: int) -> str:
+    """머리말. 표지에는 회차(있을 때)를 앞에 붙인다: 'No.03 · 구미 송정동'."""
+    parts = (_issue_label(ctx.deck.issue) if page == 1 else "", _clean(ctx.deck.kicker))
+    return " · ".join(part for part in parts if part)
+
+
+def _corner(draw, ctx: "_Ctx", page: int, y: float, font, color, right: float = W - M) -> float:
+    """오른쪽 위: 계정 이름(있을 때) | 쪽 번호. 차지한 폭을 돌려준다."""
+    width = _spaced(draw, right, y, _page(page, ctx.total), font, color, 3, align="right")
+    handle = _fit_spaced(ctx.deck.handle, font, 2, 300)
+    if handle:
+        bar = right - width - 18
+        draw.line((bar, y - 11, bar, y + 11), fill=color, width=2)
+        width += 36 + _spaced(draw, bar - 18, y, handle, font, color, 2, align="right")
+    return width
+
+
+def _ax(x: float, width: float, align: str) -> float:
+    """정렬 기준 x(왼쪽 끝 x와 폭에서)."""
+    return {"left": x, "center": x + width / 2, "right": x + width}[align]
+
+
+def _gx(x: float, width: float, group_w: float, align: str) -> float:
+    """폭 group_w짜리 묶음의 왼쪽 끝 x."""
+    return {"left": x, "center": x + (width - group_w) / 2, "right": x + width - group_w}[align]
+
+
+def _stack(rows):
+    """[(앞 간격, 높이, 그리기(draw, x, y))] → (전체 높이, 그리기(draw, x, top)). 첫 줄의 앞 간격은 무시한다."""
+    height = sum(gap + h for gap, h, _ in rows) - (rows[0][0] if rows else 0)
+
+    def draw_all(draw, x, top):
+        y = top
+        for i, (gap, h, fn) in enumerate(rows):
+            y += gap if i else 0
+            fn(draw, x, y)
+            y += h
+
+    return height, draw_all
+
+
+def _fade(size, points, vertical: bool = True, color=(0, 0, 0)) -> Image.Image:
+    """points [(위치, 투명도)] 사이를 부드럽게 잇는 색 막. vertical=False면 가로 방향."""
+    w, h = size
+    n = h if vertical else w
+    strip = Image.new("L", (1, n) if vertical else (n, 1))
+    for i in range(n):
+        if i <= points[0][0]:
+            a = points[0][1]
+        elif i >= points[-1][0]:
+            a = points[-1][1]
+        else:
+            for (p0, a0), (p1, a1) in zip(points, points[1:]):
+                if p0 <= i <= p1:
+                    t = (i - p0) / max(1, p1 - p0)
+                    a = a0 + (a1 - a0) * t * t * (3 - 2 * t)
+                    break
+        strip.putpixel((0, i) if vertical else (i, 0), round(a))
+    layer = Image.new("RGBA", size, color + (0,))
+    layer.putalpha(strip.resize(size))
+    return layer
+
+
+# ---------- 매거진 지면(editorial) ----------
+# 따뜻한 종이색 바탕, 위쪽 머리말 줄과 얇은 선, 큰 사진, 명조 큰 제목.
+# 변형: 덱 정렬(왼쪽/가운데), 머리줄(한 줄 선 / 가운데 명조 머리말 + 겹줄), 가게 카드 사진 위·아래·두 장·세로 한쪽,
+# 표지 사진 아래 제목 / 제목 아래 사진 / 사진 왼쪽 + 제목 오른쪽.
+
 
 
 def _ed_header(draw, ctx: _Ctx, page: int) -> None:
     c, f = ctx.colors, ctx.fonts
     small = _font(f["sans_r"], 26)
-    _spaced(draw, M, 70, ctx.deck.kicker, small, c["muted"], 5)
-    _spaced(draw, W - M, 70, _page(page, ctx.total), small, c["muted"], 3, align="right")
+    if ctx.variant.get("head") == "double":
+        page_w = _spaced(draw, W - M, 70, _page(page, ctx.total), small, c["muted"], 3, align="right")
+        handle = _fit_spaced(ctx.deck.handle, small, 2, 300)
+        handle_w = _spaced(draw, M, 70, handle, small, c["muted"], 2) if handle else 0
+        serif = _font(f["serif_r"], 28)
+        side = max(page_w, handle_w) + 30
+        _spaced(draw, W / 2, 70, _fit_spaced(_kicker(ctx, page), serif, 4, W - 2 * M - 2 * side), serif, c["ink"], 4,
+                align="center")
+        draw.line((M, 100, W - M, 100), fill=c["rule"], width=1)
+        draw.line((M, 106, W - M, 106), fill=c["rule"], width=1)
+        return
+    used = _corner(draw, ctx, page, 70, small, c["muted"])
+    _spaced(draw, M, 70, _fit_spaced(_kicker(ctx, page), small, 5, W - 2 * M - used - 40), small, c["muted"], 5)
     draw.line((M, 104, W - M, 104), fill=c["rule"], width=2)
+
+
+def _ed_text(ctx: _Ctx, store: CardStore, number: int, width: float, align: str = "left", name_max: int = 92,
+             name_lines: int = 2):
+    """가게 글자 묶음: 번호—동네 / 이름(명조) / 한 줄 소개 / 추천·별점. 폭이 좁으면 추천과 별점을 두 줄로."""
+    c, f = ctx.colors, ctx.fonts
+    narrow = width < 600
+    label_f, area_f, num_f = _font(f["sans"], 26), _font(f["sans_r"], 26), _font(f["serif"], 40)
+    label_w = label_f.getlength("추천") + 20
+    name, nf = _fit(store.name, f["serif"], width, name_max, 40 if narrow else 48, name_lines)
+    line, lf = _fit(store.line, f["serif_r"], width, 34 if narrow else 40, 26 if narrow else 30, 3 if narrow else 2)
+    menu, mf = _fit(store.menu, f["sans_r"], width - label_w - (0 if narrow or not store.rating else STAR_W + 36),
+                    32, 22, 1)
+    area = _fit_spaced(store.area, area_f, 3, width - 136)
+    num = f"{number:02d}"
+
+    def meta(draw, x, y):
+        x0, cy = _gx(x, width, 120 + (16 + _spaced_width(area, area_f, 3) if area else 0), align), y + 20
+        draw.text((x0, cy), num, font=num_f, fill=c["accent"], anchor="lm")
+        draw.line((x0 + 68, cy, x0 + 120, cy), fill=c["accent"], width=2)
+        if area:
+            _spaced(draw, x0 + 136, cy, area, area_f, c["muted"], 3)
+
+    def tail(show_menu, show_stars):
+        def fn(draw, x, y):
+            cy = y + 20
+            menu_w = label_w + mf.getlength(menu[0]) if show_menu else 0
+            gap = 36 if show_menu and show_stars else 0
+            x0 = x if align == "left" and gap else _gx(x, width, menu_w + gap + (STAR_W if show_stars else 0), align)
+            if show_menu:
+                draw.text((x0, cy), "추천", font=label_f, fill=c["accent"], anchor="lm")
+                draw.text((x0 + label_w, cy), menu[0], font=mf, fill=c["ink"], anchor="lm")
+            if show_stars:
+                if align == "left" and gap:  # 왼쪽 정렬: 별점은 오른쪽 끝
+                    _stars(draw, x + width, cy, store.rating, 15, c["accent"], c["muted"], align="right")
+                else:
+                    _stars(draw, x0 + menu_w + gap, cy, store.rating, 15, c["accent"], c["muted"])
+        return fn
+
+    rows = [(0, 40, meta),
+            (22, _height(name, nf, 0.15),
+             lambda d, x, y: _text(d, _ax(x, width, align), y, name, nf, c["ink"], align, gap=0.15))]
+    if line:
+        rows.append((22, _height(line, lf, 0.35),
+                     lambda d, x, y: _text(d, _ax(x, width, align), y, line, lf, c["ink"], align, gap=0.35)))
+    if menu and store.rating and narrow:
+        rows += [(20, 40, tail(True, False)), (8, 40, tail(False, True))]
+    elif menu or store.rating:
+        rows.append((20, 40, tail(bool(menu), bool(store.rating))))
+    return _stack(rows)
+
+
+def _ed_footer(draw, ctx: _Ctx, text: str, align: str) -> None:
+    c = ctx.colors
+    draw.line((M, H - 82, W - M, H - 82), fill=c["rule"], width=1)
+    _spaced(draw, _ax(M, W - 2 * M, align), H - 54, text, _font(ctx.fonts["sans_r"], 24), c["muted"], 3, align=align)
 
 
 def _editorial_cover(ctx: _Ctx) -> Image.Image:
@@ -436,56 +662,73 @@ def _editorial_cover(ctx: _Ctx) -> Image.Image:
     canvas = Image.new("RGB", (W, H), c["bg"])
     draw = ImageDraw.Draw(canvas)
     _ed_header(draw, ctx, 1)
-    title, tf = _fit(deck.title, f["serif"], W - 2 * M, 132, 64, 2)
-    sub, sf = _fit(deck.subtitle, f["serif_r"], W - 2 * M, 42, 28, 1)
-    text_h = _height(title, tf, 0.18) + (24 + _height(sub, sf) if sub else 0)
-    bottom = H - 110
-    photo_bottom = bottom - text_h - 56
-    for path, box in zip(ctx.cover_photos, _grid((M, 136, W - M, photo_bottom), len(ctx.cover_photos), 10)):
-        _paste(canvas, ctx.photos.fit(path, (box[2] - box[0], box[3] - box[1])), box[:2])
-    y = photo_bottom + 44
-    draw.rectangle((M, y - 20, M + 64, y - 14), fill=c["accent"])
-    y += _text(draw, M, y, title, tf, c["ink"], gap=0.18)
-    if sub:
-        _text(draw, M, y + 24, sub, sf, c["muted"])
-    draw.line((M, H - 82, W - M, H - 82), fill=c["rule"], width=1)
-    foot = _font(f["sans_r"], 24)
-    _spaced(draw, M, H - 54, f"{len(deck.stores)}곳의 기록", foot, c["muted"], 3)
+    kind = ctx.cover_kind
+    align = "left" if kind == "side" else ctx.variant.get("align", "left")
+    top, bottom = 136, H - 110
+    photos = ctx.cover_photos
+    if kind == "side":
+        pw = 560
+        for path, box in zip(photos, _grid((M, top, M + pw, bottom), len(photos), 10)):
+            _paste(canvas, ctx.photos.fit(path, (box[2] - box[0], box[3] - box[1])), box[:2])
+        tx = M + pw + 40
+        tw = W - M - tx
+        title, tf = _fit(deck.title, f["serif"], tw, 96, 44, 4)
+        sub, sf = _fit(deck.subtitle, f["serif_r"], tw, 34, 24, 3)
+        y = bottom - _height(title, tf, 0.18) - (24 + _height(sub, sf, 0.3) if sub else 0)
+        draw.rectangle((tx, y - 40, tx + 64, y - 34), fill=c["accent"])
+        y += _text(draw, tx, y, title, tf, c["ink"], gap=0.18)
+        if sub:
+            _text(draw, tx, y + 24, sub, sf, c["muted"], gap=0.3)
+    else:
+        title, tf = _fit(deck.title, f["serif"], W - 2 * M, 132, 64, 2)
+        sub, sf = _fit(deck.subtitle, f["serif_r"], W - 2 * M, 42, 28, 1)
+        text_h = 40 + _height(title, tf, 0.18) + (24 + _height(sub, sf) if sub else 0)
+        if kind == "above":
+            ty = top + 34
+            pbox = (M, ty + text_h + 46, W - M, bottom)
+        else:
+            pbox = (M, top, W - M, bottom - text_h - 36)
+            ty = pbox[3] + 24
+        for path, box in zip(photos, _grid(pbox, len(photos), 10)):
+            _paste(canvas, ctx.photos.fit(path, (box[2] - box[0], box[3] - box[1])), box[:2])
+        bar_x = _gx(M, W - 2 * M, 64, align)
+        draw.rectangle((bar_x, ty, bar_x + 64, ty + 6), fill=c["accent"])
+        x = _ax(M, W - 2 * M, align)
+        y = ty + 40 + _text(draw, x, ty + 40, title, tf, c["ink"], align, gap=0.18)
+        if sub:
+            _text(draw, x, y + 24, sub, sf, c["muted"], align)
+    _ed_footer(draw, ctx, f"{len(deck.stores)}곳의 기록", align)
     return canvas
 
 
 def _editorial_item(ctx: _Ctx, store: CardStore, number: int, page: int) -> Image.Image:
-    c, f = ctx.colors, ctx.fonts
+    c = ctx.colors
     canvas = Image.new("RGB", (W, H), c["bg"])
     draw = ImageDraw.Draw(canvas)
     _ed_header(draw, ctx, page)
-    width = W - 2 * M
-    name, nf = _fit(store.name, f["serif"], width, 92, 48, 2)
-    line, lf = _fit(store.line, f["serif_r"], width, 40, 30, 2)
-    label_f = _font(f["sans"], 26)
-    menu, mf = _fit(store.menu, f["sans_r"], width - 120 - (300 if store.rating else 0), 32, 24, 1)
-    meta_h = 40
-    text_h = meta_h + 22 + _height(name, nf, 0.15) + (22 + _height(line, lf, 0.35) if line else 0)
-    text_h += 40 if (menu or store.rating) else 0
-    photo_bottom = H - 70 - text_h - 46
-    _paste(canvas, ctx.photos.fit(store.photo, (width, photo_bottom - 136)), (M, 136))
-    y = photo_bottom + 34
-    num_f = _font(f["serif"], 40)
-    draw.text((M, y + meta_h / 2), f"{number:02d}", font=num_f, fill=c["accent"], anchor="lm")
-    draw.line((M + 68, y + meta_h / 2, M + 120, y + meta_h / 2), fill=c["accent"], width=2)
-    if store.area:
-        _spaced(draw, M + 136, y + meta_h / 2, store.area, _font(f["sans_r"], 26), c["muted"], 3)
-    y += meta_h + 22
-    y += _text(draw, M, y, name, nf, c["ink"], gap=0.15)
-    if line:
-        y += 22 + _text(draw, M, y + 22, line, lf, c["ink"], gap=0.35)
-    if menu or store.rating:
-        cy = y + 40
-        if menu:
-            draw.text((M, cy), "추천", font=label_f, fill=c["accent"], anchor="lm")
-            draw.text((M + 76, cy), menu[0], font=mf, fill=c["ink"], anchor="lm")
-        if store.rating:
-            _stars(draw, W - M, cy, store.rating, 15, c["accent"], c["muted"], align="right")
+    layout = _layout(ctx, number, "top")
+    top, bottom, width = 136, H - 70, W - 2 * M
+    if layout == "side":  # 사진을 한쪽에 세로로 길게, 글자는 반대쪽 아래(가게마다 좌우를 바꾼다)
+        pw = 540
+        photo_left = (number % 2 == 1) != ctx.variant.get("flip", False)
+        tw = width - pw - 44
+        h, draw_text = _ed_text(ctx, store, number, tw, "left", name_max=72, name_lines=3)
+        _paste(canvas, ctx.photos.fit(store.photo, (pw, bottom - top)), (M if photo_left else W - M - pw, top))
+        draw_text(draw, M + pw + 44 if photo_left else M, bottom - h)
+        return canvas
+    h, draw_text = _ed_text(ctx, store, number, width, ctx.variant.get("align", "left"))
+    if layout == "bottom":
+        draw_text(draw, M, top + 14)
+        pbox = (M, top + 14 + h + 46, W - M, bottom)
+    else:
+        pbox = (M, top, W - M, bottom - h - 46)
+        draw_text(draw, M, pbox[3] + 34)
+    if layout == "pair":
+        first, second = _grid(pbox, 2, 12)
+        _paste(canvas, ctx.photos.fit(store.photo, (first[2] - first[0], first[3] - first[1])), first[:2])
+        _paste(canvas, _second(ctx, store, (second[2] - second[0], second[3] - second[1])), second[:2])
+    else:
+        _paste(canvas, ctx.photos.fit(store.photo, (pbox[2] - pbox[0], pbox[3] - pbox[1])), pbox[:2])
     return canvas
 
 
@@ -494,141 +737,249 @@ def _editorial_outro(ctx: _Ctx, page: int) -> Image.Image:
     canvas = Image.new("RGB", (W, H), c["bg"])
     draw = ImageDraw.Draw(canvas)
     _ed_header(draw, ctx, page)
+    align = ctx.outro_kind if ctx.outro_kind in ("left", "center") else "left"
     head, hf = _fit(deck.outro_line or deck.title, f["serif"], W - 2 * M, 76, 44, 2)
     start, row = _outro_layout(_height(head, hf, 0.2), 100, len(deck.stores), 124, 190, H - 110)
-    y = start + _text(draw, M, start, head, hf, c["ink"], gap=0.2)
-    draw.rectangle((M, y + 40, M + 64, y + 46), fill=c["accent"])
+    y = start + _text(draw, _ax(M, W - 2 * M, align), start, head, hf, c["ink"], align, gap=0.2)
+    bar_x = _gx(M, W - 2 * M, 64, align)
+    draw.rectangle((bar_x, y + 40, bar_x + 64, y + 46), fill=c["accent"])
     top = y + 100
     num_f = _font(f["serif"], round(min(40, row * 0.36)))
     area_f = _font(f["sans_r"], round(min(26, row * 0.24)))
     for i, store in enumerate(deck.stores):
         cy = top + row * i + row / 2
-        draw.text((M, cy), f"{i + 1:02d}", font=num_f, fill=c["accent"], anchor="lm")
-        area_w = area_f.getlength(_clean(store.area)) + 20 if store.area else 0
-        name, nf = _fit(store.name, f["serif"], W - 2 * M - 90 - area_w, round(min(46, row * 0.4)), 24, 1)
-        _text(draw, M + 90, cy - nf.size / 2, name, nf, c["ink"])
-        if store.area:
-            draw.text((W - M, cy), _clean(store.area), font=area_f, fill=c["muted"], anchor="rm")
+        num = f"{i + 1:02d}"
+        if align == "center":  # 번호 + 이름을 가운데, 동네는 그 아래 작게
+            area = _fit_spaced(store.area, area_f, 2, W - 2 * M)
+            num_w = num_f.getlength(num) + 24
+            name, nf = _fit(store.name, f["serif"], W - 2 * M - num_w, round(min(42, row * 0.36)), 22, 1)
+            name_cy = cy - (area_f.size + 8) / 2 if area else cy
+            x0 = W / 2 - (num_w + nf.getlength(name[0])) / 2
+            draw.text((x0, name_cy), num, font=num_f, fill=c["accent"], anchor="lm")
+            draw.text((x0 + num_w, name_cy), name[0], font=nf, fill=c["ink"], anchor="lm")
+            if area:
+                _spaced(draw, W / 2, cy + (nf.size + 8) / 2, area, area_f, c["muted"], 2, align="center")
+        else:
+            draw.text((M, cy), num, font=num_f, fill=c["accent"], anchor="lm")
+            area_w = area_f.getlength(_clean(store.area)) + 20 if store.area else 0
+            name, nf = _fit(store.name, f["serif"], W - 2 * M - 90 - area_w, round(min(46, row * 0.4)), 24, 1)
+            _text(draw, M + 90, cy - nf.size / 2, name, nf, c["ink"])
+            if store.area:
+                draw.text((W - M, cy), _clean(store.area), font=area_f, fill=c["muted"], anchor="rm")
         draw.line((M, top + row * (i + 1), W - M, top + row * (i + 1)), fill=c["rule"], width=1)
     return canvas
 
 
 # ---------- 사진 꽉 채움(fullbleed) ----------
-# 사진이 카드 전체를 덮고 아래쪽 어두운 그러데이션 위에 굵은 고딕 큰 글씨.
+# 사진이 카드 전체를 덮고 어두운 그러데이션 위에 굵은 고딕 큰 흰 글씨.
+# 변형: 가게 카드 글자 자리(아래/위/가운데/왼쪽 세로 그러데이션), 표지 세로 띠·가로 띠·한 장, 마무리 정렬.
 
 
-def _fb_frame(canvas: Image.Image, ctx: _Ctx, page: int, text_top: float) -> ImageDraw.ImageDraw:
-    c, f = ctx.colors, ctx.fonts
-    rgba = canvas.convert("RGBA")
-    rgba.alpha_composite(_vertical_fade(canvas.size, 0, 260, 120, 0))
-    rgba.alpha_composite(_vertical_fade(canvas.size, text_top - 260, text_top + 40, 0, 215))
-    _darken_for_text(rgba, (0, text_top, W, H), WHITE)
+def _fb_header(rgba: Image.Image, ctx: _Ctx, page: int) -> Image.Image:
+    """위쪽 머리말 줄을 깔고 그린 RGB 카드를 돌려준다."""
+    rgba.alpha_composite(_vertical_fade(rgba.size, 0, 260, 120, 0))
     _darken_for_text(rgba, (0, 40, W, 110), WHITE)
-    canvas.paste(rgba.convert("RGB"))
+    canvas = rgba.convert("RGB")
     draw = ImageDraw.Draw(canvas)
-    small = _font(f["sans"], 26)
-    _spaced(draw, M, 76, ctx.deck.kicker, small, c["ink"], 5)
-    _spaced(draw, W - M, 76, _page(page, ctx.total), small, c["ink"], 3, align="right")
-    return draw
+    small = _font(ctx.fonts["sans"], 26)
+    used = _corner(draw, ctx, page, 76, small, WHITE)
+    _spaced(draw, M, 76, _fit_spaced(_kicker(ctx, page), small, 5, W - 2 * M - used - 40), small, WHITE, 5)
+    return canvas
+
+
+def _fb_shade(rgba: Image.Image, kind: str, box) -> None:
+    """글자 영역(box)을 kind에 맞는 방향의 그러데이션으로 깔고, 흰 글씨 대비가 4.5 이상 되게 더 덮는다."""
+    x0, y0, x1, y1 = box
+    if kind == "top":
+        rgba.alpha_composite(_fade(rgba.size, [(y1 - 20, 215), (y1 + 300, 0)]))
+        _darken_for_text(rgba, (0, 0, W, y1 + 30), WHITE)
+    elif kind == "center":
+        rgba.alpha_composite(_fade(rgba.size, [(y0 - 300, 0), (y0 - 30, 200), (y1 + 30, 200), (y1 + 300, 0)]))
+        _darken_for_text(rgba, (0, y0 - 30, W, y1 + 30), WHITE)
+    elif kind == "left":
+        rgba.alpha_composite(_fade(rgba.size, [(x1 - 40, 215), (x1 + 320, 0)], vertical=False))
+        rgba.alpha_composite(_fade(rgba.size, [(y0 - 300, 0), (y0, 90)]))
+        _darken_for_text(rgba, (0, y0 - 30, x1 + 30, H), WHITE)
+    else:
+        rgba.alpha_composite(_fade(rgba.size, [(y0 - 300, 0), (y0 + 40, 215)]))
+        _darken_for_text(rgba, (0, y0 - 30, W, H), WHITE)
+
+
+def _fb_text(ctx: _Ctx, store: CardStore, number: int, width: float, align: str, name_max: int = 116):
+    """가게 글자 묶음: 큰 번호—동네 / 이름 / 한 줄 소개 / 추천 알약·별점."""
+    c, f = ctx.colors, ctx.fonts
+    num_f, area_f, label = _font(f["heavy"], 64), _font(f["sans"], 28), _font(f["sans"], 24)
+    num = f"{number:02d}"
+    num_w = num_f.getlength(num)
+    area = _fit_spaced(store.area, area_f, 3, width - num_w - 82)
+    name, nf = _fit(store.name, f["heavy"], width, name_max, 56, 2)
+    line, lf = _fit(store.line, f["sans"], width, 40, 30, 2)
+    pill_w = label.getlength("추천") + 28
+    menu, mf = _fit(store.menu, f["sans_r"], width - pill_w - 18 - (STAR_W + 36 if store.rating else 0), 30, 22, 1)
+
+    def meta(draw, x, y):
+        x0, cy = _gx(x, width, num_w + (82 + _spaced_width(area, area_f, 3) if area else 0), align), y + 32
+        draw.text((x0, cy), num, font=num_f, fill=c["accent"], anchor="lm")
+        if area:
+            bar_x = x0 + num_w + 24
+            draw.line((bar_x, cy, bar_x + 40, cy), fill=c["accent"], width=3)
+            _spaced(draw, bar_x + 58, cy, area, area_f, WHITE, 3)
+
+    def tail(draw, x, y):
+        cy = y + 20
+        menu_w = pill_w + 18 + mf.getlength(menu[0]) if menu else 0
+        gap = 36 if menu and store.rating else 0
+        x0 = _gx(x, width, menu_w + gap + (STAR_W if store.rating else 0), align)
+        if menu:
+            draw.rounded_rectangle((x0, cy - 21, x0 + pill_w, cy + 21), radius=21, fill=c["accent"])
+            draw.text((x0 + pill_w / 2, cy), "추천", font=label, fill=INK, anchor="mm")
+            draw.text((x0 + pill_w + 18, cy), menu[0], font=mf, fill=WHITE, anchor="lm")
+        if store.rating:
+            _stars(draw, x0 + menu_w + gap, cy, store.rating, 15, c["accent"], (220, 220, 220))
+
+    rows = [(0, 64, meta),
+            (20, _height(name, nf, 0.08),
+             lambda d, x, y: _text(d, _ax(x, width, align), y, name, nf, WHITE, align, gap=0.08))]
+    if line:
+        rows.append((26, _height(line, lf, 0.3),
+                     lambda d, x, y: _text(d, _ax(x, width, align), y, line, lf, WHITE, align, gap=0.3)))
+    if menu or store.rating:
+        rows.append((34, 40, tail))
+    return _stack(rows)
 
 
 def _fullbleed_cover(ctx: _Ctx) -> Image.Image:
     c, f, deck = ctx.colors, ctx.fonts, ctx.deck
-    canvas = Image.new("RGB", (W, H), c["dark"])
+    kind = ctx.cover_kind
     paths = ctx.cover_photos[:3]
-    slice_w = W / len(paths)
-    for i, path in enumerate(paths):
-        _paste(canvas, ctx.photos.fit(path, (slice_w + 1, H)), (i * slice_w, 0))
+    rgba = Image.new("RGBA", (W, H), c["dark"] + (255,))
+    if kind == "rows" and len(paths) >= 2:
+        band = H / len(paths)
+        for i, path in enumerate(paths):
+            rgba.paste(ctx.photos.fit(path, (W, band + 1)), (0, round(i * band)))
+    elif kind == "single":
+        # 바로 다음 카드(첫 가게)와 같은 사진이 이어지지 않게 고른다
+        choices = [p for p in paths if p != ctx.deck.stores[0].photo] or paths
+        rgba.paste(ctx.photos.fit(ctx.rng.choice(choices), (W, H)), (0, 0))
+    else:
+        slice_w = W / len(paths)
+        for i, path in enumerate(paths):
+            rgba.paste(ctx.photos.fit(path, (slice_w + 1, H)), (round(i * slice_w), 0))
+    align = "center" if kind == "rows" else "left"
     title, tf = _fit(deck.title, f["heavy"], W - 2 * M, 150, 72, 3)
     sub, sf = _fit(deck.subtitle, f["sans"], W - 2 * M, 40, 28, 2)
-    title_h = _height(title, tf, 0.08)
-    sub_h = 28 + _height(sub, sf, 0.3) if sub else 0
-    top = H - 120 - sub_h - title_h
-    draw = _fb_frame(canvas, ctx, 1, top - 110)
-    draw.rectangle((M, top - 52, M + 90, top - 40), fill=c["accent"])
-    y = top + _text(draw, M, top, title, tf, WHITE, gap=0.08)
+    text_h = 64 + _height(title, tf, 0.08) + (28 + _height(sub, sf, 0.3) if sub else 0)
+    top = {"rows": (H - text_h) / 2, "single": 170}.get(kind, H - 120 - text_h)
+    _fb_shade(rgba, {"rows": "center", "single": "top"}.get(kind, "bottom"), (M, top, W - M, top + text_h))
+    if kind != "slices":  # 오른쪽 아래 'N곳 →'도 읽히게
+        rgba.alpha_composite(_fade(rgba.size, [(H - 260, 0), (H - 60, 170)]))
+        _darken_for_text(rgba, (0, H - 92, W, H), WHITE)
+    canvas = _fb_header(rgba, ctx, 1)
+    draw = ImageDraw.Draw(canvas)
+    bar_x = _gx(M, W - 2 * M, 90, align)
+    draw.rectangle((bar_x, top, bar_x + 90, top + 12), fill=c["accent"])
+    x = _ax(M, W - 2 * M, align)
+    y = top + 64 + _text(draw, x, top + 64, title, tf, WHITE, align, gap=0.08)
     if sub:
-        _text(draw, M, y + 28, sub, sf, c["muted"], gap=0.3)
+        _text(draw, x, y + 28, sub, sf, c["muted"], align, gap=0.3)
+    ctx.boxes.append((1, (M, top + 64, W - M, top + text_h)))
     _spaced(draw, W - M, H - 64, f"{len(deck.stores)}곳 →", _font(f["sans"], 26), c["accent"], 3, align="right")
     return canvas
 
 
 def _fullbleed_item(ctx: _Ctx, store: CardStore, number: int, page: int) -> Image.Image:
-    c, f = ctx.colors, ctx.fonts
-    canvas = ctx.photos.fit(store.photo, (W, H))
-    width = W - 2 * M
-    name, nf = _fit(store.name, f["heavy"], width, 116, 56, 2)
-    line, lf = _fit(store.line, f["sans"], width, 40, 30, 2)
-    menu, mf = _fit(store.menu, f["sans_r"], width - 110, 30, 24, 1)
-    num_f = _font(f["heavy"], 64)
-    blocks = [num_f.size, 20, _height(name, nf, 0.08)]
-    if line:
-        blocks += [26, _height(line, lf, 0.3)]
-    if menu or store.rating or store.area:
-        blocks += [34, 40]
-    top = H - 92 - sum(blocks)
-    draw = _fb_frame(canvas, ctx, page, top - 60)
-    y = top
-    draw.text((M, y + num_f.size / 2), f"{number:02d}", font=num_f, fill=c["accent"], anchor="lm")
-    if store.area:
-        bar_x = M + num_f.getlength(f"{number:02d}") + 24
-        draw.line((bar_x, y + num_f.size / 2, bar_x + 40, y + num_f.size / 2), fill=c["accent"], width=3)
-        _spaced(draw, bar_x + 58, y + num_f.size / 2, store.area, _font(f["sans"], 28), WHITE, 3)
-    y += num_f.size + 20
-    y += _text(draw, M, y, name, nf, WHITE, gap=0.08)
-    if line:
-        y += 26 + _text(draw, M, y + 26, line, lf, WHITE, gap=0.3)
-    if menu or store.rating:
-        cy = y + 34 + 20
-        x = M
-        if menu:
-            label = _font(f["sans"], 24)
-            lw = label.getlength("추천") + 28
-            draw.rounded_rectangle((M, cy - 21, M + lw, cy + 21), radius=21, fill=c["accent"])
-            draw.text((M + lw / 2, cy), "추천", font=label, fill=INK, anchor="mm")
-            draw.text((M + lw + 18, cy), menu[0], font=mf, fill=WHITE, anchor="lm")
-            x = M + lw + 18 + mf.getlength(menu[0]) + 36
-        if store.rating:
-            _stars(draw, W - M if menu else x, cy, store.rating, 15, c["accent"], (220, 220, 220),
-                   align="right" if menu else "left")
+    layout = _layout(ctx, number, "bottom")
+    width = 620 if layout == "left" else W - 2 * M
+    align = "center" if layout == "center" else "left"
+    h, draw_text = _fb_text(ctx, store, number, width, align, 92 if layout == "left" else 116)
+    top = {"top": 160, "center": (H - h) / 2 + 30}.get(layout, H - 92 - h)
+    box = (M, top, M + width, top + h)
+    rgba = ctx.photos.fit(store.photo, (W, H)).convert("RGBA")
+    _fb_shade(rgba, layout, box)
+    canvas = _fb_header(rgba, ctx, page)
+    draw_text(ImageDraw.Draw(canvas), M, top)
+    ctx.boxes.append((page, box))
     return canvas
 
 
 def _fullbleed_outro(ctx: _Ctx, page: int) -> Image.Image:
     c, f, deck = ctx.colors, ctx.fonts, ctx.deck
     base = ctx.photos.fit(ctx.cover_photos[0], (W // 4, H // 4)).filter(ImageFilter.GaussianBlur(6))
-    canvas = base.resize((W, H), Image.Resampling.BICUBIC).convert("RGBA")
-    canvas.alpha_composite(Image.new("RGBA", (W, H), c["dark"] + (200,)))
-    canvas = canvas.convert("RGB")
-    draw = _fb_frame(canvas, ctx, page, H)
+    rgba = base.resize((W, H), Image.Resampling.BICUBIC).convert("RGBA")
+    rgba.alpha_composite(Image.new("RGBA", (W, H), c["dark"] + (200,)))
+    canvas = _fb_header(rgba, ctx, page)
+    draw = ImageDraw.Draw(canvas)
+    align = "center" if ctx.outro_kind == "center" else "left"
     head, hf = _fit(deck.outro_line or deck.title, f["heavy"], W - 2 * M, 96, 52, 2)
     start, row = _outro_layout(_height(head, hf, 0.1), 90, len(deck.stores), 120, 170, H - 110)
-    y = start + _text(draw, M, start, head, hf, WHITE, gap=0.1)
+    y = start + _text(draw, _ax(M, W - 2 * M, align), start, head, hf, WHITE, align, gap=0.1)
     top = y + 90
     num_f = _font(f["heavy"], round(min(44, row * 0.4)))
     for i, store in enumerate(deck.stores):
         cy = top + row * i + row / 2
-        draw.text((M, cy), f"{i + 1:02d}", font=num_f, fill=c["accent"], anchor="lm")
+        num = f"{i + 1:02d}"
         name, nf = _fit(store.name, f["sans"], W - 2 * M - 100, round(min(42, row * 0.38)), 22, 1)
-        _text(draw, M + 100, cy - nf.size / 2, name, nf, WHITE)
+        x0 = M if align == "left" else W / 2 - (100 + nf.getlength(name[0])) / 2
+        draw.text((x0, cy), num, font=num_f, fill=c["accent"], anchor="lm")
+        draw.text((x0 + 100, cy), name[0], font=nf, fill=WHITE, anchor="lm")
     return canvas
 
 
 # ---------- 흰 테두리(frame) ----------
-# 흰 바탕에 여백을 두른 사진, 가운데 정렬의 작은 고딕, 회색 가는 선. 가장 조용한 스타일.
+# 흰 바탕에 여백을 두른 사진, 작은 고딕, 회색 가는 선. 가장 조용한 스타일.
+# 변형: 덱 여백(80/96/116)과 정렬(가운데/왼쪽), 가게 카드 사진 비율(세로/정사각/가로/두 장), 표지 배치.
 
 FM = 96
 
 
+def _fr_m(ctx: _Ctx) -> int:
+    return ctx.variant.get("margin", FM)
+
+
+def _fr_align(ctx: _Ctx) -> str:
+    return ctx.variant.get("align", "center")
+
+
 def _fr_page(draw, ctx: _Ctx, page: int) -> None:
-    _spaced(draw, W / 2, 62, _page(page, ctx.total), _font(ctx.fonts["sans_r"], 24), ctx.colors["muted"], 4,
-            align="center")
+    m, align = _fr_m(ctx), _fr_align(ctx)
+    _spaced(draw, _ax(m, W - 2 * m, align), 62, _page(page, ctx.total), _font(ctx.fonts["sans_r"], 24),
+            ctx.colors["muted"], 4, align=align)
 
 
-def _fr_foot(draw, ctx: _Ctx) -> None:
-    if ctx.deck.kicker:
-        _spaced(draw, W / 2, H - 58, ctx.deck.kicker, _font(ctx.fonts["sans_r"], 24), ctx.colors["muted"], 6,
-                align="center")
+def _fr_foot(draw, ctx: _Ctx, page: int) -> None:
+    """아래 머리말 · 계정 이름(있을 때). 표지는 회차도 앞에 붙는다."""
+    m, align = _fr_m(ctx), _fr_align(ctx)
+    font = _font(ctx.fonts["sans_r"], 24)
+    text = " · ".join(part for part in (_kicker(ctx, page), _clean(ctx.deck.handle)) if part)
+    _spaced(draw, _ax(m, W - 2 * m, align), H - 58, _fit_spaced(text, font, 6, W - 2 * m), font, ctx.colors["muted"],
+            6, align=align)
+
+
+def _fr_rule(draw, ctx: _Ctx, x: float, y: float, align: str, half: int = 24, width: int = 2) -> None:
+    x0 = x - half if align == "center" else x
+    draw.line((x0, y, x0 + 2 * half, y), fill=ctx.colors["accent"], width=width)
+
+
+def _fr_text(ctx: _Ctx, store: CardStore, number: int, width: float, align: str):
+    c, f = ctx.colors, ctx.fonts
+    meta = _font(f["sans_r"], 24)
+    label = _fit_spaced(f"No. {number:02d}" + (f"   {_clean(store.area)}" if store.area else ""), meta, 4, width)
+    name, nf = _fit(store.name, f["sans"], width, 64, 38, 2)
+    line, lf = _fit(store.line, f["sans_r"], width, 34, 26, 2)
+    menu, mf = _fit(("추천 · " + store.menu) if store.menu else "", f["sans_r"], width, 28, 22, 1)
+    ax = _ax(0, width, align)  # x에 더할 정렬 기준
+    rows = [(0, 24, lambda d, x, y: _spaced(d, x + ax, y + 12, label, meta, c["muted"], 4, align=align)),
+            (22, _height(name, nf, 0.2), lambda d, x, y: _text(d, x + ax, y, name, nf, c["ink"], align, gap=0.2)),
+            (30, 2, lambda d, x, y: _fr_rule(d, ctx, x + ax, y, align))]
+    if line:
+        rows.append((30, _height(line, lf, 0.4),
+                     lambda d, x, y: _text(d, x + ax, y, line, lf, c["ink"], align, gap=0.4)))
+    if menu:
+        rows.append((22, mf.size, lambda d, x, y: _text(d, x + ax, y, menu, mf, c["muted"], align)))
+    if store.rating:
+        rows.append((26, 26, lambda d, x, y: _stars(d, x + ax, y + 13, store.rating, 12, c["accent"], c["rule"],
+                                                    align=align)))
+    return _stack(rows)
 
 
 def _frame_cover(ctx: _Ctx) -> Image.Image:
@@ -636,58 +987,66 @@ def _frame_cover(ctx: _Ctx) -> Image.Image:
     canvas = Image.new("RGB", (W, H), c["bg"])
     draw = ImageDraw.Draw(canvas)
     _fr_page(draw, ctx, 1)
-    title, tf = _fit(deck.title, f["sans"], W - 2 * FM, 84, 48, 2)
-    sub, sf = _fit(deck.subtitle, f["sans_r"], W - 2 * FM, 34, 26, 2)
+    m, align, kind = _fr_m(ctx), _fr_align(ctx), ctx.cover_kind
+    width = W - 2 * m
+    title, tf = _fit(deck.title, f["sans"], width, 84, 48, 2)
+    sub, sf = _fit(deck.subtitle, f["sans_r"], width, 34, 26, 2)
     text_h = 40 + _height(title, tf, 0.25) + (26 + _height(sub, sf, 0.35) if sub else 0)
-    photo_bottom = H - 130 - text_h - 60
-    for path, box in zip(ctx.cover_photos, _grid((FM, 104, W - FM, photo_bottom), len(ctx.cover_photos), 12)):
-        _paste(canvas, ctx.photos.fit(path, (box[2] - box[0], box[3] - box[1])), box[:2])
-    y = photo_bottom + 60
-    draw.line((W / 2 - 30, y, W / 2 + 30, y), fill=c["accent"], width=3)
-    y += 40
-    y += _text(draw, W / 2, y, title, tf, c["ink"], align="center")
-    if sub:
-        _text(draw, W / 2, y + 26, sub, sf, c["muted"], align="center", gap=0.35)
-    _fr_foot(draw, ctx)
+    top, bottom = 104, H - 130
+
+    def titles(y):
+        _fr_rule(draw, ctx, _ax(m, width, align), y, align, 30, 3)
+        y += 40 + _text(draw, _ax(m, width, align), y + 40, title, tf, c["ink"], align)
+        if sub:
+            _text(draw, _ax(m, width, align), y + 26, sub, sf, c["muted"], align, gap=0.35)
+
+    def photos(box):
+        for path, cell in zip(ctx.cover_photos, _grid(box, len(ctx.cover_photos), 12)):
+            _paste(canvas, ctx.photos.fit(path, (cell[2] - cell[0], cell[3] - cell[1])), cell[:2])
+
+    if kind == "title_top":
+        titles(150)
+        photos((m, 150 + text_h + 60, W - m, bottom))
+    elif kind == "single":
+        side = min(width, bottom - top - text_h - 60)
+        gy = top + (bottom - top - side - 60 - text_h) / 2
+        px = _gx(m, width, side, align)
+        _paste(canvas, ctx.photos.fit(ctx.cover_photos[0], (side, side)), (px, gy))
+        titles(gy + side + 60)
+    else:
+        photo_bottom = bottom - text_h - 60
+        photos((m, top, W - m, photo_bottom))
+        titles(photo_bottom + 60)
+    _fr_foot(draw, ctx, 1)
     return canvas
 
 
 def _frame_item(ctx: _Ctx, store: CardStore, number: int, page: int) -> Image.Image:
-    c, f = ctx.colors, ctx.fonts
+    c = ctx.colors
     canvas = Image.new("RGB", (W, H), c["bg"])
     draw = ImageDraw.Draw(canvas)
     _fr_page(draw, ctx, page)
-    width = W - 2 * FM
-    name, nf = _fit(store.name, f["sans"], width, 64, 38, 2)
-    line, lf = _fit(store.line, f["sans_r"], width, 34, 26, 2)
-    menu, mf = _fit(("추천 · " + store.menu) if store.menu else "", f["sans_r"], width, 28, 22, 1)
-    meta = _font(f["sans_r"], 24)
-    blocks = [24, 22, _height(name, nf, 0.2), 30, 2]
-    if line:
-        blocks += [30, _height(line, lf, 0.4)]
-    if menu:
-        blocks += [22, mf.size]
-    if store.rating:
-        blocks += [26, 26]
-    text_h = sum(blocks)
-    photo_bottom = H - 120 - text_h - 50
-    photo = ctx.photos.fit(store.photo, (width, photo_bottom - 104))
-    _paste(canvas, photo, (FM, 104))
-    y = photo_bottom + 50
-    label = f"No. {number:02d}" + (f"   {_clean(store.area)}" if store.area else "")
-    _spaced(draw, W / 2, y + 12, label, meta, c["muted"], 4, align="center")
-    y += 24 + 22
-    y += _text(draw, W / 2, y, name, nf, c["ink"], align="center", gap=0.2)
-    y += 30
-    draw.line((W / 2 - 24, y, W / 2 + 24, y), fill=c["accent"], width=2)
-    y += 2
-    if line:
-        y += 30 + _text(draw, W / 2, y + 30, line, lf, c["ink"], align="center", gap=0.4)
-    if menu:
-        y += 22 + _text(draw, W / 2, y + 22, menu, mf, c["muted"], align="center")
-    if store.rating:
-        _stars(draw, W / 2, y + 26 + 13, store.rating, 12, c["accent"], c["rule"], align="center")
-    _fr_foot(draw, ctx)
+    m, align = _fr_m(ctx), _fr_align(ctx)
+    width = W - 2 * m
+    layout = _layout(ctx, number, "tall")
+    h, draw_text = _fr_text(ctx, store, number, width, align)
+    top, bottom = 104, H - 120
+    avail = bottom - top - h - 50
+    pw, ph = {
+        "square": (min(width * 0.86, avail),) * 2,
+        "wide": (width, min(avail, width * 0.68)),
+        "pair": (width, min(avail, (width - 14) / 2 * 1.3)),
+    }.get(layout, (width, avail))
+    gy = top + (avail - ph) / 2 if layout != "tall" else top
+    px = _gx(m, width, pw, align)
+    if layout == "pair":
+        first, second = _grid((px, gy, px + pw, gy + ph), 2, 14)
+        _paste(canvas, ctx.photos.fit(store.photo, (first[2] - first[0], first[3] - first[1])), first[:2])
+        _paste(canvas, _second(ctx, store, (second[2] - second[0], second[3] - second[1])), second[:2])
+    else:
+        _paste(canvas, ctx.photos.fit(store.photo, (pw, ph)), (px, gy))
+    draw_text(draw, m, gy + ph + 50)
+    _fr_foot(draw, ctx, page)
     return canvas
 
 
@@ -696,27 +1055,39 @@ def _frame_outro(ctx: _Ctx, page: int) -> Image.Image:
     canvas = Image.new("RGB", (W, H), c["bg"])
     draw = ImageDraw.Draw(canvas)
     _fr_page(draw, ctx, page)
-    head, hf = _fit(deck.outro_line or deck.title, f["sans"], W - 2 * FM, 56, 36, 2)
+    m = _fr_m(ctx)
+    align = "left" if ctx.outro_kind == "left" else "center"
+    width = W - 2 * m
+    head, hf = _fit(deck.outro_line or deck.title, f["sans"], width, 56, 36, 2)
     rows = len(deck.stores)
     row = min(96, 760 / rows)
-    list_h = row * rows
     head_h = _height(head, hf, 0.3)
-    top = (H - head_h - 70 - list_h) / 2
-    y = top + _text(draw, W / 2, top, head, hf, c["ink"], align="center", gap=0.3)
+    top = (H - head_h - 70 - row * rows) / 2
+    y = top + _text(draw, _ax(m, width, align), top, head, hf, c["ink"], align, gap=0.3)
     y += 35
-    draw.line((W / 2 - 30, y, W / 2 + 30, y), fill=c["accent"], width=3)
+    _fr_rule(draw, ctx, _ax(m, width, align), y, align, 30, 3)
     y += 35
+    area_f = _font(f["sans_r"], round(min(24, row * 0.26)))
     for i, store in enumerate(deck.stores):
         cy = y + row * i + row / 2
-        text = f"{i + 1:02d}  {_clean(store.name)}"
-        lines, nf = _fit(text, f["sans_r"], W - 2 * FM, round(min(36, row * 0.4)), 22, 1)
-        _text(draw, W / 2, cy - nf.size / 2, lines, nf, c["ink"], align="center")
-    _fr_foot(draw, ctx)
+        if align == "center":
+            lines, nf = _fit(f"{i + 1:02d}  {_clean(store.name)}", f["sans_r"], width, round(min(36, row * 0.4)), 22, 1)
+            _text(draw, W / 2, cy - nf.size / 2, lines, nf, c["ink"], align="center")
+            continue
+        area_w = area_f.getlength(_clean(store.area)) + 24 if store.area else 0
+        lines, nf = _fit(f"{i + 1:02d}  {_clean(store.name)}", f["sans_r"], width - area_w,
+                         round(min(36, row * 0.4)), 22, 1)
+        _text(draw, m, cy - nf.size / 2, lines, nf, c["ink"])
+        if store.area:
+            draw.text((W - m, cy), _clean(store.area), font=area_f, fill=c["muted"], anchor="rm")
+        draw.line((m, y + row * (i + 1), W - m, y + row * (i + 1)), fill=c["rule"], width=1)
+    _fr_foot(draw, ctx, page)
     return canvas
 
 
 # ---------- 컬러 블록(block) ----------
-# 사진에서 뽑은 진한 색 바탕, 아치형 사진 창, 큰 번호와 둥근 글꼴. 포스터 같은 스타일.
+# 사진에서 뽑은 진한 색 바탕, 모양 있는 사진 창, 큰 번호와 둥근 글꼴. 포스터 같은 스타일.
+# 변형: 가게 카드 사진 창(아치/원/둥근 사각/한쪽 아치 + 큰 번호)과 번호 자리, 표지 배치, 마무리 목록 모양.
 
 
 def _arch_mask(size) -> Image.Image:
@@ -734,15 +1105,70 @@ def _circle_mask(d: int) -> Image.Image:
     return big.resize((d, d), Image.Resampling.LANCZOS)
 
 
+def _round_mask(size, radius: int) -> Image.Image:
+    mask = Image.new("L", size, 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, size[0] - 1, size[1] - 1), radius=radius, fill=255)
+    return mask
+
+
 def _bl_header(draw, ctx: _Ctx, page: int) -> None:
     c, f = ctx.colors, ctx.fonts
     small = _font(f["sans"], 26)
-    if ctx.deck.kicker:
-        kicker = _clean(ctx.deck.kicker)
+    used = _corner(draw, ctx, page, 76, small, c["ink"])
+    kicker = _fit_spaced(_kicker(ctx, page), small, 3, W - 2 * M - used - 80)
+    if kicker:
         kw = _spaced_width(kicker, small, 3) + 40
         draw.rounded_rectangle((M, 52, M + kw, 100), radius=24, fill=c["accent"])
         _spaced(draw, M + 20, 76, kicker, small, c["on_accent"], 3)
-    _spaced(draw, W - M, 76, _page(page, ctx.total), small, c["ink"], 3, align="right")
+
+
+def _bl_number(draw, ctx: _Ctx, xy, text: str, size: int, anchor: str) -> None:
+    """바탕색 테두리를 두른 큰 번호(사진 창에 걸쳐도 또렷하게)."""
+    font = _font(ctx.fonts["heavy"], size)
+    draw.text(xy, text, font=font, fill=ctx.colors["bg"], anchor=anchor, stroke_width=10,
+              stroke_fill=ctx.colors["bg"])
+    draw.text(xy, text, font=font, fill=ctx.colors["accent"], anchor=anchor)
+
+
+def _bl_text(ctx: _Ctx, store: CardStore, width: float, align: str):
+    """가게 글자 묶음: 동네 / 이름(둥근 글꼴) / 한 줄 소개 / 추천 알약·별점."""
+    c, f = ctx.colors, ctx.fonts
+    area_f, label = _font(f["sans"], 28), _font(f["sans"], 24)
+    area = _fit_spaced(store.area, area_f, 4, width)
+    name, nf = _fit(store.name, f["block"], width, 96, 50, 2)
+    line, lf = _fit(store.line, f["sans"], width, 36, 28, 2)
+    menu, mf = _fit(store.menu, f["sans"], width - 120 - (STAR_W + 30 if store.rating else 0), 30, 22, 1)
+    ax = _ax(0, width, align)
+
+    def tail(draw, x, y):
+        cy = y + 26
+        pill = label.getlength("추천") + mf.getlength(menu[0]) + 70 if menu else 0
+        gap = 30 if menu and store.rating else 0
+        x0 = _gx(x, width, pill + gap + (STAR_W if store.rating else 0), align)
+        if menu:
+            draw.rounded_rectangle((x0, cy - 26, x0 + pill, cy + 26), radius=26, fill=c["accent"])
+            draw.text((x0 + 26, cy), "추천", font=label, fill=c["on_accent"], anchor="lm")
+            draw.text((x0 + 44 + label.getlength("추천"), cy), menu[0], font=mf, fill=c["on_accent"], anchor="lm")
+        if store.rating:
+            _stars(draw, x0 + pill + gap, cy, store.rating, 15, c["accent"], c["muted"])
+
+    rows = []
+    if area:
+        rows.append((0, 30, lambda d, x, y: _spaced(d, x + ax, y + 15, area, area_f, c["muted"], 4, align=align)))
+    rows.append((18, _height(name, nf, 0.1), lambda d, x, y: _text(d, x + ax, y, name, nf, c["ink"], align, gap=0.1)))
+    if line:
+        rows.append((24, _height(line, lf, 0.35),
+                     lambda d, x, y: _text(d, x + ax, y, line, lf, c["ink"], align, gap=0.35)))
+    if menu or store.rating:
+        rows.append((30, 52, tail))
+    return _stack(rows)
+
+
+def _bl_circle(canvas: Image.Image, ctx: _Ctx, path, cx: float, cy: float, d: float) -> None:
+    """바탕색 고리를 두른 동그란 사진(겹쳐도 경계가 보이게)."""
+    d = round(d)
+    canvas.paste(ctx.colors["bg"], (round(cx - d / 2 - 8), round(cy - d / 2 - 8)), _circle_mask(d + 16))
+    canvas.paste(ctx.photos.fit(path, (d, d)), (round(cx - d / 2), round(cy - d / 2)), _circle_mask(d))
 
 
 def _block_cover(ctx: _Ctx) -> Image.Image:
@@ -751,78 +1177,82 @@ def _block_cover(ctx: _Ctx) -> Image.Image:
     draw = ImageDraw.Draw(canvas)
     _bl_header(draw, ctx, 1)
     paths = ctx.cover_photos[:3]
-    if len(paths) == 1:
-        spots = [(W / 2, 470, 640)]
-    elif len(paths) == 2:
-        spots = [(W / 2 - 170, 420, 500), (W / 2 + 170, 560, 460)]
-    else:
-        spots = [(W / 2 - 200, 380, 430), (W / 2 + 210, 430, 400), (W / 2 - 10, 650, 380)]
-    for path, (cx, cy, d) in zip(paths, spots):
-        d = round(d)
-        ring = _circle_mask(d + 16)
-        canvas.paste(c["bg"], (round(cx - d / 2 - 8), round(cy - d / 2 - 8)), ring)
-        canvas.paste(ctx.photos.fit(path, (d, d)), (round(cx - d / 2), round(cy - d / 2)), _circle_mask(d))
+    kind = ctx.cover_kind
     title, tf = _fit(deck.title, f["block"], W - 2 * M, 136, 64, 2)
     sub, sf = _fit(deck.subtitle, f["sans"], W - 2 * M, 38, 26, 2)
-    title_h = _height(title, tf, 0.1)
-    sub_h = 30 + _height(sub, sf, 0.3) if sub else 0
-    top = max(890, H - 100 - title_h - sub_h)
-    y = top + _text(draw, W / 2, top, title, tf, c["ink"], align="center", gap=0.1)
-    if sub:
-        _text(draw, W / 2, y + 30, sub, sf, c["muted"], align="center", gap=0.3)
+    text_h = _height(title, tf, 0.1) + (30 + _height(sub, sf, 0.3) if sub else 0)
+
+    def titles(top):
+        y = top + _text(draw, W / 2, top, title, tf, c["ink"], align="center", gap=0.1)
+        if sub:
+            _text(draw, W / 2, y + 30, sub, sf, c["muted"], align="center", gap=0.3)
+
+    if kind == "title_top":  # 제목 위, 동그란 사진을 아래에 가로로 조금씩 겹쳐 지그재그로
+        titles(160)
+        y0, y1 = 160 + text_h + 60, H - 70
+        n = len(paths)
+        lift = min(90, (y1 - y0) * 0.14) if n > 1 else 0
+        step = 0.78  # 이웃 원과 겹치는 비율(지름 대비 간격)
+        d = min((W - 2 * M + 40) / (1 + step * (n - 1)), y1 - y0 - 2 * lift)
+        x0 = (W - d * (1 + step * (n - 1))) / 2
+        for i, path in enumerate(paths):
+            _bl_circle(canvas, ctx, path, x0 + d / 2 + i * d * step, (y0 + y1) / 2 + (lift if i % 2 else -lift), d)
+        return canvas
+    top = max(890, H - 100 - text_h)
+    if kind == "arch":  # 큰 아치 창 하나 + (사진이 더 있으면) 아래 귀퉁이에 동그란 사진
+        arch_w = 700
+        arch = ctx.photos.fit(paths[0], (arch_w, top - 60 - 140))
+        _paste(canvas, arch, ((W - arch_w) / 2, 140), _arch_mask(arch.size))
+        if len(paths) > 1:
+            _bl_circle(canvas, ctx, paths[1], (W + arch_w) / 2 - 20, top - 60 - 120, 250)
+    else:
+        if len(paths) == 1:
+            spots = [(W / 2, 470, 640)]
+        elif len(paths) == 2:
+            spots = [(W / 2 - 170, 420, 500), (W / 2 + 170, 560, 460)]
+        else:
+            spots = [(W / 2 - 200, 380, 430), (W / 2 + 210, 430, 400), (W / 2 - 10, 650, 380)]
+        for path, (cx, cy, d) in zip(paths, spots):
+            _bl_circle(canvas, ctx, path, cx, cy, d)
+    titles(top)
     return canvas
 
 
 def _block_item(ctx: _Ctx, store: CardStore, number: int, page: int) -> Image.Image:
-    c, f = ctx.colors, ctx.fonts
+    c = ctx.colors
     canvas = Image.new("RGB", (W, H), c["bg"])
     draw = ImageDraw.Draw(canvas)
     _bl_header(draw, ctx, page)
+    layout = _layout(ctx, number, "arch")
+    win_left = (number % 2 == 1) != ctx.variant.get("flip", False)
+    align = {"arch": "center", "circle": "center", "round": "left"}.get(layout) or ("left" if win_left else "right")
     width = W - 2 * M
-    name, nf = _fit(store.name, f["block"], width, 96, 50, 2)
-    line, lf = _fit(store.line, f["sans"], width, 36, 28, 2)
-    menu, mf = _fit(store.menu, f["sans"], width - 200, 30, 22, 1)
-    blocks = [_height(name, nf, 0.1)]
-    if store.area:
-        blocks = [30, 18] + blocks
-    if line:
-        blocks += [24, _height(line, lf, 0.35)]
-    if menu or store.rating:
-        blocks += [30, 52]
-    text_h = sum(blocks)
-    arch_w = 780
-    arch_top = 150
-    arch_bottom = H - 80 - text_h - 50
-    arch = ctx.photos.fit(store.photo, (arch_w, arch_bottom - arch_top))
-    _paste(canvas, arch, ((W - arch_w) / 2, arch_top), _arch_mask(arch.size))
-    num_f = _font(f["heavy"], 150)
-    draw.text(((W - arch_w) / 2 - 30, arch_bottom + 10), f"{number:02d}", font=num_f, fill=c["bg"],
-              anchor="ls", stroke_width=10, stroke_fill=c["bg"])
-    draw.text(((W - arch_w) / 2 - 30, arch_bottom + 10), f"{number:02d}", font=num_f, fill=c["accent"], anchor="ls")
-    y = arch_bottom + 50
-    if store.area:
-        _spaced(draw, W / 2, y + 15, store.area, _font(f["sans"], 28), c["muted"], 4, align="center")
-        y += 48
-    y += _text(draw, W / 2, y, name, nf, c["ink"], align="center", gap=0.1)
-    if line:
-        y += 24 + _text(draw, W / 2, y + 24, line, lf, c["ink"], align="center", gap=0.35)
-    if menu or store.rating:
-        cy = y + 30 + 26
-        parts_w = 0
-        label = _font(f["sans"], 24)
-        if menu:
-            parts_w += label.getlength("추천") + mf.getlength(menu[0]) + 70
-        if store.rating:
-            parts_w += (30 if menu else 0) + 15 * 2.3 * 4 + 30
-        x = W / 2 - parts_w / 2
-        if menu:
-            pill = label.getlength("추천") + mf.getlength(menu[0]) + 70
-            draw.rounded_rectangle((x, cy - 26, x + pill, cy + 26), radius=26, fill=c["accent"])
-            draw.text((x + 26, cy), "추천", font=label, fill=c["on_accent"], anchor="lm")
-            draw.text((x + 44 + label.getlength("추천"), cy), menu[0], font=mf, fill=c["on_accent"], anchor="lm")
-            x += pill + 30
-        if store.rating:
-            _stars(draw, x, cy, store.rating, 15, c["accent"], c["muted"])
+    h, draw_text = _bl_text(ctx, store, width, align)
+    top = 150
+    win_bottom = H - 80 - h - 50
+    avail = win_bottom - top
+    num = f"{number:02d}"
+    if layout == "circle":  # 큰 원 창, 번호는 오른쪽 위에 걸침
+        d = round(min(760, avail))
+        cx, cy = W / 2, top + avail / 2
+        _paste(canvas, ctx.photos.fit(store.photo, (d, d)), (cx - d / 2, cy - d / 2), _circle_mask(d))
+        _bl_number(draw, ctx, (cx + d * 0.38, cy - d * 0.36), num, 130, "mm")
+    elif layout == "round":  # 가로 꽉 찬 둥근 사각 창, 번호는 오른쪽 아래에 걸침
+        photo = ctx.photos.fit(store.photo, (width, avail))
+        _paste(canvas, photo, (M, top), _round_mask(photo.size, 64))
+        _bl_number(draw, ctx, (W - M - 24, win_bottom + 24), num, 150, "rs")
+    elif layout == "side":  # 한쪽 아치 창, 반대쪽 빈 칸에 아주 큰 번호
+        ww = 560
+        arch = ctx.photos.fit(store.photo, (ww, avail))
+        _paste(canvas, arch, (M if win_left else W - M - ww, top), _arch_mask(arch.size))
+        col = (M + ww + W - M) / 2 if win_left else (M + W - M - ww) / 2
+        _bl_number(draw, ctx, (col, top + avail / 2), num, 230, "mm")
+    else:  # 가운데 아치 창, 번호는 왼쪽 아래에 걸침
+        arch_w = 780
+        arch = ctx.photos.fit(store.photo, (arch_w, avail))
+        _paste(canvas, arch, ((W - arch_w) / 2, top), _arch_mask(arch.size))
+        _bl_number(draw, ctx, ((W - arch_w) / 2 - 30, win_bottom + 10), num, 150, "ls")
+    draw_text(draw, M, win_bottom + 50)
     return canvas
 
 
@@ -836,10 +1266,19 @@ def _block_outro(ctx: _Ctx, page: int) -> Image.Image:
     y = start + _text(draw, W / 2, start, head, hf, c["ink"], align="center", gap=0.12)
     top = y + 80
     pill_h = row * 0.72
+    num_f = _font(f["heavy"], round(pill_h * 0.5))
     for i, store in enumerate(deck.stores):
         cy = top + row * i + row / 2
         num = f"{i + 1:02d}"
-        num_f = _font(f["heavy"], round(pill_h * 0.5))
+        if ctx.outro_kind == "plain":  # 테두리 없이 번호 + 이름을 가운데로, 줄 사이 작은 점
+            name, nf = _fit(store.name, f["block"], W - 2 * M - 120, round(pill_h * 0.5), 22, 1)
+            num_w = num_f.getlength(num) + 28
+            x0 = W / 2 - (num_w + nf.getlength(name[0])) / 2
+            draw.text((x0, cy), num, font=num_f, fill=c["accent"], anchor="lm")
+            draw.text((x0 + num_w, cy), name[0], font=nf, fill=c["ink"], anchor="lm")
+            if i:
+                draw.ellipse((W / 2 - 4, cy - row / 2 - 4, W / 2 + 4, cy - row / 2 + 4), fill=c["accent"])
+            continue
         name, nf = _fit(store.name, f["sans"], W - 2 * M - 160, round(pill_h * 0.42), 20, 1)
         draw.rounded_rectangle((M, cy - pill_h / 2, W - M, cy + pill_h / 2), radius=pill_h / 2,
                                outline=c["accent"], width=3)
@@ -1487,8 +1926,10 @@ def _render(collection: CardDeck, style: str, previous_style: str, seed: int | N
         ctx.plan = _mg_plan(collection.stores, photos, rng)
         ctx.cover_kind = _mg_pick_cover(ctx)
         ctx.outro_kind = _mg_pick_outro(ctx)
-        logger.info("magazine layouts: cover=%s items=%s outro=%s", ctx.cover_kind, ",".join(ctx.plan),
-                    ctx.outro_kind, extra={"stage": "cards"})
+    else:
+        _pick_variants(ctx, style)
+    logger.info("%s layouts: cover=%s items=%s outro=%s variant=%s", style, ctx.cover_kind, ",".join(ctx.plan),
+                ctx.outro_kind, ctx.variant, extra={"stage": "cards"})
     cover, item, outro = RENDERERS[style]
     cards = [("cover", _jpeg(cover(ctx)))]
     for number, store in enumerate(collection.stores, start=1):
