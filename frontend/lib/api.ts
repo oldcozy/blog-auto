@@ -326,27 +326,33 @@ export const isCollectionWorking = (status: CollectionStatus) => status === "que
 /** 카드에 들어가는 문구. 가게 이름, 별점, 동네는 여기 없고 그 글에서 가져와 그린다. */
 export type CollectionCards = {
   cover: { kicker: string; title: string; subtitle: string };
-  items: { post_id: number; line: string; menu: string }[];
+  /** menu_labels: 메뉴 사진 이름표(메뉴 사진 순서와 짝, 최대 3개). 없으면 서버가 사진별 메모를 쓴다. */
+  items: { post_id: number; line: string; menu: string; menu_labels?: string[] }[];
   outro: { line: string; show: boolean };
 };
 
 /** 카드 문구 글자 수 기준(넘으면 카드에서 작아지거나 잘릴 수 있다). */
-export const CARD_LIMITS = { kicker: 12, title: 16, subtitle: 24, line: 24, menu: 20, outro: 24 } as const;
+export const CARD_LIMITS = { kicker: 12, title: 16, subtitle: 24, line: 24, menu: 20, outro: 24, menu_label: 12 } as const;
+
+/** 가게마다 고를 수 있는 메뉴 사진 수. */
+export const MAX_MENU_PHOTOS = 3;
 
 export type CollectionItem = {
   post_id: number;
   position: number;
   photo_id: number | null; // 카드에 쓸 사진. 비면 그 글의 첫 사진
+  extra_photo_ids?: number[]; // 메뉴 사진(최대 3장, 메인과 다른 사진, 고른 순서). 예전 서버면 없음
   store_name: string;
   place: string;
   rating_taste: number;
   store_address: string;
-  photos: { id: number; url: string }[];
+  photos: { id: number; url: string; note?: string }[]; // note: 사진별 메모
 };
 
 export type Collection = {
   id: number;
   title: string;
+  issue?: number | null; // 회차 번호. 비면 카드에 안 찍힘
   status: CollectionStatus;
   error: string;
   cards: Partial<CollectionCards>; // 문구를 만들기 전에는 {}
@@ -382,7 +388,8 @@ export const collectionApi = {
       cards?: CollectionCards;
       caption?: string;
       hashtags?: string[];
-      items?: { post_id: number; photo_id: number | null }[];
+      items?: { post_id: number; photo_id: number | null; extra_photo_ids?: number[] }[];
+      issue?: number | null;
     },
     base?: string,
   ) => request<Collection>(`/collections/${id}`, json("PATCH", { ...changes, base_updated_at: base })),
@@ -404,3 +411,48 @@ export const collectionApi = {
     }
   },
 };
+
+/* ───────── 인스타 브랜드 설정 ───────── */
+
+/** 모든 카드뉴스에 공통으로 들어가는 것. 한 벌만 있다. */
+export type InstaBrand = {
+  handle: string; // "@이름" 형식. 비면 카드에 안 찍힘
+  accent: string; // "#RRGGBB"
+  default_style: string; // /api/cards/styles의 id (random 제외)
+  next_issue: number; // 다음 모음에 붙을 회차
+  fixed_hashtags: string[]; // # 없이
+  caption_footer: string;
+};
+
+export const BRAND_DEFAULTS: InstaBrand = {
+  handle: "",
+  accent: "#F5BA28",
+  default_style: "magazine",
+  next_issue: 1,
+  fixed_hashtags: [],
+  caption_footer: "",
+};
+
+export const brandApi = {
+  /** 서버가 아직 브랜드 설정을 모르면(404) null. */
+  get: async (): Promise<InstaBrand | null> => {
+    try {
+      return { ...BRAND_DEFAULTS, ...(await request<InstaBrand>("/insta/brand", { cache: "no-store" })) };
+    } catch (e) {
+      if (isNotFound(e)) return null;
+      throw e;
+    }
+  },
+  save: (brand: InstaBrand) => request<InstaBrand>("/insta/brand", json("PUT", brand)),
+};
+
+/** 해시태그 글자("#a #b, c")와 목록(["a","b","c"]) 사이 변환. 모음 화면과 브랜드 설정이 같이 쓴다. */
+export const hashtagsToText = (tags: string[]) => tags.map((tag) => `#${tag}`).join(" ");
+export const textToHashtags = (text: string) => [
+  ...new Set(
+    text
+      .split(/[\s,#]+/)
+      .map((tag) => tag.trim())
+      .filter(Boolean),
+  ),
+];

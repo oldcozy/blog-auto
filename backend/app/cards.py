@@ -82,8 +82,8 @@ class CardDeck:
     subtitle: str = ""
     outro_line: str = ""
     show_outro: bool = True
-    handle: str = ""  # 카드 구석의 계정 이름(매거진 사진). 비면 임시 이름
-    issue: str = ""  # 표지 회차. "3" → "No.03"
+    handle: str = ""  # 카드 구석의 계정 이름(매거진 사진). 비면 안 그림
+    issue: str = ""  # 표지 회차. "3" → "No.03", 비면 안 그림
     accent: tuple | None = None  # 포인트 색(RGB). 비면 머스터드
 
     @classmethod
@@ -394,6 +394,9 @@ class _Ctx:
     cover_photos: list = field(default_factory=list)
     plan: list = field(default_factory=list)  # 매거진 사진: 가게 카드마다 고른 배치
     boxes: list = field(default_factory=list)  # 매거진 사진: 사진 위 흰 글씨 영역 [(page, box)] (대비 확인용)
+    numbers: list = field(default_factory=list)  # 매거진 사진: 큰 번호 영역 [(page, box)] (대비 확인용)
+    cover_kind: str = "bottom"  # 매거진 사진: 표지 배치(MAG_COVERS)
+    outro_kind: str = "list"  # 매거진 사진: 마무리 배치(MAG_OUTROS)
 
 
 def _palette(style: str, hue: float, rng: random.Random) -> dict:
@@ -846,14 +849,15 @@ def _block_outro(ctx: _Ctx, page: int) -> Image.Image:
 
 
 # ---------- 매거진 사진(magazine) ----------
-# 사진이 카드 전체를 덮고 흰 글씨. 가게 카드마다 배치를 seed로 골라 매번 달라지고(같은 배치 연속 금지),
-# 통일감은 글꼴, 흰 글씨, 포인트 색 하나, 구석의 계정 이름, 쪽 번호, 표지의 회차로 잡는다.
+# 사진이 카드 전체를 덮고 흰 글씨. 표지·가게 카드·마무리마다 배치를 seed로 골라 매번 달라지고(가게 카드는 같은 배치
+# 연속 금지), 통일감은 글꼴, 흰 글씨, 포인트 색 하나, 구석의 계정 이름(있을 때), 쪽 번호, 표지의 회차(있을 때)로 잡는다.
 
 MAG_ACCENT = (245, 186, 40)  # 머스터드
-MAG_HANDLE = "@yourmagazine"  # 임시 계정 이름
 MAG_EXTRA_MAX = 3
 MAG_CTA = "자세한 후기는 블로그에서"
-MAG_LAYOUTS = ("full", "collage", "callout", "split", "number")
+MAG_LAYOUTS = ("full", "collage", "circles", "split", "number")
+MAG_COVERS = ("bottom", "top", "collage", "issue")  # 큰 제목 아래 / 위, 가게 사진 3장 콜라주, 큰 회차 번호
+MAG_OUTROS = ("list", "grid")  # 흐린 배경 + 가게 목록 / 가게 사진 바둑판
 
 
 def _mag_palette(deck: CardDeck) -> dict:
@@ -868,16 +872,18 @@ def _mg_extras(photos: _Photos, store: CardStore) -> list:
 
 
 def _mg_labels(store: CardStore, count: int) -> list[str]:
-    """메뉴 사진에 붙일 이름표. menu_labels가 없으면 추천 메뉴('고구마 · 앙버터')를 나눠 쓴다."""
-    labels = [_clean(label) for label in store.menu_labels]
-    if not any(labels):
+    """메뉴 사진에 붙일 이름표(메뉴 사진 순서와 짝). 빈 값("")인 사진은 이름표 없이 그린다.
+    menu_labels가 아예 없을 때만 추천 메뉴('고구마 · 앙버터')를 나눠 쓴다."""
+    if store.menu_labels:
+        labels = [_clean(label) for label in store.menu_labels]
+    else:
         labels = [part for part in (_clean(p) for p in re.split(r"[·,/]", store.menu)) if part]
     return (labels + [""] * count)[:count]
 
 
 def _mg_plan(stores: list[CardStore], photos: _Photos, rng: random.Random) -> list[str]:
     """가게 카드마다 배치를 고른다. 바로 앞 카드와 같은 배치는 빼고, 이미 쓴 배치는 덜 나오게 한다.
-    메뉴 사진이 없으면 콜라주·설명선은 후보에서 빠지고, 세로 사진이면 위아래 나누기를 덜 고른다."""
+    메뉴 사진이 없으면 콜라주·동그란 메뉴 사진은 후보에서 빠지고, 세로 사진이면 위아래 나누기를 덜 고른다."""
     plan: list[str] = []
     used: dict[str, int] = {}
     for store in stores:
@@ -885,12 +891,34 @@ def _mg_plan(stores: list[CardStore], photos: _Photos, rng: random.Random) -> li
         tall = main is None or main.height >= main.width
         weights = {"full": 3.0, "number": 2.0, "split": 1.5 if tall else 3.0}
         if _mg_extras(photos, store):
-            weights.update(collage=4.0, callout=3.0, split=weights["split"] + 1)
+            weights.update(collage=4.0, circles=3.0, split=weights["split"] + 1)
         options = [key for key in weights if not plan or key != plan[-1]]
         layout = rng.choices(options, [weights[key] / (1 + 1.5 * used.get(key, 0)) for key in options])[0]
         used[layout] = used.get(layout, 0) + 1
         plan.append(layout)
     return plan
+
+
+def _mg_cover_pool(ctx: _Ctx) -> list:
+    """표지 콜라주에 쓸 서로 다른 사진들(가게 대표 사진 먼저, 모자라면 메뉴 사진)."""
+    pool: list = []
+    for path in [s.photo for s in ctx.deck.stores] + [p for s in ctx.deck.stores for p in s.extra_photos]:
+        if path is not None and path not in pool and ctx.photos.source(path) is not None:
+            pool.append(path)
+    return pool
+
+
+def _mg_pick_cover(ctx: _Ctx) -> str:
+    options = ["bottom", "top"]
+    if len(_mg_cover_pool(ctx)) >= 3:
+        options.append("collage")
+    if _clean(ctx.deck.issue).isdigit():
+        options.append("issue")
+    return ctx.rng.choice(options)
+
+
+def _mg_pick_outro(ctx: _Ctx) -> str:
+    return ctx.rng.choice(MAG_OUTROS)
 
 
 def _mg_photo(ctx: _Ctx, path, size=(W, H)) -> Image.Image:
@@ -903,14 +931,22 @@ def _mg_shade_bottom(canvas: Image.Image, top: float) -> None:
     _darken_for_text(canvas, (0, top, W, H), WHITE)
 
 
+def _mg_shade_top(canvas: Image.Image, top: float, bottom: float, color=WHITE, ratio: float = 4.5) -> None:
+    """위쪽 글자 영역(top~bottom)을 어둡게 깔고 아래로 부드럽게 풀어 준다."""
+    canvas.alpha_composite(_vertical_fade(canvas.size, bottom - 40, bottom + 280, 200, 0))
+    _darken_for_text(canvas, (0, top, W, bottom), color, ratio)
+
+
 def _mg_chrome(canvas: Image.Image, ctx: _Ctx, page: int) -> Image.Image:
-    """모든 카드 공통: 왼쪽 위 계정 이름(포인트 색 점), 오른쪽 위 쪽 번호."""
+    """모든 카드 공통: 왼쪽 위 계정 이름(포인트 색 점, 비면 안 그림), 오른쪽 위 쪽 번호."""
     canvas.alpha_composite(_vertical_fade(canvas.size, 0, 240, 130, 0))
     _darken_for_text(canvas, (0, 46, W, 106), WHITE)
     draw = ImageDraw.Draw(canvas)
     small = _font(ctx.fonts["sans"], 26)
-    draw.ellipse((M, 70, M + 12, 82), fill=ctx.colors["accent"])
-    _spaced(draw, M + 26, 76, ctx.deck.handle or MAG_HANDLE, small, WHITE, 2)
+    handle = _clean(ctx.deck.handle)
+    if handle:
+        draw.ellipse((M, 70, M + 12, 82), fill=ctx.colors["accent"])
+        _spaced(draw, M + 26, 76, handle, small, WHITE, 2)
     _spaced(draw, W - M, 76, _page(page, ctx.total), small, WHITE, 3, align="right")
     return canvas.convert("RGB")
 
@@ -1070,42 +1106,39 @@ def _circle_layer(photo: Image.Image, ring: int) -> Image.Image:
     return layer
 
 
-def _mg_callout(ctx: _Ctx, store: CardStore, number: int, page: int) -> Image.Image:
-    """3. 메뉴 설명선: 메인 사진 위 지점에서 가는 흰 선 → 동그란 메뉴 사진 + 이름표.
-    지점은 사진 가운데 쪽 적당한 곳이다(메뉴 위치를 인식하지는 않는다)."""
+def _mg_circles(ctx: _Ctx, store: CardStore, number: int, page: int) -> Image.Image:
+    """3. 동그란 메뉴 사진 + 이름표. 한쪽 세로로 지그재그로 쌓거나(column), 글자 위에 가로로 늘어놓는다(row).
+    메인 사진 속 메뉴 위치를 알 수 없으므로 사진의 한 지점을 가리키는 선은 긋지 않는다."""
     rng = ctx.rng
     canvas = _mg_photo(ctx, store.photo)
     top = _mg_bottom_text(canvas, ctx, store, number, page, name_max=104)
     extras = _mg_extras(ctx.photos, store)
     labels = _mg_labels(store, len(extras))
     count = len(extras)
-    y0, y1 = 200, top - 140
-    step = (y1 - y0) / count
-    d = 200 if count < 3 else 170
-    side = rng.choice((-1, 1))  # -1: 사진 조각이 왼쪽, 지점은 오른쪽
-    lines = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
-    ldraw = ImageDraw.Draw(lines)
-    spots = []
-    for i in range(count):
-        ty = y0 + step * (i + 0.5)
-        tx = M + d / 2 if side < 0 else W - M - d / 2
-        px = W / 2 - side * rng.uniform(60, 220)
-        py = ty + rng.uniform(-80, 80)
-        ex = tx - side * (d / 2 + 8)
-        ldraw.line((ex, ty, px, py), fill=(0, 0, 0, 90), width=7)
-        ldraw.line((ex, ty, px, py), fill=(255, 255, 255, 255), width=3)
-        spots.append((tx, ty, px, py))
-        side = -side
-    canvas.alpha_composite(lines)
+    y0, y1 = 170, top - 50
+    spots = []  # (가운데 x, 가운데 y, 지름)
+    if count >= 2 and rng.random() < 0.5:
+        d = min(250, (W - 2 * M - (count - 1) * 40) / count, (y1 - y0) - 80)
+        step = (W - 2 * M - d) / (count - 1)
+        cy = y1 - 60 - d / 2
+        for i in range(count):
+            spots.append((M + d / 2 + step * i, cy + (rng.uniform(-24, 24) if count > 2 else 0), d))
+    else:
+        slot = (y1 - y0) / count
+        d = min({1: 330, 2: 260, 3: 210}[count], slot - 76)
+        side = rng.choice((-1, 1))  # -1: 왼쪽
+        zig = rng.uniform(40, 90)
+        for i in range(count):
+            cx = (M + 10 + d / 2) if side < 0 else (W - M - 10 - d / 2)
+            cx += -side * zig * (i % 2)
+            spots.append((cx, y0 + slot * (i + 0.5) - 20, d))
+    for (cx, cy, d), path in zip(spots, extras):
+        thumb = _shadow(_circle_layer(ctx.photos.fit(path, (d, d)), 8), offset=(4, 10), blur=12, opacity=130)
+        canvas.alpha_composite(thumb, (round(cx - thumb.width / 2), round(cy - thumb.height / 2)))
     draw = ImageDraw.Draw(canvas)
-    for (tx, ty, px, py), path in zip(spots, extras):
-        draw.ellipse((px - 17, py - 17, px + 17, py + 17), outline=ctx.colors["accent"], width=4)
-        draw.ellipse((px - 8, py - 8, px + 8, py + 8), fill=WHITE)
-        thumb = _shadow(_circle_layer(ctx.photos.fit(path, (d, d)), 7), offset=(4, 8), blur=10, opacity=120)
-        canvas.alpha_composite(thumb, (round(tx - thumb.width / 2), round(ty - thumb.height / 2)))
-    for (tx, ty, _, _), label in zip(spots, labels):
+    for (cx, cy, d), label in zip(spots, labels):
         if label:
-            _mg_pill(draw, ctx, tx, ty + d / 2 + 22, label, 26)
+            _mg_pill(draw, ctx, cx, cy + d / 2 + 26, label, 26)
     return canvas
 
 
@@ -1147,22 +1180,46 @@ def _mg_split(ctx: _Ctx, store: CardStore, number: int, page: int) -> Image.Imag
     return canvas
 
 
-def _mg_number(ctx: _Ctx, store: CardStore, number: int, page: int) -> Image.Image:
-    """5. 큰 반투명 번호를 사진 위에 깔고 가게 이름."""
-    canvas = _mg_photo(ctx, store.photo)
-    layer = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+def _mg_big_number(canvas: Image.Image, ctx: _Ctx, text: str, right: bool, page: int) -> None:
+    """사진 위에 큰 흰 번호를 깐다. 번호 자리의 밝기를 재서, 밝을수록 번호를 진하게 하고
+    둘레에 어두운 외곽선과 번진 그림자를 둘러 흰 사진 위에서도 번호 모양이 보이게 한다."""
     big = _font(ctx.fonts["heavy"], 560)
-    if ctx.rng.random() < 0.5:
-        ImageDraw.Draw(layer).text((M - 30, 130), f"{number:02d}", font=big, fill=(255, 255, 255, 120), anchor="la")
-    else:
-        ImageDraw.Draw(layer).text((W - M + 30, 130), f"{number:02d}", font=big, fill=(255, 255, 255, 120),
-                                   anchor="ra")
-    canvas.alpha_composite(layer)
+    mask = Image.new("L", canvas.size, 0)
+    ImageDraw.Draw(mask).text((W - M + 30 if right else M - 30, 130), text, font=big, fill=255,
+                              anchor="ra" if right else "la")
+    bbox = mask.getbbox()
+    if bbox is None:
+        return
+    pad = 40
+    box = (max(0, bbox[0] - pad), max(0, bbox[1] - pad), min(W, bbox[2] + pad), min(H, bbox[3] + pad))
+    glyph = mask.crop(box)
+    behind = canvas.crop(box).convert("L")
+    level = _percentile(behind, 0.5)
+    strength = min(1.0, max(0.0, (level - 80) / 120))  # 0: 어두운 사진, 1: 아주 밝은 사진
+    if strength:
+        ring = glyph.filter(ImageFilter.MaxFilter(11))
+        glow = ring.filter(ImageFilter.GaussianBlur(18))
+        shade = Image.new("RGBA", glyph.size, (0, 0, 0, 0))
+        shade.putalpha(glow.point(lambda a: round(a * (0.3 + 0.45 * strength))))
+        edge = Image.new("RGBA", glyph.size, (20, 20, 20, 0))
+        edge.putalpha(ring.point(lambda a: round(a * 0.75 * strength)))
+        shade.alpha_composite(edge)
+        canvas.alpha_composite(shade, box[:2])
+    fill = Image.new("RGBA", glyph.size, WHITE + (0,))
+    fill.putalpha(glyph.point(lambda a: round(a * (120 + 115 * strength) / 255)))
+    canvas.alpha_composite(fill, box[:2])
+    ctx.numbers.append((page, bbox))
+
+
+def _mg_number(ctx: _Ctx, store: CardStore, number: int, page: int) -> Image.Image:
+    """5. 큰 번호를 사진 위에 깔고 가게 이름."""
+    canvas = _mg_photo(ctx, store.photo)
+    _mg_big_number(canvas, ctx, f"{number:02d}", ctx.rng.random() < 0.5, page)
     _mg_bottom_text(canvas, ctx, store, number, page, show_number=False, name_max=124)
     return canvas
 
 
-_MG_ITEMS = {"full": _mg_full, "collage": _mg_collage, "callout": _mg_callout, "split": _mg_split,
+_MG_ITEMS = {"full": _mg_full, "collage": _mg_collage, "circles": _mg_circles, "split": _mg_split,
              "number": _mg_number}
 
 
@@ -1173,25 +1230,20 @@ def _issue_label(issue: str) -> str:
     return f"No.{int(issue):02d}" if issue.isdigit() else issue
 
 
-def _magazine_cover(ctx: _Ctx) -> Image.Image:
-    """6. 잡지 표지형: 사진 꽉 채움, 회차와 머리말, 큰 제목, 부제. 제목은 아래 또는 위."""
-    c, f, deck, rng = ctx.colors, ctx.fonts, ctx.deck, ctx.rng
-    # 바로 다음 카드(첫 가게)와 같은 사진이 이어지지 않게 다른 가게 사진을 먼저 고른다
-    choices = [p for p in ctx.cover_photos if p != deck.stores[0].photo] or ctx.cover_photos
-    canvas = _mg_photo(ctx, rng.choice(choices))
+def _mg_cover_text(canvas: Image.Image, ctx: _Ctx, at_top: bool, show_issue: bool = True) -> None:
+    """표지 글자: (회차·머리말) / 큰 제목 / 부제, 오른쪽 아래 'N곳 →'. 회차가 비면 회차 자리를 뺀다."""
+    c, f, deck = ctx.colors, ctx.fonts, ctx.deck
     title, tf = _fit(deck.title, f["heavy"], W - 2 * M, 168, 76, 3)
     sub, sf = _fit(deck.subtitle, f["sans"], W - 2 * M, 40, 28, 2)
-    issue = _issue_label(deck.issue)
+    issue = _issue_label(deck.issue) if show_issue else ""
     kicker = _clean(deck.kicker)
     head_h = 50 if (issue or kicker) else 0
     title_h = _height(title, tf, 0.06)
     sub_h = 28 + _height(sub, sf, 0.3) if sub else 0
     block = head_h + (26 if head_h else 0) + title_h + sub_h
-    at_top = rng.random() < 0.4
     if at_top:
         top = 170
-        canvas.alpha_composite(_vertical_fade(canvas.size, top + block - 40, top + block + 280, 200, 0))
-        _darken_for_text(canvas, (0, top, W, top + block), WHITE)
+        _mg_shade_top(canvas, top, top + block)
     else:
         top = H - 140 - block
         _mg_shade_bottom(canvas, top - 20)
@@ -1219,25 +1271,93 @@ def _magazine_cover(ctx: _Ctx) -> Image.Image:
         canvas.alpha_composite(_vertical_fade(canvas.size, H - 260, H - 60, 0, 170))
         _darken_for_text(canvas, (0, H - 92, W, H), WHITE)
     _spaced(ImageDraw.Draw(canvas), W - M, H - 64, count, count_f, c["accent"], 3, align="right")
+
+
+def _mg_cover_photo(ctx: _Ctx) -> Image.Image:
+    # 바로 다음 카드(첫 가게)와 같은 사진이 이어지지 않게 다른 가게 사진을 먼저 고른다
+    choices = [p for p in ctx.cover_photos if p != ctx.deck.stores[0].photo] or ctx.cover_photos
+    return _mg_photo(ctx, ctx.rng.choice(choices))
+
+
+def _mg_cover_collage(ctx: _Ctx) -> Image.Image:
+    """가게 사진 3장 콜라주(큰 칸 1 + 작은 칸 2, 위 큰 칸 또는 왼쪽 큰 칸) + 아래 큰 제목."""
+    rng, gap = ctx.rng, 8
+    paths = _mg_cover_pool(ctx)[:3]
+    rng.shuffle(paths)
+    canvas = Image.new("RGBA", (W, H), ctx.colors["dark"] + (255,))
+    if rng.random() < 0.5:
+        top_h = round(H * rng.uniform(0.5, 0.6))
+        half = (W - gap) // 2
+        tiles = [(0, 0, W, top_h), (0, top_h + gap, half, H), (W - half, top_h + gap, W, H)]
+    else:
+        left = round(W * rng.uniform(0.56, 0.64))
+        half = (H - gap) // 2
+        tiles = [(0, 0, left, H), (left + gap, 0, W, half), (left + gap, H - half, W, H)]
+    for path, (x0, y0, x1, y1) in zip(paths, tiles):
+        canvas.paste(ctx.photos.fit(path, (x1 - x0, y1 - y0)), (x0, y0))
+    _mg_cover_text(canvas, ctx, at_top=False)
+    return canvas
+
+
+def _mg_cover_issue(ctx: _Ctx) -> Image.Image:
+    """큰 회차 번호 표지: 위쪽에 작은 'ISSUE No.'와 포인트 색 큰 숫자('03'), 아래 큰 제목."""
+    c, f = ctx.colors, ctx.fonts
+    canvas = _mg_cover_photo(ctx)
+    number = f"{int(_clean(ctx.deck.issue)):02d}"
+    big = _font(f["heavy"], 400)
+    label_f = _font(f["sans"], 34)
+    top = 170
+    bbox = ImageDraw.Draw(canvas).textbbox((M - 12, top + 40), number, font=big, anchor="la")
+    _mg_shade_top(canvas, top - 10, bbox[3] + 10, c["accent"], 3.0)
+    draw = ImageDraw.Draw(canvas)
+    _spaced(draw, M, top, "ISSUE No.", label_f, WHITE, 6)
+    draw.text((M - 12, top + 40), number, font=big, fill=c["accent"], anchor="la")
+    _mg_cover_text(canvas, ctx, at_top=False, show_issue=False)
+    return canvas
+
+
+def _magazine_cover(ctx: _Ctx) -> Image.Image:
+    """표지: 사진 꽉 채움 + 큰 제목 아래(bottom) / 위(top), 가게 사진 3장 콜라주(collage), 큰 회차 번호(issue)."""
+    kind = ctx.cover_kind
+    if kind == "collage":
+        canvas = _mg_cover_collage(ctx)
+    elif kind == "issue":
+        canvas = _mg_cover_issue(ctx)
+    else:
+        canvas = _mg_cover_photo(ctx)
+        _mg_cover_text(canvas, ctx, at_top=kind == "top")
     return _mg_chrome(canvas, ctx, 1)
 
 
 def _magazine_item(ctx: _Ctx, store: CardStore, number: int, page: int) -> Image.Image:
     layout = ctx.plan[number - 1] if number - 1 < len(ctx.plan) else "full"
-    if layout in ("collage", "callout") and not _mg_extras(ctx.photos, store):
+    if layout in ("collage", "circles") and not _mg_extras(ctx.photos, store):
         layout = "full"
     return _mg_chrome(_MG_ITEMS[layout](ctx, store, number, page), ctx, page)
 
 
-def _magazine_outro(ctx: _Ctx, page: int) -> Image.Image:
-    """마무리: 흐린 사진 배경 + 가게 목록 + 블로그 안내."""
-    c, f, deck = ctx.colors, ctx.fonts, ctx.deck
+def _mg_outro_base(ctx: _Ctx) -> tuple[Image.Image, list, object, bool]:
+    """마무리 공통: 흐린 어두운 사진 배경과 머리 문구(마무리 문구 또는 블로그 안내)."""
     base = ctx.photos.fit(ctx.cover_photos[-1], (W // 4, H // 4)).filter(ImageFilter.GaussianBlur(5))
     canvas = base.resize((W, H), Image.Resampling.BICUBIC).convert("RGBA")
     canvas.alpha_composite(Image.new("RGBA", (W, H), (10, 10, 10, 190)))
-    head_text = deck.outro_line or MAG_CTA
-    head, hf = _fit(head_text, f["heavy"], W - 2 * M, 92, 50, 2)
-    cta = _clean(head_text) != MAG_CTA
+    head_text = ctx.deck.outro_line or MAG_CTA
+    head, hf = _fit(head_text, ctx.fonts["heavy"], W - 2 * M, 92, 50, 2)
+    return canvas, head, hf, _clean(head_text) != MAG_CTA
+
+
+def _mg_cta(draw, ctx: _Ctx) -> None:
+    cta_f = _font(ctx.fonts["sans"], 30)
+    text = MAG_CTA + "  →"
+    w = cta_f.getlength(text) + 60
+    draw.rounded_rectangle((M, H - 150, M + w, H - 90), radius=30, outline=ctx.colors["accent"], width=3)
+    draw.text((M + 30, H - 120), text, font=cta_f, fill=WHITE, anchor="lm")
+
+
+def _mg_outro_list(ctx: _Ctx, page: int) -> Image.Image:
+    """마무리 1: 흐린 사진 배경 + 가게 목록 + 블로그 안내."""
+    c, f, deck = ctx.colors, ctx.fonts, ctx.deck
+    canvas, head, hf, cta = _mg_outro_base(ctx)
     start, row = _outro_layout(_height(head, hf, 0.1), 90, len(deck.stores), 120, 170, H - (190 if cta else 110))
     draw = ImageDraw.Draw(canvas)
     y = start + _text(draw, M, start, head, hf, WHITE, gap=0.1)
@@ -1254,12 +1374,52 @@ def _magazine_outro(ctx: _Ctx, page: int) -> Image.Image:
         if store.area:
             draw.text((W - M, cy), _clean(store.area), font=area_f, fill=c["muted"], anchor="rm")
         draw.line((M, top + row * (i + 1), W - M, top + row * (i + 1)), fill=(110, 110, 110), width=1)
+    ctx.boxes.append((page, (M, start, W - M, top + row * len(deck.stores))))
     if cta:
-        cta_f = _font(f["sans"], 30)
-        text = MAG_CTA + "  →"
-        w = cta_f.getlength(text) + 60
-        draw.rounded_rectangle((M, H - 150, M + w, H - 90), radius=30, outline=c["accent"], width=3)
-        draw.text((M + 30, H - 120), text, font=cta_f, fill=WHITE, anchor="lm")
+        _mg_cta(draw, ctx)
+    return canvas
+
+
+def _mg_outro_grid(ctx: _Ctx, page: int) -> Image.Image:
+    """마무리 2: 머리 문구 아래에 가게 사진 바둑판(번호 + 가게 이름)."""
+    c, f, deck = ctx.colors, ctx.fonts, ctx.deck
+    canvas, head, hf, cta = _mg_outro_base(ctx)
+    draw = ImageDraw.Draw(canvas)
+    y = 170 + _text(draw, M, 170, head, hf, WHITE, gap=0.1)
+    draw.rectangle((M, y + 30, M + 70, y + 38), fill=c["accent"])
+    n = len(deck.stores)
+    cols = n if n <= 3 else 2
+    rows = -(-n // cols)
+    gap = 18
+    gy0, gy1 = y + 80, H - (190 if cta else 110)
+    tw = (W - 2 * M - (cols - 1) * gap) / cols
+    th = min(tw * 1.45, (gy1 - gy0 - (rows - 1) * gap) / rows)
+    gy0 += max(0, (gy1 - gy0 - rows * th - (rows - 1) * gap) / 2)
+    num_f = _font(f["heavy"], round(min(48, th * 0.24)))
+    for i, store in enumerate(deck.stores):
+        x0 = M + (i % cols) * (tw + gap)
+        y0 = gy0 + (i // cols) * (th + gap)
+        tile = ctx.photos.fit(store.photo, (tw, th)).convert("RGBA")
+        name, nf = _fit(store.name, f["sans"], tw - 36, round(min(36, th * 0.17)), 20, 1)
+        label_h = nf.size + 28
+        tile.alpha_composite(_vertical_fade(tile.size, tile.height - label_h - 110, tile.height - label_h, 0, 200))
+        _darken_for_text(tile, (0, tile.height - label_h, tile.width, tile.height), WHITE)
+        tdraw = ImageDraw.Draw(tile)
+        tdraw.text((18, 14), f"{i + 1:02d}", font=num_f, fill=c["accent"], anchor="la",
+                   stroke_width=2, stroke_fill=(20, 20, 20))
+        _text(tdraw, 18, tile.height - label_h + 8, name, nf, WHITE)
+        mask = Image.new("L", tile.size, 0)
+        ImageDraw.Draw(mask).rounded_rectangle((0, 0, tile.width - 1, tile.height - 1), radius=18, fill=255)
+        canvas.paste(tile, (round(x0), round(y0)), mask)
+        ctx.boxes.append((page, (x0 + 18, y0 + th - label_h + 8, x0 + tw - 18, y0 + th - 10)))
+    if cta:
+        _mg_cta(ImageDraw.Draw(canvas), ctx)
+    return canvas
+
+
+def _magazine_outro(ctx: _Ctx, page: int) -> Image.Image:
+    """마무리: 가게 목록(list) 또는 가게 사진 바둑판(grid)."""
+    canvas = (_mg_outro_grid if ctx.outro_kind == "grid" else _mg_outro_list)(ctx, page)
     return _mg_chrome(canvas, ctx, page)
 
 
@@ -1325,7 +1485,10 @@ def _render(collection: CardDeck, style: str, previous_style: str, seed: int | N
     ctx = _Ctx(collection, fonts, colors, photos, rng, total, cover_photos=usable[:4])
     if style == "magazine":
         ctx.plan = _mg_plan(collection.stores, photos, rng)
-        logger.info("magazine layouts: %s", ",".join(ctx.plan), extra={"stage": "cards"})
+        ctx.cover_kind = _mg_pick_cover(ctx)
+        ctx.outro_kind = _mg_pick_outro(ctx)
+        logger.info("magazine layouts: cover=%s items=%s outro=%s", ctx.cover_kind, ",".join(ctx.plan),
+                    ctx.outro_kind, extra={"stage": "cards"})
     cover, item, outro = RENDERERS[style]
     cards = [("cover", _jpeg(cover(ctx)))]
     for number, store in enumerate(collection.stores, start=1):

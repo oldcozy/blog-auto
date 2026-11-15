@@ -183,6 +183,8 @@ class Collection(Base):
     caption: Mapped[str] = mapped_column(Text, default="")
     hashtags: Mapped[list[str]] = mapped_column(JSON, default=list)  # '#' 없이
     card_style: Mapped[str] = mapped_column(String(40), default="")  # 마지막으로 만든 카드 스타일
+    # 회차. 만들 때 insta_brand.next_issue를 받는다. 비면 카드에 회차를 찍지 않는다
+    issue: Mapped[int | None] = mapped_column(nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
 
@@ -202,6 +204,28 @@ class CollectionItem(Base):
     position: Mapped[int]  # 1부터
     # 카드에 쓸 사진(photos.id). 비면 그 글의 첫 사진
     photo_id: Mapped[int | None] = mapped_column(nullable=True)
+    # 메뉴 사진(photos.id, 그 글의 사진 최대 3장, 메인과 겹치지 않음). 매거진 사진 스타일에서 쓴다
+    extra_photo_ids: Mapped[list[int]] = mapped_column(JSON, default=list, server_default="[]")
 
     collection: Mapped[Collection] = relationship(back_populates="items")
     post: Mapped[Post] = relationship(back_populates="collection_items")
+
+
+DEFAULT_ACCENT = "#F5BA28"  # 머스터드
+DEFAULT_CARD_STYLE = "magazine"
+
+
+class InstaBrand(Base):
+    """인스타 카드 브랜드 설정. 한 줄(id=1)만 쓴다. 행이 없으면 기본값(app/insta_brand.py)."""
+
+    __tablename__ = "insta_brand"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    handle: Mapped[str] = mapped_column(String(40), default="", server_default="")  # 비면 카드에 안 찍힘
+    accent: Mapped[str] = mapped_column(String(7), default=DEFAULT_ACCENT, server_default=DEFAULT_ACCENT)
+    default_style: Mapped[str] = mapped_column(
+        String(40), default=DEFAULT_CARD_STYLE, server_default=DEFAULT_CARD_STYLE
+    )
+    next_issue: Mapped[int] = mapped_column(default=1, server_default="1")
+    fixed_hashtags: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")  # '#' 없이
+    caption_footer: Mapped[str] = mapped_column(Text, default="", server_default="")

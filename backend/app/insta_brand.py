@@ -1,0 +1,79 @@
+"""인스타 카드 브랜드 설정(insta_brand 한 줄, id=1) 읽기·쓰기와 회차 배정.
+
+행이 없으면 기본값으로 본다. 워커는 get_brand로 고정 해시태그와 캡션 끝 문구를 읽는다.
+"""
+
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from app import models
+
+BRAND_ID = 1
+FIELDS = ("handle", "accent", "default_style", "next_issue", "fixed_hashtags", "caption_footer")
+
+
+def default_brand() -> dict:
+    return {
+        "handle": "",
+        "accent": models.DEFAULT_ACCENT,
+        "default_style": models.DEFAULT_CARD_STYLE,
+        "next_issue": 1,
+        "fixed_hashtags": [],
+        "caption_footer": "",
+    }
+
+
+def _as_dict(row: models.InstaBrand) -> dict:
+    return {
+        "handle": row.handle or "",
+        "accent": row.accent or models.DEFAULT_ACCENT,
+        "default_style": row.default_style or models.DEFAULT_CARD_STYLE,
+        "next_issue": row.next_issue or 1,
+        "fixed_hashtags": list(row.fixed_hashtags or []),
+        "caption_footer": row.caption_footer or "",
+    }
+
+
+def get_brand(session: Session) -> dict:
+    """브랜드 설정 dict(FIELDS). 행이 없으면 기본값. 잠그지 않는다."""
+    row = session.get(models.InstaBrand, BRAND_ID)
+    return _as_dict(row) if row is not None else default_brand()
+
+
+def _locked_row(session: Session) -> models.InstaBrand:
+    """브랜드 행을 잠가 읽는다(Postgres FOR UPDATE). 없으면 기본값으로 만든다.
+
+    둘이 동시에 처음 만들려 하면 한쪽은 기본 키 충돌이 나므로 저장점으로 되돌리고 다시 읽는다.
+    """
+    row = session.get(models.InstaBrand, BRAND_ID, with_for_update=True)
+    if row is not None:
+        return row
+    try:
+        with session.begin_nested():
+            session.add(models.InstaBrand(id=BRAND_ID, **default_brand()))
+    except IntegrityError:
+        pass
+    row = session.get(models.InstaBrand, BRAND_ID, with_for_update=True, populate_existing=True)
+    assert row is not None
+    return row
+
+
+def save_brand(session: Session, values: dict) -> dict:
+    """전체 덮어쓰기(값 검증은 schemas.InstaBrandIn이 한다). 커밋은 부르는 쪽이."""
+    row = _locked_row(session)
+    for key in FIELDS:
+        setattr(row, key, values[key])
+    session.flush()
+    return _as_dict(row)
+
+
+def take_issue(session: Session) -> int:
+    """다음 회차를 받아 가고 next_issue를 1 올린다. 행을 잠가 동시에 만들어도 번호가 겹치지 않는다.
+
+    부르는 쪽의 트랜잭션에서 모음 생성과 함께 커밋한다.
+    """
+    row = _locked_row(session)
+    issue = row.next_issue or 1
+    row.next_issue = issue + 1
+    session.flush()
+    return issue

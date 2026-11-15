@@ -29,6 +29,7 @@ from app.ai.base import finish_collection, plain_body
 from app.cards import short_area
 from app.config import get_settings
 from app.db import SessionLocal, init_db
+from app.insta_brand import get_brand
 from app.logging_config import setup_logging
 
 POLL_SECONDS = 3
@@ -397,9 +398,10 @@ def process_collection() -> bool:
             else:
                 logger.error("collect crashed", exc_info=failure, extra=log)
         else:
+            caption, hashtags = apply_brand(result.caption, result.hashtags, get_brand(session))
             collection.cards = result.cards
-            collection.caption = result.caption
-            collection.hashtags = result.hashtags
+            collection.caption = caption
+            collection.hashtags = hashtags
             collection.status = models.DRAFT
             collection.error = ""
         session.commit()
@@ -409,6 +411,26 @@ def process_collection() -> bool:
     elif failure is None:
         logger.info("collect finished in %.0fs", time.monotonic() - started, extra=log)
     return True
+
+
+BRAND_HASHTAGS_MAX = 30  # 인스타 해시태그 한도
+CAPTION_LIMIT = 2200  # 인스타 캡션 한도
+
+
+def apply_brand(caption: str, hashtags: list[str], brand: dict) -> tuple[str, list[str]]:
+    """브랜드 고정 해시태그를 AI 해시태그 앞에 합치고(중복 제거, 30개 이내),
+    캡션 끝 고정 문구가 있으면 빈 줄 하나 두고 붙인다(넘치면 AI 캡션 쪽을 줄인다)."""
+    tags: list[str] = []
+    for tag in list(brand.get("fixed_hashtags") or []) + list(hashtags or []):
+        tag = "".join(str(tag).split()).lstrip("#")
+        if tag and tag not in tags:
+            tags.append(tag)
+    caption = (caption or "").strip()
+    footer = (brand.get("caption_footer") or "").strip()
+    if footer:
+        room = max(0, CAPTION_LIMIT - len(footer) - 2)
+        caption = f"{caption[:room].rstrip()}\n\n{footer}" if caption else footer
+    return caption, tags[:BRAND_HASHTAGS_MAX]
 
 
 def finish_collection_draft(draft: CollectionDraft, request: CollectionRequest) -> CollectionDraft:

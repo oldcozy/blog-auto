@@ -9,12 +9,16 @@ import { InstaSteps } from "@/components/InstaSteps";
 import { WorkerNotice, workerStuck } from "@/components/WorkerNotice";
 import {
   api,
+  brandApi,
   CARD_LIMITS,
   COLLECTION_STATUS_LABEL,
   collectionApi,
+  hashtagsToText,
   isCollectionWorking,
   isConflict,
   isNotFound,
+  MAX_MENU_PHOTOS,
+  textToHashtags,
   type CardStyle,
   type Collection,
   type CollectionCards,
@@ -30,8 +34,9 @@ import { useLeaveGuard } from "@/lib/useLeaveGuard";
 const REFRESH_MS = 3000;
 const SLOW_MINUTES = 3;
 
-type ItemRef = { post_id: number; photo_id: number | null };
-type Draft = { title: string; cards: CollectionCards; caption: string; hashtags: string; items: ItemRef[] };
+type ItemRef = { post_id: number; photo_id: number | null; extra_photo_ids: number[] };
+/** issue는 입력 칸 글자 그대로("" = 회차 없음). */
+type Draft = { title: string; issue: string; cards: CollectionCards; caption: string; hashtags: string; items: ItemRef[] };
 
 /** 이 기기에서 마지막으로 만든 카드. signature는 그때의 카드 문구·순서·사진(달라지면 다시 만들어야 한다). */
 type RenderRecord = { signature: string; cards: RenderedCard[]; style: string; style_label: string };
@@ -41,39 +46,55 @@ const stepsKey = (id: number) => `blog-auto:insta-steps:${id}`;
 const newSeed = () => Math.floor(Math.random() * 1_000_000_000);
 const charCount = (text: string) => [...text].length;
 
-const hashtagsToText = (tags: string[]) => tags.map((tag) => `#${tag}`).join(" ");
-const textToHashtags = (text: string) => [
-  ...new Set(
-    text
-      .split(/[\s,#]+/)
-      .map((tag) => tag.trim())
-      .filter(Boolean),
-  ),
-];
+/** 사진별 메모를 이름표 기본값으로(앞뒤 공백만 정리). */
+const noteOf = (item: CollectionItem, photoId: number) => (item.photos.find((photo) => photo.id === photoId)?.note ?? "").trim();
 
-/** 서버 cards(처음엔 {})를 가게 순서에 맞춘 빈틈없는 모양으로. */
+/** 메뉴 사진 id 목록: 그 글의 사진이고, 메인과 다르고, 겹치지 않게 최대 3장. */
+function cleanExtras(item: CollectionItem, ids: number[] | undefined, mainId: number | null): number[] {
+  const main = mainId ?? item.photos[0]?.id ?? null;
+  const own = new Set(item.photos.map((photo) => photo.id));
+  return [...new Set(ids ?? [])].filter((photoId) => own.has(photoId) && photoId !== main).slice(0, MAX_MENU_PHOTOS);
+}
+
+/** 서버 cards(처음엔 {})를 가게 순서에 맞춘 빈틈없는 모양으로. 이름표는 메뉴 사진 수에 맞추고, 없으면 사진별 메모로 채운다. */
 function normalizeCards(collection: Collection): CollectionCards {
   const cards = collection.cards ?? {};
   const byPost = new Map((cards.items ?? []).map((item) => [item.post_id, item]));
   return {
     cover: { kicker: "", title: "", subtitle: "", ...(cards.cover ?? {}) },
-    items: collection.items.map((item) => ({ line: "", menu: "", ...byPost.get(item.post_id), post_id: item.post_id })),
+    items: collection.items.map((item) => {
+      const saved = byPost.get(item.post_id);
+      const extras = cleanExtras(item, item.extra_photo_ids, item.photo_id);
+      const labels = extras.map((photoId, index) => saved?.menu_labels?.[index] ?? noteOf(item, photoId));
+      return { line: "", menu: "", ...saved, menu_labels: labels, post_id: item.post_id };
+    }),
     outro: { line: "", show: true, ...(cards.outro ?? {}) },
   };
 }
 
 const draftOf = (collection: Collection): Draft => ({
   title: collection.title,
+  issue: collection.issue ? String(collection.issue) : "",
   cards: normalizeCards(collection),
   caption: collection.caption,
   hashtags: hashtagsToText(collection.hashtags ?? []),
-  items: collection.items.map((item) => ({ post_id: item.post_id, photo_id: item.photo_id })),
+  items: collection.items.map((item) => ({
+    post_id: item.post_id,
+    photo_id: item.photo_id,
+    extra_photo_ids: cleanExtras(item, item.extra_photo_ids, item.photo_id),
+  })),
 });
 
 const sameDraft = (a: Draft, b: Draft) => JSON.stringify(a) === JSON.stringify(b);
 
-/** 카드 그림에 영향을 주는 것(문구, 가게 순서, 카드 사진). */
-const signatureOf = (draft: Draft) => JSON.stringify({ cards: draft.cards, items: draft.items });
+/** 회차 입력 칸 → 서버 값. 비었거나 1 미만이면 null(회차 없음). */
+const issueValue = (text: string) => {
+  const n = Number(text);
+  return text.trim() && Number.isInteger(n) && n >= 1 ? n : null;
+};
+
+/** 카드 그림에 영향을 주는 것(문구, 이름표, 가게 순서, 메인·메뉴 사진, 회차). */
+const signatureOf = (draft: Draft) => JSON.stringify({ cards: draft.cards, items: draft.items, issue: issueValue(draft.issue) });
 
 const captionTextOf = (draft: Draft) => {
   const tags = hashtagsToText(textToHashtags(draft.hashtags));
@@ -135,37 +156,76 @@ function CountField({
   );
 }
 
-/** 가게 카드에 쓸 사진 고르기(한 장). */
+/** 가게 카드 사진 고르기: 메인 사진 한 장(카드 바탕) + 메뉴 사진 최대 3장(고른 순서대로 작은 사진으로 들어감). */
 function PhotoChoice({
   item,
   selected,
+  extras,
   disabled,
   onSelect,
+  onToggleExtra,
 }: {
   item: CollectionItem;
   selected: number | null;
+  extras: number[];
   disabled: boolean;
   onSelect: (photoId: number) => void;
+  onToggleExtra: (photoId: number) => void;
 }) {
   const current = selected ?? item.photos[0]?.id;
   if (item.photos.length <= 1) return null;
+  const name = item.store_name || item.place;
+  const full = extras.length >= MAX_MENU_PHOTOS;
   return (
-    <div className="photo-strip" role="radiogroup" aria-label={`${item.store_name || item.place} 카드 사진`}>
-      {item.photos.map((photo, index) => (
-        <button
-          key={photo.id}
-          type="button"
-          role="radio"
-          aria-checked={photo.id === current}
-          aria-label={`사진 ${index + 1}`}
-          disabled={disabled}
-          onClick={() => onSelect(photo.id)}
-        >
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src={photo.url} alt="" loading="lazy" />
-        </button>
-      ))}
-    </div>
+    <>
+      <span className="photo-pick-label" id={`main-photo-${item.post_id}`}>
+        메인 사진 <span className="hint">카드 전체에 꽉 차게 깔려요. 가게 분위기나 대표 메뉴가 잘 보이는 사진으로</span>
+      </span>
+      <div className="photo-strip" role="radiogroup" aria-labelledby={`main-photo-${item.post_id}`}>
+        {item.photos.map((photo, index) => (
+          <button
+            key={photo.id}
+            type="button"
+            role="radio"
+            aria-checked={photo.id === current}
+            aria-label={`${name} 사진 ${index + 1}`}
+            disabled={disabled}
+            onClick={() => onSelect(photo.id)}
+          >
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src={photo.url} alt="" loading="lazy" />
+          </button>
+        ))}
+      </div>
+
+      <span className="photo-pick-label" id={`menu-photo-${item.post_id}`}>
+        메뉴 사진 <span className="char-count">{extras.length}/{MAX_MENU_PHOTOS}</span>
+        <span className="hint">선택. 누른 순서대로 카드에 작게 들어가요. 다시 누르면 빠져요</span>
+      </span>
+      <div className="photo-strip" role="group" aria-labelledby={`menu-photo-${item.post_id}`}>
+        {item.photos.map((photo, index) => {
+          const isMain = photo.id === current;
+          const order = extras.indexOf(photo.id);
+          const picked = order >= 0;
+          return (
+            <button
+              key={photo.id}
+              type="button"
+              className={isMain ? "is-main" : undefined}
+              aria-pressed={picked}
+              aria-label={`${name} 사진 ${index + 1}${isMain ? " (메인 사진)" : picked ? ` (메뉴 ${order + 1}번)` : ""}`}
+              disabled={disabled || isMain || (!picked && full)}
+              onClick={() => onToggleExtra(photo.id)}
+            >
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={photo.url} alt="" loading="lazy" />
+              {picked && <span className="pick-no">{order + 1}</span>}
+              {isMain && <span className="pick-tag">메인</span>}
+            </button>
+          );
+        })}
+      </div>
+    </>
   );
 }
 
@@ -191,6 +251,8 @@ export default function CollectionPage() {
   // 카드 만들기
   const [styles, setStyles] = useState<CardStyle[]>([]);
   const [style, setStyle] = useState("random");
+  const [styleTouched, setStyleTouched] = useState(false);
+  const [defaultStyle, setDefaultStyle] = useState("");
   const [rendering, setRendering] = useState(false);
   const [record, setRecord] = useState<RenderRecord | null>(null);
 
@@ -207,7 +269,17 @@ export default function CollectionPage() {
   useEffect(() => {
     setRecord(readJson<RenderRecord>(renderKey(id)));
     collectionApi.styles().then(setStyles);
+    // 스타일 칩의 처음 선택은 브랜드 기본 스타일(서버가 아직 모르면 랜덤 그대로)
+    brandApi
+      .get()
+      .then((brand) => setDefaultStyle(brand?.default_style ?? ""))
+      .catch(() => {});
   }, [id]);
+
+  useEffect(() => {
+    if (styleTouched || !defaultStyle) return;
+    if (styles.some((item) => item.id === defaultStyle)) setStyle(defaultStyle);
+  }, [styles, defaultStyle, styleTouched]);
 
   // 처음 불러오고, 문구를 쓰는 중이면 끝날 때까지 주기적으로 다시 읽는다
   useEffect(() => {
@@ -276,7 +348,14 @@ export default function CollectionPage() {
         id,
         {
           title: draft.title.trim() || collection.title,
-          cards: draft.cards,
+          issue: issueValue(draft.issue),
+          // 메뉴 사진이 없는 가게는 이름표 필드를 빼서 보낸다
+          cards: {
+            ...draft.cards,
+            items: draft.cards.items.map(({ menu_labels, ...rest }) =>
+              menu_labels && menu_labels.length > 0 ? { ...rest, menu_labels } : rest,
+            ),
+          },
           caption: draft.caption,
           hashtags: textToHashtags(draft.hashtags),
           items: draft.items,
@@ -359,12 +438,53 @@ export default function CollectionPage() {
       ...cards,
       items: cards.items.map((item) => (item.post_id === postId ? { ...item, [field]: value } : item)),
     }));
+  /** 한 가게의 메뉴 사진 목록과 이름표를 함께 바꾼다(둘은 같은 순서로 짝을 이룬다). */
+  const editExtras = (
+    postId: number,
+    change: (ref: ItemRef, labels: string[]) => { ref: ItemRef; labels: string[] },
+  ) =>
+    setDraft((current) => {
+      if (!current) return current;
+      const ref = current.items.find((item) => item.post_id === postId);
+      const words = current.cards.items.find((item) => item.post_id === postId);
+      if (!ref || !words) return current;
+      const next = change(ref, words.menu_labels ?? []);
+      return {
+        ...current,
+        items: current.items.map((item) => (item.post_id === postId ? next.ref : item)),
+        cards: {
+          ...current.cards,
+          items: current.cards.items.map((item) => (item.post_id === postId ? { ...item, menu_labels: next.labels } : item)),
+        },
+      };
+    });
+  /** 메인 사진을 바꾼다. 그 사진이 메뉴 사진에 있었으면 메뉴 사진에서 뺀다. */
   const setPhoto = (postId: number, photoId: number) =>
-    setDraft((current) =>
-      current
-        ? { ...current, items: current.items.map((item) => (item.post_id === postId ? { ...item, photo_id: photoId } : item)) }
-        : current,
-    );
+    editExtras(postId, (ref, labels) => {
+      const keep = ref.extra_photo_ids.map((id, index) => ({ id, label: labels[index] ?? "" })).filter((entry) => entry.id !== photoId);
+      return {
+        ref: { ...ref, photo_id: photoId, extra_photo_ids: keep.map((entry) => entry.id) },
+        labels: keep.map((entry) => entry.label),
+      };
+    });
+  /** 메뉴 사진 넣기/빼기. 넣을 때 이름표는 그 사진의 사진별 메모로 채운다. */
+  const toggleExtra = (item: CollectionItem, photoId: number) =>
+    editExtras(item.post_id, (ref, labels) => {
+      const at = ref.extra_photo_ids.indexOf(photoId);
+      if (at >= 0) {
+        return {
+          ref: { ...ref, extra_photo_ids: ref.extra_photo_ids.filter((_, index) => index !== at) },
+          labels: labels.filter((_, index) => index !== at),
+        };
+      }
+      if (ref.extra_photo_ids.length >= MAX_MENU_PHOTOS) return { ref, labels };
+      return {
+        ref: { ...ref, extra_photo_ids: [...ref.extra_photo_ids, photoId] },
+        labels: [...labels.slice(0, ref.extra_photo_ids.length), noteOf(item, photoId)],
+      };
+    });
+  const setMenuLabel = (postId: number, index: number) => (value: string) =>
+    editExtras(postId, (ref, labels) => ({ ref, labels: labels.map((label, i) => (i === index ? value : label)) }));
   function move(index: number, delta: number) {
     setDraft((current) => {
       if (!current) return current;
@@ -432,6 +552,7 @@ export default function CollectionPage() {
         <span className={`badge ${collection.status === "draft" ? "approved" : collection.status}`}>
           {COLLECTION_STATUS_LABEL[collection.status]}
         </span>
+        {collection.issue ? <span>Vol.{collection.issue}</span> : null}
         <span>가게 {collection.items.length}곳</span>
         {isDraft && dirty && <span>저장 안 됨</span>}
       </div>
@@ -520,7 +641,7 @@ export default function CollectionPage() {
               <>
                 {stale && (
                   <p className="notice warn" role="status">
-                    문구나 순서, 사진을 바꿨어요. 카드를 다시 만들어야 해요.
+                    문구나 순서, 사진, 회차를 바꿨어요. 카드를 다시 만들어야 해요.
                   </p>
                 )}
                 {!record && (
@@ -541,7 +662,7 @@ export default function CollectionPage() {
               <>
                 <span className="label" id="card-style-label">
                   꾸밈 스타일
-                  <span className="hint">랜덤이면 만들 때마다 다른 모양이 나와요. 모든 카드가 같은 스타일로 통일돼요.</span>
+                  <span className="hint">처음엔 내 문체 화면에서 정한 기본 스타일이 골라져 있어요. 랜덤이면 만들 때마다 다른 모양이 나와요.</span>
                 </span>
                 <div className="chips" role="radiogroup" aria-labelledby="card-style-label">
                   {styles.map((item) => (
@@ -552,7 +673,10 @@ export default function CollectionPage() {
                       className="chip"
                       aria-checked={style === item.id}
                       disabled={locked}
-                      onClick={() => setStyle(item.id)}
+                      onClick={() => {
+                        setStyle(item.id);
+                        setStyleTouched(true);
+                      }}
                     >
                       {item.label}
                     </button>
@@ -610,6 +734,20 @@ export default function CollectionPage() {
             <h3 className="words-sub">
               <span className="page-no">01</span> 표지
             </h3>
+            <label htmlFor="col-issue" style={{ marginTop: 12 }}>
+              회차 번호
+              <span className="hint">카드에 Vol.처럼 찍혀요. 비우면 안 찍혀요. 새 모음은 내 문체 화면의 다음 회차 번호로 자동으로 붙어요</span>
+            </label>
+            <input
+              id="col-issue"
+              type="text"
+              inputMode="numeric"
+              className="short-input"
+              placeholder="없음"
+              value={draft.issue}
+              disabled={locked}
+              onChange={(e) => setDraft({ ...draft, issue: e.target.value.replace(/[^0-9]/g, "").replace(/^0+/, "") })}
+            />
             <CountField
               id="cover-kicker"
               label="머리말"
@@ -640,12 +778,12 @@ export default function CollectionPage() {
 
             <h3 className="words-sub">가게 카드</h3>
             <p className="muted small" style={{ margin: 0 }}>
-              화살표로 순서를 바꿔요. 사진을 누르면 그 사진이 카드에 들어가요.
+              화살표로 순서를 바꿔요. 가게마다 메인 사진 1장과, 원하면 메뉴 사진을 3장까지 골라요.
             </p>
             <ol className="store-list">
               {draft.items.map((ref, index) => {
                 const item = info.get(ref.post_id);
-                const words = draft.cards.items.find((entry) => entry.post_id === ref.post_id) ?? { line: "", menu: "" };
+                const words = draft.cards.items.find((entry) => entry.post_id === ref.post_id) ?? { line: "", menu: "", menu_labels: [] as string[] };
                 if (!item) return null;
                 const name = item.store_name || item.place;
                 const area = neighborhood(item.store_address);
@@ -681,7 +819,35 @@ export default function CollectionPage() {
                         </button>
                       </div>
                     </div>
-                    <PhotoChoice item={item} selected={ref.photo_id} disabled={locked} onSelect={(photoId) => setPhoto(ref.post_id, photoId)} />
+                    <PhotoChoice
+                      item={item}
+                      selected={ref.photo_id}
+                      extras={ref.extra_photo_ids}
+                      disabled={locked}
+                      onSelect={(photoId) => setPhoto(ref.post_id, photoId)}
+                      onToggleExtra={(photoId) => toggleExtra(item, photoId)}
+                    />
+                    {ref.extra_photo_ids.map((photoId, labelIndex) => {
+                      const photo = item.photos.find((entry) => entry.id === photoId);
+                      return (
+                        <div key={photoId} className="menu-label-row">
+                          {photo && (
+                            // eslint-disable-next-line @next/next/no-img-element
+                            <img src={photo.url} alt="" loading="lazy" />
+                          )}
+                          <CountField
+                            id={`menu-label-${ref.post_id}-${labelIndex}`}
+                            label={`메뉴 ${labelIndex + 1} 이름`}
+                            hint={labelIndex === 0 ? "사진 옆에 붙는 짧은 이름. 사진별 메모로 미리 채웠어요" : undefined}
+                            value={words.menu_labels?.[labelIndex] ?? ""}
+                            max={CARD_LIMITS.menu_label}
+                            placeholder="예: 앙버터"
+                            disabled={locked}
+                            onChange={setMenuLabel(ref.post_id, labelIndex)}
+                          />
+                        </div>
+                      );
+                    })}
                     <CountField
                       id={`line-${ref.post_id}`}
                       label="한 줄"

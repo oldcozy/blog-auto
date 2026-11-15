@@ -116,7 +116,7 @@ def test_create_returns_queued_with_items_and_photos(client: TestClient):
     assert second["photo_id"] is None
     assert [p["id"] for p in second["photos"]] == [p["id"] for p in a["photos"]]
     assert second["photos"][0]["url"] == f"/api/photos/{a['photos'][0]['id']}"
-    assert set(second["photos"][0]) == {"id", "url"}
+    assert set(second["photos"][0]) == {"id", "url", "note"}
 
     listed = client.get("/api/collections").json()
     assert listed[0]["id"] == created["id"]  # 최신순

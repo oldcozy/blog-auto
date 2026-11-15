@@ -200,6 +200,18 @@ class StyleSampleOut(BaseModel):
 MAX_COLLECTION_POSTS = 8
 
 
+def clean_hashtags(value: list[str]) -> list[str]:
+    """'#'과 앞뒤 공백을 떼고 빈 것과 중복을 뺀다. 하나가 50자를 넘으면 오류."""
+    cleaned: list[str] = []
+    for tag in value:
+        tag = tag.strip().lstrip("#").strip()
+        if len(tag) > 50:
+            raise ValueError("해시태그 하나는 50자까지 쓸 수 있습니다")
+        if tag and tag not in cleaned:
+            cleaned.append(tag)
+    return cleaned
+
+
 class CollectionCreate(BaseModel):
     title: str = Field(max_length=100)  # collections.title 길이
     post_ids: list[int] = Field(min_length=1, max_length=MAX_COLLECTION_POSTS)
@@ -223,10 +235,28 @@ class CardCover(BaseModel):
     subtitle: str = Field("", max_length=_CARD_TEXT_MAX)
 
 
+MAX_MENU_PHOTOS = 3  # 가게마다 메뉴 사진(extra_photo_ids)과 이름표(menu_labels) 최대 수
+MENU_LABEL_MAX = 12
+
+
 class CardItem(BaseModel):
     post_id: int
     line: str = Field("", max_length=_CARD_TEXT_MAX)
     menu: str = Field("", max_length=_CARD_TEXT_MAX)
+    # 메뉴 사진 이름표(메뉴 사진 순서와 짝). 보내지 않으면(None) 저장하지 않고, 렌더링 때 사진별 메모를 쓴다
+    menu_labels: list[str] | None = None
+
+    @field_validator("menu_labels")
+    @classmethod
+    def _menu_labels(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        if len(value) > MAX_MENU_PHOTOS:
+            raise ValueError(f"메뉴 이름표는 {MAX_MENU_PHOTOS}개까지 적을 수 있습니다")
+        labels = [label.strip() for label in value]
+        if any(len(label) > MENU_LABEL_MAX for label in labels):
+            raise ValueError(f"메뉴 이름표는 {MENU_LABEL_MAX}자까지 적을 수 있습니다")
+        return labels
 
 
 class CardOutro(BaseModel):
@@ -243,6 +273,8 @@ class CardsIn(BaseModel):
 class CollectionItemIn(BaseModel):
     post_id: int
     photo_id: int | None = None
+    # 메뉴 사진(그 글의 사진, 최대 3장, 중복·메인과 같은 사진 금지. 검사는 routes). 보내지 않으면 그대로 둔다
+    extra_photo_ids: list[int] | None = Field(None, max_length=20)
 
 
 class CollectionUpdate(BaseModel):
@@ -252,6 +284,8 @@ class CollectionUpdate(BaseModel):
     hashtags: list[str] | None = Field(None, max_length=30)
     # 새 순서. 모음에 든 글 전부를 한 번씩(빼거나 더할 수 없음). photo_id를 비우면 그 글의 첫 사진
     items: list[CollectionItemIn] | None = Field(None, min_length=1, max_length=MAX_COLLECTION_POSTS)
+    # 회차. 1 이상, null이면 회차를 지운다. 보내지 않으면 그대로(model_fields_set으로 구분)
+    issue: int | None = Field(None, ge=1, le=99999)
     base_updated_at: str | None = Field(None, max_length=64)
 
     @field_validator("title")
@@ -264,16 +298,7 @@ class CollectionUpdate(BaseModel):
     @field_validator("hashtags")
     @classmethod
     def _hashtags(cls, value: list[str] | None) -> list[str] | None:
-        if value is None:
-            return None
-        cleaned: list[str] = []
-        for tag in value:
-            tag = tag.strip().lstrip("#").strip()
-            if len(tag) > 50:
-                raise ValueError("해시태그 하나는 50자까지 쓸 수 있습니다")
-            if tag and tag not in cleaned:
-                cleaned.append(tag)
-        return cleaned
+        return None if value is None else clean_hashtags(value)
 
 
 class CollectionRegenerateIn(BaseModel):
@@ -281,7 +306,8 @@ class CollectionRegenerateIn(BaseModel):
 
 
 class CardRenderIn(BaseModel):
-    style: str = Field("random", max_length=40)  # GET /api/cards/styles의 id 또는 "random"
+    # GET /api/cards/styles의 id 또는 "random". 비우면(기본) 브랜드 기본 스타일
+    style: str = Field("", max_length=40)
     previous_style: str = Field("", max_length=40)  # 랜덤일 때 피할 직전 스타일
     seed: int | None = None
 
@@ -289,12 +315,14 @@ class CardRenderIn(BaseModel):
 class CollectionPhotoOut(BaseModel):
     id: int
     url: str
+    note: str  # 사진별 메모(메뉴 이름표 미리 채우기용)
 
 
 class CollectionItemOut(BaseModel):
     post_id: int
     position: int
     photo_id: int | None
+    extra_photo_ids: list[int]  # 메뉴 사진(순서대로, 최대 3장)
     store_name: str
     place: str
     rating_taste: int
@@ -311,6 +339,7 @@ class CollectionOut(BaseModel):
     caption: str
     hashtags: list[str]
     card_style: str
+    issue: int | None  # 회차. 비면 카드에 회차를 찍지 않는다
     card_count: int = 0  # 마지막으로 만든 카드 이미지 수(저장된 card-*.jpg 개수). 없으면 0
     created_at: datetime
     updated_at: datetime
@@ -332,6 +361,7 @@ class CollectionOut(BaseModel):
             caption=collection.caption or "",
             hashtags=list(collection.hashtags or []),
             card_style=collection.card_style or "",
+            issue=collection.issue,
             created_at=collection.created_at,
             updated_at=collection.updated_at,
             items=[
@@ -339,12 +369,73 @@ class CollectionOut(BaseModel):
                     post_id=item.post_id,
                     position=item.position,
                     photo_id=item.photo_id,
+                    extra_photo_ids=list(item.extra_photo_ids or []),
                     store_name=item.post.store_name,
                     place=item.post.place,
                     rating_taste=item.post.rating_taste,
                     store_address=item.post.store_address,
-                    photos=[CollectionPhotoOut(id=p.id, url=f"/api/photos/{p.id}") for p in item.post.photos],
+                    photos=[
+                        CollectionPhotoOut(id=p.id, url=f"/api/photos/{p.id}", note=p.note or "")
+                        for p in item.post.photos
+                    ],
                 )
                 for item in collection.items
             ],
         )
+
+
+# ---- 인스타 브랜드 설정 (docs/tasks/insta-cards.md 2차) ----
+
+MAX_BRAND_HASHTAGS = 10
+
+
+class InstaBrandIn(BaseModel):
+    """PUT /api/insta/brand. 부분 수정이 아니라 전체를 보낸다."""
+
+    handle: str = Field("", max_length=40)  # 예 "@yourmagazine". 비면 카드에 안 찍힘
+    accent: str = Field("#F5BA28")
+    default_style: str = Field("magazine", max_length=40)
+    next_issue: int = Field(1, ge=1, le=99999)
+    fixed_hashtags: list[str] = Field(default_factory=list, max_length=30)
+    caption_footer: str = Field("", max_length=500)
+
+    @field_validator("handle", "caption_footer")
+    @classmethod
+    def _strip(cls, value: str) -> str:
+        return value.strip()
+
+    @field_validator("accent")
+    @classmethod
+    def _accent(cls, value: str) -> str:
+        import re
+
+        value = value.strip()
+        if not re.fullmatch(r"#[0-9A-Fa-f]{6}", value):
+            raise ValueError("포인트 색은 #RRGGBB 형식으로 적어 주세요")
+        return value.upper()
+
+    @field_validator("default_style")
+    @classmethod
+    def _style(cls, value: str) -> str:
+        from app.cards import STYLES
+
+        if value not in STYLES:
+            raise ValueError("알 수 없는 카드 스타일입니다")
+        return value
+
+    @field_validator("fixed_hashtags")
+    @classmethod
+    def _hashtags(cls, value: list[str]) -> list[str]:
+        cleaned = clean_hashtags(value)
+        if len(cleaned) > MAX_BRAND_HASHTAGS:
+            raise ValueError(f"고정 해시태그는 {MAX_BRAND_HASHTAGS}개까지 넣을 수 있습니다")
+        return cleaned
+
+
+class InstaBrandOut(BaseModel):
+    handle: str
+    accent: str
+    default_style: str
+    next_issue: int
+    fixed_hashtags: list[str]
+    caption_footer: str

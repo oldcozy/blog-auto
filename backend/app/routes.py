@@ -11,7 +11,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session, selectinload
 from pydantic import BaseModel, Field
 
-from app import models, references, worker_state
+from app import insta_brand, models, references, worker_state
 from app.cards import STYLES as CARD_STYLES
 from app.cards import CardDeck, CardError, CardStore, render_cards, short_area
 from app.config import get_settings
@@ -25,6 +25,8 @@ from app.schemas import (
     CollectionOut,
     CollectionRegenerateIn,
     CollectionUpdate,
+    InstaBrandIn,
+    InstaBrandOut,
     MemoUpdate,
     PostOut,
     PostUpdate,
@@ -37,6 +39,7 @@ from app.schemas import (
     VersionOut,
     VersionSummary,
 )
+from app.schemas import MAX_MENU_PHOTOS
 
 MAX_PHOTOS = 20
 MAX_PHOTO_BYTES = 25 * 1024 * 1024
@@ -684,7 +687,9 @@ def create_collection(data: CollectionCreate, session: Session = Depends(get_ses
             raise HTTPException(400, f"{post_id}번 글에 사진이 없어 카드를 만들 수 없습니다")
         if not _post_name(post):
             raise HTTPException(400, f"{post_id}번 글에 가게 이름이나 장소가 없어요. 글에서 먼저 적어 주세요")
-    collection = models.Collection(title=data.title, status=models.QUEUED)
+    # 회차: 브랜드 행을 잠그고 받아 가므로 동시에 만들어도 번호가 겹치지 않는다(모음 생성과 같은 트랜잭션)
+    issue = insta_brand.take_issue(session)
+    collection = models.Collection(title=data.title, status=models.QUEUED, issue=issue)
     collection.items = [
         models.CollectionItem(post_id=post_id, position=position)
         for position, post_id in enumerate(data.post_ids, start=1)
@@ -721,18 +726,40 @@ def update_collection(
         new_ids = [item.post_id for item in changes.items]
         if len(set(new_ids)) != len(new_ids) or set(new_ids) != set(items):
             raise HTTPException(422, "가게 순서에는 모음에 든 글을 빠짐없이 한 번씩 넣어 주세요")
+        extras: dict[int, list[int]] = {}
         for change in changes.items:
-            photo_ids = {photo.id for photo in items[change.post_id].post.photos}
+            post = items[change.post_id].post
+            photo_ids = [photo.id for photo in post.photos]
             if change.photo_id is not None and change.photo_id not in photo_ids:
                 raise HTTPException(422, f"{change.post_id}번 글의 사진만 고를 수 있습니다")
+            main = change.photo_id if change.photo_id is not None else (photo_ids[0] if photo_ids else None)
+            if change.extra_photo_ids is None:
+                # 보내지 않으면 그대로 두되, 지워진 사진과 새 메인 사진은 뺀다
+                kept = items[change.post_id].extra_photo_ids or []
+                extras[change.post_id] = [pid for pid in kept if pid in photo_ids and pid != main]
+                continue
+            extra = change.extra_photo_ids
+            if len(extra) > MAX_MENU_PHOTOS:
+                raise HTTPException(422, f"메뉴 사진은 가게마다 {MAX_MENU_PHOTOS}장까지 고를 수 있습니다")
+            if len(set(extra)) != len(extra):
+                raise HTTPException(422, "같은 메뉴 사진을 두 번 고를 수 없습니다")
+            if not set(extra) <= set(photo_ids):
+                raise HTTPException(422, f"{change.post_id}번 글의 사진만 고를 수 있습니다")
+            if main in extra:
+                raise HTTPException(422, "카드 메인 사진은 메뉴 사진으로 다시 고를 수 없습니다")
+            extras[change.post_id] = list(extra)
         for position, change in enumerate(changes.items, start=1):
             items[change.post_id].position = position
             items[change.post_id].photo_id = change.photo_id
+            items[change.post_id].extra_photo_ids = extras[change.post_id]
     if changes.cards is not None:
         card_ids = [card.post_id for card in changes.cards.items]
         if len(set(card_ids)) != len(card_ids) or not set(card_ids) <= set(items):
             raise HTTPException(422, "카드 문구에는 모음에 든 글만 한 번씩 넣어 주세요")
-        collection.cards = changes.cards.model_dump()
+        # menu_labels를 보내지 않은 항목에는 키를 남기지 않는다(렌더링 때 사진별 메모를 쓴다)
+        collection.cards = changes.cards.model_dump(exclude_none=True)
+    if "issue" in changes.model_fields_set:
+        collection.issue = changes.issue
     if changes.title is not None:
         collection.title = changes.title
     if changes.caption is not None:
@@ -796,12 +823,41 @@ def card_styles() -> list[dict]:
     ]
 
 
-def _card_deck(collection: models.Collection) -> CardDeck:
-    """모음을 렌더러 입력으로 바꾼다. 가게 이름, 동네, 별점은 글에 사용자가 적은 값에서 가져온다."""
+def _hex_rgb(value: str) -> tuple[int, int, int] | None:
+    value = (value or "").strip().lstrip("#")
+    if len(value) != 6:
+        return None
+    try:
+        return (int(value[0:2], 16), int(value[2:4], 16), int(value[4:6], 16))
+    except ValueError:
+        return None
+
+
+def _menu_labels(card_item: dict, extra_photos: list[models.Photo]) -> list[str]:
+    """메뉴 이름표. cards 항목의 menu_labels가 있으면 그것, 없으면 메뉴 사진의 사진별 메모
+    (빈 메모도 ""로 자리를 지켜 순서를 맞춘다), 메모가 다 비었으면 빈 목록(렌더러가 추천 메뉴를 나눠 씀)."""
+    labels = card_item.get("menu_labels")
+    if isinstance(labels, list):
+        return [str(label or "") for label in labels][:MAX_MENU_PHOTOS]
+    notes = [(photo.note or "").strip() for photo in extra_photos]
+    return notes if any(notes) else []
+
+
+def _card_deck(collection: models.Collection, brand: dict | None = None) -> CardDeck:
+    """모음을 렌더러 입력으로 바꾼다. 가게 이름, 동네, 별점은 글에 사용자가 적은 값에서 가져온다.
+
+    brand(insta_brand.get_brand)의 handle, accent와 모음의 회차(issue)도 넣는다.
+    """
+    brand = brand or insta_brand.default_brand()
+    card_items = {
+        item.get("post_id"): item for item in (collection.cards or {}).get("items") or [] if isinstance(item, dict)
+    }
     stores = []
     for item in collection.items:
         post = item.post
-        photo = next((p for p in post.photos if p.id == item.photo_id), None) or (post.photos[0] if post.photos else None)
+        by_id = {p.id: p for p in post.photos}
+        photo = by_id.get(item.photo_id) or (post.photos[0] if post.photos else None)
+        extra = [by_id[pid] for pid in (item.extra_photo_ids or []) if pid in by_id][:MAX_MENU_PHOTOS]
         stores.append(
             CardStore(
                 photo=_upload_root() / photo.filename if photo else None,
@@ -809,9 +865,15 @@ def _card_deck(collection: models.Collection) -> CardDeck:
                 area=short_area(post.store_address),
                 rating=post.rating_taste,
                 post_id=post.id,
+                extra_photos=[_upload_root() / p.filename for p in extra],
+                menu_labels=_menu_labels(card_items.get(post.id) or {}, extra),
             )
         )
-    return CardDeck.from_cards(collection.cards or {}, stores, fallback_title=collection.title)
+    deck = CardDeck.from_cards(collection.cards or {}, stores, fallback_title=collection.title)
+    deck.handle = brand.get("handle") or ""
+    deck.issue = str(collection.issue) if collection.issue else ""
+    deck.accent = _hex_rgb(brand.get("accent") or "")
+    return deck
 
 
 def _write_atomic(path: Path, data: bytes) -> None:
@@ -836,11 +898,16 @@ def render_collection_cards(
     collection = _get_collection(collection_id, session)
     _require_status(collection, models.DRAFT)
     collection = session.scalars(_collection_query().where(models.Collection.id == collection_id)).one()
+    brand = insta_brand.get_brand(session)
+    # 스타일을 보내지 않으면 브랜드 기본 스타일(그 스타일이 없어졌으면 랜덤). "random"이면 랜덤
+    style = body.style or brand["default_style"]
+    if style != COVER_RANDOM and style not in CARD_STYLES and not body.style:
+        style = COVER_RANDOM
     context = _collection_log(collection_id, "cards")
     logger.info("카드 생성 시작", extra=context)
     try:
         cards, used_style = render_cards(
-            _card_deck(collection), style=body.style, previous_style=body.previous_style, seed=body.seed,
+            _card_deck(collection, brand), style=style, previous_style=body.previous_style, seed=body.seed,
             font_path=settings.cover_font_path,
         )
     except CoverFontError as exc:
@@ -878,3 +945,21 @@ def get_card(collection_id: int, index: int, session: Session = Depends(get_sess
     if index < 0 or not path.is_file():
         raise HTTPException(404, "카드 이미지가 없습니다. 먼저 카드를 만들어 주세요.")
     return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "no-cache"})
+
+
+# ---- 인스타 브랜드 설정 (docs/tasks/insta-cards.md 2차) ----
+
+
+@router.get("/insta/brand", response_model=InstaBrandOut)
+def get_insta_brand(session: Session = Depends(get_session)) -> InstaBrandOut:
+    """브랜드 설정(계정 이름, 포인트 색, 기본 카드 스타일, 다음 회차, 고정 해시태그, 캡션 끝 문구). 없으면 기본값."""
+    return InstaBrandOut(**insta_brand.get_brand(session))
+
+
+@router.put("/insta/brand", response_model=InstaBrandOut)
+def put_insta_brand(data: InstaBrandIn, session: Session = Depends(get_session)) -> InstaBrandOut:
+    """브랜드 설정 전체를 저장한다(부분 수정 아님)."""
+    saved = insta_brand.save_brand(session, data.model_dump())
+    session.commit()
+    logger.info("insta brand saved", extra={"job_id": "insta-brand", "stage": "settings"})
+    return InstaBrandOut(**saved)
