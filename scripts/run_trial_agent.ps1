@@ -25,8 +25,7 @@ $delay = 10
 while ($true) {
     $started = Get-Date
     Add-Content -Path $log -Encoding UTF8 -Value ("{0} 실행기: 연결기 시작 ({1})" -f $started.ToString("s"), $Python)
-    $proc = Start-Process -FilePath $Python -ArgumentList "`"$script`"", "serve" -WorkingDirectory $repo `
-        -WindowStyle Hidden -RedirectStandardOutput "$log.tmp" -RedirectStandardError "$errLog.tmp" -PassThru -Wait
+    $proc = Start-Process -FilePath $Python -ArgumentList "`"$script`"", "serve" -WorkingDirectory $repo -WindowStyle Hidden -RedirectStandardOutput "$log.tmp" -RedirectStandardError "$errLog.tmp" -PassThru -Wait
     # 이번 실행의 출력을 누적 로그에 붙인다(Start-Process는 덮어쓰기만 지원).
     foreach ($pair in @(@("$log.tmp", $log), @("$errLog.tmp", $errLog))) {
         if (Test-Path $pair[0]) { Get-Content $pair[0] -Encoding UTF8 | Add-Content -Path $pair[1] -Encoding UTF8; Remove-Item $pair[0] -Force }

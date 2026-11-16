@@ -29,12 +29,10 @@ if ($Python) { $taskArgs += " -Python `"$Python`"" }
 $action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument $taskArgs -WorkingDirectory (Split-Path -Parent $PSScriptRoot)
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"
 # 노트북 배터리에서도 돌고, 시간 제한 없이, 이미 돌고 있으면 새로 띄우지 않는다.
-$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
-    -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -StartWhenAvailable
+$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -StartWhenAvailable
 $principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Limited
 
-Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Settings $settings -Principal $principal `
-    -Description "blog-auto 체험단: 앱의 AI 고르기·실제 신청 작업을 Aside로 처리하는 연결기(scripts/trial_agent.py serve)" -Force | Out-Null
+Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Description "blog-auto 체험단: 앱의 AI 고르기·실제 신청 작업을 Aside로 처리하는 연결기(scripts/trial_agent.py serve)" -Force | Out-Null
 
 Write-Host "등록했어요: $taskName (Windows 로그인 때 자동 실행)"
 Write-Host "지금 바로 켜려면: Start-ScheduledTask -TaskName `"$taskName`""
