@@ -7,6 +7,7 @@ const LABELS: Record<string, string> = {
   queued: "PC 전달 대기", starting: "전용 에이전트 시작 대기", running: "신청 진행 중", needs_review: "확인 필요 · 중단됨",
   completed: "처리 완료", cancelled: "중단됨", pending: "대기", applied: "신청 완료",
   already: "이미 신청", failed: "실패", skipped: "건너뜀", blocked: "접근 제한", unknown: "결과 미확인",
+  preflight_failed: "시작 전 화면 점검 실패 · 상품은 대기 유지",
 };
 
 type Props = {
@@ -37,6 +38,8 @@ export function TrialAgentPanel({ ids, beforeStart, onChanged }: Props) {
         const next = await trialApi.agentStatus();
         if (stopped) return;
         setState(next);
+        if (next.execution && requestRef.current?.id === next.execution.id &&
+            ["completed", "cancelled", "preflight_failed"].includes(next.execution.status)) requestRef.current = null;
         const version = next.execution ? `${next.execution.id}:${next.execution.updated_at}` : "";
         if (lastVersion.current && lastVersion.current !== version) changedRef.current();
         lastVersion.current = version;
@@ -51,7 +54,7 @@ export function TrialAgentPanel({ ids, beforeStart, onChanged }: Props) {
   }, []);
 
   const job = state?.execution;
-  const active = job && !["completed", "cancelled"].includes(job.status);
+  const active = job && !["completed", "cancelled", "preflight_failed"].includes(job.status);
   const limit = 100;
   const selectionKey = JSON.stringify(ids);
   const confirmed = confirmedFor === selectionKey;

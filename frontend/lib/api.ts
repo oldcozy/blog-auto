@@ -704,7 +704,7 @@ export const trialApi = {
 
 export type TrialExecution = {
   id: string;
-  status: "queued" | "starting" | "running" | "needs_review" | "completed" | "cancelled";
+  status: "queued" | "starting" | "running" | "needs_review" | "completed" | "cancelled" | "preflight_failed";
   cancel_requested: boolean;
   message: string;
   updated_at: string;

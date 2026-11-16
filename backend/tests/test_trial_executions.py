@@ -217,3 +217,26 @@ def test_old_mailbox_bridge_does_not_show_as_connected(client):
         session.commit()
     assert not client.get("/api/trials/executions").json()["connected"]
     assert client.post("/api/trials/agent/claim", headers=AUTH).status_code == 409
+
+
+def test_preflight_failure_keeps_all_items_pending_and_releases_batch(client):
+    body = ready(client)
+    client.post("/api/trials/executions", json=body)
+    job, owner = claim(client)
+    result = agent(client, job, "preflight-failed", {**owner, "detail": 'monitor=[2560,0,5120,1440], scale=100, hwnd=123, point=3100'})
+    assert result.status_code == 200, result.text
+    assert result.json()["status"] == "preflight_failed"
+    assert {item["status"] for item in result.json()["items"]} == {"pending"}
+    assert "화면 좌표 확인 실패" in result.json()["message"]
+    assert agent(client, job, "next", owner).json()["item"] is None
+    with SessionLocal() as session:
+        assert session.get(models.TrialExecution, job).active_slot is None
+        assert {session.get(models.Trial, i).status for i in body["ids"]} == {"new"}
+
+
+def test_preflight_failure_cannot_hide_an_inflight_item(client):
+    body = ready(client)
+    client.post("/api/trials/executions", json=body)
+    job, owner = claim(client)
+    agent(client, job, "next", owner)
+    assert agent(client, job, "preflight-failed", {**owner, "detail": "좌표 확인 실패"}).status_code == 409

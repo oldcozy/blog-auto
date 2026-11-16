@@ -23,7 +23,7 @@ from app.trials.schemas import _utc
 logger = logging.getLogger("app")
 router = APIRouter(prefix="/api/trials/executions", tags=["trial-executions"])
 agent_router = APIRouter(prefix="/api/trials/agent", tags=["trial-agent"])
-FINAL = {"completed", "cancelled"}
+FINAL = {"completed", "cancelled", "preflight_failed"}
 MAX_EXECUTION_ITEMS = 100
 SUPPORTED_URL = re.compile(r"https://www\.musinsa\.com/preuser/events/[0-9]{1,18}$")
 
@@ -331,7 +331,19 @@ def report(job_id: str, data: ReportInput, session: Session = Depends(get_sessio
 
 
 class StopInput(OwnedInput):
-    detail: str = Field(max_length=1000)
+    detail: str = Field(max_length=6000)
+
+
+@agent_router.post("/{job_id}/preflight-failed", dependencies=[Depends(authenticate_agent)])
+def preflight_failed(job_id: str, data: StopInput, session: Session = Depends(get_session)):
+    job = owned_job(session, job_id, data.claim_token)
+    if job.status == "preflight_failed":
+        return output(job)
+    if job.status not in ("starting", "needs_review") or job.started_at or any(i["status"] != "pending" for i in job.items):
+        raise HTTPException(409, "이미 상품을 받은 작업은 시작 전 점검 실패로 종료할 수 없어요")
+    close(job, "preflight_failed", "화면 좌표 확인 실패(창 위치·모니터·배율 확인 필요): " + data.detail)
+    commit(session)
+    return output(job)
 
 
 @agent_router.post("/{job_id}/pause", dependencies=[Depends(authenticate_agent)])

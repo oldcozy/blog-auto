@@ -76,22 +76,71 @@ def owned(api, folder, job, action, **data):
     return api.post(f"{job}/{action}", {"claim_token": context["claim_token"], **data})
 
 
+def save_context(folder, job, context):
+    path = state_path(folder, job)
+    temporary = path.with_suffix(".tmp")
+    with temporary.open("w", encoding="utf-8") as stream:
+        os.chmod(temporary, 0o600)
+        json.dump(context, stream)
+    temporary.replace(path)
+
+
+def display_command(args, folder):
+    from trial_display import inspect_display, assess
+    context = json.loads(state_path(folder, args.job).read_text(encoding="utf-8"))
+    pinned = context.get("target_window")
+    if pinned and pinned["hwnd"] != args.hwnd:
+        raise ValueError("처음 선택한 Chrome HWND와 달라요. 다른 창으로 자동 전환하지 않아요")
+    snapshot = inspect_display(args.hwnd, getattr(args, "x", None), getattr(args, "y", None))
+    expected = context.get("display", {}).get("window") if args.command == "guard" else None
+    ok, reason = assess(snapshot, pinned["pid"] if pinned else None, expected)
+    if args.command == "guard":
+        bounds = snapshot["window"]["bounds"]
+        if expected is None or [args.image_width, args.image_height] != [bounds[2]-bounds[0], bounds[3]-bounds[1]]:
+            ok, reason = False, "스크린샷 크기와 현재 창 크기가 달라 좌표를 변환하지 않았어요"
+        context["guard"] = {"ok": ok, **snapshot, "checked_at": time.time()}
+    else:
+        context["display"] = snapshot
+        context.pop("guard", None)
+        if not pinned and snapshot["window"]["process_name"].lower() == "chrome.exe":
+            context["target_window"] = {"hwnd": args.hwnd, "pid": snapshot["window"]["pid"]}
+    save_context(folder, args.job, context)
+    return {"ok": ok, "reason": reason, **snapshot}
+
+
 def instruction(job, script, python, env_file, folder):
     # 상품명·메모는 실행 지시문에 섞지 않는다. next 응답에서 데이터로만 읽는다.
     command = f'& "{python}" "{script}" --env-file "{env_file}" --state-dir "{folder}"'
     return f"""사용자가 blog-auto 앱에서 상품·옵션을 선택하고 실제 신청 버튼을 눌러 승인한 작업 {job}입니다.
 Aside 없이 현재 사용자가 로그인한 기존 Chrome을 computer-use 도구로 조작하세요.
 코드 수정·커밋·다른 작업·다른 워커 생성·네이버 접속은 하지 마세요. 사용자의 PC가 잠겨 있거나 도구 연결이 없으면 중단하세요.
-먼저 computer-use 스킬을 읽고 제공된 도구로 열린 창 목록을 확인하세요. 도구가 없거나 실패하면 pause로 보고하고 종료하세요.
+먼저 computer-use 스킬을 읽고 제공된 도구로 열린 창 목록을 확인하세요. 도구가 없거나 실패하면 아래 시작 전 실패 절차로 종료하세요.
 Chrome의 화면 클릭에는 제공된 mcp__cua_repl을 우선 사용하세요. 이 환경의 node_repl + @oai/sky 클릭은
 coordinate input geometry is unavailable 또는 unknown screenshotId 오류가 재현되었습니다.
-cua_repl의 첫 호출 규칙과 반환되는 문서를 읽고, 실제 창 목록에서 기존 Chrome 창 하나를 선택하세요.
-클릭 전에 해당 app.getScreenshot()으로 최신 화면을 보고 좌표를 정한 뒤 app.click([x,y])를 사용하세요.
+cua_repl의 첫 호출 규칙과 반환되는 문서를 읽으세요. 기존 Chrome 창 각각의 탭 목록을 읽고 무신사 체험단 탭이
+있는 후보 창이 정확히 하나일 때만 선택하세요. 후보가 여러 개거나 확인할 수 없으면 사용자에게 보고 후 시작 전 실패로 종료하세요.
+선택한 창의 실제 HWND와 PID를 고정하세요. 다른 Chrome 창으로 전환하지 마세요.
+대상 창이 가려져 있으면 최신 AX에 실제로 노출된 Raise 보조 동작 또는 문서에 있는 창 활성화 API로
+그 창만 앞에 놓으세요. 좌표 클릭으로 다른 창을 건드려 활성화하지 마세요. 지원되는 방법이 없으면 중단하세요.
+활성화 후에는 창을 다시 바인딩하고 아래 display와 스크린샷을 새로 얻어야 합니다.
+사용자가 요청한 scripts/trial_display.py는 창 위치·크기·모니터·배율·WindowFromPoint를 읽는 전용 진단이며 입력은 하지 않습니다.
+클릭 전마다 `{command} display --job {job} --hwnd <HWND>` 로 현재 창/모니터 진단을 읽으세요.
+해당 app.getScreenshot()으로 최신 화면을 보고 좌표를 정한 다음 아래 guard를 호출하세요.
+`{command} guard --job {job} --hwnd <HWND> --x <x> --y <y> --image-width <스크린샷 실제 너비> --image-height <실제 높이>`
+ok가 true이고 같은 HWND/PID·현재 프레임 위치·DPI·클릭 지점의 창을 확인한 경우에만 app.click([x,y])를 사용하세요.
+스크린샷의 실제 크기를 알 수 없으면 추측/배율 보정을 하지 말고 중단하세요.
+guard가 실패하면 같은 HWND를 다시 찾아 display와 스크린샷을 갱신하고 재계산을 한 번만 하세요(아직 클릭하지 않음).
+그래도 다르면 클릭하지 마세요. 상품을 받기 전이면 시작 전 실패, 받은 뒤면 blocked로 보고하고 전체 중단하세요.
+도구 자체의 다른 창 위 클릭 차단은 최종 보호장치이며 끄거나 우회하지 마세요.
 단일 스크린샷이면 screenshotId를 생략하고, 여러 영역이면 같은 도구가 반환한 실제 ID만 사용하세요.
 sky가 반환한 screenshot-0 같은 ID를 cua_repl에 넘기거나 두 도구의 좌표·상태를 섞지 마세요.
 getAXState()만 읽은 상태에서 좌표 클릭하지 마세요. AX 조회·탭 이동·창 크기 변경 뒤에는 다시 스크린샷을 얻으세요.
-입력 뒤에는 최신 상태를 읽고 확인하세요. 실제 상품을 받기 전에 주소창 포커스 같은 무해한 입력으로 클릭을 확인하고,
-클릭 도구가 실패하면 상품 신청을 시작하지 말고 pause로 기록하세요. 신청 결과가 불명확한 클릭은 반복하지 마세요.
+입력 뒤에는 최신 상태를 읽고 확인하세요. 실제 상품을 받기 전에 주소창 포커스 같은 무해한 입력으로 클릭을 확인하세요.
+무해한 클릭과 포커스 확인까지 성공하면 `{command} preflight-ok --job {job}` 를 호출하고 나서만 next를 호출하세요.
+시작 전 실패는 `{command} preflight-failed --job {job} --detail "실패 이유와 display/guard 진단 JSON"` 로 종료하세요.
+이때 next를 부르지 않으며 모든 상품을 pending으로 남깁니다. 실패 보고에는 모니터 목록(위치·해상도·배율),
+대상 창 HWND/PID·위치·크기·DPI, 의도한 클릭 지점과 그 지점의 실제 창을 포함하세요. 계정 정보나 URL은 넣지 마세요.
+클릭 도구가 실패하면 상품 신청을 시작하지 마세요. 신청 결과가 불명확한 클릭은 반복하지 마세요.
 아래 명령은 Windows PowerShell용입니다. 인자 값은 그대로 유지하세요.
 계정 비밀번호·쿠키·로그인 토큰은 읽거나 서버에 전달하지 마세요. 로그인·MFA·캡차·접근 제한은 우회하지 마세요.
 
@@ -118,7 +167,7 @@ getAXState()만 읽은 상태에서 좌표 클릭하지 마세요. AX 조회·�
    간격은 작업 부담과 중단 기회를 위한 것이며 자동화 감지 회피를 시도하지 마세요.
 문제가 생겨 보고를 마칠 수 없으면 `{command} pause --job {job} --detail "중단 이유"` 로 확인 필요 상태를 남기세요.
 끝나면 신청·건너뜀·확인 필요 개수와 중단 이유를 앱에 먼저 기록하고, 이 워커에 주어진 최신 Task/Dispatch의
-worker_done 명령으로 조정 담당에게 보고하세요. 상태가 completed/cancelled가 아니면 pause를 먼저 호출하세요.
+worker_done 명령으로 조정 담당에게 보고하세요. 상태가 completed/cancelled/preflight_failed가 아니면 pause를 먼저 호출하세요.
 실패나 도구 부재는 outcome failed로 보고하세요. 이전 대화의 Task/Dispatch 번호는 사용하지 마세요.
 """
 
@@ -190,7 +239,7 @@ def main(argv=None):
     run = sub.add_parser("serve")
     run.add_argument("--terminal")
     run.add_argument("--orca", default="orca")
-    for name in ("next", "check", "report", "pause", "wait"):
+    for name in ("next", "check", "report", "pause", "wait", "display", "guard", "preflight-ok", "preflight-failed"):
         cmd = sub.add_parser(name)
         cmd.add_argument("--job", required=True)
         if name == "report":
@@ -198,8 +247,15 @@ def main(argv=None):
             cmd.add_argument("--status", choices=("applied", "already", "failed", "skipped", "blocked", "unknown"), required=True)
             cmd.add_argument("--evidence", default="")
             cmd.add_argument("--detail", default="")
-        if name == "pause":
+        if name in ("pause", "preflight-failed"):
             cmd.add_argument("--detail", required=True)
+        if name in ("display", "guard"):
+            cmd.add_argument("--hwnd", required=True, type=int)
+        if name == "guard":
+            cmd.add_argument("--x", required=True, type=int)
+            cmd.add_argument("--y", required=True, type=int)
+            cmd.add_argument("--image-width", required=True, type=int)
+            cmd.add_argument("--image-height", required=True, type=int)
     args = parser.parse_args(argv)
     env = {**read_env(args.env_file), **os.environ}
     api = Api(args.api_base or env.get("TRIAL_AGENT_API_BASE", "http://127.0.0.1:8000"), env.get("TRIAL_AGENT_TOKEN", ""))
@@ -208,6 +264,26 @@ def main(argv=None):
     if args.command == "serve":
         args.terminal = args.terminal or env.get("TRIAL_AGENT_TERMINAL")
         serve(api, args, folder)
+    elif args.command in ("display", "guard"):
+        print(json.dumps(display_command(args, folder), ensure_ascii=False))
+    elif args.command == "preflight-ok":
+        context = json.loads(state_path(folder, args.job).read_text(encoding="utf-8"))
+        if not context.get("guard", {}).get("ok") or time.time() - context["guard"].get("checked_at", 0) > 30:
+            raise RuntimeError("무해한 클릭 전 좌표 검증 성공 기록이 없어요")
+        from trial_display import inspect_display, assess
+        target = context["target_window"]
+        snapshot = inspect_display(target["hwnd"])
+        ok, reason = assess(snapshot, target["pid"], context["guard"]["window"])
+        if not ok:
+            raise RuntimeError(reason)
+        context["preflight_passed"] = True
+        save_context(folder, args.job, context)
+        print(json.dumps({"ok": True, "message": "무해한 입력 확인 후 점검 완료 기록"}, ensure_ascii=False))
+    elif args.command in ("preflight-failed", "pause"):
+        context = json.loads(state_path(folder, args.job).read_text(encoding="utf-8"))
+        diagnostic = json.dumps({"display": context.get("display"), "guard": context.get("guard")}, ensure_ascii=False)
+        detail = args.detail[:1000] + "\n화면 진단: " + diagnostic[:4500]
+        print(json.dumps(owned(api, folder, args.job, args.command, detail=detail), ensure_ascii=False))
     elif args.command == "wait":
         # wait는 아래 UI에서 승인한 범위를 서버에 물어온다. 짧게 나눠 중단 요청을 확인한다.
         job = owned(api, folder, args.job, "check")
@@ -221,6 +297,10 @@ def main(argv=None):
             job = owned(api, folder, args.job, "check")
         print(json.dumps({"status": job["status"], "cancel_requested": job["cancel_requested"]}, ensure_ascii=False))
     else:
+        if args.command == "next":
+            context = json.loads(state_path(folder, args.job).read_text(encoding="utf-8"))
+            if not context.get("preflight_passed"):
+                raise RuntimeError("시작 전 화면 점검이 완료되지 않아 next를 호출하지 않았어요")
         fields = {name: getattr(args, name) for name in ("trial_id", "status", "detail", "evidence") if hasattr(args, name)}
         print(json.dumps(owned(api, folder, args.job, args.command, **fields), ensure_ascii=False))
 

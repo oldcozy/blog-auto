@@ -77,7 +77,7 @@ def test_dispatch_once_or_pause_never_auto_resend(tmp_path, monkeypatch, dispatc
 
 def test_prompt_limits_account_actions_and_requires_result_checks(tmp_path):
     text = bridge.instruction(JOB, tmp_path / "trial_agent.py", tmp_path / "python.exe", tmp_path / ".env", tmp_path)
-    for required in ("로그인·MFA·캡차", "cancel_requested", "--evidence", "unknown", "next --job", "wait --job", "CDP·웹드라이버", "worker_done", "도구가 없거나 실패하면 pause"):
+    for required in ("로그인·MFA·캡차", "cancel_requested", "--evidence", "unknown", "next --job", "wait --job", "CDP·웹드라이버", "worker_done", "preflight-failed"):
         assert required in text
 
 
@@ -88,3 +88,5 @@ def test_prompt_uses_verified_click_path_and_authorized_free_option(tmp_path):
                      "별도 색상 항목이 있으면 색상 우선순위는 유지", "배송비 무료"):
         assert required in text
     assert text.index("무해한 입력으로 클릭을 확인") < text.index(" next --job ")
+    for required in ("후보 창이 정확히 하나", "--hwnd", " guard --job", " preflight-ok --job", "모니터 목록(위치·해상도·배율)"):
+        assert required in text
