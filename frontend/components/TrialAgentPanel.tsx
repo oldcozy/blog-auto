@@ -194,7 +194,8 @@ export function TrialAgentPanel({ ids, beforeStart, onChanged, settings, onSetti
             </p>
           )}
           {job.message && <p>{job.message}</p>}
-          <details open>
+          {/* 목록이 길어 기본은 접어 둔다(진행 n/N과 중단 버튼은 늘 보임) */}
+          <details>
             <summary>상품별 진행</summary>
             <ItemList job={job} />
           </details>
