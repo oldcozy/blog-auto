@@ -188,13 +188,26 @@ def test_started_job_does_not_expire_as_unstarted(client):
     assert client.get("/api/trials/executions").json()["execution"]["status"] == "running"
 
 
-def test_first_live_run_requires_confirmation_and_at_most_two(client):
+def test_first_live_run_accepts_more_than_two_and_requires_confirmation(client):
     body = ready(client, count=3)
-    assert client.post("/api/trials/executions", json=body).status_code == 422
-    two = {**body, "ids": body["ids"][:2]}
-    assert client.post("/api/trials/executions", json={**two, "pilot_confirmed": False}).status_code == 422
-    assert client.post("/api/trials/executions", json=two).status_code == 201
-    assert client.get("/api/trials/executions").json()["max_items"] == 2
+    assert client.post("/api/trials/executions", json={**body, "pilot_confirmed": False}).status_code == 422
+    assert client.post("/api/trials/executions", json=body).status_code == 201
+    assert client.get("/api/trials/executions").json()["max_items"] == 100
+    assert client.post("/api/trials/executions", json={**body, "request_id": uuid4().hex}).status_code == 409
+
+
+def test_execution_limit_accepts_100_and_rejects_101(client):
+    body = ready(client, count=100)
+    assert client.post("/api/trials/executions", json={**body, "ids": body["ids"] + [999999]}).status_code == 422
+    response = client.post("/api/trials/executions", json=body)
+    assert response.status_code == 201, response.text
+    assert len(response.json()["items"]) == 100
+
+
+def test_removed_first_run_setting_is_ignored(monkeypatch):
+    from app.config import Settings
+    monkeypatch.setenv("TRIAL_AGENT_MAX_ITEMS", "2")
+    assert not hasattr(Settings(), "trial_agent_max_items")
 
 
 def test_old_mailbox_bridge_does_not_show_as_connected(client):

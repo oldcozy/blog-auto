@@ -52,7 +52,7 @@ export function TrialAgentPanel({ ids, beforeStart, onChanged }: Props) {
 
   const job = state?.execution;
   const active = job && !["completed", "cancelled"].includes(job.status);
-  const limit = state?.max_items ?? 2;
+  const limit = 100;
   const selectionKey = JSON.stringify(ids);
   const confirmed = confirmedFor === selectionKey;
   const validDelay = Number.isInteger(minimum) && Number.isInteger(maximum) && minimum >= 1 && maximum >= minimum && maximum <= 300;
@@ -113,7 +113,7 @@ export function TrialAgentPanel({ ids, beforeStart, onChanged }: Props) {
       <p className="card-sub">상품 사이에 이 범위에서 기다려요. 사람처럼 보이게 하는 기능이 아니며 자동화 감지나 계정 제재를 피한다고 보장하지 않아요. 로그인·보안 제한·결과 미확인 시 전체를 멈춰요.</p>
       <label><input type="checkbox" checked={confirmed} disabled={busy || Boolean(active) || !ids.length || ids.length > limit}
         onChange={(e) => setConfirmedFor(e.target.checked ? selectionKey : "")} />
-        선택한 상품과 추천 옵션을 확인했으며 실제 신청 시험에 동의해요. 첫 실행은 최대 {limit}개예요.
+        선택한 상품과 추천 옵션을 확인했으며 실제 신청에 동의해요. 한 묶음은 최대 {limit}개예요.
       </label>
       <div className="actions">
         <button type="button" className="btn primary" disabled={busy || !state?.connected || Boolean(active) || !ids.length || ids.length > limit || !validDelay || !confirmed} onClick={start}>
@@ -123,7 +123,7 @@ export function TrialAgentPanel({ ids, beforeStart, onChanged }: Props) {
           {job.status === "needs_review" ? "확인 필요 작업 종료" : job.cancel_requested ? "중단 요청됨" : "중단 요청"}
         </button>}
       </div>
-      {ids.length > limit && <p className="notice warn">첫 실제 신청은 확인을 받은 {limit}개 이하만 진행해요.</p>}
+      {ids.length > limit && <p className="notice warn">한 묶음은 최대 {limit}개까지 신청할 수 있어요.</p>}
       {error && <p className="notice error" role="alert">{error}</p>}
       {job && <div aria-live="polite">
         <p><strong>{LABELS[job.status]}</strong> · {job.items.filter((i) => !["pending", "running"].includes(i.status)).length}/{job.items.length}개 처리</p>

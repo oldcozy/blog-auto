@@ -24,6 +24,7 @@ logger = logging.getLogger("app")
 router = APIRouter(prefix="/api/trials/executions", tags=["trial-executions"])
 agent_router = APIRouter(prefix="/api/trials/agent", tags=["trial-agent"])
 FINAL = {"completed", "cancelled"}
+MAX_EXECUTION_ITEMS = 100
 SUPPORTED_URL = re.compile(r"https://www\.musinsa\.com/preuser/events/[0-9]{1,18}$")
 
 
@@ -104,7 +105,7 @@ def close(job, status, message):
 
 
 class StartInput(BaseModel):
-    ids: list[int] = Field(min_length=1, max_length=100)
+    ids: list[int] = Field(min_length=1, max_length=MAX_EXECUTION_ITEMS)
     request_id: str = Field(pattern=r"^[a-f0-9]{32}$")
     pilot_confirmed: bool = False
     delay_min_seconds: int = Field(default=5, ge=1, le=300)
@@ -140,7 +141,7 @@ def status(session: Session = Depends(get_session)):
     expire_unstarted(session)
     job = session.scalars(select(models.TrialExecution).order_by(models.TrialExecution.created_at.desc())).first()
     return {"enabled": enabled(), "connected": online(session), "execution": output(job) if job else None,
-            "max_items": get_settings().trial_agent_max_items}
+            "max_items": MAX_EXECUTION_ITEMS}
 
 
 @router.post("", status_code=201)
@@ -153,9 +154,7 @@ def start(data: StartInput, session: Session = Depends(get_session)):
             raise HTTPException(409, "같은 요청 번호로 다른 상품을 신청할 수 없어요")
         return output(existing)
     if not data.pilot_confirmed:
-        raise HTTPException(422, "실제 신청 시험 대상과 옵션을 확인하고 동의해 주세요")
-    if len(data.ids) > get_settings().trial_agent_max_items:
-        raise HTTPException(422, f"첫 실제 실행은 사용자 확인을 받은 {get_settings().trial_agent_max_items}개 이하만 진행해 주세요")
+        raise HTTPException(422, "실제 신청 대상과 옵션을 확인하고 동의해 주세요")
     expire_unstarted(session)
     if not online(session):
         raise HTTPException(503, "PC 실행기가 연결되지 않았어요. PC에서 실행기를 먼저 켜 주세요")
