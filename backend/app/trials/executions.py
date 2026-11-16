@@ -119,8 +119,8 @@ class StartInput(BaseModel):
     ids: list[int] = Field(min_length=1, max_length=MAX_EXECUTION_ITEMS)
     request_id: str = Field(pattern=r"^[a-f0-9]{32}$")
     pilot_confirmed: bool = False
-    delay_min_seconds: int = Field(default=5, ge=1, le=300)
-    delay_max_seconds: int = Field(default=10, ge=1, le=300)
+    delay_min_seconds: int = Field(default=1, ge=1, le=300)
+    delay_max_seconds: int = Field(default=5, ge=1, le=300)
 
     @model_validator(mode="after")
     def interval(self):

@@ -25,8 +25,8 @@ export function TrialAgentPanel({ ids, beforeStart, onChanged, settings, missing
   const [state, setState] = useState<TrialAgentStatus | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [minimum, setMinimum] = useState(5);
-  const [maximum, setMaximum] = useState(10);
+  const [minimum, setMinimum] = useState(1);
+  const [maximum, setMaximum] = useState(5);
   const [confirmedFor, setConfirmedFor] = useState("");
   const busyRef = useRef(false);
   const changedRef = useRef(onChanged);
