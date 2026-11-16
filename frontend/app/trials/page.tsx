@@ -242,9 +242,21 @@ export default function TrialsPage() {
   const sequenceActive = Boolean(sequence && sequence.index < sequence.ids.length);
   const emptyText = tab === "exclude" ? EXCLUDE_EMPTY : TABS.find((t) => t.id === tab)?.empty ?? "";
 
-  function selectAllShown() {
-    setSelected((current) => new Set([...current, ...selectableShown.map((t) => t.id)]));
+  // 전체 선택은 100개씩(에이전트 신청 한 묶음 최대 100개와 맞춤). 누를 때마다 아직 안 고른 다음 100개를 더한다
+  const SELECT_CHUNK = 100;
+  const unselectedShown = selectableShown.filter((t) => !selected.has(t.id));
+  const selectedShownCount = selectableShown.length - unselectedShown.length;
+
+  function selectNextChunk() {
+    setSelected((current) => new Set([...current, ...unselectedShown.slice(0, SELECT_CHUNK).map((t) => t.id)]));
   }
+
+  const chunkLabel =
+    selectableShown.length <= SELECT_CHUNK
+      ? `전체 선택(${selectableShown.length})`
+      : selectedShownCount === 0
+        ? `100개 선택(전체 ${selectableShown.length})`
+        : `다음 ${Math.min(SELECT_CHUNK, unselectedShown.length)}개 더 선택(${selectedShownCount}/${selectableShown.length})`;
 
   return (
     <main>
@@ -347,13 +359,18 @@ export default function TrialsPage() {
             ) : (
               <>
                 {tab === "recommend" && selectableShown.length > 0 ? (
-                  <button
-                    type="button"
-                    className="link-btn"
-                    onClick={() => (allShownSelected ? setSelected(new Set()) : selectAllShown())}
-                  >
-                    {allShownSelected ? "선택 해제" : `전체 선택(${selectableShown.length})`}
-                  </button>
+                  <span style={{ display: "inline-flex", gap: 12 }}>
+                    {!allShownSelected && (
+                      <button type="button" className="link-btn" onClick={selectNextChunk}>
+                        {chunkLabel}
+                      </button>
+                    )}
+                    {selected.size > 0 && (
+                      <button type="button" className="link-btn" onClick={() => setSelected(new Set())}>
+                        선택 해제
+                      </button>
+                    )}
+                  </span>
                 ) : (
                   <span />
                 )}
