@@ -795,7 +795,7 @@ export type AdminUser = {
 /** 아이디 규칙(서버와 같게): 영어 소문자·숫자·밑줄 3~30자. */
 export const USERNAME_PATTERN = /^[a-z0-9_]{3,30}$/;
 /** 화면에서 먼저 막는 비밀번호 최소 길이. */
-export const PASSWORD_MIN = 8;
+export const PASSWORD_MIN = 1; // 길이 제한 없음(빈 값만 막음)
 
 export const userApi = {
   /** 관리자만. 아니면 403. */

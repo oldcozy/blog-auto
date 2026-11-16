@@ -65,7 +65,7 @@ function UserCard({ user, isMe, onSaved }: { user: AdminUser; isMe: boolean; onS
 
   async function resetPassword(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (password.length < PASSWORD_MIN) return setMessage({ text: `새 비밀번호는 ${PASSWORD_MIN}자 이상으로 적어 주세요.`, error: true });
+    if (password.length < PASSWORD_MIN) return setMessage({ text: "새 비밀번호를 적어 주세요.", error: true });
     if (await save({ password }, "비밀번호를 새로 정했어요. 그 사람에게 알려 주고, 로그인한 뒤 계정 화면에서 바꾸게 하세요.")) setPassword("");
   }
 
@@ -126,7 +126,7 @@ function UserCard({ user, isMe, onSaved }: { user: AdminUser; isMe: boolean; onS
           <input type="text" name="username" autoComplete="username" value={user.username} readOnly hidden />
           <label htmlFor={`user-pw-${user.id}`}>
             비밀번호 새로 정하기
-            <span className="hint">비밀번호를 잊었을 때. {PASSWORD_MIN}자 이상. 정하면 그 사람의 다른 기기 로그인은 풀려요</span>
+            <span className="hint">비밀번호를 잊었을 때. 정하면 그 사람의 다른 기기 로그인은 풀려요</span>
           </label>
           <input
             id={`user-pw-${user.id}`}
@@ -189,7 +189,7 @@ function CreateUser({ onCreated }: { onCreated: (user: AdminUser) => void }) {
     const id = username.trim().toLowerCase();
     if (!USERNAME_PATTERN.test(id)) return setMessage({ text: "아이디는 영어 소문자, 숫자, 밑줄(_)로 3~30자예요.", error: true });
     if (!name.trim()) return setMessage({ text: "이름을 적어 주세요.", error: true });
-    if (password.length < PASSWORD_MIN) return setMessage({ text: `처음 비밀번호는 ${PASSWORD_MIN}자 이상으로 적어 주세요.`, error: true });
+    if (password.length < PASSWORD_MIN) return setMessage({ text: "처음 비밀번호를 적어 주세요.", error: true });
     setBusy(true);
     setMessage(null);
     try {
@@ -241,7 +241,7 @@ function CreateUser({ onCreated }: { onCreated: (user: AdminUser) => void }) {
         <input id="new-name" type="text" maxLength={50} required value={name} disabled={busy} onChange={(e) => setName(e.target.value)} />
         <label htmlFor="new-password">
           처음 비밀번호
-          <span className="hint">{PASSWORD_MIN}자 이상. 알려 주고, 로그인한 뒤 계정 화면에서 바꾸게 하세요</span>
+          <span className="hint">알려 주고, 로그인한 뒤 계정 화면에서 바꾸게 하세요</span>
         </label>
         <input
           id="new-password"

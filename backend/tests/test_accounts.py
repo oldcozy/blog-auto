@@ -168,7 +168,7 @@ def test_me_changes_name_and_password(accounts):
     _, b, _ = accounts
     assert b.patch("/api/me", json={"display_name": "  밥  둘 "}).json()["display_name"] == "밥 둘"
     assert b.patch("/api/me", json={"new_password": "another-pass-1", "current_password": "틀림"}).status_code == 403
-    assert b.patch("/api/me", json={"new_password": "short", "current_password": PASSWORD_B}).status_code == 422
+    assert b.patch("/api/me", json={"new_password": "", "current_password": PASSWORD_B}).status_code == 422
     changed = b.patch("/api/me", json={"new_password": "another-pass-1", "current_password": PASSWORD_B})
     assert changed.status_code == 200
     assert b.get("/api/posts").status_code == 200  # 이 기기는 새 쿠키로 유지
@@ -509,7 +509,7 @@ def test_cli_create_list_and_profile(monkeypatch, capsys):
         assert users.main(["create", "--username", "boss", "--display-name", "대장", "--admin", "--password-stdin"]) == 0
         out = capsys.readouterr().out
         assert "boss" in out and "cli-password-1" not in out and "기존 데이터" in out
-        monkeypatch.setattr(sys, "stdin", io.StringIO("x\n"))
+        monkeypatch.setattr(sys, "stdin", io.StringIO("\n"))  # 빈 비밀번호는 거절
         assert users.main(["create", "--username", "boss2", "--display-name", "둘", "--password-stdin"]) == 2
         assert users.main(["set-aside-profile", "--username", "boss", "--profile", "p-1"]) == 0
         assert users.main(["list"]) == 0

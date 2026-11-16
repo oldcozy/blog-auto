@@ -44,7 +44,7 @@ export default function AccountPage() {
 
   async function savePassword(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (next.length < PASSWORD_MIN) return setPwMessage({ text: `새 비밀번호는 ${PASSWORD_MIN}자 이상으로 적어 주세요.`, error: true });
+    if (next.length < PASSWORD_MIN) return setPwMessage({ text: "새 비밀번호를 적어 주세요.", error: true });
     if (next !== confirm) return setPwMessage({ text: "새 비밀번호 두 칸이 서로 달라요.", error: true });
     if (next === current) return setPwMessage({ text: "지금 비밀번호와 다른 비밀번호를 적어 주세요.", error: true });
     setPwBusy(true);
@@ -134,7 +134,7 @@ export default function AccountPage() {
               />
               <label htmlFor="new-password">
                 새 비밀번호
-                <span className="hint">{PASSWORD_MIN}자 이상. 다른 곳에서 쓰지 않는 것으로 정해 주세요</span>
+                <span className="hint">다른 곳에서 쓰지 않는 것으로 정해 주세요</span>
               </label>
               <input
                 id="new-password"

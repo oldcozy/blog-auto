@@ -332,7 +332,7 @@ Docker와 네이버 로그인 없이 가능한 것(회사 PC에서도 가능):
 2. **첫 관리자 만들기**(기존 데이터가 전부 이 계정으로 옮겨진다):
    `docker compose exec backend python -m app.users create --username <아이디> --display-name <이름> --admin`
    → 비밀번호를 두 번 묻는다(화면에 안 찍힘). 파이프로 넣으려면 `--password-stdin`. Docker 없이: `cd backend && .venv\Scripts\python -m app.users create ...`.
-   아이디는 영문 소문자·숫자·밑줄 3~30자, 비밀번호 8자 이상. 목록 `python -m app.users list`, 비밀번호 재설정 `set-password --username <id>`.
+   아이디는 영문 소문자·숫자·밑줄 3~30자, 비밀번호는 길이 제한 없음(빈 값만 안 됨). 목록 `python -m app.users list`, 비밀번호 재설정 `set-password --username <id>`.
 3. **두 번째 계정**: 관리자로 로그인 → 상단 [사용자 관리](`/admin/users`) → 만들기(아이디·이름·임시 비밀번호). 상대방은 로그인 후 [계정]에서 비밀번호를 바꾼다.
 4. **Aside 프로필 만들기·연결**(계정마다 다른 무신사 로그인):
    - 같은 PC의 Aside에서 상대방용 브라우저 프로필을 새로 만들고, 상대방이 그 프로필에서 직접 무신사에 로그인한다.

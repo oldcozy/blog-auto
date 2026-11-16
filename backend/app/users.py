@@ -28,8 +28,8 @@ from app import models
 
 USERNAME_PATTERN = re.compile(r"[a-z0-9][a-z0-9_]{2,29}")
 USERNAME_RULE = "아이디는 영문 소문자·숫자·밑줄 3~30자로, 소문자나 숫자로 시작해야 해요"
-MIN_PASSWORD = 8
-MAX_PASSWORD = 200
+MIN_PASSWORD = 1  # 길이 제한 없음(사용자 결정 2026-11-16). 빈 비밀번호만 막는다
+MAX_PASSWORD = 4096  # 요청 본문 상한과 같음
 MAX_DISPLAY_NAME = 50
 ASIDE_PROFILE_PATTERN = re.compile(r"[A-Za-z0-9_.:-]{1,100}")
 ASIDE_PROFILE_RULE = "Aside 프로필 id는 영문·숫자·_.:- 1~100자예요(aside host profiles의 PROFILE 값)"
@@ -108,7 +108,7 @@ def clean_display_name(value: str) -> str:
 
 def check_password(value: str) -> str:
     if not MIN_PASSWORD <= len(value or "") <= MAX_PASSWORD:
-        raise UserError(f"비밀번호는 {MIN_PASSWORD}~{MAX_PASSWORD}자로 정해 주세요")
+        raise UserError("비밀번호를 적어 주세요" if not value else f"비밀번호는 {MAX_PASSWORD}자 이하로 정해 주세요")
     return value
 
 
