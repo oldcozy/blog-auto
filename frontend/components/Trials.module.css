@@ -686,3 +686,65 @@
   border-color: var(--accent, currentColor);
   font-weight: 600;
 }
+
+/* 최근 취향 문구: 왼쪽(문구)은 불러오기, 오른쪽 ✕는 기록 지우기. 둘을 세로선으로 나눠 헷갈리지 않게 */
+.recentList {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+
+.recentRow {
+  display: flex;
+  align-items: stretch;
+  min-width: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.recentLoad {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 15px;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.recentDel {
+  flex: none;
+  width: 44px;
+  min-height: 44px;
+  border: 0;
+  border-left: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.recentDel:hover:not(:disabled),
+.recentDel:focus-visible {
+  background: var(--danger-wash);
+  color: var(--danger);
+}
+
+.recentLoad:disabled,
+.recentDel:disabled {
+  opacity: 0.5;
+  cursor: default;
+}

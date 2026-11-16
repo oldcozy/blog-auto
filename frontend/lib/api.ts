@@ -687,6 +687,11 @@ export type TrialSettings = {
   option_criteria?: string;
   /** 하루 한 번 결과 자동 확인(기본 켜짐). 예전 서버에는 없다(undefined). */
   auto_check?: boolean;
+  /**
+   * 제외 조건(계정별, 최대 1000자). AI 고르기에서 빼고, 쉼표·줄바꿈으로 나눈 낱말이 상품명·브랜드에 있으면 앱이 한 번 더 거른다.
+   * 예전 서버에는 없다(undefined).
+   */
+  exclude_criteria?: string;
 };
 
 /** 옵션 고르는 기준이 적혀 있는지. */
@@ -728,6 +733,9 @@ export const trialApi = {
   startPick: (body: { prompt: string; max_count: number }) => request<TrialPick>("/trials/picks", json("POST", body)),
   pickState: () => request<TrialPickState>("/trials/picks/current", { cache: "no-store" }),
   cancelPick: (id: number) => request<TrialPick>(`/trials/picks/${id}/cancel`, json("POST", {})),
+  /** 최근 취향 문구 기록 하나 지우기(문구 그대로). 남은 기록을 돌려준다. 없는 문구여도 200. */
+  deleteRecentPrompt: (prompt: string) =>
+    request<{ recent_prompts: string[] }>("/trials/picks/recent-prompts", json("DELETE", { prompt })),
   /** statuses를 비우면 관심 없음(skipped)을 뺀 전부. */
   listTrials: (statuses?: TrialStatus[]) =>
     request<Trial[]>(`/trials${statuses?.length ? `?status=${statuses.join(",")}` : ""}`, { cache: "no-store" }),
@@ -739,7 +747,7 @@ export const trialApi = {
   markTrialResult: (id: number, ok: boolean, error = "") =>
     request<Trial>(`/trials/${id}/result`, json("POST", ok ? { ok } : { ok, error })),
   getTrialSettings: () => request<TrialSettings>("/trials/settings", { cache: "no-store" }),
-  saveTrialSettings: (changes: { apply_consent?: boolean; delivery_request?: string; option_criteria?: string; auto_check?: boolean }) =>
+  saveTrialSettings: (changes: { apply_consent?: boolean; delivery_request?: string; option_criteria?: string; exclude_criteria?: string; auto_check?: boolean }) =>
     request<TrialSettings>("/trials/settings", json("PUT", changes)),
   /** 결과 확인 시작. 진행 중이거나 Aside 프로필이 없으면 409. */
   startCheck: () => request<TrialCheck>("/trials/checks", json("POST", {})),

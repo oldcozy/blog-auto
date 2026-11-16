@@ -43,6 +43,8 @@ export function TrialPickPanel({ onPicked, onRunner, noProfile }: Props) {
   const [maxCount, setMaxCount] = useState(DEFAULT_MAX);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  /** 지우는 중인 최근 문구(같은 ✕를 두 번 누르지 않게). */
+  const [removing, setRemoving] = useState<string[]>([]);
   const filled = useRef(false);
   const lastSeen = useRef("");
   const pickedRef = useRef(onPicked);
@@ -116,6 +118,20 @@ export function TrialPickPanel({ onPicked, onRunner, noProfile }: Props) {
     }
   }
 
+  async function removeRecent(item: string) {
+    if (removing.includes(item)) return;
+    setRemoving((current) => [...current, item]);
+    setError("");
+    try {
+      const { recent_prompts } = await trialApi.deleteRecentPrompt(item);
+      setState((current) => (current ? { ...current, recent_prompts } : current));
+    } catch (e) {
+      setError(`기록을 지우지 못했어요: ${(e as Error).message}`);
+    } finally {
+      setRemoving((current) => current.filter((p) => p !== item));
+    }
+  }
+
   async function stop() {
     if (!pick || busy) return;
     setBusy(true);
@@ -153,12 +169,35 @@ export function TrialPickPanel({ onPicked, onRunner, noProfile }: Props) {
         onChange={(e) => setPrompt(e.target.value)}
       />
       {recent.length > 0 && (
-        <div className="chips" role="group" aria-label="최근 쓴 취향 문구" style={{ marginTop: 6 }}>
-          {recent.map((item) => (
-            <button key={item} type="button" className="chip" title={item} disabled={busy || active} onClick={() => setPrompt(item)}>
-              {shorten(item)}
-            </button>
-          ))}
+        <div style={{ marginTop: 8 }}>
+          <p className="hint" id="trial-recent-label" style={{ margin: 0 }}>
+            최근 쓴 문구 · 문구를 누르면 불러오고, ✕는 기록에서 지워요
+          </p>
+          <ul className={styles.recentList} aria-labelledby="trial-recent-label">
+            {recent.map((item) => (
+              <li key={item} className={styles.recentRow}>
+                <button
+                  type="button"
+                  className={styles.recentLoad}
+                  title={item}
+                  disabled={busy || active}
+                  onClick={() => setPrompt(item)}
+                >
+                  {shorten(item, 60)}
+                </button>
+                <button
+                  type="button"
+                  className={styles.recentDel}
+                  aria-label="이 문구 기록 지우기"
+                  title="이 문구 기록 지우기"
+                  disabled={removing.includes(item)}
+                  onClick={() => void removeRecent(item)}
+                >
+                  ✕
+                </button>
+              </li>
+            ))}
+          </ul>
         </div>
       )}
       <div className="actions" style={{ alignItems: "center" }}>

@@ -1,11 +1,13 @@
 """AI 고르기: Aside가 취향 문구로 무신사 체험단 목록에서 후보를 고른다(신청하지 않음). docs/tasks/trials-agent.md.
 
-- 화면용: POST /api/trials/picks, GET /api/trials/picks/current, POST /api/trials/picks/{id}/cancel
+- 화면용: POST /api/trials/picks, GET /api/trials/picks/current, POST /api/trials/picks/{id}/cancel,
+  DELETE /api/trials/picks/recent-prompts(최근 취향 문구 하나 지우기)
 - 연결기용(Bearer TRIAL_AGENT_TOKEN): POST /api/trials/agent/picks/claim, {id}/check, {id}/result, {id}/fail
 
 서버는 무신사에 직접 접속하지 않는다. 연결기가 Aside로 훑고 고른 결과(번호·이름·이유·옵션)만 받아 후보로 저장한다.
 이미 신청했거나 선정 이후인 것, 사용자가 후보에서 뺀 것(관심 없음)은 ① 작업을 줄 때 제외 번호로 넘기고
-② 결과를 받을 때 한 번 더 거른다. ③ 신청 단계의 "이미 신청" 처리는 executions.py 그대로다.
+② 결과를 받을 때 한 번 더 거른다. 설정의 제외 조건(exclude_criteria)은 지시문에 넣고, 쉼표·줄바꿈으로 나눈 낱말이
+상품명·브랜드에 있으면 결과를 받을 때 앱이 뺀다(docs/tasks/trials-exclude.md). ③ 신청 단계의 "이미 신청" 처리는 executions.py 그대로다.
 
 계정별(docs/tasks/accounts.md): 고르기 작업·후보·제외 번호·최근 취향 문구는 작업 주인 기준이다. 계정마다 진행 중 작업은 하나,
 연결기는 한 번에 하나만 맡는다(먼저 만든 것부터). claim 응답의 aside_profile은 작업 주인의 Aside 프로필이고,
@@ -217,6 +219,20 @@ def current_pick(session: Session = Depends(get_session), user: models.User = De
             "recent_prompts": recent, "max_count": MAX_COUNT, "has_aside_profile": bool(user.aside_profile)}
 
 
+class ForgetPromptIn(BaseModel):
+    prompt: str = Field(max_length=MAX_PROMPT_CHARS)
+
+
+@router.delete("/recent-prompts")
+def forget_recent_prompt(data: ForgetPromptIn, session: Session = Depends(get_session),
+                         user: models.User = Depends(current_user)) -> dict:
+    """최근 취향 문구 하나 지우기(내 기록만, 글자 그대로 같은 것). 없는 문구면 그대로 둔다."""
+    row = trial_settings.get_row(session, user.id, lock=True)
+    trial_settings.forget_prompt(row, data.prompt)
+    session.commit()
+    return {"recent_prompts": [p for p in (row.recent_prompts or []) if isinstance(p, str)]}
+
+
 @router.post("/{pick_id}/cancel")
 def cancel_pick(pick_id: int, session: Session = Depends(get_session),
                 user: models.User = Depends(current_user)) -> dict:
@@ -286,10 +302,13 @@ def claim_pick(session: Session = Depends(get_session)) -> dict:
         return {"pick": None}
     session.refresh(pick)
     logger.info("trial pick claimed", extra={"job_id": f"pick-{pick.id}", "stage": "pick_claim"})
-    criteria = (trial_settings.get_row(session, pick.owner_id).option_criteria or "").strip()
+    row = trial_settings.get_row(session, pick.owner_id)
+    criteria = (row.option_criteria or "").strip()
+    exclude = (row.exclude_criteria or "").strip()
     session.commit()
     return {"pick": {"id": pick.id, "prompt": pick.prompt, "max_count": pick.max_count, "list_url": LIST_URL,
-                     "exclude_event_ids": known_event_ids(session, pick.owner_id), "option_criteria": criteria},
+                     "exclude_event_ids": known_event_ids(session, pick.owner_id), "option_criteria": criteria,
+                     "exclude_criteria": exclude},
             "claim_token": token, "aside_profile": profile}
 
 
@@ -317,10 +336,18 @@ def _fill(trial: models.Trial, title: str, brand: str, image_url: str, reason: s
         trial.title = title
 
 
+def _matches(words: list[str], title: str, brand: str) -> bool:
+    """제외 낱말이 상품명이나 브랜드에 들어 있는지(대소문자·띄어쓰기 무시). 둘을 이어 붙여 걸리지 않게 따로 본다."""
+    targets = (trial_settings.normalize(title), trial_settings.normalize(brand))
+    return any(word in target for word in words for target in targets)
+
+
 def ingest(session: Session, pick: models.TrialPick, candidates: list[Any]) -> dict:
     """후보를 거르고 trials에 넣는다. 돌려주는 값은 개수 요약."""
     summary = {"added": 0, "excluded": 0, "duplicates": 0, "invalid": 0, "over": 0}
     seen: set[str] = set()
+    # 제외 조건의 낱말이 상품명·브랜드에 있으면 넣지 않는다(문장형 조건은 AI가 고를 때 판단)
+    words = trial_settings.exclude_words(trial_settings.get_row(session, pick.owner_id).exclude_criteria)
     for raw in candidates:
         if not isinstance(raw, dict):
             summary["invalid"] += 1
@@ -336,6 +363,9 @@ def ingest(session: Session, pick: models.TrialPick, candidates: list[Any]) -> d
         seen.add(event)
         url = MUSINSA_EVENT_URL.format(event)
         brand = _one_line(raw.get("brand"), 200)
+        if words and _matches(words, title, brand):
+            summary["excluded"] += 1
+            continue
         image_url = _image_url(raw.get("image_url"))
         reason = _one_line(raw.get("reason"), 500)
         option = _one_line(raw.get("option"), 300)
@@ -370,7 +400,7 @@ def ingest(session: Session, pick: models.TrialPick, candidates: list[Any]) -> d
 
 def summary_message(summary: dict, note: str) -> str:
     parts = [f"후보 {summary['added']}개를 추가했어요"]
-    labels = (("excluded", "이미 신청했거나 관심 없음이라 뺀 것"), ("duplicates", "이미 목록에 있던 것"),
+    labels = (("excluded", "이미 신청·제외 조건·관심 없음이라 뺀 것"), ("duplicates", "이미 목록에 있던 것"),
               ("invalid", "형식이 틀려 버린 것"), ("over", "최대 개수를 넘어 버린 것"))
     parts += [f"{label} {summary[key]}개" for key, label in labels if summary.get(key)]
     message = " · ".join(parts)

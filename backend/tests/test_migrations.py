@@ -553,3 +553,31 @@ def test_trial_after_migration_upgrades_and_downgrades(tmp_path: Path):
         config.attributes["connection"] = conn
         command.upgrade(config, "head")
     engine.dispose()
+
+
+def test_trial_exclude_criteria_migration_upgrades_and_downgrades(tmp_path: Path):
+    """0023: trial_settings.exclude_criteria(기본 빈 값). 되돌려도 다른 설정은 남는다."""
+    engine = create_engine(f"sqlite:///{tmp_path / 'exclude.db'}")
+    config = Config(str(ALEMBIC_INI))
+    config.attributes["from_app"] = True
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.upgrade(config, "0022")
+        conn.execute(text("INSERT INTO trial_settings (id, delivery_request, option_criteria) VALUES (1, '경비실', '블랙')"))
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.upgrade(config, "0023")
+    with engine.connect() as conn:
+        assert tuple(conn.execute(text("SELECT delivery_request, option_criteria, exclude_criteria FROM trial_settings")).one()) == (
+            "경비실", "블랙", "")
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        conn.execute(text("UPDATE trial_settings SET exclude_criteria = '레깅스'"))
+        command.downgrade(config, "0022")
+    assert "exclude_criteria" not in {c["name"] for c in inspect(engine).get_columns("trial_settings")}
+    with engine.connect() as conn:
+        assert tuple(conn.execute(text("SELECT delivery_request, option_criteria FROM trial_settings")).one()) == ("경비실", "블랙")
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.upgrade(config, "head")
+    engine.dispose()

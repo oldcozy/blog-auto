@@ -79,6 +79,8 @@ def put_settings(data: TrialSettingsIn, session: Session = Depends(get_session),
         row.delivery_request = data.delivery_request
     if data.option_criteria is not None:
         row.option_criteria = data.option_criteria
+    if data.exclude_criteria is not None:
+        row.exclude_criteria = data.exclude_criteria
     if data.auto_check is not None:
         row.auto_check = data.auto_check
     session.commit()

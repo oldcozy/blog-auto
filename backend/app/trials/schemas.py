@@ -217,9 +217,11 @@ class TrialSettingsIn(BaseModel):
     delivery_request: str | None = Field(None, max_length=100)
     # 옵션 고르는 기준(빈 문자열이면 없음). 앞뒤 공백만 지운다
     option_criteria: str | None = Field(None, max_length=models.MAX_OPTION_CRITERIA)
+    # 제외 조건(빈 문자열이면 없음). 앞뒤 공백만 지운다
+    exclude_criteria: str | None = Field(None, max_length=models.MAX_EXCLUDE_CRITERIA)
     auto_check: bool | None = None  # 하루 한 번 결과 자동 확인
 
-    @field_validator("option_criteria")
+    @field_validator("option_criteria", "exclude_criteria")
     @classmethod
     def _option_criteria(cls, value: str | None) -> str | None:
         return None if value is None else value.strip()
@@ -241,4 +243,5 @@ class TrialSettingsOut(BaseModel):
     apply_consent: bool
     delivery_request: str
     option_criteria: str = ""
+    exclude_criteria: str = ""
     auto_check: bool = True

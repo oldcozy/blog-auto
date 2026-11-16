@@ -99,6 +99,7 @@ const CONSENT_ITEMS = [
 ];
 
 export const OPTION_CRITERIA_MAX = 2000;
+export const EXCLUDE_CRITERIA_MAX = 1000;
 const OPTION_CRITERIA_EXAMPLE =
   "의류: 상의 XL(없으면 2XL), 바지 32, 신발 270 / 화장품: 21호 쿨톤·건성, 쿠션은 21호나 가장 가까운 밝은 톤, 용량은 기본 / 그 외: 색상은 블랙 > 화이트";
 
@@ -118,17 +119,22 @@ export function TrialSettingsForm({
   const autoCheckSupported = settings.auto_check !== undefined;
   // 예전 서버(옵션 기준을 모름)에는 칸을 보이지 않는다
   const criteriaSupported = settings.option_criteria !== undefined;
+  const [exclude, setExclude] = useState(settings.exclude_criteria ?? "");
+  // 예전 서버(제외 조건을 모름)에는 칸을 보이지 않는다
+  const excludeSupported = settings.exclude_criteria !== undefined;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
 
-  useEffect(() => setSaved(false), [applyConsent, deliveryRequest, criteria, autoCheck]);
+  useEffect(() => setSaved(false), [applyConsent, deliveryRequest, criteria, exclude, autoCheck]);
 
   const criteriaChanged = criteriaSupported && criteria.trim() !== (settings.option_criteria ?? "").trim();
+  const excludeChanged = excludeSupported && exclude.trim() !== (settings.exclude_criteria ?? "").trim();
   const changed =
     applyConsent !== (settings.apply_consent ?? false) ||
     deliveryRequest.trim() !== (settings.delivery_request ?? DEFAULT_DELIVERY_REQUEST) ||
     criteriaChanged ||
+    excludeChanged ||
     (autoCheckSupported && autoCheck !== (settings.auto_check ?? true));
 
   async function submit(event: FormEvent) {
@@ -145,6 +151,7 @@ export function TrialSettingsForm({
         apply_consent: applyConsent,
         delivery_request: delivery,
         ...(criteriaChanged ? { option_criteria: criteria.trim() } : {}),
+        ...(excludeChanged ? { exclude_criteria: exclude.trim() } : {}),
         ...(autoCheckSupported ? { auto_check: autoCheck } : {}),
       });
       onSaved({ ...settings, ...result });
@@ -182,7 +189,29 @@ export function TrialSettingsForm({
             </p>
           </>
         )}
-        <label htmlFor="trial-delivery-request" style={criteriaSupported ? undefined : { marginTop: 0 }}>
+        {excludeSupported && (
+          <>
+            <label htmlFor="trial-exclude-criteria" style={criteriaSupported ? undefined : { marginTop: 0 }}>
+              제외 조건
+              <span className="hint">
+                AI가 고를 때 빼요. 쉼표로 적은 낱말이 상품명·브랜드에 있으면 앱이 한 번 더 걸러요. &quot;무릎 위 길이 치마&quot;처럼
+                문장으로 적으면 AI가 판단해요
+              </span>
+            </label>
+            <textarea
+              id="trial-exclude-criteria"
+              rows={3}
+              maxLength={EXCLUDE_CRITERIA_MAX}
+              value={exclude}
+              placeholder="예: 레깅스, 크롭, 스키니, 반팔, 향수"
+              onChange={(e) => setExclude(e.target.value)}
+            />
+            <p className="hint" style={{ margin: "2px 0 0" }}>
+              다음 AI 고르기부터 적용돼요. {exclude.length}/{EXCLUDE_CRITERIA_MAX}
+            </p>
+          </>
+        )}
+        <label htmlFor="trial-delivery-request" style={criteriaSupported || excludeSupported ? undefined : { marginTop: 0 }}>
           배송 요청사항
           <span className="hint">신청 화면의 배송 요청 목록에서 이 문구와 같은 항목을 골라요. 없으면 멈춰요</span>
         </label>

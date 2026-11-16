@@ -386,6 +386,7 @@ class Trial(Base):
 
 MAX_RECENT_PROMPTS = 8
 MAX_OPTION_CRITERIA = 2000
+MAX_EXCLUDE_CRITERIA = 1000
 
 DEFAULT_DELIVERY_REQUEST = "문 앞에 놔주세요"  # 무신사 배송 요청 항목 문구 그대로(2026-11-16)
 # DB 열의 server_default는 Alembic 0018에 만든 값 그대로 둔다(새 마이그레이션 없이). 새 행은 ORM default를 쓴다.
@@ -413,6 +414,9 @@ class TrialSettings(Base):
     # 옵션 고르는 기준(자유 문장, 최대 MAX_OPTION_CRITERIA자). Aside가 고를 때 후보 옵션을 정하고,
     # 신청 때 카드 옵션이 없거나 맞는 것이 없으면 이 기준으로 고른다(2026-11-16 사용자 결정)
     option_criteria: Mapped[str] = mapped_column(Text, default="", server_default="")
+    # 제외 조건(자유 글, 최대 MAX_EXCLUDE_CRITERIA자). AI 고르기 지시문에 넣고, 쉼표·줄바꿈으로 나눈 낱말은
+    # 결과를 받을 때 상품명·브랜드로 한 번 더 거른다(docs/tasks/trials-exclude.md)
+    exclude_criteria: Mapped[str] = mapped_column(Text, default="", server_default="")
     # 하루 한 번 결과 자동 확인(app/trials/checks.py, 기본 켜짐)
     auto_check: Mapped[bool] = mapped_column(Boolean, default=True, server_default=sa_true())
 
