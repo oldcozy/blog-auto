@@ -590,7 +590,7 @@ export type Trial = {
 export type TrialSettings = {
   /** 에이전트가 신청할 때 필수 동의 대행(기본 꺼짐). */
   apply_consent?: boolean;
-  /** 배송 요청사항 선택 칸에서 고를 문구(1~100자, 기본 "문앞에 놔주세요"). */
+  /** 배송 요청사항 선택 칸에서 고를 문구(1~100자, 기본 "문 앞에 놔주세요"). */
   delivery_request?: string;
 };
 

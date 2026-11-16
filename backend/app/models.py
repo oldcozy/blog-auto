@@ -319,7 +319,9 @@ class Trial(Base):
 
 MAX_RECENT_PROMPTS = 8
 
-DEFAULT_DELIVERY_REQUEST = "문앞에 놔주세요"
+DEFAULT_DELIVERY_REQUEST = "문 앞에 놔주세요"  # 무신사 배송 요청 항목 문구 그대로(2026-11-16)
+# DB 열의 server_default는 Alembic 0018에 만든 값 그대로 둔다(새 마이그레이션 없이). 새 행은 ORM default를 쓴다.
+DELIVERY_REQUEST_SERVER_DEFAULT = "문앞에 놔주세요"
 
 
 class TrialSettings(Base):
@@ -333,7 +335,7 @@ class TrialSettings(Base):
     # 에이전트 신청 시 필수 동의 대행(사용자가 켬, 기본 꺼짐)과 배송 요청사항(docs/tasks/trials-agent.md)
     apply_consent: Mapped[bool] = mapped_column(Boolean, default=False, server_default=sa_false())
     delivery_request: Mapped[str] = mapped_column(
-        String(100), default=DEFAULT_DELIVERY_REQUEST, server_default=DEFAULT_DELIVERY_REQUEST
+        String(100), default=DEFAULT_DELIVERY_REQUEST, server_default=DELIVERY_REQUEST_SERVER_DEFAULT
     )
 
 

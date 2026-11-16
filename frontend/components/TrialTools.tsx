@@ -88,7 +88,7 @@ export function TrialClearButton({ count, onCleared }: { count: number; onCleare
   );
 }
 
-export const DEFAULT_DELIVERY_REQUEST = "문앞에 놔주세요";
+export const DEFAULT_DELIVERY_REQUEST = "문 앞에 놔주세요";
 
 /** 필수 동의 대행을 켰을 때 에이전트가 체크하는 항목(scripts/trial_agent.py 지시문과 같게 유지). */
 const CONSENT_ITEMS = [

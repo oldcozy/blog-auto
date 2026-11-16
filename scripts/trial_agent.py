@@ -5,6 +5,7 @@
 """
 
 import argparse
+import http.client
 import json
 import os
 from pathlib import Path
@@ -16,7 +17,7 @@ import subprocess
 import sys
 import threading
 import time
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
@@ -24,6 +25,26 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None  # 인증 헤더를 다른 서버에 전달하지 않는다.
+
+
+TRANSIENT_HTTP = (502, 503, 504)  # 서버 재시작·프록시 오류. 같은 요청을 다시 보내도 된다.
+WORK_RETRY_DELAYS = (2, 4, 8, 16)  # 작업 중 요청: 첫 시도 + 4번 = 최대 5회
+IDLE_RETRY_START, IDLE_RETRY_MAX = 3, 60  # 대기 중 요청: 3초부터 두 배씩, 최대 60초
+
+
+class TransientApiError(ConnectionError):
+    """잠깐의 네트워크 오류(연결 끊김·시간 초과)나 HTTP 502/503/504."""
+
+
+class AuthError(RuntimeError):
+    """API 401/403. 토큰이 틀렸으므로 다시 시도하지 않고 멈춘다."""
+
+
+def transient(exc):
+    """다시 보내도 되는 일시적 오류인가. 401/403·400대·로컬 파일 오류는 아니다."""
+    if isinstance(exc, HTTPError):
+        return exc.code in TRANSIENT_HTTP
+    return isinstance(exc, (TransientApiError, URLError, ConnectionError, TimeoutError, http.client.HTTPException))
 
 
 class Api:
@@ -48,9 +69,30 @@ class Api:
         except HTTPError as exc:
             try:
                 detail = json.loads(exc.read(8192)).get("detail", "요청 실패")
-            except (ValueError, AttributeError):
+            except (ValueError, AttributeError, OSError, http.client.HTTPException):
                 detail = "요청 실패"
+            if exc.code in TRANSIENT_HTTP:
+                raise TransientApiError(f"API {exc.code}: {detail}") from None
+            if exc.code in (401, 403):
+                raise AuthError(f"API {exc.code}: {detail}") from None
             raise RuntimeError(f"API {exc.code}: {detail}") from None
+        except (OSError, http.client.HTTPException) as exc:
+            # URLError([WinError 10053] 등)·연결 끊김·시간 초과. 응답 본문이 끊긴 경우도 포함한다.
+            raise TransientApiError(f"API 연결 오류: {exc}") from None
+
+
+def post_retry(api, path, data=None, job_id="", delays=WORK_RETRY_DELAYS):
+    """작업 중 요청. 일시적 오류면 같은 요청을 간격을 늘려 다시 보낸다(서버의 next·check·report·pause·
+    picks result·fail은 같은 요청을 다시 받아도 안전하다). 그래도 실패하거나 다른 오류면 그대로 올린다."""
+    for attempt, delay in enumerate((*delays, None), 1):
+        try:
+            return api.post(path) if data is None else api.post(path, data)
+        except Exception as exc:
+            if delay is None or not transient(exc):
+                raise
+            log("retry", job_id, "일시적 연결 오류 · 같은 요청을 다시 보냄", request=path.rsplit("/", 1)[-1],
+                attempt=attempt, wait_seconds=delay, error=launch_summary(exc)[:300])
+            time.sleep(delay)
 
 
 def read_env(path):
@@ -80,7 +122,7 @@ def save_claim(folder, job, claim_token):
 
 def owned(api, folder, job, action, **data):
     context = json.loads(state_path(folder, job).read_text(encoding="utf-8"))
-    return api.post(f"{job}/{action}", {"claim_token": context["claim_token"], **data})
+    return post_retry(api, f"{job}/{action}", {"claim_token": context["claim_token"], **data}, job)
 
 
 def launch_summary(value, secrets=()):
@@ -221,8 +263,9 @@ def item_prompt(item, policy):
    예외: 실제 선택 항목이 FREE(프리) 하나뿐이면 그 항목을 골라도 됩니다. 배송비 무료 같은 안내 문구는 옵션이 아닙니다.
    별도 색상 항목이 있으면 색상 우선순위는 지키세요. 임의의 대체 옵션은 고르지 마세요.
 4. 신청 버튼을 누르세요.
-5. 배송 요청사항 선택 칸이 나오면 데이터의 delivery_request와 문구가 같은 항목만 고르세요.
-   같은 항목이 없으면 비슷한 문구를 고르거나 직접 입력하지 말고 "blocked".
+5. 배송 요청사항 선택 칸이 나오면 데이터의 delivery_request와 같은 문구의 항목을 고르세요.
+   띄어쓰기·앞뒤 공백·문장부호 차이만 있으면 같은 문구로 봅니다(예: "문앞에 놔주세요"와 "문 앞에 놔주세요."는 같음).
+   글자가 다르거나 뜻이 다른 항목(예: 경비실, 택배함)은 고르지 마세요. 같은 문구가 없으면 직접 입력하지 말고 "blocked".
 6. 필수 동의:
    - apply_consent가 true일 때만, [필수] 동의 중 다음 허용 목록만 하나씩 체크하세요:
      개인정보 수집·이용 / 개인정보 제3자 제공 / 패널티(불이익) 정책·유의사항 / 금액이 0원으로 명시된 결제·자동결제 동의.
@@ -340,26 +383,26 @@ def run_pick_job(api, pick, claim_token, aside, profile="", secrets=(), timeout=
     pick_id = int(pick["id"])
     owner = {"claim_token": claim_token}
     job = f"pick-{pick_id}"
-    if api.post(f"picks/{pick_id}/check", owner).get("cancelled"):
+    if post_retry(api, f"picks/{pick_id}/check", owner, job).get("cancelled"):
         log("pick", job, "시작 전에 중단됨")
         return "cancelled"
     log("pick", job, "Aside로 체험단 후보 고르기", max_count=pick.get("max_count"))
     run = run_aside(aside, pick_prompt(pick), timeout, profile, secrets)
     tail = f" · Aside 세션 {run['session']}" if run.get("session") else ""
     if not run["ok"]:
-        api.post(f"picks/{pick_id}/fail", {**owner, "session_id": run.get("session", ""),
-                                          "detail": ("Aside 실행 실패: " + run["error"])[:1800] + tail})
+        post_retry(api, f"picks/{pick_id}/fail", {**owner, "session_id": run.get("session", ""),
+                                                 "detail": ("Aside 실행 실패: " + run["error"])[:1800] + tail}, job)
         log("pick", job, "Aside 실행 실패")
         return "failed"
     data = parse_pick_answer(run["answer"])
     if data is None:
-        api.post(f"picks/{pick_id}/fail", {**owner, "session_id": run.get("session", ""),
-                                          "detail": ("Aside 답을 해석하지 못함: " + clean(run["answer"], 400))[:1800] + tail})
+        post_retry(api, f"picks/{pick_id}/fail", {**owner, "session_id": run.get("session", ""),
+                                                 "detail": ("Aside 답을 해석하지 못함: " + clean(run["answer"], 400))[:1800] + tail}, job)
         log("pick", job, "Aside 답 해석 실패")
         return "failed"
     candidates = [pick_candidate(c) for c in data["candidates"] if isinstance(c, dict)][:MAX_PICK_CANDIDATES]
-    result = api.post(f"picks/{pick_id}/result", {**owner, "candidates": candidates, "session_id": run.get("session", ""),
-                                                  "note": clean(data.get("note"), 500)})
+    result = post_retry(api, f"picks/{pick_id}/result", {**owner, "candidates": candidates, "session_id": run.get("session", ""),
+                                                         "note": clean(data.get("note"), 500)}, job)
     if not result.get("accepted"):
         log("pick", job, "앱에서 중단해 결과를 저장하지 않음")
         return "cancelled"
@@ -395,14 +438,8 @@ def log(stage, job_id, message, **extra):
 
 
 def report_once(api, folder, job_id, fields):
-    """응답이 유실되면 같은 결과만 다시 보낸다. Aside는 다시 실행하지 않는다."""
-    for attempt in range(3):
-        try:
-            return owned(api, folder, job_id, "report", **fields)
-        except OSError:
-            if attempt == 2:
-                raise
-            time.sleep(2)
+    """응답이 유실되면 같은 결과만 다시 보낸다(owned의 재전송). Aside는 다시 실행하지 않는다."""
+    return owned(api, folder, job_id, "report", **fields)
 
 
 def run_aside_job(api, folder, job_id, execution, aside, profile="", secrets=()):
@@ -471,11 +508,47 @@ def serve_pick(api, aside, profile, timeout):
     except (OSError, ValueError, RuntimeError, KeyError, TypeError, subprocess.SubprocessError) as exc:
         summary = launch_summary(exc, secrets)
         try:
-            api.post(f"picks/{int(pick['id'])}/fail", {"claim_token": claim_token, "detail": "PC 실행기 오류: " + summary})
+            post_retry(api, f"picks/{int(pick['id'])}/fail", {"claim_token": claim_token, "detail": "PC 실행기 오류: " + summary},
+                       f"pick-{pick.get('id')}")
         except Exception:
-            pass
+            pass  # 기록하지 못하면 서버가 60분 뒤 실패로 정리한다.
         log("pick", f"pick-{pick.get('id')}", "고르기 오류", error=summary)
+        if isinstance(exc, AuthError):
+            raise
     return True
+
+
+def serve_job(api, folder, job, claim_token, aside, profile, pending_pauses):
+    """신청 작업 1개. 재시도해도 실패하면 그 작업만 멈추고(이미 누른 신청은 다시 누르지 않음) 연결기는 계속 돈다."""
+    job_id = job["id"]
+    secrets = (getattr(api, "token", ""), claim_token)
+    try:
+        save_claim(folder, job_id, claim_token)
+        with Heartbeat(api):
+            run_aside_job(api, folder, job_id, job, aside, profile, secrets)
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+        summary = launch_summary(exc, secrets)
+        detail = "PC 실행기 오류로 중단 · 다시 누르지 않았어요: " + summary
+        log("error", job_id, "작업 처리 중 오류 · 이 작업만 멈춤", error=summary)
+        try:
+            owned(api, folder, job_id, "pause", detail=detail[:6000])
+        except Exception as pause_exc:
+            if transient(pause_exc):
+                pending_pauses[job_id] = detail[:6000]  # 연결이 돌아오면 다시 멈춤 요청을 보낸다.
+        if isinstance(exc, AuthError):
+            raise
+
+
+def flush_pauses(api, folder, pending_pauses):
+    """연결 오류로 보내지 못한 멈춤 요청을 다시 보낸다(같은 요청이라 안전하다)."""
+    for job_id, detail in list(pending_pauses.items()):
+        try:
+            owned(api, folder, job_id, "pause", detail=detail)
+        except Exception as exc:
+            if transient(exc):
+                return
+        pending_pauses.pop(job_id, None)
+        log("error", job_id, "미뤄 둔 멈춤 요청을 보냄")
 
 
 def serve(api, args, folder):
@@ -487,26 +560,31 @@ def serve(api, args, folder):
     with sqlite3.connect(folder / "bridge-lock.db", timeout=1, isolation_level=None) as lock:
         lock.execute("BEGIN EXCLUSIVE")
         print(json.dumps({"stage": "bridge", "message": "PC 실행기 연결 시작 · Aside 고르기·신청 (종료: Ctrl+C)"}, ensure_ascii=False), flush=True)
+        pending_pauses, delay = {}, 0
         while True:
-            api.post("heartbeat", {"protocol_version": 2})
-            claimed = api.post("claim")
-            job = claimed.get("execution")
-            if job:
-                job_id, claim_token = job["id"], claimed["claim_token"]
-                secrets = (getattr(api, "token", ""), claim_token)
-                try:
-                    save_claim(folder, job_id, claim_token)
-                    with Heartbeat(api):
-                        run_aside_job(api, folder, job_id, job, aside, profile, secrets)
-                except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as exc:
-                    summary = launch_summary(exc, secrets)
-                    try:
-                        owned(api, folder, job_id, "pause", detail="PC 실행기 오류로 중단 · 다시 누르지 않았어요: " + summary)
-                    except Exception:
-                        pass
-                    raise RuntimeError("체험단 작업 중단: " + summary) from None
-            else:
-                serve_pick(api, aside, profile, pick_timeout)
+            try:
+                api.post("heartbeat", {"protocol_version": 2})
+                if pending_pauses:
+                    flush_pauses(api, folder, pending_pauses)
+                claimed = api.post("claim")
+                job = claimed.get("execution")
+                if job:
+                    serve_job(api, folder, job, claimed["claim_token"], aside, profile, pending_pauses)
+                else:
+                    serve_pick(api, aside, profile, pick_timeout)
+            except Exception as exc:
+                # 대기 중 요청(heartbeat·claim·picks claim)의 일시적 오류는 간격을 늘려 다시 시도한다.
+                # 401/403 같은 다른 오류는 그대로 멈춘다.
+                if not transient(exc):
+                    raise
+                delay = min(IDLE_RETRY_MAX, delay * 2 if delay else IDLE_RETRY_START)
+                log("bridge", "", "앱 연결 오류 · 잠시 뒤 다시 연결", wait_seconds=delay,
+                    error=launch_summary(exc, (getattr(api, "token", ""),))[:300])
+                time.sleep(delay)
+                continue
+            if delay:
+                log("bridge", "", "앱 연결 회복")
+            delay = 0
             time.sleep(3)
 
 
@@ -539,6 +617,10 @@ if __name__ == "__main__":
     except KeyboardInterrupt:
         print("PC 실행기 종료. 이미 전달된 작업은 앱에서 중단을 요청해 주세요", file=sys.stderr)
         sys.exit(130)
-    except (ValueError, RuntimeError, OSError, sqlite3.Error) as exc:
+    except (ValueError, AuthError) as exc:
+        # 설정·인증 오류는 다시 시작해도 같으므로 종료 코드 2(자동 재시작 스니펫이 멈춘다).
+        print(f"오류: {exc}", file=sys.stderr)
+        sys.exit(2)
+    except (RuntimeError, OSError, sqlite3.Error) as exc:
         print(f"오류: {exc}", file=sys.stderr)
         sys.exit(1)
