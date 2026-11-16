@@ -1,10 +1,10 @@
-"""체험단 API(docs/tasks/trials.md): 등록·중복, 목록 정렬, 상태 변경, 결과 기록, 설정."""
+"""체험단 API(docs/tasks/trials.md, trials-agent.md): 목록 정렬, 상태·옵션 고치기, 결과 기록, 설정, 후보 비우기, 지운 API."""
 
 from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import delete, select
+from sqlalchemy import delete
 
 from app import models
 from app.db import SessionLocal, init_db
@@ -25,8 +25,8 @@ def _clean():
 
     def wipe():
         with SessionLocal() as session:
-            session.execute(delete(models.Trial))
-            session.execute(delete(models.TrialSettings))
+            for model in (models.TrialExecution, models.Trial, models.TrialPick, models.TrialSettings):
+                session.execute(delete(model))
             session.commit()
 
     wipe()
@@ -34,10 +34,14 @@ def _clean():
     wipe()
 
 
-def _add(client: TestClient, url: str = "https://gift.kakao.com/product/1", **data) -> dict:
-    response = client.post("/api/trials", json={"url": url, **data})
-    assert response.status_code == 201, response.text
-    return response.json()
+def _add(event: int | str = 1, **values) -> dict:
+    """후보 하나를 DB에 바로 넣는다(링크로 추가 API는 2026-11-16에 지웠다)."""
+    with SessionLocal() as session:
+        trial = models.Trial(source="musinsa", source_key=str(event), url=f"https://www.musinsa.com/preuser/events/{event}",
+                             title=values.pop("title", f"상품 {event}"), **values)
+        session.add(trial)
+        session.commit()
+        return {"id": trial.id}
 
 
 def _set(trial_id: int, **values) -> None:
@@ -48,64 +52,28 @@ def _set(trial_id: int, **values) -> None:
         session.commit()
 
 
-# ---- 등록 ----
-
-def test_create_manual_trial(client):
-    trial = _add(client, "HTTPS://Gift.Kakao.com/product/123?tab=1#review", options="사이즈 M")
-    assert trial["source"] == "manual"
-    assert trial["url"] == "https://gift.kakao.com/product/123?tab=1"  # 호스트 소문자, # 뒤 버림
-    assert trial["source_key"] == trial["url"]
-    assert trial["title"] == "gift.kakao.com/product/123"  # 제목이 비면 호스트+경로
-    assert trial["status"] == "new"
-    assert trial["options"] == "사이즈 M"
-    assert trial["days_left"] is None and trial["apply_end"] is None
-    for key in ("brand", "image_url", "option_hint", "note", "last_error"):
-        assert trial[key] == ""
-    assert trial["post_id"] is None and trial["applied_at"] is None
-
-    titled = _add(client, "https://gift.kakao.com/product/2", title="  보습 크림  ")
-    assert titled["title"] == "보습 크림"
-
-
-def test_create_duplicate_url_is_409(client):
-    _add(client, "https://gift.kakao.com/product/1")
-    response = client.post("/api/trials", json={"url": "https://GIFT.kakao.com/product/1#x"})
-    assert response.status_code == 409
-
-
-@pytest.mark.parametrize("url", ["ftp://a.com/x", "gift.kakao.com/product/1", "javascript:alert(1)", "https://", "https://a.com/a b"])
-def test_create_rejects_bad_url(client, url):
-    assert client.post("/api/trials", json={"url": url}).status_code == 422
-
-
-def test_create_rejects_too_long_url(client):
-    assert client.post("/api/trials", json={"url": "https://a.com/" + "x" * 1000}).status_code == 422
-
-
-def test_long_url_key_is_hashed(client):
-    url = "https://a.com/" + "x" * 300
-    trial = _add(client, url)
-    assert trial["url"] == url
-    assert trial["source_key"].startswith("sha256:") and len(trial["source_key"]) <= 200
-
-
 # ---- 목록 ----
 
-def test_list_sort_and_status_filter(client):
+def test_list_shape_sort_and_status_filter(client):
     now = datetime.now(timezone.utc)
-    a = _add(client, "https://a.com/1")
-    b = _add(client, "https://a.com/2")
-    c = _add(client, "https://a.com/3")
-    d = _add(client, "https://a.com/4")
-    skipped = _add(client, "https://a.com/5")
+    a = _add(1)
+    b = _add(2)
+    c = _add(3)
+    d = _add(4)
+    skipped = _add(5)
     _set(a["id"], apply_end=now + timedelta(days=5))
     _set(b["id"], apply_end=now + timedelta(days=1))
     _set(skipped["id"], status="skipped")
     _set(d["id"], status="planned")
 
-    ids = [t["id"] for t in client.get("/api/trials").json()]
+    listed = client.get("/api/trials").json()
+    ids = [t["id"] for t in listed]
     # 마감 빠른 순, 마감 모름은 뒤(같으면 id 역순), skipped는 빠짐
     assert ids == [b["id"], a["id"], d["id"], c["id"]]
+    first = listed[0]
+    assert first["pick_id"] is None and first["pick_reason"] == ""
+    # 규칙 분류 계산 칸은 없어졌다
+    assert not {"category", "planned_option", "verdict", "verdict_reason"} & set(first)
 
     only = client.get("/api/trials", params={"status": "planned,skipped"}).json()
     assert {t["id"] for t in only} == {d["id"], skipped["id"]}
@@ -124,9 +92,9 @@ def test_days_left_counts_korean_dates():
 # ---- 수정·삭제 ----
 
 def test_patch_and_delete(client):
-    trial = _add(client)
+    trial = _add()
     response = client.patch(
-        f"/api/trials/{trial['id']}", json={"title": "새 제목", "options": "색상 블랙", "note": "메모", "status": "planned"}
+        f"/api/trials/{trial['id']}", json={"title": "새 제목", "options": " 색상 블랙 ", "note": "메모", "status": "planned"}
     )
     assert response.status_code == 200, response.text
     body = response.json()
@@ -143,10 +111,10 @@ def test_patch_and_delete(client):
     assert client.delete(f"/api/trials/{trial['id']}").status_code == 404
 
 
-# ---- 결과(차례로 신청에서 손으로 기록) ----
+# ---- 결과(결과 확인 전 상품을 카드에서 손으로 기록) ----
 
 def test_manual_result(client):
-    trial = _add(client)
+    trial = _add(status="applying")
     failed = client.post(f"/api/trials/{trial['id']}/result", json={"ok": False, "error": "본인 인증"}).json()
     assert (failed["status"], failed["last_error"]) == ("failed", "본인 인증")
     applied = client.post(f"/api/trials/{trial['id']}/result", json={"ok": True}).json()
@@ -159,22 +127,51 @@ def test_manual_result(client):
 
 def test_settings_defaults_and_update(client):
     data = client.get("/api/trials/settings").json()
-    assert data == {
-        "apply_consent": False, "delivery_request": "문앞에 놔주세요",
-        "rules": {
-            "sizes": {"top": [], "bottom": [], "shoes": []}, "colors": [], "include_keywords": [],
-            "exclude_keywords": [], "like_brands": [], "exclude_brands": [], "exclude_categories": [],
-        },
-    }
-    # 지운 설정(자동 갱신·기본 옵션)을 보내도 무시하고 저장하지 않는다
-    data = client.put("/api/trials/settings", json={"auto_refresh": True, "default_options": "M"}).json()
-    assert "auto_refresh" not in data and "default_options" not in data
+    assert data == {"apply_consent": False, "delivery_request": "문앞에 놔주세요"}
+    # 지운 설정(규칙·자동 갱신·기본 옵션)을 보내도 무시하고 저장하지 않는다
+    data = client.put("/api/trials/settings", json={"rules": {"colors": ["블랙"]}, "auto_refresh": True,
+                                                     "default_options": "M", "apply_consent": True}).json()
+    assert data == {"apply_consent": True, "delivery_request": "문앞에 놔주세요"}
+
+
+# ---- 후보 비우기 ----
+
+def test_clear_removes_only_candidates(client):
+    """후보 목록 비우기: 신청 전 후보(new, planned)만 지운다. 관심 없음(다음 고르기 제외용)과 신청 기록은 남긴다."""
+    ids = {status: _add(n, status=status)["id"] for n, status in enumerate(("new", "planned", "skipped", "applied", "failed"), 1)}
+    cleared = client.post("/api/trials/clear")
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json() == {"deleted": 2, "kept": 3}
+    with SessionLocal() as session:
+        assert {s for s, i in ids.items() if session.get(models.Trial, i)} == {"skipped", "applied", "failed"}
+
+
+def test_clear_keeps_items_in_active_execution(client):
+    trial = _add(status="new")
+    with SessionLocal() as session:
+        session.add(models.TrialExecution(id="f" * 32, active_slot=1, status="queued",
+                                          items=[{"trial_id": trial["id"], "status": "pending"}]))
+        session.commit()
+    assert client.post("/api/trials/clear").json()["deleted"] == 0
+
+
+# ---- 지운 기능 ----
+
+def test_fixed_paths_match_before_trial_id():
+    from app.trials.routes import router
+
+    paths = [route.path for route in router.routes]
+    first_dynamic = min(i for i, path in enumerate(paths) if "{trial_id}" in path)
+    for fixed in ("/api/trials/settings", "/api/trials/clear"):
+        assert paths.index(fixed) < first_dynamic
 
 
 def test_removed_endpoints_are_gone(client):
-    """2026-11-16 정리: Aside 지시문 복사(/apply)·결과 붙여넣기(/results)·자동 갱신(/refresh)은 없다."""
-    for path in ("/api/trials/apply", "/api/trials/results", "/api/trials/refresh"):
-        assert client.post(path, json={}).status_code in (404, 405)
+    """지운 API: Aside 지시문 복사(/apply)·결과 붙여넣기(/results)·자동 갱신(/refresh)·북마크 가져오기(/import)·
+    일괄 상태(/bulk)는 없고, 링크로 추가(POST /api/trials)는 405다(docs/tasks/trials-removed.md)."""
+    for path in ("/api/trials/apply", "/api/trials/results", "/api/trials/refresh", "/api/trials/import", "/api/trials/bulk"):
+        assert client.post(path, json={}).status_code in (404, 405), path
+    assert client.post("/api/trials", json={"url": "https://www.musinsa.com/preuser/events/1"}).status_code == 405
 
 
 def test_trials_api_is_locked(client, monkeypatch):
@@ -182,5 +179,6 @@ def test_trials_api_is_locked(client, monkeypatch):
 
     monkeypatch.setattr(get_settings(), "app_password", "pw")
     monkeypatch.setattr(get_settings(), "session_secret", "s" * 32)
-    for method, path in (("get", "/api/trials"), ("get", "/api/trials/settings"), ("post", "/api/trials/clear")):
+    for method, path in (("get", "/api/trials"), ("get", "/api/trials/settings"), ("post", "/api/trials/clear"),
+                         ("get", "/api/trials/picks/current"), ("post", "/api/trials/picks")):
         assert getattr(client, method)(path).status_code == 401

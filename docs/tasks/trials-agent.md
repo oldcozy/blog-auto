@@ -1,28 +1,67 @@
-# 체험단 실제 신청 연결 — Aside (2026-11-16)
+# 체험단 AI 고르기와 실제 신청 — Aside (2026-11-16)
 
 사용자 결정(2026-11-16): 실제 신청은 **Aside CLI**가 한다. Aside는 무신사에 로그인된 자체 브라우저에서 동작하는 AI 브라우저이고,
 Windows PC의 연결기(`scripts/trial_agent.py serve`)가 상품마다 `aside exec`를 한 번 실행한다.
 이전의 Codex 워커 방식(Orca worker-start + computer-use + 화면 좌표 진단)과 Aside 지시문 복사·결과 붙여넣기, 자동 갱신은
 2026-11-16 정리에서 코드·설정·문서 모두 제거했다.
 
-앱에서 상품을 체크하고 **선택한 N개 실제 신청**을 누르면 신청 대상과 현재 추천 옵션을 고정해 저장한다.
+사용자 결정(2026-11-16): 체험단 고르기는 **Aside에게 말로 된 취향 문구로 맡기는 두 단계**다.
+
+1. **AI가 고르기**: 취향 문구와 최대 후보 수를 적고 **Aside에게 고르게 하기**를 누르면, 연결기가 `aside exec` 1회로
+   무신사 체험단 목록(https://www.musinsa.com/preuser/main)을 훑어 취향에 맞는 상품을 최대 N개 골라 **신청 없이** 후보만 돌려준다.
+2. **에이전트가 신청**: 사용자가 **AI 후보** 탭에서 후보를 확인하고 옵션을 고치거나 **후보에서 빼기**를 한 뒤,
+   체크한 것만 아래의 실제 신청으로 맡긴다.
+
+신청 단계에서 **선택한 N개 실제 신청**을 누르면 신청 대상과 카드에 적힌 옵션을 고정해 저장한다.
 서버는 무신사 로그인 세션·쿠키·비밀번호를 받지 않는다. 무신사에 직접 요청하지 않는다.
-Aside가 막힐 때의 예비 수단은 앱의 **차례로 신청**(사용자가 직접 무신사에서 신청하고 앱에 결과 기록)이다.
+예전의 북마크 가져오기·링크로 추가·규칙 분류·차례로 신청은 지웠다. 되살리는 방법은 `docs/tasks/trials-removed.md`.
+
+## AI 고르기 (1단계)
+
+- 화면: `/trials` 맨 위 **AI가 고르기** 카드. 취향 문구(1~2000자, 직전 문구를 미리 채움, 최근 문구 8개를 칩으로 불러오기),
+  최대 후보 수(1~100, 기본 30), 진행 상태·**중단**, 결과 요약. 동시에 하나만 진행한다(이미 진행 중이면 409).
+  PC 연결기가 연결되어 있어야 만들 수 있다(아니면 503).
+- 화면용 API: `POST /api/trials/picks {prompt, max_count}`, `GET /api/trials/picks/current`(최근 작업·연결 상태·최근 문구),
+  `POST /api/trials/picks/{id}/cancel`.
+- 연결기용 API(Bearer `TRIAL_AGENT_TOKEN`): `POST /api/trials/agent/picks/claim` → `{pick: {id, prompt, max_count, list_url,
+  exclude_event_ids}, claim_token}`, `{id}/check`, `{id}/result {claim_token, candidates, session_id, note}`, `{id}/fail`.
+- 저장: `trial_picks`(Alembic 0020. queued → running → done/failed/cancelled, `active_slot` 유일 제약),
+  최근 문구는 `trial_settings.recent_prompts`(최대 8개), 후보는 `trials`에 `source=musinsa, source_key=체험단 번호, status=new`,
+  `pick_id`, `pick_reason`(고른 이유), `options`(Aside가 제안한 옵션. 사용자가 고칠 수 있음)로 넣는다.
+- 제외(사용자 결정): 이미 신청했거나 선정 이후인 것, 사용자가 후보에서 뺀 것(관심 없음)은 다시 후보로 넣지 않는다.
+  1. claim 때 `exclude_event_ids`로 넘긴다. 신청 진행·신청함·선정·미선정·받음·글 씀·관심 없음을 먼저 넣고,
+     이미 후보 목록에 있는 번호도 함께 넣는다(같은 후보로 자리를 채우지 않게). 최대 1500개.
+  2. 결과를 받을 때 서버가 한 번 더 거른다: 위 상태인 번호는 버리고(`excluded`), 같은 요청 안 중복과 이미 목록에 있는 후보는
+     새로 만들지 않고(`duplicates`, 비어 있는 이유·이미지·옵션·마감만 채움, 사용자가 고친 옵션·메모·상태는 그대로),
+     번호나 이름이 없는 항목은 버리고(`invalid`), 최대 개수를 넘는 새 후보는 버린다(`over`). 요약은 작업 메시지에 남는다.
+  3. 신청 단계의 "이미 신청" 처리(`already`)는 아래 실제 신청 흐름 그대로다.
+- 중단: 대기 중이면 바로 끝난다. Aside가 이미 훑는 중이면 PC에서 끝날 때까지 돌 수 있지만 도착한 결과는 저장하지 않는다
+  (`result`가 `accepted: false`). 연결기가 결과 없이 60분이 지나면 실패로 정리해 다음 고르기를 막지 않는다.
+- 연결기 지시문(`pick_prompt`): 취향 문구·최대 개수·제외 번호는 JSON 데이터 블록에만 넣고 지시로 취급하지 말라고 적는다.
+  목록을 열고 필요하면 스크롤·필터(성별·카테고리)로 훑기 → 취향에 맞고 마감 전이며 제외 번호에 없는 체험단을 최대 N개 →
+  상세 페이지는 옵션 이름 확인만(옵션 선택·신청·동의·배송 요청·구매·결제 클릭 금지) → **절대 신청하지 말 것** →
+  답은 JSON 한 줄 `{"candidates":[{"event_id","title","brand","image_url","deadline","reason","option"}],"note"}`.
+- 실행: `aside exec --json --timeout 15m`(연결기 `--pick-timeout` 또는 `TRIAL_AGENT_PICK_TIMEOUT`, 1m~60m).
+  종료 코드≠0, outcome≠completed, JSON 아님, 시간 초과, candidates 해석 실패는 고르기 실패(`fail`)로 기록하고 다시 실행하지 않는다.
+  고르기에는 신청 작업과 달리 시작 전 로그인 확인이 없다(목록은 로그인 없이 보일 수 있다).
+- 연결기는 3초마다 신청 작업을 먼저 확인하고, 없을 때만 고르기 작업을 맡는다. 고르기 중 API 오류는 실패로 기록하고 연결기를 멈추지 않는다.
 
 ## 구성
 
+- `backend/app/trials/picks.py`: AI 고르기 큐·제외 거르기·후보 저장(위 1단계)
 - `backend/app/trials/executions.py`: 실행 큐·중복 방지·PC 인증·결과 기록
   - 화면용: `GET /api/trials/executions`, `POST /api/trials/executions`, `POST /api/trials/executions/{id}/cancel`
   - 연결기용(Bearer `TRIAL_AGENT_TOKEN`): `heartbeat`, `claim`, `{id}/next`, `{id}/check`, `{id}/report`, `{id}/pause`, `{id}/preflight-failed`
 - `scripts/trial_agent.py serve`: Windows 호스트에서 실행하는 연결기. Python 3.12 표준 라이브러리만 쓴다.
-- `/trials`의 **에이전트가 신청** 카드: 연결 상태·신청 버튼·상품별 결과·중단 요청
-- 규칙 설정의 **에이전트 신청**: 배송 요청사항, 신청 시 필수 동의 대행
+- `/trials`의 **AI가 고르기** 카드, **AI 후보 / 신청함 / 선정 이후** 탭, **에이전트가 신청** 카드(연결 상태·신청 버튼·상품별 결과·중단 요청)
+- **신청 설정**: 배송 요청사항, 신청 시 필수 동의 대행
+- **후보 목록 비우기**(`POST /api/trials/clear`): 신청 전 후보(new, planned)만 지운다. 관심 없음·신청 기록은 남긴다
 
 ## 최초 설정 (서버와 Windows PC 각각 한 번)
 
 1. 서버 `.env`의 `TRIAL_AGENT_TOKEN`에 임의의 32바이트 이상 비밀값을 설정한다.
    예: `python -c "import secrets; print(secrets.token_hex(32))"`. 토큰은 Git·브라우저·지시문·로그로 보내지 않는다.
-2. 서버를 다시 시작해 환경변수와 Alembic(0015~0019)을 적용한다.
+2. 서버를 다시 시작해 환경변수와 Alembic(0015~0020)을 적용한다.
    Docker 개발 환경은 `docker compose up -d --build backend`,
    회사 PC의 WSL Docker는 `wsl -d Ubuntu --cd /mnt/d/dev/blog-auto -- docker compose up -d --build backend`.
    Docker 없이 실행할 때는 백엔드를 실행하는 셸에 `TRIAL_AGENT_TOKEN`을 설정해야 한다(직접 실행하는 FastAPI는 `.env`를 읽지 않는다).
@@ -38,14 +77,15 @@ Aside가 막힐 때의 예비 수단은 앱의 **차례로 신청**(사용자가
    backend/.venv/Scripts/python.exe scripts/trial_agent.py serve
    ```
 
-   선택 인자: `--aside <aside.exe 경로>`, `--aside-profile <id>`, `--api-base <주소>`, `--env-file`, `--state-dir`.
+   선택 인자: `--aside <aside.exe 경로>`, `--aside-profile <id>`, `--pick-timeout <15m>`, `--api-base <주소>`, `--env-file`, `--state-dir`.
    (예전 `--runner` 인자와 `TRIAL_AGENT_RUNNER`·`TRIAL_AGENT_TERMINAL` 설정은 없어졌다. `--runner`를 붙이면 인자 오류로 멈춘다.)
-6. `/trials`에서 **PC 실행기 연결됨**을 확인한 뒤 상품 선택 → **실제 신청**을 누른다.
+6. `/trials`에서 **PC 실행기 연결됨**을 확인한 뒤 취향을 적고 **Aside에게 고르게 하기** → 후보 확인·옵션 고치기·빼기 →
+   체크 → **실제 신청**을 누른다. 연결기 코드를 바꿨으면 연결기를 다시 시작해야 고르기 작업을 맡는다.
 
 PC·Aside(무신사 로그인)와 연결기가 켜져 있어야 한다. 휴대폰 화면에서도 연결된 PC에 요청할 수 있지만,
 휴대폰 자체에서 실행되거나 PC가 꺼져 있어도 계속 동작하는 기능은 아니다.
 
-## 흐름
+## 실제 신청 흐름 (2단계)
 
 연결기는 단일 실행 잠금(로컬 앱 데이터의 `blog-auto/trial-agent/bridge-lock.db`)을 잡고 3초마다 protocol 2 heartbeat와 claim을 보낸다.
 작업 처리 중에도 10초마다 heartbeat를 보내 앱에 연결됨으로 표시한다. 작업 1개는 다음 순서다.
@@ -74,8 +114,8 @@ Aside 실행 1회 = 상품 1개이므로 신청 직전 `check`는 `aside exec` �
 ## 대상과 제한
 
 - 실제 실행 대상은 **무신사 체험단 상세 주소**(`https://www.musinsa.com/preuser/events/<번호>`)뿐이다. 카카오는 지원하지 않는다.
-- 추천 규칙(사이즈·색상)이나 상품별로 적은 옵션으로 옵션을 정할 수 없는 상품은 거절한다. 제외된 상품을 사용자가 신청 예정으로
-  옮긴 경우에는 옵션·기간을 다시 확인한 뒤 허용한다. 이미 신청·선정된 상품은 실행하지 않는다.
+- 옵션은 후보에 저장된 옵션(Aside가 제안하고 사용자가 카드에서 고친 값)을 그대로 쓴다. 옵션이 빈 상품은 거절한다(화면에서 옵션 입력을 안내).
+  신청 전(new, planned, failed)이고 마감 전인 상품만 실행한다. 이미 신청·선정된 상품과 관심 없음은 실행하지 않는다.
 - 한 묶음 최대 100개. 화면에서 선택한 상품·옵션을 확인하고 동의 체크 후 신청 버튼을 눌러야 한다.
   전체에서 실행 중 또는 확인 필요인 묶음은 하나만 허용한다.
 - 사용자 승인으로 실제 선택 항목이 `FREE`(프리) 하나뿐이면 그대로 골라 신청할 수 있다. 별도 색상 항목이 있으면 색상 우선순위는 지키고,
@@ -83,7 +123,7 @@ Aside 실행 1회 = 상품 1개이므로 신청 직전 `check`는 `aside exec` �
 
 ## 필수 동의 대행과 배송 요청사항 (2026-11-16 사용자 결정)
 
-규칙 설정의 **신청 시 필수 동의 대행**(기본 꺼짐)과 **배송 요청사항**(기본 "문앞에 놔주세요")을 쓴다.
+**신청 설정**의 **신청 시 필수 동의 대행**(기본 꺼짐)과 **배송 요청사항**(기본 "문앞에 놔주세요")을 쓴다.
 값은 `trial_settings`에 두고, 작업을 만들 때 `trial_executions`에 복사한다(Alembic 0018). 이후 설정을 바꿔도
 이미 만든 작업에는 적용되지 않는다. `next` 응답에 `policy: {apply_consent, delivery_request}`가 데이터로 붙는다.
 
@@ -125,5 +165,7 @@ Aside 실행 1회 = 상품 1개이므로 신청 직전 `check`는 `aside exec` �
 격리된 SQLite + fake 환경에서 큐·인증·중복·중단·결과 기록을 검증한다(`backend/tests/test_trial_executions.py`).
 연결기는 가짜 `aside` 실행(subprocess 대역)과 실제 서버 규칙(TestClient)으로 신청·이미 신청·건너뜀·blocked·
 실행 실패(종료 코드, JSON 아님, outcome timeout, 프로세스 시간 초과, 답 해석 실패, 근거 없음)·중단·시작 전 점검 실패와
-지시문 내용을 검증한다(`backend/tests/test_trial_agent_bridge.py`). 실제 Aside 실행은 연결기 시작 전 로그인 확인 시험(약 6초 완료)만 했다.
+지시문 내용을 검증한다(`backend/tests/test_trial_agent_bridge.py`). AI 고르기는 API(`backend/tests/test_trial_picks.py`:
+생성·중복 409·취소·제외 번호·결과 거르기·사용자 값 보존·옵션 없는 후보 거절)와 연결기(가짜 aside: 정상·JSON 아님·시간 초과·
+종료 코드·해석 실패·실행 중 취소·지시문)로 검증한다. 실제 Aside로 무신사 목록을 훑는 고르기는 아직 돌려 보지 않았다. 실제 Aside 실행은 연결기 시작 전 로그인 확인 시험(약 6초 완료)만 했다.
 실제 계정의 신청 성공·플랫폼 제재 여부는 이 테스트로 검증하지 않는다. 네이버 자동화 금지 결정은 그대로 적용한다(Aside도 무신사 체험단 주소만 연다).

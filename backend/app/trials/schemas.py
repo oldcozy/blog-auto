@@ -1,4 +1,4 @@
-"""체험단 API 입출력 형식(docs/tasks/trials.md, trials-2.md의 계약)."""
+"""체험단 API 입출력 형식(docs/tasks/trials.md, trials-agent.md의 계약)."""
 
 from datetime import datetime, timedelta, timezone
 
@@ -9,19 +9,8 @@ from app import models
 # 마감 D-day는 한국 날짜로 센다(한국은 일광 절약 시간이 없어 +9 고정)
 KST = timezone(timedelta(hours=9))
 
-MAX_URL_CHARS = 1000
 MAX_OPTIONS_CHARS = 500
 MAX_NOTE_CHARS = 2000
-MAX_IMPORT_ITEMS = 500
-MAX_BULK_IDS = 500
-# 규칙 목록 하나의 항목 수와 항목 글자 수
-MAX_RULE_ITEMS = 30
-MAX_RULE_ITEM_CHARS = 50
-# 종류(app/trials/rules.py의 CATEGORIES와 같아야 한다)
-CATEGORY_VALUES = ("top", "bottom", "shoes", "outer", "bag", "acc", "beauty", "etc")
-VERDICT_VALUES = ("recommend", "check", "exclude")
-# 일괄 상태 변경으로 오갈 수 있는 상태
-BULK_STATUSES = (models.TRIAL_NEW, models.TRIAL_PLANNED, models.TRIAL_SKIPPED)
 
 
 def _utc(value: datetime) -> datetime:
@@ -57,14 +46,10 @@ class TrialOut(BaseModel):
     last_error: str
     applied_at: datetime | None
     post_id: int | None
+    pick_id: int | None
+    pick_reason: str
     created_at: datetime
     updated_at: datetime
-
-    # 규칙으로 읽을 때 계산하는 값(DB에 없음). app/trials/rules.py의 annotate가 채운다
-    category: str = "etc"
-    planned_option: str = ""
-    verdict: str = "check"
-    verdict_reason: str = ""
 
     @computed_field
     @property
@@ -74,12 +59,6 @@ class TrialOut(BaseModel):
     @field_serializer("apply_start", "apply_end", "announce_at", "applied_at", "created_at", "updated_at")
     def _as_utc(self, value: datetime | None) -> str | None:
         return None if value is None else _utc(value).isoformat()
-
-
-class TrialCreate(BaseModel):
-    url: str = Field(min_length=1, max_length=MAX_URL_CHARS)
-    title: str = Field("", max_length=300)
-    options: str = Field("", max_length=MAX_OPTIONS_CHARS)
 
 
 class TrialUpdate(BaseModel):
@@ -104,86 +83,13 @@ class TrialUpdate(BaseModel):
 
 
 class ResultIn(BaseModel):
+    """카드의 신청됨/실패 버튼(결과 확인 전 상품을 사용자가 확인하고 기록)."""
+
     ok: bool
     error: str = Field("", max_length=MAX_NOTE_CHARS)
 
 
-def _clean_list(value: object) -> list[str]:
-    """앞뒤 공백을 지우고 빈 항목과 중복(대소문자 무시)을 뺀다. 개수·글자 수가 넘으면 오류."""
-    if value is None:
-        return []
-    if isinstance(value, str):
-        value = value.split(",")
-    if not isinstance(value, list):
-        raise ValueError("목록이어야 해요")
-    if len(value) > MAX_RULE_ITEMS:
-        raise ValueError(f"항목은 {MAX_RULE_ITEMS}개까지 넣을 수 있어요")
-    items: list[str] = []
-    seen: set[str] = set()
-    for raw in value:
-        if not isinstance(raw, str):
-            raise ValueError("글자만 넣을 수 있어요")
-        item = " ".join(raw.split())
-        if len(item) > MAX_RULE_ITEM_CHARS:
-            raise ValueError(f"항목 하나는 {MAX_RULE_ITEM_CHARS}자까지예요")
-        if item and item.casefold() not in seen:
-            seen.add(item.casefold())
-            items.append(item)
-    return items
-
-
-class TrialSizeRules(BaseModel):
-    """종류별 사이즈 우선순위(앞이 먼저). 아우터는 top을 쓴다."""
-
-    model_config = ConfigDict(extra="ignore")
-
-    top: list[str] = []
-    bottom: list[str] = []
-    shoes: list[str] = []
-
-    @field_validator("top", "bottom", "shoes", mode="before")
-    @classmethod
-    def _clean(cls, value: object) -> list[str]:
-        return _clean_list(value)
-
-
-class TrialRules(BaseModel):
-    """분류·옵션 규칙(trial_settings.rules). 모르는 키는 무시한다."""
-
-    model_config = ConfigDict(extra="ignore")
-
-    sizes: TrialSizeRules = Field(default_factory=TrialSizeRules)
-    colors: list[str] = []
-    include_keywords: list[str] = []
-    exclude_keywords: list[str] = []
-    like_brands: list[str] = []
-    exclude_brands: list[str] = []
-    exclude_categories: list[str] = []
-
-    @field_validator("sizes", mode="before")
-    @classmethod
-    def _sizes(cls, value: object) -> object:
-        return {} if value is None else value
-
-    @field_validator(
-        "colors", "include_keywords", "exclude_keywords", "like_brands", "exclude_brands", mode="before"
-    )
-    @classmethod
-    def _clean(cls, value: object) -> list[str]:
-        return _clean_list(value)
-
-    @field_validator("exclude_categories", mode="before")
-    @classmethod
-    def _categories(cls, value: object) -> list[str]:
-        items = [item.lower() for item in _clean_list(value)]
-        unknown = [item for item in items if item not in CATEGORY_VALUES]
-        if unknown:
-            raise ValueError(f"종류는 {', '.join(CATEGORY_VALUES)} 중에서 골라요: {', '.join(unknown)}")
-        return list(dict.fromkeys(items))
-
-
 class TrialSettingsIn(BaseModel):
-    rules: TrialRules | None = None  # 보내면 통째로 바꾼다
     apply_consent: bool | None = None  # 에이전트 신청 시 필수 동의 대행
     delivery_request: str | None = Field(None, max_length=100)
 
@@ -201,61 +107,5 @@ class TrialSettingsIn(BaseModel):
 class TrialSettingsOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
-    rules: TrialRules
     apply_consent: bool
     delivery_request: str
-
-    @field_validator("rules", mode="before")
-    @classmethod
-    def _stored_rules(cls, value: object) -> object:
-        # 저장된 값이 깨졌거나 비어 있으면 규칙 없음으로 본다
-        try:
-            return TrialRules.model_validate(value or {})
-        except ValueError:
-            return TrialRules()
-
-
-class ImportItem(BaseModel):
-    """가져올 체험단 하나. 형식이 틀려도 요청 전체를 거절하지 않고 그 항목만 errors로 돌려준다."""
-
-    url: str = Field(max_length=5000)
-    title: str = Field("", max_length=5000)
-    brand: str = Field("", max_length=1000)
-    image_url: str = Field("", max_length=5000)
-
-    @field_validator("title", "brand", "image_url", mode="before")
-    @classmethod
-    def _none_is_empty(cls, value: object) -> object:
-        return "" if value is None else value
-
-
-class ImportIn(BaseModel):
-    items: list[ImportItem] = Field(min_length=1, max_length=MAX_IMPORT_ITEMS)
-
-
-class ImportOut(BaseModel):
-    added: int
-    updated: int
-    skipped: int
-    errors: list[str]
-
-
-class BulkIn(BaseModel):
-    ids: list[int] = Field(min_length=1, max_length=MAX_BULK_IDS)
-    status: str
-
-    @field_validator("ids")
-    @classmethod
-    def _unique(cls, value: list[int]) -> list[int]:
-        return list(dict.fromkeys(value))
-
-    @field_validator("status")
-    @classmethod
-    def _bulk_status(cls, value: str) -> str:
-        if value not in BULK_STATUSES:
-            raise ValueError(f"한꺼번에 바꿀 수 있는 상태는 {', '.join(BULK_STATUSES)}예요")
-        return value
-
-
-class BulkOut(BaseModel):
-    updated: list[TrialOut]

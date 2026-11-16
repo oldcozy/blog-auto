@@ -110,3 +110,48 @@ def test_cleanup_drops_refresh_and_default_options_but_keeps_data(tmp_path):
             assert tuple(row) == ("", 0, 60, None, "", "경비실에 맡겨 주세요")
     finally:
         engine.dispose()
+
+
+def test_ai_pick_migration_upgrades_downgrades_and_keeps_data(tmp_path):
+    """0020: trial_picks 추가, trials.pick_id/pick_reason 추가, trial_settings.rules → recent_prompts. 기존 데이터는 남는다."""
+    engine = create_engine("sqlite:///" + str(tmp_path / "pick.db"))
+    try:
+        migrate(engine, "0019")
+        now = datetime.now(timezone.utc)
+        with engine.begin() as connection:
+            connection.execute(text(
+                "INSERT INTO trial_settings (id, rules, apply_consent, delivery_request)"
+                " VALUES (1, '{\"colors\": [\"블랙\"]}', 1, '경비실에 맡겨 주세요')"))
+            connection.execute(text(
+                "INSERT INTO trials (source, source_key, url, title, status, options, note, created_at, updated_at)"
+                " VALUES ('musinsa', '7', 'https://www.musinsa.com/preuser/events/7', '상품', 'applied', 'M', '메모', :now, :now)"),
+                {"now": now.isoformat()})
+        migrate(engine, "0020")
+        inspector = inspect(engine)
+        assert "trial_picks" in inspector.get_table_names()
+        assert {"pick_id", "pick_reason"} <= {c["name"] for c in inspector.get_columns("trials")}
+        assert any(fk["referred_table"] == "trial_picks" for fk in inspector.get_foreign_keys("trials"))
+        settings_columns = {c["name"] for c in inspector.get_columns("trial_settings")}
+        assert "rules" not in settings_columns and "recent_prompts" in settings_columns
+        with engine.begin() as connection:
+            assert tuple(connection.execute(text(
+                "select status, options, note, pick_id, pick_reason from trials")).one()) == ("applied", "M", "메모", None, "")
+            assert tuple(connection.execute(text(
+                "select apply_consent, delivery_request, recent_prompts from trial_settings")).one()) == (1, "경비실에 맡겨 주세요", "[]")
+            connection.execute(text(
+                "INSERT INTO trial_picks (id, prompt, max_count, status, created_at, updated_at)"
+                " VALUES (1, '니트', 30, 'done', :now, :now)"), {"now": now.isoformat()})
+            connection.execute(text("UPDATE trials SET pick_id = 1, pick_reason = '니트 취향'"))
+        with Session(engine) as session:
+            trial = session.query(models.Trial).one()
+            assert (trial.pick_id, trial.pick_reason) == (1, "니트 취향")
+        migrate(engine, "0019", downgrade=True)
+        inspector = inspect(engine)
+        assert "trial_picks" not in inspector.get_table_names()
+        assert not {"pick_id", "pick_reason"} & {c["name"] for c in inspector.get_columns("trials")}
+        with engine.connect() as connection:
+            assert tuple(connection.execute(text("select rules, apply_consent from trial_settings")).one()) == ("{}", 1)
+            assert connection.execute(text("select status from trials")).scalar_one() == "applied"
+        migrate(engine, "head")  # 다시 올려도 된다
+    finally:
+        engine.dispose()

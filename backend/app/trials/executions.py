@@ -17,7 +17,6 @@ from sqlalchemy.orm.exc import StaleDataError
 from app import models
 from app.config import get_settings
 from app.db import get_session
-from app.trials import rules
 from app.trials import settings as trial_settings
 from app.trials.schemas import _utc
 
@@ -107,6 +106,11 @@ def owned_job(session, job_id, claim_token):
     return job
 
 
+def option_of(trial):
+    """신청할 때 고를 옵션 문구: 후보에 저장된 옵션(AI가 제안, 사용자가 고칠 수 있음). 비면 신청하지 않는다."""
+    return " ".join((trial.options or "").split()) if trial else ""
+
+
 def close(job, status, message):
     job.status, job.active_slot, job.message = status, None, message
 
@@ -167,21 +171,19 @@ def start(data: StartInput, session: Session = Depends(get_session)):
         raise HTTPException(503, "PC 실행기가 연결되지 않았어요. PC에서 실행기를 먼저 켜 주세요")
     if session.scalars(select(models.TrialExecution.id).where(models.TrialExecution.active_slot == 1)).first():
         raise HTTPException(409, "진행 중이거나 확인이 필요한 신청 작업이 있어요")
-    context = rules.load_context(session)
     items = []
     for trial_id in data.ids:
         trial = session.get(models.Trial, trial_id, with_for_update=True)
         if trial is None:
             raise HTTPException(404, f"#{trial_id} 상품이 없어요")
-        plan = rules.make_plan(trial, context.rules)
-        verdict, _ = rules.judge(trial, context.rules, plan=plan)
+        option = option_of(trial)
+        if not option:
+            raise HTTPException(422, f"#{trial_id} {trial.title}: 고를 옵션을 적어야 신청할 수 있어요")
         expired = trial.apply_end is not None and _utc(trial.apply_end) <= now()
-        if (trial.status not in ("new", "planned", "failed") or plan.needs_check or expired
-                or not SUPPORTED_URL.fullmatch(trial.url)
-                or (verdict != "recommend" and trial.status != "planned")):
-            raise HTTPException(422, f"#{trial_id}: 신청 전인 무신사 추천 상품과 확인된 옵션만 실행할 수 있어요")
+        if trial.status not in ("new", "planned", "failed") or expired or not SUPPORTED_URL.fullmatch(trial.url):
+            raise HTTPException(422, f"#{trial_id}: 신청 전이고 마감 전인 무신사 체험단만 실행할 수 있어요")
         items.append({"trial_id": trial.id, "title": trial.title, "url": trial.url,
-                      "option": plan.text, "previous_status": trial.status,
+                      "option": option, "previous_status": trial.status,
                       "status": "pending", "detail": "", "evidence": ""})
     setting = trial_settings.get_row(session)
     job = models.TrialExecution(id=data.request_id, active_slot=1, items=items, status="queued",
@@ -271,10 +273,8 @@ def next_item(job_id: str, data: OwnedInput, session: Session = Depends(get_sess
     else:
         # 과거 작업의 성공·선정 상태나 바뀐 옵션을 덮어쓰지 않는다.
         trial = session.get(models.Trial, item["trial_id"], with_for_update=True)
-        context = rules.load_context(session)
-        plan = rules.make_plan(trial, context.rules) if trial else None
         if (trial is None or trial.status not in ("new", "planned", "failed")
-                or plan.needs_check or plan.text != item["option"] or trial.url != item["url"]
+                or option_of(trial) != item["option"] or trial.url != item["url"]
                 or (trial.apply_end is not None and _utc(trial.apply_end) <= now())):
             job.status, job.message = "needs_review", "상품 상태·옵션·기간이 바뀌었어요. 신청하지 않고 중단했어요"
             item = None
@@ -294,10 +294,8 @@ def check(job_id: str, data: OwnedInput, session: Session = Depends(get_session)
     current = next((i for i in job.items if i["status"] == "running"), None)
     if current and job.status == "running" and not job.cancel_requested:
         trial = session.get(models.Trial, current["trial_id"])
-        context = rules.load_context(session)
-        plan = rules.make_plan(trial, context.rules) if trial else None
-        if (trial is None or trial.status != "applying" or plan.needs_check
-                or plan.text != current["option"] or trial.url != current["url"]
+        if (trial is None or trial.status != "applying"
+                or option_of(trial) != current["option"] or trial.url != current["url"]
                 or (trial.apply_end is not None and _utc(trial.apply_end) <= now())):
             job.status, job.message = "needs_review", "신청 직전 상품 상태·옵션·기간이 바뀌어 멈췄어요"
             commit(session)

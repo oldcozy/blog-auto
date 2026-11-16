@@ -11,6 +11,7 @@ from app.logging_config import setup_logging
 from app.routes import router
 from app.trials.routes import router as trials_router
 from app.trials.executions import router as trial_execution_router, agent_router as trial_agent_router
+from app.trials.picks import router as trial_pick_router, agent_router as trial_pick_agent_router
 
 settings = get_settings()
 logger = logging.getLogger("app")
@@ -33,6 +34,8 @@ app = FastAPI(title="blog-auto", lifespan=lifespan)
 app.include_router(auth_router)
 app.include_router(router)
 app.include_router(trial_execution_router)
+app.include_router(trial_pick_router)
+app.include_router(trial_pick_agent_router)
 app.include_router(trial_agent_router)
 app.include_router(trials_router)
 

@@ -20,21 +20,30 @@ def client(monkeypatch):
     monkeypatch.setattr(get_settings(), "trial_agent_token", "t" * 40)
     init_db()
     with SessionLocal() as session:
-        for model in (models.TrialExecution, models.TrialAgentConnection, models.Trial, models.TrialSettings):
+        for model in (models.TrialExecution, models.TrialAgentConnection, models.Trial, models.TrialPick, models.TrialSettings):
             session.execute(delete(model))
         session.commit()
     with TestClient(app) as client:
         yield client
     with SessionLocal() as session:
-        for model in (models.TrialExecution, models.TrialAgentConnection, models.Trial, models.TrialSettings):
+        for model in (models.TrialExecution, models.TrialAgentConnection, models.Trial, models.TrialPick, models.TrialSettings):
             session.execute(delete(model))
         session.commit()
 
 
+def add_trial(event, options="사이즈 M / 색상 블랙", url=None, **values):
+    """후보 하나를 DB에 바로 넣는다(AI 고르기로 들어온 것과 같은 모양)."""
+    with SessionLocal() as session:
+        trial = models.Trial(source="musinsa", source_key=str(event), title=values.pop("title", "티셔츠"),
+                             url=url or f"https://www.musinsa.com/preuser/events/{event}", options=options, **values)
+        session.add(trial)
+        session.commit()
+        return trial.id
+
+
 def ready(client, count=2):
     assert client.post("/api/trials/agent/heartbeat", headers=AUTH, json={"protocol_version": 2}).status_code == 200
-    ids = [client.post("/api/trials", json={"url": f"https://www.musinsa.com/preuser/events/{i+1}",
-            "title": "티셔츠", "options": "사이즈 M / 색상 블랙"}).json()["id"] for i in range(count)]
+    ids = [add_trial(i + 1) for i in range(count)]
     return {"ids": ids, "request_id": uuid4().hex, "pilot_confirmed": True}
 
 
@@ -134,7 +143,7 @@ def test_changed_options_unsupported_urls_and_intervals_rejected(client):
     result = agent(client, job, "next", owner).json()
     assert result["item"] is None and result["execution"]["status"] == "needs_review"
     client.post(f"/api/trials/executions/{job}/cancel")
-    other = client.post("/api/trials", json={"url": "https://gift.kakao.com/product/1", "options": "단일 옵션"}).json()["id"]
+    other = add_trial("kakao-1", options="단일 옵션", url="https://gift.kakao.com/product/1")
     assert client.post("/api/trials/executions", json={"ids": [other], "request_id": uuid4().hex}).status_code == 422
     with SessionLocal() as session:
         trial = session.get(models.Trial, body["ids"][0])
@@ -268,3 +277,24 @@ def test_policy_defaults_to_consent_off(client):
     job, owner = claim(client)
     result = agent(client, job, "next", owner).json()
     assert result["policy"] == {"apply_consent": False, "delivery_request": "문앞에 놔주세요"}
+
+
+def test_option_comes_from_stored_candidate_option_and_empty_is_rejected(client):
+    """규칙 분류 대신 후보에 저장된 옵션(AI 제안, 사용자가 고칠 수 있음)으로 신청한다. 옵션이 비면 거절한다."""
+    body = ready(client, 1)
+    empty = add_trial(77, options="   ")
+    response = client.post("/api/trials/executions", json={**body, "ids": [body["ids"][0], empty]})
+    assert response.status_code == 422 and "옵션" in response.json()["detail"]
+    client.patch(f"/api/trials/{body['ids'][0]}", json={"options": "  사이즈 L,  없으면 XL "})
+    created = client.post("/api/trials/executions", json=body)
+    assert created.status_code == 201, created.text
+    assert created.json()["items"][0]["option"] == "사이즈 L, 없으면 XL"
+    job, owner = claim(client)
+    assert agent(client, job, "next", owner).json()["item"]["option"] == "사이즈 L, 없으면 XL"
+
+
+@pytest.mark.parametrize("status", ["applied", "applying", "selected", "skipped"])
+def test_only_unapplied_candidates_can_run(client, status):
+    body = ready(client, 1)
+    other = add_trial(88, status=status)
+    assert client.post("/api/trials/executions", json={**body, "ids": [other]}).status_code == 422

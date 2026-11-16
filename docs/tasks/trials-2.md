@@ -1,6 +1,7 @@
 # 작업: 체험단 2차 — 목록 가져오기, 규칙 분류·옵션, 차례로 신청 (2026-11-16)
 
 > 2026-11-16 정리: 자동 갱신·Aside 지시문 복사·Codex 실행 제거, 현재는 [trials-agent.md](trials-agent.md).
+> 2026-11-16 AI 고르기로 변경: 북마크 가져오기·링크로 추가·규칙 분류·차례로 신청도 지웠다. 되살리는 방법은 [trials-removed.md](trials-removed.md).
 
 > 후속 사용자 결정: Aside 없이 현재 Orca 에이전트가 기존 Chrome에서 실제 신청하는 연결을 추가했다.
 > 아래의 "앱에서 에이전트 호출 안 함"은 2차 당시 범위이며, 새 흐름·운영 조건은 [trials-agent.md](trials-agent.md)를 따른다.

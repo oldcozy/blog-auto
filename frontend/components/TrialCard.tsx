@@ -2,15 +2,14 @@
 
 import { useEffect, useRef, useState } from "react";
 
-import { TRIAL_CATEGORY_LABEL, TRIAL_STATUS_LABEL, trialApi, type Trial, type TrialStatus } from "@/lib/api";
-import { effectiveVerdict, optionToPick } from "@/lib/trialSequence";
+import { TRIAL_STATUS_LABEL, trialApi, type Trial, type TrialStatus } from "@/lib/api";
 
 import styles from "./Trials.module.css";
 
 /** 상태 표시 색(globals.css의 .badge 모양을 빌려 쓴다). */
 const BADGE: Record<TrialStatus, string> = {
   new: "",
-  planned: "draft",
+  planned: "",
   applying: "queued",
   applied: "approved",
   failed: "failed",
@@ -32,28 +31,27 @@ export function ddayLabel(daysLeft: number | null): { text: string; tone: "" | "
 const dateLabel = (iso: string | null) =>
   iso ? new Date(iso).toLocaleDateString("ko-KR", { month: "long", day: "numeric" }) : "";
 
+/** 신청 전 후보 상태(AI 후보 탭). */
+export const CANDIDATE_STATUSES: TrialStatus[] = ["new", "planned"];
+
 type Props = {
   trial: Trial;
-  /** 체크 칸을 보여 줄지(차례로 신청에 넣을 수 있는 상태일 때만). */
+  /** 체크 칸을 보여 줄지(에이전트 신청에 넣을 수 있는 상태일 때만). */
   selectable: boolean;
   checked: boolean;
   onToggle: (id: number) => void;
   onChange: (trial: Trial) => void;
   onRemove: (id: number) => void;
-  /** 관심 없음으로 보냈을 때(되돌리기 안내용). */
+  /** 후보에서 뺐을 때(되돌리기 안내용). */
   onSkipped: (trial: Trial, previous: TrialStatus) => void;
   onError: (message: string) => void;
-  /** 옵션 저장 요청을 알린다(일괄 신청 전에 저장이 끝나기를 기다리려고). */
+  /** 옵션 저장 요청을 알린다(신청 전에 저장이 끝나기를 기다리려고). */
   trackSave: (pending: Promise<unknown>) => void;
 };
 
 /**
- * 체험단 상품 한 줄: 체크, 사진, 이름, 브랜드, 마감 D-day, 고를 옵션, 메뉴(⋯), 상태별 결과 버튼.
- * 신청 전(new, planned, skipped)에는 분류(추천/확인 필요/제외)에 따라 모양이 다르다.
- * - 추천: 규칙으로 정한 옵션을 크게. [바꾸기]로 이 상품만 다른 옵션을 적는다.
- * - 확인 필요: 이유와 옵션 입력 칸.
- * - 제외: 이유와 "그래도 신청 대상에 넣기".
- * 옵션은 칸을 벗어날 때 저장한다.
+ * 체험단 한 줄: 체크, 사진, 이름, 브랜드, 마감 D-day, AI가 고른 이유, 고를 옵션(고칠 수 있음), 메뉴(⋯), 상태별 결과 버튼.
+ * 옵션은 칸을 벗어날 때 저장한다. 옵션이 비면 신청할 수 없다.
  */
 export function TrialCard({ trial, selectable, checked, onToggle, onChange, onRemove, onSkipped, onError, trackSave }: Props) {
   const [options, setOptions] = useState(trial.options);
@@ -64,10 +62,9 @@ export function TrialCard({ trial, selectable, checked, onToggle, onChange, onRe
   const [failing, setFailing] = useState(false);
   const [failReason, setFailReason] = useState("");
   const [imageFailed, setImageFailed] = useState(false);
-  const [editingOption, setEditingOption] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
-  // 서버 값이 바뀌면(결과 붙여넣기 등) 입력 칸도 따라간다
+  // 서버 값이 바뀌면 입력 칸도 따라간다
   useEffect(() => setOptions(trial.options), [trial.options]);
 
   useEffect(() => {
@@ -129,14 +126,6 @@ export function TrialCard({ trial, selectable, checked, onToggle, onChange, onRe
     }
   }
 
-  /** 제외된 것을 그래도 신청 대상에 넣는다(적은 옵션이 있으면 같이 저장). */
-  async function include() {
-    const value = options.trim();
-    await run(() =>
-      trialApi.updateTrial(trial.id, { status: "planned", ...(value !== trial.options.trim() ? { options: value } : {}) }),
-    );
-  }
-
   async function mark(ok: boolean) {
     if (await run(() => trialApi.markTrialResult(trial.id, ok, ok ? "" : failReason.trim()))) {
       setFailing(false);
@@ -147,15 +136,9 @@ export function TrialCard({ trial, selectable, checked, onToggle, onChange, onRe
   const dday = ddayLabel(trial.days_left);
   const showImage = Boolean(trial.image_url) && !imageFailed;
   const status = trial.status;
-  const beforeApply = status === "new" || status === "planned" || status === "skipped";
-  const verdict = status === "skipped" ? "exclude" : effectiveVerdict(trial);
-  const picked = optionToPick(trial);
-  const optionsEditable = ["new", "planned", "failed", "applying", "skipped"].includes(status);
-  // 추천 카드는 옵션을 크게 보여 주고, [바꾸기]를 눌렀을 때만 입력 칸을 연다
-  const showOptionInput =
-    optionsEditable && (!beforeApply || verdict !== "recommend" || editingOption || !picked);
-  const reason =
-    status === "skipped" ? "관심 없음으로 뺐어요" : verdict !== "recommend" ? trial.verdict_reason || (verdict === "check" ? "옵션을 확인해 주세요" : "") : "";
+  const candidate = CANDIDATE_STATUSES.includes(status);
+  const optionsEditable = ["new", "planned", "failed", "skipped"].includes(status);
+  const missingOption = (candidate || status === "failed") && !options.trim();
   const itemClass = [styles.item, !selectable && styles.noCheck, !showImage && styles.noImage, checked && styles.checked]
     .filter(Boolean)
     .join(" ");
@@ -195,24 +178,17 @@ export function TrialCard({ trial, selectable, checked, onToggle, onChange, onRe
             </button>
             {menuOpen && (
               <ul className={styles.menu} role="menu">
-                {status === "planned" && (
-                  <li role="none">
-                    <button type="button" role="menuitem" disabled={busy} onClick={() => setStatus("new")}>
-                      규칙대로 다시 나누기
-                    </button>
-                  </li>
-                )}
                 {status === "skipped" && (
                   <li role="none">
                     <button type="button" role="menuitem" disabled={busy} onClick={() => setStatus("new")}>
-                      관심 없음 풀기
+                      다시 후보로
                     </button>
                   </li>
                 )}
-                {status !== "skipped" && (
+                {(candidate || status === "failed") && (
                   <li role="none">
                     <button type="button" role="menuitem" disabled={busy} onClick={() => setStatus("skipped")}>
-                      관심 없음
+                      후보에서 빼기(관심 없음)
                     </button>
                   </li>
                 )}
@@ -241,73 +217,44 @@ export function TrialCard({ trial, selectable, checked, onToggle, onChange, onRe
         </div>
         {trial.brand && <p className={styles.brand}>{trial.brand}</p>}
         <div className={styles.meta}>
-          {status !== "new" && status !== "skipped" && <span className={`badge ${BADGE[status]}`}>{TRIAL_STATUS_LABEL[status]}</span>}
-          {beforeApply && trial.category && <span className={styles.category}>{TRIAL_CATEGORY_LABEL[trial.category]}</span>}
+          {!candidate && <span className={`badge ${BADGE[status]}`}>{TRIAL_STATUS_LABEL[status]}</span>}
           {dday && <span className={`${styles.dday} ${dday.tone ? styles[dday.tone] : ""}`}>{dday.text}</span>}
           {trial.apply_end && <span>{dateLabel(trial.apply_end)}까지</span>}
           {trial.announce_at && <span>발표 {dateLabel(trial.announce_at)}</span>}
           {trial.applied_at && status !== "applying" && <span>신청 {dateLabel(trial.applied_at)}</span>}
         </div>
 
-        {trial.option_hint && <p className={styles.optionHint}>고를 수 있는 것: {trial.option_hint}</p>}
-
-        {beforeApply && reason && (
-          <p className={`${styles.reason} ${verdict === "check" ? styles.reasonCheck : ""}`}>
-            {verdict === "check" ? "⚠ " : "⊘ "}
-            {reason}
-          </p>
+        {trial.pick_reason && (candidate || status === "skipped") && (
+          <p className={styles.optionHint}>고른 이유: {trial.pick_reason}</p>
         )}
 
-        {beforeApply && verdict === "recommend" && picked && !editingOption && (
-          <div className={styles.pickBox}>
-            <span className={styles.pickLabel}>고를 옵션</span>
-            <strong className={styles.pickText}>{picked}</strong>
-            <button type="button" className="link-btn" onClick={() => setEditingOption(true)}>
-              바꾸기
-            </button>
-          </div>
-        )}
-
-        {showOptionInput ? (
+        {optionsEditable ? (
           <div className={styles.optionField}>
             <label htmlFor={`trial-options-${trial.id}`} className={styles.optionLabel}>
-              <span>{beforeApply && verdict === "check" ? "고를 옵션 적기" : "옵션과 우선순위"}</span>
+              <span>고를 옵션</span>
               {savedAt > 0 && !busy && <span className={styles.saved}>저장됨</span>}
             </label>
             <input
               id={`trial-options-${trial.id}`}
               type="text"
-              autoFocus={editingOption}
               value={options}
               maxLength={300}
-              placeholder={
-                trial.planned_option && !trial.options
-                  ? `비우면 규칙대로: ${trial.planned_option}`
-                  : "예: 사이즈 M, 없으면 L / 색상 블랙"
-              }
+              placeholder="예: 사이즈 M, 없으면 L / 색상 블랙"
               onChange={(e) => {
                 setOptions(e.target.value);
                 setSavedAt(0);
               }}
-              onBlur={async () => {
-                await saveOptions();
-                setEditingOption(false);
-              }}
+              onBlur={saveOptions}
               onKeyDown={(e) => {
                 if (e.key === "Enter") (e.target as HTMLInputElement).blur();
               }}
             />
           </div>
         ) : (
-          !beforeApply && picked && <p className={styles.optionHint}>고른 옵션: {picked}</p>
+          trial.options && <p className={styles.optionHint}>고른 옵션: {trial.options}</p>
         )}
-
-        {beforeApply && verdict === "exclude" && (
-          <div className={styles.rowActions}>
-            <button type="button" className="btn small soft" disabled={busy} onClick={include}>
-              그래도 신청 대상에 넣기
-            </button>
-          </div>
+        {missingOption && (
+          <p className={`${styles.reason} ${styles.reasonCheck}`}>⚠ 고를 옵션을 적어야 신청할 수 있어요. 원래 페이지에서 옵션을 확인해 주세요.</p>
         )}
 
         {status === "failed" && trial.last_error && <p className={styles.errorText}>실패 이유: {trial.last_error}</p>}
@@ -364,27 +311,30 @@ export function TrialCard({ trial, selectable, checked, onToggle, onChange, onRe
         )}
         {status === "received" && (
           <div className={styles.rowActions}>
-            <button type="button" className="btn small" disabled title="다음 업데이트에서 열려요">
-              블로그 글 만들기(준비 중)
+            <button type="button" className="btn small soft" disabled={busy} onClick={() => setStatus("posted")}>
+              글 썼어요
             </button>
           </div>
         )}
-        {(status === "not_selected" || status === "received" || status === "selected") && (
+        {(status === "not_selected" || status === "received" || status === "selected" || status === "posted") && (
           <div style={{ marginTop: 4 }}>
             <button
               type="button"
               className="link-btn"
               disabled={busy}
-              onClick={() => setStatus(status === "received" ? "selected" : "applied")}
+              onClick={() => setStatus(status === "posted" ? "received" : status === "received" ? "selected" : "applied")}
             >
-              {status === "received" ? "받음 표시 취소" : "결과 표시 취소"}
+              {status === "posted" ? "글 씀 표시 취소" : status === "received" ? "받음 표시 취소" : "결과 표시 취소"}
             </button>
           </div>
         )}
 
         {confirmDelete && (
           <div className="confirm" role="alert">
-            <p>이 체험단을 목록에서 지울까요? 되돌릴 수 없어요. 다시 보고 싶지 않을 뿐이면 &apos;관심 없음&apos;을 쓰세요.</p>
+            <p>
+              이 체험단을 목록에서 지울까요? 되돌릴 수 없고, 지우면 다음 고르기에서 다시 후보로 나올 수 있어요. 다시 보고 싶지 않을 뿐이면
+              &apos;후보에서 빼기&apos;를 쓰세요.
+            </p>
             <div className="actions">
               <button type="button" className="btn danger solid grow" disabled={busy} onClick={remove}>
                 삭제하기

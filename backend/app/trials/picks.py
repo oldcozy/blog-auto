@@ -1,0 +1,378 @@
+"""AI 고르기: Aside가 취향 문구로 무신사 체험단 목록에서 후보를 고른다(신청하지 않음). docs/tasks/trials-agent.md.
+
+- 화면용: POST /api/trials/picks, GET /api/trials/picks/current, POST /api/trials/picks/{id}/cancel
+- 연결기용(Bearer TRIAL_AGENT_TOKEN): POST /api/trials/agent/picks/claim, {id}/check, {id}/result, {id}/fail
+
+서버는 무신사에 직접 접속하지 않는다. 연결기가 Aside로 훑고 고른 결과(번호·이름·이유·옵션)만 받아 후보로 저장한다.
+이미 신청했거나 선정 이후인 것, 사용자가 후보에서 뺀 것(관심 없음)은 ① 작업을 줄 때 제외 번호로 넘기고
+② 결과를 받을 때 한 번 더 거른다. ③ 신청 단계의 "이미 신청" 처리는 executions.py 그대로다.
+"""
+
+import hmac
+import logging
+import re
+import secrets
+import urllib.parse
+from datetime import datetime, time, timezone
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field, field_validator
+from sqlalchemy import or_, select, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from app import models
+from app.db import get_session
+from app.trials import settings as trial_settings
+from app.trials.executions import authenticate_agent, enabled, now, online
+from app.trials.schemas import KST, _utc
+
+logger = logging.getLogger("app")
+router = APIRouter(prefix="/api/trials/picks", tags=["trial-picks"])
+agent_router = APIRouter(prefix="/api/trials/agent/picks", tags=["trial-agent"])
+
+LIST_URL = "https://www.musinsa.com/preuser/main"
+MUSINSA_EVENT_URL = "https://www.musinsa.com/preuser/events/{}"
+MUSINSA_HOSTS = ("www.musinsa.com", "m.musinsa.com", "musinsa.com")
+_MUSINSA_EVENT = re.compile(r"/preuser/events/(\d{1,18})(?:/|$)")
+_EVENT_ID = re.compile(r"\d{1,18}")
+_DEADLINE = re.compile(r"(\d{4})-(\d{1,2})-(\d{1,2})")
+
+# 다음 고르기에서 빼는 상태(사용자 결정 2026-11-16): 신청 진행·신청함·선정 이후·관심 없음
+EXCLUDED_STATUSES = (
+    models.TRIAL_APPLYING, models.TRIAL_APPLIED, models.TRIAL_SELECTED, models.TRIAL_NOT_SELECTED,
+    models.TRIAL_RECEIVED, models.TRIAL_POSTED, models.TRIAL_SKIPPED,
+)
+ACTIVE = ("queued", "running")
+MAX_PROMPT_CHARS = 2000
+MAX_COUNT = 100
+MAX_CANDIDATES_IN = 300
+# 지시문에 넣는 제외 번호 수 상한(Windows 명령줄 길이). 넘으면 최근 것부터
+MAX_HINT_IDS = 1500
+# 연결기가 맡은 뒤 이 시간 안에 결과가 없으면 실패로 정리한다(연결기가 꺼졌을 때 다음 고르기를 막지 않게)
+STALE_SECONDS = 60 * 60
+
+
+def _one_line(value: Any, limit: int) -> str:
+    text = value if isinstance(value, str) else ("" if value is None or isinstance(value, (dict, list)) else str(value))
+    return " ".join(text.split())[:limit]
+
+
+def _image_url(raw: Any) -> str:
+    """http(s) 이미지 주소만 남긴다("//"로 시작하면 https). 아니면 빈 값."""
+    value = raw.strip() if isinstance(raw, str) else ""
+    if value.startswith("//"):
+        value = "https:" + value
+    if not value.lower().startswith(("http://", "https://")) or any(ch.isspace() for ch in value):
+        return ""
+    return value if len(value) <= 1000 else ""
+
+
+def _event_from_url(raw: Any) -> str:
+    if not isinstance(raw, str) or not raw.strip():
+        return ""
+    try:
+        parts = urllib.parse.urlsplit(raw.strip())
+    except ValueError:
+        return ""
+    if (parts.hostname or "").lower() not in MUSINSA_HOSTS:
+        return ""
+    match = _MUSINSA_EVENT.search(parts.path)
+    return str(int(match.group(1))) if match else ""
+
+
+def _event_id(raw: dict) -> str:
+    """후보의 체험단 번호. event_id(숫자 글자 또는 정수) 우선, 없으면 url에서. 둘이 다르면 틀린 후보("")."""
+    value = raw.get("event_id")
+    if isinstance(value, bool):
+        value = None
+    if isinstance(value, int):
+        value = str(value)
+    event = str(int(value.strip())) if isinstance(value, str) and _EVENT_ID.fullmatch(value.strip()) else ""
+    from_url = _event_from_url(raw.get("url"))
+    if event and from_url and event != from_url:
+        return ""
+    return event or from_url
+
+
+def _deadline(raw: Any) -> datetime | None:
+    """"YYYY-MM-DD"(한국 날짜) → 그날 23:59:59 KST. 못 읽으면 None."""
+    match = _DEADLINE.search(raw) if isinstance(raw, str) else None
+    if not match:
+        return None
+    try:
+        day = datetime(int(match.group(1)), int(match.group(2)), int(match.group(3))).date()
+    except ValueError:
+        return None
+    return datetime.combine(day, time(23, 59, 59), tzinfo=KST).astimezone(timezone.utc)
+
+
+def output(pick: models.TrialPick) -> dict:
+    return {
+        "id": pick.id, "prompt": pick.prompt, "max_count": pick.max_count, "status": pick.status,
+        "message": pick.message, "result": pick.result or {}, "aside_session": pick.aside_session,
+        "claimed_at": _utc(pick.claimed_at).isoformat() if pick.claimed_at else None,
+        "created_at": _utc(pick.created_at).isoformat(), "updated_at": _utc(pick.updated_at).isoformat(),
+    }
+
+
+def known_event_ids(session: Session) -> list[str]:
+    """지시문에 넣을 제외 번호: 이미 신청·선정 이후·관심 없음과, 이미 후보 목록에 있는 무신사 체험단(최근 것부터)."""
+    rows = session.execute(
+        select(models.Trial.source_key, models.Trial.status)
+        .where(models.Trial.source == models.TRIAL_SOURCE_MUSINSA)
+        .order_by(models.Trial.id.desc())
+    ).all()
+    # 제외 상태가 잘리지 않게 먼저 넣는다
+    excluded = [key for key, status in rows if status in EXCLUDED_STATUSES]
+    others = [key for key, status in rows if status not in EXCLUDED_STATUSES]
+    return list(dict.fromkeys(excluded + others))[:MAX_HINT_IDS]
+
+
+def expire_stale(session: Session) -> None:
+    changed = False
+    for pick in session.scalars(select(models.TrialPick).where(
+        models.TrialPick.active_slot == 1, models.TrialPick.status == "running",
+    )):
+        started = pick.claimed_at or pick.updated_at
+        if (now() - _utc(started)).total_seconds() >= STALE_SECONDS:
+            pick.status, pick.active_slot = "failed", None
+            pick.message = "PC 실행기가 결과를 보내지 않아 멈췄어요. 연결기를 확인하고 다시 고르게 해 주세요"
+            logger.warning("trial pick stale", extra={"job_id": f"pick-{pick.id}", "stage": "pick_stale"})
+            changed = True
+    if changed:
+        session.commit()
+
+
+def _get(session: Session, pick_id: int) -> models.TrialPick:
+    pick = session.get(models.TrialPick, pick_id, with_for_update=True)
+    if pick is None:
+        raise HTTPException(404, "고르기 작업을 찾지 못했어요")
+    return pick
+
+
+def _owned(session: Session, pick_id: int, claim_token: str) -> models.TrialPick:
+    pick = _get(session, pick_id)
+    if not pick.claim_token or not hmac.compare_digest(pick.claim_token, claim_token):
+        raise HTTPException(409, "이 실행기가 맡은 고르기 작업이 아니에요")
+    return pick
+
+
+# ---------------------------------------------------------------- 화면용
+
+class PickIn(BaseModel):
+    prompt: str = Field(min_length=1, max_length=MAX_PROMPT_CHARS)
+    max_count: int = Field(default=30, ge=1, le=MAX_COUNT)
+
+    @field_validator("prompt")
+    @classmethod
+    def _prompt(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("취향 문구를 적어 주세요")
+        return value
+
+
+@router.post("", status_code=201)
+def create_pick(data: PickIn, session: Session = Depends(get_session)) -> dict:
+    expire_stale(session)
+    if session.scalars(select(models.TrialPick.id).where(models.TrialPick.active_slot == 1)).first():
+        raise HTTPException(409, "이미 고르는 중이에요. 끝나거나 중단한 뒤 다시 눌러 주세요")
+    if not online(session):
+        raise HTTPException(503, "PC 실행기가 연결되지 않았어요. PC에서 실행기를 먼저 켜 주세요")
+    pick = models.TrialPick(prompt=data.prompt, max_count=data.max_count, status="queued", active_slot=1,
+                            message="PC 실행기에 전달하는 중이에요", result={})
+    session.add(pick)
+    trial_settings.remember_prompt(trial_settings.get_row(session, lock=True), data.prompt)
+    try:
+        session.commit()
+    except IntegrityError:
+        session.rollback()
+        raise HTTPException(409, "이미 고르는 중이에요. 끝나거나 중단한 뒤 다시 눌러 주세요") from None
+    logger.info("trial pick queued", extra={"job_id": f"pick-{pick.id}", "stage": "pick_queued"})
+    return output(pick)
+
+
+@router.get("/current")
+def current_pick(session: Session = Depends(get_session)) -> dict:
+    expire_stale(session)
+    pick = session.scalars(select(models.TrialPick).order_by(models.TrialPick.id.desc())).first()
+    row = trial_settings.get_row(session)
+    session.commit()
+    recent = [p for p in (row.recent_prompts or []) if isinstance(p, str)]
+    return {"enabled": enabled(), "connected": online(session), "pick": output(pick) if pick else None,
+            "recent_prompts": recent, "max_count": MAX_COUNT}
+
+
+@router.post("/{pick_id}/cancel")
+def cancel_pick(pick_id: int, session: Session = Depends(get_session)) -> dict:
+    pick = _get(session, pick_id)
+    if pick.status in ACTIVE:
+        running = pick.status == "running"
+        pick.status, pick.active_slot = "cancelled", None
+        pick.message = ("중단했어요. Aside가 이미 훑는 중이면 PC에서 끝날 때까지 돌 수 있지만 결과는 저장하지 않아요"
+                        if running else "중단했어요")
+        session.commit()
+        logger.info("trial pick cancelled", extra={"job_id": f"pick-{pick.id}", "stage": "pick_cancel"})
+    return output(pick)
+
+
+# ---------------------------------------------------------------- 연결기용
+
+class OwnedInput(BaseModel):
+    claim_token: str = Field(min_length=64, max_length=64)
+
+
+class ResultInput(OwnedInput):
+    # 항목 형식은 하나씩 검사해 틀린 것만 센다(요청 전체를 거절하지 않음)
+    candidates: list[Any] = Field(default_factory=list, max_length=MAX_CANDIDATES_IN)
+    session_id: str = Field(default="", max_length=80)
+    note: str = Field(default="", max_length=2000)
+
+
+class FailInput(OwnedInput):
+    detail: str = Field(default="", max_length=2000)
+    session_id: str = Field(default="", max_length=80)
+
+
+@agent_router.post("/claim", dependencies=[Depends(authenticate_agent)])
+def claim_pick(session: Session = Depends(get_session)) -> dict:
+    expire_stale(session)
+    if not online(session):
+        raise HTTPException(409, "새 PC 실행기의 연결을 먼저 확인해 주세요")
+    pick = session.scalars(select(models.TrialPick).where(
+        models.TrialPick.active_slot == 1, models.TrialPick.status == "queued",
+    )).first()
+    if pick is None:
+        return {"pick": None}
+    token = secrets.token_hex(32)
+    # 조건부 UPDATE로 두 실행기가 같은 작업을 맡지 못하게 한다.
+    changed = session.execute(update(models.TrialPick).where(
+        models.TrialPick.id == pick.id, models.TrialPick.status == "queued",
+    ).values(status="running", claim_token=token, claimed_at=now(), updated_at=now(),
+             message="Aside가 체험단 목록을 훑고 있어요"))
+    session.commit()
+    if not changed.rowcount:
+        return {"pick": None}
+    session.refresh(pick)
+    logger.info("trial pick claimed", extra={"job_id": f"pick-{pick.id}", "stage": "pick_claim"})
+    return {"pick": {"id": pick.id, "prompt": pick.prompt, "max_count": pick.max_count, "list_url": LIST_URL,
+                     "exclude_event_ids": known_event_ids(session)},
+            "claim_token": token}
+
+
+@agent_router.post("/{pick_id}/check", dependencies=[Depends(authenticate_agent)])
+def check_pick(pick_id: int, data: OwnedInput, session: Session = Depends(get_session)) -> dict:
+    expire_stale(session)
+    pick = _owned(session, pick_id, data.claim_token)
+    return {"status": pick.status, "cancelled": pick.status == "cancelled"}
+
+
+def _fill(trial: models.Trial, title: str, brand: str, image_url: str, reason: str, option: str,
+          deadline: datetime | None) -> None:
+    """이미 있는 후보는 비어 있는 칸만 채운다(사용자가 고친 옵션·상태·메모는 건드리지 않는다)."""
+    if brand and not trial.brand:
+        trial.brand = brand
+    if image_url and not trial.image_url:
+        trial.image_url = image_url
+    if reason and not trial.pick_reason:
+        trial.pick_reason = reason
+    if option and not trial.options and trial.status in (models.TRIAL_NEW, models.TRIAL_PLANNED, models.TRIAL_FAILED):
+        trial.options = option
+    if deadline and trial.apply_end is None:
+        trial.apply_end = deadline
+    if title and not (trial.title or "").strip():
+        trial.title = title
+
+
+def ingest(session: Session, pick: models.TrialPick, candidates: list[Any]) -> dict:
+    """후보를 거르고 trials에 넣는다. 돌려주는 값은 개수 요약."""
+    summary = {"added": 0, "excluded": 0, "duplicates": 0, "invalid": 0, "over": 0}
+    seen: set[str] = set()
+    for raw in candidates:
+        if not isinstance(raw, dict):
+            summary["invalid"] += 1
+            continue
+        event = _event_id(raw)
+        title = _one_line(raw.get("title"), 300)
+        if not event or not title:
+            summary["invalid"] += 1
+            continue
+        if event in seen:
+            summary["duplicates"] += 1
+            continue
+        seen.add(event)
+        url = MUSINSA_EVENT_URL.format(event)
+        brand = _one_line(raw.get("brand"), 200)
+        image_url = _image_url(raw.get("image_url"))
+        reason = _one_line(raw.get("reason"), 500)
+        option = _one_line(raw.get("option"), 300)
+        deadline = _deadline(raw.get("deadline"))
+        trial = session.scalars(select(models.Trial).where(or_(
+            (models.Trial.source == models.TRIAL_SOURCE_MUSINSA) & (models.Trial.source_key == event),
+            models.Trial.url == url,
+        )).order_by(models.Trial.id).with_for_update()).first()
+        if trial is not None and trial.status in EXCLUDED_STATUSES:
+            summary["excluded"] += 1
+            continue
+        if trial is not None:
+            _fill(trial, title, brand, image_url, reason, option, deadline)
+            summary["duplicates"] += 1
+            continue
+        if summary["added"] >= pick.max_count:
+            summary["over"] += 1
+            continue
+        session.add(models.Trial(
+            source=models.TRIAL_SOURCE_MUSINSA, source_key=event, url=url, title=title, brand=brand,
+            image_url=image_url, option_hint="", apply_end=deadline, status=models.TRIAL_NEW, options=option,
+            note="", last_error="", pick_id=pick.id, pick_reason=reason,
+        ))
+        session.flush()
+        summary["added"] += 1
+    return summary
+
+
+def summary_message(summary: dict, note: str) -> str:
+    parts = [f"후보 {summary['added']}개를 추가했어요"]
+    labels = (("excluded", "이미 신청했거나 관심 없음이라 뺀 것"), ("duplicates", "이미 목록에 있던 것"),
+              ("invalid", "형식이 틀려 버린 것"), ("over", "최대 개수를 넘어 버린 것"))
+    parts += [f"{label} {summary[key]}개" for key, label in labels if summary.get(key)]
+    message = " · ".join(parts)
+    if note:
+        message += f" · Aside 메모: {note}"
+    return message[:2000]
+
+
+@agent_router.post("/{pick_id}/result", dependencies=[Depends(authenticate_agent)])
+def submit_result(pick_id: int, data: ResultInput, session: Session = Depends(get_session)) -> dict:
+    pick = _owned(session, pick_id, data.claim_token)
+    if pick.status == "cancelled":
+        return {"accepted": False, "pick": output(pick)}
+    if pick.status == "done":
+        return {"accepted": True, "pick": output(pick)}  # 응답 유실로 다시 보낸 결과
+    if pick.status != "running":
+        raise HTTPException(409, "이미 끝난 고르기 작업이에요")
+    summary = ingest(session, pick, data.candidates)
+    pick.status, pick.active_slot, pick.result = "done", None, summary
+    pick.aside_session = _one_line(data.session_id, 80)
+    pick.message = summary_message(summary, _one_line(data.note, 300))
+    try:
+        session.commit()
+    except IntegrityError:
+        session.rollback()
+        raise HTTPException(409, "후보를 저장하는 중에 다른 변경과 겹쳤어요. 다시 보내 주세요") from None
+    logger.info("trial pick done: %d added", summary["added"], extra={"job_id": f"pick-{pick.id}", "stage": "pick_result"})
+    return {"accepted": True, "pick": output(pick)}
+
+
+@agent_router.post("/{pick_id}/fail", dependencies=[Depends(authenticate_agent)])
+def fail_pick(pick_id: int, data: FailInput, session: Session = Depends(get_session)) -> dict:
+    pick = _owned(session, pick_id, data.claim_token)
+    if pick.status in ACTIVE:
+        pick.status, pick.active_slot = "failed", None
+        pick.aside_session = _one_line(data.session_id, 80)
+        pick.message = ("고르지 못했어요: " + (_one_line(data.detail, 1500) or "알 수 없는 오류"))
+        session.commit()
+        logger.warning("trial pick failed", extra={"job_id": f"pick-{pick.id}", "stage": "pick_fail"})
+    return {"pick": output(pick)}

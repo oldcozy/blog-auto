@@ -1,0 +1,199 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+
+import { isConflict, isPickActive, trialApi, type TrialPickState, type TrialPickStatus } from "@/lib/api";
+import { readJson, writeJson } from "@/lib/storage";
+
+const MAX_COUNT_KEY = "blog-auto:trials-pick-max";
+const DEFAULT_MAX = 30;
+
+const LABELS: Record<TrialPickStatus, string> = {
+  queued: "PC 전달 대기",
+  running: "Aside가 목록을 훑는 중",
+  done: "고르기 끝",
+  failed: "고르지 못함",
+  cancelled: "중단됨",
+};
+
+const shorten = (text: string, limit = 28) => {
+  const line = text.replace(/\s+/g, " ").trim();
+  return line.length > limit ? `${line.slice(0, limit)}…` : line;
+};
+
+type Props = {
+  /** 고르기가 끝나 후보가 바뀌었을 때 목록을 다시 읽는다. */
+  onPicked: () => void;
+};
+
+/**
+ * AI가 고르기(1단계): 취향 문구를 Aside에게 넘겨 무신사 체험단 목록에서 후보만 골라 오게 한다. 신청은 하지 않는다.
+ * 고른 후보를 확인·제외한 뒤 '에이전트가 신청'(2단계)으로 신청한다.
+ */
+export function TrialPickPanel({ onPicked }: Props) {
+  const [state, setState] = useState<TrialPickState | null>(null);
+  const [prompt, setPrompt] = useState("");
+  const [maxCount, setMaxCount] = useState(DEFAULT_MAX);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const filled = useRef(false);
+  const lastSeen = useRef("");
+  const pickedRef = useRef(onPicked);
+  pickedRef.current = onPicked;
+
+  useEffect(() => {
+    const saved = readJson<number>(MAX_COUNT_KEY);
+    if (typeof saved === "number" && saved >= 1 && saved <= 100) setMaxCount(saved);
+  }, []);
+
+  useEffect(() => {
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout>;
+    async function refresh() {
+      let active = false;
+      try {
+        const next = await trialApi.pickState();
+        if (stopped) return;
+        setState(next);
+        active = isPickActive(next.pick);
+        // 처음 열 때 직전 문구를 미리 채운다
+        if (!filled.current) {
+          filled.current = true;
+          setPrompt((current) => current || next.recent_prompts[0] || "");
+        }
+        // 진행 중이던 작업이 끝나면 목록을 다시 읽는다
+        const key = next.pick ? `${next.pick.id}:${next.pick.status}` : "";
+        if (lastSeen.current && lastSeen.current !== key && next.pick && !isPickActive(next.pick)) pickedRef.current();
+        lastSeen.current = key;
+      } catch {
+        if (!stopped) setState((current) => (current ? { ...current, connected: false } : null));
+      } finally {
+        if (!stopped) timer = setTimeout(refresh, active ? 3000 : 10000);
+      }
+    }
+    void refresh();
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
+  }, []);
+
+  const pick = state?.pick ?? null;
+  const active = isPickActive(pick);
+  const limit = state?.max_count ?? 100;
+  const text = prompt.trim();
+  const validCount = Number.isInteger(maxCount) && maxCount >= 1 && maxCount <= limit;
+  const canStart = Boolean(state?.connected) && !active && !busy && text.length > 0 && text.length <= 2000 && validCount;
+  const recent = (state?.recent_prompts ?? []).filter((p) => p.trim() && p.trim() !== text);
+
+  async function start() {
+    if (!canStart) return;
+    setBusy(true);
+    setError("");
+    writeJson(MAX_COUNT_KEY, maxCount);
+    try {
+      const created = await trialApi.startPick({ prompt: text, max_count: maxCount });
+      lastSeen.current = `${created.id}:${created.status}`;
+      setState((current) =>
+        current
+          ? { ...current, pick: created, recent_prompts: [text, ...current.recent_prompts.filter((p) => p !== text)].slice(0, 8) }
+          : current,
+      );
+    } catch (e) {
+      setError(isConflict(e) ? "이미 고르는 중이에요. 끝나거나 중단한 뒤 다시 눌러 주세요." : (e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function stop() {
+    if (!pick || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      const updated = await trialApi.cancelPick(pick.id);
+      lastSeen.current = `${updated.id}:${updated.status}`;
+      setState((current) => (current ? { ...current, pick: updated } : current));
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const tone = pick?.status === "done" ? "ok" : pick?.status === "failed" ? "error" : "warn";
+
+  return (
+    <section className="card" aria-labelledby="trial-pick-title">
+      <h2 id="trial-pick-title">AI가 고르기</h2>
+      <p className="card-sub">
+        취향을 적으면 PC의 Aside가 무신사 체험단 목록을 훑어 <strong>후보만</strong> 골라 와요. 신청은 하지 않아요. 이미 신청했거나 후보에서 뺀
+        체험단은 다시 고르지 않아요.
+      </p>
+      <label htmlFor="trial-pick-prompt" style={{ marginTop: 0 }}>
+        취향 문구
+        <span className="hint">원하는 종류·스타일·색상·사이즈, 빼고 싶은 것을 자유롭게 적어요</span>
+      </label>
+      <textarea
+        id="trial-pick-prompt"
+        rows={3}
+        maxLength={2000}
+        value={prompt}
+        disabled={busy || active}
+        placeholder="예: 남자 상의·아우터 위주, 무채색 미니멀한 스타일. 사이즈는 M(없으면 L). 키즈·여성 전용·뷰티는 빼 주세요."
+        onChange={(e) => setPrompt(e.target.value)}
+      />
+      {recent.length > 0 && (
+        <div className="chips" role="group" aria-label="최근 쓴 취향 문구" style={{ marginTop: 6 }}>
+          {recent.map((item) => (
+            <button key={item} type="button" className="chip" title={item} disabled={busy || active} onClick={() => setPrompt(item)}>
+              {shorten(item)}
+            </button>
+          ))}
+        </div>
+      )}
+      <div className="actions" style={{ alignItems: "center" }}>
+        <label style={{ margin: 0 }}>
+          최대 후보 수{" "}
+          <input
+            type="number"
+            min={1}
+            max={limit}
+            value={Number.isNaN(maxCount) ? "" : maxCount}
+            disabled={busy || active}
+            style={{ width: 80 }}
+            onChange={(e) => setMaxCount(e.target.valueAsNumber)}
+          />
+        </label>
+      </div>
+      <div className="actions">
+        <button type="button" className="btn primary grow" disabled={!canStart} onClick={start}>
+          {busy && !active ? "보내는 중…" : "Aside에게 고르게 하기"}
+        </button>
+        {active && (
+          <button type="button" className="btn" disabled={busy} onClick={stop}>
+            중단
+          </button>
+        )}
+      </div>
+      <p className="card-sub" role="status">
+        {state?.connected ? "PC 실행기 연결됨" : state?.enabled ? "PC 실행기 연결 안 됨 · PC에서 연결기를 켜 주세요" : "PC 실행기 설정 필요"}
+        {active && " · 몇 분 걸려요. 이 화면을 닫아도 PC에서 계속 골라요"}
+      </p>
+      {!validCount && <p className="notice warn">최대 후보 수는 1~{limit}개로 적어 주세요.</p>}
+      {error && (
+        <p className="notice error" role="alert">
+          {error}
+        </p>
+      )}
+      {pick && (
+        <div className={`notice ${tone}`} aria-live="polite">
+          <p>
+            <strong>{LABELS[pick.status]}</strong> · &ldquo;{shorten(pick.prompt, 40)}&rdquo; · 최대 {pick.max_count}개
+          </p>
+          {pick.message && <p>{pick.message}</p>}
+        </div>
+      )}
+    </section>
+  );
+}

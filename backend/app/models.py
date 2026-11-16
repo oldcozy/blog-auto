@@ -275,12 +275,12 @@ TRIAL_STATUSES = (
     TRIAL_NEW, TRIAL_PLANNED, TRIAL_APPLYING, TRIAL_APPLIED, TRIAL_FAILED,
     TRIAL_SELECTED, TRIAL_NOT_SELECTED, TRIAL_RECEIVED, TRIAL_POSTED, TRIAL_SKIPPED,
 )
-TRIAL_SOURCE_MANUAL = "manual"  # 링크로 직접 등록
+TRIAL_SOURCE_MANUAL = "manual"  # 링크로 직접 등록(2026-11-16 기능 삭제, 예전 행만 남을 수 있음)
 TRIAL_SOURCE_MUSINSA = "musinsa"  # 무신사 체험단(source_key는 이벤트 번호). 서버가 무신사를 읽지는 않는다
 
 
 class Trial(Base):
-    """체험단 상품 하나. 목록 가져오기(북마크릿)나 링크로 직접 등록한다(source=musinsa 또는 manual).
+    """체험단 상품 하나. Aside가 취향 문구로 고른 후보로 들어온다(trial_picks, source=musinsa).
 
     실제 신청은 사용자가 직접 로그인한 Aside가 한다(scripts/trial_agent.py). 서버는 대상 사이트를 읽지 않고 로그인 세션을 쓰지 않는다.
     """
@@ -301,16 +301,23 @@ class Trial(Base):
     apply_end: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     announce_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     status: Mapped[str] = mapped_column(String(20), default=TRIAL_NEW, server_default=TRIAL_NEW, index=True)
-    # 사용자가 고른 옵션과 우선순위(자유 형식). 비면 규칙(trial_settings.rules)으로 정한다(app/trials/rules.py)
+    # 신청할 때 고를 옵션과 우선순위(자유 형식). Aside가 고를 때 제안하고 사용자가 고칠 수 있다. 비면 신청하지 않는다
     options: Mapped[str] = mapped_column(Text, default="", server_default="")
     note: Mapped[str] = mapped_column(Text, default="", server_default="")
     last_error: Mapped[str] = mapped_column(Text, default="", server_default="")
     applied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # 이 체험단으로 쓴 블로그 글(다음 작업). 글을 지우면 NULL
     post_id: Mapped[int | None] = mapped_column(ForeignKey("posts.id", ondelete="SET NULL"), nullable=True)
+    # 이 후보를 고른 AI 고르기 작업과 고른 이유(docs/tasks/trials-agent.md). 작업 기록을 지우면 NULL
+    pick_id: Mapped[int | None] = mapped_column(
+        ForeignKey("trial_picks.id", ondelete="SET NULL", name="fk_trials_pick_id"), nullable=True
+    )
+    pick_reason: Mapped[str] = mapped_column(Text, default="", server_default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
 
+
+MAX_RECENT_PROMPTS = 8
 
 DEFAULT_DELIVERY_REQUEST = "문앞에 놔주세요"
 
@@ -321,8 +328,8 @@ class TrialSettings(Base):
     __tablename__ = "trial_settings"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    # 분류·옵션 규칙(docs/tasks/trials-2.md). 형식 검증은 app/trials/schemas.py의 TrialRules
-    rules: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
+    # 최근에 쓴 취향 문구(앞이 최근, 최대 MAX_RECENT_PROMPTS개). AI 고르기 화면에서 불러온다
+    recent_prompts: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")
     # 에이전트 신청 시 필수 동의 대행(사용자가 켬, 기본 꺼짐)과 배송 요청사항(docs/tasks/trials-agent.md)
     apply_consent: Mapped[bool] = mapped_column(Boolean, default=False, server_default=sa_false())
     delivery_request: Mapped[str] = mapped_column(
@@ -351,6 +358,29 @@ class TrialExecution(Base):
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     version: Mapped[int] = mapped_column(default=1)
     __mapper_args__ = {"version_id_col": version}
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+
+class TrialPick(Base):
+    """AI 고르기 작업 하나: Aside가 무신사 체험단 목록에서 취향에 맞는 후보를 고른다(신청하지 않음).
+
+    active_slot=1 유일 제약으로 동시에 하나만 진행한다. status: queued → running → done/failed/cancelled.
+    """
+
+    __tablename__ = "trial_picks"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    prompt: Mapped[str] = mapped_column(Text)
+    max_count: Mapped[int] = mapped_column(default=30)
+    status: Mapped[str] = mapped_column(String(16), default="queued")
+    active_slot: Mapped[int | None] = mapped_column(unique=True, nullable=True)
+    message: Mapped[str] = mapped_column(Text, default="", server_default="")
+    # 결과 요약 숫자(added, excluded, duplicates, invalid, over)
+    result: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
+    aside_session: Mapped[str] = mapped_column(String(80), default="", server_default="")
+    # claim 후 실행기 인증값. API 응답이나 로그에 포함하지 않는다.
+    claim_token: Mapped[str] = mapped_column(String(64), default="", server_default="")
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
 

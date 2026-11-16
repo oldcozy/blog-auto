@@ -31,8 +31,9 @@
 - `backend/app/worker_state.py` — 워커가 10초마다 남기는 상태(`worker_state` 테이블). `/api/status`의 `worker`(30초 넘게 신호가 없으면 꺼짐으로 표시).
 - `backend/app/cover.py` — 대표 이미지. 꾸밈 스타일 6종(`STYLES`), 다시 만들 때 직전과 다른 스타일. 글꼴(OFL 5종)은 Dockerfile이 google/fonts 커밋 고정 주소에서 받는다. 제목은 가게 이름(사용자 결정, AI 문구 제안은 하지 않음).
 - 글 버전 기록(`post_versions`, 글당 20개)과 덮어쓰기 방지(`base_updated_at`이 다르면 409)는 `routes.py`.
-- `backend/app/trials/` — 체험단: 가져오기(북마크릿)·규칙 분류·옵션, Aside 실제 신청 큐(`executions.py`). 문서 `docs/tasks/trials-agent.md`.
-- `scripts/trial_agent.py` — Windows PC에서 실행하는 체험단 연결기(`serve`). 앱의 신청 작업을 받아 상품마다 `aside exec`로 신청한다.
+- `backend/app/trials/` — 체험단: AI 고르기(`picks.py`, Aside가 취향 문구로 후보만 고름)와 Aside 실제 신청 큐(`executions.py`). 문서 `docs/tasks/trials-agent.md`.
+- `scripts/trial_agent.py` — Windows PC에서 실행하는 체험단 연결기(`serve`). 앱의 고르기 작업과 신청 작업을 받아 `aside exec`로 처리한다.
+- 체험단 예비 기능 기록: docs/tasks/trials-removed.md
 - `frontend/app/style/` — 문체 샘플 관리 화면(`/style`).
 - `frontend/lib/clipboard.ts` — 복사. 본문은 HTML(소제목 굵게, 인라인 스타일)과 일반 글자를 함께 복사한다.
 - `frontend/` — Next.js. 브라우저의 `/api/*` 요청은 프런트가 백엔드로 넘긴다(`next.config.ts`).
@@ -76,7 +77,9 @@ cd ..\frontend && npm install && npm run dev                  # 터미널 3
 - `/health`는 가동 감시용으로 유지한다.
 - 데이터(DB, 업로드 사진, Codex 로그인 정보)는 Docker 볼륨에만 둔다.
 
-## 진행 상황 (2026-11-15)
+## 진행 상황 (2026-11-16)
+
+체험단(무신사, `trials` 브랜치): AI 고르기(취향 문구 → Aside가 후보) → 확인 → Aside 실제 신청 → 선정 이후 관리. 실제 신청 성공은 아직 0건(시험 중). 경위와 결정은 `docs/HANDOFF.md` 인계 기록 4. 카카오 선물하기 체험단은 하지 않는다(PC 접속 차단, 계정 위험).
 
 1. 뼈대 — 완료. 2026-11-13 회사 PC(WSL2 Ubuntu + Docker Engine)에서 `docker compose up --build`로 확인: 이미지 빌드, Postgres, 컨테이너 안 Codex 로그인(`--device-auth`)과 `codex exec`, 업로드부터 초안까지(사진 2장, 약 42초), 백엔드 코드 즉시 반영.
 2. 사진 업로드와 전처리 — 완료. 테스트로 확인.
@@ -111,7 +114,9 @@ cd ..\frontend && npm install && npm run dev                  # 터미널 3
 - 회사 PC: WSL2 Ubuntu 26.04 안에 Docker Engine(Docker Desktop 아님, 라이선스 때문). `wsl -d Ubuntu --cd /mnt/d/dev/blog-auto -- docker compose ...`로 실행한다. 열린 WSL 창이 없으면 Ubuntu가 꺼지므로 `%USERPROFILE%\.wslconfig`에 `instanceIdleTimeout=-1`, `vmIdleTimeout=-1`을 넣었다. Docker 볼륨은 C(SSD)에 있다.
 - 워커는 코드를 저장해도 자동 재시작되지 않는다. 워커 코드를 고치면 `docker compose restart worker`.
 - 프런트에 새 페이지(폴더)를 추가하면 Docker 개발 환경에서는 `docker compose restart frontend`를 해야 인식된다(기존 파일 수정은 바로 반영).
-- Claude Code 플러그인 context mode, frontend design을 PC마다 설치해서 쓴다(`/plugin install frontend-design@claude-plugins-official`). 집 PC는 frontend design만 설치됨.
+- Claude Code 플러그인 context mode, frontend design을 PC마다 설치해서 쓴다(`/plugin install frontend-design@claude-plugins-official`, context mode는 `/plugin marketplace add mksglu/context-mode` → `/plugin install context-mode@context-mode`). 집 PC는 frontend design만, 회사 PC는 context mode 설치됨(2026-11-16).
+- 체험단 실제 신청·AI 고르기는 PC에 **Aside**(무신사 로그인, Claude 구독 연결, Aside CLI)와 연결기(`python scripts/trial_agent.py serve`)가 켜져 있어야 한다. 회사 PC에 설치·실행 중. 집 PC 설정 순서는 `docs/HANDOFF.md` 인계 기록 4.
+- Docker 개발 환경에서 프런트가 옛 코드를 보이면 `.next` 캐시를 지우고 재시작, 워커가 지운 코드를 실행하면 `.pyc`를 지우고 재시작(인계 기록 4의 4절).
 - 커밋 작성자는 PC와 상관없이 개인 계정 `oldcozy <young1007450@gmail.com>`(GitHub 연동 계정, 2026-11-13 사용자 결정). 저장소 로컬 설정이라 PC마다 한 번 `git config user.name oldcozy` / `git config user.email young1007450@gmail.com`. 회사 PC도 이 저장소에서 설정해야 한다(그 전 회사 PC 커밋은 회사 계정으로 남아 있음).
 - 집 PC: Windows + Docker Desktop. 호스트에 Python, Node, Codex CLI 없음(전부 컨테이너에서). GitHub는 `gh auth login` + `gh auth setup-git`으로 로그인됨. Docker Desktop 자동 시작 켬. Tailscale serve로 `https://ahn.tail3c793c.ts.net` → `localhost:3000`(휴대폰 시험).
 - 에이전트 분담(2026-11-13 사용자 결정): `.claude/agents/`의 `ui-ux`, `backend`, `ai-writing`. 메인 세션은 조정 담당(작업 나누기, 계약 정하기, 테스트·반영·커밋, 문서 갱신). 공통 규칙은 `.claude/agent-rules.md`(담당 파일만 고침, 커밋·실행 중인 앱 요청·실제 Codex 호출 금지). 에이전트가 돌 때 Claude Code를 다시 시작하면 작업이 끊긴다. 에이전트가 끝나면 묻지 않고 테스트·재시작·작업 브랜치 커밋까지 바로 반영하고, main 합치기와 푸시는 사용자에게 묻는다(사용자 결정).

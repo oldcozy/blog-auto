@@ -18,7 +18,7 @@ def get_row(session: Session, lock: bool = False) -> models.TrialSettings:
             session.add(
                 models.TrialSettings(
                     id=SETTINGS_ID,
-                    rules={},
+                    recent_prompts=[],
                 )
             )
     except IntegrityError:
@@ -26,3 +26,9 @@ def get_row(session: Session, lock: bool = False) -> models.TrialSettings:
     row = session.get(models.TrialSettings, SETTINGS_ID, with_for_update=lock, populate_existing=True)
     assert row is not None
     return row
+
+
+def remember_prompt(row: models.TrialSettings, prompt: str) -> None:
+    """최근 취향 문구 맨 앞에 넣는다(같은 문구는 앞으로 옮김, 최대 MAX_RECENT_PROMPTS개)."""
+    current = [p for p in (row.recent_prompts or []) if isinstance(p, str) and p != prompt]
+    row.recent_prompts = [prompt, *current][: models.MAX_RECENT_PROMPTS]

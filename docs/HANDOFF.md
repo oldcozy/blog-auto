@@ -251,3 +251,63 @@ Docker와 네이버 로그인 없이 가능한 것(회사 PC에서도 가능):
 - 카드뉴스: 스크린샷 검은 띠 자동 자르기, 가게 4곳 마무리 카드 샘플, 빈 목록의 "글 골라서 카드뉴스 만들기" 버튼 정리(제안만).
 - 사용성 점검 묶음 E, 본인 글 문체 샘플 받기, 서버 노트북 배포와 도메인(`docs/INFRA.md`).
 - 하지 않기로 한 것: 피클 AI 등 제3자 에이전트로 네이버 자동 발행(계정 위험, 결정사항 위배), 인스타 비공식 로그인 자동화.
+
+---
+
+# 인계 기록 4 (2026-11-16, 회사 PC 세션: 체험단 기능)
+
+집 PC의 Claude가 이어받도록 남긴다. 브랜치는 **`trials`**(main에 아직 안 합침). 되살리기용 태그 **`trials-before-ai-pick`**(26928b9).
+
+## 1. 만든 것: 체험단 탭 (무신사)
+
+최종 흐름(사용자 결정):
+1. **AI가 고르기**: 취향 문구(매번 수정, 최근 문구 불러오기)와 최대 후보 수를 적고 [Aside에게 고르게 하기] → Aside가 무신사 체험단 목록을 훑어 **신청 없이** 후보만 돌려줌 → "AI 후보" 탭에 고른 이유·옵션 표시. 이미 신청·선정 이후·후보에서 뺀 상품은 제외(명령에 번호 목록 전달 + 앱에서 한 번 더 거름).
+2. **확인 후 실제 신청**: 후보를 100개 단위로 선택·제외·옵션 수정 → 동의 체크 → [실제 신청] → PC의 **연결기**(`scripts/trial_agent.py serve`)가 상품마다 `aside exec --json`으로 Aside에 신청을 맡기고 결과(JSON 한 줄)를 앱에 기록.
+3. 신청함 → 선정/미선정 → 받음 → 글 씀 관리.
+
+설정(체험단 탭 [설정]): 배송 요청사항(기본 "문앞에 놔주세요"), **필수 동의 대행**(기본 꺼짐, 켜면 개인정보 수집·이용/제3자 제공/패널티 정책/0원 명시 결제만 체크, 선택 동의·실금액·결제수단·목록 밖 동의는 멈춤), 상품 사이 무작위 대기(사용자 결정으로 무작위 유지).
+
+자세한 계약: `docs/tasks/trials-agent.md`(현재 기준), 지운 기능과 되살리는 방법: `docs/tasks/trials-removed.md`, 옛 계약: `trials.md`, `trials-2.md`.
+
+## 2. 거쳐 온 결정 (다시 제안하지 말 것)
+- **카카오 선물하기 체험단은 하지 않는다.** PC 접속을 카카오가 막아 두었고(모바일 전용), 우회는 계정 제재 위험.
+- **우리 서버는 무신사를 직접 읽지 않는다**(robots.txt가 수집 금지). 목록 읽기와 클릭은 사용자 브라우저(Aside)에서만.
+- 무신사 체험단 페이지에는 자동화 감지가 켜져 있다(`isAutomationGuardEnabled`, `/preuser/api/v1/automation-signals`, 관찰 모드, 블랙리스트 엔드포인트 존재). 사용자가 위험을 알고 자기 계정으로 쓰기로 결정. **감지 회피 장치는 넣지 않는다**(무작위 대기만 사용자 결정으로 유지).
+- 실행 주체: Codex 워커(Orca + computer-use) → **Aside CLI**로 교체. Codex 방식은 화면 캡처·좌표 계산이라 느리고 다중 모니터 좌표 오류가 반복됐다. Aside는 로그인 확인 시험이 6초.
+- 북마크 가져오기·규칙 분류·차례로 신청·Codex 실행·옛 Aside 지시문 복사·자동 갱신은 지웠다(되살리기는 `trials-removed.md`).
+- 역할 분담(사용자 결정): 코드 수정은 Claude(+서브에이전트), Codex에는 맡기지 않는다.
+
+## 3. 집 PC에서 똑같이 쓰는 순서
+1. 코드: `git fetch` → `git checkout trials` (main에 합쳤다면 main). `git config user.name oldcozy`, `git config user.email young1007450@gmail.com` 확인.
+2. `.env`에 추가(값은 회사 PC와 달라도 됨, 커밋 금지):
+   - `TRIAL_AGENT_TOKEN=` 32바이트 이상 무작위(`python -c "import secrets;print(secrets.token_hex(32))"`)
+   - `TRIAL_AGENT_API_BASE=http://127.0.0.1:8000`
+   - (선택) `TRIAL_AGENT_ASIDE=`(aside.exe 경로, 비우면 PATH → `%LOCALAPPDATA%\Aside\CLI\current\aside.exe`), `TRIAL_AGENT_ASIDE_PROFILE=`(브라우저 프로필 id)
+3. `docker compose up -d --build` → 마이그레이션이 0020까지 자동 적용. 확인: `docker compose exec -T postgres psql -U blog -d blog -tc "select version_num from alembic_version"`.
+4. **Aside 설치**(Windows) → 첫 설정에서 Chrome 데이터 가져오기와 비밀번호 가져오기는 **Skip** → AI 구독은 **Claude** 연결 → **Set up Aside CLI** 실행(사용자 PATH에 `%LOCALAPPDATA%\Aside\CLI\current` 추가됨, 새 터미널부터 인식) → 기본 브라우저 지정·사용 통계는 꺼도 됨 → **Aside 브라우저에서 무신사 로그인**.
+5. 확인: `aside host profiles`(프로필이 connected), `aside exec --json --timeout 3m "https://www.musinsa.com/preuser/main 을 열고 로그인 상태만 확인해. 아무것도 누르지 마."` → `"outcome":"completed"`, 로그인됨.
+6. **연결기 실행**(Windows 호스트, Orca 불필요): `python scripts/trial_agent.py serve`. 표준 라이브러리만 쓴다. **집 PC는 호스트에 Python이 없으므로 Python 3.12를 설치**하거나 `backend/.venv`를 만든다. 백그라운드로 두려면 PowerShell `Start-Process ... -WindowStyle Hidden -RedirectStandardOutput "$env:LOCALAPPDATA\blog-auto\trial-agent\connector.log"`. 한 PC에 하나만(로컬 잠금). 체험단 화면에 "PC 실행기 연결됨"이 보이면 정상.
+7. 체험단 화면 [설정]에서 배송 요청사항·필수 동의 대행을 다시 정한다(DB가 PC마다 따로라 설정도 따로).
+
+집 PC와 회사 PC는 Docker DB가 따로라 **체험단 기록(중복 방지 목록)도 따로**다. 같은 계정으로 양쪽에서 신청하면 앱의 중복 방지는 서로 모른다(Aside가 페이지의 "이미 신청"을 보고 거르는 것만 공통).
+
+## 4. 겪은 문제와 해결
+- **프런트가 옛 코드를 계속 보여 줌**(Docker 개발 서버가 파일 변경을 놓침, 여러 번): `docker compose exec -T frontend sh -c "rm -rf .next/* .next/.[!.]*"` → `docker compose restart frontend`.
+- **워커가 지운 코드를 계속 실행**(옛 `.pyc` 캐시): `docker compose exec -T worker sh -c "find /app/app -name '*.pyc' -delete"` → `docker compose restart worker`.
+- **연결기를 다른 Orca 대화에서 띄우면 워커 시작 실패**(Codex 방식 시절). Aside 방식은 Orca와 무관.
+- **Codex 로그인 토큰 무효화(token_revoked)**: 회사 PC에서 블로그 초안 생성이 "로그인 풀림"으로 멈춤 → 컨테이너에서 `codex logout` 후 `codex login --device-auth`. 집/회사 번갈아 로그인 때문으로 추정(미확정). 앱의 로그인 풀림 감지(`classify_failure`)는 실제 출력으로 동작 확인됨.
+- Windows의 Git Bash curl로 한글 폼 값을 보내면 깨진다 → UTF-8 파일로 `-F "x=<file"`.
+- 무신사 목록 카드는 `<a>`가 아니라 `div.gtm-impression-content[data-content-type=preuser][data-content-id]`이고 가상 스크롤이다(북마크 시절 정보, 다시 필요하면 참고).
+
+## 5. 회사 PC에 설치·설정된 것
+- WSL2 Docker(그대로), **Aside + Aside CLI**(Claude 구독 연결, 무신사 로그인), **context-mode 플러그인**(`/plugin marketplace add mksglu/context-mode` → `/plugin install context-mode@context-mode`, `ctx-doctor` 전부 PASS).
+- `.env`에 `TRIAL_AGENT_TOKEN` 등(시험용 `APP_PASSWORD=testpass123`도 그대로).
+- 연결기는 숨김 프로세스로 실행 중(PC를 끄면 꺼짐, 다시 켤 때 6번처럼 실행).
+- Orca의 끝난 대화·작업 폴더(upload-photos, auth-lock, cover-image)는 정리함.
+
+## 6. 남은 일과 확인 못 한 것
+- AI 고르기(2차 작업)의 실제 Aside 실행 결과, 실제 신청 성공(아직 실제 신청 성공 0건), 필수 동의 화면에서의 실제 동작.
+- Aside 창 최소화·화면 잠금 상태에서 동작하는지.
+- 선정/미선정을 Aside로 "내 체험단 활동/당첨 내역"에서 읽어 자동 반영(제안만).
+- `trials` 브랜치를 main에 합치고 푸시(사용자 확인 필요).
+- 루트의 커밋 안 된 `AGENTS.md`(옛 CLAUDE.md 사본) 정리.
