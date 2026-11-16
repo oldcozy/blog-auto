@@ -240,3 +240,31 @@ def test_preflight_failure_cannot_hide_an_inflight_item(client):
     job, owner = claim(client)
     agent(client, job, "next", owner)
     assert agent(client, job, "preflight-failed", {**owner, "detail": "좌표 확인 실패"}).status_code == 409
+
+
+def test_settings_consent_defaults_validation_and_snapshot_in_policy(client):
+    current = client.get("/api/trials/settings").json()
+    assert current["apply_consent"] is False and current["delivery_request"] == "문앞에 놔주세요"
+    assert client.put("/api/trials/settings", json={"delivery_request": "   "}).status_code == 422
+    assert client.put("/api/trials/settings", json={"delivery_request": "가" * 101}).status_code == 422
+    saved = client.put("/api/trials/settings", json={"apply_consent": True, "delivery_request": " 경비실에 맡겨 주세요 "})
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["apply_consent"] is True and saved.json()["delivery_request"] == "경비실에 맡겨 주세요"
+    body = ready(client, 1)
+    created = client.post("/api/trials/executions", json=body).json()
+    assert created["apply_consent"] is True and created["delivery_request"] == "경비실에 맡겨 주세요"
+    # 작업 생성 뒤 설정을 바꿔도 이미 만든 작업의 값은 그대로다.
+    client.put("/api/trials/settings", json={"apply_consent": False, "delivery_request": "문앞에 놔주세요"})
+    job, owner = claim(client)
+    result = agent(client, job, "next", owner).json()
+    assert result["item"]["trial_id"] == body["ids"][0]
+    assert result["policy"] == {"apply_consent": True, "delivery_request": "경비실에 맡겨 주세요"}
+    assert "claim_token" not in result["policy"]
+
+
+def test_policy_defaults_to_consent_off(client):
+    body = ready(client, 1)
+    assert client.post("/api/trials/executions", json=body).status_code == 201
+    job, owner = claim(client)
+    result = agent(client, job, "next", owner).json()
+    assert result["policy"] == {"apply_consent": False, "delivery_request": "문앞에 놔주세요"}

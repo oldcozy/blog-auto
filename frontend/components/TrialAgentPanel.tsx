@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { trialApi, type TrialAgentStatus } from "@/lib/api";
+import { trialApi, type TrialAgentStatus, type TrialSettings } from "@/lib/api";
 
 const LABELS: Record<string, string> = {
   queued: "PC 전달 대기", starting: "전용 에이전트 시작 대기", running: "신청 진행 중", needs_review: "확인 필요 · 중단됨",
@@ -14,10 +14,12 @@ type Props = {
   ids: number[];
   beforeStart: () => Promise<void>;
   onChanged: () => void;
+  /** 규칙 설정의 필수 동의 대행·배송 요청사항 표시용. */
+  settings?: TrialSettings | null;
 };
 
 /** 앱의 명시적 신청 클릭만 작업으로 만든다. 서버는 대상 사이트 세션을 받지 않는다. */
-export function TrialAgentPanel({ ids, beforeStart, onChanged }: Props) {
+export function TrialAgentPanel({ ids, beforeStart, onChanged, settings }: Props) {
   const [state, setState] = useState<TrialAgentStatus | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -58,6 +60,10 @@ export function TrialAgentPanel({ ids, beforeStart, onChanged }: Props) {
   const limit = 100;
   const selectionKey = JSON.stringify(ids);
   const confirmed = confirmedFor === selectionKey;
+  // 진행 중인 작업은 만들 때 복사한 값으로 동작한다. 그 외에는 지금 설정을 보여 준다.
+  const policySource = active && job.apply_consent !== undefined ? job : settings;
+  const consentLine = policySource?.apply_consent === undefined ? ""
+    : `필수 동의 대행 ${policySource.apply_consent ? "켜짐" : "꺼짐"}${policySource.delivery_request ? ` · 배송 요청 "${policySource.delivery_request}"` : ""}${active ? " (이 작업 기준)" : " (규칙 설정에서 바꿀 수 있어요)"}`;
   const validDelay = Number.isInteger(minimum) && Number.isInteger(maximum) && minimum >= 1 && maximum >= minimum && maximum <= 300;
 
   async function start() {
@@ -109,6 +115,7 @@ export function TrialAgentPanel({ ids, beforeStart, onChanged }: Props) {
       <h2 id="trial-agent-title">에이전트가 신청</h2>
       <p className="card-sub">고른 무신사 추천 상품을 표시된 옵션으로 전용 에이전트가 신청해요. PC의 Orca와 로그인된 Chrome이 켜져 있어야 해요.</p>
       <p role="status">{state?.connected ? "PC 실행기 연결됨" : state?.enabled ? "PC 실행기 연결 안 됨" : "PC 실행기 설정 필요"}</p>
+      {consentLine && <p className="card-sub">{consentLine}</p>}
       <div className="actions">
         <label>최소 대기(초) <input type="number" min={1} max={300} value={minimum} disabled={Boolean(active) || busy} onChange={(e) => setMinimum(e.target.valueAsNumber)} /></label>
         <label>최대 대기(초) <input type="number" min={minimum || 1} max={300} value={maximum} disabled={Boolean(active) || busy} onChange={(e) => setMaximum(e.target.valueAsNumber)} /></label>

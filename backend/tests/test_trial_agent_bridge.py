@@ -130,3 +130,16 @@ def test_prompt_uses_verified_click_path_and_authorized_free_option(tmp_path):
     assert text.index("무해한 입력으로 클릭을 확인") < text.index(" next --job ")
     for required in ("후보 창이 정확히 하나", "--hwnd", " guard --job", " preflight-ok --job", "모니터 목록(위치·해상도·배율)"):
         assert required in text
+
+
+def test_prompt_limits_consent_to_required_items_and_policy(tmp_path):
+    text = bridge.instruction(JOB, tmp_path / "trial_agent.py", tmp_path / "python.exe", tmp_path / ".env", tmp_path)
+    for required in ("policy.delivery_request", "policy.apply_consent가 true일 때만", "개인정보 제3자 제공",
+                     "0원으로 명시된", "선택 동의(마케팅·광고·알림·이벤트 수신 등)는 체크하지", "전체 동의",
+                     "0원이 아닌 금액", "결제 수단 등록·변경", "금액을 확인할 수 없는 결제 동의",
+                     "동의: 체크한 항목 이름들", "앱 설정에서 '필수 동의 대행'을 켜면 진행할 수 있어요",
+                     "비슷한 문구를 고르거나", "선물하기", "주소/연락처 변경"):
+        assert required in text
+    assert "클릭 전마다" not in text
+    for required in ("작업 시작 때와", "클릭마다 그 직전에 아래 guard", "스크린샷 1장으로", "새 스크린샷을 얻고"):
+        assert required in text

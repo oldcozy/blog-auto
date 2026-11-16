@@ -313,6 +313,7 @@ class Trial(Base):
 
 
 DEFAULT_TRIAL_REFRESH_MINUTES = 60
+DEFAULT_DELIVERY_REQUEST = "문앞에 놔주세요"
 MIN_TRIAL_REFRESH_MINUTES = 30
 
 
@@ -331,6 +332,11 @@ class TrialSettings(Base):
     last_refresh_error: Mapped[str] = mapped_column(Text, default="", server_default="")
     # 분류·옵션 규칙(docs/tasks/trials-2.md). 형식 검증은 app/trials/schemas.py의 TrialRules
     rules: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
+    # 에이전트 신청 시 필수 동의 대행(사용자가 켬, 기본 꺼짐)과 배송 요청사항(docs/tasks/trials-agent.md)
+    apply_consent: Mapped[bool] = mapped_column(Boolean, default=False, server_default=sa_false())
+    delivery_request: Mapped[str] = mapped_column(
+        String(100), default=DEFAULT_DELIVERY_REQUEST, server_default=DEFAULT_DELIVERY_REQUEST
+    )
 
 
 class TrialExecution(Base):
@@ -343,6 +349,9 @@ class TrialExecution(Base):
     items: Mapped[list[dict]] = mapped_column(JSON)
     delay_min_seconds: Mapped[int] = mapped_column(default=5, server_default="5")
     delay_max_seconds: Mapped[int] = mapped_column(default=10, server_default="10")
+    # 작업 생성 시 설정값 스냅숏. 이후 설정을 바꿔도 이 작업에는 적용하지 않는다.
+    apply_consent: Mapped[bool] = mapped_column(Boolean, default=False, server_default=sa_false())
+    delivery_request: Mapped[str] = mapped_column(String(100), default="", server_default="")
     cancel_requested: Mapped[bool] = mapped_column(Boolean, default=False)
     message: Mapped[str] = mapped_column(Text, default="")
     # claim 후 실행기 인증값. API 응답이나 로그에 포함하지 않는다.

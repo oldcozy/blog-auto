@@ -50,3 +50,26 @@ def test_legacy_pending_job_upgrade_pause_cancel_and_downgrade(tmp_path):
             assert connection.execute(text("select status from trial_executions where id=:id"), {"id": job_id}).scalar_one() == "cancelled"
     finally:
         engine.dispose()
+
+
+def test_consent_columns_default_off_for_existing_rows_and_downgrade(tmp_path):
+    engine = create_engine("sqlite:///" + str(tmp_path / "consent.db"))
+    try:
+        migrate(engine, "0017")
+        now = datetime.now(timezone.utc)
+        with engine.begin() as connection:
+            connection.execute(text("INSERT INTO trial_settings (id, default_options) VALUES (1, '사이즈 M')"))
+            jobs = Table("trial_executions", MetaData(), autoload_with=connection)
+            connection.execute(jobs.insert(), dict(id="d" * 32, active_slot=None, status="completed", items=[],
+                cancel_requested=False, message="", claim_token="", version=1,
+                delay_min_seconds=5, delay_max_seconds=10, created_at=now, updated_at=now))
+        migrate(engine, "0018")
+        with engine.connect() as connection:
+            assert tuple(connection.execute(text("select apply_consent, delivery_request from trial_settings")).one()) == (0, "문앞에 놔주세요")
+            assert tuple(connection.execute(text("select apply_consent, delivery_request from trial_executions")).one()) == (0, "")
+        migrate(engine, "0017", downgrade=True)
+        for table in ("trial_settings", "trial_executions"):
+            names = {c["name"] for c in inspect(engine).get_columns(table)}
+            assert "apply_consent" not in names and "delivery_request" not in names
+    finally:
+        engine.dispose()

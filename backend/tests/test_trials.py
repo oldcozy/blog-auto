@@ -272,6 +272,7 @@ def test_settings_defaults_and_update(client):
     assert data == {
         "default_options": "", "auto_refresh": False, "refresh_minutes": 60,
         "last_refreshed_at": None, "last_refresh_error": "",
+        "apply_consent": False, "delivery_request": "문앞에 놔주세요",
         "rules": {
             "sizes": {"top": [], "bottom": [], "shoes": []}, "colors": [], "include_keywords": [],
             "exclude_keywords": [], "like_brands": [], "exclude_brands": [], "exclude_categories": [],

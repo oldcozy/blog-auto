@@ -656,6 +656,10 @@ export type TrialSettings = {
   last_refreshed_at: string | null;
   last_refresh_error: string;
   rules?: unknown; // 2차 이전 서버에는 없다. 쓰기 전에 normalizeTrialRules로 맞춘다
+  /** 에이전트가 신청할 때 필수 동의 대행(기본 꺼짐). 0018 이전 서버에는 없다. */
+  apply_consent?: boolean;
+  /** 배송 요청사항 선택 칸에서 고를 문구(1~100자, 기본 "문앞에 놔주세요"). */
+  delivery_request?: string;
 };
 
 /** 자동 갱신 주기 최솟값(분). */
@@ -696,6 +700,8 @@ export const trialApi = {
     auto_refresh?: boolean;
     refresh_minutes?: number;
     rules?: TrialRules;
+    apply_consent?: boolean;
+    delivery_request?: string;
   }) =>
     request<TrialSettings>("/trials/settings", json("PUT", changes)),
   /** 자동 갱신 출처를 지금 한 번 돌린다. 출처가 없으면 added=0과 error 문구. */
@@ -710,6 +716,9 @@ export type TrialExecution = {
   updated_at: string;
   delay_min_seconds: number;
   delay_max_seconds: number;
+  /** 작업을 만들 때 설정에서 복사한 값. 0018 이전 서버에는 없다. */
+  apply_consent?: boolean;
+  delivery_request?: string;
   items: { trial_id: number; title: string; option: string; status: string; detail: string; evidence: string }[];
 };
 export type TrialAgentStatus = { enabled: boolean; connected: boolean; execution: TrialExecution | null; max_items: number };

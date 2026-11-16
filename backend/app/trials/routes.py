@@ -228,6 +228,10 @@ def put_settings(data: TrialSettingsIn, session: Session = Depends(get_session))
         row.auto_refresh = data.auto_refresh
     if data.refresh_minutes is not None:
         row.refresh_minutes = data.refresh_minutes
+    if data.apply_consent is not None:
+        row.apply_consent = data.apply_consent
+    if data.delivery_request is not None:
+        row.delivery_request = data.delivery_request
     session.commit()
     return row
 

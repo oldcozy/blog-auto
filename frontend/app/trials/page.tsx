@@ -285,7 +285,7 @@ export default function TrialsPage() {
       )}
 
       {error && <p className="notice error">{error}</p>}
-      {!unsupported && <TrialAgentPanel ids={selectedIds} beforeStart={waitForOptions} onChanged={load} />}
+      {!unsupported && <TrialAgentPanel ids={selectedIds} beforeStart={waitForOptions} onChanged={load} settings={settings} />}
       {skipped && (
         <div className="notice notice-row" role="status">
           <p>&apos;{skipped.trial.title}&apos;을(를) 관심 없음으로 뺐어요.</p>

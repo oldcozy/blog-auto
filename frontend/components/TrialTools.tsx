@@ -303,6 +303,16 @@ const LIST_FIELDS: { key: ListKey; label: string; hint: string; placeholder: str
   { key: "exclude_brands", label: "제외 브랜드", hint: "이 브랜드는 제외해요", placeholder: "예: OO브랜드" },
 ];
 
+const DEFAULT_DELIVERY_REQUEST = "문앞에 놔주세요";
+
+/** 필수 동의 대행을 켰을 때 에이전트가 체크하는 항목(scripts/trial_agent.py 지시문과 같게 유지). */
+const CONSENT_ITEMS = [
+  "개인정보 수집·이용",
+  "개인정보 제3자 제공",
+  "패널티(불이익) 정책·유의사항",
+  "금액이 0원으로 적힌 결제·자동 결제 동의",
+];
+
 function SettingsForm({
   settings,
   onSaved,
@@ -329,6 +339,9 @@ function SettingsForm({
   const [defaultOptions, setDefaultOptions] = useState(settings.default_options);
   const [autoRefresh, setAutoRefresh] = useState(settings.auto_refresh);
   const [minutes, setMinutes] = useState(Math.max(TRIAL_REFRESH_MIN, settings.refresh_minutes));
+  const consentSupported = settings.apply_consent !== undefined;
+  const [applyConsent, setApplyConsent] = useState(settings.apply_consent ?? false);
+  const [deliveryRequest, setDeliveryRequest] = useState(settings.delivery_request ?? DEFAULT_DELIVERY_REQUEST);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
@@ -361,9 +374,16 @@ function SettingsForm({
       exclude_brands: splitList(lists.exclude_brands),
       exclude_categories: CATEGORY_ORDER.filter((c) => excluded.has(c)),
     };
+    const delivery = deliveryRequest.trim();
+    if (consentSupported && !delivery) {
+      setError("배송 요청사항을 적어 주세요");
+      setBusy(false);
+      return;
+    }
     try {
       const result = await trialApi.saveTrialSettings({
         default_options: defaultOptions.trim(),
+        ...(consentSupported ? { apply_consent: applyConsent, delivery_request: delivery } : {}),
         ...(rulesSupported ? { rules } : {}),
         ...(SHOW_AUTO_REFRESH ? { auto_refresh: autoRefresh, refresh_minutes: minutes } : {}),
       });
@@ -462,6 +482,49 @@ function SettingsForm({
           disabled={busy}
         />
       </details>
+
+      {consentSupported && (
+        <fieldset className={styles.ruleGroup} disabled={busy}>
+          <legend>에이전트 신청</legend>
+          <label htmlFor="trial-delivery-request">
+            배송 요청사항
+            <span className="hint">신청 화면의 배송 요청 목록에서 이 문구와 같은 항목을 골라요. 같은 항목이 없으면 멈춰요</span>
+          </label>
+          <input
+            id="trial-delivery-request"
+            type="text"
+            value={deliveryRequest}
+            maxLength={100}
+            placeholder={DEFAULT_DELIVERY_REQUEST}
+            onChange={(e) => setDeliveryRequest(e.target.value)}
+          />
+          <label className={styles.settingRow} htmlFor="trial-apply-consent">
+            <input
+              id="trial-apply-consent"
+              type="checkbox"
+              checked={applyConsent}
+              onChange={(e) => setApplyConsent(e.target.checked)}
+            />
+            신청 시 필수 동의 대행
+          </label>
+          <p className="hint" style={{ margin: "2px 0 0 28px" }}>
+            켜면 에이전트가 신청 화면의 <strong>필수</strong> 동의 중 아래 항목만 체크해요. 마케팅·광고·알림 같은 선택 동의는 체크하지 않아요.
+          </p>
+          <ul className="hint" style={{ margin: "4px 0 0 28px", paddingLeft: 18 }}>
+            {CONSENT_ITEMS.map((item) => (
+              <li key={item}>{item}</li>
+            ))}
+          </ul>
+          <p className="hint" style={{ margin: "4px 0 0 28px" }}>
+            0원이 아닌 금액, 결제 수단 등록·변경, 목록에 없는 필수 동의가 나오면 체크하지 않고 멈춰요. 꺼 두면 필수 동의가 나올 때 멈춰요.
+          </p>
+          {applyConsent && (
+            <p className="notice warn" style={{ marginTop: 8 }}>
+              선정 후 후기를 기한 안에 쓰지 않으면 패널티·비용 청구가 있을 수 있어요. 처음 한 번은 무신사에서 패널티 정책을 직접 읽어 보세요.
+            </p>
+          )}
+        </fieldset>
+      )}
 
       {SHOW_AUTO_REFRESH && (
         <>

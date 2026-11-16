@@ -18,6 +18,7 @@ from app import models
 from app.config import get_settings
 from app.db import get_session
 from app.trials import rules
+from app.trials import settings as trial_settings
 from app.trials.schemas import _utc
 
 logger = logging.getLogger("app")
@@ -79,10 +80,16 @@ def output(job):
         "id": job.id, "status": job.status, "items": job.items,
         "cancel_requested": job.cancel_requested, "message": job.message,
         "delay_min_seconds": job.delay_min_seconds, "delay_max_seconds": job.delay_max_seconds,
+        "apply_consent": job.apply_consent, "delivery_request": job.delivery_request,
         "claimed_at": _utc(job.claimed_at).isoformat() if job.claimed_at else None,
         "started_at": _utc(job.started_at).isoformat() if job.started_at else None,
         "created_at": _utc(job.created_at).isoformat(), "updated_at": _utc(job.updated_at).isoformat(),
     }
+
+
+def policy(job):
+    """에이전트에 항목과 함께 넘기는 사용자 설정 스냅숏(지시가 아닌 데이터)."""
+    return {"apply_consent": bool(job.apply_consent), "delivery_request": job.delivery_request or ""}
 
 
 def get_job(session, job_id, lock=False):
@@ -176,8 +183,10 @@ def start(data: StartInput, session: Session = Depends(get_session)):
         items.append({"trial_id": trial.id, "title": trial.title, "url": trial.url,
                       "option": plan.text, "previous_status": trial.status,
                       "status": "pending", "detail": "", "evidence": ""})
+    setting = trial_settings.get_row(session)
     job = models.TrialExecution(id=data.request_id, active_slot=1, items=items, status="queued",
-                                delay_min_seconds=data.delay_min_seconds, delay_max_seconds=data.delay_max_seconds)
+                                delay_min_seconds=data.delay_min_seconds, delay_max_seconds=data.delay_max_seconds,
+                                apply_consent=setting.apply_consent, delivery_request=setting.delivery_request)
     session.add(job)
     try:
         session.commit()
@@ -248,13 +257,13 @@ def claim(session: Session = Depends(get_session)):
 def next_item(job_id: str, data: OwnedInput, session: Session = Depends(get_session)):
     job = owned_job(session, job_id, data.claim_token)
     if job.status not in ("starting", "running"):
-        return {"item": None, "execution": output(job)}
+        return {"item": None, "execution": output(job), "policy": policy(job)}
     if any(i["status"] == "running" for i in job.items):
         raise HTTPException(409, "이전 상품 결과가 미확인이에요. 재신청하지 말고 결과를 기록해 주세요")
     if job.cancel_requested:
         close(job, "cancelled", "중단했어요")
         commit(session)
-        return {"item": None, "execution": output(job)}
+        return {"item": None, "execution": output(job), "policy": policy(job)}
     items = [dict(i) for i in job.items]
     item = next((i for i in items if i["status"] == "pending"), None)
     if item is None:
@@ -276,7 +285,7 @@ def next_item(job_id: str, data: OwnedInput, session: Session = Depends(get_sess
             trial.status = "applying"
     job.items = items
     commit(session)
-    return {"item": item, "execution": output(job)}
+    return {"item": item, "execution": output(job), "policy": policy(job)}
 
 
 @agent_router.post("/{job_id}/check", dependencies=[Depends(authenticate_agent)])

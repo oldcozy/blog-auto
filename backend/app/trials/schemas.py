@@ -213,6 +213,18 @@ class TrialSettingsIn(BaseModel):
     rules: TrialRules | None = None  # 보내면 통째로 바꾼다
     auto_refresh: bool | None = None
     refresh_minutes: int | None = Field(None, ge=models.MIN_TRIAL_REFRESH_MINUTES, le=7 * 24 * 60)
+    apply_consent: bool | None = None  # 에이전트 신청 시 필수 동의 대행
+    delivery_request: str | None = Field(None, max_length=100)
+
+    @field_validator("delivery_request")
+    @classmethod
+    def _delivery_request(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = " ".join(value.split())
+        if not 1 <= len(value) <= 100:
+            raise ValueError("배송 요청사항은 1~100자로 적어 주세요")
+        return value
 
 
 class TrialSettingsOut(BaseModel):
@@ -224,6 +236,8 @@ class TrialSettingsOut(BaseModel):
     refresh_minutes: int
     last_refreshed_at: datetime | None
     last_refresh_error: str
+    apply_consent: bool
+    delivery_request: str
 
     @field_validator("rules", mode="before")
     @classmethod
