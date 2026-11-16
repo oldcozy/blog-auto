@@ -748,3 +748,96 @@
   opacity: 0.5;
   cursor: default;
 }
+
+/* 멈춘 신청 이어서 하기 */
+.resumeBox {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--canvas);
+}
+
+.resumeBox > p {
+  margin: 0 0 6px;
+}
+
+.resumeSummary {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 14px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.resumeSummary li + li {
+  margin-top: 2px;
+}
+
+.retryList {
+  max-height: 50vh;
+  margin: 8px 0 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+  border-top: 1px solid var(--border);
+}
+
+.retryList > li {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.retryRow,
+.resumeAgree {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 1.5;
+  cursor: pointer;
+}
+
+.retryRow input[type="checkbox"],
+.resumeAgree input[type="checkbox"] {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin: 1px 0 0;
+  accent-color: var(--accent);
+}
+
+.retryText {
+  min-width: 0;
+  flex: 1;
+}
+
+.retryTitle {
+  display: block;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.retryDetail {
+  display: block;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.retryWarn {
+  display: block;
+  margin-top: 2px;
+  color: var(--warn-text);
+  font-size: 13px;
+}
+
+.resumeAgree {
+  margin-top: 12px;
+  font-weight: 700;
+}

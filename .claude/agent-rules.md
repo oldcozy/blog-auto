@@ -13,7 +13,7 @@
 백엔드 테스트(일회용 컨테이너, SQLite + fake 제공자):
 
 ```
-MSYS_NO_PATHCONV=1 docker compose run --rm --no-deps -v "D:/dev/blog-auto/backend:/app" backend sh -c "pip install -q -r requirements-dev.txt >/dev/null 2>&1; python -m pytest -q"
+MSYS_NO_PATHCONV=1 docker compose run --rm --no-deps -v "D:/dev/blog-auto/backend:/app" -v "D:/dev/blog-auto/scripts:/scripts" backend sh -c "pip install -q -r requirements-dev.txt >/dev/null 2>&1; python -m pytest -q"
 ```
 
 프런트 타입 검사: `docker compose exec -T frontend npx tsc --noEmit`

@@ -729,6 +729,12 @@ export const trialApi = {
   startAgent: (body: { ids: number[]; request_id: string; delay_min_seconds: number; delay_max_seconds: number; pilot_confirmed: boolean }) =>
     request<TrialExecution>("/trials/executions", json("POST", body)),
   cancelAgent: (id: string) => request<TrialExecution>(`/trials/executions/${id}/cancel`, json("POST", {})),
+  /**
+   * 멈춘 작업의 남은 상품(pending)과 다시 시도로 고른 항목(retry_ids)으로 새 작업을 만든다.
+   * 설정(동의 대행·배송·옵션 기준)은 지금 값, 대기 시간은 예전 작업 값. 확인 필요 작업은 서버가 먼저 닫는다.
+   */
+  resumeExecution: (jobId: string, body: { request_id: string; retry_ids: number[]; pilot_confirmed: boolean }) =>
+    request<TrialExecution>(`/trials/executions/${jobId}/resume`, json("POST", body)),
   /** AI 고르기: Aside가 취향 문구로 후보를 고른다(신청하지 않음). 진행 중이면 409, PC 연결이 없으면 503. */
   startPick: (body: { prompt: string; max_count: number }) => request<TrialPick>("/trials/picks", json("POST", body)),
   pickState: () => request<TrialPickState>("/trials/picks/current", { cache: "no-store" }),
@@ -767,7 +773,14 @@ export type TrialExecution = {
   apply_consent?: boolean;
   delivery_request?: string;
   items: { trial_id: number; title: string; option: string; status: string; detail: string; evidence: string }[];
+  /** 아직 신청하지 않은(pending) 항목 수. 예전 서버에는 없다(undefined). */
+  remaining?: number;
+  /** 다시 시도할 수 있는 항목(결과 미확인·접근 제한·실패). 예전 서버에는 없다(undefined). */
+  retryable?: TrialRetryable[];
 };
+export type TrialRetryable = { trial_id: number; title: string; status: "unknown" | "blocked" | "failed"; detail: string };
+/** 남은 상품을 이어서 신청할 수 있는 작업 상태. */
+export const RESUMABLE_STATUSES: TrialExecution["status"][] = ["needs_review", "cancelled", "completed", "preflight_failed"];
 export type TrialAgentStatus = { enabled: boolean; connected: boolean; execution: TrialExecution | null; max_items: number };
 
 /* ───────── 계정 ───────── */

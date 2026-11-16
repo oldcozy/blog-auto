@@ -83,9 +83,19 @@ def expire_unstarted(session):
         commit(session)
 
 
+RETRYABLE = ("unknown", "blocked", "failed")  # 사용자가 "다시 시도"로 골라 이어서 할 수 있는 항목 결과
+RESUMABLE = ("needs_review", "cancelled", "completed", "preflight_failed")
+APPLICABLE = ("new", "planned", "failed")  # 신청할 수 있는 상품 상태
+
+
 def output(job):
+    items = job.items or []
     return {
         "id": job.id, "status": job.status, "items": job.items,
+        # 이어서 하기(resume)용: 아직 안 한 상품 수와 다시 시도할 수 있는 상품
+        "remaining": sum(1 for i in items if i.get("status") == "pending"),
+        "retryable": [{"trial_id": i.get("trial_id"), "title": i.get("title", ""), "status": i.get("status"),
+                       "detail": i.get("detail", "")} for i in items if i.get("status") in RETRYABLE],
         "cancel_requested": job.cancel_requested, "message": job.message,
         "delay_min_seconds": job.delay_min_seconds, "delay_max_seconds": job.delay_max_seconds,
         "apply_consent": job.apply_consent, "delivery_request": job.delivery_request,
@@ -140,6 +150,61 @@ def option_of(trial):
 
 def close(job, status, message):
     job.status, job.active_slot, job.message = status, None, message
+
+
+def close_reviewed(job, message):
+    """확인 필요(needs_review) 작업을 닫는다. 결과를 모르는 실행 중 항목은 unknown으로 남긴다."""
+    job.cancel_requested = True
+    job.items = [{**i, "status": "unknown"} if i["status"] == "running" else dict(i) for i in job.items]
+    close(job, "cancelled", message)
+
+
+def can_apply(trial):
+    """신청 전이고 마감 전인 무신사 체험단인지."""
+    expired = trial.apply_end is not None and _utc(trial.apply_end) <= now()
+    return trial.status in APPLICABLE and not expired and bool(SUPPORTED_URL.fullmatch(trial.url or ""))
+
+
+def check_can_start(session, user, exclude_job_id=None):
+    """새 신청 작업을 만들 수 있는지(start·resume 공통). 지금 설정 행과 옵션 고르는 기준을 돌려준다."""
+    expire_unstarted(session)
+    if not user.aside_profile:
+        raise HTTPException(409, NO_PROFILE)
+    if not online(session):
+        raise HTTPException(503, "PC 실행기가 연결되지 않았어요. PC에서 실행기를 먼저 켜 주세요")
+    active = select(models.TrialExecution.id).where(
+        models.TrialExecution.owner_id == user.id, models.TrialExecution.active_slot == 1)
+    if exclude_job_id is not None:
+        active = active.where(models.TrialExecution.id != exclude_job_id)
+    if session.scalars(active).first():
+        raise HTTPException(409, "진행 중이거나 확인이 필요한 신청 작업이 있어요")
+    setting = trial_settings.get_row(session, user.id)
+    return setting, (setting.option_criteria or "").strip()
+
+
+def new_item(trial, criteria):
+    """작업 항목 하나. 옵션도 기준도 없으면 422."""
+    option = option_of(trial)
+    if not option and not criteria:  # 옵션 고르는 기준이 있으면 빈 옵션은 기준으로 판단(사용자 결정)
+        raise HTTPException(422, f"#{trial.id} {trial.title}: 고를 옵션이나 옵션 고르는 기준을 적어야 신청할 수 있어요")
+    return {"trial_id": trial.id, "title": trial.title, "url": trial.url,
+            "option": option, "previous_status": trial.status,
+            "status": "pending", "detail": "", "evidence": ""}
+
+
+def add_job(session, job_id, user, items, setting, criteria, delay_min, delay_max, message=""):
+    job = models.TrialExecution(id=job_id, owner_id=user.id, active_slot=1, items=items, status="queued",
+                                delay_min_seconds=delay_min, delay_max_seconds=delay_max,
+                                apply_consent=setting.apply_consent, delivery_request=setting.delivery_request,
+                                option_criteria=criteria, message=message)
+    session.add(job)
+    try:
+        session.commit()
+    except IntegrityError:
+        session.rollback()
+        raise HTTPException(409, "다른 신청 요청과 겹쳤어요. 진행 상태를 확인해 주세요") from None
+    logger.info("trial execution queued", extra={"job_id": job.id, "stage": "queued"})
+    return job
 
 
 class StartInput(BaseModel):
@@ -209,42 +274,81 @@ def start(data: StartInput, session: Session = Depends(get_session), user: model
         return output(existing)
     if not data.pilot_confirmed:
         raise HTTPException(422, "실제 신청 대상과 옵션을 확인하고 동의해 주세요")
-    expire_unstarted(session)
-    if not user.aside_profile:
-        raise HTTPException(409, NO_PROFILE)
-    if not online(session):
-        raise HTTPException(503, "PC 실행기가 연결되지 않았어요. PC에서 실행기를 먼저 켜 주세요")
-    if session.scalars(select(models.TrialExecution.id).where(
-        models.TrialExecution.owner_id == user.id, models.TrialExecution.active_slot == 1,
-    )).first():
-        raise HTTPException(409, "진행 중이거나 확인이 필요한 신청 작업이 있어요")
-    setting = trial_settings.get_row(session, user.id)
-    criteria = (setting.option_criteria or "").strip()
+    setting, criteria = check_can_start(session, user)
     items = []
     for trial_id in data.ids:
         trial = session.get(models.Trial, trial_id, with_for_update=True)
         if trial is None or trial.owner_id != user.id:
             raise HTTPException(404, f"#{trial_id} 상품이 없어요")
-        option = option_of(trial)
-        if not option and not criteria:  # 옵션 고르는 기준이 있으면 빈 옵션은 기준으로 판단(사용자 결정)
-            raise HTTPException(422, f"#{trial_id} {trial.title}: 고를 옵션이나 옵션 고르는 기준을 적어야 신청할 수 있어요")
-        expired = trial.apply_end is not None and _utc(trial.apply_end) <= now()
-        if trial.status not in ("new", "planned", "failed") or expired or not SUPPORTED_URL.fullmatch(trial.url):
+        item = new_item(trial, criteria)
+        if not can_apply(trial):
             raise HTTPException(422, f"#{trial_id}: 신청 전이고 마감 전인 무신사 체험단만 실행할 수 있어요")
-        items.append({"trial_id": trial.id, "title": trial.title, "url": trial.url,
-                      "option": option, "previous_status": trial.status,
-                      "status": "pending", "detail": "", "evidence": ""})
-    job = models.TrialExecution(id=data.request_id, owner_id=user.id, active_slot=1, items=items, status="queued",
-                                delay_min_seconds=data.delay_min_seconds, delay_max_seconds=data.delay_max_seconds,
-                                apply_consent=setting.apply_consent, delivery_request=setting.delivery_request,
-                                option_criteria=criteria)
-    session.add(job)
-    try:
-        session.commit()
-    except IntegrityError:
-        session.rollback()
-        raise HTTPException(409, "다른 신청 요청과 겹쳤어요. 진행 상태를 확인해 주세요") from None
-    logger.info("trial execution queued", extra={"job_id": job.id, "stage": "queued"})
+        items.append(item)
+    job = add_job(session, data.request_id, user, items, setting, criteria,
+                  data.delay_min_seconds, data.delay_max_seconds)
+    return output(job)
+
+
+class ResumeInput(BaseModel):
+    request_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+    retry_ids: list[int] = Field(default_factory=list, max_length=MAX_EXECUTION_ITEMS)
+    pilot_confirmed: bool = False
+
+    @field_validator("retry_ids")
+    @classmethod
+    def unique(cls, value):
+        return list(dict.fromkeys(value))
+
+
+@router.post("/{job_id}/resume", status_code=201)
+def resume(job_id: str, data: ResumeInput, session: Session = Depends(get_session),
+           user: models.User = Depends(current_user)):
+    """멈춘 작업의 남은 상품(pending)과 사용자가 고른 다시 시도 상품으로 새 작업을 만든다(docs/tasks/trials-resume.md).
+    설정은 지금 설정을 새로 읽고, 대기 시간은 예전 작업 값을 쓴다."""
+    existing = session.get(models.TrialExecution, data.request_id)
+    if existing:  # 응답 유실로 같은 요청을 다시 보낸 경우
+        if existing.owner_id != user.id or existing.id == job_id:
+            raise HTTPException(409, "같은 요청 번호로 다른 작업을 만들 수 없어요")
+        return output(existing)
+    if not data.pilot_confirmed:
+        raise HTTPException(422, "실제 신청 대상과 옵션을 확인하고 동의해 주세요")
+    expire_unstarted(session)
+    old = user_job(session, job_id, user, lock=True)
+    if old.status not in RESUMABLE:
+        raise HTTPException(409, "진행 중인 작업은 이어서 할 수 없어요")
+    setting, criteria = check_can_start(session, user, exclude_job_id=old.id)
+    # needs_review의 실행 중 항목은 닫을 때 unknown이 되므로 미리 그렇게 본다
+    old_items = [{**i, "status": "unknown"} if old.status == "needs_review" and i["status"] == "running" else i
+                 for i in old.items]
+    retryable = {i["trial_id"] for i in old_items if i["status"] in RETRYABLE}
+    if any(trial_id not in retryable for trial_id in data.retry_ids):
+        raise HTTPException(422, "다시 시도할 수 없는 상품이 들어 있어요")
+    retry = set(data.retry_ids)
+    items, dropped = [], 0
+    for old_item in old_items:
+        trial_id = old_item["trial_id"]
+        if old_item["status"] != "pending" and trial_id not in retry:
+            continue
+        trial = session.get(models.Trial, trial_id, with_for_update=True)
+        if trial is None or trial.owner_id != user.id:
+            dropped += 1
+            continue
+        if trial_id in retry and trial.status == "applying":
+            # 사용자가 신청되지 않았음을 확인하고 다시 시도를 고른 상품
+            trial.status = old_item.get("previous_status") or "new"
+        if not can_apply(trial):
+            dropped += 1
+            continue
+        items.append(new_item(trial, criteria))
+    if not items:
+        raise HTTPException(422, "이어서 할 상품이 없어요")
+    if old.status == "needs_review":
+        close_reviewed(old, "이어서 신청하려고 작업을 종료했어요. 결과가 불명확한 상품은 신청 확인 중으로 남겨 두었어요")
+        session.flush()  # 계정당 진행 작업 하나(active_slot) 제약: 예전 작업을 먼저 비운다
+    message = f"{dropped}개는 이미 신청·마감이라 뺐어요" if dropped else ""
+    job = add_job(session, data.request_id, user, items, setting, criteria,
+                  old.delay_min_seconds, old.delay_max_seconds, message)
+    logger.info("trial execution resumed from %s", old.id, extra={"job_id": job.id, "stage": "resume"})
     return output(job)
 
 
@@ -254,8 +358,7 @@ def cancel(job_id: str, session: Session = Depends(get_session), user: models.Us
     if job.status not in FINAL:
         job.cancel_requested = True
         if job.status == "needs_review":
-            job.items = [{**i, "status": "unknown"} if i["status"] == "running" else dict(i) for i in job.items]
-            close(job, "cancelled", "작업을 종료했어요. 결과가 불명확한 상품은 신청 확인 중으로 남겨 두었어요")
+            close_reviewed(job, "작업을 종료했어요. 결과가 불명확한 상품은 신청 확인 중으로 남겨 두었어요")
         elif any(i["status"] == "running" for i in job.items):
             job.message = "중단을 요청했어요. 이미 누른 신청은 취소되지 않으며 현재 상품 결과를 확인해야 해요"
         else:
