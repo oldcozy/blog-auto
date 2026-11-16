@@ -3,7 +3,6 @@
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { TrialApplyPanel } from "@/components/TrialApplyPanel";
 import { TrialCard } from "@/components/TrialCard";
 import { TrialSequencePanel } from "@/components/TrialSequencePanel";
 import { TrialAgentPanel } from "@/components/TrialAgentPanel";
@@ -12,14 +11,13 @@ import styles from "@/components/Trials.module.css";
 import {
   isNotFound,
   TRIAL_APPLICABLE,
-  TRIAL_APPLY_LIMIT,
   TRIAL_IMPORT_LIMIT,
   trialApi,
   type Trial,
   type TrialSettings,
   type TrialStatus,
 } from "@/lib/api";
-import { readJson, removeKey, writeJson } from "@/lib/storage";
+import { readJson, writeJson } from "@/lib/storage";
 import {
   clearSequence,
   effectiveVerdict,
@@ -29,9 +27,6 @@ import {
   writeSequence,
   type SequenceState,
 } from "@/lib/trialSequence";
-
-/** 마지막으로 만든 Aside 지시문(새로 고침해도 다시 볼 수 있게). 편의 기능이라 못 쓰면 그만이다. */
-const APPLY_KEY = "blog-auto:trials-apply";
 
 type TabId = "recommend" | "check" | "applied" | "after" | "exclude";
 
@@ -64,8 +59,6 @@ const TABS: { id: Exclude<TabId, "exclude">; label: string; empty: string }[] = 
 ];
 const EXCLUDE_EMPTY = "제외된 체험단이 없어요.";
 
-type ApplyState = { instruction: string; ids: number[]; skipped?: number };
-
 export default function TrialsPage() {
   const [trials, setTrials] = useState<Trial[] | null>(null);
   const [settings, setSettings] = useState<TrialSettings | null>(null);
@@ -74,10 +67,8 @@ export default function TrialsPage() {
   const [tab, setTab] = useState<TabId>("recommend");
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [panel, setPanel] = useState<ToolPanel>("");
-  const [applying, setApplying] = useState(false);
   const [bulkBusy, setBulkBusy] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
-  const [apply, setApply] = useState<ApplyState | null>(null);
   const [skipped, setSkipped] = useState<{ trial: Trial; previous: TrialStatus } | null>(null);
   // undefined: 아직 저장소에서 읽지 않음(이때는 저장소를 건드리지 않는다)
   const [sequence, setSequence] = useState<SequenceState | null | undefined>(undefined);
@@ -108,8 +99,6 @@ export default function TrialsPage() {
   useEffect(() => {
     const savedTab = readJson<TabId>(TRIALS_TAB_KEY);
     if (savedTab && (savedTab === "exclude" || TABS.some((t) => t.id === savedTab))) setTab(savedTab);
-    const savedApply = readJson<ApplyState>(APPLY_KEY);
-    if (savedApply?.instruction && Array.isArray(savedApply.ids)) setApply(savedApply);
     const savedSequence = readSequence();
     const finished =
       savedSequence &&
@@ -214,41 +203,6 @@ export default function TrialsPage() {
     setMoreOpen(false);
   }
 
-  async function applyWithAside() {
-    const ids = selectedIds;
-    setMoreOpen(false);
-    if (ids.length === 0 || ids.length > TRIAL_APPLY_LIMIT) return;
-    setApplying(true);
-    setError("");
-    try {
-      // 옵션 칸을 고친 직후 눌렀으면 저장이 끝난 뒤 만든다
-      await Promise.allSettled([...pendingSaves.current]);
-      const result = await trialApi.applyTrials(ids);
-      replace(result.trials);
-      if (!result.instruction.trim() || result.trials.length === 0) {
-        // 고른 것이 모두 옵션 확인이 필요하면 서버가 빈 지시문을 준다
-        setError(
-          `고른 상품 ${result.skipped_ids?.length ?? ids.length}개 모두 옵션 확인이 필요해 Aside 지시문에서 뺐어요. '확인 필요' 탭에서 옵션을 적거나 차례로 신청으로 직접 신청해 주세요.`,
-        );
-        return;
-      }
-      const state: ApplyState = {
-        instruction: result.instruction,
-        ids: result.trials.map((t) => t.id).filter((id) => !(result.skipped_ids ?? []).includes(id)),
-        skipped: result.skipped_ids?.length ?? 0,
-      };
-      setApply(state);
-      writeJson(APPLY_KEY, state);
-      setSelected(new Set());
-      setPanel("");
-      window.scrollTo({ top: 0 });
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setApplying(false);
-    }
-  }
-
   /** 고른 것 중 신청 전(new, planned)인 것을 한 번에 관심 없음으로. */
   async function skipSelected() {
     const ids = list.filter((t) => selected.has(t.id) && BEFORE_APPLY.includes(t.status)).map((t) => t.id);
@@ -265,13 +219,6 @@ export default function TrialsPage() {
     } finally {
       setBulkBusy(false);
     }
-  }
-
-  function closeApply() {
-    setApply(null);
-    removeKey(APPLY_KEY);
-    choose("applied");
-    window.scrollTo({ top: 0 });
   }
 
   async function undoSkip() {
@@ -299,25 +246,6 @@ export default function TrialsPage() {
     setSelected((current) => new Set([...current, ...selectableShown.map((t) => t.id)]));
   }
 
-  if (apply) {
-    const applyTrials = apply.ids
-      .map((id) => list.find((t) => t.id === id))
-      .filter((t): t is Trial => Boolean(t));
-    return (
-      <main>
-        <div className="page-head">
-          <h1>Aside용 지시문</h1>
-          <p className="page-lead">지시문을 Aside에 넘겨 신청하고, 끝나면 결과를 기록해요. 보조 기능이에요.</p>
-        </div>
-        {error && <p className="notice error">{error}</p>}
-        {Boolean(apply.skipped) && (
-          <p className="notice warn">옵션을 확인해야 하는 상품 {apply.skipped}개는 지시문에서 뺐어요. 차례로 신청으로 직접 신청해 주세요.</p>
-        )}
-        <TrialApplyPanel instruction={apply.instruction} trials={applyTrials} onUpdated={replace} onClose={closeApply} />
-      </main>
-    );
-  }
-
   return (
     <main>
       <div className="page-head">
@@ -340,6 +268,7 @@ export default function TrialsPage() {
             choose(tabOf(trial));
           }}
           onRefreshed={load}
+          clearableCount={list.filter((t) => ["new", "planned", "skipped"].includes(t.status)).length}
         />
       )}
 
@@ -470,7 +399,7 @@ export default function TrialsPage() {
                   <button
                     type="button"
                     className="btn"
-                    disabled={applying || bulkBusy || selected.size === 0}
+                    disabled={bulkBusy || selected.size === 0}
                     onClick={startSequence}
                   >
                     {selected.size > 0 ? `선택한 ${selected.size}개 직접 신청` : "신청할 체험단을 체크하세요"}
@@ -482,23 +411,13 @@ export default function TrialsPage() {
                       aria-haspopup="menu"
                       aria-expanded={moreOpen}
                       aria-label="다른 방법"
-                      disabled={applying || bulkBusy}
+                      disabled={bulkBusy}
                       onClick={() => setMoreOpen((open) => !open)}
                     >
                       ⋯
                     </button>
                     {moreOpen && (
                       <ul className={`${styles.menu} ${styles.dockMenu}`} role="menu">
-                        <li role="none">
-                          <button
-                            type="button"
-                            role="menuitem"
-                            disabled={selected.size === 0 || selected.size > TRIAL_APPLY_LIMIT}
-                            onClick={applyWithAside}
-                          >
-                            Aside용 지시문 복사
-                          </button>
-                        </li>
                         <li role="none">
                           <button type="button" role="menuitem" disabled={skippable === 0} onClick={skipSelected}>
                             고른 것 관심 없음으로{skippable > 0 ? `(${skippable})` : ""}
@@ -522,14 +441,8 @@ export default function TrialsPage() {
                     )}
                   </div>
                 </div>
-                {applying ? (
-                  <p className={styles.dockNote}>지시문 만드는 중…</p>
-                ) : selected.size > TRIAL_APPLY_LIMIT && moreOpen ? (
-                  <p className={`${styles.dockNote} ${styles.warn}`}>Aside 지시문은 한 번에 {TRIAL_APPLY_LIMIT}개까지예요.</p>
-                ) : (
-                  selected.size > 0 && (
-                    <p className={styles.dockNote}>첫 상품 페이지가 새 탭으로 열려요. 고를 옵션을 보며 직접 신청하세요.</p>
-                  )
+                {selected.size > 0 && (
+                  <p className={styles.dockNote}>첫 상품 페이지가 새 탭으로 열려요. 고를 옵션을 보며 직접 신청하세요.</p>
                 )}
               </div>
             </div>

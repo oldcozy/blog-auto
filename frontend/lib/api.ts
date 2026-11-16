@@ -678,6 +678,8 @@ export const trialApi = {
   applyTrials: (ids: number[]) =>
     request<{ instruction: string; trials: Trial[]; skipped_ids?: number[] }>("/trials/apply", json("POST", { ids })),
   /** 북마크릿이나 붙여넣은 링크로 여러 개를 한 번에 넣는다(1~500개). 이미 있는 것은 빈 정보만 채운다. */
+  /** 가져온 목록 비우기: 신청 전(새로 올라옴·신청 예정·관심 없음) 체험단을 모두 지운다. 신청 기록은 남는다. */
+  clearTrials: () => request<{ deleted: number; kept: number }>("/trials/clear", json("POST")),
   importTrials: (items: TrialImportItem[]) => request<TrialImportResult>("/trials/import", json("POST", { items })),
   /** 여러 개의 상태를 한 번에 바꾼다(new, planned, skipped 사이만). */
   bulkTrials: (ids: number[], status: "new" | "planned" | "skipped") =>

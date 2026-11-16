@@ -372,3 +372,21 @@ def test_apply_skips_trials_that_need_checking(client):
 
     only_check = client.post("/api/trials/apply", json={"ids": [by_title["텀블러"]]}).json()
     assert only_check == {"instruction": "", "trials": [], "skipped_ids": [by_title["텀블러"]]}
+
+
+def test_clear_removes_only_unapplied_and_allows_reimport(client):
+    """가져온 목록 비우기: 신청 전만 지우고 신청 기록은 남기며, 지운 뒤 다시 가져올 수 있다."""
+    items = [{"url": f"https://www.musinsa.com/preuser/events/{n}", "title": f"시험 니트 {n}"} for n in (881, 882, 883, 884)]
+    assert client.post("/api/trials/import", json={"items": items}).json()["added"] == 4
+    trials = {t["url"].rsplit("/", 1)[1]: t for t in client.get("/api/trials").json() if "/preuser/events/88" in t["url"]}
+    client.patch(f"/api/trials/{trials['882']['id']}", json={"status": "skipped"})
+    client.patch(f"/api/trials/{trials['883']['id']}", json={"status": "applied"})
+
+    cleared = client.post("/api/trials/clear")
+    assert cleared.status_code == 200, cleared.text
+    left = {t["url"].rsplit("/", 1)[1] for t in client.get("/api/trials?status=new,planned,skipped,applied").json() if "/preuser/events/88" in t["url"]}
+    assert left == {"883"}  # 신청함 기록만 남음
+    assert cleared.json()["deleted"] >= 3
+
+    again = client.post("/api/trials/import", json={"items": items}).json()
+    assert again["added"] == 3 and again["skipped"] + again["updated"] >= 1

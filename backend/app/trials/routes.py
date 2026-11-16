@@ -13,7 +13,7 @@ import urllib.parse
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app import models
@@ -294,6 +294,33 @@ def bulk_status(data: BulkIn, session: Session = Depends(get_session)) -> dict:
         trial.status = data.status
     session.commit()
     return {"updated": _outs(session, trials)}
+
+
+# 한꺼번에 지울 수 있는 상태: 아직 신청하지 않은 것만. 신청함·선정 이후 기록은 남긴다
+CLEARABLE = (models.TRIAL_NEW, models.TRIAL_PLANNED, models.TRIAL_SKIPPED)
+
+
+@router.post("/clear")
+def clear_unapplied(session: Session = Depends(get_session)) -> dict:
+    """가져온 목록 비우기: 신청 전(새로 올라옴·신청 예정·관심 없음) 체험단을 모두 지운다.
+
+    신청 기록(신청 중·신청함·실패·선정 이후)은 남긴다. 진행 중인 실제 신청 묶음에 들어 있는 상품도 남긴다.
+    지운 뒤 같은 목록을 다시 가져오면 새로 등록된다.
+    """
+    busy: set[int] = set()
+    for job in session.scalars(select(models.TrialExecution).where(models.TrialExecution.active_slot == 1)):
+        busy.update(int(item["trial_id"]) for item in job.items or [])
+    targets = list(session.scalars(select(models.Trial).where(models.Trial.status.in_(CLEARABLE))))
+    deleted = 0
+    for trial in targets:
+        if trial.id in busy:
+            continue
+        session.delete(trial)
+        deleted += 1
+    session.commit()
+    kept = session.scalar(select(func.count()).select_from(models.Trial)) or 0
+    logger.info("trials cleared: %d deleted", deleted, extra={"stage": "trials"})
+    return {"deleted": deleted, "kept": kept}
 
 
 @router.post("/apply", response_model=ApplyOut)

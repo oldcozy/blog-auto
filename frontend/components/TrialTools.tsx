@@ -41,10 +41,32 @@ type Props = {
   onAdded: (trial: Trial) => void;
   /** 새 항목이 생겼거나 규칙이 바뀌어 분류를 다시 받아야 할 때 목록을 다시 읽는다. */
   onRefreshed: () => void;
+  /** 지금 목록에서 지울 수 있는(신청 전) 체험단 수. 0이면 비우기 버튼을 숨긴다. */
+  clearableCount: number;
 };
 
 /** 체험단 화면 위쪽 도구: 목록 가져오기(북마크), 링크로 추가, 규칙 설정. */
-export function TrialTools({ panel, onPanel, settings, onSettings, onAdded, onRefreshed }: Props) {
+export function TrialTools({ panel, onPanel, settings, onSettings, onAdded, onRefreshed, clearableCount }: Props) {
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [clearing, setClearing] = useState(false);
+  const [clearMessage, setClearMessage] = useState("");
+
+  /** 가져온 목록 비우기: 신청 전 체험단만 지우고 신청 기록은 남긴다. 지운 뒤 다시 가져오면 새로 들어온다. */
+  async function clearList() {
+    setClearing(true);
+    setClearMessage("");
+    try {
+      const result = await trialApi.clearTrials();
+      setClearMessage(`신청 전 체험단 ${result.deleted}개를 지웠어요. 신청 기록은 그대로예요.`);
+      setConfirmClear(false);
+      onRefreshed();
+    } catch (e) {
+      setClearMessage((e as Error).message);
+    } finally {
+      setClearing(false);
+    }
+  }
+
   const [refreshing, setRefreshing] = useState(false);
   const [refreshResult, setRefreshResult] = useState<{ added: number; error: string } | null>(null);
 
@@ -84,7 +106,34 @@ export function TrialTools({ panel, onPanel, settings, onSettings, onAdded, onRe
         <button type="button" className="btn small" aria-expanded={panel === "settings"} onClick={() => toggle("settings")}>
           규칙 설정
         </button>
+        {clearableCount > 0 && (
+          <button type="button" className="btn small" disabled={clearing} onClick={() => setConfirmClear(true)}>
+            가져온 목록 비우기
+          </button>
+        )}
       </div>
+
+      {confirmClear && (
+        <div className="confirm" role="alert">
+          <p>
+            신청 전 체험단 {clearableCount}개(추천·확인 필요·제외)를 지울까요? 신청함·선정 이후 기록과 지금 신청 중인 상품은 남아요.
+            지운 뒤 &apos;목록 가져오기&apos;로 다시 가져오면 새로 들어와요.
+          </p>
+          <div className="actions">
+            <button type="button" className="btn danger solid grow" disabled={clearing} onClick={clearList}>
+              {clearing ? "지우는 중…" : "지우기"}
+            </button>
+            <button type="button" className="btn grow" disabled={clearing} onClick={() => setConfirmClear(false)}>
+              그만두기
+            </button>
+          </div>
+        </div>
+      )}
+      {clearMessage && !confirmClear && (
+        <p className="notice" role="status">
+          {clearMessage} <Link href="/trials/import">목록 다시 가져오기</Link>
+        </p>
+      )}
 
       {SHOW_AUTO_REFRESH && (refreshResult || settings?.last_refreshed_at || settings?.last_refresh_error) && (
         <p className={styles.refreshLine} role="status">
