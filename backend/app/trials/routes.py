@@ -11,13 +11,13 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from app import models
 from app.auth import current_user
 from app.db import get_session
 from app.trials import settings as trial_settings
-from app.trials.schemas import ResultIn, TrialOut, TrialSettingsIn, TrialSettingsOut, TrialUpdate
+from app.trials.schemas import ResultIn, TrialOut, TrialSettingsIn, TrialSettingsOut, TrialUpdate, parse_moment
 
 logger = logging.getLogger("app")
 router = APIRouter(prefix="/api/trials", tags=["trials"])
@@ -60,7 +60,7 @@ def list_trials(
         query = query.where(models.Trial.status != models.TRIAL_SKIPPED)
     # 마감 빠른 순(마감 모름은 뒤), 같으면 최근 등록 먼저
     query = query.order_by(models.Trial.apply_end.is_(None), models.Trial.apply_end, models.Trial.id.desc())
-    return list(session.scalars(query))
+    return list(session.scalars(query.options(selectinload(models.Trial.post))))
 
 
 @router.get("/settings", response_model=TrialSettingsOut)
@@ -79,6 +79,8 @@ def put_settings(data: TrialSettingsIn, session: Session = Depends(get_session),
         row.delivery_request = data.delivery_request
     if data.option_criteria is not None:
         row.option_criteria = data.option_criteria
+    if data.auto_check is not None:
+        row.auto_check = data.auto_check
     session.commit()
     return row
 
@@ -115,6 +117,12 @@ def clear_unapplied(session: Session = Depends(get_session), user: models.User =
     return {"deleted": deleted, "kept": kept}
 
 
+@router.get("/{trial_id}", response_model=TrialOut)
+def get_trial(trial_id: int, session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> models.Trial:
+    """체험단 하나(새 글 화면의 ?trial= 등). 내 것만, 아니면 404."""
+    return _get(session, trial_id, user)
+
+
 @router.patch("/{trial_id}", response_model=TrialOut)
 def update_trial(trial_id: int, changes: TrialUpdate, session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> models.Trial:
     trial = _get(session, trial_id, user, lock=True)
@@ -128,6 +136,17 @@ def update_trial(trial_id: int, changes: TrialUpdate, session: Session = Depends
         trial.status = changes.status
         if changes.status == models.TRIAL_APPLIED and trial.applied_at is None:
             trial.applied_at = _now()
+        # 받음으로 바꾸면 받은 날을 오늘로(이미 있으면 둔다). 이전 상태로 되돌려도 받은 날은 남긴다
+        if changes.status == models.TRIAL_RECEIVED and trial.received_at is None:
+            trial.received_at = _now()
+    if "received_at" in changes.model_fields_set:
+        trial.received_at = parse_moment(changes.received_at) if changes.received_at is not None else None
+    if "post_id" in changes.model_fields_set:
+        if changes.post_id is not None:
+            post = session.get(models.Post, changes.post_id)
+            if post is None or post.owner_id != user.id:
+                raise HTTPException(404, "연결할 글을 찾지 못했어요")
+        trial.post_id = changes.post_id
     session.commit()
     return trial
 

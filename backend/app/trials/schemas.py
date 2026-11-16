@@ -1,6 +1,7 @@
 """체험단 API 입출력 형식(docs/tasks/trials.md, trials-agent.md의 계약)."""
 
-from datetime import datetime, timedelta, timezone
+import re
+from datetime import date, datetime, time, timedelta, timezone
 
 from pydantic import BaseModel, ConfigDict, Field, computed_field, field_serializer, field_validator
 
@@ -24,6 +25,69 @@ def days_left(apply_end: datetime | None, now: datetime | None = None) -> int | 
         return None
     now = now or datetime.now(timezone.utc)
     return (_utc(apply_end).astimezone(KST).date() - _utc(now).astimezone(KST).date()).days
+
+
+REVIEW_DAYS = 10  # 무신사 규칙: 받은 날부터 10일 안에 후기(docs/tasks/trials-after.md)
+
+
+def kst_date(value: datetime) -> date:
+    return _utc(value).astimezone(KST).date()
+
+
+def kst_noon(day: date) -> datetime:
+    """날짜만 있는 값은 그날 한국 정오(UTC 03:00)로 저장한다. 시간대가 어긋나도 날짜가 바뀌지 않게."""
+    return datetime.combine(day, time(12, 0), tzinfo=KST).astimezone(timezone.utc)
+
+
+_FULL_DATE = re.compile(r"(\d{4})\s*[-./년]\s*(\d{1,2})\s*[-./월]\s*(\d{1,2})")
+_SHORT_DATE = re.compile(r"(?<!\d)(\d{1,2})\s*[-./월]\s*(\d{1,2})(?!\d)")
+
+
+def parse_announce(raw: object, ref: datetime | None = None) -> datetime | None:
+    """발표일 글자 → 그날 한국 정오(UTC). "YYYY-MM-DD"(., /, 년월일도), 연도 없는 "MM-DD"·"11/24"·"11월 24일"을 받는다.
+
+    연도가 없으면 ref(기본 지금) 한국 날짜 기준으로 다가오는 날짜(오늘 포함)로 본다: 지났으면 다음 해.
+    못 읽거나 없는 날짜면 None.
+    """
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    text = raw.strip()[:100]
+    match = _FULL_DATE.search(text)
+    if match:
+        try:
+            return kst_noon(date(int(match.group(1)), int(match.group(2)), int(match.group(3))))
+        except ValueError:
+            return None
+    match = _SHORT_DATE.search(text)
+    if not match:
+        return None
+    month, day = int(match.group(1)), int(match.group(2))
+    today = kst_date(ref or datetime.now(timezone.utc))
+    for year in range(today.year, today.year + 9):  # 2월 29일은 오늘 이후 첫 윤년까지
+        try:
+            candidate = date(year, month, day)
+        except ValueError:
+            if (month, day) == (2, 29):
+                continue
+            return None
+        if candidate >= today:
+            return kst_noon(candidate)
+    return None
+
+
+_DAY_ONLY = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def parse_moment(value: str) -> datetime | None:
+    """"YYYY-MM-DD" → 그날 한국 정오, ISO 시각("2026-11-16T10:00:00+09:00") → 그 시각(시간대 없으면 UTC). 못 읽으면 None."""
+    value = value.strip()
+    try:
+        if _DAY_ONLY.fullmatch(value):
+            return kst_noon(date.fromisoformat(value))
+        moment = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return _utc(moment)
 
 
 class TrialOut(BaseModel):
@@ -54,6 +118,11 @@ class TrialOut(BaseModel):
     last_result_detail: str = ""
     last_result_session: str = ""
     last_result_at: datetime | None = None
+    # 선정 이후(docs/tasks/trials-after.md)
+    received_at: datetime | None = None
+    result_checked_at: datetime | None = None
+    result_note: str = ""
+    post: "TrialPostOut | None" = None
     created_at: datetime
     updated_at: datetime
 
@@ -62,9 +131,46 @@ class TrialOut(BaseModel):
     def days_left(self) -> int | None:
         return days_left(self.apply_end)
 
-    @field_serializer("apply_start", "apply_end", "announce_at", "applied_at", "last_result_at", "created_at", "updated_at")
+    @computed_field
+    @property
+    def announce_days_left(self) -> int | None:
+        """발표일까지 남은 날(한국 날짜). 오늘 0, 지나면 음수, 모르면 null."""
+        return days_left(self.announce_at)
+
+    @computed_field
+    @property
+    def review_due(self) -> str | None:
+        """후기 마감 날짜 "YYYY-MM-DD"(받은 한국 날짜 + 10일). 받지 않았으면 null."""
+        if self.received_at is None:
+            return None
+        return (kst_date(self.received_at) + timedelta(days=REVIEW_DAYS)).isoformat()
+
+    @computed_field
+    @property
+    def review_days_left(self) -> int | None:
+        """후기 마감까지 남은 날. 마감일이 오늘이면 0, 지나면 음수, 받지 않았으면 null."""
+        if self.received_at is None:
+            return None
+        due = kst_date(self.received_at) + timedelta(days=REVIEW_DAYS)
+        return (due - kst_date(datetime.now(timezone.utc))).days
+
+    @field_serializer("apply_start", "apply_end", "announce_at", "applied_at", "last_result_at", "received_at",
+                      "result_checked_at", "created_at", "updated_at")
     def _as_utc(self, value: datetime | None) -> str | None:
         return None if value is None else _utc(value).isoformat()
+
+
+class TrialPostOut(BaseModel):
+    """체험단에 연결한 블로그 글."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    title: str
+    status: str
+
+
+TrialOut.model_rebuild()
 
 
 class TrialUpdate(BaseModel):
@@ -72,6 +178,17 @@ class TrialUpdate(BaseModel):
     options: str | None = Field(None, max_length=MAX_OPTIONS_CHARS)
     note: str | None = Field(None, max_length=MAX_NOTE_CHARS)
     status: str | None = None
+    # 받은 날: "YYYY-MM-DD"(그날 한국 정오로 저장) 또는 ISO 시각. null이면 지운다(보낸 경우에만 바꾼다)
+    received_at: str | None = Field(None, max_length=40)
+    # 연결할 내 글 번호. null이면 떼기(보낸 경우에만 바꾼다)
+    post_id: int | None = None
+
+    @field_validator("received_at")
+    @classmethod
+    def _received_at(cls, value: str | None) -> str | None:
+        if value is not None and parse_moment(value) is None:
+            raise ValueError("받은 날은 YYYY-MM-DD 형식으로 적어 주세요")
+        return value
 
     @field_validator("title")
     @classmethod
@@ -100,6 +217,7 @@ class TrialSettingsIn(BaseModel):
     delivery_request: str | None = Field(None, max_length=100)
     # 옵션 고르는 기준(빈 문자열이면 없음). 앞뒤 공백만 지운다
     option_criteria: str | None = Field(None, max_length=models.MAX_OPTION_CRITERIA)
+    auto_check: bool | None = None  # 하루 한 번 결과 자동 확인
 
     @field_validator("option_criteria")
     @classmethod
@@ -123,3 +241,4 @@ class TrialSettingsOut(BaseModel):
     apply_consent: bool
     delivery_request: str
     option_criteria: str = ""
+    auto_check: bool = True

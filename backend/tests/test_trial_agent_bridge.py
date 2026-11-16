@@ -523,7 +523,7 @@ def test_serve_survives_transient_errors_while_idle(tmp_path, monkeypatch):
     with pytest.raises(KeyboardInterrupt):
         bridge.serve(SimpleNamespace(post=post), SimpleNamespace(aside=aside_file(tmp_path)), tmp_path)
     assert sleeps == [3, 6, 12, 3]  # 간격을 늘려 다시 연결 → 회복 뒤 평소 3초
-    assert calls == ["heartbeat"] * 4 + ["claim", "picks/claim"]
+    assert calls == ["heartbeat"] * 4 + ["claim", "picks/claim", "checks/claim"]
 
 
 def test_idle_retry_interval_is_capped(tmp_path, monkeypatch):
@@ -602,7 +602,7 @@ def test_retries_exhausted_pause_only_that_job_and_loop_continues(server, tmp_pa
     assert sleeps == [2, 4, 8, 16, 3, 3]  # next 5회 시도 뒤 그 작업만 멈추고 평소 대기로
     actions = [path.rsplit("/", 1)[-1] for path, _ in api.calls]
     assert actions.count("next") == 5 and actions.count("pause") == 1
-    assert [path for path, _ in api.calls][-3:] == ["heartbeat", "claim", "picks/claim"]  # 연결기는 살아서 다음 작업을 받는다
+    assert [path for path, _ in api.calls][-4:] == ["heartbeat", "claim", "picks/claim", "checks/claim"]  # 연결기는 살아서 다음 작업을 받는다
     with SessionLocal() as session:
         assert {session.get(models.Trial, i).status for i in ids} == {"new"}
 

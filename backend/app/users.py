@@ -48,6 +48,7 @@ _UNIQUE_KEYS: dict[type, tuple[str, ...]] = {
     models.TrialSettings: (),
     models.TrialPick: ("active_slot",),
     models.TrialExecution: ("active_slot",),
+    models.TrialCheck: ("active_slot",),
 }
 
 

@@ -518,3 +518,147 @@
   background: var(--surface);
   color: inherit;
 }
+
+/* 결과 확인 때 본 문구 한 줄 */
+.checkedNote {
+  margin: 8px 0 0;
+  font-size: 13px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+/* 버튼 줄 아래 짧은 안내(한 줄 전체) */
+.rowActions .actionHint {
+  flex: 1 0 100%;
+  font-size: 12px;
+  color: var(--faint);
+}
+
+/* 받음: 후기 마감 크게 */
+.reviewBox {
+  margin: 10px 0 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--canvas);
+  border: 1px solid var(--border);
+}
+
+.reviewBox.soon {
+  background: var(--warn-bg);
+  border-color: transparent;
+  color: var(--warn-text);
+}
+
+.reviewBox.today,
+.reviewBox.over {
+  background: var(--danger-wash);
+  border-color: transparent;
+  color: var(--danger);
+}
+
+.reviewHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.reviewDays {
+  font-size: 24px;
+  font-weight: 900;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+}
+
+.reviewDate {
+  font-weight: 400;
+  font-size: 13px;
+}
+
+.reviewMeta {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.reviewMeta :global(.link-btn) {
+  font-size: 13px;
+}
+
+.reviewWarn {
+  margin: 6px 0 0;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.dateEdit {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.dateEdit input {
+  flex: 1 1 150px;
+  min-width: 0;
+  width: auto;
+}
+
+/* 연결된 블로그 글 */
+.postLink {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin: 8px 0 0;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.postLink a {
+  font-weight: 700;
+  color: var(--green-ink);
+  text-underline-offset: 3px;
+  min-width: 0;
+}
+
+.postLink :global(.link-btn) {
+  font-size: 13px;
+}
+
+/* 신청함 위: 결과 확인 */
+.checkBox {
+  margin: 0 0 12px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+
+.checkHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.checkHead p {
+  margin: 0;
+  flex: 1 1 180px;
+  font-size: 14px;
+}
+
+.checkLines {
+  margin: 8px 0 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.checkLines p {
+  margin: 2px 0 0;
+  overflow-wrap: anywhere;
+}

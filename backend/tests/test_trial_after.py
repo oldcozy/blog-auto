@@ -1,0 +1,460 @@
+"""체험단 발표일·결과 확인·선정 이후(docs/tasks/trials-after.md). 대상 사이트·실제 Aside에 접근하지 않는다."""
+
+import io
+from datetime import datetime, timedelta, timezone
+from uuid import uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image
+from sqlalchemy import delete, select
+
+from app import models, users
+from app.config import get_settings
+from app.db import SessionLocal, init_db
+from app.main import app
+from app.trials import checks
+from app.trials.schemas import KST, parse_announce
+from tests.test_accounts import accounts  # noqa: F401  (픽스처 재사용: alice 프로필 있음, bob 없음)
+from tests.test_trial_agent_bridge import aside_out, bridge, fake_aside, ClientApi
+
+TOKEN = "t" * 40
+AUTH = {"Authorization": "Bearer " + TOKEN}
+TABLES = (models.TrialCheck, models.TrialExecution, models.TrialAgentConnection, models.Trial, models.TrialPick,
+          models.TrialSettings)
+
+
+def _wipe():
+    with SessionLocal() as session:
+        for model in TABLES:
+            session.execute(delete(model))
+        session.commit()
+
+
+@pytest.fixture
+def client(monkeypatch):
+    monkeypatch.setattr(get_settings(), "trial_agent_token", TOKEN)
+    init_db()
+    _wipe()
+    with TestClient(app) as client:
+        yield client
+    _wipe()
+
+
+def _me() -> int:
+    with SessionLocal() as session:
+        return users.local_user(session).id
+
+
+def online(client):
+    assert client.post("/api/trials/agent/heartbeat", headers=AUTH, json={"protocol_version": 2}).status_code == 200
+
+
+def add_trial(event, status="applied", owner_id=None, **values):
+    with SessionLocal() as session:
+        trial = models.Trial(owner_id=owner_id if owner_id is not None else _me(), source="musinsa",
+                             source_key=str(event), url=f"https://www.musinsa.com/preuser/events/{event}",
+                             title=values.pop("title", f"상품 {event}"), status=status, **values)
+        session.add(trial)
+        session.commit()
+        return trial.id
+
+
+def trial_row(trial_id):
+    with SessionLocal() as session:
+        return session.get(models.Trial, trial_id)
+
+
+def _jpeg() -> bytes:
+    buffer = io.BytesIO()
+    Image.new("RGB", (64, 48), "plum").save(buffer, "JPEG")
+    return buffer.getvalue()
+
+
+def claim_check(client):
+    response = client.post("/api/trials/agent/checks/claim", headers=AUTH)
+    assert response.status_code == 200, response.text
+    data = response.json()
+    return data["check"], {"claim_token": data.get("claim_token", "")}, data
+
+
+# ---------------------------------------------------------------- 발표일
+
+def test_parse_announce_dates_and_year_inference():
+    ref = datetime(2026, 11, 16, 3, tzinfo=timezone.utc)  # 한국 11/16
+    noon = lambda y, m, d: datetime(y, m, d, 12, tzinfo=KST).astimezone(timezone.utc)  # noqa: E731
+    assert parse_announce("2026-11-24", ref) == noon(2026, 11, 24)
+    assert parse_announce("2027.01.05 발표", ref) == noon(2027, 1, 5)
+    assert parse_announce("11-24", ref) == noon(2026, 11, 24)
+    assert parse_announce("11/16", ref) == noon(2026, 11, 16)  # 오늘은 올해
+    assert parse_announce("11월 10일", ref) == noon(2027, 11, 10)  # 지난 날짜는 다음 해
+    assert parse_announce("01-05", ref) == noon(2027, 1, 5)
+    assert parse_announce("02-29", ref) == noon(2028, 2, 29)
+    for bad in ("", None, "모름", "13-40", "2026-02-30", 5):
+        assert parse_announce(bad, ref) is None
+    # 한국 날짜 기준: UTC로는 11/15 밤이지만 한국은 11/16
+    late = datetime(2026, 11, 15, 20, tzinfo=timezone.utc)
+    assert parse_announce("11-16", late) == noon(2026, 11, 16)
+
+
+def test_report_and_pick_save_announce_date(client):
+    online(client)
+    trial_id = add_trial(1, status="new", options="M")
+    body = {"ids": [trial_id], "request_id": uuid4().hex, "pilot_confirmed": True,
+            "delay_min_seconds": 1, "delay_max_seconds": 1}
+    assert client.post("/api/trials/executions", json=body).status_code == 201
+    claimed = client.post("/api/trials/agent/claim", headers=AUTH).json()
+    job_id, owner = claimed["execution"]["id"], {"claim_token": claimed["claim_token"]}
+    assert client.post(f"/api/trials/agent/{job_id}/next", headers=AUTH, json=owner).json()["item"]
+    report = client.post(f"/api/trials/agent/{job_id}/report", headers=AUTH, json={
+        **owner, "trial_id": trial_id, "status": "applied", "evidence": "완료", "announce_at": "2030-01-05"})
+    assert report.status_code == 200, report.text
+    out = next(t for t in client.get("/api/trials").json() if t["id"] == trial_id)
+    assert out["announce_at"] == "2030-01-05T03:00:00+00:00" and out["announce_days_left"] > 0
+
+    # 고르기 결과: 새 후보는 발표일 저장, 이미 있는 것은 빈 값으로 덮지 않는다
+    assert client.post("/api/trials/picks", json={"prompt": "니트"}).status_code == 201
+    pick = client.post("/api/trials/agent/picks/claim", headers=AUTH).json()
+    candidates = [{"event_id": "1", "title": "상품 1", "announce_at": ""},
+                  {"event_id": "2", "title": "니트 2", "announce_at": "2030-02-01"}]
+    result = client.post(f"/api/trials/agent/picks/{pick['pick']['id']}/result", headers=AUTH,
+                         json={"claim_token": pick["claim_token"], "candidates": candidates})
+    assert result.status_code == 200, result.text
+    with SessionLocal() as session:
+        rows = {t.source_key: t for t in session.scalars(select(models.Trial))}
+    assert rows["1"].announce_at is not None and rows["1"].announce_at.year == 2030 and rows["1"].announce_at.month == 1
+    assert rows["2"].announce_at.month == 2
+
+
+# ---------------------------------------------------------------- 결과 확인: 화면용
+
+def test_create_check_rules(client):
+    assert client.post("/api/trials/checks").status_code == 409  # 신청함이 비었다
+    add_trial(1)
+    assert client.post("/api/trials/checks").status_code == 503  # 연결기 꺼짐
+    online(client)
+    created = client.post("/api/trials/checks")
+    assert created.status_code == 201, created.text
+    body = created.json()
+    assert body["status"] == "queued" and body["trigger"] == "manual" and "claim_token" not in body
+    assert {body["selected"], body["not_selected"], body["unmatched"]} == {0}
+    assert client.post("/api/trials/checks").status_code == 409  # 계정마다 하나
+    current = client.get("/api/trials/checks/current").json()
+    assert current["check"]["id"] == body["id"] and current["has_aside_profile"] and current["connected"]
+    cancelled = client.post(f"/api/trials/checks/{body['id']}/cancel").json()
+    assert cancelled["status"] == "cancelled" and cancelled["finished_at"]
+    assert client.post("/api/trials/checks").status_code == 201
+
+
+def test_create_check_without_profile_and_other_owner(accounts, monkeypatch):  # noqa: F811
+    a, b, (alice_id, bob_id) = accounts
+    add_trial(5, owner_id=bob_id)
+    response = b.post("/api/trials/checks")
+    assert response.status_code == 409 and "Aside 프로필" in response.json()["detail"]
+    assert b.get("/api/trials/checks/current").json()["has_aside_profile"] is False
+    assert b.get("/api/trials/checks/current").json()["next_daily_at"] is None
+    a.post("/api/trials/agent/heartbeat", headers=AUTH, json={"protocol_version": 2})
+    add_trial(6, owner_id=alice_id)
+    check = a.post("/api/trials/checks").json()
+    assert b.post(f"/api/trials/checks/{check['id']}/cancel").status_code == 404
+    # 연결기에는 그 주인의 신청함만 간다
+    claimed = a.post("/api/trials/agent/checks/claim", headers=AUTH).json()
+    assert claimed["aside_profile"] == "profile-a" == claimed["check"]["aside_profile"]
+    assert [t["source_key"] for t in claimed["check"]["trials"]] == ["6"]
+    # bob의 체험단은 맞추지 않는다
+    result = a.post(f"/api/trials/agent/checks/{check['id']}/result", headers=AUTH, json={
+        "claim_token": claimed["claim_token"], "items": [{"event_id": "5", "result": "selected"}]})
+    assert result.json()["check"]["unmatched"] == 1
+    with SessionLocal() as session:
+        assert session.scalars(select(models.Trial).where(models.Trial.owner_id == bob_id)).one().status == "applied"
+
+
+def test_claim_without_profile_closes_check(client):
+    add_trial(1)
+    online(client)
+    check_id = client.post("/api/trials/checks").json()["id"]
+    with SessionLocal() as session:
+        users.local_user(session).aside_profile = None
+        session.commit()
+    try:
+        check, _, _ = claim_check(client)
+        assert check is None
+        current = client.get("/api/trials/checks/current").json()["check"]
+        assert current["id"] == check_id and current["status"] == "failed" and "Aside 프로필" in current["message"]
+    finally:
+        with SessionLocal() as session:
+            users.local_user(session).aside_profile = "test-profile"
+            session.commit()
+
+
+# ---------------------------------------------------------------- 결과 확인: 연결기 순서
+
+def test_claim_order_apply_and_pick_first_then_check(client):
+    add_trial(1)
+    new_id = add_trial(2, status="new", options="M")
+    online(client)
+    assert client.post("/api/trials/picks", json={"prompt": "니트"}).status_code == 201
+    check_id = client.post("/api/trials/checks").json()["id"]
+    assert claim_check(client)[0] is None  # 고르기 작업이 기다린다
+    pick = client.post("/api/trials/agent/picks/claim", headers=AUTH).json()
+    assert claim_check(client)[0] is None  # 고르기 실행 중
+    client.post(f"/api/trials/agent/picks/{pick['pick']['id']}/fail", headers=AUTH,
+                json={"claim_token": pick["claim_token"], "detail": "x"})
+    body = {"ids": [new_id], "request_id": uuid4().hex, "pilot_confirmed": True,
+            "delay_min_seconds": 1, "delay_max_seconds": 1}
+    assert client.post("/api/trials/executions", json=body).status_code == 201
+    assert claim_check(client)[0] is None  # 신청 작업이 기다린다
+    claimed = client.post("/api/trials/agent/claim", headers=AUTH).json()
+    client.post(f"/api/trials/agent/{claimed['execution']['id']}/preflight-failed", headers=AUTH,
+                json={"claim_token": claimed["claim_token"], "detail": "x"})
+    check, owner, _ = claim_check(client)
+    assert check["id"] == check_id
+    # 확인 작업이 Aside를 쓰는 동안 다른 작업은 받지 않는다
+    assert client.post("/api/trials/picks", json={"prompt": "셔츠"}).status_code == 201
+    assert client.post("/api/trials/agent/picks/claim", headers=AUTH).json()["pick"] is None
+    assert client.post(f"/api/trials/agent/checks/{check_id}/check", headers=AUTH, json=owner).json()["cancelled"] is False
+
+
+# ---------------------------------------------------------------- 결과 반영
+
+def test_result_matching_and_user_status_kept(client):
+    me = _me()
+    by_id = add_trial(1)
+    by_event = add_trial(2)
+    by_title = add_trial(3, title="  린넨 셔츠  ".strip())
+    user_changed = add_trial(4, status="received")
+    pending = add_trial(5)
+    online(client)
+    check_id = client.post("/api/trials/checks").json()["id"]
+    check, owner, _ = claim_check(client)
+    assert {t["id"] for t in check["trials"]} == {by_id, by_event, by_title, pending}
+    items = [
+        {"trial_id": by_id, "event_id": "999", "result": "selected", "note": "당첨되었습니다"},
+        {"event_id": "2", "title": "다른 이름", "result": "not_selected"},
+        {"title": "린넨   셔츠", "result": "selected"},
+        {"event_id": "4", "result": "not_selected", "note": "미당첨"},
+        {"event_id": "5", "result": "pending"},
+        {"title": "모르는 상품", "result": "selected"},
+        {"event_id": "6", "result": "maybe"},
+        "줄 아님",
+    ]
+    response = client.post(f"/api/trials/agent/checks/{check_id}/result", headers=AUTH,
+                           json={**owner, "items": items, "message": "1쪽만 읽음", "session_id": "s-1"})
+    assert response.status_code == 200, response.text
+    out = response.json()["check"]
+    assert out["status"] == "done" and out["found"] == 6 and out["updated"] == 3
+    assert (out["selected"], out["not_selected"], out["unmatched"]) == (2, 1, 1)
+    assert "당첨 2" in out["message"] and "못 맞춘 줄 1" in out["message"] and "Aside 메모: 1쪽만 읽음" in out["message"]
+    assert trial_row(by_id).status == "selected" and trial_row(by_id).result_note == "당첨되었습니다"
+    assert trial_row(by_event).status == "not_selected" and trial_row(by_event).result_note == "미당첨"
+    assert trial_row(by_title).status == "selected"
+    kept = trial_row(user_changed)
+    assert kept.status == "received" and kept.result_note == "미당첨" and kept.result_checked_at is not None
+    assert trial_row(pending).status == "applied" and trial_row(pending).result_note == "발표 전"
+    assert trial_row(pending).result_checked_at is not None
+    listed = {t["id"]: t for t in client.get("/api/trials").json()}
+    assert listed[by_id]["result_checked_at"] and listed[by_id]["result_note"] == "당첨되었습니다"
+    # 다시 보낸 결과는 그대로 받아 주고 다시 반영하지 않는다
+    again = client.post(f"/api/trials/agent/checks/{check_id}/result", headers=AUTH, json={**owner, "items": items})
+    assert again.json()["accepted"] is True and again.json()["check"]["updated"] == 3
+    assert me
+
+
+def test_cancelled_check_result_is_not_applied_and_fail(client):
+    trial_id = add_trial(1)
+    online(client)
+    check_id = client.post("/api/trials/checks").json()["id"]
+    check, owner, _ = claim_check(client)
+    client.post(f"/api/trials/checks/{check_id}/cancel")
+    response = client.post(f"/api/trials/agent/checks/{check_id}/result", headers=AUTH,
+                           json={**owner, "items": [{"trial_id": trial_id, "result": "selected"}]})
+    assert response.json()["accepted"] is False and trial_row(trial_id).status == "applied"
+    assert client.post(f"/api/trials/agent/checks/{check_id}/result", headers=AUTH,
+                       json={"claim_token": "x" * 64, "items": []}).status_code == 409
+    second = client.post("/api/trials/checks").json()["id"]
+    _, owner2, _ = claim_check(client)
+    failed = client.post(f"/api/trials/agent/checks/{second}/fail", headers=AUTH,
+                         json={**owner2, "message": "로그인 화면"}).json()["check"]
+    assert failed["status"] == "failed" and "로그인 화면" in failed["message"]
+
+
+def test_stale_running_check_expires(client):
+    add_trial(1)
+    online(client)
+    check_id = client.post("/api/trials/checks").json()["id"]
+    claim_check(client)
+    with SessionLocal() as session:
+        session.get(models.TrialCheck, check_id).started_at = datetime.now(timezone.utc) - timedelta(hours=1)
+        session.commit()
+    current = client.get("/api/trials/checks/current").json()["check"]
+    assert current["status"] == "failed"
+
+
+# ---------------------------------------------------------------- 하루 한 번
+
+def _daily_count():
+    with SessionLocal() as session:
+        return len(session.scalars(select(models.TrialCheck).where(models.TrialCheck.trigger == "daily")).all())
+
+
+def test_daily_check_conditions(client):
+    online(client)
+    assert claim_check(client)[0] is None and _daily_count() == 0  # 신청함이 비었다
+    future = datetime.now(timezone.utc) + timedelta(days=3)
+    add_trial(1, announce_at=future)
+    assert claim_check(client)[0] is None and _daily_count() == 0  # 발표일이 전부 미래
+    nxt = client.get("/api/trials/checks/current").json()["next_daily_at"]
+    assert nxt and datetime.fromisoformat(nxt) >= future - timedelta(seconds=1)
+    # 자동 확인 끔
+    assert client.put("/api/trials/settings", json={"auto_check": False}).json()["auto_check"] is False
+    add_trial(2)  # 발표일 모름
+    assert claim_check(client)[0] is None and _daily_count() == 0
+    assert client.get("/api/trials/checks/current").json()["next_daily_at"] is None
+    client.put("/api/trials/settings", json={"auto_check": True})
+    check, owner, _ = claim_check(client)
+    assert check is not None and check["trigger"] == "daily" and _daily_count() == 1
+    client.post(f"/api/trials/agent/checks/{check['id']}/result", headers=AUTH, json={**owner, "items": []})
+    assert claim_check(client)[0] is None and _daily_count() == 1  # 24시간 안에는 다시 만들지 않는다
+    nxt = datetime.fromisoformat(client.get("/api/trials/checks/current").json()["next_daily_at"])
+    assert timedelta(hours=23) < nxt - datetime.now(timezone.utc) <= timedelta(hours=24)
+    with SessionLocal() as session:
+        for row in session.scalars(select(models.TrialCheck)):
+            row.created_at = datetime.now(timezone.utc) - timedelta(hours=25)
+        session.commit()
+    assert claim_check(client)[0] is not None and _daily_count() == 2
+
+
+def test_daily_check_skips_users_without_profile(accounts):  # noqa: F811
+    a, b, (alice_id, bob_id) = accounts
+    with SessionLocal() as session:
+        session.execute(delete(models.TrialCheck))
+        session.commit()
+    add_trial(1, owner_id=bob_id)
+    a.post("/api/trials/agent/heartbeat", headers=AUTH, json={"protocol_version": 2})
+    assert a.post("/api/trials/agent/checks/claim", headers=AUTH).json()["check"] is None
+    with SessionLocal() as session:
+        assert session.scalars(select(models.TrialCheck).where(models.TrialCheck.owner_id == bob_id)).first() is None
+
+
+# ---------------------------------------------------------------- 선정 이후
+
+def test_received_at_and_review_due(client):
+    trial_id = add_trial(1, status="selected")
+    out = client.patch(f"/api/trials/{trial_id}", json={"status": "received"}).json()
+    assert out["received_at"] and out["review_days_left"] == 10
+    today = datetime.now(timezone.utc).astimezone(KST).date()
+    assert out["review_due"] == (today + timedelta(days=10)).isoformat()
+    first = out["received_at"]
+    assert client.patch(f"/api/trials/{trial_id}", json={"status": "selected"}).json()["received_at"] == first
+    assert client.patch(f"/api/trials/{trial_id}", json={"status": "received"}).json()["received_at"] == first
+    day = (today - timedelta(days=12)).isoformat()
+    out = client.patch(f"/api/trials/{trial_id}", json={"received_at": day}).json()
+    assert out["received_at"].startswith(day) and out["review_days_left"] == -2
+    assert out["review_due"] == (today - timedelta(days=2)).isoformat()
+    assert client.patch(f"/api/trials/{trial_id}", json={"received_at": "11월 3일"}).status_code == 422
+    assert client.patch(f"/api/trials/{trial_id}", json={"received_at": None}).json()["review_due"] is None
+    assert client.get(f"/api/trials/{trial_id}").json()["id"] == trial_id
+    assert client.get("/api/trials/999999").status_code == 404
+
+
+def test_post_with_trial_link_and_published_marks_posted(client):
+    trial_id = add_trial(1, status="received")
+    with SessionLocal() as session:
+        other = models.User(username=f"other{uuid4().hex[:6]}", display_name="남", password_hash="")
+        session.add(other)
+        session.commit()
+        other_id = other.id
+    others = add_trial(2, owner_id=other_id)
+    files = [("photos", ("a.jpg", _jpeg(), "image/jpeg"))]
+    assert client.post("/api/posts", files=files, data={"trial_id": str(others)}).status_code == 404
+    assert client.post("/api/posts", files=files, data={"trial_id": "abc"}).status_code == 422
+    created = client.post("/api/posts", files=files, data={"place": "가게", "trial_id": str(trial_id)})
+    assert created.status_code == 201, created.text
+    post_id = created.json()["id"]
+    out = client.get(f"/api/trials/{trial_id}").json()
+    assert out["post_id"] == post_id and out["post"]["id"] == post_id and out["post"]["status"] == "queued"
+    with SessionLocal() as session:
+        post = session.get(models.Post, post_id)
+        post.status, post.title = models.APPROVED, "글 제목"
+        session.commit()
+    assert client.post(f"/api/posts/{post_id}/published").status_code == 200
+    out = client.get(f"/api/trials/{trial_id}").json()
+    assert out["status"] == "posted" and out["post"] == {"id": post_id, "title": "글 제목", "status": "published"}
+    # PATCH로 떼고 붙이기(내 글만)
+    assert client.patch(f"/api/trials/{trial_id}", json={"post_id": None}).json()["post"] is None
+    assert client.patch(f"/api/trials/{trial_id}", json={"post_id": 999999}).status_code == 404
+    assert client.patch(f"/api/trials/{trial_id}", json={"post_id": post_id}).json()["post"]["id"] == post_id
+    # 글을 지우면 연결도 비운다
+    with SessionLocal() as session:
+        session.get(models.Post, post_id).status = models.DRAFT
+        session.commit()
+    assert client.delete(f"/api/posts/{post_id}").status_code == 204
+    assert client.get(f"/api/trials/{trial_id}").json()["post_id"] is None
+    with SessionLocal() as session:
+        session.execute(delete(models.Trial).where(models.Trial.owner_id == other_id))
+        session.execute(delete(models.User).where(models.User.id == other_id))
+        session.commit()
+
+
+# ---------------------------------------------------------------- 연결기(가짜 aside)
+
+def test_bridge_check_job_reads_only_and_reports(client, monkeypatch):
+    trial_id = add_trial(7, title="린넨 셔츠")
+    online(client)
+    client.post("/api/trials/checks")
+    api = ClientApi(client)
+    answer = {"status": "ok", "items": [{"trial_id": trial_id, "event_id": "7", "title": "린넨 셔츠",
+                                         "result": "selected", "note": "당첨 010-1234-5678"}], "note": "1쪽"}
+    calls = fake_aside(monkeypatch, [aside_out(answer, session="c-1")])
+    assert bridge.serve_check(api, "aside.exe") is True
+    assert len(calls) == 1
+    argv = calls[0]
+    assert argv[argv.index("--profile") + 1] == "test-profile" and argv[argv.index("--timeout") + 1] == "15m"
+    prompt = argv[-1]
+    assert "읽기만" in prompt and "어떤 버튼도 누르지 마세요" in prompt and "[데이터 시작]" in prompt
+    assert "체험단 응모(신청) 내역 화면을 찾아" in prompt  # 주소 상수가 비어 있을 때
+    assert trial_row(trial_id).status == "selected"
+    assert "010-1234-5678" not in trial_row(trial_id).result_note
+    current = client.get("/api/trials/checks/current").json()["check"]
+    assert current["status"] == "done" and current["aside_session"] == "c-1"
+    assert bridge.serve_check(api, "aside.exe") is False  # 남은 작업 없음
+
+
+def test_bridge_check_job_blocked_and_url_constant(client, monkeypatch):
+    add_trial(7)
+    online(client)
+    client.post("/api/trials/checks")
+    calls = fake_aside(monkeypatch, [aside_out({"status": "blocked", "items": [], "note": "로그인 화면"})])
+    monkeypatch.setattr(bridge, "MUSINSA_APPLIED_URL", "https://www.musinsa.com/mypage/preuser")
+    assert bridge.serve_check(ClientApi(client), "aside.exe") is True
+    assert "응모 내역 주소: https://www.musinsa.com/mypage/preuser" in calls[0][-1]
+    current = client.get("/api/trials/checks/current").json()["check"]
+    assert current["status"] == "failed" and "로그인 화면" in current["message"]
+
+
+def test_bridge_check_without_profile_does_not_run(client, monkeypatch):
+    add_trial(7)
+    online(client)
+    client.post("/api/trials/checks")
+    real = ClientApi(client)
+
+    class NoProfileApi(ClientApi):
+        def post(self, path, data=None):
+            result = real.post(path, data)
+            if path == "checks/claim" and isinstance(result, dict):
+                result.pop("aside_profile", None)
+            return result
+    calls = fake_aside(monkeypatch, [])
+    assert bridge.serve_check(NoProfileApi(client), "aside.exe") is True
+    assert calls == []
+    assert client.get("/api/trials/checks/current").json()["check"]["status"] == "failed"
+
+
+def test_bridge_sends_announce_from_apply_and_pick():
+    run = {"ok": True, "session": "", "error": "", "answer": '{"status":"applied","evidence":"완료","announce_at":"11-24"}'}
+    assert bridge.announce_from_answer(run) == "11-24"
+    assert bridge.announce_from_answer({**run, "ok": False}) is None
+    assert "announce_at" in bridge.item_prompt({"title": "t", "url": "https://www.musinsa.com/preuser/events/1"}, {})
+    assert bridge.pick_candidate({"event_id": "1", "announce_at": "2026-11-24"})["announce_at"] == "2026-11-24"
+    assert "announce_at" in bridge.pick_prompt({"prompt": "니트"})
+    assert checks.MAX_TRIALS == 200

@@ -614,7 +614,66 @@ export type Trial = {
   created_at: string;
   updated_at: string;
   days_left: number | null; // 마감까지 남은 날. 오늘 마감 0, 지났으면 음수, 모르면 null
+  /**
+   * 아래는 0022(발표일·결과 확인·선정 이후) 서버부터. 예전 서버에는 없다(undefined).
+   * announce_days_left: 발표일까지 남은 날(오늘 0, 지났으면 음수, 모르면 null).
+   * received_at: '받음'으로 표시한 때. review_due: 후기 마감(받은 날 + 10일), review_days_left: 후기 마감까지 남은 날.
+   * result_checked_at/result_note: 결과 확인(무신사 응모 내역 읽기) 때 본 시각과 문구.
+   */
+  announce_days_left?: number | null;
+  received_at?: string | null;
+  review_due?: string | null;
+  review_days_left?: number | null;
+  result_checked_at?: string | null;
+  result_note?: string;
+  /** 연결된 블로그 글. */
+  post?: { id: number; title: string; status: PostStatus } | null;
 };
+
+/** 체험단 수정(PATCH). received_at은 "YYYY-MM-DD"도 된다. post_id null이면 글 연결을 뗀다. */
+export type TrialChanges = {
+  title?: string;
+  options?: string;
+  note?: string;
+  status?: TrialStatus;
+  received_at?: string | null;
+  post_id?: number | null;
+};
+
+export type TrialCheckStatus = "queued" | "running" | "done" | "failed" | "cancelled";
+
+/** 결과 확인 작업: Aside가 그 계정의 무신사 체험단 응모 내역을 읽기만 해서 당첨/미당첨을 반영한다. */
+export type TrialCheck = {
+  id: number;
+  status: TrialCheckStatus;
+  trigger: "manual" | "daily";
+  message: string;
+  /** 응모 내역에서 읽은 줄 수 */
+  found: number;
+  /** 상태를 바꾼 체험단 수 */
+  updated: number;
+  /** 결과 요약(서버가 주면 쓴다. 없으면 found/updated/message만 보인다). */
+  selected?: number;
+  not_selected?: number;
+  unmatched?: number;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+};
+
+export type TrialCheckState = {
+  /** 마지막 확인 작업(없으면 null). */
+  check: TrialCheck | null;
+  has_aside_profile: boolean;
+  /** 다음 하루 한 번 자동 확인 예정 시각(자동 확인 꺼짐·대상 없음이면 null). */
+  next_daily_at: string | null;
+  /** PC 연결기 상태(고르기 상태와 같은 모양, 서버가 주면). */
+  enabled?: boolean;
+  connected?: boolean;
+};
+
+export const isCheckActive = (check: TrialCheck | null | undefined) =>
+  Boolean(check && (check.status === "queued" || check.status === "running"));
 
 export type TrialSettings = {
   /** 에이전트가 신청할 때 필수 동의 대행(기본 꺼짐). */
@@ -626,6 +685,8 @@ export type TrialSettings = {
    * 예전 서버에는 없다(undefined).
    */
   option_criteria?: string;
+  /** 하루 한 번 결과 자동 확인(기본 켜짐). 예전 서버에는 없다(undefined). */
+  auto_check?: boolean;
 };
 
 /** 옵션 고르는 기준이 적혀 있는지. */
@@ -670,8 +731,7 @@ export const trialApi = {
   /** statuses를 비우면 관심 없음(skipped)을 뺀 전부. */
   listTrials: (statuses?: TrialStatus[]) =>
     request<Trial[]>(`/trials${statuses?.length ? `?status=${statuses.join(",")}` : ""}`, { cache: "no-store" }),
-  updateTrial: (id: number, changes: { title?: string; options?: string; note?: string; status?: TrialStatus }) =>
-    request<Trial>(`/trials/${id}`, json("PATCH", changes)),
+  updateTrial: (id: number, changes: TrialChanges) => request<Trial>(`/trials/${id}`, json("PATCH", changes)),
   deleteTrial: (id: number) => request<void>(`/trials/${id}`, json("DELETE")),
   /** 후보 목록 비우기: 신청 전 후보(new, planned)를 모두 지운다. 관심 없음과 신청 기록은 남는다. */
   clearTrials: () => request<{ deleted: number; kept: number }>("/trials/clear", json("POST")),
@@ -679,8 +739,12 @@ export const trialApi = {
   markTrialResult: (id: number, ok: boolean, error = "") =>
     request<Trial>(`/trials/${id}/result`, json("POST", ok ? { ok } : { ok, error })),
   getTrialSettings: () => request<TrialSettings>("/trials/settings", { cache: "no-store" }),
-  saveTrialSettings: (changes: { apply_consent?: boolean; delivery_request?: string; option_criteria?: string }) =>
+  saveTrialSettings: (changes: { apply_consent?: boolean; delivery_request?: string; option_criteria?: string; auto_check?: boolean }) =>
     request<TrialSettings>("/trials/settings", json("PUT", changes)),
+  /** 결과 확인 시작. 진행 중이거나 Aside 프로필이 없으면 409. */
+  startCheck: () => request<TrialCheck>("/trials/checks", json("POST", {})),
+  checkState: () => request<TrialCheckState>("/trials/checks/current", { cache: "no-store" }),
+  cancelCheck: (id: number) => request<TrialCheck>(`/trials/checks/${id}/cancel`, json("POST", {})),
 };
 
 export type TrialExecution = {

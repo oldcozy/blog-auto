@@ -37,7 +37,7 @@
 - `backend/app/worker_state.py` — 워커가 10초마다 남기는 상태(`worker_state` 테이블). `/api/status`의 `worker`(30초 넘게 신호가 없으면 꺼짐으로 표시).
 - `backend/app/cover.py` — 대표 이미지. 꾸밈 스타일 6종(`STYLES`), 다시 만들 때 직전과 다른 스타일. 글꼴(OFL 5종)은 Dockerfile이 google/fonts 커밋 고정 주소에서 받는다. 제목은 가게 이름(사용자 결정, AI 문구 제안은 하지 않음).
 - 글 버전 기록(`post_versions`, 글당 20개)과 덮어쓰기 방지(`base_updated_at`이 다르면 409)는 `routes.py`.
-- `backend/app/trials/` — 체험단: AI 고르기(`picks.py`, Aside가 취향 문구로 후보만 고름)와 Aside 실제 신청 큐(`executions.py`). 문서 `docs/tasks/trials-agent.md`.
+- `backend/app/trials/` — 체험단: AI 고르기(`picks.py`, Aside가 취향 문구로 후보만 고름), Aside 실제 신청 큐(`executions.py`), 선정 결과 확인(`checks.py`, Aside가 무신사 응모 내역을 읽기만 해서 당첨/미당첨 반영, 하루 한 번 자동). 발표일·받은 날·후기 마감(받은 날+10일)·글 연결은 `docs/tasks/trials-after.md`. 문서 `docs/tasks/trials-agent.md`.
 - `scripts/trial_agent.py` — Windows PC에서 실행하는 체험단 연결기(`serve`). 앱의 고르기 작업과 신청 작업을 받아 작업 주인의 Aside 프로필로 `aside exec --profile <id>`를 실행한다(프로필 없으면 실행하지 않고 실패 보고).
 - 체험단 예비 기능 기록: docs/tasks/trials-removed.md
 - `frontend/app/style/` — 문체 샘플 관리 화면(`/style`).

@@ -2,6 +2,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, String, Text, UniqueConstraint
 from sqlalchemy import false as sa_false
+from sqlalchemy import true as sa_true
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db import Base
@@ -371,8 +372,16 @@ class Trial(Base):
     last_result_detail: Mapped[str] = mapped_column(Text, default="", server_default="")
     last_result_session: Mapped[str] = mapped_column(String(80), default="", server_default="")
     last_result_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # 선정 이후(docs/tasks/trials-after.md): 받은 날(후기 마감 = 받은 날 + 10일, 저장하지 않고 계산),
+    # 마지막 결과 확인 시각과 그때 응모 내역 화면에서 본 문구 요약
+    received_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    result_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    result_note: Mapped[str] = mapped_column(Text, default="", server_default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+    # 연결한 블로그 글(TrialOut.post). 글을 지우면 routes.delete_post가 post_id를 비운다
+    post: Mapped[Post | None] = relationship(foreign_keys=[post_id])
 
 
 MAX_RECENT_PROMPTS = 8
@@ -404,6 +413,8 @@ class TrialSettings(Base):
     # 옵션 고르는 기준(자유 문장, 최대 MAX_OPTION_CRITERIA자). Aside가 고를 때 후보 옵션을 정하고,
     # 신청 때 카드 옵션이 없거나 맞는 것이 없으면 이 기준으로 고른다(2026-11-16 사용자 결정)
     option_criteria: Mapped[str] = mapped_column(Text, default="", server_default="")
+    # 하루 한 번 결과 자동 확인(app/trials/checks.py, 기본 켜짐)
+    auto_check: Mapped[bool] = mapped_column(Boolean, default=True, server_default=sa_true())
 
 
 class TrialExecution(Base):
@@ -468,6 +479,36 @@ class TrialPick(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
 
 
+class TrialCheck(Base):
+    """결과 확인 작업 하나: Aside가 그 계정의 무신사 체험단 응모 내역을 읽기만 해서 당첨/미당첨을 반영한다.
+
+    (owner_id, active_slot=1) 유일 제약으로 계정마다 끝나지 않은 작업은 하나. status: queued → running → done/failed/cancelled.
+    trigger: manual(버튼) / daily(하루 한 번 자동). docs/tasks/trials-after.md.
+    """
+
+    __tablename__ = "trial_checks"
+    __table_args__ = (UniqueConstraint("owner_id", "active_slot", name="uq_trial_checks_owner_slot"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    owner_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", name="fk_trial_checks_owner_id"), nullable=True, index=True
+    )
+    status: Mapped[str] = mapped_column(String(16), default="queued")
+    trigger: Mapped[str] = mapped_column(String(10), default="manual")
+    active_slot: Mapped[int | None] = mapped_column(nullable=True)
+    message: Mapped[str] = mapped_column(Text, default="", server_default="")
+    found: Mapped[int] = mapped_column(default=0, server_default="0")  # 응모 내역에서 읽은 줄 수
+    updated: Mapped[int] = mapped_column(default=0, server_default="0")  # 상태를 바꾼 체험단 수
+    # 결과 요약 숫자(selected, not_selected, pending, unknown, unmatched, invalid)
+    result: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
+    aside_session: Mapped[str] = mapped_column(String(80), default="", server_default="")
+    # claim 후 실행기 인증값. API 응답이나 로그에 포함하지 않는다.
+    claim_token: Mapped[str] = mapped_column(String(64), default="", server_default="")
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+
 class TrialAgentConnection(Base):
     __tablename__ = "trial_agent_connection"
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -479,4 +520,5 @@ class TrialAgentConnection(Base):
 # worker_state, trial_agent_connection은 전역이다.
 OWNED_MODELS = (
     Post, StyleSample, ReferenceStyle, Collection, InstaBrand, Trial, TrialSettings, TrialPick, TrialExecution,
+    TrialCheck,
 )

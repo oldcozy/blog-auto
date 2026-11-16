@@ -203,3 +203,10 @@ Aside 실행 1회 = 상품 1개이므로 신청 직전 `check`는 `aside exec` �
 ## 자동 실행(작업 스케줄러)
 
 `powershell -ExecutionPolicy Bypass -File scripts\install_trial_agent_task.ps1`로 로그인 때 `scripts/run_trial_agent.ps1`(연결기를 감싸 비정상 종료 시 다시 켬, 종료 코드 0·2·130은 멈춤)을 숨김 실행하도록 등록한다. `-Uninstall`로 해제. 로그는 `%LOCALAPPDATA%\blog-auto\trial-agent\connector.log`.
+
+## 선정 결과 확인 (2026-11-16)
+- 화면 신청함 탭의 [결과 확인] 또는 하루 한 번 자동(신청 설정 "하루 한 번 결과 자동 확인", 기본 켜짐). 자동 작업은 연결기가 작업을 받으러 올 때 만든다(연결기가 꺼져 있으면 안 생김).
+- 연결기는 신청 → 고르기 작업이 없을 때만 확인 작업을 받는다. 작업 주인의 Aside 프로필로 `aside exec` 한 번(15분), 무신사 마이페이지 응모 내역을 **읽기만** 한다(어떤 버튼도 누르지 않음, 로그인·인증·캡차면 멈춤).
+- 응모 내역 주소와 화면 설명은 `scripts/trial_agent.py`의 `MUSINSA_APPLIED_URL`, `CHECK_SCREEN_GUIDE` 두 상수만 고친다(아직 실제 화면 확인 전).
+- 반영: trial_id → 이벤트 id → 제목 일치 순으로 맞추고, `applied`인 것만 selected/not_selected로 바꾼다. 사용자가 이미 바꾼 상태는 건드리지 않는다.
+- 발표일(`announce_at`)은 신청·고르기 때 Aside가 상세 페이지에서 본 값을 저장한다(연도 없으면 다가오는 날짜, 한국 시간).

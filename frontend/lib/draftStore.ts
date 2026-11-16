@@ -15,6 +15,8 @@ export type NewDraft = {
   decor: Decor;
   // 목록 순서대로. 파일은 IndexedDB에 key로. blur_faces는 예전 임시 저장에는 없다
   photos: { key: number; note: string; name: string; blur_faces?: boolean }[];
+  /** 체험단 후기로 쓰는 글이면 그 체험단 id(체험단 화면의 [블로그 글 쓰기]로 들어온 경우). */
+  trial_id?: number | null;
 };
 
 const DRAFT_KEY = "blog-auto:new-draft";

@@ -1,8 +1,9 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 
-import { TRIAL_STATUS_LABEL, trialApi, type Trial, type TrialStatus } from "@/lib/api";
+import { STATUS_LABEL, TRIAL_STATUS_LABEL, trialApi, type Trial, type TrialStatus } from "@/lib/api";
 
 import styles from "./Trials.module.css";
 
@@ -30,6 +31,57 @@ export function ddayLabel(daysLeft: number | null): { text: string; tone: "" | "
 
 const dateLabel = (iso: string | null) =>
   iso ? new Date(iso).toLocaleDateString("ko-KR", { month: "long", day: "numeric" }) : "";
+
+/** "11/24" 모양 짧은 날짜. */
+const shortDate = (iso: string | null | undefined) => {
+  if (!iso) return "";
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? "" : `${d.getMonth() + 1}/${d.getDate()}`;
+};
+
+/** 날짜 입력 칸 값(YYYY-MM-DD, 이 기기 시간대). */
+const toDateInput = (iso: string | null | undefined) => {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+};
+
+/** 오늘부터 그 날까지 남은 날(서버 값이 없을 때만 쓰는 대체 계산). */
+function daysFromToday(iso: string | null | undefined, plusDays = 0): number | null {
+  if (!iso) return null;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return null;
+  const target = new Date(d.getFullYear(), d.getMonth(), d.getDate() + plusDays).getTime();
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  return Math.round((target - today) / 86400000);
+}
+
+type Tone = "" | "soon" | "today" | "over";
+
+/** 신청함 카드의 발표일 표시. 발표일을 모르면 null. */
+function announceLabel(trial: Trial): { text: string; tone: Tone } | null {
+  if (!trial.announce_at) return null;
+  const days = trial.announce_days_left !== undefined ? trial.announce_days_left : daysFromToday(trial.announce_at);
+  const date = shortDate(trial.announce_at);
+  if (days === null) return { text: `발표 ${date}`, tone: "" };
+  if (days < 0) return { text: "발표일 지남 · 결과 확인 전", tone: "soon" };
+  if (days === 0) return { text: `오늘 발표 (${date})`, tone: "today" };
+  return { text: `발표 ${date} · D-${days}`, tone: "" };
+}
+
+/** 후기 마감 남은 날(받은 날 + 10일). 받은 날을 모르면 null. */
+function reviewDaysLeft(trial: Trial): number | null {
+  if (trial.review_days_left !== undefined) return trial.review_days_left;
+  return daysFromToday(trial.received_at, 10);
+}
+
+function reviewLabel(days: number): { text: string; tone: Tone } {
+  if (days < 0) return { text: `마감 ${-days}일 지남`, tone: "over" };
+  if (days === 0) return { text: "오늘 마감", tone: "today" };
+  return { text: `D-${days}`, tone: days <= 3 ? "soon" : "" };
+}
 
 const timeLabel = (iso: string | null | undefined) =>
   iso ? new Date(iso).toLocaleString("ko-KR", { month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit" }) : "";
@@ -80,6 +132,35 @@ function LastResult({ trial }: { trial: Trial }) {
   );
 }
 
+/** 결과 확인(무신사 응모 내역 읽기) 때 본 문구와 확인 시각 한 줄. */
+function CheckedNote({ trial }: { trial: Trial }) {
+  const note = (trial.result_note ?? "").trim();
+  const at = timeLabel(trial.result_checked_at);
+  if (!note && !at) return null;
+  return (
+    <p className={styles.checkedNote}>
+      결과 확인{at && ` ${at}`}
+      {note && <>: {note}</>}
+    </p>
+  );
+}
+
+/** 연결된 블로그 글 링크와 상태. */
+function LinkedPost({ trial, busy, onUnlink }: { trial: Trial; busy: boolean; onUnlink: () => void }) {
+  const post = trial.post;
+  if (!post) return null;
+  return (
+    <p className={styles.postLink}>
+      <span className="muted">연결된 글</span>
+      <Link href={`/posts/${post.id}`}>{post.title.trim() || "제목 없는 글"}</Link>
+      <span className={`badge ${post.status}`}>{STATUS_LABEL[post.status] ?? post.status}</span>
+      <button type="button" className="link-btn" disabled={busy} onClick={onUnlink}>
+        연결 끊기
+      </button>
+    </p>
+  );
+}
+
 /** 신청 전 후보 상태(AI 후보 탭). */
 export const CANDIDATE_STATUSES: TrialStatus[] = ["new", "planned"];
 
@@ -113,6 +194,8 @@ export function TrialCard({ trial, selectable, checked, onToggle, onChange, onRe
   const [failing, setFailing] = useState(false);
   const [failReason, setFailReason] = useState("");
   const [imageFailed, setImageFailed] = useState(false);
+  const [editingDate, setEditingDate] = useState(false);
+  const [receivedDate, setReceivedDate] = useState("");
   const menuRef = useRef<HTMLDivElement>(null);
 
   // 서버 값이 바뀌면 입력 칸도 따라간다
@@ -177,6 +260,11 @@ export function TrialCard({ trial, selectable, checked, onToggle, onChange, onRe
     }
   }
 
+  async function saveReceivedAt() {
+    if (!receivedDate) return;
+    if (await run(() => trialApi.updateTrial(trial.id, { received_at: receivedDate }))) setEditingDate(false);
+  }
+
   async function mark(ok: boolean) {
     if (await run(() => trialApi.markTrialResult(trial.id, ok, ok ? "" : failReason.trim()))) {
       setFailing(false);
@@ -184,7 +272,12 @@ export function TrialCard({ trial, selectable, checked, onToggle, onChange, onRe
     }
   }
 
-  const dday = ddayLabel(trial.days_left);
+  // 신청 마감 D-day는 신청 전에만 의미가 있다(신청함 이후에는 발표일·후기 마감을 보인다)
+  const dday = ["applied", "selected", "not_selected", "received", "posted"].includes(trial.status) ? null : ddayLabel(trial.days_left);
+  const announce = trial.status === "applied" || trial.status === "applying" ? announceLabel(trial) : null;
+  const reviewDays = trial.status === "received" ? reviewDaysLeft(trial) : null;
+  const review = reviewDays === null ? null : reviewLabel(reviewDays);
+  const reviewDue = trial.review_due ?? (trial.received_at ? new Date(new Date(trial.received_at).getTime() + 10 * 86400000).toISOString() : null);
   const showImage = Boolean(trial.image_url) && !imageFailed;
   const status = trial.status;
   const candidate = CANDIDATE_STATUSES.includes(status);
@@ -271,10 +364,66 @@ export function TrialCard({ trial, selectable, checked, onToggle, onChange, onRe
         <div className={styles.meta}>
           {!candidate && <span className={`badge ${BADGE[status]}`}>{TRIAL_STATUS_LABEL[status]}</span>}
           {dday && <span className={`${styles.dday} ${dday.tone ? styles[dday.tone] : ""}`}>{dday.text}</span>}
-          {trial.apply_end && <span>{dateLabel(trial.apply_end)}까지</span>}
-          {trial.announce_at && <span>발표 {dateLabel(trial.announce_at)}</span>}
+          {trial.apply_end && dday && <span>{dateLabel(trial.apply_end)}까지</span>}
+          {announce ? (
+            <span className={`${styles.dday} ${announce.tone ? styles[announce.tone] : ""}`}>{announce.text}</span>
+          ) : (
+            trial.announce_at && <span>발표 {dateLabel(trial.announce_at)}</span>
+          )}
           {trial.applied_at && status !== "applying" && <span>신청 {dateLabel(trial.applied_at)}</span>}
         </div>
+
+        {status === "received" && (
+          <div className={`${styles.reviewBox} ${review?.tone ? styles[review.tone] : ""}`}>
+            {review ? (
+              <p className={styles.reviewHead}>
+                <span>후기 마감</span>
+                <strong className={styles.reviewDays}>{review.text}</strong>
+                {reviewDue && <span className={styles.reviewDate}>{shortDate(reviewDue)}까지</span>}
+              </p>
+            ) : (
+              <p className={styles.reviewHead}>
+                <span>받은 날을 적으면 후기 마감(받은 날부터 10일)을 알려 줘요.</span>
+              </p>
+            )}
+            {editingDate ? (
+              <div className={styles.dateEdit}>
+                <input
+                  type="date"
+                  aria-label="받은 날"
+                  value={receivedDate}
+                  max={toDateInput(new Date().toISOString())}
+                  onChange={(e) => setReceivedDate(e.target.value)}
+                />
+                <button type="button" className="btn small soft" disabled={busy || !receivedDate} onClick={saveReceivedAt}>
+                  저장
+                </button>
+                <button type="button" className="btn small" disabled={busy} onClick={() => setEditingDate(false)}>
+                  취소
+                </button>
+              </div>
+            ) : (
+              <p className={styles.reviewMeta}>
+                {trial.received_at ? `받은 날 ${shortDate(trial.received_at)}` : "받은 날 모름"}
+                {" · "}
+                <button
+                  type="button"
+                  className="link-btn"
+                  disabled={busy}
+                  onClick={() => {
+                    setReceivedDate(toDateInput(trial.received_at ?? new Date().toISOString()));
+                    setEditingDate(true);
+                  }}
+                >
+                  날짜 고치기
+                </button>
+              </p>
+            )}
+            {review && review.tone === "over" && (
+              <p className={styles.reviewWarn}>후기 기한(받은 날부터 10일)이 지났어요. 다음 선정이 제한될 수 있어요.</p>
+            )}
+          </div>
+        )}
 
         {trial.pick_reason && (candidate || status === "skipped") && (
           <p className={styles.optionHint}>고른 이유: {trial.pick_reason}</p>
@@ -311,6 +460,10 @@ export function TrialCard({ trial, selectable, checked, onToggle, onChange, onRe
         )}
 
         <LastResult trial={trial} />
+        {status !== "applying" && <CheckedNote trial={trial} />}
+        {(status === "received" || status === "posted" || status === "selected") && (
+          <LinkedPost trial={trial} busy={busy} onUnlink={() => void run(() => trialApi.updateTrial(trial.id, { post_id: null }))} />
+        )}
 
         {/* 마지막 결과의 이유와 같으면 두 번 보이지 않는다 */}
         {status === "failed" && trial.last_error && trial.last_error.trim() !== (trial.last_result_detail ?? "").trim() && (
@@ -362,13 +515,16 @@ export function TrialCard({ trial, selectable, checked, onToggle, onChange, onRe
             <button type="button" className="btn small soft" disabled={busy} onClick={() => setStatus("received")}>
               받았어요
             </button>
-            <button type="button" className="btn small" disabled title="다음 업데이트에서 열려요">
-              블로그 글 만들기(준비 중)
-            </button>
+            <span className={styles.actionHint}>오늘 받은 것으로 적혀요. 날짜는 나중에 고칠 수 있어요.</span>
           </div>
         )}
         {status === "received" && (
           <div className={styles.rowActions}>
+            {!trial.post && (
+              <Link href={`/new?trial=${trial.id}`} className="btn small primary">
+                블로그 글 쓰기
+              </Link>
+            )}
             <button type="button" className="btn small soft" disabled={busy} onClick={() => setStatus("posted")}>
               글 썼어요
             </button>

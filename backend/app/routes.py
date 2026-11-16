@@ -8,7 +8,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session, selectinload
 from pydantic import BaseModel, Field
 
@@ -208,6 +208,7 @@ def create_post(
     rating_value: int = Form(0, ge=0, le=5),
     rating_mood: int = Form(0, ge=0, le=5),
     rating_access: int = Form(0, ge=0, le=5),
+    trial_id: str | None = Form(None, max_length=20),
     session: Session = Depends(get_session), user: models.User = Depends(current_user),
 ) -> models.Post:
     """사진과 메모를 받아 글을 만들고 초안 생성을 대기열에 넣는다.
@@ -233,6 +234,14 @@ def create_post(
     if any(flag.strip() not in ("0", "1") for flag in blur_faces):
         raise HTTPException(422, "얼굴 모자이크는 사진마다 0 또는 1로 보내 주세요")
     blur_flags = [flag.strip() == "1" for flag in blur_faces]
+    # 체험단과 연결(docs/tasks/trials-after.md): 내 체험단만. 없거나 남의 것이면 404
+    trial = None
+    if trial_id is not None and trial_id.strip():
+        if not trial_id.strip().isdigit():
+            raise HTTPException(422, "체험단 번호가 올바르지 않습니다")
+        trial = session.get(models.Trial, int(trial_id.strip()), with_for_update=True)
+        if trial is None or trial.owner_id != user.id:
+            raise HTTPException(404, "체험단을 찾지 못했어요")
 
     post = models.Post(
         owner_id=user.id,
@@ -256,6 +265,8 @@ def create_post(
     )
     session.add(post)
     session.flush()  # id 확보
+    if trial is not None:
+        trial.post_id = post.id
 
     post_dir = _upload_root() / str(post.id)
     try:
@@ -473,6 +484,14 @@ def mark_published(post_id: int, session: Session = Depends(get_session), user: 
     post = _get_post(post_id, session, user)
     _require_status(post, models.APPROVED)
     post.status = models.PUBLISHED
+    # 연결된 체험단은 글 씀(posted)으로
+    session.execute(
+        update(models.Trial)
+        .where(models.Trial.post_id == post.id, models.Trial.owner_id == post.owner_id,
+               models.Trial.status != models.TRIAL_POSTED)
+        .values(status=models.TRIAL_POSTED)
+        .execution_options(synchronize_session=False)
+    )
     session.commit()
     logger.info("post published", extra={"job_id": post.id, "stage": "publish"})
     return post
@@ -518,6 +537,11 @@ def delete_post(post_id: int, session: Session = Depends(get_session), user: mod
     """
     post = _get_post(post_id, session, user, lock=True)
     _require_status(post, models.QUEUED, models.DRAFT, models.FAILED, models.APPROVED, models.PUBLISHED)
+    # 연결된 체험단에서 글을 뗀다(SQLite는 외래 키 SET NULL을 강제하지 않는다)
+    session.execute(
+        update(models.Trial).where(models.Trial.post_id == post.id).values(post_id=None)
+        .execution_options(synchronize_session=False)
+    )
     session.delete(post)
     session.commit()
     shutil.rmtree(_upload_root() / str(post_id), ignore_errors=True)

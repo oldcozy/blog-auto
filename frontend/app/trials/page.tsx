@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { TrialAgentPanel } from "@/components/TrialAgentPanel";
 import { CANDIDATE_STATUSES, TrialCard } from "@/components/TrialCard";
+import { TrialCheckPanel } from "@/components/TrialCheckPanel";
 import { TrialPickPanel } from "@/components/TrialPickPanel";
 import { TrialClearButton, TrialRunnerStatus, type TrialRunner } from "@/components/TrialTools";
 import styles from "@/components/Trials.module.css";
@@ -32,7 +33,7 @@ const TABS: { id: Exclude<TabId, "skipped">; label: string; empty: string }[] = 
   {
     id: "after",
     label: "선정 이후",
-    empty: "선정 결과가 나온 체험단이 없어요. 신청함 탭에서 선정/미선정을 표시하면 여기로 와요.",
+    empty: "선정 결과가 나온 체험단이 없어요. 신청함 탭에서 결과 확인을 하거나 선정/미선정을 표시하면 여기로 와요.",
   },
 ];
 const SKIPPED_EMPTY = "후보에서 뺀 체험단이 없어요.";
@@ -43,10 +44,38 @@ const SELECT_CHUNK = 100;
 // 신청함 탭은 쌓이기만 하므로 한 쪽에 10개씩 보여 준다
 const APPLIED_PAGE_SIZE = 10;
 const APPLIED_ORDER_KEY = "blog-auto:trials-applied-order";
-type AppliedOrder = "newest" | "oldest";
+type AppliedOrder = "newest" | "oldest" | "announce";
+const APPLIED_ORDERS: AppliedOrder[] = ["newest", "oldest", "announce"];
 
 /** 신청함 정렬 기준 시각: 신청한 때, 없으면(신청 중·실패) 마지막으로 바뀐 때. */
 const appliedTime = (t: Trial) => Date.parse(t.applied_at ?? t.updated_at) || 0;
+
+/** 발표일 시각. 없으면 맨 뒤로. */
+const announceTime = (t: Trial) => (t.announce_at ? Date.parse(t.announce_at) || Infinity : Infinity);
+
+function compareApplied(order: AppliedOrder, a: Trial, b: Trial): number {
+  if (order === "oldest") return appliedTime(a) - appliedTime(b) || a.id - b.id;
+  if (order === "announce") {
+    const ta = announceTime(a);
+    const tb = announceTime(b);
+    if (ta !== tb) return ta === Infinity ? 1 : tb === Infinity ? -1 : ta - tb;
+  }
+  return appliedTime(b) - appliedTime(a) || b.id - a.id;
+}
+
+/** 선정 이후 탭 순서: 받음(후기 마감 가까운 순, 날짜 모르면 그 뒤) → 선정(받기 전) → 글 씀 → 미선정. */
+const AFTER_RANK: Partial<Record<TrialStatus, number>> = { received: 0, selected: 1, posted: 2, not_selected: 3 };
+
+function compareAfter(a: Trial, b: Trial): number {
+  const rank = (AFTER_RANK[a.status] ?? 9) - (AFTER_RANK[b.status] ?? 9);
+  if (rank) return rank;
+  if (a.status === "received") {
+    const da = a.review_days_left ?? Infinity;
+    const db = b.review_days_left ?? Infinity;
+    if (da !== db) return da === Infinity ? 1 : db === Infinity ? -1 : da - db;
+  }
+  return (Date.parse(b.updated_at) || 0) - (Date.parse(a.updated_at) || 0) || b.id - a.id;
+}
 
 const sameRunner = (a: TrialRunner | undefined, b: TrialRunner) => a?.connected === b.connected && a?.enabled === b.enabled;
 
@@ -109,7 +138,8 @@ export default function TrialsPage() {
   useEffect(() => {
     const savedTab = readJson<TabId>(TRIALS_TAB_KEY);
     if (savedTab && (savedTab === "skipped" || TABS.some((t) => t.id === savedTab))) setTab(savedTab);
-    if (readJson<AppliedOrder>(APPLIED_ORDER_KEY) === "oldest") setAppliedOrder("oldest");
+    const savedOrder = readJson<AppliedOrder>(APPLIED_ORDER_KEY);
+    if (savedOrder && APPLIED_ORDERS.includes(savedOrder)) setAppliedOrder(savedOrder);
     load();
     trialApi.getTrialSettings().then(setSettings, () => setSettings(null));
   }, [load]);
@@ -187,14 +217,14 @@ export default function TrialsPage() {
 
   const paged = tab === "applied";
   const ordered = paged
-    ? [...shown].sort((a, b) =>
-        appliedOrder === "newest" ? appliedTime(b) - appliedTime(a) || b.id - a.id : appliedTime(a) - appliedTime(b) || a.id - b.id,
-      )
-    : shown;
+    ? [...shown].sort((a, b) => compareApplied(appliedOrder, a, b))
+    : tab === "after"
+      ? [...shown].sort(compareAfter)
+      : shown;
   const pageCount = paged ? Math.max(1, Math.ceil(shown.length / APPLIED_PAGE_SIZE)) : 1;
   // 항목이 줄어 마지막 쪽이 사라져도 빈 화면이 되지 않게
   const page = Math.min(appliedPage, pageCount - 1);
-  const visible = paged ? ordered.slice(page * APPLIED_PAGE_SIZE, (page + 1) * APPLIED_PAGE_SIZE) : shown;
+  const visible = paged ? ordered.slice(page * APPLIED_PAGE_SIZE, (page + 1) * APPLIED_PAGE_SIZE) : ordered;
 
   function changeOrder(order: AppliedOrder) {
     setAppliedOrder(order);
@@ -275,6 +305,8 @@ export default function TrialsPage() {
             ))}
           </div>
 
+          {tab === "applied" && <TrialCheckPanel noProfile={noProfile} autoCheck={settings?.auto_check} onChanged={load} />}
+
           <div className={styles.listBar}>
             {tab === "skipped" ? (
               <>
@@ -310,6 +342,7 @@ export default function TrialsPage() {
                   >
                     <option value="newest">최신순</option>
                     <option value="oldest">과거순</option>
+                    <option value="announce">발표일순</option>
                   </select>
                 )}
                 {counts.skipped > 0 && (

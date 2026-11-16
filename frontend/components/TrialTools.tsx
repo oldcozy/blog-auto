@@ -102,7 +102,7 @@ export const OPTION_CRITERIA_MAX = 2000;
 const OPTION_CRITERIA_EXAMPLE =
   "의류: 상의 XL(없으면 2XL), 바지 32, 신발 270 / 화장품: 21호 쿨톤·건성, 쿠션은 21호나 가장 가까운 밝은 톤, 용량은 기본 / 그 외: 색상은 블랙 > 화이트";
 
-/** 신청 설정(옵션 고르는 기준·배송 요청사항·필수 동의 대행). '에이전트가 신청' 카드의 접는 영역 안에 들어간다. */
+/** 신청 설정(옵션 고르는 기준·배송 요청사항·필수 동의 대행·결과 자동 확인). '에이전트가 신청' 카드의 접는 영역 안에 들어간다. */
 export function TrialSettingsForm({
   settings,
   onSaved,
@@ -113,19 +113,23 @@ export function TrialSettingsForm({
   const [applyConsent, setApplyConsent] = useState(settings.apply_consent ?? false);
   const [deliveryRequest, setDeliveryRequest] = useState(settings.delivery_request ?? DEFAULT_DELIVERY_REQUEST);
   const [criteria, setCriteria] = useState(settings.option_criteria ?? "");
+  const [autoCheck, setAutoCheck] = useState(settings.auto_check ?? true);
+  // 예전 서버(자동 확인을 모름)에는 칸을 보이지 않는다
+  const autoCheckSupported = settings.auto_check !== undefined;
   // 예전 서버(옵션 기준을 모름)에는 칸을 보이지 않는다
   const criteriaSupported = settings.option_criteria !== undefined;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
 
-  useEffect(() => setSaved(false), [applyConsent, deliveryRequest, criteria]);
+  useEffect(() => setSaved(false), [applyConsent, deliveryRequest, criteria, autoCheck]);
 
   const criteriaChanged = criteriaSupported && criteria.trim() !== (settings.option_criteria ?? "").trim();
   const changed =
     applyConsent !== (settings.apply_consent ?? false) ||
     deliveryRequest.trim() !== (settings.delivery_request ?? DEFAULT_DELIVERY_REQUEST) ||
-    criteriaChanged;
+    criteriaChanged ||
+    (autoCheckSupported && autoCheck !== (settings.auto_check ?? true));
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -141,6 +145,7 @@ export function TrialSettingsForm({
         apply_consent: applyConsent,
         delivery_request: delivery,
         ...(criteriaChanged ? { option_criteria: criteria.trim() } : {}),
+        ...(autoCheckSupported ? { auto_check: autoCheck } : {}),
       });
       onSaved({ ...settings, ...result });
       setSaved(true);
@@ -215,6 +220,17 @@ export function TrialSettingsForm({
           <p className="notice warn" style={{ marginTop: 8 }}>
             선정 후 기한 안에 후기를 안 쓰면 패널티·비용 청구가 있을 수 있어요. 처음 한 번은 무신사에서 패널티 정책을 직접 읽어 보세요.
           </p>
+        )}
+        {autoCheckSupported && (
+          <>
+            <label className={styles.settingRow} htmlFor="trial-auto-check">
+              <input id="trial-auto-check" type="checkbox" checked={autoCheck} onChange={(e) => setAutoCheck(e.target.checked)} />
+              하루 한 번 결과 자동 확인
+            </label>
+            <p className="hint" style={{ margin: "2px 0 0 28px" }}>
+              발표일이 지난 신청이 있으면 하루 한 번 Aside가 무신사 응모 내역을 읽어 당첨·미당첨을 표시해요. 읽기만 하고 아무것도 누르지 않아요.
+            </p>
+          </>
         )}
       </fieldset>
 

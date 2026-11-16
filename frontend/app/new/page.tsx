@@ -5,7 +5,7 @@ import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEv
 
 import { DecorFields } from "@/components/DecorFields";
 import { PhotoPicker, type PickedPhoto } from "@/components/PhotoPicker";
-import { api, ApiError, EMPTY_DECOR, isRedirectingToLogin, type Decor } from "@/lib/api";
+import { api, ApiError, EMPTY_DECOR, isRedirectingToLogin, trialApi, type Decor, type Trial } from "@/lib/api";
 import {
   clearDraft,
   loadPhotos,
@@ -36,6 +36,20 @@ function hasContent(memo: MemoFields, decor: Decor, photoCount: number): boolean
   });
 }
 
+/** 체험단으로 장소/주제 칸 채울 문구: 브랜드가 제목에 없으면 앞에 붙인다. */
+function trialPlace(trial: Trial): string {
+  const title = trial.title.trim();
+  const brand = trial.brand.trim();
+  return brand && !title.includes(brand) ? `${brand} ${title}` : title;
+}
+
+/** 주소의 ?trial=<id>. 없거나 이상하면 null. */
+function trialIdFromUrl(): number | null {
+  const value = new URLSearchParams(window.location.search).get("trial");
+  const id = value && /^[0-9]+$/.test(value) ? Number(value) : NaN;
+  return Number.isSafeInteger(id) && id > 0 ? id : null;
+}
+
 const savedAtLabel = (time: number) =>
   new Date(time).toLocaleString("ko-KR", { month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit" });
 
@@ -55,6 +69,11 @@ export default function NewPost() {
   const [progress, setProgress] = useState<Progress | null>(null);
   const [error, setError] = useState("");
   const [errorIsNetwork, setErrorIsNetwork] = useState(false); // 연결 문제(다시 해 보면 될 수 있음)
+  // 체험단 후기 글(체험단 화면의 [블로그 글 쓰기]로 들어옴): 위에 띠를 보이고 글 만들기 요청에 trial_id를 보낸다
+  const [trialId, setTrialId] = useState<number | null>(null);
+  const [trial, setTrial] = useState<Trial | null>(null);
+  const [trialNote, setTrialNote] = useState("");
+  const placeFilledFor = useRef<number | null>(null);
   const nextKey = useRef(1);
   const done = useRef(false); // 올리기에 성공하면 더 저장하지 않는다
 
@@ -62,14 +81,14 @@ export default function NewPost() {
 
   // ───────── 임시 저장 ─────────
 
-  const latest = useRef({ phase, memo, decor, photos });
+  const latest = useRef({ phase, memo, decor, photos, trialId });
   useEffect(() => {
-    latest.current = { phase, memo, decor, photos };
+    latest.current = { phase, memo, decor, photos, trialId };
   });
 
   /** 지금 입력을 바로 저장한다(입력 지연 저장, 화면 숨김, 로그인 풀림, 올리기 직전에 부른다). */
   const saveNow = useCallback(() => {
-    const { phase, memo, decor, photos } = latest.current;
+    const { phase, memo, decor, photos, trialId } = latest.current;
     if (phase !== "editing" || done.current) return;
     if (!hasContent(memo, decor, photos.length)) {
       void clearDraft();
@@ -81,12 +100,14 @@ export default function NewPost() {
       memo,
       decor,
       photos: photos.map((photo) => ({ key: photo.key, note: photo.note, name: photo.file.name, blur_faces: photo.blurFaces })),
+      trial_id: trialId,
     });
     void prunePhotos(photos.map((photo) => photo.key));
   }, []);
 
   // 처음 들어오면 남은 임시 저장이 있는지 본다
   useEffect(() => {
+    setTrialId(trialIdFromUrl());
     const draft = readDraft();
     if (draft && hasContent({ ...EMPTY_MEMO, ...draft.memo }, { ...EMPTY_DECOR, ...draft.decor }, draft.photos.length)) {
       setOffer(draft);
@@ -127,6 +148,8 @@ export default function NewPost() {
       .filter((photo) => files.has(photo.key))
       .map((photo) => ({ key: photo.key, file: files.get(photo.key)!, note: photo.note ?? "", blurFaces: photo.blur_faces === true }));
     nextKey.current = Math.max(0, ...offer.photos.map((photo) => photo.key)) + 1;
+    // 주소로 체험단을 고르지 않았으면 임시 저장에 남은 체험단 연결을 이어 간다
+    if (offer.trial_id && !trialIdFromUrl()) setTrialId(offer.trial_id);
     setMemo({ ...EMPTY_MEMO, ...offer.memo });
     setDecor({ ...EMPTY_DECOR, ...offer.decor });
     setPhotos(restored);
@@ -143,6 +166,48 @@ export default function NewPost() {
     setOffer(null);
     setRestoring(false);
     setPhase("editing");
+  }
+
+  // ───────── 체험단 연결 ─────────
+
+  useEffect(() => {
+    if (trialId === null) {
+      setTrial(null);
+      return;
+    }
+    let stopped = false;
+    trialApi.listTrials().then(
+      (list) => {
+        if (stopped) return;
+        const found = list.find((t) => t.id === trialId) ?? null;
+        setTrial(found);
+        if (!found) {
+          setTrialNote("연결할 체험단을 찾지 못했어요. 체험단 연결 없이 글을 써요.");
+          setTrialId(null);
+        }
+      },
+      () => {
+        if (!stopped) setTrialNote("체험단 정보를 불러오지 못했어요. 글은 그대로 이 체험단과 연결돼요.");
+      },
+    );
+    return () => {
+      stopped = true;
+    };
+  }, [trialId]);
+
+  // 입력 화면이 열리면 장소/주제 칸이 비어 있을 때만 체험단 이름으로 채운다(체험단마다 한 번)
+  useEffect(() => {
+    if (phase !== "editing" || !trial || placeFilledFor.current === trial.id) return;
+    placeFilledFor.current = trial.id;
+    setMemo((current) => (current.place.trim() ? current : { ...current, place: trialPlace(trial) }));
+  }, [phase, trial]);
+
+  function removeTrial() {
+    setTrialId(null);
+    setTrial(null);
+    setTrialNote("");
+    // 새로 고쳐도 다시 붙지 않게 주소에서도 뺀다
+    if (trialIdFromUrl() !== null) window.history.replaceState(null, "", "/new");
   }
 
   // ───────── 입력 ─────────
@@ -192,6 +257,7 @@ export default function NewPost() {
         form.append("blur_faces", photo.blurFaces ? "1" : "0");
       });
       Object.entries(decor).forEach(([field, value]) => form.append(field, String(value).trim()));
+      if (trialId !== null) form.append("trial_id", String(trialId));
 
       setProgress({ kind: "upload", ratio: 0 });
       const post = await api.createPost(form, (ratio) => setProgress({ kind: "upload", ratio }));
@@ -251,6 +317,26 @@ export default function NewPost() {
 
       {phase === "editing" && (
         <form onSubmit={submit}>
+          {trialId !== null && (
+            <div className="notice notice-row" role="status">
+              <p>
+                체험단: <strong>{trial ? trial.title || trial.url : `#${trialId}`}</strong>
+                <br />
+                <span className="small muted">이 글을 만들면 체험단 카드에 연결돼요. 네이버에 올리면 체험단이 &apos;글 씀&apos;으로 바뀌어요.</span>
+              </p>
+              <button type="button" className="notice-close" disabled={submitting} onClick={removeTrial}>
+                빼기
+              </button>
+            </div>
+          )}
+          {trialNote && (
+            <div className="notice warn notice-row" role="status">
+              <p>{trialNote}</p>
+              <button type="button" className="notice-close" onClick={() => setTrialNote("")}>
+                닫기
+              </button>
+            </div>
+          )}
           {restoreNote && (
             <div className="notice warn notice-row" role="status">
               <p>{restoreNote}</p>

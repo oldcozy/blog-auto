@@ -31,7 +31,7 @@ from app.auth import current_user
 from app.db import get_session
 from app.trials import settings as trial_settings
 from app.trials.executions import NO_PROFILE, authenticate_agent, enabled, now, online, owner_profile
-from app.trials.schemas import KST, _utc
+from app.trials.schemas import KST, _utc, parse_announce
 
 logger = logging.getLogger("app")
 router = APIRouter(prefix="/api/trials/picks", tags=["trial-picks"])
@@ -251,12 +251,15 @@ class FailInput(OwnedInput):
 
 @agent_router.post("/claim", dependencies=[Depends(authenticate_agent)])
 def claim_pick(session: Session = Depends(get_session)) -> dict:
+    from app.trials.checks import expire_stale as expire_stale_checks  # 순환 import 방지
+
     expire_stale(session)
+    expire_stale_checks(session)
     if not online(session):
         raise HTTPException(409, "새 PC 실행기의 연결을 먼저 확인해 주세요")
-    # Aside 한 대: 이미 훑는 작업이 있으면 주지 않는다. 대기 작업은 먼저 만든 것부터
+    # Aside 한 대: 이미 훑는 작업(결과 확인 포함)이 있으면 주지 않는다. 대기 작업은 먼저 만든 것부터
     other = aliased(models.TrialPick)
-    busy = exists().where(other.status == "running")
+    busy = exists().where(other.status == "running") | exists().where(models.TrialCheck.status == "running")
     while True:
         if session.scalar(select(busy)):
             return {"pick": None}
@@ -337,10 +340,13 @@ def ingest(session: Session, pick: models.TrialPick, candidates: list[Any]) -> d
         reason = _one_line(raw.get("reason"), 500)
         option = _one_line(raw.get("option"), 300)
         deadline = _deadline(raw.get("deadline"))
+        announce = parse_announce(raw.get("announce_at"))
         trial = session.scalars(select(models.Trial).where(models.Trial.owner_id == pick.owner_id, or_(
             (models.Trial.source == models.TRIAL_SOURCE_MUSINSA) & (models.Trial.source_key == event),
             models.Trial.url == url,
         )).order_by(models.Trial.id).with_for_update()).first()
+        if trial is not None and announce is not None:
+            trial.announce_at = announce  # 발표일은 새로 본 값으로(빈 값으로는 덮지 않는다)
         if trial is not None and trial.status in EXCLUDED_STATUSES:
             summary["excluded"] += 1
             continue
@@ -353,7 +359,8 @@ def ingest(session: Session, pick: models.TrialPick, candidates: list[Any]) -> d
             continue
         session.add(models.Trial(
             owner_id=pick.owner_id, source=models.TRIAL_SOURCE_MUSINSA, source_key=event, url=url, title=title, brand=brand,
-            image_url=image_url, option_hint="", apply_end=deadline, status=models.TRIAL_NEW, options=option,
+            image_url=image_url, option_hint="", apply_end=deadline, announce_at=announce,
+            status=models.TRIAL_NEW, options=option,
             note="", last_error="", pick_id=pick.id, pick_reason=reason,
         ))
         session.flush()

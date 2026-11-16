@@ -1,0 +1,398 @@
+"""결과 확인: Aside가 그 계정의 무신사 체험단 응모 내역을 읽기만 해서 당첨/미당첨을 앱에 반영한다. docs/tasks/trials-after.md.
+
+- 화면용: POST /api/trials/checks, GET /api/trials/checks/current, POST /api/trials/checks/{id}/cancel
+- 연결기용(Bearer TRIAL_AGENT_TOKEN): POST /api/trials/agent/checks/claim, {id}/check, {id}/result, {id}/fail
+
+서버는 무신사에 접속하지 않는다. 연결기가 읽어 온 줄(체험단 번호·이름·결과)을 신청함의 체험단에 맞춰 반영한다.
+반영 규칙: trial_id → event_id(source_key) → 제목 정확 일치 순으로 맞추고, selected/not_selected는 그 체험단이
+applied일 때만 상태를 바꾼다(사용자가 이미 바꾼 상태는 그대로). 맞춘 체험단에는 확인 시각과 본 문구를 남긴다.
+
+계정별(docs/tasks/accounts.md): 계정마다 끝나지 않은 확인 작업은 하나. claim 응답의 aside_profile은 작업 주인의 프로필이고,
+주인에게 프로필이 없으면 실행하지 않고 실패로 닫는다. 연결기(Aside 한 대)는 신청·고르기 작업을 먼저, 확인 작업은 그다음에 맡는다.
+
+하루 한 번 자동: 연결기가 확인 작업을 받으러 올 때(claim) 계정마다 조건을 보고 daily 작업을 만든다(ensure_daily).
+"""
+
+import hmac
+import logging
+import secrets
+from datetime import datetime, timedelta
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+from sqlalchemy import exists, select, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from app import models
+from app.auth import current_user
+from app.db import get_session
+from app.trials.executions import IN_AGENT, NO_PROFILE, authenticate_agent, enabled, now, online, owner_profile
+from app.trials.picks import _event_id, _one_line
+from app.trials.schemas import _utc
+
+logger = logging.getLogger("app")
+router = APIRouter(prefix="/api/trials/checks", tags=["trial-checks"])
+agent_router = APIRouter(prefix="/api/trials/agent/checks", tags=["trial-agent"])
+
+ACTIVE = ("queued", "running")
+RESULTS = ("selected", "not_selected", "pending", "unknown")
+RESULT_LABELS = {"selected": "당첨", "not_selected": "미당첨", "pending": "발표 전", "unknown": "확인 못 함"}
+MAX_TRIALS = 200  # claim 때 넘기는 신청함 체험단 수 상한(최근 신청 순)
+MAX_ITEMS_IN = 300
+DAILY_INTERVAL = timedelta(hours=24)
+# 연결기 시간 제한 15분 + 여유. 이 시간 안에 결과가 없으면 실패로 정리한다(연결기가 꺼졌을 때 다음 확인을 막지 않게)
+STALE_SECONDS = 30 * 60
+BUSY_MESSAGE = "이미 결과를 확인하는 중이에요. 끝나거나 중단한 뒤 다시 눌러 주세요"
+
+
+def output(check: models.TrialCheck) -> dict:
+    def moment(value):
+        return _utc(value).isoformat() if value else None
+    return {
+        "id": check.id, "status": check.status, "trigger": check.trigger, "message": check.message,
+        "found": check.found, "updated": check.updated, "result": check.result or {},
+        # 이번 확인에서 당첨·미당첨으로 바꾼 체험단 수, 못 맞춘 줄 수
+        "selected": int((check.result or {}).get("to_selected", 0)),
+        "not_selected": int((check.result or {}).get("to_not_selected", 0)),
+        "unmatched": int((check.result or {}).get("unmatched", 0)),
+        "aside_session": check.aside_session, "started_at": moment(check.started_at),
+        "finished_at": moment(check.finished_at), "created_at": moment(check.created_at),
+        "updated_at": moment(check.updated_at),
+    }
+
+
+def _finish(check: models.TrialCheck, status: str, message: str) -> None:
+    check.status, check.active_slot, check.message, check.finished_at = status, None, message, now()
+
+
+def expire_stale(session: Session) -> None:
+    changed = False
+    for check in session.scalars(select(models.TrialCheck).where(
+        models.TrialCheck.active_slot == 1, models.TrialCheck.status == "running",
+    )):
+        started = check.started_at or check.updated_at
+        if (now() - _utc(started)).total_seconds() >= STALE_SECONDS:
+            _finish(check, "failed", "PC 실행기가 결과를 보내지 않아 멈췄어요. 연결기를 확인하고 다시 확인해 주세요")
+            logger.warning("trial check stale", extra={"job_id": f"check-{check.id}", "stage": "check_stale"})
+            changed = True
+    if changed:
+        session.commit()
+
+
+def applied_trials(session: Session, owner_id: int | None) -> list[models.Trial]:
+    """확인 대상: 그 주인의 신청함(applied) 전부, 최근 신청 순, 최대 MAX_TRIALS개."""
+    return list(session.scalars(select(models.Trial).where(
+        models.Trial.owner_id == owner_id, models.Trial.status == models.TRIAL_APPLIED,
+    ).order_by(models.Trial.applied_at.is_(None), models.Trial.applied_at.desc(), models.Trial.id.desc())
+        .limit(MAX_TRIALS)))
+
+
+def _auto_check_on(session: Session, owner_id: int) -> bool:
+    value = session.scalar(select(models.TrialSettings.auto_check).where(models.TrialSettings.owner_id == owner_id))
+    return True if value is None else bool(value)
+
+
+def _daily_due(session: Session, owner_id: int, at: datetime) -> datetime | None:
+    """그 계정의 다음 자동 확인 시각(이미 됐으면 at 이전 값). 자동 확인 대상이 아니면 None.
+
+    조건: 신청함에 체험단이 있고, 발표일이 정해진 것이 전부 미래가 아니며(발표일 모르는 것이 있거나 하나라도 지남),
+    마지막 확인 작업(수동 포함)이 24시간 전. 발표일이 전부 미래면 가장 이른 발표일부터.
+    """
+    announces = session.execute(select(models.Trial.announce_at).where(
+        models.Trial.owner_id == owner_id, models.Trial.status == models.TRIAL_APPLIED,
+    )).scalars().all()
+    if not announces:
+        return None
+    last = session.scalar(select(models.TrialCheck.created_at).where(models.TrialCheck.owner_id == owner_id)
+                          .order_by(models.TrialCheck.id.desc()).limit(1))
+    due = _utc(last) + DAILY_INTERVAL if last else at
+    if all(a is not None for a in announces) and all(_utc(a) > at for a in announces):
+        due = max(due, min(_utc(a) for a in announces))
+    return due
+
+
+def next_daily_at(session: Session, user: models.User) -> datetime | None:
+    if not user.aside_profile or user.disabled or not _auto_check_on(session, user.id):
+        return None
+    current = now()
+    due = _daily_due(session, user.id, current)
+    return None if due is None else max(due, current)
+
+
+def ensure_daily(session: Session) -> int:
+    """하루 한 번 자동 확인 작업을 만든다(연결기 claim 때). 만든 수."""
+    current = now()
+    created = 0
+    for user in session.scalars(select(models.User).where(
+        models.User.aside_profile.is_not(None), models.User.aside_profile != "", models.User.disabled.is_(False),
+    )).all():
+        if not _auto_check_on(session, user.id):
+            continue
+        if session.scalar(select(models.TrialCheck.id).where(
+            models.TrialCheck.owner_id == user.id, models.TrialCheck.active_slot == 1,
+        )):
+            continue
+        due = _daily_due(session, user.id, current)
+        if due is None or due > current:
+            continue
+        session.add(models.TrialCheck(owner_id=user.id, status="queued", trigger="daily", active_slot=1,
+                                      message="하루 한 번 자동 확인을 기다리는 중이에요", result={}))
+        try:
+            session.commit()
+        except IntegrityError:
+            session.rollback()
+            continue
+        created += 1
+        logger.info("trial daily check queued", extra={"job_id": f"check-user-{user.id}", "stage": "check_daily"})
+    return created
+
+
+def _get(session: Session, check_id: int, user: models.User | None = None) -> models.TrialCheck:
+    """user가 주어지면(화면용) 내 작업만. 다른 사람 것은 404."""
+    check = session.get(models.TrialCheck, check_id, with_for_update=True)
+    if check is None or (user is not None and check.owner_id != user.id):
+        raise HTTPException(404, "결과 확인 작업을 찾지 못했어요")
+    return check
+
+
+def _owned(session: Session, check_id: int, claim_token: str) -> models.TrialCheck:
+    check = _get(session, check_id)
+    if not check.claim_token or not hmac.compare_digest(check.claim_token, claim_token):
+        raise HTTPException(409, "이 실행기가 맡은 결과 확인 작업이 아니에요")
+    return check
+
+
+# ---------------------------------------------------------------- 화면용
+
+@router.post("", status_code=201)
+def create_check(session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> dict:
+    expire_stale(session)
+    if session.scalars(select(models.TrialCheck.id).where(
+        models.TrialCheck.owner_id == user.id, models.TrialCheck.active_slot == 1,
+    )).first():
+        raise HTTPException(409, BUSY_MESSAGE)
+    if not user.aside_profile:
+        raise HTTPException(409, NO_PROFILE)
+    if not session.scalars(select(models.Trial.id).where(
+        models.Trial.owner_id == user.id, models.Trial.status == models.TRIAL_APPLIED,
+    )).first():
+        raise HTTPException(409, "신청함에 결과를 확인할 체험단이 없어요")
+    if not online(session):
+        raise HTTPException(503, "PC 실행기가 연결되지 않았어요. PC에서 실행기를 먼저 켜 주세요")
+    check = models.TrialCheck(owner_id=user.id, status="queued", trigger="manual", active_slot=1,
+                              message="PC 실행기에 전달하는 중이에요", result={})
+    session.add(check)
+    try:
+        session.commit()
+    except IntegrityError:
+        session.rollback()
+        raise HTTPException(409, BUSY_MESSAGE) from None
+    logger.info("trial check queued", extra={"job_id": f"check-{check.id}", "stage": "check_queued"})
+    return output(check)
+
+
+@router.get("/current")
+def current_check(session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> dict:
+    expire_stale(session)
+    check = session.scalars(select(models.TrialCheck).where(models.TrialCheck.owner_id == user.id)
+                            .order_by(models.TrialCheck.id.desc())).first()
+    due = next_daily_at(session, user)
+    return {"enabled": enabled(), "connected": online(session), "check": output(check) if check else None,
+            "has_aside_profile": bool(user.aside_profile), "auto_check": _auto_check_on(session, user.id),
+            "next_daily_at": due.isoformat() if due else None}
+
+
+@router.post("/{check_id}/cancel")
+def cancel_check(check_id: int, session: Session = Depends(get_session),
+                 user: models.User = Depends(current_user)) -> dict:
+    check = _get(session, check_id, user)
+    if check.status in ACTIVE:
+        running = check.status == "running"
+        _finish(check, "cancelled", "중단했어요. Aside가 이미 읽는 중이면 PC에서 끝날 때까지 돌 수 있지만 결과는 반영하지 않아요"
+                if running else "중단했어요")
+        session.commit()
+        logger.info("trial check cancelled", extra={"job_id": f"check-{check.id}", "stage": "check_cancel"})
+    return output(check)
+
+
+# ---------------------------------------------------------------- 연결기용
+
+class OwnedInput(BaseModel):
+    claim_token: str = Field(min_length=64, max_length=64)
+
+
+class ResultInput(OwnedInput):
+    # 줄 형식은 하나씩 검사해 틀린 것만 센다(요청 전체를 거절하지 않음)
+    items: list[Any] = Field(default_factory=list, max_length=MAX_ITEMS_IN)
+    message: str = Field(default="", max_length=2000)
+    session_id: str = Field(default="", max_length=80)
+
+
+class FailInput(OwnedInput):
+    message: str = Field(default="", max_length=2000)
+    session_id: str = Field(default="", max_length=80)
+
+
+def _busy(session: Session) -> bool:
+    """Aside 한 대: 다른 작업이 실행 중이거나, 먼저 할 신청·고르기 작업이 기다리면 확인 작업을 주지 않는다."""
+    return bool(session.scalar(select(
+        exists().where(models.TrialCheck.status == "running")
+        | exists().where(models.TrialPick.status.in_(ACTIVE))
+        | exists().where(models.TrialExecution.status.in_((*IN_AGENT, "queued")))
+    )))
+
+
+def _trial_rows(session: Session, owner_id: int | None) -> list[dict]:
+    def day(value):
+        return _utc(value).isoformat() if value else None
+    return [{"id": t.id, "source_key": t.source_key, "title": t.title, "url": t.url,
+             "applied_at": day(t.applied_at), "announce_at": day(t.announce_at)}
+            for t in applied_trials(session, owner_id)]
+
+
+@agent_router.post("/claim", dependencies=[Depends(authenticate_agent)])
+def claim_check(session: Session = Depends(get_session)) -> dict:
+    expire_stale(session)
+    if not online(session):
+        raise HTTPException(409, "새 PC 실행기의 연결을 먼저 확인해 주세요")
+    ensure_daily(session)
+    while True:
+        if _busy(session):
+            return {"check": None}
+        check = session.scalars(select(models.TrialCheck).where(
+            models.TrialCheck.active_slot == 1, models.TrialCheck.status == "queued",
+        ).order_by(models.TrialCheck.id)).first()
+        if check is None:
+            return {"check": None}
+        profile = owner_profile(session, check.owner_id)
+        if profile:
+            break
+        _finish(check, "failed", "확인하지 못했어요: " + NO_PROFILE)
+        session.commit()
+        logger.warning("trial check without aside profile", extra={"job_id": f"check-{check.id}", "stage": "check_claim"})
+    token = secrets.token_hex(32)
+    # 조건부 UPDATE로 두 실행기가 같은 작업을 맡지 못하게 한다.
+    other = select(models.TrialCheck.id).where(models.TrialCheck.status == "running").exists()
+    changed = session.execute(update(models.TrialCheck).where(
+        models.TrialCheck.id == check.id, models.TrialCheck.status == "queued", ~other,
+    ).values(status="running", claim_token=token, started_at=now(), updated_at=now(),
+             message="Aside가 응모 내역을 읽고 있어요").execution_options(synchronize_session=False))
+    session.commit()
+    if not changed.rowcount:
+        return {"check": None}
+    session.refresh(check)
+    logger.info("trial check claimed", extra={"job_id": f"check-{check.id}", "stage": "check_claim"})
+    trials = _trial_rows(session, check.owner_id)
+    session.commit()
+    return {"check": {"id": check.id, "trigger": check.trigger, "aside_profile": profile, "trials": trials},
+            "claim_token": token, "aside_profile": profile}
+
+
+@agent_router.post("/{check_id}/check", dependencies=[Depends(authenticate_agent)])
+def poll_check(check_id: int, data: OwnedInput, session: Session = Depends(get_session)) -> dict:
+    expire_stale(session)
+    check = _owned(session, check_id, data.claim_token)
+    return {"status": check.status, "cancelled": check.status == "cancelled"}
+
+
+def _norm(value: Any) -> str:
+    return " ".join(value.split()) if isinstance(value, str) else ""
+
+
+def _match(session: Session, owner_id: int | None, raw: dict) -> models.Trial | None:
+    """trial_id → event_id(source_key) → 제목 정확 일치 순. 그 주인의 체험단만."""
+    trial_id = raw.get("trial_id")
+    if isinstance(trial_id, str) and trial_id.strip().isdigit():
+        trial_id = int(trial_id.strip())
+    if isinstance(trial_id, int) and not isinstance(trial_id, bool):
+        trial = session.get(models.Trial, trial_id, with_for_update=True)
+        if trial is not None and trial.owner_id == owner_id:
+            return trial
+    event = _event_id(raw)
+    if event:
+        trial = session.scalars(select(models.Trial).where(
+            models.Trial.owner_id == owner_id, models.Trial.source == models.TRIAL_SOURCE_MUSINSA,
+            models.Trial.source_key == event,
+        ).with_for_update()).first()
+        if trial is not None:
+            return trial
+    title = _norm(raw.get("title"))
+    if title:
+        # 같은 제목이 여럿이면 신청함(applied)에 있는 것, 그다음 최근 것
+        return session.scalars(select(models.Trial).where(
+            models.Trial.owner_id == owner_id, models.Trial.title == title,
+        ).order_by((models.Trial.status != models.TRIAL_APPLIED), models.Trial.id.desc()).with_for_update()).first()
+    return None
+
+
+def ingest(session: Session, check: models.TrialCheck, items: list[Any]) -> dict:
+    """읽어 온 줄을 체험단에 반영한다. 돌려주는 값은 개수 요약."""
+    summary = {"selected": 0, "not_selected": 0, "pending": 0, "unknown": 0, "unmatched": 0, "invalid": 0, "updated": 0,
+               "to_selected": 0, "to_not_selected": 0}
+    checked_at = now()
+    for raw in items:
+        if not isinstance(raw, dict) or raw.get("result") not in RESULTS:
+            summary["invalid"] += 1
+            continue
+        result = raw["result"]
+        trial = _match(session, check.owner_id, raw)
+        if trial is None:
+            summary["unmatched"] += 1
+            continue
+        summary[result] += 1
+        if result in ("selected", "not_selected") and trial.status == models.TRIAL_APPLIED:
+            trial.status = models.TRIAL_SELECTED if result == "selected" else models.TRIAL_NOT_SELECTED
+            summary["updated"] += 1
+            summary["to_" + result] += 1
+        trial.result_checked_at = checked_at
+        trial.result_note = _one_line(raw.get("note"), 500) or RESULT_LABELS[result]
+    return summary
+
+
+def summary_message(summary: dict, found: int, note: str) -> str:
+    parts = [f"응모 내역 {found}줄 확인", f"당첨 {summary['selected']}", f"미당첨 {summary['not_selected']}"]
+    labels = (("pending", "발표 전"), ("unknown", "확인 못 함"), ("unmatched", "못 맞춘 줄"), ("invalid", "형식이 틀린 줄"))
+    parts += [f"{label} {summary[key]}" for key, label in labels if summary.get(key)]
+    if summary.get("updated"):
+        parts.append(f"상태 바꾼 체험단 {summary['updated']}개")
+    message = " · ".join(parts)
+    if note:
+        message += f" · Aside 메모: {note}"
+    return message[:2000]
+
+
+@agent_router.post("/{check_id}/result", dependencies=[Depends(authenticate_agent)])
+def submit_result(check_id: int, data: ResultInput, session: Session = Depends(get_session)) -> dict:
+    check = _owned(session, check_id, data.claim_token)
+    if check.status == "cancelled":
+        return {"accepted": False, "check": output(check)}
+    if check.status == "done":
+        return {"accepted": True, "check": output(check)}  # 응답 유실로 다시 보낸 결과
+    if check.status != "running":
+        raise HTTPException(409, "이미 끝난 결과 확인 작업이에요")
+    summary = ingest(session, check, data.items)
+    found = len(data.items) - summary["invalid"]
+    check.found, check.updated, check.result = found, summary["updated"], summary
+    check.aside_session = _one_line(data.session_id, 80)
+    _finish(check, "done", summary_message(summary, found, _one_line(data.message, 300)))
+    try:
+        session.commit()
+    except IntegrityError:
+        session.rollback()
+        raise HTTPException(409, "결과를 저장하는 중에 다른 변경과 겹쳤어요. 다시 보내 주세요") from None
+    logger.info("trial check done: %d updated", summary["updated"],
+                extra={"job_id": f"check-{check.id}", "stage": "check_result"})
+    return {"accepted": True, "check": output(check)}
+
+
+@agent_router.post("/{check_id}/fail", dependencies=[Depends(authenticate_agent)])
+def fail_check(check_id: int, data: FailInput, session: Session = Depends(get_session)) -> dict:
+    check = _owned(session, check_id, data.claim_token)
+    if check.status in ACTIVE:
+        check.aside_session = _one_line(data.session_id, 80)
+        _finish(check, "failed", "확인하지 못했어요: " + (_one_line(data.message, 1500) or "알 수 없는 오류"))
+        session.commit()
+        logger.warning("trial check failed", extra={"job_id": f"check-{check.id}", "stage": "check_fail"})
+    return {"check": output(check)}

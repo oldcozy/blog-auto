@@ -516,3 +516,40 @@ def test_accounts_migration_upgrades_downgrades_and_keeps_data(tmp_path: Path):
         config.attributes["connection"] = conn
         command.upgrade(config, "head")
     engine.dispose()
+
+
+def test_trial_after_migration_upgrades_and_downgrades(tmp_path: Path):
+    """0022: trials 받은 날·결과 확인 칸, trial_settings.auto_check(기본 켜짐), trial_checks. 되돌려도 체험단은 남는다."""
+    engine = create_engine(f"sqlite:///{tmp_path / 'after.db'}")
+    config = Config(str(ALEMBIC_INI))
+    config.attributes["from_app"] = True
+    now = "2026-11-16 00:00:00"
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.upgrade(config, "0021")
+        conn.execute(text("INSERT INTO trials (source, source_key, url, title, status, created_at, updated_at)"
+                          " VALUES ('musinsa', '7', 'https://www.musinsa.com/preuser/events/7', '상품', 'applied', :now, :now)"),
+                     {"now": now})
+        conn.execute(text("INSERT INTO trial_settings (id, delivery_request) VALUES (1, '경비실')"))
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.upgrade(config, "0022")
+    inspector = inspect(engine)
+    assert "trial_checks" in inspector.get_table_names()
+    assert {"received_at", "result_checked_at", "result_note"} <= {c["name"] for c in inspector.get_columns("trials")}
+    with engine.connect() as conn:
+        assert tuple(conn.execute(text("SELECT status, received_at, result_note FROM trials")).one()) == ("applied", None, "")
+        assert conn.execute(text("SELECT auto_check FROM trial_settings")).scalar_one() in (1, True)
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.downgrade(config, "0021")
+    inspector = inspect(engine)
+    assert "trial_checks" not in inspector.get_table_names()
+    assert "received_at" not in {c["name"] for c in inspector.get_columns("trials")}
+    assert "auto_check" not in {c["name"] for c in inspector.get_columns("trial_settings")}
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT status FROM trials")).scalar_one() == "applied"
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.upgrade(config, "head")
+    engine.dispose()

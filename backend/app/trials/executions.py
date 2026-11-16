@@ -24,7 +24,7 @@ from app.auth import current_user
 from app.config import get_settings
 from app.db import get_session
 from app.trials import settings as trial_settings
-from app.trials.schemas import _utc
+from app.trials.schemas import _utc, parse_announce
 
 logger = logging.getLogger("app")
 router = APIRouter(prefix="/api/trials/executions", tags=["trial-executions"])
@@ -172,6 +172,8 @@ class ReportInput(OwnedInput):
     status: str = Field(pattern=r"^(applied|already|failed|skipped|blocked|unknown)$")
     detail: str = Field(default="", max_length=1000)
     evidence: str = Field(default="", max_length=1000)
+    # 상세 페이지에서 본 당첨자 발표일("YYYY-MM-DD", 연도 없는 "MM-DD"도). 있으면 trial.announce_at에 저장
+    announce_at: str | None = Field(default=None, max_length=40)
 
 
 def queue_ahead(session, job):
@@ -282,12 +284,16 @@ def heartbeat(data: HeartbeatInput, session: Session = Depends(get_session)):
 @agent_router.post("/claim", dependencies=[Depends(authenticate_agent)])
 def claim(session: Session = Depends(get_session)):
     # 조건부 UPDATE로 SQLite에서도 두 실행기가 같은 작업을 맡지 못하게 한다.
+    from app.trials.checks import expire_stale as expire_stale_checks  # 순환 import 방지
+
     expire_unstarted(session)
+    expire_stale_checks(session)
     if not online(session):
         raise HTTPException(409, "새 PC 실행기의 연결을 먼저 확인해 주세요")
     # Aside 한 대: 이미 맡아 실행 중인 묶음이 있으면 주지 않는다. 대기 묶음은 먼저 만든 것부터
     other = aliased(models.TrialExecution)
-    busy = exists().where(other.status.in_(IN_AGENT))
+    # 결과 확인 작업이 Aside를 쓰는 중이어도 기다린다(trial_checks)
+    busy = exists().where(other.status.in_(IN_AGENT)) | exists().where(models.TrialCheck.status == "running")
     while True:
         if session.scalar(select(busy)):
             return {"execution": None}
@@ -381,6 +387,9 @@ def report(job_id: str, data: ReportInput, session: Session = Depends(get_sessio
     trial = session.get(models.Trial, data.trial_id, with_for_update=True)
     if trial is not None:
         record_last_result(trial, data.status, data.detail)
+        announce = parse_announce(data.announce_at)
+        if announce is not None:
+            trial.announce_at = announce
     if trial and trial.status in ("new", "planned", "failed", "applying"):
         if data.status in ("applied", "already"):
             trial.status, trial.applied_at, trial.last_error = "applied", now(), ""
