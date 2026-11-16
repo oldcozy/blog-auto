@@ -1,25 +1,5 @@
 /* 체험단 화면(/trials). 공통 모양(.card, .btn, .tabs, .post-list, .notice, .dock)은 globals.css를 쓰고 여기에는 체험단에만 쓰는 것만 둔다. */
 
-/* 위쪽 도구 줄: 링크로 추가, 지금 새로 고침, 설정 */
-.tools {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin: 0 0 12px;
-}
-
-.tools > :global(.btn) {
-  flex: 1 1 0;
-  min-width: 0;
-  padding: 0 10px;
-}
-
-.tools > :global(.btn)[aria-expanded="true"] {
-  border-color: var(--green);
-  color: var(--green-ink);
-  background: var(--green-wash);
-}
-
 /* 상품 한 줄 */
 .item {
   display: grid;
@@ -256,17 +236,6 @@
   color: var(--danger);
 }
 
-/* 빈 목록 */
-.emptyBox {
-  padding: 40px var(--gutter);
-  text-align: center;
-  color: var(--muted);
-}
-
-.emptyBox p {
-  margin: 0 0 16px;
-}
-
 /* 아래 고정 막대 안 안내 */
 .dockInner {
   display: flex;
@@ -280,32 +249,6 @@
   font-size: 13px;
   color: var(--muted);
   text-align: center;
-}
-
-.dockNote.warn {
-  color: var(--danger);
-}
-
-/* 가져오기 화면의 북마크릿 코드 */
-.instruction {
-  margin: 12px 0 0;
-  padding: 12px 14px;
-  max-height: 320px;
-  overflow: auto;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--canvas);
-  font-family: inherit;
-  font-size: 13px;
-  line-height: 1.6;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-.unmatched {
-  margin: 8px 0 0;
-  padding-left: 18px;
-  font-size: 13px;
 }
 
 .failRow {
@@ -344,20 +287,6 @@
   overflow: visible;
 }
 
-/* ───── 2차: 분류, 고를 옵션, 규칙 설정, 가져오기, 차례로 신청 ───── */
-
-/* 종류 표시(상의, 신발 등) */
-.category {
-  display: inline-flex;
-  padding: 1px 8px;
-  border-radius: 4px;
-  font-size: 12px;
-  font-weight: 700;
-  line-height: 1.6;
-  background: var(--info-bg);
-  color: var(--info-text);
-}
-
 /* 확인 필요·제외 이유 */
 .reason {
   margin: 8px 0 0;
@@ -371,56 +300,19 @@
   color: var(--warn-text);
 }
 
-/* 추천 카드의 고를 옵션(크게) */
-.pickBox {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 2px 8px;
-  margin-top: 8px;
-  padding: 8px 12px;
-  border-radius: var(--radius-sm);
-  background: var(--green-wash);
-}
-
-.pickBox :global(.link-btn) {
-  margin-left: auto;
-  padding: 0;
-}
-
-.pickLabel {
-  font-size: 12px;
-  font-weight: 700;
-  color: var(--green-ink);
-}
-
-.pickText {
-  flex: 1 1 100%;
-  font-size: 16px;
-  font-weight: 800;
-  line-height: 1.45;
-  color: var(--text);
-  overflow-wrap: anywhere;
-}
-
-@media (min-width: 480px) {
-  .pickText {
-    flex: 1 1 auto;
-  }
-}
-
-/* 목록 위 줄: 전체 선택, 제외 보기 */
+/* 목록 위 줄: 전체 선택 · 뺀 후보 보기 · 후보 비우기 */
 .listBar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 4px 12px;
   min-height: 36px;
   margin: 0 0 4px;
   font-size: 14px;
 }
 
-/* 아래 막대: 차례로 신청 + 다른 방법(⋯) */
+/* 아래 막대: 선택 개수 + 신청하기 */
 .dockRow {
   display: flex;
   gap: 8px;
@@ -432,27 +324,7 @@
   min-width: 0;
 }
 
-.moreWrap {
-  position: relative;
-  flex: none;
-}
-
-.moreBtn:global(.btn) {
-  width: 48px;
-  min-height: 48px;
-  padding: 0;
-  font-size: 20px;
-  font-weight: 800;
-}
-
-.dockMenu {
-  top: auto;
-  right: 0;
-  bottom: calc(100% + 6px);
-  min-width: 220px;
-}
-
-/* 규칙 설정 */
+/* 신청 설정 */
 .ruleGroup {
   margin: 16px 0 0;
   padding: 0;
@@ -471,235 +343,130 @@
   margin: 2px 0 0;
 }
 
-.sizeGrid {
-  display: grid;
-  grid-template-columns: 1fr;
-  gap: 8px;
-  margin-top: 8px;
+/* 목록 위 줄 왼쪽(선택 버튼)이 남는 폭을 차지하고, 나머지는 오른쪽에 모은다 */
+.barLeft {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-right: auto;
 }
 
-@media (min-width: 480px) {
-  .sizeGrid {
-    grid-template-columns: repeat(3, 1fr);
-  }
+/* 목록 위 줄 안에서 한 줄을 다 쓰는 확인 상자·안내 */
+.barWide {
+  flex: 1 0 100%;
+  margin: 4px 0 8px;
 }
 
-.sizeField {
-  display: grid;
-  grid-template-columns: 88px 1fr;
+.dockCount {
+  flex: none;
+  align-self: center;
+  font-weight: 800;
+  font-size: 15px;
+}
+
+/* 페이지 위 PC 실행기 상태 한 줄 */
+.runner {
+  display: flex;
   align-items: center;
-  gap: 8px;
-  margin: 0;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  margin: 8px 0 0;
   font-size: 14px;
   font-weight: 700;
-}
-
-@media (min-width: 480px) {
-  .sizeField {
-    grid-template-columns: 1fr;
-    gap: 4px;
-  }
-}
-
-.sizeField input {
-  min-width: 0;
-}
-
-/* 가져오기 화면 */
-.previewList {
-  max-height: 320px;
-  overflow: auto;
-  margin: 0;
-  padding: 8px 12px 8px 36px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--canvas);
-  font-size: 14px;
-}
-
-.previewList li {
-  padding: 4px 0;
-  overflow-wrap: anywhere;
-}
-
-.previewBrand {
-  margin-right: 6px;
-  font-weight: 800;
   color: var(--muted);
 }
 
-.bookmarkletRow {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.bookmarkletRow > :global(.btn) {
-  flex: 1 1 140px;
-}
-
-.bookmarklet {
-  cursor: grab;
-  text-decoration: none;
-}
-
-.steps {
+.runnerFold {
   margin: 8px 0 0;
-  padding-left: 20px;
-  font-size: 14px;
-  line-height: 1.6;
 }
 
-.steps li + li {
-  margin-top: 6px;
-}
-
-/* 차례로 신청: 휴대폰은 화면 아래 시트, 넓은 화면은 가운데 창 */
-.sheetBackdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 50;
-  display: flex;
-  align-items: flex-end;
-  justify-content: center;
-  background: rgba(20, 24, 22, 0.45);
-}
-
-.sheet {
-  width: 100%;
-  max-width: 560px;
-  max-height: 92dvh;
-  overflow: auto;
-  padding: 16px var(--gutter) calc(16px + env(safe-area-inset-bottom));
-  border-radius: 16px 16px 0 0;
-  background: var(--surface);
-  box-shadow: 0 -8px 32px rgba(20, 30, 25, 0.18);
-}
-
-@media (min-width: 720px) {
-  .sheetBackdrop {
-    align-items: center;
-  }
-
-  .sheet {
-    padding: 24px 28px;
-    border-radius: var(--radius);
-  }
-}
-
-.sheetHead {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.sheetHead h2 {
+.runnerFold > summary.runner {
+  min-height: 36px;
   margin: 0;
 }
 
-.sheetCount {
-  margin-left: 6px;
-  font-size: 15px;
-  color: var(--green-ink);
+.runnerFold > p {
+  margin: 4px 0 0;
 }
 
-.progress {
-  height: 4px;
-  margin: 10px 0 14px;
-  border-radius: 2px;
-  background: var(--canvas);
-  overflow: hidden;
-}
-
-.progress > span {
-  display: block;
-  height: 100%;
-  background: var(--green);
-  transition: width 0.2s ease;
-}
-
-.seqItem {
-  display: flex;
-  gap: 12px;
-  align-items: flex-start;
-}
-
-.seqThumb {
+.dot {
   flex: none;
-  width: 72px;
-  height: 72px;
-  border-radius: var(--radius-sm);
-  object-fit: cover;
-  background: var(--canvas);
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--danger);
 }
 
-.seqOption {
+.dot.on {
+  background: var(--green);
+}
+
+/* 접는 영역 제목 + 요약 한 줄 */
+.foldTitle {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  margin: 14px 0 12px;
-  padding: 12px 14px;
-  border-radius: var(--radius-sm);
-  background: var(--green-wash);
+  min-width: 0;
 }
 
-.seqOption strong {
-  font-size: 20px;
-  font-weight: 800;
-  line-height: 1.4;
+.foldTitle > :global(.hint) {
   overflow-wrap: anywhere;
 }
 
-.seqOptionCheck {
-  background: var(--warn-bg);
+/* 신청 설정 안 '자세히' */
+.more {
+  margin: 4px 0 0 28px;
 }
 
-.seqOptionCheck .pickLabel,
-.seqOptionNote {
-  color: var(--warn-text);
-}
-
-.seqOptionNote {
+.more > summary {
+  min-height: 32px;
   font-size: 13px;
+  font-weight: 700;
+  color: var(--muted);
 }
 
-.seqOpen:global(.btn) {
-  width: 100%;
-  text-decoration: none;
+.more > p {
+  margin: 2px 0 0;
 }
 
-.seqButtons {
-  display: flex;
+.delayRow {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
   gap: 8px;
-  margin: 14px 0 8px;
-}
-
-.seqButtons > :global(.btn) {
-  flex: 1 1 0;
-  min-width: 0;
-  min-height: 52px;
-  padding: 0 8px;
-  font-size: 16px;
-}
-
-.seqButtons > .seqMain:global(.btn) {
-  flex-grow: 1.6;
-}
-
-.seqFail {
   margin-top: 12px;
 }
 
-.seqFail input {
-  margin-top: 8px;
+.delayRow label {
+  margin: 0;
+  font-size: 14px;
 }
 
-.summary {
-  padding: 8px 0;
+.delayRow input {
+  width: 100%;
+  min-width: 0;
 }
 
-.summaryLine {
-  margin: 0 0 8px;
-  font-size: 18px;
+.applyBox {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.applyBox > label {
+  margin: 0;
+}
+
+.jobItems {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.jobItems li + li {
+  margin-top: 6px;
+}
+
+.jobItems p {
+  margin: 2px 0 0;
+  color: var(--muted);
 }

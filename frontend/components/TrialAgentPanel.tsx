@@ -1,7 +1,11 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { trialApi, type TrialAgentStatus, type TrialSettings } from "@/lib/api";
+
+import { trialApi, type TrialAgentStatus, type TrialExecution, type TrialSettings } from "@/lib/api";
+
+import { DEFAULT_DELIVERY_REQUEST, TrialSettingsForm, type TrialRunner } from "./TrialTools";
+import styles from "./Trials.module.css";
 
 const LABELS: Record<string, string> = {
   queued: "PC 전달 대기", starting: "시작 전 점검 중(Aside 로그인 확인)", running: "신청 진행 중", needs_review: "확인 필요 · 중단됨",
@@ -10,18 +14,56 @@ const LABELS: Record<string, string> = {
   preflight_failed: "시작 전 점검 실패 · 상품은 대기 유지",
 };
 
+const FINISHED = ["completed", "cancelled", "preflight_failed"];
+
+const shorten = (text: string, limit = 12) => (text.length > limit ? `${text.slice(0, limit)}…` : text);
+
+/** 동의 대행·배송 요청 한 줄 요약. */
+function policyText(source: { apply_consent?: boolean; delivery_request?: string } | null | undefined, short = false) {
+  if (!source || source.apply_consent === undefined) return "";
+  const delivery = source.delivery_request ?? DEFAULT_DELIVERY_REQUEST;
+  return `동의 대행 ${source.apply_consent ? "켜짐" : "꺼짐"} · 배송 "${short ? shorten(delivery) : delivery}"`;
+}
+
+/** 지금 작업이나 지난 작업의 상품별 진행·결과. */
+function ItemList({ job }: { job: TrialExecution }) {
+  return (
+    <ul className={styles.jobItems}>
+      {job.items.map((item) => (
+        <li key={item.trial_id}>
+          <strong>
+            #{item.trial_id} {item.title}
+          </strong>{" "}
+          — {LABELS[item.status] || item.status}
+          {item.option && (
+            <>
+              <br />
+              {item.option}
+            </>
+          )}
+          {item.detail && <p>{item.detail}</p>}
+          {item.evidence && <p>{item.evidence}</p>}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 type Props = {
   ids: number[];
   beforeStart: () => Promise<void>;
   onChanged: () => void;
-  /** 신청 설정의 필수 동의 대행·배송 요청사항 표시용. */
+  /** 신청 설정(필수 동의 대행·배송 요청사항). 접는 영역에서 보고 고친다. */
   settings?: TrialSettings | null;
+  onSettings: (settings: TrialSettings) => void;
   /** 고른 것 중 옵션이 비어 신청할 수 없는 상품 수. */
   missingOptions?: number;
+  /** PC 실행기 연결 상태를 페이지 위 상태 줄로 올린다. */
+  onRunner?: (runner: TrialRunner) => void;
 };
 
 /** 앱의 명시적 신청 클릭만 작업으로 만든다. 서버는 대상 사이트 세션을 받지 않는다. */
-export function TrialAgentPanel({ ids, beforeStart, onChanged, settings, missingOptions = 0 }: Props) {
+export function TrialAgentPanel({ ids, beforeStart, onChanged, settings, onSettings, missingOptions = 0, onRunner }: Props) {
   const [state, setState] = useState<TrialAgentStatus | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -30,9 +72,11 @@ export function TrialAgentPanel({ ids, beforeStart, onChanged, settings, missing
   const [confirmedFor, setConfirmedFor] = useState("");
   const busyRef = useRef(false);
   const changedRef = useRef(onChanged);
+  const runnerRef = useRef(onRunner);
   const lastVersion = useRef("");
   const requestRef = useRef<{ signature: string; id: string } | null>(null);
   changedRef.current = onChanged;
+  runnerRef.current = onRunner;
 
   useEffect(() => {
     let stopped = false;
@@ -42,34 +86,49 @@ export function TrialAgentPanel({ ids, beforeStart, onChanged, settings, missing
         const next = await trialApi.agentStatus();
         if (stopped) return;
         setState(next);
-        if (next.execution && requestRef.current?.id === next.execution.id &&
-            ["completed", "cancelled", "preflight_failed"].includes(next.execution.status)) requestRef.current = null;
+        runnerRef.current?.({ enabled: next.enabled, connected: next.connected });
+        if (next.execution && requestRef.current?.id === next.execution.id && FINISHED.includes(next.execution.status))
+          requestRef.current = null;
         const version = next.execution ? `${next.execution.id}:${next.execution.updated_at}` : "";
         if (lastVersion.current && lastVersion.current !== version) changedRef.current();
         lastVersion.current = version;
       } catch {
-        if (!stopped) setState((current) => current ? { ...current, connected: false } : null);
+        if (stopped) return;
+        setState((current) => (current ? { ...current, connected: false } : null));
+        runnerRef.current?.({ enabled: true, connected: false });
       } finally {
         if (!stopped) timer = setTimeout(refresh, 3000);
       }
     }
     void refresh();
-    return () => { stopped = true; clearTimeout(timer); };
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
   }, []);
 
-  const job = state?.execution;
-  const active = job && !["completed", "cancelled", "preflight_failed"].includes(job.status);
+  const job = state?.execution ?? null;
+  const active = Boolean(job && !FINISHED.includes(job.status));
   const limit = 100;
   const selectionKey = JSON.stringify(ids);
   const confirmed = confirmedFor === selectionKey;
-  // 진행 중인 작업은 만들 때 복사한 값으로 동작한다. 그 외에는 지금 설정을 보여 준다.
-  const policySource = active && job.apply_consent !== undefined ? job : settings;
-  const consentLine = policySource?.apply_consent === undefined ? ""
-    : `필수 동의 대행 ${policySource.apply_consent ? "켜짐" : "꺼짐"}${policySource.delivery_request ? ` · 배송 요청 "${policySource.delivery_request}"` : ""}${active ? " (이 작업 기준)" : " (신청 설정에서 바꿀 수 있어요)"}`;
-  const validDelay = Number.isInteger(minimum) && Number.isInteger(maximum) && minimum >= 1 && maximum >= minimum && maximum <= 300;
+  const validDelay =
+    Number.isInteger(minimum) && Number.isInteger(maximum) && minimum >= 1 && maximum >= minimum && maximum <= 300;
+  const settingsLine = [policyText(settings, true), validDelay ? `대기 ${minimum}~${maximum}초` : "대기 시간 확인 필요"]
+    .filter(Boolean)
+    .join(" · ");
+  const canStart =
+    !busy &&
+    Boolean(state?.connected) &&
+    !active &&
+    ids.length > 0 &&
+    ids.length <= limit &&
+    validDelay &&
+    confirmed &&
+    missingOptions === 0;
 
   async function start() {
-    if (busyRef.current || !ids.length || ids.length > limit || !state?.connected || active || !validDelay || !confirmed || missingOptions > 0) return;
+    if (busyRef.current || !canStart) return;
     busyRef.current = true;
     setBusy(true);
     setError("");
@@ -82,9 +141,13 @@ export function TrialAgentPanel({ ids, beforeStart, onChanged, settings, missing
         requestRef.current = { signature, id: Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("") };
       }
       const execution = await trialApi.startAgent({
-        ids, request_id: requestRef.current!.id, delay_min_seconds: minimum, delay_max_seconds: maximum, pilot_confirmed: true,
+        ids,
+        request_id: requestRef.current!.id,
+        delay_min_seconds: minimum,
+        delay_max_seconds: maximum,
+        pilot_confirmed: true,
       });
-      setState((current) => current ? { ...current, execution } : current);
+      setState((current) => (current ? { ...current, execution } : current));
       changedRef.current();
     } catch (e) {
       setError((e as Error).message);
@@ -101,7 +164,7 @@ export function TrialAgentPanel({ ids, beforeStart, onChanged, settings, missing
     setError("");
     try {
       const execution = await trialApi.cancelAgent(job.id);
-      setState((current) => current ? { ...current, execution } : current);
+      setState((current) => (current ? { ...current, execution } : current));
       changedRef.current();
       requestRef.current = null;
     } catch (e) {
@@ -112,41 +175,138 @@ export function TrialAgentPanel({ ids, beforeStart, onChanged, settings, missing
     }
   }
 
+  const doneCount = job ? job.items.filter((i) => !["pending", "running"].includes(i.status)).length : 0;
+  const jobPolicy = job ? policyText(job) : "";
+
   return (
     <section className="card" aria-labelledby="trial-agent-title">
       <h2 id="trial-agent-title">에이전트가 신청</h2>
-      <p className="card-sub">체크한 AI 후보를 카드에 적힌 옵션으로 에이전트(Aside)가 실제 신청해요. PC의 Aside(무신사 로그인)와 연결기가 켜져 있어야 해요.</p>
-      <p role="status">{state?.connected ? "PC 실행기 연결됨" : state?.enabled ? "PC 실행기 연결 안 됨" : "PC 실행기 설정 필요"}</p>
-      {consentLine && <p className="card-sub">{consentLine}</p>}
-      <div className="actions">
-        <label>최소 대기(초) <input type="number" min={1} max={300} value={minimum} disabled={Boolean(active) || busy} onChange={(e) => setMinimum(e.target.valueAsNumber)} /></label>
-        <label>최대 대기(초) <input type="number" min={minimum || 1} max={300} value={maximum} disabled={Boolean(active) || busy} onChange={(e) => setMaximum(e.target.valueAsNumber)} /></label>
-      </div>
-      <p className="card-sub">상품 사이에 이 범위에서 기다려요. 사람처럼 보이게 하는 기능이 아니며 자동화 감지나 계정 제재를 피한다고 보장하지 않아요. 로그인·보안 제한·결과 미확인 시 전체를 멈춰요.</p>
-      <label><input type="checkbox" checked={confirmed} disabled={busy || Boolean(active) || !ids.length || ids.length > limit}
-        onChange={(e) => setConfirmedFor(e.target.checked ? selectionKey : "")} />
-        선택한 상품과 고를 옵션을 확인했으며 실제 신청에 동의해요. 한 묶음은 최대 {limit}개예요.
-      </label>
-      <div className="actions">
-        <button type="button" className="btn primary" disabled={busy || !state?.connected || Boolean(active) || !ids.length || ids.length > limit || !validDelay || !confirmed || missingOptions > 0} onClick={start}>
-          {busy ? "처리 중…" : ids.length ? `선택한 ${ids.length}개 실제 신청` : "신청할 상품을 체크하세요"}
-        </button>
-        {active && <button type="button" className="btn" disabled={busy || (job.cancel_requested && job.status !== "needs_review")} onClick={stop}>
-          {job.status === "needs_review" ? "확인 필요 작업 종료" : job.cancel_requested ? "중단 요청됨" : "중단 요청"}
-        </button>}
+      <p className="card-sub">체크한 후보를 카드에 적힌 옵션으로 Aside가 실제 신청해요.</p>
+
+      {job && active && (
+        <div className="notice warn" aria-live="polite">
+          <p>
+            <strong>{LABELS[job.status]}</strong> · {doneCount}/{job.items.length}개 처리
+          </p>
+          {jobPolicy && (
+            <p className="hint">
+              이 작업 설정: {jobPolicy} · 대기 {job.delay_min_seconds}~{job.delay_max_seconds}초
+            </p>
+          )}
+          {job.message && <p>{job.message}</p>}
+          <details open>
+            <summary>상품별 진행</summary>
+            <ItemList job={job} />
+          </details>
+          <div className="actions">
+            <button
+              type="button"
+              className="btn grow"
+              disabled={busy || (job.cancel_requested && job.status !== "needs_review")}
+              onClick={stop}
+            >
+              {job.status === "needs_review" ? "확인 필요 작업 종료" : job.cancel_requested ? "중단 요청됨" : "중단 요청"}
+            </button>
+          </div>
+        </div>
+      )}
+
+      <details className="fold">
+        <summary>
+          <span className={styles.foldTitle}>
+            신청 설정
+            {settingsLine && <span className="hint">{settingsLine}</span>}
+          </span>
+        </summary>
+        {settings ? (
+          <TrialSettingsForm settings={settings} onSaved={onSettings} />
+        ) : (
+          <p className="notice warn">설정을 불러오지 못했어요. 잠시 뒤 다시 열어 주세요.</p>
+        )}
+        <div className={styles.delayRow}>
+          <label>
+            최소 대기(초)
+            <input
+              type="number"
+              min={1}
+              max={300}
+              value={Number.isNaN(minimum) ? "" : minimum}
+              disabled={active || busy}
+              onChange={(e) => setMinimum(e.target.valueAsNumber)}
+            />
+          </label>
+          <label>
+            최대 대기(초)
+            <input
+              type="number"
+              min={minimum || 1}
+              max={300}
+              value={Number.isNaN(maximum) ? "" : maximum}
+              disabled={active || busy}
+              onChange={(e) => setMaximum(e.target.valueAsNumber)}
+            />
+          </label>
+        </div>
+        <p className="hint">
+          상품 사이에 이 범위에서 기다려요(이 화면에서만 쓰는 값). 자동화 감지나 계정 제재를 막아 주지는 않아요. 로그인·보안 제한·결과
+          미확인이 나오면 전체를 멈춰요.
+        </p>
+      </details>
+
+      <div id="trial-apply" className={styles.applyBox}>
+        <label className={styles.settingRow}>
+          <input
+            type="checkbox"
+            checked={confirmed}
+            disabled={busy || active || !ids.length || ids.length > limit}
+            onChange={(e) => setConfirmedFor(e.target.checked ? selectionKey : "")}
+          />
+          {ids.length
+            ? `고른 ${ids.length}개와 옵션을 확인했고, 실제 신청에 동의해요`
+            : "아래 목록에서 신청할 후보를 체크하세요"}
+        </label>
+        <div className="actions">
+          <button type="button" className="btn primary grow" disabled={!canStart} onClick={start}>
+            {busy && !active ? "처리 중…" : ids.length ? `${ids.length}개 실제 신청` : "신청할 상품을 체크하세요"}
+          </button>
+        </div>
+        {active && <p className="hint">진행 중인 신청이 끝나야 새로 신청할 수 있어요.</p>}
+        {!active && ids.length > 0 && state && !state.connected && (
+          <p className="hint">PC 실행기가 연결되면 신청할 수 있어요.</p>
+        )}
       </div>
       {ids.length > limit && <p className="notice warn">한 묶음은 최대 {limit}개까지 신청할 수 있어요.</p>}
-      {missingOptions > 0 && <p className="notice warn">고른 것 중 {missingOptions}개는 고를 옵션이 비어 있어요. 카드에 옵션을 적거나 체크를 풀어 주세요.</p>}
-      {error && <p className="notice error" role="alert">{error}</p>}
-      {job && <div aria-live="polite">
-        <p><strong>{LABELS[job.status]}</strong> · {job.items.filter((i) => !["pending", "running"].includes(i.status)).length}/{job.items.length}개 처리</p>
-        {job.message && <p className="notice warn">{job.message}</p>}
-        <details><summary>상품별 진행·결과</summary><ul>{job.items.map((item) => <li key={item.trial_id}>
-          <strong>#{item.trial_id} {item.title}</strong> — {LABELS[item.status] || item.status}<br />
-          {item.option}{item.detail && <p>{item.detail}</p>}{item.evidence && <p>{item.evidence}</p>}
-        </li>)}</ul></details>
-      </div>}
-      {!state?.connected && <p className="card-sub">PC 연결 방법은 저장소의 docs/tasks/trials-agent.md를 확인해 주세요. 휴대폰에서는 이 화면으로 연결된 PC에 신청을 맡길 수 있어요.</p>}
+      {missingOptions > 0 && (
+        <p className="notice warn">
+          고른 것 중 {missingOptions}개는 고를 옵션이 비어 있어요. 카드에 옵션을 적거나 체크를 풀어 주세요.
+        </p>
+      )}
+      {!validDelay && <p className="notice warn">신청 설정의 대기 시간을 1~300초로, 최소가 최대보다 크지 않게 적어 주세요.</p>}
+      {error && (
+        <p className="notice error" role="alert">
+          {error}
+        </p>
+      )}
+
+      {job && !active && (
+        <details className="fold">
+          <summary>
+            <span className={styles.foldTitle}>
+              지난 신청
+              <span className="hint">
+                {LABELS[job.status]} · {doneCount}/{job.items.length}개 처리
+              </span>
+            </span>
+          </summary>
+          {jobPolicy && (
+            <p className="hint">
+              설정: {jobPolicy} · 대기 {job.delay_min_seconds}~{job.delay_max_seconds}초
+            </p>
+          )}
+          {job.message && <p className="notice warn">{job.message}</p>}
+          <ItemList job={job} />
+        </details>
+      )}
     </section>
   );
 }

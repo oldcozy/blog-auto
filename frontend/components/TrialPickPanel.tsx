@@ -5,6 +5,9 @@ import { useEffect, useRef, useState } from "react";
 import { isConflict, isPickActive, trialApi, type TrialPickState, type TrialPickStatus } from "@/lib/api";
 import { readJson, writeJson } from "@/lib/storage";
 
+import type { TrialRunner } from "./TrialTools";
+import styles from "./Trials.module.css";
+
 const MAX_COUNT_KEY = "blog-auto:trials-pick-max";
 const DEFAULT_MAX = 30;
 
@@ -24,13 +27,15 @@ const shorten = (text: string, limit = 28) => {
 type Props = {
   /** 고르기가 끝나 후보가 바뀌었을 때 목록을 다시 읽는다. */
   onPicked: () => void;
+  /** PC 실행기 연결 상태를 페이지 위 상태 줄로 올린다. */
+  onRunner?: (runner: TrialRunner) => void;
 };
 
 /**
  * AI가 고르기(1단계): 취향 문구를 Aside에게 넘겨 무신사 체험단 목록에서 후보만 골라 오게 한다. 신청은 하지 않는다.
  * 고른 후보를 확인·제외한 뒤 '에이전트가 신청'(2단계)으로 신청한다.
  */
-export function TrialPickPanel({ onPicked }: Props) {
+export function TrialPickPanel({ onPicked, onRunner }: Props) {
   const [state, setState] = useState<TrialPickState | null>(null);
   const [prompt, setPrompt] = useState("");
   const [maxCount, setMaxCount] = useState(DEFAULT_MAX);
@@ -40,6 +45,8 @@ export function TrialPickPanel({ onPicked }: Props) {
   const lastSeen = useRef("");
   const pickedRef = useRef(onPicked);
   pickedRef.current = onPicked;
+  const runnerRef = useRef(onRunner);
+  runnerRef.current = onRunner;
 
   useEffect(() => {
     const saved = readJson<number>(MAX_COUNT_KEY);
@@ -55,6 +62,7 @@ export function TrialPickPanel({ onPicked }: Props) {
         const next = await trialApi.pickState();
         if (stopped) return;
         setState(next);
+        runnerRef.current?.({ enabled: next.enabled, connected: next.connected });
         active = isPickActive(next.pick);
         // 처음 열 때 직전 문구를 미리 채운다
         if (!filled.current) {
@@ -127,8 +135,7 @@ export function TrialPickPanel({ onPicked }: Props) {
     <section className="card" aria-labelledby="trial-pick-title">
       <h2 id="trial-pick-title">AI가 고르기</h2>
       <p className="card-sub">
-        취향을 적으면 PC의 Aside가 무신사 체험단 목록을 훑어 <strong>후보만</strong> 골라 와요. 신청은 하지 않아요. 이미 신청했거나 후보에서 뺀
-        체험단은 다시 고르지 않아요.
+        신청은 하지 않고 <strong>후보만</strong> 골라 와요. 이미 신청했거나 후보에서 뺀 체험단은 다시 고르지 않아요.
       </p>
       <label htmlFor="trial-pick-prompt" style={{ marginTop: 0 }}>
         취향 문구
@@ -176,23 +183,37 @@ export function TrialPickPanel({ onPicked }: Props) {
           </button>
         )}
       </div>
-      <p className="card-sub" role="status">
-        {state?.connected ? "PC 실행기 연결됨" : state?.enabled ? "PC 실행기 연결 안 됨 · PC에서 연결기를 켜 주세요" : "PC 실행기 설정 필요"}
-        {active && " · 몇 분 걸려요. 이 화면을 닫아도 PC에서 계속 골라요"}
-      </p>
+      {active && <p className="hint">몇 분 걸려요. 이 화면을 닫아도 PC에서 계속 골라요.</p>}
+      {!active && state && !state.connected && <p className="hint">PC 실행기가 연결되면 고를 수 있어요.</p>}
       {!validCount && <p className="notice warn">최대 후보 수는 1~{limit}개로 적어 주세요.</p>}
       {error && (
         <p className="notice error" role="alert">
           {error}
         </p>
       )}
-      {pick && (
+      {pick && active && (
         <div className={`notice ${tone}`} aria-live="polite">
           <p>
             <strong>{LABELS[pick.status]}</strong> · &ldquo;{shorten(pick.prompt, 40)}&rdquo; · 최대 {pick.max_count}개
           </p>
           {pick.message && <p>{pick.message}</p>}
         </div>
+      )}
+      {pick && !active && (
+        <details className="fold" aria-live="polite">
+          <summary>
+            <span className={styles.foldTitle}>
+              지난 고르기
+              <span className="hint">
+                {LABELS[pick.status]} · &ldquo;{shorten(pick.prompt, 20)}&rdquo;
+              </span>
+            </span>
+          </summary>
+          <p className="hint">
+            &ldquo;{pick.prompt}&rdquo; · 최대 {pick.max_count}개
+          </p>
+          {pick.message && <p className={`notice ${tone}`}>{pick.message}</p>}
+        </details>
       )}
     </section>
   );

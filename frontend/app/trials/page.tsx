@@ -5,7 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { TrialAgentPanel } from "@/components/TrialAgentPanel";
 import { CANDIDATE_STATUSES, TrialCard } from "@/components/TrialCard";
 import { TrialPickPanel } from "@/components/TrialPickPanel";
-import { TrialTools } from "@/components/TrialTools";
+import { TrialClearButton, TrialRunnerStatus, type TrialRunner } from "@/components/TrialTools";
 import styles from "@/components/Trials.module.css";
 import { isNotFound, TRIAL_APPLICABLE, trialApi, type Trial, type TrialSettings, type TrialStatus } from "@/lib/api";
 import { readJson, writeJson } from "@/lib/storage";
@@ -38,10 +38,19 @@ const SKIPPED_EMPTY = "후보에서 뺀 체험단이 없어요.";
 // 전체 선택은 100개씩(에이전트 신청 한 묶음 최대 100개와 맞춤). 누를 때마다 아직 안 고른 다음 100개를 더한다
 const SELECT_CHUNK = 100;
 
+const sameRunner = (a: TrialRunner | undefined, b: TrialRunner) => a?.connected === b.connected && a?.enabled === b.enabled;
+
+function goApply() {
+  const box = document.getElementById("trial-apply");
+  box?.scrollIntoView({ behavior: "smooth", block: "center" });
+  box?.querySelector<HTMLInputElement>("input[type=checkbox]:not(:disabled)")?.focus({ preventScroll: true });
+}
+
 export default function TrialsPage() {
   const [trials, setTrials] = useState<Trial[] | null>(null);
   const [settings, setSettings] = useState<TrialSettings | null>(null);
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  // PC 실행기 상태는 신청 상태(3초마다)를 먼저 쓰고, 아직 없으면 고르기 상태를 쓴다
+  const [runners, setRunners] = useState<{ pick?: TrialRunner; agent?: TrialRunner }>({});
   const [error, setError] = useState("");
   const [unsupported, setUnsupported] = useState(false);
   const [tab, setTab] = useState<TabId>("candidates");
@@ -85,6 +94,10 @@ export default function TrialsPage() {
       return next.size === current.size ? current : next;
     });
   }, [trials]);
+
+  const onPickRunner = useCallback((r: TrialRunner) => setRunners((cur) => sameRunner(cur.pick, r) ? cur : { ...cur, pick: r }), []);
+  const onAgentRunner = useCallback((r: TrialRunner) => setRunners((cur) => sameRunner(cur.agent, r) ? cur : { ...cur, agent: r }), []);
+  const runner = runners.agent ?? runners.pick ?? null;
 
   function choose(id: TabId) {
     setTab(id);
@@ -157,24 +170,15 @@ export default function TrialsPage() {
       <div className="page-head">
         <h1>체험단</h1>
         <p className="page-lead">
-          취향을 적으면 Aside가 무신사 체험단 후보를 골라 와요. 후보를 확인하고 옵션을 고친 뒤, 고른 것만 에이전트에게 신청을 맡겨요.
+          AI가 무신사 체험단 후보를 고르면, 확인하고 옵션을 고친 뒤 체크한 것만 신청을 맡겨요.
         </p>
+        {!unsupported && <TrialRunnerStatus runner={runner} />}
       </div>
 
       {unsupported ? (
         <p className="notice warn">서버가 아직 체험단 기능을 지원하지 않아요. 서버를 새로 올린 뒤 다시 열어 주세요.</p>
       ) : (
-        <>
-          <TrialPickPanel onPicked={load} />
-          <TrialTools
-            settingsOpen={settingsOpen}
-            onSettingsOpen={setSettingsOpen}
-            settings={settings}
-            onSettings={setSettings}
-            onRefreshed={load}
-            clearableCount={counts.candidates}
-          />
-        </>
+        <TrialPickPanel onPicked={load} onRunner={onPickRunner} />
       )}
 
       {error && <p className="notice error">{error}</p>}
@@ -184,7 +188,9 @@ export default function TrialsPage() {
           beforeStart={waitForOptions}
           onChanged={load}
           settings={settings}
+          onSettings={setSettings}
           missingOptions={missingOptions}
+          onRunner={onAgentRunner}
         />
       )}
       {skipped && (
@@ -226,7 +232,7 @@ export default function TrialsPage() {
             ) : (
               <>
                 {selectableShown.length > 0 ? (
-                  <span style={{ display: "inline-flex", gap: 12 }}>
+                  <span className={styles.barLeft}>
                     {!allShownSelected && (
                       <button type="button" className="link-btn" onClick={selectNextChunk}>
                         {chunkLabel}
@@ -239,13 +245,14 @@ export default function TrialsPage() {
                     )}
                   </span>
                 ) : (
-                  <span />
+                  <span className={styles.barLeft} />
                 )}
                 {counts.skipped > 0 && (
                   <button type="button" className="link-btn" onClick={() => choose("skipped")}>
-                    뺀 후보 {counts.skipped}개 보기
+                    뺀 후보 {counts.skipped}개
                   </button>
                 )}
+                {tab === "candidates" && <TrialClearButton count={counts.candidates} onCleared={load} />}
               </>
             )}
           </div>
@@ -279,14 +286,9 @@ export default function TrialsPage() {
             <div className="dock">
               <div className={styles.dockInner}>
                 <div className={styles.dockRow}>
-                  <button
-                    type="button"
-                    className="btn primary"
-                    onClick={() =>
-                      document.getElementById("trial-agent-title")?.scrollIntoView({ behavior: "smooth", block: "start" })
-                    }
-                  >
-                    선택한 {selected.size}개 신청하러 가기
+                  <span className={styles.dockCount}>{selected.size}개 선택</span>
+                  <button type="button" className="btn primary" onClick={goApply}>
+                    신청하기
                   </button>
                 </div>
                 {missingOptions > 0 && (
