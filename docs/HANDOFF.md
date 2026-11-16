@@ -318,7 +318,7 @@ Docker와 네이버 로그인 없이 가능한 것(회사 PC에서도 가능):
 ## 6. 남은 일과 확인 못 한 것
 - AI 고르기(2차 작업)의 실제 Aside 실행 결과, 실제 신청 성공(아직 실제 신청 성공 0건), 필수 동의 화면에서의 실제 동작.
 - Aside 창 최소화·화면 잠금 상태에서 동작하는지.
-- 선정/미선정을 Aside로 "내 체험단 활동/당첨 내역"에서 읽어 자동 반영(제안만).
+- 선정/미선정을 Aside로 읽어 자동 반영 → 인계 기록 5에서 구현.
 - `trials` 브랜치를 main에 합치고 푸시(사용자 확인 필요).
 - 루트의 커밋 안 된 `AGENTS.md`(옛 CLAUDE.md 사본) 정리.
 
@@ -343,3 +343,35 @@ Docker와 네이버 로그인 없이 가능한 것(회사 PC에서도 가능):
 6. 각 계정에서 체험단 [설정](배송 요청사항·필수 동의 대행·옵션 고르는 기준)과 문체 샘플·참고 블로그·인스타 브랜드 설정을 확인한다(계정별이라 두 번째 계정은 비어 있다).
 
 되돌리기(`alembic downgrade 0020`)는 두 계정이 같은 체험단·같은 참고 글을 갖고 있거나 둘 다 진행 중 작업이 있으면 예전 유일 제약을 만들지 못해 실패한다. 계정 정보와 주인 정보는 지워진다.
+
+# 인계 기록 5 (2026-11-16 저녁, 회사 PC → 집 PC)
+
+## 1. 오늘 회사 PC에서 끝낸 것 (`trials` 브랜치, 아직 main에 안 합침)
+- 계정 기능(위 "계정 기능 적용 순서")과 체험단 선정 이후 기능(`docs/tasks/trials-after.md`): Alembic **0022**까지.
+  - 발표일 저장·D-day, 신청함 기본 정렬 **발표 임박순** + 보기 **전체 / 발표 남 / 발표 전**, 10개씩 쪽 넘기기.
+  - [결과 확인](하루 한 번 자동): Aside가 `https://www.musinsa.com/preuser/history`(체험단 활동, 탭 전체/신청/당첨/종료) 목록만 읽어 당첨/미당첨 반영, 빈 발표일 채움. 신청 상세(배송지·전화가 보임)는 열지 않는다. **실제 Aside로는 아직 안 돌려 봄.**
+  - 선정 이후: [받았어요] → 후기 마감 D-10, [블로그 글 쓰기](`/new?trial=<id>`), 글 올림 완료 시 체험단 "글 씀".
+  - 체험단과 연결된 글은 초안 끝에 "이 글은 무신사 체험단으로 제품을 무상으로 제공받아 … 후기입니다." 문구를 한 번 붙인다(`worker.py`의 `_with_trial_notice`).
+- 신청 지시문: 전체 동의 아래가 전부 허용된 [필수]면 "전체 동의" 한 번, [선택]이 섞이면 하나씩.
+- 비밀번호 길이 제한 없음(빈 값만 거절).
+- 연결기 실행기(`run_trial_agent.ps1`)·자동 실행 등록 스크립트: Windows PowerShell 5.1에서 백틱 줄 잇기가 깨져 연결기를 못 띄우던 문제 수정.
+
+## 2. 회사 PC 상태
+- 실행 중인 앱에 0022까지 적용함. 적용 전 DB 백업: `D:\dev\blog-auto-backup\blog-20261116-164313.dump`(pg_dump -Fc).
+- **첫 관리자 계정은 아직 안 만듦**(사용자가 직접 비밀번호를 정함). 그래서 앱은 "첫 관리자를 만들어 주세요" 잠금 상태.
+- 연결기는 실행기로 숨김 실행 중(작업 스케줄러 등록은 안 함).
+- worktree `D:\dev\blog-auto-accounts`(브랜치 `accounts`, 지금 `trials`와 같은 커밋)는 작업이 끝나 지워도 된다(`git worktree remove ../blog-auto-accounts`).
+
+## 3. 집 PC에서 이어서 하는 순서
+1. `git fetch && git checkout trials && git pull`.
+2. `docker compose up -d --build` → 백엔드 시작 때 0021·0022가 자동 적용된다. 집 PC DB는 회사 PC와 따로라 데이터는 집 PC 것 그대로다. 먼저 백업을 권장:
+   `docker compose exec -T postgres pg_dump -U <POSTGRES_USER> -d <POSTGRES_DB> -Fc > blog-before-0021.dump`
+3. 프런트가 옛 화면이면 `.next` 지우고 재시작(인계 기록 4의 4절). 새 페이지(`/account`, `/admin/users`)가 있으니 frontend 재시작은 필수.
+4. 위 "계정 기능 적용 순서" 2~6: 관리자 만들기 → (집 PC의) Aside 프로필 id를 관리자 계정에 연결(`aside host profiles`로 확인, 회사 PC 프로필 id와 다르다) → 연결기 다시 시작.
+5. 자동 실행을 원하면 `powershell -ExecutionPolicy Bypass -File scripts\install_trial_agent_task.ps1`.
+
+## 4. 남은 일
+- 실제 Aside로 [결과 확인] 한 번 돌려 보고 `CHECK_SCREEN_GUIDE`(scripts/trial_agent.py) 다듬기. 당첨 표시 문구는 첫 당첨 때 확인.
+- 두 번째 사람 계정과 그 사람 Aside 프로필 만들기.
+- 휴대폰 폭에서 새 화면(결과 확인 상자, 후기 마감 상자, 새 글 화면 체험단 띠) 확인.
+- `trials`를 main에 합치기(사용자 확인 필요), 루트 `AGENTS.md` 정리.
