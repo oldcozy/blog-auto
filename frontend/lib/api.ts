@@ -525,3 +525,98 @@ export const textToHashtags = (text: string) => [
       .filter(Boolean),
   ),
 ];
+
+/* ───────── 체험단 ───────── */
+
+/**
+ * new 새로 올라옴 → planned 신청 예정 → applying 신청 중(지시문을 만들어 Aside로 넘김) → applied 신청함 / failed 신청 실패
+ * → selected 선정 / not_selected 미선정 → received 받음 → posted 글 씀. skipped 관심 없음(목록 기본값에서 빠짐).
+ */
+export type TrialStatus =
+  | "new"
+  | "planned"
+  | "applying"
+  | "applied"
+  | "failed"
+  | "selected"
+  | "not_selected"
+  | "received"
+  | "posted"
+  | "skipped";
+
+export const TRIAL_STATUS_LABEL: Record<TrialStatus, string> = {
+  new: "새로 올라옴",
+  planned: "신청 예정",
+  applying: "신청 중",
+  applied: "신청함",
+  failed: "신청 실패",
+  selected: "선정",
+  not_selected: "미선정",
+  received: "받음",
+  posted: "글 씀",
+  skipped: "관심 없음",
+};
+
+/** 일괄 신청(지시문 만들기)에 넣을 수 있는 상태. */
+export const TRIAL_APPLICABLE: TrialStatus[] = ["new", "planned", "failed", "applying"];
+
+/** 한 번에 신청할 수 있는 최대 개수(서버 계약 1~20개). */
+export const TRIAL_APPLY_LIMIT = 20;
+
+export type Trial = {
+  id: number;
+  source: string; // "manual"(링크로 직접 등록) 또는 자동 갱신 출처 이름
+  source_key: string;
+  url: string;
+  title: string;
+  brand: string;
+  image_url: string; // 외부 이미지 주소. 비면 ""
+  option_hint: string; // 출처에서 읽은 선택 항목 설명. 모르면 ""
+  apply_start: string | null;
+  apply_end: string | null;
+  announce_at: string | null;
+  status: TrialStatus;
+  options: string; // 사용자가 고른 옵션과 우선순위. 비면 기본 옵션을 쓴다
+  note: string;
+  last_error: string;
+  applied_at: string | null;
+  post_id: number | null;
+  created_at: string;
+  updated_at: string;
+  days_left: number | null; // 마감까지 남은 날. 오늘 마감 0, 지났으면 음수, 모르면 null
+};
+
+export type TrialSettings = {
+  default_options: string;
+  auto_refresh: boolean;
+  refresh_minutes: number; // 최소 30
+  last_refreshed_at: string | null;
+  last_refresh_error: string;
+};
+
+/** 자동 갱신 주기 최솟값(분). */
+export const TRIAL_REFRESH_MIN = 30;
+
+export const trialApi = {
+  /** statuses를 비우면 관심 없음(skipped)을 뺀 전부. */
+  listTrials: (statuses?: TrialStatus[]) =>
+    request<Trial[]>(`/trials${statuses?.length ? `?status=${statuses.join(",")}` : ""}`, { cache: "no-store" }),
+  /** 같은 주소가 이미 있으면 409. */
+  createTrial: (body: { url: string; title?: string; options?: string }) => request<Trial>("/trials", json("POST", body)),
+  updateTrial: (id: number, changes: { title?: string; options?: string; note?: string; status?: TrialStatus }) =>
+    request<Trial>(`/trials/${id}`, json("PATCH", changes)),
+  deleteTrial: (id: number) => request<void>(`/trials/${id}`, json("DELETE")),
+  /** 고른 체험단(1~20개)을 신청 중으로 바꾸고 Aside 지시문을 받는다. */
+  applyTrials: (ids: number[]) => request<{ instruction: string; trials: Trial[] }>("/trials/apply", json("POST", { ids })),
+  /** Aside가 돌려준 결과 보고를 붙여넣는다. 형식에 맞지 않는 줄은 unmatched. */
+  submitTrialResults: (text: string) =>
+    request<{ updated: Trial[]; unmatched: string[] }>("/trials/results", json("POST", { text })),
+  /** 결과를 손으로 표시: ok면 신청함, 아니면 신청 실패(+이유). */
+  markTrialResult: (id: number, ok: boolean, error = "") =>
+    request<Trial>(`/trials/${id}/result`, json("POST", ok ? { ok } : { ok, error })),
+  getTrialSettings: () => request<TrialSettings>("/trials/settings", { cache: "no-store" }),
+  saveTrialSettings: (changes: { default_options?: string; auto_refresh?: boolean; refresh_minutes?: number }) =>
+    request<TrialSettings>("/trials/settings", json("PUT", changes)),
+  /** 자동 갱신 출처를 지금 한 번 돌린다. 출처가 없으면 added=0과 error 문구. */
+  refreshTrials: () => request<{ added: number; error: string }>("/trials/refresh", json("POST")),
+};

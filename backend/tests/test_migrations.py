@@ -367,3 +367,58 @@ def test_post_options_migration_upgrades_and_downgrades(tmp_path: Path):
     assert not {"blur_faces", "faces_found"} & _photo_columns(engine)
     with engine.connect() as conn:
         assert conn.execute(text("SELECT title, decor_style FROM posts WHERE id = 1")).one() == ("옛 글", "ref:123456789")
+
+
+def test_trials_migration_upgrades_and_downgrades(tmp_path: Path):
+    """0013: trials(유일 키, posts 외래 키 SET NULL, status 인덱스), trial_settings 추가와 되돌리기. 기존 글은 그대로."""
+    engine = create_engine(f"sqlite:///{tmp_path / 'trials.db'}")
+    config = Config(str(ALEMBIC_INI))
+    config.attributes["from_app"] = True
+
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.upgrade(config, "0012")
+        conn.execute(
+            text(
+                "INSERT INTO posts (id, status, place, impression, highlights, direction, title, body, tags, error,"
+                " created_at, updated_at) VALUES (1, 'draft', '', '', '', '', '옛 글', '', '[]', '',"
+                " '2026-11-01 00:00:00', '2026-11-01 00:00:00')"
+            )
+        )
+    assert "trials" not in inspect(engine).get_table_names()
+
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.upgrade(config, "0013")
+    inspector = inspect(engine)
+    assert {column["name"] for column in inspector.get_columns("trials")} == {
+        "id", "source", "source_key", "url", "title", "brand", "image_url", "option_hint", "apply_start",
+        "apply_end", "announce_at", "status", "options", "note", "last_error", "applied_at", "post_id",
+        "created_at", "updated_at",
+    }
+    fks = inspector.get_foreign_keys("trials")
+    assert [(fk["referred_table"], fk["options"].get("ondelete")) for fk in fks] == [("posts", "SET NULL")]
+    assert [uc["column_names"] for uc in inspector.get_unique_constraints("trials")] == [["source", "source_key"]]
+    assert {ix["name"] for ix in inspector.get_indexes("trials")} == {"ix_trials_status"}
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO trials (source, source_key, url, title, created_at, updated_at)"
+                " VALUES ('manual', 'https://a.com/', 'https://a.com/', '상품', '2026-11-16 00:00:00', '2026-11-16 00:00:00')"
+            )
+        )
+        row = conn.execute(text("SELECT status, brand, options, note, last_error, post_id FROM trials")).one()
+        assert tuple(row) == ("new", "", "", "", "", None)
+        conn.execute(text("INSERT INTO trial_settings (id) VALUES (1)"))
+        row = conn.execute(
+            text("SELECT default_options, auto_refresh, refresh_minutes, last_refreshed_at, last_refresh_error FROM trial_settings")
+        ).one()
+        assert (row[0], bool(row[1]), row[2], row[3], row[4]) == ("", False, 60, None, "")
+
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.downgrade(config, "0012")
+    tables = set(inspect(engine).get_table_names())
+    assert "trials" not in tables and "trial_settings" not in tables
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT title FROM posts WHERE id = 1")).scalar_one() == "옛 글"

@@ -9,6 +9,7 @@ from app.config import get_settings
 from app.db import init_db
 from app.logging_config import setup_logging
 from app.routes import router
+from app.trials.routes import router as trials_router
 
 settings = get_settings()
 logger = logging.getLogger("app")
@@ -30,6 +31,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="blog-auto", lifespan=lifespan)
 app.include_router(auth_router)
 app.include_router(router)
+app.include_router(trials_router)
 
 
 @app.middleware("http")

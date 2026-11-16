@@ -11,10 +11,11 @@ const MENU: { href: string; label: string; match: (path: string) => boolean }[] 
   { href: "/", label: "내 글", match: (path) => path === "/" || path.startsWith("/posts") },
   { href: "/collections", label: "카드뉴스", match: (path) => path.startsWith("/collections") },
   { href: "/style", label: "내 문체", match: (path) => path.startsWith("/style") },
+  { href: "/trials", label: "체험단", match: (path) => path.startsWith("/trials") },
 ];
 
 /**
- * 위쪽 막대: 앱 이름, 내 글, 카드뉴스, 내 문체, 로그아웃(잠금을 켰을 때만), 새 글(카드뉴스 탭에서는 새 카드뉴스).
+ * 위쪽 막대: 앱 이름, 내 글, 카드뉴스, 내 문체, 체험단, 로그아웃(잠금을 켰을 때만), 새 글(카드뉴스 탭에서는 새 카드뉴스).
  * 좁은 휴대폰에서는 앱 이름, 로그아웃, 새 카드뉴스 글자를 줄여 보여 준다.
  */
 export function AppBar() {

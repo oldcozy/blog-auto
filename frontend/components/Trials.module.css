@@ -1,0 +1,406 @@
+/* 체험단 화면(/trials). 공통 모양(.card, .btn, .tabs, .post-list, .notice, .dock)은 globals.css를 쓰고 여기에는 체험단에만 쓰는 것만 둔다. */
+
+/* 위쪽 도구 줄: 링크로 추가, 지금 새로 고침, 설정 */
+.tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 12px;
+}
+
+.tools > :global(.btn) {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 0 10px;
+}
+
+.tools > :global(.btn)[aria-expanded="true"] {
+  border-color: var(--green);
+  color: var(--green-ink);
+  background: var(--green-wash);
+}
+
+.refreshLine {
+  margin: -4px 0 12px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+/* 상품 한 줄 */
+.item {
+  display: grid;
+  grid-template-columns: auto 64px 1fr;
+  gap: 12px;
+  align-items: start;
+  padding: 16px var(--gutter);
+}
+
+.item.noCheck {
+  grid-template-columns: 64px 1fr;
+}
+
+.item.noImage {
+  grid-template-columns: auto 1fr;
+}
+
+.item.noCheck.noImage {
+  grid-template-columns: 1fr;
+}
+
+@media (min-width: 720px) {
+  .item {
+    padding: 18px 24px;
+  }
+}
+
+.item.checked {
+  background: var(--green-wash);
+}
+
+.check {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  margin: 0;
+  /* 손가락으로 누르기 쉽게 실제 누르는 칸은 넓힌다 */
+  padding: 0;
+}
+
+.check input {
+  width: 22px;
+  height: 22px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.thumb {
+  width: 64px;
+  height: 64px;
+  border-radius: var(--radius-sm);
+  object-fit: cover;
+  background: var(--canvas);
+}
+
+.body {
+  min-width: 0;
+}
+
+.headRow {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.title {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: 16px;
+  font-weight: 800;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.brand {
+  margin: 2px 0 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin-top: 6px;
+  font-size: 13px;
+  color: var(--faint);
+}
+
+/* 마감 표시 */
+.dday {
+  display: inline-flex;
+  padding: 1px 8px;
+  border-radius: 4px;
+  font-size: 12px;
+  font-weight: 800;
+  line-height: 1.6;
+  background: var(--canvas);
+  color: var(--muted);
+}
+
+.dday.soon {
+  background: var(--warn-bg);
+  color: var(--warn-text);
+}
+
+.dday.today,
+.dday.over {
+  background: var(--danger-wash);
+  color: var(--danger);
+}
+
+.optionHint {
+  margin: 8px 0 0;
+  font-size: 13px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.optionField {
+  margin-top: 8px;
+}
+
+.optionField input {
+  font-size: 15px;
+}
+
+.optionLabel {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 0 4px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.saved {
+  font-weight: 400;
+  color: var(--green-ink);
+}
+
+.errorText {
+  margin: 8px 0 0;
+  font-size: 13px;
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
+
+.rowActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.rowActions :global(.btn) {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+/* 카드 메뉴(⋯) */
+.menuWrap {
+  position: relative;
+  flex: none;
+}
+
+.menuBtn {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 32px;
+  margin: -4px -8px 0 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 20px;
+  font-weight: 800;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.menuBtn[aria-expanded="true"] {
+  background: var(--canvas);
+  color: var(--text);
+}
+
+.menu {
+  position: absolute;
+  right: -8px;
+  top: 32px;
+  z-index: 15;
+  min-width: 180px;
+  margin: 0;
+  padding: 6px 0;
+  list-style: none;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  box-shadow: 0 8px 24px rgba(20, 30, 25, 0.14);
+}
+
+.menu button,
+.menu a {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  padding: 0 16px;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 44px;
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.menu button:active,
+.menu a:active {
+  background: var(--canvas);
+}
+
+.menu .danger {
+  color: var(--danger);
+}
+
+/* 빈 목록 */
+.emptyBox {
+  padding: 40px var(--gutter);
+  text-align: center;
+  color: var(--muted);
+}
+
+.emptyBox p {
+  margin: 0 0 16px;
+}
+
+/* 아래 고정 막대 안 안내 */
+.dockInner {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+}
+
+.dockNote {
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted);
+  text-align: center;
+}
+
+.dockNote.warn {
+  color: var(--danger);
+}
+
+/* 지시문 */
+.instruction {
+  margin: 12px 0 0;
+  padding: 12px 14px;
+  max-height: 320px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--canvas);
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.risk {
+  margin: 10px 0 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--warn-bg);
+  color: var(--warn-text);
+  font-size: 13px;
+}
+
+.stepNo {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--accent-text);
+  font-size: 13px;
+  font-weight: 800;
+  vertical-align: 1px;
+}
+
+.unmatched {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  font-size: 13px;
+}
+
+.markList {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+}
+
+.markList > li {
+  padding: 12px 0;
+  border-top: 1px solid var(--border);
+}
+
+.markList > li:first-child {
+  border-top: 0;
+}
+
+.markHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.markHead strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.failRow {
+  display: flex;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.failRow input {
+  flex: 1;
+  min-width: 0;
+}
+
+.settingRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 16px;
+  font-weight: 700;
+}
+
+.settingRow input[type="checkbox"] {
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.settingRow select {
+  width: auto;
+  flex: 1;
+}
+
+.panelClose {
+  float: right;
+  margin-top: -2px;
+}
+
+/* 넓은 화면의 .post-list는 둥근 모서리 때문에 넘치는 부분을 자르는데, 마지막 줄의 메뉴(⋯)가 잘리지 않게 푼다 */
+.list:global(.post-list) {
+  overflow: visible;
+}

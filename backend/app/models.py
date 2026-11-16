@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 
-from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, String, Text
+from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, String, Text, UniqueConstraint
 from sqlalchemy import false as sa_false
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -256,3 +256,75 @@ class InstaBrand(Base):
     next_issue: Mapped[int] = mapped_column(default=1, server_default="1")
     fixed_hashtags: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")  # '#' 없이
     caption_footer: Mapped[str] = mapped_column(Text, default="", server_default="")
+
+
+# ---- 체험단 (docs/tasks/trials.md) ----
+
+# 체험단 진행 상태
+TRIAL_NEW = "new"  # 새로 올라옴
+TRIAL_PLANNED = "planned"  # 신청 예정
+TRIAL_APPLYING = "applying"  # 신청 중(지시문을 만들어 Aside로 넘김)
+TRIAL_APPLIED = "applied"  # 신청함
+TRIAL_FAILED = "failed"  # 신청 실패
+TRIAL_SELECTED = "selected"  # 선정
+TRIAL_NOT_SELECTED = "not_selected"  # 미선정
+TRIAL_RECEIVED = "received"  # 받음
+TRIAL_POSTED = "posted"  # 글 씀
+TRIAL_SKIPPED = "skipped"  # 관심 없음
+TRIAL_STATUSES = (
+    TRIAL_NEW, TRIAL_PLANNED, TRIAL_APPLYING, TRIAL_APPLIED, TRIAL_FAILED,
+    TRIAL_SELECTED, TRIAL_NOT_SELECTED, TRIAL_RECEIVED, TRIAL_POSTED, TRIAL_SKIPPED,
+)
+TRIAL_SOURCE_MANUAL = "manual"  # 링크로 직접 등록
+
+
+class Trial(Base):
+    """체험단 상품 하나. 링크로 직접 등록(source=manual)하거나 자동 갱신 어댑터(app/trials/sources.py)가 넣는다.
+
+    실제 신청은 사용자가 직접 로그인한 Aside가 한다. 서버는 공개 페이지만 읽고 로그인 세션을 쓰지 않는다.
+    """
+
+    __tablename__ = "trials"
+    __table_args__ = (UniqueConstraint("source", "source_key", name="uq_trials_source_key"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    source: Mapped[str] = mapped_column(String(30), default=TRIAL_SOURCE_MANUAL)
+    # 출처 안에서의 고유값(상품/캠페인 id, manual은 정규화한 URL. 200자를 넘으면 해시)
+    source_key: Mapped[str] = mapped_column(String(200))
+    url: Mapped[str] = mapped_column(String(1000))
+    title: Mapped[str] = mapped_column(String(300), default="")
+    brand: Mapped[str] = mapped_column(String(200), default="", server_default="")
+    image_url: Mapped[str] = mapped_column(String(1000), default="", server_default="")  # 외부 주소, 받아 저장하지 않음
+    option_hint: Mapped[str] = mapped_column(Text, default="", server_default="")  # 출처에서 읽은 선택 항목 설명
+    apply_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    apply_end: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    announce_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    status: Mapped[str] = mapped_column(String(20), default=TRIAL_NEW, server_default=TRIAL_NEW, index=True)
+    # 사용자가 고른 옵션과 우선순위(자유 형식). 비면 trial_settings.default_options
+    options: Mapped[str] = mapped_column(Text, default="", server_default="")
+    note: Mapped[str] = mapped_column(Text, default="", server_default="")
+    last_error: Mapped[str] = mapped_column(Text, default="", server_default="")
+    applied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # 이 체험단으로 쓴 블로그 글(다음 작업). 글을 지우면 NULL
+    post_id: Mapped[int | None] = mapped_column(ForeignKey("posts.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+
+DEFAULT_TRIAL_REFRESH_MINUTES = 60
+MIN_TRIAL_REFRESH_MINUTES = 30
+
+
+class TrialSettings(Base):
+    """체험단 설정. 한 줄(id=1)만 쓴다. 행이 없으면 기본값(app/trials/settings.py)."""
+
+    __tablename__ = "trial_settings"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    default_options: Mapped[str] = mapped_column(Text, default="", server_default="")
+    auto_refresh: Mapped[bool] = mapped_column(Boolean, default=False, server_default=sa_false())
+    refresh_minutes: Mapped[int] = mapped_column(
+        default=DEFAULT_TRIAL_REFRESH_MINUTES, server_default=str(DEFAULT_TRIAL_REFRESH_MINUTES)
+    )
+    last_refreshed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_refresh_error: Mapped[str] = mapped_column(Text, default="", server_default="")
