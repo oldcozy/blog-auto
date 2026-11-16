@@ -490,21 +490,22 @@ def run_pick_job(api, pick, claim_token, aside, profile="", secrets=(), timeout=
 
 # 무신사 마이페이지 체험단 응모(신청) 내역 화면 주소. 아직 모른다(사용자 캡처 대기). 비어 있으면 Aside가 화면을 찾아 연다
 MUSINSA_APPLIED_URL = "https://www.musinsa.com/preuser/history"
-CHECK_TIMEOUT = ("15m", 900)
+CHECK_TIMEOUT = ("25m", 1500)  # 응모 내역 전체(100줄 넘음)를 읽는다. 서버는 30분이 지나면 실패로 정리
 CHECK_RESULTS = ("selected", "not_selected", "pending", "unknown")
 MAX_CHECK_ITEMS = 300  # 서버가 한 번에 받는 줄 수 상한
 # 응모 내역 화면 설명. 화면 생김새를 알게 되면 여기만 고친다
 CHECK_SCREEN_GUIDE = """응모 내역 화면(제목 "체험단 활동")의 생김새(2026-11-16 확인):
-- 위에 탭이 있습니다: 전체 / 신청 / 당첨 / 종료(각각 개수). 탭 누르기는 화면 이동이라 허용합니다.
+- 위에 탭이 있습니다: 전체 N / 신청 N / 당첨 N / 종료 N. 탭 누르기는 화면 이동이라 허용합니다.
 - 목록은 신청한 날짜별 묶음("2026.11.16 신청") 아래에 상품마다 카드 한 장: 상태 문구(예: "신청 완료"), 상품 이름,
   고른 옵션(예: "XL", "BLACK / XL", "FREE"), 발표일("26.11.24 당첨자 발표")이 보입니다.
 - 카드를 누르면 열리는 "체험단 신청 상세"에는 배송지(이름·주소·전화)가 나옵니다. 상세는 열지 말고 목록만 읽으세요.
-- 목록 카드 링크에는 이벤트 번호가 없을 수 있습니다(상세 주소는 /preuser/history/<신청 번호>이며 이벤트 번호가 아님). 그때 event_id는 비우세요.
-읽는 순서: "당첨" 탭(당첨이 0이면 건너뜀) → "종료" 탭 → 필요하면 "전체" 탭. 아래로 스크롤해 데이터의 신청 목록에 있는 체험단을 찾을 만큼만 보세요.
-데이터 목록과 맞출 때는 상품 이름(앞뒤 괄호·대괄호 문구 차이는 무시)과 신청일 묶음을 함께 보세요.
-상태 문구 분류: 당첨·선정 → "selected", 미당첨·미선정·낙첨(종료 탭에서 당첨 표시가 없는 것 포함) → "not_selected",
-신청 완료·발표 전·발표 예정·심사 중 → "pending", 그 밖에 판단이 서지 않으면 "unknown".
-카드의 발표일은 "announce_at"에 "YYYY-MM-DD"로 적으세요(26.11.24 → 2026-11-24). 없으면 비우세요."""
+  카드 링크 주소(/preuser/history/<신청 번호>)는 누르지 말고 링크 주소만 읽어 그 번호를 history_id로 적으세요(이벤트 번호가 아님).
+읽는 순서: "신청" 탭 → "당첨" 탭 → "종료" 탭. 탭마다 **맨 아래까지 스크롤해 모든 카드**를 읽으세요(앱에 없는 신청도 전부).
+탭 이름 옆 숫자(전체·신청·당첨·종료)를 tab_counts에 적으세요. 읽은 카드 수가 그 탭 숫자와 맞는지 확인하세요.
+분류는 탭 기준: "신청" 탭 → "pending", "당첨" 탭 → "selected", "종료" 탭 → 카드에 당첨 표시가 있으면 "selected", 없으면 "not_selected".
+판단이 서지 않는 카드만 "unknown".
+카드의 신청일 묶음은 "applied_date"에, 발표일은 "announce_at"에 "YYYY-MM-DD"로 적으세요(26.11.24 → 2026-11-24). 없으면 비우세요.
+데이터 목록과 맞출 때는 상품 이름(앞뒤 괄호·대괄호 문구 차이는 무시)과 신청일 묶음을 함께 보세요."""
 
 
 def check_prompt(check):
@@ -527,9 +528,9 @@ def check_prompt(check):
 {where}
 2. 화면 설명:
 {CHECK_SCREEN_GUIDE}
-3. 각 줄의 상품 이름, 이벤트 번호(링크에 /preuser/events/<번호>가 있으면 그 번호), 상태 문구를 읽으세요.
-   여러 쪽이면 데이터의 신청 목록에 있는 체험단을 찾을 만큼만 다음 쪽으로 넘겨 보세요(쪽 넘기기·스크롤만 허용).
-4. 데이터 목록의 체험단과 같은 줄이면 그 trial_id를 함께 적으세요. 모르면 비우세요.
+3. 각 카드의 상품 이름, 옵션, 신청일 묶음, 발표일, 신청 번호(history_id), 상태 문구를 읽으세요.
+   이벤트 번호는 링크에 /preuser/events/<번호>가 있을 때만 적으세요. 쪽 넘기기·스크롤·탭 누르기만 허용합니다.
+4. 데이터 목록의 체험단과 같은 카드면 그 trial_id를 함께 적으세요. 데이터에 없는 카드도 빼지 말고 trial_id 없이 적으세요.
 
 절대 하지 말 것:
 - 어떤 버튼도 누르지 마세요: 신청, 취소, 후기 작성, 배송지·주소 변경, 결제, 구매, 쿠폰, 동의 체크 등. 화면 이동과 읽기만 합니다.
@@ -537,7 +538,7 @@ def check_prompt(check):
 - 답에 주소·연락처·이메일 같은 개인정보를 넣지 마세요.
 
 마지막 답은 다른 말 없이 JSON 한 줄만 쓰세요:
-{{"status":"ok|blocked","items":[{{"trial_id":12,"event_id":"50113","title":"상품명","result":"selected|not_selected|pending|unknown","announce_at":"2026-11-24","note":"화면의 상태 문구 그대로 짧게"}}],"note":"읽은 범위나 막힌 점 한 줄"}}
+{{"status":"ok|blocked","tab_counts":{{"전체":134,"신청":92,"당첨":0,"종료":42}},"items":[{{"trial_id":12,"event_id":"","history_id":"215367744","tab":"신청|당첨|종료","title":"상품명","option":"XL","applied_date":"2026-11-16","result":"selected|not_selected|pending|unknown","announce_at":"2026-11-24","note":"화면의 상태 문구 그대로 짧게"}}],"note":"읽은 범위나 막힌 점 한 줄"}}
 """
 
 
@@ -562,9 +563,13 @@ def check_item(raw):
     item = {"event_id": str(raw.get("event_id") or "")[:40], "title": clean(raw.get("title"), 300),
             "result": raw.get("result") if raw.get("result") in CHECK_RESULTS else "unknown",
             "note": clean(raw.get("note"), 300)}
-    announce = clean(raw.get("announce_at"), 20)
-    if announce:
-        item["announce_at"] = announce
+    for key, size in (("announce_at", 20), ("applied_date", 20), ("option", 200), ("tab", 10)):
+        value = clean(raw.get(key), size)
+        if value:
+            item[key] = value
+    history = str(raw.get("history_id") or "").strip()
+    if history.isdigit() and len(history) <= 20:
+        item["history_id"] = history
     if isinstance(trial_id, int) and not isinstance(trial_id, bool):
         item["trial_id"] = trial_id
     return item
@@ -597,8 +602,11 @@ def run_check_job(api, check, claim_token, aside, profile="", secrets=(), timeou
         log("check", job, "로그인·인증 화면 등으로 멈춤")
         return fail("응모 내역을 읽지 못함(로그인·인증 확인 필요): " + clean(data.get("note"), 400))
     items = [check_item(i) for i in data.get("items") or [] if isinstance(i, dict)][:MAX_CHECK_ITEMS]
+    tabs = data.get("tab_counts") if isinstance(data.get("tab_counts"), dict) else {}
+    tab_counts = {k: v for k, v in tabs.items() if k in ("전체", "신청", "당첨", "종료") and isinstance(v, int) and v >= 0}
     result = post_retry(api, f"checks/{check_id}/result", {**owner, "items": items, "session_id": run.get("session", ""),
-                                                          "message": clean(data.get("note"), 500)}, job)
+                                                          "message": clean(data.get("note"), 500),
+                                                          "tab_counts": tab_counts}, job)
     if not result.get("accepted"):
         log("check", job, "앱에서 중단해 결과를 반영하지 않음")
         return "cancelled"

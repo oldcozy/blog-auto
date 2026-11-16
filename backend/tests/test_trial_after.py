@@ -234,7 +234,7 @@ def test_result_matching_and_user_status_kept(client):
         {"title": "린넨   셔츠", "result": "selected"},
         {"event_id": "4", "result": "not_selected", "note": "미당첨"},
         {"event_id": "5", "result": "pending"},
-        {"title": "모르는 상품", "result": "selected"},
+        {"title": "모르는 상품", "result": "unknown"},  # 결과를 모르는 앱 밖 줄은 가져오지 않음
         {"event_id": "6", "result": "maybe"},
         "줄 아님",
     ]
@@ -409,7 +409,7 @@ def test_bridge_check_job_reads_only_and_reports(client, monkeypatch):
     assert bridge.serve_check(api, "aside.exe") is True
     assert len(calls) == 1
     argv = calls[0]
-    assert argv[argv.index("--profile") + 1] == "test-profile" and argv[argv.index("--timeout") + 1] == "15m"
+    assert argv[argv.index("--profile") + 1] == "test-profile" and argv[argv.index("--timeout") + 1] == "25m"
     prompt = argv[-1]
     assert "읽기만" in prompt and "어떤 버튼도 누르지 마세요" in prompt and "[데이터 시작]" in prompt
     assert "응모 내역 주소: https://www.musinsa.com/preuser/history" in prompt  # 주소 상수가 비어 있을 때
@@ -507,3 +507,40 @@ def test_trial_post_draft_gets_notice_once(client):
         pass
     with SessionLocal() as session:
         assert session.get(models.Post, linked).body.count(worker.TRIAL_NOTICE_KEY) == 1
+
+
+def test_check_imports_history_rows_and_compares_counts(client):
+    mine = add_trial(31)
+    online(client)
+    check_id = client.post("/api/trials/checks").json()["id"]
+    _, owner, _ = claim_check(client)
+    items = [
+        {"trial_id": mine, "result": "pending", "tab": "신청"},
+        {"history_id": "900001", "title": "예전 셔츠", "option": "XL", "applied_date": "2026-10-01",
+         "result": "not_selected", "tab": "종료", "announce_at": "2026-10-10"},
+        {"history_id": "900002", "title": "예전 신발", "applied_date": "2026-11-10", "result": "pending", "tab": "신청"},
+        {"history_id": "900003", "title": "모르는 줄", "result": "unknown"},
+    ]
+    body = {**owner, "items": items, "tab_counts": {"전체": 3, "신청": 2, "당첨": 0, "종료": 1}}
+    out = client.post(f"/api/trials/agent/checks/{check_id}/result", headers=AUTH, json=body).json()["check"]
+    assert "앱에 없던 2개 가져옴" in out["message"] and out["unmatched"] == 1
+    assert "무신사/앱 개수: 전체 3/3 · 신청 2/2 · 당첨 0/0 · 종료 1/1 (일치)" in out["message"]
+    with SessionLocal() as session:
+        rows = {t.source_key: t for t in session.scalars(select(models.Trial).where(
+            models.Trial.source_key.like("history-9%"))).all()}
+        assert rows["history-900001"].status == "not_selected" and rows["history-900001"].options == "XL"
+        assert rows["history-900001"].applied_at.strftime("%Y-%m-%d") == "2026-10-01"
+        assert rows["history-900002"].status == "applied" and "history-900003" not in rows
+    # 다음 확인 때는 가져온 줄과 맞춰 다시 만들지 않는다
+    check_id = client.post("/api/trials/checks").json()["id"]
+    _, owner, _ = claim_check(client)
+    again = client.post(f"/api/trials/agent/checks/{check_id}/result", headers=AUTH,
+                        json={**owner, "items": items[1:3]}).json()["check"]
+    assert "가져옴" not in again["message"] and again["unmatched"] == 0
+
+
+def test_check_item_keeps_history_fields():
+    item = bridge.check_item({"result": "pending", "history_id": "215367744", "option": "XL", "applied_date": "2026-11-16",
+                              "tab": "신청", "title": "상품"})
+    assert item["history_id"] == "215367744" and item["option"] == "XL" and item["applied_date"] == "2026-11-16"
+    assert "history_id" not in bridge.check_item({"result": "pending", "history_id": "../x"})

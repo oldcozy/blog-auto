@@ -13,6 +13,7 @@ applied일 때만 상태를 바꾼다(사용자가 이미 바꾼 상태는 그�
 하루 한 번 자동: 연결기가 확인 작업을 받으러 올 때(claim) 계정마다 조건을 보고 daily 작업을 만든다(ensure_daily).
 """
 
+import hashlib
 import hmac
 import logging
 import secrets
@@ -21,7 +22,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import exists, select, update
+from sqlalchemy import exists, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -228,6 +229,8 @@ class ResultInput(OwnedInput):
     items: list[Any] = Field(default_factory=list, max_length=MAX_ITEMS_IN)
     message: str = Field(default="", max_length=2000)
     session_id: str = Field(default="", max_length=80)
+    # 무신사 응모 내역 위 탭 숫자(전체·신청·당첨·종료). 앱 개수와 맞춰 보여 준다
+    tab_counts: dict[str, int] = Field(default_factory=dict)
 
 
 class FailInput(OwnedInput):
@@ -301,8 +304,48 @@ def _norm(value: Any) -> str:
     return " ".join(value.split()) if isinstance(value, str) else ""
 
 
+HISTORY_URL = "https://www.musinsa.com/preuser/history"
+# 응모 내역에서 가져온 줄의 탭 → 앱 상태(앱 밖에서 신청한 것도 앱 개수를 무신사와 맞추려고 가져온다)
+IMPORT_STATUS = {"selected": models.TRIAL_SELECTED, "not_selected": models.TRIAL_NOT_SELECTED,
+                 "pending": models.TRIAL_APPLIED}
+
+
+def _history_key(raw: dict) -> str:
+    """응모 내역 줄의 고유값: 신청 번호(/preuser/history/<번호>)가 있으면 그것, 없으면 신청일+상품명."""
+    history = str(raw.get("history_id") or "").strip()
+    if history.isdigit():
+        return f"history-{history}"
+    title = _norm(raw.get("title"))
+    if not title:
+        return ""
+    day = str(raw.get("applied_date") or "").strip()[:10]
+    digest = hashlib.sha1(title.encode()).hexdigest()[:12]
+    return f"history-{day}-{digest}"
+
+
+def _import(session: Session, owner_id: int | None, raw: dict, result: str) -> models.Trial | None:
+    """앱에 없던 응모 내역 줄을 체험단으로 만든다. 발표 결과를 모르는 줄은 가져오지 않는다."""
+    status = IMPORT_STATUS.get(result)
+    key = _history_key(raw)
+    title = _one_line(raw.get("title"), 300)
+    if status is None or not key or not title:
+        return None
+    history = str(raw.get("history_id") or "").strip()
+    applied = parse_announce(raw.get("applied_date")) if raw.get("applied_date") else None
+    trial = models.Trial(
+        owner_id=owner_id, source=models.TRIAL_SOURCE_MUSINSA, source_key=key[:200],
+        url=f"{HISTORY_URL}/{history}" if history.isdigit() else HISTORY_URL,
+        title=title, options=_one_line(raw.get("option"), 200), status=status,
+        applied_at=applied or now(), announce_at=parse_announce(raw.get("announce_at")),
+        note="무신사 응모 내역에서 가져옴(앱 밖에서 신청)",
+    )
+    session.add(trial)
+    session.flush()
+    return trial
+
+
 def _match(session: Session, owner_id: int | None, raw: dict) -> models.Trial | None:
-    """trial_id → event_id(source_key) → 제목 정확 일치 순. 그 주인의 체험단만."""
+    """trial_id → event_id(source_key) → 응모 내역 고유값(가져온 줄) → 제목 정확 일치 순. 그 주인의 체험단만."""
     trial_id = raw.get("trial_id")
     if isinstance(trial_id, str) and trial_id.strip().isdigit():
         trial_id = int(trial_id.strip())
@@ -318,6 +361,14 @@ def _match(session: Session, owner_id: int | None, raw: dict) -> models.Trial | 
         ).with_for_update()).first()
         if trial is not None:
             return trial
+    key = _history_key(raw)
+    if key:
+        trial = session.scalars(select(models.Trial).where(
+            models.Trial.owner_id == owner_id, models.Trial.source == models.TRIAL_SOURCE_MUSINSA,
+            models.Trial.source_key == key,
+        ).with_for_update()).first()
+        if trial is not None:
+            return trial
     title = _norm(raw.get("title"))
     if title:
         # 같은 제목이 여럿이면 신청함(applied)에 있는 것, 그다음 최근 것
@@ -330,7 +381,7 @@ def _match(session: Session, owner_id: int | None, raw: dict) -> models.Trial | 
 def ingest(session: Session, check: models.TrialCheck, items: list[Any]) -> dict:
     """읽어 온 줄을 체험단에 반영한다. 돌려주는 값은 개수 요약."""
     summary = {"selected": 0, "not_selected": 0, "pending": 0, "unknown": 0, "unmatched": 0, "invalid": 0, "updated": 0,
-               "to_selected": 0, "to_not_selected": 0}
+               "to_selected": 0, "to_not_selected": 0, "imported": 0}
     checked_at = now()
     for raw in items:
         if not isinstance(raw, dict) or raw.get("result") not in RESULTS:
@@ -339,8 +390,11 @@ def ingest(session: Session, check: models.TrialCheck, items: list[Any]) -> dict
         result = raw["result"]
         trial = _match(session, check.owner_id, raw)
         if trial is None:
-            summary["unmatched"] += 1
-            continue
+            trial = _import(session, check.owner_id, raw, result)
+            if trial is None:
+                summary["unmatched"] += 1
+                continue
+            summary["imported"] += 1
         summary[result] += 1
         # 응모 내역 카드의 발표일로 빈 발표일만 채운다(이미 있으면 그대로)
         if trial.announce_at is None:
@@ -356,13 +410,42 @@ def ingest(session: Session, check: models.TrialCheck, items: list[Any]) -> dict
     return summary
 
 
+TAB_NAMES = ("전체", "신청", "당첨", "종료")
+APP_GROUPS = {"신청": (models.TRIAL_APPLIED, "applying"),
+              "당첨": (models.TRIAL_SELECTED, models.TRIAL_RECEIVED, models.TRIAL_POSTED),
+              "종료": (models.TRIAL_NOT_SELECTED,)}
+
+
+def app_counts(session: Session, owner_id: int | None) -> dict[str, int]:
+    """무신사 탭과 같은 묶음으로 센 앱 개수(신청함 / 선정 이후 / 미선정)."""
+    counts = {}
+    for name, statuses in APP_GROUPS.items():
+        counts[name] = session.scalar(select(func.count()).select_from(models.Trial).where(
+            models.Trial.owner_id == owner_id, models.Trial.status.in_(statuses))) or 0
+    counts["전체"] = sum(counts.values())
+    return counts
+
+
+def compare_line(musinsa: dict, app: dict) -> str:
+    if not musinsa:
+        return ""
+    pairs = [f"{name} {musinsa.get(name, '?')}/{app.get(name, 0)}" for name in TAB_NAMES]
+    same = all(musinsa.get(name) == app.get(name) for name in TAB_NAMES if name in musinsa)
+    return "무신사/앱 개수: " + " · ".join(pairs) + (" (일치)" if same else " (다름)")
+
+
 def summary_message(summary: dict, found: int, note: str) -> str:
     parts = [f"응모 내역 {found}줄 확인", f"당첨 {summary['selected']}", f"미당첨 {summary['not_selected']}"]
     labels = (("pending", "발표 전"), ("unknown", "확인 못 함"), ("unmatched", "못 맞춘 줄"), ("invalid", "형식이 틀린 줄"))
     parts += [f"{label} {summary[key]}" for key, label in labels if summary.get(key)]
     if summary.get("updated"):
         parts.append(f"상태 바꾼 체험단 {summary['updated']}개")
+    if summary.get("imported"):
+        parts.append(f"앱에 없던 {summary['imported']}개 가져옴")
     message = " · ".join(parts)
+    compare = compare_line(summary.get("musinsa_counts") or {}, summary.get("app_counts") or {})
+    if compare:
+        message += " · " + compare
     if note:
         message += f" · Aside 메모: {note}"
     return message[:2000]
@@ -378,6 +461,10 @@ def submit_result(check_id: int, data: ResultInput, session: Session = Depends(g
     if check.status != "running":
         raise HTTPException(409, "이미 끝난 결과 확인 작업이에요")
     summary = ingest(session, check, data.items)
+    session.flush()
+    summary["musinsa_counts"] = {name: int(value) for name, value in (data.tab_counts or {}).items()
+                                 if name in TAB_NAMES and isinstance(value, int) and 0 <= value < 100000}
+    summary["app_counts"] = app_counts(session, check.owner_id)
     found = len(data.items) - summary["invalid"]
     check.found, check.updated, check.result = found, summary["updated"], summary
     check.aside_session = _one_line(data.session_id, 80)
