@@ -201,4 +201,4 @@ Aside 실행 1회 = 상품 1개이므로 신청 직전 `check`는 `aside exec` �
 
 ## 자동 실행(작업 스케줄러)
 
-`powershell -ExecutionPolicy Bypass -File scripts\install_trial_agent_task.ps1`로 로그인 때 `scripts/run_trial_agent.ps1`(연결기를 감싸 비정상 종료 시 다시 켬, 종료 코드 0·2·130은 멈춤)을 숨김 실행하도록 등록한다. `-Uninstall`로 해제. 로그는 `%LOCALAPPDATA%log-auto	rial-agent\connector.log`.
+`powershell -ExecutionPolicy Bypass -File scripts\install_trial_agent_task.ps1`로 로그인 때 `scripts/run_trial_agent.ps1`(연결기를 감싸 비정상 종료 시 다시 켬, 종료 코드 0·2·130은 멈춤)을 숨김 실행하도록 등록한다. `-Uninstall`로 해제. 로그는 `%LOCALAPPDATA%\blog-auto\trial-agent\connector.log`.
