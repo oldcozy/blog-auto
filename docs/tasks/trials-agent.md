@@ -197,3 +197,8 @@ Aside 실행 1회 = 상품 1개이므로 신청 직전 `check`는 `aside exec` �
 생성·중복 409·취소·제외 번호·결과 거르기·사용자 값 보존·옵션 없는 후보 거절)와 연결기(가짜 aside: 정상·JSON 아님·시간 초과·
 종료 코드·해석 실패·실행 중 취소·지시문)로 검증한다. 실제 Aside로 무신사 목록을 훑는 고르기는 아직 돌려 보지 않았다. 실제 Aside 실행은 연결기 시작 전 로그인 확인 시험(약 6초 완료)만 했다.
 실제 계정의 신청 성공·플랫폼 제재 여부는 이 테스트로 검증하지 않는다. 네이버 자동화 금지 결정은 그대로 적용한다(Aside도 무신사 체험단 주소만 연다).
+
+
+## 자동 실행(작업 스케줄러)
+
+`powershell -ExecutionPolicy Bypass -File scripts\install_trial_agent_task.ps1`로 로그인 때 `scripts/run_trial_agent.ps1`(연결기를 감싸 비정상 종료 시 다시 켬, 종료 코드 0·2·130은 멈춤)을 숨김 실행하도록 등록한다. `-Uninstall`로 해제. 로그는 `%LOCALAPPDATA%log-auto	rial-agent\connector.log`.

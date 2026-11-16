@@ -288,6 +288,16 @@ Docker와 네이버 로그인 없이 가능한 것(회사 PC에서도 가능):
 5. 확인: `aside host profiles`(프로필이 connected), `aside exec --json --timeout 3m "https://www.musinsa.com/preuser/main 을 열고 로그인 상태만 확인해. 아무것도 누르지 마."` → `"outcome":"completed"`, 로그인됨.
 6. **연결기 실행**(Windows 호스트, Orca 불필요): `python scripts/trial_agent.py serve`. 표준 라이브러리만 쓴다. **집 PC는 호스트에 Python이 없으므로 Python 3.12를 설치**하거나 `backend/.venv`를 만든다. 백그라운드로 두려면 PowerShell `Start-Process ... -WindowStyle Hidden -RedirectStandardOutput "$env:LOCALAPPDATA\blog-auto\trial-agent\connector.log"`. 한 PC에 하나만(로컬 잠금). 체험단 화면에 "PC 실행기 연결됨"이 보이면 정상.
 7. 체험단 화면 [설정]에서 배송 요청사항·필수 동의 대행을 다시 정한다(DB가 PC마다 따로라 설정도 따로).
+8. **연결기 자동 실행 등록**(로그인할 때 자동으로 켜지고, 비정상 종료되면 다시 켬. 관리자 권한 불필요):
+   ```
+   powershell -ExecutionPolicy Bypass -File scripts\install_trial_agent_task.ps1
+   Start-ScheduledTask -TaskName "blog-auto 체험단 연결기"
+   ```
+   - `scripts/run_trial_agent.ps1`이 연결기를 감싸 실행한다. Python은 `backend\.venv` → `py` → `python` 순서로 찾고, 다른 경로면 `-Python "경로"`.
+   - 해제: `powershell -ExecutionPolicy Bypass -File scripts\install_trial_agent_task.ps1 -Uninstall`
+   - 로그: `%LOCALAPPDATA%log-auto	rial-agent\connector.log`(실행 중 출력은 `connector.log.tmp`, 끝나면 합쳐짐)
+   - 이미 다른 방법으로 띄운 연결기가 있으면 먼저 끈다(단일 실행 잠금).
+9. **휴대폰에서 쓰기**: 집 PC Tailscale 주소(`https://ahn.tail3c793c.ts.net`)로 체험단 화면을 열어 AI 고르기·신청을 누르면 집 PC의 Aside가 처리한다. PC는 절전 끄기, Docker·Aside(무신사 로그인)·연결기가 켜져 있어야 한다. **화면 잠금 상태에서 Aside가 동작하는지는 미확인** — 처음 한 번 잠근 채 1~2개로 시험.
 
 집 PC와 회사 PC는 Docker DB가 따로라 **체험단 기록(중복 방지 목록)도 따로**다. 같은 계정으로 양쪽에서 신청하면 앱의 중복 방지는 서로 모른다(Aside가 페이지의 "이미 신청"을 보고 거르는 것만 공통).
 
