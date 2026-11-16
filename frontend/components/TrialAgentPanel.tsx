@@ -113,7 +113,7 @@ export function TrialAgentPanel({ ids, beforeStart, onChanged, settings }: Props
   return (
     <section className="card" aria-labelledby="trial-agent-title">
       <h2 id="trial-agent-title">에이전트가 신청</h2>
-      <p className="card-sub">고른 무신사 추천 상품을 표시된 옵션으로 전용 에이전트가 신청해요. PC의 Orca와 로그인된 Chrome이 켜져 있어야 해요.</p>
+      <p className="card-sub">고른 무신사 추천 상품을 표시된 옵션으로 에이전트가 신청해요. PC의 Aside(무신사 로그인)와 연결기가 켜져 있어야 해요.</p>
       <p role="status">{state?.connected ? "PC 실행기 연결됨" : state?.enabled ? "PC 실행기 연결 안 됨" : "PC 실행기 설정 필요"}</p>
       {consentLine && <p className="card-sub">{consentLine}</p>}
       <div className="actions">

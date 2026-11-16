@@ -227,7 +227,7 @@ def test_preflight_failure_keeps_all_items_pending_and_releases_batch(client):
     assert result.status_code == 200, result.text
     assert result.json()["status"] == "preflight_failed"
     assert {item["status"] for item in result.json()["items"]} == {"pending"}
-    assert "화면 좌표 확인 실패" in result.json()["message"]
+    assert "시작 전 점검 실패" in result.json()["message"]
     assert agent(client, job, "next", owner).json()["item"] is None
     with SessionLocal() as session:
         assert session.get(models.TrialExecution, job).active_slot is None

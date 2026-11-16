@@ -350,7 +350,7 @@ def preflight_failed(job_id: str, data: StopInput, session: Session = Depends(ge
         return output(job)
     if job.status not in ("starting", "needs_review") or job.started_at or any(i["status"] != "pending" for i in job.items):
         raise HTTPException(409, "이미 상품을 받은 작업은 시작 전 점검 실패로 종료할 수 없어요")
-    close(job, "preflight_failed", "화면 좌표 확인 실패(창 위치·모니터·배율 확인 필요): " + data.detail)
+    close(job, "preflight_failed", "시작 전 점검 실패(상품은 대기 유지): " + data.detail)
     commit(session)
     return output(job)
 

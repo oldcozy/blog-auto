@@ -1,15 +1,53 @@
 # 체험단 실제 신청 연결 (2026-11-16)
 
-사용자 결정: Aside 대신 작업마다 시작되는 전용 Orca 에이전트가 사용자의 기존 Chrome을 직접 조작한다.
+사용자 결정(2026-11-16 변경): 신청 실행 주체를 Codex 워커(Orca worker-start + computer-use) 대신 **Aside CLI**로 바꾼다.
+Aside는 무신사에 로그인된 자체 브라우저에서 동작하는 AI 브라우저이고, 연결기가 상품마다 `aside exec`를 한 번 실행한다.
+이전 Codex 워커 방식은 `--runner codex`로 남아 있다(아래 "codex 모드" 절들은 그 방식에만 해당).
 앱에서 상품을 체크하고 **선택한 N개 실제 신청**을 누르면 신청 대상과 현재 추천 옵션을 고정해 저장한다.
 서버는 무신사 로그인 세션·쿠키·비밀번호를 받지 않는다. 무신사에 직접 요청하지 않는다.
 
 ## 구성과 범위
 
 - `backend/app/trials/executions.py`: 실행 큐·중복 방지·PC 인증·결과 기록
-- `scripts/trial_agent.py`: Windows 호스트에서 실행, 작업을 맡아 `orca orchestration worker-start --agent codex --spec-file ...`로 전용 워커 시작
-- 에이전트: computer-use 스킬로 기존 Chrome 탭을 조작, `next/check/report/wait/pause` CLI로 서버에 진행 기록
+- `scripts/trial_agent.py serve`: Windows 호스트에서 실행. 실행 주체는 `--runner aside|codex`(기본 aside, `.env`의 `TRIAL_AGENT_RUNNER`)
+  - aside: 연결기 프로세스 안에서 상품을 하나씩 받아 `aside exec --json --timeout 4m "<지시>"`로 신청하고 결과를 기록
+  - codex(이전 방식): `orca orchestration worker-start --agent codex --spec-file ...`로 전용 워커 시작, 워커가 computer-use로 Chrome 조작
 - `/trials`의 **에이전트가 신청** 카드: 연결 상태·신청 버튼·상품별 결과·중단 요청
+
+## Aside 모드 (기본)
+
+준비: PC에 Aside를 설치하고 Aside 브라우저에서 무신사에 로그인해 둔다. Orca·`TRIAL_AGENT_TERMINAL`은 필요 없다.
+CLI 위치는 `TRIAL_AGENT_ASIDE` → PATH의 `aside` → `%LOCALAPPDATA%\Aside\CLI\current\aside.exe` 순서로 찾는다.
+특정 프로필을 쓰려면 `TRIAL_AGENT_ASIDE_PROFILE`에 프로필 id를 넣는다(`--profile`로 전달).
+
+```powershell
+backend/.venv/Scripts/python.exe scripts/trial_agent.py serve --runner aside
+```
+
+(`.env`에 `TRIAL_AGENT_RUNNER=aside`가 있거나 비어 있으면 `--runner`는 생략해도 된다. 기본값이 aside다.)
+어느 셸에서 시작해도 되며 Orca 터미널 검사는 하지 않는다. 단일 실행 잠금·protocol 2 heartbeat·claim은 codex 모드와 같다.
+작업 처리 중에도 10초마다 heartbeat를 보내 앱에 연결됨으로 표시한다.
+
+흐름(작업 1개):
+
+1. claim 후 시작 전 점검: Aside로 첫 상품의 체험단 페이지를 열고 **로그인 상태만** 확인한다(아무것도 누르지 않음, 제한 1분).
+   로그인됨이 아니거나 Aside 실행이 실패하면 `preflight-failed`로 끝낸다. 모든 상품은 대기(pending)로 남는다.
+2. 반복: `next` → 상품이 없으면 종료. `check`로 상태를 확인한다.
+   - 중단 요청이면 아직 아무것도 누르지 않았으므로 현재 상품을 `skipped`("중단 요청으로 신청하지 않았어요")로 기록하고,
+     서버가 남은 상품을 중단한다. 상태가 바뀌어 확인 필요가 되었으면 그대로 멈춘다.
+   - 상품명·옵션·설정(`apply_consent`, `delivery_request`)을 JSON 데이터 블록으로 넣은 지시문으로 `aside exec` 1회(제한 4분).
+   - Aside의 마지막 답(JSON 한 줄, 코드블록 허용)을 읽어 `report`한다. detail에는 실제 옵션·체크한 동의·패널티 요약·이유와
+     끝에 `Aside 세션 <id>`를 남긴다. URL·이메일·전화번호·긴 토큰은 지운다.
+   - `blocked`/`unknown`이면 `pause`로 전체 중단. 아니면 기존 `wait`(앱에서 정한 무작위 대기) 후 반복.
+3. Aside 실행 실패(종료 코드≠0, JSON 아님, outcome≠completed, 시간 초과)와 답 해석 실패, 근거 없는 applied/already는
+   `unknown`으로 기록하고 `pause`한다. 다시 실행하거나 다시 누르지 않는다.
+4. 연결기 자체 오류(API 실패 등)는 `pause`를 시도한 뒤 연결기를 멈춘다(재시작하지 않음).
+
+지시문의 금지·동의 규칙은 아래 "필수 동의 대행과 배송 요청사항"과 "진행·중단과 복구"를 그대로 따른다
+(구매·실금액 결제·선물·쿠폰·구독·주소/연락처 변경 금지, 로그인·본인인증·캡차·접근 차단은 우회하지 않고 blocked,
+불명확하면 재클릭 없이 unknown). 화면 좌표 진단(`display`/`guard`/`preflight-ok`)은 codex 모드에만 쓴다.
+Aside 실행 1회 = 상품 1개이므로 신청 직전 `check`는 `aside exec` 직전에 한다. Aside가 실행 중일 때 누른 중단 요청은
+그 상품의 결과를 기록한 뒤 적용된다.
 
 현재 실제 실행 대상은 **무신사 체험단 상세 주소**뿐이다. 카카오 모바일 앱 조작은 지원하지 않는다.
 추천 규칙으로 옵션을 정할 수 없는 상품은 거절한다. 제외된 상품을 사용자가 신청 예정으로 옮긴 경우에는
@@ -34,7 +72,7 @@
 3. Windows PC의 `.env`에도 같은 `TRIAL_AGENT_TOKEN`을 설정한다(서버가 다른 PC면 두 파일은 별개).
    `TRIAL_AGENT_API_BASE`는 로컬이면 `http://127.0.0.1:8000`, 원격이면 신뢰하는 HTTPS 서버 주소다.
    실행기는 쿠키 대신 전용 Bearer 인증을 사용하며 리다이렉트로 인증 정보를 넘기지 않는다.
-4. `TRIAL_AGENT_TERMINAL`에는 **신청 실행 보고를 받을 전용 대화 또는 이 Codex 대화**의 `term_...` 핸들을 설정한다.
+4. (codex 모드만) `TRIAL_AGENT_TERMINAL`에는 **신청 실행 보고를 받을 전용 대화 또는 이 Codex 대화**의 `term_...` 핸들을 설정한다.
    개발 조정 담당 Claude(`term_37fec5b2-4fa6-44c8-813f-9ed10cc8c4ff`)는 신청 실행의 코디네이터가 아니므로
    이 값이나 `worker-start --from`에 넣지 않는다. 별도의 보고용 Codex 대화를 열어 계속 켜 두는 방식을 권한다.
    작업을 보고용 대화의 우편함에 넣어 착수를 기다리는 방식이 아니라, 그 대화를 `worker-start --from`의
@@ -63,21 +101,22 @@
 5. Windows에서 실행한다(WSL이나 Docker 안에서 실행하지 않음).
 
    ```powershell
-   python scripts/trial_agent.py serve
+   python scripts/trial_agent.py serve --runner codex
    ```
 
-   시스템 Python이 없으면 `backend/.venv/Scripts/python.exe scripts/trial_agent.py serve`.
+   시스템 Python이 없으면 `backend/.venv/Scripts/python.exe scripts/trial_agent.py serve --runner codex`.
    Python 3.12와 Orca CLI만 필요하며 추가 Python 패키지는 없다.
+   (기본 실행 주체는 aside다. Aside 모드는 위 "Aside 모드" 절처럼 4번 없이 `--runner aside`로 실행한다.)
 6. `/trials`에서 **PC 실행기 연결됨**을 확인한 뒤 상품 선택 → **실제 신청**을 누른다.
 
-Orca 대화·PC·Chrome과 이 연결기가 켜져 있어야 한다. 휴대폰 앱 화면에서도 연결된 PC에 요청할 수 있지만,
+Aside 모드는 PC·Aside(무신사 로그인)와 이 연결기가, codex 모드는 Orca 대화·PC·Chrome과 이 연결기가 켜져 있어야 한다. 휴대폰 앱 화면에서도 연결된 PC에 요청할 수 있지만,
 휴대폰 자체에서 실행되거나 PC가 꺼져 있어도 계속 동작하는 기능은 아니다.
 보고용 대화가 다른 작업 중이더라도 새 전용 워커가 작업을 받는다. 최초 검증에서 전용 Codex 워커의
 `node_repl + @oai/sky.list_windows()`가 실제 성공했고, `cua_repl`도 제공되는 것을 확인했다.
 각 신청 워커도 `next` 전에 도구 가용성을 확인하고, 도구가 없으면 대체 자동화 없이 중단한다.
 작업이 끝나면 앱에 결과를 기록한 뒤 해당 워커에 주어진 Task/Dispatch의 `worker_done`으로 보고한다.
 
-### Chrome 클릭 경로와 FREE 옵션
+### Chrome 클릭 경로와 FREE 옵션 (codex 모드)
 
 현재 환경에서 `node_repl + @oai/sky`의 클릭은 `coordinate input geometry is unavailable` 및
 `unknown screenshotId` 오류가 재현되었다. `cua_repl`의 기존 Chrome 앱 바인딩으로
@@ -164,5 +203,9 @@ Orca 대화·PC·Chrome과 이 연결기가 켜져 있어야 한다. 휴대폰 �
 열린 창 목록 조회까지만 했으며 실제 사이트 접속·로그인·신청은 하지 않았다.
 실제 계정의 신청 성공·플랫폼 제재 여부는 이 구현 테스트로 검증하지 않는다.
 
-Aside 및 브라우저 자동화를 위한 새 프로그램 설치는 필요하지 않다. 사용자 컴퓨터에서 에이전트가 화면을
-조작할 수 있는 기존 computer-use 연결은 필요하다. 네이버 자동화 금지 결정은 그대로 적용한다.
+Aside 모드는 가짜 `aside` 실행(subprocess 대역)과 실제 서버 규칙(TestClient)으로 신청·이미 신청·건너뜀·blocked·
+실행 실패(종료 코드, JSON 아님, outcome timeout, 프로세스 시간 초과, 답 해석 실패, 근거 없음)·중단·시작 전 점검 실패와
+지시문 내용을 검증한다. 실제 Aside 실행은 연결기 시작 전 로그인 확인 시험(약 6초 완료)만 했다.
+
+Aside 모드는 PC에 Aside(로그인된 Aside 브라우저와 CLI)가 필요하다. codex 모드는 새 프로그램 대신 기존
+computer-use 연결이 필요하다. 네이버 자동화 금지 결정은 그대로 적용한다(Aside도 무신사 체험단 주소만 연다).
