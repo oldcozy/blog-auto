@@ -529,7 +529,7 @@ export const textToHashtags = (text: string) => [
 /* ───────── 체험단 ───────── */
 
 /**
- * new 새로 올라옴 → planned 신청 예정 → applying 신청 중(지시문을 만들어 Aside로 넘김) → applied 신청함 / failed 신청 실패
+ * new 새로 올라옴 → planned 신청 대상(제외였던 것을 직접 넣음) → applying 지시문 보냄(Aside로 넘김) → applied 신청함 / failed 신청 실패
  * → selected 선정 / not_selected 미선정 → received 받음 → posted 글 씀. skipped 관심 없음(목록 기본값에서 빠짐).
  */
 export type TrialStatus =
@@ -546,8 +546,8 @@ export type TrialStatus =
 
 export const TRIAL_STATUS_LABEL: Record<TrialStatus, string> = {
   new: "새로 올라옴",
-  planned: "신청 예정",
-  applying: "신청 중",
+  planned: "신청 대상",
+  applying: "지시문 보냄",
   applied: "신청함",
   failed: "신청 실패",
   selected: "선정",
@@ -557,7 +557,7 @@ export const TRIAL_STATUS_LABEL: Record<TrialStatus, string> = {
   skipped: "관심 없음",
 };
 
-/** 일괄 신청(지시문 만들기)에 넣을 수 있는 상태. */
+/** 일괄 신청(지시문 만들기, 차례로 신청)에 넣을 수 있는 상태. */
 export const TRIAL_APPLICABLE: TrialStatus[] = ["new", "planned", "failed", "applying"];
 
 /** 한 번에 신청할 수 있는 최대 개수(서버 계약 1~20개). */
@@ -584,7 +584,70 @@ export type Trial = {
   created_at: string;
   updated_at: string;
   days_left: number | null; // 마감까지 남은 날. 오늘 마감 0, 지났으면 음수, 모르면 null
+  // 아래 넷은 서버가 읽을 때 규칙으로 계산한다(DB에 없음). 2차 이전 서버 응답에는 없다
+  category?: TrialCategory;
+  planned_option?: string; // 신청할 때 고를 옵션 문구. 사용자가 적은 options가 있으면 그것
+  verdict?: TrialVerdict;
+  verdict_reason?: string; // 확인 필요·제외 이유. 예: "제외 키워드: 키즈"
 };
+
+export type TrialCategory = "top" | "bottom" | "shoes" | "outer" | "bag" | "acc" | "beauty" | "etc";
+export type TrialVerdict = "recommend" | "check" | "exclude";
+
+export const TRIAL_CATEGORY_LABEL: Record<TrialCategory, string> = {
+  top: "상의",
+  outer: "아우터",
+  bottom: "하의",
+  shoes: "신발",
+  bag: "가방",
+  acc: "잡화",
+  beauty: "뷰티",
+  etc: "기타",
+};
+
+/** 체험단 규칙. 목록은 앞에 둔 것이 우선순위가 높다. */
+export type TrialRules = {
+  sizes: { top: string[]; bottom: string[]; shoes: string[] };
+  colors: string[];
+  include_keywords: string[];
+  exclude_keywords: string[];
+  like_brands: string[];
+  exclude_brands: string[];
+  exclude_categories: TrialCategory[];
+};
+
+export const EMPTY_TRIAL_RULES: TrialRules = {
+  sizes: { top: [], bottom: [], shoes: [] },
+  colors: [],
+  include_keywords: [],
+  exclude_keywords: [],
+  like_brands: [],
+  exclude_brands: [],
+  exclude_categories: [],
+};
+
+/** 서버가 준 rules(빈 {}이거나 일부만 있을 수 있음)를 빈칸 없는 모양으로 맞춘다. */
+export function normalizeTrialRules(raw: unknown): TrialRules {
+  const value = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const list = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+  const sizes = (value.sizes && typeof value.sizes === "object" ? value.sizes : {}) as Record<string, unknown>;
+  return {
+    sizes: { top: list(sizes.top), bottom: list(sizes.bottom), shoes: list(sizes.shoes) },
+    colors: list(value.colors),
+    include_keywords: list(value.include_keywords),
+    exclude_keywords: list(value.exclude_keywords),
+    like_brands: list(value.like_brands),
+    exclude_brands: list(value.exclude_brands),
+    exclude_categories: list(value.exclude_categories).filter((c): c is TrialCategory => c in TRIAL_CATEGORY_LABEL),
+  };
+}
+
+/** 가져오기 한 항목(북마크릿이나 붙여넣은 링크에서). */
+export type TrialImportItem = { url: string; title?: string; brand?: string; image_url?: string };
+export type TrialImportResult = { added: number; updated: number; skipped: number; errors: string[] };
+
+/** 한 번에 가져올 수 있는 최대 개수(서버 계약 1~500개). 일괄 상태 변경도 같다. */
+export const TRIAL_IMPORT_LIMIT = 500;
 
 export type TrialSettings = {
   default_options: string;
@@ -592,6 +655,7 @@ export type TrialSettings = {
   refresh_minutes: number; // 최소 30
   last_refreshed_at: string | null;
   last_refresh_error: string;
+  rules?: unknown; // 2차 이전 서버에는 없다. 쓰기 전에 normalizeTrialRules로 맞춘다
 };
 
 /** 자동 갱신 주기 최솟값(분). */
@@ -607,7 +671,13 @@ export const trialApi = {
     request<Trial>(`/trials/${id}`, json("PATCH", changes)),
   deleteTrial: (id: number) => request<void>(`/trials/${id}`, json("DELETE")),
   /** 고른 체험단(1~20개)을 신청 중으로 바꾸고 Aside 지시문을 받는다. */
-  applyTrials: (ids: number[]) => request<{ instruction: string; trials: Trial[] }>("/trials/apply", json("POST", { ids })),
+  applyTrials: (ids: number[]) =>
+    request<{ instruction: string; trials: Trial[]; skipped_ids?: number[] }>("/trials/apply", json("POST", { ids })),
+  /** 북마크릿이나 붙여넣은 링크로 여러 개를 한 번에 넣는다(1~500개). 이미 있는 것은 빈 정보만 채운다. */
+  importTrials: (items: TrialImportItem[]) => request<TrialImportResult>("/trials/import", json("POST", { items })),
+  /** 여러 개의 상태를 한 번에 바꾼다(new, planned, skipped 사이만). */
+  bulkTrials: (ids: number[], status: "new" | "planned" | "skipped") =>
+    request<{ updated: Trial[] }>("/trials/bulk", json("POST", { ids, status })),
   /** Aside가 돌려준 결과 보고를 붙여넣는다. 형식에 맞지 않는 줄은 unmatched. */
   submitTrialResults: (text: string) =>
     request<{ updated: Trial[]; unmatched: string[] }>("/trials/results", json("POST", { text })),
@@ -615,7 +685,12 @@ export const trialApi = {
   markTrialResult: (id: number, ok: boolean, error = "") =>
     request<Trial>(`/trials/${id}/result`, json("POST", ok ? { ok } : { ok, error })),
   getTrialSettings: () => request<TrialSettings>("/trials/settings", { cache: "no-store" }),
-  saveTrialSettings: (changes: { default_options?: string; auto_refresh?: boolean; refresh_minutes?: number }) =>
+  saveTrialSettings: (changes: {
+    default_options?: string;
+    auto_refresh?: boolean;
+    refresh_minutes?: number;
+    rules?: TrialRules;
+  }) =>
     request<TrialSettings>("/trials/settings", json("PUT", changes)),
   /** 자동 갱신 출처를 지금 한 번 돌린다. 출처가 없으면 added=0과 error 문구. */
   refreshTrials: () => request<{ added: number; error: string }>("/trials/refresh", json("POST")),

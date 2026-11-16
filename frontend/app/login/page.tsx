@@ -14,7 +14,11 @@ export default function LoginPage() {
     setError("");
     try {
       await api.login(password);
-      window.location.replace(returnDestination(new URLSearchParams(window.location.search).get("next")));
+      // 서버가 로그인 화면으로 보낼 때 next에는 주소 조각(#...)이 빠지고 이 화면 주소에 남는다.
+      // 체험단 가져오기(#d=<데이터>)가 로그인 뒤에도 이어지도록 다시 붙인다.
+      const next = new URLSearchParams(window.location.search).get("next");
+      const hash = window.location.hash;
+      window.location.replace(returnDestination(next && hash && !next.includes("#") ? next + hash : next));
     } catch (error) {
       setError(error instanceof Error ? error.message : "로그인하지 못했어요.");
       setBusy(false);

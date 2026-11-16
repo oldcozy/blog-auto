@@ -143,7 +143,7 @@ export function TrialApplyPanel({ instruction, trials, onUpdated, onClose }: Pro
           <span className={styles.stepNo}>3</span>직접 표시하기
         </h2>
         <p className="card-sub">
-          결과 보고가 없거나 일부만 왔으면 상품마다 눌러 주세요. {waiting > 0 ? `아직 ${waiting}개가 신청 중이에요.` : "모두 표시했어요."}
+          결과 보고가 없거나 일부만 왔으면 상품마다 눌러 주세요. {waiting > 0 ? `아직 ${waiting}개의 결과를 기다려요.` : "모두 표시했어요."}
         </p>
         <ul className={styles.markList}>
           {trials.map((trial) => (

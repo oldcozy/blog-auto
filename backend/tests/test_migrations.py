@@ -422,3 +422,28 @@ def test_trials_migration_upgrades_and_downgrades(tmp_path: Path):
     assert "trials" not in tables and "trial_settings" not in tables
     with engine.connect() as conn:
         assert conn.execute(text("SELECT title FROM posts WHERE id = 1")).scalar_one() == "옛 글"
+
+
+def test_trial_rules_migration_upgrades_and_downgrades(tmp_path: Path):
+    """0014: trial_settings.rules(JSON, 기본 {}) 추가와 되돌리기. 기존 설정 행은 그대로."""
+    engine = create_engine(f"sqlite:///{tmp_path / 'trial_rules.db'}")
+    config = Config(str(ALEMBIC_INI))
+    config.attributes["from_app"] = True
+
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.upgrade(config, "0013")
+        conn.execute(text("INSERT INTO trial_settings (id, default_options) VALUES (1, '사이즈 M')"))
+
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.upgrade(config, "0014")
+    with engine.connect() as conn:
+        assert tuple(conn.execute(text("SELECT default_options, rules FROM trial_settings")).one()) == ("사이즈 M", "{}")
+
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.downgrade(config, "0013")
+    assert "rules" not in {column["name"] for column in inspect(engine).get_columns("trial_settings")}
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT default_options FROM trial_settings")).scalar_one() == "사이즈 M"

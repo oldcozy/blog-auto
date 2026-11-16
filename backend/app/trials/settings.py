@@ -19,6 +19,7 @@ def get_row(session: Session, lock: bool = False) -> models.TrialSettings:
                 models.TrialSettings(
                     id=SETTINGS_ID,
                     default_options="",
+                    rules={},
                     auto_refresh=False,
                     refresh_minutes=models.DEFAULT_TRIAL_REFRESH_MINUTES,
                     last_refresh_error="",

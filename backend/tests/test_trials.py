@@ -192,12 +192,15 @@ def test_apply_rejects_wrong_status_and_bad_ids(client):
     assert client.post("/api/trials/apply", json={"ids": [999999]}).status_code == 404
 
 
-def test_instruction_uses_fallback_when_no_options():
+def test_instruction_has_no_first_option_fallback():
+    """1차의 '페이지에 처음 선택된 기본 옵션' 문구는 없앴다. 옵션 문구는 부르는 쪽(rules.plan_option)이 넘긴다."""
     class T:
         id, title, url, options, option_hint = 5, "상품", "https://a.com", "", ""
 
-    text = aside.build_instruction([T()], "")
-    assert "옵션: " + aside.DEFAULT_OPTION_TEXT in text
+    text = aside.build_instruction([(T(), "색상 블랙")])
+    assert "옵션: 색상 블랙" in text
+    assert "처음 선택된" not in text
+    assert not hasattr(aside, "DEFAULT_OPTION_TEXT")
 
 
 # ---- 결과 ----
@@ -269,6 +272,10 @@ def test_settings_defaults_and_update(client):
     assert data == {
         "default_options": "", "auto_refresh": False, "refresh_minutes": 60,
         "last_refreshed_at": None, "last_refresh_error": "",
+        "rules": {
+            "sizes": {"top": [], "bottom": [], "shoes": []}, "colors": [], "include_keywords": [],
+            "exclude_keywords": [], "like_brands": [], "exclude_brands": [], "exclude_categories": [],
+        },
     }
     data = client.put("/api/trials/settings", json={"auto_refresh": True, "refresh_minutes": 90}).json()
     assert (data["auto_refresh"], data["refresh_minutes"], data["default_options"]) == (True, 90, "")

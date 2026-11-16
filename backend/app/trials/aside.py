@@ -2,13 +2,14 @@
 
 실제 신청 클릭은 사용자가 직접 로그인한 AI 브라우저(Aside)가 한다. 우리 앱은 무엇을 어떤 옵션으로 신청할지
 지시문으로 정리하고, Aside가 돌려준 한 줄 보고를 읽어 상태를 바꾼다.
+
+옵션 문구는 app/trials/rules.py의 plan_option이 정한다. 옵션 확인이 필요한 상품은 지시문에 넣지 않는다
+(부르는 쪽이 빼고 넘긴다). 1차의 "페이지에 처음 선택된 기본 옵션" 대체 문구는 없앴다.
 """
 
 import re
 from collections.abc import Sequence
 from typing import Protocol
-
-DEFAULT_OPTION_TEXT = "페이지에 처음 선택된 기본 옵션"
 
 RULES = (
     '- 각 상품 페이지를 열고, 적힌 옵션을 고른 뒤 "신청" 버튼까지만 눌러.',
@@ -25,16 +26,14 @@ class _TrialLike(Protocol):
     id: int
     title: str
     url: str
-    options: str
     option_hint: str
 
 
-def build_instruction(trials: Sequence[_TrialLike], default_options: str) -> str:
-    """고른 체험단을 차례로 신청하라는 한국어 지시문."""
-    default_options = (default_options or "").strip()
+def build_instruction(items: Sequence[tuple[_TrialLike, str]]) -> str:
+    """(체험단, 고를 옵션 문구) 목록을 차례로 신청하라는 한국어 지시문."""
+    trials = [trial for trial, _ in items]
     lines = ["아래 체험단을 차례로 신청해 줘. 각 페이지는 이미 로그인된 상태야.", "규칙:", *RULES, ""]
-    for number, trial in enumerate(trials, start=1):
-        options = (trial.options or "").strip() or default_options or DEFAULT_OPTION_TEXT
+    for number, (trial, options) in enumerate(items, start=1):
         lines.append(f"{number}. [#{trial.id}] {_one_line(trial.title)}")
         lines.append(f"   주소: {trial.url}")
         lines.append(f"   옵션: {_one_line(options)}")

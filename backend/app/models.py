@@ -276,6 +276,7 @@ TRIAL_STATUSES = (
     TRIAL_SELECTED, TRIAL_NOT_SELECTED, TRIAL_RECEIVED, TRIAL_POSTED, TRIAL_SKIPPED,
 )
 TRIAL_SOURCE_MANUAL = "manual"  # 링크로 직접 등록
+TRIAL_SOURCE_MUSINSA = "musinsa"  # 무신사 체험단(source_key는 이벤트 번호). 서버가 무신사를 읽지는 않는다
 
 
 class Trial(Base):
@@ -300,7 +301,7 @@ class Trial(Base):
     apply_end: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     announce_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     status: Mapped[str] = mapped_column(String(20), default=TRIAL_NEW, server_default=TRIAL_NEW, index=True)
-    # 사용자가 고른 옵션과 우선순위(자유 형식). 비면 trial_settings.default_options
+    # 사용자가 고른 옵션과 우선순위(자유 형식). 비면 규칙(trial_settings.rules)으로 정한다(app/trials/rules.py)
     options: Mapped[str] = mapped_column(Text, default="", server_default="")
     note: Mapped[str] = mapped_column(Text, default="", server_default="")
     last_error: Mapped[str] = mapped_column(Text, default="", server_default="")
@@ -328,3 +329,5 @@ class TrialSettings(Base):
     )
     last_refreshed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_refresh_error: Mapped[str] = mapped_column(Text, default="", server_default="")
+    # 분류·옵션 규칙(docs/tasks/trials-2.md). 형식 검증은 app/trials/schemas.py의 TrialRules
+    rules: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
