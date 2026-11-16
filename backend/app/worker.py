@@ -77,6 +77,19 @@ def _with_all_photo_markers(body: str, photo_count: int) -> str:
     return body if not missing else body + "\n\n" + "\n\n".join(missing)
 
 
+
+TRIAL_NOTICE_KEY = "제품을 무상으로 제공받아"  # 이미 들어 있는지 볼 때 쓰는 문구
+
+
+def _with_trial_notice(session, post: models.Post, body: str) -> str:
+    """체험단과 연결된 글이면 본문 끝에 제품 제공 문구를 붙인다(이미 있으면 그대로). 사용자 결정 2026-11-16."""
+    trial = session.scalars(select(models.Trial).where(models.Trial.post_id == post.id)).first()
+    if trial is None or TRIAL_NOTICE_KEY in body:
+        return body
+    where = "무신사 체험단" if trial.source == models.TRIAL_SOURCE_MUSINSA else "체험단"
+    notice = f"> 이 글은 {where}으로 {TRIAL_NOTICE_KEY} 직접 사용해 보고 솔직하게 작성한 후기입니다."
+    return "\n\n".join([body.rstrip(), "---", notice])
+
 REFERENCE_TITLE_MAX = 200  # posts.reference_title 길이
 
 
@@ -283,11 +296,11 @@ def process_post() -> bool:
                 logger.error("revision target missing", extra=log)
             else:
                 body = strip_hashtag_marker(post.body.replace(revision.target, strip_hashtag_marker(replacement), 1))
-                post.body = _with_all_photo_markers(body, len(post.photos))
+                post.body = _with_trial_notice(session, post, _with_all_photo_markers(body, len(post.photos)))
                 _finish_revision(post, models.DRAFT, "")
         else:
             post.title = fix_title(draft.title, memo)
-            post.body = _with_all_photo_markers(strip_hashtag_marker(draft.body), len(post.photos))
+            post.body = _with_trial_notice(session, post, _with_all_photo_markers(strip_hashtag_marker(draft.body), len(post.photos)))
             post.reference_title = ref_title
             post.tags = draft.tags
             if len(draft.captions) == len(post.photos):

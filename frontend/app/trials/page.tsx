@@ -44,8 +44,11 @@ const SELECT_CHUNK = 100;
 // 신청함 탭은 쌓이기만 하므로 한 쪽에 10개씩 보여 준다
 const APPLIED_PAGE_SIZE = 10;
 const APPLIED_ORDER_KEY = "blog-auto:trials-applied-order";
-type AppliedOrder = "newest" | "oldest" | "announce";
-const APPLIED_ORDERS: AppliedOrder[] = ["newest", "oldest", "announce"];
+type AppliedOrder = "announce" | "newest" | "oldest";
+const APPLIED_ORDERS: AppliedOrder[] = ["announce", "newest", "oldest"];
+const APPLIED_FILTER_KEY = "blog-auto:trials-applied-filter";
+type AppliedFilter = "all" | "announced" | "waiting";
+const APPLIED_FILTERS: AppliedFilter[] = ["all", "announced", "waiting"];
 
 /** 신청함 정렬 기준 시각: 신청한 때, 없으면(신청 중·실패) 마지막으로 바뀐 때. */
 const appliedTime = (t: Trial) => Date.parse(t.applied_at ?? t.updated_at) || 0;
@@ -53,12 +56,31 @@ const appliedTime = (t: Trial) => Date.parse(t.applied_at ?? t.updated_at) || 0;
 /** 발표일 시각. 없으면 맨 뒤로. */
 const announceTime = (t: Trial) => (t.announce_at ? Date.parse(t.announce_at) || Infinity : Infinity);
 
+/** 발표까지 남은 날(오늘 0, 지나면 음수). 서버 값이 없으면 한국 날짜로 계산, 발표일을 모르면 null. */
+function announceDaysLeft(t: Trial): number | null {
+  if (typeof t.announce_days_left === "number") return t.announce_days_left;
+  if (!t.announce_at) return null;
+  const day = (ms: number) => Math.floor((ms + 9 * 3600_000) / 86400_000);
+  const at = Date.parse(t.announce_at);
+  return Number.isNaN(at) ? null : day(at) - day(Date.now());
+}
+
+/** 발표가 났는지(오늘 발표 포함). 결과를 확인해 선정/미선정이 되면 신청함에서 빠진다. */
+const isAnnounced = (t: Trial) => {
+  const left = announceDaysLeft(t);
+  return left !== null && left <= 0;
+};
+
 function compareApplied(order: AppliedOrder, a: Trial, b: Trial): number {
   if (order === "oldest") return appliedTime(a) - appliedTime(b) || a.id - b.id;
   if (order === "announce") {
-    const ta = announceTime(a);
-    const tb = announceTime(b);
-    if (ta !== tb) return ta === Infinity ? 1 : tb === Infinity ? -1 : ta - tb;
+    // 발표 임박순: 아직 발표 전인 것 중 가까운 것부터 → 발표 난 것(최근 발표부터) → 발표일 모름
+    const group = (t: Trial) => (announceTime(t) === Infinity ? 2 : isAnnounced(t) ? 1 : 0);
+    const ga = group(a);
+    const gb = group(b);
+    if (ga !== gb) return ga - gb;
+    if (ga === 0) return announceTime(a) - announceTime(b) || a.id - b.id;
+    if (ga === 1) return announceTime(b) - announceTime(a) || b.id - a.id;
   }
   return appliedTime(b) - appliedTime(a) || b.id - a.id;
 }
@@ -94,7 +116,8 @@ export default function TrialsPage() {
   const [unsupported, setUnsupported] = useState(false);
   const [tab, setTab] = useState<TabId>("candidates");
   const [appliedPage, setAppliedPage] = useState(0);
-  const [appliedOrder, setAppliedOrder] = useState<AppliedOrder>("newest");
+  const [appliedOrder, setAppliedOrder] = useState<AppliedOrder>("announce");
+  const [appliedFilter, setAppliedFilter] = useState<AppliedFilter>("all");
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [skipped, setSkipped] = useState<{ trial: Trial; previous: TrialStatus } | null>(null);
   const pendingSaves = useRef(new Set<Promise<unknown>>());
@@ -140,6 +163,8 @@ export default function TrialsPage() {
     if (savedTab && (savedTab === "skipped" || TABS.some((t) => t.id === savedTab))) setTab(savedTab);
     const savedOrder = readJson<AppliedOrder>(APPLIED_ORDER_KEY);
     if (savedOrder && APPLIED_ORDERS.includes(savedOrder)) setAppliedOrder(savedOrder);
+    const savedFilter = readJson<AppliedFilter>(APPLIED_FILTER_KEY);
+    if (savedFilter && APPLIED_FILTERS.includes(savedFilter)) setAppliedFilter(savedFilter);
     load();
     trialApi.getTrialSettings().then(setSettings, () => setSettings(null));
   }, [load]);
@@ -216,12 +241,16 @@ export default function TrialsPage() {
   const emptyText = tab === "skipped" ? SKIPPED_EMPTY : (TABS.find((t) => t.id === tab)?.empty ?? "");
 
   const paged = tab === "applied";
+  const announcedCount = paged ? shown.filter(isAnnounced).length : 0;
+  const filtered = !paged || appliedFilter === "all"
+    ? shown
+    : shown.filter((t) => (appliedFilter === "announced" ? isAnnounced(t) : !isAnnounced(t)));
   const ordered = paged
-    ? [...shown].sort((a, b) => compareApplied(appliedOrder, a, b))
+    ? [...filtered].sort((a, b) => compareApplied(appliedOrder, a, b))
     : tab === "after"
       ? [...shown].sort(compareAfter)
       : shown;
-  const pageCount = paged ? Math.max(1, Math.ceil(shown.length / APPLIED_PAGE_SIZE)) : 1;
+  const pageCount = paged ? Math.max(1, Math.ceil(filtered.length / APPLIED_PAGE_SIZE)) : 1;
   // 항목이 줄어 마지막 쪽이 사라져도 빈 화면이 되지 않게
   const page = Math.min(appliedPage, pageCount - 1);
   const visible = paged ? ordered.slice(page * APPLIED_PAGE_SIZE, (page + 1) * APPLIED_PAGE_SIZE) : ordered;
@@ -230,6 +259,12 @@ export default function TrialsPage() {
     setAppliedOrder(order);
     setAppliedPage(0);
     writeJson(APPLIED_ORDER_KEY, order);
+  }
+
+  function changeFilter(filter: AppliedFilter) {
+    setAppliedFilter(filter);
+    setAppliedPage(0);
+    writeJson(APPLIED_FILTER_KEY, filter);
   }
 
   function goPage(next: number) {
@@ -307,6 +342,31 @@ export default function TrialsPage() {
 
           {tab === "applied" && <TrialCheckPanel noProfile={noProfile} autoCheck={settings?.auto_check} onChanged={load} />}
 
+          {paged && shown.length > 0 && (
+            <div className={styles.filterChips} role="group" aria-label="신청함 보기">
+              {(
+                [
+                  ["all", `전체 ${shown.length}`],
+                  ["announced", `발표 남 ${announcedCount}`],
+                  ["waiting", `발표 전 ${shown.length - announcedCount}`],
+                ] as [AppliedFilter, string][]
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  className={styles.filterChip}
+                  aria-pressed={appliedFilter === id}
+                  onClick={() => changeFilter(id)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
+          {paged && appliedFilter === "announced" && announcedCount > 0 && (
+            <p className="hint">발표가 났는데 아직 결과를 반영하지 않은 체험단이에요. 위의 [결과 확인]을 누르면 Aside가 무신사 응모 내역을 읽어 선정/미선정으로 옮겨요.</p>
+          )}
+
           <div className={styles.listBar}>
             {tab === "skipped" ? (
               <>
@@ -340,9 +400,9 @@ export default function TrialsPage() {
                     value={appliedOrder}
                     onChange={(e) => changeOrder(e.target.value as AppliedOrder)}
                   >
-                    <option value="newest">최신순</option>
-                    <option value="oldest">과거순</option>
-                    <option value="announce">발표일순</option>
+                    <option value="announce">발표 임박순</option>
+                    <option value="newest">최신 신청순</option>
+                    <option value="oldest">과거 신청순</option>
                   </select>
                 )}
                 {counts.skipped > 0 && (
@@ -355,10 +415,10 @@ export default function TrialsPage() {
             )}
           </div>
 
-          {shown.length === 0 ? (
+          {ordered.length === 0 ? (
             <div className="post-list">
               <p className="empty" style={{ margin: 0 }}>
-                {emptyText}
+                {shown.length > 0 ? (appliedFilter === "announced" ? "발표가 난 체험단이 없어요." : "발표 전인 체험단이 없어요.") : emptyText}
               </p>
             </div>
           ) : (
@@ -388,7 +448,7 @@ export default function TrialsPage() {
               </button>
               <span className={styles.pagerInfo}>
                 {page + 1} / {pageCount}
-                <span className="muted"> · 전체 {shown.length}개</span>
+                <span className="muted"> · {filtered.length}개</span>
               </span>
               <button type="button" className="btn" disabled={page >= pageCount - 1} onClick={() => goPage(page + 1)}>
                 다음

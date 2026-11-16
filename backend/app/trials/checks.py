@@ -30,7 +30,7 @@ from app.auth import current_user
 from app.db import get_session
 from app.trials.executions import IN_AGENT, NO_PROFILE, authenticate_agent, enabled, now, online, owner_profile
 from app.trials.picks import _event_id, _one_line
-from app.trials.schemas import _utc
+from app.trials.schemas import _utc, parse_announce
 
 logger = logging.getLogger("app")
 router = APIRouter(prefix="/api/trials/checks", tags=["trial-checks"])
@@ -342,6 +342,11 @@ def ingest(session: Session, check: models.TrialCheck, items: list[Any]) -> dict
             summary["unmatched"] += 1
             continue
         summary[result] += 1
+        # 응모 내역 카드의 발표일로 빈 발표일만 채운다(이미 있으면 그대로)
+        if trial.announce_at is None:
+            announce = parse_announce(raw.get("announce_at"))
+            if announce is not None:
+                trial.announce_at = announce
         if result in ("selected", "not_selected") and trial.status == models.TRIAL_APPLIED:
             trial.status = models.TRIAL_SELECTED if result == "selected" else models.TRIAL_NOT_SELECTED
             summary["updated"] += 1

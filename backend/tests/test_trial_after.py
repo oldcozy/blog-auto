@@ -412,7 +412,7 @@ def test_bridge_check_job_reads_only_and_reports(client, monkeypatch):
     assert argv[argv.index("--profile") + 1] == "test-profile" and argv[argv.index("--timeout") + 1] == "15m"
     prompt = argv[-1]
     assert "읽기만" in prompt and "어떤 버튼도 누르지 마세요" in prompt and "[데이터 시작]" in prompt
-    assert "체험단 응모(신청) 내역 화면을 찾아" in prompt  # 주소 상수가 비어 있을 때
+    assert "응모 내역 주소: https://www.musinsa.com/preuser/history" in prompt  # 주소 상수가 비어 있을 때
     assert trial_row(trial_id).status == "selected"
     assert "010-1234-5678" not in trial_row(trial_id).result_note
     current = client.get("/api/trials/checks/current").json()["check"]
@@ -458,3 +458,52 @@ def test_bridge_sends_announce_from_apply_and_pick():
     assert bridge.pick_candidate({"event_id": "1", "announce_at": "2026-11-24"})["announce_at"] == "2026-11-24"
     assert "announce_at" in bridge.pick_prompt({"prompt": "니트"})
     assert checks.MAX_TRIALS == 200
+
+
+def test_check_result_fills_missing_announce_date_only(client):
+    empty = add_trial(11)
+    known = add_trial(12)
+    with SessionLocal() as session:
+        row = session.get(models.Trial, known)
+        row.announce_at = datetime(2026, 12, 1, 3, tzinfo=timezone.utc)
+        session.commit()
+    online(client)
+    check_id = client.post("/api/trials/checks").json()["id"]
+    _, owner, _ = claim_check(client)
+    items = [{"trial_id": empty, "result": "pending", "announce_at": "2026-11-24"},
+             {"trial_id": known, "result": "pending", "announce_at": "2026-11-25"}]
+    assert client.post(f"/api/trials/agent/checks/{check_id}/result", headers=AUTH,
+                       json={**owner, "items": items}).status_code == 200
+    assert trial_row(empty).announce_at.strftime("%Y-%m-%d") == "2026-11-24"
+    assert trial_row(known).announce_at.strftime("%Y-%m-%d") == "2026-12-01"
+
+
+def test_check_prompt_uses_history_list_and_keeps_announce():
+    prompt = bridge.check_prompt({"trials": [{"id": 1, "title": "상품"}]})
+    assert "https://www.musinsa.com/preuser/history" in prompt and "상세는 열지 말고" in prompt
+    assert bridge.check_item({"result": "pending", "announce_at": "2026-11-24"})["announce_at"] == "2026-11-24"
+
+
+def test_trial_post_draft_gets_notice_once(client):
+    from app import worker
+
+    while worker.process_one():  # 남은 대기 작업 비우기
+        pass
+    trial_id = add_trial(21, status="received")
+    files = [("photos", ("a.jpg", _jpeg(), "image/jpeg"))]
+    linked = client.post("/api/posts", files=files, data={"place": "가게", "trial_id": str(trial_id)}).json()["id"]
+    plain = client.post("/api/posts", files=files, data={"place": "가게"}).json()["id"]
+    while worker.process_one():
+        pass
+    with SessionLocal() as session:
+        body = session.get(models.Post, linked).body
+        assert body.count(worker.TRIAL_NOTICE_KEY) == 1 and "무신사 체험단" in body
+        assert worker.TRIAL_NOTICE_KEY not in session.get(models.Post, plain).body
+    # 다시 쓰기에서도 한 번만
+    with SessionLocal() as session:
+        session.get(models.Post, linked).status = models.QUEUED
+        session.commit()
+    while worker.process_one():
+        pass
+    with SessionLocal() as session:
+        assert session.get(models.Post, linked).body.count(worker.TRIAL_NOTICE_KEY) == 1

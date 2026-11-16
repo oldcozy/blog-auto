@@ -461,14 +461,22 @@ def run_pick_job(api, pick, claim_token, aside, profile="", secrets=(), timeout=
 # ------------------------------------------------------------ 결과 확인(읽기만)
 
 # 무신사 마이페이지 체험단 응모(신청) 내역 화면 주소. 아직 모른다(사용자 캡처 대기). 비어 있으면 Aside가 화면을 찾아 연다
-MUSINSA_APPLIED_URL = ""
+MUSINSA_APPLIED_URL = "https://www.musinsa.com/preuser/history"
 CHECK_TIMEOUT = ("15m", 900)
 CHECK_RESULTS = ("selected", "not_selected", "pending", "unknown")
 MAX_CHECK_ITEMS = 300  # 서버가 한 번에 받는 줄 수 상한
 # 응모 내역 화면 설명. 화면 생김새를 알게 되면 여기만 고친다
-CHECK_SCREEN_GUIDE = """응모 내역 화면은 체험단마다 한 줄(또는 카드)로 상품 이름과 진행 상태 문구가 보입니다.
-상태 문구를 보고 이렇게 분류하세요: 당첨·선정 → "selected", 미당첨·미선정·낙첨 → "not_selected",
-발표 전·응모 완료·심사 중·발표 예정 → "pending", 그 밖에 판단이 서지 않으면 "unknown"."""
+CHECK_SCREEN_GUIDE = """응모 내역 화면(제목 "체험단 활동")의 생김새(2026-11-16 확인):
+- 위에 탭이 있습니다: 전체 / 신청 / 당첨 / 종료(각각 개수). 탭 누르기는 화면 이동이라 허용합니다.
+- 목록은 신청한 날짜별 묶음("2026.11.16 신청") 아래에 상품마다 카드 한 장: 상태 문구(예: "신청 완료"), 상품 이름,
+  고른 옵션(예: "XL", "BLACK / XL", "FREE"), 발표일("26.11.24 당첨자 발표")이 보입니다.
+- 카드를 누르면 열리는 "체험단 신청 상세"에는 배송지(이름·주소·전화)가 나옵니다. 상세는 열지 말고 목록만 읽으세요.
+- 목록 카드 링크에는 이벤트 번호가 없을 수 있습니다(상세 주소는 /preuser/history/<신청 번호>이며 이벤트 번호가 아님). 그때 event_id는 비우세요.
+읽는 순서: "당첨" 탭(당첨이 0이면 건너뜀) → "종료" 탭 → 필요하면 "전체" 탭. 아래로 스크롤해 데이터의 신청 목록에 있는 체험단을 찾을 만큼만 보세요.
+데이터 목록과 맞출 때는 상품 이름(앞뒤 괄호·대괄호 문구 차이는 무시)과 신청일 묶음을 함께 보세요.
+상태 문구 분류: 당첨·선정 → "selected", 미당첨·미선정·낙첨(종료 탭에서 당첨 표시가 없는 것 포함) → "not_selected",
+신청 완료·발표 전·발표 예정·심사 중 → "pending", 그 밖에 판단이 서지 않으면 "unknown".
+카드의 발표일은 "announce_at"에 "YYYY-MM-DD"로 적으세요(26.11.24 → 2026-11-24). 없으면 비우세요."""
 
 
 def check_prompt(check):
@@ -501,7 +509,7 @@ def check_prompt(check):
 - 답에 주소·연락처·이메일 같은 개인정보를 넣지 마세요.
 
 마지막 답은 다른 말 없이 JSON 한 줄만 쓰세요:
-{{"status":"ok|blocked","items":[{{"trial_id":12,"event_id":"50113","title":"상품명","result":"selected|not_selected|pending|unknown","note":"화면의 상태 문구 그대로 짧게"}}],"note":"읽은 범위나 막힌 점 한 줄"}}
+{{"status":"ok|blocked","items":[{{"trial_id":12,"event_id":"50113","title":"상품명","result":"selected|not_selected|pending|unknown","announce_at":"2026-11-24","note":"화면의 상태 문구 그대로 짧게"}}],"note":"읽은 범위나 막힌 점 한 줄"}}
 """
 
 
@@ -526,6 +534,9 @@ def check_item(raw):
     item = {"event_id": str(raw.get("event_id") or "")[:40], "title": clean(raw.get("title"), 300),
             "result": raw.get("result") if raw.get("result") in CHECK_RESULTS else "unknown",
             "note": clean(raw.get("note"), 300)}
+    announce = clean(raw.get("announce_at"), 20)
+    if announce:
+        item["announce_at"] = announce
     if isinstance(trial_id, int) and not isinstance(trial_id, bool):
         item["trial_id"] = trial_id
     return item

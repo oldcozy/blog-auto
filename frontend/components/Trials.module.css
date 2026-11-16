@@ -662,3 +662,27 @@
   margin: 2px 0 0;
   overflow-wrap: anywhere;
 }
+
+/* 신청함 보기(전체 / 발표 남 / 발표 전) */
+.filterChips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 8px 0 4px;
+}
+
+.filterChip {
+  font: inherit;
+  font-size: 0.875rem;
+  padding: 4px 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: inherit;
+  cursor: pointer;
+}
+
+.filterChip[aria-pressed="true"] {
+  border-color: var(--accent, currentColor);
+  font-weight: 600;
+}
