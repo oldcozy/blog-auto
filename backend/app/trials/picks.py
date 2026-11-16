@@ -46,7 +46,7 @@ EXCLUDED_STATUSES = (
 )
 ACTIVE = ("queued", "running")
 MAX_PROMPT_CHARS = 2000
-MAX_COUNT = 100
+MAX_COUNT = 150  # 한 번에 고를 후보 수 상한(2026-11-16 사용자 결정)
 MAX_CANDIDATES_IN = 300
 # 지시문에 넣는 제외 번호 수 상한(Windows 명령줄 길이). 넘으면 최근 것부터
 MAX_HINT_IDS = 1500

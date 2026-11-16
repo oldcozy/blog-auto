@@ -378,6 +378,17 @@ def pick_candidate(raw):
             "option": clean(raw.get("option"), 300)}
 
 
+def scaled_pick_timeout(base, max_count):
+    """후보가 많으면 시간 제한을 늘린다: 100개당 15분(최대 60분), 설정값보다 짧아지지는 않는다."""
+    try:
+        count = max(1, int(max_count or 30))
+    except (TypeError, ValueError):
+        count = 30
+    seconds = max(base[1], min(3600, -(-count * 900 // 100)))
+    minutes = -(-seconds // 60)
+    return (f"{minutes}m", minutes * 60)
+
+
 def run_pick_job(api, pick, claim_token, aside, profile="", secrets=(), timeout=PICK_TIMEOUT):
     """aside exec 1회로 후보를 고른다. 실패·시간 초과·해석 실패는 고르기 실패로 기록하고 다시 실행하지 않는다."""
     pick_id = int(pick["id"])
@@ -386,7 +397,8 @@ def run_pick_job(api, pick, claim_token, aside, profile="", secrets=(), timeout=
     if post_retry(api, f"picks/{pick_id}/check", owner, job).get("cancelled"):
         log("pick", job, "시작 전에 중단됨")
         return "cancelled"
-    log("pick", job, "Aside로 체험단 후보 고르기", max_count=pick.get("max_count"))
+    timeout = scaled_pick_timeout(timeout, pick.get("max_count"))
+    log("pick", job, "Aside로 체험단 후보 고르기", max_count=pick.get("max_count"), timeout=timeout[0])
     run = run_aside(aside, pick_prompt(pick), timeout, profile, secrets)
     tail = f" · Aside 세션 {run['session']}" if run.get("session") else ""
     if not run["ok"]:

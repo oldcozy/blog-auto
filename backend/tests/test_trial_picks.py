@@ -75,7 +75,7 @@ def test_create_validates_requires_connection_and_allows_one_at_a_time(client):
     online(client)
     assert client.post("/api/trials/picks", json={"prompt": "   "}).status_code == 422
     assert client.post("/api/trials/picks", json={"prompt": "가" * 2001}).status_code == 422
-    for bad in (0, 101):
+    for bad in (0, 151):
         assert client.post("/api/trials/picks", json={"prompt": "니트", "max_count": bad}).status_code == 422
     created = client.post("/api/trials/picks", json={"prompt": "  니트  "})
     assert created.status_code == 201, created.text
