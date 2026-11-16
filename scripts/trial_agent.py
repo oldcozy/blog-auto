@@ -399,7 +399,8 @@ def pick_prompt(pick):
 - 답에 주소·연락처·이메일 같은 개인정보를 넣지 마세요.
 
 마지막 답은 다른 말 없이 JSON 한 줄만 쓰세요:
-{{"candidates":[{{"event_id":"50113","title":"상품명","brand":"브랜드","image_url":"대표 이미지 주소(모르면 빈 문자열)","deadline":"신청 마감일 YYYY-MM-DD(모르면 빈 문자열)","reason":"취향과 맞는 이유","option":"사이즈 M, 없으면 L / 블랙","announce_at":"당첨자 발표일 YYYY-MM-DD(모르면 빈 문자열)"}}],"note":"훑은 범위나 막힌 점 한 줄"}}
+{{"candidates":[{{"event_id":"50113","title":"상품명","brand":"브랜드","image_url":"대표 이미지 주소(모르면 빈 문자열)","deadline":"신청 마감일 YYYY-MM-DD(모르면 빈 문자열)","reason":"취향과 맞는 이유","option":"사이즈 M, 없으면 L / 블랙","announce_at":"당첨자 발표일 YYYY-MM-DD(모르면 빈 문자열)"}}],"scanned":235,"note":"훑은 범위나 막힌 점 한 줄"}}
+"scanned"에는 훑어본 체험단 수(여러 필터에서 본 것 중 같은 체험단은 한 번만, 신청 마감 전인 것)를 숫자로 적으세요. 모르면 null.
 """
 
 
@@ -427,6 +428,17 @@ def pick_candidate(raw):
             "title": clean(raw.get("title"), 300), "brand": clean(raw.get("brand"), 200),
             "deadline": text("deadline", 40), "reason": clean(raw.get("reason"), 500),
             "option": clean(raw.get("option"), 300), "announce_at": text("announce_at", 40)}
+
+
+def scanned_count(value):
+    """Aside가 적은 훑은 체험단 수. 0~100000 정수가 아니면 None."""
+    if isinstance(value, bool):
+        return None
+    try:
+        count = int(value)
+    except (TypeError, ValueError):
+        return None
+    return count if 0 <= count <= 100000 else None
 
 
 def scaled_pick_timeout(base, max_count):
@@ -465,7 +477,8 @@ def run_pick_job(api, pick, claim_token, aside, profile="", secrets=(), timeout=
         return "failed"
     candidates = [pick_candidate(c) for c in data["candidates"] if isinstance(c, dict)][:MAX_PICK_CANDIDATES]
     result = post_retry(api, f"picks/{pick_id}/result", {**owner, "candidates": candidates, "session_id": run.get("session", ""),
-                                                         "note": clean(data.get("note"), 500)}, job)
+                                                         "note": clean(data.get("note"), 500),
+                                                         "scanned": scanned_count(data.get("scanned"))}, job)
     if not result.get("accepted"):
         log("pick", job, "앱에서 중단해 결과를 저장하지 않음")
         return "cancelled"

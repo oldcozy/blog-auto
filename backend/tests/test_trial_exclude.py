@@ -91,3 +91,26 @@ def test_pick_prompt_has_exclude_criteria():
     # 비어 있어도 칸은 있다
     empty = bridge.pick_prompt({"id": 1, "prompt": "니트", "max_count": 5})
     assert json.loads(empty[empty.index("[데이터 시작]"):empty.rindex("[데이터 끝]")].split("\n", 1)[1])["제외 조건"] == ""
+
+
+def test_pick_message_shows_scanned_total():
+    from app.trials.picks import summary_message
+    assert summary_message({"added": 16, "scanned": 235}, "").startswith("전체 235개 중 16개를 후보로 추가했어요")
+    assert summary_message({"added": 3}, "").startswith("후보 3개를 추가했어요")
+
+
+def test_connector_scanned_count_validation():
+    import importlib.util
+    from pathlib import Path
+    path = Path(__file__).resolve().parents[2] / "scripts/trial_agent.py"
+    if not path.exists():
+        path = Path("/scripts/trial_agent.py")
+    spec = importlib.util.spec_from_file_location("trial_agent_scanned", path)
+    agent = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(agent)
+    assert agent.scanned_count(235) == 235
+    assert agent.scanned_count("12") == 12
+    assert agent.scanned_count(None) is None
+    assert agent.scanned_count(True) is None
+    assert agent.scanned_count(-1) is None
+    assert '"scanned"' in agent.pick_prompt({"prompt": "아우터", "max_count": 30})

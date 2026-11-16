@@ -258,6 +258,8 @@ class ResultInput(OwnedInput):
     candidates: list[Any] = Field(default_factory=list, max_length=MAX_CANDIDATES_IN)
     session_id: str = Field(default="", max_length=80)
     note: str = Field(default="", max_length=2000)
+    # Aside가 훑어본 체험단 수(같은 체험단은 한 번). 모르면 None
+    scanned: int | None = Field(default=None, ge=0, le=100000)
 
 
 class FailInput(OwnedInput):
@@ -399,7 +401,11 @@ def ingest(session: Session, pick: models.TrialPick, candidates: list[Any]) -> d
 
 
 def summary_message(summary: dict, note: str) -> str:
-    parts = [f"후보 {summary['added']}개를 추가했어요"]
+    scanned = summary.get("scanned")
+    if isinstance(scanned, int):
+        parts = [f"전체 {scanned}개 중 {summary['added']}개를 후보로 추가했어요"]
+    else:
+        parts = [f"후보 {summary['added']}개를 추가했어요"]
     labels = (("excluded", "이미 신청·제외 조건·관심 없음이라 뺀 것"), ("duplicates", "이미 목록에 있던 것"),
               ("invalid", "형식이 틀려 버린 것"), ("over", "최대 개수를 넘어 버린 것"))
     parts += [f"{label} {summary[key]}개" for key, label in labels if summary.get(key)]
@@ -419,6 +425,8 @@ def submit_result(pick_id: int, data: ResultInput, session: Session = Depends(ge
     if pick.status != "running":
         raise HTTPException(409, "이미 끝난 고르기 작업이에요")
     summary = ingest(session, pick, data.candidates)
+    if data.scanned is not None:
+        summary["scanned"] = data.scanned
     pick.status, pick.active_slot, pick.result = "done", None, summary
     pick.aside_session = _one_line(data.session_id, 80)
     pick.message = summary_message(summary, _one_line(data.note, 300))
