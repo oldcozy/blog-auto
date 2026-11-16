@@ -331,3 +331,32 @@ class TrialSettings(Base):
     last_refresh_error: Mapped[str] = mapped_column(Text, default="", server_default="")
     # 분류·옵션 규칙(docs/tasks/trials-2.md). 형식 검증은 app/trials/schemas.py의 TrialRules
     rules: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
+
+
+class TrialExecution(Base):
+    """사용자가 승인한 신청 묶음. active_slot=1 유일 제약으로 동시 실행을 막는다."""
+
+    __tablename__ = "trial_executions"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    active_slot: Mapped[int | None] = mapped_column(unique=True, nullable=True)
+    status: Mapped[str] = mapped_column(String(24), default="queued")
+    items: Mapped[list[dict]] = mapped_column(JSON)
+    delay_min_seconds: Mapped[int] = mapped_column(default=5, server_default="5")
+    delay_max_seconds: Mapped[int] = mapped_column(default=10, server_default="10")
+    cancel_requested: Mapped[bool] = mapped_column(Boolean, default=False)
+    message: Mapped[str] = mapped_column(Text, default="")
+    # claim 후 실행기 인증값. API 응답이나 로그에 포함하지 않는다.
+    claim_token: Mapped[str] = mapped_column(String(64), default="")
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    version: Mapped[int] = mapped_column(default=1)
+    __mapper_args__ = {"version_id_col": version}
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+
+class TrialAgentConnection(Base):
+    __tablename__ = "trial_agent_connection"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    protocol_version: Mapped[int] = mapped_column(default=1, server_default="1")

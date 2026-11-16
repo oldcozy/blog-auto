@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { TrialApplyPanel } from "@/components/TrialApplyPanel";
 import { TrialCard } from "@/components/TrialCard";
 import { TrialSequencePanel } from "@/components/TrialSequencePanel";
+import { TrialAgentPanel } from "@/components/TrialAgentPanel";
 import { TrialTools, type ToolPanel } from "@/components/TrialTools";
 import styles from "@/components/Trials.module.css";
 import {
@@ -187,6 +188,11 @@ export default function TrialsPage() {
     pending.finally(() => pendingSaves.current.delete(pending));
   }
 
+  const waitForOptions = useCallback(async () => {
+    const results = await Promise.allSettled([...pendingSaves.current]);
+    if (results.some((r) => r.status === "rejected")) throw new Error("옵션을 저장하지 못했어요. 옵션을 확인한 뒤 다시 신청해 주세요");
+  }, []);
+
   const list = trials ?? [];
   // 화면에 보이는 순서대로(탭을 오가며 고른 것도 목록 순서를 따른다)
   const selectedIds = list.filter((t) => selected.has(t.id)).map((t) => t.id);
@@ -317,7 +323,7 @@ export default function TrialsPage() {
       <div className="page-head">
         <h1>체험단</h1>
         <p className="page-lead">
-          무신사 체험단을 가져와 내 규칙으로 고르고, 정해 둔 옵션을 보며 하나씩 차례로 신청해요. 신청 버튼은 내가 직접 눌러요.
+          무신사 체험단을 가져와 내 규칙으로 고르고, 에이전트에게 신청을 맡기거나 직접 차례로 신청해요.
         </p>
       </div>
 
@@ -338,6 +344,7 @@ export default function TrialsPage() {
       )}
 
       {error && <p className="notice error">{error}</p>}
+      {!unsupported && <TrialAgentPanel ids={selectedIds} beforeStart={waitForOptions} onChanged={load} />}
       {skipped && (
         <div className="notice notice-row" role="status">
           <p>&apos;{skipped.trial.title}&apos;을(를) 관심 없음으로 뺐어요.</p>
@@ -462,11 +469,11 @@ export default function TrialsPage() {
                 <div className={styles.dockRow}>
                   <button
                     type="button"
-                    className="btn primary"
+                    className="btn"
                     disabled={applying || bulkBusy || selected.size === 0}
                     onClick={startSequence}
                   >
-                    {selected.size > 0 ? `선택한 ${selected.size}개 차례로 신청` : "신청할 체험단을 체크하세요"}
+                    {selected.size > 0 ? `선택한 ${selected.size}개 직접 신청` : "신청할 체험단을 체크하세요"}
                   </button>
                   <div className={styles.moreWrap} ref={moreRef}>
                     <button

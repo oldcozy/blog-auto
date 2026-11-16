@@ -21,6 +21,11 @@ class Settings(BaseSettings):
     session_secret: str = ""
     session_days: int = Field(default=30, ge=1)
     session_cookie_secure: bool = False
+    # 로컬 Orca 연결 전용. 브라우저에는 보내지 않고 비어 있으면 실제 신청 연결을 끈다.
+    trial_agent_token: str = Field(default="", repr=False)
+    trial_agent_start_timeout_seconds: int = Field(default=120, ge=30, le=600)
+    # 첫 실계정 검증은 사용자가 승인한 1~2개만. 검증 전에는 올리지 않는다.
+    trial_agent_max_items: int = Field(default=2, ge=1, le=100)
 
     @model_validator(mode="after")
     def validate_session_secret(self):

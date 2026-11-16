@@ -10,6 +10,7 @@ from app.db import init_db
 from app.logging_config import setup_logging
 from app.routes import router
 from app.trials.routes import router as trials_router
+from app.trials.executions import router as trial_execution_router, agent_router as trial_agent_router
 
 settings = get_settings()
 logger = logging.getLogger("app")
@@ -31,12 +32,17 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="blog-auto", lifespan=lifespan)
 app.include_router(auth_router)
 app.include_router(router)
+app.include_router(trial_execution_router)
+app.include_router(trial_agent_router)
 app.include_router(trials_router)
 
 
 @app.middleware("http")
 async def password_lock(request: Request, call_next):
     path = request.url.path
+    # PC 실행기 경로는 세션 쿠키 대신 자체 Bearer 인증을 각 경로에서 강제한다.
+    if path.startswith("/api/trials/agent/"):
+        return await call_next(request)
     if (path == "/api" or path.startswith("/api/")) and path not in {"/api/login", "/api/session"}:
         if not authenticated(request):
             return JSONResponse({"detail": "로그인이 필요합니다"}, status_code=401,

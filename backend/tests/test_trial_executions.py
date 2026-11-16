@@ -1,0 +1,206 @@
+"""대상 사이트에 접속하지 않고 실제 신청 작업의 인증·중복·중단·결과 저장 계약을 확인한다."""
+
+from datetime import datetime, timedelta, timezone
+from uuid import uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import delete
+
+from app import models
+from app.config import get_settings
+from app.db import SessionLocal, init_db
+from app.main import app
+
+AUTH = {"Authorization": "Bearer " + "t" * 40}
+
+
+@pytest.fixture
+def client(monkeypatch):
+    monkeypatch.setattr(get_settings(), "trial_agent_token", "t" * 40)
+    init_db()
+    with SessionLocal() as session:
+        for model in (models.TrialExecution, models.TrialAgentConnection, models.Trial, models.TrialSettings):
+            session.execute(delete(model))
+        session.commit()
+    with TestClient(app) as client:
+        yield client
+    with SessionLocal() as session:
+        for model in (models.TrialExecution, models.TrialAgentConnection, models.Trial, models.TrialSettings):
+            session.execute(delete(model))
+        session.commit()
+
+
+def ready(client, count=2):
+    assert client.post("/api/trials/agent/heartbeat", headers=AUTH, json={"protocol_version": 2}).status_code == 200
+    ids = [client.post("/api/trials", json={"url": f"https://www.musinsa.com/preuser/events/{i+1}",
+            "title": "티셔츠", "options": "사이즈 M / 색상 블랙"}).json()["id"] for i in range(count)]
+    return {"ids": ids, "request_id": uuid4().hex, "pilot_confirmed": True}
+
+
+def claim(client):
+    response = client.post("/api/trials/agent/claim", headers=AUTH)
+    assert response.status_code == 200, response.text
+    data = response.json()
+    return data["execution"]["id"], {"claim_token": data["claim_token"]}
+
+
+def agent(client, job_id, action, body):
+    return client.post(f"/api/trials/agent/{job_id}/{action}", headers=AUTH, json=body)
+
+
+def test_routes_and_agent_auth_separate_from_app_session(client, monkeypatch):
+    settings = get_settings()
+    monkeypatch.setattr(settings, "app_password", "test")
+    monkeypatch.setattr(settings, "session_secret", "s" * 40)
+    assert client.get("/api/trials/executions").status_code == 401
+    assert client.post("/api/trials/agent/heartbeat").status_code == 401
+    assert client.post("/api/trials/agent/heartbeat", headers={"Authorization": "Bearer wrong"}).status_code == 401
+    assert client.post("/api/trials/agent/heartbeat", headers=AUTH, json={"protocol_version": 2}).status_code == 200
+    monkeypatch.setattr(settings, "trial_agent_token", "")
+    assert client.post("/api/trials/agent/heartbeat", headers=AUTH).status_code == 401
+
+
+def test_start_offline_duplicate_and_single_active_job(client):
+    assert client.post("/api/trials/executions", json={"ids": [1], "request_id": uuid4().hex, "pilot_confirmed": True}).status_code == 503
+    body = ready(client)
+    result = client.post("/api/trials/executions", json=body)
+    assert result.status_code == 201, result.text
+    assert "claim_token" not in result.json()
+    assert client.post("/api/trials/executions", json=body).json()["id"] == body["request_id"]
+    assert client.post("/api/trials/executions", json={**body, "request_id": uuid4().hex}).status_code == 409
+    assert client.get("/api/trials/executions").json()["connected"]
+    assert client.post(f"/api/trials/executions/{body['request_id']}/cancel").json()["status"] == "cancelled"
+    assert client.post("/api/trials/agent/claim", headers=AUTH).json()["execution"] is None
+
+
+def test_claim_once_and_require_evidence_before_marking_success(client):
+    body = ready(client)
+    assert client.post("/api/trials/executions", json=body).status_code == 201
+    job, owner = claim(client)
+    assert client.post("/api/trials/agent/claim", headers=AUTH).json()["execution"] is None
+    assert agent(client, job, "next", {"claim_token": "x" * 64}).status_code == 409
+    current = agent(client, job, "next", owner).json()["item"]
+    assert current["trial_id"] == body["ids"][0]
+    assert agent(client, job, "next", owner).status_code == 409  # 결과 유실 때 다시 클릭하지 않음
+    report = {**owner, "trial_id": current["trial_id"], "status": "applied"}
+    assert agent(client, job, "report", report).status_code == 422
+    report.update(evidence="화면에 신청 완료 표시", detail="M / 블랙")
+    assert agent(client, job, "report", report).status_code == 200
+    assert agent(client, job, "report", report).status_code == 200  # 동일 보고 재전송 허용
+    assert agent(client, job, "report", {**report, "status": "failed"}).status_code == 409
+    second = agent(client, job, "next", owner).json()["item"]
+    finished = agent(client, job, "report", {**owner, "trial_id": second["trial_id"], "status": "skipped"})
+    assert finished.json()["status"] == "completed"
+    with SessionLocal() as session:
+        assert session.get(models.Trial, current["trial_id"]).status == "applied"
+        assert session.get(models.Trial, second["trial_id"]).status == "new"
+
+
+def test_ambiguous_result_pauses_entire_batch_and_does_not_retry(client):
+    body = ready(client)
+    client.post("/api/trials/executions", json=body)
+    job, owner = claim(client)
+    first = agent(client, job, "next", owner).json()["item"]
+    result = agent(client, job, "report", {**owner, "trial_id": first["trial_id"], "status": "unknown", "detail": "응답 유실"})
+    assert result.json()["status"] == "needs_review"
+    assert agent(client, job, "next", owner).json()["item"] is None
+    assert client.post("/api/trials/executions", json={**body, "request_id": uuid4().hex}).status_code == 409
+    client.post(f"/api/trials/executions/{job}/cancel")
+    with SessionLocal() as session:
+        assert session.get(models.Trial, first["trial_id"]).status == "applying"
+    assert client.post("/api/trials/executions", json={**body, "request_id": uuid4().hex}).status_code == 422
+
+
+def test_cancel_keeps_inflight_result_and_stops_remaining(client):
+    body = ready(client)
+    client.post("/api/trials/executions", json=body)
+    job, owner = claim(client)
+    first = agent(client, job, "next", owner).json()["item"]
+    result = client.post(f"/api/trials/executions/{job}/cancel")
+    assert result.json()["cancel_requested"]
+    assert agent(client, job, "check", owner).json()["cancel_requested"]
+    result = agent(client, job, "report", {**owner, "trial_id": first["trial_id"], "status": "applied", "evidence": "신청 완료 표시"})
+    assert result.json()["status"] == "cancelled"
+    assert agent(client, job, "next", owner).json()["item"] is None
+
+
+def test_changed_options_unsupported_urls_and_intervals_rejected(client):
+    body = ready(client)
+    assert client.post("/api/trials/executions", json={**body, "delay_min_seconds": 10, "delay_max_seconds": 5}).status_code == 422
+    assert client.post("/api/trials/executions", json=body).status_code == 201
+    client.patch(f"/api/trials/{body['ids'][0]}", json={"options": "사이즈 L"})
+    job, owner = claim(client)
+    result = agent(client, job, "next", owner).json()
+    assert result["item"] is None and result["execution"]["status"] == "needs_review"
+    client.post(f"/api/trials/executions/{job}/cancel")
+    other = client.post("/api/trials", json={"url": "https://gift.kakao.com/product/1", "options": "단일 옵션"}).json()["id"]
+    assert client.post("/api/trials/executions", json={"ids": [other], "request_id": uuid4().hex}).status_code == 422
+    with SessionLocal() as session:
+        trial = session.get(models.Trial, body["ids"][0])
+        trial.apply_end = datetime.now(timezone.utc) - timedelta(seconds=1)
+        session.commit()
+    assert client.post("/api/trials/executions", json={**body, "request_id": uuid4().hex}).status_code == 422
+
+
+def test_starting_is_not_running_and_late_agent_cannot_start(client, monkeypatch):
+    monkeypatch.setattr(get_settings(), "trial_agent_start_timeout_seconds", 60)
+    body = ready(client)
+    client.post("/api/trials/executions", json=body)
+    job, owner = claim(client)
+    assert agent(client, job, "check", owner).json()["status"] == "starting"
+    with SessionLocal() as session:
+        row = session.get(models.TrialExecution, job)
+        row.claimed_at = datetime.now(timezone.utc) - timedelta(seconds=61)
+        session.commit()
+    status = client.get("/api/trials/executions").json()["execution"]
+    assert status["status"] == "needs_review" and "에이전트가 시작하지 않음" in status["message"]
+    assert agent(client, job, "next", owner).json()["item"] is None
+    assert {i["status"] for i in status["items"]} == {"pending"}
+    assert client.post(f"/api/trials/executions/{job}/cancel").json()["status"] == "cancelled"
+    fresh = client.post("/api/trials/executions", json={**body, "request_id": uuid4().hex})
+    assert fresh.status_code == 201  # 사용자가 종료한 뒤 새 요청만 허용
+
+
+def test_heartbeat_detects_legacy_unstarted_job_without_replaying_it(client):
+    body = ready(client)
+    client.post("/api/trials/executions", json=body)
+    job, owner = claim(client)
+    with SessionLocal() as session:
+        row = session.get(models.TrialExecution, job)
+        row.status, row.claimed_at = "running", None
+        row.updated_at = datetime.now(timezone.utc) - timedelta(minutes=5)
+        session.commit()
+    assert client.post("/api/trials/agent/heartbeat", headers=AUTH, json={"protocol_version": 2}).status_code == 200
+    assert agent(client, job, "check", owner).json()["status"] == "needs_review"
+    assert client.post("/api/trials/agent/claim", headers=AUTH).json()["execution"] is None
+
+
+def test_started_job_does_not_expire_as_unstarted(client):
+    body = ready(client)
+    client.post("/api/trials/executions", json=body)
+    job, owner = claim(client)
+    assert agent(client, job, "next", owner).json()["execution"]["started_at"]
+    with SessionLocal() as session:
+        row = session.get(models.TrialExecution, job)
+        row.claimed_at = datetime.now(timezone.utc) - timedelta(minutes=5)
+        session.commit()
+    assert client.get("/api/trials/executions").json()["execution"]["status"] == "running"
+
+
+def test_first_live_run_requires_confirmation_and_at_most_two(client):
+    body = ready(client, count=3)
+    assert client.post("/api/trials/executions", json=body).status_code == 422
+    two = {**body, "ids": body["ids"][:2]}
+    assert client.post("/api/trials/executions", json={**two, "pilot_confirmed": False}).status_code == 422
+    assert client.post("/api/trials/executions", json=two).status_code == 201
+    assert client.get("/api/trials/executions").json()["max_items"] == 2
+
+
+def test_old_mailbox_bridge_does_not_show_as_connected(client):
+    assert client.post("/api/trials/agent/heartbeat", headers=AUTH).status_code == 422
+    with SessionLocal() as session:
+        session.add(models.TrialAgentConnection(id=1, protocol_version=1, last_seen_at=datetime.now(timezone.utc)))
+        session.commit()
+    assert not client.get("/api/trials/executions").json()["connected"]
+    assert client.post("/api/trials/agent/claim", headers=AUTH).status_code == 409

@@ -1,0 +1,344 @@
+"""신청 계획과 로컬 UI 에이전트 사이의 큐. 대상 사이트의 세션이나 API를 사용하지 않는다."""
+
+import hmac
+import logging
+import re
+import secrets
+from datetime import datetime, timezone
+from typing import Literal
+
+from fastapi import APIRouter, Depends, Header, HTTPException
+from pydantic import BaseModel, Field, field_validator, model_validator
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+from sqlalchemy.orm.exc import StaleDataError
+
+from app import models
+from app.config import get_settings
+from app.db import get_session
+from app.trials import rules
+from app.trials.schemas import _utc
+
+logger = logging.getLogger("app")
+router = APIRouter(prefix="/api/trials/executions", tags=["trial-executions"])
+agent_router = APIRouter(prefix="/api/trials/agent", tags=["trial-agent"])
+FINAL = {"completed", "cancelled"}
+SUPPORTED_URL = re.compile(r"https://www\.musinsa\.com/preuser/events/[0-9]{1,18}$")
+
+
+def now():
+    return datetime.now(timezone.utc)
+
+
+def commit(session):
+    try:
+        session.commit()
+    except (StaleDataError, IntegrityError):
+        session.rollback()
+        raise HTTPException(409, "진행 상태가 바뀌었어요. 다시 누르지 말고 상태를 확인해 주세요") from None
+
+
+def enabled():
+    return len(get_settings().trial_agent_token.encode()) >= 32
+
+
+def authenticate_agent(authorization: str = Header(default="")):
+    token = get_settings().trial_agent_token
+    if not enabled() or not hmac.compare_digest(authorization.encode(), f"Bearer {token}".encode()):
+        raise HTTPException(401, "PC 실행기 인증이 필요해요")
+
+
+def online(session: Session):
+    row = session.get(models.TrialAgentConnection, 1)
+    return bool(enabled() and row and row.protocol_version == 2
+                and (now() - _utc(row.last_seen_at)).total_seconds() < 30)
+
+
+def expire_unstarted(session):
+    """착수하지 않은 전달만 만료한다. 실제 진행 작업은 재배정·재실행하지 않는다."""
+    changed = False
+    for job in session.scalars(select(models.TrialExecution).where(
+        models.TrialExecution.active_slot == 1, models.TrialExecution.status.in_(("starting", "running")),
+    ).with_for_update()):
+        if job.started_at or any(i["status"] != "pending" for i in job.items):
+            continue
+        dispatched_at = job.claimed_at or job.updated_at  # 이전 연결기가 맡은 작업도 보수적으로 중단
+        if (now() - _utc(dispatched_at)).total_seconds() >= get_settings().trial_agent_start_timeout_seconds:
+            job.status = "needs_review"
+            job.message = "에이전트가 시작하지 않음: 제한 시간 안에 착수하지 않아 중단했어요. 재실행하지 않고 작업을 종료해 주세요"
+            logger.warning("trial agent did not start", extra={"job_id": job.id, "stage": "start_timeout"})
+            changed = True
+    if changed:
+        commit(session)
+
+
+def output(job):
+    return {
+        "id": job.id, "status": job.status, "items": job.items,
+        "cancel_requested": job.cancel_requested, "message": job.message,
+        "delay_min_seconds": job.delay_min_seconds, "delay_max_seconds": job.delay_max_seconds,
+        "claimed_at": _utc(job.claimed_at).isoformat() if job.claimed_at else None,
+        "started_at": _utc(job.started_at).isoformat() if job.started_at else None,
+        "created_at": _utc(job.created_at).isoformat(), "updated_at": _utc(job.updated_at).isoformat(),
+    }
+
+
+def get_job(session, job_id, lock=False):
+    job = session.get(models.TrialExecution, job_id, with_for_update=lock)
+    if job is None:
+        raise HTTPException(404, "신청 작업을 찾지 못했어요")
+    return job
+
+
+def owned_job(session, job_id, claim_token):
+    expire_unstarted(session)
+    job = get_job(session, job_id, lock=True)
+    if not job.claim_token or not hmac.compare_digest(job.claim_token, claim_token):
+        raise HTTPException(409, "이 실행기가 맡은 작업이 아니에요")
+    return job
+
+
+def close(job, status, message):
+    job.status, job.active_slot, job.message = status, None, message
+
+
+class StartInput(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=100)
+    request_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+    pilot_confirmed: bool = False
+    delay_min_seconds: int = Field(default=5, ge=1, le=300)
+    delay_max_seconds: int = Field(default=10, ge=1, le=300)
+
+    @model_validator(mode="after")
+    def interval(self):
+        if self.delay_max_seconds < self.delay_min_seconds:
+            raise ValueError("최대 대기 시간은 최소 대기 시간보다 짧을 수 없어요")
+        return self
+
+    @field_validator("ids")
+    @classmethod
+    def unique(cls, value):
+        if any(i <= 0 for i in value):
+            raise ValueError("상품 번호가 올바르지 않아요")
+        return list(dict.fromkeys(value))
+
+
+class OwnedInput(BaseModel):
+    claim_token: str = Field(min_length=64, max_length=64)
+
+
+class ReportInput(OwnedInput):
+    trial_id: int
+    status: str = Field(pattern=r"^(applied|already|failed|skipped|blocked|unknown)$")
+    detail: str = Field(default="", max_length=1000)
+    evidence: str = Field(default="", max_length=1000)
+
+
+@router.get("")
+def status(session: Session = Depends(get_session)):
+    expire_unstarted(session)
+    job = session.scalars(select(models.TrialExecution).order_by(models.TrialExecution.created_at.desc())).first()
+    return {"enabled": enabled(), "connected": online(session), "execution": output(job) if job else None,
+            "max_items": get_settings().trial_agent_max_items}
+
+
+@router.post("", status_code=201)
+def start(data: StartInput, session: Session = Depends(get_session)):
+    existing = session.get(models.TrialExecution, data.request_id)
+    if existing:
+        if ([item["trial_id"] for item in existing.items] != data.ids
+                or existing.delay_min_seconds != data.delay_min_seconds
+                or existing.delay_max_seconds != data.delay_max_seconds):
+            raise HTTPException(409, "같은 요청 번호로 다른 상품을 신청할 수 없어요")
+        return output(existing)
+    if not data.pilot_confirmed:
+        raise HTTPException(422, "실제 신청 시험 대상과 옵션을 확인하고 동의해 주세요")
+    if len(data.ids) > get_settings().trial_agent_max_items:
+        raise HTTPException(422, f"첫 실제 실행은 사용자 확인을 받은 {get_settings().trial_agent_max_items}개 이하만 진행해 주세요")
+    expire_unstarted(session)
+    if not online(session):
+        raise HTTPException(503, "PC 실행기가 연결되지 않았어요. PC에서 실행기를 먼저 켜 주세요")
+    if session.scalars(select(models.TrialExecution.id).where(models.TrialExecution.active_slot == 1)).first():
+        raise HTTPException(409, "진행 중이거나 확인이 필요한 신청 작업이 있어요")
+    context = rules.load_context(session)
+    items = []
+    for trial_id in data.ids:
+        trial = session.get(models.Trial, trial_id, with_for_update=True)
+        if trial is None:
+            raise HTTPException(404, f"#{trial_id} 상품이 없어요")
+        plan = rules.make_plan(trial, context.rules, context.default_options)
+        verdict, _ = rules.judge(trial, context.rules, context.default_options, plan=plan)
+        expired = trial.apply_end is not None and _utc(trial.apply_end) <= now()
+        if (trial.status not in ("new", "planned", "failed") or plan.needs_check or expired
+                or not SUPPORTED_URL.fullmatch(trial.url)
+                or (verdict != "recommend" and trial.status != "planned")):
+            raise HTTPException(422, f"#{trial_id}: 신청 전인 무신사 추천 상품과 확인된 옵션만 실행할 수 있어요")
+        items.append({"trial_id": trial.id, "title": trial.title, "url": trial.url,
+                      "option": plan.text, "previous_status": trial.status,
+                      "status": "pending", "detail": "", "evidence": ""})
+    job = models.TrialExecution(id=data.request_id, active_slot=1, items=items, status="queued",
+                                delay_min_seconds=data.delay_min_seconds, delay_max_seconds=data.delay_max_seconds)
+    session.add(job)
+    try:
+        session.commit()
+    except IntegrityError:
+        session.rollback()
+        raise HTTPException(409, "다른 신청 요청과 겹쳤어요. 진행 상태를 확인해 주세요") from None
+    logger.info("trial execution queued", extra={"job_id": job.id, "stage": "queued"})
+    return output(job)
+
+
+@router.post("/{job_id}/cancel")
+def cancel(job_id: str, session: Session = Depends(get_session)):
+    job = get_job(session, job_id, lock=True)
+    if job.status not in FINAL:
+        job.cancel_requested = True
+        if job.status == "needs_review":
+            job.items = [{**i, "status": "unknown"} if i["status"] == "running" else dict(i) for i in job.items]
+            close(job, "cancelled", "작업을 종료했어요. 결과가 불명확한 상품은 신청 확인 중으로 남겨 두었어요")
+        elif any(i["status"] == "running" for i in job.items):
+            job.message = "중단을 요청했어요. 이미 누른 신청은 취소되지 않으며 현재 상품 결과를 확인해야 해요"
+        else:
+            close(job, "cancelled", "남은 상품의 신청을 중단했어요")
+    commit(session)
+    return output(job)
+
+
+class HeartbeatInput(BaseModel):
+    protocol_version: Literal[2]
+
+
+@agent_router.post("/heartbeat", dependencies=[Depends(authenticate_agent)])
+def heartbeat(data: HeartbeatInput, session: Session = Depends(get_session)):
+    expire_unstarted(session)
+    row = session.get(models.TrialAgentConnection, 1)
+    if row is None:
+        session.add(models.TrialAgentConnection(id=1, last_seen_at=now(), protocol_version=2))
+    else:
+        row.last_seen_at = now()
+        row.protocol_version = 2
+    session.commit()
+    return {"ok": True}
+
+
+@agent_router.post("/claim", dependencies=[Depends(authenticate_agent)])
+def claim(session: Session = Depends(get_session)):
+    # 조건부 UPDATE로 SQLite에서도 두 실행기가 같은 작업을 맡지 못하게 한다.
+    from sqlalchemy import update
+    expire_unstarted(session)
+    if not online(session):
+        raise HTTPException(409, "새 PC 실행기의 연결을 먼저 확인해 주세요")
+    job = session.scalars(select(models.TrialExecution).where(
+        models.TrialExecution.active_slot == 1, models.TrialExecution.status == "queued",
+    )).first()
+    if job is None:
+        return {"execution": None}
+    token = secrets.token_hex(32)
+    changed = session.execute(update(models.TrialExecution).where(
+        models.TrialExecution.id == job.id, models.TrialExecution.status == "queued",
+    ).values(status="starting", claim_token=token, claimed_at=now(), version=models.TrialExecution.version + 1))
+    session.commit()
+    if not changed.rowcount:
+        return {"execution": None}
+    session.refresh(job)
+    return {"execution": output(job), "claim_token": token}
+
+
+@agent_router.post("/{job_id}/next", dependencies=[Depends(authenticate_agent)])
+def next_item(job_id: str, data: OwnedInput, session: Session = Depends(get_session)):
+    job = owned_job(session, job_id, data.claim_token)
+    if job.status not in ("starting", "running"):
+        return {"item": None, "execution": output(job)}
+    if any(i["status"] == "running" for i in job.items):
+        raise HTTPException(409, "이전 상품 결과가 미확인이에요. 재신청하지 말고 결과를 기록해 주세요")
+    if job.cancel_requested:
+        close(job, "cancelled", "중단했어요")
+        commit(session)
+        return {"item": None, "execution": output(job)}
+    items = [dict(i) for i in job.items]
+    item = next((i for i in items if i["status"] == "pending"), None)
+    if item is None:
+        close(job, "completed", "모든 상품을 처리했어요")
+    else:
+        # 과거 작업의 성공·선정 상태나 바뀐 옵션을 덮어쓰지 않는다.
+        trial = session.get(models.Trial, item["trial_id"], with_for_update=True)
+        context = rules.load_context(session)
+        plan = rules.make_plan(trial, context.rules, context.default_options) if trial else None
+        if (trial is None or trial.status not in ("new", "planned", "failed")
+                or plan.needs_check or plan.text != item["option"] or trial.url != item["url"]
+                or (trial.apply_end is not None and _utc(trial.apply_end) <= now())):
+            job.status, job.message = "needs_review", "상품 상태·옵션·기간이 바뀌었어요. 신청하지 않고 중단했어요"
+            item = None
+        else:
+            item["status"] = "running"
+            job.status = "running"
+            job.started_at = job.started_at or now()
+            trial.status = "applying"
+    job.items = items
+    commit(session)
+    return {"item": item, "execution": output(job)}
+
+
+@agent_router.post("/{job_id}/check", dependencies=[Depends(authenticate_agent)])
+def check(job_id: str, data: OwnedInput, session: Session = Depends(get_session)):
+    job = owned_job(session, job_id, data.claim_token)
+    current = next((i for i in job.items if i["status"] == "running"), None)
+    if current and job.status == "running" and not job.cancel_requested:
+        trial = session.get(models.Trial, current["trial_id"])
+        context = rules.load_context(session)
+        plan = rules.make_plan(trial, context.rules, context.default_options) if trial else None
+        if (trial is None or trial.status != "applying" or plan.needs_check
+                or plan.text != current["option"] or trial.url != current["url"]
+                or (trial.apply_end is not None and _utc(trial.apply_end) <= now())):
+            job.status, job.message = "needs_review", "신청 직전 상품 상태·옵션·기간이 바뀌어 멈췄어요"
+            commit(session)
+    return output(job)
+
+
+@agent_router.post("/{job_id}/report", dependencies=[Depends(authenticate_agent)])
+def report(job_id: str, data: ReportInput, session: Session = Depends(get_session)):
+    job = owned_job(session, job_id, data.claim_token)
+    items = [dict(i) for i in job.items]
+    item = next((i for i in items if i["trial_id"] == data.trial_id), None)
+    if item is None:
+        raise HTTPException(422, "이 작업에 없는 상품이에요")
+    # 네트워크 응답 유실 시 같은 결과만 재전송 가능. 다시 클릭하지 않는다.
+    if item["status"] == data.status and item["detail"] == data.detail and item["evidence"] == data.evidence:
+        return output(job)
+    if job.status != "running" or item["status"] != "running":
+        raise HTTPException(409, "이미 처리했거나 시작하지 않은 상품이에요")
+    if data.status in ("applied", "already") and not data.evidence.strip():
+        raise HTTPException(422, "신청 완료 화면이나 내역의 확인 근거가 필요해요")
+    item.update(status=data.status, detail=data.detail, evidence=data.evidence)
+    job.items = items
+    trial = session.get(models.Trial, data.trial_id, with_for_update=True)
+    if trial and trial.status in ("new", "planned", "failed", "applying"):
+        if data.status in ("applied", "already"):
+            trial.status, trial.applied_at, trial.last_error = "applied", now(), ""
+        elif data.status == "failed":
+            trial.status, trial.last_error = "failed", data.detail
+        elif data.status == "skipped":
+            trial.status = item["previous_status"]
+    if data.status in ("blocked", "unknown"):
+        job.status, job.message = "needs_review", data.detail or "현재 상품 결과를 확인한 뒤 중단해 주세요"
+    elif job.cancel_requested:
+        close(job, "cancelled", "현재 상품 결과를 기록하고 나머지는 중단했어요")
+    elif all(i["status"] != "pending" for i in items):
+        close(job, "completed", "모든 상품을 처리했어요")
+    commit(session)
+    logger.info("trial item reported: %s", data.status, extra={"job_id": job.id, "stage": "report"})
+    return output(job)
+
+
+class StopInput(OwnedInput):
+    detail: str = Field(max_length=1000)
+
+
+@agent_router.post("/{job_id}/pause", dependencies=[Depends(authenticate_agent)])
+def pause(job_id: str, data: StopInput, session: Session = Depends(get_session)):
+    job = owned_job(session, job_id, data.claim_token)
+    if job.status not in FINAL:
+        job.status, job.message = "needs_review", data.detail
+    commit(session)
+    return output(job)

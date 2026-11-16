@@ -547,7 +547,7 @@ export type TrialStatus =
 export const TRIAL_STATUS_LABEL: Record<TrialStatus, string> = {
   new: "새로 올라옴",
   planned: "신청 대상",
-  applying: "지시문 보냄",
+  applying: "신청 진행·확인 중",
   applied: "신청함",
   failed: "신청 실패",
   selected: "선정",
@@ -662,6 +662,10 @@ export type TrialSettings = {
 export const TRIAL_REFRESH_MIN = 30;
 
 export const trialApi = {
+  agentStatus: () => request<TrialAgentStatus>("/trials/executions", { cache: "no-store" }),
+  startAgent: (body: { ids: number[]; request_id: string; delay_min_seconds: number; delay_max_seconds: number; pilot_confirmed: boolean }) =>
+    request<TrialExecution>("/trials/executions", json("POST", body)),
+  cancelAgent: (id: string) => request<TrialExecution>(`/trials/executions/${id}/cancel`, json("POST", {})),
   /** statuses를 비우면 관심 없음(skipped)을 뺀 전부. */
   listTrials: (statuses?: TrialStatus[]) =>
     request<Trial[]>(`/trials${statuses?.length ? `?status=${statuses.join(",")}` : ""}`, { cache: "no-store" }),
@@ -695,3 +699,15 @@ export const trialApi = {
   /** 자동 갱신 출처를 지금 한 번 돌린다. 출처가 없으면 added=0과 error 문구. */
   refreshTrials: () => request<{ added: number; error: string }>("/trials/refresh", json("POST")),
 };
+
+export type TrialExecution = {
+  id: string;
+  status: "queued" | "starting" | "running" | "needs_review" | "completed" | "cancelled";
+  cancel_requested: boolean;
+  message: string;
+  updated_at: string;
+  delay_min_seconds: number;
+  delay_max_seconds: number;
+  items: { trial_id: number; title: string; option: string; status: string; detail: string; evidence: string }[];
+};
+export type TrialAgentStatus = { enabled: boolean; connected: boolean; execution: TrialExecution | null; max_items: number };

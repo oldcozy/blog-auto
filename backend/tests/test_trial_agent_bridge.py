@@ -1,0 +1,81 @@
+"""PC 연결기는 가짜 API·Orca 명령으로 검증한다. 실제 브라우저나 사용자 계정에 접근하지 않는다."""
+
+import importlib.util
+import json
+from pathlib import Path
+import subprocess
+from types import SimpleNamespace
+
+import pytest
+
+spec = importlib.util.spec_from_file_location("trial_agent_bridge", Path(__file__).resolve().parents[2] / "scripts/trial_agent.py")
+bridge = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(bridge)
+JOB = "a" * 32
+
+
+def test_url_validation_and_secret_context(tmp_path):
+    for address in ("http://example.com", "https://user:pass@example.com", "https://example.com/path", "https://example.com?token=x"):
+        with pytest.raises(ValueError):
+            bridge.Api(address, "x" * 40)
+    bridge.Api("http://127.0.0.1:8000", "x" * 40)
+    bridge.Api("https://server.example.com", "x" * 40)
+    with pytest.raises(ValueError):
+        bridge.state_path(tmp_path, "../escape")
+    bridge.save_claim(tmp_path, JOB, "c" * 64)
+    assert json.loads(bridge.state_path(tmp_path, JOB).read_text())["claim_token"] == "c" * 64
+    with pytest.raises(FileExistsError):
+        bridge.save_claim(tmp_path, JOB, "d" * 64)
+
+
+def test_env_file_does_not_execute_or_read_other_secrets(tmp_path):
+    path = tmp_path / ".env"
+    path.write_text('APP_PASSWORD=private\nTRIAL_AGENT_TOKEN="abc"\nTRIAL_AGENT_API_BASE=http://127.0.0.1:8000\n', encoding="utf-8")
+    assert bridge.read_env(path) == {"TRIAL_AGENT_TOKEN": "abc", "TRIAL_AGENT_API_BASE": "http://127.0.0.1:8000"}
+
+
+@pytest.mark.parametrize("dispatch_result", ["success", "error", "timeout", "invalid-json", "not-ready"])
+def test_dispatch_once_or_pause_never_auto_resend(tmp_path, monkeypatch, dispatch_result):
+    calls = []
+    api_calls = []
+    class Api:
+        def post(self, path, body=None):
+            api_calls.append((path, body))
+            if path == "claim":
+                return {"execution": {"id": JOB}, "claim_token": "c" * 64}
+            return {"ok": True}
+    def run(argv, **kwargs):
+        calls.append(argv)
+        assert kwargs["shell"] is False
+        if "show" in argv:
+            return SimpleNamespace(returncode=0, stdout=json.dumps({"ok": True, "result": {"terminal": {"connected": True}}}))
+        if dispatch_result == "timeout":
+            raise subprocess.TimeoutExpired(argv, 30)
+        if dispatch_result == "invalid-json":
+            return SimpleNamespace(returncode=0, stdout="unrecognized")
+        success = dispatch_result in ("success", "not-ready")
+        return SimpleNamespace(returncode=0 if success else 1, stdout=json.dumps({"ok": success, "result": {
+            "state": "ready" if dispatch_result == "success" else "starting", "dispatchId": "ctx_test", "taskId": "task_test",
+        }}))
+    monkeypatch.setattr(bridge.shutil, "which", lambda _: "orca.exe")
+    monkeypatch.setattr(bridge.subprocess, "run", run)
+    monkeypatch.setattr(bridge.time, "sleep", lambda _: (_ for _ in ()).throw(KeyboardInterrupt()))
+    args = SimpleNamespace(terminal="term_test", orca="orca", env_file=tmp_path / ".env")
+    with pytest.raises(KeyboardInterrupt if dispatch_result == "success" else RuntimeError):
+        bridge.serve(Api(), args, tmp_path)
+    assert len([c for c in calls if "worker-start" in c]) == 1
+    assert not any("send" in c for c in calls)
+    assert any(path.endswith("/pause") for path, _ in api_calls) == (dispatch_result != "success")
+    command = next(c for c in calls if "worker-start" in c)
+    assert command[command.index("--agent") + 1] == "codex"
+    assert command[command.index("--worktree") + 1].startswith("path:")
+    body = Path(command[command.index("--spec-file") + 1]).read_text(encoding="utf-8")
+    assert "claim_token" not in body and "c" * 64 not in body
+    assert "再申請" not in body
+    assert ("heartbeat", {"protocol_version": 2}) in api_calls
+
+
+def test_prompt_limits_account_actions_and_requires_result_checks(tmp_path):
+    text = bridge.instruction(JOB, tmp_path / "trial_agent.py", tmp_path / "python.exe", tmp_path / ".env", tmp_path)
+    for required in ("로그인·MFA·캡차", "cancel_requested", "--evidence", "unknown", "next --job", "wait --job", "CDP·웹드라이버", "worker_done", "도구가 없거나 실패하면 pause"):
+        assert required in text
