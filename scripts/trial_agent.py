@@ -172,32 +172,73 @@ worker_done 명령으로 조정 담당에게 보고하세요. 상태가 complete
 """
 
 
-def start_worker(executable, args, folder, job_id):
+def launch_summary(value, secrets=()):
+    """원문 오류를 짧게 남기되 연결 토큰과 실행 환경의 인증값은 제거한다."""
+    value = str(value)
+    environment_secrets = [v for k, v in os.environ.items() if
+                           any(word in k.upper() for word in ("TOKEN", "PASSWORD", "SECRET", "API_KEY")) and len(v) >= 8]
+    for secret in sorted([s for s in (*secrets, *environment_secrets) if s], key=len, reverse=True):
+        value = value.replace(secret, "[비밀값 제거]")
+    value = re.sub(r"(?i)Bearer\s+[^\s\"']+", "Bearer [비밀값 제거]", value)
+    value = re.sub(r"\b[a-fA-F0-9]{40,}\b", "[비밀값 제거]", value)
+    return " ".join(value.split())[:1600]
+
+
+def validate_launch_context(terminal):
+    current = os.environ.get("ORCA_TERMINAL_HANDLE", "")
+    if not current:
+        raise ValueError("Orca 터미널 환경이 없어요. 보고를 받을 Codex 대화의 터미널 환경에서 연결기를 시작해 주세요")
+    if current != terminal:
+        raise ValueError(f"Orca 실행 터미널({current})과 보고 수신 대화({terminal})가 달라요. 보고 수신 대화 안에서 다시 실행해 주세요")
+
+
+def start_worker(executable, args, folder, job_id, secrets=()):
     """일반 대화의 우편함에 넣지 않고 이 작업만 담당할 새 워커를 한 번 시작한다."""
     spec_path = folder / (job_id + ".instructions.md")
     body = instruction(job_id, Path(__file__).resolve(), sys.executable, args.env_file.resolve(), folder)
     with spec_path.open("x", encoding="utf-8") as stream:
         os.chmod(spec_path, 0o600)
         stream.write(body)
-    result = subprocess.run(
-        [executable, "orchestration", "worker-start", "--from", args.terminal,
-         "--agent", "codex", "--worktree", "path:" + str(Path(__file__).resolve().parents[1]),
-         "--task-title", f"체험단 신청 {job_id[:8]}", "--spec-file", str(spec_path), "--json"],
-        shell=False, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90,
-    )
-    receipt = json.loads(result.stdout) if result.stdout.strip() else {}
-    launch = receipt.get("result", {})
+    metadata_path = folder / (job_id + ".worker.json")
+    try:
+        result = subprocess.run(
+            [executable, "orchestration", "worker-start", "--from", args.terminal,
+             "--agent", "codex", "--worktree", "path:" + str(Path(__file__).resolve().parents[1]),
+             "--task-title", f"체험단 신청 {job_id[:8]}", "--spec-file", str(spec_path), "--json"],
+            shell=False, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        summary = launch_summary(f"{type(exc).__name__}: {exc}; {getattr(exc, 'stderr', '') or ''}", secrets)
+        metadata_path.write_text(json.dumps({"state": "outcome_unknown", "error_summary": summary}, ensure_ascii=False), encoding="utf-8")
+        raise RuntimeError(summary) from None
+    try:
+        receipt = json.loads(result.stdout) if result.stdout.strip() else {}
+    except ValueError:
+        receipt = {}
+    if not isinstance(receipt, dict):
+        receipt = {}
+    launch = receipt.get("result") or {}
+    if not isinstance(launch, dict):
+        launch = {}
     # 잔여 워커가 있을 수 있어 실패 응답도 식별 정보만 남긴다. 자동 재시작하지 않는다.
     metadata = {key: launch[key] for key in ("dispatchId", "taskId", "runId", "state", "terminal", "failedStage") if key in launch}
-    (folder / (job_id + ".worker.json")).write_text(json.dumps(metadata), encoding="utf-8")
+    metadata["return_code"] = result.returncode
     if result.returncode or receipt.get("ok") is not True or launch.get("state") != "ready":
-        raise RuntimeError("전용 워커 시작을 확인하지 못했어요")
+        error = receipt.get("error") or launch.get("error") or ""
+        summary = launch_summary(f"worker-start exit={result.returncode}, state={launch.get('state', 'unknown')}: "
+                                 f"{error}; {getattr(result, 'stderr', '') or ''}; {result.stdout}", secrets)
+        metadata["error_summary"] = summary
+        metadata_path.write_text(json.dumps(metadata, ensure_ascii=False), encoding="utf-8")
+        raise RuntimeError(summary)
+    metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
     return metadata
 
 
 def serve(api, args, folder):
     if not re.fullmatch(r"term_[a-zA-Z0-9_-]+", args.terminal or ""):
         raise ValueError("--terminal에 워커 결과를 받을 Orca 조정 대화의 터미널 핸들을 넣어 주세요")
+    # 작업을 claim하거나 연결됨으로 알리기 전에 실행 주체 불일치를 거부한다.
+    validate_launch_context(args.terminal)
     executable = shutil.which(args.orca)
     if not executable:
         raise ValueError("Orca CLI를 찾지 못했어요")
@@ -219,12 +260,13 @@ def serve(api, args, folder):
                 job_id, claim_token = job["id"], claimed["claim_token"]
                 try:
                     save_claim(folder, job_id, claim_token)
-                    metadata = start_worker(executable, args, folder, job_id)
-                except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired):
+                    metadata = start_worker(executable, args, folder, job_id, (getattr(api, "token", ""), claim_token))
+                except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
                     # 파일 저장 실패나 실행 결과 불명확 모두 같은 소유 토큰으로 중단한다.
                     api.post(f"{job_id}/pause", {"claim_token": claim_token,
-                             "detail": "전용 에이전트 시작 실패 또는 결과 미확인. 재시작하지 않았어요"})
-                    raise RuntimeError("전용 워커 시작을 확인하지 못했어요. 앱의 확인 필요 작업을 확인해 주세요") from None
+                             "detail": "전용 에이전트 시작 실패: " + launch_summary(exc, (getattr(api, "token", ""), claim_token))
+                                       + " · 재시작하지 않았어요"})
+                    raise RuntimeError("전용 워커 시작 실패: " + launch_summary(exc, (getattr(api, "token", ""), claim_token))) from None
                 print(json.dumps({"stage": "worker_start", "job_id": job_id,
                                   "dispatch_id": metadata.get("dispatchId"), "message": "전용 워커 준비됨 · 착수 대기"}, ensure_ascii=False), flush=True)
             time.sleep(3)

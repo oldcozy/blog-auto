@@ -36,6 +36,7 @@ def test_env_file_does_not_execute_or_read_other_secrets(tmp_path):
 
 @pytest.mark.parametrize("dispatch_result", ["success", "error", "timeout", "invalid-json", "not-ready"])
 def test_dispatch_once_or_pause_never_auto_resend(tmp_path, monkeypatch, dispatch_result):
+    monkeypatch.setenv("ORCA_TERMINAL_HANDLE", "term_test")
     calls = []
     api_calls = []
     class Api:
@@ -73,6 +74,45 @@ def test_dispatch_once_or_pause_never_auto_resend(tmp_path, monkeypatch, dispatc
     assert "claim_token" not in body and "c" * 64 not in body
     assert "再申請" not in body
     assert ("heartbeat", {"protocol_version": 2}) in api_calls
+
+
+@pytest.mark.parametrize("current", ["", "term_other"])
+def test_wrong_terminal_is_refused_before_heartbeat_or_claim(tmp_path, monkeypatch, current):
+    monkeypatch.setenv("ORCA_TERMINAL_HANDLE", current)
+    calls = []
+    api = SimpleNamespace(post=lambda *args: calls.append(args))
+    with pytest.raises(ValueError, match="터미널|대화"):
+        bridge.serve(api, SimpleNamespace(terminal="term_report", orca="orca"), tmp_path)
+    assert not calls
+
+
+def test_start_error_text_reaches_app_and_metadata_with_secrets_redacted(tmp_path, monkeypatch):
+    monkeypatch.setenv("ORCA_TERMINAL_HANDLE", "term_test")
+    monkeypatch.setattr(bridge.shutil, "which", lambda _: "orca.exe")
+    token = "private-api-token-" * 3
+    claim_token = "c" * 64
+    calls = []
+    class Api:
+        def post(self, path, body=None):
+            calls.append((path, body))
+            if path == "claim":
+                return {"execution": {"id": JOB}, "claim_token": claim_token}
+            return {"ok": True}
+    api = Api()
+    api.token = token
+    def run(argv, **kwargs):
+        if "show" in argv:
+            return SimpleNamespace(returncode=0, stdout=json.dumps({"ok": True, "result": {"terminal": {"connected": True}}}))
+        return SimpleNamespace(returncode=1, stdout=json.dumps({"ok": False, "error": {
+            "code": "sender_identity_mismatch", "message": "실행자와 from이 다름 " + token}}), stderr="ORCA 시작 거부 " + claim_token)
+    monkeypatch.setattr(bridge.subprocess, "run", run)
+    with pytest.raises(RuntimeError, match="sender_identity_mismatch"):
+        bridge.serve(api, SimpleNamespace(terminal="term_test", orca="orca", env_file=tmp_path / ".env"), tmp_path)
+    detail = next(body["detail"] for path, body in calls if path.endswith("/pause"))
+    metadata = bridge.state_path(tmp_path, JOB).with_suffix(".worker.json").read_text(encoding="utf-8")
+    for text in (detail, metadata):
+        assert "sender_identity_mismatch" in text
+        assert token not in text and claim_token not in text
 
 
 def test_prompt_limits_account_actions_and_requires_result_checks(tmp_path):
