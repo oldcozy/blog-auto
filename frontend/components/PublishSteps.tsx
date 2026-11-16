@@ -16,8 +16,9 @@ const stepsKey = (postId: number) => `blog-auto:publish-steps:${postId}`;
 /**
  * 네이버에 올리는 순서(제목 → 본문 → 태그 → 사진 → 대표 이미지).
  * 복사/저장/공유하면 자동으로 체크되고 손으로도 체크할 수 있다. 체크는 글별로 이 브라우저에만 기억한다.
+ * readOnly(다른 사람 글): 제목·본문·태그 복사와 사진 저장만. 대표 이미지 만들기와 진행 체크는 없다.
  */
-export function PublishSteps({ post }: { post: Post }) {
+export function PublishSteps({ post, readOnly = false }: { post: Post; readOnly?: boolean }) {
   const [done, setDone] = useState<StepId[]>([]);
   const [message, setMessage] = useState<{ step: StepId; text: string; error?: boolean } | null>(null);
   const [canShare, setCanShare] = useState(false);
@@ -88,7 +89,7 @@ export function PublishSteps({ post }: { post: Post }) {
   const tagsText = post.tags.map((tag) => `#${tag}`).join(" ");
   const count = done.length;
 
-  const steps: { id: StepId; title: string; note?: string; body: ReactNode }[] = [
+  const allSteps: { id: StepId; title: string; note?: string; body: ReactNode }[] = [
     {
       id: "title",
       title: "제목",
@@ -118,7 +119,7 @@ export function PublishSteps({ post }: { post: Post }) {
     {
       id: "tags",
       title: "태그",
-      note: post.tags.length ? tagsText : "태그가 없어요. 수정에서 넣을 수 있어요.",
+      note: post.tags.length ? tagsText : readOnly ? "태그가 없어요." : "태그가 없어요. 수정에서 넣을 수 있어요.",
       body: post.tags.length ? (
         <div className="actions">
           <button type="button" className="btn grow" onClick={() => copyPlain("tags", "태그", tagsText)}>
@@ -172,6 +173,40 @@ export function PublishSteps({ post }: { post: Post }) {
       body: <CoverMaker key={post.id} post={post} onDone={() => mark("cover")} />,
     },
   ];
+
+  const steps = readOnly ? allSteps.filter((step) => step.id !== "cover") : allSteps;
+
+  if (readOnly) {
+    return (
+      <section className="card" aria-labelledby="publish-heading">
+        <h2 id="publish-heading">복사하기</h2>
+        <p className="card-sub" style={{ marginBottom: 0 }}>
+          제목, 본문, 태그를 복사하고 사진을 저장할 수 있어요.
+        </p>
+        <ol className="steps">
+          {steps.map((step, index) => (
+            <li key={step.id} className="step">
+              <span className="step-check">
+                <span className="mark" aria-hidden="true">
+                  {index + 1}
+                </span>
+              </span>
+              <div className="step-body">
+                <span className="step-title">{step.title}</span>
+                {step.note && <p className="step-note">{step.note}</p>}
+                {step.body}
+                {message?.step === step.id && (
+                  <p className={message.error ? "notice error" : "muted small"} role="status" style={{ margin: "8px 0 0" }}>
+                    {message.text}
+                  </p>
+                )}
+              </div>
+            </li>
+          ))}
+        </ol>
+      </section>
+    );
+  }
 
   return (
     <section className="card" aria-labelledby="publish-heading">

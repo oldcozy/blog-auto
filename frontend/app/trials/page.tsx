@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { TrialAgentPanel } from "@/components/TrialAgentPanel";
@@ -7,7 +8,8 @@ import { CANDIDATE_STATUSES, TrialCard } from "@/components/TrialCard";
 import { TrialPickPanel } from "@/components/TrialPickPanel";
 import { TrialClearButton, TrialRunnerStatus, type TrialRunner } from "@/components/TrialTools";
 import styles from "@/components/Trials.module.css";
-import { isNotFound, TRIAL_APPLICABLE, trialApi, type Trial, type TrialSettings, type TrialStatus } from "@/lib/api";
+import { hasOptionCriteria, isNotFound, TRIAL_APPLICABLE, trialApi, type Trial, type TrialSettings, type TrialStatus } from "@/lib/api";
+import { NO_ASIDE_PROFILE, useSession } from "@/lib/session";
 import { readJson, writeJson } from "@/lib/storage";
 
 /** 고르던 탭(브라우저에 기억). */
@@ -57,6 +59,22 @@ export default function TrialsPage() {
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [skipped, setSkipped] = useState<{ trial: Trial; previous: TrialStatus } | null>(null);
   const pendingSaves = useRef(new Set<Promise<unknown>>());
+  const session = useSession();
+  // 내 계정에 Aside 프로필이 없으면 신청·고르기를 못 한다(다른 사람 무신사 계정으로 신청되는 사고 방지).
+  // 계정 기능 이전 서버(user 없음)는 예전처럼 둔다
+  const me = session?.user ?? null;
+  const noProfile = me && !me.has_aside_profile ? (
+    <p style={{ margin: 0 }}>
+      {me.is_admin ? (
+        <>
+          내 계정에 Aside 프로필이 연결되지 않았어요. <Link href="/admin/users">사용자 관리</Link>에서 내 Aside 프로필 id를 넣으면 여기서 바로
+          쓸 수 있어요.
+        </>
+      ) : (
+        NO_ASIDE_PROFILE
+      )}
+    </p>
+  ) : null;
 
   const load = useCallback(async () => {
     try {
@@ -143,12 +161,14 @@ export default function TrialsPage() {
   // 화면에 보이는 순서대로(탭을 오가며 고른 것도 목록 순서를 따른다)
   const selectedTrials = list.filter((t) => selected.has(t.id));
   const selectedIds = selectedTrials.map((t) => t.id);
-  const missingOptions = selectedTrials.filter((t) => !t.options.trim()).length;
+  // 옵션 고르는 기준이 있으면 옵션이 빈 후보도 AI가 기준으로 정해 신청할 수 있다
+  const criteria = hasOptionCriteria(settings);
+  const missingOptions = criteria ? 0 : selectedTrials.filter((t) => !t.options.trim()).length;
 
   const counts: Record<TabId, number> = { candidates: 0, applied: 0, after: 0, skipped: 0 };
   for (const t of list) counts[tabOf(t)] += 1;
   const shown = list.filter((t) => tabOf(t) === tab);
-  const selectableShown = shown.filter((t) => TRIAL_APPLICABLE.includes(t.status));
+  const selectableShown = noProfile ? [] : shown.filter((t) => TRIAL_APPLICABLE.includes(t.status));
   const allShownSelected = selectableShown.length > 0 && selectableShown.every((t) => selected.has(t.id));
   const unselectedShown = selectableShown.filter((t) => !selected.has(t.id));
   const selectedShownCount = selectableShown.length - unselectedShown.length;
@@ -178,7 +198,7 @@ export default function TrialsPage() {
       {unsupported ? (
         <p className="notice warn">서버가 아직 체험단 기능을 지원하지 않아요. 서버를 새로 올린 뒤 다시 열어 주세요.</p>
       ) : (
-        <TrialPickPanel onPicked={load} onRunner={onPickRunner} />
+        <TrialPickPanel onPicked={load} onRunner={onPickRunner} noProfile={noProfile} />
       )}
 
       {error && <p className="notice error">{error}</p>}
@@ -191,6 +211,7 @@ export default function TrialsPage() {
           onSettings={setSettings}
           missingOptions={missingOptions}
           onRunner={onAgentRunner}
+          noProfile={noProfile}
         />
       )}
       {skipped && (
@@ -269,7 +290,7 @@ export default function TrialsPage() {
                 <TrialCard
                   key={trial.id}
                   trial={trial}
-                  selectable={TRIAL_APPLICABLE.includes(trial.status)}
+                  selectable={!noProfile && TRIAL_APPLICABLE.includes(trial.status)}
                   checked={selected.has(trial.id)}
                   onToggle={toggle}
                   onChange={(updated) => replace([updated])}
@@ -277,12 +298,13 @@ export default function TrialsPage() {
                   onSkipped={(trial, previous) => setSkipped({ trial, previous })}
                   onError={setError}
                   trackSave={trackSave}
+                  hasCriteria={criteria}
                 />
               ))}
             </ul>
           )}
 
-          {selected.size > 0 && (
+          {!noProfile && selected.size > 0 && (
             <div className="dock">
               <div className={styles.dockInner}>
                 <div className={styles.dockRow}>
@@ -292,7 +314,7 @@ export default function TrialsPage() {
                   </button>
                 </div>
                 {missingOptions > 0 && (
-                  <p className={styles.dockNote}>옵션이 빈 상품 {missingOptions}개는 옵션을 적어야 신청할 수 있어요.</p>
+                  <p className={styles.dockNote}>옵션이 빈 상품 {missingOptions}개는 옵션이나 옵션 고르는 기준을 적어야 신청할 수 있어요.</p>
                 )}
               </div>
             </div>

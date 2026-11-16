@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 
+import { ScopeSwitch, useScope } from "@/components/ScopeSwitch";
 import { WorkerNotice } from "@/components/WorkerNotice";
 import {
   api,
@@ -19,6 +20,7 @@ import { readJson, writeJson } from "@/lib/storage";
 
 const REFRESH_MS = 4000;
 const TAB_KEY = "blog-auto:collections-tab";
+const SCOPE_KEY = "blog-auto:collections-scope";
 
 type TabId = "all" | "working" | "done" | "published" | "failed";
 
@@ -60,6 +62,8 @@ export default function CollectionsPage() {
   const [unsupported, setUnsupported] = useState(false);
   const [worker, setWorker] = useState<WorkerStatus | null>(null);
   const [tab, setTab] = useState<TabId>("all");
+  const [scope, chooseScope] = useScope(SCOPE_KEY);
+  const others = scope === "others";
 
   useEffect(() => {
     const saved = readJson<TabId>(TAB_KEY);
@@ -67,11 +71,14 @@ export default function CollectionsPage() {
   }, []);
 
   useEffect(() => {
+    if (!scope) return;
     let cancelled = false;
+    setCollections(null);
+    setError("");
     const stop = startPolling(async () => {
       let data: Collection[];
       try {
-        data = await collectionApi.list();
+        data = await collectionApi.list(scope);
       } catch (e) {
         if (cancelled) return false;
         if (isNotFound(e)) {
@@ -95,7 +102,7 @@ export default function CollectionsPage() {
       cancelled = true;
       stop();
     };
-  }, []);
+  }, [scope]);
 
   function choose(id: TabId) {
     setTab(id);
@@ -111,14 +118,25 @@ export default function CollectionsPage() {
     <main>
       <div className="page-head">
         <h1>카드뉴스</h1>
-        <p className="page-lead">가게 글 여러 개를 묶어 인스타에 올릴 카드뉴스와 캡션을 만들어요.</p>
+        <p className="page-lead">
+          {others
+            ? "다른 사람이 만든 카드뉴스예요. 열어서 보거나 카드 저장, 캡션 복사만 할 수 있어요."
+            : "가게 글 여러 개를 묶어 인스타에 올릴 카드뉴스와 캡션을 만들어요."}
+        </p>
       </div>
-      <WorkerNotice worker={worker} />
+      {!unsupported && <ScopeSwitch scope={scope} onChange={chooseScope} labels={["내 카드뉴스", "다른 사람 카드뉴스"]} />}
+      {!others && <WorkerNotice worker={worker} />}
       {error && <p className="notice error">{error} 다시 연결하는 중…</p>}
       {!error && collections === null && <p className="muted">불러오는 중…</p>}
       {unsupported && <p className="notice warn">서버가 아직 카드뉴스 기능을 지원하지 않아요. 서버를 새로 올린 뒤 다시 열어 주세요.</p>}
 
-      {!unsupported && collections?.length === 0 && (
+      {!unsupported && others && collections?.length === 0 && (
+        <div className="card empty">
+          <p>다른 사람이 만든 카드뉴스가 아직 없어요.</p>
+        </div>
+      )}
+
+      {!unsupported && !others && collections?.length === 0 && (
         <div className="card empty">
           <p>
             아직 카드뉴스가 없어요.
@@ -168,6 +186,7 @@ export default function CollectionsPage() {
                         <span className={`badge ${collection.status === "draft" ? "approved" : collection.status}`}>
                           {COLLECTION_STATUS_LABEL[collection.status]}
                         </span>
+                        {others && collection.owner && <span className="owner-tag">{collection.owner.display_name}</span>}
                         <span>가게 {collection.items.length}곳</span>
                         <span>{dateLabel(collection.created_at)}</span>
                         {collection.card_style && <span>카드 있음</span>}

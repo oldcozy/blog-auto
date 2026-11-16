@@ -4,7 +4,9 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from app.auth import authenticated, router as auth_router
+from starlette.concurrency import run_in_threadpool
+
+from app.auth import request_user_id, router as auth_router
 from app.config import get_settings
 from app.db import init_db
 from app.logging_config import setup_logging
@@ -46,10 +48,18 @@ async def password_lock(request: Request, call_next):
     # PC 실행기 경로는 세션 쿠키 대신 자체 Bearer 인증을 각 경로에서 강제한다.
     if path.startswith("/api/trials/agent/"):
         return await call_next(request)
-    if (path == "/api" or path.startswith("/api/")) and path not in {"/api/login", "/api/session"}:
-        if not authenticated(request):
+    if (path == "/api" or path.startswith("/api/")) and path not in {"/api/login", "/api/session", "/api/logout"}:
+        # 계정 확인은 DB를 읽으므로 스레드에서 한다. 확인한 사용자 id는 라우트의 current_user가 쓴다
+        try:
+            user_id = await run_in_threadpool(request_user_id, request)
+        except Exception:
+            logger.exception("auth check failed", extra={"stage": "auth"})
+            return JSONResponse({"detail": "DB에 연결할 수 없어 로그인을 확인하지 못했어요"}, status_code=503,
+                                headers={"Cache-Control": "no-store"})
+        if user_id is None:
             return JSONResponse({"detail": "로그인이 필요합니다"}, status_code=401,
                                 headers={"Cache-Control": "no-store"})
+        request.state.user_id = user_id
     return await call_next(request)
 
 

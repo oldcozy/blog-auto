@@ -1,6 +1,6 @@
 # blog-auto
 
-사진과 메모를 올리면 AI가 블로그 초안을 작성하고, 사용자가 미리보기에서 수정·승인한 뒤 네이버 블로그에 올리는 개인용 서비스. 사용자는 1명이다.
+사진과 메모를 올리면 AI가 블로그 초안을 작성하고, 사용자가 미리보기에서 수정·승인한 뒤 네이버 블로그에 올리는 개인용 서비스. 사용자는 2명(사용자 본인과 한 명, 2026-11-16 결정)이고 계정마다 로그인한다.
 
 기획 배경, 결정 이유, 검토하고 버린 선택지, 다음 작업 후보, 사용자에게 받아야 할 것은 `docs/HANDOFF.md`에 있다. 다음 작업을 정하기 전에 읽는다. **가장 최근 기록은 맨 아래 "인계 기록 3"(2026-11-15 집 PC 주말 세션: 회사 PC에서 이어서 시작하는 순서, 일하는 방식, 미확인 항목).**
 서버 인프라(도메인, 서브도메인, Caddy, Tailscale, 모니터링, 백업) 설계는 `docs/INFRA.md`.
@@ -17,12 +17,18 @@
   - "Sign in with ChatGPT" 직접 연동은 Business도 대상이지만(2026-11-13 OpenAI 도움말 기준) 참여 앱과 등록된 오픈소스 클라이언트만 가능하고 워크스페이스 관리자가 앱별로 허용해야 한다. 자체 제작 비공개 앱의 등록 가능 여부는 미확인이라 보류.
   - Ollama(개발 PC의 RTX 5060 8GB)는 보조 실험용 후보일 뿐이다. 서버 노트북에는 GPU가 없다.
 - **작업 큐**: 별도 큐 서버 없이 `posts.status`를 대기열로 쓴다. 워커는 1개만 실행한다.
+- **계정**(2026-11-16 사용자 결정, `docs/tasks/accounts.md`): 계정별 아이디·비밀번호 로그인. 첫 계정은 관리자(서버 명령으로 만듦)이고 관리자가 다른 계정을 만든다. 인터넷 공개 없음(Tailscale).
+  - 블로그 글·카드뉴스는 계정별이고 "내 것 / 다른 사람 것"으로 나눠 보며, 다른 사람 것은 보기만 한다(사진 보기·저장, 복사는 허용). 카드뉴스에는 자기 글만 넣는다.
+  - 체험단(후보·신청 기록·취향 문구·신청 설정·옵션 고르는 기준·중복 방지·작업), 문체 샘플, 참고 블로그, 인스타 브랜드 설정은 계정별이고 다른 사람 것은 보이지 않는다.
+  - 블로그 초안은 두 계정 모두 같은 Codex(회사 계정)로 쓴다. 체험단 신청은 같은 PC의 Aside에서 **계정마다 다른 브라우저 프로필**(`users.aside_profile`)로 하고, 연결기는 작업 주인의 프로필로만 실행한다. 프로필이 없는 계정의 작업은 실행하지 않는다(다른 사람 무신사 계정으로 신청되는 사고 방지). Aside의 AI 구독은 공유해도 된다.
+  - 예전 `APP_PASSWORD` 단일 비밀번호 로그인은 없앴다. 지금은 "계정이 없을 때도 잠가 둔다"는 표시로만 쓴다. 계정도 `APP_PASSWORD`도 없으면 잠금 해제(개발·테스트용 기본 사용자 `_local`).
 
 ## 구조
 
 - `backend/app/main.py` — FastAPI 앱. `/health`(가동 감시용).
-- `backend/app/auth.py` — 환경변수 비밀번호 잠금, 서명 세션 쿠키와 로그인 실패 제한. 프런트 요청 가로채기는 `frontend/proxy.ts`.
-- `backend/app/routes.py` — `/api/*`. 업로드, 목록, 수정, 승인, 삭제, 사진 내려주기.
+- `backend/app/auth.py` — 계정 로그인(서명 쿠키: 사용자 id + 비밀번호 해시로 만든 서명, 비밀번호를 바꾸면 기존 세션 무효), 아이디별·전체 로그인 실패 제한, 현재 사용자 의존성(`current_user`), 계정 관리 API(`/api/users`, `/api/me`). 프런트 요청 가로채기는 `frontend/proxy.ts`.
+- `backend/app/users.py` — 비밀번호 해시(scrypt), 아이디 규칙, 첫 관리자 만들 때 기존 데이터 옮기기(`adopt`), 관리 명령 `python -m app.users create|list|set-password|set-aside-profile`.
+- `backend/app/routes.py` — `/api/*`. 업로드, 목록(`?scope=mine|others`, 응답에 `owner`·`can_edit`), 수정, 승인, 삭제, 사진 내려주기. 남의 글·카드뉴스를 바꾸려 하면 403.
 - `backend/app/images.py` — 사진 전처리(회전 보정, 리사이즈, HEIC 변환, EXIF/GPS 제거), 얼굴 모자이크(OpenCV YuNet, 없으면 Haar. 원본은 두고 `<이름>.blur.jpg`를 따로 만들며 `display_path(photo)`가 앱 전체에서 쓸 사진 경로를 고른다).
 - `backend/app/cards.py` — 인스타 카드뉴스 렌더러(1080×1350, 스타일 5종, 기본 `magazine`). 모음 API는 `routes.py`의 `/api/collections`, 브랜드 설정은 `insta_brand.py`.
 - `backend/app/cover.py` — 사진 1~4장과 한글 문구로 900×900 대표 이미지 생성.
@@ -32,7 +38,7 @@
 - `backend/app/cover.py` — 대표 이미지. 꾸밈 스타일 6종(`STYLES`), 다시 만들 때 직전과 다른 스타일. 글꼴(OFL 5종)은 Dockerfile이 google/fonts 커밋 고정 주소에서 받는다. 제목은 가게 이름(사용자 결정, AI 문구 제안은 하지 않음).
 - 글 버전 기록(`post_versions`, 글당 20개)과 덮어쓰기 방지(`base_updated_at`이 다르면 409)는 `routes.py`.
 - `backend/app/trials/` — 체험단: AI 고르기(`picks.py`, Aside가 취향 문구로 후보만 고름)와 Aside 실제 신청 큐(`executions.py`). 문서 `docs/tasks/trials-agent.md`.
-- `scripts/trial_agent.py` — Windows PC에서 실행하는 체험단 연결기(`serve`). 앱의 고르기 작업과 신청 작업을 받아 `aside exec`로 처리한다.
+- `scripts/trial_agent.py` — Windows PC에서 실행하는 체험단 연결기(`serve`). 앱의 고르기 작업과 신청 작업을 받아 작업 주인의 Aside 프로필로 `aside exec --profile <id>`를 실행한다(프로필 없으면 실행하지 않고 실패 보고).
 - 체험단 예비 기능 기록: docs/tasks/trials-removed.md
 - `frontend/app/style/` — 문체 샘플 관리 화면(`/style`).
 - `frontend/lib/clipboard.ts` — 복사. 본문은 HTML(소제목 굵게, 인라인 스타일)과 일반 글자를 함께 복사한다.

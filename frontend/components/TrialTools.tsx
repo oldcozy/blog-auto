@@ -98,7 +98,11 @@ const CONSENT_ITEMS = [
   "금액이 0원으로 적힌 결제·자동 결제 동의",
 ];
 
-/** 신청 설정(배송 요청사항·필수 동의 대행). '에이전트가 신청' 카드의 접는 영역 안에 들어간다. */
+export const OPTION_CRITERIA_MAX = 2000;
+const OPTION_CRITERIA_EXAMPLE =
+  "의류: 상의 XL(없으면 2XL), 바지 32, 신발 270 / 화장품: 21호 쿨톤·건성, 쿠션은 21호나 가장 가까운 밝은 톤, 용량은 기본 / 그 외: 색상은 블랙 > 화이트";
+
+/** 신청 설정(옵션 고르는 기준·배송 요청사항·필수 동의 대행). '에이전트가 신청' 카드의 접는 영역 안에 들어간다. */
 export function TrialSettingsForm({
   settings,
   onSaved,
@@ -108,15 +112,20 @@ export function TrialSettingsForm({
 }) {
   const [applyConsent, setApplyConsent] = useState(settings.apply_consent ?? false);
   const [deliveryRequest, setDeliveryRequest] = useState(settings.delivery_request ?? DEFAULT_DELIVERY_REQUEST);
+  const [criteria, setCriteria] = useState(settings.option_criteria ?? "");
+  // 예전 서버(옵션 기준을 모름)에는 칸을 보이지 않는다
+  const criteriaSupported = settings.option_criteria !== undefined;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
 
-  useEffect(() => setSaved(false), [applyConsent, deliveryRequest]);
+  useEffect(() => setSaved(false), [applyConsent, deliveryRequest, criteria]);
 
+  const criteriaChanged = criteriaSupported && criteria.trim() !== (settings.option_criteria ?? "").trim();
   const changed =
     applyConsent !== (settings.apply_consent ?? false) ||
-    deliveryRequest.trim() !== (settings.delivery_request ?? DEFAULT_DELIVERY_REQUEST);
+    deliveryRequest.trim() !== (settings.delivery_request ?? DEFAULT_DELIVERY_REQUEST) ||
+    criteriaChanged;
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -128,7 +137,11 @@ export function TrialSettingsForm({
     setBusy(true);
     setError("");
     try {
-      const result = await trialApi.saveTrialSettings({ apply_consent: applyConsent, delivery_request: delivery });
+      const result = await trialApi.saveTrialSettings({
+        apply_consent: applyConsent,
+        delivery_request: delivery,
+        ...(criteriaChanged ? { option_criteria: criteria.trim() } : {}),
+      });
       onSaved({ ...settings, ...result });
       setSaved(true);
     } catch (e) {
@@ -142,7 +155,29 @@ export function TrialSettingsForm({
     <form onSubmit={submit} aria-label="신청 설정">
       <fieldset className={styles.ruleGroup} disabled={busy}>
         <legend className="sr-only">신청 설정</legend>
-        <label htmlFor="trial-delivery-request" style={{ marginTop: 0 }}>
+        {criteriaSupported && (
+          <>
+            <label htmlFor="trial-option-criteria" style={{ marginTop: 0 }}>
+              옵션 고르는 기준
+              <span className="hint">
+                AI가 상품마다 이 기준으로 옵션을 정해요. 딱 맞는 옵션이 없으면 가장 무난한 것을 골라 신청하고 이유를 남겨요. 종류별(의류·신발·화장품
+                등)로 사이즈·호수·색상 순서를 적으면 잘 골라요
+              </span>
+            </label>
+            <textarea
+              id="trial-option-criteria"
+              rows={4}
+              maxLength={OPTION_CRITERIA_MAX}
+              value={criteria}
+              placeholder={`예: ${OPTION_CRITERIA_EXAMPLE}`}
+              onChange={(e) => setCriteria(e.target.value)}
+            />
+            <p className="hint" style={{ margin: "2px 0 0" }}>
+              카드에 옵션을 직접 적은 상품은 적은 옵션이 먼저예요. {criteria.length}/{OPTION_CRITERIA_MAX}
+            </p>
+          </>
+        )}
+        <label htmlFor="trial-delivery-request" style={criteriaSupported ? undefined : { marginTop: 0 }}>
           배송 요청사항
           <span className="hint">신청 화면의 배송 요청 목록에서 이 문구와 같은 항목을 골라요. 없으면 멈춰요</span>
         </label>

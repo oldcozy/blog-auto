@@ -48,6 +48,12 @@ class TrialOut(BaseModel):
     post_id: int | None
     pick_id: int | None
     pick_reason: str
+    # 에이전트의 마지막 신청 결과. status: applied/already/failed/skipped/blocked/unknown(없으면 ""),
+    # detail: 옵션·동의·패널티·이유 요약, session: Aside 세션 id, at: 기록 시각(없으면 null)
+    last_result_status: str = ""
+    last_result_detail: str = ""
+    last_result_session: str = ""
+    last_result_at: datetime | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -56,7 +62,7 @@ class TrialOut(BaseModel):
     def days_left(self) -> int | None:
         return days_left(self.apply_end)
 
-    @field_serializer("apply_start", "apply_end", "announce_at", "applied_at", "created_at", "updated_at")
+    @field_serializer("apply_start", "apply_end", "announce_at", "applied_at", "last_result_at", "created_at", "updated_at")
     def _as_utc(self, value: datetime | None) -> str | None:
         return None if value is None else _utc(value).isoformat()
 
@@ -92,6 +98,13 @@ class ResultIn(BaseModel):
 class TrialSettingsIn(BaseModel):
     apply_consent: bool | None = None  # 에이전트 신청 시 필수 동의 대행
     delivery_request: str | None = Field(None, max_length=100)
+    # 옵션 고르는 기준(빈 문자열이면 없음). 앞뒤 공백만 지운다
+    option_criteria: str | None = Field(None, max_length=models.MAX_OPTION_CRITERIA)
+
+    @field_validator("option_criteria")
+    @classmethod
+    def _option_criteria(cls, value: str | None) -> str | None:
+        return None if value is None else value.strip()
 
     @field_validator("delivery_request")
     @classmethod
@@ -109,3 +122,4 @@ class TrialSettingsOut(BaseModel):
 
     apply_consent: bool
     delivery_request: str
+    option_criteria: str = ""

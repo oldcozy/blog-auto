@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 from sqlalchemy import select
 
+from app import users
 from app import insta_brand, models, routes
 from app.db import SessionLocal
 from app.main import app
@@ -98,8 +99,8 @@ def test_get_brand_defaults_when_no_row(client: TestClient):
         "caption_footer": "",
     }
     with SessionLocal() as session:
-        assert insta_brand.get_brand(session)["accent"] == "#F5BA28"
-        assert session.get(models.InstaBrand, 1) is None  # 읽기만으로 행을 만들지 않는다
+        assert insta_brand.get_brand(session, users.local_user(session).id)["accent"] == "#F5BA28"
+        assert session.query(models.InstaBrand).count() == 0  # 읽기만으로 행을 만들지 않는다
 
 
 def test_put_brand_saves_and_cleans(client: TestClient):
@@ -122,7 +123,7 @@ def test_put_brand_saves_and_cleans(client: TestClient):
     }
     assert client.get("/api/insta/brand").json() == saved
     with SessionLocal() as session:
-        assert insta_brand.get_brand(session) == saved
+        assert insta_brand.get_brand(session, users.local_user(session).id) == saved
     _put_brand(client)
 
 

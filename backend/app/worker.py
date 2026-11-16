@@ -80,7 +80,9 @@ def _with_all_photo_markers(body: str, photo_count: int) -> str:
 REFERENCE_TITLE_MAX = 200  # posts.reference_title 길이
 
 
-def _pick_reference(session, decor_style: str, current_title: str, log: dict) -> models.ReferenceStyle | None:
+def _pick_reference(
+    session, decor_style: str, current_title: str, log: dict, owner_id: int | None = None
+) -> models.ReferenceStyle | None:
     """컨셉이 참고 블로그(ref:<id> / ref:<id>,<id>,... / ref:auto)면 쓸 참고 글을 고른다.
     없으면 None(기본 꾸미기로 씀).
 
@@ -94,8 +96,10 @@ def _pick_reference(session, decor_style: str, current_title: str, log: dict) ->
     ref = None
     if len(ids) == 1:
         ref = session.get(models.ReferenceStyle, ids[0])
+        if ref is not None and ref.owner_id != owner_id:  # 참고 글은 계정별. 다른 사람 것은 쓰지 않는다
+            ref = None
     elif ids or spec == "auto":
-        pool = select(models.ReferenceStyle)
+        pool = select(models.ReferenceStyle).where(models.ReferenceStyle.owner_id == owner_id)
         if ids:
             pool = pool.where(models.ReferenceStyle.id.in_(ids))
         if current_title:
@@ -204,12 +208,19 @@ def process_post() -> bool:
             ratings=Ratings(post.rating_taste, post.rating_value, post.rating_mood, post.rating_access),
             extra_request=post.extra_request or "",
         )
-        ref = _pick_reference(session, post.decor_style, post.reference_title if post.revision_instruction else "", log)
+        ref = _pick_reference(
+            session, post.decor_style, post.reference_title if post.revision_instruction else "", log, post.owner_id
+        )
         memo.reference_skeleton = ref.skeleton if ref else ""
         ref_title = (ref.title if ref else "")[:REFERENCE_TITLE_MAX]
         # 얼굴 모자이크를 켠 사진은 모자이크 파일을 보낸다(앱의 다른 곳과 같은 사진)
         photo_paths = [images.display_path(photo) for photo in post.photos]
-        style_samples = list(session.scalars(select(models.StyleSample.body).order_by(models.StyleSample.id)))
+        # 문체 샘플은 글 주인의 것만(계정별)
+        style_samples = list(session.scalars(
+            select(models.StyleSample.body)
+            .where(models.StyleSample.owner_id == post.owner_id)
+            .order_by(models.StyleSample.id)
+        ))
         revision = (
             Revision(
                 instruction=post.revision_instruction,
@@ -406,7 +417,7 @@ def process_collection() -> bool:
             else:
                 logger.error("collect crashed", exc_info=failure, extra=log)
         else:
-            caption, hashtags = apply_brand(result.caption, result.hashtags, get_brand(session))
+            caption, hashtags = apply_brand(result.caption, result.hashtags, get_brand(session, collection.owner_id))
             collection.cards = result.cards
             collection.caption = caption
             collection.hashtags = hashtags

@@ -31,6 +31,55 @@ export function ddayLabel(daysLeft: number | null): { text: string; tone: "" | "
 const dateLabel = (iso: string | null) =>
   iso ? new Date(iso).toLocaleDateString("ko-KR", { month: "long", day: "numeric" }) : "";
 
+const timeLabel = (iso: string | null | undefined) =>
+  iso ? new Date(iso).toLocaleString("ko-KR", { month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit" }) : "";
+
+/** 마지막 신청 결과 종류(에이전트가 보고한 값). */
+const RESULT_LABEL: Record<string, string> = {
+  applied: "신청 완료",
+  already: "이미 신청돼 있었어요",
+  failed: "신청하지 못했어요",
+  skipped: "건너뛰었어요",
+  blocked: "접근 제한으로 멈췄어요",
+  unknown: "결과를 확인하지 못했어요",
+};
+const RESULT_OK = ["applied", "already"];
+
+/** 체험단 카드 아래 마지막 신청 결과 한두 줄. 신청함이면 옵션·동의·패널티 요약, 멈췄으면 이유. */
+function LastResult({ trial }: { trial: Trial }) {
+  const [open, setOpen] = useState(false);
+  const status = trial.last_result_status;
+  if (!status) return null;
+  const ok = RESULT_OK.includes(status);
+  const detail = (trial.last_result_detail ?? "").trim();
+  const session = (trial.last_result_session ?? "").trim();
+  const at = timeLabel(trial.last_result_at);
+  return (
+    <div className={`${styles.lastResult} ${ok ? styles.lastOk : styles.lastStop}`}>
+      <p className={styles.lastHead}>
+        <strong>{ok ? "신청함" : "멈춤"}</strong> · {RESULT_LABEL[status] ?? status}
+        {at && <span className={styles.lastMeta}> · {at}</span>}
+        {session && (
+          <span className={styles.lastMeta} title={`Aside 세션 ${session}`}>
+            {" "}
+            · 세션 {session.length > 10 ? `${session.slice(0, 10)}…` : session}
+          </span>
+        )}
+      </p>
+      {detail && (
+        <p className={open ? undefined : styles.lastDetail} style={open ? { margin: "2px 0 0", color: "var(--muted)" } : undefined}>
+          {ok ? detail : `이유: ${detail}`}
+        </p>
+      )}
+      {detail.length > 60 && (
+        <button type="button" className="link-btn" style={{ fontSize: 13 }} onClick={() => setOpen((v) => !v)}>
+          {open ? "접기" : "더 보기"}
+        </button>
+      )}
+    </div>
+  );
+}
+
 /** 신청 전 후보 상태(AI 후보 탭). */
 export const CANDIDATE_STATUSES: TrialStatus[] = ["new", "planned"];
 
@@ -47,13 +96,15 @@ type Props = {
   onError: (message: string) => void;
   /** 옵션 저장 요청을 알린다(신청 전에 저장이 끝나기를 기다리려고). */
   trackSave: (pending: Promise<unknown>) => void;
+  /** 옵션 고르는 기준이 있음: 옵션이 비어도 AI가 기준으로 정해 신청할 수 있다. */
+  hasCriteria?: boolean;
 };
 
 /**
  * 체험단 한 줄: 체크, 사진, 이름, 브랜드, 마감 D-day, AI가 고른 이유, 고를 옵션(고칠 수 있음), 메뉴(⋯), 상태별 결과 버튼.
  * 옵션은 칸을 벗어날 때 저장한다. 옵션이 비면 신청할 수 없다.
  */
-export function TrialCard({ trial, selectable, checked, onToggle, onChange, onRemove, onSkipped, onError, trackSave }: Props) {
+export function TrialCard({ trial, selectable, checked, onToggle, onChange, onRemove, onSkipped, onError, trackSave, hasCriteria = false }: Props) {
   const [options, setOptions] = useState(trial.options);
   const [savedAt, setSavedAt] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -138,7 +189,8 @@ export function TrialCard({ trial, selectable, checked, onToggle, onChange, onRe
   const status = trial.status;
   const candidate = CANDIDATE_STATUSES.includes(status);
   const optionsEditable = ["new", "planned", "failed", "skipped"].includes(status);
-  const missingOption = (candidate || status === "failed") && !options.trim();
+  const emptyOption = (candidate || status === "failed") && !options.trim();
+  const missingOption = emptyOption && !hasCriteria;
   const itemClass = [styles.item, !selectable && styles.noCheck, !showImage && styles.noImage, checked && styles.checked]
     .filter(Boolean)
     .join(" ");
@@ -231,7 +283,7 @@ export function TrialCard({ trial, selectable, checked, onToggle, onChange, onRe
         {optionsEditable ? (
           <div className={styles.optionField}>
             <label htmlFor={`trial-options-${trial.id}`} className={styles.optionLabel}>
-              <span>고를 옵션</span>
+              <span>고를 옵션{hasCriteria ? " (선택)" : ""}</span>
               {savedAt > 0 && !busy && <span className={styles.saved}>저장됨</span>}
             </label>
             <input
@@ -239,7 +291,7 @@ export function TrialCard({ trial, selectable, checked, onToggle, onChange, onRe
               type="text"
               value={options}
               maxLength={300}
-              placeholder="예: 사이즈 M, 없으면 L / 색상 블랙"
+              placeholder={hasCriteria ? "비우면 옵션 고르는 기준으로 AI가 골라요" : "예: 사이즈 M, 없으면 L / 색상 블랙"}
               onChange={(e) => {
                 setOptions(e.target.value);
                 setSavedAt(0);
@@ -253,11 +305,17 @@ export function TrialCard({ trial, selectable, checked, onToggle, onChange, onRe
         ) : (
           trial.options && <p className={styles.optionHint}>고른 옵션: {trial.options}</p>
         )}
+        {emptyOption && hasCriteria && <p className={styles.optionHint}>옵션: 기준으로 AI가 판단</p>}
         {missingOption && (
-          <p className={`${styles.reason} ${styles.reasonCheck}`}>⚠ 고를 옵션을 적어야 신청할 수 있어요. 원래 페이지에서 옵션을 확인해 주세요.</p>
+          <p className={`${styles.reason} ${styles.reasonCheck}`}>⚠ 고를 옵션을 적어야 신청할 수 있어요. 원래 페이지에서 옵션을 확인하거나, 신청 설정에 옵션 고르는 기준을 적어 주세요.</p>
         )}
 
-        {status === "failed" && trial.last_error && <p className={styles.errorText}>실패 이유: {trial.last_error}</p>}
+        <LastResult trial={trial} />
+
+        {/* 마지막 결과의 이유와 같으면 두 번 보이지 않는다 */}
+        {status === "failed" && trial.last_error && trial.last_error.trim() !== (trial.last_result_detail ?? "").trim() && (
+          <p className={styles.errorText}>실패 이유: {trial.last_error}</p>
+        )}
 
         {/* 상태별 결과 표시 버튼 */}
         {status === "applying" && !failing && (

@@ -1,29 +1,31 @@
-"""체험단 설정(trial_settings 한 줄, id=1). 행이 없으면 기본값으로 만든다."""
+"""체험단 설정(trial_settings, 계정마다 한 줄). 행이 없으면 기본값으로 만든다."""
 
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app import models
 
-SETTINGS_ID = 1
+
+def _find(session: Session, owner_id: int, lock: bool) -> models.TrialSettings | None:
+    query = select(models.TrialSettings).where(models.TrialSettings.owner_id == owner_id)
+    if lock:
+        query = query.with_for_update()
+    return session.scalars(query.execution_options(populate_existing=True)).first()
 
 
-def get_row(session: Session, lock: bool = False) -> models.TrialSettings:
-    """설정 행. 없으면 기본값으로 만든다(동시에 만들면 한쪽은 저장점으로 되돌리고 다시 읽는다). 커밋은 부르는 쪽이."""
-    row = session.get(models.TrialSettings, SETTINGS_ID, with_for_update=lock)
+def get_row(session: Session, owner_id: int, lock: bool = False) -> models.TrialSettings:
+    """그 계정의 설정 행. 없으면 기본값으로 만든다(동시에 만들면 한쪽은 저장점으로 되돌리고 다시 읽는다).
+    커밋은 부르는 쪽이."""
+    row = _find(session, owner_id, lock)
     if row is not None:
         return row
     try:
         with session.begin_nested():
-            session.add(
-                models.TrialSettings(
-                    id=SETTINGS_ID,
-                    recent_prompts=[],
-                )
-            )
+            session.add(models.TrialSettings(owner_id=owner_id, recent_prompts=[]))
     except IntegrityError:
         pass
-    row = session.get(models.TrialSettings, SETTINGS_ID, with_for_update=lock, populate_existing=True)
+    row = _find(session, owner_id, lock)
     assert row is not None
     return row
 

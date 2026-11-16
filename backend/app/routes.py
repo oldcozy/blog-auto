@@ -3,6 +3,7 @@ import shutil
 import os
 import tempfile
 from datetime import datetime, timedelta, timezone
+from typing import Literal
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
@@ -12,6 +13,7 @@ from sqlalchemy.orm import Session, selectinload
 from pydantic import BaseModel, Field
 
 from app import insta_brand, models, references, worker_state
+from app.auth import current_user
 from app.cards import STYLES as CARD_STYLES
 from app.cards import CardDeck, CardError, CardStore, render_cards, short_area
 from app.config import get_settings
@@ -59,12 +61,29 @@ def _upload_root() -> Path:
     return Path(settings.upload_dir)
 
 
-def _get_post(post_id: int, session: Session, *, lock: bool = False) -> models.Post:
-    """글을 읽는다. lock=True면 커밋까지 행을 잠가(Postgres) 워커가 그사이 대기 글을 집어가지 못하게 한다."""
+OTHERS_READ_ONLY = "다른 사람 글은 볼 수만 있어요"
+
+
+def _get_post(post_id: int, session: Session, user: models.User, *, lock: bool = False,
+              write: bool = True) -> models.Post:
+    """글을 읽는다. lock=True면 커밋까지 행을 잠가(Postgres) 워커가 그사이 대기 글을 집어가지 못하게 한다.
+
+    다른 사람 글은 보기(write=False)만 된다. 바꾸려 하면 403.
+    """
     post = session.get(models.Post, post_id, with_for_update=lock)
     if post is None:
         raise HTTPException(404, "글을 찾을 수 없습니다")
+    if write and post.owner_id != user.id:
+        raise HTTPException(403, OTHERS_READ_ONLY)
+    post.can_edit = post.owner_id == user.id  # PostOut.can_edit
     return post
+
+
+def _scope_filter(model, scope: str, user: models.User):
+    """목록 나누기: mine = 내 것, others = 다른 사람 것(주인 없는 옛 행 포함)."""
+    if scope == "others":
+        return (model.owner_id != user.id) | model.owner_id.is_(None)
+    return model.owner_id == user.id
 
 
 STATUS_LABELS = {
@@ -151,7 +170,7 @@ def _record_version(session: Session, post: models.Post, reason: str) -> None:
 
 
 @router.get("/status")
-def status(session: Session = Depends(get_session)) -> dict:
+def status(session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> dict:
     """화면에 보여줄 연결 상태와 워커 상태."""
     try:
         check_db()
@@ -189,7 +208,7 @@ def create_post(
     rating_value: int = Form(0, ge=0, le=5),
     rating_mood: int = Form(0, ge=0, le=5),
     rating_access: int = Form(0, ge=0, le=5),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session), user: models.User = Depends(current_user),
 ) -> models.Post:
     """사진과 메모를 받아 글을 만들고 초안 생성을 대기열에 넣는다.
 
@@ -216,6 +235,7 @@ def create_post(
     blur_flags = [flag.strip() == "1" for flag in blur_faces]
 
     post = models.Post(
+        owner_id=user.id,
         status=models.QUEUED,
         place=place.strip(),
         impression=impression.strip(),
@@ -276,21 +296,33 @@ def create_post(
 
 
 @router.get("/posts", response_model=list[PostOut])
-def list_posts(session: Session = Depends(get_session)) -> list[models.Post]:
-    # 사진을 글마다 따로 불러오지 않도록 한 번에 읽는다(N+1 방지)
-    query = select(models.Post).options(selectinload(models.Post.photos)).order_by(models.Post.id.desc())
-    return list(session.scalars(query))
+def list_posts(
+    scope: Literal["mine", "others"] = "mine",
+    session: Session = Depends(get_session), user: models.User = Depends(current_user),
+) -> list[models.Post]:
+    """글 목록. scope=mine(기본) 내 글, others 다른 사람 글(보기만, 응답의 owner·can_edit 참고)."""
+    # 사진·작성자를 글마다 따로 불러오지 않도록 한 번에 읽는다(N+1 방지)
+    query = (
+        select(models.Post)
+        .options(selectinload(models.Post.photos), selectinload(models.Post.owner))
+        .where(_scope_filter(models.Post, scope, user))
+        .order_by(models.Post.id.desc())
+    )
+    posts = list(session.scalars(query))
+    for post in posts:
+        post.can_edit = post.owner_id == user.id
+    return posts
 
 
 @router.get("/posts/{post_id}", response_model=PostOut)
-def get_post(post_id: int, session: Session = Depends(get_session)) -> models.Post:
-    return _get_post(post_id, session)
+def get_post(post_id: int, session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> models.Post:
+    return _get_post(post_id, session, user, write=False)
 
 
 @router.patch("/posts/{post_id}", response_model=PostOut)
-def update_post(post_id: int, changes: PostUpdate, session: Session = Depends(get_session)) -> models.Post:
+def update_post(post_id: int, changes: PostUpdate, session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> models.Post:
     """초안의 제목, 본문, 태그(와 기타 추가 요청)를 고친다. 저장하면 남아 있던 오류 문구(error)도 비운다."""
-    post = _get_post(post_id, session, lock=True)
+    post = _get_post(post_id, session, user, lock=True)
     _require_status(post, models.DRAFT, models.APPROVED)
     _check_not_stale(post, changes.base_updated_at)
     updates = {
@@ -312,9 +344,9 @@ def update_post(post_id: int, changes: PostUpdate, session: Session = Depends(ge
 
 
 @router.post("/posts/{post_id}/regenerate", response_model=PostOut)
-def regenerate(post_id: int, memo: MemoUpdate | None = None, session: Session = Depends(get_session)) -> models.Post:
+def regenerate(post_id: int, memo: MemoUpdate | None = None, session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> models.Post:
     """메모를 (선택적으로) 고친 뒤 초안을 다시 만든다. 기존 초안은 덮어쓴다."""
-    post = _get_post(post_id, session, lock=True)
+    post = _get_post(post_id, session, user, lock=True)
     _require_status(post, models.DRAFT, models.FAILED)
     if memo:
         _check_not_stale(post, memo.base_updated_at)
@@ -338,9 +370,9 @@ def _snapshot(post: models.Post) -> None:
 
 
 @router.post("/posts/{post_id}/revise", response_model=PostOut)
-def revise(post_id: int, request: RevisionIn, session: Session = Depends(get_session)) -> models.Post:
+def revise(post_id: int, request: RevisionIn, session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> models.Post:
     """수정 요청을 대기열에 넣는다. target이 있으면 본문의 그 부분만 고친다."""
-    post = _get_post(post_id, session, lock=True)
+    post = _get_post(post_id, session, user, lock=True)
     _require_status(post, models.DRAFT)
     _check_not_stale(post, request.base_updated_at)
     if request.target.strip() and request.target.strip() not in post.body:
@@ -357,9 +389,9 @@ def revise(post_id: int, request: RevisionIn, session: Session = Depends(get_ses
 
 
 @router.post("/posts/{post_id}/undo", response_model=PostOut)
-def undo(post_id: int, session: Session = Depends(get_session)) -> models.Post:
+def undo(post_id: int, session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> models.Post:
     """바로 앞 버전으로 되돌린다. 한 번 더 누르면 되돌리기 전으로 돌아간다(서로 바꾼다)."""
-    post = _get_post(post_id, session)
+    post = _get_post(post_id, session, user)
     _require_status(post, models.DRAFT)
     if not post.prev_body:
         raise HTTPException(409, "되돌릴 이전 버전이 없습니다")
@@ -378,9 +410,9 @@ def _get_version(post_id: int, version_id: int, session: Session) -> models.Post
 
 
 @router.get("/posts/{post_id}/versions", response_model=list[VersionSummary])
-def list_versions(post_id: int, session: Session = Depends(get_session)) -> list[models.PostVersion]:
+def list_versions(post_id: int, session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> list[models.PostVersion]:
     """이전 버전 목록(최신순)."""
-    _get_post(post_id, session)
+    _get_post(post_id, session, user, write=False)
     query = (
         select(models.PostVersion)
         .where(models.PostVersion.post_id == post_id)
@@ -390,17 +422,17 @@ def list_versions(post_id: int, session: Session = Depends(get_session)) -> list
 
 
 @router.get("/posts/{post_id}/versions/{version_id}", response_model=VersionOut)
-def get_version(post_id: int, version_id: int, session: Session = Depends(get_session)) -> models.PostVersion:
-    _get_post(post_id, session)
+def get_version(post_id: int, version_id: int, session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> models.PostVersion:
+    _get_post(post_id, session, user, write=False)
     return _get_version(post_id, version_id, session)
 
 
 @router.post("/posts/{post_id}/versions/{version_id}/restore", response_model=PostOut)
 def restore_version(
-    post_id: int, version_id: int, request: RestoreIn | None = None, session: Session = Depends(get_session)
+    post_id: int, version_id: int, request: RestoreIn | None = None, session: Session = Depends(get_session), user: models.User = Depends(current_user)
 ) -> models.Post:
     """이전 버전의 제목, 본문, 태그로 되돌린다. 지금 내용은 '되돌리기 전' 버전으로 남긴다."""
-    post = _get_post(post_id, session, lock=True)
+    post = _get_post(post_id, session, user, lock=True)
     _require_status(post, models.DRAFT)
     _check_not_stale(post, request.base_updated_at if request else None)
     version = _get_version(post_id, version_id, session)
@@ -416,8 +448,8 @@ def restore_version(
 
 
 @router.post("/posts/{post_id}/approve", response_model=PostOut)
-def approve(post_id: int, session: Session = Depends(get_session)) -> models.Post:
-    post = _get_post(post_id, session)
+def approve(post_id: int, session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> models.Post:
+    post = _get_post(post_id, session, user)
     _require_status(post, models.DRAFT)
     post.status = models.APPROVED
     session.commit()
@@ -426,9 +458,9 @@ def approve(post_id: int, session: Session = Depends(get_session)) -> models.Pos
 
 
 @router.post("/posts/{post_id}/unapprove", response_model=PostOut)
-def unapprove(post_id: int, session: Session = Depends(get_session)) -> models.Post:
+def unapprove(post_id: int, session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> models.Post:
     """승인을 취소하고 초안 상태로 되돌린다."""
-    post = _get_post(post_id, session)
+    post = _get_post(post_id, session, user)
     _require_status(post, models.APPROVED)
     post.status = models.DRAFT
     session.commit()
@@ -436,9 +468,9 @@ def unapprove(post_id: int, session: Session = Depends(get_session)) -> models.P
 
 
 @router.post("/posts/{post_id}/published", response_model=PostOut)
-def mark_published(post_id: int, session: Session = Depends(get_session)) -> models.Post:
+def mark_published(post_id: int, session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> models.Post:
     """네이버에 올린 뒤 사용자가 발행 완료로 표시한다."""
-    post = _get_post(post_id, session)
+    post = _get_post(post_id, session, user)
     _require_status(post, models.APPROVED)
     post.status = models.PUBLISHED
     session.commit()
@@ -447,9 +479,9 @@ def mark_published(post_id: int, session: Session = Depends(get_session)) -> mod
 
 
 @router.post("/posts/{post_id}/unpublish", response_model=PostOut)
-def unpublish(post_id: int, session: Session = Depends(get_session)) -> models.Post:
+def unpublish(post_id: int, session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> models.Post:
     """올림 완료 표시를 취소하고 승인 상태로 되돌린다(잘못 눌렀을 때, 다시 복사해 올릴 때)."""
-    post = _get_post(post_id, session)
+    post = _get_post(post_id, session, user)
     _require_status(post, models.PUBLISHED)
     post.status = models.APPROVED
     session.commit()
@@ -458,13 +490,13 @@ def unpublish(post_id: int, session: Session = Depends(get_session)) -> models.P
 
 
 @router.post("/posts/{post_id}/cancel", response_model=PostOut)
-def cancel(post_id: int, session: Session = Depends(get_session)) -> models.Post:
+def cancel(post_id: int, session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> models.Post:
     """대기 중이거나 작성 중인 글의 작성을 취소한다.
 
     이미 초안이 있으면(수정 요청, 다시 쓰기) 그 초안으로 돌아가고, 없으면 실패로 둔다.
     워커가 이미 쓰고 있어도 상태는 바로 바꾼다. 워커는 끝난 뒤 상태가 바뀐 것을 보고 결과를 버린다.
     """
-    post = _get_post(post_id, session, lock=True)
+    post = _get_post(post_id, session, user, lock=True)
     _require_status(post, models.QUEUED, models.GENERATING)
     post.status = models.DRAFT if post.body.strip() else models.FAILED
     post.error = CANCELLED_MESSAGE
@@ -479,12 +511,12 @@ def cancel(post_id: int, session: Session = Depends(get_session)) -> models.Post
 
 
 @router.delete("/posts/{post_id}", status_code=204)
-def delete_post(post_id: int, session: Session = Depends(get_session)) -> None:
+def delete_post(post_id: int, session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> None:
     """글과 사진을 지운다. 작성 중인 글은 먼저 작성을 취소해야 한다.
 
     대기 중인 글은 지울 수 있다. 행을 잠근 채 상태를 확인하므로 워커가 그사이 집어가지 못한다.
     """
-    post = _get_post(post_id, session, lock=True)
+    post = _get_post(post_id, session, user, lock=True)
     _require_status(post, models.QUEUED, models.DRAFT, models.FAILED, models.APPROVED, models.PUBLISHED)
     session.delete(post)
     session.commit()
@@ -492,28 +524,30 @@ def delete_post(post_id: int, session: Session = Depends(get_session)) -> None:
 
 
 @router.get("/style-samples", response_model=list[StyleSampleOut])
-def list_style_samples(session: Session = Depends(get_session)) -> list[models.StyleSample]:
-    return list(session.scalars(select(models.StyleSample).order_by(models.StyleSample.id)))
+def list_style_samples(session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> list[models.StyleSample]:
+    return list(session.scalars(
+        select(models.StyleSample).where(models.StyleSample.owner_id == user.id).order_by(models.StyleSample.id)
+    ))
 
 
 @router.post("/style-samples", status_code=201, response_model=StyleSampleOut)
-def create_style_sample(sample: StyleSampleIn, session: Session = Depends(get_session)) -> models.StyleSample:
+def create_style_sample(sample: StyleSampleIn, session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> models.StyleSample:
     """사용자가 직접 쓴 글을 문체 샘플로 저장한다. 이후 만드는 초안부터 반영된다."""
     if len(sample.body) < MIN_STYLE_SAMPLE_CHARS:
         raise HTTPException(400, f"말투를 알 수 있도록 {MIN_STYLE_SAMPLE_CHARS}자 이상 넣어 주세요")
-    count = len(session.scalars(select(models.StyleSample.id)).all())
+    count = len(session.scalars(select(models.StyleSample.id).where(models.StyleSample.owner_id == user.id)).all())
     if count >= MAX_STYLE_SAMPLES:
         raise HTTPException(400, f"문체 샘플은 {MAX_STYLE_SAMPLES}편까지 저장할 수 있습니다. 하나를 지운 뒤 추가하세요")
-    row = models.StyleSample(title=sample.title, body=sample.body)
+    row = models.StyleSample(owner_id=user.id, title=sample.title, body=sample.body)
     session.add(row)
     session.commit()
     return row
 
 
 @router.delete("/style-samples/{sample_id}", status_code=204)
-def delete_style_sample(sample_id: int, session: Session = Depends(get_session)) -> None:
+def delete_style_sample(sample_id: int, session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> None:
     row = session.get(models.StyleSample, sample_id)
-    if row is None:
+    if row is None or row.owner_id != user.id:
         raise HTTPException(404, "문체 샘플을 찾을 수 없습니다")
     session.delete(row)
     session.commit()
@@ -523,14 +557,18 @@ MAX_REFERENCES = 10
 
 
 @router.get("/references", response_model=list[ReferenceOut])
-def list_references(session: Session = Depends(get_session)) -> list[models.ReferenceStyle]:
-    return list(session.scalars(select(models.ReferenceStyle).order_by(models.ReferenceStyle.id)))
+def list_references(session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> list[models.ReferenceStyle]:
+    return list(session.scalars(
+        select(models.ReferenceStyle).where(models.ReferenceStyle.owner_id == user.id).order_by(models.ReferenceStyle.id)
+    ))
 
 
 @router.post("/references", status_code=201, response_model=ReferenceOut)
-def create_reference(data: ReferenceIn, session: Session = Depends(get_session)) -> models.ReferenceStyle:
+def create_reference(data: ReferenceIn, session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> models.ReferenceStyle:
     """공개 네이버 블로그 글을 읽어 구성 뼈대만 저장한다(문장은 저장하지 않음)."""
-    count = len(session.scalars(select(models.ReferenceStyle.id)).all())
+    count = len(session.scalars(
+        select(models.ReferenceStyle.id).where(models.ReferenceStyle.owner_id == user.id)
+    ).all())
     if count >= MAX_REFERENCES:
         raise HTTPException(400, f"참고 블로그는 {MAX_REFERENCES}개까지 등록할 수 있습니다")
     try:
@@ -539,9 +577,11 @@ def create_reference(data: ReferenceIn, session: Session = Depends(get_session))
         raise HTTPException(400, str(exc))
     if len(ref.url) > 300:  # reference_styles.url 길이
         raise HTTPException(400, "글 주소가 너무 깁니다. 다른 글 주소를 넣어 주세요")
-    if session.scalars(select(models.ReferenceStyle).where(models.ReferenceStyle.url == ref.url)).first():
+    if session.scalars(select(models.ReferenceStyle).where(
+        models.ReferenceStyle.owner_id == user.id, models.ReferenceStyle.url == ref.url
+    )).first():
         raise HTTPException(409, "이미 등록한 글입니다")
-    item = models.ReferenceStyle(url=ref.url, title=ref.title[:200], skeleton=ref.skeleton)
+    item = models.ReferenceStyle(owner_id=user.id, url=ref.url, title=ref.title[:200], skeleton=ref.skeleton)
     session.add(item)
     session.commit()
     logger.info("reference added", extra={"stage": "reference"})
@@ -549,16 +589,17 @@ def create_reference(data: ReferenceIn, session: Session = Depends(get_session))
 
 
 @router.delete("/references/{reference_id}", status_code=204)
-def delete_reference(reference_id: int, session: Session = Depends(get_session)) -> None:
+def delete_reference(reference_id: int, session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> None:
     item = session.get(models.ReferenceStyle, reference_id)
-    if item is None:
+    if item is None or item.owner_id != user.id:
         raise HTTPException(404, "참고 블로그를 찾을 수 없습니다")
     session.delete(item)
     session.commit()
 
 
 @router.get("/photos/{photo_id}")
-def get_photo(photo_id: int, session: Session = Depends(get_session)) -> FileResponse:
+def get_photo(photo_id: int, session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> FileResponse:
+    # 다른 사람 글의 사진도 볼 수 있다(보기만). 모자이크 켠 사진은 모자이크 파일을 준다
     photo = session.get(models.Photo, photo_id)
     if photo is None:
         raise HTTPException(404, "사진을 찾을 수 없습니다")
@@ -586,13 +627,13 @@ def _photo_file(photo: models.Photo, session: Session) -> Path:
 
 @router.patch("/posts/{post_id}/photos/{photo_id}", response_model=PhotoOut)
 def update_photo(
-    post_id: int, photo_id: int, changes: PhotoUpdate, session: Session = Depends(get_session)
+    post_id: int, photo_id: int, changes: PhotoUpdate, session: Session = Depends(get_session), user: models.User = Depends(current_user)
 ) -> models.Photo:
     """사진 하나의 얼굴 모자이크를 켜고 끈다. 켜면 그때 모자이크 파일을 만든다(이미 있으면 재사용).
 
     끄면 원본을 쓰고 모자이크 파일은 남겨 둔다(다시 켤 때 재사용).
     """
-    post = _get_post(post_id, session)
+    post = _get_post(post_id, session, user)
     photo = session.get(models.Photo, photo_id)
     if photo is None or photo.post_id != post.id:
         raise HTTPException(404, "사진을 찾을 수 없습니다")
@@ -635,8 +676,8 @@ def cover_styles() -> list[dict]:
 
 
 @router.post("/posts/{post_id}/cover")
-def make_cover(post_id: int, body: CoverRequest, session: Session = Depends(get_session)) -> dict:
-    post = _get_post(post_id, session)
+def make_cover(post_id: int, body: CoverRequest, session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> dict:
+    post = _get_post(post_id, session, user)
     photos = {photo.id: photo for photo in post.photos}
     ids = body.photo_ids or [photo.id for photo in post.photos[:4]]
     if not ids:
@@ -682,8 +723,8 @@ def make_cover(post_id: int, body: CoverRequest, session: Session = Depends(get_
 
 
 @router.get("/posts/{post_id}/cover")
-def get_cover(post_id: int, session: Session = Depends(get_session)) -> FileResponse:
-    _get_post(post_id, session)
+def get_cover(post_id: int, session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> FileResponse:
+    _get_post(post_id, session, user, write=False)
     path = _upload_root() / str(post_id) / "cover.jpg"
     if not path.is_file():
         raise HTTPException(404, "아직 대표 이미지가 없습니다. 먼저 만들어 주세요.")
@@ -713,18 +754,21 @@ def _collection_query():
     )
 
 
-def _get_collection(collection_id: int, session: Session, *, lock: bool = False) -> models.Collection:
-    """모음을 읽는다. lock=True면 커밋까지 행을 잠근다(_get_post와 같은 이유)."""
+def _get_collection(collection_id: int, session: Session, user: models.User, *, lock: bool = False,
+                    write: bool = True) -> models.Collection:
+    """모음을 읽는다. lock=True면 커밋까지 행을 잠근다(_get_post와 같은 이유). 다른 사람 것은 보기(write=False)만."""
     collection = session.get(models.Collection, collection_id, with_for_update=lock)
     if collection is None:
         raise HTTPException(404, "모음을 찾을 수 없습니다")
+    if write and collection.owner_id != user.id:
+        raise HTTPException(403, "다른 사람 카드뉴스는 볼 수만 있어요")
     return collection
 
 
-def _collection_out(session: Session, collection_id: int) -> CollectionOut:
+def _collection_out(session: Session, collection_id: int, user: models.User) -> CollectionOut:
     session.expire_all()  # 커밋 뒤 항목, 글, 사진을 새로 읽는다
     collection = session.scalars(_collection_query().where(models.Collection.id == collection_id)).one()
-    return CollectionOut.from_model(collection, _card_count(collection_id))
+    return CollectionOut.from_model(collection, _card_count(collection_id), user.id)
 
 
 def _post_name(post: models.Post) -> str:
@@ -736,7 +780,7 @@ def _collection_log(collection_id: int, stage: str) -> dict:
 
 
 @router.post("/collections", status_code=201, response_model=CollectionOut)
-def create_collection(data: CollectionCreate, session: Session = Depends(get_session)) -> CollectionOut:
+def create_collection(data: CollectionCreate, session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> CollectionOut:
     """글 여러 개(1~8개, 이 순서대로)를 묶어 모음을 만들고 문구 생성을 대기열에 넣는다."""
     if len(set(data.post_ids)) != len(data.post_ids):
         raise HTTPException(422, "같은 글을 두 번 넣을 수 없습니다")
@@ -750,13 +794,15 @@ def create_collection(data: CollectionCreate, session: Session = Depends(get_ses
         post = posts.get(post_id)
         if post is None:
             raise HTTPException(422, f"{post_id}번 글을 찾을 수 없습니다. 목록을 새로고침해 주세요")
+        if post.owner_id != user.id:
+            raise HTTPException(403, f"{post_id}번 글은 다른 사람 글이라 카드뉴스에 넣을 수 없어요")
         if not post.photos:
             raise HTTPException(400, f"{post_id}번 글에 사진이 없어 카드를 만들 수 없습니다")
         if not _post_name(post):
             raise HTTPException(400, f"{post_id}번 글에 가게 이름이나 장소가 없어요. 글에서 먼저 적어 주세요")
     # 회차: 브랜드 행을 잠그고 받아 가므로 동시에 만들어도 번호가 겹치지 않는다(모음 생성과 같은 트랜잭션)
-    issue = insta_brand.take_issue(session)
-    collection = models.Collection(title=data.title, status=models.QUEUED, issue=issue)
+    issue = insta_brand.take_issue(session, user.id)
+    collection = models.Collection(owner_id=user.id, title=data.title, status=models.QUEUED, issue=issue)
     collection.items = [
         models.CollectionItem(post_id=post_id, position=position)
         for position, post_id in enumerate(data.post_ids, start=1)
@@ -764,27 +810,34 @@ def create_collection(data: CollectionCreate, session: Session = Depends(get_ses
     session.add(collection)
     session.commit()
     logger.info("collection created", extra=_collection_log(collection.id, "upload"))
-    return _collection_out(session, collection.id)
+    return _collection_out(session, collection.id, user)
 
 
 @router.get("/collections", response_model=list[CollectionOut])
-def list_collections(session: Session = Depends(get_session)) -> list[CollectionOut]:
-    query = _collection_query().order_by(models.Collection.id.desc())
-    return [CollectionOut.from_model(c, _card_count(c.id)) for c in session.scalars(query)]
+def list_collections(
+    scope: Literal["mine", "others"] = "mine",
+    session: Session = Depends(get_session), user: models.User = Depends(current_user),
+) -> list[CollectionOut]:
+    """카드뉴스 목록. scope=mine(기본) 내 것, others 다른 사람 것(보기만)."""
+    query = (
+        _collection_query().options(selectinload(models.Collection.owner))
+        .where(_scope_filter(models.Collection, scope, user)).order_by(models.Collection.id.desc())
+    )
+    return [CollectionOut.from_model(c, _card_count(c.id), user.id) for c in session.scalars(query)]
 
 
 @router.get("/collections/{collection_id}", response_model=CollectionOut)
-def get_collection(collection_id: int, session: Session = Depends(get_session)) -> CollectionOut:
-    _get_collection(collection_id, session)
-    return _collection_out(session, collection_id)
+def get_collection(collection_id: int, session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> CollectionOut:
+    _get_collection(collection_id, session, user, write=False)
+    return _collection_out(session, collection_id, user)
 
 
 @router.patch("/collections/{collection_id}", response_model=CollectionOut)
 def update_collection(
-    collection_id: int, changes: CollectionUpdate, session: Session = Depends(get_session)
+    collection_id: int, changes: CollectionUpdate, session: Session = Depends(get_session), user: models.User = Depends(current_user)
 ) -> CollectionOut:
     """주제, 카드 문구, 캡션, 해시태그, 가게 순서와 카드 사진을 고친다(초안에서만)."""
-    collection = _get_collection(collection_id, session, lock=True)
+    collection = _get_collection(collection_id, session, user, lock=True)
     _require_status(collection, models.DRAFT)
     _check_not_stale(collection, changes.base_updated_at)
     items = {item.post_id: item for item in collection.items}
@@ -837,15 +890,15 @@ def update_collection(
     # 항목(순서, 사진)만 바뀌어도 모음의 updated_at이 바뀌어야 덮어쓰기 방지가 동작한다
     collection.updated_at = datetime.now(timezone.utc)
     session.commit()
-    return _collection_out(session, collection_id)
+    return _collection_out(session, collection_id, user)
 
 
 @router.post("/collections/{collection_id}/regenerate", response_model=CollectionOut)
 def regenerate_collection(
-    collection_id: int, request: CollectionRegenerateIn | None = None, session: Session = Depends(get_session)
+    collection_id: int, request: CollectionRegenerateIn | None = None, session: Session = Depends(get_session), user: models.User = Depends(current_user)
 ) -> CollectionOut:
     """카드 문구와 캡션을 다시 만든다(초안이나 실패에서). 기존 문구는 워커가 덮어쓴다."""
-    collection = _get_collection(collection_id, session, lock=True)
+    collection = _get_collection(collection_id, session, user, lock=True)
     _require_status(collection, models.DRAFT, models.FAILED)
     _check_not_stale(collection, request.base_updated_at if request else None)
     if not collection.items:
@@ -854,55 +907,55 @@ def regenerate_collection(
     collection.error = ""
     session.commit()
     logger.info("collection queued", extra=_collection_log(collection_id, "regenerate"))
-    return _collection_out(session, collection_id)
+    return _collection_out(session, collection_id, user)
 
 
 @router.post("/collections/{collection_id}/cancel", response_model=CollectionOut)
-def cancel_collection(collection_id: int, session: Session = Depends(get_session)) -> CollectionOut:
+def cancel_collection(collection_id: int, session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> CollectionOut:
     """대기 중이거나 작성 중인 모음의 작성을 취소한다. 문구가 이미 있으면 초안으로, 없으면 실패로 둔다.
 
     워커가 이미 쓰고 있어도 상태는 바로 바꾼다(글 취소와 같은 규칙).
     """
-    collection = _get_collection(collection_id, session, lock=True)
+    collection = _get_collection(collection_id, session, user, lock=True)
     _require_status(collection, models.QUEUED, models.GENERATING)
     collection.status = models.DRAFT if collection.cards else models.FAILED
     collection.error = CANCELLED_MESSAGE
     session.commit()
     logger.info("collection cancelled", extra=_collection_log(collection_id, "cancel"))
-    return _collection_out(session, collection_id)
+    return _collection_out(session, collection_id, user)
 
 
 NO_CARDS_MESSAGE = "카드를 먼저 만들어 주세요"
 
 
 @router.post("/collections/{collection_id}/publish", response_model=CollectionOut)
-def publish_collection(collection_id: int, session: Session = Depends(get_session)) -> CollectionOut:
+def publish_collection(collection_id: int, session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> CollectionOut:
     """인스타에 올린 뒤 사용자가 올림 완료로 표시한다. 카드 이미지가 있는 초안에서만. 이후에는 고치지 못한다."""
-    collection = _get_collection(collection_id, session, lock=True)
+    collection = _get_collection(collection_id, session, user, lock=True)
     _require_status(collection, models.DRAFT)
     if _card_count(collection_id) == 0:
         raise HTTPException(409, NO_CARDS_MESSAGE)
     collection.status = models.PUBLISHED
     session.commit()
     logger.info("collection published", extra=_collection_log(collection_id, "publish"))
-    return _collection_out(session, collection_id)
+    return _collection_out(session, collection_id, user)
 
 
 @router.post("/collections/{collection_id}/unpublish", response_model=CollectionOut)
-def unpublish_collection(collection_id: int, session: Session = Depends(get_session)) -> CollectionOut:
+def unpublish_collection(collection_id: int, session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> CollectionOut:
     """올림 완료 표시를 취소하고 초안으로 되돌린다(잘못 눌렀을 때, 고쳐서 다시 올릴 때)."""
-    collection = _get_collection(collection_id, session, lock=True)
+    collection = _get_collection(collection_id, session, user, lock=True)
     _require_status(collection, models.PUBLISHED)
     collection.status = models.DRAFT
     session.commit()
     logger.info("collection unpublished", extra=_collection_log(collection_id, "publish"))
-    return _collection_out(session, collection_id)
+    return _collection_out(session, collection_id, user)
 
 
 @router.delete("/collections/{collection_id}", status_code=204)
-def delete_collection(collection_id: int, session: Session = Depends(get_session)) -> None:
+def delete_collection(collection_id: int, session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> None:
     """모음과 카드 이미지를 지운다. 묶인 글은 그대로 둔다. 작성 중이면 먼저 취소해야 한다."""
-    collection = _get_collection(collection_id, session, lock=True)
+    collection = _get_collection(collection_id, session, user, lock=True)
     _require_status(collection, models.QUEUED, models.DRAFT, models.FAILED, models.PUBLISHED)
     session.delete(collection)
     session.commit()
@@ -999,14 +1052,14 @@ def _write_atomic(path: Path, data: bytes) -> None:
 
 @router.post("/collections/{collection_id}/render")
 def render_collection_cards(
-    collection_id: int, body: CardRenderIn | None = None, session: Session = Depends(get_session)
+    collection_id: int, body: CardRenderIn | None = None, session: Session = Depends(get_session), user: models.User = Depends(current_user)
 ) -> dict:
     """카드 이미지(표지, 가게마다 1장, 마무리)를 만들어 collections/{id}/card-{index}.jpg로 저장한다(초안에서만)."""
     body = body or CardRenderIn()
-    collection = _get_collection(collection_id, session)
+    collection = _get_collection(collection_id, session, user)
     _require_status(collection, models.DRAFT)
     collection = session.scalars(_collection_query().where(models.Collection.id == collection_id)).one()
-    brand = insta_brand.get_brand(session)
+    brand = insta_brand.get_brand(session, user.id)
     # 스타일을 보내지 않으면 브랜드 기본 스타일(그 스타일이 없어졌으면 랜덤). "random"이면 랜덤
     style = body.style or brand["default_style"]
     if style != COVER_RANDOM and style not in CARD_STYLES and not body.style:
@@ -1047,8 +1100,8 @@ def render_collection_cards(
 
 
 @router.get("/collections/{collection_id}/cards/{index}")
-def get_card(collection_id: int, index: int, session: Session = Depends(get_session)) -> FileResponse:
-    _get_collection(collection_id, session)
+def get_card(collection_id: int, index: int, session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> FileResponse:
+    _get_collection(collection_id, session, user, write=False)
     path = _collection_dir(collection_id) / f"card-{index}.jpg"
     if index < 0 or not path.is_file():
         raise HTTPException(404, "카드 이미지가 없습니다. 먼저 카드를 만들어 주세요.")
@@ -1059,15 +1112,15 @@ def get_card(collection_id: int, index: int, session: Session = Depends(get_sess
 
 
 @router.get("/insta/brand", response_model=InstaBrandOut)
-def get_insta_brand(session: Session = Depends(get_session)) -> InstaBrandOut:
+def get_insta_brand(session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> InstaBrandOut:
     """브랜드 설정(계정 이름, 포인트 색, 기본 카드 스타일, 다음 회차, 고정 해시태그, 캡션 끝 문구). 없으면 기본값."""
-    return InstaBrandOut(**insta_brand.get_brand(session))
+    return InstaBrandOut(**insta_brand.get_brand(session, user.id))
 
 
 @router.put("/insta/brand", response_model=InstaBrandOut)
-def put_insta_brand(data: InstaBrandIn, session: Session = Depends(get_session)) -> InstaBrandOut:
+def put_insta_brand(data: InstaBrandIn, session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> InstaBrandOut:
     """브랜드 설정 전체를 저장한다(부분 수정 아님)."""
-    saved = insta_brand.save_brand(session, data.model_dump())
+    saved = insta_brand.save_brand(session, user.id, data.model_dump())
     session.commit()
     logger.info("insta brand saved", extra={"job_id": "insta-brand", "stage": "settings"})
     return InstaBrandOut(**saved)

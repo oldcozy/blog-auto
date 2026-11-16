@@ -6,6 +6,10 @@
 서버는 무신사에 직접 접속하지 않는다. 연결기가 Aside로 훑고 고른 결과(번호·이름·이유·옵션)만 받아 후보로 저장한다.
 이미 신청했거나 선정 이후인 것, 사용자가 후보에서 뺀 것(관심 없음)은 ① 작업을 줄 때 제외 번호로 넘기고
 ② 결과를 받을 때 한 번 더 거른다. ③ 신청 단계의 "이미 신청" 처리는 executions.py 그대로다.
+
+계정별(docs/tasks/accounts.md): 고르기 작업·후보·제외 번호·최근 취향 문구는 작업 주인 기준이다. 계정마다 진행 중 작업은 하나,
+연결기는 한 번에 하나만 맡는다(먼저 만든 것부터). claim 응답의 aside_profile은 작업 주인의 Aside 프로필이고,
+주인에게 프로필이 없으면 실행하지 않고 실패로 닫는다.
 """
 
 import hmac
@@ -18,14 +22,15 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import or_, select, update
+from sqlalchemy import exists, or_, select, update
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from app import models
+from app.auth import current_user
 from app.db import get_session
 from app.trials import settings as trial_settings
-from app.trials.executions import authenticate_agent, enabled, now, online
+from app.trials.executions import NO_PROFILE, authenticate_agent, enabled, now, online, owner_profile
 from app.trials.schemas import KST, _utc
 
 logger = logging.getLogger("app")
@@ -46,7 +51,7 @@ EXCLUDED_STATUSES = (
 )
 ACTIVE = ("queued", "running")
 MAX_PROMPT_CHARS = 2000
-MAX_COUNT = 100
+MAX_COUNT = 150  # 한 번에 고를 후보 수 상한(2026-11-16 사용자 결정)
 MAX_CANDIDATES_IN = 300
 # 지시문에 넣는 제외 번호 수 상한(Windows 명령줄 길이). 넘으면 최근 것부터
 MAX_HINT_IDS = 1500
@@ -117,11 +122,11 @@ def output(pick: models.TrialPick) -> dict:
     }
 
 
-def known_event_ids(session: Session) -> list[str]:
-    """지시문에 넣을 제외 번호: 이미 신청·선정 이후·관심 없음과, 이미 후보 목록에 있는 무신사 체험단(최근 것부터)."""
+def known_event_ids(session: Session, owner_id: int | None) -> list[str]:
+    """지시문에 넣을 제외 번호(그 계정 것만): 이미 신청·선정 이후·관심 없음과, 이미 후보 목록에 있는 무신사 체험단(최근 것부터)."""
     rows = session.execute(
         select(models.Trial.source_key, models.Trial.status)
-        .where(models.Trial.source == models.TRIAL_SOURCE_MUSINSA)
+        .where(models.Trial.owner_id == owner_id, models.Trial.source == models.TRIAL_SOURCE_MUSINSA)
         .order_by(models.Trial.id.desc())
     ).all()
     # 제외 상태가 잘리지 않게 먼저 넣는다
@@ -145,9 +150,10 @@ def expire_stale(session: Session) -> None:
         session.commit()
 
 
-def _get(session: Session, pick_id: int) -> models.TrialPick:
+def _get(session: Session, pick_id: int, user: models.User | None = None) -> models.TrialPick:
+    """user가 주어지면(화면용) 내 작업만. 다른 사람 것은 404."""
     pick = session.get(models.TrialPick, pick_id, with_for_update=True)
-    if pick is None:
+    if pick is None or (user is not None and pick.owner_id != user.id):
         raise HTTPException(404, "고르기 작업을 찾지 못했어요")
     return pick
 
@@ -175,16 +181,21 @@ class PickIn(BaseModel):
 
 
 @router.post("", status_code=201)
-def create_pick(data: PickIn, session: Session = Depends(get_session)) -> dict:
+def create_pick(data: PickIn, session: Session = Depends(get_session),
+                user: models.User = Depends(current_user)) -> dict:
     expire_stale(session)
-    if session.scalars(select(models.TrialPick.id).where(models.TrialPick.active_slot == 1)).first():
+    if session.scalars(select(models.TrialPick.id).where(
+        models.TrialPick.owner_id == user.id, models.TrialPick.active_slot == 1,
+    )).first():
         raise HTTPException(409, "이미 고르는 중이에요. 끝나거나 중단한 뒤 다시 눌러 주세요")
+    if not user.aside_profile:
+        raise HTTPException(409, NO_PROFILE)
     if not online(session):
         raise HTTPException(503, "PC 실행기가 연결되지 않았어요. PC에서 실행기를 먼저 켜 주세요")
-    pick = models.TrialPick(prompt=data.prompt, max_count=data.max_count, status="queued", active_slot=1,
-                            message="PC 실행기에 전달하는 중이에요", result={})
+    pick = models.TrialPick(owner_id=user.id, prompt=data.prompt, max_count=data.max_count, status="queued",
+                            active_slot=1, message="PC 실행기에 전달하는 중이에요", result={})
     session.add(pick)
-    trial_settings.remember_prompt(trial_settings.get_row(session, lock=True), data.prompt)
+    trial_settings.remember_prompt(trial_settings.get_row(session, user.id, lock=True), data.prompt)
     try:
         session.commit()
     except IntegrityError:
@@ -195,19 +206,21 @@ def create_pick(data: PickIn, session: Session = Depends(get_session)) -> dict:
 
 
 @router.get("/current")
-def current_pick(session: Session = Depends(get_session)) -> dict:
+def current_pick(session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> dict:
     expire_stale(session)
-    pick = session.scalars(select(models.TrialPick).order_by(models.TrialPick.id.desc())).first()
-    row = trial_settings.get_row(session)
+    pick = session.scalars(select(models.TrialPick).where(models.TrialPick.owner_id == user.id)
+                           .order_by(models.TrialPick.id.desc())).first()
+    row = trial_settings.get_row(session, user.id)
     session.commit()
     recent = [p for p in (row.recent_prompts or []) if isinstance(p, str)]
     return {"enabled": enabled(), "connected": online(session), "pick": output(pick) if pick else None,
-            "recent_prompts": recent, "max_count": MAX_COUNT}
+            "recent_prompts": recent, "max_count": MAX_COUNT, "has_aside_profile": bool(user.aside_profile)}
 
 
 @router.post("/{pick_id}/cancel")
-def cancel_pick(pick_id: int, session: Session = Depends(get_session)) -> dict:
-    pick = _get(session, pick_id)
+def cancel_pick(pick_id: int, session: Session = Depends(get_session),
+                user: models.User = Depends(current_user)) -> dict:
+    pick = _get(session, pick_id, user)
     if pick.status in ACTIVE:
         running = pick.status == "running"
         pick.status, pick.active_slot = "cancelled", None
@@ -241,25 +254,40 @@ def claim_pick(session: Session = Depends(get_session)) -> dict:
     expire_stale(session)
     if not online(session):
         raise HTTPException(409, "새 PC 실행기의 연결을 먼저 확인해 주세요")
-    pick = session.scalars(select(models.TrialPick).where(
-        models.TrialPick.active_slot == 1, models.TrialPick.status == "queued",
-    )).first()
-    if pick is None:
-        return {"pick": None}
+    # Aside 한 대: 이미 훑는 작업이 있으면 주지 않는다. 대기 작업은 먼저 만든 것부터
+    other = aliased(models.TrialPick)
+    busy = exists().where(other.status == "running")
+    while True:
+        if session.scalar(select(busy)):
+            return {"pick": None}
+        pick = session.scalars(select(models.TrialPick).where(
+            models.TrialPick.active_slot == 1, models.TrialPick.status == "queued",
+        ).order_by(models.TrialPick.id)).first()
+        if pick is None:
+            return {"pick": None}
+        profile = owner_profile(session, pick.owner_id)
+        if profile:
+            break
+        pick.status, pick.active_slot = "failed", None
+        pick.message = "고르지 못했어요: " + NO_PROFILE
+        session.commit()
+        logger.warning("trial pick without aside profile", extra={"job_id": f"pick-{pick.id}", "stage": "pick_claim"})
     token = secrets.token_hex(32)
     # 조건부 UPDATE로 두 실행기가 같은 작업을 맡지 못하게 한다.
     changed = session.execute(update(models.TrialPick).where(
-        models.TrialPick.id == pick.id, models.TrialPick.status == "queued",
+        models.TrialPick.id == pick.id, models.TrialPick.status == "queued", ~busy,
     ).values(status="running", claim_token=token, claimed_at=now(), updated_at=now(),
-             message="Aside가 체험단 목록을 훑고 있어요"))
+             message="Aside가 체험단 목록을 훑고 있어요").execution_options(synchronize_session=False))
     session.commit()
     if not changed.rowcount:
         return {"pick": None}
     session.refresh(pick)
     logger.info("trial pick claimed", extra={"job_id": f"pick-{pick.id}", "stage": "pick_claim"})
+    criteria = (trial_settings.get_row(session, pick.owner_id).option_criteria or "").strip()
+    session.commit()
     return {"pick": {"id": pick.id, "prompt": pick.prompt, "max_count": pick.max_count, "list_url": LIST_URL,
-                     "exclude_event_ids": known_event_ids(session)},
-            "claim_token": token}
+                     "exclude_event_ids": known_event_ids(session, pick.owner_id), "option_criteria": criteria},
+            "claim_token": token, "aside_profile": profile}
 
 
 @agent_router.post("/{pick_id}/check", dependencies=[Depends(authenticate_agent)])
@@ -309,7 +337,7 @@ def ingest(session: Session, pick: models.TrialPick, candidates: list[Any]) -> d
         reason = _one_line(raw.get("reason"), 500)
         option = _one_line(raw.get("option"), 300)
         deadline = _deadline(raw.get("deadline"))
-        trial = session.scalars(select(models.Trial).where(or_(
+        trial = session.scalars(select(models.Trial).where(models.Trial.owner_id == pick.owner_id, or_(
             (models.Trial.source == models.TRIAL_SOURCE_MUSINSA) & (models.Trial.source_key == event),
             models.Trial.url == url,
         )).order_by(models.Trial.id).with_for_update()).first()
@@ -324,7 +352,7 @@ def ingest(session: Session, pick: models.TrialPick, candidates: list[Any]) -> d
             summary["over"] += 1
             continue
         session.add(models.Trial(
-            source=models.TRIAL_SOURCE_MUSINSA, source_key=event, url=url, title=title, brand=brand,
+            owner_id=pick.owner_id, source=models.TRIAL_SOURCE_MUSINSA, source_key=event, url=url, title=title, brand=brand,
             image_url=image_url, option_hint="", apply_end=deadline, status=models.TRIAL_NEW, options=option,
             note="", last_error="", pick_id=pick.id, pick_reason=reason,
         ))

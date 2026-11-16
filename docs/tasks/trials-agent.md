@@ -71,14 +71,15 @@ Windows PC의 연결기(`scripts/trial_agent.py serve`)가 상품마다 `aside e
    연결기는 쿠키 대신 전용 Bearer 인증을 쓰며 리다이렉트로 인증 정보를 넘기지 않는다.
 4. PC에 Aside를 설치하고 Aside 브라우저에서 무신사에 로그인해 둔다.
    CLI 위치는 `TRIAL_AGENT_ASIDE` → PATH의 `aside` → `%LOCALAPPDATA%\Aside\CLI\current\aside.exe` 순서로 찾는다.
-   특정 프로필을 쓰려면 `TRIAL_AGENT_ASIDE_PROFILE`에 프로필 id를 넣는다(`--profile`로 전달).
+   Aside 프로필은 계정마다 앱의 사용자 관리에서 연결한다. 연결기는 claim 응답의 `aside_profile`(작업 주인의 프로필)로만 `--profile`을 붙이고,
+   없으면 실행하지 않는다(2026-11-16 계정 기능, `TRIAL_AGENT_ASIDE_PROFILE`·`--aside-profile`은 없앰).
 5. Windows에서 연결기를 실행한다(WSL이나 Docker 안에서 실행하지 않음). 어느 셸에서 시작해도 된다.
 
    ```powershell
    backend/.venv/Scripts/python.exe scripts/trial_agent.py serve
    ```
 
-   선택 인자: `--aside <aside.exe 경로>`, `--aside-profile <id>`, `--pick-timeout <15m>`, `--api-base <주소>`, `--env-file`, `--state-dir`.
+   선택 인자: `--aside <aside.exe 경로>`, `--pick-timeout <15m>`, `--api-base <주소>`, `--env-file`, `--state-dir`.
    일시적 연결 오류로는 멈추지 않지만(아래 "연결 오류와 재시도"), 예상 못 한 오류로 꺼졌을 때 자동으로 다시 켜려면 PowerShell에서
    다음처럼 감싸 실행한다. 종료 코드 2(토큰·설정 오류)와 Ctrl+C(130)는 다시 켜지 않는다. 단일 실행 잠금은 그대로라 두 개가 동시에 돌지 않는다.
 

@@ -37,10 +37,22 @@ class PhotoOut(BaseModel):
 MAX_EXTRA_REQUEST_CHARS = 1000  # 기타 추가 요청 최대 글자 수
 
 
+class OwnerOut(BaseModel):
+    """글·카드뉴스의 주인(작성자). 주인이 없는 옛 행이면 응답의 owner가 null."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    display_name: str
+
+
 class PostOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
+    owner: OwnerOut | None = None
+    # 지금 사용자가 고칠 수 있는지(내 글이면 true). 다른 사람 글은 보기만
+    can_edit: bool = True
     status: str
     place: str
     impression: str
@@ -356,6 +368,8 @@ class CollectionItemOut(BaseModel):
 
 class CollectionOut(BaseModel):
     id: int
+    owner: OwnerOut | None = None
+    can_edit: bool = True  # 내 카드뉴스면 true. 다른 사람 것은 보기만
     title: str
     status: str
     error: str
@@ -374,10 +388,13 @@ class CollectionOut(BaseModel):
         return _as_utc_iso(value)
 
     @classmethod
-    def from_model(cls, collection, card_count: int = 0) -> "CollectionOut":
+    def from_model(cls, collection, card_count: int = 0, user_id: int | None = None) -> "CollectionOut":
+        owner = collection.owner
         return cls(
             card_count=card_count,
             id=collection.id,
+            owner=OwnerOut(id=owner.id, display_name=owner.display_name) if owner else None,
+            can_edit=user_id is not None and collection.owner_id == user_id,
             title=collection.title,
             status=collection.status,
             error=collection.error or "",

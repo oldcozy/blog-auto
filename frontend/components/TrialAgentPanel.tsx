@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
-import { trialApi, type TrialAgentStatus, type TrialExecution, type TrialSettings } from "@/lib/api";
+import { hasOptionCriteria, trialApi, type TrialAgentStatus, type TrialSettings } from "@/lib/api";
 
 import { DEFAULT_DELIVERY_REQUEST, TrialSettingsForm, type TrialRunner } from "./TrialTools";
 import styles from "./Trials.module.css";
@@ -25,30 +25,6 @@ function policyText(source: { apply_consent?: boolean; delivery_request?: string
   return `동의 대행 ${source.apply_consent ? "켜짐" : "꺼짐"} · 배송 "${short ? shorten(delivery) : delivery}"`;
 }
 
-/** 지금 작업이나 지난 작업의 상품별 진행·결과. */
-function ItemList({ job }: { job: TrialExecution }) {
-  return (
-    <ul className={styles.jobItems}>
-      {job.items.map((item) => (
-        <li key={item.trial_id}>
-          <strong>
-            #{item.trial_id} {item.title}
-          </strong>{" "}
-          — {LABELS[item.status] || item.status}
-          {item.option && (
-            <>
-              <br />
-              {item.option}
-            </>
-          )}
-          {item.detail && <p>{item.detail}</p>}
-          {item.evidence && <p>{item.evidence}</p>}
-        </li>
-      ))}
-    </ul>
-  );
-}
-
 type Props = {
   ids: number[];
   beforeStart: () => Promise<void>;
@@ -60,10 +36,15 @@ type Props = {
   missingOptions?: number;
   /** PC 실행기 연결 상태를 페이지 위 상태 줄로 올린다. */
   onRunner?: (runner: TrialRunner) => void;
+  /** 내 계정에 Aside 프로필이 연결되지 않음: 신청 버튼 대신 안내를 보인다. */
+  noProfile?: ReactNode;
 };
 
-/** 앱의 명시적 신청 클릭만 작업으로 만든다. 서버는 대상 사이트 세션을 받지 않는다. */
-export function TrialAgentPanel({ ids, beforeStart, onChanged, settings, onSettings, missingOptions = 0, onRunner }: Props) {
+/**
+ * 앱의 명시적 신청 클릭만 작업으로 만든다. 서버는 대상 사이트 세션을 받지 않는다.
+ * 진행 상황은 처리 수(n/N), 상태, 전체 메시지, 중단만 보인다. 상품별 결과는 각 체험단 카드에 남는다.
+ */
+export function TrialAgentPanel({ ids, beforeStart, onChanged, settings, onSettings, missingOptions = 0, onRunner, noProfile }: Props) {
   const [state, setState] = useState<TrialAgentStatus | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -114,10 +95,13 @@ export function TrialAgentPanel({ ids, beforeStart, onChanged, settings, onSetti
   const confirmed = confirmedFor === selectionKey;
   const validDelay =
     Number.isInteger(minimum) && Number.isInteger(maximum) && minimum >= 1 && maximum >= minimum && maximum <= 300;
-  const settingsLine = [policyText(settings, true), validDelay ? `대기 ${minimum}~${maximum}초` : "대기 시간 확인 필요"]
+  const criteriaLine =
+    settings?.option_criteria === undefined ? "" : hasOptionCriteria(settings) ? "옵션 기준 있음" : "옵션 기준 없음";
+  const settingsLine = [criteriaLine, policyText(settings, true), validDelay ? `대기 ${minimum}~${maximum}초` : "대기 시간 확인 필요"]
     .filter(Boolean)
     .join(" · ");
   const canStart =
+    !noProfile &&
     !busy &&
     Boolean(state?.connected) &&
     !active &&
@@ -194,10 +178,7 @@ export function TrialAgentPanel({ ids, beforeStart, onChanged, settings, onSetti
             </p>
           )}
           {job.message && <p>{job.message}</p>}
-          <details open>
-            <summary>상품별 진행</summary>
-            <ItemList job={job} />
-          </details>
+          <p className="hint">상품별 결과는 아래 각 체험단 카드에 나와요.</p>
           <div className="actions">
             <button
               type="button"
@@ -253,32 +234,40 @@ export function TrialAgentPanel({ ids, beforeStart, onChanged, settings, onSetti
         </p>
       </details>
 
-      <div id="trial-apply" className={styles.applyBox}>
-        <label className={styles.settingRow}>
-          <input
-            type="checkbox"
-            checked={confirmed}
-            disabled={busy || active || !ids.length || ids.length > limit}
-            onChange={(e) => setConfirmedFor(e.target.checked ? selectionKey : "")}
-          />
-          {ids.length
-            ? `고른 ${ids.length}개와 옵션을 확인했고, 실제 신청에 동의해요`
-            : "아래 목록에서 신청할 후보를 체크하세요"}
-        </label>
-        <div className="actions">
-          <button type="button" className="btn primary grow" disabled={!canStart} onClick={start}>
-            {busy && !active ? "처리 중…" : ids.length ? `${ids.length}개 실제 신청` : "신청할 상품을 체크하세요"}
-          </button>
+      {noProfile ? (
+        <div id="trial-apply" className={styles.applyBox}>
+          <div className="notice warn" role="note" style={{ margin: 0 }}>
+            {noProfile}
+          </div>
         </div>
-        {active && <p className="hint">진행 중인 신청이 끝나야 새로 신청할 수 있어요.</p>}
-        {!active && ids.length > 0 && state && !state.connected && (
-          <p className="hint">PC 실행기가 연결되면 신청할 수 있어요.</p>
-        )}
-      </div>
+      ) : (
+        <div id="trial-apply" className={styles.applyBox}>
+          <label className={styles.settingRow}>
+            <input
+              type="checkbox"
+              checked={confirmed}
+              disabled={busy || active || !ids.length || ids.length > limit}
+              onChange={(e) => setConfirmedFor(e.target.checked ? selectionKey : "")}
+            />
+            {ids.length
+              ? `고른 ${ids.length}개와 옵션을 확인했고, 실제 신청에 동의해요`
+              : "아래 목록에서 신청할 후보를 체크하세요"}
+          </label>
+          <div className="actions">
+            <button type="button" className="btn primary grow" disabled={!canStart} onClick={start}>
+              {busy && !active ? "처리 중…" : ids.length ? `${ids.length}개 실제 신청` : "신청할 상품을 체크하세요"}
+            </button>
+          </div>
+          {active && <p className="hint">진행 중인 신청이 끝나야 새로 신청할 수 있어요.</p>}
+          {!active && ids.length > 0 && state && !state.connected && (
+            <p className="hint">PC 실행기가 연결되면 신청할 수 있어요.</p>
+          )}
+        </div>
+      )}
       {ids.length > limit && <p className="notice warn">한 묶음은 최대 {limit}개까지 신청할 수 있어요.</p>}
       {missingOptions > 0 && (
         <p className="notice warn">
-          고른 것 중 {missingOptions}개는 고를 옵션이 비어 있어요. 카드에 옵션을 적거나 체크를 풀어 주세요.
+          고른 것 중 {missingOptions}개는 고를 옵션이 비어 있어요. 카드에 옵션을 적거나, 위 신청 설정에 옵션 고르는 기준을 적거나, 체크를 풀어 주세요.
         </p>
       )}
       {!validDelay && <p className="notice warn">신청 설정의 대기 시간을 1~300초로, 최소가 최대보다 크지 않게 적어 주세요.</p>}
@@ -304,7 +293,7 @@ export function TrialAgentPanel({ ids, beforeStart, onChanged, settings, onSetti
             </p>
           )}
           {job.message && <p className="notice warn">{job.message}</p>}
-          <ItemList job={job} />
+          <p className="hint">상품별 결과는 각 체험단 카드에 나와요.</p>
         </details>
       )}
     </section>

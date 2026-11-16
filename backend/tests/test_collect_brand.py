@@ -2,7 +2,7 @@
 
 import pytest
 
-from app import models, worker
+from app import models, users, worker
 from app.db import SessionLocal, init_db
 from app.insta_brand import default_brand
 
@@ -51,7 +51,10 @@ def test_footer_keeps_caption_within_instagram_limit():
 def test_worker_saves_caption_with_brand(monkeypatch):
     collection_id, _ = _collection()
     with SessionLocal() as session:
-        session.merge(models.InstaBrand(id=1, **_brand(fixed_hashtags=["내계정"], caption_footer="프로필 링크에서")))
+        session.query(models.InstaBrand).delete()
+        owner_id = users.local_user(session).id  # 주인 없는 모음·글을 기본 사용자 것으로 옮기고 그 브랜드를 쓴다
+        session.add(models.InstaBrand(id=1, owner_id=owner_id,
+                                      **_brand(fixed_hashtags=["내계정"], caption_footer="프로필 링크에서")))
         session.commit()
     try:
         _use(monkeypatch)

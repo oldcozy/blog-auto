@@ -455,18 +455,41 @@
   margin: 0;
 }
 
-.jobItems {
-  margin: 4px 0 0;
-  padding-left: 18px;
-  font-size: 14px;
+/* 체험단 카드의 마지막 신청 결과(한두 줄) */
+.lastResult {
+  margin: 8px 0 0;
+  padding: 6px 10px;
+  border-left: 3px solid var(--border-strong);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  background: var(--canvas);
+  font-size: 13px;
+  line-height: 1.5;
   overflow-wrap: anywhere;
 }
 
-.jobItems li + li {
-  margin-top: 6px;
+.lastOk {
+  border-left-color: var(--green);
 }
 
-.jobItems p {
+.lastStop {
+  border-left-color: var(--danger);
+}
+
+.lastHead {
+  margin: 0;
+  color: var(--text);
+}
+
+.lastMeta {
+  color: var(--faint);
+}
+
+.lastDetail {
   margin: 2px 0 0;
   color: var(--muted);
+  /* 길면 두 줄까지만 */
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }

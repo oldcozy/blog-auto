@@ -16,6 +16,7 @@ const cardFileName = (index: number) => `카드${String(index + 1).padStart(2, "
  * 인스타에 올리는 순서(카드 저장/공유 → 캡션 복사 → 인스타 앱에서 게시).
  * 공유/복사하면 자동으로 체크되고 손으로도 체크할 수 있다. 체크는 모음별로 이 브라우저에만 기억한다.
  * 마지막 단계의 '인스타에 올렸어요'는 서버에 올림 완료로 남긴다(onPublish). 올림 완료면 모든 단계가 끝난 것으로 보인다.
+ * readOnly(다른 사람 카드뉴스): 카드 저장과 캡션 복사만. 진행 체크와 '인스타에 올렸어요'는 없다.
  */
 export function InstaSteps({
   collectionId,
@@ -26,6 +27,7 @@ export function InstaSteps({
   published,
   busy,
   onPublish,
+  readOnly = false,
 }: {
   collectionId: number;
   cards: RenderedCard[] | null;
@@ -35,6 +37,7 @@ export function InstaSteps({
   published: boolean; // 인스타에 올렸다고 표시함
   busy: boolean;
   onPublish: () => void; // "인스타에 올렸어요"
+  readOnly?: boolean;
 }) {
   const [done, setDone] = useState<StepId[]>([]);
   const [message, setMessage] = useState<{ step: StepId; text: string; error?: boolean } | null>(null);
@@ -104,12 +107,14 @@ export function InstaSteps({
         ? "고친 내용을 저장한 뒤에 누를 수 있어요."
         : "";
 
-  const steps: { id: StepId; title: string; note?: string; body: ReactNode }[] = [
+  const allSteps: { id: StepId; title: string; note?: string; body: ReactNode }[] = [
     {
       id: "cards",
       title: hasCards ? `카드 ${cards!.length}장 저장` : "카드 저장",
       note: !hasCards
-        ? "먼저 위에서 카드를 만들어 주세요."
+        ? readOnly
+          ? "아직 만든 카드가 없어요."
+          : "먼저 위에서 카드를 만들어 주세요."
         : stale
           ? "문구를 고친 뒤라 카드가 예전 내용이에요. 카드를 다시 만든 뒤 저장하세요."
           : "인스타에 올릴 순서대로 저장돼요.",
@@ -150,7 +155,7 @@ export function InstaSteps({
     {
       id: "caption",
       title: "캡션 복사",
-      note: unsaved ? "저장하지 않은 수정도 그대로 복사돼요." : "해시태그까지 한 번에 복사돼요.",
+      note: readOnly ? "해시태그까지 한 번에 복사돼요." : unsaved ? "저장하지 않은 수정도 그대로 복사돼요." : "해시태그까지 한 번에 복사돼요.",
       body: (
         <>
           <div className="actions">
@@ -195,6 +200,37 @@ export function InstaSteps({
       ),
     },
   ];
+
+  const steps = readOnly ? allSteps.filter((step) => step.id !== "post") : allSteps;
+
+  if (readOnly) {
+    return (
+      <section className="card" id="insta-steps" aria-labelledby="insta-heading">
+        <h2 id="insta-heading">카드 저장 · 캡션 복사</h2>
+        <ol className="steps">
+          {steps.map((step, index) => (
+            <li key={step.id} className="step">
+              <span className="step-check">
+                <span className="mark" aria-hidden="true">
+                  {index + 1}
+                </span>
+              </span>
+              <div className="step-body">
+                <span className="step-title">{step.title}</span>
+                {step.note && <p className="step-note">{step.note}</p>}
+                {step.body}
+                {message?.step === step.id && (
+                  <p className={message.error ? "notice error" : "muted small"} role="status" style={{ margin: "8px 0 0" }}>
+                    {message.text}
+                  </p>
+                )}
+              </div>
+            </li>
+          ))}
+        </ol>
+      </section>
+    );
+  }
 
   return (
     <section className="card" id="insta-steps" aria-labelledby="insta-heading">

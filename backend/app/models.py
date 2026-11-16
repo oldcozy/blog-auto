@@ -52,10 +52,36 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+class User(Base):
+    """앱 계정(docs/tasks/accounts.md). 첫 계정은 관리자이고 관리자가 다른 계정을 만든다.
+
+    password_hash가 빈 행은 잠금 해제 모드(APP_PASSWORD도 계정도 없음, 개발·테스트)에서 자동으로 만드는
+    기본 사용자(LOCAL_USERNAME)뿐이다. 이 행으로는 로그인할 수 없고 계정 목록에도 나오지 않는다.
+    """
+
+    __tablename__ = "users"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    username: Mapped[str] = mapped_column(String(30), unique=True)
+    display_name: Mapped[str] = mapped_column(String(50), default="")
+    # "scrypt$n$r$p$salt_hex$hash_hex"(app/users.py). 바뀌면 그 계정의 기존 로그인 쿠키가 무효가 된다
+    password_hash: Mapped[str] = mapped_column(String(300), default="")
+    is_admin: Mapped[bool] = mapped_column(Boolean, default=False, server_default=sa_false())
+    # Aside 브라우저 프로필 id(`aside host profiles`의 PROFILE). 없으면 체험단 신청·고르기를 실행하지 않는다
+    aside_profile: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    disabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default=sa_false())
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+
 class Post(Base):
     __tablename__ = "posts"
 
     id: Mapped[int] = mapped_column(primary_key=True)
+    # 주인 계정(users.id). 마이그레이션 직후 기존 행은 비어 있고, 첫 관리자를 만들 때 그 관리자 것으로 옮긴다
+    owner_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", name="fk_posts_owner_id"), nullable=True, index=True
+    )
     status: Mapped[str] = mapped_column(String(20), default=QUEUED, index=True)
 
     # 사용자가 입력한 메모
@@ -100,6 +126,7 @@ class Post(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
 
+    owner: Mapped[User | None] = relationship()
     photos: Mapped[list["Photo"]] = relationship(
         back_populates="post", order_by="Photo.position", cascade="all, delete-orphan"
     )
@@ -135,6 +162,10 @@ class StyleSample(Base):
     __tablename__ = "style_samples"
 
     id: Mapped[int] = mapped_column(primary_key=True)
+    # 주인 계정(users.id). 마이그레이션 직후 기존 행은 비어 있고, 첫 관리자를 만들 때 그 관리자 것으로 옮긴다
+    owner_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", name="fk_style_samples_owner_id"), nullable=True, index=True
+    )
     title: Mapped[str] = mapped_column(String(200), default="")
     body: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
@@ -165,9 +196,15 @@ class ReferenceStyle(Base):
     """참고 블로그 글의 구성 뼈대(문장은 저장하지 않음). 컨셉 'ref:<id>'로 골라 쓴다."""
 
     __tablename__ = "reference_styles"
+    # 같은 글은 계정마다 한 번씩 등록할 수 있다
+    __table_args__ = (UniqueConstraint("owner_id", "url", name="uq_reference_styles_owner_url"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    url: Mapped[str] = mapped_column(String(300), unique=True)
+    # 주인 계정(users.id). 마이그레이션 직후 기존 행은 비어 있고, 첫 관리자를 만들 때 그 관리자 것으로 옮긴다
+    owner_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", name="fk_reference_styles_owner_id"), nullable=True, index=True
+    )
+    url: Mapped[str] = mapped_column(String(300))
     title: Mapped[str] = mapped_column(String(200), default="")
     skeleton: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
@@ -203,6 +240,10 @@ class Collection(Base):
     __tablename__ = "collections"
 
     id: Mapped[int] = mapped_column(primary_key=True)
+    # 주인 계정(users.id). 마이그레이션 직후 기존 행은 비어 있고, 첫 관리자를 만들 때 그 관리자 것으로 옮긴다
+    owner_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", name="fk_collections_owner_id"), nullable=True, index=True
+    )
     title: Mapped[str] = mapped_column(String(100), default="")  # 사용자가 적은 주제
     status: Mapped[str] = mapped_column(String(20), default=QUEUED, index=True)
     error: Mapped[str] = mapped_column(Text, default="")
@@ -215,6 +256,7 @@ class Collection(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
 
+    owner: Mapped[User | None] = relationship()
     items: Mapped[list["CollectionItem"]] = relationship(
         back_populates="collection", order_by="CollectionItem.position", cascade="all, delete-orphan"
     )
@@ -243,11 +285,16 @@ DEFAULT_CARD_STYLE = "magazine"
 
 
 class InstaBrand(Base):
-    """인스타 카드 브랜드 설정. 한 줄(id=1)만 쓴다. 행이 없으면 기본값(app/insta_brand.py)."""
+    """인스타 카드 브랜드 설정. 계정마다 한 줄(owner_id 유일). 행이 없으면 기본값(app/insta_brand.py)."""
 
     __tablename__ = "insta_brand"
+    __table_args__ = (UniqueConstraint("owner_id", name="uq_insta_brand_owner_id"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
+    # 주인 계정(users.id). 마이그레이션 직후 기존 행은 비어 있고, 첫 관리자를 만들 때 그 관리자 것으로 옮긴다
+    owner_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", name="fk_insta_brand_owner_id"), nullable=True, index=True
+    )
     handle: Mapped[str] = mapped_column(String(40), default="", server_default="")  # 비면 카드에 안 찍힘
     accent: Mapped[str] = mapped_column(String(7), default=DEFAULT_ACCENT, server_default=DEFAULT_ACCENT)
     default_style: Mapped[str] = mapped_column(
@@ -286,9 +333,14 @@ class Trial(Base):
     """
 
     __tablename__ = "trials"
-    __table_args__ = (UniqueConstraint("source", "source_key", name="uq_trials_source_key"),)
+    # 같은 체험단은 계정마다 따로 둔다(후보·신청 기록·관심 없음이 계정별)
+    __table_args__ = (UniqueConstraint("owner_id", "source", "source_key", name="uq_trials_owner_source_key"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
+    # 주인 계정(users.id). 마이그레이션 직후 기존 행은 비어 있고, 첫 관리자를 만들 때 그 관리자 것으로 옮긴다
+    owner_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", name="fk_trials_owner_id"), nullable=True, index=True
+    )
     source: Mapped[str] = mapped_column(String(30), default=TRIAL_SOURCE_MANUAL)
     # 출처 안에서의 고유값(상품/캠페인 id, manual은 정규화한 URL. 200자를 넘으면 해시)
     source_key: Mapped[str] = mapped_column(String(200))
@@ -313,11 +365,18 @@ class Trial(Base):
         ForeignKey("trial_picks.id", ondelete="SET NULL", name="fk_trials_pick_id"), nullable=True
     )
     pick_reason: Mapped[str] = mapped_column(Text, default="", server_default="")
+    # 에이전트의 마지막 신청 결과(report 때마다 덮어씀). status는 applied/already/failed/skipped/blocked/unknown,
+    # detail은 옵션·동의·패널티·이유 요약, session은 Aside 세션 id. 아직 없으면 빈 값/NULL
+    last_result_status: Mapped[str] = mapped_column(String(16), default="", server_default="")
+    last_result_detail: Mapped[str] = mapped_column(Text, default="", server_default="")
+    last_result_session: Mapped[str] = mapped_column(String(80), default="", server_default="")
+    last_result_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
 
 
 MAX_RECENT_PROMPTS = 8
+MAX_OPTION_CRITERIA = 2000
 
 DEFAULT_DELIVERY_REQUEST = "문 앞에 놔주세요"  # 무신사 배송 요청 항목 문구 그대로(2026-11-16)
 # DB 열의 server_default는 Alembic 0018에 만든 값 그대로 둔다(새 마이그레이션 없이). 새 행은 ORM default를 쓴다.
@@ -325,11 +384,16 @@ DELIVERY_REQUEST_SERVER_DEFAULT = "문앞에 놔주세요"
 
 
 class TrialSettings(Base):
-    """체험단 설정. 한 줄(id=1)만 쓴다. 행이 없으면 기본값(app/trials/settings.py)."""
+    """체험단 설정. 계정마다 한 줄(owner_id 유일). 행이 없으면 기본값(app/trials/settings.py)."""
 
     __tablename__ = "trial_settings"
+    __table_args__ = (UniqueConstraint("owner_id", name="uq_trial_settings_owner_id"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
+    # 주인 계정(users.id). 마이그레이션 직후 기존 행은 비어 있고, 첫 관리자를 만들 때 그 관리자 것으로 옮긴다
+    owner_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", name="fk_trial_settings_owner_id"), nullable=True, index=True
+    )
     # 최근에 쓴 취향 문구(앞이 최근, 최대 MAX_RECENT_PROMPTS개). AI 고르기 화면에서 불러온다
     recent_prompts: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")
     # 에이전트 신청 시 필수 동의 대행(사용자가 켬, 기본 꺼짐)과 배송 요청사항(docs/tasks/trials-agent.md)
@@ -337,14 +401,25 @@ class TrialSettings(Base):
     delivery_request: Mapped[str] = mapped_column(
         String(100), default=DEFAULT_DELIVERY_REQUEST, server_default=DELIVERY_REQUEST_SERVER_DEFAULT
     )
+    # 옵션 고르는 기준(자유 문장, 최대 MAX_OPTION_CRITERIA자). Aside가 고를 때 후보 옵션을 정하고,
+    # 신청 때 카드 옵션이 없거나 맞는 것이 없으면 이 기준으로 고른다(2026-11-16 사용자 결정)
+    option_criteria: Mapped[str] = mapped_column(Text, default="", server_default="")
 
 
 class TrialExecution(Base):
-    """사용자가 승인한 신청 묶음. active_slot=1 유일 제약으로 동시 실행을 막는다."""
+    """사용자가 승인한 신청 묶음. (owner_id, active_slot=1) 유일 제약으로 계정마다 끝나지 않은 묶음을 하나로 막는다.
+
+    연결기(Aside 한 대)는 한 번에 한 묶음만 실행한다(claim이 starting/running 묶음이 있으면 주지 않음).
+    """
 
     __tablename__ = "trial_executions"
+    __table_args__ = (UniqueConstraint("owner_id", "active_slot", name="uq_trial_executions_owner_slot"),)
     id: Mapped[str] = mapped_column(String(32), primary_key=True)
-    active_slot: Mapped[int | None] = mapped_column(unique=True, nullable=True)
+    # 주인 계정(users.id). 마이그레이션 직후 기존 행은 비어 있고, 첫 관리자를 만들 때 그 관리자 것으로 옮긴다
+    owner_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", name="fk_trial_executions_owner_id"), nullable=True, index=True
+    )
+    active_slot: Mapped[int | None] = mapped_column(nullable=True)
     status: Mapped[str] = mapped_column(String(24), default="queued")
     items: Mapped[list[dict]] = mapped_column(JSON)
     delay_min_seconds: Mapped[int] = mapped_column(default=5, server_default="5")
@@ -352,6 +427,7 @@ class TrialExecution(Base):
     # 작업 생성 시 설정값 스냅숏. 이후 설정을 바꿔도 이 작업에는 적용하지 않는다.
     apply_consent: Mapped[bool] = mapped_column(Boolean, default=False, server_default=sa_false())
     delivery_request: Mapped[str] = mapped_column(String(100), default="", server_default="")
+    option_criteria: Mapped[str] = mapped_column(Text, default="", server_default="")
     cancel_requested: Mapped[bool] = mapped_column(Boolean, default=False)
     message: Mapped[str] = mapped_column(Text, default="")
     # claim 후 실행기 인증값. API 응답이나 로그에 포함하지 않는다.
@@ -367,15 +443,20 @@ class TrialExecution(Base):
 class TrialPick(Base):
     """AI 고르기 작업 하나: Aside가 무신사 체험단 목록에서 취향에 맞는 후보를 고른다(신청하지 않음).
 
-    active_slot=1 유일 제약으로 동시에 하나만 진행한다. status: queued → running → done/failed/cancelled.
+    (owner_id, active_slot=1) 유일 제약으로 계정마다 하나만 진행한다. status: queued → running → done/failed/cancelled.
     """
 
     __tablename__ = "trial_picks"
+    __table_args__ = (UniqueConstraint("owner_id", "active_slot", name="uq_trial_picks_owner_slot"),)
     id: Mapped[int] = mapped_column(primary_key=True)
+    # 주인 계정(users.id). 마이그레이션 직후 기존 행은 비어 있고, 첫 관리자를 만들 때 그 관리자 것으로 옮긴다
+    owner_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", name="fk_trial_picks_owner_id"), nullable=True, index=True
+    )
     prompt: Mapped[str] = mapped_column(Text)
     max_count: Mapped[int] = mapped_column(default=30)
     status: Mapped[str] = mapped_column(String(16), default="queued")
-    active_slot: Mapped[int | None] = mapped_column(unique=True, nullable=True)
+    active_slot: Mapped[int | None] = mapped_column(nullable=True)
     message: Mapped[str] = mapped_column(Text, default="", server_default="")
     # 결과 요약 숫자(added, excluded, duplicates, invalid, over)
     result: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
@@ -392,3 +473,10 @@ class TrialAgentConnection(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     protocol_version: Mapped[int] = mapped_column(default=1, server_default="1")
+
+
+# 계정별 데이터가 든 테이블(owner_id). photos·post_versions·collection_items는 부모를 따라간다.
+# worker_state, trial_agent_connection은 전역이다.
+OWNED_MODELS = (
+    Post, StyleSample, ReferenceStyle, Collection, InstaBrand, Trial, TrialSettings, TrialPick, TrialExecution,
+)

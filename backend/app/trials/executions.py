@@ -1,4 +1,9 @@
-"""신청 계획과 PC 연결기(scripts/trial_agent.py, Aside CLI) 사이의 큐. 대상 사이트의 세션이나 API를 사용하지 않는다."""
+"""신청 계획과 PC 연결기(scripts/trial_agent.py, Aside CLI) 사이의 큐. 대상 사이트의 세션이나 API를 사용하지 않는다.
+
+계정별(docs/tasks/accounts.md): 계정마다 끝나지 않은 묶음은 하나((owner_id, active_slot) 유일). 연결기(Aside 한 대)는
+한 번에 한 묶음만 실행하고, 대기 묶음은 먼저 만든 것부터 맡는다. claim 응답에 작업 주인의 Aside 프로필(aside_profile)을 넣고,
+주인에게 프로필이 없으면 그 묶음은 실행하지 않고 닫는다(다른 사람 무신사 계정으로 신청되는 사고 방지).
+"""
 
 import hmac
 import logging
@@ -9,12 +14,13 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, Field, field_validator, model_validator
-from sqlalchemy import select
+from sqlalchemy import exists, select, update
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 from sqlalchemy.orm.exc import StaleDataError
 
 from app import models
+from app.auth import current_user
 from app.config import get_settings
 from app.db import get_session
 from app.trials import settings as trial_settings
@@ -26,6 +32,9 @@ agent_router = APIRouter(prefix="/api/trials/agent", tags=["trial-agent"])
 FINAL = {"completed", "cancelled", "preflight_failed"}
 MAX_EXECUTION_ITEMS = 100
 SUPPORTED_URL = re.compile(r"https://www\.musinsa\.com/preuser/events/[0-9]{1,18}$")
+IN_AGENT = ("starting", "running")  # 연결기가 맡아 실행 중인 상태(동시에 하나만)
+NO_PROFILE = "Aside 프로필이 연결되지 않았어요. 관리자에게 요청하세요"
+_SESSION_TAIL = re.compile(r"\s*·\s*Aside 세션 ([A-Za-z0-9_.:-]{1,80})\s*$")
 
 
 def now():
@@ -80,6 +89,7 @@ def output(job):
         "cancel_requested": job.cancel_requested, "message": job.message,
         "delay_min_seconds": job.delay_min_seconds, "delay_max_seconds": job.delay_max_seconds,
         "apply_consent": job.apply_consent, "delivery_request": job.delivery_request,
+        "option_criteria": job.option_criteria or "",
         "claimed_at": _utc(job.claimed_at).isoformat() if job.claimed_at else None,
         "started_at": _utc(job.started_at).isoformat() if job.started_at else None,
         "created_at": _utc(job.created_at).isoformat(), "updated_at": _utc(job.updated_at).isoformat(),
@@ -88,7 +98,8 @@ def output(job):
 
 def policy(job):
     """에이전트에 항목과 함께 넘기는 사용자 설정 스냅숏(지시가 아닌 데이터)."""
-    return {"apply_consent": bool(job.apply_consent), "delivery_request": job.delivery_request or ""}
+    return {"apply_consent": bool(job.apply_consent), "delivery_request": job.delivery_request or "",
+            "option_criteria": job.option_criteria or ""}
 
 
 def get_job(session, job_id, lock=False):
@@ -96,6 +107,22 @@ def get_job(session, job_id, lock=False):
     if job is None:
         raise HTTPException(404, "신청 작업을 찾지 못했어요")
     return job
+
+
+def user_job(session, job_id, user, lock=False):
+    """화면용: 내 작업만. 다른 사람 것은 404."""
+    job = session.get(models.TrialExecution, job_id, with_for_update=lock)
+    if job is None or job.owner_id != user.id:
+        raise HTTPException(404, "신청 작업을 찾지 못했어요")
+    return job
+
+
+def owner_profile(session, owner_id):
+    """작업 주인의 Aside 프로필. 주인이 없거나 사용 중지거나 프로필이 없으면 ""."""
+    owner = session.get(models.User, owner_id) if owner_id is not None else None
+    if owner is None or owner.disabled or not owner.aside_profile:
+        return ""
+    return owner.aside_profile
 
 
 def owned_job(session, job_id, claim_token):
@@ -147,19 +174,33 @@ class ReportInput(OwnedInput):
     evidence: str = Field(default="", max_length=1000)
 
 
+def queue_ahead(session, job):
+    """이 대기 작업보다 먼저 연결기가 처리할 다른 계정 작업 수(실행 중 + 먼저 만든 대기)."""
+    if job is None or job.status != "queued":
+        return 0
+    return len(session.scalars(select(models.TrialExecution.id).where(
+        models.TrialExecution.id != job.id,
+        (models.TrialExecution.status.in_(IN_AGENT))
+        | ((models.TrialExecution.status == "queued") & (models.TrialExecution.created_at < job.created_at)),
+    )).all())
+
+
 @router.get("")
-def status(session: Session = Depends(get_session)):
+def status(session: Session = Depends(get_session), user: models.User = Depends(current_user)):
+    """내 최근 신청 작업과 연결 상태. queue_ahead: 내 대기 작업 앞에 있는 다른 작업 수."""
     expire_unstarted(session)
-    job = session.scalars(select(models.TrialExecution).order_by(models.TrialExecution.created_at.desc())).first()
+    job = session.scalars(select(models.TrialExecution).where(models.TrialExecution.owner_id == user.id)
+                          .order_by(models.TrialExecution.created_at.desc())).first()
     return {"enabled": enabled(), "connected": online(session), "execution": output(job) if job else None,
-            "max_items": MAX_EXECUTION_ITEMS}
+            "max_items": MAX_EXECUTION_ITEMS, "has_aside_profile": bool(user.aside_profile),
+            "queue_ahead": queue_ahead(session, job)}
 
 
 @router.post("", status_code=201)
-def start(data: StartInput, session: Session = Depends(get_session)):
+def start(data: StartInput, session: Session = Depends(get_session), user: models.User = Depends(current_user)):
     existing = session.get(models.TrialExecution, data.request_id)
     if existing:
-        if ([item["trial_id"] for item in existing.items] != data.ids
+        if (existing.owner_id != user.id or [item["trial_id"] for item in existing.items] != data.ids
                 or existing.delay_min_seconds != data.delay_min_seconds
                 or existing.delay_max_seconds != data.delay_max_seconds):
             raise HTTPException(409, "같은 요청 번호로 다른 상품을 신청할 수 없어요")
@@ -167,28 +208,34 @@ def start(data: StartInput, session: Session = Depends(get_session)):
     if not data.pilot_confirmed:
         raise HTTPException(422, "실제 신청 대상과 옵션을 확인하고 동의해 주세요")
     expire_unstarted(session)
+    if not user.aside_profile:
+        raise HTTPException(409, NO_PROFILE)
     if not online(session):
         raise HTTPException(503, "PC 실행기가 연결되지 않았어요. PC에서 실행기를 먼저 켜 주세요")
-    if session.scalars(select(models.TrialExecution.id).where(models.TrialExecution.active_slot == 1)).first():
+    if session.scalars(select(models.TrialExecution.id).where(
+        models.TrialExecution.owner_id == user.id, models.TrialExecution.active_slot == 1,
+    )).first():
         raise HTTPException(409, "진행 중이거나 확인이 필요한 신청 작업이 있어요")
+    setting = trial_settings.get_row(session, user.id)
+    criteria = (setting.option_criteria or "").strip()
     items = []
     for trial_id in data.ids:
         trial = session.get(models.Trial, trial_id, with_for_update=True)
-        if trial is None:
+        if trial is None or trial.owner_id != user.id:
             raise HTTPException(404, f"#{trial_id} 상품이 없어요")
         option = option_of(trial)
-        if not option:
-            raise HTTPException(422, f"#{trial_id} {trial.title}: 고를 옵션을 적어야 신청할 수 있어요")
+        if not option and not criteria:  # 옵션 고르는 기준이 있으면 빈 옵션은 기준으로 판단(사용자 결정)
+            raise HTTPException(422, f"#{trial_id} {trial.title}: 고를 옵션이나 옵션 고르는 기준을 적어야 신청할 수 있어요")
         expired = trial.apply_end is not None and _utc(trial.apply_end) <= now()
         if trial.status not in ("new", "planned", "failed") or expired or not SUPPORTED_URL.fullmatch(trial.url):
             raise HTTPException(422, f"#{trial_id}: 신청 전이고 마감 전인 무신사 체험단만 실행할 수 있어요")
         items.append({"trial_id": trial.id, "title": trial.title, "url": trial.url,
                       "option": option, "previous_status": trial.status,
                       "status": "pending", "detail": "", "evidence": ""})
-    setting = trial_settings.get_row(session)
-    job = models.TrialExecution(id=data.request_id, active_slot=1, items=items, status="queued",
+    job = models.TrialExecution(id=data.request_id, owner_id=user.id, active_slot=1, items=items, status="queued",
                                 delay_min_seconds=data.delay_min_seconds, delay_max_seconds=data.delay_max_seconds,
-                                apply_consent=setting.apply_consent, delivery_request=setting.delivery_request)
+                                apply_consent=setting.apply_consent, delivery_request=setting.delivery_request,
+                                option_criteria=criteria)
     session.add(job)
     try:
         session.commit()
@@ -200,8 +247,8 @@ def start(data: StartInput, session: Session = Depends(get_session)):
 
 
 @router.post("/{job_id}/cancel")
-def cancel(job_id: str, session: Session = Depends(get_session)):
-    job = get_job(session, job_id, lock=True)
+def cancel(job_id: str, session: Session = Depends(get_session), user: models.User = Depends(current_user)):
+    job = user_job(session, job_id, user, lock=True)
     if job.status not in FINAL:
         job.cancel_requested = True
         if job.status == "needs_review":
@@ -235,24 +282,37 @@ def heartbeat(data: HeartbeatInput, session: Session = Depends(get_session)):
 @agent_router.post("/claim", dependencies=[Depends(authenticate_agent)])
 def claim(session: Session = Depends(get_session)):
     # 조건부 UPDATE로 SQLite에서도 두 실행기가 같은 작업을 맡지 못하게 한다.
-    from sqlalchemy import update
     expire_unstarted(session)
     if not online(session):
         raise HTTPException(409, "새 PC 실행기의 연결을 먼저 확인해 주세요")
-    job = session.scalars(select(models.TrialExecution).where(
-        models.TrialExecution.active_slot == 1, models.TrialExecution.status == "queued",
-    )).first()
-    if job is None:
-        return {"execution": None}
+    # Aside 한 대: 이미 맡아 실행 중인 묶음이 있으면 주지 않는다. 대기 묶음은 먼저 만든 것부터
+    other = aliased(models.TrialExecution)
+    busy = exists().where(other.status.in_(IN_AGENT))
+    while True:
+        if session.scalar(select(busy)):
+            return {"execution": None}
+        job = session.scalars(select(models.TrialExecution).where(
+            models.TrialExecution.active_slot == 1, models.TrialExecution.status == "queued",
+        ).order_by(models.TrialExecution.created_at, models.TrialExecution.id)).first()
+        if job is None:
+            return {"execution": None}
+        profile = owner_profile(session, job.owner_id)
+        if profile:
+            break
+        # 주인에게 Aside 프로필이 없으면 실행하지 않고 닫는다(상품은 대기 유지). 다음 작업으로
+        close(job, "preflight_failed", "시작 전 점검 실패(상품은 대기 유지): " + NO_PROFILE)
+        commit(session)
+        logger.warning("trial execution without aside profile", extra={"job_id": job.id, "stage": "claim"})
     token = secrets.token_hex(32)
     changed = session.execute(update(models.TrialExecution).where(
-        models.TrialExecution.id == job.id, models.TrialExecution.status == "queued",
-    ).values(status="starting", claim_token=token, claimed_at=now(), version=models.TrialExecution.version + 1))
+        models.TrialExecution.id == job.id, models.TrialExecution.status == "queued", ~busy,
+    ).values(status="starting", claim_token=token, claimed_at=now(), version=models.TrialExecution.version + 1)
+        .execution_options(synchronize_session=False))
     session.commit()
     if not changed.rowcount:
         return {"execution": None}
     session.refresh(job)
-    return {"execution": output(job), "claim_token": token}
+    return {"execution": output(job), "claim_token": token, "aside_profile": profile}
 
 
 @agent_router.post("/{job_id}/next", dependencies=[Depends(authenticate_agent)])
@@ -319,6 +379,8 @@ def report(job_id: str, data: ReportInput, session: Session = Depends(get_sessio
     item.update(status=data.status, detail=data.detail, evidence=data.evidence)
     job.items = items
     trial = session.get(models.Trial, data.trial_id, with_for_update=True)
+    if trial is not None:
+        record_last_result(trial, data.status, data.detail)
     if trial and trial.status in ("new", "planned", "failed", "applying"):
         if data.status in ("applied", "already"):
             trial.status, trial.applied_at, trial.last_error = "applied", now(), ""
@@ -335,6 +397,16 @@ def report(job_id: str, data: ReportInput, session: Session = Depends(get_sessio
     commit(session)
     logger.info("trial item reported: %s", data.status, extra={"job_id": job.id, "stage": "report"})
     return output(job)
+
+
+def record_last_result(trial, status, detail):
+    """체험단 카드에 보여 줄 마지막 신청 결과(한 줄 요약). detail 끝의 "· Aside 세션 <id>"는 session으로 떼어 둔다."""
+    detail = " ".join((detail or "").split())
+    match = _SESSION_TAIL.search(detail)
+    trial.last_result_session = match.group(1) if match else ""
+    trial.last_result_detail = (detail[:match.start()] if match else detail).strip()[:1000]
+    trial.last_result_status = status
+    trial.last_result_at = now()
 
 
 class StopInput(OwnedInput):

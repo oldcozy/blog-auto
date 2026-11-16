@@ -321,3 +321,25 @@ Docker와 네이버 로그인 없이 가능한 것(회사 PC에서도 가능):
 - 선정/미선정을 Aside로 "내 체험단 활동/당첨 내역"에서 읽어 자동 반영(제안만).
 - `trials` 브랜치를 main에 합치고 푸시(사용자 확인 필요).
 - 루트의 커밋 안 된 `AGENTS.md`(옛 CLAUDE.md 사본) 정리.
+
+# 계정 기능 적용 순서 (2026-11-16, `accounts` 브랜치)
+
+계정 2개(관리자 + 한 명)와 계정별 데이터 분리. 계약과 결정은 `docs/tasks/accounts.md`. 실행 중인 앱에 적용할 때 이 순서대로 한다.
+
+1. **코드 반영 후 마이그레이션**: `docker compose up -d --build backend worker` → 백엔드·워커 시작 때 Alembic **0021**(users, owner_id, 계정 단위 유일 제약, 체험단 마지막 신청 결과 `last_result_*`, 옵션 고르는 기준 `option_criteria`)이 자동 적용된다. 확인: `docker compose exec -T postgres psql -U blog -d blog -tc "select version_num from alembic_version"` → `0021`. 기존 행의 `owner_id`는 비어 있다.
+   - 적용 직후 `.env`에 `APP_PASSWORD`가 있으면 첫 관리자를 만들 때까지 모든 API가 401이고 로그인 화면에 "첫 관리자를 만들어 주세요"가 뜬다(예전 단일 비밀번호로는 더 이상 로그인되지 않는다). `APP_PASSWORD`가 비어 있으면 그동안은 잠금 없이 기본 사용자로 동작한다.
+   - `SESSION_SECRET`이 32바이트 이상이어야 로그인할 수 있다.
+2. **첫 관리자 만들기**(기존 데이터가 전부 이 계정으로 옮겨진다):
+   `docker compose exec backend python -m app.users create --username <아이디> --display-name <이름> --admin`
+   → 비밀번호를 두 번 묻는다(화면에 안 찍힘). 파이프로 넣으려면 `--password-stdin`. Docker 없이: `cd backend && .venv\Scripts\python -m app.users create ...`.
+   아이디는 영문 소문자·숫자·밑줄 3~30자, 비밀번호 8자 이상. 목록 `python -m app.users list`, 비밀번호 재설정 `set-password --username <id>`.
+3. **두 번째 계정**: 관리자로 로그인 → 상단 [사용자 관리](`/admin/users`) → 만들기(아이디·이름·임시 비밀번호). 상대방은 로그인 후 [계정]에서 비밀번호를 바꾼다.
+4. **Aside 프로필 만들기·연결**(계정마다 다른 무신사 로그인):
+   - 같은 PC의 Aside에서 상대방용 브라우저 프로필을 새로 만들고, 상대방이 그 프로필에서 직접 무신사에 로그인한다.
+   - `aside host profiles`로 각 프로필의 PROFILE 값을 확인한다.
+   - [사용자 관리]에서 계정마다 Aside 프로필 id를 넣는다(또는 `python -m app.users set-aside-profile --username <id> --profile <PROFILE>`). 관리자 자신의 계정에도 지금 쓰던 프로필 id를 넣어야 한다.
+   - 프로필이 없는 계정은 체험단 고르기·신청을 만들 수 없고, 이미 대기 중인 작업은 실행하지 않고 닫힌다.
+5. **연결기 다시 시작**: 새 연결기가 작업마다 주인의 프로필로 `--profile`을 붙인다. `.env`의 `TRIAL_AGENT_ASIDE_PROFILE`과 `--aside-profile` 인자는 없앴다(남아 있으면 무시, 인자는 오류). 작업 스케줄러로 돌고 있으면 로그오프·로그인하거나 작업을 끝냈다가 다시 실행한다.
+6. 각 계정에서 체험단 [설정](배송 요청사항·필수 동의 대행·옵션 고르는 기준)과 문체 샘플·참고 블로그·인스타 브랜드 설정을 확인한다(계정별이라 두 번째 계정은 비어 있다).
+
+되돌리기(`alembic downgrade 0020`)는 두 계정이 같은 체험단·같은 참고 글을 갖고 있거나 둘 다 진행 중 작업이 있으면 예전 유일 제약을 만들지 못해 실패한다. 계정 정보와 주인 정보는 지워진다.

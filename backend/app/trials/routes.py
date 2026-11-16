@@ -1,7 +1,7 @@
 """/api/trials: 체험단 목록, 상태·옵션 고치기, 결과 기록(결과 확인 전 상품), 설정, 후보 비우기.
 
 후보는 AI 고르기(app/trials/picks.py)로 들어오고, 실제 신청(Aside)은 app/trials/executions.py가 한다.
-로그인 잠금은 main.py의 미들웨어가 /api/* 전체에 건다.
+로그인 잠금은 main.py의 미들웨어가 /api/* 전체에 건다. 체험단은 계정별로 완전히 나뉜다(다른 사람 것은 404).
 고정 경로(settings, clear)는 /{trial_id} 경로보다 먼저 등록한다(trial_id가 int라 섞이지 않지만 순서도 지킨다).
 2026-11-16에 지운 링크로 추가(POST /api/trials)·가져오기(/import)·일괄 상태(/bulk)·규칙 분류는 docs/tasks/trials-removed.md.
 """
@@ -14,6 +14,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app import models
+from app.auth import current_user
 from app.db import get_session
 from app.trials import settings as trial_settings
 from app.trials.schemas import ResultIn, TrialOut, TrialSettingsIn, TrialSettingsOut, TrialUpdate
@@ -26,9 +27,9 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _get(session: Session, trial_id: int, lock: bool = False) -> models.Trial:
+def _get(session: Session, trial_id: int, user: models.User, lock: bool = False) -> models.Trial:
     trial = session.get(models.Trial, trial_id, with_for_update=lock)
-    if trial is None:
+    if trial is None or trial.owner_id != user.id:
         raise HTTPException(404, "체험단을 찾지 못했어요")
     return trial
 
@@ -46,9 +47,9 @@ def _mark(trial: models.Trial, ok: bool, detail: str) -> None:
 @router.get("", response_model=list[TrialOut])
 def list_trials(
     status: str | None = Query(None, description="쉼표로 구분한 상태. 생략하면 skipped 빼고 전부"),
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_session), user: models.User = Depends(current_user),
 ) -> list[models.Trial]:
-    query = select(models.Trial)
+    query = select(models.Trial).where(models.Trial.owner_id == user.id)
     if status:
         wanted = [part.strip() for part in status.split(",") if part.strip()]
         unknown = [part for part in wanted if part not in models.TRIAL_STATUSES]
@@ -63,19 +64,21 @@ def list_trials(
 
 
 @router.get("/settings", response_model=TrialSettingsOut)
-def get_settings(session: Session = Depends(get_session)) -> models.TrialSettings:
-    row = trial_settings.get_row(session)
+def get_settings(session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> models.TrialSettings:
+    row = trial_settings.get_row(session, user.id)
     session.commit()
     return row
 
 
 @router.put("/settings", response_model=TrialSettingsOut)
-def put_settings(data: TrialSettingsIn, session: Session = Depends(get_session)) -> models.TrialSettings:
-    row = trial_settings.get_row(session, lock=True)
+def put_settings(data: TrialSettingsIn, session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> models.TrialSettings:
+    row = trial_settings.get_row(session, user.id, lock=True)
     if data.apply_consent is not None:
         row.apply_consent = data.apply_consent
     if data.delivery_request is not None:
         row.delivery_request = data.delivery_request
+    if data.option_criteria is not None:
+        row.option_criteria = data.option_criteria
     session.commit()
     return row
 
@@ -86,16 +89,20 @@ CLEARABLE = (models.TRIAL_NEW, models.TRIAL_PLANNED)
 
 
 @router.post("/clear")
-def clear_unapplied(session: Session = Depends(get_session)) -> dict:
+def clear_unapplied(session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> dict:
     """후보 목록 비우기: 신청 전 후보(new, planned)를 모두 지운다.
 
     관심 없음·신청 기록(신청 중·신청함·실패·선정 이후)은 남긴다. 진행 중인 실제 신청 묶음에 들어 있는 상품도 남긴다.
     지운 뒤 다시 고르면 같은 상품이 후보로 다시 들어올 수 있다.
     """
     busy: set[int] = set()
-    for job in session.scalars(select(models.TrialExecution).where(models.TrialExecution.active_slot == 1)):
+    for job in session.scalars(select(models.TrialExecution).where(
+        models.TrialExecution.owner_id == user.id, models.TrialExecution.active_slot == 1,
+    )):
         busy.update(int(item["trial_id"]) for item in job.items or [])
-    targets = list(session.scalars(select(models.Trial).where(models.Trial.status.in_(CLEARABLE))))
+    targets = list(session.scalars(select(models.Trial).where(
+        models.Trial.owner_id == user.id, models.Trial.status.in_(CLEARABLE),
+    )))
     deleted = 0
     for trial in targets:
         if trial.id in busy:
@@ -103,14 +110,14 @@ def clear_unapplied(session: Session = Depends(get_session)) -> dict:
         session.delete(trial)
         deleted += 1
     session.commit()
-    kept = session.scalar(select(func.count()).select_from(models.Trial)) or 0
+    kept = session.scalar(select(func.count()).select_from(models.Trial).where(models.Trial.owner_id == user.id)) or 0
     logger.info("trials cleared: %d deleted", deleted, extra={"stage": "trials"})
     return {"deleted": deleted, "kept": kept}
 
 
 @router.patch("/{trial_id}", response_model=TrialOut)
-def update_trial(trial_id: int, changes: TrialUpdate, session: Session = Depends(get_session)) -> models.Trial:
-    trial = _get(session, trial_id, lock=True)
+def update_trial(trial_id: int, changes: TrialUpdate, session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> models.Trial:
+    trial = _get(session, trial_id, user, lock=True)
     if changes.title is not None:
         trial.title = changes.title.strip()
     if changes.options is not None:
@@ -126,15 +133,15 @@ def update_trial(trial_id: int, changes: TrialUpdate, session: Session = Depends
 
 
 @router.delete("/{trial_id}", status_code=204)
-def delete_trial(trial_id: int, session: Session = Depends(get_session)) -> None:
-    session.delete(_get(session, trial_id, lock=True))
+def delete_trial(trial_id: int, session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> None:
+    session.delete(_get(session, trial_id, user, lock=True))
     session.commit()
 
 
 @router.post("/{trial_id}/result", response_model=TrialOut)
-def mark_result(trial_id: int, data: ResultIn, session: Session = Depends(get_session)) -> models.Trial:
+def mark_result(trial_id: int, data: ResultIn, session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> models.Trial:
     """신청 결과를 손으로 표시한다(카드의 신청됨/실패 버튼: 에이전트 결과 미확인 상품을 사용자가 확인한 뒤)."""
-    trial = _get(session, trial_id, lock=True)
+    trial = _get(session, trial_id, user, lock=True)
     _mark(trial, data.ok, data.error)
     session.commit()
     return trial

@@ -2,9 +2,10 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { api } from "@/lib/api";
+import { useSession } from "@/lib/session";
 
 /** 상단 메뉴. match: 이 메뉴에 속하는 주소인지(현재 위치 표시용). */
 const MENU: { href: string; label: string; match: (path: string) => boolean }[] = [
@@ -15,33 +16,35 @@ const MENU: { href: string; label: string; match: (path: string) => boolean }[] 
 ];
 
 /**
- * 위쪽 막대: 앱 이름, 내 글, 카드뉴스, 내 문체, 체험단, 로그아웃(잠금을 켰을 때만), 새 글(카드뉴스 탭에서는 새 카드뉴스).
- * 좁은 휴대폰에서는 앱 이름, 로그아웃, 새 카드뉴스 글자를 줄여 보여 준다.
+ * 위쪽 막대: 앱 이름, 내 글, 카드뉴스, 내 문체, 체험단, 계정 메뉴(내 이름 · 계정 · 사용자 관리 · 로그아웃), 새 글(카드뉴스 탭에서는 새 카드뉴스).
+ * 좁은 휴대폰에서는 앱 이름, 계정 메뉴(아이콘만), 새 카드뉴스 글자를 줄여 보여 준다.
  */
 export function AppBar() {
   const pathname = usePathname();
-  const [canLogout, setCanLogout] = useState(false);
+  const session = useSession();
+  const [menuOpen, setMenuOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  // 다른 화면으로 가면 메뉴를 닫는다
+  useEffect(() => setMenuOpen(false), [pathname]);
 
   useEffect(() => {
-    let active = true;
-    if (pathname === "/login") {
-      setCanLogout(false);
-      return;
-    }
-    api
-      .session()
-      .then((session) => {
-        if (active) setCanLogout(session.locked && session.authenticated);
-      })
-      .catch(() => {
-        if (active) setCanLogout(false);
-      });
-    return () => {
-      active = false;
+    if (!menuOpen) return;
+    const close = (event: Event) => {
+      if (menuRef.current && !menuRef.current.contains(event.target as Node)) setMenuOpen(false);
     };
-  }, [pathname]);
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setMenuOpen(false);
+    };
+    document.addEventListener("pointerdown", close);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", close);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [menuOpen]);
 
   async function logout() {
     setBusy(true);
@@ -67,6 +70,10 @@ export function AppBar() {
 
   // 카드뉴스 탭에서는 오른쪽 버튼이 '새 카드뉴스'로 바뀐다
   const inCollections = pathname.startsWith("/collections");
+  const user = session?.authenticated ? session.user ?? null : null;
+  // 잠금이 꺼진 개발 모드(locked=false)에서는 로그아웃할 게 없다
+  const canLogout = Boolean(session?.authenticated && session.locked !== false);
+  const inAccount = pathname.startsWith("/account") || pathname.startsWith("/admin");
 
   return (
     <header className="appbar">
@@ -89,27 +96,81 @@ export function AppBar() {
             </Link>
           ))}
         </nav>
-        {canLogout && (
-          <button
-            type="button"
-            className="appbar-link appbar-logout"
-            disabled={busy}
-            onClick={logout}
-            aria-label="로그아웃"
-            title="로그아웃"
-          >
-            <svg className="appbar-icon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
-              <path
-                d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 16l-4-4 4-4M6 12h10"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            </svg>
-            <span className="appbar-logout-text">로그아웃</span>
-          </button>
+        {user ? (
+          <div className="appbar-account" ref={menuRef}>
+            <button
+              type="button"
+              className="appbar-link appbar-logout"
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+              aria-current={inAccount ? "page" : undefined}
+              title={`${user.display_name} 계정 메뉴`}
+              onClick={() => setMenuOpen((open) => !open)}
+            >
+              <svg className="appbar-icon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+                <path
+                  d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM4 20c0-3.3 3.6-6 8-6s8 2.7 8 6"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+              <span className="appbar-logout-text appbar-name">{user.display_name}</span>
+              <span className="appbar-caret" aria-hidden="true">
+                ▾
+              </span>
+            </button>
+            {menuOpen && (
+              <div className="account-menu" role="menu" aria-label="계정 메뉴">
+                <p className="account-menu-who">
+                  <strong>{user.display_name}</strong>
+                  <span>
+                    {user.username}
+                    {user.is_admin ? " · 관리자" : ""}
+                  </span>
+                </p>
+                <Link href="/account" role="menuitem" onClick={() => setMenuOpen(false)}>
+                  계정 (비밀번호 바꾸기)
+                </Link>
+                {user.is_admin && (
+                  <Link href="/admin/users" role="menuitem" onClick={() => setMenuOpen(false)}>
+                    사용자 관리
+                  </Link>
+                )}
+                {canLogout && (
+                  <button type="button" role="menuitem" disabled={busy} onClick={logout}>
+                    {busy ? "로그아웃 중…" : "로그아웃"}
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        ) : (
+          canLogout && (
+            // 계정 기능 이전 서버: 예전처럼 로그아웃 버튼만
+            <button
+              type="button"
+              className="appbar-link appbar-logout"
+              disabled={busy}
+              onClick={logout}
+              aria-label="로그아웃"
+              title="로그아웃"
+            >
+              <svg className="appbar-icon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+                <path
+                  d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 16l-4-4 4-4M6 12h10"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+              <span className="appbar-logout-text">로그아웃</span>
+            </button>
+          )
         )}
         {inCollections
           ? pathname !== "/collections/new" && (

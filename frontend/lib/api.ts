@@ -37,6 +37,14 @@ export type Reference = {
   created_at: string;
 };
 
+/** 글·카드뉴스 주인. 다른 사람 것을 볼 때 이름을 보여 준다. */
+export type Owner = { id: number; display_name: string };
+
+/** 목록 범위: 내 것(기본) / 다른 사람 것(보기만). */
+export type Scope = "mine" | "others";
+
+const scopeQuery = (scope?: Scope) => (scope === "others" ? "?scope=others" : "");
+
 export type Post = {
   id: number;
   status: PostStatus;
@@ -71,6 +79,9 @@ export type Post = {
   created_at: string;
   updated_at: string;
   photos: Photo[];
+  /** 계정 기능 이전 서버에는 없다. can_edit가 false면 다른 사람 글(보기와 복사만). */
+  owner?: Owner | null;
+  can_edit?: boolean;
 };
 
 export type Decor = Pick<
@@ -218,6 +229,11 @@ const FIELD_LABEL: Record<string, string> = {
   target: "고른 부분",
   url: "주소",
   password: "비밀번호",
+  username: "아이디",
+  display_name: "이름",
+  current_password: "현재 비밀번호",
+  new_password: "새 비밀번호",
+  aside_profile: "Aside 프로필",
   post_ids: "고른 글",
   caption: "캡션",
   hashtags: "해시태그",
@@ -328,8 +344,8 @@ export const api = {
       return [];
     }
   },
-  session: () => request<{ authenticated: boolean; locked: boolean }>("/session", { cache: "no-store" }),
-  login: (password: string) => request<void>("/login", json("POST", { password })),
+  session: () => request<Session>("/session", { cache: "no-store" }),
+  login: (username: string, password: string) => request<void>("/login", json("POST", { username, password })),
   logout: () => request<void>("/logout", json("POST")),
   status: () => request<AppStatus>("/status", { cache: "no-store" }),
   /** 워커 상태. 못 읽으면 null(화면에는 아무것도 안 보인다). */
@@ -340,7 +356,8 @@ export const api = {
       return null;
     }
   },
-  listPosts: () => request<Post[]>("/posts"),
+  /** scope 기본은 내 글. others는 다른 사람 글(보기만). */
+  listPosts: (scope?: Scope) => request<Post[]>(`/posts${scopeQuery(scope)}`),
   getPost: (id: number) => request<Post>(`/posts/${id}`),
   /** onProgress를 주면 올리는 진행률(0~1)을 알려 준다. */
   createPost: (form: FormData, onProgress?: (ratio: number) => void) => upload<Post>("/posts", form, onProgress),
@@ -427,6 +444,9 @@ export type Collection = {
   created_at: string;
   updated_at: string;
   items: CollectionItem[];
+  /** 계정 기능 이전 서버에는 없다. can_edit가 false면 다른 사람 카드뉴스(보기와 저장·복사만). */
+  owner?: Owner | null;
+  can_edit?: boolean;
 };
 
 export type CardStyle = { id: string; label: string };
@@ -441,7 +461,7 @@ export const MAX_COLLECTION_ITEMS = 8;
 export const isNotFound = (e: unknown) => e instanceof ApiError && e.status === 404;
 
 export const collectionApi = {
-  list: () => request<Collection[]>("/collections", { cache: "no-store" }),
+  list: (scope?: Scope) => request<Collection[]>(`/collections${scopeQuery(scope)}`, { cache: "no-store" }),
   get: (id: number) => request<Collection>(`/collections/${id}`, { cache: "no-store" }),
   create: (title: string, postIds: number[]) =>
     request<Collection>("/collections", json("POST", { title, post_ids: postIds })),
@@ -582,6 +602,15 @@ export type Trial = {
   /** 이 후보를 고른 AI 고르기 작업과 고른 이유. 0020 이전 서버에는 없다. */
   pick_id?: number | null;
   pick_reason?: string;
+  /**
+   * 마지막 신청 결과(에이전트가 보고한 것). 결과가 없거나 예전 서버면 비어 있다.
+   * status: applied 신청함 / already 이미 신청 / failed / skipped / blocked / unknown
+   * detail: 신청함이면 옵션·동의·패널티 요약, 멈춤이면 이유. session: Aside 세션 id.
+   */
+  last_result_status?: string | null;
+  last_result_detail?: string | null;
+  last_result_session?: string | null;
+  last_result_at?: string | null;
   created_at: string;
   updated_at: string;
   days_left: number | null; // 마감까지 남은 날. 오늘 마감 0, 지났으면 음수, 모르면 null
@@ -592,7 +621,15 @@ export type TrialSettings = {
   apply_consent?: boolean;
   /** 배송 요청사항 선택 칸에서 고를 문구(1~100자, 기본 "문 앞에 놔주세요"). */
   delivery_request?: string;
+  /**
+   * 옵션 고르는 기준(계정별, 최대 2000자). 있으면 옵션이 빈 후보도 AI가 이 기준으로 옵션을 정해 신청한다.
+   * 예전 서버에는 없다(undefined).
+   */
+  option_criteria?: string;
 };
+
+/** 옵션 고르는 기준이 적혀 있는지. */
+export const hasOptionCriteria = (settings: TrialSettings | null | undefined) => Boolean(settings?.option_criteria?.trim());
 
 export type TrialPickStatus = "queued" | "running" | "done" | "failed" | "cancelled";
 
@@ -642,7 +679,7 @@ export const trialApi = {
   markTrialResult: (id: number, ok: boolean, error = "") =>
     request<Trial>(`/trials/${id}/result`, json("POST", ok ? { ok } : { ok, error })),
   getTrialSettings: () => request<TrialSettings>("/trials/settings", { cache: "no-store" }),
-  saveTrialSettings: (changes: { apply_consent?: boolean; delivery_request?: string }) =>
+  saveTrialSettings: (changes: { apply_consent?: boolean; delivery_request?: string; option_criteria?: string }) =>
     request<TrialSettings>("/trials/settings", json("PUT", changes)),
 };
 
@@ -660,3 +697,56 @@ export type TrialExecution = {
   items: { trial_id: number; title: string; option: string; status: string; detail: string; evidence: string }[];
 };
 export type TrialAgentStatus = { enabled: boolean; connected: boolean; execution: TrialExecution | null; max_items: number };
+
+/* ───────── 계정 ───────── */
+
+export type SessionUser = {
+  id: number;
+  username: string;
+  display_name: string;
+  is_admin: boolean;
+  /** 체험단 신청·고르기에 쓸 Aside 브라우저 프로필이 연결됐는지. */
+  has_aside_profile: boolean;
+};
+
+/**
+ * locked: 로그인이 필요한 서버인지(false면 잠금 해제 개발 모드). setup_required: 계정이 하나도 없어 첫 관리자를 만들어야 함.
+ * user: 로그인한 계정(계정 기능 이전 서버에는 없다).
+ */
+export type Session = { authenticated: boolean; locked?: boolean; setup_required?: boolean; user?: SessionUser | null };
+
+/** 관리자 화면의 사용자 한 명. */
+export type AdminUser = {
+  id: number;
+  username: string;
+  display_name: string;
+  is_admin: boolean;
+  aside_profile: string | null;
+  has_aside_profile?: boolean;
+  disabled: boolean;
+  created_at: string;
+  updated_at: string;
+};
+
+/** 아이디 규칙(서버와 같게): 영어 소문자·숫자·밑줄 3~30자. */
+export const USERNAME_PATTERN = /^[a-z0-9_]{3,30}$/;
+/** 화면에서 먼저 막는 비밀번호 최소 길이. */
+export const PASSWORD_MIN = 8;
+
+export const userApi = {
+  /** 관리자만. 아니면 403. */
+  list: () => request<AdminUser[]>("/users", { cache: "no-store" }),
+  create: (body: { username: string; display_name: string; password: string; aside_profile?: string | null }) =>
+    request<AdminUser>("/users", json("POST", body)),
+  /** password를 넣으면 비밀번호 재설정. aside_profile은 ""면 연결 해제(빼면 그대로). */
+  update: (
+    id: number,
+    changes: { display_name?: string; password?: string; aside_profile?: string; disabled?: boolean },
+  ) => request<AdminUser>(`/users/${id}`, json("PATCH", changes)),
+};
+
+export const meApi = {
+  /** 내 이름 바꾸기, 또는 비밀번호 바꾸기(현재 비밀번호 확인). */
+  update: (changes: { display_name?: string; current_password?: string; new_password?: string }) =>
+    request<SessionUser>("/me", json("PATCH", changes)),
+};

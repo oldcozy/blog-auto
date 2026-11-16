@@ -447,3 +447,72 @@ def test_trial_rules_migration_upgrades_and_downgrades(tmp_path: Path):
     assert "rules" not in {column["name"] for column in inspect(engine).get_columns("trial_settings")}
     with engine.connect() as conn:
         assert conn.execute(text("SELECT default_options FROM trial_settings")).scalar_one() == "사이즈 M"
+
+
+def test_accounts_migration_upgrades_downgrades_and_keeps_data(tmp_path: Path):
+    """0021: users·owner_id·계정 단위 유일 제약·마지막 신청 결과·옵션 기준. 기존 행은 주인 없음으로 그대로 남고 되돌려도 남는다."""
+    engine = create_engine(f"sqlite:///{tmp_path / 'accounts.db'}")
+    config = Config(str(ALEMBIC_INI))
+    config.attributes["from_app"] = True
+    now = "2026-11-16 00:00:00"
+
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.upgrade(config, "0020")
+        conn.execute(text(
+            "INSERT INTO posts (id, status, place, impression, highlights, direction, title, body, tags, error,"
+            " created_at, updated_at) VALUES (1, 'draft', '', '', '', '', '옛 글', '', '[]', '', :now, :now)"), {"now": now})
+        conn.execute(text("INSERT INTO style_samples (id, title, body, created_at) VALUES (1, '샘플', '본문', :now)"),
+                     {"now": now})
+        conn.execute(text("INSERT INTO reference_styles (id, url, title, skeleton, created_at)"
+                          " VALUES (1, 'https://blog.naver.com/a/1', '참고', '뼈대', :now)"), {"now": now})
+        conn.execute(text("INSERT INTO insta_brand (id, handle) VALUES (1, '@old')"))
+        conn.execute(text("INSERT INTO trials (source, source_key, url, title, status, created_at, updated_at)"
+                          " VALUES ('musinsa', '7', 'https://www.musinsa.com/preuser/events/7', '상품', 'applied', :now, :now)"),
+                     {"now": now})
+        conn.execute(text("INSERT INTO trial_settings (id, delivery_request) VALUES (1, '경비실')"))
+
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.upgrade(config, "0021")
+    inspector = inspect(engine)
+    assert "users" in inspector.get_table_names()
+    for table in ("posts", "style_samples", "reference_styles", "collections", "insta_brand", "trials",
+                  "trial_settings", "trial_picks", "trial_executions"):
+        assert "owner_id" in {c["name"] for c in inspector.get_columns(table)}, table
+    assert {uc["name"] for uc in inspector.get_unique_constraints("trials")} == {"uq_trials_owner_source_key"}
+    assert {uc["name"] for uc in inspector.get_unique_constraints("reference_styles")} == {"uq_reference_styles_owner_url"}
+    with engine.begin() as conn:
+        assert conn.execute(text("SELECT title, owner_id FROM posts")).one() == ("옛 글", None)
+        assert tuple(conn.execute(text(
+            "SELECT status, owner_id, last_result_status, last_result_detail, last_result_session, last_result_at FROM trials"
+        )).one()) == ("applied", None, "", "", "", None)
+        assert tuple(conn.execute(text("SELECT delivery_request, option_criteria, owner_id FROM trial_settings")).one()) == (
+            "경비실", "", None)
+        assert conn.execute(text("SELECT handle FROM insta_brand")).scalar_one() == "@old"
+        # 계정이 다르면 같은 체험단·같은 참고 글을 둘 수 있다
+        conn.execute(text("INSERT INTO users (id, username, display_name, password_hash, created_at, updated_at)"
+                          " VALUES (5, 'alice', '앨리스', 'x', :now, :now)"), {"now": now})
+        conn.execute(text("INSERT INTO trials (owner_id, source, source_key, url, title, created_at, updated_at)"
+                          " VALUES (5, 'musinsa', '7', 'https://www.musinsa.com/preuser/events/7', '상품', :now, :now)"),
+                     {"now": now})
+        conn.execute(text("DELETE FROM trials WHERE owner_id = 5"))
+        conn.execute(text("DELETE FROM users"))
+
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.downgrade(config, "0020")
+    inspector = inspect(engine)
+    assert "users" not in inspector.get_table_names()
+    assert "owner_id" not in {c["name"] for c in inspector.get_columns("posts")}
+    assert "last_result_status" not in {c["name"] for c in inspector.get_columns("trials")}
+    assert [uc["column_names"] for uc in inspector.get_unique_constraints("trials")] == [["source", "source_key"]]
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT title FROM posts")).scalar_one() == "옛 글"
+        assert conn.execute(text("SELECT status FROM trials")).scalar_one() == "applied"
+        assert conn.execute(text("SELECT url FROM reference_styles")).scalar_one() == "https://blog.naver.com/a/1"
+
+    with engine.begin() as conn:  # 다시 올려도 된다
+        config.attributes["connection"] = conn
+        command.upgrade(config, "head")
+    engine.dispose()

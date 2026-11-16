@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { isConflict, isPickActive, trialApi, type TrialPickState, type TrialPickStatus } from "@/lib/api";
 import { readJson, writeJson } from "@/lib/storage";
@@ -29,13 +29,15 @@ type Props = {
   onPicked: () => void;
   /** PC 실행기 연결 상태를 페이지 위 상태 줄로 올린다. */
   onRunner?: (runner: TrialRunner) => void;
+  /** 내 계정에 Aside 프로필이 연결되지 않음: 고르기 버튼 대신 안내를 보인다. */
+  noProfile?: ReactNode;
 };
 
 /**
  * AI가 고르기(1단계): 취향 문구를 Aside에게 넘겨 무신사 체험단 목록에서 후보만 골라 오게 한다. 신청은 하지 않는다.
  * 고른 후보를 확인·제외한 뒤 '에이전트가 신청'(2단계)으로 신청한다.
  */
-export function TrialPickPanel({ onPicked, onRunner }: Props) {
+export function TrialPickPanel({ onPicked, onRunner, noProfile }: Props) {
   const [state, setState] = useState<TrialPickState | null>(null);
   const [prompt, setPrompt] = useState("");
   const [maxCount, setMaxCount] = useState(DEFAULT_MAX);
@@ -91,7 +93,7 @@ export function TrialPickPanel({ onPicked, onRunner }: Props) {
   const limit = state?.max_count ?? 100;
   const text = prompt.trim();
   const validCount = Number.isInteger(maxCount) && maxCount >= 1 && maxCount <= limit;
-  const canStart = Boolean(state?.connected) && !active && !busy && text.length > 0 && text.length <= 2000 && validCount;
+  const canStart = !noProfile && Boolean(state?.connected) && !active && !busy && text.length > 0 && text.length <= 2000 && validCount;
   const recent = (state?.recent_prompts ?? []).filter((p) => p.trim() && p.trim() !== text);
 
   async function start() {
@@ -173,18 +175,24 @@ export function TrialPickPanel({ onPicked, onRunner }: Props) {
           />
         </label>
       </div>
-      <div className="actions">
-        <button type="button" className="btn primary grow" disabled={!canStart} onClick={start}>
-          {busy && !active ? "보내는 중…" : "Aside에게 고르게 하기"}
-        </button>
-        {active && (
-          <button type="button" className="btn" disabled={busy} onClick={stop}>
-            중단
+      {noProfile && !active ? (
+        <div className="notice warn" role="note">
+          {noProfile}
+        </div>
+      ) : (
+        <div className="actions">
+          <button type="button" className="btn primary grow" disabled={!canStart} onClick={start}>
+            {busy && !active ? "보내는 중…" : "Aside에게 고르게 하기"}
           </button>
-        )}
-      </div>
+          {active && (
+            <button type="button" className="btn" disabled={busy} onClick={stop}>
+              중단
+            </button>
+          )}
+        </div>
+      )}
       {active && <p className="hint">몇 분 걸려요. 이 화면을 닫아도 PC에서 계속 골라요.</p>}
-      {!active && state && !state.connected && <p className="hint">PC 실행기가 연결되면 고를 수 있어요.</p>}
+      {!noProfile && !active && state && !state.connected && <p className="hint">PC 실행기가 연결되면 고를 수 있어요.</p>}
       {!validCount && <p className="notice warn">최대 후보 수는 1~{limit}개로 적어 주세요.</p>}
       {error && (
         <p className="notice error" role="alert">

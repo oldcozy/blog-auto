@@ -568,9 +568,11 @@ export default function CollectionPage() {
     );
   }
 
-  const isDraft = collection.status === "draft";
+  // 다른 사람 카드뉴스: 보기와 카드 저장·캡션 복사만
+  const readOnly = collection.can_edit === false;
+  const isDraft = collection.status === "draft" && !readOnly; // 고칠 수 있는 완성 상태
   const isPublished = collection.status === "published";
-  const ready = isDraft || isPublished; // 문구가 있어 카드와 올리기 순서를 보여 줄 수 있음
+  const ready = collection.status === "draft" || isPublished; // 문구가 있어 카드와 올리기 순서를 보여 줄 수 있음
   const info = new Map(collection.items.map((item) => [item.post_id, item]));
   const minutes = Math.max(0, Math.floor((now - Date.parse(collection.updated_at)) / 60000));
   const slow = minutes >= SLOW_MINUTES;
@@ -610,8 +612,8 @@ export default function CollectionPage() {
 
   return (
     <main>
-      <Link href="/collections" className="back">
-        카드뉴스
+      <Link href={readOnly ? "/collections?scope=others" : "/collections"} className="back">
+        {readOnly ? "다른 사람 카드뉴스" : "카드뉴스"}
       </Link>
       <div className="status-strip">
         <span className={`badge ${collection.status === "draft" ? "approved" : collection.status}`}>
@@ -623,6 +625,12 @@ export default function CollectionPage() {
         {isDraft && dirty && <span>저장 안 됨</span>}
       </div>
       {!isDraft && <h1 style={{ margin: "0 0 12px" }}>{collection.title}</h1>}
+      {readOnly && (
+        <p className="notice" role="note">
+          {collection.owner?.display_name ? `${collection.owner.display_name}님이 만든 카드뉴스예요.` : "다른 사람이 만든 카드뉴스예요."}{" "}
+          보기와 카드 저장, 캡션 복사만 할 수 있어요.
+        </p>
+      )}
 
       {error && (
         <p className="notice error" role="alert">
@@ -662,7 +670,7 @@ export default function CollectionPage() {
           )}
           <WorkerNotice worker={worker} />
           {slow && !stuck && <p className="notice warn">평소보다 오래 걸려요. 조금 더 기다리거나 취소할 수 있어요.</p>}
-          {(slow || stuck || (collection.status === "queued" && collection.error)) && (
+          {!readOnly && (slow || stuck || (collection.status === "queued" && collection.error)) && (
             <div className="actions" style={{ marginBottom: 12 }}>
               <button className="btn grow" disabled={busy} onClick={() => call(() => collectionApi.cancel(id))}>
                 작성 취소
@@ -687,15 +695,17 @@ export default function CollectionPage() {
         <section className="card">
           <h2>카드 문구를 만들지 못했어요</h2>
           <p className="notice error">{collection.error || "알 수 없는 이유로 멈췄어요."}</p>
-          <div className="actions">
-            <button className="btn primary grow" disabled={busy} onClick={() => call(() => collectionApi.regenerate(id, collection.updated_at))}>
-              다시 시도
-            </button>
-          </div>
+          {!readOnly && (
+            <div className="actions">
+              <button className="btn primary grow" disabled={busy} onClick={() => call(() => collectionApi.regenerate(id, collection.updated_at))}>
+                다시 시도
+              </button>
+            </div>
+          )}
         </section>
       )}
 
-      {isPublished && (
+      {isPublished && !readOnly && (
         <div className="notice ok">
           <p>
             인스타에 올린 카드뉴스예요. 문구 고치기와 카드 다시 만들기는 잠겨 있어요. 카드 저장·공유와 캡션 복사는 아래에서 그대로 할 수 있어요.
@@ -744,13 +754,17 @@ export default function CollectionPage() {
                     문구나 순서, 사진, 회차를 바꿨어요. 카드를 다시 만들어야 해요.
                   </p>
                 )}
-                {!record && (
+                {!record && !readOnly && (
                   <p className="muted small" style={{ margin: "0 0 8px" }}>
                     다른 기기에서 만든 카드예요. 그 뒤에 문구를 고쳤다면 다시 만들어 주세요.
                   </p>
                 )}
                 <CardDeck cards={shownCards} stale={stale} />
               </>
+            ) : readOnly ? (
+              <p className="card-sub" style={{ marginBottom: 0 }}>
+                아직 카드를 만들지 않았어요.
+              </p>
             ) : (
               <p className="card-sub">
                 아래 문구를 확인하고 카드를 만들어요. 표지 1장, 가게마다 1장{draft.cards.outro.show ? ", 마무리 1장" : ""}으로 모두{" "}
@@ -784,7 +798,7 @@ export default function CollectionPage() {
                 </div>
               </>
             )}
-            {isPublished ? (
+            {readOnly ? null : isPublished ? (
               <p className="muted small" style={{ margin: "8px 0 0" }}>
                 올림 완료라 카드 다시 만들기가 잠겨 있어요. 바꾸려면 위에서 올림 취소를 먼저 눌러 주세요.
               </p>
@@ -828,7 +842,7 @@ export default function CollectionPage() {
             )}
           </section>
 
-          {isPublished && (
+          {isPublished && !readOnly && (
             <section className="card" aria-labelledby="locked-heading">
               <h2 id="locked-heading">문구와 캡션 고치기</h2>
               <p className="card-sub" style={{ marginBottom: 0 }}>
@@ -1066,6 +1080,7 @@ export default function CollectionPage() {
             published={isPublished}
             busy={locked}
             onPublish={publish}
+            readOnly={readOnly}
           />
 
           {isDraft && (
@@ -1097,7 +1112,7 @@ export default function CollectionPage() {
         </>
       )}
 
-      {collection.status !== "generating" && (
+      {!readOnly && collection.status !== "generating" && (
         <div style={{ marginTop: 24 }}>
           {confirmingDelete ? (
             <div className="confirm" role="alert">

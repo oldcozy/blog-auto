@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 
 import { bodyForPaste } from "@/components/BodyPreview";
+import { ScopeSwitch, useScope } from "@/components/ScopeSwitch";
 import { WorkerNotice } from "@/components/WorkerNotice";
 import {
   api,
@@ -19,6 +20,7 @@ import { readJson, writeJson } from "@/lib/storage";
 
 const REFRESH_MS = 4000;
 const TAB_KEY = "blog-auto:list-tab";
+const SCOPE_KEY = "blog-auto:list-scope";
 
 type TabId = "all" | "todo" | "working" | "failed" | "published";
 
@@ -53,6 +55,8 @@ export default function Home() {
   const [error, setError] = useState("");
   const [worker, setWorker] = useState<WorkerStatus | null>(null);
   const [tab, setTab] = useState<TabId>("all");
+  const [scope, chooseScope] = useScope(SCOPE_KEY);
+  const others = scope === "others";
 
   useEffect(() => {
     // 예전 주소(/?pick=1, 글 고르기 모드)는 새 카드뉴스 화면으로 보낸다
@@ -65,11 +69,14 @@ export default function Home() {
   }, [router]);
 
   useEffect(() => {
+    if (!scope) return;
     let cancelled = false;
+    setPosts(null);
+    setError("");
     // 작성 중인 글이 있으면 끝날 때까지 주기적으로 새로 읽는다. 못 읽어도 간격을 늘려 계속 시도한다
     const stop = startPolling(async () => {
       const [data, workerStatus] = await Promise.all([
-        api.listPosts().catch((e: Error) => {
+        api.listPosts(scope).catch((e: Error) => {
           if (!cancelled) setError(e.message);
           throw e;
         }),
@@ -86,7 +93,7 @@ export default function Home() {
       cancelled = true;
       stop();
     };
-  }, []);
+  }, [scope]);
 
   function choose(id: TabId) {
     setTab(id);
@@ -102,13 +109,24 @@ export default function Home() {
     <main>
       <div className="page-head">
         <h1>내 글</h1>
-        <p className="page-lead">사진과 메모로 AI가 쓴 블로그 초안을 다듬고 네이버에 올려요.</p>
+        <p className="page-lead">
+          {others
+            ? "다른 사람이 쓴 글이에요. 열어서 보거나 복사만 할 수 있어요."
+            : "사진과 메모로 AI가 쓴 블로그 초안을 다듬고 네이버에 올려요."}
+        </p>
       </div>
-      <WorkerNotice worker={worker} />
+      <ScopeSwitch scope={scope} onChange={chooseScope} labels={["내 글", "다른 사람 글"]} />
+      {!others && <WorkerNotice worker={worker} />}
       {error && <p className="notice error">{error} 다시 연결하는 중…</p>}
       {!error && posts === null && <p className="muted">불러오는 중…</p>}
 
-      {posts?.length === 0 && (
+      {others && posts?.length === 0 && (
+        <div className="card empty">
+          <p>다른 사람이 쓴 글이 아직 없어요.</p>
+        </div>
+      )}
+
+      {!others && posts?.length === 0 && (
         <div className="card empty">
           <p>
             아직 글이 없어요.
@@ -154,6 +172,7 @@ export default function Home() {
                       <div className="excerpt">{excerpt(post)}</div>
                       <div className="meta">
                         <span className={`badge ${post.status}`}>{STATUS_LABEL[post.status]}</span>
+                        {others && post.owner && <span className="owner-tag">{post.owner.display_name}</span>}
                         <span>{dateLabel(post.created_at)}</span>
                         <span>사진 {post.photos.length}장</span>
                       </div>

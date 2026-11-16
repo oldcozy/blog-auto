@@ -1,6 +1,7 @@
 """0016의 미착수 작업을 보존해 0017로 올리고, 재실행 없이 종료할 수 있는지 검증한다."""
 
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 from alembic import command
 from alembic.config import Config
@@ -42,7 +43,7 @@ def test_legacy_pending_job_upgrade_pause_cancel_and_downgrade(tmp_path):
             assert session.get(models.TrialAgentConnection, 1).protocol_version == 1
             expire_unstarted(session)
             assert row.status == "needs_review" and row.items == items and row.active_slot == 1
-            result = cancel(job_id, session)
+            result = cancel(job_id, session, SimpleNamespace(id=None))  # 주인 없는 옛 작업(첫 관리자 만들기 전)
             assert result["status"] == "cancelled" and row.active_slot is None
         migrate(engine, "0016", downgrade=True)
         assert "started_at" not in {c["name"] for c in inspect(engine).get_columns("trial_executions")}
@@ -142,9 +143,8 @@ def test_ai_pick_migration_upgrades_downgrades_and_keeps_data(tmp_path):
                 "INSERT INTO trial_picks (id, prompt, max_count, status, created_at, updated_at)"
                 " VALUES (1, '니트', 30, 'done', :now, :now)"), {"now": now.isoformat()})
             connection.execute(text("UPDATE trials SET pick_id = 1, pick_reason = '니트 취향'"))
-        with Session(engine) as session:
-            trial = session.query(models.Trial).one()
-            assert (trial.pick_id, trial.pick_reason) == (1, "니트 취향")
+        with engine.connect() as connection:  # 0020 시점이라 ORM 모델(0021 이후 칸 포함)로는 읽지 않는다
+            assert tuple(connection.execute(text("select pick_id, pick_reason from trials")).one()) == (1, "니트 취향")
         migrate(engine, "0019", downgrade=True)
         inspector = inspect(engine)
         assert "trial_picks" not in inspector.get_table_names()

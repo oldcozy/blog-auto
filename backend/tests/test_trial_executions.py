@@ -267,7 +267,7 @@ def test_settings_consent_defaults_validation_and_snapshot_in_policy(client):
     job, owner = claim(client)
     result = agent(client, job, "next", owner).json()
     assert result["item"]["trial_id"] == body["ids"][0]
-    assert result["policy"] == {"apply_consent": True, "delivery_request": "경비실에 맡겨 주세요"}
+    assert result["policy"] == {"apply_consent": True, "delivery_request": "경비실에 맡겨 주세요", "option_criteria": ""}
     assert "claim_token" not in result["policy"]
 
 
@@ -276,7 +276,7 @@ def test_policy_defaults_to_consent_off(client):
     assert client.post("/api/trials/executions", json=body).status_code == 201
     job, owner = claim(client)
     result = agent(client, job, "next", owner).json()
-    assert result["policy"] == {"apply_consent": False, "delivery_request": "문 앞에 놔주세요"}
+    assert result["policy"] == {"apply_consent": False, "delivery_request": "문 앞에 놔주세요", "option_criteria": ""}
 
 
 def test_option_comes_from_stored_candidate_option_and_empty_is_rejected(client):

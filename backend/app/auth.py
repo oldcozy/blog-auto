@@ -1,4 +1,14 @@
-"""개인용 비밀번호 잠금과 서명 쿠키. 인증 판단은 백엔드에서만 한다."""
+"""계정 로그인과 서명 쿠키, 현재 사용자, 계정 관리 API(docs/tasks/accounts.md). 인증 판단은 백엔드에서만 한다.
+
+모드
+- 로그인: 실제 계정이 하나라도 있으면 아이디·비밀번호로 로그인해야 한다.
+- 첫 관리자 필요: 계정이 없고 APP_PASSWORD가 설정되어 있으면 모든 API를 막고 `setup_required`를 알린다.
+  예전의 APP_PASSWORD 단일 비밀번호 로그인은 없앴다(서버에서 `python -m app.users create ... --admin`).
+- 잠금 해제(개발·테스트): 계정도 APP_PASSWORD도 없으면 자동으로 만든 기본 사용자(users.LOCAL_USERNAME) 하나로 동작한다.
+
+쿠키: "v1.<user id>.<발급>.<만료>.<난수>.<서명>". 서명 키는 SESSION_SECRET과 그 계정의 비밀번호 해시로 만들므로
+비밀번호를 바꾸면 그 계정의 기존 세션이 모두 무효가 된다. 사용 중지 계정은 쿠키가 있어도 막는다.
+"""
 
 import hashlib
 import hmac
@@ -8,45 +18,70 @@ import time
 from collections import deque
 from threading import Lock
 
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
 
+from app import models, users
 from app.config import get_settings
+from app.db import SessionLocal, get_session
 
 COOKIE_NAME = "blog_auto_session"
-FAILURE_LIMIT = 5
+COOKIE_VERSION = "v1"
+FAILURE_LIMIT = 5  # 아이디별, FAILURE_WINDOW초 안
+GLOBAL_FAILURE_LIMIT = 20  # 전체, FAILURE_WINDOW초 안
 FAILURE_WINDOW = 60
-_failures: deque[float] = deque()
+_failures: dict[str, deque[float]] = {}
+_global_failures: deque[float] = deque()
 _failure_lock = Lock()
 logger = logging.getLogger("app")
 router = APIRouter(prefix="/api")
 
+SETUP_MESSAGE = ("아직 계정이 없어요. 서버에서 첫 관리자를 만들어 주세요: "
+                 "docker compose exec backend python -m app.users create --username <아이디> --display-name <이름> --admin")
+SECRET_MESSAGE = "서버의 SESSION_SECRET을 32바이트 이상으로 설정해야 로그인할 수 있어요"
 
-def _signature(payload: str) -> str:
-    settings = get_settings()
-    # 비밀번호를 바꾸면 이전 세션도 무효화한다.
-    key = hmac.digest(settings.session_secret.encode(), settings.app_password.encode(), "sha256")
+
+def reset_failures() -> None:
+    with _failure_lock:
+        _failures.clear()
+        _global_failures.clear()
+
+
+# ---------------------------------------------------------------- 쿠키
+
+def _secret_ok() -> bool:
+    return len(get_settings().session_secret.encode()) >= 32
+
+
+def _signature(user: models.User, payload: str) -> str:
+    key = hmac.digest(get_settings().session_secret.encode(), b"user-session:" + user.password_hash.encode(), "sha256")
     return hmac.new(key, payload.encode(), hashlib.sha256).hexdigest()
 
 
-def create_session() -> str:
+def create_session(user: models.User) -> str:
     now = int(time.time())
-    payload = f"{now}.{now + get_settings().session_days * 86400}.{secrets.token_hex(16)}"
-    return f"{payload}.{_signature(payload)}"
+    payload = f"{COOKIE_VERSION}.{user.id}.{now}.{now + get_settings().session_days * 86400}.{secrets.token_hex(16)}"
+    return f"{payload}.{_signature(user, payload)}"
 
 
-def authenticated(request: Request) -> bool:
-    if not get_settings().app_password:
-        return True
-    token = request.cookies.get(COOKIE_NAME, "")
-    if len(token) > 256:
-        return False
+def _cookie_user_id(token: str) -> int | None:
+    """서명 검사 전 쿠키 모양만 본다."""
+    if not token or len(token) > 300:
+        return None
+    parts = token.split(".")
+    if len(parts) != 6 or parts[0] != COOKIE_VERSION or not parts[1].isdigit():
+        return None
+    return int(parts[1])
+
+
+def _valid_cookie(user: models.User, token: str) -> bool:
     try:
-        issued, expires, nonce, signature = token.split(".")
-        payload = f"{issued}.{expires}.{nonce}"
+        version, uid, issued, expires, nonce, signature = token.split(".")
+        payload = f"{version}.{uid}.{issued}.{expires}.{nonce}"
         now = time.time()
         return (
-            hmac.compare_digest(signature, _signature(payload))
+            hmac.compare_digest(signature, _signature(user, payload))
             and int(issued) <= now < int(expires)
             and 0 < int(expires) - int(issued) <= get_settings().session_days * 86400
         )
@@ -54,45 +89,242 @@ def authenticated(request: Request) -> bool:
         return False
 
 
+def set_cookie(response: Response, user: models.User) -> None:
+    settings = get_settings()
+    response.set_cookie(
+        COOKIE_NAME, create_session(user), max_age=settings.session_days * 86400,
+        httponly=True, secure=settings.session_cookie_secure, samesite="lax", path="/",
+    )
+
+
+# ---------------------------------------------------------------- 현재 사용자
+
+def mode(session: Session) -> str:
+    """"login" | "setup"(첫 관리자 필요) | "open"(잠금 해제)."""
+    if users.real_user_count(session):
+        return "login"
+    return "setup" if get_settings().app_password else "open"
+
+
+def resolve_user(session: Session, request: Request) -> models.User | None:
+    """요청의 사용자. 없거나 쿠키가 틀리면 None. 잠금 해제 모드면 기본 사용자."""
+    current = mode(session)
+    if current == "open":
+        return users.local_user(session)
+    if current == "setup" or not _secret_ok():
+        return None
+    token = request.cookies.get(COOKIE_NAME, "")
+    user_id = _cookie_user_id(token)
+    if user_id is None:
+        return None
+    user = session.get(models.User, user_id)
+    if not users.is_real(user) or user.disabled or not _valid_cookie(user, token):
+        return None
+    return user
+
+
+def request_user_id(request: Request) -> int | None:
+    """미들웨어용(자체 DB 세션). 확인한 사용자 id를 돌려준다."""
+    with SessionLocal() as session:
+        user = resolve_user(session, request)
+        return user.id if user else None
+
+
+def current_user(request: Request, session: Session = Depends(get_session)) -> models.User:
+    """모든 화면용 API의 현재 사용자(미들웨어가 확인한 id를 이 요청의 세션으로 읽는다)."""
+    user_id = getattr(request.state, "user_id", None)
+    user = session.get(models.User, user_id) if user_id is not None else resolve_user(session, request)
+    if user is None or user.disabled:
+        raise HTTPException(401, "로그인이 필요합니다")
+    return user
+
+
+def admin_user(user: models.User = Depends(current_user)) -> models.User:
+    if not user.is_admin:
+        raise HTTPException(403, "관리자만 할 수 있어요")
+    return user
+
+
+# ---------------------------------------------------------------- 로그인
+
 class LoginInput(BaseModel):
+    username: str = Field(default="", max_length=100)
     password: str = Field(max_length=4096)
 
 
+def _session_body(session: Session, user: models.User | None) -> dict:
+    current = mode(session)
+    return {
+        "authenticated": user is not None,
+        "locked": current != "open",
+        "setup_required": current == "setup",
+        "user": users.public(user) if user else None,
+    }
+
+
+def _prune(entries: deque[float], now: float) -> None:
+    while entries and entries[0] <= now - FAILURE_WINDOW:
+        entries.popleft()
+
+
 @router.get("/session")
-def session(request: Request, response: Response) -> dict:
+def session_info(request: Request, response: Response, session: Session = Depends(get_session)) -> dict:
+    """{authenticated, locked, setup_required, user: {id, username, display_name, is_admin, has_aside_profile} | null}"""
     response.headers["Cache-Control"] = "no-store"
-    return {"authenticated": authenticated(request), "locked": bool(get_settings().app_password)}
+    return _session_body(session, resolve_user(session, request))
 
 
 @router.post("/login")
-def login(data: LoginInput, response: Response) -> dict:
-    settings = get_settings()
+def login(data: LoginInput, response: Response, session: Session = Depends(get_session)) -> dict:
     response.headers["Cache-Control"] = "no-store"
-    if not settings.app_password:
-        return {"authenticated": True, "locked": False}
-    # 한 사람용 서비스이므로 전체 로그인 실패를 제한한다. 프록시 헤더를 신뢰하지 않는다.
+    current = mode(session)
+    if current == "open":
+        return _session_body(session, users.local_user(session))
+    if current == "setup":
+        raise HTTPException(503, SETUP_MESSAGE)
+    if not _secret_ok():
+        raise HTTPException(503, SECRET_MESSAGE)
+    username = data.username.strip().lower()
+    # 아이디별 + 전체 실패 제한. 프록시 헤더를 신뢰하지 않는다(사용자 2명, 인터넷 공개 없음)
     with _failure_lock:
         now = time.monotonic()
-        while _failures and _failures[0] <= now - FAILURE_WINDOW:
-            _failures.popleft()
-        if len(_failures) >= FAILURE_LIMIT:
+        mine = _failures.setdefault(username, deque())
+        _prune(mine, now)
+        _prune(_global_failures, now)
+        for key in [key for key, entries in _failures.items() if not entries and key != username]:
+            del _failures[key]
+        if len(mine) >= FAILURE_LIMIT or len(_global_failures) >= GLOBAL_FAILURE_LIMIT:
             logger.warning("로그인 시도 제한", extra={"stage": "auth"})
             raise HTTPException(429, "잠시 후 다시 시도해 주세요", headers={"Retry-After": str(FAILURE_WINDOW)})
-        if not hmac.compare_digest(data.password.encode(), settings.app_password.encode()):
-            _failures.append(now)
-            logger.warning("로그인 실패", extra={"stage": "auth"})
-            raise HTTPException(401, "비밀번호가 맞지 않습니다")
-        _failures.clear()
-    response.set_cookie(
-        COOKIE_NAME, create_session(), max_age=settings.session_days * 86400,
-        httponly=True, secure=settings.session_cookie_secure, samesite="lax", path="/",
-    )
-    return {"authenticated": True, "locked": True}
+    user = users.find(session, username) if username else None
+    ok = False
+    if users.is_real(user):
+        ok = users.verify_password(data.password, user.password_hash) and not user.disabled
+    else:
+        users.dummy_verify(data.password)
+    if not ok:
+        with _failure_lock:
+            now = time.monotonic()
+            _failures.setdefault(username, deque()).append(now)
+            _global_failures.append(now)
+        logger.warning("로그인 실패", extra={"stage": "auth"})
+        raise HTTPException(401, "아이디나 비밀번호가 맞지 않습니다")
+    with _failure_lock:
+        _failures.pop(username, None)
+    set_cookie(response, user)
+    logger.info("로그인", extra={"stage": "auth"})
+    return _session_body(session, user)
 
 
 @router.post("/logout")
-def logout(response: Response) -> dict:
+def logout(response: Response, session: Session = Depends(get_session)) -> dict:
     response.headers["Cache-Control"] = "no-store"
     response.delete_cookie(COOKIE_NAME, path="/", httponly=True,
                            secure=get_settings().session_cookie_secure, samesite="lax")
-    return {"authenticated": not bool(get_settings().app_password)}
+    return {"authenticated": mode(session) == "open"}
+
+
+# ---------------------------------------------------------------- 계정 관리
+
+class UserCreate(BaseModel):
+    username: str = Field(max_length=100)
+    display_name: str = Field(max_length=100)
+    password: str = Field(max_length=4096)
+    is_admin: bool = False
+    aside_profile: str | None = Field(default=None, max_length=200)
+
+
+class UserPatch(BaseModel):
+    display_name: str | None = Field(default=None, max_length=100)
+    password: str | None = Field(default=None, max_length=4096)  # 비밀번호 재설정(그 계정의 기존 로그인은 풀림)
+    aside_profile: str | None = Field(default=None, max_length=200)  # 빈 문자열이면 연결 해제
+    disabled: bool | None = None
+    is_admin: bool | None = None
+
+
+class MePatch(BaseModel):
+    display_name: str | None = Field(default=None, max_length=100)
+    current_password: str | None = Field(default=None, max_length=4096)
+    new_password: str | None = Field(default=None, max_length=4096)
+
+
+def _user_error(exc: users.UserError) -> HTTPException:
+    return HTTPException(422, str(exc))
+
+
+@router.get("/users")
+def list_users(_: models.User = Depends(admin_user), session: Session = Depends(get_session)) -> list[dict]:
+    """[{id, username, display_name, is_admin, has_aside_profile, aside_profile, disabled, created_at, updated_at}]"""
+    return [users.admin_view(user) for user in session.scalars(users.real_users_query().order_by(models.User.id))]
+
+
+@router.post("/users", status_code=201)
+def create_user(data: UserCreate, _: models.User = Depends(admin_user),
+                session: Session = Depends(get_session)) -> dict:
+    if mode(session) != "login":
+        raise HTTPException(409, "첫 관리자는 서버 명령으로 만들어 주세요: python -m app.users create ... --admin")
+    try:
+        user = users.create_user(session, username=data.username, display_name=data.display_name,
+                                 password=data.password, is_admin=data.is_admin, aside_profile=data.aside_profile)
+    except users.UserError as exc:
+        session.rollback()
+        if "이미 있는" in str(exc):
+            raise HTTPException(409, str(exc)) from None
+        raise _user_error(exc) from None
+    logger.info("계정 만듦", extra={"stage": "auth"})
+    return users.admin_view(user)
+
+
+@router.patch("/users/{user_id}")
+def update_user(user_id: int, data: UserPatch, admin: models.User = Depends(admin_user),
+                session: Session = Depends(get_session)) -> dict:
+    user = session.get(models.User, user_id)
+    if not users.is_real(user):
+        raise HTTPException(404, "계정을 찾지 못했어요")
+    if user.id == admin.id and data.is_admin is False:
+        raise HTTPException(409, "자기 자신의 관리자 권한은 해제할 수 없어요")
+    if user.id == admin.id and data.disabled:
+        raise HTTPException(409, "자기 자신은 사용 중지할 수 없어요")
+    try:
+        if data.display_name is not None:
+            user.display_name = users.clean_display_name(data.display_name)
+        if data.password is not None:
+            users.set_password(session, user, data.password)
+        if data.aside_profile is not None:
+            user.aside_profile = users.clean_aside_profile(data.aside_profile)
+    except users.UserError as exc:
+        session.rollback()
+        raise _user_error(exc) from None
+    if data.disabled is not None:
+        user.disabled = data.disabled
+    if data.is_admin is not None:
+        user.is_admin = data.is_admin
+    session.commit()
+    logger.info("계정 고침", extra={"stage": "auth"})
+    return users.admin_view(user)
+
+
+@router.patch("/me")
+def update_me(data: MePatch, response: Response, user: models.User = Depends(current_user),
+              session: Session = Depends(get_session)) -> dict:
+    """내 이름·비밀번호 바꾸기. 비밀번호는 현재 비밀번호를 확인한다. 바꾸면 다른 기기의 로그인은 풀리고 이 기기는 유지."""
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        if data.display_name is not None:
+            user.display_name = users.clean_display_name(data.display_name)
+        if data.new_password is not None:
+            if not users.is_real(user):
+                raise HTTPException(409, "잠금 해제 모드에서는 비밀번호를 바꿀 수 없어요")
+            if not users.verify_password(data.current_password or "", user.password_hash):
+                raise HTTPException(403, "현재 비밀번호가 맞지 않아요")
+            users.set_password(session, user, data.new_password)
+    except users.UserError as exc:
+        session.rollback()
+        raise _user_error(exc) from None
+    except HTTPException:
+        session.rollback()
+        raise
+    session.commit()
+    if data.new_password is not None:
+        set_cookie(response, user)
+    return users.public(user)

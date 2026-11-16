@@ -180,6 +180,7 @@ export default function PostPage() {
     // 쓰는 중(queued/generating)이면 끝난 뒤에 확인한다
     if (!post || stashChecked.current || isWorking(post.status)) return;
     stashChecked.current = true;
+    if (post.can_edit === false) return; // 다른 사람 글은 고칠 수 없다
     const stash = readStash(id);
     if (!stash) return;
     if (sameDraft(stash, draftOf(post))) clearStash(id);
@@ -336,8 +337,10 @@ export default function PostPage() {
     );
   }
 
+  // 다른 사람 글: 보기와 복사만(고치기·승인·삭제·다시 쓰기·수정 요청·대표 이미지 만들기 숨김)
+  const readOnly = post.can_edit === false;
   const hasDraft = post.status === "draft" || post.status === "approved" || post.status === "published";
-  const editable = post.status === "draft" || post.status === "approved";
+  const editable = !readOnly && (post.status === "draft" || post.status === "approved");
   const shared = post.status === "approved" || post.status === "published";
 
   // 대기/작성 중 경과 시간. updated_at은 상태가 바뀔 때(대기 → 작성 중) 갱신된다
@@ -348,13 +351,18 @@ export default function PostPage() {
 
   return (
     <main>
-      <Link href="/" className="back">
-        내 글
+      <Link href={readOnly ? "/?scope=others" : "/"} className="back">
+        {readOnly ? "다른 사람 글" : "내 글"}
       </Link>
       <div className="status-strip">
         <span className={`badge ${post.status}`}>{STATUS_LABEL[post.status]}</span>
         <Flow status={post.status} />
       </div>
+      {readOnly && (
+        <p className="notice" role="note">
+          {post.owner?.display_name ? `${post.owner.display_name}님이 쓴 글이에요.` : "다른 사람이 쓴 글이에요."} 보기와 복사만 할 수 있어요.
+        </p>
+      )}
       {post.decor_style.startsWith("ref:") && post.reference_title && (
         <p className="muted small" style={{ margin: "0 0 12px", overflowWrap: "anywhere" }}>
           참고한 글: {post.reference_title}
@@ -467,7 +475,7 @@ export default function PostPage() {
           )}
           <WorkerNotice worker={worker} />
           {slow && !stuck && <p className="notice warn">평소보다 오래 걸려요. 조금 더 기다리거나 작성을 취소할 수 있어요.</p>}
-          {(slow || stuck || (post.status === "queued" && post.error)) && (
+          {!readOnly && (slow || stuck || (post.status === "queued" && post.error)) && (
             <div className="actions" style={{ marginBottom: 12 }}>
               <button className="btn grow" disabled={busy} onClick={() => run(() => api.cancel(id))}>
                 작성 취소
@@ -491,14 +499,16 @@ export default function PostPage() {
         <section className="card">
           <h2>초안을 만들지 못했어요</h2>
           <p className="notice error">{post.error || "알 수 없는 이유로 멈췄어요."}</p>
-          <div className="actions">
-            <button className="btn primary grow" disabled={busy} onClick={() => run(() => api.regenerate(id, undefined, post.updated_at))}>
-              같은 메모로 다시 시도
-            </button>
-            <button className="btn grow" disabled={busy} onClick={startMemoEditing}>
-              메모 고쳐서 다시 시도
-            </button>
-          </div>
+          {!readOnly && (
+            <div className="actions">
+              <button className="btn primary grow" disabled={busy} onClick={() => run(() => api.regenerate(id, undefined, post.updated_at))}>
+                같은 메모로 다시 시도
+              </button>
+              <button className="btn grow" disabled={busy} onClick={startMemoEditing}>
+                메모 고쳐서 다시 시도
+              </button>
+            </div>
+          )}
         </section>
       )}
 
@@ -574,7 +584,7 @@ export default function PostPage() {
         </section>
       )}
 
-      {post.status === "draft" && post.error && post.error !== dismissedError && (
+      {!readOnly && post.status === "draft" && post.error && post.error !== dismissedError && (
         <div className="notice warn notice-row" role="status">
           <p>{post.error}</p>
           <button type="button" className="notice-close" onClick={() => setDismissedError(post.error)}>
@@ -583,7 +593,7 @@ export default function PostPage() {
         </div>
       )}
 
-      {post.status === "approved" && !editing && (
+      {!readOnly && post.status === "approved" && !editing && (
         <div className="notice ok">
           <p>승인했어요. 아래 순서대로 네이버에 올리세요. AI에게 고치게 하거나 처음부터 다시 쓰려면 먼저 승인을 취소하세요.</p>
           <div className="actions">
@@ -594,7 +604,7 @@ export default function PostPage() {
         </div>
       )}
 
-      {post.status === "published" && (
+      {!readOnly && post.status === "published" && (
         <div className="notice ok">
           <p>네이버에 올린 글이에요.</p>
           {confirmingUnpublish ? (
@@ -688,7 +698,7 @@ export default function PostPage() {
         </section>
       )}
 
-      {!working && !editing && (
+      {!readOnly && !working && !editing && (
         <PhotoBlurPanel
           post={post}
           disabled={busy}
@@ -711,7 +721,7 @@ export default function PostPage() {
           </button>
         </div>
       )}
-      {post.status === "draft" && !editing && !editingMemo && (
+      {!readOnly && post.status === "draft" && !editing && !editingMemo && (
         <div className="dock">
           <button className="btn" disabled={busy} onClick={startEditing}>
             직접 고치기
@@ -721,7 +731,7 @@ export default function PostPage() {
           </button>
         </div>
       )}
-      {post.status === "approved" && !editing && (
+      {!readOnly && post.status === "approved" && !editing && (
         <div className="dock">
           <button className="btn" disabled={busy} onClick={startEditing}>
             직접 고치기
@@ -732,11 +742,11 @@ export default function PostPage() {
         </div>
       )}
 
-      {post.status === "draft" && !editingMemo && (
+      {!readOnly && post.status === "draft" && !editingMemo && (
         <RevisionPanel post={editing ? { ...post, body: draft.body } : post} busy={busy} dirty={dirty} send={sendRevision} />
       )}
 
-      {post.status === "draft" && !editingMemo && (
+      {!readOnly && post.status === "draft" && !editingMemo && (
         <section className="card" aria-labelledby="restart-heading">
           <h2 id="restart-heading">처음부터 다시 쓰기</h2>
           <p className="card-sub">
@@ -756,17 +766,19 @@ export default function PostPage() {
         </section>
       )}
 
-      {post.status === "draft" && !editing && !editingMemo && (
+      {!readOnly && post.status === "draft" && !editing && !editingMemo && (
         <p className="muted small" style={{ margin: "4px 0 12px" }}>
           승인하면 제목·본문·태그 복사, 사진 저장, 대표 이미지 만들기가 열려요.
         </p>
       )}
 
-      {shared && !editing && <PublishSteps post={post} />}
+      {!readOnly && shared && !editing && <PublishSteps post={post} />}
+      {/* 다른 사람 글은 초안이어도 복사할 수 있게 연다(대표 이미지 만들기와 진행 체크는 빼고) */}
+      {readOnly && hasDraft && <PublishSteps post={post} readOnly />}
 
-      {hasDraft && <VersionHistory post={post} busy={busy} run={run} />}
+      {!readOnly && hasDraft && <VersionHistory post={post} busy={busy} run={run} />}
 
-      {post.status !== "generating" && (
+      {!readOnly && post.status !== "generating" && (
         <div style={{ marginTop: 24 }}>
           {confirmingDelete ? (
             <div className="confirm" role="alert">
