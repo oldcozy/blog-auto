@@ -493,3 +493,28 @@
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
+
+/* 신청함 쪽 넘기기 */
+.pager {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  margin: 16px 0 8px;
+}
+
+.pagerInfo {
+  min-width: 96px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.orderSelect {
+  font: inherit;
+  font-size: 0.875rem;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: inherit;
+}

@@ -40,6 +40,14 @@ const SKIPPED_EMPTY = "후보에서 뺀 체험단이 없어요.";
 // 전체 선택은 100개씩(에이전트 신청 한 묶음 최대 100개와 맞춤). 누를 때마다 아직 안 고른 다음 100개를 더한다
 const SELECT_CHUNK = 100;
 
+// 신청함 탭은 쌓이기만 하므로 한 쪽에 10개씩 보여 준다
+const APPLIED_PAGE_SIZE = 10;
+const APPLIED_ORDER_KEY = "blog-auto:trials-applied-order";
+type AppliedOrder = "newest" | "oldest";
+
+/** 신청함 정렬 기준 시각: 신청한 때, 없으면(신청 중·실패) 마지막으로 바뀐 때. */
+const appliedTime = (t: Trial) => Date.parse(t.applied_at ?? t.updated_at) || 0;
+
 const sameRunner = (a: TrialRunner | undefined, b: TrialRunner) => a?.connected === b.connected && a?.enabled === b.enabled;
 
 function goApply() {
@@ -56,6 +64,8 @@ export default function TrialsPage() {
   const [error, setError] = useState("");
   const [unsupported, setUnsupported] = useState(false);
   const [tab, setTab] = useState<TabId>("candidates");
+  const [appliedPage, setAppliedPage] = useState(0);
+  const [appliedOrder, setAppliedOrder] = useState<AppliedOrder>("newest");
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [skipped, setSkipped] = useState<{ trial: Trial; previous: TrialStatus } | null>(null);
   const pendingSaves = useRef(new Set<Promise<unknown>>());
@@ -99,6 +109,7 @@ export default function TrialsPage() {
   useEffect(() => {
     const savedTab = readJson<TabId>(TRIALS_TAB_KEY);
     if (savedTab && (savedTab === "skipped" || TABS.some((t) => t.id === savedTab))) setTab(savedTab);
+    if (readJson<AppliedOrder>(APPLIED_ORDER_KEY) === "oldest") setAppliedOrder("oldest");
     load();
     trialApi.getTrialSettings().then(setSettings, () => setSettings(null));
   }, [load]);
@@ -173,6 +184,28 @@ export default function TrialsPage() {
   const unselectedShown = selectableShown.filter((t) => !selected.has(t.id));
   const selectedShownCount = selectableShown.length - unselectedShown.length;
   const emptyText = tab === "skipped" ? SKIPPED_EMPTY : (TABS.find((t) => t.id === tab)?.empty ?? "");
+
+  const paged = tab === "applied";
+  const ordered = paged
+    ? [...shown].sort((a, b) =>
+        appliedOrder === "newest" ? appliedTime(b) - appliedTime(a) || b.id - a.id : appliedTime(a) - appliedTime(b) || a.id - b.id,
+      )
+    : shown;
+  const pageCount = paged ? Math.max(1, Math.ceil(shown.length / APPLIED_PAGE_SIZE)) : 1;
+  // 항목이 줄어 마지막 쪽이 사라져도 빈 화면이 되지 않게
+  const page = Math.min(appliedPage, pageCount - 1);
+  const visible = paged ? ordered.slice(page * APPLIED_PAGE_SIZE, (page + 1) * APPLIED_PAGE_SIZE) : shown;
+
+  function changeOrder(order: AppliedOrder) {
+    setAppliedOrder(order);
+    setAppliedPage(0);
+    writeJson(APPLIED_ORDER_KEY, order);
+  }
+
+  function goPage(next: number) {
+    setAppliedPage(next);
+    document.querySelector('[role="tablist"]')?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
 
   function selectNextChunk() {
     setSelected((current) => new Set([...current, ...unselectedShown.slice(0, SELECT_CHUNK).map((t) => t.id)]));
@@ -268,6 +301,17 @@ export default function TrialsPage() {
                 ) : (
                   <span className={styles.barLeft} />
                 )}
+                {paged && shown.length > 1 && (
+                  <select
+                    className={styles.orderSelect}
+                    aria-label="신청함 정렬"
+                    value={appliedOrder}
+                    onChange={(e) => changeOrder(e.target.value as AppliedOrder)}
+                  >
+                    <option value="newest">최신순</option>
+                    <option value="oldest">과거순</option>
+                  </select>
+                )}
                 {counts.skipped > 0 && (
                   <button type="button" className="link-btn" onClick={() => choose("skipped")}>
                     뺀 후보 {counts.skipped}개
@@ -286,7 +330,7 @@ export default function TrialsPage() {
             </div>
           ) : (
             <ul className={`post-list ${styles.list}`} role="tabpanel">
-              {shown.map((trial) => (
+              {visible.map((trial) => (
                 <TrialCard
                   key={trial.id}
                   trial={trial}
@@ -302,6 +346,21 @@ export default function TrialsPage() {
                 />
               ))}
             </ul>
+          )}
+
+          {paged && pageCount > 1 && (
+            <nav className={styles.pager} aria-label="신청함 쪽 넘기기">
+              <button type="button" className="btn" disabled={page === 0} onClick={() => goPage(page - 1)}>
+                이전
+              </button>
+              <span className={styles.pagerInfo}>
+                {page + 1} / {pageCount}
+                <span className="muted"> · 전체 {shown.length}개</span>
+              </span>
+              <button type="button" className="btn" disabled={page >= pageCount - 1} onClick={() => goPage(page + 1)}>
+                다음
+              </button>
+            </nav>
           )}
 
           {!noProfile && selected.size > 0 && (
