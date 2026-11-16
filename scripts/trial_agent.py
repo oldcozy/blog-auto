@@ -83,6 +83,15 @@ def instruction(job, script, python, env_file, folder):
 Aside 없이 현재 사용자가 로그인한 기존 Chrome을 computer-use 도구로 조작하세요.
 코드 수정·커밋·다른 작업·다른 워커 생성·네이버 접속은 하지 마세요. 사용자의 PC가 잠겨 있거나 도구 연결이 없으면 중단하세요.
 먼저 computer-use 스킬을 읽고 제공된 도구로 열린 창 목록을 확인하세요. 도구가 없거나 실패하면 pause로 보고하고 종료하세요.
+Chrome의 화면 클릭에는 제공된 mcp__cua_repl을 우선 사용하세요. 이 환경의 node_repl + @oai/sky 클릭은
+coordinate input geometry is unavailable 또는 unknown screenshotId 오류가 재현되었습니다.
+cua_repl의 첫 호출 규칙과 반환되는 문서를 읽고, 실제 창 목록에서 기존 Chrome 창 하나를 선택하세요.
+클릭 전에 해당 app.getScreenshot()으로 최신 화면을 보고 좌표를 정한 뒤 app.click([x,y])를 사용하세요.
+단일 스크린샷이면 screenshotId를 생략하고, 여러 영역이면 같은 도구가 반환한 실제 ID만 사용하세요.
+sky가 반환한 screenshot-0 같은 ID를 cua_repl에 넘기거나 두 도구의 좌표·상태를 섞지 마세요.
+getAXState()만 읽은 상태에서 좌표 클릭하지 마세요. AX 조회·탭 이동·창 크기 변경 뒤에는 다시 스크린샷을 얻으세요.
+입력 뒤에는 최신 상태를 읽고 확인하세요. 실제 상품을 받기 전에 주소창 포커스 같은 무해한 입력으로 클릭을 확인하고,
+클릭 도구가 실패하면 상품 신청을 시작하지 말고 pause로 기록하세요. 신청 결과가 불명확한 클릭은 반복하지 마세요.
 아래 명령은 Windows PowerShell용입니다. 인자 값은 그대로 유지하세요.
 계정 비밀번호·쿠키·로그인 토큰은 읽거나 서버에 전달하지 마세요. 로그인·MFA·캡차·접근 제한은 우회하지 마세요.
 
@@ -91,6 +100,9 @@ Aside 없이 현재 사용자가 로그인한 기존 Chrome을 computer-use 도�
 2) 반환된 무신사 체험단 URL만 기존 Chrome 탭 하나에서 열고 옵션을 선택하세요.
    새 자동화 브라우저나 CDP·웹드라이버·비공식 신청 API를 쓰지 마세요. 다른 창을 계속 만들지 마세요.
    명시된 사이즈·색상 우선순위를 따르고 전부 없으면 skipped로 보고하세요. 임의의 대체 옵션은 고르지 마세요.
+   사용자 승인 예외: 선택 항목이 FREE(프리) 하나뿐이면 해당 항목을 선택하고 신청해도 됩니다.
+   사이즈 FREE는 기존 사이즈 규칙과 달라도 선택할 수 있습니다. 별도 색상 항목이 있으면 색상 우선순위는 유지하세요.
+   배송비 무료 같은 안내 문구를 사이즈 FREE로 해석하지 말고 실제 선택 항목에서 확인하세요.
    이미 신청했으면 다시 누르지 말고 already로 보고하세요.
 3) 실제 신청을 누르기 직전에 `{command} check --job {job}` 를 실행하세요.
    status가 running이 아니거나 cancel_requested가 true면 더 누르지 말고 unknown으로 보고 후 종료하세요.
