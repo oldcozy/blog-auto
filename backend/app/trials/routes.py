@@ -1,7 +1,7 @@
-"""/api/trials: 체험단 등록·가져오기, 상태 바꾸기(일괄 포함), 일괄 신청 지시문, 결과 기록, 설정, 새로 고침.
+"""/api/trials: 체험단 등록·가져오기, 상태 바꾸기(일괄 포함), 결과 기록(차례로 신청), 설정, 목록 비우기.
 
-로그인 잠금은 main.py의 미들웨어가 /api/* 전체에 건다. 고정 경로(settings, import, bulk, apply, results,
-refresh)는 /{trial_id} 경로보다 먼저 등록한다(trial_id가 int라 섞이지 않지만 순서도 지킨다).
+실제 신청(Aside)은 app/trials/executions.py. 로그인 잠금은 main.py의 미들웨어가 /api/* 전체에 건다.
+고정 경로(settings, import, bulk, clear)는 /{trial_id} 경로보다 먼저 등록한다(trial_id가 int라 섞이지 않지만 순서도 지킨다).
 
 돌려주는 체험단에는 규칙으로 계산한 category, planned_option, verdict, verdict_reason이 붙는다(rules.annotate).
 """
@@ -18,20 +18,15 @@ from sqlalchemy.orm import Session
 
 from app import models
 from app.db import get_session
-from app.trials import aside, rules, sources
+from app.trials import rules
 from app.trials import settings as trial_settings
 from app.trials.schemas import (
     BULK_STATUSES,
-    ApplyIn,
-    ApplyOut,
     BulkIn,
     BulkOut,
     ImportIn,
     ImportOut,
-    RefreshOut,
     ResultIn,
-    ResultsIn,
-    ResultsOut,
     TrialCreate,
     TrialOut,
     TrialSettingsIn,
@@ -42,10 +37,6 @@ from app.trials.schemas import (
 logger = logging.getLogger("app")
 router = APIRouter(prefix="/api/trials", tags=["trials"])
 
-# 일괄 신청할 수 있는 상태
-APPLYABLE = (models.TRIAL_NEW, models.TRIAL_PLANNED, models.TRIAL_FAILED, models.TRIAL_APPLYING)
-# 신청 결과(신청함/실패)를 기록할 수 있는 상태. 선정 이후로 넘어간 것은 옛 보고로 되돌리지 않는다
-RESULTABLE = APPLYABLE + (models.TRIAL_APPLIED,)
 SOURCE_KEY_MAX = 200
 MAX_URL_CHARS = 1000
 
@@ -220,14 +211,8 @@ def get_settings(session: Session = Depends(get_session)) -> models.TrialSetting
 @router.put("/settings", response_model=TrialSettingsOut)
 def put_settings(data: TrialSettingsIn, session: Session = Depends(get_session)) -> models.TrialSettings:
     row = trial_settings.get_row(session, lock=True)
-    if data.default_options is not None:
-        row.default_options = data.default_options.strip()
     if data.rules is not None:
         row.rules = data.rules.model_dump()
-    if data.auto_refresh is not None:
-        row.auto_refresh = data.auto_refresh
-    if data.refresh_minutes is not None:
-        row.refresh_minutes = data.refresh_minutes
     if data.apply_consent is not None:
         row.apply_consent = data.apply_consent
     if data.delivery_request is not None:
@@ -325,74 +310,6 @@ def clear_unapplied(session: Session = Depends(get_session)) -> dict:
     kept = session.scalar(select(func.count()).select_from(models.Trial)) or 0
     logger.info("trials cleared: %d deleted", deleted, extra={"stage": "trials"})
     return {"deleted": deleted, "kept": kept}
-
-
-@router.post("/apply", response_model=ApplyOut)
-def apply(data: ApplyIn, session: Session = Depends(get_session)) -> dict:
-    """고른 체험단을 '신청 중'으로 바꾸고 Aside 지시문을 만든다. 실제 신청은 Aside(사용자)가 한다.
-
-    옵션 확인이 필요한 체험단은 지시문에 넣지 않고 상태도 바꾸지 않는다(skipped_ids).
-    넣을 것이 하나도 없으면 instruction은 "".
-    """
-    trials = [_get(session, trial_id, lock=True) for trial_id in data.ids]
-    blocked = [trial for trial in trials if trial.status not in APPLYABLE]
-    if blocked:
-        names = ", ".join(f"#{trial.id}({trial.status})" for trial in blocked)
-        raise HTTPException(422, f"새로 올라옴·신청 예정·신청 중·실패 상태만 신청할 수 있어요: {names}")
-    context = rules.load_context(session)
-    chosen: list[tuple[models.Trial, str]] = []
-    skipped_ids: list[int] = []
-    for trial in trials:
-        plan = rules.make_plan(trial, context.rules, context.default_options)
-        if plan.needs_check:
-            skipped_ids.append(trial.id)
-        else:
-            chosen.append((trial, plan.text))
-    for trial, _ in chosen:
-        trial.status = models.TRIAL_APPLYING
-        trial.last_error = ""
-    instruction = aside.build_instruction(chosen) if chosen else ""
-    session.commit()
-    logger.info(
-        "trials apply instruction built for %d (skipped %d)", len(chosen), len(skipped_ids),
-        extra={"job_id": "trials", "stage": "apply"},
-    )
-    return {
-        "instruction": instruction,
-        "trials": rules.annotate_all([trial for trial, _ in chosen], context),
-        "skipped_ids": skipped_ids,
-    }
-
-
-@router.post("/results", response_model=ResultsOut)
-def paste_results(data: ResultsIn, session: Session = Depends(get_session)) -> dict:
-    """Aside가 돌려준 결과 보고를 읽어 상태를 바꾼다. 형식에 맞지 않거나 해당 체험단이 없으면 unmatched."""
-    unmatched: list[str] = []
-    updated: dict[int, models.Trial] = {}
-    for line, parsed in aside.scan_results(data.text):
-        if parsed is None:
-            unmatched.append(line)
-            continue
-        trial_id, ok, detail = parsed
-        trial = session.get(models.Trial, trial_id, with_for_update=True)
-        if trial is None or trial.status not in RESULTABLE:
-            unmatched.append(line)
-            continue
-        _mark(trial, ok, detail)
-        if ok and detail:
-            result_note = f"신청 결과: {detail}"
-            if result_note not in trial.note:
-                trial.note = f"{trial.note.rstrip()}\n{result_note}".strip()
-        updated[trial.id] = trial
-    session.commit()
-    return {"updated": _outs(session, list(updated.values())), "unmatched": unmatched}
-
-
-@router.post("/refresh", response_model=RefreshOut)
-def refresh(session: Session = Depends(get_session)) -> dict:
-    """자동 갱신 어댑터를 지금 한 번 돌린다."""
-    added, error = sources.run_refresh(session)
-    return {"added": added, "error": error}
 
 
 @router.patch("/{trial_id}", response_model=TrialOut)

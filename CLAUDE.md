@@ -31,6 +31,8 @@
 - `backend/app/worker_state.py` — 워커가 10초마다 남기는 상태(`worker_state` 테이블). `/api/status`의 `worker`(30초 넘게 신호가 없으면 꺼짐으로 표시).
 - `backend/app/cover.py` — 대표 이미지. 꾸밈 스타일 6종(`STYLES`), 다시 만들 때 직전과 다른 스타일. 글꼴(OFL 5종)은 Dockerfile이 google/fonts 커밋 고정 주소에서 받는다. 제목은 가게 이름(사용자 결정, AI 문구 제안은 하지 않음).
 - 글 버전 기록(`post_versions`, 글당 20개)과 덮어쓰기 방지(`base_updated_at`이 다르면 409)는 `routes.py`.
+- `backend/app/trials/` — 체험단: 가져오기(북마크릿)·규칙 분류·옵션, Aside 실제 신청 큐(`executions.py`). 문서 `docs/tasks/trials-agent.md`.
+- `scripts/trial_agent.py` — Windows PC에서 실행하는 체험단 연결기(`serve`). 앱의 신청 작업을 받아 상품마다 `aside exec`로 신청한다.
 - `frontend/app/style/` — 문체 샘플 관리 화면(`/style`).
 - `frontend/lib/clipboard.ts` — 복사. 본문은 HTML(소제목 굵게, 인라인 스타일)과 일반 글자를 함께 복사한다.
 - `frontend/` — Next.js. 브라우저의 `/api/*` 요청은 프런트가 백엔드로 넘긴다(`next.config.ts`).

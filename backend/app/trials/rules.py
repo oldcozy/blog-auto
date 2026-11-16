@@ -108,22 +108,14 @@ class Plan:
     why: str = ""  # needs_check일 때 이유("종류를 알 수 없음" 등)
 
 
-def _has_option_rules(rules: TrialRules) -> bool:
-    sizes = rules.sizes
-    return bool(sizes.top or sizes.bottom or sizes.shoes or rules.colors)
-
-
-def make_plan(trial: _TrialLike, rules: TrialRules, default_options: str = "", category: str | None = None) -> Plan:
-    """고를 옵션 문구. 직접 적은 옵션 > 규칙 > (규칙이 하나도 없을 때만) 기본 옵션.
+def make_plan(trial: _TrialLike, rules: TrialRules, category: str | None = None) -> Plan:
+    """고를 옵션 문구. 직접 적은 옵션 > 규칙(사이즈·색상). 규칙으로 못 정하면 확인 필요.
 
     페이지에 처음 선택된 옵션을 그대로 고르라는 문구는 쓰지 않는다(원치 않는 사이즈로 신청될 수 있다).
     """
     own = " ".join((trial.options or "").split())
     if own:
         return Plan(own, False)
-    default_options = " ".join((default_options or "").split())
-    if default_options and not _has_option_rules(rules):
-        return Plan(default_options, False)
 
     category = category or classify_category(trial.title, trial.brand)
     color = _priority("색상", rules.colors) if rules.colors else ""
@@ -139,9 +131,9 @@ def make_plan(trial: _TrialLike, rules: TrialRules, default_options: str = "", c
     return Plan(color or NO_COLOR_TEXT, False)
 
 
-def plan_option(trial: _TrialLike, rules: TrialRules, default_options: str = "") -> tuple[str, bool]:
+def plan_option(trial: _TrialLike, rules: TrialRules) -> tuple[str, bool]:
     """(고를 옵션 문구, 확인 필요인지)."""
-    plan = make_plan(trial, rules, default_options)
+    plan = make_plan(trial, rules)
     return plan.text, plan.needs_check
 
 
@@ -165,8 +157,7 @@ def _first_brand(trial: _TrialLike, brands: Iterable[str]) -> str | None:
 
 
 def judge(
-    trial: _TrialLike, rules: TrialRules, default_options: str = "", category: str | None = None,
-    plan: Plan | None = None,
+    trial: _TrialLike, rules: TrialRules, category: str | None = None, plan: Plan | None = None,
 ) -> tuple[str, str]:
     category = category or classify_category(trial.title, trial.brand)
     text = f"{trial.title} {trial.brand}"
@@ -184,43 +175,42 @@ def judge(
         brand = _first_brand(trial, rules.like_brands)
         if not keyword and not brand:
             return CHECK, "관심 키워드에 없음"
-    plan = plan or make_plan(trial, rules, default_options, category)
+    plan = plan or make_plan(trial, rules, category)
     if plan.needs_check:
         return CHECK, f"옵션 확인 필요: {plan.why}"
     return RECOMMEND, ""
 
 
-def verdict(trial: _TrialLike, rules: TrialRules, default_options: str = "") -> tuple[str, str]:
+def verdict(trial: _TrialLike, rules: TrialRules) -> tuple[str, str]:
     """("recommend"|"check"|"exclude", 이유). 추천이면 이유는 ""."""
-    return judge(trial, rules, default_options)
+    return judge(trial, rules)
 
 
 @dataclass
 class RuleContext:
     rules: TrialRules
-    default_options: str
 
 
 def load_context(session: Session) -> RuleContext:
     """설정 행을 읽기만 한다(없으면 규칙 없음)."""
     row = session.get(models.TrialSettings, trial_settings.SETTINGS_ID)
     if row is None:
-        return RuleContext(TrialRules(), "")
+        return RuleContext(TrialRules())
     try:
         rules = TrialRules.model_validate(row.rules or {})
     except ValueError:
         rules = TrialRules()
-    return RuleContext(rules, row.default_options or "")
+    return RuleContext(rules)
 
 
 def annotate(trial: models.Trial, context: RuleContext) -> TrialOut:
     """TrialOut에 계산 필드(category, planned_option, verdict, verdict_reason)를 채운다."""
     out = TrialOut.model_validate(trial)
     category = classify_category(trial.title, trial.brand)
-    plan = make_plan(trial, context.rules, context.default_options, category)
+    plan = make_plan(trial, context.rules, category)
     out.category = category
     out.planned_option = plan.text
-    out.verdict, out.verdict_reason = judge(trial, context.rules, context.default_options, category, plan)
+    out.verdict, out.verdict_reason = judge(trial, context.rules, category, plan)
     return out
 
 

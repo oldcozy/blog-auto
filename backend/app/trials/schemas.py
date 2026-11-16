@@ -12,8 +12,6 @@ KST = timezone(timedelta(hours=9))
 MAX_URL_CHARS = 1000
 MAX_OPTIONS_CHARS = 500
 MAX_NOTE_CHARS = 2000
-MAX_APPLY_IDS = 20
-MAX_RESULTS_CHARS = 20000
 MAX_IMPORT_ITEMS = 500
 MAX_BULK_IDS = 500
 # 규칙 목록 하나의 항목 수와 항목 글자 수
@@ -105,30 +103,6 @@ class TrialUpdate(BaseModel):
         return value
 
 
-class ApplyIn(BaseModel):
-    ids: list[int] = Field(min_length=1, max_length=MAX_APPLY_IDS)
-
-    @field_validator("ids")
-    @classmethod
-    def _unique(cls, value: list[int]) -> list[int]:
-        return list(dict.fromkeys(value))  # 같은 번호를 두 번 고르면 한 번으로
-
-
-class ApplyOut(BaseModel):
-    instruction: str  # 넣을 상품이 하나도 없으면 ""
-    trials: list[TrialOut]  # 지시문에 넣은(신청 중으로 바꾼) 체험단
-    skipped_ids: list[int]  # 옵션 확인이 필요해 지시문에서 뺀 체험단(상태는 그대로)
-
-
-class ResultsIn(BaseModel):
-    text: str = Field(max_length=MAX_RESULTS_CHARS)
-
-
-class ResultsOut(BaseModel):
-    updated: list[TrialOut]
-    unmatched: list[str]
-
-
 class ResultIn(BaseModel):
     ok: bool
     error: str = Field("", max_length=MAX_NOTE_CHARS)
@@ -209,10 +183,7 @@ class TrialRules(BaseModel):
 
 
 class TrialSettingsIn(BaseModel):
-    default_options: str | None = Field(None, max_length=MAX_OPTIONS_CHARS)
     rules: TrialRules | None = None  # 보내면 통째로 바꾼다
-    auto_refresh: bool | None = None
-    refresh_minutes: int | None = Field(None, ge=models.MIN_TRIAL_REFRESH_MINUTES, le=7 * 24 * 60)
     apply_consent: bool | None = None  # 에이전트 신청 시 필수 동의 대행
     delivery_request: str | None = Field(None, max_length=100)
 
@@ -230,12 +201,7 @@ class TrialSettingsIn(BaseModel):
 class TrialSettingsOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
-    default_options: str
     rules: TrialRules
-    auto_refresh: bool
-    refresh_minutes: int
-    last_refreshed_at: datetime | None
-    last_refresh_error: str
     apply_consent: bool
     delivery_request: str
 
@@ -247,15 +213,6 @@ class TrialSettingsOut(BaseModel):
             return TrialRules.model_validate(value or {})
         except ValueError:
             return TrialRules()
-
-    @field_serializer("last_refreshed_at")
-    def _as_utc(self, value: datetime | None) -> str | None:
-        return None if value is None else _utc(value).isoformat()
-
-
-class RefreshOut(BaseModel):
-    added: int
-    error: str
 
 
 class ImportItem(BaseModel):

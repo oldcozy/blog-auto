@@ -1,4 +1,4 @@
-"""신청 계획과 로컬 UI 에이전트 사이의 큐. 대상 사이트의 세션이나 API를 사용하지 않는다."""
+"""신청 계획과 PC 연결기(scripts/trial_agent.py, Aside CLI) 사이의 큐. 대상 사이트의 세션이나 API를 사용하지 않는다."""
 
 import hmac
 import logging
@@ -173,8 +173,8 @@ def start(data: StartInput, session: Session = Depends(get_session)):
         trial = session.get(models.Trial, trial_id, with_for_update=True)
         if trial is None:
             raise HTTPException(404, f"#{trial_id} 상품이 없어요")
-        plan = rules.make_plan(trial, context.rules, context.default_options)
-        verdict, _ = rules.judge(trial, context.rules, context.default_options, plan=plan)
+        plan = rules.make_plan(trial, context.rules)
+        verdict, _ = rules.judge(trial, context.rules, plan=plan)
         expired = trial.apply_end is not None and _utc(trial.apply_end) <= now()
         if (trial.status not in ("new", "planned", "failed") or plan.needs_check or expired
                 or not SUPPORTED_URL.fullmatch(trial.url)
@@ -272,7 +272,7 @@ def next_item(job_id: str, data: OwnedInput, session: Session = Depends(get_sess
         # 과거 작업의 성공·선정 상태나 바뀐 옵션을 덮어쓰지 않는다.
         trial = session.get(models.Trial, item["trial_id"], with_for_update=True)
         context = rules.load_context(session)
-        plan = rules.make_plan(trial, context.rules, context.default_options) if trial else None
+        plan = rules.make_plan(trial, context.rules) if trial else None
         if (trial is None or trial.status not in ("new", "planned", "failed")
                 or plan.needs_check or plan.text != item["option"] or trial.url != item["url"]
                 or (trial.apply_end is not None and _utc(trial.apply_end) <= now())):
@@ -295,7 +295,7 @@ def check(job_id: str, data: OwnedInput, session: Session = Depends(get_session)
     if current and job.status == "running" and not job.cancel_requested:
         trial = session.get(models.Trial, current["trial_id"])
         context = rules.load_context(session)
-        plan = rules.make_plan(trial, context.rules, context.default_options) if trial else None
+        plan = rules.make_plan(trial, context.rules) if trial else None
         if (trial is None or trial.status != "applying" or plan.needs_check
                 or plan.text != current["option"] or trial.url != current["url"]
                 or (trial.apply_end is not None and _utc(trial.apply_end) <= now())):

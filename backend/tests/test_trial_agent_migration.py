@@ -73,3 +73,40 @@ def test_consent_columns_default_off_for_existing_rows_and_downgrade(tmp_path):
             assert "apply_consent" not in names and "delivery_request" not in names
     finally:
         engine.dispose()
+
+
+def test_cleanup_drops_refresh_and_default_options_but_keeps_data(tmp_path):
+    """0019: 자동 갱신·기본 옵션 칸만 지운다. 규칙·동의 설정과 체험단·실행 기록은 남고, 되돌리면 기본값으로 되살린다."""
+    engine = create_engine("sqlite:///" + str(tmp_path / "cleanup.db"))
+    removed = {"default_options", "auto_refresh", "refresh_minutes", "last_refreshed_at", "last_refresh_error"}
+    try:
+        migrate(engine, "0018")
+        now = datetime.now(timezone.utc)
+        with engine.begin() as connection:
+            connection.execute(text(
+                "INSERT INTO trial_settings (id, default_options, auto_refresh, rules, apply_consent, delivery_request)"
+                " VALUES (1, '사이즈 M', 1, '{\"colors\": [\"블랙\"]}', 1, '경비실에 맡겨 주세요')"))
+            connection.execute(text(
+                "INSERT INTO trials (source, source_key, url, title, status, created_at, updated_at)"
+                " VALUES ('musinsa', '1', 'https://www.musinsa.com/preuser/events/1', '상품', 'applied', :now, :now)"),
+                {"now": now.isoformat()})
+            jobs = Table("trial_executions", MetaData(), autoload_with=connection)
+            connection.execute(jobs.insert(), dict(id="e" * 32, active_slot=None, status="completed", items=[],
+                cancel_requested=False, message="", claim_token="", version=1, apply_consent=True,
+                delivery_request="경비실에 맡겨 주세요", delay_min_seconds=5, delay_max_seconds=10,
+                created_at=now, updated_at=now))
+        migrate(engine, "0019")
+        assert not removed & {c["name"] for c in inspect(engine).get_columns("trial_settings")}
+        with engine.connect() as connection:
+            row = connection.execute(text("select rules, apply_consent, delivery_request from trial_settings")).one()
+            assert tuple(row) == ('{"colors": ["블랙"]}', 1, "경비실에 맡겨 주세요")
+            assert connection.execute(text("select status from trials")).scalar_one() == "applied"
+            assert connection.execute(text("select delivery_request from trial_executions")).scalar_one() == "경비실에 맡겨 주세요"
+        migrate(engine, "0018", downgrade=True)
+        with engine.connect() as connection:
+            row = connection.execute(text(
+                "select default_options, auto_refresh, refresh_minutes, last_refreshed_at, last_refresh_error,"
+                " delivery_request from trial_settings")).one()
+            assert tuple(row) == ("", 0, 60, None, "", "경비실에 맡겨 주세요")
+    finally:
+        engine.dispose()

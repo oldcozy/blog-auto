@@ -529,7 +529,7 @@ export const textToHashtags = (text: string) => [
 /* ───────── 체험단 ───────── */
 
 /**
- * new 새로 올라옴 → planned 신청 대상(제외였던 것을 직접 넣음) → applying 지시문 보냄(Aside로 넘김) → applied 신청함 / failed 신청 실패
+ * new 새로 올라옴 → planned 신청 대상(제외였던 것을 직접 넣음) → applying 신청 진행 중(에이전트 신청 중·결과 확인 전) → applied 신청함 / failed 신청 실패
  * → selected 선정 / not_selected 미선정 → received 받음 → posted 글 씀. skipped 관심 없음(목록 기본값에서 빠짐).
  */
 export type TrialStatus =
@@ -557,15 +557,12 @@ export const TRIAL_STATUS_LABEL: Record<TrialStatus, string> = {
   skipped: "관심 없음",
 };
 
-/** 일괄 신청(지시문 만들기, 차례로 신청)에 넣을 수 있는 상태. */
+/** 신청(에이전트 신청, 차례로 신청)에 넣을 수 있는 상태. */
 export const TRIAL_APPLICABLE: TrialStatus[] = ["new", "planned", "failed", "applying"];
-
-/** 한 번에 신청할 수 있는 최대 개수(서버 계약 1~20개). */
-export const TRIAL_APPLY_LIMIT = 20;
 
 export type Trial = {
   id: number;
-  source: string; // "manual"(링크로 직접 등록) 또는 자동 갱신 출처 이름
+  source: string; // "musinsa"(무신사 체험단) 또는 "manual"(링크로 직접 등록)
   source_key: string;
   url: string;
   title: string;
@@ -576,7 +573,7 @@ export type Trial = {
   apply_end: string | null;
   announce_at: string | null;
   status: TrialStatus;
-  options: string; // 사용자가 고른 옵션과 우선순위. 비면 기본 옵션을 쓴다
+  options: string; // 사용자가 고른 옵션과 우선순위. 비면 규칙으로 정한다
   note: string;
   last_error: string;
   applied_at: string | null;
@@ -650,20 +647,12 @@ export type TrialImportResult = { added: number; updated: number; skipped: numbe
 export const TRIAL_IMPORT_LIMIT = 500;
 
 export type TrialSettings = {
-  default_options: string;
-  auto_refresh: boolean;
-  refresh_minutes: number; // 최소 30
-  last_refreshed_at: string | null;
-  last_refresh_error: string;
   rules?: unknown; // 2차 이전 서버에는 없다. 쓰기 전에 normalizeTrialRules로 맞춘다
   /** 에이전트가 신청할 때 필수 동의 대행(기본 꺼짐). 0018 이전 서버에는 없다. */
   apply_consent?: boolean;
   /** 배송 요청사항 선택 칸에서 고를 문구(1~100자, 기본 "문앞에 놔주세요"). */
   delivery_request?: string;
 };
-
-/** 자동 갱신 주기 최솟값(분). */
-export const TRIAL_REFRESH_MIN = 30;
 
 export const trialApi = {
   agentStatus: () => request<TrialAgentStatus>("/trials/executions", { cache: "no-store" }),
@@ -678,34 +667,23 @@ export const trialApi = {
   updateTrial: (id: number, changes: { title?: string; options?: string; note?: string; status?: TrialStatus }) =>
     request<Trial>(`/trials/${id}`, json("PATCH", changes)),
   deleteTrial: (id: number) => request<void>(`/trials/${id}`, json("DELETE")),
-  /** 고른 체험단(1~20개)을 신청 중으로 바꾸고 Aside 지시문을 받는다. */
-  applyTrials: (ids: number[]) =>
-    request<{ instruction: string; trials: Trial[]; skipped_ids?: number[] }>("/trials/apply", json("POST", { ids })),
-  /** 북마크릿이나 붙여넣은 링크로 여러 개를 한 번에 넣는다(1~500개). 이미 있는 것은 빈 정보만 채운다. */
   /** 가져온 목록 비우기: 신청 전(새로 올라옴·신청 예정·관심 없음) 체험단을 모두 지운다. 신청 기록은 남는다. */
   clearTrials: () => request<{ deleted: number; kept: number }>("/trials/clear", json("POST")),
+  /** 북마크릿이나 붙여넣은 링크로 여러 개를 한 번에 넣는다(1~500개). 이미 있는 것은 빈 정보만 채운다. */
   importTrials: (items: TrialImportItem[]) => request<TrialImportResult>("/trials/import", json("POST", { items })),
   /** 여러 개의 상태를 한 번에 바꾼다(new, planned, skipped 사이만). */
   bulkTrials: (ids: number[], status: "new" | "planned" | "skipped") =>
     request<{ updated: Trial[] }>("/trials/bulk", json("POST", { ids, status })),
-  /** Aside가 돌려준 결과 보고를 붙여넣는다. 형식에 맞지 않는 줄은 unmatched. */
-  submitTrialResults: (text: string) =>
-    request<{ updated: Trial[]; unmatched: string[] }>("/trials/results", json("POST", { text })),
-  /** 결과를 손으로 표시: ok면 신청함, 아니면 신청 실패(+이유). */
+  /** 결과를 손으로 표시(차례로 신청, 카드의 결과 버튼): ok면 신청함, 아니면 신청 실패(+이유). */
   markTrialResult: (id: number, ok: boolean, error = "") =>
     request<Trial>(`/trials/${id}/result`, json("POST", ok ? { ok } : { ok, error })),
   getTrialSettings: () => request<TrialSettings>("/trials/settings", { cache: "no-store" }),
   saveTrialSettings: (changes: {
-    default_options?: string;
-    auto_refresh?: boolean;
-    refresh_minutes?: number;
     rules?: TrialRules;
     apply_consent?: boolean;
     delivery_request?: string;
   }) =>
     request<TrialSettings>("/trials/settings", json("PUT", changes)),
-  /** 자동 갱신 출처를 지금 한 번 돌린다. 출처가 없으면 added=0과 error 문구. */
-  refreshTrials: () => request<{ added: number; error: string }>("/trials/refresh", json("POST")),
 };
 
 export type TrialExecution = {

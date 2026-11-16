@@ -34,7 +34,6 @@ const dateLabel = (iso: string | null) =>
 
 type Props = {
   trial: Trial;
-  defaultOptions: string;
   /** 체크 칸을 보여 줄지(차례로 신청에 넣을 수 있는 상태일 때만). */
   selectable: boolean;
   checked: boolean;
@@ -56,7 +55,7 @@ type Props = {
  * - 제외: 이유와 "그래도 신청 대상에 넣기".
  * 옵션은 칸을 벗어날 때 저장한다.
  */
-export function TrialCard({ trial, defaultOptions, selectable, checked, onToggle, onChange, onRemove, onSkipped, onError, trackSave }: Props) {
+export function TrialCard({ trial, selectable, checked, onToggle, onChange, onRemove, onSkipped, onError, trackSave }: Props) {
   const [options, setOptions] = useState(trial.options);
   const [savedAt, setSavedAt] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -284,9 +283,7 @@ export function TrialCard({ trial, defaultOptions, selectable, checked, onToggle
               placeholder={
                 trial.planned_option && !trial.options
                   ? `비우면 규칙대로: ${trial.planned_option}`
-                  : defaultOptions
-                    ? `비우면 기본: ${defaultOptions}`
-                    : "예: 사이즈 M, 없으면 L / 색상 블랙"
+                  : "예: 사이즈 M, 없으면 L / 색상 블랙"
               }
               onChange={(e) => {
                 setOptions(e.target.value);

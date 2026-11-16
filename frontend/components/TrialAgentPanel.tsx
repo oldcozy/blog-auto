@@ -4,10 +4,10 @@ import { useEffect, useRef, useState } from "react";
 import { trialApi, type TrialAgentStatus, type TrialSettings } from "@/lib/api";
 
 const LABELS: Record<string, string> = {
-  queued: "PC 전달 대기", starting: "전용 에이전트 시작 대기", running: "신청 진행 중", needs_review: "확인 필요 · 중단됨",
+  queued: "PC 전달 대기", starting: "시작 전 점검 중(Aside 로그인 확인)", running: "신청 진행 중", needs_review: "확인 필요 · 중단됨",
   completed: "처리 완료", cancelled: "중단됨", pending: "대기", applied: "신청 완료",
   already: "이미 신청", failed: "실패", skipped: "건너뜀", blocked: "접근 제한", unknown: "결과 미확인",
-  preflight_failed: "시작 전 화면 점검 실패 · 상품은 대기 유지",
+  preflight_failed: "시작 전 점검 실패 · 상품은 대기 유지",
 };
 
 type Props = {

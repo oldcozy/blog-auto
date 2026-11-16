@@ -263,7 +263,7 @@ class InstaBrand(Base):
 # 체험단 진행 상태
 TRIAL_NEW = "new"  # 새로 올라옴
 TRIAL_PLANNED = "planned"  # 신청 예정
-TRIAL_APPLYING = "applying"  # 신청 중(지시문을 만들어 Aside로 넘김)
+TRIAL_APPLYING = "applying"  # 신청 진행 중(에이전트가 신청 중이거나 결과 확인 전)
 TRIAL_APPLIED = "applied"  # 신청함
 TRIAL_FAILED = "failed"  # 신청 실패
 TRIAL_SELECTED = "selected"  # 선정
@@ -280,9 +280,9 @@ TRIAL_SOURCE_MUSINSA = "musinsa"  # 무신사 체험단(source_key는 이벤트 
 
 
 class Trial(Base):
-    """체험단 상품 하나. 링크로 직접 등록(source=manual)하거나 자동 갱신 어댑터(app/trials/sources.py)가 넣는다.
+    """체험단 상품 하나. 목록 가져오기(북마크릿)나 링크로 직접 등록한다(source=musinsa 또는 manual).
 
-    실제 신청은 사용자가 직접 로그인한 Aside가 한다. 서버는 공개 페이지만 읽고 로그인 세션을 쓰지 않는다.
+    실제 신청은 사용자가 직접 로그인한 Aside가 한다(scripts/trial_agent.py). 서버는 대상 사이트를 읽지 않고 로그인 세션을 쓰지 않는다.
     """
 
     __tablename__ = "trials"
@@ -312,9 +312,7 @@ class Trial(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
 
 
-DEFAULT_TRIAL_REFRESH_MINUTES = 60
 DEFAULT_DELIVERY_REQUEST = "문앞에 놔주세요"
-MIN_TRIAL_REFRESH_MINUTES = 30
 
 
 class TrialSettings(Base):
@@ -323,13 +321,6 @@ class TrialSettings(Base):
     __tablename__ = "trial_settings"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    default_options: Mapped[str] = mapped_column(Text, default="", server_default="")
-    auto_refresh: Mapped[bool] = mapped_column(Boolean, default=False, server_default=sa_false())
-    refresh_minutes: Mapped[int] = mapped_column(
-        default=DEFAULT_TRIAL_REFRESH_MINUTES, server_default=str(DEFAULT_TRIAL_REFRESH_MINUTES)
-    )
-    last_refreshed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    last_refresh_error: Mapped[str] = mapped_column(Text, default="", server_default="")
     # 분류·옵션 규칙(docs/tasks/trials-2.md). 형식 검증은 app/trials/schemas.py의 TrialRules
     rules: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
     # 에이전트 신청 시 필수 동의 대행(사용자가 켬, 기본 꺼짐)과 배송 요청사항(docs/tasks/trials-agent.md)

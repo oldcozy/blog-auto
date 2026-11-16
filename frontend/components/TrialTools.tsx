@@ -5,7 +5,6 @@ import { useEffect, useState, type FormEvent } from "react";
 
 import {
   TRIAL_CATEGORY_LABEL,
-  TRIAL_REFRESH_MIN,
   isConflict,
   normalizeTrialRules,
   trialApi,
@@ -18,20 +17,6 @@ import {
 import styles from "./Trials.module.css";
 
 export type ToolPanel = "" | "add" | "settings";
-
-const REFRESH_CHOICES = [30, 60, 120, 180, 360, 720, 1440];
-
-/**
- * 1차의 "지금 새로 고침"과 자동 갱신 설정. 무신사는 서버가 읽지 않기로 해서(2차) 지금은 쓸 출처가 없어 화면에서 숨긴다.
- * 쓸 출처가 생기면 true로 바꾸면 다시 보인다.
- */
-const SHOW_AUTO_REFRESH = false;
-
-const minutesLabel = (minutes: number) =>
-  minutes % 60 === 0 ? `${minutes / 60}시간마다` : minutes > 60 ? `${Math.floor(minutes / 60)}시간 ${minutes % 60}분마다` : `${minutes}분마다`;
-
-const timeLabel = (iso: string) =>
-  new Date(iso).toLocaleString("ko-KR", { month: "long", day: "numeric", hour: "numeric", minute: "2-digit" });
 
 type Props = {
   panel: ToolPanel;
@@ -67,27 +52,7 @@ export function TrialTools({ panel, onPanel, settings, onSettings, onAdded, onRe
     }
   }
 
-  const [refreshing, setRefreshing] = useState(false);
-  const [refreshResult, setRefreshResult] = useState<{ added: number; error: string } | null>(null);
-
-  async function refresh() {
-    setRefreshing(true);
-    setRefreshResult(null);
-    try {
-      const result = await trialApi.refreshTrials();
-      setRefreshResult(result);
-      if (result.added > 0) onRefreshed();
-      // 마지막 갱신 시각과 오류 문구를 다시 읽는다
-      trialApi.getTrialSettings().then(onSettings, () => undefined);
-    } catch (e) {
-      setRefreshResult({ added: 0, error: (e as Error).message });
-    } finally {
-      setRefreshing(false);
-    }
-  }
-
   const toggle = (next: ToolPanel) => onPanel(panel === next ? "" : next);
-  const lastError = refreshResult ? refreshResult.error : settings?.last_refresh_error ?? "";
 
   return (
     <>
@@ -98,11 +63,6 @@ export function TrialTools({ panel, onPanel, settings, onSettings, onAdded, onRe
         <button type="button" className="btn small" aria-expanded={panel === "add"} onClick={() => toggle("add")}>
           + 링크로 추가
         </button>
-        {SHOW_AUTO_REFRESH && (
-          <button type="button" className="btn small" disabled={refreshing} onClick={refresh}>
-            {refreshing ? "확인하는 중…" : "지금 새로 고침"}
-          </button>
-        )}
         <button type="button" className="btn small" aria-expanded={panel === "settings"} onClick={() => toggle("settings")}>
           규칙 설정
         </button>
@@ -132,20 +92,6 @@ export function TrialTools({ panel, onPanel, settings, onSettings, onAdded, onRe
       {clearMessage && !confirmClear && (
         <p className="notice" role="status">
           {clearMessage} <Link href="/trials/import">목록 다시 가져오기</Link>
-        </p>
-      )}
-
-      {SHOW_AUTO_REFRESH && (refreshResult || settings?.last_refreshed_at || settings?.last_refresh_error) && (
-        <p className={styles.refreshLine} role="status">
-          {refreshResult && !refreshResult.error && `새로 ${refreshResult.added}개를 찾았어요. `}
-          {settings?.last_refreshed_at ? `마지막 갱신 ${timeLabel(settings.last_refreshed_at)}` : !refreshResult && "아직 갱신한 적 없어요"}
-          {settings?.auto_refresh && ` · 자동 ${minutesLabel(settings.refresh_minutes)}`}
-          {lastError && (
-            <>
-              <br />
-              <span style={{ color: "var(--danger)" }}>{lastError}</span>
-            </>
-          )}
         </p>
       )}
 
@@ -336,9 +282,6 @@ function SettingsForm({
     exclude_brands: joinList(initial.exclude_brands),
   });
   const [excluded, setExcluded] = useState<Set<TrialCategory>>(() => new Set(initial.exclude_categories));
-  const [defaultOptions, setDefaultOptions] = useState(settings.default_options);
-  const [autoRefresh, setAutoRefresh] = useState(settings.auto_refresh);
-  const [minutes, setMinutes] = useState(Math.max(TRIAL_REFRESH_MIN, settings.refresh_minutes));
   const consentSupported = settings.apply_consent !== undefined;
   const [applyConsent, setApplyConsent] = useState(settings.apply_consent ?? false);
   const [deliveryRequest, setDeliveryRequest] = useState(settings.delivery_request ?? DEFAULT_DELIVERY_REQUEST);
@@ -346,9 +289,8 @@ function SettingsForm({
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
 
-  useEffect(() => setSaved(false), [sizes, lists, excluded, defaultOptions, autoRefresh, minutes]);
+  useEffect(() => setSaved(false), [sizes, lists, excluded, applyConsent, deliveryRequest]);
 
-  const choices = REFRESH_CHOICES.includes(minutes) ? REFRESH_CHOICES : [...REFRESH_CHOICES, minutes].sort((a, b) => a - b);
   // 2차 이전 서버는 rules를 돌려주지 않는다
   const rulesSupported = settings.rules !== undefined;
 
@@ -382,10 +324,8 @@ function SettingsForm({
     }
     try {
       const result = await trialApi.saveTrialSettings({
-        default_options: defaultOptions.trim(),
         ...(consentSupported ? { apply_consent: applyConsent, delivery_request: delivery } : {}),
         ...(rulesSupported ? { rules } : {}),
-        ...(SHOW_AUTO_REFRESH ? { auto_refresh: autoRefresh, refresh_minutes: minutes } : {}),
       });
       onSaved({ ...settings, ...result });
       setSaved(true);
@@ -466,23 +406,6 @@ function SettingsForm({
         </div>
       </fieldset>
 
-      <details className="fold">
-        <summary>기본 옵션(예전 방식)</summary>
-        <label htmlFor="trial-default-options" style={{ marginTop: 8 }}>
-          기본 옵션
-          <span className="hint">위 사이즈·색상 규칙을 적었으면 규칙이 먼저예요. 규칙을 안 쓸 때만 적어 두세요</span>
-        </label>
-        <input
-          id="trial-default-options"
-          type="text"
-          value={defaultOptions}
-          onChange={(e) => setDefaultOptions(e.target.value)}
-          maxLength={300}
-          placeholder="예: 사이즈 M, 없으면 L / 색상 블랙, 없으면 화이트"
-          disabled={busy}
-        />
-      </details>
-
       {consentSupported && (
         <fieldset className={styles.ruleGroup} disabled={busy}>
           <legend>에이전트 신청</legend>
@@ -524,41 +447,6 @@ function SettingsForm({
             </p>
           )}
         </fieldset>
-      )}
-
-      {SHOW_AUTO_REFRESH && (
-        <>
-          <label className={styles.settingRow} htmlFor="trial-auto-refresh">
-            <input
-              id="trial-auto-refresh"
-              type="checkbox"
-              checked={autoRefresh}
-              onChange={(e) => setAutoRefresh(e.target.checked)}
-              disabled={busy}
-            />
-            자동 갱신 켜기
-          </label>
-          <p className="hint" style={{ margin: "2px 0 0 28px" }}>
-            켜 두면 서버가 정해진 주기마다 새 체험단을 찾아 목록에 넣어요. 신청은 하지 않아요.
-          </p>
-          <div className={styles.settingRow}>
-            <label htmlFor="trial-refresh-minutes" style={{ margin: 0, fontSize: 15 }}>
-              주기
-            </label>
-            <select
-              id="trial-refresh-minutes"
-              value={minutes}
-              onChange={(e) => setMinutes(Number(e.target.value))}
-              disabled={busy || !autoRefresh}
-            >
-              {choices.map((value) => (
-                <option key={value} value={value}>
-                  {minutesLabel(value)}
-                </option>
-              ))}
-            </select>
-          </div>
-        </>
       )}
 
       {error && <p className="notice error">{error}</p>}

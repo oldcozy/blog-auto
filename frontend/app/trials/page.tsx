@@ -235,7 +235,6 @@ export default function TrialsPage() {
   const counts: Record<TabId, number> = { recommend: 0, check: 0, applied: 0, after: 0, exclude: 0 };
   for (const t of list) counts[tabOf(t)] += 1;
   const shown = list.filter((t) => tabOf(t) === tab);
-  const defaultOptions = settings?.default_options ?? "";
   const selectableShown = shown.filter((t) => TRIAL_APPLICABLE.includes(t.status));
   const allShownSelected = selectableShown.length > 0 && selectableShown.every((t) => selected.has(t.id));
   const skippable = list.filter((t) => selected.has(t.id) && BEFORE_APPLY.includes(t.status)).length;
@@ -395,7 +394,6 @@ export default function TrialsPage() {
                 <TrialCard
                   key={trial.id}
                   trial={trial}
-                  defaultOptions={defaultOptions}
                   selectable={TRIAL_APPLICABLE.includes(trial.status)}
                   checked={selected.has(trial.id)}
                   onToggle={toggle}

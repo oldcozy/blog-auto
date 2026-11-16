@@ -141,15 +141,11 @@ def test_plan_option_without_colors_and_missing_sizes():
     assert needs_check and "색상 블랙" in text
 
 
-def test_plan_option_default_options_only_when_no_rules():
-    assert rules.plan_option(_trial("텀블러"), TrialRules(), "사이즈 M, 없으면 L") == ("사이즈 M, 없으면 L", False)
-    # 규칙이 있으면 규칙이 우선(기본 옵션은 쓰지 않는다)
-    assert rules.plan_option(_trial("티셔츠"), RULES, "아무거나") == (
-        "사이즈 M, 없으면 L / 색상 블랙, 없으면 화이트", False,
-    )
-    # 규칙도 기본 옵션도 없으면 사이즈 종류는 확인 필요(처음 선택된 옵션으로 고르지 않는다)
-    text, needs_check = rules.plan_option(_trial("티셔츠"), TrialRules(), "")
+def test_plan_option_without_any_rules_needs_check():
+    # 규칙이 없으면 사이즈 종류·모르는 종류는 확인 필요(처음 선택된 옵션으로 고르지 않는다. 기본 옵션은 2026-11-16에 없앰)
+    text, needs_check = rules.plan_option(_trial("티셔츠"), TrialRules())
     assert needs_check and "처음" not in text
+    assert rules.plan_option(_trial("텀블러"), TrialRules())[1] is True
 
 
 # ---- 분류 ----
@@ -203,7 +199,7 @@ def test_settings_rules_roundtrip_and_validation(client):
     }
     assert client.get("/api/trials/settings").json()["rules"] == saved
     # 다른 설정만 바꾸면 규칙은 그대로
-    assert client.put("/api/trials/settings", json={"default_options": "x"}).json()["rules"] == saved
+    assert client.put("/api/trials/settings", json={"apply_consent": True}).json()["rules"] == saved
 
     too_many = {"rules": {"colors": [str(i) for i in range(31)]}}
     assert client.put("/api/trials/settings", json=too_many).status_code == 422
@@ -343,35 +339,8 @@ def test_fixed_paths_match_before_trial_id():
 
     paths = [route.path for route in router.routes]
     first_dynamic = min(i for i, path in enumerate(paths) if "{trial_id}" in path)
-    for fixed in ("/api/trials/import", "/api/trials/bulk", "/api/trials/settings", "/api/trials/apply"):
+    for fixed in ("/api/trials/import", "/api/trials/bulk", "/api/trials/settings", "/api/trials/clear"):
         assert paths.index(fixed) < first_dynamic
-
-
-# ---- 지시문 ----
-
-def test_apply_skips_trials_that_need_checking(client):
-    client.put("/api/trials/settings", json={"rules": RULES.model_dump()})
-    client.post("/api/trials/import", json={"items": [
-        {"url": "https://www.musinsa.com/preuser/events/1", "title": "오버핏 티셔츠"},
-        {"url": "https://www.musinsa.com/preuser/events/2", "title": "텀블러"},
-        {"url": "https://www.musinsa.com/preuser/events/3", "title": "키링"},
-    ]})
-    by_title = {t["title"]: t["id"] for t in client.get("/api/trials").json()}
-    ids = [by_title["오버핏 티셔츠"], by_title["텀블러"], by_title["키링"]]
-
-    data = client.post("/api/trials/apply", json={"ids": ids}).json()
-    assert data["skipped_ids"] == [by_title["텀블러"]]
-    assert [t["id"] for t in data["trials"]] == [by_title["오버핏 티셔츠"], by_title["키링"]]
-    text = data["instruction"]
-    assert "옵션: 사이즈 M, 없으면 L / 색상 블랙, 없으면 화이트" in text
-    assert "옵션: 색상 블랙, 없으면 화이트" in text
-    assert "텀블러" not in text and "처음 선택된" not in text
-    with SessionLocal() as session:
-        assert session.get(models.Trial, by_title["텀블러"]).status == "new"  # 뺀 것은 상태도 그대로
-        assert session.get(models.Trial, by_title["키링"]).status == "applying"
-
-    only_check = client.post("/api/trials/apply", json={"ids": [by_title["텀블러"]]}).json()
-    assert only_check == {"instruction": "", "trials": [], "skipped_ids": [by_title["텀블러"]]}
 
 
 def test_clear_removes_only_unapplied_and_allows_reimport(client):

@@ -20,12 +20,6 @@
   background: var(--green-wash);
 }
 
-.refreshLine {
-  margin: -4px 0 12px;
-  font-size: 13px;
-  color: var(--muted);
-}
-
 /* 상품 한 줄 */
 .item {
   display: grid;
@@ -292,7 +286,7 @@
   color: var(--danger);
 }
 
-/* 지시문 */
+/* 가져오기 화면의 북마크릿 코드 */
 .instruction {
   margin: 12px 0 0;
   padding: 12px 14px;
@@ -308,60 +302,10 @@
   overflow-wrap: anywhere;
 }
 
-.risk {
-  margin: 10px 0 0;
-  padding: 10px 12px;
-  border-radius: var(--radius-sm);
-  background: var(--warn-bg);
-  color: var(--warn-text);
-  font-size: 13px;
-}
-
-.stepNo {
-  display: inline-grid;
-  place-items: center;
-  width: 24px;
-  height: 24px;
-  margin-right: 6px;
-  border-radius: 50%;
-  background: var(--accent);
-  color: var(--accent-text);
-  font-size: 13px;
-  font-weight: 800;
-  vertical-align: 1px;
-}
-
 .unmatched {
   margin: 8px 0 0;
   padding-left: 18px;
   font-size: 13px;
-}
-
-.markList {
-  list-style: none;
-  margin: 8px 0 0;
-  padding: 0;
-}
-
-.markList > li {
-  padding: 12px 0;
-  border-top: 1px solid var(--border);
-}
-
-.markList > li:first-child {
-  border-top: 0;
-}
-
-.markHead {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.markHead strong {
-  min-width: 0;
-  overflow-wrap: anywhere;
 }
 
 .failRow {
@@ -393,11 +337,6 @@
 .settingRow select {
   width: auto;
   flex: 1;
-}
-
-.panelClose {
-  float: right;
-  margin-top: -2px;
 }
 
 /* 넓은 화면의 .post-list는 둥근 모서리 때문에 넘치는 부분을 자르는데, 마지막 줄의 메뉴(⋯)가 잘리지 않게 푼다 */

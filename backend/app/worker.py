@@ -30,7 +30,6 @@ from app.config import get_settings
 from app.db import SessionLocal, init_db
 from app.insta_brand import get_brand
 from app.logging_config import setup_logging
-from app.trials.sources import auto_refresh_if_due
 
 POLL_SECONDS = 3
 # 워커 상태 기록 간격. worker_state.ALIVE_SECONDS(30초)보다 충분히 짧아야 한다
@@ -459,8 +458,6 @@ def main() -> None:
             if process_one():
                 last_idle_beat = float("-inf")  # 일을 마치면 다음 빈 차례에 바로 '대기 중'을 기록한다
                 continue
-            # 체험단 자동 갱신(켜져 있고 주기가 지났을 때만). 예외는 함수 안에서 삼키고 last_refresh_error에 남긴다
-            auto_refresh_if_due()
             if time.monotonic() - last_idle_beat >= BEAT_SECONDS:
                 worker_state.beat(models.WORKER_IDLE)
                 last_idle_beat = time.monotonic()
