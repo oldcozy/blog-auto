@@ -15,25 +15,38 @@ const URL_MAX = 1000;
 /**
  * 북마크릿 본문(무신사 체험단 목록 화면에서 실행된다). __ORIGIN__ 자리에 우리 앱 주소가 들어간다.
  * 오래된 휴대폰 브라우저에서도 돌게 ES5 문법만 쓴다. 코드 전체를 encodeURIComponent로 감싸 복사·붙여넣기에서 글자가 깨지지 않게 한다.
- * - href에 /preuser/events/<숫자>가 있는 링크를 모아 숫자로 중복을 없앤다.
- * - 같은 체험단 링크가 여러 번 나오면 글자는 처음 찾은 것, 사진은 처음 찾은 것을 쓴다.
- * - 링크 안 글자가 없거나 사진이 없으면, 다른 체험단 링크가 섞이지 않는 범위에서 위 요소(최대 3단계)까지 넓혀 읽는다.
- * - 줄 단위 글자에서 D-3, 숫자, 퍼센트 같은 줄은 뺀다. 첫 줄이 짧으면(20자 이하) 브랜드, 나머지 앞 4줄을 이름으로.
+ *
+ * 무신사 목록 구조(2026-11-16 사용자가 준 카드 HTML로 확인):
+ * - 카드는 링크(<a>)가 아니라 `div.gtm-impression-content[data-content-type="preuser"]`이고, 체험단 번호는 `data-content-id`,
+ *   이름은 `data-content-name`, 사진은 안쪽 img. 상세 주소는 https://www.musinsa.com/preuser/events/<번호>.
+ * - 목록이 가상 스크롤(virtuoso-grid)이라 화면에 보이는 카드만 HTML에 있다. 그래서 한 번에 읽지 않고
+ *   **수집 창**을 띄워, 사용자가 직접 스크롤하는 동안 나타나는 카드를 계속 모은다. 자동 스크롤·클릭·네트워크 요청은 하지 않는다.
+ * - 수집 창이 떠 있을 때 북마크를 한 번 더 누르거나 [앱으로 보내기]를 누르면 보낸다.
+ * - 예전 방식(href에 /preuser/events/<번호>가 있는 링크)도 함께 읽는다.
  */
 const BOOKMARKLET_SOURCE = `(function(){
-var O=__ORIGIN__,M=${IMPORT_MAX},re=/\\/preuser\\/events\\/(\\d+)/;
-function lines(el){var t=(el&&(el.innerText||el.textContent))||"";return t.split(/[\\r\\n]+/).map(function(s){return s.replace(/\\s+/g," ").trim()}).filter(function(s){return s&&!/^(D-?\\d+|D-DAY|\\d+([.,]\\d+)*\\s*(%|명|개)?|NEW|HOT|BEST|UP)$/i.test(s)})}
-function others(el,id){var a=el.querySelectorAll("a[href]");for(var i=0;i<a.length;i++){var m=re.exec(a[i].getAttribute("href")||"");if(m&&m[1]!==id)return true}return false}
-function pic(el){var g=el.tagName==="IMG"?el:el.querySelector("img");if(!g)return "";var s=g.currentSrc||g.src||g.getAttribute("data-src")||g.getAttribute("data-original")||"";return /^https?:/i.test(s)?s:""}
-var links=document.querySelectorAll("a[href]"),map={},order=[];
-for(var i=0;i<links.length;i++){var a=links[i],m=re.exec(a.getAttribute("href")||"");if(!m)continue;var id=m[1],box=a,ls=lines(a),im=pic(a);
-for(var k=0;k<3&&(!ls.length||!im)&&box.parentElement&&!others(box.parentElement,id);k++){box=box.parentElement;if(!ls.length)ls=lines(box);if(!im)im=pic(box)}
-var it=map[id];if(!it){if(order.length>=M)continue;it=map[id]={url:a.href.split(/[?#]/)[0],lines:[],image:""};order.push(id)}
-if(!it.lines.length)it.lines=ls;if(!it.image)it.image=im}
-var items=order.map(function(id){var it=map[id],L=it.lines.slice(0,8),o={url:it.url},b="";if(L.length>1&&L[0].length<=20)b=L.shift();var t=L.slice(0,4).join(" ").slice(0,${TITLE_MAX});if(t)o.title=t;if(b)o.brand=b;if(it.image)o.image_url=it.image;return o});
+var O=__ORIGIN__,M=${IMPORT_MAX},re=/\\/preuser\\/events\\/(\\d+)/,K="__blogAutoTrialCollector";
+if(window[K]){window[K].send();return}
+var map={},order=[];
+function clean(s){return (s||"").replace(/\\s+/g," ").trim()}
+function lines(el){var t=(el&&(el.innerText||el.textContent))||"";return t.split(/[\\r\\n]+/).map(clean).filter(function(s){return s&&!/^(D-?\\d+|D-DAY|\\d+([.,]\\d+)*\\s*(%|명|개)?|[\\d,]+명\\s*(신청|모집)|NEW|HOT|BEST|UP)$/i.test(s)})}
+function pic(el){var g=el.tagName==="IMG"?el:el.querySelector("img");if(!g)return "";var s=g.currentSrc||g.src||g.getAttribute("data-src")||"";if(s.indexOf("//")===0)s="https:"+s;return /^https?:/i.test(s)?s:""}
+function add(id,title,el){if(!id||map[id]||order.length>=M)return;var L=lines(el),t=clean(title)||L.join(" "),b="";for(var i=0;i<L.length;i++){if(L[i]!==t&&t.indexOf(L[i])!==0&&L[i].length<=30){b=L[i];break}}if(!b&&L.length&&L[0].length<=30&&L[0]!==t)b=L[0];
+map[id]={url:"https://www.musinsa.com/preuser/events/"+id,title:t.slice(0,${TITLE_MAX}),brand:b,image:pic(el)};order.push(id);upd()}
+function scan(){var c=document.querySelectorAll("[data-content-type=preuser][data-content-id]");for(var i=0;i<c.length;i++){var id=(c[i].getAttribute("data-content-id")||"").replace(/\\D/g,"");add(id,c[i].getAttribute("data-content-name"),c[i])}
+var a=document.querySelectorAll("a[href]");for(var j=0;j<a.length;j++){var m=re.exec(a[j].getAttribute("href")||"");if(m)add(m[1],"",a[j])}}
+var box=document.createElement("div");box.setAttribute("style","position:fixed;right:16px;bottom:16px;z-index:2147483647;background:#111;color:#fff;padding:12px 14px;border-radius:12px;font:14px/1.4 sans-serif;box-shadow:0 4px 16px rgba(0,0,0,.3);max-width:260px");
+var msg=document.createElement("div"),go=document.createElement("button"),x=document.createElement("button");
+go.textContent="앱으로 보내기";x.textContent="닫기";
+[go,x].forEach(function(b){b.setAttribute("style","margin:8px 6px 0 0;padding:6px 10px;border:0;border-radius:8px;font:inherit;cursor:pointer;"+(b===go?"background:#03c75a;color:#fff":"background:#444;color:#fff"))});
+box.appendChild(msg);box.appendChild(go);box.appendChild(x);document.body.appendChild(box);
+function upd(){msg.textContent="체험단 "+order.length+"개 모음. 목록을 끝까지 천천히 내린 뒤 보내 주세요."}
+var ob=new MutationObserver(function(){scan()});ob.observe(document.body,{childList:true,subtree:true});
+function stop(){ob.disconnect();window.removeEventListener("scroll",scan);if(box.parentNode)box.parentNode.removeChild(box);delete window[K]}
 function enc(s){var b=new TextEncoder().encode(s),r="";for(var i=0;i<b.length;i+=8192)r+=String.fromCharCode.apply(null,Array.prototype.slice.call(b,i,i+8192));return btoa(r).replace(/\\+/g,"-").replace(/\\//g,"_").replace(/=+$/,"")}
-var url=O+"/trials/import"+(items.length?"#d="+enc(JSON.stringify({v:1,items:items})):"#none");
-var w=window.open(url,"_blank");if(!w)location.href=url})()`;
+function send(){scan();var items=order.map(function(id){var it=map[id],o={url:it.url};if(it.title)o.title=it.title;if(it.brand)o.brand=it.brand;if(it.image)o.image_url=it.image;return o});
+var url=O+"/trials/import"+(items.length?"#d="+enc(JSON.stringify({v:1,items:items})):"#none");stop();var w=window.open(url,"_blank");if(!w)location.href=url}
+go.onclick=send;x.onclick=stop;window.addEventListener("scroll",scan,{passive:true});window[K]={send:send};scan();upd()})()`;
 
 /** 북마크 주소로 쓸 `javascript:` 코드. origin은 우리 앱 주소(예: window.location.origin). */
 export function buildBookmarklet(origin: string): string {
