@@ -466,3 +466,6 @@ Docker와 네이버 로그인 없이 가능한 것(회사 PC에서도 가능):
 - **담당 변경**(사용자 지적 "체험단 담당이 왜 일을 하는거야?"): 후기의 Aside 작업(쿠팡 등록·가져오기·다른 구매자 리뷰)과 `review_agent.py`는 **후기 담당**. 연결기의 후기 절은 `scripts/review_jobs.py`로 분리(`trial_agent.py`가 불러 씀). 규칙 `.claude/agent-rules.md`.
 - 확인 못 한 것: 쿠팡 상품평 영역 생김새(첫 실행 note로 다듬기), 실제 Codex 700자 결과.
 - 집 PC: `git pull` 후 재시작이면 0027 자동. 연결기 재시작 필수(`review_jobs.py` 새 파일).
+- **16시 50분 가져오기 확인(마지막)**: 결과 '새 상품 0개 · 이미 있음 3개'로 정상(작성할 상품 3개: 휴대폰 케이스·다꾸 스티커·깔창 #1~3, 기한 문구 없음). 그러나 **다른 구매자 리뷰는 0개** — 세 후기 모두 `product_url`·`review_url`이 비어 peer 대상에서 빠졌다. Aside 메모: [리뷰 작성하기] 버튼 `data-reference`에 `productId`·`deliveryDate`·`vendorItemId`도 들어 있음.
+  - **다음 할 일(후기 담당)**: 가져오기 때 data-reference의 productId·vendorItemId·deliveryDate까지 받아 `review_url`(`https://my.coupang.com/productreview/register?completedOrderVendorItemId=…&productId=…&deliveryDate=…&vendorItemId=…`)과 `product_url`(`https://www.coupang.com/vp/products/<productId>?vendorItemId=…`)을 채우고, 이미 있는 후기도 빈 주소면 다시 가져올 때 채운다. 그 뒤 [쿠팡에서 가져오기] → 다른 구매자 리뷰 읽힘 확인(상품평 영역 생김새는 첫 실행 note로 지시문 다듬기) → 깔창 #3 다시 첨삭해 700자·말투 비교(지금 #3은 예전 규칙의 68자 첨삭 결과).
+  - 집 PC에는 Orca 담당이 없으니 새로 띄운다(정의 `.claude/agents/`, 규칙 `.claude/agent-rules.md`). 회사 PC 담당 브랜치는 모두 main과 같음(남은 작업 없음).
