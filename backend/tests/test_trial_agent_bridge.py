@@ -278,6 +278,13 @@ def test_aside_prompt_treats_names_as_data_and_limits_consent():
                      "unknown", "JSON 한 줄만", '"consents"', '"penalty"', '"evidence"'):
         assert required in text, required
     assert text.index("[데이터 시작]") < text.index('"문 앞에 놔주세요"') < text.rindex("[데이터 끝]")
+    # 동의: 항목을 먼저 읽고 막을 것이 없으면 전체 동의 한 번이 기본, 켜진 [선택]만 끄고, 개별 체크는 대안
+    for required in ("항목 이름을 모두 읽으세요", "한 번 누르는 것이 기본", "하나씩 누르지 마세요", "[선택] 항목만 다시 눌러 끄세요",
+                     "버튼이 없거나 눌러도 필수 항목이 체크되지 않을 때만", "전체 동의 1회", "개별 동의"):
+        assert required in text, required
+    consent = text[text.index("6. 필수 동의:"):text.index("7. 최종 신청")]
+    assert consent.index("blocked") < consent.index("한 번 누르는 것이 기본") < consent.index("하나씩 체크하세요")
+    assert "하나씩 체크하세요" not in consent.splitlines()[1]  # 예전처럼 개별 체크가 첫 규칙이 아니다
 
 
 def test_aside_answer_parsing_and_detail_cleaning():
