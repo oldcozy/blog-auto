@@ -23,8 +23,8 @@ const AREAS: { id: HomeArea; title: string; href: string; action: React.ReactNod
     title: "체험단",
     href: "/trials",
     action: (
-      <Link href="/trials" className="btn">
-        후보 보기
+      <Link href="/trials?tab=candidates" className="btn">
+        AI Pick 보기
       </Link>
     ),
   },
@@ -105,7 +105,7 @@ export default function HomePage() {
         {!loaded && todos.length === 0 ? (
           <p className="muted">불러오는 중…</p>
         ) : todos.length === 0 ? (
-          <p className={styles.allClear}>지금 급한 일은 없어요. 새 체험단 후보나 글을 둘러보세요.</p>
+          <p className={styles.allClear}>지금 급한 일은 없어요. 새 체험단 AI Pick이나 글을 둘러보세요.</p>
         ) : (
           <ul className={styles.todos}>
             {todos.map((todo) => {
