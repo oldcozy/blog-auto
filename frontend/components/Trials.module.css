@@ -1197,3 +1197,41 @@
   flex-wrap: wrap;
   gap: 6px;
 }
+
+/* 선정결과 카드: 상품명 오른쪽의 결과 배지·신청일. 휴대폰은 배지 아래 날짜(작게), 넓은 화면은 한 줄 */
+.headAside {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  margin-left: 4px;
+  padding-top: 2px;
+}
+
+.headDate {
+  font-size: 12px;
+  color: var(--faint);
+  white-space: nowrap;
+}
+
+@media (min-width: 720px) {
+  .headAside {
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+  }
+}
+
+/* 상품명: 기본 한 줄(…), 누르면 전체 */
+.titleCut {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.titleOpen {
+  white-space: normal;
+  cursor: pointer;
+}

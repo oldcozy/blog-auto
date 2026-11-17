@@ -163,6 +163,8 @@ function LinkedPost({ trial, busy, onUnlink }: { trial: Trial; busy: boolean; on
 
 /** 신청 전 후보 상태(AI 후보 탭). */
 export const CANDIDATE_STATUSES: TrialStatus[] = ["new", "planned"];
+/** 선정결과 탭 상태: 결과 배지를 상품명 오른쪽에 둔다. */
+const RESULT_STATUSES: TrialStatus[] = ["selected", "not_selected", "received", "posted"];
 
 type Props = {
   trial: Trial;
@@ -186,6 +188,7 @@ type Props = {
  * 옵션은 칸을 벗어날 때 저장한다. 옵션이 비면 신청할 수 없다.
  */
 export function TrialCard({ trial, selectable, checked, onToggle, onChange, onRemove, onSkipped, onError, trackSave, hasCriteria = false }: Props) {
+  const [titleOpen, setTitleOpen] = useState(false);
   const [options, setOptions] = useState(trial.options);
   const [savedAt, setSavedAt] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -288,6 +291,8 @@ export function TrialCard({ trial, selectable, checked, onToggle, onChange, onRe
     .filter(Boolean)
     .join(" ");
 
+  const resultStatus = RESULT_STATUSES.includes(status);
+
   return (
     <li className={itemClass}>
       {selectable && (
@@ -309,7 +314,21 @@ export function TrialCard({ trial, selectable, checked, onToggle, onChange, onRe
       )}
       <div className={styles.body}>
         <div className={styles.headRow}>
-          <h3 className={styles.title}>{trial.title || trial.url}</h3>
+          {/* 긴 상품명은 한 줄로 자르고(…) 마우스를 올리면 전체(title). 휴대폰은 제목을 누르면 전체를 펼친다 */}
+          <h3
+            className={`${styles.title} ${titleOpen ? styles.titleOpen : styles.titleCut}`}
+            title={trial.title || trial.url}
+            onClick={() => setTitleOpen((open) => !open)}
+          >
+            {trial.title || trial.url}
+          </h3>
+          {resultStatus && (
+            // 선정결과 카드: 결과 배지와 신청일을 상품명 오른쪽 위에(휴대폰에서는 배지 아래 날짜를 작게)
+            <span className={styles.headAside}>
+              <span className={`badge ${BADGE[status]}`}>{TRIAL_STATUS_LABEL[status]}</span>
+              {trial.applied_at && <span className={styles.headDate}>신청 {dateLabel(trial.applied_at)}</span>}
+            </span>
+          )}
           <div className={styles.menuWrap} ref={menuRef}>
             <button
               type="button"
@@ -362,7 +381,7 @@ export function TrialCard({ trial, selectable, checked, onToggle, onChange, onRe
         </div>
         {trial.brand && <p className={styles.brand}>{trial.brand}</p>}
         <div className={styles.meta}>
-          {!candidate && <span className={`badge ${BADGE[status]}`}>{TRIAL_STATUS_LABEL[status]}</span>}
+          {!candidate && !resultStatus && <span className={`badge ${BADGE[status]}`}>{TRIAL_STATUS_LABEL[status]}</span>}
           {dday && <span className={`${styles.dday} ${dday.tone ? styles[dday.tone] : ""}`}>{dday.text}</span>}
           {trial.apply_end && dday && <span>{dateLabel(trial.apply_end)}까지</span>}
           {announce ? (
@@ -370,7 +389,7 @@ export function TrialCard({ trial, selectable, checked, onToggle, onChange, onRe
           ) : (
             trial.announce_at && <span>발표 {dateLabel(trial.announce_at)}</span>
           )}
-          {trial.applied_at && status !== "applying" && <span>신청 {dateLabel(trial.applied_at)}</span>}
+          {trial.applied_at && status !== "applying" && !resultStatus && <span>신청 {dateLabel(trial.applied_at)}</span>}
         </div>
 
         {status === "received" && (
