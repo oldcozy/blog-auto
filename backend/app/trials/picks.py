@@ -283,7 +283,8 @@ def claim_pick(session: Session = Depends(get_session)) -> dict:
     # Aside 한 대: 이미 훑는 작업(결과 확인 포함)이 있으면 주지 않는다. 대기 작업은 먼저 만든 것부터
     other = aliased(models.TrialPick)
     busy = (exists().where(other.status == "running") | exists().where(models.TrialCheck.status == "running")
-            | exists().where(models.ProductReview.status == "posting"))  # 상품 후기 등록(app/review_agent.py)
+            | exists().where(models.ProductReview.status == "posting")  # 상품 후기 등록·가져오기(app/review_agent.py)
+            | exists().where(models.ReviewSync.status == "running"))
     while True:
         if session.scalar(select(busy)):
             return {"pick": None}

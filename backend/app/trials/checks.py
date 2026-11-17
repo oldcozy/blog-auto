@@ -309,6 +309,7 @@ def _busy(session: Session) -> bool:
         | exists().where(models.TrialExecution.status.in_((*IN_AGENT, "queued")))
         # 상품 후기 등록이 실행 중이거나 등록 대기(연결기가 맡을 수 있는 쇼핑몰)면 그것 먼저
         | exists().where(models.ProductReview.status == "posting")
+        | exists().where(models.ReviewSync.status.in_(ACTIVE))
         | exists().where(models.ProductReview.status == "approved", models.ProductReview.platform.in_(REVIEW_PLATFORMS))
     )))
 
