@@ -11,7 +11,7 @@ from app.config import get_settings
 from app.db import init_db
 from app.logging_config import setup_logging
 from app.routes import router
-from app.trials.routes import router as trials_router
+from app.trials.routes import home_router as trial_home_router, router as trials_router
 from app.trials.executions import router as trial_execution_router, agent_router as trial_agent_router
 from app.trials.picks import router as trial_pick_router, agent_router as trial_pick_agent_router
 from app.trials.checks import router as trial_check_router, agent_router as trial_check_agent_router
@@ -43,6 +43,7 @@ app.include_router(trial_check_router)
 app.include_router(trial_check_agent_router)
 app.include_router(trial_agent_router)
 app.include_router(trials_router)
+app.include_router(trial_home_router)
 
 
 @app.middleware("http")
