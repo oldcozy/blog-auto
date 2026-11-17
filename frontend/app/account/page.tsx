@@ -66,7 +66,7 @@ export default function AccountPage() {
     return (
       <main>
         <div className="page-head">
-          <h1>계정</h1>
+          <h1>계정 관리</h1>
         </div>
         <p className="notice warn">서버가 아직 계정 기능을 지원하지 않아요. 서버를 새로 올린 뒤 다시 열어 주세요.</p>
       </main>
@@ -76,7 +76,7 @@ export default function AccountPage() {
   return (
     <main>
       <div className="page-head">
-        <h1>계정</h1>
+        <h1>계정 관리</h1>
         <p className="page-lead">내 이름과 비밀번호를 바꿔요.</p>
       </div>
       {!user && <p className="muted">불러오는 중…</p>}
