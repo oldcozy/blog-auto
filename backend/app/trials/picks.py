@@ -171,7 +171,7 @@ def _owned(session: Session, pick_id: int, claim_token: str) -> models.TrialPick
 
 class PickIn(BaseModel):
     prompt: str = Field(min_length=1, max_length=MAX_PROMPT_CHARS)
-    max_count: int = Field(default=30, ge=1, le=MAX_COUNT)
+    max_count: int = Field(default=MAX_COUNT, ge=1, le=MAX_COUNT)  # 기본 150(2026-11-17 사용자 결정)
 
     @field_validator("prompt")
     @classmethod

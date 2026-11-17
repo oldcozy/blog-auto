@@ -80,12 +80,12 @@ def test_create_validates_requires_connection_and_allows_one_at_a_time(client):
     created = client.post("/api/trials/picks", json={"prompt": "  니트  "})
     assert created.status_code == 201, created.text
     body = created.json()
-    assert body["status"] == "queued" and body["max_count"] == 30 and body["prompt"] == "니트"
+    assert body["status"] == "queued" and body["max_count"] == 150 and body["prompt"] == "니트"
     assert "claim_token" not in body
     assert client.post("/api/trials/picks", json={"prompt": "다른 취향"}).status_code == 409
     current = client.get("/api/trials/picks/current").json()
     assert current["pick"]["id"] == body["id"] and current["connected"] and current["enabled"]
-    assert current["recent_prompts"] == ["니트"]
+    assert current["recent_prompts"] == ["니트"] and current["max_count"] == 150
 
 
 def test_recent_prompts_are_unique_newest_first_and_capped(client):

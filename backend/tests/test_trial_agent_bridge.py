@@ -435,7 +435,8 @@ def test_serve_handles_pick_when_no_apply_job(server, tmp_path, monkeypatch):
     monkeypatch.setattr(bridge.time, "sleep", lambda _: (_ for _ in ()).throw(KeyboardInterrupt()))
     with pytest.raises(KeyboardInterrupt):
         bridge.serve(ClientApi(server), SimpleNamespace(aside=str(executable), pick_timeout="15m"), tmp_path)
-    assert len(calls) == 1 and calls[0][calls[0].index("--timeout") + 1] == "15m"
+    # 기본 150개라 시간 제한이 23분으로 늘어난다(scaled_pick_timeout)
+    assert len(calls) == 1 and calls[0][calls[0].index("--timeout") + 1] == "23m"
     assert server.get("/api/trials/picks/current").json()["pick"]["status"] == "done"
 
 

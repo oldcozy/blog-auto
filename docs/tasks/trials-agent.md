@@ -19,7 +19,7 @@ Windows PC의 연결기(`scripts/trial_agent.py serve`)가 상품마다 `aside e
 ## AI 고르기 (1단계)
 
 - 화면: `/trials` 맨 위 **AI가 고르기** 카드. 취향 문구(1~2000자, 직전 문구를 미리 채움, 최근 문구 8개를 칩으로 불러오기),
-  최대 후보 수(1~100, 기본 30), 진행 상태·**중단**, 결과 요약. 동시에 하나만 진행한다(이미 진행 중이면 409).
+  최대 후보 수(1~150, 기본 150. 화면은 마지막에 고른 값을 기억), 진행 상태·**중단**, 결과 요약. 동시에 하나만 진행한다(이미 진행 중이면 409).
   PC 연결기가 연결되어 있어야 만들 수 있다(아니면 503).
 - 화면용 API: `POST /api/trials/picks {prompt, max_count}`, `GET /api/trials/picks/current`(최근 작업·연결 상태·최근 문구),
   `POST /api/trials/picks/{id}/cancel`.

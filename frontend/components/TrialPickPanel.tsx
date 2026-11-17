@@ -8,8 +8,9 @@ import { readJson, writeJson } from "@/lib/storage";
 import type { TrialRunner } from "./TrialTools";
 import styles from "./Trials.module.css";
 
-const MAX_COUNT_KEY = "blog-auto:trials-pick-max";
-const DEFAULT_MAX = 30;
+/** v2: 기본값을 150으로 바꾸면서(2026-11-17) 예전 저장값(대부분 30)은 무시한다. */
+const MAX_COUNT_KEY = "blog-auto:trials-pick-max-v2";
+const DEFAULT_MAX = 150;
 
 const LABELS: Record<TrialPickStatus, string> = {
   queued: "PC 전달 대기",
@@ -54,7 +55,7 @@ export function TrialPickPanel({ onPicked, onRunner, noProfile }: Props) {
 
   useEffect(() => {
     const saved = readJson<number>(MAX_COUNT_KEY);
-    if (typeof saved === "number" && saved >= 1 && saved <= 100) setMaxCount(saved);
+    if (typeof saved === "number" && saved >= 1 && saved <= DEFAULT_MAX) setMaxCount(saved);
   }, []);
 
   useEffect(() => {
@@ -92,7 +93,7 @@ export function TrialPickPanel({ onPicked, onRunner, noProfile }: Props) {
 
   const pick = state?.pick ?? null;
   const active = isPickActive(pick);
-  const limit = state?.max_count ?? 100;
+  const limit = state?.max_count ?? DEFAULT_MAX;
   const text = prompt.trim();
   const validCount = Number.isInteger(maxCount) && maxCount >= 1 && maxCount <= limit;
   const canStart = !noProfile && Boolean(state?.connected) && !active && !busy && text.length > 0 && text.length <= 2000 && validCount;
