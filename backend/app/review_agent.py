@@ -94,6 +94,9 @@ def job_data(review: models.ProductReview) -> dict:
         "answers": review.answers if isinstance(review.answers, dict) else {},
         "final_text": review.final_text or "", "title": review.title or "",
         "review_url": review.review_url or "",  # 가져온 상품이면 리뷰 작성 화면 주소(연결기가 그 주소로 바로 감)
+        # 가져온 상품의 쿠팡 completedOrderVendorItemId(리뷰 작성 버튼의 data-reference)와 배송일. 주소가 없을 때 버튼을 찾는 데 쓴다
+        "source_key": review.source_key or "",
+        "delivered_at": _utc(review.delivered_at).astimezone(KST).date().isoformat() if review.delivered_at else "",
         "photos": [{"id": p.id, "url": photo_path(review.id, p.id)} for p in review.photos],
     }
 
@@ -187,6 +190,10 @@ def result(review_id: int, data: ResultInput, session: Session = Depends(get_ses
         return {"accepted": False, "status": review.status}
     review.aside_session = data.session_id
     session_tail = f"Aside 세션 {data.session_id}" if data.session_id else ""
+    if not review.review_url:  # 작성 화면에 들어갔으면 그 주소를 남긴다(evidence)
+        found_url = COUPANG_REVIEW_URL.search(data.evidence)
+        if found_url:
+            review.review_url = found_url.group(0)[:1000]
     if data.status == "posted":
         review.status, review.error, review.posted_at = "posted", "", now()
         if not (review.product_name or "").strip() and data.product_name.strip():
@@ -371,11 +378,14 @@ class SyncItem(BaseModel):
     delivered_at: str = Field(default="", max_length=20)
     review_url: str = Field(default="", max_length=1000)
     image_url: str = Field(default="", max_length=1000)
+    # 카드의 리뷰 작성 기한·남은 기간(날짜면 YYYY-MM-DD, 아니면 화면 문구). 없으면 빈 값. answers["deadline"]에 둔다
+    deadline: str = Field(default="", max_length=60)
 
 
 class SyncResultInput(OwnedInput):
     items: list[SyncItem] = Field(default_factory=list, max_length=MAX_SYNC_ITEMS)
     scanned: int | None = Field(default=None, ge=0, le=100000)
+    missed: int = Field(default=0, ge=0, le=100000)  # Aside가 읽었지만 key를 못 구해 빠진 상품 수(연결기가 셈)
     note: str = Field(default="", max_length=1000)
 
 
@@ -385,6 +395,21 @@ def _delivered(value: str) -> datetime | None:
     except ValueError:
         return None
     return datetime(day.year, day.month, day.day, tzinfo=KST)
+
+
+# 가져오기 때 목록에서 사라진 '작성할 상품'(todo). DB 변경 없이 failed + 이 문구로 표시하고, 다시 나타나면 todo로 되돌린다
+VANISHED = "쿠팡 리뷰 작성 목록에서 사라졌어요(작성 기간이 지났거나 이미 작성됨)"
+WRITING = ("draft", "polishing", "polished", "approved")  # 초안이 있는 상태: 건드리지 않고 경고만
+
+
+def _with_deadline(answers, deadline: str) -> dict:
+    value = dict(answers) if isinstance(answers, dict) else {}
+    deadline = " ".join(deadline.split())[:60]
+    if deadline:
+        value["deadline"] = deadline
+    else:
+        value.pop("deadline", None)
+    return value
 
 
 def _option(item: SyncItem) -> str:
@@ -399,17 +424,23 @@ def sync_result(sync_id: int, data: SyncResultInput, session: Session = Depends(
     sync = owned_sync(session, sync_id, data.claim_token)
     if sync.status != "running":  # 멈춘 작업이거나 같은 결과를 다시 보낸 경우: 반영하지 않는다
         return {"accepted": False, "status": sync.status}
-    existing = {k for k in session.scalars(select(models.ProductReview.source_key).where(
+    existing = {r.source_key: r for r in session.scalars(select(models.ProductReview).where(
         models.ProductReview.owner_id == sync.owner_id, models.ProductReview.platform == sync.platform,
         models.ProductReview.source_key.is_not(None)))}
-    seen, added, skipped = set(), 0, 0
+    seen, added, skipped, revived = set(), 0, 0, 0
     for item in data.items:
         key = item.key.strip()
         if not SYNC_KEY.fullmatch(key) or key in seen:
             continue
         seen.add(key)
-        if key in existing:  # 이미 있는 상품(등록했든 아니든)은 건너뛴다
+        old = existing.get(key)
+        if old is not None:  # 이미 있는 상품(등록했든 아니든)은 새로 만들지 않는다
             skipped += 1
+            if old.status not in ("posting", "posted"):
+                old.answers = _with_deadline(old.answers, item.deadline)  # 기한은 최신 화면 값으로
+            if old.status == "failed" and old.error == VANISHED:  # 지난번에 사라졌다가 다시 나옴
+                old.status, old.error = "todo", ""
+                revived += 1
             continue
         review_url = item.review_url.strip()
         image_url = item.image_url.strip()
@@ -418,7 +449,8 @@ def sync_result(sync_id: int, data: SyncResultInput, session: Session = Depends(
             product_name=" ".join(item.product_name.split())[:300], option_text=_option(item),
             delivered_at=_delivered(item.delivered_at),
             review_url=review_url if COUPANG_REVIEW_URL.fullmatch(review_url) else "",
-            image_url=image_url if IMAGE_URL.fullmatch(image_url) else "")
+            image_url=image_url if IMAGE_URL.fullmatch(image_url) else "",
+            answers=_with_deadline({}, item.deadline))
         try:
             with session.begin_nested():
                 session.add(review)
@@ -426,17 +458,37 @@ def sync_result(sync_id: int, data: SyncResultInput, session: Session = Depends(
             skipped += 1
             continue
         added += 1
-    found = max(data.scanned or 0, len(seen))
-    already = max(found - added, skipped)
-    message = f"새 상품 {added}개 가져옴 · 이미 있음 {already}개"
+    # '이미 있음'은 서버가 같은 key를 찾아 건너뛴 수만. key를 못 구해 빠진 것은 따로 센다
+    missed = max(data.missed, (data.scanned or 0) - len(seen))
+    found = len(seen) + missed
+    # 목록에 다시 나오지 않은 기존 상품. key를 못 구한 상품이 있으면 그중 하나일 수 있어 판단하지 않는다
+    vanished = writing = 0
+    if not missed and len(data.items) < MAX_SYNC_ITEMS:
+        for key, old in existing.items():
+            if key in seen:
+                continue
+            if old.status == "todo":
+                old.status, old.error = "failed", VANISHED
+                vanished += 1
+            elif old.status in WRITING:
+                writing += 1
+    message = f"새 상품 {added}개 가져옴 · 이미 있음 {skipped}개"
+    if vanished:
+        message += f" · 목록에서 사라진 {vanished}개(작성 기간 지남 또는 이미 작성)"
+    if writing:
+        message += f" · 작성 중인 {writing}개가 목록에 없어요(작성 기간 확인)"
+    if revived:
+        message += f" · 다시 나타난 {revived}개"
+    if missed:
+        message += f" · 읽었지만 못 가져온 {missed}개"
     if data.note.strip():
-        message += " · " + " ".join(data.note.split())[:500]
+        message += " · Aside 메모: " + " ".join(data.note.split())[:500]
     sync.found, sync.added, sync.aside_session = found, added, data.session_id
     _finish_sync(sync, "done", message)
     session.commit()
     logger.info("review sync result", extra={"job_id": f"review-sync-{sync.id}", "stage": "sync_result",
-                                             "found": found, "added": added})
-    return {"accepted": True, "status": sync.status, "added": added, "found": found}
+                                             "found": found, "added": added, "vanished": vanished})
+    return {"accepted": True, "status": sync.status, "added": added, "found": found, "vanished": vanished}
 
 
 class SyncFailInput(OwnedInput):
