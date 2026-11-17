@@ -199,5 +199,6 @@ export function cleanAnswers(answers: ReviewAnswers): ReviewAnswers {
   if (answers.size_fit?.trim()) out.size_fit = answers.size_fit.trim();
   if (answers.recommend_for?.trim()) out.recommend_for = answers.recommend_for.trim();
   if (answers.checks?.length) out.checks = answers.checks;
+  if (answers.deadline?.trim()) out.deadline = answers.deadline.trim(); // 가져오기가 채운 기한은 그대로 둔다
   return out;
 }

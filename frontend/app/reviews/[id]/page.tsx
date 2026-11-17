@@ -9,6 +9,7 @@ import {
   api,
   isNotFound,
   isRedirectingToLogin,
+  isReviewVanished,
   REVIEW_BADGE,
   REVIEW_EDITABLE,
   REVIEW_MAX_PHOTOS,
@@ -18,6 +19,7 @@ import {
   REVIEW_STATUS_LABEL,
   REVIEW_TITLE_MAX,
   reviewApi,
+  reviewDeadline,
   type Review,
   type WorkerStatus,
 } from "@/lib/api";
@@ -210,6 +212,8 @@ export default function ReviewPage() {
   const draftShort = fields.draft.trim().length < REVIEW_MIN_DRAFT;
   const titleTooLong = title.trim().length > REVIEW_TITLE_MAX;
   const disabled = Boolean(busy);
+  const vanished = isReviewVanished(review);
+  const deadline = status === "posted" || vanished ? null : reviewDeadline(review.answers?.deadline);
 
   return (
     <main>
@@ -223,9 +227,17 @@ export default function ReviewPage() {
           <div className={styles.productInfo}>
             <h1 className={styles.productName}>{review.product_name || `${platformName} 후기 #${review.id}`}</h1>
             <p className="muted small" style={{ margin: "4px 0 0" }}>
-              <span className={`badge ${REVIEW_BADGE[status]}`}>{REVIEW_STATUS_LABEL[status]}</span> {platformName}
+              <span className={`badge ${REVIEW_BADGE[status]}`}>{vanished ? "기간 지남" : REVIEW_STATUS_LABEL[status]}</span> {platformName}
               {review.option_text && ` · ${review.option_text}`}
               {review.delivered_at && ` · 배송 ${new Date(review.delivered_at).toLocaleDateString("ko-KR")}`}
+              {deadline && (
+                <>
+                  {" · "}
+                  <span className={deadline.urgent ? "warn-text" : undefined}>
+                    {deadline.urgent ? <strong>작성 기한 {deadline.text}</strong> : `작성 기한 ${deadline.text}`}
+                  </span>
+                </>
+              )}
             </p>
           </div>
         </div>
@@ -276,7 +288,13 @@ export default function ReviewPage() {
           {review.post_detail && <p className="small" style={{ marginTop: 6, whiteSpace: "pre-wrap" }}>{review.post_detail}</p>}
         </div>
       )}
-      {status === "failed" && (
+      {vanished && (
+        <p className="notice warn">
+          쿠팡 리뷰 작성 목록에서 사라졌어요. 작성 기간이 지났거나 이미 썼어요. 필요 없으면 아래에서 지워요. 다음 가져오기에서 다시 나타나면
+          &apos;작성할 상품&apos;으로 돌아가요.
+        </p>
+      )}
+      {status === "failed" && !vanished && (
         <div className="notice error">
           <p>{review.error || "실패했어요."}</p>
           {review.post_detail && <p className="small" style={{ marginTop: 6, whiteSpace: "pre-wrap" }}>{review.post_detail}</p>}

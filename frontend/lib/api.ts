@@ -1037,6 +1037,7 @@ export type ReviewAnswers = {
   checks?: string[];
   size_fit?: string;
   recommend_for?: string;
+  deadline?: string; // 쇼핑몰 화면의 리뷰 작성 기한('YYYY-MM-DD' 또는 화면 문구). 가져오기가 채운다
 };
 
 export type ReviewPhoto = {
@@ -1105,6 +1106,25 @@ export const REVIEW_MAX_PHOTOS = 10;
 export const REVIEW_MIN_DRAFT = 10;
 export const REVIEW_EDITABLE: ReviewStatus[] = ["todo", "draft", "polished", "failed", "needs_review"];
 export const REVIEW_POLISHABLE: ReviewStatus[] = ["todo", "draft", "polished", "failed"];
+/** 가져오기가 '쿠팡 목록에서 사라짐'으로 실패 처리한 후기(서버 review_agent.VANISHED 문구). 다시 나타나면 서버가 todo로 돌린다. */
+export const REVIEW_VANISHED = "쿠팡 리뷰 작성 목록에서 사라졌어요(작성 기간이 지났거나 이미 작성됨)";
+export const isReviewVanished = (review: Pick<Review, "status" | "error">) =>
+  review.status === "failed" && review.error.trim() === REVIEW_VANISHED;
+
+/** 작성 기한 표시. 날짜면 D-3·D-day·기간 지남(7일 이내·지남은 urgent), 날짜가 아니면 화면 문구 그대로. */
+export function reviewDeadline(deadline: string | undefined, today: Date = new Date()): { text: string; urgent: boolean } | null {
+  const value = (deadline ?? "").trim();
+  if (!value) return null;
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!match) return { text: value, urgent: false };
+  const due = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  const start = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+  const days = Math.round((due.getTime() - start.getTime()) / 86400000);
+  if (days < 0) return { text: "기간 지남", urgent: true };
+  if (days === 0) return { text: "D-day", urgent: true };
+  return { text: `D-${days}`, urgent: days <= 7 };
+}
+
 export const isReviewWorking = (status: ReviewStatus) => status === "polishing" || status === "posting";
 
 export const reviewApi = {
