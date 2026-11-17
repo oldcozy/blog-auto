@@ -116,7 +116,12 @@ export default function CollectionsPage() {
   return (
     <main>
       <div className="page-head">
-        <h1>카드뉴스</h1>
+        <div className="page-head-row">
+          <h1>카드뉴스</h1>
+          <Link href="/collections/settings" className="btn">
+            카드뉴스 설정
+          </Link>
+        </div>
         <p className="page-lead">
           {scope === "all"
             ? "모든 사람의 카드뉴스예요. 다른 사람 것은 이름이 붙고, 열어서 보거나 카드 저장, 캡션 복사만 할 수 있어요."
