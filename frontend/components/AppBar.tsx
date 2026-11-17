@@ -9,14 +9,14 @@ import { useSession } from "@/lib/session";
 
 /** 상단 메뉴. match: 이 메뉴에 속하는 주소인지(현재 위치 표시용). */
 const MENU: { href: string; label: string; match: (path: string) => boolean }[] = [
-  { href: "/", label: "블로그", match: (path) => path === "/" || path.startsWith("/posts") },
+  // 블로그 설정(문체 샘플·참고 블로그, /style)은 블로그에, 카드뉴스 설정(/collections/settings)은 카드뉴스에 속한다(2026-11-17)
+  { href: "/", label: "블로그", match: (path) => path === "/" || path.startsWith("/posts") || path.startsWith("/style") },
   { href: "/collections", label: "카드뉴스", match: (path) => path.startsWith("/collections") },
-  { href: "/style", label: "내 문체", match: (path) => path.startsWith("/style") },
   { href: "/trials", label: "체험단", match: (path) => path.startsWith("/trials") },
 ];
 
 /**
- * 위쪽 막대: 앱 이름, 블로그, 카드뉴스, 내 문체, 체험단, 계정 메뉴(내 이름 · 계정 · 사용자 관리 · 로그아웃), 새 글(카드뉴스 탭에서는 새 카드뉴스).
+ * 위쪽 막대: 앱 이름, 블로그, 카드뉴스, 체험단, 계정 메뉴(내 이름 · 계정 · 사용자 관리 · 로그아웃), 새 글(카드뉴스 탭에서는 새 카드뉴스).
  * 좁은 휴대폰에서는 앱 이름, 계정 메뉴(아이콘만), 새 카드뉴스 글자를 줄여 보여 준다.
  */
 export function AppBar() {
