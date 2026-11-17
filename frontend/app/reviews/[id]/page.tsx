@@ -10,6 +10,7 @@ import {
   isNotFound,
   isRedirectingToLogin,
   isReviewVanished,
+  REVIEW_MISSING_NOTE,
   REVIEW_BADGE,
   REVIEW_EDITABLE,
   REVIEW_MAX_PHOTOS,
@@ -311,8 +312,7 @@ export default function ReviewPage() {
       )}
       {vanished && (
         <p className="notice warn">
-          쿠팡 리뷰 작성 목록에서 사라졌어요. 작성 기간이 지났거나 이미 썼어요. 필요 없으면 아래에서 지워요. 다음 가져오기에서 다시 나타나면
-          &apos;작성할 상품&apos;으로 돌아가요.
+          {REVIEW_MISSING_NOTE} 필요 없으면 아래에서 지워요. 다음 가져오기에서 다시 나타나면 원래 자리로 돌아가요.
         </p>
       )}
       {status === "failed" && !vanished && (

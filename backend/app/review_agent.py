@@ -13,6 +13,9 @@
 - 다른 구매자 리뷰(peer_reviews, DB 0027): 가져오기 결과를 받은 뒤 아직 안 읽은 쿠팡 후기(todo·draft, 상품 번호를 아는 것)
   최대 5개 상품을 연결기에 알려 주고(peer_targets), 연결기가 상품 페이지의 베스트 리뷰를 읽기만 해서 /syncs/{id}/peers로 보낸다.
   그동안 가져오기는 running(메시지 끝 PEER_READING)이고, 실패·시간 초과여도 목록 결과는 그대로 done으로 닫는다.
+- 하루 한 번 자동 가져오기(docs/tasks/review-daily-sync.md, DB 0029): 가져오기 claim 때 ensure_daily_sync가 계정마다
+  조건을 보고 trigger="daily" 가져오기를 만든다(한국 시간 DAILY_SYNC_HOUR 이후, 그날 가져오기가 없을 때). PC 예약 작업은 쓰지 않는다.
+- 목록에서 사라짐(missing_since): 연결기가 목록을 끝까지 읽었다고(complete) 보고했을 때만, 등록 전 후기 중 목록에 없는 것을 표시한다.
 
 main.py 연결: sync_router와 router를 후기 사용자 라우터(/api/reviews/{id})보다 먼저 붙인다.
 """
@@ -21,7 +24,7 @@ import hmac
 import logging
 import re
 import secrets
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException
@@ -262,7 +265,8 @@ def sync_output(sync: models.ReviewSync | None) -> dict | None:
     def day(value):
         return _utc(value).isoformat() if value else None
     return {"id": sync.id, "platform": sync.platform, "status": sync.status, "message": sync.message or "",
-            "found": sync.found, "added": sync.added, "created_at": day(sync.created_at),
+            "found": sync.found, "added": sync.added, "trigger": sync.trigger or "manual",
+            "created_at": day(sync.created_at),
             "started_at": day(sync.started_at), "finished_at": day(sync.finished_at)}
 
 
@@ -295,6 +299,7 @@ def peer_targets(session: Session, owner_id: int | None, platform: str) -> list[
     rows = session.scalars(select(models.ProductReview).where(
         models.ProductReview.owner_id == owner_id, models.ProductReview.platform == platform,
         models.ProductReview.status.in_(PEER_STATUSES), models.ProductReview.peer_reviews_at.is_(None),
+        models.ProductReview.missing_since.is_(None),  # 목록에서 사라진 상품은 읽지 않는다
     ).order_by(models.ProductReview.updated_at.desc(), models.ProductReview.id.desc()).limit(100))
     out, seen = [], set()
     for review in rows:
@@ -322,6 +327,81 @@ def expire_stale_syncs(session: Session) -> None:
             changed = True
     if changed:
         session.commit()
+
+
+DAILY_SYNC_HOUR = 9  # 한국 시간 이 시각 이후에 그날 자동 가져오기를 만든다
+DAILY_SYNC_MESSAGE = "하루 한 번 자동 가져오기를 기다리는 중이에요"
+
+
+def kst_day(at: datetime) -> date:
+    return _utc(at).astimezone(KST).date()
+
+
+def _kst_at(day: date, hour: int) -> datetime:
+    return datetime.combine(day, time(hour, 0), tzinfo=KST).astimezone(timezone.utc)
+
+
+def auto_sync_on(session: Session, owner_id: int) -> bool:
+    """계정의 자동 가져오기 설정. 설정 행이 없으면 켜짐."""
+    value = session.scalar(select(models.ReviewSettings.auto_sync).where(models.ReviewSettings.owner_id == owner_id))
+    return True if value is None else bool(value)
+
+
+def _synced_today(session: Session, owner_id: int, current: datetime) -> bool:
+    """오늘(한국 날짜) 0시 이후 시작된 가져오기가 있는지(수동·자동, 성공·실패 상관없이)."""
+    return session.scalar(select(models.ReviewSync.id).where(
+        models.ReviewSync.owner_id == owner_id, models.ReviewSync.created_at >= _kst_at(kst_day(current), 0),
+    ).limit(1)) is not None
+
+
+def _ever_synced(session: Session, owner_id: int, platform: str = "coupang") -> bool:
+    return session.scalar(select(models.ReviewSync.id).where(
+        models.ReviewSync.owner_id == owner_id, models.ReviewSync.platform == platform).limit(1)) is not None
+
+
+def next_daily_sync_at(session: Session, user: models.User) -> datetime | None:
+    """다음 자동 가져오기 시각. 자동 가져오기를 하지 않는 계정이면 None. 시각이 지났으면 PC가 켜지는 대로 만든다."""
+    if not user.aside_profile or user.disabled or not auto_sync_on(session, user.id) or not _ever_synced(session, user.id):
+        return None
+    current = now()
+    today = kst_day(current)
+    if _synced_today(session, user.id, current):
+        return _kst_at(today + timedelta(days=1), DAILY_SYNC_HOUR)
+    return _kst_at(today, DAILY_SYNC_HOUR)
+
+
+def ensure_daily_sync(session: Session) -> int:
+    """하루 한 번 자동 가져오기를 만든다(가져오기 claim 때). 만든 수.
+
+    조건(계정마다): Aside 프로필 + 사용 중 계정 + 자동 가져오기 켜짐(설정 행이 없으면 켜짐) + 쿠팡 가져오기를 한 번이라도 함
+    (쿠팡 로그인이 없는 계정에서 매일 실패하지 않게) + 끝나지 않은 가져오기 없음 + 한국 시간 DAILY_SYNC_HOUR 이후 +
+    오늘 시작된 가져오기 없음(실패·멈춤도 그날은 다시 만들지 않는다).
+    """
+    current = now()
+    if current < _kst_at(kst_day(current), DAILY_SYNC_HOUR):
+        return 0
+    created = 0
+    for user in session.scalars(select(models.User).where(
+        models.User.aside_profile.is_not(None), models.User.aside_profile != "", models.User.disabled.is_(False),
+    )).all():
+        if not auto_sync_on(session, user.id) or not _ever_synced(session, user.id):
+            continue
+        if session.scalar(select(models.ReviewSync.id).where(
+            models.ReviewSync.owner_id == user.id, models.ReviewSync.active_slot == 1,
+        )):
+            continue
+        if _synced_today(session, user.id, current):
+            continue
+        session.add(models.ReviewSync(owner_id=user.id, platform="coupang", trigger="daily", status="queued",
+                                      active_slot=1, message=DAILY_SYNC_MESSAGE))
+        try:
+            session.commit()
+        except IntegrityError:  # 사용자가 같은 때 [쿠팡에서 가져오기]를 눌렀다
+            session.rollback()
+            continue
+        created += 1
+        logger.info("review daily sync queued", extra={"job_id": f"review-sync-user-{user.id}", "stage": "sync_daily"})
+    return created
 
 
 class SyncStartInput(BaseModel):
@@ -355,8 +435,11 @@ def current_sync(session: Session = Depends(get_session), user: models.User = De
     expire_stale_syncs(session)
     sync = session.scalars(select(models.ReviewSync).where(models.ReviewSync.owner_id == user.id)
                            .order_by(models.ReviewSync.id.desc())).first()
+    due = next_daily_sync_at(session, user)
     return {"sync": sync_output(sync), "connected": online(session),
-            "has_aside_profile": bool(owner_profile(session, user.id))}
+            "has_aside_profile": bool(owner_profile(session, user.id)),
+            "auto_sync": auto_sync_on(session, user.id), "daily_sync_hour": DAILY_SYNC_HOUR,
+            "next_daily_at": due.isoformat() if due else None}
 
 
 @sync_router.post("/{sync_id}/cancel")
@@ -385,6 +468,7 @@ def claim_sync(session: Session = Depends(get_session)) -> dict:
     expire_stale_syncs(session)
     if not online(session):
         raise HTTPException(409, "새 PC 실행기의 연결을 먼저 확인해 주세요")
+    ensure_daily_sync(session)  # 하루 한 번 자동 가져오기(등록 대기 후기가 있으면 아래에서 그것 먼저)
     # 후기 줄 안의 순서: 등록 → 가져오기. 등록 대기 후기가 있으면 그것 먼저(체험단 줄은 보지 않음)
     busy = busy_clause() | waiting_clause()
     while True:
@@ -443,6 +527,8 @@ class SyncResultInput(OwnedInput):
     note: str = Field(default="", max_length=1000)
     # 연결기가 다른 구매자 리뷰 읽기를 할 줄 알면 true(예전 연결기는 보내지 않음 → 목록만 반영하고 닫음)
     peers: bool = False
+    # 목록을 끝까지 읽었으면 true. 이때만 목록에 없는 후기를 '사라짐'(missing_since)으로 표시한다(없으면 false)
+    complete: bool = False
 
 
 def _delivered(value: str) -> datetime | None:
@@ -453,9 +539,11 @@ def _delivered(value: str) -> datetime | None:
     return datetime(day.year, day.month, day.day, tzinfo=KST)
 
 
-# 가져오기 때 목록에서 사라진 '작성할 상품'(todo). DB 변경 없이 failed + 이 문구로 표시하고, 다시 나타나면 todo로 되돌린다
+# 예전(DB 0029 전) 방식: 목록에서 사라진 todo를 failed + 이 문구로 표시했다. 지금은 missing_since로 표시하고,
+# 이 문구의 후기는 다음 판정 때 todo + missing_since로 옮기거나, 다시 보이면 todo로 되돌린다
 VANISHED = "쿠팡 리뷰 작성 목록에서 사라졌어요(작성 기간이 지났거나 이미 작성됨)"
-WRITING = ("draft", "polishing", "polished", "approved")  # 초안이 있는 상태: 건드리지 않고 경고만
+# 사라짐을 판정하는 등록 전 상태. 등록 대기·등록 중·등록됨·실패·확인 필요처럼 이미 진행한 것은 건드리지 않는다
+MISSING_STATUSES = ("todo", "draft", "polishing", "polished")
 
 
 def _with_deadline(answers, deadline: str) -> dict:
@@ -494,8 +582,12 @@ def sync_result(sync_id: int, data: SyncResultInput, session: Session = Depends(
             skipped += 1
             if old.status not in ("posting", "posted"):
                 old.answers = _with_deadline(old.answers, item.deadline)  # 기한은 최신 화면 값으로
-            if old.status == "failed" and old.error == VANISHED:  # 지난번에 사라졌다가 다시 나옴
+            if old.status == "failed" and old.error == VANISHED:  # 예전 방식으로 사라졌다가 다시 나옴
                 old.status, old.error = "todo", ""
+                old.missing_since = None
+                revived += 1
+            elif old.missing_since is not None:  # 사라졌다가 다시 나옴(일부만 읽은 결과여도 보이면 비운다)
+                old.missing_since = None
                 revived += 1
             continue
         review_url = item.review_url.strip()
@@ -517,22 +609,25 @@ def sync_result(sync_id: int, data: SyncResultInput, session: Session = Depends(
     # '이미 있음'은 서버가 같은 key를 찾아 건너뛴 수만. key를 못 구해 빠진 것은 따로 센다
     missed = max(data.missed, (data.scanned or 0) - len(seen))
     found = len(seen) + missed
-    # 목록에 다시 나오지 않은 기존 상품. key를 못 구한 상품이 있으면 그중 하나일 수 있어 판단하지 않는다
-    vanished = writing = 0
-    if not missed and len(data.items) < MAX_SYNC_ITEMS:
+    # 목록에 나오지 않은 등록 전 후기: 목록을 끝까지 읽었다고 보고했을 때만 판정한다(일부만 읽고 잘못 표시하지 않게).
+    # key를 못 구한 상품이 있거나 상한까지 받았으면 그중 하나일 수 있어 판정하지 않는다
+    vanished = 0
+    if data.complete and not missed and len(data.items) < MAX_SYNC_ITEMS:
+        stamp = now()
         for key, old in existing.items():
-            if key in seen:
+            if key in seen or old.kind != "purchase":
                 continue
-            if old.status == "todo":
-                old.status, old.error = "failed", VANISHED
-                vanished += 1
-            elif old.status in WRITING:
-                writing += 1
+            legacy = old.status == "failed" and old.error == VANISHED
+            if legacy:
+                old.status, old.error = "todo", ""
+            elif old.status not in MISSING_STATUSES:
+                continue
+            if old.missing_since is None:
+                old.missing_since = stamp
+            vanished += 1
     message = f"새 상품 {added}개 가져옴 · 이미 있음 {skipped}개"
     if vanished:
-        message += f" · 목록에서 사라진 {vanished}개(작성 기간 지남 또는 이미 작성)"
-    if writing:
-        message += f" · 작성 중인 {writing}개가 목록에 없어요(작성 기간 확인)"
+        message += f" · 목록에서 사라짐 {vanished}개(작성 기간 지남 또는 이미 작성)"
     if revived:
         message += f" · 다시 나타난 {revived}개"
     if missed:

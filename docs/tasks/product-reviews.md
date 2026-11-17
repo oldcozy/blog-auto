@@ -83,3 +83,12 @@
   - 이 단계의 실패(`/fail`)·시간 초과는 목록 결과를 살린 채 done + ' · 다른 구매자 리뷰는 읽지 못했어요…'. `peers` 없이 보내는 예전 연결기는 지금처럼 바로 done.
   - **쿠팡 상품 페이지의 리뷰 영역 생김새는 아직 Aside로 확인하지 못했다.** 지시문은 일반적인 설명이고 첫 실행 note를 보고 다듬는다.
   - 후기 상세 [다른 구매자 리뷰 다시 읽기] = `POST /api/reviews/{id}/peers/refresh`: `peer_reviews_at`을 비우고 updated_at을 바꿔(대상 맨 앞) 쿠팡 가져오기를 시작한다(이미 진행 중이면 그 작업에서 읽음). 응답 `{review, started, message}`. 쿠팡·등록 전·상품 번호를 아는 후기만.
+
+## 하루 한 번 자동 가져오기·기간 지남 (2026-11-17, 계약 `docs/tasks/review-daily-sync.md`, DB 0029)
+- `review_agent.ensure_daily_sync`: 가져오기 claim 때 맨 먼저. 조건은 계약 그대로(프로필·사용 중·`auto_sync`(행 없으면 켜짐)·쿠팡 가져오기 이력·진행 중 없음·한국 9시 이후·오늘 시작된 가져오기 없음). 등록 대기 후기가 있으면 daily는 queued로 기다린다.
+- `/api/reviews/syncs/current`에 `auto_sync`·`daily_sync_hour`·`next_daily_at`, sync에 `trigger`. 목록 화면 가져오기 칸에 '마지막 …(자동) · 다음 자동 …'.
+- 사라짐: 연결기 결과의 `complete`(Aside가 JSON에 `complete: true`라고 분명히 답했을 때만 true) + key 못 구한 상품 없음 + 상한 미만일 때만 판정. 대상은 쿠팡 `kind=purchase`이고 상태 `todo·draft·polishing·polished`(`MISSING_STATUSES`). 상태는 바꾸지 않고 `missing_since`만 채우며(처음 사라진 때 유지), 목록에 다시 보이면(complete가 아니어도) 비운다. 메시지 ' · 목록에서 사라짐 N개(…)'(지금 사라져 있는 수), ' · 다시 나타난 N개'.
+- 예전 방식(failed + `VANISHED` 문구)은 다음 판정 때 todo + missing_since로 옮기고, 다시 보이면 todo로.
+- 사라진 후기는 다른 구매자 리뷰 읽기 대상에서 뺀다.
+- 화면: 기본 탭에서 숨기고 '기간 지남' 탭에 모은다(`isReviewVanished`). 후기 설정에 자동 가져오기 켜기/끄기(`auto_sync`, 보내지 않으면 서버가 그대로 둠).
+- 기한: 가져오기 지시문이 목록 화면 안에서만(펼치기·안내) 기한을 찾게 했다. 상세·주문 화면은 열지 않는다.

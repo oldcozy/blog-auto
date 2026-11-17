@@ -1071,6 +1071,8 @@ export type Review = {
   review_url: string;
   image_url: string;
   delivered_at: string | null;
+  /** 쿠팡 '리뷰 쓸 수 있는 상품' 목록에서 사라진 때(가져오기가 끝까지 읽었을 때만 채움). 다시 보이면 null */
+  missing_since?: string | null;
   post_detail: string;
   posted_at: string | null;
   created_at: string;
@@ -1090,7 +1092,13 @@ export type ReviewChanges = Partial<
   Pick<Review, "platform" | "kind" | "product_url" | "product_name" | "option_text" | "answers" | "draft" | "final_text" | "title">
 > & { purchased_at?: string; rating?: number; clear_rating?: boolean };
 
-export type ReviewSettings = { height_cm: number | null; weight_kg: number | null; usual_size: string };
+export type ReviewSettings = {
+  height_cm: number | null;
+  weight_kg: number | null;
+  usual_size: string;
+  /** 쿠팡 리뷰 상품 하루 한 번 자동 가져오기(없으면 예전 서버: 보내지 않는다) */
+  auto_sync?: boolean;
+};
 
 /** 쿠팡 '리뷰 쓸 상품' 가져오기 작업(서버·연결기는 체험단 담당). */
 export type ReviewSyncStatus = "queued" | "running" | "done" | "failed" | "cancelled";
@@ -1101,11 +1109,20 @@ export type ReviewSync = {
   message: string;
   found: number;
   added: number;
+  trigger?: "manual" | "daily";
   started_at: string | null;
   finished_at: string | null;
   created_at: string;
 };
-export type ReviewSyncState = { sync: ReviewSync | null; connected?: boolean; has_aside_profile?: boolean };
+export type ReviewSyncState = {
+  sync: ReviewSync | null;
+  connected?: boolean;
+  has_aside_profile?: boolean;
+  auto_sync?: boolean;
+  daily_sync_hour?: number;
+  /** 다음 자동 가져오기 시각(자동을 하지 않는 계정이면 null). 지났으면 PC 연결기가 켜지는 대로 */
+  next_daily_at?: string | null;
+};
 export const isSyncActive = (sync: ReviewSync | null | undefined) =>
   !!sync && (sync.status === "queued" || sync.status === "running");
 
@@ -1117,10 +1134,15 @@ export const REVIEW_MAX_PHOTOS = 10;
 export const REVIEW_MIN_DRAFT = 10;
 export const REVIEW_EDITABLE: ReviewStatus[] = ["todo", "draft", "polished", "failed", "needs_review"];
 export const REVIEW_POLISHABLE: ReviewStatus[] = ["todo", "draft", "polished", "failed"];
-/** 가져오기가 '쿠팡 목록에서 사라짐'으로 실패 처리한 후기(서버 review_agent.VANISHED 문구). 다시 나타나면 서버가 todo로 돌린다. */
+/** 예전 가져오기가 '쿠팡 목록에서 사라짐'으로 실패 처리한 후기(서버 review_agent.VANISHED 문구). */
 export const REVIEW_VANISHED = "쿠팡 리뷰 작성 목록에서 사라졌어요(작성 기간이 지났거나 이미 작성됨)";
-export const isReviewVanished = (review: Pick<Review, "status" | "error">) =>
-  review.status === "failed" && review.error.trim() === REVIEW_VANISHED;
+/** 서버가 사라짐(missing_since)을 표시하는 등록 전 상태(review_agent.MISSING_STATUSES) */
+const REVIEW_MISSING_STATUSES: ReviewStatus[] = ["todo", "draft", "polishing", "polished"];
+export const REVIEW_MISSING_NOTE = "쿠팡 '리뷰 쓸 수 있는 상품'에서 사라졌어요. 기간이 지났거나 이미 리뷰를 썼을 수 있어요.";
+/** 기간 지남: 쿠팡 목록에서 사라진 등록 전 후기(다시 나타나면 서버가 표시를 지운다). */
+export const isReviewVanished = (review: Pick<Review, "status" | "error" | "missing_since">) =>
+  (!!review.missing_since && REVIEW_MISSING_STATUSES.includes(review.status)) ||
+  (review.status === "failed" && review.error.trim() === REVIEW_VANISHED);
 
 /** 작성 기한 표시. 날짜면 D-3·D-day·기간 지남(7일 이내·지남은 urgent), 날짜가 아니면 화면 문구 그대로. */
 export function reviewDeadline(deadline: string | undefined, today: Date = new Date()): { text: string; urgent: boolean } | null {

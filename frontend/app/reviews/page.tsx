@@ -13,6 +13,7 @@ import {
   isReviewWorking,
   isSyncActive,
   REVIEW_BADGE,
+  REVIEW_MISSING_NOTE,
   REVIEW_PLATFORM_LABEL,
   REVIEW_STATUS_LABEL,
   reviewApi,
@@ -32,9 +33,10 @@ const TAB_KEY = "blog-auto:reviews-tab";
 
 type TabId = "todo" | "writing" | "check" | "posting" | "posted" | "failed" | "expired";
 
-const inStatus = (...statuses: ReviewStatus[]) => (r: Review) => statuses.includes(r.status);
+/** 상태로 고르되 쿠팡 목록에서 사라진 후기는 빼고 '기간 지남'에만 보인다. */
+const inStatus = (...statuses: ReviewStatus[]) => (r: Review) => statuses.includes(r.status) && !isReviewVanished(r);
 
-/** 탭. 쿠팡 목록에서 사라진 후기(실패 처리됨)는 '실패'가 아니라 '기간 지남'에 모은다. */
+/** 탭. 쿠팡 목록에서 사라진 등록 전 후기는 기본 탭에서 숨기고 '기간 지남'에 모은다. */
 const TABS: { id: TabId; label: string; match: (r: Review) => boolean; empty: string }[] = [
   { id: "todo", label: "작성할 상품", match: inStatus("todo"), empty: "작성할 상품이 없어요. [쿠팡에서 가져오기]로 리뷰 쓸 수 있는 상품을 불러와요." },
   { id: "writing", label: "작성 중", match: inStatus("draft", "polishing"), empty: "작성 중인 후기가 없어요." },
@@ -51,20 +53,20 @@ const TABS: { id: TabId; label: string; match: (r: Review) => boolean; empty: st
     id: "expired",
     label: "기간 지남",
     match: isReviewVanished,
-    empty: "작성 기간이 지난 상품이 없어요. 쿠팡 목록에서 사라진 상품이 여기에 모여요(다시 나타나면 '작성할 상품'으로 돌아가요).",
+    empty: "기간이 지난 상품이 없어요. 쿠팡 목록에서 사라진 상품이 여기에 모여요(다시 나타나면 원래 자리로 돌아가요).",
   },
 ];
 
 const dateLabel = (iso: string) => new Date(iso).toLocaleDateString("ko-KR", { month: "long", day: "numeric" });
 
 function excerpt(review: Review): string {
+  if (isReviewVanished(review)) return `${REVIEW_MISSING_NOTE} 필요 없으면 지워요.`;
   switch (review.status) {
     case "todo":
       return review.option_text || "초안과 사진을 넣고 첨삭을 받아요.";
     case "polishing":
       return review.error ? `잠시 멈춤: ${review.error}` : "AI가 문장을 다듬고 있어요.";
     case "failed":
-      if (isReviewVanished(review)) return "쿠팡 목록에서 사라졌어요. 작성 기간이 지났거나 이미 썼어요. 필요 없으면 지워요.";
       return review.error || review.post_detail || "확인이 필요해요.";
     case "needs_review":
       return review.error || review.post_detail || "확인이 필요해요.";
@@ -77,17 +79,38 @@ function excerpt(review: Review): string {
 
 function syncText(state: ReviewSyncState): { text: string; tone: "" | "warn" | "error" | "ok" } {
   const sync = state.sync;
-  if (sync?.status === "queued") return { text: "가져오기를 기다리는 중이에요. PC 연결기가 곧 시작해요.", tone: "" };
+  if (sync?.status === "queued")
+    return sync.trigger === "daily"
+      ? { text: "하루 한 번 자동 가져오기를 기다리는 중이에요. PC 연결기가 곧 시작해요.", tone: "" }
+      : { text: "가져오기를 기다리는 중이에요. PC 연결기가 곧 시작해요.", tone: "" };
   if (sync?.status === "running")
     return sync.message.includes("다른 구매자 리뷰 읽는 중")
       ? { text: `${sync.message}(상품 페이지 리뷰를 읽기만 해요)`, tone: "" }
       : { text: "쿠팡 리뷰관리에서 리뷰 쓸 수 있는 상품을 읽는 중이에요.", tone: "" };
   // 끝난 작업은 서버가 만든 요약(가져온 수·이미 있음·사라진 상품·실패 이유)을 그대로 보여 준다
-  if (sync?.status === "failed") return { text: sync.message || "가져오지 못했어요.", tone: "error" };
-  if (sync?.status === "cancelled") return { text: sync.message || "가져오기를 취소했어요.", tone: "" };
-  if (sync?.status === "done") return { text: sync.message || `새 상품 ${sync.added}개 가져옴`, tone: "ok" };
+  const auto = sync?.trigger === "daily" ? "자동 가져오기: " : "";
+  if (sync?.status === "failed") return { text: auto + (sync.message || "가져오지 못했어요."), tone: "error" };
+  if (sync?.status === "cancelled") return { text: auto + (sync.message || "가져오기를 취소했어요."), tone: "" };
+  if (sync?.status === "done") return { text: auto + (sync.message || `새 상품 ${sync.added}개 가져옴`), tone: "ok" };
   return { text: "", tone: "" };
 }
+
+/** 마지막 가져오기 때와 다음 자동 가져오기 예정. 자동이 꺼졌거나 지원하지 않는 서버면 마지막 때만. */
+function syncSchedule(state: ReviewSyncState): string {
+  const parts: string[] = [];
+  const last = state.sync?.finished_at;
+  if (last && !isSyncActive(state.sync)) parts.push(`마지막 ${timeLabel(last)}${state.sync?.trigger === "daily" ? "(자동)" : ""}`);
+  if (state.next_daily_at) {
+    const due = new Date(state.next_daily_at);
+    parts.push(due.getTime() <= Date.now() ? "자동 가져오기: PC 연결기가 켜지면 바로" : `다음 자동 ${timeLabel(state.next_daily_at)}`);
+  } else if (state.auto_sync === false) {
+    parts.push("자동 가져오기 꺼짐(후기 설정)");
+  }
+  return parts.join(" · ");
+}
+
+const timeLabel = (iso: string) =>
+  new Date(iso).toLocaleString("ko-KR", { month: "long", day: "numeric", hour: "numeric", minute: "2-digit" });
 
 export default function ReviewsPage() {
   const [reviews, setReviews] = useState<Review[] | null>(null);
@@ -180,6 +203,7 @@ export default function ReviewsPage() {
   const shown = (reviews ?? []).filter(current.match);
   const syncActive = isSyncActive(sync?.sync);
   const syncStatus = sync ? syncText(sync) : { text: "", tone: "" as const };
+  const schedule = sync ? syncSchedule(sync) : "";
   const noProfile = sync?.has_aside_profile === false;
   const offline = sync?.connected === false;
 
@@ -207,6 +231,12 @@ export default function ReviewsPage() {
               <span className="muted small">
                 마이쿠팡 리뷰관리에서 리뷰 쓸 수 있는 상품을 읽기만 해서, 새 상품만 &apos;작성할 상품&apos;에 넣어요.
               </span>
+              {schedule && (
+                <>
+                  <br />
+                  <span className="muted small">{schedule}</span>
+                </>
+              )}
             </p>
             {syncActive ? (
               <button type="button" className="btn small" disabled={syncBusy} onClick={cancelSync}>

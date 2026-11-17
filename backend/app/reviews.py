@@ -98,6 +98,8 @@ class ReviewOut(BaseModel):
     review_url: str
     image_url: str
     delivered_at: datetime | None
+    # 가져오기 목록(쿠팡 '리뷰 쓸 수 있는 상품')에서 사라진 때(DB 0029). 다시 보이면 비워진다
+    missing_since: datetime | None = None
     post_detail: str
     posted_at: datetime | None
     created_at: datetime
@@ -115,7 +117,8 @@ def _out(review: models.ProductReview) -> ReviewOut:
         purchased_at=review.purchased_at, rating=review.rating, answers=review.answers or {},
         draft=review.draft, polished=review.polished, final_text=review.final_text, title=review.title,
         status=review.status, error=review.error, source_key=review.source_key, review_url=review.review_url,
-        image_url=review.image_url, delivered_at=review.delivered_at, post_detail=review.post_detail, posted_at=review.posted_at,
+        image_url=review.image_url, delivered_at=review.delivered_at, missing_since=review.missing_since,
+        post_detail=review.post_detail, posted_at=review.posted_at,
         created_at=review.created_at, updated_at=review.updated_at,
         photos=[
             ReviewPhotoOut(id=p.id, position=p.position, url=f"/api/reviews/{review.id}/photos/{p.id}?b={int(p.blur_faces)}",
@@ -298,12 +301,22 @@ class ReviewSettingsIn(BaseModel):
     height_cm: int | None = Field(default=None, ge=100, le=230)
     weight_kg: int | None = Field(default=None, ge=25, le=200)
     usual_size: str = Field(default="", max_length=200)
+    # 쿠팡 리뷰 상품 하루 한 번 자동 가져오기(DB 0029). 보내지 않으면 그대로 둔다
+    auto_sync: bool | None = None
 
 
 class ReviewSettingsOut(BaseModel):
     height_cm: int | None = None
     weight_kg: int | None = None
     usual_size: str = ""
+    auto_sync: bool = True
+
+
+def _settings_out(row: models.ReviewSettings | None) -> ReviewSettingsOut:
+    if row is None:
+        return ReviewSettingsOut()
+    return ReviewSettingsOut(height_cm=row.height_cm, weight_kg=row.weight_kg, usual_size=row.usual_size,
+                             auto_sync=True if row.auto_sync is None else bool(row.auto_sync))
 
 
 def get_settings_row(session: Session, owner_id: int) -> models.ReviewSettings | None:
@@ -312,10 +325,7 @@ def get_settings_row(session: Session, owner_id: int) -> models.ReviewSettings |
 
 @router.get("/settings", response_model=ReviewSettingsOut)
 def read_settings(session: Session = Depends(get_session), user: models.User = Depends(current_user)):
-    row = get_settings_row(session, user.id)
-    if row is None:
-        return ReviewSettingsOut()
-    return ReviewSettingsOut(height_cm=row.height_cm, weight_kg=row.weight_kg, usual_size=row.usual_size)
+    return _settings_out(get_settings_row(session, user.id))
 
 
 @router.put("/settings", response_model=ReviewSettingsOut)
@@ -326,8 +336,12 @@ def save_settings(body: ReviewSettingsIn, session: Session = Depends(get_session
         row = models.ReviewSettings(owner_id=user.id)
         session.add(row)
     row.height_cm, row.weight_kg, row.usual_size = body.height_cm, body.weight_kg, body.usual_size.strip()
+    if body.auto_sync is not None:
+        row.auto_sync = body.auto_sync
+    elif row.auto_sync is None:
+        row.auto_sync = True
     session.commit()
-    return ReviewSettingsOut(height_cm=row.height_cm, weight_kg=row.weight_kg, usual_size=row.usual_size)
+    return _settings_out(row)
 
 
 # ---------------------------------------------------------------- 목록·만들기·읽기

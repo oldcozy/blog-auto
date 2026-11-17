@@ -373,9 +373,9 @@ def test_delete_removes_photo_folder(client):
 # ---------------------------------------------------------------- 체형 설정
 
 def test_settings_roundtrip_and_validation(client):
-    assert client.get("/api/reviews/settings").json() == {"height_cm": None, "weight_kg": None, "usual_size": ""}
+    assert client.get("/api/reviews/settings").json() == {"height_cm": None, "weight_kg": None, "usual_size": "", "auto_sync": True}
     saved = client.put("/api/reviews/settings", json={"height_cm": 172, "weight_kg": None, "usual_size": " L "}).json()
-    assert saved == {"height_cm": 172, "weight_kg": None, "usual_size": "L"}
+    assert saved == {"height_cm": 172, "weight_kg": None, "usual_size": "L", "auto_sync": True}
     assert client.get("/api/reviews/settings").json() == saved
     assert client.put("/api/reviews/settings", json={"height_cm": 20}).status_code == 422
 

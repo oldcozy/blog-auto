@@ -261,8 +261,13 @@ def sync_prompt(sync):
    - data-reference를 읽을 수 없으면 key를 빈 값으로 두고 나머지만 적으세요.
    - 상품 줄 '상품명, 옵션들, 수량'을 나눠 product_name(상품명), option_text(옵션들을 ", "로), quantity(수량 숫자)로 적으세요.
    - 배송(완료)일을 delivered_at(YYYY-MM-DD)에, 상품 썸네일 이미지 주소를 image_url에 적으세요(없으면 빈 값).
-   - 카드에 리뷰 작성 기한이나 남은 기간 문구가 보이면 deadline에 적으세요(날짜면 YYYY-MM-DD, 아니면 화면 문구 그대로). 없으면 빈 값.
+   - 리뷰 작성 기한(작성 가능 기간·남은 기간·"~까지" 문구)을 deadline에 적으세요(날짜면 YYYY-MM-DD, 아니면 화면 문구 그대로).
+     카드에 바로 보이지 않으면 **이 목록 화면 안에서** 읽기만으로 볼 수 있는 곳(카드의 펼치기·자세히 보기·물음표 안내,
+     목록 위나 아래의 작성 기간 안내)에서 찾으세요. 상품마다 상세·주문 화면을 따로 열지 말고, [리뷰 작성] 버튼은 누르지 마세요.
+     못 찾으면 빈 값.
 4. 데이터 known_keys에 있는 key는 이미 앱에 있으니 key와 deadline만 적어도 됩니다. 읽은 상품 수는 scanned에 적으세요.
+5. 목록의 모든 쪽을 끝까지 읽었으면 complete를 true로, 시간이 모자라거나 오류·막힘으로 중간에 멈췄거나 끝까지 읽었는지
+   확실하지 않으면 false로 적으세요(앱은 complete가 true일 때만 목록에서 사라진 상품을 '기간 지남'으로 표시합니다).
 
 규칙:
 - 누를 수 있는 것은 메뉴 이동, 목록 탭, 쪽 넘기기뿐입니다. 리뷰 작성·등록·수정·삭제, 주문·결제·취소·반품·주소·배송지 버튼은 누르지 마세요.
@@ -275,7 +280,7 @@ def sync_prompt(sync):
 {data}
 
 답은 마지막에 JSON 한 줄로만:
-{{"status": "done|blocked", "tab": "리뷰 작성 3", "scanned": 0, "items": [{{"key": "버튼 data-reference 값", "product_name": "", "option_text": "", "quantity": 1, "delivered_at": "YYYY-MM-DD", "review_url": "", "image_url": "", "deadline": ""}}], "note": "짧은 메모"}}"""
+{{"status": "done|blocked", "tab": "리뷰 작성 3", "scanned": 0, "complete": false, "items": [{{"key": "버튼 data-reference 값", "product_name": "", "option_text": "", "quantity": 1, "delivered_at": "YYYY-MM-DD", "review_url": "", "image_url": "", "deadline": ""}}], "note": "짧은 메모"}}"""
 
 
 def sync_item(raw):
@@ -329,6 +334,8 @@ def run_sync_job(api, sync, claim_token, aside, profile="", secrets=(), timeout=
     note = ta.clean(" · ".join(str(x) for x in (data.get("tab") and f"탭 {data.get('tab')}", data.get("note")) if x), 500)
     result = ta.post_retry(api, f"{REVIEW_API}syncs/{sync_id}/result", {
         **owner, "items": items, "scanned": scanned, "missed": max(missed, 0), "note": note,
+        # 끝까지 읽었다고 분명히(true) 답했을 때만. 서버는 이때만 목록에서 사라진 후기를 표시한다
+        "complete": data.get("complete") is True and len(raw_items) <= MAX_SYNC_ITEMS,
         "session_id": run.get("session", ""), "peers": True}, job)
     if not result.get("accepted"):
         ta.log("review-sync", job, "앱에서 멈춰 결과를 반영하지 않음")
