@@ -78,6 +78,7 @@ class Place:
     center: tuple[float, float] | None = None
     anchor: str | None = None
     box: tuple[int, int, int, int] | None = None
+    photo_seed: int | None = None  # 사진 배치·자르기 무작위 값(None이면 기본 배치, 가운데 자르기)
 
 
 def _band_top(place: "Place", band_h: int, default_top: int) -> int:
@@ -368,13 +369,72 @@ GROUP_CENTER = (900, 900)
 
 # ---------- 사진 배치 ----------
 
-def _photo_ground(canvas: Image.Image, images: list[Image.Image], box, gutter: int = 0, color=WHITE) -> None:
-    """box 안에 사진을 layout 규칙대로 붙인다. 사이 틈은 color."""
+# 사진 배치 변형(0은 기본 layout). 넓은 자리 기준의 비율 칸이고, 세로로 긴 자리면 가로·세로를 바꿔 쓴다.
+# 칸 순서는 사용자가 누른 사진 순서이고 첫 칸이 늘 가장 크다(2장 기본 변형만 반반).
+PHOTO_VARIANTS: dict[int, list[list[tuple[float, float, float, float]]]] = {
+    2: [
+        [(0, 0, 0.62, 1), (0.62, 0, 1, 1)],  # 왼쪽 큰 칸
+        [(0, 0, 1, 0.6), (0, 0.6, 1, 1)],  # 위 큰 칸
+    ],
+    3: [
+        [(0, 0, 1, 0.6), (0, 0.6, 0.5, 1), (0.5, 0.6, 1, 1)],  # 위 큰 칸 + 아래 둘
+        [(0, 0, 0.66, 1), (0.66, 0, 1, 0.5), (0.66, 0.5, 1, 1)],  # 더 큰 왼쪽 칸
+    ],
+    4: [
+        [(0, 0, 0.62, 1), (0.62, 0, 1, 1 / 3), (0.62, 1 / 3, 1, 2 / 3), (0.62, 2 / 3, 1, 1)],  # 왼쪽 큰 칸 + 오른쪽 셋
+        [(0, 0, 1, 0.62), (0, 0.62, 1 / 3, 1), (1 / 3, 0.62, 2 / 3, 1), (2 / 3, 0.62, 1, 1)],  # 위 큰 칸 + 아래 셋
+    ],
+}
+
+
+def _variant_tiles(count: int, box, gutter: int, variant: int) -> list[tuple[int, int, int, int]]:
+    """variant 0은 layout() 그대로, 1부터는 PHOTO_VARIANTS 칸을 box 크기에 맞춰 픽셀로(안쪽 경계에만 틈)."""
+    if variant == 0 or count not in PHOTO_VARIANTS:
+        return layout(count, box, gutter)
+    left, top, right, bottom = box
+    w, h = right - left, bottom - top
+    tiles = []
+    for fx0, fy0, fx1, fy1 in PHOTO_VARIANTS[count][variant - 1]:
+        if h > w:  # 세로로 긴 자리: 가로·세로를 바꾼다
+            fx0, fy0, fx1, fy1 = fy0, fx0, fy1, fx1
+        x0, x1 = left + round(fx0 * w), left + round(fx1 * w)
+        y0, y1 = top + round(fy0 * h), top + round(fy1 * h)
+        half = gutter / 2
+        tiles.append((
+            x0 + (round(half) if fx0 > 0 else 0), y0 + (round(half) if fy0 > 0 else 0),
+            x1 - (gutter - round(half) if fx1 < 1 else 0), y1 - (gutter - round(half) if fy1 < 1 else 0),
+        ))
+    return tiles
+
+
+def _fit(image: Image.Image, size: tuple[int, int], rng: random.Random | None) -> Image.Image:
+    """칸 크기에 맞게 자른다. rng가 있으면 자르는 위치(가운데 근처)와 확대(1~1.25배)를 무작위로."""
+    if rng is None:
+        return ImageOps.fit(image, size, method=Image.Resampling.LANCZOS)
+    zoom = rng.uniform(1.0, 1.25)
+    centering = (rng.uniform(0.3, 0.7), rng.uniform(0.3, 0.7))
+    bigger = (max(1, round(size[0] * zoom)), max(1, round(size[1] * zoom)))
+    fitted = ImageOps.fit(image, bigger, method=Image.Resampling.LANCZOS, centering=centering)
+    x = round((bigger[0] - size[0]) * centering[0])
+    y = round((bigger[1] - size[1]) * centering[1])
+    return fitted.crop((x, y, x + size[0], y + size[1]))
+
+
+def _photo_ground(canvas: Image.Image, images: list[Image.Image], box, gutter: int = 0, color=WHITE,
+                  seed: int | None = None) -> None:
+    """box 안에 사진을 붙인다. 사이 틈은 color.
+
+    seed가 없으면 기본 배치(layout)에 가운데 자르기. 있으면 그 값으로 배치 변형과 사진마다 자르는 위치·확대를 고른다
+    (같은 seed면 늘 같은 결과라 한 이미지 안에서 여러 번 불러도 맞는다).
+    """
+    rng = random.Random(seed) if seed is not None else None
+    count = len(images)
+    variant = rng.randrange(len(PHOTO_VARIANTS.get(count, [])) + 1) if rng else 0
     if gutter:
         ImageDraw.Draw(canvas).rectangle(box, fill=color)
-    for image, tile in zip(images, layout(len(images), box, gutter)):
+    for image, tile in zip(images, _variant_tiles(count, box, gutter, variant)):
         size = (max(1, tile[2] - tile[0]), max(1, tile[3] - tile[1]))
-        canvas.paste(ImageOps.fit(image, size, method=Image.Resampling.LANCZOS), tile[:2])
+        canvas.paste(_fit(image, size, rng), tile[:2])
 
 
 def _fit_sub(text: str, font_path: str, max_width: float, max_size: int):
@@ -403,11 +463,11 @@ def _style_frame(images, title, subtitle, fonts, colors, rng, place):
     panel = 30 + th + (18 + sh if sub else 0) + 44
     canvas = Image.new("RGB", (SIZE, SIZE), WHITE)
     if place.anchor == "top":  # 이름 칸이 위, 사진이 아래
-        _photo_ground(canvas, images, (margin, panel, SIZE - margin, SIZE - margin), gutter)
+        _photo_ground(canvas, images, (margin, panel, SIZE - margin, SIZE - margin), gutter, seed=place.photo_seed)
         top = margin
         place.box = (0, 0, SIZE, panel)
     else:
-        _photo_ground(canvas, images, (margin, margin, SIZE - margin, SIZE - panel), gutter)
+        _photo_ground(canvas, images, (margin, margin, SIZE - margin, SIZE - panel), gutter, seed=place.photo_seed)
         top = SIZE - panel + 30
         place.box = (0, SIZE - panel, SIZE, SIZE)
     draw = ImageDraw.Draw(canvas)
@@ -427,9 +487,9 @@ def _style_window(images, title, subtitle, fonts, colors, rng, place):
     top = 0 if place.anchor == "top" else SIZE - band_h
     place.box = (0, top, SIZE, top + band_h)
     canvas = Image.new("RGB", (SIZE, SIZE))
-    _photo_ground(canvas, images, (0, 0, SIZE, SIZE))  # 글자 속에 비칠 사진(화면 전체 배치)
+    _photo_ground(canvas, images, (0, 0, SIZE, SIZE), seed=place.photo_seed)  # 글자 속에 비칠 사진(화면 전체 배치)
     visible = Image.new("RGB", (SIZE, SIZE - band_h))
-    _photo_ground(visible, images, (0, 0, SIZE, SIZE - band_h))  # 띠 밖으로 보이는 사진은 띠를 뺀 자리에 맞춰 다시 배치
+    _photo_ground(visible, images, (0, 0, SIZE, SIZE - band_h), seed=place.photo_seed)  # 띠 밖으로 보이는 사진은 띠를 뺀 자리에 맞춰 다시 배치
     mask = Image.new("L", canvas.size, 0)
     _draw_lines(ImageDraw.Draw(mask), SIZE / 2, top + 34, lines, tf, 0.02, fill=255)
     # 밝은 사진에서도 글자가 흰 띠와 구분되게 글자 속 사진을 사진의 진한 색으로 눌러 준다
@@ -455,9 +515,9 @@ def _style_sign(images, title, subtitle, fonts, colors, rng, place):
     band_top = SIZE - band_h if place.anchor == "bottom" else 0
     place.box = (0, band_top, SIZE, band_top + band_h)
     if band_top:
-        _photo_ground(canvas, images, (0, 0, SIZE, band_top))
+        _photo_ground(canvas, images, (0, 0, SIZE, band_top), seed=place.photo_seed)
     else:
-        _photo_ground(canvas, images, (0, band_h, SIZE, SIZE))
+        _photo_ground(canvas, images, (0, band_h, SIZE, SIZE), seed=place.photo_seed)
     draw = ImageDraw.Draw(canvas)
     _draw_lines(draw, SIZE / 2, band_top + 44, lines, tf, 0.04, fill=WHITE)
     if sub:
@@ -504,7 +564,7 @@ def _style_vertical(images, title, subtitle, fonts, colors, rng, place):
     """세로 간판: 노포 골목의 세로 간판처럼 오른쪽 색 기둥에 이름을 세로로. 너무 길면 간판 모양으로 대신한다."""
     columns = _vertical_columns(title)
     if columns is None:
-        return _style_sign(images, title, subtitle, fonts, colors, rng, Place(box=None))
+        return _style_sign(images, title, subtitle, fonts, colors, rng, Place(photo_seed=place.photo_seed))
     top, usable = 56, SIZE - 2 * 56
     longest = max(_vertical_height(column, 1.0) for column in columns)
     size = int(min(150 if len(columns) == 1 else 118, usable / longest))
@@ -520,9 +580,9 @@ def _style_vertical(images, title, subtitle, fonts, colors, rng, place):
     strip_left = 0 if place.anchor == "left" else SIZE - strip
     place.box = (strip_left, 0, strip_left + strip, SIZE)
     if strip_left:
-        _photo_ground(canvas, images, (0, 0, strip_left, SIZE))
+        _photo_ground(canvas, images, (0, 0, strip_left, SIZE), seed=place.photo_seed)
     else:
-        _photo_ground(canvas, images, (strip, 0, SIZE, SIZE))
+        _photo_ground(canvas, images, (strip, 0, SIZE, SIZE), seed=place.photo_seed)
     draw = ImageDraw.Draw(canvas)
     x = strip_left + strip - 30 - col_w / 2
     for column in columns:  # 오른쪽 줄부터 읽는다
@@ -537,7 +597,7 @@ def _style_vertical(images, title, subtitle, fonts, colors, rng, place):
 def _style_memo(images, title, subtitle, fonts, colors, rng, place):
     """손글씨: 사진 위에 펜으로 쓴 듯한 흰 이름과 형광펜 밑줄. 아래쪽만 살짝 어둡게 깔아 읽히게."""
     canvas = Image.new("RGB", (SIZE, SIZE))
-    _photo_ground(canvas, images, (0, 0, SIZE, SIZE))
+    _photo_ground(canvas, images, (0, 0, SIZE, SIZE), seed=place.photo_seed)
     canvas = canvas.convert("RGBA")
 
     lines, tf = fit_lines(title, fonts["hand"], 780, 180, max_height=340, gap=-0.04)
@@ -587,7 +647,7 @@ def _style_memo(images, title, subtitle, fonts, colors, rng, place):
 def _style_corner(images, title, subtitle, fonts, colors, rng, place):
     """모서리 라벨: 디저트 상자에 붙이는 라벨처럼 왼쪽 아래 모서리에 붙은 연한 색 종이(오른쪽 위만 둥글게)."""
     canvas = Image.new("RGB", (SIZE, SIZE))
-    _photo_ground(canvas, images, (0, 0, SIZE, SIZE))
+    _photo_ground(canvas, images, (0, 0, SIZE, SIZE), seed=place.photo_seed)
     padx, pady = 44, 34
     lines, tf = fit_lines(title, fonts["round"], 700, 140, max_height=270, gap=0.06)
     tw, th = _block(lines, tf, 0.06)
@@ -1008,16 +1068,24 @@ def _check_place(style: str, position: tuple[float, float] | None, anchor: str |
 
 def render_cover(paths: list[Path], title: str, subtitle: str = "", font_path: str = "",
                  style: str = "random", previous_style: str = "", seed: int | None = None,
-                 position: tuple[float, float] | None = None, anchor: str | None = None) -> CoverResult:
+                 position: tuple[float, float] | None = None, anchor: str | None = None,
+                 photo_seed: int | None = None, decor_seed: int | None = None) -> CoverResult:
     """사진 1~4장과 문구로 900×900 JPEG를 만든다.
 
     position은 꾸밈 덩어리 가운데의 0~1 비율 좌표(화면에서 끌어 놓은 곳). 꾸밈이 화면 밖으로 나가지 않게 서버가 맞춘다.
     anchor는 틀이 정해진 스타일(frame·window·sign·vertical)의 자리 이름(ANCHORS). 같은 seed면 위치만 바뀐다.
+    무작위 값은 둘로 나뉜다: photo_seed(사진 배치 변형·자르는 위치·확대)와 decor_seed(랜덤 스타일 고르기·꾸밈 색·변형).
+    seed 하나만 오면(예전 요청) 둘 다 그 값. 꾸밈 색은 기본 배치 사진에서 뽑아 사진 배치가 바뀌어도 그대로다.
     """
-    rng = random.Random(seed)
+    if photo_seed is None:
+        photo_seed = seed
+    if decor_seed is None:
+        decor_seed = seed
+    rng = random.Random(decor_seed)
     chosen_randomly = style == "random"
     style = pick_style(style, previous_style, rng)
     place = _check_place(style, position, anchor, chosen_randomly)
+    place.photo_seed = photo_seed
     layout(len(paths))  # 장수 확인
     fonts = decor_fonts(find_font(font_path))
     images = []
@@ -1033,10 +1101,12 @@ def render_cover(paths: list[Path], title: str, subtitle: str = "", font_path: s
     title = " ".join(title.split())
     subtitle = " ".join(subtitle.split())
     sample = Image.new("RGB", (SIZE, SIZE))
-    _photo_ground(sample, images, (0, 0, SIZE, SIZE))
+    _photo_ground(sample, images, (0, 0, SIZE, SIZE))  # 색 뽑기용 기본 배치(사진 배치가 바뀌어도 색은 그대로)
     colors = make_colors(photo_hue(sample, rng), rng)
     if style in LEGACY_RENDERERS:
-        canvas = sample.convert("RGBA")
+        ground = Image.new("RGB", (SIZE, SIZE))
+        _photo_ground(ground, images, (0, 0, SIZE, SIZE), seed=photo_seed)
+        canvas = ground.convert("RGBA")
         renderer = LEGACY_RENDERERS[style]
         if MOVES[style] == "band":
             result = renderer(canvas, title, subtitle, fonts, colors, rng, place)
@@ -1060,7 +1130,9 @@ def render_cover(paths: list[Path], title: str, subtitle: str = "", font_path: s
 
 def create_cover(paths: list[Path], title: str, subtitle: str = "", font_path: str = "",
                  style: str = "random", previous_style: str = "", seed: int | None = None,
-                 position: tuple[float, float] | None = None, anchor: str | None = None) -> tuple[bytes, str]:
+                 position: tuple[float, float] | None = None, anchor: str | None = None,
+                 photo_seed: int | None = None, decor_seed: int | None = None) -> tuple[bytes, str]:
     """사진 1~4장과 문구로 900×900 JPEG를 만들고 (JPEG, 실제로 쓴 스타일 id)를 돌려준다."""
-    result = render_cover(paths, title, subtitle, font_path, style, previous_style, seed, position, anchor)
+    result = render_cover(paths, title, subtitle, font_path, style, previous_style, seed, position, anchor,
+                          photo_seed, decor_seed)
     return result.data, result.style
