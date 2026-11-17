@@ -68,10 +68,11 @@ def stats(body):
 
 def test_empty_state(client):
     body = client.get("/api/home/trials").json()
-    assert [s["key"] for s in body["stats"]] == ["new_today", "candidates", "applied", "selected"]
-    assert stats(body) == {"new_today": None, "candidates": 0, "applied": 0, "selected": 0}
-    assert {s["key"]: s["href"] for s in body["stats"]}["applied"] == "/trials?tab=applied"
-    assert [s["label"] for s in body["stats"]] == ["오늘 새로", "AI Pick", "발표 대기", "받기 전"]  # 탭 이름 AI Pick(2026-11-17)
+    assert [s["key"] for s in body["stats"]] == ["new_today", "candidates", "applied", "after"]
+    assert stats(body) == {"new_today": None, "candidates": 0, "applied": 0, "after": 0}
+    hrefs = {s["key"]: s["href"] for s in body["stats"]}
+    assert hrefs["applied"] == "/trials?tab=applied" and hrefs["after"] == "/trials?tab=after"
+    assert [s["label"] for s in body["stats"]] == ["오늘 새로", "AI Pick", "신청완료", "선정결과"]  # 탭 이름 AI Pick(2026-11-17)
     assert body["todos"] == [] and body["updated_at"]
 
 
@@ -95,7 +96,7 @@ def test_counts_and_todos_are_mine_only(client):
         session.commit()
 
     body = client.get("/api/home/trials").json()
-    assert stats(body) == {"new_today": None, "candidates": 2, "applied": 3, "selected": 1}
+    assert stats(body) == {"new_today": None, "candidates": 2, "applied": 3, "after": 4}
     todos = body["todos"]
     assert [t["key"] for t in todos] == [f"trial-review-{over}", f"trial-review-{soon}", "trials-announced"]
     first = todos[0]

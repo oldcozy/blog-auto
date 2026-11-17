@@ -229,16 +229,21 @@ def _login_lost(session: Session, owner_id: int) -> bool:
 
 @home_router.get("/trials", response_model=HomeSummary)
 def home_trials(session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> HomeSummary:
-    """홈 체험단 카드: 오늘 새로 올라옴(매일 소식, 기록 전이면 null) · AI 후보 · 발표 대기 · 받기 전, 그리고 오늘 할 일."""
+    """홈 체험단 카드: 오늘 새로 올라옴(매일 소식, 기록 전이면 null) · AI Pick · 신청완료 · 선정결과(체험단 화면 탭 이름·개수와 같게), 그리고 오늘 할 일."""
     today = daily.news(session, user, 1)["today"]
     new_today = today["new"] if (today.get("recorded") or today.get("baseline")) else None
     stats = [
         HomeStat(key="new_today", label="오늘 새로", value=new_today, href="/trials?tab=candidates"),
         HomeStat(key="candidates", label="AI Pick", value=_count(session, user.id, models.TRIAL_NEW, models.TRIAL_PLANNED),
                  href="/trials?tab=candidates"),
-        HomeStat(key="applied", label="발표 대기", value=_count(session, user.id, models.TRIAL_APPLIED),
+        # 신청완료 탭 = 신청 진행·확인 중 + 신청함 + 신청 실패(화면 tabOf와 같게)
+        HomeStat(key="applied", label="신청완료",
+                 value=_count(session, user.id, models.TRIAL_APPLYING, models.TRIAL_APPLIED, models.TRIAL_FAILED),
                  href="/trials?tab=applied"),
-        HomeStat(key="selected", label="받기 전", value=_count(session, user.id, models.TRIAL_SELECTED),
+        # 선정결과 탭 = 선정 · 받음 · 글 씀 · 미선정
+        HomeStat(key="after", label="선정결과",
+                 value=_count(session, user.id, models.TRIAL_SELECTED, models.TRIAL_RECEIVED, models.TRIAL_POSTED,
+                              models.TRIAL_NOT_SELECTED),
                  href="/trials?tab=after"),
     ]
 
