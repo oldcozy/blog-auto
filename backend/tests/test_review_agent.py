@@ -415,9 +415,11 @@ def test_sync_result_adds_only_new_products_as_todo(client):
     ]
     body = {"claim_token": token, "items": items, "scanned": 6, "note": "탭 리뷰 작성", "session_id": "sync-1"}
     result = client.post(f"/api/reviews/agent/syncs/{sync['id']}/result", headers=AUTH, json=body).json()
-    assert result == {"accepted": True, "status": "done", "added": 2, "found": 6}
+    assert result == {"accepted": True, "status": "done", "added": 2, "found": 6, "vanished": 0}
     current = client.get("/api/reviews/syncs/current").json()["sync"]
-    assert current["status"] == "done" and current["message"].startswith("새 상품 2개 가져옴 · 이미 있음 4개")
+    # '이미 있음'은 서버가 실제로 건너뛴 key만(111). key를 못 구한 abc + 읽었다고 한 수와의 차이는 따로
+    assert current["status"] == "done" and current["message"] == (
+        "새 상품 2개 가져옴 · 이미 있음 1개 · 읽었지만 못 가져온 3개 · Aside 메모: 탭 리뷰 작성")
     with SessionLocal() as session:
         rows = {r.source_key: r for r in session.query(models.ProductReview).filter(models.ProductReview.status == "todo")}
     assert set(rows) == {"333", "444"}
@@ -452,7 +454,8 @@ def test_sync_connector_reads_only_and_reports(client, monkeypatch):
     assert bridge.serve_sync(ClientApi(client), "aside.exe") is True
     prompt = calls[0][-1]
     assert calls[0][calls[0].index("--timeout") + 1] == "10m" and "--profile" in calls[0]
-    for text in ("**읽기만**", "누르지 말고", "completedOrderVendorItemId", "리뷰 작성·등록·수정·삭제", '"blocked"',
+    for text in ("**읽기만**", "**누르지 마세요**", "completedOrderVendorItemId", "data-reference", "'리뷰 작성' 탭",
+                 "review_url은 빈 값으로 두세요(상품을 빼지 마세요)", "하나도 빼지 말고", "리뷰 작성·등록·수정·삭제", '"blocked"',
                  "known_keys", bridge.NO_SANDBOX_PICK, bridge.COUPANG_REVIEW_GUIDE):
         assert text in prompt, text
     current = client.get("/api/reviews/syncs/current").json()["sync"]
@@ -461,7 +464,7 @@ def test_sync_connector_reads_only_and_reports(client, monkeypatch):
         row = session.query(models.ProductReview).one()
     assert row.source_key == "777"  # 링크 주소의 값이 우선
     assert "010-1234-5678" not in row.product_name and row.delivered_at is not None
-    assert "탭 리뷰 작성" in current["message"]
+    assert current["message"] == "새 상품 1개 가져옴 · 이미 있음 0개 · 읽었지만 못 가져온 1개 · Aside 메모: 탭 리뷰 작성 · 1쪽"
 
 
 @pytest.mark.parametrize("response", [aside_out({"status": "blocked", "note": "로그인"}), aside_out("모르겠어요"),
@@ -488,6 +491,101 @@ def test_review_prompt_goes_straight_to_review_url():
     review = {"id": 1, "platform": "coupang", "product_name": "깔창", "option_text": "옐로우", "rating": 5, "answers": {},
               "final_text": "본문", "title": "", "review_url": REGISTER.format(key=1)}
     prompt = bridge.review_prompt(review, [])
-    assert REGISTER.format(key=1) in prompt and "목록에서 찾지 않음" in prompt and "리뷰관리로 가서" not in prompt
+    assert REGISTER.format(key=1) in prompt and "목록에서 찾지 않음" in prompt and "'리뷰 작성' 탭을 여세요" not in prompt
     bad = bridge.review_prompt({**review, "review_url": "https://evil.example/x"}, [])
-    assert "evil.example" not in bad and "리뷰관리로 가서" in bad
+    assert "evil.example" not in bad and "'리뷰 작성' 탭을 여세요" in bad and "data-reference 값이 데이터" not in bad
+    # 가져왔지만 작성 화면 주소가 없는 상품: '리뷰 작성' 탭에서 data-reference가 같은 버튼을 누른다
+    keyed = bridge.review_prompt({**review, "review_url": "", "source_key": "24795262036", "delivered_at": "2026-11-11"}, [])
+    for text in ("'리뷰 작성' 탭을 여세요", "data-reference 값이 데이터", '"리뷰 작성 버튼 data-reference": "24795262036"',
+                 '"배송일": "2026-11-11"', "배송일이 데이터와 맞는", '"not_found"', "리뷰 작성 화면의 주소"):
+        assert text in keyed, text
+
+
+COUPANG_NOTE_ITEMS = [  # 첫 실제 가져오기(2026-11-17): 버튼에 href가 없고 data-reference만 있다
+    {"key": "23772320309", "product_name": "신지모루 에어클로 휴대폰 케이스", "delivered_at": "2026-09-08", "review_url": ""},
+    {"key": "23772320325", "product_name": "일본 스타일 키치 감성 다꾸 스티커", "delivered_at": "2026-09-08"},
+    {"key": "24795262036", "product_name": "바디인솔 1+1 아치 기능성 발편한 깔창", "option_text": "옐로우, 275-280",
+     "quantity": 2, "delivered_at": "2026-11-11"},
+]
+
+
+def test_sync_connector_imports_buttons_without_href(client, monkeypatch):
+    start_sync(client)
+    answer = {"status": "done", "tab": "리뷰 작성 3", "scanned": 3, "items": COUPANG_NOTE_ITEMS, "note": "1쪽뿐"}
+    fake_aside(monkeypatch, [aside_out(answer)])
+    assert bridge.serve_sync(ClientApi(client), "aside.exe") is True
+    current = client.get("/api/reviews/syncs/current").json()["sync"]
+    assert current["added"] == 3 and current["found"] == 3
+    assert current["message"] == "새 상품 3개 가져옴 · 이미 있음 0개 · Aside 메모: 탭 리뷰 작성 3 · 1쪽뿐"
+    with SessionLocal() as session:
+        rows = {r.source_key: r for r in session.query(models.ProductReview)}
+    assert set(rows) == {"23772320309", "23772320325", "24795262036"}
+    assert all(r.status == "todo" and r.review_url == "" for r in rows.values())
+    # 다시 가져오면 모두 '이미 있음'
+    start_sync(client)
+    fake_aside(monkeypatch, [aside_out(answer)])
+    bridge.serve_sync(ClientApi(client), "aside.exe")
+    assert client.get("/api/reviews/syncs/current").json()["sync"]["message"].startswith("새 상품 0개 가져옴 · 이미 있음 3개 · Aside")
+
+
+def test_posting_keyed_review_sends_source_key_and_keeps_written_url(client, monkeypatch, tmp_path):
+    with SessionLocal() as session:
+        session.add(models.ProductReview(owner_id=me(), platform="coupang", status="approved", source_key="24795262036",
+                                         product_name="깔창", rating=5, final_text="좋아요"))
+        session.commit()
+    url = REGISTER.format(key=24795262036)
+    calls, _ = fake_aside(monkeypatch, [aside_out({"status": "posted", "evidence": f"리뷰가 등록되었습니다 · {url}"})])
+    assert bridge.serve_review(ClientApi(client), "aside.exe", tmp_path) is True
+    assert '"리뷰 작성 버튼 data-reference": "24795262036"' in calls[0][-1]
+    with SessionLocal() as session:
+        row = session.query(models.ProductReview).one()
+    assert row.status == "posted" and row.review_url == url and url in row.post_detail
+
+
+def sync_with(client, items, scanned=None, missed=0):
+    sync = start_sync(client)
+    token = client.post("/api/reviews/agent/syncs/claim", headers=AUTH).json()["claim_token"]
+    body = {"claim_token": token, "items": items, "scanned": scanned, "missed": missed}
+    return client.post(f"/api/reviews/agent/syncs/{sync['id']}/result", headers=AUTH, json=body).json()
+
+
+def by_key():
+    with SessionLocal() as session:
+        return {r.source_key: (r.status, r.error, r.answers) for r in session.query(models.ProductReview)}
+
+
+def test_sync_marks_vanished_todo_and_keeps_drafts(client):
+    with SessionLocal() as session:
+        for key, status in (("1", "todo"), ("2", "draft"), ("3", "posted"), ("4", "todo")):
+            session.add(models.ProductReview(owner_id=me(), platform="coupang", status=status, source_key=key,
+                                             draft="초안" if status != "todo" else ""))
+        session.commit()
+    result = sync_with(client, [{"key": "4", "deadline": "2026-12-01"}, {"key": "5", "deadline": "작성 기한 D-3"}])
+    assert result["vanished"] == 1
+    rows = by_key()
+    assert rows["1"][0] == "failed" and "사라졌어요" in rows["1"][1]  # 목록에서 사라진 작성할 상품
+    assert rows["2"][0] == "draft" and rows["3"][0] == "posted"  # 초안 있는 것·등록한 것은 그대로
+    assert rows["4"] == ("todo", "", {"deadline": "2026-12-01"}) and rows["5"][2] == {"deadline": "작성 기한 D-3"}
+    message = client.get("/api/reviews/syncs/current").json()["sync"]["message"]
+    assert message == ("새 상품 1개 가져옴 · 이미 있음 1개 · 목록에서 사라진 1개(작성 기간 지남 또는 이미 작성)"
+                       " · 작성 중인 1개가 목록에 없어요(작성 기간 확인)")
+    # 다시 나타나면 작성할 상품으로 되돌린다
+    sync_with(client, [{"key": "1"}, {"key": "4"}, {"key": "5"}])
+    rows = by_key()
+    assert rows["1"][:2] == ("todo", "") and rows["4"][2] == {}  # 기한 문구가 없어지면 비움
+    assert "다시 나타난 1개" in client.get("/api/reviews/syncs/current").json()["sync"]["message"]
+
+
+def test_sync_does_not_mark_vanished_when_some_keys_unread(client):
+    with SessionLocal() as session:
+        session.add(models.ProductReview(owner_id=me(), platform="coupang", status="todo", source_key="1"))
+        session.commit()
+    assert sync_with(client, [{"key": "9"}], scanned=2)["vanished"] == 0
+    assert by_key()["1"][0] == "todo"
+
+
+def test_sync_item_deadline():
+    item = bridge.sync_item({"key": "1", "deadline": "작성 기한 2026.12.3까지"})
+    assert item["deadline"] == "2026-12-03"
+    assert bridge.sync_item({"key": "1", "deadline": "D-3"})["deadline"] == "D-3"
+    assert bridge.sync_item({"key": "1"})["deadline"] == ""

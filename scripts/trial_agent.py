@@ -734,8 +734,9 @@ COUPANG_PRODUCT = re.compile(r"https://(?:www\.|m\.)?coupang\.com/vp/products/([
 # 쿠팡 리뷰 작성 화면의 생김새(2026-11-17 메인이 Aside로 읽기만 해서 확인, docs/tasks/product-reviews.md 끝 절).
 # 화면이 바뀌면 이 한 곳만 고친다. 리뷰관리 목록(작성 가능 상품 탭) 이름은 아직 확인 못 해 일반 표현으로 둔다
 COUPANG_REVIEW_GUIDE = """쿠팡 리뷰 화면:
-- 경로: 마이쿠팡 > MY 활동 > 리뷰관리 > 리뷰를 쓸 수 있는 상품 목록에서 그 상품의 리뷰 작성 버튼.
-  리뷰 작성 화면 주소는 https://my.coupang.com/productreview/register?... 형태입니다.
+- 경로: 마이쿠팡 > MY 활동 > 리뷰관리 > '리뷰 작성' 탭(탭 이름 옆에 숫자). 상품마다 [리뷰 작성] 버튼이 있습니다.
+  이 버튼은 링크(href)가 없는 button이고, 버튼의 data-reference 값이 그 상품의 completedOrderVendorItemId입니다.
+  리뷰 작성 화면 주소는 https://my.coupang.com/productreview/register?completedOrderVendorItemId=... 형태입니다.
 - 리뷰 작성 화면 맨 위 상품 줄: 썸네일 + 굵은 한 줄 '상품명, 옵션들, 수량'(예: '바디인솔 1+1 아치 기능성 발편한 깔창, 옐로우, 275-280, 2개'). 옵션 칸은 따로 없습니다.
 - 상품 품질 리뷰(필수): '이 상품의 품질에 대해서 얼마나 만족하시나요?' 아래 별 5개 버튼(왼쪽부터 1~5점).
 - 판매자 서비스 리뷰(선택): 판매자 만족도 싫어요/좋아요 아이콘 두 개.
@@ -793,6 +794,8 @@ def review_prompt(review, photo_paths):
         "상품명": str(review.get("product_name") or "")[:300],
         "옵션": str(review.get("option_text") or "")[:300],
         "상품 번호(상품 링크에서)": match.group(1) if match else "",
+        "리뷰 작성 버튼 data-reference": str(review.get("source_key") or "")[:30],
+        "배송일": str(review.get("delivered_at") or "")[:10],
         "상품 품질 별점": review.get("rating"),
         "판매자 만족도": seller,
         "한줄 요약": str(review.get("title") or "")[:TITLE_LIMIT],
@@ -804,9 +807,14 @@ def review_prompt(review, photo_paths):
         find = f"""1. 이 리뷰 작성 화면 주소로 바로 가세요(리뷰관리 목록에서 찾지 않음): {review_url}
 2. 화면 맨 위 상품 줄이 데이터의 상품명·옵션과 같은 상품인지 확인하세요.
    다른 상품이거나 리뷰 작성 화면이 나오지 않으면(이미 작성함 등) 아무것도 쓰지 말고 "not_found"로 답하세요."""
+    elif SYNC_KEY.fullmatch(str(review.get("source_key") or "")):  # 가져온 상품인데 작성 화면 주소가 없음
+        find = f"""1. {COUPANG_HOME} 에서 마이쿠팡 > MY 활동 > 리뷰관리 > '리뷰 작성' 탭을 여세요.
+2. [리뷰 작성] 버튼의 data-reference 값이 데이터 "리뷰 작성 버튼 data-reference"와 같은 상품을 찾아 그 버튼을 누르세요.
+   그런 버튼이 없으면 상품명·옵션·배송일이 데이터와 맞는 상품 1개를 찾아 누르세요.
+   맞는 상품이 없거나 하나로 정할 수 없으면 아무것도 쓰지 말고 "not_found"로 답하세요. 상품 링크를 따로 열지는 마세요."""
     else:
-        find = f"""1. {COUPANG_HOME} 에서 마이쿠팡 > MY 활동 > 리뷰관리로 가서 리뷰를 쓸 수 있는 상품 목록을 여세요.
-2. 상품명·옵션(데이터에 상품 번호가 있으면 그 번호도)과 맞는 상품 1개를 찾아 그 상품의 리뷰 작성 버튼을 누르세요.
+        find = f"""1. {COUPANG_HOME} 에서 마이쿠팡 > MY 활동 > 리뷰관리 > '리뷰 작성' 탭을 여세요.
+2. 상품명·옵션(데이터에 상품 번호가 있으면 그 번호도)과 맞는 상품 1개를 찾아 그 상품의 [리뷰 작성] 버튼을 누르세요.
    상품 줄은 '상품명, 옵션들, 수량'이라 상품명과 옵션을 함께 맞춰 보세요. 상품명이 비어 있으면 옵션·상품 번호로 찾으세요.
    맞는 상품이 없거나 여러 개라 하나로 정할 수 없으면 아무것도 쓰지 말고 "not_found"로 답하세요. 상품 링크를 따로 열지는 마세요."""
     return f"""쿠팡에서 내가 산 상품의 리뷰 1건을 등록하는 작업입니다.
@@ -826,6 +834,7 @@ def review_prompt(review, photo_paths):
    하나라도 첨부하지 못하면 등록하지 말고 "blocked". 첨부할 사진이 없으면 넘어가세요.
 8. 모두 맞게 들어갔는지 확인한 뒤 [등록하기]를 **한 번만** 누르세요. [취소하기]는 누르지 마세요.
 9. 등록 완료 안내(또는 리뷰관리에서 방금 쓴 리뷰)를 확인하면 "posted"로 답하고 evidence에 그 문구를 적으세요.
+   evidence 끝에는 2번에서 들어간 리뷰 작성 화면의 주소(https://my.coupang.com/productreview/register?...)도 적으세요.
    확인하지 못하면 [등록하기]를 다시 누르지 말고 "unknown"으로 답하세요.
 
 규칙:
@@ -839,7 +848,7 @@ def review_prompt(review, photo_paths):
 {data}
 
 답은 마지막에 JSON 한 줄로만:
-{{"status": "posted|blocked|not_found|unknown", "evidence": "등록 완료를 확인한 화면 문구", "product_name": "리뷰를 쓴 상품 줄의 상품명", "photos_attached": 0, "note": "짧은 메모"}}"""
+{{"status": "posted|blocked|not_found|unknown", "evidence": "등록 완료를 확인한 화면 문구 · 리뷰 작성 화면 주소", "product_name": "리뷰를 쓴 상품 줄의 상품명", "photos_attached": 0, "note": "짧은 메모"}}"""
 
 
 def run_review_job(api, review, claim_token, aside, folder, profile="", secrets=(), timeout=REVIEW_TIMEOUT):
@@ -883,8 +892,12 @@ def run_review_job(api, review, claim_token, aside, folder, profile="", secrets=
         attached = data.get("photos_attached")
         if status == "posted" and isinstance(attached, int) and attached < len(paths):
             note = (note + f" · 사진 {attached}/{len(paths)}장 첨부").strip(" ·")
+        evidence = clean(data.get("evidence"), 300)
+        written = COUPANG_REVIEW_URL.search(str(data.get("evidence") or ""))
+        if written:  # 작성 화면 주소는 개인정보가 아니라 남긴다(clean이 주소를 지우므로 따로)
+            evidence = (evidence.replace("[주소]", "").strip(" ·") + " · " + written.group(0)).strip(" ·")[:500]
         post_retry(api, f"{REVIEW_API}{review_id}/result", {
-            **owner, "status": status, "evidence": clean(data.get("evidence"), 300),
+            **owner, "status": status, "evidence": evidence,
             "product_name": clean(data.get("product_name"), 200), "note": note, "session_id": state["session"]}, job)
         log("review", job, "결과 반영", status=status)
         return status
@@ -943,14 +956,16 @@ def sync_prompt(sync):
 {COUPANG_REVIEW_GUIDE}
 
 순서:
-1. {COUPANG_HOME} 에서 마이쿠팡 > MY 활동 > 리뷰관리로 가서 리뷰를 쓸 수 있는 상품 목록(탭)을 여세요. 그 탭 이름을 note에 적으세요.
+1. {COUPANG_HOME} 에서 마이쿠팡 > MY 활동 > 리뷰관리 > '리뷰 작성' 탭(탭 이름 옆 숫자)을 여세요. 탭 이름과 숫자를 tab에 적으세요.
 2. 목록을 맨 아래까지 스크롤하고, 여러 쪽이면 쪽 번호나 다음 버튼으로 넘기며 모두 읽으세요.
-3. 상품마다:
-   - 리뷰 작성 버튼(링크)은 **누르지 말고** 링크 주소만 읽어 review_url에 적고, 그 주소의 completedOrderVendorItemId 값을 key로 적으세요.
-     주소를 읽을 수 없으면 그 상품은 넣지 말고 note에 적으세요.
+3. 상품마다(읽은 상품은 하나도 빼지 말고 모두 items에):
+   - [리뷰 작성] 버튼은 **누르지 마세요**. 버튼의 data-reference 값(completedOrderVendorItemId, 숫자)을 key로 적으세요.
+   - 버튼이나 상품에 리뷰 작성 화면 링크 주소(https://my.coupang.com/productreview/register?...)가 있으면 review_url에 적고, 없으면 review_url은 빈 값으로 두세요(상품을 빼지 마세요).
+   - data-reference를 읽을 수 없으면 key를 빈 값으로 두고 나머지만 적으세요.
    - 상품 줄 '상품명, 옵션들, 수량'을 나눠 product_name(상품명), option_text(옵션들을 ", "로), quantity(수량 숫자)로 적으세요.
    - 배송(완료)일을 delivered_at(YYYY-MM-DD)에, 상품 썸네일 이미지 주소를 image_url에 적으세요(없으면 빈 값).
-4. 데이터 known_keys에 있는 key는 이미 앱에 있으니 items에 넣지 않아도 됩니다. 읽은 상품 수(넣지 않은 것 포함)는 scanned에 적으세요.
+   - 카드에 리뷰 작성 기한이나 남은 기간 문구가 보이면 deadline에 적으세요(날짜면 YYYY-MM-DD, 아니면 화면 문구 그대로). 없으면 빈 값.
+4. 데이터 known_keys에 있는 key는 이미 앱에 있으니 key와 deadline만 적어도 됩니다. 읽은 상품 수는 scanned에 적으세요.
 
 규칙:
 - 누를 수 있는 것은 메뉴 이동, 목록 탭, 쪽 넘기기뿐입니다. 리뷰 작성·등록·수정·삭제, 주문·결제·취소·반품·주소·배송지 버튼은 누르지 마세요.
@@ -963,7 +978,7 @@ def sync_prompt(sync):
 {data}
 
 답은 마지막에 JSON 한 줄로만:
-{{"status": "done|blocked", "tab": "목록 탭 이름", "scanned": 0, "items": [{{"key": "completedOrderVendorItemId 값", "product_name": "", "option_text": "", "quantity": 1, "delivered_at": "YYYY-MM-DD", "review_url": "https://my.coupang.com/productreview/register?...", "image_url": ""}}], "note": "짧은 메모"}}"""
+{{"status": "done|blocked", "tab": "리뷰 작성 3", "scanned": 0, "items": [{{"key": "버튼 data-reference 값", "product_name": "", "option_text": "", "quantity": 1, "delivered_at": "YYYY-MM-DD", "review_url": "", "image_url": "", "deadline": ""}}], "note": "짧은 메모"}}"""
 
 
 def sync_item(raw):
@@ -981,7 +996,10 @@ def sync_item(raw):
     if isinstance(quantity, str) and quantity.strip().isdigit():
         quantity = int(quantity.strip())
     day = DAY.search(str(raw.get("delivered_at") or ""))
-    return {"key": key, "product_name": clean(raw.get("product_name"), 300), "option_text": clean(raw.get("option_text"), 300),
+    deadline_text = str(raw.get("deadline") or "")
+    until = DAY.search(deadline_text)
+    deadline = f"{until.group(1)}-{int(until.group(2)):02d}-{int(until.group(3)):02d}" if until else clean(deadline_text, 60)
+    return {"deadline": deadline, "key": key, "product_name": clean(raw.get("product_name"), 300), "option_text": clean(raw.get("option_text"), 300),
             "quantity": quantity if isinstance(quantity, int) and 0 <= quantity <= 9999 else None,
             "delivered_at": f"{day.group(1)}-{int(day.group(2)):02d}-{int(day.group(3)):02d}" if day else "",
             "review_url": review_url, "image_url": image_url if IMAGE_URL.fullmatch(image_url) else ""}
@@ -1007,11 +1025,14 @@ def run_sync_job(api, sync, claim_token, aside, profile="", secrets=(), timeout=
         return fail("Aside 답을 해석하지 못함: " + clean(run["answer"], 400))
     if data.get("status") == "blocked":
         return fail("목록을 읽지 못함(로그인·인증 확인 필요): " + clean(data.get("note"), 400))
-    items = [i for i in (sync_item(r) for r in data.get("items") or [] if isinstance(r, dict)) if i][:MAX_SYNC_ITEMS]
+    raw_items = [r for r in data.get("items") or [] if isinstance(r, dict)]
+    items = [i for i in (sync_item(r) for r in raw_items) if i][:MAX_SYNC_ITEMS]
+    missed = len(raw_items) - len(items)  # 읽었지만 key를 못 구한 상품(서버가 따로 센다)
     scanned = data.get("scanned") if isinstance(data.get("scanned"), int) and data.get("scanned") >= 0 else None
     note = clean(" · ".join(str(x) for x in (data.get("tab") and f"탭 {data.get('tab')}", data.get("note")) if x), 500)
     result = post_retry(api, f"{REVIEW_API}syncs/{sync_id}/result", {
-        **owner, "items": items, "scanned": scanned, "note": note, "session_id": run.get("session", "")}, job)
+        **owner, "items": items, "scanned": scanned, "missed": max(missed, 0), "note": note,
+        "session_id": run.get("session", "")}, job)
     if not result.get("accepted"):
         log("review-sync", job, "앱에서 멈춰 결과를 반영하지 않음")
         return "cancelled"
