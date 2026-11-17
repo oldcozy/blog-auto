@@ -30,12 +30,13 @@ logger = logging.getLogger("reviews")
 router = APIRouter(prefix="/api/reviews", tags=["reviews"])
 
 # 상태(models.REVIEW_STATUSES)
-DRAFT, POLISHING, POLISHED, APPROVED = "draft", "polishing", "polished", "approved"
+TODO, DRAFT, POLISHING, POLISHED, APPROVED = "todo", "draft", "polishing", "polished", "approved"
 POSTING, POSTED, FAILED, NEEDS_REVIEW = "posting", "posted", "failed", "needs_review"
 KINDS = ("purchase", "trial")
 # 사용자가 글·사진을 고칠 수 있는 상태. 첨삭 중·등록 대기/중·등록 완료에는 막는다(등록 대기는 [등록 취소] 뒤 고친다)
-EDITABLE = (DRAFT, POLISHED, FAILED, NEEDS_REVIEW)
-POLISHABLE = (DRAFT, POLISHED, FAILED)
+# todo는 쇼핑몰에서 가져온 '작성할 상품'(초안 없음). 초안을 적으면(PATCH) draft가 된다
+EDITABLE = (TODO, DRAFT, POLISHED, FAILED, NEEDS_REVIEW)
+POLISHABLE = (TODO, DRAFT, POLISHED, FAILED)
 APPROVABLE = (DRAFT, POLISHED, FAILED)
 
 MAX_PHOTOS = 10
@@ -92,6 +93,11 @@ class ReviewOut(BaseModel):
     title: str
     status: str
     error: str
+    # 쇼핑몰에서 가져온 상품(DB 0026): 쇼핑몰 안 고유값, 리뷰 작성 화면 주소, 상품 이미지(외부 주소), 배송일
+    source_key: str | None
+    review_url: str
+    image_url: str
+    delivered_at: datetime | None
     post_detail: str
     posted_at: datetime | None
     created_at: datetime
@@ -106,7 +112,8 @@ def _out(review: models.ProductReview) -> ReviewOut:
         product_url=review.product_url, product_name=review.product_name, option_text=review.option_text,
         purchased_at=review.purchased_at, rating=review.rating, answers=review.answers or {},
         draft=review.draft, polished=review.polished, final_text=review.final_text, title=review.title,
-        status=review.status, error=review.error, post_detail=review.post_detail, posted_at=review.posted_at,
+        status=review.status, error=review.error, source_key=review.source_key, review_url=review.review_url,
+        image_url=review.image_url, delivered_at=review.delivered_at, post_detail=review.post_detail, posted_at=review.posted_at,
         created_at=review.created_at, updated_at=review.updated_at,
         photos=[
             ReviewPhotoOut(id=p.id, position=p.position, url=f"/api/reviews/{review.id}/photos/{p.id}?b={int(p.blur_faces)}",
@@ -438,6 +445,8 @@ def update_review(review_id: int, changes: ReviewUpdate, session: Session = Depe
         review.answers = _check_answers(changes.answers)
     if changes.draft is not None:
         review.draft = changes.draft.strip()
+        if review.status == TODO and review.draft:
+            review.status = DRAFT  # 가져온 상품에 초안을 적으면 '작성 중'으로
     if changes.final_text is not None:
         review.final_text = changes.final_text.strip()
     if changes.title is not None:

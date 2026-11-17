@@ -373,3 +373,33 @@ def test_settings_roundtrip_and_validation(client):
     assert saved == {"height_cm": 172, "weight_kg": None, "usual_size": "L"}
     assert client.get("/api/reviews/settings").json() == saved
     assert client.put("/api/reviews/settings", json={"height_cm": 20}).status_code == 422
+
+
+# ---------------------------------------------------------------- 쇼핑몰에서 가져온 '작성할 상품'(todo)
+
+def test_todo_item_becomes_draft_when_draft_written(client):
+    with SessionLocal() as session:
+        user = session.scalars(select(models.User).where(models.User.username == "_local")).first()
+        review = models.ProductReview(
+            owner_id=user.id, platform="coupang", kind="purchase", status="todo", source_key="900111",
+            product_name="바디인솔 1+1", option_text="옐로우, 275-280", image_url="https://thumbnail.coupangcdn.com/a.jpg",
+            review_url="https://my.coupang.com/productreview/register?completedOrderVendorItemId=900111",
+        )
+        session.add(review)
+        session.commit()
+        rid = review.id
+    listed = client.get("/api/reviews?status=todo").json()
+    assert [r["id"] for r in listed] == [rid]
+    item = listed[0]
+    assert item["source_key"] == "900111" and item["review_url"].startswith("https://my.coupang.com/")
+    assert item["image_url"] and item["delivered_at"] is None and item["draft"] == ""
+    # 사진만 넣어도 todo 그대로, 초안을 적으면 draft
+    with_photo = client.post(f"/api/reviews/{rid}/photos", files=[("photos", ("a.jpg", _jpeg(), "image/jpeg"))]).json()
+    assert with_photo["status"] == "todo"
+    assert client.patch(f"/api/reviews/{rid}", json={"rating": 5}).json()["status"] == "todo"
+    assert client.post(f"/api/reviews/{rid}/polish").status_code == 422  # 초안 없음
+    drafted = client.patch(f"/api/reviews/{rid}", json={"draft": DRAFT_TEXT}).json()
+    assert drafted["status"] == "draft" and drafted["product_name"] == "바디인솔 1+1"
+    assert client.post(f"/api/reviews/{rid}/polish").json()["status"] == "polishing"
+    _drain()
+    assert client.get(f"/api/reviews/{rid}").json()["status"] == "polished"

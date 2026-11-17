@@ -944,3 +944,152 @@ export const homeApi = {
       throw e;
     }),
 };
+
+// ───────── 상품 후기(docs/tasks/product-reviews.md, 후기 담당) ─────────
+
+export type ReviewStatus =
+  | "todo"
+  | "draft"
+  | "polishing"
+  | "polished"
+  | "approved"
+  | "posting"
+  | "posted"
+  | "failed"
+  | "needs_review";
+
+export const REVIEW_STATUS_LABEL: Record<ReviewStatus, string> = {
+  todo: "작성할 상품",
+  draft: "작성 중",
+  polishing: "첨삭 중",
+  polished: "확인 대기",
+  approved: "등록 대기",
+  posting: "등록 중",
+  posted: "등록 완료",
+  failed: "실패",
+  needs_review: "확인 필요",
+};
+
+/** 목록 배지 색: 공용 .badge.<상태> 중 가까운 것을 쓴다. */
+export const REVIEW_BADGE: Record<ReviewStatus, string> = {
+  todo: "draft",
+  draft: "draft",
+  polishing: "generating",
+  polished: "approved",
+  approved: "queued",
+  posting: "generating",
+  posted: "published",
+  failed: "failed",
+  needs_review: "failed",
+};
+
+export type ReviewPlatform = "coupang" | "musinsa";
+export const REVIEW_PLATFORM_LABEL: Record<ReviewPlatform, string> = { coupang: "쿠팡", musinsa: "무신사" };
+
+/** answers: 쇼핑몰 문항 답·빠른 체크. seller는 쿠팡 판매자 만족도(없으면 등록 때 건드리지 않음). */
+export type ReviewAnswers = {
+  seller?: "up" | "down";
+  usage_period?: string;
+  checks?: string[];
+  size_fit?: string;
+  recommend_for?: string;
+};
+
+export type ReviewPhoto = {
+  id: number;
+  position: number;
+  url: string;
+  width: number;
+  height: number;
+  blur_faces: boolean;
+  original_name: string;
+};
+
+export type Review = {
+  id: number;
+  platform: ReviewPlatform;
+  kind: "purchase" | "trial";
+  trial_id: number | null;
+  product_url: string;
+  product_name: string;
+  option_text: string;
+  purchased_at: string | null;
+  rating: number | null;
+  answers: ReviewAnswers;
+  draft: string;
+  polished: string;
+  final_text: string;
+  title: string;
+  status: ReviewStatus;
+  error: string;
+  source_key: string | null;
+  review_url: string;
+  image_url: string;
+  delivered_at: string | null;
+  post_detail: string;
+  posted_at: string | null;
+  created_at: string;
+  updated_at: string;
+  photos: ReviewPhoto[];
+};
+
+export type ReviewChanges = Partial<
+  Pick<Review, "platform" | "kind" | "product_url" | "product_name" | "option_text" | "answers" | "draft" | "final_text" | "title">
+> & { purchased_at?: string; rating?: number; clear_rating?: boolean };
+
+export type ReviewSettings = { height_cm: number | null; weight_kg: number | null; usual_size: string };
+
+/** 쿠팡 '리뷰 쓸 상품' 가져오기 작업(서버·연결기는 체험단 담당). */
+export type ReviewSyncStatus = "queued" | "running" | "done" | "failed" | "cancelled";
+export type ReviewSync = {
+  id: number;
+  platform: ReviewPlatform;
+  status: ReviewSyncStatus;
+  message: string;
+  found: number;
+  added: number;
+  started_at: string | null;
+  finished_at: string | null;
+  created_at: string;
+};
+export type ReviewSyncState = { sync: ReviewSync | null; connected?: boolean; has_aside_profile?: boolean };
+export const isSyncActive = (sync: ReviewSync | null | undefined) =>
+  !!sync && (sync.status === "queued" || sync.status === "running");
+
+export const REVIEW_TITLE_MAX = 30; // 쿠팡 '한줄 요약' 칸 최대 글자 수
+export const REVIEW_MAX_PHOTOS = 10;
+export const REVIEW_MIN_DRAFT = 10;
+export const REVIEW_EDITABLE: ReviewStatus[] = ["todo", "draft", "polished", "failed", "needs_review"];
+export const REVIEW_POLISHABLE: ReviewStatus[] = ["todo", "draft", "polished", "failed"];
+export const isReviewWorking = (status: ReviewStatus) => status === "polishing" || status === "posting";
+
+export const reviewApi = {
+  list: (statuses?: ReviewStatus[]) =>
+    request<Review[]>(`/reviews${statuses?.length ? `?status=${statuses.join(",")}` : ""}`, { cache: "no-store" }),
+  get: (id: number) => request<Review>(`/reviews/${id}`, { cache: "no-store" }),
+  create: (form: FormData, onProgress?: (ratio: number) => void) => upload<Review>("/reviews", form, onProgress),
+  update: (id: number, changes: ReviewChanges) => request<Review>(`/reviews/${id}`, json("PATCH", changes)),
+  remove: (id: number) => request<void>(`/reviews/${id}`, { method: "DELETE" }),
+  polish: (id: number) => request<Review>(`/reviews/${id}/polish`, { method: "POST" }),
+  approve: (id: number, final_text: string, title: string) =>
+    request<Review>(`/reviews/${id}/approve`, json("POST", { final_text, title })),
+  cancel: (id: number) => request<Review>(`/reviews/${id}/cancel`, { method: "POST" }),
+  resolve: (id: number, posted: boolean) => request<Review>(`/reviews/${id}/resolve`, json("POST", { posted })),
+  addPhotos: (id: number, form: FormData, onProgress?: (ratio: number) => void) =>
+    upload<Review>(`/reviews/${id}/photos`, form, onProgress),
+  removePhoto: (id: number, photoId: number) => request<Review>(`/reviews/${id}/photos/${photoId}`, { method: "DELETE" }),
+  reorderPhotos: (id: number, photoIds: number[]) =>
+    request<Review>(`/reviews/${id}/photos/order`, json("PUT", { photo_ids: photoIds })),
+  setPhotoBlur: (id: number, photoId: number, blur_faces: boolean) =>
+    request<Review>(`/reviews/${id}/photos/${photoId}`, json("PATCH", { blur_faces })),
+  settings: () => request<ReviewSettings>("/reviews/settings", { cache: "no-store" }),
+  saveSettings: (settings: ReviewSettings) => request<ReviewSettings>("/reviews/settings", json("PUT", settings)),
+  /** 쿠팡에서 가져오기. 서버에 아직 기능이 없으면 null. */
+  currentSync: () =>
+    request<ReviewSyncState>("/reviews/syncs/current", { cache: "no-store" }).catch((e) => {
+      if (isNotFound(e)) return null;
+      throw e;
+    }),
+  startSync: (platform: ReviewPlatform = "coupang") => request<ReviewSync>("/reviews/syncs", json("POST", { platform })),
+  cancelSync: (id: number) => request<ReviewSync>(`/reviews/syncs/${id}/cancel`, { method: "POST" }),
+};
