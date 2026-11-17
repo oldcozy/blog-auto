@@ -7,7 +7,7 @@ import math
 import random
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps, UnidentifiedImageError
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps, UnidentifiedImageError
 
 SIZE = 900
 SAFE = 820  # 글씨 꾸밈이 들어갈 수 있는 최대 폭/높이(가장자리 40px 여백)
@@ -27,16 +27,17 @@ DECOR_FONTS = {
     "heavy": "BlackHanSans-Regular.ttf",
 }
 STYLES: dict[str, str] = {
-    "basic": "기본",
-    "sticker": "손글씨 스티커",
-    "bubble": "말풍선",
-    "tape": "마스킹 테이프",
-    "retro": "레트로 간판",
-    "badge": "도장 배지",
+    "frame": "흰 액자",
+    "window": "글자 창",
+    "sign": "간판",
+    "vertical": "세로 간판",
+    "memo": "손글씨",
+    "corner": "모서리 라벨",
 }
 INK = (38, 32, 30)
 WHITE = (255, 255, 255)
 CREAM = (255, 247, 228)
+POINT_BLUE = (47, 91, 255)  # 앱의 포인트 파랑(#2F5BFF)
 FALLBACK_HUES = (0.02, 0.08, 0.13, 0.55, 0.62, 0.92)
 
 
@@ -80,16 +81,32 @@ def _font(path: str, size: int) -> ImageFont.FreeTypeFont:
     return ImageFont.truetype(path, size)
 
 
-def layout(count: int) -> list[tuple[int, int, int, int]]:
+def layout(count: int, box: tuple[int, int, int, int] = (0, 0, SIZE, SIZE),
+           gutter: int = 0) -> list[tuple[int, int, int, int]]:
+    """box 안의 사진 칸. 1장 꽉, 2장 나란히(세로로 긴 자리면 위아래), 3장 큰 칸 하나 + 작은 두 칸, 4장 2×2."""
+    if count not in (1, 2, 3, 4):
+        raise CoverError("대표 이미지를 만들 사진을 1~4장 선택해 주세요.")
+    left, top, right, bottom = box
+    w, h, g = right - left, bottom - top, gutter
+    wide = w >= h
     if count == 1:
-        return [(0, 0, SIZE, SIZE)]
+        return [(left, top, right, bottom)]
     if count == 2:
-        return [(0, 0, 450, 900), (450, 0, 900, 900)]
+        if wide:
+            mid = left + (w - g) // 2
+            return [(left, top, mid, bottom), (mid + g, top, right, bottom)]
+        mid = top + (h - g) // 2
+        return [(left, top, right, mid), (left, mid + g, right, bottom)]
     if count == 3:
-        return [(0, 0, 900, 450), (0, 450, 450, 900), (450, 450, 900, 900)]
-    if count == 4:
-        return [(0, 0, 450, 450), (450, 0, 900, 450), (0, 450, 450, 900), (450, 450, 900, 900)]
-    raise CoverError("대표 이미지를 만들 사진을 1~4장 선택해 주세요.")
+        if wide:
+            split = left + round((w - g) * 0.58)
+            mid = top + (h - g) // 2
+            return [(left, top, split, bottom), (split + g, top, right, mid), (split + g, mid + g, right, bottom)]
+        split = top + round((h - g) * 0.58)
+        mid = left + (w - g) // 2
+        return [(left, top, right, split), (left, split + g, mid, bottom), (mid + g, split + g, right, bottom)]
+    cx, cy = left + (w - g) // 2, top + (h - g) // 2
+    return [(left, top, cx, cy), (cx + g, top, right, cy), (left, cy + g, cx, bottom), (cx + g, cy + g, right, bottom)]
 
 
 # ---------- 글자 맞추기 ----------
@@ -109,7 +126,7 @@ def _word_wrap(text: str, font, max_width: float) -> list[str]:
     return lines
 
 
-def _wrap(text: str, font, max_width: float, max_lines: int) -> list[str] | None:
+def _wrap(text: str, font, max_width: float, max_lines: int, words_only: bool = False) -> list[str] | None:
     def fits(lines):
         return len(lines) <= max_lines and all(font.getlength(line) <= max_width for line in lines)
 
@@ -123,13 +140,23 @@ def _wrap(text: str, font, max_width: float, max_lines: int) -> list[str] | None
         options.append(_best_split(text, font, spaces))
         if max_lines > 2:
             options.append(_word_wrap(text, font, max_width))
-    options.append(_best_split(text, font, range(1, len(text))))
+    if not words_only:
+        options.append(_best_split(text, font, range(1, len(text))))
     return next((lines for lines in options if fits(lines)), None)
 
 
 def fit_lines(text: str, font_path: str, max_width: float, max_size: int, max_lines: int = 2,
               max_height: float | None = None, gap: float = 0.12) -> tuple[list[str], ImageFont.FreeTypeFont]:
-    """글자 크기를 줄여 가며 max_lines줄, max_width 폭(그리고 max_height 높이) 안에 맞춘다."""
+    """글자 크기를 줄여 가며 max_lines줄, max_width 폭(그리고 max_height 높이) 안에 맞춘다.
+
+    띄어쓰기가 있으면 먼저 그 자리에서만 줄을 바꿔 본다(글자를 max_size의 50%까지 줄여서). 안 되면 글자 사이에서도 바꾼다.
+    """
+    if " " in text and max_lines > 1:
+        for size in range(max_size, max(1, round(max_size * 0.5)) - 1, -1):
+            font = _font(font_path, size)
+            lines = _wrap(text, font, max_width, max_lines, words_only=True)
+            if lines and (max_height is None or _block(lines, font, gap)[1] <= max_height):
+                return lines, font
     for size in range(max_size, 0, -1):
         font = _font(font_path, size)
         lines = _wrap(text, font, max_width, max_lines)
@@ -266,234 +293,219 @@ def _group() -> Image.Image:
 GROUP_CENTER = (900, 900)
 
 
-# ---------- 스타일 ----------
+# ---------- 사진 배치 ----------
 
-def _style_basic(canvas, title, subtitle, fonts, colors, rng):
-    """굵은 흰 글씨와 어두운 띠(처음부터 있던 모양)."""
-    lines, title_font = fit_title(title, fonts["base"])
-    subtitle_size = 34
-    subtitle_font = _font(fonts["base"], subtitle_size)
-    while subtitle_font.getlength(subtitle) > 780 and subtitle_size > 1:
-        subtitle_size -= 1
-        subtitle_font = _font(fonts["base"], subtitle_size)
-    title_height = title_font.size + 18
-    height = len(lines) * title_height + (subtitle_size + 30 if subtitle else 0)
-    top = (SIZE - height) // 2
-    overlay = Image.new("RGBA", canvas.size)
-    ImageDraw.Draw(overlay).rectangle((0, top - 28, SIZE, top + height + 20), fill=(0, 0, 0, 155))
-    canvas = Image.alpha_composite(canvas, overlay)
-    draw = ImageDraw.Draw(canvas)
+def _photo_ground(canvas: Image.Image, images: list[Image.Image], box, gutter: int = 0, color=WHITE) -> None:
+    """box 안에 사진을 layout 규칙대로 붙인다. 사이 틈은 color."""
+    if gutter:
+        ImageDraw.Draw(canvas).rectangle(box, fill=color)
+    for image, tile in zip(images, layout(len(images), box, gutter)):
+        size = (max(1, tile[2] - tile[0]), max(1, tile[3] - tile[1]))
+        canvas.paste(ImageOps.fit(image, size, method=Image.Resampling.LANCZOS), tile[:2])
+
+
+def _fit_sub(text: str, font_path: str, max_width: float, max_size: int):
+    if not text:
+        return [], None
+    return fit_lines(text, font_path, max_width, max_size, max_lines=2)
+
+
+def _draw_left(draw, x: float, top: float, lines, font, gap: float = 0.12, **kwargs) -> None:
+    step = font.size * (1 + gap)
     for index, line in enumerate(lines):
-        draw.text((450, top + index * title_height), line, font=title_font, anchor="mt",
-                  fill="white", stroke_width=2, stroke_fill=(0, 0, 0, 200))
-    if subtitle:
-        draw.text((450, top + len(lines) * title_height + 12), subtitle, font=subtitle_font,
-                  anchor="mt", fill="white", stroke_width=1, stroke_fill="black")
+        draw.text((x, top + index * step + font.size / 2), line, font=font, anchor="lm", **kwargs)
+
+
+# ---------- 스타일 ----------
+# 공통: 꾸밈은 사진 가장자리에(가운데 음식은 비움), 그림자·별·효과선 없음, 이름은 썸네일(160px)에서 읽히게 크게.
+
+def _style_frame(images, title, subtitle, fonts, colors, rng):
+    """흰 액자: 흰 종이에 사진을 붙이고 아래 흰 칸에 검은 굵은 이름, 부제는 파랑(앱과 같은 말투)."""
+    margin, gutter = 36, 10
+    width = SIZE - 2 * margin
+    lines, tf = fit_lines(title, fonts["heavy"], width, 150, max_height=250, gap=0.08)
+    _, th = _block(lines, tf, 0.08)
+    sub, sf = _fit_sub(subtitle, fonts["base"], width, 36)
+    sh = _block(sub, sf, 0.25)[1] if sub else 0
+    panel = 30 + th + (18 + sh if sub else 0) + 44
+    canvas = Image.new("RGB", (SIZE, SIZE), WHITE)
+    _photo_ground(canvas, images, (margin, margin, SIZE - margin, SIZE - panel), gutter)
+    draw = ImageDraw.Draw(canvas)
+    top = SIZE - panel + 30
+    _draw_left(draw, margin, top, lines, tf, 0.08, fill=(0, 0, 0))
+    if sub:
+        _draw_left(draw, margin + 2, top + th + 18, sub, sf, 0.25, fill=POINT_BLUE)
     return canvas
 
 
-def _style_sticker(canvas, title, subtitle, fonts, colors, rng):
-    """흰 둥근 스티커에 손글씨 제목, 형광펜 부제, 위에 테이프 조각. 살짝 기울어짐."""
-    lines, tf = fit_lines(title, fonts["hand"], 700, 100)
-    tw, th = _block(lines, tf)
-    sub, sf, sw, sh = [], None, 0, 0
-    if subtitle:
-        sub, sf = fit_lines(subtitle, fonts["pen"], 620, 64, max_lines=1)
-        sw, sh = _block(sub, sf)
-    padx, pady, gap, m = 54, 42, (16 if sub else 0), 40
-    w, h = max(tw, sw, 300) + 2 * padx, th + gap + sh + 2 * pady
-    layer = Image.new("RGBA", (w + 2 * m, h + 2 * m))
-    ImageDraw.Draw(layer).rounded_rectangle((m, m, m + w, m + h), radius=30, fill=(255, 253, 247, 255))
-    cx = m + w / 2
+def _style_window(images, title, subtitle, fonts, colors, rng):
+    """글자 창: 아래 흰 띠에 이름 모양 구멍을 내고 그 속으로 사진이 비친다."""
+    lines, tf = fit_lines(title, fonts["heavy"], SIZE - 70, 190, max_height=300, gap=0.02)
+    _, th = _block(lines, tf, 0.02)
+    sub, sf = _fit_sub(subtitle, fonts["base"], SIZE - 120, 34)
+    sh = _block(sub, sf, 0.25)[1] if sub else 0
+    band_h = 34 + th + (16 + sh if sub else 0) + 40
+    top = SIZE - band_h
+    canvas = Image.new("RGB", (SIZE, SIZE))
+    _photo_ground(canvas, images, (0, 0, SIZE, SIZE))  # 글자 속에 비칠 사진(화면 전체 배치)
+    visible = Image.new("RGB", (SIZE, top))
+    _photo_ground(visible, images, (0, 0, SIZE, top))  # 띠 위로 보이는 사진은 띠를 뺀 자리에 맞춰 다시 배치
+    mask = Image.new("L", canvas.size, 0)
+    _draw_lines(ImageDraw.Draw(mask), SIZE / 2, top + 34, lines, tf, 0.02, fill=255)
+    # 밝은 사진에서도 글자가 흰 띠와 구분되게 글자 속 사진을 사진의 진한 색으로 눌러 준다
+    inside = Image.blend(ImageEnhance.Brightness(canvas).enhance(0.7),
+                         Image.new("RGB", canvas.size, colors["shade"]), 0.35)
+    band = Image.new("RGB", canvas.size, WHITE)
+    band.paste(inside, mask=mask)
+    canvas.paste(band.crop((0, top, SIZE, SIZE)), (0, top))
+    canvas.paste(visible, (0, 0))
     if sub:
-        sy = m + pady + th + gap
-        mark = Image.new("RGBA", layer.size)
-        skew = rng.uniform(-4, 4)
-        ImageDraw.Draw(mark).polygon(
-            [(cx - sw / 2 - 12, sy + sh * 0.5 + skew), (cx + sw / 2 + 12, sy + sh * 0.5 - skew),
-             (cx + sw / 2 + 8, sy + sh + 4), (cx - sw / 2 - 8, sy + sh + 4)], fill=colors["pastel"] + (200,))
-        layer.alpha_composite(mark)
-    draw = ImageDraw.Draw(layer)
-    _draw_lines(draw, cx, m + pady, lines, tf, fill=INK)
+        _draw_lines(ImageDraw.Draw(canvas), SIZE / 2, top + 34 + th + 16, sub, sf, 0.25, fill=(0, 0, 0))
+    return canvas
+
+
+def _style_sign(images, title, subtitle, fonts, colors, rng):
+    """간판: 가게 위 간판처럼 위쪽 색 띠(사진의 진한 색)에 흰 이름."""
+    lines, tf = fit_lines(title, fonts["block"], SIZE - 100, 150, max_height=300, gap=0.04)
+    _, th = _block(lines, tf, 0.04)
+    sub, sf = _fit_sub(subtitle, fonts["block"], SIZE - 140, 44)
+    sh = _block(sub, sf, 0.12)[1] if sub else 0
+    band_h = 44 + th + (14 + sh if sub else 0) + 40
+    canvas = Image.new("RGB", (SIZE, SIZE), colors["deep"])
+    _photo_ground(canvas, images, (0, band_h, SIZE, SIZE))
+    draw = ImageDraw.Draw(canvas)
+    _draw_lines(draw, SIZE / 2, 44, lines, tf, 0.04, fill=WHITE)
     if sub:
-        _draw_lines(draw, cx, sy, sub, sf, fill=colors["deep"])
-    tape = Image.new("RGBA", layer.size)
-    ImageDraw.Draw(tape).polygon(
-        _rot_rect(cx + rng.uniform(-0.15, 0.15) * w, m + 4, 150, 44, rng.uniform(-9, 9)),
-        fill=colors["other"] + (190,))
-    layer.alpha_composite(tape)
-    sticker = _shadow(_rotate(layer, rng.choice((-1, 1)) * rng.uniform(1.5, 4)), (5, 10), 12, 120)
-    group = _group()
-    _paste_center(group, sticker, GROUP_CENTER)
-    return group
+        _draw_lines(draw, SIZE / 2, 44 + th + 14, sub, sf, 0.12, fill=colors["pastel"])
+    return canvas
 
 
-def _style_bubble(canvas, title, subtitle, fonts, colors, rng):
-    """두꺼운 테두리 말풍선과 꼬리, 모서리에 강조 선. 만화 같은 진한 그림자."""
-    lines, tf = fit_lines(title, fonts["round"], 640, 104)
-    tw, th = _block(lines, tf)
-    sub, sf, sw, sh = [], None, 0, 0
+VERTICAL_ONE = 7  # 세로 간판 한 줄 최대 글자 수
+VERTICAL_TWO = 9  # 두 줄일 때 줄마다 최대 글자 수
+
+
+def _vertical_columns(title: str) -> list[str] | None:
+    """세로 간판 글자 줄(오른쪽 줄부터). 띄어쓰기 자리에서 먼저 나눈다. 너무 길면 None."""
+    flat = title.replace(" ", "")
+    if len(flat) <= VERTICAL_ONE:
+        return [title]
+    if len(flat) > 2 * VERTICAL_TWO:
+        return None
+    words = title.split(" ")
+    if len(words) > 1:
+        best = min(range(1, len(words)), key=lambda i: max(len("".join(words[:i])), len("".join(words[i:]))))
+        columns = [" ".join(words[:best]), " ".join(words[best:])]
+        if max(len(c.replace(" ", "")) for c in columns) <= VERTICAL_TWO:
+            return columns
+    half = (len(flat) + 1) // 2
+    return [flat[:half], flat[half:]]
+
+
+def _vertical_height(text: str, step: float) -> float:
+    return sum(step * 0.4 if ch == " " else step for ch in text)
+
+
+def _draw_vertical(draw, cx: float, top: float, text: str, font, step: float, **kwargs) -> None:
+    y = top
+    for ch in text:
+        if ch == " ":
+            y += step * 0.4
+            continue
+        draw.text((cx, y + step / 2), ch, font=font, anchor="mm", **kwargs)
+        y += step
+
+
+def _style_vertical(images, title, subtitle, fonts, colors, rng):
+    """세로 간판: 노포 골목의 세로 간판처럼 오른쪽 색 기둥에 이름을 세로로. 너무 길면 간판 모양으로 대신한다."""
+    columns = _vertical_columns(title)
+    if columns is None:
+        return _style_sign(images, title, subtitle, fonts, colors, rng)
+    top, usable = 56, SIZE - 2 * 56
+    longest = max(_vertical_height(column, 1.0) for column in columns)
+    size = int(min(150 if len(columns) == 1 else 118, usable / longest))
+    font = _font(fonts["heavy"], size)
+    col_w = size * 1.12
+    sub_font, sub_step, sub_text = None, 0.0, ""
     if subtitle:
-        sub, sf = fit_lines(subtitle, fonts["round"], 600, 46, max_lines=1)
-        sw, sh = _block(sub, sf)
-    padx, pady, gap, m, line = 66, 46, (18 if sub else 0), 90, 7
-    w, h = max(tw, sw, 260) + 2 * padx, th + gap + sh + 2 * pady
-    radius = min(h // 2, 110)
-    layer = Image.new("RGBA", (w + 2 * m, h + 2 * m + 40))
+        sub_text = subtitle[:24]
+        sub_size = int(min(34, usable / max(1.0, _vertical_height(sub_text, 1.05))))
+        sub_font, sub_step = _font(fonts["base"], sub_size), sub_size * 1.05
+    strip = round(len(columns) * col_w + (sub_step + 20 if sub_font else 0) + 60)
+    canvas = Image.new("RGB", (SIZE, SIZE), colors["deep"])
+    _photo_ground(canvas, images, (0, 0, SIZE - strip, SIZE))
+    draw = ImageDraw.Draw(canvas)
+    x = SIZE - 30 - col_w / 2
+    for column in columns:  # 오른쪽 줄부터 읽는다
+        _draw_vertical(draw, x, top, column, font, size, fill=WHITE)
+        x -= col_w
+    if sub_font:
+        _draw_vertical(draw, x + col_w / 2 - 14 - sub_step / 2, top + 4, sub_text, sub_font, sub_step,
+                       fill=colors["pastel"])
+    return canvas
+
+
+def _style_memo(images, title, subtitle, fonts, colors, rng):
+    """손글씨: 사진 위에 펜으로 쓴 듯한 흰 이름과 형광펜 밑줄. 아래쪽만 살짝 어둡게 깔아 읽히게."""
+    canvas = Image.new("RGB", (SIZE, SIZE))
+    _photo_ground(canvas, images, (0, 0, SIZE, SIZE))
+    canvas = canvas.convert("RGBA")
+    ramp = Image.new("L", (1, 256))
+    ramp.putdata([0 if i < 140 else min(150, (i - 140) * 150 // 100) for i in range(256)])
+    shade = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+    shade.putalpha(ramp.resize(canvas.size))
+    canvas.alpha_composite(shade)
+
+    lines, tf = fit_lines(title, fonts["hand"], 780, 180, max_height=340, gap=-0.04)
+    _, th = _block(lines, tf, -0.04)
+    sub, sf = _fit_sub(subtitle, fonts["pen"], 700, 70)
+    sh = _block(sub, sf, 0.0)[1] if sub else 0
+    layer = Image.new("RGBA", (SIZE, 100 + sh + th + 60))
     draw = ImageDraw.Draw(layer)
-    left, top, right, bottom = m, m, m + w, m + h
-    draw.rounded_rectangle((left, top, right, bottom), radius=radius, fill=WHITE, outline=INK, width=line)
-    side = rng.choice((-1, 1))
-    reach = max(radius * 0.8, w * 0.2)
-    if side < 0:
-        x1 = left + reach
-        x2, tip = x1 + 64, (x1 - 34, bottom + 78)
-    else:
-        x2 = right - reach
-        x1, tip = x2 - 64, (x2 + 34, bottom + 78)
-    draw.polygon([(x1, bottom - line - 2), (x2, bottom - line - 2), tip], fill=WHITE)
-    draw.line([(x1, bottom - 3), tip], fill=INK, width=line)
-    draw.line([(x2, bottom - 3), tip], fill=INK, width=line)
-    # 꼬리 반대쪽 위 모서리에 "번쩍" 선 세 개
-    corner = (right - radius * 0.29, top + radius * 0.29) if side < 0 else (left + radius * 0.29, top + radius * 0.29)
-    for angle in (20, 45, 70):
-        a = math.radians(angle)
-        dx, dy = math.cos(a) * -side, -math.sin(a)
-        draw.line([(corner[0] + dx * 22, corner[1] + dy * 22), (corner[0] + dx * 62, corner[1] + dy * 62)],
-                  fill=INK, width=8)
-    _draw_lines(draw, left + w / 2, top + pady, lines, tf, fill=INK)
+    y = 40
     if sub:
-        _draw_lines(draw, left + w / 2, top + pady + th + gap, sub, sf, fill=colors["deep"])
-    bubble = _shadow(_rotate(layer, rng.uniform(-3, 3)), (10, 10), 0, 120, INK)
-    group = _group()
-    _paste_center(group, bubble, GROUP_CENTER)
-    return group
+        _draw_left(draw, 40, y, sub, sf, 0.0, fill=WHITE)
+        y += sh + 6
+    # 마지막 줄 아래쪽에 형광펜(글자 뒤에 깔리게 먼저 그림)
+    last_w = tf.getlength(lines[-1])
+    base_y = y + th - tf.size * 0.18
+    points = [(30 + i * (last_w + 30) / 14, base_y + rng.uniform(-4, 4)) for i in range(15)]
+    draw.line(points, fill=colors["pastel"] + (235,), width=max(14, round(tf.size * 0.2)), joint="curve")
+    _draw_left(draw, 40, y, lines, tf, -0.04, fill=WHITE)
+    box = layer.getbbox()
+    layer = _rotate(layer.crop(box) if box else layer, rng.uniform(1.5, 3.5))
+    canvas.alpha_composite(layer, (44, max(30, SIZE - 50 - layer.height)))
+    return canvas.convert("RGB")
 
 
-def _tape_strip(lines, font, fill, angle):
-    tw, th = _block(lines, font)
-    padx, pady, tooth = 70, 26, 13
-    w, h = tw + 2 * padx, th + 2 * pady
-    teeth = max(3, round(h / (tooth * 1.6)))
-    left = [(0 if i % 2 == 0 else tooth, h * i / (2 * teeth)) for i in range(2 * teeth + 1)]
-    right = [(w if i % 2 == 0 else w - tooth, h * i / (2 * teeth)) for i in range(2 * teeth, -1, -1)]
-    layer = Image.new("RGBA", (w, h))
-    draw = ImageDraw.Draw(layer)
-    draw.polygon(left + right, fill=fill + (234,))
-    for y in (4, h - 5):
-        draw.line((tooth, y, w - tooth, y), fill=(255, 255, 255, 70), width=3)
-    _draw_lines(draw, w / 2, pady, lines, font, fill=ink_for(fill))
-    return _shadow(_rotate(layer, angle), (3, 6), 6, 90)
-
-
-def _style_tape(canvas, title, subtitle, fonts, colors, rng):
-    """반투명 마스킹 테이프 띠(끝은 지그재그)가 비스듬히 붙고 그 위에 글씨. 부제는 다른 색 테이프."""
-    lines, tf = fit_lines(title, fonts["block"], 680, 100)
-    sign = rng.choice((-1, 1))
-    main = _tape_strip(lines, tf, colors["pastel"], sign * rng.uniform(3, 7))
-    group = _group()
-    if not subtitle:
-        _paste_center(group, main, GROUP_CENTER)
-        return group
-    sub, sf = fit_lines(subtitle, fonts["block"], 600, 48, max_lines=1)
-    small = _tape_strip(sub, sf, colors["other"], -sign * rng.uniform(2, 5))
-    cy = GROUP_CENTER[1] - small.height / 3
-    _paste_center(group, main, (GROUP_CENTER[0], cy))
-    _paste_center(group, small, (GROUP_CENTER[0] + rng.uniform(-60, 60),
-                                 cy + main.height / 2 + small.height / 2 - 40))
-    return group
-
-
-def _style_retro(canvas, title, subtitle, fonts, colors, rng):
-    """두꺼운 글꼴에 색 외곽선과 입체 그림자를 겹친 간판 글씨. 부제는 별 달린 알약 띠."""
-    lines, tf = fit_lines(title, fonts["heavy"], 680, 118)
-    stroke, depth = max(3, tf.size // 14), max(4, tf.size // 11)
-    tw, th = _block(lines, tf, 0.08)
-    sub, sf, pw, ph = [], None, 0, 0
-    if subtitle:
-        sub, sf = fit_lines(subtitle, fonts["round"], 520, 44, max_lines=1)
-        sw, sh = _block(sub, sf)
-        star = sf.size * 0.42
-        pw, ph = sw + 2 * 34 + 4 * star, sh + 2 * 16
-    m = 30
-    w = round(max(tw + 2 * stroke + depth, pw)) + 2 * m
-    h = round(th + 2 * stroke + depth + (26 + ph if sub else 0)) + 2 * m
-    layer = Image.new("RGBA", (w, h))
-    draw = ImageDraw.Draw(layer)
-    cx, top = w / 2, m + stroke
-    for k in range(depth, 0, -1):
-        _draw_lines(draw, cx + k, top + k, lines, tf, 0.08, fill=colors["shade"],
-                    stroke_width=stroke, stroke_fill=colors["shade"])
-    _draw_lines(draw, cx, top, lines, tf, 0.08, fill=CREAM, stroke_width=stroke, stroke_fill=colors["badge"])
+def _style_corner(images, title, subtitle, fonts, colors, rng):
+    """모서리 라벨: 디저트 상자에 붙이는 라벨처럼 왼쪽 아래 모서리에 붙은 연한 색 종이(오른쪽 위만 둥글게)."""
+    canvas = Image.new("RGB", (SIZE, SIZE))
+    _photo_ground(canvas, images, (0, 0, SIZE, SIZE))
+    padx, pady = 44, 34
+    lines, tf = fit_lines(title, fonts["round"], 700, 140, max_height=270, gap=0.06)
+    tw, th = _block(lines, tf, 0.06)
+    sub, sf = _fit_sub(subtitle, fonts["round"], 640, 40)
+    sw, sh = _block(sub, sf, 0.15) if sub else (0, 0)
+    w = max(tw, sw) + 2 * padx
+    h = th + (12 + sh if sub else 0) + 2 * pady + 10
+    top = SIZE - h
+    draw = ImageDraw.Draw(canvas)
+    draw.rounded_rectangle((-60, top, w, SIZE + 60), radius=56, fill=colors["pastel"],
+                           corners=(False, True, False, False))
+    ink = colors["shade"]
+    _draw_left(draw, padx, top + pady, lines, tf, 0.06, fill=ink)
     if sub:
-        py = m + th + 2 * stroke + depth + 26
-        draw.rounded_rectangle((cx - pw / 2, py, cx + pw / 2, py + ph), radius=ph / 2, fill=colors["shade"],
-                               outline=CREAM, width=3)
-        _draw_lines(draw, cx, py + 16, sub, sf, fill=CREAM)
-        for x in (cx - pw / 2 + 22 + star / 2, cx + pw / 2 - 22 - star / 2):
-            draw.polygon(_star(x, py + ph / 2, star), fill=colors["pastel"])
-    sign = _shadow(_rotate(layer, rng.uniform(-4, 4)), (0, 8), 14, 110)
-    group = _group()
-    _paste_center(group, sign, GROUP_CENTER)
-    return group
-
-
-def _style_badge(canvas, title, subtitle, fonts, colors, rng):
-    """톱니 테두리 원형 배지(점선 안쪽 테두리)에 부제, 제목은 아래 리본 띠. 배지는 도장처럼 기울어짐."""
-    radius = 170
-    size = 2 * radius + 20
-    badge = Image.new("RGBA", (size, size))
-    draw = ImageDraw.Draw(badge)
-    c = size / 2
-    teeth = 40
-    draw.polygon([(c + (radius if i % 2 == 0 else radius - 14) * math.cos(math.pi * i / teeth),
-                   c + (radius if i % 2 == 0 else radius - 14) * math.sin(math.pi * i / teeth))
-                  for i in range(2 * teeth)], fill=colors["badge"])
-    ink = ink_for(colors["badge"])
-    inner = radius - 32
-    for start in range(0, 360, 12):
-        draw.arc((c - inner, c - inner, c + inner, c + inner), start, start + 7, fill=ink, width=4)
-    if subtitle:
-        sub, sf = fit_lines(subtitle, fonts["round"], inner * 1.42, 56, max_lines=3, max_height=inner * 1.25)
-        _, sh = _block(sub, sf)
-        _draw_lines(draw, c, c - sh / 2, sub, sf, fill=ink)
-    else:
-        for dx in (-62, 0, 62):
-            draw.polygon(_star(c + dx, c + (0 if dx == 0 else 8), 34 if dx == 0 else 26), fill=ink)
-    badge = _shadow(_rotate(badge, rng.choice((-1, 1)) * rng.uniform(5, 14)), (4, 8), 10, 110)
-
-    lines, tf = fit_lines(title, fonts["block"], 700, 88)
-    tw, th = _block(lines, tf)
-    padx, pady, tail, drop = 50, 20, 56, 22
-    w, h = tw + 2 * padx, th + 2 * pady
-    ribbon = Image.new("RGBA", (w + 2 * tail, h + drop))
-    draw = ImageDraw.Draw(ribbon)
-    x0, x1 = tail, tail + w
-    for edge, out in ((x0, 0), (x1, w + 2 * tail)):
-        inward = edge + (40 if edge == x0 else -40)
-        notch = out + (24 if edge == x0 else -24)
-        draw.polygon([(out, drop), (inward, drop), (inward, h + drop), (out, h + drop), (notch, drop + h / 2)],
-                     fill=colors["tail"])
-        draw.polygon([(edge, h), (inward, h + drop), (inward, h)], fill=colors["fold"])
-    draw.rectangle((x0, 0, x1, h), fill=CREAM)
-    _draw_lines(draw, x0 + w / 2, pady, lines, tf, fill=colors["shade"])
-    ribbon = _shadow(_rotate(ribbon, rng.uniform(-2, 2)), (3, 8), 10, 110)
-
-    group = _group()
-    total = badge.height + ribbon.height - 110
-    top = GROUP_CENTER[1] - total / 2
-    _paste_center(group, badge, (GROUP_CENTER[0], top + badge.height / 2))
-    _paste_center(group, ribbon, (GROUP_CENTER[0], top + total - ribbon.height / 2))
-    return group
+        _draw_left(draw, padx + 2, top + pady + th + 12, sub, sf, 0.15, fill=ink)
+    return canvas
 
 
 RENDERERS = {
-    "basic": _style_basic,
-    "sticker": _style_sticker,
-    "bubble": _style_bubble,
-    "tape": _style_tape,
-    "retro": _style_retro,
-    "badge": _style_badge,
+    "frame": _style_frame,
+    "window": _style_window,
+    "sign": _style_sign,
+    "vertical": _style_vertical,
+    "memo": _style_memo,
+    "corner": _style_corner,
 }
 
 
@@ -511,28 +523,24 @@ def create_cover(paths: list[Path], title: str, subtitle: str = "", font_path: s
     """사진 1~4장과 문구로 900×900 JPEG를 만들고 (JPEG, 실제로 쓴 스타일 id)를 돌려준다."""
     rng = random.Random(seed)
     style = pick_style(style, previous_style, rng)
-    boxes = layout(len(paths))
+    layout(len(paths))  # 장수 확인
     fonts = decor_fonts(find_font(font_path))
-    canvas = Image.new("RGB", (SIZE, SIZE))
-    for path, box in zip(paths, boxes):
+    images = []
+    for path in paths:
         try:
             with Image.open(path) as source:
-                tile = ImageOps.fit(ImageOps.exif_transpose(source).convert("RGB"),
-                                    (box[2] - box[0], box[3] - box[1]), method=Image.Resampling.LANCZOS)
-                canvas.paste(tile, box[:2])
+                image = ImageOps.exif_transpose(source).convert("RGB")
+                image.thumbnail((1800, 1800), Image.Resampling.LANCZOS)
+                images.append(image)
         except (OSError, UnidentifiedImageError, Image.DecompressionBombError) as exc:
             raise CoverError("선택한 사진 파일을 열 수 없습니다. 사진을 확인해 주세요.") from exc
 
     title = " ".join(title.split())
     subtitle = " ".join(subtitle.split())
-    colors = make_colors(photo_hue(canvas, rng), rng)
-    canvas = canvas.convert("RGBA")
-    result = RENDERERS[style](canvas, title, subtitle, fonts, colors, rng)
-    if result is not canvas and result.size != canvas.size:
-        jitter = (0, 0) if style == "basic" else (rng.uniform(-16, 16), rng.uniform(-16, 16))
-        canvas = _place(canvas, result, (450 + jitter[0], 450 + jitter[1]))
-    else:
-        canvas = result
+    sample = Image.new("RGB", (SIZE, SIZE))
+    _photo_ground(sample, images, (0, 0, SIZE, SIZE))
+    colors = make_colors(photo_hue(sample, rng), rng)
+    canvas = RENDERERS[style](images, title, subtitle, fonts, colors, rng)
     output = io.BytesIO()
     canvas.convert("RGB").save(output, "JPEG", quality=92, optimize=True)
     return output.getvalue(), style

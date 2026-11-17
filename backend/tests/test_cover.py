@@ -27,17 +27,37 @@ def photos(tmp_path):
 @pytest.mark.parametrize("count,points", [
     (1, [(100, 100)]),
     (2, [(100, 100), (700, 100)]),
-    (3, [(100, 100), (100, 800), (700, 800)]),
+    (3, [(100, 100), (700, 100), (700, 800)]),
     (4, [(100, 100), (700, 100), (100, 800), (700, 800)]),
 ])
 def test_layout_and_jpeg(photos, count, points):
-    image = Image.open(io.BytesIO(cover.create_cover(photos[:count], "맛있는 가게", "무한리필", style="basic")[0]))
+    image = Image.open(io.BytesIO(cover.create_cover(photos[:count], "맛있는 가게", "무한리필", style="frame")[0]))
     assert image.size == (900, 900) and image.format == "JPEG"
+    ground = Image.new("RGB", (900, 900))
+    cover._photo_ground(ground, [Image.open(path).convert("RGB") for path in photos[:count]], (0, 0, 900, 900))
     expected = [(255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 0)]
     for point, color in zip(points, expected):
-        assert all(abs(a - b) < 5 for a, b in zip(image.getpixel(point), color))
+        assert all(abs(a - b) < 5 for a, b in zip(ground.getpixel(point), color))
     boxes = cover.layout(count)
     assert sum((r - l) * (b - t) for l, t, r, b in boxes) == 900 * 900
+
+
+@pytest.mark.parametrize("count", [1, 2, 3, 4])
+def test_layout_with_gutter_stays_in_box(count):
+    box, gutter = (36, 36, 864, 640), 10
+    boxes = cover.layout(count, box, gutter)
+    assert len(boxes) == count
+    for l, t, r, b in boxes:
+        assert box[0] <= l < r <= box[2] and box[1] <= t < b <= box[3]
+    # 칸끼리 겹치지 않는다
+    for i, a in enumerate(boxes):
+        for c in boxes[i + 1:]:
+            assert a[2] <= c[0] or c[2] <= a[0] or a[3] <= c[1] or c[3] <= a[1]
+
+
+def test_tall_area_stacks_two_photos():
+    (l1, t1, r1, b1), (l2, t2, r2, b2) = cover.layout(2, (0, 0, 600, 900))
+    assert (l1, r1) == (l2, r2) == (0, 600) and b1 <= t2
 
 
 def test_center_crop_preserves_ratio(tmp_path):
@@ -45,8 +65,10 @@ def test_center_crop_preserves_ratio(tmp_path):
     source = Image.new("RGB", (1200, 400), "blue")
     ImageDraw.Draw(source).rectangle((400, 0, 799, 399), fill="red")
     source.save(path)
-    image = Image.open(io.BytesIO(cover.create_cover([path], "중앙", style="basic")[0]))
+    ground = Image.new("RGB", (900, 900))
+    cover._photo_ground(ground, [Image.open(path).convert("RGB")], (0, 0, 900, 900))
     # 정사각형으로 중앙 크롭하면 양 끝의 파란 영역은 보이지 않는다.
+    image = ground
     for point in ((20, 20), (880, 20), (20, 880), (880, 880)):
         assert image.getpixel(point)[0] > 245
 
@@ -160,7 +182,7 @@ LONG_TITLE = "구미 송정동 골목 끝에 숨어 있는 아주 작은 호두�
 
 
 def test_styles_contract():
-    assert list(cover.STYLES)[0] == "basic"
+    assert list(cover.STYLES)[0] == "frame"
     assert set(cover.STYLES) == set(cover.RENDERERS)
     assert all(key.isascii() and key.islower() and label for key, label in cover.STYLES.items())
 
@@ -177,8 +199,8 @@ def test_every_style_and_layout(photos, style, count):
 def test_random_avoids_previous_style(photos):
     seen = set()
     for seed in range(40):
-        _, used = cover.create_cover(photos[:1], "가게", style="random", previous_style="sticker", seed=seed)
-        assert used in cover.STYLES and used != "sticker"
+        _, used = cover.create_cover(photos[:1], "가게", style="random", previous_style="frame", seed=seed)
+        assert used in cover.STYLES and used != "frame"
         seen.add(used)
     assert len(seen) >= 4
 
@@ -186,7 +208,7 @@ def test_random_avoids_previous_style(photos):
 def test_seed_is_reproducible(photos):
     first = cover.create_cover(photos, "가게", "부제", style="random", seed=11)
     assert cover.create_cover(photos, "가게", "부제", style="random", seed=11) == first
-    variants = {cover.create_cover(photos, "가게", "부제", style="tape", seed=s)[0] for s in range(4)}
+    variants = {cover.create_cover(photos, "가게", "부제", style="memo", seed=s)[0] for s in range(4)}
     assert len(variants) > 1
 
 
@@ -218,3 +240,22 @@ def test_text_colors_keep_contrast(tmp_path):
             assert cover.contrast(cover.ink_for(colors[name]), colors[name]) >= 4
         assert cover.contrast(colors["shade"], cover.CREAM) >= 4.5
         assert cover.contrast(colors["deep"], (255, 253, 247)) >= 4.5
+
+
+def test_wrap_prefers_word_boundaries():
+    lines, _ = cover.fit_lines("을지로 노포 국수집 할머니손칼국수", cover.find_font(), 780, 150)
+    assert lines == ["을지로 노포 국수집", "할머니손칼국수"]
+
+
+def test_vertical_columns():
+    assert cover._vertical_columns("앙호두") == ["앙호두"]
+    assert cover._vertical_columns("성수 베이커리 브레드랩") == ["성수 베이커리", "브레드랩"]
+    assert cover._vertical_columns("할머니손칼국수본점") == ["할머니손칼", "국수본점"]
+    assert cover._vertical_columns("가" * 19) is None
+
+
+def test_vertical_falls_back_to_sign_for_long_names(photos):
+    title = "아주 긴 가게 이름이 들어간 대표 이미지 제목입니다"
+    vertical, _ = cover.create_cover(photos[:1], title, style="vertical", seed=3)
+    sign, _ = cover.create_cover(photos[:1], title, style="sign", seed=3)
+    assert vertical == sign
