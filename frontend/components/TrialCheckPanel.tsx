@@ -121,7 +121,7 @@ export function TrialCheckPanel({ noProfile, autoCheck, onChanged }: Props) {
   const finishedAt = check ? timeLabel(check.finished_at ?? check.started_at ?? check.created_at) : "";
 
   return (
-    <section className={styles.checkBox} aria-label="선정 결과 확인" aria-live="polite">
+    <section id="trial-check" className={styles.checkBox} aria-label="선정 결과 확인" aria-live="polite">
       <div className={styles.checkHead}>
         <p>
           <strong>선정 결과 확인</strong>

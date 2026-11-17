@@ -185,7 +185,7 @@ export function TrialAgentPanel({ ids, beforeStart, onChanged, settings, onSetti
   const jobPolicy = job ? policyText(job) : "";
 
   return (
-    <section className="card" aria-labelledby="trial-agent-title">
+    <section id="trial-agent" className="card" aria-labelledby="trial-agent-title">
       <h2 id="trial-agent-title">에이전트가 신청</h2>
       <p className="card-sub">체크한 후보를 카드에 적힌 옵션으로 Aside가 실제 신청해요.</p>
 
@@ -273,6 +273,9 @@ export function TrialAgentPanel({ ids, beforeStart, onChanged, settings, onSetti
             {noProfile}
           </div>
         </div>
+      ) : !ids.length && !active ? (
+        // 체크한 것이 없으면 동의 칸·버튼 대신 한 줄만(화면을 짧게)
+        <p className={styles.cardLine}>아래 목록에서 신청할 후보를 체크하면 여기서 신청해요.</p>
       ) : (
         <div id="trial-apply" className={styles.applyBox}>
           <label className={styles.settingRow}>

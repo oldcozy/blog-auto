@@ -11,6 +11,8 @@ import styles from "./Trials.module.css";
 /** v2: 기본값을 150으로 바꾸면서(2026-11-17) 예전 저장값(대부분 30)은 무시한다. */
 const MAX_COUNT_KEY = "blog-auto:trials-pick-max-v2";
 const DEFAULT_MAX = 150;
+/** 고르기 카드 펼침(브라우저에 기억). 기억이 없으면 고른 적이 없을 때만 펼친다. */
+const OPEN_KEY = "blog-auto:trials-pick-open";
 
 const LABELS: Record<TrialPickStatus, string> = {
   queued: "PC 전달 대기",
@@ -46,6 +48,7 @@ export function TrialPickPanel({ onPicked, onRunner, noProfile }: Props) {
   const [error, setError] = useState("");
   /** 지우는 중인 최근 문구(같은 ✕를 두 번 누르지 않게). */
   const [removing, setRemoving] = useState<string[]>([]);
+  const [openPref, setOpenPref] = useState<boolean | null>(null);
   const filled = useRef(false);
   const lastSeen = useRef("");
   const pickedRef = useRef(onPicked);
@@ -54,6 +57,8 @@ export function TrialPickPanel({ onPicked, onRunner, noProfile }: Props) {
   runnerRef.current = onRunner;
 
   useEffect(() => {
+    const open = readJson<boolean>(OPEN_KEY);
+    if (typeof open === "boolean") setOpenPref(open);
     const saved = readJson<number>(MAX_COUNT_KEY);
     if (typeof saved === "number" && saved >= 1 && saved <= DEFAULT_MAX) setMaxCount(saved);
   }, []);
@@ -149,10 +154,51 @@ export function TrialPickPanel({ onPicked, onRunner, noProfile }: Props) {
   }
 
   const tone = pick?.status === "done" ? "ok" : pick?.status === "failed" ? "error" : "warn";
+  // 접혀 있어도 진행 중 상태와 중단 버튼은 보인다
+  const open = openPref ?? (state !== null && !state.pick);
+
+  function toggleOpen() {
+    setOpenPref(!open);
+    writeJson(OPEN_KEY, !open);
+  }
 
   return (
-    <section className="card" aria-labelledby="trial-pick-title">
-      <h2 id="trial-pick-title">AI가 고르기</h2>
+    <section id="trial-pick" className="card" aria-labelledby="trial-pick-title">
+      <div className={styles.cardHead}>
+        <h2 id="trial-pick-title">AI가 고르기</h2>
+        <button type="button" className="btn small" aria-expanded={open} aria-controls="trial-pick-body" onClick={toggleOpen}>
+          {open ? "접기" : "새로 고르기"}
+        </button>
+      </div>
+      {!open && !active && (
+        <p className={styles.cardLine}>
+          {pick ? (
+            <>
+              지난 고르기 · {LABELS[pick.status]} · &ldquo;{shorten(pick.prompt, 24)}&rdquo;
+              {typeof pick.result?.added === "number" && ` · 후보 ${pick.result.added}개 추가`}
+            </>
+          ) : (
+            "취향 문구를 적으면 Aside가 후보만 골라 와요(신청하지 않음)."
+          )}
+        </p>
+      )}
+      {pick && active && (
+        <div className={`notice ${tone}`} aria-live="polite">
+          <p>
+            <strong>{LABELS[pick.status]}</strong>
+            {pick.trigger === "daily" && " · 매일 자동"} · &ldquo;{shorten(pick.prompt, 40)}&rdquo; · 최대 {pick.max_count}개
+          </p>
+          {pick.message && <p>{pick.message}</p>}
+          <p className="hint">몇 분 걸려요. 이 화면을 닫아도 PC에서 계속 골라요.</p>
+          <div className="actions">
+            <button type="button" className="btn grow" disabled={busy} onClick={stop}>
+              중단
+            </button>
+          </div>
+        </div>
+      )}
+      {open && (
+      <div id="trial-pick-body">
       <p className="card-sub">
         신청은 하지 않고 <strong>후보만</strong> 골라 와요. 이미 신청했거나 후보에서 뺀 체험단은 다시 고르지 않아요.
       </p>
@@ -222,31 +268,12 @@ export function TrialPickPanel({ onPicked, onRunner, noProfile }: Props) {
       ) : (
         <div className="actions">
           <button type="button" className="btn primary grow" disabled={!canStart} onClick={start}>
-            {busy && !active ? "보내는 중…" : "Aside에게 고르게 하기"}
+            {busy && !active ? "보내는 중…" : active ? "고르는 중이에요" : "Aside에게 고르게 하기"}
           </button>
-          {active && (
-            <button type="button" className="btn" disabled={busy} onClick={stop}>
-              중단
-            </button>
-          )}
         </div>
       )}
-      {active && <p className="hint">몇 분 걸려요. 이 화면을 닫아도 PC에서 계속 골라요.</p>}
       {!noProfile && !active && state && !state.connected && <p className="hint">PC 실행기가 연결되면 고를 수 있어요.</p>}
       {!validCount && <p className="notice warn">최대 후보 수는 1~{limit}개로 적어 주세요.</p>}
-      {error && (
-        <p className="notice error" role="alert">
-          {error}
-        </p>
-      )}
-      {pick && active && (
-        <div className={`notice ${tone}`} aria-live="polite">
-          <p>
-            <strong>{LABELS[pick.status]}</strong> · &ldquo;{shorten(pick.prompt, 40)}&rdquo; · 최대 {pick.max_count}개
-          </p>
-          {pick.message && <p>{pick.message}</p>}
-        </div>
-      )}
       {pick && !active && (
         <details className="fold" aria-live="polite">
           <summary>
@@ -262,6 +289,13 @@ export function TrialPickPanel({ onPicked, onRunner, noProfile }: Props) {
           </p>
           {pick.message && <p className={`notice ${tone}`}>{pick.message}</p>}
         </details>
+      )}
+      </div>
+      )}
+      {error && (
+        <p className="notice error" role="alert">
+          {error}
+        </p>
       )}
     </section>
   );

@@ -869,3 +869,127 @@
   color: var(--muted);
   font-weight: 500;
 }
+
+/* ───────── 화면 정리(docs/tasks/trials-ux.md) ───────── */
+
+/* 맨 위 상태 줄: 진행 중 작업과 로그인 풀림 안내(어느 탭에서나) */
+.strip {
+  margin: 0 0 12px;
+}
+
+.stripRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 4px 12px;
+  margin: 0 0 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  font-size: 14px;
+}
+
+.stripDot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: stripPulse 1.4s ease-in-out infinite;
+}
+
+@keyframes stripPulse {
+  50% {
+    opacity: 0.3;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stripDot {
+    animation: none;
+  }
+}
+
+.stripText {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.loginAlert p {
+  margin: 0 0 4px;
+}
+
+/* 카드 제목 줄(제목 + 접기/펼치기) */
+.cardHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cardHead h2 {
+  margin: 0;
+}
+
+/* 접혔을 때 한 줄 요약 */
+.cardLine {
+  margin: 6px 0 0;
+  font-size: 14px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+/* 찾기 칸 + 정렬 */
+.findRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 6px;
+}
+
+.findInput {
+  flex: 1 1 180px;
+  min-width: 0;
+  min-height: 44px;
+}
+
+.findRow .orderSelect {
+  min-height: 44px;
+}
+
+/* 휴대폰: 누르는 칸을 44px 이상으로 */
+@media (max-width: 640px) {
+  .check {
+    width: 44px;
+    height: 44px;
+    margin: -8px 0 0 -8px;
+  }
+
+  .menuBtn {
+    width: 44px;
+    height: 44px;
+    margin: -10px -12px 0 0;
+  }
+
+  .menu {
+    top: 40px;
+  }
+
+  .rowActions :global(.btn.small) {
+    min-height: 44px;
+  }
+
+  .listBar :global(.link-btn) {
+    min-height: 44px;
+  }
+
+  .filterChip {
+    min-height: 40px;
+  }
+
+  .cardHead :global(.btn.small) {
+    min-height: 44px;
+  }
+}
