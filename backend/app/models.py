@@ -586,7 +586,9 @@ class ProductReview(Base):
     answers: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
     # 그 상품의 다른 구매자 리뷰(Aside가 읽기만 함) [{"rating", "text", "option"}]. 첨삭이 말투·분량·자주 나오는 항목만 참고
     peer_reviews: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")
-    peer_reviews_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    peer_reviews_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)  # 상품 페이지를 읽은 때
+    # 상품 페이지의 상품 정보 요약(판매자 설명: 특징·소재·크기·구성). 첨삭은 상품 정보 → 사용자 입력 순으로 읽고 쓴다
+    product_info: Mapped[str] = mapped_column(Text, default="", server_default="")
     draft: Mapped[str] = mapped_column(Text, default="", server_default="")  # 사용자가 쓴 초안
     polished: Mapped[str] = mapped_column(Text, default="", server_default="")  # AI 첨삭 결과
     final_text: Mapped[str] = mapped_column(Text, default="", server_default="")  # 사용자가 확인한 등록용 글

@@ -697,3 +697,27 @@ def test_0027_peer_reviews(tmp_path):
         config.attributes["connection"] = conn
         command.upgrade(config, "head")
     engine.dispose()
+
+
+def test_0028_product_info(tmp_path):
+    """0028: 상품 정보 칸. 기존 후기는 빈 글자, 되돌리면 칸이 지워진다."""
+    engine = create_engine(f"sqlite:///{tmp_path / 'info.db'}")
+    config = Config(str(ALEMBIC_INI))
+    config.attributes["from_app"] = True
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.upgrade(config, "0027")
+        conn.execute(text("INSERT INTO users (id, username, display_name, password_hash, is_admin, disabled, created_at, updated_at) "
+                          "VALUES (1, 'a', 'A', '', 1, 0, '2026-11-17', '2026-11-17')"))
+        conn.execute(text("INSERT INTO product_reviews (id, owner_id, platform, created_at, updated_at) "
+                          "VALUES (1, 1, 'coupang', '2026-11-17', '2026-11-17')"))
+        command.upgrade(config, "0028")
+        assert conn.execute(text("SELECT product_info FROM product_reviews WHERE id = 1")).scalar_one() == ""
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.downgrade(config, "0027")
+    assert "product_info" not in {c["name"] for c in inspect(engine).get_columns("product_reviews")}
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.upgrade(config, "head")
+    engine.dispose()
