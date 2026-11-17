@@ -470,3 +470,38 @@ Docker와 네이버 로그인 없이 가능한 것(회사 PC에서도 가능):
   - **다음 할 일(후기 담당)**: 가져오기 때 data-reference의 productId·vendorItemId·deliveryDate까지 받아 `review_url`(`https://my.coupang.com/productreview/register?completedOrderVendorItemId=…&productId=…&deliveryDate=…&vendorItemId=…`)과 `product_url`(`https://www.coupang.com/vp/products/<productId>?vendorItemId=…`)을 채우고, 이미 있는 후기도 빈 주소면 다시 가져올 때 채운다. 그 뒤 [쿠팡에서 가져오기] → 다른 구매자 리뷰 읽힘 확인(상품평 영역 생김새는 첫 실행 note로 지시문 다듬기) → 깔창 #3 다시 첨삭해 700자·말투 비교(지금 #3은 예전 규칙의 68자 첨삭 결과).
   - **첨삭 순서(사용자 결정 17시)**: 후기를 쓸 때 **상품 정보를 먼저 읽고 → 사용자가 입력한 내용(초안·별점·빠른 체크·사용 기간·추천 대상·사진 수)을 읽고 → 쓴다.** DB 0028 `product_reviews.product_info`(Text, main에 들어감). 후기 담당 할 일: (1) 다른 구매자 리뷰를 읽을 때 같은 상품 페이지에서 상품 정보(상품명·주요 특징·소재·크기·구성·사용법, 판매자 설명 요약 1500자 안팎)도 읽어 product_info에 저장(`peer_reviews_at`은 "상품 페이지를 읽은 때"), (2) 첨삭 지시문을 [상품 정보] → [사용자 입력] → [다른 구매자 리뷰(말투 참고)] 순으로 넣고, 상품 정보는 상품을 바르게 부르고 사용자 경험과 이어 주는 데만 쓴다(사용자가 겪지 않은 효과를 경험처럼 쓰지 않음, 예: "설명에 아치 높이 ~라고 되어 있는데 평발인 제게 맞았어요"처럼 사용자 입력과 연결될 때만), (3) 후기 상세에 읽어 온 상품 정보 접힘 보기, (4) 테스트·문서.
   - 집 PC에는 Orca 담당이 없으니 새로 띄운다(정의 `.claude/agents/`, 규칙 `.claude/agent-rules.md`). 회사 PC 담당 브랜치는 모두 main과 같음(남은 작업 없음).
+
+# 인계 기록 9 (2026-11-17 밤, 집 PC → 회사 PC)
+
+## 1. 한 일
+- **회사 PC 작업 받기**: `git pull`(인계 기록 8까지, 0028) → 백업(`D:\dev\blog-auto-backup\blog-home-20261117-before-pull.dump`) → 재빌드·`.next` 지우기·재시작·연결기 재시작. 모두 정상.
+- **집 PC에도 Orca 기능 담당 4개**: Orca 이름 블로그·카드뉴스·후기·체험단(작업 폴더 `C:\Users\young\orca\workspaces\blog-auto\<blog|cards|reviews|trials>`, 브랜치 `oldcozy/<이름>`, `--setup skip`). 일은 메인이 `orca terminal send`로 주고 `orca terminal wait --for tui-idle`로 끝을 기다렸다.
+  - 집 PC는 작업 폴더에 `.env`가 없어 테스트를 `docker compose run` 대신 `docker run ... blog-auto-backend`로 돌린다(전체 약 10분). 메인 폴더에 `frontend\node_modules`가 없어 타입 검사는 `blog-auto-frontend` 이미지 안에서.
+- **Aside 작업 동시 실행(줄 나누기)** — 사용자 요청("Aside는 다중 세션인데 왜 하나씩?"), 계약 `docs/tasks/aside-lanes.md`.
+  - 체험단 줄(신청·고르기·결과 확인)과 후기 줄(후기 등록·쿠팡 가져오기)이 **동시에** 돈다. 같은 줄 안에서는 하나씩.
+  - 서버 claim 조건에서 다른 줄 조건을 뺐다(`trials/executions.py`·`picks.py`·`checks.py`, `review_agent.py`).
+  - 연결기 `serve --lane all|trials|reviews`(기본 all = 스레드 두 개). 잠금은 줄마다 `<state-dir>/lane-<줄>.db`(옛 `bridge-lock.db`는 안 씀). 로그 줄마다 `lane`. 한 줄의 예상 못 한 오류는 그 줄만 30초 쉬고 다시(401/403은 프로세스 종료). 작업 스케줄러·`run_trial_agent.ps1`은 그대로.
+  - 실제 확인: 체험단 신청이 도는 동안 쿠팡 가져오기가 3분 만에 끝남(새 상품 33개).
+- **쿠팡 리뷰 가져오기 하루 한 번 자동** — 사용자 요청, 계약 `docs/tasks/review-daily-sync.md`, **DB 0029**(`review_syncs.trigger`, `review_settings.auto_sync`, `product_reviews.missing_since`).
+  - 예약은 **서버**가 한다(서버 노트북 이전 대비, PC 예약 작업 없음): 가져오기 claim 때 `ensure_daily_sync` — 한국 시간 **오전 9시 이후**, 그날 가져오기(수동 포함)가 없고, 자동 가져오기 켜짐, 쿠팡 가져오기를 한 번이라도 한 계정만.
+  - 목록에서 사라진 등록 전 후기(todo·draft·polishing·polished)는 `missing_since`만 채워 '기간 지남' 탭으로(상태는 그대로, **예전엔 failed로 바꿨던 동작을 바꿈**, 초안 있는 것도 대상). Aside가 `complete: true`(목록 끝까지 읽음)라고 할 때만 판정. 다시 보이면 비움.
+  - 기한은 목록 화면 안에서 보이는 것만 읽음(상세 안 열고 [리뷰 작성] 안 누름).
+  - 후기 설정에 자동 가져오기 켜기/끄기, 가져오기 칸에 '마지막(자동) · 다음 자동'.
+- 자동 체험단 동작 확인(사용자 질문): 결과 확인 하루 한 번(24시간 간격), 자동 고르기 오전 9시 이후 하루 한 번(설정 문구 없으면 최근 취향 문구). **자동으로는 고르기까지만, 신청은 사람이 확인 후**(사용자 결정 유지).
+
+## 2. seul 신청 결과 (집 PC)
+- 작업 `f3c6f149…`(93개, 21:24 시작 → 23:13 `completed`): **93개 모두 신청**, 실패·확인 필요 0개. 도중에 쿠팡 가져오기가 동시에 돌았다.
+- seul 체험단 합계: `applied` 187개, `new` 26개(아직 신청 안 한 후보).
+- 신청이 끝난 뒤 따로 띄웠던 후기 전용 실행기(`--lane reviews`)를 끄고 작업 스케줄러 연결기를 새 코드(기본 `all`, 두 줄)로 다시 시작해 확인함.
+- seul 결과 확인(당첨/미당첨)은 집 PC에서 아직 한 번도 안 돌았다(신청이 Aside를 쓰고 있었음). 다음에 집 PC 연결기가 켜지면 하루 한 번 자동으로 돈다.
+
+## 3. 회사 PC에서 할 일
+1. `git pull` → 백엔드·워커 재시작(0029 자동), 프런트는 기존 파일만 바뀜(그대로 반영, 이상하면 `.next` 지우고 재시작).
+2. **연결기 재시작 필수**(줄 나누기·새 가져오기 지시문). 새 코드는 기본 `all`이라 한 프로세스가 두 줄을 같이 돈다. 회사 PC 연결기 프로필(본인 계정)로 쿠팡 가져오기를 쓰려면 그 Aside 프로필에 쿠팡 로그인.
+3. 내일 오전 9시 이후 첫 **자동 가져오기**가 도는지 확인: `review_syncs`에 `trigger='daily'` 행, 결과 메시지에 `complete`로 '목록에서 사라짐 N개' 판정이 됐는지, 기한(`answers.deadline`)이 채워졌는지. complete가 안 오면 사라짐 판정은 하지 않는다(안전).
+4. 회사 PC Orca 담당 브랜치는 `git merge main`으로 최신을 받은 뒤 일한다(집 PC 담당 브랜치 `oldcozy/reviews`·`oldcozy/trials`는 main에 합쳐짐).
+
+## 4. 확인 못 한 것
+- 후기 화면(기간 지남 탭, 자동 가져오기 설정) 브라우저 확인.
+- 전체 테스트에서 `test_accounts.py::test_collections_only_take_own_posts_and_others_read_only`(카드뉴스)가 한 번 실패, 따로 돌리면 통과(원인 미확인, 순서·시간 문제로 보임).
+- 서버 노트북 이전 시: 연결기는 Aside가 있는 Windows PC에서 서버 주소(`--api-base` 또는 `.env`)로 붙는다. 자동 작업 예약은 서버 쪽이라 그대로.
