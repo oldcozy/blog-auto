@@ -17,7 +17,9 @@ import {
   REVIEW_PLATFORM_LABEL,
   REVIEW_POLISHABLE,
   REVIEW_STATUS_LABEL,
+  REVIEW_TEXT_MIN,
   REVIEW_TITLE_MAX,
+  reviewBodyLength,
   reviewApi,
   reviewDeadline,
   type Review,
@@ -213,6 +215,17 @@ export default function ReviewPage() {
   const titleTooLong = title.trim().length > REVIEW_TITLE_MAX;
   const disabled = Boolean(busy);
   const vanished = isReviewVanished(review);
+  const polishedShort = hasPolished && reviewBodyLength(review.polished) < REVIEW_TEXT_MIN;
+  const ref = review.style_ref;
+  const styleRefText = !ref
+    ? ""
+    : ref.source === "peers"
+      ? `다른 구매자 리뷰 ${ref.count}개를 참고했어요(말투·흐름만, 내용은 내 경험만).`
+      : review.platform === "coupang"
+        ? `다른 구매자 리뷰는 [쿠팡에서 가져오기] 때 읽어 와요.${ref.source === "blog" ? ` 지금은 내 블로그 글 ${ref.count}편의 말투를 참고했어요.` : ""}`
+        : ref.source === "blog"
+          ? `내 블로그 글 ${ref.count}편의 말투를 참고했어요.`
+          : "";
   const deadline = status === "posted" || vanished ? null : reviewDeadline(review.answers?.deadline);
 
   return (
@@ -325,6 +338,13 @@ export default function ReviewPage() {
         <section className="card" aria-labelledby="compare-heading">
           <h2 id="compare-heading">첨삭 확인</h2>
           <p className="card-sub">왼쪽이 내 초안, 오른쪽이 AI가 다듬은 글이에요. 아래 &apos;등록할 글&apos;을 고친 뒤 [이대로 등록]을 눌러요.</p>
+          {styleRefText && <p className="hint">{styleRefText}</p>}
+          {polishedShort && (
+            <p className="notice warn">
+              첨삭본이 {reviewBodyLength(review.polished)}자예요({REVIEW_TEXT_MIN}자 목표). 초안을 조금 더 적으면 길어져요. 아래 &apos;내
+              경험&apos;의 질문을 눌러 몇 줄 더 적고 [다시 첨삭 받기]를 눌러 보세요.
+            </p>
+          )}
           <div className={styles.compare}>
             <div>
               <span className="label">내 초안</span>
@@ -387,7 +407,14 @@ export default function ReviewPage() {
       <section className="card" aria-labelledby="draft-heading">
         <h2 id="draft-heading">내 경험</h2>
         {editable ? (
-          <ReviewFields platform={review.platform} value={fields} onChange={setFields} disabled={disabled} idPrefix="edit" />
+          <ReviewFields
+            platform={review.platform}
+            value={fields}
+            onChange={setFields}
+            disabled={disabled}
+            idPrefix="edit"
+            topics={review.style_ref?.topics ?? []}
+          />
         ) : (
           <p className={styles.compareText}>{review.draft || "초안 없음"}</p>
         )}

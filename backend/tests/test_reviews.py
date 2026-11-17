@@ -325,7 +325,10 @@ def test_prompt_rules_for_coupang():
     assert "쿠팡" in prompt and "상품 품질 중심" in prompt and f"{REVIEW_TITLE_MAX}자 이하" in prompt
     assert "- 사용 기간: 한 달" in prompt and "- 빠른 체크: 가벼워요, 재구매" in prompt
     assert "seller" not in prompt and "up" not in prompt.split("사용자 초안")[0].replace("upload", "")
-    assert "지어내지 않는다" in prompt and "사진이 3장" in prompt
+    assert "만들지 않는다" in prompt and "사진이 3장" in prompt
+    assert "700자 이상" in prompt and "초안이 짧으면 결과도 짧게" not in prompt
+    assert "산 계기" in prompt and "해요체" in prompt and "이모지는 0~3개" in prompt
+    assert "말투 샘플" not in prompt and "다른 구매자 리뷰" not in prompt  # 샘플이 없으면 기본 말투
 
 
 def test_finish_review_clips_title_and_text():
@@ -405,3 +408,82 @@ def test_todo_item_becomes_draft_when_draft_written(client):
     assert client.post(f"/api/reviews/{rid}/polish").json()["status"] == "polishing"
     _drain()
     assert client.get(f"/api/reviews/{rid}").json()["status"] == "polished"
+
+
+# ---------------------------------------------------------------- 길이·말투 샘플·보강(2026-11-17 '성의 없음' 개선)
+
+def test_prompt_uses_peer_reviews_first_then_blog_samples():
+    from app.ai.reviews import STYLE_SAMPLE_CHARS, peer_topics
+
+    peers = ["(별 5) 쿠션이 푹신하고 두께도 적당해요. " + "가" * 900, "(별 4) 두꺼워서 신발이 꽉 껴요. 냄새는 없어요."]
+    request = ReviewRequest(platform="coupang", kind="trial", draft="평발이라 샀어요", style_source="peers",
+                            style_samples=peers, peer_topics=peer_topics(peers))
+    prompt = build_review_prompt(request)
+    assert "다른 구매자 리뷰(참고만)" in prompt and "자주 나오는 항목: 두께" in prompt
+    assert "그대로 옮기지 않는다" in prompt and "이 사용자 것처럼 쓰지 않는다" in prompt
+    assert "가" * STYLE_SAMPLE_CHARS not in prompt  # 편당 앞부분만
+    blog = build_review_prompt(ReviewRequest(platform="coupang", kind="purchase", draft="좋아요", style_source="blog",
+                                             style_samples=[f"블로그 글 {TRIAL_NOTICE}", "두 번째 글"]))
+    assert "말투 샘플" in blog and "[샘플 2]" in blog and TRIAL_NOTICE not in blog.split("말투 샘플")[1]
+
+
+def test_peer_topics_counts_reviews():
+    from app.ai.reviews import peer_topics
+
+    assert peer_topics(["쿠션이 푹신", "두께가 얇아요 쿠션 좋음", "냄새가 나요"]) == ["쿠션감"]
+    assert peer_topics(["사이즈가 작아요"]) == ["사이즈"]
+    assert peer_topics([]) == []
+
+
+def test_style_samples_order_peer_then_blog(client):
+    from app.reviews import style_samples
+
+    review = _create(client, photos=0)
+    with SessionLocal() as session:
+        row = session.get(models.ProductReview, review["id"])
+        assert style_samples(session, row) == ("", [])
+        session.add(models.StyleSample(owner_id=row.owner_id, title="블로그", body="블로그 말투예요 " * 10))
+        session.commit()
+        source, texts = style_samples(session, row)
+        assert source == "blog" and len(texts) == 1
+        row.peer_reviews = [{"rating": 5, "text": "짧은 리뷰"}, {"rating": 4, "text": "긴 리뷰 " * 30}, {"text": ""}]
+        source, texts = style_samples(session, row)
+        assert source == "peers" and texts[0].startswith("(별 4) 긴 리뷰") and len(texts) == 2
+        session.rollback()
+        for sample in session.scalars(select(models.StyleSample)):
+            session.delete(sample)
+        session.commit()
+    detail = client.get(f"/api/reviews/{review['id']}").json()
+    assert detail["style_ref"] == {"source": "none", "count": 0, "peer_count": 0, "topics": []}
+
+
+def test_worker_retries_short_result_once(client, monkeypatch):
+    from app.ai.reviews import REVIEW_TEXT_MIN
+
+    calls = []
+
+    class Short:
+        def polish_review(self, request, photos):
+            calls.append(request.short_result)
+            text = "짧아요." if not request.short_result else "조금 더 긴 글이에요. " * 10
+            return ReviewDraft(text=text, title="요약")
+
+    monkeypatch.setattr(worker, "get_provider", lambda: Short())
+    review = _create(client, photos=0)
+    client.post(f"/api/reviews/{review['id']}/polish")
+    assert worker.process_review() is True
+    assert calls == ["", "짧아요."]  # 한 번만 보강, 직전 결과를 넘긴다
+    done = client.get(f"/api/reviews/{review['id']}").json()
+    assert done["status"] == "polished" and done["polished"].startswith("조금 더 긴 글")
+    assert len(done["polished"]) < REVIEW_TEXT_MIN  # 그래도 짧으면 그대로(화면이 안내)
+
+    class Long:
+        def polish_review(self, request, photos):
+            calls.append(request.short_result)
+            return ReviewDraft(text="충분히 긴 글이에요. " * 80, title="요약")
+
+    calls.clear()
+    monkeypatch.setattr(worker, "get_provider", lambda: Long())
+    client.post(f"/api/reviews/{review['id']}/polish")
+    worker.process_review()
+    assert calls == [""]  # 700자를 넘으면 보강하지 않는다

@@ -6,6 +6,7 @@
 import logging
 import threading
 import time
+from dataclasses import replace
 
 from sqlalchemy import func, select, update
 
@@ -461,7 +462,7 @@ def _next_polishing_review() -> int | None:
 def process_review() -> bool:
     """첨삭 대기 후기 하나를 첨삭한다. 없으면 False. 실패하면 failed + error(초안은 그대로)."""
     from app import reviews as review_api
-    from app.ai.reviews import finish_review
+    from app.ai.reviews import body_length, finish_review, is_short
 
     review_id = _next_polishing_review()
     if review_id is None:
@@ -486,7 +487,16 @@ def process_review() -> bool:
     if failure is None:
         with _Heartbeat(None, f"후기 {review_id} 첨삭 중"):
             try:
-                result = finish_review(get_provider().polish_review(request, photo_paths), request)
+                provider = get_provider()
+                result = finish_review(provider.polish_review(request, photo_paths), request)
+                if is_short(result.text):
+                    # 700자 미만이면 직전 결과를 보여 주고 한 번만 늘려 달라고 한다. 그래도 짧으면 긴 쪽을 쓴다
+                    # (화면이 '초안을 조금 더 적으면 길어져요'를 보여 준다)
+                    logger.info("polish too short (%d), retrying once", body_length(result.text), extra=log)
+                    retry = replace(request, short_result=result.text)
+                    longer = finish_review(provider.polish_review(retry, photo_paths), request)
+                    if body_length(longer.text) > body_length(result.text):
+                        result = longer
             except Exception as exc:
                 failure = exc
 
