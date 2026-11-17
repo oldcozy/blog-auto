@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 
+import { pickGreeting } from "@/components/home/greetings";
 import styles from "@/components/home/Home.module.css";
 import { NewLink } from "@/components/NewLink";
 import { homeApi, type HomeArea, type HomeSummary, type HomeTodo } from "@/lib/api";
@@ -81,14 +82,19 @@ export default function HomePage() {
     };
   }, []);
 
-  const name = session?.authenticated ? session.user?.display_name : null;
+  const name = session?.authenticated ? (session.user?.display_name ?? null) : null;
+  // 열 때마다 무작위 인사. 서버 그림과 어긋나지 않게 화면에 붙은 뒤 고르고, 이름이 정해지면 한 번 다시 고른다
+  const [greeting, setGreeting] = useState("");
+  useEffect(() => {
+    if (session) setGreeting(pickGreeting(name));
+  }, [session, name]);
   const loaded = AREAS.every((a) => states[a.id].loaded);
   const todos = mergeTodos(states);
 
   return (
     <main>
       <div className={styles.hello}>
-        <h1>{name ? `${name}님, 오늘의 써봄` : "오늘의 써봄"}</h1>
+        <h1 aria-live="polite">{greeting || " "}</h1>
         <p className={styles.date}>{todayLabel()}</p>
       </div>
 
