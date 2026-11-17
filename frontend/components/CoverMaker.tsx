@@ -120,19 +120,9 @@ export function CoverMaker({ post, onDone }: { post: Post; onDone?: () => void }
     setSlots((current) => current.filter((slot) => slot.key !== key));
   }
 
-  function move(key: string, step: -1 | 1) {
-    setSlots((current) => {
-      const from = current.findIndex((slot) => slot.key === key);
-      const to = from + step;
-      if (from < 0 || to < 0 || to >= current.length) return current;
-      const next = [...current];
-      [next[from], next[to]] = [next[to], next[from]];
-      return next;
-    });
-  }
-
-  function setBlur(key: string, blur: boolean) {
-    setSlots((current) => current.map((slot) => (slot.key === key && slot.kind === "new" ? { ...slot, blur } : slot)));
+  /** 기기에서 새로 넣은 사진 전체의 얼굴 가리기(새로 넣는 사진도 같은 값으로). */
+  function setNewBlur(blur: boolean) {
+    setSlots((current) => current.map((slot) => (slot.kind === "new" ? { ...slot, blur } : slot)));
   }
 
   async function addFiles(list: FileList | null) {
@@ -149,12 +139,13 @@ export function CoverMaker({ post, onDone }: { post: Post; onDone?: () => void }
     setAdding(true);
     try {
       // 업로드 화면과 같이 브라우저에서 먼저 줄인다(HEIC 등 못 여는 형식은 그대로 보내고 서버가 바꾼다)
+      const blurNew = slots.some((slot) => slot.kind === "new" && slot.blur);
       const files = await shrinkPhotos(picked.slice(0, room));
       const added: Slot[] = files.map((photo) => {
         const url = URL.createObjectURL(photo);
         previews.current.add(url);
         newKey += 1;
-        return { kind: "new", key: `n${newKey}`, file: photo, url, label: "새 사진", blur: false };
+        return { kind: "new", key: `n${newKey}`, file: photo, url, label: "새 사진", blur: blurNew };
       });
       setSlots((current) => [...current, ...added].slice(0, MAX_SLOTS));
     } catch {
@@ -450,9 +441,12 @@ export function CoverMaker({ post, onDone }: { post: Post; onDone?: () => void }
 
           <hr className="divide" />
           <span className="label" style={{ marginTop: 0 }}>
-            사진 고르기
+            사진 고르기{" "}
+            <span className="muted small" aria-live="polite">
+              {slots.length}/4장
+            </span>
             <span className="hint">
-              최대 4장. 글 사진을 누르거나 [사진 추가]로 다른 사진을 넣어요. 새로 넣은 사진은 대표 이미지에만 쓰고 글에는 더하지 않아요.
+              누른 순서대로 들어가고 1번이 가장 크게 들어가요. +로 다른 사진도 넣을 수 있어요(대표 이미지에만 쓰고 글에는 안 더해요).
             </span>
           </span>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(72px, 1fr))", gap: 6, marginTop: 8 }}>
@@ -463,30 +457,58 @@ export function CoverMaker({ post, onDone }: { post: Post; onDone?: () => void }
                   key={photo.id}
                   type="button"
                   aria-pressed={at >= 0}
-                  aria-label={`사진 ${photo.position}${at >= 0 ? `, ${at + 1}번 칸` : " 넣기"}`}
+                  aria-label={`사진 ${photo.position}${at >= 0 ? `, ${at + 1}번. 누르면 빼요` : ", 누르면 넣어요"}`}
                   disabled={busy || (full && at < 0)}
                   onClick={() => toggle(photo)}
-                  style={{
-                    padding: 0,
-                    border: `3px solid ${at >= 0 ? "var(--green)" : "transparent"}`,
-                    borderRadius: 6,
-                    position: "relative",
-                    background: "none",
-                    cursor: "pointer",
-                    opacity: full && at < 0 ? 0.4 : 1,
-                  }}
+                  style={tileStyle(at >= 0, full && at < 0)}
                 >
                   {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img
-                    src={photo.url}
-                    alt=""
-                    loading="lazy"
-                    style={{ width: "100%", aspectRatio: "1", objectFit: "cover", display: "block", borderRadius: 3 }}
-                  />
+                  <img src={photo.url} alt="" loading="lazy" style={TILE_IMG} />
                   {at >= 0 && <SlotNumber n={at + 1} />}
                 </button>
               );
             })}
+            {slots
+              .filter((slot): slot is Extract<Slot, { kind: "new" }> => slot.kind === "new")
+              .map((slot) => (
+                <button
+                  key={slot.key}
+                  type="button"
+                  aria-label={`새 사진, ${slotIndex(slot.key) + 1}번. 누르면 빼요`}
+                  disabled={busy}
+                  onClick={() => remove(slot.key)}
+                  style={tileStyle(true, false)}
+                >
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src={slot.url} alt="" style={{ ...TILE_IMG, background: "var(--canvas)" }} />
+                  <SlotNumber n={slotIndex(slot.key) + 1} />
+                  <span aria-hidden="true" style={REMOVE_MARK}>
+                    ×
+                  </span>
+                </button>
+              ))}
+            <button
+              type="button"
+              aria-label="기기에서 사진 추가"
+              disabled={busy || adding || full}
+              onClick={() => fileInput.current?.click()}
+              style={{
+                ...tileStyle(false, full),
+                aspectRatio: "1",
+                border: "2px dashed var(--border-strong)",
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "center",
+                justifyContent: "center",
+                gap: 2,
+                color: "var(--muted)",
+              }}
+            >
+              <span aria-hidden="true" style={{ fontSize: 26, lineHeight: 1 }}>
+                +
+              </span>
+              <span className="small">{adding ? "준비 중…" : "사진 추가"}</span>
+            </button>
           </div>
           <input
             ref={fileInput}
@@ -496,77 +518,17 @@ export function CoverMaker({ post, onDone }: { post: Post; onDone?: () => void }
             hidden
             onChange={(e) => addFiles(e.target.files)}
           />
-          <div className="actions" style={{ marginTop: 8 }}>
-            <button type="button" className="btn small" disabled={busy || adding || full} onClick={() => fileInput.current?.click()}>
-              {adding ? "사진 준비 중…" : "+ 사진 추가"}
-            </button>
-          </div>
-
-          {slots.length > 0 && (
-            <>
-              <span className="label">
-                들어갈 순서
-                <span className="hint">1번이 가장 크게 들어가요. 화살표로 순서를 바꿔요</span>
-              </span>
-              <ol style={{ listStyle: "none", padding: 0, margin: "8px 0 0", display: "grid", gap: 6 }}>
-                {slots.map((slot, index) => (
-                  <li key={slot.key} style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                    <span style={{ position: "relative", width: 56, flex: "none" }}>
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img
-                        src={slot.url}
-                        alt=""
-                        style={{
-                          width: 56,
-                          height: 56,
-                          objectFit: "cover",
-                          display: "block",
-                          borderRadius: 4,
-                          background: "var(--canvas)",
-                        }}
-                      />
-                      <SlotNumber n={index + 1} />
-                    </span>
-                    <span style={{ flex: 1, minWidth: 0 }}>
-                      <span className="small" style={{ display: "block" }}>
-                        {slot.label}
-                      </span>
-                      {slot.kind === "new" && (
-                        <label className="small" style={{ display: "inline-flex", alignItems: "center", gap: 4, margin: 0, fontWeight: 400 }}>
-                          <input type="checkbox" checked={slot.blur} disabled={busy} onChange={(e) => setBlur(slot.key, e.target.checked)} />
-                          얼굴 가리기
-                        </label>
-                      )}
-                    </span>
-                    <button
-                      type="button"
-                      className="btn small"
-                      aria-label={`${index + 1}번 칸을 앞으로`}
-                      disabled={busy || index === 0}
-                      onClick={() => move(slot.key, -1)}
-                    >
-                      ↑
-                    </button>
-                    <button
-                      type="button"
-                      className="btn small"
-                      aria-label={`${index + 1}번 칸을 뒤로`}
-                      disabled={busy || index === slots.length - 1}
-                      onClick={() => move(slot.key, 1)}
-                    >
-                      ↓
-                    </button>
-                    <button type="button" className="btn small" disabled={busy} onClick={() => remove(slot.key)}>
-                      빼기
-                    </button>
-                  </li>
-                ))}
-              </ol>
-            </>
+          {slots.some((slot) => slot.kind === "new") && (
+            <label className="small" style={{ display: "inline-flex", alignItems: "center", gap: 6, marginTop: 8, fontWeight: 400 }}>
+              <input
+                type="checkbox"
+                checked={slots.some((slot) => slot.kind === "new" && slot.blur)}
+                disabled={busy}
+                onChange={(e) => setNewBlur(e.target.checked)}
+              />
+              새로 넣은 사진의 얼굴 가리기
+            </label>
           )}
-          <p className="muted small" aria-live="polite" style={{ margin: "6px 0 0" }}>
-            {slots.length}/4장
-          </p>
 
           <label htmlFor={`cover-title-${post.id}`}>
             큰 글씨
@@ -629,6 +591,36 @@ export function CoverMaker({ post, onDone }: { post: Post; onDone?: () => void }
     </details>
   );
 }
+
+const TILE_IMG = { width: "100%", aspectRatio: "1", objectFit: "cover", display: "block", borderRadius: 3 } as const;
+
+/** 사진 고르기 칸: 고른 칸은 검은 테두리, 더 못 고를 때는 흐리게. */
+function tileStyle(picked: boolean, dim: boolean): React.CSSProperties {
+  return {
+    padding: 0,
+    border: `3px solid ${picked ? "var(--green)" : "transparent"}`,
+    borderRadius: 6,
+    position: "relative",
+    background: "none",
+    cursor: "pointer",
+    opacity: dim ? 0.4 : 1,
+  };
+}
+
+/** 새로 넣은 사진의 지우기 표시(오른쪽 위 작은 x). 칸 전체가 누르면 빼는 버튼이다. */
+const REMOVE_MARK: React.CSSProperties = {
+  position: "absolute",
+  top: 4,
+  right: 4,
+  width: 22,
+  height: 22,
+  borderRadius: 999,
+  background: "rgba(0, 0, 0, 0.6)",
+  color: "#fff",
+  fontSize: 16,
+  lineHeight: "22px",
+  textAlign: "center",
+};
 
 /** 칸 번호 표시(사진 왼쪽 위 동그라미). */
 function SlotNumber({ n }: { n: number }) {
