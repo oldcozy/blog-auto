@@ -656,6 +656,8 @@ export type TrialCheck = {
   selected?: number;
   not_selected?: number;
   unmatched?: number;
+  /** 결과 요약. musinsa_counts(무신사 응모 내역 탭 숫자)·app_counts(앱에서 같은 묶음으로 센 수), "전체" 등. */
+  result?: { musinsa_counts?: Record<string, number>; app_counts?: Record<string, number> };
   created_at: string;
   started_at: string | null;
   finished_at: string | null;
@@ -710,6 +712,8 @@ export type TrialDailyDay = {
   scanned: number | null;
   /** 기록을 처음 시작한 날(새로 올라온 수로 보지 않는다). */
   baseline: boolean;
+  /** 그날 본 번호를 기록한 고르기가 있는지. false면 new는 '기록 전'(0이 아님). 예전 서버에는 없다. */
+  recorded?: boolean;
   pick_ids: number[];
   status: "done" | "running" | "queued" | "failed" | "none";
   message: string;

@@ -445,6 +445,7 @@ def submit_result(pick_id: int, data: ResultInput, session: Session = Depends(ge
         ids = daily.clean_ids(ids + picked)
         new, first_ever = daily.record_seen(session, pick.owner_id, ids)
         summary["new"], summary["seen_total"] = new, len(ids)
+        summary["seen_recorded"] = True  # 매일 소식: 이 고르기로 본 번호를 기록함(없으면 그날 '새로 올라온 수'는 기록 전)
         if first_ever:
             summary["baseline"] = True
     pick.status, pick.active_slot, pick.result = "done", None, summary

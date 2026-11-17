@@ -398,6 +398,8 @@ export default function TrialsPage() {
 
       {trials && !unsupported && (
         <>
+          {/* 탭 줄과 그 탭의 내용(작업 카드·도구 줄·목록·쪽 넘기기)을 한 패널로 이어 보인다 */}
+          <section className={styles.tabPanel} aria-label="체험단 목록">
           <div className="tabs" role="tablist" aria-label="체험단 보기">
             {TABS.map((t) => (
               <button
@@ -425,9 +427,13 @@ export default function TrialsPage() {
               missingOptions={missingOptions}
               onRunner={onAgentRunner}
               noProfile={noProfile}
+              checkSlot={
+                tab === "applied" ? (
+                  <TrialCheckPanel compact noProfile={noProfile} autoCheck={settings?.auto_check} onChanged={load} />
+                ) : undefined
+              }
             />
           )}
-          {tab === "applied" && <TrialCheckPanel noProfile={noProfile} autoCheck={settings?.auto_check} onChanged={load} />}
 
           {paged && shown.length > 0 && (
             <div className={styles.filterChips} role="group" aria-label="신청함 보기">
@@ -568,6 +574,7 @@ export default function TrialsPage() {
           )}
 
           <TrialPager page={page} pageCount={pageCount} total={ordered.length} label={`${tabName} 쪽 넘기기`} onPage={goPage} />
+          </section>
 
           {!noProfile && selected.size > 0 && (
             <div className="dock">

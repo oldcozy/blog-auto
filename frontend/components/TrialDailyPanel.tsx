@@ -22,8 +22,12 @@ const dayLabel = (date: string) => {
 
 const isActive = (day: TrialDailyDay | undefined) => day?.status === "queued" || day?.status === "running";
 
+/** 그날 새로 올라온 수를 셀 수 있는지(본 번호를 기록한 고르기가 있음). 예전 서버(recorded 없음)는 센 것으로 본다. */
+const isRecorded = (day: TrialDailyDay) => day.recorded !== false;
+
 function newText(day: TrialDailyDay) {
   if (day.baseline) return `기준(열려 있던 ${day.new}개)`;
+  if (!isRecorded(day)) return "기록 전";
   return `${day.new}개`;
 }
 
@@ -79,7 +83,14 @@ export function TrialDailyPanel({ onShowCandidates, refreshKey }: Props) {
 
   let line: string;
   if (active && today.pick_ids.length && !today.picked && !today.new) line = "오늘 소식을 모으는 중이에요(Aside가 고르는 중)";
-  else if (hasToday) line = today.baseline ? `오늘부터 기록 시작 · 열려 있던 ${today.new}개 · AI가 고른 ${today.picked}개` : `새로 올라온 ${today.new}개 · AI가 고른 ${today.picked}개`;
+  else if (hasToday) {
+    const scanned = typeof today.scanned === "number" ? ` · 목록 ${today.scanned}개 훑음` : "";
+    line = today.baseline
+      ? `오늘부터 기록 시작 · 열려 있던 ${today.new}개 · AI가 고른 ${today.picked}개`
+      : isRecorded(today)
+        ? `새로 올라온 ${today.new}개 · AI가 고른 ${today.picked}개${scanned}`
+        : `새로 올라온 수: 기록 전(다음 고르기부터 셈) · AI가 고른 ${today.picked}개${scanned}`;
+  }
   else line = "오늘 소식은 아직이에요";
 
   let next = "";
