@@ -1,33 +1,51 @@
 /*
- * 디자인 기준: 네이버 블로그 글쓰기/글 보기의 감각(흰 종이, 초록 강조, 얇은 구분선, 나눔고딕).
- * 휴대폰에서는 화면 폭 전체를 쓰는 흰 띠(.card)를 회색 바탕 위에 쌓고, 넓은 화면에서는 둥근 종이로 바꾼다.
- * 네이버 로고나 화면을 그대로 베끼지 않는다.
+ * 디자인 기준(2026-11-17 '써봄' 정체성): 따뜻한 종이 바탕, 먹색 글자, 써봄 남색 주 버튼, 얇은 구분선, 나눔고딕 본문 + 고운바탕 제목.
+ * 기능마다 포인트 색 하나(블로그 초록 · 카드뉴스 장미 · 체험단 먹)를 작은 곳(선택 탭 밑줄, 체크, 점, 요약 카드 띠)에만 쓴다.
+ * 포인트 색은 body[data-area]로 바뀐다(AppBar가 주소를 보고 정함). --green·--green-ink·--green-wash는 예전 이름 그대로 '지금 기능의 포인트 색'을 뜻한다.
+ * 블로그 본문 미리보기·카드뉴스 미리보기처럼 올릴 곳과 같아야 하는 화면은 이 색을 따르지 않는다.
+ * 휴대폰에서는 화면 폭 전체를 쓰는 흰 띠(.card)를 바탕 위에 쌓고, 넓은 화면에서는 둥근 종이로 바꾼다.
  */
 :root {
-  --canvas: #f2f3f5;
+  --canvas: #f5f3ee;
   --surface: #ffffff;
-  --text: #222222;
-  --muted: #6b6e73;
-  --faint: #8e9196;
-  --border: #e3e5e8;
-  --border-strong: #cfd2d7;
-  --green: #03c75a; /* 강조 막대, 체크, 선택 표시 */
-  --accent: #00a04a; /* 주 버튼 바탕 */
-  --accent-press: #008c40;
+  --text: #1d1c1a;
+  --muted: #6b675f;
+  --faint: #95918a;
+  --border: #e7e2d9;
+  --border-strong: #d2cbbf;
+  /* 써봄 주 색(주 버튼, 앱 표시) */
+  --brand: #2e3a5f;
+  --brand-press: #232d4b;
+  --brand-wash: #eceff6;
+  --accent: var(--brand); /* 주 버튼 바탕 */
+  --accent-press: var(--brand-press);
   --accent-text: #ffffff;
-  --green-ink: #00803a; /* 흰 바탕 위 초록 글자 */
-  --green-wash: #eaf8f0;
-  --danger: #d0312d;
-  --danger-wash: #fdeeee;
-  --warn-bg: #fff5d9;
-  --warn-text: #6e4a00;
-  --info-bg: #eef3fb;
-  --info-text: #1d4f91;
-  --ok-bg: #e5f6ec;
-  --ok-text: #0f6a37;
-  --shadow-dock: 0 -1px 0 var(--border), 0 -8px 24px rgba(20, 30, 25, 0.06);
-  --radius: 10px;
-  --radius-sm: 6px;
+  /* 기능별 포인트 색 */
+  --area-blog: #2a9d63;
+  --area-blog-ink: #1d7a4b;
+  --area-blog-wash: #e7f4ec;
+  --area-cards: #df5a78;
+  --area-cards-ink: #b83a58;
+  --area-cards-wash: #fcecf0;
+  --area-trials: #2b2a28;
+  --area-trials-ink: #2b2a28;
+  --area-trials-wash: #eeece8;
+  /* 지금 화면의 포인트 색(기본은 써봄 남색). 예전 이름 --green* 를 그대로 쓴다 */
+  --green: var(--brand); /* 강조 막대, 체크, 선택 표시 */
+  --green-ink: var(--brand);
+  --green-wash: var(--brand-wash);
+  --green-text: #ffffff; /* 포인트 색 바탕 위 글자 */
+  --danger: #c8372f;
+  --danger-wash: #fbeceb;
+  --warn-bg: #fbf1d8;
+  --warn-text: #6b4a05;
+  --info-bg: #edf1f8;
+  --info-text: #2c4a7e;
+  --ok-bg: #e6f3eb;
+  --ok-text: #1d6a41;
+  --shadow-dock: 0 -1px 0 var(--border), 0 -8px 24px rgba(40, 32, 20, 0.06);
+  --radius: 12px;
+  --radius-sm: 7px;
   --gutter: 16px;
   --font: "Nanum Gothic", "NanumGothic", "Apple SD Gothic Neo", "Malgun Gothic", system-ui, sans-serif;
   color-scheme: light;
@@ -35,30 +53,55 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --canvas: #111214;
-    --surface: #1b1c1f;
-    --text: #e9eaec;
-    --muted: #a5a8ad;
-    --faint: #85888e;
-    --border: #2c2e32;
-    --border-strong: #3c3f44;
-    --green: #2fd67a;
-    --accent: #03c75a;
-    --accent-press: #02b04f;
-    --accent-text: #05210f;
-    --green-ink: #4fdc8e;
-    --green-wash: #143222;
+    --canvas: #131312;
+    --surface: #1c1c1a;
+    --text: #ecebe7;
+    --muted: #a8a49c;
+    --faint: #85827b;
+    --border: #2e2d2a;
+    --border-strong: #3f3d39;
+    --brand: #a9b8e8;
+    --brand-press: #94a5dc;
+    --brand-wash: #1e2436;
+    --accent-text: #11162a;
+    --area-blog: #55c98e;
+    --area-blog-ink: #6fd6a1;
+    --area-blog-wash: #142a1e;
+    --area-cards: #f28aa1;
+    --area-cards-ink: #f59db0;
+    --area-cards-wash: #33181f;
+    --area-trials: #e2ded6;
+    --area-trials-ink: #e2ded6;
+    --area-trials-wash: #2a2926;
+    --green-text: #141412;
     --danger: #ff8a80;
     --danger-wash: #3a1d1c;
     --warn-bg: #3a2e10;
     --warn-text: #f3d48a;
-    --info-bg: #1a2a42;
-    --info-text: #a9c8f2;
-    --ok-bg: #153524;
+    --info-bg: #1a2338;
+    --info-text: #b4c6ee;
+    --ok-bg: #15301f;
     --ok-text: #9bdcb9;
     --shadow-dock: 0 -1px 0 var(--border), 0 -8px 24px rgba(0, 0, 0, 0.4);
     color-scheme: dark;
   }
+}
+
+/* 기능별 포인트 색 바꾸기(AppBar가 body에 data-area를 붙인다) */
+body[data-area="blog"] {
+  --green: var(--area-blog);
+  --green-ink: var(--area-blog-ink);
+  --green-wash: var(--area-blog-wash);
+}
+body[data-area="cards"] {
+  --green: var(--area-cards);
+  --green-ink: var(--area-cards-ink);
+  --green-wash: var(--area-cards-wash);
+}
+body[data-area="trials"] {
+  --green: var(--area-trials);
+  --green-ink: var(--area-trials-ink);
+  --green-wash: var(--area-trials-wash);
 }
 
 * {
@@ -375,10 +418,12 @@ select {
   padding: 20px 0 12px;
 }
 
+/* 화면 제목은 앱 이름과 같은 고운바탕(잡지 표제 느낌), 본문은 나눔고딕 */
 h1 {
-  font-size: 22px;
-  font-weight: 800;
-  letter-spacing: -0.02em;
+  font-family: var(--font-brand), var(--font);
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: 0;
   line-height: 1.35;
   margin: 0;
 }
@@ -1361,7 +1406,7 @@ details[open] > summary::after {
 .step-check input:checked + .mark {
   border-color: var(--green);
   background: var(--green);
-  color: #fff;
+  color: var(--green-text);
 }
 
 .step-check input:focus-visible + .mark {
@@ -1745,7 +1790,7 @@ details[open] > summary::after {
   border: 2px solid var(--border-strong);
   border-radius: 50%;
   background: var(--surface);
-  color: #fff;
+  color: var(--green-text);
   font-size: 14px;
   font-weight: 800;
 }
@@ -2251,7 +2296,7 @@ details[open] > summary::after {
   padding: 0 5px;
   border-radius: 999px;
   background: var(--green);
-  color: #fff;
+  color: var(--green-text);
   font-size: 12px;
   font-weight: 700;
   line-height: 20px;

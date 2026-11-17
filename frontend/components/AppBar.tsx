@@ -31,6 +31,19 @@ export function AppBar() {
   // 다른 화면으로 가면 메뉴를 닫는다
   useEffect(() => setMenuOpen(false), [pathname]);
 
+  // 기능별 포인트 색(globals.css의 body[data-area]): 블로그 · 카드뉴스 · 체험단, 그 밖(홈·계정)은 써봄 남색
+  useEffect(() => {
+    const area = pathname.startsWith("/collections")
+      ? "cards"
+      : pathname.startsWith("/trials")
+        ? "trials"
+        : pathname.startsWith("/blog") || pathname.startsWith("/posts") || pathname.startsWith("/style") || pathname.startsWith("/new")
+          ? "blog"
+          : "";
+    if (area) document.body.dataset.area = area;
+    else delete document.body.dataset.area;
+  }, [pathname]);
+
   useEffect(() => {
     if (!menuOpen) return;
     const close = (event: Event) => {
