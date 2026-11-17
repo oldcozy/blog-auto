@@ -183,7 +183,9 @@ def ensure_daily(session: Session) -> int:
             continue
         if not due_trials(session, user.id, current):
             continue  # 발표가 지난 신청이 없으면 Aside를 돌리지 않는다
+        # 24시간 간격(_daily_due)과 같은 시계로 기록한다
         session.add(models.TrialCheck(owner_id=user.id, status="queued", trigger="daily", active_slot=1,
+                                      created_at=current, updated_at=current,
                                       message="하루 한 번 자동 확인을 기다리는 중이에요", result={"mode": "incremental"}))
         try:
             session.commit()
@@ -244,7 +246,9 @@ def create_check(data: CreateInput | None = None, session: Session = Depends(get
         raise HTTPException(409, f"발표 완료된 신청이 없어요{tail}")
     if not online(session):
         raise HTTPException(503, "PC 실행기가 연결되지 않았어요. PC에서 실행기를 먼저 켜 주세요")
+    current = now()
     check = models.TrialCheck(owner_id=user.id, status="queued", trigger="manual", active_slot=1,
+                              created_at=current, updated_at=current,
                               message="PC 실행기에 전달하는 중이에요", result={"mode": mode})
     session.add(check)
     try:

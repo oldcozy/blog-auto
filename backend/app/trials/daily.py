@@ -102,6 +102,8 @@ def ensure_daily_pick(session: Session) -> int:
             continue
         session.add(models.TrialPick(owner_id=user.id, prompt=prompt[:2000], max_count=DAILY_MAX_COUNT, status="queued",
                                      trigger="daily", active_slot=1, result={},
+                                     # '오늘 이미 만들었나'(_made_daily_today)와 같은 시계로 기록한다
+                                     created_at=current, updated_at=current,
                                      message="하루 한 번 자동 고르기를 기다리는 중이에요"))
         try:
             session.commit()
