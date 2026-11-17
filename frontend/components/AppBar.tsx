@@ -62,7 +62,7 @@ export function AppBar() {
     return (
       <header className="appbar">
         <div className="appbar-inner">
-          <span className="brand">blog-auto</span>
+          <span className="brand">써봄</span>
         </div>
       </header>
     );
@@ -76,10 +76,10 @@ export function AppBar() {
   return (
     <header className="appbar">
       <div className="appbar-inner">
-        <Link href="/" className="brand" aria-label="blog-auto 처음 화면">
-          <span className="brand-full">blog-auto</span>
+        <Link href="/" className="brand" aria-label="써봄 처음 화면">
+          <span className="brand-full">써봄</span>
           <span className="brand-mark" aria-hidden="true">
-            b
+            써
           </span>
         </Link>
         <nav aria-label="주요 메뉴" className="appbar-nav">

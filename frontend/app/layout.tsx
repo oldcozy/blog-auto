@@ -6,8 +6,11 @@ import { AppBar } from "@/components/AppBar";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "blog-auto",
-  description: "사진과 메모로 블로그 글을 만들어 발행합니다",
+  // 앱 이름(2026-11-17 사용자 결정): 써봄 — 써 보고(체험단) 쓰고(블로그) 올린다(카드뉴스). 저장소·폴더 이름은 blog-auto 그대로
+  title: "써봄",
+  description: "체험단으로 써 보고, 블로그 후기를 쓰고, 카드뉴스로 올려요",
+  applicationName: "써봄",
+  appleWebApp: { title: "써봄" },
 };
 
 export const viewport: Viewport = {
