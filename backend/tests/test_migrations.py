@@ -617,3 +617,28 @@ def test_trial_daily_pick_migration_upgrades_and_downgrades(tmp_path: Path):
         config.attributes["connection"] = conn
         command.upgrade(config, "head")
     engine.dispose()
+
+
+def test_product_reviews_migration_upgrades_and_downgrades(tmp_path: Path):
+    """0025: 상품 후기·후기 사진·체형 정보 표. 되돌리면 지워지고 다른 표는 남는다."""
+    engine = create_engine(f"sqlite:///{tmp_path / 'reviews.db'}")
+    config = Config(str(ALEMBIC_INI))
+    config.attributes["from_app"] = True
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.upgrade(config, "0025")
+        conn.execute(text("INSERT INTO product_reviews (id, platform, product_name, created_at, updated_at) "
+                          "VALUES (1, 'coupang', '무선 이어폰', '2026-11-17', '2026-11-17')"))
+        conn.execute(text("INSERT INTO product_review_photos (review_id, position, filename) VALUES (1, 1, 'r/1.jpg')"))
+    with engine.connect() as conn:
+        row = conn.execute(text("SELECT status, kind, answers, draft FROM product_reviews")).one()
+        assert (row[0], row[1], row[3]) == ("draft", "purchase", "")
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.downgrade(config, "0024")
+    tables = set(inspect(engine).get_table_names())
+    assert not {"product_reviews", "product_review_photos", "review_settings"} & tables and "trials" in tables
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.upgrade(config, "head")
+    engine.dispose()

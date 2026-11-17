@@ -1,0 +1,37 @@
+# 작업: 상품 후기(쿠팡 먼저, 무신사 다음) (2026-11-17)
+
+## 사용자 결정
+- 상단 메뉴 **"후기"**(`/reviews`). 블로그(네이버 긴 글)와 따로, 쇼핑몰 상품평을 다룬다.
+- 흐름: 사용자가 **초안 + 사진**을 올림 → 앱이 **첨삭**(회사 Codex) → 사용자가 전/후를 보고 고친 뒤 **[이대로 등록]** → PC의 **Aside가 그 계정으로 쇼핑몰에 후기 등록**(사진 첨부 포함) → 등록 완료 확인 후 앱에 결과.
+- **쿠팡부터**(무신사는 당첨된 상품이 생기면). 쿠팡은 내가 산 물건 후기를 쌓아 체험단이 되는 구조라 `kind=purchase`가 기본, 나중에 쿠팡 체험단 상품은 `kind=trial`.
+- 쿠팡 **상품 링크**를 붙여넣어 상품을 지정할 수 있다. 서버는 쿠팡 페이지를 읽지 않는다(자동화 차단·원칙). 상품명은 사용자가 적거나 비워 두면 Aside가 등록할 때 화면에서 본 이름을 돌려주고 서버가 채운다.
+- 등록 전 확인은 필수(나중에 '확인 없이 바로 등록' 설정은 따로 결정).
+- 안전: 체험단 신청과 같은 원칙. 그 상품의 리뷰 작성 화면만, 결제·주소·다른 상품 금지, 로그인·보안 확인이면 멈춤, 한 번에 1건, 등록 완료 화면을 못 보면 `needs_review`로 두고 다시 누르지 않음(중복 등록 방지). AI는 사용자가 적은 경험 밖의 내용을 지어내지 않는다.
+
+## DB (메인, Alembic 0025, main에 있음)
+- `product_reviews`(`models.ProductReview`): owner_id, platform(`coupang`|`musinsa`), kind(`purchase`|`trial`), trial_id, product_url, product_name, option_text, purchased_at, rating(1~5), answers(JSON: 쇼핑몰 문항 답·빠른 체크, 형식은 기능 담당이 정함), draft(사용자 초안), polished(AI 첨삭), final_text(사용자가 확인한 등록용 글), title, status, error, claim_token, claimed_at, aside_session, post_detail, posted_at, created_at, updated_at.
+- status: `draft` → `polishing` → `polished`(확인 대기) → `approved`(등록 대기) → `posting` → `posted` / `failed` / `needs_review`.
+- `product_review_photos`(`models.ProductReviewPhoto`): review_id, position, filename(업로드 폴더 기준), original_name, width, height, blur_faces.
+- `review_settings`(`models.ReviewSettings`): 계정당 한 줄, height_cm, weight_kg, usual_size(선택).
+- DB를 더 바꿔야 하면 ask로 메인에.
+
+## 블로그 담당: 후기 API·첨삭·화면
+- 새 모듈 `backend/app/reviews.py`(라우터 `/api/reviews`, 메인이 main.py에 연결; 연결이 필요하면 보고). 계정 규칙: 자기 것만(남의 것 404).
+  - `GET /api/reviews?status=` 목록, `GET /{id}`, `POST`(multipart: platform, kind, product_url, product_name, option_text, purchased_at, rating, answers JSON, draft, photos[], trial_id), `PATCH /{id}`(posting·posted 중에는 막음), `DELETE /{id}`, 사진 GET(얼굴 가리기 규칙은 블로그 사진과 같게), 사진 추가·빼기·순서.
+  - `POST /{id}/polish` → status `polishing`, 워커가 첨삭 → `polished`(실패면 `failed`+error, 초안 유지).
+  - `POST /{id}/approve {final_text, title?}` → `approved`(등록 대기). `POST /{id}/cancel`(approved이고 아직 claim 전이면 polished로).
+  - `GET/PUT /api/reviews/settings`(체형 정보).
+- 첨삭(워커, `backend/app/ai/`): 입력은 초안·별점·answers·플랫폼·(무신사면) 체형 정보. 규칙: 사용자의 사실만 쓰고 새 경험·수치를 지어내지 않음, 맞춤법·문장 다듬기, 쇼핑몰 형식(쿠팡: 사용 기간·장단점·추천 대상, 사진 순서와 맞는 짧은 문단, 너무 길지 않게 / 무신사: 사이즈·착용감·색감, 체형 정보), kind=trial이면 무상 제공 문구. fake 제공자로 테스트.
+- 화면: `/reviews`(탭: 작성 중·확인 대기·등록 대기/중·등록 완료·실패, 공용 부품 `docs/ui-guide.md`), `/reviews/new`(플랫폼 선택 쿠팡 기본, 상품 링크, 상품명(선택), 옵션, 별점, 빠른 체크, 초안, 사진 1~10장, HEIC·줄이기는 블로그 업로드와 같은 방식), `/reviews/[id]`(첨삭 전/후 나란히, 고치기, [이대로 등록], 등록 상태·결과·Aside 메모). 머리에 공용 `SettingsLink`로 [후기 설정](체형) + `NewLink`로 [+ 새 후기].
+- 테스트: 계정 분리, 상태 전이(posting 중 수정 막음), 첨삭 워커(fake), 사진 처리.
+
+## 체험단 담당: 연결기 '후기 등록' 작업
+- 서버(`backend/app/trials/` 옆 새 파일 또는 reviews 쪽과 맞춰서, 이름은 협의 없이 `backend/app/review_agent.py` 권장): 연결기용 `/api/reviews/agent/claim`(토큰 인증, 주인 Aside 프로필 규칙 그대로, approved 가장 오래된 것 1건, 다른 Aside 작업 실행 중이면 안 줌) → `{review: {id, platform, product_url, product_name, option_text, rating, answers, final_text, title, photos: [{id, url}]}, claim_token, aside_profile}`, `/api/reviews/agent/{id}/photos/{photo_id}`(토큰 인증 내려받기), `/{id}/result {status: posted|blocked|not_found|unknown, evidence, product_name?, note}`, `/{id}/fail`. posted → posted_at, product_name 비었으면 채움 / blocked·not_found → failed / unknown → needs_review.
+- 연결기 작업 순서: 신청 → **후기 등록** → 고르기(수동 → 매일) → 결과 확인. 한 번에 하나.
+- 연결기(`scripts/trial_agent.py`): 사진을 `%LOCALAPPDATA%\blog-auto\trial-agent\review-<id>\`에 받아 절대 경로를 지시문에 넣고, 끝나면 폴더를 지운다. `aside exec --profile <주인 프로필>` 한 번(시간 제한 10분).
+- 지시문(쿠팡): 마이쿠팡의 리뷰 작성 가능 상품에서 상품명·옵션·(있으면) 상품 링크와 맞는 상품을 찾아 리뷰 쓰기 → 별점 → 문항은 answers에 있는 것만 고르고 없으면 건드리지 않음 → 본문에 final_text 그대로 → 제목 칸이 있으면 title → 사진 첨부는 **화면의 사진 추가 버튼과 파일 선택 창으로, 아래 경로의 파일만** → 등록 → 등록 완료 문구 확인 → JSON 한 줄. 금지: 결제·주소·다른 상품·다른 리뷰 수정/삭제, 로그인·보안 확인이면 멈춤(blocked), 맞는 상품이 없으면 not_found, 등록 결과를 확인 못 하면 unknown(다시 누르지 않음). NO_SANDBOX 규칙과 사진 파일 첨부가 부딪히지 않게 문구를 다듬는다(파일 선택 창 외의 파일 읽기·명령 실행 금지).
+- 화면 생김새 설명은 상수 `COUPANG_REVIEW_GUIDE` 한 곳에(사용자 캡처를 받으면 메인이 내용을 넘김).
+- 테스트: 가짜 aside로 claim·사진 내려받기·지시문 내용·결과 반영·폴더 정리·프로필 없음.
+
+## 나중(2단계)
+- 무신사 후기(체험단 선정결과 카드 [무신사 후기 쓰기] → `/reviews/new?trial=<id>`), 홈 요약·할 일, 쿠팡 체험단(kind=trial, 마감), '확인 없이 바로 등록' 설정.

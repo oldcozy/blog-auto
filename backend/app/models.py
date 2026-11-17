@@ -545,7 +545,91 @@ class TrialAgentConnection(Base):
 
 # 계정별 데이터가 든 테이블(owner_id). photos·post_versions·collection_items는 부모를 따라간다.
 # worker_state, trial_agent_connection은 전역이다.
+
+# ---------------------------------------------------------------- 상품 후기(쿠팡·무신사, docs/tasks/product-reviews.md)
+
+REVIEW_PLATFORMS = ("coupang", "musinsa")
+# 후기 상태: 작성(draft) → 첨삭 중(polishing) → 확인 대기(polished) → 등록 대기(approved) → 등록 중(posting)
+# → 등록 완료(posted) / 첨삭 실패·등록 실패(failed) / 확인 필요(needs_review: 등록됐는지 모름, 다시 누르지 않음)
+REVIEW_STATUSES = ("draft", "polishing", "polished", "approved", "posting", "posted", "failed", "needs_review")
+
+
+class ProductReview(Base):
+    """쇼핑몰 상품 후기 하나. 사용자가 초안·사진을 올리면 앱이 첨삭하고, 사용자가 확인하면 PC의 Aside가 그 계정으로 등록한다.
+
+    kind: purchase(내가 산 물건) / trial(체험단 상품, trial_id 연결). 등록 작업은 이 행의 status와 claim_* 칸으로 처리한다.
+    """
+
+    __tablename__ = "product_reviews"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    owner_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", name="fk_product_reviews_owner_id"), nullable=True, index=True
+    )
+    platform: Mapped[str] = mapped_column(String(20))
+    kind: Mapped[str] = mapped_column(String(20), default="purchase", server_default="purchase")
+    trial_id: Mapped[int | None] = mapped_column(
+        ForeignKey("trials.id", name="fk_product_reviews_trial_id", ondelete="SET NULL"), nullable=True
+    )
+    product_url: Mapped[str] = mapped_column(String(1000), default="", server_default="")
+    product_name: Mapped[str] = mapped_column(String(300), default="", server_default="")
+    option_text: Mapped[str] = mapped_column(String(300), default="", server_default="")
+    purchased_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    rating: Mapped[int | None] = mapped_column(nullable=True)  # 1~5
+    # 쇼핑몰 문항 답(사이즈 체감 등)과 빠른 체크. 형식은 기능 담당이 정한다
+    answers: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
+    draft: Mapped[str] = mapped_column(Text, default="", server_default="")  # 사용자가 쓴 초안
+    polished: Mapped[str] = mapped_column(Text, default="", server_default="")  # AI 첨삭 결과
+    final_text: Mapped[str] = mapped_column(Text, default="", server_default="")  # 사용자가 확인한 등록용 글
+    title: Mapped[str] = mapped_column(String(200), default="", server_default="")  # 제목 칸이 있는 쇼핑몰용
+    status: Mapped[str] = mapped_column(String(20), default="draft", server_default="draft", index=True)
+    error: Mapped[str] = mapped_column(Text, default="", server_default="")
+    # 등록 작업(연결기): 실행기 인증값과 결과. 인증값은 API 응답·로그에 넣지 않는다
+    claim_token: Mapped[str] = mapped_column(String(64), default="", server_default="")
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    aside_session: Mapped[str] = mapped_column(String(80), default="", server_default="")
+    post_detail: Mapped[str] = mapped_column(Text, default="", server_default="")  # 등록 확인 근거·Aside 메모 요약
+    posted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+    photos: Mapped[list["ProductReviewPhoto"]] = relationship(
+        back_populates="review", cascade="all, delete-orphan", order_by="ProductReviewPhoto.position"
+    )
+
+
+class ProductReviewPhoto(Base):
+    """후기 사진. 업로드와 같은 전처리(회전 보정·리사이즈·EXIF/GPS 제거)를 거친 파일."""
+
+    __tablename__ = "product_review_photos"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    review_id: Mapped[int] = mapped_column(
+        ForeignKey("product_reviews.id", name="fk_product_review_photos_review_id", ondelete="CASCADE"), index=True
+    )
+    position: Mapped[int]
+    filename: Mapped[str] = mapped_column(String(300))  # 업로드 폴더 기준 상대 경로
+    original_name: Mapped[str] = mapped_column(String(300), default="", server_default="")
+    width: Mapped[int] = mapped_column(default=0, server_default="0")
+    height: Mapped[int] = mapped_column(default=0, server_default="0")
+    blur_faces: Mapped[bool] = mapped_column(Boolean, default=False, server_default=sa_false())
+
+    review: Mapped[ProductReview] = relationship(back_populates="photos")
+
+
+class ReviewSettings(Base):
+    """계정마다 한 줄: 후기에 넣을 내 체형 정보(선택). 무신사 후기 등 사이즈 문항에 쓴다."""
+
+    __tablename__ = "review_settings"
+    __table_args__ = (UniqueConstraint("owner_id", name="uq_review_settings_owner_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    owner_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", name="fk_review_settings_owner_id"), nullable=True, index=True
+    )
+    height_cm: Mapped[int | None] = mapped_column(nullable=True)
+    weight_kg: Mapped[int | None] = mapped_column(nullable=True)
+    usual_size: Mapped[str] = mapped_column(String(200), default="", server_default="")
+
+
 OWNED_MODELS = (
     Post, StyleSample, ReferenceStyle, Collection, InstaBrand, Trial, TrialSettings, TrialPick, TrialExecution,
-    TrialCheck, TrialSeen,
+    TrialCheck, TrialSeen, ProductReview, ReviewSettings,
 )
