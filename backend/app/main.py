@@ -53,11 +53,15 @@ app.include_router(review_sync_router)
 app.include_router(reviews_router)
 
 
+# 로그인 잠금을 거치지 않는 PC 실행기 경로. 새 연결기 경로를 만들면 여기에도 더하고, 그 경로마다 authenticate_agent를 건다
+AGENT_PATHS = ("/api/trials/agent/", "/api/reviews/agent/")
+
+
 @app.middleware("http")
 async def password_lock(request: Request, call_next):
     path = request.url.path
-    # PC 실행기 경로는 세션 쿠키 대신 자체 Bearer 인증을 각 경로에서 강제한다.
-    if path.startswith("/api/trials/agent/"):
+    # PC 실행기 경로는 세션 쿠키 대신 자체 Bearer 인증을 각 경로에서 강제한다(체험단·후기 연결기 모두 authenticate_agent).
+    if path.startswith(AGENT_PATHS):
         return await call_next(request)
     if (path == "/api" or path.startswith("/api/")) and path not in {"/api/login", "/api/session", "/api/logout"}:
         # 계정 확인은 DB를 읽으므로 스레드에서 한다. 확인한 사용자 id는 라우트의 current_user가 쓴다

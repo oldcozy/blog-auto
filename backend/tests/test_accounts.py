@@ -191,6 +191,25 @@ def test_setup_required_when_no_users_and_password_set(monkeypatch):
         assert response.status_code == 503 and "app.users create" in response.json()["detail"]
 
 
+def test_agent_paths_skip_login_lock_but_need_token(monkeypatch):
+    """잠금이 켜져 있어도 PC 실행기 경로(체험단·후기)는 로그인 쿠키 대신 실행기 토큰으로 들어온다(2026-11-17 후기 연결기가 401로 멈춘 일)."""
+    from app.main import AGENT_PATHS
+
+    init_db()
+    _cleanup()
+    monkeypatch.setattr(get_settings(), "app_password", "잠금")
+    monkeypatch.setattr(get_settings(), "session_secret", "s" * 40)
+    monkeypatch.setattr(get_settings(), "trial_agent_token", "t" * 40)
+    with TestClient(app) as c:
+        assert c.get("/api/posts").status_code == 401  # 일반 경로는 잠김
+        for path in ("/api/trials/agent/heartbeat", "/api/reviews/agent/claim", "/api/reviews/agent/syncs/claim"):
+            assert path.startswith(AGENT_PATHS)
+            no_token = c.post(path, json={})
+            assert no_token.status_code in (401, 403) and no_token.json().get("detail") != "로그인이 필요합니다", path
+            with_token = c.post(path, headers={"Authorization": "Bearer " + "t" * 40}, json={"protocol_version": 2})
+            assert with_token.json().get("detail") != "로그인이 필요합니다", path
+
+
 def test_open_mode_uses_local_user():
     with TestClient(app) as c:
         data = c.get("/api/session").json()
