@@ -32,7 +32,7 @@ function newText(day: TrialDailyDay) {
 }
 
 type Props = {
-  /** [후보 보기]: AI 후보 탭으로 옮긴다. */
+  /** [AI Pick 보기]: AI Pick 탭으로 옮긴다. */
   onShowCandidates: () => void;
   /** 바뀌면 다시 읽는다(설정 저장, 고르기 끝남 등). */
   refreshKey?: unknown;
@@ -110,7 +110,7 @@ export function TrialDailyPanel({ onShowCandidates, refreshKey }: Props) {
         </p>
         {today.picked > 0 && (
           <button type="button" className="btn small" onClick={onShowCandidates}>
-            후보 보기
+            AI Pick 보기
           </button>
         )}
       </div>

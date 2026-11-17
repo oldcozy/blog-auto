@@ -566,10 +566,10 @@ export type TrialStatus =
   | "skipped";
 
 export const TRIAL_STATUS_LABEL: Record<TrialStatus, string> = {
-  new: "AI 후보",
-  planned: "AI 후보",
+  new: "AI Pick",
+  planned: "AI Pick",
   applying: "신청 진행·확인 중",
-  applied: "신청함",
+  applied: "신청완료",
   failed: "신청 실패",
   selected: "선정",
   not_selected: "미선정",

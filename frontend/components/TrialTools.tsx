@@ -67,7 +67,7 @@ export function TrialClearButton({ count, onCleared }: { count: number; onCleare
       {confirm && (
         <div className={`confirm ${styles.barWide}`} role="alert">
           <p>
-            신청 전 AI 후보 {count}개를 지울까요? 신청함·선정 이후 기록, 후보에서 뺀 것, 지금 신청 중인 상품은 남아요. 다시 고르면 같은
+            신청 전 AI Pick {count}개를 지울까요? 신청완료·선정결과 기록, 후보에서 뺀 것, 지금 신청 중인 상품은 남아요. 다시 고르면 같은
             상품이 다시 들어올 수 있어요.
           </p>
           <div className="actions">

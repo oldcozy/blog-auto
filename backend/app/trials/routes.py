@@ -234,7 +234,7 @@ def home_trials(session: Session = Depends(get_session), user: models.User = Dep
     new_today = today["new"] if (today.get("recorded") or today.get("baseline")) else None
     stats = [
         HomeStat(key="new_today", label="오늘 새로", value=new_today, href="/trials?tab=candidates"),
-        HomeStat(key="candidates", label="AI 후보", value=_count(session, user.id, models.TRIAL_NEW, models.TRIAL_PLANNED),
+        HomeStat(key="candidates", label="AI Pick", value=_count(session, user.id, models.TRIAL_NEW, models.TRIAL_PLANNED),
                  href="/trials?tab=candidates"),
         HomeStat(key="applied", label="발표 대기", value=_count(session, user.id, models.TRIAL_APPLIED),
                  href="/trials?tab=applied"),

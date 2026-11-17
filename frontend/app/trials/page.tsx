@@ -32,12 +32,12 @@ function tabOf(trial: Trial): TabId {
 }
 
 const TABS: { id: Exclude<TabId, "skipped">; label: string; empty: string }[] = [
-  { id: "candidates", label: "AI 후보", empty: "취향을 적고 Aside에게 고르게 해 보세요." },
-  { id: "applied", label: "신청함", empty: "아직 신청한 체험단이 없어요." },
+  { id: "candidates", label: "AI Pick", empty: "취향을 적고 Aside에게 고르게 해 보세요." },
+  { id: "applied", label: "신청완료", empty: "아직 신청한 체험단이 없어요." },
   {
     id: "after",
-    label: "선정 이후",
-    empty: "선정 결과가 나온 체험단이 없어요. 신청함 탭에서 결과 확인을 하거나 선정/미선정을 표시하면 여기로 와요.",
+    label: "선정결과",
+    empty: "선정 결과가 나온 체험단이 없어요. 신청완료 탭에서 결과 확인을 하거나 선정/미선정을 표시하면 여기로 와요.",
   },
 ];
 const SKIPPED_EMPTY = "후보에서 뺀 체험단이 없어요.";
@@ -103,7 +103,11 @@ function compareCandidates(order: CandidateOrder, a: Trial, b: Trial): number {
   return b.id - a.id;
 }
 
-/** 선정 이후 탭 순서: 받음(후기 마감 가까운 순, 날짜 모르면 그 뒤) → 선정(받기 전) → 글 씀 → 미선정. */
+/** 선정결과 탭 보기: 선정(선정·받음·글 씀) / 미선정. */
+type AfterFilter = "all" | "won" | "lost";
+const isWon = (t: Trial) => t.status !== "not_selected";
+
+/** 선정결과 탭 순서: 받음(후기 마감 가까운 순, 날짜 모르면 그 뒤) → 선정(받기 전) → 글 씀 → 미선정. */
 const AFTER_RANK: Partial<Record<TrialStatus, number>> = { received: 0, selected: 1, posted: 2, not_selected: 3 };
 
 function compareAfter(a: Trial, b: Trial): number {
@@ -132,6 +136,8 @@ export default function TrialsPage() {
   const pageCheckRef = useRef<HTMLInputElement>(null);
   const [appliedOrder, setAppliedOrder] = useState<AppliedOrder>("announce");
   const [appliedFilter, setAppliedFilter] = useState<AppliedFilter>("all");
+  // 선정결과 탭 보기(전체/선정/미선정). 기본 전체, 기억하지 않는다
+  const [afterFilter, setAfterFilter] = useState<AfterFilter>("all");
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [skipped, setSkipped] = useState<{ trial: Trial; previous: TrialStatus } | null>(null);
   const pendingSaves = useRef(new Set<Promise<unknown>>());
@@ -269,11 +275,16 @@ export default function TrialsPage() {
   const shown = list.filter((t) => tabOf(t) === tab);
   const emptyText = tab === "skipped" ? SKIPPED_EMPTY : (TABS.find((t) => t.id === tab)?.empty ?? "");
 
-  const paged = tab === "applied"; // 신청함: 보기(발표 남/전)·정렬
+  const paged = tab === "applied"; // 신청완료: 보기(발표 남/전)·정렬
   const announcedCount = paged ? shown.filter(isAnnounced).length : 0;
-  const viewed = !paged || appliedFilter === "all"
-    ? shown
-    : shown.filter((t) => (appliedFilter === "announced" ? isAnnounced(t) : !isAnnounced(t)));
+  const wonCount = tab === "after" ? shown.filter(isWon).length : 0;
+  const viewed = paged
+    ? appliedFilter === "all"
+      ? shown
+      : shown.filter((t) => (appliedFilter === "announced" ? isAnnounced(t) : !isAnnounced(t)))
+    : tab === "after" && afterFilter !== "all"
+      ? shown.filter((t) => isWon(t) === (afterFilter === "won"))
+      : shown;
   const filtered = viewed;
   const ordered = paged
     ? [...filtered].sort((a, b) => compareApplied(appliedOrder, a, b))
@@ -323,6 +334,11 @@ export default function TrialsPage() {
   useEffect(() => {
     if (pageCheckRef.current) pageCheckRef.current.indeterminate = pageSomeSelected;
   });
+
+  function changeAfterFilter(filter: AfterFilter) {
+    setAfterFilter(filter);
+    setPage(0);
+  }
 
   function goPage(next: number) {
     setPage(next);
@@ -438,7 +454,7 @@ export default function TrialsPage() {
           )}
 
           {paged && shown.length > 0 && (
-            <div className={styles.filterChips} role="group" aria-label="신청함 보기">
+            <div className={styles.filterChips} role="group" aria-label="신청완료 보기">
               {(
                 [
                   ["all", `전체 ${shown.length}`],
@@ -458,6 +474,27 @@ export default function TrialsPage() {
               ))}
             </div>
           )}
+          {tab === "after" && shown.length > 0 && (
+            <div className={styles.filterChips} role="group" aria-label="선정결과 보기">
+              {(
+                [
+                  ["all", `전체 ${shown.length}`],
+                  ["won", `선정 ${wonCount}`],
+                  ["lost", `미선정 ${shown.length - wonCount}`],
+                ] as [AfterFilter, string][]
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  className={styles.filterChip}
+                  aria-pressed={afterFilter === id}
+                  onClick={() => changeAfterFilter(id)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
           {paged && appliedFilter === "announced" && announcedCount > 0 && (
             <p className="hint">
               발표가 났는데 아직 결과를 반영하지 않은 체험단이에요. 위의 [결과 확인]을 누르면 Aside가 무신사 응모 내역을 읽어 선정/미선정으로
@@ -470,7 +507,7 @@ export default function TrialsPage() {
             <div className={styles.toolRow}>
               <strong className={styles.toolLeft}>후보에서 뺀 것 {counts.skipped}개</strong>
               <button type="button" className="btn small" onClick={() => choose("candidates")}>
-                ← AI 후보로
+                ← AI Pick으로
               </button>
             </div>
           ) : (
@@ -480,7 +517,7 @@ export default function TrialsPage() {
                   {tab === "candidates" && shown.length > 1 && (
                     <select
                       className={styles.orderSelect}
-                      aria-label="AI 후보 정렬"
+                      aria-label="AI Pick 정렬"
                       value={candidateOrder}
                       onChange={(e) => changeCandidateOrder(e.target.value as CandidateOrder)}
                     >
@@ -491,7 +528,7 @@ export default function TrialsPage() {
                   {paged && shown.length > 1 && (
                     <select
                       className={styles.orderSelect}
-                      aria-label="신청함 정렬"
+                      aria-label="신청완료 정렬"
                       value={appliedOrder}
                       onChange={(e) => changeOrder(e.target.value as AppliedOrder)}
                     >
@@ -514,7 +551,11 @@ export default function TrialsPage() {
           {ordered.length === 0 ? (
             <div className="post-list">
               <p className="empty" style={{ margin: 0 }}>
-                {shown.length > 0
+                {shown.length > 0 && tab === "after"
+                  ? afterFilter === "won"
+                    ? "선정된 체험단이 아직 없어요."
+                    : "미선정 체험단이 없어요."
+                  : shown.length > 0
                   ? appliedFilter === "announced"
                     ? "발표가 난 체험단이 없어요."
                     : "발표 전인 체험단이 없어요."

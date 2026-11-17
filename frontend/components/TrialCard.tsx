@@ -15,7 +15,7 @@ const BADGE: Record<TrialStatus, string> = {
   applied: "approved",
   failed: "failed",
   selected: "published",
-  not_selected: "",
+  not_selected: "failed",
   received: "published",
   posted: "published",
   skipped: "",
@@ -109,7 +109,7 @@ function LastResult({ trial }: { trial: Trial }) {
   return (
     <div className={`${styles.lastResult} ${ok ? styles.lastOk : styles.lastStop}`}>
       <p className={styles.lastHead}>
-        <strong>{ok ? "신청함" : "멈춤"}</strong> · {RESULT_LABEL[status] ?? status}
+        <strong>{ok ? "신청완료" : "멈춤"}</strong> · {RESULT_LABEL[status] ?? status}
         {at && <span className={styles.lastMeta}> · {at}</span>}
         {session && (
           <span className={styles.lastMeta} title={`Aside 세션 ${session}`}>

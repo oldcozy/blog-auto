@@ -236,7 +236,7 @@ def create_check(data: CreateInput | None = None, session: Session = Depends(get
     if not session.scalars(select(models.Trial.id).where(
         models.Trial.owner_id == user.id, models.Trial.status == models.TRIAL_APPLIED,
     )).first():
-        raise HTTPException(409, "신청함에 결과를 확인할 체험단이 없어요")
+        raise HTTPException(409, "신청완료 탭에 결과를 확인할 체험단이 없어요")
     if mode == "incremental" and not due_trials(session, user.id):
         # 대상이 없으면 Aside를 돌리지 않고 바로 알려 준다
         first = earliest_announce(session, user.id)

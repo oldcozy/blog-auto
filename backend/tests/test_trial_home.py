@@ -71,6 +71,7 @@ def test_empty_state(client):
     assert [s["key"] for s in body["stats"]] == ["new_today", "candidates", "applied", "selected"]
     assert stats(body) == {"new_today": None, "candidates": 0, "applied": 0, "selected": 0}
     assert {s["key"]: s["href"] for s in body["stats"]}["applied"] == "/trials?tab=applied"
+    assert [s["label"] for s in body["stats"]] == ["오늘 새로", "AI Pick", "발표 대기", "받기 전"]  # 탭 이름 AI Pick(2026-11-17)
     assert body["todos"] == [] and body["updated_at"]
 
 
