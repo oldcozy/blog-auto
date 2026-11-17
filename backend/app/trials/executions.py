@@ -396,7 +396,9 @@ def claim(session: Session = Depends(get_session)):
     # Aside 한 대: 이미 맡아 실행 중인 묶음이 있으면 주지 않는다. 대기 묶음은 먼저 만든 것부터
     other = aliased(models.TrialExecution)
     # 결과 확인 작업이 Aside를 쓰는 중이어도 기다린다(trial_checks)
-    busy = exists().where(other.status.in_(IN_AGENT)) | exists().where(models.TrialCheck.status == "running")
+    busy = (exists().where(other.status.in_(IN_AGENT)) | exists().where(models.TrialCheck.status == "running")
+            | exists().where(models.ProductReview.status == "posting")  # 상품 후기 등록·가져오기(app/review_agent.py)
+            | exists().where(models.ReviewSync.status == "running"))
     while True:
         if session.scalar(select(busy)):
             return {"execution": None}

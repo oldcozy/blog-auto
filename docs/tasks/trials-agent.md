@@ -212,3 +212,11 @@ Aside 실행 1회 = 상품 1개이므로 신청 직전 `check`는 `aside exec` �
 - 응모 내역 주소와 화면 설명은 `scripts/trial_agent.py`의 `MUSINSA_APPLIED_URL`, `CHECK_SCREEN_GUIDE` 두 상수만 고친다(아직 실제 화면 확인 전).
 - 반영: trial_id → 이벤트 id → 제목 일치 순으로 맞추고, `applied`인 것만 selected/not_selected로 바꾼다. 사용자가 이미 바꾼 상태는 건드리지 않는다.
 - 발표일(`announce_at`)은 신청·고르기 때 Aside가 상세 페이지에서 본 값을 저장한다(연도 없으면 다가오는 날짜, 한국 시간).
+
+## 상품 후기 등록·가져오기 (2026-11-17, 계약 docs/tasks/product-reviews.md)
+- 연결기 작업 순서(한 번에 하나): 신청 → **후기 등록** → **후기 가져오기** → 고르기(수동 → 매일) → 결과 확인. 서버도 같은 순서로 양보한다(후기 등록·가져오기 실행 중이면 신청·고르기·결과 확인을 주지 않음).
+- 서버 `backend/app/review_agent.py`: 연결기용 `router`(`/api/reviews/agent/*`)와 사용자용 `sync_router`(`/api/reviews/syncs*`). main.py에서 후기 사용자 라우터보다 먼저 붙인다.
+- 후기 등록: approved 쿠팡 후기 1건 → 사진을 `<state-dir>\review-<id>\`에 받아 절대 경로를 지시문에, 끝나면 폴더 삭제. `aside exec --profile <주인>` 10분. 가져온 상품(review_url 있음)은 그 리뷰 작성 화면으로 바로 간다. 등록 완료를 못 보거나 Aside가 실행된 뒤 실패하면 needs_review(다시 등록하지 않음), 20분 무응답도 needs_review.
+- 지시문의 샌드박스 규칙은 `NO_SANDBOX_REVIEW`: 명령·코드·localhost·파일 읽기/쓰기 금지, 예외는 [사진 첨부하기]가 연 파일 선택 창에서 받은 사진 경로를 고르는 것 하나.
+- 쿠팡 화면 설명은 `COUPANG_REVIEW_GUIDE` 한 곳(메인이 Aside로 확인한 구조).
+- 가져오기: 리뷰관리 '리뷰 쓸 수 있는 상품' 목록을 읽기만(클릭은 메뉴·탭·쪽 넘기기), key = 리뷰 작성 링크의 completedOrderVendorItemId. 서버는 이미 있는 key를 건너뛰고 새 상품만 todo 후기로 만든다. 15분 무응답은 실패(읽기만이라 다시 눌러도 됨).

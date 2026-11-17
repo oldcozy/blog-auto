@@ -43,6 +43,7 @@ router = APIRouter(prefix="/api/trials/checks", tags=["trial-checks"])
 agent_router = APIRouter(prefix="/api/trials/agent/checks", tags=["trial-agent"])
 
 ACTIVE = ("queued", "running")
+REVIEW_PLATFORMS = ("coupang",)  # app/review_agent.py PLATFORMS와 같게(순환 import 없이)
 RESULTS = ("selected", "not_selected", "pending", "unknown")
 RESULT_LABELS = {"selected": "당첨", "not_selected": "미당첨", "pending": "발표 전", "unknown": "확인 못 함"}
 MAX_TRIALS = 200  # claim 때 넘기는 신청함 체험단 수 상한(최근 신청 순)
@@ -306,6 +307,10 @@ def _busy(session: Session) -> bool:
         exists().where(models.TrialCheck.status == "running")
         | exists().where(models.TrialPick.status.in_(ACTIVE))
         | exists().where(models.TrialExecution.status.in_((*IN_AGENT, "queued")))
+        # 상품 후기 등록이 실행 중이거나 등록 대기(연결기가 맡을 수 있는 쇼핑몰)면 그것 먼저
+        | exists().where(models.ProductReview.status == "posting")
+        | exists().where(models.ReviewSync.status.in_(ACTIVE))
+        | exists().where(models.ProductReview.status == "approved", models.ProductReview.platform.in_(REVIEW_PLATFORMS))
     )))
 
 
