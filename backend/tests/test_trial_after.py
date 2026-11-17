@@ -580,7 +580,7 @@ def test_incremental_targets_only_announced_or_unknown_and_known_list(client):
     done = client.post(f"/api/trials/agent/checks/{check['id']}/result", headers=AUTH,
                        json={**owner, "items": items, "tab_counts": {"전체": 6, "신청": 4, "당첨": 2, "종료": 1}}).json()["check"]
     assert done["result"]["mode"] == "incremental" and done["result"]["targets"] == 3
-    assert done["message"].startswith("발표 지난 3개 확인 · 당첨 1 · 미당첨 1 · 아직 발표 전 1")
+    assert done["message"].startswith("발표 완료 3개 확인 · 당첨 1 · 미당첨 1 · 발표 대기 1")
     assert "무신사/앱 개수" in done["message"]
 
 
@@ -590,7 +590,7 @@ def test_incremental_with_no_targets_does_not_run(client):
     add_trial(1, announce_at=soon)
     add_trial(2, announce_at=soon + timedelta(days=3))
     response = client.post("/api/trials/checks")
-    assert response.status_code == 409 and "발표가 지난 신청이 없어요(가장 빠른 발표 11/24)" in response.json()["detail"]
+    assert response.status_code == 409 and "발표 완료된 신청이 없어요(가장 빠른 발표 11/24)" in response.json()["detail"]
     assert claim_check(client)[0] is None and _daily_count() == 0  # 자동 확인도 만들지 않는다
     # 전체 다시 맞추기는 대상과 상관없이 세 탭을 끝까지(신청함 전부를 넘김)
     full = client.post("/api/trials/checks", json={"mode": "full"})

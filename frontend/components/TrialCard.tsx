@@ -66,7 +66,7 @@ function announceLabel(trial: Trial): { text: string; tone: Tone } | null {
   const days = trial.announce_days_left !== undefined ? trial.announce_days_left : daysFromToday(trial.announce_at);
   const date = shortDate(trial.announce_at);
   if (days === null) return { text: `발표 ${date}`, tone: "" };
-  if (days < 0) return { text: "발표일 지남 · 결과 확인 전", tone: "soon" };
+  if (days < 0) return { text: "발표 완료 · 결과 확인 전", tone: "soon" };
   if (days === 0) return { text: `오늘 발표 (${date})`, tone: "today" };
   return { text: `발표 ${date} · D-${days}`, tone: "" };
 }
@@ -502,7 +502,7 @@ export function TrialCard({ trial, selectable, checked, onToggle, onChange, onRe
         )}
         {status === "applied" && (
           <div className={styles.rowActions}>
-            <button type="button" className="btn small soft" disabled={busy} onClick={() => setStatus("selected")}>
+            <button type="button" className="btn small primary" disabled={busy} onClick={() => setStatus("selected")}>
               선정됐어요
             </button>
             <button type="button" className="btn small" disabled={busy} onClick={() => setStatus("not_selected")}>
@@ -512,7 +512,7 @@ export function TrialCard({ trial, selectable, checked, onToggle, onChange, onRe
         )}
         {status === "selected" && (
           <div className={styles.rowActions}>
-            <button type="button" className="btn small soft" disabled={busy} onClick={() => setStatus("received")}>
+            <button type="button" className="btn small primary" disabled={busy} onClick={() => setStatus("received")}>
               받았어요
             </button>
             <span className={styles.actionHint}>오늘 받은 것으로 적혀요. 날짜는 나중에 고칠 수 있어요.</span>

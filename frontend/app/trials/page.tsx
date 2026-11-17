@@ -275,7 +275,7 @@ export default function TrialsPage() {
   const shown = list.filter((t) => tabOf(t) === tab);
   const emptyText = tab === "skipped" ? SKIPPED_EMPTY : (TABS.find((t) => t.id === tab)?.empty ?? "");
 
-  const paged = tab === "applied"; // 신청완료: 보기(발표 남/전)·정렬
+  const paged = tab === "applied"; // 신청완료: 보기(발표 완료/발표 대기)·정렬
   const announcedCount = paged ? shown.filter(isAnnounced).length : 0;
   const wonCount = tab === "after" ? shown.filter(isWon).length : 0;
   const viewed = paged
@@ -458,8 +458,8 @@ export default function TrialsPage() {
               {(
                 [
                   ["all", `전체 ${shown.length}`],
-                  ["announced", `발표 남 ${announcedCount}`],
-                  ["waiting", `발표 전 ${shown.length - announcedCount}`],
+                  ["announced", `발표 완료 ${announcedCount}`],
+                  ["waiting", `발표 대기 ${shown.length - announcedCount}`],
                 ] as [AppliedFilter, string][]
               ).map(([id, label]) => (
                 <button
@@ -497,7 +497,7 @@ export default function TrialsPage() {
           )}
           {paged && appliedFilter === "announced" && announcedCount > 0 && (
             <p className="hint">
-              발표가 났는데 아직 결과를 반영하지 않은 체험단이에요. 위의 [결과 확인]을 누르면 Aside가 무신사 응모 내역을 읽어 선정/미선정으로
+              발표 완료됐는데 아직 결과를 반영하지 않은 체험단이에요. 위의 [결과 확인]을 누르면 Aside가 무신사 응모 내역을 읽어 선정/미선정으로
               옮겨요.
             </p>
           )}
@@ -557,8 +557,8 @@ export default function TrialsPage() {
                     : "미선정 체험단이 없어요."
                   : shown.length > 0
                   ? appliedFilter === "announced"
-                    ? "발표가 난 체험단이 없어요."
-                    : "발표 전인 체험단이 없어요."
+                    ? "발표 완료된 체험단이 없어요."
+                    : "발표 대기 중인 체험단이 없어요."
                   : emptyText}
               </p>
             </div>

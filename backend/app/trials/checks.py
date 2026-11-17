@@ -241,7 +241,7 @@ def create_check(data: CreateInput | None = None, session: Session = Depends(get
         # 대상이 없으면 Aside를 돌리지 않고 바로 알려 준다
         first = earliest_announce(session, user.id)
         tail = f"(가장 빠른 발표 {_day_label(first)})" if first else ""
-        raise HTTPException(409, f"발표가 지난 신청이 없어요{tail}")
+        raise HTTPException(409, f"발표 완료된 신청이 없어요{tail}")
     if not online(session):
         raise HTTPException(503, "PC 실행기가 연결되지 않았어요. PC에서 실행기를 먼저 켜 주세요")
     check = models.TrialCheck(owner_id=user.id, status="queued", trigger="manual", active_slot=1,
@@ -509,8 +509,8 @@ def compare_line(musinsa: dict, app: dict) -> str:
 
 def summary_message(summary: dict, found: int, note: str) -> str:
     if summary.get("mode") == "incremental":
-        parts = [f"발표 지난 {summary.get('targets', 0)}개 확인", f"당첨 {summary['to_selected']}",
-                 f"미당첨 {summary['to_not_selected']}", f"아직 발표 전 {summary.get('still_pending', 0)}"]
+        parts = [f"발표 완료 {summary.get('targets', 0)}개 확인", f"당첨 {summary['to_selected']}",
+                 f"미당첨 {summary['to_not_selected']}", f"발표 대기 {summary.get('still_pending', 0)}"]
         labels = (("unknown", "확인 못 함"), ("unmatched", "못 맞춘 줄"), ("invalid", "형식이 틀린 줄"))
     else:
         parts = [f"응모 내역 {found}줄 확인", f"당첨 {summary['selected']}", f"미당첨 {summary['not_selected']}"]

@@ -269,7 +269,7 @@ def home_trials(session: Session = Depends(get_session), user: models.User = Dep
         models.Trial.announce_at.is_not(None),
     )) if (days_left(t.announce_at) or 0) <= 0]
     if announced:
-        todos.append(HomeTodo(key="trials-announced", title=f"발표 난 신청 {len(announced)}개 결과 확인",
+        todos.append(HomeTodo(key="trials-announced", title=f"발표 완료 {len(announced)}개 결과 확인",
                               detail="Aside가 무신사 응모 내역을 읽어 당첨·미당첨을 표시해요",
                               href="/trials?tab=applied", action="결과 확인", priority=12))
     todos.sort(key=lambda t: (t.priority, t.due_days if t.due_days is not None else 99))
