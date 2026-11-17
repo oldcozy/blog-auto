@@ -65,8 +65,12 @@ export default function Home() {
       router.replace("/collections/new");
       return;
     }
+    // 주소의 ?tab=(홈 요약 카드에서 들어옴)이 기억한 탭보다 먼저다
+    const isTab = (id: string | null): id is TabId => !!id && TABS.some((t) => t.id === id);
+    const fromUrl = new URLSearchParams(window.location.search).get("tab");
     const saved = readJson<TabId>(TAB_KEY);
-    if (saved && TABS.some((t) => t.id === saved)) setTab(saved);
+    if (isTab(fromUrl)) setTab(fromUrl);
+    else if (isTab(saved)) setTab(saved);
   }, [router]);
 
   useEffect(() => {
@@ -99,6 +103,12 @@ export default function Home() {
   function choose(id: TabId) {
     setTab(id);
     writeJson(TAB_KEY, id);
+    // 주소에 남은 ?tab=이 새로고침 때 고른 탭을 덮지 않게 지운다
+    const url = new URL(window.location.href);
+    if (url.searchParams.has("tab")) {
+      url.searchParams.delete("tab");
+      window.history.replaceState(null, "", url);
+    }
   }
 
   const current = TABS.find((t) => t.id === tab) ?? TABS[0];

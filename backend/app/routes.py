@@ -27,6 +27,9 @@ from app.schemas import (
     CollectionOut,
     CollectionRegenerateIn,
     CollectionUpdate,
+    HomeStat,
+    HomeSummary,
+    HomeTodo,
     InstaBrandIn,
     InstaBrandOut,
     MemoUpdate,
@@ -325,6 +328,62 @@ def list_posts(
     for post in posts:
         post.can_edit = post.owner_id == user.id
     return posts
+
+
+HOME_DRAFT_TODOS = 3  # 홈 '오늘 할 일'에 올릴 초안 확인 줄 수(최근 것부터)
+HOME_PUBLISHED_DAYS = 7
+
+
+def _home_post_name(post: models.Post) -> str:
+    return (post.store_name or post.place or post.title or "제목 없는 글").strip()
+
+
+def _aware(value: datetime) -> datetime:
+    # SQLite는 시간대 없는 값으로 돌려준다(저장은 UTC)
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
+@router.get("/home/blog", response_model=HomeSummary)
+def home_blog(session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> HomeSummary:
+    """홈 '한눈에 보기'의 블로그 카드(docs/tasks/home.md). 로그인한 사용자 자기 글만 센다."""
+    rows = session.execute(
+        select(models.Post.id, models.Post.status, models.Post.updated_at,
+               models.Post.store_name, models.Post.place, models.Post.title)
+        .where(models.Post.owner_id == user.id)
+        .order_by(models.Post.updated_at.desc(), models.Post.id.desc())
+    ).all()
+    now = datetime.now(timezone.utc)
+    since = now - timedelta(days=HOME_PUBLISHED_DAYS)
+
+    def count(*statuses: str) -> int:
+        return sum(1 for row in rows if row.status in statuses)
+
+    # 올린 날짜 칸이 따로 없어, 올림 완료 글의 마지막 변경 시각(올림 표시 시각)으로 센다
+    published_week = sum(
+        1 for row in rows if row.status == models.PUBLISHED and _aware(row.updated_at) >= since
+    )
+    stats = [
+        HomeStat(key="drafts", label="확인할 초안", value=count(models.DRAFT), href="/blog?tab=todo&scope=mine"),
+        HomeStat(key="approved", label="올릴 글", value=count(models.APPROVED), href="/blog?tab=todo&scope=mine"),
+        HomeStat(key="published_week", label="이번 주 올림", value=published_week,
+                 href="/blog?tab=published&scope=mine"),
+        HomeStat(key="working", label="쓰는 중", value=count(models.QUEUED, models.GENERATING),
+                 href="/blog?tab=working&scope=mine"),
+    ]
+
+    todos = [
+        HomeTodo(key=f"post-{row.id}", title=f"{_home_post_name(row)} 다시 쓰기", detail="초안을 만들지 못했어요",
+                 href=f"/posts/{row.id}", action="다시 쓰기", priority=15)
+        for row in rows if row.status == models.FAILED
+    ]
+    drafts = [row for row in rows if row.status == models.DRAFT][:HOME_DRAFT_TODOS]
+    todos += [
+        HomeTodo(key=f"post-{row.id}", title=f"{_home_post_name(row)} 초안 확인", detail="초안이 다 됐어요",
+                 href=f"/posts/{row.id}", action="확인하기", priority=20)
+        for row in drafts
+    ]
+    todos.sort(key=lambda todo: todo.priority)  # 같은 우선순위 안에서는 최근 것부터(정렬 안정)
+    return HomeSummary(stats=stats, todos=todos[:5], updated_at=now)
 
 
 @router.get("/posts/{post_id}", response_model=PostOut)
