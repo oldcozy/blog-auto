@@ -672,3 +672,28 @@ def test_review_sync_migration_upgrades_and_downgrades(tmp_path: Path):
         config.attributes["connection"] = conn
         command.upgrade(config, "head")
     engine.dispose()
+
+
+def test_0027_peer_reviews(tmp_path):
+    """0027: 다른 구매자 리뷰 칸. 기존 후기는 빈 목록, 되돌리면 칸이 지워진다."""
+    engine = create_engine(f"sqlite:///{tmp_path / 'peer.db'}")
+    config = Config(str(ALEMBIC_INI))
+    config.attributes["from_app"] = True
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.upgrade(config, "0026")
+        conn.execute(text("INSERT INTO users (id, username, display_name, password_hash, is_admin, disabled, created_at, updated_at) "
+                          "VALUES (1, 'a', 'A', '', 1, 0, '2026-11-17', '2026-11-17')"))
+        conn.execute(text("INSERT INTO product_reviews (id, owner_id, platform, created_at, updated_at) "
+                          "VALUES (1, 1, 'coupang', '2026-11-17', '2026-11-17')"))
+        command.upgrade(config, "0027")
+        row = conn.execute(text("SELECT peer_reviews, peer_reviews_at FROM product_reviews WHERE id = 1")).one()
+    assert row[0] == "[]" and row[1] is None
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.downgrade(config, "0026")
+    assert "peer_reviews" not in {c["name"] for c in inspect(engine).get_columns("product_reviews")}
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.upgrade(config, "head")
+    engine.dispose()

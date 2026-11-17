@@ -584,6 +584,9 @@ class ProductReview(Base):
     rating: Mapped[int | None] = mapped_column(nullable=True)  # 1~5
     # 쇼핑몰 문항 답(사이즈 체감 등)과 빠른 체크. 형식은 기능 담당이 정한다
     answers: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
+    # 그 상품의 다른 구매자 리뷰(Aside가 읽기만 함) [{"rating", "text", "option"}]. 첨삭이 말투·분량·자주 나오는 항목만 참고
+    peer_reviews: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")
+    peer_reviews_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     draft: Mapped[str] = mapped_column(Text, default="", server_default="")  # 사용자가 쓴 초안
     polished: Mapped[str] = mapped_column(Text, default="", server_default="")  # AI 첨삭 결과
     final_text: Mapped[str] = mapped_column(Text, default="", server_default="")  # 사용자가 확인한 등록용 글
