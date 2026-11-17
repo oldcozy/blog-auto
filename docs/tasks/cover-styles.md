@@ -69,3 +69,16 @@
 - 서버: `POST /api/posts/{id}/cover/with-photos`(multipart). `slots`는 칸 순서대로 `p<사진 id>`/`e<새 사진 번호>`(예 `p12,e0`), `extra` 파일들, `extra_blur`("0"/"1"). 새 사진은 업로드와 같은 전처리(`process_image`: 회전 보정, 긴 변 `MAX_IMAGE_PX`, 촬영 정보 제거, 25MB 상한)를 임시 폴더에서 하고, 얼굴 가리기는 `make_blurred`. 대표 이미지만 만들고 지운다.
 - **DB를 바꾸지 않는다.** 새 사진은 글 사진에 더하지 않고 저장도 하지 않는다. 다시 만들기 때 화면이 같은 파일을 다시 보낸다. 화면을 닫았다 다시 열면 새 사진은 다시 골라야 한다(대표 이미지 결과 cover.jpg는 남음).
 - 글 사진만 쓸 때는 예전 JSON 엔드포인트(`POST /api/posts/{id}/cover`)를 그대로 쓴다.
+
+## 꾸밈 위치 옮기기(2026-11-17 사용자 요청)
+미리보기 위에 꾸밈 영역(파란 점선)을 마우스·손가락으로 끌어 놓으면, 같은 스타일·같은 seed로 그 자리에 다시 그린다. 키보드는 화살표(Shift면 크게), 잠시 멈추면 다시 그림. DB 변경 없음(위치는 요청 값).
+- API: `POST /api/posts/{id}/cover`에 `position: {x, y}`(꾸밈 가운데의 0~1 비율, 범위 밖 422)·`anchor`(정해진 자리 이름, 못 쓰는 자리 422), `cover/with-photos`는 `position_x`·`position_y`·`anchor`. 응답에 `box`(실제로 그린 꾸밈 영역 [왼,위,오른,아래] 0~1), `move`, `anchor`. `GET /api/cover/styles`에 스타일별 `move`·`anchors`.
+- 화면 밖으로는 못 나간다: 서버가 꾸밈을 안쪽으로 밀어 넣는다(화면도 끌 때 같은 범위로 막음).
+
+| 옮기는 방법 | 스타일 | 동작 |
+|---|---|---|
+| free(자유) | memo, sticker, bubble, tape, retro, badge | 아무 데나. memo는 글씨 둘레만 어둡게 깔아 읽히게 |
+| band(위아래) | basic, basic-glass, basic-tint, basic-serif | 가로 띠라 높이만 바뀜 |
+| corner(모서리) | corner | 놓은 곳에서 가장 가까운 모서리에 붙음(안쪽 모서리만 둥글게). 가운데에 떠 있으면 '모서리 라벨'이 아니게 돼서 |
+| anchor(정해진 자리) | frame(아래/위), window(아래/위), sign(위/아래), vertical(오른쪽/왼쪽) | 끌기 대신 자리 버튼. 사진 칸과 글씨 칸이 화면을 나눠 쓰는 틀이라 |
+- [위치 초기화]: 같은 스타일·seed로 처음 자리. 다른 스타일로 다시 만들기·다시 섞기·새로 만들기는 위치를 처음 자리로 돌린다.

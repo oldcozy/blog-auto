@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 
-import { api, type CoverStyle, type Post } from "@/lib/api";
+import { api, type CoverMove, type CoverPosition, type CoverStyle, type Post } from "@/lib/api";
 import { shrinkPhotos } from "@/lib/photoPrep";
 import { canShareFiles, fetchAsFile, shareFiles } from "@/lib/share";
 
@@ -26,6 +26,17 @@ const postSlot = (photo: PostPhoto): Slot => ({
 
 let newKey = 0;
 
+/** 정해진 자리 이름(서버 ANCHORS) → 화면 글자 */
+const ANCHOR_LABEL: Record<string, string> = { top: "위", bottom: "아래", left: "왼쪽", right: "오른쪽" };
+
+/** 스타일마다 꾸밈을 옮기는 방법 안내 */
+const MOVE_HINT: Record<CoverMove, string> = {
+  free: "글씨 덩어리를 끌어서 옮길 수 있어요. 놓으면 그 자리로 다시 그려요.",
+  band: "가로 띠라 위아래로만 옮겨져요. 끌어서 놓으면 다시 그려요.",
+  corner: "모서리 라벨이라 놓은 곳에서 가장 가까운 모서리에 붙어요.",
+  anchor: "틀이 정해진 스타일이라 끌 수 없어요. 아래에서 자리를 골라 주세요.",
+};
+
 /** 꾸밈 스타일 묶음(서버의 group). 랜덤(묶음 없음)이 맨 위, 그다음 새 스타일 → 기본 띠 → 예전 꾸밈. */
 const STYLE_GROUPS: { group: string; title: string }[] = [
   { group: "", title: "" },
@@ -47,7 +58,16 @@ export function CoverMaker({ post, onDone }: { post: Post; onDone?: () => void }
   const [subtitle, setSubtitle] = useState("");
   const [styles, setStyles] = useState<CoverStyle[]>([]);
   const [style, setStyle] = useState("random");
-  const [made, setMade] = useState<{ url: string; style?: string; label?: string } | null>(null);
+  const [made, setMade] = useState<{
+    url: string;
+    style?: string;
+    label?: string;
+    seed?: number;
+    box?: [number, number, number, number] | null;
+    move?: CoverMove;
+    anchor?: string | null;
+    moved?: boolean; // 처음 자리에서 옮겼는지([위치 초기화] 보이기)
+  } | null>(null);
   const [savedVisible, setSavedVisible] = useState(true); // 예전에 만든 이미지가 있는지(없으면 img가 실패해 숨긴다)
   const [file, setFile] = useState<File | null>(null); // 공유 준비된 파일
   const [busy, setBusy] = useState(false);
@@ -144,13 +164,32 @@ export function CoverMaker({ post, onDone }: { post: Post; onDone?: () => void }
     }
   }
 
-  async function generate(options: { style: string; previous_style?: string }) {
+  /**
+   * 만들기. seed를 주지 않으면 새로 뽑는다(새 모양). 위치만 바꿀 때는 같은 스타일·seed에 position/anchor를 준다.
+   * 스타일을 바꾸거나 새로 만들면 위치는 처음 자리로 돌아간다(position 없이 보냄).
+   */
+  async function generate(options: {
+    style: string;
+    previous_style?: string;
+    seed?: number;
+    position?: CoverPosition | null;
+    anchor?: string | null;
+  }) {
     setBusy(true);
     setError("");
     setMessage("");
     setFile(null);
+    const seed = options.seed ?? newSeed();
     try {
-      const common = { title, subtitle, style: options.style, previous_style: options.previous_style, seed: newSeed() };
+      const common = {
+        title,
+        subtitle,
+        style: options.style,
+        previous_style: options.previous_style,
+        seed,
+        position: options.position ?? null,
+        anchor: options.anchor ?? null,
+      };
       const extras = slots.filter((slot): slot is Extract<Slot, { kind: "new" }> => slot.kind === "new");
       const result = extras.length
         ? await api.createCoverWithPhotos(post.id, {
@@ -165,13 +204,107 @@ export function CoverMaker({ post, onDone }: { post: Post; onDone?: () => void }
       // 같은 주소에 새 이미지가 덮어써지므로 브라우저가 예전 이미지를 쓰지 않게 주소를 바꾼다
       // (새 백엔드는 주소에 ?v=를 붙여 준다)
       const url = result.url.includes("?") ? result.url : `${result.url}?v=${Date.now()}`;
-      setMade({ url, style: result.style, label: result.style_label });
+      setMade({
+        url,
+        style: result.style,
+        label: result.style_label,
+        seed,
+        box: result.box ?? null,
+        move: result.move,
+        anchor: result.anchor ?? null,
+        moved: Boolean(options.position || options.anchor),
+      });
     } catch (e) {
       setError((e as Error).message);
     } finally {
       setBusy(false);
+      updateDrag(null);
     }
   }
+
+  /** 꾸밈 위치만 바꿔 다시 그린다(같은 스타일·같은 seed). */
+  function reposition(change: { position?: CoverPosition; anchor?: string } | null) {
+    if (!made?.style || made.seed === undefined) return;
+    generate({ style: made.style, seed: made.seed, position: change?.position, anchor: change?.anchor });
+  }
+
+  // ---- 미리보기 위 꾸밈 끌기(마우스·손가락 공용: Pointer Events) ----
+  const frame = useRef<HTMLDivElement>(null);
+  const dragFrom = useRef<{ x: number; y: number } | null>(null);
+  const [drag, setDrag] = useState<{ dx: number; dy: number } | null>(null);
+  const dragRef = useRef<{ dx: number; dy: number } | null>(null);
+  const nudgeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const canDrag = Boolean(made?.box && (made.move === "free" || made.move === "band" || made.move === "corner"));
+
+  function limit(dx: number, dy: number) {
+    const box = made?.box;
+    if (!box) return { dx: 0, dy: 0 };
+    // 꾸밈이 사진 밖(화면 밖)으로 나가지 않게, 띠는 위아래로만
+    const x = made?.move === "band" ? 0 : Math.min(Math.max(dx, -box[0]), 1 - box[2]);
+    const y = Math.min(Math.max(dy, -box[1]), 1 - box[3]);
+    return { dx: x, dy: y };
+  }
+
+  function updateDrag(next: { dx: number; dy: number } | null) {
+    dragRef.current = next;
+    setDrag(next);
+  }
+
+  function commitDrag() {
+    const box = made?.box;
+    const moved = dragRef.current;
+    if (!box || !moved || (Math.abs(moved.dx) < 0.01 && Math.abs(moved.dy) < 0.01)) {
+      updateDrag(null);
+      return;
+    }
+    const clamp = (v: number) => Math.min(1, Math.max(0, Math.round(v * 1000) / 1000));
+    reposition({ position: { x: clamp((box[0] + box[2]) / 2 + moved.dx), y: clamp((box[1] + box[3]) / 2 + moved.dy) } });
+  }
+
+  function onPointerDown(e: React.PointerEvent<HTMLDivElement>) {
+    if (busy || !canDrag) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    dragFrom.current = { x: e.clientX, y: e.clientY };
+    updateDrag({ dx: 0, dy: 0 });
+  }
+
+  function onPointerMove(e: React.PointerEvent<HTMLDivElement>) {
+    const from = dragFrom.current;
+    const rect = frame.current?.getBoundingClientRect();
+    if (!from || !rect) return;
+    updateDrag(limit((e.clientX - from.x) / rect.width, (e.clientY - from.y) / rect.height));
+  }
+
+  function onPointerUp() {
+    if (!dragFrom.current) return;
+    dragFrom.current = null;
+    commitDrag();
+  }
+
+  /** 키보드: 화살표로 조금씩 옮기고 잠시 멈추면 다시 그린다. */
+  function onKeyDown(e: React.KeyboardEvent<HTMLDivElement>) {
+    const step = e.shiftKey ? 0.1 : 0.03;
+    const keys: Record<string, [number, number]> = {
+      ArrowLeft: [-step, 0],
+      ArrowRight: [step, 0],
+      ArrowUp: [0, -step],
+      ArrowDown: [0, step],
+    };
+    const delta = keys[e.key];
+    if (!delta || busy) return;
+    e.preventDefault();
+    const current = dragRef.current ?? { dx: 0, dy: 0 };
+    updateDrag(limit(current.dx + delta[0], current.dy + delta[1]));
+    if (nudgeTimer.current) clearTimeout(nudgeTimer.current);
+    nudgeTimer.current = setTimeout(commitDrag, 700);
+  }
+
+  useEffect(
+    () => () => {
+      if (nudgeTimer.current) clearTimeout(nudgeTimer.current);
+    },
+    [],
+  );
 
   async function share() {
     if (!imageUrl) return;
@@ -200,19 +333,51 @@ export function CoverMaker({ post, onDone }: { post: Post; onDone?: () => void }
         <div>
           {imageUrl && (
             <figure style={{ margin: "8px 0 0" }}>
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                src={imageUrl}
-                alt="대표 이미지 미리보기"
-                width={900}
-                height={900}
-                style={{ display: "block", width: "100%", height: "auto", borderRadius: 6, background: "var(--canvas)" }}
-                onError={() => {
-                  if (!made) setSavedVisible(false);
-                }}
-              />
+              <div ref={frame} style={{ position: "relative" }}>
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={imageUrl}
+                  alt="대표 이미지 미리보기"
+                  width={900}
+                  height={900}
+                  style={{ display: "block", width: "100%", height: "auto", borderRadius: 6, background: "var(--canvas)" }}
+                  onError={() => {
+                    if (!made) setSavedVisible(false);
+                  }}
+                />
+                {canDrag && made?.box && (
+                  <div
+                    role="button"
+                    tabIndex={0}
+                    aria-label="꾸밈 위치. 끌거나 화살표 키로 옮겨요"
+                    aria-disabled={busy}
+                    onPointerDown={onPointerDown}
+                    onPointerMove={onPointerMove}
+                    onPointerUp={onPointerUp}
+                    onPointerCancel={() => {
+                      dragFrom.current = null;
+                      updateDrag(null);
+                    }}
+                    onKeyDown={onKeyDown}
+                    style={{
+                      position: "absolute",
+                      left: `${(made.box[0] + (drag?.dx ?? 0)) * 100}%`,
+                      top: `${(made.box[1] + (drag?.dy ?? 0)) * 100}%`,
+                      width: `${(made.box[2] - made.box[0]) * 100}%`,
+                      height: `${(made.box[3] - made.box[1]) * 100}%`,
+                      border: "2px dashed var(--accent)",
+                      borderRadius: 6,
+                      background: drag ? "rgba(255, 255, 255, 0.18)" : "transparent",
+                      cursor: busy ? "progress" : drag ? "grabbing" : "grab",
+                      touchAction: "none", // 손가락으로 끌 때 화면이 스크롤되지 않게
+                      opacity: busy ? 0.5 : 1,
+                    }}
+                  />
+                )}
+              </div>
               <figcaption className="muted small" style={{ marginTop: 6 }}>
                 {made ? (made.label ? `이번 스타일: ${made.label}` : "새로 만든 이미지") : "예전에 만든 이미지"}
+                {made?.move && <span style={{ display: "block" }}>{busy && made.box ? "옮긴 자리로 다시 그리는 중…" : MOVE_HINT[made.move]}</span>}
               </figcaption>
             </figure>
           )}
@@ -238,6 +403,31 @@ export function CoverMaker({ post, onDone }: { post: Post; onDone?: () => void }
             <p className="muted small" role="status">
               {message}
             </p>
+          )}
+
+          {made?.move === "anchor" && made.style && (
+            <div className="chips" role="radiogroup" aria-label="꾸밈 자리" style={{ marginTop: 8 }}>
+              {(styles.find((item) => item.id === made.style)?.anchors ?? []).map((anchor) => (
+                <button
+                  key={anchor}
+                  type="button"
+                  role="radio"
+                  className="chip"
+                  aria-checked={made.anchor === anchor}
+                  disabled={busy}
+                  onClick={() => made.anchor !== anchor && reposition({ anchor })}
+                >
+                  {ANCHOR_LABEL[anchor] ?? anchor}
+                </button>
+              ))}
+            </div>
+          )}
+          {made?.moved && (
+            <div className="actions">
+              <button type="button" className="btn small" disabled={busy} onClick={() => reposition(null)}>
+                위치 초기화
+              </button>
+            </div>
           )}
 
           {made && (

@@ -19,7 +19,9 @@ from app.cards import CardDeck, CardError, CardStore, render_cards, short_area
 from app.config import get_settings
 from app.cover import STYLE_GROUPS as COVER_STYLE_GROUPS
 from app.cover import STYLES as COVER_STYLES
-from app.cover import CoverError, CoverFontError, create_cover
+from app.cover import ANCHORS as COVER_ANCHORS
+from app.cover import MOVES as COVER_MOVES
+from app.cover import CoverError, CoverFontError, render_cover
 from app.db import check_db, get_session
 from app.images import FaceBlurError, InvalidImage, display_path, ensure_blurred, make_blurred, process_image
 from app.schemas import (
@@ -748,7 +750,18 @@ class CoverRequest(BaseModel):
     # 랜덤일 때 바로 앞에 쓴 스타일은 피한다
     previous_style: str = Field(default="", max_length=40)
     seed: int | None = None
+    # 꾸밈 위치(화면에서 끌어 놓은 곳): 꾸밈 가운데의 0~1 비율 좌표. 범위 밖이면 422, 화면 밖으로 넘치면 서버가 맞춘다
+    position: "CoverPosition | None" = None
+    # 틀이 정해진 스타일의 자리(GET /api/cover/styles의 anchors). 쓸 수 없는 자리면 422
+    anchor: str | None = Field(default=None, max_length=20)
 
+
+class CoverPosition(BaseModel):
+    x: float = Field(ge=0, le=1)
+    y: float = Field(ge=0, le=1)
+
+
+CoverRequest.model_rebuild()
 
 COVER_RANDOM = "random"
 
@@ -758,7 +771,11 @@ def cover_styles() -> list[dict]:
     """대표 이미지 꾸밈 스타일 목록. 맨 앞은 랜덤. group은 화면 묶음(new 새 스타일, basic 기본 띠, classic 예전 꾸밈)."""
     groups = {style_id: group for group, ids in COVER_STYLE_GROUPS.items() for style_id in ids}
     return [{"id": COVER_RANDOM, "label": "랜덤"}] + [
-        {"id": style_id, "label": label, "group": groups.get(style_id, "classic")}
+        {
+            "id": style_id, "label": label, "group": groups.get(style_id, "classic"),
+            # 꾸밈 옮기기: free 아무 데나 / band 위아래로만 / corner 가까운 모서리 / anchor 정해진 자리(anchors) 중에서
+            "move": COVER_MOVES[style_id], "anchors": list(COVER_ANCHORS.get(style_id, ())),
+        }
         for style_id, label in COVER_STYLES.items()
     ]
 
@@ -773,15 +790,17 @@ def _cover_title(post: models.Post, title: str) -> str:
 
 
 def _render_cover(post_id: int, paths: list[Path], title: str, subtitle: str, style: str,
-                  previous_style: str, seed: int | None) -> dict:
+                  previous_style: str, seed: int | None, position: tuple[float, float] | None = None,
+                  anchor: str | None = None) -> dict:
     """대표 이미지를 만들어 <글>/cover.jpg에 저장하고 화면에 줄 응답을 돌려준다."""
     context = {"job_id": post_id, "stage": "cover"}
     logger.info("대표 이미지 생성 시작", extra=context)
     try:
-        data, used_style = create_cover(
+        result = render_cover(
             paths, title, subtitle, settings.cover_font_path,
-            style=style, previous_style=previous_style, seed=seed,
+            style=style, previous_style=previous_style, seed=seed, position=position, anchor=anchor,
         )
+        data, used_style = result.data, result.style
     except CoverFontError as exc:
         logger.warning("대표 이미지 글꼴 설정 오류", extra=context)
         raise HTTPException(503, str(exc)) from exc
@@ -805,6 +824,10 @@ def _render_cover(post_id: int, paths: list[Path], title: str, subtitle: str, st
         "url": f"/api/posts/{post_id}/cover?v={path.stat().st_mtime_ns}",
         "style": used_style,
         "style_label": COVER_STYLES.get(used_style, used_style),
+        # 화면의 끌기 손잡이: 실제로 그린 꾸밈 영역(왼, 위, 오른, 아래 0~1 비율), 옮기는 방법, 쓴 자리
+        "box": list(result.box) if result.box else None,
+        "move": result.move,
+        "anchor": result.anchor,
     }
 
 
@@ -818,8 +841,9 @@ def make_cover(post_id: int, body: CoverRequest, session: Session = Depends(get_
     if len(set(ids)) != len(ids) or any(photo_id not in photos for photo_id in ids):
         raise HTTPException(422, "이 글의 사진만 중복 없이 선택해 주세요.")
     title = _cover_title(post, body.title)
+    position = (body.position.x, body.position.y) if body.position else None
     return _render_cover(post_id, [_photo_file(photos[i], session) for i in ids], title, body.subtitle,
-                         body.style, body.previous_style, body.seed)
+                         body.style, body.previous_style, body.seed, position, body.anchor)
 
 
 COVER_MAX_PHOTOS = 4
@@ -836,6 +860,9 @@ def make_cover_with_photos(
     style: str = Form("random", max_length=40),
     previous_style: str = Form("", max_length=40),
     seed: int | None = Form(None),
+    position_x: float | None = Form(None, ge=0, le=1),
+    position_y: float | None = Form(None, ge=0, le=1),
+    anchor: str | None = Form(None, max_length=20),
     session: Session = Depends(get_session), user: models.User = Depends(current_user),
 ) -> dict:
     """글 사진과 기기에서 새로 고른 사진(extra)을 섞어 대표 이미지를 만든다.
@@ -870,6 +897,9 @@ def make_cover_with_photos(
     if len(blur_flags) != len(extra) or any(flag.strip() not in ("0", "1") for flag in (extra_blur or [])):
         raise HTTPException(422, "새 사진의 얼굴 가리기 값이 사진 수와 맞지 않습니다.")
     cover_title = _cover_title(post, title)
+    if (position_x is None) != (position_y is None):
+        raise HTTPException(422, "꾸밈 위치는 x와 y를 함께 보내 주세요.")
+    position = (position_x, position_y) if position_x is not None else None
 
     with tempfile.TemporaryDirectory(prefix="cover-extra-") as folder:
         extra_paths: dict[int, Path] = {}
@@ -894,7 +924,7 @@ def make_cover_with_photos(
                 path = blurred
             extra_paths[index] = path
         paths = [_photo_file(photos[i], session) if kind == "p" else extra_paths[i] for kind, i in order]
-        return _render_cover(post_id, paths, cover_title, subtitle, style, previous_style, seed)
+        return _render_cover(post_id, paths, cover_title, subtitle, style, previous_style, seed, position, anchor)
 
 
 @router.get("/posts/{post_id}/cover")

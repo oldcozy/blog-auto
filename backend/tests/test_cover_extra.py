@@ -45,7 +45,7 @@ def post(client: TestClient) -> dict:
 def seen(monkeypatch):
     """create_cover가 받은 사진을 (크기, 촬영 정보 유무, 픽셀 하나)로 기록한다(임시 파일은 응답 뒤 지워지므로)."""
     calls: list[list[dict]] = []
-    real = routes.create_cover
+    real = routes.render_cover
 
     def spy(paths, *args, **kwargs):
         info = []
@@ -56,7 +56,7 @@ def seen(monkeypatch):
         calls.append(info)
         return real(paths, *args, **kwargs)
 
-    monkeypatch.setattr(routes, "create_cover", spy)
+    monkeypatch.setattr(routes, "render_cover", spy)
     return calls
 
 
