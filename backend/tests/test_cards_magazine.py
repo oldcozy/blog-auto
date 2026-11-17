@@ -50,16 +50,24 @@ def test_counts_with_and_without_menu_photos(photos, count, extras):
         assert not {"collage", "circles"} & set(ctx.plan)
 
 
-def test_plan_no_repeat_and_varies_by_seed(photos):
+def test_plan_same_within_deck_and_varies_by_seed(photos):
+    """다시 만들기(seed)마다 배치가 바뀌지만 한 묶음의 내용 장은 모두 같은 배치(1장보다 2장 번호가 갑자기 커지는 일 방지)."""
     stores = _deck(photos, 8).stores
     plans = set()
-    for seed in range(40):
+    for seed in range(60):
         plan = cards._mg_plan(stores, cards._Photos((0, 0, 0)), random.Random(seed))
-        assert all(a != b for a, b in zip(plan, plan[1:]))
+        assert len(plan) == 8 and len(set(plan)) == 1
         plans.add(tuple(plan))
-    assert len(plans) > 20
     used = {layout for plan in plans for layout in plan}
     assert used == set(cards.MAG_LAYOUTS)
+
+
+def test_menu_photo_layouts_only_when_every_store_has_them(photos):
+    stores = _deck(photos, 3).stores
+    stores[1].extra_photos = []
+    for seed in range(40):
+        plan = cards._mg_plan(stores, cards._Photos((0, 0, 0)), random.Random(seed))
+        assert not {"collage", "circles"} & set(plan)
 
 
 def test_seed_reproduces(photos):
@@ -141,7 +149,7 @@ def test_empty_handle_draws_nothing_in_corner(tmp_path):
     assert corners["@mine"][1] > 200
 
 
-def test_empty_issue_hides_issue(photos):
+def test_empty_issue_hides_issue(photos, monkeypatch):
     """회차가 비면 큰 회차 표지를 고르지 않고, 표지 머리줄에도 회차 자리가 없다."""
     for issue in ("", "봄 특집"):
         deck = _deck(photos, 3, issue=issue)
@@ -149,12 +157,13 @@ def test_empty_issue_hides_issue(photos):
                  for s in range(40)}
         assert "issue" not in kinds
     heights = {}
+    monkeypatch.setattr(cards, "_mg_pick_cover", lambda ctx: "bottom")  # 큰 회차 표지는 머리줄에 회차를 빼므로 고정
     for issue in ("", "7"):
         deck = _deck(photos, 1, issue=issue, kicker="", show_outro=False)
         _, _, ctx = cards._render(deck, "magazine", "", 1, "")
         box = next(b for page, b in ctx.boxes if page == 1)
         heights[issue] = box[3] - box[1]
-    assert heights["7"] - heights[""] == 76
+    assert heights["7"] - heights[""] == cards.TOKENS["magazine"]["num"] + 26  # 회차 줄 높이 + 간격
 
 
 def test_cover_and_outro_layouts_vary_by_seed(photos):
