@@ -776,7 +776,7 @@ export default function CollectionPage() {
               <>
                 <span className="label" id="card-style-label">
                   꾸밈 스타일
-                  <span className="hint">처음엔 내 문체 화면에서 정한 기본 스타일이 골라져 있어요. 랜덤이면 만들 때마다 다른 모양이 나와요. 스타일이 마음에 들면 아래 버튼으로 같은 스타일의 다른 버전을 볼 수 있어요.</span>
+                  <span className="hint">처음엔 <Link href="/collections/settings">카드뉴스 설정</Link>에서 정한 기본 스타일이 골라져 있어요. 랜덤이면 만들 때마다 다른 모양이 나와요. 스타일이 마음에 들면 아래 버튼으로 같은 스타일의 다른 버전을 볼 수 있어요.</span>
                 </span>
                 <div className="chips" role="radiogroup" aria-labelledby="card-style-label">
                   {styles.map((item) => (
@@ -878,7 +878,7 @@ export default function CollectionPage() {
                 </h3>
                 <label htmlFor="col-issue" style={{ marginTop: 12 }}>
                   회차 번호
-                  <span className="hint">카드에 Vol.처럼 찍혀요. 비우면 안 찍혀요. 새 카드뉴스는 내 문체 화면의 다음 회차 번호로 자동으로 붙어요</span>
+                  <span className="hint">카드에 Vol.처럼 찍혀요. 비우면 안 찍혀요. 새 카드뉴스는 <Link href="/collections/settings">카드뉴스 설정</Link>의 다음 회차 번호로 자동으로 붙어요</span>
                 </label>
                 <input
                   id="col-issue"
