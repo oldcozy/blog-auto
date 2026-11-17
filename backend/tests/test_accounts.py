@@ -349,7 +349,8 @@ def test_trials_are_fully_separate(trial_accounts):
     assert a.get("/api/trials/settings").json()["option_criteria"] == "M 사이즈, 블랙"
     assert a.put("/api/trials/settings", json={"apply_consent": True}).json()["option_criteria"] == "M 사이즈, 블랙"
     assert b.get("/api/trials/settings").json() == {"apply_consent": False, "delivery_request": "문 앞에 놔주세요",
-                                                   "option_criteria": "", "exclude_criteria": "", "auto_check": True}
+                                                   "option_criteria": "", "exclude_criteria": "", "auto_check": True,
+                                                   "auto_pick": True, "auto_pick_prompt": ""}
     assert b.post("/api/trials/clear").json()["deleted"] == 1
     assert a.get("/api/trials").json()[0]["id"] == mine
 
