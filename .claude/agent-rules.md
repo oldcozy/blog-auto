@@ -1,25 +1,34 @@
 # 모든 에이전트 공통 규칙
 
-- 작업 전에 `CLAUDE.md`를 읽는다. 대화와 보고는 한국어로 한다.
-- 자기 담당 파일만 고친다. 다른 영역의 파일을 고쳐야 하면 고치지 말고 보고에 "누구에게 무엇이 필요한지"를 적는다.
-- 커밋, 푸시, 브랜치 만들기는 하지 않는다. 조정 담당(메인 세션)이 확인 후 커밋한다.
-- 실행 중인 앱(http://localhost:3000, :8000)에 요청하지 않는다. 컨테이너를 재시작·재빌드하지 않는다. 실제 Codex(`codex exec`)를 부르지 않는다(회사 계정 사용량 차감).
-- 네이버에 자동화 브라우저로 접속하거나 로그인하지 않는다.
-- 다른 에이전트가 동시에 같은 폴더에서 일한다. 테스트가 남의 영역 때문에 깨지면 그 파일을 고치지 말고 잠시 뒤 다시 돌리거나 보고한다.
-- 사용자에게 보이는 문구는 쉬운 한국어로 쓴다.
+구성(2026-11-17 사용자 결정): **메인 세션 = 조정 + 공통 담당**, 그 아래 **기능별 에이전트 3개(블로그, 카드뉴스, 체험단)**. Orca에서 기능 에이전트는 메인 작업 폴더 아래의 고정 작업 폴더(worktree)에 하나씩 떠 있다.
 
-## 확인 명령 (Git Bash 기준, 저장소 루트에서)
+## 모두 지킬 것
+- 작업 전에 `CLAUDE.md`를 읽는다. 대화와 보고는 한국어로 한다. 사용자에게 보이는 문구는 쉬운 한국어로 쓴다.
+- **자기 기능 파일만 고친다.** 공통 파일(아래 "메인 담당")을 바꿔야 하면 고치지 말고 메인에 무엇이 왜 필요한지 보낸다(Orca 워커는 `ask`). 메인이 고쳐 `main`에 넣으면 받아서 이어 간다.
+- **자기 작업 폴더에서만** 일한다. `D:\dev\blog-auto`(메인 폴더, 실행 중인 앱이 연결됨)의 파일을 고치지 않는다.
+- 실행 중인 앱(http://localhost:3000, :8000)에 요청하지 않는다. 컨테이너·연결기를 재시작·재빌드하지 않는다(메인만 한다). 실제 Codex(`codex exec`)와 실제 Aside(`aside exec`)를 부르지 않는다(사용량·계정 위험).
+- 네이버에 자동화 브라우저로 접속하거나 로그인하지 않는다. 무신사·카카오 사이트를 직접 읽지 않는다. 탐지 회피 기능을 넣지 않는다.
+- **커밋은 자기 브랜치에만** 한다(작성자 oldcozy, 메시지 끝에 Co-Authored-By 줄). `main` 합치기와 푸시는 메인만 한다.
+- 일을 시작할 때 `git merge main`으로 최신 `main`을 받는다. 충돌이 자기 기능 파일이면 직접 풀고, 공통 파일이면 메인에 알린다.
+- **DB 스키마(모델·Alembic) 변경은 메인이 한다.** 필요한 칸·표를 메인에 보내면 메인이 리비전 번호를 정하고 `main`에 넣는다(두 에이전트가 같은 번호를 만들면 꼬인다).
+- 여러 기능이 같이 쓰는 파일(`backend/app/routes.py`, `backend/app/worker.py`, `frontend/lib/api.ts`)은 **자기 기능 부분만** 고친다. 다른 기능 부분이나 공용 함수는 메인에 요청한다.
 
-백엔드 테스트(일회용 컨테이너, SQLite + fake 제공자):
+## 담당 나누기
+| 담당 | 파일 |
+|---|---|
+| **메인(공통)** | `backend/app/models.py`, `backend/alembic/**`, `alembic.ini`, `auth.py`, `users.py`, `config.py`, `db.py`, `main.py`, `logging_config.py`, `worker_state.py`, `backend/tests/conftest.py`, `test_auth.py`, `test_accounts.py`, `test_migrations.py`, Docker·`.env.example`·requirements, `frontend/app/layout.tsx`, `globals.css`, `AppBar.tsx`, `proxy.ts`, `next.config.ts`, `frontend/lib/session.ts`·`storage.ts`, `app/login`·`account`·`admin`, `CLAUDE.md`, `docs/HANDOFF.md`, `.claude/**` |
+| **블로그** | `backend/app/ai/**`, `images.py`, `cover.py`, `references.py`, `routes.py`·`worker.py`의 글(posts)·문체·참고 블로그 부분, `frontend/app/page.tsx`·`new`·`posts`·`style`·`paste-test`, `BodyPreview.tsx`·`PublishSteps.tsx` 등 글 화면 컴포넌트, `lib/clipboard.ts`·`draftStore.ts`, 관련 테스트 |
+| **카드뉴스** | `backend/app/cards.py`, `insta_brand.py`, `routes.py`·`worker.py`의 모음(collections)·카드 부분, `frontend/app/collections/**`, `InstaSteps.tsx` 등 카드 화면 컴포넌트, `docs/tasks/insta-cards.md`, 관련 테스트 |
+| **체험단** | `backend/app/trials/**`, `scripts/trial_agent.py`·`run_trial_agent.ps1`·`install_trial_agent_task.ps1`, `frontend/app/trials/**`, `Trial*.tsx`·`Trials.module.css`, `docs/tasks/trials*.md`, 관련 테스트 |
 
-```
-MSYS_NO_PATHCONV=1 docker compose run --rm --no-deps -v "D:/dev/blog-auto/backend:/app" -v "D:/dev/blog-auto/scripts:/scripts" backend sh -c "pip install -q -r requirements-dev.txt >/dev/null 2>&1; python -m pytest -q"
-```
+`lib/api.ts`는 각자 자기 기능의 타입·함수 부분만. 어디에도 안 맞는 파일은 메인에 묻는다.
 
-프런트 타입 검사: `docker compose exec -T frontend npx tsc --noEmit`
+## 확인 명령 (자기 작업 폴더 루트에서)
+- 백엔드 테스트(회사 PC, 호스트 Python): `cd backend && D:\dev\blog-auto\backend\.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider`
+- 백엔드 테스트(집 PC, 호스트 Python 없음, Git Bash): `MSYS_NO_PATHCONV=1 docker compose run --rm --no-deps -v "<작업폴더>/backend:/app" -v "<작업폴더>/scripts:/scripts" backend sh -c "pip install -q -r requirements-dev.txt >/dev/null 2>&1; python -m pytest -q"`
+- 프런트 타입 검사: `frontend\node_modules`가 없으면 메인 폴더 것을 연결한다(PowerShell) `New-Item -ItemType Junction -Path frontend\node_modules -Target D:\dev\blog-auto\frontend\node_modules`, 그다음 `cd frontend && node node_modules\typescript\bin\tsc --noEmit -p .`. 작업 폴더를 지울 때는 이 연결부터 `cmd /c rmdir frontend\node_modules`로 끊는다(원본이 지워지지 않게).
 
 ## 보고 형식
-
-1. 바꾼 파일과 바꾼 이유(짧게)
+1. 바꾼 파일과 바꾼 이유(짧게), 커밋 해시
 2. 실행한 확인과 결과(실패가 있으면 그대로)
-3. 확인하지 못한 것, 다른 에이전트나 사용자에게 필요한 것
+3. 확인하지 못한 것, 메인이나 사용자에게 필요한 것(공통 파일 변경 요청 포함)
