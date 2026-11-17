@@ -28,8 +28,8 @@ const TABS: { id: TabId; label: string; statuses: PostStatus[] | null; empty: st
   { id: "all", label: "전체", statuses: null, empty: "" },
   { id: "todo", label: "할 일", statuses: ["draft", "approved"], empty: "확인하거나 올릴 글이 없어요." },
   { id: "working", label: "쓰는 중", statuses: ["queued", "generating"], empty: "AI가 쓰고 있는 글이 없어요." },
-  { id: "failed", label: "실패", statuses: ["failed"], empty: "실패한 글이 없어요." },
   { id: "published", label: "올림 완료", statuses: ["published"], empty: "아직 네이버에 올린 글이 없어요." },
+  { id: "failed", label: "실패", statuses: ["failed"], empty: "실패한 글이 없어요." },
 ];
 
 /** 목록에서 제목 아래 두 줄에 보일 글. 상태에 따라 본문 앞부분, 진행 상황, 오류를 보여준다. */
@@ -56,7 +56,6 @@ export default function Home() {
   const [worker, setWorker] = useState<WorkerStatus | null>(null);
   const [tab, setTab] = useState<TabId>("all");
   const [scope, chooseScope] = useScope(SCOPE_KEY);
-  const others = scope === "others";
 
   useEffect(() => {
     // 예전 주소(/?pick=1, 글 고르기 모드)는 새 카드뉴스 화면으로 보낸다
@@ -108,25 +107,19 @@ export default function Home() {
   return (
     <main>
       <div className="page-head">
-        <h1>내 글</h1>
+        <h1>블로그</h1>
         <p className="page-lead">
-          {others
-            ? "다른 사람이 쓴 글이에요. 열어서 보거나 복사만 할 수 있어요."
+          {scope === "all"
+            ? "모든 사람의 글이에요. 다른 사람 글은 이름이 붙고, 열어서 보거나 복사만 할 수 있어요."
             : "사진과 메모로 AI가 쓴 블로그 초안을 다듬고 네이버에 올려요."}
         </p>
       </div>
-      <ScopeSwitch scope={scope} onChange={chooseScope} labels={["내 글", "다른 사람 글"]} />
-      {!others && <WorkerNotice worker={worker} />}
+      <ScopeSwitch scope={scope} onChange={chooseScope} labels={["전체", "내 글"]} />
+      <WorkerNotice worker={worker} />
       {error && <p className="notice error">{error} 다시 연결하는 중…</p>}
       {!error && posts === null && <p className="muted">불러오는 중…</p>}
 
-      {others && posts?.length === 0 && (
-        <div className="card empty">
-          <p>다른 사람이 쓴 글이 아직 없어요.</p>
-        </div>
-      )}
-
-      {!others && posts?.length === 0 && (
+      {posts?.length === 0 && (
         <div className="card empty">
           <p>
             아직 글이 없어요.
@@ -172,7 +165,7 @@ export default function Home() {
                       <div className="excerpt">{excerpt(post)}</div>
                       <div className="meta">
                         <span className={`badge ${post.status}`}>{STATUS_LABEL[post.status]}</span>
-                        {others && post.owner && <span className="owner-tag">{post.owner.display_name}</span>}
+                        {post.can_edit === false && post.owner && <span className="owner-tag">{post.owner.display_name}</span>}
                         <span>{dateLabel(post.created_at)}</span>
                         <span>사진 {post.photos.length}장</span>
                       </div>

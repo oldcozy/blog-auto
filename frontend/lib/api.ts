@@ -40,10 +40,10 @@ export type Reference = {
 /** 글·카드뉴스 주인. 다른 사람 것을 볼 때 이름을 보여 준다. */
 export type Owner = { id: number; display_name: string };
 
-/** 목록 범위: 내 것(기본) / 다른 사람 것(보기만). */
-export type Scope = "mine" | "others";
+/** 목록 범위: 전체(다른 사람 것은 보기만) / 내 것. others(다른 사람 것만)는 서버가 아직 받지만 화면에서는 쓰지 않는다. */
+export type Scope = "all" | "mine" | "others";
 
-const scopeQuery = (scope?: Scope) => (scope === "others" ? "?scope=others" : "");
+const scopeQuery = (scope?: Scope) => (scope && scope !== "mine" ? `?scope=${scope}` : "");
 
 export type Post = {
   id: number;

@@ -351,7 +351,7 @@ export default function PostPage() {
 
   return (
     <main>
-      <Link href={readOnly ? "/?scope=others" : "/"} className="back">
+      <Link href="/" className="back">
         {readOnly ? "다른 사람 글" : "내 글"}
       </Link>
       <div className="status-strip">

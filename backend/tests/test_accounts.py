@@ -237,7 +237,12 @@ def test_posts_are_split_and_others_are_read_only(accounts):
     others = b.get("/api/posts?scope=others").json()
     assert [p["id"] for p in others] == [post["id"]]
     assert others[0]["can_edit"] is False and others[0]["owner"]["display_name"] == "앨리스"
-    assert b.get("/api/posts?scope=all").status_code == 422
+    # 전체: 내 글과 다른 사람 글을 함께(남의 글은 can_edit False)
+    mine_b = _post(b)
+    all_b = {p["id"]: p["can_edit"] for p in b.get("/api/posts?scope=all").json()}
+    assert all_b == {post["id"]: False, mine_b["id"]: True}
+    assert b.get("/api/posts?scope=everyone").status_code == 422
+    assert b.delete(f"/api/posts/{mine_b['id']}").status_code == 204
     seen = b.get(f"/api/posts/{post['id']}").json()
     assert seen["can_edit"] is False and seen["body"] == post["body"]
     assert b.get(f"/api/posts/{post['id']}/versions").status_code == 200
@@ -276,6 +281,7 @@ def test_collections_only_take_own_posts_and_others_read_only(accounts):
     assert b.get("/api/collections").json() == []
     others = b.get("/api/collections?scope=others").json()
     assert [c["id"] for c in others] == [collection["id"]] and others[0]["can_edit"] is False
+    assert [c["id"] for c in b.get("/api/collections?scope=all").json()] == [collection["id"]]
     assert b.get(f"/api/collections/{collection['id']}").json()["can_edit"] is False
     for method, path in (("patch", ""), ("post", "/regenerate"), ("post", "/cancel"), ("post", "/publish"),
                          ("post", "/render"), ("delete", "")):

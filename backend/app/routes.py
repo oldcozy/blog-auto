@@ -8,7 +8,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, select, true, update
 from sqlalchemy.orm import Session, selectinload
 from pydantic import BaseModel, Field
 
@@ -80,7 +80,9 @@ def _get_post(post_id: int, session: Session, user: models.User, *, lock: bool =
 
 
 def _scope_filter(model, scope: str, user: models.User):
-    """목록 나누기: mine = 내 것, others = 다른 사람 것(주인 없는 옛 행 포함)."""
+    """목록 나누기: all = 모두(다른 사람 것은 보기만), mine = 내 것, others = 다른 사람 것(주인 없는 옛 행 포함)."""
+    if scope == "all":
+        return true()
     if scope == "others":
         return (model.owner_id != user.id) | model.owner_id.is_(None)
     return model.owner_id == user.id
@@ -308,10 +310,10 @@ def create_post(
 
 @router.get("/posts", response_model=list[PostOut])
 def list_posts(
-    scope: Literal["mine", "others"] = "mine",
+    scope: Literal["all", "mine", "others"] = "mine",
     session: Session = Depends(get_session), user: models.User = Depends(current_user),
 ) -> list[models.Post]:
-    """글 목록. scope=mine(기본) 내 글, others 다른 사람 글(보기만, 응답의 owner·can_edit 참고)."""
+    """글 목록. scope=mine(기본) 내 글, all 모든 글, others 다른 사람 글(남의 글은 보기만, 응답의 owner·can_edit 참고)."""
     # 사진·작성자를 글마다 따로 불러오지 않도록 한 번에 읽는다(N+1 방지)
     query = (
         select(models.Post)
@@ -839,10 +841,10 @@ def create_collection(data: CollectionCreate, session: Session = Depends(get_ses
 
 @router.get("/collections", response_model=list[CollectionOut])
 def list_collections(
-    scope: Literal["mine", "others"] = "mine",
+    scope: Literal["all", "mine", "others"] = "mine",
     session: Session = Depends(get_session), user: models.User = Depends(current_user),
 ) -> list[CollectionOut]:
-    """카드뉴스 목록. scope=mine(기본) 내 것, others 다른 사람 것(보기만)."""
+    """카드뉴스 목록. scope=mine(기본) 내 것, all 모두, others 다른 사람 것(남의 것은 보기만)."""
     query = (
         _collection_query().options(selectinload(models.Collection.owner))
         .where(_scope_filter(models.Collection, scope, user)).order_by(models.Collection.id.desc())

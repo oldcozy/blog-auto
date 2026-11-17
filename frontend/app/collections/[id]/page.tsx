@@ -612,7 +612,7 @@ export default function CollectionPage() {
 
   return (
     <main>
-      <Link href={readOnly ? "/collections?scope=others" : "/collections"} className="back">
+      <Link href="/collections" className="back">
         {readOnly ? "다른 사람 카드뉴스" : "카드뉴스"}
       </Link>
       <div className="status-strip">
