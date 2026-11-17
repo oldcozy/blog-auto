@@ -9,12 +9,14 @@ import { WorkerNotice } from "@/components/WorkerNotice";
 import {
   api,
   isNotFound,
+  isReviewVanished,
   isReviewWorking,
   isSyncActive,
   REVIEW_BADGE,
   REVIEW_PLATFORM_LABEL,
   REVIEW_STATUS_LABEL,
   reviewApi,
+  reviewDeadline,
   type Review,
   type ReviewStatus,
   type ReviewSyncState,
@@ -28,15 +30,29 @@ import styles from "./Reviews.module.css";
 const REFRESH_MS = 4000;
 const TAB_KEY = "blog-auto:reviews-tab";
 
-type TabId = "todo" | "writing" | "check" | "posting" | "posted" | "failed";
+type TabId = "todo" | "writing" | "check" | "posting" | "posted" | "failed" | "expired";
 
-const TABS: { id: TabId; label: string; statuses: ReviewStatus[]; empty: string }[] = [
-  { id: "todo", label: "작성할 상품", statuses: ["todo"], empty: "작성할 상품이 없어요. [쿠팡에서 가져오기]로 리뷰 쓸 수 있는 상품을 불러와요." },
-  { id: "writing", label: "작성 중", statuses: ["draft", "polishing"], empty: "작성 중인 후기가 없어요." },
-  { id: "check", label: "확인 대기", statuses: ["polished"], empty: "첨삭이 끝나 확인을 기다리는 후기가 없어요." },
-  { id: "posting", label: "등록 대기·중", statuses: ["approved", "posting"], empty: "등록을 기다리는 후기가 없어요." },
-  { id: "posted", label: "등록 완료", statuses: ["posted"], empty: "아직 등록한 후기가 없어요." },
-  { id: "failed", label: "실패", statuses: ["failed", "needs_review"], empty: "실패하거나 확인이 필요한 후기가 없어요." },
+const inStatus = (...statuses: ReviewStatus[]) => (r: Review) => statuses.includes(r.status);
+
+/** 탭. 쿠팡 목록에서 사라진 후기(실패 처리됨)는 '실패'가 아니라 '기간 지남'에 모은다. */
+const TABS: { id: TabId; label: string; match: (r: Review) => boolean; empty: string }[] = [
+  { id: "todo", label: "작성할 상품", match: inStatus("todo"), empty: "작성할 상품이 없어요. [쿠팡에서 가져오기]로 리뷰 쓸 수 있는 상품을 불러와요." },
+  { id: "writing", label: "작성 중", match: inStatus("draft", "polishing"), empty: "작성 중인 후기가 없어요." },
+  { id: "check", label: "확인 대기", match: inStatus("polished"), empty: "첨삭이 끝나 확인을 기다리는 후기가 없어요." },
+  { id: "posting", label: "등록 대기·중", match: inStatus("approved", "posting"), empty: "등록을 기다리는 후기가 없어요." },
+  { id: "posted", label: "등록 완료", match: inStatus("posted"), empty: "아직 등록한 후기가 없어요." },
+  {
+    id: "failed",
+    label: "실패",
+    match: (r) => (r.status === "failed" && !isReviewVanished(r)) || r.status === "needs_review",
+    empty: "실패하거나 확인이 필요한 후기가 없어요.",
+  },
+  {
+    id: "expired",
+    label: "기간 지남",
+    match: isReviewVanished,
+    empty: "작성 기간이 지난 상품이 없어요. 쿠팡 목록에서 사라진 상품이 여기에 모여요(다시 나타나면 '작성할 상품'으로 돌아가요).",
+  },
 ];
 
 const dateLabel = (iso: string) => new Date(iso).toLocaleDateString("ko-KR", { month: "long", day: "numeric" });
@@ -48,6 +64,8 @@ function excerpt(review: Review): string {
     case "polishing":
       return review.error ? `잠시 멈춤: ${review.error}` : "AI가 문장을 다듬고 있어요.";
     case "failed":
+      if (isReviewVanished(review)) return "쿠팡 목록에서 사라졌어요. 작성 기간이 지났거나 이미 썼어요. 필요 없으면 지워요.";
+      return review.error || review.post_detail || "확인이 필요해요.";
     case "needs_review":
       return review.error || review.post_detail || "확인이 필요해요.";
     case "approved":
@@ -61,12 +79,10 @@ function syncText(state: ReviewSyncState): { text: string; tone: "" | "warn" | "
   const sync = state.sync;
   if (sync?.status === "queued") return { text: "가져오기를 기다리는 중이에요. PC 연결기가 곧 시작해요.", tone: "" };
   if (sync?.status === "running") return { text: "쿠팡 리뷰관리에서 리뷰 쓸 수 있는 상품을 읽는 중이에요.", tone: "" };
-  if (sync?.status === "failed") return { text: `가져오지 못했어요. ${sync.message}`.trim(), tone: "error" };
-  if (sync?.status === "cancelled") return { text: "가져오기를 취소했어요.", tone: "" };
-  if (sync?.status === "done") {
-    const skipped = Math.max(0, sync.found - sync.added);
-    return { text: `새 상품 ${sync.added}개 가져옴 · 이미 있음 ${skipped}개${sync.message ? ` · ${sync.message}` : ""}`, tone: "ok" };
-  }
+  // 끝난 작업은 서버가 만든 요약(가져온 수·이미 있음·사라진 상품·실패 이유)을 그대로 보여 준다
+  if (sync?.status === "failed") return { text: sync.message || "가져오지 못했어요.", tone: "error" };
+  if (sync?.status === "cancelled") return { text: sync.message || "가져오기를 취소했어요.", tone: "" };
+  if (sync?.status === "done") return { text: sync.message || `새 상품 ${sync.added}개 가져옴`, tone: "ok" };
   return { text: "", tone: "" };
 }
 
@@ -157,8 +173,8 @@ export default function ReviewsPage() {
   }
 
   const current = TABS.find((t) => t.id === tab) ?? TABS[0];
-  const count = (statuses: ReviewStatus[]) => (reviews ?? []).filter((r) => statuses.includes(r.status)).length;
-  const shown = (reviews ?? []).filter((r) => current.statuses.includes(r.status));
+  const count = (match: (r: Review) => boolean) => (reviews ?? []).filter(match).length;
+  const shown = (reviews ?? []).filter(current.match);
   const syncActive = isSyncActive(sync?.sync);
   const syncStatus = sync ? syncText(sync) : { text: "", tone: "" as const };
   const noProfile = sync?.has_aside_profile === false;
@@ -227,7 +243,7 @@ export default function ReviewsPage() {
             {TABS.map((t) => (
               <button key={t.id} type="button" role="tab" className="tab" aria-selected={tab === t.id} onClick={() => choose(t.id)}>
                 {t.label}
-                <span className="count">{count(t.statuses)}</span>
+                <span className="count">{count(t.match)}</span>
               </button>
             ))}
           </div>
@@ -241,6 +257,8 @@ export default function ReviewsPage() {
             <ul className="post-list" role="tabpanel">
               {shown.map((review) => {
                 const thumb = review.photos[0]?.url || review.image_url;
+                const vanished = isReviewVanished(review);
+                const deadline = review.status === "posted" || vanished ? null : reviewDeadline(review.answers?.deadline);
                 return (
                   <li key={review.id}>
                     <Link href={`/reviews/${review.id}`} className="post-row">
@@ -248,7 +266,14 @@ export default function ReviewsPage() {
                         <div className="title">{review.product_name || `후기 #${review.id}`}</div>
                         <div className="excerpt">{excerpt(review)}</div>
                         <div className="meta">
-                          <span className={`badge ${REVIEW_BADGE[review.status]}`}>{REVIEW_STATUS_LABEL[review.status]}</span>
+                          <span className={`badge ${REVIEW_BADGE[review.status]}`}>
+                            {vanished ? "기간 지남" : REVIEW_STATUS_LABEL[review.status]}
+                          </span>
+                          {deadline && (
+                            <span className={deadline.urgent ? "warn-text" : undefined} title={`작성 기한 ${review.answers.deadline}`}>
+                              {deadline.urgent ? <strong>기한 {deadline.text}</strong> : `기한 ${deadline.text}`}
+                            </span>
+                          )}
                           <span>{REVIEW_PLATFORM_LABEL[review.platform]}</span>
                           {review.rating && <span>{"★".repeat(review.rating)}</span>}
                           {review.status === "todo" && review.delivered_at ? (
