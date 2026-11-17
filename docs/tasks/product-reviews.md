@@ -64,3 +64,22 @@
 - 한줄 요약(title)은 30자 이하(approve·PATCH 422, 첨삭 결과는 finish_review가 낱말 경계에서 자름).
 - 상태: todo/draft/polished/failed/needs_review에서 고치기 가능. todo에 초안을 적으면(PATCH draft) draft. 첨삭 중에도 [첨삭 취소](cancel → 첨삭본 있으면 polished, 없으면 draft, 워커가 늦게 낸 결과는 버림). approved+claim_token·posting은 취소·삭제 409.
 - 워커: `worker.process_review()`(polishing이 곧 대기열, 오래된 것부터). 한도·로그인 오류면 polishing 그대로 두고 쉼, 그 밖의 오류면 failed + error(초안 유지). 성공하면 polished = final_text = 첨삭본, title = 한줄 요약.
+
+## 첨삭 규칙 개정 (2026-11-17 사용자: "AI 초안이 너무 성의가 없어. 700자 이상, 블로그처럼 말투")
+- 사례: 후기 #3(깔창, 별 5, 사진 0, 사용 기간 1주·추천 평발·빠른 체크 4개) 초안 60자 → 첨삭 68자. 원인은 '초안 길이의 1~1.5배', '초안이 짧으면 결과도 짧게' 규칙 → 없앰.
+- 길이: 본문 공백 포함 **700자 이상**, 1200자 안팎(최대 2000, 무상 제공 문구 제외). 워커는 결과가 700자 미만이면 직전 결과를 넘겨 **한 번만** 보강 요청(`ReviewRequest.short_result`), 그래도 짧으면 긴 쪽을 저장하고 화면이 '초안을 조금 더 적으면 길어져요' 안내.
+- 말투·구성: 블로그 후기처럼 1인칭 해요체. 산 계기 → 처음 받았을 때 → 써 보면서 느낀 점 → 좋은 점 → 아쉬운 점 → 추천(사실이 없는 문단은 생략). 감정 표현·짧은 맞장구, 이모지 0~3개.
+- 지어내기 선: 초안·answers·상품명·옵션·별점·체형의 사실을 풀어 쓰고 연결하는 것은 허용(평발 → 산 계기, 1주 → 일주일 써 보니, '설명과 같아요' → 상세 설명 그대로). 말하지 않은 성능·느낌·수치·사건(폭신함, 통증이 사라짐, 몇 시간 걸어도 등)은 금지. 사실이 모자라면 일반 감상으로 채우지 않고 짧게 끝낸다.
+- 말투 샘플 순서: (1) 이 후기의 `peer_reviews`(다른 구매자 리뷰, DB 0027, 연결기가 채움; 칸이 없으면 건너뜀) 본문 긴 것부터 최대 5편·편당 앞 800자 — 말투·문단 길이·흐름·자주 나오는 항목만 참고, 문장 복사 금지, 남의 경험·수치·효과를 사용자 것처럼 쓰지 않음 (2) 작업 주인의 블로그 문체 샘플 (3) 기본 말투.
+- 자주 나오는 항목: `ai/reviews.peer_topics`(쿠션감·두께·사이즈·냄새·착용감·재질·마감·색감·내구성·무게·가성비·세탁 낱말 세기, 2편 이상에 나온 것 최대 3개). 지시문과 화면 질문에 쓴다.
+- 응답 `style_ref`(목록 제외 단일 후기 응답): `{source: peers|blog|none, count, peer_count, topics}`. 화면: 첨삭 확인에 '다른 구매자 리뷰 N개를 참고했어요'(없으면 쿠팡은 '[쿠팡에서 가져오기] 때 읽어 와요'), 초안 250자 미만이면 초안 칸 아래 '조금만 더 적어 주시면 좋아요' 질문 칩(누르면 초안 끝에 질문이 붙고 이어서 답을 적음, DB 변경 없음).
+
+## 담당 변경과 다른 구매자 리뷰 읽기 (2026-11-17)
+- 후기의 Aside 작업(쿠팡 등록·가져오기·다른 구매자 리뷰 읽기), `backend/app/review_agent.py`, `test_review_agent.py`는 **후기 담당**.
+- 연결기 분리: 후기 작업은 `scripts/review_jobs.py`(등록 `serve_review`/`run_review_job`/`review_prompt`, 가져오기 `serve_sync`/`run_sync_job`/`sync_prompt`, 다른 구매자 리뷰 `run_peer_job`/`peers_prompt`). `trial_agent.py`는 `_load_review_jobs()`로 이 파일을 자기 전용 모듈로 불러오며 `ta`(자기 전역을 그대로 보여 주는 객체)를 넣어 준다 → 공용 도우미는 `ta.log`·`ta.post_retry`·`ta.run_aside`·`ta.Heartbeat` 등으로 부르고, 순환 import가 없고 테스트가 trial_agent에 바꿔 끼운 것도 그대로 보인다. 예전 이름(`trial_agent.serve_review` 등)도 그대로 쓸 수 있다. 작업 순서 그대로(신청 → 후기 등록 → 후기 가져오기 → 고르기 → 결과 확인).
+- 다른 구매자 리뷰(DB 0027 `peer_reviews` [{rating, text, option?}], `peer_reviews_at`):
+  - 연결기가 가져오기 결과에 `peers: true`를 붙이면 서버가 `peer_targets`(이 계정 쿠팡 후기 중 todo·draft·polished, `peer_reviews_at` 비어 있음, 상품 번호를 아는 것(product_url의 /vp/products/N 또는 review_url의 productId), 최근에 바뀐 것부터 상품 5개)를 돌려주고 가져오기는 `running`(메시지 끝 ' · 다른 구매자 리뷰 읽는 중', 시간 제한 15분을 이때부터 다시 셈).
+  - 연결기는 `aside exec` 한 번 더(10분)로 상품 페이지 상품평에서 베스트·도움순 리뷰 최대 5개를 읽기만(누르는 건 상품평 탭·정렬·더보기·리뷰 쪽 넘기기, 도움이 돼요·좋아요·신고·구매 금지, 리뷰 쓴 사람 이름 금지) → `POST /api/reviews/agent/syncs/{id}/peers {claim_token, products:[{review_id, reviews:[{rating, text(1000자), option}]}], note}`. 서버는 이 계정·쿠팡 후기에만 저장(리뷰 없는 상품도 읽은 것으로), 요약에 ' · 다른 구매자 리뷰 N개 상품 읽음'을 붙여 done.
+  - 이 단계의 실패(`/fail`)·시간 초과는 목록 결과를 살린 채 done + ' · 다른 구매자 리뷰는 읽지 못했어요…'. `peers` 없이 보내는 예전 연결기는 지금처럼 바로 done.
+  - **쿠팡 상품 페이지의 리뷰 영역 생김새는 아직 Aside로 확인하지 못했다.** 지시문은 일반적인 설명이고 첫 실행 note를 보고 다듬는다.
+  - 후기 상세 [다른 구매자 리뷰 다시 읽기] = `POST /api/reviews/{id}/peers/refresh`: `peer_reviews_at`을 비우고 updated_at을 바꿔(대상 맨 앞) 쿠팡 가져오기를 시작한다(이미 진행 중이면 그 작업에서 읽음). 응답 `{review, started, message}`. 쿠팡·등록 전·상품 번호를 아는 후기만.

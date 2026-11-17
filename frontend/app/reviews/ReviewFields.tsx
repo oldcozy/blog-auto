@@ -16,6 +16,13 @@ const QUICK_CHECKS: Record<ReviewPlatform, string[]> = {
   musinsa: ["색감이 사진과 같아요", "재질이 좋아요", "마감이 좋아요", "재구매할래요", "세탁 후에도 괜찮아요"],
 };
 const SIZE_FIT = ["작아요", "딱 맞아요", "커요"];
+
+/** 초안이 이보다 짧으면 '조금만 더 적어 주시면 좋아요' 질문을 보여 준다(AI가 사실만으로 700자를 채우기 어려움). */
+export const DRAFT_HELP_CHARS = 250;
+const BASE_QUESTIONS: Record<ReviewPlatform, string[]> = {
+  coupang: ["어디서 어떻게 썼나요?", "전에 쓰던 것과 비교하면요?", "아쉬운 점은요?", "크기·두께는 어땠나요?", "처음 받았을 때 느낌은요?"],
+  musinsa: ["어디에 입고 나갔나요?", "전에 입던 것과 비교하면요?", "아쉬운 점은요?", "세탁해 봤나요?", "처음 받았을 때 느낌은요?"],
+};
 const USAGE_PERIODS = ["며칠", "1주", "2주", "한 달", "몇 달"];
 
 /** 별점·빠른 체크·(쿠팡) 판매자 만족도·(무신사) 사이즈 체감·초안. 적은 것만 첨삭에 쓰인다. */
@@ -25,8 +32,11 @@ export function ReviewFields({
   onChange,
   disabled,
   idPrefix = "review",
+  topics = [],
 }: {
   platform: ReviewPlatform;
+  /** 다른 구매자 리뷰에 자주 나오는 항목(서버 style_ref.topics). 짧은 초안 질문에 쓴다 */
+  topics?: string[];
   value: ReviewFieldsValue;
   onChange: (value: ReviewFieldsValue) => void;
   disabled?: boolean;
@@ -38,6 +48,20 @@ export function ReviewFields({
     const checks = answers.checks ?? [];
     setAnswers({ ...answers, checks: checks.includes(label) ? checks.filter((c) => c !== label) : [...checks, label] });
   };
+  const appendQuestion = (question: string) => {
+    const base = value.draft.replace(/\s+$/, "");
+    onChange({ ...value, draft: `${base}${base ? "\n" : ""}${question} ` });
+    // 이어서 바로 답을 적을 수 있게 초안 칸 끝으로
+    requestAnimationFrame(() => {
+      const box = document.getElementById(`${idPrefix}-draft`) as HTMLTextAreaElement | null;
+      if (!box) return;
+      box.focus();
+      box.setSelectionRange(box.value.length, box.value.length);
+    });
+  };
+  const questions = [...topics.map((topic) => `${topic}은(는) 어땠나요?`), ...BASE_QUESTIONS[platform]].filter(
+    (q) => !value.draft.includes(q),
+  );
   const toggleAnswer = <K extends "seller" | "size_fit" | "usage_period">(key: K, next: ReviewAnswers[K]) =>
     setAnswers({ ...answers, [key]: answers[key] === next ? undefined : next });
 
@@ -187,6 +211,22 @@ export function ReviewFields({
       <p className="muted small" style={{ margin: "4px 0 0", textAlign: "right" }}>
         {value.draft.trim().length}자
       </p>
+      {value.draft.trim().length < DRAFT_HELP_CHARS && !disabled && (
+        <div className="notice" role="note">
+          <p>
+            <strong>조금만 더 적어 주시면 좋아요.</strong> AI는 적은 사실만으로 700자 넘는 후기를 써요. 질문을 누르면 초안 끝에
+            붙으니 이어서 답을 적어 주세요.
+            {topics.length > 0 && ` 다른 분들은 ${topics.join("·")}을(를) 많이 이야기해요. 어떠셨어요?`}
+          </p>
+          <div className="chips">
+            {questions.map((question) => (
+              <button key={question} type="button" className="chip" onClick={() => appendQuestion(question)}>
+                {question}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
     </>
   );
 }

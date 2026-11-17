@@ -415,7 +415,7 @@ def test_sync_result_adds_only_new_products_as_todo(client):
     ]
     body = {"claim_token": token, "items": items, "scanned": 6, "note": "탭 리뷰 작성", "session_id": "sync-1"}
     result = client.post(f"/api/reviews/agent/syncs/{sync['id']}/result", headers=AUTH, json=body).json()
-    assert result == {"accepted": True, "status": "done", "added": 2, "found": 6, "vanished": 0}
+    assert result == {"accepted": True, "status": "done", "added": 2, "found": 6, "vanished": 0, "peer_targets": []}
     current = client.get("/api/reviews/syncs/current").json()["sync"]
     # '이미 있음'은 서버가 실제로 건너뛴 key만(111). key를 못 구한 abc + 읽었다고 한 수와의 차이는 따로
     assert current["status"] == "done" and current["message"] == (
@@ -450,9 +450,29 @@ def test_sync_connector_reads_only_and_reports(client, monkeypatch):
          "review_url": REGISTER.format(key=777), "image_url": "https://thumbnail.coupangcdn.com/b.jpg"},
         {"key": "", "product_name": "주소 없음"},
     ]}
+    peers = {"status": "done", "note": "베스트순", "products": [
+        {"review_id": "__RID__", "reviews": [{"rating": 5, "text": "쿠션이 좋아요\n두께도 적당", "option": "옐로우"},
+                                             {"rating": "4", "text": "  "}, {"rating": 9, "text": "냄새가 조금 나요"}]},
+        {"review_id": 99999, "reviews": [{"rating": 1, "text": "남의 후기"}]},
+    ]}
+
     calls, _ = fake_aside(monkeypatch, [aside_out(answer, session="sync-s")])
+    original = bridge.review_jobs.run_peer_job
+
+    def run_peer_job(api, sync_id, targets, *args, **kwargs):  # 서버가 만든 후기 id를 답에 넣는다
+        peers["products"][0]["review_id"] = targets[0]["review_id"]
+        calls_left = fake_aside(monkeypatch, [aside_out(peers, session="peer-s")])[0]
+        status = original(api, sync_id, targets, *args, **kwargs)
+        calls.extend(calls_left)
+        return status
+
+    monkeypatch.setattr(bridge.review_jobs, "run_peer_job", run_peer_job)
     assert bridge.serve_sync(ClientApi(client), "aside.exe") is True
     prompt = calls[0][-1]
+    peer_prompt = calls[1][-1]
+    for text in ("**읽기만**", "https://www.coupang.com/vp/products/", "베스트순", "'도움이 돼요'·좋아요·신고", '"blocked"',
+                 "이름·아이디·프로필은 적지 마세요"):
+        assert text in peer_prompt, text
     assert calls[0][calls[0].index("--timeout") + 1] == "10m" and "--profile" in calls[0]
     for text in ("**읽기만**", "**누르지 마세요**", "completedOrderVendorItemId", "data-reference", "'리뷰 작성' 탭",
                  "review_url은 빈 값으로 두세요(상품을 빼지 마세요)", "하나도 빼지 말고", "리뷰 작성·등록·수정·삭제", '"blocked"',
@@ -464,7 +484,11 @@ def test_sync_connector_reads_only_and_reports(client, monkeypatch):
         row = session.query(models.ProductReview).one()
     assert row.source_key == "777"  # 링크 주소의 값이 우선
     assert "010-1234-5678" not in row.product_name and row.delivered_at is not None
-    assert current["message"] == "새 상품 1개 가져옴 · 이미 있음 0개 · 읽었지만 못 가져온 1개 · Aside 메모: 탭 리뷰 작성 · 1쪽"
+    assert current["message"] == ("새 상품 1개 가져옴 · 이미 있음 0개 · 읽었지만 못 가져온 1개 · Aside 메모: 탭 리뷰 작성 · 1쪽"
+                                  " · 다른 구매자 리뷰 1개 상품 읽음 (베스트순)")
+    assert row.peer_reviews_at is not None
+    assert row.peer_reviews == [{"rating": 5, "text": "쿠션이 좋아요 두께도 적당", "option": "옐로우"},
+                                {"rating": None, "text": "냄새가 조금 나요"}]
 
 
 @pytest.mark.parametrize("response", [aside_out({"status": "blocked", "note": "로그인"}), aside_out("모르겠어요"),
@@ -589,3 +613,110 @@ def test_sync_item_deadline():
     assert item["deadline"] == "2026-12-03"
     assert bridge.sync_item({"key": "1", "deadline": "D-3"})["deadline"] == "D-3"
     assert bridge.sync_item({"key": "1"})["deadline"] == ""
+
+
+# ---------------------------------------------------------------- 다른 구매자 리뷰 읽기(peer_reviews, 후기 담당 2026-11-17)
+
+def _local_review(**fields):
+    with SessionLocal() as session:
+        owner = users.local_user(session)
+        review = models.ProductReview(owner_id=owner.id, platform="coupang", kind="purchase", **fields)
+        session.add(review)
+        session.commit()
+        return review.id
+
+
+def _claimed_sync(client):
+    sync = start_sync(client)
+    claimed = client.post("/api/reviews/agent/syncs/claim", headers=AUTH).json()
+    assert claimed["sync"]["id"] == sync["id"]
+    return sync["id"], claimed["claim_token"]
+
+
+def test_peer_targets_pick_unread_reviews_with_product_id(client):
+    with_url = _local_review(status="draft", product_url="https://www.coupang.com/vp/products/111?itemId=1")
+    _local_review(status="todo", review_url=REGISTER.format(key=5))  # productId=9
+    _local_review(status="todo", review_url=REGISTER.format(key=6))  # 같은 상품 번호 9는 한 번만
+    _local_review(status="draft")  # 상품 번호 모름
+    _local_review(status="posted", product_url="https://www.coupang.com/vp/products/222")  # 등록 끝남
+    read = _local_review(status="todo", product_url="https://www.coupang.com/vp/products/333")
+    with SessionLocal() as session:
+        session.get(models.ProductReview, read).peer_reviews_at = review_agent.now()
+        session.commit()
+        targets = review_agent.peer_targets(session, users.local_user(session).id, "coupang")
+    assert sorted(t["product_id"] for t in targets) == ["111", "9"]
+    assert any(t["review_id"] == with_url for t in targets)
+
+
+def test_sync_peer_stage_saves_and_closes(client):
+    rid = _local_review(status="todo", product_url="https://www.coupang.com/vp/products/111")
+    other_owner = _local_review(status="todo", product_url="https://www.coupang.com/vp/products/112")
+    sync_id, token = _claimed_sync(client)
+    result = client.post(f"/api/reviews/agent/syncs/{sync_id}/result", headers=AUTH,
+                         json={"claim_token": token, "items": [], "peers": True}).json()
+    assert [t["review_id"] for t in result["peer_targets"]] == [other_owner, rid]
+    current = client.get("/api/reviews/syncs/current").json()["sync"]
+    assert current["status"] == "running" and current["message"].endswith(review_agent.PEER_READING)
+    # 같은 결과를 다시 보내도 목록은 다시 반영하지 않는다
+    again = client.post(f"/api/reviews/agent/syncs/{sync_id}/result", headers=AUTH, json={"claim_token": token, "items": []})
+    assert again.json()["accepted"] is False
+    peers = client.post(f"/api/reviews/agent/syncs/{sync_id}/peers", headers=AUTH, json={"claim_token": token, "products": [
+        {"review_id": rid, "reviews": [{"rating": 5, "text": "  좋아요\n정말 ", "option": "블랙"}, {"text": ""}]},
+        {"review_id": other_owner, "reviews": []},
+        {"review_id": 987654, "reviews": [{"text": "없는 후기"}]},
+    ]}).json()
+    assert peers == {"accepted": True, "status": "done", "saved": 1}
+    current = client.get("/api/reviews/syncs/current").json()["sync"]
+    assert current["status"] == "done" and current["message"].endswith("· 다른 구매자 리뷰 1개 상품 읽음")
+    assert review_agent.PEER_READING not in current["message"]
+    with SessionLocal() as session:
+        saved = session.get(models.ProductReview, rid)
+        empty = session.get(models.ProductReview, other_owner)
+        assert saved.peer_reviews == [{"rating": 5, "text": "좋아요 정말", "option": "블랙"}]
+        assert empty.peer_reviews == [] and empty.peer_reviews_at is not None  # 리뷰 없는 상품도 다시 묻지 않음
+
+
+def test_sync_peer_stage_failure_and_stale_keep_list_result(client):
+    _local_review(status="todo", product_url="https://www.coupang.com/vp/products/111")
+    sync_id, token = _claimed_sync(client)
+    client.post(f"/api/reviews/agent/syncs/{sync_id}/result", headers=AUTH,
+                json={"claim_token": token, "items": [], "peers": True})
+    client.post(f"/api/reviews/agent/syncs/{sync_id}/fail", headers=AUTH, json={"claim_token": token, "message": "막힘"})
+    current = client.get("/api/reviews/syncs/current").json()["sync"]
+    assert current["status"] == "done" and current["message"].endswith("다른 구매자 리뷰는 읽지 못했어요: 막힘")
+
+    sync_id, token = _claimed_sync(client)
+    client.post(f"/api/reviews/agent/syncs/{sync_id}/result", headers=AUTH,
+                json={"claim_token": token, "items": [], "peers": True})
+    with SessionLocal() as session:
+        row = session.get(models.ReviewSync, sync_id)
+        row.started_at = row.started_at - timedelta(seconds=review_agent.SYNC_STALE_SECONDS + 1)
+        session.commit()
+    current = client.get("/api/reviews/syncs/current").json()["sync"]
+    assert current["status"] == "done" and "다른 구매자 리뷰는 읽지 못했어요(PC 실행기 응답 없음)" in current["message"]
+
+
+def test_old_connector_without_peers_flag_closes_immediately(client):
+    _local_review(status="todo", product_url="https://www.coupang.com/vp/products/111")
+    sync_id, token = _claimed_sync(client)
+    result = client.post(f"/api/reviews/agent/syncs/{sync_id}/result", headers=AUTH,
+                         json={"claim_token": token, "items": []}).json()
+    assert result["status"] == "done" and result["peer_targets"] == []
+
+
+def test_refresh_peers_endpoint(client):
+    rid = _local_review(status="draft", product_url="https://www.coupang.com/vp/products/111")
+    no_link = _local_review(status="draft")
+    with SessionLocal() as session:
+        row = session.get(models.ProductReview, rid)
+        row.peer_reviews, row.peer_reviews_at = [{"rating": 5, "text": "예전"}], review_agent.now()
+        session.commit()
+    assert client.post(f"/api/reviews/{no_link}/peers/refresh").status_code == 422
+    body = client.post(f"/api/reviews/{rid}/peers/refresh").json()
+    assert body["started"] is True and body["review"]["style_ref"]["peer_read_at"] is None
+    assert body["review"]["style_ref"]["peer_count"] == 1  # 다시 읽을 때까지 예전 리뷰는 그대로 참고
+    again = client.post(f"/api/reviews/{rid}/peers/refresh").json()
+    assert again["started"] is False and "이미 가져오는 중" in again["message"]
+    with SessionLocal() as session:
+        targets = review_agent.peer_targets(session, users.local_user(session).id, "coupang")
+    assert targets[0]["review_id"] == rid

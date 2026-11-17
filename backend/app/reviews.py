@@ -103,6 +103,8 @@ class ReviewOut(BaseModel):
     created_at: datetime
     updated_at: datetime
     photos: list[ReviewPhotoOut]
+    # 첨삭 말투 샘플로 쓰는 것(상세·첨삭 요청 응답에만): {source: reviews|blog|none, count}
+    style_ref: dict | None = None
 
 
 def _out(review: models.ProductReview) -> ReviewOut:
@@ -393,12 +395,51 @@ def create_review(
         raise
     session.refresh(review)
     logger.info("review created", extra={"job_id": f"review-{review.id}", "stage": "upload"})
-    return _out(review)
+    return _with_style_ref(session, review)
 
 
 @router.get("/{review_id}", response_model=ReviewOut)
 def get_review(review_id: int, session: Session = Depends(get_session), user: models.User = Depends(current_user)):
-    return _out(_get(review_id, session, user))
+    return _with_style_ref(session, _get(review_id, session, user))
+
+
+def _with_style_ref(session: Session, review: models.ProductReview) -> ReviewOut:
+    from app.ai.reviews import peer_topics
+
+    out = _out(review)
+    source, samples = style_samples(session, review)
+    peers = peer_texts(review)
+    # count: 참고하는 샘플 수, peer_count: 읽어 온 다른 구매자 리뷰 수, topics: 그 리뷰에 자주 나오는 항목(짧은 초안 질문용)
+    read_at = getattr(review, "peer_reviews_at", None)
+    out.style_ref = {"source": source or "none", "count": len(samples), "peer_count": len(peers),
+                     "topics": peer_topics(peers), "peer_read_at": read_at.isoformat() if read_at else None}
+    return out
+
+
+@router.post("/{review_id}/peers/refresh")
+def refresh_peers(review_id: int, session: Session = Depends(get_session), user: models.User = Depends(current_user)):
+    """[다른 구매자 리뷰 다시 읽기]: 이 후기를 '아직 안 읽음'으로 되돌리고 쿠팡 가져오기를 시작한다(DB 변경 없음).
+    가져오기 작업이 목록을 읽은 뒤 이 상품의 베스트 리뷰를 다시 읽는다. 이미 가져오는 중이면 다음 가져오기 때 읽는다."""
+    from app import review_agent
+
+    review = _get(review_id, session, user, lock=True)
+    if review.platform != "coupang":
+        raise HTTPException(422, "다른 구매자 리뷰는 쿠팡 후기만 읽을 수 있어요.")
+    if review.status not in review_agent.PEER_STATUSES:
+        raise HTTPException(409, "등록 전(작성할 상품·작성 중·확인 대기) 후기만 다시 읽을 수 있어요.")
+    if not review_agent.product_id(review):
+        raise HTTPException(422, "상품 링크(coupang.com/vp/products/…)를 넣어야 다른 구매자 리뷰를 읽을 수 있어요.")
+    review.peer_reviews_at = None
+    review.updated_at = _now()  # 다음 가져오기에서 맨 앞에 읽는다
+    session.commit()
+    started, message = True, "쿠팡 가져오기를 시작했어요. 목록을 읽은 뒤 이 상품의 다른 구매자 리뷰를 읽어요."
+    try:
+        review_agent.start_sync(None, session, user)
+    except HTTPException as exc:
+        started, message = False, (f"{exc.detail}. 그 작업에서 이 상품도 읽어요(이미 다른 구매자 리뷰를 읽는 중이면 끝난 뒤 다시 눌러 주세요)."
+                                   if exc.status_code == 409 else str(exc.detail))
+    session.refresh(review)
+    return {"review": _with_style_ref(session, review), "started": started, "message": message}
 
 
 class ReviewUpdate(BaseModel):
@@ -453,7 +494,7 @@ def update_review(review_id: int, changes: ReviewUpdate, session: Session = Depe
         review.title = changes.title.strip()
     session.commit()
     session.refresh(review)
-    return _out(review)
+    return _with_style_ref(session, review)
 
 
 @router.delete("/{review_id}", status_code=204)
@@ -481,7 +522,7 @@ def polish(review_id: int, session: Session = Depends(get_session), user: models
     session.commit()
     session.refresh(review)
     logger.info("review polish queued", extra={"job_id": f"review-{review.id}", "stage": "polish"})
-    return _out(review)
+    return _with_style_ref(session, review)
 
 
 class ApproveIn(BaseModel):
@@ -509,7 +550,7 @@ def approve(review_id: int, body: ApproveIn, session: Session = Depends(get_sess
     session.commit()
     session.refresh(review)
     logger.info("review approved", extra={"job_id": f"review-{review.id}", "stage": "approve"})
-    return _out(review)
+    return _with_style_ref(session, review)
 
 
 @router.post("/{review_id}/cancel", response_model=ReviewOut)
@@ -528,7 +569,7 @@ def cancel(review_id: int, session: Session = Depends(get_session), user: models
     review.status = POLISHED
     session.commit()
     session.refresh(review)
-    return _out(review)
+    return _with_style_ref(session, review)
 
 
 class ResolveIn(BaseModel):
@@ -551,7 +592,7 @@ def resolve(review_id: int, body: ResolveIn, session: Session = Depends(get_sess
         review.post_detail = (review.post_detail + "\n사용자가 등록 안 된 것을 확인함").strip()
     session.commit()
     session.refresh(review)
-    return _out(review)
+    return _with_style_ref(session, review)
 
 
 # ---------------------------------------------------------------- 사진
@@ -578,7 +619,7 @@ def add_photos(review_id: int, photos: list[UploadFile] = File(...), photo_blur:
     _save_photos(review, photos, _blur_flags(photo_blur, len(photos)))
     session.commit()
     session.refresh(review)
-    return _out(review)
+    return _with_style_ref(session, review)
 
 
 @router.delete("/{review_id}/photos/{photo_id}", response_model=ReviewOut)
@@ -596,7 +637,7 @@ def remove_photo(review_id: int, photo_id: int, session: Session = Depends(get_s
     for path in files:
         path.unlink(missing_ok=True)
     session.refresh(review)
-    return _out(review)
+    return _with_style_ref(session, review)
 
 
 class PhotoOrderIn(BaseModel):
@@ -615,7 +656,7 @@ def reorder_photos(review_id: int, body: PhotoOrderIn, session: Session = Depend
         by_id[photo_id].position = position
     session.commit()
     session.refresh(review)
-    return _out(review)
+    return _with_style_ref(session, review)
 
 
 class PhotoBlurIn(BaseModel):
@@ -638,15 +679,49 @@ def set_photo_blur(review_id: int, photo_id: int, body: PhotoBlurIn, session: Se
             raise HTTPException(500, str(exc)) from exc
     session.commit()
     session.refresh(review)
-    return _out(review)
+    return _with_style_ref(session, review)
 
 
 # ---------------------------------------------------------------- 워커가 쓰는 도우미
 
-def polish_request(session: Session, review: models.ProductReview):
-    """첨삭 요청 내용. 무신사면 체형 정보를 넣는다."""
-    from app.ai.reviews import BodyInfo, ReviewRequest
+def peer_texts(review: models.ProductReview) -> list[str]:
+    """이 상품의 다른 구매자 리뷰 본문(DB 0027 peer_reviews [{rating, text, option?}], 연결기가 채움).
+    칸이 아직 없는 DB에서도 동작하게 getattr로 읽는다."""
+    out = []
+    for item in getattr(review, "peer_reviews", None) or []:
+        if not isinstance(item, dict):
+            continue
+        text = str(item.get("text") or "").strip()
+        if not text:
+            continue
+        rating = item.get("rating")
+        out.append(f"(별 {rating}) {text}" if isinstance(rating, int) and 1 <= rating <= 5 else text)
+    return out
 
+
+def style_samples(session: Session, review: models.ProductReview) -> tuple[str, list[str]]:
+    """첨삭 말투·분량 샘플: (출처, 글 목록). 이 상품의 다른 구매자 리뷰(본문 긴 것부터) → 없으면 작업 주인의
+    블로그 문체 샘플 → 둘 다 없으면 ("", [])."""
+    from app.ai.reviews import STYLE_SOURCE_BLOG, STYLE_SOURCE_PEERS, style_sample_texts
+
+    texts = style_sample_texts(sorted(peer_texts(review), key=len, reverse=True))
+    if texts:
+        return STYLE_SOURCE_PEERS, texts
+    if review.owner_id is None:
+        return "", []
+    blog = session.scalars(
+        select(models.StyleSample.body).where(models.StyleSample.owner_id == review.owner_id)
+        .order_by(models.StyleSample.id)
+    ).all()
+    texts = style_sample_texts(list(blog))
+    return (STYLE_SOURCE_BLOG, texts) if texts else ("", [])
+
+
+def polish_request(session: Session, review: models.ProductReview):
+    """첨삭 요청 내용. 무신사면 체형 정보, 말투 샘플(다른 구매자 리뷰 → 블로그 문체 샘플)을 넣는다."""
+    from app.ai.reviews import BodyInfo, ReviewRequest, peer_topics
+
+    source, samples = style_samples(session, review)
     body = None
     if review.platform == "musinsa" and review.owner_id is not None:
         row = get_settings_row(session, review.owner_id)
@@ -656,4 +731,5 @@ def polish_request(session: Session, review: models.ProductReview):
         platform=review.platform, kind=review.kind, draft=review.draft, product_name=review.product_name,
         option_text=review.option_text, rating=review.rating, answers=dict(review.answers or {}),
         photo_count=len(review.photos), body=body,
+        style_source=source, style_samples=samples, peer_topics=peer_topics(peer_texts(review)),
     )

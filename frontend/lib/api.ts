@@ -1076,6 +1076,14 @@ export type Review = {
   created_at: string;
   updated_at: string;
   photos: ReviewPhoto[];
+  /** 첨삭 말투 샘플(상세·첨삭 요청 응답에만): 다른 구매자 리뷰 → 블로그 문체 샘플 → 없음 */
+  style_ref?: {
+    source: "peers" | "blog" | "none";
+    count: number;
+    peer_count?: number;
+    topics?: string[];
+    peer_read_at?: string | null; // 다른 구매자 리뷰를 마지막으로 읽은 때(없으면 아직 안 읽음)
+  } | null;
 };
 
 export type ReviewChanges = Partial<
@@ -1101,7 +1109,10 @@ export type ReviewSyncState = { sync: ReviewSync | null; connected?: boolean; ha
 export const isSyncActive = (sync: ReviewSync | null | undefined) =>
   !!sync && (sync.status === "queued" || sync.status === "running");
 
-export const REVIEW_TITLE_MAX = 30; // 쿠팡 '한줄 요약' 칸 최대 글자 수
+export const REVIEW_TITLE_MAX = 30;
+export const REVIEW_TEXT_MIN = 700; // 첨삭 본문 최소 글자 수(공백 포함, 무상 제공 문구 제외)
+const REVIEW_TRIAL_NOTICE = "본 후기는 업체로부터 제품을 무상으로 제공받아 솔직하게 작성했습니다.";
+export const reviewBodyLength = (text: string) => text.replace(REVIEW_TRIAL_NOTICE, "").trim().length; // 쿠팡 '한줄 요약' 칸 최대 글자 수
 export const REVIEW_MAX_PHOTOS = 10;
 export const REVIEW_MIN_DRAFT = 10;
 export const REVIEW_EDITABLE: ReviewStatus[] = ["todo", "draft", "polished", "failed", "needs_review"];
@@ -1155,5 +1166,8 @@ export const reviewApi = {
       throw e;
     }),
   startSync: (platform: ReviewPlatform = "coupang") => request<ReviewSync>("/reviews/syncs", json("POST", { platform })),
+  /** [다른 구매자 리뷰 다시 읽기]: 이 후기를 안 읽음으로 돌리고 쿠팡 가져오기를 시작한다. */
+  refreshPeers: (id: number) =>
+    request<{ review: Review; started: boolean; message: string }>(`/reviews/${id}/peers/refresh`, { method: "POST" }),
   cancelSync: (id: number) => request<ReviewSync>(`/reviews/syncs/${id}/cancel`, { method: "POST" }),
 };
