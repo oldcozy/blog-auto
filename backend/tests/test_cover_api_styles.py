@@ -27,8 +27,11 @@ def test_cover_styles_lists_random_first(client: TestClient):
     assert response.status_code == 200
     items = response.json()
     assert items[0] == {"id": "random", "label": "랜덤"}
-    assert items[1:] == [{"id": key, "label": label} for key, label in cover.STYLES.items()]
-    assert all(set(item) == {"id", "label"} for item in items)
+    assert [(item["id"], item["label"]) for item in items[1:]] == list(cover.STYLES.items())
+    groups = {item["id"]: item["group"] for item in items[1:]}
+    assert {groups[key] for key in ("frame", "window", "sign", "vertical", "memo", "corner")} == {"new"}
+    assert {groups[key] for key in ("basic", "basic-glass", "basic-tint", "basic-serif")} == {"basic"}
+    assert {groups[key] for key in ("sticker", "bubble", "tape", "retro", "badge")} == {"classic"}
 
 
 def test_cover_passes_style_and_returns_used_style(client: TestClient, monkeypatch):

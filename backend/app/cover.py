@@ -26,6 +26,12 @@ DECOR_FONTS = {
     "block": "DoHyeon-Regular.ttf",
     "heavy": "BlackHanSans-Regular.ttf",
 }
+# 명조(basic-serif). 꾸밈 글꼴 폴더에 있으면 그것, 없으면 fonts-nanum이 까는 나눔명조, 그것도 없으면 기본 글꼴
+SERIF_FONT = "NanumMyeongjo-ExtraBold.ttf"
+SERIF_SYSTEM_PATHS = (
+    "/usr/share/fonts/truetype/nanum/NanumMyeongjoExtraBold.ttf",
+    "/usr/share/fonts/truetype/nanum/NanumMyeongjoBold.ttf",
+)
 STYLES: dict[str, str] = {
     "frame": "흰 액자",
     "window": "글자 창",
@@ -33,6 +39,22 @@ STYLES: dict[str, str] = {
     "vertical": "세로 간판",
     "memo": "손글씨",
     "corner": "모서리 라벨",
+    # 예전 스타일(2026-11-17 사용자 결정으로 새 6종과 함께 유지). 사진 한가운데에 꾸밈 덩어리를 얹는다
+    "basic": "기본",
+    "basic-glass": "기본: 흐린 유리 띠",
+    "basic-tint": "기본: 사진색 띠",
+    "basic-serif": "기본: 명조 띠",
+    "sticker": "손글씨 스티커",
+    "bubble": "말풍선",
+    "tape": "마스킹 테이프",
+    "retro": "레트로 간판",
+    "badge": "도장 배지",
+}
+# 화면에서 스타일을 묶어 보여 줄 때 쓰는 묶음(GET /api/cover/styles의 group)
+STYLE_GROUPS = {
+    "new": ("frame", "window", "sign", "vertical", "memo", "corner"),
+    "basic": ("basic", "basic-glass", "basic-tint", "basic-serif"),
+    "classic": ("sticker", "bubble", "tape", "retro", "badge"),
 }
 INK = (38, 32, 30)
 WHITE = (255, 255, 255)
@@ -73,6 +95,15 @@ def decor_fonts(base: str) -> dict[str, str]:
                 fonts[role] = str(path)
             except OSError:
                 pass
+    fonts["serif"] = base
+    for candidate in (DECOR_FONT_DIR / SERIF_FONT, *map(Path, SERIF_SYSTEM_PATHS)):
+        if candidate.is_file():
+            try:
+                _font(str(candidate), 20)
+                fonts["serif"] = str(candidate)
+                break
+            except OSError:
+                continue
     return fonts
 
 
@@ -499,6 +530,333 @@ def _style_corner(images, title, subtitle, fonts, colors, rng):
     return canvas
 
 
+# ---------- 예전 스타일(사진 위 가운데에 얹는 꾸밈) ----------
+
+def _style_basic(canvas, title, subtitle, fonts, colors, rng):
+    """굵은 흰 글씨와 어두운 띠(처음부터 있던 모양)."""
+    lines, title_font = fit_title(title, fonts["base"])
+    subtitle_size = 34
+    subtitle_font = _font(fonts["base"], subtitle_size)
+    while subtitle_font.getlength(subtitle) > 780 and subtitle_size > 1:
+        subtitle_size -= 1
+        subtitle_font = _font(fonts["base"], subtitle_size)
+    title_height = title_font.size + 18
+    height = len(lines) * title_height + (subtitle_size + 30 if subtitle else 0)
+    top = (SIZE - height) // 2
+    overlay = Image.new("RGBA", canvas.size)
+    ImageDraw.Draw(overlay).rectangle((0, top - 28, SIZE, top + height + 20), fill=(0, 0, 0, 155))
+    canvas = Image.alpha_composite(canvas, overlay)
+    draw = ImageDraw.Draw(canvas)
+    for index, line in enumerate(lines):
+        draw.text((450, top + index * title_height), line, font=title_font, anchor="mt",
+                  fill="white", stroke_width=2, stroke_fill=(0, 0, 0, 200))
+    if subtitle:
+        draw.text((450, top + len(lines) * title_height + 12), subtitle, font=subtitle_font,
+                  anchor="mt", fill="white", stroke_width=1, stroke_fill="black")
+    return canvas
+
+
+def _style_sticker(canvas, title, subtitle, fonts, colors, rng):
+    """흰 둥근 스티커에 손글씨 제목, 형광펜 부제, 위에 테이프 조각. 살짝 기울어짐."""
+    lines, tf = fit_lines(title, fonts["hand"], 700, 100)
+    tw, th = _block(lines, tf)
+    sub, sf, sw, sh = [], None, 0, 0
+    if subtitle:
+        sub, sf = fit_lines(subtitle, fonts["pen"], 620, 64, max_lines=1)
+        sw, sh = _block(sub, sf)
+    padx, pady, gap, m = 54, 42, (16 if sub else 0), 40
+    w, h = max(tw, sw, 300) + 2 * padx, th + gap + sh + 2 * pady
+    layer = Image.new("RGBA", (w + 2 * m, h + 2 * m))
+    ImageDraw.Draw(layer).rounded_rectangle((m, m, m + w, m + h), radius=30, fill=(255, 253, 247, 255))
+    cx = m + w / 2
+    if sub:
+        sy = m + pady + th + gap
+        mark = Image.new("RGBA", layer.size)
+        skew = rng.uniform(-4, 4)
+        ImageDraw.Draw(mark).polygon(
+            [(cx - sw / 2 - 12, sy + sh * 0.5 + skew), (cx + sw / 2 + 12, sy + sh * 0.5 - skew),
+             (cx + sw / 2 + 8, sy + sh + 4), (cx - sw / 2 - 8, sy + sh + 4)], fill=colors["pastel"] + (200,))
+        layer.alpha_composite(mark)
+    draw = ImageDraw.Draw(layer)
+    _draw_lines(draw, cx, m + pady, lines, tf, fill=INK)
+    if sub:
+        _draw_lines(draw, cx, sy, sub, sf, fill=colors["deep"])
+    tape = Image.new("RGBA", layer.size)
+    ImageDraw.Draw(tape).polygon(
+        _rot_rect(cx + rng.uniform(-0.15, 0.15) * w, m + 4, 150, 44, rng.uniform(-9, 9)),
+        fill=colors["other"] + (190,))
+    layer.alpha_composite(tape)
+    sticker = _shadow(_rotate(layer, rng.choice((-1, 1)) * rng.uniform(1.5, 4)), (5, 10), 12, 120)
+    group = _group()
+    _paste_center(group, sticker, GROUP_CENTER)
+    return group
+
+
+def _style_bubble(canvas, title, subtitle, fonts, colors, rng):
+    """두꺼운 테두리 말풍선과 꼬리, 모서리에 강조 선. 만화 같은 진한 그림자."""
+    lines, tf = fit_lines(title, fonts["round"], 640, 104)
+    tw, th = _block(lines, tf)
+    sub, sf, sw, sh = [], None, 0, 0
+    if subtitle:
+        sub, sf = fit_lines(subtitle, fonts["round"], 600, 46, max_lines=1)
+        sw, sh = _block(sub, sf)
+    padx, pady, gap, m, line = 66, 46, (18 if sub else 0), 90, 7
+    w, h = max(tw, sw, 260) + 2 * padx, th + gap + sh + 2 * pady
+    radius = min(h // 2, 110)
+    layer = Image.new("RGBA", (w + 2 * m, h + 2 * m + 40))
+    draw = ImageDraw.Draw(layer)
+    left, top, right, bottom = m, m, m + w, m + h
+    draw.rounded_rectangle((left, top, right, bottom), radius=radius, fill=WHITE, outline=INK, width=line)
+    side = rng.choice((-1, 1))
+    reach = max(radius * 0.8, w * 0.2)
+    if side < 0:
+        x1 = left + reach
+        x2, tip = x1 + 64, (x1 - 34, bottom + 78)
+    else:
+        x2 = right - reach
+        x1, tip = x2 - 64, (x2 + 34, bottom + 78)
+    draw.polygon([(x1, bottom - line - 2), (x2, bottom - line - 2), tip], fill=WHITE)
+    draw.line([(x1, bottom - 3), tip], fill=INK, width=line)
+    draw.line([(x2, bottom - 3), tip], fill=INK, width=line)
+    # 꼬리 반대쪽 위 모서리에 "번쩍" 선 세 개
+    corner = (right - radius * 0.29, top + radius * 0.29) if side < 0 else (left + radius * 0.29, top + radius * 0.29)
+    for angle in (20, 45, 70):
+        a = math.radians(angle)
+        dx, dy = math.cos(a) * -side, -math.sin(a)
+        draw.line([(corner[0] + dx * 22, corner[1] + dy * 22), (corner[0] + dx * 62, corner[1] + dy * 62)],
+                  fill=INK, width=8)
+    _draw_lines(draw, left + w / 2, top + pady, lines, tf, fill=INK)
+    if sub:
+        _draw_lines(draw, left + w / 2, top + pady + th + gap, sub, sf, fill=colors["deep"])
+    bubble = _shadow(_rotate(layer, rng.uniform(-3, 3)), (10, 10), 0, 120, INK)
+    group = _group()
+    _paste_center(group, bubble, GROUP_CENTER)
+    return group
+
+
+def _tape_strip(lines, font, fill, angle):
+    tw, th = _block(lines, font)
+    padx, pady, tooth = 70, 26, 13
+    w, h = tw + 2 * padx, th + 2 * pady
+    teeth = max(3, round(h / (tooth * 1.6)))
+    left = [(0 if i % 2 == 0 else tooth, h * i / (2 * teeth)) for i in range(2 * teeth + 1)]
+    right = [(w if i % 2 == 0 else w - tooth, h * i / (2 * teeth)) for i in range(2 * teeth, -1, -1)]
+    layer = Image.new("RGBA", (w, h))
+    draw = ImageDraw.Draw(layer)
+    draw.polygon(left + right, fill=fill + (234,))
+    for y in (4, h - 5):
+        draw.line((tooth, y, w - tooth, y), fill=(255, 255, 255, 70), width=3)
+    _draw_lines(draw, w / 2, pady, lines, font, fill=ink_for(fill))
+    return _shadow(_rotate(layer, angle), (3, 6), 6, 90)
+
+
+def _style_tape(canvas, title, subtitle, fonts, colors, rng):
+    """반투명 마스킹 테이프 띠(끝은 지그재그)가 비스듬히 붙고 그 위에 글씨. 부제는 다른 색 테이프."""
+    lines, tf = fit_lines(title, fonts["block"], 680, 100)
+    sign = rng.choice((-1, 1))
+    main = _tape_strip(lines, tf, colors["pastel"], sign * rng.uniform(3, 7))
+    group = _group()
+    if not subtitle:
+        _paste_center(group, main, GROUP_CENTER)
+        return group
+    sub, sf = fit_lines(subtitle, fonts["block"], 600, 48, max_lines=1)
+    small = _tape_strip(sub, sf, colors["other"], -sign * rng.uniform(2, 5))
+    cy = GROUP_CENTER[1] - small.height / 3
+    _paste_center(group, main, (GROUP_CENTER[0], cy))
+    _paste_center(group, small, (GROUP_CENTER[0] + rng.uniform(-60, 60),
+                                 cy + main.height / 2 + small.height / 2 - 40))
+    return group
+
+
+def _style_retro(canvas, title, subtitle, fonts, colors, rng):
+    """두꺼운 글꼴에 색 외곽선과 입체 그림자를 겹친 간판 글씨. 부제는 별 달린 알약 띠."""
+    lines, tf = fit_lines(title, fonts["heavy"], 680, 118)
+    stroke, depth = max(3, tf.size // 14), max(4, tf.size // 11)
+    tw, th = _block(lines, tf, 0.08)
+    sub, sf, pw, ph = [], None, 0, 0
+    if subtitle:
+        sub, sf = fit_lines(subtitle, fonts["round"], 520, 44, max_lines=1)
+        sw, sh = _block(sub, sf)
+        star = sf.size * 0.42
+        pw, ph = sw + 2 * 34 + 4 * star, sh + 2 * 16
+    m = 30
+    w = round(max(tw + 2 * stroke + depth, pw)) + 2 * m
+    h = round(th + 2 * stroke + depth + (26 + ph if sub else 0)) + 2 * m
+    layer = Image.new("RGBA", (w, h))
+    draw = ImageDraw.Draw(layer)
+    cx, top = w / 2, m + stroke
+    for k in range(depth, 0, -1):
+        _draw_lines(draw, cx + k, top + k, lines, tf, 0.08, fill=colors["shade"],
+                    stroke_width=stroke, stroke_fill=colors["shade"])
+    _draw_lines(draw, cx, top, lines, tf, 0.08, fill=CREAM, stroke_width=stroke, stroke_fill=colors["badge"])
+    if sub:
+        py = m + th + 2 * stroke + depth + 26
+        draw.rounded_rectangle((cx - pw / 2, py, cx + pw / 2, py + ph), radius=ph / 2, fill=colors["shade"],
+                               outline=CREAM, width=3)
+        _draw_lines(draw, cx, py + 16, sub, sf, fill=CREAM)
+        for x in (cx - pw / 2 + 22 + star / 2, cx + pw / 2 - 22 - star / 2):
+            draw.polygon(_star(x, py + ph / 2, star), fill=colors["pastel"])
+    sign = _shadow(_rotate(layer, rng.uniform(-4, 4)), (0, 8), 14, 110)
+    group = _group()
+    _paste_center(group, sign, GROUP_CENTER)
+    return group
+
+
+def _style_badge(canvas, title, subtitle, fonts, colors, rng):
+    """톱니 테두리 원형 배지(점선 안쪽 테두리)에 부제, 제목은 아래 리본 띠. 배지는 도장처럼 기울어짐."""
+    radius = 170
+    size = 2 * radius + 20
+    badge = Image.new("RGBA", (size, size))
+    draw = ImageDraw.Draw(badge)
+    c = size / 2
+    teeth = 40
+    draw.polygon([(c + (radius if i % 2 == 0 else radius - 14) * math.cos(math.pi * i / teeth),
+                   c + (radius if i % 2 == 0 else radius - 14) * math.sin(math.pi * i / teeth))
+                  for i in range(2 * teeth)], fill=colors["badge"])
+    ink = ink_for(colors["badge"])
+    inner = radius - 32
+    for start in range(0, 360, 12):
+        draw.arc((c - inner, c - inner, c + inner, c + inner), start, start + 7, fill=ink, width=4)
+    if subtitle:
+        sub, sf = fit_lines(subtitle, fonts["round"], inner * 1.42, 56, max_lines=3, max_height=inner * 1.25)
+        _, sh = _block(sub, sf)
+        _draw_lines(draw, c, c - sh / 2, sub, sf, fill=ink)
+    else:
+        for dx in (-62, 0, 62):
+            draw.polygon(_star(c + dx, c + (0 if dx == 0 else 8), 34 if dx == 0 else 26), fill=ink)
+    badge = _shadow(_rotate(badge, rng.choice((-1, 1)) * rng.uniform(5, 14)), (4, 8), 10, 110)
+
+    lines, tf = fit_lines(title, fonts["block"], 700, 88)
+    tw, th = _block(lines, tf)
+    padx, pady, tail, drop = 50, 20, 56, 22
+    w, h = tw + 2 * padx, th + 2 * pady
+    ribbon = Image.new("RGBA", (w + 2 * tail, h + drop))
+    draw = ImageDraw.Draw(ribbon)
+    x0, x1 = tail, tail + w
+    for edge, out in ((x0, 0), (x1, w + 2 * tail)):
+        inward = edge + (40 if edge == x0 else -40)
+        notch = out + (24 if edge == x0 else -24)
+        draw.polygon([(out, drop), (inward, drop), (inward, h + drop), (out, h + drop), (notch, drop + h / 2)],
+                     fill=colors["tail"])
+        draw.polygon([(edge, h), (inward, h + drop), (inward, h)], fill=colors["fold"])
+    draw.rectangle((x0, 0, x1, h), fill=CREAM)
+    _draw_lines(draw, x0 + w / 2, pady, lines, tf, fill=colors["shade"])
+    ribbon = _shadow(_rotate(ribbon, rng.uniform(-2, 2)), (3, 8), 10, 110)
+
+    group = _group()
+    total = badge.height + ribbon.height - 110
+    top = GROUP_CENTER[1] - total / 2
+    _paste_center(group, badge, (GROUP_CENTER[0], top + badge.height / 2))
+    _paste_center(group, ribbon, (GROUP_CENTER[0], top + total - ribbon.height / 2))
+    return group
+
+
+# ---------- basic 묶음(사진 위를 가로지르는 반투명 띠 + 가운데 이름) ----------
+
+def _tracked_width(text: str, font, tracking: float) -> float:
+    return sum(font.getlength(ch) for ch in text) + tracking * font.size * max(0, len(text) - 1)
+
+
+def _draw_tracked(draw, cx: float, cy: float, text: str, font, tracking: float, **kwargs) -> None:
+    """자간을 벌려(tracking: 글자 크기 대비) 가운데 맞춤으로 한 줄을 쓴다."""
+    x = cx - _tracked_width(text, font, tracking) / 2
+    for ch in text:
+        draw.text((x, cy), ch, font=font, anchor="lm", **kwargs)
+        x += font.getlength(ch) + tracking * font.size
+
+
+def _fit_tracked(text: str, font_path: str, max_width: float, max_size: int, tracking: float,
+                 max_lines: int = 2) -> tuple[list[str], ImageFont.FreeTypeFont]:
+    """자간을 넣은 폭으로 맞춘다. 띄어쓰기 자리에서 먼저 줄을 바꾼다."""
+    for size in range(max_size, 0, -1):
+        font = _font(font_path, size)
+        if _tracked_width(text, font, tracking) <= max_width:
+            return [text], font
+        words = text.split(" ")
+        if max_lines >= 2 and len(words) > 1:
+            best = min(range(1, len(words)),
+                       key=lambda i: max(len(" ".join(words[:i])), len(" ".join(words[i:]))))
+            lines = [" ".join(words[:best]), " ".join(words[best:])]
+            if size >= max_size * 0.5 and all(_tracked_width(line, font, tracking) <= max_width for line in lines):
+                return lines, font
+        if max_lines >= 2 and size < max_size * 0.5 and len(text) > 1:
+            half = (len(text) + 1) // 2
+            lines = [text[:half].strip(), text[half:].strip()]
+            if all(_tracked_width(line, font, tracking) <= max_width for line in lines):
+                return lines, font
+    raise CoverError("제목이 너무 깁니다. 조금 짧게 적어 주세요.")
+
+
+def _style_basic_glass(canvas, title, subtitle, fonts, colors, rng):
+    """흐린 유리 띠: 띠 자리의 사진만 뿌옇게 흐리고 밝게 덮어 김 서린 창처럼. 글씨는 사진의 가장 진한 색."""
+    lines, tf = fit_lines(title, fonts["heavy"], 760, 120, max_height=260, gap=0.06)
+    _, th = _block(lines, tf, 0.06)
+    sub, sf = _fit_sub(subtitle, fonts["base"], 720, 34)
+    sh = _block(sub, sf, 0.2)[1] if sub else 0
+    band_h = 46 + th + (16 + sh if sub else 0) + 46
+    top = round((SIZE - band_h) / 2)
+    box = (0, top, SIZE, top + band_h)
+    frosted = canvas.crop(box).filter(ImageFilter.GaussianBlur(22)).convert("RGBA")
+    frosted.alpha_composite(Image.new("RGBA", frosted.size, (255, 255, 255, 120)))
+    canvas.alpha_composite(frosted, box[:2])
+    draw = ImageDraw.Draw(canvas)
+    ink = colors["shade"]
+    _draw_lines(draw, SIZE / 2, top + 46, lines, tf, 0.06, fill=ink)
+    if sub:
+        _draw_lines(draw, SIZE / 2, top + 46 + th + 16, sub, sf, 0.2, fill=ink)
+    return canvas
+
+
+def _style_basic_tint(canvas, title, subtitle, fonts, colors, rng):
+    """사진색 띠: 사진에서 뽑은 진한 색의 얇은 반투명 띠를 아래쪽 1/3에. 부제가 이름 위에 작게."""
+    lines, tf = fit_lines(title, fonts["block"], 800, 110, max_height=230, gap=0.04)
+    _, th = _block(lines, tf, 0.04)
+    sub, sf = _fit_sub(subtitle, fonts["block"], 760, 40)
+    sh = _block(sub, sf, 0.12)[1] if sub else 0
+    band_h = 30 + (sh + 10 if sub else 0) + th + 34
+    top = min(SIZE - band_h - 60, round(SIZE * 0.64 - band_h / 2))
+    overlay = Image.new("RGBA", canvas.size)
+    ImageDraw.Draw(overlay).rectangle((0, top, SIZE, top + band_h), fill=colors["shade"] + (205,))
+    canvas = Image.alpha_composite(canvas, overlay)
+    draw = ImageDraw.Draw(canvas)
+    y = top + 30
+    if sub:
+        _draw_lines(draw, SIZE / 2, y, sub, sf, 0.12, fill=colors["pastel"])
+        y += sh + 10
+    _draw_lines(draw, SIZE / 2, y, lines, tf, 0.04, fill=WHITE)
+    return canvas
+
+
+def _style_basic_serif(canvas, title, subtitle, fonts, colors, rng):
+    """명조 띠: 넉넉한 어두운 반투명 띠에 자간을 벌린 명조 이름, 부제는 위에 작게."""
+    tracking = 0.12
+    lines, tf = _fit_tracked(title, fonts["serif"], 780, 104, tracking)
+    step = tf.size * 1.18
+    th = step * (len(lines) - 1) + tf.size
+    sub_font = None
+    if subtitle:
+        size = 30
+        sub_font = _font(fonts["base"], size)
+        while _tracked_width(subtitle, sub_font, 0.08) > 760 and size > 12:
+            size -= 1
+            sub_font = _font(fonts["base"], size)
+    sh = sub_font.size if sub_font else 0
+    band_h = 64 + (sh + 26 if sub_font else 0) + th + 66
+    top = round((SIZE - band_h) / 2)
+    overlay = Image.new("RGBA", canvas.size)
+    ImageDraw.Draw(overlay).rectangle((0, top, SIZE, top + band_h), fill=(0, 0, 0, 170))
+    canvas = Image.alpha_composite(canvas, overlay)
+    draw = ImageDraw.Draw(canvas)
+    y = top + 64
+    if sub_font:
+        if _tracked_width(subtitle, sub_font, 0.08) <= 760:
+            _draw_tracked(draw, SIZE / 2, y + sh / 2, subtitle, sub_font, 0.08, fill=(255, 255, 255, 220))
+        y += sh + 26
+    for index, line in enumerate(lines):
+        _draw_tracked(draw, SIZE / 2, y + index * step + tf.size / 2, line, tf, tracking, fill=WHITE)
+    return canvas
+
+
 RENDERERS = {
     "frame": _style_frame,
     "window": _style_window,
@@ -506,6 +864,18 @@ RENDERERS = {
     "vertical": _style_vertical,
     "memo": _style_memo,
     "corner": _style_corner,
+}
+# 예전 스타일: 사진을 꽉 채운 캔버스(RGBA)를 받아 캔버스나 꾸밈 묶음을 돌려준다
+LEGACY_RENDERERS = {
+    "basic": _style_basic,
+    "basic-glass": _style_basic_glass,
+    "basic-tint": _style_basic_tint,
+    "basic-serif": _style_basic_serif,
+    "sticker": _style_sticker,
+    "bubble": _style_bubble,
+    "tape": _style_tape,
+    "retro": _style_retro,
+    "badge": _style_badge,
 }
 
 
@@ -540,7 +910,16 @@ def create_cover(paths: list[Path], title: str, subtitle: str = "", font_path: s
     sample = Image.new("RGB", (SIZE, SIZE))
     _photo_ground(sample, images, (0, 0, SIZE, SIZE))
     colors = make_colors(photo_hue(sample, rng), rng)
-    canvas = RENDERERS[style](images, title, subtitle, fonts, colors, rng)
+    if style in LEGACY_RENDERERS:
+        canvas = sample.convert("RGBA")
+        result = LEGACY_RENDERERS[style](canvas, title, subtitle, fonts, colors, rng)
+        if result is not canvas and result.size != canvas.size:
+            jitter = (0, 0) if style == "basic" else (rng.uniform(-16, 16), rng.uniform(-16, 16))
+            canvas = _place(canvas, result, (450 + jitter[0], 450 + jitter[1]))
+        else:
+            canvas = result
+    else:
+        canvas = RENDERERS[style](images, title, subtitle, fonts, colors, rng)
     output = io.BytesIO()
     canvas.convert("RGB").save(output, "JPEG", quality=92, optimize=True)
     return output.getvalue(), style

@@ -160,7 +160,8 @@ export type Version = {
   tags: string[];
 };
 
-export type CoverStyle = { id: string; label: string };
+/** group: 화면 묶음(new 새 스타일, basic 기본 띠, classic 예전 꾸밈). 예전 백엔드나 랜덤에는 없다. */
+export type CoverStyle = { id: string; label: string; group?: "new" | "basic" | "classic" };
 /** style, style_label은 예전 백엔드 응답에는 없다. */
 export type CoverResult = { url: string; style?: string; style_label?: string };
 
@@ -335,6 +336,35 @@ export const api = {
     id: number,
     body: { photo_ids: number[]; title: string; subtitle: string; style?: string; previous_style?: string; seed?: number },
   ) => request<CoverResult>(`/posts/${id}/cover`, json("POST", body)),
+  /**
+   * 글 사진과 기기에서 새로 고른 사진을 섞어 대표 이미지 만들기. slots는 칸 순서대로 "p<사진 id>" 또는 "e<extra 번호>".
+   * 새 사진은 글 사진에 더해지지 않고 이번 만들기에만 쓰인다(다시 만들 때 같은 파일을 다시 보낸다).
+   */
+  createCoverWithPhotos: (
+    id: number,
+    body: {
+      slots: string[];
+      extra: { file: File; blur: boolean }[];
+      title: string;
+      subtitle: string;
+      style?: string;
+      previous_style?: string;
+      seed?: number;
+    },
+  ) => {
+    const form = new FormData();
+    form.append("slots", body.slots.join(","));
+    for (const item of body.extra) {
+      form.append("extra", item.file, item.file.name);
+      form.append("extra_blur", item.blur ? "1" : "0");
+    }
+    form.append("title", body.title);
+    form.append("subtitle", body.subtitle);
+    if (body.style) form.append("style", body.style);
+    if (body.previous_style) form.append("previous_style", body.previous_style);
+    if (body.seed !== undefined) form.append("seed", String(body.seed));
+    return upload<CoverResult>(`/posts/${id}/cover/with-photos`, form);
+  },
   /** 대표 이미지 꾸밈 스타일 목록. 맨 앞은 {id:"random", label:"랜덤"}. 못 읽으면 빈 목록(예전 백엔드). */
   coverStyles: async (): Promise<CoverStyle[]> => {
     try {

@@ -183,8 +183,14 @@ LONG_TITLE = "구미 송정동 골목 끝에 숨어 있는 아주 작은 호두�
 
 def test_styles_contract():
     assert list(cover.STYLES)[0] == "frame"
-    assert set(cover.STYLES) == set(cover.RENDERERS)
+    assert set(cover.STYLES) == set(cover.RENDERERS) | set(cover.LEGACY_RENDERERS)
+    assert not set(cover.RENDERERS) & set(cover.LEGACY_RENDERERS)
     assert all(key.isascii() and key.islower() and label for key, label in cover.STYLES.items())
+    # 예전 스타일 id는 그대로 남아 있어야 한다(저장된 직전 스타일 값, 2026-11-17 사용자 결정)
+    assert {"basic", "sticker", "bubble", "tape", "retro", "badge"} <= set(cover.STYLES)
+    assert len(cover.STYLES) == 15
+    grouped = [key for ids in cover.STYLE_GROUPS.values() for key in ids]
+    assert sorted(grouped) == sorted(cover.STYLES)
 
 
 @pytest.mark.parametrize("style", list(cover.STYLES))
@@ -202,7 +208,7 @@ def test_random_avoids_previous_style(photos):
         _, used = cover.create_cover(photos[:1], "가게", style="random", previous_style="frame", seed=seed)
         assert used in cover.STYLES and used != "frame"
         seen.add(used)
-    assert len(seen) >= 4
+    assert len(seen) >= 8
 
 
 def test_seed_is_reproducible(photos):
@@ -219,6 +225,7 @@ def test_unknown_style(photos):
 
 def test_missing_decor_fonts_fall_back(photos, monkeypatch, tmp_path):
     monkeypatch.setattr(cover, "DECOR_FONT_DIR", tmp_path / "없음")
+    monkeypatch.setattr(cover, "SERIF_SYSTEM_PATHS", ())
     base = cover.find_font()
     assert set(cover.decor_fonts(base).values()) == {base}
     for style in cover.STYLES:

@@ -17,10 +17,11 @@ from app.auth import current_user
 from app.cards import STYLES as CARD_STYLES
 from app.cards import CardDeck, CardError, CardStore, render_cards, short_area
 from app.config import get_settings
+from app.cover import STYLE_GROUPS as COVER_STYLE_GROUPS
 from app.cover import STYLES as COVER_STYLES
 from app.cover import CoverError, CoverFontError, create_cover
 from app.db import check_db, get_session
-from app.images import FaceBlurError, InvalidImage, display_path, ensure_blurred, process_image
+from app.images import FaceBlurError, InvalidImage, display_path, ensure_blurred, make_blurred, process_image
 from app.schemas import (
     CardRenderIn,
     CollectionCreate,
@@ -754,32 +755,32 @@ COVER_RANDOM = "random"
 
 @router.get("/cover/styles")
 def cover_styles() -> list[dict]:
-    """대표 이미지 꾸밈 스타일 목록. 맨 앞은 랜덤."""
+    """대표 이미지 꾸밈 스타일 목록. 맨 앞은 랜덤. group은 화면 묶음(new 새 스타일, basic 기본 띠, classic 예전 꾸밈)."""
+    groups = {style_id: group for group, ids in COVER_STYLE_GROUPS.items() for style_id in ids}
     return [{"id": COVER_RANDOM, "label": "랜덤"}] + [
-        {"id": style_id, "label": label} for style_id, label in COVER_STYLES.items()
+        {"id": style_id, "label": label, "group": groups.get(style_id, "classic")}
+        for style_id, label in COVER_STYLES.items()
     ]
 
 
-@router.post("/posts/{post_id}/cover")
-def make_cover(post_id: int, body: CoverRequest, session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> dict:
-    post = _get_post(post_id, session, user)
-    photos = {photo.id: photo for photo in post.photos}
-    ids = body.photo_ids or [photo.id for photo in post.photos[:4]]
-    if not ids:
-        raise HTTPException(422, "대표 이미지를 만들 사진이 없습니다. 먼저 사진을 올려 주세요.")
-    if len(set(ids)) != len(ids) or any(photo_id not in photos for photo_id in ids):
-        raise HTTPException(422, "이 글의 사진만 중복 없이 선택해 주세요.")
-    title = body.title.strip() or (getattr(post, "store_name", "") or "").strip() or post.place.strip()
+def _cover_title(post: models.Post, title: str) -> str:
+    title = title.strip() or (getattr(post, "store_name", "") or "").strip() or post.place.strip()
     if not title:
         raise HTTPException(422, "대표 이미지 제목을 입력해 주세요.")
     if len(title) > 200:
         raise HTTPException(422, "대표 이미지 제목은 200자까지 쓸 수 있습니다.")
+    return title
+
+
+def _render_cover(post_id: int, paths: list[Path], title: str, subtitle: str, style: str,
+                  previous_style: str, seed: int | None) -> dict:
+    """대표 이미지를 만들어 <글>/cover.jpg에 저장하고 화면에 줄 응답을 돌려준다."""
     context = {"job_id": post_id, "stage": "cover"}
     logger.info("대표 이미지 생성 시작", extra=context)
     try:
         data, used_style = create_cover(
-            [_photo_file(photos[i], session) for i in ids], title, body.subtitle, settings.cover_font_path,
-            style=body.style, previous_style=body.previous_style, seed=body.seed,
+            paths, title, subtitle, settings.cover_font_path,
+            style=style, previous_style=previous_style, seed=seed,
         )
     except CoverFontError as exc:
         logger.warning("대표 이미지 글꼴 설정 오류", extra=context)
@@ -805,6 +806,95 @@ def make_cover(post_id: int, body: CoverRequest, session: Session = Depends(get_
         "style": used_style,
         "style_label": COVER_STYLES.get(used_style, used_style),
     }
+
+
+@router.post("/posts/{post_id}/cover")
+def make_cover(post_id: int, body: CoverRequest, session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> dict:
+    post = _get_post(post_id, session, user)
+    photos = {photo.id: photo for photo in post.photos}
+    ids = body.photo_ids or [photo.id for photo in post.photos[:4]]
+    if not ids:
+        raise HTTPException(422, "대표 이미지를 만들 사진이 없습니다. 먼저 사진을 올려 주세요.")
+    if len(set(ids)) != len(ids) or any(photo_id not in photos for photo_id in ids):
+        raise HTTPException(422, "이 글의 사진만 중복 없이 선택해 주세요.")
+    title = _cover_title(post, body.title)
+    return _render_cover(post_id, [_photo_file(photos[i], session) for i in ids], title, body.subtitle,
+                         body.style, body.previous_style, body.seed)
+
+
+COVER_MAX_PHOTOS = 4
+
+
+@router.post("/posts/{post_id}/cover/with-photos")
+def make_cover_with_photos(
+    post_id: int,
+    slots: str = Form(..., max_length=500),
+    extra: list[UploadFile] | None = File(None),
+    extra_blur: list[str] | None = Form(None),
+    title: str = Form("", max_length=200),
+    subtitle: str = Form("", max_length=100),
+    style: str = Form("random", max_length=40),
+    previous_style: str = Form("", max_length=40),
+    seed: int | None = Form(None),
+    session: Session = Depends(get_session), user: models.User = Depends(current_user),
+) -> dict:
+    """글 사진과 기기에서 새로 고른 사진(extra)을 섞어 대표 이미지를 만든다.
+
+    slots는 칸 순서대로 "p<사진 id>"(글 사진) 또는 "e<extra 번호>"(새 사진)를 쉼표로 이은 것(예: "p12,e0,p15").
+    새 사진은 업로드와 같은 전처리(회전 보정, 리사이즈, 촬영 정보 제거)를 거쳐 임시 폴더에서만 쓰고 지운다.
+    글 사진에 더하지 않고 DB에도 남기지 않는다. 다시 만들 때는 화면이 같은 파일을 다시 보낸다.
+    extra_blur는 새 사진별 얼굴 모자이크("0"/"1"), 빠지면 전부 끔.
+    """
+    post = _get_post(post_id, session, user)
+    photos = {photo.id: photo for photo in post.photos}
+    extra = extra or []
+    tokens = [token.strip() for token in slots.split(",") if token.strip()]
+    if not 1 <= len(tokens) <= COVER_MAX_PHOTOS:
+        raise HTTPException(422, "대표 이미지를 만들 사진을 1~4장 선택해 주세요.")
+    if len(set(tokens)) != len(tokens):
+        raise HTTPException(422, "같은 사진을 두 번 넣을 수 없어요.")
+    order: list[tuple[str, int]] = []
+    for token in tokens:
+        kind, number = token[:1], token[1:]
+        if kind not in ("p", "e") or not number.isdigit():
+            raise HTTPException(422, "사진 순서가 올바르지 않습니다.")
+        index = int(number)
+        if kind == "p" and index not in photos:
+            raise HTTPException(422, "이 글의 사진만 고를 수 있어요.")
+        if kind == "e" and index >= len(extra):
+            raise HTTPException(422, "보낸 새 사진 수와 순서가 맞지 않습니다.")
+        order.append((kind, index))
+    if len(extra) > COVER_MAX_PHOTOS:
+        raise HTTPException(422, "새 사진은 4장까지 보낼 수 있어요.")
+    blur_flags = [flag.strip() == "1" for flag in (extra_blur or ["0"] * len(extra))]
+    if len(blur_flags) != len(extra) or any(flag.strip() not in ("0", "1") for flag in (extra_blur or [])):
+        raise HTTPException(422, "새 사진의 얼굴 가리기 값이 사진 수와 맞지 않습니다.")
+    cover_title = _cover_title(post, title)
+
+    with tempfile.TemporaryDirectory(prefix="cover-extra-") as folder:
+        extra_paths: dict[int, Path] = {}
+        for index, (upload, blur) in enumerate(zip(extra, blur_flags)):
+            if not any(kind == "e" and i == index for kind, i in order):
+                continue  # 칸에 안 쓰는 새 사진은 처리하지 않는다
+            data = upload.file.read(MAX_PHOTO_BYTES + 1)
+            if len(data) > MAX_PHOTO_BYTES:
+                raise HTTPException(413, f"{upload.filename}: 사진 한 장은 25MB까지 올릴 수 있습니다")
+            path = Path(folder) / f"{index}.jpg"
+            try:
+                process_image(data, path, settings.max_image_px)
+            except InvalidImage:
+                raise HTTPException(400, f"{upload.filename}: 이미지 파일이 아니거나 열 수 없습니다")
+            if blur:
+                blurred = Path(folder) / f"{index}.blur.jpg"
+                try:
+                    make_blurred(path, blurred)
+                except FaceBlurError as exc:
+                    logger.exception("face blur failed", extra={"job_id": post_id, "stage": "cover"})
+                    raise HTTPException(500, str(exc)) from exc
+                path = blurred
+            extra_paths[index] = path
+        paths = [_photo_file(photos[i], session) if kind == "p" else extra_paths[i] for kind, i in order]
+        return _render_cover(post_id, paths, cover_title, subtitle, style, previous_style, seed)
 
 
 @router.get("/posts/{post_id}/cover")
