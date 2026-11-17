@@ -130,7 +130,7 @@ export function AppBar() {
                   </span>
                 </p>
                 <Link href="/account" role="menuitem" onClick={() => setMenuOpen(false)}>
-                  계정 (비밀번호 바꾸기)
+                  계정 관리
                 </Link>
                 {user.is_admin && (
                   <Link href="/admin/users" role="menuitem" onClick={() => setMenuOpen(false)}>
