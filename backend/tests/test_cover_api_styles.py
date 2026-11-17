@@ -41,11 +41,12 @@ def test_cover_passes_style_and_returns_used_style(client: TestClient, monkeypat
     style_id, label = next(iter(cover.STYLES.items()))
     calls = []
 
-    def fake_cover(paths, title, subtitle="", font_path="", style="random", previous_style="", seed=None):
+    def fake_cover(paths, title, subtitle="", font_path="", style="random", previous_style="", seed=None,
+                   position=None, anchor=None):
         calls.append({"style": style, "previous_style": previous_style, "seed": seed, "title": title})
-        return _jpeg(), style_id
+        return cover.CoverResult(_jpeg(), style_id, None, cover.MOVES[style_id], None)
 
-    monkeypatch.setattr(routes, "create_cover", fake_cover)
+    monkeypatch.setattr(routes, "render_cover", fake_cover)
     response = client.post(
         f"/api/posts/{created['id']}/cover",
         json={"style": "random", "previous_style": "old", "seed": 7, "title": "제목"},

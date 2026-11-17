@@ -118,14 +118,14 @@ def test_api_get_generate_defaults_order_and_delete(setup_api, monkeypatch, capl
     endpoint = f"/api/posts/{post_id}/cover"
     assert client.get(endpoint).status_code == 404
     assert client.get("/api/posts/99999999/cover").status_code == 404
-    actual = routes.create_cover
+    actual = routes.render_cover
     calls = []
 
     def capture(paths, title, subtitle, font, **kwargs):
         calls.append((paths, title, subtitle))
         return actual(paths, title, subtitle, font, **kwargs)
 
-    monkeypatch.setattr(routes, "create_cover", capture)
+    monkeypatch.setattr(routes, "render_cover", capture)
     with caplog.at_level(logging.INFO, logger="app"):
         made = client.post(endpoint, json={"photo_ids": []})
     assert made.status_code == 200, made.text

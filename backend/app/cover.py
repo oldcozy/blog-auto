@@ -5,6 +5,7 @@ import functools
 import io
 import math
 import random
+from dataclasses import dataclass
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps, UnidentifiedImageError
@@ -50,6 +51,45 @@ STYLES: dict[str, str] = {
     "retro": "레트로 간판",
     "badge": "도장 배지",
 }
+# 꾸밈 옮기기(화면에서 끌기). free: 아무 데나 / band: 가로 띠라 위아래로만 / corner: 가까운 모서리로 붙음
+# / anchor: 틀이 정해져 있어 ANCHORS의 자리 중에서만(끌기 대신 버튼)
+MOVES = {
+    "frame": "anchor", "window": "anchor", "sign": "anchor", "vertical": "anchor",
+    "memo": "free", "corner": "corner",
+    "basic": "band", "basic-glass": "band", "basic-tint": "band", "basic-serif": "band",
+    "sticker": "free", "bubble": "free", "tape": "free", "retro": "free", "badge": "free",
+}
+ANCHORS = {
+    "frame": ("bottom", "top"),
+    "window": ("bottom", "top"),
+    "sign": ("top", "bottom"),
+    "vertical": ("right", "left"),
+}
+CORNERS = ("bl", "br", "tl", "tr")
+
+
+@dataclass
+class Place:
+    """꾸밈 위치. center는 꾸밈 덩어리 가운데의 0~1 비율 좌표(없으면 스타일 기본 자리), anchor는 정해진 자리 이름.
+
+    렌더러는 실제로 그린 꾸밈 영역을 box(픽셀)에 남긴다(화면이 끌기 손잡이를 그 자리에 그린다).
+    """
+
+    center: tuple[float, float] | None = None
+    anchor: str | None = None
+    box: tuple[int, int, int, int] | None = None
+
+
+def _band_top(place: "Place", band_h: int, default_top: int) -> int:
+    """가로 띠의 위쪽 y. 위치가 오면 띠 가운데를 그 높이에 두되 화면 밖으로 나가지 않게."""
+    top = default_top
+    if place.center is not None:
+        top = round(place.center[1] * SIZE - band_h / 2)
+    top = min(max(top, 0), max(0, SIZE - band_h))
+    place.box = (0, top, SIZE, min(SIZE, top + band_h))
+    return top
+
+
 # 화면에서 스타일을 묶어 보여 줄 때 쓰는 묶음(GET /api/cover/styles의 group)
 STYLE_GROUPS = {
     "new": ("frame", "window", "sign", "vertical", "memo", "corner"),
@@ -300,8 +340,8 @@ def _paste_center(target: Image.Image, layer: Image.Image, center) -> None:
     target.alpha_composite(layer, (round(center[0] - layer.width / 2), round(center[1] - layer.height / 2)))
 
 
-def _place(canvas: Image.Image, group: Image.Image, center) -> Image.Image:
-    """꾸밈 묶음을 안전 여백 안에 들어오게 줄여서 사진 위에 얹는다."""
+def _place(canvas: Image.Image, group: Image.Image, center, place: "Place | None" = None) -> Image.Image:
+    """꾸밈 묶음을 안전 여백 안에 들어오게 줄여서 사진 위에 얹는다(가운데가 center, 화면 밖으로는 못 나감)."""
     box = group.getbbox()
     if not box:
         return canvas
@@ -314,6 +354,8 @@ def _place(canvas: Image.Image, group: Image.Image, center) -> Image.Image:
     x = min(max(round(center[0] - group.width / 2), margin), SIZE - margin - group.width)
     y = min(max(round(center[1] - group.height / 2), margin), SIZE - margin - group.height)
     canvas.alpha_composite(group, (x, y))
+    if place is not None:
+        place.box = (x, y, x + group.width, y + group.height)
     return canvas
 
 
@@ -350,7 +392,7 @@ def _draw_left(draw, x: float, top: float, lines, font, gap: float = 0.12, **kwa
 # ---------- 스타일 ----------
 # 공통: 꾸밈은 사진 가장자리에(가운데 음식은 비움), 그림자·별·효과선 없음, 이름은 썸네일(160px)에서 읽히게 크게.
 
-def _style_frame(images, title, subtitle, fonts, colors, rng):
+def _style_frame(images, title, subtitle, fonts, colors, rng, place):
     """흰 액자: 흰 종이에 사진을 붙이고 아래 흰 칸에 검은 굵은 이름, 부제는 파랑(앱과 같은 말투)."""
     margin, gutter = 36, 10
     width = SIZE - 2 * margin
@@ -360,27 +402,34 @@ def _style_frame(images, title, subtitle, fonts, colors, rng):
     sh = _block(sub, sf, 0.25)[1] if sub else 0
     panel = 30 + th + (18 + sh if sub else 0) + 44
     canvas = Image.new("RGB", (SIZE, SIZE), WHITE)
-    _photo_ground(canvas, images, (margin, margin, SIZE - margin, SIZE - panel), gutter)
+    if place.anchor == "top":  # 이름 칸이 위, 사진이 아래
+        _photo_ground(canvas, images, (margin, panel, SIZE - margin, SIZE - margin), gutter)
+        top = margin
+        place.box = (0, 0, SIZE, panel)
+    else:
+        _photo_ground(canvas, images, (margin, margin, SIZE - margin, SIZE - panel), gutter)
+        top = SIZE - panel + 30
+        place.box = (0, SIZE - panel, SIZE, SIZE)
     draw = ImageDraw.Draw(canvas)
-    top = SIZE - panel + 30
     _draw_left(draw, margin, top, lines, tf, 0.08, fill=(0, 0, 0))
     if sub:
         _draw_left(draw, margin + 2, top + th + 18, sub, sf, 0.25, fill=POINT_BLUE)
     return canvas
 
 
-def _style_window(images, title, subtitle, fonts, colors, rng):
+def _style_window(images, title, subtitle, fonts, colors, rng, place):
     """글자 창: 아래 흰 띠에 이름 모양 구멍을 내고 그 속으로 사진이 비친다."""
     lines, tf = fit_lines(title, fonts["heavy"], SIZE - 70, 190, max_height=300, gap=0.02)
     _, th = _block(lines, tf, 0.02)
     sub, sf = _fit_sub(subtitle, fonts["base"], SIZE - 120, 34)
     sh = _block(sub, sf, 0.25)[1] if sub else 0
     band_h = 34 + th + (16 + sh if sub else 0) + 40
-    top = SIZE - band_h
+    top = 0 if place.anchor == "top" else SIZE - band_h
+    place.box = (0, top, SIZE, top + band_h)
     canvas = Image.new("RGB", (SIZE, SIZE))
     _photo_ground(canvas, images, (0, 0, SIZE, SIZE))  # 글자 속에 비칠 사진(화면 전체 배치)
-    visible = Image.new("RGB", (SIZE, top))
-    _photo_ground(visible, images, (0, 0, SIZE, top))  # 띠 위로 보이는 사진은 띠를 뺀 자리에 맞춰 다시 배치
+    visible = Image.new("RGB", (SIZE, SIZE - band_h))
+    _photo_ground(visible, images, (0, 0, SIZE, SIZE - band_h))  # 띠 밖으로 보이는 사진은 띠를 뺀 자리에 맞춰 다시 배치
     mask = Image.new("L", canvas.size, 0)
     _draw_lines(ImageDraw.Draw(mask), SIZE / 2, top + 34, lines, tf, 0.02, fill=255)
     # 밝은 사진에서도 글자가 흰 띠와 구분되게 글자 속 사진을 사진의 진한 색으로 눌러 준다
@@ -388,14 +437,14 @@ def _style_window(images, title, subtitle, fonts, colors, rng):
                          Image.new("RGB", canvas.size, colors["shade"]), 0.35)
     band = Image.new("RGB", canvas.size, WHITE)
     band.paste(inside, mask=mask)
-    canvas.paste(band.crop((0, top, SIZE, SIZE)), (0, top))
-    canvas.paste(visible, (0, 0))
+    canvas.paste(band.crop((0, top, SIZE, top + band_h)), (0, top))
+    canvas.paste(visible, (0, band_h if place.anchor == "top" else 0))
     if sub:
         _draw_lines(ImageDraw.Draw(canvas), SIZE / 2, top + 34 + th + 16, sub, sf, 0.25, fill=(0, 0, 0))
     return canvas
 
 
-def _style_sign(images, title, subtitle, fonts, colors, rng):
+def _style_sign(images, title, subtitle, fonts, colors, rng, place):
     """간판: 가게 위 간판처럼 위쪽 색 띠(사진의 진한 색)에 흰 이름."""
     lines, tf = fit_lines(title, fonts["block"], SIZE - 100, 150, max_height=300, gap=0.04)
     _, th = _block(lines, tf, 0.04)
@@ -403,11 +452,16 @@ def _style_sign(images, title, subtitle, fonts, colors, rng):
     sh = _block(sub, sf, 0.12)[1] if sub else 0
     band_h = 44 + th + (14 + sh if sub else 0) + 40
     canvas = Image.new("RGB", (SIZE, SIZE), colors["deep"])
-    _photo_ground(canvas, images, (0, band_h, SIZE, SIZE))
+    band_top = SIZE - band_h if place.anchor == "bottom" else 0
+    place.box = (0, band_top, SIZE, band_top + band_h)
+    if band_top:
+        _photo_ground(canvas, images, (0, 0, SIZE, band_top))
+    else:
+        _photo_ground(canvas, images, (0, band_h, SIZE, SIZE))
     draw = ImageDraw.Draw(canvas)
-    _draw_lines(draw, SIZE / 2, 44, lines, tf, 0.04, fill=WHITE)
+    _draw_lines(draw, SIZE / 2, band_top + 44, lines, tf, 0.04, fill=WHITE)
     if sub:
-        _draw_lines(draw, SIZE / 2, 44 + th + 14, sub, sf, 0.12, fill=colors["pastel"])
+        _draw_lines(draw, SIZE / 2, band_top + 44 + th + 14, sub, sf, 0.12, fill=colors["pastel"])
     return canvas
 
 
@@ -446,11 +500,11 @@ def _draw_vertical(draw, cx: float, top: float, text: str, font, step: float, **
         y += step
 
 
-def _style_vertical(images, title, subtitle, fonts, colors, rng):
+def _style_vertical(images, title, subtitle, fonts, colors, rng, place):
     """세로 간판: 노포 골목의 세로 간판처럼 오른쪽 색 기둥에 이름을 세로로. 너무 길면 간판 모양으로 대신한다."""
     columns = _vertical_columns(title)
     if columns is None:
-        return _style_sign(images, title, subtitle, fonts, colors, rng)
+        return _style_sign(images, title, subtitle, fonts, colors, rng, Place(box=None))
     top, usable = 56, SIZE - 2 * 56
     longest = max(_vertical_height(column, 1.0) for column in columns)
     size = int(min(150 if len(columns) == 1 else 118, usable / longest))
@@ -463,9 +517,14 @@ def _style_vertical(images, title, subtitle, fonts, colors, rng):
         sub_font, sub_step = _font(fonts["base"], sub_size), sub_size * 1.05
     strip = round(len(columns) * col_w + (sub_step + 20 if sub_font else 0) + 60)
     canvas = Image.new("RGB", (SIZE, SIZE), colors["deep"])
-    _photo_ground(canvas, images, (0, 0, SIZE - strip, SIZE))
+    strip_left = 0 if place.anchor == "left" else SIZE - strip
+    place.box = (strip_left, 0, strip_left + strip, SIZE)
+    if strip_left:
+        _photo_ground(canvas, images, (0, 0, strip_left, SIZE))
+    else:
+        _photo_ground(canvas, images, (strip, 0, SIZE, SIZE))
     draw = ImageDraw.Draw(canvas)
-    x = SIZE - 30 - col_w / 2
+    x = strip_left + strip - 30 - col_w / 2
     for column in columns:  # 오른쪽 줄부터 읽는다
         _draw_vertical(draw, x, top, column, font, size, fill=WHITE)
         x -= col_w
@@ -475,16 +534,11 @@ def _style_vertical(images, title, subtitle, fonts, colors, rng):
     return canvas
 
 
-def _style_memo(images, title, subtitle, fonts, colors, rng):
+def _style_memo(images, title, subtitle, fonts, colors, rng, place):
     """손글씨: 사진 위에 펜으로 쓴 듯한 흰 이름과 형광펜 밑줄. 아래쪽만 살짝 어둡게 깔아 읽히게."""
     canvas = Image.new("RGB", (SIZE, SIZE))
     _photo_ground(canvas, images, (0, 0, SIZE, SIZE))
     canvas = canvas.convert("RGBA")
-    ramp = Image.new("L", (1, 256))
-    ramp.putdata([0 if i < 140 else min(150, (i - 140) * 150 // 100) for i in range(256)])
-    shade = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
-    shade.putalpha(ramp.resize(canvas.size))
-    canvas.alpha_composite(shade)
 
     lines, tf = fit_lines(title, fonts["hand"], 780, 180, max_height=340, gap=-0.04)
     _, th = _block(lines, tf, -0.04)
@@ -504,11 +558,33 @@ def _style_memo(images, title, subtitle, fonts, colors, rng):
     _draw_left(draw, 40, y, lines, tf, -0.04, fill=WHITE)
     box = layer.getbbox()
     layer = _rotate(layer.crop(box) if box else layer, rng.uniform(1.5, 3.5))
-    canvas.alpha_composite(layer, (44, max(30, SIZE - 50 - layer.height)))
+    x, y = 44, max(30, SIZE - 50 - layer.height)
+    if place.center is not None:
+        x = round(place.center[0] * SIZE - layer.width / 2)
+        y = round(place.center[1] * SIZE - layer.height / 2)
+    x = min(max(x, 20), max(20, SIZE - 20 - layer.width))
+    y = min(max(y, 20), max(20, SIZE - 20 - layer.height))
+    # 흰 글씨가 읽히게 글씨가 있는 높이 둘레만 어둡게(기본 자리면 예전처럼 아래쪽 그라데이션)
+    if place.center is None:
+        profile = [0 if i < 140 else min(150, (i - 140) * 150 // 100) for i in range(256)]
+        ramp = Image.new("L", (1, 256))
+        ramp.putdata(profile)
+        alpha = ramp.resize(canvas.size)
+    else:
+        top, bottom = y - 40, y + layer.height + 40
+        column = [round(150 * max(0.0, 1 - max(top - i, i - bottom, 0) / 160)) for i in range(SIZE)]
+        ramp = Image.new("L", (1, SIZE))
+        ramp.putdata(column)
+        alpha = ramp.resize(canvas.size)
+    shade = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+    shade.putalpha(alpha)
+    canvas.alpha_composite(shade)
+    canvas.alpha_composite(layer, (x, y))
+    place.box = (x, y, min(SIZE, x + layer.width), min(SIZE, y + layer.height))
     return canvas.convert("RGB")
 
 
-def _style_corner(images, title, subtitle, fonts, colors, rng):
+def _style_corner(images, title, subtitle, fonts, colors, rng, place):
     """모서리 라벨: 디저트 상자에 붙이는 라벨처럼 왼쪽 아래 모서리에 붙은 연한 색 종이(오른쪽 위만 둥글게)."""
     canvas = Image.new("RGB", (SIZE, SIZE))
     _photo_ground(canvas, images, (0, 0, SIZE, SIZE))
@@ -519,20 +595,28 @@ def _style_corner(images, title, subtitle, fonts, colors, rng):
     sw, sh = _block(sub, sf, 0.15) if sub else (0, 0)
     w = max(tw, sw) + 2 * padx
     h = th + (12 + sh if sub else 0) + 2 * pady + 10
-    top = SIZE - h
+    corner = place.anchor if place.anchor in CORNERS else "bl"
+    right, upper = corner[1] == "r", corner[0] == "t"
+    x0, x1 = (SIZE - w, SIZE + 60) if right else (-60, w)
+    y0, y1 = (-60, h) if upper else (SIZE - h, SIZE + 60)
+    # 화면 안쪽을 향한 모서리 하나만 둥글게(Pillow 순서: 왼위, 오른위, 오른아래, 왼아래)
+    rounded = {"bl": (False, True, False, False), "br": (True, False, False, False),
+               "tl": (False, False, True, False), "tr": (False, False, False, True)}[corner]
     draw = ImageDraw.Draw(canvas)
-    draw.rounded_rectangle((-60, top, w, SIZE + 60), radius=56, fill=colors["pastel"],
-                           corners=(False, True, False, False))
+    draw.rounded_rectangle((x0, y0, x1, y1), radius=56, fill=colors["pastel"], corners=rounded)
     ink = colors["shade"]
-    _draw_left(draw, padx, top + pady, lines, tf, 0.06, fill=ink)
+    left = (SIZE - w if right else 0) + padx
+    top = (pady + 6 if upper else SIZE - h + pady)
+    _draw_left(draw, left, top, lines, tf, 0.06, fill=ink)
     if sub:
-        _draw_left(draw, padx + 2, top + pady + th + 12, sub, sf, 0.15, fill=ink)
+        _draw_left(draw, left + 2, top + th + 12, sub, sf, 0.15, fill=ink)
+    place.box = (max(0, x0), max(0, y0), min(SIZE, x1), min(SIZE, y1))
     return canvas
 
 
 # ---------- 예전 스타일(사진 위 가운데에 얹는 꾸밈) ----------
 
-def _style_basic(canvas, title, subtitle, fonts, colors, rng):
+def _style_basic(canvas, title, subtitle, fonts, colors, rng, place):
     """굵은 흰 글씨와 어두운 띠(처음부터 있던 모양)."""
     lines, title_font = fit_title(title, fonts["base"])
     subtitle_size = 34
@@ -542,7 +626,7 @@ def _style_basic(canvas, title, subtitle, fonts, colors, rng):
         subtitle_font = _font(fonts["base"], subtitle_size)
     title_height = title_font.size + 18
     height = len(lines) * title_height + (subtitle_size + 30 if subtitle else 0)
-    top = (SIZE - height) // 2
+    top = _band_top(place, height + 48, (SIZE - height) // 2 - 28) + 28
     overlay = Image.new("RGBA", canvas.size)
     ImageDraw.Draw(overlay).rectangle((0, top - 28, SIZE, top + height + 20), fill=(0, 0, 0, 155))
     canvas = Image.alpha_composite(canvas, overlay)
@@ -787,14 +871,14 @@ def _fit_tracked(text: str, font_path: str, max_width: float, max_size: int, tra
     raise CoverError("제목이 너무 깁니다. 조금 짧게 적어 주세요.")
 
 
-def _style_basic_glass(canvas, title, subtitle, fonts, colors, rng):
+def _style_basic_glass(canvas, title, subtitle, fonts, colors, rng, place):
     """흐린 유리 띠: 띠 자리의 사진만 뿌옇게 흐리고 밝게 덮어 김 서린 창처럼. 글씨는 사진의 가장 진한 색."""
     lines, tf = fit_lines(title, fonts["heavy"], 760, 120, max_height=260, gap=0.06)
     _, th = _block(lines, tf, 0.06)
     sub, sf = _fit_sub(subtitle, fonts["base"], 720, 34)
     sh = _block(sub, sf, 0.2)[1] if sub else 0
     band_h = 46 + th + (16 + sh if sub else 0) + 46
-    top = round((SIZE - band_h) / 2)
+    top = _band_top(place, band_h, round((SIZE - band_h) / 2))
     box = (0, top, SIZE, top + band_h)
     frosted = canvas.crop(box).filter(ImageFilter.GaussianBlur(22)).convert("RGBA")
     frosted.alpha_composite(Image.new("RGBA", frosted.size, (255, 255, 255, 120)))
@@ -807,14 +891,14 @@ def _style_basic_glass(canvas, title, subtitle, fonts, colors, rng):
     return canvas
 
 
-def _style_basic_tint(canvas, title, subtitle, fonts, colors, rng):
+def _style_basic_tint(canvas, title, subtitle, fonts, colors, rng, place):
     """사진색 띠: 사진에서 뽑은 진한 색의 얇은 반투명 띠를 아래쪽 1/3에. 부제가 이름 위에 작게."""
     lines, tf = fit_lines(title, fonts["block"], 800, 110, max_height=230, gap=0.04)
     _, th = _block(lines, tf, 0.04)
     sub, sf = _fit_sub(subtitle, fonts["block"], 760, 40)
     sh = _block(sub, sf, 0.12)[1] if sub else 0
     band_h = 30 + (sh + 10 if sub else 0) + th + 34
-    top = min(SIZE - band_h - 60, round(SIZE * 0.64 - band_h / 2))
+    top = _band_top(place, band_h, min(SIZE - band_h - 60, round(SIZE * 0.64 - band_h / 2)))
     overlay = Image.new("RGBA", canvas.size)
     ImageDraw.Draw(overlay).rectangle((0, top, SIZE, top + band_h), fill=colors["shade"] + (205,))
     canvas = Image.alpha_composite(canvas, overlay)
@@ -827,7 +911,7 @@ def _style_basic_tint(canvas, title, subtitle, fonts, colors, rng):
     return canvas
 
 
-def _style_basic_serif(canvas, title, subtitle, fonts, colors, rng):
+def _style_basic_serif(canvas, title, subtitle, fonts, colors, rng, place):
     """명조 띠: 넉넉한 어두운 반투명 띠에 자간을 벌린 명조 이름, 부제는 위에 작게."""
     tracking = 0.12
     lines, tf = _fit_tracked(title, fonts["serif"], 780, 104, tracking)
@@ -842,7 +926,7 @@ def _style_basic_serif(canvas, title, subtitle, fonts, colors, rng):
             sub_font = _font(fonts["base"], size)
     sh = sub_font.size if sub_font else 0
     band_h = 64 + (sh + 26 if sub_font else 0) + th + 66
-    top = round((SIZE - band_h) / 2)
+    top = _band_top(place, band_h, round((SIZE - band_h) / 2))
     overlay = Image.new("RGBA", canvas.size)
     ImageDraw.Draw(overlay).rectangle((0, top, SIZE, top + band_h), fill=(0, 0, 0, 170))
     canvas = Image.alpha_composite(canvas, overlay)
@@ -888,11 +972,52 @@ def pick_style(style: str, previous_style: str, rng: random.Random) -> str:
     return style
 
 
-def create_cover(paths: list[Path], title: str, subtitle: str = "", font_path: str = "",
-                 style: str = "random", previous_style: str = "", seed: int | None = None) -> tuple[bytes, str]:
-    """사진 1~4장과 문구로 900×900 JPEG를 만들고 (JPEG, 실제로 쓴 스타일 id)를 돌려준다."""
+@dataclass
+class CoverResult:
+    data: bytes
+    style: str
+    box: tuple[float, float, float, float] | None  # 꾸밈 영역(왼, 위, 오른, 아래) 0~1 비율
+    move: str  # MOVES 값
+    anchor: str | None  # 정해진 자리 스타일이면 실제로 쓴 자리, 모서리 라벨이면 모서리
+
+
+def _check_place(style: str, position: tuple[float, float] | None, anchor: str | None,
+                 chosen_randomly: bool) -> Place:
+    """요청한 위치를 스타일에 맞게 정리한다. 범위 밖 좌표·쓸 수 없는 자리 이름은 오류(랜덤으로 고른 스타일이면 무시)."""
+    move = MOVES[style]
+    if position is not None:
+        x, y = position
+        if not (0 <= x <= 1 and 0 <= y <= 1):
+            raise CoverError("꾸밈 위치는 0~1 사이 비율로 보내 주세요.")
+    if anchor is not None and move == "anchor" and anchor not in ANCHORS[style]:
+        if not chosen_randomly:
+            raise CoverError("이 스타일에서 쓸 수 없는 자리예요.")
+        anchor = None
+    if move == "anchor":
+        return Place(anchor=anchor or ANCHORS[style][0])
+    if move == "corner":
+        if position is not None:  # 끌어 놓은 곳에서 가장 가까운 모서리
+            anchor = ("t" if position[1] < 0.5 else "b") + ("l" if position[0] < 0.5 else "r")
+        elif anchor not in CORNERS:
+            anchor = None
+        return Place(anchor=anchor or "bl")
+    if move == "band" and position is not None:
+        return Place(center=(0.5, position[1]))  # 가로 띠는 위아래로만
+    return Place(center=position)
+
+
+def render_cover(paths: list[Path], title: str, subtitle: str = "", font_path: str = "",
+                 style: str = "random", previous_style: str = "", seed: int | None = None,
+                 position: tuple[float, float] | None = None, anchor: str | None = None) -> CoverResult:
+    """사진 1~4장과 문구로 900×900 JPEG를 만든다.
+
+    position은 꾸밈 덩어리 가운데의 0~1 비율 좌표(화면에서 끌어 놓은 곳). 꾸밈이 화면 밖으로 나가지 않게 서버가 맞춘다.
+    anchor는 틀이 정해진 스타일(frame·window·sign·vertical)의 자리 이름(ANCHORS). 같은 seed면 위치만 바뀐다.
+    """
     rng = random.Random(seed)
+    chosen_randomly = style == "random"
     style = pick_style(style, previous_style, rng)
+    place = _check_place(style, position, anchor, chosen_randomly)
     layout(len(paths))  # 장수 확인
     fonts = decor_fonts(find_font(font_path))
     images = []
@@ -912,14 +1037,30 @@ def create_cover(paths: list[Path], title: str, subtitle: str = "", font_path: s
     colors = make_colors(photo_hue(sample, rng), rng)
     if style in LEGACY_RENDERERS:
         canvas = sample.convert("RGBA")
-        result = LEGACY_RENDERERS[style](canvas, title, subtitle, fonts, colors, rng)
+        renderer = LEGACY_RENDERERS[style]
+        if MOVES[style] == "band":
+            result = renderer(canvas, title, subtitle, fonts, colors, rng, place)
+        else:
+            result = renderer(canvas, title, subtitle, fonts, colors, rng)
         if result is not canvas and result.size != canvas.size:
+            # 같은 seed면 다른 무작위 값이 그대로 나오게 흔들림 값은 늘 뽑고, 위치를 받았으면 쓰지 않는다
             jitter = (0, 0) if style == "basic" else (rng.uniform(-16, 16), rng.uniform(-16, 16))
-            canvas = _place(canvas, result, (450 + jitter[0], 450 + jitter[1]))
+            center = ((place.center[0] * SIZE, place.center[1] * SIZE) if place.center is not None
+                      else (450 + jitter[0], 450 + jitter[1]))
+            canvas = _place(canvas, result, center, place)
         else:
             canvas = result
     else:
-        canvas = RENDERERS[style](images, title, subtitle, fonts, colors, rng)
+        canvas = RENDERERS[style](images, title, subtitle, fonts, colors, rng, place)
     output = io.BytesIO()
     canvas.convert("RGB").save(output, "JPEG", quality=92, optimize=True)
-    return output.getvalue(), style
+    box = tuple(round(v / SIZE, 4) for v in place.box) if place.box else None
+    return CoverResult(output.getvalue(), style, box, MOVES[style], place.anchor)
+
+
+def create_cover(paths: list[Path], title: str, subtitle: str = "", font_path: str = "",
+                 style: str = "random", previous_style: str = "", seed: int | None = None,
+                 position: tuple[float, float] | None = None, anchor: str | None = None) -> tuple[bytes, str]:
+    """사진 1~4장과 문구로 900×900 JPEG를 만들고 (JPEG, 실제로 쓴 스타일 id)를 돌려준다."""
+    result = render_cover(paths, title, subtitle, font_path, style, previous_style, seed, position, anchor)
+    return result.data, result.style

@@ -161,9 +161,27 @@ export type Version = {
 };
 
 /** group: 화면 묶음(new 새 스타일, basic 기본 띠, classic 예전 꾸밈). 예전 백엔드나 랜덤에는 없다. */
-export type CoverStyle = { id: string; label: string; group?: "new" | "basic" | "classic" };
+/** 꾸밈 옮기기: free 아무 데나 / band 가로 띠라 위아래로만 / corner 가까운 모서리 / anchor 정해진 자리(anchors) 중에서 */
+export type CoverMove = "free" | "band" | "corner" | "anchor";
+export type CoverStyle = {
+  id: string;
+  label: string;
+  group?: "new" | "basic" | "classic";
+  move?: CoverMove;
+  anchors?: string[];
+};
+/** 꾸밈 가운데의 0~1 비율 좌표(미리보기에서 끌어 놓은 곳) */
+export type CoverPosition = { x: number; y: number };
 /** style, style_label은 예전 백엔드 응답에는 없다. */
-export type CoverResult = { url: string; style?: string; style_label?: string };
+export type CoverResult = {
+  url: string;
+  style?: string;
+  style_label?: string;
+  /** 실제로 그린 꾸밈 영역 [왼, 위, 오른, 아래] 0~1 비율(끌기 손잡이 자리). 예전 백엔드면 없음 */
+  box?: [number, number, number, number] | null;
+  move?: CoverMove;
+  anchor?: string | null;
+};
 
 /** 서버가 돌려준 오류. status로 409(다른 곳에서 먼저 고침), 401(로그인 풀림) 등을 구분한다. */
 export class ApiError extends Error {
@@ -334,7 +352,16 @@ export const api = {
   /** 대표 이미지 만들기. style 기본 "random", previous_style은 직전에 나온 스타일(다른 스타일로 다시 만들 때). */
   createCover: (
     id: number,
-    body: { photo_ids: number[]; title: string; subtitle: string; style?: string; previous_style?: string; seed?: number },
+    body: {
+      photo_ids: number[];
+      title: string;
+      subtitle: string;
+      style?: string;
+      previous_style?: string;
+      seed?: number;
+      position?: CoverPosition | null;
+      anchor?: string | null;
+    },
   ) => request<CoverResult>(`/posts/${id}/cover`, json("POST", body)),
   /**
    * 글 사진과 기기에서 새로 고른 사진을 섞어 대표 이미지 만들기. slots는 칸 순서대로 "p<사진 id>" 또는 "e<extra 번호>".
@@ -350,6 +377,8 @@ export const api = {
       style?: string;
       previous_style?: string;
       seed?: number;
+      position?: CoverPosition | null;
+      anchor?: string | null;
     },
   ) => {
     const form = new FormData();
@@ -363,6 +392,11 @@ export const api = {
     if (body.style) form.append("style", body.style);
     if (body.previous_style) form.append("previous_style", body.previous_style);
     if (body.seed !== undefined) form.append("seed", String(body.seed));
+    if (body.position) {
+      form.append("position_x", String(body.position.x));
+      form.append("position_y", String(body.position.y));
+    }
+    if (body.anchor) form.append("anchor", body.anchor);
     return upload<CoverResult>(`/posts/${id}/cover/with-photos`, form);
   },
   /** 대표 이미지 꾸밈 스타일 목록. 맨 앞은 {id:"random", label:"랜덤"}. 못 읽으면 빈 목록(예전 백엔드). */
