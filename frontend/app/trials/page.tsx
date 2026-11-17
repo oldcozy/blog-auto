@@ -102,9 +102,6 @@ function compareCandidates(order: CandidateOrder, a: Trial, b: Trial): number {
   return b.id - a.id;
 }
 
-/** 찾기: 띄어쓰기·대소문자 무시하고 상품명·브랜드에 들어 있는지. */
-const squash = (text: string) => text.replace(/\s+/g, "").toLowerCase();
-
 /** 선정 이후 탭 순서: 받음(후기 마감 가까운 순, 날짜 모르면 그 뒤) → 선정(받기 전) → 글 씀 → 미선정. */
 const AFTER_RANK: Partial<Record<TrialStatus, number>> = { received: 0, selected: 1, posted: 2, not_selected: 3 };
 
@@ -137,7 +134,7 @@ export default function TrialsPage() {
   const [tab, setTab] = useState<TabId>("candidates");
   const [pages, setPages] = useState<Record<TabId, number>>(FIRST_PAGES);
   const [candidateOrder, setCandidateOrder] = useState<CandidateOrder>("deadline");
-  const [query, setQuery] = useState("");
+  const pageCheckRef = useRef<HTMLInputElement>(null);
   const [appliedOrder, setAppliedOrder] = useState<AppliedOrder>("announce");
   const [appliedFilter, setAppliedFilter] = useState<AppliedFilter>("all");
   const [selected, setSelected] = useState<Set<number>>(new Set());
@@ -210,7 +207,6 @@ export default function TrialsPage() {
   function choose(id: TabId) {
     setTab(id);
     setPages(FIRST_PAGES);
-    setQuery("");
     writeJson(TRIALS_TAB_KEY, id);
   }
 
@@ -275,8 +271,7 @@ export default function TrialsPage() {
   const viewed = !paged || appliedFilter === "all"
     ? shown
     : shown.filter((t) => (appliedFilter === "announced" ? isAnnounced(t) : !isAnnounced(t)));
-  const needle = squash(query);
-  const filtered = needle ? viewed.filter((t) => squash(`${t.title} ${t.brand}`).includes(needle)) : viewed;
+  const filtered = viewed;
   const ordered = paged
     ? [...filtered].sort((a, b) => compareApplied(appliedOrder, a, b))
     : tab === "after"
@@ -290,13 +285,14 @@ export default function TrialsPage() {
   const page = Math.min(pages[tab], pageCount - 1);
   const visible = ordered.slice(page * pageSize, (page + 1) * pageSize);
 
-  // 선택: 체크는 쪽을 넘어도 남는다. '이 쪽 전체'와 '전체에서 100개씩'(찾기·보기로 거른 목록 기준)
+  // 선택: 체크는 쪽을 넘어도 남는다. 목록 머리줄의 '전체 선택'(이 쪽)과 '전체에서 100개씩'(보기로 거른 목록 기준)
   const selectableAll = noProfile ? [] : ordered.filter((t) => TRIAL_APPLICABLE.includes(t.status));
   const selectablePage = noProfile ? [] : visible.filter((t) => TRIAL_APPLICABLE.includes(t.status));
   const pageAllSelected = selectablePage.length > 0 && selectablePage.every((t) => selected.has(t.id));
   const unselectedAll = selectableAll.filter((t) => !selected.has(t.id));
   const selectedAllCount = selectableAll.length - unselectedAll.length;
-  const showSearch = shown.length > 5;
+  const pageSomeSelected = !pageAllSelected && selectablePage.some((t) => selected.has(t.id));
+  const showListHead = tab !== "skipped" && selectablePage.length > 0;
 
   function setPage(next: number) {
     setPages((current) => ({ ...current, [tab]: next }));
@@ -320,10 +316,10 @@ export default function TrialsPage() {
     writeJson(APPLIED_FILTER_KEY, filter);
   }
 
-  function changeQuery(text: string) {
-    setQuery(text);
-    setPage(0);
-  }
+  // 이 쪽이 일부만 체크되면 '전체 선택' 칸을 중간 상태로
+  useEffect(() => {
+    if (pageCheckRef.current) pageCheckRef.current.indeterminate = pageSomeSelected;
+  });
 
   function goPage(next: number) {
     setPage(next);
@@ -346,9 +342,7 @@ export default function TrialsPage() {
   const chunkLabel =
     selectableAll.length <= SELECT_CHUNK
       ? `전체 ${selectableAll.length}개 선택`
-      : selectedAllCount === 0
-        ? `전체에서 100개 선택(${selectableAll.length}개 중)`
-        : `다음 ${Math.min(SELECT_CHUNK, unselectedAll.length)}개 더 선택(${selectedAllCount}/${selectableAll.length})`;
+      : `${selectedAllCount ? "다음 " : ""}${Math.min(SELECT_CHUNK, unselectedAll.length)}개${selectedAllCount ? " 더" : ""} 선택(${selectedAllCount}/${selectableAll.length})`;
   const tabName = tab === "skipped" ? "뺀 후보" : (TABS.find((t) => t.id === tab)?.label ?? "");
   // 탭에 맞는 작업 카드: 후보 탭은 고르기·신청, 신청함은 신청(실패 다시 신청·이어서 신청)·결과 확인.
   // 체크한 것이 있으면 신청 카드는 어느 탭에서나 보인다(아래 바의 [신청하기]가 그 카드로 간다)
@@ -463,103 +457,98 @@ export default function TrialsPage() {
             </p>
           )}
 
-          {shown.length > 0 && (showSearch || (tab === "candidates" && shown.length > 1) || (paged && shown.length > 1)) && (
-            <div className={styles.findRow}>
-              {showSearch && (
-                <input
-                  type="search"
-                  className={styles.findInput}
-                  value={query}
-                  placeholder="상품명·브랜드 찾기"
-                  aria-label={`${tabName}에서 상품명·브랜드 찾기`}
-                  onChange={(e) => changeQuery(e.target.value)}
-                />
-              )}
-              {tab === "candidates" && shown.length > 1 && (
-                <select
-                  className={styles.orderSelect}
-                  aria-label="AI 후보 정렬"
-                  value={candidateOrder}
-                  onChange={(e) => changeCandidateOrder(e.target.value as CandidateOrder)}
-                >
-                  <option value="deadline">마감 임박순</option>
-                  <option value="recent">최근 고른 순</option>
-                </select>
-              )}
-              {paged && shown.length > 1 && (
-                <select
-                  className={styles.orderSelect}
-                  aria-label="신청함 정렬"
-                  value={appliedOrder}
-                  onChange={(e) => changeOrder(e.target.value as AppliedOrder)}
-                >
-                  <option value="announce">발표 임박순</option>
-                  <option value="newest">최신 신청순</option>
-                  <option value="oldest">과거 신청순</option>
-                </select>
-              )}
+          {/* 도구 줄: 정렬(왼쪽) · 뺀 후보·후보 비우기(오른쪽, 보조 버튼) */}
+          {tab === "skipped" ? (
+            <div className={styles.toolRow}>
+              <strong className={styles.toolLeft}>후보에서 뺀 것 {counts.skipped}개</strong>
+              <button type="button" className="btn small" onClick={() => choose("candidates")}>
+                ← AI 후보로
+              </button>
             </div>
-          )}
-
-          <div className={styles.listBar}>
-            {tab === "skipped" ? (
-              <>
-                <strong>후보에서 뺀 것 {counts.skipped}개</strong>
-                <button type="button" className="link-btn" onClick={() => choose("candidates")}>
-                  ← AI 후보로
-                </button>
-              </>
-            ) : (
-              <>
-                {selectablePage.length > 0 ? (
-                  <span className={styles.barLeft}>
-                    {pageAllSelected ? (
-                      <button type="button" className="link-btn" onClick={unselectPage}>
-                        이 쪽 선택 풀기
-                      </button>
-                    ) : (
-                      <button type="button" className="link-btn" onClick={selectPage}>
-                        이 쪽 전체 선택({selectablePage.length})
-                      </button>
-                    )}
-                    {unselectedAll.length > 0 && selectableAll.length > selectablePage.length && (
-                      <button type="button" className="link-btn" onClick={selectNextChunk}>
-                        {chunkLabel}
-                      </button>
-                    )}
-                    {selected.size > 0 && (
-                      <button type="button" className="link-btn" onClick={() => setSelected(new Set())}>
-                        모두 해제({selected.size})
-                      </button>
-                    )}
-                  </span>
-                ) : (
-                  <span className={styles.barLeft} />
-                )}
+          ) : (
+            (shown.length > 1 || counts.skipped > 0 || (tab === "candidates" && counts.candidates > 0)) && (
+              <div className={styles.toolRow}>
+                <span className={styles.toolLeft}>
+                  {tab === "candidates" && shown.length > 1 && (
+                    <select
+                      className={styles.orderSelect}
+                      aria-label="AI 후보 정렬"
+                      value={candidateOrder}
+                      onChange={(e) => changeCandidateOrder(e.target.value as CandidateOrder)}
+                    >
+                      <option value="deadline">마감 임박순</option>
+                      <option value="recent">최근 고른 순</option>
+                    </select>
+                  )}
+                  {paged && shown.length > 1 && (
+                    <select
+                      className={styles.orderSelect}
+                      aria-label="신청함 정렬"
+                      value={appliedOrder}
+                      onChange={(e) => changeOrder(e.target.value as AppliedOrder)}
+                    >
+                      <option value="announce">발표 임박순</option>
+                      <option value="newest">최신 신청순</option>
+                      <option value="oldest">과거 신청순</option>
+                    </select>
+                  )}
+                </span>
                 {counts.skipped > 0 && (
-                  <button type="button" className="link-btn" onClick={() => choose("skipped")}>
-                    뺀 후보 {counts.skipped}개
+                  <button type="button" className="btn small" onClick={() => choose("skipped")}>
+                    뺀 후보 {counts.skipped}
                   </button>
                 )}
                 {tab === "candidates" && <TrialClearButton count={counts.candidates} onCleared={load} />}
-              </>
-            )}
-          </div>
+              </div>
+            )
+          )}
 
           {ordered.length === 0 ? (
             <div className="post-list">
               <p className="empty" style={{ margin: 0 }}>
-                {needle
-                  ? `'${query.trim()}'이(가) 들어간 상품이 없어요. 다른 낱말로 찾아보세요.`
-                  : shown.length > 0
-                    ? appliedFilter === "announced"
-                      ? "발표가 난 체험단이 없어요."
-                      : "발표 전인 체험단이 없어요."
-                    : emptyText}
+                {shown.length > 0
+                  ? appliedFilter === "announced"
+                    ? "발표가 난 체험단이 없어요."
+                    : "발표 전인 체험단이 없어요."
+                  : emptyText}
               </p>
             </div>
           ) : (
             <ul className={`post-list ${styles.list}`} role="tabpanel" aria-label={`${tabName} ${page + 1}쪽`}>
+              {showListHead && (
+                // 목록 머리줄: 카드 체크박스와 같은 줄에 '전체 선택'(이 쪽). 일부만 체크되면 중간 상태
+                <li className={styles.listHead}>
+                  <label className={styles.headCheck}>
+                    <span className={styles.check}>
+                      <input
+                        ref={pageCheckRef}
+                        type="checkbox"
+                        checked={pageAllSelected}
+                        aria-label={`이 쪽 ${selectablePage.length}개 전체 선택`}
+                        onChange={() => (pageAllSelected ? unselectPage() : selectPage())}
+                      />
+                    </span>
+                    <span>
+                      전체 선택
+                      <span className={styles.headHint}>
+                        {pageCount > 1 ? ` 이 쪽 ${selectablePage.length}개` : ` ${selectablePage.length}개`}
+                      </span>
+                    </span>
+                  </label>
+                  <span className={styles.headActions}>
+                    {unselectedAll.length > 0 && selectableAll.length > selectablePage.length && (
+                      <button type="button" className="btn small" onClick={selectNextChunk}>
+                        {chunkLabel}
+                      </button>
+                    )}
+                    {selected.size > 0 && (
+                      <button type="button" className="btn small" onClick={() => setSelected(new Set())}>
+                        해제({selected.size})
+                      </button>
+                    )}
+                  </span>
+                </li>
+              )}
               {visible.map((trial) => (
                 <TrialCard
                   key={trial.id}

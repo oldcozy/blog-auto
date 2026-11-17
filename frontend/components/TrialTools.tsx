@@ -59,7 +59,7 @@ export function TrialClearButton({ count, onCleared }: { count: number; onCleare
   return (
     <>
       {count > 0 && (
-        <button type="button" className="link-btn" disabled={clearing || confirm} onClick={() => setConfirm(true)}>
+        <button type="button" className="btn small danger" disabled={clearing || confirm} onClick={() => setConfirm(true)}>
           후보 비우기
         </button>
       )}
