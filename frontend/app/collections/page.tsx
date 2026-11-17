@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 
 import { ScopeSwitch, useScope } from "@/components/ScopeSwitch";
+import { SettingsLink } from "@/components/SettingsLink";
 import { WorkerNotice } from "@/components/WorkerNotice";
 import {
   api,
@@ -118,9 +119,7 @@ export default function CollectionsPage() {
       <div className="page-head">
         <div className="page-head-row">
           <h1>카드뉴스</h1>
-          <Link href="/collections/settings" className="btn">
-            카드뉴스 설정
-          </Link>
+          <SettingsLink href="/collections/settings" label="카드뉴스 설정" />
         </div>
         <p className="page-lead">
           {scope === "all"
