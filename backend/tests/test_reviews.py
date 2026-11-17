@@ -104,7 +104,9 @@ def test_create_returns_draft_with_photos(client):
     root = get_settings().upload_dir
     with SessionLocal() as session:
         names = [p.filename for p in session.get(models.ProductReview, review["id"]).photos]
-    assert names == [f"reviews/{review['id']}/1.jpg", f"reviews/{review['id']}/2.jpg"]
+    # 파일 이름의 번호는 폴더에 남은 파일에 따라 달라질 수 있다(다른 테스트가 같은 글 번호를 썼을 때). 폴더·형식·서로 다름만 본다
+    assert len(names) == 2 and len(set(names)) == 2
+    assert all(name.startswith(f"reviews/{review['id']}/") and name.endswith(".jpg") for name in names)
     assert all((Path(root) / name).is_file() for name in names)
 
 
