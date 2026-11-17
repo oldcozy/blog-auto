@@ -51,6 +51,8 @@ _UNIQUE_KEYS: dict[type, tuple[str, ...]] = {
     models.TrialCheck: ("active_slot",),
     models.TrialSeen: ("source", "source_key"),
     models.ReviewSettings: (),
+    models.ProductReview: ("platform", "source_key"),
+    models.ReviewSync: ("active_slot",),
 }
 
 

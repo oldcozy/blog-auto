@@ -46,3 +46,10 @@
 - **한줄 요약**: 최대 30자. → `title`(첨삭이 30자 이하로 만든다).
 - 맨 아래 [취소하기] [등록하기(파랑)]. 동의 체크 없음. 머리글 오른쪽 '리뷰 운영원칙'.
 - 첨삭 규칙에 추가: 상품 품질과 관계 없는 내용(배송·포장 불만 등)은 본문에서 줄이거나 판매자 만족도 쪽으로(본문은 품질 중심).
+
+## 추가: 쿠팡에서 '리뷰 쓸 상품' 가져오기 (2026-11-17 사용자 요청, DB 0026)
+- 후기 화면의 **[쿠팡에서 가져오기]** 버튼 → Aside가 마이쿠팡 > 리뷰관리의 **리뷰 쓸 수 있는 상품 목록을 읽기만** 한다(어떤 버튼도 누르지 않음). 서버가 **이미 있는 상품(같은 source_key)은 빼고 새 상품만** `status=todo`(작성할 상품) 후기로 만든다.
+- DB 0026(main에 있음): `product_reviews.source_key`(쿠팡은 completedOrderVendorItemId), `review_url`(리뷰 작성 화면 주소 `my.coupang.com/productreview/register?...`), `image_url`(상품 썸네일, 서버가 받아 저장하지 않음), `delivered_at`; (owner_id, platform, source_key) 유일. `review_syncs` 표(`models.ReviewSync`, 계정마다 진행 중 1개, status queued→running→done/failed/cancelled, found·added·message).
+- 상태 `todo` 추가(가져온 상품, 초안 없음) → 사용자가 초안·사진을 넣으면 `draft`.
+- **체험단 담당(서버+연결기)**: 사용자 API `POST /api/reviews/syncs`(프로필 없으면 409, 진행 중이면 409), `GET /api/reviews/syncs/current`(+connected·has_aside_profile), `POST /api/reviews/syncs/{id}/cancel` / 연결기 `/api/reviews/agent/syncs/claim` → `{sync:{id, platform, known_keys:[이미 있는 source_key 최근 200개]}, claim_token, aside_profile}`, `/result {items:[{key, product_name, option_text, quantity, delivered_at(YYYY-MM-DD), review_url, image_url}], scanned, note}`, `/fail`. 서버 반영: key가 이미 있으면 건너뜀(이미 posted든 아니든), 없으면 todo 후기 생성(product_name·option_text·delivered_at·review_url·image_url, kind=purchase). 연결기 작업 순서: 신청 → 후기 등록 → **후기 가져오기** → 고르기 → 결과 확인. 지시문: 리뷰관리에서 리뷰 쓸 수 있는 상품 목록(탭 이름은 화면에서 확인해 note에 적기), 끝까지 스크롤(여러 쪽이면 넘기며), 각 상품의 리뷰 쓰기 링크 주소에서 completedOrderVendorItemId를 key로, 상품명·옵션·수량은 '상품명, 옵션들, 수량' 줄을 나눠서, 배송(완료)일; known_keys에 있는 것은 읽고 넘어가도 됨. 읽기만·클릭은 탭·쪽 넘기기만, NO_SANDBOX, 로그인·보안 확인이면 blocked, 개인정보 금지. 시간 제한 10분. 그리고 **후기 등록 지시문은 review_url이 있으면 그 주소로 바로 가서** 작성(목록에서 찾지 않음).
+- **후기 담당(화면)**: 후기 목록에 **'작성할 상품'** 탭(todo, 상품 이미지·상품명·옵션·배송일, [후기 쓰기] → 그 후기 편집으로), 머리에 [쿠팡에서 가져오기] 버튼과 진행 상태·결과("새 상품 N개 가져옴 · 이미 있음 M개", 실패 이유), 프로필 없음·연결기 꺼짐 안내. todo 후기에서 초안·사진 넣고 [첨삭하기]로 이어짐(상품명·옵션은 미리 채워짐). 직접 [+ 새 후기]도 그대로.
