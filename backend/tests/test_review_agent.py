@@ -468,7 +468,8 @@ def test_sync_connector_reads_only_and_reports(client, monkeypatch):
         {"key": "", "product_name": "주소 없음"},
     ]}
     peers = {"status": "done", "note": "베스트순", "products": [
-        {"review_id": "__RID__", "reviews": [{"rating": 5, "text": "쿠션이 좋아요\n두께도 적당", "option": "옐로우"},
+        {"review_id": "__RID__", "product_info": "아치형 깔창\n\n  소재: EVA  \n문의 https://seller.example/x",
+         "reviews": [{"rating": 5, "text": "쿠션이 좋아요\n두께도 적당", "option": "옐로우"},
                                              {"rating": "4", "text": "  "}, {"rating": 9, "text": "냄새가 조금 나요"}]},
         {"review_id": 99999, "reviews": [{"rating": 1, "text": "남의 후기"}]},
     ]}
@@ -487,8 +488,9 @@ def test_sync_connector_reads_only_and_reports(client, monkeypatch):
     assert bridge.serve_sync(ClientApi(client), "aside.exe") is True
     prompt = calls[0][-1]
     peer_prompt = calls[1][-1]
-    for text in ("**읽기만**", "https://www.coupang.com/vp/products/", "베스트순", "'도움이 돼요'·좋아요·신고", '"blocked"',
-                 "이름·아이디·프로필은 적지 마세요"):
+    for text in ("**읽기만**", "https://www.coupang.com/vp/products/9", "베스트순", "'도움이 돼요'·좋아요·신고", '"blocked"',
+                 "이름·아이디·프로필은 적지 마세요", "product_info", "1500자 안팎", "상세 펼치기", "이미지로만 된 설명",
+                 "장바구니·구매"):
         assert text in peer_prompt, text
     assert calls[0][calls[0].index("--timeout") + 1] == "10m" and "--profile" in calls[0]
     for text in ("**읽기만**", "**누르지 마세요**", "completedOrderVendorItemId", "data-reference", "'리뷰 작성' 탭",
@@ -502,7 +504,10 @@ def test_sync_connector_reads_only_and_reports(client, monkeypatch):
     assert row.source_key == "777"  # 링크 주소의 값이 우선
     assert "010-1234-5678" not in row.product_name and row.delivered_at is not None
     assert current["message"] == ("새 상품 1개 가져옴 · 이미 있음 0개 · 읽었지만 못 가져온 1개 · Aside 메모: 탭 리뷰 작성 · 1쪽"
-                                  " · 다른 구매자 리뷰 1개 상품 읽음 (베스트순)")
+                                  " · 다른 구매자 리뷰 1개 상품 읽음 · 상품 정보 1개 읽음 (베스트순)")
+    assert row.product_info == "아치형 깔창\n소재: EVA\n문의 [주소]"  # 줄은 살리고 주소는 지움
+    assert row.review_url == REGISTER.format(key=777)
+    assert row.product_url == "https://www.coupang.com/vp/products/9?vendorItemId=3"  # 작성 화면 주소에서
     assert row.peer_reviews_at is not None
     assert row.peer_reviews == [{"rating": 5, "text": "쿠션이 좋아요 두께도 적당", "option": "옐로우"},
                                 {"rating": None, "text": "냄새가 조금 나요"}]
@@ -808,13 +813,92 @@ def test_sync_peer_stage_saves_and_closes(client):
     ]}).json()
     assert peers == {"accepted": True, "status": "done", "saved": 1}
     current = client.get("/api/reviews/syncs/current").json()["sync"]
-    assert current["status"] == "done" and current["message"].endswith("· 다른 구매자 리뷰 1개 상품 읽음")
+    assert current["status"] == "done" and current["message"].endswith("· 다른 구매자 리뷰 1개 상품 읽음 · 상품 정보 0개 읽음")
     assert review_agent.PEER_READING not in current["message"]
     with SessionLocal() as session:
         saved = session.get(models.ProductReview, rid)
         empty = session.get(models.ProductReview, other_owner)
         assert saved.peer_reviews == [{"rating": 5, "text": "좋아요 정말", "option": "블랙"}]
         assert empty.peer_reviews == [] and empty.peer_reviews_at is not None  # 리뷰 없는 상품도 다시 묻지 않음
+
+
+# ---------------------------------------------------------------- 상품 주소 채우기·상품 정보(2026-11-17)
+
+def test_sync_item_passes_data_reference_values():
+    item = bridge.sync_item({"key": "41", "product_id": " 9001 ", "vendor_item_id": "77", "delivery_date": "2026.11.9"})
+    assert (item["product_id"], item["vendor_item_id"], item["delivery_date"]) == ("9001", "77", "2026-11-09")
+    bad = bridge.sync_item({"key": "41", "product_id": "9001&x=1", "vendor_item_id": "abc", "delivery_date": "어제"})
+    assert (bad["product_id"], bad["vendor_item_id"], bad["delivery_date"]) == ("", "", "")
+
+
+def test_sync_prompt_asks_data_reference_values():
+    prompt = bridge.sync_prompt({"known_keys": []})
+    for text in ("productId(숫자)를 product_id로", "vendorItemId(숫자)를 vendor_item_id로", "deliveryDate(날짜)를 delivery_date로",
+                 '"product_id": ""', '"delivery_date": "YYYY-MM-DD"'):
+        assert text in prompt, text
+
+
+def test_sync_result_builds_coupang_urls(client):
+    sync_id, token = _claimed_sync(client)
+    items = [
+        {"key": "501", "product_name": "깔창", "product_id": "9001", "vendor_item_id": "77", "delivery_date": "2026-11-10"},
+        {"key": "502", "product_name": "날짜 이상", "product_id": "9002", "vendor_item_id": "78", "delivery_date": "2026-13-40"},
+        {"key": "503", "product_name": "번호 이상", "product_id": "9a", "vendor_item_id": "79", "delivery_date": "2026-11-10"},
+        {"key": "504", "product_name": "옵션 번호 없음", "product_id": "9004", "delivery_date": "2026-11-10"},
+    ]
+    result = client.post(f"/api/reviews/agent/syncs/{sync_id}/result", headers=AUTH,
+                         json={"claim_token": token, "items": items, "peers": True}).json()
+    assert result["added"] == 4
+    with SessionLocal() as session:
+        rows = {r.source_key: r for r in session.query(models.ProductReview)}
+    assert rows["501"].review_url == ("https://my.coupang.com/productreview/register?completedOrderVendorItemId=501"
+                                      "&productId=9001&deliveryDate=2026-11-10&vendorItemId=77")
+    assert rows["501"].product_url == "https://www.coupang.com/vp/products/9001?vendorItemId=77"
+    assert rows["502"].review_url == "" and rows["502"].product_url == "https://www.coupang.com/vp/products/9002?vendorItemId=78"
+    assert rows["503"].review_url == "" and rows["503"].product_url == ""
+    assert rows["504"].review_url == "" and rows["504"].product_url == "https://www.coupang.com/vp/products/9004"
+    # 상품 번호를 알게 된 후기는 바로 상품 페이지 읽기 대상
+    assert sorted(t["product_id"] for t in result["peer_targets"]) == ["9001", "9002", "9004"]
+
+
+def test_sync_result_fills_empty_urls_of_existing_reviews(client):
+    empty = _local_review(status="todo", source_key="601", product_name="깔창 #3")
+    mine = _local_review(status="draft", source_key="602", product_url="https://www.coupang.com/vp/products/1?itemId=5")
+    sync_id, token = _claimed_sync(client)
+    ref = {"product_id": "9100", "vendor_item_id": "11", "delivery_date": "2026-11-12"}
+    result = client.post(f"/api/reviews/agent/syncs/{sync_id}/result", headers=AUTH, json={
+        "claim_token": token, "peers": True,
+        "items": [{"key": "601", **ref}, {"key": "602", **ref}, {"key": "603", "product_id": "x"}]}).json()
+    assert result["added"] == 1
+    with SessionLocal() as session:
+        filled, kept = session.get(models.ProductReview, empty), session.get(models.ProductReview, mine)
+        assert filled.product_url == "https://www.coupang.com/vp/products/9100?vendorItemId=11"
+        assert filled.review_url.endswith("completedOrderVendorItemId=601&productId=9100&deliveryDate=2026-11-12&vendorItemId=11")
+        assert kept.product_url == "https://www.coupang.com/vp/products/1?itemId=5"  # 있던 주소는 그대로
+        assert kept.review_url.startswith("https://my.coupang.com/productreview/register?completedOrderVendorItemId=602")
+    current = client.get("/api/reviews/syncs/current").json()["sync"]
+    assert "상품 주소 채움 2개" in current["message"]
+    assert empty in [t["review_id"] for t in result["peer_targets"]]
+
+
+def test_sync_peers_saves_product_info(client):
+    rid = _local_review(status="todo", product_url="https://www.coupang.com/vp/products/111")
+    image_only = _local_review(status="todo", product_url="https://www.coupang.com/vp/products/112", product_info="예전 정보")
+    sync_id, token = _claimed_sync(client)
+    client.post(f"/api/reviews/agent/syncs/{sync_id}/result", headers=AUTH, json={"claim_token": token, "items": [], "peers": True})
+    info = "상품명: 아치 깔창\n\n특징:   아치형  지지\n" + "가" * 3000
+    body = client.post(f"/api/reviews/agent/syncs/{sync_id}/peers", headers=AUTH, json={"claim_token": token, "products": [
+        {"review_id": rid, "product_info": info[:3900], "reviews": []},
+        {"review_id": image_only, "product_info": "", "reviews": [{"text": "좋아요"}]},
+    ]}).json()
+    assert body["accepted"] is True
+    with SessionLocal() as session:
+        saved, cleared = session.get(models.ProductReview, rid), session.get(models.ProductReview, image_only)
+        assert saved.product_info.startswith("상품명: 아치 깔창\n특징: 아치형 지지\n") and len(saved.product_info) == review_agent.PRODUCT_INFO_MAX
+        assert saved.peer_reviews_at is not None  # 상품 페이지를 읽은 때
+        assert cleared.product_info == ""  # 이미지로만 된 설명이면 비운다
+    assert client.get(f"/api/reviews/{rid}").json()["style_ref"]["product_info"].startswith("상품명: 아치 깔창")
+    assert client.get("/api/reviews/syncs/current").json()["sync"]["message"].endswith("상품 정보 1개 읽음")
 
 
 def test_sync_peer_stage_failure_and_stale_keep_list_result(client):

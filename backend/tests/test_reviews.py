@@ -427,6 +427,36 @@ def test_prompt_uses_peer_reviews_first_then_blog_samples():
     assert "말투 샘플" in blog and "[샘플 2]" in blog and TRIAL_NOTICE not in blog.split("말투 샘플")[1]
 
 
+def test_prompt_order_product_info_then_user_input_then_peers():
+    from app.ai.reviews import PRODUCT_INFO_RULES
+
+    request = ReviewRequest(platform="coupang", kind="purchase", draft="평발인데 잘 맞았어요", product_name="아치 깔창",
+                            rating=4, answers={"usage_period": "2주", "checks": ["설명과 같아요"], "recommend_for": "평발"},
+                            photo_count=2, product_info="아치형 깔창\n소재: EVA", style_source="peers",
+                            style_samples=["(별 5) 두께가 적당해요"], peer_topics=["두께"])
+    prompt = build_review_prompt(request)
+    order = ["1. 상품 정보", "- 상품: 아치 깔창", "아치형 깔창\n소재: EVA", "2. 사용자 입력", "- 별점: 4/5", "- 사용 기간: 2주",
+             "- 빠른 체크: 설명과 같아요", "- 추천 대상: 평발", "- 사진: 2장", "평발인데 잘 맞았어요", "3. 다른 구매자 리뷰(참고만)",
+             "(별 5) 두께가 적당해요", "사실 규칙"]
+    positions = [prompt.index(text) for text in order]
+    assert positions == sorted(positions)
+    assert PRODUCT_INFO_RULES in prompt and "아치형 깔창이라고 되어 있는데 평발인 저한테 잘 맞았어요" in prompt
+    assert "그대로 옮기지 않고" in prompt and "700자 이상" in prompt and "해요체" in prompt
+    plain = build_review_prompt(ReviewRequest(platform="coupang", kind="purchase", draft="좋아요"))
+    assert "상품 정보 쓰는 법" not in plain and "판매자 설명" not in plain and "1. 상품 정보" in plain
+
+
+def test_polish_request_includes_product_info(client):
+    from app.reviews import polish_request
+
+    review = _create(client, photos=0)
+    with SessionLocal() as session:
+        row = session.get(models.ProductReview, review["id"])
+        row.product_info = "아치형 깔창"
+        assert polish_request(session, row).product_info == "아치형 깔창"
+        session.rollback()
+
+
 def test_peer_topics_counts_reviews():
     from app.ai.reviews import peer_topics
 
@@ -454,7 +484,8 @@ def test_style_samples_order_peer_then_blog(client):
             session.delete(sample)
         session.commit()
     detail = client.get(f"/api/reviews/{review['id']}").json()
-    assert detail["style_ref"] == {"source": "none", "count": 0, "peer_count": 0, "topics": [], "peer_read_at": None}
+    assert detail["style_ref"] == {"source": "none", "count": 0, "peer_count": 0, "topics": [], "peer_read_at": None,
+                                  "product_info": ""}
 
 
 def test_worker_retries_short_result_once(client, monkeypatch):

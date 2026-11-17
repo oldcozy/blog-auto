@@ -26,6 +26,7 @@ import re
 import secrets
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Literal
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 from fastapi import APIRouter, Depends, Header, HTTPException
 from fastapi.responses import FileResponse
@@ -518,6 +519,10 @@ class SyncItem(BaseModel):
     image_url: str = Field(default="", max_length=1000)
     # 카드의 리뷰 작성 기한·남은 기간(날짜면 YYYY-MM-DD, 아니면 화면 문구). 없으면 빈 값. answers["deadline"]에 둔다
     deadline: str = Field(default="", max_length=60)
+    # [리뷰 작성] 버튼 data-reference의 다른 값(2026-11-17). 서버가 review_url·product_url을 만든다(숫자·날짜만 받음)
+    product_id: str = Field(default="", max_length=40)
+    vendor_item_id: str = Field(default="", max_length=40)
+    delivery_date: str = Field(default="", max_length=20)
 
 
 class SyncResultInput(OwnedInput):
@@ -556,6 +561,40 @@ def _with_deadline(answers, deadline: str) -> dict:
     return value
 
 
+ITEM_NUMBER = re.compile(r"[0-9]{1,20}")
+ISO_DAY = re.compile(r"20[0-9]{2}-[0-9]{2}-[0-9]{2}")
+
+
+def _query_value(url: str, name: str) -> str:
+    values = parse_qs(urlsplit(url).query).get(name) or [""]
+    return values[0].strip()
+
+
+def coupang_urls(key: str, item: SyncItem) -> tuple[str, str]:
+    """(review_url, product_url). Aside가 준 리뷰 작성 화면 주소가 있으면 그대로 쓰고, 없으면 data-reference 값
+    (completedOrderVendorItemId=key, productId, deliveryDate, vendorItemId)이 모두 맞는 형식일 때만 만든다.
+    상품 페이지 주소는 productId만 있으면 만든다(vendorItemId는 있으면 붙인다)."""
+    given = item.review_url.strip()
+    given = given if COUPANG_REVIEW_URL.fullmatch(given) else ""
+    pid = item.product_id.strip() or (_query_value(given, "productId") if given else "")
+    vid = item.vendor_item_id.strip() or (_query_value(given, "vendorItemId") if given else "")
+    day = item.delivery_date.strip()
+    pid = pid if ITEM_NUMBER.fullmatch(pid) else ""
+    vid = vid if ITEM_NUMBER.fullmatch(vid) else ""
+    try:
+        day = day if ISO_DAY.fullmatch(day) and date.fromisoformat(day) else ""
+    except ValueError:
+        day = ""
+    review_url = given
+    if not review_url and SYNC_KEY.fullmatch(key) and pid and vid and day:
+        review_url = ("https://my.coupang.com/productreview/register?"
+                      + urlencode({"completedOrderVendorItemId": key, "productId": pid, "deliveryDate": day, "vendorItemId": vid}))
+    product_url = ""
+    if pid:
+        product_url = f"https://www.coupang.com/vp/products/{pid}" + (f"?vendorItemId={vid}" if vid else "")
+    return review_url, product_url
+
+
 def _option(item: SyncItem) -> str:
     option = " ".join(item.option_text.split())
     if item.quantity and item.quantity > 1:
@@ -571,15 +610,23 @@ def sync_result(sync_id: int, data: SyncResultInput, session: Session = Depends(
     existing = {r.source_key: r for r in session.scalars(select(models.ProductReview).where(
         models.ProductReview.owner_id == sync.owner_id, models.ProductReview.platform == sync.platform,
         models.ProductReview.source_key.is_not(None)))}
-    seen, added, skipped, revived = set(), 0, 0, 0
+    seen, added, skipped, revived, linked = set(), 0, 0, 0, 0
     for item in data.items:
         key = item.key.strip()
         if not SYNC_KEY.fullmatch(key) or key in seen:
             continue
         seen.add(key)
         old = existing.get(key)
+        review_url, product_url = coupang_urls(key, item) if sync.platform == "coupang" else ("", "")
         if old is not None:  # 이미 있는 상품(등록했든 아니든)은 새로 만들지 않는다
             skipped += 1
+            # 예전에 주소 없이 가져온 후기: 비어 있는 주소만 채운다(사용자가 넣은 주소는 그대로)
+            filled = False
+            if review_url and not old.review_url:
+                old.review_url, filled = review_url, True
+            if product_url and not old.product_url:
+                old.product_url, filled = product_url, True
+            linked += 1 if filled else 0
             if old.status not in ("posting", "posted"):
                 old.answers = _with_deadline(old.answers, item.deadline)  # 기한은 최신 화면 값으로
             if old.status == "failed" and old.error == VANISHED:  # 예전 방식으로 사라졌다가 다시 나옴
@@ -590,13 +637,12 @@ def sync_result(sync_id: int, data: SyncResultInput, session: Session = Depends(
                 old.missing_since = None
                 revived += 1
             continue
-        review_url = item.review_url.strip()
         image_url = item.image_url.strip()
         review = models.ProductReview(
             owner_id=sync.owner_id, platform=sync.platform, kind="purchase", status="todo", source_key=key,
             product_name=" ".join(item.product_name.split())[:300], option_text=_option(item),
             delivered_at=_delivered(item.delivered_at),
-            review_url=review_url if COUPANG_REVIEW_URL.fullmatch(review_url) else "",
+            review_url=review_url, product_url=product_url,
             image_url=image_url if IMAGE_URL.fullmatch(image_url) else "",
             answers=_with_deadline({}, item.deadline))
         try:
@@ -630,6 +676,8 @@ def sync_result(sync_id: int, data: SyncResultInput, session: Session = Depends(
         message += f" · 목록에서 사라짐 {vanished}개(작성 기간 지남 또는 이미 작성)"
     if revived:
         message += f" · 다시 나타난 {revived}개"
+    if linked:
+        message += f" · 상품 주소 채움 {linked}개"
     if missed:
         message += f" · 읽었지만 못 가져온 {missed}개"
     if data.note.strip():
@@ -658,12 +706,23 @@ class PeerReview(BaseModel):
 
 class PeerProduct(BaseModel):
     review_id: int
+    # 상품 페이지에서 읽은 판매자 설명 요약(DB 0028). 이미지로만 된 설명이면 빈 값
+    product_info: str = Field(default="", max_length=4000)
     reviews: list[PeerReview] = Field(default_factory=list, max_length=20)
 
 
 class PeersInput(OwnedInput):
     products: list[PeerProduct] = Field(default_factory=list, max_length=PEER_TARGETS_MAX * 2)
     note: str = Field(default="", max_length=1000)
+
+
+PRODUCT_INFO_MAX = 2000
+
+
+def _clean_product_info(text: str) -> str:
+    """줄바꿈은 살리고 줄마다 공백을 정리한다(빈 줄 제거), 최대 PRODUCT_INFO_MAX자."""
+    lines = (" ".join(line.split()) for line in (text or "").splitlines())
+    return "\n".join(line for line in lines if line)[:PRODUCT_INFO_MAX].strip()
 
 
 def _clean_peer(item: PeerReview) -> dict | None:
@@ -683,15 +742,18 @@ def sync_peers(sync_id: int, data: PeersInput, session: Session = Depends(get_se
     sync = owned_sync(session, sync_id, data.claim_token)
     if not in_peer_stage(sync):
         return {"accepted": False, "status": sync.status}
-    saved = 0
+    saved = infos = 0
     for product in data.products:
         review = session.get(models.ProductReview, product.review_id)
         if review is None or review.owner_id != sync.owner_id or review.platform != sync.platform:
             continue
         reviews = [c for c in (_clean_peer(r) for r in product.reviews) if c][:PEER_REVIEWS_MAX]
-        review.peer_reviews, review.peer_reviews_at = reviews, now()  # 리뷰가 없는 상품도 읽은 것으로(다시 묻지 않음)
+        # peer_reviews_at은 '상품 페이지를 읽은 때'. 리뷰가 없는 상품도 읽은 것으로(다시 묻지 않음)
+        review.peer_reviews, review.peer_reviews_at = reviews, now()
+        review.product_info = _clean_product_info(product.product_info)
         saved += 1 if reviews else 0
-    tail = f" · 다른 구매자 리뷰 {saved}개 상품 읽음"
+        infos += 1 if review.product_info else 0
+    tail = f" · 다른 구매자 리뷰 {saved}개 상품 읽음 · 상품 정보 {infos}개 읽음"
     if data.note.strip():
         tail += " (" + " ".join(data.note.split())[:200] + ")"
     sync.aside_session = data.session_id or sync.aside_session

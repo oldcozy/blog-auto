@@ -415,6 +415,7 @@ export default function ReviewPage() {
       <section className="card" aria-labelledby="draft-heading">
         <h2 id="draft-heading">내 경험</h2>
         {review.platform === "coupang" && ["todo", "draft", "polished"].includes(status) && (
+          <>
           <div className="notice-row" style={{ marginBottom: 12 }}>
             <p className="small muted">
               {ref?.peer_count
@@ -425,9 +426,26 @@ export default function ReviewPage() {
               {peerNote && <><br />{peerNote}</>}
             </p>
             <button type="button" className="btn small" disabled={disabled} onClick={refreshPeers}>
-              {busy === "다른 구매자 리뷰 요청하는 중" ? "요청하는 중…" : "다른 구매자 리뷰 다시 읽기"}
+              {busy === "다른 구매자 리뷰 요청하는 중" ? "요청하는 중…" : "상품 정보·리뷰 다시 읽기"}
             </button>
           </div>
+          {/* 상품 페이지에서 읽어 온 판매자 설명 요약(첨삭이 상품을 바르게 부르는 데만 씀) */}
+          {ref?.product_info ? (
+            <details className="fold" style={{ marginTop: 0, marginBottom: 12 }}>
+              <summary>읽어 온 상품 정보</summary>
+              <p className={styles.compareText}>{ref.product_info}</p>
+              <p className="small muted" style={{ margin: "6px 0 0" }}>
+                첨삭은 상품을 바르게 부르고 내 경험과 이어 줄 때만 이 설명을 써요. 겪지 않은 효과는 쓰지 않아요.
+              </p>
+            </details>
+          ) : (
+            <p className="small muted" style={{ margin: "0 0 12px" }}>
+              {ref?.peer_read_at
+                ? "상품 페이지에서 읽을 수 있는 상품 정보가 없었어요(설명이 이미지로만 되어 있을 수 있어요)."
+                : "상품 정보는 [쿠팡에서 가져오기] 때 읽어 와요."}
+            </p>
+          )}
+          </>
         )}
         {editable ? (
           <ReviewFields
