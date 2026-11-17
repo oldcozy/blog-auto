@@ -58,14 +58,15 @@ def _force(monkeypatch, layout=None, cover=None, outro=None):
 
 
 @pytest.mark.parametrize("style", STYLES)
-def test_layouts_vary_by_seed_without_repeats(photos, style):
+def test_layouts_vary_by_seed_but_same_within_deck(photos, style):
+    """다시 만들기(seed)마다 배치가 바뀌지만, 한 묶음 안의 내용 장은 모두 같은 배치를 반복한다."""
     layouts, covers, outros = VARIANTS[style]
     deck = _deck(photos, 8)
     seen_layouts, seen_covers, seen_outros, signatures = set(), set(), set(), set()
-    for seed in range(60):
+    for seed in range(80):
         ctx = _ctx(deck, seed)
         cards._pick_variants(ctx, style)
-        assert len(ctx.plan) == 8 and all(a != b for a, b in zip(ctx.plan, ctx.plan[1:]))
+        assert len(ctx.plan) == 8 and len(set(ctx.plan)) == 1
         seen_layouts |= set(ctx.plan)
         seen_covers.add(ctx.cover_kind)
         seen_outros.add(ctx.outro_kind)
@@ -73,7 +74,7 @@ def test_layouts_vary_by_seed_without_repeats(photos, style):
     assert seen_layouts == set(layouts)
     assert seen_covers == set(covers)
     assert seen_outros == set(outros)
-    assert len(signatures) > 40
+    assert len(signatures) >= 12
 
 
 @pytest.mark.parametrize("style", STYLES)

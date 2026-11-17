@@ -569,7 +569,7 @@ def build_collection_prompt(request: CollectionRequest) -> str:
 - items: 가게 자료 순서대로 {count}개, post_id는 그대로.
   - line: {limits['line']}자 이내 한 줄. 그 가게에서 블로그 주인이 좋았던 점이나 알아둘 점 하나.
   - menu: {limits['menu']}자 이내 추천 메뉴 이름. 여러 개면 " · "로 이어. 자료에 메뉴 이름이 없으면 빈 문자열.
-- outro.line: {limits['outro']}자 이내 한 줄(예: "{DEFAULT_OUTRO_LINE}"). outro.show는 true.
+- outro.line: {limits['outro']}자 이내 블로그 안내 한 줄(예: "{DEFAULT_OUTRO_LINE}"). 마무리 카드는 표지 제목과 가게 목록으로 전체를 정리하고 맨 아래에 이 줄을 화살표와 함께 넣으니, 정리 문장이나 가게 이름은 쓰지 말고 블로그로 이끄는 말만. outro.show는 true.
 - 글자 수(띄어쓰기 포함)를 넘기지 마. 카드는 짧게 끊은 말이 잘 읽혀.
 
 [캡션]
