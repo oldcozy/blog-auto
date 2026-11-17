@@ -26,6 +26,13 @@ const postSlot = (photo: PostPhoto): Slot => ({
 
 let newKey = 0;
 
+/** 대표 이미지를 만든 뒤 공유 버튼 아래 세 보조 버튼(같은 무게). 무엇이 바뀌는지 한 줄 설명을 함께. */
+const REMAKES: { id: "design" | "style" | "same"; label: string; hint: string }[] = [
+  { id: "design", label: "이미지 새로 만들기", hint: "스타일·색·위치 모두 새로(사진·글씨는 그대로)" },
+  { id: "style", label: "꾸밈 스타일 새로 만들기", hint: "지금과 다른 스타일로, 위치는 처음 자리" },
+  { id: "same", label: "같은 꾸밈 스타일로 새로 만들기", hint: "스타일·위치 그대로, 색과 꾸밈만 새로" },
+];
+
 /** 정해진 자리 이름(서버 ANCHORS) → 화면 글자 */
 const ANCHOR_LABEL: Record<string, string> = { top: "위", bottom: "아래", left: "왼쪽", right: "오른쪽" };
 
@@ -54,8 +61,7 @@ export function CoverMaker({ post, onDone }: { post: Post; onDone?: () => void }
   const [open, setOpen] = useState(false);
   const [slots, setSlots] = useState<Slot[]>(() => post.photos.slice(0, MAX_SLOTS).map(postSlot));
   const [adding, setAdding] = useState(false);
-  const defaultTitle = (post.store_name || post.place).slice(0, 200);
-  const [title, setTitle] = useState(defaultTitle);
+  const [title, setTitle] = useState((post.store_name || post.place).slice(0, 200));
   const [subtitle, setSubtitle] = useState("");
   const [styles, setStyles] = useState<CoverStyle[]>([]);
   const [style, setStyle] = useState("random");
@@ -71,7 +77,6 @@ export function CoverMaker({ post, onDone }: { post: Post; onDone?: () => void }
     position?: CoverPosition | null; // 끌어 놓은 자리(같은 스타일로 다시 섞을 때 유지)
     content?: string; // 만들 때의 사진·글씨(바뀌었으면 [바꾼 사진·글씨로 다시 그리기]를 켠다)
   } | null>(null);
-  const [confirmReset, setConfirmReset] = useState(false);
   const [savedVisible, setSavedVisible] = useState(true); // 예전에 만든 이미지가 있는지(없으면 img가 실패해 숨긴다)
   const [file, setFile] = useState<File | null>(null); // 공유 준비된 파일
   const [busy, setBusy] = useState(false);
@@ -228,13 +233,19 @@ export function CoverMaker({ post, onDone }: { post: Post; onDone?: () => void }
     return { position: made.position ?? null };
   }
 
-  /** ① 같은 스타일로 다시 섞기: 스타일·위치 그대로, 색·꾸밈 변형(seed)만 새로. */
+  /** [이미지 새로 만들기]: 디자인 전체를 새로(스타일 무작위·새 seed·위치 처음 자리). 고른 사진·글씨는 그대로. */
+  function newDesign() {
+    setStyle("random");
+    generate({ style: "random" });
+  }
+
+  /** [같은 꾸밈 스타일로 새로 만들기]: 스타일·위치 그대로, 색·꾸밈 변형(seed)만 새로. */
   function remix() {
     if (!made?.style) return;
     generate({ style: made.style, ...keepPlace() });
   }
 
-  /** ② 다른 스타일로: 직전과 다른 스타일을 무작위로(또는 고른 스타일로). 위치는 처음 자리. */
+  /** [꾸밈 스타일 새로 만들기]: 직전과 다른 스타일을 무작위로(또는 칩으로 고른 스타일로). 위치는 처음 자리. */
   function changeStyle(next: string) {
     setStyle(next);
     if (!made) return; // 처음 만들기 전에는 고르기만
@@ -245,19 +256,6 @@ export function CoverMaker({ post, onDone }: { post: Post; onDone?: () => void }
   function applyContent() {
     if (!made?.style) return;
     generate({ style: made.style, seed: made.seed, ...keepPlace() });
-  }
-
-  /** ③ 처음부터 다시: 사진·글씨·스타일·위치를 모두 처음 값으로 돌리고 새로 만든다. */
-  function startOver() {
-    setConfirmReset(false);
-    previews.current.forEach((url) => URL.revokeObjectURL(url));
-    previews.current.clear();
-    const first = { slots: post.photos.slice(0, MAX_SLOTS).map(postSlot), title: defaultTitle, subtitle: "" };
-    setSlots(first.slots);
-    setTitle(first.title);
-    setSubtitle("");
-    setStyle("random");
-    generate({ style: "random", content: first });
   }
 
   /** 꾸밈 위치만 바꿔 다시 그린다(같은 스타일·같은 seed). */
@@ -367,8 +365,8 @@ export function CoverMaker({ post, onDone }: { post: Post; onDone?: () => void }
   /** 꾸밈 스타일 고르기(15종 묶음). 만든 뒤에는 누르면 바로 그 스타일로 다시 그린다(②와 같은 동작). */
   const styleChips = styles.length > 0 && (
     <>
-      <span className="label" id={`cover-style-${post.id}`}>
-        {made ? "스타일 직접 고르기" : "꾸밈 스타일"}
+      <span className="label" id={`cover-style-${post.id}`} style={made ? { marginTop: 8 } : undefined}>
+        {made ? "15가지 중에서 고르기" : "꾸밈 스타일"}
         <span className="hint">
           {made
             ? "누르면 바로 그 스타일로 다시 그려요. 위치는 처음 자리로 돌아가요"
@@ -484,6 +482,34 @@ export function CoverMaker({ post, onDone }: { post: Post; onDone?: () => void }
             </p>
           )}
 
+          {made && (
+            <>
+              <div className="actions" style={{ marginTop: 10 }}>
+                {REMAKES.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className="btn grow"
+                    disabled={!canMake}
+                    onClick={() =>
+                      item.id === "design" ? newDesign() : item.id === "style" ? changeStyle("random") : remix()
+                    }
+                    style={{ flex: "1 1 180px", flexDirection: "column", gap: 2, padding: "8px 12px", height: "auto" }}
+                  >
+                    <span>{busy ? "만드는 중…" : item.label}</span>
+                    <span className="small muted" style={{ fontWeight: 400 }}>
+                      {item.hint}
+                    </span>
+                  </button>
+                ))}
+              </div>
+              <details className="fold">
+                <summary>스타일 직접 고르기</summary>
+                {styleChips}
+              </details>
+            </>
+          )}
+
           {made?.move === "anchor" && made.style && (
             <div className="chips" role="radiogroup" aria-label="꾸밈 자리" style={{ marginTop: 8 }}>
               {(styles.find((item) => item.id === made.style)?.anchors ?? []).map((anchor) => (
@@ -507,26 +533,6 @@ export function CoverMaker({ post, onDone }: { post: Post; onDone?: () => void }
                 위치 초기화
               </button>
             </div>
-          )}
-
-          {made && (
-            <>
-              <span className="label">
-                모양 바꾸기
-                <span className="hint">
-                  다시 섞기는 스타일과 위치를 그대로 두고 색·꾸밈만 바꿔요. 다른 스타일은 위치가 처음 자리로 돌아가요
-                </span>
-              </span>
-              <div className="actions" style={{ marginTop: 6 }}>
-                <button type="button" className="btn soft grow" disabled={!canMake} onClick={remix}>
-                  {busy ? "만드는 중…" : "같은 스타일로 다시 섞기"}
-                </button>
-                <button type="button" className="btn grow" disabled={!canMake} onClick={() => changeStyle("random")}>
-                  다른 스타일로
-                </button>
-              </div>
-              {styleChips}
-            </>
           )}
 
           <hr className="divide" />
@@ -633,35 +639,18 @@ export function CoverMaker({ post, onDone }: { post: Post; onDone?: () => void }
 
           {!made && styleChips}
 
-          <div className="actions">
-            {made ? (
-              <button type="button" className="btn grow" disabled={!canMake || !contentChanged} onClick={applyContent}>
-                {busy ? "만드는 중…" : contentChanged ? "바꾼 사진·글씨로 다시 그리기" : "사진·글씨를 바꾸면 여기서 반영해요"}
-              </button>
-            ) : (
+          {!made && (
+            <div className="actions">
               <button type="button" className="btn primary grow" disabled={!canMake} onClick={() => generate({ style })}>
                 {busy ? "만드는 중…" : "만들기"}
               </button>
-            )}
-          </div>
-          {made && !confirmReset && (
-            <div className="actions">
-              <button type="button" className="link-btn" disabled={busy} onClick={() => setConfirmReset(true)}>
-                처음부터 다시
-              </button>
             </div>
           )}
-          {confirmReset && (
-            <div className="confirm" role="group" aria-label="처음부터 다시 확인">
-              <p style={{ margin: 0 }}>사진·글씨·스타일·위치를 모두 처음으로 돌리고 새로 만들어요.</p>
-              <div className="actions">
-                <button type="button" className="btn grow" disabled={busy} onClick={() => setConfirmReset(false)}>
-                  취소
-                </button>
-                <button type="button" className="btn soft grow" disabled={busy || post.photos.length === 0} onClick={startOver}>
-                  처음부터 다시 만들기
-                </button>
-              </div>
+          {made && contentChanged && (
+            <div className="actions">
+              <button type="button" className="btn grow" disabled={!canMake} onClick={applyContent}>
+                {busy ? "만드는 중…" : "바꾼 사진·글씨로 다시 그리기"}
+              </button>
             </div>
           )}
           {error && (
