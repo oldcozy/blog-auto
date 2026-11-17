@@ -1,6 +1,6 @@
 # 모든 에이전트 공통 규칙
 
-구성(2026-11-17 사용자 결정): **메인 세션 = 조정 + 공통 담당**, 그 아래 **기능별 에이전트 3개(블로그, 카드뉴스, 체험단)**. Orca에서 기능 에이전트는 메인 작업 폴더 아래의 고정 작업 폴더(worktree)에 하나씩 떠 있다.
+구성(2026-11-17 사용자 결정): **메인 세션 = 조정 + 공통 담당**, 그 아래 **기능별 에이전트 4개(블로그, 카드뉴스, 체험단, 후기)**. Orca에서 기능 에이전트는 메인 작업 폴더 아래의 고정 작업 폴더(worktree)에 하나씩 떠 있다.
 
 ## 모두 지킬 것
 - 작업 전에 `CLAUDE.md`를 읽는다. 대화와 보고는 한국어로 한다. 사용자에게 보이는 문구는 쉬운 한국어로 쓴다.
@@ -21,6 +21,7 @@
 | **블로그** | `backend/app/ai/**`, `images.py`, `cover.py`, `references.py`, `routes.py`·`worker.py`의 글(posts)·문체·참고 블로그 부분, `frontend/app/page.tsx`·`new`·`posts`·`style`·`paste-test`, `BodyPreview.tsx`·`PublishSteps.tsx` 등 글 화면 컴포넌트, `lib/clipboard.ts`·`draftStore.ts`, 관련 테스트 |
 | **카드뉴스** | `backend/app/cards.py`, `insta_brand.py`, `routes.py`·`worker.py`의 모음(collections)·카드 부분, `frontend/app/collections/**`, `InstaSteps.tsx` 등 카드 화면 컴포넌트, `docs/tasks/insta-cards.md`, 관련 테스트 |
 | **체험단** | `backend/app/trials/**`, `scripts/trial_agent.py`·`run_trial_agent.ps1`·`install_trial_agent_task.ps1`, `frontend/app/trials/**`, `Trial*.tsx`·`Trials.module.css`, `docs/tasks/trials*.md`, 관련 테스트 |
+| **후기** | `backend/app/reviews.py`, `backend/app/ai/reviews.py`(첨삭 지시문), `worker.py`의 후기 첨삭 부분, `frontend/app/reviews/**`, 후기 화면 컴포넌트, `docs/tasks/product-reviews.md`, 관련 테스트. 쇼핑몰 등록 연결기(`review_agent.py`·`trial_agent.py`)는 체험단 담당 |
 
 `lib/api.ts`는 각자 자기 기능의 타입·함수 부분만. 어디에도 안 맞는 파일은 메인에 묻는다.
 
