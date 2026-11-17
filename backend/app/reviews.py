@@ -423,10 +423,12 @@ def _with_style_ref(session: Session, review: models.ProductReview) -> ReviewOut
     out = _out(review)
     source, samples = style_samples(session, review)
     peers = peer_texts(review)
-    # count: 참고하는 샘플 수, peer_count: 읽어 온 다른 구매자 리뷰 수, topics: 그 리뷰에 자주 나오는 항목(짧은 초안 질문용)
+    # count: 참고하는 샘플 수, peer_count: 읽어 온 다른 구매자 리뷰 수, topics: 그 리뷰에 자주 나오는 항목(짧은 초안 질문용),
+    # product_info: 상품 페이지에서 읽은 판매자 설명 요약(DB 0028, 상세에서 접어 보여 줌), peer_read_at: 상품 페이지를 읽은 때
     read_at = getattr(review, "peer_reviews_at", None)
     out.style_ref = {"source": source or "none", "count": len(samples), "peer_count": len(peers),
-                     "topics": peer_topics(peers), "peer_read_at": read_at.isoformat() if read_at else None}
+                     "topics": peer_topics(peers), "peer_read_at": read_at.isoformat() if read_at else None,
+                     "product_info": getattr(review, "product_info", "") or ""}
     return out
 
 
@@ -732,7 +734,7 @@ def style_samples(session: Session, review: models.ProductReview) -> tuple[str, 
 
 
 def polish_request(session: Session, review: models.ProductReview):
-    """첨삭 요청 내용. 무신사면 체형 정보, 말투 샘플(다른 구매자 리뷰 → 블로그 문체 샘플)을 넣는다."""
+    """첨삭 요청 내용. 상품 정보(판매자 설명 요약), 무신사면 체형 정보, 말투 샘플(다른 구매자 리뷰 → 블로그 문체 샘플)을 넣는다."""
     from app.ai.reviews import BodyInfo, ReviewRequest, peer_topics
 
     source, samples = style_samples(session, review)
@@ -746,4 +748,5 @@ def polish_request(session: Session, review: models.ProductReview):
         option_text=review.option_text, rating=review.rating, answers=dict(review.answers or {}),
         photo_count=len(review.photos), body=body,
         style_source=source, style_samples=samples, peer_topics=peer_topics(peer_texts(review)),
+        product_info=getattr(review, "product_info", "") or "",
     )

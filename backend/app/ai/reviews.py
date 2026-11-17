@@ -76,6 +76,7 @@ class ReviewRequest:
     style_samples: list[str] = field(default_factory=list)  # 말투·분량 샘플(앞부분만)
     style_source: str = ""  # peers(다른 구매자 리뷰) / blog(블로그 문체 샘플) / 빈 값(기본 말투)
     peer_topics: list[str] = field(default_factory=list)  # 다른 구매자 리뷰에 자주 나오는 항목
+    product_info: str = ""  # 상품 페이지에서 읽은 판매자 설명 요약(DB 0028, 연결기가 채움). 빈 값이면 넣지 않는다
     short_result: str = ""  # 직전 첨삭이 너무 짧았을 때 그 결과(워커가 한 번만 보강을 요청)
 
 
@@ -99,7 +100,7 @@ def answer_lines(answers: dict) -> list[str]:
 
 
 COMMON_RULES = """사실 규칙(가장 중요)
-- 쓸 수 있는 사실은 위 '상품과 문항 답'과 '사용자 초안'에 있는 것뿐이다. 이 사실을 풀어 쓰고 서로 연결하는 것은 좋다.
+- 쓸 수 있는 경험·느낌은 위 '2. 사용자 입력'(문항 답과 사용자 초안)에 있는 것뿐이다. 이 사실을 풀어 쓰고 서로 연결하는 것은 좋다.
   예: 평발·발 통증이 초안에 있으면 → 산 계기로, 사용 기간 1주 → '일주일 써 보니', 빠른 체크 '설명과 같아요' → '상세 설명에 적힌 그대로였어요', 추천 대상 → 마지막 추천 문단.
 - 사용자가 말하지 않은 상품 성능·느낌·수치·사건은 만들지 않는다(예: 쿠션이 폭신하다, 통증이 사라졌다, 몇 시간 걸어도 괜찮다, 배송이 빨랐다, 가격, 횟수). 안 써 본 기능, 새 장점·단점, 다른 상품과의 비교도 보태지 않는다.
 - 별점과 내용의 온도가 어긋나지 않게 한다. 광고 문구처럼 과장하지 않는다(최고, 강추, 인생템은 초안에 있을 때만).
@@ -115,16 +116,24 @@ LENGTH_RULES = """길이
 - 본문은 공백 포함 {min_chars}자 이상, {target_max}자 안팎(최대 {max_chars}자). 짧은 초안이면 사실 하나하나를 구체적인 문장으로 풀고, 각 문단에 그 사실을 겪은 맥락(언제, 왜, 어떤 상황에서)을 사용자가 적은 범위 안에서 붙인다.
 - 그래도 사실이 모자라면 없는 내용이나 '누구에게나 좋을 것 같아요' 같은 뻔한 일반 감상으로 채우지 말고 짧게 끝낸다(앱이 사용자에게 더 적어 달라고 묻는다)."""
 
-BLOG_SAMPLE_RULES = """말투 샘플
+# 상품 정보(판매자 설명)를 쓰는 법(2026-11-17 사용자 결정: 상품 정보 → 사용자 입력 → 쓴다)
+PRODUCT_INFO_MAX = 1800
+PRODUCT_INFO_RULES = """상품 정보 쓰는 법
+- '1. 상품 정보'의 판매자 설명은 상품을 바르게 부르고(상품명·구성·소재 이름), 사용자 입력과 이어 주는 데만 쓴다.
+  예: 사용자가 평발인데 잘 맞았다고 했으면 → '설명에 아치형 깔창이라고 되어 있는데 평발인 저한테 잘 맞았어요'.
+- 사용자 입력과 이어지지 않는 특징은 쓰지 않는다. 판매자가 내세운 효과·수치(예: 충격 흡수, 통증 완화, 몇 % 향상)를 사용자가 겪은 것처럼 쓰지 않는다.
+- 판매자 문구를 그대로 옮기지 않고, 광고처럼 특징을 나열하지 않는다."""
+
+BLOG_SAMPLE_RULES = """3. 말투 샘플
 아래는 이 사용자가 직접 쓴 블로그 글 앞부분이다. 말투·어미·문단 길이·이모지 쓰는 습관·글의 흐름만 배운다.
-샘플 속 장소·상품·사람·사건·수치 같은 사실은 이번 후기와 상관없으므로 옮기지 않는다. 길이는 위 '길이' 규칙을 따른다.
+샘플 속 장소·상품·사람·사건·수치 같은 사실은 이번 후기와 상관없으므로 옮기지 않는다. 길이는 아래 '길이' 규칙을 따른다.
 {samples}"""
 
-PEER_SAMPLE_RULES = """다른 구매자 리뷰(참고만)
+PEER_SAMPLE_RULES = """3. 다른 구매자 리뷰(참고만)
 아래는 같은 상품에 다른 구매자들이 쓴 리뷰다. 여기서는 세 가지만 참고한다: 말투·문단 길이·흐름, 그리고 사람들이 많이 이야기하는 항목(무엇을 다루는지).
 - 문장이나 표현을 그대로 옮기지 않는다.
 - 다른 사람의 경험·느낌·수치·효과(예: '통증이 줄었다', '한 달째 쓰는 중', '냄새가 없다')를 이 사용자 것처럼 쓰지 않는다. 이 사용자가 초안에서 말하지 않은 항목은 다루지 않는다.
-- 별점이나 평가를 다른 구매자에 맞추지 않는다. 길이는 위 '길이' 규칙을 따른다.
+- 별점이나 평가를 다른 구매자에 맞추지 않는다. 길이는 아래 '길이' 규칙을 따른다.
 {topics}{samples}"""
 
 RETRY_RULES = """보강 요청
@@ -197,35 +206,46 @@ def build_review_prompt(request: ReviewRequest) -> str:
                                      previous=request.short_result.strip())
         if request.short_result.strip() else ""
     )
-    info = [f"- 쇼핑몰: {platform}"]
+    # 읽는 순서(2026-11-17 사용자 결정): 1. 상품 정보 → 2. 사용자 입력 → 3. 다른 구매자 리뷰(말투 참고)
+    product = [f"- 쇼핑몰: {platform}"]
     if request.product_name.strip():
-        info.append(f"- 상품: {request.product_name.strip()}")
+        product.append(f"- 상품: {request.product_name.strip()}")
     if request.option_text.strip():
-        info.append(f"- 옵션: {request.option_text.strip()}")
+        product.append(f"- 옵션: {request.option_text.strip()}")
+    product_info = _clip(request.product_info, PRODUCT_INFO_MAX) if request.product_info.strip() else ""
+    if product_info:
+        product.append(f"- 상품 페이지의 판매자 설명(요약, 참고만):\n<<<\n{product_info}\n>>>")
+    user = []
     if request.rating:
-        info.append(f"- 별점: {request.rating}/5")
-    info += answer_lines(request.answers)
+        user.append(f"- 별점: {request.rating}/5")
+    user += answer_lines(request.answers)
     if request.body and request.body.lines():
-        info.append(f"- 체형: {', '.join(request.body.lines())}")
+        user.append(f"- 체형: {', '.join(request.body.lines())}")
+    if request.photo_count:
+        user.append(f"- 사진: {request.photo_count}장")
+    user_lines = "".join(line + "\n" for line in user)
     trial = (
         "\n- 체험단(무상 제공) 상품이다. 무상 제공 문구는 앱이 끝에 붙이므로 본문에 쓰지 않는다."
         if request.kind == "trial" else ""
     )
+    info_rules = f"\n\n{PRODUCT_INFO_RULES}" if product_info else ""
     return f"""너는 쇼핑몰 상품 후기를 블로그 후기처럼 정성껏 다시 써 주는 첨삭자다. 아래 사용자의 초안을 {platform} 후기 칸에 그대로 붙여 넣을 수 있는 글로 만들어라.
+먼저 상품 정보로 무슨 상품인지 알고, 그다음 사용자 입력으로 사용자가 겪은 것을 읽은 뒤, 아래 규칙에 맞춰 쓴다.
 
-상품과 문항 답
-{chr(10).join(info)}
+1. 상품 정보
+{chr(10).join(product)}
 
-{COMMON_RULES}{trial}
+2. 사용자 입력
+{user_lines}사용자 초안
+<<<
+{request.draft.strip()}
+>>>{style}
+
+{COMMON_RULES}{trial}{info_rules}
 
 {length}
 
-{rules}{style}
-
-사용자 초안
-<<<
-{request.draft.strip()}
->>>{retry}
+{rules}{retry}
 
 출력: text(후기 본문, 문단 사이 빈 줄 하나, {REVIEW_TEXT_MIN}자 이상), title(한줄 요약, {REVIEW_TITLE_MAX}자 이하)."""
 

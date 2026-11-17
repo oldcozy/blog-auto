@@ -1084,7 +1084,8 @@ export type Review = {
     count: number;
     peer_count?: number;
     topics?: string[];
-    peer_read_at?: string | null; // 다른 구매자 리뷰를 마지막으로 읽은 때(없으면 아직 안 읽음)
+    peer_read_at?: string | null; // 상품 페이지(상품 정보·다른 구매자 리뷰)를 마지막으로 읽은 때(없으면 아직 안 읽음)
+    product_info?: string; // 상품 페이지에서 읽은 판매자 설명 요약(없으면 빈 값)
   } | null;
 };
 
