@@ -33,13 +33,23 @@ type Props = {
   autoCheck: boolean | undefined;
   /** 확인이 끝나 목록을 다시 받아야 할 때. */
   onChanged: () => void;
+  /** 신청 카드 안 한 줄(버튼만, 자세한 숫자·자동 확인 안내는 접힌 '자세히'). */
+  compact?: boolean;
 };
+
+/** "무신사 134/앱 134 일치". 숫자가 없으면 "". */
+function countLine(check: TrialCheck): string {
+  const musinsa = check.result?.musinsa_counts?.["전체"];
+  const app = check.result?.app_counts?.["전체"];
+  if (typeof musinsa !== "number" || typeof app !== "number") return "";
+  return `무신사 ${musinsa}/앱 ${app} ${musinsa === app ? "일치" : "다름"}`;
+}
 
 /**
  * 신청함 위 결과 확인: Aside가 내 무신사 체험단 응모 내역을 읽기만 해서 당첨/미당첨을 반영한다.
  * 진행 중이면 4초, 아니면 30초마다 상태를 본다. 예전 서버(404)면 아무것도 보이지 않는다.
  */
-export function TrialCheckPanel({ noProfile, autoCheck, onChanged }: Props) {
+export function TrialCheckPanel({ noProfile, autoCheck, onChanged, compact = false }: Props) {
   const [state, setState] = useState<TrialCheckState | null>(null);
   const [unsupported, setUnsupported] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -119,6 +129,51 @@ export function TrialCheckPanel({ noProfile, autoCheck, onChanged }: Props) {
   }
 
   const finishedAt = check ? timeLabel(check.finished_at ?? check.started_at ?? check.created_at) : "";
+
+  if (compact) {
+    const counts = check && check.status === "done" ? countLine(check) : "";
+    const last = check
+      ? `마지막 ${finishedAt}${check.trigger === "daily" ? "(자동)" : ""}${
+          check.status === "done" ? (counts ? ` (${counts})` : "") : ` · ${STATUS_TEXT[check.status]}`
+        }`
+      : "아직 확인한 적 없음";
+    return (
+      <div id="trial-check" className={styles.checkRow} aria-live="polite">
+        <div className={styles.checkRowMain}>
+          <p>
+            <strong>선정 결과 확인</strong>
+            <span className="hint"> · {active ? (check?.status === "running" ? "읽는 중…" : "PC 전달 대기…") : last}</span>
+          </p>
+          {!profileMissing &&
+            (active ? (
+              <button type="button" className="btn small" disabled={busy} onClick={cancel}>
+                그만두기
+              </button>
+            ) : (
+              <button type="button" className="btn small" disabled={busy || !state} onClick={start}>
+                {busy ? "요청 중…" : "결과 확인"}
+              </button>
+            ))}
+        </div>
+        {check?.status === "failed" && <p className={`${styles.checkRowNote} warn-text`}>확인하지 못했어요. 자세히를 열어 이유를 보세요.</p>}
+        {error && <p className={`${styles.checkRowNote} warn-text`}>{error}</p>}
+        <details className={styles.more}>
+          <summary>자세히</summary>
+          <div className={styles.checkLines}>
+            <p>Aside가 무신사 응모 내역을 읽기만 해서 당첨·미당첨을 표시해요. 아무 버튼도 누르지 않아요.</p>
+            {check?.status === "done" && <p>{summary(check)}</p>}
+            {check?.message && <p className={check.status === "failed" ? "warn-text" : undefined}>{check.message}</p>}
+            {autoCheck === false ? (
+              <p>하루 한 번 자동 확인이 꺼져 있어요. 아래 신청 설정에서 켤 수 있어요.</p>
+            ) : (
+              state?.next_daily_at && <p>다음 자동 확인 {timeLabel(state.next_daily_at)}</p>
+            )}
+            {state?.connected === false && <p>PC 연결기가 꺼져 있어요. 켜지면 확인을 시작해요.</p>}
+          </div>
+        </details>
+      </div>
+    );
+  }
 
   return (
     <section id="trial-check" className={styles.checkBox} aria-label="선정 결과 확인" aria-live="polite">

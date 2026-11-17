@@ -49,13 +49,25 @@ type Props = {
   onRunner?: (runner: TrialRunner) => void;
   /** 내 계정에 Aside 프로필이 연결되지 않음: 신청 버튼 대신 안내를 보인다. */
   noProfile?: ReactNode;
+  /** 신청 설정 위에 넣는 한 줄(신청함 탭의 선정 결과 확인). */
+  checkSlot?: ReactNode;
 };
 
 /**
  * 앱의 명시적 신청 클릭만 작업으로 만든다. 서버는 대상 사이트 세션을 받지 않는다.
  * 진행 상황은 처리 수(n/N), 상태, 전체 메시지, 중단만 보인다. 상품별 결과는 각 체험단 카드에 남는다.
  */
-export function TrialAgentPanel({ ids, beforeStart, onChanged, settings, onSettings, missingOptions = 0, onRunner, noProfile }: Props) {
+export function TrialAgentPanel({
+  ids,
+  beforeStart,
+  onChanged,
+  settings,
+  onSettings,
+  missingOptions = 0,
+  onRunner,
+  noProfile,
+  checkSlot,
+}: Props) {
   const [state, setState] = useState<TrialAgentStatus | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -224,6 +236,8 @@ export function TrialAgentPanel({ ids, beforeStart, onChanged, settings, onSetti
           onResumed={resumed}
         />
       )}
+
+      {checkSlot}
 
       <details className="fold">
         <summary>

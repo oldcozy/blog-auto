@@ -1039,3 +1039,110 @@
     min-height: 44px;
   }
 }
+
+/* ───────── 탭 + 내용을 한 패널로(2026-11-17 사용자 피드백) ─────────
+   휴대폰: 화면 폭 전체의 흰 판 하나(탭 줄이 머리). 안의 카드는 따로 뜬 상자 대신 구분선으로만 나눈다.
+   PC: 테두리·둥근 모서리 한 상자 안에 탭 줄 → 작업 카드 → 도구 줄 → 목록 → 쪽 넘기기. */
+.tabPanel {
+  margin: 0 calc(var(--gutter) * -1) 12px;
+  padding: 0 var(--gutter) 4px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+
+.tabPanel :global(.tabs) {
+  margin: 0 calc(var(--gutter) * -1);
+}
+
+.tabPanel :global(.card) {
+  margin: 0 calc(var(--gutter) * -1);
+  padding: 16px var(--gutter);
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.tabPanel :global(.post-list) {
+  margin: 0 calc(var(--gutter) * -1);
+  border: 0;
+  border-top: 1px solid var(--border);
+  border-radius: 0;
+}
+
+.tabPanel .filterChips,
+.tabPanel .toolRow {
+  margin: 12px 0 8px;
+}
+
+.tabPanel > :global(.hint) {
+  margin: 0 0 8px;
+}
+
+.tabPanel .pager {
+  margin: 12px 0 8px;
+}
+
+@media (min-width: 720px) {
+  .tabPanel {
+    margin: 0 0 16px;
+    padding: 0 24px 4px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+  }
+
+  .tabPanel :global(.tabs) {
+    margin: 0 -24px;
+    padding: 0 16px;
+    border-radius: var(--radius) var(--radius) 0 0;
+  }
+
+  .tabPanel :global(.card) {
+    margin: 0 -24px;
+    padding: 18px 24px;
+    border: 0;
+    border-bottom: 1px solid var(--border);
+    border-radius: 0;
+  }
+
+  .tabPanel :global(.post-list) {
+    margin: 0 -24px;
+    border: 0;
+    border-top: 1px solid var(--border);
+    border-bottom: 1px solid var(--border);
+    border-radius: 0;
+  }
+}
+
+/* 신청 카드 안 '선정 결과 확인' 한 줄 */
+.checkRow {
+  margin: 4px 0 8px;
+  padding: 8px 0;
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+}
+
+.checkRowMain {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.checkRowMain p {
+  flex: 1 1 200px;
+  margin: 0;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.checkRowNote {
+  margin: 4px 0 0;
+  font-size: 13px;
+}
+
+@media (max-width: 640px) {
+  .checkRowMain :global(.btn.small) {
+    min-height: 44px;
+  }
+}

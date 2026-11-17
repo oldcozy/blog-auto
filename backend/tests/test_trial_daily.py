@@ -260,8 +260,9 @@ def test_daily_news_counts_by_korean_date_and_separates_accounts(client, clock):
         assert [d["date"] for d in news["days"]] == ["2026-11-19", "2026-11-18", "2026-11-17"]
         d19, d18, d17 = news["days"]
         assert news["today"] == d19
-        assert d17 == {"date": "2026-11-17", "new": 5, "picked": 2, "scanned": 5, "baseline": True,
+        assert d17 == {"date": "2026-11-17", "new": 5, "picked": 2, "scanned": 5, "baseline": True, "recorded": True,
                        "pick_ids": [pick17["id"]], "status": "done", "message": d17["message"]}
+        assert d18["recorded"] is True and d19["recorded"] is False
         assert d18["new"] == 2 and d18["picked"] == 1 and d18["scanned"] == 40 and d18["baseline"] is False
         assert d18["pick_ids"] == [pick18["id"], again["id"]] and d18["status"] == "done"
         assert d19["new"] == 0 and d19["picked"] == 0 and d19["scanned"] is None and d19["status"] == "queued"
@@ -278,3 +279,24 @@ def test_daily_news_counts_by_korean_date_and_separates_accounts(client, clock):
             session.execute(delete(models.TrialSeen).where(models.TrialSeen.owner_id == other))
             session.execute(delete(models.TrialSettings).where(models.TrialSettings.owner_id == other))
             session.commit()
+
+
+def test_day_without_scanned_ids_is_not_recorded(client, clock):
+    """예전 연결기(본 번호를 안 보냄)로 고른 날은 new=0이 아니라 '기록 전'(recorded false)."""
+    clock["at"] = kst(17, 9, 5)
+    client.post("/api/trials/picks", json={"prompt": "니트"})
+    pick, token = claim(client)
+    _set_pick_day(pick["id"], kst(17, 9, 5))
+    done = submit(client, pick["id"], token, [cand(10), cand(11)], scanned=304)
+    assert "seen_recorded" not in done["result"]
+    today = client.get("/api/trials/daily?days=1").json()["today"]
+    assert today == {**today, "new": 0, "picked": 2, "scanned": 304, "recorded": False, "baseline": False, "status": "done"}
+
+    clock["at"] = kst(17, 15)
+    client.post("/api/trials/picks", json={"prompt": "니트"})
+    pick, token = claim(client)
+    _set_pick_day(pick["id"], kst(17, 15))
+    done = submit(client, pick["id"], token, [], scanned=2, scanned_ids=["1", "2"])
+    assert done["result"]["seen_recorded"] is True
+    today = client.get("/api/trials/daily?days=1").json()["today"]
+    assert today["recorded"] is True and today["baseline"] is True and today["new"] == 2 and today["picked"] == 2

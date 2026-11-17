@@ -56,3 +56,4 @@
   message는 그날 마지막 고르기의 메시지. `next_daily_at`은 오늘 daily를 안 만들었으면 오늘 09:00 KST(지났어도 그 값,
   PC가 켜지는 대로 만든다), 만들었으면 내일 09:00 KST. 자동 고르기 끔·프로필 없음·문구 없음이면 null.
 - 자동 고르기 메시지 "하루 한 번 자동 고르기를 기다리는 중이에요". 진행 중인 고르기가 있으면 그 계정은 다음 claim 때 다시 본다.
+- 2026-11-17 추가: 날마다 `recorded`(bool). 그날 고르기 중 본 번호를 받은 것(result `seen_recorded: true` 또는 `new` 있음)이 있거나 그날 처음 본 번호가 있으면 true. false면 화면은 new를 0이 아니라 "기록 전(다음 고르기부터 셈)"으로 보인다(연결기가 scanned_ids를 보내기 전 코드로 돈 고르기). 고르기 result에 `seen_recorded: true`를 남긴다.

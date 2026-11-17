@@ -203,12 +203,16 @@ def news(session: Session, user: models.User, days: int) -> dict:
         picks = picks_by_day.get(day, [])
         scanned = [p.result.get("scanned") for p in picks if isinstance(p.result, dict)]
         scanned = [s for s in scanned if isinstance(s, int) and not isinstance(s, bool)]
+        # 본 번호(scanned_ids)를 받은 고르기가 있어야 그날 '새로 올라온 수'를 셀 수 있다(예전 연결기로 돈 날은 기록 전)
+        recorded = any(isinstance(p.result, dict) and (p.result.get("seen_recorded") or isinstance(p.result.get("new"), int))
+                       for p in picks)
         out.append({
             "date": day.isoformat(),
             "new": new_by_day.get(day, 0),
             "picked": sum(picked_by_pick.get(p.id, 0) for p in picks),
             "scanned": max(scanned) if scanned else None,
             "baseline": day == baseline_day,
+            "recorded": recorded or new_by_day.get(day, 0) > 0,
             "pick_ids": [p.id for p in picks],
             "status": _status(picks),
             "message": picks[-1].message if picks else "",
