@@ -456,7 +456,7 @@ export function TrialCard({ trial, selectable, checked, onToggle, onChange, onRe
         )}
         {emptyOption && hasCriteria && <p className={styles.optionHint}>옵션: 기준으로 AI가 판단</p>}
         {missingOption && (
-          <p className={`${styles.reason} ${styles.reasonCheck}`}>⚠ 고를 옵션을 적어야 신청할 수 있어요. 원래 페이지에서 옵션을 확인하거나, 신청 설정에 옵션 고르는 기준을 적어 주세요.</p>
+          <p className={`${styles.reason} ${styles.reasonCheck}`}>⚠ 고를 옵션을 적어야 신청할 수 있어요. 원래 페이지에서 옵션을 확인하거나, 체험단 설정에 옵션 고르는 기준을 적어 주세요.</p>
         )}
 
         <LastResult trial={trial} />

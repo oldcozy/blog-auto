@@ -3,6 +3,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 
 import { trialApi, type TrialSettings } from "@/lib/api";
+import { readJson, writeJson } from "@/lib/storage";
 
 import styles from "./Trials.module.css";
 
@@ -103,7 +104,7 @@ export const EXCLUDE_CRITERIA_MAX = 1000;
 const OPTION_CRITERIA_EXAMPLE =
   "의류: 상의 XL(없으면 2XL), 바지 32, 신발 270 / 화장품: 21호 쿨톤·건성, 쿠션은 21호나 가장 가까운 밝은 톤, 용량은 기본 / 그 외: 색상은 블랙 > 화이트";
 
-/** 신청 설정(옵션 고르는 기준·배송 요청사항·필수 동의 대행·결과 자동 확인). '에이전트가 신청' 카드의 접는 영역 안에 들어간다. */
+/** 신청 설정(옵션 고르는 기준·배송 요청사항·필수 동의 대행·결과 자동 확인). 체험단 설정 화면(/trials/settings)에 들어간다. */
 export function TrialSettingsForm({
   settings,
   onSaved,
@@ -300,7 +301,7 @@ export function TrialSettingsForm({
       {error && <p className="notice error">{error}</p>}
       {saved && (
         <p className="notice ok" role="status">
-          저장했어요. 다음 신청부터 적용돼요.
+          저장했어요. 다음 고르기·신청부터 적용돼요.
         </p>
       )}
       <div className="actions">
@@ -309,5 +310,63 @@ export function TrialSettingsForm({
         </button>
       </div>
     </form>
+  );
+}
+
+/** 신청할 때 상품 사이 대기 시간(초). 서버 설정이 아니라 이 브라우저에 기억한다(예전엔 신청 카드에서만 쓰던 값). */
+const DELAY_KEY = "blog-auto:trials-delay";
+export const DEFAULT_DELAY = { min: 1, max: 5 };
+export type TrialDelay = { min: number; max: number };
+
+export const isValidDelay = (d: TrialDelay) =>
+  Number.isInteger(d.min) && Number.isInteger(d.max) && d.min >= 1 && d.max >= d.min && d.max <= 300;
+
+export function readDelay(): TrialDelay {
+  const saved = readJson<TrialDelay>(DELAY_KEY);
+  return saved && typeof saved.min === "number" && typeof saved.max === "number" && isValidDelay(saved)
+    ? saved
+    : DEFAULT_DELAY;
+}
+
+/** 체험단 설정 화면의 '상품 사이 대기 시간'. 바꾸면 바로 이 브라우저에 저장한다(맞지 않는 값은 저장하지 않음). */
+export function TrialDelayForm() {
+  const [delay, setDelay] = useState<TrialDelay>(DEFAULT_DELAY);
+  useEffect(() => setDelay(readDelay()), []);
+
+  function change(next: TrialDelay) {
+    setDelay(next);
+    if (isValidDelay(next)) writeJson(DELAY_KEY, next);
+  }
+
+  return (
+    <>
+      <div className={styles.delayRow}>
+        <label>
+          최소 대기(초)
+          <input
+            type="number"
+            min={1}
+            max={300}
+            value={Number.isNaN(delay.min) ? "" : delay.min}
+            onChange={(e) => change({ ...delay, min: e.target.valueAsNumber })}
+          />
+        </label>
+        <label>
+          최대 대기(초)
+          <input
+            type="number"
+            min={delay.min || 1}
+            max={300}
+            value={Number.isNaN(delay.max) ? "" : delay.max}
+            onChange={(e) => change({ ...delay, max: e.target.valueAsNumber })}
+          />
+        </label>
+      </div>
+      <p className="hint">
+        상품 사이에 이 범위에서 기다려요. 이 기기에만 저장돼요. 자동화 감지나 계정 제재를 막아 주지는 않아요. 로그인·보안 제한·결과 미확인이
+        나오면 전체를 멈춰요.
+      </p>
+      {!isValidDelay(delay) && <p className="notice warn">1~300초로, 최소가 최대보다 크지 않게 적어 주세요.</p>}
+    </>
   );
 }

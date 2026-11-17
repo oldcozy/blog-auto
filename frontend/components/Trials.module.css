@@ -1146,3 +1146,48 @@
     min-height: 44px;
   }
 }
+
+/* 하단 막대 안 신청 확인 창 */
+.applyConfirm {
+  font-size: 14px;
+}
+
+.applyConfirm p {
+  margin: 0 0 4px;
+  overflow-wrap: anywhere;
+}
+
+.applyPolicy {
+  color: var(--muted);
+}
+
+/* 상태 줄 두 번째 줄(작업 메시지) */
+.stripSub {
+  display: block;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* 빈 공간 정리(2026-11-17): 패널 끝의 여백·겹친 아래 테두리를 없애고, 패널 안 빈 상태는 덜 높게 */
+.tabPanel {
+  padding-bottom: 0;
+}
+
+.tabPanel :global(.empty) {
+  padding: 28px var(--gutter);
+}
+
+.tabPanel > .checkRow {
+  margin: 0;
+  border-top: 0;
+}
+
+.tabPanel > .checkRow + .filterChips {
+  margin-top: 8px;
+}
+
+@media (min-width: 720px) {
+  .tabPanel :global(.post-list):last-child {
+    border-bottom: 0;
+  }
+}

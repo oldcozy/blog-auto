@@ -38,7 +38,7 @@ type Props = {
 
 /**
  * AI가 고르기(1단계): 취향 문구를 Aside에게 넘겨 무신사 체험단 목록에서 후보만 골라 오게 한다. 신청은 하지 않는다.
- * 고른 후보를 확인·제외한 뒤 '에이전트가 신청'(2단계)으로 신청한다.
+ * 고른 후보를 확인·제외한 뒤 체크하고 하단 막대의 [신청하기](2단계)로 신청한다.
  */
 export function TrialPickPanel({ onPicked, onRunner, noProfile }: Props) {
   const [state, setState] = useState<TrialPickState | null>(null);

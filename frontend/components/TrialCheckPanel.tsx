@@ -155,22 +155,10 @@ export function TrialCheckPanel({ noProfile, autoCheck, onChanged, compact = fal
               </button>
             ))}
         </div>
-        {check?.status === "failed" && <p className={`${styles.checkRowNote} warn-text`}>확인하지 못했어요. 자세히를 열어 이유를 보세요.</p>}
+        {check?.status === "failed" && check.message && (
+          <p className={`${styles.checkRowNote} warn-text`}>{check.message}</p>
+        )}
         {error && <p className={`${styles.checkRowNote} warn-text`}>{error}</p>}
-        <details className={styles.more}>
-          <summary>자세히</summary>
-          <div className={styles.checkLines}>
-            <p>Aside가 무신사 응모 내역을 읽기만 해서 당첨·미당첨을 표시해요. 아무 버튼도 누르지 않아요.</p>
-            {check?.status === "done" && <p>{summary(check)}</p>}
-            {check?.message && <p className={check.status === "failed" ? "warn-text" : undefined}>{check.message}</p>}
-            {autoCheck === false ? (
-              <p>하루 한 번 자동 확인이 꺼져 있어요. 아래 신청 설정에서 켤 수 있어요.</p>
-            ) : (
-              state?.next_daily_at && <p>다음 자동 확인 {timeLabel(state.next_daily_at)}</p>
-            )}
-            {state?.connected === false && <p>PC 연결기가 꺼져 있어요. 켜지면 확인을 시작해요.</p>}
-          </div>
-        </details>
       </div>
     );
   }
@@ -218,7 +206,7 @@ export function TrialCheckPanel({ noProfile, autoCheck, onChanged, compact = fal
             <p className={check.status === "failed" ? "warn-text" : undefined}>{check.message}</p>
           )}
           {autoCheck === false ? (
-            <p>하루 한 번 자동 확인이 꺼져 있어요. 위 &apos;에이전트가 신청&apos;의 신청 설정에서 켤 수 있어요.</p>
+            <p>하루 한 번 자동 확인이 꺼져 있어요. 체험단 설정에서 켤 수 있어요.</p>
           ) : (
             state?.next_daily_at && <p>다음 자동 확인 {timeLabel(state.next_daily_at)}</p>
           )}

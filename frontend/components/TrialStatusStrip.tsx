@@ -5,13 +5,17 @@ import { useEffect, useRef, useState } from "react";
 import {
   isCheckActive,
   isPickActive,
+  RESUMABLE_STATUSES,
   trialApi,
   type TrialAgentStatus,
   type TrialCheckState,
+  type TrialExecution,
   type TrialPickState,
+  type TrialSettings,
 } from "@/lib/api";
 import { readJson, writeJson } from "@/lib/storage";
 
+import { LABELS, ResumeBox } from "./TrialAgentPanel";
 import styles from "./Trials.module.css";
 
 /** 닫은 로그인 안내(같은 일로는 다시 띄우지 않는다). */
@@ -34,8 +38,14 @@ type Issue = { key: string; kind: StripTarget; at: number; text: string };
 type Props = {
   /** 진행 중 작업이나 안내의 [보기]/[이어서]: 그 기능이 있는 탭으로 옮기고 그 카드로 스크롤한다. */
   onGo: (target: StripTarget) => void;
-  /** 결과 확인을 다시 시작했을 때(목록·결과 확인 카드를 다시 읽게). */
+  /** 작업이 바뀌었을 때(목록을 다시 읽게). */
   onChanged?: () => void;
+  /** 이어서 신청에 보여 줄 지금 설정. */
+  settings?: TrialSettings | null;
+  /** 내 계정에 Aside 프로필이 없어 신청할 수 없음. */
+  blocked?: boolean;
+  /** PC 실행기 연결 상태를 페이지 머리로 올린다. */
+  onRunner?: (runner: { enabled: boolean; connected: boolean }) => void;
 };
 
 const time = (iso: string | null | undefined) => (iso ? Date.parse(iso) || 0 : 0);
@@ -44,7 +54,7 @@ const time = (iso: string | null | undefined) => (iso ? Date.parse(iso) || 0 : 0
  * 체험단 화면 맨 위 상태 줄: 진행 중인 작업(고르기·신청·결과 확인)과 'Aside 무신사 로그인 풀림' 안내.
  * 어느 탭을 보고 있어도 보인다. 각 카드의 자세한 상태·버튼은 그 탭의 카드에 있다.
  */
-export function TrialStatusStrip({ onGo, onChanged }: Props) {
+export function TrialStatusStrip({ onGo, onChanged, settings, blocked = false, onRunner }: Props) {
   const [agent, setAgent] = useState<TrialAgentStatus | null>(null);
   const [pick, setPick] = useState<TrialPickState | null>(null);
   const [check, setCheck] = useState<TrialCheckState | null>(null);
@@ -54,6 +64,8 @@ export function TrialStatusStrip({ onGo, onChanged }: Props) {
   const refreshRef = useRef<() => void>(() => {});
   const changedRef = useRef(onChanged);
   changedRef.current = onChanged;
+  const runnerRef = useRef(onRunner);
+  runnerRef.current = onRunner;
   const lastSig = useRef("");
 
   useEffect(() => {
@@ -64,7 +76,12 @@ export function TrialStatusStrip({ onGo, onChanged }: Props) {
       clearTimeout(timer);
       const [a, p, c] = await Promise.allSettled([trialApi.agentStatus(), trialApi.pickState(), trialApi.checkState()]);
       if (stopped) return;
-      if (a.status === "fulfilled") setAgent(a.value);
+      if (a.status === "fulfilled") {
+        setAgent(a.value);
+        runnerRef.current?.({ enabled: a.value.enabled, connected: a.value.connected });
+      } else {
+        runnerRef.current?.({ enabled: true, connected: false });
+      }
       if (p.status === "fulfilled") setPick(p.value);
       if (c.status === "fulfilled") setCheck(c.value);
       // 작업이 바뀌면(끝남 등) 목록을 다시 읽는다. 그 작업 카드가 다른 탭이라 안 보일 때를 위해
@@ -94,10 +111,16 @@ export function TrialStatusStrip({ onGo, onChanged }: Props) {
   const checkJob = check?.check ?? null;
 
   const running: { kind: StripTarget; text: string }[] = [];
+  const doneCount = job ? job.items.filter((i) => !["pending", "running"].includes(i.status)).length : 0;
   if (job && EXEC_ACTIVE.includes(job.status)) {
-    const done = job.items.filter((i) => !["pending", "running"].includes(i.status)).length;
-    running.push({ kind: "apply", text: `${EXEC_LABEL[job.status] ?? "신청 진행 중"} · ${done}/${job.items.length}개` });
+    running.push({ kind: "apply", text: `${EXEC_LABEL[job.status] ?? "신청 진행 중"} · ${doneCount}/${job.items.length}개` });
   }
+  // 멈춘 신청(확인 필요·중단·완료·점검 실패)에 남은 상품이 있으면 여기서 이어서 신청한다(예전 '에이전트가 신청' 카드)
+  const resumable = Boolean(
+    job &&
+      RESUMABLE_STATUSES.includes(job.status) &&
+      ((job.remaining ?? 0) > 0 || (job.retryable?.length ?? 0) > 0),
+  );
   if (isPickActive(pickJob)) {
     running.push({ kind: "pick", text: pickJob!.status === "running" ? "AI가 후보를 고르는 중" : "고르기: PC 전달 대기" });
   }
@@ -162,10 +185,32 @@ export function TrialStatusStrip({ onGo, onChanged }: Props) {
     }
   }
 
-  if (!running.length && !issue && !error) return null;
+  async function stopJob() {
+    if (!job) return;
+    setBusy(true);
+    setError("");
+    try {
+      const execution = await trialApi.cancelAgent(job.id);
+      setAgent((current) => (current ? { ...current, execution } : current));
+      onChanged?.();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function resumed(execution: TrialExecution) {
+    setAgent((current) => (current ? { ...current, execution } : current));
+    refreshRef.current();
+    onChanged?.();
+  }
+
+  const needsReview = job?.status === "needs_review";
+  if (!running.length && !issue && !error && !resumable && !needsReview) return null;
 
   return (
-    <div className={styles.strip} aria-live="polite">
+    <div id="trial-strip" className={styles.strip} aria-live="polite">
       {issue && (
         <div className={`notice error ${styles.loginAlert}`} role="alert">
           <p>
@@ -174,7 +219,7 @@ export function TrialStatusStrip({ onGo, onChanged }: Props) {
           <p>Aside 브라우저에서 무신사에 다시 로그인한 뒤(&apos;자동 로그인&apos; 체크) 다시 시도해 주세요.</p>
           <div className="actions">
             <button type="button" className="btn primary grow" disabled={busy} onClick={retry}>
-              {busy ? "요청 중…" : issue.kind === "check" ? "결과 확인 다시 시도" : issue.kind === "apply" ? "신청 카드로 가기" : "고르기로 가기"}
+              {busy ? "요청 중…" : issue.kind === "check" ? "결과 확인 다시 시도" : issue.kind === "apply" ? "아래에서 이어서 신청" : "고르기로 가기"}
             </button>
             <button type="button" className="btn" onClick={dismiss}>
               닫기
@@ -183,15 +228,49 @@ export function TrialStatusStrip({ onGo, onChanged }: Props) {
         </div>
       )}
       {error && <p className="notice error">{error}</p>}
-      {running.map((r) => (
-        <div key={r.kind} className={styles.stripRow}>
-          <span className={styles.stripDot} aria-hidden />
-          <span className={styles.stripText}>{r.text}</span>
-          <button type="button" className="link-btn" onClick={() => onGo(r.kind)}>
-            보기
+      {running.map((r) =>
+        r.kind === "apply" && job ? (
+          <div key={r.kind} className={styles.stripRow}>
+            <span className={styles.stripDot} aria-hidden />
+            <span className={styles.stripText}>
+              {r.text}
+              {job.message && <span className={styles.stripSub}>{job.message}</span>}
+            </span>
+            <button type="button" className="btn small" disabled={busy || job.cancel_requested} onClick={stopJob}>
+              {job.cancel_requested ? "중단 요청됨" : "중단"}
+            </button>
+          </div>
+        ) : (
+          <div key={r.kind} className={styles.stripRow}>
+            <span className={styles.stripDot} aria-hidden />
+            <span className={styles.stripText}>{r.text}</span>
+            <button type="button" className="btn small" onClick={() => onGo(r.kind)}>
+              보기
+            </button>
+          </div>
+        ),
+      )}
+      {job && needsReview && (
+        <div className={styles.stripRow}>
+          <span className={styles.stripText}>
+            <strong>{LABELS.needs_review}</strong> · {doneCount}/{job.items.length}개 처리
+            {job.message && <span className={styles.stripSub}>{job.message}</span>}
+          </span>
+          <button type="button" className="btn small" disabled={busy} onClick={stopJob}>
+            작업 종료
           </button>
         </div>
-      ))}
+      )}
+      {job && resumable && (
+        <ResumeBox
+          key={job.id}
+          job={job}
+          settings={settings}
+          connected={Boolean(agent?.connected)}
+          blocked={blocked}
+          onResumed={resumed}
+        />
+      )}
     </div>
   );
 }

@@ -96,7 +96,7 @@ export function TrialDailyPanel({ onShowCandidates, refreshKey }: Props) {
   let next = "";
   if (!data.has_aside_profile) next = "Aside 프로필이 연결되면 매일 소식을 모아요.";
   else if (data.prompt_source === "none") next = data.no_prompt_message || "취향 문구를 한 번 적고 고르기를 돌리면 매일 소식이 시작돼요";
-  else if (!data.auto_pick) next = "매일 자동 고르기가 꺼져 있어요. '에이전트가 신청'의 신청 설정에서 켤 수 있어요.";
+  else if (!data.auto_pick) next = "매일 자동 고르기가 꺼져 있어요. 체험단 설정에서 켤 수 있어요.";
   else if (data.next_daily_at && !active)
     next = `다음 자동 확인 ${timeLabel(data.next_daily_at)} 이후(PC·연결기·Aside 무신사 로그인이 켜져 있을 때)`;
 
