@@ -1,0 +1,501 @@
+"use client";
+
+import Link from "next/link";
+import { useParams, useRouter } from "next/navigation";
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
+
+import { WorkerNotice } from "@/components/WorkerNotice";
+import {
+  api,
+  isNotFound,
+  isRedirectingToLogin,
+  REVIEW_BADGE,
+  REVIEW_EDITABLE,
+  REVIEW_MAX_PHOTOS,
+  REVIEW_MIN_DRAFT,
+  REVIEW_PLATFORM_LABEL,
+  REVIEW_POLISHABLE,
+  REVIEW_STATUS_LABEL,
+  REVIEW_TITLE_MAX,
+  reviewApi,
+  type Review,
+  type WorkerStatus,
+} from "@/lib/api";
+import { shrinkPhotos } from "@/lib/photoPrep";
+import { startPolling } from "@/lib/poll";
+import { useLeaveGuard } from "@/lib/useLeaveGuard";
+
+import { PhotoGrid } from "../PhotoGrid";
+import { cleanAnswers, ReviewFields, type ReviewFieldsValue } from "../ReviewFields";
+import styles from "../Reviews.module.css";
+
+const REFRESH_MS = 3000;
+const FINAL_MAX = 3000;
+
+const dateTime = (iso: string) =>
+  new Date(iso).toLocaleString("ko-KR", { month: "long", day: "numeric", hour: "numeric", minute: "2-digit" });
+
+const fieldsOf = (r: Review): ReviewFieldsValue => ({ rating: r.rating, answers: r.answers ?? {}, draft: r.draft });
+const productOf = (r: Review) => ({ product_url: r.product_url, product_name: r.product_name, option_text: r.option_text });
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+export default function ReviewPage() {
+  const id = Number(useParams<{ id: string }>().id);
+  const router = useRouter();
+  const [review, setReview] = useState<Review | null>(null);
+  const [missing, setMissing] = useState(false);
+  const [loadError, setLoadError] = useState("");
+  const [worker, setWorker] = useState<WorkerStatus | null>(null);
+  const [fields, setFields] = useState<ReviewFieldsValue>({ rating: null, answers: {}, draft: "" });
+  const [product, setProduct] = useState({ product_url: "", product_name: "", option_text: "" });
+  const [finalText, setFinalText] = useState("");
+  const [title, setTitle] = useState("");
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState("");
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [pollKey, setPollKey] = useState(0);
+  const baseline = useRef<Review | null>(null);
+
+  /** 서버 값으로 화면 입력을 맞춘다(고치는 중이 아닌 칸만 덮지 않도록 저장·상태 변경 때만 부른다). */
+  const adopt = useCallback((next: Review) => {
+    baseline.current = next;
+    setReview(next);
+    setFields(fieldsOf(next));
+    setProduct(productOf(next));
+    setFinalText(next.final_text || next.polished);
+    setTitle(next.title);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    let first = true;
+    const stop = startPolling(async () => {
+      let data: Review;
+      try {
+        data = await reviewApi.get(id);
+      } catch (e) {
+        if (cancelled) return false;
+        if (isNotFound(e)) {
+          setMissing(true);
+          return false;
+        }
+        setLoadError((e as Error).message);
+        throw e;
+      }
+      if (cancelled) return false;
+      setLoadError("");
+      const prev = baseline.current;
+      if (first || !prev || prev.status !== data.status || prev.updated_at !== data.updated_at) {
+        // 상태가 바뀌었을 때만 입력 칸을 새로 채운다(첨삭 끝남 등). 고치는 중에는 상태가 바뀌지 않는다.
+        if (first || !prev || prev.status !== data.status) adopt(data);
+        else setReview(data);
+      }
+      first = false;
+      const working = data.status === "polishing" || data.status === "approved" || data.status === "posting";
+      setWorker(data.status === "polishing" ? await api.workerStatus() : null);
+      return working;
+    }, REFRESH_MS);
+    return () => {
+      cancelled = true;
+      stop();
+    };
+  }, [id, adopt, pollKey]);
+
+  const editable = !!review && REVIEW_EDITABLE.includes(review.status);
+  const inputsDirty = !!review && (!same(fields, fieldsOf(review)) || !same(product, productOf(review)));
+  const finalDirty = !!review && (finalText !== (review.final_text || review.polished) || title !== review.title);
+  useLeaveGuard(editable && (inputsDirty || finalDirty), "고친 내용이 아직 저장되지 않았어요. 나갈까요?");
+
+  async function run(label: string, action: () => Promise<Review | void>) {
+    setBusy(label);
+    setError("");
+    try {
+      const next = await action();
+      if (next) adopt(next);
+      setPollKey((k) => k + 1);
+    } catch (e) {
+      if (!isRedirectingToLogin()) setError((e as Error).message);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  /** 초안·상품 칸을 저장한다(바뀐 것이 있을 때만). */
+  async function saveInputs(): Promise<Review> {
+    if (!review) throw new Error("후기를 불러오지 못했어요.");
+    if (!inputsDirty) return review;
+    return reviewApi.update(review.id, {
+      ...product,
+      answers: cleanAnswers(fields.answers),
+      draft: fields.draft,
+      ...(fields.rating ? { rating: fields.rating } : { clear_rating: true }),
+    });
+  }
+
+  const save = () => run("저장하는 중", saveInputs);
+  const polish = () =>
+    run("첨삭 요청하는 중", async () => {
+      const saved = await saveInputs();
+      adopt(saved);
+      return reviewApi.polish(saved.id);
+    });
+  const saveFinal = () => run("저장하는 중", () => reviewApi.update(id, { final_text: finalText, title }));
+  const approve = () =>
+    run("등록 요청하는 중", async () => {
+      if (inputsDirty) await saveInputs();
+      return reviewApi.approve(id, finalText, title);
+    });
+  const cancel = () => run("취소하는 중", () => reviewApi.cancel(id));
+  const resolve = (posted: boolean) => run("정리하는 중", () => reviewApi.resolve(id, posted));
+  const remove = () =>
+    run("지우는 중", async () => {
+      await reviewApi.remove(id);
+      router.replace("/reviews");
+    });
+
+  async function addPhotos(e: ChangeEvent<HTMLInputElement>) {
+    const picked = Array.from(e.target.files ?? []);
+    e.target.value = "";
+    if (!picked.length) return;
+    await run("사진 올리는 중", async () => {
+      const files = await shrinkPhotos(picked);
+      const form = new FormData();
+      files.forEach((file) => {
+        form.append("photos", file);
+        form.append("photo_blur", "0");
+      });
+      const next = await reviewApi.addPhotos(id, form);
+      setReview(next); // 입력 칸은 그대로 두고 사진만 새로
+      baseline.current = next;
+    });
+  }
+
+  const photoAction = (action: () => Promise<Review>) =>
+    run("사진 고치는 중", async () => {
+      const next = await action();
+      setReview(next);
+      baseline.current = next;
+    });
+
+  const grid = useMemo(
+    () => (review?.photos ?? []).map((p) => ({ key: p.id, src: p.url, blurFaces: p.blur_faces, name: p.original_name })),
+    [review?.photos],
+  );
+
+  if (missing) {
+    return (
+      <main>
+        <Link href="/reviews" className="back">
+          후기
+        </Link>
+        <p className="notice warn">후기를 찾을 수 없어요. 지워졌거나 다른 사람의 후기예요.</p>
+      </main>
+    );
+  }
+  if (!review) {
+    return (
+      <main>
+        <Link href="/reviews" className="back">
+          후기
+        </Link>
+        {loadError ? <p className="notice error">{loadError} 다시 연결하는 중…</p> : <p className="muted">불러오는 중…</p>}
+      </main>
+    );
+  }
+
+  const status = review.status;
+  const platformName = REVIEW_PLATFORM_LABEL[review.platform];
+  const hasPolished = Boolean(review.polished.trim());
+  const showCompare = hasPolished && (status === "polished" || status === "failed" || status === "needs_review");
+  const draftShort = fields.draft.trim().length < REVIEW_MIN_DRAFT;
+  const titleTooLong = title.trim().length > REVIEW_TITLE_MAX;
+  const disabled = Boolean(busy);
+
+  return (
+    <main>
+      <Link href="/reviews" className="back">
+        후기
+      </Link>
+      <div className="page-head" style={{ paddingTop: 4 }}>
+        <div className={styles.product}>
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          {review.image_url && <img src={review.image_url} alt="" referrerPolicy="no-referrer" />}
+          <div className={styles.productInfo}>
+            <h1 className={styles.productName}>{review.product_name || `${platformName} 후기 #${review.id}`}</h1>
+            <p className="muted small" style={{ margin: "4px 0 0" }}>
+              <span className={`badge ${REVIEW_BADGE[status]}`}>{REVIEW_STATUS_LABEL[status]}</span> {platformName}
+              {review.option_text && ` · ${review.option_text}`}
+              {review.delivered_at && ` · 배송 ${new Date(review.delivered_at).toLocaleDateString("ko-KR")}`}
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <WorkerNotice worker={worker} />
+      {loadError && <p className="notice error">{loadError} 다시 연결하는 중…</p>}
+      {error && (
+        <p className="notice error" role="alert">
+          {error}
+        </p>
+      )}
+
+      {/* ───── 상태 안내 ───── */}
+      {status === "todo" && (
+        <p className="notice">쿠팡에서 가져온 &apos;작성할 상품&apos;이에요. 아래에 별점과 초안을 적고 사진을 넣은 뒤 [첨삭 받기]를 눌러요.</p>
+      )}
+      {status === "polishing" && (
+        <div className="notice" role="status">
+          <p>{review.error ? `잠시 멈춤: ${review.error}` : "AI가 문장을 다듬고 있어요. 보통 1분 안에 끝나요."}</p>
+          <div className="actions">
+            <button type="button" className="btn small" disabled={disabled} onClick={cancel}>
+              첨삭 취소
+            </button>
+          </div>
+        </div>
+      )}
+      {status === "approved" && (
+        <div className="notice" role="status">
+          <p>등록 대기 중이에요. PC의 Aside가 차례대로 {platformName}에 올려요. 고치려면 먼저 등록을 취소해요.</p>
+          <div className="actions">
+            <button type="button" className="btn small" disabled={disabled} onClick={cancel}>
+              등록 취소
+            </button>
+          </div>
+        </div>
+      )}
+      {status === "posting" && (
+        <p className="notice" role="status">
+          지금 {platformName}에 등록하는 중이에요. 끝날 때까지 고치거나 지울 수 없어요.
+        </p>
+      )}
+      {status === "posted" && (
+        <div className="notice ok">
+          <p>
+            {platformName}에 등록했어요{review.posted_at ? ` (${dateTime(review.posted_at)})` : ""}.
+          </p>
+          {review.post_detail && <p className="small" style={{ marginTop: 6, whiteSpace: "pre-wrap" }}>{review.post_detail}</p>}
+        </div>
+      )}
+      {status === "failed" && (
+        <div className="notice error">
+          <p>{review.error || "실패했어요."}</p>
+          {review.post_detail && <p className="small" style={{ marginTop: 6, whiteSpace: "pre-wrap" }}>{review.post_detail}</p>}
+          <p className="small" style={{ marginTop: 6 }}>
+            {hasPolished ? "아래에서 고친 뒤 다시 첨삭하거나 [이대로 등록]을 눌러요." : "초안을 확인하고 다시 [첨삭 받기]를 눌러요."}
+          </p>
+        </div>
+      )}
+      {status === "needs_review" && (
+        <div className="notice warn">
+          <p>
+            등록 결과를 확인하지 못했어요. 중복 등록을 막으려고 다시 누르지 않았어요. {platformName} 리뷰관리에서 직접 보고 알려 주세요.
+          </p>
+          {review.post_detail && <p className="small" style={{ marginTop: 6, whiteSpace: "pre-wrap" }}>{review.post_detail}</p>}
+          <div className="actions">
+            <button type="button" className="btn primary grow" disabled={disabled} onClick={() => resolve(true)}>
+              등록돼 있어요
+            </button>
+            <button type="button" className="btn grow" disabled={disabled} onClick={() => resolve(false)}>
+              등록 안 됐어요
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* ───── 첨삭 전/후 ───── */}
+      {showCompare && (
+        <section className="card" aria-labelledby="compare-heading">
+          <h2 id="compare-heading">첨삭 확인</h2>
+          <p className="card-sub">왼쪽이 내 초안, 오른쪽이 AI가 다듬은 글이에요. 아래 &apos;등록할 글&apos;을 고친 뒤 [이대로 등록]을 눌러요.</p>
+          <div className={styles.compare}>
+            <div>
+              <span className="label">내 초안</span>
+              <p className={styles.compareText}>{review.draft}</p>
+            </div>
+            <div>
+              <span className="label">첨삭본</span>
+              <p className={styles.compareText}>{review.polished}</p>
+            </div>
+          </div>
+
+          <div className={styles.titleRow}>
+            <label htmlFor="title">한줄 요약</label>
+            <span className={`small ${titleTooLong ? "warn-text" : "muted"}`}>
+              {title.trim().length}/{REVIEW_TITLE_MAX}자
+            </span>
+          </div>
+          <input id="title" type="text" value={title} maxLength={REVIEW_TITLE_MAX} disabled={!editable || disabled} onChange={(e) => setTitle(e.target.value)} />
+
+          <div className={styles.titleRow}>
+            <label htmlFor="final_text">등록할 글</label>
+            <span className="small muted">{finalText.trim().length}자</span>
+          </div>
+          <textarea
+            id="final_text"
+            rows={10}
+            maxLength={FINAL_MAX}
+            value={finalText}
+            disabled={!editable || disabled}
+            onChange={(e) => setFinalText(e.target.value)}
+          />
+          {review.kind === "trial" && <p className="hint">체험단 상품이라 무상 제공 문구가 끝에 붙어 있어요. 지우지 마세요.</p>}
+          {editable && (
+            <div className="actions" style={{ marginTop: 12 }}>
+              <button type="button" className="btn grow" disabled={disabled || !finalDirty} onClick={saveFinal}>
+                등록할 글 저장
+              </button>
+              <button
+                type="button"
+                className="btn primary grow"
+                disabled={disabled || !finalText.trim() || titleTooLong}
+                onClick={approve}
+              >
+                {busy === "등록 요청하는 중" ? busy : "이대로 등록"}
+              </button>
+            </div>
+          )}
+        </section>
+      )}
+
+      {(status === "approved" || status === "posting" || status === "posted") && review.final_text && (
+        <section className="card" aria-labelledby="final-heading">
+          <h2 id="final-heading">등록할 글</h2>
+          {review.title && <p style={{ fontWeight: 800, margin: "0 0 8px" }}>{review.title}</p>}
+          <p className={styles.compareText}>{review.final_text}</p>
+        </section>
+      )}
+
+      {/* ───── 내 경험(초안) ───── */}
+      <section className="card" aria-labelledby="draft-heading">
+        <h2 id="draft-heading">내 경험</h2>
+        {editable ? (
+          <ReviewFields platform={review.platform} value={fields} onChange={setFields} disabled={disabled} idPrefix="edit" />
+        ) : (
+          <p className={styles.compareText}>{review.draft || "초안 없음"}</p>
+        )}
+      </section>
+
+      {/* ───── 상품 ───── */}
+      <details className="card" open={editable && !review.source_key && !review.product_name}>
+        <summary>
+          <strong>상품 정보</strong>
+        </summary>
+        <label htmlFor="product_name">상품명</label>
+        <input
+          id="product_name"
+          type="text"
+          maxLength={300}
+          value={product.product_name}
+          disabled={!editable || disabled}
+          onChange={(e) => setProduct({ ...product, product_name: e.target.value })}
+        />
+        <label htmlFor="option_text">옵션</label>
+        <input
+          id="option_text"
+          type="text"
+          maxLength={300}
+          value={product.option_text}
+          disabled={!editable || disabled}
+          onChange={(e) => setProduct({ ...product, option_text: e.target.value })}
+        />
+        <label htmlFor="product_url">
+          상품 링크
+          <span className="hint">선택. 앱은 이 페이지를 읽지 않아요.</span>
+        </label>
+        <input
+          id="product_url"
+          type="url"
+          maxLength={1000}
+          value={product.product_url}
+          disabled={!editable || disabled}
+          onChange={(e) => setProduct({ ...product, product_url: e.target.value })}
+        />
+        {review.review_url && <p className="hint">리뷰 작성 화면 주소가 있어 Aside가 그 화면으로 바로 가서 등록해요.</p>}
+      </details>
+
+      {/* ───── 사진 ───── */}
+      <section className="card" aria-labelledby="photos-heading">
+        <div className="card-head">
+          <h2 id="photos-heading">사진</h2>
+          <span className="muted small">
+            {review.photos.length}/{REVIEW_MAX_PHOTOS}장
+          </span>
+        </div>
+        <p className="card-sub">이 순서대로 {platformName}에 붙어요. 얼굴이 나온 사진은 &quot;얼굴 가리기&quot;를 켜요.</p>
+        {editable && review.photos.length < REVIEW_MAX_PHOTOS && (
+          <>
+            <label htmlFor="add-photos" className="sr-only">
+              사진 더하기
+            </label>
+            <input id="add-photos" type="file" accept="image/*,.heic,.heif" multiple disabled={disabled} onChange={addPhotos} />
+          </>
+        )}
+        <PhotoGrid
+          photos={grid}
+          disabled={!editable || disabled}
+          onMove={(index, offset) => {
+            const ids = review.photos.map((p) => p.id);
+            const target = index + offset;
+            [ids[index], ids[target]] = [ids[target], ids[index]];
+            photoAction(() => reviewApi.reorderPhotos(id, ids));
+          }}
+          onRemove={(index) => photoAction(() => reviewApi.removePhoto(id, review.photos[index].id))}
+          onBlur={(index, blur) => photoAction(() => reviewApi.setPhotoBlur(id, review.photos[index].id, blur))}
+        />
+        {review.photos.length === 0 && <p className="muted small">사진이 없어요.</p>}
+      </section>
+
+      {/* ───── 지우기 ───── */}
+      {status !== "posting" && (
+        <div className="actions" style={{ margin: "16px 0" }}>
+          {confirmingDelete ? (
+            <>
+              <p className="small" style={{ flexBasis: "100%", margin: 0 }}>
+                {status === "posted"
+                  ? `우리 앱 기록만 지워요. ${platformName}에 올린 후기는 그대로예요.`
+                  : review.source_key
+                    ? "지우면 다음에 쿠팡에서 가져올 때 다시 나타날 수 있어요."
+                    : "후기와 사진을 지울까요?"}
+              </p>
+              <button type="button" className="btn danger grow" disabled={disabled} onClick={remove}>
+                지우기
+              </button>
+              <button type="button" className="btn grow" disabled={disabled} onClick={() => setConfirmingDelete(false)}>
+                그대로 두기
+              </button>
+            </>
+          ) : (
+            <button type="button" className="link-btn" disabled={disabled} onClick={() => setConfirmingDelete(true)}>
+              이 후기 지우기
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* ───── 아래 고정 버튼(초안 단계) ───── */}
+      {editable && REVIEW_POLISHABLE.includes(status) && (
+        <div className="dock">
+          <button type="button" className="btn" disabled={disabled || !inputsDirty} onClick={save}>
+            {busy === "저장하는 중" ? busy : "저장"}
+          </button>
+          <button type="button" className="btn primary" disabled={disabled || draftShort} onClick={polish}>
+            {busy === "첨삭 요청하는 중"
+              ? busy
+              : draftShort
+                ? `초안을 ${REVIEW_MIN_DRAFT}자 이상 적어요`
+                : hasPolished
+                  ? "다시 첨삭 받기"
+                  : "첨삭 받기"}
+          </button>
+        </div>
+      )}
+      {editable && status === "needs_review" && inputsDirty && (
+        <div className="dock">
+          <button type="button" className="btn primary" disabled={disabled} onClick={save}>
+            저장
+          </button>
+        </div>
+      )}
+    </main>
+  );
+}

@@ -3,6 +3,7 @@
 from pathlib import Path
 
 from app.ai.base import CollectionDraft, CollectionRequest, Draft, Memo, Revision, finish_collection, title_region
+from app.ai.reviews import ReviewDraft, ReviewRequest, finish_review
 
 
 class FakeProvider:
@@ -56,6 +57,18 @@ class FakeProvider:
             "hashtags": ["맛집", "카드뉴스", *(store.name for store in request.stores), "테스트", "모음"],
         }
         return finish_collection(raw, request)
+
+    def polish_review(self, request: ReviewRequest, photos: list[Path]) -> ReviewDraft:
+        """초안의 문단을 정리하고 문항 답 중 사용 기간만 앞에 붙인다. 새 내용을 지어내지 않는다."""
+        paragraphs = [" ".join(part.split()) for part in request.draft.split("\n") if part.strip()]
+        period = str(request.answers.get("usage_period") or "").strip()
+        if period:
+            paragraphs.insert(0, f"{period} 써 봤어요.")
+        if request.body and request.body.lines():
+            paragraphs.insert(0, f"{', '.join(request.body.lines())} 기준이에요.")
+        first = paragraphs[0] if paragraphs else ""
+        raw = ReviewDraft(text="\n\n".join(paragraphs), title=f"(첨삭) {first}"[:40])
+        return finish_review(raw, request)
 
 
 def _basic_body(memo: Memo, subject: str, photo_count: int, naver: bool) -> list[str]:

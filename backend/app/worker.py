@@ -317,8 +317,8 @@ def process_post() -> bool:
 
 
 def process_one() -> bool:
-    """대기 글을 먼저, 없으면 대기 모음을 하나 처리한다. 처리할 것이 없으면 False."""
-    return process_post() or process_collection()
+    """대기 글을 먼저, 없으면 첨삭 대기 후기, 그다음 대기 모음을 하나 처리한다. 처리할 것이 없으면 False."""
+    return process_post() or process_review() or process_collection()
 
 
 
@@ -442,6 +442,87 @@ def process_collection() -> bool:
         _pause(*pause)
     elif failure is None:
         logger.info("collect finished in %.0fs", time.monotonic() - started, extra=log)
+    return True
+
+
+# ---------- 상품 후기 첨삭(docs/tasks/product-reviews.md) ----------
+# 후기는 status=polishing 자체가 대기열이다(워커 1개, 오래된 것부터). 중간에 죽어도 polishing으로 남아 다시 처리된다.
+
+def _next_polishing_review() -> int | None:
+    with SessionLocal() as session:
+        return session.scalars(
+            select(models.ProductReview.id)
+            .where(models.ProductReview.status == "polishing")
+            .order_by(models.ProductReview.id)
+            .limit(1)
+        ).first()
+
+
+def process_review() -> bool:
+    """첨삭 대기 후기 하나를 첨삭한다. 없으면 False. 실패하면 failed + error(초안은 그대로)."""
+    from app import reviews as review_api
+    from app.ai.reviews import finish_review
+
+    review_id = _next_polishing_review()
+    if review_id is None:
+        return False
+    log = {"job_id": f"review-{review_id}", "stage": "polish"}
+    logger.info("review polish started", extra=log)
+    started = time.monotonic()
+    with SessionLocal() as session:
+        review = session.get(models.ProductReview, review_id)
+        if review is None:
+            return True
+        request = review_api.polish_request(session, review)
+        photo_paths: list = []
+        failure: Exception | None = None
+        try:
+            # 얼굴 가리기를 켠 사진은 모자이크 파일을 보낸다(앱의 다른 곳과 같은 사진)
+            photo_paths = [review_api.photo_path(photo) for photo in review.photos]
+        except Exception as exc:
+            failure = exc
+
+    result = None
+    if failure is None:
+        with _Heartbeat(None, f"후기 {review_id} 첨삭 중"):
+            try:
+                result = finish_review(get_provider().polish_review(request, photo_paths), request)
+            except Exception as exc:
+                failure = exc
+
+    pause: tuple[float, str] | None = None
+    with SessionLocal() as session:
+        review = session.get(models.ProductReview, review_id, with_for_update=True, populate_existing=True)
+        if review is None or review.status != "polishing" or review.draft.strip() != request.draft.strip():
+            # 첨삭 중에 지웠거나 취소했거나(취소 뒤 초안을 고쳐 다시 요청한 경우 포함) 결과를 버린다
+            logger.info("review changed while polishing, result dropped", extra=log)
+            return True
+        if isinstance(failure, (AIAuthError, AIQuotaError)):
+            # 후기 탓이 아니므로 첨삭 대기로 둔 채 쉰다
+            review.error = str(failure)
+            wait = AUTH_PAUSE_SECONDS if isinstance(failure, AIAuthError) else QUOTA_PAUSE_SECONDS
+            pause = (wait, str(failure))
+            logger.warning("polish paused for %ss: %s", wait, type(failure).__name__, extra=log)
+        elif failure is not None:
+            message = str(failure) if isinstance(failure, AIError) else f"예상하지 못한 오류예요. (원문: {failure})"
+            review.status = "failed"
+            review.error = f"첨삭하지 못했어요. 초안은 그대로 있어요. {message}"
+            if isinstance(failure, AIError):
+                logger.error("polish failed: %s", failure, extra=log)
+            else:
+                logger.error("polish crashed", exc_info=failure, extra=log)
+        else:
+            review.polished = result.text
+            review.final_text = result.text  # 확인 화면에서 고칠 등록용 글의 시작점
+            review.title = result.title
+            review.status = "polished"
+            review.error = ""
+        session.commit()
+
+    if pause:
+        _pause(*pause)
+    elif failure is None:
+        logger.info("polish finished in %.0fs", time.monotonic() - started, extra=log)
     return True
 
 

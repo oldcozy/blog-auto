@@ -1,0 +1,405 @@
+"""상품 후기 API(/api/reviews): 계정 분리, 상태 전이, 첨삭 워커(fake), 사진 처리, 체형 설정."""
+
+import io
+import json
+import shutil
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image
+from sqlalchemy import select
+
+from app import models, worker, worker_state
+from app.ai import AIError, AIQuotaError
+from app.ai.reviews import REVIEW_TITLE_MAX, TRIAL_NOTICE, ReviewDraft, ReviewRequest, build_review_prompt, finish_review
+from app.auth import current_user
+from app.config import get_settings
+from app.db import SessionLocal
+from app.main import app
+from app.reviews import router
+
+if not any(getattr(route, "path", "").startswith("/api/reviews") for route in app.routes):
+    app.include_router(router)  # main.py 연결은 메인이 합칠 때 한다
+
+DRAFT_TEXT = "한 달 써 봤어요.\n발이 덜 아파요.\n\n275 사이즈가 조금 커요."
+
+
+def _jpeg(color: str = "plum", size=(120, 90)) -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", size, color).save(buf, "JPEG")
+    return buf.getvalue()
+
+
+@pytest.fixture
+def client():
+    with TestClient(app) as c:
+        yield c
+
+
+@pytest.fixture(autouse=True)
+def _cleanup():
+    """첨삭 대기 후기를 남기면 다른 테스트의 worker.process_one()이 집는다. 끝나면 지운다."""
+    yield
+    app.dependency_overrides.pop(current_user, None)
+    with SessionLocal() as session:
+        for review in session.scalars(select(models.ProductReview)):
+            session.delete(review)
+        for row in session.scalars(select(models.ReviewSettings)):
+            session.delete(row)
+        session.commit()
+    shutil.rmtree(Path(get_settings().upload_dir) / "reviews", ignore_errors=True)
+
+
+@pytest.fixture(autouse=True)
+def _quiet_worker(monkeypatch):
+    monkeypatch.setattr(worker_state, "beat", lambda *a, **k: None)
+    monkeypatch.setattr(worker, "_pause", lambda *a, **k: None)
+
+
+def _create(client: TestClient, *, photos: int = 2, files=None, **data) -> dict:
+    form = {"platform": "coupang", "product_name": "바디인솔", "rating": "4", "draft": DRAFT_TEXT, **data}
+    files = files if files is not None else [("photos", (f"{i}.jpg", _jpeg(), "image/jpeg")) for i in range(photos)]
+    response = client.post("/api/reviews", data=form, files=files or None)
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def _set(review_id: int, **fields) -> None:
+    with SessionLocal() as session:
+        review = session.get(models.ProductReview, review_id)
+        for key, value in fields.items():
+            setattr(review, key, value)
+        session.commit()
+
+
+def _other_user() -> models.User:
+    with SessionLocal() as session:
+        user = session.scalars(select(models.User).where(models.User.username == "reviewother")).first()
+        if user is None:
+            user = models.User(username="reviewother", display_name="다른 사람", password_hash="")
+            session.add(user)
+            session.commit()
+        session.refresh(user)
+        session.expunge(user)
+        return user
+
+
+def _drain() -> None:
+    while worker.process_review():
+        pass
+
+
+# ---------------------------------------------------------------- 만들기·검증
+
+def test_create_returns_draft_with_photos(client):
+    review = _create(client, answers=json.dumps({"seller": "up", "usage_period": "한 달", "checks": ["가벼워요", " "]}),
+                     product_url="https://www.coupang.com/vp/products/123")
+    assert review["status"] == "draft" and review["platform"] == "coupang" and review["kind"] == "purchase"
+    assert review["answers"] == {"seller": "up", "usage_period": "한 달", "checks": ["가벼워요"]}
+    assert [p["position"] for p in review["photos"]] == [1, 2]
+    assert "claim_token" not in review
+    photo = client.get(review["photos"][0]["url"])
+    assert photo.status_code == 200 and photo.headers["content-type"] == "image/jpeg"
+    root = get_settings().upload_dir
+    with SessionLocal() as session:
+        names = [p.filename for p in session.get(models.ProductReview, review["id"]).photos]
+    assert names == [f"reviews/{review['id']}/1.jpg", f"reviews/{review['id']}/2.jpg"]
+    assert all((Path(root) / name).is_file() for name in names)
+
+
+@pytest.mark.parametrize("data, message", [
+    ({"platform": "11st"}, "쿠팡이나 무신사"),
+    ({"product_url": "https://evil.example.com/coupang.com"}, "쿠팡 상품 링크"),
+    ({"rating": "6"}, "별점"),
+    ({"answers": json.dumps({"seller": "great"})}, "판매자 만족도"),
+    ({"answers": "{not json"}, "문항 답"),
+    ({"purchased_at": "어제"}, "구매일"),
+])
+def test_create_validation(client, data, message):
+    form = {"platform": "coupang", "draft": DRAFT_TEXT, **data}
+    response = client.post("/api/reviews", data=form)
+    assert response.status_code == 422
+    assert message in response.text
+
+
+def test_create_rejects_bad_photo_and_too_many(client):
+    response = client.post("/api/reviews", data={"draft": DRAFT_TEXT},
+                           files=[("photos", ("a.jpg", b"not an image", "image/jpeg"))])
+    assert response.status_code == 400
+    files = [("photos", (f"{i}.jpg", _jpeg(), "image/jpeg")) for i in range(11)]
+    assert client.post("/api/reviews", data={"draft": DRAFT_TEXT}, files=files).status_code == 422
+    with SessionLocal() as session:
+        assert session.scalars(select(models.ProductReview)).first() is None  # 실패하면 행도 남지 않는다
+
+
+def test_list_filters_by_status(client):
+    first = _create(client, photos=0)
+    second = _create(client, photos=0)
+    _set(second["id"], status="approved")
+    assert [r["id"] for r in client.get("/api/reviews").json()] == [second["id"], first["id"]]
+    assert [r["id"] for r in client.get("/api/reviews?status=approved,posting").json()] == [second["id"]]
+    assert client.get("/api/reviews?status=nope").status_code == 422
+
+
+# ---------------------------------------------------------------- 계정 분리
+
+def test_other_account_cannot_see_or_touch(client):
+    review = _create(client)
+    rid, pid = review["id"], review["photos"][0]["id"]
+    other = _other_user()
+    app.dependency_overrides[current_user] = lambda: other
+    assert client.get("/api/reviews").json() == []
+    assert client.get(f"/api/reviews/{rid}").status_code == 404
+    assert client.get(f"/api/reviews/{rid}/photos/{pid}").status_code == 404
+    assert client.patch(f"/api/reviews/{rid}", json={"draft": "남의 글"}).status_code == 404
+    assert client.post(f"/api/reviews/{rid}/polish").status_code == 404
+    assert client.post(f"/api/reviews/{rid}/approve", json={"final_text": "x"}).status_code == 404
+    assert client.delete(f"/api/reviews/{rid}").status_code == 404
+    assert client.put("/api/reviews/settings", json={"height_cm": 180}).status_code == 200
+    app.dependency_overrides.pop(current_user)
+    assert client.get(f"/api/reviews/{rid}").json()["draft"] == DRAFT_TEXT.strip()
+    assert client.get("/api/reviews/settings").json()["height_cm"] is None
+
+
+def test_trial_link_must_be_own(client):
+    other = _other_user()
+    with SessionLocal() as session:
+        trial = models.Trial(owner_id=other.id, source=models.TRIAL_SOURCE_MUSINSA, source_key="rv-1",
+                             url="https://www.musinsa.com/x", title="니트")
+        session.add(trial)
+        session.commit()
+        trial_id = trial.id
+    response = client.post("/api/reviews", data={"draft": DRAFT_TEXT, "trial_id": str(trial_id), "kind": "trial"})
+    assert response.status_code == 404
+    with SessionLocal() as session:
+        session.delete(session.get(models.Trial, trial_id))
+        session.commit()
+
+
+# ---------------------------------------------------------------- 상태 전이
+
+def test_status_flow_and_locks(client):
+    review = _create(client)
+    rid = review["id"]
+    assert client.post(f"/api/reviews/{rid}/cancel").status_code == 409  # 작성 중은 취소할 것이 없음
+    polishing = client.post(f"/api/reviews/{rid}/polish").json()
+    assert polishing["status"] == "polishing"
+    assert client.patch(f"/api/reviews/{rid}", json={"draft": "바꿈"}).status_code == 409
+    assert client.post(f"/api/reviews/{rid}/polish").status_code == 409
+    _drain()
+    polished = client.get(f"/api/reviews/{rid}").json()
+    assert polished["status"] == "polished" and polished["final_text"] == polished["polished"]
+
+    edited = client.patch(f"/api/reviews/{rid}", json={"final_text": "고친 글이에요.", "title": "발 편한 깔창"}).json()
+    assert edited["final_text"] == "고친 글이에요."
+    too_long = client.post(f"/api/reviews/{rid}/approve", json={"final_text": "x", "title": "가" * (REVIEW_TITLE_MAX + 1)})
+    assert too_long.status_code == 422
+    approved = client.post(f"/api/reviews/{rid}/approve", json={"final_text": " 등록할 글 ", "title": "발 편한 깔창"}).json()
+    assert approved["status"] == "approved" and approved["final_text"] == "등록할 글"
+    assert client.patch(f"/api/reviews/{rid}", json={"draft": "바꿈"}).status_code == 409
+    assert client.post(f"/api/reviews/{rid}/cancel").json()["status"] == "polished"
+
+    client.post(f"/api/reviews/{rid}/approve", json={"final_text": "등록할 글"})
+    _set(rid, claim_token="tok")  # 연결기가 가져감
+    assert client.post(f"/api/reviews/{rid}/cancel").status_code == 409
+    assert client.delete(f"/api/reviews/{rid}").status_code == 409
+    _set(rid, status="posting")
+    for call in (
+        lambda: client.patch(f"/api/reviews/{rid}", json={"final_text": "바꿈"}),
+        lambda: client.post(f"/api/reviews/{rid}/photos", files=[("photos", ("x.jpg", _jpeg(), "image/jpeg"))]),
+        lambda: client.delete(f"/api/reviews/{rid}/photos/{review['photos'][0]['id']}"),
+        lambda: client.post(f"/api/reviews/{rid}/approve", json={"final_text": "x"}),
+        lambda: client.delete(f"/api/reviews/{rid}"),
+    ):
+        response = call()
+        assert response.status_code == 409, response.text
+        assert "등록하는 중" in response.json()["detail"]
+
+    _set(rid, status="needs_review")
+    assert client.post(f"/api/reviews/{rid}/resolve", json={"posted": False}).json()["status"] == "polished"
+    _set(rid, status="needs_review")
+    done = client.post(f"/api/reviews/{rid}/resolve", json={"posted": True}).json()
+    assert done["status"] == "posted" and done["posted_at"]
+    assert client.patch(f"/api/reviews/{rid}", json={"final_text": "바꿈"}).status_code == 409
+    assert client.delete(f"/api/reviews/{rid}").status_code == 204
+
+
+def test_polish_needs_draft(client):
+    review = _create(client, photos=0, draft="짧음")
+    assert client.post(f"/api/reviews/{review['id']}/polish").status_code == 422
+
+
+def test_cancel_polishing_drops_late_result(client, monkeypatch):
+    review = _create(client, photos=0)
+    rid = review["id"]
+    client.post(f"/api/reviews/{rid}/polish")
+    provider = worker.get_provider()
+    real = provider.polish_review
+
+    def cancel_midway(request, photos):
+        assert client.post(f"/api/reviews/{rid}/cancel").json()["status"] == "draft"
+        return real(request, photos)
+
+    monkeypatch.setattr(provider, "polish_review", cancel_midway)
+    monkeypatch.setattr(worker, "get_provider", lambda: provider)
+    assert worker.process_review() is True
+    after = client.get(f"/api/reviews/{rid}").json()
+    assert after["status"] == "draft" and after["polished"] == ""
+
+
+# ---------------------------------------------------------------- 첨삭 워커
+
+def test_worker_polishes_with_fake_and_trial_notice(client):
+    review = _create(client, photos=1, kind="trial", answers=json.dumps({"usage_period": "2주", "seller": "down"}))
+    client.post(f"/api/reviews/{review['id']}/polish")
+    assert worker.process_one() is True
+    done = client.get(f"/api/reviews/{review['id']}").json()
+    assert done["status"] == "polished" and done["error"] == ""
+    assert done["polished"].startswith("2주 써 봤어요.")
+    assert "발이 덜 아파요." in done["polished"]
+    assert done["polished"].endswith(TRIAL_NOTICE) and done["polished"].count(TRIAL_NOTICE) == 1
+    assert 0 < len(done["title"]) <= REVIEW_TITLE_MAX
+    assert done["draft"] == DRAFT_TEXT.strip()
+    assert worker.process_review() is False
+
+
+def test_worker_failure_keeps_draft_and_quota_keeps_queue(client, monkeypatch):
+    review = _create(client, photos=0)
+    rid = review["id"]
+    client.post(f"/api/reviews/{rid}/polish")
+
+    class Broken:
+        def polish_review(self, request, photos):
+            raise AIError("AI가 응답하지 않았어요.")
+
+    class Quota:
+        def polish_review(self, request, photos):
+            raise AIQuotaError("사용 한도를 넘었어요.")
+
+    monkeypatch.setattr(worker, "get_provider", lambda: Quota())
+    assert worker.process_review() is True
+    waiting = client.get(f"/api/reviews/{rid}").json()
+    assert waiting["status"] == "polishing" and "한도" in waiting["error"]
+
+    monkeypatch.setattr(worker, "get_provider", lambda: Broken())
+    assert worker.process_review() is True
+    failed = client.get(f"/api/reviews/{rid}").json()
+    assert failed["status"] == "failed" and "첨삭하지 못했어요" in failed["error"]
+    assert failed["draft"] == DRAFT_TEXT.strip()
+    # 실패한 후기는 다시 첨삭할 수 있다
+    assert client.post(f"/api/reviews/{rid}/polish").json()["status"] == "polishing"
+
+
+def test_worker_sends_blurred_photo_and_body_info(client, monkeypatch):
+    client.put("/api/reviews/settings", json={"height_cm": 170, "weight_kg": 60, "usual_size": "M"})
+    review = _create(client, platform="musinsa", photos=0,
+                     files=[("photos", ("a.jpg", _jpeg(), "image/jpeg"))], photo_blur=["1"],
+                     product_url="https://www.musinsa.com/products/1")
+    seen = {}
+    provider = worker.get_provider()
+    real = provider.polish_review
+
+    def spy(request, photos):
+        seen["request"], seen["photos"] = request, photos
+        return real(request, photos)
+
+    monkeypatch.setattr(provider, "polish_review", spy)
+    monkeypatch.setattr(worker, "get_provider", lambda: provider)
+    client.post(f"/api/reviews/{review['id']}/polish")
+    _drain()
+    assert seen["photos"][0].name.endswith(".blur.jpg")
+    assert seen["request"].body.lines() == ["키 170cm", "몸무게 60kg", "평소 사이즈 M"]
+    assert client.get(f"/api/reviews/{review['id']}").json()["polished"].startswith("키 170cm")
+
+
+# ---------------------------------------------------------------- 지시문·정리
+
+def test_prompt_rules_for_coupang():
+    request = ReviewRequest(platform="coupang", kind="purchase", draft="좋아요", product_name="깔창", rating=5,
+                            answers={"seller": "up", "usage_period": "한 달", "checks": ["가벼워요", "재구매"]},
+                            photo_count=3)
+    prompt = build_review_prompt(request)
+    assert "쿠팡" in prompt and "상품 품질 중심" in prompt and f"{REVIEW_TITLE_MAX}자 이하" in prompt
+    assert "- 사용 기간: 한 달" in prompt and "- 빠른 체크: 가벼워요, 재구매" in prompt
+    assert "seller" not in prompt and "up" not in prompt.split("사용자 초안")[0].replace("upload", "")
+    assert "지어내지 않는다" in prompt and "사진이 3장" in prompt
+
+
+def test_finish_review_clips_title_and_text():
+    request = ReviewRequest(platform="coupang", kind="purchase", draft="초안")
+    raw = ReviewDraft(text="첫 문단\n\n\n둘째   문단", title="아주 긴 한줄 요약이 서른 자를 훌쩍 넘어가서 잘려야 하는 경우예요")
+    done = finish_review(raw, request)
+    assert done.text == "첫 문단\n\n둘째 문단"
+    assert len(done.title) <= REVIEW_TITLE_MAX and not done.title.endswith(" ")
+    assert finish_review(ReviewDraft(text="", title=""), request).text == "초안"
+
+
+# ---------------------------------------------------------------- 사진
+
+def test_photo_add_remove_reorder_blur(client):
+    review = _create(client, photos=2)
+    rid = review["id"]
+    added = client.post(f"/api/reviews/{rid}/photos", files=[("photos", ("c.jpg", _jpeg("teal"), "image/jpeg"))]).json()
+    ids = [p["id"] for p in added["photos"]]
+    assert len(ids) == 3
+    reordered = client.put(f"/api/reviews/{rid}/photos/order", json={"photo_ids": [ids[2], ids[0], ids[1]]}).json()
+    assert [p["id"] for p in reordered["photos"]] == [ids[2], ids[0], ids[1]]
+    assert client.put(f"/api/reviews/{rid}/photos/order", json={"photo_ids": ids[:2]}).status_code == 422
+    removed = client.delete(f"/api/reviews/{rid}/photos/{ids[0]}").json()
+    assert [(p["id"], p["position"]) for p in removed["photos"]] == [(ids[2], 1), (ids[1], 2)]
+    blurred = client.patch(f"/api/reviews/{rid}/photos/{ids[1]}", json={"blur_faces": True}).json()
+    photo = next(p for p in blurred["photos"] if p["id"] == ids[1])
+    assert photo["blur_faces"] and photo["url"].endswith("?b=1")
+    assert client.get(photo["url"]).status_code == 200
+    many = [("photos", (f"{i}.jpg", _jpeg(), "image/jpeg")) for i in range(9)]
+    assert client.post(f"/api/reviews/{rid}/photos", files=many).status_code == 422
+
+
+def test_delete_removes_photo_folder(client):
+    review = _create(client, photos=1)
+    folder = Path(get_settings().upload_dir) / "reviews" / str(review["id"])
+    assert folder.is_dir()
+    assert client.delete(f"/api/reviews/{review['id']}").status_code == 204
+    assert not folder.exists()
+    assert client.get(f"/api/reviews/{review['id']}").status_code == 404
+
+
+# ---------------------------------------------------------------- 체형 설정
+
+def test_settings_roundtrip_and_validation(client):
+    assert client.get("/api/reviews/settings").json() == {"height_cm": None, "weight_kg": None, "usual_size": ""}
+    saved = client.put("/api/reviews/settings", json={"height_cm": 172, "weight_kg": None, "usual_size": " L "}).json()
+    assert saved == {"height_cm": 172, "weight_kg": None, "usual_size": "L"}
+    assert client.get("/api/reviews/settings").json() == saved
+    assert client.put("/api/reviews/settings", json={"height_cm": 20}).status_code == 422
+
+
+# ---------------------------------------------------------------- 쇼핑몰에서 가져온 '작성할 상품'(todo)
+
+def test_todo_item_becomes_draft_when_draft_written(client):
+    with SessionLocal() as session:
+        user = session.scalars(select(models.User).where(models.User.username == "_local")).first()
+        review = models.ProductReview(
+            owner_id=user.id, platform="coupang", kind="purchase", status="todo", source_key="900111",
+            product_name="바디인솔 1+1", option_text="옐로우, 275-280", image_url="https://thumbnail.coupangcdn.com/a.jpg",
+            review_url="https://my.coupang.com/productreview/register?completedOrderVendorItemId=900111",
+        )
+        session.add(review)
+        session.commit()
+        rid = review.id
+    listed = client.get("/api/reviews?status=todo").json()
+    assert [r["id"] for r in listed] == [rid]
+    item = listed[0]
+    assert item["source_key"] == "900111" and item["review_url"].startswith("https://my.coupang.com/")
+    assert item["image_url"] and item["delivered_at"] is None and item["draft"] == ""
+    # 사진만 넣어도 todo 그대로, 초안을 적으면 draft
+    with_photo = client.post(f"/api/reviews/{rid}/photos", files=[("photos", ("a.jpg", _jpeg(), "image/jpeg"))]).json()
+    assert with_photo["status"] == "todo"
+    assert client.patch(f"/api/reviews/{rid}", json={"rating": 5}).json()["status"] == "todo"
+    assert client.post(f"/api/reviews/{rid}/polish").status_code == 422  # 초안 없음
+    drafted = client.patch(f"/api/reviews/{rid}", json={"draft": DRAFT_TEXT}).json()
+    assert drafted["status"] == "draft" and drafted["product_name"] == "바디인솔 1+1"
+    assert client.post(f"/api/reviews/{rid}/polish").json()["status"] == "polishing"
+    _drain()
+    assert client.get(f"/api/reviews/{rid}").json()["status"] == "polished"
