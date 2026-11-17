@@ -1,5 +1,5 @@
 import type { Metadata, Viewport } from "next";
-import { Gowun_Batang } from "next/font/google";
+import { Gowun_Batang, Noto_Sans_KR } from "next/font/google";
 import type { ReactNode } from "react";
 
 import { AppBar } from "@/components/AppBar";
@@ -8,6 +8,8 @@ import "./globals.css";
 
 // 앱 이름(써봄) 글자에만 쓰는 글꼴. 빌드 때 받아 앱이 직접 내려준다(브라우저가 구글에 따로 요청하지 않음)
 const brandFont = Gowun_Batang({ weight: "700", preload: false, display: "swap", variable: "--font-brand" });
+// 본문·제목 글꼴(모노 셀렉트 디자인, 2026-11-17): 노토 산스 KR. 굵기 차이를 크게 써서 위계를 만든다
+const uiFont = Noto_Sans_KR({ weight: ["400", "500", "700", "800", "900"], preload: false, display: "swap", variable: "--font-ui" });
 
 export const metadata: Metadata = {
   // 앱 이름(2026-11-17 사용자 결정): 써봄 — 써 보고(체험단) 쓰고(블로그) 올린다(카드뉴스). 저장소·폴더 이름은 blog-auto 그대로
@@ -40,7 +42,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
           href="https://fonts.googleapis.com/css2?family=Nanum+Gothic:wght@400;700;800&display=swap"
         />
       </head>
-      <body className={brandFont.variable}>
+      <body className={`${brandFont.variable} ${uiFont.variable}`}>
         <AppBar />
         <div className="shell">{children}</div>
       </body>

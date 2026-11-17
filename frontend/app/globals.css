@@ -2291,3 +2291,172 @@ details[open] > summary::after {
   flex: 1;
   min-width: 0;
 }
+
+
+/* ═════════════════════════════════════════════════════════════════
+ * 모노 셀렉트 디자인(2026-11-17 사용자 선택, 시안 A). 이 블록이 위의 네이버 느낌 값을 덮는다.
+ * 흰 바탕과 검은 굵은 글자가 디자인의 중심. 색은 '지금 누를 것'(파랑 --accent)과 '급한 것'(빨강 --danger)에만.
+ * 선택·체크·밑줄 같은 표시(--green*)는 검정. 되돌리기: 이 블록과 layout.tsx의 uiFont를 지우거나 git tag design-before-mono.
+ * ═════════════════════════════════════════════════════════════════ */
+:root {
+  --canvas: #f4f4f4;
+  --surface: #ffffff;
+  --text: #111111;
+  --muted: #8a8a8a;
+  --faint: #b2b2b2;
+  --border: #ececec;
+  --border-strong: #d6d6d6;
+  --green: #111111;
+  --green-ink: #111111;
+  --green-wash: #f2f2f2;
+  --accent: #2f5bff;
+  --accent-press: #2449e0;
+  --accent-text: #ffffff;
+  --danger: #ff3b30;
+  --danger-wash: #fff0ef;
+  --radius: 16px;
+  --radius-sm: 10px;
+  --font: var(--font-ui), "Apple SD Gothic Neo", "Malgun Gothic", system-ui, sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --canvas: #0d0d0d;
+    --surface: #171717;
+    --text: #f2f2f2;
+    --muted: #9a9a9a;
+    --faint: #6e6e6e;
+    --border: #262626;
+    --border-strong: #3a3a3a;
+    --green: #f2f2f2;
+    --green-ink: #f2f2f2;
+    --green-wash: #242424;
+    --accent: #5b7cff;
+    --accent-press: #4a6bf0;
+    --accent-text: #ffffff;
+    --danger: #ff6b61;
+    --danger-wash: #3a1a18;
+  }
+}
+
+body {
+  letter-spacing: -0.01em;
+}
+
+/* 제목: 크고 굵게, 자간을 좁혀 덩어리로 */
+h1 {
+  font-size: 28px;
+  font-weight: 800;
+  letter-spacing: -0.045em;
+  line-height: 1.22;
+}
+
+h2 {
+  font-size: 18px;
+  font-weight: 800;
+  letter-spacing: -0.035em;
+}
+
+h3 {
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.page-head {
+  padding: 26px 0 16px;
+}
+
+.page-lead {
+  margin-top: 8px;
+}
+
+/* 상단 막대 */
+.appbar {
+  border-bottom-color: var(--border);
+}
+
+.brand {
+  font-family: var(--font);
+  font-weight: 900;
+  font-size: 20px;
+  letter-spacing: -0.05em;
+}
+
+.brand-mark {
+  background: var(--text);
+  color: var(--surface);
+  border-radius: 9px;
+  font-family: var(--font);
+  font-weight: 900;
+}
+
+.appbar-link {
+  font-weight: 600;
+}
+
+.appbar-link[aria-current="page"] {
+  font-weight: 800;
+}
+
+.appbar-link[aria-current="page"]::after {
+  height: 2px;
+  background: var(--text);
+}
+
+/* 띠(카드): 휴대폰은 화면 폭 흰 띠, 넓은 화면은 테두리 없는 둥근 종이 */
+.card {
+  border-top: 0;
+  border-bottom: 0;
+}
+
+@media (min-width: 720px) {
+  .card {
+    border: 0;
+    border-radius: var(--radius);
+  }
+}
+
+/* 버튼: 알약 모양. 기본은 검은 테두리, 주 버튼은 파랑, soft는 회색 바탕 */
+.btn {
+  border-radius: 999px;
+  border: 1.5px solid var(--text);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.btn.primary {
+  border-color: var(--accent);
+}
+
+.btn.soft {
+  background: var(--green-wash);
+  color: var(--text);
+}
+
+.btn.danger {
+  border-color: var(--danger);
+}
+
+.btn.small {
+  min-height: 34px;
+  padding: 0 14px;
+}
+
+/* 탭: 굵은 글자 + 검은 2px 밑줄 */
+.tab {
+  font-weight: 600;
+}
+
+.tab[aria-selected="true"] {
+  font-weight: 800;
+}
+
+.tab[aria-selected="true"]::after {
+  height: 2px;
+}
+
+@media (min-width: 720px) {
+  .tabs {
+    border-radius: var(--radius) var(--radius) 0 0;
+  }
+}

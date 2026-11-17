@@ -166,3 +166,90 @@
   color: var(--muted);
   font-size: 13px;
 }
+
+/* ── 모노 셀렉트(2026-11-17): 큰 인사, 굵은 선 아래 숫자 표, 색은 급한 것(빨강)과 누를 것(파랑)에만 ── */
+.hello {
+  margin: 22px 0 30px;
+}
+
+.hello h1 {
+  font-family: var(--font);
+  font-size: 34px;
+  font-weight: 800;
+  letter-spacing: -0.05em;
+  line-height: 1.18;
+}
+
+.date {
+  margin-top: 10px;
+  font-weight: 500;
+}
+
+.sectionTitle {
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+}
+
+.todoTitle {
+  font-size: 16px;
+  letter-spacing: -0.025em;
+}
+
+/* 마감 표시는 바탕 없는 굵은 글자 */
+.due {
+  min-width: 40px;
+  padding: 0;
+  background: none;
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 800;
+  text-align: left;
+}
+
+.dueSoon,
+.dueOver {
+  background: none;
+  color: var(--danger);
+}
+
+.areaHead h2 {
+  font-size: 21px;
+  font-weight: 800;
+  letter-spacing: -0.04em;
+}
+
+/* 숫자는 굵은 검은 선 아래 칸으로 나눈 표 */
+.stats {
+  grid-template-columns: repeat(2, 1fr);
+  gap: 0;
+  border-top: 2px solid var(--text);
+}
+
+.stats li {
+  padding: 12px 10px 14px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.stats li:nth-child(odd) {
+  border-right: 1px solid var(--border);
+}
+
+.stats li:nth-child(even) {
+  padding-left: 12px;
+}
+
+.statValue {
+  font-size: 26px;
+  font-weight: 800;
+  letter-spacing: -0.04em;
+}
+
+.statLabel {
+  font-weight: 600;
+}
+
+.areaAction :global(.btn) {
+  min-height: 48px;
+  border-radius: 14px;
+}
