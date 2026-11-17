@@ -657,7 +657,7 @@ export type TrialCheck = {
   not_selected?: number;
   unmatched?: number;
   /** 결과 요약. musinsa_counts(무신사 응모 내역 탭 숫자)·app_counts(앱에서 같은 묶음으로 센 수), "전체" 등. */
-  result?: { musinsa_counts?: Record<string, number>; app_counts?: Record<string, number> };
+  result?: { mode?: "incremental" | "full"; musinsa_counts?: Record<string, number>; app_counts?: Record<string, number> };
   created_at: string;
   started_at: string | null;
   finished_at: string | null;
@@ -806,7 +806,12 @@ export const trialApi = {
   /** 매일 체험단 소식(최근 days일, 기본 7). */
   daily: (days = 7) => request<TrialDaily>(`/trials/daily?days=${days}`, { cache: "no-store" }),
   /** 결과 확인 시작. 진행 중이거나 Aside 프로필이 없으면 409. */
-  startCheck: () => request<TrialCheck>("/trials/checks", json("POST", {})),
+  /**
+   * 결과 확인 시작. incremental(기본): 발표 지난 신청만, 당첨·종료 탭만 읽음(대상이 없으면 409 "발표가 지난 신청이 없어요…").
+   * full: 세 탭 끝까지(무신사/앱 개수가 다를 때 전체 다시 맞추기).
+   */
+  startCheck: (mode: "incremental" | "full" = "incremental") =>
+    request<TrialCheck>("/trials/checks", json("POST", { mode })),
   checkState: () => request<TrialCheckState>("/trials/checks/current", { cache: "no-store" }),
   cancelCheck: (id: number) => request<TrialCheck>(`/trials/checks/${id}/cancel`, json("POST", {})),
 };

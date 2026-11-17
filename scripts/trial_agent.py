@@ -520,7 +520,8 @@ def run_pick_job(api, pick, claim_token, aside, profile="", secrets=(), timeout=
 
 # 무신사 마이페이지 체험단 응모(신청) 내역 화면 주소. 아직 모른다(사용자 캡처 대기). 비어 있으면 Aside가 화면을 찾아 연다
 MUSINSA_APPLIED_URL = "https://www.musinsa.com/preuser/history"
-CHECK_TIMEOUT = ("25m", 1500)  # 응모 내역 전체(100줄 넘음)를 읽는다. 서버는 30분이 지나면 실패로 정리
+CHECK_TIMEOUT = ("25m", 1500)  # full은 응모 내역 전체(100줄 넘음)를 읽는다. 서버는 30분이 지나면 실패로 정리
+CHECK_KNOWN_STOP = 3  # incremental: 앱이 이미 아는 카드를 연달아 이만큼 만나면 그 탭은 멈춘다
 CHECK_RESULTS = ("selected", "not_selected", "pending", "unknown")
 MAX_CHECK_ITEMS = 300  # 서버가 한 번에 받는 줄 수 상한
 # 응모 내역 화면 설명. 화면 생김새를 알게 되면 여기만 고친다
@@ -530,19 +531,37 @@ CHECK_SCREEN_GUIDE = """응모 내역 화면(제목 "체험단 활동")의 생�
   고른 옵션(예: "XL", "BLACK / XL", "FREE"), 발표일("26.11.24 당첨자 발표")이 보입니다.
 - 카드를 누르면 열리는 "체험단 신청 상세"에는 배송지(이름·주소·전화)가 나옵니다. 상세는 열지 말고 목록만 읽으세요.
   카드 링크 주소(/preuser/history/<신청 번호>)는 누르지 말고 링크 주소만 읽어 그 번호를 history_id로 적으세요(이벤트 번호가 아님).
-읽는 순서: "신청" 탭 → "당첨" 탭 → "종료" 탭. 탭마다 **맨 아래까지 스크롤해 모든 카드**를 읽으세요(앱에 없는 신청도 전부).
-탭 이름 옆 숫자(전체·신청·당첨·종료)를 tab_counts에 적으세요. 읽은 카드 수가 그 탭 숫자와 맞는지 확인하세요.
+탭 이름 옆 숫자(전체·신청·당첨·종료)를 tab_counts에 적으세요.
 분류는 탭 기준: "신청" 탭 → "pending", "당첨" 탭 → "selected", "종료" 탭 → 카드에 당첨 표시가 있으면 "selected", 없으면 "not_selected".
 판단이 서지 않는 카드만 "unknown".
 카드의 신청일 묶음은 "applied_date"에, 발표일은 "announce_at"에 "YYYY-MM-DD"로 적으세요(26.11.24 → 2026-11-24). 없으면 비우세요.
 데이터 목록과 맞출 때는 상품 이름(앞뒤 괄호·대괄호 문구 차이는 무시)과 신청일 묶음을 함께 보세요."""
+
+# 읽는 범위. full: 세 탭 끝까지(앱 밖 신청까지 가져와 개수를 맞춤). incremental: 발표가 난 것만(당첨·종료 탭, 아는 카드에서 멈춤)
+CHECK_ORDER_FULL = """읽는 순서: "신청" 탭 → "당첨" 탭 → "종료" 탭. 탭마다 **맨 아래까지 스크롤해 모든 카드**를 읽으세요(앱에 없는 신청도 전부).
+읽은 카드 수가 그 탭 숫자와 맞는지 확인하세요."""
+CHECK_ORDER_INCREMENTAL = f"""이번에는 최근에 발표가 난 것만 읽습니다(앱이 이미 아는 결과는 다시 읽지 않음).
+- 먼저 탭 이름 옆 숫자(전체·신청·당첨·종료)만 읽어 tab_counts에 적으세요.
+- "신청" 탭은 열지도 읽지도 마세요(발표 전이라 매번 같습니다).
+- "당첨" 탭을 열어 위에서부터 읽으세요. 보통 짧으니 끝까지 읽어도 됩니다.
+- "종료" 탭을 열어 위에서부터(최근 것부터) 읽으세요. 데이터의 "이미 반영된 것"과 같은 카드(신청 번호, 또는 상품 이름+신청일)를
+  연달아 {CHECK_KNOWN_STOP}장 만나면 그 탭은 거기서 멈추세요. 그 {CHECK_KNOWN_STOP}장은 items에 넣지 않아도 됩니다.
+- 데이터의 "확인할 신청"이 당첨·종료 탭에 없으면 아직 발표 전입니다. 그런 것은 items에 넣지 마세요."""
 
 
 def check_prompt(check):
     """결과 확인 지시문. 앱의 신청 목록은 JSON 데이터로만 넣는다. 읽기만 하고 아무것도 누르지 않는다."""
     trials = [{"trial_id": t.get("id"), "event_id": str(t.get("source_key") or ""), "상품명": t.get("title", ""),
                "신청일": (t.get("applied_at") or "")[:10]} for t in (check.get("trials") or []) if isinstance(t, dict)]
-    data = json.dumps({"앱의 신청 목록": trials}, ensure_ascii=False)
+    # 예전 서버(mode 없음)는 full과 같다
+    incremental = check.get("mode") == "incremental"
+    if incremental:
+        known = [{"history_id": str(k.get("history_id") or ""), "상품명": k.get("title", ""), "신청일": k.get("applied_date", "")}
+                 for k in (check.get("known") or []) if isinstance(k, dict)][:60]
+        data = json.dumps({"확인할 신청(발표일이 지났거나 모름)": trials, "이미 반영된 것": known}, ensure_ascii=False)
+    else:
+        data = json.dumps({"앱의 신청 목록": trials}, ensure_ascii=False)
+    order = CHECK_ORDER_INCREMENTAL if incremental else CHECK_ORDER_FULL
     if MUSINSA_APPLIED_URL:
         where = f"응모 내역 주소: {MUSINSA_APPLIED_URL}\n\n순서:\n1. 응모 내역 주소를 여세요. 무신사(www.musinsa.com) 밖으로 나가지 마세요."
     else:
@@ -558,9 +577,10 @@ def check_prompt(check):
 {where}
 2. 화면 설명:
 {CHECK_SCREEN_GUIDE}
+{order}
 3. 각 카드의 상품 이름, 옵션, 신청일 묶음, 발표일, 신청 번호(history_id), 상태 문구를 읽으세요.
    이벤트 번호는 링크에 /preuser/events/<번호>가 있을 때만 적으세요. 쪽 넘기기·스크롤·탭 누르기만 허용합니다.
-4. 데이터 목록의 체험단과 같은 카드면 그 trial_id를 함께 적으세요. 데이터에 없는 카드도 빼지 말고 trial_id 없이 적으세요.
+4. 데이터 목록의 체험단과 같은 카드면 그 trial_id를 함께 적으세요. 읽은 범위 안에서 데이터에 없는 카드도 빼지 말고 trial_id 없이 적으세요.
 
 절대 하지 말 것:
 - 어떤 버튼도 누르지 마세요: 신청, 취소, 후기 작성, 배송지·주소 변경, 결제, 구매, 쿠폰, 동의 체크 등. 화면 이동과 읽기만 합니다.

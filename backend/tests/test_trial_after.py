@@ -311,7 +311,9 @@ def test_daily_check_conditions(client):
     add_trial(1, announce_at=future)
     assert claim_check(client)[0] is None and _daily_count() == 0  # 발표일이 전부 미래
     nxt = client.get("/api/trials/checks/current").json()["next_daily_at"]
-    assert nxt and datetime.fromisoformat(nxt) >= future - timedelta(seconds=1)
+    # 가장 이른 발표일(한국 날짜) 0시부터: 발표 당일도 대상이다
+    kst = timezone(timedelta(hours=9))
+    assert nxt and datetime.fromisoformat(nxt) == datetime.combine(future.astimezone(kst).date(), datetime.min.time(), tzinfo=kst)
     # 자동 확인 끔
     assert client.put("/api/trials/settings", json={"auto_check": False}).json()["auto_check"] is False
     add_trial(2)  # 발표일 모름
@@ -551,3 +553,64 @@ def test_check_item_keeps_history_fields():
                               "tab": "신청", "title": "상품"})
     assert item["history_id"] == "215367744" and item["option"] == "XL" and item["applied_date"] == "2026-11-16"
     assert "history_id" not in bridge.check_item({"result": "pending", "history_id": "../x"})
+
+
+# ---------------------------------------------------------------- 증분 확인(발표 지난 것만)
+
+def test_incremental_targets_only_announced_or_unknown_and_known_list(client):
+    online(client)
+    now_ = datetime.now(timezone.utc)
+    past = add_trial(1, announce_at=now_ - timedelta(days=2))
+    today = add_trial(2, announce_at=now_)
+    unknown = add_trial(3)
+    add_trial(4, announce_at=now_ + timedelta(days=5))  # 발표 전: 빼기
+    add_trial("history-215367744", status="not_selected", title="지난 미선정")  # 이미 반영: known으로
+    add_trial(6, status="selected", applied_at=now_ - timedelta(days=9))
+    created = client.post("/api/trials/checks")
+    assert created.status_code == 201, created.text
+    check, owner, _ = claim_check(client)
+    assert check["mode"] == "incremental"
+    assert {t["id"] for t in check["trials"]} == {past, today, unknown}
+    known = {k["title"]: k for k in check["known"]}
+    assert known["지난 미선정"]["history_id"] == "215367744" and "상품 6" in known
+    assert known["상품 6"]["applied_date"]
+    # 대상 3개 중 하나는 당첨, 하나는 미당첨, 하나는 그대로(아직 발표 전으로 셈)
+    items = [{"trial_id": past, "title": "상품 1", "result": "selected"},
+             {"trial_id": today, "title": "상품 2", "result": "not_selected"}]
+    done = client.post(f"/api/trials/agent/checks/{check['id']}/result", headers=AUTH,
+                       json={**owner, "items": items, "tab_counts": {"전체": 6, "신청": 4, "당첨": 2, "종료": 1}}).json()["check"]
+    assert done["result"]["mode"] == "incremental" and done["result"]["targets"] == 3
+    assert done["message"].startswith("발표 지난 3개 확인 · 당첨 1 · 미당첨 1 · 아직 발표 전 1")
+    assert "무신사/앱 개수" in done["message"]
+
+
+def test_incremental_with_no_targets_does_not_run(client):
+    online(client)
+    soon = datetime(2099, 11, 24, 3, tzinfo=timezone.utc)
+    add_trial(1, announce_at=soon)
+    add_trial(2, announce_at=soon + timedelta(days=3))
+    response = client.post("/api/trials/checks")
+    assert response.status_code == 409 and "발표가 지난 신청이 없어요(가장 빠른 발표 11/24)" in response.json()["detail"]
+    assert claim_check(client)[0] is None and _daily_count() == 0  # 자동 확인도 만들지 않는다
+    # 전체 다시 맞추기는 대상과 상관없이 세 탭을 끝까지(신청함 전부를 넘김)
+    full = client.post("/api/trials/checks", json={"mode": "full"})
+    assert full.status_code == 201, full.text
+    check, owner, _ = claim_check(client)
+    assert check["mode"] == "full" and len(check["trials"]) == 2 and check["known"] == []
+    done = client.post(f"/api/trials/agent/checks/{check['id']}/result", headers=AUTH, json={**owner, "items": []}).json()
+    assert done["check"]["message"].startswith("응모 내역 0줄 확인")
+    assert client.post("/api/trials/checks", json={"mode": "weird"}).status_code == 422
+
+
+def test_check_prompt_incremental_skips_applied_tab_and_stops_on_known():
+    check = {"id": 1, "mode": "incremental", "trials": [{"id": 3, "source_key": "50113", "title": "니트",
+                                                            "applied_at": "2026-11-16T00:00:00+00:00"}],
+             "known": [{"history_id": "215367744", "title": "지난 미선정", "applied_date": "2026-11-10"}]}
+    text = bridge.check_prompt(check)
+    for required in ('"신청" 탭은 열지도 읽지도 마세요', '"당첨" 탭', '"종료" 탭', "연달아 3장", "이미 반영된 것", "215367744",
+                     "tab_counts"):
+        assert required in text, required
+    full = bridge.check_prompt({**check, "mode": "full"})
+    assert "맨 아래까지 스크롤해 모든 카드" in full and "연달아 3장" not in full and '"신청" 탭 → "당첨" 탭 → "종료" 탭' in full
+    old = bridge.check_prompt({k: v for k, v in check.items() if k != "mode"})
+    assert "맨 아래까지 스크롤해 모든 카드" in old  # 예전 서버(mode 없음)는 예전 방식
