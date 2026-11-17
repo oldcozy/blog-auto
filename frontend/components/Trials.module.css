@@ -1191,3 +1191,9 @@
     border-bottom: 0;
   }
 }
+
+.checkRowButtons {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}

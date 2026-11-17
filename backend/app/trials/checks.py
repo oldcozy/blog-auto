@@ -11,6 +11,11 @@ applied일 때만 상태를 바꾼다(사용자가 이미 바꾼 상태는 그�
 주인에게 프로필이 없으면 실행하지 않고 실패로 닫는다. 연결기(Aside 한 대)는 신청·고르기 작업을 먼저, 확인 작업은 그다음에 맡는다.
 
 하루 한 번 자동: 연결기가 확인 작업을 받으러 올 때(claim) 계정마다 조건을 보고 daily 작업을 만든다(ensure_daily).
+
+읽는 방식(mode, 2026-11-17 사용자 결정): 기본 incremental은 신청함 중 발표일이 지났거나(오늘 포함) 모르는 것만 대상으로 넘기고,
+Aside는 당첨·종료 탭만 위에서부터 읽다가 앱이 이미 아는 카드(known)를 연달아 3장 만나면 멈춘다(신청 탭은 읽지 않음).
+대상이 없으면 작업을 만들지 않는다. full은 예전처럼 세 탭을 끝까지 읽어 앱 밖 신청까지 가져온다(개수가 어긋날 때).
+mode·대상 번호는 작업 result에 남긴다(DB 칸을 늘리지 않음).
 """
 
 import hashlib
@@ -31,7 +36,7 @@ from app.auth import current_user
 from app.db import get_session
 from app.trials.executions import IN_AGENT, NO_PROFILE, authenticate_agent, enabled, now, online, owner_profile
 from app.trials.picks import _event_id, _one_line
-from app.trials.schemas import _utc, parse_announce
+from app.trials.schemas import KST, _utc, parse_announce
 
 logger = logging.getLogger("app")
 router = APIRouter(prefix="/api/trials/checks", tags=["trial-checks"])
@@ -46,6 +51,9 @@ DAILY_INTERVAL = timedelta(hours=24)
 # 연결기 시간 제한 15분 + 여유. 이 시간 안에 결과가 없으면 실패로 정리한다(연결기가 꺼졌을 때 다음 확인을 막지 않게)
 STALE_SECONDS = 30 * 60
 BUSY_MESSAGE = "이미 결과를 확인하는 중이에요. 끝나거나 중단한 뒤 다시 눌러 주세요"
+MODES = ("incremental", "full")
+MAX_KNOWN = 60  # incremental: Aside에게 넘기는 '이미 반영된 것'(최근 것부터) 수
+AFTER_STATUSES = (models.TRIAL_SELECTED, models.TRIAL_NOT_SELECTED, models.TRIAL_RECEIVED, models.TRIAL_POSTED)
 
 
 def output(check: models.TrialCheck) -> dict:
@@ -90,6 +98,40 @@ def applied_trials(session: Session, owner_id: int | None) -> list[models.Trial]
         .limit(MAX_TRIALS)))
 
 
+def _kst_day(value: datetime):
+    return _utc(value).astimezone(KST).date()
+
+
+def due_trials(session: Session, owner_id: int | None, at: datetime | None = None) -> list[models.Trial]:
+    """incremental 확인 대상: 신청함 중 발표일이 지났거나(오늘 포함, 한국 날짜) 발표일을 모르는 것."""
+    today = _kst_day(at or now())
+    return [t for t in applied_trials(session, owner_id) if t.announce_at is None or _kst_day(t.announce_at) <= today]
+
+
+def earliest_announce(session: Session, owner_id: int | None) -> datetime | None:
+    """신청함에서 가장 이른 발표일(발표일 아는 것만)."""
+    return session.scalar(select(func.min(models.Trial.announce_at)).where(
+        models.Trial.owner_id == owner_id, models.Trial.status == models.TRIAL_APPLIED,
+    ))
+
+
+def known_rows(session: Session, owner_id: int | None) -> list[dict]:
+    """incremental: 앱이 이미 결과를 아는 카드(선정 이후·미선정), 최근에 바뀐 것부터 MAX_KNOWN개. 응모 내역 카드와 맞출 값만."""
+    rows = []
+    for t in session.scalars(select(models.Trial).where(
+        models.Trial.owner_id == owner_id, models.Trial.status.in_(AFTER_STATUSES),
+    ).order_by(models.Trial.updated_at.desc(), models.Trial.id.desc()).limit(MAX_KNOWN)):
+        history = ""
+        if t.source_key.startswith("history-") and t.source_key[8:].isdigit():
+            history = t.source_key[8:]
+        elif "/preuser/history/" in (t.url or ""):
+            tail = t.url.rsplit("/", 1)[-1]
+            history = tail if tail.isdigit() else ""
+        rows.append({"history_id": history, "title": t.title,
+                     "applied_date": _kst_day(t.applied_at).isoformat() if t.applied_at else ""})
+    return rows
+
+
 def _auto_check_on(session: Session, owner_id: int) -> bool:
     value = session.scalar(select(models.TrialSettings.auto_check).where(models.TrialSettings.owner_id == owner_id))
     return True if value is None else bool(value)
@@ -98,20 +140,21 @@ def _auto_check_on(session: Session, owner_id: int) -> bool:
 def _daily_due(session: Session, owner_id: int, at: datetime) -> datetime | None:
     """그 계정의 다음 자동 확인 시각(이미 됐으면 at 이전 값). 자동 확인 대상이 아니면 None.
 
-    조건: 신청함에 체험단이 있고, 발표일이 정해진 것이 전부 미래가 아니며(발표일 모르는 것이 있거나 하나라도 지남),
-    마지막 확인 작업(수동 포함)이 24시간 전. 발표일이 전부 미래면 가장 이른 발표일부터.
+    조건: 확인할 대상(발표일이 지났거나 오늘이거나 모르는 신청)이 1개 이상이고, 마지막 확인 작업(수동 포함)이 24시간 전.
+    대상이 없으면 가장 이른 발표일(한국 날짜 0시)부터. 신청함이 비었으면 None.
     """
-    announces = session.execute(select(models.Trial.announce_at).where(
+    if not session.scalar(select(models.Trial.id).where(
         models.Trial.owner_id == owner_id, models.Trial.status == models.TRIAL_APPLIED,
-    )).scalars().all()
-    if not announces:
+    ).limit(1)):
         return None
+    if not due_trials(session, owner_id, at):
+        first = earliest_announce(session, owner_id)
+        if first is None:
+            return None
+        return datetime.combine(_kst_day(first), datetime.min.time(), tzinfo=KST)
     last = session.scalar(select(models.TrialCheck.created_at).where(models.TrialCheck.owner_id == owner_id)
                           .order_by(models.TrialCheck.id.desc()).limit(1))
-    due = _utc(last) + DAILY_INTERVAL if last else at
-    if all(a is not None for a in announces) and all(_utc(a) > at for a in announces):
-        due = max(due, min(_utc(a) for a in announces))
-    return due
+    return _utc(last) + DAILY_INTERVAL if last else at
 
 
 def next_daily_at(session: Session, user: models.User) -> datetime | None:
@@ -138,8 +181,10 @@ def ensure_daily(session: Session) -> int:
         due = _daily_due(session, user.id, current)
         if due is None or due > current:
             continue
+        if not due_trials(session, user.id, current):
+            continue  # 발표가 지난 신청이 없으면 Aside를 돌리지 않는다
         session.add(models.TrialCheck(owner_id=user.id, status="queued", trigger="daily", active_slot=1,
-                                      message="하루 한 번 자동 확인을 기다리는 중이에요", result={}))
+                                      message="하루 한 번 자동 확인을 기다리는 중이에요", result={"mode": "incremental"}))
         try:
             session.commit()
         except IntegrityError:
@@ -167,8 +212,20 @@ def _owned(session: Session, check_id: int, claim_token: str) -> models.TrialChe
 
 # ---------------------------------------------------------------- 화면용
 
+class CreateInput(BaseModel):
+    # incremental(기본): 발표 지난 것만, 당첨·종료 탭만. full: 세 탭 끝까지(개수가 어긋날 때 전체 다시 맞추기)
+    mode: str = Field(default="incremental", pattern="^(incremental|full)$")
+
+
+def _day_label(value: datetime) -> str:
+    day = _kst_day(value)
+    return f"{day.month}/{day.day}"
+
+
 @router.post("", status_code=201)
-def create_check(session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> dict:
+def create_check(data: CreateInput | None = None, session: Session = Depends(get_session),
+                 user: models.User = Depends(current_user)) -> dict:
+    mode = data.mode if data else "incremental"
     expire_stale(session)
     if session.scalars(select(models.TrialCheck.id).where(
         models.TrialCheck.owner_id == user.id, models.TrialCheck.active_slot == 1,
@@ -180,10 +237,15 @@ def create_check(session: Session = Depends(get_session), user: models.User = De
         models.Trial.owner_id == user.id, models.Trial.status == models.TRIAL_APPLIED,
     )).first():
         raise HTTPException(409, "신청함에 결과를 확인할 체험단이 없어요")
+    if mode == "incremental" and not due_trials(session, user.id):
+        # 대상이 없으면 Aside를 돌리지 않고 바로 알려 준다
+        first = earliest_announce(session, user.id)
+        tail = f"(가장 빠른 발표 {_day_label(first)})" if first else ""
+        raise HTTPException(409, f"발표가 지난 신청이 없어요{tail}")
     if not online(session):
         raise HTTPException(503, "PC 실행기가 연결되지 않았어요. PC에서 실행기를 먼저 켜 주세요")
     check = models.TrialCheck(owner_id=user.id, status="queued", trigger="manual", active_slot=1,
-                              message="PC 실행기에 전달하는 중이에요", result={})
+                              message="PC 실행기에 전달하는 중이에요", result={"mode": mode})
     session.add(check)
     try:
         session.commit()
@@ -247,12 +309,18 @@ def _busy(session: Session) -> bool:
     )))
 
 
-def _trial_rows(session: Session, owner_id: int | None) -> list[dict]:
+def _mode(check: models.TrialCheck) -> str:
+    mode = (check.result or {}).get("mode")
+    return mode if mode in MODES else "full"  # 예전 작업(mode 없음)은 예전 방식
+
+
+def _trial_rows(session: Session, owner_id: int | None, mode: str = "full") -> list[dict]:
     def day(value):
         return _utc(value).isoformat() if value else None
+    trials = due_trials(session, owner_id) if mode == "incremental" else applied_trials(session, owner_id)
     return [{"id": t.id, "source_key": t.source_key, "title": t.title, "url": t.url,
              "applied_at": day(t.applied_at), "announce_at": day(t.announce_at)}
-            for t in applied_trials(session, owner_id)]
+            for t in trials]
 
 
 @agent_router.post("/claim", dependencies=[Depends(authenticate_agent)])
@@ -287,9 +355,14 @@ def claim_check(session: Session = Depends(get_session)) -> dict:
         return {"check": None}
     session.refresh(check)
     logger.info("trial check claimed", extra={"job_id": f"check-{check.id}", "stage": "check_claim"})
-    trials = _trial_rows(session, check.owner_id)
+    mode = _mode(check)
+    trials = _trial_rows(session, check.owner_id, mode)
+    known = known_rows(session, check.owner_id) if mode == "incremental" else []
+    # 결과 메시지의 '발표 지난 N개'·'아직 발표 전'을 세려고 넘긴 대상 번호를 남긴다
+    check.result = {**(check.result or {}), "mode": mode, "target_ids": [t["id"] for t in trials]}
     session.commit()
-    return {"check": {"id": check.id, "trigger": check.trigger, "aside_profile": profile, "trials": trials},
+    return {"check": {"id": check.id, "trigger": check.trigger, "mode": mode, "aside_profile": profile,
+                      "trials": trials, "known": known},
             "claim_token": token, "aside_profile": profile}
 
 
@@ -435,10 +508,15 @@ def compare_line(musinsa: dict, app: dict) -> str:
 
 
 def summary_message(summary: dict, found: int, note: str) -> str:
-    parts = [f"응모 내역 {found}줄 확인", f"당첨 {summary['selected']}", f"미당첨 {summary['not_selected']}"]
-    labels = (("pending", "발표 전"), ("unknown", "확인 못 함"), ("unmatched", "못 맞춘 줄"), ("invalid", "형식이 틀린 줄"))
+    if summary.get("mode") == "incremental":
+        parts = [f"발표 지난 {summary.get('targets', 0)}개 확인", f"당첨 {summary['to_selected']}",
+                 f"미당첨 {summary['to_not_selected']}", f"아직 발표 전 {summary.get('still_pending', 0)}"]
+        labels = (("unknown", "확인 못 함"), ("unmatched", "못 맞춘 줄"), ("invalid", "형식이 틀린 줄"))
+    else:
+        parts = [f"응모 내역 {found}줄 확인", f"당첨 {summary['selected']}", f"미당첨 {summary['not_selected']}"]
+        labels = (("pending", "발표 전"), ("unknown", "확인 못 함"), ("unmatched", "못 맞춘 줄"), ("invalid", "형식이 틀린 줄"))
     parts += [f"{label} {summary[key]}" for key, label in labels if summary.get(key)]
-    if summary.get("updated"):
+    if summary.get("updated") and summary.get("mode") != "incremental":
         parts.append(f"상태 바꾼 체험단 {summary['updated']}개")
     if summary.get("imported"):
         parts.append(f"앱에 없던 {summary['imported']}개 가져옴")
@@ -460,8 +538,15 @@ def submit_result(check_id: int, data: ResultInput, session: Session = Depends(g
         return {"accepted": True, "check": output(check)}  # 응답 유실로 다시 보낸 결과
     if check.status != "running":
         raise HTTPException(409, "이미 끝난 결과 확인 작업이에요")
+    mode = _mode(check)
+    target_ids = [i for i in (check.result or {}).get("target_ids", []) if isinstance(i, int)]
     summary = ingest(session, check, data.items)
     session.flush()
+    summary["mode"] = mode
+    if mode == "incremental":
+        summary["targets"] = len(target_ids)
+        summary["still_pending"] = session.scalar(select(func.count()).select_from(models.Trial).where(
+            models.Trial.id.in_(target_ids or [-1]), models.Trial.status == models.TRIAL_APPLIED)) or 0
     summary["musinsa_counts"] = {name: int(value) for name, value in (data.tab_counts or {}).items()
                                  if name in TAB_NAMES and isinstance(value, int) and 0 <= value < 100000}
     summary["app_counts"] = app_counts(session, check.owner_id)

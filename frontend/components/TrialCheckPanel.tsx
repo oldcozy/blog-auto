@@ -98,11 +98,11 @@ export function TrialCheckPanel({ noProfile, autoCheck, onChanged, compact = fal
   const active = isCheckActive(check);
   const profileMissing = Boolean(noProfile) || state?.has_aside_profile === false;
 
-  async function start() {
+  async function start(mode: "incremental" | "full" = "incremental") {
     setBusy(true);
     setError("");
     try {
-      const created = await trialApi.startCheck();
+      const created = await trialApi.startCheck(mode);
       setState((current) => (current ? { ...current, check: created } : current));
       lastVersion.current = `${created.id}:${created.status}`;
       refreshRef.current();
@@ -132,6 +132,7 @@ export function TrialCheckPanel({ noProfile, autoCheck, onChanged, compact = fal
 
   if (compact) {
     const counts = check && check.status === "done" ? countLine(check) : "";
+    const mismatch = counts.endsWith("다름");
     const last = check
       ? `마지막 ${finishedAt}${check.trigger === "daily" ? "(자동)" : ""}${
           check.status === "done" ? (counts ? ` (${counts})` : "") : ` · ${STATUS_TEXT[check.status]}`
@@ -150,9 +151,17 @@ export function TrialCheckPanel({ noProfile, autoCheck, onChanged, compact = fal
                 그만두기
               </button>
             ) : (
-              <button type="button" className="btn small" disabled={busy || !state} onClick={start}>
-                {busy ? "요청 중…" : "결과 확인"}
-              </button>
+              <span className={styles.checkRowButtons}>
+                {mismatch && (
+                  // 무신사/앱 개수가 다를 때만: 세 탭을 끝까지 읽어 앱 밖 신청까지 맞춘다(오래 걸림)
+                  <button type="button" className="btn small" disabled={busy || !state} onClick={() => void start("full")}>
+                    전체 다시 맞추기
+                  </button>
+                )}
+                <button type="button" className="btn small" disabled={busy || !state} onClick={() => void start()}>
+                  {busy ? "요청 중…" : "결과 확인"}
+                </button>
+              </span>
             ))}
         </div>
         {check?.status === "failed" && check.message && (
@@ -177,7 +186,7 @@ export function TrialCheckPanel({ noProfile, autoCheck, onChanged, compact = fal
               그만두기
             </button>
           ) : (
-            <button type="button" className="btn small primary" disabled={busy || !state} onClick={start}>
+            <button type="button" className="btn small primary" disabled={busy || !state} onClick={() => void start()}>
               {busy ? "요청 중…" : "결과 확인"}
             </button>
           ))}
