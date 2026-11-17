@@ -4,7 +4,8 @@
 쇼핑몰(지금은 쿠팡)에 등록하고 결과를 보고한다. 사용자 쪽 API(/api/reviews)는 블로그 담당의 app/reviews.py.
 
 - 인증은 체험단 연결기와 같은 토큰(TRIAL_AGENT_TOKEN). 연결기가 연결돼 있어야(heartbeat) 작업을 준다.
-- Aside는 한 대: 다른 Aside 작업(체험단 신청·고르기·결과 확인, 다른 후기)이 실행 중이거나 신청이 기다리면 주지 않는다.
+- Aside 작업은 줄마다 하나(docs/tasks/aside-lanes.md): 후기 줄(등록·가져오기)에서 다른 작업이 실행 중이면 주지 않는다.
+  체험단 줄(신청·고르기·결과 확인)과는 동시에 돈다.
 - 주인에게 Aside 프로필이 없으면 실행하지 않고 실패로 닫는다(다른 사람 쇼핑몰 계정으로 등록되는 사고 방지).
 - 등록 완료를 확인하지 못하면 needs_review로 두고 다시 맡기지 않는다(중복 등록 방지).
 - 가져오기(review_syncs): 쇼핑몰의 '리뷰 쓸 수 있는 상품' 목록을 Aside가 읽기만 하고, 서버가 새 상품만 todo 후기로 만든다.
@@ -33,7 +34,7 @@ from sqlalchemy.orm import Session
 from app import images, models
 from app.auth import current_user
 from app.db import get_session
-from app.trials.executions import IN_AGENT, NO_PROFILE, authenticate_agent, online, owner_profile
+from app.trials.executions import NO_PROFILE, authenticate_agent, online, owner_profile
 from app.trials.executions import now
 from app.trials.schemas import KST, _utc
 
@@ -71,7 +72,7 @@ def posting_clause():
 
 
 def waiting_clause():
-    """결과 확인이 양보할 조건: 연결기가 맡을 수 있는 등록 대기 후기(작업 순서: 신청 → 후기 → 고르기 → 결과 확인)."""
+    """가져오기가 양보할 조건: 연결기가 맡을 수 있는 등록 대기 후기(후기 줄 안의 순서: 등록 → 가져오기)."""
     return exists().where(models.ProductReview.status == "approved", models.ProductReview.platform.in_(PLATFORMS))
 
 
@@ -81,11 +82,11 @@ def sync_running_clause():
 
 
 def busy_clause():
-    """Aside 한 대: 다른 작업이 실행 중이거나 먼저 할 신청이 기다리면 후기 등록을 주지 않는다."""
-    return (posting_clause() | sync_running_clause()
-            | exists().where(models.TrialExecution.status.in_((*IN_AGENT, "queued")))
-            | exists().where(models.TrialPick.status == "running")
-            | exists().where(models.TrialCheck.status == "running"))
+    """Aside 작업은 줄마다 하나(docs/tasks/aside-lanes.md): 후기 줄(등록·가져오기)에서 다른 작업이 실행 중이면 주지 않는다.
+
+    체험단 줄(신청·고르기·결과 확인)은 따로 돌므로 보지 않는다.
+    """
+    return posting_clause() | sync_running_clause()
 
 
 def job_data(review: models.ProductReview) -> dict:
@@ -384,7 +385,7 @@ def claim_sync(session: Session = Depends(get_session)) -> dict:
     expire_stale_syncs(session)
     if not online(session):
         raise HTTPException(409, "새 PC 실행기의 연결을 먼저 확인해 주세요")
-    # 순서: 신청 → 후기 등록 → 가져오기 → 고르기 → 결과 확인. 등록 대기 후기가 있으면 그것 먼저
+    # 후기 줄 안의 순서: 등록 → 가져오기. 등록 대기 후기가 있으면 그것 먼저(체험단 줄은 보지 않음)
     busy = busy_clause() | waiting_clause()
     while True:
         if session.scalar(select(busy)):

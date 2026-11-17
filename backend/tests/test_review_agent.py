@@ -5,9 +5,10 @@
 
 import importlib.util
 import json
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
@@ -159,20 +160,36 @@ def test_claim_needs_token_and_connection(client):
     assert client.post("/api/reviews/agent/claim", headers=AUTH).status_code == 409
 
 
-def test_claim_waits_for_other_aside_work_and_skips_unsupported_platform(client):
-    musinsa = add_review(platform="musinsa")
+def add_trial_work():
+    """체험단 줄 작업이 모두 실행·대기 중인 상태(신청 running, 대기 신청, 고르기·결과 확인 running)."""
     with SessionLocal() as session:
+        session.add(models.TrialExecution(id=uuid4().hex, owner_id=me(), items=[], status="running", active_slot=1,
+                                          claim_token="t", claimed_at=datetime.now(timezone.utc)))
+        session.add(models.TrialExecution(id=uuid4().hex, owner_id=me(), items=[], status="queued", active_slot=2))
+        session.add(models.TrialPick(owner_id=me(), prompt="니트", max_count=10, status="running", trigger="manual"))
         session.add(models.TrialCheck(owner_id=me(), status="running", trigger="manual"))
         session.commit()
+
+
+def test_claim_runs_beside_trial_lane_and_skips_unsupported_platform(client):
+    """Aside 줄 나누기(docs/tasks/aside-lanes.md): 체험단 줄 작업이 돌아도 후기 등록은 맡는다."""
+    musinsa = add_review(platform="musinsa")
+    add_trial_work()
     coupang = add_review()
-    assert client.post("/api/reviews/agent/claim", headers=AUTH).json() == {"review": None}  # 결과 확인이 Aside를 쓰는 중
-    with SessionLocal() as session:
-        session.execute(delete(models.TrialCheck))
-        session.commit()
-    # 결과 확인은 등록 대기 후기에 양보한다(순서: 신청 → 후기 → 고르기 → 결과 확인)
-    assert client.post("/api/trials/agent/checks/claim", headers=AUTH).json().get("check") is None
-    assert client.post("/api/reviews/agent/claim", headers=AUTH).json()["review"]["id"] == coupang
+    claimed = client.post("/api/reviews/agent/claim", headers=AUTH).json()
+    assert claimed["review"]["id"] == coupang
     assert get(musinsa).status == "approved"  # 무신사 후기 등록은 2단계: 기다린다
+    # 후기 줄 안에서는 여전히 하나씩: 등록 중이면 다음 후기·가져오기를 주지 않는다
+    add_review()
+    start_sync(client)
+    assert client.post("/api/reviews/agent/claim", headers=AUTH).json() == {"review": None}
+    assert client.post("/api/reviews/agent/syncs/claim", headers=AUTH).json() == {"sync": None}
+
+
+def test_sync_claim_runs_beside_trial_lane(client):
+    add_trial_work()
+    sync = start_sync(client)
+    assert client.post("/api/reviews/agent/syncs/claim", headers=AUTH).json()["sync"]["id"] == sync["id"]
 
 
 def test_owner_without_profile_is_failed_without_running(client):
@@ -392,8 +409,7 @@ def test_sync_claim_waits_for_review_posting_and_sends_known_keys(client):
     claimed = client.post("/api/reviews/agent/syncs/claim", headers=AUTH).json()
     assert claimed["sync"]["id"] == sync["id"] and claimed["aside_profile"] == "test-profile"
     assert sorted(claimed["sync"]["known_keys"]) == ["111", "222"]
-    # 가져오는 동안 고르기·결과 확인·후기 등록은 기다린다
-    assert client.post("/api/trials/agent/picks/claim", headers=AUTH).json()["pick"] is None
+    # 가져오는 동안 후기 등록은 기다린다(같은 후기 줄)
     add_review()
     assert client.post("/api/reviews/agent/claim", headers=AUTH).json() == {"review": None}
 
