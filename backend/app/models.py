@@ -601,6 +601,8 @@ class ProductReview(Base):
     aside_session: Mapped[str] = mapped_column(String(80), default="", server_default="")
     post_detail: Mapped[str] = mapped_column(Text, default="", server_default="")  # 등록 확인 근거·Aside 메모 요약
     posted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # 가져오기 목록(리뷰 쓸 수 있는 상품)에서 사라진 때. 기간 지남 또는 다른 곳에서 이미 씀(구분 못 함). 다시 보이면 비운다
+    missing_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
 
@@ -645,6 +647,7 @@ class ReviewSync(Base):
     message: Mapped[str] = mapped_column(Text, default="", server_default="")
     found: Mapped[int] = mapped_column(default=0, server_default="0")  # 목록에서 읽은 상품 수
     added: Mapped[int] = mapped_column(default=0, server_default="0")  # 새로 만든 todo 후기 수
+    trigger: Mapped[str] = mapped_column(String(16), default="manual", server_default="manual")  # manual | daily
     aside_session: Mapped[str] = mapped_column(String(80), default="", server_default="")
     # claim 후 실행기 인증값. API 응답이나 로그에 포함하지 않는다.
     claim_token: Mapped[str] = mapped_column(String(64), default="", server_default="")
@@ -666,6 +669,7 @@ class ReviewSettings(Base):
     height_cm: Mapped[int | None] = mapped_column(nullable=True)
     weight_kg: Mapped[int | None] = mapped_column(nullable=True)
     usual_size: Mapped[str] = mapped_column(String(200), default="", server_default="")
+    auto_sync: Mapped[bool] = mapped_column(Boolean, default=True, server_default=sa_true())  # 하루 한 번 자동 가져오기
 
 
 OWNED_MODELS = (
