@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { TrialAgentPanel } from "@/components/TrialAgentPanel";
 import { CANDIDATE_STATUSES, TrialCard } from "@/components/TrialCard";
 import { TrialCheckPanel } from "@/components/TrialCheckPanel";
+import { TrialDailyPanel } from "@/components/TrialDailyPanel";
 import { TrialPickPanel } from "@/components/TrialPickPanel";
 import { TrialClearButton, TrialRunnerStatus, type TrialRunner } from "@/components/TrialTools";
 import styles from "@/components/Trials.module.css";
@@ -296,7 +297,16 @@ export default function TrialsPage() {
       {unsupported ? (
         <p className="notice warn">서버가 아직 체험단 기능을 지원하지 않아요. 서버를 새로 올린 뒤 다시 열어 주세요.</p>
       ) : (
-        <TrialPickPanel onPicked={load} onRunner={onPickRunner} noProfile={noProfile} />
+        <>
+          <TrialDailyPanel
+            onShowCandidates={() => {
+              choose("candidates");
+              document.querySelector('[role="tablist"]')?.scrollIntoView({ behavior: "smooth", block: "start" });
+            }}
+            refreshKey={`${counts.candidates}:${settings?.auto_pick}:${settings?.auto_pick_prompt}`}
+          />
+          <TrialPickPanel onPicked={load} onRunner={onPickRunner} noProfile={noProfile} />
+        </>
       )}
 
       {error && <p className="notice error">{error}</p>}

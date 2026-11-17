@@ -15,6 +15,13 @@ AUTH = {"Authorization": "Bearer " + "t" * 40}
 TABLES = (models.TrialExecution, models.TrialAgentConnection, models.Trial, models.TrialPick, models.TrialSettings)
 
 
+@pytest.fixture(autouse=True)
+def no_daily_pick(monkeypatch):
+    """하루 한 번 자동 고르기는 test_trial_daily.py에서 본다. 여기서는 시계(09시 이후)에 따라 결과가 바뀌지 않게 끈다."""
+    from app.trials import daily
+    monkeypatch.setattr(daily, "ensure_daily_pick", lambda session: 0)
+
+
 @pytest.fixture
 def client(monkeypatch):
     monkeypatch.setattr(get_settings(), "trial_agent_token", "t" * 40)

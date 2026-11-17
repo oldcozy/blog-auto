@@ -212,6 +212,9 @@ class ResultIn(BaseModel):
     error: str = Field("", max_length=MAX_NOTE_CHARS)
 
 
+MAX_PICK_PROMPT_CHARS = 2000  # picks.MAX_PROMPT_CHARS와 같게
+
+
 class TrialSettingsIn(BaseModel):
     apply_consent: bool | None = None  # 에이전트 신청 시 필수 동의 대행
     delivery_request: str | None = Field(None, max_length=100)
@@ -220,8 +223,11 @@ class TrialSettingsIn(BaseModel):
     # 제외 조건(빈 문자열이면 없음). 앞뒤 공백만 지운다
     exclude_criteria: str | None = Field(None, max_length=models.MAX_EXCLUDE_CRITERIA)
     auto_check: bool | None = None  # 하루 한 번 결과 자동 확인
+    auto_pick: bool | None = None  # 하루 한 번 자동 고르기(매일 체험단 소식)
+    # 자동 고르기 취향 문구(비우면 최근 취향 문구). 길이는 고르기 취향 문구와 같게
+    auto_pick_prompt: str | None = Field(None, max_length=MAX_PICK_PROMPT_CHARS)
 
-    @field_validator("option_criteria", "exclude_criteria")
+    @field_validator("option_criteria", "exclude_criteria", "auto_pick_prompt")
     @classmethod
     def _option_criteria(cls, value: str | None) -> str | None:
         return None if value is None else value.strip()
@@ -245,3 +251,5 @@ class TrialSettingsOut(BaseModel):
     option_criteria: str = ""
     exclude_criteria: str = ""
     auto_check: bool = True
+    auto_pick: bool = True
+    auto_pick_prompt: str = ""

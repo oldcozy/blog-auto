@@ -692,6 +692,41 @@ export type TrialSettings = {
    * 예전 서버에는 없다(undefined).
    */
   exclude_criteria?: string;
+  /** 하루 한 번 자동 고르기(매일 체험단 소식, 기본 켜짐). 예전 서버에는 없다(undefined). */
+  auto_pick?: boolean;
+  /** 자동 고르기 취향 문구(비우면 최근 취향 문구, 최대 2000자). 예전 서버에는 없다(undefined). */
+  auto_pick_prompt?: string;
+};
+
+/** 매일 체험단 소식의 하루(한국 날짜). */
+export type TrialDailyDay = {
+  /** YYYY-MM-DD(한국 날짜) */
+  date: string;
+  /** 그날 처음 본 체험단 수. baseline 날은 '열려 있던 수'. */
+  new: number;
+  /** 그날 만든 고르기(수동·자동)로 앱에 추가된 후보 수. */
+  picked: number;
+  /** 그날 고르기들이 훑은 체험단 수 최대값(모르면 null). */
+  scanned: number | null;
+  /** 기록을 처음 시작한 날(새로 올라온 수로 보지 않는다). */
+  baseline: boolean;
+  pick_ids: number[];
+  status: "done" | "running" | "queued" | "failed" | "none";
+  message: string;
+};
+
+export type TrialDaily = {
+  auto_pick: boolean;
+  /** 자동 고르기 취향 문구 출처: 설정 / 최근 문구 / 없음 */
+  prompt_source: "setting" | "recent" | "none";
+  has_aside_profile: boolean;
+  daily_pick_hour: number;
+  /** 다음 자동 고르기 시각(지났으면 PC가 켜지는 대로). 자동 고르기를 안 하면 null. */
+  next_daily_at: string | null;
+  no_prompt_message: string;
+  today: TrialDailyDay;
+  /** 오늘부터 과거로 */
+  days: TrialDailyDay[];
 };
 
 /** 옵션 고르는 기준이 적혀 있는지. */
@@ -704,8 +739,10 @@ export type TrialPick = {
   prompt: string;
   max_count: number;
   status: TrialPickStatus;
+  /** manual(버튼) / daily(하루 한 번 자동). 예전 서버에는 없다. */
+  trigger?: "manual" | "daily";
   message: string;
-  result: { added?: number; excluded?: number; duplicates?: number; invalid?: number; over?: number };
+  result: { added?: number; excluded?: number; duplicates?: number; invalid?: number; over?: number; scanned?: number; new?: number };
   aside_session: string;
   claimed_at: string | null;
   created_at: string;
@@ -753,8 +790,17 @@ export const trialApi = {
   markTrialResult: (id: number, ok: boolean, error = "") =>
     request<Trial>(`/trials/${id}/result`, json("POST", ok ? { ok } : { ok, error })),
   getTrialSettings: () => request<TrialSettings>("/trials/settings", { cache: "no-store" }),
-  saveTrialSettings: (changes: { apply_consent?: boolean; delivery_request?: string; option_criteria?: string; exclude_criteria?: string; auto_check?: boolean }) =>
-    request<TrialSettings>("/trials/settings", json("PUT", changes)),
+  saveTrialSettings: (changes: {
+    apply_consent?: boolean;
+    delivery_request?: string;
+    option_criteria?: string;
+    exclude_criteria?: string;
+    auto_check?: boolean;
+    auto_pick?: boolean;
+    auto_pick_prompt?: string;
+  }) => request<TrialSettings>("/trials/settings", json("PUT", changes)),
+  /** 매일 체험단 소식(최근 days일, 기본 7). */
+  daily: (days = 7) => request<TrialDaily>(`/trials/daily?days=${days}`, { cache: "no-store" }),
   /** 결과 확인 시작. 진행 중이거나 Aside 프로필이 없으면 409. */
   startCheck: () => request<TrialCheck>("/trials/checks", json("POST", {})),
   checkState: () => request<TrialCheckState>("/trials/checks/current", { cache: "no-store" }),

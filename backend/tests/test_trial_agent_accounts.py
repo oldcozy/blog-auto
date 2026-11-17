@@ -8,7 +8,8 @@ import pytest
 from app import models, users
 from app.db import SessionLocal
 from tests.test_trial_agent_bridge import (  # noqa: F401  (픽스처 재사용)
-    APPLIED, AUTH, JOB, LOGGED_IN, TOKEN, ClientApi, aside_out, bridge, fake_aside, queue_job, queue_pick, server,
+    APPLIED, AUTH, JOB, LOGGED_IN, TOKEN, ClientApi, aside_out, bridge, fake_aside, no_daily_pick, queue_job, queue_pick,
+    server,
 )
 
 

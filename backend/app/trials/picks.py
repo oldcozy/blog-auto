@@ -24,13 +24,14 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import exists, or_, select, update
+from sqlalchemy import case, exists, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased
 
 from app import models
 from app.auth import current_user
 from app.db import get_session
+from app.trials import daily
 from app.trials import settings as trial_settings
 from app.trials.executions import NO_PROFILE, authenticate_agent, enabled, now, online, owner_profile
 from app.trials.schemas import KST, _utc, parse_announce
@@ -118,6 +119,7 @@ def _deadline(raw: Any) -> datetime | None:
 def output(pick: models.TrialPick) -> dict:
     return {
         "id": pick.id, "prompt": pick.prompt, "max_count": pick.max_count, "status": pick.status,
+        "trigger": pick.trigger or "manual",
         "message": pick.message, "result": pick.result or {}, "aside_session": pick.aside_session,
         "claimed_at": _utc(pick.claimed_at).isoformat() if pick.claimed_at else None,
         "created_at": _utc(pick.created_at).isoformat(), "updated_at": _utc(pick.updated_at).isoformat(),
@@ -260,6 +262,8 @@ class ResultInput(OwnedInput):
     note: str = Field(default="", max_length=2000)
     # Aside가 훑어본 체험단 수(같은 체험단은 한 번). 모르면 None
     scanned: int | None = Field(default=None, ge=0, le=100000)
+    # Aside가 목록에서 본 체험단 번호 전부(후보로 고르지 않은 것도). 매일 소식의 '새로 올라온 수'에 쓴다
+    scanned_ids: list[Any] = Field(default_factory=list, max_length=daily.MAX_SCANNED_IDS)
 
 
 class FailInput(OwnedInput):
@@ -275,6 +279,7 @@ def claim_pick(session: Session = Depends(get_session)) -> dict:
     expire_stale_checks(session)
     if not online(session):
         raise HTTPException(409, "새 PC 실행기의 연결을 먼저 확인해 주세요")
+    daily.ensure_daily_pick(session)
     # Aside 한 대: 이미 훑는 작업(결과 확인 포함)이 있으면 주지 않는다. 대기 작업은 먼저 만든 것부터
     other = aliased(models.TrialPick)
     busy = exists().where(other.status == "running") | exists().where(models.TrialCheck.status == "running")
@@ -283,7 +288,8 @@ def claim_pick(session: Session = Depends(get_session)) -> dict:
             return {"pick": None}
         pick = session.scalars(select(models.TrialPick).where(
             models.TrialPick.active_slot == 1, models.TrialPick.status == "queued",
-        ).order_by(models.TrialPick.id)).first()
+        ).order_by(  # 수동 고르기 먼저, 그다음 하루 한 번 자동 고르기
+            case((models.TrialPick.trigger == "daily", 1), else_=0), models.TrialPick.id)).first()
         if pick is None:
             return {"pick": None}
         profile = owner_profile(session, pick.owner_id)
@@ -409,6 +415,9 @@ def summary_message(summary: dict, note: str) -> str:
     labels = (("excluded", "이미 신청·제외 조건·관심 없음이라 뺀 것"), ("duplicates", "이미 목록에 있던 것"),
               ("invalid", "형식이 틀려 버린 것"), ("over", "최대 개수를 넘어 버린 것"))
     parts += [f"{label} {summary[key]}개" for key, label in labels if summary.get(key)]
+    if isinstance(summary.get("new"), int):
+        parts.append(f"처음 기록: 열려 있던 체험단 {summary['new']}개" if summary.get("baseline")
+                     else f"새로 본 체험단 {summary['new']}개")
     message = " · ".join(parts)
     if note:
         message += f" · Aside 메모: {note}"
@@ -425,8 +434,19 @@ def submit_result(pick_id: int, data: ResultInput, session: Session = Depends(ge
     if pick.status != "running":
         raise HTTPException(409, "이미 끝난 고르기 작업이에요")
     summary = ingest(session, pick, data.candidates)
+    ids = daily.clean_ids(data.scanned_ids)
     if data.scanned is not None:
         summary["scanned"] = data.scanned
+    elif ids:
+        summary["scanned"] = len(ids)
+    if ids:
+        # 고른 후보도 본 것이다(목록에서 빠뜨렸어도)
+        picked = [str(t) for t in session.scalars(select(models.Trial.source_key).where(models.Trial.pick_id == pick.id))]
+        ids = daily.clean_ids(ids + picked)
+        new, first_ever = daily.record_seen(session, pick.owner_id, ids)
+        summary["new"], summary["seen_total"] = new, len(ids)
+        if first_ever:
+            summary["baseline"] = True
     pick.status, pick.active_slot, pick.result = "done", None, summary
     pick.aside_session = _one_line(data.session_id, 80)
     pick.message = summary_message(summary, _one_line(data.note, 300))

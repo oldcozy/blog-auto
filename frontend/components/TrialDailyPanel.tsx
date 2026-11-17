@@ -1,0 +1,137 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+
+import { isNotFound, trialApi, type TrialDaily, type TrialDailyDay } from "@/lib/api";
+
+import styles from "./Trials.module.css";
+
+const timeLabel = (iso: string) => {
+  const at = new Date(iso);
+  const time = at.toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", hour12: false });
+  const sameDay = at.toDateString() === new Date().toDateString();
+  return sameDay ? time : `${at.getMonth() + 1}/${at.getDate()} ${time}`;
+};
+
+/** "11/17(화)" */
+const dayLabel = (date: string) => {
+  const [y, m, d] = date.split("-").map(Number);
+  const weekday = "일월화수목금토"[new Date(y, m - 1, d).getDay()];
+  return `${m}/${d}(${weekday})`;
+};
+
+const isActive = (day: TrialDailyDay | undefined) => day?.status === "queued" || day?.status === "running";
+
+function newText(day: TrialDailyDay) {
+  if (day.baseline) return `기준(열려 있던 ${day.new}개)`;
+  return `${day.new}개`;
+}
+
+type Props = {
+  /** [후보 보기]: AI 후보 탭으로 옮긴다. */
+  onShowCandidates: () => void;
+  /** 바뀌면 다시 읽는다(설정 저장, 고르기 끝남 등). */
+  refreshKey?: unknown;
+};
+
+/**
+ * 매일 체험단 소식(docs/tasks/trials-daily.md): 오늘 새로 올라온 체험단 수와 AI가 고른 수, 최근 7일 표.
+ * 하루 한 번 자동 고르기(신청 없음)가 만든다. 예전 서버(소식 API 없음)면 아무것도 보이지 않는다.
+ */
+export function TrialDailyPanel({ onShowCandidates, refreshKey }: Props) {
+  const [data, setData] = useState<TrialDaily | null>(null);
+  const [missing, setMissing] = useState(false);
+  const refreshRef = useRef<() => void>(() => {});
+
+  useEffect(() => {
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout>;
+    async function refresh() {
+      clearTimeout(timer);
+      let active = false;
+      try {
+        const next = await trialApi.daily(7);
+        if (stopped) return;
+        setData(next);
+        active = isActive(next.today);
+      } catch (e) {
+        if (!stopped && isNotFound(e)) setMissing(true);
+      } finally {
+        if (!stopped) timer = setTimeout(refresh, active ? 10000 : 60000);
+      }
+    }
+    refreshRef.current = () => void refresh();
+    void refresh();
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
+  }, []);
+
+  useEffect(() => {
+    refreshRef.current();
+  }, [refreshKey]);
+
+  if (missing || !data) return null;
+  const today = data.today;
+  const active = isActive(today);
+  const hasToday = today.status !== "none";
+
+  let line: string;
+  if (active && today.pick_ids.length && !today.picked && !today.new) line = "오늘 소식을 모으는 중이에요(Aside가 고르는 중)";
+  else if (hasToday) line = today.baseline ? `오늘부터 기록 시작 · 열려 있던 ${today.new}개 · AI가 고른 ${today.picked}개` : `새로 올라온 ${today.new}개 · AI가 고른 ${today.picked}개`;
+  else line = "오늘 소식은 아직이에요";
+
+  let next = "";
+  if (!data.has_aside_profile) next = "Aside 프로필이 연결되면 매일 소식을 모아요.";
+  else if (data.prompt_source === "none") next = data.no_prompt_message || "취향 문구를 한 번 적고 고르기를 돌리면 매일 소식이 시작돼요";
+  else if (!data.auto_pick) next = "매일 자동 고르기가 꺼져 있어요. '에이전트가 신청'의 신청 설정에서 켤 수 있어요.";
+  else if (data.next_daily_at && !active)
+    next = `다음 자동 확인 ${timeLabel(data.next_daily_at)} 이후(PC·연결기·Aside 무신사 로그인이 켜져 있을 때)`;
+
+  return (
+    <section className={styles.checkBox} aria-label="매일 체험단 소식" aria-live="polite">
+      <div className={styles.checkHead}>
+        <p>
+          <strong>매일 체험단 소식</strong>
+          <br />
+          <span className={styles.dailyLine}>{line}</span>
+        </p>
+        {today.picked > 0 && (
+          <button type="button" className="btn small" onClick={onShowCandidates}>
+            후보 보기
+          </button>
+        )}
+      </div>
+      <div className={styles.checkLines}>
+        {active && <p>오늘 소식을 모으는 중이에요. Aside가 체험단 목록을 훑고 있어요.</p>}
+        {today.status === "failed" && today.message && <p className="warn-text">{today.message}</p>}
+        {next && <p>{next}</p>}
+      </div>
+      <details className={styles.more}>
+        <summary>최근 7일</summary>
+        <table className={styles.dailyTable}>
+          <thead>
+            <tr>
+              <th scope="col">날짜</th>
+              <th scope="col">새로</th>
+              <th scope="col">AI 고름</th>
+            </tr>
+          </thead>
+          <tbody>
+            {data.days.map((day) => (
+              <tr key={day.date}>
+                <td>{dayLabel(day.date)}</td>
+                <td>{day.status === "none" && !day.new ? "-" : newText(day)}</td>
+                <td>{day.status === "none" && !day.picked ? "-" : `${day.picked}개`}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <p className="hint" style={{ margin: "4px 0 0" }}>
+          &apos;새로&apos;는 그날 Aside가 처음 본 체험단 수예요. 기록을 시작한 날은 그때 열려 있던 수예요.
+        </p>
+      </details>
+    </section>
+  );
+}

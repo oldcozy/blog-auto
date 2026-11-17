@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session, selectinload
 from app import models
 from app.auth import current_user
 from app.db import get_session
+from app.trials import daily
 from app.trials import settings as trial_settings
 from app.trials.schemas import ResultIn, TrialOut, TrialSettingsIn, TrialSettingsOut, TrialUpdate, parse_moment
 
@@ -83,8 +84,19 @@ def put_settings(data: TrialSettingsIn, session: Session = Depends(get_session),
         row.exclude_criteria = data.exclude_criteria
     if data.auto_check is not None:
         row.auto_check = data.auto_check
+    if data.auto_pick is not None:
+        row.auto_pick = data.auto_pick
+    if data.auto_pick_prompt is not None:
+        row.auto_pick_prompt = data.auto_pick_prompt
     session.commit()
     return row
+
+
+@router.get("/daily")
+def daily_news(days: int = Query(7, ge=1, le=daily.MAX_DAYS), session: Session = Depends(get_session),
+               user: models.User = Depends(current_user)) -> dict:
+    """매일 체험단 소식: 날짜별(한국 날짜) 새로 올라온 수·AI가 고른 수와 자동 고르기 상태(docs/tasks/trials-daily.md)."""
+    return daily.news(session, user, days)
 
 
 # 한꺼번에 지울 수 있는 상태: 신청 전 후보만. 관심 없음(skipped)은 다음 고르기에서 빼려고 남긴다.

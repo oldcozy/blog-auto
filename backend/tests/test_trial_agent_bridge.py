@@ -68,6 +68,13 @@ APPLIED = {"status": "applied", "option": "M / 블랙", "consents": ["개인정�
            "penalty": "선정 후 14일 안에 후기 미작성 시 비용 청구", "evidence": "신청이 완료되었습니다", "detail": "정상 신청"}
 
 
+@pytest.fixture(autouse=True)
+def no_daily_pick(monkeypatch):
+    """하루 한 번 자동 고르기는 test_trial_daily.py에서 본다. 여기서는 시계(09시 이후)에 따라 결과가 바뀌지 않게 끈다."""
+    from app.trials import daily
+    monkeypatch.setattr(daily, "ensure_daily_pick", lambda session: 0)
+
+
 @pytest.fixture
 def server(monkeypatch):
     monkeypatch.setattr(get_settings(), "trial_agent_token", TOKEN)
@@ -366,6 +373,25 @@ def test_pick_saves_candidates_without_applying(server, monkeypatch):
     assert trials["50115"].status == "applied"
     assert server.get("/api/trials/executions").json()["execution"] is None
 
+
+
+def test_pick_sends_scanned_ids_for_daily_news(server, monkeypatch):
+    """매일 소식: Aside가 본 번호 전부(scanned_ids)를 숫자만 골라 보내고, 서버는 처음 본 수(new)를 센다."""
+    answer = {**PICKED, "scanned": 4, "scanned_ids": ["50113", "050116", 50117, "abc", None, True, "50116"]}
+    try:
+        _, current, calls, api, result = run_pick(server, monkeypatch, [aside_out(answer)])
+        assert result == "done"
+        sent = next(data for path, data in api.calls if path.endswith("/result"))
+        assert sent["scanned_ids"] == ["50113", "50116", "50117"] and sent["scanned"] == 4
+        # 본 번호 3개 + 새로 넣은 후보 50114
+        assert current["result"]["new"] == 4 and current["result"]["seen_total"] == 4
+        assert "scanned_ids" in calls[0][-1] and "**모든** 체험단 번호" in calls[0][-1]
+        assert bridge.scanned_ids(list(range(1, 1500))) == [str(i) for i in range(1, 1001)]
+        assert bridge.scanned_ids("50113") == []
+    finally:
+        with SessionLocal() as session:
+            session.query(models.TrialSeen).delete()
+            session.commit()
 
 @pytest.mark.parametrize("failure", ["not-json", "timeout-outcome", "process-timeout", "bad-answer", "exit"])
 def test_pick_failures_are_recorded_and_never_retried(server, monkeypatch, failure):

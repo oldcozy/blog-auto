@@ -39,3 +39,20 @@
 - 신청은 하지 않는다(후보만). 서버는 무신사를 읽지 않는다. 계정마다 그 계정 Aside 프로필로만.
 - Aside 사용량: 자동 고르기는 계정당 하루 최대 약 23분.
 - 실제 Aside는 부르지 않는다(가짜 aside 테스트).
+
+## 구현 결과 (2026-11-17, 체험단 담당)
+- 코드: `backend/app/trials/daily.py`(자동 고르기 만들기 `ensure_daily_pick`, 본 번호 기록 `record_seen`, 소식 집계 `news`),
+  `picks.py`(claim 때 `ensure_daily_pick`, 수동 → daily 순서, 결과의 `scanned_ids`), `routes.py`(`GET /api/trials/daily`, 설정 두 칸),
+  연결기 `scripts/trial_agent.py`(지시문·결과 전송), 화면 `frontend/components/TrialDailyPanel.tsx`·`TrialTools.tsx`(설정).
+- 설정: `GET/PUT /api/trials/settings`에 `auto_pick`(bool), `auto_pick_prompt`(앞뒤 공백 지움, 최대 2000자).
+- 고르기 결과(연결기 → 서버): `scanned_ids`(숫자 문자열·정수 목록, 최대 1000개, 넘으면 422). 숫자가 아닌 값은 버린다.
+  고른 후보 번호도 본 것으로 함께 기록한다. 번호가 하나도 없으면(예전 연결기) 기록하지 않고 `new`도 없다.
+  `scanned`를 안 보내면 받은 번호 수를 `scanned`로 쓴다.
+- 고르기 `result`에 `new`(이번에 처음 본 수)·`seen_total`(이번에 본 수), 계정의 첫 기록이면 `baseline: true`.
+  메시지 끝에 "새로 본 체험단 N개"(첫 기록이면 "처음 기록: 열려 있던 체험단 N개"). 고르기 응답에 `trigger`(manual|daily).
+- `GET /api/trials/daily?days=7`(1~31): `{auto_pick, prompt_source, has_aside_profile, daily_pick_hour, next_daily_at,
+  no_prompt_message, today, days}`. `today`는 `days[0]`과 같다. 날마다 `{date, new, picked, scanned, baseline, pick_ids,
+  status, message}`. status는 그날 고르기 중 running > queued > done > failed 순, 없거나 중단만 있으면 none.
+  message는 그날 마지막 고르기의 메시지. `next_daily_at`은 오늘 daily를 안 만들었으면 오늘 09:00 KST(지났어도 그 값,
+  PC가 켜지는 대로 만든다), 만들었으면 내일 09:00 KST. 자동 고르기 끔·프로필 없음·문구 없음이면 null.
+- 자동 고르기 메시지 "하루 한 번 자동 고르기를 기다리는 중이에요". 진행 중인 고르기가 있으면 그 계정은 다음 claim 때 다시 본다.

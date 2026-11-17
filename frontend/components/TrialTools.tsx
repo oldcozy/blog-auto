@@ -122,11 +122,15 @@ export function TrialSettingsForm({
   const [exclude, setExclude] = useState(settings.exclude_criteria ?? "");
   // 예전 서버(제외 조건을 모름)에는 칸을 보이지 않는다
   const excludeSupported = settings.exclude_criteria !== undefined;
+  const [autoPick, setAutoPick] = useState(settings.auto_pick ?? true);
+  const [autoPickPrompt, setAutoPickPrompt] = useState(settings.auto_pick_prompt ?? "");
+  // 예전 서버(매일 자동 고르기를 모름)에는 칸을 보이지 않는다
+  const autoPickSupported = settings.auto_pick !== undefined;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
 
-  useEffect(() => setSaved(false), [applyConsent, deliveryRequest, criteria, exclude, autoCheck]);
+  useEffect(() => setSaved(false), [applyConsent, deliveryRequest, criteria, exclude, autoCheck, autoPick, autoPickPrompt]);
 
   const criteriaChanged = criteriaSupported && criteria.trim() !== (settings.option_criteria ?? "").trim();
   const excludeChanged = excludeSupported && exclude.trim() !== (settings.exclude_criteria ?? "").trim();
@@ -135,7 +139,9 @@ export function TrialSettingsForm({
     deliveryRequest.trim() !== (settings.delivery_request ?? DEFAULT_DELIVERY_REQUEST) ||
     criteriaChanged ||
     excludeChanged ||
-    (autoCheckSupported && autoCheck !== (settings.auto_check ?? true));
+    (autoCheckSupported && autoCheck !== (settings.auto_check ?? true)) ||
+    (autoPickSupported &&
+      (autoPick !== (settings.auto_pick ?? true) || autoPickPrompt.trim() !== (settings.auto_pick_prompt ?? "").trim()));
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -153,6 +159,7 @@ export function TrialSettingsForm({
         ...(criteriaChanged ? { option_criteria: criteria.trim() } : {}),
         ...(excludeChanged ? { exclude_criteria: exclude.trim() } : {}),
         ...(autoCheckSupported ? { auto_check: autoCheck } : {}),
+        ...(autoPickSupported ? { auto_pick: autoPick, auto_pick_prompt: autoPickPrompt.trim() } : {}),
       });
       onSaved({ ...settings, ...result });
       setSaved(true);
@@ -259,6 +266,33 @@ export function TrialSettingsForm({
             <p className="hint" style={{ margin: "2px 0 0 28px" }}>
               발표일이 지난 신청이 있으면 하루 한 번 Aside가 무신사 응모 내역을 읽어 당첨·미당첨을 표시해요. 읽기만 하고 아무것도 누르지 않아요.
             </p>
+          </>
+        )}
+        {autoPickSupported && (
+          <>
+            <label className={styles.settingRow} htmlFor="trial-auto-pick">
+              <input id="trial-auto-pick" type="checkbox" checked={autoPick} onChange={(e) => setAutoPick(e.target.checked)} />
+              매일 자동 고르기
+            </label>
+            <p className="hint" style={{ margin: "2px 0 0 28px" }}>
+              하루 한 번(아침 9시 이후) Aside가 새 체험단을 훑어 후보만 골라 두고, 새로 올라온 수를 &apos;매일 체험단 소식&apos;에 보여 줘요. 신청은 하지 않아요.
+            </p>
+            {autoPick && (
+              <>
+                <label htmlFor="trial-auto-pick-prompt">
+                  자동 고르기 취향 문구
+                  <span className="hint">비우면 마지막에 쓴 취향 문구로 골라요</span>
+                </label>
+                <textarea
+                  id="trial-auto-pick-prompt"
+                  rows={2}
+                  maxLength={2000}
+                  value={autoPickPrompt}
+                  placeholder="비우면 최근 취향 문구"
+                  onChange={(e) => setAutoPickPrompt(e.target.value)}
+                />
+              </>
+            )}
           </>
         )}
       </fieldset>

@@ -127,11 +127,13 @@ def test_manual_result(client):
 
 def test_settings_defaults_and_update(client):
     data = client.get("/api/trials/settings").json()
-    assert data == {"apply_consent": False, "delivery_request": "문 앞에 놔주세요", "option_criteria": "", "exclude_criteria": "", "auto_check": True}
+    assert data == {"apply_consent": False, "delivery_request": "문 앞에 놔주세요", "option_criteria": "", "exclude_criteria": "", "auto_check": True,
+                    "auto_pick": True, "auto_pick_prompt": ""}
     # 지운 설정(규칙·자동 갱신·기본 옵션)을 보내도 무시하고 저장하지 않는다
     data = client.put("/api/trials/settings", json={"rules": {"colors": ["블랙"]}, "auto_refresh": True,
                                                      "default_options": "M", "apply_consent": True}).json()
-    assert data == {"apply_consent": True, "delivery_request": "문 앞에 놔주세요", "option_criteria": "", "exclude_criteria": "", "auto_check": True}
+    assert data == {"apply_consent": True, "delivery_request": "문 앞에 놔주세요", "option_criteria": "", "exclude_criteria": "", "auto_check": True,
+                    "auto_pick": True, "auto_pick_prompt": ""}
 
 
 # ---- 후보 비우기 ----

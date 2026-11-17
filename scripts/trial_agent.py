@@ -159,6 +159,7 @@ PICK_LIST_URL = "https://www.musinsa.com/preuser/main"
 # AI 고르기: 취향 문구에 나온 범주(아우터, 신발, 화장품 등)마다 최소로 찾을 후보 수
 PICK_MIN_PER_CATEGORY = 3
 MAX_PICK_CANDIDATES = 300  # 서버가 한 번에 받는 후보 수 상한
+MAX_SCANNED_IDS = 1000  # 서버가 한 번에 받는 본 체험단 번호 수 상한(매일 소식)
 RESULT_STATUSES = ("applied", "already", "failed", "skipped", "blocked", "unknown")
 SUPPORTED_URL = re.compile(r"https://www\.musinsa\.com/preuser/events/[0-9]{1,18}")
 CONSENT_OFF = "앱 설정에서 '필수 동의 대행'을 켜면 진행할 수 있어요"
@@ -401,8 +402,10 @@ def pick_prompt(pick):
 - 답에 주소·연락처·이메일 같은 개인정보를 넣지 마세요.
 
 마지막 답은 다른 말 없이 JSON 한 줄만 쓰세요:
-{{"candidates":[{{"event_id":"50113","title":"상품명","brand":"브랜드","image_url":"대표 이미지 주소(모르면 빈 문자열)","deadline":"신청 마감일 YYYY-MM-DD(모르면 빈 문자열)","reason":"취향과 맞는 이유","option":"사이즈 M, 없으면 L / 블랙","announce_at":"당첨자 발표일 YYYY-MM-DD(모르면 빈 문자열)"}}],"scanned":235,"note":"훑은 범위나 막힌 점 한 줄"}}
-"scanned"에는 훑어본 체험단 수(여러 필터에서 본 것 중 같은 체험단은 한 번만, 신청 마감 전인 것)를 숫자로 적으세요. 모르면 null.
+{{"candidates":[{{"event_id":"50113","title":"상품명","brand":"브랜드","image_url":"대표 이미지 주소(모르면 빈 문자열)","deadline":"신청 마감일 YYYY-MM-DD(모르면 빈 문자열)","reason":"취향과 맞는 이유","option":"사이즈 M, 없으면 L / 블랙","announce_at":"당첨자 발표일 YYYY-MM-DD(모르면 빈 문자열)"}}],"scanned":235,"scanned_ids":["50113","50114"],"note":"훑은 범위나 막힌 점 한 줄"}}
+"scanned_ids"에는 목록을 훑으며 본 **모든** 체험단 번호(상세 주소 끝 숫자, 후보로 고르지 않은 것과 이미 신청·제외한 것도 포함,
+같은 체험단은 한 번만, 신청 마감 전인 것)를 숫자 문자열로 적으세요. 상세 페이지를 열지 않아도 목록 카드 링크의 번호를 적으면 됩니다.
+"scanned"에는 scanned_ids의 개수와 같은 숫자를 적으세요. 모르면 null.
 """
 
 
@@ -430,6 +433,20 @@ def pick_candidate(raw):
             "title": clean(raw.get("title"), 300), "brand": clean(raw.get("brand"), 200),
             "deadline": text("deadline", 40), "reason": clean(raw.get("reason"), 500),
             "option": clean(raw.get("option"), 300), "announce_at": text("announce_at", 40)}
+
+
+def scanned_ids(value):
+    """Aside가 적은 본 체험단 번호: 숫자 문자열만, 중복 없이 최대 MAX_SCANNED_IDS개. 형식 검사는 서버도 한다."""
+    out = {}
+    for item in value if isinstance(value, list) else []:
+        if isinstance(item, bool):
+            continue
+        text = str(item).strip() if isinstance(item, (str, int)) else ""
+        if text.isascii() and text.isdigit() and len(text) <= 18:
+            out[str(int(text))] = None
+        if len(out) >= MAX_SCANNED_IDS:
+            break
+    return list(out)
 
 
 def scanned_count(value):
@@ -480,7 +497,8 @@ def run_pick_job(api, pick, claim_token, aside, profile="", secrets=(), timeout=
     candidates = [pick_candidate(c) for c in data["candidates"] if isinstance(c, dict)][:MAX_PICK_CANDIDATES]
     result = post_retry(api, f"picks/{pick_id}/result", {**owner, "candidates": candidates, "session_id": run.get("session", ""),
                                                          "note": clean(data.get("note"), 500),
-                                                         "scanned": scanned_count(data.get("scanned"))}, job)
+                                                         "scanned": scanned_count(data.get("scanned")),
+                                                         "scanned_ids": scanned_ids(data.get("scanned_ids"))}, job)
     if not result.get("accepted"):
         log("pick", job, "앱에서 중단해 결과를 저장하지 않음")
         return "cancelled"

@@ -1,0 +1,222 @@
+"""매일 체험단 소식(docs/tasks/trials-daily.md): 하루 한 번 자동 고르기와 '새로 올라온 수·AI가 고른 수' 집계.
+
+- 하루 한 번 자동 고르기(ensure_daily_pick): 연결기가 고르기 작업을 받으러 올 때(claim) 계정마다 조건을 보고
+  trigger="daily" 고르기를 만든다. 신청은 하지 않는다(후보만).
+- 새로 올라온 수: 고르기 결과의 scanned_ids(Aside가 목록에서 본 번호)를 계정별 trial_seen에 기록하고,
+  그날(한국 날짜) 처음 본 번호 수로 센다. 기록을 처음 시작한 날(baseline)은 '열려 있던 수'로 보여 준다.
+- 소식 API: GET /api/trials/daily (routes.py에서 연결)
+"""
+
+import logging
+from datetime import date, datetime, time, timedelta, timezone
+from typing import Any
+
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from app import models
+from app.trials import settings as trial_settings
+from app.trials.schemas import KST, _utc
+
+logger = logging.getLogger("app")
+
+DAILY_PICK_HOUR = 9  # 한국 시간 이 시각 이후에 그날 자동 고르기를 만든다
+DAILY_MAX_COUNT = 150  # 자동 고르기 최대 후보 수(수동 기본값과 같음)
+MAX_SCANNED_IDS = 1000  # 고르기 결과 하나에서 받는 본 번호 수 상한
+MAX_DAYS = 31
+NO_PROMPT = "취향 문구를 한 번 적고 고르기를 돌리면 매일 소식이 시작돼요"
+ACTIVE = ("queued", "running")
+
+
+def now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def kst_day(at: datetime) -> date:
+    return _utc(at).astimezone(KST).date()
+
+
+def day_start(day: date) -> datetime:
+    """그 한국 날짜 0시(UTC로)."""
+    return datetime.combine(day, time(0, 0), tzinfo=KST).astimezone(timezone.utc)
+
+
+def daily_at(day: date) -> datetime:
+    """그 한국 날짜의 자동 고르기 시작 시각(UTC로)."""
+    return datetime.combine(day, time(DAILY_PICK_HOUR, 0), tzinfo=KST).astimezone(timezone.utc)
+
+
+def prompt_for(row: models.TrialSettings) -> tuple[str, str]:
+    """자동 고르기 취향 문구와 출처("setting" | "recent" | "none")."""
+    own = (row.auto_pick_prompt or "").strip()
+    if own:
+        return own, "setting"
+    recent = next((p.strip() for p in (row.recent_prompts or []) if isinstance(p, str) and p.strip()), "")
+    return (recent, "recent") if recent else ("", "none")
+
+
+def _made_daily_today(session: Session, owner_id: int, current: datetime) -> bool:
+    start = day_start(kst_day(current))
+    created = session.scalars(select(models.TrialPick.created_at).where(
+        models.TrialPick.owner_id == owner_id, models.TrialPick.trigger == "daily",
+    ).order_by(models.TrialPick.id.desc()).limit(5)).all()
+    return any(_utc(at) >= start for at in created)
+
+
+def next_daily_pick_at(session: Session, user: models.User, row: models.TrialSettings) -> datetime | None:
+    """다음 자동 고르기 시각. 자동 고르기를 하지 않는 계정이면 None. 시각이 지났으면 PC가 켜지는 대로 만든다."""
+    if not row.auto_pick or not user.aside_profile or user.disabled or prompt_for(row)[1] == "none":
+        return None
+    current = now()
+    today = kst_day(current)
+    if _made_daily_today(session, user.id, current):
+        return daily_at(today + timedelta(days=1))
+    return daily_at(today)
+
+
+def ensure_daily_pick(session: Session) -> int:
+    """하루 한 번 자동 고르기를 만든다(연결기 claim 때). 만든 수.
+
+    조건: 자동 고르기 켜짐 + Aside 프로필 + 취향 문구(설정, 없으면 최근 문구) + 진행 중 고르기 없음 +
+    오늘(한국 날짜) daily를 아직 안 만들었고 DAILY_PICK_HOUR 이후. 실패·중단한 daily도 그날은 다시 만들지 않는다.
+    """
+    current = now()
+    if current < daily_at(kst_day(current)):
+        return 0
+    created = 0
+    for user in session.scalars(select(models.User).where(
+        models.User.aside_profile.is_not(None), models.User.aside_profile != "", models.User.disabled.is_(False),
+    )).all():
+        row = session.scalars(select(models.TrialSettings).where(models.TrialSettings.owner_id == user.id)).first()
+        if row is None:
+            continue  # 설정 행이 없으면 취향 문구도 없다
+        prompt, _ = prompt_for(row)
+        if not row.auto_pick or not prompt:
+            continue
+        if session.scalar(select(models.TrialPick.id).where(
+            models.TrialPick.owner_id == user.id, models.TrialPick.active_slot == 1,
+        )):
+            continue
+        if _made_daily_today(session, user.id, current):
+            continue
+        session.add(models.TrialPick(owner_id=user.id, prompt=prompt[:2000], max_count=DAILY_MAX_COUNT, status="queued",
+                                     trigger="daily", active_slot=1, result={},
+                                     message="하루 한 번 자동 고르기를 기다리는 중이에요"))
+        try:
+            session.commit()
+        except IntegrityError:
+            session.rollback()
+            continue
+        created += 1
+        logger.info("trial daily pick queued", extra={"job_id": f"pick-user-{user.id}", "stage": "pick_daily"})
+    return created
+
+
+def clean_ids(raw: list[Any]) -> list[str]:
+    """본 번호 목록: 숫자(글자 또는 정수)만, 앞의 0은 지우고 중복 없이 최대 MAX_SCANNED_IDS개."""
+    out: dict[str, None] = {}
+    for value in raw or []:
+        if isinstance(value, bool):
+            continue
+        if isinstance(value, int):
+            value = str(value)
+        if not isinstance(value, str):
+            continue
+        value = value.strip()
+        if not value.isascii() or not value.isdigit() or len(value) > 18:
+            continue
+        out[str(int(value))] = None
+        if len(out) >= MAX_SCANNED_IDS:
+            break
+    return list(out)
+
+
+def record_seen(session: Session, owner_id: int | None, ids: list[str]) -> tuple[int, bool]:
+    """trial_seen에 기록한다(처음 보면 first_seen_at=지금, 이미 있으면 last_seen_at만). (처음 본 수, 첫 기록인지)."""
+    current = now()
+    first_ever = not session.scalar(select(models.TrialSeen.id).where(models.TrialSeen.owner_id == owner_id).limit(1))
+    existing: dict[str, models.TrialSeen] = {}
+    for start in range(0, len(ids), 500):
+        chunk = ids[start:start + 500]
+        for row in session.scalars(select(models.TrialSeen).where(
+            models.TrialSeen.owner_id == owner_id, models.TrialSeen.source == models.TRIAL_SOURCE_MUSINSA,
+            models.TrialSeen.source_key.in_(chunk),
+        )):
+            existing[row.source_key] = row
+    new = 0
+    for key in ids:
+        row = existing.get(key)
+        if row is not None:
+            row.last_seen_at = current
+            continue
+        session.add(models.TrialSeen(owner_id=owner_id, source=models.TRIAL_SOURCE_MUSINSA, source_key=key,
+                                     first_seen_at=current, last_seen_at=current))
+        new += 1
+    session.flush()
+    return new, first_ever
+
+
+def _status(picks: list[models.TrialPick]) -> str:
+    states = {p.status for p in picks}
+    for status in ("running", "queued", "done", "failed"):
+        if status in states:
+            return status
+    return "none"
+
+
+def news(session: Session, user: models.User, days: int) -> dict:
+    days = max(1, min(MAX_DAYS, days))
+    row = trial_settings.get_row(session, user.id)
+    current = now()
+    today = kst_day(current)
+    dates = [today - timedelta(days=i) for i in range(days)]
+    window = day_start(dates[-1])
+
+    first = session.scalar(select(func.min(models.TrialSeen.first_seen_at)).where(models.TrialSeen.owner_id == user.id))
+    baseline_day = kst_day(first) if first else None
+    new_by_day: dict[date, int] = {}
+    # 시간대 처리를 DB마다 다르게 하지 않으려고 창 안의 시각만 읽어 파이썬에서 한국 날짜로 나눈다
+    for at in session.scalars(select(models.TrialSeen.first_seen_at).where(
+        models.TrialSeen.owner_id == user.id, models.TrialSeen.first_seen_at >= window - timedelta(days=1),
+    )):
+        day = kst_day(at)
+        new_by_day[day] = new_by_day.get(day, 0) + 1
+
+    picks_by_day: dict[date, list[models.TrialPick]] = {}
+    for pick in session.scalars(select(models.TrialPick).where(
+        models.TrialPick.owner_id == user.id, models.TrialPick.created_at >= window - timedelta(days=1),
+    ).order_by(models.TrialPick.id)):
+        day = kst_day(pick.created_at)
+        if day in dates:
+            picks_by_day.setdefault(day, []).append(pick)
+    all_ids = [p.id for picks in picks_by_day.values() for p in picks]
+    picked_by_pick: dict[int, int] = {}
+    if all_ids:
+        for pick_id, count in session.execute(select(models.Trial.pick_id, func.count(models.Trial.id)).where(
+            models.Trial.owner_id == user.id, models.Trial.pick_id.in_(all_ids),
+        ).group_by(models.Trial.pick_id)):
+            picked_by_pick[pick_id] = count
+
+    out = []
+    for day in dates:
+        picks = picks_by_day.get(day, [])
+        scanned = [p.result.get("scanned") for p in picks if isinstance(p.result, dict)]
+        scanned = [s for s in scanned if isinstance(s, int) and not isinstance(s, bool)]
+        out.append({
+            "date": day.isoformat(),
+            "new": new_by_day.get(day, 0),
+            "picked": sum(picked_by_pick.get(p.id, 0) for p in picks),
+            "scanned": max(scanned) if scanned else None,
+            "baseline": day == baseline_day,
+            "pick_ids": [p.id for p in picks],
+            "status": _status(picks),
+            "message": picks[-1].message if picks else "",
+        })
+    _, source = prompt_for(row)
+    due = next_daily_pick_at(session, user, row)
+    session.commit()
+    return {"auto_pick": bool(row.auto_pick), "prompt_source": source,
+            "has_aside_profile": bool(user.aside_profile), "daily_pick_hour": DAILY_PICK_HOUR,
+            "next_daily_at": due.isoformat() if due else None, "no_prompt_message": NO_PROMPT if source == "none" else "",
+            "today": out[0], "days": out}
