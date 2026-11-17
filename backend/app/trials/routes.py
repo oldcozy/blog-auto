@@ -7,7 +7,8 @@
 """
 
 import logging
-from datetime import datetime, timezone
+import re
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func, select
@@ -18,7 +19,10 @@ from app.auth import current_user
 from app.db import get_session
 from app.trials import daily
 from app.trials import settings as trial_settings
-from app.trials.schemas import ResultIn, TrialOut, TrialSettingsIn, TrialSettingsOut, TrialUpdate, parse_moment
+from app.schemas import HomeStat, HomeSummary, HomeTodo
+from app.trials.schemas import (
+    REVIEW_DAYS, ResultIn, TrialOut, TrialSettingsIn, TrialSettingsOut, TrialUpdate, _utc, days_left, kst_date, parse_moment,
+)
 
 logger = logging.getLogger("app")
 router = APIRouter(prefix="/api/trials", tags=["trials"])
@@ -178,3 +182,90 @@ def mark_result(trial_id: int, data: ResultIn, session: Session = Depends(get_se
     _mark(trial, data.ok, data.error)
     session.commit()
     return trial
+
+
+# ---------------------------------------------------------------- 홈 '한눈에 보기' (docs/tasks/home.md)
+
+home_router = APIRouter(prefix="/api/home", tags=["home"])
+
+REVIEW_SOON_DAYS = 5  # 후기 마감이 이 날 안으로 남으면 '오늘 할 일'
+# Aside가 로그인 화면에서 멈춘 것으로 보는 메시지(연결기 문구: "무신사 로그인 확인 실패", "로그인·인증 확인 필요" 등).
+# 화면 맨 위 상태 줄(TrialStatusStrip)과 같은 규칙
+LOGIN_RE = re.compile(r"로그인|본인\s*인증")
+LOGIN_RECENT = timedelta(days=3)
+
+
+def _count(session: Session, owner_id: int, *statuses: str) -> int:
+    return session.scalar(select(func.count()).select_from(models.Trial).where(
+        models.Trial.owner_id == owner_id, models.Trial.status.in_(statuses))) or 0
+
+
+def _login_lost(session: Session, owner_id: int) -> bool:
+    """마지막으로 끝난 작업(신청·고르기·결과 확인 중 가장 최근)이 로그인 화면이라 멈췄는지. 진행 중 작업이 있으면 False."""
+    execution = session.scalars(select(models.TrialExecution).where(models.TrialExecution.owner_id == owner_id)
+                                .order_by(models.TrialExecution.created_at.desc()).limit(1)).first()
+    pick = session.scalars(select(models.TrialPick).where(models.TrialPick.owner_id == owner_id)
+                           .order_by(models.TrialPick.id.desc()).limit(1)).first()
+    check = session.scalars(select(models.TrialCheck).where(models.TrialCheck.owner_id == owner_id)
+                            .order_by(models.TrialCheck.id.desc()).limit(1)).first()
+    if (execution and execution.status in ("queued", "starting", "running")) or \
+            (pick and pick.status in ("queued", "running")) or (check and check.status in ("queued", "running")):
+        return False
+    finished = []
+    if execution:
+        finished.append((execution.updated_at, execution.status in ("preflight_failed", "needs_review")
+                         and bool(LOGIN_RE.search(execution.message or ""))))
+    if pick:
+        finished.append((pick.updated_at, pick.status in ("failed", "done") and not (pick.result or {}).get("added")
+                         and bool(LOGIN_RE.search(pick.message or ""))))
+    if check:
+        finished.append((check.finished_at or check.updated_at, check.status == "failed"
+                         and bool(LOGIN_RE.search(check.message or ""))))
+    if not finished:
+        return False
+    at, login = max(finished, key=lambda pair: _utc(pair[0]))
+    return login and _now() - _utc(at) < LOGIN_RECENT
+
+
+@home_router.get("/trials", response_model=HomeSummary)
+def home_trials(session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> HomeSummary:
+    """홈 체험단 카드: 오늘 새로 올라옴(매일 소식, 기록 전이면 null) · AI 후보 · 발표 대기 · 받기 전, 그리고 오늘 할 일."""
+    today = daily.news(session, user, 1)["today"]
+    new_today = today["new"] if (today.get("recorded") or today.get("baseline")) else None
+    stats = [
+        HomeStat(key="new_today", label="오늘 새로", value=new_today, href="/trials?tab=candidates"),
+        HomeStat(key="candidates", label="AI 후보", value=_count(session, user.id, models.TRIAL_NEW, models.TRIAL_PLANNED),
+                 href="/trials?tab=candidates"),
+        HomeStat(key="applied", label="발표 대기", value=_count(session, user.id, models.TRIAL_APPLIED),
+                 href="/trials?tab=applied"),
+        HomeStat(key="selected", label="받기 전", value=_count(session, user.id, models.TRIAL_SELECTED),
+                 href="/trials?tab=after"),
+    ]
+
+    todos: list[HomeTodo] = []
+    if _login_lost(session, user.id):
+        todos.append(HomeTodo(key="trials-login", title="Aside 무신사 로그인이 풀렸어요",
+                              detail="Aside 브라우저에서 다시 로그인(자동 로그인 체크)한 뒤 다시 시도해 주세요",
+                              href="/trials", action="확인하기", priority=5))
+    for trial in session.scalars(select(models.Trial).where(
+        models.Trial.owner_id == user.id, models.Trial.status == models.TRIAL_RECEIVED,
+        models.Trial.received_at.is_not(None),
+    )):
+        left = (kst_date(trial.received_at) + timedelta(days=REVIEW_DAYS) - kst_date(_now())).days
+        if left > REVIEW_SOON_DAYS:
+            continue
+        todos.append(HomeTodo(
+            key=f"trial-review-{trial.id}", title=f"{trial.title} 후기",
+            detail="후기 마감이 지났어요" if left < 0 else ("오늘 후기 마감" if left == 0 else f"후기 마감 {left}일 남음"),
+            href=f"/new?trial={trial.id}", action="글 쓰기", due_days=left, priority=max(0, min(9, left)),
+        ))
+    announced = [t for t in session.scalars(select(models.Trial).where(
+        models.Trial.owner_id == user.id, models.Trial.status == models.TRIAL_APPLIED,
+        models.Trial.announce_at.is_not(None),
+    )) if (days_left(t.announce_at) or 0) <= 0]
+    if announced:
+        todos.append(HomeTodo(key="trials-announced", title=f"발표 난 신청 {len(announced)}개 결과 확인",
+                              detail="Aside가 무신사 응모 내역을 읽어 당첨·미당첨을 표시해요",
+                              href="/trials?tab=applied", action="결과 확인", priority=12))
+    todos.sort(key=lambda t: (t.priority, t.due_days if t.due_days is not None else 99))
+    return HomeSummary(stats=stats, todos=todos[:5], updated_at=_now())

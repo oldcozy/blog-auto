@@ -173,8 +173,15 @@ export default function TrialsPage() {
   }, []);
 
   useEffect(() => {
+    // 주소의 ?tab=(홈 카드 등에서 옴)이 기억된 탭보다 먼저
+    const isTab = (value: unknown): value is TabId =>
+      value === "skipped" || TABS.some((t) => t.id === value);
+    const fromUrl = new URLSearchParams(window.location.search).get("tab");
     const savedTab = readJson<TabId>(TRIALS_TAB_KEY);
-    if (savedTab && (savedTab === "skipped" || TABS.some((t) => t.id === savedTab))) setTab(savedTab);
+    if (isTab(fromUrl)) {
+      setTab(fromUrl);
+      writeJson(TRIALS_TAB_KEY, fromUrl);
+    } else if (isTab(savedTab)) setTab(savedTab);
     const savedOrder = readJson<AppliedOrder>(APPLIED_ORDER_KEY);
     if (savedOrder && APPLIED_ORDERS.includes(savedOrder)) setAppliedOrder(savedOrder);
     const savedFilter = readJson<AppliedFilter>(APPLIED_FILTER_KEY);
