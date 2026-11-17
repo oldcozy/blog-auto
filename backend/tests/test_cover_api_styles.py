@@ -42,7 +42,7 @@ def test_cover_passes_style_and_returns_used_style(client: TestClient, monkeypat
     calls = []
 
     def fake_cover(paths, title, subtitle="", font_path="", style="random", previous_style="", seed=None,
-                   position=None, anchor=None):
+                   position=None, anchor=None, photo_seed=None, decor_seed=None):
         calls.append({"style": style, "previous_style": previous_style, "seed": seed, "title": title})
         return cover.CoverResult(_jpeg(), style_id, None, cover.MOVES[style_id], None)
 

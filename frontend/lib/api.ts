@@ -359,6 +359,10 @@ export const api = {
       style?: string;
       previous_style?: string;
       seed?: number;
+      /** 사진 배치·자르기 무작위 값(없으면 seed) */
+      photo_seed?: number;
+      /** 랜덤 스타일 고르기·꾸밈 색·변형 무작위 값(없으면 seed) */
+      decor_seed?: number;
       position?: CoverPosition | null;
       anchor?: string | null;
     },
@@ -377,6 +381,10 @@ export const api = {
       style?: string;
       previous_style?: string;
       seed?: number;
+      /** 사진 배치·자르기 무작위 값(없으면 seed) */
+      photo_seed?: number;
+      /** 랜덤 스타일 고르기·꾸밈 색·변형 무작위 값(없으면 seed) */
+      decor_seed?: number;
       position?: CoverPosition | null;
       anchor?: string | null;
     },
@@ -392,6 +400,8 @@ export const api = {
     if (body.style) form.append("style", body.style);
     if (body.previous_style) form.append("previous_style", body.previous_style);
     if (body.seed !== undefined) form.append("seed", String(body.seed));
+    if (body.photo_seed !== undefined) form.append("photo_seed", String(body.photo_seed));
+    if (body.decor_seed !== undefined) form.append("decor_seed", String(body.decor_seed));
     if (body.position) {
       form.append("position_x", String(body.position.x));
       form.append("position_y", String(body.position.y));

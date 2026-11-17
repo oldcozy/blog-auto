@@ -750,6 +750,9 @@ class CoverRequest(BaseModel):
     # 랜덤일 때 바로 앞에 쓴 스타일은 피한다
     previous_style: str = Field(default="", max_length=40)
     seed: int | None = None
+    # 무작위 값을 나눠 보낼 때: photo_seed는 사진 배치·자르기, decor_seed는 랜덤 스타일·꾸밈 색·변형. 없으면 seed 값
+    photo_seed: int | None = None
+    decor_seed: int | None = None
     # 꾸밈 위치(화면에서 끌어 놓은 곳): 꾸밈 가운데의 0~1 비율 좌표. 범위 밖이면 422, 화면 밖으로 넘치면 서버가 맞춘다
     position: "CoverPosition | None" = None
     # 틀이 정해진 스타일의 자리(GET /api/cover/styles의 anchors). 쓸 수 없는 자리면 422
@@ -791,7 +794,7 @@ def _cover_title(post: models.Post, title: str) -> str:
 
 def _render_cover(post_id: int, paths: list[Path], title: str, subtitle: str, style: str,
                   previous_style: str, seed: int | None, position: tuple[float, float] | None = None,
-                  anchor: str | None = None) -> dict:
+                  anchor: str | None = None, photo_seed: int | None = None, decor_seed: int | None = None) -> dict:
     """대표 이미지를 만들어 <글>/cover.jpg에 저장하고 화면에 줄 응답을 돌려준다."""
     context = {"job_id": post_id, "stage": "cover"}
     logger.info("대표 이미지 생성 시작", extra=context)
@@ -799,6 +802,7 @@ def _render_cover(post_id: int, paths: list[Path], title: str, subtitle: str, st
         result = render_cover(
             paths, title, subtitle, settings.cover_font_path,
             style=style, previous_style=previous_style, seed=seed, position=position, anchor=anchor,
+            photo_seed=photo_seed, decor_seed=decor_seed,
         )
         data, used_style = result.data, result.style
     except CoverFontError as exc:
@@ -843,7 +847,8 @@ def make_cover(post_id: int, body: CoverRequest, session: Session = Depends(get_
     title = _cover_title(post, body.title)
     position = (body.position.x, body.position.y) if body.position else None
     return _render_cover(post_id, [_photo_file(photos[i], session) for i in ids], title, body.subtitle,
-                         body.style, body.previous_style, body.seed, position, body.anchor)
+                         body.style, body.previous_style, body.seed, position, body.anchor,
+                         body.photo_seed, body.decor_seed)
 
 
 COVER_MAX_PHOTOS = 4
@@ -860,6 +865,8 @@ def make_cover_with_photos(
     style: str = Form("random", max_length=40),
     previous_style: str = Form("", max_length=40),
     seed: int | None = Form(None),
+    photo_seed: int | None = Form(None),
+    decor_seed: int | None = Form(None),
     position_x: float | None = Form(None, ge=0, le=1),
     position_y: float | None = Form(None, ge=0, le=1),
     anchor: str | None = Form(None, max_length=20),
@@ -924,7 +931,8 @@ def make_cover_with_photos(
                 path = blurred
             extra_paths[index] = path
         paths = [_photo_file(photos[i], session) if kind == "p" else extra_paths[i] for kind, i in order]
-        return _render_cover(post_id, paths, cover_title, subtitle, style, previous_style, seed, position, anchor)
+        return _render_cover(post_id, paths, cover_title, subtitle, style, previous_style, seed, position, anchor,
+                             photo_seed, decor_seed)
 
 
 @router.get("/posts/{post_id}/cover")

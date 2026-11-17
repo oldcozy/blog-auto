@@ -28,9 +28,9 @@ let newKey = 0;
 
 /** 대표 이미지를 만든 뒤 공유 버튼 아래 세 보조 버튼(같은 무게). 무엇이 바뀌는지 한 줄 설명을 함께. */
 const REMAKES: { id: "design" | "style" | "same"; label: string; hint: string }[] = [
-  { id: "design", label: "이미지 새로 만들기", hint: "스타일·색·위치 모두 새로(사진·글씨는 그대로)" },
-  { id: "style", label: "꾸밈 스타일 새로 만들기", hint: "지금과 다른 스타일로, 위치는 처음 자리" },
-  { id: "same", label: "같은 꾸밈 스타일로 새로 만들기", hint: "스타일·위치 그대로, 색과 꾸밈만 새로" },
+  { id: "design", label: "이미지 새로 만들기", hint: "사진 배치·자르기만 새로, 꾸밈은 그대로" },
+  { id: "style", label: "꾸밈 스타일 새로 만들기", hint: "다른 꾸밈 스타일로, 사진 배치는 그대로" },
+  { id: "same", label: "같은 꾸밈 스타일로 새로 만들기", hint: "꾸밈 색·모양만 새로, 스타일·위치·사진은 그대로" },
 ];
 
 /** 정해진 자리 이름(서버 ANCHORS) → 화면 글자 */
@@ -69,7 +69,8 @@ export function CoverMaker({ post, onDone }: { post: Post; onDone?: () => void }
     url: string;
     style?: string;
     label?: string;
-    seed?: number;
+    photoSeed?: number;
+    decorSeed?: number;
     box?: [number, number, number, number] | null;
     move?: CoverMove;
     anchor?: string | null;
@@ -165,13 +166,14 @@ export function CoverMaker({ post, onDone }: { post: Post; onDone?: () => void }
   }
 
   /**
-   * 만들기. seed를 주지 않으면 새로 뽑는다(새 모양). 위치만 바꿀 때는 같은 스타일·seed에 position/anchor를 준다.
-   * 스타일을 바꾸거나 새로 만들면 위치는 처음 자리로 돌아간다(position 없이 보냄).
+   * 만들기. 무작위 값은 둘로 나뉜다: photoSeed(사진 배치 변형·자르는 위치·확대), decorSeed(랜덤 스타일 고르기·꾸밈 색·변형).
+   * 주지 않은 쪽은 새로 뽑는다. 위치(position/anchor)를 주지 않으면 꾸밈은 처음 자리.
    */
   async function generate(options: {
     style: string;
     previous_style?: string;
-    seed?: number;
+    photoSeed?: number;
+    decorSeed?: number;
     position?: CoverPosition | null;
     anchor?: string | null;
     content?: { slots: Slot[]; title: string; subtitle: string }; // 없으면 지금 화면 값
@@ -181,14 +183,16 @@ export function CoverMaker({ post, onDone }: { post: Post; onDone?: () => void }
     setError("");
     setMessage("");
     setFile(null);
-    const seed = options.seed ?? newSeed();
+    const photoSeed = options.photoSeed ?? newSeed();
+    const decorSeed = options.decorSeed ?? newSeed();
     try {
       const common = {
         title: use.title,
         subtitle: use.subtitle,
         style: options.style,
         previous_style: options.previous_style,
-        seed,
+        photo_seed: photoSeed,
+        decor_seed: decorSeed,
         position: options.position ?? null,
         anchor: options.anchor ?? null,
       };
@@ -210,7 +214,8 @@ export function CoverMaker({ post, onDone }: { post: Post; onDone?: () => void }
         url,
         style: result.style,
         label: result.style_label,
-        seed,
+        photoSeed,
+        decorSeed,
         box: result.box ?? null,
         move: result.move,
         anchor: result.anchor ?? null,
@@ -233,35 +238,45 @@ export function CoverMaker({ post, onDone }: { post: Post; onDone?: () => void }
     return { position: made.position ?? null };
   }
 
-  /** [이미지 새로 만들기]: 디자인 전체를 새로(스타일 무작위·새 seed·위치 처음 자리). 고른 사진·글씨는 그대로. */
-  function newDesign() {
-    setStyle("random");
-    generate({ style: "random" });
+  /** [이미지 새로 만들기]: 사진 배치·자르기만 새로(photoSeed). 꾸밈 스타일·색·위치는 그대로. */
+  function newPhotos() {
+    if (!made?.style) return;
+    generate({ style: made.style, decorSeed: made.decorSeed, ...keepPlace() });
   }
 
-  /** [같은 꾸밈 스타일로 새로 만들기]: 스타일·위치 그대로, 색·꾸밈 변형(seed)만 새로. */
+  /** [같은 꾸밈 스타일로 새로 만들기]: 스타일·위치·사진 배치 그대로, 꾸밈 색·변형(decorSeed)만 새로. */
   function remix() {
     if (!made?.style) return;
-    generate({ style: made.style, ...keepPlace() });
+    generate({ style: made.style, photoSeed: made.photoSeed, ...keepPlace() });
   }
 
-  /** [꾸밈 스타일 새로 만들기]: 직전과 다른 스타일을 무작위로(또는 칩으로 고른 스타일로). 위치는 처음 자리. */
+  /** [꾸밈 스타일 새로 만들기]: 직전과 다른 스타일을 무작위로(또는 칩으로 고른 스타일로). 사진 배치 그대로, 위치는 처음 자리. */
   function changeStyle(next: string) {
     setStyle(next);
     if (!made) return; // 처음 만들기 전에는 고르기만
-    generate({ style: next, previous_style: next === "random" ? made.style : undefined });
+    generate({
+      style: next,
+      previous_style: next === "random" ? made.style : undefined,
+      photoSeed: made.photoSeed,
+    });
   }
 
-  /** 사진·글씨만 바꾼 대로 다시 그린다(스타일·색·위치 그대로). */
+  /** 사진·글씨만 바꾼 대로 다시 그린다(스타일·색·위치·사진 배치 무작위 값 그대로). */
   function applyContent() {
     if (!made?.style) return;
-    generate({ style: made.style, seed: made.seed, ...keepPlace() });
+    generate({ style: made.style, photoSeed: made.photoSeed, decorSeed: made.decorSeed, ...keepPlace() });
   }
 
-  /** 꾸밈 위치만 바꿔 다시 그린다(같은 스타일·같은 seed). */
+  /** 꾸밈 위치만 바꿔 다시 그린다(같은 스타일·같은 무작위 값). */
   function reposition(change: { position?: CoverPosition; anchor?: string } | null) {
-    if (!made?.style || made.seed === undefined) return;
-    generate({ style: made.style, seed: made.seed, position: change?.position, anchor: change?.anchor });
+    if (!made?.style || made.decorSeed === undefined) return;
+    generate({
+      style: made.style,
+      photoSeed: made.photoSeed,
+      decorSeed: made.decorSeed,
+      position: change?.position,
+      anchor: change?.anchor,
+    });
   }
 
   // ---- 미리보기 위 꾸밈 끌기(마우스·손가락 공용: Pointer Events) ----
@@ -492,7 +507,7 @@ export function CoverMaker({ post, onDone }: { post: Post; onDone?: () => void }
                     className="btn grow"
                     disabled={!canMake}
                     onClick={() =>
-                      item.id === "design" ? newDesign() : item.id === "style" ? changeStyle("random") : remix()
+                      item.id === "design" ? newPhotos() : item.id === "style" ? changeStyle("random") : remix()
                     }
                     style={{ flex: "1 1 180px", flexDirection: "column", gap: 2, padding: "8px 12px", height: "auto" }}
                   >
