@@ -1678,6 +1678,28 @@ details[open] > summary::after {
   margin-top: 2px;
 }
 
+/* 목록 머리 오른쪽 버튼 묶음: [설정] [+ 새로 만들기](NewLink가 주 동작) */
+.page-head-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.new-link-short {
+  display: none;
+}
+
+@media (max-width: 420px) {
+  .new-link-full {
+    display: none;
+  }
+  .new-link-short {
+    display: inline;
+  }
+}
+
 /* ───────── 모음 만들기: 글 고르기 ───────── */
 .pick-row {
   width: 100%;

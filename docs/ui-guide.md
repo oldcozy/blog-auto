@@ -6,13 +6,14 @@
 | 부품 | 쓰는 곳 |
 |---|---|
 | `SettingsLink` | 목록 머리 오른쪽 설정 버튼(톱니 + 이름). 블로그 설정·카드뉴스 설정 |
+| `NewLink` | 목록 머리 오른쪽 '새로 만들기' 주 버튼(+ 아이콘, 초록). 새 글·새 카드뉴스. `short`는 좁은 휴대폰용 짧은 이름. `SettingsLink`와 함께 `.page-head-actions` 안에 [설정] [새로 만들기] 순서로 |
 | `ScopeSwitch` + `useScope` | 목록 범위 전체 / 내 것 |
 | `WorkerNotice` | AI 워커 꺼짐·대기 안내 |
 | `AppBar` | 상단 메뉴 |
 | `TrialPager` | 쪽 넘기기(지금은 체험단 파일에 있음. 다른 화면에 필요해지면 메인이 `Pager`로 공용화) |
 
 ## 공용 클래스 (`frontend/app/globals.css`)
-- 머리: `.page-head`, `.page-head-row`(제목 + 오른쪽 버튼), `.page-lead`, `.back`
+- 머리: `.page-head`, `.page-head-row`(제목 + 오른쪽 버튼), `.page-head-actions`(오른쪽 버튼 여러 개), `.page-lead`, `.back`
 - 버튼: `.btn`, `.btn.primary`, `.btn.small`, `.link-btn`(글자 링크는 본문 안 보조 동작에만)
 - 탭: `.tabs` + `.tab`(`aria-selected`, 개수는 `.count`)
 - 상자: `.card`, `.card-head`, `.card-sub`, `.fold`(접기), `.notice`(`.warn` `.error`), `.confirm`

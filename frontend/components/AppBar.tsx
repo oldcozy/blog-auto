@@ -16,8 +16,8 @@ const MENU: { href: string; label: string; match: (path: string) => boolean }[] 
 ];
 
 /**
- * 위쪽 막대: 앱 이름, 블로그, 카드뉴스, 체험단, 계정 메뉴(내 이름 · 계정 · 사용자 관리 · 로그아웃), 새 글(카드뉴스 탭에서는 새 카드뉴스).
- * 좁은 휴대폰에서는 앱 이름, 계정 메뉴(아이콘만), 새 카드뉴스 글자를 줄여 보여 준다.
+ * 위쪽 막대: 앱 이름, 블로그, 카드뉴스, 체험단, 계정 메뉴(내 이름 · 계정 · 사용자 관리 · 로그아웃).
+ * 새 글·새 카드뉴스 버튼은 2026-11-17부터 각 목록 화면 머리에 있다(NewLink). 좁은 휴대폰에서는 앱 이름, 계정 메뉴(아이콘만)를 줄여 보여 준다.
  */
 export function AppBar() {
   const pathname = usePathname();
@@ -68,8 +68,6 @@ export function AppBar() {
     );
   }
 
-  // 카드뉴스 탭에서는 오른쪽 버튼이 '새 카드뉴스'로 바뀐다
-  const inCollections = pathname.startsWith("/collections");
   const user = session?.authenticated ? session.user ?? null : null;
   // 잠금이 꺼진 개발 모드(locked=false)에서는 로그아웃할 게 없다
   const canLogout = Boolean(session?.authenticated && session.locked !== false);
@@ -172,20 +170,6 @@ export function AppBar() {
             </button>
           )
         )}
-        {inCollections
-          ? pathname !== "/collections/new" && (
-              <Link href="/collections/new" className="appbar-new" aria-label="새 카드뉴스 만들기">
-                <span className="appbar-new-full">+ 새 카드뉴스</span>
-                <span className="appbar-new-short" aria-hidden="true">
-                  + 새 카드
-                </span>
-              </Link>
-            )
-          : pathname !== "/new" && (
-              <Link href="/new" className="appbar-new">
-                + 새 글
-              </Link>
-            )}
       </div>
       {error && (
         <p className="notice error" role="alert" style={{ margin: 0, borderRadius: 0 }}>
