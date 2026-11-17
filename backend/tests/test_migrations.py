@@ -581,3 +581,39 @@ def test_trial_exclude_criteria_migration_upgrades_and_downgrades(tmp_path: Path
         config.attributes["connection"] = conn
         command.upgrade(config, "head")
     engine.dispose()
+
+
+def test_trial_daily_pick_migration_upgrades_and_downgrades(tmp_path: Path):
+    """0024: 자동 고르기 설정(기본 켜짐)·고르기 trigger(기본 manual)·trial_seen 표. 되돌리면 지워지고 나머지는 남는다."""
+    engine = create_engine(f"sqlite:///{tmp_path / 'daily.db'}")
+    config = Config(str(ALEMBIC_INI))
+    config.attributes["from_app"] = True
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.upgrade(config, "0023")
+        conn.execute(text("INSERT INTO trial_settings (id, delivery_request, exclude_criteria) VALUES (1, '경비실', '레깅스')"))
+        conn.execute(text("INSERT INTO trial_picks (id, prompt, max_count, status, created_at, updated_at) "
+                          "VALUES (1, '남자 상의', 30, 'done', '2026-11-17', '2026-11-17')"))
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.upgrade(config, "0024")
+    with engine.connect() as conn:
+        assert tuple(conn.execute(text("SELECT auto_pick, auto_pick_prompt, exclude_criteria FROM trial_settings")).one()) == (
+            1, "", "레깅스")
+        assert conn.execute(text("SELECT trigger FROM trial_picks")).scalar_one() == "manual"
+        conn.execute(text("INSERT INTO trial_seen (owner_id, source, source_key, first_seen_at, last_seen_at) "
+                          "VALUES (NULL, 'musinsa', '50113', '2026-11-17', '2026-11-17')"))
+        conn.commit()
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.downgrade(config, "0023")
+    insp = inspect(engine)
+    assert "trial_seen" not in insp.get_table_names()
+    assert "auto_pick" not in {c["name"] for c in insp.get_columns("trial_settings")}
+    assert "trigger" not in {c["name"] for c in insp.get_columns("trial_picks")}
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT exclude_criteria FROM trial_settings")).scalar_one() == "레깅스"
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.upgrade(config, "head")
+    engine.dispose()

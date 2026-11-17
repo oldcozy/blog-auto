@@ -419,6 +419,9 @@ class TrialSettings(Base):
     exclude_criteria: Mapped[str] = mapped_column(Text, default="", server_default="")
     # 하루 한 번 결과 자동 확인(app/trials/checks.py, 기본 켜짐)
     auto_check: Mapped[bool] = mapped_column(Boolean, default=True, server_default=sa_true())
+    # 하루 한 번 자동 고르기(매일 체험단 소식, docs/tasks/trials-daily.md, 기본 켜짐)와 그때 쓸 취향 문구(비면 최근 문구)
+    auto_pick: Mapped[bool] = mapped_column(Boolean, default=True, server_default=sa_true())
+    auto_pick_prompt: Mapped[str] = mapped_column(Text, default="", server_default="")
 
 
 class TrialExecution(Base):
@@ -471,9 +474,11 @@ class TrialPick(Base):
     prompt: Mapped[str] = mapped_column(Text)
     max_count: Mapped[int] = mapped_column(default=30)
     status: Mapped[str] = mapped_column(String(16), default="queued")
+    # manual(버튼) / daily(하루 한 번 자동, 매일 체험단 소식)
+    trigger: Mapped[str] = mapped_column(String(10), default="manual", server_default="manual")
     active_slot: Mapped[int | None] = mapped_column(nullable=True)
     message: Mapped[str] = mapped_column(Text, default="", server_default="")
-    # 결과 요약 숫자(added, excluded, duplicates, invalid, over)
+    # 결과 요약 숫자(added, excluded, duplicates, invalid, over, scanned, 매일 소식의 new 등)
     result: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
     aside_session: Mapped[str] = mapped_column(String(80), default="", server_default="")
     # claim 후 실행기 인증값. API 응답이나 로그에 포함하지 않는다.
@@ -513,6 +518,24 @@ class TrialCheck(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
 
 
+class TrialSeen(Base):
+    """계정마다 Aside가 무신사 목록에서 본 체험단(번호)과 처음 본 때. 매일 '새로 올라온 체험단 수'를 센다.
+
+    고르기 결과를 받을 때 훑은 번호(scanned_ids)로 채운다. (owner_id, source, source_key) 유일.
+    """
+
+    __tablename__ = "trial_seen"
+    __table_args__ = (UniqueConstraint("owner_id", "source", "source_key", name="uq_trial_seen_owner_source_key"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    owner_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", name="fk_trial_seen_owner_id"), nullable=True, index=True
+    )
+    source: Mapped[str] = mapped_column(String(30))
+    source_key: Mapped[str] = mapped_column(String(200))
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
 class TrialAgentConnection(Base):
     __tablename__ = "trial_agent_connection"
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -524,5 +547,5 @@ class TrialAgentConnection(Base):
 # worker_state, trial_agent_connection은 전역이다.
 OWNED_MODELS = (
     Post, StyleSample, ReferenceStyle, Collection, InstaBrand, Trial, TrialSettings, TrialPick, TrialExecution,
-    TrialCheck,
+    TrialCheck, TrialSeen,
 )
