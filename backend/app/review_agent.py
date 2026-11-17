@@ -1,4 +1,4 @@
-"""상품 후기 등록 작업(연결기용, docs/tasks/product-reviews.md '체험단 담당').
+"""상품 후기 등록 작업(연결기용, docs/tasks/product-reviews.md, 2026-11-17부터 후기 담당).
 
 사용자가 [이대로 등록]한 후기(status=approved)를 PC 연결기(scripts/trial_agent.py)가 맡아, 작업 주인의 Aside 프로필로
 쇼핑몰(지금은 쿠팡)에 등록하고 결과를 보고한다. 사용자 쪽 API(/api/reviews)는 블로그 담당의 app/reviews.py.
@@ -9,6 +9,9 @@
 - 등록 완료를 확인하지 못하면 needs_review로 두고 다시 맡기지 않는다(중복 등록 방지).
 - 가져오기(review_syncs): 쇼핑몰의 '리뷰 쓸 수 있는 상품' 목록을 Aside가 읽기만 하고, 서버가 새 상품만 todo 후기로 만든다.
   사용자 API /api/reviews/syncs*(sync_router)와 연결기 /api/reviews/agent/syncs/*.
+- 다른 구매자 리뷰(peer_reviews, DB 0027): 가져오기 결과를 받은 뒤 아직 안 읽은 쿠팡 후기(todo·draft, 상품 번호를 아는 것)
+  최대 5개 상품을 연결기에 알려 주고(peer_targets), 연결기가 상품 페이지의 베스트 리뷰를 읽기만 해서 /syncs/{id}/peers로 보낸다.
+  그동안 가져오기는 running(메시지 끝 PEER_READING)이고, 실패·시간 초과여도 목록 결과는 그대로 done으로 닫는다.
 
 main.py 연결: sync_router와 router를 후기 사용자 라우터(/api/reviews/{id})보다 먼저 붙인다.
 """
@@ -241,6 +244,14 @@ SYNC_KEY = re.compile(r"[0-9]{1,30}")  # 쿠팡 completedOrderVendorItemId
 COUPANG_REVIEW_URL = re.compile(r"https://my\.coupang\.com/productreview/register\?[^\s<>\"']{1,900}")
 IMAGE_URL = re.compile(r"https://[^\s<>\"']{1,990}")
 FINAL_SYNC = ("done", "failed", "cancelled")
+# 다른 구매자 리뷰 읽기(첨삭 말투 참고용, 2026-11-17)
+PEER_READING = " · 다른 구매자 리뷰 읽는 중"
+PEER_TARGETS_MAX = 5  # 한 번에 읽을 상품 수
+PEER_REVIEWS_MAX = 5  # 상품당 리뷰 수
+PEER_TEXT_MAX = 1000
+PEER_STATUSES = ("todo", "draft", "polished")  # 아직 등록 전이라 첨삭에 쓸 수 있는 후기
+COUPANG_PRODUCT_ID = re.compile(r"coupang\.com/vp/products/([0-9]{1,20})")
+REVIEW_URL_PRODUCT_ID = re.compile(r"[?&]productId=([0-9]{1,20})(?:&|$)")
 
 
 def sync_output(sync: models.ReviewSync | None) -> dict | None:
@@ -258,13 +269,55 @@ def _finish_sync(sync: models.ReviewSync, status: str, message: str) -> None:
     sync.status, sync.message, sync.active_slot, sync.finished_at = status, message[:2000], None, now()
 
 
+def in_peer_stage(sync: models.ReviewSync) -> bool:
+    """목록 결과는 반영했고 다른 구매자 리뷰를 읽는 중인지."""
+    return sync.status == "running" and (sync.message or "").endswith(PEER_READING)
+
+
+def _finish_peer_stage(sync: models.ReviewSync, tail: str) -> None:
+    """다른 구매자 리뷰 단계를 닫는다. 목록 결과는 이미 반영했으므로 실패여도 done."""
+    base = (sync.message or "")[: -len(PEER_READING)] if in_peer_stage(sync) else (sync.message or "")
+    _finish_sync(sync, "done", base + tail)
+
+
+def product_id(review: models.ProductReview) -> str:
+    """쿠팡 상품 번호(상품 링크 또는 리뷰 작성 화면 주소의 productId). 모르면 빈 값."""
+    match = COUPANG_PRODUCT_ID.search(review.product_url or "") or REVIEW_URL_PRODUCT_ID.search(review.review_url or "")
+    return match.group(1) if match else ""
+
+
+def peer_targets(session: Session, owner_id: int | None, platform: str) -> list[dict]:
+    """다른 구매자 리뷰를 아직 안 읽은 후기(최근에 바뀐 것부터, 상품 번호를 아는 것만) 최대 PEER_TARGETS_MAX개.
+    후기 화면의 [다른 구매자 리뷰 다시 읽기]는 peer_reviews_at을 비우고 updated_at을 바꿔 맨 앞에 온다."""
+    if platform != "coupang":
+        return []
+    rows = session.scalars(select(models.ProductReview).where(
+        models.ProductReview.owner_id == owner_id, models.ProductReview.platform == platform,
+        models.ProductReview.status.in_(PEER_STATUSES), models.ProductReview.peer_reviews_at.is_(None),
+    ).order_by(models.ProductReview.updated_at.desc(), models.ProductReview.id.desc()).limit(100))
+    out, seen = [], set()
+    for review in rows:
+        pid = product_id(review)
+        if not pid or pid in seen:
+            continue
+        seen.add(pid)
+        out.append({"review_id": review.id, "product_id": pid, "product_name": review.product_name[:300],
+                    "option_text": review.option_text[:300]})
+        if len(out) >= PEER_TARGETS_MAX:
+            break
+    return out
+
+
 def expire_stale_syncs(session: Session) -> None:
     """맡은 뒤 오래 결과가 없는 가져오기는 실패로(읽기만 하는 작업이라 다시 눌러도 된다)."""
     limit = now() - timedelta(seconds=SYNC_STALE_SECONDS)
     changed = False
     for sync in session.scalars(select(models.ReviewSync).where(models.ReviewSync.status == "running")):
         if sync.started_at is None or _utc(sync.started_at) < limit:
-            _finish_sync(sync, "failed", "가져오지 못했어요: PC 실행기 응답 없음. 다시 눌러 주세요")
+            if in_peer_stage(sync):  # 목록은 이미 반영했다
+                _finish_peer_stage(sync, " · 다른 구매자 리뷰는 읽지 못했어요(PC 실행기 응답 없음)")
+            else:
+                _finish_sync(sync, "failed", "가져오지 못했어요: PC 실행기 응답 없음. 다시 눌러 주세요")
             changed = True
     if changed:
         session.commit()
@@ -387,6 +440,8 @@ class SyncResultInput(OwnedInput):
     scanned: int | None = Field(default=None, ge=0, le=100000)
     missed: int = Field(default=0, ge=0, le=100000)  # Aside가 읽었지만 key를 못 구해 빠진 상품 수(연결기가 셈)
     note: str = Field(default="", max_length=1000)
+    # 연결기가 다른 구매자 리뷰 읽기를 할 줄 알면 true(예전 연결기는 보내지 않음 → 목록만 반영하고 닫음)
+    peers: bool = False
 
 
 def _delivered(value: str) -> datetime | None:
@@ -422,7 +477,7 @@ def _option(item: SyncItem) -> str:
 @router.post("/syncs/{sync_id}/result", dependencies=[Depends(authenticate_agent)])
 def sync_result(sync_id: int, data: SyncResultInput, session: Session = Depends(get_session)) -> dict:
     sync = owned_sync(session, sync_id, data.claim_token)
-    if sync.status != "running":  # 멈춘 작업이거나 같은 결과를 다시 보낸 경우: 반영하지 않는다
+    if sync.status != "running" or in_peer_stage(sync):  # 멈춘 작업이거나 같은 결과를 다시 보낸 경우: 반영하지 않는다
         return {"accepted": False, "status": sync.status}
     existing = {r.source_key: r for r in session.scalars(select(models.ProductReview).where(
         models.ProductReview.owner_id == sync.owner_id, models.ProductReview.platform == sync.platform,
@@ -484,11 +539,70 @@ def sync_result(sync_id: int, data: SyncResultInput, session: Session = Depends(
     if data.note.strip():
         message += " · Aside 메모: " + " ".join(data.note.split())[:500]
     sync.found, sync.added, sync.aside_session = found, added, data.session_id
-    _finish_sync(sync, "done", message)
+    session.flush()
+    targets = peer_targets(session, sync.owner_id, sync.platform) if data.peers else []
+    if targets:
+        # 이어서 다른 구매자 리뷰를 읽는다. 시간 제한은 이 단계부터 다시 센다
+        sync.message, sync.started_at = (message + PEER_READING)[:2000], now()
+    else:
+        _finish_sync(sync, "done", message)
     session.commit()
     logger.info("review sync result", extra={"job_id": f"review-sync-{sync.id}", "stage": "sync_result",
-                                             "found": found, "added": added, "vanished": vanished})
-    return {"accepted": True, "status": sync.status, "added": added, "found": found, "vanished": vanished}
+                                             "found": found, "added": added, "vanished": vanished,
+                                             "peer_targets": len(targets)})
+    return {"accepted": True, "status": sync.status, "added": added, "found": found, "vanished": vanished,
+            "peer_targets": targets}
+
+
+class PeerReview(BaseModel):
+    rating: int | None = Field(default=None, ge=1, le=5)
+    text: str = Field(default="", max_length=5000)
+    option: str = Field(default="", max_length=500)
+
+
+class PeerProduct(BaseModel):
+    review_id: int
+    reviews: list[PeerReview] = Field(default_factory=list, max_length=20)
+
+
+class PeersInput(OwnedInput):
+    products: list[PeerProduct] = Field(default_factory=list, max_length=PEER_TARGETS_MAX * 2)
+    note: str = Field(default="", max_length=1000)
+
+
+def _clean_peer(item: PeerReview) -> dict | None:
+    text = " ".join(item.text.split())[:PEER_TEXT_MAX]
+    if not text:
+        return None
+    out = {"rating": item.rating, "text": text}
+    option = " ".join(item.option.split())[:200]
+    if option:
+        out["option"] = option
+    return out
+
+
+@router.post("/syncs/{sync_id}/peers", dependencies=[Depends(authenticate_agent)])
+def sync_peers(sync_id: int, data: PeersInput, session: Session = Depends(get_session)) -> dict:
+    """다른 구매자 리뷰 결과. 이 계정·이 쇼핑몰의 후기에만 저장하고 가져오기를 done으로 닫는다."""
+    sync = owned_sync(session, sync_id, data.claim_token)
+    if not in_peer_stage(sync):
+        return {"accepted": False, "status": sync.status}
+    saved = 0
+    for product in data.products:
+        review = session.get(models.ProductReview, product.review_id)
+        if review is None or review.owner_id != sync.owner_id or review.platform != sync.platform:
+            continue
+        reviews = [c for c in (_clean_peer(r) for r in product.reviews) if c][:PEER_REVIEWS_MAX]
+        review.peer_reviews, review.peer_reviews_at = reviews, now()  # 리뷰가 없는 상품도 읽은 것으로(다시 묻지 않음)
+        saved += 1 if reviews else 0
+    tail = f" · 다른 구매자 리뷰 {saved}개 상품 읽음"
+    if data.note.strip():
+        tail += " (" + " ".join(data.note.split())[:200] + ")"
+    sync.aside_session = data.session_id or sync.aside_session
+    _finish_peer_stage(sync, tail)
+    session.commit()
+    logger.info("review sync peers", extra={"job_id": f"review-sync-{sync.id}", "stage": "sync_peers", "saved": saved})
+    return {"accepted": True, "status": sync.status, "saved": saved}
 
 
 class SyncFailInput(OwnedInput):
@@ -501,6 +615,10 @@ def sync_fail(sync_id: int, data: SyncFailInput, session: Session = Depends(get_
     if sync.status != "running":
         return {"accepted": False, "status": sync.status}
     sync.aside_session = data.session_id
+    if in_peer_stage(sync):  # 목록은 이미 반영했다: 다른 구매자 리뷰만 못 읽은 것
+        _finish_peer_stage(sync, " · 다른 구매자 리뷰는 읽지 못했어요: " + (data.message.strip() or "PC 실행기 오류")[:300])
+        session.commit()
+        return {"accepted": True, "status": sync.status}
     _finish_sync(sync, "failed", "가져오지 못했어요: " + (data.message.strip() or "PC 실행기 오류"))
     session.commit()
     logger.warning("review sync failed", extra={"job_id": f"review-sync-{sync.id}", "stage": "sync_fail"})

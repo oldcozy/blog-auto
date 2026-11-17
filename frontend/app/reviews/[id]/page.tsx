@@ -57,6 +57,7 @@ export default function ReviewPage() {
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [peerNote, setPeerNote] = useState("");
   const [pollKey, setPollKey] = useState(0);
   const baseline = useRef<Review | null>(null);
 
@@ -150,6 +151,13 @@ export default function ReviewPage() {
       return reviewApi.approve(id, finalText, title);
     });
   const cancel = () => run("취소하는 중", () => reviewApi.cancel(id));
+  const refreshPeers = () =>
+    run("다른 구매자 리뷰 요청하는 중", async () => {
+      const result = await reviewApi.refreshPeers(id);
+      setPeerNote(result.message);
+      setReview(result.review); // 입력 칸은 그대로
+      baseline.current = result.review;
+    });
   const resolve = (posted: boolean) => run("정리하는 중", () => reviewApi.resolve(id, posted));
   const remove = () =>
     run("지우는 중", async () => {
@@ -406,6 +414,21 @@ export default function ReviewPage() {
       {/* ───── 내 경험(초안) ───── */}
       <section className="card" aria-labelledby="draft-heading">
         <h2 id="draft-heading">내 경험</h2>
+        {review.platform === "coupang" && ["todo", "draft", "polished"].includes(status) && (
+          <div className="notice-row" style={{ marginBottom: 12 }}>
+            <p className="small muted">
+              {ref?.peer_count
+                ? `다른 구매자 리뷰 ${ref.peer_count}개를 읽어 뒀어요${ref.topics?.length ? `(자주 나오는 것: ${ref.topics.join("·")})` : ""}. 첨삭은 말투·흐름만 참고해요.`
+                : ref?.peer_read_at
+                  ? "이 상품에서 읽을 다른 구매자 리뷰가 없었어요."
+                  : "다른 구매자 리뷰는 [쿠팡에서 가져오기] 때 읽어 와요(상품 링크가 있어야 해요)."}
+              {peerNote && <><br />{peerNote}</>}
+            </p>
+            <button type="button" className="btn small" disabled={disabled} onClick={refreshPeers}>
+              {busy === "다른 구매자 리뷰 요청하는 중" ? "요청하는 중…" : "다른 구매자 리뷰 다시 읽기"}
+            </button>
+          </div>
+        )}
         {editable ? (
           <ReviewFields
             platform={review.platform}

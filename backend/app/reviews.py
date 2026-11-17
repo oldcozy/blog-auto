@@ -410,9 +410,36 @@ def _with_style_ref(session: Session, review: models.ProductReview) -> ReviewOut
     source, samples = style_samples(session, review)
     peers = peer_texts(review)
     # count: 참고하는 샘플 수, peer_count: 읽어 온 다른 구매자 리뷰 수, topics: 그 리뷰에 자주 나오는 항목(짧은 초안 질문용)
+    read_at = getattr(review, "peer_reviews_at", None)
     out.style_ref = {"source": source or "none", "count": len(samples), "peer_count": len(peers),
-                     "topics": peer_topics(peers)}
+                     "topics": peer_topics(peers), "peer_read_at": read_at.isoformat() if read_at else None}
     return out
+
+
+@router.post("/{review_id}/peers/refresh")
+def refresh_peers(review_id: int, session: Session = Depends(get_session), user: models.User = Depends(current_user)):
+    """[다른 구매자 리뷰 다시 읽기]: 이 후기를 '아직 안 읽음'으로 되돌리고 쿠팡 가져오기를 시작한다(DB 변경 없음).
+    가져오기 작업이 목록을 읽은 뒤 이 상품의 베스트 리뷰를 다시 읽는다. 이미 가져오는 중이면 다음 가져오기 때 읽는다."""
+    from app import review_agent
+
+    review = _get(review_id, session, user, lock=True)
+    if review.platform != "coupang":
+        raise HTTPException(422, "다른 구매자 리뷰는 쿠팡 후기만 읽을 수 있어요.")
+    if review.status not in review_agent.PEER_STATUSES:
+        raise HTTPException(409, "등록 전(작성할 상품·작성 중·확인 대기) 후기만 다시 읽을 수 있어요.")
+    if not review_agent.product_id(review):
+        raise HTTPException(422, "상품 링크(coupang.com/vp/products/…)를 넣어야 다른 구매자 리뷰를 읽을 수 있어요.")
+    review.peer_reviews_at = None
+    review.updated_at = _now()  # 다음 가져오기에서 맨 앞에 읽는다
+    session.commit()
+    started, message = True, "쿠팡 가져오기를 시작했어요. 목록을 읽은 뒤 이 상품의 다른 구매자 리뷰를 읽어요."
+    try:
+        review_agent.start_sync(None, session, user)
+    except HTTPException as exc:
+        started, message = False, (f"{exc.detail}. 그 작업에서 이 상품도 읽어요(이미 다른 구매자 리뷰를 읽는 중이면 끝난 뒤 다시 눌러 주세요)."
+                                   if exc.status_code == 409 else str(exc.detail))
+    session.refresh(review)
+    return {"review": _with_style_ref(session, review), "started": started, "message": message}
 
 
 class ReviewUpdate(BaseModel):

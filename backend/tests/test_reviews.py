@@ -454,7 +454,7 @@ def test_style_samples_order_peer_then_blog(client):
             session.delete(sample)
         session.commit()
     detail = client.get(f"/api/reviews/{review['id']}").json()
-    assert detail["style_ref"] == {"source": "none", "count": 0, "peer_count": 0, "topics": []}
+    assert detail["style_ref"] == {"source": "none", "count": 0, "peer_count": 0, "topics": [], "peer_read_at": None}
 
 
 def test_worker_retries_short_result_once(client, monkeypatch):

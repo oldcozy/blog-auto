@@ -78,7 +78,10 @@ function excerpt(review: Review): string {
 function syncText(state: ReviewSyncState): { text: string; tone: "" | "warn" | "error" | "ok" } {
   const sync = state.sync;
   if (sync?.status === "queued") return { text: "가져오기를 기다리는 중이에요. PC 연결기가 곧 시작해요.", tone: "" };
-  if (sync?.status === "running") return { text: "쿠팡 리뷰관리에서 리뷰 쓸 수 있는 상품을 읽는 중이에요.", tone: "" };
+  if (sync?.status === "running")
+    return sync.message.includes("다른 구매자 리뷰 읽는 중")
+      ? { text: `${sync.message}(상품 페이지 리뷰를 읽기만 해요)`, tone: "" }
+      : { text: "쿠팡 리뷰관리에서 리뷰 쓸 수 있는 상품을 읽는 중이에요.", tone: "" };
   // 끝난 작업은 서버가 만든 요약(가져온 수·이미 있음·사라진 상품·실패 이유)을 그대로 보여 준다
   if (sync?.status === "failed") return { text: sync.message || "가져오지 못했어요.", tone: "error" };
   if (sync?.status === "cancelled") return { text: sync.message || "가져오기를 취소했어요.", tone: "" };
