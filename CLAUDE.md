@@ -85,7 +85,7 @@ cd ..\frontend && npm install && npm run dev                  # 터미널 3
 
 ## 진행 상황 (2026-11-16)
 
-체험단(무신사, `trials` 브랜치): AI 고르기(취향 문구 → Aside가 후보) → 확인 → Aside 실제 신청 → 선정 이후 관리. 실제 신청 성공은 아직 0건(시험 중). 경위와 결정은 `docs/HANDOFF.md` 인계 기록 4. 카카오 선물하기 체험단은 하지 않는다(PC 접속 차단, 계정 위험).
+체험단(무신사, `trials` 브랜치): AI 고르기(취향 문구 → Aside가 후보) → 확인 → Aside 실제 신청 → 선정 이후 관리. 실제 신청은 회사 PC(본인 계정)와 집 PC(seul, 94건, 2026-11-16 밤)에서 성공했고 결과 확인(응모 내역 읽기)도 회사 PC에서 첫 실행 성공. 경위와 결정은 `docs/HANDOFF.md` 인계 기록 4~7. 카카오 선물하기 체험단은 하지 않는다(PC 접속 차단, 계정 위험).
 
 1. 뼈대 — 완료. 2026-11-13 회사 PC(WSL2 Ubuntu + Docker Engine)에서 `docker compose up --build`로 확인: 이미지 빌드, Postgres, 컨테이너 안 Codex 로그인(`--device-auth`)과 `codex exec`, 업로드부터 초안까지(사진 2장, 약 42초), 백엔드 코드 즉시 반영.
 2. 사진 업로드와 전처리 — 완료. 테스트로 확인.
