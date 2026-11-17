@@ -8,7 +8,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
-from sqlalchemy import delete, select, true, update
+from sqlalchemy import delete, func, select, true, update
 from sqlalchemy.orm import Session, selectinload
 from pydantic import BaseModel, Field
 
@@ -909,6 +909,54 @@ def list_collections(
         .where(_scope_filter(models.Collection, scope, user)).order_by(models.Collection.id.desc())
     )
     return [CollectionOut.from_model(c, _card_count(c.id), user.id) for c in session.scalars(query)]
+
+
+HOME_CARDS_TODO_LIMIT = 5
+
+
+def _collection_name(collection: models.Collection) -> str:
+    return (collection.title or "").strip() or f"카드뉴스 {collection.id}번"
+
+
+@router.get("/home/cards", response_model=HomeSummary)
+def home_cards(session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> HomeSummary:
+    """홈 '카드뉴스' 요약(docs/tasks/home.md). 로그인한 사용자 자기 것만.
+
+    stats: 완성(draft) · 올림 완료(published) · 쓰는 중(queued/generating), 누르면 그 탭을 연 목록.
+    todos: 실패(priority 15, 다시 만들기)가 먼저, 완성됐는데 아직 안 올린 것(priority 25), 각각 최근 것부터, 합쳐 최대 5개.
+    """
+    rows = session.execute(
+        select(models.Collection.status, func.count())
+        .where(models.Collection.owner_id == user.id).group_by(models.Collection.status)
+    ).all()
+    counts = {status: count for status, count in rows}
+    stats = [
+        HomeStat(key="done", label="완성", value=counts.get(models.DRAFT, 0), href="/collections?tab=done"),
+        HomeStat(key="published", label="올림 완료", value=counts.get(models.PUBLISHED, 0),
+                 href="/collections?tab=published"),
+        HomeStat(key="working", label="쓰는 중",
+                 value=counts.get(models.QUEUED, 0) + counts.get(models.GENERATING, 0), href="/collections?tab=working"),
+    ]
+    todos: list[HomeTodo] = []
+    for status in (models.FAILED, models.DRAFT):
+        query = (
+            select(models.Collection)
+            .where(models.Collection.owner_id == user.id, models.Collection.status == status)
+            .order_by(models.Collection.updated_at.desc(), models.Collection.id.desc())
+            .limit(HOME_CARDS_TODO_LIMIT - len(todos))
+        )
+        for collection in session.scalars(query):
+            name = _collection_name(collection)
+            if status == models.FAILED:
+                error = (collection.error or "").strip()
+                detail = error.splitlines()[0][:60] if error else "카드 문구를 만들지 못했어요"
+                todos.append(HomeTodo(key=f"collection-{collection.id}", title=f"{name} 다시 만들기", detail=detail,
+                                      href=f"/collections/{collection.id}", action="다시 만들기", priority=15))
+            else:
+                todos.append(HomeTodo(key=f"collection-{collection.id}", title=f"{name} 인스타에 올리기",
+                                      detail="카드뉴스가 완성됐어요", href=f"/collections/{collection.id}",
+                                      action="올리러 가기", priority=25))
+    return HomeSummary(stats=stats, todos=todos, updated_at=datetime.now(timezone.utc))
 
 
 @router.get("/collections/{collection_id}", response_model=CollectionOut)

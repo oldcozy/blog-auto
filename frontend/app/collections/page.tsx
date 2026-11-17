@@ -67,7 +67,9 @@ export default function CollectionsPage() {
   const [scope, chooseScope] = useScope(SCOPE_KEY);
 
   useEffect(() => {
-    const saved = readJson<TabId>(TAB_KEY);
+    // 주소의 탭(홈 요약의 /collections?tab=done 등)이 기억된 탭보다 먼저(docs/tasks/home.md)
+    const fromUrl = new URLSearchParams(window.location.search).get("tab");
+    const saved = TABS.some((t) => t.id === fromUrl) ? (fromUrl as TabId) : readJson<TabId>(TAB_KEY);
     if (saved && TABS.some((t) => t.id === saved)) setTab(saved);
   }, []);
 
