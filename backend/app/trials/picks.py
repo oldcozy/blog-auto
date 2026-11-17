@@ -10,7 +10,7 @@
 상품명·브랜드에 있으면 결과를 받을 때 앱이 뺀다(docs/tasks/trials-exclude.md). ③ 신청 단계의 "이미 신청" 처리는 executions.py 그대로다.
 
 계정별(docs/tasks/accounts.md): 고르기 작업·후보·제외 번호·최근 취향 문구는 작업 주인 기준이다. 계정마다 진행 중 작업은 하나,
-연결기는 한 번에 하나만 맡는다(먼저 만든 것부터). claim 응답의 aside_profile은 작업 주인의 Aside 프로필이고,
+연결기는 체험단 줄(trials)마다 하나만 맡는다(먼저 만든 것부터, docs/tasks/aside-lanes.md). claim 응답의 aside_profile은 작업 주인의 Aside 프로필이고,
 주인에게 프로필이 없으면 실행하지 않고 실패로 닫는다.
 """
 
@@ -280,11 +280,10 @@ def claim_pick(session: Session = Depends(get_session)) -> dict:
     if not online(session):
         raise HTTPException(409, "새 PC 실행기의 연결을 먼저 확인해 주세요")
     daily.ensure_daily_pick(session)
-    # Aside 한 대: 이미 훑는 작업(결과 확인 포함)이 있으면 주지 않는다. 대기 작업은 먼저 만든 것부터
+    # 줄마다 하나(docs/tasks/aside-lanes.md): 체험단 줄에서 이미 훑는 작업(결과 확인 포함)이 있으면 주지 않는다.
+    # 대기 작업은 먼저 만든 것부터. 후기 줄 작업은 보지 않는다.
     other = aliased(models.TrialPick)
-    busy = (exists().where(other.status == "running") | exists().where(models.TrialCheck.status == "running")
-            | exists().where(models.ProductReview.status == "posting")  # 상품 후기 등록·가져오기(app/review_agent.py)
-            | exists().where(models.ReviewSync.status == "running"))
+    busy = exists().where(other.status == "running") | exists().where(models.TrialCheck.status == "running")
     while True:
         if session.scalar(select(busy)):
             return {"pick": None}

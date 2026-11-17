@@ -5,6 +5,11 @@
 - 결과 확인: 앱의 확인 작업을 받아 Aside CLI로 무신사 체험단 응모 내역을 읽기만 하고 당첨/미당첨을 돌려준다.
 - 상품 후기 등록: 사용자가 확인한 후기(/api/reviews/agent)를 받아 Aside CLI로 쇼핑몰(지금은 쿠팡)에 등록한다.
 - 후기 가져오기: 쿠팡 리뷰관리의 '리뷰 쓸 수 있는 상품' 목록을 읽기만 하고 돌려준다(새 상품은 앱이 작성할 상품으로 만든다).
+
+작업은 두 줄(lane)로 나눠 돈다(docs/tasks/aside-lanes.md). 같은 줄 안에서는 하나씩, 다른 줄끼리는 동시에.
+- trials: 신청 → 고르기 → 결과 확인
+- reviews: 후기 등록 → 후기 가져오기(scripts/review_jobs.py)
+`serve --lane all`(기본)은 두 줄을 스레드 두 개로 같이 돌리고, 줄마다 `<state-dir>/lane-<줄>.db` 잠금을 잡는다.
 """
 
 import argparse
@@ -769,8 +774,25 @@ class Heartbeat:
         self.thread.join(timeout=5)
 
 
+LANES = ("trials", "reviews")
+LANE_RESTART_DELAY = 30  # --lane all: 한 줄이 예상 못 한 오류로 멈추면 그 줄만 이만큼 쉬고 다시 시작
+_lane_state = threading.local()  # 지금 스레드가 맡은 줄(로그에 붙인다)
+_print_lock = threading.Lock()
+
+
+def emit(record):
+    """로그 한 줄. 두 줄의 스레드가 같이 써도 한 줄 안에서 섞이지 않게 한 번에 쓴다."""
+    lane = getattr(_lane_state, "lane", "")
+    if lane and "lane" not in record:
+        record = {**record, "lane": lane}
+    line = json.dumps(record, ensure_ascii=False) + "\n"
+    with _print_lock:
+        sys.stdout.write(line)
+        sys.stdout.flush()
+
+
 def log(stage, job_id, message, **extra):
-    print(json.dumps({"stage": stage, "job_id": job_id, "message": message, **extra}, ensure_ascii=False), flush=True)
+    emit({"stage": stage, "job_id": job_id, "message": message, **extra})
 
 
 def report_once(api, folder, job_id, fields):
@@ -915,39 +937,118 @@ def flush_pauses(api, folder, pending_pauses):
         log("error", job_id, "미뤄 둔 멈춤 요청을 보냄")
 
 
+def lane_step(lane, api, folder, aside, pick_timeout, pending_pauses):
+    """줄 하나의 한 바퀴. 줄 안에서는 하나씩, 정해진 순서대로."""
+    if lane == "trials":
+        if pending_pauses:
+            flush_pauses(api, folder, pending_pauses)
+        claimed = api.post("claim")
+        job = claimed.get("execution")
+        # 순서: 신청 → 고르기(수동 → 매일) → 결과 확인
+        if job:
+            serve_job(api, folder, job, claimed["claim_token"], aside, job_profile(claimed), pending_pauses)
+        elif not serve_pick(api, aside, pick_timeout):
+            serve_check(api, aside)  # 다른 작업이 없을 때만 결과 확인
+    else:
+        # 순서: 후기 등록 → 후기 가져오기(후기 담당 scripts/review_jobs.py)
+        review_jobs.serve_review(api, aside, folder) or review_jobs.serve_sync(api, aside)
+
+
+def run_lane(api, lane, folder, aside, pick_timeout, pending_pauses=None, stop=None):
+    """줄 하나를 계속 돈다. 대기 중 요청의 일시적 오류는 이 줄만 간격을 늘려 다시 시도하고, 다른 오류는 올린다."""
+    _lane_state.lane = lane
+    pending_pauses = {} if pending_pauses is None else pending_pauses  # 줄마다 따로(신청 작업 멈춤 요청)
+    delay = 0
+    while stop is None or not stop.is_set():  # --lane all: 다른 줄이 치명 오류로 끝나면 이 줄도 멈춘다
+        try:
+            api.post("heartbeat", {"protocol_version": 2})
+            lane_step(lane, api, folder, aside, pick_timeout, pending_pauses)
+        except Exception as exc:
+            # 대기 중 요청(heartbeat·claim·picks claim)의 일시적 오류는 간격을 늘려 다시 시도한다.
+            # 401/403 같은 다른 오류는 그대로 올린다.
+            if not transient(exc):
+                raise
+            delay = min(IDLE_RETRY_MAX, delay * 2 if delay else IDLE_RETRY_START)
+            log("bridge", "", "앱 연결 오류 · 잠시 뒤 다시 연결", wait_seconds=delay,
+                error=launch_summary(exc, (getattr(api, "token", ""),))[:300])
+            time.sleep(delay)
+            continue
+        if delay:
+            log("bridge", "", "앱 연결 회복")
+        delay = 0
+        time.sleep(3)
+
+
+def run_lanes(api, lanes, folder, aside, pick_timeout):
+    """줄마다 스레드 하나. 인증 오류(401/403)·Ctrl+C 같은 치명 오류는 프로세스를 끝내고(종료 코드 유지),
+    그 밖의 예상 못 한 오류는 그 줄만 잠시 쉬었다가 다시 시작한다(다른 줄은 계속)."""
+    fatal, done = [], threading.Event()
+
+    def target(lane):
+        _lane_state.lane = lane
+        pending_pauses = {}
+        while not done.is_set():
+            try:
+                run_lane(api, lane, folder, aside, pick_timeout, pending_pauses, done)
+                return
+            except AuthError as exc:
+                fatal.append(exc)
+            except Exception as exc:
+                log("bridge", "", "이 줄에서 오류 · 잠시 뒤 이 줄만 다시 시작", wait_seconds=LANE_RESTART_DELAY,
+                    error=launch_summary(exc, (getattr(api, "token", ""),))[:300])
+                time.sleep(LANE_RESTART_DELAY)
+                continue
+            except BaseException as exc:  # KeyboardInterrupt·SystemExit
+                fatal.append(exc)
+            done.set()
+            return
+
+    threads = [threading.Thread(target=target, args=(lane,), name=f"lane-{lane}", daemon=True) for lane in lanes]
+    try:
+        for thread in threads:
+            thread.start()
+        while not done.wait(0.5):
+            pass
+    finally:
+        done.set()  # Ctrl+C로 이 반복이 끝나도 다른 줄이 다음 바퀴를 돌지 않게
+    raise fatal[0]
+
+
+def lock_lane(folder, lane):
+    """줄마다 잠금(<state-dir>/lane-<줄>.db). 같은 줄을 맡은 실행기가 이미 있으면 오류로 끝낸다."""
+    lock = sqlite3.connect(Path(folder) / f"lane-{lane}.db", timeout=1, isolation_level=None)
+    try:
+        lock.execute("BEGIN EXCLUSIVE")
+    except sqlite3.OperationalError:
+        lock.close()
+        raise RuntimeError(f"이미 같은 줄({lane})을 맡은 PC 실행기가 실행 중이에요") from None
+    return lock
+
+
+LANE_LABELS = {"trials": "체험단 신청·고르기·결과 확인", "reviews": "후기 등록·후기 가져오기"}
+
+
 def serve(api, args, folder):
+    lane = getattr(args, "lane", "") or "all"
+    if lane not in ("all", *LANES):
+        raise ValueError("--lane은 all, trials, reviews 중 하나여야 해요")
     aside = find_aside(getattr(args, "aside", "") or "")
     pick_timeout = parse_timeout(getattr(args, "pick_timeout", "") or PICK_TIMEOUT[0])
-    with sqlite3.connect(folder / "bridge-lock.db", timeout=1, isolation_level=None) as lock:
-        lock.execute("BEGIN EXCLUSIVE")
-        print(json.dumps({"stage": "bridge", "message": "PC 실행기 연결 시작 · Aside 신청·후기 등록·후기 가져오기·고르기·결과 확인 (종료: Ctrl+C)"}, ensure_ascii=False), flush=True)
-        pending_pauses, delay = {}, 0
-        while True:
-            try:
-                api.post("heartbeat", {"protocol_version": 2})
-                if pending_pauses:
-                    flush_pauses(api, folder, pending_pauses)
-                claimed = api.post("claim")
-                job = claimed.get("execution")
-                # 한 번에 하나, 순서: 신청 → 후기 등록 → 후기 가져오기 → 고르기(수동 → 매일) → 결과 확인
-                if job:
-                    serve_job(api, folder, job, claimed["claim_token"], aside, job_profile(claimed), pending_pauses)
-                elif not (review_jobs.serve_review(api, aside, folder) or review_jobs.serve_sync(api, aside) or serve_pick(api, aside, pick_timeout)):
-                    serve_check(api, aside)  # 다른 작업이 없을 때만 결과 확인
-            except Exception as exc:
-                # 대기 중 요청(heartbeat·claim·picks claim)의 일시적 오류는 간격을 늘려 다시 시도한다.
-                # 401/403 같은 다른 오류는 그대로 멈춘다.
-                if not transient(exc):
-                    raise
-                delay = min(IDLE_RETRY_MAX, delay * 2 if delay else IDLE_RETRY_START)
-                log("bridge", "", "앱 연결 오류 · 잠시 뒤 다시 연결", wait_seconds=delay,
-                    error=launch_summary(exc, (getattr(api, "token", ""),))[:300])
-                time.sleep(delay)
-                continue
-            if delay:
-                log("bridge", "", "앱 연결 회복")
-            delay = 0
-            time.sleep(3)
+    lanes = LANES if lane == "all" else (lane,)
+    locks = []
+    try:
+        for name in lanes:
+            locks.append(lock_lane(folder, name))
+        labels = " / ".join(f"{name}: {LANE_LABELS[name]}" for name in lanes)
+        emit({"stage": "bridge", "lane": lane, "message": f"PC 실행기 연결 시작 · 맡은 줄 {labels} (종료: Ctrl+C)"})
+        if len(lanes) == 1:
+            run_lane(api, lanes[0], folder, aside, pick_timeout)
+        else:
+            run_lanes(api, lanes, folder, aside, pick_timeout)
+    finally:
+        _lane_state.lane = ""
+        for lock in locks:
+            lock.close()
 
 
 def main(argv=None):
@@ -959,6 +1060,8 @@ def main(argv=None):
     run = sub.add_parser("serve", help="앱의 신청·후기 등록·후기 가져오기·고르기·결과 확인 작업을 받아 aside exec로 처리")
     run.add_argument("--aside", help="aside.exe 경로(기본: TRIAL_AGENT_ASIDE → PATH → 기본 설치 경로)")
     run.add_argument("--pick-timeout", help="AI 고르기 1회 시간 제한(기본 15m, 1m~60m. 예: 20m)")
+    run.add_argument("--lane", choices=("all", *LANES), default="all",
+                     help="맡을 줄: all(기본, 두 줄 동시) · trials(신청·고르기·결과 확인) · reviews(후기 등록·가져오기)")
     args = parser.parse_args(argv)
     env = {**read_env(args.env_file), **os.environ}
     api = Api(args.api_base or env.get("TRIAL_AGENT_API_BASE", "http://127.0.0.1:8000"), env.get("TRIAL_AGENT_TOKEN", ""))

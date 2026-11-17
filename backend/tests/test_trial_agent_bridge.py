@@ -319,7 +319,7 @@ def test_serve_requires_aside_and_runs_nothing_else(tmp_path, monkeypatch):
     calls = []
     api = SimpleNamespace(post=lambda *args: calls.append(args) or {})
     with pytest.raises(ValueError, match="TRIAL_AGENT_ASIDE"):
-        bridge.serve(api, SimpleNamespace(aside=str(tmp_path / "missing.exe")), tmp_path)
+        bridge.serve(api, SimpleNamespace(lane="trials", aside=str(tmp_path / "missing.exe")), tmp_path)
     assert not calls
     executable = tmp_path / "aside.exe"
     executable.write_text("", encoding="utf-8")
@@ -327,10 +327,9 @@ def test_serve_requires_aside_and_runs_nothing_else(tmp_path, monkeypatch):
     monkeypatch.setattr(bridge.subprocess, "run", lambda *a, **k: runs.append(a))
     monkeypatch.setattr(bridge.time, "sleep", lambda _: (_ for _ in ()).throw(KeyboardInterrupt()))
     with pytest.raises(KeyboardInterrupt):
-        bridge.serve(api, SimpleNamespace(aside=str(executable)), tmp_path)
-    # 순서: 신청 → 후기 등록 → 후기 가져오기 → 고르기(→ 결과 확인)
-    assert calls[:5] == [("heartbeat", {"protocol_version": 2}), ("claim",), ("/api/reviews/agent/claim",),
-                         ("/api/reviews/agent/syncs/claim",), ("picks/claim",)]
+        bridge.serve(api, SimpleNamespace(lane="trials", aside=str(executable)), tmp_path)
+    # 체험단 줄 순서: 신청 → 고르기 → 결과 확인. 후기 작업은 이 줄에서 맡지 않는다
+    assert calls == [("heartbeat", {"protocol_version": 2}), ("claim",), ("picks/claim",), ("checks/claim",)]
     assert not runs  # 작업이 없으면 aside도 다른 프로그램도 실행하지 않는다
 
 
@@ -478,7 +477,7 @@ def test_serve_handles_pick_when_no_apply_job(server, tmp_path, monkeypatch):
     calls = fake_aside(monkeypatch, [aside_out(PICKED)])
     monkeypatch.setattr(bridge.time, "sleep", lambda _: (_ for _ in ()).throw(KeyboardInterrupt()))
     with pytest.raises(KeyboardInterrupt):
-        bridge.serve(ClientApi(server), SimpleNamespace(aside=str(executable), pick_timeout="15m"), tmp_path)
+        bridge.serve(ClientApi(server), SimpleNamespace(lane="trials", aside=str(executable), pick_timeout="15m"), tmp_path)
     # 기본 150개라 시간 제한이 23분으로 늘어난다(scaled_pick_timeout)
     assert len(calls) == 1 and calls[0][calls[0].index("--timeout") + 1] == "23m"
     assert server.get("/api/trials/picks/current").json()["pick"]["status"] == "done"
@@ -566,10 +565,9 @@ def test_serve_survives_transient_errors_while_idle(tmp_path, monkeypatch):
     sleeps = record_sleeps(monkeypatch, stop_after=2)
     monkeypatch.setattr(bridge.subprocess, "run", lambda *a, **k: pytest.fail("aside를 실행하면 안 됨"))
     with pytest.raises(KeyboardInterrupt):
-        bridge.serve(SimpleNamespace(post=post), SimpleNamespace(aside=aside_file(tmp_path)), tmp_path)
+        bridge.serve(SimpleNamespace(post=post), SimpleNamespace(lane="trials", aside=aside_file(tmp_path)), tmp_path)
     assert sleeps == [3, 6, 12, 3]  # 간격을 늘려 다시 연결 → 회복 뒤 평소 3초
-    assert calls == ["heartbeat"] * 4 + ["claim", "/api/reviews/agent/claim", "/api/reviews/agent/syncs/claim",
-                                         "picks/claim", "checks/claim"]
+    assert calls == ["heartbeat"] * 4 + ["claim", "picks/claim", "checks/claim"]
 
 
 def test_idle_retry_interval_is_capped(tmp_path, monkeypatch):
@@ -584,7 +582,7 @@ def test_idle_retry_interval_is_capped(tmp_path, monkeypatch):
         raise bridge.TransientApiError("API 연결 오류")
     monkeypatch.setattr(bridge.time, "sleep", sleep)
     with pytest.raises(KeyboardInterrupt):
-        bridge.serve(SimpleNamespace(post=post), SimpleNamespace(aside=aside_file(tmp_path)), tmp_path)
+        bridge.serve(SimpleNamespace(post=post), SimpleNamespace(lane="trials", aside=aside_file(tmp_path)), tmp_path)
     assert sleeps == [3, 6, 12, 24, 48, 60, 60, 60]
 
 
@@ -595,7 +593,7 @@ def test_serve_stops_on_auth_or_other_errors(tmp_path, monkeypatch, error):
     def post(path, data=None):
         raise error
     with pytest.raises(type(error)):
-        bridge.serve(SimpleNamespace(post=post), SimpleNamespace(aside=aside_file(tmp_path)), tmp_path)
+        bridge.serve(SimpleNamespace(post=post), SimpleNamespace(lane="trials", aside=aside_file(tmp_path)), tmp_path)
     assert sleeps == []
 
 
@@ -612,7 +610,7 @@ def test_auth_error_during_job_pauses_and_stops(server, tmp_path, monkeypatch):
             return super().post(path, data)
     api = AuthFailApi(server)
     with pytest.raises(bridge.AuthError):
-        bridge.serve(api, SimpleNamespace(aside=aside_file(tmp_path), pick_timeout="15m"), tmp_path)
+        bridge.serve(api, SimpleNamespace(lane="trials", aside=aside_file(tmp_path), pick_timeout="15m"), tmp_path)
     assert [p.rsplit("/", 1)[-1] for p, _ in api.calls].count("next") == 1  # 인증 오류는 재시도하지 않는다
     assert sleeps == []
 
@@ -639,7 +637,7 @@ def test_retries_exhausted_pause_only_that_job_and_loop_continues(server, tmp_pa
     sleeps = record_sleeps(monkeypatch, stop_after=2)
     api = FlakyApi(server, fail_before={"next": 99})
     with pytest.raises(KeyboardInterrupt):
-        bridge.serve(api, SimpleNamespace(aside=aside_file(tmp_path), pick_timeout="15m"), tmp_path)
+        bridge.serve(api, SimpleNamespace(lane="trials", aside=aside_file(tmp_path), pick_timeout="15m"), tmp_path)
     job = server.get("/api/trials/executions").json()["execution"]
     assert job["status"] == "needs_review"
     assert "PC 실행기 오류로 중단 · 다시 누르지 않았어요" in job["message"] and "10053" in job["message"]
@@ -648,8 +646,8 @@ def test_retries_exhausted_pause_only_that_job_and_loop_continues(server, tmp_pa
     assert sleeps == [2, 4, 8, 16, 3, 3]  # next 5회 시도 뒤 그 작업만 멈추고 평소 대기로
     actions = [path.rsplit("/", 1)[-1] for path, _ in api.calls]
     assert actions.count("next") == 5 and actions.count("pause") == 1
-    assert [path for path, _ in api.calls][-6:] == ["heartbeat", "claim", "/api/reviews/agent/claim",
-                                                    "/api/reviews/agent/syncs/claim", "picks/claim", "checks/claim"]  # 연결기는 살아서 다음 작업을 받는다
+    assert [path for path, _ in api.calls][-4:] == ["heartbeat", "claim", "picks/claim",
+                                                    "checks/claim"]  # 연결기는 살아서 다음 작업을 받는다
     with SessionLocal() as session:
         assert {session.get(models.Trial, i).status for i in ids} == {"new"}
 
@@ -666,7 +664,7 @@ def test_pause_that_cannot_be_sent_is_retried_after_reconnect(server, tmp_path, 
     monkeypatch.setattr(bridge.time, "sleep", sleep)
     api = FlakyApi(server, fail_before={"next": 5, "pause": 5})
     with pytest.raises(KeyboardInterrupt):
-        bridge.serve(api, SimpleNamespace(aside=aside_file(tmp_path), pick_timeout="15m"), tmp_path)
+        bridge.serve(api, SimpleNamespace(lane="trials", aside=aside_file(tmp_path), pick_timeout="15m"), tmp_path)
     job = server.get("/api/trials/executions").json()["execution"]
     assert job["status"] == "needs_review" and "다시 누르지 않았어요" in job["message"]
     actions = [path.rsplit("/", 1)[-1] for path, _ in api.calls]
@@ -701,3 +699,193 @@ def test_all_aside_prompts_forbid_shell_and_local_access():
                          "권한을 요청하지 말고", fallback):
             assert required in line, (name, required)
         assert "{NO_SANDBOX" not in text, name
+
+
+# ------------------------------------------------------------ 줄 나누기(docs/tasks/aside-lanes.md)
+
+import sqlite3  # noqa: E402
+import threading  # noqa: E402
+
+
+def stop_on_idle(monkeypatch):
+    """평소 3초 쉬기가 오면 그 줄을 끝낸다(KeyboardInterrupt)."""
+    def sleep(seconds):
+        if seconds == 3:
+            raise KeyboardInterrupt
+    monkeypatch.setattr(bridge.time, "sleep", sleep)
+
+
+def test_reviews_lane_runs_only_review_jobs(tmp_path, monkeypatch):
+    calls = []
+    api = SimpleNamespace(post=lambda *args: calls.append(args) or {})
+    monkeypatch.setattr(bridge.subprocess, "run", lambda *a, **k: pytest.fail("aside를 실행하면 안 됨"))
+    stop_on_idle(monkeypatch)
+    with pytest.raises(KeyboardInterrupt):
+        bridge.serve(api, SimpleNamespace(lane="reviews", aside=aside_file(tmp_path)), tmp_path)
+    # 후기 줄 순서: 후기 등록 → 후기 가져오기. 체험단 작업(claim·picks·checks)은 맡지 않는다
+    assert calls == [("heartbeat", {"protocol_version": 2}), ("/api/reviews/agent/claim",),
+                     ("/api/reviews/agent/syncs/claim",)]
+
+
+def test_all_lanes_run_both_in_separate_threads(tmp_path, monkeypatch, capsys):
+    calls, started = [], set()
+    both_started = threading.Barrier(2, timeout=5)
+
+    def post(path, data=None):
+        name = threading.current_thread().name
+        calls.append((name, path))
+        if path == "heartbeat" and name not in started:
+            started.add(name)
+            both_started.wait()  # 두 줄이 동시에 돈다(한 줄이 다른 줄을 기다리지 않음)
+        return {}
+    idle = []
+
+    def sleep(seconds):
+        if seconds == 3:
+            idle.append(threading.current_thread().name)
+            if len(idle) >= 2:
+                raise KeyboardInterrupt
+            threading.Event().wait(5)  # 먼저 한 바퀴 돈 줄은 잠시 머문다
+    monkeypatch.setattr(bridge.time, "sleep", sleep)
+    with pytest.raises(KeyboardInterrupt):
+        bridge.serve(SimpleNamespace(post=post), SimpleNamespace(aside=aside_file(tmp_path)), tmp_path)  # 기본 all
+    by_lane = {}
+    for name, path in calls:
+        by_lane.setdefault(name, []).append(path)
+    assert by_lane["lane-trials"][:4] == ["heartbeat", "claim", "picks/claim", "checks/claim"]
+    assert by_lane["lane-reviews"][:3] == ["heartbeat", "/api/reviews/agent/claim", "/api/reviews/agent/syncs/claim"]
+    lines = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.strip()]
+    assert lines[0]["stage"] == "bridge" and lines[0]["lane"] == "all"
+    assert "trials" in lines[0]["message"] and "reviews" in lines[0]["message"]
+
+
+def test_log_lines_carry_lane_and_do_not_mix(capsys):
+    def write(lane):
+        bridge._lane_state.lane = lane
+        for i in range(200):
+            bridge.log("bridge", "", "줄 확인 " + "가" * 50, n=i)
+    workers = [threading.Thread(target=write, args=(lane,)) for lane in bridge.LANES]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join()
+    lines = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert len(lines) == 400
+    assert sorted(line["lane"] for line in lines) == ["reviews"] * 200 + ["trials"] * 200
+
+
+def test_transient_errors_retry_per_lane(tmp_path, monkeypatch):
+    """후기 줄이 연결 오류로 기다려도 체험단 줄은 평소대로 돈다(대기 간격은 줄마다 따로)."""
+    sleeps = {"lane-trials": [], "lane-reviews": []}
+
+    def post(path, data=None):
+        if path == "heartbeat" and threading.current_thread().name == "lane-reviews":
+            raise bridge.TransientApiError("API 503")
+        return {}
+
+    def sleep(seconds):
+        sleeps[threading.current_thread().name].append(seconds)
+        if len(sleeps["lane-reviews"]) >= 3 and len(sleeps["lane-trials"]) >= 2:
+            raise KeyboardInterrupt
+        threading.Event().wait(0.01)
+    monkeypatch.setattr(bridge.time, "sleep", sleep)
+    with pytest.raises(KeyboardInterrupt):
+        bridge.serve(SimpleNamespace(post=post), SimpleNamespace(lane="all", aside=aside_file(tmp_path)), tmp_path)
+    assert sleeps["lane-reviews"][:3] == [3, 6, 12]
+    assert set(sleeps["lane-trials"]) == {3}
+
+
+def test_all_lanes_auth_error_stops_process(tmp_path, monkeypatch):
+    def post(path, data=None):
+        if threading.current_thread().name == "lane-reviews":
+            raise bridge.AuthError("API 401: 인증 실패")
+        return {}
+    monkeypatch.setattr(bridge.time, "sleep", lambda _: threading.Event().wait(0.01))
+    with pytest.raises(bridge.AuthError):
+        bridge.serve(SimpleNamespace(post=post), SimpleNamespace(aside=aside_file(tmp_path)), tmp_path)
+
+
+def test_all_lanes_other_error_restarts_only_that_lane(tmp_path, monkeypatch):
+    """한 줄의 예상 못 한 오류(예: API 422)는 그 줄만 쉬었다가 다시 시작하고 다른 줄은 계속 돈다."""
+    failures, trial_rounds, restarts = [], [], []
+
+    def post(path, data=None):
+        if path == "/api/reviews/agent/claim" and len(failures) < 2:
+            failures.append(path)
+            raise RuntimeError("API 422: 잘못된 요청")
+        if path == "checks/claim":
+            trial_rounds.append(path)
+        return {}
+
+    def sleep(seconds):
+        if seconds == bridge.LANE_RESTART_DELAY:
+            restarts.append(threading.current_thread().name)
+        if len(restarts) >= 2 and len(trial_rounds) >= 3:
+            raise KeyboardInterrupt
+        threading.Event().wait(0.01)
+    monkeypatch.setattr(bridge.time, "sleep", sleep)
+    with pytest.raises(KeyboardInterrupt):
+        bridge.serve(SimpleNamespace(post=post), SimpleNamespace(aside=aside_file(tmp_path)), tmp_path)
+    assert restarts == ["lane-reviews", "lane-reviews"]
+    assert len(trial_rounds) >= 3
+
+
+@pytest.mark.parametrize("error", [bridge.AuthError("API 401: 인증 실패"), RuntimeError("API 422: 잘못된 요청")])
+def test_single_lane_stops_on_non_transient_errors(tmp_path, monkeypatch, error):
+    monkeypatch.setattr(bridge.time, "sleep", lambda _: pytest.fail("쉬면 안 됨"))
+
+    def post(path, data=None):
+        raise error
+    with pytest.raises(type(error)):
+        bridge.serve(SimpleNamespace(post=post), SimpleNamespace(lane="reviews", aside=aside_file(tmp_path)), tmp_path)
+
+
+def test_lane_locks_are_separate_per_lane(tmp_path, monkeypatch):
+    stop_on_idle(monkeypatch)
+    api = SimpleNamespace(post=lambda *a: {})
+    held = bridge.lock_lane(tmp_path, "trials")  # 체험단 줄을 맡은 실행기가 이미 있음
+    try:
+        with pytest.raises(RuntimeError, match=r"이미 같은 줄\(trials\)"):
+            bridge.serve(api, SimpleNamespace(lane="trials", aside=aside_file(tmp_path)), tmp_path)
+        with pytest.raises(RuntimeError, match=r"이미 같은 줄\(trials\)"):
+            bridge.serve(api, SimpleNamespace(lane="all", aside=aside_file(tmp_path)), tmp_path)
+        with pytest.raises(KeyboardInterrupt):  # 후기 줄은 따로라 돈다
+            bridge.serve(api, SimpleNamespace(lane="reviews", aside=aside_file(tmp_path)), tmp_path)
+    finally:
+        held.close()
+    assert (tmp_path / "lane-trials.db").exists() and (tmp_path / "lane-reviews.db").exists()
+    assert not (tmp_path / "bridge-lock.db").exists()  # 예전 잠금은 쓰지 않는다
+    for lane in bridge.LANES:  # 끝난 실행기의 잠금은 풀려서 다시 잡을 수 있다
+        bridge.lock_lane(tmp_path, lane).close()
+
+
+def test_old_bridge_lock_does_not_block_new_lanes(tmp_path, monkeypatch):
+    """옛 연결기(bridge-lock.db)가 돌고 있어도 새 줄 실행기를 띄울 수 있다(적용 순서 2단계)."""
+    stop_on_idle(monkeypatch)
+    old = sqlite3.connect(tmp_path / "bridge-lock.db", timeout=1, isolation_level=None)
+    old.execute("BEGIN EXCLUSIVE")
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            bridge.serve(SimpleNamespace(post=lambda *a: {}), SimpleNamespace(lane="reviews", aside=aside_file(tmp_path)),
+                         tmp_path)
+    finally:
+        old.close()
+
+
+def test_lane_argument(tmp_path, monkeypatch):
+    seen = []
+    monkeypatch.setattr(bridge, "serve", lambda api, args, folder: seen.append(args.lane))
+    monkeypatch.setenv("TRIAL_AGENT_TOKEN", "t" * 40)
+    base = ["--env-file", str(tmp_path / ".env"), "--state-dir", str(tmp_path), "serve"]
+    bridge.main(base)
+    bridge.main([*base, "--lane", "reviews"])
+    bridge.main([*base, "--lane", "trials"])
+    assert seen == ["all", "reviews", "trials"]
+    with pytest.raises(SystemExit):
+        bridge.main([*base, "--lane", "other"])
+
+
+def test_serve_rejects_unknown_lane(tmp_path):
+    with pytest.raises(ValueError, match="--lane"):
+        bridge.serve(SimpleNamespace(post=lambda *a: {}), SimpleNamespace(lane="other", aside=aside_file(tmp_path)),
+                     tmp_path)

@@ -169,8 +169,6 @@ def test_claim_waits_for_other_aside_work_and_skips_unsupported_platform(client)
     with SessionLocal() as session:
         session.execute(delete(models.TrialCheck))
         session.commit()
-    # 결과 확인은 등록 대기 후기에 양보한다(순서: 신청 → 후기 → 고르기 → 결과 확인)
-    assert client.post("/api/trials/agent/checks/claim", headers=AUTH).json().get("check") is None
     assert client.post("/api/reviews/agent/claim", headers=AUTH).json()["review"]["id"] == coupang
     assert get(musinsa).status == "approved"  # 무신사 후기 등록은 2단계: 기다린다
 

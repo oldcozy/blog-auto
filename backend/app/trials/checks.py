@@ -8,7 +8,7 @@
 applied일 때만 상태를 바꾼다(사용자가 이미 바꾼 상태는 그대로). 맞춘 체험단에는 확인 시각과 본 문구를 남긴다.
 
 계정별(docs/tasks/accounts.md): 계정마다 끝나지 않은 확인 작업은 하나. claim 응답의 aside_profile은 작업 주인의 프로필이고,
-주인에게 프로필이 없으면 실행하지 않고 실패로 닫는다. 연결기(Aside 한 대)는 신청·고르기 작업을 먼저, 확인 작업은 그다음에 맡는다.
+주인에게 프로필이 없으면 실행하지 않고 실패로 닫는다. 연결기(체험단 줄마다 하나, docs/tasks/aside-lanes.md)는 신청·고르기 작업을 먼저, 확인 작업은 그다음에 맡는다.
 
 하루 한 번 자동: 연결기가 확인 작업을 받으러 올 때(claim) 계정마다 조건을 보고 daily 작업을 만든다(ensure_daily).
 
@@ -43,7 +43,6 @@ router = APIRouter(prefix="/api/trials/checks", tags=["trial-checks"])
 agent_router = APIRouter(prefix="/api/trials/agent/checks", tags=["trial-agent"])
 
 ACTIVE = ("queued", "running")
-REVIEW_PLATFORMS = ("coupang",)  # app/review_agent.py PLATFORMS와 같게(순환 import 없이)
 RESULTS = ("selected", "not_selected", "pending", "unknown")
 RESULT_LABELS = {"selected": "당첨", "not_selected": "미당첨", "pending": "발표 전", "unknown": "확인 못 함"}
 MAX_TRIALS = 200  # claim 때 넘기는 신청함 체험단 수 상한(최근 신청 순)
@@ -302,15 +301,12 @@ class FailInput(OwnedInput):
 
 
 def _busy(session: Session) -> bool:
-    """Aside 한 대: 다른 작업이 실행 중이거나, 먼저 할 신청·고르기 작업이 기다리면 확인 작업을 주지 않는다."""
+    """줄마다 하나(docs/tasks/aside-lanes.md): 체험단 줄의 다른 작업이 실행 중이거나, 먼저 할 신청·고르기 작업이
+    기다리면 확인 작업을 주지 않는다. 후기 줄(후기 등록·가져오기)은 따로 돌므로 보지 않는다."""
     return bool(session.scalar(select(
         exists().where(models.TrialCheck.status == "running")
         | exists().where(models.TrialPick.status.in_(ACTIVE))
         | exists().where(models.TrialExecution.status.in_((*IN_AGENT, "queued")))
-        # 상품 후기 등록이 실행 중이거나 등록 대기(연결기가 맡을 수 있는 쇼핑몰)면 그것 먼저
-        | exists().where(models.ProductReview.status == "posting")
-        | exists().where(models.ReviewSync.status.in_(ACTIVE))
-        | exists().where(models.ProductReview.status == "approved", models.ProductReview.platform.in_(REVIEW_PLATFORMS))
     )))
 
 

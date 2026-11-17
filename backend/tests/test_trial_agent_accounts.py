@@ -23,7 +23,7 @@ def _set_local_profile(value):
 def _serve_once(api, tmp_path, monkeypatch, aside):
     monkeypatch.setattr(bridge.time, "sleep", lambda _: (_ for _ in ()).throw(KeyboardInterrupt()))
     with pytest.raises(KeyboardInterrupt):
-        bridge.serve(api, SimpleNamespace(aside=aside, pick_timeout="15m"), tmp_path)
+        bridge.serve(api, SimpleNamespace(lane="trials", aside=aside, pick_timeout="15m"), tmp_path)
 
 
 def _aside_file(tmp_path):

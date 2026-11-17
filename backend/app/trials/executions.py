@@ -1,7 +1,7 @@
 """신청 계획과 PC 연결기(scripts/trial_agent.py, Aside CLI) 사이의 큐. 대상 사이트의 세션이나 API를 사용하지 않는다.
 
-계정별(docs/tasks/accounts.md): 계정마다 끝나지 않은 묶음은 하나((owner_id, active_slot) 유일). 연결기(Aside 한 대)는
-한 번에 한 묶음만 실행하고, 대기 묶음은 먼저 만든 것부터 맡는다. claim 응답에 작업 주인의 Aside 프로필(aside_profile)을 넣고,
+계정별(docs/tasks/accounts.md): 계정마다 끝나지 않은 묶음은 하나((owner_id, active_slot) 유일). 연결기는 체험단 줄(trials)마다
+하나만 실행하고(docs/tasks/aside-lanes.md), 대기 묶음은 먼저 만든 것부터 맡는다. claim 응답에 작업 주인의 Aside 프로필(aside_profile)을 넣고,
 주인에게 프로필이 없으면 그 묶음은 실행하지 않고 닫는다(다른 사람 무신사 계정으로 신청되는 사고 방지).
 """
 
@@ -393,12 +393,11 @@ def claim(session: Session = Depends(get_session)):
     expire_stale_checks(session)
     if not online(session):
         raise HTTPException(409, "새 PC 실행기의 연결을 먼저 확인해 주세요")
-    # Aside 한 대: 이미 맡아 실행 중인 묶음이 있으면 주지 않는다. 대기 묶음은 먼저 만든 것부터
+    # 줄마다 하나(docs/tasks/aside-lanes.md): 체험단 줄에서 이미 맡아 실행 중인 묶음이 있으면 주지 않는다.
+    # 대기 묶음은 먼저 만든 것부터. 결과 확인 작업이 체험단 줄을 쓰는 중이어도 기다린다(trial_checks).
+    # 후기 줄(후기 등록·가져오기)은 따로 돌므로 보지 않는다.
     other = aliased(models.TrialExecution)
-    # 결과 확인 작업이 Aside를 쓰는 중이어도 기다린다(trial_checks)
-    busy = (exists().where(other.status.in_(IN_AGENT)) | exists().where(models.TrialCheck.status == "running")
-            | exists().where(models.ProductReview.status == "posting")  # 상품 후기 등록·가져오기(app/review_agent.py)
-            | exists().where(models.ReviewSync.status == "running"))
+    busy = exists().where(other.status.in_(IN_AGENT)) | exists().where(models.TrialCheck.status == "running")
     while True:
         if session.scalar(select(busy)):
             return {"execution": None}
