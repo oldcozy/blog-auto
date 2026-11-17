@@ -5,7 +5,7 @@
 
 import importlib.util
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
@@ -670,15 +670,30 @@ def test_peer_targets_skip_missing(client):
         assert review_agent.peer_targets(session, me(), "coupang") == []
 
 
-def kst_today_at(hour):
-    today = datetime.now(timezone.utc).astimezone(review_agent.KST).date()
-    return datetime(today.year, today.month, today.day, hour, tzinfo=review_agent.KST).astimezone(timezone.utc)
+def real_kst_today():
+    return datetime.now(timezone.utc).astimezone(review_agent.KST).date()
 
 
-def add_old_sync(owner_id=None, days=1, platform="coupang"):
+def kst_at(day, hour):
+    return datetime(day.year, day.month, day.day, hour, tzinfo=review_agent.KST).astimezone(timezone.utc)
+
+
+# 가짜 시계 날짜: 실제 오늘과 겹치는 날, 실제 오늘 바로 전·다음 날, 다른 연도(기록 시각이 실제 시각이면 어긋나는 경우들)
+@pytest.fixture(params=["today", "yesterday", "tomorrow", "other-year"])
+def fake_day(request):
+    today = real_kst_today()
+    return {"today": today, "yesterday": today - timedelta(days=1), "tomorrow": today + timedelta(days=1),
+            "other-year": date(today.year + 5, 3, 5)}[request.param]
+
+
+def set_clock(monkeypatch, day, hour):
+    monkeypatch.setattr(review_agent, "now", lambda: kst_at(day, hour))
+
+
+def add_old_sync(day, owner_id=None, days=1, platform="coupang"):
     with SessionLocal() as session:
         session.add(models.ReviewSync(owner_id=owner_id or me(), platform=platform, status="done",
-                                      created_at=datetime.now(timezone.utc) - timedelta(days=days)))
+                                      created_at=kst_at(day, 12) - timedelta(days=days)))
         session.commit()
 
 
@@ -687,36 +702,53 @@ def syncs():
         return [(s.trigger, s.status) for s in session.query(models.ReviewSync).order_by(models.ReviewSync.id)]
 
 
-def test_daily_sync_after_9_once_a_day(client, monkeypatch):
-    add_old_sync()
-    monkeypatch.setattr(review_agent, "now", lambda: kst_today_at(8))
+def test_daily_sync_after_9_once_a_day(client, monkeypatch, fake_day):
+    add_old_sync(fake_day)
+    set_clock(monkeypatch, fake_day, 8)
     assert client.post("/api/reviews/agent/syncs/claim", headers=AUTH).json() == {"sync": None}  # 9시 전
     assert syncs() == [("manual", "done")]
     nxt = client.get("/api/reviews/syncs/current").json()
-    assert nxt["next_daily_at"] == kst_today_at(9).isoformat() and nxt["sync"]["trigger"] == "manual"
-    monkeypatch.setattr(review_agent, "now", lambda: kst_today_at(10))
+    assert nxt["next_daily_at"] == kst_at(fake_day, 9).isoformat() and nxt["sync"]["trigger"] == "manual"
+    set_clock(monkeypatch, fake_day, 10)
     claimed = client.post("/api/reviews/agent/syncs/claim", headers=AUTH).json()
     assert claimed["sync"] is not None and syncs()[-1] == ("daily", "running")
     current = client.get("/api/reviews/syncs/current").json()
     assert current["sync"]["trigger"] == "daily"
-    assert current["next_daily_at"] == (kst_today_at(9) + timedelta(days=1)).isoformat()
+    assert current["next_daily_at"] == kst_at(fake_day + timedelta(days=1), 9).isoformat()
     client.post(f"/api/reviews/agent/syncs/{claimed['sync']['id']}/fail", headers=AUTH,
                 json={"claim_token": claimed["claim_token"], "message": "막힘"})
     assert client.post("/api/reviews/agent/syncs/claim", headers=AUTH).json() == {"sync": None}  # 실패해도 그날은 한 번
     assert [t for t, _ in syncs()] == ["manual", "daily"]
+    # 다음 날(한국 날짜) 9시 이후 다시 하나. 기록 시각이 실제 시각이면 실제 오늘과 겹치는 날에 '오늘 이미 돎'이 된다
+    set_clock(monkeypatch, fake_day + timedelta(days=1), 10)
+    again = client.post("/api/reviews/agent/syncs/claim", headers=AUTH).json()
+    assert again["sync"] is not None and [t for t, _ in syncs()] == ["manual", "daily", "daily"]
+    with SessionLocal() as session:
+        stamps = [s.created_at for s in session.query(models.ReviewSync).order_by(models.ReviewSync.id)][1:]
+    assert [review_agent._utc(s) for s in stamps] == [kst_at(fake_day, 10), kst_at(fake_day + timedelta(days=1), 10)]
 
 
-def test_daily_sync_waits_for_posting_review(client, monkeypatch):
-    add_old_sync()
+def test_manual_sync_counts_for_fake_day(client, monkeypatch, fake_day):
+    add_old_sync(fake_day)
+    set_clock(monkeypatch, fake_day, 10)
+    sync = start_sync(client)  # 오늘 수동 가져오기(가짜 시계 시각으로 기록)
+    client.post(f"/api/reviews/syncs/{sync['id']}/cancel")
+    assert review_agent_ensure() == 0
+    set_clock(monkeypatch, fake_day + timedelta(days=1), 10)
+    assert review_agent_ensure() == 1
+
+
+def test_daily_sync_waits_for_posting_review(client, monkeypatch, fake_day):
+    add_old_sync(fake_day)
     add_review()
-    monkeypatch.setattr(review_agent, "now", lambda: kst_today_at(10))
+    set_clock(monkeypatch, fake_day, 10)
     assert client.post("/api/reviews/agent/syncs/claim", headers=AUTH).json() == {"sync": None}  # 등록 대기 후기 먼저
     assert syncs()[-1] == ("daily", "queued")
     assert client.post("/api/reviews/agent/claim", headers=AUTH).json()["review"] is not None
 
 
-def test_daily_sync_skips_when_not_eligible(client, monkeypatch):
-    monkeypatch.setattr(review_agent, "now", lambda: kst_today_at(10))
+def test_daily_sync_skips_when_not_eligible(client, monkeypatch, fake_day):
+    set_clock(monkeypatch, fake_day, 10)
     assert review_agent_ensure() == 0 and syncs() == []  # 쿠팡 가져오기를 한 번도 안 한 계정
     start_sync(client)  # 오늘 수동 가져오기를 이미 함(대기 중)
     with SessionLocal() as session:
@@ -724,7 +756,7 @@ def test_daily_sync_skips_when_not_eligible(client, monkeypatch):
         session.commit()
     assert review_agent_ensure() == 0
     with SessionLocal() as session:
-        session.execute(update(models.ReviewSync).values(created_at=datetime.now(timezone.utc) - timedelta(days=1)))
+        session.execute(update(models.ReviewSync).values(created_at=kst_at(fake_day, 10) - timedelta(days=1)))
         session.commit()
     assert client.put("/api/reviews/settings", json={"auto_sync": False}).json()["auto_sync"] is False
     assert review_agent_ensure() == 0  # 자동 가져오기 꺼짐

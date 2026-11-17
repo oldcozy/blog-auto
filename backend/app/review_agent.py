@@ -393,8 +393,9 @@ def ensure_daily_sync(session: Session) -> int:
             continue
         if _synced_today(session, user.id, current):
             continue
+        # 기록 시각도 판단과 같은 now()로(모델 기본값은 실제 시각이라 가짜 시계·시각 차이로 '오늘 이미 돎'이 어긋난다)
         session.add(models.ReviewSync(owner_id=user.id, platform="coupang", trigger="daily", status="queued",
-                                      active_slot=1, message=DAILY_SYNC_MESSAGE))
+                                      active_slot=1, message=DAILY_SYNC_MESSAGE, created_at=current, updated_at=current))
         try:
             session.commit()
         except IntegrityError:  # 사용자가 같은 때 [쿠팡에서 가져오기]를 눌렀다
@@ -419,8 +420,9 @@ def start_sync(data: SyncStartInput | None = None, session: Session = Depends(ge
         models.ReviewSync.owner_id == user.id, models.ReviewSync.active_slot == 1)).first()
     if active is not None:
         raise HTTPException(409, "이미 가져오는 중이에요")
+    started = now()  # 하루 한 번 판단(_synced_today)과 같은 시계로 기록
     sync = models.ReviewSync(owner_id=user.id, platform=(data or SyncStartInput()).platform, status="queued",
-                             active_slot=1, message="PC 실행기가 맡기를 기다려요")
+                             active_slot=1, message="PC 실행기가 맡기를 기다려요", created_at=started, updated_at=started)
     session.add(sync)
     try:
         session.commit()
