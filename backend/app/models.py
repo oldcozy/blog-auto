@@ -549,9 +549,9 @@ class TrialAgentConnection(Base):
 # ---------------------------------------------------------------- 상품 후기(쿠팡·무신사, docs/tasks/product-reviews.md)
 
 REVIEW_PLATFORMS = ("coupang", "musinsa")
-# 후기 상태: 작성(draft) → 첨삭 중(polishing) → 확인 대기(polished) → 등록 대기(approved) → 등록 중(posting)
+# 후기 상태: 작성할 상품(todo: 쇼핑몰에서 가져온 리뷰 작성 가능 상품, 아직 초안 없음) → 작성(draft) → 첨삭 중(polishing) → 확인 대기(polished) → 등록 대기(approved) → 등록 중(posting)
 # → 등록 완료(posted) / 첨삭 실패·등록 실패(failed) / 확인 필요(needs_review: 등록됐는지 모름, 다시 누르지 않음)
-REVIEW_STATUSES = ("draft", "polishing", "polished", "approved", "posting", "posted", "failed", "needs_review")
+REVIEW_STATUSES = ("todo", "draft", "polishing", "polished", "approved", "posting", "posted", "failed", "needs_review")
 
 
 class ProductReview(Base):
@@ -561,6 +561,8 @@ class ProductReview(Base):
     """
 
     __tablename__ = "product_reviews"
+    # 쇼핑몰에서 가져온 상품은 (owner_id, platform, source_key)로 한 번만(직접 만든 후기는 source_key가 비어 있음)
+    __table_args__ = (UniqueConstraint("owner_id", "platform", "source_key", name="uq_product_reviews_owner_source"),)
     id: Mapped[int] = mapped_column(primary_key=True)
     owner_id: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", name="fk_product_reviews_owner_id"), nullable=True, index=True
@@ -571,6 +573,11 @@ class ProductReview(Base):
         ForeignKey("trials.id", name="fk_product_reviews_trial_id", ondelete="SET NULL"), nullable=True
     )
     product_url: Mapped[str] = mapped_column(String(1000), default="", server_default="")
+    # 쇼핑몰 가져오기(2026-11-17, DB 0026): 쇼핑몰 안의 고유값(쿠팡은 completedOrderVendorItemId), 리뷰 작성 화면 주소, 상품 이미지 주소
+    source_key: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    review_url: Mapped[str] = mapped_column(String(1000), default="", server_default="")
+    image_url: Mapped[str] = mapped_column(String(1000), default="", server_default="")
+    delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     product_name: Mapped[str] = mapped_column(String(300), default="", server_default="")
     option_text: Mapped[str] = mapped_column(String(300), default="", server_default="")
     purchased_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -615,6 +622,33 @@ class ProductReviewPhoto(Base):
     review: Mapped[ProductReview] = relationship(back_populates="photos")
 
 
+class ReviewSync(Base):
+    """쇼핑몰 '리뷰 쓸 수 있는 상품' 가져오기 작업 하나. Aside가 목록을 읽기만 하고, 서버가 새 상품만 todo 후기로 만든다.
+
+    (owner_id, active_slot=1) 유일 제약으로 계정마다 끝나지 않은 작업은 하나. status: queued → running → done/failed/cancelled.
+    """
+
+    __tablename__ = "review_syncs"
+    __table_args__ = (UniqueConstraint("owner_id", "active_slot", name="uq_review_syncs_owner_slot"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    owner_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", name="fk_review_syncs_owner_id"), nullable=True, index=True
+    )
+    platform: Mapped[str] = mapped_column(String(20), default="coupang", server_default="coupang")
+    status: Mapped[str] = mapped_column(String(16), default="queued", server_default="queued")
+    active_slot: Mapped[int | None] = mapped_column(nullable=True)
+    message: Mapped[str] = mapped_column(Text, default="", server_default="")
+    found: Mapped[int] = mapped_column(default=0, server_default="0")  # 목록에서 읽은 상품 수
+    added: Mapped[int] = mapped_column(default=0, server_default="0")  # 새로 만든 todo 후기 수
+    aside_session: Mapped[str] = mapped_column(String(80), default="", server_default="")
+    # claim 후 실행기 인증값. API 응답이나 로그에 포함하지 않는다.
+    claim_token: Mapped[str] = mapped_column(String(64), default="", server_default="")
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+
 class ReviewSettings(Base):
     """계정마다 한 줄: 후기에 넣을 내 체형 정보(선택). 무신사 후기 등 사이즈 문항에 쓴다."""
 
@@ -631,5 +665,5 @@ class ReviewSettings(Base):
 
 OWNED_MODELS = (
     Post, StyleSample, ReferenceStyle, Collection, InstaBrand, Trial, TrialSettings, TrialPick, TrialExecution,
-    TrialCheck, TrialSeen, ProductReview, ReviewSettings,
+    TrialCheck, TrialSeen, ProductReview, ReviewSettings, ReviewSync,
 )

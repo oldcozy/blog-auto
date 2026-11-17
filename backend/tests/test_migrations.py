@@ -1,5 +1,6 @@
 """init_db(alembic upgrade head): 새 DB, Alembic 도입 전 create_all로 만든 DB, 동시 실행."""
 
+import pytest
 import threading
 from pathlib import Path
 
@@ -638,6 +639,35 @@ def test_product_reviews_migration_upgrades_and_downgrades(tmp_path: Path):
         command.downgrade(config, "0024")
     tables = set(inspect(engine).get_table_names())
     assert not {"product_reviews", "product_review_photos", "review_settings"} & tables and "trials" in tables
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.upgrade(config, "head")
+    engine.dispose()
+
+
+def test_review_sync_migration_upgrades_and_downgrades(tmp_path: Path):
+    """0026: 후기 가져오기 칸(source_key 등)과 review_syncs. 같은 상품은 계정마다 한 번, 직접 만든 후기(키 없음)는 여러 개."""
+    engine = create_engine(f"sqlite:///{tmp_path / 'sync.db'}")
+    config = Config(str(ALEMBIC_INI))
+    config.attributes["from_app"] = True
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.upgrade(config, "0026")
+        conn.execute(text("INSERT INTO users (id, username, display_name, password_hash, is_admin, disabled, created_at, updated_at) "
+                          "VALUES (1, 'a', 'A', '', 1, 0, '2026-11-17', '2026-11-17')"))
+        for i, key in enumerate(("A1", None, None), start=1):
+            conn.execute(text("INSERT INTO product_reviews (id, owner_id, platform, source_key, created_at, updated_at) "
+                              "VALUES (:i, 1, 'coupang', :k, '2026-11-17', '2026-11-17')"), {"i": i, "k": key})
+    with pytest.raises(Exception):
+        with engine.begin() as conn:
+            conn.execute(text("INSERT INTO product_reviews (id, owner_id, platform, source_key, created_at, updated_at) "
+                              "VALUES (9, 1, 'coupang', 'A1', '2026-11-17', '2026-11-17')"))
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.downgrade(config, "0025")
+    insp = inspect(engine)
+    assert "review_syncs" not in insp.get_table_names()
+    assert "source_key" not in {c["name"] for c in insp.get_columns("product_reviews")}
     with engine.begin() as conn:
         config.attributes["connection"] = conn
         command.upgrade(config, "head")
