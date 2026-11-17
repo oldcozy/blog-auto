@@ -1,0 +1,132 @@
+"""홈 '한눈에 보기' 체험단 요약(GET /api/home/trials, docs/tasks/home.md): 내 것만, 숫자·할 일 규칙, 빈 상태."""
+
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import delete
+
+from app import models, users
+from app.db import SessionLocal, init_db
+from app.main import app
+from app.trials import daily
+from app.trials.routes import home_router
+from app.trials.schemas import KST
+
+TABLES = (models.TrialSeen, models.TrialCheck, models.TrialExecution, models.TrialAgentConnection, models.Trial,
+          models.TrialPick, models.TrialSettings)
+OTHER = "home_other"
+
+# main.py가 아직 home_router를 붙이지 않았으면 시험용으로 붙인다(메인이 붙이면 그대로 쓴다)
+if not any(getattr(r, "path", "") == "/api/home/trials" for r in app.routes):
+    app.include_router(home_router)
+
+
+def wipe():
+    with SessionLocal() as session:
+        for model in TABLES:
+            session.execute(delete(model))
+        session.execute(delete(models.User).where(models.User.username == OTHER))
+        session.commit()
+
+
+@pytest.fixture
+def client():
+    init_db()
+    wipe()
+    with TestClient(app) as client:
+        yield client
+    wipe()
+
+
+def me() -> int:
+    with SessionLocal() as session:
+        return users.local_user(session).id
+
+
+def other() -> int:
+    with SessionLocal() as session:
+        user = models.User(username=OTHER, display_name="다른 사람", aside_profile="other")
+        session.add(user)
+        session.commit()
+        return user.id
+
+
+def add(event, status, owner=None, **values):
+    with SessionLocal() as session:
+        trial = models.Trial(owner_id=owner or me(), source="musinsa", source_key=str(event),
+                             url=f"https://www.musinsa.com/preuser/events/{event}", title=values.pop("title", f"상품 {event}"),
+                             status=status, **values)
+        session.add(trial)
+        session.commit()
+        return trial.id
+
+
+def stats(body):
+    return {s["key"]: s["value"] for s in body["stats"]}
+
+
+def test_empty_state(client):
+    body = client.get("/api/home/trials").json()
+    assert [s["key"] for s in body["stats"]] == ["new_today", "candidates", "applied", "selected"]
+    assert stats(body) == {"new_today": None, "candidates": 0, "applied": 0, "selected": 0}
+    assert {s["key"]: s["href"] for s in body["stats"]}["applied"] == "/trials?tab=applied"
+    assert body["todos"] == [] and body["updated_at"]
+
+
+def test_counts_and_todos_are_mine_only(client):
+    now = datetime.now(timezone.utc)
+    for n, status in enumerate(("new", "planned", "applied", "selected", "skipped"), 1):
+        add(n, status)
+    soon = add(10, "received", title="블랙 니트", received_at=now - timedelta(days=8))  # 마감 2일 남음
+    add(11, "received", received_at=now - timedelta(days=1))  # 9일 남음: 할 일 아님
+    over = add(12, "received", title="지난 후기", received_at=now - timedelta(days=12))  # 지남
+    add(13, "applied", announce_at=now - timedelta(days=1))
+    add(14, "applied", announce_at=now + timedelta(days=3))  # 발표 전
+    who = other()
+    for n in range(20, 25):
+        add(n, "new", owner=who)
+    add(30, "applied", owner=who, announce_at=now - timedelta(days=1))
+    add(31, "received", owner=who, received_at=now - timedelta(days=9))
+    with SessionLocal() as session:  # 다른 사람의 로그인 풀림은 내 할 일이 아니다
+        session.add(models.TrialCheck(owner_id=who, status="failed", trigger="manual", message="응모 내역을 읽지 못함(로그인·인증 확인 필요)",
+                                      finished_at=now))
+        session.commit()
+
+    body = client.get("/api/home/trials").json()
+    assert stats(body) == {"new_today": None, "candidates": 2, "applied": 3, "selected": 1}
+    todos = body["todos"]
+    assert [t["key"] for t in todos] == [f"trial-review-{over}", f"trial-review-{soon}", "trials-announced"]
+    first = todos[0]
+    assert first["due_days"] == -2 and first["priority"] == 0 and "지났어요" in first["detail"]
+    assert todos[1] == {**todos[1], "due_days": 2, "priority": 2, "href": f"/new?trial={soon}", "action": "글 쓰기"}
+    assert todos[2]["title"] == "발표 난 신청 1개 결과 확인" and todos[2]["priority"] == 12 and todos[2]["href"] == "/trials?tab=applied"
+
+
+def test_login_lost_todo_and_new_today(client):
+    now = datetime.now(timezone.utc)
+    with SessionLocal() as session:
+        session.add(models.TrialCheck(owner_id=me(), status="failed", trigger="daily",
+                                      message="확인하지 못했어요: 응모 내역을 읽지 못함(로그인·인증 확인 필요)",
+                                      finished_at=now, updated_at=now))
+        session.commit()
+    todos = client.get("/api/home/trials").json()["todos"]
+    assert todos[0]["key"] == "trials-login" and todos[0]["priority"] == 5 and todos[0]["href"] == "/trials"
+
+    # 그 뒤 고르기가 잘 끝나면 로그인이 돌아온 것이다. 그 고르기가 본 번호를 기록했으면 '오늘 새로'가 숫자
+    with SessionLocal() as session:
+        pick = models.TrialPick(owner_id=me(), prompt="니트", max_count=150, status="done", trigger="manual",
+                                result={"added": 1, "new": 2, "seen_recorded": True}, message="후보 1개",
+                                created_at=now + timedelta(seconds=1), updated_at=now + timedelta(minutes=1))
+        session.add(pick)
+        for key in ("1", "2"):
+            session.add(models.TrialSeen(owner_id=me(), source="musinsa", source_key=key, first_seen_at=now - timedelta(days=2),
+                                         last_seen_at=now))
+        session.add(models.TrialSeen(owner_id=me(), source="musinsa", source_key="3", first_seen_at=now, last_seen_at=now))
+        session.commit()
+    body = client.get("/api/home/trials").json()
+    assert not any(t["key"] == "trials-login" for t in body["todos"])
+    # 기록 시작은 이틀 전이라 오늘은 baseline이 아니고, 오늘 처음 본 번호 1개
+    today = daily.kst_day(now)
+    assert today == now.astimezone(KST).date()
+    assert stats(body)["new_today"] == 1
