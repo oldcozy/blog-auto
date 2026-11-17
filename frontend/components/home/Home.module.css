@@ -1,6 +1,6 @@
 /* 홈 한눈에 보기(메인 담당). 색·버튼·카드 바탕은 globals.css 공용 토큰과 클래스를 쓴다. */
 .hello {
-  margin: 4px 0 18px;
+  margin: 14px 0 30px;
 }
 
 .hello h1 {
@@ -11,19 +11,19 @@
 }
 
 .date {
-  margin: 4px 0 0;
+  margin: 10px 0 0;
   color: var(--muted);
   font-size: 14px;
 }
 
 .sectionTitle {
-  margin: 0 0 10px;
+  margin: 0 0 6px;
   font-size: 15px;
   font-weight: 700;
 }
 
 .todos {
-  margin: 0 0 22px;
+  margin: 0;
   padding: 0;
   list-style: none;
 }
@@ -32,7 +32,7 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 12px 0;
+  padding: 16px 0;
   border-bottom: 1px solid var(--border);
 }
 
@@ -54,7 +54,7 @@
 }
 
 .todoDetail {
-  margin: 2px 0 0;
+  margin: 4px 0 0;
   color: var(--muted);
   font-size: 13px;
 }
@@ -82,14 +82,15 @@
 }
 
 .allClear {
-  margin: 0 0 22px;
+  margin: 4px 0 8px;
   color: var(--muted);
 }
 
 .grid {
   display: grid;
   grid-template-columns: 1fr;
-  gap: 12px;
+  gap: 18px;
+  margin-top: 26px;
 }
 
 @media (min-width: 760px) {
@@ -108,7 +109,7 @@
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  margin-bottom: 12px;
+  margin-bottom: 16px;
 }
 
 .areaHead h2 {
@@ -125,8 +126,8 @@
 .stats {
   display: grid;
   grid-template-columns: repeat(2, 1fr);
-  gap: 10px 12px;
-  margin: 0 0 14px;
+  gap: 16px 12px;
+  margin: 0 0 20px;
   padding: 0;
   list-style: none;
 }
