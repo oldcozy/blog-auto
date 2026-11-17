@@ -112,9 +112,10 @@ select {
 
 .brand {
   flex: none;
-  font-weight: 800;
-  font-size: 19px;
-  letter-spacing: -0.02em;
+  font-family: var(--font-brand), var(--font);
+  font-weight: 700;
+  font-size: 21px;
+  letter-spacing: 0.04em;
   text-decoration: none;
   margin-right: auto;
   padding: 8px 0;
@@ -129,8 +130,9 @@ select {
   border-radius: 8px;
   background: var(--accent);
   color: var(--accent-text);
-  font-size: 18px;
-  font-weight: 800;
+  font-family: var(--font-brand), var(--font);
+  font-size: 17px;
+  font-weight: 700;
   line-height: 1;
 }
 
