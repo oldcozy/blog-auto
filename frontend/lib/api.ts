@@ -890,3 +890,27 @@ export const meApi = {
   update: (changes: { display_name?: string; current_password?: string; new_password?: string }) =>
     request<SessionUser>("/me", json("PATCH", changes)),
 };
+
+// ---------------------------------------------------------------- 홈 한눈에 보기(docs/tasks/home.md, 메인 담당)
+
+export type HomeStat = { key: string; label: string; value: number | null; href: string | null };
+export type HomeTodo = {
+  key: string;
+  title: string;
+  detail: string;
+  href: string;
+  action: string;
+  due_days: number | null;
+  priority: number;
+};
+export type HomeSummary = { stats: HomeStat[]; todos: HomeTodo[]; updated_at: string | null };
+export type HomeArea = "trials" | "blog" | "cards";
+
+export const homeApi = {
+  /** 기능별 요약. 아직 그 기능이 요약을 안 만든 서버면 null(카드에 숫자 없이 버튼만 보임). */
+  summary: (area: HomeArea) =>
+    request<HomeSummary>(`/home/${area}`).catch((e) => {
+      if (isNotFound(e)) return null;
+      throw e;
+    }),
+};

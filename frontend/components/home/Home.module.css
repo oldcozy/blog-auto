@@ -1,0 +1,167 @@
+/* 홈 한눈에 보기(메인 담당). 색·버튼·카드 바탕은 globals.css 공용 토큰과 클래스를 쓴다. */
+.hello {
+  margin: 4px 0 18px;
+}
+
+.hello h1 {
+  margin: 0;
+  font-family: var(--font-brand), var(--font);
+  font-size: 26px;
+  letter-spacing: 0.01em;
+}
+
+.date {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.sectionTitle {
+  margin: 0 0 10px;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.todos {
+  margin: 0 0 22px;
+  padding: 0;
+  list-style: none;
+}
+
+.todo {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.todo:last-child {
+  border-bottom: 0;
+}
+
+.todoMain {
+  flex: 1;
+  min-width: 0;
+}
+
+.todoTitle {
+  margin: 0;
+  font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.todoDetail {
+  margin: 2px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.due {
+  flex: none;
+  min-width: 46px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--canvas);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+  text-align: center;
+}
+
+.dueSoon {
+  background: var(--warn-bg);
+  color: var(--warn-text);
+}
+
+.dueOver {
+  background: var(--danger-wash);
+  color: var(--danger);
+}
+
+.allClear {
+  margin: 0 0 22px;
+  color: var(--muted);
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 12px;
+}
+
+@media (min-width: 760px) {
+  .grid {
+    grid-template-columns: repeat(3, 1fr);
+  }
+}
+
+.area {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+}
+
+.areaHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+
+.areaHead h2 {
+  margin: 0;
+  font-size: 17px;
+}
+
+.areaHead a {
+  color: var(--muted);
+  font-size: 13px;
+  text-decoration: none;
+}
+
+.stats {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 10px 12px;
+  margin: 0 0 14px;
+  padding: 0;
+  list-style: none;
+}
+
+.stat {
+  display: block;
+  color: inherit;
+  text-decoration: none;
+}
+
+.statValue {
+  display: block;
+  font-size: 24px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+}
+
+.statLabel {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.areaAction {
+  margin-top: auto;
+}
+
+.areaAction :global(.btn) {
+  width: 100%;
+  justify-content: center;
+}
+
+.areaError {
+  margin: 0 0 14px;
+  color: var(--muted);
+  font-size: 13px;
+}

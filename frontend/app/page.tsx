@@ -1,0 +1,168 @@
+"use client";
+
+import Link from "next/link";
+import { useEffect, useState } from "react";
+
+import styles from "@/components/home/Home.module.css";
+import { NewLink } from "@/components/NewLink";
+import { homeApi, type HomeArea, type HomeSummary, type HomeTodo } from "@/lib/api";
+import { useSession } from "@/lib/session";
+
+/**
+ * 홈 '한눈에 보기'(2026-11-17, docs/tasks/home.md). 오늘 할 일 + 기능별 요약 카드 3개.
+ * 숫자·할 일은 기능마다 GET /api/home/<기능>이 주고, 모양은 여기 한 곳에서 그린다.
+ * 예전 주소 /?pick=1(글 고르기)은 새 카드뉴스 화면으로 보낸다.
+ */
+
+type AreaState = { data: HomeSummary | null; error: boolean; loaded: boolean };
+
+const AREAS: { id: HomeArea; title: string; href: string; action: React.ReactNode }[] = [
+  {
+    id: "trials",
+    title: "체험단",
+    href: "/trials",
+    action: (
+      <Link href="/trials" className="btn">
+        후보 보기
+      </Link>
+    ),
+  },
+  { id: "blog", title: "블로그", href: "/blog", action: <NewLink href="/new" label="새 글" /> },
+  {
+    id: "cards",
+    title: "카드뉴스",
+    href: "/collections",
+    action: <NewLink href="/collections/new" label="새 카드뉴스" />,
+  },
+];
+
+const MAX_TODOS = 6;
+const EMPTY: AreaState = { data: null, error: false, loaded: false };
+
+function todayLabel() {
+  return new Intl.DateTimeFormat("ko-KR", { month: "long", day: "numeric", weekday: "short", timeZone: "Asia/Seoul" }).format(
+    new Date(),
+  );
+}
+
+function dueLabel(days: number | null) {
+  if (days === null) return null;
+  if (days < 0) return { text: `${-days}일 지남`, tone: styles.dueOver };
+  if (days === 0) return { text: "오늘", tone: styles.dueOver };
+  return { text: `D-${days}`, tone: days <= 3 ? styles.dueSoon : "" };
+}
+
+/** 세 기능의 할 일을 합쳐 급한 순서로: priority → 마감 남은 날(없으면 뒤). */
+function mergeTodos(states: Record<HomeArea, AreaState>): HomeTodo[] {
+  const all = AREAS.flatMap((a) => states[a.id].data?.todos ?? []);
+  return all
+    .sort((x, y) => x.priority - y.priority || (x.due_days ?? 999) - (y.due_days ?? 999))
+    .slice(0, MAX_TODOS);
+}
+
+export default function HomePage() {
+  const session = useSession();
+  const [states, setStates] = useState<Record<HomeArea, AreaState>>({ trials: EMPTY, blog: EMPTY, cards: EMPTY });
+
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get("pick") === "1") {
+      window.location.replace("/collections/new");
+      return;
+    }
+    let cancelled = false;
+    for (const area of AREAS) {
+      homeApi.summary(area.id).then(
+        (data) => !cancelled && setStates((cur) => ({ ...cur, [area.id]: { data, error: false, loaded: true } })),
+        () => !cancelled && setStates((cur) => ({ ...cur, [area.id]: { data: null, error: true, loaded: true } })),
+      );
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const name = session?.authenticated ? session.user?.display_name : null;
+  const loaded = AREAS.every((a) => states[a.id].loaded);
+  const todos = mergeTodos(states);
+
+  return (
+    <main>
+      <div className={styles.hello}>
+        <h1>{name ? `${name}님, 오늘의 써봄` : "오늘의 써봄"}</h1>
+        <p className={styles.date}>{todayLabel()}</p>
+      </div>
+
+      <section className="card" aria-labelledby="todo-heading">
+        <h2 id="todo-heading" className={styles.sectionTitle}>
+          오늘 할 일
+        </h2>
+        {!loaded && todos.length === 0 ? (
+          <p className="muted">불러오는 중…</p>
+        ) : todos.length === 0 ? (
+          <p className={styles.allClear}>지금 급한 일은 없어요. 새 체험단 후보나 글을 둘러보세요.</p>
+        ) : (
+          <ul className={styles.todos}>
+            {todos.map((todo) => {
+              const due = dueLabel(todo.due_days);
+              return (
+                <li key={todo.key} className={styles.todo}>
+                  {due && <span className={`${styles.due} ${due.tone}`}>{due.text}</span>}
+                  <div className={styles.todoMain}>
+                    <p className={styles.todoTitle}>{todo.title}</p>
+                    {todo.detail && <p className={styles.todoDetail}>{todo.detail}</p>}
+                  </div>
+                  <Link href={todo.href} className="btn small">
+                    {todo.action}
+                  </Link>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
+
+      <div className={styles.grid}>
+        {AREAS.map((area) => {
+          const state = states[area.id];
+          const stats = state.data?.stats ?? [];
+          return (
+            <section key={area.id} className={`card ${styles.area}`} aria-labelledby={`area-${area.id}`}>
+              <div className={styles.areaHead}>
+                <h2 id={`area-${area.id}`}>{area.title}</h2>
+                <Link href={area.href}>전체 보기 ›</Link>
+              </div>
+              {state.error ? (
+                <p className={styles.areaError}>요약을 불러오지 못했어요.</p>
+              ) : stats.length > 0 ? (
+                <ul className={styles.stats}>
+                  {stats.map((stat) => {
+                    const body = (
+                      <>
+                        <span className={styles.statValue}>{stat.value ?? "–"}</span>
+                        <span className={styles.statLabel}>{stat.label}</span>
+                      </>
+                    );
+                    return (
+                      <li key={stat.key}>
+                        {stat.href ? (
+                          <Link href={stat.href} className={styles.stat}>
+                            {body}
+                          </Link>
+                        ) : (
+                          <span className={styles.stat}>{body}</span>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              ) : (
+                <p className={styles.areaError}>{state.loaded ? "아직 요약이 없어요." : "불러오는 중…"}</p>
+              )}
+              <div className={styles.areaAction}>{area.action}</div>
+            </section>
+          );
+        })}
+      </div>
+    </main>
+  );
+}
