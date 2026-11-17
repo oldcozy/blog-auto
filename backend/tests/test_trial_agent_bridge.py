@@ -670,3 +670,21 @@ def test_pick_result_lost_response_is_resent(server, monkeypatch):
     assert [p.rsplit("/", 1)[-1] for p, _ in api.calls].count("result") == 2
     current = server.get("/api/trials/picks/current").json()["pick"]
     assert current["status"] == "done" and current["result"]["added"] == 2
+
+
+def test_all_aside_prompts_forbid_shell_and_local_access():
+    """Aside가 샌드박스 명령으로 localhost에 접속하려다 관리자 권한 질문을 띄우지 않게: 네 지시문 모두 화면 조작만 허용."""
+    item = {"trial_id": 1, "title": "셔츠", "option": "M", "url": "https://www.musinsa.com/preuser/events/1"}
+    prompts = {
+        "apply": (bridge.item_prompt(item, {"apply_consent": True, "delivery_request": "문 앞에 놔주세요"}), '"blocked"'),
+        "preflight": (bridge.preflight_prompt("https://www.musinsa.com/preuser/main"), "지금까지 본 화면으로 답하세요"),
+        "pick": (bridge.pick_prompt({"id": 1, "prompt": "니트", "max_count": 5, "exclude_event_ids": []}),
+                 "지금까지 읽은 것으로 답하세요"),
+        "check": (bridge.check_prompt({"id": 1, "trials": []}), '"blocked"'),
+    }
+    for name, (text, fallback) in prompts.items():
+        line = next((ln for ln in text.splitlines() if "127.0.0.1" in ln), "")
+        for required in ("터미널·셸 명령", "스크립트·코드 실행", "파일 읽기·쓰기", "localhost", "브라우저 화면의 읽기·스크롤·클릭만",
+                         "권한을 요청하지 말고", fallback):
+            assert required in line, (name, required)
+        assert "{NO_SANDBOX" not in text, name

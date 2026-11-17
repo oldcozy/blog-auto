@@ -159,6 +159,13 @@ PICK_LIST_URL = "https://www.musinsa.com/preuser/main"
 # AI 고르기: 취향 문구에 나온 범주(아우터, 신발, 화장품 등)마다 최소로 찾을 후보 수
 PICK_MIN_PER_CATEGORY = 3
 MAX_PICK_CANDIDATES = 300  # 서버가 한 번에 받는 후보 수 상한
+# 모든 Aside 지시문 공통(2026-11-17): Aside가 샌드박스 명령으로 localhost에 접속하려다 관리자 권한 질문을 띄워 멈추는 일을 막는다.
+# 사용자는 그 권한을 허용하지 않기로 했다. 작업은 브라우저 화면 조작만으로 한다.
+NO_SANDBOX = ("- 터미널·셸 명령, 스크립트·코드 실행, 파일 읽기·쓰기, localhost나 127.0.0.1 등 이 PC 내부 주소 접속을 하지 말고, "
+              "브라우저 화면의 읽기·스크롤·클릭만 사용하세요. 그런 일에 권한 질문(관리자 권한 등)이 필요해지면 권한을 요청하지 말고 ")
+NO_SANDBOX_STOP = NO_SANDBOX + '그 단계는 건너뛰거나 "blocked"로 답하세요.'
+NO_SANDBOX_PICK = NO_SANDBOX + "그 단계는 건너뛰고 지금까지 읽은 것으로 답하세요."
+NO_SANDBOX_PREFLIGHT = NO_SANDBOX + "지금까지 본 화면으로 답하세요."
 MAX_SCANNED_IDS = 1000  # 서버가 한 번에 받는 본 체험단 번호 수 상한(매일 소식)
 RESULT_STATUSES = ("applied", "already", "failed", "skipped", "blocked", "unknown")
 SUPPORTED_URL = re.compile(r"https://www\.musinsa\.com/preuser/events/[0-9]{1,18}")
@@ -312,6 +319,7 @@ def item_prompt(item, policy):
 - 로그인·본인인증·캡차·접근 차단은 우회하거나 입력하지 말고 "blocked"로 답하세요. 비밀번호를 입력하지 마세요.
 - 클릭 결과가 불명확하면 같은 버튼을 다시 누르지 말고 "unknown"으로 답하세요.
 - 답에 주소·연락처·이메일 같은 개인정보를 넣지 마세요.
+{NO_SANDBOX_STOP}
 
 마지막 답은 다른 말 없이 JSON 한 줄만 쓰세요:
 {{"status":"applied|already|failed|skipped|blocked|unknown","option":"실제 고른 옵션","option_reason":"기준·AI 판단으로 고른 이유(카드 옵션 그대로면 빈 문자열)","consents":["체크한 동의"],"penalty":"패널티 정책 한 줄 요약","evidence":"완료 근거 문구","detail":"이유","announce_at":"당첨자 발표일 YYYY-MM-DD(모르면 빈 문자열)"}}
@@ -321,6 +329,7 @@ def item_prompt(item, policy):
 def preflight_prompt(url):
     return f"""무신사 체험단 로그인 상태만 확인하세요. 아래 주소를 열기만 하고 아무것도 누르거나 입력하지 마세요.
 신청·옵션 선택·동의 체크·로그인 시도를 하지 마세요. 로그인 화면이나 본인인증이 나와도 진행하지 마세요.
+{NO_SANDBOX_PREFLIGHT}
 주소: {url}
 마지막 답은 다른 말 없이 JSON 한 줄만 쓰세요: {{"logged_in": true 또는 false, "detail": "판단 근거 한 줄"}}
 """
@@ -400,6 +409,7 @@ def pick_prompt(pick):
 - 신청하지 마세요. 신청·응모 버튼, 옵션 선택, 동의 체크, 배송 요청 선택, 구매·결제·쿠폰·선물하기·구독 버튼을 누르지 마세요.
 - 로그인·본인인증·캡차·접근 차단은 우회하거나 입력하지 마세요. 그런 화면이 나오면 그때까지 고른 것만 답하고 note에 적으세요.
 - 답에 주소·연락처·이메일 같은 개인정보를 넣지 마세요.
+{NO_SANDBOX_PICK}
 
 마지막 답은 다른 말 없이 JSON 한 줄만 쓰세요:
 {{"candidates":[{{"event_id":"50113","title":"상품명","brand":"브랜드","image_url":"대표 이미지 주소(모르면 빈 문자열)","deadline":"신청 마감일 YYYY-MM-DD(모르면 빈 문자열)","reason":"취향과 맞는 이유","option":"사이즈 M, 없으면 L / 블랙","announce_at":"당첨자 발표일 YYYY-MM-DD(모르면 빈 문자열)"}}],"scanned":235,"scanned_ids":["50113","50114"],"note":"훑은 범위나 막힌 점 한 줄"}}
@@ -556,6 +566,7 @@ def check_prompt(check):
 - 어떤 버튼도 누르지 마세요: 신청, 취소, 후기 작성, 배송지·주소 변경, 결제, 구매, 쿠폰, 동의 체크 등. 화면 이동과 읽기만 합니다.
 - 로그인 화면·본인 인증·캡차·접근 차단이 나오면 우회하거나 입력하지 말고 멈춘 뒤 status "blocked"로 답하세요.
 - 답에 주소·연락처·이메일 같은 개인정보를 넣지 마세요.
+{NO_SANDBOX_STOP}
 
 마지막 답은 다른 말 없이 JSON 한 줄만 쓰세요:
 {{"status":"ok|blocked","tab_counts":{{"전체":134,"신청":92,"당첨":0,"종료":42}},"items":[{{"trial_id":12,"event_id":"","history_id":"215367744","tab":"신청|당첨|종료","title":"상품명","option":"XL","applied_date":"2026-11-16","result":"selected|not_selected|pending|unknown","announce_at":"2026-11-24","note":"화면의 상태 문구 그대로 짧게"}}],"note":"읽은 범위나 막힌 점 한 줄"}}
