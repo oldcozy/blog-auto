@@ -2343,6 +2343,8 @@ details[open] > summary::after {
   --accent: #2f5bff;
   --accent-press: #2449e0;
   --accent-text: #ffffff;
+  --accent-wash: #edf1ff;
+  --accent-wash-press: #dfe6ff;
   --danger: #ff3b30;
   --danger-wash: #fff0ef;
   --radius: 16px;
@@ -2365,6 +2367,8 @@ details[open] > summary::after {
     --accent: #5b7cff;
     --accent-press: #4a6bf0;
     --accent-text: #ffffff;
+    --accent-wash: #1c2340;
+    --accent-wash-press: #252e55;
     --danger: #ff6b61;
     --danger-wash: #3a1a18;
   }
@@ -2385,6 +2389,8 @@ details[open] > summary::after {
   --accent: #5b7cff;
   --accent-press: #4a6bf0;
   --accent-text: #ffffff;
+  --accent-wash: #1c2340;
+  --accent-wash-press: #252e55;
   --danger: #ff6b61;
   --danger-wash: #3a1a18;
 }
@@ -2514,9 +2520,15 @@ h3 {
   border-color: var(--accent);
 }
 
+/* soft: 주 버튼 다음으로 권하는 동작. 회색 바탕은 눌린(선택된) 상태처럼 보여서 파란빛 옅은 바탕 + 파란 글자로 */
 .btn.soft {
-  background: var(--green-wash);
-  color: var(--text);
+  border-color: transparent;
+  background: var(--accent-wash);
+  color: var(--accent);
+}
+
+.btn.soft:active:not(:disabled) {
+  background: var(--accent-wash-press);
 }
 
 .btn.danger {
