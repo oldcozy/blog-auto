@@ -1,0 +1,41 @@
+# 작업: 매일 체험단 소식 (2026-11-17)
+
+## 사용자 요청
+매일 신청을 하지 않는 날도 있으니, **매일** 우리 앱 기준으로 (1) 무신사에 새로 올라온 체험단이 몇 개인지, (2) AI가 그중 몇 개를 후보로 골랐는지 알려 달라.
+
+## 결정
+- **하루 한 번 자동 고르기**(신청은 하지 않음)를 돌려 그날 소식을 만든다. 기본 켜짐(계정별 설정 `auto_pick`). 고르기 결과는 지금처럼 AI 후보 탭에 쌓인다.
+- 취향 문구: 설정 `auto_pick_prompt`, 비어 있으면 최근 취향 문구(`recent_prompts[0]`). 둘 다 없으면 자동 고르기를 만들지 않고 화면에 "취향 문구를 한 번 적고 고르기를 돌리면 매일 소식이 시작돼요" 안내.
+- 최대 후보 수 150(지금 기본값), 제외 조건·옵션 기준·이미 신청/관심 없음 제외는 수동 고르기와 같다.
+- "새로 올라온 수"는 Aside가 목록에서 본 체험단 번호를 계정별로 기록(`trial_seen`)해서, **그날(한국 날짜) 처음 본 번호 수**로 센다. 수동 고르기도 기록한다(어느 쪽이 먼저 보든 한 번만 셈).
+- 기록을 처음 시작한 날은 목록 전체가 "처음 본 것"이라 새로 올라온 수로 보지 않고 "기준으로 삼은 날, 열려 있던 체험단 N개"로 보여 준다.
+
+## DB (메인이 넣음, Alembic 0024, 이미 main에 있음)
+- `trial_settings.auto_pick` Boolean 기본 true, `trial_settings.auto_pick_prompt` Text 기본 "".
+- `trial_picks.trigger` String(10) `manual`|`daily`, 기본 `manual`.
+- `trial_seen`(id, owner_id, source, source_key, first_seen_at, last_seen_at), 유일 (owner_id, source, source_key). `models.TrialSeen`, 첫 관리자 데이터 옮기기(`OWNED_MODELS`)에 포함됨.
+
+## 체험단 담당이 할 일
+### 백엔드
+1. 설정 GET/PUT에 `auto_pick`, `auto_pick_prompt`(최대 길이는 취향 문구와 같게).
+2. **하루 한 번 자동 고르기 만들기**(`ensure_daily_pick`, 결과 확인의 `ensure_daily`처럼 연결기 claim 시점): 계정마다 `auto_pick` 켜짐 + Aside 프로필 있음 + 취향 문구 있음 + 진행 중 고르기 없음 + **오늘(한국 날짜) daily 고르기를 아직 안 만들었고 지금이 09:00 KST 이후**(상수 `DAILY_PICK_HOUR = 9`)면 `trigger="daily"`, max_count 150으로 만든다. 연결기 작업 순서: 신청 → 고르기(수동 먼저, 그다음 daily) → 결과 확인. 실패한 daily는 그날 다시 만들지 않는다.
+3. 고르기 결과에 `scanned_ids`(Aside가 목록에서 본 체험단 번호 목록, 숫자 문자열, 최대 1000개) 받기 → `trial_seen` upsert(처음 보면 first_seen_at=지금, 이미 있으면 last_seen_at만). 고르기 result에 `new`(이번에 처음 본 수)·`seen_total` 저장. 메시지에 "새로 본 체험단 N개"를 더한다.
+4. **소식 API** `GET /api/trials/daily?days=7` → `{auto_pick, prompt_source: "setting"|"recent"|"none", next_daily_at, today: {...}, days: [{date: "2026-11-17", new: int, picked: int, scanned: int|null, baseline: bool, pick_ids: [..], status: "done"|"running"|"queued"|"failed"|"none", message}]}`.
+   - new = 그 날짜(KST)에 first_seen_at인 trial_seen 수. baseline = 그 계정의 trial_seen 첫 기록 날짜와 같은 날.
+   - picked = 그 날짜에 만든 고르기(수동·자동 모두)로 앱에 추가된 후보 수(`trials.pick_id`가 그날 고르기, 상태 무관).
+   - scanned = 그날 고르기들의 scanned 최대값.
+5. 테스트: daily 생성 조건(시간, 하루 한 번, 프로필·문구 없음, 끔), claim 순서, scanned_ids → new 계산(두 번째 고르기에서 이미 본 번호는 안 셈), baseline, 소식 API 집계, 계정 분리.
+
+### 연결기(`scripts/trial_agent.py`)
+- 고르기 지시문: 목록을 훑으며 본 **모든** 체험단 번호를 `scanned_ids`로 돌려 달라(후보로 고르지 않은 것도). `scanned`는 그 개수와 같게. 결과 전송에 `scanned_ids` 포함(숫자만, 최대 1000개).
+
+### 화면(`/trials`)
+- 맨 위(고르기 카드 위)에 **"매일 체험단 소식"** 카드: 오늘 "새로 올라온 N개 · AI가 고른 M개"와 [후보 보기](AI 후보 탭), 진행 중이면 "오늘 소식을 모으는 중"(Aside 고르기 진행), 아직이면 "다음 자동 확인 HH:MM 이후(PC·연결기·Aside 무신사 로그인이 켜져 있을 때)".
+- 최근 7일 작은 표(날짜 · 새로 · AI 고름). baseline 날은 "기준(열려 있던 N개)".
+- 신청 설정에 "매일 자동 고르기" 켜기와 "자동 고르기 취향 문구(비우면 최근 문구)".
+- 휴대폰 폭에서 한 줄 요약이 먼저 보이게.
+
+## 제약
+- 신청은 하지 않는다(후보만). 서버는 무신사를 읽지 않는다. 계정마다 그 계정 Aside 프로필로만.
+- Aside 사용량: 자동 고르기는 계정당 하루 최대 약 23분.
+- 실제 Aside는 부르지 않는다(가짜 aside 테스트).
