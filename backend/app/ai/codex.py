@@ -25,6 +25,7 @@ from app.ai.base import (
     build_revise_prompt,
     finish_collection,
 )
+from app.ai.reviews import ReviewDraft, ReviewRequest, build_review_prompt, finish_review
 from app.config import get_settings
 
 OUTPUT_SCHEMA = {
@@ -59,6 +60,10 @@ COLLECTION_SCHEMA = _strict({
 })
 
 
+# 상품 후기 첨삭 결과
+REVIEW_SCHEMA = _strict({"text": {"type": "string"}, "title": {"type": "string"}})
+
+
 class CodexProvider:
     def generate(self, memo: Memo, photos: list[Path], style_samples: list[str]) -> Draft:
         return _to_draft(self._run(build_prompt(memo, len(photos), style_samples), photos, OUTPUT_SCHEMA))
@@ -72,6 +77,11 @@ class CodexProvider:
     def collect(self, request: CollectionRequest) -> CollectionDraft:
         # 사진은 보내지 않는다(글자만, 사용량 절약)
         return finish_collection(self._run(build_collection_prompt(request), [], COLLECTION_SCHEMA), request)
+
+    def polish_review(self, request: ReviewRequest, photos: list[Path]) -> ReviewDraft:
+        # 사진을 함께 보내 문단 순서를 사진과 맞추게 한다(내용은 초안의 사실만)
+        data = self._run(build_review_prompt(request), photos, REVIEW_SCHEMA)
+        return finish_review(ReviewDraft(text=str(data.get("text") or ""), title=str(data.get("title") or "")), request)
 
     def _run(self, prompt: str, photos: list[Path], schema: dict = OUTPUT_SCHEMA) -> dict:
         settings = get_settings()

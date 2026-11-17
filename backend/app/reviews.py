@@ -1,0 +1,650 @@
+"""상품 후기 API(/api/reviews, docs/tasks/product-reviews.md '블로그 담당').
+
+사용자가 초안·사진을 올리면(draft) 첨삭을 요청하고(polishing → 워커 → polished), 전/후를 보고 고친 등록용 글로
+승인하면(approved) PC 연결기가 쇼핑몰에 등록한다(posting → posted/failed/needs_review, 연결기 쪽은 review_agent.py).
+계정 규칙: 자기 후기만(남의 것은 404). 사진은 업로드와 같은 전처리, 얼굴 가리기는 블로그 사진과 같은 규칙.
+"""
+
+import json
+import logging
+import shutil
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Literal
+from urllib.parse import urlparse
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.orm import Session, selectinload
+
+from app import models
+from app.auth import current_user
+from app.config import get_settings
+from app.db import get_session
+from app.ai.reviews import REVIEW_TITLE_MAX, SELLER_VALUES
+from app.images import FaceBlurError, InvalidImage, blur_relative, make_blurred, process_image
+
+logger = logging.getLogger("reviews")
+router = APIRouter(prefix="/api/reviews", tags=["reviews"])
+
+# 상태(models.REVIEW_STATUSES)
+DRAFT, POLISHING, POLISHED, APPROVED = "draft", "polishing", "polished", "approved"
+POSTING, POSTED, FAILED, NEEDS_REVIEW = "posting", "posted", "failed", "needs_review"
+KINDS = ("purchase", "trial")
+# 사용자가 글·사진을 고칠 수 있는 상태. 첨삭 중·등록 대기/중·등록 완료에는 막는다(등록 대기는 [등록 취소] 뒤 고친다)
+EDITABLE = (DRAFT, POLISHED, FAILED, NEEDS_REVIEW)
+POLISHABLE = (DRAFT, POLISHED, FAILED)
+APPROVABLE = (DRAFT, POLISHED, FAILED)
+
+MAX_PHOTOS = 10
+MAX_PHOTO_BYTES = 25 * 1024 * 1024
+DRAFT_MAX = 5000
+FINAL_MAX = 3000
+MIN_DRAFT_TO_POLISH = 10
+ANSWERS_MAX_BYTES = 4000
+# 쇼핑몰별 상품 링크 주소(서버는 이 페이지를 읽지 않는다. 다른 사이트 링크를 잘못 붙여 넣는 것만 막는다)
+PLATFORM_HOSTS = {"coupang": "coupang.com", "musinsa": "musinsa.com"}
+
+STATUS_LOCKED = {
+    POLISHING: "첨삭 중이에요. 끝난 뒤에 고쳐 주세요.",
+    APPROVED: "등록 대기 중이에요. [등록 취소]를 누른 뒤 고쳐 주세요.",
+    POSTING: "쇼핑몰에 등록하는 중이라 고칠 수 없어요.",
+    POSTED: "이미 등록한 후기는 고칠 수 없어요.",
+}
+
+
+def _upload_root() -> Path:
+    return Path(get_settings().upload_dir)
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+# ---------------------------------------------------------------- 응답 모양
+
+class ReviewPhotoOut(BaseModel):
+    id: int
+    position: int
+    url: str
+    width: int
+    height: int
+    blur_faces: bool
+    original_name: str
+
+
+class ReviewOut(BaseModel):
+    id: int
+    platform: str
+    kind: str
+    trial_id: int | None
+    product_url: str
+    product_name: str
+    option_text: str
+    purchased_at: datetime | None
+    rating: int | None
+    answers: dict
+    draft: str
+    polished: str
+    final_text: str
+    title: str
+    status: str
+    error: str
+    post_detail: str
+    posted_at: datetime | None
+    created_at: datetime
+    updated_at: datetime
+    photos: list[ReviewPhotoOut]
+
+
+def _out(review: models.ProductReview) -> ReviewOut:
+    # claim_token·aside_session(연결기 인증값)은 내보내지 않는다
+    return ReviewOut(
+        id=review.id, platform=review.platform, kind=review.kind, trial_id=review.trial_id,
+        product_url=review.product_url, product_name=review.product_name, option_text=review.option_text,
+        purchased_at=review.purchased_at, rating=review.rating, answers=review.answers or {},
+        draft=review.draft, polished=review.polished, final_text=review.final_text, title=review.title,
+        status=review.status, error=review.error, post_detail=review.post_detail, posted_at=review.posted_at,
+        created_at=review.created_at, updated_at=review.updated_at,
+        photos=[
+            ReviewPhotoOut(id=p.id, position=p.position, url=f"/api/reviews/{review.id}/photos/{p.id}?b={int(p.blur_faces)}",
+                           width=p.width, height=p.height, blur_faces=p.blur_faces, original_name=p.original_name)
+            for p in review.photos
+        ],
+    )
+
+
+# ---------------------------------------------------------------- 검사
+
+def _check_platform(platform: str) -> str:
+    platform = platform.strip()
+    if platform not in models.REVIEW_PLATFORMS:
+        raise HTTPException(422, "쇼핑몰은 쿠팡이나 무신사만 고를 수 있어요.")
+    return platform
+
+
+def _check_kind(kind: str) -> str:
+    kind = kind.strip()
+    if kind not in KINDS:
+        raise HTTPException(422, "후기 종류가 올바르지 않아요.")
+    return kind
+
+
+def _check_url(url: str, platform: str) -> str:
+    url = url.strip()
+    if not url:
+        return ""
+    if len(url) > 1000:
+        raise HTTPException(422, "상품 링크가 너무 길어요.")
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    domain = PLATFORM_HOSTS[platform]
+    if parsed.scheme not in ("http", "https") or not (host == domain or host.endswith("." + domain)):
+        name = "쿠팡" if platform == "coupang" else "무신사"
+        raise HTTPException(422, f"{name} 상품 링크를 붙여 넣어 주세요.")
+    return url
+
+
+def _check_rating(rating: int | None) -> int | None:
+    if rating is None:
+        return None
+    if not 1 <= rating <= 5:
+        raise HTTPException(422, "별점은 1~5 사이로 골라 주세요.")
+    return rating
+
+
+def _check_answers(answers) -> dict:
+    """answers: {seller: up|down, usage_period: str, checks: [str], size_fit: str, recommend_for: str}.
+
+    값은 글자나 글자 목록만. seller(쿠팡 판매자 만족도)는 up/down만, 없으면 연결기가 건드리지 않는다.
+    """
+    if answers is None:
+        return {}
+    if not isinstance(answers, dict):
+        raise HTTPException(422, "문항 답 형식이 올바르지 않아요.")
+    clean: dict = {}
+    for key, value in answers.items():
+        if not isinstance(key, str) or len(key) > 40:
+            raise HTTPException(422, "문항 답 형식이 올바르지 않아요.")
+        if isinstance(value, list):
+            if not all(isinstance(item, str) for item in value):
+                raise HTTPException(422, "문항 답 형식이 올바르지 않아요.")
+            value = [item.strip() for item in value if item.strip()]
+        elif isinstance(value, str):
+            value = value.strip()
+        elif value is not None:
+            raise HTTPException(422, "문항 답 형식이 올바르지 않아요.")
+        if value:
+            clean[key] = value
+    if "seller" in clean and clean["seller"] not in SELLER_VALUES:
+        raise HTTPException(422, "판매자 만족도는 좋아요나 싫어요만 고를 수 있어요.")
+    if len(json.dumps(clean, ensure_ascii=False).encode()) > ANSWERS_MAX_BYTES:
+        raise HTTPException(422, "문항 답이 너무 길어요.")
+    return clean
+
+
+def _parse_answers(text: str) -> dict:
+    if not text.strip():
+        return {}
+    try:
+        return _check_answers(json.loads(text))
+    except ValueError:
+        raise HTTPException(422, "문항 답 형식이 올바르지 않아요.")
+
+
+def _check_date(value: str) -> datetime | None:
+    value = value.strip()
+    if not value:
+        return None
+    try:
+        return datetime.strptime(value[:10], "%Y-%m-%d").replace(tzinfo=timezone.utc)
+    except ValueError:
+        raise HTTPException(422, "구매일은 2026-11-17처럼 적어 주세요.")
+
+
+def _check_len(value: str, limit: int, name: str) -> str:
+    value = value.strip()
+    if len(value) > limit:
+        raise HTTPException(422, f"{name}은(는) {limit}자까지 쓸 수 있어요.")
+    return value
+
+
+def _blur_flags(flags: list[str] | None, count: int) -> list[bool]:
+    flags = flags if flags is not None else ["0"] * count
+    if len(flags) != count or any(flag.strip() not in ("0", "1") for flag in flags):
+        raise HTTPException(422, "얼굴 가리기 값이 사진 수와 맞지 않아요.")
+    return [flag.strip() == "1" for flag in flags]
+
+
+# ---------------------------------------------------------------- 읽기 도우미
+
+def _get(review_id: int, session: Session, user: models.User, *, lock: bool = False) -> models.ProductReview:
+    review = session.get(models.ProductReview, review_id, with_for_update=lock)
+    if review is None or review.owner_id != user.id:
+        raise HTTPException(404, "후기를 찾을 수 없어요.")
+    return review
+
+
+def _editable(review: models.ProductReview) -> None:
+    if review.status not in EDITABLE:
+        raise HTTPException(409, STATUS_LOCKED.get(review.status, "지금은 고칠 수 없어요."))
+
+
+def photo_path(photo: models.ProductReviewPhoto, upload_root: Path | None = None) -> Path:
+    """보여 주거나 쓸 후기 사진 파일. 얼굴 가리기가 켜져 있으면 모자이크 파일(없으면 이때 만든다, 원본이 새지 않게).
+
+    연결기 사진 내려받기(review_agent)와 첨삭 워커도 이 함수를 쓴다.
+    """
+    root = upload_root or _upload_root()
+    if not photo.blur_faces:
+        return root / photo.filename
+    dest = root / blur_relative(photo.filename)
+    if not dest.is_file():
+        make_blurred(root / photo.filename, dest)
+    return dest
+
+
+def _save_photos(review: models.ProductReview, uploads: list[UploadFile], blur: list[bool]) -> None:
+    """사진을 전처리해 reviews/<후기 id>/<번호>.jpg로 저장하고 행을 더한다."""
+    if len(review.photos) + len(uploads) > MAX_PHOTOS:
+        raise HTTPException(422, f"사진은 {MAX_PHOTOS}장까지 넣을 수 있어요.")
+    root = _upload_root()
+    used = {p.filename for p in review.photos}
+    next_position = max((p.position for p in review.photos), default=0) + 1
+    number = 1
+    for upload, flag in zip(uploads, blur):
+        data = upload.file.read(MAX_PHOTO_BYTES + 1)
+        if len(data) > MAX_PHOTO_BYTES:
+            raise HTTPException(413, f"{upload.filename}: 사진 한 장은 25MB까지 올릴 수 있어요.")
+        while f"reviews/{review.id}/{number}.jpg" in used or (root / f"reviews/{review.id}/{number}.jpg").exists():
+            number += 1
+        relative = f"reviews/{review.id}/{number}.jpg"
+        used.add(relative)
+        try:
+            width, height = process_image(data, root / relative, get_settings().max_image_px)
+        except InvalidImage:
+            raise HTTPException(400, f"{upload.filename}: 이미지 파일이 아니거나 열 수 없어요.")
+        photo = models.ProductReviewPhoto(position=next_position, filename=relative,
+                                          original_name=(upload.filename or "")[:300],
+                                          width=width, height=height, blur_faces=flag)
+        review.photos.append(photo)
+        next_position += 1
+        if flag:
+            try:
+                photo_path(photo, root)
+            except FaceBlurError:
+                logger.exception("face blur failed", extra={"job_id": f"review-{review.id}", "stage": "upload"})
+
+
+def _renumber(review: models.ProductReview) -> None:
+    for position, photo in enumerate(sorted(review.photos, key=lambda p: p.position), start=1):
+        photo.position = position
+
+
+# ---------------------------------------------------------------- 체형 설정
+
+class ReviewSettingsIn(BaseModel):
+    height_cm: int | None = Field(default=None, ge=100, le=230)
+    weight_kg: int | None = Field(default=None, ge=25, le=200)
+    usual_size: str = Field(default="", max_length=200)
+
+
+class ReviewSettingsOut(BaseModel):
+    height_cm: int | None = None
+    weight_kg: int | None = None
+    usual_size: str = ""
+
+
+def get_settings_row(session: Session, owner_id: int) -> models.ReviewSettings | None:
+    return session.scalars(select(models.ReviewSettings).where(models.ReviewSettings.owner_id == owner_id)).first()
+
+
+@router.get("/settings", response_model=ReviewSettingsOut)
+def read_settings(session: Session = Depends(get_session), user: models.User = Depends(current_user)):
+    row = get_settings_row(session, user.id)
+    if row is None:
+        return ReviewSettingsOut()
+    return ReviewSettingsOut(height_cm=row.height_cm, weight_kg=row.weight_kg, usual_size=row.usual_size)
+
+
+@router.put("/settings", response_model=ReviewSettingsOut)
+def save_settings(body: ReviewSettingsIn, session: Session = Depends(get_session),
+                  user: models.User = Depends(current_user)):
+    row = get_settings_row(session, user.id)
+    if row is None:
+        row = models.ReviewSettings(owner_id=user.id)
+        session.add(row)
+    row.height_cm, row.weight_kg, row.usual_size = body.height_cm, body.weight_kg, body.usual_size.strip()
+    session.commit()
+    return ReviewSettingsOut(height_cm=row.height_cm, weight_kg=row.weight_kg, usual_size=row.usual_size)
+
+
+# ---------------------------------------------------------------- 목록·만들기·읽기
+
+@router.get("", response_model=list[ReviewOut])
+def list_reviews(status: str = "", session: Session = Depends(get_session),
+                 user: models.User = Depends(current_user)):
+    """내 후기 목록(최근 것부터). status는 쉼표로 여러 개(예: approved,posting)."""
+    query = (select(models.ProductReview).options(selectinload(models.ProductReview.photos))
+             .where(models.ProductReview.owner_id == user.id)
+             .order_by(models.ProductReview.id.desc()))
+    wanted = [s.strip() for s in status.split(",") if s.strip()]
+    if wanted:
+        if any(s not in models.REVIEW_STATUSES for s in wanted):
+            raise HTTPException(422, "알 수 없는 상태예요.")
+        query = query.where(models.ProductReview.status.in_(wanted))
+    return [_out(review) for review in session.scalars(query)]
+
+
+@router.post("", status_code=201, response_model=ReviewOut)
+def create_review(
+    platform: str = Form("coupang"),
+    kind: str = Form("purchase"),
+    product_url: str = Form(""),
+    product_name: str = Form(""),
+    option_text: str = Form(""),
+    purchased_at: str = Form(""),
+    rating: int | None = Form(None),
+    answers: str = Form(""),
+    draft: str = Form(""),
+    trial_id: int | None = Form(None),
+    photos: list[UploadFile] | None = File(None),
+    photo_blur: list[str] | None = Form(None),
+    session: Session = Depends(get_session), user: models.User = Depends(current_user),
+):
+    platform = _check_platform(platform)
+    kind = _check_kind(kind)
+    uploads = photos or []
+    if len(uploads) > MAX_PHOTOS:
+        raise HTTPException(422, f"사진은 {MAX_PHOTOS}장까지 넣을 수 있어요.")
+    blur = _blur_flags(photo_blur, len(uploads))
+    if trial_id is not None:
+        trial = session.get(models.Trial, trial_id)
+        if trial is None or trial.owner_id != user.id:
+            raise HTTPException(404, "체험단을 찾지 못했어요.")
+    review = models.ProductReview(
+        owner_id=user.id, platform=platform, kind=kind, trial_id=trial_id,
+        product_url=_check_url(product_url, platform),
+        product_name=_check_len(product_name, 300, "상품명"),
+        option_text=_check_len(option_text, 300, "옵션"),
+        purchased_at=_check_date(purchased_at),
+        rating=_check_rating(rating),
+        answers=_parse_answers(answers),
+        draft=_check_len(draft, DRAFT_MAX, "초안"),
+        status=DRAFT,
+    )
+    session.add(review)
+    session.flush()
+    try:
+        _save_photos(review, uploads, blur)
+        session.commit()
+    except BaseException:
+        session.rollback()
+        shutil.rmtree(_upload_root() / "reviews" / str(review.id), ignore_errors=True)
+        raise
+    session.refresh(review)
+    logger.info("review created", extra={"job_id": f"review-{review.id}", "stage": "upload"})
+    return _out(review)
+
+
+@router.get("/{review_id}", response_model=ReviewOut)
+def get_review(review_id: int, session: Session = Depends(get_session), user: models.User = Depends(current_user)):
+    return _out(_get(review_id, session, user))
+
+
+class ReviewUpdate(BaseModel):
+    platform: str | None = None
+    kind: str | None = None
+    product_url: str | None = Field(default=None, max_length=1000)
+    product_name: str | None = Field(default=None, max_length=300)
+    option_text: str | None = Field(default=None, max_length=300)
+    purchased_at: str | None = None  # "YYYY-MM-DD", 빈 값이면 지움
+    rating: int | None = None
+    clear_rating: bool = False
+    answers: dict | None = None
+    draft: str | None = Field(default=None, max_length=DRAFT_MAX)
+    final_text: str | None = Field(default=None, max_length=FINAL_MAX)
+    title: str | None = Field(default=None, max_length=REVIEW_TITLE_MAX)
+
+
+@router.patch("/{review_id}", response_model=ReviewOut)
+def update_review(review_id: int, changes: ReviewUpdate, session: Session = Depends(get_session),
+                  user: models.User = Depends(current_user)):
+    """고치기. 첨삭 중·등록 대기/중·등록 완료에는 409."""
+    review = _get(review_id, session, user, lock=True)
+    _editable(review)
+    platform = _check_platform(changes.platform) if changes.platform is not None else review.platform
+    if changes.platform is not None:
+        review.platform = platform
+    if changes.kind is not None:
+        review.kind = _check_kind(changes.kind)
+    if changes.product_url is not None or changes.platform is not None:
+        review.product_url = _check_url(
+            changes.product_url if changes.product_url is not None else review.product_url, platform
+        )
+    if changes.product_name is not None:
+        review.product_name = changes.product_name.strip()
+    if changes.option_text is not None:
+        review.option_text = changes.option_text.strip()
+    if changes.purchased_at is not None:
+        review.purchased_at = _check_date(changes.purchased_at)
+    if changes.clear_rating:
+        review.rating = None
+    elif changes.rating is not None:
+        review.rating = _check_rating(changes.rating)
+    if changes.answers is not None:
+        review.answers = _check_answers(changes.answers)
+    if changes.draft is not None:
+        review.draft = changes.draft.strip()
+    if changes.final_text is not None:
+        review.final_text = changes.final_text.strip()
+    if changes.title is not None:
+        review.title = changes.title.strip()
+    session.commit()
+    session.refresh(review)
+    return _out(review)
+
+
+@router.delete("/{review_id}", status_code=204)
+def delete_review(review_id: int, session: Session = Depends(get_session), user: models.User = Depends(current_user)):
+    review = _get(review_id, session, user, lock=True)
+    if review.status == POSTING or (review.status == APPROVED and review.claim_token):
+        raise HTTPException(409, "쇼핑몰에 등록하는 중이라 지울 수 없어요. 끝난 뒤에 지워 주세요.")
+    session.delete(review)
+    session.commit()
+    shutil.rmtree(_upload_root() / "reviews" / str(review_id), ignore_errors=True)
+
+
+# ---------------------------------------------------------------- 첨삭·등록 흐름
+
+@router.post("/{review_id}/polish", response_model=ReviewOut)
+def polish(review_id: int, session: Session = Depends(get_session), user: models.User = Depends(current_user)):
+    """첨삭 요청. 워커가 첨삭해 polished로 바꾼다(실패면 failed + error, 초안은 그대로)."""
+    review = _get(review_id, session, user, lock=True)
+    if review.status not in POLISHABLE:
+        raise HTTPException(409, STATUS_LOCKED.get(review.status, "지금은 첨삭할 수 없어요."))
+    if len(review.draft.strip()) < MIN_DRAFT_TO_POLISH:
+        raise HTTPException(422, f"초안을 {MIN_DRAFT_TO_POLISH}자 이상 적어 주세요.")
+    review.status = POLISHING
+    review.error = ""
+    session.commit()
+    session.refresh(review)
+    logger.info("review polish queued", extra={"job_id": f"review-{review.id}", "stage": "polish"})
+    return _out(review)
+
+
+class ApproveIn(BaseModel):
+    final_text: str = Field(min_length=1, max_length=FINAL_MAX)
+    title: str | None = Field(default=None, max_length=REVIEW_TITLE_MAX)
+
+
+@router.post("/{review_id}/approve", response_model=ReviewOut)
+def approve(review_id: int, body: ApproveIn, session: Session = Depends(get_session),
+            user: models.User = Depends(current_user)):
+    """[이대로 등록]: 등록용 글을 확정하고 등록 대기(approved)로. PC 연결기가 가장 오래된 것부터 등록한다."""
+    review = _get(review_id, session, user, lock=True)
+    if review.status not in APPROVABLE:
+        raise HTTPException(409, STATUS_LOCKED.get(review.status, "지금은 등록할 수 없어요."))
+    text = body.final_text.strip()
+    if not text:
+        raise HTTPException(422, "등록할 글을 적어 주세요.")
+    review.final_text = text
+    if body.title is not None:
+        review.title = body.title.strip()
+    review.status = APPROVED
+    review.error = ""
+    review.claim_token = ""
+    review.claimed_at = None
+    session.commit()
+    session.refresh(review)
+    logger.info("review approved", extra={"job_id": f"review-{review.id}", "stage": "approve"})
+    return _out(review)
+
+
+@router.post("/{review_id}/cancel", response_model=ReviewOut)
+def cancel(review_id: int, session: Session = Depends(get_session), user: models.User = Depends(current_user)):
+    """취소. 첨삭 중이면 첨삭을 멈추고(첨삭본이 있으면 확인 대기, 없으면 작성 중으로), 등록 대기(approved)이고
+    연결기가 아직 가져가지 않았으면 확인 대기(polished)로 돌린다. 워커가 늦게 끝낸 첨삭 결과는 버린다."""
+    review = _get(review_id, session, user, lock=True)
+    if review.status == POLISHING:
+        review.status = POLISHED if review.polished.strip() else DRAFT
+        session.commit()
+        session.refresh(review)
+        return _out(review)
+    if review.status != APPROVED or review.claim_token:
+        raise HTTPException(409, "이미 등록을 시작해서 취소할 수 없어요." if review.status in (APPROVED, POSTING)
+                            else "첨삭 중이거나 등록 대기 중인 후기만 취소할 수 있어요.")
+    review.status = POLISHED
+    session.commit()
+    session.refresh(review)
+    return _out(review)
+
+
+class ResolveIn(BaseModel):
+    posted: bool
+
+
+@router.post("/{review_id}/resolve", response_model=ReviewOut)
+def resolve(review_id: int, body: ResolveIn, session: Session = Depends(get_session),
+            user: models.User = Depends(current_user)):
+    """확인 필요(needs_review): 사용자가 쇼핑몰에서 직접 보고 '등록됨'이면 posted, '안 됨'이면 확인 대기(polished)로."""
+    review = _get(review_id, session, user, lock=True)
+    if review.status != NEEDS_REVIEW:
+        raise HTTPException(409, "확인이 필요한 후기만 정리할 수 있어요.")
+    if body.posted:
+        review.status = POSTED
+        review.posted_at = review.posted_at or _now()
+        review.post_detail = (review.post_detail + "\n사용자가 쇼핑몰에서 등록된 것을 확인함").strip()
+    else:
+        review.status = POLISHED
+        review.post_detail = (review.post_detail + "\n사용자가 등록 안 된 것을 확인함").strip()
+    session.commit()
+    session.refresh(review)
+    return _out(review)
+
+
+# ---------------------------------------------------------------- 사진
+
+@router.get("/{review_id}/photos/{photo_id}")
+def get_photo(review_id: int, photo_id: int, session: Session = Depends(get_session),
+              user: models.User = Depends(current_user)) -> FileResponse:
+    review = _get(review_id, session, user)
+    photo = next((p for p in review.photos if p.id == photo_id), None)
+    if photo is None or not (_upload_root() / photo.filename).is_file():
+        raise HTTPException(404, "사진을 찾을 수 없어요.")
+    try:
+        path = photo_path(photo)
+    except FaceBlurError as exc:
+        raise HTTPException(500, str(exc)) from exc
+    return FileResponse(path, media_type="image/jpeg")
+
+
+@router.post("/{review_id}/photos", response_model=ReviewOut)
+def add_photos(review_id: int, photos: list[UploadFile] = File(...), photo_blur: list[str] | None = Form(None),
+               session: Session = Depends(get_session), user: models.User = Depends(current_user)):
+    review = _get(review_id, session, user, lock=True)
+    _editable(review)
+    _save_photos(review, photos, _blur_flags(photo_blur, len(photos)))
+    session.commit()
+    session.refresh(review)
+    return _out(review)
+
+
+@router.delete("/{review_id}/photos/{photo_id}", response_model=ReviewOut)
+def remove_photo(review_id: int, photo_id: int, session: Session = Depends(get_session),
+                 user: models.User = Depends(current_user)):
+    review = _get(review_id, session, user, lock=True)
+    _editable(review)
+    photo = next((p for p in review.photos if p.id == photo_id), None)
+    if photo is None:
+        raise HTTPException(404, "사진을 찾을 수 없어요.")
+    files = [_upload_root() / photo.filename, _upload_root() / blur_relative(photo.filename)]
+    review.photos.remove(photo)
+    _renumber(review)
+    session.commit()
+    for path in files:
+        path.unlink(missing_ok=True)
+    session.refresh(review)
+    return _out(review)
+
+
+class PhotoOrderIn(BaseModel):
+    photo_ids: list[int]
+
+
+@router.put("/{review_id}/photos/order", response_model=ReviewOut)
+def reorder_photos(review_id: int, body: PhotoOrderIn, session: Session = Depends(get_session),
+                   user: models.User = Depends(current_user)):
+    review = _get(review_id, session, user, lock=True)
+    _editable(review)
+    by_id = {p.id: p for p in review.photos}
+    if sorted(body.photo_ids) != sorted(by_id):
+        raise HTTPException(422, "이 후기의 사진을 빠짐없이 한 번씩 보내 주세요.")
+    for position, photo_id in enumerate(body.photo_ids, start=1):
+        by_id[photo_id].position = position
+    session.commit()
+    session.refresh(review)
+    return _out(review)
+
+
+class PhotoBlurIn(BaseModel):
+    blur_faces: bool
+
+
+@router.patch("/{review_id}/photos/{photo_id}", response_model=ReviewOut)
+def set_photo_blur(review_id: int, photo_id: int, body: PhotoBlurIn, session: Session = Depends(get_session),
+                   user: models.User = Depends(current_user)):
+    review = _get(review_id, session, user, lock=True)
+    _editable(review)
+    photo = next((p for p in review.photos if p.id == photo_id), None)
+    if photo is None:
+        raise HTTPException(404, "사진을 찾을 수 없어요.")
+    photo.blur_faces = body.blur_faces
+    if body.blur_faces:
+        try:
+            photo_path(photo)
+        except FaceBlurError as exc:
+            raise HTTPException(500, str(exc)) from exc
+    session.commit()
+    session.refresh(review)
+    return _out(review)
+
+
+# ---------------------------------------------------------------- 워커가 쓰는 도우미
+
+def polish_request(session: Session, review: models.ProductReview):
+    """첨삭 요청 내용. 무신사면 체형 정보를 넣는다."""
+    from app.ai.reviews import BodyInfo, ReviewRequest
+
+    body = None
+    if review.platform == "musinsa" and review.owner_id is not None:
+        row = get_settings_row(session, review.owner_id)
+        if row is not None:
+            body = BodyInfo(height_cm=row.height_cm, weight_kg=row.weight_kg, usual_size=row.usual_size)
+    return ReviewRequest(
+        platform=review.platform, kind=review.kind, draft=review.draft, product_name=review.product_name,
+        option_text=review.option_text, rating=review.rating, answers=dict(review.answers or {}),
+        photo_count=len(review.photos), body=body,
+    )

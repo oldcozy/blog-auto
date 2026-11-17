@@ -115,6 +115,10 @@ class Provider(Protocol):
         """모음 카드뉴스 문구와 캡션. 사진은 보내지 않는다. 결과는 finish_collection으로 정리해 돌려준다."""
         ...
 
+    def polish_review(self, request, photos: list[Path]):
+        """상품 후기 첨삭(app.ai.reviews.ReviewRequest → ReviewDraft). 결과는 finish_review로 정리해 돌려준다."""
+        ...
+
 
 # 샘플 한 편에서 지시문에 넣는 최대 글자 수. 말투를 파악하기에 충분하고 토큰을 과하게 쓰지 않는 길이.
 STYLE_SAMPLE_MAX_CHARS = 2000
