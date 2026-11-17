@@ -489,3 +489,33 @@ class PhotoUpdate(BaseModel):
     """PATCH /api/posts/{id}/photos/{photo_id}. 켜면 그때 모자이크 파일을 만든다(이미 있으면 재사용)."""
 
     blur_faces: bool
+
+
+# ---------------------------------------------------------------- 홈 한눈에 보기(docs/tasks/home.md)
+# 기능마다 GET /api/home/<기능>이 이 모양으로 자기 요약을 돌려준다. 화면(홈)은 메인이 한 곳에서 그린다.
+
+class HomeStat(BaseModel):
+    """요약 카드의 숫자 하나. value가 None이면 화면은 '–'."""
+
+    key: str
+    label: str
+    value: int | None = None
+    href: str | None = None
+
+
+class HomeTodo(BaseModel):
+    """오늘 할 일 한 줄. priority가 작을수록 위(마감 임박 0~9, 확인 필요 10~19, 그 밖 20~)."""
+
+    key: str
+    title: str
+    detail: str = ""
+    href: str
+    action: str
+    due_days: int | None = None
+    priority: int = 20
+
+
+class HomeSummary(BaseModel):
+    stats: list[HomeStat] = Field(default_factory=list)
+    todos: list[HomeTodo] = Field(default_factory=list, max_length=5)
+    updated_at: datetime | None = None

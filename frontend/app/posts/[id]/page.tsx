@@ -286,7 +286,7 @@ export default function PostPage() {
     try {
       await api.deletePost(id);
       clearStash(id);
-      router.push("/");
+      router.push("/blog");
     } catch (e) {
       setError((e as Error).message);
       setBusy(false);
@@ -329,7 +329,7 @@ export default function PostPage() {
   if (!post) {
     return (
       <main>
-        <Link href="/" className="back">
+        <Link href="/blog" className="back">
           내 글
         </Link>
         {loadError ? <p className="notice error">{loadError} 다시 시도하는 중…</p> : <p className="muted">불러오는 중…</p>}
@@ -351,7 +351,7 @@ export default function PostPage() {
 
   return (
     <main>
-      <Link href="/" className="back">
+      <Link href="/blog" className="back">
         {readOnly ? "다른 사람 글" : "내 글"}
       </Link>
       <div className="status-strip">

@@ -62,7 +62,7 @@ export default function StylePage() {
 
   return (
     <main>
-      <Link href="/" className="back">
+      <Link href="/blog" className="back">
         블로그
       </Link>
       <div className="page-head">
