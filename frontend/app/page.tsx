@@ -132,12 +132,7 @@ export default function HomePage() {
           const state = states[area.id];
           const stats = state.data?.stats ?? [];
           return (
-            <section
-              key={area.id}
-              className={`card ${styles.area}`}
-              aria-labelledby={`area-${area.id}`}
-              style={{ "--area-color": `var(--area-${area.id})` } as React.CSSProperties}
-            >
+            <section key={area.id} className={`card ${styles.area}`} aria-labelledby={`area-${area.id}`}>
               <div className={styles.areaHead}>
                 <h2 id={`area-${area.id}`}>{area.title}</h2>
                 <Link href={area.href}>전체 보기 ›</Link>

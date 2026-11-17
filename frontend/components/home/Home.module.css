@@ -99,12 +99,10 @@
   }
 }
 
-/* 기능 카드: 위쪽 얇은 띠와 제목 앞 점에만 그 기능의 포인트 색(--area-color, 화면에서 넘겨줌) */
 .area {
   display: flex;
   flex-direction: column;
   margin: 0;
-  border-top: 3px solid var(--area-color, var(--brand));
 }
 
 .areaHead {
@@ -115,21 +113,8 @@
 }
 
 .areaHead h2 {
-  display: flex;
-  align-items: center;
-  gap: 8px;
   margin: 0;
-  font-family: var(--font-brand), var(--font);
-  font-size: 19px;
-  font-weight: 700;
-}
-
-.areaHead h2::before {
-  content: "";
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--area-color, var(--brand));
+  font-size: 17px;
 }
 
 .areaHead a {
