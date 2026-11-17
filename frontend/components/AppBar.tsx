@@ -6,6 +6,13 @@ import { useEffect, useRef, useState } from "react";
 
 import { api } from "@/lib/api";
 import { useSession } from "@/lib/session";
+import { applyTheme, readTheme, type ThemeChoice } from "@/lib/theme";
+
+const THEMES: { id: ThemeChoice; label: string }[] = [
+  { id: "system", label: "자동" },
+  { id: "light", label: "밝게" },
+  { id: "dark", label: "어둡게" },
+];
 
 /** 상단 메뉴. match: 이 메뉴에 속하는 주소인지(현재 위치 표시용). */
 const MENU: { href: string; label: string; match: (path: string) => boolean }[] = [
@@ -30,6 +37,14 @@ export function AppBar() {
 
   // 다른 화면으로 가면 메뉴를 닫는다
   useEffect(() => setMenuOpen(false), [pathname]);
+
+  // 화면 밝기(자동/밝게/어둡게). 처음 값은 layout의 스크립트가 이미 걸어 두었다
+  const [theme, setTheme] = useState<ThemeChoice>("system");
+  useEffect(() => setTheme(readTheme()), []);
+  function chooseTheme(next: ThemeChoice) {
+    setTheme(next);
+    applyTheme(next);
+  }
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -130,6 +145,14 @@ export function AppBar() {
                     {user.is_admin ? " · 관리자" : ""}
                   </span>
                 </p>
+                <div className="theme-switch" role="group" aria-label="화면 밝기">
+                  <span>화면</span>
+                  {THEMES.map((t) => (
+                    <button key={t.id} type="button" aria-pressed={theme === t.id} onClick={() => chooseTheme(t.id)}>
+                      {t.label}
+                    </button>
+                  ))}
+                </div>
                 <Link href="/account" role="menuitem" onClick={() => setMenuOpen(false)}>
                   계정 관리
                 </Link>

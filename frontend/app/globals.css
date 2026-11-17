@@ -33,8 +33,12 @@
   color-scheme: light;
 }
 
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     --canvas: #111214;
     --surface: #1b1c1f;
     --text: #e9eaec;
@@ -59,6 +63,33 @@
     --shadow-dock: 0 -1px 0 var(--border), 0 -8px 24px rgba(0, 0, 0, 0.4);
     color-scheme: dark;
   }
+}
+
+/* 화면 메뉴에서 '어둡게'를 고르면 시스템 설정과 상관없이 같은 값 */
+:root[data-theme="dark"] {
+  --canvas: #111214;
+  --surface: #1b1c1f;
+  --text: #e9eaec;
+  --muted: #a5a8ad;
+  --faint: #85888e;
+  --border: #2c2e32;
+  --border-strong: #3c3f44;
+  --green: #2fd67a;
+  --accent: #03c75a;
+  --accent-press: #02b04f;
+  --accent-text: #05210f;
+  --green-ink: #4fdc8e;
+  --green-wash: #143222;
+  --danger: #ff8a80;
+  --danger-wash: #3a1d1c;
+  --warn-bg: #3a2e10;
+  --warn-text: #f3d48a;
+  --info-bg: #1a2a42;
+  --info-text: #a9c8f2;
+  --ok-bg: #153524;
+  --ok-text: #9bdcb9;
+  --shadow-dock: 0 -1px 0 var(--border), 0 -8px 24px rgba(0, 0, 0, 0.4);
+  color-scheme: dark;
 }
 
 * {
@@ -2320,7 +2351,7 @@ details[open] > summary::after {
 }
 
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     --canvas: #0d0d0d;
     --surface: #171717;
     --text: #f2f2f2;
@@ -2337,6 +2368,25 @@ details[open] > summary::after {
     --danger: #ff6b61;
     --danger-wash: #3a1a18;
   }
+}
+
+/* 화면 메뉴에서 '어둡게'를 고르면 시스템 설정과 상관없이 같은 값 */
+:root[data-theme="dark"] {
+  --canvas: #0d0d0d;
+  --surface: #171717;
+  --text: #f2f2f2;
+  --muted: #9a9a9a;
+  --faint: #6e6e6e;
+  --border: #262626;
+  --border-strong: #3a3a3a;
+  --green: #f2f2f2;
+  --green-ink: #f2f2f2;
+  --green-wash: #242424;
+  --accent: #5b7cff;
+  --accent-press: #4a6bf0;
+  --accent-text: #ffffff;
+  --danger: #ff6b61;
+  --danger-wash: #3a1a18;
 }
 
 body {
@@ -2375,19 +2425,55 @@ h3 {
   border-bottom-color: var(--border);
 }
 
+/* 앱 이름: 홈 큰 인사와 같은 표제 글꼴(함렛). 검은 고딕 사이에서 이름만 날이 선 명조로 */
 .brand {
-  font-family: var(--font);
-  font-weight: 900;
-  font-size: 20px;
-  letter-spacing: -0.05em;
+  font-family: var(--font-display), var(--font);
+  font-weight: 700;
+  font-size: 22px;
+  letter-spacing: -0.02em;
 }
 
 .brand-mark {
   background: var(--text);
   color: var(--surface);
   border-radius: 9px;
-  font-family: var(--font);
-  font-weight: 900;
+  font-family: var(--font-display), var(--font);
+  font-weight: 700;
+}
+
+/* 계정 메뉴의 화면 밝기: 자동 / 밝게 / 어둡게 */
+.theme-switch {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 4px 0;
+  padding: 6px 10px 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.theme-switch span {
+  flex: 1;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.account-menu .theme-switch button {
+  flex: none;
+  width: auto;
+  min-height: 32px;
+  padding: 0 10px;
+  border: 1.5px solid var(--border-strong);
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.account-menu .theme-switch button[aria-pressed="true"] {
+  border-color: var(--text);
+  background: var(--text);
+  color: var(--surface);
 }
 
 .appbar-link {

@@ -172,12 +172,13 @@
   margin: 22px 0 30px;
 }
 
+/* 홈 큰 인사: 표제 글꼴 함렛. 앱 이름과 같은 글꼴로, 화면에서 유일하게 명조인 곳 */
 .hello h1 {
-  font-family: var(--font);
-  font-size: 34px;
-  font-weight: 800;
-  letter-spacing: -0.05em;
-  line-height: 1.18;
+  font-family: var(--font-display), var(--font);
+  font-size: 36px;
+  font-weight: 700;
+  letter-spacing: -0.035em;
+  line-height: 1.22;
 }
 
 .date {
