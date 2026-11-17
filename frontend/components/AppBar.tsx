@@ -21,10 +21,11 @@ const MENU: { href: string; label: string; match: (path: string) => boolean }[] 
   { href: "/blog", label: "블로그", match: (path) => path.startsWith("/blog") || path.startsWith("/posts") || path.startsWith("/style") },
   { href: "/collections", label: "카드뉴스", match: (path) => path.startsWith("/collections") },
   { href: "/trials", label: "체험단", match: (path) => path.startsWith("/trials") },
+  { href: "/reviews", label: "후기", match: (path) => path.startsWith("/reviews") },
 ];
 
 /**
- * 위쪽 막대: 앱 이름, 홈, 블로그, 카드뉴스, 체험단, 계정 메뉴(내 이름 · 계정 · 사용자 관리 · 로그아웃).
+ * 위쪽 막대: 앱 이름, 홈, 블로그, 카드뉴스, 체험단, 후기, 계정 메뉴(내 이름 · 계정 · 사용자 관리 · 로그아웃).
  * 새 글·새 카드뉴스 버튼은 2026-11-17부터 각 목록 화면 머리에 있다(NewLink). 좁은 휴대폰에서는 앱 이름, 계정 메뉴(아이콘만)를 줄여 보여 준다.
  */
 export function AppBar() {

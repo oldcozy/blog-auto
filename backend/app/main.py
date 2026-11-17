@@ -10,6 +10,7 @@ from app.auth import request_user_id, router as auth_router
 from app.config import get_settings
 from app.db import init_db
 from app.logging_config import setup_logging
+from app.reviews import router as reviews_router
 from app.routes import router
 from app.trials.routes import home_router as trial_home_router, router as trials_router
 from app.trials.executions import router as trial_execution_router, agent_router as trial_agent_router
@@ -44,6 +45,9 @@ app.include_router(trial_check_agent_router)
 app.include_router(trial_agent_router)
 app.include_router(trials_router)
 app.include_router(trial_home_router)
+# 상품 후기(docs/tasks/product-reviews.md). 연결기용 /api/reviews/agent/*(체험단 담당)는 이 줄보다 먼저 붙여야 한다:
+# /api/reviews/{review_id}가 'agent'를 숫자로 읽으려다 422를 내기 때문
+app.include_router(reviews_router)
 
 
 @app.middleware("http")
