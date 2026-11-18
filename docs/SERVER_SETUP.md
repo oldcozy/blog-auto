@@ -89,10 +89,13 @@
      memory=4GB
      swap=2GB
      vmIdleTimeout=-1
+     networkingMode=virtioproxy
      [general]
      instanceIdleTimeout=-1
      ```
      파일을 만든 뒤 `wsl --shutdown`으로 반영한다.
+   - **`networkingMode=virtioproxy`가 꼭 필요하다**(2026-11-19 확인). 이 노트북(Intel AC 9560 와이파이)에서는 기본(NAT)·mirrored 모드에서 WSL이 인터넷으로 보내는 큰 패킷이 깨진다. 그래서 HTTPS가 거의 다 실패한다(`curl https://github.com`이 000, 서버가 decode error를 보냄). Windows 자체, 그리고 WSL → Windows 중계를 거친 연결은 정상이다. virtioproxy는 Windows가 연결을 대신 맺어 주므로 GitHub·Docker 저장소·chatgpt.com·큰 POST가 모두 된다. 시험은 WSL 2.6.3/커널 6.6에서 했다(3.0.x에서도 원인은 같았다). 배제한 것: nProtect 방화벽 드라이버, MTU, 오프로드, TCP 옵션, Tailscale, 와이파이 드라이버 업데이트, WSL 버전. 25H2 업데이트는 0x80070057로 실패해 23H2 그대로다.
+   - virtioproxy에서는 WSL 안에서 **`127.0.0.1`로 연 포트가 Windows로 넘어오지 않는다**(`0.0.0.0`만 넘어옴). 그래서 이 노트북 `.env`에는 `PUBLISH_HOST=0.0.0.0`을 넣는다(3절). 바깥 접속은 Windows 방화벽이 막아야 하므로 **방화벽(개인·공용)을 켠다**. 11-19에 꺼져 있는 것을 확인했고, 켜는 일은 관리자 창에서 사용자가 한다: `Set-NetFirewallProfile -Profile Domain,Private,Public -Enabled True`. 방화벽 허용 여부를 묻는 창이 뜨면 **취소**를 누른다. 휴대폰은 `tailscale serve`(localhost 경유)로 들어오므로 막혀도 된다.
    - 작업 스케줄러에 "WSL 시작"을 만든다(트리거: 로그온, 동작: `wsl.exe -d Ubuntu --exec /bin/true`). 로그인하면 Docker(systemd)와 `restart: unless-stopped` 컨테이너가 같이 뜬다.
 3. **Tailscale**: 로그인은 사용자가 집 PC와 같은 계정으로 한다. 노트북 이름을 확인한다(`tailscale status`).
 4. **Chrome 원격 데스크톱**: 호스트 설정과 PIN은 사용자가 직접 한다(https://remotedesktop.google.com/access). 휴대폰 앱에서 접속되는지 확인한다.
@@ -103,6 +106,7 @@
 - 노트북에서 바꾸거나 더할 줄(값은 사용자가 직접 넣는다):
   ```
   COMPOSE_FILE=docker-compose.yml:docker-compose.server.yml
+  PUBLISH_HOST=0.0.0.0             # WSL virtioproxy용(2절), 방화벽이 켜져 있어야 한다
   PUBLIC_BASE_URL=https://<노트북 이름>.<tailnet>.ts.net
   NOTIFY_EMAIL_USER=...            # Gmail 주소
   NOTIFY_EMAIL_APP_PASSWORD=...    # 앱 비밀번호, 이름은 '써봄 서버'
