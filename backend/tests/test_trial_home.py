@@ -72,7 +72,8 @@ def test_empty_state(client):
     assert stats(body) == {"new_today": None, "candidates": 0, "applied": 0, "after": 0}
     hrefs = {s["key"]: s["href"] for s in body["stats"]}
     assert hrefs["applied"] == "/trials?tab=applied" and hrefs["after"] == "/trials?tab=after"
-    assert [s["label"] for s in body["stats"]] == ["오늘 새로", "AI Pick", "신청완료", "선정결과"]  # 탭 이름 AI Pick(2026-11-17)
+    # 탭 이름 AI Pick(2026-11-17). 오늘 고르기가 안 돌았으면 '오늘 새로'는 값 없이 '아직 안 훑음'
+    assert [s["label"] for s in body["stats"]] == ["오늘 새로 · 아직 안 훑음", "AI Pick", "신청완료", "선정결과"]
     assert body["todos"] == [] and body["updated_at"]
 
 
@@ -132,3 +133,37 @@ def test_login_lost_todo_and_new_today(client):
     today = daily.kst_day(now)
     assert today == now.astimezone(KST).date()
     assert stats(body)["new_today"] == 1
+    assert next(s for s in body["stats"] if s["key"] == "new_today")["label"] == "오늘 새로"
+
+
+def _new_today(client):
+    stat = next(s for s in client.get("/api/home/trials").json()["stats"] if s["key"] == "new_today")
+    return stat["value"], stat["label"]
+
+
+def test_new_today_first_record_day_is_not_a_count(client):
+    """첫 기록인 날은 열려 있던 체험단을 처음 다 기록한 것이라 '오늘 새로 179'가 아니라 '처음 기록'."""
+    now = datetime.now(timezone.utc)
+    with SessionLocal() as session:
+        session.add(models.TrialPick(owner_id=me(), prompt="니트", max_count=150, status="done", trigger="daily",
+                                     result={"added": 14, "new": 179, "seen_recorded": True, "baseline": True},
+                                     message="처음 기록", created_at=now, updated_at=now))
+        for key in range(179):
+            session.add(models.TrialSeen(owner_id=me(), source="musinsa", source_key=str(key),
+                                         first_seen_at=now, last_seen_at=now))
+        session.commit()
+    assert _new_today(client) == (None, "오늘 새로 · 처음 기록")
+
+
+@pytest.mark.parametrize("status,result,label", [
+    ("running", {}, "오늘 새로 · 훑는 중"),
+    ("done", {"added": 3}, "오늘 새로 · 기록 전"),  # 본 번호를 안 보낸 예전 연결기
+])
+def test_new_today_scanning_and_not_recorded(client, status, result, label):
+    now = datetime.now(timezone.utc)
+    with SessionLocal() as session:
+        session.add(models.TrialPick(owner_id=me(), prompt="니트", max_count=150, status=status, trigger="daily",
+                                     active_slot=1 if status == "running" else None, result=result, message="",
+                                     created_at=now, updated_at=now))
+        session.commit()
+    assert _new_today(client) == (None, label)

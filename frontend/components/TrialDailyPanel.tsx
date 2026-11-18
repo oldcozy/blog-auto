@@ -26,7 +26,7 @@ const isActive = (day: TrialDailyDay | undefined) => day?.status === "queued" ||
 const isRecorded = (day: TrialDailyDay) => day.recorded !== false;
 
 function newText(day: TrialDailyDay) {
-  if (day.baseline) return `기준(열려 있던 ${day.new}개)`;
+  if (day.baseline) return `처음 기록(열려 있던 ${day.new}개)`;
   if (!isRecorded(day)) return "기록 전";
   return `${day.new}개`;
 }
@@ -82,19 +82,20 @@ export function TrialDailyPanel({ onShowCandidates, refreshKey }: Props) {
   const hasToday = today.status !== "none";
 
   let line: string;
-  if (active && today.pick_ids.length && !today.picked && !today.new) line = "오늘 소식을 모으는 중이에요(Aside가 고르는 중)";
+  // 홈 '오늘 새로'와 같은 말(처음 기록·훑는 중·아직 안 훑음·기록 전, backend routes.new_today_stat)
+  if (active && today.pick_ids.length && !today.picked && !today.new) line = "오늘 새로: 훑는 중(Aside가 고르는 중)";
   else if (hasToday) {
     const scanned = typeof today.scanned === "number" ? ` · 목록 ${today.scanned}개 훑음` : "";
     const total = typeof today.scanned === "number" ? ` · 전체 ${today.scanned}건 중 ${today.picked}건` : "";
     line = today.baseline
-      ? `오늘부터 기록 시작 · 열려 있던 ${today.new}개 · AI가 고른 ${today.picked}개`
+      ? `오늘 새로: 처음 기록(열려 있던 ${today.new}개를 처음 기록해 새로 올라온 수는 내일부터) · AI가 고른 ${today.picked}개`
       : isRecorded(today) && typeof today.picked_new === "number"
         ? `신규 ${today.new}건 중 ${today.picked_new}건 골랐어요${total}` // 고르기 완료 문구와 같은 형식
         : isRecorded(today)
           ? `새로 올라온 ${today.new}개 · AI가 고른 ${today.picked}개${scanned}`
-          : `새로 올라온 수: 기록 전(다음 고르기부터 셈) · AI가 고른 ${today.picked}개${scanned}`;
+          : `오늘 새로: 기록 전(다음 고르기부터 셈) · AI가 고른 ${today.picked}개${scanned}`;
   }
-  else line = "오늘 소식은 아직이에요";
+  else line = "오늘 새로: 아직 안 훑음(오늘 고르기가 돌면 셈)";
 
   let next = "";
   if (!data.has_aside_profile) next = "Aside 프로필이 연결되면 매일 소식을 모아요.";
