@@ -35,7 +35,7 @@ SERVICES = {
               "how": "서버(또는 연결기가 켜진 PC)의 Aside에서 이 계정 프로필로 쿠팡에 로그인해 주세요('로그인 상태 유지' 체크)."},
     CODEX: {"label": "Codex(AI 글쓰기)", "global": True, "href": "/blog",
             "pauses": "블로그 초안·후기 첨삭·카드뉴스 문구",
-            "how": "관리자가 Codex에 다시 로그인해 주세요(서버에서 `docker compose exec worker codex login --device-auth`)."},
+            "how": "관리자가 블로그 화면(또는 블로그 설정)의 [Codex 다시 로그인]을 누르고, 나온 코드를 휴대폰에서 승인해 주세요."},
 }
 REMIND_AFTER = timedelta(hours=24)
 MAX_NOTIFY = 2  # 처음 한 번 + 하루 뒤 한 번
