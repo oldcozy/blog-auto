@@ -5,6 +5,7 @@ import { useParams, useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 
 import { CardDeck } from "@/components/CardDeck";
+import { CodexLoginNotice, useCodexLost } from "@/components/CodexLoginNotice";
 import { InstaSteps } from "@/components/InstaSteps";
 import { WorkerNotice, workerStuck } from "@/components/WorkerNotice";
 import {
@@ -291,6 +292,7 @@ export default function CollectionPage() {
   const [renderVersion, setRenderVersion] = useState<RenderVersion | null>(null);
 
   const working = collection ? isCollectionWorking(collection.status) : false;
+  const codexLost = useCodexLost();
 
   /** 서버에서 받은 모음으로 화면과 편집 내용을 맞춘다. */
   const apply = useCallback((data: Collection) => {
@@ -436,6 +438,11 @@ export default function CollectionPage() {
       setRendering(false);
       setRenderMode(null);
     }
+  }
+
+  /** AI 없이 직접 쓰기(BACKLOG C3): 대기·작성 중·실패 모음을 초안으로 바꿔 문구를 직접 채운다. */
+  async function writeManually() {
+    await call(() => collectionApi.manual(id));
   }
 
   async function regenerate() {
@@ -659,6 +666,8 @@ export default function CollectionPage() {
         </div>
       )}
 
+      {!readOnly && <CodexLoginNotice login={codexLost} />}
+
       {working && (
         <section className="card" aria-live="polite">
           <h2>{collection.status === "queued" ? "차례를 기다리고 있어요" : "AI가 카드 문구와 캡션을 쓰고 있어요"}</h2>
@@ -676,12 +685,22 @@ export default function CollectionPage() {
           )}
           <WorkerNotice worker={worker} />
           {slow && !stuck && <p className="notice warn">평소보다 오래 걸려요. 조금 더 기다리거나 취소할 수 있어요.</p>}
-          {!readOnly && (slow || stuck || (collection.status === "queued" && collection.error)) && (
-            <div className="actions" style={{ marginBottom: 12 }}>
-              <button className="btn grow" disabled={busy} onClick={() => call(() => collectionApi.cancel(id))}>
-                작성 취소
-              </button>
-            </div>
+          {!readOnly && (slow || stuck || codexLost || (collection.status === "queued" && collection.error)) && (
+            <>
+              <div className="actions" style={{ marginBottom: 4 }}>
+                <button className="btn primary grow" disabled={busy} onClick={writeManually}>
+                  AI 없이 직접 쓰기
+                </button>
+                <button className="btn grow" disabled={busy} onClick={() => call(() => collectionApi.cancel(id))}>
+                  작성 취소
+                </button>
+              </div>
+              <p className="muted small" style={{ marginBottom: 12 }}>
+                {collection.cards?.items?.length
+                  ? "지금 문구를 그대로 두고 바로 고칠 수 있게 해요."
+                  : "빈 문구로 시작해요. 가게 이름·동네·별점은 글에 적은 값이 카드에 들어가요."}
+              </p>
+            </>
           )}
           <ol className="store-chips">
             {collection.items.map((item) => (
@@ -705,6 +724,9 @@ export default function CollectionPage() {
             <div className="actions">
               <button className="btn primary grow" disabled={busy} onClick={() => call(() => collectionApi.regenerate(id, collection.updated_at))}>
                 다시 시도
+              </button>
+              <button className="btn grow" disabled={busy} onClick={writeManually}>
+                AI 없이 직접 쓰기
               </button>
             </div>
           )}

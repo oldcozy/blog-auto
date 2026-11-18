@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 
+import { CodexLoginNotice, useCodexLost } from "@/components/CodexLoginNotice";
 import {
   api,
   canCollect,
@@ -28,6 +29,7 @@ export default function NewCollectionPage() {
   const [loadError, setLoadError] = useState("");
   const [picked, setPicked] = useState<number[]>([]);
   const [topic, setTopic] = useState("");
+  const codexLost = useCodexLost();
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState("");
 
@@ -90,6 +92,8 @@ export default function NewCollectionPage() {
           인스타 카드뉴스로 묶을 가게 글을 골라요. 누른 순서가 카드 순서가 되고, 순서는 나중에 바꿀 수 있어요.
         </p>
       </div>
+
+      <CodexLoginNotice login={codexLost} />
 
       <section className="card" aria-labelledby="topic-label">
         <label id="topic-label" htmlFor="collection-topic" style={{ marginTop: 0 }}>

@@ -1234,6 +1234,38 @@ def cancel_collection(collection_id: int, session: Session = Depends(get_session
     return _collection_out(session, collection_id, user)
 
 
+def _blank_cards(collection: models.Collection) -> dict:
+    """AI 없이 직접 쓸 빈 문구. 표지 제목은 모음 주제, 가게마다 한 줄·추천 메뉴는 비움, 마무리 카드는 켬."""
+    return {
+        "cover": {"kicker": "", "title": collection.title or "", "subtitle": ""},
+        "items": [{"post_id": item.post_id, "line": "", "menu": ""} for item in collection.items],
+        "outro": {"line": "", "show": True},
+    }
+
+
+@router.post("/collections/{collection_id}/manual", response_model=CollectionOut)
+def write_collection_manually(
+    collection_id: int, session: Session = Depends(get_session), user: models.User = Depends(current_user)
+) -> CollectionOut:
+    """AI 없이 직접 쓰기(BACKLOG C3, docs/tasks/login-state.md). Codex가 풀렸거나 문구 만들기가 실패해
+    대기·작성 중·실패에 머문 모음을 초안으로 바꾼다. 문구가 이미 있으면(다시 만들기 대기) 그대로, 없으면 빈 문구.
+    빈 캡션에도 브랜드 고정 해시태그·끝 문구는 붙인다. 작성 중이던 AI 결과는 워커가 상태를 보고 버린다."""
+    collection = _get_collection(collection_id, session, user, lock=True)
+    _require_status(collection, models.QUEUED, models.GENERATING, models.FAILED)
+    if not collection.items:
+        raise HTTPException(409, "모음에 남은 글이 없습니다. 새 모음을 만들어 주세요")
+    if not collection.cards:
+        collection.cards = _blank_cards(collection)
+        collection.caption, collection.hashtags = insta_brand.apply_brand(
+            "", [], insta_brand.get_brand(session, collection.owner_id)
+        )
+    collection.status = models.DRAFT
+    collection.error = ""
+    session.commit()
+    logger.info("collection written manually", extra=_collection_log(collection_id, "manual"))
+    return _collection_out(session, collection_id, user)
+
+
 NO_CARDS_MESSAGE = "카드를 먼저 만들어 주세요"
 STALE_CARDS_MESSAGE = "카드를 만든 뒤 내용이 바뀌었어요. 카드를 다시 만들어 주세요"
 

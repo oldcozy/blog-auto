@@ -562,6 +562,8 @@ export const collectionApi = {
   regenerate: (id: number, base?: string) =>
     request<Collection>(`/collections/${id}/regenerate`, json("POST", { base_updated_at: base })),
   cancel: (id: number) => request<Collection>(`/collections/${id}/cancel`, json("POST")),
+  /** AI 없이 직접 쓰기: 대기·작성 중·실패 모음을 초안으로(문구가 없으면 빈 문구). */
+  manual: (id: number) => request<Collection>(`/collections/${id}/manual`, json("POST")),
   /** 인스타에 올렸다고 표시. 완성 + 카드 1장 이상일 때만(아니면 409). 올린 뒤에는 편집·카드 만들기가 막힌다. */
   publish: (id: number) => request<Collection>(`/collections/${id}/publish`, json("POST")),
   /** 올림 취소: 다시 완성(편집 가능) 상태로. */
