@@ -26,6 +26,7 @@ import {
   type Review,
   type WorkerStatus,
 } from "@/lib/api";
+import { copyText } from "@/lib/clipboard";
 import { shrinkPhotos } from "@/lib/photoPrep";
 import { startPolling } from "@/lib/poll";
 import { useLeaveGuard } from "@/lib/useLeaveGuard";
@@ -59,6 +60,7 @@ export default function ReviewPage() {
   const [error, setError] = useState("");
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [peerNote, setPeerNote] = useState("");
+  const [copied, setCopied] = useState("");
   const [pollKey, setPollKey] = useState(0);
   const baseline = useRef<Review | null>(null);
 
@@ -151,6 +153,17 @@ export default function ReviewPage() {
       if (inputsDirty) await saveInputs();
       return reviewApi.approve(id, finalText, title);
     });
+  // 무신사처럼 앱이 올리지 못하는 쇼핑몰: 복사해 직접 올린 뒤 [직접 등록했어요](BACKLOG R2)
+  const manualPosted = () =>
+    run("등록됨으로 바꾸는 중", async () => {
+      if (inputsDirty) await saveInputs();
+      return reviewApi.manualPosted(id, finalText, title);
+    });
+  const copy = (label: string, text: string) =>
+    run(`${label} 복사하는 중`, async () => {
+      await copyText(text);
+      setCopied(label);
+    });
   const cancel = () => run("취소하는 중", () => reviewApi.cancel(id));
   const refreshPeers = () =>
     run("다른 구매자 리뷰 요청하는 중", async () => {
@@ -222,6 +235,10 @@ export default function ReviewPage() {
   const showCompare = hasPolished && (status === "polished" || status === "failed" || status === "needs_review");
   const draftShort = fields.draft.trim().length < REVIEW_MIN_DRAFT;
   const titleTooLong = title.trim().length > REVIEW_TITLE_MAX;
+  // 앱(PC의 Aside)이 대신 올리는 쇼핑몰은 쿠팡뿐. 무신사는 복사해 직접 올린다(BACKLOG R2)
+  const byHand = review.platform !== "coupang";
+  // 쿠팡은 별점이 있어야 등록할 수 있다(저장 전 입력 칸 값으로 본다, BACKLOG R3)
+  const needsRating = !byHand && !fields.rating;
   const disabled = Boolean(busy);
   const vanished = isReviewVanished(review);
   const polishedShort = hasPolished && reviewBodyLength(review.polished) < REVIEW_TEXT_MIN;
@@ -289,7 +306,11 @@ export default function ReviewPage() {
       )}
       {status === "approved" && (
         <div className="notice" role="status">
-          <p>등록 대기 중이에요. PC의 Aside가 차례대로 {platformName}에 올려요. 고치려면 먼저 등록을 취소해요.</p>
+          <p>
+            {byHand
+              ? `${platformName} 후기는 앱이 대신 올리지 못해요. [등록 취소]를 누른 뒤 등록할 글을 복사해 직접 올리고 [직접 등록했어요]를 눌러요.`
+              : `등록 대기 중이에요. PC의 Aside가 차례대로 ${platformName}에 올려요. 고치려면 먼저 등록을 취소해요.`}
+          </p>
           <div className="actions">
             <button type="button" className="btn small" disabled={disabled} onClick={cancel}>
               등록 취소
@@ -345,7 +366,9 @@ export default function ReviewPage() {
       {showCompare && (
         <section className="card" aria-labelledby="compare-heading">
           <h2 id="compare-heading">첨삭 확인</h2>
-          <p className="card-sub">왼쪽이 내 초안, 오른쪽이 AI가 다듬은 글이에요. 아래 &apos;등록할 글&apos;을 고친 뒤 [이대로 등록]을 눌러요.</p>
+          <p className="card-sub">
+            왼쪽이 내 초안, 오른쪽이 AI가 다듬은 글이에요. 아래 &apos;등록할 글&apos;을 고친 뒤 {byHand ? "복사해 직접 올리고 [직접 등록했어요]를" : "[이대로 등록]을"} 눌러요.
+          </p>
           {styleRefText && <p className="hint">{styleRefText}</p>}
           {polishedShort && (
             <p className="notice warn">
@@ -385,20 +408,56 @@ export default function ReviewPage() {
             onChange={(e) => setFinalText(e.target.value)}
           />
           {review.kind === "trial" && <p className="hint">체험단 상품이라 무상 제공 문구가 끝에 붙어 있어요. 지우지 마세요.</p>}
-          {editable && (
-            <div className="actions" style={{ marginTop: 12 }}>
-              <button type="button" className="btn grow" disabled={disabled || !finalDirty} onClick={saveFinal}>
-                등록할 글 저장
-              </button>
-              <button
-                type="button"
-                className="btn primary grow"
-                disabled={disabled || !finalText.trim() || titleTooLong}
-                onClick={approve}
-              >
-                {busy === "등록 요청하는 중" ? busy : "이대로 등록"}
-              </button>
-            </div>
+          {editable && byHand && (
+            <>
+              <p className="hint" style={{ marginTop: 12 }}>
+                {platformName} 후기는 앱이 대신 올리지 못해요. 한줄 요약과 등록할 글을 복사해 {platformName}에 직접 올린 뒤 [직접 등록했어요]를 눌러요.
+              </p>
+              <div className="actions" style={{ marginTop: 8 }}>
+                <button type="button" className="btn grow" disabled={disabled || !title.trim()} onClick={() => copy("한줄 요약", title.trim())}>
+                  {copied === "한줄 요약" ? "한줄 요약 복사됨" : "한줄 요약 복사"}
+                </button>
+                <button type="button" className="btn grow" disabled={disabled || !finalText.trim()} onClick={() => copy("등록할 글", finalText.trim())}>
+                  {copied === "등록할 글" ? "등록할 글 복사됨" : "등록할 글 복사"}
+                </button>
+              </div>
+              <div className="actions" style={{ marginTop: 8 }}>
+                <button type="button" className="btn grow" disabled={disabled || !finalDirty} onClick={saveFinal}>
+                  등록할 글 저장
+                </button>
+                <button
+                  type="button"
+                  className="btn primary grow"
+                  disabled={disabled || !finalText.trim() || titleTooLong}
+                  onClick={manualPosted}
+                >
+                  {busy === "등록됨으로 바꾸는 중" ? busy : "직접 등록했어요"}
+                </button>
+              </div>
+            </>
+          )}
+          {editable && !byHand && (
+            <>
+              {needsRating && (
+                <p className="hint warn-text" style={{ marginTop: 12 }}>
+                  별점을 골라야 등록할 수 있어요. 아래 &apos;내 경험&apos;에서 별점을 고르고 저장해 주세요.
+                </p>
+              )}
+              <div className="actions" style={{ marginTop: 12 }}>
+                <button type="button" className="btn grow" disabled={disabled || !finalDirty} onClick={saveFinal}>
+                  등록할 글 저장
+                </button>
+                <button
+                  type="button"
+                  className="btn primary grow"
+                  disabled={disabled || !finalText.trim() || titleTooLong || needsRating}
+                  title={needsRating ? "별점을 골라야 등록할 수 있어요" : undefined}
+                  onClick={approve}
+                >
+                  {busy === "등록 요청하는 중" ? busy : "이대로 등록"}
+                </button>
+              </div>
+            </>
           )}
         </section>
       )}

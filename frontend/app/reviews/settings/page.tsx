@@ -14,6 +14,7 @@ export default function ReviewSettingsPage() {
   const [usualSize, setUsualSize] = useState("");
   // 하루 한 번 자동 가져오기. undefined면 예전 서버(설정 칸을 보이지 않고 보내지도 않는다)
   const [autoSync, setAutoSync] = useState<boolean | undefined>(undefined);
+  const [dailyHour, setDailyHour] = useState(10); // 자동 가져오기 시각(서버 값, 예전 서버면 기본 10시)
   const [loaded, setLoaded] = useState(false);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<{ text: string; error: boolean } | null>(null);
@@ -26,6 +27,7 @@ export default function ReviewSettingsPage() {
         setWeight(s.weight_kg ? String(s.weight_kg) : "");
         setUsualSize(s.usual_size);
         setAutoSync(s.auto_sync);
+        if (s.daily_sync_hour) setDailyHour(s.daily_sync_hour);
         setLoaded(true);
       })
       .catch((e) => setMessage({ text: (e as Error).message, error: true }));
@@ -68,7 +70,7 @@ export default function ReviewSettingsPage() {
               <input type="checkbox" checked={autoSync} disabled={!loaded || saving} onChange={(e) => setAutoSync(e.target.checked)} />
               쿠팡 리뷰 상품 하루 한 번 자동 가져오기
               <span className="hint">
-                오전 9시 이후, PC 연결기가 켜져 있을 때 리뷰 쓸 수 있는 상품을 읽어 와요. [쿠팡에서 가져오기]를 한 번 해 본 뒤부터 돌아요.
+                오전 {dailyHour}시 이후, PC 연결기가 켜져 있을 때 리뷰 쓸 수 있는 상품을 읽어 와요. [쿠팡에서 가져오기]를 한 번 해 본 뒤부터 돌아요.
               </span>
             </label>
           </>

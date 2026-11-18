@@ -378,7 +378,7 @@ def start_sync(client):
 def test_sync_user_api_rules(client):
     current = client.get("/api/reviews/syncs/current").json()
     assert current == {"sync": None, "connected": True, "has_aside_profile": True, "auto_sync": True,
-                       "daily_sync_hour": 9, "next_daily_at": None}  # 쿠팡 가져오기를 한 번도 안 한 계정은 자동 없음
+                       "daily_sync_hour": 10, "next_daily_at": None}  # 쿠팡 가져오기를 한 번도 안 한 계정은 자동 없음
     sync = start_sync(client)
     assert sync["status"] == "queued"
     assert client.post("/api/reviews/syncs", json={}).status_code == 409  # 진행 중이면 하나만
@@ -490,7 +490,7 @@ def test_sync_connector_reads_only_and_reports(client, monkeypatch):
     peer_prompt = calls[1][-1]
     for text in ("**읽기만**", "https://www.coupang.com/vp/products/9", "베스트순", "'도움이 돼요'·좋아요·신고", '"blocked"',
                  "이름·아이디·프로필은 적지 마세요", "product_info", "1500자 안팎", "상세 펼치기", "이미지로만 된 설명",
-                 "장바구니·구매"):
+                 "장바구니·구매", "글 없이 사진·별점만 있는 리뷰는 건너뛰고", "option은 여러 기종"):
         assert text in peer_prompt, text
     assert calls[0][calls[0].index("--timeout") + 1] == "10m" and "--profile" in calls[0]
     for text in ("**읽기만**", "**누르지 마세요**", "completedOrderVendorItemId", "data-reference", "'리뷰 작성' 탭",
@@ -702,19 +702,21 @@ def syncs():
         return [(s.trigger, s.status) for s in session.query(models.ReviewSync).order_by(models.ReviewSync.id)]
 
 
-def test_daily_sync_after_9_once_a_day(client, monkeypatch, fake_day):
+def test_daily_sync_after_10_once_a_day(client, monkeypatch, fake_day):
     add_old_sync(fake_day)
-    set_clock(monkeypatch, fake_day, 8)
-    assert client.post("/api/reviews/agent/syncs/claim", headers=AUTH).json() == {"sync": None}  # 9시 전
+    set_clock(monkeypatch, fake_day, 9)
+    # 10시 전(9시는 체험단 자동 고르기 시각이라 같은 Aside 프로필에서 겹치지 않게, BACKLOG T11)
+    assert client.post("/api/reviews/agent/syncs/claim", headers=AUTH).json() == {"sync": None}
     assert syncs() == [("manual", "done")]
     nxt = client.get("/api/reviews/syncs/current").json()
-    assert nxt["next_daily_at"] == kst_at(fake_day, 9).isoformat() and nxt["sync"]["trigger"] == "manual"
+    assert nxt["next_daily_at"] == kst_at(fake_day, 10).isoformat() and nxt["sync"]["trigger"] == "manual"
+    assert nxt["daily_sync_hour"] == 10 and client.get("/api/reviews/settings").json()["daily_sync_hour"] == 10
     set_clock(monkeypatch, fake_day, 10)
     claimed = client.post("/api/reviews/agent/syncs/claim", headers=AUTH).json()
     assert claimed["sync"] is not None and syncs()[-1] == ("daily", "running")
     current = client.get("/api/reviews/syncs/current").json()
     assert current["sync"]["trigger"] == "daily"
-    assert current["next_daily_at"] == kst_at(fake_day + timedelta(days=1), 9).isoformat()
+    assert current["next_daily_at"] == kst_at(fake_day + timedelta(days=1), 10).isoformat()
     client.post(f"/api/reviews/agent/syncs/{claimed['sync']['id']}/fail", headers=AUTH,
                 json={"claim_token": claimed["claim_token"], "message": "막힘"})
     assert client.post("/api/reviews/agent/syncs/claim", headers=AUTH).json() == {"sync": None}  # 실패해도 그날은 한 번

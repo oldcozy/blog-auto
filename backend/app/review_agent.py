@@ -330,7 +330,7 @@ def expire_stale_syncs(session: Session) -> None:
         session.commit()
 
 
-DAILY_SYNC_HOUR = 9  # 한국 시간 이 시각 이후에 그날 자동 가져오기를 만든다
+DAILY_SYNC_HOUR = 10  # 한국 시간 이 시각 이후에 그날 자동 가져오기를 만든다(체험단 자동 고르기 9시와 겹치지 않게, BACKLOG T11)
 DAILY_SYNC_MESSAGE = "하루 한 번 자동 가져오기를 기다리는 중이에요"
 
 

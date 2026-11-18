@@ -218,7 +218,7 @@ export default function ReviewsPage() {
           </div>
         </div>
         <p className="page-lead">
-          쇼핑몰 상품 후기를 써요. 초안과 사진을 올리면 AI가 문장만 다듬고, 내가 확인한 뒤 [이대로 등록]을 누르면 PC의 Aside가 쇼핑몰에 올려요.
+          쇼핑몰 상품 후기를 써요. 초안과 사진을 올리면 AI가 문장만 다듬고, 내가 확인한 뒤 [이대로 등록]을 누르면 PC의 Aside가 쿠팡에 올려요. 무신사 후기는 복사해 직접 올려요.
         </p>
       </div>
 

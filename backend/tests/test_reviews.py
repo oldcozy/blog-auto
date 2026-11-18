@@ -315,6 +315,56 @@ def test_worker_sends_blurred_photo_and_body_info(client, monkeypatch):
     assert client.get(f"/api/reviews/{review['id']}").json()["polished"].startswith("키 170cm")
 
 
+# ---------------------------------------------------------------- 등록 전 검사(BACKLOG R2·R3, 2026-11-18)
+
+def test_coupang_approve_needs_rating(client):
+    review = _create(client, photos=0, rating="")
+    rid = review["id"]
+    assert review["rating"] is None
+    _set(rid, status="polished", polished="첨삭본", final_text="첨삭본")
+    response = client.post(f"/api/reviews/{rid}/approve", json={"final_text": "등록할 글"})
+    assert response.status_code == 422 and "별점" in response.json()["detail"]
+    assert client.get(f"/api/reviews/{rid}").json()["status"] == "polished"  # 그대로
+    client.patch(f"/api/reviews/{rid}", json={"rating": 5})
+    assert client.post(f"/api/reviews/{rid}/approve", json={"final_text": "등록할 글"}).json()["status"] == "approved"
+
+
+def test_musinsa_is_posted_by_hand_not_approved(client):
+    review = _create(client, photos=0, platform="musinsa")
+    rid = review["id"]
+    _set(rid, status="polished", polished="첨삭본", final_text="첨삭본")
+    response = client.post(f"/api/reviews/{rid}/approve", json={"final_text": "등록할 글"})
+    assert response.status_code == 409 and "직접 등록했어요" in response.json()["detail"]
+    assert client.get(f"/api/reviews/{rid}").json()["status"] == "polished"
+    done = client.post(f"/api/reviews/{rid}/manual-posted", json={"final_text": " 최종 글 ", "title": "편해요"}).json()
+    assert done["status"] == "posted" and done["final_text"] == "최종 글" and done["title"] == "편해요"
+    assert done["posted_at"] and "직접 등록" in done["post_detail"]
+    assert client.post(f"/api/reviews/{rid}/manual-posted", json={"final_text": "x"}).status_code == 409  # 이미 등록됨
+    other = _create(client, photos=0, platform="musinsa")
+    assert client.post(f"/api/reviews/{other['id']}/manual-posted", json={"final_text": " "}).status_code == 422
+
+
+def test_peer_samples_skip_photo_only_and_show_option(client):
+    """2026-11-18 첫 실제 상품 페이지 읽기(sync 5): 사진형 리뷰는 글이 비고, 여러 기종 공통 상품은 옵션이 제각각."""
+    from app.ai.reviews import peer_topics
+    from app.reviews import peer_texts, polish_request
+
+    review = _create(client, photos=0, option_text="아이폰 15")
+    with SessionLocal() as session:
+        row = session.get(models.ProductReview, review["id"])
+        row.peer_reviews = [{"rating": 5, "text": "", "option": "갤럭시 S24"},
+                            {"rating": 4, "text": "그립감이 좋아요", "option": "갤럭시 S24 사이즈"},
+                            {"rating": 5, "text": "색이 예뻐요"}]
+        assert peer_texts(row) == ["(별 4) 그립감이 좋아요", "(별 5) 색이 예뻐요"]  # 글 없는 리뷰는 뺌
+        request = polish_request(session, row)
+        assert request.style_samples == ["(별 4 · 옵션: 갤럭시 S24 사이즈) 그립감이 좋아요", "(별 5) 색이 예뻐요"]
+        assert "사이즈" not in request.peer_topics  # 옵션 글자는 자주 나오는 항목 세기에 넣지 않는다
+        assert peer_topics(peer_texts(row)) == request.peer_topics
+        session.rollback()
+    prompt = build_review_prompt(request)
+    assert "- 옵션: 아이폰 15" in prompt and "옵션마다 다른 이야기는 참고하지 않는다" in prompt
+
+
 # ---------------------------------------------------------------- 지시문·정리
 
 def test_prompt_rules_for_coupang():
@@ -373,9 +423,9 @@ def test_delete_removes_photo_folder(client):
 # ---------------------------------------------------------------- 체형 설정
 
 def test_settings_roundtrip_and_validation(client):
-    assert client.get("/api/reviews/settings").json() == {"height_cm": None, "weight_kg": None, "usual_size": "", "auto_sync": True}
+    assert client.get("/api/reviews/settings").json() == {"height_cm": None, "weight_kg": None, "usual_size": "", "auto_sync": True, "daily_sync_hour": 10}
     saved = client.put("/api/reviews/settings", json={"height_cm": 172, "weight_kg": None, "usual_size": " L "}).json()
-    assert saved == {"height_cm": 172, "weight_kg": None, "usual_size": "L", "auto_sync": True}
+    assert saved == {"height_cm": 172, "weight_kg": None, "usual_size": "L", "auto_sync": True, "daily_sync_hour": 10}
     assert client.get("/api/reviews/settings").json() == saved
     assert client.put("/api/reviews/settings", json={"height_cm": 20}).status_code == 422
 

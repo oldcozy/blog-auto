@@ -310,13 +310,17 @@ class ReviewSettingsOut(BaseModel):
     weight_kg: int | None = None
     usual_size: str = ""
     auto_sync: bool = True
+    daily_sync_hour: int = 10  # 자동 가져오기 시각(한국 시간, 화면 안내용. 값은 review_agent.DAILY_SYNC_HOUR)
 
 
 def _settings_out(row: models.ReviewSettings | None) -> ReviewSettingsOut:
+    from app.review_agent import DAILY_SYNC_HOUR
+
     if row is None:
-        return ReviewSettingsOut()
+        return ReviewSettingsOut(daily_sync_hour=DAILY_SYNC_HOUR)
     return ReviewSettingsOut(height_cm=row.height_cm, weight_kg=row.weight_kg, usual_size=row.usual_size,
-                             auto_sync=True if row.auto_sync is None else bool(row.auto_sync))
+                             auto_sync=True if row.auto_sync is None else bool(row.auto_sync),
+                             daily_sync_hour=DAILY_SYNC_HOUR)
 
 
 def get_settings_row(session: Session, owner_id: int) -> models.ReviewSettings | None:
@@ -549,10 +553,18 @@ class ApproveIn(BaseModel):
 @router.post("/{review_id}/approve", response_model=ReviewOut)
 def approve(review_id: int, body: ApproveIn, session: Session = Depends(get_session),
             user: models.User = Depends(current_user)):
-    """[이대로 등록]: 등록용 글을 확정하고 등록 대기(approved)로. PC 연결기가 가장 오래된 것부터 등록한다."""
+    """[이대로 등록]: 등록용 글을 확정하고 등록 대기(approved)로. PC 연결기가 가장 오래된 것부터 등록한다.
+    연결기가 등록할 줄 아는 쇼핑몰(쿠팡)만. 무신사는 [직접 등록했어요](/manual-posted)로 끝낸다(BACKLOG R2).
+    쿠팡은 별점이 필수다(없으면 Aside가 작성 화면에서 멈춰 헛돈다, BACKLOG R3)."""
+    from app.review_agent import PLATFORMS as AGENT_PLATFORMS
+
     review = _get(review_id, session, user, lock=True)
     if review.status not in APPROVABLE:
         raise HTTPException(409, STATUS_LOCKED.get(review.status, "지금은 등록할 수 없어요."))
+    if review.platform not in AGENT_PLATFORMS:
+        raise HTTPException(409, MANUAL_ONLY_MESSAGE)
+    if review.rating is None:
+        raise HTTPException(422, "별점을 골라 주세요. 쿠팡은 별점이 있어야 등록할 수 있어요.")
     text = body.final_text.strip()
     if not text:
         raise HTTPException(422, "등록할 글을 적어 주세요.")
@@ -566,6 +578,30 @@ def approve(review_id: int, body: ApproveIn, session: Session = Depends(get_sess
     session.commit()
     session.refresh(review)
     logger.info("review approved", extra={"job_id": f"review-{review.id}", "stage": "approve"})
+    return _with_style_ref(session, review)
+
+
+MANUAL_ONLY_MESSAGE = "무신사 후기는 아직 앱이 대신 올리지 못해요. 등록할 글을 복사해 무신사에 직접 올린 뒤 [직접 등록했어요]를 눌러 주세요."
+
+
+@router.post("/{review_id}/manual-posted", response_model=ReviewOut)
+def manual_posted(review_id: int, body: ApproveIn, session: Session = Depends(get_session),
+                  user: models.User = Depends(current_user)):
+    """[직접 등록했어요]: 사용자가 쇼핑몰에 직접 올렸다. 등록용 글을 확정하고 등록됨(posted)으로(연결기는 손대지 않는다)."""
+    review = _get(review_id, session, user, lock=True)
+    if review.status not in APPROVABLE:
+        raise HTTPException(409, STATUS_LOCKED.get(review.status, "지금은 등록됨으로 바꿀 수 없어요."))
+    text = body.final_text.strip()
+    if not text:
+        raise HTTPException(422, "등록할 글을 적어 주세요.")
+    review.final_text = text
+    if body.title is not None:
+        review.title = body.title.strip()
+    review.status, review.error, review.posted_at = POSTED, "", _now()
+    review.post_detail = "사용자가 쇼핑몰에 직접 등록함"
+    session.commit()
+    session.refresh(review)
+    logger.info("review posted manually", extra={"job_id": f"review-{review.id}", "stage": "manual_posted"})
     return _with_style_ref(session, review)
 
 
@@ -700,8 +736,10 @@ def set_photo_blur(review_id: int, photo_id: int, body: PhotoBlurIn, session: Se
 
 # ---------------------------------------------------------------- 워커가 쓰는 도우미
 
-def peer_texts(review: models.ProductReview) -> list[str]:
+def peer_texts(review: models.ProductReview, with_option: bool = False) -> list[str]:
     """이 상품의 다른 구매자 리뷰 본문(DB 0027 peer_reviews [{rating, text, option?}], 연결기가 채움).
+    글이 없는 리뷰(사진형 리뷰 등)는 뺀다. with_option이면 머리에 구매 옵션도 붙인다(첨삭 샘플용: 여러 기종·색·사이즈
+    공통 상품에서 다른 옵션 리뷰를 구분하게, 2026-11-18 Aside 메모). 자주 나오는 항목 세기에는 옵션을 넣지 않는다.
     칸이 아직 없는 DB에서도 동작하게 getattr로 읽는다."""
     out = []
     for item in getattr(review, "peer_reviews", None) or []:
@@ -711,7 +749,11 @@ def peer_texts(review: models.ProductReview) -> list[str]:
         if not text:
             continue
         rating = item.get("rating")
-        out.append(f"(별 {rating}) {text}" if isinstance(rating, int) and 1 <= rating <= 5 else text)
+        head = [f"별 {rating}"] if isinstance(rating, int) and 1 <= rating <= 5 else []
+        option = " ".join(str(item.get("option") or "").split())
+        if with_option and option:
+            head.append(f"옵션: {option}")
+        out.append(f"({' · '.join(head)}) {text}" if head else text)
     return out
 
 
@@ -720,7 +762,7 @@ def style_samples(session: Session, review: models.ProductReview) -> tuple[str, 
     블로그 문체 샘플 → 둘 다 없으면 ("", [])."""
     from app.ai.reviews import STYLE_SOURCE_BLOG, STYLE_SOURCE_PEERS, style_sample_texts
 
-    texts = style_sample_texts(sorted(peer_texts(review), key=len, reverse=True))
+    texts = style_sample_texts(sorted(peer_texts(review, with_option=True), key=len, reverse=True))
     if texts:
         return STYLE_SOURCE_PEERS, texts
     if review.owner_id is None:
