@@ -152,6 +152,14 @@
   font-size: 12px;
 }
 
+.statNote {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.3;
+}
+
 .areaAction {
   margin-top: auto;
 }

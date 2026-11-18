@@ -515,6 +515,7 @@ class HomeStat(BaseModel):
     label: str
     value: int | None = None
     href: str | None = None
+    note: str | None = None  # 숫자 아래 작은 설명(예: '처음 기록', '아직 안 훑음')
 
 
 class HomeTodo(BaseModel):

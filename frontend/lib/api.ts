@@ -995,7 +995,7 @@ export const meApi = {
 
 // ---------------------------------------------------------------- 홈 한눈에 보기(docs/tasks/home.md, 메인 담당)
 
-export type HomeStat = { key: string; label: string; value: number | null; href: string | null };
+export type HomeStat = { key: string; label: string; value: number | null; href: string | null; note?: string | null };
 export type HomeTodo = {
   key: string;
   title: string;

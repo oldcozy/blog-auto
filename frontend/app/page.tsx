@@ -146,6 +146,7 @@ export default function HomePage() {
                       <>
                         <span className={styles.statValue}>{stat.value ?? "–"}</span>
                         <span className={styles.statLabel}>{stat.label}</span>
+                        {stat.note && <span className={styles.statNote}>{stat.note}</span>}
                       </>
                     );
                     return (
