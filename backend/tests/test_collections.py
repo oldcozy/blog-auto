@@ -105,7 +105,7 @@ def test_create_returns_queued_with_items_and_photos(client: TestClient):
     assert created["status"] == "queued"
     assert created["title"] == "디저트 맛집"
     assert created["cards"] == {} and created["caption"] == "" and created["hashtags"] == []
-    assert created["card_style"] == "" and created["error"] == "" and created["card_count"] == 0
+    assert created["card_style"] == "" and created["error"] == "" and created["cards_count"] == 0
     assert created["created_at"].endswith("+00:00")
     assert [item["post_id"] for item in created["items"]] == [b["id"], a["id"]]
     assert [item["position"] for item in created["items"]] == [1, 2]
@@ -377,8 +377,8 @@ def test_render_writes_cards_and_replaces_old_files(client: TestClient):
     assert body["cards"][1]["url"].startswith(f"/api/collections/{collection['id']}/cards/1?v=")
     assert not (folder / "card-9.jpg").exists()
     after = client.get(url).json()
-    assert after["card_style"] == body["style"] and after["card_count"] == 4
-    assert client.get("/api/collections").json()[0]["card_count"] == 4
+    assert after["card_style"] == body["style"] and after["cards_count"] == 4
+    assert client.get("/api/collections").json()[0]["cards_count"] == 4
 
     image = client.get(f"{url}/cards/1")
     assert image.status_code == 200 and image.headers["content-type"] == "image/jpeg"
@@ -394,4 +394,4 @@ def test_render_writes_cards_and_replaces_old_files(client: TestClient):
     assert [card["kind"] for card in second["cards"]] == ["cover", "item", "item"]
     assert second["style"] == other
     assert client.get(f"{url}/cards/3").status_code == 404
-    assert client.get(url).json()["card_count"] == 3
+    assert client.get(url).json()["cards_count"] == 3

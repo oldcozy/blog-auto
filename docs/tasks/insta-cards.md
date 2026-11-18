@@ -40,6 +40,9 @@
 - `POST /api/collections/{id}/cancel` → posts의 cancel과 같은 규칙.
 - `DELETE /api/collections/{id}` → 204(generating이면 409). 카드 이미지 폴더도 지운다.
 - `POST /api/collections/{id}/render` `{style: "random", previous_style: "", seed: int|null}` → `{"cards": [{"index": 0, "kind": "cover"|"item"|"outro", "url": "/api/collections/{id}/cards/0?v=..."}], "style": id, "style_label": 이름}`. draft에서만. 결과는 업로드 볼륨 `collections/{id}/card-{index}.jpg`에 저장, 이전 파일은 지운다. `card_style` 갱신.
+  - 카드 서명(2026-11-18, BACKLOG C1·C2, DB 0030): 만들 때 카드에 그리는 내용(표지·마무리 문구, 가게 순서, 가게 이름·동네·별점, 메인·메뉴 사진과 얼굴 가리기, 한 줄·추천 메뉴·이름표, 회차, 스타일)의 sha256을 `cards_signature`에, 장수를 `cards_count`, 만든 때를 `cards_rendered_at`에 남긴다. 캡션·해시태그·브랜드는 넣지 않는다. 카드 만들기는 `updated_at`을 바꾸지 않는다(다른 기기 저장이 409가 되지 않게).
+  - 모음 응답 `cards_count`·`cards_stale`(지금 서명 ≠ 저장 서명)·`cards_signed`·`cards_rendered_at`. 화면은 이 값만으로 카드 목록과 '다시 만들어 주세요'를 보여 준다(예전 기기별 localStorage 기록은 없앰). `publish`는 카드 0장이면 "카드를 먼저 만들어 주세요", 예전 카드면 409 "카드를 만든 뒤 내용이 바뀌었어요. 카드를 다시 만들어 주세요".
+  - 서명 전에 만든 예전 카드(`cards_signature` 빈 값): 장수는 `card-*.jpg` 파일 수, `cards_stale=false`, `cards_signed=false`(화면은 "다시 만들면 정확해요" 안내, 올림 완료는 막지 않음).
 - `GET /api/collections/{id}/cards/{index}` → JPEG(없으면 404).
 - `GET /api/cards/styles` → `[{"id":"random","label":"랜덤"}, ...cards.STYLES]`.
 - CollectionOut: `{id, title, status, error, cards, caption, hashtags, card_style, created_at, updated_at, items: [{post_id, position, photo_id, store_name, place, rating_taste, store_address, photos: [{id, url}]}]}` (photos는 그 글의 사진 전부, 카드 사진 고르기용).

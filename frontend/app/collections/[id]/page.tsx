@@ -28,7 +28,7 @@ import {
 } from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
 import { startPolling } from "@/lib/poll";
-import { readJson, removeKey, writeJson } from "@/lib/storage";
+import { removeKey } from "@/lib/storage";
 import { useLeaveGuard } from "@/lib/useLeaveGuard";
 
 const REFRESH_MS = 3000;
@@ -38,10 +38,10 @@ type ItemRef = { post_id: number; photo_id: number | null; extra_photo_ids: numb
 /** issue는 입력 칸 글자 그대로("" = 회차 없음). */
 type Draft = { title: string; issue: string; cards: CollectionCards; caption: string; hashtags: string; items: ItemRef[] };
 
-/** 이 기기에서 마지막으로 만든 카드. signature는 그때의 카드 문구·순서·사진(달라지면 다시 만들어야 한다). */
-/** version: 같은 스타일로 연달아 만든 몇 번째 버전인지(스타일이 바뀌면 1부터). 예전 기록에는 없다. */
-type RenderRecord = { signature: string; cards: RenderedCard[]; style: string; style_label: string; version?: number };
-const renderKey = (id: number) => `blog-auto:collection-cards:${id}`;
+/** 이 화면에서 연달아 만든 버전 표시(같은 스타일로 몇 번째인지). 새로고침하면 사라진다. */
+type RenderVersion = { style: string; version: number };
+/** 예전에 이 기기에만 남기던 카드 기록(지금은 서버의 cards_stale·cards_count를 본다). 남은 값은 지운다. */
+const legacyRenderKey = (id: number) => `blog-auto:collection-cards:${id}`;
 const stepsKey = (id: number) => `blog-auto:insta-steps:${id}`;
 
 const newSeed = () => Math.floor(Math.random() * 1_000_000_000);
@@ -94,8 +94,24 @@ const issueValue = (text: string) => {
   return text.trim() && Number.isInteger(n) && n >= 1 ? n : null;
 };
 
-/** 카드 그림에 영향을 주는 것(문구, 이름표, 가게 순서, 메인·메뉴 사진, 회차). */
+/** 카드 그림에 영향을 주는 것(문구, 이름표, 가게 순서, 메인·메뉴 사진, 회차). 저장 안 한 수정이 카드에 닿는지 볼 때만 쓴다. */
 const signatureOf = (draft: Draft) => JSON.stringify({ cards: draft.cards, items: draft.items, issue: issueValue(draft.issue) });
+
+/**
+ * 서버에 있는 카드(cards_count장). 장수는 서버가 센 값만 쓰고 지금 가게 수로 짐작하지 않는다(BACKLOG C2).
+ * 종류(표지·가게·마무리)는 칸 이름표에만 쓴다: 0번은 표지, 가게 수 뒤는 마무리.
+ */
+function serverCards(collection: Collection): RenderedCard[] | null {
+  const count = collection.cards_count ?? 0;
+  if (count <= 0) return null;
+  const version = collection.cards_rendered_at || collection.updated_at;
+  const stores = collection.items.length;
+  return Array.from({ length: count }, (_, index) => ({
+    index,
+    kind: index === 0 ? "cover" : index > stores ? "outro" : "item",
+    url: collectionApi.cardUrl(collection.id, index, version),
+  }));
+}
 
 const captionTextOf = (draft: Draft) => {
   const tags = hashtagsToText(textToHashtags(draft.hashtags));
@@ -272,7 +288,7 @@ export default function CollectionPage() {
   const [rendering, setRendering] = useState(false);
   /** 어느 버튼으로 만드는 중인지(그 버튼에만 '만드는 중' 표시). */
   const [renderMode, setRenderMode] = useState<"variant" | "other" | null>(null);
-  const [record, setRecord] = useState<RenderRecord | null>(null);
+  const [renderVersion, setRenderVersion] = useState<RenderVersion | null>(null);
 
   const working = collection ? isCollectionWorking(collection.status) : false;
 
@@ -285,7 +301,7 @@ export default function CollectionPage() {
   }, []);
 
   useEffect(() => {
-    setRecord(readJson<RenderRecord>(renderKey(id)));
+    removeKey(legacyRenderKey(id));
     collectionApi.styles().then(setStyles);
     // 스타일 칩의 처음 선택은 브랜드 기본 스타일(서버가 아직 모르면 랜덤 그대로)
     brandApi
@@ -398,27 +414,22 @@ export default function CollectionPage() {
     let base = collection;
     if (dirty) base = await save();
     if (!base) return;
-    const saved = draftOf(base);
     setRendering(true);
     setRenderMode(options.mode ?? null);
     setError("");
     try {
       // seed는 매번 새로 뽑는다: 같은 스타일이어도 배치·꾸밈이 다른 버전이 나온다
       const result = await collectionApi.render(id, { style: options.style, previous_style: options.previous_style ?? "", seed: newSeed() });
-      const stamp = Date.now();
-      const cards = result.cards.map((card) => ({ ...card, url: card.url.includes("?") ? card.url : `${card.url}?v=${stamp}` }));
-      const version = record && record.style === result.style ? (record.version ?? 1) + 1 : 1;
-      const next: RenderRecord = {
-        signature: signatureOf(saved),
-        cards,
+      setRenderVersion((current) => ({
         style: result.style,
-        style_label: result.style_label,
-        version,
-      };
-      setRecord(next);
-      writeJson(renderKey(id), next);
-      // card_style, updated_at을 맞춘다(실패해도 카드는 이미 만들어졌다)
-      collectionApi.get(id).then(apply).catch(() => {});
+        version: current && current.style === result.style ? current.version + 1 : 1,
+      }));
+      // 카드 장수·예전 카드 여부(cards_count, cards_stale)는 서버가 정한다. 다시 읽어 화면을 맞춘다
+      try {
+        apply(await collectionApi.get(id));
+      } catch {
+        setError("카드는 만들었지만 화면을 새로 고치지 못했어요. 새로고침해 주세요.");
+      }
     } catch (e) {
       setError(isNotFound(e) ? "서버가 아직 카드 만들기를 지원하지 않아요." : (e as Error).message);
     } finally {
@@ -457,7 +468,7 @@ export default function CollectionPage() {
     setBusy(true);
     try {
       await collectionApi.remove(id);
-      removeKey(renderKey(id));
+      removeKey(legacyRenderKey(id));
       removeKey(stepsKey(id));
       router.push("/collections");
     } catch (e) {
@@ -579,28 +590,23 @@ export default function CollectionPage() {
   const stuck = workerStuck(worker);
   const locked = busy || rendering;
 
-  // 보여줄 카드: 이 기기에서 만든 기록이 있으면 그것, 없으면 서버에 남은 카드(다른 기기에서 만든 것)를 짐작해서
-  const savedDraft = original ?? draft;
-  const guessedCards: RenderedCard[] | null =
-    !record && collection.card_style
-      ? [
-          { kind: "cover" as const },
-          ...collection.items.map(() => ({ kind: "item" as const })),
-          ...(savedDraft.cards.outro.show ? [{ kind: "outro" as const }] : []),
-        ].map((card, index) => ({ ...card, index, url: collectionApi.cardUrl(id, index, collection.updated_at) }))
-      : null;
-  const shownCards = record?.cards ?? guessedCards;
-  const stale = record ? record.signature !== signatureOf(draft) : false;
+  // 보여줄 카드: 서버가 알려 준 장수(cards_count)만큼. 어느 기기에서 만들었든 같다(BACKLOG C1·C2)
+  const shownCards = serverCards(collection);
+  // 예전 카드: 서버 판단(저장된 내용 기준) + 아직 저장하지 않은 수정이 카드에 닿는 경우
+  const unsavedCardChange = Boolean(original) && signatureOf(draft) !== signatureOf(original!);
+  const stale = Boolean(shownCards) && !isPublished && (Boolean(collection.cards_stale) || unsavedCardChange);
+  // 서명 없이 예전에 만든 카드: 바뀐 내용인지 서버도 모른다
+  const unsigned = Boolean(shownCards) && !collection.cards_signed;
   const cardsReady = Boolean(shownCards?.length) && !stale;
   const flowAt = isPublished ? 2 : cardsReady ? 1 : 0;
   const captionText = captionTextOf(draft);
   const hashtagCount = textToHashtags(draft.hashtags).length;
-  const lastStyle = record?.style || collection.card_style;
+  const lastStyle = collection.card_style;
   // '같은 스타일로 새로 만들기'의 대상: 칩에서 고른 스타일, 랜덤이면 지금 카드의 스타일
   const variantStyle = style !== "random" ? style : lastStyle && lastStyle !== "random" ? lastStyle : "";
   const sameAsShown = Boolean(variantStyle) && variantStyle === lastStyle;
   const styleLabel = (styleId: string) =>
-    styles.find((item) => item.id === styleId)?.label || (styleId === record?.style ? record.style_label : styleId);
+    styles.find((item) => item.id === styleId)?.label || styleId;
   const variantName = `‘${styleLabel(variantStyle)}’`;
   const variantText = !variantStyle
     ? { main: "같은 스타일로 새로 만들기", sub: "위에서 스타일을 하나 고르면 쓸 수 있어요" }
@@ -740,10 +746,12 @@ export default function CollectionPage() {
           <section className="card" aria-labelledby="cards-heading">
             <div className="card-head">
               <h2 id="cards-heading">카드</h2>
-              {record?.style_label && (
+              {shownCards && collection.card_style && (
                 <span className="muted small">
-                  {record.style_label}
-                  {record.version ? <span className="version-tag">버전 {record.version}</span> : null}
+                  {styleLabel(collection.card_style)}
+                  {renderVersion && renderVersion.style === collection.card_style ? (
+                    <span className="version-tag">버전 {renderVersion.version}</span>
+                  ) : null}
                 </span>
               )}
             </div>
@@ -751,12 +759,12 @@ export default function CollectionPage() {
               <>
                 {stale && (
                   <p className="notice warn" role="status">
-                    문구나 순서, 사진, 회차를 바꿨어요. 카드를 다시 만들어야 해요.
+                    카드를 만든 뒤 문구나 순서, 사진, 회차, 가게 정보가 바뀌었어요. 카드를 다시 만들어 주세요.
                   </p>
                 )}
-                {!record && !readOnly && (
+                {unsigned && !stale && !readOnly && !isPublished && (
                   <p className="muted small" style={{ margin: "0 0 8px" }}>
-                    다른 기기에서 만든 카드예요. 그 뒤에 문구를 고쳤다면 다시 만들어 주세요.
+                    예전에 만든 카드라 그 뒤에 바뀐 내용이 들어 있는지 알 수 없어요. 다시 만들면 정확해요.
                   </p>
                 )}
                 <CardDeck cards={shownCards} stale={stale} />

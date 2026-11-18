@@ -1,3 +1,5 @@
+import hashlib
+import json
 import logging
 import shutil
 import os
@@ -978,10 +980,56 @@ def _get_collection(collection_id: int, session: Session, user: models.User, *, 
     return collection
 
 
+def _cards_signature(collection: models.Collection) -> str:
+    """카드에 그리는 내용의 서명(BACKLOG C1). 표지·마무리 문구, 가게 순서, 가게 이름·동네·별점, 메인·메뉴 사진,
+    가게 한 줄·추천 메뉴·이름표, 회차, 스타일. 캡션·해시태그는 카드에 그리지 않으므로 넣지 않는다.
+    항목·글·사진이 읽혀 있어야 한다(_collection_query)."""
+    cards = collection.cards or {}
+    card_items = {item.get("post_id"): item for item in cards.get("items") or [] if isinstance(item, dict)}
+    cover = cards.get("cover") or {}
+    items = []
+    for item in collection.items:
+        post = item.post
+        by_id = {p.id: p for p in post.photos}
+        main = item.photo_id if item.photo_id in by_id else (post.photos[0].id if post.photos else None)
+        extra = [by_id[pid] for pid in (item.extra_photo_ids or []) if pid in by_id][:MAX_MENU_PHOTOS]
+        card_item = card_items.get(post.id) or {}
+        items.append({
+            "post": post.id,
+            "name": _post_name(post),
+            "area": short_area(post.store_address),
+            "rating": post.rating_taste,
+            "photo": main,
+            "blur": [bool(p.blur_faces) for p in ([by_id[main]] if main in by_id else []) + extra],
+            "extra": [p.id for p in extra],
+            "line": str(card_item.get("line") or ""),
+            "menu": str(card_item.get("menu") or ""),
+            "labels": _menu_labels(card_item, extra),
+        })
+    payload = {
+        "style": collection.card_style or "",
+        "title": str(cover.get("title") or collection.title or ""),
+        "kicker": str(cover.get("kicker") or ""),
+        "subtitle": str(cover.get("subtitle") or ""),
+        "outro": cards.get("outro") or {},
+        "issue": collection.issue,
+        "items": items,
+    }
+    text = json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _cards_state(collection: models.Collection) -> tuple[int, bool, bool]:
+    """(카드 장수, 예전 카드인지, 서명 있음). 서명 없이 예전에 만든 카드는 파일 수로 세고 예전인지 판단하지 않는다."""
+    if collection.cards_signature:
+        return collection.cards_count, _cards_signature(collection) != collection.cards_signature, True
+    return _card_count(collection.id), False, False
+
+
 def _collection_out(session: Session, collection_id: int, user: models.User) -> CollectionOut:
     session.expire_all()  # 커밋 뒤 항목, 글, 사진을 새로 읽는다
     collection = session.scalars(_collection_query().where(models.Collection.id == collection_id)).one()
-    return CollectionOut.from_model(collection, _card_count(collection_id), user.id)
+    return CollectionOut.from_model(collection, _cards_state(collection), user.id)
 
 
 def _post_name(post: models.Post) -> str:
@@ -1036,7 +1084,7 @@ def list_collections(
         _collection_query().options(selectinload(models.Collection.owner))
         .where(_scope_filter(models.Collection, scope, user)).order_by(models.Collection.id.desc())
     )
-    return [CollectionOut.from_model(c, _card_count(c.id), user.id) for c in session.scalars(query)]
+    return [CollectionOut.from_model(c, _cards_state(c), user.id) for c in session.scalars(query)]
 
 
 HOME_CARDS_TODO_LIMIT = 5
@@ -1187,15 +1235,20 @@ def cancel_collection(collection_id: int, session: Session = Depends(get_session
 
 
 NO_CARDS_MESSAGE = "카드를 먼저 만들어 주세요"
+STALE_CARDS_MESSAGE = "카드를 만든 뒤 내용이 바뀌었어요. 카드를 다시 만들어 주세요"
 
 
 @router.post("/collections/{collection_id}/publish", response_model=CollectionOut)
 def publish_collection(collection_id: int, session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> CollectionOut:
-    """인스타에 올린 뒤 사용자가 올림 완료로 표시한다. 카드 이미지가 있는 초안에서만. 이후에는 고치지 못한다."""
+    """인스타에 올린 뒤 사용자가 올림 완료로 표시한다. 지금 내용으로 만든 카드가 있는 초안에서만. 이후에는 고치지 못한다."""
     collection = _get_collection(collection_id, session, user, lock=True)
     _require_status(collection, models.DRAFT)
-    if _card_count(collection_id) == 0:
+    collection = session.scalars(_collection_query().where(models.Collection.id == collection_id)).one()
+    count, stale, _ = _cards_state(collection)
+    if count == 0:
         raise HTTPException(409, NO_CARDS_MESSAGE)
+    if stale:
+        raise HTTPException(409, STALE_CARDS_MESSAGE)
     collection.status = models.PUBLISHED
     session.commit()
     logger.info("collection published", extra=_collection_log(collection_id, "publish"))
@@ -1354,7 +1407,23 @@ def render_collection_cards(
             "kind": kind,
             "url": f"/api/collections/{collection_id}/cards/{index}?v={path.stat().st_mtime_ns}",
         })
+    # 만든 때의 내용으로 서명·장수를 남긴다(BACKLOG C1·C2). 카드 만들기는 수정이 아니므로 updated_at은 그대로 둔다
+    # (다른 기기의 저장이 덮어쓰기 방지 409에 걸리지 않게). ORM 대입은 onupdate가 updated_at을 바꾸므로 직접 갱신한다.
     collection.card_style = used_style
+    signature = _cards_signature(collection)
+    session.expire(collection, ["card_style"])
+    session.execute(
+        update(models.Collection)
+        .where(models.Collection.id == collection_id)
+        .values(
+            card_style=used_style,
+            cards_signature=signature,
+            cards_rendered_at=datetime.now(timezone.utc),
+            cards_count=len(cards),
+            updated_at=models.Collection.updated_at,
+        )
+        .execution_options(synchronize_session=False)
+    )
     session.commit()
     logger.info("카드 생성 완료", extra=context)
     return {"cards": result, "style": used_style, "style_label": CARD_STYLES.get(used_style, used_style)}

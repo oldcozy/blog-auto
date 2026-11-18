@@ -378,7 +378,11 @@ class CollectionOut(BaseModel):
     hashtags: list[str]
     card_style: str
     issue: int | None  # 회차. 비면 카드에 회차를 찍지 않는다
-    card_count: int = 0  # 마지막으로 만든 카드 이미지 수(저장된 card-*.jpg 개수). 없으면 0
+    # 마지막으로 만든 카드(BACKLOG C1·C2). 화면은 기기 기록 대신 이것만 본다.
+    cards_count: int = 0  # 만든 카드 장수(서명 없는 예전 카드는 card-*.jpg 파일 수). 없으면 0
+    cards_stale: bool = False  # 카드를 만든 뒤 카드에 그리는 내용(문구·순서·사진·마무리·회차)이 바뀜
+    cards_signed: bool = False  # 서명이 있어 예전 카드인지 알 수 있음(false = 서명 전에 만든 예전 카드이거나 카드 없음)
+    cards_rendered_at: datetime | None = None
     created_at: datetime
     updated_at: datetime
     items: list[CollectionItemOut]
@@ -387,11 +391,21 @@ class CollectionOut(BaseModel):
     def _as_utc(self, value: datetime) -> str:
         return _as_utc_iso(value)
 
+    @field_serializer("cards_rendered_at")
+    def _rendered_utc(self, value: datetime | None) -> str | None:
+        return _as_utc_iso(value) if value else None
+
     @classmethod
-    def from_model(cls, collection, card_count: int = 0, user_id: int | None = None) -> "CollectionOut":
+    def from_model(cls, collection, cards_state: tuple[int, bool, bool] = (0, False, False),
+                   user_id: int | None = None) -> "CollectionOut":
+        """cards_state = (장수, 예전 카드인지, 서명 있음). routes._cards_state가 만든다."""
         owner = collection.owner
+        cards_count, cards_stale, cards_signed = cards_state
         return cls(
-            card_count=card_count,
+            cards_count=cards_count,
+            cards_stale=cards_stale,
+            cards_signed=cards_signed,
+            cards_rendered_at=collection.cards_rendered_at,
             id=collection.id,
             owner=OwnerOut(id=owner.id, display_name=owner.display_name) if owner else None,
             can_edit=user_id is not None and collection.owner_id == user_id,

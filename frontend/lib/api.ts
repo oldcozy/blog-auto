@@ -515,6 +515,13 @@ export type Collection = {
   caption: string;
   hashtags: string[];
   card_style: string;
+  /** 마지막으로 만든 카드 장수(서버가 셈). 0이면 카드 없음. */
+  cards_count?: number;
+  /** 카드를 만든 뒤 카드에 그리는 내용이 바뀜(어느 기기에서 고쳤든). true면 올림 완료가 막힌다. */
+  cards_stale?: boolean;
+  /** false면 서명 없이 예전에 만든 카드라 바뀌었는지 알 수 없음. */
+  cards_signed?: boolean;
+  cards_rendered_at?: string | null;
   created_at: string;
   updated_at: string;
   items: CollectionItem[];
