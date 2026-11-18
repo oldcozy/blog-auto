@@ -240,6 +240,7 @@ def job_profile(claimed):
 CONTROL_TIMEOUT = 30  # aside session list·stop 1회 제한(초)
 # 시간 초과 때 이 작업이 띄운 세션으로 보는 범위: 실행 직전 10초 ~ 실행 뒤 2분 안에 만들어진 실행 중 세션
 SESSION_MATCH_BEFORE, SESSION_MATCH_AFTER = 10, 120
+NOT_STOPPED = "세션을 멈추지 못함, Aside에서 확인해 주세요"
 
 
 def run_files(argv, seconds):
@@ -284,24 +285,68 @@ def _when(value):
         return None
 
 
-def find_running_session(executable, started, profile=""):
-    """시간 초과로 세션 id를 모를 때: 그 프로필의 실행 중 세션 중 이 실행 무렵(started 기준) 만든 가장 이른 것. 없으면 ""."""
+# 이 연결기에서 지금 돌고 있거나 돌았던 aside exec(줄 스레드 공용). 시간 초과 때 다른 줄과 겹쳤는지 본다
+_exec_lock = threading.Lock()
+_exec_runs = {}  # 번호 → [시작, 끝(돌고 있으면 None)]
+_exec_seq = 0
+EXEC_RUNS_KEEP = 3 * 3600  # 이만큼 지난 기록은 지운다
+
+
+def _exec_begin(started):
+    global _exec_seq
+    with _exec_lock:
+        _exec_seq += 1
+        _exec_runs[_exec_seq] = [started, None]
+        for key, (_, end) in list(_exec_runs.items()):
+            if end is not None and end < started - EXEC_RUNS_KEEP:
+                del _exec_runs[key]
+        return _exec_seq
+
+
+def _exec_end(key):
+    with _exec_lock:
+        if key in _exec_runs:
+            _exec_runs[key][1] = time.time()
+
+
+def _other_exec_overlaps(key, start, end):
+    """이 실행 말고 다른 aside exec(다른 줄)가 [start, end] 사이에 돌고 있었는지."""
+    with _exec_lock:
+        return any(other != key and begun <= end and (finished is None or finished >= start)
+                   for other, (begun, finished) in _exec_runs.items())
+
+
+def find_running_session(executable, started, profile="", key=None):
+    """시간 초과로 세션 id를 모를 때 이 실행이 띄운 세션을 찾는다. (세션 id, 못 찾은 이유).
+
+    확실할 때만 id를 돌려준다(2026-11-18 메인 결정: 후기 등록 중인 다른 줄의 세션을 멈추면 반쯤 쓴 리뷰가 남는다).
+    - 그 프로필의 실행 중 cli 세션 중 실행 직전 10초 ~ 실행 뒤 2분 안에 만든 것이 정확히 하나
+    - 그 시간에 이 연결기의 다른 aside exec(다른 줄)가 돌고 있지 않았음
+    세션 제목은 Aside가 지어 붙이고 session inspect에도 지시문이 없어 이 작업의 것인지 가릴 수 없다(2026-11-18 확인).
+    """
+    window = (started - SESSION_MATCH_BEFORE, started + SESSION_MATCH_AFTER)
+    if key is not None and _other_exec_overlaps(key, *window):
+        return "", "그 시각에 다른 줄의 Aside 작업도 돌고 있었어요"
     try:
         code, stdout, _ = run_files([executable, "session", "list", "--json", *_account(profile)], CONTROL_TIMEOUT)
         sessions = json.loads(stdout).get("sessions") if code == 0 else None
     except (subprocess.SubprocessError, OSError, ValueError, AttributeError):
-        return ""
+        sessions = None
+    if not isinstance(sessions, list):
+        return "", "Aside 세션 목록을 읽지 못했어요"
     found = []
-    for item in sessions if isinstance(sessions, list) else []:
+    for item in sessions:
         if not isinstance(item, dict) or item.get("status") != "running":
             continue
         trigger = item.get("trigger") if isinstance(item.get("trigger"), dict) else {}
         created = _when(item.get("createdAt"))
-        if trigger.get("source") not in (None, "cli") or created is None:
+        if trigger.get("source") != "cli" or created is None:
             continue
-        if started - SESSION_MATCH_BEFORE <= created <= started + SESSION_MATCH_AFTER:
-            found.append((created, str(item.get("id") or "")[:80]))
-    return min(found)[1] if found else ""
+        if window[0] <= created <= window[1]:
+            found.append(str(item.get("id") or "")[:80])
+    if len(found) == 1:
+        return found[0], ""
+    return "", ("실행 중 세션을 찾지 못했어요" if not found else f"그 무렵 시작한 실행 중 세션이 {len(found)}개라 어느 것인지 몰라요")
 
 
 def run_aside(executable, prompt, timeout, profile="", secrets=()):
@@ -315,16 +360,23 @@ def run_aside(executable, prompt, timeout, profile="", secrets=()):
     if profile:
         argv += ["--profile", profile]
     started = time.time()
+    key = _exec_begin(started)
     try:
         returncode, stdout, stderr = run_files(argv + [prompt], seconds + 30)
     except subprocess.TimeoutExpired:
-        session_id = find_running_session(executable, started, profile)
+        session_id, why = find_running_session(executable, started, profile, key)
         stopped = stop_session(executable, session_id, profile)
-        tail = " · 세션을 멈췄어요" if stopped else (" · 실행 중 세션을 찾지 못해 멈추지 못했어요" if not session_id else "")
+        if stopped:
+            tail = " · 세션을 멈췄어요"
+        else:
+            tail = f" · {NOT_STOPPED}({why or '멈춤 요청 실패'})"
+            log("aside", "", NOT_STOPPED, reason=why or "멈춤 요청 실패", session=session_id)
         return {"ok": False, "session": session_id, "answer": "", "stopped": stopped,
                 "error": f"Aside 응답 시간 초과({label}+30초){tail}"}
     except OSError as exc:
         return {"ok": False, "session": "", "answer": "", "error": launch_summary(f"Aside 실행 실패: {exc}", secrets)}
+    finally:
+        _exec_end(key)
     try:
         receipt = json.loads(stdout)
     except ValueError:
