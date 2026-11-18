@@ -24,9 +24,15 @@ class Settings(BaseSettings):
     # 로컬 Orca 연결 전용. 브라우저에는 보내지 않고 비어 있으면 실제 신청 연결을 끈다.
     trial_agent_token: str = Field(default="", repr=False)
     trial_agent_start_timeout_seconds: int = Field(default=120, ge=30, le=600)
-    # 슬랙 알림(docs/INFRA.md 0-4). 봇 토큰(xoxb-, chat:write)은 비밀이라 로그·화면에 내지 않는다. 비면 알림을 보내지 않는다
+    # 알림(docs/INFRA.md 0-4, app/notify.py). Gmail SMTP + 앱 비밀번호가 기본. 비밀값은 로그·화면에 내지 않는다
+    notify_email_user: str = ""  # 보내는 Gmail 주소
+    notify_email_app_password: str = Field(default="", repr=False)
+    notify_email_to: str = ""  # 공용 알림 받는 주소(쉼표로 여러 개). 비면 보내는 주소로
+    notify_email_host: str = "smtp.gmail.com"
+    notify_email_port: int = 465
+    # 슬랙(선택): 봇 토큰(xoxb-, chat:write)과 공용 채널. 메일 설정이 없을 때만 쓴다
     slack_bot_token: str = Field(default="", repr=False)
-    slack_channel_id: str = ""  # 공용 알림 채널(C…)
+    slack_channel_id: str = ""
 
     @model_validator(mode="after")
     def validate_session_secret(self):
