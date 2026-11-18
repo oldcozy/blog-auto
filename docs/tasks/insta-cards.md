@@ -38,6 +38,7 @@
 - `PATCH /api/collections/{id}` `{title?, cards?, caption?, hashtags?, items?: [{post_id, photo_id?}] (새 순서), base_updated_at?}` → CollectionOut. draft에서만. base_updated_at 규칙은 posts와 같다(다르면 409).
 - `POST /api/collections/{id}/regenerate` `{base_updated_at?}` → queued로(draft/failed에서).
 - `POST /api/collections/{id}/cancel` → posts의 cancel과 같은 규칙.
+- `POST /api/collections/{id}/manual` → AI 없이 직접 쓰기(2026-11-18, BACKLOG C3, `docs/tasks/login-state.md`). queued·generating·failed에서 draft로. 문구가 없으면 빈 문구(표지 제목 = 모음 주제, 가게 한 줄·추천 메뉴 빈 값, 마무리 켬)와 브랜드 고정 해시태그·캡션 끝 문구만, 문구가 있으면(다시 만들기 대기) 그대로. 남은 글이 없으면 409. 작성 중이던 AI 결과는 워커가 상태를 보고 버린다. 화면은 대기(멈춤·오래 걸림·Codex 풀림)와 실패 칸에 버튼을 두고, 카드뉴스 목록·새 카드뉴스·상세 화면 위에 `/api/logins`의 Codex 풀림 안내(`CodexLoginNotice`)를 보여 준다. `apply_brand`는 `insta_brand.py`로 옮겼다(`worker.apply_brand` 이름은 남김).
 - `DELETE /api/collections/{id}` → 204(generating이면 409). 카드 이미지 폴더도 지운다.
 - `POST /api/collections/{id}/render` `{style: "random", previous_style: "", seed: int|null}` → `{"cards": [{"index": 0, "kind": "cover"|"item"|"outro", "url": "/api/collections/{id}/cards/0?v=..."}], "style": id, "style_label": 이름}`. draft에서만. 결과는 업로드 볼륨 `collections/{id}/card-{index}.jpg`에 저장, 이전 파일은 지운다. `card_style` 갱신.
   - 카드 서명(2026-11-18, BACKLOG C1·C2, DB 0030): 만들 때 카드에 그리는 내용(표지·마무리 문구, 가게 순서, 가게 이름·동네·별점, 메인·메뉴 사진과 얼굴 가리기, 한 줄·추천 메뉴·이름표, 회차, 스타일)의 sha256을 `cards_signature`에, 장수를 `cards_count`, 만든 때를 `cards_rendered_at`에 남긴다. 캡션·해시태그·브랜드는 넣지 않는다. 카드 만들기는 `updated_at`을 바꾸지 않는다(다른 기기 저장이 409가 되지 않게).

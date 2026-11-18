@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 
+import { CodexLoginNotice, useCodexLost } from "@/components/CodexLoginNotice";
 import { NewLink } from "@/components/NewLink";
 import { ScopeSwitch, useScope } from "@/components/ScopeSwitch";
 import { SettingsLink } from "@/components/SettingsLink";
@@ -67,6 +68,7 @@ export default function CollectionsPage() {
   const [worker, setWorker] = useState<WorkerStatus | null>(null);
   const [tab, setTab] = useState<TabId>("all");
   const [scope, chooseScope] = useScope(SCOPE_KEY);
+  const codexLost = useCodexLost();
 
   useEffect(() => {
     // 주소의 탭(홈 요약의 /collections?tab=done 등)이 기억된 탭보다 먼저(docs/tasks/home.md)
@@ -136,6 +138,7 @@ export default function CollectionsPage() {
         </p>
       </div>
       {!unsupported && <ScopeSwitch scope={scope} onChange={chooseScope} labels={["전체", "내 카드뉴스"]} />}
+      <CodexLoginNotice login={codexLost} />
       <WorkerNotice worker={worker} />
       {error && <p className="notice error">{error} 다시 연결하는 중…</p>}
       {!error && collections === null && <p className="muted">불러오는 중…</p>}
