@@ -204,7 +204,7 @@ Aside 실행 1회 = 상품 1개이므로 신청 직전 `check`는 `aside exec` �
 
 ## 자동 실행(작업 스케줄러)
 
-`powershell -ExecutionPolicy Bypass -File scripts\install_trial_agent_task.ps1`로 로그인 때 `scripts/run_trial_agent.ps1`(연결기를 감싸 비정상 종료 시 다시 켬, 종료 코드 0·2·130은 멈춤)을 숨김 실행하도록 등록한다. `-Uninstall`로 해제. 로그는 `%LOCALAPPDATA%\blog-auto\trial-agent\connector.log`.
+`powershell -ExecutionPolicy Bypass -File scripts\install_trial_agent_task.ps1`로 로그인 때 `scripts/run_trial_agent.ps1`(연결기를 감싸 비정상 종료 시 다시 켬, 종료 코드 0·2·130은 멈춤)을 숨김 실행하도록 등록한다. `-Uninstall`로 해제. 로그는 `%LOCALAPPDATA%\blog-auto\trial-agent\connector.log`. 실행 중 출력은 `connector.log.<시작 시각>.tmp`(오류는 `connector.err.log.<시각>.tmp`)에 쓰고 연결기가 끝나면 합친다. 실행기는 연결기 프로세스만 기다린다(`Start-Process -PassThru` + `WaitForExit()`): 예전 `-Wait`는 aside exec가 띄운 Aside 데스크톱 앱(자손)까지 기다려, 연결기를 멈추면 다시 켜지 않고 멈춰 있었다(2026-11-19 08:37). 그 앱이 임시 출력 파일을 잡고 있으면 그 파일은 남겨 두었다가 다음 종료 때 합친다.
 
 ## 선정 결과 확인 (2026-11-16)
 - 화면 신청함 탭의 [결과 확인] 또는 하루 한 번 자동(신청 설정 "하루 한 번 결과 자동 확인", 기본 켜짐). 자동 작업은 연결기가 작업을 받으러 올 때 만든다(연결기가 꺼져 있으면 안 생김).
