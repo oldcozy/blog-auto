@@ -149,6 +149,7 @@ def expire_stale(session: Session) -> None:
         started = pick.claimed_at or pick.updated_at
         if (now() - _utc(started)).total_seconds() >= STALE_SECONDS:
             pick.status, pick.active_slot = "failed", None
+            pick.updated_at = daily.now()  # 실패 시각(daily.retry_at)
             pick.message = "PC 실행기가 결과를 보내지 않아 멈췄어요. 연결기를 확인하고 다시 고르게 해 주세요"
             logger.warning("trial pick stale", extra={"job_id": f"pick-{pick.id}", "stage": "pick_stale"})
             changed = True
@@ -479,6 +480,7 @@ def fail_pick(pick_id: int, data: FailInput, session: Session = Depends(get_sess
     pick = _owned(session, pick_id, data.claim_token)
     if pick.status in ACTIVE:
         pick.status, pick.active_slot = "failed", None
+        pick.updated_at = daily.now()  # 실패 시각: 자동 고르기 다시 하기(daily.retry_at)와 같은 시계
         pick.aside_session = _one_line(data.session_id, 80)
         pick.message = ("고르지 못했어요: " + (_one_line(data.detail, 1500) or "알 수 없는 오류"))
         session.commit()

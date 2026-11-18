@@ -544,7 +544,9 @@ def pick_prompt(pick):
 
 순서:
 1. 목록 주소를 여세요. 무신사 체험단 화면(www.musinsa.com/preuser) 밖으로 나가지 마세요.
-2. 필요하면 아래로 스크롤하거나 화면의 필터(성별·카테고리 등)를 써서 목록을 훑으세요.
+2. 화면을 넘겨 보며 읽으세요: 아래로 스크롤하거나 화면의 필터(성별·카테고리 등)를 써서 목록을 훑습니다.
+   시간이 오래 걸려도 괜찮습니다. 빨리 읽으려고 페이지의 API(목록·상세 데이터 주소)를 직접 부르거나,
+   스크립트·개발자 도구·네트워크 응답으로 데이터를 읽지 마세요. 화면에 보이는 것만 읽습니다.
 3. 데이터의 "취향 문구"에 맞고, 신청 마감 전이며, "제외할 체험단 번호"에 없는 체험단을 최대 "최대 개수"개까지 고르세요.
    취향 문구에 나온 상품 종류(예: 아우터, 맨투맨, 비니, 모자, 장갑, 신발, 화장품)를 범주로 나누고, 범주마다 따로 목록을 끝까지 훑어
    범주마다 최소 {PICK_MIN_PER_CATEGORY}개씩 찾으세요(그 범주에 조건에 맞는 체험단이 그보다 적으면 있는 만큼).
@@ -569,6 +571,7 @@ def pick_prompt(pick):
 절대 하지 말 것:
 - 신청하지 마세요. 신청·응모 버튼, 옵션 선택, 동의 체크, 배송 요청 선택, 구매·결제·쿠폰·선물하기·구독 버튼을 누르지 마세요.
 - 로그인·본인인증·캡차·접근 차단은 우회하거나 입력하지 마세요. 그런 화면이 나오면 그때까지 고른 것만 답하고 note에 적으세요.
+- 페이지의 API를 직접 부르거나 스크립트·개발자 도구로 데이터를 읽지 마세요(화면을 넘겨 보며 읽기만).
 - 답에 주소·연락처·이메일 같은 개인정보를 넣지 마세요.
 {NO_SANDBOX_PICK}
 
@@ -631,18 +634,28 @@ def scanned_count(value):
     return count if 0 <= count <= 100000 else None
 
 
+PICK_MINUTES_PER_100 = 40  # 후보 100개당 고르기 시간(150개면 60분, 2026-11-18 사용자 결정: 오래 걸려도 처리되면 된다)
+PICK_MAX_SECONDS = 3600  # 서버 정리 시간(picks.STALE_SECONDS)은 이 값 + 10분
+
+
 def scaled_pick_timeout(base, max_count):
-    """후보가 많으면 시간 제한을 늘린다: 100개당 15분(최대 60분), 설정값보다 짧아지지는 않는다."""
+    """기본 고르기 시간 제한: 100개당 40분(150개 60분), 최대 60분, 기본값(15분)보다 짧아지지 않는다."""
     try:
         count = max(1, int(max_count or 30))
     except (TypeError, ValueError):
         count = 30
-    seconds = max(base[1], min(3600, -(-count * 900 // 100)))
+    seconds = max(base[1], min(PICK_MAX_SECONDS, -(-count * PICK_MINUTES_PER_100 * 60 // 100)))
     minutes = -(-seconds // 60)
     return (f"{minutes}m", minutes * 60)
 
 
-def run_pick_job(api, pick, claim_token, aside, profile="", secrets=(), timeout=PICK_TIMEOUT):
+def pick_timeout_for(pick, configured=None):
+    """이 고르기의 시간 제한. 사용자가 TRIAL_AGENT_PICK_TIMEOUT(--pick-timeout)을 정했으면 그 값 그대로(1~60분),
+    아니면 후보 수에 맞춘 기본값."""
+    return configured if configured else scaled_pick_timeout(PICK_TIMEOUT, pick.get("max_count"))
+
+
+def run_pick_job(api, pick, claim_token, aside, profile="", secrets=(), timeout=None):
     """aside exec 1회로 후보를 고른다. 실패·시간 초과·해석 실패는 고르기 실패로 기록하고 다시 실행하지 않는다."""
     pick_id = int(pick["id"])
     owner = {"claim_token": claim_token}
@@ -650,7 +663,7 @@ def run_pick_job(api, pick, claim_token, aside, profile="", secrets=(), timeout=
     if post_retry(api, f"picks/{pick_id}/check", owner, job).get("cancelled"):
         log("pick", job, "시작 전에 중단됨")
         return "cancelled"
-    timeout = scaled_pick_timeout(timeout, pick.get("max_count"))
+    timeout = pick_timeout_for(pick, timeout)
     log("pick", job, "Aside로 체험단 후보 고르기", max_count=pick.get("max_count"), timeout=timeout[0])
     run = run_aside(aside, pick_prompt(pick), timeout, profile, secrets)
     tail = f" · Aside 세션 {run['session']}" if run.get("session") else ""
@@ -1175,7 +1188,8 @@ def serve(api, args, folder):
     if lane not in ("all", *LANES):
         raise ValueError("--lane은 all, trials, reviews 중 하나여야 해요")
     aside = find_aside(getattr(args, "aside", "") or "")
-    pick_timeout = parse_timeout(getattr(args, "pick_timeout", "") or PICK_TIMEOUT[0])
+    # 정하지 않았으면 None(후보 수에 맞춘 기본값, pick_timeout_for)
+    pick_timeout = parse_timeout(args.pick_timeout) if getattr(args, "pick_timeout", "") else None
     lanes = LANES if lane == "all" else (lane,)
     locks = []
     try:
@@ -1201,7 +1215,7 @@ def main(argv=None):
     sub = parser.add_subparsers(dest="command", required=True)
     run = sub.add_parser("serve", help="앱의 신청·후기 등록·후기 가져오기·고르기·결과 확인 작업을 받아 aside exec로 처리")
     run.add_argument("--aside", help="aside.exe 경로(기본: TRIAL_AGENT_ASIDE → PATH → 기본 설치 경로)")
-    run.add_argument("--pick-timeout", help="AI 고르기 1회 시간 제한(기본 15m, 1m~60m. 예: 20m)")
+    run.add_argument("--pick-timeout", help="AI 고르기 1회 시간 제한(1m~60m. 예: 45m). 정하지 않으면 후보 100개당 40분(150개 60분)")
     run.add_argument("--lane", choices=("all", *LANES), default="all",
                      help="맡을 줄: all(기본, 두 줄 동시) · trials(신청·고르기·결과 확인) · reviews(후기 등록·가져오기)")
     args = parser.parse_args(argv)
@@ -1210,7 +1224,7 @@ def main(argv=None):
     folder = args.state_dir.resolve()
     folder.mkdir(parents=True, exist_ok=True)
     args.aside = args.aside or env.get("TRIAL_AGENT_ASIDE", "")
-    args.pick_timeout = args.pick_timeout or env.get("TRIAL_AGENT_PICK_TIMEOUT", "") or PICK_TIMEOUT[0]
+    args.pick_timeout = args.pick_timeout or env.get("TRIAL_AGENT_PICK_TIMEOUT", "")
     serve(api, args, folder)
 
 

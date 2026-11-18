@@ -121,14 +121,70 @@ def test_daily_pick_needs_time_prompt_and_runs_once_a_day(client, clock):
         row = session.get(models.TrialPick, pick["id"])
         assert row.trigger == "daily" and row.owner_id == local_id()
     assert client.get("/api/trials/picks/current").json()["pick"]["trigger"] == "daily"
-    # 실패해도 그날은 다시 만들지 않는다
-    client.post(f"/api/trials/agent/picks/{pick['id']}/fail", headers=AUTH, json={"claim_token": token, "detail": "x"})
+    # 로그인 풀림으로 실패하면 그날은 다시 만들지 않는다(다른 이유의 실패는 1시간 뒤 한 번 더, 아래 테스트)
+    client.post(f"/api/trials/agent/picks/{pick['id']}/fail", headers=AUTH,
+                json={"claim_token": token, "detail": "로그인 화면에서 멈췄어요"})
     clock["at"] = kst(17, 22)
     assert claim(client)[0] is None
     assert client.get("/api/trials/daily").json()["next_daily_at"] == kst(18, 9).isoformat()
     # 다음 날(한국 날짜) 09시 이후 다시
     clock["at"] = kst(18, 9, 30)
     assert claim(client)[0] is not None
+
+
+def _fail(client, pick_id, token, detail):
+    response = client.post(f"/api/trials/agent/picks/{pick_id}/fail", headers=AUTH,
+                           json={"claim_token": token, "detail": detail})
+    assert response.status_code == 200, response.text
+
+
+def test_daily_pick_retries_once_an_hour_after_non_login_failure(client, clock):
+    """시간 초과·Aside 실행 실패로 실패한 자동 고르기는 그날 한 번만 1시간 뒤 다시 한다."""
+    settings(client, auto_pick_prompt="블랙 니트")
+    clock["at"] = kst(17, 9, 0)
+    pick, token = claim(client)
+    clock["at"] = kst(17, 9, 5)
+    _fail(client, pick["id"], token, "Aside 실행 실패: Aside 응답 시간 초과(60m+30초)")
+    news = client.get("/api/trials/daily").json()
+    assert news["next_daily_at"] == kst(17, 10, 5).isoformat() and news["next_daily_retry"] is True
+    clock["at"] = kst(17, 10, 4)
+    assert claim(client)[0] is None  # 아직 1시간 안 됨
+    clock["at"] = kst(17, 10, 5)
+    again, token = claim(client)
+    assert again is not None and again["id"] != pick["id"]
+    with SessionLocal() as session:
+        assert session.get(models.TrialPick, again["id"]).trigger == "daily"
+    # 다시 한 것도 실패하면 그날은 끝
+    _fail(client, again["id"], token, "Aside 실행 실패: browser crashed")
+    clock["at"] = kst(17, 13)
+    assert claim(client)[0] is None
+    news = client.get("/api/trials/daily").json()
+    assert news["next_daily_at"] == kst(18, 9).isoformat() and news["next_daily_retry"] is False
+
+
+@pytest.mark.parametrize("detail", ["Aside 답을 해석하지 못함: 로그인 화면이 나와 멈췄어요", "본인 인증이 필요해요",
+                                    "Aside 프로필이 연결되지 않았어요. 관리자에게 요청하세요"])
+def test_daily_pick_does_not_retry_login_failure(client, clock, detail):
+    settings(client, auto_pick_prompt="블랙 니트")
+    clock["at"] = kst(17, 9, 0)
+    pick, token = claim(client)
+    _fail(client, pick["id"], token, detail)
+    clock["at"] = kst(17, 11)
+    assert claim(client)[0] is None
+    assert client.get("/api/trials/daily").json()["next_daily_at"] == kst(18, 9).isoformat()
+
+
+def test_manual_pick_failure_is_not_retried(client, clock):
+    settings(client, auto_pick_prompt="블랙 니트")
+    clock["at"] = kst(17, 9, 0)
+    daily_pick, token = claim(client)
+    submit(client, daily_pick["id"], token, [cand(1)])
+    clock["at"] = kst(17, 10)
+    client.post("/api/trials/picks", json={"prompt": "셔츠"})
+    manual, token = claim(client)
+    _fail(client, manual["id"], token, "Aside 실행 실패: 시간 초과")
+    clock["at"] = kst(17, 12)
+    assert claim(client)[0] is None
 
 
 def test_daily_pick_uses_recent_prompt_and_respects_switch_and_profile(client, clock):
