@@ -79,6 +79,11 @@ function excerpt(review: Review): string {
 
 function syncText(state: ReviewSyncState): { text: string; tone: "" | "warn" | "error" | "ok" } {
   const sync = state.sync;
+  if (sync?.trigger === "login_check") {
+    if (sync.status === "queued" || sync.status === "running")
+      return { text: "쿠팡 로그인을 확인하는 중이에요(리뷰관리 화면을 읽기만 해요).", tone: "" };
+    return { text: sync.message || "", tone: sync.status === "done" ? "ok" : "error" };
+  }
   if (sync?.status === "queued")
     return sync.trigger === "daily"
       ? { text: "하루 한 번 자동 가져오기를 기다리는 중이에요. PC 연결기가 곧 시작해요.", tone: "" }
@@ -206,6 +211,21 @@ export default function ReviewsPage() {
   const schedule = sync ? syncSchedule(sync) : "";
   const noProfile = sync?.has_aside_profile === false;
   const offline = sync?.connected === false;
+  const loginLost = sync?.coupang_login === "lost";
+  const checking = sync?.sync?.trigger === "login_check" && syncActive;
+
+  async function loginCheck() {
+    setSyncBusy(true);
+    setSyncError("");
+    try {
+      await reviewApi.loginCheck();
+      refresh();
+    } catch (e) {
+      setSyncError((e as Error).message);
+    } finally {
+      setSyncBusy(false);
+    }
+  }
 
   return (
     <main>
@@ -221,6 +241,22 @@ export default function ReviewsPage() {
           쇼핑몰 상품 후기를 써요. 초안과 사진을 올리면 AI가 문장만 다듬고, 내가 확인한 뒤 [이대로 등록]을 누르면 PC의 Aside가 쿠팡에 올려요. 무신사 후기는 복사해 직접 올려요.
         </p>
       </div>
+
+      {!unsupported && syncSupported && loginLost && (
+        <div className="notice error" role="alert">
+          <p>
+            <strong>쿠팡 로그인이 풀렸어요.</strong> 멈춘 작업: 쿠팡 리뷰 자동 가져오기·후기 등록(등록 대기 후기는 그대로 기다려요).
+            <br />
+            연결기가 켜진 PC의 Aside에서 내 프로필로 쿠팡에 다시 로그인한 뒤(&apos;로그인 상태 유지&apos; 체크) 아래 버튼을 눌러 주세요.
+            확인되면 멈춘 등록과 오늘 가져오기를 이어 가요.
+          </p>
+          <div className="actions">
+            <button type="button" className="btn small primary" disabled={syncBusy || checking || noProfile} onClick={loginCheck}>
+              {checking ? "확인하는 중…" : "다시 로그인했어요"}
+            </button>
+          </div>
+        </div>
+      )}
 
       {!unsupported && syncSupported && (
         <section className="card" aria-labelledby="sync-heading">

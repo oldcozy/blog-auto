@@ -1163,7 +1163,8 @@ export type ReviewSync = {
   message: string;
   found: number;
   added: number;
-  trigger?: "manual" | "daily";
+  /** manual(버튼) / daily(하루 한 번 자동) / login_check([다시 로그인했어요] 확인 작업) */
+  trigger?: "manual" | "daily" | "login_check";
   started_at: string | null;
   finished_at: string | null;
   created_at: string;
@@ -1176,6 +1177,8 @@ export type ReviewSyncState = {
   daily_sync_hour?: number;
   /** 다음 자동 가져오기 시각(자동을 하지 않는 계정이면 null). 지났으면 PC 연결기가 켜지는 대로 */
   next_daily_at?: string | null;
+  /** 쿠팡 로그인 상태(service_logins). lost면 자동 가져오기·등록이 멈춰 있다 */
+  coupang_login?: LoginState;
 };
 export const isSyncActive = (sync: ReviewSync | null | undefined) =>
   !!sync && (sync.status === "queued" || sync.status === "running");
@@ -1245,6 +1248,8 @@ export const reviewApi = {
       throw e;
     }),
   startSync: (platform: ReviewPlatform = "coupang") => request<ReviewSync>("/reviews/syncs", json("POST", { platform })),
+  /** [다시 로그인했어요]: 리뷰관리 화면이 로그인 상태로 열리는지 읽기만 하는 짧은 확인 작업 */
+  loginCheck: () => request<{ sync: ReviewSync }>("/reviews/syncs/login-check", json("POST")),
   /** [다른 구매자 리뷰 다시 읽기]: 이 후기를 안 읽음으로 돌리고 쿠팡 가져오기를 시작한다. */
   refreshPeers: (id: number) =>
     request<{ review: Review; started: boolean; message: string }>(`/reviews/${id}/peers/refresh`, { method: "POST" }),
