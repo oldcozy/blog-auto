@@ -58,8 +58,10 @@ MAX_COUNT = 150  # 한 번에 고를 후보 수 상한(2026-11-16 사용자 결�
 MAX_CANDIDATES_IN = 300
 # 지시문에 넣는 제외 번호 수 상한(Windows 명령줄 길이). 넘으면 최근 것부터
 MAX_HINT_IDS = 1500
-# 연결기가 맡은 뒤 이 시간 안에 결과가 없으면 실패로 정리한다(연결기가 꺼졌을 때 다음 고르기를 막지 않게)
-STALE_SECONDS = 60 * 60
+# 연결기가 맡은 뒤 이 시간 안에 결과가 없으면 실패로 정리한다(연결기가 꺼졌을 때 다음 고르기를 막지 않게).
+# 연결기의 고르기 최대 제한(60분, trial_agent.parse_timeout·scaled_pick_timeout) + 10분. 같으면 결과 직전에 버려진다(T10)
+MAX_PICK_TIMEOUT_SECONDS = 60 * 60
+STALE_SECONDS = MAX_PICK_TIMEOUT_SECONDS + 10 * 60
 
 
 def _one_line(value: Any, limit: int) -> str:

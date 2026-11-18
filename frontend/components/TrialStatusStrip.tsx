@@ -21,8 +21,10 @@ import styles from "./Trials.module.css";
 /** 닫은 로그인 안내(같은 일로는 다시 띄우지 않는다). */
 const DISMISSED_KEY = "blog-auto:trials-login-dismissed";
 
-/** 로그인이 풀려 멈춘 것으로 보이는 메시지. 연결기가 남기는 문구: "무신사 로그인 확인 실패", "로그인·인증 확인 필요" 등. */
+/** 로그인이 풀려 멈춘 것으로 보이는 메시지. 연결기가 남기는 문구: "로그인·인증 확인 필요" 등. */
 const LOGIN_RE = /로그인|본인\s*인증/;
+/** 신청의 시작 전 점검은 Aside가 '로그인 안 됨'으로 답했을 때만 이 문구다(시간 초과·크레딧 부족은 아님, 서버 routes.py와 같게). */
+const PREFLIGHT_LOGIN_LOST = "무신사 로그인 풀림";
 
 const EXEC_ACTIVE = ["queued", "starting", "running"];
 const EXEC_LABEL: Record<string, string> = {
@@ -136,7 +138,8 @@ export function TrialStatusStrip({ onGo, onChanged, settings, blocked = false, o
     if (job && !EXEC_ACTIVE.includes(job.status)) {
       finished.push({
         key: `exec:${job.id}:${job.updated_at}`, kind: "apply", at: time(job.updated_at),
-        login: (job.status === "preflight_failed" || job.status === "needs_review") && LOGIN_RE.test(job.message),
+        login: (job.status === "preflight_failed" && job.message.includes(PREFLIGHT_LOGIN_LOST))
+          || (job.status === "needs_review" && LOGIN_RE.test(job.message)),
         text: "신청",
       });
     }

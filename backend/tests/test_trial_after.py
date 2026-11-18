@@ -548,6 +548,41 @@ def test_check_imports_history_rows_and_compares_counts(client):
     assert "가져옴" not in again["message"] and again["unmatched"] == 0
 
 
+def test_check_title_match_uses_applied_day(client):
+    """T8: 같은 상품명이 다시 열린 체험단. 신청일이 다른 응모 줄을 예전 회차 카드에 붙이지 않고, 앱에 없는 회차는 가져온다."""
+    kst = timezone(timedelta(hours=9))
+    old = add_trial(41, status="not_selected", title="리버시블 패딩", applied_at=datetime(2026, 10, 1, 12, tzinfo=kst))
+    new = add_trial(42, title="리버시블 패딩", applied_at=datetime(2026, 11, 10, 12, tzinfo=kst))
+    online(client)
+    check_id = client.post("/api/trials/checks", json={"mode": "full"}).json()["id"]
+    _, owner, _ = claim_check(client)
+    items = [
+        {"title": "리버시블 패딩", "applied_date": "2026-11-10", "result": "selected", "tab": "당첨"},
+        {"title": "리버시블 패딩", "applied_date": "2026-11-15", "result": "pending", "tab": "신청"},  # 앱 밖의 셋째 회차
+        {"title": "리버시블 패딩", "applied_date": "2026-10-01", "result": "not_selected", "tab": "종료"},
+    ]
+    out = client.post(f"/api/trials/agent/checks/{check_id}/result", headers=AUTH,
+                      json={**owner, "items": items}).json()["check"]
+    assert "앱에 없던 1개 가져옴" in out["message"] and out["unmatched"] == 0
+    assert trial_row(new).status == "selected"
+    assert trial_row(old).status == "not_selected" and trial_row(old).result_checked_at is not None
+    with SessionLocal() as session:
+        third = session.scalars(select(models.Trial).where(models.Trial.title == "리버시블 패딩",
+                                                           models.Trial.id.not_in([old, new]))).one()
+        assert third.status == "applied" and third.applied_at.strftime("%Y-%m-%d") == "2026-11-15"
+
+
+def test_check_title_match_without_day_prefers_open_trial(client):
+    old = add_trial(43, status="not_selected", title="울 비니")
+    new = add_trial(44, title="울 비니")
+    online(client)
+    check_id = client.post("/api/trials/checks", json={"mode": "full"}).json()["id"]
+    _, owner, _ = claim_check(client)
+    client.post(f"/api/trials/agent/checks/{check_id}/result", headers=AUTH,
+                json={**owner, "items": [{"title": "울 비니", "result": "selected", "tab": "당첨"}]})
+    assert trial_row(new).status == "selected" and trial_row(old).result_checked_at is None
+
+
 def test_check_item_keeps_history_fields():
     item = bridge.check_item({"result": "pending", "history_id": "215367744", "option": "XL", "applied_date": "2026-11-16",
                               "tab": "신청", "title": "상품"})

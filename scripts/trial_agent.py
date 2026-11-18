@@ -13,6 +13,7 @@
 """
 
 import argparse
+from datetime import datetime
 import http.client
 import json
 import os
@@ -23,6 +24,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from urllib.error import HTTPError, URLError
@@ -235,34 +237,110 @@ def job_profile(claimed):
     return value if isinstance(value, str) and PROFILE_PATTERN.fullmatch(value) else ""
 
 
+CONTROL_TIMEOUT = 30  # aside session list·stop 1회 제한(초)
+# 시간 초과 때 이 작업이 띄운 세션으로 보는 범위: 실행 직전 10초 ~ 실행 뒤 2분 안에 만들어진 실행 중 세션
+SESSION_MATCH_BEFORE, SESSION_MATCH_AFTER = 10, 120
+
+
+def run_files(argv, seconds):
+    """명령 1회. 출력은 파이프 대신 임시 파일로 받는다(returncode, stdout, stderr).
+
+    파이프로 받으면 시간 초과 뒤 kill + communicate가 손자 프로세스가 쥔 파이프 끝을 기다리며 붙잡힌다
+    (2026-11-18 pick-7: 23분 제한인데 68분 뒤에야 실패 보고). 파일이면 kill 뒤 바로 돌아온다.
+    시간 초과면 subprocess.TimeoutExpired를 그대로 올린다. Windows에서는 새 프로세스 묶음으로 띄운다.
+    """
+    flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        result = subprocess.run(argv, shell=False, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                                timeout=seconds, creationflags=flags)
+
+        def text(stream, value):
+            if isinstance(value, str):  # 테스트의 가짜 실행기는 글자를 바로 돌려준다
+                return value
+            stream.seek(0)
+            return stream.read().decode("utf-8", errors="replace")
+        return result.returncode, text(out, result.stdout), text(err, result.stderr)
+
+
+def _account(profile):
+    return ["--account", f"u0:{profile}"] if profile else []
+
+
+def stop_session(executable, session_id, profile=""):
+    """aside session stop <id>. 실패해도 작업 결과는 바꾸지 않는다. 멈춤 요청을 보냈으면 True."""
+    if not session_id or not PROFILE_PATTERN.fullmatch(session_id):
+        return False
+    try:
+        code, _, _ = run_files([executable, "session", "stop", session_id, *_account(profile)], CONTROL_TIMEOUT)
+    except (subprocess.SubprocessError, OSError):
+        return False
+    return code == 0
+
+
+def _when(value):
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def find_running_session(executable, started, profile=""):
+    """시간 초과로 세션 id를 모를 때: 그 프로필의 실행 중 세션 중 이 실행 무렵(started 기준) 만든 가장 이른 것. 없으면 ""."""
+    try:
+        code, stdout, _ = run_files([executable, "session", "list", "--json", *_account(profile)], CONTROL_TIMEOUT)
+        sessions = json.loads(stdout).get("sessions") if code == 0 else None
+    except (subprocess.SubprocessError, OSError, ValueError, AttributeError):
+        return ""
+    found = []
+    for item in sessions if isinstance(sessions, list) else []:
+        if not isinstance(item, dict) or item.get("status") != "running":
+            continue
+        trigger = item.get("trigger") if isinstance(item.get("trigger"), dict) else {}
+        created = _when(item.get("createdAt"))
+        if trigger.get("source") not in (None, "cli") or created is None:
+            continue
+        if started - SESSION_MATCH_BEFORE <= created <= started + SESSION_MATCH_AFTER:
+            found.append((created, str(item.get("id") or "")[:80]))
+    return min(found)[1] if found else ""
+
+
 def run_aside(executable, prompt, timeout, profile="", secrets=()):
-    """aside exec 1회. 완료(outcome=completed, 종료 코드 0, JSON)만 ok이며 그 밖은 오류 요약을 돌려준다."""
+    """aside exec 1회. 완료(outcome=completed, 종료 코드 0, JSON)만 ok이며 그 밖은 오류 요약을 돌려준다.
+
+    Aside의 --timeout은 기다리기만 멈추고 세션은 계속 돈다(aside --help). 그래서 완료가 아니면 세션을 멈춘다
+    (같은 프로필에서 다음 작업과 겹치거나, 시간 초과 뒤 신청·등록을 마저 누르지 않게). 공용(후기 작업도 씀).
+    """
     label, seconds = timeout
     argv = [executable, "exec", "--json", "--timeout", label]
     if profile:
         argv += ["--profile", profile]
+    started = time.time()
     try:
-        result = subprocess.run(argv + [prompt], shell=False, capture_output=True, text=True,
-                                encoding="utf-8", errors="replace", timeout=seconds + 30)
+        returncode, stdout, stderr = run_files(argv + [prompt], seconds + 30)
     except subprocess.TimeoutExpired:
-        return {"ok": False, "session": "", "answer": "", "error": f"Aside 응답 시간 초과({label}+30초)"}
+        session_id = find_running_session(executable, started, profile)
+        stopped = stop_session(executable, session_id, profile)
+        tail = " · 세션을 멈췄어요" if stopped else (" · 실행 중 세션을 찾지 못해 멈추지 못했어요" if not session_id else "")
+        return {"ok": False, "session": session_id, "answer": "", "stopped": stopped,
+                "error": f"Aside 응답 시간 초과({label}+30초){tail}"}
     except OSError as exc:
         return {"ok": False, "session": "", "answer": "", "error": launch_summary(f"Aside 실행 실패: {exc}", secrets)}
     try:
-        receipt = json.loads(result.stdout)
+        receipt = json.loads(stdout)
     except ValueError:
         receipt = None
     if not isinstance(receipt, dict):
         return {"ok": False, "session": "", "answer": "", "error": launch_summary(
-            f"Aside 응답이 JSON이 아님(exit={result.returncode}): {result.stdout[:300]} {result.stderr or ''}", secrets)[:500]}
+            f"Aside 응답이 JSON이 아님(exit={returncode}): {stdout[:300]} {stderr or ''}", secrets)[:500]}
     session = receipt.get("session") if isinstance(receipt.get("session"), dict) else {}
     session_id = str(session.get("id") or "")[:80]
     answer = receipt.get("answer") if isinstance(receipt.get("answer"), str) else ""
     outcome = receipt.get("outcome")
-    if result.returncode != 0 or outcome != "completed":
-        error = receipt.get("error") or result.stderr or ""
-        return {"ok": False, "session": session_id, "answer": answer, "error": launch_summary(
-            f"Aside exit={result.returncode}, outcome={outcome}: {error}", secrets)[:500]}
+    if returncode != 0 or outcome != "completed":
+        error = receipt.get("error") or stderr or ""
+        stopped = stop_session(executable, session_id, profile)
+        return {"ok": False, "session": session_id, "answer": answer, "stopped": stopped, "error": launch_summary(
+            f"Aside exit={returncode}, outcome={outcome}: {error}" + (" · 세션을 멈췄어요" if stopped else ""), secrets)[:500]}
     return {"ok": True, "session": session_id, "answer": answer, "error": ""}
 
 
@@ -349,6 +427,12 @@ def item_prompt(item, policy):
 마지막 답은 다른 말 없이 JSON 한 줄만 쓰세요:
 {{"status":"applied|already|failed|skipped|blocked|unknown","option":"실제 고른 옵션","option_reason":"기준·AI 판단으로 고른 이유(카드 옵션 그대로면 빈 문자열)","consents":["체크한 동의"],"penalty":"패널티 정책 한 줄 요약","evidence":"완료 근거 문구","detail":"이유","announce_at":"당첨자 발표일 YYYY-MM-DD(모르면 빈 문자열)"}}
 """
+
+
+# 시작 전 점검 실패 문구 머리. 앱(routes.py·TrialStatusStrip.tsx)은 LOGIN_LOST가 있을 때만 '로그인 풀림'으로 본다
+LOGIN_LOST = "Aside 무신사 로그인 풀림"
+PREFLIGHT_RUN_FAILED = "시작 전 점검 실패(Aside 실행 실패)"
+PREFLIGHT_UNREADABLE = "시작 전 점검 실패(Aside 답을 해석하지 못함)"
 
 
 def preflight_prompt(url):
@@ -811,10 +895,16 @@ def run_aside_job(api, folder, job_id, execution, aside, profile="", secrets=())
     check = run_aside(aside, preflight_prompt(first["url"]), PREFLIGHT_TIMEOUT, profile, secrets)
     answer = parse_answer(check["answer"]) if check["ok"] else None
     if not answer or answer.get("logged_in") is not True:
-        reason = check["error"] or clean((answer or {}).get("detail") or check["answer"], 300) or "로그인 상태를 확인하지 못했어요"
+        # 이유를 나눈다(T4). 앱의 '로그인 풀림' 안내는 LOGIN_LOST 문구(logged_in=false)일 때만 뜬다
+        if not check["ok"]:
+            head, reason = PREFLIGHT_RUN_FAILED, check["error"]
+        elif answer is not None and answer.get("logged_in") is False:
+            head, reason = LOGIN_LOST, clean(answer.get("detail"), 300)
+        else:
+            head, reason = PREFLIGHT_UNREADABLE, clean(check["answer"], 300)
         tail = f" · Aside 세션 {check['session']}" if check["session"] else ""
-        owned(api, folder, job_id, "preflight-failed", detail=("Aside 무신사 로그인 확인 실패: " + reason)[:900] + tail)
-        log("preflight", job_id, "로그인 확인 실패 · 상품은 대기 유지")
+        owned(api, folder, job_id, "preflight-failed", detail=(head + ": " + (reason or "이유 없음"))[:900] + tail)
+        log("preflight", job_id, head + " · 상품은 대기 유지")
         return "preflight_failed"
     while True:
         received = owned(api, folder, job_id, "next")

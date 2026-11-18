@@ -1,9 +1,12 @@
 """PC 연결기(Aside)는 가짜 API·가짜 aside 실행으로 검증한다. 실제 브라우저나 사용자 계정에 접근하지 않는다."""
 
+from datetime import datetime, timezone
 import importlib.util
 import json
 from pathlib import Path
 import subprocess
+import sys
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -138,12 +141,24 @@ def queue_job(client, count=2, claim=True):
     return ids, claimed["execution"], claimed["claim_token"]
 
 
+class AsideCalls(list):
+    """aside exec 호출(argv) 목록. control: aside session 명령, sessions: session list --json 답."""
+
+    def __init__(self):
+        super().__init__()
+        self.control = []
+        self.sessions = '{"sessions": []}'
+
+
 def fake_aside(monkeypatch, responses):
     """responses: 호출 순서대로 (returncode, stdout) 또는 예외. 첫 호출은 로그인 확인이다."""
-    calls = []
+    calls = AsideCalls()
 
     def run(argv, **kwargs):
         assert kwargs["shell"] is False
+        if argv[1] == "session":  # aside session list·stop(완료가 아닐 때 세션 멈추기)
+            calls.control.append(argv)
+            return SimpleNamespace(returncode=0, stdout=calls.sessions if argv[2] == "list" else "{}", stderr="")
         calls.append(argv)
         response = responses.pop(0)
         if isinstance(response, BaseException):
@@ -265,18 +280,101 @@ def test_aside_cancel_during_item_keeps_result_and_stops_rest(server, tmp_path, 
     assert len(calls) == 2
 
 
-@pytest.mark.parametrize("preflight", [aside_out(json.dumps({"logged_in": False, "detail": "로그인 버튼 보임"})),
-                                       (1, json.dumps({"session": {"id": "p"}, "outcome": "timeout", "answer": "", "error": "timeout"})),
-                                       (0, "not json")])
-def test_aside_preflight_failure_keeps_items_pending(server, tmp_path, monkeypatch, preflight):
+@pytest.mark.parametrize("preflight,head,login", [
+    (aside_out(json.dumps({"logged_in": False, "detail": "로그인 버튼 보임"})), "Aside 무신사 로그인 풀림", True),
+    ((1, json.dumps({"session": {"id": "p"}, "outcome": "timeout", "answer": "", "error": "timeout"})),
+     "시작 전 점검 실패(Aside 실행 실패)", False),
+    ((0, "not json"), "시작 전 점검 실패(Aside 실행 실패)", False),
+    # 답은 왔지만 logged_in이 없다: 로그인이라는 말이 있어도 로그인 풀림으로 보지 않는다
+    (aside_out("로그인 여부를 판단하지 못했어요"), "시작 전 점검 실패(Aside 답을 해석하지 못함)", False),
+])
+def test_aside_preflight_failure_keeps_items_pending(server, tmp_path, monkeypatch, preflight, head, login):
+    """T4: 시작 전 점검 실패 이유를 나눈다. '로그인 풀림' 안내(홈 할 일·상태 줄)는 logged_in=false일 때만."""
     ids, job, calls, api, result = run_job(server, tmp_path, monkeypatch, [preflight])
     assert result == "preflight_failed" and job["status"] == "preflight_failed"
     assert {i["status"] for i in job["items"]} == {"pending"}
-    assert "Aside 무신사 로그인 확인 실패" in job["message"]
+    assert head in job["message"]
+    todos = server.get("/api/home/trials").json()["todos"]
+    assert any(t["key"] == "trials-login" for t in todos) is login
     assert len(calls) == 1
     assert not any(path.endswith("/next") for path, _ in api.calls)
     with SessionLocal() as session:
         assert {session.get(models.Trial, i).status for i in ids} == {"new"}
+
+
+# ---------------------------------------------------------------- T1: 완료가 아니면 Aside 세션을 멈춘다(공용 run_aside)
+
+def _iso(seconds):
+    return datetime.fromtimestamp(seconds, timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def test_run_aside_reads_output_from_files_not_pipes(monkeypatch):
+    seen = {}
+
+    def run(argv, **kwargs):
+        seen.update(kwargs)
+        kwargs["stdout"].write(json.dumps({"session": {"id": "s1"}, "outcome": "completed", "answer": "답"}).encode())
+        return SimpleNamespace(returncode=0, stdout=None, stderr=None)
+    monkeypatch.setattr(bridge.subprocess, "run", run)
+    assert bridge.run_aside("aside.exe", "p", ("1m", 60), "work") == {"ok": True, "session": "s1", "answer": "답", "error": ""}
+    assert "capture_output" not in seen and seen["stdout"] is not subprocess.PIPE and seen["stderr"] is not subprocess.PIPE
+    assert seen["timeout"] == 90 and seen["stdin"] is subprocess.DEVNULL
+
+
+def test_run_files_timeout_is_not_held_by_grandchild_pipe(tmp_path):
+    """2026-11-18 pick-7: 시간 초과 뒤 손자 프로세스가 출력 파이프를 쥐고 있어 68분 붙잡혔다. 파일로 받으면 바로 돌아온다."""
+    script = tmp_path / "parent.py"
+    script.write_text("import subprocess, sys, time\n"
+                      "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(12)'])\n"
+                      "time.sleep(12)\n", encoding="utf-8")
+    started = time.monotonic()
+    with pytest.raises(subprocess.TimeoutExpired):
+        bridge.run_files([sys.executable, str(script)], 1)
+    assert time.monotonic() - started < 8
+
+
+def test_run_aside_stops_session_when_not_completed(monkeypatch):
+    calls = fake_aside(monkeypatch, [aside_out("", outcome="timeout", session="s-late")])
+    out = bridge.run_aside("aside.exe", "p", ("4m", 240), "work")
+    assert not out["ok"] and out["stopped"] and out["session"] == "s-late" and "세션을 멈췄어요" in out["error"]
+    assert calls.control == [["aside.exe", "session", "stop", "s-late", "--account", "u0:work"]]
+
+
+def test_run_aside_completed_does_not_touch_sessions(monkeypatch):
+    calls = fake_aside(monkeypatch, [aside_out(APPLIED)])
+    assert bridge.run_aside("aside.exe", "p", ("4m", 240), "work")["ok"]
+    assert calls.control == []
+
+
+def test_run_aside_process_timeout_finds_and_stops_running_session(monkeypatch):
+    calls = fake_aside(monkeypatch, [subprocess.TimeoutExpired(["aside.exe"], 1410)])
+    started = 1_800_000_000.0
+    monkeypatch.setattr(bridge.time, "time", lambda: started)
+    calls.sessions = json.dumps({"sessions": [
+        {"id": "older", "status": "running", "trigger": {"source": "cli"}, "createdAt": _iso(started - 3600)},
+        {"id": "mine", "status": "running", "trigger": {"source": "cli"}, "createdAt": _iso(started + 2)},
+        {"id": "later", "status": "running", "trigger": {"source": "cli"}, "createdAt": _iso(started + 60)},
+        {"id": "idle", "status": "idle", "trigger": {"source": "cli"}, "createdAt": _iso(started + 1)},
+    ]})
+    out = bridge.run_aside("aside.exe", "p", ("23m", 1380), "work")
+    assert out["session"] == "mine" and out["stopped"] and "시간 초과(23m+30초) · 세션을 멈췄어요" in out["error"]
+    assert calls.control == [["aside.exe", "session", "list", "--json", "--account", "u0:work"],
+                             ["aside.exe", "session", "stop", "mine", "--account", "u0:work"]]
+
+
+def test_run_aside_process_timeout_without_running_session(monkeypatch):
+    calls = fake_aside(monkeypatch, [subprocess.TimeoutExpired(["aside.exe"], 1410)])
+    out = bridge.run_aside("aside.exe", "p", ("23m", 1380), "work")
+    assert out["session"] == "" and not out["stopped"] and "멈추지 못했어요" in out["error"]
+    assert [argv[2] for argv in calls.control] == ["list"]
+
+
+def test_pick_stale_time_is_longer_than_longest_pick():
+    """T10: 서버가 고르기를 실패로 정리하는 시간은 연결기의 가장 긴 고르기(60분 + 30초)보다 10분쯤 길어야 한다."""
+    from app.trials import picks
+    longest = max(bridge.scaled_pick_timeout(bridge.parse_timeout("60m"), 150)[1],
+                  bridge.scaled_pick_timeout(bridge.PICK_TIMEOUT, 100000)[1]) + 30
+    assert picks.STALE_SECONDS - longest >= 9 * 60
 
 
 def test_aside_prompt_treats_names_as_data_and_limits_consent():
