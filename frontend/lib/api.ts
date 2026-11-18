@@ -1016,6 +1016,24 @@ export const loginsApi = {
   list: () => request<{ items: ServiceLoginView[]; lost: string[] }>("/logins", { cache: "no-store" }),
 };
 
+// ---------------------------------------------------------------- 앱 화면에서 Codex 다시 로그인(기기 코드, 블로그 담당, 관리자만)
+
+export type CodexLoginStatus = "idle" | "starting" | "waiting" | "done" | "failed" | "cancelled" | "expired";
+export type CodexLoginView = {
+  status: CodexLoginStatus;
+  /** 기다리는 중(waiting)일 때만 들어 있다. */
+  url: string;
+  code: string;
+  expires_at: string | null;
+  message: string;
+};
+
+export const codexLoginApi = {
+  get: () => request<CodexLoginView>("/codex/login", { cache: "no-store" }),
+  start: () => request<CodexLoginView>("/codex/login", json("POST", { action: "start" })),
+  cancel: () => request<CodexLoginView>("/codex/login", json("POST", { action: "cancel" })),
+};
+
 // ---------------------------------------------------------------- 홈 한눈에 보기(docs/tasks/home.md, 메인 담당)
 
 export type HomeStat = { key: string; label: string; value: number | null; href: string | null; note?: string | null };

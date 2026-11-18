@@ -15,7 +15,14 @@ class AIAuthError(AIError):
 
 
 class AIQuotaError(AIError):
-    """사용 한도 초과나 요청 제한. 워커는 글을 대기열로 되돌리고 한참 쉰다."""
+    """사용 한도 초과나 요청 제한. 워커는 글을 대기열로 되돌리고 한참 쉰다.
+
+    retry_at(시간대 있는 datetime)을 알면 워커는 그때까지 다시 시도하지 않는다(BACKLOG B3).
+    """
+
+    def __init__(self, message: str, retry_at=None):
+        super().__init__(message)
+        self.retry_at = retry_at
 
 
 @dataclass

@@ -5,10 +5,12 @@ ChatGPT 계정으로 로그인한 Codex CLI가 설치되어 있어야 한다 (`c
 """
 
 import json
+import logging
 import re
 import shutil
 import subprocess
 import tempfile
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from app.ai.base import (
@@ -118,7 +120,13 @@ class CodexProvider:
                 raise AIError(f"Codex가 {settings.codex_timeout_seconds}초 안에 끝나지 않았어요. 다시 시도해 주세요.")
 
             if proc.returncode != 0:
-                raise classify_failure(proc.returncode, f"{proc.stdout or ''}\n{proc.stderr or ''}")
+                error = classify_failure(proc.returncode, f"{proc.stdout or ''}\n{proc.stderr or ''}")
+                if isinstance(error, AIAuthError):
+                    report_login(False, "Codex 로그인이 풀렸어요(글쓰기 실패로 확인).")
+                elif isinstance(error, AIQuotaError):
+                    report_login(None)  # 한도는 로그인 풀림이 아니다(확인 시각만)
+                raise error
+            report_login(True, "Codex 글쓰기 성공으로 확인.")
 
             try:
                 data = json.loads(out_path.read_text(encoding="utf-8"))
@@ -127,6 +135,25 @@ class CodexProvider:
             if not isinstance(data, dict):
                 raise AIError("Codex가 보낸 결과를 읽지 못했어요. 다시 시도해 주세요.")
             return data
+
+
+logger = logging.getLogger("worker")
+
+
+def report_login(ok: bool | None, detail: str = "") -> None:
+    """Codex 로그인 상태를 앱 전체 상태(service_logins, docs/tasks/login-state.md)에 남긴다.
+
+    풀림으로 바뀌면 logins가 메일을 보낸다(B2). 기록이 실패해도 글쓰기는 계속한다.
+    """
+    from app import logins
+    from app.db import SessionLocal
+
+    try:
+        with SessionLocal() as session:
+            logins.report(session, None, logins.CODEX, ok, detail)
+            session.commit()
+    except Exception:
+        logger.exception("codex login state report failed", extra={"stage": "login"})
 
 
 def _to_draft(data: dict) -> Draft:
@@ -154,18 +181,90 @@ _QUOTA_PATTERNS = re.compile(
     re.IGNORECASE,
 )
 AUTH_MESSAGE = (
-    "Codex 로그인이 풀렸어요. 서버에서 `docker compose exec worker codex login --device-auth`로 다시 로그인해 주세요. "
+    "Codex 로그인이 풀렸어요. 관리자가 블로그 화면의 [Codex 다시 로그인]으로 휴대폰에서 다시 로그인해 주세요"
+    "(또는 서버에서 `docker compose exec worker codex login --device-auth`). "
     "로그인하면 기다리던 글을 자동으로 이어서 써요."
 )
 QUOTA_MESSAGE = "Codex 사용 한도에 걸렸어요. 잠시 뒤 자동으로 다시 시도해요."
+QUOTA_UNTIL_MESSAGE = "Codex 사용 한도에 걸렸어요. {when}에 풀려서 그때 자동으로 이어서 써요."
+
+# 한도가 풀리는 시각 읽기(BACKLOG B3). Codex CLI 문구: "... Try again at 3:45 PM." / "Try again at Nov 20th, 2026 3:45 PM."
+# 예전 문구 "try again in 2 days 3 hours". 화면에는 한국 시각으로 보인다(사용자가 한국에 있음).
+KST = timezone(timedelta(hours=9), "KST")
+RETRY_AT_MAX = timedelta(days=8)  # 이보다 먼 시각은 잘못 읽은 것으로 본다
+_RETRY_IN = re.compile(
+    r"try again in\s+((?:\d+(?:\.\d+)?\s*(?:days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\b[\s,]*(?:and\s+)?)+)",
+    re.IGNORECASE,
+)
+_RETRY_IN_PART = re.compile(r"(\d+(?:\.\d+)?)\s*(d|h|m|s)", re.IGNORECASE)
+_RETRY_AT = re.compile(r"try again at\s+(.+?)(?:\.\s|\.?\s*$|\n)", re.IGNORECASE | re.MULTILINE)
+_AT_FORMATS = ("%b %d %Y %I:%M %p", "%B %d %Y %I:%M %p", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M")
+_AT_FORMATS_NO_YEAR = ("%b %d %I:%M %p", "%B %d %I:%M %p")
 
 
-def classify_failure(returncode: int, output: str) -> AIError:
+def parse_retry_at(output: str, now: datetime | None = None) -> datetime | None:
+    """Codex 한도 오류 출력에서 다시 쓸 수 있는 시각을 읽는다. 못 읽으면 None.
+
+    Codex는 자기 컨테이너의 현지 시각으로 쓴다(서버 TZ). 시간대가 없는 시각은 그 현지 시각으로 본다.
+    """
+    now = now or datetime.now().astimezone()
+    found = None
+    match = _RETRY_IN.search(output)
+    if match:
+        seconds = 0.0
+        for amount, unit in _RETRY_IN_PART.findall(match.group(1)):
+            seconds += float(amount) * {"d": 86400, "h": 3600, "m": 60, "s": 1}[unit.lower()]
+        found = now + timedelta(seconds=seconds) if seconds else None
+    else:
+        match = _RETRY_AT.search(output)
+        if match:
+            found = _parse_at(match.group(1), now)
+    if found is None or found <= now or found - now > RETRY_AT_MAX:
+        return None
+    return found
+
+
+def _parse_at(text: str, now: datetime) -> datetime | None:
+    text = re.sub(r"(\d+)(?:st|nd|rd|th)\b", r"\1", text.replace(",", " "))
+    text = " ".join(text.split())
+    for fmt in _AT_FORMATS:
+        try:
+            return datetime.strptime(text, fmt).replace(tzinfo=now.tzinfo)
+        except ValueError:
+            pass
+    for fmt in _AT_FORMATS_NO_YEAR:
+        try:
+            return datetime.strptime(f"{now.year} {text}", f"%Y {fmt}").replace(tzinfo=now.tzinfo)
+        except ValueError:
+            pass
+    try:
+        clock = datetime.strptime(text, "%I:%M %p").time()
+    except ValueError:
+        try:
+            return datetime.fromisoformat(text).astimezone(now.tzinfo)
+        except ValueError:
+            return None
+    found = now.replace(hour=clock.hour, minute=clock.minute, second=0, microsecond=0)
+    return found if found > now else found + timedelta(days=1)
+
+
+def kst_label(when: datetime) -> str:
+    """'11월 20일 오후 3:45'(한국 시각)."""
+    local = when.astimezone(KST)
+    noon = "오전" if local.hour < 12 else "오후"
+    hour = local.hour % 12 or 12
+    return f"{local.month}월 {local.day}일 {noon} {hour}:{local.minute:02d}"
+
+
+def classify_failure(returncode: int, output: str, now: datetime | None = None) -> AIError:
     """Codex가 0이 아닌 코드로 끝났을 때 출력 끝부분을 보고 오류 종류를 고른다."""
     tail = output.strip()[-3000:]
     if _AUTH_PATTERNS.search(tail):
         return AIAuthError(AUTH_MESSAGE)
     if _QUOTA_PATTERNS.search(tail):
-        return AIQuotaError(QUOTA_MESSAGE)
+        retry_at = parse_retry_at(tail, now)
+        if retry_at is None:
+            return AIQuotaError(QUOTA_MESSAGE)
+        return AIQuotaError(QUOTA_UNTIL_MESSAGE.format(when=kst_label(retry_at)), retry_at=retry_at)
     excerpt = " ".join(tail[-300:].split())
     return AIError(f"Codex가 글을 쓰다가 오류로 멈췄어요(코드 {returncode}). 다시 시도해 주세요. (원문: {excerpt})")
