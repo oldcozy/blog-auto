@@ -15,7 +15,8 @@ from sqlalchemy.orm import Session, selectinload
 from pydantic import BaseModel, Field
 
 from app import insta_brand, models, references, worker_state
-from app.auth import current_user
+from app.ai import codex_login
+from app.auth import admin_user, current_user
 from app.cards import STYLES as CARD_STYLES
 from app.cards import CardDeck, CardError, CardStore, render_cards, short_area
 from app.config import get_settings
@@ -195,6 +196,23 @@ def status(session: Session = Depends(get_session), user: models.User = Depends(
         except Exception:
             logger.exception("worker state read failed")
     return {"backend": "ok", "db": db, "ai_provider": settings.ai_provider, "worker": worker}
+
+
+class CodexLoginAction(BaseModel):
+    action: Literal["start", "cancel"] = "start"
+
+
+@router.get("/codex/login")
+def codex_login_state(user: models.User = Depends(admin_user)) -> dict:
+    """앱 화면에서 Codex 다시 로그인(기기 코드) 진행 상태. 관리자만. 코드·주소는 기다리는 중일 때만 준다."""
+    return codex_login.view()
+
+
+@router.post("/codex/login")
+def codex_login_request(body: CodexLoginAction, user: models.User = Depends(admin_user)) -> dict:
+    """관리자가 [Codex 다시 로그인]을 누름(start) 또는 취소(cancel). 워커가 몇 초 안에 실행한다."""
+    codex_login.request(body.action, user.id)
+    return codex_login.view()
 
 
 @router.post("/posts", status_code=201, response_model=PostOut)

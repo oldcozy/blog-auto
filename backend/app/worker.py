@@ -7,6 +7,7 @@ import logging
 import threading
 import time
 from dataclasses import replace
+from datetime import datetime, timezone
 
 from sqlalchemy import func, select, update
 
@@ -25,6 +26,7 @@ from app.ai import (
     StoreInfo,
     get_provider,
 )
+from app.ai import codex_login
 from app.ai.base import finish_collection, fix_title, plain_body, strip_hashtag_marker
 from app.cards import short_area
 from app.config import get_settings
@@ -38,6 +40,7 @@ BEAT_SECONDS = 10
 # 로그인 만료, 사용 한도 초과 때 대기열을 쉬는 시간(초). 테스트에서 줄일 수 있게 모듈 값으로 둔다
 AUTH_PAUSE_SECONDS = 60
 QUOTA_PAUSE_SECONDS = 300
+QUOTA_PAUSE_MAX_SECONDS = 8 * 24 * 3600  # 한도가 풀리는 시각을 잘못 읽어도 이보다 오래 쉬지 않는다
 
 settings = get_settings()
 logger = logging.getLogger("worker")
@@ -181,15 +184,33 @@ class _Heartbeat:
         self._thread.join(timeout=BEAT_SECONDS)
 
 
+def _pause_seconds(failure: Exception) -> float:
+    """로그인·한도 오류 때 쉴 시간. 한도가 풀리는 시각을 알면 그때까지(BACKLOG B3, 너무 멀면 QUOTA_PAUSE_MAX_SECONDS)."""
+    if isinstance(failure, AIAuthError):
+        return AUTH_PAUSE_SECONDS
+    retry_at = getattr(failure, "retry_at", None)
+    if retry_at is None:
+        return QUOTA_PAUSE_SECONDS
+    remaining = (retry_at - datetime.now(timezone.utc)).total_seconds()
+    return min(max(remaining, QUOTA_PAUSE_SECONDS), QUOTA_PAUSE_MAX_SECONDS)
+
+
 def _pause(seconds: float, message: str) -> None:
-    """대기열을 잠시 멈춘다. 기다리는 동안에도 상태를 기록해 화면에 '일시 정지'로 보이게 한다."""
+    """대기열을 잠시 멈춘다. 기다리는 동안에도 상태를 기록해 화면에 '일시 정지'로 보이게 한다.
+
+    관리자가 앱 화면에서 Codex에 다시 로그인하면(codex_login.LOGIN_DONE) 바로 깨어나 이어 간다.
+    """
     deadline = time.monotonic() + seconds
+    codex_login.LOGIN_DONE.clear()
     while True:
         worker_state.beat(models.WORKER_PAUSED, message)
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return
-        time.sleep(min(BEAT_SECONDS, remaining))
+        if codex_login.LOGIN_DONE.wait(min(BEAT_SECONDS, remaining)):
+            codex_login.LOGIN_DONE.clear()
+            logger.info("pause ended early: codex login renewed", extra={"stage": "codex_login"})
+            return
 
 
 def process_post() -> bool:
@@ -272,7 +293,7 @@ def process_post() -> bool:
             # 글 탓이 아니므로 실패로 만들지 않는다. 요청 내용(수정 요청 등)은 그대로 둔 채 대기열로 돌리고 쉰다.
             post.status = models.QUEUED
             post.error = str(failure)
-            wait = AUTH_PAUSE_SECONDS if isinstance(failure, AIAuthError) else QUOTA_PAUSE_SECONDS
+            wait = _pause_seconds(failure)
             pause = (wait, str(failure))
             logger.warning("%s paused for %ss: %s", log["stage"], wait, type(failure).__name__, extra=log)
         elif failure is not None:
@@ -414,7 +435,7 @@ def process_collection() -> bool:
         if isinstance(failure, (AIAuthError, AIQuotaError)):
             collection.status = models.QUEUED
             collection.error = str(failure)
-            wait = AUTH_PAUSE_SECONDS if isinstance(failure, AIAuthError) else QUOTA_PAUSE_SECONDS
+            wait = _pause_seconds(failure)
             pause = (wait, str(failure))
             logger.warning("collect paused for %ss: %s", wait, type(failure).__name__, extra=log)
         elif failure is not None:
@@ -510,7 +531,7 @@ def process_review() -> bool:
         if isinstance(failure, (AIAuthError, AIQuotaError)):
             # 후기 탓이 아니므로 첨삭 대기로 둔 채 쉰다
             review.error = str(failure)
-            wait = AUTH_PAUSE_SECONDS if isinstance(failure, AIAuthError) else QUOTA_PAUSE_SECONDS
+            wait = _pause_seconds(failure)
             pause = (wait, str(failure))
             logger.warning("polish paused for %ss: %s", wait, type(failure).__name__, extra=log)
         elif failure is not None:
@@ -545,10 +566,18 @@ def finish_collection_draft(draft: CollectionDraft, request: CollectionRequest) 
 REMINDER_SECONDS = 600
 
 
+def _codex_login_renewed() -> None:
+    from app.ai.codex import report_login
+
+    report_login(True, "관리자가 앱 화면에서 Codex에 다시 로그인했어요.")
+
+
 def main() -> None:
     setup_logging(settings.log_level)
     init_db()
     recover_interrupted()
+    # 앱 화면에서 Codex 다시 로그인(기기 코드). 글쓰기·쉬는 시간과 따로 돈다
+    codex_login.LoginRunner(on_success=_codex_login_renewed).start()
     logger.info("worker started (provider=%s)", settings.ai_provider)
     last_idle_beat = float("-inf")
     last_reminder = float("-inf")

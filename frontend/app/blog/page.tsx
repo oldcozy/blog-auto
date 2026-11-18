@@ -8,6 +8,7 @@ import { bodyForPaste } from "@/components/BodyPreview";
 import { NewLink } from "@/components/NewLink";
 import { ScopeSwitch, useScope } from "@/components/ScopeSwitch";
 import { SettingsLink } from "@/components/SettingsLink";
+import { CodexLoginPanel } from "@/components/CodexLoginPanel";
 import { WorkerNotice } from "@/components/WorkerNotice";
 import {
   api,
@@ -133,6 +134,7 @@ export default function Home() {
         </p>
       </div>
       <ScopeSwitch scope={scope} onChange={chooseScope} labels={["전체", "내 글"]} />
+      <CodexLoginPanel mode="banner" />
       <WorkerNotice worker={worker} />
       {error && <p className="notice error">{error} 다시 연결하는 중…</p>}
       {!error && posts === null && <p className="muted">불러오는 중…</p>}

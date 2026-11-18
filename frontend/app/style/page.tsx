@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState, type FormEvent } from "react";
 
+import { CodexLoginPanel } from "@/components/CodexLoginPanel";
 import { ReferenceManager } from "@/components/ReferenceManager";
 import { api, type StyleSample } from "@/lib/api";
 
@@ -149,6 +150,7 @@ export default function StylePage() {
       </section>
 
       <ReferenceManager />
+      <CodexLoginPanel mode="settings" />
     </main>
   );
 }
