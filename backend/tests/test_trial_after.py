@@ -1,6 +1,7 @@
 """체험단 발표일·결과 확인·선정 이후(docs/tasks/trials-after.md). 대상 사이트·실제 Aside에 접근하지 않는다."""
 
 import io
+import json
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
@@ -649,3 +650,53 @@ def test_check_prompt_incremental_skips_applied_tab_and_stops_on_known():
     assert "맨 아래까지 스크롤해 모든 카드" in full and "연달아 3장" not in full and '"신청" 탭 → "당첨" 탭 → "종료" 탭' in full
     old = bridge.check_prompt({k: v for k, v in check.items() if k != "mode"})
     assert "맨 아래까지 스크롤해 모든 카드" in old  # 예전 서버(mode 없음)는 예전 방식
+
+
+def test_check_prompt_incremental_keeps_reading_until_targets_found():
+    """재현(2026-11-19 check-7): 종료 탭 위쪽에 이미 반영된 카드 3장이 연달아 있고 대상(#1612·#1611)은 그 아래.
+    지시문은 '연달아 3장'을 대상을 다 찾은 뒤에만 쓰게 하고, 대상의 발표일을 넘겨 무엇을 찾아야 하는지 알게 한다."""
+    check = {"id": 7, "mode": "incremental",
+             "trials": [{"id": 1612, "source_key": "history-1", "title": "울 코트", "applied_at": "2026-11-10T03:00:00+00:00",
+                         "announce_at": "2026-11-18T03:00:00+00:00"},
+                        {"id": 1611, "source_key": "history-2", "title": "니트 베스트", "applied_at": "2026-11-10T03:00:00+00:00",
+                         "announce_at": "2026-11-18T03:00:00+00:00"},
+                        {"id": 1700, "source_key": "", "title": "발표일 모름", "applied_at": None, "announce_at": None}],
+             "known": [{"history_id": str(h), "title": f"반영됨 {h}", "applied_date": "2026-11-09"} for h in (1, 2, 3)]}
+    text = bridge.check_prompt(check)
+    data = json.loads(text.split("[데이터 시작]")[1].split("[데이터 끝]")[0])
+    targets = {t["trial_id"]: t for t in data["확인할 신청(발표일이 지났거나 모름)"]}
+    assert targets[1612]["발표일"] == "2026-11-18" and targets[1700]["발표일"] == ""
+    for required in ("발표일 순서가 아니라서", "모두 찾을 때까지", "멈추지 마세요", "모두 찾은 뒤에는", "연달아 3장",
+                     f"최대 {bridge.CHECK_MAX_ENDED}장", "목록 끝"):
+        assert required in text, required
+    # 예전 문구(대상과 상관없이 '연달아 3장이면 멈춤')는 없어야 한다
+    assert "연달아 3장 만나면 그 탭은 거기서 멈추세요" not in text
+    assert text.index("모두 찾을 때까지") < text.index("연달아 3장")
+
+
+def test_incremental_result_reports_targets_not_found_below_known_cards(client):
+    """재현(2026-11-19 check-7): Aside가 이미 반영된 카드 3장에서 멈춰 대상 일부를 읽지 못한 결과.
+    읽은 대상만 반영하고, 못 읽은 대상은 신청함에 그대로 두며 '못 찾음 N개(#…)'로 남긴다. 다음 확인 대상에도 다시 들어간다."""
+    online(client)
+    now_ = datetime.now(timezone.utc)
+    read = [add_trial(10 + i, announce_at=now_ - timedelta(days=1)) for i in range(3)]
+    below = [add_trial(20 + i, announce_at=now_ - timedelta(days=1)) for i in range(2)]  # 이미 반영된 카드들 아래에 있던 것
+    unknown = add_trial(30)
+    for h in (1, 2, 3):
+        add_trial(f"history-{h}", status="not_selected", title=f"반영됨 {h}")
+    assert client.post("/api/trials/checks").status_code == 201
+    check, owner, _ = claim_check(client)
+    assert {t["id"] for t in check["trials"]} == {*read, *below, unknown}
+    items = [{"trial_id": t, "title": f"상품 {t}", "result": "not_selected", "tab": "종료"} for t in read]
+    done = client.post(f"/api/trials/agent/checks/{check['id']}/result", headers=AUTH, json={
+        **owner, "items": items, "tab_counts": {"전체": 9, "신청": 1, "당첨": 0, "종료": 8},
+        "message": "종료 탭 10장 읽음"}).json()["check"]
+    missing = sorted(below, reverse=True)
+    assert done["result"]["missing_ids"] == missing and done["result"]["still_pending"] == 1
+    assert f"미당첨 3 · 발표 대기 1 · 못 찾음 2개(#{missing[0]}, #{missing[1]}, 다음 확인에서 다시 찾아요)" in done["message"]
+    assert "(다름)" in done["message"]  # 신청 1/3 · 종료 8/6
+    assert all(trial_row(t).status == "applied" for t in below)
+    # 다음 확인에서 다시 찾는다
+    assert client.post("/api/trials/checks").status_code == 201
+    again, _, _ = claim_check(client)
+    assert set(below) <= {t["id"] for t in again["trials"]}
