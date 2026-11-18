@@ -19,7 +19,6 @@ from app import auth, models, users
 from app.config import get_settings
 from app.db import SessionLocal, init_db
 from app.main import app
-from tests.trial_logins import reset_logins  # noqa: F401,E402  (무신사 로그인 상태 비우기·메일 막기: 체험단 로그인 상태 묶음)
 
 PASSWORD_A = "alice-password-1"
 PASSWORD_B = "bob-password-22"

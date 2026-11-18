@@ -1,6 +1,6 @@
 """체험단 무신사 로그인 상태(docs/tasks/login-state.md 체험단 1~5): 상태 보고, 멈춤, [다시 로그인했어요], 배너 기준, 자동 고르기 알림.
 
-실제 메일은 보내지 않는다(tests.trial_logins가 logins.dispatch를 바꿔 끼우고 보낸 것을 모은다).
+실제 메일은 보내지 않는다(conftest의 reset_logins가 logins.dispatch를 바꿔 끼우고 보낸 것을 모은다).
 """
 
 import json
@@ -17,7 +17,6 @@ from tests.test_trial_agent_bridge import ClientApi, aside_out, bridge, fake_asi
 from tests.test_trial_daily import (  # noqa: F401  (픽스처 재사용)
     AUTH, cand, claim, client, clock, kst, local_id, settings, submit,
 )
-from tests.trial_logins import reset_logins  # noqa: F401
 
 
 @pytest.fixture(autouse=True)

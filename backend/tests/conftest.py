@@ -8,6 +8,9 @@ os.environ["UPLOAD_DIR"] = f"{_tmp}/uploads"
 os.environ["AI_PROVIDER"] = "fake"
 # .env의 잠금 비밀번호가 컨테이너로 들어와도 테스트는 잠금 없이 돈다. 인증 테스트는 각자 비밀번호를 넣는다.
 os.environ["APP_PASSWORD"] = ""
+# 컨테이너 안에서 돌려도 실제 알림 메일·슬랙을 보내지 않는다
+for _key in ("NOTIFY_EMAIL_USER", "NOTIFY_EMAIL_APP_PASSWORD", "SLACK_BOT_TOKEN"):
+    os.environ[_key] = ""
 
 import pytest  # noqa: E402
 
@@ -32,3 +35,27 @@ def local_user_with_aside_profile():
                 user.aside_profile = TEST_ASIDE_PROFILE
                 session.commit()
     yield
+
+
+@pytest.fixture(autouse=True)
+def reset_logins(monkeypatch, local_user_with_aside_profile):
+    """로그인 상태(service_logins)를 테스트마다 비우고 알림 보내기를 막는다(docs/tasks/login-state.md).
+
+    한 테스트가 '풀림'으로 남기면 다음 테스트의 신청·자동 작업이 막히고, SQLite는 계정을 지워도 상태가 남아
+    같은 id를 다시 쓸 때 이어진다. 보낸 알림은 이 고정값(목록)으로 볼 수 있다.
+    """
+    from sqlalchemy import delete
+
+    from app import logins, models
+    from app.db import SessionLocal
+
+    def wipe():
+        with SessionLocal() as session:
+            session.execute(delete(models.ServiceLogin))
+            session.commit()
+
+    sent = []
+    monkeypatch.setattr(logins, "dispatch", lambda text, *, subject, to: sent.append((subject, text, to)))
+    wipe()
+    yield sent
+    wipe()

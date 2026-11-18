@@ -12,7 +12,6 @@ from app.main import app
 from app.trials import daily
 from app.trials.routes import home_router
 from app.trials.schemas import KST
-from tests.trial_logins import reset_logins  # noqa: F401,E402  (무신사 로그인 상태 비우기·메일 막기)
 
 TABLES = (models.TrialSeen, models.TrialCheck, models.TrialExecution, models.TrialAgentConnection, models.Trial,
           models.TrialPick, models.TrialSettings)

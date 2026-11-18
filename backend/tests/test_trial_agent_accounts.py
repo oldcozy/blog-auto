@@ -11,7 +11,6 @@ from tests.test_trial_agent_bridge import (  # noqa: F401  (픽스처 재사용)
     APPLIED, AUTH, JOB, LOGGED_IN, TOKEN, ClientApi, aside_out, bridge, fake_aside, no_daily_pick, queue_job, queue_pick,
     server,
 )
-from tests.trial_logins import reset_logins  # noqa: F401,E402  (무신사 로그인 상태 비우기·메일 막기)
 
 
 def _set_local_profile(value):
