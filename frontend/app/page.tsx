@@ -6,7 +6,7 @@ import { useEffect, useState } from "react";
 import { pickGreeting } from "@/components/home/greetings";
 import styles from "@/components/home/Home.module.css";
 import { NewLink } from "@/components/NewLink";
-import { homeApi, type HomeArea, type HomeSummary, type HomeTodo } from "@/lib/api";
+import { homeApi, loginsApi, type HomeArea, type HomeSummary, type HomeTodo, type ServiceLoginView } from "@/lib/api";
 import { useSession } from "@/lib/session";
 
 /**
@@ -64,6 +64,8 @@ function mergeTodos(states: Record<HomeArea, AreaState>): HomeTodo[] {
 export default function HomePage() {
   const session = useSession();
   const [states, setStates] = useState<Record<HomeArea, AreaState>>({ trials: EMPTY, blog: EMPTY, cards: EMPTY });
+  // 풀린 로그인(무신사·쿠팡·Codex). 못 읽으면 조용히 넘어간다
+  const [lostLogins, setLostLogins] = useState<ServiceLoginView[]>([]);
 
   useEffect(() => {
     if (new URLSearchParams(window.location.search).get("pick") === "1") {
@@ -71,6 +73,10 @@ export default function HomePage() {
       return;
     }
     let cancelled = false;
+    loginsApi.list().then(
+      (data) => !cancelled && setLostLogins(data.items.filter((item) => item.state === "lost")),
+      () => {},
+    );
     for (const area of AREAS) {
       homeApi.summary(area.id).then(
         (data) => !cancelled && setStates((cur) => ({ ...cur, [area.id]: { data, error: false, loaded: true } })),
@@ -97,6 +103,14 @@ export default function HomePage() {
         <h1 aria-live="polite">{greeting || " "}</h1>
         <p className={styles.date}>{todayLabel()}</p>
       </div>
+
+      {lostLogins.map((login) => (
+        <div key={login.service} className="notice error" role="alert">
+          <strong>{login.label} 로그인이 풀렸어요.</strong> 멈춘 작업: {login.pauses}.
+          <br />
+          {login.how} <Link href={login.href}>화면으로 가기 ›</Link>
+        </div>
+      ))}
 
       <section className="card" aria-labelledby="todo-heading">
         <h2 id="todo-heading" className={styles.sectionTitle}>

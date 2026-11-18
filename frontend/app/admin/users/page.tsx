@@ -22,6 +22,7 @@ function Note({ message }: { message: Message }) {
 function UserCard({ user, isMe, onSaved }: { user: AdminUser; isMe: boolean; onSaved: (user: AdminUser) => void }) {
   const [name, setName] = useState(user.display_name);
   const [profile, setProfile] = useState(user.aside_profile ?? "");
+  const [email, setEmail] = useState(user.notify_email ?? "");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<Message>(null);
@@ -30,7 +31,8 @@ function UserCard({ user, isMe, onSaved }: { user: AdminUser; isMe: boolean; onS
   useEffect(() => {
     setName(user.display_name);
     setProfile(user.aside_profile ?? "");
-  }, [user.display_name, user.aside_profile]);
+    setEmail(user.notify_email ?? "");
+  }, [user.display_name, user.aside_profile, user.notify_email]);
 
   async function save(changes: Parameters<typeof userApi.update>[1], done: string) {
     setBusy(true);
@@ -52,6 +54,7 @@ function UserCard({ user, isMe, onSaved }: { user: AdminUser; isMe: boolean; onS
 
   const nameChanged = name.trim() !== user.display_name;
   const profileChanged = profile.trim() !== (user.aside_profile ?? "");
+  const emailChanged = email.trim() !== (user.notify_email ?? "");
 
   function saveInfo(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -60,6 +63,7 @@ function UserCard({ user, isMe, onSaved }: { user: AdminUser; isMe: boolean; onS
     if (nameChanged) changes.display_name = name.trim();
     // 빈 문자열이면 연결 해제(그 계정은 체험단 신청·고르기를 못 한다). null은 '바꾸지 않음'이라 쓰지 않는다
     if (profileChanged) changes.aside_profile = profile.trim();
+    if (emailChanged) changes.notify_email = email.trim();
     void save(changes, "저장했어요.");
   }
 
@@ -118,9 +122,23 @@ function UserCard({ user, isMe, onSaved }: { user: AdminUser; isMe: boolean; onS
             disabled={busy}
             onChange={(e) => setProfile(e.target.value)}
           />
+          <label htmlFor={`user-email-${user.id}`}>
+            알림 메일
+            <span className="hint">로그인 풀림·자동 작업 알림을 받을 주소. 비우면 공용 주소</span>
+          </label>
+          <input
+            id={`user-email-${user.id}`}
+            type="email"
+            inputMode="email"
+            maxLength={254}
+            placeholder="me@example.com"
+            value={email}
+            disabled={busy}
+            onChange={(e) => setEmail(e.target.value)}
+          />
           <div className="actions">
-            <button className="btn grow" disabled={busy || (!nameChanged && !profileChanged)}>
-              {busy ? "저장 중…" : "이름·프로필 저장"}
+            <button className="btn grow" disabled={busy || (!nameChanged && !profileChanged && !emailChanged)}>
+              {busy ? "저장 중…" : "저장"}
             </button>
           </div>
         </form>

@@ -30,6 +30,8 @@ class Settings(BaseSettings):
     notify_email_to: str = ""  # 공용 알림 받는 주소(쉼표로 여러 개). 비면 보내는 주소로
     notify_email_host: str = "smtp.gmail.com"
     notify_email_port: int = 465
+    # 알림 메일에 넣을 앱 주소(예: https://ahn.tail3c793c.ts.net). 비면 링크 없이 보낸다
+    public_base_url: str = ""
     # 슬랙(선택): 봇 토큰(xoxb-, chat:write)과 공용 채널. 메일 설정이 없을 때만 쓴다
     slack_bot_token: str = Field(default="", repr=False)
     slack_channel_id: str = ""

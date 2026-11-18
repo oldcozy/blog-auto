@@ -767,3 +767,29 @@ def test_0030_cards_signature(tmp_path):
         config.attributes["connection"] = conn
         command.upgrade(config, "head")
     engine.dispose()
+
+
+def test_0031_service_logins(tmp_path):
+    """0031: 로그인 상태 표와 계정 알림 메일. 기존 계정은 빈 메일, 되돌리면 표·칸이 지워진다."""
+    engine = create_engine(f"sqlite:///{tmp_path / 'logins.db'}")
+    config = Config(str(ALEMBIC_INI))
+    config.attributes["from_app"] = True
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.upgrade(config, "0030")
+        conn.execute(text("INSERT INTO users (id, username, display_name, password_hash, is_admin, disabled, created_at, updated_at) "
+                          "VALUES (1, 'a', 'A', '', 1, 0, '2026-11-18', '2026-11-18')"))
+        command.upgrade(config, "0031")
+        assert conn.execute(text("SELECT notify_email FROM users WHERE id = 1")).scalar_one() == ""
+        conn.execute(text("INSERT INTO service_logins (owner_id, service) VALUES (1, 'musinsa')"))
+        assert conn.execute(text("SELECT state, notify_count FROM service_logins")).one() == ("unknown", 0)
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.downgrade(config, "0030")
+    insp = inspect(engine)
+    assert "service_logins" not in insp.get_table_names()
+    assert "notify_email" not in {c["name"] for c in insp.get_columns("users")}
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.upgrade(config, "head")
+    engine.dispose()

@@ -116,6 +116,17 @@ def check_password(value: str) -> str:
     return value
 
 
+NOTIFY_EMAIL_PATTERN = re.compile(r"[^@\s]{1,64}@[^@\s]{1,189}\.[^@\s.]{2,}")
+
+
+def clean_notify_email(value: str | None) -> str:
+    """알림 받을 메일. 빈 값이면 공용 주소를 쓴다."""
+    value = (value or "").strip()
+    if value and (len(value) > 254 or not NOTIFY_EMAIL_PATTERN.fullmatch(value)):
+        raise UserError("메일 주소 형식이 맞지 않아요")
+    return value
+
+
 def clean_aside_profile(value: str | None) -> str | None:
     """빈 값이면 None(연결 해제)."""
     value = (value or "").strip()
@@ -215,7 +226,8 @@ def set_password(session: Session, user: models.User, password: str) -> None:
 def public(user: models.User) -> dict:
     """세션 응답용(GET /api/session의 user)."""
     return {"id": user.id, "username": user.username, "display_name": user.display_name,
-            "is_admin": bool(user.is_admin), "has_aside_profile": bool(user.aside_profile)}
+            "is_admin": bool(user.is_admin), "has_aside_profile": bool(user.aside_profile),
+            "notify_email": user.notify_email or ""}
 
 
 def admin_view(user: models.User) -> dict:

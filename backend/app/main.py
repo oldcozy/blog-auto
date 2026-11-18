@@ -10,6 +10,7 @@ from app.auth import request_user_id, router as auth_router
 from app.config import get_settings
 from app.db import init_db
 from app.logging_config import setup_logging
+from app.logins import router as logins_router
 from app.review_agent import router as review_agent_router, sync_router as review_sync_router
 from app.reviews import router as reviews_router
 from app.routes import router
@@ -37,6 +38,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="blog-auto", lifespan=lifespan)
 app.include_router(auth_router)
+app.include_router(logins_router)
 app.include_router(router)
 app.include_router(trial_execution_router)
 app.include_router(trial_pick_router)

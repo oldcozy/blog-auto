@@ -10,7 +10,7 @@ from dataclasses import replace
 
 from sqlalchemy import func, select, update
 
-from app import images, models, worker_state
+from app import images, logins, models, worker_state
 from app.ai import (
     AIAuthError,
     AIError,
@@ -562,14 +562,23 @@ def finish_collection_draft(draft: CollectionDraft, request: CollectionRequest) 
     return finish_collection(raw, request)
 
 
+REMINDER_SECONDS = 600
+
+
 def main() -> None:
     setup_logging(settings.log_level)
     init_db()
     recover_interrupted()
     logger.info("worker started (provider=%s)", settings.ai_provider)
     last_idle_beat = float("-inf")
+    last_reminder = float("-inf")
     while True:
         try:
+            if time.monotonic() - last_reminder >= REMINDER_SECONDS:
+                # 로그인이 풀린 채 하루가 지난 것에 한 번 더 알린다(docs/tasks/login-state.md, 메인 공통)
+                last_reminder = time.monotonic()
+                with SessionLocal() as session:
+                    logins.send_reminders(session)
             if process_one():
                 last_idle_beat = float("-inf")  # 일을 마치면 다음 빈 차례에 바로 '대기 중'을 기록한다
                 continue

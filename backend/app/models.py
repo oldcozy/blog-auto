@@ -71,8 +71,37 @@ class User(Base):
     # Aside 브라우저 프로필 id(`aside host profiles`의 PROFILE). 없으면 체험단 신청·고르기를 실행하지 않는다
     aside_profile: Mapped[str | None] = mapped_column(String(100), nullable=True)
     disabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default=sa_false())
+    # 이 계정의 알림 받을 메일(로그인 풀림·자동 작업 결과). 비면 공용 NOTIFY_EMAIL_TO
+    notify_email: Mapped[str] = mapped_column(String(254), default="", server_default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+
+LOGIN_OK = "ok"
+LOGIN_LOST = "lost"
+LOGIN_UNKNOWN = "unknown"
+
+
+class ServiceLogin(Base):
+    """서비스 로그인 상태(docs/tasks/login-state.md). 무신사·쿠팡은 계정별, Codex는 앱 전체(owner_id NULL).
+
+    계정별 데이터지만 앱 전체 행이 있어 OWNED_MODELS에 넣지 않는다(첫 관리자에게 옮기지 않음). 계정을 지우면 함께 지운다.
+    """
+
+    __tablename__ = "service_logins"
+    __table_args__ = (UniqueConstraint("owner_id", "service", name="uq_service_logins_owner_service"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    owner_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", name="fk_service_logins_owner_id", ondelete="CASCADE"), index=True, nullable=True
+    )
+    service: Mapped[str] = mapped_column(String(20))  # musinsa | coupang | codex
+    state: Mapped[str] = mapped_column(String(12), default=LOGIN_UNKNOWN, server_default=LOGIN_UNKNOWN)
+    detail: Mapped[str] = mapped_column(Text, default="", server_default="")
+    checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    notify_count: Mapped[int] = mapped_column(default=0, server_default="0")
 
 
 class Post(Base):

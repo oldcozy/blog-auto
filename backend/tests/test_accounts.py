@@ -106,7 +106,7 @@ def test_session_shows_user_and_logout(accounts):
     data = a.get("/api/session").json()
     assert data == {"authenticated": True, "locked": True, "setup_required": False,
                     "user": {"id": alice_id, "username": "alice", "display_name": "앨리스", "is_admin": True,
-                             "has_aside_profile": True}}
+                             "has_aside_profile": True, "notify_email": ""}}
     assert b.get("/api/session").json()["user"]["has_aside_profile"] is False
     assert a.post("/api/logout").status_code == 200
     assert a.get("/api/posts").status_code == 401
@@ -225,7 +225,7 @@ def test_admin_users_api(accounts):
     listed = a.get("/api/users").json()
     assert [u["username"] for u in listed] == ["alice", "bob"]
     assert listed[0]["aside_profile"] == "profile-a" and listed[1]["aside_profile"] == ""
-    assert set(listed[0]) == {"id", "username", "display_name", "is_admin", "has_aside_profile", "aside_profile",
+    assert set(listed[0]) == {"id", "username", "display_name", "is_admin", "has_aside_profile", "notify_email", "aside_profile",
                               "disabled", "created_at", "updated_at"}
     assert b.get("/api/users").status_code == 403
     assert b.post("/api/users", json={"username": "carol", "display_name": "캐럴", "password": "carol-pass-1"}).status_code == 403
@@ -242,6 +242,9 @@ def test_admin_users_api(accounts):
     assert b.get("/api/session").json()["user"]["has_aside_profile"] is True
     assert a.patch(f"/api/users/{bob_id}", json={"aside_profile": ""}).json()["aside_profile"] == ""
     assert a.patch("/api/users/999999", json={"display_name": "x"}).status_code == 404
+    # 관리자가 계정별 알림 메일을 정한다(빈 값이면 공용 주소)
+    assert a.patch(f"/api/users/{bob_id}", json={"notify_email": "bob@example.com"}).json()["notify_email"] == "bob@example.com"
+    assert a.patch(f"/api/users/{bob_id}", json={"notify_email": "bad"}).status_code == 422
     # 관리 화면에서 자기 비밀번호를 새로 정해도 이 기기는 로그인 유지(BACKLOG M1)
     assert a.patch(f"/api/users/{alice_id}", json={"password": "alice-new-pass-2"}).status_code == 200
     assert a.get("/api/session").json()["user"]["username"] == "alice"

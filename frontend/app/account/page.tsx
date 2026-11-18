@@ -21,9 +21,31 @@ export default function AccountPage() {
   const [pwBusy, setPwBusy] = useState(false);
   const [pwMessage, setPwMessage] = useState<{ text: string; error?: boolean } | null>(null);
 
+  const [email, setEmail] = useState("");
+  const [emailBusy, setEmailBusy] = useState(false);
+  const [emailMessage, setEmailMessage] = useState<{ text: string; error?: boolean } | null>(null);
+
   useEffect(() => {
-    if (user) setName(user.display_name);
+    if (user) {
+      setName(user.display_name);
+      setEmail(user.notify_email ?? "");
+    }
   }, [user]);
+
+  async function saveEmail(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setEmailBusy(true);
+    setEmailMessage(null);
+    try {
+      await meApi.update({ notify_email: email.trim() });
+      await refreshSession().catch(() => {});
+      setEmailMessage({ text: email.trim() ? "알림 메일을 저장했어요." : "비웠어요. 알림은 공용 주소로 가요." });
+    } catch (e) {
+      setEmailMessage({ text: (e as Error).message, error: true });
+    } finally {
+      setEmailBusy(false);
+    }
+  }
 
   async function saveName(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -110,6 +132,38 @@ export default function AccountPage() {
               <div className="actions">
                 <button className="btn grow" disabled={nameBusy || name.trim() === user.display_name}>
                   {nameBusy ? "저장 중…" : "이름 저장"}
+                </button>
+              </div>
+            </form>
+          </section>
+
+          <section className="card" aria-labelledby="notify-heading">
+            <h2 id="notify-heading">알림 메일</h2>
+            <p className="card-sub">
+              무신사·쿠팡 로그인이 풀리거나 자동 작업에 문제가 생기면 이 주소로 알려요. 비워 두면 서버에 정한 공용 주소로 가요.
+            </p>
+            <form onSubmit={saveEmail}>
+              <label htmlFor="notify-email" style={{ marginTop: 0 }}>
+                받을 메일
+              </label>
+              <input
+                id="notify-email"
+                type="email"
+                inputMode="email"
+                autoComplete="email"
+                maxLength={254}
+                placeholder="me@example.com"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+              />
+              {emailMessage && (
+                <p className={emailMessage.error ? "notice error" : "notice ok"} role={emailMessage.error ? "alert" : "status"}>
+                  {emailMessage.text}
+                </p>
+              )}
+              <div className="actions">
+                <button className="btn grow" disabled={emailBusy || email.trim() === (user.notify_email ?? "")}>
+                  {emailBusy ? "저장 중…" : "알림 메일 저장"}
                 </button>
               </div>
             </form>

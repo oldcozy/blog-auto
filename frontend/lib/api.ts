@@ -949,6 +949,8 @@ export type SessionUser = {
   is_admin: boolean;
   /** 체험단 신청·고르기에 쓸 Aside 브라우저 프로필이 연결됐는지. */
   has_aside_profile: boolean;
+  /** 이 계정의 알림 받을 메일(비면 공용 주소). */
+  notify_email?: string;
 };
 
 /**
@@ -965,6 +967,7 @@ export type AdminUser = {
   is_admin: boolean;
   aside_profile: string | null;
   has_aside_profile?: boolean;
+  notify_email?: string;
   disabled: boolean;
   created_at: string;
   updated_at: string;
@@ -983,14 +986,34 @@ export const userApi = {
   /** password를 넣으면 비밀번호 재설정. aside_profile은 ""면 연결 해제(빼면 그대로). */
   update: (
     id: number,
-    changes: { display_name?: string; password?: string; aside_profile?: string; disabled?: boolean },
+    changes: { display_name?: string; password?: string; aside_profile?: string; disabled?: boolean; notify_email?: string },
   ) => request<AdminUser>(`/users/${id}`, json("PATCH", changes)),
 };
 
 export const meApi = {
   /** 내 이름 바꾸기, 또는 비밀번호 바꾸기(현재 비밀번호 확인). */
-  update: (changes: { display_name?: string; current_password?: string; new_password?: string }) =>
+  update: (changes: { display_name?: string; current_password?: string; new_password?: string; notify_email?: string }) =>
     request<SessionUser>("/me", json("PATCH", changes)),
+};
+
+// ---------------------------------------------------------------- 로그인 상태(docs/tasks/login-state.md, 메인 담당)
+
+export type LoginState = "ok" | "lost" | "unknown";
+export type ServiceLoginView = {
+  service: "musinsa" | "coupang" | "codex";
+  label: string;
+  global: boolean;
+  href: string;
+  state: LoginState;
+  detail: string;
+  pauses: string;
+  how: string;
+  checked_at: string | null;
+  changed_at: string | null;
+};
+
+export const loginsApi = {
+  list: () => request<{ items: ServiceLoginView[]; lost: string[] }>("/logins", { cache: "no-store" }),
 };
 
 // ---------------------------------------------------------------- 홈 한눈에 보기(docs/tasks/home.md, 메인 담당)

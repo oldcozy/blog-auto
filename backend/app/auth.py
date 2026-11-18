@@ -240,10 +240,12 @@ class UserPatch(BaseModel):
     aside_profile: str | None = Field(default=None, max_length=200)  # 빈 문자열이면 연결 해제
     disabled: bool | None = None
     is_admin: bool | None = None
+    notify_email: str | None = Field(default=None, max_length=300)  # 빈 문자열이면 공용 주소
 
 
 class MePatch(BaseModel):
     display_name: str | None = Field(default=None, max_length=100)
+    notify_email: str | None = Field(default=None, max_length=300)
     current_password: str | None = Field(default=None, max_length=4096)
     new_password: str | None = Field(default=None, max_length=4096)
 
@@ -292,6 +294,8 @@ def update_user(user_id: int, data: UserPatch, response: Response, admin: models
             users.set_password(session, user, data.password)
         if data.aside_profile is not None:
             user.aside_profile = users.clean_aside_profile(data.aside_profile)
+        if data.notify_email is not None:
+            user.notify_email = users.clean_notify_email(data.notify_email)
     except users.UserError as exc:
         session.rollback()
         raise _user_error(exc) from None
@@ -315,6 +319,8 @@ def update_me(data: MePatch, response: Response, user: models.User = Depends(cur
     try:
         if data.display_name is not None:
             user.display_name = users.clean_display_name(data.display_name)
+        if data.notify_email is not None:
+            user.notify_email = users.clean_notify_email(data.notify_email)
         if data.new_password is not None:
             if not users.is_real(user):
                 raise HTTPException(409, "잠금 해제 모드에서는 비밀번호를 바꿀 수 없어요")
