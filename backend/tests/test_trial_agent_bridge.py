@@ -346,26 +346,59 @@ def test_run_aside_completed_does_not_touch_sessions(monkeypatch):
     assert calls.control == []
 
 
-def test_run_aside_process_timeout_finds_and_stops_running_session(monkeypatch):
+def _timeout_run(monkeypatch, sessions, started=1_800_000_000.0):
+    """연결기 쪽 시간 초과(세션 id 모름). sessions: session list --json의 세션들."""
     calls = fake_aside(monkeypatch, [subprocess.TimeoutExpired(["aside.exe"], 1410)])
-    started = 1_800_000_000.0
+    monkeypatch.setattr(bridge, "_exec_runs", {})
     monkeypatch.setattr(bridge.time, "time", lambda: started)
-    calls.sessions = json.dumps({"sessions": [
-        {"id": "older", "status": "running", "trigger": {"source": "cli"}, "createdAt": _iso(started - 3600)},
-        {"id": "mine", "status": "running", "trigger": {"source": "cli"}, "createdAt": _iso(started + 2)},
-        {"id": "later", "status": "running", "trigger": {"source": "cli"}, "createdAt": _iso(started + 60)},
-        {"id": "idle", "status": "idle", "trigger": {"source": "cli"}, "createdAt": _iso(started + 1)},
-    ]})
+    calls.sessions = json.dumps({"sessions": sessions})
+    return calls
+
+
+def _session(session_id, created, status="running", source="cli"):
+    return {"id": session_id, "status": status, "trigger": {"source": source}, "createdAt": _iso(created)}
+
+
+def test_run_aside_process_timeout_stops_the_only_matching_session(monkeypatch):
+    t = 1_800_000_000.0
+    calls = _timeout_run(monkeypatch, [_session("older", t - 3600), _session("mine", t + 2),
+                                       _session("idle", t + 1, status="idle"), _session("manual", t + 3, source="app")], t)
     out = bridge.run_aside("aside.exe", "p", ("23m", 1380), "work")
     assert out["session"] == "mine" and out["stopped"] and "시간 초과(23m+30초) · 세션을 멈췄어요" in out["error"]
     assert calls.control == [["aside.exe", "session", "list", "--json", "--account", "u0:work"],
                              ["aside.exe", "session", "stop", "mine", "--account", "u0:work"]]
 
 
-def test_run_aside_process_timeout_without_running_session(monkeypatch):
-    calls = fake_aside(monkeypatch, [subprocess.TimeoutExpired(["aside.exe"], 1410)])
+def test_run_aside_process_timeout_two_candidates_does_not_stop(monkeypatch, capsys):
+    """같은 프로필에서 2분 안에 다른 줄(후기 등록 등)이 세션을 시작했을 수 있다. 어느 것인지 모르면 멈추지 않는다."""
+    t = 1_800_000_000.0
+    calls = _timeout_run(monkeypatch, [_session("mine", t + 2), _session("review", t + 60)], t)
     out = bridge.run_aside("aside.exe", "p", ("23m", 1380), "work")
-    assert out["session"] == "" and not out["stopped"] and "멈추지 못했어요" in out["error"]
+    assert out["session"] == "" and not out["stopped"]
+    assert "세션을 멈추지 못함, Aside에서 확인해 주세요(그 무렵 시작한 실행 중 세션이 2개라" in out["error"]
+    assert [argv[2] for argv in calls.control] == ["list"]  # stop 없음
+    assert "세션을 멈추지 못함" in capsys.readouterr().out  # 연결기 로그
+
+
+def test_run_aside_process_timeout_with_other_lane_running_does_not_stop(monkeypatch):
+    """그 시각에 다른 줄의 aside exec가 돌고 있었으면 세션 목록이 하나여도 멈추지 않는다."""
+    t = 1_800_000_000.0
+    calls = _timeout_run(monkeypatch, [_session("mine", t + 2)], t)
+    bridge._exec_runs[999] = [t - 300, None]  # 후기 줄이 5분 전부터 등록 중
+    out = bridge.run_aside("aside.exe", "p", ("23m", 1380), "work")
+    assert not out["stopped"] and "다른 줄의 Aside 작업도 돌고 있었어요" in out["error"]
+    assert calls.control == []
+    # 다른 줄이 이 실행 전에 끝났으면 겹치지 않는다
+    bridge._exec_runs[999] = [t - 900, t - 600]
+    calls = _timeout_run(monkeypatch, [_session("mine", t + 2)], t)
+    bridge._exec_runs[999] = [t - 900, t - 600]
+    assert bridge.run_aside("aside.exe", "p", ("23m", 1380), "work")["stopped"]
+
+
+def test_run_aside_process_timeout_without_running_session(monkeypatch):
+    calls = _timeout_run(monkeypatch, [])
+    out = bridge.run_aside("aside.exe", "p", ("23m", 1380), "work")
+    assert out["session"] == "" and not out["stopped"] and "세션을 멈추지 못함" in out["error"]
     assert [argv[2] for argv in calls.control] == ["list"]
 
 
