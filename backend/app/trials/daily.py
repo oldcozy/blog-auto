@@ -134,8 +134,12 @@ def clean_ids(raw: list[Any]) -> list[str]:
     return list(out)
 
 
-def record_seen(session: Session, owner_id: int | None, ids: list[str]) -> tuple[int, bool]:
-    """trial_seen에 기록한다(처음 보면 first_seen_at=지금, 이미 있으면 last_seen_at만). (처음 본 수, 첫 기록인지)."""
+def record_seen(session: Session, owner_id: int | None, ids: list[str],
+                new_keys: set[str] | None = None) -> tuple[int, bool]:
+    """trial_seen에 기록한다(처음 보면 first_seen_at=지금, 이미 있으면 last_seen_at만). (처음 본 수, 첫 기록인지).
+
+    new_keys를 주면 처음 본 번호를 거기에 담는다(고르기 결과의 '신규 중 고른 수' added_new).
+    """
     current = now()
     first_ever = not session.scalar(select(models.TrialSeen.id).where(models.TrialSeen.owner_id == owner_id).limit(1))
     existing: dict[str, models.TrialSeen] = {}
@@ -155,6 +159,8 @@ def record_seen(session: Session, owner_id: int | None, ids: list[str]) -> tuple
         session.add(models.TrialSeen(owner_id=owner_id, source=models.TRIAL_SOURCE_MUSINSA, source_key=key,
                                      first_seen_at=current, last_seen_at=current))
         new += 1
+        if new_keys is not None:
+            new_keys.add(key)
     session.flush()
     return new, first_ever
 
@@ -208,10 +214,14 @@ def news(session: Session, user: models.User, days: int) -> dict:
         # 본 번호(scanned_ids)를 받은 고르기가 있어야 그날 '새로 올라온 수'를 셀 수 있다(예전 연결기로 돈 날은 기록 전)
         recorded = any(isinstance(p.result, dict) and (p.result.get("seen_recorded") or isinstance(p.result.get("new"), int))
                        for p in picks)
+        # 그날 고르기들이 고른 후보 중 신규(그 고르기에서 처음 본 것). 센 고르기가 하나도 없으면(예전 고르기) None
+        added_new = [p.result["added_new"] for p in picks if isinstance(p.result, dict)
+                     and isinstance(p.result.get("added_new"), int) and not isinstance(p.result.get("added_new"), bool)]
         out.append({
             "date": day.isoformat(),
             "new": new_by_day.get(day, 0),
             "picked": sum(picked_by_pick.get(p.id, 0) for p in picks),
+            "picked_new": sum(added_new) if added_new else None,
             "scanned": max(scanned) if scanned else None,
             "baseline": day == baseline_day,
             "recorded": recorded or new_by_day.get(day, 0) > 0,

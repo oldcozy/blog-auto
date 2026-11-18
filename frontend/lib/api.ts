@@ -660,6 +660,17 @@ export const TRIAL_STATUS_LABEL: Record<TrialStatus, string> = {
 };
 
 /** 에이전트가 신청에 넣을 수 있는 상태(서버 규칙과 같게). */
+/**
+ * 고르기 결과 한 줄: '신규 N건 중 M건 골랐어요 · 전체 X건 중 Y건'. 첫 기록은 '처음 기록 · 전체 X건 중 Y건 골랐어요'.
+ * 신규 수를 세지 않은 예전 고르기는 null(예전 문구를 쓴다).
+ */
+export function pickSummaryLine(result: TrialPick["result"] | undefined): string | null {
+  if (!result || typeof result.added_new !== "number" || typeof result.added !== "number") return null;
+  const total = typeof result.scanned === "number" ? `전체 ${result.scanned}건 중 ${result.added}건` : `후보 ${result.added}건`;
+  if (result.baseline) return `처음 기록 · ${total} 골랐어요`;
+  return `신규 ${result.new ?? 0}건 중 ${result.added_new}건 골랐어요 · ${total}`;
+}
+
 export const TRIAL_APPLICABLE: TrialStatus[] = ["new", "planned", "failed"];
 
 export type Trial = {
@@ -789,6 +800,8 @@ export type TrialDailyDay = {
   new: number;
   /** 그날 만든 고르기(수동·자동)로 앱에 추가된 후보 수. */
   picked: number;
+  /** 그날 고른 후보 중 신규(그 고르기에서 처음 본 것) 수. 센 고르기가 없으면(예전 고르기) null. 예전 서버에는 없다. */
+  picked_new?: number | null;
   /** 그날 고르기들이 훑은 체험단 수 최대값(모르면 null). */
   scanned: number | null;
   /** 기록을 처음 시작한 날(새로 올라온 수로 보지 않는다). */
@@ -827,7 +840,13 @@ export type TrialPick = {
   /** manual(버튼) / daily(하루 한 번 자동). 예전 서버에는 없다. */
   trigger?: "manual" | "daily";
   message: string;
-  result: { added?: number; excluded?: number; duplicates?: number; invalid?: number; over?: number; scanned?: number; new?: number };
+  result: {
+    added?: number; excluded?: number; duplicates?: number; invalid?: number; over?: number; scanned?: number; new?: number;
+    /** 추가한 후보 중 이번 고르기에서 처음 본(신규) 수. 예전 고르기·본 번호를 안 보낸 연결기에는 없다. */
+    added_new?: number;
+    /** 이 계정의 첫 기록(모두 처음 본 것이라 신규 비교가 무의미). */
+    baseline?: boolean;
+  };
   aside_session: string;
   claimed_at: string | null;
   created_at: string;

@@ -191,14 +191,16 @@ def test_scanned_ids_count_new_once_and_baseline(client, clock):
     # 1·2·3 + 후보 10·11(목록에 빠뜨려도 본 것)
     assert done["result"]["new"] == 5 and done["result"]["seen_total"] == 5 and done["result"]["baseline"] is True
     assert done["result"]["scanned"] == 3  # scanned를 안 보내면 받은 번호 수
-    assert "처음 기록: 열려 있던 체험단 5개" in done["message"]
+    # 첫 기록은 모두 처음 본 것이라 신규 비교가 무의미하다(화면은 '처음 기록'으로 따로)
+    assert done["result"]["added"] == 2 and done["result"]["added_new"] == 2
+    assert done["message"].startswith("처음 기록(열려 있던 체험단 5건) · 전체 3건 중 2건 골랐어요")
 
     clock["at"] = kst(18, 10)
     client.post("/api/trials/picks", json={"prompt": "니트"})
     pick, token = claim(client)
     done = submit(client, pick["id"], token, [], scanned=4, scanned_ids=["2", "3", "4", "10"])
     assert done["result"]["new"] == 1 and "baseline" not in done["result"] and done["result"]["scanned"] == 4
-    assert "새로 본 체험단 1개" in done["message"]
+    assert done["result"]["added_new"] == 0 and done["message"].startswith("신규 1건 중 0건 골랐어요 · 전체 4건 중 0건")
     with SessionLocal() as session:
         rows = {r.source_key: r for r in session.scalars(select(models.TrialSeen))}
         assert set(rows) == {"1", "2", "3", "4", "10", "11"}
@@ -209,7 +211,8 @@ def test_scanned_ids_count_new_once_and_baseline(client, clock):
     client.post("/api/trials/picks", json={"prompt": "니트"})
     pick, token = claim(client)
     done = submit(client, pick["id"], token, [cand(20)])
-    assert "new" not in done["result"]
+    assert "new" not in done["result"] and "added_new" not in done["result"]
+    assert done["message"].startswith("후보 1개를 추가했어요")  # 예전 문구 그대로
     assert client.post(f"/api/trials/agent/picks/{pick['id']}/result", headers=AUTH,
                        json={"claim_token": token, "scanned_ids": ["1"] * 1001}).status_code == 422
 
@@ -260,10 +263,11 @@ def test_daily_news_counts_by_korean_date_and_separates_accounts(client, clock):
         assert [d["date"] for d in news["days"]] == ["2026-11-19", "2026-11-18", "2026-11-17"]
         d19, d18, d17 = news["days"]
         assert news["today"] == d19
-        assert d17 == {"date": "2026-11-17", "new": 5, "picked": 2, "scanned": 5, "baseline": True, "recorded": True,
+        assert d17 == {"date": "2026-11-17", "new": 5, "picked": 2, "picked_new": 2, "scanned": 5, "baseline": True, "recorded": True,
                        "pick_ids": [pick17["id"]], "status": "done", "message": d17["message"]}
         assert d18["recorded"] is True and d19["recorded"] is False
         assert d18["new"] == 2 and d18["picked"] == 1 and d18["scanned"] == 40 and d18["baseline"] is False
+        assert d18["picked_new"] == 1 and d19["picked_new"] is None  # 18일: 새로 본 4·12 중 고른 12
         assert d18["pick_ids"] == [pick18["id"], again["id"]] and d18["status"] == "done"
         assert d19["new"] == 0 and d19["picked"] == 0 and d19["scanned"] is None and d19["status"] == "queued"
         assert news["auto_pick"] is True and news["prompt_source"] == "recent" and news["daily_pick_hour"] == 9
@@ -279,6 +283,24 @@ def test_daily_news_counts_by_korean_date_and_separates_accounts(client, clock):
             session.execute(delete(models.TrialSeen).where(models.TrialSeen.owner_id == other))
             session.execute(delete(models.TrialSettings).where(models.TrialSettings.owner_id == other))
             session.commit()
+
+
+def test_pick_counts_new_among_added(client, clock):
+    """신규 N건 중 M건: 이번에 추가한 후보 중 이번 고르기에서 처음 본 것(이미 본 번호로 새로 고른 것은 신규가 아님)."""
+    client.post("/api/trials/picks", json={"prompt": "니트"})
+    pick, token = claim(client)
+    submit(client, pick["id"], token, [], scanned_ids=["1", "2", "3"])  # 기준일(고른 것 없음)
+
+    clock["at"] = kst(18, 10)
+    client.post("/api/trials/picks", json={"prompt": "니트"})
+    pick, token = claim(client)
+    # 2·3은 어제 본 것, 4·5는 오늘 처음. 후보로 3(이미 봄)·4(신규)·6(목록 번호엔 없지만 처음 봄)을 골랐다
+    done = submit(client, pick["id"], token, [cand(3), cand(4), cand(6)], scanned=4, scanned_ids=["2", "3", "4", "5"])
+    result = done["result"]
+    assert result["new"] == 3 and result["added"] == 3 and result["added_new"] == 2
+    assert done["message"].startswith("신규 3건 중 2건 골랐어요 · 전체 4건 중 3건")
+    today = client.get("/api/trials/daily?days=1").json()["today"]
+    assert today["new"] == 3 and today["picked"] == 3 and today["picked_new"] == 2
 
 
 def test_day_without_scanned_ids_is_not_recorded(client, clock):
