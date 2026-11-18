@@ -25,7 +25,7 @@
 
 ## 2. 설치
 1. 기본 도구: `winget install Git.Git GitHub.cli Python.Python.3.12 Tailscale.Tailscale Google.ChromeRemoteDesktopHost`. `gh auth login` → `gh auth setup-git`.
-2. 저장소: `git clone https://github.com/<사용자>/blog-auto C:\dev\blog-auto`(주소는 집 PC `git remote -v`와 같게). `git config user.name oldcozy`, `git config user.email young1007450@gmail.com`.
+2. 저장소: `git clone https://github.com/oldcozy/blog-auto.git C:\dev\blog-auto`. `git config user.name oldcozy`, `git config user.email young1007450@gmail.com`.
 3. **WSL2 + Docker Engine**(Docker Desktop 아님, 회사 PC와 같은 방식):
    - `wsl --install -d Ubuntu` → 재부팅은 **"업데이트 및 다시 시작"**으로(일반 다시 시작이면 가상화 기능이 안 켜진 적이 있음).
    - Ubuntu 안에서 Docker 공식 apt 저장소로 `docker-ce docker-ce-cli containerd.io docker-compose-plugin` 설치, `sudo usermod -aG docker $USER`, systemd 켜짐 확인(`/etc/wsl.conf`의 `[boot] systemd=true`).
