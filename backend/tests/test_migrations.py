@@ -721,3 +721,49 @@ def test_0028_product_info(tmp_path):
         config.attributes["connection"] = conn
         command.upgrade(config, "head")
     engine.dispose()
+
+
+def test_0030_cards_signature(tmp_path):
+    """0030: 카드 서명·만든 때·장수. 기존 모음은 빈 서명·0장, 되돌리면 칸이 지워진다."""
+    engine = create_engine(f"sqlite:///{tmp_path / 'cards.db'}")
+    config = Config(str(ALEMBIC_INI))
+    config.attributes["from_app"] = True
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.upgrade(config, "0029")
+        conn.execute(text("INSERT INTO collections (id, title, status, error, cards, caption, hashtags, card_style, created_at, updated_at) "
+                          "VALUES (1, 't', 'draft', '', '{}', '', '[]', '', '2026-11-18', '2026-11-18')"))
+        command.upgrade(config, "0030")
+        row = conn.execute(text("SELECT cards_signature, cards_rendered_at, cards_count FROM collections WHERE id = 1")).one()
+    assert tuple(row) == ("", None, 0)
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.downgrade(config, "0029")
+    assert "cards_signature" not in {c["name"] for c in inspect(engine).get_columns("collections")}
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.upgrade(config, "head")
+    engine.dispose()
+
+
+def test_0030_cards_signature(tmp_path):
+    """0030: 카드 서명·만든 때·장수. 기존 모음은 빈 서명·0장, 되돌리면 칸이 지워진다."""
+    engine = create_engine(f"sqlite:///{tmp_path / 'cards.db'}")
+    config = Config(str(ALEMBIC_INI))
+    config.attributes["from_app"] = True
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.upgrade(config, "0029")
+        conn.execute(text("INSERT INTO collections (id, title, status, error, cards, caption, hashtags, card_style, created_at, updated_at) "
+                          "VALUES (1, 't', 'draft', '', '{}', '', '[]', '', '2026-11-18', '2026-11-18')"))
+        command.upgrade(config, "0030")
+        row = conn.execute(text("SELECT cards_signature, cards_rendered_at, cards_count FROM collections WHERE id = 1")).one()
+    assert tuple(row) == ("", None, 0)
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.downgrade(config, "0029")
+    assert "cards_signature" not in {c["name"] for c in inspect(engine).get_columns("collections")}
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.upgrade(config, "head")
+    engine.dispose()

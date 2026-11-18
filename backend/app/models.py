@@ -252,6 +252,10 @@ class Collection(Base):
     caption: Mapped[str] = mapped_column(Text, default="")
     hashtags: Mapped[list[str]] = mapped_column(JSON, default=list)  # '#' 없이
     card_style: Mapped[str] = mapped_column(String(40), default="")  # 마지막으로 만든 카드 스타일
+    # 카드를 만들 때의 내용으로 만든 값(비면 아직 안 만듦). 지금 내용과 다르면 '예전 카드'. 렌더는 updated_at을 바꾸지 않는다
+    cards_signature: Mapped[str] = mapped_column(String(64), default="", server_default="")
+    cards_rendered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    cards_count: Mapped[int] = mapped_column(default=0, server_default="0")  # 만든 카드 장수
     # 회차. 만들 때 insta_brand.next_issue를 받는다. 비면 카드에 회차를 찍지 않는다
     issue: Mapped[int | None] = mapped_column(nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
