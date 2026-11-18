@@ -50,7 +50,7 @@ def test_publish_and_unpublish(client: TestClient):
     response = client.post(f"{url}/publish")
     assert response.status_code == 200, response.text
     body = response.json()
-    assert body["status"] == models.PUBLISHED and body["card_count"] == 1 and body["id"] == collection["id"]
+    assert body["status"] == models.PUBLISHED and body["cards_count"] == 1 and body["id"] == collection["id"]
 
     again = client.post(f"{url}/publish")
     assert again.status_code == 409 and again.json()["detail"] == LOCKED

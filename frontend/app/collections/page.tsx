@@ -41,7 +41,9 @@ const dateLabel = (iso: string) =>
 /** 목록 썸네일: 만든 첫 카드(표지). 아직 카드를 안 만들었으면 첫 가게 사진. */
 function CollectionThumb({ collection }: { collection: Collection }) {
   const firstPhoto = collection.items[0]?.photos.find((p) => p.id === collection.items[0]?.photo_id) ?? collection.items[0]?.photos[0];
-  const cardUrl = collection.card_style ? collectionApi.cardUrl(collection.id, 0, collection.updated_at) : "";
+  const cardUrl = collection.cards_count
+    ? collectionApi.cardUrl(collection.id, 0, collection.cards_rendered_at || collection.updated_at)
+    : "";
   const [failed, setFailed] = useState(false);
   const src = cardUrl && !failed ? cardUrl : firstPhoto?.url;
   if (!src) return <span className="collection-thumb" aria-hidden="true" />;
@@ -192,7 +194,7 @@ export default function CollectionsPage() {
                         {collection.can_edit === false && collection.owner && <span className="owner-tag">{collection.owner.display_name}</span>}
                         <span>가게 {collection.items.length}곳</span>
                         <span>{dateLabel(collection.created_at)}</span>
-                        {collection.card_style && <span>카드 있음</span>}
+                        {collection.cards_count ? <span>{collection.cards_stale && collection.status !== "published" ? "카드 다시 만들기 필요" : `카드 ${collection.cards_count}장`}</span> : null}
                       </div>
                     </div>
                     <CollectionThumb collection={collection} />
