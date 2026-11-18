@@ -85,11 +85,14 @@ export function TrialDailyPanel({ onShowCandidates, refreshKey }: Props) {
   if (active && today.pick_ids.length && !today.picked && !today.new) line = "오늘 소식을 모으는 중이에요(Aside가 고르는 중)";
   else if (hasToday) {
     const scanned = typeof today.scanned === "number" ? ` · 목록 ${today.scanned}개 훑음` : "";
+    const total = typeof today.scanned === "number" ? ` · 전체 ${today.scanned}건 중 ${today.picked}건` : "";
     line = today.baseline
       ? `오늘부터 기록 시작 · 열려 있던 ${today.new}개 · AI가 고른 ${today.picked}개`
-      : isRecorded(today)
-        ? `새로 올라온 ${today.new}개 · AI가 고른 ${today.picked}개${scanned}`
-        : `새로 올라온 수: 기록 전(다음 고르기부터 셈) · AI가 고른 ${today.picked}개${scanned}`;
+      : isRecorded(today) && typeof today.picked_new === "number"
+        ? `신규 ${today.new}건 중 ${today.picked_new}건 골랐어요${total}` // 고르기 완료 문구와 같은 형식
+        : isRecorded(today)
+          ? `새로 올라온 ${today.new}개 · AI가 고른 ${today.picked}개${scanned}`
+          : `새로 올라온 수: 기록 전(다음 고르기부터 셈) · AI가 고른 ${today.picked}개${scanned}`;
   }
   else line = "오늘 소식은 아직이에요";
 

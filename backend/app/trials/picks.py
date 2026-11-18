@@ -410,15 +410,23 @@ def ingest(session: Session, pick: models.TrialPick, candidates: list[Any]) -> d
 
 
 def summary_message(summary: dict, note: str) -> str:
+    """고르기 완료 문구. 신규 수(added_new)를 센 고르기는 '신규 N건 중 M건 골랐어요 · 전체 X건 중 Y건',
+    첫 기록(baseline)은 신규 비교가 무의미해 '처음 기록'으로 따로. 예전 고르기(added_new 없음)는 예전 문구."""
     scanned = summary.get("scanned")
-    if isinstance(scanned, int):
+    total = f"전체 {scanned}건 중 {summary['added']}건" if isinstance(scanned, int) else f"후보 {summary['added']}건"
+    counted = isinstance(summary.get("added_new"), int)
+    if counted and summary.get("baseline"):
+        parts = [f"처음 기록(열려 있던 체험단 {summary.get('new', 0)}건) · {total} 골랐어요"]
+    elif counted:
+        parts = [f"신규 {summary.get('new', 0)}건 중 {summary['added_new']}건 골랐어요 · {total}"]
+    elif isinstance(scanned, int):
         parts = [f"전체 {scanned}개 중 {summary['added']}개를 후보로 추가했어요"]
     else:
         parts = [f"후보 {summary['added']}개를 추가했어요"]
     labels = (("excluded", "이미 신청·제외 조건·관심 없음이라 뺀 것"), ("duplicates", "이미 목록에 있던 것"),
               ("invalid", "형식이 틀려 버린 것"), ("over", "최대 개수를 넘어 버린 것"))
     parts += [f"{label} {summary[key]}개" for key, label in labels if summary.get(key)]
-    if isinstance(summary.get("new"), int):
+    if isinstance(summary.get("new"), int) and not counted:
         parts.append(f"처음 기록: 열려 있던 체험단 {summary['new']}개" if summary.get("baseline")
                      else f"새로 본 체험단 {summary['new']}개")
     message = " · ".join(parts)
@@ -446,8 +454,11 @@ def submit_result(pick_id: int, data: ResultInput, session: Session = Depends(ge
         # 고른 후보도 본 것이다(목록에서 빠뜨렸어도)
         picked = [str(t) for t in session.scalars(select(models.Trial.source_key).where(models.Trial.pick_id == pick.id))]
         ids = daily.clean_ids(ids + picked)
-        new, first_ever = daily.record_seen(session, pick.owner_id, ids)
+        new_keys: set[str] = set()
+        new, first_ever = daily.record_seen(session, pick.owner_id, ids, new_keys)
         summary["new"], summary["seen_total"] = new, len(ids)
+        # 이번에 추가한 후보(이 고르기가 만든 체험단) 중 이번에 처음 본 것. 신규 판단은 new와 같은 기준(trial_seen)
+        summary["added_new"] = sum(1 for key in daily.clean_ids(picked) if key in new_keys)
         summary["seen_recorded"] = True  # 매일 소식: 이 고르기로 본 번호를 기록함(없으면 그날 '새로 올라온 수'는 기록 전)
         if first_ever:
             summary["baseline"] = True

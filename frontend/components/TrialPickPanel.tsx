@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
-import { isConflict, isPickActive, trialApi, type TrialPickState, type TrialPickStatus } from "@/lib/api";
+import { isConflict, isPickActive, pickSummaryLine, trialApi, type TrialPickState, type TrialPickStatus } from "@/lib/api";
 import { readJson, writeJson } from "@/lib/storage";
 
 import type { TrialRunner } from "./TrialTools";
@@ -175,7 +175,9 @@ export function TrialPickPanel({ onPicked, onRunner, noProfile }: Props) {
           {pick ? (
             <>
               지난 고르기 · {LABELS[pick.status]} · &ldquo;{shorten(pick.prompt, 24)}&rdquo;
-              {typeof pick.result?.added === "number" && ` · 후보 ${pick.result.added}개 추가`}
+              {pickSummaryLine(pick.result)
+                ? ` · ${pickSummaryLine(pick.result)}`
+                : typeof pick.result?.added === "number" && ` · 후보 ${pick.result.added}개 추가`}
             </>
           ) : (
             "취향 문구를 적으면 Aside가 후보만 골라 와요(신청하지 않음)."
