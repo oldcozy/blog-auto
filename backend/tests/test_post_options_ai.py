@@ -249,6 +249,26 @@ def test_fix_title_without_store_name_uses_place():
     assert fix_title("  그냥   제목 ", Memo("", "", "", "")) == "그냥 제목"
 
 
+@pytest.mark.parametrize(
+    "title, address, expected",
+    [
+        # BACKLOG B4: 한 줄 제목이 이미 '지역 + 업종 + 가게 이름'으로 시작하면 장소를 다시 붙이지 않는다
+        ("청주 카페 앙호두 다녀왔어요", "충북 청주시 상당구 1", "청주 카페 앙호두 | 다녀왔어요"),
+        # 지역이 없으면 앞에 붙인다
+        ("카페 앙호두 다녀왔어요", "충북 청주시 상당구 1", "청주 카페 앙호두 | 다녀왔어요"),
+        # 가게 이름 띄어쓰기가 달라도 같은 가게로 본다
+        ("청주 앙 호두 호두과자 맛집", "충북 청주시 상당구 1", "청주 앙 호두 | 호두과자 맛집"),
+        # 장소만 있으면 기본 문구
+        ("청주 카페 앙호두", "충북 청주시 상당구 1", "청주 카페 앙호두 | 방문 후기"),
+        # 가게 이름이 앞쪽에 없으면 예전처럼 지역 + 가게 이름을 왼쪽에
+        ("호두과자가 맛있는 집", "충북 청주시 상당구 1", "청주 앙호두 | 호두과자가 맛있는 집"),
+    ],
+)
+def test_fix_title_keeps_leading_place(title, address, expected):
+    memo = Memo("", "", "", "", store=StoreInfo(name="앙호두", address=address))
+    assert fix_title(title, memo) == expected
+
+
 def test_fix_title_ignores_spacing_in_store_name():
     memo = Memo("", "", "", "", store=StoreInfo(name="카페 공간"))
     assert fix_title("청주 카페공간 | 후기", memo) == "청주 카페공간 | 후기"

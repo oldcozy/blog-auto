@@ -1,4 +1,5 @@
 import io
+import math
 from pathlib import Path
 
 from PIL import Image, ImageOps
@@ -20,6 +21,13 @@ def process_image(data: bytes, dest: Path, max_px: int) -> tuple[int, int]:
     """
     try:
         img = Image.open(io.BytesIO(data))
+        if img.format == "JPEG":
+            # 큰 JPEG는 원래 크기로 다 풀지 않고 1/2·1/4·1/8로 줄여서 푼다(48MP 한 장에 메모리 수백 MB를 쓰지 않게).
+            # 긴 변 max_px의 두 배 이상은 남겨 화질은 그대로다. 촬영 정보(회전 방향)는 그대로 남아 아래에서 쓴다.
+            # draft는 가로·세로 각각 나눈 몫 중 작은 쪽으로 줄이므로 사진 비율에 맞춘 크기를 넘긴다.
+            ratio = max_px * 2 / max(img.size)
+            if ratio < 1:
+                img.draft("RGB", (math.ceil(img.width * ratio), math.ceil(img.height * ratio)))
         img.load()
     except Exception as exc:
         raise InvalidImage("이미지 파일을 열 수 없습니다") from exc

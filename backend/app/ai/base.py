@@ -261,6 +261,22 @@ def _squash(text: str) -> str:
     return "".join(text.split())
 
 
+LEADING_PLACE_WORDS = 5  # 한 줄 제목에서 장소로 볼 앞 단어 수(가게 이름이 이 안에서 끝나야 한다)
+
+
+def _split_leading_place(text: str, store_name: str) -> tuple[str, str]:
+    """한 줄 제목의 앞 몇 단어가 가게 이름으로 끝나면 (장소, 나머지 문구). 아니면 ("", text).
+
+    가게 이름은 단어 경계에서 끝나야 한다('공간감 좋은…'의 '공간'은 가게 이름으로 보지 않는다). 띄어쓰기는 무시한다.
+    """
+    words = text.split()
+    target = _squash(store_name)
+    for end in range(1, min(len(words), LEADING_PLACE_WORDS) + 1):
+        if _squash(" ".join(words[:end])).endswith(target):
+            return " ".join(words[:end]), " ".join(words[end:]).strip(" ,·-")
+    return "", text
+
+
 def fix_title(title: str, memo: Memo) -> str:
     """제목을 `장소 | 문구` 형식으로 맞춘다. AI가 형식을 어겨도 저장되는 제목은 늘 이 형식이다.
 
@@ -275,6 +291,14 @@ def fix_title(title: str, memo: Memo) -> str:
     name = store_name or memo.place.strip()
     if not name and not left:
         return text[:TITLE_MAX]
+    if not left and store_name:
+        # 구분자 없이 '청주 카페 앙호두 다녀왔어요'처럼 앞 몇 단어가 이미 장소면 그 단어들을 왼쪽으로 쓴다(장소가 두 번 붙지 않게)
+        left, right = _split_leading_place(right, store_name)
+        if left:
+            region = title_region(memo.store.address)
+            if region and _squash(region) not in _squash(left):
+                left = f"{region} {left}"
+            return f"{left} | {right or TITLE_FALLBACK_PHRASE}"[:TITLE_MAX].rstrip()
     if name and _squash(name) not in _squash(left):
         if left:
             # 사용자가 적은 장소는 길고 자유로운 글이라 이미 쓴 왼쪽에는 붙이지 않는다. 가게 이름만 붙인다.
