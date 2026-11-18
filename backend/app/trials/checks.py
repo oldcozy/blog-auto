@@ -13,7 +13,9 @@ applied일 때만 상태를 바꾼다(사용자가 이미 바꾼 상태는 그�
 하루 한 번 자동: 연결기가 확인 작업을 받으러 올 때(claim) 계정마다 조건을 보고 daily 작업을 만든다(ensure_daily).
 
 읽는 방식(mode, 2026-11-17 사용자 결정): 기본 incremental은 신청함 중 발표일이 지났거나(오늘 포함) 모르는 것만 대상으로 넘기고,
-Aside는 당첨·종료 탭만 위에서부터 읽다가 앱이 이미 아는 카드(known)를 연달아 3장 만나면 멈춘다(신청 탭은 읽지 않음).
+Aside는 당첨·종료 탭만 위에서부터 읽는다(신청 탭은 읽지 않음). 종료 탭은 발표일 순서가 아니라서 발표일을 아는 대상을
+다 찾을 때까지(상한 안) 읽고, 다 찾은 뒤에만 앱이 이미 아는 카드(known)를 연달아 3장 만나면 멈춘다(2026-11-19 check-7 수정).
+그래도 신청함에 남은 발표일 아는 대상은 결과 메시지에 '못 찾음 N개(#…)'로 남기고 다음 확인에서 다시 찾는다.
 대상이 없으면 작업을 만들지 않는다. full은 예전처럼 세 탭을 끝까지 읽어 앱 밖 신청까지 가져온다(개수가 어긋날 때).
 mode·대상 번호는 작업 result에 남긴다(DB 칸을 늘리지 않음).
 """
@@ -56,6 +58,7 @@ MODES = ("incremental", "full")
 LOGIN_TRIGGER = "login"
 LOGIN_MODE = "login"
 MAX_KNOWN = 60  # incremental: Aside에게 넘기는 '이미 반영된 것'(최근 것부터) 수
+MISSING_SHOWN = 10  # incremental 결과 메시지에 번호로 보여 줄 '못 찾음' 대상 수
 AFTER_STATUSES = (models.TRIAL_SELECTED, models.TRIAL_NOT_SELECTED, models.TRIAL_RECEIVED, models.TRIAL_POSTED)
 
 
@@ -563,6 +566,10 @@ def summary_message(summary: dict, found: int, note: str) -> str:
     if summary.get("mode") == "incremental":
         parts = [f"발표 완료 {summary.get('targets', 0)}개 확인", f"당첨 {summary['to_selected']}",
                  f"미당첨 {summary['to_not_selected']}", f"발표 대기 {summary.get('still_pending', 0)}"]
+        missing = summary.get("missing_ids") or []
+        if missing:
+            shown = ", ".join(f"#{i}" for i in missing[:MISSING_SHOWN]) + (" 등" if len(missing) > MISSING_SHOWN else "")
+            parts.append(f"못 찾음 {len(missing)}개({shown}, 다음 확인에서 다시 찾아요)")
         labels = (("unknown", "확인 못 함"), ("unmatched", "못 맞춘 줄"), ("invalid", "형식이 틀린 줄"))
     else:
         parts = [f"응모 내역 {found}줄 확인", f"당첨 {summary['selected']}", f"미당첨 {summary['not_selected']}"]
@@ -599,8 +606,12 @@ def submit_result(check_id: int, data: ResultInput, session: Session = Depends(g
     summary["mode"] = mode
     if mode == "incremental":
         summary["targets"] = len(target_ids)
-        summary["still_pending"] = session.scalar(select(func.count()).select_from(models.Trial).where(
-            models.Trial.id.in_(target_ids or [-1]), models.Trial.status == models.TRIAL_APPLIED)) or 0
+        # 그대로 신청함인 대상: 발표일을 아는 것은 '못 찾음'(읽은 범위에 없었음, 다음 확인에서 다시 찾음), 모르는 것은 '발표 대기'
+        left = session.execute(select(models.Trial.id, models.Trial.announce_at).where(
+            models.Trial.id.in_(target_ids or [-1]), models.Trial.status == models.TRIAL_APPLIED,
+        ).order_by(models.Trial.id.desc())).all()
+        summary["missing_ids"] = [row.id for row in left if row.announce_at is not None]
+        summary["still_pending"] = len(left) - len(summary["missing_ids"])
     summary["musinsa_counts"] = {name: int(value) for name, value in (data.tab_counts or {}).items()
                                  if name in TAB_NAMES and isinstance(value, int) and 0 <= value < 100000}
     summary["app_counts"] = app_counts(session, check.owner_id)

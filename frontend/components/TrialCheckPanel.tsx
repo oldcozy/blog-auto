@@ -37,12 +37,32 @@ type Props = {
   compact?: boolean;
 };
 
-/** "무신사 134/앱 134 일치". 숫자가 없으면 "". */
+const TAB_NAMES = ["전체", "신청", "당첨", "종료"] as const;
+
+/**
+ * "무신사 134/앱 134 일치". 전체가 같아도 탭별(신청·당첨·종료) 숫자가 다르면 그 탭을 붙여 "다름"
+ * (예: "무신사 206/앱 206 · 신청 133/135 · 종료 73/71 다름"). 숫자가 없으면 "".
+ */
 function countLine(check: TrialCheck): string {
-  const musinsa = check.result?.musinsa_counts?.["전체"];
-  const app = check.result?.app_counts?.["전체"];
-  if (typeof musinsa !== "number" || typeof app !== "number") return "";
-  return `무신사 ${musinsa}/앱 ${app} ${musinsa === app ? "일치" : "다름"}`;
+  const musinsa = check.result?.musinsa_counts ?? {};
+  const app = check.result?.app_counts ?? {};
+  const total = musinsa["전체"];
+  const appTotal = app["전체"];
+  if (typeof total !== "number" || typeof appTotal !== "number") return "";
+  const diffs = TAB_NAMES.slice(1)
+    .filter((name) => typeof musinsa[name] === "number" && musinsa[name] !== (app[name] ?? 0))
+    .map((name) => ` · ${name} ${musinsa[name]}/${app[name] ?? 0}`);
+  const same = total === appTotal && diffs.length === 0;
+  return `무신사 ${total}/앱 ${appTotal}${diffs.join("")} ${same ? "일치" : "다름"}`;
+}
+
+/** 개수가 다를 때 안내: 못 찾은 대상 번호와 [전체 다시 맞추기]. */
+function mismatchNote(check: TrialCheck): string {
+  const missing = check.result?.missing_ids ?? [];
+  const ids = missing.length
+    ? ` 이번에 못 찾은 신청 ${missing.length}개(${missing.slice(0, 10).map((id) => `#${id}`).join(", ")}${missing.length > 10 ? " 등" : ""})는 다음 확인에서 다시 찾아요.`
+    : "";
+  return `무신사와 앱의 개수가 달라요.${ids} [전체 다시 맞추기]로 맞출 수 있어요(세 탭을 끝까지 읽어 오래 걸려요).`;
 }
 
 /**
@@ -167,6 +187,7 @@ export function TrialCheckPanel({ noProfile, autoCheck, onChanged, compact = fal
         {check?.status === "failed" && check.message && (
           <p className={`${styles.checkRowNote} warn-text`}>{check.message}</p>
         )}
+        {mismatch && !active && !profileMissing && check && <p className={styles.checkRowNote}>{mismatchNote(check)}</p>}
         {error && <p className={`${styles.checkRowNote} warn-text`}>{error}</p>}
       </div>
     );
@@ -213,6 +234,14 @@ export function TrialCheckPanel({ noProfile, autoCheck, onChanged, compact = fal
           {!check && <p>아직 확인한 적이 없어요.</p>}
           {check?.message && (
             <p className={check.status === "failed" ? "warn-text" : undefined}>{check.message}</p>
+          )}
+          {check && !active && check.status === "done" && countLine(check).endsWith("다름") && (
+            <p>
+              {mismatchNote(check)}{" "}
+              <button type="button" className="btn small" disabled={busy || !state} onClick={() => void start("full")}>
+                전체 다시 맞추기
+              </button>
+            </p>
           )}
           {autoCheck === false ? (
             <p>하루 한 번 자동 확인이 꺼져 있어요. 체험단 설정에서 켤 수 있어요.</p>

@@ -763,7 +763,13 @@ export type TrialCheck = {
   not_selected?: number;
   unmatched?: number;
   /** 결과 요약. musinsa_counts(무신사 응모 내역 탭 숫자)·app_counts(앱에서 같은 묶음으로 센 수), "전체" 등. */
-  result?: { mode?: "incremental" | "full"; musinsa_counts?: Record<string, number>; app_counts?: Record<string, number> };
+  result?: {
+    mode?: "incremental" | "full";
+    musinsa_counts?: Record<string, number>;
+    app_counts?: Record<string, number>;
+    /** incremental: 발표일이 지났는데 당첨·종료 탭에서 못 찾은 대상 번호(다음 확인에서 다시 찾음). */
+    missing_ids?: number[];
+  };
   created_at: string;
   started_at: string | null;
   finished_at: string | null;
