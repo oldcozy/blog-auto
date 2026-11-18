@@ -242,6 +242,10 @@ def test_admin_users_api(accounts):
     assert b.get("/api/session").json()["user"]["has_aside_profile"] is True
     assert a.patch(f"/api/users/{bob_id}", json={"aside_profile": ""}).json()["aside_profile"] == ""
     assert a.patch("/api/users/999999", json={"display_name": "x"}).status_code == 404
+    # 관리 화면에서 자기 비밀번호를 새로 정해도 이 기기는 로그인 유지(BACKLOG M1)
+    assert a.patch(f"/api/users/{alice_id}", json={"password": "alice-new-pass-2"}).status_code == 200
+    assert a.get("/api/session").json()["user"]["username"] == "alice"
+    assert a.get("/api/users").status_code == 200
 
 
 # ---------------------------------------------------------------- 글·사진·카드뉴스
@@ -298,9 +302,11 @@ def test_collections_only_take_own_posts_and_others_read_only(accounts):
     collection = created.json()
     assert collection["owner"]["id"] == alice_id and collection["can_edit"] is True
     assert b.get("/api/collections").json() == []
+    # 다른 테스트가 남긴 기본 사용자(_local)의 모음이 같은 테스트 DB에 있을 수 있어 이 테스트가 만든 것만 본다(BACKLOG M2)
     others = b.get("/api/collections?scope=others").json()
-    assert [c["id"] for c in others] == [collection["id"]] and others[0]["can_edit"] is False
-    assert [c["id"] for c in b.get("/api/collections?scope=all").json()] == [collection["id"]]
+    assert collection["id"] in [c["id"] for c in others]
+    assert all(c["can_edit"] is False and c["owner"]["id"] != bob_post["owner"]["id"] for c in others)
+    assert collection["id"] in [c["id"] for c in b.get("/api/collections?scope=all").json()]
     assert b.get(f"/api/collections/{collection['id']}").json()["can_edit"] is False
     for method, path in (("patch", ""), ("post", "/regenerate"), ("post", "/cancel"), ("post", "/publish"),
                          ("post", "/render"), ("delete", "")):

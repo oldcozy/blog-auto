@@ -66,7 +66,10 @@ function UserCard({ user, isMe, onSaved }: { user: AdminUser; isMe: boolean; onS
   async function resetPassword(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (password.length < PASSWORD_MIN) return setMessage({ text: "새 비밀번호를 적어 주세요.", error: true });
-    if (await save({ password }, "비밀번호를 새로 정했어요. 그 사람에게 알려 주고, 로그인한 뒤 계정 화면에서 바꾸게 하세요.")) setPassword("");
+    const done = isMe
+      ? "비밀번호를 바꿨어요. 이 기기는 로그인이 그대로이고, 다른 기기는 다시 로그인해야 해요."
+      : "비밀번호를 새로 정했어요. 그 사람에게 알려 주고, 로그인한 뒤 계정 화면에서 바꾸게 하세요.";
+    if (await save({ password }, done)) setPassword("");
   }
 
   async function toggleDisabled() {

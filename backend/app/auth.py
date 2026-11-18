@@ -276,7 +276,7 @@ def create_user(data: UserCreate, _: models.User = Depends(admin_user),
 
 
 @router.patch("/users/{user_id}")
-def update_user(user_id: int, data: UserPatch, admin: models.User = Depends(admin_user),
+def update_user(user_id: int, data: UserPatch, response: Response, admin: models.User = Depends(admin_user),
                 session: Session = Depends(get_session)) -> dict:
     user = session.get(models.User, user_id)
     if not users.is_real(user):
@@ -300,6 +300,9 @@ def update_user(user_id: int, data: UserPatch, admin: models.User = Depends(admi
     if data.is_admin is not None:
         user.is_admin = data.is_admin
     session.commit()
+    if user.id == admin.id and data.password is not None:
+        # 관리 화면에서 자기 비밀번호를 새로 정해도 이 기기는 로그인 유지(서명이 비밀번호 해시를 따르므로 쿠키를 다시 준다)
+        set_cookie(response, user)
     logger.info("계정 고침", extra={"stage": "auth"})
     return users.admin_view(user)
 

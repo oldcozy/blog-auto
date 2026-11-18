@@ -30,8 +30,10 @@ services:
         condition: service_healthy
     volumes:
       - uploads:/data/uploads
+    # 이 PC 안에서만 연다(같은 와이파이의 다른 기기에서 /docs·API가 보이지 않게, BACKLOG M3).
+    # Windows의 연결기(127.0.0.1:8000)와 tailscale serve(localhost:3000)는 그대로 된다
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
       interval: 10s
@@ -42,6 +44,8 @@ services:
   worker:
     build: ./backend
     restart: unless-stopped
+    # 1번 프로세스가 종료 신호를 받게(없으면 재시작마다 10초 기다렸다 강제 종료, BACKLOG M7)
+    init: true
     command: ["python", "-m", "app.worker"]
     env_file: .env
     environment:
@@ -62,7 +66,7 @@ services:
     depends_on:
       - backend
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
 
 volumes:
   pgdata:

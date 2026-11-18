@@ -1,6 +1,6 @@
 # blog-auto (앱 이름: 써봄)
 
-화면에 보이는 앱 이름은 **써봄**(2026-11-17 사용자 결정: 체험단으로 써 보고, 블로그 후기를 쓰고, 카드뉴스로 올린다). 저장소·폴더·Docker 프로젝트 이름은 `blog-auto` 그대로(볼륨 이름이 폴더 이름을 따름). 사진과 메모를 올리면 AI가 블로그 초안을 작성하고, 사용자가 미리보기에서 수정·승인한 뒤 네이버 블로그에 올리는 개인용 서비스. 사용자는 2명(사용자 본인과 한 명, 2026-11-16 결정)이고 계정마다 로그인한다.
+화면에 보이는 앱 이름은 **써봄**(2026-11-17 사용자 결정: 체험단으로 써 보고, 블로그 후기를 쓰고, 카드뉴스로 올린다). 저장소·폴더·Docker 프로젝트 이름은 `blog-auto` 그대로(볼륨 이름은 `docker-compose.yml`의 `name: blog-auto`를 따른다). 사진과 메모를 올리면 AI가 블로그 초안을 작성하고, 사용자가 미리보기에서 수정·승인한 뒤 네이버 블로그에 올리는 개인용 서비스. 사용자는 2명(사용자 본인과 한 명, 2026-11-16 결정)이고 계정마다 로그인한다.
 
 기획 배경, 결정 이유, 검토하고 버린 선택지, 다음 작업 후보, 사용자에게 받아야 할 것은 `docs/HANDOFF.md`에 있다. 다음 작업을 정하기 전에 읽는다. **가장 최근 기록은 맨 아래 "인계 기록 10"(2026-11-18 오전 회사 PC: 점검 목록 체계 `docs/BACKLOG.md`·`docs/audit/`, 서버 노트북 계획 INFRA 0절·로그인 유지 14절, 후기 상품 정보 먼저 읽기).**
 서버 인프라(도메인, 서브도메인, Caddy, Tailscale, 모니터링, 백업) 설계는 `docs/INFRA.md`.
@@ -19,8 +19,8 @@
 - **작업 큐**: 별도 큐 서버 없이 `posts.status`를 대기열로 쓴다. 워커는 1개만 실행한다.
 - **계정**(2026-11-16 사용자 결정, `docs/tasks/accounts.md`): 계정별 아이디·비밀번호 로그인. 첫 계정은 관리자(서버 명령으로 만듦)이고 관리자가 다른 계정을 만든다. 인터넷 공개 없음(Tailscale).
   - 블로그 글·카드뉴스는 계정별이고 "내 것 / 다른 사람 것"으로 나눠 보며, 다른 사람 것은 보기만 한다(사진 보기·저장, 복사는 허용). 카드뉴스에는 자기 글만 넣는다.
-  - 체험단(후보·신청 기록·취향 문구·신청 설정·옵션 고르는 기준·중복 방지·작업), 문체 샘플, 참고 블로그, 인스타 브랜드 설정은 계정별이고 다른 사람 것은 보이지 않는다.
-  - 블로그 초안은 두 계정 모두 같은 Codex(회사 계정)로 쓴다. 체험단 신청은 같은 PC의 Aside에서 **계정마다 다른 브라우저 프로필**(`users.aside_profile`)로 하고, 연결기는 작업 주인의 프로필로만 실행한다. 프로필이 없는 계정의 작업은 실행하지 않는다(다른 사람 무신사 계정으로 신청되는 사고 방지). Aside의 AI 구독은 공유해도 된다.
+  - 체험단(후보·신청 기록·취향 문구·신청 설정·옵션 고르는 기준·중복 방지·작업), 상품 후기(후기·가져오기·후기 설정), 문체 샘플, 참고 블로그, 인스타 브랜드 설정은 계정별이고 다른 사람 것은 보이지 않는다.
+  - 블로그 초안은 두 계정 모두 같은 Codex(회사 계정)로 쓴다. 체험단 신청과 쿠팡 후기 등록·가져오기는 같은 PC의 Aside에서 **계정마다 다른 브라우저 프로필**(`users.aside_profile`)로 하고, 연결기는 작업 주인의 프로필로만 실행한다. 프로필이 없는 계정의 작업은 실행하지 않는다(다른 사람 무신사 계정으로 신청되는 사고 방지). Aside의 AI 구독은 공유해도 된다.
   - 예전 `APP_PASSWORD` 단일 비밀번호 로그인은 없앴다. 지금은 "계정이 없을 때도 잠가 둔다"는 표시로만 쓴다. 계정도 `APP_PASSWORD`도 없으면 잠금 해제(개발·테스트용 기본 사용자 `_local`).
 
 ## 구조
@@ -28,17 +28,17 @@
 - `backend/app/main.py` — FastAPI 앱. `/health`(가동 감시용).
 - `backend/app/auth.py` — 계정 로그인(서명 쿠키: 사용자 id + 비밀번호 해시로 만든 서명, 비밀번호를 바꾸면 기존 세션 무효), 아이디별·전체 로그인 실패 제한, 현재 사용자 의존성(`current_user`), 계정 관리 API(`/api/users`, `/api/me`). 프런트 요청 가로채기는 `frontend/proxy.ts`.
 - `backend/app/users.py` — 비밀번호 해시(scrypt), 아이디 규칙, 첫 관리자 만들 때 기존 데이터 옮기기(`adopt`), 관리 명령 `python -m app.users create|list|set-password|set-aside-profile`.
-- `backend/app/routes.py` — `/api/*`. 업로드, 목록(`?scope=mine|others`, 응답에 `owner`·`can_edit`), 수정, 승인, 삭제, 사진 내려주기. 남의 글·카드뉴스를 바꾸려 하면 403.
+- `backend/app/routes.py` — `/api/*`. 업로드, 목록(`?scope=all|mine|others`, 화면 기본은 '전체', 응답에 `owner`·`can_edit`), 수정, 승인, 삭제, 사진 내려주기. 남의 글·카드뉴스를 바꾸려 하면 403.
 - `backend/app/images.py` — 사진 전처리(회전 보정, 리사이즈, HEIC 변환, EXIF/GPS 제거), 얼굴 모자이크(OpenCV YuNet, 없으면 Haar. 원본은 두고 `<이름>.blur.jpg`를 따로 만들며 `display_path(photo)`가 앱 전체에서 쓸 사진 경로를 고른다).
 - `backend/app/cards.py` — 인스타 카드뉴스 렌더러(1080×1350, 스타일 5종, 기본 `magazine`). 모음 API는 `routes.py`의 `/api/collections`, 브랜드 설정은 `insta_brand.py`.
-- `backend/app/cover.py` — 사진 1~4장과 한글 문구로 900×900 대표 이미지 생성.
 - `backend/app/worker.py` — 대기 글을 꺼내 초안을 만든다. 백엔드와 같은 이미지를 명령만 바꿔 쓴다.
 - `backend/app/ai/` — 제공자와 지시문(`base.py`의 `build_prompt`). 문체 샘플(`style_samples` 테이블, 최대 5편, 편당 앞 2000자)이 있으면 기본 말투 규칙 대신 샘플 말투를 따르게 한다.
 - `backend/app/worker_state.py` — 워커가 10초마다 남기는 상태(`worker_state` 테이블). `/api/status`의 `worker`(30초 넘게 신호가 없으면 꺼짐으로 표시).
-- `backend/app/cover.py` — 대표 이미지. 꾸밈 스타일 15종(`STYLES`: 새 6·기본 띠 4·예전 5, `docs/tasks/cover-styles.md`), 다시 만들 때 직전과 다른 스타일. 글 사진 외에 기기 사진을 섞어 만들 수 있다(`/cover/with-photos`, 저장 안 함). 글꼴(OFL 5종)은 Dockerfile이 google/fonts 커밋 고정 주소에서 받는다. 제목은 가게 이름(사용자 결정, AI 문구 제안은 하지 않음).
+- `backend/app/cover.py` — 사진 1~4장과 한글 문구로 900×900 대표 이미지. 꾸밈 스타일 15종(`STYLES`: 새 6·기본 띠 4·예전 5, `docs/tasks/cover-styles.md`), 다시 만들 때 직전과 다른 스타일. 글 사진 외에 기기 사진을 섞어 만들 수 있다(`/cover/with-photos`, 저장 안 함). 글꼴(OFL 5종)은 Dockerfile이 google/fonts 커밋 고정 주소에서 받는다. 제목은 가게 이름(사용자 결정, AI 문구 제안은 하지 않음).
 - 글 버전 기록(`post_versions`, 글당 20개)과 덮어쓰기 방지(`base_updated_at`이 다르면 409)는 `routes.py`.
 - `backend/app/trials/` — 체험단: AI 고르기(`picks.py`, Aside가 취향 문구로 후보만 고름), Aside 실제 신청 큐(`executions.py`), 선정 결과 확인(`checks.py`, Aside가 무신사 응모 내역을 읽기만 해서 당첨/미당첨 반영, 하루 한 번 자동). 발표일·받은 날·후기 마감(받은 날+10일)·글 연결은 `docs/tasks/trials-after.md`. 문서 `docs/tasks/trials-agent.md`.
-- `scripts/trial_agent.py` — Windows PC에서 실행하는 체험단 연결기(`serve`). 앱의 고르기 작업과 신청 작업을 받아 작업 주인의 Aside 프로필로 `aside exec --profile <id>`를 실행한다(프로필 없으면 실행하지 않고 실패 보고).
+- `scripts/trial_agent.py` — Windows PC에서 실행하는 연결기(`serve`, 작업 스케줄러 자동 실행). 체험단 줄(신청·고르기·결과 확인)과 후기 줄(`scripts/review_jobs.py`: 쿠팡 등록·가져오기·상품 페이지 읽기)이 동시에 돈다(`--lane all|trials|reviews`, `docs/tasks/aside-lanes.md`). 작업 주인의 Aside 프로필로 `aside exec --profile <id>`를 실행한다(프로필 없으면 실행하지 않고 실패 보고).
+- 상품 후기: `backend/app/reviews.py`(API·첨삭 큐), `backend/app/ai/reviews.py`(첨삭 지시문: 상품 정보 → 사용자 입력 → 다른 구매자 리뷰), `backend/app/review_agent.py`(연결기용 API, 하루 한 번 자동 가져오기), 화면 `frontend/app/reviews/`. 계약 `docs/tasks/product-reviews.md`·`review-daily-sync.md`.
 - 체험단 예비 기능 기록: docs/tasks/trials-removed.md
 - `frontend/app/style/` — 문체 샘플 관리 화면(`/style`).
 - `frontend/lib/clipboard.ts` — 복사. 본문은 HTML(소제목 굵게, 인라인 스타일)과 일반 글자를 함께 복사한다.
@@ -53,13 +53,15 @@
 Docker(집 개발 PC, 서버):
 
 ```
-copy .env.example .env
+copy .env.example .env                                  # SESSION_SECRET 등을 채운다
 docker compose up --build
+docker compose exec -it backend python -m app.users create --username <아이디> --display-name <이름> --admin   # 첫 관리자, 비밀번호는 입력(없으면 잠금 해제 모드로 뜸)
 docker compose exec worker codex login --device-auth   # 최초 1회
 ```
 
 - 프런트 http://localhost:3000 · 백엔드 http://localhost:8000
-- 서버: `docker compose -f docker-compose.yml up -d --build` (override 제외)
+- 프런트·백엔드 포트는 이 PC 안(`127.0.0.1`)에서만 열린다(같은 와이파이의 다른 기기에서는 안 보임). 휴대폰은 Tailscale로.
+- 서버 배포 방법은 `docs/INFRA.md` 0절·10절(서버용 덮어쓰기 파일은 아직 없음, BACKLOG '서버 이전 준비 묶음').
 
 Docker 없이(회사 PC). DB는 SQLite(`backend/data/`)를 쓴다:
 
@@ -95,7 +97,7 @@ cd ..\frontend && npm install && npm run dev                  # 터미널 3
    - 글 분량을 메모 양과 사진 수로 정하고 반복·사진 묘사·해설 문장을 금지, 참고 뼈대를 사진 수에 맞게 압축(앙호두 사례: 1747자 → 목표 600~950자). **실제 Codex로 전후 비교는 아직.**
    - 문체 샘플, 메모 고쳐서 다시 쓰기 화면 — 완료(fake 제공자로 브라우저 확인). 실제 샘플로 Codex 결과 말투는 아직 확인 안 함.
    - 업로드 화면 사진 순서 바꾸기, 빼기, 사진별 메모(지시문 반영) — 완료. Alembic 도입, Postgres에서 기존 DB stamp 후 마이그레이션 확인.
-   - 접속 보호(`APP_PASSWORD`) — 완료. Docker에서 미로그인 401/로그인 화면 이동, 로그인 후 접근 확인.
+   - 접속 보호 — 완료. 지금은 계정 로그인(2026-11-16, `APP_PASSWORD`는 '계정이 없어도 잠금' 표시로만 남음).
    - 컨셉(꾸미기): 네이버 감성(기본), 담백하게, 맛집 리뷰형, 참고 블로그(`ref:<id>`, 여러 개 `ref:a,b,…`는 글마다 무작위 하나. `ref:auto`는 예전 글용) — 완료. 업로드 때 기타 요청(`extra_request`)과 사진별 얼굴 가리기도 받는다(2026-11-15). 가게 정보(찾아가는 길, 주차 포함)와 별점은 사용자가 적은 값만 쓴다. 실제 Codex로 리뷰형 초안 확인.
    - 수정 요청(전체/부분 다시 쓰기)과 되돌리기 — 완료(가짜 제공자 테스트). 실제 Codex로는 아직 안 돌려 봄.
    - 참고 블로그 등록(`/style` 아래, 구성 뼈대만 저장) — 완료. 컨테이너에서 실제 글 읽기 확인.
@@ -112,7 +114,7 @@ cd ..\frontend && npm install && npm run dev                  # 터미널 3
 - Codex 로그인 만료·한도 초과 오류 문구 분류(`codex.py`의 `classify_failure`)는 실제 출력으로 확인 못 함. 실제로 겪으면 로그로 확인.
 - 휴대폰에서 복사 → 네이버 블로그 앱 붙여넣기 확인. 서식이 깨지면 앱용으로 글자만 복사를 기본으로 하는 등 휴대폰 흐름을 다듬는다.
 - 본인 글 샘플을 받아 지시문에 반영(AI 글 느낌 줄이기).
-- 스키마 변경은 Alembic(`backend/alembic/`)으로 한다. `models.py`를 고친 뒤 `cd backend && .venv\Scripts\alembic revision --autogenerate -m "영문_요약"`으로 리비전을 만들고 내용을 검토한다(개발용 override가 `backend/alembic`도 연결하므로 리비전 파일을 호스트에서 만들면 컨테이너 재시작만으로 반영된다). 적용은 백엔드/워커 시작 시 `init_db()`가 자동으로 한다(`alembic upgrade head`, 동시 실행 잠금 포함). `alembic.ini`는 ASCII로만 쓴다(Windows에서 cp949로 읽힘).
+- 스키마 변경은 Alembic(`backend/alembic/`)으로 한다. `models.py`를 고친 뒤 `cd backend && .venv\Scripts\alembic revision --autogenerate --rev-id 00NN -m "영문_요약"`(번호는 메인이 정한 다음 번호, 파일 이름은 `YYYYMMDD_00NN_요약.py`)으로 리비전을 만들고 내용을 검토한다(개발용 override가 `backend/alembic`도 연결하므로 리비전 파일을 호스트에서 만들면 컨테이너 재시작만으로 반영된다). 적용은 백엔드/워커 시작 시 `init_db()`가 자동으로 한다(`alembic upgrade head`, 동시 실행 잠금 포함). `alembic.ini`는 ASCII로만 쓴다(Windows에서 cp949로 읽힘).
 
 ## 작업 환경
 
