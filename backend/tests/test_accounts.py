@@ -257,13 +257,15 @@ def test_posts_are_split_and_others_are_read_only(accounts):
     assert [p["id"] for p in a.get("/api/posts").json()] == [post["id"]]
     assert b.get("/api/posts").json() == []
     assert b.get("/api/posts?scope=mine").json() == []
-    others = b.get("/api/posts?scope=others").json()
-    assert [p["id"] for p in others] == [post["id"]]
-    assert others[0]["can_edit"] is False and others[0]["owner"]["display_name"] == "앨리스"
+    # 다른 테스트가 남긴 기본 사용자(_local)의 글이 같은 테스트 DB에 있을 수 있어 이 테스트가 만든 글만 본다(BACKLOG M2)
+    others = {p["id"]: p for p in b.get("/api/posts?scope=others").json()}
+    assert post["id"] in others and all(p["can_edit"] is False for p in others.values())
+    assert others[post["id"]]["owner"]["display_name"] == "앨리스"
     # 전체: 내 글과 다른 사람 글을 함께(남의 글은 can_edit False)
     mine_b = _post(b)
     all_b = {p["id"]: p["can_edit"] for p in b.get("/api/posts?scope=all").json()}
-    assert all_b == {post["id"]: False, mine_b["id"]: True}
+    assert all_b[post["id"]] is False and all_b[mine_b["id"]] is True
+    assert [i for i, can_edit in all_b.items() if can_edit] == [mine_b["id"]]
     assert b.get("/api/posts?scope=everyone").status_code == 422
     assert b.delete(f"/api/posts/{mine_b['id']}").status_code == 204
     seen = b.get(f"/api/posts/{post['id']}").json()
@@ -288,7 +290,8 @@ def test_posts_are_split_and_others_are_read_only(accounts):
         assert response.status_code == 403, (path, response.status_code)
     assert a.get(f"/api/posts/{pid}").json()["title"] == "제목"
     assert a.post(f"/api/posts/{pid}/approve").status_code == 200
-    assert a.get("/api/posts?scope=others").json() == []
+    # bob 글은 지웠으니 앨리스가 보는 '다른 사람 것'에 bob 글이 없다(기본 사용자 글은 다른 테스트가 남겼을 수 있음)
+    assert mine_b["id"] not in [p["id"] for p in a.get("/api/posts?scope=others").json()]
 
 
 def test_collections_only_take_own_posts_and_others_read_only(accounts):
