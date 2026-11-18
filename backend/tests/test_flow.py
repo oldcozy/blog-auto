@@ -43,6 +43,62 @@ def test_process_image_strips_gps_resizes_and_rotates(tmp_path: Path):
     assert len(saved.getexif()) == 0  # GPS를 포함한 촬영 정보 없음
 
 
+def _gradient_jpeg(size, *, orientation: int | None = None, gps: bool = False) -> bytes:
+    """색이 고르게 변하는 큰 JPEG(줄여서 풀었을 때와 다 풀었을 때 결과를 비교하려고)."""
+    small = Image.linear_gradient("L").resize((size[0] // 8, size[1] // 8))
+    img = Image.merge("RGB", (small, small.transpose(Image.Transpose.FLIP_LEFT_RIGHT), small.rotate(180))).resize(size)
+    exif = Image.Exif()
+    if orientation:
+        exif[0x0112] = orientation
+    if gps:
+        exif[0x8825] = {1: "N", 2: (37.0, 30.0, 0.0), 3: "E", 4: (127.0, 0.0, 0.0)}
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", quality=90, exif=exif)
+    return buf.getvalue()
+
+
+def test_process_image_decodes_large_jpeg_reduced(tmp_path: Path, monkeypatch):
+    """BACKLOG B5: 큰 JPEG는 원래 크기로 다 풀지 않고 줄여서 푼다(48MP 장당 메모리 +391MB → 줄임).
+    회전 보정·촬영 정보 제거·결과 크기는 그대로다."""
+    from app import images
+
+    source = _gradient_jpeg((8000, 6000), orientation=6, gps=True)
+    decoded: list[tuple[int, int]] = []
+    original_transpose = images.ImageOps.exif_transpose
+
+    def spy(img, *args, **kwargs):
+        decoded.append(img.size)
+        return original_transpose(img, *args, **kwargs)
+
+    monkeypatch.setattr(images.ImageOps, "exif_transpose", spy)
+    dest = tmp_path / "out.jpg"
+    assert process_image(source, dest, max_px=1600) == (1200, 1600)
+    # 풀린 크기가 원본(8000×6000)보다 작고, 줄일 크기(1600)의 두 배보다는 크다(화질 유지)
+    assert decoded and decoded[0][0] < 8000 and min(decoded[0]) >= 1600 * 2 * 3 // 4
+    saved = Image.open(dest)
+    assert saved.size == (1200, 1600) and len(saved.getexif()) == 0
+
+    # 다 풀어서 만든 결과와 거의 같다
+    monkeypatch.setattr(images.Image.Image, "draft", lambda self, mode, size: None)
+    full = tmp_path / "full.jpg"
+    process_image(source, full, max_px=1600)
+    a = Image.open(dest).convert("L")
+    b = Image.open(full).convert("L")
+    diff = sum(abs(x - y) for x, y in zip(a.getdata(), b.getdata())) / (a.width * a.height)
+    assert diff < 2, diff
+
+
+def test_process_image_small_and_png_unchanged(tmp_path: Path):
+    """작은 JPEG·PNG는 줄여서 풀기와 상관없이 예전과 같다."""
+    small = tmp_path / "small.jpg"
+    assert process_image(_jpeg((800, 600), orientation=6), small, max_px=1600) == (600, 800)
+    png = io.BytesIO()
+    Image.new("RGBA", (3000, 2000), (255, 0, 0, 0)).save(png, "PNG")
+    out = tmp_path / "png.jpg"
+    assert process_image(png.getvalue(), out, max_px=1600) == (1600, 1067)
+    assert Image.open(out).getpixel((10, 10)) == (255, 255, 255)  # 투명은 흰 바탕
+
+
 def test_process_image_rejects_non_image(tmp_path: Path):
     with pytest.raises(InvalidImage):
         process_image(b"not an image", tmp_path / "x.jpg", max_px=1600)
