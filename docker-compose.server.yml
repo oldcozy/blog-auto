@@ -1,0 +1,31 @@
+# 서버 노트북 전용 덧붙임(docs/SERVER_SETUP.md). 개발용 override 대신 이 파일을 합친다.
+# 서버 .env에 COMPOSE_FILE=docker-compose.yml:docker-compose.server.yml 을 넣으면 `docker compose ...`만으로 이 조합을 쓴다.
+# 메모리 한도는 램 12GB 노트북 기준 추정치(INFRA 0-2). 1~2주 재 보고 고친다.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  postgres:
+    logging: *logging
+    mem_limit: 512m
+
+  backend:
+    logging: *logging
+    mem_limit: 1g
+
+  worker:
+    logging: *logging
+    # 글 생성 중 Codex CLI(Node)와 사진·카드 처리를 같이 한다
+    mem_limit: 1g
+
+  frontend:
+    logging: *logging
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:3000/login').then(r=>process.exit(r.status<500?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
