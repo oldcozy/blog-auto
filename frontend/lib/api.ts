@@ -1099,6 +1099,8 @@ export type ReviewSettings = {
   usual_size: string;
   /** 쿠팡 리뷰 상품 하루 한 번 자동 가져오기(없으면 예전 서버: 보내지 않는다) */
   auto_sync?: boolean;
+  /** 자동 가져오기 시각(한국 시간, 서버가 정함. 화면 안내용) */
+  daily_sync_hour?: number;
 };
 
 /** 쿠팡 '리뷰 쓸 상품' 가져오기 작업(서버·연결기는 체험단 담당). */
@@ -1171,6 +1173,9 @@ export const reviewApi = {
   polish: (id: number) => request<Review>(`/reviews/${id}/polish`, { method: "POST" }),
   approve: (id: number, final_text: string, title: string) =>
     request<Review>(`/reviews/${id}/approve`, json("POST", { final_text, title })),
+  /** 무신사처럼 앱이 올리지 못하는 쇼핑몰: 사용자가 직접 올린 뒤 등록됨으로 */
+  manualPosted: (id: number, final_text: string, title: string) =>
+    request<Review>(`/reviews/${id}/manual-posted`, json("POST", { final_text, title })),
   cancel: (id: number) => request<Review>(`/reviews/${id}/cancel`, { method: "POST" }),
   resolve: (id: number, posted: boolean) => request<Review>(`/reviews/${id}/resolve`, json("POST", { posted })),
   addPhotos: (id: number, form: FormData, onProgress?: (ratio: number) => void) =>
