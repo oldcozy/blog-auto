@@ -22,8 +22,15 @@ TABLES = (models.TrialSeen, models.TrialExecution, models.TrialAgentConnection, 
 OTHER = "daily_other"
 
 
+YEAR, MONTH = 2026, 11  # 가짜 시계의 연·월. 바꿔도 통과해야 한다(실제 날짜와 무관한지 확인용)
+
+
 def kst(day: int, hour: int, minute: int = 0) -> datetime:
-    return datetime(2026, 11, day, hour, minute, tzinfo=KST).astimezone(timezone.utc)
+    return datetime(YEAR, MONTH, day, hour, minute, tzinfo=KST).astimezone(timezone.utc)
+
+
+def day_label(day: int) -> str:
+    return f"{YEAR:04d}-{MONTH:02d}-{day:02d}"
 
 
 @pytest.fixture
@@ -347,10 +354,10 @@ def test_daily_news_counts_by_korean_date_and_separates_accounts(client, clock):
             session.commit()
 
         news = client.get("/api/trials/daily?days=3").json()
-        assert [d["date"] for d in news["days"]] == ["2026-11-19", "2026-11-18", "2026-11-17"]
+        assert [d["date"] for d in news["days"]] == [day_label(19), day_label(18), day_label(17)]
         d19, d18, d17 = news["days"]
         assert news["today"] == d19
-        assert d17 == {"date": "2026-11-17", "new": 5, "picked": 2, "picked_new": 2, "scanned": 5, "baseline": True, "recorded": True,
+        assert d17 == {"date": day_label(17), "new": 5, "picked": 2, "picked_new": 2, "scanned": 5, "baseline": True, "recorded": True,
                        "pick_ids": [pick17["id"]], "status": "done", "message": d17["message"]}
         assert d18["recorded"] is True and d19["recorded"] is False
         assert d18["new"] == 2 and d18["picked"] == 1 and d18["scanned"] == 40 and d18["baseline"] is False

@@ -216,8 +216,12 @@ def create_pick(data: PickIn, session: Session = Depends(get_session),
         raise HTTPException(409, NO_PROFILE)
     if not online(session):
         raise HTTPException(503, "PC 실행기가 연결되지 않았어요. PC에서 실행기를 먼저 켜 주세요")
+    # 만든 시각은 하루 묶음(daily.news·오늘 이미 골랐나)과 같은 시계로 남긴다(모델 기본값은 실제 시각이라
+    # 가짜 시계 테스트가 실제 날짜에 따라 깨졌다)
+    created = daily.now()
     pick = models.TrialPick(owner_id=user.id, prompt=data.prompt, max_count=data.max_count, status="queued",
-                            active_slot=1, message="PC 실행기에 전달하는 중이에요", result={})
+                            active_slot=1, message="PC 실행기에 전달하는 중이에요", result={},
+                            created_at=created, updated_at=created)
     session.add(pick)
     trial_settings.remember_prompt(trial_settings.get_row(session, user.id, lock=True), data.prompt)
     try:
