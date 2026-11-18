@@ -9,6 +9,7 @@ import {
   api,
   isNotFound,
   isRedirectingToLogin,
+  loginsApi,
   isReviewVanished,
   REVIEW_MISSING_NOTE,
   REVIEW_BADGE,
@@ -60,8 +61,21 @@ export default function ReviewPage() {
   const [error, setError] = useState("");
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [peerNote, setPeerNote] = useState("");
-  const [copied, setCopied] = useState("");
   const [pollKey, setPollKey] = useState(0);
+  const [copied, setCopied] = useState("");
+  // 쿠팡 로그인이 풀렸는지(service_logins). 풀린 동안 등록 대기 후기는 '로그인 기다림'(login-state.md 후기 2)
+  const [coupangLost, setCoupangLost] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    loginsApi.list().then(
+      (data) => !cancelled && setCoupangLost(data.lost.includes("coupang")),
+      () => {},
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [pollKey]);
   const baseline = useRef<Review | null>(null);
 
   /** 서버 값으로 화면 입력을 맞춘다(고치는 중이 아닌 칸만 덮지 않도록 저장·상태 변경 때만 부른다). */
@@ -309,8 +323,15 @@ export default function ReviewPage() {
           <p>
             {byHand
               ? `${platformName} 후기는 앱이 대신 올리지 못해요. [등록 취소]를 누른 뒤 등록할 글을 복사해 직접 올리고 [직접 등록했어요]를 눌러요.`
-              : `등록 대기 중이에요. PC의 Aside가 차례대로 ${platformName}에 올려요. 고치려면 먼저 등록을 취소해요.`}
+              : coupangLost
+                ? "쿠팡 로그인을 기다려요. 쿠팡 로그인이 풀려 등록을 멈췄어요. 다시 로그인한 뒤 후기 목록의 [다시 로그인했어요]를 누르면 이어서 등록해요."
+                : `등록 대기 중이에요. PC의 Aside가 차례대로 ${platformName}에 올려요. 고치려면 먼저 등록을 취소해요.`}
           </p>
+          {!byHand && coupangLost && (
+            <p className="small" style={{ marginTop: 6 }}>
+              <Link href="/reviews">후기 목록으로 가기 ›</Link>
+            </p>
+          )}
           <div className="actions">
             <button type="button" className="btn small" disabled={disabled} onClick={cancel}>
               등록 취소

@@ -35,7 +35,7 @@ from sqlalchemy import exists, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app import images, models
+from app import images, logins, models
 from app.auth import current_user
 from app.db import get_session
 from app.trials.executions import NO_PROFILE, authenticate_agent, online, owner_profile
@@ -75,9 +75,18 @@ def posting_clause():
     return exists().where(models.ProductReview.status == "posting")
 
 
+def lost_owners():
+    """쿠팡 로그인이 풀린 계정 id들(로그인 상태 묶음, docs/tasks/login-state.md). 이 계정의 등록은 '로그인 기다림'."""
+    return select(models.ServiceLogin.owner_id).where(
+        models.ServiceLogin.service == logins.COUPANG, models.ServiceLogin.state == models.LOGIN_LOST,
+        models.ServiceLogin.owner_id.is_not(None))
+
+
 def waiting_clause():
-    """가져오기가 양보할 조건: 연결기가 맡을 수 있는 등록 대기 후기(후기 줄 안의 순서: 등록 → 가져오기)."""
-    return exists().where(models.ProductReview.status == "approved", models.ProductReview.platform.in_(PLATFORMS))
+    """가져오기가 양보할 조건: 연결기가 맡을 수 있는 등록 대기 후기(후기 줄 안의 순서: 등록 → 가져오기).
+    쿠팡 로그인이 풀린 계정의 후기는 맡지 않으므로 기다리게 하지 않는다."""
+    return exists().where(models.ProductReview.status == "approved", models.ProductReview.platform.in_(PLATFORMS),
+                          models.ProductReview.owner_id.not_in(lost_owners()))
 
 
 def sync_running_clause():
@@ -127,8 +136,10 @@ def claim(session: Session = Depends(get_session)) -> dict:
     while True:
         if session.scalar(select(busy)):
             return {"review": None}
+        # 쿠팡 로그인이 풀린 계정의 후기는 하나씩 실패시키지 않고 등록 대기로 둔다(R6, 다시 로그인하면 이어 감)
         review = session.scalars(select(models.ProductReview).where(
             models.ProductReview.status == "approved", models.ProductReview.platform.in_(PLATFORMS),
+            models.ProductReview.owner_id.not_in(lost_owners()),
         ).order_by(models.ProductReview.updated_at, models.ProductReview.id)).first()
         if review is None:
             return {"review": None}
@@ -174,8 +185,13 @@ class OwnedInput(BaseModel):
     session_id: str = Field(default="", max_length=80)
 
 
+LOGIN_WAIT_MESSAGE = "쿠팡 로그인을 기다려요. 다시 로그인한 뒤 [다시 로그인했어요]를 누르면 이어서 등록해요"
+
+
 class ResultInput(OwnedInput):
     status: Literal["posted", "blocked", "not_found", "unknown"]
+    # 로그인·본인 인증 화면 때문에 멈췄으면 false(연결기가 Aside 답의 login_required로 채움). 모르면 None
+    login: bool | None = None
     evidence: str = Field(default="", max_length=500)
     product_name: str = Field(default="", max_length=300)
     note: str = Field(default="", max_length=1000)
@@ -202,6 +218,16 @@ def result(review_id: int, data: ResultInput, session: Session = Depends(get_ses
         found_url = COUPANG_REVIEW_URL.search(data.evidence)
         if found_url:
             review.review_url = found_url.group(0)[:1000]
+    if data.status == "blocked" and data.login is False:
+        # 로그인 화면에서 멈췄다: [등록하기] 전이라 쓴 것이 없다. 실패로 두지 않고 등록 대기로 되돌린다(R6)
+        logins.report(session, review.owner_id, logins.COUPANG, False, _detail("후기 등록 중 로그인 화면", data.note))
+        review.status, review.error, review.claim_token, review.claimed_at = "approved", LOGIN_WAIT_MESSAGE, "", None
+        review.post_detail = _detail(data.evidence, session_tail)
+        session.commit()
+        logger.warning("review post waits for coupang login", extra={"job_id": f"review-{review.id}", "stage": "review_result"})
+        return {"accepted": True, "status": review.status}
+    if data.status in ("posted", "not_found"):  # 쿠팡 화면을 로그인 상태로 봤다
+        logins.report(session, review.owner_id, logins.COUPANG, True)
     if data.status == "posted":
         review.status, review.error, review.posted_at = "posted", "", now()
         if not (review.product_name or "").strip() and data.product_name.strip():
@@ -325,6 +351,8 @@ def expire_stale_syncs(session: Session) -> None:
                 _finish_peer_stage(sync, " · 다른 구매자 리뷰는 읽지 못했어요(PC 실행기 응답 없음)")
             else:
                 _finish_sync(sync, "failed", "가져오지 못했어요: PC 실행기 응답 없음. 다시 눌러 주세요")
+                if sync.trigger == "daily":
+                    _notify_daily_failure(session, sync, "PC 실행기 응답 없음")
             changed = True
     if changed:
         session.commit()
@@ -332,6 +360,9 @@ def expire_stale_syncs(session: Session) -> None:
 
 DAILY_SYNC_HOUR = 10  # 한국 시간 이 시각 이후에 그날 자동 가져오기를 만든다(체험단 자동 고르기 9시와 겹치지 않게, BACKLOG T11)
 DAILY_SYNC_MESSAGE = "하루 한 번 자동 가져오기를 기다리는 중이에요"
+# [다시 로그인했어요]가 만드는 가벼운 확인 작업(리뷰관리 화면이 로그인 상태로 열리는지 읽기만)
+LOGIN_CHECK = "login_check"
+LOGIN_CHECK_MESSAGE = "쿠팡 로그인을 확인하는 중이에요(리뷰관리 화면을 읽기만 해요)"
 
 
 def kst_day(at: datetime) -> date:
@@ -352,17 +383,21 @@ def _synced_today(session: Session, owner_id: int, current: datetime) -> bool:
     """오늘(한국 날짜) 0시 이후 시작된 가져오기가 있는지(수동·자동, 성공·실패 상관없이)."""
     return session.scalar(select(models.ReviewSync.id).where(
         models.ReviewSync.owner_id == owner_id, models.ReviewSync.created_at >= _kst_at(kst_day(current), 0),
+        models.ReviewSync.trigger != LOGIN_CHECK,  # 로그인 확인 작업은 '오늘 가져오기'로 세지 않는다
     ).limit(1)) is not None
 
 
 def _ever_synced(session: Session, owner_id: int, platform: str = "coupang") -> bool:
     return session.scalar(select(models.ReviewSync.id).where(
-        models.ReviewSync.owner_id == owner_id, models.ReviewSync.platform == platform).limit(1)) is not None
+        models.ReviewSync.owner_id == owner_id, models.ReviewSync.platform == platform,
+        models.ReviewSync.trigger != LOGIN_CHECK).limit(1)) is not None
 
 
 def next_daily_sync_at(session: Session, user: models.User) -> datetime | None:
     """다음 자동 가져오기 시각. 자동 가져오기를 하지 않는 계정이면 None. 시각이 지났으면 PC가 켜지는 대로 만든다."""
     if not user.aside_profile or user.disabled or not auto_sync_on(session, user.id) or not _ever_synced(session, user.id):
+        return None
+    if logins.is_lost(session, user.id, logins.COUPANG):  # 다시 로그인할 때까지 자동 가져오기를 만들지 않는다
         return None
     current = now()
     today = kst_day(current)
@@ -386,6 +421,8 @@ def ensure_daily_sync(session: Session) -> int:
         models.User.aside_profile.is_not(None), models.User.aside_profile != "", models.User.disabled.is_(False),
     )).all():
         if not auto_sync_on(session, user.id) or not _ever_synced(session, user.id):
+            continue
+        if logins.is_lost(session, user.id, logins.COUPANG):  # 로그인이 풀린 동안은 만들지 않는다(헛도는 Aside 실행 방지)
             continue
         if session.scalar(select(models.ReviewSync.id).where(
             models.ReviewSync.owner_id == user.id, models.ReviewSync.active_slot == 1,
@@ -433,6 +470,30 @@ def start_sync(data: SyncStartInput | None = None, session: Session = Depends(ge
     return {"sync": sync_output(sync)}
 
 
+@sync_router.post("/login-check", status_code=201)
+def start_login_check(session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> dict:
+    """[다시 로그인했어요]: 리뷰관리 화면이 로그인 상태로 열리는지 읽기만 하는 짧은 작업을 만든다(login-state.md 후기 3).
+    확인되면 멈춘 등록을 이어 가고, 오늘 자동 가져오기가 아직이면 바로 만든다."""
+    expire_stale_syncs(session)
+    if not owner_profile(session, user.id):
+        raise HTTPException(409, NO_PROFILE)
+    active = session.scalars(select(models.ReviewSync).where(
+        models.ReviewSync.owner_id == user.id, models.ReviewSync.active_slot == 1)).first()
+    if active is not None:
+        raise HTTPException(409, "이미 쿠팡 작업이 진행 중이에요. 끝나면 로그인 상태도 함께 확인돼요")
+    started = now()
+    sync = models.ReviewSync(owner_id=user.id, platform="coupang", trigger=LOGIN_CHECK, status="queued",
+                             active_slot=1, message=LOGIN_CHECK_MESSAGE, created_at=started, updated_at=started)
+    session.add(sync)
+    try:
+        session.commit()
+    except IntegrityError:
+        session.rollback()
+        raise HTTPException(409, "이미 쿠팡 작업이 진행 중이에요") from None
+    session.refresh(sync)
+    return {"sync": sync_output(sync)}
+
+
 @sync_router.get("/current")
 def current_sync(session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> dict:
     expire_stale_syncs(session)
@@ -442,7 +503,14 @@ def current_sync(session: Session = Depends(get_session), user: models.User = De
     return {"sync": sync_output(sync), "connected": online(session),
             "has_aside_profile": bool(owner_profile(session, user.id)),
             "auto_sync": auto_sync_on(session, user.id), "daily_sync_hour": DAILY_SYNC_HOUR,
-            "next_daily_at": due.isoformat() if due else None}
+            "next_daily_at": due.isoformat() if due else None,
+            # 쿠팡 로그인 상태(ok/lost/unknown, service_logins). lost면 자동 가져오기·등록이 멈춰 있다
+            "coupang_login": _login_state(session, user.id)}
+
+
+def _login_state(session: Session, owner_id: int) -> str:
+    row = logins.get(session, owner_id, logins.COUPANG)
+    return row.state if row is not None else models.LOGIN_UNKNOWN
 
 
 @sync_router.post("/{sync_id}/cancel")
@@ -497,6 +565,9 @@ def claim_sync(session: Session = Depends(get_session)) -> dict:
         return {"sync": None}
     session.refresh(sync)
     logger.info("review sync claimed", extra={"job_id": f"review-sync-{sync.id}", "stage": "sync_claim"})
+    if sync.trigger == LOGIN_CHECK:
+        return {"sync": {"id": sync.id, "platform": sync.platform, "check": True, "known_keys": []},
+                "claim_token": token, "aside_profile": profile}
     return {"sync": {"id": sync.id, "platform": sync.platform,
                      "known_keys": known_keys(session, sync.owner_id, sync.platform)},
             "claim_token": token, "aside_profile": profile}
@@ -607,8 +678,10 @@ def _option(item: SyncItem) -> str:
 @router.post("/syncs/{sync_id}/result", dependencies=[Depends(authenticate_agent)])
 def sync_result(sync_id: int, data: SyncResultInput, session: Session = Depends(get_session)) -> dict:
     sync = owned_sync(session, sync_id, data.claim_token)
-    if sync.status != "running" or in_peer_stage(sync):  # 멈춘 작업이거나 같은 결과를 다시 보낸 경우: 반영하지 않는다
+    if sync.status != "running" or in_peer_stage(sync) or sync.trigger == LOGIN_CHECK:
+        # 멈춘 작업이거나 같은 결과를 다시 보낸 경우(로그인 확인 작업은 /login으로만): 반영하지 않는다
         return {"accepted": False, "status": sync.status}
+    logins.report(session, sync.owner_id, logins.COUPANG, True)  # 리뷰관리 목록을 읽었다 = 로그인 상태
     existing = {r.source_key: r for r in session.scalars(select(models.ProductReview).where(
         models.ProductReview.owner_id == sync.owner_id, models.ProductReview.platform == sync.platform,
         models.ProductReview.source_key.is_not(None)))}
@@ -685,6 +758,10 @@ def sync_result(sync_id: int, data: SyncResultInput, session: Session = Depends(
     if data.note.strip():
         message += " · Aside 메모: " + " ".join(data.note.split())[:500]
     sync.found, sync.added, sync.aside_session = found, added, data.session_id
+    if sync.trigger == "daily" and added:  # 자동 가져오기에서 새로 쓸 상품이 생겼을 때 한 번
+        logins.notify_user(session, sync.owner_id, f"쿠팡 리뷰 쓸 상품 {added}개가 새로 생겼어요",
+                           f"하루 한 번 자동 가져오기에서 리뷰를 쓸 수 있는 쿠팡 상품 {added}개를 새로 가져왔어요.",
+                           href="/reviews")
     session.flush()
     targets = peer_targets(session, sync.owner_id, sync.platform) if data.peers else []
     if targets:
@@ -767,6 +844,8 @@ def sync_peers(sync_id: int, data: PeersInput, session: Session = Depends(get_se
 
 class SyncFailInput(OwnedInput):
     message: str = Field(default="", max_length=2000)
+    # 로그인·본인 인증 화면 때문에 못 읽었으면 false. 실행 실패·시간 초과처럼 모르면 None
+    login: bool | None = None
 
 
 @router.post("/syncs/{sync_id}/fail", dependencies=[Depends(authenticate_agent)])
@@ -779,7 +858,70 @@ def sync_fail(sync_id: int, data: SyncFailInput, session: Session = Depends(get_
         _finish_peer_stage(sync, " · 다른 구매자 리뷰는 읽지 못했어요: " + (data.message.strip() or "PC 실행기 오류")[:300])
         session.commit()
         return {"accepted": True, "status": sync.status}
-    _finish_sync(sync, "failed", "가져오지 못했어요: " + (data.message.strip() or "PC 실행기 오류"))
+    reason = data.message.strip() or "PC 실행기 오류"
+    if data.login is False:
+        logins.report(session, sync.owner_id, logins.COUPANG, False, "쿠팡 리뷰관리에서 로그인 화면: " + reason[:300])
+    if sync.trigger == LOGIN_CHECK:
+        _finish_sync(sync, "failed", ("아직 쿠팡 로그인이 안 돼 있어요: " if data.login is False
+                                      else "로그인을 확인하지 못했어요: ") + reason)
+    else:
+        _finish_sync(sync, "failed", "가져오지 못했어요: " + reason)
+        if sync.trigger == "daily" and data.login is not False:  # 로그인 풀림은 로그인 알림이 따로 간다
+            _notify_daily_failure(session, sync, reason)
     session.commit()
-    logger.warning("review sync failed", extra={"job_id": f"review-sync-{sync.id}", "stage": "sync_fail"})
+    logger.warning("review sync failed", extra={"job_id": f"review-sync-{sync.id}", "stage": "sync_fail",
+                                                "login": data.login})
     return {"accepted": True, "status": sync.status}
+
+
+def _notify_daily_failure(session: Session, sync: models.ReviewSync, reason: str) -> None:
+    logins.notify_user(session, sync.owner_id, "쿠팡 리뷰 자동 가져오기를 하지 못했어요",
+                       "하루 한 번 자동 가져오기가 실패했어요: " + reason[:300], href="/reviews")
+
+
+# ------------------------------------------------------------ [다시 로그인했어요]: 가벼운 로그인 확인
+
+class LoginInput(OwnedInput):
+    logged_in: bool
+    note: str = Field(default="", max_length=500)
+
+
+@router.post("/syncs/{sync_id}/login", dependencies=[Depends(authenticate_agent)])
+def sync_login(sync_id: int, data: LoginInput, session: Session = Depends(get_session)) -> dict:
+    """로그인 확인 작업의 결과. 확인되면 멈췄던 등록은 claim이 다시 맡고, 오늘 자동 가져오기도 이어서 만든다."""
+    sync = owned_sync(session, sync_id, data.claim_token)
+    if sync.status != "running" or sync.trigger != LOGIN_CHECK:
+        return {"accepted": False, "status": sync.status}
+    sync.aside_session = data.session_id
+    note = " ".join(data.note.split())[:300]
+    logins.report(session, sync.owner_id, logins.COUPANG, data.logged_in, note)
+    resumed = False
+    if data.logged_in:
+        _finish_sync(sync, "done", "쿠팡 로그인을 확인했어요. 멈춘 등록과 오늘 가져오기를 이어 가요")
+        session.flush()
+        resumed = _resume_today(session, sync.owner_id)
+    else:
+        _finish_sync(sync, "failed", "아직 쿠팡 로그인이 안 돼 있어요" + (f": {note}" if note else ""))
+    session.commit()
+    logger.info("review login check", extra={"job_id": f"review-sync-{sync.id}", "stage": "sync_login",
+                                             "logged_in": data.logged_in, "resumed": resumed})
+    return {"accepted": True, "status": sync.status, "resumed": resumed}
+
+
+def _resume_today(session: Session, owner_id: int | None) -> bool:
+    """로그인이 돌아왔을 때 오늘 자동 가져오기를 이어 간다. 자동 시각이 지났고, 오늘 끝난(또는 진행 중인) 가져오기가
+    없고(로그인 풀림으로 실패했거나 멈춰서 안 만들었음), 자동 가져오기 조건이 맞으면 바로 하나 만든다. 만들었으면 True."""
+    if owner_id is None or not auto_sync_on(session, owner_id) or not _ever_synced(session, owner_id):
+        return False
+    current = now()
+    if current < _kst_at(kst_day(current), DAILY_SYNC_HOUR):
+        return False  # 아직 자동 시각 전: 시각이 되면 원래대로 만든다
+    done_today = session.scalar(select(models.ReviewSync.id).where(
+        models.ReviewSync.owner_id == owner_id, models.ReviewSync.created_at >= _kst_at(kst_day(current), 0),
+        models.ReviewSync.trigger != LOGIN_CHECK, models.ReviewSync.status.in_(("queued", "running", "done")),
+    ).limit(1))
+    if done_today is not None:
+        return False
+    session.add(models.ReviewSync(owner_id=owner_id, platform="coupang", trigger="daily", status="queued",
+                                  active_slot=1, message=DAILY_SYNC_MESSAGE, created_at=current, updated_at=current))
+    return True

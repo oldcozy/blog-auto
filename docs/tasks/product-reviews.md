@@ -113,3 +113,26 @@
   - 상세 설명이 대부분 이미지라 Aside가 이미지 속 글자를 읽어 요약했다(지시문 그대로 둠).
   - 사진형 리뷰는 text가 비었다. 글 없는 리뷰는 연결기(`peer_review`)·서버(`_clean_peer`)·첨삭 샘플(`peer_texts`) 세 곳에서 이미 빠진다. 지시문에 '글 없이 사진·별점만 있는 리뷰는 건너뛰고 글 있는 리뷰로 채우기'를 더했다.
   - 여러 기종 공통 상품은 리뷰 옵션이 제각각이다. 첨삭 샘플 머리에 `(별 N · 옵션: …)`을 붙이고(자주 나오는 항목 세기에는 옵션을 넣지 않음), `PEER_SAMPLE_RULES`에 '옵션이 이 사용자 옵션과 다르면 기종·색·사이즈·구성 이야기는 참고하지 않는다'를 넣었다. 연결기 지시문도 option을 빠뜨리지 말게 했다.
+
+## 쿠팡 로그인 상태 (2026-11-18, 계약 `docs/tasks/login-state.md` 후기 1~4, BACKLOG R5·R6)
+- **상태 보고**(`logins.report(owner, COUPANG, …)`):
+  - 가져오기 결과를 받으면 True(리뷰관리 목록을 읽음).
+  - 가져오기 `/fail`의 `login: false`면 False. 연결기는 Aside가 `blocked`(지시문상 로그인·본인 인증·보안 문자 화면일 때만)로 답하면 false를 보낸다. 실행 실패·시간 초과·해석 실패는 `login` 없이 보내 상태를 바꾸지 않는다.
+  - 등록 결과: posted·not_found면 True. blocked이면서 `login: false`(Aside 답의 `login_required: true`)면 False. 상품 페이지 읽기는 로그인이 필요 없어 보고하지 않는다.
+- **멈춤**(쿠팡이 `lost`인 동안):
+  - `ensure_daily_sync`가 그 계정의 자동 가져오기를 만들지 않는다. `/syncs/current`의 `next_daily_at`은 null, `coupang_login`은 lost.
+  - 등록 claim은 그 계정의 승인 후기를 건너뛴다(`lost_owners()`). 하나씩 실패시키지 않고 approved로 기다린다.
+  - 가져오기 줄의 '등록 대기 먼저'(`waiting_clause`)도 그 후기를 세지 않는다. 그래서 로그인 확인·수동 가져오기는 막히지 않는다.
+  - 등록 중 로그인 화면이 나오면 failed 대신 approved로 되돌리고 error는 `LOGIN_WAIT_MESSAGE`. [등록하기] 전이라 쓴 것이 없다.
+  - 수동 [쿠팡에서 가져오기]는 그대로 된다(성공하면 다시 확인된다).
+- **[다시 로그인했어요]** = `POST /api/reviews/syncs/login-check`:
+  - `trigger="login_check"` 가져오기 행을 만든다(진행 중인 쿠팡 작업이 있으면 409). 연결기는 claim의 `check: true`를 보고 `run_login_check`를 실행한다(3분, 리뷰관리를 열어 보기만, 로그인 버튼·입력 금지). 결과는 `POST /api/reviews/agent/syncs/{id}/login {logged_in, note}`로 보낸다.
+  - true면 ok로 바꾼다. 멈춘 등록은 다음 claim이 이어 맡는다. 오늘 자동 시각(10시)이 지났고 오늘 끝난·진행 중인 가져오기가 없으면 자동 가져오기를 바로 하나 만든다(`_resume_today`). false면 lost 그대로 두고 확인 작업은 failed.
+  - 확인 작업은 '오늘 가져옴'(`_synced_today`)과 '가져오기를 해 본 계정'(`_ever_synced`)에 세지 않는다. `/result`로 목록 결과를 보내도 반영하지 않는다.
+- **알림**(`logins.notify_user`):
+  - 자동 가져오기에서 새 상품이 생기면 '쿠팡 리뷰 쓸 상품 N개가 새로 생겼어요'를 한 번 보낸다.
+  - 자동 가져오기가 실패하면 이유를 보낸다(로그인 풀림이면 공통 모듈의 풀림 알림만, 응답 없음 정리 포함). 수동 가져오기는 알리지 않는다.
+- **화면**:
+  - 후기 목록 위에 풀림 안내와 [다시 로그인했어요]를 보여 주고, 확인 작업 진행·결과를 가져오기 칸에 표시한다.
+  - 후기 상세의 등록 대기에는 '쿠팡 로그인을 기다려요'를 보여 준다(`/api/logins`의 lost).
+
