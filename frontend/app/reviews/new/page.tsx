@@ -152,7 +152,11 @@ export default function NewReviewPage() {
 
           <label htmlFor="product_name">
             상품명
-            <span className="hint">선택. 비워 두면 등록할 때 쇼핑몰 화면의 이름으로 채워요.</span>
+            <span className="hint">
+              {platform === "coupang"
+                ? "선택. 비워 두면 등록할 때 쿠팡 화면의 이름으로 채워요."
+                : "선택. 무신사 후기는 직접 올리니 내가 알아볼 이름을 적어 두면 좋아요. 첨삭에도 이 이름을 써요."}
+            </span>
           </label>
           <input id="product_name" type="text" maxLength={300} value={productName} disabled={submitting} onChange={(e) => setProductName(e.target.value)} />
 
