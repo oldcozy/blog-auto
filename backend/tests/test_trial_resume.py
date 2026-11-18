@@ -115,7 +115,20 @@ def test_applied_and_expired_trials_are_dropped(client):
     response = resume(client, job)
     assert response.status_code == 201, response.text
     assert [i["trial_id"] for i in response.json()["items"]] == [body["ids"][2]]
-    assert response.json()["message"] == "2개는 이미 신청·마감이라 뺐어요"
+    assert response.json()["message"] == "마감이 지난 1개는 빼고 신청해요 · 1개는 이미 신청했거나 신청할 수 없어 뺐어요"
+
+
+def test_all_expired_resume_is_422(client):
+    body = ready(client, 2)
+    client.post("/api/trials/executions", json=body)
+    job, owner = claim(client)
+    agent(client, job, "preflight-failed", {**owner, "detail": "Aside 꺼짐"})
+    with SessionLocal() as session:
+        for trial_id in body["ids"]:
+            session.get(models.Trial, trial_id).apply_end = datetime.now(timezone.utc) - timedelta(seconds=1)
+        session.commit()
+    response = resume(client, job)
+    assert response.status_code == 422 and "마감" in response.json()["detail"]
 
 
 def test_nothing_left_is_422_and_old_job_untouched(client):

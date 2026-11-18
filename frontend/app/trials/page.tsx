@@ -13,7 +13,7 @@ import { SettingsLink } from "@/components/SettingsLink";
 import { TrialStatusStrip, type StripTarget } from "@/components/TrialStatusStrip";
 import { TrialClearButton, TrialRunnerStatus, type TrialRunner } from "@/components/TrialTools";
 import styles from "@/components/Trials.module.css";
-import { hasOptionCriteria, isNotFound, TRIAL_APPLICABLE, trialApi, type Trial, type TrialSettings, type TrialStatus } from "@/lib/api";
+import { canSelectTrial, hasOptionCriteria, isApplyClosed, isNotFound, TRIAL_APPLICABLE, trialApi, type Trial, type TrialSettings, type TrialStatus } from "@/lib/api";
 import { NO_ASIDE_PROFILE, useSession } from "@/lib/session";
 import { readJson, writeJson } from "@/lib/storage";
 
@@ -139,6 +139,8 @@ export default function TrialsPage() {
   // 선정결과 탭 보기(전체/선정/미선정). 기본 전체, 기억하지 않는다
   const [afterFilter, setAfterFilter] = useState<AfterFilter>("all");
   const [selected, setSelected] = useState<Set<number>>(new Set());
+  // 신청 마감 판단 기준 시각. 화면을 켜 둔 사이 마감이 지나면 체크 칸과 선택을 다시 계산한다
+  const [now, setNow] = useState(() => Date.now());
   const [skipped, setSkipped] = useState<{ trial: Trial; previous: TrialStatus } | null>(null);
   const pendingSaves = useRef(new Set<Promise<unknown>>());
   const session = useSession();
@@ -198,15 +200,20 @@ export default function TrialsPage() {
     trialApi.getTrialSettings().then(setSettings, () => setSettings(null));
   }, [load]);
 
-  // 목록이 바뀌면 더는 신청할 수 없는 항목의 체크를 푼다
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  // 목록이 바뀌거나 마감이 지나면 더는 신청할 수 없는 항목의 체크를 푼다
   useEffect(() => {
     if (!trials) return;
     setSelected((current) => {
-      const allowed = new Set(trials.filter((t) => TRIAL_APPLICABLE.includes(t.status)).map((t) => t.id));
+      const allowed = new Set(trials.filter((t) => canSelectTrial(t, now)).map((t) => t.id));
       const next = new Set([...current].filter((id) => allowed.has(id)));
       return next.size === current.size ? current : next;
     });
-  }, [trials]);
+  }, [trials, now]);
 
   const onPickRunner = useCallback((r: TrialRunner) => setRunners((cur) => sameRunner(cur.pick, r) ? cur : { ...cur, pick: r }), []);
   const onAgentRunner = useCallback((r: TrialRunner) => setRunners((cur) => sameRunner(cur.agent, r) ? cur : { ...cur, agent: r }), []);
@@ -264,7 +271,7 @@ export default function TrialsPage() {
 
   const list = trials ?? [];
   // 화면에 보이는 순서대로(탭을 오가며 고른 것도 목록 순서를 따른다)
-  const selectedTrials = list.filter((t) => selected.has(t.id));
+  const selectedTrials = list.filter((t) => selected.has(t.id) && canSelectTrial(t, now));
   const selectedIds = selectedTrials.map((t) => t.id);
   // 옵션 고르는 기준이 있으면 옵션이 빈 후보도 AI가 기준으로 정해 신청할 수 있다
   const criteria = hasOptionCriteria(settings);
@@ -300,8 +307,9 @@ export default function TrialsPage() {
   const visible = ordered.slice(page * pageSize, (page + 1) * pageSize);
 
   // 선택: 체크는 쪽을 넘어도 남는다. 목록 머리줄의 '전체 선택'(이 쪽)과 '전체에서 100개씩'(보기로 거른 목록 기준)
-  const selectableAll = noProfile ? [] : ordered.filter((t) => TRIAL_APPLICABLE.includes(t.status));
-  const selectablePage = noProfile ? [] : visible.filter((t) => TRIAL_APPLICABLE.includes(t.status));
+  // 마감이 지난 후보는 체크 칸을 끄고 전체 선택·N개씩 선택 대상과 개수에서 뺀다
+  const selectableAll = noProfile ? [] : ordered.filter((t) => canSelectTrial(t, now));
+  const selectablePage = noProfile ? [] : visible.filter((t) => canSelectTrial(t, now));
   const pageAllSelected = selectablePage.length > 0 && selectablePage.every((t) => selected.has(t.id));
   const unselectedAll = selectableAll.filter((t) => !selected.has(t.id));
   const selectedAllCount = selectableAll.length - unselectedAll.length;
@@ -603,6 +611,7 @@ export default function TrialsPage() {
                   key={trial.id}
                   trial={trial}
                   selectable={!noProfile && TRIAL_APPLICABLE.includes(trial.status)}
+                  closed={isApplyClosed(trial, now)}
                   checked={selected.has(trial.id)}
                   onToggle={toggle}
                   onChange={(updated) => replace([updated])}
@@ -625,6 +634,11 @@ export default function TrialsPage() {
               missingOptions={missingOptions}
               settings={settings}
               beforeStart={waitForOptions}
+              isClosed={(id) => {
+                const t = list.find((x) => x.id === id);
+                return t ? isApplyClosed(t) : false;
+              }}
+              onClosed={() => setNow(Date.now())}
               onStarted={load}
             />
           )}
