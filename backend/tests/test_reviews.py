@@ -37,11 +37,7 @@ def client():
         yield c
 
 
-@pytest.fixture(autouse=True)
-def _cleanup():
-    """첨삭 대기 후기를 남기면 다른 테스트의 worker.process_one()이 집는다. 끝나면 지운다."""
-    yield
-    app.dependency_overrides.pop(current_user, None)
+def _clear_reviews() -> None:
     with SessionLocal() as session:
         for review in session.scalars(select(models.ProductReview)):
             session.delete(review)
@@ -49,6 +45,16 @@ def _cleanup():
             session.delete(row)
         session.commit()
     shutil.rmtree(Path(get_settings().upload_dir) / "reviews", ignore_errors=True)
+
+
+@pytest.fixture(autouse=True)
+def _cleanup():
+    """첨삭 대기 후기를 남기면 다른 테스트의 워커가 집는다. 시작 전에도 지운다(다른 파일이 남긴 후기가 있으면
+    process_review가 더 오래된 그 후기를 먼저 집는다). 끝나면 다시 지운다."""
+    _clear_reviews()
+    yield
+    app.dependency_overrides.pop(current_user, None)
+    _clear_reviews()
 
 
 @pytest.fixture(autouse=True)
@@ -255,7 +261,8 @@ def test_cancel_polishing_drops_late_result(client, monkeypatch):
 def test_worker_polishes_with_fake_and_trial_notice(client):
     review = _create(client, photos=1, kind="trial", answers=json.dumps({"usage_period": "2주", "seller": "down"}))
     client.post(f"/api/reviews/{review['id']}/polish")
-    assert worker.process_one() is True
+    # process_one()은 대기 글(posts)을 먼저 집어서 다른 파일이 남긴 글이 있으면 후기를 건너뛴다. 후기 큐만 본다
+    assert worker.process_review() is True
     done = client.get(f"/api/reviews/{review['id']}").json()
     assert done["status"] == "polished" and done["error"] == ""
     assert done["polished"].startswith("2주 써 봤어요.")
