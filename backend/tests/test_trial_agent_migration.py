@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from app import models
 from app.db import ALEMBIC_INI
 from app.trials.executions import cancel, expire_unstarted
+from tests.trial_logins import reset_logins  # noqa: F401,E402  (무신사 로그인 상태 비우기·메일 막기)
 
 
 def migrate(engine, revision, downgrade=False):

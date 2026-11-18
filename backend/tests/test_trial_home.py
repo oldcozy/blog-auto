@@ -12,6 +12,7 @@ from app.main import app
 from app.trials import daily
 from app.trials.routes import home_router
 from app.trials.schemas import KST
+from tests.trial_logins import reset_logins  # noqa: F401,E402  (무신사 로그인 상태 비우기·메일 막기)
 
 TABLES = (models.TrialSeen, models.TrialCheck, models.TrialExecution, models.TrialAgentConnection, models.Trial,
           models.TrialPick, models.TrialSettings)
@@ -114,8 +115,9 @@ def test_login_lost_todo_and_new_today(client):
                                       message="확인하지 못했어요: 응모 내역을 읽지 못함(로그인·인증 확인 필요)",
                                       finished_at=now, updated_at=now))
         session.commit()
+    # 로그인 풀림 안내는 이제 service_logins만 본다(홈 빨간 줄은 메인). 메시지 짐작으로 체험단 할 일을 만들지 않는다(T9·T13)
     todos = client.get("/api/home/trials").json()["todos"]
-    assert todos[0]["key"] == "trials-login" and todos[0]["priority"] == 5 and todos[0]["href"] == "/trials"
+    assert not any(t["key"] == "trials-login" for t in todos)
 
     # 그 뒤 고르기가 잘 끝나면 로그인이 돌아온 것이다. 그 고르기가 본 번호를 기록했으면 '오늘 새로'가 숫자
     with SessionLocal() as session:

@@ -10,6 +10,7 @@ from app import models
 from app.db import SessionLocal, init_db
 from app.main import app
 from app.trials.schemas import days_left
+from tests.trial_logins import reset_logins  # noqa: F401,E402  (무신사 로그인 상태 비우기·메일 막기)
 
 
 @pytest.fixture

@@ -16,7 +16,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app import models
+from app import logins, models
 from app.trials import settings as trial_settings
 from app.trials.schemas import KST, _utc
 
@@ -98,6 +98,8 @@ def daily_plan(session: Session, user: models.User, row: models.TrialSettings) -
     시각이 지났으면 PC가 켜지는 대로 만든다."""
     if not row.auto_pick or not user.aside_profile or user.disabled or prompt_for(row)[1] == "none":
         return None, False
+    if logins.is_lost(session, user.id, logins.MUSINSA):
+        return None, False  # 로그인이 풀린 동안 멈춤(다시 확인되면 바로 만든다)
     current = now()
     today = kst_day(current)
     picks = _daily_today(session, user.id, current)
@@ -133,6 +135,8 @@ def ensure_daily_pick(session: Session) -> int:
         prompt, _ = prompt_for(row)
         if not row.auto_pick or not prompt:
             continue
+        if logins.is_lost(session, user.id, logins.MUSINSA):
+            continue  # 무신사 로그인이 풀린 동안 자동 고르기를 만들지 않는다(docs/tasks/login-state.md)
         if session.scalar(select(models.TrialPick.id).where(
             models.TrialPick.owner_id == user.id, models.TrialPick.active_slot == 1,
         )):
@@ -274,8 +278,9 @@ def news(session: Session, user: models.User, days: int) -> dict:
         })
     _, source = prompt_for(row)
     due, retry = daily_plan(session, user, row)
+    login_lost = logins.is_lost(session, user.id, logins.MUSINSA)
     session.commit()
     return {"auto_pick": bool(row.auto_pick), "prompt_source": source,
             "has_aside_profile": bool(user.aside_profile), "daily_pick_hour": DAILY_PICK_HOUR,
-            "next_daily_at": due.isoformat() if due else None, "next_daily_retry": retry, "no_prompt_message": NO_PROMPT if source == "none" else "",
+            "next_daily_at": due.isoformat() if due else None, "next_daily_retry": retry, "login_lost": login_lost, "no_prompt_message": NO_PROMPT if source == "none" else "",
             "today": out[0], "days": out}

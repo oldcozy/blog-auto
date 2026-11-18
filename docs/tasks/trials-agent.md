@@ -231,3 +231,12 @@ Aside 실행 1회 = 상품 1개이므로 신청 직전 `check`는 `aside exec` �
 
 - 무신사 체험단 고르기는 오래 걸려도 처리되기만 하면 된다. 지시문(`pick_prompt`)에 "화면을 넘겨 보며 읽는다. 페이지의 API(목록·상세 데이터 주소)를 직접 부르거나 스크립트·개발자 도구·네트워크 응답으로 데이터를 읽지 않는다"를 넣었다(공통 `NO_SANDBOX`와 같은 뜻). 2026-11-18 오전 Aside가 페이지 안 API로 1분 반 만에 읽은 방식은 쓰지 않는다(BACKLOG P1 = 나).
 - 시간 제한: `TRIAL_AGENT_PICK_TIMEOUT`(`--pick-timeout`)을 정하지 않으면 후보 100개당 40분(150개 60분, 최소 15분, 최대 60분). 정했으면 후보 수와 상관없이 그 값(1~60분)을 그대로 쓴다. 회사 PC·집 PC의 `.env`에 예전 값(15m 등)이 있으면 그 값이 쓰이므로, 넉넉한 기본값을 쓰려면 지운다.
+
+## 무신사 로그인 상태 (2026-11-18, docs/tasks/login-state.md 체험단 1~5)
+
+- **보고**(`logins.report(owner, MUSINSA, …)`): 신청의 첫 상품 받기(시작 전 점검 통과) True, 신청 완료(applied·already) True, 신청이 로그인 화면으로 blocked면 False, 시작 전 점검은 연결기가 `login=false`(logged_in=false)일 때만 False(실행 실패는 None), 고르기 답의 `logged_in`(T2, 지시문 JSON에 추가, 로그인 버튼이 보여도 로그인하지 않고 목록만 읽음), 결과 확인을 읽으면 True, 결과 확인이 로그인 화면에서 멈추면 연결기가 `login=false`로 False, 실행 실패는 None.
+- **멈춤**: `lost`인 동안 그 계정의 자동 고르기·자동 결과 확인을 만들지 않고(소식 API `login_lost`, '다음 자동' 문구), 신청 시작·이어서 신청은 409 "무신사 로그인이 풀렸어요…". 수동 고르기·수동 결과 확인은 된다(다시 확인되는 효과).
+- **[다시 로그인했어요]**: `POST /api/trials/checks/login`이 결과 확인 표에 `trigger="login"` 작업을 만들고, 연결기가 2분짜리 로그인 확인(응모 내역 주소를 열기만, 입력·로그인 시도 없음, `run_login_check`)을 돌려 `logged_in`을 보낸다. ok면 상태가 풀리고 그날 미뤄진 자동 고르기는 다음 claim에 바로, 로그인 때문에 실패했던 자동 결과 확인도 24시간을 기다리지 않고 바로(T3). `GET /api/trials/checks/login`이 상태와 마지막 확인 작업. 결과 확인 패널(`/checks/current`)에는 로그인 확인 작업이 보이지 않는다.
+- **배너**(T9·T13): 체험단 화면 맨 위 상태 줄은 `service_logins`(`/api/logins`, `/api/trials/checks/login`)만 본다. 예전의 '최근 작업 메시지에 로그인 글자 + 3일' 짐작과 홈 체험단 할 일 `trials-login`은 없앴다(홈의 빨간 줄은 메인이 `service_logins`로 그린다).
+- **알림**: 자동(daily) 고르기가 끝나면 그 계정에 메일 한 번(제목 "체험단 자동 고르기 · 신규 N건 중 M건 골랐어요", 실패면 "체험단 자동 고르기 실패"와 이유). 수동 고르기는 보내지 않는다. 연결기가 결과를 안 보내 정리된 자동 고르기도 실패로 보낸다.
+- 테스트: 체험단 테스트 모듈은 `tests/trial_logins.py`의 autouse 픽스처로 `service_logins`를 비우고 `logins.dispatch`를 바꿔 끼운다(실제 메일 없음).

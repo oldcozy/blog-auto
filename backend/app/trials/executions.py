@@ -19,7 +19,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased
 from sqlalchemy.orm.exc import StaleDataError
 
-from app import models
+from app import logins, models
 from app.auth import current_user
 from app.config import get_settings
 from app.db import get_session
@@ -34,6 +34,13 @@ MAX_EXECUTION_ITEMS = 100
 SUPPORTED_URL = re.compile(r"https://www\.musinsa\.com/preuser/events/[0-9]{1,18}$")
 IN_AGENT = ("starting", "running")  # 연결기가 맡아 실행 중인 상태(동시에 하나만)
 NO_PROFILE = "Aside 프로필이 연결되지 않았어요. 관리자에게 요청하세요"
+# 무신사 로그인이 풀린 동안(service_logins, docs/tasks/login-state.md) 신청 시작을 막는 안내
+LOGIN_LOST_MESSAGE = ("무신사 로그인이 풀렸어요. Aside에서 이 계정 프로필로 무신사에 다시 로그인한 뒤 "
+                      "체험단 화면의 [다시 로그인했어요]를 눌러 주세요")
+# Aside가 로그인 화면·본인 인증에서 멈춘 것으로 보는 신청 결과 문구(blocked일 때만 본다)
+LOGIN_BLOCKED_RE = re.compile(r"로그인|본인\s*인증")
+# 연결기의 시작 전 점검 문구(scripts/trial_agent.py LOGIN_LOST). login 칸이 없는 예전 연결기용
+PREFLIGHT_LOGIN_LOST = "무신사 로그인 풀림"
 _SESSION_TAIL = re.compile(r"\s*·\s*Aside 세션 ([A-Za-z0-9_.:-]{1,80})\s*$")
 
 
@@ -170,6 +177,8 @@ def check_can_start(session, user, exclude_job_id=None):
     expire_unstarted(session)
     if not user.aside_profile:
         raise HTTPException(409, NO_PROFILE)
+    if logins.is_lost(session, user.id, logins.MUSINSA):
+        raise HTTPException(409, LOGIN_LOST_MESSAGE)
     if not online(session):
         raise HTTPException(503, "PC 실행기가 연결되지 않았어요. PC에서 실행기를 먼저 켜 주세요")
     active = select(models.TrialExecution.id).where(
@@ -451,6 +460,9 @@ def next_item(job_id: str, data: OwnedInput, session: Session = Depends(get_sess
         else:
             item["status"] = "running"
             job.status = "running"
+            if job.started_at is None:
+                # 연결기는 시작 전 점검(로그인 확인)이 통과해야 첫 상품을 받으러 온다
+                logins.report(session, job.owner_id, logins.MUSINSA, True, "신청 시작 전 점검 통과")
             job.started_at = job.started_at or now()
             trial.status = "applying"
     job.items = items
@@ -501,6 +513,10 @@ def report(job_id: str, data: ReportInput, session: Session = Depends(get_sessio
             trial.status, trial.last_error = "failed", data.detail
         elif data.status == "skipped":
             trial.status = item["previous_status"]
+    if data.status in ("applied", "already"):
+        logins.report(session, job.owner_id, logins.MUSINSA, True, "신청 완료 화면 확인")
+    elif data.status == "blocked" and LOGIN_BLOCKED_RE.search(data.detail or ""):
+        logins.report(session, job.owner_id, logins.MUSINSA, False, "신청 중 로그인 화면: " + data.detail[:300])
     if data.status in ("blocked", "unknown"):
         job.status, job.message = "needs_review", data.detail or "현재 상품 결과를 확인한 뒤 중단해 주세요"
     elif job.cancel_requested:
@@ -524,6 +540,8 @@ def record_last_result(trial, status, detail):
 
 class StopInput(OwnedInput):
     detail: str = Field(max_length=6000)
+    # 시작 전 점검: Aside가 logged_in=false로 답했으면 False(로그인 풀림). 실행 실패·답 해석 실패는 None
+    login: bool | None = None
 
 
 @agent_router.post("/{job_id}/preflight-failed", dependencies=[Depends(authenticate_agent)])
@@ -533,6 +551,13 @@ def preflight_failed(job_id: str, data: StopInput, session: Session = Depends(ge
         return output(job)
     if job.status not in ("starting", "needs_review") or job.started_at or any(i["status"] != "pending" for i in job.items):
         raise HTTPException(409, "이미 상품을 받은 작업은 시작 전 점검 실패로 종료할 수 없어요")
+    login = data.login
+    if login is None and PREFLIGHT_LOGIN_LOST in data.detail:
+        login = False  # 예전 연결기(login 칸 없음)
+    if login is False:
+        logins.report(session, job.owner_id, logins.MUSINSA, False, data.detail[:300])
+    elif login is None:
+        logins.report(session, job.owner_id, logins.MUSINSA, None)
     close(job, "preflight_failed", "시작 전 점검 실패(상품은 대기 유지): " + data.detail)
     commit(session)
     return output(job)

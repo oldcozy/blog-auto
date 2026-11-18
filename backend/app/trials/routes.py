@@ -7,7 +7,6 @@
 """
 
 import logging
-import re
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -189,50 +188,13 @@ def mark_result(trial_id: int, data: ResultIn, session: Session = Depends(get_se
 home_router = APIRouter(prefix="/api/home", tags=["home"])
 
 REVIEW_SOON_DAYS = 5  # 후기 마감이 이 날 안으로 남으면 '오늘 할 일'
-# Aside가 로그인 화면에서 멈춘 것으로 보는 메시지(연결기 문구: "무신사 로그인 확인 실패", "로그인·인증 확인 필요" 등).
-# 화면 맨 위 상태 줄(TrialStatusStrip)과 같은 규칙
-LOGIN_RE = re.compile(r"로그인|본인\s*인증")
-# 신청의 시작 전 점검은 Aside가 logged_in=false로 답했을 때만 이 문구를 남긴다(연결기 LOGIN_LOST).
-# 시간 초과·크레딧 부족·답 해석 실패는 로그인 풀림이 아니다(T4)
-PREFLIGHT_LOGIN_LOST = "무신사 로그인 풀림"
-LOGIN_RECENT = timedelta(days=3)
-
-
-def execution_login_lost(status: str, message: str) -> bool:
-    if status == "preflight_failed":
-        return PREFLIGHT_LOGIN_LOST in (message or "")
-    return status == "needs_review" and bool(LOGIN_RE.search(message or ""))
+# 무신사 로그인 풀림은 service_logins(app/logins.py)가 정하고 홈의 빨간 안내 줄은 메인이 그린다(docs/tasks/login-state.md).
+# 예전의 '최근 작업 메시지에 로그인 글자' 짐작(T9·T13)은 없앴다.
 
 
 def _count(session: Session, owner_id: int, *statuses: str) -> int:
     return session.scalar(select(func.count()).select_from(models.Trial).where(
         models.Trial.owner_id == owner_id, models.Trial.status.in_(statuses))) or 0
-
-
-def _login_lost(session: Session, owner_id: int) -> bool:
-    """마지막으로 끝난 작업(신청·고르기·결과 확인 중 가장 최근)이 로그인 화면이라 멈췄는지. 진행 중 작업이 있으면 False."""
-    execution = session.scalars(select(models.TrialExecution).where(models.TrialExecution.owner_id == owner_id)
-                                .order_by(models.TrialExecution.created_at.desc()).limit(1)).first()
-    pick = session.scalars(select(models.TrialPick).where(models.TrialPick.owner_id == owner_id)
-                           .order_by(models.TrialPick.id.desc()).limit(1)).first()
-    check = session.scalars(select(models.TrialCheck).where(models.TrialCheck.owner_id == owner_id)
-                            .order_by(models.TrialCheck.id.desc()).limit(1)).first()
-    if (execution and execution.status in ("queued", "starting", "running")) or \
-            (pick and pick.status in ("queued", "running")) or (check and check.status in ("queued", "running")):
-        return False
-    finished = []
-    if execution:
-        finished.append((execution.updated_at, execution_login_lost(execution.status, execution.message)))
-    if pick:
-        finished.append((pick.updated_at, pick.status in ("failed", "done") and not (pick.result or {}).get("added")
-                         and bool(LOGIN_RE.search(pick.message or ""))))
-    if check:
-        finished.append((check.finished_at or check.updated_at, check.status == "failed"
-                         and bool(LOGIN_RE.search(check.message or ""))))
-    if not finished:
-        return False
-    at, login = max(finished, key=lambda pair: _utc(pair[0]))
-    return login and _now() - _utc(at) < LOGIN_RECENT
 
 
 # 홈 '오늘 새로'가 숫자가 아닐 때 숫자 아래 보이는 말(HomeStat.note)(체험단 화면 매일 소식 오늘 줄과 같은 말)
@@ -280,10 +242,6 @@ def home_trials(session: Session = Depends(get_session), user: models.User = Dep
     ]
 
     todos: list[HomeTodo] = []
-    if _login_lost(session, user.id):
-        todos.append(HomeTodo(key="trials-login", title="Aside 무신사 로그인이 풀렸어요",
-                              detail="Aside 브라우저에서 다시 로그인(자동 로그인 체크)한 뒤 다시 시도해 주세요",
-                              href="/trials", action="확인하기", priority=5))
     for trial in session.scalars(select(models.Trial).where(
         models.Trial.owner_id == user.id, models.Trial.status == models.TRIAL_RECEIVED,
         models.Trial.received_at.is_not(None),

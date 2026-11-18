@@ -576,10 +576,12 @@ def pick_prompt(pick):
 {NO_SANDBOX_PICK}
 
 마지막 답은 다른 말 없이 JSON 한 줄만 쓰세요:
-{{"candidates":[{{"event_id":"50113","title":"상품명","brand":"브랜드","image_url":"대표 이미지 주소(모르면 빈 문자열)","deadline":"신청 마감일 YYYY-MM-DD(모르면 빈 문자열)","reason":"취향과 맞는 이유","option":"사이즈 M, 없으면 L / 블랙","announce_at":"당첨자 발표일 YYYY-MM-DD(모르면 빈 문자열)"}}],"scanned":235,"scanned_ids":["50113","50114"],"note":"훑은 범위나 막힌 점 한 줄"}}
+{{"logged_in":true,"candidates":[{{"event_id":"50113","title":"상품명","brand":"브랜드","image_url":"대표 이미지 주소(모르면 빈 문자열)","deadline":"신청 마감일 YYYY-MM-DD(모르면 빈 문자열)","reason":"취향과 맞는 이유","option":"사이즈 M, 없으면 L / 블랙","announce_at":"당첨자 발표일 YYYY-MM-DD(모르면 빈 문자열)"}}],"scanned":235,"scanned_ids":["50113","50114"],"note":"훑은 범위나 막힌 점 한 줄"}}
 "scanned_ids"에는 목록을 훑으며 본 **모든** 체험단 번호(상세 주소 끝 숫자, 후보로 고르지 않은 것과 이미 신청·제외한 것도 포함,
 같은 체험단은 한 번만, 신청 마감 전인 것)를 숫자 문자열로 적으세요. 상세 페이지를 열지 않아도 목록 카드 링크의 번호를 적으면 됩니다.
 "scanned"에는 scanned_ids의 개수와 같은 숫자를 적으세요. 모르면 null.
+"logged_in"에는 목록 화면에서 본 무신사 로그인 상태를 적으세요: 화면 위에 마이페이지·내 정보가 보이면 true, 로그인 버튼이 보이면 false.
+로그인 버튼이 보여도 로그인하지 말고 그대로 목록만 읽으세요.
 """
 
 
@@ -682,7 +684,9 @@ def run_pick_job(api, pick, claim_token, aside, profile="", secrets=(), timeout=
     result = post_retry(api, f"picks/{pick_id}/result", {**owner, "candidates": candidates, "session_id": run.get("session", ""),
                                                          "note": clean(data.get("note"), 500),
                                                          "scanned": scanned_count(data.get("scanned")),
-                                                         "scanned_ids": scanned_ids(data.get("scanned_ids"))}, job)
+                                                         "scanned_ids": scanned_ids(data.get("scanned_ids")),
+                                                         **({"logged_in": data["logged_in"]}
+                                                            if isinstance(data.get("logged_in"), bool) else {})}, job)
     if not result.get("accepted"):
         log("pick", job, "앱에서 중단해 결과를 저장하지 않음")
         return "cancelled"
@@ -808,13 +812,17 @@ def run_check_job(api, check, claim_token, aside, profile="", secrets=(), timeou
     if post_retry(api, f"checks/{check_id}/check", owner, job).get("cancelled"):
         log("check", job, "시작 전에 중단됨")
         return "cancelled"
+    if check.get("mode") == "login":
+        return run_login_check(api, check_id, owner, aside, profile, secrets)
     log("check", job, "Aside로 체험단 응모 내역 확인(읽기만)", trials=len(check.get("trials") or []))
     run = run_aside(aside, check_prompt(check), timeout, profile, secrets)
     tail = f" · Aside 세션 {run['session']}" if run.get("session") else ""
 
-    def fail(message):
-        post_retry(api, f"checks/{check_id}/fail", {**owner, "session_id": run.get("session", ""),
-                                                   "message": message[:1800] + tail}, job)
+    def fail(message, login=None):
+        body = {**owner, "session_id": run.get("session", ""), "message": message[:1800] + tail}
+        if login is not None:
+            body["login"] = login
+        post_retry(api, f"checks/{check_id}/fail", body, job)
         return "failed"
     if not run["ok"]:
         log("check", job, "Aside 실행 실패")
@@ -825,7 +833,7 @@ def run_check_job(api, check, claim_token, aside, profile="", secrets=(), timeou
         return fail("Aside 답을 해석하지 못함: " + clean(run["answer"], 400))
     if data.get("status") == "blocked":
         log("check", job, "로그인·인증 화면 등으로 멈춤")
-        return fail("응모 내역을 읽지 못함(로그인·인증 확인 필요): " + clean(data.get("note"), 400))
+        return fail("응모 내역을 읽지 못함(로그인·인증 확인 필요): " + clean(data.get("note"), 400), login=False)
     items = [check_item(i) for i in data.get("items") or [] if isinstance(i, dict)][:MAX_CHECK_ITEMS]
     tabs = data.get("tab_counts") if isinstance(data.get("tab_counts"), dict) else {}
     tab_counts = {k: v for k, v in tabs.items() if k in ("전체", "신청", "당첨", "종료") and isinstance(v, int) and v >= 0}
@@ -836,6 +844,41 @@ def run_check_job(api, check, claim_token, aside, profile="", secrets=(), timeou
         log("check", job, "앱에서 중단해 결과를 반영하지 않음")
         return "cancelled"
     log("check", job, "결과 반영", count=len(items))
+    return "done"
+
+
+LOGIN_CHECK_TIMEOUT = ("2m", 120)
+
+
+def login_check_prompt():
+    """[다시 로그인했어요] 확인 지시문. 응모 내역 주소를 열기만 하고 로그인 여부만 답한다(읽기만)."""
+    return f"""무신사 로그인 상태만 확인하세요. 아래 주소를 열기만 하고 아무것도 누르거나 입력하지 마세요.
+로그인 시도, 아이디·비밀번호 입력, 본인인증·캡차 진행을 하지 마세요. 로그인 화면이 나오면 거기서 멈추고 logged_in을 false로 답하세요.
+응모 내역이나 마이페이지가 보이면 logged_in은 true입니다. 답에 주소·연락처 같은 개인정보를 넣지 마세요.
+{NO_SANDBOX_PREFLIGHT}
+주소: {MUSINSA_APPLIED_URL}
+마지막 답은 다른 말 없이 JSON 한 줄만 쓰세요: {{"logged_in": true 또는 false, "detail": "판단 근거 한 줄"}}
+"""
+
+
+def run_login_check(api, check_id, owner, aside, profile="", secrets=()):
+    """로그인 확인 작업(1회). logged_in true/false는 result로, Aside 실행 실패·답 해석 실패는 fail(로그인 판단 없음)."""
+    job = f"check-{check_id}"
+    log("login", job, "Aside로 무신사 로그인 확인(읽기만)")
+    run = run_aside(aside, login_check_prompt(), LOGIN_CHECK_TIMEOUT, profile, secrets)
+    tail = f" · Aside 세션 {run['session']}" if run.get("session") else ""
+    answer = parse_answer(run["answer"]) if run["ok"] else None
+    logged_in = answer.get("logged_in") if isinstance(answer, dict) else None
+    if not run["ok"] or not isinstance(logged_in, bool):
+        reason = run["error"] if not run["ok"] else "Aside 답을 해석하지 못함: " + clean(run["answer"], 300)
+        post_retry(api, f"checks/{check_id}/fail", {**owner, "session_id": run.get("session", ""),
+                                                   "message": (reason[:1500] + tail)}, job)
+        log("login", job, "로그인 확인 실패(판단 못 함)")
+        return "failed"
+    post_retry(api, f"checks/{check_id}/result", {**owner, "items": [], "logged_in": logged_in,
+                                                 "session_id": run.get("session", ""),
+                                                 "message": clean(answer.get("detail"), 300)}, job)
+    log("login", job, "로그인 확인 끝", logged_in=logged_in)
     return "done"
 
 
@@ -968,7 +1011,8 @@ def run_aside_job(api, folder, job_id, execution, aside, profile="", secrets=())
         else:
             head, reason = PREFLIGHT_UNREADABLE, clean(check["answer"], 300)
         tail = f" · Aside 세션 {check['session']}" if check["session"] else ""
-        owned(api, folder, job_id, "preflight-failed", detail=(head + ": " + (reason or "이유 없음"))[:900] + tail)
+        owned(api, folder, job_id, "preflight-failed", detail=(head + ": " + (reason or "이유 없음"))[:900] + tail,
+              login=False if head == LOGIN_LOST else None)
         log("preflight", job_id, head + " · 상품은 대기 유지")
         return "preflight_failed"
     while True:
