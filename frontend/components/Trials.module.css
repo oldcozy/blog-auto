@@ -49,6 +49,12 @@
   cursor: pointer;
 }
 
+/* 신청 마감이 지난 후보: 체크 칸을 흐리게 끈다(이유는 마우스를 올리면 title, 카드에는 '마감 지남') */
+.checkClosed input {
+  cursor: not-allowed;
+  opacity: 0.4;
+}
+
 .thumb {
   width: 64px;
   height: 64px;

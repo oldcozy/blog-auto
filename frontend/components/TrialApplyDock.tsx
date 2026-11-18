@@ -20,13 +20,17 @@ type Props = {
   beforeStart: () => Promise<void>;
   /** 작업을 만들었을 때(목록을 다시 읽는다). */
   onStarted: () => void;
+  /** 지금 신청 마감이 지났는지(보내기 직전에 다시 본다). */
+  isClosed?: (id: number) => boolean;
+  /** 보내기 직전 마감이 지난 상품을 찾았을 때(목록이 그 체크를 풀게 한다). */
+  onClosed?: () => void;
 };
 
 /**
  * 하단 막대: 'N개 선택 · [N개 신청하기]'. 누르면 막대 안에 확인 창(선택 수·동의 대행·배송·대기 시간)을 열고
  * [신청 시작]으로 바로 신청 작업을 만든다. 진행 상태·중단·이어서 신청은 맨 위 상태 줄이 맡는다.
  */
-export function TrialApplyDock({ ids, missingOptions, settings, beforeStart, onStarted }: Props) {
+export function TrialApplyDock({ ids, missingOptions, settings, beforeStart, onStarted, isClosed, onClosed }: Props) {
   const [open, setOpen] = useState(false);
   const [agent, setAgent] = useState<TrialAgentStatus | null>(null);
   const [busy, setBusy] = useState(false);
@@ -65,6 +69,14 @@ export function TrialApplyDock({ ids, missingOptions, settings, beforeStart, onS
     setError("");
     try {
       await beforeStart();
+      // 화면을 켜 둔 사이 마감이 지난 상품이 있으면 보내지 않고 체크를 풀어 다시 확인받는다
+      // (확인 창의 개수와 실제로 보내는 상품이 같게)
+      const closed = isClosed ? ids.filter(isClosed).length : 0;
+      if (closed > 0) {
+        onClosed?.();
+        setError(`그 사이 신청 마감이 지난 ${closed}개의 체크를 풀었어요. 개수를 확인하고 다시 눌러 주세요.`);
+        return;
+      }
       const signature = JSON.stringify([ids, delay.min, delay.max]);
       // 응답이 유실되어도 같은 요청 번호로 보내 중복 실행을 막는다.
       if (requestRef.current?.signature !== signature) requestRef.current = { signature, id: newRequestId() };

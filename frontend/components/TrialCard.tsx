@@ -170,6 +170,8 @@ type Props = {
   trial: Trial;
   /** 체크 칸을 보여 줄지(에이전트 신청에 넣을 수 있는 상태일 때만). */
   selectable: boolean;
+  /** 신청 마감이 지났음: 체크 칸을 끄고(이유를 보이고) 마감 표시를 '마감 지남'으로 한다. */
+  closed?: boolean;
   checked: boolean;
   onToggle: (id: number) => void;
   onChange: (trial: Trial) => void;
@@ -187,7 +189,7 @@ type Props = {
  * 체험단 한 줄: 체크, 사진, 이름, 브랜드, 마감 D-day, AI가 고른 이유, 고를 옵션(고칠 수 있음), 메뉴(⋯), 상태별 결과 버튼.
  * 옵션은 칸을 벗어날 때 저장한다. 옵션이 비면 신청할 수 없다.
  */
-export function TrialCard({ trial, selectable, checked, onToggle, onChange, onRemove, onSkipped, onError, trackSave, hasCriteria = false }: Props) {
+export function TrialCard({ trial, selectable, closed = false, checked, onToggle, onChange, onRemove, onSkipped, onError, trackSave, hasCriteria = false }: Props) {
   const [titleOpen, setTitleOpen] = useState(false);
   const [options, setOptions] = useState(trial.options);
   const [savedAt, setSavedAt] = useState(0);
@@ -276,7 +278,12 @@ export function TrialCard({ trial, selectable, checked, onToggle, onChange, onRe
   }
 
   // 신청 마감 D-day는 신청 전에만 의미가 있다(신청함 이후에는 발표일·후기 마감을 보인다)
-  const dday = ["applied", "selected", "not_selected", "received", "posted"].includes(trial.status) ? null : ddayLabel(trial.days_left);
+  // 마감 시각이 지났으면 같은 날(오늘 마감)이어도 '마감 지남'으로 보인다(체크 칸 비활성과 같은 기준)
+  const dday = ["applied", "selected", "not_selected", "received", "posted"].includes(trial.status)
+    ? null
+    : closed
+      ? ddayLabel(-1)
+      : ddayLabel(trial.days_left);
   const announce = trial.status === "applied" || trial.status === "applying" ? announceLabel(trial) : null;
   const reviewDays = trial.status === "received" ? reviewDaysLeft(trial) : null;
   const review = reviewDays === null ? null : reviewLabel(reviewDays);
@@ -296,8 +303,17 @@ export function TrialCard({ trial, selectable, checked, onToggle, onChange, onRe
   return (
     <li className={itemClass}>
       {selectable && (
-        <label className={styles.check} aria-label={`${trial.title} 고르기`}>
-          <input type="checkbox" checked={checked} onChange={() => onToggle(trial.id)} />
+        <label
+          className={`${styles.check} ${closed ? styles.checkClosed : ""}`}
+          aria-label={closed ? `${trial.title}: 신청 마감이 지나 고를 수 없어요` : `${trial.title} 고르기`}
+          title={closed ? "신청 마감이 지나 고를 수 없어요" : undefined}
+        >
+          <input
+            type="checkbox"
+            checked={checked && !closed}
+            disabled={closed}
+            onChange={() => onToggle(trial.id)}
+          />
         </label>
       )}
       {showImage && (

@@ -149,7 +149,10 @@ def test_changed_options_unsupported_urls_and_intervals_rejected(client):
         trial = session.get(models.Trial, body["ids"][0])
         trial.apply_end = datetime.now(timezone.utc) - timedelta(seconds=1)
         session.commit()
-    assert client.post("/api/trials/executions", json={**body, "request_id": uuid4().hex}).status_code == 422
+    # 마감이 지난 상품은 빼고 나머지로 만든다(전체를 막지 않음)
+    result = client.post("/api/trials/executions", json={**body, "request_id": uuid4().hex})
+    assert result.status_code == 201, result.text
+    assert [i["trial_id"] for i in result.json()["items"]] == [body["ids"][1]]
 
 
 def test_starting_is_not_running_and_late_agent_cannot_start(client, monkeypatch):
@@ -298,3 +301,55 @@ def test_only_unapplied_candidates_can_run(client, status):
     body = ready(client, 1)
     other = add_trial(88, status=status)
     assert client.post("/api/trials/executions", json={**body, "ids": [other]}).status_code == 422
+
+
+def expire(*ids):
+    with SessionLocal() as session:
+        for trial_id in ids:
+            session.get(models.Trial, trial_id).apply_end = datetime.now(timezone.utc) - timedelta(seconds=1)
+        session.commit()
+
+
+def test_expired_trials_are_left_out_and_reported(client):
+    body = ready(client, 3)
+    expire(body["ids"][0], body["ids"][2])
+    result = client.post("/api/trials/executions", json=body)
+    assert result.status_code == 201, result.text
+    data = result.json()
+    assert [i["trial_id"] for i in data["items"]] == [body["ids"][1]]
+    assert data["message"] == "마감이 지난 2개는 빼고 신청해요"
+    # 응답이 유실되어 같은 요청 번호로 다시 보내면 같은 작업을 돌려준다
+    again = client.post("/api/trials/executions", json=body)
+    assert again.status_code == 201
+    assert again.json()["id"] == body["request_id"] and again.json()["items"] == data["items"]
+    # 같은 요청 번호에 다른 상품(마감 안 된 것)을 섞으면 거절
+    other = add_trial(99)
+    assert client.post("/api/trials/executions", json={**body, "ids": body["ids"] + [other]}).status_code == 409
+    # 작업에 들어간 상품을 빼고 보내도 거절
+    assert client.post("/api/trials/executions", json={**body, "ids": [body["ids"][0]]}).status_code == 409
+
+
+def test_all_expired_is_422(client):
+    body = ready(client, 2)
+    expire(*body["ids"])
+    result = client.post("/api/trials/executions", json=body)
+    assert result.status_code == 422 and "마감" in result.json()["detail"]
+    with SessionLocal() as session:
+        assert session.get(models.TrialExecution, body["request_id"]) is None
+
+
+def test_other_reasons_still_reject_whole_request(client):
+    body = ready(client, 2)
+    expire(body["ids"][0])
+    with SessionLocal() as session:
+        session.get(models.Trial, body["ids"][1]).status = "applied"
+        session.commit()
+    assert client.post("/api/trials/executions", json=body).status_code == 422
+    kakao = add_trial("kakao-2", url="https://gift.kakao.com/product/2")
+    fresh = add_trial(77)
+    response = client.post("/api/trials/executions", json={**body, "ids": [fresh, kakao], "request_id": uuid4().hex})
+    assert response.status_code == 422
+    # 신청 전이 아닌 상품은 마감이 지났어도 '마감'으로 빼지 않고 거절한다
+    expire(body["ids"][1])
+    response = client.post("/api/trials/executions", json={**body, "ids": [fresh, body["ids"][1]], "request_id": uuid4().hex})
+    assert response.status_code == 422

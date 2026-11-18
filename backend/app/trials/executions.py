@@ -166,10 +166,42 @@ def close_reviewed(job, message):
     close(job, "cancelled", message)
 
 
+def is_expired(trial):
+    """신청 마감이 지났는지. 한 번 지나면 계속 지난 상태다(멱등 비교에 쓴다)."""
+    return trial.apply_end is not None and _utc(trial.apply_end) <= now()
+
+
 def can_apply(trial):
     """신청 전이고 마감 전인 무신사 체험단인지."""
-    expired = trial.apply_end is not None and _utc(trial.apply_end) <= now()
-    return trial.status in APPLICABLE and not expired and bool(SUPPORTED_URL.fullmatch(trial.url or ""))
+    return trial.status in APPLICABLE and not is_expired(trial) and bool(SUPPORTED_URL.fullmatch(trial.url or ""))
+
+
+def only_expired(trial):
+    """마감만 지났고 나머지(상태·주소)는 신청할 수 있는 후보인지. 이런 것은 요청 전체를 막지 않고 뺀다."""
+    return trial.status in APPLICABLE and is_expired(trial) and bool(SUPPORTED_URL.fullmatch(trial.url or ""))
+
+
+def expired_message(count):
+    return f"마감이 지난 {count}개는 빼고 신청해요" if count else ""
+
+
+def same_start(session, existing, data, user):
+    """같은 요청 번호로 다시 보낸 신청인지. 작업에서 뺀(마감 지난) 상품은 요청 ids에만 있으므로,
+    작업 상품 순서가 요청 순서와 같고 빠진 상품이 모두 마감이 지난 내 상품이면 같은 요청으로 본다."""
+    if (existing.owner_id != user.id or existing.delay_min_seconds != data.delay_min_seconds
+            or existing.delay_max_seconds != data.delay_max_seconds):
+        return False
+    job_ids = [item["trial_id"] for item in existing.items]
+    kept = set(job_ids)
+    if [i for i in data.ids if i in kept] != job_ids:
+        return False
+    for trial_id in data.ids:
+        if trial_id in kept:
+            continue
+        trial = session.get(models.Trial, trial_id)
+        if trial is None or trial.owner_id != user.id or not is_expired(trial):
+            return False
+    return True
 
 
 def check_can_start(session, user, exclude_job_id=None):
@@ -276,25 +308,28 @@ def status(session: Session = Depends(get_session), user: models.User = Depends(
 def start(data: StartInput, session: Session = Depends(get_session), user: models.User = Depends(current_user)):
     existing = session.get(models.TrialExecution, data.request_id)
     if existing:
-        if (existing.owner_id != user.id or [item["trial_id"] for item in existing.items] != data.ids
-                or existing.delay_min_seconds != data.delay_min_seconds
-                or existing.delay_max_seconds != data.delay_max_seconds):
+        if not same_start(session, existing, data, user):
             raise HTTPException(409, "같은 요청 번호로 다른 상품을 신청할 수 없어요")
         return output(existing)
     if not data.pilot_confirmed:
         raise HTTPException(422, "실제 신청 대상과 옵션을 확인하고 동의해 주세요")
     setting, criteria = check_can_start(session, user)
-    items = []
+    items, expired = [], 0
     for trial_id in data.ids:
         trial = session.get(models.Trial, trial_id, with_for_update=True)
         if trial is None or trial.owner_id != user.id:
             raise HTTPException(404, f"#{trial_id} 상품이 없어요")
-        item = new_item(trial, criteria)
+        if only_expired(trial):
+            # 화면을 켜 둔 사이 마감이 지난 후보 하나 때문에 나머지 신청까지 막지 않는다
+            expired += 1
+            continue
         if not can_apply(trial):
             raise HTTPException(422, f"#{trial_id}: 신청 전이고 마감 전인 무신사 체험단만 실행할 수 있어요")
-        items.append(item)
+        items.append(new_item(trial, criteria))
+    if not items:
+        raise HTTPException(422, "고른 상품이 모두 신청 마감이 지났어요")
     job = add_job(session, data.request_id, user, items, setting, criteria,
-                  data.delay_min_seconds, data.delay_max_seconds)
+                  data.delay_min_seconds, data.delay_max_seconds, expired_message(expired))
     return output(job)
 
 
@@ -333,7 +368,8 @@ def resume(job_id: str, data: ResumeInput, session: Session = Depends(get_sessio
     if any(trial_id not in retryable for trial_id in data.retry_ids):
         raise HTTPException(422, "다시 시도할 수 없는 상품이 들어 있어요")
     retry = set(data.retry_ids)
-    items, dropped = [], 0
+    # start와 같은 규칙: 마감이 지난 상품은 빼고 나머지로 만든다. 이어서 하기는 이미 신청된 상품 등도 빼고 알린다
+    items, dropped, expired = [], 0, 0
     for old_item in old_items:
         trial_id = old_item["trial_id"]
         if old_item["status"] != "pending" and trial_id not in retry:
@@ -346,15 +382,21 @@ def resume(job_id: str, data: ResumeInput, session: Session = Depends(get_sessio
             # 사용자가 신청되지 않았음을 확인하고 다시 시도를 고른 상품
             trial.status = old_item.get("previous_status") or "new"
         if not can_apply(trial):
-            dropped += 1
+            if only_expired(trial):
+                expired += 1
+            else:
+                dropped += 1
             continue
         items.append(new_item(trial, criteria))
     if not items:
+        if expired and not dropped:
+            raise HTTPException(422, "이어서 할 상품이 모두 신청 마감이 지났어요")
         raise HTTPException(422, "이어서 할 상품이 없어요")
     if old.status == "needs_review":
         close_reviewed(old, "이어서 신청하려고 작업을 종료했어요. 결과가 불명확한 상품은 신청 확인 중으로 남겨 두었어요")
         session.flush()  # 계정당 진행 작업 하나(active_slot) 제약: 예전 작업을 먼저 비운다
-    message = f"{dropped}개는 이미 신청·마감이라 뺐어요" if dropped else ""
+    message = " · ".join(filter(None, [expired_message(expired),
+                                       f"{dropped}개는 이미 신청했거나 신청할 수 없어 뺐어요" if dropped else ""]))
     job = add_job(session, data.request_id, user, items, setting, criteria,
                   old.delay_min_seconds, old.delay_max_seconds, message)
     logger.info("trial execution resumed from %s", old.id, extra={"job_id": job.id, "stage": "resume"})

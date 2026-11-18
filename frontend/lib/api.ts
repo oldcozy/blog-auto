@@ -675,6 +675,18 @@ export function pickSummaryLine(result: TrialPick["result"] | undefined): string
 
 export const TRIAL_APPLICABLE: TrialStatus[] = ["new", "planned", "failed"];
 
+/** 신청 마감(apply_end)이 지났는지. 서버 can_apply와 같은 기준(마감 시각 <= 지금). 마감을 모르면 false. */
+export function isApplyClosed(t: Pick<Trial, "apply_end">, now: number = Date.now()): boolean {
+  if (!t.apply_end) return false;
+  const end = Date.parse(t.apply_end);
+  return !Number.isNaN(end) && end <= now;
+}
+
+/** 체크해서 신청을 맡길 수 있는 후보인지(신청 전 상태이고 마감 전). */
+export function canSelectTrial(t: Pick<Trial, "status" | "apply_end">, now: number = Date.now()): boolean {
+  return TRIAL_APPLICABLE.includes(t.status) && !isApplyClosed(t, now);
+}
+
 export type Trial = {
   id: number;
   source: string; // "musinsa"(무신사 체험단). 예전에 링크로 넣은 것은 "manual"
