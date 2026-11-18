@@ -17,6 +17,7 @@ from app.trials import checks
 from app.trials.schemas import KST, parse_announce
 from tests.test_accounts import accounts  # noqa: F401  (픽스처 재사용: alice 프로필 있음, bob 없음)
 from tests.test_trial_agent_bridge import aside_out, bridge, fake_aside, ClientApi
+from tests.trial_logins import reset_logins  # noqa: F401,E402  (무신사 로그인 상태 비우기·메일 막기)
 
 TOKEN = "t" * 40
 AUTH = {"Authorization": "Bearer " + TOKEN}

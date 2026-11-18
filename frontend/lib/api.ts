@@ -766,6 +766,17 @@ export type TrialCheckState = {
   connected?: boolean;
 };
 
+/** 무신사 로그인 상태(service_logins)와 마지막 [다시 로그인했어요] 확인 작업(docs/tasks/login-state.md). */
+export type TrialLoginCheckState = {
+  state: "ok" | "lost" | "unknown";
+  detail: string;
+  changed_at: string | null;
+  /** 마지막 로그인 확인 작업(trigger "login"). 없으면 null. */
+  check: TrialCheck | null;
+  connected: boolean;
+  has_aside_profile: boolean;
+};
+
 export const isCheckActive = (check: TrialCheck | null | undefined) =>
   Boolean(check && (check.status === "queued" || check.status === "running"));
 
@@ -823,6 +834,8 @@ export type TrialDaily = {
   next_daily_at: string | null;
   /** next_daily_at이 실패한 자동 고르기를 1시간 뒤 한 번 더 하는 시각인지. 예전 서버에는 없다. */
   next_daily_retry?: boolean;
+  /** 무신사 로그인이 풀려 자동 고르기를 멈췄는지(service_logins). 예전 서버에는 없다. */
+  login_lost?: boolean;
   no_prompt_message: string;
   today: TrialDailyDay;
   /** 오늘부터 과거로 */
@@ -916,6 +929,10 @@ export const trialApi = {
     request<TrialCheck>("/trials/checks", json("POST", { mode })),
   checkState: () => request<TrialCheckState>("/trials/checks/current", { cache: "no-store" }),
   cancelCheck: (id: number) => request<TrialCheck>(`/trials/checks/${id}/cancel`, json("POST", {})),
+  /** 무신사 로그인 상태와 마지막 로그인 확인 작업. */
+  loginCheckState: () => request<TrialLoginCheckState>("/trials/checks/login", { cache: "no-store" }),
+  /** [다시 로그인했어요]: Aside가 무신사 로그인만 확인한다(읽기만). 이미 확인 중이면 그 작업. */
+  requestLoginCheck: () => request<TrialCheck>("/trials/checks/login", json("POST", {})),
 };
 
 export type TrialExecution = {

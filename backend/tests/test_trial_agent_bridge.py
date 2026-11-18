@@ -64,6 +64,7 @@ from app import models  # noqa: E402
 from app.config import get_settings  # noqa: E402
 from app.db import SessionLocal, init_db  # noqa: E402
 from app.main import app  # noqa: E402
+from tests.trial_logins import reset_logins  # noqa: F401,E402  (무신사 로그인 상태 비우기·메일 막기)
 
 TOKEN = "t" * 40
 AUTH = {"Authorization": "Bearer " + TOKEN}
@@ -294,8 +295,9 @@ def test_aside_preflight_failure_keeps_items_pending(server, tmp_path, monkeypat
     assert result == "preflight_failed" and job["status"] == "preflight_failed"
     assert {i["status"] for i in job["items"]} == {"pending"}
     assert head in job["message"]
-    todos = server.get("/api/home/trials").json()["todos"]
-    assert any(t["key"] == "trials-login" for t in todos) is login
+    # 무신사 로그인 상태(service_logins)는 logged_in=false일 때만 '풀림'(docs/tasks/login-state.md)
+    musinsa = next(i for i in server.get("/api/logins").json()["items"] if i["service"] == "musinsa")
+    assert (musinsa["state"] == "lost") is login
     assert len(calls) == 1
     assert not any(path.endswith("/next") for path, _ in api.calls)
     with SessionLocal() as session:

@@ -28,7 +28,7 @@ from sqlalchemy import case, exists, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased
 
-from app import models
+from app import logins, models
 from app.auth import current_user
 from app.db import get_session
 from app.trials import daily
@@ -141,8 +141,23 @@ def known_event_ids(session: Session, owner_id: int | None) -> list[str]:
     return list(dict.fromkeys(excluded + others))[:MAX_HINT_IDS]
 
 
+def notify_daily(session: Session, pick: models.TrialPick) -> None:
+    """자동(daily) 고르기가 끝나면 그 계정에 한 번 알린다(성공은 '신규 N건 중 M건…', 실패는 이유). 수동 고르기는 알리지 않는다.
+    끝날 때(done·failed로 바뀔 때) 한 번만 부른다. 알림 실패는 작업에 영향이 없다(logins.notify_user)."""
+    if pick.trigger != "daily":
+        return
+    if pick.status == "done":
+        head = (pick.message or "").split(" · Aside 메모:")[0]
+        subject = "체험단 자동 고르기 · " + (head.split(" · ")[0] if head else "끝났어요")
+        text = "하루 한 번 자동 고르기가 끝났어요.\n" + (pick.message or "")
+    else:
+        subject = "체험단 자동 고르기 실패"
+        text = "하루 한 번 자동 고르기가 실패했어요.\n" + (pick.message or "")
+    logins.notify_user(session, pick.owner_id, subject[:200], text, href="/trials?tab=candidates")
+
+
 def expire_stale(session: Session) -> None:
-    changed = False
+    changed: list[models.TrialPick] = []
     for pick in session.scalars(select(models.TrialPick).where(
         models.TrialPick.active_slot == 1, models.TrialPick.status == "running",
     )):
@@ -152,9 +167,11 @@ def expire_stale(session: Session) -> None:
             pick.updated_at = daily.now()  # 실패 시각(daily.retry_at)
             pick.message = "PC 실행기가 결과를 보내지 않아 멈췄어요. 연결기를 확인하고 다시 고르게 해 주세요"
             logger.warning("trial pick stale", extra={"job_id": f"pick-{pick.id}", "stage": "pick_stale"})
-            changed = True
+            changed.append(pick)
     if changed:
         session.commit()
+        for pick in changed:
+            notify_daily(session, pick)
 
 
 def _get(session: Session, pick_id: int, user: models.User | None = None) -> models.TrialPick:
@@ -267,6 +284,8 @@ class ResultInput(OwnedInput):
     scanned: int | None = Field(default=None, ge=0, le=100000)
     # Aside가 목록에서 본 체험단 번호 전부(후보로 고르지 않은 것도). 매일 소식의 '새로 올라온 수'에 쓴다
     scanned_ids: list[Any] = Field(default_factory=list, max_length=daily.MAX_SCANNED_IDS)
+    # 목록 화면에서 본 무신사 로그인 상태(T2). 모르면 None(예전 연결기)
+    logged_in: bool | None = None
 
 
 class FailInput(OwnedInput):
@@ -463,15 +482,22 @@ def submit_result(pick_id: int, data: ResultInput, session: Session = Depends(ge
         summary["seen_recorded"] = True  # 매일 소식: 이 고르기로 본 번호를 기록함(없으면 그날 '새로 올라온 수'는 기록 전)
         if first_ever:
             summary["baseline"] = True
+    if data.logged_in is not None:
+        summary["logged_in"] = data.logged_in
     pick.status, pick.active_slot, pick.result = "done", None, summary
     pick.aside_session = _one_line(data.session_id, 80)
     pick.message = summary_message(summary, _one_line(data.note, 300))
+    if data.logged_in is False:
+        pick.message = (pick.message + " · 무신사 로그인이 풀려 있었어요(목록은 로그인 없이 읽음)")[:2000]
+    logins.report(session, pick.owner_id, logins.MUSINSA, data.logged_in,
+                  "고르기 목록 화면: " + ("로그인 표시 있음" if data.logged_in else "로그인 버튼 보임") if data.logged_in is not None else "")
     try:
         session.commit()
     except IntegrityError:
         session.rollback()
         raise HTTPException(409, "후보를 저장하는 중에 다른 변경과 겹쳤어요. 다시 보내 주세요") from None
     logger.info("trial pick done: %d added", summary["added"], extra={"job_id": f"pick-{pick.id}", "stage": "pick_result"})
+    notify_daily(session, pick)
     return {"accepted": True, "pick": output(pick)}
 
 
@@ -483,6 +509,8 @@ def fail_pick(pick_id: int, data: FailInput, session: Session = Depends(get_sess
         pick.updated_at = daily.now()  # 실패 시각: 자동 고르기 다시 하기(daily.retry_at)와 같은 시계
         pick.aside_session = _one_line(data.session_id, 80)
         pick.message = ("고르지 못했어요: " + (_one_line(data.detail, 1500) or "알 수 없는 오류"))
+        logins.report(session, pick.owner_id, logins.MUSINSA, None)  # 실행 실패는 로그인 판단 못 함
         session.commit()
         logger.warning("trial pick failed", extra={"job_id": f"pick-{pick.id}", "stage": "pick_fail"})
+        notify_daily(session, pick)
     return {"pick": output(pick)}

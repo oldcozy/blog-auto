@@ -10,6 +10,7 @@ from app.trials.settings import exclude_words
 from tests.test_accounts import AGENT, _online, accounts, trial_accounts  # noqa: F401  (픽스처 재사용)
 from tests.test_trial_agent_bridge import bridge
 from tests.test_trial_picks import cand, claim, client, online, start, submit  # noqa: F401
+from tests.trial_logins import reset_logins  # noqa: F401,E402  (무신사 로그인 상태 비우기·메일 막기)
 
 
 def test_settings_save_exclude_criteria(client):

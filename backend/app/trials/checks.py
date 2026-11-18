@@ -31,7 +31,7 @@ from sqlalchemy import exists, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app import models
+from app import logins, models
 from app.auth import current_user
 from app.db import get_session
 from app.trials.executions import IN_AGENT, NO_PROFILE, authenticate_agent, enabled, now, online, owner_profile
@@ -52,6 +52,9 @@ DAILY_INTERVAL = timedelta(hours=24)
 STALE_SECONDS = 30 * 60
 BUSY_MESSAGE = "이미 결과를 확인하는 중이에요. 끝나거나 중단한 뒤 다시 눌러 주세요"
 MODES = ("incremental", "full")
+# [다시 로그인했어요]: 무신사 로그인만 확인하는 1분짜리 작업(읽기만). 결과 확인 작업 표를 trigger="login"으로 같이 쓴다
+LOGIN_TRIGGER = "login"
+LOGIN_MODE = "login"
 MAX_KNOWN = 60  # incremental: Aside에게 넘기는 '이미 반영된 것'(최근 것부터) 수
 AFTER_STATUSES = (models.TRIAL_SELECTED, models.TRIAL_NOT_SELECTED, models.TRIAL_RECEIVED, models.TRIAL_POSTED)
 
@@ -152,14 +155,25 @@ def _daily_due(session: Session, owner_id: int, at: datetime) -> datetime | None
         if first is None:
             return None
         return datetime.combine(_kst_day(first), datetime.min.time(), tzinfo=KST)
-    last = session.scalar(select(models.TrialCheck.created_at).where(models.TrialCheck.owner_id == owner_id)
-                          .order_by(models.TrialCheck.id.desc()).limit(1))
-    return _utc(last) + DAILY_INTERVAL if last else at
+    last = session.scalars(select(models.TrialCheck).where(
+        models.TrialCheck.owner_id == owner_id, models.TrialCheck.trigger != LOGIN_TRIGGER,
+    ).order_by(models.TrialCheck.id.desc()).limit(1)).first()
+    if last is None:
+        return at
+    if last.status == "failed":
+        # 실패한 뒤 무신사 로그인이 다시 확인됐으면([다시 로그인했어요]) 24시간을 기다리지 않고 바로(T3)
+        row = logins.get(session, owner_id, logins.MUSINSA)
+        ended = _utc(last.finished_at or last.updated_at)
+        if row is not None and row.state == models.LOGIN_OK and row.changed_at and _utc(row.changed_at) > ended:
+            return at
+    return _utc(last.created_at) + DAILY_INTERVAL
 
 
 def next_daily_at(session: Session, user: models.User) -> datetime | None:
     if not user.aside_profile or user.disabled or not _auto_check_on(session, user.id):
         return None
+    if logins.is_lost(session, user.id, logins.MUSINSA):
+        return None  # 로그인이 풀린 동안 멈춤
     current = now()
     due = _daily_due(session, user.id, current)
     return None if due is None else max(due, current)
@@ -174,6 +188,8 @@ def ensure_daily(session: Session) -> int:
     )).all():
         if not _auto_check_on(session, user.id):
             continue
+        if logins.is_lost(session, user.id, logins.MUSINSA):
+            continue  # 무신사 로그인이 풀린 동안 자동 확인을 만들지 않는다(docs/tasks/login-state.md)
         if session.scalar(select(models.TrialCheck.id).where(
             models.TrialCheck.owner_id == user.id, models.TrialCheck.active_slot == 1,
         )):
@@ -263,8 +279,9 @@ def create_check(data: CreateInput | None = None, session: Session = Depends(get
 @router.get("/current")
 def current_check(session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> dict:
     expire_stale(session)
-    check = session.scalars(select(models.TrialCheck).where(models.TrialCheck.owner_id == user.id)
-                            .order_by(models.TrialCheck.id.desc())).first()
+    check = session.scalars(select(models.TrialCheck).where(
+        models.TrialCheck.owner_id == user.id, models.TrialCheck.trigger != LOGIN_TRIGGER,
+    ).order_by(models.TrialCheck.id.desc())).first()
     due = next_daily_at(session, user)
     return {"enabled": enabled(), "connected": online(session), "check": output(check) if check else None,
             "has_aside_profile": bool(user.aside_profile), "auto_check": _auto_check_on(session, user.id),
@@ -297,11 +314,15 @@ class ResultInput(OwnedInput):
     session_id: str = Field(default="", max_length=80)
     # 무신사 응모 내역 위 탭 숫자(전체·신청·당첨·종료). 앱 개수와 맞춰 보여 준다
     tab_counts: dict[str, int] = Field(default_factory=dict)
+    # 로그인 확인 작업(mode login)의 답. 결과 확인은 응모 내역을 읽었으면 로그인된 것이라 보내지 않아도 된다
+    logged_in: bool | None = None
 
 
 class FailInput(OwnedInput):
     message: str = Field(default="", max_length=2000)
     session_id: str = Field(default="", max_length=80)
+    # 로그인 화면·본인 인증에서 멈췄으면 False(연결기). 실행 실패·답 해석 실패는 None
+    login: bool | None = None
 
 
 def _busy(session: Session) -> bool:
@@ -315,6 +336,8 @@ def _busy(session: Session) -> bool:
 
 
 def _mode(check: models.TrialCheck) -> str:
+    if check.trigger == LOGIN_TRIGGER:
+        return LOGIN_MODE
     mode = (check.result or {}).get("mode")
     return mode if mode in MODES else "full"  # 예전 작업(mode 없음)은 예전 방식
 
@@ -361,6 +384,10 @@ def claim_check(session: Session = Depends(get_session)) -> dict:
     session.refresh(check)
     logger.info("trial check claimed", extra={"job_id": f"check-{check.id}", "stage": "check_claim"})
     mode = _mode(check)
+    if mode == LOGIN_MODE:
+        return {"check": {"id": check.id, "trigger": check.trigger, "mode": mode, "aside_profile": profile,
+                          "trials": [], "known": []},
+                "claim_token": token, "aside_profile": profile}
     trials = _trial_rows(session, check.owner_id, mode)
     known = known_rows(session, check.owner_id) if mode == "incremental" else []
     # 결과 메시지의 '발표 지난 N개'·'아직 발표 전'을 세려고 넘긴 대상 번호를 남긴다
@@ -564,6 +591,8 @@ def submit_result(check_id: int, data: ResultInput, session: Session = Depends(g
     if check.status != "running":
         raise HTTPException(409, "이미 끝난 결과 확인 작업이에요")
     mode = _mode(check)
+    if mode == LOGIN_MODE:
+        return _finish_login_check(session, check, data)
     target_ids = [i for i in (check.result or {}).get("target_ids", []) if isinstance(i, int)]
     summary = ingest(session, check, data.items)
     session.flush()
@@ -579,6 +608,7 @@ def submit_result(check_id: int, data: ResultInput, session: Session = Depends(g
     check.found, check.updated, check.result = found, summary["updated"], summary
     check.aside_session = _one_line(data.session_id, 80)
     _finish(check, "done", summary_message(summary, found, _one_line(data.message, 300)))
+    logins.report(session, check.owner_id, logins.MUSINSA, True, "응모 내역을 읽음")
     try:
         session.commit()
     except IntegrityError:
@@ -594,7 +624,74 @@ def fail_check(check_id: int, data: FailInput, session: Session = Depends(get_se
     check = _owned(session, check_id, data.claim_token)
     if check.status in ACTIVE:
         check.aside_session = _one_line(data.session_id, 80)
-        _finish(check, "failed", "확인하지 못했어요: " + (_one_line(data.message, 1500) or "알 수 없는 오류"))
+        prefix = "로그인 확인 실패: " if check.trigger == LOGIN_TRIGGER else "확인하지 못했어요: "
+        _finish(check, "failed", prefix + (_one_line(data.message, 1500) or "알 수 없는 오류"))
+        logins.report(session, check.owner_id, logins.MUSINSA, data.login, _one_line(data.message, 300))
         session.commit()
         logger.warning("trial check failed", extra={"job_id": f"check-{check.id}", "stage": "check_fail"})
     return {"check": output(check)}
+
+
+def _finish_login_check(session: Session, check: models.TrialCheck, data: "ResultInput") -> dict:
+    """로그인 확인 작업의 답. logged_in이 True면 상태를 풀고(그날 미뤄진 자동 고르기·결과 확인은 다음 claim에 바로 생긴다),
+    아니면 풀린 채로 둔다."""
+    note = _one_line(data.message, 300)
+    check.aside_session = _one_line(data.session_id, 80)
+    check.result = {**(check.result or {}), "logged_in": data.logged_in}
+    if data.logged_in:
+        _finish(check, "done", "무신사 로그인이 확인됐어요" + (f" · {note}" if note else ""))
+    else:
+        _finish(check, "failed", "로그인 확인 실패: 아직 로그인 화면이에요" + (f" · {note}" if note else ""))
+    logins.report(session, check.owner_id, logins.MUSINSA, data.logged_in, note or "로그인 확인 작업")
+    session.commit()
+    logger.info("trial login check: %s", data.logged_in, extra={"job_id": f"check-{check.id}", "stage": "login_check"})
+    return {"accepted": True, "check": output(check)}
+
+
+# ---------------------------------------------------------------- [다시 로그인했어요] (docs/tasks/login-state.md)
+
+def _latest_login_check(session: Session, owner_id: int) -> models.TrialCheck | None:
+    return session.scalars(select(models.TrialCheck).where(
+        models.TrialCheck.owner_id == owner_id, models.TrialCheck.trigger == LOGIN_TRIGGER,
+    ).order_by(models.TrialCheck.id.desc()).limit(1)).first()
+
+
+@router.get("/login")
+def current_login_check(session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> dict:
+    """무신사 로그인 상태(service_logins)와 마지막 로그인 확인 작업. 체험단 화면 배너가 본다."""
+    expire_stale(session)
+    row = logins.get(session, user.id, logins.MUSINSA)
+    check = _latest_login_check(session, user.id)
+    return {"state": row.state if row else models.LOGIN_UNKNOWN, "detail": row.detail if row else "",
+            "changed_at": _utc(row.changed_at).isoformat() if row and row.changed_at else None,
+            "check": output(check) if check else None, "connected": online(session),
+            "has_aside_profile": bool(user.aside_profile)}
+
+
+@router.post("/login", status_code=201)
+def request_login_check(session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> dict:
+    """[다시 로그인했어요]: Aside가 무신사 응모 내역 화면을 열어 로그인 여부만 확인한다(읽기만, 입력 없음)."""
+    expire_stale(session)
+    if not user.aside_profile:
+        raise HTTPException(409, NO_PROFILE)
+    active = session.scalars(select(models.TrialCheck).where(
+        models.TrialCheck.owner_id == user.id, models.TrialCheck.active_slot == 1,
+    )).first()
+    if active is not None:
+        if active.trigger == LOGIN_TRIGGER:
+            return output(active)  # 이미 확인 중
+        raise HTTPException(409, "결과 확인이 돌고 있어요. 끝나면 로그인 상태도 함께 확인돼요")
+    if not online(session):
+        raise HTTPException(503, "PC 실행기가 연결되지 않았어요. PC에서 실행기를 먼저 켜 주세요")
+    current = now()
+    check = models.TrialCheck(owner_id=user.id, status="queued", trigger=LOGIN_TRIGGER, active_slot=1,
+                              created_at=current, updated_at=current,
+                              message="Aside가 무신사 로그인을 확인하려고 기다리는 중이에요", result={"mode": LOGIN_MODE})
+    session.add(check)
+    try:
+        session.commit()
+    except IntegrityError:
+        session.rollback()
+        raise HTTPException(409, BUSY_MESSAGE) from None
+    logger.info("trial login check queued", extra={"job_id": f"check-{check.id}", "stage": "login_check_queued"})
+    return output(check)
