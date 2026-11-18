@@ -74,15 +74,21 @@ def _made_daily_today(session: Session, owner_id: int, current: datetime) -> boo
     return bool(_daily_today(session, owner_id, current))
 
 
-def retry_at(picks: list[models.TrialPick]) -> datetime | None:
+def retry_at(session: Session, picks: list[models.TrialPick]) -> datetime | None:
     """오늘 자동 고르기를 다시 할 시각. 오늘 한 번만 돌았고 로그인 풀림·프로필 없음이 아닌 이유로 실패했을 때만(실패 시각 + 1시간).
 
     실패 시각은 고르기의 updated_at(실패로 닫을 때 now()로 기록, picks.fail_pick·expire_stale). 다시 한 것이 또 실패하면 그날은 끝.
+    실패 뒤 그날 성공(done)한 고르기가 하나라도 있으면(수동 포함) 다시 하지 않는다(2026-11-18 pick-7 실패 → 수동 pick-8·9 성공인데
+    pick-10이 또 돈 일).
     """
     if len(picks) != 1:
         return None
     pick = picks[0]
     if pick.status != "failed" or NO_RETRY_RE.search(pick.message or ""):
+        return None
+    if session.scalar(select(models.TrialPick.id).where(
+        models.TrialPick.owner_id == pick.owner_id, models.TrialPick.id > pick.id, models.TrialPick.status == "done",
+    ).limit(1)):
         return None
     return _utc(pick.updated_at) + DAILY_RETRY_AFTER
 
@@ -97,7 +103,7 @@ def daily_plan(session: Session, user: models.User, row: models.TrialSettings) -
     picks = _daily_today(session, user.id, current)
     if not picks:
         return daily_at(today), False
-    retry = retry_at(picks)
+    retry = retry_at(session, picks)
     if retry is not None:
         return retry, True
     return daily_at(today + timedelta(days=1)), False
@@ -133,7 +139,7 @@ def ensure_daily_pick(session: Session) -> int:
             continue
         today = _daily_today(session, user.id, current)
         if today:
-            retry = retry_at(today)
+            retry = retry_at(session, today)
             if retry is None or current < retry:
                 continue
         session.add(models.TrialPick(owner_id=user.id, prompt=prompt[:2000], max_count=DAILY_MAX_COUNT, status="queued",
