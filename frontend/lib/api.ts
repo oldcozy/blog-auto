@@ -821,6 +821,8 @@ export type TrialDaily = {
   daily_pick_hour: number;
   /** 다음 자동 고르기 시각(지났으면 PC가 켜지는 대로). 자동 고르기를 안 하면 null. */
   next_daily_at: string | null;
+  /** next_daily_at이 실패한 자동 고르기를 1시간 뒤 한 번 더 하는 시각인지. 예전 서버에는 없다. */
+  next_daily_retry?: boolean;
   no_prompt_message: string;
   today: TrialDailyDay;
   /** 오늘부터 과거로 */

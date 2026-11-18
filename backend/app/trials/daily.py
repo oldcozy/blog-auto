@@ -8,6 +8,7 @@
 """
 
 import logging
+import re
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any
 
@@ -27,6 +28,10 @@ MAX_SCANNED_IDS = 1000  # 고르기 결과 하나에서 받는 본 번호 수 �
 MAX_DAYS = 31
 NO_PROMPT = "취향 문구를 한 번 적고 고르기를 돌리면 매일 소식이 시작돼요"
 ACTIVE = ("queued", "running")
+# 자동 고르기가 로그인 풀림이 아닌 이유(시간 초과·Aside 실행 실패 등)로 실패하면 그날 한 번만 이만큼 뒤에 다시 한다(2026-11-18 사용자 결정)
+DAILY_RETRY_AFTER = timedelta(hours=1)
+# 다시 하지 않는 실패: 로그인 풀림(로그인·본인 인증)과 프로필 없음
+NO_RETRY_RE = re.compile(r"로그인|본인\s*인증|Aside 프로필")
 
 
 def now() -> datetime:
@@ -56,30 +61,58 @@ def prompt_for(row: models.TrialSettings) -> tuple[str, str]:
     return (recent, "recent") if recent else ("", "none")
 
 
-def _made_daily_today(session: Session, owner_id: int, current: datetime) -> bool:
+def _daily_today(session: Session, owner_id: int, current: datetime) -> list[models.TrialPick]:
+    """오늘(한국 날짜) 만든 자동 고르기, 만든 순서."""
     start = day_start(kst_day(current))
-    created = session.scalars(select(models.TrialPick.created_at).where(
+    picks = session.scalars(select(models.TrialPick).where(
         models.TrialPick.owner_id == owner_id, models.TrialPick.trigger == "daily",
     ).order_by(models.TrialPick.id.desc()).limit(5)).all()
-    return any(_utc(at) >= start for at in created)
+    return [p for p in reversed(picks) if _utc(p.created_at) >= start]
+
+
+def _made_daily_today(session: Session, owner_id: int, current: datetime) -> bool:
+    return bool(_daily_today(session, owner_id, current))
+
+
+def retry_at(picks: list[models.TrialPick]) -> datetime | None:
+    """오늘 자동 고르기를 다시 할 시각. 오늘 한 번만 돌았고 로그인 풀림·프로필 없음이 아닌 이유로 실패했을 때만(실패 시각 + 1시간).
+
+    실패 시각은 고르기의 updated_at(실패로 닫을 때 now()로 기록, picks.fail_pick·expire_stale). 다시 한 것이 또 실패하면 그날은 끝.
+    """
+    if len(picks) != 1:
+        return None
+    pick = picks[0]
+    if pick.status != "failed" or NO_RETRY_RE.search(pick.message or ""):
+        return None
+    return _utc(pick.updated_at) + DAILY_RETRY_AFTER
+
+
+def daily_plan(session: Session, user: models.User, row: models.TrialSettings) -> tuple[datetime | None, bool]:
+    """(다음 자동 고르기 시각, 그것이 실패 뒤 다시 하기인지). 자동 고르기를 하지 않는 계정이면 (None, False).
+    시각이 지났으면 PC가 켜지는 대로 만든다."""
+    if not row.auto_pick or not user.aside_profile or user.disabled or prompt_for(row)[1] == "none":
+        return None, False
+    current = now()
+    today = kst_day(current)
+    picks = _daily_today(session, user.id, current)
+    if not picks:
+        return daily_at(today), False
+    retry = retry_at(picks)
+    if retry is not None:
+        return retry, True
+    return daily_at(today + timedelta(days=1)), False
 
 
 def next_daily_pick_at(session: Session, user: models.User, row: models.TrialSettings) -> datetime | None:
-    """다음 자동 고르기 시각. 자동 고르기를 하지 않는 계정이면 None. 시각이 지났으면 PC가 켜지는 대로 만든다."""
-    if not row.auto_pick or not user.aside_profile or user.disabled or prompt_for(row)[1] == "none":
-        return None
-    current = now()
-    today = kst_day(current)
-    if _made_daily_today(session, user.id, current):
-        return daily_at(today + timedelta(days=1))
-    return daily_at(today)
+    return daily_plan(session, user, row)[0]
 
 
 def ensure_daily_pick(session: Session) -> int:
     """하루 한 번 자동 고르기를 만든다(연결기 claim 때). 만든 수.
 
     조건: 자동 고르기 켜짐 + Aside 프로필 + 취향 문구(설정, 없으면 최근 문구) + 진행 중 고르기 없음 +
-    오늘(한국 날짜) daily를 아직 안 만들었고 DAILY_PICK_HOUR 이후. 실패·중단한 daily도 그날은 다시 만들지 않는다.
+    오늘(한국 날짜) daily를 아직 안 만들었고 DAILY_PICK_HOUR 이후. 중단한 daily와 로그인 풀림으로 실패한 daily는 그날 다시
+    만들지 않는다. 그 밖의 이유(시간 초과·Aside 실행 실패)로 실패하면 1시간 뒤 한 번만 다시 만든다(retry_at).
     """
     current = now()
     if current < daily_at(kst_day(current)):
@@ -98,13 +131,17 @@ def ensure_daily_pick(session: Session) -> int:
             models.TrialPick.owner_id == user.id, models.TrialPick.active_slot == 1,
         )):
             continue
-        if _made_daily_today(session, user.id, current):
-            continue
+        today = _daily_today(session, user.id, current)
+        if today:
+            retry = retry_at(today)
+            if retry is None or current < retry:
+                continue
         session.add(models.TrialPick(owner_id=user.id, prompt=prompt[:2000], max_count=DAILY_MAX_COUNT, status="queued",
                                      trigger="daily", active_slot=1, result={},
-                                     # '오늘 이미 만들었나'(_made_daily_today)와 같은 시계로 기록한다
+                                     # '오늘 이미 만들었나'(_daily_today)와 같은 시계로 기록한다
                                      created_at=current, updated_at=current,
-                                     message="하루 한 번 자동 고르기를 기다리는 중이에요"))
+                                     message=("앞선 자동 고르기가 실패해 한 번 더 고르기를 기다리는 중이에요" if today
+                                              else "하루 한 번 자동 고르기를 기다리는 중이에요")))
         try:
             session.commit()
         except IntegrityError:
@@ -230,9 +267,9 @@ def news(session: Session, user: models.User, days: int) -> dict:
             "message": picks[-1].message if picks else "",
         })
     _, source = prompt_for(row)
-    due = next_daily_pick_at(session, user, row)
+    due, retry = daily_plan(session, user, row)
     session.commit()
     return {"auto_pick": bool(row.auto_pick), "prompt_source": source,
             "has_aside_profile": bool(user.aside_profile), "daily_pick_hour": DAILY_PICK_HOUR,
-            "next_daily_at": due.isoformat() if due else None, "no_prompt_message": NO_PROMPT if source == "none" else "",
+            "next_daily_at": due.isoformat() if due else None, "next_daily_retry": retry, "no_prompt_message": NO_PROMPT if source == "none" else "",
             "today": out[0], "days": out}
