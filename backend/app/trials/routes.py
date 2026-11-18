@@ -192,7 +192,16 @@ REVIEW_SOON_DAYS = 5  # 후기 마감이 이 날 안으로 남으면 '오늘 할
 # Aside가 로그인 화면에서 멈춘 것으로 보는 메시지(연결기 문구: "무신사 로그인 확인 실패", "로그인·인증 확인 필요" 등).
 # 화면 맨 위 상태 줄(TrialStatusStrip)과 같은 규칙
 LOGIN_RE = re.compile(r"로그인|본인\s*인증")
+# 신청의 시작 전 점검은 Aside가 logged_in=false로 답했을 때만 이 문구를 남긴다(연결기 LOGIN_LOST).
+# 시간 초과·크레딧 부족·답 해석 실패는 로그인 풀림이 아니다(T4)
+PREFLIGHT_LOGIN_LOST = "무신사 로그인 풀림"
 LOGIN_RECENT = timedelta(days=3)
+
+
+def execution_login_lost(status: str, message: str) -> bool:
+    if status == "preflight_failed":
+        return PREFLIGHT_LOGIN_LOST in (message or "")
+    return status == "needs_review" and bool(LOGIN_RE.search(message or ""))
 
 
 def _count(session: Session, owner_id: int, *statuses: str) -> int:
@@ -213,8 +222,7 @@ def _login_lost(session: Session, owner_id: int) -> bool:
         return False
     finished = []
     if execution:
-        finished.append((execution.updated_at, execution.status in ("preflight_failed", "needs_review")
-                         and bool(LOGIN_RE.search(execution.message or ""))))
+        finished.append((execution.updated_at, execution_login_lost(execution.status, execution.message)))
     if pick:
         finished.append((pick.updated_at, pick.status in ("failed", "done") and not (pick.result or {}).get("added")
                          and bool(LOGIN_RE.search(pick.message or ""))))

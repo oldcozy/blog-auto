@@ -448,12 +448,32 @@ def _match(session: Session, owner_id: int | None, raw: dict) -> models.Trial | 
         if trial is not None:
             return trial
     title = _norm(raw.get("title"))
-    if title:
-        # 같은 제목이 여럿이면 신청함(applied)에 있는 것, 그다음 최근 것
-        return session.scalars(select(models.Trial).where(
-            models.Trial.owner_id == owner_id, models.Trial.title == title,
-        ).order_by((models.Trial.status != models.TRIAL_APPLIED), models.Trial.id.desc()).with_for_update()).first()
-    return None
+    if not title:
+        return None
+    same = list(session.scalars(select(models.Trial).where(
+        models.Trial.owner_id == owner_id, models.Trial.title == title,
+    ).order_by(models.Trial.id.desc()).with_for_update()))
+    day = _applied_day(raw.get("applied_date"))
+    if day is not None:
+        # 신청일을 알면 그날 신청한 것만(같은 상품이 다시 열린 체험단의 응모가 예전 회차 카드에 붙지 않게, T8).
+        # 신청일 기록이 없는 것은 아직 결과 전(신청함·확인 중)일 때만
+        for trial in same:
+            if trial.applied_at is not None and _kst_day(trial.applied_at) == day:
+                return trial
+        return next((t for t in same if t.applied_at is None and t.status in TITLE_OPEN), None)
+    # 신청일을 모르면 결과 전(신청함·확인 중)을 먼저, 그다음 최근 것(예전과 같음)
+    return next((t for t in same if t.status in TITLE_OPEN), same[0] if same else None)
+
+
+TITLE_OPEN = (models.TRIAL_APPLIED, models.TRIAL_APPLYING)
+
+
+def _applied_day(raw: Any):
+    """응모 내역 카드의 신청일("YYYY-MM-DD") → 날짜. 못 읽으면 None."""
+    try:
+        return datetime.strptime(str(raw or "").strip()[:10], "%Y-%m-%d").date()
+    except ValueError:
+        return None
 
 
 def ingest(session: Session, check: models.TrialCheck, items: list[Any]) -> dict:

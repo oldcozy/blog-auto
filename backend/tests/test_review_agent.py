@@ -106,11 +106,23 @@ class ClientApi:
         return response.content[:max_bytes], response.headers.get("content-type", "")
 
 
+class AsideCalls(list):
+    """aside exec 호출(argv) 목록. control: aside session 명령, sessions: session list --json 답."""
+
+    def __init__(self):
+        super().__init__()
+        self.control = []
+        self.sessions = '{"sessions": []}'
+
+
 def fake_aside(monkeypatch, responses):
-    calls = []
+    calls = AsideCalls()
 
     def run(argv, **kwargs):
         assert kwargs["shell"] is False
+        if argv[1] == "session":  # aside session list·stop(완료가 아닐 때 세션 멈추기)
+            calls.control.append(argv)
+            return SimpleNamespace(returncode=0, stdout=calls.sessions if argv[2] == "list" else "{}", stderr="")
         calls.append(argv)
         response = responses.pop(0)
         if isinstance(response, BaseException):
