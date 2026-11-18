@@ -235,14 +235,14 @@ def _login_lost(session: Session, owner_id: int) -> bool:
     return login and _now() - _utc(at) < LOGIN_RECENT
 
 
-# 홈 '오늘 새로'가 숫자가 아닐 때 이름 뒤에 붙이는 말(체험단 화면 매일 소식 오늘 줄과 같은 말)
+# 홈 '오늘 새로'가 숫자가 아닐 때 숫자 아래 보이는 말(HomeStat.note)(체험단 화면 매일 소식 오늘 줄과 같은 말)
 NEW_TODAY_NOTES = {"baseline": "처음 기록", "scanning": "훑는 중", "not_scanned": "아직 안 훑음", "not_recorded": "기록 전"}
 
 
-def new_today_stat(today: dict) -> tuple[int | None, str]:
-    """홈 '오늘 새로' (값, 이름). 오늘(한국 날짜) trial_seen에 처음 기록된 체험단 번호 수.
+def new_today_stat(today: dict) -> tuple[int | None, str | None]:
+    """홈 '오늘 새로' (값, 설명 note). 오늘(한국 날짜) trial_seen에 처음 기록된 체험단 번호 수.
 
-    숫자가 아닌 경우(값 None, 이름에 이유):
+    숫자가 아닌 경우(값 None, 이유는 note로 숫자 아래 작게):
     - 첫 기록인 날: 열려 있던 체험단을 처음 다 기록한 것이라 '새로 올라온' 수가 아니다 → '오늘 새로 · 처음 기록'
     - 오늘 고르기가 아직 안 돎 → '아직 안 훑음', 도는 중 → '훑는 중'
     - 돌았지만 본 번호를 안 보낸 예전 연결기 → '기록 전'
@@ -250,22 +250,22 @@ def new_today_stat(today: dict) -> tuple[int | None, str]:
     if today.get("baseline"):
         note = "baseline"
     elif today.get("recorded"):
-        return today["new"], "오늘 새로"
+        return today["new"], None
     elif today.get("status") in ("queued", "running"):
         note = "scanning"
     elif not today.get("pick_ids"):
         note = "not_scanned"
     else:
         note = "not_recorded"
-    return None, f"오늘 새로 · {NEW_TODAY_NOTES[note]}"
+    return None, NEW_TODAY_NOTES[note]
 
 
 @home_router.get("/trials", response_model=HomeSummary)
 def home_trials(session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> HomeSummary:
     """홈 체험단 카드: 오늘 새로 올라옴(매일 소식, 기록 전이면 null) · AI Pick · 신청완료 · 선정결과(체험단 화면 탭 이름·개수와 같게), 그리고 오늘 할 일."""
-    new_today, new_label = new_today_stat(daily.news(session, user, 1)["today"])
+    new_today, new_note = new_today_stat(daily.news(session, user, 1)["today"])
     stats = [
-        HomeStat(key="new_today", label=new_label, value=new_today, href="/trials?tab=candidates"),
+        HomeStat(key="new_today", label="오늘 새로", value=new_today, href="/trials?tab=candidates", note=new_note),
         HomeStat(key="candidates", label="AI Pick", value=_count(session, user.id, models.TRIAL_NEW, models.TRIAL_PLANNED),
                  href="/trials?tab=candidates"),
         # 신청완료 탭 = 신청 진행·확인 중 + 신청함 + 신청 실패(화면 tabOf와 같게)
