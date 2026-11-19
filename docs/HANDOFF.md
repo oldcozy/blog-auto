@@ -651,3 +651,12 @@ Docker와 네이버 로그인 없이 가능한 것(회사 PC에서도 가능):
 2. 노트북: 4절의 빈 볼륨 정리(확인 후) → `import-data.sh` → `docker compose up -d` → health → Codex 로그인(사용자).
 3. 5절 `tailscale serve --bg 3000`, 6절 Aside 프로필 연결(admin `d3ee1b67-…`, seul은 프로필 만든 뒤) → 연결기 등록 → admin 새로 시작 순서(6절 5번) → seul 미당첨 중복 26개는 개수만 확인(정리는 메인 확인 뒤).
 4. 7절 재부팅 시험. 도메인은 구매 뒤 9절.
+## 6. 집 PC(개발 PC)에서 할 일 (11-19 저녁, 이 절만 따라 한다)
+사용자가 집 PC Claude에게 이 절을 맡긴다. 노트북 쪽은 서버 노트북 Claude가 한다.
+1. `git pull`(main). 집 PC 고유 변경이 있으면 먼저 사용자에게 알린다.
+2. **연결기 끄기**: `Get-ScheduledTask -TaskName "blog-auto 체험단 연결기"`로 상태 확인 → 앱의 체험단·후기 작업 중 `running`이 있으면 끝날 때까지 기다린다 → `Stop-ScheduledTask` 후 `Disable-ScheduledTask -TaskName "blog-auto 체험단 연결기"`(지우지 않는다).
+3. **`tailscale serve` 끄기**: `tailscale serve reset` → `tailscale serve status`로 비었는지 확인.
+4. **내보내기**: 저장소 루트(Git Bash)에서 `sh scripts/server/export-data.sh`. 끝나면 `D:\dev\blog-auto-backup\server-move-<시각>\`의 `db.dump`·`uploads.tgz`·`SHA256SUMS` 크기와, 스크립트가 출력한 계정·글·체험단 수를 사용자에게 보여 준다(노트북 import 결과와 맞춰 본다).
+5. **집 PC 앱 멈추기**: 내보낸 뒤 집 DB에 새 데이터가 생기면 서버와 갈라지므로 `docker compose stop`(볼륨은 지우지 않는다. 옮긴 데이터가 확인될 때까지 백업 역할).
+6. 사용자에게 "폴더 안 파일 3개를 USB로 노트북 `D:\prod\server-move\`에 복사"라고 안내하고 끝. 집 PC에서 노트북 쪽 작업(import 등)은 하지 않는다.
+- 이후 집 PC는 개발 전용. 앱을 다시 띄워도 연결기는 켜지 않는다(같은 무신사·쿠팡 계정으로 서버와 겹쳐 실행되는 사고 방지).
