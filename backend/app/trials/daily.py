@@ -70,6 +70,19 @@ def _daily_today(session: Session, owner_id: int, current: datetime) -> list[mod
     return [p for p in reversed(picks) if _utc(p.created_at) >= start]
 
 
+# 그날 이 상태의 수동 고르기가 있으면 자동 고르기를 만들지 않는다(대기·진행 중·성공, 사용자가 중단한 것).
+# 실패한 수동 고르기는 세지 않는다(자동 고르기가 한 번 더 해 볼 수 있게, 로그인 풀림이면 자동 고르기도 어차피 멈춘다)
+MANUAL_COUNTS = ("queued", "running", "done", "cancelled")
+
+
+def _manual_today(session: Session, owner_id: int, current: datetime) -> bool:
+    """오늘(한국 날짜) 시작한 수동 고르기가 있는지(11-19 admin: 수동 pick-14 직후 daily pick-15가 또 돈 일)."""
+    return session.scalar(select(models.TrialPick.id).where(
+        models.TrialPick.owner_id == owner_id, models.TrialPick.trigger != "daily",
+        models.TrialPick.created_at >= day_start(kst_day(current)), models.TrialPick.status.in_(MANUAL_COUNTS),
+    ).limit(1)) is not None
+
+
 def _made_daily_today(session: Session, owner_id: int, current: datetime) -> bool:
     return bool(_daily_today(session, owner_id, current))
 
@@ -104,6 +117,8 @@ def daily_plan(session: Session, user: models.User, row: models.TrialSettings) -
     today = kst_day(current)
     picks = _daily_today(session, user.id, current)
     if not picks:
+        if _manual_today(session, user.id, current):
+            return daily_at(today + timedelta(days=1)), False  # 오늘은 직접 골랐다
         return daily_at(today), False
     retry = retry_at(session, picks)
     if retry is not None:
@@ -142,6 +157,8 @@ def ensure_daily_pick(session: Session) -> int:
         )):
             continue
         today = _daily_today(session, user.id, current)
+        if not today and _manual_today(session, user.id, current):
+            continue  # 오늘 이미 직접 골랐으면(진행 중·성공·중단) 그날 자동 고르기는 건너뛴다
         if today:
             retry = retry_at(session, today)
             if retry is None or current < retry:

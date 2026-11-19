@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 
 from app import models, users
 from app.config import get_settings
@@ -452,3 +452,46 @@ def test_daily_news_since_label(client, clock):
     assert days[day_label(14)]["since"] == "어제 이후"
     assert days[day_label(13)]["since"] == f"마지막 고르기({MONTH}/10) 이후"
     assert days[day_label(10)]["since"] == ""
+
+
+@pytest.mark.parametrize("outcome", ["done", "cancelled", "running"])
+def test_manual_pick_today_skips_daily_pick(client, clock, outcome):
+    """그날(한국 날짜) 직접 고르기를 시작했으면(진행 중·성공·중단) 자동 고르기를 만들지 않는다(11-19 admin pick-14 → 15)."""
+    settings(client, auto_pick_prompt="블랙 니트")
+    clock["at"] = kst(16, 23)  # 어제 수동 고르기는 오늘에 세지 않는다
+    yesterday = client.post("/api/trials/picks", json={"prompt": "어제"}).json()
+    pick, token = claim(client)
+    assert pick["id"] == yesterday["id"]
+    submit(client, pick["id"], token, [cand(1)])
+    clock["at"] = kst(17, 10)
+    manual = client.post("/api/trials/picks", json={"prompt": "셔츠"}).json()
+    pick, token = claim(client)
+    assert pick["id"] == manual["id"]
+    if outcome == "done":
+        submit(client, pick["id"], token, [cand(2)])
+    elif outcome == "cancelled":
+        client.post(f"/api/trials/picks/{pick['id']}/cancel")
+        _fail(client, pick["id"], token, "중단")  # 연결기가 중단을 받고 닫는다(이미 닫혔으면 그대로)
+    clock["at"] = kst(17, 10, 0) + timedelta(seconds=3)
+    if outcome == "running":
+        assert claim(client)[0] is None
+        with SessionLocal() as session:
+            assert daily.ensure_daily_pick(session) == 0
+        return
+    assert claim(client)[0] is None
+    with SessionLocal() as session:
+        assert session.scalar(select(func.count()).select_from(models.TrialPick).where(
+            models.TrialPick.trigger == "daily")) == 0
+    assert client.get("/api/trials/daily").json()["next_daily_at"] == kst(18, 9).isoformat()
+    clock["at"] = kst(18, 9, 30)
+    assert claim(client)[0] is not None  # 다음 날은 다시 자동
+
+
+def test_failed_manual_pick_does_not_skip_daily_pick(client, clock):
+    settings(client, auto_pick_prompt="블랙 니트")
+    clock["at"] = kst(17, 10)
+    client.post("/api/trials/picks", json={"prompt": "셔츠"})
+    manual, token = claim(client)
+    _fail(client, manual["id"], token, "Aside 실행 실패: 시간 초과")
+    pick, _ = claim(client)
+    assert pick is not None and pick["prompt"] == "블랙 니트"

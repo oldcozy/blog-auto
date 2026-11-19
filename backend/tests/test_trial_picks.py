@@ -256,3 +256,37 @@ def test_candidates_are_not_applied_and_execution_needs_option(client):
     created = client.post("/api/trials/executions", json={**body, "ids": [trials["300"]]})
     assert created.status_code == 201, created.text
     assert created.json()["items"][0]["option"] == "사이즈 M, 없으면 L / 블랙"
+
+
+def test_new_pick_blocked_while_my_apply_job_waits_or_runs(client):
+    """신청 작업이 대기·진행 중이면 새로 고르기는 409. 끝나거나 확인 필요(needs_review)면 다시 고를 수 있다."""
+    from uuid import uuid4
+
+    online(client)
+    ids = [add_trial(9101, options="사이즈 M"), add_trial(9102, options="사이즈 M")]
+    body = {"ids": ids, "request_id": uuid4().hex, "pilot_confirmed": True}
+    assert client.post("/api/trials/executions", json=body).status_code == 201
+
+    for status in ("queued", "starting", "running"):
+        with SessionLocal() as session:
+            job = session.get(models.TrialExecution, body["request_id"])
+            job.status = status
+            session.commit()
+        blocked = client.post("/api/trials/picks", json={"prompt": "니트"})
+        assert blocked.status_code == 409, status
+        assert "신청이 진행 중" in blocked.json()["detail"]
+
+    # 확인 필요는 사람이 결과를 보는 동안이라 고르기는 막지 않는다
+    with SessionLocal() as session:
+        job = session.get(models.TrialExecution, body["request_id"])
+        job.status = "needs_review"
+        session.commit()
+    first = start(client, "니트")
+    assert client.post(f"/api/trials/picks/{first['id']}/cancel").status_code == 200
+
+    # 끝난 신청(완료·중단)이면 다시 고를 수 있다
+    with SessionLocal() as session:
+        job = session.get(models.TrialExecution, body["request_id"])
+        job.status, job.active_slot = "completed", None
+        session.commit()
+    start(client, "니트")

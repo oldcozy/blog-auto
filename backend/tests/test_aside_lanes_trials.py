@@ -75,7 +75,8 @@ def test_trial_lane_still_runs_one_at_a_time(client):
     check, _, _ = claim_check(client)
     assert check["id"] == check_id
     # 결과 확인이 체험단 줄을 쓰는 동안 신청·고르기는 기다린다
+    # (신청 작업이 대기 중이면 새 고르기는 409라 고르기를 먼저 만든다)
+    assert client.post("/api/trials/picks", json={"prompt": "니트"}).status_code == 201
     _queue_execution(client, new_id)
     assert client.post("/api/trials/agent/claim", headers=AUTH).json()["execution"] is None
-    assert client.post("/api/trials/picks", json={"prompt": "니트"}).status_code == 201
     assert client.post("/api/trials/agent/picks/claim", headers=AUTH).json()["pick"] is None

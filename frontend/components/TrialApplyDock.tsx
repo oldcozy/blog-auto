@@ -3,9 +3,10 @@
 import Link from "next/link";
 import { useRef, useState } from "react";
 
-import { trialApi, type TrialAgentStatus, type TrialSettings } from "@/lib/api";
+import { trialApi, type TrialAgentStatus, type TrialExecution, type TrialSettings } from "@/lib/api";
 
 import { FINISHED, newRequestId, policyText } from "./TrialAgentPanel";
+import { APPLY_BUSY_NOTE } from "./TrialStatusStrip";
 import { isValidDelay, readDelay } from "./TrialTools";
 import styles from "./Trials.module.css";
 
@@ -18,8 +19,10 @@ type Props = {
   settings: TrialSettings | null;
   /** 옵션 저장이 끝나기를 기다린다(실패하면 throw). */
   beforeStart: () => Promise<void>;
-  /** 작업을 만들었을 때(목록을 다시 읽는다). */
-  onStarted: () => void;
+  /** 작업을 만들었을 때(체크를 모두 풀고 목록·상태 줄을 다시 읽는다). */
+  onStarted: (execution: TrialExecution) => void;
+  /** 내 신청 작업이 아직 끝나지 않음(상태 줄 폴링 기준): 버튼을 끄고 이유를 보인다. */
+  applyBusy?: boolean;
   /** 지금 신청 마감이 지났는지(보내기 직전에 다시 본다). */
   isClosed?: (id: number) => boolean;
   /** 보내기 직전 마감이 지난 상품을 찾았을 때(목록이 그 체크를 풀게 한다). */
@@ -30,7 +33,7 @@ type Props = {
  * 하단 막대: 'N개 선택 · [N개 신청하기]'. 누르면 막대 안에 확인 창(선택 수·동의 대행·배송·대기 시간)을 열고
  * [신청 시작]으로 바로 신청 작업을 만든다. 진행 상태·중단·이어서 신청은 맨 위 상태 줄이 맡는다.
  */
-export function TrialApplyDock({ ids, missingOptions, settings, beforeStart, onStarted, isClosed, onClosed }: Props) {
+export function TrialApplyDock({ ids, missingOptions, settings, beforeStart, onStarted, isClosed, onClosed, applyBusy = false }: Props) {
   const [open, setOpen] = useState(false);
   const [agent, setAgent] = useState<TrialAgentStatus | null>(null);
   const [busy, setBusy] = useState(false);
@@ -50,7 +53,7 @@ export function TrialApplyDock({ ids, missingOptions, settings, beforeStart, onS
   }
 
   const job = agent?.execution ?? null;
-  const running = Boolean(job && !FINISHED.includes(job.status));
+  const running = applyBusy || Boolean(job && !FINISHED.includes(job.status));
   const problems = [
     ids.length > LIMIT ? `한 번에 최대 ${LIMIT}개까지 신청할 수 있어요. 체크를 ${ids.length - LIMIT}개 줄여 주세요.` : "",
     missingOptions > 0
@@ -80,7 +83,7 @@ export function TrialApplyDock({ ids, missingOptions, settings, beforeStart, onS
       const signature = JSON.stringify([ids, delay.min, delay.max]);
       // 응답이 유실되어도 같은 요청 번호로 보내 중복 실행을 막는다.
       if (requestRef.current?.signature !== signature) requestRef.current = { signature, id: newRequestId() };
-      await trialApi.startAgent({
+      const execution = await trialApi.startAgent({
         ids,
         request_id: requestRef.current.id,
         delay_min_seconds: delay.min,
@@ -89,7 +92,7 @@ export function TrialApplyDock({ ids, missingOptions, settings, beforeStart, onS
       });
       requestRef.current = null;
       setOpen(false);
-      onStarted();
+      onStarted(execution);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -139,12 +142,13 @@ export function TrialApplyDock({ ids, missingOptions, settings, beforeStart, onS
           ) : (
             <>
               <span className={styles.dockCount}>{ids.length}개 선택</span>
-              <button type="button" className="btn primary" onClick={openConfirm}>
+              <button type="button" className="btn primary" disabled={applyBusy} onClick={openConfirm}>
                 {ids.length}개 신청하기
               </button>
             </>
           )}
         </div>
+        {!open && applyBusy && <p className={styles.dockNote}>{APPLY_BUSY_NOTE}(맨 위 상태 줄)</p>}
         {!open && missingOptions > 0 && (
           <p className={styles.dockNote}>옵션이 빈 상품 {missingOptions}개는 옵션이나 옵션 고르는 기준을 적어야 신청할 수 있어요.</p>
         )}

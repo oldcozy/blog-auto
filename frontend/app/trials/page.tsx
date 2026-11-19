@@ -10,10 +10,11 @@ import { TrialDailyPanel } from "@/components/TrialDailyPanel";
 import { TrialPager } from "@/components/TrialPager";
 import { TrialPickPanel } from "@/components/TrialPickPanel";
 import { SettingsLink } from "@/components/SettingsLink";
-import { TrialStatusStrip, type StripTarget } from "@/components/TrialStatusStrip";
+import { EXEC_ACTIVE_STATUSES, TrialStatusStrip, type StripTarget } from "@/components/TrialStatusStrip";
+import { FINISHED } from "@/components/TrialAgentPanel";
 import { TrialClearButton, TrialRunnerStatus, type TrialRunner } from "@/components/TrialTools";
 import styles from "@/components/Trials.module.css";
-import { canSelectTrial, hasOptionCriteria, isApplyClosed, isNotFound, TRIAL_APPLICABLE, trialApi, type Trial, type TrialSettings, type TrialStatus } from "@/lib/api";
+import { canSelectTrial, hasOptionCriteria, isApplyClosed, isNotFound, TRIAL_APPLICABLE, trialApi, type Trial, type TrialExecution, type TrialSettings, type TrialStatus } from "@/lib/api";
 import { NO_ASIDE_PROFILE, useSession } from "@/lib/session";
 import { readJson, writeJson } from "@/lib/storage";
 
@@ -139,6 +140,9 @@ export default function TrialsPage() {
   // 선정결과 탭 보기(전체/선정/미선정). 기본 전체, 기억하지 않는다
   const [afterFilter, setAfterFilter] = useState<AfterFilter>("all");
   const [selected, setSelected] = useState<Set<number>>(new Set());
+  // 내 신청 작업(맨 위 상태 줄의 폴링을 같이 쓴다). 끝나지 않았으면 신청·체크를 막고, 연결기에 넘어갔으면 새로 고르기도 막는다
+  const [execution, setExecution] = useState<TrialExecution | null>(null);
+  const [stripKey, setStripKey] = useState(0);
   // 신청 마감 판단 기준 시각. 화면을 켜 둔 사이 마감이 지나면 체크 칸과 선택을 다시 계산한다
   const [now, setNow] = useState(() => Date.now());
   const [skipped, setSkipped] = useState<{ trial: Trial; previous: TrialStatus } | null>(null);
@@ -205,15 +209,29 @@ export default function TrialsPage() {
     return () => window.clearInterval(timer);
   }, []);
 
-  // 목록이 바뀌거나 마감이 지나면 더는 신청할 수 없는 항목의 체크를 푼다
+  // 폴링마다 같은 작업이면 그대로 둬서 목록을 다시 그리지 않는다
+  const onExecution = useCallback((job: TrialExecution | null) => {
+    const sig = (j: TrialExecution | null) => (j ? `${j.id}:${j.status}:${j.items.map((i) => i.status).join(",")}` : "");
+    setExecution((cur) => (sig(cur) === sig(job) ? cur : job));
+  }, []);
+  const applyBusy = Boolean(execution && !FINISHED.includes(execution.status));
+  const pickBlocked = Boolean(execution && EXEC_ACTIVE_STATUSES.includes(execution.status));
+  // 끝나지 않은 신청 작업에서 아직 차례가 오지 않은(또는 지금 누르는) 상품: '신청 대기 중'
+  const queuedIds = new Set(
+    applyBusy ? (execution?.items ?? []).filter((i) => ["pending", "running"].includes(i.status)).map((i) => i.trial_id) : [],
+  );
+  const canPick = (t: Trial) => !applyBusy && canSelectTrial(t, now);
+
+  // 목록이 바뀌거나 마감이 지나거나 신청이 시작되면 더는 고를 수 없는 항목의 체크를 푼다
   useEffect(() => {
     if (!trials) return;
     setSelected((current) => {
+      if (applyBusy) return current.size ? new Set() : current;
       const allowed = new Set(trials.filter((t) => canSelectTrial(t, now)).map((t) => t.id));
       const next = new Set([...current].filter((id) => allowed.has(id)));
       return next.size === current.size ? current : next;
     });
-  }, [trials, now]);
+  }, [trials, now, applyBusy]);
 
   const onPickRunner = useCallback((r: TrialRunner) => setRunners((cur) => sameRunner(cur.pick, r) ? cur : { ...cur, pick: r }), []);
   const onAgentRunner = useCallback((r: TrialRunner) => setRunners((cur) => sameRunner(cur.agent, r) ? cur : { ...cur, agent: r }), []);
@@ -271,7 +289,7 @@ export default function TrialsPage() {
 
   const list = trials ?? [];
   // 화면에 보이는 순서대로(탭을 오가며 고른 것도 목록 순서를 따른다)
-  const selectedTrials = list.filter((t) => selected.has(t.id) && canSelectTrial(t, now));
+  const selectedTrials = list.filter((t) => selected.has(t.id) && canPick(t));
   const selectedIds = selectedTrials.map((t) => t.id);
   // 옵션 고르는 기준이 있으면 옵션이 빈 후보도 AI가 기준으로 정해 신청할 수 있다
   const criteria = hasOptionCriteria(settings);
@@ -308,8 +326,8 @@ export default function TrialsPage() {
 
   // 선택: 체크는 쪽을 넘어도 남는다. 목록 머리줄의 '전체 선택'(이 쪽)과 '전체에서 100개씩'(보기로 거른 목록 기준)
   // 마감이 지난 후보는 체크 칸을 끄고 전체 선택·N개씩 선택 대상과 개수에서 뺀다
-  const selectableAll = noProfile ? [] : ordered.filter((t) => canSelectTrial(t, now));
-  const selectablePage = noProfile ? [] : visible.filter((t) => canSelectTrial(t, now));
+  const selectableAll = noProfile ? [] : ordered.filter(canPick);
+  const selectablePage = noProfile ? [] : visible.filter(canPick);
   const pageAllSelected = selectablePage.length > 0 && selectablePage.every((t) => selected.has(t.id));
   const unselectedAll = selectableAll.filter((t) => !selected.has(t.id));
   const selectedAllCount = selectableAll.length - unselectedAll.length;
@@ -397,7 +415,15 @@ export default function TrialsPage() {
         <p className="notice warn">서버가 아직 체험단 기능을 지원하지 않아요. 서버를 새로 올린 뒤 다시 열어 주세요.</p>
       ) : (
         <>
-          <TrialStatusStrip onGo={goTo} onChanged={load} settings={settings} blocked={Boolean(noProfile)} onRunner={onAgentRunner} />
+          <TrialStatusStrip
+            onGo={goTo}
+            onChanged={load}
+            settings={settings}
+            blocked={Boolean(noProfile)}
+            onRunner={onAgentRunner}
+            onExecution={onExecution}
+            refreshKey={stripKey}
+          />
           <TrialDailyPanel
             onShowCandidates={() => {
               choose("candidates");
@@ -450,7 +476,7 @@ export default function TrialsPage() {
             ))}
           </div>
 
-          {showPick && <TrialPickPanel onPicked={load} onRunner={onPickRunner} noProfile={noProfile} />}
+          {showPick && <TrialPickPanel onPicked={load} onRunner={onPickRunner} noProfile={noProfile} applyBusy={pickBlocked} />}
           {noProfile && tab !== "candidates" && (
             // 계정에 Aside 프로필이 없으면 신청·결과 확인을 못 한다(AI 후보 탭은 고르기 카드가 같은 안내를 보인다)
             <div className="notice warn" role="note" style={{ margin: "12px 0 0" }}>
@@ -612,6 +638,8 @@ export default function TrialsPage() {
                   trial={trial}
                   selectable={!noProfile && TRIAL_APPLICABLE.includes(trial.status)}
                   closed={isApplyClosed(trial, now)}
+                  queued={queuedIds.has(trial.id)}
+                  lockedReason={applyBusy ? "신청이 진행 중이라 끝나면 고를 수 있어요" : ""}
                   checked={selected.has(trial.id)}
                   onToggle={toggle}
                   onChange={(updated) => replace([updated])}
@@ -639,7 +667,14 @@ export default function TrialsPage() {
                 return t ? isApplyClosed(t) : false;
               }}
               onClosed={() => setNow(Date.now())}
-              onStarted={load}
+              applyBusy={applyBusy}
+              onStarted={(started) => {
+                // 작업을 만들면 체크를 모두 풀고, 상태 줄을 곧바로 다시 읽어 버튼·체크 칸을 끈다
+                setSelected(new Set());
+                setExecution(started);
+                setStripKey((k) => k + 1);
+                void load();
+              }}
             />
           )}
         </>

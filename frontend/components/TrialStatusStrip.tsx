@@ -27,6 +27,11 @@ const EXEC_LABEL: Record<string, string> = {
   running: "신청 진행 중",
 };
 
+/** 신청이 진행 중일 때 화면 곳곳(상태 줄·고르기 카드)에 보이는 안내. */
+export const APPLY_BUSY_NOTE = "신청이 진행 중이에요 · 끝나면 다시 신청하거나 새로 고를 수 있어요";
+/** 연결기에 넘어갔거나 기다리는 신청 작업 상태(이때는 새로 고르기도 막는다). */
+export const EXEC_ACTIVE_STATUSES = EXEC_ACTIVE;
+
 export type StripTarget = "pick" | "apply" | "check";
 
 type Props = {
@@ -40,6 +45,10 @@ type Props = {
   blocked?: boolean;
   /** PC 실행기 연결 상태를 페이지 머리로 올린다. */
   onRunner?: (runner: { enabled: boolean; connected: boolean }) => void;
+  /** 내 신청 작업이 바뀔 때(진행 중이면 화면이 신청·고르기 버튼과 체크 칸을 끈다). 새 폴링 없이 이 줄의 폴링을 같이 쓴다. */
+  onExecution?: (job: TrialExecution | null) => void;
+  /** 바뀌면 곧바로 한 번 다시 읽는다(신청 작업을 막 만들었을 때). */
+  refreshKey?: number;
 };
 
 /**
@@ -47,7 +56,7 @@ type Props = {
  * 로그인 풀림은 서버의 service_logins만 본다(docs/tasks/login-state.md, 예전의 메시지 짐작은 없앰). 홈 빨간 줄과 같은 문구.
  * 어느 탭을 보고 있어도 보인다. 각 카드의 자세한 상태·버튼은 그 탭의 카드에 있다.
  */
-export function TrialStatusStrip({ onGo, onChanged, settings, blocked = false, onRunner }: Props) {
+export function TrialStatusStrip({ onGo, onChanged, settings, blocked = false, onRunner, onExecution, refreshKey = 0 }: Props) {
   const [agent, setAgent] = useState<TrialAgentStatus | null>(null);
   const [pick, setPick] = useState<TrialPickState | null>(null);
   const [check, setCheck] = useState<TrialCheckState | null>(null);
@@ -60,6 +69,8 @@ export function TrialStatusStrip({ onGo, onChanged, settings, blocked = false, o
   changedRef.current = onChanged;
   const runnerRef = useRef(onRunner);
   runnerRef.current = onRunner;
+  const executionRef = useRef(onExecution);
+  executionRef.current = onExecution;
   const lastSig = useRef("");
 
   useEffect(() => {
@@ -75,6 +86,7 @@ export function TrialStatusStrip({ onGo, onChanged, settings, blocked = false, o
       if (s.status === "fulfilled") setMusinsa(s.value.items.find((i) => i.service === "musinsa") ?? null);
       if (a.status === "fulfilled") {
         setAgent(a.value);
+        executionRef.current?.(a.value.execution ?? null);
         runnerRef.current?.({ enabled: a.value.enabled, connected: a.value.connected });
       } else {
         runnerRef.current?.({ enabled: true, connected: false });
@@ -104,6 +116,11 @@ export function TrialStatusStrip({ onGo, onChanged, settings, blocked = false, o
       clearTimeout(timer);
     };
   }, []);
+
+  // 신청 작업을 막 만들었으면 다음 폴링(최대 20초)을 기다리지 않고 바로 다시 읽는다
+  useEffect(() => {
+    if (refreshKey) refreshRef.current();
+  }, [refreshKey]);
 
   const job = agent?.execution ?? null;
   const pickJob = pick?.pick ?? null;
@@ -156,6 +173,7 @@ export function TrialStatusStrip({ onGo, onChanged, settings, blocked = false, o
     try {
       const execution = await trialApi.cancelAgent(job.id);
       setAgent((current) => (current ? { ...current, execution } : current));
+      onExecution?.(execution);
       onChanged?.();
     } catch (e) {
       setError((e as Error).message);
@@ -166,6 +184,7 @@ export function TrialStatusStrip({ onGo, onChanged, settings, blocked = false, o
 
   function resumed(execution: TrialExecution) {
     setAgent((current) => (current ? { ...current, execution } : current));
+    onExecution?.(execution);
     refreshRef.current();
     onChanged?.();
   }
@@ -199,6 +218,7 @@ export function TrialStatusStrip({ onGo, onChanged, settings, blocked = false, o
             <span className={styles.stripText}>
               {r.text}
               {job.message && <span className={styles.stripSub}>{job.message}</span>}
+              <span className={styles.stripSub}>{APPLY_BUSY_NOTE}</span>
             </span>
             <button type="button" className="btn small" disabled={busy || job.cancel_requested} onClick={stopJob}>
               {job.cancel_requested ? "중단 요청됨" : "중단"}
@@ -219,6 +239,7 @@ export function TrialStatusStrip({ onGo, onChanged, settings, blocked = false, o
           <span className={styles.stripText}>
             <strong>{LABELS.needs_review}</strong> · {doneCount}/{job.items.length}개 처리
             {job.message && <span className={styles.stripSub}>{job.message}</span>}
+            <span className={styles.stripSub}>결과를 확인하고 [작업 종료]나 이어서 신청을 해야 새로 신청할 수 있어요.</span>
           </span>
           <button type="button" className="btn small" disabled={busy} onClick={stopJob}>
             작업 종료

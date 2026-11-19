@@ -438,6 +438,34 @@ def _history_key(raw: dict) -> str:
     return f"history-{day}-{digest}"
 
 
+def _numbered_key(key: str) -> bool:
+    """신청 번호로 만든 키(history-<번호>)는 줄마다 달라 겹치지 않는다. 신청일+상품명 키만 겹칠 수 있다."""
+    return key.removeprefix("history-").isdigit()
+
+
+def _key_family(session: Session, owner_id: int | None, key: str) -> list[models.Trial]:
+    """같은 신청일+상품명 키의 카드들: 첫 줄은 예전과 같은 키, 같은 날 같은 상품의 둘째 줄부터 '<키>-2', '<키>-3'…
+    (11-19 admin: 같은 날 같은 상품 두 줄이 한 키로 합쳐져 210줄 → 209개). 만든 순서대로."""
+    rows = session.scalars(select(models.Trial).where(
+        models.Trial.owner_id == owner_id, models.Trial.source == models.TRIAL_SOURCE_MUSINSA,
+        (models.Trial.source_key == key) | models.Trial.source_key.like(key + "-%"),
+    ).order_by(models.Trial.id).with_for_update()).all()
+    return [t for t in rows if t.source_key == key or re.fullmatch(re.escape(key) + r"-\d+", t.source_key)]
+
+
+def _free_key(session: Session, owner_id: int | None, key: str) -> str:
+    """새로 가져올 줄의 키: 예전 키가 비어 있으면 그대로, 아니면 비어 있는 '<키>-N'(N≥2)."""
+    if _numbered_key(key):
+        return key
+    taken = {t.source_key for t in _key_family(session, owner_id, key)}
+    if key not in taken:
+        return key
+    n = 2
+    while f"{key}-{n}" in taken:
+        n += 1
+    return f"{key}-{n}"
+
+
 def _import(session: Session, owner_id: int | None, raw: dict, result: str) -> models.Trial | None:
     """앱에 없던 응모 내역 줄을 체험단으로 만든다. 발표 결과를 모르는 줄은 가져오지 않는다."""
     status = IMPORT_STATUS.get(result)
@@ -445,6 +473,7 @@ def _import(session: Session, owner_id: int | None, raw: dict, result: str) -> m
     title = _one_line(raw.get("title"), 300)
     if status is None or not key or not title:
         return None
+    key = _free_key(session, owner_id, key)
     history = str(raw.get("history_id") or "").strip()
     applied = parse_announce(raw.get("applied_date")) if raw.get("applied_date") else None
     trial = models.Trial(
@@ -459,8 +488,12 @@ def _import(session: Session, owner_id: int | None, raw: dict, result: str) -> m
     return trial
 
 
-def _match(session: Session, owner_id: int | None, raw: dict) -> models.Trial | None:
-    """trial_id → event_id(source_key) → 응모 내역 고유값(가져온 줄) → 제목 정확 일치 순. 그 주인의 체험단만."""
+def _match(session: Session, owner_id: int | None, raw: dict, used: set[int] | None = None) -> models.Trial | None:
+    """trial_id → event_id(source_key) → 응모 내역 고유값(가져온 줄) → 제목 정확 일치 순. 그 주인의 체험단만.
+
+    used: 이번 확인에서 이미 다른 줄에 맞춘 카드 번호. 신청일+상품명 키·제목으로 맞출 때는 이 카드를 건너뛴다
+    (같은 날 같은 상품 두 줄이 한 카드에 붙지 않게)."""
+    used = used if used is not None else set()
     trial_id = raw.get("trial_id")
     if isinstance(trial_id, str) and trial_id.strip().isdigit():
         trial_id = int(trial_id.strip())
@@ -477,19 +510,26 @@ def _match(session: Session, owner_id: int | None, raw: dict) -> models.Trial | 
         if trial is not None:
             return trial
     key = _history_key(raw)
-    if key:
+    if key and _numbered_key(key):
         trial = session.scalars(select(models.Trial).where(
             models.Trial.owner_id == owner_id, models.Trial.source == models.TRIAL_SOURCE_MUSINSA,
             models.Trial.source_key == key,
         ).with_for_update()).first()
         if trial is not None:
             return trial
+    elif key:
+        # 같은 키 묶음(<키>, <키>-2…) 중 이번에 아직 안 맞춘 카드. 결과가 같은 상태인 카드를 먼저
+        family = [t for t in _key_family(session, owner_id, key) if t.id not in used]
+        status = IMPORT_STATUS.get(raw.get("result"))
+        trial = next((t for t in family if t.status == status), family[0] if family else None)
+        if trial is not None:
+            return trial
     title = _norm(raw.get("title"))
     if not title:
         return None
-    same = list(session.scalars(select(models.Trial).where(
+    same = [t for t in session.scalars(select(models.Trial).where(
         models.Trial.owner_id == owner_id, models.Trial.title == title,
-    ).order_by(models.Trial.id.desc()).with_for_update()))
+    ).order_by(models.Trial.id.desc()).with_for_update()) if t.id not in used]
     day = _applied_day(raw.get("applied_date"))
     if day is not None:
         # 신청일을 알면 그날 신청한 것만(같은 상품이 다시 열린 체험단의 응모가 예전 회차 카드에 붙지 않게, T8).
@@ -498,12 +538,12 @@ def _match(session: Session, owner_id: int | None, raw: dict) -> models.Trial | 
             if trial.applied_at is not None and _kst_day(trial.applied_at) == day:
                 return trial
         found = next((t for t in same if t.applied_at is None and t.status in TITLE_OPEN), None)
-        return found if found is not None else _loose_match(session, owner_id, raw, day)
+        return found if found is not None else _loose_match(session, owner_id, raw, day, used)
     # 신청일을 모르면 결과 전(신청함·확인 중)을 먼저, 그다음 최근 것(예전과 같음)
     return next((t for t in same if t.status in TITLE_OPEN), same[0] if same else None)
 
 
-def _loose_match(session: Session, owner_id: int | None, raw: dict, day) -> models.Trial | None:
+def _loose_match(session: Session, owner_id: int | None, raw: dict, day, used: set[int] = frozenset()) -> models.Trial | None:
     """정확한 제목이 없을 때 마지막 맞추기: 신청일이 같은 날이고 느슨한 제목이 같은 무신사 체험단 하나(T-full).
     둘 이상이면 옵션까지 같은 것 하나만. 그래도 애매하면 맞추지 않는다(다른 카드에 붙이는 것보다 가져오기가 낫다)."""
     title = loose_title(raw.get("title"))
@@ -517,6 +557,8 @@ def _loose_match(session: Session, owner_id: int | None, raw: dict, day) -> mode
     if len(rows) > 1:
         option = loose_title(raw.get("option"))
         rows = [t for t in rows if option and loose_title(t.options) == option]
+    # 애매함은 이번에 맞춘 카드까지 넣어 판단하고, 이미 다른 줄에 맞춘 카드에는 붙이지 않는다
+    rows = [t for t in rows if t.id not in used]
     return rows[0] if len(rows) == 1 else None
 
 
@@ -536,18 +578,20 @@ def ingest(session: Session, check: models.TrialCheck, items: list[Any]) -> dict
     summary = {"selected": 0, "not_selected": 0, "pending": 0, "unknown": 0, "unmatched": 0, "invalid": 0, "updated": 0,
                "to_selected": 0, "to_not_selected": 0, "imported": 0}
     checked_at = now()
+    used: set[int] = set()  # 이번 확인에서 이미 맞춘 카드(같은 날 같은 상품 두 줄을 한 카드에 붙이지 않게)
     for raw in items:
         if not isinstance(raw, dict) or raw.get("result") not in RESULTS:
             summary["invalid"] += 1
             continue
         result = raw["result"]
-        trial = _match(session, check.owner_id, raw)
+        trial = _match(session, check.owner_id, raw, used)
         if trial is None:
             trial = _import(session, check.owner_id, raw, result)
             if trial is None:
                 summary["unmatched"] += 1
                 continue
             summary["imported"] += 1
+        used.add(trial.id)
         summary[result] += 1
         # 응모 내역 카드의 발표일로 빈 발표일만 채운다(이미 있으면 그대로)
         if trial.announce_at is None:
@@ -766,3 +810,58 @@ def request_login_check(session: Session = Depends(get_session), user: models.Us
         raise HTTPException(409, BUSY_MESSAGE) from None
     logger.info("trial login check queued", extra={"job_id": f"check-{check.id}", "stage": "login_check_queued"})
     return output(check)
+
+
+# ---------------------------------------------------------------- 관리 명령
+
+def start_for(session: Session, username: str, mode: str) -> models.TrialCheck:
+    """관리 명령용: 그 계정의 결과 확인 작업을 화면 [결과 확인]/[전체 다시 맞추기]와 같은 검사로 만든다.
+    거절하면 HTTPException(detail = 이유). 화면 검사에 더해 무신사 로그인이 풀렸거나 사용 중지 계정이면 거절한다."""
+    from app.trials.executions import LOGIN_LOST_MESSAGE
+
+    user = session.scalars(select(models.User).where(models.User.username == username)).first()
+    if user is None:
+        raise HTTPException(404, f"그 아이디의 계정이 없어요: {username}")
+    if user.disabled:
+        raise HTTPException(409, "사용 중지된 계정이에요")
+    if not user.aside_profile:
+        raise HTTPException(409, NO_PROFILE)
+    if logins.is_lost(session, user.id, logins.MUSINSA):
+        raise HTTPException(409, LOGIN_LOST_MESSAGE)
+    created = create_check(CreateInput(mode=mode), session=session, user=user)
+    return session.get(models.TrialCheck, created["id"])
+
+
+def main(argv=None) -> int:
+    """python -m app.trials.checks start --username <아이디> --mode full|incremental
+    만들면 작업 번호를 출력하고 0, 거절하면 이유를 출력하고 1."""
+    import argparse
+    import sys
+
+    parser = argparse.ArgumentParser(prog="python -m app.trials.checks", description="체험단 결과 확인 관리 명령")
+    sub = parser.add_subparsers(dest="command", required=True)
+    start = sub.add_parser("start", help="계정의 결과 확인 작업 만들기(화면 버튼과 같은 검사)")
+    start.add_argument("--username", required=True)
+    start.add_argument("--mode", choices=MODES, default="incremental")
+    args = parser.parse_args(argv)
+
+    from app.db import SessionLocal, init_db
+
+    init_db()
+    with SessionLocal() as session:
+        try:
+            check = start_for(session, args.username, args.mode)
+        except HTTPException as exc:
+            print(f"거절: {exc.detail}", file=sys.stderr)
+            return 1
+        print(f"결과 확인 작업을 만들었어요: id={check.id} mode={args.mode} 계정={args.username}")
+        print(check.id)
+    return 0
+
+
+if __name__ == "__main__":
+    import sys as _sys
+
+    _sys.stdout.reconfigure(encoding="utf-8")
+    _sys.stderr.reconfigure(encoding="utf-8")
+    _sys.exit(main())
