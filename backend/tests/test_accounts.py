@@ -129,11 +129,78 @@ def test_login_failures_and_limit_per_username(accounts):
         assert c.post("/api/login", json={"username": "bob", "password": PASSWORD_B}).status_code == 200
 
 
-def test_global_failure_limit(accounts):
+def test_ip_failure_limit_without_tunnel(accounts):
+    # 터널이 없으면 모든 요청이 같은 곳(프런트)에서 오므로 접속자 제한 = 예전의 전체 제한
     with TestClient(app) as c:
-        for i in range(auth.GLOBAL_FAILURE_LIMIT):
+        for i in range(auth.IP_FAILURE_LIMIT):
             c.post("/api/login", json={"username": f"user{i % 10}x", "password": "x"})
         assert c.post("/api/login", json={"username": "bob", "password": PASSWORD_B}).status_code == 429
+
+
+@pytest.fixture
+def tunnel(monkeypatch):
+    settings = get_settings()
+    monkeypatch.setattr(settings, "trust_cf_connecting_ip", True)
+    monkeypatch.setattr(settings, "public_base_url", "https://sseobom.example.com")
+
+
+def _cf(ip: str, **extra) -> dict:
+    return {"Cf-Connecting-Ip": ip, **extra}
+
+
+def test_tunnel_limits_per_visitor(accounts, tunnel):
+    with TestClient(app) as c:
+        attacker, me = _cf("203.0.113.9"), _cf("198.51.100.7")
+        for _ in range(auth.FAILURE_LIMIT):
+            c.post("/api/login", json={"username": "alice", "password": "x"}, headers=attacker)
+        assert c.post("/api/login", json={"username": "alice", "password": PASSWORD_A}, headers=attacker).status_code == 429
+        # 다른 접속자(진짜 주인)는 같은 아이디로 막히지 않는다
+        assert c.post("/api/login", json={"username": "alice", "password": PASSWORD_A}, headers=me).status_code == 200
+        for i in range(auth.IP_FAILURE_LIMIT):
+            c.post("/api/login", json={"username": f"guess{i}", "password": "x"}, headers=_cf("203.0.113.10"))
+        assert c.post("/api/login", json={"username": "bob", "password": PASSWORD_B},
+                      headers=_cf("203.0.113.10")).status_code == 429
+        assert c.post("/api/login", json={"username": "bob", "password": PASSWORD_B}, headers=me).status_code == 200
+
+
+def test_tunnel_global_limit(accounts, tunnel):
+    with TestClient(app) as c:
+        for i in range(auth.GLOBAL_FAILURE_LIMIT):
+            c.post("/api/login", json={"username": "x", "password": "x"}, headers=_cf(f"10.9.{i // 200}.{i % 200}"))
+        assert c.post("/api/login", json={"username": "bob", "password": PASSWORD_B},
+                      headers=_cf("198.51.100.7")).status_code == 429
+
+
+def test_cf_header_ignored_without_setting(accounts):
+    with TestClient(app) as c:
+        for i in range(auth.IP_FAILURE_LIMIT):
+            c.post("/api/login", json={"username": f"g{i}", "password": "x"}, headers=_cf(f"203.0.113.{i}"))
+        assert c.post("/api/login", json={"username": "bob", "password": PASSWORD_B},
+                      headers=_cf("198.51.100.7")).status_code == 429
+
+
+def test_me_password_check_is_limited(accounts):
+    a, _, _ = accounts
+    for _ in range(auth.FAILURE_LIMIT):
+        assert a.patch("/api/me", json={"current_password": "x", "new_password": "새비밀번호12345"}).status_code == 403
+    assert a.patch("/api/me", json={"current_password": PASSWORD_A,
+                                    "new_password": "새비밀번호12345"}).status_code == 429
+
+
+def test_tunnel_blocks_agent_paths_and_foreign_origin(accounts, tunnel):
+    a, _, _ = accounts
+    token = {"Authorization": "Bearer " + "t" * 40}
+    # 노트북 안(헤더 없음)의 연결기는 그대로, 바깥에서는 경로가 없는 것처럼
+    assert a.post("/api/trials/agent/heartbeat", headers=token).status_code != 404
+    assert a.post("/api/trials/agent/heartbeat", headers={**token, **_cf("203.0.113.9")}).status_code == 404
+    assert a.get("/api/reviews/agent/claim", headers=_cf("203.0.113.9")).status_code == 404
+    me = _cf("198.51.100.7")
+    assert a.get("/api/posts", headers=me).status_code == 200
+    evil = {**me, "Origin": "https://evil.example.com"}
+    assert a.post("/api/logout", headers=evil).status_code == 403
+    assert a.post("/api/logout", headers={**me, "Sec-Fetch-Site": "cross-site"}).status_code == 403
+    assert a.get("/api/session", headers=me).json()["authenticated"] is True
+    assert a.post("/api/logout", headers={**me, "Origin": "https://SSEOBOM.example.com"}).status_code == 200
 
 
 def test_password_change_and_disable_revoke_sessions(accounts):

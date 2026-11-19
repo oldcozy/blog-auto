@@ -39,6 +39,7 @@ blog-auto와 앞으로 만들 프로젝트들이 함께 쓰는 서버 인프라 
   - Cloudflare 무료 요금제는 요청 하나 100MB 한도. 화면이 사진을 긴 변 2000px로 줄여 올리므로 보통은 괜찮다(M15와 같이 확인).
   - Access가 앞을 막으므로 공통 점검 M12(접속자별 로그인 제한, Cloudflare `CF-Connecting-IP` 기준)·M13(Origin 확인)·쿠키 Secure·보안 헤더는 급하지 않지만 이어서 고친다.
   - Tailscale 주소(`desktop-fmb81i0.tail3c793c.ts.net`)는 관리용·비상용으로 남긴다.
+  - HTTPS는 Cloudflare가 붙이므로 **써봄에는 Caddy가 필요 없다**(cloudflared → 노트북 `localhost:3000`). 아래 3~5절의 Caddy·`*.home` 설계는 Tailscale 전용 비공개 서비스를 늘릴 때만 다시 본다.
 
 ### 0-4. 알림 채널(공통, 메인 담당) — Gmail (2026-11-18 사용자 결정)
 - 서비스 다운(Uptime Kuma)과 앱 알림을 **Gmail**로 받는다. 앱 알림은 Codex 로그인 만료, 무신사·쿠팡 로그인 풀림, 자동 고르기·가져오기 결과, 신청 완료다. 텔레그램 → 슬랙을 거쳐 바꿨다. 슬랙은 회사 계정이라 봇 만들기가 부담돼서 접었다.

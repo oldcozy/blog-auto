@@ -1,12 +1,13 @@
 import logging
 from contextlib import asynccontextmanager
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from starlette.concurrency import run_in_threadpool
 
-from app.auth import request_user_id, router as auth_router
+from app.auth import request_user_id, router as auth_router, via_cloudflare
 from app.config import get_settings
 from app.db import init_db
 from app.logging_config import setup_logging
@@ -36,7 +37,9 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title="blog-auto", lifespan=lifespan)
+_docs = settings.api_docs  # 서버에서는 API_DOCS=false로 /docs·/redoc·/openapi.json을 닫는다
+app = FastAPI(title="blog-auto", lifespan=lifespan, docs_url="/docs" if _docs else None,
+              redoc_url="/redoc" if _docs else None, openapi_url="/openapi.json" if _docs else None)
 app.include_router(auth_router)
 app.include_router(logins_router)
 app.include_router(router)
@@ -59,9 +62,26 @@ app.include_router(reviews_router)
 AGENT_PATHS = ("/api/trials/agent/", "/api/reviews/agent/")
 
 
+def _same_origin(origin: str) -> bool:
+    expected = urlsplit(settings.public_base_url.strip())
+    actual = urlsplit(origin.strip())
+    return bool(expected.netloc) and (actual.scheme, actual.netloc.lower()) == (expected.scheme, expected.netloc.lower())
+
+
 @app.middleware("http")
 async def password_lock(request: Request, call_next):
     path = request.url.path
+    if via_cloudflare(request):
+        # 바깥(Cloudflare Tunnel)에서 온 요청: 연결기 경로는 아예 없는 것처럼, 변경 요청은 우리 주소에서 온 것만(M13)
+        if path.startswith(AGENT_PATHS):
+            return JSONResponse({"detail": "Not Found"}, status_code=404)
+        if request.method not in {"GET", "HEAD", "OPTIONS"}:
+            origin = request.headers.get("origin")
+            if origin is None and request.headers.get("sec-fetch-site", "same-origin") not in {"same-origin", "none"}:
+                origin = ""
+            if origin is not None and not _same_origin(origin):
+                logger.warning("다른 사이트에서 온 변경 요청을 막음", extra={"stage": "auth"})
+                return JSONResponse({"detail": "허용되지 않은 요청이에요"}, status_code=403)
     # PC 실행기 경로는 세션 쿠키 대신 자체 Bearer 인증을 각 경로에서 강제한다(체험단·후기 연결기 모두 authenticate_agent).
     if path.startswith(AGENT_PATHS):
         return await call_next(request)

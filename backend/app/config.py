@@ -21,6 +21,12 @@ class Settings(BaseSettings):
     session_secret: str = ""
     session_days: int = Field(default=30, ge=1)
     session_cookie_secure: bool = False
+    # Cloudflare Tunnel 뒤(서버 노트북, docs/INFRA.md 0-3)에서만 true. Cloudflare가 붙이는 Cf-Connecting-Ip를
+    # 접속자 IP로 믿고(로그인 제한), 그 헤더가 있는 요청(=바깥에서 터널로 온 요청)은 연결기 경로를 막고
+    # 변경 요청의 Origin이 PUBLIC_BASE_URL과 같은지 본다. 터널 없이 켜도 헤더가 없으면 예전과 같다
+    trust_cf_connecting_ip: bool = False
+    # FastAPI 기본 문서(/docs, /redoc, /openapi.json). 서버에서는 false
+    api_docs: bool = True
     # 로컬 Orca 연결 전용. 브라우저에는 보내지 않고 비어 있으면 실제 신청 연결을 끈다.
     trial_agent_token: str = Field(default="", repr=False)
     trial_agent_start_timeout_seconds: int = Field(default=120, ge=30, le=600)

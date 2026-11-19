@@ -28,12 +28,14 @@ from app.db import SessionLocal, get_session
 
 COOKIE_NAME = "blog_auto_session"
 COOKIE_VERSION = "v1"
-FAILURE_LIMIT = 5  # 아이디별, FAILURE_WINDOW초 안
-GLOBAL_FAILURE_LIMIT = 20  # 전체, FAILURE_WINDOW초 안
+FAILURE_LIMIT = 5  # 접속자+아이디별, FAILURE_WINDOW초 안
+IP_FAILURE_LIMIT = 20  # 접속자별
+GLOBAL_FAILURE_LIMIT = 100  # 전체(여러 곳에서 한꺼번에 두드릴 때의 비상 제한)
 FAILURE_WINDOW = 60
-_failures: dict[str, deque[float]] = {}
+_failures: dict[str, deque[float]] = {}  # "접속자|아이디" 또는 "접속자" → 실패 시각
 _global_failures: deque[float] = deque()
 _failure_lock = Lock()
+CF_IP_HEADER = "cf-connecting-ip"
 logger = logging.getLogger("app")
 router = APIRouter(prefix="/api")
 
@@ -46,6 +48,51 @@ def reset_failures() -> None:
     with _failure_lock:
         _failures.clear()
         _global_failures.clear()
+
+
+def via_cloudflare(request: Request) -> bool:
+    """Cloudflare Tunnel로 바깥에서 들어온 요청인가(TRUST_CF_CONNECTING_IP=true일 때만 판단)."""
+    return get_settings().trust_cf_connecting_ip and bool(request.headers.get(CF_IP_HEADER, "").strip())
+
+
+def client_ip(request: Request) -> str:
+    """로그인 제한에 쓸 접속자. 터널 뒤에서는 Cloudflare가 덮어쓰는 Cf-Connecting-Ip, 아니면 직접 연결한 곳
+    (프런트 컨테이너를 거치므로 보통 모두 같은 값 = 예전의 '전체' 제한과 같다)."""
+    if via_cloudflare(request):
+        return request.headers[CF_IP_HEADER].strip()[:64]
+    return request.client.host if request.client else "-"
+
+
+def _failure_keys(ip: str, username: str) -> list[str]:
+    return [f"{ip}|{username}", ip]
+
+
+def check_failure_limit(ip: str, username: str) -> None:
+    """실패가 너무 많으면 429. 접속자+아이디 5회, 접속자 20회, 전체 100회(분당)."""
+    with _failure_lock:
+        now = time.monotonic()
+        _prune(_global_failures, now)
+        for key in list(_failures):
+            _prune(_failures[key], now)
+            if not _failures[key]:
+                del _failures[key]
+        pair, mine = (_failures.get(key, ()) for key in _failure_keys(ip, username))
+        if len(pair) >= FAILURE_LIMIT or len(mine) >= IP_FAILURE_LIMIT or len(_global_failures) >= GLOBAL_FAILURE_LIMIT:
+            logger.warning("로그인 시도 제한", extra={"stage": "auth"})
+            raise HTTPException(429, "잠시 후 다시 시도해 주세요", headers={"Retry-After": str(FAILURE_WINDOW)})
+
+
+def record_failure(ip: str, username: str) -> None:
+    with _failure_lock:
+        now = time.monotonic()
+        for key in _failure_keys(ip, username):
+            _failures.setdefault(key, deque()).append(now)
+        _global_failures.append(now)
+
+
+def clear_failures(ip: str, username: str) -> None:
+    with _failure_lock:
+        _failures.pop(f"{ip}|{username}", None)
 
 
 # ---------------------------------------------------------------- 쿠키
@@ -175,7 +222,7 @@ def session_info(request: Request, response: Response, session: Session = Depend
 
 
 @router.post("/login")
-def login(data: LoginInput, response: Response, session: Session = Depends(get_session)) -> dict:
+def login(data: LoginInput, request: Request, response: Response, session: Session = Depends(get_session)) -> dict:
     response.headers["Cache-Control"] = "no-store"
     current = mode(session)
     if current == "open":
@@ -185,17 +232,9 @@ def login(data: LoginInput, response: Response, session: Session = Depends(get_s
     if not _secret_ok():
         raise HTTPException(503, SECRET_MESSAGE)
     username = data.username.strip().lower()
-    # 아이디별 + 전체 실패 제한. 프록시 헤더를 신뢰하지 않는다(사용자 2명, 인터넷 공개 없음)
-    with _failure_lock:
-        now = time.monotonic()
-        mine = _failures.setdefault(username, deque())
-        _prune(mine, now)
-        _prune(_global_failures, now)
-        for key in [key for key, entries in _failures.items() if not entries and key != username]:
-            del _failures[key]
-        if len(mine) >= FAILURE_LIMIT or len(_global_failures) >= GLOBAL_FAILURE_LIMIT:
-            logger.warning("로그인 시도 제한", extra={"stage": "auth"})
-            raise HTTPException(429, "잠시 후 다시 시도해 주세요", headers={"Retry-After": str(FAILURE_WINDOW)})
+    # 접속자+아이디·접속자·전체 실패 제한(M12). 접속자는 터널 뒤에서만 Cloudflare 헤더를 믿는다(client_ip)
+    ip = client_ip(request)
+    check_failure_limit(ip, username)
     user = users.find(session, username) if username else None
     ok = False
     if users.is_real(user):
@@ -203,14 +242,10 @@ def login(data: LoginInput, response: Response, session: Session = Depends(get_s
     else:
         users.dummy_verify(data.password)
     if not ok:
-        with _failure_lock:
-            now = time.monotonic()
-            _failures.setdefault(username, deque()).append(now)
-            _global_failures.append(now)
+        record_failure(ip, username)
         logger.warning("로그인 실패", extra={"stage": "auth"})
         raise HTTPException(401, "아이디나 비밀번호가 맞지 않습니다")
-    with _failure_lock:
-        _failures.pop(username, None)
+    clear_failures(ip, username)
     set_cookie(response, user)
     logger.info("로그인", extra={"stage": "auth"})
     return _session_body(session, user)
@@ -312,7 +347,7 @@ def update_user(user_id: int, data: UserPatch, response: Response, admin: models
 
 
 @router.patch("/me")
-def update_me(data: MePatch, response: Response, user: models.User = Depends(current_user),
+def update_me(data: MePatch, request: Request, response: Response, user: models.User = Depends(current_user),
               session: Session = Depends(get_session)) -> dict:
     """내 이름·비밀번호 바꾸기. 비밀번호는 현재 비밀번호를 확인한다. 바꾸면 다른 기기의 로그인은 풀리고 이 기기는 유지."""
     response.headers["Cache-Control"] = "no-store"
@@ -324,7 +359,11 @@ def update_me(data: MePatch, response: Response, user: models.User = Depends(cur
         if data.new_password is not None:
             if not users.is_real(user):
                 raise HTTPException(409, "잠금 해제 모드에서는 비밀번호를 바꿀 수 없어요")
+            # 현재 비밀번호 확인도 로그인과 같은 실패 제한을 받는다(M12)
+            ip = client_ip(request)
+            check_failure_limit(ip, user.username)
             if not users.verify_password(data.current_password or "", user.password_hash):
+                record_failure(ip, user.username)
                 raise HTTPException(403, "현재 비밀번호가 맞지 않아요")
             users.set_password(session, user, data.new_password)
     except users.UserError as exc:

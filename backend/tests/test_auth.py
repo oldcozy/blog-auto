@@ -61,4 +61,4 @@ def test_secret_required_when_lock_enabled():
     with pytest.raises(ValidationError):
         Settings(app_password="잠금", session_secret="")
     assert Settings(app_password="", session_secret="").session_days == 30
-    assert auth.FAILURE_LIMIT == 5 and auth.GLOBAL_FAILURE_LIMIT == 20
+    assert auth.FAILURE_LIMIT == 5 and auth.IP_FAILURE_LIMIT == 20 and auth.GLOBAL_FAILURE_LIMIT == 100
