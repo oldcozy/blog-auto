@@ -162,10 +162,11 @@
 ## 9. 바깥 접속: `sseobom.oldcozy.com` (Cloudflare Tunnel + Access, 2026-11-19 사용자 결정, INFRA 0-3)
 Tailscale 없이 회사 PC·seul 휴대폰에서 연다. 공유기 포트는 열지 않는다. 들어가는 순서는 Cloudflare 메일 코드(허용 이메일 2개, 기기당 약 30일) → 써봄 로그인.
 - **이미 준비함(11-19)**: `docker-compose.server.yml`의 `cloudflared` 서비스(프로필 `tunnel`, 토큰 없으면 안 뜸, 이미지 받아 둠). 백엔드는 `.env`의 `TRUST_CF_CONNECTING_IP=true`(노트북에 넣음)일 때 Cloudflare를 거친 요청을 알아본다: 로그인 제한을 접속자별로(M12), 연결기 경로(`/api/trials/agent/`, `/api/reviews/agent/`)는 404, 변경 요청은 `Origin`이 `PUBLIC_BASE_URL`과 같을 때만(M13). `API_DOCS=false`로 `/docs`를 닫음.
-1. (사용자) 가비아에서 `oldcozy.com` 구매(갱신 가격 확인, 자동 연장·정보 공개 대행 켜기).
-2. (사용자) Cloudflare 무료 가입 → Add a site `oldcozy.com`(Free) → 받은 네임서버 두 개를 가비아 네임서버 설정에 넣는다. 반영은 몇 분~하루.
-3. (같이) Zero Trust > Networks > Tunnels > Create a tunnel(Cloudflared) → 이름 `sseobom-laptop` → 토큰 복사 → 노트북 `.env`에 `CLOUDFLARE_TUNNEL_TOKEN=<토큰>`·`COMPOSE_PROFILES=tunnel` (토큰은 채팅에 붙이지 않고 사용자가 직접 넣는다).
-   - Public hostname: `sseobom` . `oldcozy.com` → Service `HTTP` `frontend:3000`.
-4. (같이) Zero Trust > Access > Applications > Self-hosted: 도메인 `sseobom.oldcozy.com`, 세션 30일, 정책 Allow + Emails(사용자·seul), 로그인 방법 One-time PIN.
-5. 노트북: `.env`의 `PUBLIC_BASE_URL=https://sseobom.oldcozy.com`, `SESSION_COOKIE_SECURE=true` → `docker compose up -d`.
+**11-19 밤 완료.** 실제로 한 순서(Cloudflare 대시보드는 한국어 표시, 2026-11 메뉴 기준):
+1. (사용자) **Cloudflare Registrar**에서 `oldcozy.com` 구매(원가 연 US$11.17, 갱신 같은 값, WHOIS 프라이버시·DNSSEC 무료, 자동 연장). 가비아보다 싸고 네임서버를 바꿀 필요가 없다(네임서버 `asa`·`kip.ns.cloudflare.com`).
+2. (사용자) Zero Trust 첫 설정: 요금제 **Zero Trust Free**($0, 50명까지). 팀 도메인은 `holy-bird-4f52.cloudflareaccess.com`(자동 생성).
+3. 터널: **네트워킹 → 터널**(Zero Trust 메뉴 밖) → Cloudflared, 이름 `sseobom-laptop` → Docker 안내의 `--token` 값만 사용자가 메모장으로 `.env`의 `CLOUDFLARE_TUNNEL_TOKEN=` 뒤에 붙임(채팅·출력 금지), `COMPOSE_PROFILES=tunnel` → `docker compose up -d cloudflared`(icn 4곳 연결). 주소는 Access를 먼저 건 뒤에 연결했다.
+4. Access: **Zero Trust → 액세스 제어 → 애플리케이션 → 자체 호스팅**. 대상은 **공개 호스트 이름** `sseobom.oldcozy.com`(프라이빗 IP로 시작했다가 바꾸면 `use_clientless_isolation_app_launcher_url ... private destinations` 오류로 저장 안 됨 → 새로 만듦), 정책 `허용 2명`(허용, 포함: 이메일 2개), 세션 1개월, 로그인은 일회용 PIN. 사람 추가·삭제는 이 정책의 이메일만 고친다(휴대폰 앱 불필요).
+   - 터널 → 경로 추가 → **게시된 애플리케이션**: `sseobom` / `oldcozy.com` → 서비스 URL `http://frontend:3000`(프로토콜까지 써야 함).
+5. 노트북 `.env`: `PUBLIC_BASE_URL=https://sseobom.oldcozy.com`, `SESSION_COOKIE_SECURE=true` → `docker compose up -d`. 확인: 로그인 전 `/`와 `/api/trials/agent/heartbeat` 모두 Access 로그인으로 302. Tailscale 주소도 그대로 열림.
 6. 확인: 휴대폰 LTE에서 주소 → 메일 코드 → 로그인 → 사진 여러 장 업로드(Cloudflare 무료 한도 요청당 100MB). 허용 안 한 이메일은 막히는지. `https://sseobom.oldcozy.com/api/trials/agent/heartbeat`가 404인지. 연결기는 그대로 `127.0.0.1:8000`.

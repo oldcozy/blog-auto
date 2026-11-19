@@ -676,3 +676,8 @@ Docker와 네이버 로그인 없이 가능한 것(회사 PC에서도 가능):
 - **Aside 계정이 둘**: u0 `young…`(재영 프로필 `d3ee1b67…`, 무신사만) / u1 `kim…`(슬기 프로필 `20cbd2ce…` "김슬기 (seul)", 무신사·쿠팡). `--profile`은 기본 계정 u0의 프로필만 찾아 'not available for account u0'로 실패 → 연결기(`trial_agent.py`)가 `users.aside_profile`의 `u1:<id>` 형식을 받아 `--account u1:<id>`로 실행하게 고침(그냥 id면 예전처럼 `--profile` + 세션 조작 `u0:`). seul = `u1:20cbd2ce-…`로 연결. 읽기만 시험: 슬기 무신사·쿠팡 로그인됨, **재영 무신사 로그인 안 됨**(사용자가 다시 로그인해야 함).
 - 연결기 첫 실행 때 seul 자동 작업(쿠팡 가져오기 sync 3, AI 고르기 pick 12)이 옛 프로필로 돌아 failed(신청 없음).
 - 주의: `Stop-ScheduledTask`는 연결기 python을 끄지 못한다(남은 연결기가 단일 실행 잠금을 잡아 새 연결기가 코드 1로 끝남). 다시 켤 때는 진행 중 작업이 없는지 보고 `py`/`python` 프로세스도 끈 뒤 `Start-ScheduledTask`(SERVER_SETUP 6절 8번 보완 필요).
+
+### 바깥 접속 완료 (11-19 21:00~22:00)
+- `oldcozy.com`을 Cloudflare Registrar에서 구매(가비아 대신, 원가·네임서버 변경 불필요). Zero Trust Free, 터널 `sseobom-laptop`(cloudflared 컨테이너), Access 앱 `sseobom.oldcozy.com`(이메일 2개, 1개월, 일회용 PIN), 경로 `http://frontend:3000`. 순서·오류는 SERVER_SETUP 9절.
+- 노트북 `.env`: `CLOUDFLARE_TUNNEL_TOKEN`(사용자 입력), `COMPOSE_PROFILES=tunnel`, `PUBLIC_BASE_URL=https://sseobom.oldcozy.com`, `SESSION_COOKIE_SECURE=true`.
+- 사용자가 휴대폰(LTE)으로 메일 코드 → 써봄 로그인 확인. 남은 것: 재부팅 시험(터널 포함), admin 체험단 새로 시작, 알림 시험, seul 중복 26개(확인 대기).
