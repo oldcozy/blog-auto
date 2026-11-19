@@ -535,6 +535,19 @@ def test_pick_saves_candidates_without_applying(server, monkeypatch):
 
 
 
+def test_pick_prompt_collects_all_listed_ids_before_details():
+    """2026-11-19 pick-11: 상세를 연 106개만 scanned_ids로 보내 '신규'가 적게 잡혔다(전날 236개).
+    전체 목록을 끝까지 넘겨 카드 링크 번호를 먼저 모으고, 상세는 그 뒤 취향 범주만 연다."""
+    text = bridge.pick_prompt({"id": 1, "prompt": "니트", "max_count": 50})
+    for required in ("**먼저 번호 모으기**", "필터를 걸지 않은 전체 목록", "맨 아래까지", "/preuser/events/<번호>",
+                     "스포츠/레저·속옷/홈웨어", "**상세를 열었는지와 상관없이**", "목록(전체·카테고리)에서 본 **모든** 체험단 번호",
+                     "실제보다 적게 잡힙니다"):
+        assert required in text, required
+    assert text.index("**먼저 번호 모으기**") < text.index("3. 데이터의")  # 번호 모으기가 고르기·상세 열기보다 먼저
+    # 화면 넘겨 읽기 원칙과 bash 금지는 그대로
+    assert "화면을 넘겨 보며 읽으세요" in text and "bash 도구(터미널·PowerShell·셸)는 절대 쓰지 마세요" in text
+
+
 def test_pick_sends_scanned_ids_for_daily_news(server, monkeypatch):
     """매일 소식: Aside가 본 번호 전부(scanned_ids)를 숫자만 골라 보내고, 서버는 처음 본 수(new)를 센다."""
     answer = {**PICKED, "scanned": 4, "scanned_ids": ["50113", "050116", 50117, "abc", None, True, "50116"]}
