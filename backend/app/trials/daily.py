@@ -253,6 +253,19 @@ def news(session: Session, user: models.User, days: int) -> dict:
         ).group_by(models.Trial.pick_id)):
             picked_by_pick[pick_id] = count
 
+    # '어제 이후 / 마지막 고르기(M/D) 이후': 그날보다 앞선, 본 번호를 기록한 고르기의 날짜(창보다 앞도 두 달까지 본다)
+    recorded_days = sorted({kst_day(p.created_at) for p in session.scalars(select(models.TrialPick).where(
+        models.TrialPick.owner_id == user.id, models.TrialPick.status == "done",
+        models.TrialPick.created_at >= window - timedelta(days=62),
+    )) if isinstance(p.result, dict) and (p.result.get("seen_recorded") or isinstance(p.result.get("new"), int))})
+
+    def since_text(day: date) -> str:
+        before = [d for d in recorded_days if d < day]
+        if not before:
+            return ""
+        last = before[-1]
+        return "어제 이후" if (day - last).days == 1 else f"마지막 고르기({last.month}/{last.day}) 이후"
+
     out = []
     for day in dates:
         picks = picks_by_day.get(day, [])
@@ -272,6 +285,7 @@ def news(session: Session, user: models.User, days: int) -> dict:
             "scanned": max(scanned) if scanned else None,
             "baseline": day == baseline_day,
             "recorded": recorded or new_by_day.get(day, 0) > 0,
+            "since": since_text(day),
             "pick_ids": [p.id for p in picks],
             "status": _status(picks),
             "message": picks[-1].message if picks else "",

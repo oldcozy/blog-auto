@@ -425,7 +425,7 @@ def test_pick_prompt_reads_screen_only_no_page_api():
     """2026-11-18 사용자 결정: 오래 걸려도 화면을 넘겨 보며 읽는다. 페이지 API 직접 부르기·스크립트·개발자 도구 금지."""
     text = bridge.pick_prompt({"id": 1, "prompt": "니트", "max_count": 150})
     assert "화면을 넘겨 보며 읽으세요" in text and "오래 걸려도 괜찮습니다" in text
-    assert "페이지의 API를 직접 부르거나 스크립트·개발자 도구로 데이터를 읽지 마세요" in text
+    assert "페이지의 API를 직접 부르거나 네트워크 응답·개발자 도구로 데이터를 읽지 마세요" in text
     assert "bash 도구(터미널·PowerShell·셸)는 절대 쓰지 마세요" in text  # 공통 NO_SANDBOX도 그대로
 
 
@@ -539,11 +539,24 @@ def test_pick_prompt_collects_all_listed_ids_before_details():
     """2026-11-19 pick-11: 상세를 연 106개만 scanned_ids로 보내 '신규'가 적게 잡혔다(전날 236개).
     전체 목록을 끝까지 넘겨 카드 링크 번호를 먼저 모으고, 상세는 그 뒤 취향 범주만 연다."""
     text = bridge.pick_prompt({"id": 1, "prompt": "니트", "max_count": 50})
-    for required in ("**먼저 번호 모으기**", "필터를 걸지 않은 전체 목록", "맨 아래까지", "/preuser/events/<번호>",
+    for required in ("**먼저 번호 모으기**", "성별·카테고리 모두 '전체'인 목록", "맨 아래까지", "/preuser/events/<번호>",
                      "스포츠/레저·속옷/홈웨어", "**상세를 열었는지와 상관없이**", "목록(전체·카테고리)에서 본 **모든** 체험단 번호",
                      "실제보다 적게 잡힙니다"):
         assert required in text, required
     assert text.index("**먼저 번호 모으기**") < text.index("3. 데이터의")  # 번호 모으기가 고르기·상세 열기보다 먼저
+
+
+def test_pick_and_apply_prompts_follow_screen_survey():
+    """2026-11-19 화면 조사(Aside 세션 JOFdqxNpiSEhOIzD): 목록은 gf=M으로 열림 → gf=A, 카드에 a 링크 없음 → data-content-id,
+    카테고리 탭 이름, 상세에 옵션 없음·모집기간 끝 = 마감·두 자리 연도 발표일, 신청한 상세는 비활성 '신청 완료'."""
+    text = bridge.pick_prompt({"id": 1, "prompt": "니트", "max_count": 50})
+    assert bridge.PICK_LIST_URL.endswith("?gf=A") and "목록 주소: https://www.musinsa.com/preuser/main?gf=A" in text
+    for required in ("data-content-id", "성별 버튼에서 '전체'", "패션 소품", "'모자'·'장갑' 탭은 없고", "'이미 신청' 표시가 없고",
+                     "모집기간 26.11.19 (목) - 26.11.25 (수)", "오늘마감 = 오늘", "당첨자 발표 26.11.27 (금) 예정",
+                     "비활성 '신청 완료'"):
+        assert required in text, required
+    item = {"trial_id": 1, "title": "셔츠", "option": "M", "url": "https://www.musinsa.com/preuser/events/1"}
+    assert "비활성 '신청 완료'" in bridge.item_prompt(item, {"apply_consent": True})
     # 화면 넘겨 읽기 원칙과 bash 금지는 그대로
     assert "화면을 넘겨 보며 읽으세요" in text and "bash 도구(터미널·PowerShell·셸)는 절대 쓰지 마세요" in text
 

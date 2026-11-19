@@ -23,8 +23,9 @@ mode·대상 번호는 작업 result에 남긴다(DB 칸을 늘리지 않음).
 import hashlib
 import hmac
 import logging
+import re
 import secrets
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -38,7 +39,7 @@ from app.auth import current_user
 from app.db import get_session
 from app.trials.executions import IN_AGENT, NO_PROFILE, authenticate_agent, enabled, now, online, owner_profile
 from app.trials.picks import _event_id, _one_line
-from app.trials.schemas import KST, _utc, parse_announce
+from app.trials.schemas import KST, _utc, loose_title, parse_announce
 
 logger = logging.getLogger("app")
 router = APIRouter(prefix="/api/trials/checks", tags=["trial-checks"])
@@ -58,6 +59,7 @@ MODES = ("incremental", "full")
 LOGIN_TRIGGER = "login"
 LOGIN_MODE = "login"
 MAX_KNOWN = 60  # incremental: Aside에게 넘기는 '이미 반영된 것'(최근 것부터) 수
+MAX_KNOWN_FULL = 300  # full: 결과를 아는 앱 카드도 넘겨 같은 카드를 다시 만들지 않게(T-full)
 MISSING_SHOWN = 10  # incremental 결과 메시지에 번호로 보여 줄 '못 찾음' 대상 수
 AFTER_STATUSES = (models.TRIAL_SELECTED, models.TRIAL_NOT_SELECTED, models.TRIAL_RECEIVED, models.TRIAL_POSTED)
 
@@ -121,19 +123,19 @@ def earliest_announce(session: Session, owner_id: int | None) -> datetime | None
     ))
 
 
-def known_rows(session: Session, owner_id: int | None) -> list[dict]:
+def known_rows(session: Session, owner_id: int | None, limit: int = MAX_KNOWN) -> list[dict]:
     """incremental: 앱이 이미 결과를 아는 카드(선정 이후·미선정), 최근에 바뀐 것부터 MAX_KNOWN개. 응모 내역 카드와 맞출 값만."""
     rows = []
     for t in session.scalars(select(models.Trial).where(
         models.Trial.owner_id == owner_id, models.Trial.status.in_(AFTER_STATUSES),
-    ).order_by(models.Trial.updated_at.desc(), models.Trial.id.desc()).limit(MAX_KNOWN)):
+    ).order_by(models.Trial.updated_at.desc(), models.Trial.id.desc()).limit(limit)):
         history = ""
         if t.source_key.startswith("history-") and t.source_key[8:].isdigit():
             history = t.source_key[8:]
         elif "/preuser/history/" in (t.url or ""):
             tail = t.url.rsplit("/", 1)[-1]
             history = tail if tail.isdigit() else ""
-        rows.append({"history_id": history, "title": t.title,
+        rows.append({"trial_id": t.id, "history_id": history, "title": t.title, "option": t.options or "",
                      "applied_date": _kst_day(t.applied_at).isoformat() if t.applied_at else ""})
     return rows
 
@@ -392,7 +394,8 @@ def claim_check(session: Session = Depends(get_session)) -> dict:
                           "trials": [], "known": []},
                 "claim_token": token, "aside_profile": profile}
     trials = _trial_rows(session, check.owner_id, mode)
-    known = known_rows(session, check.owner_id) if mode == "incremental" else []
+    # full도 결과를 아는 앱 카드를 넘긴다: 예전에는 신청함만 넘겨 이미 미당첨인 카드를 못 맞추고 다시 만들었다(T-full, seul 26개)
+    known = known_rows(session, check.owner_id, MAX_KNOWN if mode == "incremental" else MAX_KNOWN_FULL)
     # 결과 메시지의 '발표 지난 N개'·'아직 발표 전'을 세려고 넘긴 대상 번호를 남긴다
     check.result = {**(check.result or {}), "mode": mode, "target_ids": [t["id"] for t in trials]}
     session.commit()
@@ -490,9 +493,27 @@ def _match(session: Session, owner_id: int | None, raw: dict) -> models.Trial | 
         for trial in same:
             if trial.applied_at is not None and _kst_day(trial.applied_at) == day:
                 return trial
-        return next((t for t in same if t.applied_at is None and t.status in TITLE_OPEN), None)
+        found = next((t for t in same if t.applied_at is None and t.status in TITLE_OPEN), None)
+        return found if found is not None else _loose_match(session, owner_id, raw, day)
     # 신청일을 모르면 결과 전(신청함·확인 중)을 먼저, 그다음 최근 것(예전과 같음)
     return next((t for t in same if t.status in TITLE_OPEN), same[0] if same else None)
+
+
+def _loose_match(session: Session, owner_id: int | None, raw: dict, day) -> models.Trial | None:
+    """정확한 제목이 없을 때 마지막 맞추기: 신청일이 같은 날이고 느슨한 제목이 같은 무신사 체험단 하나(T-full).
+    둘 이상이면 옵션까지 같은 것 하나만. 그래도 애매하면 맞추지 않는다(다른 카드에 붙이는 것보다 가져오기가 낫다)."""
+    title = loose_title(raw.get("title"))
+    if not title:
+        return None
+    start = datetime.combine(day, datetime.min.time(), KST).astimezone(timezone.utc)
+    rows = [t for t in session.scalars(select(models.Trial).where(
+        models.Trial.owner_id == owner_id, models.Trial.source == models.TRIAL_SOURCE_MUSINSA,
+        models.Trial.applied_at >= start - timedelta(hours=1), models.Trial.applied_at < start + timedelta(days=1, hours=1),
+    ).with_for_update()) if t.applied_at is not None and _kst_day(t.applied_at) == day and loose_title(t.title) == title]
+    if len(rows) > 1:
+        option = loose_title(raw.get("option"))
+        rows = [t for t in rows if option and loose_title(t.options) == option]
+    return rows[0] if len(rows) == 1 else None
 
 
 TITLE_OPEN = (models.TRIAL_APPLIED, models.TRIAL_APPLYING)
@@ -588,6 +609,38 @@ def summary_message(summary: dict, found: int, note: str) -> str:
     return message[:2000]
 
 
+def _mismatch_key(summary: dict) -> str:
+    """무신사/앱 탭 숫자가 다르면 그 차이를 나타내는 글자(같은 차이인지 비교용), 같거나 숫자가 없으면 ""."""
+    musinsa, app = summary.get("musinsa_counts") or {}, summary.get("app_counts") or {}
+    if not musinsa or all(musinsa.get(n) == app.get(n) for n in TAB_NAMES if n in musinsa):
+        return ""
+    return " ".join(f"{n}{musinsa.get(n, '?')}/{app.get(n, 0)}" for n in TAB_NAMES)
+
+
+def _mismatch_mail(session: Session, check: models.TrialCheck, summary: dict) -> tuple[str, str] | None:
+    """결과 확인 뒤 무신사/앱 개수가 다르면 그 계정에 메일 한 번. 같은 차이로는 하루(한국 날짜) 한 번만.
+    보냈으면 summary['mismatch_mailed']에 차이를 남긴다(다음 확인이 같은 날 같은 차이면 보내지 않음)."""
+    key = _mismatch_key(summary)
+    if not key:
+        return None
+    today = _kst_day(now())
+    for row in session.scalars(select(models.TrialCheck).where(
+        models.TrialCheck.owner_id == check.owner_id, models.TrialCheck.id != check.id,
+        models.TrialCheck.status == "done", models.TrialCheck.finished_at >= now() - timedelta(days=2),
+    )):
+        result = row.result if isinstance(row.result, dict) else {}
+        if result.get("mismatch_mailed") == key and row.finished_at and _kst_day(row.finished_at) == today:
+            return None
+    summary["mismatch_mailed"] = key
+    lines = [compare_line(summary.get("musinsa_counts") or {}, summary.get("app_counts") or {})]
+    missing = summary.get("missing_ids") or []
+    if missing:
+        shown = ", ".join(f"#{i}" for i in missing[:MISSING_SHOWN]) + (" 등" if len(missing) > MISSING_SHOWN else "")
+        lines.append(f"이번에 못 찾은 신청 {len(missing)}개({shown})는 다음 확인에서 다시 찾아요.")
+    lines.append("체험단 화면의 [전체 다시 맞추기]로 맞출 수 있어요(세 탭을 끝까지 읽어 오래 걸려요).")
+    return "체험단 결과 확인 · 무신사와 앱의 개수가 달라요", "\n".join(lines)
+
+
 @agent_router.post("/{check_id}/result", dependencies=[Depends(authenticate_agent)])
 def submit_result(check_id: int, data: ResultInput, session: Session = Depends(get_session)) -> dict:
     check = _owned(session, check_id, data.claim_token)
@@ -616,6 +669,7 @@ def submit_result(check_id: int, data: ResultInput, session: Session = Depends(g
                                  if name in TAB_NAMES and isinstance(value, int) and 0 <= value < 100000}
     summary["app_counts"] = app_counts(session, check.owner_id)
     found = len(data.items) - summary["invalid"]
+    mail = _mismatch_mail(session, check, summary)
     check.found, check.updated, check.result = found, summary["updated"], summary
     check.aside_session = _one_line(data.session_id, 80)
     _finish(check, "done", summary_message(summary, found, _one_line(data.message, 300)))
@@ -627,6 +681,8 @@ def submit_result(check_id: int, data: ResultInput, session: Session = Depends(g
         raise HTTPException(409, "결과를 저장하는 중에 다른 변경과 겹쳤어요. 다시 보내 주세요") from None
     logger.info("trial check done: %d updated", summary["updated"],
                 extra={"job_id": f"check-{check.id}", "stage": "check_result"})
+    if mail:
+        logins.notify_user(session, check.owner_id, mail[0], mail[1], href="/trials")
     return {"accepted": True, "check": output(check)}
 
 

@@ -114,3 +114,29 @@ def test_connector_scanned_count_validation():
     assert agent.scanned_count(True) is None
     assert agent.scanned_count(-1) is None
     assert '"scanned"' in agent.pick_prompt({"prompt": "아우터", "max_count": 30})
+
+
+
+def test_pick_skips_candidate_matching_outside_application_title(client):
+    """T-history: 응모 내역에는 체험단 번호가 없어(2026-11-19 화면 조사 A16) 가져온 카드(history-…)는 번호로 못 거른다.
+    신청 중·당첨인 가져온 카드와 상품명(괄호·'체험단 N명 모집'·띄어쓰기 무시)이 같은 후보는 넣지 않는다. 미선정은 다시 열리면 신청할 수 있게 넣는다."""
+    from app.trials.schemas import loose_title
+    assert loose_title("[브랜드] 울 니트 (BLACK) 체험단 30명 모집") == loose_title("울니트")
+    from app import users
+    online(client)
+    with SessionLocal() as session:
+        owner = users.local_user(session).id
+        session.add(models.Trial(owner_id=owner, source="musinsa", source_key="history-216640791",
+                                 url="https://www.musinsa.com/preuser/history/216640791", title="울 니트", status="applied"))
+        session.add(models.Trial(owner_id=owner, source="musinsa", source_key="history-216640792",
+                                 url="https://www.musinsa.com/preuser/history/216640792", title="코튼 셔츠", status="not_selected"))
+        session.commit()
+    pick = start(client)
+    job, token = claim(client)
+    response = submit(client, pick["id"], token, [cand(50265, title="[브랜드] 울 니트 체험단 30명 모집"),
+                                                  cand(50266, title="코튼 셔츠 체험단 10명 모집")])
+    done = response.json()["pick"]
+    assert done["result"]["added"] == 1 and done["result"]["excluded"] == 1
+    with SessionLocal() as session:
+        added = session.scalars(select(models.Trial.source_key).where(models.Trial.pick_id == pick["id"])).all()
+    assert added == ["50266"]

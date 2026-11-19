@@ -41,6 +41,8 @@ def kst_noon(day: date) -> datetime:
 
 _FULL_DATE = re.compile(r"(\d{4})\s*[-./년]\s*(\d{1,2})\s*[-./월]\s*(\d{1,2})")
 _SHORT_DATE = re.compile(r"(?<!\d)(\d{1,2})\s*[-./월]\s*(\d{1,2})(?!\d)")
+# 무신사 화면의 두 자리 연도(2026-11-19 화면 조사: 상세 "당첨자 발표 26.11.27 (금) 예정", 모집기간 "26.11.19 (목) - 26.11.25 (수)")
+_YY_DATE = re.compile(r"(?<!\d)(\d{2})\.\s*(\d{1,2})\.\s*(\d{1,2})(?!\d)")
 
 
 def parse_announce(raw: object, ref: datetime | None = None) -> datetime | None:
@@ -56,6 +58,12 @@ def parse_announce(raw: object, ref: datetime | None = None) -> datetime | None:
     if match:
         try:
             return kst_noon(date(int(match.group(1)), int(match.group(2)), int(match.group(3))))
+        except ValueError:
+            return None
+    match = _YY_DATE.search(text)
+    if match:
+        try:
+            return kst_noon(date(2000 + int(match.group(1)), int(match.group(2)), int(match.group(3))))
         except ValueError:
             return None
     match = _SHORT_DATE.search(text)
@@ -253,3 +261,15 @@ class TrialSettingsOut(BaseModel):
     auto_check: bool = True
     auto_pick: bool = True
     auto_pick_prompt: str = ""
+
+
+_BRACKETS = re.compile(r"\[[^\]]*\]|\([^)]*\)|【[^】]*】")
+# 목록 카드 상품명 끝의 모집 안내(2026-11-19 화면 조사: '… 체험단 30명 모집')
+_RECRUIT = re.compile(r"체험단\s*\d+\s*명\s*모집\s*$")
+
+
+def loose_title(value: object) -> str:
+    """제목 비교용: 괄호·대괄호 문구, 끝의 '체험단 N명 모집', 띄어쓰기·대소문자를 뺀 것.
+    응모 내역에는 체험단 번호가 없어서(2026-11-19 화면 조사 A16) 앱 밖 신청은 상품명으로만 맞출 수 있다."""
+    text = _RECRUIT.sub("", _BRACKETS.sub("", str(value or "")).strip())
+    return re.sub(r"\s+", "", text).lower()

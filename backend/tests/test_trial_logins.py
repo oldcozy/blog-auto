@@ -66,7 +66,7 @@ def test_pick_answer_reports_login_and_daily_pick_mails_once(client, clock, rese
     assert musinsa(client)["state"] == "lost"
     assert "무신사 로그인이 풀렸어요" in subjects(sent)[0]
     daily_mails = [s for s in subjects(sent) if s.startswith("체험단 자동 고르기")]
-    assert daily_mails == ["체험단 자동 고르기 · 처음 기록(열려 있던 체험단 2건)"]
+    assert daily_mails == ["체험단 자동 고르기 · 처음 기록이라 새로 올라온 수는 내일부터 나와요 · 열려 있는 전체 2건 중 1건 골랐어요"]
 
     # 수동 고르기(로그인 풀림에도 할 수 있음)로 다시 확인되면 풀림이 풀린다. 수동 고르기는 알림 메일을 보내지 않는다
     client.post("/api/trials/picks", json={"prompt": "셔츠"})

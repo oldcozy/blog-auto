@@ -190,7 +190,7 @@ export function TrialPickPanel({ onPicked, onRunner, noProfile }: Props) {
             <strong>{LABELS[pick.status]}</strong>
             {pick.trigger === "daily" && " · 매일 자동"} · &ldquo;{shorten(pick.prompt, 40)}&rdquo; · 최대 {pick.max_count}개
           </p>
-          {pick.message && <p>{pick.message}</p>}
+          {pick.message && <p style={{ whiteSpace: "pre-line" }}>{pick.message}</p>}
           <p className="hint">몇 분 걸려요. 이 화면을 닫아도 PC에서 계속 골라요.</p>
           <div className="actions">
             <button type="button" className="btn grow" disabled={busy} onClick={stop}>
@@ -289,7 +289,7 @@ export function TrialPickPanel({ onPicked, onRunner, noProfile }: Props) {
           <p className="hint">
             &ldquo;{pick.prompt}&rdquo; · 최대 {pick.max_count}개
           </p>
-          {pick.message && <p className={`notice ${tone}`}>{pick.message}</p>}
+          {pick.message && <p className={`notice ${tone}`} style={{ whiteSpace: "pre-line" }}>{pick.message}</p>}
         </details>
       )}
       </div>
