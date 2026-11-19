@@ -426,7 +426,7 @@ def test_pick_prompt_reads_screen_only_no_page_api():
     text = bridge.pick_prompt({"id": 1, "prompt": "니트", "max_count": 150})
     assert "화면을 넘겨 보며 읽으세요" in text and "오래 걸려도 괜찮습니다" in text
     assert "페이지의 API를 직접 부르거나 스크립트·개발자 도구로 데이터를 읽지 마세요" in text
-    assert "스크립트·코드 실행" in text  # 공통 NO_SANDBOX도 그대로
+    assert "bash 도구(터미널·PowerShell·셸)는 절대 쓰지 마세요" in text  # 공통 NO_SANDBOX도 그대로
 
 
 def test_aside_prompt_treats_names_as_data_and_limits_consent():
@@ -834,7 +834,8 @@ def test_pick_result_lost_response_is_resent(server, monkeypatch):
 
 
 def test_all_aside_prompts_forbid_shell_and_local_access():
-    """Aside가 샌드박스 명령으로 localhost에 접속하려다 관리자 권한 질문을 띄우지 않게: 네 지시문 모두 화면 조작만 허용."""
+    """Aside가 bash 도구로 관리자 권한 질문을 띄워 멈추지 않게(2026-11-19 자동 고르기 12분 멈춤): 다섯 지시문 모두
+    금지 도구를 이름(bash)으로 적고, 브라우저는 repl(짧은 console.log), 긴 결과 파일은 read_file로만 읽게 한다."""
     item = {"trial_id": 1, "title": "셔츠", "option": "M", "url": "https://www.musinsa.com/preuser/events/1"}
     prompts = {
         "apply": (bridge.item_prompt(item, {"apply_consent": True, "delivery_request": "문 앞에 놔주세요"}), '"blocked"'),
@@ -842,12 +843,16 @@ def test_all_aside_prompts_forbid_shell_and_local_access():
         "pick": (bridge.pick_prompt({"id": 1, "prompt": "니트", "max_count": 5, "exclude_event_ids": []}),
                  "지금까지 읽은 것으로 답하세요"),
         "check": (bridge.check_prompt({"id": 1, "trials": []}), '"blocked"'),
+        "login": (bridge.login_check_prompt(), "지금까지 본 화면으로 답하세요"),
     }
     for name, (text, fallback) in prompts.items():
         line = next((ln for ln in text.splitlines() if "127.0.0.1" in ln), "")
-        for required in ("터미널·셸 명령", "스크립트·코드 실행", "파일 읽기·쓰기", "localhost", "브라우저 화면의 읽기·스크롤·클릭만",
+        for required in ("bash 도구(터미널·PowerShell·셸)는 절대 쓰지 마세요", "Windows 관리자 권한 질문이 떠서 작업이 멈춥니다",
+                         "브라우저는 repl로 다루되", "짧게 console.log", "read_file로만 읽으세요", "localhost·127.0.0.1",
                          "권한을 요청하지 말고", fallback):
             assert required in line, (name, required)
+        # 예전 애매한 문구(브라우저를 다루는 repl까지 막는 것으로 읽힘)는 없어야 한다
+        assert "스크립트·코드 실행" not in line and "파일 읽기·쓰기" not in line, name
         assert "{NO_SANDBOX" not in text, name
 
 
