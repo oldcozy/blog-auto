@@ -374,7 +374,10 @@ def test_review_prompt_rules():
         assert text in prompt, text
     assert '"한줄 요약": "' + "가" * 30 + '"' in prompt  # 쿠팡 한줄 요약 30자
     assert '"상품 번호(상품 링크에서)": "42"' in prompt
-    assert "localhost" in bridge.NO_SANDBOX_REVIEW and "명령" in bridge.NO_SANDBOX_REVIEW
+    for text in ("bash 도구(터미널·PowerShell·셸)는 절대 쓰지 마세요", "관리자 권한 질문", "repl", "console.log",
+                 "read_file로만", "localhost·127.0.0.1", "파일 선택 창", "권한을 요청하지 말고"):
+        assert text in bridge.NO_SANDBOX_REVIEW, text
+    assert "스크립트·코드 실행" not in bridge.NO_SANDBOX_REVIEW  # repl로 브라우저 다루기와 겹쳐 애매했던 문구
     no_seller = bridge.review_prompt({**review, "answers": {}}, [])
     assert '"판매자 만족도": ""' in no_seller
 
