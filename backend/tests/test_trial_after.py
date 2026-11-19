@@ -663,9 +663,10 @@ def test_check_prompt_incremental_keeps_reading_until_targets_found():
                         {"id": 1700, "source_key": "", "title": "발표일 모름", "applied_at": None, "announce_at": None}],
              "known": [{"history_id": str(h), "title": f"반영됨 {h}", "applied_date": "2026-11-09"} for h in (1, 2, 3)]}
     text = bridge.check_prompt(check)
-    data = json.loads(text.split("[데이터 시작]")[1].split("[데이터 끝]")[0])
-    targets = {t["trial_id"]: t for t in data["확인할 신청(발표일이 지났거나 모름)"]}
-    assert targets[1612]["발표일"] == "2026-11-18" and targets[1700]["발표일"] == ""
+    block = text.split("[데이터 시작]")[1].split("[데이터 끝]")[0]
+    assert "[확인할 신청(발표일이 지났거나 모름)] 3개 · 한 줄에 하나: trial_id | 신청일 | 발표일 | 상품명" in block
+    rows = {line.split(" | ")[0]: line.split(" | ") for line in block.splitlines() if " | " in line and line[0].isdigit()}
+    assert rows["1612"][2] == "2026-11-18" and rows["1700"][2] == ""
     for required in ("발표일이 아니라 신청일 최신순", "가장 이른 신청일보다 더 오래된", "모두 찾을 때까지", "멈추지 마세요", "모두 찾은 뒤에는", "연달아 3장",
                      f"최대 {bridge.CHECK_MAX_ENDED}장", "목록 끝"):
         assert required in text, required
@@ -716,7 +717,7 @@ def test_full_passes_known_cards_and_loose_title_match_avoids_duplicates(client)
     known = {k["trial_id"]: k for k in check["known"]}
     assert old in known and known[old]["option"] == "M" and known[old]["applied_date"] == "2026-11-16"
     text = bridge.check_prompt(check)
-    assert "앱이 결과를 아는 카드" in text and f'"trial_id": {old}' in text
+    assert "앱이 결과를 아는 카드" in text and f"\n{old} | " in text
     items = [{"title": "울 니트", "applied_date": "2026-11-16", "result": "not_selected", "tab": "종료",
               "history_id": "215360001"},  # trial_id 없이, 괄호 문구가 빠진 제목
              {"trial_id": open_, "title": "코튼 셔츠", "result": "pending", "tab": "신청"}]

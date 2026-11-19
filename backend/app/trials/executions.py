@@ -66,10 +66,15 @@ def authenticate_agent(authorization: str = Header(default="")):
         raise HTTPException(401, "PC 실행기 인증이 필요해요")
 
 
+# 연결기 heartbeat가 이 시간 안에 왔으면 '연결됨'. 연결기는 쉴 때 6초마다(작업 중 10초마다) 보내고 일시 오류면 최대 10초 뒤 다시 보낸다.
+# 예전 30초는 요청 1~2번 실패(시간 초과 15초 포함)로도 '연결 안 됨'이 깜박였다(2026-11-19 서버)
+ONLINE_SECONDS = 45
+
+
 def online(session: Session):
     row = session.get(models.TrialAgentConnection, 1)
     return bool(enabled() and row and row.protocol_version == 2
-                and (now() - _utc(row.last_seen_at)).total_seconds() < 30)
+                and (now() - _utc(row.last_seen_at)).total_seconds() < ONLINE_SECONDS)
 
 
 def expire_unstarted(session):

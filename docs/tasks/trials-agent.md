@@ -44,7 +44,7 @@ Windows PC의 연결기(`scripts/trial_agent.py serve`)가 상품마다 `aside e
 - 실행: `aside exec --json --timeout 15m`(연결기 `--pick-timeout` 또는 `TRIAL_AGENT_PICK_TIMEOUT`, 1m~60m).
   종료 코드≠0, outcome≠completed, JSON 아님, 시간 초과, candidates 해석 실패는 고르기 실패(`fail`)로 기록하고 다시 실행하지 않는다.
   고르기에는 신청 작업과 달리 시작 전 로그인 확인이 없다(목록은 로그인 없이 보일 수 있다).
-- 연결기는 3초마다 신청 작업을 먼저 확인하고, 없을 때만 고르기 작업을 맡는다. 고르기 중 API 오류는 실패로 기록하고 연결기를 멈추지 않는다.
+- 연결기는 할 일이 없으면 6초마다(작업을 막 끝냈으면 1초 뒤) 신청 작업을 먼저 확인하고, 없을 때만 고르기 작업을 맡는다. 고르기 중 API 오류는 실패로 기록하고 연결기를 멈추지 않는다.
   `check`·`result`·`fail`은 일시적 연결 오류면 같은 요청을 다시 보낸다(서버는 이미 저장한 결과의 재전송에 `accepted: true`). Aside는 다시 실행하지 않는다.
 
 ## 구성
@@ -99,7 +99,7 @@ PC·Aside(무신사 로그인)와 연결기가 켜져 있어야 한다. 휴대�
 
 ## 실제 신청 흐름 (2단계)
 
-연결기는 단일 실행 잠금(로컬 앱 데이터의 `blog-auto/trial-agent/bridge-lock.db`)을 잡고 3초마다 protocol 2 heartbeat와 claim을 보낸다.
+연결기는 단일 실행 잠금(로컬 앱 데이터의 `blog-auto/trial-agent/bridge-lock.db`)을 잡고 6초마다 protocol 2 heartbeat와 claim을 보낸다(작업 중에는 10초마다 heartbeat).
 작업 처리 중에도 10초마다 heartbeat를 보내 앱에 연결됨으로 표시한다. 작업 1개는 다음 순서다.
 
 1. claim 후 시작 전 점검: Aside로 첫 상품의 체험단 페이지를 열고 **로그인 상태만** 확인한다(아무것도 누르지 않음, 제한 1분).
@@ -123,11 +123,13 @@ PC·Aside(무신사 로그인)와 연결기가 켜져 있어야 한다. 휴대�
 
 - 일시적 오류: 연결 끊김·시간 초과(URLError, ConnectionError, TimeoutError, http.client 오류)와 HTTP 502/503/504.
   401/403과 그 밖의 400대·500, 잘못된 설정은 재시도하지 않는다.
-- 대기 중(heartbeat·claim·picks claim): 로그를 남기고 3초→6초→…→최대 60초 간격으로 계속 다시 연결한다. 회복하면 "앱 연결 회복" 로그.
-- 작업 중(`next`·`check`·`report`·`pause`·`preflight-failed`, 고르기 `check`·`result`·`fail`): 같은 요청을 2·4·8·16초 간격으로 최대 5회 보낸다.
+- 대기 중(heartbeat·claim·picks claim): 로그를 남기고 2초→4초→8초→최대 10초 간격으로 계속 다시 연결한다(2026-11-19: 예전 최대 60초는 짧은 끊김도 1분 넘게 '연결 안 됨'). 회복하면 "앱 연결 회복" 로그.
+- 작업 중(`next`·`check`·`report`·`pause`·`preflight-failed`, 고르기 `check`·`result`·`fail`): 같은 요청을 2·4·8·10·10…초 간격으로 최대 11회(기다림 합 84초) 보낸다. 수십 초 끊김은 견디고, 그보다 길면(예: 2026-11-19 서버 6분) 그 작업만 멈춘다(needs_review, 다시 누르지 않음).
   서버는 이 요청들을 다시 받아도 안전하다(`report`는 같은 결과 재전송만 허용, `pause`·`preflight-failed`·고르기 `result`·`fail`은 반복해도 같은 상태).
   응답이 유실된 `next`를 다시 보내면 서버가 "이전 상품 결과가 미확인"(409)으로 거절하므로 그 작업은 신청 없이 확인 필요로 멈춘다.
 - `aside exec`는 재시도하지 않는다(중복 신청 방지).
+- 연결 재사용(2026-11-19): 스레드(줄·heartbeat)마다 HTTP 연결 하나를 이어 쓴다(keep-alive, 표준 라이브러리 `http.client`). 4초 넘게 쉰 연결은 새로 열고, 다시 쓴 연결이 응답 없이 끊기면(서버가 닫음) 새 연결로 한 번만 더 보낸다. 예전에는 요청마다 새 연결이라 TIME_WAIT가 300여 개 쌓였다. 리다이렉트는 따라가지 않는다.
+- 연결기 재시작(2026-11-19): 체험단 줄은 시작할 때 한 번 저장해 둔 맡은 작업(`<state-dir>/<작업>.json`)을 확인해, 아직 `starting`·`running`이면 `pause`(needs_review, "PC 실행기가 다시 켜져 … 다시 누르지 않았어요")로 돌리고 파일을 지운다. 자동으로 이어서 누르지 않는다(꺼질 때 누르던 상품은 눌렸는지 모름). 사용자가 앱의 '이어서 신청'으로 남은 상품을 진행한다. 끝난 작업 파일도 이때 지운다.
 - claim 응답이 유실되면 그 작업은 시작 시간 제한(120초) 뒤 `확인 필요: 에이전트가 시작하지 않음`, 고르기는 60분 뒤 실패로 정리된다.
 
 Aside 실행 1회 = 상품 1개이므로 신청 직전 `check`는 `aside exec` 직전에 한다. Aside가 실행 중일 때 누른 중단 요청은
@@ -186,7 +188,7 @@ Aside 실행 1회 = 상품 1개이므로 신청 직전 `check`는 `aside exec` �
 - **중단 요청** 후 이미 누른 신청을 취소할 수는 없다. 현재 상품의 결과를 기록한 뒤 남은 상품을 중단한다.
 - 확인 필요 작업을 종료하면 다음 묶음을 만들 수 있지만, 미확인 상품은 `신청 진행·확인 중`으로 남긴다.
   원래 사이트에서 결과를 확인한 뒤 카드의 **신청됨/실패** 버튼으로 기록하기 전에는 다시 자동 신청하지 않는다.
-- 연결기가 꺼지면 약 30초 뒤 연결 안 됨으로 표시한다.
+- 연결기가 꺼지면 약 45초 뒤 연결 안 됨으로 표시한다(`executions.ONLINE_SECONDS`, 2026-11-19 30초에서 늘림).
 - 로컬 실행 잠금·작업별 소유 토큰(`<작업번호>.json`)은 사용자 로컬 앱 데이터의 `blog-auto/trial-agent`에 둔다.
   대상 사이트 세션은 여기에 보관하지 않는다. 이 폴더나 `.env`를 공유하거나 업로드하지 않는다.
 
@@ -204,7 +206,7 @@ Aside 실행 1회 = 상품 1개이므로 신청 직전 `check`는 `aside exec` �
 
 ## 자동 실행(작업 스케줄러)
 
-`powershell -ExecutionPolicy Bypass -File scripts\install_trial_agent_task.ps1`로 로그인 때 `scripts/run_trial_agent.ps1`(연결기를 감싸 비정상 종료 시 다시 켬, 종료 코드 0·2·130은 멈춤)을 숨김 실행하도록 등록한다. `-Uninstall`로 해제. 로그는 `%LOCALAPPDATA%\blog-auto\trial-agent\connector.log`. 실행 중 출력은 `connector.log.<시작 시각>.tmp`(오류는 `connector.err.log.<시각>.tmp`)에 쓰고 연결기가 끝나면 합친다. 실행기는 연결기 프로세스만 기다린다(`Start-Process -PassThru` + `WaitForExit()`): 예전 `-Wait`는 aside exec가 띄운 Aside 데스크톱 앱(자손)까지 기다려, 연결기를 멈추면 다시 켜지 않고 멈춰 있었다(2026-11-19 08:37). 그 앱이 임시 출력 파일을 잡고 있으면 그 파일은 남겨 두었다가 다음 종료 때 합친다.
+`powershell -ExecutionPolicy Bypass -File scripts\install_trial_agent_task.ps1`로 로그인 때 `scripts/run_trial_agent.ps1`(연결기를 감싸 비정상 종료 시 다시 켬, 종료 코드 0·2·130은 멈춤)을 숨김 실행하도록 등록한다. `-Uninstall`로 해제. 로그는 `%LOCALAPPDATA%\blog-auto\trial-agent\connector.log`. 실행 중 출력은 `connector.log.<시작 시각>.tmp`(오류는 `connector.err.log.<시각>.tmp`)에 쓰고 연결기가 끝나면 합친다. 실행기는 연결기 프로세스만 기다린다(`Start-Process -PassThru` + `WaitForExit()`): 예전 `-Wait`는 aside exec가 띄운 Aside 데스크톱 앱(자손)까지 기다려, 연결기를 멈추면 다시 켜지 않고 멈춰 있었다(2026-11-19 08:37). 그 앱이 임시 출력 파일을 잡고 있으면 그 파일은 남겨 두었다가 다음 종료 때 합친다. 실행기는 연결기 python을 Job Object(KILL_ON_JOB_CLOSE, 자손은 묶지 않음)로 자기 수명에 묶는다: `Stop-ScheduledTask`로 실행기만 꺼져도 연결기가 같이 꺼져, 다시 켤 때 줄 잠금 때문에 '이미 실행 중'(코드 1)으로 끝나지 않는다(2026-11-19 서버). 시작할 때는 부모가 이미 없는 연결기 python(명령줄에 `trial_agent.py`와 `serve`)만 정리한다(터미널에서 직접 띄운 것은 건드리지 않음).
 
 ## 선정 결과 확인 (2026-11-16)
 - 화면 신청함 탭의 [결과 확인] 또는 하루 한 번 자동(신청 설정 "하루 한 번 결과 자동 확인", 기본 켜짐). 자동 작업은 연결기가 작업을 받으러 올 때 만든다(연결기가 꺼져 있으면 안 생김).
@@ -242,3 +244,12 @@ Aside 실행 1회 = 상품 1개이므로 신청 직전 `check`는 `aside exec` �
 - **배너**(T9·T13): 체험단 화면 맨 위 상태 줄은 `service_logins`(`/api/logins`, `/api/trials/checks/login`)만 본다. 예전의 '최근 작업 메시지에 로그인 글자 + 3일' 짐작과 홈 체험단 할 일 `trials-login`은 없앴다(홈의 빨간 줄은 메인이 `service_logins`로 그린다).
 - **알림**: 자동(daily) 고르기가 끝나면 그 계정에 메일 한 번(제목 "체험단 자동 고르기 · 신규 N건 중 M건 골랐어요", 실패면 "체험단 자동 고르기 실패"와 이유). 수동 고르기는 보내지 않는다. 연결기가 결과를 안 보내 정리된 자동 고르기도 실패로 보낸다.
 - 테스트: 체험단 테스트 모듈은 `tests/trial_logins.py`의 autouse 픽스처로 `service_logins`를 비우고 `logins.dispatch`를 바꿔 끼운다(실제 메일 없음).
+
+## 지시문 길이(명령줄 한도, 2026-11-19)
+
+`aside exec`는 지시문을 명령줄 인자로만 받는다(`aside exec --help`: 파일·표준 입력 옵션 없음). Windows 명령줄 한도(32767자, 따옴표는 `\"`로 늘어남)를 넘으면 실행조차 안 된다(seul 결과 확인 full 200개: `[WinError 206]`).
+- 결과 확인 데이터는 JSON 대신 한 줄에 하나(`trial_id | 신청일 | 발표일 | 상품명`, 결과를 아는 카드는 `trial_id | 신청 번호 | 신청일 | 옵션 | 상품명`)로 넣는다. event_id는 응모 내역에 없어 뺐다.
+- 그래도 지시문 몫(`PROMPT_BUDGET` 28500자)을 넘으면 상품 이름을 60→40→24자로 줄이고, 그다음 오래된 줄부터 10개씩 뺀다(결과를 아는 카드 먼저). 뺐으면 데이터에 그렇게 적는다. 빠진 카드도 Aside가 읽어 오고 서버가 신청 번호·이름·신청일로 맞춘다.
+- 고르기의 제외 번호는 쉼표로 이은 글자 하나로 넣고, 넘치면 뒤(오래된 것)부터 뺀다.
+- `run_aside`(후기 작업도 공용)는 실행 전에 명령줄 길이를 재서 30000자를 넘으면 Aside를 띄우지 않고 "지시문이 너무 길어 Aside를 실행하지 않았어요(명령줄 N자, 한도 30000자)"로 실패를 돌려준다.
+- 데이터를 파일로 넘기고 Aside에게 read_file로 읽게 하는 방법은 쓰지 않았다: Aside 기본 권한(Guard)은 다른 폴더를 읽을 때 묻기라 무인 실행이 권한 질문에서 멈출 수 있다(실제 Aside로 확인하지 않음).
