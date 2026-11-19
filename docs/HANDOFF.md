@@ -660,3 +660,12 @@ Docker와 네이버 로그인 없이 가능한 것(회사 PC에서도 가능):
 5. **집 PC 앱 멈추기**: 내보낸 뒤 집 DB에 새 데이터가 생기면 서버와 갈라지므로 `docker compose stop`(볼륨은 지우지 않는다. 옮긴 데이터가 확인될 때까지 백업 역할).
 6. 사용자에게 "폴더 안 파일 3개를 USB로 노트북 `D:\prod\server-move\`에 복사"라고 안내하고 끝. 집 PC에서 노트북 쪽 작업(import 등)은 하지 않는다.
 - 이후 집 PC는 개발 전용. 앱을 다시 띄워도 연결기는 켜지 않는다(같은 무신사·쿠팡 계정으로 서버와 겹쳐 실행되는 사고 방지).
+
+### 6절 결과 (2026-11-19 20:20경, 집 PC)
+- 1 `git pull`(62ff82b) — 집 PC 고유 변경 없음.
+- 2 연결기: 체험단·후기 작업 running 0개 확인 → `Stop-ScheduledTask` + `Disable-ScheduledTask`(상태 Disabled, 지우지 않음).
+- 3 `tailscale serve`: 부팅 직후 Tailscale "starting"이라 처음엔 실패, 연결된 뒤 `serve reset` → `No serve config` 확인.
+- 4 내보내기: `D:\dev\blog-auto-backup\server-move-20261119-2021\` — `db.dump` 219KB, `uploads.tgz` 16MB, `SHA256SUMS`, `alembic_version.txt`(0031). 집 DB 개수: **계정 2, 글 4, 체험단 276(전부 seul), 상품 후기 33, 카드뉴스 1**(노트북 import 결과와 맞춰 볼 값).
+- 5 집 PC 앱 `docker compose stop`(볼륨 그대로, 백업 역할).
+- 6 USB 대신 **Taildrop**으로 파일 4개를 노트북(`desktop-fmb81i0`)에 보냄(사용자 요청). 노트북에서 `tailscale file get D:\prod\server-move`로 꺼낸 뒤 SERVER_SETUP 4절(빈 볼륨 정리는 확인 후 → `import-data.sh`). `.env`는 노트북에 이미 있어 보내지 않음.
+- 이후 집 PC는 개발 전용, 연결기는 켜지 않는다.
