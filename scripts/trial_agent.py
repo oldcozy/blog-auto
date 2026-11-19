@@ -270,8 +270,19 @@ def run_files(argv, seconds):
         return result.returncode, text(out, result.stdout), text(err, result.stderr)
 
 
+ACCOUNT_PROFILE = re.compile(r"u\d+:[A-Za-z0-9_.-]+")
+
+
 def _account(profile):
-    return ["--account", f"u0:{profile}"] if profile else []
+    """프로필 id → --account 값. 'u1:<id>'처럼 Aside 계정을 붙여 두면 그 계정, 아니면 첫 계정 u0.
+
+    Aside 계정(로그인한 Google 계정)이 둘 이상이면 프로필이 계정마다 따로 있고, --profile은 기본 계정(u0) 것만 찾는다
+    (2026-11-19 서버 노트북: seul 프로필이 u1에 있어 'not available for account u0'). 그래서 users.aside_profile에
+    'u1:<id>'를 넣으면 exec도 --account로 그 계정의 프로필을 고른다.
+    """
+    if not profile:
+        return []
+    return ["--account", profile if ACCOUNT_PROFILE.fullmatch(profile) else f"u0:{profile}"]
 
 
 def stop_session(executable, session_id, profile=""):
@@ -365,7 +376,7 @@ def run_aside(executable, prompt, timeout, profile="", secrets=()):
     label, seconds = timeout
     argv = [executable, "exec", "--json", "--timeout", label]
     if profile:
-        argv += ["--profile", profile]
+        argv += _account(profile) if ACCOUNT_PROFILE.fullmatch(profile) else ["--profile", profile]
     started = time.time()
     key = _exec_begin(started)
     try:

@@ -669,3 +669,10 @@ Docker와 네이버 로그인 없이 가능한 것(회사 PC에서도 가능):
 - 5 집 PC 앱 `docker compose stop`(볼륨 그대로, 백업 역할).
 - 6 USB 대신 **Taildrop**으로 파일 4개를 노트북(`desktop-fmb81i0`)에 보냄(사용자 요청). 노트북에서 `tailscale file get D:\prod\server-move`로 꺼낸 뒤 SERVER_SETUP 4절(빈 볼륨 정리는 확인 후 → `import-data.sh`). `.env`는 노트북에 이미 있어 보내지 않음.
 - 이후 집 PC는 개발 전용, 연결기는 켜지 않는다.
+
+### 노트북 진행 (11-19 20:25~21:00)
+- 빈 볼륨 정리(사용자 확인) → `import-data.sh` 해시 OK → 개수 일치(계정 2, 글 4, 체험단 276, 후기 33, 카드뉴스 1, 사진 파일 52) → `up -d` 4개 healthy → Codex 로그인(사용자) → `tailscale serve --bg 3000`(`https://desktop-fmb81i0.tail3c793c.ts.net`, tailnet 전용) → 연결기 등록·시작.
+- seul 미당첨 68 = 앱 키 26 + 응모 내역 키(`history-`) 42. 기록된 중복 26개와 맞음, **정리 안 함**(사용자 확인 대기).
+- **Aside 계정이 둘**: u0 `young…`(재영 프로필 `d3ee1b67…`, 무신사만) / u1 `kim…`(슬기 프로필 `20cbd2ce…` "김슬기 (seul)", 무신사·쿠팡). `--profile`은 기본 계정 u0의 프로필만 찾아 'not available for account u0'로 실패 → 연결기(`trial_agent.py`)가 `users.aside_profile`의 `u1:<id>` 형식을 받아 `--account u1:<id>`로 실행하게 고침(그냥 id면 예전처럼 `--profile` + 세션 조작 `u0:`). seul = `u1:20cbd2ce-…`로 연결. 읽기만 시험: 슬기 무신사·쿠팡 로그인됨, **재영 무신사 로그인 안 됨**(사용자가 다시 로그인해야 함).
+- 연결기 첫 실행 때 seul 자동 작업(쿠팡 가져오기 sync 3, AI 고르기 pick 12)이 옛 프로필로 돌아 failed(신청 없음).
+- 주의: `Stop-ScheduledTask`는 연결기 python을 끄지 못한다(남은 연결기가 단일 실행 잠금을 잡아 새 연결기가 코드 1로 끝남). 다시 켤 때는 진행 중 작업이 없는지 보고 `py`/`python` 프로세스도 끈 뒤 `Start-ScheduledTask`(SERVER_SETUP 6절 8번 보완 필요).

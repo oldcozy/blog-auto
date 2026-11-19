@@ -1070,3 +1070,17 @@ def test_serve_rejects_unknown_lane(tmp_path):
     with pytest.raises(ValueError, match="--lane"):
         bridge.serve(SimpleNamespace(post=lambda *a: {}), SimpleNamespace(lane="other", aside=aside_file(tmp_path)),
                      tmp_path)
+
+
+def test_run_aside_account_qualified_profile(monkeypatch):
+    """'u1:<id>'(두 번째 Aside 계정의 프로필)이면 --profile 대신 --account로 고른다(2026-11-19 서버 노트북 seul)."""
+    t = 1_800_000_000.0
+    calls = _timeout_run(monkeypatch, [_session("mine", t + 2)], t)
+    out = bridge.run_aside("aside.exe", "p", ("23m", 1380), "u1:seul-prof")
+    assert out["session"] == "mine"
+    assert "--profile" not in calls[0] and calls[0][calls[0].index("--account") + 1] == "u1:seul-prof"
+    assert calls.control == [["aside.exe", "session", "list", "--json", "--account", "u1:seul-prof"],
+                             ["aside.exe", "session", "stop", "mine", "--account", "u1:seul-prof"]]
+    assert bridge._account("work") == ["--account", "u0:work"]
+    assert bridge._account("u1:seul-prof") == ["--account", "u1:seul-prof"]
+    assert bridge._account("") == []
