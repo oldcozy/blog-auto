@@ -680,4 +680,4 @@ Docker와 네이버 로그인 없이 가능한 것(회사 PC에서도 가능):
 ### 바깥 접속 완료 (11-19 21:00~22:00)
 - `oldcozy.com`을 Cloudflare Registrar에서 구매(가비아 대신, 원가·네임서버 변경 불필요). Zero Trust Free, 터널 `sseobom-laptop`(cloudflared 컨테이너), Access 앱 `sseobom.oldcozy.com`(이메일 2개, 1개월, 일회용 PIN), 경로 `http://frontend:3000`. 순서·오류는 SERVER_SETUP 9절.
 - 노트북 `.env`: `CLOUDFLARE_TUNNEL_TOKEN`(사용자 입력), `COMPOSE_PROFILES=tunnel`, `PUBLIC_BASE_URL=https://sseobom.oldcozy.com`, `SESSION_COOKIE_SECURE=true`.
-- 사용자가 휴대폰(LTE)으로 메일 코드 → 써봄 로그인 확인. 남은 것: 재부팅 시험(터널 포함), admin 체험단 새로 시작, 알림 시험, seul 중복 26개(확인 대기).
+- 사용자·슬기 휴대폰(LTE)으로 메일 코드 → 써봄 로그인 확인(ID 공급자에 One-time PIN 추가 후, SERVER_SETUP 9절 주의). 남은 것: 재부팅 시험(터널 포함), admin 체험단 새로 시작, 알림 시험, seul 중복 26개(확인 대기).
