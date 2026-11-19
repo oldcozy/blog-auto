@@ -810,3 +810,58 @@ def request_login_check(session: Session = Depends(get_session), user: models.Us
         raise HTTPException(409, BUSY_MESSAGE) from None
     logger.info("trial login check queued", extra={"job_id": f"check-{check.id}", "stage": "login_check_queued"})
     return output(check)
+
+
+# ---------------------------------------------------------------- 관리 명령
+
+def start_for(session: Session, username: str, mode: str) -> models.TrialCheck:
+    """관리 명령용: 그 계정의 결과 확인 작업을 화면 [결과 확인]/[전체 다시 맞추기]와 같은 검사로 만든다.
+    거절하면 HTTPException(detail = 이유). 화면 검사에 더해 무신사 로그인이 풀렸거나 사용 중지 계정이면 거절한다."""
+    from app.trials.executions import LOGIN_LOST_MESSAGE
+
+    user = session.scalars(select(models.User).where(models.User.username == username)).first()
+    if user is None:
+        raise HTTPException(404, f"그 아이디의 계정이 없어요: {username}")
+    if user.disabled:
+        raise HTTPException(409, "사용 중지된 계정이에요")
+    if not user.aside_profile:
+        raise HTTPException(409, NO_PROFILE)
+    if logins.is_lost(session, user.id, logins.MUSINSA):
+        raise HTTPException(409, LOGIN_LOST_MESSAGE)
+    created = create_check(CreateInput(mode=mode), session=session, user=user)
+    return session.get(models.TrialCheck, created["id"])
+
+
+def main(argv=None) -> int:
+    """python -m app.trials.checks start --username <아이디> --mode full|incremental
+    만들면 작업 번호를 출력하고 0, 거절하면 이유를 출력하고 1."""
+    import argparse
+    import sys
+
+    parser = argparse.ArgumentParser(prog="python -m app.trials.checks", description="체험단 결과 확인 관리 명령")
+    sub = parser.add_subparsers(dest="command", required=True)
+    start = sub.add_parser("start", help="계정의 결과 확인 작업 만들기(화면 버튼과 같은 검사)")
+    start.add_argument("--username", required=True)
+    start.add_argument("--mode", choices=MODES, default="incremental")
+    args = parser.parse_args(argv)
+
+    from app.db import SessionLocal, init_db
+
+    init_db()
+    with SessionLocal() as session:
+        try:
+            check = start_for(session, args.username, args.mode)
+        except HTTPException as exc:
+            print(f"거절: {exc.detail}", file=sys.stderr)
+            return 1
+        print(f"결과 확인 작업을 만들었어요: id={check.id} mode={args.mode} 계정={args.username}")
+        print(check.id)
+    return 0
+
+
+if __name__ == "__main__":
+    import sys as _sys
+
+    _sys.stdout.reconfigure(encoding="utf-8")
+    _sys.stderr.reconfigure(encoding="utf-8")
+    _sys.exit(main())
