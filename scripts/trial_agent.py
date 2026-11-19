@@ -15,6 +15,7 @@
 import argparse
 from datetime import datetime
 import http.client
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -57,12 +58,22 @@ def transient(exc):
     return isinstance(exc, (TransientApiError, URLError, ConnectionError, TimeoutError, http.client.HTTPException))
 
 
+def _is_tailnet_ip(host):
+    """Tailscale 주소(100.64.0.0/10)면 True. 서버 노트북은 WSL virtioproxy의 127.0.0.1 포트 전달이 가끔 끊겨
+    (2026-11-19, 인계 기록 15) 같은 PC의 Tailscale IP로 백엔드에 붙는다. tailnet 안 WireGuard 구간이라 http를 허용한다."""
+    try:
+        return ipaddress.ip_address(host) in ipaddress.ip_network("100.64.0.0/10")
+    except ValueError:
+        return False
+
+
 class Api:
     def __init__(self, base, token):
         parts = urlsplit(base)
         if (parts.username or parts.password or parts.query or parts.fragment or parts.path not in ("", "/")
                 or not parts.hostname or (parts.scheme != "https" and not (
-                    parts.scheme == "http" and parts.hostname in ("localhost", "127.0.0.1", "::1")))):
+                    parts.scheme == "http" and (parts.hostname in ("localhost", "127.0.0.1", "::1")
+                                                or _is_tailnet_ip(parts.hostname))))):
             raise ValueError("API 주소는 로컬 HTTP 또는 HTTPS 서버의 주소여야 해요")
         if len(token.encode()) < 32:
             raise ValueError("TRIAL_AGENT_TOKEN을 32바이트 이상으로 설정해 주세요")

@@ -18,11 +18,13 @@ JOB = "a" * 32
 
 
 def test_url_validation_and_secret_context(tmp_path):
-    for address in ("http://example.com", "https://user:pass@example.com", "https://example.com/path", "https://example.com?token=x"):
+    for address in ("http://example.com", "https://user:pass@example.com", "https://example.com/path", "https://example.com?token=x",
+                    "http://100.128.0.1:8000", "http://192.168.0.2:8000"):
         with pytest.raises(ValueError):
             bridge.Api(address, "x" * 40)
     bridge.Api("http://127.0.0.1:8000", "x" * 40)
     bridge.Api("https://server.example.com", "x" * 40)
+    bridge.Api("http://100.118.184.104:8000", "x" * 40)  # 같은 PC의 Tailscale IP(서버 노트북 virtioproxy 우회)
     with pytest.raises(ValueError):
         bridge.state_path(tmp_path, "../escape")
     bridge.save_claim(tmp_path, JOB, "c" * 64)
