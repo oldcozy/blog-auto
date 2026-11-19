@@ -5,6 +5,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { isConflict, isPickActive, pickSummaryLine, trialApi, type TrialPickState, type TrialPickStatus } from "@/lib/api";
 import { readJson, writeJson } from "@/lib/storage";
 
+import { APPLY_BUSY_NOTE } from "./TrialStatusStrip";
 import type { TrialRunner } from "./TrialTools";
 import styles from "./Trials.module.css";
 
@@ -34,13 +35,15 @@ type Props = {
   onRunner?: (runner: TrialRunner) => void;
   /** 내 계정에 Aside 프로필이 연결되지 않음: 고르기 버튼 대신 안내를 보인다. */
   noProfile?: ReactNode;
+  /** 내 신청 작업이 진행 중: 끝날 때까지 새로 고르기를 막는다(서버도 409로 막는다). */
+  applyBusy?: boolean;
 };
 
 /**
  * AI가 고르기(1단계): 취향 문구를 Aside에게 넘겨 무신사 체험단 목록에서 후보만 골라 오게 한다. 신청은 하지 않는다.
  * 고른 후보를 확인·제외한 뒤 체크하고 하단 막대의 [신청하기](2단계)로 신청한다.
  */
-export function TrialPickPanel({ onPicked, onRunner, noProfile }: Props) {
+export function TrialPickPanel({ onPicked, onRunner, noProfile, applyBusy = false }: Props) {
   const [state, setState] = useState<TrialPickState | null>(null);
   const [prompt, setPrompt] = useState("");
   const [maxCount, setMaxCount] = useState(DEFAULT_MAX);
@@ -101,7 +104,7 @@ export function TrialPickPanel({ onPicked, onRunner, noProfile }: Props) {
   const limit = state?.max_count ?? DEFAULT_MAX;
   const text = prompt.trim();
   const validCount = Number.isInteger(maxCount) && maxCount >= 1 && maxCount <= limit;
-  const canStart = !noProfile && Boolean(state?.connected) && !active && !busy && text.length > 0 && text.length <= 2000 && validCount;
+  const canStart = !noProfile && !applyBusy && Boolean(state?.connected) && !active && !busy && text.length > 0 && text.length <= 2000 && validCount;
   const recent = (state?.recent_prompts ?? []).filter((p) => p.trim() && p.trim() !== text);
 
   async function start() {
@@ -274,6 +277,7 @@ export function TrialPickPanel({ onPicked, onRunner, noProfile }: Props) {
           </button>
         </div>
       )}
+      {!noProfile && !active && applyBusy && <p className="hint">{APPLY_BUSY_NOTE}</p>}
       {!noProfile && !active && state && !state.connected && <p className="hint">PC 실행기가 연결되면 고를 수 있어요.</p>}
       {!validCount && <p className="notice warn">최대 후보 수는 1~{limit}개로 적어 주세요.</p>}
       {pick && !active && (

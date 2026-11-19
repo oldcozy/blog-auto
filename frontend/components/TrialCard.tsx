@@ -172,6 +172,10 @@ type Props = {
   selectable: boolean;
   /** 신청 마감이 지났음: 체크 칸을 끄고(이유를 보이고) 마감 표시를 '마감 지남'으로 한다. */
   closed?: boolean;
+  /** 체크 칸을 끄는 다른 이유(예: 신청이 진행 중). 마우스를 올리면 보인다. */
+  lockedReason?: string;
+  /** 진행 중인 신청 작업에 들어 있어 차례를 기다리는 상품: '신청 대기 중' 배지를 보인다. */
+  queued?: boolean;
   checked: boolean;
   onToggle: (id: number) => void;
   onChange: (trial: Trial) => void;
@@ -189,7 +193,7 @@ type Props = {
  * 체험단 한 줄: 체크, 사진, 이름, 브랜드, 마감 D-day, AI가 고른 이유, 고를 옵션(고칠 수 있음), 메뉴(⋯), 상태별 결과 버튼.
  * 옵션은 칸을 벗어날 때 저장한다. 옵션이 비면 신청할 수 없다.
  */
-export function TrialCard({ trial, selectable, closed = false, checked, onToggle, onChange, onRemove, onSkipped, onError, trackSave, hasCriteria = false }: Props) {
+export function TrialCard({ trial, selectable, closed = false, lockedReason = "", queued = false, checked, onToggle, onChange, onRemove, onSkipped, onError, trackSave, hasCriteria = false }: Props) {
   const [titleOpen, setTitleOpen] = useState(false);
   const [options, setOptions] = useState(trial.options);
   const [savedAt, setSavedAt] = useState(0);
@@ -299,19 +303,21 @@ export function TrialCard({ trial, selectable, closed = false, checked, onToggle
     .join(" ");
 
   const resultStatus = RESULT_STATUSES.includes(status);
+  // 체크 칸을 끄는 이유: 마감 지남이 먼저, 그다음 신청 진행 중 등(바깥에서 준 이유)
+  const lockText = closed ? "신청 마감이 지나 고를 수 없어요" : queued ? "신청 차례를 기다리는 중이에요" : lockedReason;
 
   return (
     <li className={itemClass}>
       {selectable && (
         <label
-          className={`${styles.check} ${closed ? styles.checkClosed : ""}`}
-          aria-label={closed ? `${trial.title}: 신청 마감이 지나 고를 수 없어요` : `${trial.title} 고르기`}
-          title={closed ? "신청 마감이 지나 고를 수 없어요" : undefined}
+          className={`${styles.check} ${lockText ? styles.checkClosed : ""}`}
+          aria-label={lockText ? `${trial.title}: ${lockText}` : `${trial.title} 고르기`}
+          title={lockText || undefined}
         >
           <input
             type="checkbox"
-            checked={checked && !closed}
-            disabled={closed}
+            checked={checked && !lockText}
+            disabled={Boolean(lockText)}
             onChange={() => onToggle(trial.id)}
           />
         </label>
@@ -397,6 +403,7 @@ export function TrialCard({ trial, selectable, closed = false, checked, onToggle
         </div>
         {trial.brand && <p className={styles.brand}>{trial.brand}</p>}
         <div className={styles.meta}>
+          {queued && candidate && <span className="badge queued">신청 대기 중</span>}
           {!candidate && !resultStatus && <span className={`badge ${BADGE[status]}`}>{TRIAL_STATUS_LABEL[status]}</span>}
           {dday && <span className={`${styles.dday} ${dday.tone ? styles[dday.tone] : ""}`}>{dday.text}</span>}
           {trial.apply_end && dday && <span>{dateLabel(trial.apply_end)}까지</span>}

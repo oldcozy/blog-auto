@@ -53,6 +53,7 @@ EXCLUDED_STATUSES = (
     models.TRIAL_RECEIVED, models.TRIAL_POSTED, models.TRIAL_SKIPPED,
 )
 ACTIVE = ("queued", "running")
+APPLY_RUNNING = ("queued", "starting", "running")  # 새로 고르기를 막는 내 신청 작업 상태
 MAX_PROMPT_CHARS = 2000
 MAX_COUNT = 150  # 한 번에 고를 후보 수 상한(2026-11-16 사용자 결정)
 MAX_CANDIDATES_IN = 300
@@ -216,6 +217,14 @@ def create_pick(data: PickIn, session: Session = Depends(get_session),
         models.TrialPick.owner_id == user.id, models.TrialPick.active_slot == 1,
     )).first():
         raise HTTPException(409, "이미 고르는 중이에요. 끝나거나 중단한 뒤 다시 눌러 주세요")
+    # 내 신청 작업이 PC에 넘어가 기다리거나 진행 중이면 새로 고르기를 받지 않는다(같은 줄에서 신청이 먼저라
+    # 고르기가 한참 뒤에야 돌고, 그사이 다시 누르게 된다). 확인 필요(needs_review)는 사람 확인을 기다리는 것이라 막지 않는다.
+    # 하루 한 번 자동 고르기(daily.ensure_daily_pick)는 연결기가 신청 다음 차례로 처리하므로 막지 않는다.
+    if session.scalars(select(models.TrialExecution.id).where(
+        models.TrialExecution.owner_id == user.id, models.TrialExecution.active_slot == 1,
+        models.TrialExecution.status.in_(APPLY_RUNNING),
+    )).first():
+        raise HTTPException(409, "신청이 진행 중이에요. 신청이 끝나면 다시 골라 주세요")
     if not user.aside_profile:
         raise HTTPException(409, NO_PROFILE)
     if not online(session):
