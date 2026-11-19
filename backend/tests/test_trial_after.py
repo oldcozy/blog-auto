@@ -835,3 +835,33 @@ def test_empty_account_full_imports_history_without_duplicates(client):
 def test_full_check_timeout_is_longer_than_incremental():
     assert bridge.CHECK_FULL_TIMEOUT[1] >= 40 * 60 and bridge.CHECK_TIMEOUT[1] < bridge.CHECK_FULL_TIMEOUT[1]
     assert checks.STALE_SECONDS > bridge.CHECK_FULL_TIMEOUT[1]
+
+
+def test_full_keeps_same_day_same_product_rows_apart(client):
+    """신청 번호가 없는 응모 내역 줄 두 개가 같은 날·같은 상품이면 카드도 둘(11-19 admin 210줄 → 209개).
+    첫 줄은 예전 키(history-<날짜>-<digest>) 그대로라 이미 만든 카드와 맞고, 다시 돌려도 늘지 않는다."""
+    online(client)
+    row = {"title": "울 니트", "option": "M", "applied_date": "2026-11-18", "announce_at": "2026-11-27",
+           "result": "pending", "tab": "신청"}
+    old_key = checks._history_key(row)
+    # 예전 코드가 두 줄을 합쳐 만든 카드 하나(운영 admin과 같은 상태)
+    add_trial(old_key, status="applied", title="울 니트", options="M")
+    items = [row, {**row, "option": "L"}, {"title": "비니", "applied_date": "2026-11-10", "result": "not_selected",
+                                          "tab": "종료"}]
+    counts = {"전체": 3, "신청": 2, "당첨": 0, "종료": 1}
+
+    def run_full():
+        assert client.post("/api/trials/checks", json={"mode": "full"}).status_code == 201
+        check, owner, _ = claim_check(client)
+        return client.post(f"/api/trials/agent/checks/{check['id']}/result", headers=AUTH,
+                           json={**owner, "items": items, "tab_counts": counts}).json()["check"]
+
+    first = run_full()
+    assert "앱에 없던 2개 가져옴" in first["message"] and "(일치)" in first["message"], first["message"]
+    with SessionLocal() as session:
+        keys = sorted(t.source_key for t in session.scalars(select(models.Trial).where(models.Trial.title == "울 니트")))
+    assert keys == sorted([old_key, old_key + "-2"])
+    second = run_full()
+    assert "가져옴" not in second["message"] and "(일치)" in second["message"], second["message"]
+    with SessionLocal() as session:
+        assert session.scalar(select(func.count()).select_from(models.Trial)) == 3
