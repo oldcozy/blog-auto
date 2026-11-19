@@ -230,6 +230,7 @@ Aside 실행 1회 = 상품 1개이므로 신청 직전 `check`는 `aside exec` �
 ## 고르기는 화면으로만 읽는다 (2026-11-18 사용자 결정)
 
 - 무신사 체험단 고르기는 오래 걸려도 처리되기만 하면 된다. 지시문(`pick_prompt`)에 "화면을 넘겨 보며 읽는다. 페이지의 API(목록·상세 데이터 주소)를 직접 부르거나 스크립트·개발자 도구·네트워크 응답으로 데이터를 읽지 않는다"를 넣었다(공통 `NO_SANDBOX`와 같은 뜻). 2026-11-18 오전 Aside가 페이지 안 API로 1분 반 만에 읽은 방식은 쓰지 않는다(BACKLOG P1 = 나).
+- 공통 금지 규칙 `NO_SANDBOX`(고르기·신청·결과 확인·시작 전 점검·로그인 확인, 2026-11-19 고침): 금지 도구를 이름으로 적는다. "bash 도구(터미널·PowerShell·셸)는 절대 쓰지 마세요(Windows 관리자 권한 질문이 떠서 멈춤). 브라우저는 repl로 다루되 결과는 필요한 값만 짧게 console.log. 결과가 길어 파일로 저장되면 read_file로만 읽기. localhost·127.0.0.1 등 이 PC 내부 주소 접속 금지. 그 밖에 권한 질문이 필요해지면 그 단계를 건너뜀." 계기: 2026-11-19 09:00 자동 고르기(세션 2t8xQhiG2uzVb2I6)에서 repl 결과가 길어 `repl-result-*.txt`로 저장되자 에이전트가 bash(PowerShell Select-String)로 거르려 했고, Windows에서 bash를 처음 쓸 때 뜨는 'one-time administrator permission … localhost' 질문에 12분 멈췄다(거절해도 다음에 또 물음). 예전 '스크립트·코드 실행 금지'는 브라우저를 다루는 repl과 겹쳐 애매했다. `aside exec`에는 도구를 막는 옵션이 없다. 후기 줄의 `NO_SANDBOX_REVIEW`(`scripts/review_jobs.py`)는 아직 예전 문구다.
 - 시간 제한: `TRIAL_AGENT_PICK_TIMEOUT`(`--pick-timeout`)을 정하지 않으면 후보 100개당 40분(150개 60분, 최소 15분, 최대 60분). 정했으면 후보 수와 상관없이 그 값(1~60분)을 그대로 쓴다. 회사 PC·집 PC의 `.env`에 예전 값(15m 등)이 있으면 그 값이 쓰이므로, 넉넉한 기본값을 쓰려면 지운다.
 
 ## 무신사 로그인 상태 (2026-11-18, docs/tasks/login-state.md 체험단 1~5)

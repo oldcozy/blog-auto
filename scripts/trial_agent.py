@@ -187,9 +187,15 @@ PICK_LIST_URL = "https://www.musinsa.com/preuser/main"
 PICK_MIN_PER_CATEGORY = 3
 MAX_PICK_CANDIDATES = 300  # 서버가 한 번에 받는 후보 수 상한
 # 모든 Aside 지시문 공통(2026-11-17): Aside가 샌드박스 명령으로 localhost에 접속하려다 관리자 권한 질문을 띄워 멈추는 일을 막는다.
-# 사용자는 그 권한을 허용하지 않기로 했다. 작업은 브라우저 화면 조작만으로 한다.
-NO_SANDBOX = ("- 터미널·셸 명령, 스크립트·코드 실행, 파일 읽기·쓰기, localhost나 127.0.0.1 등 이 PC 내부 주소 접속을 하지 말고, "
-              "브라우저 화면의 읽기·스크롤·클릭만 사용하세요. 그런 일에 권한 질문(관리자 권한 등)이 필요해지면 권한을 요청하지 말고 ")
+# 사용자는 그 권한을 허용하지 않기로 했다. 2026-11-19 09:00 자동 고르기(세션 2t8xQhiG2uzVb2I6): repl 결과가 길어 Aside가
+# repl-result-*.txt로 저장하자 에이전트가 그 파일을 거르려고 bash 도구(PowerShell Select-String)를 불렀고, Windows에서 bash를 처음
+# 쓸 때 뜨는 관리자 권한 질문에 세션이 12분 멈췄다. '스크립트·코드 실행 금지'는 브라우저를 다루는 repl과 겹쳐 애매했으므로
+# 도구 이름으로 정확히 적는다(aside exec에는 도구를 막는 옵션이 없다).
+NO_SANDBOX = ("- bash 도구(터미널·PowerShell·셸)는 절대 쓰지 마세요. 쓰면 Windows 관리자 권한 질문이 떠서 작업이 멈춥니다. "
+              "브라우저는 repl로 다루되 결과는 필요한 값만 짧게 console.log 하세요. "
+              "결과가 길어 파일로 저장되면 read_file로만 읽으세요. "
+              "localhost·127.0.0.1 등 이 PC 내부 주소에는 접속하지 마세요. "
+              "그 밖에 권한 질문(관리자 권한 등)이 필요해지면 권한을 요청하지 말고 ")
 NO_SANDBOX_STOP = NO_SANDBOX + '그 단계는 건너뛰거나 "blocked"로 답하세요.'
 NO_SANDBOX_PICK = NO_SANDBOX + "그 단계는 건너뛰고 지금까지 읽은 것으로 답하세요."
 NO_SANDBOX_PREFLIGHT = NO_SANDBOX + "지금까지 본 화면으로 답하세요."
