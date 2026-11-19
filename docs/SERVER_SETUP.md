@@ -170,3 +170,9 @@ Tailscale 없이 회사 PC·seul 휴대폰에서 연다. 공유기 포트는 열
    - 터널 → 경로 추가 → **게시된 애플리케이션**: `sseobom` / `oldcozy.com` → 서비스 URL `http://frontend:3000`(프로토콜까지 써야 함).
 5. 노트북 `.env`: `PUBLIC_BASE_URL=https://sseobom.oldcozy.com`, `SESSION_COOKIE_SECURE=true` → `docker compose up -d`. 확인: 로그인 전 `/`와 `/api/trials/agent/heartbeat` 모두 Access 로그인으로 302. Tailscale 주소도 그대로 열림.
 6. 확인: 휴대폰 LTE에서 주소 → 메일 코드 → 로그인 → 사진 여러 장 업로드(Cloudflare 무료 한도 요청당 100MB). 허용 안 한 이메일은 막히는지. `https://sseobom.oldcozy.com/api/trials/agent/heartbeat`가 404인지. 연결기는 그대로 `127.0.0.1:8000`.
+
+## 10. 운영: 반영(배포) 방법 (2026-11-19 사용자 결정: 서버 노트북은 운영만, 개발은 개발 PC)
+- **서버에서는 코드를 고치지 않는다.** 개발 PC에서 고쳐 `main`에 push → 서버에서 `powershell -ExecutionPolicy Bypass -File scripts\server\deploy.ps1`.
+- `deploy.ps1`: 새 커밋 확인 → 진행 중 작업(체험단 신청·고르기·결과 확인, 쿠팡 가져오기·등록, 초안 작성)이 끝날 때까지 기다림(30초마다, 최대 60분) → `git pull --ff-only` → `backend/`·`frontend/`·compose가 바뀌었으면 `docker compose up -d --build` → Windows 쪽 8000·3000 응답 확인(안 되면 그 컨테이너 재시작) → `scripts/*.py|ps1`이 바뀌었으면 연결기 다시 켜기(python 프로세스까지 끔) → 요약. 옵션 `-NoWait`(기다리지 않음), `-Force`(새 커밋 없어도 다시 띄움).
+- DB 스키마(Alembic)는 백엔드가 뜰 때 자동 적용. 서버 저장소에 커밋 안 된 변경이 있으면 멈춘다.
+- 원격 지시: 서버 노트북 Claude Code를 Remote Control로 켜 두면 휴대폰·개발 PC에서 "반영해 줘"로 이 스크립트를 돌릴 수 있다(설정은 재부팅 시험 때).

@@ -681,3 +681,27 @@ Docker와 네이버 로그인 없이 가능한 것(회사 PC에서도 가능):
 - `oldcozy.com`을 Cloudflare Registrar에서 구매(가비아 대신, 원가·네임서버 변경 불필요). Zero Trust Free, 터널 `sseobom-laptop`(cloudflared 컨테이너), Access 앱 `sseobom.oldcozy.com`(이메일 2개, 1개월, 일회용 PIN), 경로 `http://frontend:3000`. 순서·오류는 SERVER_SETUP 9절.
 - 노트북 `.env`: `CLOUDFLARE_TUNNEL_TOKEN`(사용자 입력), `COMPOSE_PROFILES=tunnel`, `PUBLIC_BASE_URL=https://sseobom.oldcozy.com`, `SESSION_COOKIE_SECURE=true`.
 - 사용자·슬기 휴대폰(LTE)으로 메일 코드 → 써봄 로그인 확인(ID 공급자에 One-time PIN 추가 후, SERVER_SETUP 9절 주의). 남은 것: 재부팅 시험(터널 포함), admin 체험단 새로 시작, 알림 시험, seul 중복 26개(확인 대기).
+
+# 인계 기록 15 (2026-11-19 밤, 서버 노트북 → 개발 PC)
+
+**사용자 결정(11-19 밤): 서버 노트북은 이제 운영만 한다. 개발(사용 불편 개선 등)은 개발 PC에서 하고 `main`에 push → 서버에서 `scripts/server/deploy.ps1`로 반영(SERVER_SETUP 10절).** 서버 저장소에는 커밋 안 된 변경을 두지 않는다.
+
+## 1. 운영 서버 현재 상태
+- 주소: 바깥 `https://sseobom.oldcozy.com`(Cloudflare Access 메일 코드 → 써봄 로그인, 본인·슬기 휴대폰 확인), 관리용 `https://desktop-fmb81i0.tail3c793c.ts.net`(Tailscale).
+- 컨테이너 5개: postgres·backend·worker·frontend·cloudflared(`COMPOSE_PROFILES=tunnel`). 데이터는 집 PC에서 이관(계정 2, 글 4, 체험단 276, 후기 33, 카드뉴스 1). admin은 체험단을 새로 시작하는 중(사용자가 휴대폰으로).
+- 연결기: 작업 스케줄러 "blog-auto 체험단 연결기"(Windows 로그인 때 자동). Aside 계정 2개: admin = u0 프로필 `d3ee1b67-…`(무신사만), seul = `u1:20cbd2ce-…`(무신사·쿠팡). 둘 다 읽기 시험으로 로그인 확인.
+- `.env`(서버 전용, 출력 금지): `COMPOSE_FILE`, `COMPOSE_PROFILES=tunnel`, `PUBLISH_HOST=0.0.0.0`, `PUBLIC_BASE_URL=https://sseobom.oldcozy.com`, `SESSION_COOKIE_SECURE=true`, `TRUST_CF_CONNECTING_IP=true`, `API_DOCS=false`, `CLOUDFLARE_TUNNEL_TOKEN`.
+- 남은 운영 일: 재부팅 시험(7절, 터널·두 Aside 프로필·연결기 자동 시작), 서버 Claude Code Remote Control, 알림 메일 시험, seul 미당첨 중복 26개(개수만 확인, 정리는 사용자 확인 뒤).
+
+## 2. 개발 PC에서 고칠 것 (서버에서 발견, 우선순위 순)
+1. **[버그] 결과 확인 full이 Windows 명령줄 길이 초과로 실패**: seul `trial_checks` 3(manual, full, 대상 200개) → `Aside 실행 실패: [WinError 206] 파일 이름이나 확장명이 너무 깁니다`. `run_aside`가 지시문을 `aside exec` 인자로 넘기는데 Windows 명령줄 한도(32767자)를 넘는다. 지시문을 파일·stdin으로 넘기거나(Aside CLI가 지원하는지 확인), 대상 목록을 나눠 실행. 체험단이 많은 계정의 결과 확인·신청 내역 가져오기(admin 약 210장)가 같은 문제를 겪을 수 있다.
+2. **[운영] 연결기 → 백엔드 `127.0.0.1:8000`이 가끔 끊김**(앱에 "PC 실행기 연결 안 됨"). 서버 WSL이 `networkingMode=virtioproxy`라 Windows 포트 전달을 dllhost가 한다.
+   - 컨테이너를 다시 만들면(`up -d`로 backend 재생성) 8000 전달이 옛 컨테이너를 붙잡아 계속 거부(10061) → `docker compose restart backend`로 회복. `deploy.ps1`이 이 확인·재시작을 한다.
+   - 재생성 없이도 몇 초~40초 끊김(10053 → timed out). 같은 시각 `100.118.184.104:8000`(Tailscale IP)·`127.0.0.1:3000`은 정상(150초 시험에서 127.0.0.1:8000만 3번 실패). 연결기 요청이 많아(줄 2개가 1~3초마다 heartbeat·claim, TIME_WAIT 300여 개) 루프백 8000 전달이 밀리는 것으로 추정.
+   - 후보: 연결기 HTTP 연결 재사용(keep-alive), 폴링 간격 늘리기, 재연결 대기 상한(지금 최대 60초라 짧은 끊김도 1분 넘게 '연결 안 됨')을 10초 안팎으로, 앱의 '연결 안 됨' 판정(30초)을 여유 있게. 운영 임시책으로 `TRIAL_AGENT_API_BASE=http://100.118.184.104:8000`도 검토(Tailscale 의존).
+3. **[운영] `Stop-ScheduledTask`가 연결기 python을 끄지 못함** → 새 연결기가 단일 실행 잠금으로 코드 1 종료. `run_trial_agent.ps1`이 멈춤 신호에 자식 python도 끄게 하거나 SERVER_SETUP 6절 8번 보완(`deploy.ps1`은 python까지 끔).
+4. (이번에 고침) Aside 계정이 둘 이상이면 `--profile`이 기본 계정 프로필만 찾는다 → `users.aside_profile`에 `u1:<id>` 형식 허용, 연결기가 `--account`로 실행(c98024c, 테스트 포함). 사용자 관리 화면 안내 문구에 이 형식을 적을지 검토.
+- 사용자 요청: 앱 **사용 불편 개선**을 개발 PC에서 진행(구체 목록은 사용자에게 받기).
+
+## 3. 이번 서버 작업에서 커밋한 것
+- c98024c 연결기 `u1:<id>` 지원·이관 기록 / faa6764·ec54ba4 바깥 접속(SERVER_SETUP 9절) / 이 커밋: `scripts/server/deploy.ps1`, SERVER_SETUP 10절, 이 기록.
