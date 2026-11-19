@@ -148,7 +148,7 @@
    - admin 체험단 설정(취향 문구·필수 동의 대행·배송 요청)과 계정 화면의 알림 메일은 사용자가 다시 넣는다. 첫 자동 고르기는 "처음 기록이라 새로 올라온 수는 내일부터"로 나오는 것이 정상이다.
 6. 알림 시험: `docker compose exec backend python -m app.notify test`.
 7. **Aside 관리자 권한 질문**('Aside needs one-time administrator permission to let sandboxed agent commands access localhost')이 뜨면 늘 **거절**한다(2026-11-19 회사 PC에서 원인 확인). 에이전트가 bash 도구로 자기 결과 파일을 거르려 할 때 뜬다. 답할 때까지 작업이 멈춘다(그날 고르기가 12분 멈춤). 지시문을 'bash 도구 금지, 결과 파일은 read_file로'로 고쳤으니(main), 노트북에서는 `git pull` 뒤 아래 8번으로 연결기를 다시 켜야 반영된다. 그래도 자주 뜨면 메인에 알린다.
-8. **연결기 코드를 받은 뒤 다시 켜기**: `git pull` → `Stop-ScheduledTask -TaskName "blog-auto 체험단 연결기"` → `Start-ScheduledTask -TaskName "blog-auto 체험단 연결기"`. 실행기(`scripts/run_trial_agent.ps1`)는 2026-11-19부터 연결기만 기다린다. 그 전 실행기는 연결기가 띄운 Aside 앱이 꺼질 때까지 멈췄다. 진행 중인 Aside 작업이 있으면 끝난 뒤에 한다.
+8. **연결기 코드를 받은 뒤 다시 켜기**: `git pull` → `Stop-ScheduledTask -TaskName "blog-auto 체험단 연결기"` → `Start-ScheduledTask -TaskName "blog-auto 체험단 연결기"`. 실행기(`scripts/run_trial_agent.ps1`)는 2026-11-19부터 연결기만 기다린다. 그 전 실행기는 연결기가 띄운 Aside 앱이 꺼질 때까지 멈췄다. 2026-11-19 밤부터 실행기가 연결기 python을 Job Object로 묶어 `Stop-ScheduledTask`에 python도 같이 꺼지고, 시작할 때 부모 없는 연결기 python을 정리한다. 연결기가 다시 켜지면 진행 중이던 신청 작업은 needs_review가 된다(앱에서 '이어서 신청'으로 정리). 진행 중인 Aside 작업이 있으면 끝난 뒤에 한다.
 
 ## 7. 재부팅 시험 (필수)
 재부팅 후 다음이 사람 손 없이 다 뜨는지 본다: 자동 로그인 → WSL·Docker·컨테이너 → Aside → 연결기. 휴대폰에서 주소가 열리고 체험단 화면에 "연결됨"이 보이면 통과다.
