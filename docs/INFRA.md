@@ -33,8 +33,12 @@ blog-auto와 앞으로 만들 프로젝트들이 함께 쓰는 서버 인프라 
 - 가비아에서 도메인을 사고, **네임서버를 Cloudflare 무료 요금제로 바꾼다**. Cloudflare에 사이트를 추가하면 받는 `xxx.ns.cloudflare.com` 두 개를 가비아 네임서버 설정에 넣는다. 그래야 3~4절(사설 IP 와일드카드 레코드, Caddy DNS-01 인증서)이 그대로 된다.
 - `.com` 같은 일반 도메인이 가장 무난하다. `.kr`은 Cloudflare에서 직접 사고팔 수는 없지만, 가비아에서 산 뒤 네임서버만 Cloudflare로 맡기는 건 다른 문제다. **사기 전에 가비아 고객센터와 Cloudflare 문서로 확인한다.**
 - 도메인 없이도 지금처럼 Tailscale 주소(`*.ts.net`, `tailscale serve`)로 HTTPS를 쓸 수 있다. 도메인은 주소를 예쁘게 하고 프로젝트를 늘리기 위한 것이다.
-- **2026-11-19 사용자 결정: 도메인은 `oldcozy.com`**(11-19 RDAP로 미등록 확인, 아직 구매 전). 써봄 주소는 **`sseobom.oldcozy.com`**. 한글 `써봄.`은 퓨니코드(`xn--…`)라 쓰지 않는다. `home.` 단계 없이 프로젝트 이름을 바로 서브도메인으로 쓴다(3절의 `*.home.도메인` 와일드카드 대신 비공개 이름마다 A 레코드 → 노트북 Tailscale IP, 회색 구름). Tailscale IP라 바깥에서는 열리지 않고 공개는 하지 않는다(공개 프로젝트만 6절 Tunnel).
-- 노트북은 WSL virtioproxy라 Caddy를 띄우면 Windows 방화벽에 **Tailscale 인터페이스의 443만 허용**하는 규칙이 필요하다(`SERVER_SETUP.md` 2절).
+- **2026-11-19 사용자 결정: 도메인은 `oldcozy.com`**(11-19 RDAP로 미등록 확인, 아직 구매 전). 써봄 주소는 **`sseobom.oldcozy.com`**. 한글 `써봄.`은 퓨니코드(`xn--…`)라 쓰지 않는다. `home.` 단계 없이 프로젝트 이름을 바로 서브도메인으로 쓴다.
+- **2026-11-19 사용자 결정(바깥 접속 방식 B)**: 써봄은 Tailscale 없이 바깥(회사 PC, seul 휴대폰)에서 연다. **Cloudflare Tunnel + Cloudflare Access**(무료, 허용 이메일 2개: 사용자와 seul, 메일 코드 인증, 기기당 세션 약 30일) → 써봄 로그인. 공유기 포트는 열지 않는다.
+  - 터널로 내보내는 건 프런트(웹 화면)뿐이다. `/docs`·`/openapi.json`과 체험단 연결기 API(Bearer)는 터널에서 막는다(연결기는 노트북 안 `127.0.0.1:8000`).
+  - Cloudflare 무료 요금제는 요청 하나 100MB 한도. 화면이 사진을 긴 변 2000px로 줄여 올리므로 보통은 괜찮다(M15와 같이 확인).
+  - Access가 앞을 막으므로 공통 점검 M12(접속자별 로그인 제한, Cloudflare `CF-Connecting-IP` 기준)·M13(Origin 확인)·쿠키 Secure·보안 헤더는 급하지 않지만 이어서 고친다.
+  - Tailscale 주소(`desktop-fmb81i0.tail3c793c.ts.net`)는 관리용·비상용으로 남긴다.
 
 ### 0-4. 알림 채널(공통, 메인 담당) — Gmail (2026-11-18 사용자 결정)
 - 서비스 다운(Uptime Kuma)과 앱 알림을 **Gmail**로 받는다. 앱 알림은 Codex 로그인 만료, 무신사·쿠팡 로그인 풀림, 자동 고르기·가져오기 결과, 신청 완료다. 텔레그램 → 슬랙을 거쳐 바꿨다. 슬랙은 회사 계정이라 봇 만들기가 부담돼서 접었다.
