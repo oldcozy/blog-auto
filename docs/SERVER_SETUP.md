@@ -144,6 +144,8 @@
    - 로그는 `%LOCALAPPDATA%\blog-auto\trial-agent\connector.log`. 앱 체험단 화면에 "PC 실행기 연결됨"이 보이면 된다.
 5. 첫 확인은 **읽기만 하는 작업**으로 한다: 체험단 [결과 확인], 후기 [쿠팡에서 가져오기]. 실제 신청은 그 뒤 1건을 지켜보며 한다.
 6. 알림 시험: `docker compose exec backend python -m app.notify test`.
+7. **Aside 관리자 권한 질문**('Aside needs one-time administrator permission to let sandboxed agent commands access localhost')이 뜨면 늘 **거절**한다(2026-11-19 회사 PC에서 원인 확인). 에이전트가 bash 도구로 자기 결과 파일을 거르려 할 때 뜬다. 답할 때까지 작업이 멈춘다(그날 고르기가 12분 멈춤). 지시문을 'bash 도구 금지, 결과 파일은 read_file로'로 고쳤으니(main), 노트북에서는 `git pull` 뒤 아래 8번으로 연결기를 다시 켜야 반영된다. 그래도 자주 뜨면 메인에 알린다.
+8. **연결기 코드를 받은 뒤 다시 켜기**: `git pull` → `Stop-ScheduledTask -TaskName "blog-auto 체험단 연결기"` → `Start-ScheduledTask -TaskName "blog-auto 체험단 연결기"`. 실행기(`scripts/run_trial_agent.ps1`)는 2026-11-19부터 연결기만 기다린다. 그 전 실행기는 연결기가 띄운 Aside 앱이 꺼질 때까지 멈췄다. 진행 중인 Aside 작업이 있으면 끝난 뒤에 한다.
 
 ## 7. 재부팅 시험 (필수)
 재부팅 후 다음이 사람 손 없이 다 뜨는지 본다: 자동 로그인 → WSL·Docker·컨테이너 → Aside → 연결기. 휴대폰에서 주소가 열리고 체험단 화면에 "연결됨"이 보이면 통과다.
