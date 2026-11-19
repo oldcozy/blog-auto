@@ -21,6 +21,20 @@ services:
     # 글 생성 중 Codex CLI(Node)와 사진·카드 처리를 같이 한다
     mem_limit: 1g
 
+  # 바깥 접속(docs/INFRA.md 0-3): Cloudflare Tunnel. .env에 CLOUDFLARE_TUNNEL_TOKEN과 COMPOSE_PROFILES=tunnel을
+  # 넣어야 뜬다(없으면 이 서비스는 무시됨). 터널의 공개 호스트 이름은 Cloudflare 화면에서 http://frontend:3000 으로 잡는다
+  cloudflared:
+    image: cloudflare/cloudflared:2026.10.2
+    profiles: ["tunnel"]
+    restart: unless-stopped
+    command: ["tunnel", "--no-autoupdate", "run"]
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
+    depends_on:
+      - frontend
+    logging: *logging
+    mem_limit: 128m
+
   frontend:
     logging: *logging
     mem_limit: 512m

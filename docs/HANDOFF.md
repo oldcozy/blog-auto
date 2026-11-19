@@ -618,3 +618,36 @@ Docker와 네이버 로그인 없이 가능한 것(회사 PC에서도 가능):
 - 회사 PC에만 있고 서버로 안 가는 것: 블로그 글 5·카드뉴스 1·참고 블로그 1·인스타 브랜드, 체험단 trial_seen 240(첫 고르기는 '처음 기록'으로 나옴).
 - **회사 PC 연결기 다시 끔**(사용자 요청): 작업 스케줄러 사용 안 함 + 프로세스 종료. 하루 한 번 작업(고르기·결과 확인·쿠팡 가져오기)은 연결기가 받으러 올 때만 만들어지므로 회사 앱·워커는 그대로 둬도 내일 9시에 겹치지 않는다.
 - 남은 확인: 서버에서 가져오기 210장이 40분 안에 끝나는지, 내일 9시 서버 자동 고르기(두 계정)와 결과 문구·메일.
+
+# 인계 기록 14 (2026-11-18 밤 ~ 11-19, 서버 노트북)
+
+서버 노트북(Lenovo 81FK, Windows 11 Home 23H2, 램 12GB, 와이파이 Intel AC 9560, 저장소 `D:\prod\app`)에서 `docs/SERVER_SETUP.md`를 진행한 기록. 사용자는 사진 백업을 하지 않아 개인 파일은 건드리지 않았다.
+
+## 1. 끝난 단계
+- A(사양)·0(정리)·B(최적화)·1절(상시 가동) 완료. C 빈 공간 18→50GB(게임·런처·Docker Desktop·개발 도구·은행 보안 모듈 제거). SourceTree는 실수로 지웠다가 재설치(제거 전 목록 확인을 받을 것).
+- 2절: gh 로그인·`setup-git`, Python 3.12, Tailscale(로그인됨, 기기 이름 `desktop-fmb81i0`, `100.118.184.104`), Chrome 원격 데스크톱(실행 중), WSL **2.6.3**(커널 6.6) + Ubuntu 26.04(C 드라이브, 사용자 young, systemd), Docker Engine 29.10 + Compose v5.8(공식 apt 저장소), 작업 스케줄러 "WSL 시작", Windows 방화벽 켬(개인·공용이 꺼져 있었음).
+- Aside 설치·Claude 연결·CLI 1.26. 본인 프로필 `d3ee1b67-61ac-4bc2-8052-6d3fb7032f8d`(안재영 (직장)), 무신사 로그인 확인(읽기 전용 시험 성공, 응모 내역 206건). **쿠팡 로그인·seul 프로필은 아직.**
+- 3절 `.env`: 회사 PC `.env`를 원격 데스크톱 파일 전송으로 받아 넣음(내용은 출력 안 함, CRLF→LF). 서버용 줄 추가: `COMPOSE_FILE`, `PUBLISH_HOST=0.0.0.0`, `PUBLIC_BASE_URL=https://desktop-fmb81i0.tail3c793c.ts.net`, `TRUST_CF_CONNECTING_IP=true`, `API_DOCS=false`. 옛 `TRIAL_AGENT_TERMINAL`은 주석으로.
+- 이미지 빌드 완료(main f02d266 + 아래 변경 기준, backend·worker·frontend, postgres:17, cloudflared:2026.10.2).
+
+## 2. 막혔던 것: WSL 안 HTTPS (해결)
+- 증상: WSL에서 거의 모든 HTTPS가 실패(`curl https://github.com` → 000, 서버가 decode error). Windows 자체와, WSL → Windows 중계(작은 CONNECT 프록시)를 거치면 정상. WSL이 만든 ClientHello를 Windows에서 그대로 보내도 정상.
+- 결론: 이 와이파이 노트북에서 WSL NAT·mirrored 모드의 가상 스위치 경로가 큰 패킷을 깨뜨린다. **`.wslconfig`에 `networkingMode=virtioproxy`로 해결**(되돌리면 다시 실패해 확인).
+- 배제: nProtect 방화벽 드라이버(INCA_TKFWFV, 사용자가 해제), MTU, 오프로드, TCP 옵션, 프록시, Hyper-V 방화벽, 와이파이 드라이버 업데이트, Tailscale, WSL 3.0.1/3.0.5 → 2.6.3.
+- 부작용: virtioproxy에서는 WSL의 `127.0.0.1` 바인드가 Windows로 안 넘어온다 → `docker-compose.yml` 포트를 `${PUBLISH_HOST:-127.0.0.1}`로(다른 PC는 그대로), 노트북만 `0.0.0.0` + 방화벽.
+- 25H2 업데이트는 0x80070057(Safe OS 단계 KB5043080 추가 실패)로 되돌아감. 23H2 그대로, 급하지 않음.
+
+## 3. 서버에만 있는 것 / 이번에 바꾼 것
+- 노트북 전용: `.wslconfig`(virtioproxy, memory 4GB), `.env` 위 줄들, 방화벽 켬, WSL 2.6.3.
+- 코드(main): `PUBLISH_HOST`(51d0529). Cloudflare 대비(e9d3dde): `TRUST_CF_CONNECTING_IP`일 때 접속자별 로그인 제한(접속자+아이디 5, 접속자 20, 전체 100/분, `/api/me` 비밀번호 확인 포함, M12), 터널 요청의 연결기 경로 404·Origin 확인(M13), `API_DOCS=false`. `docker-compose.server.yml`에 `cloudflared`(프로필 `tunnel`).
+- 결정(사용자, 11-19): 도메인 `oldcozy.com`(미구매), 써봄 주소 `sseobom.oldcozy.com`, **Cloudflare Tunnel + Access(이메일 2개, 30일) → 써봄 로그인**으로 바깥 접속. Caddy 불필요. 순서는 SERVER_SETUP 9절, 이유는 INFRA 0-3.
+
+## 4. 주의: 컨테이너가 이미 한 번 떴다
+- 11-19 08:08 Claude가 `docker compose up -d --build`를 실행하다 사용자가 중단했지만 컨테이너가 떠서 9시간 돌았다. DB는 빈 표만(0031, 계정·글·체험단 0건), 사진·Codex 볼륨 파일 0개, 워커는 안 뜸. 16:58 `docker compose stop`.
+- `import-data.sh`는 '한 번도 안 띄운 DB' 전제라 **메인 확인을 받은 뒤** `docker compose down` → `docker volume rm blog-auto_pgdata blog-auto_uploads`(빈 볼륨)로 되돌리고 넣는다(SERVER_SETUP 4절에 적음).
+
+## 5. 남은 순서(오늘 저녁)
+1. 집 PC: 연결기 끄기·`tailscale serve` 끄기·`export-data.sh` → USB로 `D:\prod\server-move`.
+2. 노트북: 4절의 빈 볼륨 정리(확인 후) → `import-data.sh` → `docker compose up -d` → health → Codex 로그인(사용자).
+3. 5절 `tailscale serve --bg 3000`, 6절 Aside 프로필 연결(admin `d3ee1b67-…`, seul은 프로필 만든 뒤) → 연결기 등록 → admin 새로 시작 순서(6절 5번) → seul 미당첨 중복 26개는 개수만 확인(정리는 메인 확인 뒤).
+4. 7절 재부팅 시험. 도메인은 구매 뒤 9절.

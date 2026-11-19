@@ -124,6 +124,7 @@
 4. 노트북 WSL에서 `cd <WSL 저장소> && sh scripts/server/import-data.sh /mnt/d/prod/server-move`를 실행한다. 순서는 해시 확인 → DB 넣기 → 사진 넣기 → 계정·체험단 수 출력이다. **백엔드를 한 번도 띄우지 않은 새 서버에서만** 쓴다(DB를 덮어쓴다).
 5. `docker compose up -d --build`. `docker compose ps`가 모두 healthy이고 `curl localhost:8000/health`가 ok인지 확인한다.
 6. Codex 로그인: `docker compose exec worker codex login --device-auth`. 코드 입력은 사용자가 한다.
+- **11-19 노트북 상태(데이터 넣기 전)**: 08:08에 Claude가 `docker compose up -d --build`를 실행하다 사용자가 중단했는데 컨테이너는 이미 떠서 9시간 돌았다(백엔드가 빈 DB에 표를 만듦, 리비전 0031, 계정·글·체험단 0건, 사진·Codex 볼륨 파일 0개, 워커는 안 뜸). 16:58에 `docker compose stop`으로 멈춤. **넣기 전에 메인에 알리고 확인받은 뒤** `docker compose down` → `docker volume rm blog-auto_pgdata blog-auto_uploads`로 빈 볼륨을 지워 '한 번도 안 띄운' 상태로 만든 다음 4번을 한다(`codex_home`도 비었으니 같이 지워도 된다).
 - 시험 기록(11-18 집 PC): 두 스크립트로 별도 프로젝트(`PROJECT=blog-auto-srvtest`, 포트 18000/13000)에 넣고 운영 빌드로 띄워, /health·로그인 화면·사진 16MB를 확인했다. 대기 상태 메모리는 약 190MB.
 
 ## 5. 휴대폰·외부 접속
@@ -153,7 +154,18 @@
 재부팅 후 다음이 사람 손 없이 다 뜨는지 본다: 자동 로그인 → WSL·Docker·컨테이너 → Aside → 연결기. 휴대폰에서 주소가 열리고 체험단 화면에 "연결됨"이 보이면 통과다.
 
 ## 8. 오늘 하지 않는 것 (다음)
-- 도메인(가비아 → Cloudflare)과 Caddy·Uptime Kuma·Dozzle(INFRA 0-6의 3~4).
+- 도메인 연결(9절, 도메인 구매 뒤). Uptime Kuma·Dozzle(INFRA 0-6). 써봄에는 Caddy가 필요 없다(Cloudflare가 HTTPS).
 - 백업 자동화(restic, 노트북 밖에 저장하고 복원 시험). 그 전까지는 `export-data.sh`를 손으로 돌려 USB나 다른 PC에 둔다. 같은 노트북의 다른 드라이브는 백업이 아니다.
 - BACKLOG '서버 이전 준비 묶음'의 나머지: 로그인 없는 `/health/ready`, 버전 고정, 로그인 제한·쿠키·요청 위조(M12~M16) 등.
 - 1~2주 메모리와 디스크를 재서 `docker-compose.server.yml`의 한도와 INFRA 0-2 숫자를 고친다.
+
+## 9. 바깥 접속: `sseobom.oldcozy.com` (Cloudflare Tunnel + Access, 2026-11-19 사용자 결정, INFRA 0-3)
+Tailscale 없이 회사 PC·seul 휴대폰에서 연다. 공유기 포트는 열지 않는다. 들어가는 순서는 Cloudflare 메일 코드(허용 이메일 2개, 기기당 약 30일) → 써봄 로그인.
+- **이미 준비함(11-19)**: `docker-compose.server.yml`의 `cloudflared` 서비스(프로필 `tunnel`, 토큰 없으면 안 뜸, 이미지 받아 둠). 백엔드는 `.env`의 `TRUST_CF_CONNECTING_IP=true`(노트북에 넣음)일 때 Cloudflare를 거친 요청을 알아본다: 로그인 제한을 접속자별로(M12), 연결기 경로(`/api/trials/agent/`, `/api/reviews/agent/`)는 404, 변경 요청은 `Origin`이 `PUBLIC_BASE_URL`과 같을 때만(M13). `API_DOCS=false`로 `/docs`를 닫음.
+1. (사용자) 가비아에서 `oldcozy.com` 구매(갱신 가격 확인, 자동 연장·정보 공개 대행 켜기).
+2. (사용자) Cloudflare 무료 가입 → Add a site `oldcozy.com`(Free) → 받은 네임서버 두 개를 가비아 네임서버 설정에 넣는다. 반영은 몇 분~하루.
+3. (같이) Zero Trust > Networks > Tunnels > Create a tunnel(Cloudflared) → 이름 `sseobom-laptop` → 토큰 복사 → 노트북 `.env`에 `CLOUDFLARE_TUNNEL_TOKEN=<토큰>`·`COMPOSE_PROFILES=tunnel` (토큰은 채팅에 붙이지 않고 사용자가 직접 넣는다).
+   - Public hostname: `sseobom` . `oldcozy.com` → Service `HTTP` `frontend:3000`.
+4. (같이) Zero Trust > Access > Applications > Self-hosted: 도메인 `sseobom.oldcozy.com`, 세션 30일, 정책 Allow + Emails(사용자·seul), 로그인 방법 One-time PIN.
+5. 노트북: `.env`의 `PUBLIC_BASE_URL=https://sseobom.oldcozy.com`, `SESSION_COOKIE_SECURE=true` → `docker compose up -d`.
+6. 확인: 휴대폰 LTE에서 주소 → 메일 코드 → 로그인 → 사진 여러 장 업로드(Cloudflare 무료 한도 요청당 100MB). 허용 안 한 이메일은 막히는지. `https://sseobom.oldcozy.com/api/trials/agent/heartbeat`가 404인지. 연결기는 그대로 `127.0.0.1:8000`.
