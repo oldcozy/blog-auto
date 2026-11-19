@@ -743,3 +743,9 @@ Docker와 네이버 로그인 없이 가능한 것(회사 PC에서도 가능):
 2. admin 1개 누락: 응모 내역 키(`checks.py` 432~438행) 겹침 수정, 기존 209개와 호환.
 3. 테스트 통과 확인 후 `main` push.
 서버 Claude의 안전 조건: 중복 정리는 dry-run 결과가 **알려진 26쌍과 정확히 같을 때만** apply, 아니면 멈추고 아침에 사용자 확인. 결과는 이 기록 아래에 적는다.
+
+## 17-1. 보안·해외 접속 점검 (서버 노트북, 11-19 23:45, 읽기만·설정 안 바꿈)
+- **해외(일본) 접속**: Access 정책 `허용 2명` = 포함 규칙 이메일 2개뿐(국가·IP 조건 없음). 영역 보안 규칙: 사용자 지정 0, 속도 제한 0, 영역 잠금 없음 → 국가 차단 없음. 메일 코드(일회용 PIN)는 해외에서도 받음.
+- **Cloudflare**: DNS는 `sseobom.oldcozy.com`(터널 `sseobom-laptop`, 프록시) 1개뿐. Access 앱 1개(로그인 One-time PIN만, 세션 1개월). HTTP → HTTPS 301 확인. **최소 TLS 1.0(기본값)** — TLS 1.1 연결이 됨. HSTS 꺼짐(추정).
+- **서버**: CF 헤더를 단 요청의 연결기 경로 404, 다른 Origin의 POST 403, `/docs`·`/openapi.json` 404, 로그인 없는 API 401, 같은 와이파이 IP로 3000·8000·5432 응답 없음, Windows 방화벽 3개 프로필 켬, `.env`는 git에 없음.
+- **권하는 것(사용자 확인 대기)**: ① Cloudflare 계정 **2단계 인증**(계정이 털리면 Access·터널 전부 넘어감) ② **Tailscale 서버 노트북 키 만료 끄기**(admin 콘솔 → 기기 → Disable key expiry. 연결기가 Tailscale IP에 의존, 만료되면 연결기·관리 접속 끊김) ③ 최소 TLS 1.2 ④ 나중에 `SESSION_SECRET`·`TRIAL_AGENT_TOKEN` 교체(회사·집 PC `.env`에 같은 값이 남아 있음, 교체하면 모두 다시 로그인) ⑤ HSTS는 선택.
