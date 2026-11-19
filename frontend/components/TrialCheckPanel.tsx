@@ -65,6 +65,14 @@ function mismatchNote(check: TrialCheck): string {
   return `무신사와 앱의 개수가 달라요.${ids} [전체 다시 맞추기]로 맞출 수 있어요(세 탭을 끝까지 읽어 오래 걸려요).`;
 }
 
+/** 체험단 기록이 하나도 없는 계정(서버 이전 직후, 앱 밖에서만 신청)의 처음 가져오기 안내. */
+export const FIRST_IMPORT_NOTE = "서버를 옮겼거나 앱 밖에서 신청한 내역을 가져와요. 세 탭을 끝까지 읽어 오래 걸려요.";
+
+/** 기록이 0건이면 결과 확인(incremental)은 할 것이 없으니 [무신사 신청 내역 가져오기](full)를 보인다. */
+export function needsFirstImport(state: TrialCheckState | null): boolean {
+  return state?.trial_count === 0;
+}
+
 /**
  * 신청함 위 결과 확인: Aside가 내 무신사 체험단 응모 내역을 읽기만 해서 당첨/미당첨을 반영한다.
  * 진행 중이면 4초, 아니면 30초마다 상태를 본다. 예전 서버(404)면 아무것도 보이지 않는다.
@@ -117,6 +125,12 @@ export function TrialCheckPanel({ noProfile, autoCheck, onChanged, compact = fal
   const check = state?.check ?? null;
   const active = isCheckActive(check);
   const profileMissing = Boolean(noProfile) || state?.has_aside_profile === false;
+  const firstImport = needsFirstImport(state);
+  const importButton = (
+    <button type="button" className="btn small primary" disabled={busy || !state} onClick={() => void start("full")}>
+      {busy ? "요청 중…" : "무신사 신청 내역 가져오기"}
+    </button>
+  );
 
   async function start(mode: "incremental" | "full" = "incremental") {
     setBusy(true);
@@ -170,6 +184,8 @@ export function TrialCheckPanel({ noProfile, autoCheck, onChanged, compact = fal
               <button type="button" className="btn small" disabled={busy} onClick={cancel}>
                 그만두기
               </button>
+            ) : firstImport ? (
+              importButton
             ) : (
               <span className={styles.checkRowButtons}>
                 {mismatch && (
@@ -187,7 +203,8 @@ export function TrialCheckPanel({ noProfile, autoCheck, onChanged, compact = fal
         {check?.status === "failed" && check.message && (
           <p className={`${styles.checkRowNote} warn-text`}>{check.message}</p>
         )}
-        {mismatch && !active && !profileMissing && check && <p className={styles.checkRowNote}>{mismatchNote(check)}</p>}
+        {mismatch && !active && !profileMissing && check && !firstImport && <p className={styles.checkRowNote}>{mismatchNote(check)}</p>}
+        {firstImport && !active && !profileMissing && <p className={styles.checkRowNote}>{FIRST_IMPORT_NOTE}</p>}
         {error && <p className={`${styles.checkRowNote} warn-text`}>{error}</p>}
       </div>
     );
@@ -206,6 +223,8 @@ export function TrialCheckPanel({ noProfile, autoCheck, onChanged, compact = fal
             <button type="button" className="btn small" disabled={busy} onClick={cancel}>
               그만두기
             </button>
+          ) : firstImport ? (
+            importButton
           ) : (
             <button type="button" className="btn small primary" disabled={busy || !state} onClick={() => void start()}>
               {busy ? "요청 중…" : "결과 확인"}
@@ -231,7 +250,8 @@ export function TrialCheckPanel({ noProfile, autoCheck, onChanged, compact = fal
               {check.trigger === "daily" ? "(자동)" : ""} · {check.status === "done" ? summary(check) : STATUS_TEXT[check.status]}
             </p>
           )}
-          {!check && <p>아직 확인한 적이 없어요.</p>}
+          {firstImport && !active && <p>{FIRST_IMPORT_NOTE}</p>}
+          {!check && !firstImport && <p>아직 확인한 적이 없어요.</p>}
           {check?.message && (
             <p className={check.status === "failed" ? "warn-text" : undefined}>{check.message}</p>
           )}

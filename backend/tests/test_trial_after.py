@@ -782,3 +782,55 @@ def test_parse_announce_two_digit_year():
     assert parse_announce("당첨자 발표 26.11.27 (금) 예정  (발표 후 영업일 4일 내 알림 발송)").strftime("%Y-%m-%d") == "2026-11-27"
     assert parse_announce("26.11.25 (수)").strftime("%Y-%m-%d") == "2026-11-25"
     assert parse_announce("26.13.40") is None
+
+
+# ---------------------------------------------------------------- 빈 계정 처음 가져오기(2026-11-19 서버 이전)
+
+def test_empty_account_full_imports_history_without_duplicates(client):
+    """서버 이전으로 체험단 기록이 0건인 계정: incremental은 그대로 409, full은 시작해 세 탭을 모두 가져온다.
+    신청 탭 카드는 발표일까지 들어가 다음 날부터 자동 확인 대상이 되고, 다시 full을 돌려도 중복이 생기지 않는다.
+    가져온 신청 중 카드의 상품명은 다음 고르기의 T-history 거르기에 잡힌다."""
+    from app.trials import picks
+    from app.trials.schemas import loose_title
+    online(client)
+    assert client.get("/api/trials/checks/current").json()["trial_count"] == 0
+    incremental = client.post("/api/trials/checks")
+    assert incremental.status_code == 409 and "신청완료 탭" in incremental.json()["detail"]
+    items = [{"title": "[브랜드] 울 니트", "option": "M", "applied_date": "2026-11-18", "announce_at": "2026-11-27",
+              "history_id": "216640791", "result": "pending", "tab": "신청"},
+             {"title": "코튼 셔츠", "option": "L", "applied_date": "2026-11-18", "announce_at": "2026-11-27",
+              "history_id": "216640792", "result": "pending", "tab": "신청"},
+             {"title": "비니", "option": "FREE", "applied_date": "2026-11-10",
+              "history_id": "216600001", "result": "not_selected", "tab": "종료"}]
+    counts = {"전체": 3, "신청": 2, "당첨": 0, "종료": 1}
+
+    def run_full(empty):
+        full = client.post("/api/trials/checks", json={"mode": "full"})
+        assert full.status_code == 201, full.text
+        check, owner, _ = claim_check(client)
+        assert check["mode"] == "full" and (check["trials"] == []) == empty
+        assert "앱의 신청 목록\"이 비어 있어도" in bridge.check_prompt(check)
+        return client.post(f"/api/trials/agent/checks/{check['id']}/result", headers=AUTH,
+                           json={**owner, "items": items, "tab_counts": counts}).json()["check"]
+
+    first = run_full(True)
+    assert "앱에 없던 3개 가져옴" in first["message"] and "(일치)" in first["message"]
+    assert first["result"]["app_counts"] == counts
+    with SessionLocal() as session:
+        rows = {t.title: t for t in session.scalars(select(models.Trial))}
+        assert rows["[브랜드] 울 니트"].status == "applied" and rows["비니"].status == "not_selected"
+        announce = rows["[브랜드] 울 니트"].announce_at
+        assert announce is not None and checks._kst_day(announce).isoformat() == "2026-11-27"
+        outside = picks._outside_titles(session, _me())
+    assert loose_title("울 니트 체험단 30명 모집") in outside and loose_title("비니") not in outside
+    assert client.get("/api/trials/checks/current").json()["trial_count"] == 3
+    # 다시 full: 응모 내역 번호(history-…)로 맞춰 새로 만들지 않는다
+    second = run_full(False)
+    assert "가져옴" not in second["message"] and "(일치)" in second["message"]
+    with SessionLocal() as session:
+        assert session.scalar(select(func.count()).select_from(models.Trial)) == 3
+
+
+def test_full_check_timeout_is_longer_than_incremental():
+    assert bridge.CHECK_FULL_TIMEOUT[1] >= 40 * 60 and bridge.CHECK_TIMEOUT[1] < bridge.CHECK_FULL_TIMEOUT[1]
+    assert checks.STALE_SECONDS > bridge.CHECK_FULL_TIMEOUT[1]

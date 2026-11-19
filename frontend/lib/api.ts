@@ -781,6 +781,8 @@ export type TrialCheckState = {
   has_aside_profile: boolean;
   /** 다음 하루 한 번 자동 확인 예정 시각(자동 확인 꺼짐·대상 없음이면 null). */
   next_daily_at: string | null;
+  /** 이 계정의 무신사 체험단 기록 수. 0이면 [무신사 신청 내역 가져오기](full)를 보인다. 예전 서버에는 없다. */
+  trial_count?: number;
   /** PC 연결기 상태(고르기 상태와 같은 모양, 서버가 주면). */
   enabled?: boolean;
   connected?: boolean;

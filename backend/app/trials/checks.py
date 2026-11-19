@@ -52,7 +52,7 @@ MAX_TRIALS = 200  # claim 때 넘기는 신청함 체험단 수 상한(최근 �
 MAX_ITEMS_IN = 300
 DAILY_INTERVAL = timedelta(hours=24)
 # 연결기 시간 제한 15분 + 여유. 이 시간 안에 결과가 없으면 실패로 정리한다(연결기가 꺼졌을 때 다음 확인을 막지 않게)
-STALE_SECONDS = 30 * 60
+STALE_SECONDS = 50 * 60  # 연결기 full 시간 제한 40분(빈 계정 처음 가져오기: 신청 137+종료 73장)보다 넉넉히
 BUSY_MESSAGE = "이미 결과를 확인하는 중이에요. 끝나거나 중단한 뒤 다시 눌러 주세요"
 MODES = ("incremental", "full")
 # [다시 로그인했어요]: 무신사 로그인만 확인하는 1분짜리 작업(읽기만). 결과 확인 작업 표를 trigger="login"으로 같이 쓴다
@@ -256,7 +256,8 @@ def create_check(data: CreateInput | None = None, session: Session = Depends(get
         raise HTTPException(409, BUSY_MESSAGE)
     if not user.aside_profile:
         raise HTTPException(409, NO_PROFILE)
-    if not session.scalars(select(models.Trial.id).where(
+    # full은 신청함이 비어 있어도 시작한다: 빈 계정(서버 이전·앱 밖 신청)에서 응모 내역을 처음 가져오는 길
+    if mode == "incremental" and not session.scalars(select(models.Trial.id).where(
         models.Trial.owner_id == user.id, models.Trial.status == models.TRIAL_APPLIED,
     )).first():
         raise HTTPException(409, "신청완료 탭에 결과를 확인할 체험단이 없어요")
@@ -290,7 +291,10 @@ def current_check(session: Session = Depends(get_session), user: models.User = D
     due = next_daily_at(session, user)
     return {"enabled": enabled(), "connected": online(session), "check": output(check) if check else None,
             "has_aside_profile": bool(user.aside_profile), "auto_check": _auto_check_on(session, user.id),
-            "next_daily_at": due.isoformat() if due else None}
+            "next_daily_at": due.isoformat() if due else None,
+            # 화면의 [무신사 신청 내역 가져오기]: 체험단 기록이 하나도 없는 계정(서버 이전 직후 등)
+            "trial_count": session.scalar(select(func.count(models.Trial.id)).where(
+                models.Trial.owner_id == user.id, models.Trial.source == models.TRIAL_SOURCE_MUSINSA)) or 0}
 
 
 @router.post("/{check_id}/cancel")

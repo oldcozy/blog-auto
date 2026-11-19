@@ -720,7 +720,8 @@ def run_pick_job(api, pick, claim_token, aside, profile="", secrets=(), timeout=
 
 # 무신사 마이페이지 체험단 응모(신청) 내역 화면 주소. 아직 모른다(사용자 캡처 대기). 비어 있으면 Aside가 화면을 찾아 연다
 MUSINSA_APPLIED_URL = "https://www.musinsa.com/preuser/history"
-CHECK_TIMEOUT = ("25m", 1500)  # full은 응모 내역 전체(100줄 넘음)를 읽는다. 서버는 30분이 지나면 실패로 정리
+CHECK_TIMEOUT = ("25m", 1500)  # incremental
+CHECK_FULL_TIMEOUT = ("40m", 2400)  # full은 세 탭을 끝까지(빈 계정 처음 가져오기 210장). 서버는 50분이 지나면 실패로 정리
 CHECK_KNOWN_STOP = 3  # incremental: 찾을 대상을 다 찾은 뒤, 앱이 이미 아는 카드를 연달아 이만큼 만나면 그 탭은 멈춘다
 CHECK_MAX_ENDED = 200  # incremental: 종료 탭을 위에서부터 읽는 카드 수 상한(대상을 못 다 찾아도 여기서 멈춤)
 CHECK_RESULTS = ("selected", "not_selected", "pending", "unknown")
@@ -746,7 +747,8 @@ CHECK_SCREEN_GUIDE = """응모 내역 화면(제목 "체험단 활동")의 생�
 # incremental: 발표가 난 것만(당첨·종료 탭). 종료 탭은 발표일 순서가 아니라서(2026-11-19 check-7: 이미 반영된 카드 3장 아래에
 # 대상이 있어 놓침) 발표일이 적힌 대상을 다 찾을 때까지 읽고, 다 찾은 뒤에만 '이미 아는 카드 연달아 N장'에서 멈춘다
 CHECK_ORDER_FULL = """읽는 순서: "신청" 탭 → "당첨" 탭 → "종료" 탭. 탭마다 **맨 아래까지 스크롤해 모든 카드**를 읽으세요(앱에 없는 신청도 전부).
-읽은 카드 수가 그 탭 숫자와 맞는지 확인하세요."""
+읽은 카드 수가 그 탭 숫자와 맞는지 확인하세요.
+"앱의 신청 목록"이 비어 있어도(처음 가져오기) 멈추지 말고 세 탭의 모든 카드를 items에 적으세요. 신청 탭 카드는 발표일도 꼭 적으세요."""
 CHECK_ORDER_INCREMENTAL = f"""이번에는 최근에 발표가 난 것만 읽습니다(앱이 이미 아는 결과는 다시 읽지 않음).
 - 먼저 탭 이름 옆 숫자(전체·신청·당첨·종료)만 읽어 tab_counts에 적으세요.
 - "신청" 탭은 열지도 읽지도 마세요(발표 전이라 매번 같습니다).
@@ -845,7 +847,7 @@ def check_item(raw):
     return item
 
 
-def run_check_job(api, check, claim_token, aside, profile="", secrets=(), timeout=CHECK_TIMEOUT):
+def run_check_job(api, check, claim_token, aside, profile="", secrets=(), timeout=None):
     """aside exec 1회로 응모 내역을 읽는다. 실패·막힘·해석 실패는 확인 실패로 기록하고 다시 실행하지 않는다."""
     check_id = int(check["id"])
     owner = {"claim_token": claim_token}
@@ -856,6 +858,8 @@ def run_check_job(api, check, claim_token, aside, profile="", secrets=(), timeou
     if check.get("mode") == "login":
         return run_login_check(api, check_id, owner, aside, profile, secrets)
     log("check", job, "Aside로 체험단 응모 내역 확인(읽기만)", trials=len(check.get("trials") or []))
+    if timeout is None:
+        timeout = CHECK_TIMEOUT if check.get("mode") == "incremental" else CHECK_FULL_TIMEOUT
     run = run_aside(aside, check_prompt(check), timeout, profile, secrets)
     tail = f" · Aside 세션 {run['session']}" if run.get("session") else ""
 
