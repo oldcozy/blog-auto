@@ -757,3 +757,9 @@ Docker와 네이버 로그인 없이 가능한 것(회사 PC에서도 가능):
 - 발견(다음에): 화면 [결과 확인]·[전체 다시 맞추기]는 무신사 로그인이 풀려 있어도 작업을 만든다(관리 명령만 거절) — 화면도 같게 할지 사용자 결정. dedupe 기록 파일이 uploads 볼륨 `_backups`에 쌓임 — 백업 대상 포함 여부 확인. 후기 지시문(`review_jobs.py`) 길이 줄이기 없음(길면 안전장치로 실패).
 - `.claude/agent-rules.md` 집 PC 테스트 명령을 `docker run` 방식으로 고침(작업 폴더에 `.env`가 없어 `docker compose run`이 안 됨).
 - **개발 PC는 11-20부터 4일간 꺼 둠**(사용자 부재, 회사 PC도 안 씀). 그동안 새 push는 없다.
+
+## 17-1. 보안·해외 접속 점검 (서버 노트북, 11-19 23:45, 읽기만·설정 안 바꿈)
+- **해외(일본) 접속**: Access 정책 `허용 2명` = 포함 규칙 이메일 2개뿐(국가·IP 조건 없음). 영역 보안 규칙: 사용자 지정 0, 속도 제한 0, 영역 잠금 없음 → 국가 차단 없음. 메일 코드(일회용 PIN)는 해외에서도 받음.
+- **Cloudflare**: DNS는 `sseobom.oldcozy.com`(터널 `sseobom-laptop`, 프록시) 1개뿐. Access 앱 1개(로그인 One-time PIN만, 세션 1개월). HTTP → HTTPS 301 확인. **최소 TLS 1.0(기본값)** — TLS 1.1 연결이 됨. HSTS 꺼짐(추정).
+- **서버**: CF 헤더를 단 요청의 연결기 경로 404, 다른 Origin의 POST 403, `/docs`·`/openapi.json` 404, 로그인 없는 API 401, 같은 와이파이 IP로 3000·8000·5432 응답 없음, Windows 방화벽 3개 프로필 켬, `.env`는 git에 없음.
+- **권하는 것(사용자 확인 대기)**: ① Cloudflare 계정 **2단계 인증**(계정이 털리면 Access·터널 전부 넘어감) ② **Tailscale 서버 노트북 키 만료 끄기**(admin 콘솔 → 기기 → Disable key expiry. 연결기가 Tailscale IP에 의존, 만료되면 연결기·관리 접속 끊김) ③ 최소 TLS 1.2 ④ 나중에 `SESSION_SECRET`·`TRIAL_AGENT_TOKEN` 교체(회사·집 PC `.env`에 같은 값이 남아 있음, 교체하면 모두 다시 로그인) ⑤ HSTS는 선택.
