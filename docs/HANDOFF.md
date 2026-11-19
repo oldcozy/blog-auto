@@ -763,3 +763,10 @@ Docker와 네이버 로그인 없이 가능한 것(회사 PC에서도 가능):
 - **Cloudflare**: DNS는 `sseobom.oldcozy.com`(터널 `sseobom-laptop`, 프록시) 1개뿐. Access 앱 1개(로그인 One-time PIN만, 세션 1개월). HTTP → HTTPS 301 확인. **최소 TLS 1.0(기본값)** — TLS 1.1 연결이 됨. HSTS 꺼짐(추정).
 - **서버**: CF 헤더를 단 요청의 연결기 경로 404, 다른 Origin의 POST 403, `/docs`·`/openapi.json` 404, 로그인 없는 API 401, 같은 와이파이 IP로 3000·8000·5432 응답 없음, Windows 방화벽 3개 프로필 켬, `.env`는 git에 없음.
 - **권하는 것(사용자 확인 대기)**: ① Cloudflare 계정 **2단계 인증**(계정이 털리면 Access·터널 전부 넘어감) ② **Tailscale 서버 노트북 키 만료 끄기**(admin 콘솔 → 기기 → Disable key expiry. 연결기가 Tailscale IP에 의존, 만료되면 연결기·관리 접속 끊김) ③ 최소 TLS 1.2 ④ 나중에 `SESSION_SECRET`·`TRIAL_AGENT_TOKEN` 교체(회사·집 PC `.env`에 같은 값이 남아 있음, 교체하면 모두 다시 로그인) ⑤ HSTS는 선택.
+
+## 17-2. 서버 반영·검증 결과 (서버 노트북, 11-20 0시~1시)
+- `deploy.ps1`로 `810be4a` 반영(00:15, 백엔드·워커·프런트 재빌드, 연결기 코드 변경 없음). 일회용 컨테이너 백엔드 전체 테스트 **1048 통과**. 포트 8000(루프백·Tailscale)·3000·Tailscale serve·바깥 주소(Access 302)·연결기 heartbeat·Codex 로그인 정상.
+- **admin** `checks start --mode full`(작업 5): 218/218 **일치**(신청 145/145, 종료 73/73). 빠졌던 1개('노티스 하프집 플리스 풀오버 [BROWN]', 11-18 신청) 가져옴.
+- **seul** `checks start --mode full`(작업 6): 무신사 260 vs 앱 290 **(다름)** — 신청 203/207, 종료 57/83. 상태 바꿈 12개, 새로 가져옴 4개.
+- **seul `dedupe --dry-run`: 합칠 쌍 0, 건너뜀 0 → apply 안 함(안전 조건).** 원인: 앱 카드 제목은 '브랜드 + 상품명'(예 '바디오라 핑크 테라피 마사지기'), `history-` 카드 제목은 무신사 응모 내역 상품명(예 '비건 스웨이드 퍼 후드집업_ASH GRAY')이라 느슨한 제목 비교로도 한 쌍도 안 맞음(SQL로 같은 정규화 제목 쌍 0 확인). 개수로는 종료 +26이 그대로 중복으로 보임, 신청 +4(오늘 새로 가져온 4개가 앱 카드와 겹친 것으로 추정).
+- **개발 PC 다음 할 일**: dedupe가 제목 대신 다른 근거로 짝짓기(응모 내역 이미지·상품 URL·브랜드 포함 비교·신청일+옵션 등)를 쓰도록 고치고, seul 데이터로 dry-run이 26(종료)·4(신청)에 가깝게 나오는지 확인. 실제 짝 예시는 서버 DB에서 `trials` owner 2, `status='not_selected'`를 앱 키/`history-` 키로 나눠 보면 된다.
