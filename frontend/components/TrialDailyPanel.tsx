@@ -86,11 +86,13 @@ export function TrialDailyPanel({ onShowCandidates, refreshKey }: Props) {
   if (active && today.pick_ids.length && !today.picked && !today.new) line = "오늘 새로: 훑는 중(Aside가 고르는 중)";
   else if (hasToday) {
     const scanned = typeof today.scanned === "number" ? ` · 목록 ${today.scanned}개 훑음` : "";
-    const total = typeof today.scanned === "number" ? ` · 전체 ${today.scanned}건 중 ${today.picked}건` : "";
+    const open = typeof today.scanned === "number" ? Math.max(today.scanned, today.new) : today.new;
+    // 고르기 완료 문구(backend picks.headline)와 같은 두 줄. 첫 기록 날은 한 줄
     line = today.baseline
-      ? `오늘 새로: 처음 기록(열려 있던 ${today.new}개를 처음 기록해 새로 올라온 수는 내일부터) · AI가 고른 ${today.picked}개`
+      ? `처음 기록이라 새로 올라온 수는 내일부터 나와요 · 열려 있는 전체 ${open}건 중 ${today.picked}건 골랐어요`
       : isRecorded(today) && typeof today.picked_new === "number"
-        ? `신규 ${today.new}건 중 ${today.picked_new}건 골랐어요${total}` // 고르기 완료 문구와 같은 형식
+        ? `${today.since || "지난 기록 이후"} 새로 올라온 체험단 ${today.new}건 · 그중 ${today.picked_new}건 골랐어요\n` +
+          `(열려 있는 전체 ${typeof today.scanned === "number" ? today.scanned : "?"}건 · 오늘 후보로 담은 것 ${today.picked}건)`
         : isRecorded(today)
           ? `새로 올라온 ${today.new}개 · AI가 고른 ${today.picked}개${scanned}`
           : `오늘 새로: 기록 전(다음 고르기부터 셈) · AI가 고른 ${today.picked}개${scanned}`;
@@ -113,7 +115,7 @@ export function TrialDailyPanel({ onShowCandidates, refreshKey }: Props) {
         <p>
           <strong>매일 체험단 소식</strong>
           <br />
-          <span className={styles.dailyLine}>{line}</span>
+          <span className={styles.dailyLine} style={{ whiteSpace: "pre-line" }}>{line}</span>
         </p>
         {today.picked > 0 && (
           <button type="button" className="btn small" onClick={onShowCandidates}>

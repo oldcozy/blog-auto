@@ -833,6 +833,8 @@ export type TrialDailyDay = {
   picked: number;
   /** 그날 고른 후보 중 신규(그 고르기에서 처음 본 것) 수. 센 고르기가 없으면(예전 고르기) null. 예전 서버에는 없다. */
   picked_new?: number | null;
+  /** '새로'의 기준: "어제 이후" 또는 "마지막 고르기(M/D) 이후". 앞선 기록이 없으면 "". 예전 서버는 없음. */
+  since?: string;
   /** 그날 고르기들이 훑은 체험단 수 최대값(모르면 null). */
   scanned: number | null;
   /** 기록을 처음 시작한 날(새로 올라온 수로 보지 않는다). */

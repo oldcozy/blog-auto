@@ -8,7 +8,7 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 
 from app import models, users
 from app.config import get_settings
@@ -666,7 +666,7 @@ def test_check_prompt_incremental_keeps_reading_until_targets_found():
     data = json.loads(text.split("[데이터 시작]")[1].split("[데이터 끝]")[0])
     targets = {t["trial_id"]: t for t in data["확인할 신청(발표일이 지났거나 모름)"]}
     assert targets[1612]["발표일"] == "2026-11-18" and targets[1700]["발표일"] == ""
-    for required in ("발표일 순서가 아니라서", "모두 찾을 때까지", "멈추지 마세요", "모두 찾은 뒤에는", "연달아 3장",
+    for required in ("발표일이 아니라 신청일 최신순", "가장 이른 신청일보다 더 오래된", "모두 찾을 때까지", "멈추지 마세요", "모두 찾은 뒤에는", "연달아 3장",
                      f"최대 {bridge.CHECK_MAX_ENDED}장", "목록 끝"):
         assert required in text, required
     # 예전 문구(대상과 상관없이 '연달아 3장이면 멈춤')는 없어야 한다
@@ -700,3 +700,85 @@ def test_incremental_result_reports_targets_not_found_below_known_cards(client):
     assert client.post("/api/trials/checks").status_code == 201
     again, _, _ = claim_check(client)
     assert set(below) <= {t["id"] for t in again["trials"]}
+
+
+# ---------------------------------------------------------------- T-full · 개수 다름 메일(2026-11-19)
+
+def test_full_passes_known_cards_and_loose_title_match_avoids_duplicates(client):
+    """T-full 재현(seul 26개 중복): 앱으로 신청해 이미 미당첨인 카드를 full 결과 확인이 못 맞추고 history 키로 다시 만들었다.
+    이제 full에도 결과 난 카드(trial_id 포함)를 넘기고, 서버는 신청일이 같고 괄호 문구만 다른 제목도 맞춘다."""
+    online(client)
+    applied = datetime(2026, 11, 16, 3, tzinfo=timezone.utc)  # 한국 11/16 정오
+    old = add_trial(77, status="not_selected", title="[단독] 울 니트 (블랙)", applied_at=applied, options="M")
+    open_ = add_trial(78, title="코튼 셔츠", applied_at=applied)
+    assert client.post("/api/trials/checks", json={"mode": "full"}).status_code == 201
+    check, owner, _ = claim_check(client)
+    known = {k["trial_id"]: k for k in check["known"]}
+    assert old in known and known[old]["option"] == "M" and known[old]["applied_date"] == "2026-11-16"
+    text = bridge.check_prompt(check)
+    assert "앱이 결과를 아는 카드" in text and f'"trial_id": {old}' in text
+    items = [{"title": "울 니트", "applied_date": "2026-11-16", "result": "not_selected", "tab": "종료",
+              "history_id": "215360001"},  # trial_id 없이, 괄호 문구가 빠진 제목
+             {"trial_id": open_, "title": "코튼 셔츠", "result": "pending", "tab": "신청"}]
+    done = client.post(f"/api/trials/agent/checks/{check['id']}/result", headers=AUTH,
+                       json={**owner, "items": items}).json()["check"]
+    assert "가져옴" not in done["message"] and done["unmatched"] == 0
+    with SessionLocal() as session:
+        assert session.scalar(select(func.count()).select_from(models.Trial).where(
+            models.Trial.source_key.like("history-%"))) == 0
+
+
+def test_loose_title_match_is_ambiguous_without_option(client):
+    """같은 날 느슨한 제목이 같은 카드가 둘이면 옵션이 같은 하나에만 붙이고, 그래도 애매하면 맞추지 않는다."""
+    online(client)
+    applied = datetime(2026, 11, 16, 3, tzinfo=timezone.utc)
+    a = add_trial(81, status="not_selected", title="[A] 비니", applied_at=applied, options="BLACK")
+    add_trial(82, status="not_selected", title="[B] 비니", applied_at=applied, options="GRAY")
+    add_trial(83, title="다른 상품")  # full은 신청함이 있어야 만든다
+    assert client.post("/api/trials/checks", json={"mode": "full"}).status_code == 201
+    check, owner, _ = claim_check(client)
+    items = [{"title": "비니", "option": "black", "applied_date": "2026-11-16", "result": "not_selected", "tab": "종료"},
+             {"title": "비니", "applied_date": "2026-11-16", "result": "selected", "tab": "당첨"}]
+    done = client.post(f"/api/trials/agent/checks/{check['id']}/result", headers=AUTH,
+                       json={**owner, "items": items}).json()["check"]
+    assert trial_row(a).result_checked_at is not None
+    assert "앱에 없던 1개 가져옴" in done["message"]  # 옵션 없는 둘째 줄은 애매해 붙이지 않음
+
+
+def test_count_mismatch_mails_once_per_day_per_difference(client, reset_logins, monkeypatch):
+    sent = reset_logins
+    online(client)
+    t = add_trial(91, announce_at=datetime.now(timezone.utc) - timedelta(days=1))
+
+    def run(counts):
+        assert client.post("/api/trials/checks").status_code == 201
+        check, owner, _ = claim_check(client)
+        return client.post(f"/api/trials/agent/checks/{check['id']}/result", headers=AUTH,
+                           json={**owner, "items": [], "tab_counts": counts}).json()["check"]
+
+    mails = lambda: [m for m in sent if m[0].startswith("체험단 결과 확인 · 무신사와 앱의 개수가 달라요")]
+    first = run({"전체": 3, "신청": 2, "당첨": 0, "종료": 1})
+    assert len(mails()) == 1 and first["result"]["mismatch_mailed"]
+    body = mails()[0][1]
+    assert "(다름)" in body and f"#{t}" in body and "[전체 다시 맞추기]" in body
+    run({"전체": 3, "신청": 2, "당첨": 0, "종료": 1})  # 같은 날 같은 차이: 안 보냄
+    assert len(mails()) == 1
+    run({"전체": 4, "신청": 2, "당첨": 0, "종료": 2})  # 차이가 바뀜: 한 번 더
+    assert len(mails()) == 2
+    run({"전체": 1, "신청": 1, "당첨": 0, "종료": 0})  # 같으면 안 보냄
+    assert len(mails()) == 2
+
+
+
+def test_check_guide_follows_screen_survey():
+    """2026-11-19 화면 조사: 탭 주소, 모든 탭 신청일 최신순, 종료 카드 '미 당첨'·발표일 없음, 응모 내역에 체험단 번호 없음."""
+    text = bridge.check_prompt({"id": 1, "mode": "full", "trials": []})
+    for required in ("?tab=request", "?tab=win", "?tab=end", "모든 탭이 신청일 최신순", "\"미 당첨\"", "종료 카드에는 발표일이 없습니다",
+                     "체험단 번호(/preuser/events/<번호>)는 없습니다"):
+        assert required in text, required
+
+
+def test_parse_announce_two_digit_year():
+    assert parse_announce("당첨자 발표 26.11.27 (금) 예정  (발표 후 영업일 4일 내 알림 발송)").strftime("%Y-%m-%d") == "2026-11-27"
+    assert parse_announce("26.11.25 (수)").strftime("%Y-%m-%d") == "2026-11-25"
+    assert parse_announce("26.13.40") is None

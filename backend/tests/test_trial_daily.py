@@ -287,14 +287,15 @@ def test_scanned_ids_count_new_once_and_baseline(client, clock):
     assert done["result"]["scanned"] == 3  # scanned를 안 보내면 받은 번호 수
     # 첫 기록은 모두 처음 본 것이라 신규 비교가 무의미하다(화면은 '처음 기록'으로 따로)
     assert done["result"]["added"] == 2 and done["result"]["added_new"] == 2
-    assert done["message"].startswith("처음 기록(열려 있던 체험단 5건) · 전체 3건 중 2건 골랐어요")
+    assert done["message"].startswith("처음 기록이라 새로 올라온 수는 내일부터 나와요 · 열려 있는 전체 5건 중 2건 골랐어요")
 
     clock["at"] = kst(18, 10)
     client.post("/api/trials/picks", json={"prompt": "니트"})
     pick, token = claim(client)
     done = submit(client, pick["id"], token, [], scanned=4, scanned_ids=["2", "3", "4", "10"])
     assert done["result"]["new"] == 1 and "baseline" not in done["result"] and done["result"]["scanned"] == 4
-    assert done["result"]["added_new"] == 0 and done["message"].startswith("신규 1건 중 0건 골랐어요 · 전체 4건 중 0건")
+    assert done["result"]["added_new"] == 0
+    assert done["message"].startswith("어제 이후 새로 올라온 체험단 1건 · 그중 0건 골랐어요\n(열려 있는 전체 4건 · 오늘 후보로 담은 것 0건)")
     with SessionLocal() as session:
         rows = {r.source_key: r for r in session.scalars(select(models.TrialSeen))}
         assert set(rows) == {"1", "2", "3", "4", "10", "11"}
@@ -358,7 +359,7 @@ def test_daily_news_counts_by_korean_date_and_separates_accounts(client, clock):
         d19, d18, d17 = news["days"]
         assert news["today"] == d19
         assert d17 == {"date": day_label(17), "new": 5, "picked": 2, "picked_new": 2, "scanned": 5, "baseline": True, "recorded": True,
-                       "pick_ids": [pick17["id"]], "status": "done", "message": d17["message"]}
+                       "since": "", "pick_ids": [pick17["id"]], "status": "done", "message": d17["message"]}
         assert d18["recorded"] is True and d19["recorded"] is False
         assert d18["new"] == 2 and d18["picked"] == 1 and d18["scanned"] == 40 and d18["baseline"] is False
         assert d18["picked_new"] == 1 and d19["picked_new"] is None  # 18일: 새로 본 4·12 중 고른 12
@@ -392,7 +393,7 @@ def test_pick_counts_new_among_added(client, clock):
     done = submit(client, pick["id"], token, [cand(3), cand(4), cand(6)], scanned=4, scanned_ids=["2", "3", "4", "5"])
     result = done["result"]
     assert result["new"] == 3 and result["added"] == 3 and result["added_new"] == 2
-    assert done["message"].startswith("신규 3건 중 2건 골랐어요 · 전체 4건 중 3건")
+    assert done["message"].startswith("어제 이후 새로 올라온 체험단 3건 · 그중 2건 골랐어요\n(열려 있는 전체 5건 · 오늘 후보로 담은 것 3건)")  # 전체 = 본 번호 2~5 + 고른 6
     today = client.get("/api/trials/daily?days=1").json()["today"]
     assert today["new"] == 3 and today["picked"] == 3 and today["picked_new"] == 2
 
@@ -416,3 +417,38 @@ def test_day_without_scanned_ids_is_not_recorded(client, clock):
     assert done["result"]["seen_recorded"] is True
     today = client.get("/api/trials/daily?days=1").json()["today"]
     assert today["recorded"] is True and today["baseline"] is True and today["new"] == 2 and today["picked"] == 2
+
+
+def test_pick_message_since_label_yesterday_same_day_and_skipped(client, clock):
+    """2026-11-19 사용자 요청: 첫 줄의 기준 시점. 앞선 기록 고르기가 어제면 '어제 이후', 같은 날이면 '앞선 고르기(HH:MM) 이후',
+    하루 이상 건너뛰었으면 '마지막 고르기(M/D) 이후'."""
+    def run(at, ids):
+        clock["at"] = at
+        client.post("/api/trials/picks", json={"prompt": "니트"})
+        pick, token = claim(client)
+        return submit(client, pick["id"], token, [], scanned=len(ids), scanned_ids=ids)["message"]
+
+    assert run(kst(10, 9), ["1"]).startswith("처음 기록이라")
+    assert run(kst(10, 15), ["1", "2"]).startswith("앞선 고르기(09:00) 이후 새로 올라온 체험단 1건 · 그중 0건 골랐어요")
+    assert run(kst(13, 9), ["1", "2", "3"]).startswith(f"마지막 고르기({MONTH}/10) 이후 새로 올라온 체험단 1건")
+    assert run(kst(14, 9), ["4"]).startswith("어제 이후 새로 올라온 체험단 1건 · 그중 0건 골랐어요\n(열려 있는 전체 1건 · 오늘 후보로 담은 것 0건)")
+
+
+def test_pick_since_label_unit():
+    from app.trials.picks import since_label
+    assert since_label(None, kst(14, 9)) == "지난 기록 이후"
+    assert since_label(kst(13, 23, 59), kst(14, 0, 1)) == "어제 이후"
+    assert since_label(kst(12, 9), kst(14, 9)) == f"마지막 고르기({MONTH}/12) 이후"
+
+
+def test_daily_news_since_label(client, clock):
+    """매일 소식의 '새로' 기준: 앞선 기록 고르기 날이 어제면 '어제 이후', 건너뛰었으면 '마지막 고르기(M/D) 이후'."""
+    for day in (10, 13, 14):
+        clock["at"] = kst(day, 9)
+        client.post("/api/trials/picks", json={"prompt": "니트"})
+        pick, token = claim(client)
+        submit(client, pick["id"], token, [], scanned=1, scanned_ids=[str(day)])
+    days = {d["date"]: d for d in client.get("/api/trials/daily?days=5").json()["days"]}
+    assert days[day_label(14)]["since"] == "어제 이후"
+    assert days[day_label(13)]["since"] == f"마지막 고르기({MONTH}/10) 이후"
+    assert days[day_label(10)]["since"] == ""

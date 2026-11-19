@@ -34,7 +34,7 @@ from app.db import get_session
 from app.trials import daily
 from app.trials import settings as trial_settings
 from app.trials.executions import NO_PROFILE, authenticate_agent, enabled, now, online, owner_profile
-from app.trials.schemas import KST, _utc, parse_announce
+from app.trials.schemas import KST, _utc, loose_title, parse_announce
 
 logger = logging.getLogger("app")
 router = APIRouter(prefix="/api/trials/picks", tags=["trial-picks"])
@@ -147,8 +147,12 @@ def notify_daily(session: Session, pick: models.TrialPick) -> None:
     if pick.trigger != "daily":
         return
     if pick.status == "done":
+        # 제목은 첫 줄('어제 이후 새로 올라온 체험단 N건 · 그중 M건 골랐어요'), 예전 문구는 첫 ' · ' 앞까지
         head = (pick.message or "").split(" · Aside 메모:")[0]
-        subject = "체험단 자동 고르기 · " + (head.split(" · ")[0] if head else "끝났어요")
+        first = head.split("\n")[0] if "\n" in head else head.split(" · ")[0]
+        if isinstance(pick.result, dict) and pick.result.get("baseline") and isinstance(pick.result.get("added_new"), int):
+            first = headline(pick.result, "")[0]
+        subject = "체험단 자동 고르기 · " + (first or "끝났어요")
         text = "하루 한 번 자동 고르기가 끝났어요.\n" + (pick.message or "")
     else:
         subject = "체험단 자동 고르기 실패"
@@ -377,12 +381,27 @@ def _matches(words: list[str], title: str, brand: str) -> bool:
     return any(word in target for word in words for target in targets)
 
 
+# 앱 밖 신청을 상품명으로 거를 때 보는 상태: 신청 중이거나 당첨된 것. 미선정은 같은 상품이 다시 열리면 또 신청할 수 있게 뺀다
+OUTSIDE_BLOCKING = (models.TRIAL_APPLIED, models.TRIAL_APPLYING, models.TRIAL_SELECTED, models.TRIAL_RECEIVED, models.TRIAL_POSTED)
+
+
+def _outside_titles(session: Session, owner_id: int | None) -> set[str]:
+    """T-history: 응모 내역에서 가져온 카드(source_key 'history-…')는 체험단 번호를 모른다(응모 내역에 번호가 없음, 2026-11-19
+    화면 조사 A16). 그래서 제외 번호로는 못 거르고, 신청 중·당첨인 그 카드들의 느슨한 상품명으로 거른다."""
+    rows = session.scalars(select(models.Trial.title).where(
+        models.Trial.owner_id == owner_id, models.Trial.source == models.TRIAL_SOURCE_MUSINSA,
+        models.Trial.source_key.like("history-%"), models.Trial.status.in_(OUTSIDE_BLOCKING),
+    ))
+    return {key for key in (loose_title(t) for t in rows) if key}
+
+
 def ingest(session: Session, pick: models.TrialPick, candidates: list[Any]) -> dict:
     """후보를 거르고 trials에 넣는다. 돌려주는 값은 개수 요약."""
     summary = {"added": 0, "excluded": 0, "duplicates": 0, "invalid": 0, "over": 0}
     seen: set[str] = set()
     # 제외 조건의 낱말이 상품명·브랜드에 있으면 넣지 않는다(문장형 조건은 AI가 고를 때 판단)
     words = trial_settings.exclude_words(trial_settings.get_row(session, pick.owner_id).exclude_criteria)
+    outside = _outside_titles(session, pick.owner_id)
     for raw in candidates:
         if not isinstance(raw, dict):
             summary["invalid"] += 1
@@ -415,6 +434,9 @@ def ingest(session: Session, pick: models.TrialPick, candidates: list[Any]) -> d
         if trial is not None and trial.status in EXCLUDED_STATUSES:
             summary["excluded"] += 1
             continue
+        if trial is None and loose_title(title) in outside:
+            summary["excluded"] += 1  # 앱 밖에서 이미 신청한 체험단(응모 내역에서 가져온 카드와 상품명이 같음)
+            continue
         if trial is not None:
             _fill(trial, title, brand, image_url, reason, option, deadline)
             summary["duplicates"] += 1
@@ -433,16 +455,42 @@ def ingest(session: Session, pick: models.TrialPick, candidates: list[Any]) -> d
     return summary
 
 
-def summary_message(summary: dict, note: str) -> str:
-    """고르기 완료 문구. 신규 수(added_new)를 센 고르기는 '신규 N건 중 M건 골랐어요 · 전체 X건 중 Y건',
-    첫 기록(baseline)은 신규 비교가 무의미해 '처음 기록'으로 따로. 예전 고르기(added_new 없음)는 예전 문구."""
+def since_label(since: datetime | None, at: datetime) -> str:
+    """'새로 올라온' 기준 시점 문구. 앞선 기록 고르기가 어제면 '어제 이후', 같은 날이면 '앞선 고르기(HH:MM) 이후',
+    하루 이상 건너뛰었으면 '마지막 고르기(M/D) 이후'. 모르면 '지난 기록 이후'."""
+    if since is None:
+        return "지난 기록 이후"
+    local, today = _utc(since).astimezone(KST), _utc(at).astimezone(KST).date()
+    gap = (today - local.date()).days
+    if gap == 1:
+        return "어제 이후"
+    if gap <= 0:
+        return f"앞선 고르기({local:%H:%M}) 이후"
+    return f"마지막 고르기({local.month}/{local.day}) 이후"
+
+
+def headline(summary: dict, since: str) -> tuple[str, str]:
+    """신규를 센 고르기의 두 줄(2026-11-19 사용자 요청). 첫 기록 날은 한 줄."""
+    # 열려 있는 전체: Aside가 센 수와 본 번호 수(목록에서 빠뜨린 고른 후보 포함) 중 큰 것
+    counts = [v for v in (summary.get("scanned"), summary.get("seen_total")) if isinstance(v, int) and not isinstance(v, bool)]
+    total = max(counts) if counts else summary.get("new", 0)
+    if summary.get("baseline"):
+        return f"처음 기록이라 새로 올라온 수는 내일부터 나와요 · 열려 있는 전체 {total}건 중 {summary['added']}건 골랐어요", ""
+    return (f"{since} 새로 올라온 체험단 {summary.get('new', 0)}건 · 그중 {summary['added_new']}건 골랐어요",
+            f"(열려 있는 전체 {total}건 · 오늘 후보로 담은 것 {summary['added']}건)")
+
+
+def summary_message(summary: dict, note: str, at: datetime | None = None) -> str:
+    """고르기 완료 문구. 신규 수(added_new)를 센 고르기는 두 줄
+    '어제 이후 새로 올라온 체험단 N건 · 그중 M건 골랐어요' / '(열려 있는 전체 X건 · 오늘 후보로 담은 것 Y건)'.
+    기준 시점은 summary['since_at'](앞선 기록 고르기 시각)로 정한다(since_label). 예전 고르기(added_new 없음)는 예전 문구."""
     scanned = summary.get("scanned")
-    total = f"전체 {scanned}건 중 {summary['added']}건" if isinstance(scanned, int) else f"후보 {summary['added']}건"
     counted = isinstance(summary.get("added_new"), int)
-    if counted and summary.get("baseline"):
-        parts = [f"처음 기록(열려 있던 체험단 {summary.get('new', 0)}건) · {total} 골랐어요"]
-    elif counted:
-        parts = [f"신규 {summary.get('new', 0)}건 중 {summary['added_new']}건 골랐어요 · {total}"]
+    if counted:
+        since = summary.get("since_at")
+        since_at = datetime.fromisoformat(since) if isinstance(since, str) and since else None
+        first, second = headline(summary, since_label(since_at, at or daily.now()))
+        parts = [first + ("\n" + second if second else "")]
     elif isinstance(scanned, int):
         parts = [f"전체 {scanned}개 중 {summary['added']}개를 후보로 추가했어요"]
     else:
@@ -457,6 +505,17 @@ def summary_message(summary: dict, note: str) -> str:
     if note:
         message += f" · Aside 메모: {note}"
     return message[:2000]
+
+
+def _last_recorded_pick_at(session: Session, pick: models.TrialPick) -> datetime | None:
+    """이 고르기보다 앞서 끝난, 본 번호를 기록한 고르기의 만든 시각(최근 것). 없으면 None."""
+    for row in session.scalars(select(models.TrialPick).where(
+        models.TrialPick.owner_id == pick.owner_id, models.TrialPick.id < pick.id, models.TrialPick.status == "done",
+    ).order_by(models.TrialPick.id.desc()).limit(50)):
+        result = row.result if isinstance(row.result, dict) else {}
+        if result.get("seen_recorded") or isinstance(result.get("new"), int):
+            return row.created_at
+    return None
 
 
 @agent_router.post("/{pick_id}/result", dependencies=[Depends(authenticate_agent)])
@@ -475,6 +534,10 @@ def submit_result(pick_id: int, data: ResultInput, session: Session = Depends(ge
     elif ids:
         summary["scanned"] = len(ids)
     if ids:
+        # '새로 올라온' 기준 시점: 이 계정의 앞선 기록 고르기(본 번호를 보낸 것)
+        since = _last_recorded_pick_at(session, pick)
+        if since is not None:
+            summary["since_at"] = _utc(since).isoformat()
         # 고른 후보도 본 것이다(목록에서 빠뜨렸어도)
         picked = [str(t) for t in session.scalars(select(models.Trial.source_key).where(models.Trial.pick_id == pick.id))]
         ids = daily.clean_ids(ids + picked)
@@ -490,7 +553,7 @@ def submit_result(pick_id: int, data: ResultInput, session: Session = Depends(ge
         summary["logged_in"] = data.logged_in
     pick.status, pick.active_slot, pick.result = "done", None, summary
     pick.aside_session = _one_line(data.session_id, 80)
-    pick.message = summary_message(summary, _one_line(data.note, 300))
+    pick.message = summary_message(summary, _one_line(data.note, 300), pick.created_at)
     if data.logged_in is False:
         pick.message = (pick.message + " · 무신사 로그인이 풀려 있었어요(목록은 로그인 없이 읽음)")[:2000]
     logins.report(session, pick.owner_id, logins.MUSINSA, data.logged_in,
