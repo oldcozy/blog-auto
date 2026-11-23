@@ -783,3 +783,8 @@ Docker와 네이버 로그인 없이 가능한 것(회사 PC에서도 가능):
 ## 17-4. WSL이 저절로 꺼짐 → 5분마다 켜기 (서버 노트북, 11-21)
 - 11-21 08:51 WSL VM이 정상 종료 기록 없이 꺼져 10:42까지 바깥 주소(Cloudflare 1033)·Tailscale 8000·연결기가 모두 멈춤. Windows는 재부팅 안 됨(부팅 11-19 00:48), `.wslconfig` 유휴 종료는 -1. Windows·리눅스 로그에 원인 없음.
 - 대책(사용자 승인): 작업 스케줄러 "WSL 시작"(`wsl.exe -d Ubuntu --exec /bin/true`)에 로그온 트리거 외에 **5분마다 반복** 트리거 추가, 배터리 조건 끔, 겹치면 새 실행 무시. 켜져 있으면 아무 일 없고, 꺼져 있으면 WSL과 컨테이너(재시작 정책)가 다시 뜬다.
+
+## 17-5. 메모리 부족으로 2일 반 중단 → 감시 스크립트 (서버 노트북, 11-24)
+- 11-21 13:52쯤부터 WSL이 죽고 켜지기를 반복하다 15:55부터 굳음(`Wsl/Service/0x80072745`). System 로그에 5분마다 Resource-Exhaustion-Detector 2004 "low virtual memory". Aside·연결기도 같이 꺼짐. 17-4의 '5분마다 WSL 켜기'로는 못 살림(굳은 상태는 `wsl --shutdown`이 필요). 11-24 07:49 수동 `wsl --shutdown` 후 복구, 연결기 다시 켬.
+- 메모리를 무엇이 다 썼는지는 기록 없음. RAM 11.9GB, 커밋 한도 약 20GB(C 페이지 파일 시스템 관리 약 5GB + D 고정 2.4GB). 페이지 파일 자동 관리는 관리자 권한이 필요해 사용자가 직접(sysdm.cpl) 바꾸고 재부팅하기로.
+- "WSL 시작" 작업(5분마다)의 실행을 `scripts/server/watchdog.ps1`로 바꿈: WSL 응답 없음(60초) → `wsl --shutdown` 후 켬. 백엔드 /health(Tailscale IP) 3분 넘게 실패 → 컨테이너 다시 띄움, 12분 넘으면 WSL 다시 켬. 연결기 작업이 꺼져 있으면 켬. 기록 `%LOCALAPPDATA%\blog-auto\watchdog.log`(문제가 있을 때만 남음).
