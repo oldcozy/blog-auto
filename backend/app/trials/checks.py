@@ -37,6 +37,7 @@ from sqlalchemy.orm import Session
 from app import logins, models
 from app.auth import current_user
 from app.db import get_session
+from app.trials import dedupe
 from app.trials.executions import IN_AGENT, NO_PROFILE, authenticate_agent, enabled, now, online, owner_profile
 from app.trials.picks import _event_id, _one_line
 from app.trials.schemas import KST, _utc, loose_title, parse_announce
@@ -573,25 +574,92 @@ def _applied_day(raw: Any):
         return None
 
 
+# 제목 닮음으로 맞출 때 응모 내역 결과별로 허용하는 앱 카드 상태(다른 결과를 이미 가진 카드에는 붙이지 않는다)
+# ('신청 진행 중' 카드는 결과 반영 규칙(ingest)이 상태를 바꾸지 않으므로 후보에서 뺀다. 그런 카드는 dedupe.py로 정리)
+FUZZY_STATUSES = {
+    "pending": (models.TRIAL_APPLIED,),
+    "not_selected": (models.TRIAL_APPLIED, models.TRIAL_NOT_SELECTED),
+    "selected": (models.TRIAL_APPLIED, models.TRIAL_SELECTED, models.TRIAL_RECEIVED, models.TRIAL_POSTED),
+}
+
+
+def _fuzzy_matches(session: Session, owner_id: int | None, rows: list[dict], used: set[int]) -> dict[int, models.Trial]:
+    """정확히 못 맞춘 줄 → 앱으로 신청한 카드(체험단 번호 키), 제목 닮음으로(2026-11-25, 인계 기록 17-6).
+
+    응모 내역 제목은 브랜드가 빠지거나 모델 번호·[꾸밈]이 붙어 앱 카드 제목과 글자가 달라 예전에는 새 카드로 가져와
+    중복이 생겼다(11-25 seul 28·admin 7). 중복 정리(`dedupe.py`)와 같은 기준: 같은 신청일(한국 날짜), 닮음 MIN_SCORE 이상,
+    2등보다 MARGIN 이상 앞서고 그 카드에도 이 줄이 1등(다른 줄이 MARGIN 안으로 따라오지 않음). 이번 확인에서 이미 맞춘 카드,
+    응모 내역에서 가져온 카드(history-)는 후보가 아니다. 애매하면 맞추지 않는다(가져오기가 다른 카드에 붙이는 것보다 낫다).
+    돌려주는 값: rows의 번호 → 카드."""
+    cards = [t for t in session.scalars(select(models.Trial).where(
+        models.Trial.owner_id == owner_id, models.Trial.source == models.TRIAL_SOURCE_MUSINSA,
+        ~models.Trial.source_key.startswith(dedupe.HISTORY_PREFIX),
+    ).with_for_update()) if t.id not in used]
+    scores: dict[int, list[tuple[float, models.Trial]]] = {}
+    for index, raw in enumerate(rows):
+        day, allowed = _applied_day(raw.get("applied_date")), FUZZY_STATUSES.get(raw.get("result"), ())
+        title = _norm(raw.get("title"))
+        if day is None or not title or not allowed:
+            continue
+        same_day = [t for t in cards if t.status in allowed and t.applied_at is not None and _kst_day(t.applied_at) == day]
+        found = sorted(((dedupe.score(title, t.title), t) for t in same_day), key=lambda x: -x[0])
+        if found:
+            scores[index] = found
+    matched: dict[int, models.Trial] = {}
+    taken: set[int] = set()
+    for index, found in scores.items():
+        top, trial = found[0]
+        second = found[1][0] if len(found) > 1 else 0.0
+        if top < dedupe.MIN_SCORE or top - second < dedupe.MARGIN or trial.id in taken:
+            continue
+        rivals = [s for other, f in scores.items() if other != index for s, t in f if t.id == trial.id]
+        if any(s > top - dedupe.MARGIN for s in rivals):
+            continue
+        matched[index] = trial
+        taken.add(trial.id)
+    return matched
+
+
 def ingest(session: Session, check: models.TrialCheck, items: list[Any]) -> dict:
-    """읽어 온 줄을 체험단에 반영한다. 돌려주는 값은 개수 요약."""
+    """읽어 온 줄을 체험단에 반영한다. 돌려주는 값은 개수 요약.
+
+    1차: 정확히 맞출 수 있는 줄(trial_id·체험단 번호·신청 번호·제목). 2차: 남은 줄을 제목 닮음으로 앱 카드에 맞추고
+    (`_fuzzy_matches`), 그래도 없으면 응모 내역에서 가져온다. 1차를 먼저 끝내야 정확한 짝이 있는 카드를 닮음이 가로채지 않는다."""
     summary = {"selected": 0, "not_selected": 0, "pending": 0, "unknown": 0, "unmatched": 0, "invalid": 0, "updated": 0,
-               "to_selected": 0, "to_not_selected": 0, "imported": 0}
+               "to_selected": 0, "to_not_selected": 0, "imported": 0, "fuzzy": 0}
     checked_at = now()
     used: set[int] = set()  # 이번 확인에서 이미 맞춘 카드(같은 날 같은 상품 두 줄을 한 카드에 붙이지 않게)
+    matched: list[tuple[dict, models.Trial]] = []
+    left: list[dict] = []
     for raw in items:
         if not isinstance(raw, dict) or raw.get("result") not in RESULTS:
             summary["invalid"] += 1
             continue
-        result = raw["result"]
         trial = _match(session, check.owner_id, raw, used)
         if trial is None:
-            trial = _import(session, check.owner_id, raw, result)
+            left.append(raw)
+            continue
+        used.add(trial.id)
+        matched.append((raw, trial))
+    fuzzy = _fuzzy_matches(session, check.owner_id, left, used)
+    used |= {t.id for t in fuzzy.values()}  # 남은 줄의 다시 맞추기·가져오기가 닮음으로 맞춘 카드에 붙지 않게
+    for index, raw in enumerate(left):
+        trial = fuzzy.get(index)
+        if trial is not None:
+            summary["fuzzy"] += 1
+        else:
+            # 앞에서 가져온 줄과 같은 신청 번호가 또 오면 그 카드에 붙인다(같은 키로 두 번 만들지 않게)
+            trial = _match(session, check.owner_id, raw, used)
+        if trial is None:
+            trial = _import(session, check.owner_id, raw, raw["result"])
             if trial is None:
                 summary["unmatched"] += 1
                 continue
             summary["imported"] += 1
         used.add(trial.id)
+        matched.append((raw, trial))
+    for raw, trial in matched:
+        result = raw["result"]
         summary[result] += 1
         # 응모 내역 카드의 발표일로 빈 발표일만 채운다(이미 있으면 그대로)
         if trial.announce_at is None:
@@ -646,6 +714,8 @@ def summary_message(summary: dict, found: int, note: str) -> str:
     parts += [f"{label} {summary[key]}" for key, label in labels if summary.get(key)]
     if summary.get("updated") and summary.get("mode") != "incremental":
         parts.append(f"상태 바꾼 체험단 {summary['updated']}개")
+    if summary.get("fuzzy"):
+        parts.append(f"제목이 닮아 앱 카드에 맞춤 {summary['fuzzy']}개")
     if summary.get("imported"):
         parts.append(f"앱에 없던 {summary['imported']}개 가져옴")
     message = " · ".join(parts)

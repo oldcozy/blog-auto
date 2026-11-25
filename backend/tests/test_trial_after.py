@@ -873,3 +873,48 @@ def test_check_item_limit_covers_long_history():
     rows = [{"title": f"상품 {i}", "result": "not_selected", "history_id": str(i)} for i in range(400)]
     assert len(checks.ResultInput(claim_token="x" * 64, items=rows).items) == 400
     assert bridge.CHECK_MAX_ENDED >= 400
+
+
+def test_check_fuzzy_title_match_does_not_import_duplicates(client):
+    """응모 내역 제목이 앱 카드와 글자가 달라도(브랜드 빠짐·[꾸밈]·영어 색) 같은 신청일에 닮은 카드가 하나면 그 카드에 맞춘다.
+    2026-11-25 admin 실제 제목. 이번 확인에서 정확히 맞춘 카드는 가로채지 않고, 닮은 카드가 없는 줄만 가져온다(인계 기록 17-6)."""
+    day = datetime(2026, 11, 20, 3, tzinfo=timezone.utc)  # 한국 11-20 12:00
+    shirring = add_trial(50144, title="디카페인에그 셔링 하프 터틀넥 롱슬리브 블랙", applied_at=day)
+    velvet = add_trial(50078, title="아크무어 글램 벨벳 7부 티셔츠 그레이", applied_at=day)
+    knit = add_trial(50309, title="디미트리블랙 보더 스트라이프 니트 후드 집업", applied_at=day)
+    online(client)
+    check_id = client.post("/api/trials/checks").json()["id"]
+    _, owner, _ = claim_check(client)
+    items = [
+        {"history_id": "217369324", "title": "셔링 하프 터틀넥 롱슬리브 블랙", "applied_date": "2026-11-20", "result": "not_selected"},
+        {"history_id": "217368034", "title": "글램 벨벳 7부 티셔츠 [Grey]", "applied_date": "2026-11-20", "result": "not_selected"},
+        # 영어 이름이라 닮음이 낮다 → 가져온다(엉뚱한 카드에 붙이지 않음)
+        {"history_id": "217366587", "title": "Small logo Ribbon Zip-up Gray", "applied_date": "2026-11-20", "result": "not_selected"},
+        # Aside가 짝을 알려 준 줄. 아래 닮은 줄이 이 카드를 가로채면 안 된다
+        {"trial_id": knit, "history_id": "217360001", "title": "보더 스트라이프 니트 후드 집업", "applied_date": "2026-11-20",
+         "result": "pending"},
+        {"history_id": "217360002", "title": "보더 스트라이프 니트 후드 집업", "applied_date": "2026-11-20", "result": "pending"},
+    ]
+    body = {**owner, "items": items, "tab_counts": {"전체": 5, "신청": 2, "당첨": 0, "종료": 3}}
+    out = client.post(f"/api/trials/agent/checks/{check_id}/result", headers=AUTH, json=body).json()["check"]
+    assert "제목이 닮아 앱 카드에 맞춤 2개" in out["message"], out["message"]
+    assert "앱에 없던 2개 가져옴" in out["message"], out["message"]
+    assert trial_row(shirring).status == "not_selected" and trial_row(velvet).status == "not_selected"
+    assert trial_row(knit).status == "applied"
+    with SessionLocal() as session:
+        keys = {t.source_key for t in session.scalars(select(models.Trial).where(models.Trial.source_key.like("history-21736%")))}
+    assert keys == {"history-217366587", "history-217360002"}
+
+
+def test_fuzzy_matches_skips_ambiguous_and_other_days():
+    """닮은 카드가 둘이면(2등과 차이가 MARGIN 미만) 맞추지 않고, 신청일이 다른 카드는 후보가 아니다."""
+    day = datetime(2026, 11, 17, 3, tzinfo=timezone.utc)
+    owner = _me()
+    a = add_trial(70001, title="엘엑스티 기모선택 투톤 배색 하이넥 크롭 후드 집업 브라운", applied_at=day)
+    add_trial(70002, title="엘엑스티 기모선택 투톤 배색 하이넥 크롭 후드 집업 그레이", applied_at=day)
+    add_trial(70003, title="엔비에이 어센틱 배색 후드 다운", applied_at=day + timedelta(days=1))
+    rows = [{"title": "(기모선택) 투톤 배색 하이넥 크롭 후드 집업", "applied_date": "2026-11-17", "result": "not_selected"},
+            {"title": "어센틱 배색 후드 RDS 다운 블랙", "applied_date": "2026-11-17", "result": "not_selected"}]
+    with SessionLocal() as session:
+        assert checks._fuzzy_matches(session, owner, rows, set()) == {}
+        assert checks._fuzzy_matches(session, owner, rows[:1], {a}) != {}  # 하나가 이미 맞춰졌으면 남은 하나에 맞춘다
