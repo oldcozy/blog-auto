@@ -588,19 +588,14 @@ export function TrialCard({ trial, selectable, closed = false, lockedReason = ""
         )}
         {/* 2026-11-25 무신사 신청이 앱 전용이 돼(인계 기록 17-6) 휴대폰에서 직접 신청하고 표시한다.
             누르면 신청일이 오늘이 된다. 깜빡해도 결과 확인이 응모 내역 줄을 제목 닮음으로 이 후보에 맞춘다.
-            휴대폰: 주 버튼은 무신사 앱 주소(같은 탭, 앱으로 넘어가도 써봄 화면은 남는다), 앱이 없을 때를 위해 [웹에서 보기].
+            휴대폰: 무신사 앱 주소(같은 탭, 앱으로 넘어가도 써봄 화면은 남는다). [웹에서 보기]는 2026-11-25 사용자 요청으로 뺐다.
             PC: 웹 상세(새 탭) + '휴대폰에서' 안내 */}
         {(candidate || status === "failed") && (
           <div className={styles.rowActions}>
             {links && touch && (
-              <>
-                <a href={links.app} className="btn small">
-                  무신사 앱에서 열기
-                </a>
-                <a href={links.web} target="_blank" rel="noreferrer" className="link-btn">
-                  웹에서 보기
-                </a>
-              </>
+              <a href={links.app} className="btn small">
+                무신사 앱에서 열기
+              </a>
             )}
             {links && !touch && (
               <a href={links.web} target="_blank" rel="noreferrer" className="btn small">
