@@ -1032,3 +1032,17 @@ def test_applied_trials_lists_unlinked_cards_first():
     new = add_trial(60003, applied_at=datetime(2026, 11, 21, tzinfo=timezone.utc))
     with SessionLocal() as session:
         assert [t.id for t in checks.applied_trials(session, owner)] == [new, old, new_linked]
+
+
+def test_due_trials_not_cut_by_list_limit(client, monkeypatch):
+    """신청함이 MAX_TRIALS보다 많아도 오늘 발표 카드가 incremental 대상에서 빠지지 않는다(2026-11-26 admin 234장 중
+    번호를 아는 오늘 발표 7장이 '번호 모르는 카드 먼저' 정렬로 200장 밖에 밀려 '발표 완료된 신청이 없어요')."""
+    monkeypatch.setattr(checks, "MAX_TRIALS", 2)
+    owner = _me()
+    today = datetime.now(KST).replace(hour=12, minute=0, second=0, microsecond=0)
+    for event in (61001, 61002, 61003):
+        add_trial(event, applied_at=today - timedelta(days=1), announce_at=today + timedelta(days=5))
+    due = add_trial(61004, applied_at=today - timedelta(days=8), announce_at=today, history_id="400")
+    with SessionLocal() as session:
+        ids = [t.id for t in checks.due_trials(session, owner)]
+    assert ids == [due], ids  # 발표일이 남은 신청 3장에 밀려 잘리지 않음

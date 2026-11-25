@@ -99,11 +99,11 @@ def expire_stale(session: Session) -> None:
         session.commit()
 
 
-def applied_trials(session: Session, owner_id: int | None) -> list[models.Trial]:
-    """확인 대상: 그 주인의 신청함(applied) 전부, 최대 MAX_TRIALS개. 신청 번호를 아직 모르는 카드 먼저(아는 카드는 서버가
-    번호로 맞추므로 Aside 목록 한도에 걸려 빠져도 된다, 인계 기록 18), 그 안에서 최근 신청 순."""
+def applied_trials(session: Session, owner_id: int | None, *where) -> list[models.Trial]:
+    """확인 대상: 그 주인의 신청함(applied) 전부(where로 더 거름), 최대 MAX_TRIALS개. 신청 번호를 아직 모르는 카드 먼저(아는
+    카드는 서버가 번호로 맞추므로 Aside 목록 한도에 걸려 빠져도 된다, 인계 기록 18), 그 안에서 최근 신청 순."""
     return list(session.scalars(select(models.Trial).where(
-        models.Trial.owner_id == owner_id, models.Trial.status == models.TRIAL_APPLIED,
+        models.Trial.owner_id == owner_id, models.Trial.status == models.TRIAL_APPLIED, *where,
     ).order_by(models.Trial.history_id != "", models.Trial.applied_at.is_(None), models.Trial.applied_at.desc(), models.Trial.id.desc())
         .limit(MAX_TRIALS)))
 
@@ -113,9 +113,13 @@ def _kst_day(value: datetime):
 
 
 def due_trials(session: Session, owner_id: int | None, at: datetime | None = None) -> list[models.Trial]:
-    """incremental 확인 대상: 신청함 중 발표일이 지났거나(오늘 포함, 한국 날짜) 발표일을 모르는 것."""
-    today = _kst_day(at or now())
-    return [t for t in applied_trials(session, owner_id) if t.announce_at is None or _kst_day(t.announce_at) <= today]
+    """incremental 확인 대상: 신청함 중 발표일이 지났거나(오늘 포함, 한국 날짜) 발표일을 모르는 것.
+
+    발표일 조건을 DB에서 먼저 건다(한도 MAX_TRIALS를 넘는 신청함에서 '번호 모르는 카드 먼저' 정렬에 밀려 오늘 발표 카드가
+    잘리지 않게. 2026-11-26 admin 신청함 234장: 오늘 발표 7장이 228~234번째라 '발표 완료된 신청이 없어요'가 남)."""
+    tomorrow = _kst_day(at or now()) + timedelta(days=1)
+    end = datetime.combine(tomorrow, datetime.min.time(), KST).astimezone(timezone.utc)
+    return applied_trials(session, owner_id, models.Trial.announce_at.is_(None) | (models.Trial.announce_at < end))
 
 
 def earliest_announce(session: Session, owner_id: int | None) -> datetime | None:
