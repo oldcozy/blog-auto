@@ -988,3 +988,47 @@ def test_check_adopts_candidate_left_unmarked(client):
     with SessionLocal() as session:
         keys = {t.source_key for t in session.scalars(select(models.Trial).where(models.Trial.source_key.like("history-219%")))}
     assert keys == {"history-219000003", "history-219000004", "history-219000005"}
+
+
+def test_check_remembers_history_number_and_matches_without_list(client):
+    """결과 확인이 한 번 맞춘 카드에 응모 내역 신청 번호를 남기고, 다음 확인에서는 Aside가 trial_id를 못 주고(목록 한도로
+    빠짐) 이름이 영어여도 번호로 맞춘다(2026-11-25 admin 12장 중복, 인계 기록 18). 번호가 이어진 카드는 다른 줄의 닮음
+    후보가 아니다."""
+    day = datetime(2026, 11, 19, 14, tzinfo=timezone.utc)  # 한국 11-19 23:00
+    black = add_trial(50263, title="레트로 오버핏 맨투맨 블랙", applied_at=day)
+    brown = add_trial(50264, title="레트로 오버핏 맨투맨 딥브라운", applied_at=day)
+    online(client)
+
+    def run(items):
+        check_id = client.post("/api/trials/checks").json()["id"]
+        _, owner, _ = claim_check(client)
+        body = {**owner, "items": items, "tab_counts": {"전체": 2, "신청": 2, "당첨": 0, "종료": 0}}
+        return client.post(f"/api/trials/agent/checks/{check_id}/result", headers=AUTH, json=body).json()["check"]
+
+    first = run([
+        {"trial_id": black, "history_id": "216869926", "title": "RETRO OVERSIZED SWEATSHIRT -[BLACK]", "applied_date": "2026-11-19", "result": "pending"},
+        {"trial_id": brown, "history_id": "216869268", "title": "RETRO OVERSIZED SWEATSHIRT -[DEEP BROWN]", "applied_date": "2026-11-19", "result": "pending"},
+    ])
+    assert "가져옴" not in first["message"], first["message"]
+    assert (trial_row(black).history_id, trial_row(brown).history_id) == ("216869926", "216869268")
+    second = run([  # trial_id 없음
+        {"history_id": "216869268", "title": "RETRO OVERSIZED SWEATSHIRT -[DEEP BROWN]", "applied_date": "2026-11-19", "result": "not_selected"},
+        {"history_id": "216869926", "title": "RETRO OVERSIZED SWEATSHIRT -[BLACK]", "applied_date": "2026-11-19", "result": "pending"},
+    ])
+    assert "가져옴" not in second["message"], second["message"]
+    assert trial_row(brown).status == "not_selected" and trial_row(black).status == "applied"
+    # Aside가 번호가 이미 다른 카드의 trial_id를 잘못 줘도 그 카드에 붙이지 않는다(번호 맞춤이 먼저, 새 번호는 가져옴)
+    third = run([{"trial_id": black, "history_id": "216869999", "title": "레트로 오버핏 맨투맨 블랙", "applied_date": "2026-11-19",
+                  "result": "pending"}])
+    assert "앱에 없던 1개 가져옴" in third["message"], third["message"]
+    assert trial_row(black).history_id == "216869926"
+
+
+def test_applied_trials_lists_unlinked_cards_first():
+    """Aside에 넘기는 신청함 목록: 신청 번호를 모르는 카드가 먼저(오래됐어도), 아는 카드는 뒤(목록 한도에 걸려도 번호로 맞음)."""
+    owner = _me()
+    old = add_trial(60001, applied_at=datetime(2026, 11, 1, tzinfo=timezone.utc))
+    new_linked = add_trial(60002, applied_at=datetime(2026, 11, 20, tzinfo=timezone.utc), history_id="300")
+    new = add_trial(60003, applied_at=datetime(2026, 11, 21, tzinfo=timezone.utc))
+    with SessionLocal() as session:
+        assert [t.id for t in checks.applied_trials(session, owner)] == [new, old, new_linked]

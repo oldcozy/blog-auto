@@ -100,10 +100,11 @@ def expire_stale(session: Session) -> None:
 
 
 def applied_trials(session: Session, owner_id: int | None) -> list[models.Trial]:
-    """확인 대상: 그 주인의 신청함(applied) 전부, 최근 신청 순, 최대 MAX_TRIALS개."""
+    """확인 대상: 그 주인의 신청함(applied) 전부, 최대 MAX_TRIALS개. 신청 번호를 아직 모르는 카드 먼저(아는 카드는 서버가
+    번호로 맞추므로 Aside 목록 한도에 걸려 빠져도 된다, 인계 기록 18), 그 안에서 최근 신청 순."""
     return list(session.scalars(select(models.Trial).where(
         models.Trial.owner_id == owner_id, models.Trial.status == models.TRIAL_APPLIED,
-    ).order_by(models.Trial.applied_at.is_(None), models.Trial.applied_at.desc(), models.Trial.id.desc())
+    ).order_by(models.Trial.history_id != "", models.Trial.applied_at.is_(None), models.Trial.applied_at.desc(), models.Trial.id.desc())
         .limit(MAX_TRIALS)))
 
 
@@ -130,8 +131,8 @@ def known_rows(session: Session, owner_id: int | None, limit: int = MAX_KNOWN) -
     for t in session.scalars(select(models.Trial).where(
         models.Trial.owner_id == owner_id, models.Trial.status.in_(AFTER_STATUSES),
     ).order_by(models.Trial.updated_at.desc(), models.Trial.id.desc()).limit(limit)):
-        history = ""
-        if t.source_key.startswith("history-") and t.source_key[8:].isdigit():
+        history = t.history_id
+        if not history and t.source_key.startswith("history-") and t.source_key[8:].isdigit():
             history = t.source_key[8:]
         elif "/preuser/history/" in (t.url or ""):
             tail = t.url.rsplit("/", 1)[-1]
@@ -444,6 +445,17 @@ def _numbered_key(key: str) -> bool:
     return key.removeprefix("history-").isdigit()
 
 
+def _history_number(raw: dict) -> str:
+    """응모 내역 줄의 신청 번호(숫자만). 없으면 빈 값."""
+    history = str(raw.get("history_id") or "").strip()
+    return history if history.isdigit() and len(history) <= 20 else ""
+
+
+def _linked_elsewhere(trial: models.Trial, number: str) -> bool:
+    """이 카드가 이미 다른 신청 번호의 응모 내역 줄과 이어져 있는지(그러면 이 줄의 짝이 아니다)."""
+    return bool(number and trial.history_id and trial.history_id != number)
+
+
 def _key_family(session: Session, owner_id: int | None, key: str) -> list[models.Trial]:
     """같은 신청일+상품명 키의 카드들: 첫 줄은 예전과 같은 키, 같은 날 같은 상품의 둘째 줄부터 '<키>-2', '<키>-3'…
     (11-19 admin: 같은 날 같은 상품 두 줄이 한 키로 합쳐져 210줄 → 209개). 만든 순서대로."""
@@ -480,7 +492,7 @@ def _import(session: Session, owner_id: int | None, raw: dict, result: str) -> m
     trial = models.Trial(
         owner_id=owner_id, source=models.TRIAL_SOURCE_MUSINSA, source_key=key[:200],
         url=f"{HISTORY_URL}/{history}" if history.isdigit() else HISTORY_URL,
-        title=title, options=_one_line(raw.get("option"), 200), status=status,
+        title=title, options=_one_line(raw.get("option"), 200), status=status, history_id=_history_number(raw),
         applied_at=applied or now(), announce_at=parse_announce(raw.get("announce_at")),
         note="무신사 응모 내역에서 가져옴(앱 밖에서 신청)",
     )
@@ -490,17 +502,26 @@ def _import(session: Session, owner_id: int | None, raw: dict, result: str) -> m
 
 
 def _match(session: Session, owner_id: int | None, raw: dict, used: set[int] | None = None) -> models.Trial | None:
-    """trial_id → event_id(source_key) → 응모 내역 고유값(가져온 줄) → 제목 정확 일치 순. 그 주인의 체험단만.
+    """신청 번호(전에 맞춘 카드의 history_id) → trial_id → event_id(source_key) → 응모 내역 고유값(가져온 줄) → 제목 정확 일치 순.
+    그 주인의 체험단만. 다른 신청 번호와 이미 이어진 카드는 이 줄의 짝으로 고르지 않는다.
 
     used: 이번 확인에서 이미 다른 줄에 맞춘 카드 번호. 신청일+상품명 키·제목으로 맞출 때는 이 카드를 건너뛴다
     (같은 날 같은 상품 두 줄이 한 카드에 붙지 않게)."""
     used = used if used is not None else set()
+    # 신청 번호를 이미 아는 카드(전에 맞춘 카드, 인계 기록 18)가 가장 확실하다. Aside에 넘기는 목록에서 빠진 카드도 맞는다
+    number = _history_number(raw)
+    if number:
+        trial = session.scalars(select(models.Trial).where(
+            models.Trial.owner_id == owner_id, models.Trial.history_id == number,
+        ).order_by(models.Trial.id).with_for_update()).first()
+        if trial is not None:
+            return trial
     trial_id = raw.get("trial_id")
     if isinstance(trial_id, str) and trial_id.strip().isdigit():
         trial_id = int(trial_id.strip())
     if isinstance(trial_id, int) and not isinstance(trial_id, bool):
         trial = session.get(models.Trial, trial_id, with_for_update=True)
-        if trial is not None and trial.owner_id == owner_id:
+        if trial is not None and trial.owner_id == owner_id and not _linked_elsewhere(trial, number):
             return trial
     event = _event_id(raw)
     if event:
@@ -508,7 +529,7 @@ def _match(session: Session, owner_id: int | None, raw: dict, used: set[int] | N
             models.Trial.owner_id == owner_id, models.Trial.source == models.TRIAL_SOURCE_MUSINSA,
             models.Trial.source_key == event,
         ).with_for_update()).first()
-        if trial is not None:
+        if trial is not None and not _linked_elsewhere(trial, number):
             return trial
     key = _history_key(raw)
     if key and _numbered_key(key):
@@ -530,7 +551,7 @@ def _match(session: Session, owner_id: int | None, raw: dict, used: set[int] | N
         return None
     same = [t for t in session.scalars(select(models.Trial).where(
         models.Trial.owner_id == owner_id, models.Trial.title == title,
-    ).order_by(models.Trial.id.desc()).with_for_update()) if t.id not in used]
+    ).order_by(models.Trial.id.desc()).with_for_update()) if t.id not in used and not _linked_elsewhere(t, number)]
     day = _applied_day(raw.get("applied_date"))
     if day is not None:
         # 신청일을 알면 그날 신청한 것만(같은 상품이 다시 열린 체험단의 응모가 예전 회차 카드에 붙지 않게, T8).
@@ -554,7 +575,8 @@ def _loose_match(session: Session, owner_id: int | None, raw: dict, day, used: s
     rows = [t for t in session.scalars(select(models.Trial).where(
         models.Trial.owner_id == owner_id, models.Trial.source == models.TRIAL_SOURCE_MUSINSA,
         models.Trial.applied_at >= start - timedelta(hours=1), models.Trial.applied_at < start + timedelta(days=1, hours=1),
-    ).with_for_update()) if t.applied_at is not None and _kst_day(t.applied_at) == day and loose_title(t.title) == title]
+    ).with_for_update()) if t.applied_at is not None and _kst_day(t.applied_at) == day and loose_title(t.title) == title
+            and not _linked_elsewhere(t, _history_number(raw))]
     if len(rows) > 1:
         option = loose_title(raw.get("option"))
         rows = [t for t in rows if option and loose_title(t.options) == option]
@@ -594,6 +616,7 @@ def _fuzzy_matches(session: Session, owner_id: int | None, rows: list[dict], use
     cards = [t for t in session.scalars(select(models.Trial).where(
         models.Trial.owner_id == owner_id, models.Trial.source == models.TRIAL_SOURCE_MUSINSA,
         ~models.Trial.source_key.startswith(dedupe.HISTORY_PREFIX),
+        models.Trial.history_id == "",  # 이미 다른 응모 내역 줄과 이어진 카드는 닮음 후보가 아니다
     ).with_for_update()) if t.id not in used]
     scores: dict[int, list[tuple[float, models.Trial]]] = {}
     for index, raw in enumerate(rows):
@@ -639,6 +662,7 @@ def _candidate_matches(session: Session, owner_id: int | None, rows: list[dict],
         models.Trial.owner_id == owner_id, models.Trial.source == models.TRIAL_SOURCE_MUSINSA,
         models.Trial.status.in_(CANDIDATE_STATUSES),
         ~models.Trial.source_key.startswith(dedupe.HISTORY_PREFIX),
+        models.Trial.history_id == "",  # 이미 다른 응모 내역 줄과 이어진 카드는 닮음 후보가 아니다
     ).with_for_update()) if t.id not in used]
     if not cards:
         return {}
@@ -710,9 +734,15 @@ def ingest(session: Session, check: models.TrialCheck, items: list[Any]) -> dict
             summary["imported"] += 1
         used.add(trial.id)
         matched.append((raw, trial))
+    linked = {t.history_id for _, t in matched if t.history_id}
     for raw, trial in matched:
         result = raw["result"]
         summary[result] += 1
+        # 맞춘 카드에 신청 번호를 남겨 다음 확인부터 번호로 바로 맞춘다(인계 기록 18). 이미 다른 번호가 있으면 그대로
+        number = _history_number(raw)
+        if number and not trial.history_id and number not in linked:
+            trial.history_id = number
+            linked.add(number)
         # 응모 내역 카드의 발표일로 빈 발표일만 채운다(이미 있으면 그대로)
         if trial.announce_at is None:
             announce = parse_announce(raw.get("announce_at"))

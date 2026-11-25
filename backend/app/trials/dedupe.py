@@ -36,7 +36,8 @@ from app import models
 from app.trials.schemas import KST, _utc
 
 HISTORY_PREFIX = "history-"
-MOVE_IF_EMPTY = ("applied_at", "announce_at", "received_at", "result_checked_at", "result_note", "post_id", "options")
+MOVE_IF_EMPTY = ("applied_at", "announce_at", "received_at", "result_checked_at", "result_note", "post_id", "options",
+                 "history_id")  # 신청 번호를 앱 카드로 옮겨 다음 결과 확인이 번호로 맞춘다(인계 기록 18)
 MIN_SCORE = 0.6  # 응모 내역 제목의 두 글자 묶음 중 앱 카드 제목에 들어 있는 비율
 MARGIN = 0.2  # 1등이 2등보다 이만큼은 앞서야 한다
 # 앱 카드가 왼쪽 상태면 응모 내역의 오른쪽 상태로 바꿔도 된다(무신사가 정답). '신청 진행 중'은 연결기가 끊겨 결과를
