@@ -353,3 +353,34 @@ def test_other_reasons_still_reject_whole_request(client):
     expire(body["ids"][1])
     response = client.post("/api/trials/executions", json={**body, "ids": [fresh, body["ids"][1]], "request_id": uuid4().hex})
     assert response.status_code == 422
+
+
+def test_web_apply_off_rejects_new_jobs_but_old_jobs_can_close(client, monkeypatch):
+    """무신사 체험단 신청이 앱 전용이 돼(2026-11-25) TRIAL_WEB_APPLY가 꺼져 있으면 새 신청·이어서 신청을 거절하고,
+    끄기 전에 만든 대기 묶음은 연결기에 주지 않고 닫는다. 확인 필요 작업 닫기([작업 종료])는 계속 된다."""
+    settings = get_settings()
+    body = ready(client, count=3)
+    # 켜져 있을 때 만든 작업: 첫 상품 결과가 불명확해 확인 필요
+    assert client.post("/api/trials/executions", json={**body, "ids": body["ids"][:2]}).status_code == 201
+    job, owner = claim(client)
+    first = agent(client, job, "next", owner).json()["item"]
+    agent(client, job, "report", {**owner, "trial_id": first["trial_id"], "status": "unknown", "detail": "응답 유실"})
+    monkeypatch.setattr(settings, "trial_web_apply", False)
+    status = client.get("/api/trials/executions").json()
+    assert status["web_apply"] is False and status["execution"]["status"] == "needs_review"
+    refused = client.post("/api/trials/executions", json={**body, "ids": body["ids"][2:], "request_id": uuid4().hex})
+    assert refused.status_code == 409 and "무신사 앱" in refused.json()["detail"]
+    resumed = client.post(f"/api/trials/executions/{job}/resume", json={"request_id": uuid4().hex, "pilot_confirmed": True})
+    assert resumed.status_code == 409 and "앱에서 신청함" in resumed.json()["detail"]
+    closed = client.post(f"/api/trials/executions/{job}/cancel")
+    assert closed.status_code == 200 and closed.json()["status"] == "cancelled"
+    # 끄기 전에 만든 대기 묶음은 실행하지 않고 닫는다(상품은 그대로)
+    monkeypatch.setattr(settings, "trial_web_apply", True)
+    queued = {**body, "ids": body["ids"][2:], "request_id": uuid4().hex}
+    assert client.post("/api/trials/executions", json=queued).status_code == 201
+    monkeypatch.setattr(settings, "trial_web_apply", False)
+    assert client.post("/api/trials/agent/claim", headers=AUTH).json()["execution"] is None
+    job = client.get("/api/trials/executions").json()["execution"]
+    assert job["id"] == queued["request_id"] and job["status"] == "preflight_failed" and "무신사 앱" in job["message"]
+    with SessionLocal() as session:
+        assert session.get(models.Trial, body["ids"][2]).status == "new"

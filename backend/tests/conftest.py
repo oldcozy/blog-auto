@@ -11,6 +11,7 @@ os.environ["APP_PASSWORD"] = ""
 # 컨테이너 안에서 돌려도 실제 알림 메일·슬랙을 보내지 않는다
 for _key in ("NOTIFY_EMAIL_USER", "NOTIFY_EMAIL_APP_PASSWORD", "SLACK_BOT_TOKEN"):
     os.environ[_key] = ""
+os.environ.setdefault("TRIAL_WEB_APPLY", "true")  # 예전 웹 신청 테스트는 켜고 돈다. 꺼짐은 각 테스트가 monkeypatch로
 
 import pytest  # noqa: E402
 

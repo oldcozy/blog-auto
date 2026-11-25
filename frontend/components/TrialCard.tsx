@@ -161,6 +161,29 @@ function LinkedPost({ trial, busy, onUnlink }: { trial: Trial; busy: boolean; on
   );
 }
 
+/** [무신사에서 열기] 주소: 체험단 상세(https://www.musinsa.com/preuser/events/<번호>). 무신사 체험단은 번호로 다시 만들고,
+ *  그 밖에는 저장된 주소가 상세 모양일 때만. 아니면 null(버튼을 숨긴다). */
+const EVENT_URL = /^https:\/\/www\.musinsa\.com\/preuser\/events\/\d{1,18}(?:[?#].*)?$/;
+export function musinsaEventUrl(trial: Pick<Trial, "source" | "source_key" | "url">): string | null {
+  if (trial.source === "musinsa" && /^\d{1,18}$/.test(trial.source_key)) return `https://www.musinsa.com/preuser/events/${trial.source_key}`;
+  return EVENT_URL.test(trial.url ?? "") ? trial.url : null;
+}
+
+/** 손가락으로 누르는 기기(휴대폰·태블릿)인지. 무신사 체험단 신청은 앱에서만 돼서 PC에서는 안내만 바꾼다.
+ *  사용자 에이전트는 보지 않는다(흉내·우회 없음). 서버 렌더 첫 화면은 휴대폰으로 둔다. */
+function useTouchDevice() {
+  const [touch, setTouch] = useState(true);
+  useEffect(() => {
+    if (typeof window.matchMedia !== "function") return;
+    const query = window.matchMedia("(pointer: coarse)");
+    const update = () => setTouch(query.matches);
+    update();
+    query.addEventListener?.("change", update);
+    return () => query.removeEventListener?.("change", update);
+  }, []);
+  return touch;
+}
+
 /** 신청 전 후보 상태(AI 후보 탭). */
 export const CANDIDATE_STATUSES: TrialStatus[] = ["new", "planned"];
 /** 선정결과 탭 상태: 결과 배지를 상품명 오른쪽에 둔다. */
@@ -185,6 +208,8 @@ type Props = {
   onError: (message: string) => void;
   /** 옵션 저장 요청을 알린다(신청 전에 저장이 끝나기를 기다리려고). */
   trackSave: (pending: Promise<unknown>) => void;
+  /** 웹 실제 신청이 켜져 있음(TRIAL_WEB_APPLY). 꺼져 있으면 옵션은 앱에서 고를 때 참고하는 메모라 '옵션을 적어야 신청' 경고를 숨긴다. */
+  webApply?: boolean;
   /** 옵션 고르는 기준이 있음: 옵션이 비어도 AI가 기준으로 정해 신청할 수 있다. */
   hasCriteria?: boolean;
 };
@@ -193,7 +218,7 @@ type Props = {
  * 체험단 한 줄: 체크, 사진, 이름, 브랜드, 마감 D-day, AI가 고른 이유, 고를 옵션(고칠 수 있음), 메뉴(⋯), 상태별 결과 버튼.
  * 옵션은 칸을 벗어날 때 저장한다. 옵션이 비면 신청할 수 없다.
  */
-export function TrialCard({ trial, selectable, closed = false, lockedReason = "", queued = false, checked, onToggle, onChange, onRemove, onSkipped, onError, trackSave, hasCriteria = false }: Props) {
+export function TrialCard({ trial, selectable, closed = false, lockedReason = "", queued = false, checked, onToggle, onChange, onRemove, onSkipped, onError, trackSave, hasCriteria = false, webApply = false }: Props) {
   const [titleOpen, setTitleOpen] = useState(false);
   const [options, setOptions] = useState(trial.options);
   const [savedAt, setSavedAt] = useState(0);
@@ -297,7 +322,9 @@ export function TrialCard({ trial, selectable, closed = false, lockedReason = ""
   const candidate = CANDIDATE_STATUSES.includes(status);
   const optionsEditable = ["new", "planned", "failed", "skipped"].includes(status);
   const emptyOption = (candidate || status === "failed") && !options.trim();
-  const missingOption = emptyOption && !hasCriteria;
+  const missingOption = webApply && emptyOption && !hasCriteria;
+  const eventUrl = musinsaEventUrl(trial);
+  const touch = useTouchDevice();
   const itemClass = [styles.item, !selectable && styles.noCheck, !showImage && styles.noImage, checked && styles.checked]
     .filter(Boolean)
     .join(" ");
@@ -482,7 +509,13 @@ export function TrialCard({ trial, selectable, closed = false, lockedReason = ""
               type="text"
               value={options}
               maxLength={300}
-              placeholder={hasCriteria ? "비우면 옵션 고르는 기준으로 AI가 골라요" : "예: 사이즈 M, 없으면 L / 색상 블랙"}
+              placeholder={
+                !webApply
+                  ? "앱에서 고를 옵션 메모. 예: 사이즈 M, 없으면 L"
+                  : hasCriteria
+                    ? "비우면 옵션 고르는 기준으로 AI가 골라요"
+                    : "예: 사이즈 M, 없으면 L / 색상 블랙"
+              }
               onChange={(e) => {
                 setOptions(e.target.value);
                 setSavedAt(0);
@@ -496,7 +529,7 @@ export function TrialCard({ trial, selectable, closed = false, lockedReason = ""
         ) : (
           trial.options && <p className={styles.optionHint}>고른 옵션: {trial.options}</p>
         )}
-        {emptyOption && hasCriteria && <p className={styles.optionHint}>옵션: 기준으로 AI가 판단</p>}
+        {webApply && emptyOption && hasCriteria && <p className={styles.optionHint}>옵션: 기준으로 AI가 판단</p>}
         {missingOption && (
           <p className={`${styles.reason} ${styles.reasonCheck}`}>⚠ 고를 옵션을 적어야 신청할 수 있어요. 원래 페이지에서 옵션을 확인하거나, 체험단 설정에 옵션 고르는 기준을 적어 주세요.</p>
         )}
@@ -543,16 +576,25 @@ export function TrialCard({ trial, selectable, closed = false, lockedReason = ""
           </div>
         )}
         {/* 2026-11-25 무신사 신청이 앱 전용이 돼(인계 기록 17-6) 휴대폰에서 직접 신청하고 표시한다.
-            신청한 날 눌러야 응모 내역의 신청일과 맞아 결과 확인이 이 카드에 붙는다 */}
+            누르면 신청일이 오늘이 된다. 깜빡해도 결과 확인이 응모 내역 줄을 제목 닮음으로 이 후보에 맞춘다.
+            휴대폰에서 앱으로 넘기는 것은 무신사 페이지가 한다: 상세의 [체험단 신청]이 무신사 앱을 연다(앱 주소 흉내·우회는 하지 않음).
+            새 탭으로 여는 것은 그 뒤 써봄 화면(쪽·스크롤)이 남아 돌아와 [앱에서 신청함]을 바로 누르게 하려는 것이고,
+            앱 전환은 무신사 페이지에서 사용자가 누를 때 일어나 새 탭이어도 막히지 않는다 */}
         {(candidate || status === "failed") && (
           <div className={styles.rowActions}>
-            <a href={trial.url} target="_blank" rel="noreferrer" className="btn small">
-              무신사에서 열기
-            </a>
+            {eventUrl && (
+              <a href={eventUrl} target="_blank" rel="noreferrer" className="btn small">
+                무신사에서 열기
+              </a>
+            )}
             <button type="button" className="btn small primary" disabled={busy} onClick={() => setStatus("applied")}>
               앱에서 신청함
             </button>
-            <span className={styles.actionHint}>신청한 날 눌러 주세요. 당첨·미당첨은 결과 확인이 채워요.</span>
+            <span className={styles.actionHint}>
+              {touch
+                ? "앱에서 신청하고 눌러 주세요. 깜빡해도 결과 확인이 맞춰요."
+                : "신청은 휴대폰 무신사 앱에서만 돼요. 휴대폰에서 써봄을 열어 눌러 주세요."}
+            </span>
           </div>
         )}
         {status === "applied" && (

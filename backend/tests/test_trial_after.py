@@ -947,3 +947,44 @@ def test_app_applied_card_gets_today_and_check_matches_it(client):
     out = client.post(f"/api/trials/agent/checks/{check_id}/result", headers=AUTH, json=body).json()["check"]
     assert "가져옴" not in out["message"], out["message"]
     assert trial_row(failed).status == "applied" and trial_row(fresh).status == "not_selected"
+
+
+def test_check_adopts_candidate_left_unmarked(client):
+    """무신사 앱에서 신청하고 [앱에서 신청함]을 깜빡한 후보(new·planned·failed)는 결과 확인이 제목 닮음으로 찾아
+    새 history- 카드를 만들지 않고 그 후보를 신청함(신청일·결과는 응모 내역 값)으로 바꾼다(2026-11-25 A안).
+    애매하거나(닮은 후보 둘), 응모 내역 신청일 뒤에 만든 후보(다시 열린 회차), 신청일 전에 마감된 후보에는 붙이지 않는다."""
+    made = datetime(2026, 11, 15, 3, tzinfo=timezone.utc)
+    shirring = add_trial(50701, status="new", title="디카페인에그 셔링 하프 터틀넥 롱슬리브 블랙", created_at=made)
+    velvet = add_trial(50702, status="failed", title="아크무어 글램 벨벳 7부 티셔츠 그레이", created_at=made,
+                       applied_at=datetime(2026, 11, 2, 3, tzinfo=timezone.utc))
+    # 애매: 색만 다른 후보 둘
+    add_trial(50703, status="new", title="엘엑스티 기모선택 투톤 배색 하이넥 크롭 후드 집업 브라운", created_at=made)
+    add_trial(50704, status="new", title="엘엑스티 기모선택 투톤 배색 하이넥 크롭 후드 집업 그레이", created_at=made)
+    # 응모 내역 신청일(11-20) 뒤에 만든 후보: 같은 상품이 다시 열린 회차
+    reopened = add_trial(50705, status="new", title="엔비에이 어센틱 배색 후드 다운", created_at=datetime(2026, 11, 22, 3, tzinfo=timezone.utc))
+    # 신청일 전에 마감된 후보
+    closed = add_trial(50706, status="planned", title="기호 레이븐 윈터 폴더블 버클 부츠 브라운", created_at=made,
+                       apply_end=datetime(2026, 11, 18, 14, 59, tzinfo=timezone.utc))
+    online(client)
+    check_id = client.post("/api/trials/checks", json={"mode": "full"}).json()["id"]
+    _, owner, _ = claim_check(client)
+    items = [
+        {"history_id": "219000001", "title": "셔링 하프 터틀넥 롱슬리브 블랙", "applied_date": "2026-11-20", "result": "pending"},
+        {"history_id": "219000002", "title": "글램 벨벳 7부 티셔츠 [Grey]", "applied_date": "2026-11-19", "result": "not_selected"},
+        {"history_id": "219000003", "title": "(기모선택) 투톤 배색 하이넥 크롭 후드 집업", "applied_date": "2026-11-20", "result": "not_selected"},
+        {"history_id": "219000004", "title": "어센틱 배색 후드 다운", "applied_date": "2026-11-20", "result": "not_selected"},
+        {"history_id": "219000005", "title": "레이븐 윈터 폴더블 버클 부츠 브라운", "applied_date": "2026-11-20", "result": "not_selected"},
+    ]
+    body = {**owner, "items": items, "tab_counts": {"전체": 5, "신청": 1, "당첨": 0, "종료": 4}}
+    response = client.post(f"/api/trials/agent/checks/{check_id}/result", headers=AUTH, json=body)
+    assert response.status_code == 200, response.text
+    message = response.json()["check"]["message"]
+    assert "후보 2개를 신청함으로 맞춤" in message and "앱에 없던 3개 가져옴" in message, message
+    first, second = trial_row(shirring), trial_row(velvet)
+    assert first.status == "applied" and checks._kst_day(first.applied_at).isoformat() == "2026-11-20"
+    assert second.status == "not_selected" and checks._kst_day(second.applied_at).isoformat() == "2026-11-19"
+    assert "무신사 앱에서 신청" in first.note
+    assert trial_row(reopened).status == "new" and trial_row(closed).status == "planned"
+    with SessionLocal() as session:
+        keys = {t.source_key for t in session.scalars(select(models.Trial).where(models.Trial.source_key.like("history-219%")))}
+    assert keys == {"history-219000003", "history-219000004", "history-219000005"}

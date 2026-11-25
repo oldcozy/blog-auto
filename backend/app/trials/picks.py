@@ -33,7 +33,7 @@ from app.auth import current_user
 from app.db import get_session
 from app.trials import daily
 from app.trials import settings as trial_settings
-from app.trials.executions import NO_PROFILE, authenticate_agent, enabled, now, online, owner_profile
+from app.trials.executions import NO_PROFILE, authenticate_agent, enabled, now, online, owner_profile, web_apply
 from app.trials.schemas import KST, _utc, loose_title, parse_announce
 
 logger = logging.getLogger("app")
@@ -53,6 +53,8 @@ EXCLUDED_STATUSES = (
     models.TRIAL_RECEIVED, models.TRIAL_POSTED, models.TRIAL_SKIPPED,
 )
 ACTIVE = ("queued", "running")
+# 무신사 체험단 신청이 앱 전용(2026-11-25, 인계 기록 17-6): 웹 신청이 꺼져 있으면 자동 고르기 메일 끝에 붙이는 안내
+APP_APPLY_HINT = "마음에 드는 후보는 무신사 앱에서 신청하고, 써봄 후보 카드의 [앱에서 신청함]을 눌러 주세요."
 APPLY_RUNNING = ("queued", "starting", "running")  # 새로 고르기를 막는 내 신청 작업 상태
 MAX_PROMPT_CHARS = 2000
 MAX_COUNT = 150  # 한 번에 고를 후보 수 상한(2026-11-16 사용자 결정)
@@ -155,6 +157,8 @@ def notify_daily(session: Session, pick: models.TrialPick) -> None:
             first = headline(pick.result, "")[0]
         subject = "체험단 자동 고르기 · " + (first or "끝났어요")
         text = "하루 한 번 자동 고르기가 끝났어요.\n" + (pick.message or "")
+        if not web_apply():
+            text += "\n\n" + APP_APPLY_HINT
     else:
         subject = "체험단 자동 고르기 실패"
         text = "하루 한 번 자동 고르기가 실패했어요.\n" + (pick.message or "")

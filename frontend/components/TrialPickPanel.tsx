@@ -41,7 +41,7 @@ type Props = {
 
 /**
  * AI가 고르기(1단계): 취향 문구를 Aside에게 넘겨 무신사 체험단 목록에서 후보만 골라 오게 한다. 신청은 하지 않는다.
- * 고른 후보를 확인·제외한 뒤 체크하고 하단 막대의 [신청하기](2단계)로 신청한다.
+ * 고른 후보를 확인·제외한 뒤 무신사 앱에서 신청하고 카드의 [앱에서 신청함]을 누른다(웹 신청이 켜져 있으면 체크 → 하단 막대 [신청하기]).
  */
 export function TrialPickPanel({ onPicked, onRunner, noProfile, applyBusy = false }: Props) {
   const [state, setState] = useState<TrialPickState | null>(null);
