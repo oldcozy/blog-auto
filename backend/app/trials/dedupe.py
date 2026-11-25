@@ -11,6 +11,7 @@
   모두 있어야 한다. 그날 다른 카드보다 MARGIN 이상 앞서고 서로가 서로의 1등이어야 쌍이 된다(아니면 '애매').
   옵션은 보지 않는다(앱 카드 옵션은 '사이즈 M, 없으면 L' 같은 고르는 기준이라서).
 - 자동으로 못 찾은 쌍은 사람이 확인한 뒤 `--pair <history 카드 번호>:<앱 카드 번호>`로 넣는다(제목은 안 보고 날짜만 확인).
+  `--manual-only`를 붙이면 자동 쌍을 끄고 `--pair`만 합친다(자동 쌍이 틀린 짝을 같이 잡을 때, 인계 기록 17-6).
 - 상태: 같으면 그대로. 앱 카드가 '신청함'이고 응모 내역이 결과(선정·미선정)를 갖고 있으면 응모 내역 상태로 바꾼다
   (무신사가 정답). 그 밖에 다르면 '상태 충돌'로 건너뛴다. 글 연결이 둘 다 다른 글이면 건너뛴다.
 - 합치기: 앱 카드를 남기고 history 카드의 쓸모 있는 값(발표일·받은 날·결과 확인 시각·결과 문구·글 연결·옵션,
@@ -112,8 +113,9 @@ def _check(app: models.Trial, hist: models.Trial) -> str | None:
     return None
 
 
-def plan(session: Session, owner_id: int, manual: list[tuple[int, int]] | None = None) -> Plan:
-    """합칠 쌍과 건너뛴 이유. 아무것도 바꾸지 않는다. manual은 사람이 확인한 (history 카드, 앱 카드) 번호."""
+def plan(session: Session, owner_id: int, manual: list[tuple[int, int]] | None = None, auto: bool = True) -> Plan:
+    """합칠 쌍과 건너뛴 이유. 아무것도 바꾸지 않는다. manual은 사람이 확인한 (history 카드, 앱 카드) 번호.
+    auto=False(`--manual-only`)면 제목 닮음 자동 쌍은 찾지 않고 manual만 본다(11-25 seul: 자동 쌍 #161↔#690이 다른 코트였음)."""
     rows = list(session.scalars(select(models.Trial).where(
         models.Trial.owner_id == owner_id, models.Trial.source == models.TRIAL_SOURCE_MUSINSA,
     ).order_by(models.Trial.id)))
@@ -142,6 +144,8 @@ def plan(session: Session, owner_id: int, manual: list[tuple[int, int]] | None =
             used_hist.add(hist_id)
             used_app.add(app_id)
 
+    if not auto:
+        return result
     free_apps = [a for a in apps if a.id not in used_app]
     scores: dict[int, list[tuple[float, models.Trial]]] = {}
     for hist in history:
@@ -238,6 +242,8 @@ def main(argv=None) -> int:
     parser.add_argument("--backup-dir", help="되돌리기용 기록을 둘 폴더(기본 <UPLOAD_DIR>/_backups)")
     parser.add_argument("--pair", action="append", default=[], metavar="HIST:APP",
                         help="사람이 확인한 쌍(history 카드 번호:앱 카드 번호). 여러 번 쓸 수 있다")
+    parser.add_argument("--manual-only", action="store_true",
+                        help="자동 쌍(제목 닮음)은 찾지 않고 --pair로 넣은 쌍만 합친다")
     args = parser.parse_args(argv)
     try:
         manual = [tuple(int(x) for x in p.split(":")) for p in args.pair]
@@ -245,6 +251,9 @@ def main(argv=None) -> int:
             raise ValueError
     except ValueError:
         print("오류: --pair는 'history 카드 번호:앱 카드 번호' 형식이에요(예: 438:101)", file=sys.stderr)
+        return 1
+    if args.manual_only and not manual:
+        print("오류: --manual-only에는 --pair가 하나 이상 필요해요", file=sys.stderr)
         return 1
     if args.apply and args.expect is None:
         print("오류: --apply에는 --expect N(먼저 --dry-run으로 본 쌍 수)이 필요해요", file=sys.stderr)
@@ -258,7 +267,7 @@ def main(argv=None) -> int:
         if user is None:
             print(f"오류: 그 아이디의 계정이 없어요: {args.username}", file=sys.stderr)
             return 1
-        found = plan(session, user.id, manual)
+        found = plan(session, user.id, manual, auto=not args.manual_only)
         for app, hist in found.pairs:
             print("쌍: " + describe(app, hist))
         for line in found.skipped:

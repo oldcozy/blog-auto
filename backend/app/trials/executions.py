@@ -34,6 +34,9 @@ MAX_EXECUTION_ITEMS = 100
 SUPPORTED_URL = re.compile(r"https://www\.musinsa\.com/preuser/events/[0-9]{1,18}$")
 IN_AGENT = ("starting", "running")  # 연결기가 맡아 실행 중인 상태(동시에 하나만)
 NO_PROFILE = "Aside 프로필이 연결되지 않았어요. 관리자에게 요청하세요"
+# 무신사 체험단 신청이 앱 전용이 돼(2026-11-25, 인계 기록 17-6) 웹 실제 신청은 설정 TRIAL_WEB_APPLY로 꺼 둔다
+APP_ONLY_MESSAGE = ("무신사 체험단 신청은 무신사 앱에서만 돼요. 후보의 [무신사에서 열기]로 신청하고 "
+                    "[앱에서 신청함]을 눌러 주세요")
 # 무신사 로그인이 풀린 동안(service_logins, docs/tasks/login-state.md) 신청 시작을 막는 안내
 LOGIN_LOST_MESSAGE = ("무신사 로그인이 풀렸어요. Aside에서 이 계정 프로필로 무신사에 다시 로그인한 뒤 "
                       "체험단 화면의 [다시 로그인했어요]를 눌러 주세요")
@@ -58,6 +61,10 @@ def commit(session):
 
 def enabled():
     return len(get_settings().trial_agent_token.encode()) >= 32
+
+
+def web_apply():
+    return get_settings().trial_web_apply
 
 
 def authenticate_agent(authorization: str = Header(default="")):
@@ -304,7 +311,8 @@ def status(session: Session = Depends(get_session), user: models.User = Depends(
     expire_unstarted(session)
     job = session.scalars(select(models.TrialExecution).where(models.TrialExecution.owner_id == user.id)
                           .order_by(models.TrialExecution.created_at.desc())).first()
-    return {"enabled": enabled(), "connected": online(session), "execution": output(job) if job else None,
+    return {"enabled": enabled(), "web_apply": web_apply(), "connected": online(session),
+            "execution": output(job) if job else None,
             "max_items": MAX_EXECUTION_ITEMS, "has_aside_profile": bool(user.aside_profile),
             "queue_ahead": queue_ahead(session, job)}
 
@@ -316,6 +324,8 @@ def start(data: StartInput, session: Session = Depends(get_session), user: model
         if not same_start(session, existing, data, user):
             raise HTTPException(409, "같은 요청 번호로 다른 상품을 신청할 수 없어요")
         return output(existing)
+    if not web_apply():
+        raise HTTPException(409, APP_ONLY_MESSAGE)
     if not data.pilot_confirmed:
         raise HTTPException(422, "실제 신청 대상과 옵션을 확인하고 동의해 주세요")
     setting, criteria = check_can_start(session, user)
@@ -359,6 +369,8 @@ def resume(job_id: str, data: ResumeInput, session: Session = Depends(get_sessio
         if existing.owner_id != user.id or existing.id == job_id:
             raise HTTPException(409, "같은 요청 번호로 다른 작업을 만들 수 없어요")
         return output(existing)
+    if not web_apply():
+        raise HTTPException(409, APP_ONLY_MESSAGE)
     if not data.pilot_confirmed:
         raise HTTPException(422, "실제 신청 대상과 옵션을 확인하고 동의해 주세요")
     expire_unstarted(session)
@@ -462,6 +474,12 @@ def claim(session: Session = Depends(get_session)):
         ).order_by(models.TrialExecution.created_at, models.TrialExecution.id)).first()
         if job is None:
             return {"execution": None}
+        if not web_apply():
+            # 웹 신청을 끄기 전에 만든 대기 묶음은 실행하지 않고 닫는다(상품은 대기 유지)
+            close(job, "preflight_failed", "시작 전 점검 실패(상품은 대기 유지): " + APP_ONLY_MESSAGE)
+            commit(session)
+            logger.info("trial execution closed: web apply off", extra={"job_id": job.id, "stage": "claim"})
+            continue
         profile = owner_profile(session, job.owner_id)
         if profile:
             break

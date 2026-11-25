@@ -30,6 +30,9 @@ class Settings(BaseSettings):
     # 로컬 Orca 연결 전용. 브라우저에는 보내지 않고 비어 있으면 실제 신청 연결을 끈다.
     trial_agent_token: str = Field(default="", repr=False)
     trial_agent_start_timeout_seconds: int = Field(default=120, ge=30, le=600)
+    # 웹에서 Aside로 체험단 실제 신청. 2026-11-25 무신사 신청이 앱 전용이 돼 기본은 꺼짐(인계 기록 17-6).
+    # 무신사가 웹 신청을 되돌리면 true로 다시 켠다(코드는 그대로 둠)
+    trial_web_apply: bool = False
     # 알림(docs/INFRA.md 0-4, app/notify.py). Gmail SMTP + 앱 비밀번호가 기본. 비밀값은 로그·화면에 내지 않는다
     notify_email_user: str = ""  # 보내는 Gmail 주소
     notify_email_app_password: str = Field(default="", repr=False)

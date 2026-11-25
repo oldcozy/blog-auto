@@ -979,7 +979,14 @@ export type TrialExecution = {
 export type TrialRetryable = { trial_id: number; title: string; status: "unknown" | "blocked" | "failed"; detail: string };
 /** 남은 상품을 이어서 신청할 수 있는 작업 상태. */
 export const RESUMABLE_STATUSES: TrialExecution["status"][] = ["needs_review", "cancelled", "completed", "preflight_failed"];
-export type TrialAgentStatus = { enabled: boolean; connected: boolean; execution: TrialExecution | null; max_items: number };
+export type TrialAgentStatus = {
+  enabled: boolean;
+  /** 웹에서 Aside로 실제 신청(서버 설정 TRIAL_WEB_APPLY). 2026-11-25 무신사 신청이 앱 전용이 돼 기본 false. 예전 서버는 없음 */
+  web_apply?: boolean;
+  connected: boolean;
+  execution: TrialExecution | null;
+  max_items: number;
+};
 
 /* ───────── 계정 ───────── */
 

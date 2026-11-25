@@ -142,6 +142,9 @@ export default function TrialsPage() {
   const [selected, setSelected] = useState<Set<number>>(new Set());
   // 내 신청 작업(맨 위 상태 줄의 폴링을 같이 쓴다). 끝나지 않았으면 신청·체크를 막고, 연결기에 넘어갔으면 새로 고르기도 막는다
   const [execution, setExecution] = useState<TrialExecution | null>(null);
+  // 웹 실제 신청(서버 TRIAL_WEB_APPLY). 2026-11-25 무신사 신청이 앱 전용이 돼 기본 꺼짐: 체크 칸·[N개 신청하기]를 숨기고
+  // 후보 카드의 [무신사에서 열기]·[앱에서 신청함]으로 신청한다(인계 기록 17-6). 상태 줄이 읽기 전에는 꺼짐으로 둔다
+  const [webApply, setWebApply] = useState(false);
   const [stripKey, setStripKey] = useState(0);
   // 신청 마감 판단 기준 시각. 화면을 켜 둔 사이 마감이 지나면 체크 칸과 선택을 다시 계산한다
   const [now, setNow] = useState(() => Date.now());
@@ -220,18 +223,18 @@ export default function TrialsPage() {
   const queuedIds = new Set(
     applyBusy ? (execution?.items ?? []).filter((i) => ["pending", "running"].includes(i.status)).map((i) => i.trial_id) : [],
   );
-  const canPick = (t: Trial) => !applyBusy && canSelectTrial(t, now);
+  const canPick = (t: Trial) => webApply && !applyBusy && canSelectTrial(t, now);
 
   // 목록이 바뀌거나 마감이 지나거나 신청이 시작되면 더는 고를 수 없는 항목의 체크를 푼다
   useEffect(() => {
     if (!trials) return;
     setSelected((current) => {
-      if (applyBusy) return current.size ? new Set() : current;
+      if (applyBusy || !webApply) return current.size ? new Set() : current;
       const allowed = new Set(trials.filter((t) => canSelectTrial(t, now)).map((t) => t.id));
       const next = new Set([...current].filter((id) => allowed.has(id)));
       return next.size === current.size ? current : next;
     });
-  }, [trials, now, applyBusy]);
+  }, [trials, now, applyBusy, webApply]);
 
   const onPickRunner = useCallback((r: TrialRunner) => setRunners((cur) => sameRunner(cur.pick, r) ? cur : { ...cur, pick: r }), []);
   const onAgentRunner = useCallback((r: TrialRunner) => setRunners((cur) => sameRunner(cur.agent, r) ? cur : { ...cur, agent: r }), []);
@@ -406,7 +409,9 @@ export default function TrialsPage() {
           </div>
         </div>
         <p className="page-lead">
-          AI가 무신사 체험단 후보를 고르면, 확인하고 옵션을 고친 뒤 체크한 것만 신청을 맡겨요.
+          {webApply
+            ? "AI가 무신사 체험단 후보를 고르면, 확인하고 옵션을 고친 뒤 체크한 것만 신청을 맡겨요."
+            : "AI가 무신사 체험단 후보를 고르면, 마음에 드는 것을 무신사 앱에서 신청하고 [앱에서 신청함]을 눌러요."}
         </p>
         {!unsupported && <TrialRunnerStatus runner={runner} />}
       </div>
@@ -422,6 +427,7 @@ export default function TrialsPage() {
             blocked={Boolean(noProfile)}
             onRunner={onAgentRunner}
             onExecution={onExecution}
+            onWebApply={setWebApply}
             refreshKey={stripKey}
           />
           <TrialDailyPanel
@@ -636,7 +642,7 @@ export default function TrialsPage() {
                 <TrialCard
                   key={trial.id}
                   trial={trial}
-                  selectable={!noProfile && TRIAL_APPLICABLE.includes(trial.status)}
+                  selectable={webApply && !noProfile && TRIAL_APPLICABLE.includes(trial.status)}
                   closed={isApplyClosed(trial, now)}
                   queued={queuedIds.has(trial.id)}
                   lockedReason={applyBusy ? "신청이 진행 중이라 끝나면 고를 수 있어요" : ""}
@@ -648,6 +654,7 @@ export default function TrialsPage() {
                   onError={setError}
                   trackSave={trackSave}
                   hasCriteria={criteria}
+                  webApply={webApply}
                 />
               ))}
             </ul>
@@ -656,7 +663,7 @@ export default function TrialsPage() {
           <TrialPager page={page} pageCount={pageCount} total={ordered.length} label={`${tabName} 쪽 넘기기`} onPage={goPage} />
           </section>
 
-          {!noProfile && selected.size > 0 && (
+          {webApply && !noProfile && selected.size > 0 && (
             <TrialApplyDock
               ids={selectedIds}
               missingOptions={missingOptions}

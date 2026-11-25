@@ -47,6 +47,8 @@ type Props = {
   onRunner?: (runner: { enabled: boolean; connected: boolean }) => void;
   /** 내 신청 작업이 바뀔 때(진행 중이면 화면이 신청·고르기 버튼과 체크 칸을 끈다). 새 폴링 없이 이 줄의 폴링을 같이 쓴다. */
   onExecution?: (job: TrialExecution | null) => void;
+  /** 웹 실제 신청이 켜져 있는지(서버 TRIAL_WEB_APPLY). 꺼져 있으면 화면이 체크 칸·신청 막대를 숨긴다. */
+  onWebApply?: (on: boolean) => void;
   /** 바뀌면 곧바로 한 번 다시 읽는다(신청 작업을 막 만들었을 때). */
   refreshKey?: number;
 };
@@ -56,7 +58,7 @@ type Props = {
  * 로그인 풀림은 서버의 service_logins만 본다(docs/tasks/login-state.md, 예전의 메시지 짐작은 없앰). 홈 빨간 줄과 같은 문구.
  * 어느 탭을 보고 있어도 보인다. 각 카드의 자세한 상태·버튼은 그 탭의 카드에 있다.
  */
-export function TrialStatusStrip({ onGo, onChanged, settings, blocked = false, onRunner, onExecution, refreshKey = 0 }: Props) {
+export function TrialStatusStrip({ onGo, onChanged, settings, blocked = false, onRunner, onExecution, onWebApply, refreshKey = 0 }: Props) {
   const [agent, setAgent] = useState<TrialAgentStatus | null>(null);
   const [pick, setPick] = useState<TrialPickState | null>(null);
   const [check, setCheck] = useState<TrialCheckState | null>(null);
@@ -71,6 +73,8 @@ export function TrialStatusStrip({ onGo, onChanged, settings, blocked = false, o
   runnerRef.current = onRunner;
   const executionRef = useRef(onExecution);
   executionRef.current = onExecution;
+  const webApplyRef = useRef(onWebApply);
+  webApplyRef.current = onWebApply;
   const lastSig = useRef("");
 
   useEffect(() => {
@@ -87,6 +91,8 @@ export function TrialStatusStrip({ onGo, onChanged, settings, blocked = false, o
       if (a.status === "fulfilled") {
         setAgent(a.value);
         executionRef.current?.(a.value.execution ?? null);
+        // 예전 서버(칸 없음)는 웹 신청이 있던 때라 켜짐으로 본다
+        webApplyRef.current?.(a.value.web_apply ?? true);
         runnerRef.current?.({ enabled: a.value.enabled, connected: a.value.connected });
       } else {
         runnerRef.current?.({ enabled: true, connected: false });
@@ -132,7 +138,10 @@ export function TrialStatusStrip({ onGo, onChanged, settings, blocked = false, o
     running.push({ kind: "apply", text: `${EXEC_LABEL[job.status] ?? "신청 진행 중"} · ${doneCount}/${job.items.length}개` });
   }
   // 멈춘 신청(확인 필요·중단·완료·점검 실패)에 남은 상품이 있으면 여기서 이어서 신청한다(예전 '에이전트가 신청' 카드)
+  // 웹 신청이 꺼져 있으면(무신사 앱 전용) 이어서 신청은 보이지 않는다. 확인 필요 작업의 [작업 종료]·[중단]은 그대로
+  const webApply = agent?.web_apply ?? true;
   const resumable = Boolean(
+    webApply &&
     job &&
       RESUMABLE_STATUSES.includes(job.status) &&
       ((job.remaining ?? 0) > 0 || (job.retryable?.length ?? 0) > 0),
@@ -239,7 +248,11 @@ export function TrialStatusStrip({ onGo, onChanged, settings, blocked = false, o
           <span className={styles.stripText}>
             <strong>{LABELS.needs_review}</strong> · {doneCount}/{job.items.length}개 처리
             {job.message && <span className={styles.stripSub}>{job.message}</span>}
-            <span className={styles.stripSub}>결과를 확인하고 [작업 종료]나 이어서 신청을 해야 새로 신청할 수 있어요.</span>
+            <span className={styles.stripSub}>
+              {webApply
+                ? "결과를 확인하고 [작업 종료]나 이어서 신청을 해야 새로 신청할 수 있어요."
+                : "결과를 확인하고 [작업 종료]를 눌러 정리해 주세요. 신청은 무신사 앱에서 해요."}
+            </span>
           </span>
           <button type="button" className="btn small" disabled={busy} onClick={stopJob}>
             작업 종료

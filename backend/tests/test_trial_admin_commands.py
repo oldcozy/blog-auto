@@ -236,6 +236,29 @@ def test_dedupe_real_titles_status_follow_and_manual_pair(client, capsys, tmp_pa
     assert woman.status == "applied" and woman.applied_at is not None  # 신청 진행 중 → 신청함, 신청일도 채움
 
 
+def test_dedupe_manual_only_applies_only_pairs(client, capsys, tmp_path):
+    """--manual-only: 자동 쌍(제목 닮음)은 찾지 않고 --pair만 합친다(11-25 seul: 자동 쌍이 다른 코트를 같이 잡음)."""
+    add("7001", "not_selected", "[브랜드] 울 코트 블랙", "2026-11-16")
+    add("history-7101", "not_selected", "울 코트 블랙", "2026-11-16")  # 자동이면 쌍이 되는 것
+    manual_app = add("7002", "not_selected", "하이버넷 베르사유 브이넥 니트 그레이", "2026-11-16")
+    add("history-7102", "not_selected", "Versailles V-neck knit - GRAY", "2026-11-16")
+    with SessionLocal() as session:
+        hist = session.scalar(select(models.Trial.id).where(models.Trial.source_key == "history-7102"))
+    assert dedupe.main(["--username", ME, "--dry-run"]) == 0
+    assert "합칠 쌍 1개" in capsys.readouterr().out  # 자동 쌍만
+    # --pair 없이 --manual-only는 거절
+    assert dedupe.main(["--username", ME, "--dry-run", "--manual-only"]) == 1
+    capsys.readouterr()
+    assert dedupe.main(["--username", ME, "--dry-run", "--manual-only", "--pair", f"{hist}:{manual_app}"]) == 0
+    out = capsys.readouterr().out
+    assert "합칠 쌍 1개" in out and "history-7102" in out and "history-7101" not in out
+    assert dedupe.main(["--username", ME, "--apply", "--expect", "1", "--backup-dir", str(tmp_path), "--manual-only",
+                        "--pair", f"{hist}:{manual_app}"]) == 0
+    with SessionLocal() as session:
+        left = set(session.scalars(select(models.Trial.source_key).where(models.Trial.source_key.like("history-%"))))
+    assert left == {"history-7101"}
+
+
 def test_norm_title_and_score():
     assert dedupe.norm_title("TCM stripe knit hooded zip-up (navy/black)") == "tcm스트라이프니트후드집업네이비블랙"
     assert dedupe.norm_title("[+4.5cm] 멜로우 숏 어그부츠 카멜 GO126") == "멜로우숏어그부츠카멜"
