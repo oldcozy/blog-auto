@@ -542,6 +542,19 @@ export function TrialCard({ trial, selectable, closed = false, lockedReason = ""
             </button>
           </div>
         )}
+        {/* 2026-11-25 무신사 신청이 앱 전용이 돼(인계 기록 17-6) 휴대폰에서 직접 신청하고 표시한다.
+            신청한 날 눌러야 응모 내역의 신청일과 맞아 결과 확인이 이 카드에 붙는다 */}
+        {(candidate || status === "failed") && (
+          <div className={styles.rowActions}>
+            <a href={trial.url} target="_blank" rel="noreferrer" className="btn small">
+              무신사에서 열기
+            </a>
+            <button type="button" className="btn small primary" disabled={busy} onClick={() => setStatus("applied")}>
+              앱에서 신청함
+            </button>
+            <span className={styles.actionHint}>신청한 날 눌러 주세요. 당첨·미당첨은 결과 확인이 채워요.</span>
+          </div>
+        )}
         {status === "applied" && (
           <div className={styles.rowActions}>
             <button type="button" className="btn small primary" disabled={busy} onClick={() => setStatus("selected")}>

@@ -918,3 +918,32 @@ def test_fuzzy_matches_skips_ambiguous_and_other_days():
     with SessionLocal() as session:
         assert checks._fuzzy_matches(session, owner, rows, set()) == {}
         assert checks._fuzzy_matches(session, owner, rows[:1], {a}) != {}  # 하나가 이미 맞춰졌으면 남은 하나에 맞춘다
+
+
+def test_app_applied_card_gets_today_and_check_matches_it(client):
+    """무신사 신청이 앱 전용이 돼(2026-11-25) 후보 카드에서 [앱에서 신청함]을 누르면 신청일이 오늘이 되고(예전 실패 시도 날짜가
+    남아 있어도), 다음 결과 확인이 응모 내역의 그날 줄을 이 카드에 맞춘다(가져오기로 중복 카드를 만들지 않음, 인계 기록 17-6)."""
+    old = datetime(2026, 11, 1, 3, tzinfo=timezone.utc)
+    failed = add_trial(50601, status="failed", title="디카페인에그 셔링 하프 터틀넥 롱슬리브 블랙", applied_at=old)
+    fresh = add_trial(50602, status="new", title="아크무어 글램 벨벳 7부 티셔츠 그레이")
+    for trial_id in (failed, fresh):
+        body = client.patch(f"/api/trials/{trial_id}", json={"status": "applied"}).json()
+        assert body["status"] == "applied"
+        assert checks._kst_day(trial_row(trial_id).applied_at) == datetime.now(KST).date()
+    # 결과 표시 취소(미선정 → 신청함)는 신청일을 그대로 둔다
+    applied_at = trial_row(fresh).applied_at
+    client.patch(f"/api/trials/{fresh}", json={"status": "not_selected"})
+    client.patch(f"/api/trials/{fresh}", json={"status": "applied"})
+    assert trial_row(fresh).applied_at == applied_at
+    online(client)
+    check_id = client.post("/api/trials/checks").json()["id"]
+    _, owner, _ = claim_check(client)
+    today = datetime.now(KST).date().isoformat()
+    items = [
+        {"history_id": "218000001", "title": "셔링 하프 터틀넥 롱슬리브 블랙", "applied_date": today, "result": "pending"},
+        {"history_id": "218000002", "title": "글램 벨벳 7부 티셔츠 [Grey]", "applied_date": today, "result": "not_selected"},
+    ]
+    body = {**owner, "items": items, "tab_counts": {"전체": 2, "신청": 1, "당첨": 0, "종료": 1}}
+    out = client.post(f"/api/trials/agent/checks/{check_id}/result", headers=AUTH, json=body).json()["check"]
+    assert "가져옴" not in out["message"], out["message"]
+    assert trial_row(failed).status == "applied" and trial_row(fresh).status == "not_selected"

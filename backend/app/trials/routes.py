@@ -150,8 +150,12 @@ def update_trial(trial_id: int, changes: TrialUpdate, session: Session = Depends
     if changes.note is not None:
         trial.note = changes.note.strip()
     if changes.status is not None and changes.status != trial.status:
+        before = trial.status
         trial.status = changes.status
-        if changes.status == models.TRIAL_APPLIED and trial.applied_at is None:
+        # 후보·실패에서 [앱에서 신청함]으로 바꾸면 신청일은 오늘(예전 실패 시도의 날짜가 남아 있어도). 결과 확인이
+        # 응모 내역의 신청일로 카드를 맞추기 때문(인계 기록 17-6). 결과 표시 취소(선정→신청함)는 날짜를 그대로 둔다
+        fresh = before in (models.TRIAL_NEW, models.TRIAL_PLANNED, models.TRIAL_FAILED, models.TRIAL_SKIPPED)
+        if changes.status == models.TRIAL_APPLIED and (trial.applied_at is None or fresh):
             trial.applied_at = _now()
         # 받음으로 바꾸면 받은 날을 오늘로(이미 있으면 둔다). 이전 상태로 되돌려도 받은 날은 남긴다
         if changes.status == models.TRIAL_RECEIVED and trial.received_at is None:
