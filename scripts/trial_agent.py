@@ -844,9 +844,9 @@ MUSINSA_APPLIED_URL = "https://www.musinsa.com/preuser/history"
 CHECK_TIMEOUT = ("25m", 1500)  # incremental
 CHECK_FULL_TIMEOUT = ("40m", 2400)  # full은 세 탭을 끝까지(빈 계정 처음 가져오기 210장). 서버는 50분이 지나면 실패로 정리
 CHECK_KNOWN_STOP = 3  # incremental: 찾을 대상을 다 찾은 뒤, 앱이 이미 아는 카드를 연달아 이만큼 만나면 그 탭은 멈춘다
-CHECK_MAX_ENDED = 200  # incremental: 종료 탭을 위에서부터 읽는 카드 수 상한(대상을 못 다 찾아도 여기서 멈춤)
+CHECK_MAX_ENDED = 400  # (2026-11-25 200→400: seul 종료 탭 236장, 오래된 대상을 못 찾음) incremental: 종료 탭을 위에서부터 읽는 카드 수 상한(대상을 못 다 찾아도 여기서 멈춤)
 CHECK_RESULTS = ("selected", "not_selected", "pending", "unknown")
-MAX_CHECK_ITEMS = 300  # 서버가 한 번에 받는 줄 수 상한
+MAX_CHECK_ITEMS = 1000  # 서버가 한 번에 받는 줄 수 상한(checks.py MAX_ITEMS_IN과 같게)
 # 응모 내역 화면 설명. 화면 생김새를 알게 되면 여기만 고친다
 CHECK_SCREEN_GUIDE = """응모 내역 화면(제목 "체험단 활동")의 생김새(2026-11-16·11-19 확인):
 - 위에 탭이 있습니다: 전체 N / 신청 N / 당첨 N / 종료 N(숫자는 탭 이름 오른쪽). 탭 누르기는 화면 이동이라 허용합니다.

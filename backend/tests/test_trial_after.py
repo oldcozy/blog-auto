@@ -865,3 +865,11 @@ def test_full_keeps_same_day_same_product_rows_apart(client):
     assert "가져옴" not in second["message"] and "(일치)" in second["message"], second["message"]
     with SessionLocal() as session:
         assert session.scalar(select(func.count()).select_from(models.Trial)) == 3
+
+
+def test_check_item_limit_covers_long_history():
+    """응모 내역이 300줄을 넘어도(admin 316·seul 357, 2026-11-25) 서버와 연결기가 모두 받는다. 둘의 상한은 같아야 한다."""
+    assert checks.MAX_ITEMS_IN == bridge.MAX_CHECK_ITEMS >= 1000
+    rows = [{"title": f"상품 {i}", "result": "not_selected", "history_id": str(i)} for i in range(400)]
+    assert len(checks.ResultInput(claim_token="x" * 64, items=rows).items) == 400
+    assert bridge.CHECK_MAX_ENDED >= 400

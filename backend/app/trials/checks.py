@@ -49,7 +49,7 @@ ACTIVE = ("queued", "running")
 RESULTS = ("selected", "not_selected", "pending", "unknown")
 RESULT_LABELS = {"selected": "당첨", "not_selected": "미당첨", "pending": "발표 전", "unknown": "확인 못 함"}
 MAX_TRIALS = 200  # claim 때 넘기는 신청함 체험단 수 상한(최근 신청 순)
-MAX_ITEMS_IN = 300
+MAX_ITEMS_IN = 1000  # 응모 내역 줄 수 상한(2026-11-25 300→1000: admin 316·seul 357줄이 돼 오래된 줄이 잘림, 인계 기록 17-6)
 DAILY_INTERVAL = timedelta(hours=24)
 # 연결기 시간 제한 15분 + 여유. 이 시간 안에 결과가 없으면 실패로 정리한다(연결기가 꺼졌을 때 다음 확인을 막지 않게)
 STALE_SECONDS = 50 * 60  # 연결기 full 시간 제한 40분(빈 계정 처음 가져오기: 신청 137+종료 73장)보다 넉넉히
