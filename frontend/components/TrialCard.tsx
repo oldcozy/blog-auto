@@ -161,12 +161,23 @@ function LinkedPost({ trial, busy, onUnlink }: { trial: Trial; busy: boolean; on
   );
 }
 
-/** [무신사에서 열기] 주소: 체험단 상세(https://www.musinsa.com/preuser/events/<번호>). 무신사 체험단은 번호로 다시 만들고,
- *  그 밖에는 저장된 주소가 상세 모양일 때만. 아니면 null(버튼을 숨긴다). */
+/**
+ * 체험단 상세를 여는 주소 두 가지. 아니면 null(버튼을 숨긴다).
+ * - web: 체험단 상세(https://www.musinsa.com/preuser/events/<번호>). 무신사 체험단은 번호로 다시 만들고, 그 밖에는 저장된
+ *   주소가 상세 모양일 때만.
+ * - app: 무신사 앱의 그 체험단 화면 `musinsaad://web?link=<인코딩한 web>`. 무신사 웹의 [체험단 신청]이 스스로 쓰는 앱 주소
+ *   (2026-11-25 무신사 웹에서 관찰, 추적 값 dl_id·af_*는 뺌). www.musinsa.com에는 apple-app-site-association이 없어
+ *   https 링크로는 앱이 바로 안 열린다. 공식 앱을 그 화면으로 여는 것일 뿐이고 신청은 사람이 앱에서 한다(docs/tasks/trials-flow.md).
+ */
 const EVENT_URL = /^https:\/\/www\.musinsa\.com\/preuser\/events\/\d{1,18}(?:[?#].*)?$/;
-export function musinsaEventUrl(trial: Pick<Trial, "source" | "source_key" | "url">): string | null {
-  if (trial.source === "musinsa" && /^\d{1,18}$/.test(trial.source_key)) return `https://www.musinsa.com/preuser/events/${trial.source_key}`;
-  return EVENT_URL.test(trial.url ?? "") ? trial.url : null;
+export function musinsaLinks(trial: Pick<Trial, "source" | "source_key" | "url">): { web: string; app: string } | null {
+  const web =
+    trial.source === "musinsa" && /^\d{1,18}$/.test(trial.source_key)
+      ? `https://www.musinsa.com/preuser/events/${trial.source_key}`
+      : EVENT_URL.test(trial.url ?? "")
+        ? trial.url
+        : null;
+  return web ? { web, app: `musinsaad://web?link=${encodeURIComponent(web)}` } : null;
 }
 
 /** 손가락으로 누르는 기기(휴대폰·태블릿)인지. 무신사 체험단 신청은 앱에서만 돼서 PC에서는 안내만 바꾼다.
@@ -323,7 +334,7 @@ export function TrialCard({ trial, selectable, closed = false, lockedReason = ""
   const optionsEditable = ["new", "planned", "failed", "skipped"].includes(status);
   const emptyOption = (candidate || status === "failed") && !options.trim();
   const missingOption = webApply && emptyOption && !hasCriteria;
-  const eventUrl = musinsaEventUrl(trial);
+  const links = musinsaLinks(trial);
   const touch = useTouchDevice();
   const itemClass = [styles.item, !selectable && styles.noCheck, !showImage && styles.noImage, checked && styles.checked]
     .filter(Boolean)
@@ -577,13 +588,22 @@ export function TrialCard({ trial, selectable, closed = false, lockedReason = ""
         )}
         {/* 2026-11-25 무신사 신청이 앱 전용이 돼(인계 기록 17-6) 휴대폰에서 직접 신청하고 표시한다.
             누르면 신청일이 오늘이 된다. 깜빡해도 결과 확인이 응모 내역 줄을 제목 닮음으로 이 후보에 맞춘다.
-            휴대폰에서 앱으로 넘기는 것은 무신사 페이지가 한다: 상세의 [체험단 신청]이 무신사 앱을 연다(앱 주소 흉내·우회는 하지 않음).
-            새 탭으로 여는 것은 그 뒤 써봄 화면(쪽·스크롤)이 남아 돌아와 [앱에서 신청함]을 바로 누르게 하려는 것이고,
-            앱 전환은 무신사 페이지에서 사용자가 누를 때 일어나 새 탭이어도 막히지 않는다 */}
+            휴대폰: 주 버튼은 무신사 앱 주소(같은 탭, 앱으로 넘어가도 써봄 화면은 남는다), 앱이 없을 때를 위해 [웹에서 보기].
+            PC: 웹 상세(새 탭) + '휴대폰에서' 안내 */}
         {(candidate || status === "failed") && (
           <div className={styles.rowActions}>
-            {eventUrl && (
-              <a href={eventUrl} target="_blank" rel="noreferrer" className="btn small">
+            {links && touch && (
+              <>
+                <a href={links.app} className="btn small">
+                  무신사 앱에서 열기
+                </a>
+                <a href={links.web} target="_blank" rel="noreferrer" className="link-btn">
+                  웹에서 보기
+                </a>
+              </>
+            )}
+            {links && !touch && (
+              <a href={links.web} target="_blank" rel="noreferrer" className="btn small">
                 무신사에서 열기
               </a>
             )}
@@ -592,7 +612,7 @@ export function TrialCard({ trial, selectable, closed = false, lockedReason = ""
             </button>
             <span className={styles.actionHint}>
               {touch
-                ? "앱에서 신청하고 눌러 주세요. 깜빡해도 결과 확인이 맞춰요."
+                ? "앱에서 신청하고 눌러 주세요(아이폰은 열기 확인 창이 한 번 떠요). 깜빡해도 결과 확인이 맞춰요."
                 : "신청은 휴대폰 무신사 앱에서만 돼요. 휴대폰에서 써봄을 열어 눌러 주세요."}
             </span>
           </div>
