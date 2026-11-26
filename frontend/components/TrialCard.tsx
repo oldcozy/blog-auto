@@ -1,9 +1,10 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 
-import { STATUS_LABEL, TRIAL_STATUS_LABEL, trialApi, type Trial, type TrialStatus } from "@/lib/api";
+import { REVIEW_STATUS_LABEL, STATUS_LABEL, TRIAL_STATUS_LABEL, reviewApi, trialApi, type Trial, type TrialStatus } from "@/lib/api";
 
 import styles from "./Trials.module.css";
 
@@ -71,9 +72,10 @@ function announceLabel(trial: Trial): { text: string; tone: Tone } | null {
   return { text: `발표 ${date} · D-${days}`, tone: "" };
 }
 
-/** 후기 마감 남은 날(받은 날 + 10일). 받은 날을 모르면 null. */
+/** 후기 마감 남은 날: 무신사가 보여 준 마감(review_due_at), 없으면 받은 날 + 10일. 둘 다 모르면 null. */
 function reviewDaysLeft(trial: Trial): number | null {
   if (trial.review_days_left !== undefined) return trial.review_days_left;
+  if (trial.review_due_at) return daysFromToday(trial.review_due_at);
   return daysFromToday(trial.received_at, 10);
 }
 
@@ -241,6 +243,8 @@ export function TrialCard({ trial, selectable, closed = false, lockedReason = ""
   const [imageFailed, setImageFailed] = useState(false);
   const [editingDate, setEditingDate] = useState(false);
   const [receivedDate, setReceivedDate] = useState("");
+  const [opening, setOpening] = useState(false);
+  const router = useRouter();
   const menuRef = useRef<HTMLDivElement>(null);
 
   // 서버 값이 바뀌면 입력 칸도 따라간다
@@ -310,6 +314,18 @@ export function TrialCard({ trial, selectable, closed = false, lockedReason = ""
     if (await run(() => trialApi.updateTrial(trial.id, { received_at: receivedDate }))) setEditingDate(false);
   }
 
+  // [무신사 후기 쓰기]: 연결된 무신사 후기를 열거나 새로 만들어 후기 화면으로(docs/tasks/musinsa-trial-review.md)
+  async function openMusinsaReview() {
+    setOpening(true);
+    try {
+      const { review } = await reviewApi.fromTrial(trial.id);
+      router.push(`/reviews/${review.id}`);
+    } catch (e) {
+      onError((e as Error).message);
+      setOpening(false);
+    }
+  }
+
   async function mark(ok: boolean) {
     if (await run(() => trialApi.markTrialResult(trial.id, ok, ok ? "" : failReason.trim()))) {
       setFailing(false);
@@ -325,9 +341,17 @@ export function TrialCard({ trial, selectable, closed = false, lockedReason = ""
       ? ddayLabel(-1)
       : ddayLabel(trial.days_left);
   const announce = trial.status === "applied" || trial.status === "applying" ? announceLabel(trial) : null;
-  const reviewDays = trial.status === "received" ? reviewDaysLeft(trial) : null;
+  // 후기 마감: 받음 카드, 그리고 무신사가 마감을 보여 준 선정 카드(받기 전에도 마감이 정해져 있다)
+  const showReviewBox = trial.status === "received" || (trial.status === "selected" && Boolean(trial.review_due_at));
+  const reviewDays = showReviewBox ? reviewDaysLeft(trial) : null;
   const review = reviewDays === null ? null : reviewLabel(reviewDays);
-  const reviewDue = trial.review_due ?? (trial.received_at ? new Date(new Date(trial.received_at).getTime() + 10 * 86400000).toISOString() : null);
+  const reviewDue =
+    trial.review_due ??
+    trial.review_due_at ??
+    (trial.received_at ? new Date(new Date(trial.received_at).getTime() + 10 * 86400000).toISOString() : null);
+  const musinsaDue = Boolean(trial.review_due_at);
+  const linkedReview = trial.review ?? null;
+  const canMusinsaReview = trial.source === "musinsa" && (trial.status === "selected" || trial.status === "received");
   const showImage = Boolean(trial.image_url) && !imageFailed;
   const status = trial.status;
   const candidate = CANDIDATE_STATUSES.includes(status);
@@ -453,11 +477,11 @@ export function TrialCard({ trial, selectable, closed = false, lockedReason = ""
           {trial.applied_at && status !== "applying" && !resultStatus && <span>신청 {dateLabel(trial.applied_at)}</span>}
         </div>
 
-        {status === "received" && (
+        {showReviewBox && (
           <div className={`${styles.reviewBox} ${review?.tone ? styles[review.tone] : ""}`}>
             {review ? (
               <p className={styles.reviewHead}>
-                <span>후기 마감</span>
+                <span>{musinsaDue ? "무신사 후기 마감" : "후기 마감"}</span>
                 <strong className={styles.reviewDays}>{review.text}</strong>
                 {reviewDue && <span className={styles.reviewDate}>{shortDate(reviewDue)}까지</span>}
               </p>
@@ -466,7 +490,7 @@ export function TrialCard({ trial, selectable, closed = false, lockedReason = ""
                 <span>받은 날을 적으면 후기 마감(받은 날부터 10일)을 알려 줘요.</span>
               </p>
             )}
-            {editingDate ? (
+            {status !== "received" ? null : editingDate ? (
               <div className={styles.dateEdit}>
                 <input
                   type="date"
@@ -500,7 +524,9 @@ export function TrialCard({ trial, selectable, closed = false, lockedReason = ""
               </p>
             )}
             {review && review.tone === "over" && (
-              <p className={styles.reviewWarn}>후기 기한(받은 날부터 10일)이 지났어요. 다음 선정이 제한될 수 있어요.</p>
+              <p className={styles.reviewWarn}>
+                {musinsaDue ? "무신사 후기 마감이 지났어요." : "후기 기한(받은 날부터 10일)이 지났어요."} 다음 선정이 제한될 수 있어요.
+              </p>
             )}
           </div>
         )}
@@ -547,6 +573,12 @@ export function TrialCard({ trial, selectable, closed = false, lockedReason = ""
 
         <LastResult trial={trial} />
         {status !== "applying" && <CheckedNote trial={trial} />}
+        {linkedReview && (status === "selected" || status === "received" || status === "posted") && (
+          <p className={styles.postLink}>
+            <span className="muted">후기: {REVIEW_STATUS_LABEL[linkedReview.status] ?? linkedReview.status}</span>
+            <Link href={`/reviews/${linkedReview.id}`}>무신사 후기 보기</Link>
+          </p>
+        )}
         {(status === "received" || status === "posted" || status === "selected") && (
           <LinkedPost trial={trial} busy={busy} onUnlink={() => void run(() => trialApi.updateTrial(trial.id, { post_id: null }))} />
         )}
@@ -622,24 +654,41 @@ export function TrialCard({ trial, selectable, closed = false, lockedReason = ""
             </button>
           </div>
         )}
-        {status === "selected" && (
+        {/* 선정·받음: 주 버튼은 [무신사 후기 쓰기](연결된 후기가 있으면 이어 쓰기). 블로그 글은 작은 링크로
+            (써봄 흐름: 체험단 → 블로그 → 카드뉴스, docs/tasks/musinsa-trial-review.md) */}
+        {(status === "selected" || status === "received") && (
           <div className={styles.rowActions}>
-            <button type="button" className="btn small primary" disabled={busy} onClick={() => setStatus("received")}>
-              받았어요
-            </button>
-            <span className={styles.actionHint}>오늘 받은 것으로 적혀요. 날짜는 나중에 고칠 수 있어요.</span>
-          </div>
-        )}
-        {status === "received" && (
-          <div className={styles.rowActions}>
-            {!trial.post && (
-              <Link href={`/new?trial=${trial.id}`} className="btn small primary">
+            {canMusinsaReview &&
+              (linkedReview ? (
+                <Link href={`/reviews/${linkedReview.id}`} className="btn small primary">
+                  무신사 후기 이어 쓰기
+                </Link>
+              ) : (
+                <button type="button" className="btn small primary" disabled={busy || opening} onClick={openMusinsaReview}>
+                  {opening ? "여는 중…" : "무신사 후기 쓰기"}
+                </button>
+              ))}
+            {status === "selected" && (
+              <button
+                type="button"
+                className={`btn small ${canMusinsaReview ? "soft" : "primary"}`}
+                disabled={busy}
+                onClick={() => setStatus("received")}
+              >
+                받았어요
+              </button>
+            )}
+            {status === "received" && (
+              <button type="button" className="btn small soft" disabled={busy} onClick={() => setStatus("posted")}>
+                후기 썼어요
+              </button>
+            )}
+            {status === "selected" && <span className={styles.actionHint}>[받았어요]는 오늘 받은 것으로 적혀요. 날짜는 나중에 고칠 수 있어요.</span>}
+            {status === "received" && !trial.post && (
+              <Link href={`/new?trial=${trial.id}`} className="link-btn">
                 블로그 글 쓰기
               </Link>
             )}
-            <button type="button" className="btn small soft" disabled={busy} onClick={() => setStatus("posted")}>
-              글 썼어요
-            </button>
           </div>
         )}
         {(status === "not_selected" || status === "received" || status === "selected" || status === "posted") && (
@@ -650,7 +699,7 @@ export function TrialCard({ trial, selectable, closed = false, lockedReason = ""
               disabled={busy}
               onClick={() => setStatus(status === "posted" ? "received" : status === "received" ? "selected" : "applied")}
             >
-              {status === "posted" ? "글 씀 표시 취소" : status === "received" ? "받음 표시 취소" : "결과 표시 취소"}
+              {status === "posted" ? "후기 씀 표시 취소" : status === "received" ? "받음 표시 취소" : "결과 표시 취소"}
             </button>
           </div>
         )}

@@ -13,7 +13,8 @@ applied일 때만 상태를 바꾼다(사용자가 이미 바꾼 상태는 그�
 하루 한 번 자동: 연결기가 확인 작업을 받으러 올 때(claim) 계정마다 조건을 보고 daily 작업을 만든다(ensure_daily).
 
 읽는 방식(mode, 2026-11-17 사용자 결정): 기본 incremental은 신청함 중 발표일이 지났거나(오늘 포함) 모르는 것만 대상으로 넘기고,
-Aside는 당첨·종료 탭만 위에서부터 읽는다(신청 탭은 읽지 않음). 종료 탭은 발표일 순서가 아니라서 발표일을 아는 대상을
+Aside는 당첨·종료 탭만 위에서부터 읽는다(신청 탭은 읽지 않음). 당첨 탭 카드는 후기 마감(review_due)을 읽으려고 모든 mode에서
+이미 아는 카드여도 돌려준다(2026-11-27, docs/tasks/musinsa-trial-review.md). 종료 탭은 발표일 순서가 아니라서 발표일을 아는 대상을
 다 찾을 때까지(상한 안) 읽고, 다 찾은 뒤에만 앱이 이미 아는 카드(known)를 연달아 3장 만나면 멈춘다(2026-11-19 check-7 수정).
 그래도 신청함에 남은 발표일 아는 대상은 결과 메시지에 '못 찾음 N개(#…)'로 남기고 다음 확인에서 다시 찾는다.
 대상이 없으면 작업을 만들지 않는다. full은 예전처럼 세 탭을 끝까지 읽어 앱 밖 신청까지 가져온다(개수가 어긋날 때).
@@ -45,7 +46,7 @@ from app.db import get_session
 from app.trials import dedupe
 from app.trials.executions import IN_AGENT, NO_PROFILE, authenticate_agent, enabled, now, online, owner_profile
 from app.trials.picks import _event_id, _one_line
-from app.trials.schemas import KST, _utc, loose_title, parse_announce
+from app.trials.schemas import KST, _utc, loose_title, parse_announce, parse_review_due
 
 logger = logging.getLogger("app")
 router = APIRouter(prefix="/api/trials/checks", tags=["trial-checks"])
@@ -870,6 +871,11 @@ def ingest(session: Session, check: models.TrialCheck, items: list[Any], read_al
             announce = parse_announce(raw.get("announce_at"))
             if announce is not None:
                 trial.announce_at = announce
+        # 당첨 카드의 후기 마감('26.12.07까지 후기 등록 필수'). 읽은 값이 있을 때만 바꾸고 빈 값으로 덮지 않는다
+        # (docs/tasks/musinsa-trial-review.md). 연도 없는 날짜는 확인 시각 기준 가장 가까운 앞날
+        review_due = parse_review_due(raw.get("review_due"), checked_at)
+        if review_due is not None:
+            trial.review_due_at = review_due
         if result in ("selected", "not_selected") and trial.status == models.TRIAL_APPLIED:
             trial.status = models.TRIAL_SELECTED if result == "selected" else models.TRIAL_NOT_SELECTED
             summary["updated"] += 1

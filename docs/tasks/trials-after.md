@@ -13,6 +13,7 @@
 ### DB (Alembic 0022, 0021 다음)
 - trials에 `received_at` DateTime(tz) null, `result_checked_at` DateTime(tz) null(마지막으로 결과 확인한 때), `result_note` Text 기본 ""(확인 때 본 화면 문구 요약). `announce_at`은 이미 있다.
 - 후기 마감은 저장하지 않고 계산: `review_due = received_at + 10일`(TrialOut에 `review_due`, `review_days_left` int|null, 오늘 마감 0, 지나면 음수). `announce_days_left`도 TrialOut에(발표일 기준, 같은 규칙).
+- 2026-11-27부터: 결과 확인이 무신사 당첨 카드의 후기 마감을 읽어 `review_due_at`에 저장하고, 있으면 `review_due`·`review_days_left`는 그 날짜를 먼저 쓴다(없으면 받은 날 + 10일). 그래서 '받았어요' 전 선정 카드에도 마감이 보이고 홈 '오늘 할 일'에도 든다(`docs/tasks/musinsa-trial-review.md`).
 - status를 `received`로 바꿀 때 received_at이 비어 있으면 지금 시각을 넣는다. PATCH로 `received_at`을 직접 고칠 수 있다(날짜만 받아도 됨). `received` 이전 상태로 되돌리면 received_at은 둔다(다시 바꿀 수 있음).
 - 결과 확인 작업 테이블 `trial_checks`: id, owner_id(FK users), status(`queued|running|done|failed|cancelled`), trigger(`manual|daily`), message Text, found Integer(응모 내역에서 읽은 줄 수), updated Integer(상태 바꾼 체험단 수), created_at, started_at, finished_at, claimed_by 등 기존 picks 작업과 같은 모양을 따른다. 계정마다 끝나지 않은 확인 작업 1개.
 

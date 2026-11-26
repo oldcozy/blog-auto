@@ -20,7 +20,7 @@ from app.trials import daily
 from app.trials import settings as trial_settings
 from app.schemas import HomeStat, HomeSummary, HomeTodo
 from app.trials.schemas import (
-    REVIEW_DAYS, ResultIn, TrialOut, TrialSettingsIn, TrialSettingsOut, TrialUpdate, _utc, days_left, kst_date, parse_moment,
+    ResultIn, TrialOut, TrialSettingsIn, TrialSettingsOut, TrialUpdate, _utc, attach_reviews, days_left, kst_date, parse_moment, review_due_date,
 )
 
 logger = logging.getLogger("app")
@@ -64,7 +64,7 @@ def list_trials(
         query = query.where(models.Trial.status != models.TRIAL_SKIPPED)
     # 마감 빠른 순(마감 모름은 뒤), 같으면 최근 등록 먼저
     query = query.order_by(models.Trial.apply_end.is_(None), models.Trial.apply_end, models.Trial.id.desc())
-    return list(session.scalars(query.options(selectinload(models.Trial.post))))
+    return attach_reviews(session, list(session.scalars(query.options(selectinload(models.Trial.post)))))
 
 
 @router.get("/settings", response_model=TrialSettingsOut)
@@ -246,17 +246,22 @@ def home_trials(session: Session = Depends(get_session), user: models.User = Dep
     ]
 
     todos: list[HomeTodo] = []
+    # 받음 카드, 그리고 무신사가 후기 마감을 보여 준 선정 카드(받기 전에도 마감이 정해져 있다)
     for trial in session.scalars(select(models.Trial).where(
-        models.Trial.owner_id == user.id, models.Trial.status == models.TRIAL_RECEIVED,
-        models.Trial.received_at.is_not(None),
+        models.Trial.owner_id == user.id,
+        ((models.Trial.status == models.TRIAL_RECEIVED)
+         & (models.Trial.received_at.is_not(None) | models.Trial.review_due_at.is_not(None)))
+        | ((models.Trial.status == models.TRIAL_SELECTED) & models.Trial.review_due_at.is_not(None)),
     )):
-        left = (kst_date(trial.received_at) + timedelta(days=REVIEW_DAYS) - kst_date(_now())).days
+        due = review_due_date(trial.review_due_at, trial.received_at)
+        left = (due - kst_date(_now())).days
         if left > REVIEW_SOON_DAYS:
             continue
         todos.append(HomeTodo(
             key=f"trial-review-{trial.id}", title=f"{trial.title} 후기",
             detail="후기 마감이 지났어요" if left < 0 else ("오늘 후기 마감" if left == 0 else f"후기 마감 {left}일 남음"),
-            href=f"/new?trial={trial.id}", action="글 쓰기", due_days=left, priority=max(0, min(9, left)),
+            # 무신사 후기가 주 작업(카드의 [무신사 후기 쓰기], docs/tasks/musinsa-trial-review.md)
+            href="/trials?tab=after", action="후기 쓰기", due_days=left, priority=max(0, min(9, left)),
         ))
     announced = [t for t in session.scalars(select(models.Trial).where(
         models.Trial.owner_id == user.id, models.Trial.status == models.TRIAL_APPLIED,
