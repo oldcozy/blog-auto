@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
-import { isCheckActive, isNotFound, trialApi, type TrialCheck, type TrialCheckState } from "@/lib/api";
+import { isCheckActive, isNotFound, trialApi, type TrialCheck, type TrialCheckMode, type TrialCheckState } from "@/lib/api";
 import { NO_ASIDE_PROFILE } from "@/lib/session";
 
 import styles from "./Trials.module.css";
@@ -56,13 +56,28 @@ function countLine(check: TrialCheck): string {
   return `무신사 ${total}/앱 ${appTotal}${diffs.join("")} ${same ? "일치" : "다름"}`;
 }
 
-/** 개수가 다를 때 안내: 못 찾은 대상 번호와 [전체 다시 맞추기]. */
+/**
+ * 개수가 다를 때 고칠 방법: 먼저 [차이만 맞추기](sync, 다른 탭만 차이만큼 읽음), 그걸 하고도 다르면 [전체 다시 맞추기](full).
+ */
+function fixMode(check: TrialCheck): "sync" | "full" {
+  return check.result?.mode === "sync" ? "full" : "sync";
+}
+
+const FIX_LABEL: Record<"sync" | "full", string> = { sync: "차이만 맞추기", full: "전체 다시 맞추기" };
+
+/** 개수가 다를 때 안내: 못 찾은 대상·무신사에서 못 본 앱 카드 번호와 고칠 버튼 안내. */
 function mismatchNote(check: TrialCheck): string {
   const missing = check.result?.missing_ids ?? [];
   const ids = missing.length
     ? ` 이번에 못 찾은 신청 ${missing.length}개(${missing.slice(0, 10).map((id) => `#${id}`).join(", ")}${missing.length > 10 ? " 등" : ""})는 다음 확인에서 다시 찾아요.`
     : "";
-  return `무신사와 앱의 개수가 달라요.${ids} [전체 다시 맞추기]로 맞출 수 있어요(세 탭을 끝까지 읽어 오래 걸려요).`;
+  const notSeen = check.result?.not_seen ?? [];
+  const extra = notSeen.length
+    ? ` 무신사에서 못 본 앱 카드 ${notSeen.length}장(${notSeen.slice(0, 10).map((row) => `#${row.id}`).join(", ")}${notSeen.length > 10 ? " 등" : ""})은 자동으로 바꾸지 않았어요.`
+    : "";
+  return fixMode(check) === "sync"
+    ? `무신사와 앱의 개수가 달라요.${ids}${extra} [차이만 맞추기]로 개수가 다른 탭만 차이만큼 읽어 맞춰요.`
+    : `차이만 맞추기로도 개수가 달라요.${ids}${extra} [전체 다시 맞추기]로 맞출 수 있어요(세 탭을 끝까지 읽어 오래 걸려요).`;
 }
 
 /** 체험단 기록이 하나도 없는 계정(서버 이전 직후, 앱 밖에서만 신청)의 처음 가져오기 안내. */
@@ -132,7 +147,7 @@ export function TrialCheckPanel({ noProfile, autoCheck, onChanged, compact = fal
     </button>
   );
 
-  async function start(mode: "incremental" | "full" = "incremental") {
+  async function start(mode: TrialCheckMode = "incremental") {
     setBusy(true);
     setError("");
     try {
@@ -188,10 +203,10 @@ export function TrialCheckPanel({ noProfile, autoCheck, onChanged, compact = fal
               importButton
             ) : (
               <span className={styles.checkRowButtons}>
-                {mismatch && (
-                  // 무신사/앱 개수가 다를 때만: 세 탭을 끝까지 읽어 앱 밖 신청까지 맞춘다(오래 걸림)
-                  <button type="button" className="btn small" disabled={busy || !state} onClick={() => void start("full")}>
-                    전체 다시 맞추기
+                {mismatch && check && (
+                  // 무신사/앱 개수가 다를 때만: 먼저 차이만 맞추기, 그걸 하고도 다르면 전체 다시 맞추기(오래 걸림)
+                  <button type="button" className="btn small" disabled={busy || !state} onClick={() => void start(fixMode(check))}>
+                    {FIX_LABEL[fixMode(check)]}
                   </button>
                 )}
                 <button type="button" className="btn small" disabled={busy || !state} onClick={() => void start()}>
@@ -258,8 +273,8 @@ export function TrialCheckPanel({ noProfile, autoCheck, onChanged, compact = fal
           {check && !active && check.status === "done" && countLine(check).endsWith("다름") && (
             <p>
               {mismatchNote(check)}{" "}
-              <button type="button" className="btn small" disabled={busy || !state} onClick={() => void start("full")}>
-                전체 다시 맞추기
+              <button type="button" className="btn small" disabled={busy || !state} onClick={() => void start(fixMode(check))}>
+                {FIX_LABEL[fixMode(check)]}
               </button>
             </p>
           )}

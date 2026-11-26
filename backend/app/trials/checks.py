@@ -17,6 +17,11 @@ Aside는 당첨·종료 탭만 위에서부터 읽는다(신청 탭은 읽지 �
 다 찾을 때까지(상한 안) 읽고, 다 찾은 뒤에만 앱이 이미 아는 카드(known)를 연달아 3장 만나면 멈춘다(2026-11-19 check-7 수정).
 그래도 신청함에 남은 발표일 아는 대상은 결과 메시지에 '못 찾음 N개(#…)'로 남기고 다음 확인에서 다시 찾는다.
 대상이 없으면 작업을 만들지 않는다. full은 예전처럼 세 탭을 끝까지 읽어 앱 밖 신청까지 가져온다(개수가 어긋날 때).
+sync(차이만 맞추기, 2026-11-26 사용자 요청): 개수가 어긋날 때 full 대신 먼저 쓴다. claim 때 앱의 탭별 개수와 탭별 신청 번호
+목록을 넘기고, Aside는 무신사 숫자가 앱보다 큰 탭만 위에서부터 읽어 앱 번호 목록에 없는 카드를 차이만큼 찾으면 멈춘다.
+전체 숫자도 무신사 < 앱이면 작은 탭을 끝까지 읽어 못 본 앱 번호(not_seen)를 돌려준다(자동으로 바꾸지 않고 메시지로만).
+그날 줄을 다 읽지 않으므로 '남은 것끼리 잇기'(_pair_by_elimination)는 쓰지 않는다. 예전 연결기는 모르는 mode를 full처럼
+읽으므로(결과에 read_mode가 없음) 그 결과는 세 탭을 다 읽은 것으로 보고 full처럼 반영한다.
 mode·대상 번호는 작업 result에 남긴다(DB 칸을 늘리지 않음).
 """
 
@@ -55,7 +60,9 @@ DAILY_INTERVAL = timedelta(hours=24)
 # 연결기 시간 제한 15분 + 여유. 이 시간 안에 결과가 없으면 실패로 정리한다(연결기가 꺼졌을 때 다음 확인을 막지 않게)
 STALE_SECONDS = 50 * 60  # 연결기 full 시간 제한 40분(빈 계정 처음 가져오기: 신청 137+종료 73장)보다 넉넉히
 BUSY_MESSAGE = "이미 결과를 확인하는 중이에요. 끝나거나 중단한 뒤 다시 눌러 주세요"
-MODES = ("incremental", "full")
+MODES = ("incremental", "full", "sync")
+SYNC_MODE = "sync"
+NOT_SEEN_SHOWN = 10  # sync 결과 메시지·메일에 번호로 보여 줄 '앱에만 있는 카드' 수
 # [다시 로그인했어요]: 무신사 로그인만 확인하는 1분짜리 작업(읽기만). 결과 확인 작업 표를 trigger="login"으로 같이 쓴다
 LOGIN_TRIGGER = "login"
 LOGIN_MODE = "login"
@@ -137,15 +144,44 @@ def known_rows(session: Session, owner_id: int | None, limit: int = MAX_KNOWN, u
     for t in session.scalars(select(models.Trial).where(
         models.Trial.owner_id == owner_id, models.Trial.status.in_(AFTER_STATUSES),
     ).order_by(*order, models.Trial.updated_at.desc(), models.Trial.id.desc()).limit(limit)):
-        history = t.history_id
-        if not history and t.source_key.startswith("history-") and t.source_key[8:].isdigit():
-            history = t.source_key[8:]
-        elif "/preuser/history/" in (t.url or ""):
-            tail = t.url.rsplit("/", 1)[-1]
-            history = tail if tail.isdigit() else ""
+        history = _history_of(t)
         rows.append({"trial_id": t.id, "history_id": history, "title": t.title, "option": t.options or "",
                      "applied_date": _kst_day(t.applied_at).isoformat() if t.applied_at else ""})
     return rows
+
+
+def _history_of(t: models.Trial) -> str:
+    """카드의 신청 번호. 칸이 비었으면 예전 방식(가져온 카드의 history-<번호> 키, 응모 내역 주소)에서 읽는다."""
+    if t.history_id:
+        return t.history_id
+    if t.source_key.startswith("history-") and t.source_key[8:].isdigit():
+        return t.source_key[8:]
+    if "/preuser/history/" in (t.url or ""):
+        tail = t.url.rsplit("/", 1)[-1]
+        return tail if tail.isdigit() else ""
+    return ""
+
+
+def sync_rows(session: Session, owner_id: int | None) -> dict:
+    """sync(차이만 맞추기) 때 연결기에 넘길 것(claim 때 새로 계산):
+    - app_counts: 무신사 탭과 같은 묶음으로 센 앱 개수(전체·신청·당첨·종료).
+    - app_history: 탭별로 앱이 아는 신청 번호 목록(번호 순). 450개×10자 정도라 명령줄 한도 안에 든다.
+    - unlinked: 신청 번호를 모르는 카드(trial_id·탭·신청일·상품명). 지금은 두 계정 모두 0장."""
+    history: dict[str, list[str]] = {}
+    unlinked: list[dict] = []
+    for tab, statuses in APP_GROUPS.items():
+        numbers: list[str] = []
+        for t in session.scalars(select(models.Trial).where(
+            models.Trial.owner_id == owner_id, models.Trial.status.in_(statuses),
+        ).order_by(models.Trial.applied_at.desc(), models.Trial.id.desc())):
+            number = _history_of(t)
+            if number:
+                numbers.append(number)
+            else:
+                unlinked.append({"trial_id": t.id, "tab": tab, "title": t.title,
+                                 "applied_date": _kst_day(t.applied_at).isoformat() if t.applied_at else ""})
+        history[tab] = sorted(set(numbers), key=lambda n: (len(n), n), reverse=True)
+    return {"app_counts": app_counts(session, owner_id), "app_history": history, "unlinked": unlinked}
 
 
 def _auto_check_on(session: Session, owner_id: int) -> bool:
@@ -244,8 +280,9 @@ def _owned(session: Session, check_id: int, claim_token: str) -> models.TrialChe
 # ---------------------------------------------------------------- 화면용
 
 class CreateInput(BaseModel):
-    # incremental(기본): 발표 지난 것만, 당첨·종료 탭만. full: 세 탭 끝까지(개수가 어긋날 때 전체 다시 맞추기)
-    mode: str = Field(default="incremental", pattern="^(incremental|full)$")
+    # incremental(기본): 발표 지난 것만, 당첨·종료 탭만. sync: 개수가 다른 탭만 차이만큼(차이만 맞추기).
+    # full: 세 탭 끝까지(차이만 맞추기로도 안 맞을 때 전체 다시 맞추기, 처음 가져오기)
+    mode: str = Field(default="incremental", pattern="^(incremental|full|sync)$")
 
 
 def _day_label(value: datetime) -> str:
@@ -333,6 +370,10 @@ class ResultInput(OwnedInput):
     tab_counts: dict[str, int] = Field(default_factory=dict)
     # 로그인 확인 작업(mode login)의 답. 결과 확인은 응모 내역을 읽었으면 로그인된 것이라 보내지 않아도 된다
     logged_in: bool | None = None
+    # 연결기가 실제로 읽은 방식("sync"면 차이만 읽음). 예전 연결기는 보내지 않는다(sync 작업도 full처럼 읽음)
+    read_mode: str = Field(default="", max_length=20)
+    # sync: 끝까지 읽은 탭에서 못 본 앱 신청 번호(앱에만 있는 카드). 자동으로 바꾸지 않고 메시지로만 보인다
+    not_seen: list[Any] = Field(default_factory=list, max_length=MAX_ITEMS_IN)
 
 
 class FailInput(OwnedInput):
@@ -405,16 +446,19 @@ def claim_check(session: Session = Depends(get_session)) -> dict:
         return {"check": {"id": check.id, "trigger": check.trigger, "mode": mode, "aside_profile": profile,
                           "trials": [], "known": []},
                 "claim_token": token, "aside_profile": profile}
-    trials = _trial_rows(session, check.owner_id, mode)
+    # sync도 trials·known을 full처럼 넘긴다: 모르는 mode를 받은 예전 연결기는 full처럼 읽는다
+    trials = _trial_rows(session, check.owner_id, "full" if mode == SYNC_MODE else mode)
     # full도 결과를 아는 앱 카드를 넘긴다: 예전에는 신청함만 넘겨 이미 미당첨인 카드를 못 맞추고 다시 만들었다(T-full, seul 26개)
     known = (known_rows(session, check.owner_id) if mode == "incremental"
              else known_rows(session, check.owner_id, MAX_KNOWN_FULL, unlinked_first=True))
     # 결과 메시지의 '발표 지난 N개'·'아직 발표 전'을 세려고 넘긴 대상 번호를 남긴다
     check.result = {**(check.result or {}), "mode": mode, "target_ids": [t["id"] for t in trials]}
     session.commit()
-    return {"check": {"id": check.id, "trigger": check.trigger, "mode": mode, "aside_profile": profile,
-                      "trials": trials, "known": known},
-            "claim_token": token, "aside_profile": profile}
+    body = {"id": check.id, "trigger": check.trigger, "mode": mode, "aside_profile": profile,
+            "trials": trials, "known": known}
+    if mode == SYNC_MODE:
+        body.update(sync_rows(session, check.owner_id))
+    return {"check": body, "claim_token": token, "aside_profile": profile}
 
 
 @agent_router.post("/{check_id}/check", dependencies=[Depends(authenticate_agent)])
@@ -731,7 +775,7 @@ def _pair_by_elimination(orphans: list[dict], free: list[models.Trial]) -> dict[
 
 
 def _settle_orphans(session: Session, check: models.TrialCheck, orphans: list[dict], used: set[int],
-                    summary: dict) -> list[tuple[dict, models.Trial]]:
+                    summary: dict, read_all: bool = False) -> list[tuple[dict, models.Trial]]:
     """어떤 방법으로도 못 맞춘 줄 처리. 원칙: 앱에 같은 날 짝이 될 수 있는 카드가 남아 있으면 새 카드를 만들지 않는다.
 
     중복이 반복된 원인(인계 기록 18, 2026-11-25 admin 12장·11-26 seul 59장·admin 2장): 응모 내역 제목은 영어·다른
@@ -740,9 +784,11 @@ def _settle_orphans(session: Session, check: models.TrialCheck, orphans: list[di
     '앱에 없던 카드'로 만들었다. 이제 같은 날 아직 번호가 없는(=짝을 못 찾은) 앱 카드가 있으면:
     - full(세 탭을 끝까지 읽음)에서 그날 못 맞춘 줄 수와 남은 카드 수가 같으면 남은 것끼리 잇는다(`_pair_by_elimination`).
     - 그 밖에는 새 카드를 만들지 않고 미룬다(held). 결과 메시지·개수 불일치 메일로 드러나고 `dedupe.py --pair`로 잇는다.
-    같은 날 남은 카드가 없을 때만 앱 밖에서 신청한 것으로 보고 가져온다."""
+    같은 날 남은 카드가 없을 때만 앱 밖에서 신청한 것으로 보고 가져온다.
+    read_all: 세 탭을 끝까지 읽은 결과(full, 예전 연결기가 full처럼 읽은 sync). 그때만 남은 것끼리 잇는다
+    (sync는 차이만 읽어 그날 줄이 다 오지 않는다)."""
     free = [t for t in _free_cards(session, check.owner_id) if t.id not in used]
-    plan = _pair_by_elimination(orphans, free) if _mode(check) == "full" else {}
+    plan = _pair_by_elimination(orphans, free) if read_all else {}
     out: list[tuple[dict, models.Trial]] = []
     for index, raw in enumerate(orphans):
         # 앞에서 가져온 줄과 같은 신청 번호가 또 오면 그 카드에 붙인다(같은 키로 두 번 만들지 않게)
@@ -765,12 +811,15 @@ def _settle_orphans(session: Session, check: models.TrialCheck, orphans: list[di
     return out
 
 
-def ingest(session: Session, check: models.TrialCheck, items: list[Any]) -> dict:
+def ingest(session: Session, check: models.TrialCheck, items: list[Any], read_all: bool | None = None) -> dict:
     """읽어 온 줄을 체험단에 반영한다. 돌려주는 값은 개수 요약.
 
     1차: 정확히 맞출 수 있는 줄(trial_id·체험단 번호·신청 번호·제목). 2차: 남은 줄을 제목 닮음으로 앱 카드에 맞추고
     (`_fuzzy_matches`), 후보 카드에 맞추고, 그래도 없으면 `_settle_orphans`(같은 날 남은 카드가 없을 때만 가져옴).
-    1차를 먼저 끝내야 정확한 짝이 있는 카드를 닮음이 가로채지 않는다."""
+    1차를 먼저 끝내야 정확한 짝이 있는 카드를 닮음이 가로채지 않는다.
+    read_all: 세 탭을 끝까지 읽었는지(없으면 작업 mode가 full인지로 정한다)."""
+    if read_all is None:
+        read_all = _mode(check) == "full"
     summary = {"selected": 0, "not_selected": 0, "pending": 0, "unknown": 0, "unmatched": 0, "invalid": 0, "updated": 0,
                "to_selected": 0, "to_not_selected": 0, "imported": 0, "fuzzy": 0,
                "from_candidate": 0, "held": 0, "paired": 0}
@@ -806,7 +855,7 @@ def ingest(session: Session, check: models.TrialCheck, items: list[Any]) -> dict
             orphans.append(raw)
             continue
         matched.append((raw, trial))
-    matched += _settle_orphans(session, check, orphans, used, summary)
+    matched += _settle_orphans(session, check, orphans, used, summary, read_all)
     linked = {t.history_id for _, t in matched if t.history_id}
     for raw, trial in matched:
         result = raw["result"]
@@ -854,8 +903,20 @@ def compare_line(musinsa: dict, app: dict) -> str:
     return "무신사/앱 개수: " + " · ".join(pairs) + (" (일치)" if same else " (다름)")
 
 
+def _not_seen_text(rows: list[dict]) -> str:
+    shown = ", ".join(f"#{r['id']}({r['history_id']})" for r in rows[:NOT_SEEN_SHOWN])
+    return shown + (" 등" if len(rows) > NOT_SEEN_SHOWN else "")
+
+
 def summary_message(summary: dict, found: int, note: str) -> str:
-    if summary.get("mode") == "incremental":
+    sync = summary.get("mode") == SYNC_MODE and summary.get("read_mode") == SYNC_MODE
+    if sync:
+        read = summary.get("read_tabs") or {}
+        parts = ["차이만 맞추기: " + (" · ".join(f"{tab} 탭 {n}장 읽음" for tab, n in read.items())
+                                     if read else "다른 탭이 없어 읽지 않음")]
+        parts += [f"당첨 {summary['to_selected']}", f"미당첨 {summary['to_not_selected']}"]
+        labels = (("unknown", "확인 못 함"), ("unmatched", "못 맞춘 줄"), ("invalid", "형식이 틀린 줄"))
+    elif summary.get("mode") == "incremental":
         parts = [f"발표 완료 {summary.get('targets', 0)}개 확인", f"당첨 {summary['to_selected']}",
                  f"미당첨 {summary['to_not_selected']}", f"발표 대기 {summary.get('still_pending', 0)}"]
         missing = summary.get("missing_ids") or []
@@ -864,7 +925,8 @@ def summary_message(summary: dict, found: int, note: str) -> str:
             parts.append(f"못 찾음 {len(missing)}개({shown}, 다음 확인에서 다시 찾아요)")
         labels = (("unknown", "확인 못 함"), ("unmatched", "못 맞춘 줄"), ("invalid", "형식이 틀린 줄"))
     else:
-        parts = [f"응모 내역 {found}줄 확인", f"당첨 {summary['selected']}", f"미당첨 {summary['not_selected']}"]
+        head = "차이만 맞추기(예전 연결기라 세 탭을 모두 읽음): " if summary.get("mode") == SYNC_MODE else ""
+        parts = [f"{head}응모 내역 {found}줄 확인", f"당첨 {summary['selected']}", f"미당첨 {summary['not_selected']}"]
         labels = (("pending", "발표 전"), ("unknown", "확인 못 함"), ("unmatched", "못 맞춘 줄"), ("invalid", "형식이 틀린 줄"))
     parts += [f"{label} {summary[key]}" for key, label in labels if summary.get(key)]
     if summary.get("updated") and summary.get("mode") != "incremental":
@@ -879,6 +941,9 @@ def summary_message(summary: dict, found: int, note: str) -> str:
         parts.append(f"같은 날 아직 짝 없는 앱 카드가 있어 새로 만들지 않은 줄 {summary['held']}개(중복 방지)")
     if summary.get("paired"):
         parts.append(f"같은 날 남은 줄과 카드를 이어 맞춤 {summary['paired']}개")
+    not_seen = summary.get("not_seen") or []
+    if not_seen:
+        parts.append(f"무신사에서 못 본 앱 카드 {len(not_seen)}장({_not_seen_text(not_seen)}, 자동으로 바꾸지 않음)")
     message = " · ".join(parts)
     compare = compare_line(summary.get("musinsa_counts") or {}, summary.get("app_counts") or {})
     if compare:
@@ -916,8 +981,43 @@ def _mismatch_mail(session: Session, check: models.TrialCheck, summary: dict) ->
     if missing:
         shown = ", ".join(f"#{i}" for i in missing[:MISSING_SHOWN]) + (" 등" if len(missing) > MISSING_SHOWN else "")
         lines.append(f"이번에 못 찾은 신청 {len(missing)}개({shown})는 다음 확인에서 다시 찾아요.")
-    lines.append("체험단 화면의 [전체 다시 맞추기]로 맞출 수 있어요(세 탭을 끝까지 읽어 오래 걸려요).")
+    not_seen = summary.get("not_seen") or []
+    if not_seen:
+        lines.append(f"무신사 응모 내역에서 못 본 앱 카드 {len(not_seen)}장({_not_seen_text(not_seen)})은 "
+                     "자동으로 바꾸지 않았어요. 중복이면 관리 명령(dedupe --pair)으로 정리해요.")
+    if summary.get("mode") == SYNC_MODE:
+        lines.append("차이만 맞추기로도 맞지 않았어요. 체험단 화면의 [전체 다시 맞추기]로 맞출 수 있어요"
+                     "(세 탭을 끝까지 읽어 오래 걸려요).")
+    else:
+        lines.append("체험단 화면의 [차이만 맞추기]로 맞출 수 있어요(개수가 다른 탭만 차이만큼 읽어요). "
+                     "그래도 다르면 [전체 다시 맞추기]가 보여요.")
     return "체험단 결과 확인 · 무신사와 앱의 개수가 달라요", "\n".join(lines)
+
+
+def _read_tabs(items: list[Any]) -> dict[str, int]:
+    """sync: 탭별로 읽어 온 줄 수(메시지 '신청 탭 2장 읽음'). 탭 순서는 무신사 화면 순서."""
+    counts = {tab: 0 for tab in TAB_NAMES[1:]}
+    for raw in items:
+        if isinstance(raw, dict) and raw.get("tab") in counts:
+            counts[raw["tab"]] += 1
+    return {tab: n for tab, n in counts.items() if n}
+
+
+def _not_seen(session: Session, owner_id: int | None, numbers: list[Any], items: list[Any]) -> list[dict]:
+    """sync: 끝까지 읽은 탭에서 못 본 앱 신청 번호 → 그 주인의 카드(번호·trial_id). 다른 탭에서 읽어 온 번호와
+    앱에 없는 번호는 뺀다. 자동으로 상태를 바꾸지 않는다(사람이 dedupe --pair로 정리)."""
+    seen = {_history_number(raw) for raw in items if isinstance(raw, dict)}
+    wanted = []
+    for value in numbers:
+        number = str(value).strip() if isinstance(value, (str, int)) and not isinstance(value, bool) else ""
+        if number.isdigit() and len(number) <= 20 and number not in seen and number not in wanted:
+            wanted.append(number)
+    if not wanted:
+        return []
+    rows = session.execute(select(models.Trial.id, models.Trial.history_id).where(
+        models.Trial.owner_id == owner_id, models.Trial.history_id.in_(wanted),
+    ).order_by(models.Trial.id)).all()
+    return [{"id": row.id, "history_id": row.history_id} for row in rows]
 
 
 @agent_router.post("/{check_id}/result", dependencies=[Depends(authenticate_agent)])
@@ -933,9 +1033,16 @@ def submit_result(check_id: int, data: ResultInput, session: Session = Depends(g
     if mode == LOGIN_MODE:
         return _finish_login_check(session, check, data)
     target_ids = [i for i in (check.result or {}).get("target_ids", []) if isinstance(i, int)]
-    summary = ingest(session, check, data.items)
+    read_mode = data.read_mode if data.read_mode in MODES else ""
+    # 세 탭을 끝까지 읽었는가: full, 또는 sync 작업을 예전 연결기가 full처럼 읽은 것(read_mode 없음)
+    read_all = mode == "full" or (mode == SYNC_MODE and read_mode != SYNC_MODE)
+    summary = ingest(session, check, data.items, read_all=read_all)
     session.flush()
     summary["mode"] = mode
+    if mode == SYNC_MODE:
+        summary["read_mode"] = read_mode or "full"
+        summary["read_tabs"] = _read_tabs(data.items)
+        summary["not_seen"] = _not_seen(session, check.owner_id, data.not_seen, data.items)
     if mode == "incremental":
         summary["targets"] = len(target_ids)
         # 그대로 신청함인 대상: 발표일을 아는 것은 '못 찾음'(읽은 범위에 없었음, 다음 확인에서 다시 찾음), 모르는 것은 '발표 대기'
@@ -1046,7 +1153,7 @@ def request_login_check(session: Session = Depends(get_session), user: models.Us
 # ---------------------------------------------------------------- 관리 명령
 
 def start_for(session: Session, username: str, mode: str) -> models.TrialCheck:
-    """관리 명령용: 그 계정의 결과 확인 작업을 화면 [결과 확인]/[전체 다시 맞추기]와 같은 검사로 만든다.
+    """관리 명령용: 그 계정의 결과 확인 작업을 화면 [결과 확인]/[차이만 맞추기]/[전체 다시 맞추기]와 같은 검사로 만든다.
     거절하면 HTTPException(detail = 이유). 화면 검사에 더해 무신사 로그인이 풀렸거나 사용 중지 계정이면 거절한다."""
     from app.trials.executions import LOGIN_LOST_MESSAGE
 
@@ -1064,7 +1171,7 @@ def start_for(session: Session, username: str, mode: str) -> models.TrialCheck:
 
 
 def main(argv=None) -> int:
-    """python -m app.trials.checks start --username <아이디> --mode full|incremental
+    """python -m app.trials.checks start --username <아이디> --mode incremental|sync|full
     만들면 작업 번호를 출력하고 0, 거절하면 이유를 출력하고 1."""
     import argparse
     import sys

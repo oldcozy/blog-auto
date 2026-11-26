@@ -748,6 +748,9 @@ export type TrialChanges = {
 
 export type TrialCheckStatus = "queued" | "running" | "done" | "failed" | "cancelled";
 
+/** incremental: 발표 난 것만. sync: 개수가 다른 탭만 차이만큼(차이만 맞추기). full: 세 탭 끝까지(전체 다시 맞추기·처음 가져오기). */
+export type TrialCheckMode = "incremental" | "sync" | "full";
+
 /** 결과 확인 작업: Aside가 그 계정의 무신사 체험단 응모 내역을 읽기만 해서 당첨/미당첨을 반영한다. */
 export type TrialCheck = {
   id: number;
@@ -764,7 +767,11 @@ export type TrialCheck = {
   unmatched?: number;
   /** 결과 요약. musinsa_counts(무신사 응모 내역 탭 숫자)·app_counts(앱에서 같은 묶음으로 센 수), "전체" 등. */
   result?: {
-    mode?: "incremental" | "full";
+    mode?: TrialCheckMode;
+    /** sync: 연결기가 실제로 읽은 방식("sync" = 차이만, "full" = 예전 연결기가 세 탭을 다 읽음). */
+    read_mode?: "sync" | "full";
+    /** sync: 무신사에서 못 본 앱 카드(앱에만 있음, 자동으로 바꾸지 않음). */
+    not_seen?: { id: number; history_id: string }[];
     musinsa_counts?: Record<string, number>;
     app_counts?: Record<string, number>;
     /** incremental: 발표일이 지났는데 당첨·종료 탭에서 못 찾은 대상 번호(다음 확인에서 다시 찾음). */
@@ -949,7 +956,7 @@ export const trialApi = {
    * 결과 확인 시작. incremental(기본): 발표 지난 신청만, 당첨·종료 탭만 읽음(대상이 없으면 409 "발표가 지난 신청이 없어요…").
    * full: 세 탭 끝까지(무신사/앱 개수가 다를 때 전체 다시 맞추기).
    */
-  startCheck: (mode: "incremental" | "full" = "incremental") =>
+  startCheck: (mode: TrialCheckMode = "incremental") =>
     request<TrialCheck>("/trials/checks", json("POST", { mode })),
   checkState: () => request<TrialCheckState>("/trials/checks/current", { cache: "no-store" }),
   cancelCheck: (id: number) => request<TrialCheck>(`/trials/checks/${id}/cancel`, json("POST", {})),
