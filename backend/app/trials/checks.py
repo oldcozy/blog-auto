@@ -129,12 +129,14 @@ def earliest_announce(session: Session, owner_id: int | None) -> datetime | None
     ))
 
 
-def known_rows(session: Session, owner_id: int | None, limit: int = MAX_KNOWN) -> list[dict]:
-    """incremental: 앱이 이미 결과를 아는 카드(선정 이후·미선정), 최근에 바뀐 것부터 MAX_KNOWN개. 응모 내역 카드와 맞출 값만."""
+def known_rows(session: Session, owner_id: int | None, limit: int = MAX_KNOWN, unlinked_first: bool = False) -> list[dict]:
+    """앱이 이미 결과를 아는 카드(선정 이후·미선정), 최근에 바뀐 것부터 limit개. 응모 내역 카드와 맞출 값만.
+    unlinked_first(full): 신청 번호를 아직 모르는 카드 먼저(아는 카드는 서버가 번호로 맞추므로 한도에 걸려 빠져도 된다)."""
+    order = (models.Trial.history_id != "",) if unlinked_first else ()
     rows = []
     for t in session.scalars(select(models.Trial).where(
         models.Trial.owner_id == owner_id, models.Trial.status.in_(AFTER_STATUSES),
-    ).order_by(models.Trial.updated_at.desc(), models.Trial.id.desc()).limit(limit)):
+    ).order_by(*order, models.Trial.updated_at.desc(), models.Trial.id.desc()).limit(limit)):
         history = t.history_id
         if not history and t.source_key.startswith("history-") and t.source_key[8:].isdigit():
             history = t.source_key[8:]
@@ -405,7 +407,8 @@ def claim_check(session: Session = Depends(get_session)) -> dict:
                 "claim_token": token, "aside_profile": profile}
     trials = _trial_rows(session, check.owner_id, mode)
     # full도 결과를 아는 앱 카드를 넘긴다: 예전에는 신청함만 넘겨 이미 미당첨인 카드를 못 맞추고 다시 만들었다(T-full, seul 26개)
-    known = known_rows(session, check.owner_id, MAX_KNOWN if mode == "incremental" else MAX_KNOWN_FULL)
+    known = (known_rows(session, check.owner_id) if mode == "incremental"
+             else known_rows(session, check.owner_id, MAX_KNOWN_FULL, unlinked_first=True))
     # 결과 메시지의 '발표 지난 N개'·'아직 발표 전'을 세려고 넘긴 대상 번호를 남긴다
     check.result = {**(check.result or {}), "mode": mode, "target_ids": [t["id"] for t in trials]}
     session.commit()
@@ -692,14 +695,85 @@ def _adopt_candidate(trial: models.Trial, raw: dict) -> None:
         trial.note = ((trial.note or "").rstrip() + "\n" + note).strip()
 
 
+def _free_cards(session: Session, owner_id: int | None) -> list[models.Trial]:
+    """신청 번호를 아직 모르는(history_id 빈 칸) 앱 카드: 응모 내역의 어느 줄과도 아직 이어지지 않은 신청."""
+    return list(session.scalars(select(models.Trial).where(
+        models.Trial.owner_id == owner_id, models.Trial.source == models.TRIAL_SOURCE_MUSINSA,
+        ~models.Trial.source_key.startswith(dedupe.HISTORY_PREFIX),
+        models.Trial.history_id == "", models.Trial.applied_at.is_not(None),
+        models.Trial.status.in_((models.TRIAL_APPLIED, *AFTER_STATUSES)),
+    ).order_by(models.Trial.id)))
+
+
+def _pair_by_elimination(orphans: list[dict], free: list[models.Trial]) -> dict[int, models.Trial]:
+    """full 전용: 날마다 못 맞춘 줄 수와 남은 카드 수가 같으면 그날은 남은 것끼리 짝이다(세 탭을 끝까지 읽었으므로).
+    줄·카드가 여럿이면 제목 닮음 높은 순으로 하나씩 잇는다(결과가 맞지 않는 상태의 카드와는 잇지 않는다).
+    돌려주는 값: orphans의 번호 → 카드."""
+    rows_by_day: dict[Any, list[int]] = {}
+    for index, raw in enumerate(orphans):
+        day = _applied_day(raw.get("applied_date"))
+        if day is not None:
+            rows_by_day.setdefault(day, []).append(index)
+    plan: dict[int, models.Trial] = {}
+    for day, indexes in rows_by_day.items():
+        cards = [t for t in free if _kst_day(t.applied_at) == day]
+        if len(cards) != len(indexes):
+            continue
+        pairs = sorted(((dedupe.score(_norm(orphans[i].get("title")), t.title), i, t) for i in indexes for t in cards
+                        if t.status in FUZZY_STATUSES.get(orphans[i].get("result"), ())),
+                       key=lambda x: (-x[0], x[1], x[2].id))
+        taken: set[int] = set()
+        for _, index, trial in pairs:
+            if index not in plan and trial.id not in taken:
+                plan[index] = trial
+                taken.add(trial.id)
+    return plan
+
+
+def _settle_orphans(session: Session, check: models.TrialCheck, orphans: list[dict], used: set[int],
+                    summary: dict) -> list[tuple[dict, models.Trial]]:
+    """어떤 방법으로도 못 맞춘 줄 처리. 원칙: 앱에 같은 날 짝이 될 수 있는 카드가 남아 있으면 새 카드를 만들지 않는다.
+
+    중복이 반복된 원인(인계 기록 18, 2026-11-25 admin 12장·11-26 seul 59장·admin 2장): 응모 내역 제목은 영어·다른
+    표기라(`Throat Latch Trench Coat` ↔ `스루우 래치 트렌치 코트`) Aside가 trial_id를 주지 않으면 서버의 닮음 맞추기도
+    자주 실패하는데, Aside가 받는 앱 카드 목록은 한도(incremental 60장, 명령줄 길이)로 잘리고, 못 맞춘 줄은 무조건
+    '앱에 없던 카드'로 만들었다. 이제 같은 날 아직 번호가 없는(=짝을 못 찾은) 앱 카드가 있으면:
+    - full(세 탭을 끝까지 읽음)에서 그날 못 맞춘 줄 수와 남은 카드 수가 같으면 남은 것끼리 잇는다(`_pair_by_elimination`).
+    - 그 밖에는 새 카드를 만들지 않고 미룬다(held). 결과 메시지·개수 불일치 메일로 드러나고 `dedupe.py --pair`로 잇는다.
+    같은 날 남은 카드가 없을 때만 앱 밖에서 신청한 것으로 보고 가져온다."""
+    free = [t for t in _free_cards(session, check.owner_id) if t.id not in used]
+    plan = _pair_by_elimination(orphans, free) if _mode(check) == "full" else {}
+    out: list[tuple[dict, models.Trial]] = []
+    for index, raw in enumerate(orphans):
+        # 앞에서 가져온 줄과 같은 신청 번호가 또 오면 그 카드에 붙인다(같은 키로 두 번 만들지 않게)
+        trial = _match(session, check.owner_id, raw, used)
+        if trial is None and (trial := plan.get(index)) is not None and trial.id not in used:
+            summary["paired"] += 1
+        elif trial is None:
+            day, allowed = _applied_day(raw.get("applied_date")), FUZZY_STATUSES.get(raw.get("result"), ())
+            if day is not None and any(t.id not in used and t.status in allowed and _kst_day(t.applied_at) == day
+                                       for t in free):
+                summary["held"] += 1
+                continue
+            trial = _import(session, check.owner_id, raw, raw["result"])
+            if trial is None:
+                summary["unmatched"] += 1
+                continue
+            summary["imported"] += 1
+        used.add(trial.id)
+        out.append((raw, trial))
+    return out
+
+
 def ingest(session: Session, check: models.TrialCheck, items: list[Any]) -> dict:
     """읽어 온 줄을 체험단에 반영한다. 돌려주는 값은 개수 요약.
 
     1차: 정확히 맞출 수 있는 줄(trial_id·체험단 번호·신청 번호·제목). 2차: 남은 줄을 제목 닮음으로 앱 카드에 맞추고
-    (`_fuzzy_matches`), 그래도 없으면 응모 내역에서 가져온다. 1차를 먼저 끝내야 정확한 짝이 있는 카드를 닮음이 가로채지 않는다."""
+    (`_fuzzy_matches`), 후보 카드에 맞추고, 그래도 없으면 `_settle_orphans`(같은 날 남은 카드가 없을 때만 가져옴).
+    1차를 먼저 끝내야 정확한 짝이 있는 카드를 닮음이 가로채지 않는다."""
     summary = {"selected": 0, "not_selected": 0, "pending": 0, "unknown": 0, "unmatched": 0, "invalid": 0, "updated": 0,
                "to_selected": 0, "to_not_selected": 0, "imported": 0, "fuzzy": 0,
-               "from_candidate": 0}
+               "from_candidate": 0, "held": 0, "paired": 0}
     checked_at = now()
     used: set[int] = set()  # 이번 확인에서 이미 맞춘 카드(같은 날 같은 상품 두 줄을 한 카드에 붙이지 않게)
     matched: list[tuple[dict, models.Trial]] = []
@@ -720,6 +794,7 @@ def ingest(session: Session, check: models.TrialCheck, items: list[Any]) -> dict
     found = _candidate_matches(session, check.owner_id, [left[i] for i in rest], used)
     candidates = {rest[i]: t for i, t in found.items()}
     used |= {t.id for t in candidates.values()}
+    orphans: list[dict] = []
     for index, raw in enumerate(left):
         trial = fuzzy.get(index)
         if trial is not None:
@@ -728,16 +803,10 @@ def ingest(session: Session, check: models.TrialCheck, items: list[Any]) -> dict
             _adopt_candidate(trial, raw)
             summary["from_candidate"] += 1
         else:
-            # 앞에서 가져온 줄과 같은 신청 번호가 또 오면 그 카드에 붙인다(같은 키로 두 번 만들지 않게)
-            trial = _match(session, check.owner_id, raw, used)
-        if trial is None:
-            trial = _import(session, check.owner_id, raw, raw["result"])
-            if trial is None:
-                summary["unmatched"] += 1
-                continue
-            summary["imported"] += 1
-        used.add(trial.id)
+            orphans.append(raw)
+            continue
         matched.append((raw, trial))
+    matched += _settle_orphans(session, check, orphans, used, summary)
     linked = {t.history_id for _, t in matched if t.history_id}
     for raw, trial in matched:
         result = raw["result"]
@@ -806,6 +875,10 @@ def summary_message(summary: dict, found: int, note: str) -> str:
         parts.append(f"[앱에서 신청함]을 안 누른 후보 {summary['from_candidate']}개를 신청함으로 맞춤")
     if summary.get("imported"):
         parts.append(f"앱에 없던 {summary['imported']}개 가져옴")
+    if summary.get("held"):
+        parts.append(f"같은 날 아직 짝 없는 앱 카드가 있어 새로 만들지 않은 줄 {summary['held']}개(중복 방지)")
+    if summary.get("paired"):
+        parts.append(f"같은 날 남은 줄과 카드를 이어 맞춤 {summary['paired']}개")
     message = " · ".join(parts)
     compare = compare_line(summary.get("musinsa_counts") or {}, summary.get("app_counts") or {})
     if compare:

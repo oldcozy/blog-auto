@@ -14,7 +14,7 @@ from app import models, users
 from app.config import get_settings
 from app.db import SessionLocal, init_db
 from app.main import app
-from app.trials import checks
+from app.trials import checks, dedupe
 from app.trials.schemas import KST, parse_announce
 from tests.test_accounts import accounts  # noqa: F401  (픽스처 재사용: alice 프로필 있음, bob 없음)
 from tests.test_trial_agent_bridge import aside_out, bridge, fake_aside, ClientApi
@@ -1046,3 +1046,80 @@ def test_due_trials_not_cut_by_list_limit(client, monkeypatch):
     with SessionLocal() as session:
         ids = [t.id for t in checks.due_trials(session, owner)]
     assert ids == [due], ids  # 발표일이 남은 신청 3장에 밀려 잘리지 않음
+
+
+def test_incremental_does_not_import_rows_of_cards_aside_did_not_see(client, monkeypatch):
+    """incremental은 최근 결과 60장만 Aside에게 넘기는데 종료 탭은 더 많이 읽는다. 목록에 없던 예전 카드(신청 번호 모름)의
+    줄을 영어 이름이라 못 맞춰 새 카드로 가져오면 중복이 된다(2026-11-26 seul 59장). 같은 날 안 보여 준 카드가 있으면
+    가져오지 않고 미루고, full이 그 카드를 목록에 넣어 Aside가 맞추면 번호를 남긴다. 그날 앱 카드가 없는 줄은 가져온다."""
+    day = datetime(2026, 11, 18, 3, tzinfo=timezone.utc)  # 한국 11-18 12:00
+    trench = add_trial(49705, status="not_selected", title="스루우 래치 트렌치 코트 베이지", applied_at=day)
+    online(client)
+    real = checks.known_rows
+    monkeypatch.setattr(checks, "known_rows", lambda session, owner_id, *a, **k: [] if not a else real(session, owner_id, *a, **k))
+    add_trial(49706, applied_at=day)  # incremental 대상(발표일 모름)이 있어야 시작된다
+    row = {"history_id": "216533004", "title": "Throat Latch Trench Coat _ Beige", "applied_date": "2026-11-18",
+           "result": "not_selected"}
+    other = {"history_id": "216000001", "title": "Other day cap", "applied_date": "2026-11-10", "result": "not_selected"}
+
+    def run(mode, items):
+        assert client.post("/api/trials/checks", json={"mode": mode}).status_code == 201
+        check, owner, _ = claim_check(client)
+        return client.post(f"/api/trials/agent/checks/{check['id']}/result", headers=AUTH,
+                           json={**owner, "items": items}).json()["check"]
+
+    first = run("incremental", [row, other])
+    assert "새로 만들지 않은 줄 1개" in first["message"], first["message"]
+    assert "앱에 없던 1개 가져옴" in first["message"], first["message"]  # 11-10 줄은 그날 앱 카드가 없어 가져옴
+    with SessionLocal() as session:
+        assert session.scalar(select(func.count()).select_from(models.Trial).where(
+            models.Trial.history_id == "216533004")) == 0
+    full = run("full", [{**row, "trial_id": trench}])
+    assert "가져옴" not in full["message"] and "만들지 않은" not in full["message"], full["message"]
+    assert trial_row(trench).history_id == "216533004"
+
+
+def test_full_pairs_leftovers_of_a_day_and_holds_when_counts_differ(client):
+    """full에서 Aside가 짝을 못 준 줄(2026-11-26 seul 59장·admin 2장 중복의 재발 방지):
+    - 그날 남은 줄 수와 남은 카드 수가 같으면 남은 것끼리 잇는다(영어 이름이어도, 여럿이면 제목 닮은 순).
+    - 다르면 새 카드를 만들지 않고 미룬다(중복 방지).
+    - 그날 남은 카드가 없을 때만 앱 밖에서 신청한 것으로 보고 가져온다."""
+    d18 = datetime(2026, 11, 18, 3, tzinfo=timezone.utc)
+    d17 = datetime(2026, 11, 17, 3, tzinfo=timezone.utc)
+    d16 = datetime(2026, 11, 16, 3, tzinfo=timezone.utc)
+    trench = add_trial(49705, status="not_selected", title="스루우 래치 트렌치 코트 베이지", applied_at=d18)
+    olive = add_trial(50071, status="not_selected", title="아나에 스크립트 캡 올리브 카키", applied_at=d17)
+    blue = add_trial(50072, title="아나에 스크립트 캡 블루골드", applied_at=d17)
+    knit1 = add_trial(49970, status="not_selected", title="페플리 텐셀 레이어드 탑", applied_at=d16)
+    knit2 = add_trial(49968, status="not_selected", title="페플리 오픈 카라 롱슬리브", applied_at=d16)
+    online(client)
+    assert client.post("/api/trials/checks", json={"mode": "full"}).status_code == 201
+    check, owner, _ = claim_check(client)
+    items = [
+        {"history_id": "216533004", "title": "Throat Latch Trench Coat _ Beige", "applied_date": "2026-11-18", "result": "not_selected"},
+        {"history_id": "216097228", "title": "스크립트 캡 블루골드 BLUEGOLD", "applied_date": "2026-11-17", "result": "selected"},
+        {"history_id": "216096840", "title": "스크립트 캡 올리브 카키 OLIVE", "applied_date": "2026-11-17", "result": "not_selected"},
+        {"history_id": "215538045", "title": "[Set] Tencel Layered Top (Black)", "applied_date": "2026-11-16", "result": "not_selected"},
+        {"history_id": "216000001", "title": "Outside app beanie", "applied_date": "2026-11-10", "result": "not_selected"},
+    ]
+    done = client.post(f"/api/trials/agent/checks/{check['id']}/result", headers=AUTH,
+                       json={**owner, "items": items}).json()["check"]
+    assert "제목이 닮아 앱 카드에 맞춤 1개" in done["message"] and "남은 줄과 카드를 이어 맞춤 2개" in done["message"], done["message"]
+    assert "새로 만들지 않은 줄 1개" in done["message"], done["message"]
+    assert "앱에 없던 1개 가져옴" in done["message"], done["message"]
+    assert trial_row(trench).history_id == "216533004"
+    assert (trial_row(olive).history_id, trial_row(blue).history_id) == ("216096840", "216097228")
+    assert trial_row(blue).status == "selected"
+    assert trial_row(knit1).history_id == "" and trial_row(knit2).history_id == ""
+    with SessionLocal() as session:
+        assert session.scalar(select(func.count()).select_from(models.Trial).where(
+            models.Trial.history_id == "215538045")) == 0
+
+
+def test_score_ignores_counts_and_notes_but_keeps_product_numbers():
+    """닮음 점수의 숫자 규칙: 괄호 설명·개수·색 수는 무시하고(2026-11-26 admin '세라 바디로션 600ml (6종향)'이 0점이라 중복),
+    상품을 가르는 숫자(리쥬 2000/10000)는 그대로 본다."""
+    assert dedupe.score("세라 바디로션 600ml (6종향)", "밀크바오밥 세라 바디로션") >= dedupe.MIN_SCORE
+    assert dedupe.score("PDRN 리쥬 10000 크림 2개 SET", "닥터엘시아 피디알엔 리쥬 10000 크림 세트") >= dedupe.MIN_SCORE
+    assert dedupe.score("여성 레귤러 이지웨어 반팔 티셔츠 (3colors)", "아웃도어 프로덕츠 여성 레귤러 이지웨어 반팔 티셔츠") >= dedupe.MIN_SCORE
+    assert dedupe.score("PDRN 리쥬 2000 크림", "닥터엘시아 피디알엔 리쥬 10000 크림 세트") == 0

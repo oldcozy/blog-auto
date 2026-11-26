@@ -88,8 +88,22 @@ def norm_title(value: object) -> str:
     return re.sub(r"[^0-9a-z가-힣]", "", text)
 
 
+# 숫자 비교에서 뺄 것: 괄호 안 설명((6종향)·(+실리콘 팩 브러쉬)·(3colors)), 개수·종류·색 수(2개·3종·2컬러·_3COLOR·2+1EA).
+# 이런 숫자가 응모 내역 제목에만 있어 닮음이 0이 되고 같은 상품을 새 카드로 가져왔다(2026-11-26 admin '세라 바디로션 600ml (6종향)').
+_LOOSE_NUMBERS = re.compile(
+    r"\([^)]*\)|\[[^\]]*\]"
+    r"|\d+\s*\+\s*\d+\s*(?:ea)?"
+    r"|\d+\s*(?:개입|개|종|컬러|칼라|색상|색|colors?|ea|pcs|p|매입|매|입|cm|ml|g|%)(?![a-z])",
+    re.I)
+
+
 def _numbers(value: str) -> set[str]:
     return set(re.findall(r"\d+", value))
+
+
+def _key_numbers(title: object) -> set[str]:
+    """제목에서 상품을 가르는 숫자(모델·용량 단계 2000/10000 등)만."""
+    return _numbers(norm_title(_LOOSE_NUMBERS.sub(" ", str(title or ""))))
 
 
 def _bigrams(text: str) -> set[str]:
@@ -97,10 +111,10 @@ def _bigrams(text: str) -> set[str]:
 
 
 def score(hist_title: str, app_title: str) -> float:
-    """응모 내역 제목이 앱 카드 제목에 얼마나 들어 있는지(0~1). 응모 내역 쪽 숫자가 앱 카드에 없으면 0."""
+    """응모 내역 제목이 앱 카드 제목에 얼마나 들어 있는지(0~1). 응모 내역 쪽 상품 숫자(`_key_numbers`)가 앱 카드에 없으면 0."""
     h, a = norm_title(hist_title), norm_title(app_title)
     hb = _bigrams(h)
-    if not hb or not _numbers(h) <= _numbers(a):
+    if not hb or not _key_numbers(hist_title) <= _numbers(a):
         return 0.0
     return len(hb & _bigrams(a)) / len(hb)
 
