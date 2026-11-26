@@ -7,23 +7,24 @@
 
 import json
 import logging
+import re
 import shutil
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlparse
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, object_session, selectinload
 
 from app import models
 from app.auth import current_user
 from app.config import get_settings
 from app.db import get_session
-from app.ai.reviews import REVIEW_TITLE_MAX, SELLER_VALUES
+from app.ai.reviews import MUSINSA_SURVEY_DEFAULT, REVIEW_TITLE_MAX, SELLER_VALUES, TIP_MAX
 from app.images import FaceBlurError, InvalidImage, blur_relative, make_blurred, process_image
 
 logger = logging.getLogger("reviews")
@@ -107,11 +108,36 @@ class ReviewOut(BaseModel):
     photos: list[ReviewPhotoOut]
     # 첨삭 말투 샘플로 쓰는 것(상세·첨삭 요청 응답에만): {source: reviews|blog|none, count}
     style_ref: dict | None = None
+    # 연결된 체험단(docs/tasks/musinsa-trial-review.md): {id, title, status, source, review_due, review_days_left}
+    trial: dict | None = None
+
+
+def _trial_info(review: models.ProductReview) -> dict | None:
+    """연결된 체험단의 머리 표시용 정보. 후기 마감은 무신사가 보여 준 날짜(review_due_at), 없으면 받은 날 + 10일."""
+    from app.trials.schemas import REVIEW_DAYS, kst_date
+
+    session = object_session(review)
+    if review.trial_id is None or session is None:
+        return None
+    trial = session.get(models.Trial, review.trial_id)
+    if trial is None or trial.owner_id != review.owner_id:
+        return None
+    due = None
+    if trial.review_due_at is not None:
+        due = kst_date(trial.review_due_at)
+    elif trial.received_at is not None:
+        due = kst_date(trial.received_at) + timedelta(days=REVIEW_DAYS)
+    return {
+        "id": trial.id, "title": trial.title, "status": trial.status, "source": trial.source,
+        "review_due": due.isoformat() if due else None,
+        "review_days_left": (due - kst_date(_now())).days if due else None,
+    }
 
 
 def _out(review: models.ProductReview) -> ReviewOut:
     # claim_token·aside_session(연결기 인증값)은 내보내지 않는다
     return ReviewOut(
+        trial=_trial_info(review),
         id=review.id, platform=review.platform, kind=review.kind, trial_id=review.trial_id,
         product_url=review.product_url, product_name=review.product_name, option_text=review.option_text,
         purchased_at=review.purchased_at, rating=review.rating, answers=review.answers or {},
@@ -180,7 +206,9 @@ def _check_answers(answers) -> dict:
     for key, value in answers.items():
         if not isinstance(key, str) or len(key) > 40:
             raise HTTPException(422, "문항 답 형식이 올바르지 않아요.")
-        if isinstance(value, list):
+        if key == "survey":
+            value = _check_survey(value)
+        elif isinstance(value, list):
             if not all(isinstance(item, str) for item in value):
                 raise HTTPException(422, "문항 답 형식이 올바르지 않아요.")
             value = [item.strip() for item in value if item.strip()]
@@ -190,11 +218,40 @@ def _check_answers(answers) -> dict:
             raise HTTPException(422, "문항 답 형식이 올바르지 않아요.")
         if value:
             clean[key] = value
+    if len(clean.get("tip", "")) > TIP_MAX:
+        raise HTTPException(422, f"나만의 팁은 {TIP_MAX}자까지 쓸 수 있어요.")
     if "seller" in clean and clean["seller"] not in SELLER_VALUES:
         raise HTTPException(422, "판매자 만족도는 좋아요나 싫어요만 고를 수 있어요.")
     if len(json.dumps(clean, ensure_ascii=False).encode()) > ANSWERS_MAX_BYTES:
         raise HTTPException(422, "문항 답이 너무 길어요.")
     return clean
+
+
+SURVEY_MAX_ITEMS = 6
+SURVEY_TEXT_KEYS = {"key": 40, "question": 200, "left": 40, "right": 40}
+
+
+def _check_survey(value) -> list[dict]:
+    """무신사 만족도: [{key, question, left, right, step?}]. step은 1(왼쪽 끝)~5(오른쪽 끝), 안 골랐으면 없음."""
+    if not isinstance(value, list) or len(value) > SURVEY_MAX_ITEMS:
+        raise HTTPException(422, "만족도 형식이 올바르지 않아요.")
+    out = []
+    for item in value:
+        if not isinstance(item, dict) or set(item) - {*SURVEY_TEXT_KEYS, "step"}:
+            raise HTTPException(422, "만족도 형식이 올바르지 않아요.")
+        clean = {}
+        for name, limit in SURVEY_TEXT_KEYS.items():
+            text = item.get(name)
+            if not isinstance(text, str) or not text.strip() or len(text.strip()) > limit:
+                raise HTTPException(422, "만족도 형식이 올바르지 않아요.")
+            clean[name] = text.strip()
+        step = item.get("step")
+        if step is not None:
+            if isinstance(step, bool) or not isinstance(step, int) or not 1 <= step <= 5:
+                raise HTTPException(422, "만족도는 5칸 중 하나를 골라 주세요.")
+            clean["step"] = step
+        out.append(clean)
+    return out
 
 
 def _parse_answers(text: str) -> dict:
@@ -416,6 +473,52 @@ def create_review(
     return _with_style_ref(session, review)
 
 
+class FromTrialOut(BaseModel):
+    review: ReviewOut
+    created: bool
+
+
+def first_option(options: str) -> str:
+    """체험단 options(자유 형식, 우선순위 순)의 첫 옵션. 예: '110, 105' → '110'."""
+    for part in re.split(r"[\n,>→/]", options or ""):
+        part = " ".join(re.sub(r"^\s*(?:\d{1,2}[.)]|[-·*])\s+", "", part).split())  # 앞 번호·글머리표
+        if part:
+            return part[:300]
+    return ""
+
+
+@router.post("/from-trial/{trial_id}", response_model=FromTrialOut)
+def from_trial(trial_id: int, response: Response, session: Session = Depends(get_session),
+               user: models.User = Depends(current_user)):
+    """체험단 카드의 [무신사 후기 쓰기](docs/tasks/musinsa-trial-review.md '후기 담당' 1).
+    그 체험단에 연결된 후기가 있으면 가장 최근 것(200, created false), 없으면 무신사 체험단 후기를 새로 만든다(201)."""
+    trial = session.get(models.Trial, trial_id, with_for_update=True)
+    if trial is None or trial.owner_id != user.id:
+        raise HTTPException(404, "체험단을 찾지 못했어요.")
+    if trial.source != models.TRIAL_SOURCE_MUSINSA:
+        raise HTTPException(409, "무신사 체험단만 앱에서 무신사 후기를 쓸 수 있어요.")
+    existing = session.scalars(
+        select(models.ProductReview).where(models.ProductReview.owner_id == user.id,
+                                           models.ProductReview.trial_id == trial.id)
+        .order_by(models.ProductReview.id.desc())
+    ).first()
+    if existing is not None:
+        session.commit()  # 잠금 풀기
+        response.status_code = 200
+        return FromTrialOut(review=_with_style_ref(session, existing), created=False)
+    review = models.ProductReview(
+        owner_id=user.id, platform="musinsa", kind="trial", trial_id=trial.id,
+        product_url="", product_name=(trial.title or "").strip()[:300], option_text=first_option(trial.options),
+        answers={"survey": [dict(item) for item in MUSINSA_SURVEY_DEFAULT]}, draft="", status=TODO,
+    )
+    session.add(review)
+    session.commit()
+    session.refresh(review)
+    logger.info("review created from trial", extra={"job_id": f"review-{review.id}", "stage": "from_trial"})
+    response.status_code = 201
+    return FromTrialOut(review=_with_style_ref(session, review), created=True)
+
+
 @router.get("/{review_id}", response_model=ReviewOut)
 def get_review(review_id: int, session: Session = Depends(get_session), user: models.User = Depends(current_user)):
     return _with_style_ref(session, _get(review_id, session, user))
@@ -599,10 +702,23 @@ def manual_posted(review_id: int, body: ApproveIn, session: Session = Depends(ge
         review.title = body.title.strip()
     review.status, review.error, review.posted_at = POSTED, "", _now()
     review.post_detail = "사용자가 쇼핑몰에 직접 등록함"
+    _mark_trial_posted(session, review)
     session.commit()
     session.refresh(review)
     logger.info("review posted manually", extra={"job_id": f"review-{review.id}", "stage": "manual_posted"})
     return _with_style_ref(session, review)
+
+
+def _mark_trial_posted(session: Session, review: models.ProductReview) -> None:
+    """연결된 체험단이 선정·받음이면 '글 씀'(posted)으로. 이미 posted거나 다른 상태면 그대로."""
+    if review.trial_id is None:
+        return
+    trial = session.get(models.Trial, review.trial_id, with_for_update=True)
+    if trial is None or trial.owner_id != review.owner_id:
+        return
+    if trial.status in (models.TRIAL_SELECTED, models.TRIAL_RECEIVED):
+        trial.status = models.TRIAL_POSTED
+        logger.info("trial marked posted by review", extra={"job_id": f"review-{review.id}", "stage": "manual_posted"})
 
 
 @router.post("/{review_id}/cancel", response_model=ReviewOut)

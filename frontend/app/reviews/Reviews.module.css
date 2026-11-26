@@ -127,3 +127,18 @@
   justify-content: space-between;
   gap: 8px;
 }
+
+/* 무신사 체험단 만족도: 질문 아래 동그라미 5개(양 끝 이름) */
+.survey {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.surveyScale {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
