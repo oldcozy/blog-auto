@@ -413,6 +413,10 @@ class Trial(Base):
     # 무신사 응모 내역 신청 번호(/preuser/history/<번호>). 결과 확인이 한 번 맞추면 남겨 다음부터 번호로 바로 맞춘다
     # (2026-11-25: 신청함이 늘어 Aside에 넘기는 목록에서 오래된 카드가 빠지자 이름이 다른 12장을 새로 가져옴, 인계 기록 18)
     history_id: Mapped[str] = mapped_column(String(20), default="", server_default="", index=True)
+    # 무신사가 응모 내역 당첨 카드에 보여 준 후기 마감('26.12.07까지 후기 등록 필수', 2026-11-27 확인).
+    # 결과 확인이 읽어 채우고(announce_at처럼 한국 날짜 정오로 저장), 있으면 받은 날 + 10일 계산보다 먼저 쓴다
+    # (docs/tasks/musinsa-trial-review.md)
+    review_due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
 

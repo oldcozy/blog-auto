@@ -734,6 +734,12 @@ export type Trial = {
   result_note?: string;
   /** 연결된 블로그 글. */
   post?: { id: number; title: string; status: PostStatus } | null;
+  /**
+   * 0033부터(docs/tasks/musinsa-trial-review.md). review_due_at: 무신사 당첨 카드에 보인 후기 마감(결과 확인이 채움).
+   * 있으면 review_due·review_days_left도 이 날짜 기준. review: 이 체험단에 연결된 무신사 후기(가장 최근 것).
+   */
+  review_due_at?: string | null;
+  review?: { id: number; status: ReviewStatus } | null;
 };
 
 /** 체험단 수정(PATCH). received_at은 "YYYY-MM-DD"도 된다. post_id null이면 글 연결을 뗀다. */
@@ -1162,7 +1168,14 @@ export type ReviewAnswers = {
   size_fit?: string;
   recommend_for?: string;
   deadline?: string; // 쇼핑몰 화면의 리뷰 작성 기한('YYYY-MM-DD' 또는 화면 문구). 가져오기가 채운다
+  /** 무신사 체험단 후기: 작성 화면의 만족도 질문(필수, 5단계)과 고른 칸. docs/tasks/musinsa-trial-review.md */
+  survey?: ReviewSurveyItem[];
+  /** 무신사 체험단 필수 미션 '나만의 팁'(사용자가 적은 것만 본문에 들어감) */
+  tip?: string;
 };
+
+/** 무신사 만족도 한 줄. step: 1 = 왼쪽 끝(left) ~ 5 = 오른쪽 끝(right), 무신사 화면의 동그라미 순서 그대로. 안 골랐으면 없음 */
+export type ReviewSurveyItem = { key: string; question: string; left: string; right: string; step?: number };
 
 export type ReviewPhoto = {
   id: number;
@@ -1303,6 +1316,9 @@ export const reviewApi = {
   /** 무신사처럼 앱이 올리지 못하는 쇼핑몰: 사용자가 직접 올린 뒤 등록됨으로 */
   manualPosted: (id: number, final_text: string, title: string) =>
     request<Review>(`/reviews/${id}/manual-posted`, json("POST", { final_text, title })),
+  /** 체험단 카드의 [무신사 후기 쓰기]: 그 체험단에 연결된 무신사 후기를 열거나(created false) 새로 만든다(true) */
+  fromTrial: (trialId: number) =>
+    request<{ review: Review; created: boolean }>(`/reviews/from-trial/${trialId}`, { method: "POST" }),
   cancel: (id: number) => request<Review>(`/reviews/${id}/cancel`, { method: "POST" }),
   resolve: (id: number, posted: boolean) => request<Review>(`/reviews/${id}/resolve`, json("POST", { posted })),
   addPhotos: (id: number, form: FormData, onProgress?: (ratio: number) => void) =>
