@@ -60,7 +60,7 @@ def test_sync_prompt_opens_only_bigger_tabs_and_stops_at_difference():
     assert "넘겨도 안 씀" not in block  # trials·known은 예전 연결기용
     for required in ("차이만 맞추기", "무신사 숫자가 앱보다 **큰** 탭", "목록에 **없는** 카드만 items",
                      "차이 장수만큼 되면 그 탭은 거기서 멈추세요", "목록 끝에 닿아도 멈추세요",
-                     "모두 같으면 어떤 탭도 열지 말고", "따로 읽지 마세요", "**전체** 숫자도 무신사 < 앱",
+                     "모두 같으면 \"당첨\" 탭만 빼고 어떤 탭도 열지 마세요", "숫자가 같아도 열어", "따로 읽지 마세요", "**전체** 숫자도 무신사 < 앱",
                      "not_seen", "상세는 열지 말고", "어떤 버튼도 누르지 마세요"):
         assert required in text, required
     assert "맨 아래까지 스크롤해 모든 카드" not in text  # full 지시문이 아님

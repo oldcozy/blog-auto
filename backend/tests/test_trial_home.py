@@ -103,7 +103,7 @@ def test_counts_and_todos_are_mine_only(client):
     assert [t["key"] for t in todos] == [f"trial-review-{over}", f"trial-review-{soon}", "trials-announced"]
     first = todos[0]
     assert first["due_days"] == -2 and first["priority"] == 0 and "지났어요" in first["detail"]
-    assert todos[1] == {**todos[1], "due_days": 2, "priority": 2, "href": f"/new?trial={soon}", "action": "글 쓰기"}
+    assert todos[1] == {**todos[1], "due_days": 2, "priority": 2, "href": "/trials?tab=after", "action": "후기 쓰기"}
     assert todos[2]["title"] == "발표 완료 1개 결과 확인" and todos[2]["priority"] == 12 and todos[2]["href"] == "/trials?tab=applied"
 
 
