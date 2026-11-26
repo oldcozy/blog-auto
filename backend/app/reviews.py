@@ -9,7 +9,7 @@ import json
 import logging
 import re
 import shutil
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlparse
@@ -114,7 +114,8 @@ class ReviewOut(BaseModel):
 
 def _trial_info(review: models.ProductReview) -> dict | None:
     """연결된 체험단의 머리 표시용 정보. 후기 마감은 무신사가 보여 준 날짜(review_due_at), 없으면 받은 날 + 10일."""
-    from app.trials.schemas import REVIEW_DAYS, kst_date
+    # 마감 계산은 체험단 카드(TrialOut)와 같은 함수 하나로
+    from app.trials.schemas import kst_date, review_due_date
 
     session = object_session(review)
     if review.trial_id is None or session is None:
@@ -122,11 +123,7 @@ def _trial_info(review: models.ProductReview) -> dict | None:
     trial = session.get(models.Trial, review.trial_id)
     if trial is None or trial.owner_id != review.owner_id:
         return None
-    due = None
-    if trial.review_due_at is not None:
-        due = kst_date(trial.review_due_at)
-    elif trial.received_at is not None:
-        due = kst_date(trial.received_at) + timedelta(days=REVIEW_DAYS)
+    due = review_due_date(trial.review_due_at, trial.received_at)
     return {
         "id": trial.id, "title": trial.title, "status": trial.status, "source": trial.source,
         "review_due": due.isoformat() if due else None,
