@@ -633,7 +633,7 @@ export const textToHashtags = (text: string) => [
 
 /**
  * new AI 후보 → (planned 예전 '신청 대상', 후보와 같이 다룬다) → applying 신청 진행 중(에이전트 신청 중·결과 확인 전)
- * → applied 신청함 / failed 신청 실패 → selected 선정 / not_selected 미선정 → received 받음 → posted 글 씀.
+ * → applied 신청함 / failed 신청 실패 → selected 선정 / not_selected 미선정 → received 받음 → posted 후기 씀(무신사 후기 또는 블로그 글).
  * skipped 관심 없음(후보에서 뺀 것. 목록 기본값에서 빠지고 다음 고르기에서 제외).
  */
 export type TrialStatus =
@@ -657,7 +657,7 @@ export const TRIAL_STATUS_LABEL: Record<TrialStatus, string> = {
   selected: "선정",
   not_selected: "미선정",
   received: "받음",
-  posted: "글 씀",
+  posted: "후기 씀",
   skipped: "관심 없음",
 };
 

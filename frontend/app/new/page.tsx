@@ -322,7 +322,7 @@ export default function NewPost() {
               <p>
                 체험단: <strong>{trial ? trial.title || trial.url : `#${trialId}`}</strong>
                 <br />
-                <span className="small muted">이 글을 만들면 체험단 카드에 연결돼요. 네이버에 올리면 체험단이 &apos;글 씀&apos;으로 바뀌어요.</span>
+                <span className="small muted">이 글을 만들면 체험단 카드에 연결돼요. 네이버에 올리면 체험단이 &apos;후기 씀&apos;으로 바뀌어요.</span>
               </p>
               <button type="button" className="notice-close" disabled={submitting} onClick={removeTrial}>
                 빼기
