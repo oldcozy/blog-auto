@@ -1224,6 +1224,17 @@ export type Review = {
     peer_read_at?: string | null; // 상품 페이지(상품 정보·다른 구매자 리뷰)를 마지막으로 읽은 때(없으면 아직 안 읽음)
     product_info?: string; // 상품 페이지에서 읽은 판매자 설명 요약(없으면 빈 값)
   } | null;
+  /** 연결된 체험단(없거나 예전 서버면 null/undefined). review_due: 무신사가 보여 준 후기 마감, 없으면 받은 날 + 10일 */
+  trial?: ReviewTrialInfo | null;
+};
+
+export type ReviewTrialInfo = {
+  id: number;
+  title: string;
+  status: TrialStatus;
+  source: string;
+  review_due: string | null;
+  review_days_left: number | null;
 };
 
 export type ReviewChanges = Partial<
@@ -1274,6 +1285,21 @@ export const REVIEW_TEXT_MIN = 700; // 첨삭 본문 최소 글자 수(공백 �
 const REVIEW_TRIAL_NOTICE = "본 후기는 업체로부터 제품을 무상으로 제공받아 솔직하게 작성했습니다.";
 export const reviewBodyLength = (text: string) => text.replace(REVIEW_TRIAL_NOTICE, "").trim().length; // 쿠팡 '한줄 요약' 칸 최대 글자 수
 export const REVIEW_MAX_PHOTOS = 10;
+
+/** 무신사 체험단 후기(docs/tasks/musinsa-trial-review.md): '어떤 점이 좋았나요?' 칸 200~500자(무상 제공 문구 포함), 한줄 요약 없음 */
+export const MUSINSA_TRIAL_TEXT_MIN = 200;
+export const MUSINSA_TRIAL_TEXT_MAX = 500;
+export const MUSINSA_TRIAL_NOTICE = "체험단으로 제품을 제공받아 작성했어요.";
+/** 무신사 체험단 응모 내역 당첨 탭(후기 작성 버튼이 있는 곳). 휴대폰은 앱 주소로 연다(체험단 카드와 같은 방식) */
+export const MUSINSA_TRIAL_HISTORY_URL = "https://www.musinsa.com/preuser/history?tab=win";
+export const MUSINSA_TRIAL_HISTORY_APP_URL = `musinsaad://web?link=${encodeURIComponent(MUSINSA_TRIAL_HISTORY_URL)}`;
+/** 만족도 기본 질문(의류). 서버 MUSINSA_SURVEY_DEFAULT와 같다 */
+export const MUSINSA_SURVEY_DEFAULT: ReviewSurveyItem[] = [
+  { key: "fit", question: "착용감은 어땠나요?", left: "매우 편함", right: "매우 불편" },
+  { key: "quality", question: "상품의 품질이나 마감 상태는 어떤가요?", left: "매우 좋음", right: "매우 나쁨" },
+];
+export const isMusinsaTrial = (review: Pick<Review, "platform" | "kind">) =>
+  review.platform === "musinsa" && review.kind === "trial";
 export const REVIEW_MIN_DRAFT = 10;
 export const REVIEW_EDITABLE: ReviewStatus[] = ["todo", "draft", "polished", "failed", "needs_review"];
 export const REVIEW_POLISHABLE: ReviewStatus[] = ["todo", "draft", "polished", "failed"];

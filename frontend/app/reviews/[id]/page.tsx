@@ -7,8 +7,14 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } f
 import { WorkerNotice } from "@/components/WorkerNotice";
 import {
   api,
+  isMusinsaTrial,
   isNotFound,
   isRedirectingToLogin,
+  MUSINSA_SURVEY_DEFAULT,
+  MUSINSA_TRIAL_HISTORY_APP_URL,
+  MUSINSA_TRIAL_HISTORY_URL,
+  MUSINSA_TRIAL_TEXT_MAX,
+  MUSINSA_TRIAL_TEXT_MIN,
   loginsApi,
   isReviewVanished,
   REVIEW_MISSING_NOTE,
@@ -33,7 +39,7 @@ import { startPolling } from "@/lib/poll";
 import { useLeaveGuard } from "@/lib/useLeaveGuard";
 
 import { PhotoGrid } from "../PhotoGrid";
-import { cleanAnswers, ReviewFields, type ReviewFieldsValue } from "../ReviewFields";
+import { cleanAnswers, ReviewFields, surveyStepText, type ReviewFieldsValue } from "../ReviewFields";
 import styles from "../Reviews.module.css";
 
 const REFRESH_MS = 3000;
@@ -42,9 +48,38 @@ const FINAL_MAX = 3000;
 const dateTime = (iso: string) =>
   new Date(iso).toLocaleString("ko-KR", { month: "long", day: "numeric", hour: "numeric", minute: "2-digit" });
 
-const fieldsOf = (r: Review): ReviewFieldsValue => ({ rating: r.rating, answers: r.answers ?? {}, draft: r.draft });
+// 무신사 체험단 후기에 만족도 질문이 없으면(예전에 만든 후기) 기본 질문(의류)을 채운다
+const fieldsOf = (r: Review): ReviewFieldsValue => ({
+  rating: r.rating,
+  answers:
+    isMusinsaTrial(r) && !r.answers?.survey?.length
+      ? { ...(r.answers ?? {}), survey: MUSINSA_SURVEY_DEFAULT }
+      : (r.answers ?? {}),
+  draft: r.draft,
+});
 const productOf = (r: Review) => ({ product_url: r.product_url, product_name: r.product_name, option_text: r.option_text });
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+/** 손가락으로 누르는 기기(휴대폰·태블릿)인지. 무신사를 앱 주소로 열지 정한다(사용자 에이전트는 보지 않는다). */
+function useTouchDevice() {
+  const [touch, setTouch] = useState(false);
+  useEffect(() => {
+    if (typeof window.matchMedia !== "function") return;
+    const query = window.matchMedia("(pointer: coarse)");
+    const update = () => setTouch(query.matches);
+    update();
+    query.addEventListener?.("change", update);
+    return () => query.removeEventListener?.("change", update);
+  }, []);
+  return touch;
+}
+
+/** 체험단 후기 마감 D-day(연결된 체험단의 review_due 기준). */
+function trialDueText(daysLeft: number): { text: string; urgent: boolean } {
+  if (daysLeft < 0) return { text: "마감 지남", urgent: true };
+  if (daysLeft === 0) return { text: "D-day", urgent: true };
+  return { text: `D-${daysLeft}`, urgent: daysLeft <= 3 };
+}
 
 export default function ReviewPage() {
   const id = Number(useParams<{ id: string }>().id);
@@ -65,6 +100,7 @@ export default function ReviewPage() {
   const [copied, setCopied] = useState("");
   // 쿠팡 로그인이 풀렸는지(service_logins). 풀린 동안 등록 대기 후기는 '로그인 기다림'(login-state.md 후기 2)
   const [coupangLost, setCoupangLost] = useState(false);
+  const touch = useTouchDevice();
 
   useEffect(() => {
     let cancelled = false;
@@ -267,6 +303,16 @@ export default function ReviewPage() {
           ? `내 블로그 글 ${ref.count}편의 말투를 참고했어요.`
           : "";
   const deadline = status === "posted" || vanished ? null : reviewDeadline(review.answers?.deadline);
+  // 무신사 체험단 후기: 500자 칸, 한줄 요약 없음, 사진·동의는 무신사에서 직접(docs/tasks/musinsa-trial-review.md)
+  const trialMode = isMusinsaTrial(review);
+  const trialLength = finalText.trim().length;
+  const trialLengthBad = trialLength < MUSINSA_TRIAL_TEXT_MIN || trialLength > MUSINSA_TRIAL_TEXT_MAX;
+  const trialDue =
+    trialMode && status !== "posted" && review.trial?.review_days_left != null
+      ? trialDueText(review.trial.review_days_left)
+      : null;
+  const musinsaUrl = touch ? MUSINSA_TRIAL_HISTORY_APP_URL : MUSINSA_TRIAL_HISTORY_URL;
+  const trialPolishedShort = trialMode && hasPolished && review.polished.trim().length < MUSINSA_TRIAL_TEXT_MIN;
 
   return (
     <main>
@@ -283,6 +329,17 @@ export default function ReviewPage() {
               <span className={`badge ${REVIEW_BADGE[status]}`}>{vanished ? "기간 지남" : REVIEW_STATUS_LABEL[status]}</span> {platformName}
               {review.option_text && ` · ${review.option_text}`}
               {review.delivered_at && ` · 배송 ${new Date(review.delivered_at).toLocaleDateString("ko-KR")}`}
+              {trialDue && (
+                <>
+                  {" · "}
+                  <span className={trialDue.urgent ? "warn-text" : undefined}>
+                    <strong>
+                      후기 마감 {trialDue.text}
+                      {review.trial?.review_due && ` (${review.trial.review_due.slice(5).replace("-", ".")})`}
+                    </strong>
+                  </span>
+                </>
+              )}
               {deadline && (
                 <>
                   {" · "}
@@ -305,8 +362,14 @@ export default function ReviewPage() {
       )}
 
       {/* ───── 상태 안내 ───── */}
-      {status === "todo" && (
+      {status === "todo" && !trialMode && (
         <p className="notice">쿠팡에서 가져온 &apos;작성할 상품&apos;이에요. 아래에 별점과 초안을 적고 사진을 넣은 뒤 [첨삭 받기]를 눌러요.</p>
+      )}
+      {status === "todo" && trialMode && (
+        <p className="notice">
+          무신사 체험단 후기예요. 아래에 별점·만족도·나만의 팁·메모를 적고 [첨삭 받기]를 누르면 무신사 칸(200~500자)에 맞는 글이
+          나와요.
+        </p>
       )}
       {status === "polishing" && (
         <div className="notice" role="status">
@@ -391,7 +454,13 @@ export default function ReviewPage() {
             왼쪽이 내 초안, 오른쪽이 AI가 다듬은 글이에요. 아래 &apos;등록할 글&apos;을 고친 뒤 {byHand ? "복사해 직접 올리고 [직접 등록했어요]를" : "[이대로 등록]을"} 눌러요.
           </p>
           {styleRefText && <p className="hint">{styleRefText}</p>}
-          {polishedShort && (
+          {trialPolishedShort && (
+            <p className="notice warn">
+              첨삭본이 {review.polished.trim().length}자예요(무신사는 {MUSINSA_TRIAL_TEXT_MIN}자 이상). 아래 &apos;내 경험&apos;의 메모를 몇 줄
+              더 적고 [다시 첨삭 받기]를 눌러 보세요.
+            </p>
+          )}
+          {!trialMode && polishedShort && (
             <p className="notice warn">
               첨삭본이 {reviewBodyLength(review.polished)}자예요({REVIEW_TEXT_MIN}자 목표). 초안을 조금 더 적으면 길어져요. 아래 &apos;내
               경험&apos;의 질문을 눌러 몇 줄 더 적고 [다시 첨삭 받기]를 눌러 보세요.
@@ -408,17 +477,29 @@ export default function ReviewPage() {
             </div>
           </div>
 
-          <div className={styles.titleRow}>
-            <label htmlFor="title">한줄 요약</label>
-            <span className={`small ${titleTooLong ? "warn-text" : "muted"}`}>
-              {title.trim().length}/{REVIEW_TITLE_MAX}자
-            </span>
-          </div>
-          <input id="title" type="text" value={title} maxLength={REVIEW_TITLE_MAX} disabled={!editable || disabled} onChange={(e) => setTitle(e.target.value)} />
+          {trialMode ? (
+            <MusinsaTrialSteps review={review} fields={fields} />
+          ) : (
+            <>
+              <div className={styles.titleRow}>
+                <label htmlFor="title">한줄 요약</label>
+                <span className={`small ${titleTooLong ? "warn-text" : "muted"}`}>
+                  {title.trim().length}/{REVIEW_TITLE_MAX}자
+                </span>
+              </div>
+              <input id="title" type="text" value={title} maxLength={REVIEW_TITLE_MAX} disabled={!editable || disabled} onChange={(e) => setTitle(e.target.value)} />
+            </>
+          )}
 
           <div className={styles.titleRow}>
-            <label htmlFor="final_text">등록할 글</label>
-            <span className="small muted">{finalText.trim().length}자</span>
+            <label htmlFor="final_text">{trialMode ? "3. 어떤 점이 좋았나요? (본문)" : "등록할 글"}</label>
+            {trialMode ? (
+              <span className={`small ${trialLengthBad ? "warn-text" : "muted"}`}>
+                {trialLength}/{MUSINSA_TRIAL_TEXT_MAX}
+              </span>
+            ) : (
+              <span className="small muted">{finalText.trim().length}자</span>
+            )}
           </div>
           <textarea
             id="final_text"
@@ -429,7 +510,42 @@ export default function ReviewPage() {
             onChange={(e) => setFinalText(e.target.value)}
           />
           {review.kind === "trial" && <p className="hint">체험단 상품이라 무상 제공 문구가 끝에 붙어 있어요. 지우지 마세요.</p>}
-          {editable && byHand && (
+          {trialMode && trialLengthBad && (
+            <p className="hint warn-text">
+              무신사 본문은 {MUSINSA_TRIAL_TEXT_MIN}자 이상 {MUSINSA_TRIAL_TEXT_MAX}자까지예요(무상 제공 문구 포함).
+            </p>
+          )}
+          {trialMode && (
+            <ol className="small" style={{ margin: "12px 0 0", paddingLeft: 20, lineHeight: 1.7 }} start={4}>
+              <li>사진 첨부: 사진 5장 이상 · 착용(사용) 사진 1장 포함 · 직접 찍은 사진만(AI 편집 금지)</li>
+              <li>동의 체크 1개(홍보 콘텐츠 사용 동의) → [등록하기]</li>
+            </ol>
+          )}
+          {editable && trialMode && (
+            <>
+              <p className="hint" style={{ marginTop: 12 }}>
+                앱은 무신사에 대신 올리지 않아요. 본문을 복사해 무신사 당첨 탭의 [체험단 후기 작성]에 붙이고, 별점·만족도·사진·동의는 직접
+                고른 뒤 등록하고 [직접 등록했어요]를 눌러요.
+              </p>
+              <div className="actions" style={{ marginTop: 8 }}>
+                <button type="button" className="btn grow" disabled={disabled || !finalText.trim()} onClick={() => copy("본문", finalText.trim())}>
+                  {copied === "본문" ? "본문 복사됨" : "본문 복사"}
+                </button>
+                <a className="btn grow" href={musinsaUrl} target="_blank" rel="noopener noreferrer">
+                  무신사에서 열기
+                </a>
+              </div>
+              <div className="actions" style={{ marginTop: 8 }}>
+                <button type="button" className="btn grow" disabled={disabled || !finalDirty} onClick={saveFinal}>
+                  본문 저장
+                </button>
+                <button type="button" className="btn primary grow" disabled={disabled || !finalText.trim()} onClick={manualPosted}>
+                  {busy === "등록됨으로 바꾸는 중" ? busy : "직접 등록했어요"}
+                </button>
+              </div>
+            </>
+          )}
+          {editable && byHand && !trialMode && (
             <>
               <p className="hint" style={{ marginTop: 12 }}>
                 {platformName} 후기는 앱이 대신 올리지 못해요. 한줄 요약과 등록할 글을 복사해 {platformName}에 직접 올린 뒤 [직접 등록했어요]를 눌러요.
@@ -534,6 +650,7 @@ export default function ReviewPage() {
             onChange={setFields}
             disabled={disabled}
             idPrefix="edit"
+            musinsaTrial={trialMode}
             topics={review.style_ref?.topics ?? []}
           />
         ) : (
@@ -579,7 +696,13 @@ export default function ReviewPage() {
         {review.review_url && <p className="hint">리뷰 작성 화면 주소가 있어 Aside가 그 화면으로 바로 가서 등록해요.</p>}
       </details>
 
-      {/* ───── 사진 ───── */}
+      {/* ───── 사진(무신사 체험단은 무신사에 직접 붙이므로 숨긴다) ───── */}
+      {trialMode ? (
+        <p className="notice" role="note">
+          사진은 무신사 후기 화면에 직접 붙여요: 사진 5장 이상 · 착용(사용) 사진 1장 포함 · 직접 찍은 사진만(AI로 만들거나 편집한
+          사진은 적립금 회수).
+        </p>
+      ) : (
       <section className="card" aria-labelledby="photos-heading">
         <div className="card-head">
           <h2 id="photos-heading">사진</h2>
@@ -610,6 +733,7 @@ export default function ReviewPage() {
         />
         {review.photos.length === 0 && <p className="muted small">사진이 없어요.</p>}
       </section>
+      )}
 
       {/* ───── 지우기 ───── */}
       {status !== "posting" && (
@@ -663,5 +787,33 @@ export default function ReviewPage() {
         </div>
       )}
     </main>
+  );
+}
+
+/** 무신사 '체험단 후기 작성' 화면 순서: 1. 별점 2. 만족도(질문마다 고른 칸). 3~5(본문·사진·동의)는 아래에 이어진다. */
+function MusinsaTrialSteps({ review, fields }: { review: Review; fields: ReviewFieldsValue }) {
+  const survey = fields.answers.survey ?? [];
+  return (
+    <>
+      <ol className="small" style={{ margin: "12px 0 0", paddingLeft: 20, lineHeight: 1.7 }}>
+        <li>
+          별점:{" "}
+          {fields.rating ? <strong>{"★".repeat(fields.rating)}</strong> : <span className="warn-text">아래 &apos;내 경험&apos;에서 골라요</span>}
+        </li>
+        <li>
+          만족도
+          <ul style={{ margin: 0, paddingLeft: 16 }}>
+            {survey.map((item) => (
+              <li key={item.key}>
+                {item.question} → <strong className={item.step ? undefined : "warn-text"}>{surveyStepText(item)}</strong>
+              </li>
+            ))}
+          </ul>
+        </li>
+      </ol>
+      {!review.answers?.tip && (
+        <p className="hint warn-text">나만의 팁이 없어요. 체험단 필수 미션이라 아래 &apos;내 경험&apos;에 적고 다시 첨삭하면 좋아요.</p>
+      )}
+    </>
   );
 }
