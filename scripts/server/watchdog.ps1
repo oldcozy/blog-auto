@@ -2,7 +2,10 @@
 # 1) WSL이 응답하지 않으면(메모리 부족 뒤 0x80072745처럼 굳은 상태) wsl --shutdown 후 다시 켠다.
 # 2) 백엔드 /health가 3분 넘게 응답하지 않으면 같은 방법으로 다시 켠다.
 # 3) 체험단 연결기 작업이 꺼져 있으면 켠다.
-# 파일을 지우거나 옮기지 않는다. 기록은 %LOCALAPPDATA%\blog-auto\watchdog.log 에 덧붙인다(1MB 넘으면 새로 시작).
+# 4) 회차마다 메모리 한 줄을 memory.log에 남긴다(2026-11-26: 11-21 메모리 부족 때 무엇이 다 썼는지 기록이 없었음).
+#    커밋이 한도의 90%를 넘으면 watchdog.log에도 남긴다(1시간에 한 번).
+# 이 스크립트의 기록 파일(%LOCALAPPDATA%\blog-auto 아래) 말고는 파일을 지우거나 옮기지 않는다.
+# watchdog.log는 덧붙이고 1MB 넘으면 새로 시작, memory.log는 1MB 넘으면 memory.prev.log로 바꿔 둔다(약 2주치씩).
 $ErrorActionPreference = 'Continue'
 $logDir = Join-Path $env:LOCALAPPDATA 'blog-auto'
 New-Item -ItemType Directory -Force -Path $logDir | Out-Null
@@ -13,6 +16,40 @@ function Say($m) {
     Add-Content -Path $log -Value ("{0} {1}" -f (Get-Date -Format 's'), $m) -Encoding utf8
 }
 $health = 'http://100.118.184.104:8000/health'
+$memLog = Join-Path $logDir 'memory.log'
+$memWarn = Join-Path $logDir 'memory.warn'
+
+function Format-GB($bytes) { '{0:N1}GB' -f ($bytes / 1GB) }
+
+# 예: 2026-11-26T12:00:00 램 여유 3.2GB/11.9GB · 커밋 14.1GB/26.0GB(54%) · WSL 3.8GB · 커밋 상위: Aside 1.8GBx23, chrome 0.9GBx15, …(x 뒤는 프로세스 수)
+# 커밋(PrivateMemorySize)은 '가상 메모리 부족'의 기준이고, WSL(vmmemWSL)은 커밋에 안 잡혀 작업 집합으로 따로 적는다.
+function Write-MemoryLine {
+    $os = Get-CimInstance Win32_OperatingSystem
+    $free = [double]$os.FreePhysicalMemory * 1KB
+    $total = [double]$os.TotalVisibleMemorySize * 1KB
+    $limit = [double]$os.TotalVirtualMemorySize * 1KB
+    $used = $limit - [double]$os.FreeVirtualMemory * 1KB
+    $pct = [int](100 * $used / $limit)
+    $procs = Get-Process
+    $wsl = ($procs | Where-Object { $_.ProcessName -like 'vmmem*' } | Measure-Object WorkingSet64 -Sum).Sum
+    $top = $procs | Where-Object { $_.ProcessName -notlike 'vmmem*' } | Group-Object ProcessName | ForEach-Object {
+        [pscustomobject]@{ Name = $_.Name; Count = $_.Count; Bytes = ($_.Group | Measure-Object PrivateMemorySize64 -Sum).Sum }
+    } | Sort-Object Bytes -Descending | Select-Object -First 8
+    $names = ($top | ForEach-Object { '{0} {1}x{2}' -f $_.Name, (Format-GB $_.Bytes), $_.Count }) -join ', '
+    $line = '{0} 램 여유 {1}/{2} · 커밋 {3}/{4}({5}%) · WSL {6} · 커밋 상위: {7}' -f (Get-Date -Format 's'),
+        (Format-GB $free), (Format-GB $total), (Format-GB $used), (Format-GB $limit), $pct, (Format-GB $wsl), $names
+    if ((Test-Path $memLog) -and (Get-Item $memLog).Length -gt 1MB) {
+        Move-Item -Force -Path $memLog -Destination (Join-Path $logDir 'memory.prev.log')
+    }
+    Add-Content -Path $memLog -Value $line -Encoding utf8
+    if ($pct -ge 90) {
+        $last = Get-Content $memWarn -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $last -or ((Get-Date) - [datetime]$last -gt (New-TimeSpan -Hours 1))) {
+            Set-Content -Path $memWarn -Value (Get-Date -Format 's') -Encoding utf8
+            Say ("메모리 경고: 커밋 {0}% · 커밋 상위: {1}" -f $pct, $names)
+        }
+    }
+}
 
 function Test-Wsl {
     $job = Start-Job { wsl.exe -d Ubuntu --exec /bin/true; $LASTEXITCODE }
@@ -29,6 +66,9 @@ function Restart-Wsl($why) {
     wsl.exe -d Ubuntu --exec /bin/true
     Set-Content -Path $state -Value '' -Encoding utf8
 }
+
+# WSL 확인(최대 60초)보다 먼저: WSL이 굳어 있어도 그때 메모리를 남긴다. 실패해도 감시는 계속한다
+try { Write-MemoryLine } catch { Say ("메모리 기록 실패: {0}" -f $_.Exception.Message) }
 
 if (-not (Test-Wsl)) {
     Restart-Wsl 'WSL 응답 없음'
