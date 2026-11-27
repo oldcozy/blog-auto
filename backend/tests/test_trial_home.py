@@ -105,6 +105,15 @@ def test_counts_and_todos_are_mine_only(client):
     assert first["due_days"] == -2 and first["priority"] == 0 and "지났어요" in first["detail"]
     assert todos[1] == {**todos[1], "due_days": 2, "priority": 2, "href": "/trials?tab=after", "action": "후기 쓰기"}
     assert todos[2]["title"] == "발표 완료 1개 결과 확인" and todos[2]["priority"] == 12 and todos[2]["href"] == "/trials?tab=applied"
+    # 무신사 보안 확인에 막힌 동안은 [결과 확인]을 재촉하지 않고 당첨 알림 → [선정됐어요]로 안내
+    with SessionLocal() as session:
+        me = users.local_user(session).id
+        session.add(models.TrialCheck(owner_id=me, status="failed", trigger="daily", result={"challenge": True},
+                                      message="보안 확인", finished_at=now))
+        session.commit()
+    todo = client.get("/api/home/trials").json()["todos"][2]
+    assert todo["key"] == "trials-announced" and "당첨 알림" in todo["title"] and "[선정됐어요]" in todo["detail"]
+    assert todo["action"] == "보기"
 
 
 def test_login_lost_todo_and_new_today(client):

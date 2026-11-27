@@ -28,7 +28,9 @@ mode·대상 번호는 작업 result에 남긴다(DB 칸을 늘리지 않음).
 주소(goods_img)가 비어 있으면 incremental 작업을 만든다(수동·하루 한 번 모두). 이때 대상 신청 목록은 비어 있고(win_only),
 Aside는 탭 숫자와 당첨 탭만 읽는다.
 보안 확인(Cloudflare '사람인지 확인'·캡차)에 막힌 실패는 로그인 풀림으로 처리하지 않고, 사용자가 서버 Aside 브라우저에서 직접
-체크하도록 안내한다(CHALLENGE_MESSAGE, 하루 한 번 메일). 우회는 하지 않는다.
+체크하도록 안내한다(CHALLENGE_MESSAGE). 우회는 하지 않는다. 막힌 동안(blocked.py) 하루 한 번 자동 확인을 만들지 않고, 메일은
+막힘이 시작될 때 한 번만. 사용자가 체크를 통과하고 [체크 통과했어요](로그인 확인 작업)를 누르면 막힘이 풀리고 다음 claim에서
+밀린 결과 확인을 24시간을 기다리지 않고 만든다(2026-11-27 사용자 결정).
 """
 
 import hashlib
@@ -48,7 +50,7 @@ from sqlalchemy.orm import Session
 from app import logins, models
 from app.auth import current_user
 from app.db import get_session
-from app.trials import dedupe
+from app.trials import blocked, dedupe
 from app.trials.executions import IN_AGENT, NO_PROFILE, authenticate_agent, enabled, now, online, owner_profile
 from app.trials.picks import _event_id, _one_line
 from app.trials.schemas import (
@@ -80,8 +82,9 @@ MISSING_SHOWN = 10  # incremental 결과 메시지에 번호로 보여 줄 '못 
 AFTER_STATUSES = (models.TRIAL_SELECTED, models.TRIAL_NOT_SELECTED, models.TRIAL_RECEIVED, models.TRIAL_POSTED)
 WIN_FILL_STATUSES = (models.TRIAL_SELECTED, models.TRIAL_RECEIVED)  # 후기 마감·사진 주소를 채울 당첨 카드
 CHALLENGE_MESSAGE = ("무신사 보안 확인(사람인지 확인)에 막혔어요. 서버 노트북의 Aside 브라우저(그 계정 프로필)에서 "
-                     "무신사 체험단 내역을 열어 체크를 직접 누른 뒤 다시 돌려 주세요.")
-CHALLENGE_MAIL_SUBJECT = "체험단 결과 확인 · 무신사 보안 확인에 막혔어요"
+                     "무신사 체험단 내역을 열어 체크를 직접 누른 뒤 체험단 화면의 [체크 통과했어요]를 눌러 주세요.")
+# 로그인 확인([체크 통과했어요]·[다시 로그인했어요])이 아직 보안 확인 화면을 본 경우. 로그인 풀림이 아니고 메일도 없다
+LOGIN_CHALLENGE_MESSAGE = "아직 보안 확인 화면이에요. 서버 Aside 브라우저에서 체크를 누른 뒤 다시 눌러 주세요"
 # Aside 메모·연결기 실패 문구에서 보안 확인 화면을 알아보는 말(blocked_reason이 없는 예전 연결기 답도 알아본다)
 CHALLENGE_RE = re.compile(r"cloudflare|captcha|challenge|turnstile|사람인지|보안\s*확인|로봇이\s*아닙니다|캡차|캡챠", re.I)
 
@@ -238,6 +241,9 @@ def _daily_due(session: Session, owner_id: int, at: datetime) -> datetime | None
         ended = _utc(last.finished_at or last.updated_at)
         if row is not None and row.state == models.LOGIN_OK and row.changed_at and _utc(row.changed_at) > ended:
             return at
+        # 보안 확인에 막혀 실패했는데 그 뒤 막힘이 풀렸으면([체크 통과했어요] 등) 밀린 확인을 바로
+        if isinstance(last.result, dict) and last.result.get("challenge") and not blocked.is_blocked(session, owner_id):
+            return at
     return _utc(last.created_at) + DAILY_INTERVAL
 
 
@@ -246,6 +252,8 @@ def next_daily_at(session: Session, user: models.User) -> datetime | None:
         return None
     if logins.is_lost(session, user.id, logins.MUSINSA):
         return None  # 로그인이 풀린 동안 멈춤
+    if blocked.is_blocked(session, user.id):
+        return None  # 보안 확인에 막힌 동안 쉼(매일 Cloudflare를 두드리지 않게)
     current = now()
     due = _daily_due(session, user.id, current)
     return None if due is None else max(due, current)
@@ -262,6 +270,8 @@ def ensure_daily(session: Session) -> int:
             continue
         if logins.is_lost(session, user.id, logins.MUSINSA):
             continue  # 무신사 로그인이 풀린 동안 자동 확인을 만들지 않는다(docs/tasks/login-state.md)
+        if blocked.is_blocked(session, user.id):
+            continue  # 보안 확인에 막힌 동안도 쉰다([체크 통과했어요]로 풀리면 다음 claim에 바로)
         if session.scalar(select(models.TrialCheck.id).where(
             models.TrialCheck.owner_id == user.id, models.TrialCheck.active_slot == 1,
         )):
@@ -1151,34 +1161,22 @@ def fail_check(check_id: int, data: FailInput, session: Session = Depends(get_se
         # 예전 연결기는 보안 확인도 '로그인·인증'(login=False)으로 보낸다: 문구로도 알아본다
         challenge = data.challenge or (data.login is not True and bool(CHALLENGE_RE.search(data.message or "")))
         if challenge:
-            check.result = {**(check.result or {}), "challenge": True}
-            _finish(check, "failed", prefix + CHALLENGE_MESSAGE + " · " + detail)
+            login_check = check.trigger == LOGIN_TRIGGER
+            # 막힘이 새로 시작되면 메일 한 번(로그인 확인은 사용자가 화면 앞에 있으니 메일 없이 화면 메시지만)
+            mail = blocked.starts_block(session, check.owner_id) and not login_check
+            check.result = {**(check.result or {}), "challenge": True, **({"challenge_mailed": True} if mail else {})}
+            _finish(check, "failed", (prefix + LOGIN_CHALLENGE_MESSAGE if login_check else prefix + CHALLENGE_MESSAGE)
+                    + " · " + detail)
             # 로그인은 된 상태다(보안 확인 화면은 로그인 풀림이 아님): 로그인 상태는 확인 시각만 남기고 그대로
             logins.report(session, check.owner_id, logins.MUSINSA, None)
-            mail = _challenge_mail(session, check)
         else:
             _finish(check, "failed", prefix + detail)
             logins.report(session, check.owner_id, logins.MUSINSA, data.login, _one_line(data.message, 300))
         session.commit()
         logger.warning("trial check failed", extra={"job_id": f"check-{check.id}", "stage": "check_fail"})
     if mail:
-        logins.notify_user(session, check.owner_id, CHALLENGE_MAIL_SUBJECT, mail, href="/trials")
+        blocked.mail(session, check.owner_id)
     return {"check": output(check)}
-
-
-def _challenge_mail(session: Session, check: models.TrialCheck) -> str | None:
-    """보안 확인에 막힌 실패의 안내 메일 본문. 같은 계정에 하루(한국 날짜) 한 번만(하루 한 번 자동·수동이 겹쳐도)."""
-    today = _kst_day(now())
-    for row in session.scalars(select(models.TrialCheck).where(
-        models.TrialCheck.owner_id == check.owner_id, models.TrialCheck.id != check.id,
-        models.TrialCheck.status == "failed", models.TrialCheck.finished_at >= now() - timedelta(days=2),
-    )):
-        result = row.result if isinstance(row.result, dict) else {}
-        if result.get("challenge_mailed") and row.finished_at and _kst_day(row.finished_at) == today:
-            return None
-    check.result = {**(check.result or {}), "challenge_mailed": True}
-    return (CHALLENGE_MESSAGE + "\n무신사 로그인은 풀리지 않았어요(로그인 상태는 그대로). "
-            "Aside는 보안 확인을 대신 누르지 않고 멈춰요.\n체크를 누른 뒤 체험단 화면의 [결과 확인]을 다시 눌러 주세요.")
 
 
 def _finish_login_check(session: Session, check: models.TrialCheck, data: "ResultInput") -> dict:
@@ -1186,15 +1184,48 @@ def _finish_login_check(session: Session, check: models.TrialCheck, data: "Resul
     아니면 풀린 채로 둔다."""
     note = _one_line(data.message, 300)
     check.aside_session = _one_line(data.session_id, 80)
+    if data.logged_in is not True and CHALLENGE_RE.search(data.message or ""):
+        # 예전 연결기는 보안 확인 화면도 logged_in=false로 답한다: 로그인 풀림으로 처리하지 않는다(막힘은 그대로)
+        check.result = {**(check.result or {}), "logged_in": None, "challenge": True}
+        _finish(check, "failed", "로그인 확인 실패: " + LOGIN_CHALLENGE_MESSAGE + (f" · {note}" if note else ""))
+        logins.report(session, check.owner_id, logins.MUSINSA, None)
+        session.commit()
+        return {"accepted": True, "check": output(check)}
     check.result = {**(check.result or {}), "logged_in": data.logged_in}
     if data.logged_in:
         _finish(check, "done", "무신사 로그인이 확인됐어요" + (f" · {note}" if note else ""))
     else:
         _finish(check, "failed", "로그인 확인 실패: 아직 로그인 화면이에요" + (f" · {note}" if note else ""))
     logins.report(session, check.owner_id, logins.MUSINSA, data.logged_in, note or "로그인 확인 작업")
+    if data.logged_in:
+        session.flush()
+        catchup = catchup_jobs(session, check.owner_id)
+        if catchup:
+            check.message = ("확인됐어요. 밀린 일을 이어서 돌려요: " + " · ".join(catchup))[:2000]
+            check.result = {**check.result, "catchup": catchup}
     session.commit()
     logger.info("trial login check: %s", data.logged_in, extra={"job_id": f"check-{check.id}", "stage": "login_check"})
     return {"accepted": True, "check": output(check)}
+
+
+def catchup_jobs(session: Session, owner_id: int | None) -> list[str]:
+    """로그인 확인이 통과한 뒤 다음 claim에서 바로 생길 자동 작업 이름(고르기 → 결과 확인 순서). 메시지용."""
+    from app.trials import daily, settings as trial_settings  # daily → picks → checks 순환을 피한다
+
+    user = session.get(models.User, owner_id) if owner_id is not None else None
+    if user is None:
+        return []
+    current = now()
+    names = []
+    pick_at = daily.next_daily_pick_at(session, user, trial_settings.get_row(session, user.id))
+    if pick_at is not None and pick_at <= current and not session.scalar(select(models.TrialPick.id).where(
+        models.TrialPick.owner_id == user.id, models.TrialPick.active_slot == 1,
+    )):
+        names.append("고르기")
+    check_at = next_daily_at(session, user)
+    if check_at is not None and check_at <= current and (due_trials(session, user.id, current) or win_gaps(session, user.id)):
+        names.append("결과 확인")
+    return names
 
 
 # ---------------------------------------------------------------- [다시 로그인했어요] (docs/tasks/login-state.md)
@@ -1214,7 +1245,9 @@ def current_login_check(session: Session = Depends(get_session), user: models.Us
     return {"state": row.state if row else models.LOGIN_UNKNOWN, "detail": row.detail if row else "",
             "changed_at": _utc(row.changed_at).isoformat() if row and row.changed_at else None,
             "check": output(check) if check else None, "connected": online(session),
-            "has_aside_profile": bool(user.aside_profile)}
+            "has_aside_profile": bool(user.aside_profile),
+            # 보안 확인 막힘(blocked.py): 화면이 차분한 안내 띠와 [체크 통과했어요]를 보인다
+            **blocked.view(session, user.id)}
 
 
 @router.post("/login", status_code=201)

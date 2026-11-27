@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session, selectinload
 from app import models
 from app.auth import current_user
 from app.db import get_session
-from app.trials import daily
+from app.trials import blocked, daily
 from app.trials import settings as trial_settings
 from app.schemas import HomeStat, HomeSummary, HomeTodo
 from app.trials.schemas import (
@@ -267,7 +267,12 @@ def home_trials(session: Session = Depends(get_session), user: models.User = Dep
         models.Trial.owner_id == user.id, models.Trial.status == models.TRIAL_APPLIED,
         models.Trial.announce_at.is_not(None),
     )) if (days_left(t.announce_at) or 0) <= 0]
-    if announced:
+    if announced and blocked.is_blocked(session, user.id):
+        # 보안 확인에 막혀 자동 확인을 쉬는 동안은 [결과 확인]을 재촉하지 않고 당첨 알림 → [선정됐어요]로 안내(미선정은 맞추지 않아도 됨)
+        todos.append(HomeTodo(key="trials-announced", title=f"발표 완료 {len(announced)}개 · 당첨 알림 확인",
+                              detail="무신사 보안 확인에 막혀 자동 확인을 쉬어요. 당첨 알림을 받은 카드는 [선정됐어요]를 눌러 주세요",
+                              href="/trials?tab=applied", action="보기", priority=12))
+    elif announced:
         todos.append(HomeTodo(key="trials-announced", title=f"발표 완료 {len(announced)}개 결과 확인",
                               detail="Aside가 무신사 응모 내역을 읽어 당첨·미당첨을 표시해요",
                               href="/trials?tab=applied", action="결과 확인", priority=12))
