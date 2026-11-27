@@ -24,6 +24,11 @@ sync(차이만 맞추기, 2026-11-26 사용자 요청): 개수가 어긋날 때 
 그날 줄을 다 읽지 않으므로 '남은 것끼리 잇기'(_pair_by_elimination)는 쓰지 않는다. 예전 연결기는 모르는 mode를 full처럼
 읽으므로(결과에 read_mode가 없음) 그 결과는 세 탭을 다 읽은 것으로 보고 full처럼 반영한다.
 mode·대상 번호는 작업 result에 남긴다(DB 칸을 늘리지 않음).
+당첨 카드 정보 채우기(2026-11-27, 인계 기록 18-6): 발표가 지난 신청이 없어도 당첨·받음 카드에 무신사 후기 마감이나 상품 사진
+주소(goods_img)가 비어 있으면 incremental 작업을 만든다(수동·하루 한 번 모두). 이때 대상 신청 목록은 비어 있고(win_only),
+Aside는 탭 숫자와 당첨 탭만 읽는다.
+보안 확인(Cloudflare '사람인지 확인'·캡차)에 막힌 실패는 로그인 풀림으로 처리하지 않고, 사용자가 서버 Aside 브라우저에서 직접
+체크하도록 안내한다(CHALLENGE_MESSAGE, 하루 한 번 메일). 우회는 하지 않는다.
 """
 
 import hashlib
@@ -73,6 +78,12 @@ MAX_KNOWN = 60  # incremental: Aside에게 넘기는 '이미 반영된 것'(최�
 MAX_KNOWN_FULL = 300  # full: 결과를 아는 앱 카드도 넘겨 같은 카드를 다시 만들지 않게(T-full)
 MISSING_SHOWN = 10  # incremental 결과 메시지에 번호로 보여 줄 '못 찾음' 대상 수
 AFTER_STATUSES = (models.TRIAL_SELECTED, models.TRIAL_NOT_SELECTED, models.TRIAL_RECEIVED, models.TRIAL_POSTED)
+WIN_FILL_STATUSES = (models.TRIAL_SELECTED, models.TRIAL_RECEIVED)  # 후기 마감·사진 주소를 채울 당첨 카드
+CHALLENGE_MESSAGE = ("무신사 보안 확인(사람인지 확인)에 막혔어요. 서버 노트북의 Aside 브라우저(그 계정 프로필)에서 "
+                     "무신사 체험단 내역을 열어 체크를 직접 누른 뒤 다시 돌려 주세요.")
+CHALLENGE_MAIL_SUBJECT = "체험단 결과 확인 · 무신사 보안 확인에 막혔어요"
+# Aside 메모·연결기 실패 문구에서 보안 확인 화면을 알아보는 말(blocked_reason이 없는 예전 연결기 답도 알아본다)
+CHALLENGE_RE = re.compile(r"cloudflare|captcha|challenge|turnstile|사람인지|보안\s*확인|로봇이\s*아닙니다|캡차|캡챠", re.I)
 
 
 def output(check: models.TrialCheck) -> dict:
@@ -130,6 +141,15 @@ def due_trials(session: Session, owner_id: int | None, at: datetime | None = Non
     tomorrow = _kst_day(at or now()) + timedelta(days=1)
     end = datetime.combine(tomorrow, datetime.min.time(), KST).astimezone(timezone.utc)
     return applied_trials(session, owner_id, models.Trial.announce_at.is_(None) | (models.Trial.announce_at < end))
+
+
+def win_gaps(session: Session, owner_id: int | None) -> list[models.Trial]:
+    """정보가 빈 당첨 카드: 무신사 체험단 중 당첨·받음이고 후기 마감(review_due_at)이나 상품 사진 주소(goods_img)가 빈 것.
+    결과 확인이 당첨 탭에서 채운다(docs/tasks/musinsa-trial-review.md)."""
+    return [t for t in session.scalars(select(models.Trial).where(
+        models.Trial.owner_id == owner_id, models.Trial.source == models.TRIAL_SOURCE_MUSINSA,
+        models.Trial.status.in_(WIN_FILL_STATUSES),
+    ).order_by(models.Trial.id)) if t.review_due_at is None or not musinsa_product_url(t.image_url)]
 
 
 def earliest_announce(session: Session, owner_id: int | None) -> datetime | None:
@@ -195,14 +215,14 @@ def _auto_check_on(session: Session, owner_id: int) -> bool:
 def _daily_due(session: Session, owner_id: int, at: datetime) -> datetime | None:
     """그 계정의 다음 자동 확인 시각(이미 됐으면 at 이전 값). 자동 확인 대상이 아니면 None.
 
-    조건: 확인할 대상(발표일이 지났거나 오늘이거나 모르는 신청)이 1개 이상이고, 마지막 확인 작업(수동 포함)이 24시간 전.
-    대상이 없으면 가장 이른 발표일(한국 날짜 0시)부터. 신청함이 비었으면 None.
+    조건: 확인할 대상(발표일이 지났거나 오늘이거나 모르는 신청, 또는 정보가 빈 당첨 카드)이 1개 이상이고,
+    마지막 확인 작업(수동 포함)이 24시간 전. 대상이 없으면 가장 이른 발표일(한국 날짜 0시)부터. 신청함도 비었으면 None.
     """
-    if not session.scalar(select(models.Trial.id).where(
-        models.Trial.owner_id == owner_id, models.Trial.status == models.TRIAL_APPLIED,
-    ).limit(1)):
-        return None
-    if not due_trials(session, owner_id, at):
+    if not due_trials(session, owner_id, at) and not win_gaps(session, owner_id):
+        if not session.scalar(select(models.Trial.id).where(
+            models.Trial.owner_id == owner_id, models.Trial.status == models.TRIAL_APPLIED,
+        ).limit(1)):
+            return None
         first = earliest_announce(session, owner_id)
         if first is None:
             return None
@@ -249,8 +269,8 @@ def ensure_daily(session: Session) -> int:
         due = _daily_due(session, user.id, current)
         if due is None or due > current:
             continue
-        if not due_trials(session, user.id, current):
-            continue  # 발표가 지난 신청이 없으면 Aside를 돌리지 않는다
+        if not due_trials(session, user.id, current) and not win_gaps(session, user.id):
+            continue  # 발표가 지난 신청도 정보가 빈 당첨 카드도 없으면 Aside를 돌리지 않는다
         # 24시간 간격(_daily_due)과 같은 시계로 기록한다
         session.add(models.TrialCheck(owner_id=user.id, status="queued", trigger="daily", active_slot=1,
                                       created_at=current, updated_at=current,
@@ -304,12 +324,15 @@ def create_check(data: CreateInput | None = None, session: Session = Depends(get
         raise HTTPException(409, BUSY_MESSAGE)
     if not user.aside_profile:
         raise HTTPException(409, NO_PROFILE)
-    # full은 신청함이 비어 있어도 시작한다: 빈 계정(서버 이전·앱 밖 신청)에서 응모 내역을 처음 가져오는 길
-    if mode == "incremental" and not session.scalars(select(models.Trial.id).where(
+    # full은 신청함이 비어 있어도 시작한다: 빈 계정(서버 이전·앱 밖 신청)에서 응모 내역을 처음 가져오는 길.
+    # incremental도 정보가 빈 당첨 카드가 있으면 당첨 탭만 읽으러 시작한다(win_only, 대상 신청 없음)
+    if mode == "incremental" and not due_trials(session, user.id) and win_gaps(session, user.id):
+        pass
+    elif mode == "incremental" and not session.scalars(select(models.Trial.id).where(
         models.Trial.owner_id == user.id, models.Trial.status == models.TRIAL_APPLIED,
     )).first():
         raise HTTPException(409, "신청완료 탭에 결과를 확인할 체험단이 없어요")
-    if mode == "incremental" and not due_trials(session, user.id):
+    elif mode == "incremental" and not due_trials(session, user.id):
         # 대상이 없으면 Aside를 돌리지 않고 바로 알려 준다
         first = earliest_announce(session, user.id)
         tail = f"(가장 빠른 발표 {_day_label(first)})" if first else ""
@@ -384,6 +407,8 @@ class FailInput(OwnedInput):
     session_id: str = Field(default="", max_length=80)
     # 로그인 화면·본인 인증에서 멈췄으면 False(연결기). 실행 실패·답 해석 실패는 None
     login: bool | None = None
+    # 보안 확인(Cloudflare '사람인지 확인'·캡차)에서 멈췄으면 True. 로그인 풀림이 아니다(로그인 상태를 바꾸지 않음)
+    challenge: bool = False
 
 
 def _busy(session: Session) -> bool:
@@ -454,11 +479,13 @@ def claim_check(session: Session = Depends(get_session)) -> dict:
     # full도 결과를 아는 앱 카드를 넘긴다: 예전에는 신청함만 넘겨 이미 미당첨인 카드를 못 맞추고 다시 만들었다(T-full, seul 26개)
     known = (known_rows(session, check.owner_id) if mode == "incremental"
              else known_rows(session, check.owner_id, MAX_KNOWN_FULL, unlinked_first=True))
+    # 발표가 지난 신청이 없는 incremental은 정보가 빈 당첨 카드 때문에 만든 작업: 당첨 탭만 읽는다
+    win_only = mode == "incremental" and not trials
     # 결과 메시지의 '발표 지난 N개'·'아직 발표 전'을 세려고 넘긴 대상 번호를 남긴다
-    check.result = {**(check.result or {}), "mode": mode, "target_ids": [t["id"] for t in trials]}
+    check.result = {**(check.result or {}), "mode": mode, "target_ids": [t["id"] for t in trials], "win_only": win_only}
     session.commit()
     body = {"id": check.id, "trigger": check.trigger, "mode": mode, "aside_profile": profile,
-            "trials": trials, "known": known}
+            "trials": trials, "known": known, "win_only": win_only}
     if mode == SYNC_MODE:
         body.update(sync_rows(session, check.owner_id))
     return {"check": body, "claim_token": token, "aside_profile": profile}
@@ -825,7 +852,7 @@ def ingest(session: Session, check: models.TrialCheck, items: list[Any], read_al
         read_all = _mode(check) == "full"
     summary = {"selected": 0, "not_selected": 0, "pending": 0, "unknown": 0, "unmatched": 0, "invalid": 0, "updated": 0,
                "to_selected": 0, "to_not_selected": 0, "imported": 0, "fuzzy": 0,
-               "from_candidate": 0, "held": 0, "paired": 0}
+               "from_candidate": 0, "held": 0, "paired": 0, "win_read": 0, "due_filled": 0, "image_filled": 0}
     checked_at = now()
     used: set[int] = set()  # 이번 확인에서 이미 맞춘 카드(같은 날 같은 상품 두 줄을 한 카드에 붙이지 않게)
     matched: list[tuple[dict, models.Trial]] = []
@@ -877,9 +904,13 @@ def ingest(session: Session, check: models.TrialCheck, items: list[Any], read_al
         # (docs/tasks/musinsa-trial-review.md). 연도 없는 날짜는 확인 시각 기준 가장 가까운 앞날
         review_due = parse_review_due(raw.get("review_due"), checked_at)
         if review_due is not None:
+            if trial.review_due_at is None:
+                summary["due_filled"] += 1
             trial.review_due_at = review_due
         if raw.get("tab") == "당첨" and result == "selected":
-            _fill_from_win(trial, raw)
+            summary["win_read"] += 1
+            if _fill_from_win(trial, raw):
+                summary["image_filled"] += 1
         if result in ("selected", "not_selected") and trial.status == models.TRIAL_APPLIED:
             trial.status = models.TRIAL_SELECTED if result == "selected" else models.TRIAL_NOT_SELECTED
             summary["updated"] += 1
@@ -889,17 +920,21 @@ def ingest(session: Session, check: models.TrialCheck, items: list[Any], read_al
     return summary
 
 
-def _fill_from_win(trial: models.Trial, raw: dict) -> None:
+def _fill_from_win(trial: models.Trial, raw: dict) -> bool:
     """당첨 탭 카드에서 상품 이미지와 무신사가 정한 옵션을 채운다(docs/tasks/musinsa-trial-review.md).
     이미지는 상품 번호를 알 수 있는 goods_img 주소일 때만, 지금 값이 비었거나 goods_img가 아닐 때만 바꾼다.
-    옵션은 당첨이 정해졌으니 신청 우선순위 문구 대신 실제 옵션으로 바꾼다. 빈 값으로는 덮지 않는다."""
+    옵션은 당첨이 정해졌으니 신청 우선순위 문구 대신 실제 옵션으로 바꾼다. 빈 값으로는 덮지 않는다.
+    사진 주소를 새로 채웠으면 True."""
     image = str(raw.get("image_url") or "").strip()
+    filled = False
     if (len(image) <= 1000 and image.startswith("https://") and musinsa_product_url(image)
             and not musinsa_product_url(trial.image_url)):
         trial.image_url = image
+        filled = True
     option = _one_line(raw.get("option"), MAX_OPTIONS_CHARS)
     if option:
         trial.options = option
+    return filled
 
 
 TAB_NAMES = ("전체", "신청", "당첨", "종료")
@@ -939,6 +974,10 @@ def summary_message(summary: dict, found: int, note: str) -> str:
                                      if read else "다른 탭이 없어 읽지 않음")]
         parts += [f"당첨 {summary['to_selected']}", f"미당첨 {summary['to_not_selected']}"]
         labels = (("unknown", "확인 못 함"), ("unmatched", "못 맞춘 줄"), ("invalid", "형식이 틀린 줄"))
+    elif summary.get("mode") == "incremental" and summary.get("win_only"):
+        parts = [f"당첨 카드 정보 확인: 당첨 {summary.get('win_read', 0)}장 읽음",
+                 f"후기 마감 채움 {summary.get('due_filled', 0)}", f"사진 주소 채움 {summary.get('image_filled', 0)}"]
+        labels = (("unknown", "확인 못 함"), ("unmatched", "못 맞춘 줄"), ("invalid", "형식이 틀린 줄"))
     elif summary.get("mode") == "incremental":
         parts = [f"발표 완료 {summary.get('targets', 0)}개 확인", f"당첨 {summary['to_selected']}",
                  f"미당첨 {summary['to_not_selected']}", f"발표 대기 {summary.get('still_pending', 0)}"]
@@ -954,6 +993,11 @@ def summary_message(summary: dict, found: int, note: str) -> str:
     parts += [f"{label} {summary[key]}" for key, label in labels if summary.get(key)]
     if summary.get("updated") and summary.get("mode") != "incremental":
         parts.append(f"상태 바꾼 체험단 {summary['updated']}개")
+    if not summary.get("win_only"):
+        if summary.get("due_filled"):
+            parts.append(f"후기 마감 채움 {summary['due_filled']}")
+        if summary.get("image_filled"):
+            parts.append(f"사진 주소 채움 {summary['image_filled']}")
     if summary.get("fuzzy"):
         parts.append(f"제목이 닮아 앱 카드에 맞춤 {summary['fuzzy']}개")
     if summary.get("from_candidate"):
@@ -1067,6 +1111,7 @@ def submit_result(check_id: int, data: ResultInput, session: Session = Depends(g
         summary["read_tabs"] = _read_tabs(data.items)
         summary["not_seen"] = _not_seen(session, check.owner_id, data.not_seen, data.items)
     if mode == "incremental":
+        summary["win_only"] = bool((check.result or {}).get("win_only"))
         summary["targets"] = len(target_ids)
         # 그대로 신청함인 대상: 발표일을 아는 것은 '못 찾음'(읽은 범위에 없었음, 다음 확인에서 다시 찾음), 모르는 것은 '발표 대기'
         left = session.execute(select(models.Trial.id, models.Trial.announce_at).where(
@@ -1098,14 +1143,42 @@ def submit_result(check_id: int, data: ResultInput, session: Session = Depends(g
 @agent_router.post("/{check_id}/fail", dependencies=[Depends(authenticate_agent)])
 def fail_check(check_id: int, data: FailInput, session: Session = Depends(get_session)) -> dict:
     check = _owned(session, check_id, data.claim_token)
+    mail = None
     if check.status in ACTIVE:
         check.aside_session = _one_line(data.session_id, 80)
         prefix = "로그인 확인 실패: " if check.trigger == LOGIN_TRIGGER else "확인하지 못했어요: "
-        _finish(check, "failed", prefix + (_one_line(data.message, 1500) or "알 수 없는 오류"))
-        logins.report(session, check.owner_id, logins.MUSINSA, data.login, _one_line(data.message, 300))
+        detail = _one_line(data.message, 1500) or "알 수 없는 오류"
+        # 예전 연결기는 보안 확인도 '로그인·인증'(login=False)으로 보낸다: 문구로도 알아본다
+        challenge = data.challenge or (data.login is not True and bool(CHALLENGE_RE.search(data.message or "")))
+        if challenge:
+            check.result = {**(check.result or {}), "challenge": True}
+            _finish(check, "failed", prefix + CHALLENGE_MESSAGE + " · " + detail)
+            # 로그인은 된 상태다(보안 확인 화면은 로그인 풀림이 아님): 로그인 상태는 확인 시각만 남기고 그대로
+            logins.report(session, check.owner_id, logins.MUSINSA, None)
+            mail = _challenge_mail(session, check)
+        else:
+            _finish(check, "failed", prefix + detail)
+            logins.report(session, check.owner_id, logins.MUSINSA, data.login, _one_line(data.message, 300))
         session.commit()
         logger.warning("trial check failed", extra={"job_id": f"check-{check.id}", "stage": "check_fail"})
+    if mail:
+        logins.notify_user(session, check.owner_id, CHALLENGE_MAIL_SUBJECT, mail, href="/trials")
     return {"check": output(check)}
+
+
+def _challenge_mail(session: Session, check: models.TrialCheck) -> str | None:
+    """보안 확인에 막힌 실패의 안내 메일 본문. 같은 계정에 하루(한국 날짜) 한 번만(하루 한 번 자동·수동이 겹쳐도)."""
+    today = _kst_day(now())
+    for row in session.scalars(select(models.TrialCheck).where(
+        models.TrialCheck.owner_id == check.owner_id, models.TrialCheck.id != check.id,
+        models.TrialCheck.status == "failed", models.TrialCheck.finished_at >= now() - timedelta(days=2),
+    )):
+        result = row.result if isinstance(row.result, dict) else {}
+        if result.get("challenge_mailed") and row.finished_at and _kst_day(row.finished_at) == today:
+            return None
+    check.result = {**(check.result or {}), "challenge_mailed": True}
+    return (CHALLENGE_MESSAGE + "\n무신사 로그인은 풀리지 않았어요(로그인 상태는 그대로). "
+            "Aside는 보안 확인을 대신 누르지 않고 멈춰요.\n체크를 누른 뒤 체험단 화면의 [결과 확인]을 다시 눌러 주세요.")
 
 
 def _finish_login_check(session: Session, check: models.TrialCheck, data: "ResultInput") -> dict:

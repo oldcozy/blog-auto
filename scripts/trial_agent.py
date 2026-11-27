@@ -846,6 +846,8 @@ CHECK_FULL_TIMEOUT = ("40m", 2400)  # full은 세 탭을 끝까지(빈 계정 �
 CHECK_KNOWN_STOP = 3  # incremental: 찾을 대상을 다 찾은 뒤, 앱이 이미 아는 카드를 연달아 이만큼 만나면 그 탭은 멈춘다
 CHECK_MAX_ENDED = 400  # (2026-11-25 200→400: seul 종료 탭 236장, 오래된 대상을 못 찾음) incremental: 종료 탭을 위에서부터 읽는 카드 수 상한(대상을 못 다 찾아도 여기서 멈춤)
 CHECK_RESULTS = ("selected", "not_selected", "pending", "unknown")
+# blocked 답의 메모에서 보안 확인 화면을 알아보는 말(blocked_reason을 안 적은 답도). 서버 checks.CHALLENGE_RE와 같게
+CHECK_CHALLENGE_RE = re.compile(r"cloudflare|captcha|challenge|turnstile|사람인지|보안\s*확인|로봇이\s*아닙니다|캡차|캡챠", re.I)
 MAX_CHECK_ITEMS = 1000  # 서버가 한 번에 받는 줄 수 상한(checks.py MAX_ITEMS_IN과 같게)
 # 응모 내역 화면 설명. 화면 생김새를 알게 되면 여기만 고친다
 CHECK_SCREEN_GUIDE = """응모 내역 화면(제목 "체험단 활동")의 생김새(2026-11-16·11-19 확인):
@@ -889,6 +891,14 @@ CHECK_ORDER_INCREMENTAL = f"""이번에는 최근에 발표가 난 것만 읽습
   - 발표일이 비어 있는 "확인할 신청"은 그것 때문에 더 읽지 않아도 됩니다(보이면 적으세요).
   - 종료 탭에서 "이미 반영된 것"과 같은 카드는 items에 넣지 않아도 됩니다(당첨 탭 카드는 이미 반영된 것이어도 모두 적으세요).
 - 데이터의 "확인할 신청"이 당첨·종료 탭에 없으면 아직 발표 전입니다. 그런 것은 items에 넣지 마세요(앱이 '못 찾음'으로 표시하고 다음 확인에서 다시 찾습니다)."""
+
+# 당첨 카드 정보 확인(2026-11-27, 인계 기록 18-6): 발표가 지난 신청은 없지만 당첨 카드의 후기 마감·사진 주소가 비어
+# 서버가 만든 incremental(win_only). 탭 숫자와 당첨 탭만 읽는다
+CHECK_ORDER_WIN_ONLY = """이번에는 "당첨 카드 정보 확인"입니다. 발표가 난 신청은 없고, 당첨 카드의 후기 마감·사진 주소만 채웁니다.
+- 먼저 탭 이름 옆 숫자(전체·신청·당첨·종료)만 읽어 tab_counts에 적으세요.
+- "신청" 탭과 "종료" 탭은 열지도 읽지도 마세요.
+- "당첨" 탭을 열어 끝까지 읽고, 모든 카드를 후기 마감(review_due)·썸네일 주소(image_url)·옵션과 함께 items에 적으세요(이미 반영된 카드도).
+- 당첨 탭 숫자가 0이면 탭 숫자만 적고 items는 빈 목록으로 답하세요."""
 
 # sync(차이만 맞추기, 2026-11-26 사용자 요청): 개수가 다를 때 세 탭을 끝까지 읽는 대신(admin 450장, seul 357장에 13분)
 # 무신사 숫자가 앱보다 큰 탭만 열어 앱 번호 목록에 없는 카드를 차이만큼 찾으면 멈춘다. 목록에 검색·날짜 필터가 없어
@@ -936,6 +946,8 @@ def check_prompt(check, budget=None):
     if check.get("mode") == SYNC_MODE:
         return _sync_prompt(check, budget)
     incremental = check.get("mode") == "incremental"  # 예전 서버(mode 없음)는 full과 같다
+    if incremental and check.get("win_only"):
+        incremental = WIN_ONLY  # 당첨 탭만(대상 신청 없음)
     trials = [t for t in (check.get("trials") or []) if isinstance(t, dict)]
     known = [k for k in (check.get("known") or []) if isinstance(k, dict)][:60 if incremental else 300]
     keep_trials, keep_known = len(trials), len(known)
@@ -956,6 +968,7 @@ def check_prompt(check, budget=None):
 
 SYNC_MODE = "sync"
 SYNC_TABS = ("신청", "당첨", "종료")
+WIN_ONLY = "win_only"  # check_prompt 안에서만 쓰는 표시: incremental 중 당첨 탭만 읽는 것
 
 
 def _sync_prompt(check, budget):
@@ -1007,7 +1020,8 @@ def _check_prompt_text(incremental, trials, known, title_limit, keep_trials, kee
                              _rows("앱이 결과를 아는 카드", known_cols, known_rows, dropped_known)])
     else:
         data = _rows("앱의 신청 목록", trial_cols, trial_rows, dropped_trials)
-    order = CHECK_ORDER_SYNC if sync is not None else CHECK_ORDER_INCREMENTAL if incremental else CHECK_ORDER_FULL
+    order = (CHECK_ORDER_SYNC if sync is not None else CHECK_ORDER_WIN_ONLY if incremental == WIN_ONLY
+             else CHECK_ORDER_INCREMENTAL if incremental else CHECK_ORDER_FULL)
     if MUSINSA_APPLIED_URL:
         where = f"응모 내역 주소: {MUSINSA_APPLIED_URL}\n\n순서:\n1. 응모 내역 주소를 여세요. 무신사(www.musinsa.com) 밖으로 나가지 마세요."
     else:
@@ -1032,11 +1046,13 @@ def _check_prompt_text(incremental, trials, known, title_limit, keep_trials, kee
 절대 하지 말 것:
 - 어떤 버튼도 누르지 마세요: 신청, 취소, 후기 작성([체험단 후기 작성] 포함), 배송지·주소 변경, 결제, 구매, 쿠폰, 동의 체크 등. 화면 이동과 읽기만 합니다.
 - 로그인 화면·본인 인증·캡차·접근 차단이 나오면 우회하거나 입력하지 말고 멈춘 뒤 status "blocked"로 답하세요.
+  - Cloudflare "보안 확인 수행 중"이 저절로 넘어가지 않거나 "사람인지 확인" 체크박스·캡차가 나오면 체크박스를 포함해 아무것도 누르지 말고
+    멈춘 뒤 "blocked_reason":"challenge"로 답하세요(사용자가 직접 누릅니다). 로그인 화면이면 "login", 그 밖은 "other".
 - 답에 주소·연락처·이메일 같은 개인정보를 넣지 마세요.
 {NO_SANDBOX_STOP}
 
 마지막 답은 다른 말 없이 JSON 한 줄만 쓰세요:
-{{"status":"ok|blocked","tab_counts":{{"전체":134,"신청":92,"당첨":0,"종료":42}},"items":[{{"trial_id":12,"event_id":"","history_id":"215367744","tab":"신청|당첨|종료","title":"상품명","option":"XL","applied_date":"2026-11-16","result":"selected|not_selected|pending|unknown","announce_at":"2026-11-24","review_due":"당첨 카드의 후기 마감 YYYY-MM-DD(없으면 빈 문자열)","image_url":"당첨 카드의 썸네일 이미지 주소(없으면 빈 문자열)","note":"화면의 상태 문구 그대로 짧게"}}],{not_seen}"note":"읽은 범위나 막힌 점 한 줄"}}
+{{"status":"ok|blocked","blocked_reason":"blocked일 때만 challenge|login|other","tab_counts":{{"전체":134,"신청":92,"당첨":0,"종료":42}},"items":[{{"trial_id":12,"event_id":"","history_id":"215367744","tab":"신청|당첨|종료","title":"상품명","option":"XL","applied_date":"2026-11-16","result":"selected|not_selected|pending|unknown","announce_at":"2026-11-24","review_due":"당첨 카드의 후기 마감 YYYY-MM-DD(없으면 빈 문자열)","image_url":"당첨 카드의 썸네일 이미지 주소(없으면 빈 문자열)","note":"화면의 상태 문구 그대로 짧게"}}],{not_seen}"note":"읽은 범위나 막힌 점 한 줄"}}
 """
 
 
@@ -1092,10 +1108,12 @@ def run_check_job(api, check, claim_token, aside, profile="", secrets=(), timeou
     run = run_aside(aside, check_prompt(check), timeout, profile, secrets)
     tail = f" · Aside 세션 {run['session']}" if run.get("session") else ""
 
-    def fail(message, login=None):
+    def fail(message, login=None, challenge=False):
         body = {**owner, "session_id": run.get("session", ""), "message": message[:1800] + tail}
         if login is not None:
             body["login"] = login
+        if challenge:
+            body["challenge"] = True
         post_retry(api, f"checks/{check_id}/fail", body, job)
         return "failed"
     if not run["ok"]:
@@ -1106,8 +1124,13 @@ def run_check_job(api, check, claim_token, aside, profile="", secrets=(), timeou
         log("check", job, "Aside 답 해석 실패")
         return fail("Aside 답을 해석하지 못함: " + clean(run["answer"], 400))
     if data.get("status") == "blocked":
+        note = clean(data.get("note"), 400)
+        if data.get("blocked_reason") == "challenge" or CHECK_CHALLENGE_RE.search(note):
+            # 보안 확인 화면은 로그인 풀림이 아니다(로그인 상태를 바꾸지 않음). 우회하지 않고 사용자가 직접 누르게 안내
+            log("check", job, "무신사 보안 확인(사람인지 확인)에서 멈춤")
+            return fail("무신사 보안 확인(사람인지 확인)에서 멈춤: " + note, challenge=True)
         log("check", job, "로그인·인증 화면 등으로 멈춤")
-        return fail("응모 내역을 읽지 못함(로그인·인증 확인 필요): " + clean(data.get("note"), 400), login=False)
+        return fail("응모 내역을 읽지 못함(로그인·인증 확인 필요): " + note, login=False)
     items = [check_item(i) for i in data.get("items") or [] if isinstance(i, dict)][:MAX_CHECK_ITEMS]
     tabs = data.get("tab_counts") if isinstance(data.get("tab_counts"), dict) else {}
     tab_counts = {k: v for k, v in tabs.items() if k in ("전체", "신청", "당첨", "종료") and isinstance(v, int) and v >= 0}
