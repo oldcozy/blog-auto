@@ -1174,7 +1174,9 @@ def test_win_card_gap_makes_daily_check_even_without_applied(client):
 
 
 def test_challenge_failure_guides_user_and_keeps_login(client, reset_logins):
+    """보안 확인 실패: 로그인 상태는 그대로, 메일은 막힘이 시작될 때 한 번만(같은 날·다음 날 또 막혀도 없음, 풀렸다 다시 막히면 한 번 더)."""
     from app import logins
+    from app.trials import blocked
 
     sent = reset_logins
     online(client)
@@ -1183,21 +1185,41 @@ def test_challenge_failure_guides_user_and_keeps_login(client, reset_logins):
         logins.report(session, _me(), logins.MUSINSA, True, "응모 내역을 읽음")
         session.commit()
 
-    def fail(body):
+    def start():
         assert client.post("/api/trials/checks").status_code == 201
         check, owner, _ = claim_check(client)
+        return check, owner
+
+    def fail(body):
+        check, owner = start()
         return client.post(f"/api/trials/agent/checks/{check['id']}/fail", headers=AUTH, json={**owner, **body}).json()["check"]
 
+    def mails():
+        return [m for m in sent if m[0] == blocked.MAIL_SUBJECT]
+
+    assert client.get("/api/trials/checks/login").json()["challenge_blocked"] is False
     # 예전 연결기: 보안 확인도 login=False로 보낸다 → 문구로 알아보고 로그인 풀림으로 처리하지 않는다
     first = fail({"message": "응모 내역을 읽지 못함(로그인·인증 확인 필요): Cloudflare '사람인지 확인' 체크박스", "login": False})
     assert first["status"] == "failed" and checks.CHALLENGE_MESSAGE in first["message"]
     with SessionLocal() as session:
         assert logins.get(session, _me(), logins.MUSINSA).state == models.LOGIN_OK
-    mails = [m for m in sent if m[0] == checks.CHALLENGE_MAIL_SUBJECT]
-    assert len(mails) == 1 and checks.CHALLENGE_MESSAGE in mails[0][1]
-    second = fail({"message": "보안 확인 수행 중", "challenge": True})  # 같은 날: 메일은 한 번만
-    assert checks.CHALLENGE_MESSAGE in second["message"]
-    assert len([m for m in sent if m[0] == checks.CHALLENGE_MAIL_SUBJECT]) == 1
+    assert len(mails()) == 1 and "[체크 통과했어요]" in mails()[0][1] and "[선정됐어요]" in mails()[0][1]
+    status = client.get("/api/trials/checks/login").json()
+    assert status["challenge_blocked"] is True and status["challenge_since"]
+    second = fail({"message": "보안 확인 수행 중", "challenge": True})  # 같은 날: 메일 없음(수동 확인은 막힌 동안에도 된다)
+    assert checks.CHALLENGE_MESSAGE in second["message"] and len(mails()) == 1
+    with SessionLocal() as session:  # 다음 날 또 막혀도 메일 없음
+        for row in session.scalars(select(models.TrialCheck)):
+            row.finished_at = row.finished_at - timedelta(days=1)
+        session.commit()
+    fail({"message": "사람인지 확인", "challenge": True})
+    assert len(mails()) == 1
+    # 결과 확인이 한 번 성공하면 풀리고, 다시 막히면 한 번 더
+    check, owner = start()
+    client.post(f"/api/trials/agent/checks/{check['id']}/result", headers=AUTH, json={**owner, "items": []})
+    assert client.get("/api/trials/checks/login").json()["challenge_blocked"] is False
+    fail({"message": "사람인지 확인", "challenge": True})
+    assert len(mails()) == 2
     # 진짜 로그인 화면은 예전처럼 풀림
     fail({"message": "응모 내역을 읽지 못함(로그인·인증 확인 필요): 로그인 화면", "login": False})
     with SessionLocal() as session:

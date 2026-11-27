@@ -713,6 +713,8 @@ def _pick_prompt_text(pick, exclude_ids):
 절대 하지 말 것:
 - 신청하지 마세요. 신청·응모 버튼, 옵션 선택, 동의 체크, 배송 요청 선택, 구매·결제·쿠폰·선물하기·구독 버튼을 누르지 마세요.
 - 로그인·본인인증·캡차·접근 차단은 우회하거나 입력하지 마세요. 그런 화면이 나오면 그때까지 고른 것만 답하고 note에 적으세요.
+  - Cloudflare "보안 확인 수행 중"이 저절로 넘어가지 않거나 "사람인지 확인" 체크박스·캡차가 나오면 체크박스를 포함해 아무것도 누르지 말고
+    멈춘 뒤 "blocked_reason":"challenge"로 답하세요(사용자가 직접 누릅니다). 예: {{"blocked_reason":"challenge","logged_in":null,"candidates":[],"note":"보안 확인 화면에서 멈춤"}}
 - 페이지의 API를 직접 부르거나 네트워크 응답·개발자 도구로 데이터를 읽지 마세요(화면을 넘겨 보며, 화면에 그려진 요소만 읽기).
 - 답에 주소·연락처·이메일 같은 개인정보를 넣지 마세요.
 {NO_SANDBOX_PICK}
@@ -738,7 +740,7 @@ def parse_pick_answer(answer):
             value, _ = decoder.raw_decode(text, match.start())
         except ValueError:
             continue
-        if isinstance(value, dict) and isinstance(value.get("candidates"), list):
+        if isinstance(value, dict) and (isinstance(value.get("candidates"), list) or value.get("blocked_reason") == "challenge"):
             found = value
     return found
 
@@ -822,6 +824,13 @@ def run_pick_job(api, pick, claim_token, aside, profile="", secrets=(), timeout=
         post_retry(api, f"picks/{pick_id}/fail", {**owner, "session_id": run.get("session", ""),
                                                  "detail": ("Aside 답을 해석하지 못함: " + clean(run["answer"], 400))[:1800] + tail}, job)
         log("pick", job, "Aside 답 해석 실패")
+        return "failed"
+    if data.get("blocked_reason") == "challenge":
+        # 보안 확인 화면은 로그인 풀림이 아니다. 우회하지 않고 멈춘 것을 서버에 알린다(결과 확인과 같은 방식)
+        post_retry(api, f"picks/{pick_id}/fail", {**owner, "session_id": run.get("session", ""), "challenge": True,
+                                                 "detail": ("무신사 보안 확인(사람인지 확인)에서 멈춤: "
+                                                            + clean(data.get("note"), 400))[:1800] + tail}, job)
+        log("pick", job, "무신사 보안 확인(사람인지 확인)에서 멈춤")
         return "failed"
     candidates = [pick_candidate(c) for c in data["candidates"] if isinstance(c, dict)][:MAX_PICK_CANDIDATES]
     result = post_retry(api, f"picks/{pick_id}/result", {**owner, "candidates": candidates, "session_id": run.get("session", ""),
@@ -1157,10 +1166,12 @@ def login_check_prompt():
     """[다시 로그인했어요] 확인 지시문. 응모 내역 주소를 열기만 하고 로그인 여부만 답한다(읽기만)."""
     return f"""무신사 로그인 상태만 확인하세요. 아래 주소를 열기만 하고 아무것도 누르거나 입력하지 마세요.
 로그인 시도, 아이디·비밀번호 입력, 본인인증·캡차 진행을 하지 마세요. 로그인 화면이 나오면 거기서 멈추고 logged_in을 false로 답하세요.
+Cloudflare "보안 확인 수행 중"이 저절로 넘어가지 않거나 "사람인지 확인" 체크박스·캡차가 나오면 체크박스를 포함해 아무것도 누르지 말고 멈춘 뒤
+{{"logged_in": null, "challenge": true, "detail": "보안 확인 화면에서 멈춤"}}으로 답하세요(사용자가 직접 누릅니다). 이것은 로그인 화면이 아닙니다.
 응모 내역이나 마이페이지가 보이면 logged_in은 true입니다. 답에 주소·연락처 같은 개인정보를 넣지 마세요.
 {NO_SANDBOX_PREFLIGHT}
 주소: {MUSINSA_APPLIED_URL}
-마지막 답은 다른 말 없이 JSON 한 줄만 쓰세요: {{"logged_in": true 또는 false, "detail": "판단 근거 한 줄"}}
+마지막 답은 다른 말 없이 JSON 한 줄만 쓰세요: {{"logged_in": true 또는 false, "challenge": false, "detail": "판단 근거 한 줄"}}
 """
 
 
@@ -1172,6 +1183,12 @@ def run_login_check(api, check_id, owner, aside, profile="", secrets=()):
     tail = f" · Aside 세션 {run['session']}" if run.get("session") else ""
     answer = parse_answer(run["answer"]) if run["ok"] else None
     logged_in = answer.get("logged_in") if isinstance(answer, dict) else None
+    if isinstance(answer, dict) and answer.get("challenge") is True and logged_in is not True:
+        # 아직 보안 확인 화면: 로그인 풀림이 아니다(서버는 로그인 상태를 바꾸지 않고 메일도 보내지 않음)
+        post_retry(api, f"checks/{check_id}/fail", {**owner, "session_id": run.get("session", ""), "challenge": True,
+                                                   "message": ("보안 확인 화면에서 멈춤: " + clean(answer.get("detail"), 300))[:1500] + tail}, job)
+        log("login", job, "무신사 보안 확인(사람인지 확인)에서 멈춤")
+        return "failed"
     if not run["ok"] or not isinstance(logged_in, bool):
         reason = run["error"] if not run["ok"] else "Aside 답을 해석하지 못함: " + clean(run["answer"], 300)
         post_retry(api, f"checks/{check_id}/fail", {**owner, "session_id": run.get("session", ""),

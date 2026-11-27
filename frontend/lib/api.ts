@@ -810,6 +810,10 @@ export type TrialLoginCheckState = {
   check: TrialCheck | null;
   connected: boolean;
   has_aside_profile: boolean;
+  /** 무신사 보안 확인(사람인지 확인)에 막혀 자동 결과 확인·고르기를 쉬는 중인지. 예전 서버에는 없다. */
+  challenge_blocked?: boolean;
+  /** 막힘이 시작된 때. */
+  challenge_since?: string | null;
 };
 
 export const isCheckActive = (check: TrialCheck | null | undefined) =>
@@ -873,6 +877,9 @@ export type TrialDaily = {
   next_daily_retry?: boolean;
   /** 무신사 로그인이 풀려 자동 고르기를 멈췄는지(service_logins). 예전 서버에는 없다. */
   login_lost?: boolean;
+  /** 무신사 보안 확인에 막혀 자동 고르기를 쉬는 중인지. 예전 서버에는 없다. */
+  challenge_blocked?: boolean;
+  challenge_since?: string | null;
   no_prompt_message: string;
   today: TrialDailyDay;
   /** 오늘부터 과거로 */

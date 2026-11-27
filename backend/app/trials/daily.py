@@ -5,6 +5,8 @@
 - 새로 올라온 수: 고르기 결과의 scanned_ids(Aside가 목록에서 본 번호)를 계정별 trial_seen에 기록하고,
   그날(한국 날짜) 처음 본 번호 수로 센다. 기록을 처음 시작한 날(baseline)은 '열려 있던 수'로 보여 준다.
 - 소식 API: GET /api/trials/daily (routes.py에서 연결)
+- 무신사 보안 확인에 막힌 동안(blocked.py) 자동 고르기를 만들지 않는다. 보안 확인 실패는 1시간 뒤 다시 하기도 없다.
+  막힘이 풀리면([체크 통과했어요]) 오늘 성공한 고르기가 없을 때 다음 claim에서 바로 만든다(catch_up_today).
 """
 
 import logging
@@ -17,7 +19,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app import logins, models
-from app.trials import settings as trial_settings
+from app.trials import blocked, settings as trial_settings
 from app.trials.schemas import KST, _utc
 
 logger = logging.getLogger("app")
@@ -97,13 +99,30 @@ def retry_at(session: Session, picks: list[models.TrialPick]) -> datetime | None
     if len(picks) != 1:
         return None
     pick = picks[0]
-    if pick.status != "failed" or NO_RETRY_RE.search(pick.message or ""):
-        return None
+    if pick.status != "failed" or NO_RETRY_RE.search(pick.message or "") or _challenged(pick):
+        return None  # 보안 확인 실패는 1시간 뒤 다시 하지 않는다(막힘이 풀리면 catch_up_today)
     if session.scalar(select(models.TrialPick.id).where(
         models.TrialPick.owner_id == pick.owner_id, models.TrialPick.id > pick.id, models.TrialPick.status == "done",
     ).limit(1)):
         return None
     return _utc(pick.updated_at) + DAILY_RETRY_AFTER
+
+
+def _challenged(pick: models.TrialPick) -> bool:
+    return isinstance(pick.result, dict) and bool(pick.result.get("challenge"))
+
+
+def catch_up_today(session: Session, owner_id: int, picks: list[models.TrialPick]) -> bool:
+    """오늘 자동 고르기가 보안 확인에 막혀 실패했고 지금은 막힘이 풀렸으며 오늘 성공한 고르기(수동 포함)가 없으면 True.
+    [체크 통과했어요] 뒤 다음 claim에서 1시간·다음 날을 기다리지 않고 바로 다시 만든다. 또 막히면 다시 막힘이라 멈춘다."""
+    if not picks or picks[-1].status != "failed" or not _challenged(picks[-1]):
+        return False
+    if blocked.is_blocked(session, owner_id):
+        return False
+    return not session.scalar(select(models.TrialPick.id).where(
+        models.TrialPick.owner_id == owner_id, models.TrialPick.status == "done",
+        models.TrialPick.created_at >= day_start(kst_day(now())),
+    ).limit(1))
 
 
 def daily_plan(session: Session, user: models.User, row: models.TrialSettings) -> tuple[datetime | None, bool]:
@@ -113,6 +132,8 @@ def daily_plan(session: Session, user: models.User, row: models.TrialSettings) -
         return None, False
     if logins.is_lost(session, user.id, logins.MUSINSA):
         return None, False  # 로그인이 풀린 동안 멈춤(다시 확인되면 바로 만든다)
+    if blocked.is_blocked(session, user.id):
+        return None, False  # 보안 확인에 막힌 동안 쉼([체크 통과했어요]로 풀리면 바로 만든다)
     current = now()
     today = kst_day(current)
     picks = _daily_today(session, user.id, current)
@@ -120,6 +141,8 @@ def daily_plan(session: Session, user: models.User, row: models.TrialSettings) -
         if _manual_today(session, user.id, current):
             return daily_at(today + timedelta(days=1)), False  # 오늘은 직접 골랐다
         return daily_at(today), False
+    if catch_up_today(session, user.id, picks):
+        return current, True
     retry = retry_at(session, picks)
     if retry is not None:
         return retry, True
@@ -152,6 +175,8 @@ def ensure_daily_pick(session: Session) -> int:
             continue
         if logins.is_lost(session, user.id, logins.MUSINSA):
             continue  # 무신사 로그인이 풀린 동안 자동 고르기를 만들지 않는다(docs/tasks/login-state.md)
+        if blocked.is_blocked(session, user.id):
+            continue  # 보안 확인에 막힌 동안도 쉰다(매일 Cloudflare를 두드리지 않게)
         if session.scalar(select(models.TrialPick.id).where(
             models.TrialPick.owner_id == user.id, models.TrialPick.active_slot == 1,
         )):
@@ -159,7 +184,7 @@ def ensure_daily_pick(session: Session) -> int:
         today = _daily_today(session, user.id, current)
         if not today and _manual_today(session, user.id, current):
             continue  # 오늘 이미 직접 골랐으면(진행 중·성공·중단) 그날 자동 고르기는 건너뛴다
-        if today:
+        if today and not catch_up_today(session, user.id, today):
             retry = retry_at(session, today)
             if retry is None or current < retry:
                 continue
@@ -310,8 +335,9 @@ def news(session: Session, user: models.User, days: int) -> dict:
     _, source = prompt_for(row)
     due, retry = daily_plan(session, user, row)
     login_lost = logins.is_lost(session, user.id, logins.MUSINSA)
+    challenge = blocked.view(session, user.id)
     session.commit()
     return {"auto_pick": bool(row.auto_pick), "prompt_source": source,
             "has_aside_profile": bool(user.aside_profile), "daily_pick_hour": DAILY_PICK_HOUR,
-            "next_daily_at": due.isoformat() if due else None, "next_daily_retry": retry, "login_lost": login_lost, "no_prompt_message": NO_PROMPT if source == "none" else "",
+            "next_daily_at": due.isoformat() if due else None, "next_daily_retry": retry, "login_lost": login_lost, **challenge, "no_prompt_message": NO_PROMPT if source == "none" else "",
             "today": out[0], "days": out}

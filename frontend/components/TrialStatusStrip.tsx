@@ -161,6 +161,11 @@ export function TrialStatusStrip({ onGo, onChanged, settings, blocked = false, o
   // 풀린 뒤에 해 본 확인이 실패했으면 그 이유를 보여 준다
   const lastCheckFailed =
     lastCheck && lastCheck.status === "failed" && Date.parse(lastCheck.created_at) >= changedAt ? lastCheck.message : "";
+  // 보안 확인 막힘(로그인 풀림이 아님): 자동 결과 확인·고르기를 쉰다. 같은 자리에 차분한 안내 띠와 [체크 통과했어요]
+  const challenged = !lost && Boolean(login?.challenge_blocked);
+  const challengeSince = login?.challenge_since ? Date.parse(login.challenge_since) : 0;
+  const challengeCheckFailed =
+    lastCheck && lastCheck.status === "failed" && Date.parse(lastCheck.created_at) >= challengeSince ? lastCheck.message : "";
 
   async function relogged() {
     setBusy(true);
@@ -199,7 +204,7 @@ export function TrialStatusStrip({ onGo, onChanged, settings, blocked = false, o
   }
 
   const needsReview = job?.status === "needs_review";
-  if (!running.length && !lost && !error && !resumable && !needsReview) return null;
+  if (!running.length && !lost && !challenged && !error && !resumable && !needsReview) return null;
 
   return (
     <div id="trial-strip" className={styles.strip} aria-live="polite">
@@ -215,6 +220,23 @@ export function TrialStatusStrip({ onGo, onChanged, settings, blocked = false, o
           <div className="actions">
             <button type="button" className="btn primary grow" disabled={busy || loginChecking} onClick={relogged}>
               {loginChecking ? "Aside가 로그인을 확인하는 중…" : busy ? "요청 중…" : "다시 로그인했어요"}
+            </button>
+          </div>
+        </div>
+      )}
+      {challenged && (
+        <div className={`notice ${styles.loginAlert}`}>
+          <p>
+            <strong>자동 결과 확인과 고르기를 쉬고 있어요.</strong> 무신사 보안 확인(사람인지 확인)에 막혔어요.
+          </p>
+          <p>무신사 당첨 알림을 받으면 카드에서 [선정됐어요]를 눌러 주세요.</p>
+          <p className="hint">
+            서버 노트북의 Aside 브라우저(이 계정 프로필)에서 무신사 체험단 내역을 열어 체크를 직접 누른 뒤 [체크 통과했어요]를 누르면 밀린 일을 한 번에 돌려요.
+          </p>
+          {challengeCheckFailed && !loginChecking && <p className="hint">{challengeCheckFailed}</p>}
+          <div className="actions">
+            <button type="button" className="btn primary grow" disabled={busy || loginChecking} onClick={relogged}>
+              {loginChecking ? "Aside가 확인하는 중…" : busy ? "요청 중…" : "체크 통과했어요"}
             </button>
           </div>
         </div>

@@ -31,7 +31,7 @@ from sqlalchemy.orm import Session, aliased
 from app import logins, models
 from app.auth import current_user
 from app.db import get_session
-from app.trials import daily
+from app.trials import blocked, daily
 from app.trials import settings as trial_settings
 from app.trials.executions import NO_PROFILE, authenticate_agent, enabled, now, online, owner_profile, web_apply
 from app.trials.schemas import KST, _utc, loose_title, parse_announce
@@ -312,6 +312,14 @@ class ResultInput(OwnedInput):
 class FailInput(OwnedInput):
     detail: str = Field(default="", max_length=2000)
     session_id: str = Field(default="", max_length=80)
+    # 보안 확인(Cloudflare '사람인지 확인'·캡차)에서 멈췄으면 True(지시문 답 blocked_reason "challenge").
+    # 로그인 풀림이 아니고, 1시간 뒤 다시 하기도 없다. 막힘이 시작될 때만 메일 한 번(blocked.py)
+    challenge: bool = False
+
+
+# 고르기가 보안 확인에 막혔을 때 화면 메시지(체험단 화면의 안내 띠와 같은 내용)
+CHALLENGE_PICK_MESSAGE = ("고르지 못했어요: 무신사 보안 확인(사람인지 확인)에 막혔어요. 서버 노트북의 Aside 브라우저(이 계정 프로필)에서 "
+                          "체크를 직접 누른 뒤 체험단 화면의 [체크 통과했어요]를 눌러 주세요.")
 
 
 @agent_router.post("/claim", dependencies=[Depends(authenticate_agent)])
@@ -565,6 +573,7 @@ def submit_result(pick_id: int, data: ResultInput, session: Session = Depends(ge
     if data.logged_in is not None:
         summary["logged_in"] = data.logged_in
     pick.status, pick.active_slot, pick.result = "done", None, summary
+    pick.updated_at = daily.now()  # 끝난 시각: 보안 확인 막힘(blocked.py)이 실패 시각과 같은 시계로 비교한다
     pick.aside_session = _one_line(data.session_id, 80)
     pick.message = summary_message(summary, _one_line(data.note, 300), pick.created_at)
     if data.logged_in is False:
@@ -585,12 +594,23 @@ def submit_result(pick_id: int, data: ResultInput, session: Session = Depends(ge
 def fail_pick(pick_id: int, data: FailInput, session: Session = Depends(get_session)) -> dict:
     pick = _owned(session, pick_id, data.claim_token)
     if pick.status in ACTIVE:
+        # 막힘이 새로 시작되는지는 이 작업을 닫기 전에 본다
+        starts = data.challenge and blocked.starts_block(session, pick.owner_id)
         pick.status, pick.active_slot = "failed", None
         pick.updated_at = daily.now()  # 실패 시각: 자동 고르기 다시 하기(daily.retry_at)와 같은 시계
         pick.aside_session = _one_line(data.session_id, 80)
-        pick.message = ("고르지 못했어요: " + (_one_line(data.detail, 1500) or "알 수 없는 오류"))
-        logins.report(session, pick.owner_id, logins.MUSINSA, None)  # 실행 실패는 로그인 판단 못 함
+        detail = _one_line(data.detail, 1500) or "알 수 없는 오류"
+        if data.challenge:
+            pick.result = {**(pick.result or {}), "challenge": True, **({"challenge_mailed": True} if starts else {})}
+            pick.message = (CHALLENGE_PICK_MESSAGE + " · " + detail)[:2000]
+        else:
+            pick.message = "고르지 못했어요: " + detail
+        logins.report(session, pick.owner_id, logins.MUSINSA, None)  # 실행 실패·보안 확인은 로그인 판단 못 함
         session.commit()
         logger.warning("trial pick failed", extra={"job_id": f"pick-{pick.id}", "stage": "pick_fail"})
-        notify_daily(session, pick)
+        if data.challenge:
+            if starts:
+                blocked.mail(session, pick.owner_id)  # 실패 알림(notify_daily) 대신 막힘 시작 메일 한 통
+        else:
+            notify_daily(session, pick)
     return {"pick": output(pick)}

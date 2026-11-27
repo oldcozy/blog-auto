@@ -538,7 +538,7 @@ export default function TrialsPage() {
           {paged && appliedFilter === "announced" && announcedCount > 0 && (
             <p className="hint">
               발표 완료됐는데 아직 결과를 반영하지 않은 체험단이에요. 위의 [결과 확인]을 누르면 Aside가 무신사 응모 내역을 읽어 선정/미선정으로
-              옮겨요.
+              옮겨요. 무신사 당첨 알림을 받았으면 그 카드의 [선정됐어요]를 바로 눌러도 돼요.
             </p>
           )}
 
