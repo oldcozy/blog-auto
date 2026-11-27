@@ -70,6 +70,7 @@
    - 버튼: [무신사에서 열기](PC는 `https://www.musinsa.com/preuser/history?tab=win`, 휴대폰은 체험단 카드와 같은 앱 주소 방식 `musinsaad://web?link=<인코딩>`), [직접 등록했어요].
    - 체험단 후기 마감(연결된 체험단의 `review_due`/`review_days_left`)을 머리에 D-day로.
 4. **[직접 등록했어요]**(`manual-posted`): 후기에 `trial_id`가 있고 그 체험단이 `selected`·`received`면 `posted`로 바꾼다. 이미 `posted`면 그대로.
+6. **상품 칸 기본값**(2026-11-27, 이번엔 체험단 담당이 고침): `product_url`=`musinsa_product_url(trial.image_url)`(썸네일 경로 `goods_img/<날짜 8자리>/<상품 번호>/` → `https://www.musinsa.com/products/<번호>`, 서버는 무신사 페이지를 읽지 않음), `product_name`=체험단 제목, `option_text`=`first_option`('/'에서 자르지 않고 줄바꿈·쉼표·'없으면'·'→'·'>'에서만 자름, 앞 '1순위:'·'1)'·글머리표 뗌). 이미 연결된 후기가 있으면 빈 칸만 채운다(등록 중·등록 완료 제외, 사용자가 적은 값은 그대로).
 5. 테스트: from-trial(내 것·남의 것 404·무신사 아님 409·두 번 눌러도 하나), 첨삭 지시문(500자·title 없음·팁·만족도 풀이·짧은 문구), finish_review 자르기, manual-posted → 체험단 posted.
 
 ## 체험단 담당
@@ -81,6 +82,7 @@
    - 지시문: 당첨 탭 카드의 'YY.MM.DD까지 후기 등록 필수' 날짜를 `review_due`로 돌려 달라고 한다(문구 그대로 또는 날짜).
    - 당첨 탭 카드는 이미 아는 카드여도 items에 넣는다. 당첨 탭은 짧아서 괜찮다.
    - 서버: `YY.MM.DD`·`YYYY-MM-DD`·`MM.DD`(가장 가까운 앞날)를 읽어 `review_due_at`에 저장한다. 값이 있을 때만 바꾸고, 빈 값으로 덮지 않는다.
+2-1. **상품 이미지·당첨 옵션**(2026-11-27, 모든 mode, 당첨 탭 카드만): 지시문이 카드 썸네일 주소(src 그대로)를 `image_url`, 보이는 옵션을 `option`으로 받는다. 서버는 `image_url`이 비었거나 goods_img 형식이 아니면 받은 goods_img 주소로 채우고, 옵션이 있으면 `options`를 무신사가 정한 옵션으로 바꾼다. 빈 값으로는 덮지 않는다(`checks._fill_from_win`).
 3. **체험단 카드**(`TrialCard.tsx`, 선정·받음 상태):
    - 주 버튼 [무신사 후기 쓰기] → `reviewApi.fromTrial` → `/reviews/{id}`로 이동.
    - 연결된 후기가 있으면 '후기: <상태>' 줄과 [무신사 후기 이어 쓰기].
