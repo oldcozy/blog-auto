@@ -21,7 +21,8 @@ $memWarn = Join-Path $logDir 'memory.warn'
 
 function Format-GB($bytes) { '{0:N1}GB' -f ($bytes / 1GB) }
 
-# 예: 2026-11-26T12:00:00 램 여유 3.2GB/11.9GB · 커밋 14.1GB/26.0GB(54%) · WSL 3.8GB · 커밋 상위: Aside 1.8GBx23, chrome 0.9GBx15, …(x 뒤는 프로세스 수)
+# 예: 2026-11-26T12:00:00 램 여유 3.2GB/11.9GB · 커밋 14.1GB/26.0GB(54%) · WSL 3.8GB · 프로세스 밖 2.1GB(커널 풀 1.5GB) · 커밋 상위: Aside 1.8GBx23, chrome 0.9GBx15, …(x 뒤는 프로세스 수) · 핸들 상위: System 250000, Aside 41000, …
+# 프로세스 밖 = 커밋 사용 − 모든 프로세스 개인 메모리 − 커널 풀(공유 메모리 영역 등, 어느 프로세스에도 안 잡히는 커밋)
 # 커밋(PrivateMemorySize)은 '가상 메모리 부족'의 기준이고, WSL(vmmemWSL)은 커밋에 안 잡혀 작업 집합으로 따로 적는다.
 function Write-MemoryLine {
     $os = Get-CimInstance Win32_OperatingSystem
@@ -36,8 +37,18 @@ function Write-MemoryLine {
         [pscustomobject]@{ Name = $_.Name; Count = $_.Count; Bytes = ($_.Group | Measure-Object PrivateMemorySize64 -Sum).Sum }
     } | Sort-Object Bytes -Descending | Select-Object -First 8
     $names = ($top | ForEach-Object { '{0} {1}x{2}' -f $_.Name, (Format-GB $_.Bytes), $_.Count }) -join ', '
-    $line = '{0} 램 여유 {1}/{2} · 커밋 {3}/{4}({5}%) · WSL {6} · 커밋 상위: {7}' -f (Get-Date -Format 's'),
-        (Format-GB $free), (Format-GB $total), (Format-GB $used), (Format-GB $limit), $pct, (Format-GB $wsl), $names
+    # 2026-11-27 서버: 커밋 38GB 중 프로세스 개인 메모리 합 9.5GB + 커널 풀 1.5GB뿐, 약 27GB가 어느 프로세스에도 안 잡힘
+    # (공유 메모리 영역·예약만 된 커밋으로 보임, 인계 기록 18-6). 그 크기와 핸들 많은 프로그램을 남겨 언제 늘어나는지 본다
+    $private = ($procs | Measure-Object PrivateMemorySize64 -Sum).Sum
+    $perf = Get-CimInstance Win32_PerfRawData_PerfOS_Memory  # Raw: 바이트 값 그대로, Formatted보다 훨씬 빠름
+    $pool = [double]$perf.PoolPagedBytes + [double]$perf.PoolNonpagedBytes
+    $outside = $used - $private - $pool
+    $handles = ($procs | Group-Object ProcessName | ForEach-Object {
+        [pscustomobject]@{ Name = $_.Name; Handles = ($_.Group | Measure-Object HandleCount -Sum).Sum }
+    } | Sort-Object Handles -Descending | Select-Object -First 3 | ForEach-Object { '{0} {1}' -f $_.Name, $_.Handles }) -join ', '
+    $line = '{0} 램 여유 {1}/{2} · 커밋 {3}/{4}({5}%) · WSL {6} · 프로세스 밖 {7}(커널 풀 {8}) · 커밋 상위: {9} · 핸들 상위: {10}' -f (Get-Date -Format 's'),
+        (Format-GB $free), (Format-GB $total), (Format-GB $used), (Format-GB $limit), $pct, (Format-GB $wsl),
+        (Format-GB $outside), (Format-GB $pool), $names, $handles
     if ((Test-Path $memLog) -and (Get-Item $memLog).Length -gt 1MB) {
         Move-Item -Force -Path $memLog -Destination (Join-Path $logDir 'memory.prev.log')
     }
