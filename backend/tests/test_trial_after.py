@@ -1123,3 +1123,100 @@ def test_score_ignores_counts_and_notes_but_keeps_product_numbers():
     assert dedupe.score("PDRN 리쥬 10000 크림 2개 SET", "닥터엘시아 피디알엔 리쥬 10000 크림 세트") >= dedupe.MIN_SCORE
     assert dedupe.score("여성 레귤러 이지웨어 반팔 티셔츠 (3colors)", "아웃도어 프로덕츠 여성 레귤러 이지웨어 반팔 티셔츠") >= dedupe.MIN_SCORE
     assert dedupe.score("PDRN 리쥬 2000 크림", "닥터엘시아 피디알엔 리쥬 10000 크림 세트") == 0
+
+
+# ---------------------------------------------------------------- 당첨 카드 정보 채우기·보안 확인(인계 기록 18-6)
+
+WIN_IMG = "https://image.msscdn.net/images/goods_img/20261109/7742885/7742885_17942101869957_500.png"
+
+
+def test_win_card_gap_starts_incremental_that_reads_only_win_tab(client):
+    online(client)
+    win = add_trial(1, "selected", title="기모 발열 니트")  # 후기 마감·사진 주소가 빔
+    add_trial(2, announce_at=datetime.now(timezone.utc) + timedelta(days=3))  # 발표 전
+    created = client.post("/api/trials/checks")
+    assert created.status_code == 201, created.text  # '발표 완료된 신청이 없어요' 대신 당첨 탭을 읽으러
+    check, owner, _ = claim_check(client)
+    assert check["mode"] == "incremental" and check["win_only"] is True and check["trials"] == []
+    prompt = bridge.check_prompt(check)
+    assert "당첨 카드 정보 확인" in prompt and '"신청" 탭과 "종료" 탭은 열지도 읽지도 마세요' in prompt
+    assert '"종료" 탭을 열어 위에서부터' not in prompt and "tab_counts" in prompt
+    done = client.post(f"/api/trials/agent/checks/{check['id']}/result", headers=AUTH, json={**owner, "items": [
+        {"trial_id": win, "tab": "당첨", "title": "기모 발열 니트", "result": "selected", "option": "110",
+         "review_due": "2099-12-07", "image_url": WIN_IMG}], "tab_counts": {"전체": 2, "신청": 1, "당첨": 1, "종료": 0}}).json()
+    message = done["check"]["message"]
+    assert message.startswith("당첨 카드 정보 확인: 당첨 1장 읽음 · 후기 마감 채움 1 · 사진 주소 채움 1"), message
+    row = trial_row(win)
+    assert row.review_due_at is not None and row.image_url == WIN_IMG and row.options == "110"
+    # 다 채워졌으면 예전처럼 거절
+    again = client.post("/api/trials/checks")
+    assert again.status_code == 409 and "발표 완료된 신청이 없어요" in again.json()["detail"]
+
+
+def test_win_card_gap_makes_daily_check_even_without_applied(client):
+    online(client)
+    win = add_trial(1, "received", title="니트", image_url=WIN_IMG)  # 사진은 있고 후기 마감만 빔
+    nxt = client.get("/api/trials/checks/current").json()["next_daily_at"]
+    assert nxt is not None
+    check, owner, _ = claim_check(client)
+    assert check is not None and check["trigger"] == "daily" and check["win_only"] is True
+    client.post(f"/api/trials/agent/checks/{check['id']}/result", headers=AUTH, json={**owner, "items": [
+        {"trial_id": win, "tab": "당첨", "title": "니트", "result": "selected", "review_due": "2099-12-07",
+         "image_url": WIN_IMG}]})
+    assert trial_row(win).review_due_at is not None
+    with SessionLocal() as session:
+        for row in session.scalars(select(models.TrialCheck)):
+            row.created_at = datetime.now(timezone.utc) - timedelta(hours=25)
+        session.commit()
+    # 다 채워지고 신청함도 비었으면 하루가 지나도 만들지 않는다
+    assert claim_check(client)[0] is None and _daily_count() == 1
+    assert client.get("/api/trials/checks/current").json()["next_daily_at"] is None
+
+
+def test_challenge_failure_guides_user_and_keeps_login(client, reset_logins):
+    from app import logins
+
+    sent = reset_logins
+    online(client)
+    add_trial(1, announce_at=datetime.now(timezone.utc) - timedelta(days=1))
+    with SessionLocal() as session:
+        logins.report(session, _me(), logins.MUSINSA, True, "응모 내역을 읽음")
+        session.commit()
+
+    def fail(body):
+        assert client.post("/api/trials/checks").status_code == 201
+        check, owner, _ = claim_check(client)
+        return client.post(f"/api/trials/agent/checks/{check['id']}/fail", headers=AUTH, json={**owner, **body}).json()["check"]
+
+    # 예전 연결기: 보안 확인도 login=False로 보낸다 → 문구로 알아보고 로그인 풀림으로 처리하지 않는다
+    first = fail({"message": "응모 내역을 읽지 못함(로그인·인증 확인 필요): Cloudflare '사람인지 확인' 체크박스", "login": False})
+    assert first["status"] == "failed" and checks.CHALLENGE_MESSAGE in first["message"]
+    with SessionLocal() as session:
+        assert logins.get(session, _me(), logins.MUSINSA).state == models.LOGIN_OK
+    mails = [m for m in sent if m[0] == checks.CHALLENGE_MAIL_SUBJECT]
+    assert len(mails) == 1 and checks.CHALLENGE_MESSAGE in mails[0][1]
+    second = fail({"message": "보안 확인 수행 중", "challenge": True})  # 같은 날: 메일은 한 번만
+    assert checks.CHALLENGE_MESSAGE in second["message"]
+    assert len([m for m in sent if m[0] == checks.CHALLENGE_MAIL_SUBJECT]) == 1
+    # 진짜 로그인 화면은 예전처럼 풀림
+    fail({"message": "응모 내역을 읽지 못함(로그인·인증 확인 필요): 로그인 화면", "login": False})
+    with SessionLocal() as session:
+        assert logins.get(session, _me(), logins.MUSINSA).state == models.LOGIN_LOST
+
+
+def test_bridge_check_challenge_is_not_login_lost(client, reset_logins, monkeypatch):
+    from app import logins
+
+    online(client)
+    add_trial(7, announce_at=datetime.now(timezone.utc) - timedelta(days=1))
+    client.post("/api/trials/checks")
+    calls = fake_aside(monkeypatch, [aside_out({"status": "blocked", "blocked_reason": "challenge", "items": [],
+                                                "note": "체크박스에서 멈춤"})])
+    assert bridge.serve_check(ClientApi(client), "aside.exe") is True
+    prompt = calls[0][-1]
+    assert '"blocked_reason":"challenge"' in prompt and "아무것도 누르지 말고" in prompt
+    current = client.get("/api/trials/checks/current").json()["check"]
+    assert current["status"] == "failed" and checks.CHALLENGE_MESSAGE in current["message"]
+    with SessionLocal() as session:
+        row = logins.get(session, _me(), logins.MUSINSA)
+        assert row is None or row.state != models.LOGIN_LOST
