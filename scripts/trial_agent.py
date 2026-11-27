@@ -865,6 +865,7 @@ CHECK_SCREEN_GUIDE = """응모 내역 화면(제목 "체험단 활동")의 생�
 판단이 서지 않는 카드만 "unknown".
 카드의 신청일 묶음은 "applied_date"에, 발표일은 "announce_at"에 "YYYY-MM-DD"로 적으세요(26.11.24 → 2026-11-24). 없으면 비우세요.
 당첨 카드의 후기 마감("26.12.07까지 후기 등록 필수")은 "review_due"에 "YYYY-MM-DD"로 적으세요(→ 2026-12-07). 안 보이면 비우세요.
+당첨 탭 카드는 카드 안 첫 이미지(상품 썸네일)의 주소(src 그대로)를 "image_url"에 적고, 보이는 옵션(예: "110")을 "option"에 적으세요.
 **당첨 탭 카드는 데이터에 이미 있는(이미 반영된·결과를 아는) 카드여도 모두 items에 적으세요**(후기 마감을 앱에 남기려고. 당첨 탭은 짧습니다).
 데이터 목록과 맞출 때는 상품 이름(앞뒤 괄호·대괄호 문구 차이는 무시)과 신청일 묶음을 함께 보세요."""
 
@@ -1035,7 +1036,7 @@ def _check_prompt_text(incremental, trials, known, title_limit, keep_trials, kee
 {NO_SANDBOX_STOP}
 
 마지막 답은 다른 말 없이 JSON 한 줄만 쓰세요:
-{{"status":"ok|blocked","tab_counts":{{"전체":134,"신청":92,"당첨":0,"종료":42}},"items":[{{"trial_id":12,"event_id":"","history_id":"215367744","tab":"신청|당첨|종료","title":"상품명","option":"XL","applied_date":"2026-11-16","result":"selected|not_selected|pending|unknown","announce_at":"2026-11-24","review_due":"당첨 카드의 후기 마감 YYYY-MM-DD(없으면 빈 문자열)","note":"화면의 상태 문구 그대로 짧게"}}],{not_seen}"note":"읽은 범위나 막힌 점 한 줄"}}
+{{"status":"ok|blocked","tab_counts":{{"전체":134,"신청":92,"당첨":0,"종료":42}},"items":[{{"trial_id":12,"event_id":"","history_id":"215367744","tab":"신청|당첨|종료","title":"상품명","option":"XL","applied_date":"2026-11-16","result":"selected|not_selected|pending|unknown","announce_at":"2026-11-24","review_due":"당첨 카드의 후기 마감 YYYY-MM-DD(없으면 빈 문자열)","image_url":"당첨 카드의 썸네일 이미지 주소(없으면 빈 문자열)","note":"화면의 상태 문구 그대로 짧게"}}],{not_seen}"note":"읽은 범위나 막힌 점 한 줄"}}
 """
 
 
@@ -1064,6 +1065,9 @@ def check_item(raw):
         value = clean(raw.get(key), size)
         if value:
             item[key] = value
+    image = raw.get("image_url")
+    if isinstance(image, str) and re.fullmatch(r"https://[\w.-]+/\S{1,980}", image.strip()):
+        item["image_url"] = image.strip()  # 상품 이미지 주소(개인정보 아님). 서버가 goods_img 형식만 쓴다
     history = str(raw.get("history_id") or "").strip()
     if history.isdigit() and len(history) <= 20:
         item["history_id"] = history

@@ -46,7 +46,9 @@ from app.db import get_session
 from app.trials import dedupe
 from app.trials.executions import IN_AGENT, NO_PROFILE, authenticate_agent, enabled, now, online, owner_profile
 from app.trials.picks import _event_id, _one_line
-from app.trials.schemas import KST, _utc, loose_title, parse_announce, parse_review_due
+from app.trials.schemas import (
+    KST, MAX_OPTIONS_CHARS, _utc, loose_title, musinsa_product_url, parse_announce, parse_review_due,
+)
 
 logger = logging.getLogger("app")
 router = APIRouter(prefix="/api/trials/checks", tags=["trial-checks"])
@@ -876,6 +878,8 @@ def ingest(session: Session, check: models.TrialCheck, items: list[Any], read_al
         review_due = parse_review_due(raw.get("review_due"), checked_at)
         if review_due is not None:
             trial.review_due_at = review_due
+        if raw.get("tab") == "당첨" and result == "selected":
+            _fill_from_win(trial, raw)
         if result in ("selected", "not_selected") and trial.status == models.TRIAL_APPLIED:
             trial.status = models.TRIAL_SELECTED if result == "selected" else models.TRIAL_NOT_SELECTED
             summary["updated"] += 1
@@ -883,6 +887,19 @@ def ingest(session: Session, check: models.TrialCheck, items: list[Any], read_al
         trial.result_checked_at = checked_at
         trial.result_note = _one_line(raw.get("note"), 500) or RESULT_LABELS[result]
     return summary
+
+
+def _fill_from_win(trial: models.Trial, raw: dict) -> None:
+    """당첨 탭 카드에서 상품 이미지와 무신사가 정한 옵션을 채운다(docs/tasks/musinsa-trial-review.md).
+    이미지는 상품 번호를 알 수 있는 goods_img 주소일 때만, 지금 값이 비었거나 goods_img가 아닐 때만 바꾼다.
+    옵션은 당첨이 정해졌으니 신청 우선순위 문구 대신 실제 옵션으로 바꾼다. 빈 값으로는 덮지 않는다."""
+    image = str(raw.get("image_url") or "").strip()
+    if (len(image) <= 1000 and image.startswith("https://") and musinsa_product_url(image)
+            and not musinsa_product_url(trial.image_url)):
+        trial.image_url = image
+    option = _one_line(raw.get("option"), MAX_OPTIONS_CHARS)
+    if option:
+        trial.options = option
 
 
 TAB_NAMES = ("전체", "신청", "당첨", "종료")

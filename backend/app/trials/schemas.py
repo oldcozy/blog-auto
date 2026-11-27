@@ -31,6 +31,16 @@ def days_left(apply_end: datetime | None, now: datetime | None = None) -> int | 
     return (_utc(apply_end).astimezone(KST).date() - _utc(now).astimezone(KST).date()).days
 
 
+_GOODS_IMG = re.compile(r"/goods_img/\d{8}/(\d{1,12})/")
+
+
+def musinsa_product_url(image_url: str | None) -> str:
+    """무신사 상품 이미지 주소의 goods_img/<날짜 8자리>/<상품 번호>/에서 상품 페이지 주소를 만든다. 아니면 "".
+    서버는 무신사 페이지를 읽지 않는다(docs/tasks/musinsa-trial-review.md)."""
+    found = _GOODS_IMG.search(image_url or "")
+    return f"https://www.musinsa.com/products/{found.group(1)}" if found else ""
+
+
 REVIEW_DAYS = 10  # 무신사 규칙: 받은 날부터 10일 안에 후기(docs/tasks/trials-after.md)
 
 

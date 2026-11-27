@@ -25,6 +25,7 @@ from app.auth import current_user
 from app.config import get_settings
 from app.db import get_session
 from app.ai.reviews import MUSINSA_SURVEY_DEFAULT, REVIEW_TITLE_MAX, SELLER_VALUES, TIP_MAX
+from app.trials.schemas import musinsa_product_url
 from app.images import FaceBlurError, InvalidImage, blur_relative, make_blurred, process_image
 
 logger = logging.getLogger("reviews")
@@ -476,12 +477,33 @@ class FromTrialOut(BaseModel):
 
 
 def first_option(options: str) -> str:
-    """체험단 options(자유 형식, 우선순위 순)의 첫 옵션. 예: '110, 105' → '110'."""
-    for part in re.split(r"[\n,>→/]", options or ""):
-        part = " ".join(re.sub(r"^\s*(?:\d{1,2}[.)]|[-·*])\s+", "", part).split())  # 앞 번호·글머리표
+    """체험단 options(자유 형식, 우선순위 순)의 첫 옵션. 예: 'M/95, 없으면 L/100' → 'M/95', 'BLACK(39) / 055' → 그대로.
+    무신사 옵션 안에 '/'가 들어가므로 '/'에서는 자르지 않는다. 줄바꿈·쉼표·'없으면'·'→'·'>'에서만 자른다."""
+    for part in re.split(r"[\n,>→]|없으면", options or ""):
+        part = re.sub(r"^\s*(?:\d{1,2}\s*순위\s*[:.)]?\s*|\d{1,2}[.)]\s+|[-·*•]\s*)", "", part)  # 앞 '1순위:'·번호·글머리표
+        part = " ".join(part.split())
         if part:
             return part[:300]
     return ""
+
+
+def _trial_defaults(trial: models.Trial) -> dict[str, str]:
+    """체험단에서 채울 상품 칸: 상품 주소(썸네일 경로의 상품 번호), 상품명(체험단 제목), 옵션(첫 옵션)."""
+    return {"product_url": musinsa_product_url(trial.image_url),
+            "product_name": (trial.title or "").strip()[:300],
+            "option_text": first_option(trial.options)}
+
+
+def _fill_blanks(review: models.ProductReview, trial: models.Trial) -> bool:
+    """이미 연결된 후기의 빈 상품 칸만 체험단 값으로 채운다. 등록 중·등록 완료는 그대로, 사용자가 적은 값은 덮지 않는다."""
+    if review.status in (POSTING, POSTED) or (review.status == APPROVED and review.claim_token):
+        return False
+    changed = False
+    for key, value in _trial_defaults(trial).items():
+        if value and not (getattr(review, key) or "").strip():
+            setattr(review, key, value)
+            changed = True
+    return changed
 
 
 @router.post("/from-trial/{trial_id}", response_model=FromTrialOut)
@@ -500,12 +522,15 @@ def from_trial(trial_id: int, response: Response, session: Session = Depends(get
         .order_by(models.ProductReview.id.desc())
     ).first()
     if existing is not None:
+        if _fill_blanks(existing, trial):
+            session.flush()
         session.commit()  # 잠금 풀기
+        session.refresh(existing)
         response.status_code = 200
         return FromTrialOut(review=_with_style_ref(session, existing), created=False)
     review = models.ProductReview(
         owner_id=user.id, platform="musinsa", kind="trial", trial_id=trial.id,
-        product_url="", product_name=(trial.title or "").strip()[:300], option_text=first_option(trial.options),
+        **_trial_defaults(trial),
         answers={"survey": [dict(item) for item in MUSINSA_SURVEY_DEFAULT]}, draft="", status=TODO,
     )
     session.add(review)
