@@ -48,6 +48,16 @@ export function DecorFields({
     onChange({ ...value, [field]: e.target.value });
   const hasStore = STORE_FIELDS.some(({ field }) => value[field]);
   const hasRating = RATING_FIELDS.some(([field]) => value[field] > 0);
+  // 펼침은 값에서 바로 정하지 않는다: 휴대폰 한글 키보드가 조합 중 칸을 잠깐 비우면 접히면서
+  // 입력 중인 칸이 사라져 키패드가 내려갔다(2026-11-29, 가게 이름). 값이 생기면 열기만 하고 닫는 건 사용자만.
+  const [storeOpen, setStoreOpen] = useState(hasStore || value.decor_style === "review");
+  const [ratingOpen, setRatingOpen] = useState(hasRating);
+  useEffect(() => {
+    if (hasStore || value.decor_style === "review") setStoreOpen(true);
+  }, [hasStore, value.decor_style]);
+  useEffect(() => {
+    if (hasRating) setRatingOpen(true);
+  }, [hasRating]);
   const [refs, setRefs] = useState<Reference[]>([]);
   const [refsLoaded, setRefsLoaded] = useState(false);
   useEffect(() => {
@@ -138,7 +148,7 @@ export function DecorFields({
         {picked.length > 0 && refsLoaded && missing === picked.length && " 남은 참고 글이 없으면 기본 꾸미기로 써요."}
       </p>
 
-      <details className="fold" open={hasStore || value.decor_style === "review"}>
+      <details className="fold" open={storeOpen} onToggle={(e) => setStoreOpen(e.currentTarget.open)}>
         <summary>
           가게 정보
           <span className="hint">선택 · 적은 칸만 정보 블록에 들어가요</span>
@@ -159,7 +169,7 @@ export function DecorFields({
         <div style={{ height: 8 }} />
       </details>
 
-      <details className="fold" open={hasRating}>
+      <details className="fold" open={ratingOpen} onToggle={(e) => setRatingOpen(e.currentTarget.open)}>
         <summary>
           별점
           <span className="hint">{ratedCount ? `${ratedCount}개 매김` : "선택 · 매긴 항목만 글 끝에 들어가요"}</span>
