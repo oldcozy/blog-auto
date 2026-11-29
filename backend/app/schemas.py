@@ -175,6 +175,43 @@ class VersionSummary(BaseModel):
         return _as_utc_iso(value)
 
 
+class ProofSuggestionOut(BaseModel):
+    """검토 제안 하나. original을 suggestion으로 바꾸자는 것. applied는 반영했는지."""
+
+    id: int
+    field: Literal["title", "body"]
+    kind: str
+    original: str
+    suggestion: str
+    reason: str = ""
+    applied: bool = False
+
+
+class ProofreadOut(BaseModel):
+    """맞춤법·표현 검토(docs/tasks/proofread.md). status: queued → running → done | failed."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    post_id: int
+    status: str
+    title: str  # 검토한 때의 제목·본문(글이 그 뒤 바뀌었는지 화면이 비교한다)
+    body: str
+    suggestions: list[ProofSuggestionOut]
+    error: str
+    created_at: datetime
+    updated_at: datetime
+
+    @field_serializer("created_at", "updated_at")
+    def _as_utc(self, value: datetime) -> str:
+        return _as_utc_iso(value)
+
+
+class ProofreadApplyIn(BaseModel):
+    ids: list[int] = Field(..., min_length=1, max_length=100)
+    base_updated_at: str | None = Field(None, max_length=64)
+
+
 class VersionOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

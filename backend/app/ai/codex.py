@@ -27,6 +27,9 @@ from app.ai.base import (
     build_revise_prompt,
     finish_collection,
 )
+from app.ai.proofread import FIELDS as PROOF_FIELDS
+from app.ai.proofread import KINDS as PROOF_KINDS
+from app.ai.proofread import ProofreadRequest, Suggestion, build_proofread_prompt, finish_proofread
 from app.ai.reviews import ReviewDraft, ReviewRequest, build_review_prompt, finish_review
 from app.config import get_settings
 
@@ -65,6 +68,20 @@ COLLECTION_SCHEMA = _strict({
 # 상품 후기 첨삭 결과
 REVIEW_SCHEMA = _strict({"text": {"type": "string"}, "title": {"type": "string"}})
 
+# 블로그 초안 맞춤법·표현 검토 결과
+PROOFREAD_SCHEMA = _strict({
+    "suggestions": {
+        "type": "array",
+        "items": _strict({
+            "field": {"type": "string", "enum": list(PROOF_FIELDS)},
+            "kind": {"type": "string", "enum": list(PROOF_KINDS)},
+            "original": {"type": "string"},
+            "suggestion": {"type": "string"},
+            "reason": {"type": "string"},
+        }),
+    },
+})
+
 
 class CodexProvider:
     def generate(self, memo: Memo, photos: list[Path], style_samples: list[str]) -> Draft:
@@ -84,6 +101,11 @@ class CodexProvider:
         # 사진을 함께 보내 문단 순서를 사진과 맞추게 한다(내용은 초안의 사실만)
         data = self._run(build_review_prompt(request), photos, REVIEW_SCHEMA)
         return finish_review(ReviewDraft(text=str(data.get("text") or ""), title=str(data.get("title") or "")), request)
+
+    def proofread(self, request: ProofreadRequest) -> list[Suggestion]:
+        # 글자만 본다(사진은 보내지 않음, 사용량 절약)
+        data = self._run(build_proofread_prompt(request), [], PROOFREAD_SCHEMA)
+        return finish_proofread(data.get("suggestions") or [], request)
 
     def _run(self, prompt: str, photos: list[Path], schema: dict = OUTPUT_SCHEMA) -> dict:
         settings = get_settings()

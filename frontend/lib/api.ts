@@ -84,6 +84,29 @@ export type Post = {
   can_edit?: boolean;
 };
 
+/** 맞춤법·표현 검토 제안 하나(docs/tasks/proofread.md). original 자리에 suggestion을 넣자는 것. */
+export type ProofSuggestion = {
+  id: number;
+  field: "title" | "body";
+  kind: "맞춤법" | "띄어쓰기" | "표현" | "추천" | string;
+  original: string;
+  suggestion: string;
+  reason: string;
+  applied: boolean;
+};
+
+export type Proofread = {
+  id: number;
+  post_id: number;
+  status: "queued" | "running" | "done" | "failed";
+  title: string; // 검토한 때의 제목·본문
+  body: string;
+  suggestions: ProofSuggestion[];
+  error: string;
+  created_at: string;
+  updated_at: string;
+};
+
 export type Decor = Pick<
   Post,
   | "decor_style"
@@ -446,6 +469,11 @@ export const api = {
   setPhotoBlur: (id: number, photoId: number, blurFaces: boolean) =>
     request<Photo>(`/posts/${id}/photos/${photoId}`, json("PATCH", { blur_faces: blurFaces })),
   undo: (id: number) => request<Post>(`/posts/${id}/undo`, json("POST")),
+  /** 맞춤법·표현 검토: 마지막 결과(없으면 null), 맡기기, 고른 제안 반영. */
+  getProofread: (id: number) => request<Proofread | null>(`/posts/${id}/proofread`, { cache: "no-store" }),
+  startProofread: (id: number) => request<Proofread>(`/posts/${id}/proofread`, json("POST")),
+  applyProofread: (id: number, ids: number[], base?: string) =>
+    request<Post>(`/posts/${id}/proofread/apply`, json("POST", { ids, base_updated_at: base })),
   listVersions: (id: number) => request<VersionSummary[]>(`/posts/${id}/versions`, { cache: "no-store" }),
   getVersion: (id: number, vid: number) => request<Version>(`/posts/${id}/versions/${vid}`, { cache: "no-store" }),
   restoreVersion: (id: number, vid: number, base?: string) =>

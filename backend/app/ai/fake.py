@@ -3,7 +3,18 @@
 from pathlib import Path
 
 from app.ai.base import CollectionDraft, CollectionRequest, Draft, Memo, Revision, finish_collection, title_region
+from app.ai.proofread import ProofreadRequest, Suggestion, finish_proofread
 from app.ai.reviews import ReviewDraft, ReviewRequest, finish_review
+
+# 가짜 검토가 찾는 흔한 틀림(원래, 제안, 종류, 이유)
+_FAKE_FIXES = [
+    ("됬", "됐", "맞춤법", "'되었'의 준말은 '됐'"),
+    ("할께요", "할게요", "맞춤법", "'-ㄹ게요'가 맞아요"),
+    ("몇일", "며칠", "맞춤법", "'며칠'이 표준어"),
+    ("할수있", "할 수 있", "띄어쓰기", "'수'는 띄어 써요"),
+    ("안되", "안 되", "띄어쓰기", "'안 되다'는 띄어 써요"),
+    ("너무너무", "정말", "표현", "같은 말 반복 줄이기"),
+]
 
 
 class FakeProvider:
@@ -69,6 +80,15 @@ class FakeProvider:
         first = paragraphs[0] if paragraphs else ""
         raw = ReviewDraft(text="\n\n".join(paragraphs), title=f"(첨삭) {first}"[:40])
         return finish_review(raw, request)
+
+    def proofread(self, request: ProofreadRequest) -> list[Suggestion]:
+        """흔한 틀림 몇 가지만 찾는다. 글에 없는 내용은 만들지 않는다."""
+        raw = []
+        for field_name, text in (("title", request.title), ("body", request.body)):
+            for wrong, right, kind, reason in _FAKE_FIXES:
+                for _ in range(text.count(wrong)):  # 같은 틀림이 여러 번이면 하나씩
+                    raw.append({"field": field_name, "kind": kind, "original": wrong, "suggestion": right, "reason": reason})
+        return finish_proofread(raw, request)
 
 
 def _basic_body(memo: Memo, subject: str, photo_count: int, naver: bool) -> list[str]:

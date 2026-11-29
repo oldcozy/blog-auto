@@ -168,6 +168,39 @@ class Post(Base):
     collection_items: Mapped[list["CollectionItem"]] = relationship(
         back_populates="post", cascade="all, delete-orphan"
     )
+    # 맞춤법·표현 검토(글을 지우면 같이 지운다)
+    proofreads: Mapped[list["PostProofread"]] = relationship(
+        back_populates="post", order_by="PostProofread.id", cascade="all, delete-orphan"
+    )
+
+
+# 맞춤법·표현 검토 상태(docs/tasks/proofread.md)
+PROOF_QUEUED = "queued"
+PROOF_RUNNING = "running"
+PROOF_DONE = "done"
+PROOF_FAILED = "failed"
+
+
+class PostProofread(Base):
+    """초안(사용자가 고친 뒤 포함)의 맞춤법·띄어쓰기·표현 검토. 글의 상태·updated_at은 건드리지 않는다.
+
+    워커가 queued를 하나씩 처리한다. title/body는 요청할 때 글의 내용(검토 기준), suggestions는
+    [{id, field: title|body, kind, original, suggestion, reason, applied}] 목록. 반영은 사용자가 고른 것만.
+    """
+
+    __tablename__ = "post_proofreads"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    post_id: Mapped[int] = mapped_column(ForeignKey("posts.id", ondelete="CASCADE"), index=True)
+    status: Mapped[str] = mapped_column(String(20), default=PROOF_QUEUED, index=True)
+    title: Mapped[str] = mapped_column(String(300), default="")
+    body: Mapped[str] = mapped_column(Text, default="")
+    suggestions: Mapped[list[dict]] = mapped_column(JSON, default=list)
+    error: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+    post: Mapped[Post] = relationship(back_populates="proofreads")
 
 
 class PostVersion(Base):

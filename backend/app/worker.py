@@ -55,6 +55,13 @@ def recover_interrupted() -> None:
             )
             if result.rowcount:
                 logger.info("requeued %d interrupted %s(s)", result.rowcount, name)
+        result = session.execute(
+            update(models.PostProofread)
+            .where(models.PostProofread.status == models.PROOF_RUNNING)
+            .values(status=models.PROOF_QUEUED)
+        )
+        if result.rowcount:
+            logger.info("requeued %d interrupted proofread(s)", result.rowcount)
         session.commit()
 
 
@@ -339,8 +346,95 @@ def process_post() -> bool:
 
 
 def process_one() -> bool:
-    """대기 글을 먼저, 없으면 첨삭 대기 후기, 그다음 대기 모음을 하나 처리한다. 처리할 것이 없으면 False."""
-    return process_post() or process_review() or process_collection()
+    """대기 글을 먼저, 없으면 맞춤법·표현 검토, 첨삭 대기 후기, 그다음 대기 모음을 하나 처리한다. 처리할 것이 없으면 False."""
+    return process_post() or process_proofread() or process_review() or process_collection()
+
+
+# ---------- 블로그 초안 맞춤법·표현 검토(docs/tasks/proofread.md) ----------
+
+def _claim_next_proofread() -> int | None:
+    with SessionLocal() as session:
+        job = session.scalars(
+            select(models.PostProofread)
+            .where(models.PostProofread.status == models.PROOF_QUEUED)
+            .order_by(models.PostProofread.id)
+            .limit(1)
+            .with_for_update(skip_locked=True)
+        ).first()
+        if job is None:
+            return None
+        job.status = models.PROOF_RUNNING
+        session.commit()
+        return job.id
+
+
+def process_proofread() -> bool:
+    """검토 대기 하나를 처리한다. 없으면 False. 글(status·updated_at)은 바꾸지 않고 제안만 남긴다."""
+    from app.ai.proofread import ProofreadRequest
+
+    job_id = _claim_next_proofread()
+    if job_id is None:
+        return False
+    log = {"job_id": f"proofread-{job_id}", "stage": "proofread"}
+    logger.info("proofread started", extra=log)
+    started = time.monotonic()
+    with SessionLocal() as session:
+        job = session.get(models.PostProofread, job_id)
+        if job is None:
+            return True
+        post = job.post
+        style_samples = list(session.scalars(
+            select(models.StyleSample.body)
+            .where(models.StyleSample.owner_id == post.owner_id)
+            .order_by(models.StyleSample.id)
+        ))
+        post_id = post.id
+        request = ProofreadRequest(title=job.title, body=job.body, place=post.place, style_samples=style_samples)
+
+    failure: Exception | None = None
+    suggestions = []
+    with _Heartbeat(None, f"글 {post_id} 맞춤법·표현 검토 중"):
+        try:
+            suggestions = get_provider().proofread(request)
+        except Exception as exc:
+            failure = exc
+
+    pause: tuple[float, str] | None = None
+    with SessionLocal() as session:
+        job = session.get(models.PostProofread, job_id, with_for_update=True, populate_existing=True)
+        if job is None or job.status != models.PROOF_RUNNING:
+            logger.info("proofread removed while running, result dropped", extra=log)
+            return True
+        if isinstance(failure, (AIAuthError, AIQuotaError)):
+            # 글 탓이 아니므로 대기로 돌려 두고 쉰다
+            job.status = models.PROOF_QUEUED
+            job.error = str(failure)
+            wait = _pause_seconds(failure)
+            pause = (wait, str(failure))
+            logger.warning("proofread paused for %ss: %s", wait, type(failure).__name__, extra=log)
+        elif failure is not None:
+            message = str(failure) if isinstance(failure, AIError) else f"예상하지 못한 오류예요. (원문: {failure})"
+            job.status = models.PROOF_FAILED
+            job.error = f"검토하지 못했어요. 글은 그대로예요. {message}"
+            if isinstance(failure, AIError):
+                logger.error("proofread failed: %s", failure, extra=log)
+            else:
+                logger.error("proofread crashed", exc_info=failure, extra=log)
+        else:
+            job.suggestions = [
+                {"id": index, "field": s.field, "kind": s.kind, "original": s.original,
+                 "suggestion": s.suggestion, "reason": s.reason, "applied": False}
+                for index, s in enumerate(suggestions, start=1)
+            ]
+            job.status = models.PROOF_DONE
+            job.error = ""
+        session.commit()
+
+    if pause:
+        _pause(*pause)
+    elif failure is None:
+        logger.info("proofread finished in %.0fs (%d suggestions)", time.monotonic() - started, len(suggestions), extra=log)
+    return True
 
 
 

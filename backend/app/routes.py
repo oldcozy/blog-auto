@@ -43,6 +43,8 @@ from app.schemas import (
     PhotoUpdate,
     PostOut,
     PostUpdate,
+    ProofreadApplyIn,
+    ProofreadOut,
     ReferenceIn,
     ReferenceOut,
     RestoreIn,
@@ -629,6 +631,73 @@ def delete_post(post_id: int, session: Session = Depends(get_session), user: mod
     session.delete(post)
     session.commit()
     shutil.rmtree(_upload_root() / str(post_id), ignore_errors=True)
+
+
+# ---------- 맞춤법·표현 검토(docs/tasks/proofread.md) ----------
+
+VERSION_PROOFREAD = "검토 반영 전"
+
+
+def _latest_proofread(session: Session, post_id: int) -> models.PostProofread | None:
+    return session.scalars(
+        select(models.PostProofread)
+        .where(models.PostProofread.post_id == post_id)
+        .order_by(models.PostProofread.id.desc())
+        .limit(1)
+    ).first()
+
+
+@router.get("/posts/{post_id}/proofread", response_model=ProofreadOut | None)
+def get_proofread(post_id: int, session: Session = Depends(get_session), user: models.User = Depends(current_user)):
+    """이 글의 마지막 검토(없으면 null). 글 주인만."""
+    post = _get_post(post_id, session, user)
+    return _latest_proofread(session, post.id)
+
+
+@router.post("/posts/{post_id}/proofread", response_model=ProofreadOut)
+def start_proofread(post_id: int, session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> models.PostProofread:
+    """지금 저장된 제목·본문으로 검토를 맡긴다. 이미 대기·검토 중이면 그것을 돌려준다. 예전 검토 결과는 지운다."""
+    post = _get_post(post_id, session, user, lock=True)
+    _require_status(post, models.DRAFT, models.APPROVED)
+    if not post.body.strip():
+        raise HTTPException(409, "검토할 본문이 없어요")
+    latest = _latest_proofread(session, post.id)
+    if latest is not None and latest.status in (models.PROOF_QUEUED, models.PROOF_RUNNING):
+        return latest
+    session.execute(delete(models.PostProofread).where(models.PostProofread.post_id == post.id))
+    job = models.PostProofread(post_id=post.id, title=post.title, body=post.body, suggestions=[])
+    session.add(job)
+    session.commit()
+    return job
+
+
+@router.post("/posts/{post_id}/proofread/apply", response_model=PostOut)
+def apply_proofread(post_id: int, request: ProofreadApplyIn, session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> models.Post:
+    """고른 제안만 글에 넣는다. 원래 문구를 지금 글에서 찾지 못한 제안(그사이 고쳤거나 이미 반영)은 건너뛴다.
+    반영 전 글은 버전 기록에 남는다."""
+    from app.ai.proofread import apply_suggestions
+
+    post = _get_post(post_id, session, user, lock=True)
+    _require_status(post, models.DRAFT, models.APPROVED)
+    _check_not_stale(post, request.base_updated_at)
+    job = _latest_proofread(session, post.id)
+    if job is None or job.status != models.PROOF_DONE:
+        raise HTTPException(409, "반영할 검토 결과가 없어요. 다시 검토해 주세요")
+    wanted = set(request.ids)
+    chosen = [s for s in job.suggestions if s.get("id") in wanted and not s.get("applied")]
+    title, title_ids = apply_suggestions(post.title, [(s["id"], s["original"], s["suggestion"]) for s in chosen if s["field"] == "title"])
+    body, body_ids = apply_suggestions(post.body, [(s["id"], s["original"], s["suggestion"]) for s in chosen if s["field"] == "body"])
+    applied = set(title_ids) | set(body_ids)
+    if not applied:
+        raise HTTPException(409, "고른 제안의 문구를 글에서 찾지 못했어요. 그사이 글이 바뀌었으면 다시 검토해 주세요")
+    _record_version(session, post, VERSION_PROOFREAD)
+    post.title = title[:300]
+    post.body = body
+    post.error = ""
+    # JSON 칸은 새 목록으로 바꿔야 변경이 저장된다
+    job.suggestions = [{**s, "applied": True} if s.get("id") in applied else s for s in job.suggestions]
+    session.commit()
+    return post
 
 
 @router.get("/style-samples", response_model=list[StyleSampleOut])

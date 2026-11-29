@@ -8,6 +8,7 @@ import { BodyPreview } from "@/components/BodyPreview";
 import { DecorFields } from "@/components/DecorFields";
 import { PhotoBlurPanel } from "@/components/PhotoBlurPanel";
 import { PublishSteps } from "@/components/PublishSteps";
+import { ProofreadPanel } from "@/components/ProofreadPanel";
 import { RevisionPanel } from "@/components/RevisionPanel";
 import { VersionHistory } from "@/components/VersionHistory";
 import { WorkerNotice, workerStuck } from "@/components/WorkerNotice";
@@ -744,6 +745,10 @@ export default function PostPage() {
 
       {!readOnly && post.status === "draft" && !editingMemo && (
         <RevisionPanel post={editing ? { ...post, body: draft.body } : post} busy={busy} dirty={dirty} send={sendRevision} />
+      )}
+
+      {!readOnly && (post.status === "draft" || post.status === "approved") && !editingMemo && (
+        <ProofreadPanel post={post} busy={busy} editing={editing} dirty={dirty} save={saveIfDirty} run={run} />
       )}
 
       {!readOnly && post.status === "draft" && !editingMemo && (
