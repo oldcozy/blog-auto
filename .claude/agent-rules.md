@@ -27,7 +27,7 @@
 
 ## 확인 명령 (자기 작업 폴더 루트에서)
 - 백엔드 테스트(회사 PC, 호스트 Python): `cd backend && D:\dev\blog-auto\backend\.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider`
-- 백엔드 테스트(집 PC, 호스트 Python 없음, Git Bash, 작업 폴더에 `.env`가 없어도 됨): `MSYS_NO_PATHCONV=1 docker run --rm -v "<작업폴더>/backend:/app" -v "<작업폴더>/scripts:/scripts" -w /app blog-auto-backend sh -c "pip install -q -r requirements-dev.txt >/dev/null 2>&1; python -m pytest -q -p no:cacheprovider"` (전체 약 10분)
+- 백엔드 테스트(집 PC, 호스트 Python 없음, Git Bash, 작업 폴더에 `.env`가 없어도 됨): `MSYS_NO_PATHCONV=1 docker run --rm -v "<작업폴더>/backend:/app" -v "<작업폴더>/scripts:/scripts" -w /app blog-auto-backend sh -c "pip install -q -r requirements-dev.txt >/dev/null 2>&1; python -m pytest -q -p no:cacheprovider"` (전체: 회사 PC 6~8분, 집 PC 컨테이너 약 10분)
 - 프런트 타입 검사: `frontend\node_modules`가 없으면 메인 폴더 것을 연결한다(PowerShell) `New-Item -ItemType Junction -Path frontend\node_modules -Target D:\dev\blog-auto\frontend\node_modules`, 그다음 `cd frontend && node node_modules\typescript\bin\tsc --noEmit -p .`. 작업 폴더를 지울 때는 이 연결부터 `cmd /c rmdir frontend\node_modules`로 끊는다(원본이 지워지지 않게). 집 PC는 호스트에 node가 없으므로 `docker run --rm -v "<작업폴더>/frontend:/app" -w /app node:22 sh -c "npm ci --silent && npx tsc --noEmit"`.
 
 ## 보고 형식

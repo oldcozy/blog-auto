@@ -2,7 +2,7 @@
 
 > **서버 노트북은 운영 전용(2026-11-19 사용자 결정, 2026-11-26 보완): 개발은 개발 PC(집 PC 또는 회사 PC, 둘 다 WSL/Docker 개발 환경)에서 하고 `main`에 push한 뒤, 서버에서는 `scripts/server/deploy.ps1`로 반영만 한다(`docs/SERVER_SETUP.md` 10절).**
 > - 서버에서 하는 일: 운영 DB 조회·원인 조사, 사용자 확인을 받은 데이터 정리(중복 합치기 등), 배포, 상태 확인. 원인을 찾으면 인계 기록에 적고, 고치는 건 개발 PC에서 한다.
-> - 예외: 급한 운영 장애(사용자가 서버에서 고치라고 할 때 포함)만 서버에서 바로 고친다. 이때도 반드시 커밋·push하고 인계 기록에 남긴다. 전체 테스트(약 25분, 메모리를 씀)는 가능하면 개발 PC에서 돌리고, 서버에서는 고친 부분의 테스트만 돌린다.
+> - 예외: 급한 운영 장애(사용자가 서버에서 고치라고 할 때 포함)만 서버에서 바로 고친다. 이때도 반드시 커밋·push하고 인계 기록에 남긴다. 전체 테스트(회사 PC에서 6~8분, 메모리를 씀)는 가능하면 개발 PC에서 돌리고, 서버에서는 고친 부분의 테스트만 돌린다.
 > - 집 PC가 꺼져 있고 회사 PC에서 서버에 원격 접속한 경우에도 같다: 코드 수정은 회사 PC 저장소에서 한다.
 > **서버 노트북(`D:\prod\app` 아래 저장소)에서 처음 연 경우: 다른 일보다 먼저 `docs/SERVER_SETUP.md`를 따라 한다: PC 사양 확인(A) → 정리(0, 게임만 지우고 개인 파일은 절대 건드리지 않음) → 최적화(B) → 설치(1절~)**(2026-11-18 사용자 결정). 서버 설치가 끝나면 이 줄을 지운다.
 > **⚠ 서버 노트북에는 결혼식 사진 등 다시 구할 수 없는 사진·영상·문서가 있다. 파일·폴더를 지우거나 옮기거나 덮어쓰는 명령, 포맷·파티션 변경, 자동 삭제 기능은 절대 쓰지 않는다. `D:\prod` 밖의 개인 폴더는 읽지도 쓰지도 않는다. 예외는 C 드라이브의 불필요한 큰 파일(Windows 업데이트 찌꺼기·임시 파일·제거한 게임 잔여 폴더)뿐이고, `SERVER_SETUP.md` 0절 4번 절차로 목록을 보여 주고 확인받은 경로만 지운다(사진·영상이 하나라도 있으면 지우지 않음). 애매하면 멈추고 묻는다**(사용자 당부, 상세는 `docs/SERVER_SETUP.md` 맨 위).
@@ -68,7 +68,7 @@ docker compose exec worker codex login --device-auth   # 최초 1회
 
 - 프런트 http://localhost:3000 · 백엔드 http://localhost:8000
 - 프런트·백엔드 포트는 이 PC 안(`127.0.0.1`)에서만 열린다(같은 와이파이의 다른 기기에서는 안 보임). 휴대폰은 Tailscale로.
-- 서버 배포 방법은 `docs/INFRA.md` 0절·10절(서버용 덮어쓰기 파일은 아직 없음, BACKLOG '서버 이전 준비 묶음').
+- 서버 배포는 `docs/SERVER_SETUP.md` 10절(`scripts/server/deploy.ps1`). 서버는 `.env`의 `COMPOSE_FILE=docker-compose.yml:docker-compose.server.yml`로 서버용 구성(메모리 한도, 로그 회전, cloudflared)을 함께 쓴다. `-f docker-compose.yml`만 주면 그것들이 빠지니 서버에서는 `docker compose ...`만 친다.
 
 Docker 없이(회사 PC). DB는 SQLite(`backend/data/`)를 쓴다:
 
@@ -113,7 +113,7 @@ cd ..\frontend && npm install && npm run dev                  # 터미널 3
    - 대표 이미지 자동 생성 — 완료. 집 PC에서 재빌드(글꼴 포함)와 꾸밈 스타일 샘플 확인. **휴대폰 저장·공유는 아직 확인 안 함.**
 5. 네이버에 올리기 — 복사 방식으로 확정. 승인 화면의 제목/본문/태그 복사, 사진 저장. PC 네이버 에디터에 붙여넣으면 소제목(굵게), 문단, 문단 사이 빈 줄이 유지되는 것을 확인. **휴대폰 네이버 블로그 앱에 붙여넣었을 때 서식 유지 여부는 미확인.**
 6. 휴대폰 전체 흐름 테스트 — 진행 중(2026-11-15 집 PC Tailscale로 휴대폰 접속·업로드 확인, 네이버 앱 붙여넣기와 저장·공유는 아직). 집 PC에서 한다(회사 PC에는 VPN인 Tailscale을 깔지 않는다). 집 PC 호스트(Windows)에 Tailscale을 설치하고 `tailscale serve`로 `localhost:3000`을 HTTPS로 연다(휴대폰 브라우저 복사 기능은 HTTPS가 필요).
-7. 서버 노트북 배포 — 아직(Tailscale, Caddy, Dozzle, Uptime Kuma, 백업은 별도 인프라 묶음으로 관리).
+7. 서버 노트북 배포 — 완료(2026-11-19, 바깥 접속은 Cloudflare Tunnel + Access). 백업 자동화(노트북 밖 보관)는 아직이고, DB 변경이 들어오는 배포 때만 `deploy.ps1`이 덤프를 남긴다.
 
 ### 이어서 할 일
 
@@ -130,7 +130,7 @@ cd ..\frontend && npm install && npm run dev                  # 터미널 3
 - 워커는 코드를 저장해도 자동 재시작되지 않는다. 워커 코드를 고치면 `docker compose restart worker`.
 - 프런트에 새 페이지(폴더)를 추가하면 Docker 개발 환경에서는 `docker compose restart frontend`를 해야 인식된다(기존 파일 수정은 바로 반영).
 - Claude Code 플러그인 context mode, frontend design을 PC마다 설치해서 쓴다(`/plugin install frontend-design@claude-plugins-official`, context mode는 `/plugin marketplace add mksglu/context-mode` → `/plugin install context-mode@context-mode`). 집 PC는 frontend design만, 회사 PC는 context mode 설치됨(2026-11-16).
-- 체험단 실제 신청·AI 고르기는 PC에 **Aside**(무신사 로그인, Claude 구독 연결, Aside CLI)와 연결기(`python scripts/trial_agent.py serve`)가 켜져 있어야 한다. 회사 PC에 설치·실행 중. 집 PC 설정 순서는 `docs/HANDOFF.md` 인계 기록 4.
+- 체험단 실제 신청·AI 고르기는 PC에 **Aside**(무신사 로그인, Claude 구독 연결, Aside CLI)와 연결기(`python scripts/trial_agent.py serve`)가 켜져 있어야 한다. 지금 연결기는 서버 노트북에서만 돈다(회사 PC 연결기는 2026-11-19에 껐고 작업 스케줄러에서 '사용 안 함'). 집 PC 설정 순서는 `docs/HANDOFF.md` 인계 기록 4.
 - Docker 개발 환경에서 프런트가 옛 코드를 보이면 `.next` 캐시를 지우고 재시작, 워커가 지운 코드를 실행하면 `.pyc`를 지우고 재시작(인계 기록 4의 4절).
 - 커밋 작성자는 PC와 상관없이 개인 계정 `oldcozy <young1007450@gmail.com>`(GitHub 연동 계정, 2026-11-13 사용자 결정). 저장소 로컬 설정이라 PC마다 한 번 `git config user.name oldcozy` / `git config user.email young1007450@gmail.com`. 회사 PC도 이 저장소에서 설정해야 한다(그 전 회사 PC 커밋은 회사 계정으로 남아 있음).
 - 집 PC: Windows + Docker Desktop. 호스트에 Python, Node, Codex CLI 없음(전부 컨테이너에서). GitHub는 `gh auth login` + `gh auth setup-git`으로 로그인됨. Docker Desktop 자동 시작 켬. Tailscale serve로 `https://ahn.tail3c793c.ts.net` → `localhost:3000`(휴대폰 시험).
