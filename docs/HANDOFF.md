@@ -990,6 +990,9 @@ admin 무신사 체험단 1건 당첨('[액티브히트] 남성 기모 발열 �
   - 10절 '서버 노트북이 할 일' 1번(감시가 살아 있는지), 3번(실행 시간 제한 5분), 4번(memory.log 확인)은 **써봄 작업 기준으로는 필요 없어졌다**. 감시 기록은 `%LOCALAPPDATA%\infra-watchdog\`에서 본다.
   - 10절에서 고친 써봄 `watchdog.ps1`은 지금 노트북에서 돌지 않는다. 되돌릴 때 쓰려고 남겨 둔다.
 - **infra 세션에 알린 위험**: infra watchdog이 써봄 8000을 127.0.0.1로 확인한다고 한다. 이 노트북은 Aside가 일하는 동안 루프백이 거부·끊긴 기록이 있다(인계 기록 15의 4절: 루프백 0/25, Tailscale 25/25). 루프백 실패만 보고 컨테이너나 WSL을 다시 켜면 멀쩡한 앱을 끊을 수 있어, Tailscale 주소(`.env`의 `TRIAL_AGENT_API_BASE`)를 먼저 보고 컨테이너 healthcheck도 같이 보라고 권했다. 반영됐는지는 infra 세션의 답을 받아 적는다.
+  - **infra 세션의 답(12-02 저녁)**: infra `laptop/watchdog`을 고쳤다(infra main `e5b85cd`). 써봄 health는 Tailscale 주소 먼저, 그다음 127.0.0.1을 보고 **하나라도 200이면 정상**이다. 둘 다 3분 연속 실패하고 WSL 안에서는 200일 때만 WSL을 다시 켠다(진행 중 작업을 최대 30분 기다린 뒤). 진행 중 작업 수는 `python -m app.ops busy` 먼저, 숫자가 없으면 SQL(`starting`·`running`).
+  - **아직 노트북에는 적용되지 않았다**: infra가 push한 뒤 사용자가 노트북에서 infra 저장소를 `git pull`해야 한다. 그때까지는 고치기 전 버전(127.0.0.1만 봄)이 돈다.
+  - Tailscale 주소는 infra `laptop/config.cmd`에 따로 적혀 있다. 써봄 `.env`의 `TRIAL_AGENT_API_BASE` 주소가 바뀌면 infra에도 알린다.
 - 운영 상태 확인(12-02 15시경, 운영 앱의 상태 API를 읽기만 함): 백엔드·DB 정상, 워커 대기 중, Codex 로그인 정상(마지막 성공 11-29 21:54), 무신사 정상, 쿠팡은 확인한 적 없음. 풀린 서비스 없음.
 
 ## 13. 12-02 저녁: 자동 시험·배포(GitHub Actions) 준비, 커밋 규칙
