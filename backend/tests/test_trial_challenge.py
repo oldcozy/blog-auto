@@ -11,7 +11,7 @@ from sqlalchemy import delete, select
 
 from app import logins, models
 from app.db import SessionLocal
-from app.trials import blocked, checks
+from app.trials import blocked, checks, daily, picks
 from tests.test_trial_agent_bridge import ClientApi, aside_out, bridge, fake_aside
 from tests.test_trial_daily import (  # noqa: F401  (픽스처 재사용)
     AUTH, cand, claim, client, clock, kst, local_id, settings, submit,
@@ -271,3 +271,159 @@ def test_connector_pick_challenge_answer_posts_challenge_failure(client, clock, 
         row = session.get(models.TrialPick, data["pick"]["id"])
         assert row.status == "failed" and row.result.get("challenge") is True
     assert is_blocked() and state() == models.LOGIN_OK
+
+
+# ---------------------------------------------------------------- 아무것도 못 읽은 '성공'(2026-12-02)
+
+def submit_check(client, check, owner, **body):
+    return client.post(f"/api/trials/agent/checks/{check['id']}/result", headers=AUTH,
+                       json={**owner, "items": [], **body}).json()
+
+
+def test_empty_check_result_fails_and_keeps_block_and_login(client, clock, reset_logins):
+    add_due(clock)
+    report_ok()
+    add_check(clock, "failed", {"mode": "incremental", "challenge": True}, minutes_ago=30)
+    assert is_blocked()
+    assert client.post("/api/trials/checks").status_code in (200, 201)  # 수동은 막힌 동안에도 된다
+    check, owner = claim_check(client)
+    tick(clock)
+    with SessionLocal() as session:
+        before = logins.get(session, local_id(), logins.MUSINSA).detail
+    out = submit_check(client, check, owner, message="화면이 비어 있음")
+    assert out["accepted"] is True and out["check"]["status"] == "failed"
+    assert out["check"]["message"].startswith(checks.NOTHING_READ_MESSAGE) and "화면이 비어 있음" in out["check"]["message"]
+    with SessionLocal() as session:
+        row = session.get(models.TrialCheck, check["id"])
+        assert row.result.get("nothing_read") is True and not row.result.get("challenge")
+        assert logins.get(session, local_id(), logins.MUSINSA).detail == before  # '응모 내역을 읽음'으로 기록하지 않는다
+    assert is_blocked() and state() == models.LOGIN_OK and block_mails(reset_logins) == []
+    # 응답 유실로 같은 답을 다시 보내도 그대로(409 아님)
+    again = submit_check(client, check, owner, message="화면이 비어 있음")
+    assert again["accepted"] is True and again["check"]["status"] == "failed"
+    # 탭 숫자가 틀린 형식뿐이어도 읽은 것이 없다
+    tick(clock)
+    client.post("/api/trials/checks")
+    check, owner = claim_check(client)
+    tick(clock)
+    assert submit_check(client, check, owner, tab_counts={"엉뚱": 3})["check"]["status"] == "failed"
+    assert is_blocked()
+
+
+def test_check_result_with_tab_counts_only_is_success_and_clears_block(client, clock, reset_logins):
+    add_due(clock)
+    report_ok()
+    add_check(clock, "failed", {"mode": "incremental", "challenge": True}, minutes_ago=30)
+    client.post("/api/trials/checks")
+    check, owner = claim_check(client)
+    tick(clock)
+    out = submit_check(client, check, owner, tab_counts={"전체": 1, "신청": 1, "당첨": 0, "종료": 0})
+    assert out["check"]["status"] == "done"
+    assert not is_blocked() and state() == models.LOGIN_OK
+
+
+def test_empty_pick_result_fails_like_a_plain_failure_and_keeps_block(client, clock, reset_logins):
+    sent = reset_logins
+    report_ok()
+    settings(client, auto_pick_prompt="블랙 니트")
+    add_check(clock, "failed", {"mode": "incremental", "challenge": True}, minutes_ago=30)
+    assert is_blocked()
+    client.post("/api/trials/picks", json={"prompt": "니트"})
+    pick, token = claim(client)
+    tick(clock)
+    out = submit(client, pick["id"], token, [], scanned=0, note="목록이 비어 보임")
+    assert out["status"] == "failed" and out["message"].startswith(picks.NOTHING_READ_MESSAGE)
+    assert out["result"].get("nothing_read") is True and not out["result"].get("challenge")
+    assert is_blocked() and state() == models.LOGIN_OK and block_mails(sent) == []
+    assert submit(client, pick["id"], token, [])["status"] == "failed"  # 다시 보내도 그대로
+    # 본 번호나 훑은 수가 있으면(후보 0개) 성공이고 막힘이 풀린다
+    tick(clock)
+    client.post("/api/trials/picks", json={"prompt": "니트"})
+    pick, token = claim(client)
+    tick(clock)
+    assert submit(client, pick["id"], token, [], scanned_ids=["50113"])["status"] == "done"
+    assert not is_blocked()
+
+
+def test_empty_daily_pick_notifies_and_retries_like_plain_failure(client, clock, reset_logins):
+    sent = reset_logins
+    report_ok()
+    settings(client, auto_pick_prompt="블랙 니트")
+    clock["at"] = kst(17, 9, 0)
+    pick, token = claim(client)
+    assert pick is not None
+    tick(clock)
+    assert submit(client, pick["id"], token, [])["status"] == "failed"
+    assert [m for m in sent if m[0] == "체험단 자동 고르기 실패"] and block_mails(sent) == []
+    assert not is_blocked()
+    with SessionLocal() as session:
+        row = session.get(models.TrialPick, pick["id"])
+        assert daily.retry_at(session, [row]) is not None  # 1시간 뒤 다시 하기는 일반 실패와 같다
+
+
+# ---------------------------------------------------------------- 연결기 판정 한 곳(classify_block)
+
+def test_challenge_regex_is_the_same_on_server_and_connector():
+    assert bridge.CHECK_CHALLENGE_RE.pattern == checks.CHALLENGE_RE.pattern
+    assert bridge.CHECK_CHALLENGE_RE.flags == checks.CHALLENGE_RE.flags
+
+
+def test_classify_block_rules():
+    yes, no = "challenge", ""
+    assert bridge.classify_block({"blocked_reason": "challenge", "candidates": []}) == yes
+    assert bridge.classify_block({"challenge": True, "logged_in": None}, login_check=True) == yes
+    assert bridge.classify_block({"status": "blocked", "note": "Cloudflare 화면"}) == yes
+    assert bridge.classify_block({"status": "blocked", "blocked_reason": "login", "note": "로그인 화면"}) == no
+    assert bridge.classify_block({"logged_in": False, "detail": "사람인지 확인 체크박스"}, login_check=True) == yes
+    assert bridge.classify_block({"logged_in": False, "detail": "로그인 화면"}, login_check=True) == no
+    # 읽기에 성공한 답은 메모에 낱말이 있어도 막힘이 아니다
+    assert bridge.classify_block({"status": "ok", "items": [], "note": "보안 확인 없이 읽음"}) == no
+    assert bridge.classify_block({"logged_in": True, "detail": "보안 확인 뒤 응모 내역 보임"}, login_check=True) == no
+    assert bridge.classify_block({"logged_in": False, "candidates": [], "note": "캡차는 없었음"}) == no  # 고르기 답
+    assert bridge.classify_block({"challenge": "true"}) == no and bridge.classify_block(None) == no
+
+
+def test_connector_uses_one_rule_for_check_pick_and_login(client, clock, reset_logins, monkeypatch):
+    add_due(clock)
+    report_ok()
+    api = ClientApi(client)
+    # 결과 확인: blocked_reason 없이 메모만 있어도, status 없이 blocked_reason만 있어도 보안 확인
+    for answer in ({"status": "blocked", "items": [], "note": "사람인지 확인 체크박스"},
+                   {"blocked_reason": "challenge", "note": "멈춤"}):
+        client.post("/api/trials/checks")
+        check, owner = claim_check(client)
+        tick(clock)
+        fake_aside(monkeypatch, [aside_out(json.dumps(answer))])
+        assert bridge.run_check_job(api, check, owner["claim_token"], "aside.exe", "test-profile") == "failed"
+        with SessionLocal() as session:
+            assert session.get(models.TrialCheck, check["id"]).result.get("challenge") is True
+        tick(clock)
+    # 로그인 확인: challenge 칸 없이 logged_in=false + 메모여도 보안 확인(로그인 풀림으로 보내지 않는다)
+    assert client.post("/api/trials/checks/login").status_code == 201
+    check, owner = claim_check(client)
+    tick(clock)
+    fake_aside(monkeypatch, [aside_out(json.dumps({"logged_in": False, "detail": "Cloudflare 보안 확인 화면"}))])
+    assert bridge.run_check_job(api, check, owner["claim_token"], "aside.exe", "test-profile") == "failed"
+    with SessionLocal() as session:
+        assert session.get(models.TrialCheck, check["id"]).result.get("challenge") is True
+    assert state() == models.LOGIN_OK and is_blocked()
+    # 연결기가 '아무것도 못 읽음'을 실패로 돌려준다(결과 확인·고르기)
+    tick(clock)
+    client.post("/api/trials/checks")
+    check, owner = claim_check(client)
+    tick(clock)
+    fake_aside(monkeypatch, [aside_out(json.dumps({"status": "ok", "items": [], "note": ""}))])
+    assert bridge.run_check_job(api, check, owner["claim_token"], "aside.exe", "test-profile") == "failed"
+    client.post("/api/trials/picks", json={"prompt": "니트"})
+    data = client.post("/api/trials/agent/picks/claim", headers=AUTH).json()
+    tick(clock)
+    fake_aside(monkeypatch, [aside_out(json.dumps({"logged_in": True, "candidates": [], "note": ""}))])
+    assert bridge.run_pick_job(api, data["pick"], data["claim_token"], "aside.exe") == "failed"
+    assert is_blocked()
+
+
+def test_pick_prompt_challenge_stops_and_partial_answer_is_only_for_login_screens():
+    prompt = bridge.pick_prompt({"id": 1, "prompt": "니트", "max_count": 10})
+    assert "로그인·본인인증·접근 차단 화면이 나오면 그때까지 고른 것만 답하고" in prompt
+    assert "그런 화면이 나오면 그때까지 고른 것만" not in prompt
+    assert "그때까지 고른 것이 있어도 이렇게만 답합니다" in prompt

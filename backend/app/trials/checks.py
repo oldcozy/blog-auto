@@ -1102,13 +1102,17 @@ def submit_result(check_id: int, data: ResultInput, session: Session = Depends(g
     check = _owned(session, check_id, data.claim_token)
     if check.status == "cancelled":
         return {"accepted": False, "check": output(check)}
-    if check.status == "done":
+    if check.status == "done" or (check.status == "failed" and (check.result or {}).get("nothing_read")):
         return {"accepted": True, "check": output(check)}  # 응답 유실로 다시 보낸 결과
     if check.status != "running":
         raise HTTPException(409, "이미 끝난 결과 확인 작업이에요")
     mode = _mode(check)
     if mode == LOGIN_MODE:
         return _finish_login_check(session, check, data)
+    musinsa_counts = {name: int(value) for name, value in (data.tab_counts or {}).items()
+                      if name in TAB_NAMES and isinstance(value, int) and 0 <= value < 100000}
+    if not data.items and not musinsa_counts:
+        return _finish_nothing_read(session, check, data)
     target_ids = [i for i in (check.result or {}).get("target_ids", []) if isinstance(i, int)]
     read_mode = data.read_mode if data.read_mode in MODES else ""
     # 세 탭을 끝까지 읽었는가: full, 또는 sync 작업을 예전 연결기가 full처럼 읽은 것(read_mode 없음)
@@ -1129,8 +1133,7 @@ def submit_result(check_id: int, data: ResultInput, session: Session = Depends(g
         ).order_by(models.Trial.id.desc())).all()
         summary["missing_ids"] = [row.id for row in left if row.announce_at is not None]
         summary["still_pending"] = len(left) - len(summary["missing_ids"])
-    summary["musinsa_counts"] = {name: int(value) for name, value in (data.tab_counts or {}).items()
-                                 if name in TAB_NAMES and isinstance(value, int) and 0 <= value < 100000}
+    summary["musinsa_counts"] = musinsa_counts
     summary["app_counts"] = app_counts(session, check.owner_id)
     found = len(data.items) - summary["invalid"]
     mail = _mismatch_mail(session, check, summary)
@@ -1147,6 +1150,22 @@ def submit_result(check_id: int, data: ResultInput, session: Session = Depends(g
                 extra={"job_id": f"check-{check.id}", "stage": "check_result"})
     if mail:
         logins.notify_user(session, check.owner_id, mail[0], mail[1], href="/trials")
+    return {"accepted": True, "check": output(check)}
+
+
+NOTHING_READ_MESSAGE = "확인하지 못했어요: 응모 내역에서 아무것도 읽지 못했어요"
+
+
+def _finish_nothing_read(session: Session, check: models.TrialCheck, data: "ResultInput") -> dict:
+    """줄도 탭 숫자도 없는 '성공' 답은 실패로 닫는다(2026-12-02). 읽은 것이 없으니 로그인됨으로 기록하지 않고,
+    done이 아니라서 보안 확인 막힘(blocked.last_success_at)도 풀지 않는다. 보안 확인 실패(result.challenge)는 아니다."""
+    note = _one_line(data.message, 300)
+    check.aside_session = _one_line(data.session_id, 80)
+    check.result = {**(check.result or {}), "nothing_read": True}
+    _finish(check, "failed", NOTHING_READ_MESSAGE + (f" · Aside 메모: {note}" if note else ""))
+    logins.report(session, check.owner_id, logins.MUSINSA, None)
+    session.commit()
+    logger.warning("trial check read nothing", extra={"job_id": f"check-{check.id}", "stage": "check_result"})
     return {"accepted": True, "check": output(check)}
 
 
