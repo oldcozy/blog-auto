@@ -951,3 +951,33 @@ admin 무신사 체험단 1건 당첨('[액티브히트] 남성 기모 발열 �
   6. 다음 반영부터는 새 `deploy.ps1`이 돈다. 그때 요약이 '백엔드 응답 OK(100.x…)'처럼 주소와 함께 나오는지, 멈추는 단계가 없는지 본다. 시험 삼아 `-Force`로 한 번 돌려 봐도 된다(진행 중 작업이 없을 때).
   7. 8절의 [체크 통과했어요] 흐름과 카드 514 확인은 그대로 남아 있다(사용자가 서버 Aside에서 체크를 통과해야 함).
 - **다음(개발 PC)**: 점검 문서 4절 순서대로 2단계(연결기 공통 코드 옮기기, 테스트 틀) → 3단계(큰 파일 나누기, 기능 브랜치를 모두 합친 직후).
+
+## 11. 개발 PC(회사) 12-02 이어서: 리팩토링 2·3단계(공통 모듈, 큰 파일 나누기)
+- 10절(1단계) 뒤에 같은 날 이어서 했다. **모두 옮기기만 했고 동작은 그대로다.** 경로 주소·응답(OpenAPI 경로 106개·메서드 130개 동일), Aside 지시문, 카드 그림(80묶음 해시 동일)은 바뀌지 않았다. DB 변화 없음.
+- 한 것
+  | 무엇 | 새 위치 | 커밋 |
+  |---|---|---|
+  | 연결기 공통(인증·연결 상태·주인 프로필·경로 목록) | `app/agent_common.py`(꺼 둔 웹 신청 모듈 `executions.py`에서 옮김) | `67d0931` |
+  | 시간 도우미(now·as_utc·kst_date·KST) | `app/timeutil.py`(모듈마다 따로 있던 같은 함수) | `67d0931` |
+  | 연결기 경로 인증 | 연결기 라우터 4개에 라우터 단위 인증, `tests/test_agent_auth.py`가 모든 연결기 경로(24개)가 인증 없이 401인지 확인 | `67d0931` |
+  | 프런트 `lib/api.ts`(1407줄) | `lib/api/{core,posts,collections,trials,account,reviews}.ts`. 화면은 그대로 `@/lib/api` | `b0714fc`, `95404b0` |
+  | `cards.py`(2162줄) | `app/cards/` 패키지(`common`·스타일별 5개·`render`). 느린 조합 테스트 11개에 `slow` 표시(`backend/pytest.ini`) | `9ec00ad` |
+  | `reviews.py`·`review_agent.py` | `app/reviews/` 패키지(`api`·`agent_api`·`syncs`·`syncs_api`·`daily`·`coupang`·`polishing`·`clock`). `app/review_agent.py`는 다시 내보내기만 | `7696e00` |
+  | `trials/checks.py`(1351줄) | `checks.py`(라우터·로그인 확인·관리 명령) + `history_match.py`·`check_report.py`·`check_schedule.py`·`check_common.py` | `eaa625b` |
+  | `routes.py`(1582줄) | `routes_common.py`·`posts_api.py`·`style_api.py`·`collections_api.py`. `routes.py`는 묶기만 | `d329c1b` |
+  | 테스트 기본값 | `TRIAL_WEB_APPLY` 기본을 운영과 같게 꺼짐으로. 웹 신청 테스트만 `web_apply_on` fixture로 켬 | `eaa625b` |
+- 확인: 합친 main에서 백엔드 전체 테스트 1170개 통과(1 skip, 약 11분), `tsc --noEmit` 통과, `next build` 통과(api 나눌 때). 평소에는 `-m "not slow"`로 카드 조합 테스트를 빼고 돌릴 수 있다(카드 테스트 시간 약 83% 줄어듦). main에 합치기 전에는 전체를 돌린다.
+- 예전 import 경로는 그대로 동작한다(`from app.routes import …`, `from app import reviews`, `app.review_agent`, `from app.cards import …`, `checks.*`). 테스트가 바꿔 끼우는 대상만 실제로 부르는 모듈로 옮겼다. 가짜 시각을 넣는 곳은 `timeutil.py` 맨 위에 적었다.
+- 문서: `CLAUDE.md` 구조 절, `.claude/agent-rules.md` 담당 표를 새 파일 이름으로 고쳤다.
+- **서버 노트북**: 10절의 할 일에 더해, 이번 반영은 백엔드·워커가 다시 빌드된다(파일 이동이 많음). 반영 뒤 화면 몇 곳(글 목록, 카드뉴스 모음, 체험단, 후기)이 열리는지와 워커 상태가 '대기 중'인지 본다.
+- **남은 것**(`docs/audit/refactor-2026-12-02.md` 2절, 번호는 그 문서)
+  - 1번 나머지: 작업 맡기(claim)·주인 확인·멈춘 작업 정리 뼈대 공용화, 가짜 시각을 한 곳에서 넣기.
+  - 2번 나머지: `worker.py`(작업 틀 4벌) 나누기.
+  - 3번: 후기 규칙 표를 서버가 내려주기, 연결기·서버 상한 짝 테스트, 응모 내역 매칭 기준 통일, 자동 작업 조건 한 곳으로.
+  - 4번: 연결기 스크립트 공용 뼈대(`scripts/aside_common.py`), 지시문 파일 분리와 버전 보고, 연결기 재시작 때 고르기·결과 확인 정리.
+  - 5번: 카드·대표 이미지 공통 그리기 모듈(먼저 기준 그림 테스트).
+  - 7번: 화면 다시 읽기 훅 통일, 큰 화면 세 개, `globals.css` 두 겹, 메모 입력 칸.
+  - 8번 나머지: `client`·`jpeg` 공용 fixture(31개 파일에 복사), `test_decor` 순서 의존.
+  - 9번: 문서 구조(`docs/STATUS.md` 한 쪽, 옛 인계 기록 보관). **사용자가 정할 일이라 손대지 않았다.**
+  - 1절 8번: 버전 고정(10절 '서버 노트북이 할 일' 5번을 받은 뒤).
+  - 워커가 옮기다 본 작은 것: `routes_common._as_utc`와 `timeutil.as_utc` 겹침, `_render_cover` 안의 원자적 쓰기 한 벌 더, `_photo_file`과 `_card_photo`가 거의 같음, 코드 주석의 옛 파일 이름(`routes.xxx`), `cards/common.py`로 간 `_mg_` 이름들.
