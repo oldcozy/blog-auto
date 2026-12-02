@@ -7,7 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from app import cover, routes, worker
+from app import cover, posts_api, worker
 from app.config import get_settings
 from app.main import app
 
@@ -45,7 +45,7 @@ def post(client: TestClient) -> dict:
 def seen(monkeypatch):
     """create_cover가 받은 사진을 (크기, 촬영 정보 유무, 픽셀 하나)로 기록한다(임시 파일은 응답 뒤 지워지므로)."""
     calls: list[list[dict]] = []
-    real = routes.render_cover
+    real = posts_api.render_cover
 
     def spy(paths, *args, **kwargs):
         info = []
@@ -56,7 +56,7 @@ def seen(monkeypatch):
         calls.append(info)
         return real(paths, *args, **kwargs)
 
-    monkeypatch.setattr(routes, "render_cover", spy)
+    monkeypatch.setattr(posts_api, "render_cover", spy)
     return calls
 
 
@@ -95,7 +95,7 @@ def test_new_photos_are_not_added_to_post(client, post, seen):
 
 
 def test_new_photo_is_preprocessed(client, post, seen, monkeypatch):
-    monkeypatch.setattr(routes.settings, "max_image_px", 300)
+    monkeypatch.setattr(posts_api.settings, "max_image_px", 300)
     # 가로 800×400으로 찍혔지만 촬영 방향이 '90도 돌림'인 사진 → 세로로 바로잡고 긴 변 300, 촬영 정보 없음
     assert _make(client, post["id"], "e0", [_jpeg((800, 400), orientation=6)]).status_code == 200
     entry = seen[-1][0]
@@ -111,7 +111,7 @@ def test_face_blur_for_new_photo(client, post, seen, monkeypatch):
         Image.new("RGB", (40, 40), "black").save(dest, "JPEG")
         return 1
 
-    monkeypatch.setattr(routes, "make_blurred", fake_blur)
+    monkeypatch.setattr(posts_api, "make_blurred", fake_blur)
     response = _make(client, post["id"], "e0,e1", [_jpeg(color="red"), _jpeg(color="lime")], extra_blur=["1", "0"])
     assert response.status_code == 200, response.text
     assert len(calls) == 1
@@ -149,7 +149,7 @@ def test_not_an_image_and_too_big(client, post, monkeypatch):
     bad = client.post(f"/api/posts/{post['id']}/cover/with-photos", data={"slots": "e0", "title": "가"},
                       files=[("extra", ("x.jpg", b"not an image", "image/jpeg"))])
     assert bad.status_code == 400
-    monkeypatch.setattr(routes, "MAX_PHOTO_BYTES", 10)
+    monkeypatch.setattr(posts_api, "MAX_PHOTO_BYTES", 10)
     big = _make(client, post["id"], "e0", [_jpeg()])
     assert big.status_code == 413
 

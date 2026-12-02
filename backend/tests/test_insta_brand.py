@@ -9,7 +9,7 @@ from PIL import Image
 from sqlalchemy import select
 
 from app import users
-from app import insta_brand, models, routes
+from app import collections_api, insta_brand, models
 from app.db import SessionLocal
 from app.main import app
 
@@ -287,7 +287,7 @@ def captured(monkeypatch):
         used = "magazine" if style == "random" else style
         return [("cover", b"jpeg")] + [("item", b"jpeg") for _ in deck.stores], used
 
-    monkeypatch.setattr(routes, "render_cards", fake_render)
+    monkeypatch.setattr(collections_api, "render_cards", fake_render)
     return calls
 
 

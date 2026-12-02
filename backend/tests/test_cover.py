@@ -9,7 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw
 
-from app import cover, models, routes
+from app import cover, models, posts_api
 from app.db import SessionLocal
 from app.main import app
 
@@ -91,8 +91,8 @@ def test_missing_font(photos, monkeypatch):
 
 @pytest.fixture
 def setup_api(tmp_path, photos, monkeypatch):
-    monkeypatch.setattr(routes.settings, "upload_dir", str(tmp_path))
-    monkeypatch.setattr(routes.settings, "cover_font_path", "")
+    monkeypatch.setattr(posts_api.settings, "upload_dir", str(tmp_path))
+    monkeypatch.setattr(posts_api.settings, "cover_font_path", "")
     with TestClient(app) as client:
         with SessionLocal() as session:
             post = models.Post(status=models.APPROVED, place="장소", store_name="가게 이름")
@@ -118,14 +118,14 @@ def test_api_get_generate_defaults_order_and_delete(setup_api, monkeypatch, capl
     endpoint = f"/api/posts/{post_id}/cover"
     assert client.get(endpoint).status_code == 404
     assert client.get("/api/posts/99999999/cover").status_code == 404
-    actual = routes.render_cover
+    actual = posts_api.render_cover
     calls = []
 
     def capture(paths, title, subtitle, font, **kwargs):
         calls.append((paths, title, subtitle))
         return actual(paths, title, subtitle, font, **kwargs)
 
-    monkeypatch.setattr(routes, "render_cover", capture)
+    monkeypatch.setattr(posts_api, "render_cover", capture)
     with caplog.at_level(logging.INFO, logger="app"):
         made = client.post(endpoint, json={"photo_ids": []})
     assert made.status_code == 200, made.text

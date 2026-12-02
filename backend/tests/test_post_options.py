@@ -7,7 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from app import cover, images, models, routes
+from app import collections_api, cover, images, models, posts_api
 from app.config import get_settings
 from app.main import app
 
@@ -257,7 +257,7 @@ def test_cover_and_cards_use_blurred_photo(client: TestClient, fake_faces, monke
         seen.extend(paths)
         return cover.CoverResult(_jpeg(), "basic", None, "band", None)
 
-    monkeypatch.setattr(routes, "render_cover", fake_cover)
+    monkeypatch.setattr(posts_api, "render_cover", fake_cover)
     response = client.post(f"/api/posts/{post['id']}/cover", json={"title": "가게", "style": "random"})
     assert response.status_code == 200, response.text
     assert [p.name for p in seen] == ["1.blur.jpg", "2.jpg"]
@@ -266,5 +266,5 @@ def test_cover_and_cards_use_blurred_photo(client: TestClient, fake_faces, monke
 
     with SessionLocal() as session:
         photos = session.get(models.Post, post["id"]).photos
-        assert routes._card_photo(photos[0]).name == "1.blur.jpg"
-        assert routes._card_photo(photos[1]).name == "2.jpg"
+        assert collections_api._card_photo(photos[0]).name == "1.blur.jpg"
+        assert collections_api._card_photo(photos[1]).name == "2.jpg"
