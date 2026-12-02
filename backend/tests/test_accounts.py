@@ -459,6 +459,7 @@ def test_trials_are_fully_separate(trial_accounts):
     assert a.get("/api/trials").json()[0]["id"] == mine
 
 
+@pytest.mark.usefixtures("web_apply_on")
 def test_execution_queue_profiles_and_last_result(trial_accounts):
     a, b, (alice_id, bob_id) = trial_accounts
     _online(a)
@@ -512,6 +513,7 @@ def test_execution_queue_profiles_and_last_result(trial_accounts):
     assert all(i["status"] == "pending" for i in closed["items"])
 
 
+@pytest.mark.usefixtures("web_apply_on")
 def test_empty_option_allowed_only_with_criteria(trial_accounts):
     a, _, (alice_id, _) = trial_accounts
     _online(a)

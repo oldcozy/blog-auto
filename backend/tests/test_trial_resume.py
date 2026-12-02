@@ -3,11 +3,14 @@
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
+import pytest
 from sqlalchemy import delete
 
 from app import models
 from app.db import SessionLocal
 from test_trial_executions import add_trial, agent, claim, client, ready  # noqa: F401  (client는 fixture)
+
+pytestmark = pytest.mark.usefixtures("web_apply_on")  # 이 파일은 전부 웹 신청 흐름을 시험한다(conftest 기본값은 꺼짐)
 
 
 def resume(client, job_id, retry_ids=(), confirmed=True, request_id=None):

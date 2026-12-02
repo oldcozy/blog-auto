@@ -32,6 +32,7 @@ def _aside_file(tmp_path):
     return str(executable)
 
 
+@pytest.mark.usefixtures("web_apply_on")
 def test_serve_runs_aside_with_job_owner_profile(server, tmp_path, monkeypatch):
     _set_local_profile("owner-profile")
     queue_job(server, count=1, claim=False)
@@ -44,6 +45,7 @@ def test_serve_runs_aside_with_job_owner_profile(server, tmp_path, monkeypatch):
     _set_local_profile("test-profile")
 
 
+@pytest.mark.usefixtures("web_apply_on")
 def test_serve_never_runs_job_without_profile(server, tmp_path, monkeypatch):
     """서버가 프로필을 주지 않으면(구버전 서버 등) Aside를 실행하지 않고 시작 전 점검 실패로 닫는다."""
     queue_job(server, count=1, claim=False)

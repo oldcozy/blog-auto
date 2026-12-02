@@ -1,6 +1,6 @@
 """무신사 보안 확인 막힘(2026-11-27 사용자 결정, app/trials/blocked.py): 조르지 않기와 [체크 통과했어요]로 몰아 하기.
 
-시계는 daily.now(고르기)와 checks.now(결과 확인)를 같은 가짜 시계로 바꾼다. 실제 메일은 보내지 않는다(reset_logins).
+시계는 daily.now(고르기)와 check_common.now(결과 확인: checks와 거기서 나눈 모듈이 모두 이 시계를 본다)를 같은 가짜 시계로 바꾼다. 실제 메일은 보내지 않는다(reset_logins).
 """
 
 import json
@@ -11,7 +11,7 @@ from sqlalchemy import delete, select
 
 from app import logins, models
 from app.db import SessionLocal
-from app.trials import blocked, checks, daily, picks
+from app.trials import blocked, check_common, checks, daily, picks
 from tests.test_trial_agent_bridge import ClientApi, aside_out, bridge, fake_aside
 from tests.test_trial_daily import (  # noqa: F401  (픽스처 재사용)
     AUTH, cand, claim, client, clock, kst, local_id, settings, submit,
@@ -20,7 +20,7 @@ from tests.test_trial_daily import (  # noqa: F401  (픽스처 재사용)
 
 @pytest.fixture(autouse=True)
 def same_clock(monkeypatch, clock):
-    monkeypatch.setattr(checks, "now", lambda: clock["at"])
+    monkeypatch.setattr(check_common, "now", lambda: clock["at"])
 
     def wipe():
         with SessionLocal() as session:

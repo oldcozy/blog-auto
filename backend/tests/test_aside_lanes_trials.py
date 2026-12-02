@@ -4,6 +4,7 @@
 from datetime import datetime, timezone
 from uuid import uuid4
 
+import pytest
 from sqlalchemy import delete
 
 from app import models
@@ -36,6 +37,7 @@ def _queue_execution(client, trial_id):
     assert client.post("/api/trials/executions", json=body).status_code == 201
 
 
+@pytest.mark.usefixtures("web_apply_on")
 def test_review_lane_work_does_not_block_trial_claims(client):
     _clear_reviews()
     try:
@@ -66,6 +68,7 @@ def test_review_lane_work_does_not_block_trial_claims(client):
         _clear_reviews()
 
 
+@pytest.mark.usefixtures("web_apply_on")
 def test_trial_lane_still_runs_one_at_a_time(client):
     _clear_reviews()
     add_trial(1)
