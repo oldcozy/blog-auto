@@ -801,6 +801,80 @@ def review_agent_ensure():
         return review_agent.ensure_daily_sync(session)
 
 
+@pytest.mark.parametrize("case,expected", [
+    ("ok", True), ("no_profile", False), ("disabled", False), ("auto_off", False), ("never_synced", False),
+    ("login_lost", False),
+])
+def test_daily_sync_condition_agrees_in_three_places(client, monkeypatch, case, expected):
+    """'이 계정이 자동 가져오기를 하는가'를 화면 안내(next_daily_sync_at), 만들기(ensure_daily_sync), 로그인 뒤 이어 만들기
+    (_resume_today)가 같은 답으로 본다(daily_sync_eligible 한 곳, docs/audit/refactor-2026-12-02.md 후기 6번)."""
+    day = real_kst_today()
+    set_clock(monkeypatch, day, 11)  # 자동 시각이 지났고 오늘 가져오기는 아직 없다
+    if case != "never_synced":
+        add_old_sync(day)
+    with SessionLocal() as session:
+        user = users.local_user(session)
+        profile = user.aside_profile
+        if case == "no_profile":
+            user.aside_profile = None
+        if case == "disabled":
+            user.disabled = True
+        if case == "auto_off":
+            session.add(models.ReviewSettings(owner_id=user.id, auto_sync=False))
+        if case == "login_lost":
+            logins.report(session, user.id, logins.COUPANG, False, "로그인 화면")
+        session.commit()
+    try:
+        with SessionLocal() as session:
+            user = users.local_user(session)
+            eligible = review_agent.daily_sync_eligible(session, user)
+            shown = review_agent.next_daily_sync_at(session, user)
+            resumed = review_agent._resume_today(session, user.id)
+            session.rollback()  # 이어 만들기는 답만 본다(아래 ensure가 실제로 만든다)
+        assert eligible is expected
+        assert (shown is not None) is expected
+        assert shown is None or shown == kst_at(day, review_agent.DAILY_SYNC_HOUR)
+        assert resumed is expected
+        assert review_agent_ensure() == (1 if expected else 0)
+        assert syncs()[-1:] == ([("daily", "queued")] if expected else ([] if case == "never_synced" else [("manual", "done")]))
+    finally:
+        with SessionLocal() as session:
+            user = users.local_user(session)
+            user.aside_profile, user.disabled = profile, False
+            session.execute(delete(models.ReviewSettings).where(models.ReviewSettings.owner_id == user.id))
+            session.commit()
+
+
+def test_new_sync_is_made_in_one_place(client, monkeypatch):
+    """수동·로그인 확인·하루 한 번 자동 가져오기가 같은 모양으로 만들어진다(syncs._new_sync): 대기 중, 계정마다 하나,
+    기록 시각은 가짜 시계와 같은 시계."""
+    day = real_kst_today() + timedelta(days=400)
+    set_clock(monkeypatch, day, 11)
+    add_old_sync(day)
+
+    def last():
+        with SessionLocal() as session:
+            sync = session.query(models.ReviewSync).order_by(models.ReviewSync.id.desc()).first()
+            made = (sync.platform, sync.trigger, sync.status, sync.active_slot, sync.message,
+                    review_agent._utc(sync.created_at), review_agent._utc(sync.updated_at))
+            sync.status, sync.active_slot = "cancelled", None  # 다음 것을 만들 수 있게 닫는다
+            sync.created_at = kst_at(day, 11) - timedelta(days=2)
+            session.commit()
+            return made
+
+    at = kst_at(day, 11)
+    start_sync(client)
+    assert last() == ("coupang", "manual", "queued", 1, "PC 실행기가 맡기를 기다려요", at, at)
+    assert client.post("/api/reviews/syncs/login-check").status_code == 201
+    assert last() == ("coupang", "login_check", "queued", 1, review_agent.LOGIN_CHECK_MESSAGE, at, at)
+    assert review_agent_ensure() == 1
+    assert last() == ("coupang", "daily", "queued", 1, review_agent.DAILY_SYNC_MESSAGE, at, at)
+    with SessionLocal() as session:
+        assert review_agent._resume_today(session, me()) is True
+        session.commit()
+    assert last() == ("coupang", "daily", "queued", 1, review_agent.DAILY_SYNC_MESSAGE, at, at)
+
+
 def test_settings_auto_sync(client):
     assert client.get("/api/reviews/settings").json()["auto_sync"] is True  # 설정 행이 없으면 켜짐
     saved = client.put("/api/reviews/settings", json={"height_cm": 170, "auto_sync": False}).json()

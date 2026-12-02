@@ -21,11 +21,11 @@ from app.reviews.coupang import (  # noqa: F401
     REVIEW_URL_PRODUCT_ID, SYNC_KEY, SyncItem,
 )
 from app.reviews.daily import (  # noqa: F401
-    auto_sync_on, DAILY_SYNC_HOUR, DAILY_SYNC_MESSAGE, ensure_daily_sync, _ever_synced, _kst_at,
+    auto_sync_on, daily_sync_eligible, DAILY_SYNC_HOUR, DAILY_SYNC_MESSAGE, ensure_daily_sync, _ever_synced, _kst_at,
     next_daily_sync_at, _resume_today, _synced_today,
 )
 from app.reviews.syncs import (  # noqa: F401
-    expire_stale_syncs, FINAL_SYNC, _finish_peer_stage, _finish_sync, in_peer_stage, LOGIN_CHECK,
+    expire_stale_syncs, FINAL_SYNC, _finish_peer_stage, _finish_sync, in_peer_stage, LOGIN_CHECK, _new_sync,
     LOGIN_CHECK_MESSAGE, _notify_daily_failure, PEER_READING, PEER_REVIEWS_MAX, PEER_STATUSES, peer_targets,
     PEER_TARGETS_MAX, PEER_TEXT_MAX, sync_output, SYNC_PLATFORMS, SYNC_STALE_SECONDS,
 )

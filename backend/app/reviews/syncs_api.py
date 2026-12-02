@@ -18,10 +18,10 @@ from app import logins, models
 from app.agent_common import NO_PROFILE, online, owner_profile
 from app.auth import current_user
 from app.db import get_session
-from app.reviews.clock import now
 from app.reviews.daily import DAILY_SYNC_HOUR, auto_sync_on, next_daily_sync_at
 from app.reviews.syncs import (
-    FINAL_SYNC, LOGIN_CHECK, LOGIN_CHECK_MESSAGE, SYNC_PLATFORMS, _finish_sync, expire_stale_syncs, sync_output,
+    FINAL_SYNC, LOGIN_CHECK, LOGIN_CHECK_MESSAGE, SYNC_PLATFORMS, _finish_sync, _new_sync, expire_stale_syncs,
+    sync_output,
 )
 
 sync_router = APIRouter(prefix="/api/reviews/syncs", tags=["review-syncs"])
@@ -41,9 +41,7 @@ def start_sync(data: SyncStartInput | None = None, session: Session = Depends(ge
         models.ReviewSync.owner_id == user.id, models.ReviewSync.active_slot == 1)).first()
     if active is not None:
         raise HTTPException(409, "이미 가져오는 중이에요")
-    started = now()  # 하루 한 번 판단(_synced_today)과 같은 시계로 기록
-    sync = models.ReviewSync(owner_id=user.id, platform=(data or SyncStartInput()).platform, status="queued",
-                             active_slot=1, message="PC 실행기가 맡기를 기다려요", created_at=started, updated_at=started)
+    sync = _new_sync(user.id, "manual", "PC 실행기가 맡기를 기다려요", platform=(data or SyncStartInput()).platform)
     session.add(sync)
     try:
         session.commit()
@@ -65,9 +63,7 @@ def start_login_check(session: Session = Depends(get_session), user: models.User
         models.ReviewSync.owner_id == user.id, models.ReviewSync.active_slot == 1)).first()
     if active is not None:
         raise HTTPException(409, "이미 쿠팡 작업이 진행 중이에요. 끝나면 로그인 상태도 함께 확인돼요")
-    started = now()
-    sync = models.ReviewSync(owner_id=user.id, platform="coupang", trigger=LOGIN_CHECK, status="queued",
-                             active_slot=1, message=LOGIN_CHECK_MESSAGE, created_at=started, updated_at=started)
+    sync = _new_sync(user.id, LOGIN_CHECK, LOGIN_CHECK_MESSAGE)
     session.add(sync)
     try:
         session.commit()

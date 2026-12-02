@@ -37,6 +37,15 @@ def sync_output(sync: models.ReviewSync | None) -> dict | None:
             "started_at": day(sync.started_at), "finished_at": day(sync.finished_at)}
 
 
+def _new_sync(owner_id: int, trigger: str, message: str, platform: str = SYNC_PLATFORMS[0]) -> models.ReviewSync:
+    """대기 중인 가져오기 작업 하나(아직 session에 넣지 않음). 수동·하루 한 번 자동·로그인 확인이 모두 이것으로 만든다.
+    기록 시각은 판단(오늘 이미 돌았는지)과 같은 시계 now()로 적는다(모델 기본값은 실제 시각이라 가짜 시계·시각 차이로
+    '오늘 이미 돎'이 어긋난다). active_slot=1: 계정마다 끝나지 않은 작업은 하나뿐(DB 유일 조건)."""
+    at = now()
+    return models.ReviewSync(owner_id=owner_id, platform=platform, trigger=trigger, status="queued", active_slot=1,
+                             message=message, created_at=at, updated_at=at)
+
+
 def _finish_sync(sync: models.ReviewSync, status: str, message: str) -> None:
     sync.status, sync.message, sync.active_slot, sync.finished_at = status, message[:2000], None, now()
 
