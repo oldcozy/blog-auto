@@ -991,3 +991,19 @@ admin 무신사 체험단 1건 당첨('[액티브히트] 남성 기모 발열 �
   - 10절에서 고친 써봄 `watchdog.ps1`은 지금 노트북에서 돌지 않는다. 되돌릴 때 쓰려고 남겨 둔다.
 - **infra 세션에 알린 위험**: infra watchdog이 써봄 8000을 127.0.0.1로 확인한다고 한다. 이 노트북은 Aside가 일하는 동안 루프백이 거부·끊긴 기록이 있다(인계 기록 15의 4절: 루프백 0/25, Tailscale 25/25). 루프백 실패만 보고 컨테이너나 WSL을 다시 켜면 멀쩡한 앱을 끊을 수 있어, Tailscale 주소(`.env`의 `TRIAL_AGENT_API_BASE`)를 먼저 보고 컨테이너 healthcheck도 같이 보라고 권했다. 반영됐는지는 infra 세션의 답을 받아 적는다.
 - 운영 상태 확인(12-02 15시경, 운영 앱의 상태 API를 읽기만 함): 백엔드·DB 정상, 워커 대기 중, Codex 로그인 정상(마지막 성공 11-29 21:54), 무신사 정상, 쿠팡은 확인한 적 없음. 풀린 서비스 없음.
+
+## 13. 12-02 저녁: 자동 시험·배포(GitHub Actions) 준비, 커밋 규칙
+- 10~12절의 커밋 31개는 사용자 지시("push 해")로 올렸다(origin/main `10b2eb8`). 올릴 때 워크플로가 없어 자동으로 돈 것은 없고, 서버 노트북에는 아직 반영되지 않았다.
+- **커밋 규칙**(사용자 요청, infra 저장소와 같은 규칙): 제목 `종류(영역): 한 일`. 규칙은 `.claude/agent-rules.md`의 "커밋·브랜치 규칙", 훅은 `.githooks/commit-msg`(PC마다 한 번 `git config core.hooksPath .githooks`). 지난 커밋은 고치지 않는다.
+- **자동 시험·배포 준비**(infra 세션이 만든 틀을 받아 넣음. 약속 전체는 infra `ci-cd/templates/blog-auto/README.md`)
+  | 무엇 | 커밋 |
+  |---|---|
+  | `.github/workflows/ci.yml`·`deploy.yml`(틀 그대로) | `5b7bda7` |
+  | 연결기가 시작할 때 `C:\ProgramData\infra-deploy\sseobom-agent.pid`에 PID 쓰기(폴더가 있을 때만). 배포가 연결기를 껐다 켠 뒤 새 연결기가 떴는지 이 파일로 확인 | `846becf` |
+  | `docs/SERVER_SETUP.md` 10절: push하면 자동 시험 뒤 자동 반영, `deploy.ps1`은 비상용 | `4b8522b` |
+- **이 커밋들은 아직 push하지 않았다.** 사용자가 노트북에 써봄 러너(`sseobom-laptop`)를 등록하고 GitHub 설정·비밀값 `INFRA_READ_TOKEN`을 넣었다고 알려 준 뒤에 올린다(러너 없이 올리면 배포 작업이 러너를 기다리며 걸려 있다).
+  - 올리면 CI가 돌고, 통과하면 Deploy가 서버에 **31개 + 이번 커밋을 한 번에** 반영한다(infra 세션이 전한 사용자 결정: 조심스러운 순서 말고 바로 반영).
+  - 첫 반영에서 정상인 것: 서버에 아직 `app.ops`가 없어 진행 중 작업을 infra `busy-count.sh`로 센다. 떠 있던 옛 연결기는 PID 파일이 없고, 새로 뜬 연결기가 PID를 쓰면 통과한다. 이번 반영에는 DB 변경이 없어 덤프는 생기지 않는다.
+  - 반영 뒤 볼 것: Actions의 Deploy 요약, 화면 몇 곳(글 목록·카드뉴스·체험단·후기), 워커 상태, 연결기 기록(`%LOCALAPPDATA%\blog-auto\trial-agent\connector.log`).
+- 확인 못 한 것: 워크플로와 배포 스크립트는 실제 노트북 러너에서 한 번도 돌지 않았다(infra 쪽은 가짜 저장소·가짜 명령으로만 시험). PID 파일 쓰기도 서버 실물에서는 아직이다.
+- 남은 문서 일: `CLAUDE.md` 맨 위의 "서버에서는 deploy.ps1로 반영만 한다"는 자동 배포가 실제로 돈 것을 확인하고 사용자에게 물은 뒤 고친다.
