@@ -4,6 +4,7 @@ import logging
 import shutil
 import os
 import tempfile
+import threading
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 from pathlib import Path
@@ -882,6 +883,11 @@ def _cover_title(post: models.Post, title: str) -> str:
     return title
 
 
+# 그림 만들기(대표 이미지·카드뉴스)는 한 번에 하나만. 사진을 원래 크기로 여러 장 메모리에 올리는 일이라
+# 두 요청이 겹치면 서버 백엔드의 메모리 한도(1GB)에 닿을 수 있다(리팩토링 점검 1절 9번). 사용자는 2명이라 기다림은 짧다
+_RENDER_LOCK = threading.BoundedSemaphore(1)
+
+
 def _render_cover(post_id: int, paths: list[Path], title: str, subtitle: str, style: str,
                   previous_style: str, seed: int | None, position: tuple[float, float] | None = None,
                   anchor: str | None = None, photo_seed: int | None = None, decor_seed: int | None = None) -> dict:
@@ -889,11 +895,12 @@ def _render_cover(post_id: int, paths: list[Path], title: str, subtitle: str, st
     context = {"job_id": post_id, "stage": "cover"}
     logger.info("대표 이미지 생성 시작", extra=context)
     try:
-        result = render_cover(
-            paths, title, subtitle, settings.cover_font_path,
-            style=style, previous_style=previous_style, seed=seed, position=position, anchor=anchor,
-            photo_seed=photo_seed, decor_seed=decor_seed,
-        )
+        with _RENDER_LOCK:
+            result = render_cover(
+                paths, title, subtitle, settings.cover_font_path,
+                style=style, previous_style=previous_style, seed=seed, position=position, anchor=anchor,
+                photo_seed=photo_seed, decor_seed=decor_seed,
+            )
         data, used_style = result.data, result.style
     except CoverFontError as exc:
         logger.warning("대표 이미지 글꼴 설정 오류", extra=context)
@@ -1501,10 +1508,11 @@ def render_collection_cards(
     context = _collection_log(collection_id, "cards")
     logger.info("카드 생성 시작", extra=context)
     try:
-        cards, used_style = render_cards(
-            _card_deck(collection, brand), style=style, previous_style=body.previous_style, seed=body.seed,
-            font_path=settings.cover_font_path,
-        )
+        with _RENDER_LOCK:
+            cards, used_style = render_cards(
+                _card_deck(collection, brand), style=style, previous_style=body.previous_style, seed=body.seed,
+                font_path=settings.cover_font_path,
+            )
     except CoverFontError as exc:
         logger.warning("카드 글꼴 설정 오류", extra=context)
         raise HTTPException(503, str(exc)) from exc
