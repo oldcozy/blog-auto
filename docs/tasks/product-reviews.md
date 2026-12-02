@@ -143,3 +143,12 @@
 - `answers.survey`(질문·양 끝 이름·step 1~5)와 `answers.tip`(500자까지)을 서버가 검사해 저장한다. `ReviewOut.trial`에 연결된 체험단의 마감(`review_due_at`, 없으면 받은 날+10일)을 실어 화면 머리에 D-day로 보인다.
 - 화면(`/reviews/[id]`): 입력은 별점·만족도 동그라미·빠른 체크·나만의 팁·메모, 사진 올리기는 숨기고 안내만. 결과는 무신사 화면 순서(별점 → 만족도 '왼쪽에서 k번째' → 본문 `n/500`(200 미만·500 초과 빨강)·[본문 복사] → 사진 안내 → 동의 1개), [무신사에서 열기](PC 당첨 탭 주소, 휴대폰 `musinsaad://web?link=`), [직접 등록했어요].
 - [직접 등록했어요]는 연결된 체험단이 선정·받음이면 `posted`로 바꾼다. 등록·사진·동의는 사람이 한다(연결기 자동 등록 없음, BACKLOG R2).
+
+
+## 규칙 표·자동 가져오기 조건·할 수 있는 일 (2026-12-03, `docs/audit/refactor-2026-12-02.md` 후기 1·5·6·7번)
+- **규칙 표**: 쿠팡 구매·쿠팡 체험단·무신사 구매·무신사 체험단의 차이는 `backend/app/reviews/rules.py`의 `ReviewRules` 표 한 곳에만 있다(대신 등록 `agent_post`, 별점 필수 `rating_required`, 한줄 요약 `title_max`(0이면 칸 없음), 무상 제공 문구 `notice`, 글자 수 `text_min`·`target_min`·`target_max`·`text_max`, 칸이 정해진 후기 `fixed_box`, 후기 틀 `form`, 체형 정보 `body_info`, 가져오기 `sync`, 다른 구매자 리뷰 `peers`, 입력 칸 `fields`·`survey_default`·`tip_max`·`draft_help_chars`). 쇼핑몰 규칙이 바뀌면 이 표만 고친다.
+  - 서버: 첨삭 지시문·결과 정리(`ai/reviews.py`), 승인·다른 구매자 리뷰 다시 읽기(`api.py`), 연결기가 올리는 쇼핑몰·가져오기 쇼핑몰(`agent_api.PLATFORMS`·`syncs.SYNC_PLATFORMS`), 체형 정보(`polishing.py`)가 이 표를 본다. 지시문의 문장은 `ai/reviews.py`에 그대로 있고 숫자·문구만 표에서 가져간다.
+  - 화면: 후기 응답의 `rules`(표의 한 줄 그대로)와 `GET /api/reviews/rules`(표 전체, 새 후기 화면용)를 쓴다. 화면에는 글자 수·문구 상수와 쇼핑몰·종류 분기를 두지 않는다(쇼핑몰별 보기 글·질문 목록만 화면에 있다).
+  - **지시문은 한 글자도 바뀌면 안 된다**: `backend/tests/test_review_prompts.py`가 네 경우 × 입력 4가지의 지시문 전체를 `tests/review_prompts/*.txt`와 비교한다. 지시문을 일부러 바꿀 때만 `REVIEW_PROMPTS_WRITE=1`로 다시 만들고 바뀐 줄을 읽는다. 표의 값은 `test_review_rules.py`가 지킨다.
+- **자동 가져오기 조건**: '이 계정이 하루 한 번 자동 가져오기를 하는가'는 `daily.daily_sync_eligible(session, user)` 하나(프로필 + 사용 중 + 자동 켜짐 + 가져온 적 있음 + 쿠팡 로그인 안 풀림). 화면 안내(`next_daily_sync_at`), 만들기(`ensure_daily_sync`), 로그인 뒤 이어 만들기(`_resume_today`)가 이것만 본다. 가져오기 작업 만들기는 `syncs._new_sync` 하나(수동·자동·로그인 확인).
+- **할 수 있는 일**: 후기 응답의 `can_edit`·`can_polish`·`can_approve`·`can_refresh_peers`(서버의 `EDITABLE`·`POLISHABLE`·`APPROVABLE`·`PEER_STATUSES`). 화면은 상태 묶음을 따로 두지 않는다.
