@@ -119,14 +119,6 @@ const captionTextOf = (draft: Draft) => {
   return [draft.caption.trim(), tags].filter(Boolean).join("\n\n");
 };
 
-/** 주소에서 시/군/구/동 정도만(카드의 동네 표시와 비슷하게). */
-function neighborhood(address: string): string {
-  const parts = address
-    .split(/\s+/)
-    .filter((part) => /(시|군|구|동|읍|면|가)$/.test(part) && !/(도|특별시|광역시|특별자치시)$/.test(part));
-  return parts.slice(0, 2).join(" ");
-}
-
 /** 문구 확인 → 카드 만들기 → 인스타에 올림 중 지금 어디인지(글 화면의 단계 표시와 같은 모양). at: 0~2 */
 function Flow({ at }: { at: number }) {
   const labels = ["문구 확인", "카드 만들기", "인스타에 올림"];
@@ -958,7 +950,7 @@ export default function CollectionPage() {
                     const words = draft.cards.items.find((entry) => entry.post_id === ref.post_id) ?? { line: "", menu: "", menu_labels: [] as string[] };
                     if (!item) return null;
                     const name = item.store_name || item.place;
-                    const area = neighborhood(item.store_address);
+                    const area = item.area ?? ""; // 카드에 찍히는 동네(서버가 계산)
                     return (
                       <li key={ref.post_id} className="store-item">
                         <div className="store-head">

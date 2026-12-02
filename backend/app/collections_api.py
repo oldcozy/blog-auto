@@ -2,6 +2,7 @@
 import hashlib
 import json
 import shutil
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Literal
 from pathlib import Path
@@ -82,32 +83,72 @@ def _get_collection(collection_id: int, session: Session, user: models.User, *, 
     return collection
 
 
+@dataclass(frozen=True)
+class _StorePick:
+    """가게 카드 한 장에 그릴 것을 고른 결과(값만, 파일은 건드리지 않는다)."""
+
+    post_id: int
+    name: str
+    area: str
+    rating: int
+    photo: models.Photo | None  # 메인 사진. 고른 사진이 없거나 지워졌으면 그 글의 첫 사진
+    extra: list[models.Photo]  # 메뉴 사진(고른 순서, 최대 MAX_MENU_PHOTOS장)
+    line: str
+    menu: str
+    labels: list[str]  # 메뉴 이름표(_menu_labels)
+
+
+def _store_picks(collection: models.Collection) -> list[_StorePick]:
+    """가게마다 카드에 그릴 이름·동네·별점·메인 사진·메뉴 사진·문구·이름표를 고른다.
+
+    카드 서명(_cards_signature)과 카드 입력(_card_deck)이 같이 쓴다. 한쪽만 다르게 고르면 '예전 카드' 판정이 틀린다.
+    목록을 불러올 때마다 불리므로 여기서는 사진 파일을 열거나 얼굴 가리기 파일을 만들지 않는다(_card_photo는 _card_deck만).
+    항목·글·사진이 읽혀 있어야 한다(_collection_query).
+    """
+    card_items = {
+        item.get("post_id"): item for item in (collection.cards or {}).get("items") or [] if isinstance(item, dict)
+    }
+    picks = []
+    for item in collection.items:
+        post = item.post
+        by_id = {p.id: p for p in post.photos}
+        extra = [by_id[pid] for pid in (item.extra_photo_ids or []) if pid in by_id][:MAX_MENU_PHOTOS]
+        card_item = card_items.get(post.id) or {}
+        picks.append(_StorePick(
+            post_id=post.id,
+            name=_post_name(post),
+            area=short_area(post.store_address),
+            rating=post.rating_taste,
+            photo=by_id.get(item.photo_id) or (post.photos[0] if post.photos else None),
+            extra=extra,
+            line=str(card_item.get("line") or ""),
+            menu=str(card_item.get("menu") or ""),
+            labels=_menu_labels(card_item, extra),
+        ))
+    return picks
+
+
 def _cards_signature(collection: models.Collection) -> str:
     """카드에 그리는 내용의 서명(BACKLOG C1). 표지·마무리 문구, 가게 순서, 가게 이름·동네·별점, 메인·메뉴 사진,
     가게 한 줄·추천 메뉴·이름표, 회차, 스타일. 캡션·해시태그는 카드에 그리지 않으므로 넣지 않는다.
     항목·글·사진이 읽혀 있어야 한다(_collection_query)."""
     cards = collection.cards or {}
-    card_items = {item.get("post_id"): item for item in cards.get("items") or [] if isinstance(item, dict)}
     cover = cards.get("cover") or {}
-    items = []
-    for item in collection.items:
-        post = item.post
-        by_id = {p.id: p for p in post.photos}
-        main = item.photo_id if item.photo_id in by_id else (post.photos[0].id if post.photos else None)
-        extra = [by_id[pid] for pid in (item.extra_photo_ids or []) if pid in by_id][:MAX_MENU_PHOTOS]
-        card_item = card_items.get(post.id) or {}
-        items.append({
-            "post": post.id,
-            "name": _post_name(post),
-            "area": short_area(post.store_address),
-            "rating": post.rating_taste,
-            "photo": main,
-            "blur": [bool(p.blur_faces) for p in ([by_id[main]] if main in by_id else []) + extra],
-            "extra": [p.id for p in extra],
-            "line": str(card_item.get("line") or ""),
-            "menu": str(card_item.get("menu") or ""),
-            "labels": _menu_labels(card_item, extra),
-        })
+    items = [
+        {
+            "post": pick.post_id,
+            "name": pick.name,
+            "area": pick.area,
+            "rating": pick.rating,
+            "photo": pick.photo.id if pick.photo else None,
+            "blur": [bool(p.blur_faces) for p in ([pick.photo] if pick.photo else []) + pick.extra],
+            "extra": [p.id for p in pick.extra],
+            "line": pick.line,
+            "menu": pick.menu,
+            "labels": pick.labels,
+        }
+        for pick in _store_picks(collection)
+    ]
     payload = {
         "style": collection.card_style or "",
         "title": str(cover.get("title") or collection.title or ""),
@@ -458,26 +499,18 @@ def _card_deck(collection: models.Collection, brand: dict | None = None) -> Card
     brand(insta_brand.get_brand)의 handle, accent와 모음의 회차(issue)도 넣는다.
     """
     brand = brand or insta_brand.default_brand()
-    card_items = {
-        item.get("post_id"): item for item in (collection.cards or {}).get("items") or [] if isinstance(item, dict)
-    }
-    stores = []
-    for item in collection.items:
-        post = item.post
-        by_id = {p.id: p for p in post.photos}
-        photo = by_id.get(item.photo_id) or (post.photos[0] if post.photos else None)
-        extra = [by_id[pid] for pid in (item.extra_photo_ids or []) if pid in by_id][:MAX_MENU_PHOTOS]
-        stores.append(
-            CardStore(
-                photo=_card_photo(photo) if photo else None,
-                name=_post_name(post),
-                area=short_area(post.store_address),
-                rating=post.rating_taste,
-                post_id=post.id,
-                extra_photos=[_card_photo(p) for p in extra],
-                menu_labels=_menu_labels(card_items.get(post.id) or {}, extra),
-            )
+    stores = [
+        CardStore(
+            photo=_card_photo(pick.photo) if pick.photo else None,
+            name=pick.name,
+            area=pick.area,
+            rating=pick.rating,
+            post_id=pick.post_id,
+            extra_photos=[_card_photo(p) for p in pick.extra],
+            menu_labels=pick.labels,
         )
+        for pick in _store_picks(collection)
+    ]
     deck = CardDeck.from_cards(collection.cards or {}, stores, fallback_title=collection.title)
     deck.handle = brand.get("handle") or ""
     deck.issue = str(collection.issue) if collection.issue else ""

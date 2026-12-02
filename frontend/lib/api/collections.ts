@@ -40,6 +40,7 @@ export type CollectionItem = {
   place: string;
   rating_taste: number;
   store_address: string;
+  area?: string; // 카드에 찍히는 동네(서버가 주소에서 뽑음). 예전 서버면 없음
   photos: { id: number; url: string; note?: string }[]; // note: 사진별 메모
 };
 
