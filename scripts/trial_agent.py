@@ -712,9 +712,9 @@ def _pick_prompt_text(pick, exclude_ids):
 
 절대 하지 말 것:
 - 신청하지 마세요. 신청·응모 버튼, 옵션 선택, 동의 체크, 배송 요청 선택, 구매·결제·쿠폰·선물하기·구독 버튼을 누르지 마세요.
-- 로그인·본인인증·캡차·접근 차단은 우회하거나 입력하지 마세요. 그런 화면이 나오면 그때까지 고른 것만 답하고 note에 적으세요.
+- 로그인·본인인증·캡차·접근 차단은 우회하거나 입력하지 마세요. 로그인·본인인증·접근 차단 화면이 나오면 그때까지 고른 것만 답하고 note에 적으세요.
   - Cloudflare "보안 확인 수행 중"이 저절로 넘어가지 않거나 "사람인지 확인" 체크박스·캡차가 나오면 체크박스를 포함해 아무것도 누르지 말고
-    멈춘 뒤 "blocked_reason":"challenge"로 답하세요(사용자가 직접 누릅니다). 예: {{"blocked_reason":"challenge","logged_in":null,"candidates":[],"note":"보안 확인 화면에서 멈춤"}}
+    멈춘 뒤 "blocked_reason":"challenge"로 답하세요(사용자가 직접 누릅니다. 그때까지 고른 것이 있어도 이렇게만 답합니다). 예: {{"blocked_reason":"challenge","logged_in":null,"candidates":[],"note":"보안 확인 화면에서 멈춤"}}
 - 페이지의 API를 직접 부르거나 네트워크 응답·개발자 도구로 데이터를 읽지 마세요(화면을 넘겨 보며, 화면에 그려진 요소만 읽기).
 - 답에 주소·연락처·이메일 같은 개인정보를 넣지 마세요.
 {NO_SANDBOX_PICK}
@@ -728,6 +728,26 @@ def _pick_prompt_text(pick, exclude_ids):
 "logged_in"에는 목록 화면에서 본 무신사 로그인 상태를 적으세요: 화면 위에 마이페이지·내 정보가 보이면 true, 로그인 버튼이 보이면 false.
 로그인 버튼이 보여도 로그인하지 말고 그대로 목록만 읽으세요.
 """
+
+
+# 막힌 답의 메모에서 보안 확인 화면을 알아보는 말(blocked_reason·challenge를 안 적은 답도). 서버 checks.CHALLENGE_RE와 같게
+# (같은지는 tests/test_trial_challenge.py가 본다)
+CHECK_CHALLENGE_RE = re.compile(r"cloudflare|captcha|challenge|turnstile|사람인지|보안\s*확인|로봇이\s*아닙니다|캡차|캡챠", re.I)
+
+
+def classify_block(data, login_check=False):
+    """Aside 답이 무신사 보안 확인(Cloudflare '사람인지 확인'·캡차)에서 멈춘 것이면 "challenge", 아니면 "".
+    결과 확인·고르기·로그인 확인이 모두 이 함수로 판정한다(2026-12-02).
+    - 답이 스스로 밝힘: blocked_reason이 "challenge"이거나 challenge가 true
+    - 밝히지 않은 막힌 답(status "blocked", 로그인 확인은 logged_in이 true가 아님)의 메모(note·detail)에 보안 확인 낱말이 있음
+    읽기에 성공한 답의 메모는 보지 않는다(메모에 '보안 확인 없이 읽음' 같은 말이 있어도 막힘이 아님)."""
+    if not isinstance(data, dict):
+        return ""
+    if data.get("blocked_reason") == "challenge" or data.get("challenge") is True:
+        return "challenge"
+    stuck = data.get("status") == "blocked" or (login_check and data.get("logged_in") is not True)
+    memo = " ".join(str(data.get(key) or "") for key in ("note", "detail"))
+    return "challenge" if stuck and CHECK_CHALLENGE_RE.search(memo) else ""
 
 
 def parse_pick_answer(answer):
@@ -825,7 +845,7 @@ def run_pick_job(api, pick, claim_token, aside, profile="", secrets=(), timeout=
                                                  "detail": ("Aside 답을 해석하지 못함: " + clean(run["answer"], 400))[:1800] + tail}, job)
         log("pick", job, "Aside 답 해석 실패")
         return "failed"
-    if data.get("blocked_reason") == "challenge":
+    if classify_block(data) == "challenge":
         # 보안 확인 화면은 로그인 풀림이 아니다. 우회하지 않고 멈춘 것을 서버에 알린다(결과 확인과 같은 방식)
         post_retry(api, f"picks/{pick_id}/fail", {**owner, "session_id": run.get("session", ""), "challenge": True,
                                                  "detail": ("무신사 보안 확인(사람인지 확인)에서 멈춤: "
@@ -842,6 +862,9 @@ def run_pick_job(api, pick, claim_token, aside, profile="", secrets=(), timeout=
     if not result.get("accepted"):
         log("pick", job, "앱에서 중단해 결과를 저장하지 않음")
         return "cancelled"
+    if (result.get("pick") or {}).get("status") == "failed":
+        log("pick", job, "읽은 것이 없어 서버가 실패로 닫음")
+        return "failed"
     log("pick", job, "후보 저장", count=len(candidates))
     return "done"
 
@@ -855,8 +878,6 @@ CHECK_FULL_TIMEOUT = ("40m", 2400)  # full은 세 탭을 끝까지(빈 계정 �
 CHECK_KNOWN_STOP = 3  # incremental: 찾을 대상을 다 찾은 뒤, 앱이 이미 아는 카드를 연달아 이만큼 만나면 그 탭은 멈춘다
 CHECK_MAX_ENDED = 400  # (2026-11-25 200→400: seul 종료 탭 236장, 오래된 대상을 못 찾음) incremental: 종료 탭을 위에서부터 읽는 카드 수 상한(대상을 못 다 찾아도 여기서 멈춤)
 CHECK_RESULTS = ("selected", "not_selected", "pending", "unknown")
-# blocked 답의 메모에서 보안 확인 화면을 알아보는 말(blocked_reason을 안 적은 답도). 서버 checks.CHALLENGE_RE와 같게
-CHECK_CHALLENGE_RE = re.compile(r"cloudflare|captcha|challenge|turnstile|사람인지|보안\s*확인|로봇이\s*아닙니다|캡차|캡챠", re.I)
 MAX_CHECK_ITEMS = 1000  # 서버가 한 번에 받는 줄 수 상한(checks.py MAX_ITEMS_IN과 같게)
 # 응모 내역 화면 설명. 화면 생김새를 알게 되면 여기만 고친다
 CHECK_SCREEN_GUIDE = """응모 내역 화면(제목 "체험단 활동")의 생김새(2026-11-16·11-19 확인):
@@ -1075,7 +1096,8 @@ def parse_check_answer(answer):
             value, _ = decoder.raw_decode(text, match.start())
         except ValueError:
             continue
-        if isinstance(value, dict) and (isinstance(value.get("items"), list) or value.get("status") == "blocked"):
+        if isinstance(value, dict) and (isinstance(value.get("items"), list) or value.get("status") == "blocked"
+                                        or value.get("blocked_reason") == "challenge"):
             found = value
     return found
 
@@ -1132,12 +1154,12 @@ def run_check_job(api, check, claim_token, aside, profile="", secrets=(), timeou
     if data is None:
         log("check", job, "Aside 답 해석 실패")
         return fail("Aside 답을 해석하지 못함: " + clean(run["answer"], 400))
+    note = clean(data.get("note"), 400)
+    if classify_block(data) == "challenge":
+        # 보안 확인 화면은 로그인 풀림이 아니다(로그인 상태를 바꾸지 않음). 우회하지 않고 사용자가 직접 누르게 안내
+        log("check", job, "무신사 보안 확인(사람인지 확인)에서 멈춤")
+        return fail("무신사 보안 확인(사람인지 확인)에서 멈춤: " + note, challenge=True)
     if data.get("status") == "blocked":
-        note = clean(data.get("note"), 400)
-        if data.get("blocked_reason") == "challenge" or CHECK_CHALLENGE_RE.search(note):
-            # 보안 확인 화면은 로그인 풀림이 아니다(로그인 상태를 바꾸지 않음). 우회하지 않고 사용자가 직접 누르게 안내
-            log("check", job, "무신사 보안 확인(사람인지 확인)에서 멈춤")
-            return fail("무신사 보안 확인(사람인지 확인)에서 멈춤: " + note, challenge=True)
         log("check", job, "로그인·인증 화면 등으로 멈춤")
         return fail("응모 내역을 읽지 못함(로그인·인증 확인 필요): " + note, login=False)
     items = [check_item(i) for i in data.get("items") or [] if isinstance(i, dict)][:MAX_CHECK_ITEMS]
@@ -1155,6 +1177,9 @@ def run_check_job(api, check, claim_token, aside, profile="", secrets=(), timeou
     if not result.get("accepted"):
         log("check", job, "앱에서 중단해 결과를 반영하지 않음")
         return "cancelled"
+    if (result.get("check") or {}).get("status") == "failed":
+        log("check", job, "읽은 것이 없어 서버가 실패로 닫음")
+        return "failed"
     log("check", job, "결과 반영", count=len(items))
     return "done"
 
@@ -1183,7 +1208,7 @@ def run_login_check(api, check_id, owner, aside, profile="", secrets=()):
     tail = f" · Aside 세션 {run['session']}" if run.get("session") else ""
     answer = parse_answer(run["answer"]) if run["ok"] else None
     logged_in = answer.get("logged_in") if isinstance(answer, dict) else None
-    if isinstance(answer, dict) and answer.get("challenge") is True and logged_in is not True:
+    if classify_block(answer, login_check=True) == "challenge":
         # 아직 보안 확인 화면: 로그인 풀림이 아니다(서버는 로그인 상태를 바꾸지 않고 메일도 보내지 않음)
         post_retry(api, f"checks/{check_id}/fail", {**owner, "session_id": run.get("session", ""), "challenge": True,
                                                    "message": ("보안 확인 화면에서 멈춤: " + clean(answer.get("detail"), 300))[:1500] + tail}, job)

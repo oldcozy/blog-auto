@@ -544,12 +544,14 @@ def submit_result(pick_id: int, data: ResultInput, session: Session = Depends(ge
     pick = _owned(session, pick_id, data.claim_token)
     if pick.status == "cancelled":
         return {"accepted": False, "pick": output(pick)}
-    if pick.status == "done":
+    if pick.status == "done" or (pick.status == "failed" and (pick.result or {}).get("nothing_read")):
         return {"accepted": True, "pick": output(pick)}  # 응답 유실로 다시 보낸 결과
     if pick.status != "running":
         raise HTTPException(409, "이미 끝난 고르기 작업이에요")
-    summary = ingest(session, pick, data.candidates)
     ids = daily.clean_ids(data.scanned_ids)
+    if not data.candidates and not ids and not data.scanned:
+        return _finish_nothing_read(session, pick, data)
+    summary = ingest(session, pick, data.candidates)
     if data.scanned is not None:
         summary["scanned"] = data.scanned
     elif ids:
@@ -586,6 +588,25 @@ def submit_result(pick_id: int, data: ResultInput, session: Session = Depends(ge
         session.rollback()
         raise HTTPException(409, "후보를 저장하는 중에 다른 변경과 겹쳤어요. 다시 보내 주세요") from None
     logger.info("trial pick done: %d added", summary["added"], extra={"job_id": f"pick-{pick.id}", "stage": "pick_result"})
+    notify_daily(session, pick)
+    return {"accepted": True, "pick": output(pick)}
+
+
+NOTHING_READ_MESSAGE = "고르지 못했어요: 목록에서 아무것도 읽지 못했어요"
+
+
+def _finish_nothing_read(session: Session, pick: models.TrialPick, data: "ResultInput") -> dict:
+    """후보도 본 번호도 훑은 수도 없는 '성공' 답은 일반 실패로 닫는다(2026-12-02). done이 아니라서 보안 확인 막힘
+    (blocked.last_success_at)을 풀지 않는다. 보안 확인 실패(result.challenge)는 아니라 자동 고르기 알림·1시간 재시도는 그대로."""
+    note = _one_line(data.note, 300)
+    pick.status, pick.active_slot = "failed", None
+    pick.updated_at = daily.now()
+    pick.aside_session = _one_line(data.session_id, 80)
+    pick.result = {**(pick.result or {}), "nothing_read": True}
+    pick.message = (NOTHING_READ_MESSAGE + (f" · Aside 메모: {note}" if note else ""))[:2000]
+    logins.report(session, pick.owner_id, logins.MUSINSA, None)
+    session.commit()
+    logger.warning("trial pick read nothing", extra={"job_id": f"pick-{pick.id}", "stage": "pick_result"})
     notify_daily(session, pick)
     return {"accepted": True, "pick": output(pick)}
 

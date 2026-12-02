@@ -633,7 +633,8 @@ def test_incremental_with_no_targets_does_not_run(client):
     assert full.status_code == 201, full.text
     check, owner, _ = claim_check(client)
     assert check["mode"] == "full" and len(check["trials"]) == 2 and check["known"] == []
-    done = client.post(f"/api/trials/agent/checks/{check['id']}/result", headers=AUTH, json={**owner, "items": []}).json()
+    done = client.post(f"/api/trials/agent/checks/{check['id']}/result", headers=AUTH,
+                       json={**owner, "items": [], "tab_counts": {"전체": 0}}).json()  # 줄도 탭 숫자도 없으면 실패(2026-12-02)
     assert done["check"]["message"].startswith("응모 내역 0줄 확인")
     assert client.post("/api/trials/checks", json={"mode": "weird"}).status_code == 422
 
@@ -1216,7 +1217,8 @@ def test_challenge_failure_guides_user_and_keeps_login(client, reset_logins):
     assert len(mails()) == 1
     # 결과 확인이 한 번 성공하면 풀리고, 다시 막히면 한 번 더
     check, owner = start()
-    client.post(f"/api/trials/agent/checks/{check['id']}/result", headers=AUTH, json={**owner, "items": []})
+    client.post(f"/api/trials/agent/checks/{check['id']}/result", headers=AUTH,
+                json={**owner, "items": [], "tab_counts": {"전체": 1, "신청": 1}})  # 탭 숫자는 읽음(아무것도 없으면 성공이 아님)
     assert client.get("/api/trials/checks/login").json()["challenge_blocked"] is False
     fail({"message": "사람인지 확인", "challenge": True})
     assert len(mails()) == 2
