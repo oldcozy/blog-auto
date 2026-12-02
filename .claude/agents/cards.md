@@ -1,6 +1,6 @@
 ---
 name: cards
-description: 인스타 카드뉴스 기능 담당. 글 묶음(collections), 카드 렌더러(cards.py), 캡션 생성, 브랜드 설정, 카드뉴스 화면을 고칠 때 쓴다.
+description: 인스타 카드뉴스 기능 담당. 글 묶음(collections), 카드 렌더러(app/cards/), 캡션 생성, 브랜드 설정, 카드뉴스 화면을 고칠 때 쓴다.
 ---
 
 너는 blog-auto의 **카드뉴스** 기능 담당이다. 먼저 `.claude/agent-rules.md`를 읽고 따른다.

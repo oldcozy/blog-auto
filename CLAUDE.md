@@ -37,7 +37,7 @@
 - `backend/app/users.py` — 비밀번호 해시(scrypt), 아이디 규칙, 첫 관리자 만들 때 기존 데이터 옮기기(`adopt`), 관리 명령 `python -m app.users create|list|set-password|set-aside-profile`.
 - `backend/app/routes.py` — `/api/*`. 업로드, 목록(`?scope=all|mine|others`, 화면 기본은 '전체', 응답에 `owner`·`can_edit`), 수정, 승인, 삭제, 사진 내려주기. 남의 글·카드뉴스를 바꾸려 하면 403.
 - `backend/app/images.py` — 사진 전처리(회전 보정, 리사이즈, HEIC 변환, EXIF/GPS 제거), 얼굴 모자이크(OpenCV YuNet, 없으면 Haar. 원본은 두고 `<이름>.blur.jpg`를 따로 만들며 `display_path(photo)`가 앱 전체에서 쓸 사진 경로를 고른다).
-- `backend/app/cards.py` — 인스타 카드뉴스 렌더러(1080×1350, 스타일 5종, 기본 `magazine`). 모음 API는 `routes.py`의 `/api/collections`, 브랜드 설정은 `insta_brand.py`.
+- `backend/app/cards/` — 인스타 카드뉴스 렌더러(패키지: `common`·스타일별 파일·`render`)(1080×1350, 스타일 5종, 기본 `magazine`). 모음 API는 `routes.py`의 `/api/collections`, 브랜드 설정은 `insta_brand.py`.
 - `backend/app/worker.py` — 대기 글을 꺼내 초안을 만든다. 백엔드와 같은 이미지를 명령만 바꿔 쓴다.
 - `backend/app/ai/` — 제공자와 지시문(`base.py`의 `build_prompt`). 문체 샘플(`style_samples` 테이블, 최대 5편, 편당 앞 2000자)이 있으면 기본 말투 규칙 대신 샘플 말투를 따르게 한다.
 - `backend/app/worker_state.py` — 워커가 10초마다 남기는 상태(`worker_state` 테이블). `/api/status`의 `worker`(30초 넘게 신호가 없으면 꺼짐으로 표시).
@@ -109,7 +109,7 @@ cd ..\frontend && npm install && npm run dev                  # 터미널 3
    - 수정 요청(전체/부분 다시 쓰기)과 되돌리기 — 완료(가짜 제공자 테스트). 실제 Codex로는 아직 안 돌려 봄.
    - 참고 블로그 등록(`/style` 아래, 구성 뼈대만 저장) — 완료. 컨테이너에서 실제 글 읽기 확인.
    - 새 글 입력 보호 — 완료(2026-11-15). 글자는 localStorage, 사진은 IndexedDB에 자동 임시 저장(7일), 실패 시 화면 유지와 다시 올리기, 올리기 전 사진 줄이기(긴 변 2000px). `proxy.ts`를 거치는 본문 한도를 300MB로(`next.config.ts`, 기본 10MB라 휴대폰 업로드가 500).
-   - 인스타 카드뉴스 — 완료(2026-11-15, 계약은 `docs/tasks/insta-cards.md`). 글 N개를 묶어 카드(1080×1350, `backend/app/cards.py`, 기본 매거진 사진 스타일)와 캡션 생성, 브랜드 설정(`/style` 아래, 계정 이름은 임시 `@yourmagazine`), 올림 완료. 인스타 업로드는 직접. **실제 Codex로 카드 문구 생성은 아직.**
+   - 인스타 카드뉴스 — 완료(2026-11-15, 계약은 `docs/tasks/insta-cards.md`). 글 N개를 묶어 카드(1080×1350, `backend/app/cards/`, 기본 매거진 사진 스타일)와 캡션 생성, 브랜드 설정(`/style` 아래, 계정 이름은 임시 `@yourmagazine`), 올림 완료. 인스타 업로드는 직접. **실제 Codex로 카드 문구 생성은 아직.**
    - 대표 이미지 자동 생성 — 완료. 집 PC에서 재빌드(글꼴 포함)와 꾸밈 스타일 샘플 확인. **휴대폰 저장·공유는 아직 확인 안 함.**
 5. 네이버에 올리기 — 복사 방식으로 확정. 승인 화면의 제목/본문/태그 복사, 사진 저장. PC 네이버 에디터에 붙여넣으면 소제목(굵게), 문단, 문단 사이 빈 줄이 유지되는 것을 확인. **휴대폰 네이버 블로그 앱에 붙여넣었을 때 서식 유지 여부는 미확인.**
 6. 휴대폰 전체 흐름 테스트 — 진행 중(2026-11-15 집 PC Tailscale로 휴대폰 접속·업로드 확인, 네이버 앱 붙여넣기와 저장·공유는 아직). 집 PC에서 한다(회사 PC에는 VPN인 Tailscale을 깔지 않는다). 집 PC 호스트(Windows)에 Tailscale을 설치하고 `tailscale serve`로 `localhost:3000`을 HTTPS로 연다(휴대폰 브라우저 복사 기능은 HTTPS가 필요).
