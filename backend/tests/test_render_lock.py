@@ -4,7 +4,7 @@ import threading
 import time
 from types import SimpleNamespace
 
-from app import routes
+from app import posts_api
 
 
 def test_cover_renders_do_not_overlap(monkeypatch):
@@ -20,12 +20,12 @@ def test_cover_renders_do_not_overlap(monkeypatch):
             state["now"] -= 1
         return SimpleNamespace(data=b"jpg", style="basic", box=None, move="", anchor="")
 
-    monkeypatch.setattr(routes, "render_cover", fake_render)
+    monkeypatch.setattr(posts_api, "render_cover", fake_render)
     errors = []
 
     def run(post_id):
         try:
-            routes._render_cover(post_id, [], "제목", "", "basic", "", None)
+            posts_api._render_cover(post_id, [], "제목", "", "basic", "", None)
         except Exception as exc:  # 스레드 안의 오류를 놓치지 않는다
             errors.append(exc)
 
@@ -40,13 +40,13 @@ def test_cover_renders_do_not_overlap(monkeypatch):
 
 def test_lock_is_released_after_render_error(monkeypatch):
     def boom(*args, **kwargs):
-        raise routes.CoverError("제목이 너무 깁니다")
+        raise posts_api.CoverError("제목이 너무 깁니다")
 
-    monkeypatch.setattr(routes, "render_cover", boom)
+    monkeypatch.setattr(posts_api, "render_cover", boom)
     for _ in range(2):  # 두 번째 호출이 기다리다 멈추지 않아야 한다
         try:
-            routes._render_cover(990010, [], "제목", "", "basic", "", None)
-        except routes.HTTPException as exc:
+            posts_api._render_cover(990010, [], "제목", "", "basic", "", None)
+        except posts_api.HTTPException as exc:
             assert exc.status_code == 422
-    assert routes._RENDER_LOCK.acquire(timeout=1)
-    routes._RENDER_LOCK.release()
+    assert posts_api._RENDER_LOCK.acquire(timeout=1)
+    posts_api._RENDER_LOCK.release()

@@ -135,17 +135,17 @@ def client():
 
 
 def test_api_passes_both_seeds(client, monkeypatch):
-    from app import routes
+    from app import posts_api
 
     post = client.post("/api/posts", files=[("photos", ("a.jpg", _jpeg(), "image/jpeg"))], data={"place": "씨앗"}).json()
     seen = []
-    real = routes.render_cover
+    real = posts_api.render_cover
 
     def spy(*args, **kwargs):
         seen.append({k: kwargs.get(k) for k in ("seed", "photo_seed", "decor_seed")})
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(routes, "render_cover", spy)
+    monkeypatch.setattr(posts_api, "render_cover", spy)
     url = f"/api/posts/{post['id']}/cover"
     assert client.post(url, json={"style": "frame", "photo_seed": 3, "decor_seed": 4}).status_code == 200
     assert seen[-1] == {"seed": None, "photo_seed": 3, "decor_seed": 4}
