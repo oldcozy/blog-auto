@@ -172,7 +172,14 @@ Tailscale 없이 회사 PC·seul 휴대폰에서 연다. 공유기 포트는 열
 6. 확인: 휴대폰 LTE에서 주소 → 메일 코드 → 로그인 → 사진 여러 장 업로드(Cloudflare 무료 한도 요청당 100MB). 허용 안 한 이메일은 막히는지. `https://sseobom.oldcozy.com/api/trials/agent/heartbeat`가 404인지. 연결기는 그대로 `127.0.0.1:8000`.
 
 ## 10. 운영: 반영(배포) 방법 (2026-11-19 사용자 결정: 서버 노트북은 운영만, 개발은 개발 PC)
-- **서버에서는 코드를 고치지 않는다.** 개발 PC에서 고쳐 `main`에 push → 서버에서 `powershell -ExecutionPolicy Bypass -File scripts\server\deploy.ps1`.
+- **서버에서는 코드를 고치지 않는다.** 개발 PC에서 고쳐 `main`에 push하면 자동으로 시험하고 반영한다(2026-12-02, GitHub Actions).
+  - `.github/workflows/ci.yml`(이름 CI): push(main)와 PR에서 GitHub 서버가 백엔드 테스트 전체와 프런트 타입 검사를 돌린다.
+  - `.github/workflows/deploy.yml`(이름 Deploy): CI가 main push에서 통과하면 서버 노트북의 러너(`sseobom-laptop`, WSL)가 infra 저장소의 공통 배포 스크립트(`ci-cd/deploy.sh`)를 돌린다. 하는 일은 아래 `deploy.ps1`과 같다(진행 중 작업 기다림 → DB 변경이 있으면 `D:\prod\backups`에 덤프 → 받기 → 바뀐 곳만 빌드 → 응답 확인 → 연결기 코드가 바뀌었으면 연결기 끝내기·켜기). 연결기가 다시 떴는지는 연결기가 시작할 때 쓰는 `C:\ProgramData\infra-deploy\sseobom-agent.pid`로 확인한다.
+  - 두 파일은 infra 저장소의 틀(`ci-cd/templates/blog-auto/`)을 그대로 넣은 것이다. 고칠 일이 생기면 infra에서 고쳐 다시 받는다. 약속 전체와 실패했을 때 볼 곳은 그 폴더의 `README.md`.
+  - 손으로 돌리기: GitHub → Actions → Deploy → Run workflow. 선택 칸은 `force`(새 커밋 없어도 다시 빌드·연결기 재시작), `no_wait`(진행 중 작업 안 기다림), `no_backup`(DB 덤프 건너뜀), `dry_run`(바꾸지 않고 할 일만 보기).
+  - 자동으로 돌리지 않고 올리려면 push하는 마지막 커밋 메시지에 `[skip ci]`를 넣는다.
+  - **push가 곧 운영 반영이다.** 그래서 push는 지금처럼 사용자에게 묻고 한다.
+- **비상용 손 배포**(Actions가 안 될 때): 노트북에서 `powershell -ExecutionPolicy Bypass -File scripts\server\deploy.ps1`. 먼저 Actions에 도는 Deploy가 없는지 보고, 감시가 그동안 WSL을 다시 켜지 않게 cmd에서 `type nul > C:\ProgramData\infra-deploy\deploying`, 끝나면 `del C:\ProgramData\infra-deploy\deploying`.
 - `deploy.ps1`: 새 커밋 확인 → 진행 중 작업(Aside 작업, 워커의 글·카드뉴스·검토·첨삭. 백엔드 명령 `python -m app.ops busy`가 센다)이 끝날 때까지 기다림(30초마다, 최대 60분) → DB 변경(`backend/alembic/versions/`)이 들어오면 받기 전에 저장소 옆 `backups` 폴더(서버는 `D:\prod\backups`)에 `pg_dump`(새 파일만 만들고 지우지 않음, 실패하면 아무것도 받지 않고 멈춤) → 받기(ff만) → `backend/`·`frontend/`·compose가 바뀌었으면 `docker compose up -d --build` → 응답 확인(연결기가 쓰는 주소인 `.env`의 `TRIAL_AGENT_API_BASE` 먼저, 그다음 127.0.0.1. 어느 주소로든 응답하면 통과. 컨테이너는 정상인데 밖에서 안 닿을 때만 그 컨테이너 재시작) → `scripts/*.py|ps1`이 바뀌었으면 연결기 다시 켜기 → 요약. 단계마다 시간 제한이 있어 멈추면 어느 단계인지 알린다(2026-12-02). 옵션 `-NoWait`(기다리지 않음), `-Force`(새 커밋 없어도 다시 띄움), `-NoBackup`(DB 덤프 건너뜀).
 - 감시: **2026-12-02 오후부터 infra 저장소의 `laptop/watchdog`이 맡는다**(infra 세션이 알려 줌. 사용자가 노트북에서 실행). 작업 스케줄러 "infra watchdog"(1분마다, 루다와 써봄의 응답 확인, WSL을 다시 켜기 전 진행 중 작업 대기, 배포 중이면 쉼)과 "infra 메모리·연결기"(5분마다, memory.log와 연결기가 꺼지면 켜기)가 돈다. 기록은 `%LOCALAPPDATA%\infra-watchdog\`. 써봄의 "WSL 시작" 작업(`scripts/server/watchdog.ps1`)은 **꺼 두었다**(지우지 않음). 되돌리는 법은 infra `laptop/watchdog/README.md`.
   - 써봄 `watchdog.ps1`은 저장소에 남겨 둔다(되돌릴 때 쓴다). 12-02에 WMI 멈춤 대비로 고친 버전이고, 다시 쓸 때는 작업의 실행 시간 제한을 5분으로 둔다: `$t = Get-ScheduledTask -TaskName 'WSL 시작'; $t.Settings.ExecutionTimeLimit = 'PT5M'; Set-ScheduledTask -InputObject $t`.
