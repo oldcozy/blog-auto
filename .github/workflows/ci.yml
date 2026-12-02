@@ -1,0 +1,65 @@
+# 써봄(blog-auto) CI: 테스트만 한다. GitHub 서버(ubuntu-latest)에서만 돈다. 자체 러너(노트북)는 쓰지 않는다.
+# 넣을 곳: blog-auto 저장소 .github/workflows/ci.yml  (틀: oldcozy/infra ci-cd/templates/blog-auto/ci.yml)
+# 이 워크플로 이름("CI")을 deploy.yml이 workflow_run으로 기다린다. 이름을 바꾸면 deploy.yml도 같이 바꾼다.
+# 비밀값은 쓰지 않는다(테스트는 SQLite·가짜 AI로 돈다: backend/tests/conftest.py).
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: 백엔드 테스트
+    runs-on: ubuntu-latest
+    # 전체(slow 포함) 1170개: 깨끗한 리눅스 컨테이너에서 5분 33초(2026-12-02 잼), 회사 PC(Windows)에서 약 11분
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # 카드 그림 테스트가 쓰는 한글 글꼴(backend/Dockerfile과 같은 것)
+      - name: 한글 글꼴
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends fonts-nanum
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            backend/requirements.txt
+            backend/requirements-dev.txt
+      - run: python -m pip install -r requirements-dev.txt
+      # 배포 문턱이라 slow(카드 조합 11개)도 뺀 것 없이 전부 돌린다
+      - run: python -m pytest -q -p no:cacheprovider
+
+  frontend:
+    name: 프런트 타입 검사
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npx tsc --noEmit

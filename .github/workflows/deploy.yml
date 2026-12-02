@@ -1,0 +1,130 @@
+# 써봄(blog-auto) CD: CI가 main push에서 통과하면 서버 노트북(WSL 자체 러너)에서 배포한다.
+# 넣을 곳: blog-auto 저장소 .github/workflows/deploy.yml  (틀: oldcozy/infra ci-cd/templates/blog-auto/deploy.yml)
+# 지금까지 노트북에서 손으로 돌리던 scripts/server/deploy.ps1이 하던 일을 공통 스크립트(infra ci-cd/deploy.sh)가 한다.
+#
+# 보안(저장소가 공개):
+# - 트리거는 workflow_run(CI 끝남)과 workflow_dispatch(수동)뿐. pull_request·pull_request_target은 없다.
+# - workflow_run은 CI가 "이 저장소의 main에 push"로 돌고 "성공"했을 때만 배포한다(아래 if). 포크 PR의 CI는 걸러진다.
+# - workflow_run·workflow_dispatch는 기본 브랜치(main)의 이 파일로만 돈다. PR이 이 파일을 바꿔도 반영되지 않는다.
+# - 비밀값은 INFRA_READ_TOKEN 하나(비공개인 oldcozy/infra를 읽기만 하는 토큰). 로그에 찍지 않는다.
+#   배포 스크립트도 .env 값을 찍지 않는다.
+name: Deploy
+
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "새 커밋이 없어도 다시 빌드·연결기 재시작"
+        type: boolean
+        default: false
+      no_wait:
+        description: "진행 중 Aside·워커 작업을 기다리지 않음(작업이 끊길 수 있음)"
+        type: boolean
+        default: false
+      no_backup:
+        description: "DB 변경이 들어와도 받기 전 DB 덤프를 건너뜀"
+        type: boolean
+        default: false
+      dry_run:
+        description: "시험: 실제로 바꾸지 않고 할 일만 찍기"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# 배포는 하나씩. 진행 중인 배포는 끊지 않는다(뒤에 온 것은 기다리고, 기다리던 것은 가장 새 것 하나만 남는다).
+concurrency:
+  group: deploy-sseobom-laptop
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: 서버 노트북 배포
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' ||
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: [self-hosted, sseobom-laptop]
+    # 다른 앱 배포 대기(최대 120분, deploy.sh 잠금) + 진행 중 작업 대기(최대 70분) + 빌드(최대 30분)
+    timeout-minutes: 240
+    steps:
+      - name: 공통 배포 스크립트 받기(oldcozy/infra)
+        uses: actions/checkout@v4
+        with:
+          repository: oldcozy/infra
+          ref: ${{ vars.INFRA_REF || 'main' }}
+          path: .infra
+          # ci-cd/deploy.sh + laptop/watchdog/busy-count.sh(진행 중 작업 수, watchdog과 같은 것)
+          sparse-checkout: |
+            ci-cd
+            laptop/watchdog
+          persist-credentials: false
+          # infra는 비공개라 읽기 전용 토큰(비밀값 INFRA_READ_TOKEN)이 있어야 받는다. 없으면 이 단계가 Repository not found로 실패한다.
+          token: ${{ secrets.INFRA_READ_TOKEN || github.token }}
+
+      - name: 배포
+        env:
+          APP_NAME: sseobom
+          APP_DIR: /mnt/d/prod/app
+          DEPLOY_BRANCH: main
+          # CI가 통과한 바로 그 커밋만 받는다(수동 실행이면 main 끝)
+          DEPLOY_REF: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || '' }}
+
+          # 진행 중 작업 수: 앱이 주는 명령이 먼저(작업 종류는 backend/app/ops.py가 관리).
+          # 그 명령이 없는 옛 버전이 떠 있으면 infra laptop/watchdog/busy-count.sh의 써봄 칸으로 다시 센다.
+          BUSY_CMD: >-
+            timeout 90 docker compose exec -T backend python -m app.ops busy 2>/dev/null
+            || timeout 90 docker compose exec -T worker python -m app.ops busy 2>/dev/null
+          BUSY_APP: sseobom
+          WAIT_MAX_MIN: "70"
+
+          # DB 변경(Alembic)이 들어오면 받기 전에 저장소 옆 backups 폴더(D:\prod\backups)에 덤프를 남긴다.
+          # 새 파일만 만들고 지우지 않는다. 실패하면(1KB 미만 포함) 아무것도 받지 않고 멈춘다.
+          PRE_PATHS_REGEX: '^backend/alembic/versions/'
+          PRE_CMD: >-
+            mkdir -p ../backups
+            && f="../backups/before-$(printf %.7s "$DEPLOY_NEW")-$(date +%Y%m%d-%H%M%S).dump"
+            && timeout 600 docker compose exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' > "$f"
+            && [ "$(stat -c %s "$f")" -ge 1024 ]
+            && echo "DB 덤프를 남겼어요: $f ($(stat -c %s "$f")바이트)"
+          NO_PRE: ${{ inputs.no_backup && '1' || '0' }}
+
+          # 앱 코드가 바뀌었을 때만 다시 빌드·실행(서버 .env의 COMPOSE_FILE이 server.yml을 합친다).
+          # 출력은 끝 40줄만. 빌드가 실패하면 실패로 끝난다.
+          SETUP_PATHS_REGEX: '^(backend/|frontend/|docker-compose[^/]*\.yml$|\.dockerignore$)'
+          SETUP_CMD: >-
+            log=$(mktemp);
+            timeout 1800 docker compose up -d --build > "$log" 2>&1; rc=$?;
+            tail -n 40 "$log"; rm -f "$log"; exit $rc
+
+          # 응답 확인. 백엔드는 시작하면서 DB 변경을 적용하므로 넉넉히 기다린다.
+          HEALTH_URLS: http://127.0.0.1:8000/health http://127.0.0.1:3000/
+          HEALTH_TIMEOUT_SEC: "120"
+          # Windows 쪽(연결기 8000, 터널·Tailscale 3000). 연결기가 실제로 쓰는 주소(.env TRIAL_AGENT_API_BASE)를
+          # 먼저 보고 그다음 127.0.0.1(둘 중 하나만 응답하면 OK). 컨테이너는 정상인데 Windows에서만 안 닿으면
+          # 그 서비스만 한 번 재시작(virtioproxy 포트 다시 잡기).
+          WIN_HEALTH_URLS: http://127.0.0.1:8000/health http://127.0.0.1:3000/
+          WIN_HEALTH_RESTART: backend frontend
+          WIN_HEALTH_HOST_ENV: TRIAL_AGENT_API_BASE
+
+          # 연결기 코드: scripts/ 바로 아래 .py·.ps1(scripts/server/는 아님)
+          AGENT_PATHS_REGEX: '^scripts/[^/]+\.(py|ps1)$'
+          AGENT_TASK: blog-auto 체험단 연결기
+          # 작업 끝내기 → 켜기(실행기 run_trial_agent.ps1까지 새로). 연결기가 시작할 때 적는 PID 파일로
+          # 남은 프로세스만 끄고 새 연결기가 떴는지 확인한다(PowerShell·wmic 없이, 다른 python은 안 건드림).
+          AGENT_RESTART: task
+          AGENT_PIDFILE: /mnt/c/ProgramData/infra-deploy/sseobom-agent.pid
+          AGENT_START_WAIT_SEC: "120"
+
+          FORCE: ${{ inputs.force && '1' || '0' }}
+          NO_WAIT: ${{ inputs.no_wait && '1' || '0' }}
+          DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
+        run: sh .infra/ci-cd/deploy.sh
