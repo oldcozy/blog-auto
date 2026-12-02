@@ -6,6 +6,8 @@
 - 다시 ok가 되면 '다시 로그인 확인됨'을 알린다(풀림을 알린 적이 있을 때만).
 - 기능은 `is_lost`로 그 서비스 작업을 멈출지 정한다. 화면은 GET /api/logins를 본다.
 - 메일은 요청을 붙잡지 않게 따로 보낸다(`dispatch`). 테스트는 dispatch를 바꿔 끼운다.
+- 상태 알림(풀림·다시 확인됨)은 부르는 쪽이 commit한 뒤에 나간다(2026-12-02). 그 전에는 commit 전에 보내서, 부르는 쪽이
+  뒤 처리에서 롤백하면 상태는 안 바뀌고 메일만 나가 다음 작업 때 같은 메일이 또 갔다.
 """
 
 import logging
@@ -13,7 +15,7 @@ import threading
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends
-from sqlalchemy import select
+from sqlalchemy import event, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -39,6 +41,7 @@ SERVICES = {
 }
 REMIND_AFTER = timedelta(hours=24)
 MAX_NOTIFY = 2  # 처음 한 번 + 하루 뒤 한 번
+_PENDING = "login_alerts"  # session.info 안의 '아직 안 보낸 상태 알림' 목록 이름
 
 
 def now() -> datetime:
@@ -176,7 +179,19 @@ def _alert(session: Session, row: models.ServiceLogin, *, reminder: bool, recove
         if row.detail:
             lines.append(f"확인한 내용: {row.detail[:300]}")
         text = "\n".join(lines) + _link(info["href"])
-    dispatch(text, subject=subject, to=recipient(session, row.owner_id))
+    # 바로 보내지 않고 모아 둔다. 이 세션이 commit되면 보내고(_send_pending), 롤백되면 버린다(_drop_pending)
+    session.info.setdefault(_PENDING, []).append((text, subject, recipient(session, row.owner_id)))
+
+
+@event.listens_for(Session, "after_commit")
+def _send_pending(session: Session) -> None:
+    for text, subject, to in session.info.pop(_PENDING, []):
+        dispatch(text, subject=subject, to=to)
+
+
+@event.listens_for(Session, "after_rollback")
+def _drop_pending(session: Session) -> None:
+    session.info.pop(_PENDING, None)
 
 
 def notify_user(session: Session, owner_id: int | None, subject: str, text: str, *, href: str = "") -> None:

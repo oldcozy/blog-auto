@@ -4,7 +4,8 @@ import sys
 from datetime import datetime, timezone
 
 # 로그 호출 시 extra={"job_id": ..., "stage": ...} 로 넘기면 JSON에 함께 기록된다.
-EXTRA_FIELDS = ("job_id", "stage", "reference_id")
+# service·state·previous·owner_id는 로그인 상태 로그(app.logins), error는 알림 실패 로그가 쓴다(2026-12-02: 빠져 있어 버려졌다)
+EXTRA_FIELDS = ("job_id", "stage", "reference_id", "service", "state", "previous", "owner_id", "error")
 
 
 class JsonFormatter(logging.Formatter):

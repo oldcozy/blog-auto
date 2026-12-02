@@ -46,6 +46,7 @@ def test_state_changes_alert_once_then_reminder_then_recovered(sent):
         assert "로그인 화면이 보임" in sent[0]["text"] and logins.is_lost(session, user.id, logins.MUSINSA)
         # 같은 상태를 또 보고해도 다시 알리지 않는다
         logins.report(session, user.id, logins.MUSINSA, False, at=T0 + timedelta(hours=1))
+        session.commit()
         assert len(sent) == 1
         # 하루 안에는 다시 알리지 않고, 하루 뒤 한 번만 더
         assert logins.send_reminders(session, at=T0 + timedelta(hours=23)) == 0
@@ -54,6 +55,8 @@ def test_state_changes_alert_once_then_reminder_then_recovered(sent):
         assert logins.send_reminders(session, at=T0 + timedelta(days=3)) == 0
         # 다시 로그인되면 한 번 알리고 멈춘 작업을 이어 간다고 말한다
         assert logins.report(session, user.id, logins.MUSINSA, True, at=T0 + timedelta(days=3)) == models.LOGIN_OK
+        assert len(sent) == 2  # 알림은 commit 뒤에 나간다
+        session.commit()
         assert len(sent) == 3 and "다시 확인됨" in sent[2]["subject"]
         assert not logins.is_lost(session, user.id, logins.MUSINSA)
 
@@ -73,6 +76,7 @@ def test_no_personal_address_uses_common(sent):
     with SessionLocal() as session:
         user = _user(session, "")
         logins.report(session, user.id, logins.COUPANG, False, at=T0)
+        session.commit()
         assert sent[0]["to"] is None
 
 
@@ -98,3 +102,20 @@ def test_api_lists_my_states_and_notify_email_field(sent):
         assert saved.status_code == 200 and saved.json()["notify_email"] == "seul@example.com"
         assert client.get("/api/session").json()["user"]["notify_email"] == "seul@example.com"
         assert client.patch("/api/me", json={"notify_email": ""}).json()["notify_email"] == ""
+
+
+def test_alert_waits_for_commit_and_is_dropped_on_rollback(sent):
+    """상태 알림은 commit 뒤에 나가고, 부르는 쪽이 롤백하면 나가지 않는다(리팩토링 점검 1절 12번)."""
+    with SessionLocal() as session:
+        user = _user(session, "me@x.com")
+        logins.report(session, user.id, logins.MUSINSA, True, at=T0)
+        session.commit()
+        logins.report(session, user.id, logins.MUSINSA, False, "로그인 화면", at=T0)
+        assert sent == []  # 아직 저장 전
+        session.rollback()  # 부르는 쪽의 뒤 처리가 실패한 경우
+        session.commit()
+        assert sent == [] and not logins.is_lost(session, user.id, logins.MUSINSA)
+        # 다음 작업에서 다시 보고되면 그때 한 번만 나간다
+        logins.report(session, user.id, logins.MUSINSA, False, "로그인 화면", at=T0)
+        session.commit()
+        assert len(sent) == 1
