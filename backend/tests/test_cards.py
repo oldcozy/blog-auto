@@ -59,6 +59,7 @@ def test_store_count_limits(photos, count):
         render_cards(_deck(photos, count) if count else _deck(photos, 1, stores=[]))
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("style", list(STYLES))
 def test_long_texts_and_no_outro(photos, style):
     long_name = "아주아주긴가게이름" * 10
@@ -80,6 +81,7 @@ def test_fit_keeps_words_and_ellipsis():
     assert len(lines) == 1 and lines[0].endswith("…") and used.getlength(lines[0]) <= 400
 
 
+@pytest.mark.slow
 def test_seed_reproduces_and_random_avoids_previous(photos):
     first = render_cards(_deck(photos), seed=42)
     again = render_cards(_deck(photos), seed=42)
@@ -102,7 +104,7 @@ def test_missing_photo_uses_color_block(photos, tmp_path):
 
 
 def test_fonts_fall_back_to_base(photos, monkeypatch):
-    monkeypatch.setattr(cards, "FONT_CANDIDATES", {role: ("/없는글꼴.ttf",) for role in cards.FONT_CANDIDATES})
+    monkeypatch.setattr(cards.common, "FONT_CANDIDATES", {role: ("/없는글꼴.ttf",) for role in cards.FONT_CANDIDATES})
     fonts = cards._fonts("")
     assert len(set(fonts.values())) == 1 and fonts["serif"] == cover.find_font()
     for style in STYLES:
@@ -124,7 +126,7 @@ def test_text_readable_on_white_photo(photos, monkeypatch):
         original(ctx, style)
         ctx.plan = ["bottom"] * len(ctx.plan)
 
-    monkeypatch.setattr(cards, "_pick_variants", bottom)
+    monkeypatch.setattr(cards.render, "_pick_variants", bottom)
     deck = _deck(photos, 1)
     deck.stores[0].photo = photos[1]  # 흰 사진
     images, _ = render_cards(deck, style="fullbleed", seed=1)

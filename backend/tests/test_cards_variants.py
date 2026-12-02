@@ -54,9 +54,10 @@ def _force(monkeypatch, layout=None, cover=None, outro=None):
         if outro:
             ctx.outro_kind = outro
 
-    monkeypatch.setattr(cards, "_pick_variants", fake)
+    monkeypatch.setattr(cards.render, "_pick_variants", fake)
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("style", STYLES)
 def test_layouts_vary_by_seed_but_same_within_deck(photos, style):
     """다시 만들기(seed)마다 배치가 바뀌지만, 한 묶음 안의 내용 장은 모두 같은 배치를 반복한다."""
@@ -77,6 +78,7 @@ def test_layouts_vary_by_seed_but_same_within_deck(photos, style):
     assert len(signatures) >= 12
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("style", STYLES)
 def test_seeds_give_different_layouts_and_images(photos, style):
     """seed가 다르면 배치 기록이 달라지고, 배치가 다르면 가게 카드 이미지도 다르다."""
@@ -102,6 +104,7 @@ def test_seed_reproduces(photos, style):
                                                                        again[2].variant)
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("style", STYLES)
 @pytest.mark.parametrize("count", [1, 8])
 def test_every_layout_cover_outro_renders(photos, monkeypatch, style, count):
