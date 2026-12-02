@@ -14,11 +14,12 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageOps, UnidentifiedImageError
 
 from app.cover import CoverError, DECOR_FONT_DIR, _font, _star, _wrap, contrast, find_font
+from app.schemas import MAX_COLLECTION_POSTS, MAX_MENU_PHOTOS
 
 logger = logging.getLogger("cards")
 
 W, H = 1080, 1350
-MAX_STORES = 8
+MAX_STORES = MAX_COLLECTION_POSTS  # 가게 수 한도(8곳). 값은 schemas 한 곳에만 적는다
 STYLES: dict[str, str] = {
     "editorial": "매거진 지면",
     "fullbleed": "사진 꽉 채움",
@@ -651,7 +652,7 @@ def _fade(size, points, vertical: bool = True, color=(0, 0, 0)) -> Image.Image:
 
 # ---------- 공용: 여러 스타일이 함께 쓰는 사진 도우미 ----------
 
-MAG_EXTRA_MAX = 3
+MAG_EXTRA_MAX = MAX_MENU_PHOTOS  # 가게당 메뉴 사진 수 한도(3장). 값은 schemas 한 곳에만 적는다
 
 
 def _mg_extras(photos: _Photos, store: CardStore) -> list:
