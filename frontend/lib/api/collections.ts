@@ -1,7 +1,7 @@
 // 인스타 카드뉴스 모음과 브랜드 설정(카드뉴스 담당).
-import { isNotFound, json, request } from "./core";
-import { scopeQuery } from "./posts";
-import type { Owner, Post, Scope } from "./posts";
+import { isNotFound, json, request, scopeQuery } from "./core";
+import type { Scope } from "./core";
+import type { Owner, Post } from "./posts";
 
 /* ───────── 인스타 카드뉴스 모음 ───────── */
 

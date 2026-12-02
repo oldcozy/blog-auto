@@ -168,3 +168,8 @@ export const json = (method: string, body?: unknown): RequestInit => ({
 
 
 export const isNotFound = (e: unknown) => e instanceof ApiError && e.status === 404;
+
+/** 목록 범위: 전체(다른 사람 것은 보기만) / 내 것. others(다른 사람 것만)는 서버가 아직 받지만 화면에서는 쓰지 않는다. */
+export type Scope = "all" | "mine" | "others";
+
+export const scopeQuery = (scope?: Scope) => (scope && scope !== "mine" ? `?scope=${scope}` : "");
