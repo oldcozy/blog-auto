@@ -2,10 +2,16 @@
 
 from dataclasses import dataclass, field
 
-REVIEW_TEXT_MAX = 2000  # 등록용 본문 최대 글자 수(쇼핑몰 입력 칸에 넉넉히 들어가는 길이)
-# 본문 길이(공백 포함, 무상 제공 문구 제외). 2026-11-17 사용자 요청: 성의 있게 700자 이상, 블로그 후기 말투
-REVIEW_TEXT_MIN = 700
-REVIEW_TEXT_TARGET_MAX = 1200
+# 쇼핑몰·후기 종류별 숫자·문구(글자 수, 한줄 요약, 무상 제공 문구, 만족도 기본 질문)는 app/reviews/rules.py의 표에 있다.
+# 아래 이름들은 예전부터 여기서 가져다 쓰던 것이라 그대로 다시 내보낸다
+from app.reviews.rules import (  # noqa: F401
+    DEFAULT_RULES, MUSINSA_SURVEY_DEFAULT, MUSINSA_TRIAL_NOTICE, NOTICES, PLATFORM_NAMES, FORM_MUSINSA_TRIAL,
+    RULES, SELLER_VALUES, TIP_MAX, TRIAL_NOTICE, ReviewRules, rules_for,
+)
+from app.reviews.rules import TITLE_MAX as REVIEW_TITLE_MAX
+
+REVIEW_TEXT_MIN = DEFAULT_RULES.text_min  # 길게 쓰는 후기의 최소 글자 수(예전 이름)
+MUSINSA_TRIAL_TEXT_MAX = RULES[("musinsa", "trial")].text_max  # 무신사 체험단 칸 최대 글자 수(예전 이름)
 # 말투·분량 샘플(2026-11-17 사용자 요청 '기존 리뷰 보면서 배워'): 이 상품의 다른 구매자 리뷰(peer_reviews, 본문 긴 것부터)
 # → 없으면 작업 주인의 블로그 문체 샘플 → 둘 다 없으면 기본 블로그 후기 말투. 편당 앞부분만
 STYLE_SAMPLE_COUNT = 5
@@ -28,25 +34,6 @@ PEER_TOPIC_WORDS = {
     "세탁": ("세탁", "빨래"),
 }
 PEER_TOPICS_MAX = 3
-# 쿠팡 '한줄 요약' 칸이 최대 30자(2026-11-17 확인). 무신사도 같은 길이로 맞춘다
-REVIEW_TITLE_MAX = 30
-TRIAL_NOTICE = "본 후기는 업체로부터 제품을 무상으로 제공받아 솔직하게 작성했습니다."
-
-# 무신사 체험단 후기(platform=musinsa, kind=trial, docs/tasks/musinsa-trial-review.md, 2026-11-27 실제 작성 화면 기준)
-# '어떤 점이 좋았나요?' 칸: 200자 이상 500자까지(무상 제공 문구 포함). 한줄 요약 칸은 없다
-MUSINSA_TRIAL_NOTICE = "체험단으로 제품을 제공받아 작성했어요."
-MUSINSA_TRIAL_TEXT_MIN = 200
-MUSINSA_TRIAL_TEXT_MAX = 500
-MUSINSA_TRIAL_TARGET = (300, 450)
-# 만족도 기본 질문(의류). step 1 = 왼쪽 끝 ~ 5 = 오른쪽 끝(무신사 동그라미 순서). 상품 종류마다 다를 수 있다
-MUSINSA_SURVEY_DEFAULT = (
-    {"key": "fit", "question": "착용감은 어땠나요?", "left": "매우 편함", "right": "매우 불편"},
-    {"key": "quality", "question": "상품의 품질이나 마감 상태는 어떤가요?", "left": "매우 좋음", "right": "매우 나쁨"},
-)
-TIP_MAX = 500
-
-PLATFORM_NAMES = {"coupang": "쿠팡", "musinsa": "무신사"}
-
 # answers(쇼핑몰 문항 답·빠른 체크)의 칸. 화면(/reviews/new)과 같은 이름을 쓴다.
 # seller(판매자 만족도 up/down)는 쇼핑몰 문항에만 쓰고 본문에는 넣지 않는다(쿠팡은 본문이 상품 품질 중심)
 ANSWER_LABELS = {
@@ -55,7 +42,6 @@ ANSWER_LABELS = {
     "size_fit": "사이즈 체감",
     "recommend_for": "추천 대상",
 }
-SELLER_VALUES = ("up", "down")
 
 
 @dataclass
@@ -189,15 +175,23 @@ MUSINSA_TRIAL_RETRY = """보강 요청
 >>>"""
 
 
-def is_musinsa_trial(platform: str, kind: str) -> bool:
-    return platform == "musinsa" and kind == "trial"
+# 쇼핑몰별 후기 형식 문단(길게 쓰는 기본 틀). 모르는 쇼핑몰은 쿠팡 형식
+FORMAT_RULES = {"coupang": COUPANG_RULES, "musinsa": MUSINSA_RULES}
+
+
+def _rules(request: "ReviewRequest | None") -> ReviewRules:
+    return rules_for(request.platform, request.kind) if request is not None else DEFAULT_RULES
 
 
 def notice_for(platform: str, kind: str) -> str:
     """끝에 붙이는 무상 제공 문구. 체험단이 아니면 빈 값."""
-    if kind != "trial":
-        return ""
-    return MUSINSA_TRIAL_NOTICE if platform == "musinsa" else TRIAL_NOTICE
+    return rules_for(platform, kind).notice
+
+
+def _without_notices(text: str) -> str:
+    for notice in NOTICES:
+        text = text.replace(notice, "")
+    return text
 
 
 def step_meaning(item: dict) -> str:
@@ -233,7 +227,7 @@ def style_sample_texts(samples: list[str]) -> list[str]:
     """샘플을 앞 STYLE_SAMPLE_CHARS자로(무상 제공 문구는 빼고, 문단은 살려서), 최대 STYLE_SAMPLE_COUNT편."""
     out = []
     for text in samples:
-        text = text.replace(TRIAL_NOTICE, "").replace(MUSINSA_TRIAL_NOTICE, "").strip()
+        text = _without_notices(text).strip()
         if text:
             out.append(text[:STYLE_SAMPLE_CHARS].strip())
     return out[:STYLE_SAMPLE_COUNT]
@@ -253,25 +247,21 @@ def peer_topics(texts: list[str], limit: int = PEER_TOPICS_MAX) -> list[str]:
 
 def body_length(text: str) -> int:
     """본문 길이(공백 포함, 무상 제공 문구 제외)."""
-    return len(text.replace(TRIAL_NOTICE, "").replace(MUSINSA_TRIAL_NOTICE, "").strip())
+    return len(_without_notices(text).strip())
 
 
-def musinsa_trial_length(text: str) -> int:
-    """무신사 체험단 칸에 들어가는 글자 수(공백·줄바꿈·무상 제공 문구 포함, 앞뒤 공백 제외)."""
+def box_length(text: str) -> int:
+    """쇼핑몰 칸에 들어가는 글자 수(공백·줄바꿈·무상 제공 문구 포함, 앞뒤 공백 제외)."""
     return len(text.strip())
 
 
 def is_short(text: str, request: "ReviewRequest | None" = None) -> bool:
-    if request is not None and is_musinsa_trial(request.platform, request.kind):
-        return musinsa_trial_length(text) < MUSINSA_TRIAL_TEXT_MIN
-    return body_length(text) < REVIEW_TEXT_MIN
+    return review_length(text, request) < _rules(request).text_min
 
 
-def review_length(text: str, request: "ReviewRequest") -> int:
-    """화면·워커가 비교하는 길이. 무신사 체험단은 칸에 들어가는 글자 수, 그 밖에는 문구를 뺀 본문 길이."""
-    if is_musinsa_trial(request.platform, request.kind):
-        return musinsa_trial_length(text)
-    return body_length(text)
+def review_length(text: str, request: "ReviewRequest | None") -> int:
+    """화면·워커가 비교하는 길이. 칸이 정해진 후기(무신사 체험단)는 칸에 들어가는 글자 수, 그 밖에는 문구를 뺀 본문 길이."""
+    return box_length(text) if _rules(request).fixed_box else body_length(text)
 
 
 def _style_block(request: ReviewRequest, peer_rules: str = "") -> str:
@@ -297,9 +287,9 @@ def _product_lines(request: ReviewRequest, platform: str) -> tuple[list[str], st
     return product, product_info
 
 
-def build_musinsa_trial_prompt(request: ReviewRequest) -> str:
-    """무신사 체험단 후기 첨삭 지시문(docs/tasks/musinsa-trial-review.md '후기 담당' 2)."""
-    product, product_info = _product_lines(request, "무신사")
+def build_musinsa_trial_prompt(request: ReviewRequest, rules: ReviewRules) -> str:
+    """무신사 체험단 후기 첨삭 지시문(docs/tasks/musinsa-trial-review.md '후기 담당' 2). 숫자·문구는 rules에서."""
+    product, product_info = _product_lines(request, rules.platform_name)
     product.append("- 무신사 체험단(무상 제공) 상품이다. 무상 제공 문구는 앱이 끝에 붙이므로 본문에 쓰지 않는다.")
     answers = request.answers or {}
     user = []
@@ -319,13 +309,13 @@ def build_musinsa_trial_prompt(request: ReviewRequest) -> str:
     style = _style_block(request, "- 무신사는 후기 도용을 제재한다. 아래 리뷰의 문장·표현은 한 구절도 옮기지 않는다.\n")
     retry = (
         "\n\n" + MUSINSA_TRIAL_RETRY.format(
-            length=musinsa_trial_length(request.short_result), min_chars=MUSINSA_TRIAL_TEXT_MIN,
-            target_min=MUSINSA_TRIAL_TARGET[0], previous=request.short_result.strip())
+            length=box_length(request.short_result), min_chars=rules.text_min,
+            target_min=rules.target_min, previous=request.short_result.strip())
         if request.short_result.strip() else ""
     )
-    rules = MUSINSA_TRIAL_RULES.format(
-        min_chars=MUSINSA_TRIAL_TEXT_MIN, max_chars=MUSINSA_TRIAL_TEXT_MAX, notice_len=len(MUSINSA_TRIAL_NOTICE),
-        target_min=MUSINSA_TRIAL_TARGET[0], target_max=MUSINSA_TRIAL_TARGET[1],
+    form = MUSINSA_TRIAL_RULES.format(
+        min_chars=rules.text_min, max_chars=rules.text_max, notice_len=len(rules.notice),
+        target_min=rules.target_min, target_max=rules.target_max,
         tip_line=("위 '나만의 팁'을 한 문단으로 풀어 쓴다(팁 내용을 바꾸거나 보태지 않는다)." if tip
                   else "사용자가 팁을 적지 않았으므로 팁 문단은 쓰지 않는다(팁을 지어내지 않는다)."),
     )
@@ -351,43 +341,29 @@ def build_musinsa_trial_prompt(request: ReviewRequest) -> str:
 - 1인칭 해요체(~했어요/~더라고요)로 담백하게. 맞춤법·띄어쓰기는 바로잡는다. 이모지·해시태그·특수 기호 장식은 쓰지 않는다.
 - 문단 사이에는 빈 줄 하나.{body_rule}{info_rules}
 
-{rules}{retry}
+{form}{retry}
 
-출력: text(후기 본문, 문단 사이 빈 줄 하나, 무상 제공 문구 없이 {MUSINSA_TRIAL_TARGET[0]}~{MUSINSA_TRIAL_TARGET[1]}자), title(빈 값)."""
+출력: text(후기 본문, 문단 사이 빈 줄 하나, 무상 제공 문구 없이 {rules.target_min}~{rules.target_max}자), title(빈 값)."""
 
 
 def build_review_prompt(request: ReviewRequest) -> str:
-    if is_musinsa_trial(request.platform, request.kind):
-        return build_musinsa_trial_prompt(request)
-    platform = PLATFORM_NAMES.get(request.platform, request.platform)
-    rules = (MUSINSA_RULES if request.platform == "musinsa" else COUPANG_RULES).format(
+    rules = rules_for(request.platform, request.kind)
+    if rules.form == FORM_MUSINSA_TRIAL:
+        return build_musinsa_trial_prompt(request, rules)
+    platform = rules.platform_name
+    form = FORMAT_RULES.get(request.platform, COUPANG_RULES).format(
         photo_line=f"- 사진이 {request.photo_count}장 붙는다. 사진을 묘사하지 않는다.\n" if request.photo_count else "",
-        title_max=REVIEW_TITLE_MAX,
+        title_max=rules.title_max,
     )
-    length = LENGTH_RULES.format(min_chars=REVIEW_TEXT_MIN, target_max=REVIEW_TEXT_TARGET_MAX, max_chars=REVIEW_TEXT_MAX)
-    samples = style_sample_texts(request.style_samples)
-    joined = "\n".join(f"[샘플 {i}]\n{s}" for i, s in enumerate(samples, 1))
-    if not samples:
-        style = ""
-    elif request.style_source == STYLE_SOURCE_PEERS:
-        topics = (f"자주 나오는 항목: {', '.join(request.peer_topics)}\n" if request.peer_topics else "")
-        style = "\n\n" + PEER_SAMPLE_RULES.format(topics=topics, samples=joined)
-    else:
-        style = "\n\n" + BLOG_SAMPLE_RULES.format(samples=joined)
+    length = LENGTH_RULES.format(min_chars=rules.text_min, target_max=rules.target_max, max_chars=rules.text_max)
+    style = _style_block(request)
     retry = (
-        "\n\n" + RETRY_RULES.format(length=body_length(request.short_result), min_chars=REVIEW_TEXT_MIN,
+        "\n\n" + RETRY_RULES.format(length=body_length(request.short_result), min_chars=rules.text_min,
                                      previous=request.short_result.strip())
         if request.short_result.strip() else ""
     )
     # 읽는 순서(2026-11-17 사용자 결정): 1. 상품 정보 → 2. 사용자 입력 → 3. 다른 구매자 리뷰(말투 참고)
-    product = [f"- 쇼핑몰: {platform}"]
-    if request.product_name.strip():
-        product.append(f"- 상품: {request.product_name.strip()}")
-    if request.option_text.strip():
-        product.append(f"- 옵션: {request.option_text.strip()}")
-    product_info = _clip(request.product_info, PRODUCT_INFO_MAX) if request.product_info.strip() else ""
-    if product_info:
-        product.append(f"- 상품 페이지의 판매자 설명(요약, 참고만):\n<<<\n{product_info}\n>>>")
+    product, product_info = _product_lines(request, platform)
     user = []
     if request.rating:
         user.append(f"- 별점: {request.rating}/5")
@@ -399,7 +375,7 @@ def build_review_prompt(request: ReviewRequest) -> str:
     user_lines = "".join(line + "\n" for line in user)
     trial = (
         "\n- 체험단(무상 제공) 상품이다. 무상 제공 문구는 앱이 끝에 붙이므로 본문에 쓰지 않는다."
-        if request.kind == "trial" else ""
+        if rules.notice else ""
     )
     info_rules = f"\n\n{PRODUCT_INFO_RULES}" if product_info else ""
     return f"""너는 쇼핑몰 상품 후기를 블로그 후기처럼 정성껏 다시 써 주는 첨삭자다. 아래 사용자의 초안을 {platform} 후기 칸에 그대로 붙여 넣을 수 있는 글로 만들어라.
@@ -418,9 +394,9 @@ def build_review_prompt(request: ReviewRequest) -> str:
 
 {length}
 
-{rules}{retry}
+{form}{retry}
 
-출력: text(후기 본문, 문단 사이 빈 줄 하나, {REVIEW_TEXT_MIN}자 이상), title(한줄 요약, {REVIEW_TITLE_MAX}자 이하)."""
+출력: text(후기 본문, 문단 사이 빈 줄 하나, {rules.text_min}자 이상), title(한줄 요약, {rules.title_max}자 이하)."""
 
 
 def _clip(text: str, limit: int) -> str:
@@ -466,21 +442,22 @@ def clip_title(title: str, limit: int = REVIEW_TITLE_MAX) -> str:
 
 
 def finish_review(raw: ReviewDraft, request: ReviewRequest) -> ReviewDraft:
-    """AI 결과를 정리한다: 빈 줄 정리, 길이 제한, 한줄 요약 30자, 체험단이면 무상 제공 문구를 끝에 한 번만 붙인다."""
+    """AI 결과를 정리한다: 빈 줄 정리, 길이 제한, 한줄 요약 길이, 체험단이면 무상 제공 문구를 끝에 한 번만 붙인다."""
+    rules = rules_for(request.platform, request.kind)
     paragraphs = [" ".join(part.split()) for part in raw.text.replace("\r\n", "\n").split("\n\n")]
     text = "\n\n".join(part for part in paragraphs if part)
     if not text:
         text = request.draft.strip()
-    if is_musinsa_trial(request.platform, request.kind):
-        # 무신사 체험단: 500자 칸(문구 포함), 한줄 요약 없음, 짧은 문구. 예전 긴 문구가 섞여 있으면 바꿔 끼운다
-        text = text.replace(TRIAL_NOTICE, "").replace(MUSINSA_TRIAL_NOTICE, "").strip()
-        text = clip_sentences(text, MUSINSA_TRIAL_TEXT_MAX - len(MUSINSA_TRIAL_NOTICE) - 2)
-        return ReviewDraft(text=f"{text}\n\n{MUSINSA_TRIAL_NOTICE}" if text else MUSINSA_TRIAL_NOTICE, title="")
-    limit = REVIEW_TEXT_MAX
-    if request.kind == "trial":
-        limit -= len(TRIAL_NOTICE) + 2
-        text = text.replace(TRIAL_NOTICE, "").strip()
+    title = clip_title(raw.title, rules.title_max) if rules.title_max else ""
+    if rules.fixed_box:
+        # 칸이 정해진 후기(무신사 체험단 500자, 문구 포함): 예전 긴 문구가 섞여 있으면 바꿔 끼우고 문장 끝에서 자른다
+        text = clip_sentences(_without_notices(text).strip(), rules.text_max - len(rules.notice) - 2)
+        return ReviewDraft(text=f"{text}\n\n{rules.notice}" if text else rules.notice, title=title)
+    limit = rules.text_max
+    if rules.notice:
+        limit -= len(rules.notice) + 2
+        text = text.replace(rules.notice, "").strip()
     text = _clip(text, limit)
-    if request.kind == "trial":
-        text = f"{text}\n\n{TRIAL_NOTICE}"
-    return ReviewDraft(text=text, title=clip_title(raw.title))
+    if rules.notice:
+        text = f"{text}\n\n{rules.notice}"
+    return ReviewDraft(text=text, title=title)

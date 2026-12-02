@@ -21,14 +21,14 @@ from app.db import get_session
 from app.reviews.clock import now
 from app.reviews.daily import DAILY_SYNC_HOUR, auto_sync_on, next_daily_sync_at
 from app.reviews.syncs import (
-    FINAL_SYNC, LOGIN_CHECK, LOGIN_CHECK_MESSAGE, _finish_sync, expire_stale_syncs, sync_output,
+    FINAL_SYNC, LOGIN_CHECK, LOGIN_CHECK_MESSAGE, SYNC_PLATFORMS, _finish_sync, expire_stale_syncs, sync_output,
 )
 
 sync_router = APIRouter(prefix="/api/reviews/syncs", tags=["review-syncs"])
 
 
 class SyncStartInput(BaseModel):
-    platform: Literal["coupang"] = "coupang"
+    platform: Literal[SYNC_PLATFORMS] = SYNC_PLATFORMS[0]  # 가져오기를 할 줄 아는 쇼핑몰(rules.py의 sync)
 
 
 @sync_router.post("", status_code=201)

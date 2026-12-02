@@ -12,9 +12,9 @@ from sqlalchemy.orm import Session
 from app import logins, models
 from app.reviews.clock import now
 from app.reviews.coupang import product_id
+from app.reviews.rules import PEER_PLATFORMS, SYNC_PLATFORMS  # noqa: F401  (가져오기·다른 구매자 리뷰를 할 줄 아는 쇼핑몰)
 from app.timeutil import as_utc as _utc
 
-SYNC_PLATFORMS = ("coupang",)
 SYNC_STALE_SECONDS = 15 * 60  # 연결기 시간 제한 10분(+30초)보다 넉넉히
 FINAL_SYNC = ("done", "failed", "cancelled")
 # 다른 구매자 리뷰 읽기(첨삭 말투 참고용, 2026-11-17)
@@ -55,7 +55,7 @@ def _finish_peer_stage(sync: models.ReviewSync, tail: str) -> None:
 def peer_targets(session: Session, owner_id: int | None, platform: str) -> list[dict]:
     """다른 구매자 리뷰를 아직 안 읽은 후기(최근에 바뀐 것부터, 상품 번호를 아는 것만) 최대 PEER_TARGETS_MAX개.
     후기 화면의 [다른 구매자 리뷰 다시 읽기]는 peer_reviews_at을 비우고 updated_at을 바꿔 맨 앞에 온다."""
-    if platform != "coupang":
+    if platform not in PEER_PLATFORMS:
         return []
     rows = session.scalars(select(models.ProductReview).where(
         models.ProductReview.owner_id == owner_id, models.ProductReview.platform == platform,

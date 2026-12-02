@@ -55,12 +55,13 @@ def style_samples(session: Session, review: models.ProductReview) -> tuple[str, 
 
 
 def polish_request(session: Session, review: models.ProductReview):
-    """첨삭 요청 내용. 상품 정보(판매자 설명 요약), 무신사면 체형 정보, 말투 샘플(다른 구매자 리뷰 → 블로그 문체 샘플)을 넣는다."""
+    """첨삭 요청 내용. 상품 정보(판매자 설명 요약), 체형 정보를 쓰는 쇼핑몰(무신사)이면 체형 정보, 말투 샘플(다른 구매자 리뷰 → 블로그 문체 샘플)을 넣는다."""
     from app.ai.reviews import BodyInfo, ReviewRequest, peer_topics
+    from app.reviews.rules import rules_for
 
     source, samples = style_samples(session, review)
     body = None
-    if review.platform == "musinsa" and review.owner_id is not None:
+    if rules_for(review.platform, review.kind).body_info and review.owner_id is not None:
         row = get_settings_row(session, review.owner_id)
         if row is not None:
             body = BodyInfo(height_cm=row.height_cm, weight_kg=row.weight_kg, usual_size=row.usual_size)

@@ -41,6 +41,7 @@ from app.db import get_session
 from app.reviews.clock import now
 from app.reviews.coupang import COUPANG_REVIEW_URL, SYNC_KEY, SyncItem, coupang_urls
 from app.reviews.daily import _resume_today, ensure_daily_sync
+from app.reviews.rules import AGENT_PLATFORMS
 from app.reviews.syncs import (
     LOGIN_CHECK, PEER_READING, PEER_REVIEWS_MAX, PEER_TARGETS_MAX, PEER_TEXT_MAX, SYNC_PLATFORMS,
     _finish_peer_stage, _finish_sync, _notify_daily_failure, expire_stale_syncs, in_peer_stage, peer_targets,
@@ -50,7 +51,7 @@ from app.timeutil import KST, as_utc as _utc
 logger = logging.getLogger("app")
 router = APIRouter(prefix="/api/reviews/agent", tags=["review-agent"], dependencies=[Depends(authenticate_agent)])
 
-PLATFORMS = ("coupang",)  # 연결기가 등록할 줄 아는 쇼핑몰. 무신사는 2단계(그때까지 approved로 기다림)
+PLATFORMS = AGENT_PLATFORMS  # 연결기가 등록할 줄 아는 쇼핑몰(rules.py의 agent_post). 무신사는 2단계
 # 연결기의 aside 시간 제한은 10분(+30초). 그보다 넉넉히 지나도 결과가 없으면 등록 여부를 모르는 것으로 둔다
 STALE_SECONDS = 20 * 60
 STALE_MESSAGE = "등록됐는지 확인하지 못했어요(PC 실행기 응답 없음). 쇼핑몰에서 직접 확인해 주세요. 앱이 다시 등록하지 않아요"
