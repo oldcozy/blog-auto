@@ -981,3 +981,13 @@ admin 무신사 체험단 1건 당첨('[액티브히트] 남성 기모 발열 �
   - 9번: 문서 구조(`docs/STATUS.md` 한 쪽, 옛 인계 기록 보관). **사용자가 정할 일이라 손대지 않았다.**
   - 1절 8번: 버전 고정(10절 '서버 노트북이 할 일' 5번을 받은 뒤).
   - 워커가 옮기다 본 작은 것: `routes_common._as_utc`와 `timeutil.as_utc` 겹침, `_render_cover` 안의 원자적 쓰기 한 벌 더, `_photo_file`과 `_card_photo`가 거의 같음, 코드 주석의 옛 파일 이름(`routes.xxx`), `cards/common.py`로 간 `_mg_` 이름들.
+
+## 12. 12-02 오후: CI/CD 구성 중(infra 세션), 감시는 infra로 옮겨짐, push는 기다림
+- 사용자: "지금 써봄 cicd 구성 중이야. 구성 다 되고 알려 줄게." → **10·11절의 로컬 커밋(origin보다 29개 앞섬)은 push하지 않고 기다린다.** 알려 주면 origin을 먼저 받아 합친 뒤 올린다. CD가 main push에 배포를 걸면 한 번에 반영되므로 순서는 사용자·infra 세션과 정한다.
+- 회사 PC의 다른 Claude 세션 '인프라 서버(회사)'(infra 저장소)가 써봄 자동 배포 틀(`ci-cd/templates/blog-auto/`의 ci.yml·deploy.yml·README)을 만들고 있다. 써봄 저장소는 그쪽에서 고치지 않고, 끝나면 넣을 파일과 써봄 쪽에 필요한 수정을 이 세션으로 알려 주기로 했다.
+- 이 세션이 infra 세션에 알려 준 것: 테스트 명령(전체 약 11분, `-m "not slow"`), 바뀐 파일 위치, 새 `deploy.ps1` 동작, `python -m app.ops busy`의 출력 형식(숫자 한 줄)과 컨테이너가 꺼져 있을 때 동작, 연결기 재시작은 작업을 멈추면 Job Object로 python도 같이 꺼지므로 프로세스 목록이 필요 없다는 것.
+- **감시가 infra로 옮겨졌다**(infra 세션이 알려 줌, 이 세션은 노트북을 직접 보지 못함): 12-02 오후 사용자가 노트북에서 실행. "WSL 시작" 작업(써봄 `watchdog.ps1`)은 꺼 두었고 infra `laptop/watchdog`의 작업 두 개가 돈다(`docs/SERVER_SETUP.md` 10절). 그래서
+  - 10절 '서버 노트북이 할 일' 1번(감시가 살아 있는지), 3번(실행 시간 제한 5분), 4번(memory.log 확인)은 **써봄 작업 기준으로는 필요 없어졌다**. 감시 기록은 `%LOCALAPPDATA%\infra-watchdog\`에서 본다.
+  - 10절에서 고친 써봄 `watchdog.ps1`은 지금 노트북에서 돌지 않는다. 되돌릴 때 쓰려고 남겨 둔다.
+- **infra 세션에 알린 위험**: infra watchdog이 써봄 8000을 127.0.0.1로 확인한다고 한다. 이 노트북은 Aside가 일하는 동안 루프백이 거부·끊긴 기록이 있다(인계 기록 15의 4절: 루프백 0/25, Tailscale 25/25). 루프백 실패만 보고 컨테이너나 WSL을 다시 켜면 멀쩡한 앱을 끊을 수 있어, Tailscale 주소(`.env`의 `TRIAL_AGENT_API_BASE`)를 먼저 보고 컨테이너 healthcheck도 같이 보라고 권했다. 반영됐는지는 infra 세션의 답을 받아 적는다.
+- 운영 상태 확인(12-02 15시경, 운영 앱의 상태 API를 읽기만 함): 백엔드·DB 정상, 워커 대기 중, Codex 로그인 정상(마지막 성공 11-29 21:54), 무신사 정상, 쿠팡은 확인한 적 없음. 풀린 서비스 없음.
