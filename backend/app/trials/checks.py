@@ -51,7 +51,9 @@ from app import logins, models
 from app.auth import current_user
 from app.db import get_session
 from app.trials import blocked, dedupe
-from app.trials.executions import IN_AGENT, NO_PROFILE, authenticate_agent, enabled, now, online, owner_profile
+from app.agent_common import NO_PROFILE, authenticate_agent, enabled, now, online, owner_profile
+from app.timeutil import kst_date as _kst_day
+from app.trials.executions import IN_AGENT
 from app.trials.picks import _event_id, _one_line
 from app.trials.schemas import (
     KST, MAX_OPTIONS_CHARS, _utc, loose_title, musinsa_product_url, parse_announce, parse_review_due,
@@ -59,7 +61,7 @@ from app.trials.schemas import (
 
 logger = logging.getLogger("app")
 router = APIRouter(prefix="/api/trials/checks", tags=["trial-checks"])
-agent_router = APIRouter(prefix="/api/trials/agent/checks", tags=["trial-agent"])
+agent_router = APIRouter(prefix="/api/trials/agent/checks", tags=["trial-agent"], dependencies=[Depends(authenticate_agent)])
 
 ACTIVE = ("queued", "running")
 RESULTS = ("selected", "not_selected", "pending", "unknown")
@@ -130,10 +132,6 @@ def applied_trials(session: Session, owner_id: int | None, *where) -> list[model
         models.Trial.owner_id == owner_id, models.Trial.status == models.TRIAL_APPLIED, *where,
     ).order_by(models.Trial.history_id != "", models.Trial.applied_at.is_(None), models.Trial.applied_at.desc(), models.Trial.id.desc())
         .limit(MAX_TRIALS)))
-
-
-def _kst_day(value: datetime):
-    return _utc(value).astimezone(KST).date()
 
 
 def due_trials(session: Session, owner_id: int | None, at: datetime | None = None) -> list[models.Trial]:

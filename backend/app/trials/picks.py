@@ -33,12 +33,13 @@ from app.auth import current_user
 from app.db import get_session
 from app.trials import blocked, daily
 from app.trials import settings as trial_settings
-from app.trials.executions import NO_PROFILE, authenticate_agent, enabled, now, online, owner_profile, web_apply
+from app.agent_common import NO_PROFILE, authenticate_agent, enabled, now, online, owner_profile
+from app.trials.executions import web_apply
 from app.trials.schemas import KST, _utc, loose_title, parse_announce
 
 logger = logging.getLogger("app")
 router = APIRouter(prefix="/api/trials/picks", tags=["trial-picks"])
-agent_router = APIRouter(prefix="/api/trials/agent/picks", tags=["trial-agent"])
+agent_router = APIRouter(prefix="/api/trials/agent/picks", tags=["trial-agent"], dependencies=[Depends(authenticate_agent)])
 
 LIST_URL = "https://www.musinsa.com/preuser/main"
 MUSINSA_EVENT_URL = "https://www.musinsa.com/preuser/events/{}"

@@ -364,9 +364,7 @@ def _home_post_name(post: models.Post) -> str:
     return (post.store_name or post.place or post.title or "제목 없는 글").strip()
 
 
-def _aware(value: datetime) -> datetime:
-    # SQLite는 시간대 없는 값으로 돌려준다(저장은 UTC)
-    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+from app.timeutil import as_utc as _aware  # noqa: E402  (SQLite는 시간대 없는 값으로 돌려준다, 저장은 UTC)
 
 
 @router.get("/home/blog", response_model=HomeSummary)

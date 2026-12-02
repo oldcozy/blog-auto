@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 
 from app import logins, models
 from app.trials import blocked, settings as trial_settings
-from app.trials.schemas import KST, _utc
+from app.timeutil import KST, as_utc as _utc, kst_date as kst_day, now  # noqa: F401  (테스트가 daily.now를 바꿔 끼운다)
 
 logger = logging.getLogger("app")
 
@@ -34,14 +34,6 @@ ACTIVE = ("queued", "running")
 DAILY_RETRY_AFTER = timedelta(hours=1)
 # 다시 하지 않는 실패: 로그인 풀림(로그인·본인 인증)과 프로필 없음
 NO_RETRY_RE = re.compile(r"로그인|본인\s*인증|Aside 프로필")
-
-
-def now() -> datetime:
-    return datetime.now(timezone.utc)
-
-
-def kst_day(at: datetime) -> date:
-    return _utc(at).astimezone(KST).date()
 
 
 def day_start(day: date) -> datetime:

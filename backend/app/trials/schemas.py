@@ -10,17 +10,10 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, object_session
 
 from app import models
-
-# 마감 D-day는 한국 날짜로 센다(한국은 일광 절약 시간이 없어 +9 고정)
-KST = timezone(timedelta(hours=9))
+from app.timeutil import KST, as_utc as _utc, kst_date  # noqa: F401  (예전 이름 그대로 다른 모듈이 가져다 쓴다)
 
 MAX_OPTIONS_CHARS = 500
 MAX_NOTE_CHARS = 2000
-
-
-def _utc(value: datetime) -> datetime:
-    # SQLite는 시간대 정보를 버리므로 UTC로 간주한다
-    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
 
 
 def days_left(apply_end: datetime | None, now: datetime | None = None) -> int | None:
@@ -42,10 +35,6 @@ def musinsa_product_url(image_url: str | None) -> str:
 
 
 REVIEW_DAYS = 10  # 무신사 규칙: 받은 날부터 10일 안에 후기(docs/tasks/trials-after.md)
-
-
-def kst_date(value: datetime) -> date:
-    return _utc(value).astimezone(KST).date()
 
 
 def kst_noon(day: date) -> datetime:

@@ -38,12 +38,11 @@ from sqlalchemy.orm import Session
 from app import images, logins, models
 from app.auth import current_user
 from app.db import get_session
-from app.trials.executions import NO_PROFILE, authenticate_agent, online, owner_profile
-from app.trials.executions import now
-from app.trials.schemas import KST, _utc
+from app.agent_common import NO_PROFILE, authenticate_agent, now, online, owner_profile
+from app.timeutil import KST, as_utc as _utc, kst_date as kst_day
 
 logger = logging.getLogger("app")
-router = APIRouter(prefix="/api/reviews/agent", tags=["review-agent"])
+router = APIRouter(prefix="/api/reviews/agent", tags=["review-agent"], dependencies=[Depends(authenticate_agent)])
 sync_router = APIRouter(prefix="/api/reviews/syncs", tags=["review-syncs"])
 
 PLATFORMS = ("coupang",)  # 연결기가 등록할 줄 아는 쇼핑몰. 무신사는 2단계(그때까지 approved로 기다림)
@@ -363,10 +362,6 @@ DAILY_SYNC_MESSAGE = "하루 한 번 자동 가져오기를 기다리는 중이�
 # [다시 로그인했어요]가 만드는 가벼운 확인 작업(리뷰관리 화면이 로그인 상태로 열리는지 읽기만)
 LOGIN_CHECK = "login_check"
 LOGIN_CHECK_MESSAGE = "쿠팡 로그인을 확인하는 중이에요(리뷰관리 화면을 읽기만 해요)"
-
-
-def kst_day(at: datetime) -> date:
-    return _utc(at).astimezone(KST).date()
 
 
 def _kst_at(day: date, hour: int) -> datetime:

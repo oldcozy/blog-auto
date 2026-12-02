@@ -20,6 +20,8 @@ from sqlalchemy.orm import Session, aliased
 from sqlalchemy.orm.exc import StaleDataError
 
 from app import logins, models
+# 연결기 공통(인증·연결 상태·주인 프로필)은 agent_common으로 옮겼다(2026-12-02). 이름은 여기서도 그대로 쓴다
+from app.agent_common import NO_PROFILE, ONLINE_SECONDS, authenticate_agent, enabled, now, online, owner_profile  # noqa: F401
 from app.auth import current_user
 from app.config import get_settings
 from app.db import get_session
@@ -28,12 +30,11 @@ from app.trials.schemas import _utc, parse_announce
 
 logger = logging.getLogger("app")
 router = APIRouter(prefix="/api/trials/executions", tags=["trial-executions"])
-agent_router = APIRouter(prefix="/api/trials/agent", tags=["trial-agent"])
+agent_router = APIRouter(prefix="/api/trials/agent", tags=["trial-agent"], dependencies=[Depends(authenticate_agent)])
 FINAL = {"completed", "cancelled", "preflight_failed"}
 MAX_EXECUTION_ITEMS = 100
 SUPPORTED_URL = re.compile(r"https://www\.musinsa\.com/preuser/events/[0-9]{1,18}$")
 IN_AGENT = ("starting", "running")  # 연결기가 맡아 실행 중인 상태(동시에 하나만)
-NO_PROFILE = "Aside 프로필이 연결되지 않았어요. 관리자에게 요청하세요"
 # 무신사 체험단 신청이 앱 전용이 돼(2026-11-25, 인계 기록 17-6) 웹 실제 신청은 설정 TRIAL_WEB_APPLY로 꺼 둔다
 APP_ONLY_MESSAGE = ("무신사 체험단 신청은 무신사 앱에서만 돼요. 후보의 [무신사에서 열기]로 신청하고 "
                     "[앱에서 신청함]을 눌러 주세요")
@@ -47,10 +48,6 @@ PREFLIGHT_LOGIN_LOST = "무신사 로그인 풀림"
 _SESSION_TAIL = re.compile(r"\s*·\s*Aside 세션 ([A-Za-z0-9_.:-]{1,80})\s*$")
 
 
-def now():
-    return datetime.now(timezone.utc)
-
-
 def commit(session):
     try:
         session.commit()
@@ -59,29 +56,8 @@ def commit(session):
         raise HTTPException(409, "진행 상태가 바뀌었어요. 다시 누르지 말고 상태를 확인해 주세요") from None
 
 
-def enabled():
-    return len(get_settings().trial_agent_token.encode()) >= 32
-
-
 def web_apply():
     return get_settings().trial_web_apply
-
-
-def authenticate_agent(authorization: str = Header(default="")):
-    token = get_settings().trial_agent_token
-    if not enabled() or not hmac.compare_digest(authorization.encode(), f"Bearer {token}".encode()):
-        raise HTTPException(401, "PC 실행기 인증이 필요해요")
-
-
-# 연결기 heartbeat가 이 시간 안에 왔으면 '연결됨'. 연결기는 쉴 때 6초마다(작업 중 10초마다) 보내고 일시 오류면 최대 10초 뒤 다시 보낸다.
-# 예전 30초는 요청 1~2번 실패(시간 초과 15초 포함)로도 '연결 안 됨'이 깜박였다(2026-11-19 서버)
-ONLINE_SECONDS = 45
-
-
-def online(session: Session):
-    row = session.get(models.TrialAgentConnection, 1)
-    return bool(enabled() and row and row.protocol_version == 2
-                and (now() - _utc(row.last_seen_at)).total_seconds() < ONLINE_SECONDS)
 
 
 def expire_unstarted(session):
@@ -144,14 +120,6 @@ def user_job(session, job_id, user, lock=False):
     if job is None or job.owner_id != user.id:
         raise HTTPException(404, "신청 작업을 찾지 못했어요")
     return job
-
-
-def owner_profile(session, owner_id):
-    """작업 주인의 Aside 프로필. 주인이 없거나 사용 중지거나 프로필이 없으면 ""."""
-    owner = session.get(models.User, owner_id) if owner_id is not None else None
-    if owner is None or owner.disabled or not owner.aside_profile:
-        return ""
-    return owner.aside_profile
 
 
 def owned_job(session, job_id, claim_token):

@@ -58,8 +58,8 @@ app.include_router(review_sync_router)
 app.include_router(reviews_router)
 
 
-# 로그인 잠금을 거치지 않는 PC 실행기 경로. 새 연결기 경로를 만들면 여기에도 더하고, 그 경로마다 authenticate_agent를 건다
-AGENT_PATHS = ("/api/trials/agent/", "/api/reviews/agent/")
+# 로그인 잠금을 거치지 않는 PC 실행기 경로(목록과 인증은 app/agent_common.py)
+from app.agent_common import AGENT_PATHS  # noqa: E402
 
 
 def _same_origin(origin: str) -> bool:

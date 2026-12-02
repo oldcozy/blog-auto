@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session, selectinload
 from app import models
 from app.auth import current_user
 from app.db import get_session
+from app.timeutil import now as _now
 from app.trials import blocked, daily
 from app.trials import settings as trial_settings
 from app.schemas import HomeStat, HomeSummary, HomeTodo
@@ -25,10 +26,6 @@ from app.trials.schemas import (
 
 logger = logging.getLogger("app")
 router = APIRouter(prefix="/api/trials", tags=["trials"])
-
-
-def _now() -> datetime:
-    return datetime.now(timezone.utc)
 
 
 def _get(session: Session, trial_id: int, user: models.User, lock: bool = False) -> models.Trial:

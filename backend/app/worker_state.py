@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from app import models
 from app.db import SessionLocal
+from app.timeutil import as_utc as _as_utc, now as _now
 
 logger = logging.getLogger("worker")
 
@@ -17,15 +18,6 @@ ROW_ID = 1
 # 마지막 기록이 이 시간(초) 안이면 워커가 살아 있다고 본다. 워커는 이보다 자주 beat()를 불러야 한다
 ALIVE_SECONDS = 30
 STATES = (models.WORKER_IDLE, models.WORKER_WORKING, models.WORKER_PAUSED)
-
-
-def _now() -> datetime:
-    return datetime.now(timezone.utc)
-
-
-def _as_utc(value: datetime) -> datetime:
-    # SQLite는 시간대 정보를 버리므로 UTC로 간주한다
-    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
 
 
 def beat(state: str, message: str = "", post_id: int | None = None) -> None:

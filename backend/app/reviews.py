@@ -62,8 +62,7 @@ def _upload_root() -> Path:
     return Path(get_settings().upload_dir)
 
 
-def _now() -> datetime:
-    return datetime.now(timezone.utc)
+from app.timeutil import now as _now  # noqa: E402
 
 
 # ---------------------------------------------------------------- 응답 모양

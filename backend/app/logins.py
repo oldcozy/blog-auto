@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 from app import models, notify
 from app.config import get_settings
 from app.db import get_session
+from app.timeutil import as_utc as _utc, now
 
 logger = logging.getLogger("app.logins")
 
@@ -42,16 +43,6 @@ SERVICES = {
 REMIND_AFTER = timedelta(hours=24)
 MAX_NOTIFY = 2  # 처음 한 번 + 하루 뒤 한 번
 _PENDING = "login_alerts"  # session.info 안의 '아직 안 보낸 상태 알림' 목록 이름
-
-
-def now() -> datetime:
-    return datetime.now(timezone.utc)
-
-
-def _utc(value: datetime | None) -> datetime | None:
-    if value is None:
-        return None
-    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
 
 
 def _owner_key(service: str, owner_id: int | None) -> int | None:
