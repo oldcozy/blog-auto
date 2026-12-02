@@ -13,6 +13,14 @@ New-Item -ItemType Directory -Force -Path $logDir | Out-Null
 $log = Join-Path $logDir "connector.log"
 $errLog = Join-Path $logDir "connector.err.log"
 
+function Write-RunnerLog([string]$Message) {
+    # 기록을 못 써도(디스크 가득 등) 실행기는 계속 돈다. $ErrorActionPreference가 Stop이라 그냥 두면 여기서 실행기가 끝나
+    # 연결기를 다시 켜 줄 것이 없어진다(2026-12-02 서버: C 드라이브 0바이트).
+    try {
+        Add-Content -Path $log -Encoding UTF8 -ErrorAction Stop -Value ("{0} 실행기: {1}" -f (Get-Date).ToString("s"), $Message)
+    } catch { }
+}
+
 if (-not $Python) {
     $venv = Join-Path $repo "backend\.venv\Scripts\python.exe"
     if (Test-Path $venv) { $Python = $venv }
@@ -65,7 +73,7 @@ public static class BlogAutoAgentJob {
 $canBind = $true
 try { Add-Type -TypeDefinition $jobSource -ErrorAction Stop } catch {
     $canBind = $false
-    Add-Content -Path $log -Encoding UTF8 -Value ("{0} 실행기: 연결기 묶기 준비 실패(멈출 때 python이 남을 수 있음): {1}" -f (Get-Date).ToString("s"), $_)
+    Write-RunnerLog ("연결기 묶기 준비 실패(멈출 때 python이 남을 수 있음): {0}" -f $_)
 }
 
 function Stop-OrphanConnector {
@@ -84,7 +92,7 @@ function Stop-OrphanConnector {
         if (-not $orphan) { continue }
         try {
             Stop-Process -Id $p.ProcessId -Force -ErrorAction Stop
-            Add-Content -Path $log -Encoding UTF8 -Value ("{0} 실행기: 남아 있던 연결기 python(PID {1})을 껐어요" -f (Get-Date).ToString("s"), $p.ProcessId)
+            Write-RunnerLog ("남아 있던 연결기 python(PID {0})을 껐어요" -f $p.ProcessId)
         } catch { }
     }
 }
@@ -94,19 +102,27 @@ try { Stop-OrphanConnector } catch { }
 $delay = 10
 while ($true) {
     $started = Get-Date
-    Add-Content -Path $log -Encoding UTF8 -Value ("{0} 실행기: 연결기 시작 ({1})" -f $started.ToString("s"), $Python)
+    Write-RunnerLog ("연결기 시작 ({0})" -f $Python)
     # 실행마다 다른 임시 출력 파일: 연결기가 띄운 자손(Aside 앱 등)이 예전 파일을 잡고 있어도 다음 실행이 막히지 않게
     $stamp = $started.ToString("yyyyMMddHHmmss")
     $outTmp = "$log.$stamp.tmp"
     $errTmp = "$errLog.$stamp.tmp"
     # -Wait는 연결기의 자손까지 기다린다. aside exec가 Aside 데스크톱 앱을 띄우면 그 앱이 자손이 되어, 연결기가 꺼져도
     # 실행기가 앱이 꺼질 때까지 멈춰 있었다(2026-11-19 08:37 회사 PC). -PassThru로 받아 연결기 프로세스만 기다린다.
-    $proc = Start-Process -FilePath $Python -ArgumentList "`"$script`"", "serve" -WorkingDirectory $repo -WindowStyle Hidden -RedirectStandardOutput $outTmp -RedirectStandardError $errTmp -PassThru
+    try {
+        $proc = Start-Process -FilePath $Python -ArgumentList "`"$script`"", "serve" -WorkingDirectory $repo -WindowStyle Hidden -RedirectStandardOutput $outTmp -RedirectStandardError $errTmp -PassThru
+    } catch {
+        # 띄우지 못함(출력 파일을 못 만듦 등): 실행기를 끝내지 않고 잠시 뒤 다시 해 본다
+        Write-RunnerLog ("연결기를 띄우지 못함: {0}" -f $_)
+        $delay = [Math]::Min($delay * 2, 300)
+        Start-Sleep -Seconds $delay
+        continue
+    }
     $null = $proc.Handle  # Windows PowerShell 5.1: 핸들을 먼저 잡아 두어야 끝난 뒤 ExitCode가 비지 않는다
     if ($canBind) {
         $bindError = [BlogAutoAgentJob]::Bind($proc.Handle)
         if ($bindError -ne 0) {
-            Add-Content -Path $log -Encoding UTF8 -Value ("{0} 실행기: 연결기 묶기 실패(Win32 오류 {1}, 멈출 때 python이 남을 수 있음)" -f (Get-Date).ToString("s"), $bindError)
+            Write-RunnerLog ("연결기 묶기 실패(Win32 오류 {0}, 멈출 때 python이 남을 수 있음)" -f $bindError)
         }
     }
     $proc.WaitForExit()
@@ -121,7 +137,7 @@ while ($true) {
         }
     }
     $code = $proc.ExitCode
-    Add-Content -Path $log -Encoding UTF8 -Value ("{0} 실행기: 연결기 종료(코드 {1})" -f (Get-Date).ToString("s"), $code)
+    Write-RunnerLog ("연결기 종료(코드 {0})" -f $code)
     if ($code -in 0, 2, 130) { break }
     # 오래 잘 돌다 꺼졌으면 바로, 곧바로 다시 꺼지면 간격을 늘린다(최대 5분).
     if (((Get-Date) - $started).TotalMinutes -gt 10) { $delay = 10 } else { $delay = [Math]::Min($delay * 2, 300) }
