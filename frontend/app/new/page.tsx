@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 
 import { DecorFields } from "@/components/DecorFields";
+import { MemoFields } from "@/components/MemoFields";
 import { PhotoPicker, type PickedPhoto } from "@/components/PhotoPicker";
 import { api, ApiError, EMPTY_DECOR, isRedirectingToLogin, trialApi, type Decor, type Trial } from "@/lib/api";
 import {
@@ -13,21 +14,19 @@ import {
   readDraft,
   savePhotos,
   writeDraft,
-  type MemoFields,
   type NewDraft,
 } from "@/lib/draftStore";
-import { MANY_PHOTOS, MEMO_HINTS, SHORT_MEMO_CHARS } from "@/lib/memo";
+import { EMPTY_MEMO, MANY_PHOTOS, SHORT_MEMO_CHARS, type MemoText } from "@/lib/memo";
 import { shrinkPhotos } from "@/lib/photoPrep";
 import { useLeaveGuard } from "@/lib/useLeaveGuard";
 
 const MAX_PHOTOS = 20;
-const EMPTY_MEMO: MemoFields = { place: "", impression: "", highlights: "", direction: "", extra_request: "" };
 const SAVE_DELAY_MS = 500;
 
 type Progress = { kind: "prep"; done: number; total: number } | { kind: "upload"; ratio: number };
 
 /** 적은 것이 하나라도 있는지(빈 화면은 임시 저장하지 않는다). */
-function hasContent(memo: MemoFields, decor: Decor, photoCount: number): boolean {
+function hasContent(memo: MemoText, decor: Decor, photoCount: number): boolean {
   if (photoCount > 0) return true;
   if (Object.values(memo).some((value) => value.trim())) return true;
   return (Object.keys(EMPTY_DECOR) as (keyof Decor)[]).some((key) => {
@@ -62,7 +61,7 @@ export default function NewPost() {
   const [restoreNote, setRestoreNote] = useState("");
   const [photoStoreFailed, setPhotoStoreFailed] = useState(false);
 
-  const [memo, setMemo] = useState<MemoFields>(EMPTY_MEMO);
+  const [memo, setMemo] = useState<MemoText>(EMPTY_MEMO);
   const [photos, setPhotos] = useState<PickedPhoto[]>([]);
   const [decor, setDecor] = useState<Decor>(EMPTY_DECOR);
   const [submitting, setSubmitting] = useState(false);
@@ -212,8 +211,6 @@ export default function NewPost() {
 
   // ───────── 입력 ─────────
 
-  const setField = (field: keyof MemoFields) => (e: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
-    setMemo((current) => ({ ...current, [field]: e.target.value }));
 
   const tooMany = photos.length > MAX_PHOTOS;
   // 사진이 많은데 메모가 짧고 사진별 메모도 거의 없으면 부드럽게 안내만 한다(제출은 막지 않는다)
@@ -382,60 +379,7 @@ export default function NewPost() {
             <h2 id="memo-heading">메모</h2>
             <p className="card-sub">짧아도 괜찮아요. 내가 직접 느낀 것을 적으면 AI가 지어내지 않아요.</p>
 
-            <label htmlFor="place" style={{ marginTop: 0 }}>
-              장소 / 주제
-              <span className="hint">어디인지 한 줄로. 예: 양평 한옥 카페</span>
-            </label>
-            <input id="place" name="place" type="text" maxLength={200} value={memo.place} onChange={setField("place")} disabled={submitting} />
-
-            <label htmlFor="impression">
-              한 줄 감상
-              <span className="hint">{MEMO_HINTS.impression.hint}</span>
-            </label>
-            <textarea
-              id="impression"
-              name="impression"
-              rows={2}
-              placeholder={MEMO_HINTS.impression.placeholder}
-              value={memo.impression}
-              onChange={setField("impression")}
-              disabled={submitting}
-            />
-
-            <label htmlFor="highlights">
-              강조할 점
-              <span className="hint">{MEMO_HINTS.highlights.hint}</span>
-            </label>
-            <textarea
-              id="highlights"
-              name="highlights"
-              rows={3}
-              placeholder={MEMO_HINTS.highlights.placeholder}
-              value={memo.highlights}
-              onChange={setField("highlights")}
-              disabled={submitting}
-            />
-
-            <label htmlFor="direction">
-              글 방향
-              <span className="hint">길이나 분위기 요청. 예: 분위기 위주로 짧게</span>
-            </label>
-            <input id="direction" name="direction" type="text" value={memo.direction} onChange={setField("direction")} disabled={submitting} />
-
-            <label htmlFor="extra_request">
-              기타 요청
-              <span className="hint">{MEMO_HINTS.extra_request.hint}</span>
-            </label>
-            <textarea
-              id="extra_request"
-              name="extra_request"
-              rows={2}
-              maxLength={1000}
-              placeholder={MEMO_HINTS.extra_request.placeholder}
-              value={memo.extra_request}
-              onChange={setField("extra_request")}
-              disabled={submitting}
-            />
+            <MemoFields value={memo} onChange={setMemo} disabled={submitting} />
 
             {memoTooShort && (
               <p className="notice" role="status">

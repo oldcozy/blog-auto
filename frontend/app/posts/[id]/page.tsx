@@ -7,6 +7,7 @@ import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "reac
 import { BodyPreview } from "@/components/BodyPreview";
 import { DecorFields } from "@/components/DecorFields";
 import { PhotoBlurPanel } from "@/components/PhotoBlurPanel";
+import { MemoFields } from "@/components/MemoFields";
 import { PublishSteps } from "@/components/PublishSteps";
 import { ProofreadPanel } from "@/components/ProofreadPanel";
 import { RevisionPanel } from "@/components/RevisionPanel";
@@ -26,7 +27,7 @@ import {
   type WorkerStatus,
 } from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
-import { MEMO_HINTS } from "@/lib/memo";
+import { EMPTY_MEMO } from "@/lib/memo";
 import { startPolling } from "@/lib/poll";
 import { clearStash, readStash, writeStash, type EditStash } from "@/lib/storage";
 import { useLeaveGuard } from "@/lib/useLeaveGuard";
@@ -133,9 +134,7 @@ export default function PostPage() {
 
   // 처음부터 다시 쓰기(메모 고쳐서)
   const [editingMemo, setEditingMemo] = useState(false);
-  const [memo, setMemo] = useState<Memo>({ place: "", impression: "", highlights: "", direction: "", extra_request: "", ...EMPTY_DECOR });
-  const setMemoField = (field: keyof Memo) => (e: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
-    setMemo((current) => ({ ...current, [field]: e.target.value }));
+  const [memo, setMemo] = useState<Memo>({ ...EMPTY_MEMO, ...EMPTY_DECOR });
 
   const working = post ? isWorking(post.status) : false;
 
@@ -519,50 +518,7 @@ export default function PostPage() {
           {post.status === "draft" && (
             <p className="card-sub">지금 초안 대신 새 초안을 써요. 지금 글은 버전 기록에 남아서 다시 돌아갈 수 있어요.</p>
           )}
-          <label htmlFor="memo-place" style={{ marginTop: 0 }}>
-            장소 / 주제
-            <span className="hint">어디인지 한 줄로. 예: 양평 한옥 카페</span>
-          </label>
-          <input id="memo-place" type="text" maxLength={200} value={memo.place} onChange={setMemoField("place")} />
-          <label htmlFor="memo-impression">
-            한 줄 감상
-            <span className="hint">{MEMO_HINTS.impression.hint}</span>
-          </label>
-          <textarea
-            id="memo-impression"
-            rows={2}
-            value={memo.impression}
-            onChange={setMemoField("impression")}
-            placeholder={MEMO_HINTS.impression.placeholder}
-          />
-          <label htmlFor="memo-highlights">
-            강조할 점
-            <span className="hint">{MEMO_HINTS.highlights.hint}</span>
-          </label>
-          <textarea
-            id="memo-highlights"
-            rows={3}
-            value={memo.highlights}
-            onChange={setMemoField("highlights")}
-            placeholder={MEMO_HINTS.highlights.placeholder}
-          />
-          <label htmlFor="memo-direction">
-            글 방향
-            <span className="hint">길이나 분위기 요청. 예: 분위기 위주로 짧게</span>
-          </label>
-          <input id="memo-direction" type="text" value={memo.direction} onChange={setMemoField("direction")} />
-          <label htmlFor="memo-extra">
-            기타 요청
-            <span className="hint">{MEMO_HINTS.extra_request.hint}</span>
-          </label>
-          <textarea
-            id="memo-extra"
-            rows={2}
-            maxLength={1000}
-            value={memo.extra_request}
-            onChange={setMemoField("extra_request")}
-            placeholder={MEMO_HINTS.extra_request.placeholder}
-          />
+          <MemoFields value={memo} onChange={(text) => setMemo((current) => ({ ...current, ...text }))} idPrefix="memo-" />
           <hr className="divide" />
           <DecorFields value={memo} onChange={(decor) => setMemo((current) => ({ ...current, ...decor }))} disabled={busy} idPrefix="memo" />
           {post.photos.some((photo) => photo.note) && (

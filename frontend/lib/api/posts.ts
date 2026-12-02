@@ -2,6 +2,7 @@
 import { json, request, scopeQuery, upload } from "./core";
 import type { AppStatus, Scope, WorkerStatus } from "./core";
 import type { Session } from "./account";
+import type { MemoText } from "../memo";
 
 export type Photo = {
   id: number;
@@ -147,7 +148,8 @@ export const RATING_FIELDS = [
   ["rating_access", "접근성"],
 ] as const;
 
-export type Memo = Pick<Post, "place" | "impression" | "highlights" | "direction" | "extra_request"> & Decor;
+/** 다시 쓰기에 보내는 메모: 글자 칸(lib/memo.ts) + 꾸미기. */
+export type Memo = MemoText & Decor;
 
 export type StyleSample = {
   id: number;
