@@ -6,6 +6,14 @@
 #    커밋이 한도의 90%를 넘으면 watchdog.log에도 남긴다(1시간에 한 번).
 # 이 스크립트의 기록 파일(%LOCALAPPDATA%\blog-auto 아래) 말고는 파일을 지우거나 옮기지 않는다.
 # watchdog.log는 덧붙이고 1MB 넘으면 새로 시작, memory.log는 1MB 넘으면 memory.prev.log로 바꿔 둔다(약 2주치씩).
+# 2026-12-02: 11-29 서버에서 WMI(Get-CimInstance)가 끝나지 않아 맨 먼저 하던 메모리 기록에서 감시 전체가 멈췄다
+# (인계 기록 18-9). 그래서 어느 단계도 끝없이 기다리지 않게 했다.
+#   - 메모리 기록은 따로 띄운 PowerShell(-MemoryOnly)이 한다. 시작할 때 띄워 두고(굳은 순간의 메모리를 남기려고)
+#     감시가 끝난 뒤 30초 안에 안 끝나면 끝낸다. 감시는 그것을 기다리지 않는다.
+#   - wsl.exe·docker 호출은 시간 제한을 두고 실행한다(Invoke-Limited).
+#   - 연결기 작업은 WMI를 거치는 Get-ScheduledTask 대신 작업 스케줄러 COM(Schedule.Service)으로 본다.
+#   - 한 회차는 가장 길어도 4분 안에 끝난다. 작업 "WSL 시작"의 실행 시간 제한은 5분으로 둔다(굳은 회차가 다음 회차를 막지 않게).
+param([switch]$MemoryOnly)
 $ErrorActionPreference = 'Continue'
 $logDir = Join-Path $env:LOCALAPPDATA 'blog-auto'
 New-Item -ItemType Directory -Force -Path $logDir | Out-Null
@@ -62,24 +70,54 @@ function Write-MemoryLine {
     }
 }
 
-function Test-Wsl {
-    $job = Start-Job { wsl.exe -d Ubuntu --exec /bin/true; $LASTEXITCODE }
-    if (Wait-Job $job -Timeout 60) { $code = Receive-Job $job; Remove-Job $job -Force; return ($code -eq 0) }
-    Stop-Job $job; Remove-Job $job -Force; return $false
+if ($MemoryOnly) {
+    # 따로 띄운 회차: 메모리 한 줄만 남기고 끝낸다(WMI가 굳으면 띄운 쪽이 30초 뒤 끝낸다)
+    try { Write-MemoryLine } catch { Say ("메모리 기록 실패: {0}" -f $_.Exception.Message) }
+    exit 0
 }
+
+function Invoke-Limited([string]$file, [string[]]$arguments, [int]$seconds) {
+    # 바깥 프로그램을 시간 제한을 두고 실행한다. 종료 코드를 돌려주고, 시간을 넘기면 끝낸 뒤 $null
+    try {
+        $p = Start-Process -FilePath $file -ArgumentList $arguments -PassThru -WindowStyle Hidden
+        $null = $p.Handle  # 이것을 읽어 둬야 끝난 뒤 ExitCode가 채워진다(Windows PowerShell 5.1)
+    } catch { Say ("실행 실패: {0} · {1}" -f $file, $_.Exception.Message); return $null }
+    if ($p.WaitForExit($seconds * 1000)) { return $p.ExitCode }
+    try { $p.Kill() } catch {}
+    Say ("{0}초 넘겨 끝냄: {1} {2}" -f $seconds, $file, ($arguments -join ' '))
+    return $null
+}
+
+function Test-Wsl { (Invoke-Limited 'wsl.exe' @('-d', 'Ubuntu', '--exec', '/bin/true') 60) -eq 0 }
 function Test-Health {
     try { (Invoke-WebRequest -UseBasicParsing -TimeoutSec 10 $health).StatusCode -eq 200 } catch { $false }
 }
 function Restart-Wsl($why) {
     Say "WSL 다시 켬: $why"
-    wsl.exe --shutdown
+    $null = Invoke-Limited 'wsl.exe' @('--shutdown') 45
     Start-Sleep 10
-    wsl.exe -d Ubuntu --exec /bin/true
+    $null = Invoke-Limited 'wsl.exe' @('-d', 'Ubuntu', '--exec', '/bin/true') 60
     Set-Content -Path $state -Value '' -Encoding utf8
 }
+function Invoke-Compose([string[]]$arguments, [int]$seconds) {
+    $null = Invoke-Limited 'wsl.exe' (@('-d', 'Ubuntu', '-u', 'root', '--cd', '/mnt/d/prod/app', '--', 'docker', 'compose') + $arguments) $seconds
+}
+function Start-ConnectorIfStopped {
+    # 작업 상태: 1 사용 안 함, 2 대기, 3 준비(꺼져 있음), 4 실행 중. '사용 안 함'은 사람이 꺼 둔 것이라 켜지 않는다
+    try {
+        $service = New-Object -ComObject Schedule.Service
+        $service.Connect()
+        $task = $service.GetFolder('\').GetTask('blog-auto 체험단 연결기')
+    } catch { return }  # 작업이 없으면 건너뜀
+    if ($task.State -eq 3) { Say '연결기 꺼져 있음 → 켬'; $null = $task.Run($null) }
+}
 
-# WSL 확인(최대 60초)보다 먼저: WSL이 굳어 있어도 그때 메모리를 남긴다. 실패해도 감시는 계속한다
-try { Write-MemoryLine } catch { Say ("메모리 기록 실패: {0}" -f $_.Exception.Message) }
+# 메모리 기록을 먼저 띄워 둔다(WSL이 굳어 있어도 그 순간의 메모리를 남긴다). 기다리지 않고 감시를 이어 간다
+$memory = $null
+try {
+    $memory = Start-Process -FilePath 'powershell.exe' -PassThru -WindowStyle Hidden -ArgumentList @(
+        '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"{0}"' -f $PSCommandPath), '-MemoryOnly')
+} catch { Say ("메모리 기록을 띄우지 못함: {0}" -f $_.Exception.Message) }
 
 if (-not (Test-Wsl)) {
     Restart-Wsl 'WSL 응답 없음'
@@ -91,9 +129,19 @@ if (-not (Test-Wsl)) {
     elseif ((Get-Date) - [datetime]$since -gt (New-TimeSpan -Minutes 3)) {
         # 컨테이너만 다시 띄워 보고, 그래도 안 되면 다음 회차에 WSL을 다시 켠다
         if ((Get-Date) - [datetime]$since -gt (New-TimeSpan -Minutes 12)) { Restart-Wsl '백엔드 12분 넘게 응답 없음' }
-        else { Say '백엔드 3분 넘게 응답 없음 → 컨테이너 다시 띄움'; wsl.exe -d Ubuntu -u root --cd /mnt/d/prod/app -- docker compose up -d | Out-Null; wsl.exe -d Ubuntu -u root --cd /mnt/d/prod/app -- docker compose restart backend | Out-Null }
+        else { Say '백엔드 3분 넘게 응답 없음 → 컨테이너 다시 띄움'; Invoke-Compose @('up', '-d') 60; Invoke-Compose @('restart', 'backend') 60 }
     }
 }
 
-$agent = Get-ScheduledTask -TaskName 'blog-auto 체험단 연결기' -ErrorAction SilentlyContinue
-if ($agent -and $agent.State -ne 'Running') { Say '연결기 꺼져 있음 → 켬'; Start-ScheduledTask -TaskName 'blog-auto 체험단 연결기' }
+Start-ConnectorIfStopped
+
+# 메모리 기록이 30초 안에 안 끝나면(WMI 응답 없음으로 보임) 끝낸다. 같은 말은 1시간에 한 번만 남긴다
+if ($memory -and -not $memory.WaitForExit(30000)) {
+    try { $memory.Kill() } catch {}
+    $skip = Join-Path $logDir 'memory.skip'
+    $last = Get-Content $skip -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $last -or ((Get-Date) - [datetime]$last -gt (New-TimeSpan -Hours 1))) {
+        Set-Content -Path $skip -Value (Get-Date -Format 's') -Encoding utf8
+        Say '메모리 기록이 30초 안에 끝나지 않아 건너뜀(WMI 응답 없음으로 보임)'
+    }
+}
