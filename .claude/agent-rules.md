@@ -8,11 +8,30 @@
 - **자기 작업 폴더에서만** 일한다. `D:\dev\blog-auto`(메인 폴더, 실행 중인 앱이 연결됨)의 파일을 고치지 않는다.
 - 실행 중인 앱(http://localhost:3000, :8000)에 요청하지 않는다. 컨테이너·연결기를 재시작·재빌드하지 않는다(메인만 한다). 실제 Codex(`codex exec`)와 실제 Aside(`aside exec`)를 부르지 않는다(사용량·계정 위험).
 - 네이버에 자동화 브라우저로 접속하거나 로그인하지 않는다. 무신사·카카오 사이트를 직접 읽지 않는다. 탐지 회피 기능을 넣지 않는다.
-- **커밋은 자기 브랜치에만** 한다(작성자 oldcozy, 메시지 끝에 Co-Authored-By 줄). `main` 합치기와 푸시는 메인만 한다.
+- **커밋은 자기 브랜치에만** 한다(작성자 oldcozy, 메시지 끝에 Co-Authored-By 줄). 제목은 `종류(영역): 한 일`(아래 "커밋·브랜치 규칙"). `main` 합치기와 푸시는 메인만 한다.
 - 일을 시작할 때 `git merge main`으로 최신 `main`을 받는다. 충돌이 자기 기능 파일이면 직접 풀고, 공통 파일이면 메인에 알린다.
 - **DB 스키마(모델·Alembic) 변경은 메인이 한다.** 필요한 칸·표를 메인에 보내면 메인이 리비전 번호를 정하고 `main`에 넣는다(두 에이전트가 같은 번호를 만들면 꼬인다).
 - 여러 기능이 같이 쓰는 파일(`backend/app/worker.py`)은 **자기 기능 부분만** 고친다. API는 기능별 파일로 나뉘어 있다(2026-12-02): `routes_common.py`·`routes.py`(묶는 파일)는 메인 담당이다. 다른 기능 부분이나 공용 함수는 메인에 요청한다.
 - **화면 모양은 공용 부품·공용 클래스만 쓴다**(`docs/ui-guide.md`). 버튼·탭·쪽 넘기기·설정 버튼·범위 전환처럼 여러 화면에 나오는 모양을 자기 화면 안에서 새로 만들지 않는다. 공용에 없으면 메인에 요청한다.
+
+## 커밋·브랜치 규칙 (2026-12-02부터, infra 저장소와 같은 규칙)
+- 제목: `종류(영역): 한 일` 한 줄, 72자 안쪽, 쉬운 한국어, 끝에 마침표 없음. 예) `fix(trials): 아무것도 못 읽은 결과는 실패로 닫기`
+- 종류: `feat`(새 기능) `fix`(고침) `docs`(문서만) `test`(시험만) `refactor`(동작 그대로 정리) `ci`(워크플로) `chore`(설정·그 밖)
+- 영역(담당 표와 같다. 여러 영역이면 가장 큰 것 하나)
+  - `blog`: 글·문체·참고 블로그·대표 이미지·사진(`posts_api.py`, `style_api.py`, `ai/`, `cover.py`, `images.py`, 글 화면)
+  - `cards`: 카드뉴스(`cards/`, `collections_api.py`, `insta_brand.py`, 카드뉴스 화면)
+  - `trials`: 체험단(`trials/`, `scripts/trial_agent.py`, 체험단 화면)
+  - `reviews`: 상품 후기(`reviews/`, `ai/reviews.py`, `scripts/review_jobs.py`, 후기 화면)
+  - `common`: 공통 코드(모델·Alembic·인증·계정·설정·워커·`routes_common.py`·`agent_common.py`·`timeutil.py`, 공용 화면 틀·`lib/api/core.ts`, 테스트 틀)
+  - `server`: 운영(`scripts/server/**`, Docker·compose, `.env.example`)
+  - `cicd`: 자동 시험·배포 설정(`.github/**`)
+  - `docs`: 문서만(`docs/**`, `CLAUDE.md`의 설명)
+  - `repo`: 규칙·설정 파일(`.claude/**`, `.githooks/**`, `.gitignore` 등)
+- 본문(필요할 때만): 한 줄 띄우고 **왜** 바꿨는지, 실제 서버·Codex·Aside에서 확인했는지. 긴 설명은 제목이 아니라 본문에 쓴다. 끝에 Co-Authored-By 줄.
+- 한 커밋에는 한 가지 일만. 비밀값·`.env`는 넣지 않는다.
+- 브랜치: 기능 담당은 `oldcozy/blog`, `oldcozy/cards`, `oldcozy/trials`, `oldcozy/reviews`. 메인이 `main`에 합친다(합치는 커밋 제목은 git 기본 그대로).
+- 제목 형식은 `.githooks/commit-msg`가 확인한다. 저장소를 새로 받으면 한 번: `git config core.hooksPath .githooks`(작업 폴더(worktree)들은 같은 설정을 같이 쓴다. `main`을 받아야 훅 파일이 생긴다).
+- 지난 커밋(이 규칙을 넣기 전 것)은 고치지 않는다.
 
 ## 담당 나누기
 | 담당 | 파일 |

@@ -1,0 +1,29 @@
+#!/bin/sh
+# 커밋 제목 형식 확인: 종류(영역): 한 일   (규칙: .claude/agent-rules.md의 "커밋·브랜치 규칙")
+# 켜기: git config core.hooksPath .githooks
+# infra 저장소와 같은 규칙이다(영역 이름만 써봄에 맞춤).
+first=$(sed -n '1p' "$1")
+
+case "$first" in
+  Merge\ *|Revert\ *|fixup!\ *|squash!\ *) exit 0 ;;
+esac
+
+if ! printf '%s\n' "$first" | grep -Eq '^(feat|fix|docs|test|refactor|ci|chore)\((blog|cards|trials|reviews|common|server|cicd|docs|repo)\): .+'; then
+  echo "커밋 제목 형식이 다릅니다: $first" >&2
+  echo "  형식: 종류(영역): 한 일" >&2
+  echo "  종류: feat fix docs test refactor ci chore" >&2
+  echo "  영역: blog cards trials reviews common server cicd docs repo" >&2
+  echo "  예)   fix(trials): 아무것도 못 읽은 결과는 실패로 닫기" >&2
+  exit 1
+fi
+
+len=$(printf '%s' "$first" | wc -m)
+if [ "$len" -gt 72 ]; then
+  echo "커밋 제목이 깁니다(${len}자, 72자 안쪽). 긴 설명은 본문에 쓰세요." >&2
+  exit 1
+fi
+
+case "$first" in
+  *.) echo "커밋 제목 끝의 마침표를 빼 주세요." >&2; exit 1 ;;
+esac
+exit 0
