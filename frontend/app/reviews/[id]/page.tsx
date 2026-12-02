@@ -15,10 +15,8 @@ import {
   isReviewVanished,
   REVIEW_MISSING_NOTE,
   REVIEW_BADGE,
-  REVIEW_EDITABLE,
   REVIEW_MAX_PHOTOS,
   REVIEW_MIN_DRAFT,
-  REVIEW_POLISHABLE,
   REVIEW_STATUS_LABEL,
   reviewLength,
   reviewApi,
@@ -152,7 +150,7 @@ export default function ReviewPage() {
     };
   }, [id, adopt, pollKey]);
 
-  const editable = !!review && REVIEW_EDITABLE.includes(review.status);
+  const editable = !!review && review.can_edit;
   const inputsDirty = !!review && (!same(fields, fieldsOf(review)) || !same(product, productOf(review)));
   const finalDirty = !!review && (finalText !== (review.final_text || review.polished) || title !== review.title);
   useLeaveGuard(editable && (inputsDirty || finalDirty), "고친 내용이 아직 저장되지 않았어요. 나갈까요?");
@@ -536,7 +534,7 @@ export default function ReviewPage() {
                 <button type="button" className="btn grow" disabled={disabled || !finalDirty} onClick={saveFinal}>
                   본문 저장
                 </button>
-                <button type="button" className="btn primary grow" disabled={disabled || !finalText.trim()} onClick={manualPosted}>
+                <button type="button" className="btn primary grow" disabled={disabled || !finalText.trim() || !review.can_approve} onClick={manualPosted}>
                   {busy === "등록됨으로 바꾸는 중" ? busy : "직접 등록했어요"}
                 </button>
               </div>
@@ -562,7 +560,7 @@ export default function ReviewPage() {
                 <button
                   type="button"
                   className="btn primary grow"
-                  disabled={disabled || !finalText.trim() || titleTooLong}
+                  disabled={disabled || !finalText.trim() || titleTooLong || !review.can_approve}
                   onClick={manualPosted}
                 >
                   {busy === "등록됨으로 바꾸는 중" ? busy : "직접 등록했어요"}
@@ -584,7 +582,7 @@ export default function ReviewPage() {
                 <button
                   type="button"
                   className="btn primary grow"
-                  disabled={disabled || !finalText.trim() || titleTooLong || needsRating}
+                  disabled={disabled || !finalText.trim() || titleTooLong || needsRating || !review.can_approve}
                   title={needsRating ? "별점을 골라야 등록할 수 있어요" : undefined}
                   onClick={approve}
                 >
@@ -607,7 +605,7 @@ export default function ReviewPage() {
       {/* ───── 내 경험(초안) ───── */}
       <section className="card" aria-labelledby="draft-heading">
         <h2 id="draft-heading">내 경험</h2>
-        {rules.peers && ["todo", "draft", "polished"].includes(status) && (
+        {review.can_refresh_peers && (
           <>
           <div className="notice-row" style={{ marginBottom: 12 }}>
             <p className="small muted">
@@ -759,7 +757,7 @@ export default function ReviewPage() {
       )}
 
       {/* ───── 아래 고정 버튼(초안 단계) ───── */}
-      {editable && REVIEW_POLISHABLE.includes(status) && (
+      {review.can_polish && (
         <div className="dock">
           <button type="button" className="btn" disabled={disabled || !inputsDirty} onClick={save}>
             {busy === "저장하는 중" ? busy : "저장"}

@@ -154,3 +154,29 @@ def test_modules_import_in_any_order(first):
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
                           cwd=Path(__file__).resolve().parents[1])
     assert done.returncode == 0, done.stderr[-600:]
+
+
+def test_review_out_says_what_can_be_done(client):
+    """상태별로 할 수 있는 일(can_*)을 서버가 내려준다. 화면은 상태 묶음을 따로 두지 않는다(점검 7번)."""
+    from app.reviews import APPROVABLE, EDITABLE, POLISHABLE
+    from app.reviews.syncs import PEER_STATUSES
+
+    coupang = client.post("/api/reviews", data={"draft": "한 달 써 봤는데 좋아요", "rating": "5"}).json()
+    musinsa = client.post("/api/reviews", data={"platform": "musinsa", "draft": "평소 M인데 잘 맞아요"}).json()
+    for status in models.REVIEW_STATUSES:
+        with SessionLocal() as session:
+            for rid in (coupang["id"], musinsa["id"]):
+                session.get(models.ProductReview, rid).status = status
+            session.commit()
+        got = client.get(f"/api/reviews/{coupang['id']}").json()
+        flags = {name: got[name] for name in ("can_edit", "can_polish", "can_approve", "can_refresh_peers")}
+        assert flags == {"can_edit": status in EDITABLE, "can_polish": status in POLISHABLE,
+                         "can_approve": status in APPROVABLE, "can_refresh_peers": status in PEER_STATUSES}, status
+        other = client.get(f"/api/reviews/{musinsa['id']}").json()
+        assert other["can_refresh_peers"] is False and other["can_edit"] is flags["can_edit"]  # 무신사는 읽을 줄 모른다
+        # 내려준 값과 실제 API가 같은 답을 낸다
+        assert (client.patch(f"/api/reviews/{coupang['id']}", json={"option_text": "블랙"}).status_code == 200) is flags["can_edit"]
+        assert (client.post(f"/api/reviews/{musinsa['id']}/peers/refresh").status_code == 422)
+    # 화면에 그대로 보이던 묶음(예전 프런트 상수)과 같다
+    assert EDITABLE == ("todo", "draft", "polished", "failed", "needs_review")
+    assert POLISHABLE == ("todo", "draft", "polished", "failed") and PEER_STATUSES == ("todo", "draft", "polished")

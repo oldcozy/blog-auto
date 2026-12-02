@@ -30,6 +30,7 @@ from app.images import FaceBlurError, InvalidImage, blur_relative, make_blurred,
 from app.reviews import rules as review_rules
 from app.reviews.polishing import get_settings_row, peer_texts, style_samples
 from app.reviews.rules import KINDS, PLATFORM_NAMES, SELLER_VALUES, TIP_MAX, rules_for
+from app.reviews.syncs import PEER_STATUSES
 from app.reviews.rules import TITLE_MAX as REVIEW_TITLE_MAX
 
 logger = logging.getLogger("reviews")
@@ -115,6 +116,12 @@ class ReviewOut(BaseModel):
     trial: dict | None = None
     # 이 후기의 쇼핑몰·종류 규칙(app/reviews/rules.py의 ReviewRules 그대로). 화면은 숫자·문구·분기를 이 값으로만 정한다
     rules: dict
+    # 지금 상태에서 할 수 있는 일(EDITABLE·POLISHABLE·APPROVABLE, 다른 구매자 리뷰는 PEER_STATUSES + 읽을 줄 아는 쇼핑몰).
+    # 화면은 상태 묶음을 따로 두지 않고 이 값을 본다. 실제 요청은 각 API가 같은 묶음으로 다시 검사한다
+    can_edit: bool
+    can_polish: bool
+    can_approve: bool  # [이대로 등록]·[직접 등록했어요]
+    can_refresh_peers: bool
 
 
 def _trial_info(review: models.ProductReview) -> dict | None:
@@ -138,8 +145,11 @@ def _trial_info(review: models.ProductReview) -> dict | None:
 
 def _out(review: models.ProductReview) -> ReviewOut:
     # claim_token·aside_session(연결기 인증값)은 내보내지 않는다
+    rules = rules_for(review.platform, review.kind)
     return ReviewOut(
-        trial=_trial_info(review), rules=rules_for(review.platform, review.kind).to_dict(),
+        trial=_trial_info(review), rules=rules.to_dict(),
+        can_edit=review.status in EDITABLE, can_polish=review.status in POLISHABLE,
+        can_approve=review.status in APPROVABLE, can_refresh_peers=rules.peers and review.status in PEER_STATUSES,
         id=review.id, platform=review.platform, kind=review.kind, trial_id=review.trial_id,
         product_url=review.product_url, product_name=review.product_name, option_text=review.option_text,
         purchased_at=review.purchased_at, rating=review.rating, answers=review.answers or {},
@@ -578,7 +588,7 @@ def refresh_peers(review_id: int, session: Session = Depends(get_session), user:
     review = _get(review_id, session, user, lock=True)
     if not rules_for(review.platform, review.kind).peers:
         raise HTTPException(422, f"다른 구매자 리뷰는 {review_rules.names(review_rules.PEER_PLATFORMS)} 후기만 읽을 수 있어요.")
-    if review.status not in review_agent.PEER_STATUSES:
+    if review.status not in PEER_STATUSES:
         raise HTTPException(409, "등록 전(작성할 상품·작성 중·확인 대기) 후기만 다시 읽을 수 있어요.")
     if not review_agent.product_id(review):
         raise HTTPException(422, "상품 링크(coupang.com/vp/products/…)를 넣어야 다른 구매자 리뷰를 읽을 수 있어요.")

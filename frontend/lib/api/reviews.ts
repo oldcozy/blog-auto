@@ -148,6 +148,12 @@ export type Review = {
   trial?: ReviewTrialInfo | null;
   /** 이 후기의 쇼핑몰·종류 규칙 */
   rules: ReviewRules;
+  /** 지금 상태에서 할 수 있는 일(서버가 상태로 정한다): 글·사진 고치기, 첨삭 받기, 등록(이대로 등록·직접 등록했어요),
+   *  다른 구매자 리뷰·상품 정보 다시 읽기 */
+  can_edit: boolean;
+  can_polish: boolean;
+  can_approve: boolean;
+  can_refresh_peers: boolean;
 };
 
 export type ReviewTrialInfo = {
@@ -211,8 +217,6 @@ export const REVIEW_MAX_PHOTOS = 10;
 export const MUSINSA_TRIAL_HISTORY_URL = "https://www.musinsa.com/preuser/history?tab=win";
 export const MUSINSA_TRIAL_HISTORY_APP_URL = `musinsaad://web?link=${encodeURIComponent(MUSINSA_TRIAL_HISTORY_URL)}`;
 export const REVIEW_MIN_DRAFT = 10;
-export const REVIEW_EDITABLE: ReviewStatus[] = ["todo", "draft", "polished", "failed", "needs_review"];
-export const REVIEW_POLISHABLE: ReviewStatus[] = ["todo", "draft", "polished", "failed"];
 /** 예전 가져오기가 '쿠팡 목록에서 사라짐'으로 실패 처리한 후기(서버 review_agent.VANISHED 문구). */
 export const REVIEW_VANISHED = "쿠팡 리뷰 작성 목록에서 사라졌어요(작성 기간이 지났거나 이미 작성됨)";
 /** 서버가 사라짐(missing_since)을 표시하는 등록 전 상태(review_agent.MISSING_STATUSES) */
