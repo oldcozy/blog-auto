@@ -225,7 +225,38 @@ def process_post() -> bool:
     post_id = _claim_next()
     if post_id is None:
         return False
+    try:
+        return _write_post(post_id)
+    except Exception as exc:
+        # 준비·저장 단계의 예상 못 한 오류(얼굴 가릴 사진의 원본이 없음, 저장 순간 DB 끊김 등).
+        # AI 호출 오류는 _write_post 안에서 처리한다. 여기서 안 잡으면 글이 '작성 중'에 갇힌다(리팩토링 점검 1절 4번)
+        _close_crashed_post(post_id, exc)
+        return True
 
+
+def _close_crashed_post(post_id: int, exc: Exception) -> None:
+    log = {"job_id": post_id, "stage": "generate"}
+    logger.error("post job crashed", exc_info=exc, extra=log)
+    try:
+        with SessionLocal() as session:
+            post = _still_generating(session, post_id, log)
+            if post is None:
+                return
+            message = _friendly(exc)
+            if post.revision_instruction:
+                _finish_revision(post, models.DRAFT, f"수정 요청을 처리하지 못했습니다: {message}")
+            elif post.body.strip():
+                _finish_revision(post, models.DRAFT, f"다시 쓰기를 하지 못했습니다: {message}")
+            else:
+                post.status = models.FAILED
+                post.error = message
+            session.commit()
+    except Exception:
+        # DB가 끊겨 실패로도 못 닫았다: 빈 차례의 recover_interrupted가 대기열로 돌린다
+        logger.exception("could not close crashed post", extra=log)
+
+
+def _write_post(post_id: int) -> bool:
     log = {"job_id": post_id, "stage": "generate"}
     logger.info("generation started", extra=log)
     started = time.monotonic()
@@ -375,6 +406,29 @@ def process_proofread() -> bool:
     job_id = _claim_next_proofread()
     if job_id is None:
         return False
+    try:
+        return _run_proofread(job_id, ProofreadRequest)
+    except Exception as exc:
+        _close_crashed_proofread(job_id, exc)  # 준비·저장 단계 오류로 '검토 중'에 갇히지 않게
+        return True
+
+
+def _close_crashed_proofread(job_id: int, exc: Exception) -> None:
+    log = {"job_id": f"proofread-{job_id}", "stage": "proofread"}
+    logger.error("proofread job crashed", exc_info=exc, extra=log)
+    try:
+        with SessionLocal() as session:
+            job = session.get(models.PostProofread, job_id, with_for_update=True, populate_existing=True)
+            if job is None or job.status != models.PROOF_RUNNING:
+                return
+            job.status = models.PROOF_FAILED
+            job.error = f"검토하지 못했어요. 글은 그대로예요. 예상하지 못한 오류예요. (원문: {exc})"
+            session.commit()
+    except Exception:
+        logger.exception("could not close crashed proofread", extra=log)
+
+
+def _run_proofread(job_id: int, ProofreadRequest) -> bool:
     log = {"job_id": f"proofread-{job_id}", "stage": "proofread"}
     logger.info("proofread started", extra=log)
     started = time.monotonic()
@@ -500,7 +554,34 @@ def process_collection() -> bool:
     collection_id = _claim_next_collection()
     if collection_id is None:
         return False
+    try:
+        return _write_collection(collection_id)
+    except Exception as exc:
+        _close_crashed_collection(collection_id, exc)  # 준비·저장 단계 오류로 '작성 중'에 갇히지 않게
+        return True
 
+
+def _close_crashed_collection(collection_id: int, exc: Exception) -> None:
+    log = {"job_id": f"collection-{collection_id}", "stage": "collect"}
+    logger.error("collection job crashed", exc_info=exc, extra=log)
+    try:
+        with SessionLocal() as session:
+            collection = _collection_still_generating(session, collection_id, log)
+            if collection is None:
+                return
+            message = _friendly(exc)
+            if collection.cards:
+                collection.status = models.DRAFT
+                collection.error = f"문구를 다시 만들지 못했어요: {message}"
+            else:
+                collection.status = models.FAILED
+                collection.error = message
+            session.commit()
+    except Exception:
+        logger.exception("could not close crashed collection", extra=log)
+
+
+def _write_collection(collection_id: int) -> bool:
     log = {"job_id": f"collection-{collection_id}", "stage": "collect"}
     logger.info("collection started", extra=log)
     started = time.monotonic()
@@ -692,6 +773,9 @@ def main() -> None:
                 last_idle_beat = float("-inf")  # 일을 마치면 다음 빈 차례에 바로 '대기 중'을 기록한다
                 continue
             if time.monotonic() - last_idle_beat >= BEAT_SECONDS:
+                # 할 일이 없는데 '작성 중'으로 남은 것은 갇힌 것이다(워커는 1개): 저장 순간 DB가 끊겨 실패로도
+                # 못 닫은 경우. 시작할 때처럼 대기열로 돌려 다시 한다
+                recover_interrupted()
                 worker_state.beat(models.WORKER_IDLE)
                 last_idle_beat = time.monotonic()
             time.sleep(POLL_SECONDS)

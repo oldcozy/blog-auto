@@ -256,3 +256,62 @@ def test_codex_run_raises_classified_error(monkeypatch, tmp_path):
     )
     with pytest.raises(AIQuotaError):
         codex.CodexProvider()._run("지시문", [])
+
+
+# ---------- 준비·저장 단계의 예상 못 한 오류: '작성 중'에 가두지 않는다(리팩토링 점검 1절 4번) ----------
+
+def _boom(*args, **kwargs):
+    raise RuntimeError("사진 원본이 없어요")
+
+
+def test_crash_before_ai_call_closes_post_as_failed(client, monkeypatch):
+    post_id = _create(client)
+    monkeypatch.setattr(worker.images, "display_path", _boom)  # 1단계(입력 읽기)에서 터진다
+    assert worker.process_one()  # 워커 루프는 계속 돈다
+    post = client.get(f"/api/posts/{post_id}").json()
+    assert post["status"] == "failed", post["status"]
+    assert post["error"].startswith("예상하지 못한 오류") and "사진 원본이 없어요" in post["error"]
+
+
+def test_crash_while_saving_result_closes_post_as_failed(client, monkeypatch):
+    post_id = _create(client)
+    monkeypatch.setattr(worker, "fix_title", _boom)  # 3단계(결과 쓰기)에서 터진다
+    assert worker.process_one()
+    post = client.get(f"/api/posts/{post_id}").json()
+    assert post["status"] == "failed" and "사진 원본이 없어요" in post["error"]
+
+
+def test_crash_on_rewrite_keeps_draft(client, monkeypatch):
+    post = _draft(client)
+    assert client.post(f"/api/posts/{post['id']}/regenerate", json={"impression": "새 감상"}).status_code == 200
+    monkeypatch.setattr(worker.images, "display_path", _boom)
+    assert worker.process_one()
+    after = client.get(f"/api/posts/{post['id']}").json()
+    assert after["status"] == "draft" and after["error"].startswith("다시 쓰기를 하지 못했습니다")
+    assert (after["title"], after["body"]) == (post["title"], post["body"])
+
+
+def test_crash_in_proofread_closes_job_as_failed(client, monkeypatch):
+    post = _draft(client)
+    started = client.post(f"/api/posts/{post['id']}/proofread")
+    assert started.status_code == 200, started.text
+
+    class _Bad(FakeProvider):
+        def proofread(self, request):
+            return [object()]  # 결과를 쓰는 단계에서 AttributeError
+
+    monkeypatch.setattr(worker, "get_provider", lambda: _Bad())
+    assert worker.process_one()
+    job = client.get(f"/api/posts/{post['id']}/proofread").json()
+    assert job["status"] == "failed" and "글은 그대로예요" in job["error"]
+    assert client.get(f"/api/posts/{post['id']}").json()["body"] == post["body"]
+
+
+def test_crash_in_collection_closes_it_as_failed(client, monkeypatch):
+    post = _draft(client)
+    created = client.post("/api/collections", json={"title": "갇힘 시험", "post_ids": [post["id"]]})
+    assert created.status_code == 201, created.text
+    monkeypatch.setattr(worker, "apply_brand", _boom)  # 결과를 쓰는 단계에서 터진다
+    assert worker.process_one()
+    after = client.get(f"/api/collections/{created.json()['id']}").json()
+    assert after["status"] == "failed" and "사진 원본이 없어요" in after["error"]
