@@ -1,3 +1,5 @@
+import { useEffect, useRef } from "react";
+
 /**
  * 주기적으로 다시 읽기.
  * - tick이 true를 돌려주면 baseMs 뒤에 다시, false면 멈춘다.
@@ -47,4 +49,43 @@ export function startPolling(tick: () => Promise<boolean>, baseMs: number, maxMs
     document.removeEventListener("visibilitychange", wake);
     window.removeEventListener("online", wake);
   };
+}
+
+/**
+ * startPolling을 컴포넌트에서 쓰는 훅(요청 겹침 방지, 실패하면 간격 늘리기, 화면이 다시 보이면 바로 읽기).
+ *
+ *   usePolling(
+ *     async (live) => {
+ *       const data = await api.getSomething(id); // 실패는 잡지 말고 던진다(던져야 간격이 늘어난다)
+ *       if (!live()) return false;               // 그사이 정리됐으면(언마운트, 대상 바뀜) 상태를 건드리지 않는다
+ *       setData(data);
+ *       return data.status === "running";        // true면 baseMs 뒤에 다시, false면 멈춤
+ *     },
+ *     3000,
+ *     { enabled: pending, key: id },
+ *   );
+ *
+ * - 켜지면(enabled가 true가 되거나 key가 바뀌면) 기다리지 않고 바로 한 번 읽는다.
+ * - tick은 매번 가장 최근 렌더의 것을 부른다(useCallback으로 감쌀 필요 없음).
+ * - 멈춘 뒤 다시 돌리려면 enabled나 key를 바꾼다.
+ */
+export function usePolling(
+  tick: (live: () => boolean) => Promise<boolean>,
+  baseMs: number,
+  options: { enabled?: boolean; key?: unknown; maxMs?: number } = {},
+): void {
+  const { enabled = true, key, maxMs } = options;
+  const latest = useRef(tick);
+  useEffect(() => {
+    latest.current = tick;
+  });
+  useEffect(() => {
+    if (!enabled) return;
+    let live = true;
+    const stop = startPolling(() => latest.current(() => live), baseMs, maxMs);
+    return () => {
+      live = false;
+      stop();
+    };
+  }, [enabled, key, baseMs, maxMs]);
 }

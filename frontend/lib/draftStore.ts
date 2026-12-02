@@ -4,14 +4,13 @@
  * 조용히 실패하고 화면은 저장 없이 동작해야 한다.
  */
 import type { Decor } from "@/lib/api";
+import type { MemoText } from "@/lib/memo";
 import { readJson, removeKey, writeJson } from "@/lib/storage";
-
-export type MemoFields = { place: string; impression: string; highlights: string; direction: string; extra_request: string };
 
 export type NewDraft = {
   v: 1;
   saved_at: number;
-  memo: MemoFields;
+  memo: MemoText;
   decor: Decor;
   // 목록 순서대로. 파일은 IndexedDB에 key로. blur_faces는 예전 임시 저장에는 없다
   photos: { key: number; note: string; name: string; blur_faces?: boolean }[];

@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 
+import { usePolling } from "@/lib/poll";
 import { api, type Post, type Proofread, type ProofSuggestion } from "@/lib/api";
 
 const POLL_MS = 3000;
@@ -70,14 +71,17 @@ export function ProofreadPanel({
     };
   }, [post.id]);
 
-  // 검토 중이면 끝날 때까지 다시 읽는다
-  useEffect(() => {
-    if (!pending) return;
-    const timer = setInterval(() => {
-      api.getProofread(post.id).then(setJob).catch(() => undefined);
-    }, POLL_MS);
-    return () => clearInterval(timer);
-  }, [pending, post.id]);
+  // 검토 중이면 끝날 때까지 다시 읽는다(요청이 겹치지 않고, 실패하면 간격을 늘리고, 화면이 다시 보이면 바로 읽는다)
+  usePolling(
+    async (live) => {
+      const data = await api.getProofread(post.id);
+      if (!live()) return false;
+      setJob(data);
+      return data?.status === "queued" || data?.status === "running";
+    },
+    POLL_MS,
+    { enabled: pending, key: post.id },
+  );
 
   // 결과가 새로 오면 맞춤법·띄어쓰기만 골라 둔다
   const doneId = job?.status === "done" ? job.id : null;

@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 
 import { codexLoginApi, loginsApi, type CodexLoginView, type ServiceLoginView } from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
+import { usePolling } from "@/lib/poll";
 import { useSession } from "@/lib/session";
 
 /**
@@ -45,27 +46,17 @@ export function CodexLoginPanel({ mode }: { mode: "banner" | "settings" }) {
     };
   }, [view?.status]);
 
-  // 진행 상태(관리자만). 코드를 기다리는 동안 자주 새로 읽는다
-  useEffect(() => {
-    if (!isAdmin) return;
-    let active = true;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const load = async () => {
-      try {
-        const next = await codexLoginApi.get();
-        if (!active) return;
-        setView(next);
-        if (ACTIVE.has(next.status)) timer = setTimeout(load, POLL_MS);
-      } catch {
-        if (active) timer = setTimeout(load, POLL_MS * 3);
-      }
-    };
-    load();
-    return () => {
-      active = false;
-      if (timer) clearTimeout(timer);
-    };
-  }, [isAdmin, view?.status]);
+  // 진행 상태(관리자만). 코드를 기다리는 동안 자주 새로 읽는다. 상태가 바뀌면(시작·취소 포함) 처음부터 다시 읽는다
+  usePolling(
+    async (live) => {
+      const next = await codexLoginApi.get();
+      if (!live()) return false;
+      setView(next);
+      return ACTIVE.has(next.status);
+    },
+    POLL_MS,
+    { enabled: isAdmin, key: view?.status },
+  );
 
   useEffect(() => {
     if (view?.status !== "waiting") return;
