@@ -1,0 +1,102 @@
+"""가져오기(review_syncs) 공통: 상태 닫기, 오래된 작업 정리, 다른 구매자 리뷰 단계(app/review_agent.py에서 옮김, 2026-12-02).
+
+사용자용 가져오기 API(syncs_api.py), 연결기 API(agent_api.py), 하루 한 번 자동(daily.py)이 같이 쓴다.
+시각은 app.reviews.clock의 시계를 쓴다.
+"""
+
+from datetime import timedelta
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app import logins, models
+from app.reviews.clock import now
+from app.reviews.coupang import product_id
+from app.timeutil import as_utc as _utc
+
+SYNC_PLATFORMS = ("coupang",)
+SYNC_STALE_SECONDS = 15 * 60  # 연결기 시간 제한 10분(+30초)보다 넉넉히
+FINAL_SYNC = ("done", "failed", "cancelled")
+# 다른 구매자 리뷰 읽기(첨삭 말투 참고용, 2026-11-17)
+PEER_READING = " · 다른 구매자 리뷰 읽는 중"
+PEER_TARGETS_MAX = 5  # 한 번에 읽을 상품 수
+PEER_REVIEWS_MAX = 5  # 상품당 리뷰 수
+PEER_TEXT_MAX = 1000
+PEER_STATUSES = ("todo", "draft", "polished")  # 아직 등록 전이라 첨삭에 쓸 수 있는 후기
+
+
+def sync_output(sync: models.ReviewSync | None) -> dict | None:
+    if sync is None:
+        return None
+
+    def day(value):
+        return _utc(value).isoformat() if value else None
+    return {"id": sync.id, "platform": sync.platform, "status": sync.status, "message": sync.message or "",
+            "found": sync.found, "added": sync.added, "trigger": sync.trigger or "manual",
+            "created_at": day(sync.created_at),
+            "started_at": day(sync.started_at), "finished_at": day(sync.finished_at)}
+
+
+def _finish_sync(sync: models.ReviewSync, status: str, message: str) -> None:
+    sync.status, sync.message, sync.active_slot, sync.finished_at = status, message[:2000], None, now()
+
+
+def in_peer_stage(sync: models.ReviewSync) -> bool:
+    """목록 결과는 반영했고 다른 구매자 리뷰를 읽는 중인지."""
+    return sync.status == "running" and (sync.message or "").endswith(PEER_READING)
+
+
+def _finish_peer_stage(sync: models.ReviewSync, tail: str) -> None:
+    """다른 구매자 리뷰 단계를 닫는다. 목록 결과는 이미 반영했으므로 실패여도 done."""
+    base = (sync.message or "")[: -len(PEER_READING)] if in_peer_stage(sync) else (sync.message or "")
+    _finish_sync(sync, "done", base + tail)
+
+
+def peer_targets(session: Session, owner_id: int | None, platform: str) -> list[dict]:
+    """다른 구매자 리뷰를 아직 안 읽은 후기(최근에 바뀐 것부터, 상품 번호를 아는 것만) 최대 PEER_TARGETS_MAX개.
+    후기 화면의 [다른 구매자 리뷰 다시 읽기]는 peer_reviews_at을 비우고 updated_at을 바꿔 맨 앞에 온다."""
+    if platform != "coupang":
+        return []
+    rows = session.scalars(select(models.ProductReview).where(
+        models.ProductReview.owner_id == owner_id, models.ProductReview.platform == platform,
+        models.ProductReview.status.in_(PEER_STATUSES), models.ProductReview.peer_reviews_at.is_(None),
+        models.ProductReview.missing_since.is_(None),  # 목록에서 사라진 상품은 읽지 않는다
+    ).order_by(models.ProductReview.updated_at.desc(), models.ProductReview.id.desc()).limit(100))
+    out, seen = [], set()
+    for review in rows:
+        pid = product_id(review)
+        if not pid or pid in seen:
+            continue
+        seen.add(pid)
+        out.append({"review_id": review.id, "product_id": pid, "product_name": review.product_name[:300],
+                    "option_text": review.option_text[:300]})
+        if len(out) >= PEER_TARGETS_MAX:
+            break
+    return out
+
+
+def expire_stale_syncs(session: Session) -> None:
+    """맡은 뒤 오래 결과가 없는 가져오기는 실패로(읽기만 하는 작업이라 다시 눌러도 된다)."""
+    limit = now() - timedelta(seconds=SYNC_STALE_SECONDS)
+    changed = False
+    for sync in session.scalars(select(models.ReviewSync).where(models.ReviewSync.status == "running")):
+        if sync.started_at is None or _utc(sync.started_at) < limit:
+            if in_peer_stage(sync):  # 목록은 이미 반영했다
+                _finish_peer_stage(sync, " · 다른 구매자 리뷰는 읽지 못했어요(PC 실행기 응답 없음)")
+            else:
+                _finish_sync(sync, "failed", "가져오지 못했어요: PC 실행기 응답 없음. 다시 눌러 주세요")
+                if sync.trigger == "daily":
+                    _notify_daily_failure(session, sync, "PC 실행기 응답 없음")
+            changed = True
+    if changed:
+        session.commit()
+
+
+# [다시 로그인했어요]가 만드는 가벼운 확인 작업(리뷰관리 화면이 로그인 상태로 열리는지 읽기만)
+LOGIN_CHECK = "login_check"
+LOGIN_CHECK_MESSAGE = "쿠팡 로그인을 확인하는 중이에요(리뷰관리 화면을 읽기만 해요)"
+
+
+def _notify_daily_failure(session: Session, sync: models.ReviewSync, reason: str) -> None:
+    logins.notify_user(session, sync.owner_id, "쿠팡 리뷰 자동 가져오기를 하지 못했어요",
+                       "하루 한 번 자동 가져오기가 실패했어요: " + reason[:300], href="/reviews")

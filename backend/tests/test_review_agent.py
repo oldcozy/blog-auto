@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import delete, update
 
 from app import logins, models, review_agent, users
+from app.reviews import clock
 from app.config import get_settings
 from app.db import SessionLocal, init_db
 from app.main import app
@@ -706,7 +707,8 @@ def fake_day(request):
 
 
 def set_clock(monkeypatch, day, hour):
-    monkeypatch.setattr(review_agent, "now", lambda: kst_at(day, hour))
+    # 연결기·가져오기 코드(app/reviews의 agent_api·syncs·syncs_api·daily)가 함께 보는 시계. 예전 review_agent.now와 같은 범위
+    monkeypatch.setattr(clock, "source", lambda: kst_at(day, hour))
 
 
 def add_old_sync(day, owner_id=None, days=1, platform="coupang"):
