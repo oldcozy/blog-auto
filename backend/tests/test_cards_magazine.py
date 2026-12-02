@@ -50,6 +50,7 @@ def test_counts_with_and_without_menu_photos(photos, count, extras):
         assert not {"collage", "circles"} & set(ctx.plan)
 
 
+@pytest.mark.slow
 def test_plan_same_within_deck_and_varies_by_seed(photos):
     """다시 만들기(seed)마다 배치가 바뀌지만 한 묶음의 내용 장은 모두 같은 배치(1장보다 2장 번호가 갑자기 커지는 일 방지)."""
     stores = _deck(photos, 8).stores
@@ -86,6 +87,7 @@ def test_missing_and_broken_extra_photos(photos, tmp_path):
     assert ctx.plan[0] not in ("collage", "circles")
 
 
+@pytest.mark.slow
 def test_every_layout_and_long_texts(photos, monkeypatch):
     deck = _deck(photos, 1, title="제목이 아주 길어서 여러 줄로 넘어가는 경우 " * 4, kicker="머리말 " * 10,
                  handle="@아주긴계정이름", accent=(30, 60, 200), show_outro=False)
@@ -93,7 +95,7 @@ def test_every_layout_and_long_texts(photos, monkeypatch):
     deck.stores[0].menu_labels = ["아주 긴 메뉴 이름이 들어간 이름표 " * 3, "", "통팥"]
     deck.stores[0].extra_photos = photos[1:4]
     for layout in cards.MAG_LAYOUTS:
-        monkeypatch.setattr(cards, "_mg_plan", lambda stores, photos, rng, layout=layout: [layout])
+        monkeypatch.setattr(cards.render, "_mg_plan", lambda stores, photos, rng, layout=layout: [layout])
         images, _, ctx = cards._render(deck, "magazine", "", 2, "")
         assert ctx.plan == [layout] and len(images) == 2
         _sizes(images)
@@ -103,8 +105,8 @@ def test_every_layout_and_long_texts(photos, monkeypatch):
         store.name = deck.stores[0].name
     for cover in cards.MAG_COVERS:
         for outro in cards.MAG_OUTROS:
-            monkeypatch.setattr(cards, "_mg_pick_cover", lambda ctx, cover=cover: cover)
-            monkeypatch.setattr(cards, "_mg_pick_outro", lambda ctx, outro=outro: outro)
+            monkeypatch.setattr(cards.render, "_mg_pick_cover", lambda ctx, cover=cover: cover)
+            monkeypatch.setattr(cards.render, "_mg_pick_outro", lambda ctx, outro=outro: outro)
             images, _, ctx = cards._render(long_deck, "magazine", "", 5, "")
             assert (ctx.cover_kind, ctx.outro_kind) == (cover, outro) and len(images) == 10
             _sizes(images)
@@ -117,7 +119,7 @@ def test_white_text_readable_on_white_photo(photos, monkeypatch, layout):
     deck = _deck(photos, 1, kicker="구미")
     deck.stores[0].photo = white
     deck.stores[0].extra_photos = [white, white]
-    monkeypatch.setattr(cards, "_mg_plan", lambda stores, photos, rng: [layout])
+    monkeypatch.setattr(cards.render, "_mg_plan", lambda stores, photos, rng: [layout])
     for seed in (1, 2, 3):
         images, _, ctx = cards._render(deck, "magazine", "", seed, "")
         pages = [Image.open(io.BytesIO(data)).convert("L") for _, data in images]
@@ -149,6 +151,7 @@ def test_empty_handle_draws_nothing_in_corner(tmp_path):
     assert corners["@mine"][1] > 200
 
 
+@pytest.mark.slow
 def test_empty_issue_hides_issue(photos, monkeypatch):
     """회차가 비면 큰 회차 표지를 고르지 않고, 표지 머리줄에도 회차 자리가 없다."""
     for issue in ("", "봄 특집"):
@@ -157,7 +160,7 @@ def test_empty_issue_hides_issue(photos, monkeypatch):
                  for s in range(40)}
         assert "issue" not in kinds
     heights = {}
-    monkeypatch.setattr(cards, "_mg_pick_cover", lambda ctx: "bottom")  # 큰 회차 표지는 머리줄에 회차를 빼므로 고정
+    monkeypatch.setattr(cards.render, "_mg_pick_cover", lambda ctx: "bottom")  # 큰 회차 표지는 머리줄에 회차를 빼므로 고정
     for issue in ("", "7"):
         deck = _deck(photos, 1, issue=issue, kicker="", show_outro=False)
         _, _, ctx = cards._render(deck, "magazine", "", 1, "")
@@ -166,6 +169,7 @@ def test_empty_issue_hides_issue(photos, monkeypatch):
     assert heights["7"] - heights[""] == cards.TOKENS["magazine"]["num"] + 26  # 회차 줄 높이 + 간격
 
 
+@pytest.mark.slow
 def test_cover_and_outro_layouts_vary_by_seed(photos):
     deck = _deck(photos, 3)
     covers, outros = set(), set()
@@ -182,6 +186,7 @@ def test_cover_and_outro_layouts_vary_by_seed(photos):
     assert "collage" not in kinds and kinds
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("cover", cards.MAG_COVERS)
 @pytest.mark.parametrize("outro", cards.MAG_OUTROS)
 @pytest.mark.parametrize("count", [1, 3, 8])
@@ -191,8 +196,8 @@ def test_cover_outro_white_text_readable_on_white_photos(photos, monkeypatch, co
     for store in deck.stores:
         store.photo = white
         store.extra_photos = [white]
-    monkeypatch.setattr(cards, "_mg_pick_cover", lambda ctx: cover)
-    monkeypatch.setattr(cards, "_mg_pick_outro", lambda ctx: outro)
+    monkeypatch.setattr(cards.render, "_mg_pick_cover", lambda ctx: cover)
+    monkeypatch.setattr(cards.render, "_mg_pick_outro", lambda ctx: outro)
     images, _, ctx = cards._render(deck, "magazine", "", 4, "")
     assert ctx.cover_kind == cover and ctx.outro_kind == outro
     _sizes(images)
@@ -210,7 +215,7 @@ def test_big_number_visible_on_any_photo(tmp_path, monkeypatch, color):
     """큰 번호: 밝은 사진이면 어두운 외곽선·그림자가 생기고 번호는 흰색으로 남는다. 어두운 사진에서도 보인다."""
     photo = _solid(tmp_path, color)
     deck = CardDeck(title="제목", stores=[CardStore(photo, "가게", "구미시 송정동")], show_outro=False)
-    monkeypatch.setattr(cards, "_mg_plan", lambda stores, photos, rng: ["number"])
+    monkeypatch.setattr(cards.render, "_mg_plan", lambda stores, photos, rng: ["number"])
     for seed in (1, 2):
         images, _, ctx = cards._render(deck, "magazine", "", seed, "")
         assert len(ctx.numbers) == 1
@@ -235,7 +240,7 @@ def test_circles_layout_has_no_pointer_lines(photos, monkeypatch):
 
     deck = _deck(photos, 1, show_outro=False)
     deck.stores[0].extra_photos = photos[2:5]
-    monkeypatch.setattr(cards, "_mg_plan", lambda stores, photos, rng: ["circles"])
+    monkeypatch.setattr(cards.render, "_mg_plan", lambda stores, photos, rng: ["circles"])
     monkeypatch.setattr(cards.ImageDraw.ImageDraw, "line", spy)
     for seed in range(6):
         images, _, ctx = cards._render(deck, "magazine", "", seed, "")
@@ -249,12 +254,12 @@ def test_menu_labels_blank_entries_skip_pill(photos, monkeypatch):
     assert cards._mg_labels(store, 3) == ["", "통팥", ""]
     assert cards._mg_labels(CardStore(photos[0], "가게", menu="고구마 · 앙버터"), 3) == ["고구마", "앙버터", ""]
     drawn = []
-    monkeypatch.setattr(cards, "_mg_pill", lambda draw, ctx, cx, cy, text, size=28: drawn.append(text))
+    monkeypatch.setattr(cards.magazine, "_mg_pill", lambda draw, ctx, cx, cy, text, size=28: drawn.append(text))
     for layout in ("collage", "circles"):
         deck = _deck(photos, 1, show_outro=False)
         deck.stores[0].extra_photos = photos[2:5]
         deck.stores[0].menu_labels = ["", "통팥", ""]
-        monkeypatch.setattr(cards, "_mg_plan", lambda stores, photos, rng, layout=layout: [layout])
+        monkeypatch.setattr(cards.render, "_mg_plan", lambda stores, photos, rng, layout=layout: [layout])
         drawn.clear()
         cards._render(deck, "magazine", "", 3, "")
         assert drawn == ["통팥"], layout

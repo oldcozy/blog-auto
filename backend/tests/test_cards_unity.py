@@ -96,6 +96,7 @@ def test_items_do_not_roll_dice(photos, monkeypatch, style, seed):
     assert [k for k, _ in images] == ["cover"] + ["item"] * 4 + ["outro"]
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("style", list(STYLES))
 def test_variant_changes_whole_deck_together(photos, style):
     """seed가 바뀌면 배치·변형이 묶음 전체에 같이 적용된다(모든 내용 장이 같은 배치)."""
