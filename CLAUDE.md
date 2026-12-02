@@ -33,19 +33,20 @@
 ## 구조
 
 - `backend/app/main.py` — FastAPI 앱. `/health`(가동 감시용).
+- `backend/app/agent_common.py` — PC 연결기 공통(인증, 연결 상태, 작업 주인의 Aside 프로필, 연결기 경로 목록). `backend/app/timeutil.py` — 시간 도우미(UTC·한국 날짜). `backend/app/ops.py` — 운영 명령(`python -m app.ops busy`: 배포가 기다릴 진행 중 작업 수).
 - `backend/app/auth.py` — 계정 로그인(서명 쿠키: 사용자 id + 비밀번호 해시로 만든 서명, 비밀번호를 바꾸면 기존 세션 무효), 아이디별·전체 로그인 실패 제한, 현재 사용자 의존성(`current_user`), 계정 관리 API(`/api/users`, `/api/me`). 프런트 요청 가로채기는 `frontend/proxy.ts`.
 - `backend/app/users.py` — 비밀번호 해시(scrypt), 아이디 규칙, 첫 관리자 만들 때 기존 데이터 옮기기(`adopt`), 관리 명령 `python -m app.users create|list|set-password|set-aside-profile`.
-- `backend/app/routes.py` — `/api/*`. 업로드, 목록(`?scope=all|mine|others`, 화면 기본은 '전체', 응답에 `owner`·`can_edit`), 수정, 승인, 삭제, 사진 내려주기. 남의 글·카드뉴스를 바꾸려 하면 403.
+- `/api/*`는 기능별 파일이다(2026-12-02에 `routes.py`를 나눔): `backend/app/posts_api.py`(글·버전·검토·사진·대표 이미지), `style_api.py`(문체 샘플·참고 블로그), `collections_api.py`(카드뉴스 모음·카드·브랜드), `routes_common.py`(공용 도우미·상태·Codex 로그인), `routes.py`는 이들을 묶기만 한다. 글 API: 업로드, 목록(`?scope=all|mine|others`, 화면 기본은 '전체', 응답에 `owner`·`can_edit`), 수정, 승인, 삭제, 사진 내려주기. 남의 글·카드뉴스를 바꾸려 하면 403.
 - `backend/app/images.py` — 사진 전처리(회전 보정, 리사이즈, HEIC 변환, EXIF/GPS 제거), 얼굴 모자이크(OpenCV YuNet, 없으면 Haar. 원본은 두고 `<이름>.blur.jpg`를 따로 만들며 `display_path(photo)`가 앱 전체에서 쓸 사진 경로를 고른다).
-- `backend/app/cards/` — 인스타 카드뉴스 렌더러(패키지: `common`·스타일별 파일·`render`)(1080×1350, 스타일 5종, 기본 `magazine`). 모음 API는 `routes.py`의 `/api/collections`, 브랜드 설정은 `insta_brand.py`.
+- `backend/app/cards/` — 인스타 카드뉴스 렌더러(패키지: `common`·스타일별 파일·`render`)(1080×1350, 스타일 5종, 기본 `magazine`). 모음 API는 `collections_api.py`의 `/api/collections`, 브랜드 설정은 `insta_brand.py`.
 - `backend/app/worker.py` — 대기 글을 꺼내 초안을 만든다. 백엔드와 같은 이미지를 명령만 바꿔 쓴다.
 - `backend/app/ai/` — 제공자와 지시문(`base.py`의 `build_prompt`). 문체 샘플(`style_samples` 테이블, 최대 5편, 편당 앞 2000자)이 있으면 기본 말투 규칙 대신 샘플 말투를 따르게 한다.
 - `backend/app/worker_state.py` — 워커가 10초마다 남기는 상태(`worker_state` 테이블). `/api/status`의 `worker`(30초 넘게 신호가 없으면 꺼짐으로 표시).
 - `backend/app/cover.py` — 사진 1~4장과 한글 문구로 900×900 대표 이미지. 꾸밈 스타일 15종(`STYLES`: 새 6·기본 띠 4·예전 5, `docs/tasks/cover-styles.md`), 다시 만들 때 직전과 다른 스타일. 글 사진 외에 기기 사진을 섞어 만들 수 있다(`/cover/with-photos`, 저장 안 함). 글꼴(OFL 5종)은 Dockerfile이 google/fonts 커밋 고정 주소에서 받는다. 제목은 가게 이름(사용자 결정, AI 문구 제안은 하지 않음).
-- 글 버전 기록(`post_versions`, 글당 20개)과 덮어쓰기 방지(`base_updated_at`이 다르면 409)는 `routes.py`.
-- `backend/app/trials/` — 체험단: AI 고르기(`picks.py`, Aside가 취향 문구로 후보만 고름), Aside 실제 신청 큐(`executions.py`), 선정 결과 확인(`checks.py`, Aside가 무신사 응모 내역을 읽기만 해서 당첨/미당첨 반영, 하루 한 번 자동). 발표일·받은 날·후기 마감(받은 날+10일)·글 연결은 `docs/tasks/trials-after.md`. 문서 `docs/tasks/trials-agent.md`.
+- 글 버전 기록(`post_versions`, 글당 20개)과 덮어쓰기 방지(`base_updated_at`이 다르면 409)는 `posts_api.py`.
+- `backend/app/trials/` — 체험단: AI 고르기(`picks.py`, Aside가 취향 문구로 후보만 고름), Aside 실제 신청 큐(`executions.py`), 선정 결과 확인(`checks.py`와 `history_match.py`·`check_report.py`·`check_schedule.py`, Aside가 무신사 응모 내역을 읽기만 해서 당첨/미당첨 반영, 하루 한 번 자동). 발표일·받은 날·후기 마감(받은 날+10일)·글 연결은 `docs/tasks/trials-after.md`. 문서 `docs/tasks/trials-agent.md`.
 - `scripts/trial_agent.py` — Windows PC에서 실행하는 연결기(`serve`, 작업 스케줄러 자동 실행). 체험단 줄(신청·고르기·결과 확인)과 후기 줄(`scripts/review_jobs.py`: 쿠팡 등록·가져오기·상품 페이지 읽기)이 동시에 돈다(`--lane all|trials|reviews`, `docs/tasks/aside-lanes.md`). 작업 주인의 Aside 프로필로 `aside exec --profile <id>`를 실행한다(프로필 없으면 실행하지 않고 실패 보고).
-- 상품 후기: `backend/app/reviews.py`(API·첨삭 큐), `backend/app/ai/reviews.py`(첨삭 지시문: 상품 정보 → 사용자 입력 → 다른 구매자 리뷰), `backend/app/review_agent.py`(연결기용 API, 하루 한 번 자동 가져오기), 화면 `frontend/app/reviews/`. 계약 `docs/tasks/product-reviews.md`·`review-daily-sync.md`.
+- 상품 후기: `backend/app/reviews/`(패키지. `api.py` 사용자 API·첨삭 큐, `agent_api.py` 연결기용 API, `syncs*.py`·`daily.py` 가져오기와 하루 한 번 자동), `backend/app/ai/reviews.py`(첨삭 지시문: 상품 정보 → 사용자 입력 → 다른 구매자 리뷰), 화면 `frontend/app/reviews/`. 계약 `docs/tasks/product-reviews.md`·`review-daily-sync.md`.
 - 체험단 예비 기능 기록: docs/tasks/trials-removed.md
 - `frontend/app/style/` — 문체 샘플 관리 화면(`/style`).
 - `frontend/lib/clipboard.ts` — 복사. 본문은 HTML(소제목 굵게, 인라인 스타일)과 일반 글자를 함께 복사한다.
