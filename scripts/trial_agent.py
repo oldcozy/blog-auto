@@ -1323,14 +1323,24 @@ _print_lock = threading.Lock()
 
 
 def emit(record):
-    """로그 한 줄. 두 줄의 스레드가 같이 써도 한 줄 안에서 섞이지 않게 한 번에 쓴다."""
+    """로그 한 줄. 두 줄의 스레드가 같이 써도 한 줄 안에서 섞이지 않게 한 번에 쓴다.
+
+    줄마다 시각(time, 이 PC 시각)을 붙인다: 연결 오류·회복이 언제였는지 기록만 보고 알 수 있게.
+    쓰지 못해도(디스크 가득·닫힌 출력) 오류를 올리지 않는다. 2026-12-02 서버: C 드라이브가 0바이트인 동안 백엔드도 내려가
+    있었고, '앱 연결 오류' 줄을 쓰다 난 오류로 두 줄의 스레드가 모두 죽어 프로세스만 남았다(앱은 '연결 안 됨',
+    작업 스케줄러는 '실행 중')."""
     lane = getattr(_lane_state, "lane", "")
     if lane and "lane" not in record:
         record = {**record, "lane": lane}
-    line = json.dumps(record, ensure_ascii=False) + "\n"
-    with _print_lock:
-        sys.stdout.write(line)
-        sys.stdout.flush()
+    if "time" not in record:
+        record = {"time": datetime.now().isoformat(timespec="seconds"), **record}
+    try:
+        line = json.dumps(record, ensure_ascii=False, default=str) + "\n"
+        with _print_lock:
+            sys.stdout.write(line)
+            sys.stdout.flush()
+    except (OSError, ValueError):
+        pass
 
 
 def log(stage, job_id, message, **extra):
@@ -1560,27 +1570,31 @@ def run_lane(api, lane, folder, aside, pick_timeout, pending_pauses=None, stop=N
 
 def run_lanes(api, lanes, folder, aside, pick_timeout):
     """줄마다 스레드 하나. 인증 오류(401/403)·Ctrl+C 같은 치명 오류는 프로세스를 끝내고(종료 코드 유지),
-    그 밖의 예상 못 한 오류는 그 줄만 잠시 쉬었다가 다시 시작한다(다른 줄은 계속)."""
+    그 밖의 예상 못 한 오류는 그 줄만 잠시 쉬었다가 다시 시작한다(다른 줄은 계속).
+
+    줄 스레드가 어떤 이유로든 끝나면 프로세스도 끝낸다(오류 처리 중에 난 오류 포함 → 종료 코드 1, 실행기가 다시 켠다).
+    스레드만 조용히 죽고 프로세스가 남으면 다시 켜 줄 것이 없다(2026-12-02 서버)."""
     fatal, done = [], threading.Event()
 
     def target(lane):
         _lane_state.lane = lane
         pending_pauses = {}
-        while not done.is_set():
-            try:
-                run_lane(api, lane, folder, aside, pick_timeout, pending_pauses, done)
-                return
-            except AuthError as exc:
-                fatal.append(exc)
-            except Exception as exc:
-                log("bridge", "", "이 줄에서 오류 · 잠시 뒤 이 줄만 다시 시작", wait_seconds=LANE_RESTART_DELAY,
-                    error=launch_summary(exc, (getattr(api, "token", ""),))[:300])
-                time.sleep(LANE_RESTART_DELAY)
-                continue
-            except BaseException as exc:  # KeyboardInterrupt·SystemExit
-                fatal.append(exc)
+        try:
+            while not done.is_set():
+                try:
+                    run_lane(api, lane, folder, aside, pick_timeout, pending_pauses, done)
+                    return
+                except AuthError as exc:
+                    fatal.append(exc)
+                    return
+                except Exception as exc:
+                    log("bridge", "", "이 줄에서 오류 · 잠시 뒤 이 줄만 다시 시작", wait_seconds=LANE_RESTART_DELAY,
+                        error=launch_summary(exc, (getattr(api, "token", ""),))[:300])
+                    time.sleep(LANE_RESTART_DELAY)
+        except BaseException as exc:  # KeyboardInterrupt·SystemExit, 위 오류 처리 중에 난 오류
+            fatal.append(exc)
+        finally:
             done.set()
-            return
 
     threads = [threading.Thread(target=target, args=(lane,), name=f"lane-{lane}", daemon=True) for lane in lanes]
     try:
@@ -1590,7 +1604,9 @@ def run_lanes(api, lanes, folder, aside, pick_timeout):
             pass
     finally:
         done.set()  # Ctrl+C로 이 반복이 끝나도 다른 줄이 다음 바퀴를 돌지 않게
-    raise fatal[0]
+    if fatal:
+        raise fatal[0]
+    raise RuntimeError("줄 스레드가 예기치 않게 끝났어요")
 
 
 def lock_lane(folder, lane):
