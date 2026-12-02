@@ -1,0 +1,334 @@
+// 블로그 글: 타입과 api(블로그 담당).
+import { json, request, upload } from "./core";
+import type { AppStatus, WorkerStatus } from "./core";
+import type { Session } from "./account";
+
+export type Photo = {
+  id: number;
+  position: number;
+  caption: string;
+  note: string; // 올릴 때 적은 사진별 한 줄 메모
+  width: number;
+  height: number;
+  url: string; // 얼굴 가리기를 켜면 모자이크 사진 주소(바뀌면 ?v= 가 달라진다)
+  blur_faces: boolean; // 얼굴 가리기(미세 모자이크) 켬
+  faces_found: number | null; // 모자이크를 만들 때 찾은 얼굴 수. 아직 안 만들었으면 null
+};
+
+export type PostStatus = "queued" | "generating" | "draft" | "failed" | "approved" | "published";
+
+/**
+ * naver: 네이버 감성(가운데 짧은 줄, 이모지, 강조 문장) · plain: 담백하게 · review: 맛집 리뷰형
+ * ref:<id> 참고 글 하나 · ref:<id>,<id>,... 참고 글 여러 개(2~5개) 중 글마다 하나 · ref:auto 예전 "참고 글 돌아가며"(새로 고를 수 없음)
+ */
+export type DecorStyle = "naver" | "plain" | "review" | `ref:${string}`;
+
+/** 컨셉에서 고른 참고 글 id 목록. 참고 글 컨셉이 아니거나 ref:auto면 빈 목록. */
+export function refIds(style: string): number[] {
+  if (!style.startsWith("ref:") || style === "ref:auto") return [];
+  return style
+    .slice(4)
+    .split(",")
+    .map(Number)
+    .filter((id) => Number.isInteger(id) && id > 0);
+}
+
+/** 참고 블로그 글의 구성 뼈대(문장은 저장하지 않음). 컨셉 "ref:<id>"로 고른다. */
+export type Reference = {
+  id: number;
+  url: string;
+  title: string;
+  skeleton: string;
+  created_at: string;
+};
+
+/** 글·카드뉴스 주인. 다른 사람 것을 볼 때 이름을 보여 준다. */
+export type Owner = { id: number; display_name: string };
+
+/** 목록 범위: 전체(다른 사람 것은 보기만) / 내 것. others(다른 사람 것만)는 서버가 아직 받지만 화면에서는 쓰지 않는다. */
+export type Scope = "all" | "mine" | "others";
+
+export const scopeQuery = (scope?: Scope) => (scope && scope !== "mine" ? `?scope=${scope}` : "");
+
+export type Post = {
+  id: number;
+  status: PostStatus;
+  place: string;
+  impression: string;
+  highlights: string;
+  direction: string;
+  extra_request: string; // 기타 요청(선택). AI에게 함께 전하는 자유 요청
+  decor_style: DecorStyle;
+  // 가게 정보(선택). 본문의 [가게정보] 자리에 정보 상자로 들어간다
+  store_name: string;
+  store_address: string;
+  store_phone: string;
+  store_hours: string;
+  store_transit: string;
+  store_parking: string;
+  // 별점(0 = 매기지 않음, 1~5)
+  rating_taste: number;
+  rating_value: number;
+  rating_mood: number;
+  rating_access: number;
+  title: string;
+  body: string;
+  tags: string[];
+  // 처리 중인 수정 요청(없으면 빈 문자열). target이 비어 있으면 글 전체
+  revision_instruction: string;
+  revision_target: string;
+  can_undo: boolean; // 바로 앞 버전으로 되돌릴 수 있는지
+  // 참고 블로그 컨셉(ref:)으로 실제 따라 쓴 참고 글 제목. 없으면 "" (예전 응답에는 빠져 있을 수 있다)
+  reference_title?: string;
+  error: string;
+  created_at: string;
+  updated_at: string;
+  photos: Photo[];
+  /** 계정 기능 이전 서버에는 없다. can_edit가 false면 다른 사람 글(보기와 복사만). */
+  owner?: Owner | null;
+  can_edit?: boolean;
+};
+
+/** 맞춤법·표현 검토 제안 하나(docs/tasks/proofread.md). original 자리에 suggestion을 넣자는 것. */
+export type ProofSuggestion = {
+  id: number;
+  field: "title" | "body";
+  kind: "맞춤법" | "띄어쓰기" | "표현" | "추천" | string;
+  original: string;
+  suggestion: string;
+  reason: string;
+  applied: boolean;
+};
+
+export type Proofread = {
+  id: number;
+  post_id: number;
+  status: "queued" | "running" | "done" | "failed";
+  title: string; // 검토한 때의 제목·본문
+  body: string;
+  suggestions: ProofSuggestion[];
+  error: string;
+  created_at: string;
+  updated_at: string;
+};
+
+export type Decor = Pick<
+  Post,
+  | "decor_style"
+  | "store_name"
+  | "store_address"
+  | "store_phone"
+  | "store_hours"
+  | "store_transit"
+  | "store_parking"
+  | "rating_taste"
+  | "rating_value"
+  | "rating_mood"
+  | "rating_access"
+>;
+
+export const EMPTY_DECOR: Decor = {
+  decor_style: "naver",
+  store_name: "",
+  store_address: "",
+  store_phone: "",
+  store_hours: "",
+  store_transit: "",
+  store_parking: "",
+  rating_taste: 0,
+  rating_value: 0,
+  rating_mood: 0,
+  rating_access: 0,
+};
+
+/** 글에서 꾸미기 관련 값만 뽑는다. */
+export const pickDecor = (post: Post): Decor =>
+  Object.fromEntries(Object.keys(EMPTY_DECOR).map((key) => [key, post[key as keyof Decor]])) as Decor;
+
+export const RATING_FIELDS = [
+  ["rating_taste", "맛"],
+  ["rating_value", "가성비"],
+  ["rating_mood", "분위기"],
+  ["rating_access", "접근성"],
+] as const;
+
+export type Memo = Pick<Post, "place" | "impression" | "highlights" | "direction" | "extra_request"> & Decor;
+
+export type StyleSample = {
+  id: number;
+  title: string;
+  body: string;
+  created_at: string;
+};
+
+export const STATUS_LABEL: Record<PostStatus, string> = {
+  queued: "대기 중",
+  generating: "작성 중",
+  draft: "초안",
+  failed: "실패",
+  approved: "승인됨",
+  published: "올림 완료",
+};
+
+/** 버전 기록 목록의 한 줄(최신순). reason 예: "직접 수정 전", "다시 쓰기 전", "수정 요청 전", "되돌리기 전". */
+export type VersionSummary = {
+  id: number;
+  reason: string;
+  created_at: string;
+  title: string;
+  preview: string;
+};
+
+export type Version = {
+  id: number;
+  reason: string;
+  created_at: string;
+  title: string;
+  body: string;
+  tags: string[];
+};
+
+/** group: 화면 묶음(new 새 스타일, basic 기본 띠, classic 예전 꾸밈). 예전 백엔드나 랜덤에는 없다. */
+/** 꾸밈 옮기기: free 아무 데나 / band 가로 띠라 위아래로만 / corner 가까운 모서리 / anchor 정해진 자리(anchors) 중에서 */
+export type CoverMove = "free" | "band" | "corner" | "anchor";
+export type CoverStyle = {
+  id: string;
+  label: string;
+  group?: "new" | "basic" | "classic";
+  move?: CoverMove;
+  anchors?: string[];
+};
+/** 꾸밈 가운데의 0~1 비율 좌표(미리보기에서 끌어 놓은 곳) */
+export type CoverPosition = { x: number; y: number };
+/** style, style_label은 예전 백엔드 응답에는 없다. */
+export type CoverResult = {
+  url: string;
+  style?: string;
+  style_label?: string;
+  /** 실제로 그린 꾸밈 영역 [왼, 위, 오른, 아래] 0~1 비율(끌기 손잡이 자리). 예전 백엔드면 없음 */
+  box?: [number, number, number, number] | null;
+  move?: CoverMove;
+  anchor?: string | null;
+};
+
+export const api = {
+  /** 대표 이미지 만들기. style 기본 "random", previous_style은 직전에 나온 스타일(다른 스타일로 다시 만들 때). */
+  createCover: (
+    id: number,
+    body: {
+      photo_ids: number[];
+      title: string;
+      subtitle: string;
+      style?: string;
+      previous_style?: string;
+      seed?: number;
+      /** 사진 배치·자르기 무작위 값(없으면 seed) */
+      photo_seed?: number;
+      /** 랜덤 스타일 고르기·꾸밈 색·변형 무작위 값(없으면 seed) */
+      decor_seed?: number;
+      position?: CoverPosition | null;
+      anchor?: string | null;
+    },
+  ) => request<CoverResult>(`/posts/${id}/cover`, json("POST", body)),
+  /**
+   * 글 사진과 기기에서 새로 고른 사진을 섞어 대표 이미지 만들기. slots는 칸 순서대로 "p<사진 id>" 또는 "e<extra 번호>".
+   * 새 사진은 글 사진에 더해지지 않고 이번 만들기에만 쓰인다(다시 만들 때 같은 파일을 다시 보낸다).
+   */
+  createCoverWithPhotos: (
+    id: number,
+    body: {
+      slots: string[];
+      extra: { file: File; blur: boolean }[];
+      title: string;
+      subtitle: string;
+      style?: string;
+      previous_style?: string;
+      seed?: number;
+      /** 사진 배치·자르기 무작위 값(없으면 seed) */
+      photo_seed?: number;
+      /** 랜덤 스타일 고르기·꾸밈 색·변형 무작위 값(없으면 seed) */
+      decor_seed?: number;
+      position?: CoverPosition | null;
+      anchor?: string | null;
+    },
+  ) => {
+    const form = new FormData();
+    form.append("slots", body.slots.join(","));
+    for (const item of body.extra) {
+      form.append("extra", item.file, item.file.name);
+      form.append("extra_blur", item.blur ? "1" : "0");
+    }
+    form.append("title", body.title);
+    form.append("subtitle", body.subtitle);
+    if (body.style) form.append("style", body.style);
+    if (body.previous_style) form.append("previous_style", body.previous_style);
+    if (body.seed !== undefined) form.append("seed", String(body.seed));
+    if (body.photo_seed !== undefined) form.append("photo_seed", String(body.photo_seed));
+    if (body.decor_seed !== undefined) form.append("decor_seed", String(body.decor_seed));
+    if (body.position) {
+      form.append("position_x", String(body.position.x));
+      form.append("position_y", String(body.position.y));
+    }
+    if (body.anchor) form.append("anchor", body.anchor);
+    return upload<CoverResult>(`/posts/${id}/cover/with-photos`, form);
+  },
+  /** 대표 이미지 꾸밈 스타일 목록. 맨 앞은 {id:"random", label:"랜덤"}. 못 읽으면 빈 목록(예전 백엔드). */
+  coverStyles: async (): Promise<CoverStyle[]> => {
+    try {
+      const styles = await request<CoverStyle[]>("/cover/styles");
+      return Array.isArray(styles) ? styles : [];
+    } catch {
+      return [];
+    }
+  },
+  session: () => request<Session>("/session", { cache: "no-store" }),
+  login: (username: string, password: string) => request<void>("/login", json("POST", { username, password })),
+  logout: () => request<void>("/logout", json("POST")),
+  status: () => request<AppStatus>("/status", { cache: "no-store" }),
+  /** 워커 상태. 못 읽으면 null(화면에는 아무것도 안 보인다). */
+  workerStatus: async (): Promise<WorkerStatus | null> => {
+    try {
+      return (await request<AppStatus>("/status", { cache: "no-store" })).worker ?? null;
+    } catch {
+      return null;
+    }
+  },
+  /** scope 기본은 내 글. others는 다른 사람 글(보기만). */
+  listPosts: (scope?: Scope) => request<Post[]>(`/posts${scopeQuery(scope)}`),
+  getPost: (id: number) => request<Post>(`/posts/${id}`),
+  /** onProgress를 주면 올리는 진행률(0~1)을 알려 준다. */
+  createPost: (form: FormData, onProgress?: (ratio: number) => void) => upload<Post>("/posts", form, onProgress),
+  /** base는 화면에 있는 글의 updated_at 그대로. 서버 글이 그사이 바뀌었으면 409. */
+  updatePost: (id: number, changes: { title?: string; body?: string; tags?: string[] }, base?: string) =>
+    request<Post>(`/posts/${id}`, json("PATCH", { ...changes, base_updated_at: base })),
+  regenerate: (id: number, memo?: Partial<Memo>, base?: string) =>
+    request<Post>(`/posts/${id}/regenerate`, json("POST", { ...(memo ?? {}), base_updated_at: base })),
+  revise: (id: number, instruction: string, target = "", base?: string) =>
+    request<Post>(`/posts/${id}/revise`, json("POST", { instruction, target, base_updated_at: base })),
+  /** 사진 얼굴 가리기 켜고 끄기. 켜면 서버가 그때 모자이크를 만든다. */
+  setPhotoBlur: (id: number, photoId: number, blurFaces: boolean) =>
+    request<Photo>(`/posts/${id}/photos/${photoId}`, json("PATCH", { blur_faces: blurFaces })),
+  undo: (id: number) => request<Post>(`/posts/${id}/undo`, json("POST")),
+  /** 맞춤법·표현 검토: 마지막 결과(없으면 null), 맡기기, 고른 제안 반영. */
+  getProofread: (id: number) => request<Proofread | null>(`/posts/${id}/proofread`, { cache: "no-store" }),
+  startProofread: (id: number) => request<Proofread>(`/posts/${id}/proofread`, json("POST")),
+  applyProofread: (id: number, ids: number[], base?: string) =>
+    request<Post>(`/posts/${id}/proofread/apply`, json("POST", { ids, base_updated_at: base })),
+  listVersions: (id: number) => request<VersionSummary[]>(`/posts/${id}/versions`, { cache: "no-store" }),
+  getVersion: (id: number, vid: number) => request<Version>(`/posts/${id}/versions/${vid}`, { cache: "no-store" }),
+  restoreVersion: (id: number, vid: number, base?: string) =>
+    request<Post>(`/posts/${id}/versions/${vid}/restore`, json("POST", { base_updated_at: base })),
+  approve: (id: number) => request<Post>(`/posts/${id}/approve`, json("POST")),
+  unapprove: (id: number) => request<Post>(`/posts/${id}/unapprove`, json("POST")),
+  markPublished: (id: number) => request<Post>(`/posts/${id}/published`, json("POST")),
+  unpublish: (id: number) => request<Post>(`/posts/${id}/unpublish`, json("POST")),
+  cancel: (id: number) => request<Post>(`/posts/${id}/cancel`, json("POST")),
+  deletePost: (id: number) => request<void>(`/posts/${id}`, json("DELETE")),
+  listReferences: () => request<Reference[]>("/references"),
+  createReference: (url: string) => request<Reference>("/references", json("POST", { url })),
+  deleteReference: (id: number) => request<void>(`/references/${id}`, json("DELETE")),
+  listStyleSamples: () => request<StyleSample[]>("/style-samples"),
+  createStyleSample: (sample: { title: string; body: string }) =>
+    request<StyleSample>("/style-samples", json("POST", sample)),
+  deleteStyleSample: (id: number) => request<void>(`/style-samples/${id}`, json("DELETE")),
+};

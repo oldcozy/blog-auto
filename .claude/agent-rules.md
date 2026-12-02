@@ -11,7 +11,7 @@
 - **커밋은 자기 브랜치에만** 한다(작성자 oldcozy, 메시지 끝에 Co-Authored-By 줄). `main` 합치기와 푸시는 메인만 한다.
 - 일을 시작할 때 `git merge main`으로 최신 `main`을 받는다. 충돌이 자기 기능 파일이면 직접 풀고, 공통 파일이면 메인에 알린다.
 - **DB 스키마(모델·Alembic) 변경은 메인이 한다.** 필요한 칸·표를 메인에 보내면 메인이 리비전 번호를 정하고 `main`에 넣는다(두 에이전트가 같은 번호를 만들면 꼬인다).
-- 여러 기능이 같이 쓰는 파일(`backend/app/routes.py`, `backend/app/worker.py`, `frontend/lib/api.ts`)은 **자기 기능 부분만** 고친다. 다른 기능 부분이나 공용 함수는 메인에 요청한다.
+- 여러 기능이 같이 쓰는 파일(`backend/app/routes.py`, `backend/app/worker.py`)은 **자기 기능 부분만** 고친다. 다른 기능 부분이나 공용 함수는 메인에 요청한다.
 - **화면 모양은 공용 부품·공용 클래스만 쓴다**(`docs/ui-guide.md`). 버튼·탭·쪽 넘기기·설정 버튼·범위 전환처럼 여러 화면에 나오는 모양을 자기 화면 안에서 새로 만들지 않는다. 공용에 없으면 메인에 요청한다.
 
 ## 담당 나누기
@@ -23,7 +23,7 @@
 | **체험단** | `backend/app/trials/**`, `scripts/trial_agent.py`(체험단 작업과 연결기 공용 뼈대: 실행 반복·API·Aside 실행)·`run_trial_agent.ps1`·`install_trial_agent_task.ps1`, `frontend/app/trials/**`, `Trial*.tsx`·`Trials.module.css`, `docs/tasks/trials*.md`, 관련 테스트 |
 | **후기** | `backend/app/reviews.py`, `backend/app/ai/reviews.py`(첨삭 지시문), `worker.py`의 후기 첨삭 부분, `frontend/app/reviews/**`, 후기 화면 컴포넌트, `docs/tasks/product-reviews.md`, `backend/app/review_agent.py`(연결기용 후기 API: 등록·가져오기), 연결기의 후기 작업(`scripts/review_jobs.py`로 분리, `trial_agent.py`에는 부르는 자리만), 관련 테스트. **후기의 Aside 작업(쿠팡 등록·가져오기·다른 구매자 리뷰 읽기)까지 전부 후기 담당**(2026-11-17 사용자 지적: 체험단 담당이 후기 일을 하지 않는다) |
 
-`lib/api.ts`는 각자 자기 기능의 타입·함수 부분만. 어디에도 안 맞는 파일은 메인에 묻는다.
+프런트 API는 기능별 파일이다(2026-12-02에 `lib/api.ts`를 나눔): `frontend/lib/api/posts.ts`(블로그), `collections.ts`(카드뉴스), `trials.ts`(체험단), `reviews.ts`(후기), `core.ts`·`account.ts`(메인). 화면은 지금처럼 `@/lib/api`에서 가져다 쓴다(`lib/api.ts`는 다시 내보내기만 한다). 다른 기능 파일의 타입이 필요하면 `import type`으로 가져오고, 값(함수·상수)은 `core.ts`의 것만 가져다 쓴다(서로 물리는 import를 막으려고). 어디에도 안 맞는 파일은 메인에 묻는다.
 
 ## 확인 명령 (자기 작업 폴더 루트에서)
 - 백엔드 테스트(회사 PC, 호스트 Python): `cd backend && D:\dev\blog-auto\backend\.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider`
