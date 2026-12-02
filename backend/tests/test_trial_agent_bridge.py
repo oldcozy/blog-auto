@@ -19,6 +19,61 @@ spec.loader.exec_module(bridge)
 JOB = "a" * 32
 
 
+@pytest.fixture(autouse=True)
+def no_real_pid_file(tmp_path_factory, monkeypatch):
+    """serve()를 부르는 테스트가 서버 노트북의 진짜 PID 파일(%ProgramData%\\infra-deploy)을 덮어쓰지 않게 한다."""
+    monkeypatch.setenv("ProgramData", str(tmp_path_factory.mktemp("programdata")))
+
+
+def _pid_file(base):
+    return base / bridge.PID_DIR_NAME / bridge.PID_FILE_NAME
+
+
+def test_pid_file_written_when_folder_exists(tmp_path, monkeypatch):
+    monkeypatch.setenv("ProgramData", str(tmp_path))
+    (tmp_path / bridge.PID_DIR_NAME).mkdir()
+    _pid_file(tmp_path).write_text("1", encoding="ascii")  # 예전 번호는 덮어쓴다
+    bridge.write_pid_file()
+    assert _pid_file(tmp_path).read_bytes() == str(bridge.os.getpid()).encode("ascii")
+    assert [p.name for p in (tmp_path / bridge.PID_DIR_NAME).iterdir()] == [bridge.PID_FILE_NAME]  # 임시 파일을 남기지 않음
+
+
+def test_pid_file_skipped_without_folder_or_env(tmp_path, monkeypatch):
+    monkeypatch.setenv("ProgramData", str(tmp_path))
+    bridge.write_pid_file()
+    assert list(tmp_path.iterdir()) == []  # 폴더를 새로 만들지 않는다
+    monkeypatch.delenv("ProgramData")
+    bridge.write_pid_file()
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_pid_file_write_failure_does_not_stop_agent(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("ProgramData", str(tmp_path))
+    _pid_file(tmp_path).mkdir(parents=True)  # 그 경로가 폴더라 바꿔 넣지 못한다
+    bridge.write_pid_file()
+    assert _pid_file(tmp_path).is_dir()
+    assert [p.name for p in (tmp_path / bridge.PID_DIR_NAME).iterdir()] == [bridge.PID_FILE_NAME]
+    lines = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert len(lines) == 1 and "PID 파일" in lines[0]["message"]
+
+
+def test_serve_writes_pid_file_after_locks(tmp_path, monkeypatch):
+    base = tmp_path / "programdata"
+    (base / bridge.PID_DIR_NAME).mkdir(parents=True)
+    monkeypatch.setenv("ProgramData", str(base))
+    held = bridge.lock_lane(tmp_path, "trials")
+    try:
+        with pytest.raises(RuntimeError):  # 줄 잠금을 못 잡은 연결기는 PID를 적지 않는다
+            bridge.serve(SimpleNamespace(post=lambda *a, **k: {}), SimpleNamespace(lane="trials", aside=aside_file(tmp_path)), tmp_path)
+    finally:
+        held.close()
+    assert not _pid_file(base).exists()
+    monkeypatch.setattr(bridge.time, "sleep", lambda _: (_ for _ in ()).throw(KeyboardInterrupt()))
+    with pytest.raises(KeyboardInterrupt):
+        bridge.serve(SimpleNamespace(post=lambda *a, **k: {}), SimpleNamespace(lane="trials", aside=aside_file(tmp_path)), tmp_path)
+    assert _pid_file(base).read_text(encoding="ascii") == str(bridge.os.getpid())  # 꺼져도 지우지 않는다
+
+
 def test_url_validation_and_secret_context(tmp_path):
     for address in ("http://example.com", "https://user:pass@example.com", "https://example.com/path", "https://example.com?token=x",
                     "http://100.128.0.1:8000", "http://192.168.0.2:8000"):

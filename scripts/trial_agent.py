@@ -1605,6 +1605,36 @@ def lock_lane(folder, lane):
 
 
 LANE_LABELS = {"trials": "체험단 신청·고르기·결과 확인", "reviews": "후기 등록·후기 가져오기"}
+PID_DIR_NAME = "infra-deploy"
+PID_FILE_NAME = "sseobom-agent.pid"
+
+
+def write_pid_file():
+    """자기 PID를 %ProgramData%\\infra-deploy\\sseobom-agent.pid에 쓴다(숫자만, 시작할 때마다 덮어씀).
+
+    자동 배포(infra 저장소)가 연결기를 껐다 켠 뒤 새 연결기가 떴는지 이 파일로 확인한다.
+    그 폴더가 이미 있을 때만 쓴다(서버 노트북에만 있다. 개발 PC에서는 아무 일도 안 한다). 폴더를 만들지 않고,
+    꺼질 때 지우지도 않는다. 쓰지 못해도 연결기는 계속 돈다.
+    줄을 나눠 연결기를 둘 띄우면(--lane trials, --lane reviews 따로) 둘이 같은 파일을 덮어써서 나중에 뜬 쪽만
+    남는다. 지금 서버는 --lane all 하나로 돈다.
+    """
+    base = os.environ.get("ProgramData")
+    if not base:
+        return
+    folder = Path(base) / PID_DIR_NAME
+    if not folder.is_dir():
+        return
+    target = folder / PID_FILE_NAME
+    temp = folder / f"{PID_FILE_NAME}.{os.getpid()}.tmp"
+    try:
+        temp.write_text(str(os.getpid()), encoding="ascii")
+        os.replace(temp, target)
+    except OSError as error:
+        emit({"stage": "bridge", "message": f"PID 파일을 쓰지 못했어요({target}): {error.__class__.__name__}"})
+        try:
+            temp.unlink()
+        except OSError:
+            pass
 
 
 def serve(api, args, folder):
@@ -1619,6 +1649,7 @@ def serve(api, args, folder):
     try:
         for name in lanes:
             locks.append(lock_lane(folder, name))
+        write_pid_file()
         labels = " / ".join(f"{name}: {LANE_LABELS[name]}" for name in lanes)
         emit({"stage": "bridge", "lane": lane, "message": f"PC 실행기 연결 시작 · 맡은 줄 {labels} (종료: Ctrl+C)"})
         if len(lanes) == 1:
