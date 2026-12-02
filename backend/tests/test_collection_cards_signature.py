@@ -301,3 +301,38 @@ def test_changes_not_drawn_on_cards_keep_them_fresh(client: TestClient, change):
     else:
         _set_photo(pa[1], note="소금빵")
     assert client.get(url).json()["cards_stale"] is False
+
+
+def test_reading_collections_never_makes_blur_files(client: TestClient, monkeypatch):
+    """서명 계산은 값만 본다: 목록·조회 때 얼굴 가리기 파일(display_path)을 만들지 않는다."""
+    from app import collections_api
+
+    a = _post(client, photos=2, store_name="가게A")
+    collection = _create(client, [a["id"]])
+    _set(collection["id"], status=models.DRAFT, cards=_cards_plain([a["id"]]))
+    url = f"/api/collections/{collection['id']}"
+    _render(client, url)
+    _set_photo(a["photos"][0]["id"], blur_faces=True)
+
+    def _boom(*args, **kwargs):
+        raise AssertionError("조회 때 display_path를 부르면 안 된다")
+
+    monkeypatch.setattr(collections_api, "display_path", _boom)
+    assert client.get(url).json()["cards_stale"] is True
+    assert client.get("/api/collections").status_code == 200
+
+
+@pytest.mark.parametrize(
+    "address, area",
+    [
+        ("경기 수원시 영통구 매탄동 1", "영통구 매탄동"),
+        ("서울특별시 강남구 테헤란로 1 (역삼동)", "강남구 역삼동"),
+        ("", ""),
+    ],
+)
+def test_item_area_is_what_the_card_draws(client: TestClient, address, area):
+    """편집 화면의 동네는 서버가 내려 준다(카드에 찍히는 short_area와 같은 값, 리팩토링 점검 7-b)."""
+    a = _post(client, store_name="가게A", store_address=address)
+    collection = _create(client, [a["id"]])
+    assert collection["items"][0]["area"] == area
+    assert client.get("/api/collections").json()[0]["items"][0]["area"] == area

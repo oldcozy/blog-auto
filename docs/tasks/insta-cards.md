@@ -30,6 +30,8 @@
 ```
 - 글자 수 기준: kicker 12자, title 16자, subtitle 24자, line 24자, menu 20자, outro.line 24자 이내.
 - 가게 이름, 별점, 동네는 cards에 넣지 않는다. 렌더링할 때 그 글의 `store_name`(없으면 `place`), `rating_taste`, `store_address`에서 가져온다.
+  - 모음 응답의 항목마다 `area`(카드에 찍히는 동네, `short_area(store_address)`)를 내려 준다(2026-12-03). 편집 화면은 주소를 따로 해석하지 않고 이 값을 보여 준다.
+  - 서명과 카드 입력은 `collections_api._store_picks` 한 곳에서 메인 사진·메뉴 사진·이름·동네·별점·이름표를 고른다(한쪽만 바꾸지 않는다).
 
 ### API (백엔드, `routes.py`/`schemas.py`)
 - `POST /api/collections` `{title, post_ids: int[] (1~8개, 순서대로)}` → 201 CollectionOut, status queued(워커가 문구를 만든다).

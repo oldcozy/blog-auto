@@ -400,6 +400,7 @@ class CollectionItemOut(BaseModel):
     place: str
     rating_taste: int
     store_address: str
+    area: str = ""  # 카드에 찍히는 동네(cards.short_area). 화면은 주소를 따로 해석하지 않고 이 값을 보여 준다
     photos: list[CollectionPhotoOut]  # 그 글의 사진 전부(카드 사진 고르기용)
 
 
@@ -435,7 +436,9 @@ class CollectionOut(BaseModel):
     @classmethod
     def from_model(cls, collection, cards_state: tuple[int, bool, bool] = (0, False, False),
                    user_id: int | None = None) -> "CollectionOut":
-        """cards_state = (장수, 예전 카드인지, 서명 있음). routes._cards_state가 만든다."""
+        """cards_state = (장수, 예전 카드인지, 서명 있음). collections_api._cards_state가 만든다."""
+        from app.cards import short_area  # cards가 이 파일의 상수를 가져다 쓰므로 여기서 가져온다(순환 방지)
+
         owner = collection.owner
         cards_count, cards_stale, cards_signed = cards_state
         return cls(
@@ -466,6 +469,7 @@ class CollectionOut(BaseModel):
                     place=item.post.place,
                     rating_taste=item.post.rating_taste,
                     store_address=item.post.store_address,
+                    area=short_area(item.post.store_address),
                     photos=[
                         CollectionPhotoOut(id=p.id, url=photo_url(p.id, bool(p.blur_faces)), note=p.note or "")
                         for p in item.post.photos
