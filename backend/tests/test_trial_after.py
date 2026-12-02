@@ -14,7 +14,7 @@ from app import models, users
 from app.config import get_settings
 from app.db import SessionLocal, init_db
 from app.main import app
-from app.trials import checks, dedupe
+from app.trials import check_schedule, checks, dedupe
 from app.trials.schemas import KST, parse_announce
 from tests.test_accounts import accounts  # noqa: F401  (픽스처 재사용: alice 프로필 있음, bob 없음)
 from tests.test_trial_agent_bridge import aside_out, bridge, fake_aside, ClientApi
@@ -105,6 +105,7 @@ def test_parse_announce_dates_and_year_inference():
     assert parse_announce("11-16", late) == noon(2026, 11, 16)
 
 
+@pytest.mark.usefixtures("web_apply_on")
 def test_report_and_pick_save_announce_date(client):
     online(client)
     trial_id = add_trial(1, status="new", options="M")
@@ -197,6 +198,7 @@ def test_claim_without_profile_closes_check(client):
 
 # ---------------------------------------------------------------- 결과 확인: 연결기 순서
 
+@pytest.mark.usefixtures("web_apply_on")
 def test_claim_order_apply_and_pick_first_then_check(client):
     add_trial(1)
     new_id = add_trial(2, status="new", options="M")
@@ -1038,7 +1040,7 @@ def test_applied_trials_lists_unlinked_cards_first():
 def test_due_trials_not_cut_by_list_limit(client, monkeypatch):
     """신청함이 MAX_TRIALS보다 많아도 오늘 발표 카드가 incremental 대상에서 빠지지 않는다(2026-11-26 admin 234장 중
     번호를 아는 오늘 발표 7장이 '번호 모르는 카드 먼저' 정렬로 200장 밖에 밀려 '발표 완료된 신청이 없어요')."""
-    monkeypatch.setattr(checks, "MAX_TRIALS", 2)
+    monkeypatch.setattr(check_schedule, "MAX_TRIALS", 2)
     owner = _me()
     today = datetime.now(KST).replace(hour=12, minute=0, second=0, microsecond=0)
     for event in (61001, 61002, 61003):

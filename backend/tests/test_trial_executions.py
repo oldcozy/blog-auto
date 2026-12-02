@@ -12,6 +12,8 @@ from app.config import get_settings
 from app.db import SessionLocal, init_db
 from app.main import app
 
+pytestmark = pytest.mark.usefixtures("web_apply_on")  # 이 파일은 전부 웹 신청 흐름을 시험한다(conftest 기본값은 꺼짐)
+
 AUTH = {"Authorization": "Bearer " + "t" * 40}
 
 

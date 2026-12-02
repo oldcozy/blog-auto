@@ -11,7 +11,7 @@ os.environ["APP_PASSWORD"] = ""
 # 컨테이너 안에서 돌려도 실제 알림 메일·슬랙을 보내지 않는다
 for _key in ("NOTIFY_EMAIL_USER", "NOTIFY_EMAIL_APP_PASSWORD", "SLACK_BOT_TOKEN"):
     os.environ[_key] = ""
-os.environ.setdefault("TRIAL_WEB_APPLY", "true")  # 예전 웹 신청 테스트는 켜고 돈다. 꺼짐은 각 테스트가 monkeypatch로
+os.environ.setdefault("TRIAL_WEB_APPLY", "false")  # 운영과 같게 꺼짐. 웹 신청을 시험하는 테스트만 web_apply_on으로 켠다
 
 import pytest  # noqa: E402
 
@@ -60,3 +60,11 @@ def reset_logins(monkeypatch, local_user_with_aside_profile):
     wipe()
     yield sent
     wipe()
+
+
+@pytest.fixture
+def web_apply_on(monkeypatch):
+    """무신사 웹 신청(TRIAL_WEB_APPLY)을 켠다. 운영 기본값은 꺼짐이라, 웹 신청 흐름을 시험하는 테스트만 이 fixture를 쓴다."""
+    from app.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "trial_web_apply", True)

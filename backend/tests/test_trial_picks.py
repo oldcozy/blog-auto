@@ -240,6 +240,7 @@ def test_stale_running_pick_fails_so_next_pick_can_start(client):
     start(client)
 
 
+@pytest.mark.usefixtures("web_apply_on")
 def test_candidates_are_not_applied_and_execution_needs_option(client):
     """고른 후보는 신청 상태가 아니다(new). 옵션이 있으면 기존 '에이전트가 신청'으로 신청할 수 있다."""
     from uuid import uuid4
@@ -258,6 +259,7 @@ def test_candidates_are_not_applied_and_execution_needs_option(client):
     assert created.json()["items"][0]["option"] == "사이즈 M, 없으면 L / 블랙"
 
 
+@pytest.mark.usefixtures("web_apply_on")
 def test_new_pick_blocked_while_my_apply_job_waits_or_runs(client):
     """신청 작업이 대기·진행 중이면 새로 고르기는 409. 끝나거나 확인 필요(needs_review)면 다시 고를 수 있다."""
     from uuid import uuid4

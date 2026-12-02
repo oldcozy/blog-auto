@@ -102,6 +102,7 @@ def _start_job(client):
     return client.post("/api/trials/executions", json=body)
 
 
+@pytest.mark.usefixtures("web_apply_on")
 def test_apply_reports_login_ok_on_first_item_and_lost_on_login_block(client):
     assert _start_job(client).status_code == 201
     claimed = client.post("/api/trials/agent/claim", headers=AUTH).json()
@@ -113,6 +114,7 @@ def test_apply_reports_login_ok_on_first_item_and_lost_on_login_block(client):
     assert musinsa(client)["state"] == "lost"
 
 
+@pytest.mark.usefixtures("web_apply_on")
 def test_preflight_and_check_failures_report_by_login_flag(client):
     assert _start_job(client).status_code == 201
     claimed = client.post("/api/trials/agent/claim", headers=AUTH).json()
@@ -132,6 +134,7 @@ def test_preflight_and_check_failures_report_by_login_flag(client):
 
 # ---------------------------------------------------------------- 2. 멈춤
 
+@pytest.mark.usefixtures("web_apply_on")
 def test_lost_pauses_auto_pick_and_apply_but_manual_pick_is_allowed(client, clock):
     report(False, "로그인 화면")
     settings(client, auto_pick_prompt="블랙 니트")

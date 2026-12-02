@@ -194,6 +194,7 @@ def run_job(client, tmp_path, monkeypatch, responses, hooks=None, count=2, profi
     return ids, job, calls, api, result
 
 
+@pytest.mark.usefixtures("web_apply_on")
 def test_aside_applies_each_item_once_and_records_details(server, tmp_path, monkeypatch):
     ids, job, calls, api, result = run_job(server, tmp_path, monkeypatch,
                                            [LOGGED_IN, aside_out(APPLIED, session="s-a"), aside_out(APPLIED, session="s-b")],
@@ -218,6 +219,7 @@ def test_aside_applies_each_item_once_and_records_details(server, tmp_path, monk
         assert {session.get(models.Trial, i).status for i in ids} == {"applied"}
 
 
+@pytest.mark.usefixtures("web_apply_on")
 def test_aside_already_and_skipped(server, tmp_path, monkeypatch):
     already = {**APPLIED, "status": "already", "evidence": "신청 내역에 있음", "consents": []}
     skipped = {"status": "skipped", "option": "", "consents": [], "penalty": "", "evidence": "", "detail": "M 옵션 없음"}
@@ -229,6 +231,7 @@ def test_aside_already_and_skipped(server, tmp_path, monkeypatch):
         assert session.get(models.Trial, ids[1]).status == "new"
 
 
+@pytest.mark.usefixtures("web_apply_on")
 def test_aside_blocked_pauses_whole_batch(server, tmp_path, monkeypatch):
     blocked = {"status": "blocked", "option": "M / 블랙", "consents": [], "penalty": "",
                "evidence": "", "detail": "필수 동의 있음. 앱 설정에서 '필수 동의 대행'을 켜면 진행할 수 있어요"}
@@ -241,6 +244,7 @@ def test_aside_blocked_pauses_whole_batch(server, tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("failure", ["exit", "not-json", "timeout-outcome", "process-timeout", "bad-answer", "no-evidence"])
+@pytest.mark.usefixtures("web_apply_on")
 def test_aside_failures_are_unknown_and_never_retried(server, tmp_path, monkeypatch, failure):
     response = {
         "exit": (1, json.dumps({"session": {"id": "s-x"}, "outcome": "failed", "answer": "", "error": "browser crashed"})),
@@ -260,6 +264,7 @@ def test_aside_failures_are_unknown_and_never_retried(server, tmp_path, monkeypa
         assert "browser crashed" in job["items"][0]["detail"] and "Aside 세션 s-x" in job["items"][0]["detail"]
 
 
+@pytest.mark.usefixtures("web_apply_on")
 def test_aside_cancel_before_click_records_skip_and_stops(server, tmp_path, monkeypatch):
     def cancel():
         job = server.get("/api/trials/executions").json()["execution"]
@@ -273,6 +278,7 @@ def test_aside_cancel_before_click_records_skip_and_stops(server, tmp_path, monk
         assert {session.get(models.Trial, i).status for i in ids} == {"new"}
 
 
+@pytest.mark.usefixtures("web_apply_on")
 def test_aside_cancel_during_item_keeps_result_and_stops_rest(server, tmp_path, monkeypatch):
     def cancel():
         job = server.get("/api/trials/executions").json()["execution"]
@@ -292,6 +298,7 @@ def test_aside_cancel_during_item_keeps_result_and_stops_rest(server, tmp_path, 
     # 답은 왔지만 logged_in이 없다: 로그인이라는 말이 있어도 로그인 풀림으로 보지 않는다
     (aside_out("로그인 여부를 판단하지 못했어요"), "시작 전 점검 실패(Aside 답을 해석하지 못함)", False),
 ])
+@pytest.mark.usefixtures("web_apply_on")
 def test_aside_preflight_failure_keeps_items_pending(server, tmp_path, monkeypatch, preflight, head, login):
     """T4: 시작 전 점검 실패 이유를 나눈다. '로그인 풀림' 안내(홈 할 일·상태 줄)는 logged_in=false일 때만."""
     ids, job, calls, api, result = run_job(server, tmp_path, monkeypatch, [preflight])
@@ -870,6 +877,7 @@ def test_serve_stops_on_auth_or_other_errors(tmp_path, monkeypatch, error):
     assert sleeps == []
 
 
+@pytest.mark.usefixtures("web_apply_on")
 def test_auth_error_during_job_pauses_and_stops(server, tmp_path, monkeypatch):
     queue_job(server, 1, claim=False)
     fake_aside(monkeypatch, [LOGGED_IN])
@@ -888,6 +896,7 @@ def test_auth_error_during_job_pauses_and_stops(server, tmp_path, monkeypatch):
     assert sleeps == []
 
 
+@pytest.mark.usefixtures("web_apply_on")
 def test_report_lost_response_resends_same_result_without_rerunning_aside(server, tmp_path, monkeypatch):
     monkeypatch.setattr(bridge.time, "sleep", lambda _: None)
     ids, execution, claim_token = queue_job(server, 2)
@@ -904,6 +913,7 @@ def test_report_lost_response_resends_same_result_without_rerunning_aside(server
     assert not any(path.endswith("/pause") for path, _ in api.calls)
 
 
+@pytest.mark.usefixtures("web_apply_on")
 def test_retries_exhausted_pause_only_that_job_and_loop_continues(server, tmp_path, monkeypatch):
     ids = queue_job(server, 2, claim=False)
     calls = fake_aside(monkeypatch, [LOGGED_IN])
@@ -926,6 +936,7 @@ def test_retries_exhausted_pause_only_that_job_and_loop_continues(server, tmp_pa
         assert {session.get(models.Trial, i).status for i in ids} == {"new"}
 
 
+@pytest.mark.usefixtures("web_apply_on")
 def test_pause_that_cannot_be_sent_is_retried_after_reconnect(server, tmp_path, monkeypatch):
     queue_job(server, 1, claim=False)
     fake_aside(monkeypatch, [LOGGED_IN])
@@ -1273,6 +1284,7 @@ def test_pick_prompt_with_many_exclusions_fits(monkeypatch):
 
 # ------------------------------------------------------------ 연결기 재시작 때 남은 신청 작업(2026-11-19 서버 seul 52d514…)
 
+@pytest.mark.usefixtures("web_apply_on")
 def test_restart_pauses_job_left_running_without_reapplying(server, tmp_path, monkeypatch):
     ids, execution, claim_token = queue_job(server, 3)
     bridge.save_claim(tmp_path, execution["id"], claim_token)
