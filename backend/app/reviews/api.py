@@ -25,10 +25,13 @@ from app import models
 from app.auth import current_user
 from app.config import get_settings
 from app.db import get_session
-from app.ai.reviews import MUSINSA_SURVEY_DEFAULT, REVIEW_TITLE_MAX, SELLER_VALUES, TIP_MAX
 from app.trials.schemas import musinsa_product_url
 from app.images import FaceBlurError, InvalidImage, blur_relative, make_blurred, process_image
+from app.reviews import rules as review_rules
 from app.reviews.polishing import get_settings_row, peer_texts, style_samples
+from app.reviews.rules import KINDS, PLATFORM_NAMES, SELLER_VALUES, TIP_MAX, rules_for
+from app.reviews.syncs import PEER_STATUSES
+from app.reviews.rules import TITLE_MAX as REVIEW_TITLE_MAX
 
 logger = logging.getLogger("reviews")
 router = APIRouter(prefix="/api/reviews", tags=["reviews"])
@@ -36,7 +39,6 @@ router = APIRouter(prefix="/api/reviews", tags=["reviews"])
 # 상태(models.REVIEW_STATUSES)
 TODO, DRAFT, POLISHING, POLISHED, APPROVED = "todo", "draft", "polishing", "polished", "approved"
 POSTING, POSTED, FAILED, NEEDS_REVIEW = "posting", "posted", "failed", "needs_review"
-KINDS = ("purchase", "trial")
 # 사용자가 글·사진을 고칠 수 있는 상태. 첨삭 중·등록 대기/중·등록 완료에는 막는다(등록 대기는 [등록 취소] 뒤 고친다)
 # todo는 쇼핑몰에서 가져온 '작성할 상품'(초안 없음). 초안을 적으면(PATCH) draft가 된다
 EDITABLE = (TODO, DRAFT, POLISHED, FAILED, NEEDS_REVIEW)
@@ -112,6 +114,14 @@ class ReviewOut(BaseModel):
     style_ref: dict | None = None
     # 연결된 체험단(docs/tasks/musinsa-trial-review.md): {id, title, status, source, review_due, review_days_left}
     trial: dict | None = None
+    # 이 후기의 쇼핑몰·종류 규칙(app/reviews/rules.py의 ReviewRules 그대로). 화면은 숫자·문구·분기를 이 값으로만 정한다
+    rules: dict
+    # 지금 상태에서 할 수 있는 일(EDITABLE·POLISHABLE·APPROVABLE, 다른 구매자 리뷰는 PEER_STATUSES + 읽을 줄 아는 쇼핑몰).
+    # 화면은 상태 묶음을 따로 두지 않고 이 값을 본다. 실제 요청은 각 API가 같은 묶음으로 다시 검사한다
+    can_edit: bool
+    can_polish: bool
+    can_approve: bool  # [이대로 등록]·[직접 등록했어요]
+    can_refresh_peers: bool
 
 
 def _trial_info(review: models.ProductReview) -> dict | None:
@@ -135,8 +145,11 @@ def _trial_info(review: models.ProductReview) -> dict | None:
 
 def _out(review: models.ProductReview) -> ReviewOut:
     # claim_token·aside_session(연결기 인증값)은 내보내지 않는다
+    rules = rules_for(review.platform, review.kind)
     return ReviewOut(
-        trial=_trial_info(review),
+        trial=_trial_info(review), rules=rules.to_dict(),
+        can_edit=review.status in EDITABLE, can_polish=review.status in POLISHABLE,
+        can_approve=review.status in APPROVABLE, can_refresh_peers=rules.peers and review.status in PEER_STATUSES,
         id=review.id, platform=review.platform, kind=review.kind, trial_id=review.trial_id,
         product_url=review.product_url, product_name=review.product_name, option_text=review.option_text,
         purchased_at=review.purchased_at, rating=review.rating, answers=review.answers or {},
@@ -179,8 +192,7 @@ def _check_url(url: str, platform: str) -> str:
     host = (parsed.hostname or "").lower()
     domain = PLATFORM_HOSTS[platform]
     if parsed.scheme not in ("http", "https") or not (host == domain or host.endswith("." + domain)):
-        name = "쿠팡" if platform == "coupang" else "무신사"
-        raise HTTPException(422, f"{name} 상품 링크를 붙여 넣어 주세요.")
+        raise HTTPException(422, f"{PLATFORM_NAMES[platform]} 상품 링크를 붙여 넣어 주세요.")
     return url
 
 
@@ -400,6 +412,12 @@ def save_settings(body: ReviewSettingsIn, session: Session = Depends(get_session
     return _settings_out(row)
 
 
+@router.get("/rules")
+def read_rules(user: models.User = Depends(current_user)) -> list[dict]:
+    """쇼핑몰·후기 종류별 규칙 표 전체(새 후기 화면처럼 아직 후기가 없는 곳에서 쓴다). 후기 응답의 rules와 같은 모양."""
+    return [rules.to_dict() for rules in review_rules.RULES.values()]
+
+
 # ---------------------------------------------------------------- 목록·만들기·읽기
 
 @router.get("", response_model=list[ReviewOut])
@@ -468,6 +486,9 @@ def create_review(
     return _with_style_ref(session, review)
 
 
+TRIAL_REVIEW = ("musinsa", "trial")  # 체험단 카드의 [무신사 후기 쓰기]가 만드는 후기
+
+
 class FromTrialOut(BaseModel):
     review: ReviewOut
     created: bool
@@ -526,9 +547,9 @@ def from_trial(trial_id: int, response: Response, session: Session = Depends(get
         response.status_code = 200
         return FromTrialOut(review=_with_style_ref(session, existing), created=False)
     review = models.ProductReview(
-        owner_id=user.id, platform="musinsa", kind="trial", trial_id=trial.id,
+        owner_id=user.id, platform=TRIAL_REVIEW[0], kind=TRIAL_REVIEW[1], trial_id=trial.id,
         **_trial_defaults(trial),
-        answers={"survey": [dict(item) for item in MUSINSA_SURVEY_DEFAULT]}, draft="", status=TODO,
+        answers={"survey": [dict(item) for item in rules_for(*TRIAL_REVIEW).survey_default]}, draft="", status=TODO,
     )
     session.add(review)
     session.commit()
@@ -565,9 +586,9 @@ def refresh_peers(review_id: int, session: Session = Depends(get_session), user:
     from app import review_agent
 
     review = _get(review_id, session, user, lock=True)
-    if review.platform != "coupang":
-        raise HTTPException(422, "다른 구매자 리뷰는 쿠팡 후기만 읽을 수 있어요.")
-    if review.status not in review_agent.PEER_STATUSES:
+    if not rules_for(review.platform, review.kind).peers:
+        raise HTTPException(422, f"다른 구매자 리뷰는 {review_rules.names(review_rules.PEER_PLATFORMS)} 후기만 읽을 수 있어요.")
+    if review.status not in PEER_STATUSES:
         raise HTTPException(409, "등록 전(작성할 상품·작성 중·확인 대기) 후기만 다시 읽을 수 있어요.")
     if not review_agent.product_id(review):
         raise HTTPException(422, "상품 링크(coupang.com/vp/products/…)를 넣어야 다른 구매자 리뷰를 읽을 수 있어요.")
@@ -678,15 +699,14 @@ def approve(review_id: int, body: ApproveIn, session: Session = Depends(get_sess
     """[이대로 등록]: 등록용 글을 확정하고 등록 대기(approved)로. PC 연결기가 가장 오래된 것부터 등록한다.
     연결기가 등록할 줄 아는 쇼핑몰(쿠팡)만. 무신사는 [직접 등록했어요](/manual-posted)로 끝낸다(BACKLOG R2).
     쿠팡은 별점이 필수다(없으면 Aside가 작성 화면에서 멈춰 헛돈다, BACKLOG R3)."""
-    from app.review_agent import PLATFORMS as AGENT_PLATFORMS
-
     review = _get(review_id, session, user, lock=True)
     if review.status not in APPROVABLE:
         raise HTTPException(409, STATUS_LOCKED.get(review.status, "지금은 등록할 수 없어요."))
-    if review.platform not in AGENT_PLATFORMS:
-        raise HTTPException(409, MANUAL_ONLY_MESSAGE)
-    if review.rating is None:
-        raise HTTPException(422, "별점을 골라 주세요. 쿠팡은 별점이 있어야 등록할 수 있어요.")
+    rules = rules_for(review.platform, review.kind)
+    if not rules.agent_post:
+        raise HTTPException(409, manual_only_message(rules.platform_name))
+    if rules.rating_required and review.rating is None:
+        raise HTTPException(422, f"별점을 골라 주세요. {rules.platform_name}은 별점이 있어야 등록할 수 있어요.")
     text = body.final_text.strip()
     if not text:
         raise HTTPException(422, "등록할 글을 적어 주세요.")
@@ -703,7 +723,11 @@ def approve(review_id: int, body: ApproveIn, session: Session = Depends(get_sess
     return _with_style_ref(session, review)
 
 
-MANUAL_ONLY_MESSAGE = "무신사 후기는 아직 앱이 대신 올리지 못해요. 등록할 글을 복사해 무신사에 직접 올린 뒤 [직접 등록했어요]를 눌러 주세요."
+def manual_only_message(name: str) -> str:
+    return f"{name} 후기는 아직 앱이 대신 올리지 못해요. 등록할 글을 복사해 {name}에 직접 올린 뒤 [직접 등록했어요]를 눌러 주세요."
+
+
+MANUAL_ONLY_MESSAGE = manual_only_message("무신사")  # 예전 이름
 
 
 @router.post("/{review_id}/manual-posted", response_model=ReviewOut)

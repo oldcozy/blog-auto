@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useMemo, useState, type ChangeEvent, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from "react";
 
 import {
   ApiError,
@@ -12,6 +12,7 @@ import {
   REVIEW_PLATFORM_LABEL,
   reviewApi,
   type ReviewPlatform,
+  type ReviewRules,
 } from "@/lib/api";
 import { shrinkPhotos } from "@/lib/photoPrep";
 import { useLeaveGuard } from "@/lib/useLeaveGuard";
@@ -22,6 +23,12 @@ import { cleanAnswers, ReviewFields, type ReviewFieldsValue } from "../ReviewFie
 type Picked = { key: number; file: File; blurFaces: boolean };
 
 let nextKey = 1;
+
+// 쇼핑몰별 안내 글(규칙이 아니라 보기 글). 대신 등록 여부에 따라 달라지는 상품명 안내는 서버 규칙(agent_post)으로 고른다
+const URL_PLACEHOLDER: Record<ReviewPlatform, string> = {
+  coupang: "https://www.coupang.com/vp/products/…",
+  musinsa: "https://www.musinsa.com/products/…",
+};
 
 export default function NewReviewPage() {
   const router = useRouter();
@@ -35,6 +42,20 @@ export default function NewReviewPage() {
   const [progress, setProgress] = useState("");
   const [error, setError] = useState("");
   const urls = useObjectUrls(photos);
+  // 쇼핑몰·종류별 규칙 표(서버 app/reviews/rules.py). 새 후기는 항상 구매 후기
+  const [table, setTable] = useState<ReviewRules[] | null>(null);
+  const [tableError, setTableError] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    reviewApi.rules().then(
+      (data) => !cancelled && setTable(data),
+      () => !cancelled && !isRedirectingToLogin() && setTableError(true),
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  const rules = table?.find((r) => r.platform === platform && r.kind === "purchase") ?? null;
 
   const dirty = Boolean(fields.draft.trim() || photos.length || productName.trim() || productUrl.trim());
   useLeaveGuard(dirty && !submitting, "적은 후기가 아직 저장되지 않았어요. 나갈까요?");
@@ -144,7 +165,7 @@ export default function NewReviewPage() {
             type="url"
             inputMode="url"
             maxLength={1000}
-            placeholder={platform === "coupang" ? "https://www.coupang.com/vp/products/…" : "https://www.musinsa.com/products/…"}
+            placeholder={URL_PLACEHOLDER[platform]}
             value={productUrl}
             disabled={submitting}
             onChange={(e) => setProductUrl(e.target.value)}
@@ -153,9 +174,11 @@ export default function NewReviewPage() {
           <label htmlFor="product_name">
             상품명
             <span className="hint">
-              {platform === "coupang"
-                ? "선택. 비워 두면 등록할 때 쿠팡 화면의 이름으로 채워요."
-                : "선택. 무신사 후기는 직접 올리니 내가 알아볼 이름을 적어 두면 좋아요. 첨삭에도 이 이름을 써요."}
+              {!rules
+                ? "선택."
+                : rules.agent_post
+                  ? `선택. 비워 두면 등록할 때 ${rules.platform_name} 화면의 이름으로 채워요.`
+                  : `선택. ${rules.platform_name} 후기는 직접 올리니 내가 알아볼 이름을 적어 두면 좋아요. 첨삭에도 이 이름을 써요.`}
             </span>
           </label>
           <input id="product_name" type="text" maxLength={300} value={productName} disabled={submitting} onChange={(e) => setProductName(e.target.value)} />
@@ -169,7 +192,13 @@ export default function NewReviewPage() {
 
         <section className="card" aria-labelledby="draft-heading">
           <h2 id="draft-heading">내 경험</h2>
-          <ReviewFields platform={platform} value={fields} onChange={setFields} disabled={submitting} idPrefix="new" />
+          {rules ? (
+            <ReviewFields rules={rules} value={fields} onChange={setFields} disabled={submitting} idPrefix="new" />
+          ) : (
+            <p className={tableError ? "notice error" : "muted small"} role={tableError ? "alert" : "status"}>
+              {tableError ? "입력 칸을 불러오지 못했어요. 화면을 새로 고쳐 주세요." : "입력 칸을 불러오는 중이에요."}
+            </p>
+          )}
         </section>
 
         <section className="card" aria-labelledby="photos-heading">

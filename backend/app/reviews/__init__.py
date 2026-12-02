@@ -19,6 +19,7 @@ from app.reviews.api import (  # noqa: F401
     _check_answers, _check_date, _check_kind, _check_len, _check_platform, _check_rating, _check_survey,
     _check_url, create_review, delete_review, DRAFT, DRAFT_MAX, EDITABLE, _editable, FAILED, _fill_blanks,
     FINAL_MAX, first_option, from_trial, FromTrialOut, _get, get_photo, get_review, KINDS, list_reviews, logger,
+    manual_only_message, read_rules, TRIAL_REVIEW,
     MANUAL_ONLY_MESSAGE, manual_posted, _mark_trial_posted, MAX_PHOTO_BYTES, MAX_PHOTOS, MIN_DRAFT_TO_POLISH,
     NEEDS_REVIEW, _out, _parse_answers, photo_path, PhotoBlurIn, PhotoOrderIn, PLATFORM_HOSTS, polish,
     POLISHABLE, POLISHED, POLISHING, POSTED, POSTING, read_settings, refresh_peers, remove_photo, _renumber,
