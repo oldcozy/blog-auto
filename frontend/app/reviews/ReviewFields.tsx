@@ -1,6 +1,6 @@
 "use client";
 
-import type { ReviewAnswers, ReviewPlatform, ReviewSurveyItem } from "@/lib/api";
+import type { ReviewAnswers, ReviewField, ReviewPlatform, ReviewRules, ReviewSurveyItem } from "@/lib/api";
 
 import styles from "./Reviews.module.css";
 
@@ -19,11 +19,15 @@ const QUICK_CHECKS: Record<ReviewPlatform, string[]> = {
 };
 const SIZE_FIT = ["작아요", "딱 맞아요", "커요"];
 
-/** 초안이 이보다 짧으면 '조금만 더 적어 주시면 좋아요' 질문을 보여 준다(AI가 사실만으로 700자를 채우기 어려움). */
-export const DRAFT_HELP_CHARS = 250;
-/** 무신사 체험단은 200~500자라 덜 적어도 된다 */
-export const TRIAL_DRAFT_HELP_CHARS = 80;
-export const TIP_MAX = 500;
+// 글자 수·필수 여부·보이는 칸은 서버 규칙(rules)에서 온다. 아래 표는 쇼핑몰별 보기·질문·안내 글이다
+const DRAFT_HINT: Record<ReviewPlatform, string> = {
+  coupang: "상품을 써 보고 느낀 점을 편하게 적어요. 좋은 점, 아쉬운 점 위주로. AI는 맞춤법과 문장만 다듬고 없는 내용을 지어내지 않아요.",
+  musinsa: "사이즈, 착용감, 색감을 편하게 적어요. AI는 맞춤법과 문장만 다듬고 없는 내용을 지어내지 않아요.",
+};
+const DRAFT_PLACEHOLDER: Record<ReviewPlatform, string> = {
+  coupang: "예: 한 달 신었는데 발바닥이 덜 아파요. 275 샀는데 살짝 커서 잘라 썼어요.",
+  musinsa: "예: 평소 M 입는데 M 샀고 어깨가 딱 맞아요.",
+};
 const TRIAL_QUESTIONS = ["어디에 입고(써) 봤나요?", "가장 좋았던 점은요?", "사이즈는 어땠나요?", "아쉬운 점은요?", "세탁해 봤나요?"];
 const BASE_QUESTIONS: Record<ReviewPlatform, string[]> = {
   coupang: ["어디서 어떻게 썼나요?", "전에 쓰던 것과 비교하면요?", "아쉬운 점은요?", "크기·두께는 어땠나요?", "처음 받았을 때 느낌은요?"],
@@ -32,18 +36,17 @@ const BASE_QUESTIONS: Record<ReviewPlatform, string[]> = {
 const USAGE_PERIODS = ["며칠", "1주", "2주", "한 달", "몇 달"];
 
 /** 별점·빠른 체크·(쿠팡) 판매자 만족도·(무신사) 사이즈 체감·초안. 적은 것만 첨삭에 쓰인다.
- *  musinsaTrial: 무신사 체험단 후기 작성 화면 순서(별점 → 만족도 → 빠른 체크 → 나만의 팁 → 메모). */
+ *  rules: 이 쇼핑몰·종류의 서버 규칙. 보이는 칸(fields), 글자 수, 필수 여부를 여기서 읽는다.
+ *  무신사 체험단 틀(form musinsa_trial)은 작성 화면 순서(별점 → 만족도 → 빠른 체크 → 나만의 팁 → 메모). */
 export function ReviewFields({
-  platform,
+  rules,
   value,
   onChange,
   disabled,
   idPrefix = "review",
   topics = [],
-  musinsaTrial = false,
 }: {
-  platform: ReviewPlatform;
-  musinsaTrial?: boolean;
+  rules: ReviewRules;
   /** 다른 구매자 리뷰에 자주 나오는 항목(서버 style_ref.topics). 짧은 초안 질문에 쓴다 */
   topics?: string[];
   value: ReviewFieldsValue;
@@ -51,6 +54,9 @@ export function ReviewFields({
   disabled?: boolean;
   idPrefix?: string;
 }) {
+  const platform = rules.platform;
+  const musinsaTrial = rules.form === "musinsa_trial";
+  const has = (field: ReviewField) => rules.fields.includes(field);
   const answers = value.answers;
   const setAnswers = (next: ReviewAnswers) => onChange({ ...value, answers: next });
   const toggleCheck = (label: string) => {
@@ -74,7 +80,7 @@ export function ReviewFields({
     );
     setAnswers({ ...answers, survey });
   };
-  const helpChars = musinsaTrial ? TRIAL_DRAFT_HELP_CHARS : DRAFT_HELP_CHARS;
+  const helpChars = rules.draft_help_chars;
   const baseQuestions = musinsaTrial ? TRIAL_QUESTIONS : BASE_QUESTIONS[platform];
   const questions = [...topics.map((topic) => `${topic}은(는) 어땠나요?`), ...baseQuestions].filter(
     (q) => !value.draft.includes(q),
@@ -87,7 +93,11 @@ export function ReviewFields({
       <span className="label" id={`${idPrefix}-rating-label`} style={{ marginTop: 0 }}>
         별점
         <span className="hint">
-          {platform === "coupang" ? "상품 품질에 얼마나 만족하는지(쿠팡 필수 항목)" : musinsaTrial ? "무신사 필수 항목" : "상품 만족도"}
+          {rules.rating_required
+            ? `상품 품질에 얼마나 만족하는지(${rules.platform_name} 필수 항목)`
+            : musinsaTrial
+              ? `${rules.platform_name} 필수 항목`
+              : "상품 만족도"}
         </span>
       </span>
       <div className="chips" role="radiogroup" aria-labelledby={`${idPrefix}-rating-label`}>
@@ -107,7 +117,7 @@ export function ReviewFields({
         ))}
       </div>
 
-      {platform === "coupang" && (
+      {has("seller") && (
         <>
           <span className="label" id={`${idPrefix}-seller-label`}>
             판매자 만족도
@@ -136,7 +146,7 @@ export function ReviewFields({
         </>
       )}
 
-      {musinsaTrial && (
+      {has("survey") && (
         <>
           <span className="label" style={{ marginBottom: 0 }}>
             만족도
@@ -154,7 +164,7 @@ export function ReviewFields({
         </>
       )}
 
-      {platform === "musinsa" && !musinsaTrial && (
+      {has("size_fit") && (
         <>
           <span className="label" id={`${idPrefix}-size-label`}>
             사이즈 체감
@@ -177,7 +187,7 @@ export function ReviewFields({
         </>
       )}
 
-      {!musinsaTrial && (
+      {has("usage_period") && (
         <>
           <span className="label" id={`${idPrefix}-period-label`}>
             써 본 기간
@@ -219,7 +229,7 @@ export function ReviewFields({
         ))}
       </div>
 
-      {musinsaTrial && (
+      {has("tip") && (
         <>
           <label htmlFor={`${idPrefix}-tip`}>
             나만의 팁
@@ -228,7 +238,7 @@ export function ReviewFields({
           <textarea
             id={`${idPrefix}-tip`}
             rows={2}
-            maxLength={TIP_MAX}
+            maxLength={rules.tip_max}
             value={answers.tip ?? ""}
             disabled={disabled}
             onChange={(e) => setAnswers({ ...answers, tip: e.target.value })}
@@ -254,17 +264,15 @@ export function ReviewFields({
         {musinsaTrial ? "메모" : "내 초안"}
         <span className="hint">
           {musinsaTrial
-            ? "입어(써) 보고 좋았던 점, 아쉬운 점을 편하게 적어요. AI가 무신사 칸(200~500자)에 맞게 다듬고 없는 내용은 지어내지 않아요."
-            : platform === "coupang"
-            ? "상품을 써 보고 느낀 점을 편하게 적어요. 좋은 점, 아쉬운 점 위주로. AI는 맞춤법과 문장만 다듬고 없는 내용을 지어내지 않아요."
-            : "사이즈, 착용감, 색감을 편하게 적어요. AI는 맞춤법과 문장만 다듬고 없는 내용을 지어내지 않아요."}
+            ? `입어(써) 보고 좋았던 점, 아쉬운 점을 편하게 적어요. AI가 ${rules.platform_name} 칸(${rules.text_min}~${rules.text_max}자)에 맞게 다듬고 없는 내용은 지어내지 않아요.`
+            : DRAFT_HINT[platform]}
         </span>
       </label>
       <textarea
         id={`${idPrefix}-draft`}
         rows={7}
         maxLength={DRAFT_MAX}
-        placeholder={platform === "coupang" ? "예: 한 달 신었는데 발바닥이 덜 아파요. 275 샀는데 살짝 커서 잘라 썼어요." : "예: 평소 M 입는데 M 샀고 어깨가 딱 맞아요."}
+        placeholder={DRAFT_PLACEHOLDER[platform]}
         value={value.draft}
         disabled={disabled}
         onChange={(e) => onChange({ ...value, draft: e.target.value })}
@@ -275,7 +283,7 @@ export function ReviewFields({
       {value.draft.trim().length < helpChars && !disabled && (
         <div className="notice" role="note">
           <p>
-            <strong>조금만 더 적어 주시면 좋아요.</strong> AI는 적은 사실만으로 {musinsaTrial ? "200자" : "700자"} 넘는 후기를 써요.
+            <strong>조금만 더 적어 주시면 좋아요.</strong> AI는 적은 사실만으로 {rules.text_min}자 넘는 후기를 써요.
             질문을 누르면 초안 끝에 붙으니 이어서 답을 적어 주세요.
             {topics.length > 0 && ` 다른 분들은 ${topics.join("·")}을(를) 많이 이야기해요. 어떠셨어요?`}
           </p>

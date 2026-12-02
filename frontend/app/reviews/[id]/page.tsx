@@ -7,14 +7,10 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } f
 import { WorkerNotice } from "@/components/WorkerNotice";
 import {
   api,
-  isMusinsaTrial,
   isNotFound,
   isRedirectingToLogin,
-  MUSINSA_SURVEY_DEFAULT,
   MUSINSA_TRIAL_HISTORY_APP_URL,
   MUSINSA_TRIAL_HISTORY_URL,
-  MUSINSA_TRIAL_TEXT_MAX,
-  MUSINSA_TRIAL_TEXT_MIN,
   loginsApi,
   isReviewVanished,
   REVIEW_MISSING_NOTE,
@@ -22,12 +18,9 @@ import {
   REVIEW_EDITABLE,
   REVIEW_MAX_PHOTOS,
   REVIEW_MIN_DRAFT,
-  REVIEW_PLATFORM_LABEL,
   REVIEW_POLISHABLE,
   REVIEW_STATUS_LABEL,
-  REVIEW_TEXT_MIN,
-  REVIEW_TITLE_MAX,
-  reviewBodyLength,
+  reviewLength,
   reviewApi,
   reviewDeadline,
   type Review,
@@ -52,8 +45,8 @@ const dateTime = (iso: string) =>
 const fieldsOf = (r: Review): ReviewFieldsValue => ({
   rating: r.rating,
   answers:
-    isMusinsaTrial(r) && !r.answers?.survey?.length
-      ? { ...(r.answers ?? {}), survey: MUSINSA_SURVEY_DEFAULT }
+    r.rules.fields.includes("survey") && !r.answers?.survey?.length
+      ? { ...(r.answers ?? {}), survey: r.rules.survey_default }
       : (r.answers ?? {}),
   draft: r.draft,
 });
@@ -98,14 +91,14 @@ export default function ReviewPage() {
   const [peerNote, setPeerNote] = useState("");
   const [pollKey, setPollKey] = useState(0);
   const [copied, setCopied] = useState("");
-  // 쿠팡 로그인이 풀렸는지(service_logins). 풀린 동안 등록 대기 후기는 '로그인 기다림'(login-state.md 후기 2)
-  const [coupangLost, setCoupangLost] = useState(false);
+  // 로그인이 풀린 쇼핑몰(service_logins). 풀린 동안 앱이 대신 올리는 등록 대기 후기는 '로그인 기다림'(login-state.md 후기 2)
+  const [lostLogins, setLostLogins] = useState<string[]>([]);
   const touch = useTouchDevice();
 
   useEffect(() => {
     let cancelled = false;
     loginsApi.list().then(
-      (data) => !cancelled && setCoupangLost(data.lost.includes("coupang")),
+      (data) => !cancelled && setLostLogins(data.lost),
       () => {},
     );
     return () => {
@@ -280,39 +273,44 @@ export default function ReviewPage() {
   }
 
   const status = review.status;
-  const platformName = REVIEW_PLATFORM_LABEL[review.platform];
+  // 쇼핑몰·종류별 규칙(서버 app/reviews/rules.py). 글자 수·필수 여부·분기는 이 값으로만 정한다
+  const rules = review.rules;
+  const platformName = rules.platform_name;
   const hasPolished = Boolean(review.polished.trim());
   const showCompare = hasPolished && (status === "polished" || status === "failed" || status === "needs_review");
   const draftShort = fields.draft.trim().length < REVIEW_MIN_DRAFT;
-  const titleTooLong = title.trim().length > REVIEW_TITLE_MAX;
-  // 앱(PC의 Aside)이 대신 올리는 쇼핑몰은 쿠팡뿐. 무신사는 복사해 직접 올린다(BACKLOG R2)
-  const byHand = review.platform !== "coupang";
-  // 쿠팡은 별점이 있어야 등록할 수 있다(저장 전 입력 칸 값으로 본다, BACKLOG R3)
-  const needsRating = !byHand && !fields.rating;
+  const hasTitle = rules.title_max > 0;
+  const titleTooLong = hasTitle && title.trim().length > rules.title_max;
+  // 앱(PC의 Aside)이 대신 올리지 않는 쇼핑몰(지금은 무신사)은 복사해 직접 올린다(BACKLOG R2)
+  const byHand = !rules.agent_post;
+  const loginLost = !byHand && lostLogins.includes(review.platform);
+  // 대신 올리는 쇼핑몰(쿠팡)은 별점이 있어야 등록할 수 있다(저장 전 입력 칸 값으로 본다, BACKLOG R3)
+  const needsRating = rules.rating_required && !fields.rating;
   const disabled = Boolean(busy);
   const vanished = isReviewVanished(review);
-  const polishedShort = hasPolished && reviewBodyLength(review.polished) < REVIEW_TEXT_MIN;
+  const polishedLength = reviewLength(review.polished, rules);
+  const polishedShort = hasPolished && polishedLength < rules.text_min;
   const ref = review.style_ref;
   const styleRefText = !ref
     ? ""
     : ref.source === "peers"
       ? `다른 구매자 리뷰 ${ref.count}개를 참고했어요(말투·흐름만, 내용은 내 경험만).`
-      : review.platform === "coupang"
-        ? `다른 구매자 리뷰는 [쿠팡에서 가져오기] 때 읽어 와요.${ref.source === "blog" ? ` 지금은 내 블로그 글 ${ref.count}편의 말투를 참고했어요.` : ""}`
+      : rules.peers
+        ? `다른 구매자 리뷰는 [${platformName}에서 가져오기] 때 읽어 와요.${ref.source === "blog" ? ` 지금은 내 블로그 글 ${ref.count}편의 말투를 참고했어요.` : ""}`
         : ref.source === "blog"
           ? `내 블로그 글 ${ref.count}편의 말투를 참고했어요.`
           : "";
   const deadline = status === "posted" || vanished ? null : reviewDeadline(review.answers?.deadline);
   // 무신사 체험단 후기: 500자 칸, 한줄 요약 없음, 사진·동의는 무신사에서 직접(docs/tasks/musinsa-trial-review.md)
-  const trialMode = isMusinsaTrial(review);
-  const trialLength = finalText.trim().length;
-  const trialLengthBad = trialLength < MUSINSA_TRIAL_TEXT_MIN || trialLength > MUSINSA_TRIAL_TEXT_MAX;
+  const trialMode = rules.form === "musinsa_trial";
+  // 칸이 정해진 후기(fixed_box)는 등록할 글이 text_min~text_max 안인지 본다(문구 포함)
+  const finalLength = finalText.trim().length;
+  const finalLengthBad = rules.fixed_box && (finalLength < rules.text_min || finalLength > rules.text_max);
   const trialDue =
     trialMode && status !== "posted" && review.trial?.review_days_left != null
       ? trialDueText(review.trial.review_days_left)
       : null;
   const musinsaUrl = touch ? MUSINSA_TRIAL_HISTORY_APP_URL : MUSINSA_TRIAL_HISTORY_URL;
-  const trialPolishedShort = trialMode && hasPolished && review.polished.trim().length < MUSINSA_TRIAL_TEXT_MIN;
 
   return (
     <main>
@@ -363,12 +361,12 @@ export default function ReviewPage() {
 
       {/* ───── 상태 안내 ───── */}
       {status === "todo" && !trialMode && (
-        <p className="notice">쿠팡에서 가져온 &apos;작성할 상품&apos;이에요. 아래에 별점과 초안을 적고 사진을 넣은 뒤 [첨삭 받기]를 눌러요.</p>
+        <p className="notice">{platformName}에서 가져온 &apos;작성할 상품&apos;이에요. 아래에 별점과 초안을 적고 사진을 넣은 뒤 [첨삭 받기]를 눌러요.</p>
       )}
       {status === "todo" && trialMode && (
         <p className="notice">
-          무신사 체험단 후기예요. 아래에 별점·만족도·나만의 팁·메모를 적고 [첨삭 받기]를 누르면 무신사 칸(200~500자)에 맞는 글이
-          나와요.
+          {platformName} 체험단 후기예요. 아래에 별점·만족도·나만의 팁·메모를 적고 [첨삭 받기]를 누르면 {platformName} 칸(
+          {rules.text_min}~{rules.text_max}자)에 맞는 글이 나와요.
         </p>
       )}
       {status === "polishing" && (
@@ -386,11 +384,11 @@ export default function ReviewPage() {
           <p>
             {byHand
               ? `${platformName} 후기는 앱이 대신 올리지 못해요. [등록 취소]를 누른 뒤 등록할 글을 복사해 직접 올리고 [직접 등록했어요]를 눌러요.`
-              : coupangLost
-                ? "쿠팡 로그인을 기다려요. 쿠팡 로그인이 풀려 등록을 멈췄어요. 다시 로그인한 뒤 후기 목록의 [다시 로그인했어요]를 누르면 이어서 등록해요."
+              : loginLost
+                ? `${platformName} 로그인을 기다려요. ${platformName} 로그인이 풀려 등록을 멈췄어요. 다시 로그인한 뒤 후기 목록의 [다시 로그인했어요]를 누르면 이어서 등록해요.`
                 : `등록 대기 중이에요. PC의 Aside가 차례대로 ${platformName}에 올려요. 고치려면 먼저 등록을 취소해요.`}
           </p>
-          {!byHand && coupangLost && (
+          {!byHand && loginLost && (
             <p className="small" style={{ marginTop: 6 }}>
               <Link href="/reviews">후기 목록으로 가기 ›</Link>
             </p>
@@ -454,15 +452,15 @@ export default function ReviewPage() {
             왼쪽이 내 초안, 오른쪽이 AI가 다듬은 글이에요. 아래 &apos;등록할 글&apos;을 고친 뒤 {byHand ? "복사해 직접 올리고 [직접 등록했어요]를" : "[이대로 등록]을"} 눌러요.
           </p>
           {styleRefText && <p className="hint">{styleRefText}</p>}
-          {trialPolishedShort && (
+          {rules.fixed_box && polishedShort && (
             <p className="notice warn">
-              첨삭본이 {review.polished.trim().length}자예요(무신사는 {MUSINSA_TRIAL_TEXT_MIN}자 이상). 아래 &apos;내 경험&apos;의 메모를 몇 줄
+              첨삭본이 {polishedLength}자예요({platformName}는 {rules.text_min}자 이상). 아래 &apos;내 경험&apos;의 메모를 몇 줄
               더 적고 [다시 첨삭 받기]를 눌러 보세요.
             </p>
           )}
-          {!trialMode && polishedShort && (
+          {!rules.fixed_box && polishedShort && (
             <p className="notice warn">
-              첨삭본이 {reviewBodyLength(review.polished)}자예요({REVIEW_TEXT_MIN}자 목표). 초안을 조금 더 적으면 길어져요. 아래 &apos;내
+              첨삭본이 {polishedLength}자예요({rules.text_min}자 목표). 초안을 조금 더 적으면 길어져요. 아래 &apos;내
               경험&apos;의 질문을 눌러 몇 줄 더 적고 [다시 첨삭 받기]를 눌러 보세요.
             </p>
           )}
@@ -477,28 +475,27 @@ export default function ReviewPage() {
             </div>
           </div>
 
-          {trialMode ? (
-            <MusinsaTrialSteps review={review} fields={fields} />
-          ) : (
+          {trialMode && <MusinsaTrialSteps review={review} fields={fields} />}
+          {hasTitle && (
             <>
               <div className={styles.titleRow}>
                 <label htmlFor="title">한줄 요약</label>
                 <span className={`small ${titleTooLong ? "warn-text" : "muted"}`}>
-                  {title.trim().length}/{REVIEW_TITLE_MAX}자
+                  {title.trim().length}/{rules.title_max}자
                 </span>
               </div>
-              <input id="title" type="text" value={title} maxLength={REVIEW_TITLE_MAX} disabled={!editable || disabled} onChange={(e) => setTitle(e.target.value)} />
+              <input id="title" type="text" value={title} maxLength={rules.title_max} disabled={!editable || disabled} onChange={(e) => setTitle(e.target.value)} />
             </>
           )}
 
           <div className={styles.titleRow}>
             <label htmlFor="final_text">{trialMode ? "3. 어떤 점이 좋았나요? (본문)" : "등록할 글"}</label>
-            {trialMode ? (
-              <span className={`small ${trialLengthBad ? "warn-text" : "muted"}`}>
-                {trialLength}/{MUSINSA_TRIAL_TEXT_MAX}
+            {rules.fixed_box ? (
+              <span className={`small ${finalLengthBad ? "warn-text" : "muted"}`}>
+                {finalLength}/{rules.text_max}
               </span>
             ) : (
-              <span className="small muted">{finalText.trim().length}자</span>
+              <span className="small muted">{finalLength}자</span>
             )}
           </div>
           <textarea
@@ -509,10 +506,10 @@ export default function ReviewPage() {
             disabled={!editable || disabled}
             onChange={(e) => setFinalText(e.target.value)}
           />
-          {review.kind === "trial" && <p className="hint">체험단 상품이라 무상 제공 문구가 끝에 붙어 있어요. 지우지 마세요.</p>}
-          {trialMode && trialLengthBad && (
+          {rules.notice && <p className="hint">체험단 상품이라 무상 제공 문구가 끝에 붙어 있어요. 지우지 마세요.</p>}
+          {finalLengthBad && (
             <p className="hint warn-text">
-              무신사 본문은 {MUSINSA_TRIAL_TEXT_MIN}자 이상 {MUSINSA_TRIAL_TEXT_MAX}자까지예요(무상 제공 문구 포함).
+              {platformName} 본문은 {rules.text_min}자 이상 {rules.text_max}자까지예요(무상 제공 문구 포함).
             </p>
           )}
           {trialMode && (
@@ -610,7 +607,7 @@ export default function ReviewPage() {
       {/* ───── 내 경험(초안) ───── */}
       <section className="card" aria-labelledby="draft-heading">
         <h2 id="draft-heading">내 경험</h2>
-        {review.platform === "coupang" && ["todo", "draft", "polished"].includes(status) && (
+        {rules.peers && ["todo", "draft", "polished"].includes(status) && (
           <>
           <div className="notice-row" style={{ marginBottom: 12 }}>
             <p className="small muted">
@@ -618,7 +615,7 @@ export default function ReviewPage() {
                 ? `다른 구매자 리뷰 ${ref.peer_count}개를 읽어 뒀어요${ref.topics?.length ? `(자주 나오는 것: ${ref.topics.join("·")})` : ""}. 첨삭은 말투·흐름만 참고해요.`
                 : ref?.peer_read_at
                   ? "이 상품에서 읽을 다른 구매자 리뷰가 없었어요."
-                  : "다른 구매자 리뷰는 [쿠팡에서 가져오기] 때 읽어 와요(상품 링크가 있어야 해요)."}
+                  : `다른 구매자 리뷰는 [${platformName}에서 가져오기] 때 읽어 와요(상품 링크가 있어야 해요).`}
               {peerNote && <><br />{peerNote}</>}
             </p>
             <button type="button" className="btn small" disabled={disabled} onClick={refreshPeers}>
@@ -638,19 +635,18 @@ export default function ReviewPage() {
             <p className="small muted" style={{ margin: "0 0 12px" }}>
               {ref?.peer_read_at
                 ? "상품 페이지에서 읽을 수 있는 상품 정보가 없었어요(설명이 이미지로만 되어 있을 수 있어요)."
-                : "상품 정보는 [쿠팡에서 가져오기] 때 읽어 와요."}
+                : `상품 정보는 [${platformName}에서 가져오기] 때 읽어 와요.`}
             </p>
           )}
           </>
         )}
         {editable ? (
           <ReviewFields
-            platform={review.platform}
+            rules={rules}
             value={fields}
             onChange={setFields}
             disabled={disabled}
             idPrefix="edit"
-            musinsaTrial={trialMode}
             topics={review.style_ref?.topics ?? []}
           />
         ) : (
@@ -744,7 +740,7 @@ export default function ReviewPage() {
                 {status === "posted"
                   ? `우리 앱 기록만 지워요. ${platformName}에 올린 후기는 그대로예요.`
                   : review.source_key
-                    ? "지우면 다음에 쿠팡에서 가져올 때 다시 나타날 수 있어요."
+                    ? `지우면 다음에 ${platformName}에서 가져올 때 다시 나타날 수 있어요.`
                     : "후기와 사진을 지울까요?"}
               </p>
               <button type="button" className="btn danger grow" disabled={disabled} onClick={remove}>

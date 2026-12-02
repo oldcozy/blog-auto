@@ -58,6 +58,42 @@ export type ReviewAnswers = {
   tip?: string;
 };
 
+/** 쇼핑몰·후기 종류별 규칙(서버 app/reviews/rules.py의 ReviewRules 그대로). 화면은 글자 수·문구·분기를 이 값으로만 정한다.
+ *  후기 응답의 rules로 오고, 아직 후기가 없는 새 후기 화면은 reviewApi.rules()로 표 전체를 받는다. */
+export type ReviewField = "seller" | "size_fit" | "usage_period" | "survey" | "tip";
+export type ReviewRules = {
+  platform: ReviewPlatform;
+  kind: "purchase" | "trial";
+  platform_name: string;
+  /** 앱(PC의 Aside)이 대신 등록한다. false면 복사해 직접 올리고 [직접 등록했어요] */
+  agent_post: boolean;
+  /** [이대로 등록]에 별점이 꼭 있어야 한다 */
+  rating_required: boolean;
+  /** 한줄 요약 최대 글자 수. 0이면 한줄 요약 칸이 없다 */
+  title_max: number;
+  /** 끝에 붙는 무상 제공 문구(체험단이 아니면 빈 값) */
+  notice: string;
+  text_min: number;
+  target_min: number | null;
+  target_max: number;
+  text_max: number;
+  /** 쇼핑몰 칸의 글자 수가 text_min~text_max로 정해져 있다: 문구까지 넣어 세고 등록 전에 범위를 검사한다 */
+  fixed_box: boolean;
+  /** 후기 틀. musinsa_trial이면 무신사 '체험단 후기 작성' 화면 순서대로 안내한다 */
+  form: "standard" | "musinsa_trial";
+  body_info: boolean;
+  /** '리뷰 쓸 상품' 가져오기 / 다른 구매자 리뷰·상품 정보 읽기를 하는 쇼핑몰인지 */
+  sync: boolean;
+  peers: boolean;
+  /** 이 경우에만 보이는 입력 칸 */
+  fields: ReviewField[];
+  /** 만족도 기본 질문(fields에 survey가 있을 때) */
+  survey_default: ReviewSurveyItem[];
+  tip_max: number;
+  /** 초안이 이보다 짧으면 '조금만 더 적어 주시면 좋아요' 질문을 보여 준다 */
+  draft_help_chars: number;
+};
+
 /** 무신사 만족도 한 줄. step: 1 = 왼쪽 끝(left) ~ 5 = 오른쪽 끝(right), 무신사 화면의 동그라미 순서 그대로. 안 골랐으면 없음 */
 export type ReviewSurveyItem = { key: string; question: string; left: string; right: string; step?: number };
 
@@ -110,6 +146,8 @@ export type Review = {
   } | null;
   /** 연결된 체험단(없거나 예전 서버면 null/undefined). review_due: 무신사가 보여 준 후기 마감, 없으면 받은 날 + 10일 */
   trial?: ReviewTrialInfo | null;
+  /** 이 후기의 쇼핑몰·종류 규칙 */
+  rules: ReviewRules;
 };
 
 export type ReviewTrialInfo = {
@@ -164,26 +202,14 @@ export type ReviewSyncState = {
 export const isSyncActive = (sync: ReviewSync | null | undefined) =>
   !!sync && (sync.status === "queued" || sync.status === "running");
 
-export const REVIEW_TITLE_MAX = 30;
-export const REVIEW_TEXT_MIN = 700; // 첨삭 본문 최소 글자 수(공백 포함, 무상 제공 문구 제외)
-const REVIEW_TRIAL_NOTICE = "본 후기는 업체로부터 제품을 무상으로 제공받아 솔직하게 작성했습니다.";
-export const reviewBodyLength = (text: string) => text.replace(REVIEW_TRIAL_NOTICE, "").trim().length; // 쿠팡 '한줄 요약' 칸 최대 글자 수
+/** 서버·화면이 비교하는 글자 수(서버 review_length): 칸이 정해진 후기는 문구까지, 그 밖에는 무상 제공 문구를 뺀 본문 */
+export const reviewLength = (text: string, rules: ReviewRules) =>
+  (rules.fixed_box || !rules.notice ? text : text.replace(rules.notice, "")).trim().length;
 export const REVIEW_MAX_PHOTOS = 10;
 
-/** 무신사 체험단 후기(docs/tasks/musinsa-trial-review.md): '어떤 점이 좋았나요?' 칸 200~500자(무상 제공 문구 포함), 한줄 요약 없음 */
-export const MUSINSA_TRIAL_TEXT_MIN = 200;
-export const MUSINSA_TRIAL_TEXT_MAX = 500;
-export const MUSINSA_TRIAL_NOTICE = "체험단으로 제품을 제공받아 작성했어요.";
 /** 무신사 체험단 응모 내역 당첨 탭(후기 작성 버튼이 있는 곳). 휴대폰은 앱 주소로 연다(체험단 카드와 같은 방식) */
 export const MUSINSA_TRIAL_HISTORY_URL = "https://www.musinsa.com/preuser/history?tab=win";
 export const MUSINSA_TRIAL_HISTORY_APP_URL = `musinsaad://web?link=${encodeURIComponent(MUSINSA_TRIAL_HISTORY_URL)}`;
-/** 만족도 기본 질문(의류). 서버 MUSINSA_SURVEY_DEFAULT와 같다 */
-export const MUSINSA_SURVEY_DEFAULT: ReviewSurveyItem[] = [
-  { key: "fit", question: "착용감은 어땠나요?", left: "매우 편함", right: "매우 불편" },
-  { key: "quality", question: "상품의 품질이나 마감 상태는 어떤가요?", left: "매우 좋음", right: "매우 나쁨" },
-];
-export const isMusinsaTrial = (review: Pick<Review, "platform" | "kind">) =>
-  review.platform === "musinsa" && review.kind === "trial";
 export const REVIEW_MIN_DRAFT = 10;
 export const REVIEW_EDITABLE: ReviewStatus[] = ["todo", "draft", "polished", "failed", "needs_review"];
 export const REVIEW_POLISHABLE: ReviewStatus[] = ["todo", "draft", "polished", "failed"];
@@ -238,6 +264,8 @@ export const reviewApi = {
     request<Review>(`/reviews/${id}/photos/order`, json("PUT", { photo_ids: photoIds })),
   setPhotoBlur: (id: number, photoId: number, blur_faces: boolean) =>
     request<Review>(`/reviews/${id}/photos/${photoId}`, json("PATCH", { blur_faces })),
+  /** 쇼핑몰·후기 종류별 규칙 표 전체(새 후기 화면용. 후기가 있으면 review.rules를 쓴다) */
+  rules: () => request<ReviewRules[]>("/reviews/rules", { cache: "no-store" }),
   settings: () => request<ReviewSettings>("/reviews/settings", { cache: "no-store" }),
   saveSettings: (settings: ReviewSettings) => request<ReviewSettings>("/reviews/settings", json("PUT", settings)),
   /** 쿠팡에서 가져오기. 서버에 아직 기능이 없으면 null. */
