@@ -618,16 +618,22 @@ def process_review() -> bool:
     pause: tuple[float, str] | None = None
     with SessionLocal() as session:
         review = session.get(models.ProductReview, review_id, with_for_update=True, populate_existing=True)
-        if review is None or review.status != "polishing" or review.draft.strip() != request.draft.strip():
-            # 첨삭 중에 지웠거나 취소했거나(취소 뒤 초안을 고쳐 다시 요청한 경우 포함) 결과를 버린다
+        if review is None or review.status != "polishing":
+            # 첨삭 중에 지웠거나 취소했으면 결과를 버린다
             logger.info("review changed while polishing, result dropped", extra=log)
             return True
+        # 취소 뒤 입력(초안·별점·만족도·팁·상품 정보 등 지시문에 들어가는 것 전부)을 고쳐 다시 요청했으면 지금 결과는
+        # 옛 입력으로 만든 것이다. 버리고 polishing으로 둔다 → 다음 차례에 새 입력으로 다시 첨삭한다
+        stale = review_api.polish_request(session, review) != request
         if isinstance(failure, (AIAuthError, AIQuotaError)):
             # 후기 탓이 아니므로 첨삭 대기로 둔 채 쉰다
             review.error = str(failure)
             wait = _pause_seconds(failure)
             pause = (wait, str(failure))
             logger.warning("polish paused for %ss: %s", wait, type(failure).__name__, extra=log)
+        elif stale:
+            logger.info("review input changed while polishing, result dropped and queued again", extra=log)
+            return True
         elif failure is not None:
             message = str(failure) if isinstance(failure, AIError) else f"예상하지 못한 오류예요. (원문: {failure})"
             review.status = "failed"

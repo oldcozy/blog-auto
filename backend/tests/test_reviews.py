@@ -256,6 +256,37 @@ def test_cancel_polishing_drops_late_result(client, monkeypatch):
     assert after["status"] == "draft" and after["polished"] == ""
 
 
+def test_repolish_after_cancel_drops_old_input_result(client, monkeypatch):
+    """취소 → 초안은 그대로 두고 별점·문항 답만 바꿈 → 다시 첨삭: 앞 작업의 늦은 결과는 버리고 새 입력으로 다시 첨삭한다."""
+    review = _create(client, photos=0, answers=json.dumps({"usage_period": "2주"}))
+    rid = review["id"]
+    client.post(f"/api/reviews/{rid}/polish")
+    provider = worker.get_provider()
+    real = provider.polish_review
+    seen = []
+
+    def change_midway(request, photos):
+        seen.append((request.rating, request.answers.get("usage_period")))
+        if len(seen) == 1:
+            assert client.post(f"/api/reviews/{rid}/cancel").json()["status"] == "draft"
+            changed = client.patch(f"/api/reviews/{rid}", json={"rating": 2, "answers": {"usage_period": "한 달"}})
+            assert changed.status_code == 200, changed.text
+            assert client.post(f"/api/reviews/{rid}/polish").json()["status"] == "polishing"
+        return real(request, photos)
+
+    monkeypatch.setattr(provider, "polish_review", change_midway)
+    monkeypatch.setattr(worker, "get_provider", lambda: provider)
+    assert worker.process_review() is True
+    after = client.get(f"/api/reviews/{rid}").json()
+    assert after["status"] == "polishing" and after["polished"] == ""  # 옛 입력 결과는 저장하지 않고 대기열에 남는다
+    assert worker.process_review() is True
+    done = client.get(f"/api/reviews/{rid}").json()
+    # 짧으면 한 번 더 부르므로 호출 수는 고정이 아니다. 앞 작업은 옛 입력, 다시 한 첨삭은 새 입력
+    assert seen[0] == (4, "2주") and seen[-1] == (2, "한 달")
+    assert done["status"] == "polished" and done["polished"].startswith("한 달 써 봤어요.")
+    assert worker.process_review() is False
+
+
 # ---------------------------------------------------------------- 첨삭 워커
 
 def test_worker_polishes_with_fake_and_trial_notice(client):
