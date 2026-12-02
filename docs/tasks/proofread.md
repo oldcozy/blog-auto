@@ -8,7 +8,7 @@
 3. 워커가 `process_post` 다음 차례로 처리한다(`worker.process_proofread`). 사진은 보내지 않는다. 문체 샘플(글 주인 것)이 있으면 표현 제안을 그 말투에 맞춘다. **글의 status·updated_at은 바꾸지 않는다.** 로그인·한도 오류면 `queued`로 두고 쉰다. 다른 오류면 `failed` + error.
 4. 결과: `suggestions` = `[{id, field: title|body, kind: 맞춤법|띄어쓰기|표현|추천, original, suggestion, reason, applied}]`. `finish_proofread`가 글에서 찾을 수 없는 것, 바뀐 게 없는 것, 서로 겹치는 것, 300자 넘는 범위를 버리고 글 순서로 정렬한다(같은 틀림이 여러 번이면 다음 자리로).
 5. 화면은 맞춤법·띄어쓰기를 골라 둔 채 보여 주고(표현·추천은 직접 고름), 앞뒤 글자와 함께 `원래(취소선) → 제안`과 이유를 보인다.
-6. [고른 N개 반영] → `POST /api/posts/{id}/proofread/apply {ids, base_updated_at}`. 덮어쓰기 방지(409) 후, 지금 글에서 원래 문구를 찾을 수 있는 것만 자리를 먼저 찾고 뒤에서부터 바꾼다. 반영 전 글은 버전 기록('검토 반영 전'). 반영한 제안은 `applied: true`. 하나도 못 찾으면 409.
+6. [고른 N개 반영] → `POST /api/posts/{id}/proofread/apply {ids, base_updated_at}`. 덮어쓰기 방지(409) 후, 지금 글에서 원래 문구를 찾을 수 있는 것만 자리를 먼저 찾고 뒤에서부터 바꾼다. 반영 전 글은 버전 기록('검토 반영 전'). [방금 바뀐 것 되돌리기]도 검토 반영 전 글로 간다(2026-12-02 보완: 전에는 `prev_*` 보관을 빠뜨려 그 앞 AI 수정 전으로 갔다. 버튼은 초안일 때만 보인다). 반영한 제안은 `applied: true`. 하나도 못 찾으면 409.
 
 ## 지시문 원칙(`app/ai/proofread.py`)
 - 글을 다시 쓰지 않는다. 고칠 곳만, original은 글 그대로 복사.

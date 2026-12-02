@@ -674,7 +674,7 @@ def start_proofread(post_id: int, session: Session = Depends(get_session), user:
 @router.post("/posts/{post_id}/proofread/apply", response_model=PostOut)
 def apply_proofread(post_id: int, request: ProofreadApplyIn, session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> models.Post:
     """고른 제안만 글에 넣는다. 원래 문구를 지금 글에서 찾지 못한 제안(그사이 고쳤거나 이미 반영)은 건너뛴다.
-    반영 전 글은 버전 기록에 남는다."""
+    반영 전 글은 버전 기록에 남고, [되돌리기]로도 돌아갈 수 있다."""
     from app.ai.proofread import apply_suggestions
 
     post = _get_post(post_id, session, user, lock=True)
@@ -691,6 +691,7 @@ def apply_proofread(post_id: int, request: ProofreadApplyIn, session: Session = 
     if not applied:
         raise HTTPException(409, "고른 제안의 문구를 글에서 찾지 못했어요. 그사이 글이 바뀌었으면 다시 검토해 주세요")
     _record_version(session, post, VERSION_PROOFREAD)
+    _snapshot(post)  # [되돌리기]가 그 앞 AI 수정 전이 아니라 검토 반영 전 글로 가게
     post.title = title[:300]
     post.body = body
     post.error = ""

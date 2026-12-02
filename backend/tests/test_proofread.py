@@ -151,3 +151,28 @@ def test_prompt_has_rules_and_text():
     prompt = build_proofread_prompt(ProofreadRequest(title="T", body="본문 [사진1]", place="수원 카페", style_samples=["내 글"]))
     assert "글을 다시 쓰지 말고" in prompt and "[사진N]" in prompt and "수원 카페" in prompt
     assert "본문 [사진1]" in prompt and "내 글" in prompt
+
+
+def test_undo_after_apply_goes_back_to_before_proofread(client: TestClient):
+    """AI 수정 → 검토 반영 → [되돌리기]는 그 앞 AI 수정 전이 아니라 검토 반영 전 글로 간다."""
+    created = client.post("/api/posts", files=_photos(), data={"place": "검토 시험", "decor_style": "plain"}).json()
+    _drain()
+    first = client.get(f"/api/posts/{created['id']}").json()
+    assert client.post(f"/api/posts/{first['id']}/revise", json={"instruction": "금방 됬어요 라고 넣어 줘"}).status_code == 200
+    _drain()
+    revised = client.get(f"/api/posts/{first['id']}").json()
+    assert revised["can_undo"] is True and "됬" in revised["body"] and revised["body"] != first["body"]
+
+    client.post(f"/api/posts/{first['id']}/proofread")
+    _drain()
+    job = client.get(f"/api/posts/{first['id']}/proofread").json()
+    chosen = [s["id"] for s in job["suggestions"] if s["kind"] == "맞춤법"]
+    applied = client.post(f"/api/posts/{first['id']}/proofread/apply", json={"ids": chosen, "base_updated_at": revised["updated_at"]})
+    assert applied.status_code == 200, applied.text
+    assert "됬" not in applied.json()["body"] and applied.json()["can_undo"] is True
+
+    undone = client.post(f"/api/posts/{first['id']}/undo").json()
+    assert undone["body"] == revised["body"] and undone["title"] == revised["title"]
+    # 한 번 더 누르면 검토 반영한 글로
+    redone = client.post(f"/api/posts/{first['id']}/undo").json()
+    assert redone["body"] == applied.json()["body"]
