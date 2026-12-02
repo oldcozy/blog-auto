@@ -146,37 +146,42 @@ def _daily_due(session: Session, owner_id: int, at: datetime) -> datetime | None
     return _utc(last.created_at) + DAILY_INTERVAL
 
 
-def next_daily_at(session: Session, user: models.User) -> datetime | None:
+def auto_check_allowed(session: Session, user: models.User) -> bool:
+    """이 계정에 지금 자동 결과 확인을 돌려도 되는가. 화면의 '다음 자동 확인 시각'(next_daily_at)과 실제로 만들기
+    (ensure_daily)가 이 함수 하나로 판단한다(따로 적으면 화면과 실제가 어긋난다).
+
+    조건: Aside 프로필 + 사용 중지 아님 + 자동 확인 켬 + 무신사 로그인이 풀리지 않음 + 보안 확인에 막히지 않음.
+    """
     if not user.aside_profile or user.disabled or not _auto_check_on(session, user.id):
-        return None
+        return False
     if logins.is_lost(session, user.id, logins.MUSINSA):
-        return None  # 로그인이 풀린 동안 멈춤
-    if blocked.is_blocked(session, user.id):
-        return None  # 보안 확인에 막힌 동안 쉼(매일 Cloudflare를 두드리지 않게)
-    current = check_common.now()
+        return False  # 로그인이 풀린 동안 멈춤(docs/tasks/login-state.md)
+    # 보안 확인에 막힌 동안 쉼(매일 Cloudflare를 두드리지 않게. [체크 통과했어요]로 풀리면 다음 claim에 바로)
+    return not blocked.is_blocked(session, user.id)
+
+
+def next_daily_at(session: Session, user: models.User, current: datetime | None = None) -> datetime | None:
+    """다음 자동 확인 시각(이미 됐으면 지금). 자동 확인을 하지 않는 계정이거나 확인할 것이 없으면 None."""
+    if not auto_check_allowed(session, user):
+        return None
+    current = current or check_common.now()
     due = _daily_due(session, user.id, current)
     return None if due is None else max(due, current)
 
 
 def ensure_daily(session: Session) -> int:
-    """하루 한 번 자동 확인 작업을 만든다(연결기 claim 때). 만든 수."""
+    """하루 한 번 자동 확인 작업을 만든다(연결기 claim 때). 만든 수.
+
+    만드는 때: 화면에 보이는 다음 시각(next_daily_at, 계정 조건 auto_check_allowed 포함)이 지났고 진행 중 확인이 없을 때."""
     current = check_common.now()
     created = 0
-    for user in session.scalars(select(models.User).where(
-        models.User.aside_profile.is_not(None), models.User.aside_profile != "", models.User.disabled.is_(False),
-    )).all():
-        if not _auto_check_on(session, user.id):
+    for user in session.scalars(select(models.User)).all():
+        at = next_daily_at(session, user, current)
+        if at is None or at > current:
             continue
-        if logins.is_lost(session, user.id, logins.MUSINSA):
-            continue  # 무신사 로그인이 풀린 동안 자동 확인을 만들지 않는다(docs/tasks/login-state.md)
-        if blocked.is_blocked(session, user.id):
-            continue  # 보안 확인에 막힌 동안도 쉰다([체크 통과했어요]로 풀리면 다음 claim에 바로)
         if session.scalar(select(models.TrialCheck.id).where(
             models.TrialCheck.owner_id == user.id, models.TrialCheck.active_slot == 1,
         )):
-            continue
-        due = _daily_due(session, user.id, current)
-        if due is None or due > current:
             continue
         if not due_trials(session, user.id, current) and not win_gaps(session, user.id):
             continue  # 발표가 지난 신청도 정보가 빈 당첨 카드도 없으면 Aside를 돌리지 않는다

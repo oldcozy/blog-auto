@@ -117,16 +117,28 @@ def catch_up_today(session: Session, owner_id: int, picks: list[models.TrialPick
     ).limit(1))
 
 
-def daily_plan(session: Session, user: models.User, row: models.TrialSettings) -> tuple[datetime | None, bool]:
-    """(다음 자동 고르기 시각, 그것이 실패 뒤 다시 하기인지). 자동 고르기를 하지 않는 계정이면 (None, False).
-    시각이 지났으면 PC가 켜지는 대로 만든다."""
-    if not row.auto_pick or not user.aside_profile or user.disabled or prompt_for(row)[1] == "none":
-        return None, False
+def auto_pick_allowed(session: Session, user: models.User, row: models.TrialSettings | None) -> bool:
+    """이 계정에 지금 자동 고르기를 돌려도 되는가. 화면의 '다음 자동 고르기 시각'(daily_plan)과 실제로 만들기
+    (ensure_daily_pick)가 이 함수 하나로 판단한다(따로 적으면 화면과 실제가 어긋난다).
+
+    조건: 설정 행 + 자동 고르기 켬 + Aside 프로필 + 사용 중지 아님 + 취향 문구(설정, 없으면 최근 문구) +
+    무신사 로그인이 풀리지 않음 + 보안 확인에 막히지 않음.
+    """
+    if row is None or not row.auto_pick or not user.aside_profile or user.disabled or not prompt_for(row)[0]:
+        return False
     if logins.is_lost(session, user.id, logins.MUSINSA):
-        return None, False  # 로그인이 풀린 동안 멈춤(다시 확인되면 바로 만든다)
-    if blocked.is_blocked(session, user.id):
-        return None, False  # 보안 확인에 막힌 동안 쉼([체크 통과했어요]로 풀리면 바로 만든다)
-    current = now()
+        return False  # 로그인이 풀린 동안 멈춤(다시 확인되면 바로 만든다, docs/tasks/login-state.md)
+    # 보안 확인에 막힌 동안 쉼(매일 Cloudflare를 두드리지 않게. [체크 통과했어요]로 풀리면 바로 만든다)
+    return not blocked.is_blocked(session, user.id)
+
+
+def daily_plan(session: Session, user: models.User, row: models.TrialSettings | None,
+               current: datetime | None = None) -> tuple[datetime | None, bool]:
+    """(다음 자동 고르기 시각, 그것이 실패 뒤 다시 하기인지). 자동 고르기를 하지 않는 계정이면 (None, False).
+    시각이 지났으면 PC가 켜지는 대로 만든다(ensure_daily_pick이 이 시각으로 만든다)."""
+    if not auto_pick_allowed(session, user, row):
+        return None, False
+    current = current or now()
     today = kst_day(current)
     picks = _daily_today(session, user.id, current)
     if not picks:
@@ -148,43 +160,29 @@ def next_daily_pick_at(session: Session, user: models.User, row: models.TrialSet
 def ensure_daily_pick(session: Session) -> int:
     """하루 한 번 자동 고르기를 만든다(연결기 claim 때). 만든 수.
 
-    조건: 자동 고르기 켜짐 + Aside 프로필 + 취향 문구(설정, 없으면 최근 문구) + 진행 중 고르기 없음 +
-    오늘(한국 날짜) daily를 아직 안 만들었고 DAILY_PICK_HOUR 이후. 중단한 daily와 로그인 풀림으로 실패한 daily는 그날 다시
-    만들지 않는다. 그 밖의 이유(시간 초과·Aside 실행 실패)로 실패하면 1시간 뒤 한 번만 다시 만든다(retry_at).
+    만드는 때: 계정 조건(auto_pick_allowed)이 맞고, 화면에 보이는 다음 시각(daily_plan)이 지났고, 진행 중 고르기가 없을 때.
+    daily_plan의 시각: 오늘(한국 날짜) daily를 아직 안 만들었으면 DAILY_PICK_HOUR. 오늘 직접 골랐거나, 중단한 daily나 로그인
+    풀림으로 실패한 daily가 있으면 내일. 그 밖의 이유(시간 초과·Aside 실행 실패)로 실패하면 1시간 뒤 한 번만(retry_at).
     """
     current = now()
     if current < daily_at(kst_day(current)):
         return 0
     created = 0
-    for user in session.scalars(select(models.User).where(
-        models.User.aside_profile.is_not(None), models.User.aside_profile != "", models.User.disabled.is_(False),
-    )).all():
+    for user in session.scalars(select(models.User)).all():
         row = session.scalars(select(models.TrialSettings).where(models.TrialSettings.owner_id == user.id)).first()
-        if row is None:
-            continue  # 설정 행이 없으면 취향 문구도 없다
-        prompt, _ = prompt_for(row)
-        if not row.auto_pick or not prompt:
+        at, again = daily_plan(session, user, row, current)
+        if at is None or current < at:
             continue
-        if logins.is_lost(session, user.id, logins.MUSINSA):
-            continue  # 무신사 로그인이 풀린 동안 자동 고르기를 만들지 않는다(docs/tasks/login-state.md)
-        if blocked.is_blocked(session, user.id):
-            continue  # 보안 확인에 막힌 동안도 쉰다(매일 Cloudflare를 두드리지 않게)
         if session.scalar(select(models.TrialPick.id).where(
             models.TrialPick.owner_id == user.id, models.TrialPick.active_slot == 1,
         )):
             continue
-        today = _daily_today(session, user.id, current)
-        if not today and _manual_today(session, user.id, current):
-            continue  # 오늘 이미 직접 골랐으면(진행 중·성공·중단) 그날 자동 고르기는 건너뛴다
-        if today and not catch_up_today(session, user.id, today):
-            retry = retry_at(session, today)
-            if retry is None or current < retry:
-                continue
+        prompt, _ = prompt_for(row)
         session.add(models.TrialPick(owner_id=user.id, prompt=prompt[:2000], max_count=DAILY_MAX_COUNT, status="queued",
                                      trigger="daily", active_slot=1, result={},
                                      # '오늘 이미 만들었나'(_daily_today)와 같은 시계로 기록한다
                                      created_at=current, updated_at=current,
-                                     message=("앞선 자동 고르기가 실패해 한 번 더 고르기를 기다리는 중이에요" if today
+                                     message=("앞선 자동 고르기가 실패해 한 번 더 고르기를 기다리는 중이에요" if again
                                               else "하루 한 번 자동 고르기를 기다리는 중이에요")))
         try:
             session.commit()
