@@ -1,21 +1,33 @@
-import { CLIP_LIMITS, type ClipPhoto, type ClipScene } from "@/lib/api";
+import { CLIP_LIMITS, type ClipPhoto, type ClipScene, type ClipStyle } from "@/lib/api";
 
 import css from "../clips.module.css";
 
-function sceneTag(index: number, count: number): string {
-  if (index === 0) return "첫 장면 · 크게";
-  if (index === count - 1 && count > 1) return `마지막 장면 · '${CLIP_LIMITS.tagline}'가 붙어요`;
+function sceneTag(index: number, count: number, style: ClipStyle): string {
+  if (index === 0) return style === "info" ? "첫 장면 · 가게 소개" : "첫 장면 · 크게";
+  if (index === count - 1 && count > 1) {
+    return style === "info"
+      ? `마지막 장면 · 가게 정보 카드와 '${CLIP_LIMITS.tagline}'가 붙어요`
+      : `마지막 장면 · '${CLIP_LIMITS.tagline}'가 붙어요`;
+  }
   return `${index + 1}번째 장면`;
 }
 
+const PLACEHOLDER: Record<ClipStyle, string> = {
+  basic: "자막(한 줄 16자 안팎, 최대 2줄)",
+  shorts: "구절마다 줄 바꿈(최대 3줄), 강조는 ==낱말==",
+  info: "자막(최대 2줄), 강조는 ==낱말==",
+};
+
 /** 장면 표 고치기: 사진, 자막, 길이, 순서, 빼기·더하기. readOnly면 보기만. */
 export function SceneEditor({
+  style,
   scenes,
   photos,
   readOnly,
   locked,
   onChange,
 }: {
+  style: ClipStyle;
   scenes: ClipScene[];
   photos: ClipPhoto[];
   readOnly: boolean;
@@ -41,7 +53,7 @@ export function SceneEditor({
     const used = new Set(scenes.map((s) => s.photo));
     const photo = photos.find((p) => !used.has(p.position))?.position ?? photos[0]?.position ?? 1;
     const next = [...scenes];
-    next.splice(Math.max(scenes.length - 1, 0), 0, { photo, text: "", seconds: 4 });
+    next.splice(Math.max(scenes.length - 1, 0), 0, { photo, text: "", seconds: style === "shorts" ? 2.5 : 4 });
     onChange(next);
   }
 
@@ -49,7 +61,15 @@ export function SceneEditor({
     <>
       <p className="muted small" style={{ margin: "0 0 8px" }} aria-live="polite">
         장면 {scenes.length}개 · 모두 {total.toFixed(1)}초
-        {over ? ` · ${CLIP_LIMITS.totalMax}초를 넘어요` : total < 20 && scenes.length ? " · 20~40초가 알맞아요" : ""}
+        {over
+          ? ` · ${CLIP_LIMITS.totalMax}초를 넘어요`
+          : style === "shorts"
+            ? total > 35
+              ? " · 숏폼은 15~30초가 알맞아요"
+              : ""
+            : total < 20 && scenes.length
+              ? " · 20~40초가 알맞아요"
+              : ""}
       </p>
       <ol className={css.scenes}>
         {scenes.map((scene, index) => {
@@ -63,17 +83,17 @@ export function SceneEditor({
                 <span className={css.scenePhoto} aria-hidden="true" />
               )}
               <div className={css.sceneFields}>
-                <span className={css.sceneTag}>{sceneTag(index, scenes.length)}</span>
+                <span className={css.sceneTag}>{sceneTag(index, scenes.length, style)}</span>
                 {readOnly ? (
                   <p style={{ margin: 0, whiteSpace: "pre-line" }}>{scene.text || "(자막 없음)"}</p>
                 ) : (
                   <textarea
-                    rows={2}
-                    maxLength={CLIP_LIMITS.textMax}
+                    rows={style === "shorts" ? 3 : 2}
+                    maxLength={style === "basic" ? CLIP_LIMITS.textMax : CLIP_LIMITS.textInputMax}
                     value={scene.text}
                     disabled={locked}
                     aria-label={`${index + 1}번째 장면 자막`}
-                    placeholder="자막(한 줄 16자 안팎, 최대 2줄)"
+                    placeholder={PLACEHOLDER[style]}
                     onChange={(e) => patch(index, { text: e.target.value })}
                   />
                 )}

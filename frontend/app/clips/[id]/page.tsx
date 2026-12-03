@@ -16,6 +16,7 @@ import {
   type Clip,
   type ClipMusic,
   type ClipScene,
+  type ClipStyle,
   type WorkerStatus,
 } from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
@@ -24,23 +25,36 @@ import { useLeaveGuard } from "@/lib/useLeaveGuard";
 
 import css from "../clips.module.css";
 import { clipBadge, clipName } from "../clipText";
+import { StylePicker } from "../StylePicker";
 import { SceneEditor } from "./SceneEditor";
 
-type Draft = { scenes: ClipScene[]; caption: string; hashtags: string; music_id: number | null };
+type Draft = {
+  scenes: ClipScene[];
+  caption: string;
+  hashtags: string;
+  music_id: number | null;
+  style: ClipStyle;
+  headline: string;
+};
 
 const draftOf = (clip: Clip): Draft => ({
   scenes: clip.scenes.map((s) => ({ ...s })),
   caption: clip.caption,
   hashtags: clip.hashtags.map((t) => `#${t}`).join(" "),
   music_id: clip.music_id,
+  style: clip.style ?? "basic",
+  headline: clip.headline ?? "",
 });
+
+/** 강조 표시(==)를 빼고 센 글자 수(서버와 같은 방식). */
+const visibleLength = (text: string) => text.replaceAll("==", "").length;
 
 const sameDraft = (a: Draft, b: Draft) =>
   JSON.stringify({ ...a, hashtags: clipHashtags(a.hashtags) }) === JSON.stringify({ ...b, hashtags: clipHashtags(b.hashtags) });
 
 const sizeLabel = (bytes: number) => (bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)}MB` : `${Math.round(bytes / 1024)}KB`);
 
-type Confirm = "script" | "delete" | null;
+type Confirm = "script" | "restyle" | "delete" | null;
 
 export default function ClipPage() {
   const id = Number(useParams<{ id: string }>().id);
@@ -126,6 +140,8 @@ export default function ClipPage() {
       caption: draft!.caption,
       hashtags: clipHashtags(draft!.hashtags),
       music_id: draft!.music_id,
+      style: draft!.style,
+      headline: draft!.headline,
     });
 
   const save = () => run(saveDraft);
@@ -134,6 +150,15 @@ export default function ClipPage() {
     run(async () => {
       setConfirm(null);
       return clipApi.script(id, clip!.updated_at);
+    });
+
+  // 스타일을 바꾼 뒤 '이 스타일에 맞게 대본 다시 만들기': 고친 내용(스타일 포함)을 저장하고 대본을 맡긴다
+  const restyleScript = () =>
+    run(async () => {
+      setConfirm(null);
+      const saved = await saveDraft();
+      accept(saved);
+      return clipApi.script(id, saved.updated_at);
     });
 
   const makeVideo = () =>
@@ -199,6 +224,8 @@ export default function ClipPage() {
   const photos = clip.post?.photos ?? [];
   const hasScenes = draft.scenes.length > 0;
   const total = draft.scenes.reduce((sum, s) => sum + (Number(s.seconds) || 0), 0);
+  const styleChanged = draft.style !== (clip.style ?? "basic");
+  const headlineOver = visibleLength(draft.headline) > CLIP_LIMITS.headlineMax;
   const shareText = [clip.caption, clip.hashtags.map((t) => `#${t}`).join(" ")].filter(Boolean).join("\n\n");
 
   return (
@@ -208,6 +235,7 @@ export default function ClipPage() {
       </Link>
       <div className="status-strip">
         <span className={`badge ${clipBadge(clip)}`}>{clip.status_label}</span>
+        <span>{clip.style_label || "기본"}</span>
         {hasScenes && (
           <span>
             장면 {draft.scenes.length}개 · {total.toFixed(1)}초
@@ -291,6 +319,46 @@ export default function ClipPage() {
         </section>
       )}
 
+      {editable && (
+        <section className="card" aria-labelledby="style-heading">
+          <h2 id="style-heading">영상 스타일</h2>
+          <StylePicker value={draft.style} disabled={locked} onChange={(style) => setDraft({ ...draft, style })} />
+          {styleChanged && clip.scenes.length > 0 && (
+            <div className="confirm" style={{ marginTop: 12 }}>
+              <p>
+                대본도 이 스타일에 맞게 다시 만들까요? 자막 길이·장면 수·말투가 바뀌고 지금 장면·설명글은 새 대본으로 바뀌어요. 대본은 그대로 두고
+                아래 [영상 만들기]를 눌러도 돼요.
+              </p>
+              <div className="actions">
+                <button type="button" className="btn primary grow" disabled={busy} onClick={restyleScript}>
+                  이 스타일로 대본 다시 만들기
+                </button>
+              </div>
+            </div>
+          )}
+          {draft.style === "info" && (
+            <>
+              <label htmlFor="clip-headline">
+                위 제목{" "}
+                <span className={`char-count${headlineOver ? " over" : ""}`}>
+                  {visibleLength(draft.headline)}/{CLIP_LIMITS.headlineMax}
+                </span>
+                <span className="hint">영상 내내 위에 고정돼요. 비우면 가게 이름. ==낱말== 처럼 감싸면 그 낱말이 노란색이에요.</span>
+              </label>
+              <input
+                id="clip-headline"
+                type="text"
+                maxLength={CLIP_LIMITS.headlineMax + 8}
+                value={draft.headline}
+                disabled={locked}
+                placeholder="예: 구미 ==앙버터== 맛집"
+                onChange={(e) => setDraft({ ...draft, headline: e.target.value })}
+              />
+            </>
+          )}
+        </section>
+      )}
+
       {(hasScenes || editable) && !scripting && (
         <section className="card" aria-labelledby="scenes-heading">
           <h2 id="scenes-heading">장면</h2>
@@ -300,10 +368,15 @@ export default function ClipPage() {
             </p>
           ) : (
             <p className="card-sub">
-              자막은 한 줄 16자 안팎, 최대 2줄이에요. 앱 버튼에 가리지 않게 화면 가운데 아래쪽에 들어가요.
+              {draft.style === "shorts"
+                ? "줄을 바꾸면 한 줄씩 차례로 나와요(최대 3줄). ==낱말== 처럼 감싸면 그 낱말이 노란색으로 강조돼요(한 장면에 한두 개)."
+                : draft.style === "info"
+                  ? "자막은 한 줄 16자 안팎, 최대 2줄이에요. 사진 아래쪽에 들어가고, ==낱말== 처럼 감싸면 노란색으로 강조돼요."
+                  : "자막은 한 줄 16자 안팎, 최대 2줄이에요. 앱 버튼에 가리지 않게 화면 가운데 아래쪽에 들어가요."}
             </p>
           )}
           <SceneEditor
+            style={draft.style}
             scenes={draft.scenes}
             photos={photos}
             readOnly={!editable}
@@ -415,7 +488,7 @@ export default function ClipPage() {
               >
                 {clip.scenes.length ? "대본 다시 만들기" : "대본 만들기"}
               </button>
-              <button type="button" className="btn primary grow" disabled={locked || !hasScenes || total > CLIP_LIMITS.totalMax} onClick={makeVideo}>
+              <button type="button" className="btn primary grow" disabled={locked || !hasScenes || total > CLIP_LIMITS.totalMax || headlineOver} onClick={makeVideo}>
                 {clip.video_url ? (dirty ? "저장하고 영상 다시 만들기" : "영상 다시 만들기") : dirty ? "저장하고 영상 만들기" : "영상 만들기"}
               </button>
             </div>
@@ -456,7 +529,7 @@ export default function ClipPage() {
           <button type="button" className="btn" disabled={busy} onClick={() => setDraft(draftOf(clip))}>
             되돌리기
           </button>
-          <button type="button" className="btn primary" disabled={busy || total > CLIP_LIMITS.totalMax} onClick={save}>
+          <button type="button" className="btn primary" disabled={busy || total > CLIP_LIMITS.totalMax || headlineOver} onClick={save}>
             {busy ? "저장 중…" : "저장"}
           </button>
         </div>

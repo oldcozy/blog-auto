@@ -4,16 +4,18 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 
-import { clipApi, isNotFound, STATUS_LABEL, type ClipCandidate } from "@/lib/api";
+import { clipApi, isNotFound, STATUS_LABEL, type ClipCandidate, type ClipStyle } from "@/lib/api";
 
 import css from "../clips.module.css";
+import { StylePicker } from "../StylePicker";
 
-/** 새 클립: 사진이 있는 내 글 하나를 고르고 대본 만들기를 누른다. */
+/** 새 클립: 사진이 있는 내 글 하나와 영상 스타일을 고르고 대본 만들기를 누른다. */
 export default function NewClipPage() {
   const router = useRouter();
   const [posts, setPosts] = useState<ClipCandidate[] | null>(null);
   const [loadError, setLoadError] = useState("");
   const [picked, setPicked] = useState<number | null>(null);
+  const [style, setStyle] = useState<ClipStyle>("shorts");
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState("");
 
@@ -37,7 +39,7 @@ export default function NewClipPage() {
     setCreating(true);
     setError("");
     try {
-      const clip = await clipApi.create(picked, makeScript);
+      const clip = await clipApi.create(picked, makeScript, style);
       router.push(`/clips/${clip.id}`);
     } catch (e) {
       setError((e as Error).message);
@@ -91,6 +93,14 @@ export default function NewClipPage() {
             </li>
           ))}
         </ul>
+      )}
+
+      {posts && posts.length > 0 && (
+        <section aria-labelledby="style-heading" style={{ marginTop: 20 }}>
+          <h2 id="style-heading">영상 스타일</h2>
+          <p className="card-sub">AI가 고른 스타일에 맞춰 자막 길이·장면 수·말투를 바꿔 대본을 써요. 나중에 클립 화면에서 바꿀 수 있어요.</p>
+          <StylePicker value={style} onChange={setStyle} disabled={creating} />
+        </section>
       )}
 
       {error && (

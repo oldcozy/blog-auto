@@ -117,6 +117,7 @@ export default function ClipsPage() {
                   <div className="excerpt">{excerpt(clip)}</div>
                   <div className="meta">
                     <span className={`badge ${clipBadge(clip)}`}>{clip.status_label}</span>
+                    <span>{clip.style_label || "기본"}</span>
                     {!clip.can_edit && clip.owner && <span className="owner-tag">{clip.owner.display_name}</span>}
                     {clip.scenes.length > 0 && (
                       <span>

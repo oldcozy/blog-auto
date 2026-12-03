@@ -34,10 +34,24 @@ export const CLIP_LIMITS = {
   secondsMax: 8,
   totalMax: 60,
   textMax: 34,
+  /** 강조 표시(==)까지 넣을 수 있게 입력칸은 조금 더 받는다(글자 수는 서버가 표시 빼고 센다). */
+  textInputMax: 50,
+  headlineMax: 20,
   captionMax: 1000,
   hashtagsMax: 10,
   tagline: "자세한 후기는 블로그에서",
 } as const;
+
+/** 영상 스타일(docs/tasks/clips.md '스타일'). 예전 클립은 basic. */
+export type ClipStyle = "basic" | "shorts" | "info";
+
+export const CLIP_STYLES: { key: ClipStyle; label: string; summary: string }[] = [
+  { key: "shorts", label: "숏폼 자막형", summary: "빠른 컷과 확대, 크고 굵은 자막이 한 구절씩 나오고 핵심 단어는 노란색" },
+  { key: "info", label: "정보형", summary: "위에 큰 제목이 내내 고정, 가운데 사진, 마지막에 가게 정보 카드" },
+  { key: "basic", label: "기본", summary: "사진이 천천히 움직이고 아래에 자막 상자(처음 만든 영상과 같아요)" },
+];
+
+export const clipStyleLabel = (style: ClipStyle) => CLIP_STYLES.find((s) => s.key === style)?.label ?? "기본";
 
 /** 장면 하나. photo는 글의 사진 번호([사진N], 1부터). */
 export type ClipScene = { photo: number; text: string; seconds: number };
@@ -48,6 +62,10 @@ export type Clip = {
   id: number;
   status: ClipStatus;
   status_label: string;
+  style: ClipStyle;
+  style_label: string;
+  /** 정보형 위 제목(다른 스타일은 쓰지 않음). */
+  headline: string;
   post_id: number | null;
   /** 글이 지워졌으면 null(영상은 남는다). */
   post: { id: number; title: string; name: string; area: string; status: PostStatus; photos: ClipPhoto[] } | null;
@@ -100,14 +118,16 @@ export type ClipUpdate = {
   caption?: string;
   hashtags?: string[];
   music_id?: number | null;
+  style?: ClipStyle;
+  headline?: string;
 };
 
 export const clipApi = {
   list: (scope?: Scope) => request<Clip[]>(`/clips${scopeQuery(scope)}`),
   candidates: () => request<ClipCandidate[]>("/clips/candidates"),
   get: (id: number) => request<Clip>(`/clips/${id}`),
-  create: (postId: number, makeScript: boolean) =>
-    request<Clip>("/clips", json("POST", { post_id: postId, make_script: makeScript })),
+  create: (postId: number, makeScript: boolean, style: ClipStyle) =>
+    request<Clip>("/clips", json("POST", { post_id: postId, make_script: makeScript, style })),
   update: (id: number, data: ClipUpdate) => request<Clip>(`/clips/${id}`, json("PATCH", data)),
   script: (id: number, baseUpdatedAt?: string) =>
     request<Clip>(`/clips/${id}/script`, json("POST", { base_updated_at: baseUpdatedAt })),
