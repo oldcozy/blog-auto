@@ -37,13 +37,6 @@ def _photo(n: int = 1) -> list:
         files.append(("photos", (f"{i}.jpg", buf.getvalue(), "image/jpeg")))
     return files
 
-
-@pytest.fixture
-def client():
-    with TestClient(app) as c:
-        yield c
-
-
 def _drain(client: TestClient, post_id: int) -> dict:
     while worker.process_one():
         pass

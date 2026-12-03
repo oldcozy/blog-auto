@@ -16,11 +16,11 @@ def _photo() -> list:
     Image.new("RGB", (300, 200), "skyblue").save(buf, "JPEG")
     return [("photos", ("1.jpg", buf.getvalue(), "image/jpeg"))]
 
-
-@pytest.fixture
-def client():
-    with TestClient(app) as c:
-        yield c
+def _drain() -> None:
+    """대기 글을 모두 처리한다. 앞선 테스트가 남긴 대기 글이 있으면 process_one()이 그것을 먼저 집어
+    이 테스트의 글이 '작성 중'으로 남던 순서 의존(test_proofread 뒤에 돌면 실패)을 없앤다."""
+    while worker.process_one():
+        pass
 
 
 def test_default_style_is_naver_and_store_info_is_saved(client: TestClient):
@@ -33,7 +33,7 @@ def test_default_style_is_naver_and_store_info_is_saved(client: TestClient):
     assert post["store_hours"] == "평일 16:00 ~ 23:00\n주말 10:00 ~ 24:00"
     assert post["store_phone"] == ""
 
-    worker.process_one()
+    _drain()
     body = client.get(f"/api/posts/{post['id']}").json()["body"]
     # 가짜 제공자는 가게 정보가 있으면 [가게정보], 네이버 감성이면 꾸미기 블록을 넣는다
     assert "[가게정보]" in body and ":::center" in body and "> " in body
@@ -42,7 +42,7 @@ def test_default_style_is_naver_and_store_info_is_saved(client: TestClient):
 def test_plain_style_without_store_info(client: TestClient):
     created = client.post("/api/posts", files=_photo(), data={"decor_style": "plain"})
     assert created.status_code == 201, created.text
-    worker.process_one()
+    _drain()
     body = client.get(f"/api/posts/{created.json()['id']}").json()["body"]
     assert "[가게정보]" not in body and ":::center" not in body
 
@@ -54,7 +54,7 @@ def test_unknown_style_is_rejected(client: TestClient):
 
 def test_regenerate_can_change_style_and_store_info(client: TestClient):
     created = client.post("/api/posts", files=_photo(), data={"decor_style": "plain"}).json()
-    worker.process_one()
+    _drain()
     response = client.post(
         f"/api/posts/{created['id']}/regenerate", json={"decor_style": "naver", "store_phone": " 031-000-0000 "}
     )
@@ -63,7 +63,7 @@ def test_regenerate_can_change_style_and_store_info(client: TestClient):
     assert response.json()["store_phone"] == "031-000-0000"
     assert client.post(f"/api/posts/{created['id']}/regenerate", json={"decor_style": "fancy"}).status_code == 422
     # 다른 테스트의 워커 처리 순서에 끼어들지 않도록 대기열을 비운다
-    worker.process_one()
+    _drain()
 
 
 def test_prompt_includes_store_info_and_style_rules():
@@ -100,7 +100,7 @@ def test_review_concept_with_ratings_and_extra_store_fields(client: TestClient):
     assert (post["decor_style"], post["rating_taste"], post["rating_value"], post["rating_access"]) == ("review", 5, 0, 4)
     assert post["store_transit"].startswith("수원시청역") and post["store_parking"].startswith("지하")
 
-    worker.process_one()
+    _drain()
     body = client.get(f"/api/posts/{post['id']}").json()["body"]
     assert ":::title" in body and "[지도]" in body and "[해시태그]" not in body and "{파랑:" in body
     assert ":::rating\n맛:" in body and "접근성:" in body and "가성비:" not in body

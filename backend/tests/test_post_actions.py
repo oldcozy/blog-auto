@@ -17,13 +17,6 @@ def _jpeg() -> bytes:
     Image.new("RGB", (64, 48), "skyblue").save(buf, "JPEG")
     return buf.getvalue()
 
-
-@pytest.fixture
-def client():
-    with TestClient(app) as c:
-        yield c
-
-
 def _create(client: TestClient, **data) -> dict:
     response = client.post("/api/posts", files=[("photos", ("a.jpg", _jpeg(), "image/jpeg"))], data=data)
     assert response.status_code == 201, response.text

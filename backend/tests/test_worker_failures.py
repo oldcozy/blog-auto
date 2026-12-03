@@ -15,13 +15,6 @@ from app.ai.fake import FakeProvider
 from app.db import SessionLocal
 from app.main import app
 
-
-@pytest.fixture
-def client():
-    with TestClient(app) as c:
-        yield c
-
-
 @pytest.fixture
 def beats(monkeypatch):
     """worker_state.beat 호출을 기록한다(DB에도 그대로 쓴다)."""

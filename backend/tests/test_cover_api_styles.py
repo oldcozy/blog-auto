@@ -15,13 +15,6 @@ def _jpeg() -> bytes:
     Image.new("RGB", (64, 48), "teal").save(buf, "JPEG")
     return buf.getvalue()
 
-
-@pytest.fixture
-def client():
-    with TestClient(app) as c:
-        yield c
-
-
 def test_cover_styles_lists_random_first(client: TestClient):
     response = client.get("/api/cover/styles")
     assert response.status_code == 200

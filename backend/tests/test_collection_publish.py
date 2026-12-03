@@ -12,13 +12,6 @@ from tests.test_collections import _draft, _jpeg, _no_leftover_queue, _set  # no
 
 LOCKED = "지금 상태(올림 완료)에서는 할 수 없는 작업입니다"
 
-
-@pytest.fixture
-def client():
-    with TestClient(app) as c:
-        yield c
-
-
 def _with_card(collection_id: int) -> Path:
     folder = Path(get_settings().upload_dir) / "collections" / str(collection_id)
     folder.mkdir(parents=True, exist_ok=True)

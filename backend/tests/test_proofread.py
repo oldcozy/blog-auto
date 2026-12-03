@@ -17,13 +17,6 @@ def _photos(count: int = 1) -> list:
     Image.new("RGB", (300, 200), "orange").save(buf, "JPEG")
     return [("photos", (f"{i}.jpg", buf.getvalue(), "image/jpeg")) for i in range(count)]
 
-
-@pytest.fixture
-def client():
-    with TestClient(app) as c:
-        yield c
-
-
 def _drain() -> None:
     while worker.process_one():
         pass

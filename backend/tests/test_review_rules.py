@@ -28,13 +28,6 @@ if not any(getattr(route, "path", "").startswith("/api/reviews") for route in ap
 COUPANG_NOTICE = "본 후기는 업체로부터 제품을 무상으로 제공받아 솔직하게 작성했습니다."
 MUSINSA_NOTICE = "체험단으로 제품을 제공받아 작성했어요."
 
-
-@pytest.fixture
-def client():
-    with TestClient(app) as c:
-        yield c
-
-
 def _clear() -> None:
     with SessionLocal() as session:
         for review in session.scalars(select(models.ProductReview)):

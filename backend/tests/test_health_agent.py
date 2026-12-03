@@ -12,13 +12,6 @@ from app.db import SessionLocal
 from app.main import app
 from app.timeutil import now
 
-
-@pytest.fixture
-def client():
-    with TestClient(app) as c:
-        yield c
-
-
 @pytest.fixture
 def clean(monkeypatch):
     """연결 기록과 로그인 상태를 비우고, 연결기 토큰을 켠다(끝나면 다시 비운다)."""

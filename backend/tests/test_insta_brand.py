@@ -28,13 +28,6 @@ def _jpeg(color: str = "plum") -> bytes:
     Image.new("RGB", (120, 90), color).save(buf, "JPEG")
     return buf.getvalue()
 
-
-@pytest.fixture
-def client():
-    with TestClient(app) as c:
-        yield c
-
-
 @pytest.fixture(autouse=True)
 def _no_leftover_queue():
     """만든 대기 모음을 끝에 실패로 돌려 다른 테스트의 워커가 집지 않게 한다."""

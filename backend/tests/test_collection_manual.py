@@ -11,13 +11,6 @@ from app.db import SessionLocal
 from app.main import app
 from tests.test_collections import _cards, _create, _draft, _no_leftover_queue, _post, _set  # noqa: F401
 
-
-@pytest.fixture
-def client():
-    with TestClient(app) as c:
-        yield c
-
-
 def _manual(client: TestClient, collection_id: int):
     return client.post(f"/api/collections/{collection_id}/manual")
 

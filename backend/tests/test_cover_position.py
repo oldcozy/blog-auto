@@ -106,11 +106,6 @@ def _jpeg(color="skyblue") -> bytes:
     Image.new("RGB", (64, 48), color).save(buf, "JPEG")
     return buf.getvalue()
 
-
-@pytest.fixture
-def client():
-    with TestClient(app) as c:
-        yield c
     while worker.process_one():  # 만든 글이 뒤 테스트의 대기열에 남지 않게
         pass
 

@@ -19,13 +19,6 @@ def _jpeg() -> bytes:
     Image.new("RGB", (64, 48), "plum").save(buf, "JPEG")
     return buf.getvalue()
 
-
-@pytest.fixture
-def client():
-    with TestClient(app) as c:
-        yield c
-
-
 def _drain() -> None:
     while worker.process_one():
         pass

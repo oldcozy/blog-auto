@@ -19,13 +19,6 @@ def _photos(count: int = 2) -> list:
         files.append(("photos", (f"{i}.jpg", buf.getvalue(), "image/jpeg")))
     return files
 
-
-@pytest.fixture
-def client():
-    with TestClient(app) as c:
-        yield c
-
-
 def _draft(client: TestClient) -> dict:
     created = client.post("/api/posts", files=_photos(), data={"place": "수정 시험", "decor_style": "plain"}).json()
     return _drain(client, created["id"])

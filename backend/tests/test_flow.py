@@ -23,13 +23,6 @@ def _jpeg(size=(4000, 3000), *, orientation: int | None = None, gps: bool = Fals
     img.save(buf, "JPEG", exif=exif)
     return buf.getvalue()
 
-
-@pytest.fixture
-def client():
-    with TestClient(app) as c:
-        yield c
-
-
 def test_process_image_strips_gps_resizes_and_rotates(tmp_path: Path):
     source = _jpeg((4000, 3000), orientation=6, gps=True)  # 6 = 시계 방향 90도 회전 필요
     assert Image.open(io.BytesIO(source)).getexif().get_ifd(0x8825), "테스트 원본에 GPS가 있어야 한다"

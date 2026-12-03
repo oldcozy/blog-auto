@@ -27,13 +27,6 @@ SURVEY = [
     {"key": "quality", "question": "상품의 품질이나 마감 상태는 어떤가요?", "left": "매우 좋음", "right": "매우 나쁨", "step": 4},
 ]
 
-
-@pytest.fixture
-def client():
-    with TestClient(app) as c:
-        yield c
-
-
 def _clear() -> None:
     with SessionLocal() as session:
         for review in session.scalars(select(models.ProductReview)):

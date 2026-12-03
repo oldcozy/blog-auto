@@ -34,13 +34,6 @@ def _photos(count: int, data: bytes | None = None) -> list:
 def _upload_root() -> Path:
     return Path(get_settings().upload_dir)
 
-
-@pytest.fixture
-def client():
-    with TestClient(app) as c:
-        yield c
-
-
 @pytest.fixture
 def fake_faces(monkeypatch):
     """얼굴 찾기를 모킹한다(모델 파일, 실제 얼굴 사진 없이). boxes를 바꿔 결과를 정한다."""

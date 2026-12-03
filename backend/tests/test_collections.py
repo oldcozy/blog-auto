@@ -21,13 +21,6 @@ def _jpeg(color: str = "plum", size=(120, 90)) -> bytes:
     Image.new("RGB", size, color).save(buf, "JPEG")
     return buf.getvalue()
 
-
-@pytest.fixture
-def client():
-    with TestClient(app) as c:
-        yield c
-
-
 def _post(client: TestClient, *, photos: int = 2, **data) -> dict:
     data = {"store_name": "앙호두", "store_address": "경북 구미시 송정동 12-3", "rating_taste": "4", **data}
     files = [("photos", (f"{i}.jpg", _jpeg(), "image/jpeg")) for i in range(photos)]

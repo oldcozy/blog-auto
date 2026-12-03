@@ -11,13 +11,6 @@ from app.db import SessionLocal, init_db
 from app.main import app
 from app.trials.schemas import days_left
 
-
-@pytest.fixture
-def client():
-    with TestClient(app) as c:
-        yield c
-
-
 @pytest.fixture(autouse=True)
 def _clean():
     """테스트마다 체험단과 설정을 비운다(다른 테스트 파일에 영향 없음)."""

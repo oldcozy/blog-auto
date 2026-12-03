@@ -68,3 +68,14 @@ def web_apply_on(monkeypatch):
     from app.config import get_settings
 
     monkeypatch.setattr(get_settings(), "trial_web_apply", True)
+
+
+@pytest.fixture
+def client():
+    """앱을 띄운 TestClient(여러 파일이 같이 쓴다, 2026-12-03 모음). 다른 준비가 필요한 파일은 자기 client를 따로 둔다."""
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+
+    with TestClient(app) as c:
+        yield c

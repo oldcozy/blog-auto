@@ -30,13 +30,6 @@ def _jpeg(color: str = "plum", size=(120, 90)) -> bytes:
     Image.new("RGB", size, color).save(buf, "JPEG")
     return buf.getvalue()
 
-
-@pytest.fixture
-def client():
-    with TestClient(app) as c:
-        yield c
-
-
 def _clear_reviews() -> None:
     with SessionLocal() as session:
         for review in session.scalars(select(models.ProductReview)):

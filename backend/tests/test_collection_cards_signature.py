@@ -15,13 +15,6 @@ from app.main import app
 from app.routes import STALE_CARDS_MESSAGE
 from tests.test_collections import _create, _draft, _jpeg, _no_leftover_queue, _post, _set, _set_post  # noqa: F401
 
-
-@pytest.fixture
-def client():
-    with TestClient(app) as c:
-        yield c
-
-
 def _render(client: TestClient, url: str, style: str = "magazine") -> dict:
     response = client.post(f"{url}/render", json={"style": style, "seed": 1})
     assert response.status_code == 200, response.text

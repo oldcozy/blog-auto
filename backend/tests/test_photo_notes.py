@@ -20,13 +20,6 @@ def _jpeg() -> bytes:
 def _photos(count: int) -> list:
     return [("photos", (f"{i}.jpg", _jpeg(), "image/jpeg")) for i in range(count)]
 
-
-@pytest.fixture
-def client():
-    with TestClient(app) as c:
-        yield c
-
-
 def test_notes_are_stored_in_photo_order_and_reach_provider(client: TestClient):
     data = {"place": "한옥 카페", "notes": ["창가 자리, 햇살 좋았음", "", "  쑥 라떼  "]}
     created = client.post("/api/posts", files=_photos(3), data=data)

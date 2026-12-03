@@ -24,11 +24,6 @@ def _jpeg(size=(64, 48), color="skyblue", orientation: int | None = None) -> byt
         image.save(buf, "JPEG")
     return buf.getvalue()
 
-
-@pytest.fixture
-def client():
-    with TestClient(app) as c:
-        yield c
     # 여기서 만든 글이 대기열에 남으면 뒤 테스트의 worker.process_one()이 이 글을 먼저 꺼낸다
     while worker.process_one():
         pass
