@@ -38,7 +38,10 @@ from app.cards.common import (
     _text,
     _vertical_fade,
 )
-from app.cover import _font, _rotate, _shadow, contrast
+from app.drawing import contrast
+from app.drawing import load_font as _font
+from app.drawing import rotate as _rotate
+from app.drawing import shadow as _shadow
 
 # ---------- 매거진 사진(magazine) ----------
 # 사진이 카드 전체를 덮고 흰 글씨. 다시 만들 때마다 표지·내용·마무리 배치가 seed로 바뀌지만 한 묶음 안의 내용 장은 모두

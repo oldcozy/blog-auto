@@ -30,7 +30,7 @@ from app.cards.common import (
     _stars,
     _text,
 )
-from app.cover import _font
+from app.drawing import load_font as _font
 
 # ---------- 컬러 블록(block) ----------
 # 사진에서 뽑은 진한 색 바탕, 모양 있는 사진 창, 큰 번호와 둥근 글꼴. 포스터 같은 스타일.

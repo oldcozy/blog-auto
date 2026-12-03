@@ -10,7 +10,7 @@
 
 from PIL import ImageDraw  # noqa: F401
 
-from app.cover import CoverFontError  # noqa: F401
+from app.drawing import CoverFontError  # noqa: F401
 
 from app.cards.common import (  # noqa: F401
     BL_COVERS,

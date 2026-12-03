@@ -27,7 +27,7 @@ from app.cards.common import (
     _stars,
     _text,
 )
-from app.cover import _font
+from app.drawing import load_font as _font
 
 # ---------- 흰 테두리(frame) ----------
 # 흰 바탕에 여백을 두른 사진, 작은 고딕, 회색 가는 선. 가장 조용한 스타일(갤러리 도록 느낌).

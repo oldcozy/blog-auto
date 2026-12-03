@@ -6,7 +6,7 @@ import random
 import pytest
 from PIL import Image
 
-from app import cards, cover
+from app import cards, cover, drawing
 from app.cards import STYLES, CardDeck, CardStore, render_cards
 
 
@@ -112,7 +112,7 @@ def test_fonts_fall_back_to_base(photos, monkeypatch):
 
 
 def test_no_font_at_all(photos, monkeypatch):
-    monkeypatch.setattr(cover, "FONT_PATHS", ("/없는글꼴.ttf",))
+    monkeypatch.setattr(drawing, "FONT_PATHS", ("/없는글꼴.ttf",))
     with pytest.raises(cards.CoverFontError):
         render_cards(_deck(photos))
 
