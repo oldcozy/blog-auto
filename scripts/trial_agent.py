@@ -226,6 +226,41 @@ def owned(api, folder, job, action, **data):
     return post_retry(api, f"{job}/{action}", {"claim_token": context["claim_token"], **data}, job)
 
 
+# 읽기만 하는 작업(고르기·결과 확인·로그인 확인)의 맡은 표시. 신청 작업 파일(<32자리>.json)과 이름이 겹치지 않는다
+READ_KINDS = {"pick": ("picks", "detail"), "check": ("checks", "message")}  # 종류: (API 경로, 실패 문구 칸)
+READ_CLAIM_RE = re.compile(r"read-(pick|check)-(\d{1,18})")
+READ_RESTARTED = "PC 실행기가 다시 켜져 멈췄어요. 다시 눌러 주세요"
+
+
+def read_claim_path(folder, kind, job_id):
+    if kind not in READ_KINDS:
+        raise ValueError("작업 종류가 올바르지 않아요")
+    return Path(folder) / f"read-{kind}-{int(job_id)}.json"
+
+
+def save_read_claim(folder, kind, job_id, claim_token):
+    """맡은 고르기·확인의 번호와 표시를 남긴다(연결기가 도중에 꺼지면 다음 연결기가 recover_reads로 닫는다).
+    쓰지 못해도 작업은 한다(그때는 서버의 시간 초과가 정리한다). folder가 없으면 남기지 않는다."""
+    if folder is None:
+        return
+    try:
+        path = read_claim_path(folder, kind, job_id)
+        with path.open("w", encoding="utf-8") as stream:
+            os.chmod(path, 0o600)
+            json.dump({"claim_token": claim_token}, stream)
+    except (OSError, ValueError, TypeError) as exc:
+        log(kind, f"{kind}-{job_id}", "맡은 표시를 남기지 못함", error=exc.__class__.__name__)
+
+
+def drop_read_claim(folder, kind, job_id):
+    if folder is None:
+        return
+    try:
+        read_claim_path(folder, kind, job_id).unlink(missing_ok=True)
+    except (OSError, ValueError, TypeError):
+        pass  # 남아도 다음 시작 때 서버가 '이미 끝남'으로 답하고 지운다
+
+
 def launch_summary(value, secrets=()):
     """원문 오류를 짧게 남기되 연결 토큰과 실행 환경의 인증값은 제거한다."""
     value = str(value)
@@ -1227,10 +1262,11 @@ def run_login_check(api, check_id, owner, aside, profile="", secrets=()):
     return "done"
 
 
-def serve_check(api, aside):
+def serve_check(api, aside, folder=None):
     """확인 작업이 있으면 하나 처리한다. 읽기만 하는 작업이라 오류가 나도 연결기를 멈추지 않고 실패로 기록한다.
 
     Aside는 작업 주인의 프로필(claim 응답 aside_profile)로만 실행한다. 없으면 실행하지 않고 실패로 기록한다.
+    folder(상태 폴더)가 있으면 맡은 표시를 남겼다가 끝나면 지운다(도중에 꺼지면 recover_reads가 닫는다).
     """
     claimed = api.post("checks/claim")
     check = claimed.get("check") if isinstance(claimed, dict) else None
@@ -1239,10 +1275,12 @@ def serve_check(api, aside):
     claim_token = claimed["claim_token"]
     job = f"check-{check.get('id')}"
     secrets = (getattr(api, "token", ""), claim_token)
+    save_read_claim(folder, "check", check.get("id"), claim_token)
     profile = job_profile(claimed)
     if not profile:
         log("check", job, "Aside 프로필 없음 · 실행하지 않음")
         post_retry(api, f"checks/{int(check['id'])}/fail", {"claim_token": claim_token, "message": NO_PROFILE}, job)
+        drop_read_claim(folder, "check", check.get("id"))
         return True
     try:
         with Heartbeat(api):
@@ -1253,10 +1291,12 @@ def serve_check(api, aside):
             post_retry(api, f"checks/{int(check['id'])}/fail",
                        {"claim_token": claim_token, "message": "PC 실행기 오류: " + summary}, job)
         except Exception:
-            pass  # 기록하지 못하면 서버가 30분 뒤 실패로 정리한다.
+            pass  # 기록하지 못하면 서버가 50분 뒤 실패로 정리한다.
         log("check", job, "결과 확인 오류", error=summary)
         if isinstance(exc, AuthError):
-            raise
+            raise  # 표시는 남는다(연결기가 끝난다 → 다음 연결기가 닫는다)
+    # 끝났거나 오류를 처리했을 때만 지운다. Ctrl+C·인증 오류로 연결기가 끝나면 남겨서 다음 연결기가 닫게 한다
+    drop_read_claim(folder, "check", check.get("id"))
     return True
 
 
@@ -1416,10 +1456,11 @@ def run_aside_job(api, folder, job_id, execution, aside, profile="", secrets=())
             return job.get("status", "")
 
 
-def serve_pick(api, aside, timeout):
+def serve_pick(api, aside, timeout, folder=None):
     """고르기 작업이 있으면 하나 처리한다. 신청이 없는 작업이라 오류가 나도 연결기를 멈추지 않고 실패로 기록한다.
 
     Aside는 작업 주인의 프로필(claim 응답 aside_profile)로만 실행한다. 없으면 실행하지 않고 실패로 기록한다.
+    folder(상태 폴더)가 있으면 맡은 표시를 남겼다가 끝나면 지운다(도중에 꺼지면 recover_reads가 닫는다).
     """
     claimed = api.post("picks/claim")
     pick = claimed.get("pick")
@@ -1427,11 +1468,13 @@ def serve_pick(api, aside, timeout):
         return False
     claim_token = claimed["claim_token"]
     secrets = (getattr(api, "token", ""), claim_token)
+    save_read_claim(folder, "pick", pick.get("id"), claim_token)
     profile = job_profile(claimed)
     if not profile:
         log("pick", f"pick-{pick.get('id')}", "Aside 프로필 없음 · 실행하지 않음")
         post_retry(api, f"picks/{int(pick['id'])}/fail", {"claim_token": claim_token, "detail": NO_PROFILE},
                    f"pick-{pick.get('id')}")
+        drop_read_claim(folder, "pick", pick.get("id"))
         return True
     try:
         with Heartbeat(api):
@@ -1445,7 +1488,9 @@ def serve_pick(api, aside, timeout):
             pass  # 기록하지 못하면 서버가 60분 뒤 실패로 정리한다.
         log("pick", f"pick-{pick.get('id')}", "고르기 오류", error=summary)
         if isinstance(exc, AuthError):
-            raise
+            raise  # 표시는 남는다(연결기가 끝난다 → 다음 연결기가 닫는다)
+    # 끝났거나 오류를 처리했을 때만 지운다. Ctrl+C·인증 오류로 연결기가 끝나면 남겨서 다음 연결기가 닫게 한다
+    drop_read_claim(folder, "pick", pick.get("id"))
     return True
 
 
@@ -1523,6 +1568,29 @@ def recover_orphans(api, folder):
         path.unlink(missing_ok=True)
 
 
+def recover_reads(api, folder):
+    """지난 연결기가 고르기·결과 확인·로그인 확인 도중 꺼졌으면 그 작업은 앱에 '진행 중'으로 남아 서버의 시간 초과
+    (고르기 70분·확인 50분)까지 체험단 줄을 막는다. 줄 잠금을 잡은 뒤 한 번, 남아 있는 맡은 표시(read-<종류>-<번호>.json)마다
+    서버에 실패로 알린다. 읽기만 하는 작업이라 닫아도 안전하고, 이미 끝난 작업이면 서버가 아무것도 바꾸지 않는다.
+    다시 실행하지는 않는다(수동은 사용자가 다시 누르고, 자동은 서버 규칙대로 다시 만들어진다)."""
+    for path in sorted(Path(folder).glob("read-*.json")):
+        match = READ_CLAIM_RE.fullmatch(path.stem)
+        if not match:
+            continue
+        kind, job_id = match.group(1), int(match.group(2))
+        route, field = READ_KINDS[kind]
+        job = f"{kind}-{job_id}"
+        try:
+            token = json.loads(path.read_text(encoding="utf-8"))["claim_token"]
+            post_retry(api, f"{route}/{job_id}/fail", {"claim_token": token, field: READ_RESTARTED}, job)
+            log("recover", job, "지난 연결기가 하던 읽기 작업을 실패로 닫음")
+        except Exception as exc:
+            if transient(exc) or isinstance(exc, AuthError):
+                raise  # 연결이 돌아오면 다시 한다
+            # 다른 실행기가 맡음(409)·없는 작업(404)·깨진 파일: 이 연결기가 할 일이 없다
+        path.unlink(missing_ok=True)
+
+
 def lane_step(lane, api, folder, aside, pick_timeout, pending_pauses):
     """줄 하나의 한 바퀴. 줄 안에서는 하나씩, 정해진 순서대로. 작업을 하나 처리했으면 True."""
     if lane == "trials":
@@ -1534,7 +1602,8 @@ def lane_step(lane, api, folder, aside, pick_timeout, pending_pauses):
         if job:
             serve_job(api, folder, job, claimed["claim_token"], aside, job_profile(claimed), pending_pauses)
             return True
-        return bool(serve_pick(api, aside, pick_timeout) or serve_check(api, aside))  # 결과 확인은 다른 작업이 없을 때만
+        # 결과 확인은 다른 작업이 없을 때만
+        return bool(serve_pick(api, aside, pick_timeout, folder) or serve_check(api, aside, folder))
     # 순서: 후기 등록 → 후기 가져오기(후기 담당 scripts/review_jobs.py)
     return bool(review_jobs.serve_review(api, aside, folder) or review_jobs.serve_sync(api, aside))
 
@@ -1550,6 +1619,7 @@ def run_lane(api, lane, folder, aside, pick_timeout, pending_pauses=None, stop=N
             api.post("heartbeat", {"protocol_version": 2})
             if not recovered:
                 recover_orphans(api, folder)
+                recover_reads(api, folder)
                 recovered = True
             worked = lane_step(lane, api, folder, aside, pick_timeout, pending_pauses)
         except Exception as exc:
