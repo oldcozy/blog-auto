@@ -6,7 +6,7 @@ import shutil
 import os
 import tempfile
 from datetime import datetime, timedelta, timezone
-from typing import Literal
+from typing import Annotated, Literal
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
@@ -39,6 +39,7 @@ from app.schemas import (
     HomeStat,
     HomeSummary,
     HomeTodo,
+    MemoFields,
     MemoUpdate,
     PhotoOut,
     PhotoUpdate,
@@ -56,7 +57,6 @@ from app.schemas import (
 MAX_PHOTOS = 20
 MAX_PHOTO_BYTES = 25 * 1024 * 1024
 MAX_PHOTO_NOTE_CHARS = 300
-MAX_EXTRA_REQUEST_CHARS = 1000
 
 
 router = APIRouter(prefix="/api")
@@ -123,34 +123,21 @@ def _record_version(session: Session, post: models.Post, reason: str) -> None:
 
 @router.post("/posts", status_code=201, response_model=PostOut)
 def create_post(
+    memo: Annotated[MemoFields, Form()],
     photos: list[UploadFile] = File(...),
-    place: str = Form("", max_length=200),
-    impression: str = Form(""),
-    highlights: str = Form(""),
-    direction: str = Form(""),
     notes: list[str] | None = Form(None),
-    decor_style: str = Form(models.STYLE_NAVER),
-    extra_request: str = Form("", max_length=MAX_EXTRA_REQUEST_CHARS),
     blur_faces: list[str] | None = Form(None),
-    store_name: str = Form("", max_length=200),
-    store_address: str = Form("", max_length=300),
-    store_phone: str = Form("", max_length=50),
-    store_hours: str = Form("", max_length=500),
-    store_transit: str = Form("", max_length=300),
-    store_parking: str = Form("", max_length=300),
-    rating_taste: int = Form(0, ge=0, le=5),
-    rating_value: int = Form(0, ge=0, le=5),
-    rating_mood: int = Form(0, ge=0, le=5),
-    rating_access: int = Form(0, ge=0, le=5),
     trial_id: str | None = Form(None, max_length=20),
     session: Session = Depends(get_session), user: models.User = Depends(current_user),
 ) -> models.Post:
     """사진과 메모를 받아 글을 만들고 초안 생성을 대기열에 넣는다.
 
+    메모 칸(place, impression, store_*, rating_* 등)은 Form 칸 그대로 보내고 MemoFields가 검사한다.
+
     notes는 사진별 한 줄 메모로, photos와 같은 순서·같은 개수로 보낸다. 빠지면 전부 빈 메모로 본다.
     blur_faces는 사진별 얼굴 모자이크 여부("0"/"1")로, notes와 같은 방식이다. 빠지면 전부 끔.
     """
-    if not models.is_valid_decor_style(decor_style):
+    if not models.is_valid_decor_style(memo.decor_style):
         raise HTTPException(422, models.DECOR_STYLE_ERROR)
     if len(photos) > MAX_PHOTOS:
         raise HTTPException(400, f"사진은 한 번에 {MAX_PHOTOS}장까지 올릴 수 있습니다")
@@ -177,26 +164,7 @@ def create_post(
         if trial is None or trial.owner_id != user.id:
             raise HTTPException(404, "체험단을 찾지 못했어요")
 
-    post = models.Post(
-        owner_id=user.id,
-        status=models.QUEUED,
-        place=place.strip(),
-        impression=impression.strip(),
-        highlights=highlights.strip(),
-        direction=direction.strip(),
-        decor_style=decor_style,
-        extra_request=extra_request.strip(),
-        store_name=store_name.strip(),
-        store_address=store_address.strip(),
-        store_phone=store_phone.strip(),
-        store_hours=store_hours.strip(),
-        store_transit=store_transit.strip(),
-        store_parking=store_parking.strip(),
-        rating_taste=rating_taste,
-        rating_value=rating_value,
-        rating_mood=rating_mood,
-        rating_access=rating_access,
-    )
+    post = models.Post(owner_id=user.id, status=models.QUEUED, **memo.post_values())
     session.add(post)
     session.flush()  # id 확보
     if trial is not None:

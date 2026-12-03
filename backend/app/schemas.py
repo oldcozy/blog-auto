@@ -1,7 +1,11 @@
 from datetime import datetime, timezone
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, computed_field, field_serializer, field_validator
+from annotated_types import Interval
+
+from pydantic import (
+    BaseModel, ConfigDict, Field, StringConstraints, computed_field, field_serializer, field_validator, model_validator,
+)
 
 
 def _as_utc_iso(value: datetime) -> str:
@@ -119,33 +123,67 @@ class RevisionIn(BaseModel):
         return value.strip()
 
 
-class MemoUpdate(BaseModel):
-    place: str | None = Field(None, max_length=200)  # posts.place 길이
-    impression: str | None = None
-    highlights: str | None = None
-    direction: str | None = None
+def _text(limit: int | None = None):
+    """메모 글자 칸. limit이 있으면 그 글자 수까지(posts 열 길이)."""
+    return Annotated[str, StringConstraints(max_length=limit)] if limit else str
+
+
+_Rating = Annotated[int, Interval(ge=0, le=5)]  # 0 = 매기지 않음, 1~5
+
+
+class MemoFields(BaseModel):
+    """글 메모 칸(업로드 Form과 MemoUpdate가 같이 쓴다). 칸·길이 제한은 여기 한 곳에만 적는다.
+
+    칸을 늘리면 여기와 models.Post(열), ai/base.post_to_memo(지시문에 넣기)를 고친다.
+    컨셉(decor_style)은 여기서 검사하지 않는다: 업로드는 posts_api가 한국어 문구 하나로 알리고, MemoUpdate는 아래에서 검사한다.
+    """
+
+    place: _text(200) = ""
+    impression: _text() = ""
+    highlights: _text() = ""
+    direction: _text() = ""
+    decor_style: str = "naver"  # models.STYLE_NAVER
+    extra_request: _text(MAX_EXTRA_REQUEST_CHARS) = ""
+    store_name: _text(200) = ""
+    store_address: _text(300) = ""
+    store_phone: _text(50) = ""
+    store_hours: _text(500) = ""
+    store_transit: _text(300) = ""
+    store_parking: _text(300) = ""
+    rating_taste: _Rating = 0
+    rating_value: _Rating = 0
+    rating_mood: _Rating = 0
+    rating_access: _Rating = 0
+
+    def post_values(self) -> dict:
+        """새 글(models.Post)에 넣을 값. 글자는 앞뒤 공백을 뗀다(컨셉은 검사한 값 그대로)."""
+        return {
+            name: value.strip() if isinstance(value, str) and name != "decor_style" else value
+            for name, value in self.model_dump().items()
+        }
+
+
+class MemoUpdate(MemoFields):
+    """메모 고쳐서 다시 쓰기. 보낸 칸만 바꾼다(model_dump(exclude_unset=True)). null로 보낸 칸은 보내지 않은 것으로 본다."""
+
     # naver | plain | review | ref:<id> | ref:<id>,<id>,...(2~5개, 중복 없음) | ref:auto.
     # 정규식 ^(naver|plain|review|ref:(auto|\d{1,9}(,\d{1,9}){0,4}))$ + 중복 검사는 아래 _decor_style(한국어 오류 문구)
-    decor_style: str | None = Field(None, max_length=60)
-    extra_request: str | None = Field(None, max_length=MAX_EXTRA_REQUEST_CHARS)
-    store_name: str | None = Field(None, max_length=200)
-    store_address: str | None = Field(None, max_length=300)
-    store_phone: str | None = Field(None, max_length=50)
-    store_hours: str | None = Field(None, max_length=500)
-    store_transit: str | None = Field(None, max_length=300)
-    store_parking: str | None = Field(None, max_length=300)
-    rating_taste: int | None = Field(None, ge=0, le=5)
-    rating_value: int | None = Field(None, ge=0, le=5)
-    rating_mood: int | None = Field(None, ge=0, le=5)
-    rating_access: int | None = Field(None, ge=0, le=5)
+    decor_style: str = Field("naver", max_length=60)
     base_updated_at: str | None = Field(None, max_length=64)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_nulls(cls, data):
+        if isinstance(data, dict):
+            return {key: value for key, value in data.items() if value is not None or key == "base_updated_at"}
+        return data
 
     @field_validator("decor_style")
     @classmethod
-    def _decor_style(cls, value: str | None) -> str | None:
+    def _decor_style(cls, value: str) -> str:
         from app.models import DECOR_STYLE_ERROR, is_valid_decor_style
 
-        if value is not None and not is_valid_decor_style(value):
+        if not is_valid_decor_style(value):
             raise ValueError(DECOR_STYLE_ERROR)
         return value
 

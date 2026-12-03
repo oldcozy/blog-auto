@@ -90,6 +90,27 @@ class Ratings:
         return [(label, getattr(self, attr)) for label, attr in self.LABELS if getattr(self, attr) > 0]
 
 
+def post_to_memo(post) -> Memo:
+    """글(models.Post)의 메모 칸으로 지시문용 Memo를 만든다. 참고 뼈대(reference_skeleton)는 워커가 따로 채운다.
+
+    메모 칸을 늘리면 schemas.MemoFields, models.Post와 함께 여기를 고친다.
+    """
+    return Memo(
+        place=post.place,
+        impression=post.impression,
+        highlights=post.highlights,
+        direction=post.direction,
+        photo_notes=[photo.note for photo in post.photos],
+        decor_style=post.decor_style,
+        store=StoreInfo(
+            post.store_name, post.store_address, post.store_phone, post.store_hours,
+            post.store_transit, post.store_parking,
+        ),
+        ratings=Ratings(post.rating_taste, post.rating_value, post.rating_mood, post.rating_access),
+        extra_request=post.extra_request or "",
+    )
+
+
 @dataclass
 class Draft:
     title: str

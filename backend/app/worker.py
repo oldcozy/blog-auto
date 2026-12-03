@@ -20,14 +20,11 @@ from app.ai import (
     CollectionRequest,
     CollectionStore,
     Draft,
-    Memo,
-    Ratings,
     Revision,
-    StoreInfo,
     get_provider,
 )
 from app.ai import codex_login
-from app.ai.base import finish_collection, fix_title, plain_body, strip_hashtag_marker
+from app.ai.base import finish_collection, fix_title, plain_body, post_to_memo, strip_hashtag_marker
 from app.cards import short_area
 from app.config import get_settings
 from app.db import SessionLocal, init_db
@@ -393,20 +390,7 @@ class _PostJob(_AIJob):
         post = session.get(models.Post, self.row_id)
         if post is None:
             return False
-        self.memo = Memo(
-            place=post.place,
-            impression=post.impression,
-            highlights=post.highlights,
-            direction=post.direction,
-            photo_notes=[photo.note for photo in post.photos],
-            decor_style=post.decor_style,
-            store=StoreInfo(
-                post.store_name, post.store_address, post.store_phone, post.store_hours,
-                post.store_transit, post.store_parking,
-            ),
-            ratings=Ratings(post.rating_taste, post.rating_value, post.rating_mood, post.rating_access),
-            extra_request=post.extra_request or "",
-        )
+        self.memo = post_to_memo(post)
         ref = _pick_reference(
             session, post.decor_style, post.reference_title if post.revision_instruction else "", self.log, post.owner_id
         )
