@@ -25,6 +25,11 @@ PEER_TARGETS_MAX = 5  # 한 번에 읽을 상품 수
 PEER_REVIEWS_MAX = 5  # 상품당 리뷰 수
 PEER_TEXT_MAX = 1000
 PEER_STATUSES = ("todo", "draft", "polished")  # 아직 등록 전이라 첨삭에 쓸 수 있는 후기
+# 예전(DB 0029 전) 방식: 목록에서 사라진 todo를 failed + 이 문구로 표시했다. 지금은 missing_since로 표시하고,
+# 이 문구의 후기는 다음 판정 때 todo + missing_since로 옮기거나, 다시 보이면 todo로 되돌린다
+VANISHED = "쿠팡 리뷰 작성 목록에서 사라졌어요(작성 기간이 지났거나 이미 작성됨)"
+# 사라짐을 판정하는 등록 전 상태. 등록 대기·등록 중·등록됨·실패·확인 필요처럼 이미 진행한 것은 건드리지 않는다
+MISSING_STATUSES = ("todo", "draft", "polishing", "polished")
 
 
 def sync_output(sync: models.ReviewSync | None) -> dict | None:
