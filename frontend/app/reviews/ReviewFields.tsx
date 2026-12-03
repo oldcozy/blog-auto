@@ -300,7 +300,7 @@ export function ReviewFields({
   );
 }
 
-/** 빈 칸을 뺀 answers(서버에 보낼 모양). */
+/** 빈 칸을 뺀 answers(서버에 보낼 모양). 서버만 채우는 칸(가져오기의 작성 기한 deadline)은 보내지 않는다. */
 export function cleanAnswers(answers: ReviewAnswers): ReviewAnswers {
   const out: ReviewAnswers = {};
   if (answers.seller) out.seller = answers.seller;
@@ -308,7 +308,6 @@ export function cleanAnswers(answers: ReviewAnswers): ReviewAnswers {
   if (answers.size_fit?.trim()) out.size_fit = answers.size_fit.trim();
   if (answers.recommend_for?.trim()) out.recommend_for = answers.recommend_for.trim();
   if (answers.checks?.length) out.checks = answers.checks;
-  if (answers.deadline?.trim()) out.deadline = answers.deadline.trim(); // 가져오기가 채운 기한은 그대로 둔다
   // 무신사 체험단 만족도(고르지 않은 질문도 그대로 둔다)와 나만의 팁
   if (answers.survey?.length)
     out.survey = answers.survey.map(({ key, question, left, right, step }) =>

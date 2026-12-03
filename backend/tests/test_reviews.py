@@ -134,6 +134,21 @@ def test_create_rejects_bad_photo_and_too_many(client):
         assert session.scalars(select(models.ProductReview)).first() is None  # 실패하면 행도 남지 않는다
 
 
+def test_save_never_overwrites_server_deadline(client):
+    """가져오기가 채운 answers.deadline은 사용자 저장(PATCH)이 바꾸거나 지우지 못한다(오래 열어 둔 화면 대비)."""
+    rid = _create(client)["id"]
+    _set(rid, answers={"usage_period": "한 달", "deadline": "2026-12-20"})
+    old_screen = client.patch(f"/api/reviews/{rid}", json={"answers": {"usage_period": "두 달", "deadline": "2026-12-01"}})
+    assert old_screen.status_code == 200, old_screen.text
+    assert old_screen.json()["answers"] == {"usage_period": "두 달", "deadline": "2026-12-20"}
+    without = client.patch(f"/api/reviews/{rid}", json={"answers": {"tip": "끈을 꽉 매요"}}).json()
+    assert without["answers"] == {"tip": "끈을 꽉 매요", "deadline": "2026-12-20"}
+    # 기한이 없는 후기에 사용자가 기한을 넣어도 저장되지 않는다(만들 때도 같음)
+    made = _create(client, answers=json.dumps({"usage_period": "한 달", "deadline": "2026-01-01"}))
+    assert made["answers"] == {"usage_period": "한 달"}
+    assert client.patch(f"/api/reviews/{made['id']}", json={"answers": {"deadline": "2026-01-01"}}).json()["answers"] == {}
+
+
 def test_list_filters_by_status(client):
     first = _create(client, photos=0)
     second = _create(client, photos=0)
