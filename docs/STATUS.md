@@ -9,7 +9,7 @@
 | 주소 | `sseobom.oldcozy.com`(Cloudflare Tunnel + Access로 허용 이메일 2개만, 그다음 써봄 로그인) |
 | 서버 | 서버 노트북 `D:\prod\app`, WSL Ubuntu + Docker(postgres·backend·worker·frontend·cloudflared). WSL 디스크는 `D:\wsl\Ubuntu` |
 | 반영 방법 | `main`에 push → GitHub Actions가 시험(CI) → 통과하면 노트북 러너가 자동 반영(Deploy). 문서만이면 `[skip ci]`. 비상용 손 배포는 `scripts/server/deploy.ps1` |
-| 마지막 반영 | `f6f803c`(12-03 10:37, Deploy 5번 성공) |
+| 마지막 반영 | `1c66094`(12-03 11:52, Deploy 6번 성공) |
 | 감시 | infra 저장소의 `laptop/watchdog`(써봄 `watchdog.ps1`은 꺼 둠) |
 | 연결기 | 서버 노트북의 작업 스케줄러 "blog-auto 체험단 연결기"(`--lane all`). 회사 PC·집 PC 연결기는 꺼 둠 |
 | AI | Codex(회사 ChatGPT 계정) 로그인 정상(12-03 확인) |
@@ -34,7 +34,7 @@
 - **무신사 보안 확인**: admin 계정이 12-02 08:30부터 막혀 자동 고르기·결과 확인이 쉬고 있다. 사용자가 12-03에 보류로 정함. 풀려면 서버 Aside 브라우저에서 체크를 통과한 뒤 체험단 화면의 [체크 통과했어요].
 
 ### 진행 중
-- 리팩토링 6단계를 `main`에 합쳤다(인계 기록 18의 18절). **아직 올리지 않았다**: 올리면 자동으로 반영되고 연결기가 새 `aside_common.py`로 처음 돈다. infra 세션이 감시에 `/health/agent.txt`를 연결하는 중이다.
+- 지금 진행 중인 개발 작업은 없다. 리팩토링 6단계는 12-03 11:52에 운영에 반영됐고 연결기도 새 구조로 다시 붙었다(인계 기록 18의 18절). infra 세션이 감시에 `/health/agent.txt`를 연결하는 중이다.
 
 ### 다음 후보
 - 리팩토링 점검에서 남은 것: `docs/audit/refactor-2026-12-02.md`의 '진행'과 2절(연결기 스크립트 공용 뼈대와 지시문 분리, 작업 맡기 뼈대 공용화, 테스트 공용 준비 코드, 큰 화면 나누기, 전역 CSS 두 겹).
