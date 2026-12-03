@@ -202,6 +202,20 @@ def _pause_seconds(failure: Exception) -> float:
     return min(max(remaining, QUOTA_PAUSE_SECONDS), QUOTA_PAUSE_MAX_SECONDS)
 
 
+REMINDER_SECONDS = 600
+_last_reminder = float("-inf")
+
+
+def _send_due_reminders() -> None:
+    """로그인이 풀린 채 하루가 지난 것에 한 번 더 알린다(docs/tasks/login-state.md, 메인 공통). REMINDER_SECONDS마다 한 번만 본다."""
+    global _last_reminder
+    if time.monotonic() - _last_reminder < REMINDER_SECONDS:
+        return
+    _last_reminder = time.monotonic()
+    with SessionLocal() as session:
+        logins.send_reminders(session)
+
+
 def _pause(seconds: float, message: str) -> None:
     """대기열을 잠시 멈춘다. 기다리는 동안에도 상태를 기록해 화면에 '일시 정지'로 보이게 한다.
 
@@ -211,6 +225,11 @@ def _pause(seconds: float, message: str) -> None:
     codex_login.LOGIN_DONE.clear()
     while True:
         worker_state.beat(models.WORKER_PAUSED, message)
+        try:
+            # 한도 초과로 며칠을 쉬어도 무신사·쿠팡 로그인 풀림 재알림은 계속 돈다(리팩토링 점검 7번)
+            _send_due_reminders()
+        except Exception:
+            logger.exception("reminder failed while paused", extra={"stage": "pause"})
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return
@@ -775,9 +794,6 @@ def finish_collection_draft(draft: CollectionDraft, request: CollectionRequest) 
     return finish_collection(raw, request)
 
 
-REMINDER_SECONDS = 600
-
-
 def _codex_login_renewed() -> None:
     from app.ai.codex import report_login
 
@@ -792,14 +808,9 @@ def main() -> None:
     codex_login.LoginRunner(on_success=_codex_login_renewed).start()
     logger.info("worker started (provider=%s)", settings.ai_provider)
     last_idle_beat = float("-inf")
-    last_reminder = float("-inf")
     while True:
         try:
-            if time.monotonic() - last_reminder >= REMINDER_SECONDS:
-                # 로그인이 풀린 채 하루가 지난 것에 한 번 더 알린다(docs/tasks/login-state.md, 메인 공통)
-                last_reminder = time.monotonic()
-                with SessionLocal() as session:
-                    logins.send_reminders(session)
+            _send_due_reminders()
             if process_one():
                 last_idle_beat = float("-inf")  # 일을 마치면 다음 빈 차례에 바로 '대기 중'을 기록한다
                 continue
