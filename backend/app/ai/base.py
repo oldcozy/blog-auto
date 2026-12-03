@@ -339,7 +339,10 @@ def strip_hashtag_marker(body: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip("\n")
 
 
-def build_prompt(memo: Memo, photo_count: int, style_samples: list[str] | None = None) -> str:
+def build_prompt(
+    memo: Memo, photo_count: int, style_samples: list[str] | None = None, *, photos_attached: bool = True
+) -> str:
+    """글쓰기 지시문. photos_attached=False는 사진을 붙이지 않는 부분 수정용(build_revise_prompt)이다."""
     style_section = _style_section(style_samples or [])
     tone_rule = SAMPLE_TONE_RULE if style_section else DEFAULT_TONE_RULE
     lines = []
@@ -402,8 +405,13 @@ def build_prompt(memo: Memo, photo_count: int, style_samples: list[str] | None =
         if value
     )
     title_hint = f" 장소에 쓸 값: {title_hint}." if title_hint else ""
+    source = (
+        f"첨부한 사진 {photo_count}장(첨부 순서대로 사진1부터)과"
+        if photos_attached
+        else f"사진 {photo_count}장(이번에는 첨부하지 않음)에 대해 쓴 글과"
+    )
 
-    return f"""너는 개인 블로그 글을 대신 써주는 작가야. 첨부한 사진 {photo_count}장(첨부 순서대로 사진1부터)과 아래 메모로 네이버 블로그에 올릴 한국어 글을 써줘.
+    return f"""너는 개인 블로그 글을 대신 써주는 작가야. {source} 아래 메모로 네이버 블로그에 올릴 한국어 글을 써줘.
 
 [메모]
 {memo_text}
@@ -430,9 +438,7 @@ def build_revise_prompt(
     memo: Memo, photo_count: int, style_samples: list[str] | None, request: Revision, photos_attached: bool
 ) -> str:
     """수정 요청 지시문. 글을 쓸 때의 규칙(메모, 서식, 컨셉)을 그대로 깔고 그 위에 현재 초안과 요청을 얹는다."""
-    base = build_prompt(memo, photo_count, style_samples)
-    if not photos_attached:
-        base = base.replace(f"첨부한 사진 {photo_count}장(첨부 순서대로 사진1부터)과", f"사진 {photo_count}장(이번에는 첨부하지 않음)에 대해 쓴 글과", 1)
+    base = build_prompt(memo, photo_count, style_samples, photos_attached=photos_attached)
     current = request.current
     draft_section = (
         "[현재 초안]\n"
