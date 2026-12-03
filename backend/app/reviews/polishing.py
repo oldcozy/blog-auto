@@ -18,10 +18,9 @@ def get_settings_row(session: Session, owner_id: int) -> models.ReviewSettings |
 def peer_texts(review: models.ProductReview, with_option: bool = False) -> list[str]:
     """이 상품의 다른 구매자 리뷰 본문(DB 0027 peer_reviews [{rating, text, option?}], 연결기가 채움).
     글이 없는 리뷰(사진형 리뷰 등)는 뺀다. with_option이면 머리에 구매 옵션도 붙인다(첨삭 샘플용: 여러 기종·색·사이즈
-    공통 상품에서 다른 옵션 리뷰를 구분하게, 2026-11-18 Aside 메모). 자주 나오는 항목 세기에는 옵션을 넣지 않는다.
-    칸이 아직 없는 DB에서도 동작하게 getattr로 읽는다."""
+    공통 상품에서 다른 옵션 리뷰를 구분하게, 2026-11-18 Aside 메모). 자주 나오는 항목 세기에는 옵션을 넣지 않는다."""
     out = []
-    for item in getattr(review, "peer_reviews", None) or []:
+    for item in review.peer_reviews or []:
         if not isinstance(item, dict):
             continue
         text = str(item.get("text") or "").strip()
@@ -70,5 +69,5 @@ def polish_request(session: Session, review: models.ProductReview):
         option_text=review.option_text, rating=review.rating, answers=dict(review.answers or {}),
         photo_count=len(review.photos), body=body,
         style_source=source, style_samples=samples, peer_topics=peer_topics(peer_texts(review)),
-        product_info=getattr(review, "product_info", "") or "",
+        product_info=review.product_info or "",
     )

@@ -1,4 +1,4 @@
-"""상품 후기 API(/api/reviews, docs/tasks/product-reviews.md '블로그 담당').
+"""상품 후기 API(/api/reviews, docs/tasks/product-reviews.md, 후기 담당).
 
 사용자가 초안·사진을 올리면(draft) 첨삭을 요청하고(polishing → 워커 → polished), 전/후를 보고 고친 등록용 글로
 승인하면(approved) PC 연결기가 쇼핑몰에 등록한다(posting → posted/failed/needs_review, 연결기 쪽은 agent_api.py).
@@ -12,7 +12,6 @@ import re
 import shutil
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Literal
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
@@ -25,10 +24,10 @@ from app import models
 from app.auth import current_user
 from app.config import get_settings
 from app.db import get_session
-from app.trials.schemas import musinsa_product_url
 from app.images import FaceBlurError, InvalidImage, blur_relative, process_image
 from app.reviews import rules as review_rules
-from app.reviews.photos import photo_path  # noqa: F401  (워커가 app.reviews.api.photo_path로 쓴다)
+from app.reviews.daily import DAILY_SYNC_HOUR
+from app.reviews.photos import photo_path  # 워커도 app.reviews.api.photo_path로 쓴다
 from app.reviews.polishing import get_settings_row, peer_texts, style_samples
 from app.reviews.rules import (
     FINAL_MAX, KINDS, MAX_PHOTOS, MIN_DRAFT_TO_POLISH, PLATFORM_NAMES, SELLER_VALUES, TIP_MAX, rules_for,
@@ -36,6 +35,8 @@ from app.reviews.rules import (
 from app.reviews.coupang import product_id
 from app.reviews.syncs import PEER_STATUSES, SyncRefused, is_vanished, start_user_sync
 from app.reviews.rules import TITLE_MAX as REVIEW_TITLE_MAX
+from app.timeutil import now as _now
+from app.trials.schemas import kst_date, musinsa_product_url, review_due_date
 
 logger = logging.getLogger("reviews")
 router = APIRouter(prefix="/api/reviews", tags=["reviews"])
@@ -66,9 +67,6 @@ STATUS_LOCKED = {
 
 def _upload_root() -> Path:
     return Path(get_settings().upload_dir)
-
-
-from app.timeutil import now as _now  # noqa: E402
 
 
 # ---------------------------------------------------------------- 응답 모양
@@ -130,9 +128,7 @@ class ReviewOut(BaseModel):
 
 def _trial_info(review: models.ProductReview) -> dict | None:
     """연결된 체험단의 머리 표시용 정보. 후기 마감은 무신사가 보여 준 날짜(review_due_at), 없으면 받은 날 + 10일."""
-    # 마감 계산은 체험단 카드(TrialOut)와 같은 함수 하나로
-    from app.trials.schemas import kst_date, review_due_date
-
+    # 마감 계산은 체험단 카드(TrialOut)와 같은 함수 하나로(review_due_date)
     session = object_session(review)
     if review.trial_id is None or session is None:
         return None
@@ -369,12 +365,10 @@ class ReviewSettingsOut(BaseModel):
     weight_kg: int | None = None
     usual_size: str = ""
     auto_sync: bool = True
-    daily_sync_hour: int = 10  # 자동 가져오기 시각(한국 시간, 화면 안내용. 값은 review_agent.DAILY_SYNC_HOUR)
+    daily_sync_hour: int = 10  # 자동 가져오기 시각(한국 시간, 화면 안내용. 값은 daily.DAILY_SYNC_HOUR)
 
 
 def _settings_out(row: models.ReviewSettings | None) -> ReviewSettingsOut:
-    from app.review_agent import DAILY_SYNC_HOUR
-
     if row is None:
         return ReviewSettingsOut(daily_sync_hour=DAILY_SYNC_HOUR)
     return ReviewSettingsOut(height_cm=row.height_cm, weight_kg=row.weight_kg, usual_size=row.usual_size,
@@ -556,17 +550,17 @@ def get_review(review_id: int, session: Session = Depends(get_session), user: mo
 
 
 def _with_style_ref(session: Session, review: models.ProductReview) -> ReviewOut:
-    from app.ai.reviews import peer_topics
+    from app.ai.reviews import peer_topics  # app.ai.reviews가 app.reviews.rules를 가져다 쓰므로 여기서 부른다
 
     out = _out(review)
     source, samples = style_samples(session, review)
     peers = peer_texts(review)
     # count: 참고하는 샘플 수, peer_count: 읽어 온 다른 구매자 리뷰 수, topics: 그 리뷰에 자주 나오는 항목(짧은 초안 질문용),
     # product_info: 상품 페이지에서 읽은 판매자 설명 요약(DB 0028, 상세에서 접어 보여 줌), peer_read_at: 상품 페이지를 읽은 때
-    read_at = getattr(review, "peer_reviews_at", None)
+    read_at = review.peer_reviews_at
     out.style_ref = {"source": source or "none", "count": len(samples), "peer_count": len(peers),
                      "topics": peer_topics(peers), "peer_read_at": read_at.isoformat() if read_at else None,
-                     "product_info": getattr(review, "product_info", "") or ""}
+                     "product_info": review.product_info or ""}
     return out
 
 
@@ -715,8 +709,6 @@ def approve(review_id: int, body: ApproveIn, session: Session = Depends(get_sess
 def manual_only_message(name: str) -> str:
     return f"{name} 후기는 아직 앱이 대신 올리지 못해요. 등록할 글을 복사해 {name}에 직접 올린 뒤 [직접 등록했어요]를 눌러 주세요."
 
-
-MANUAL_ONLY_MESSAGE = manual_only_message("무신사")  # 예전 이름
 
 
 @router.post("/{review_id}/manual-posted", response_model=ReviewOut)
