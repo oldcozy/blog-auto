@@ -274,7 +274,37 @@ def test_delete_post_removes_versions(client: TestClient):
     assert count == 0
 
 
-def test_list_posts_shape_unchanged(client: TestClient):
+LIST_FIELDS = {
+    "id", "owner", "can_edit", "status", "place", "decor_style", "store_name", "store_address", "store_phone",
+    "store_hours", "store_transit", "store_parking", "rating_taste", "rating_value", "rating_mood", "rating_access",
+    "title", "tags", "revision_instruction", "error", "created_at", "updated_at", "photos", "body_preview",
+}
+
+
+def test_list_posts_gives_light_rows(client: TestClient):
+    """목록은 목록 화면·카드뉴스 글 고르기가 쓰는 칸만 주고, 본문 대신 앞부분(body_preview)을 준다."""
     post = _draft(client)
-    listed = {p["id"]: p for p in client.get("/api/posts").json()}
-    assert listed[post["id"]] == client.get(f"/api/posts/{post['id']}").json()
+    long_body = "\n\n".join(f"## 소제목 {i}\n**굵게** 문단 {i} " + "가나다라 " * 30 for i in range(20))
+    edited = client.patch(f"/api/posts/{post['id']}", json={"body": long_body}).json()
+    listed = {p["id"]: p for p in client.get("/api/posts").json()}[post["id"]]
+    assert set(listed) == LIST_FIELDS
+    detail = client.get(f"/api/posts/{post['id']}").json()
+    assert {key: detail[key] for key in LIST_FIELDS - {"body_preview"}} == {
+        key: listed[key] for key in LIST_FIELDS - {"body_preview"}
+    }
+    # 앞부분은 원문 그대로, 블록 경계에서 자른다
+    preview = listed["body_preview"]
+    assert long_body.startswith(preview) and long_body[len(preview):].startswith("\n\n")
+    assert 300 <= len(preview) < len(edited["body"])
+
+
+def test_body_head_cuts_only_between_blocks():
+    from app.ai.base import body_head, plain_body
+
+    short = "## 제목\n\n짧은 본문"
+    assert body_head(short) == short
+    # ::: 블록 안의 빈 줄에서는 자르지 않는다(화면 parseBody와 같은 규칙)
+    fenced = "가" * 290 + "\n\n:::rating\n맛: 좋음\n\n" + "나" * 50 + "\n:::\n\n" + "다" * 50 + "\n\n끝"
+    head = body_head(fenced)
+    assert head == fenced[: fenced.index("\n\n다")]
+    assert len(plain_body(head, len(head))) >= 300

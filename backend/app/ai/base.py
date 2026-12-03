@@ -536,6 +536,31 @@ def plain_body(body: str, limit: int = COLLECTION_BODY_CHARS) -> str:
     return "\n".join(lines)[:limit].strip()
 
 
+LIST_PREVIEW_CHARS = 300  # 목록 화면은 앞 140자만 보인다. 서식·자리 표시가 빠져 짧아지는 것을 넉넉히 둔 값
+_FENCE = re.compile(r":::\s*(center|title|rating)", re.IGNORECASE)  # frontend BodyPreview.tsx의 FENCES
+
+
+def body_head(body: str, min_chars: int = LIST_PREVIEW_CHARS) -> str:
+    """글 목록용 본문 앞부분. 원문 그대로 블록(빈 줄로 나뉜 덩어리) 경계에서 자른다.
+
+    글자만 남긴 길이(plain_body)가 min_chars 이상이 되는 첫 빈 줄에서 끊고, ::: 블록 안에서는 끊지 않는다.
+    그래서 화면이 이것을 bodyForPaste로 다듬은 앞부분은 본문 전체를 다듬은 앞부분과 같다.
+    """
+    lines = body.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    in_fence = False
+    for index, raw in enumerate(lines):
+        line = raw.strip()
+        if in_fence:
+            in_fence = line != ":::"
+        elif _FENCE.fullmatch(line):
+            in_fence = True
+        elif not line:
+            head = "\n".join(lines[:index])
+            if len(plain_body(head, len(head))) >= min_chars:
+                return head
+    return body
+
+
 def clip(text: str, limit: int) -> str:
     """한 줄로 모아 limit자 안으로 자른다. 되도록 낱말이나 ' · ' 경계에서 자르고 끝의 쉼표·가운뎃점은 뗀다."""
     text = " ".join(str(text or "").replace("**", "").replace("==", "").split()).strip("\"'")

@@ -44,6 +44,7 @@ from app.schemas import (
     MemoUpdate,
     PhotoOut,
     PhotoUpdate,
+    PostListOut,
     PostOut,
     PostUpdate,
     ProofreadApplyIn,
@@ -201,7 +202,7 @@ def create_post(
     return post
 
 
-@router.get("/posts", response_model=list[PostOut])
+@router.get("/posts", response_model=list[PostListOut])
 def list_posts(
     scope: Literal["all", "mine", "others"] = "mine",
     session: Session = Depends(get_session), user: models.User = Depends(current_user),

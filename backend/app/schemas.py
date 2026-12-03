@@ -96,6 +96,52 @@ class PostOut(BaseModel):
         return _as_utc_iso(value)
 
 
+class PostListOut(BaseModel):
+    """글 목록 한 줄(GET /api/posts). 목록 화면(app/blog)과 카드뉴스 글 고르기(app/collections/new)가 쓰는 칸만.
+
+    본문 전체 대신 body_preview(앞부분 원문, ai.base.body_head)를 준다. 목록 화면은 이것을 가게 정보·별점 칸과 함께
+    bodyForPaste로 다듬어 앞 140자를 보인다. 목록은 작성 중인 글이 있으면 4초마다 다시 받으므로 가볍게 둔다.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    owner: OwnerOut | None = None
+    can_edit: bool = True
+    status: str
+    place: str
+    decor_style: str
+    store_name: str
+    store_address: str
+    store_phone: str
+    store_hours: str
+    store_transit: str
+    store_parking: str
+    rating_taste: int
+    rating_value: int
+    rating_mood: int
+    rating_access: int
+    title: str
+    tags: list[str]
+    revision_instruction: str  # 작성 중 줄에 "수정 요청 반영 중: …"으로 보인다
+    error: str
+    created_at: datetime
+    updated_at: datetime
+    photos: list[PhotoOut]
+    body: str = Field("", exclude=True)  # body_preview 계산용, 응답에는 넣지 않는다
+
+    @computed_field
+    @property
+    def body_preview(self) -> str:
+        from app.ai.base import body_head
+
+        return body_head(self.body)
+
+    @field_serializer("created_at", "updated_at")
+    def _as_utc(self, value: datetime) -> str:
+        return _as_utc_iso(value)
+
+
 # 덮어쓰기 방지: 화면이 글을 불러올 때 받은 updated_at(PostOut의 문자열 그대로).
 # 주어졌는데 글의 지금 updated_at과 다르면 409. 비우면 검사하지 않는다.
 # PostUpdate, RevisionIn, MemoUpdate, RestoreIn의 base_updated_at이 이것이다.

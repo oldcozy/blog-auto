@@ -74,7 +74,7 @@ export type RenderedCard = { index: number; kind: "cover" | "item" | "outro"; ur
 export type RenderResult = { cards: RenderedCard[]; style: string; style_label: string };
 
 /** 모음으로 묶을 수 있는 글: 사진이 있고 가게 이름이나 장소가 적혀 있다. */
-export const canCollect = (post: Post) => post.photos.length > 0 && Boolean(post.store_name.trim() || post.place.trim());
+export const canCollect = (post: Pick<Post, "photos" | "store_name" | "place">) => post.photos.length > 0 && Boolean(post.store_name.trim() || post.place.trim());
 
 export const MAX_COLLECTION_ITEMS = 8;
 

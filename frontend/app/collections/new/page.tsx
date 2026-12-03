@@ -12,11 +12,11 @@ import {
   isNotFound,
   MAX_COLLECTION_ITEMS,
   STATUS_LABEL,
-  type Post,
+  type PostListItem,
 } from "@/lib/api";
 
 /** 카드뉴스로 고를 수 없는 이유. 고를 수 있으면 "". */
-function pickBlocker(post: Post): string {
+function pickBlocker(post: PostListItem): string {
   if (post.photos.length === 0) return "사진이 없어요";
   if (!post.store_name.trim() && !post.place.trim()) return "가게 이름이 없어요";
   return "";
@@ -25,7 +25,7 @@ function pickBlocker(post: Post): string {
 /** 새 카드뉴스: 가게 글을 고르고(누른 순서 = 카드 순서) 주제를 적어 만든다. */
 export default function NewCollectionPage() {
   const router = useRouter();
-  const [posts, setPosts] = useState<Post[] | null>(null);
+  const [posts, setPosts] = useState<PostListItem[] | null>(null);
   const [loadError, setLoadError] = useState("");
   const [picked, setPicked] = useState<number[]>([]);
   const [topic, setTopic] = useState("");
