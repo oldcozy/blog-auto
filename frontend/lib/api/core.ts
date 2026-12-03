@@ -141,13 +141,33 @@ export function upload<T>(path: string, form: FormData, onProgress?: (ratio: num
   });
 }
 
-export async function request<T>(path: string, init?: RequestInit): Promise<T> {
+/** 요청 하나를 기다리는 가장 긴 시간. 응답이 오지 않는 요청이 다시 읽기를 멈춰 세우지 않게 한다(2026-12-03).
+ * 카드·대표 이미지 그리기처럼 오래 걸릴 수 있는 요청은 부르는 쪽이 더 길게 준다(LONG_REQUEST_MS). */
+export const REQUEST_TIMEOUT_MS = 60_000;
+export const LONG_REQUEST_MS = 300_000;
+const TIMED_OUT = "서버 응답이 너무 늦어요. 잠시 뒤 다시 해 주세요.";
+
+export async function request<T>(path: string, init?: RequestInit, timeoutMs: number = REQUEST_TIMEOUT_MS): Promise<T> {
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+  // 부르는 쪽이 따로 멈출 수 있게 넘긴 signal도 따른다
+  const outer = init?.signal;
+  if (outer) {
+    if (outer.aborted) controller.abort();
+    else outer.addEventListener("abort", () => controller.abort(), { once: true });
+  }
   let res: Response;
   try {
-    res = await fetch(`/api${path}`, init);
+    res = await fetch(`/api${path}`, { ...init, signal: controller.signal });
   } catch {
-    throw new ApiError(CONNECT_FAILED, 0);
+    clearTimeout(timer);
+    throw new ApiError(timedOut ? TIMED_OUT : CONNECT_FAILED, 0);
   }
+  clearTimeout(timer);
   if (!res.ok) {
     let text = "";
     try {

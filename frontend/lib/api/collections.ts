@@ -1,5 +1,5 @@
 // 인스타 카드뉴스 모음과 브랜드 설정(카드뉴스 담당).
-import { isNotFound, json, request, scopeQuery } from "./core";
+import { LONG_REQUEST_MS, isNotFound, json, request, scopeQuery } from "./core";
 import type { Scope } from "./core";
 import type { Owner, Post } from "./posts";
 
@@ -108,7 +108,7 @@ export const collectionApi = {
   unpublish: (id: number) => request<Collection>(`/collections/${id}/unpublish`, json("POST")),
   remove: (id: number) => request<void>(`/collections/${id}`, json("DELETE")),
   render: (id: number, body: { style: string; previous_style?: string; seed?: number | null }) =>
-    request<RenderResult>(`/collections/${id}/render`, json("POST", { previous_style: "", seed: null, ...body })),
+    request<RenderResult>(`/collections/${id}/render`, json("POST", { previous_style: "", seed: null, ...body }), LONG_REQUEST_MS),
   cardUrl: (id: number, index: number, version = "") =>
     `/api/collections/${id}/cards/${index}${version ? `?v=${encodeURIComponent(version)}` : ""}`,
   /** 카드 꾸밈 스타일 목록. 맨 앞은 {id:"random", label:"랜덤"}. 못 읽으면 빈 목록. */

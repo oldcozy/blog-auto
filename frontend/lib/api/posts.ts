@@ -1,5 +1,5 @@
 // 블로그 글: 타입과 api(블로그 담당).
-import { json, request, scopeQuery, upload } from "./core";
+import { LONG_REQUEST_MS, json, request, scopeQuery, upload } from "./core";
 import type { AppStatus, Scope, WorkerStatus } from "./core";
 import type { Session } from "./account";
 import type { MemoText } from "../memo";
@@ -226,7 +226,7 @@ export const api = {
       position?: CoverPosition | null;
       anchor?: string | null;
     },
-  ) => request<CoverResult>(`/posts/${id}/cover`, json("POST", body)),
+  ) => request<CoverResult>(`/posts/${id}/cover`, json("POST", body), LONG_REQUEST_MS),
   /**
    * 글 사진과 기기에서 새로 고른 사진을 섞어 대표 이미지 만들기. slots는 칸 순서대로 "p<사진 id>" 또는 "e<extra 번호>".
    * 새 사진은 글 사진에 더해지지 않고 이번 만들기에만 쓰인다(다시 만들 때 같은 파일을 다시 보낸다).
