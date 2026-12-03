@@ -497,7 +497,7 @@ def test_sync_result_adds_only_new_products_as_todo(client):
     assert rows["444"].review_url == "" and rows["444"].image_url == ""
     # 같은 결과를 다시 보내도 두 번 만들지 않는다
     again = client.post(f"/api/reviews/agent/syncs/{sync['id']}/result", headers=AUTH, json=body).json()
-    assert again["accepted"] is False
+    assert again["accepted"] is True and again["resent"] is True and again["peer_targets"] == []  # 이미 반영됨
 
 
 def test_sync_cancelled_while_running_discards_result(client):
@@ -964,7 +964,8 @@ def test_sync_peer_stage_saves_and_closes(client):
     assert current["status"] == "running" and current["message"].endswith(review_agent.PEER_READING)
     # 같은 결과를 다시 보내도 목록은 다시 반영하지 않는다
     again = client.post(f"/api/reviews/agent/syncs/{sync_id}/result", headers=AUTH, json={"claim_token": token, "items": []})
-    assert again.json()["accepted"] is False
+    assert again.json()["resent"] is True and again.json()["peer_targets"] == result["peer_targets"]
+    assert client.get("/api/reviews/syncs/current").json()["sync"]["message"] == current["message"]
     peers = client.post(f"/api/reviews/agent/syncs/{sync_id}/peers", headers=AUTH, json={"claim_token": token, "products": [
         {"review_id": rid, "reviews": [{"rating": 5, "text": "  좋아요\n정말 ", "option": "블랙"}, {"text": ""}]},
         {"review_id": other_owner, "reviews": []},

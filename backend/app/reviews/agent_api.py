@@ -15,6 +15,8 @@
   그동안 가져오기는 running(메시지 끝 PEER_READING)이고, 실패·시간 초과여도 목록 결과는 그대로 done으로 닫는다.
 - 하루 한 번 자동 가져오기(docs/tasks/review-daily-sync.md, DB 0029): 가져오기 claim 때 ensure_daily_sync(daily.py)가 계정마다
   조건을 보고 trigger="daily" 가져오기를 만든다(한국 시간 DAILY_SYNC_HOUR 이후, 그날 가져오기가 없을 때). PC 예약 작업은 쓰지 않는다.
+- claim 번호(request_id, 2026-12-03, app/agent_claims.py): 연결기가 대답을 잃고 같은 번호로 claim을 다시 보내면 그 번호로
+  맡긴 작업이 아직 연결기 몫(등록 posting, 가져오기 running)일 때 같은 작업·같은 표시를 다시 준다. 번호가 없으면 예전처럼.
 - 목록에서 사라짐(missing_since): 연결기가 목록을 끝까지 읽었다고(complete) 보고했을 때만, 등록 전 후기 중 목록에 없는 것을 표시한다.
 
 2026-12-02 app/review_agent.py에서 옮김. 가져오기 공통은 syncs.py, 쿠팡 주소·키 해석은 coupang.py, 시계는 clock.py.
@@ -24,7 +26,6 @@ main.py 연결: sync_router와 router를 후기 사용자 라우터(/api/reviews
 import hmac
 import logging
 import re
-import secrets
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import Literal
@@ -36,7 +37,7 @@ from sqlalchemy import exists, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app import images, logins, models
+from app import agent_claims, images, logins, models
 from app.agent_common import NO_PROFILE, authenticate_agent, online, owner_profile
 from app.db import get_session
 from app.reviews import photos
@@ -136,10 +137,19 @@ def owned_review(session: Session, review_id: int, claim_token: str) -> models.P
 
 
 @router.post("/claim", dependencies=[Depends(authenticate_agent)])
-def claim(session: Session = Depends(get_session)) -> dict:
+def claim(data: agent_claims.ClaimInput | None = None, session: Session = Depends(get_session)) -> dict:
     expire_stale(session)
     if not online(session):
         raise HTTPException(409, "새 PC 실행기의 연결을 먼저 확인해 주세요")
+    request_id = agent_claims.request_of(data)
+    token = agent_claims.token_for("review", request_id)
+    if request_id:
+        # 대답을 잃고 다시 보낸 claim(같은 번호): 그 번호로 맡긴 등록이 아직 진행 중이면 같은 작업을 다시 준다
+        again = session.scalars(select(models.ProductReview).where(
+            models.ProductReview.claim_token == token, models.ProductReview.status == "posting")).first()
+        if again is not None:
+            logger.info("review post claim resent", extra={"job_id": f"review-{again.id}", "stage": "review_claim"})
+            return {"review": job_data(again), "claim_token": token, "aside_profile": owner_profile(session, again.owner_id)}
     busy = busy_clause()
     while True:
         if session.scalar(select(busy)):
@@ -158,7 +168,6 @@ def claim(session: Session = Depends(get_session)) -> dict:
         review.status, review.error = "failed", "등록하지 못했어요: " + NO_PROFILE
         session.commit()
         logger.warning("review post without aside profile", extra={"job_id": f"review-{review.id}", "stage": "review_claim"})
-    token = secrets.token_hex(32)
     # 조건부 UPDATE로 두 실행기가 같은 후기를 맡지 못하게 한다
     changed = session.execute(update(models.ProductReview).where(
         models.ProductReview.id == review.id, models.ProductReview.status == "approved", ~busy,
@@ -291,12 +300,31 @@ def known_keys(session: Session, owner_id: int | None, platform: str) -> list[st
     return [k for k in rows if k]
 
 
+def _sync_claim_body(session: Session, sync: models.ReviewSync, token: str, profile: str) -> dict:
+    if sync.trigger == LOGIN_CHECK:
+        return {"sync": {"id": sync.id, "platform": sync.platform, "check": True, "known_keys": []},
+                "claim_token": token, "aside_profile": profile}
+    return {"sync": {"id": sync.id, "platform": sync.platform,
+                     "known_keys": known_keys(session, sync.owner_id, sync.platform)},
+            "claim_token": token, "aside_profile": profile}
+
+
 @router.post("/syncs/claim", dependencies=[Depends(authenticate_agent)])
-def claim_sync(session: Session = Depends(get_session)) -> dict:
+def claim_sync(data: agent_claims.ClaimInput | None = None, session: Session = Depends(get_session)) -> dict:
     expire_stale(session)
     expire_stale_syncs(session)
     if not online(session):
         raise HTTPException(409, "새 PC 실행기의 연결을 먼저 확인해 주세요")
+    request_id = agent_claims.request_of(data)
+    token = agent_claims.token_for("sync", request_id)
+    if request_id:
+        # 대답을 잃고 다시 보낸 claim(같은 번호): 그 번호로 맡긴 가져오기가 아직 목록 읽기 중이면 같은 작업을 다시 준다
+        # (다른 구매자 리뷰 단계까지 갔으면 이미 결과를 받은 것이라 다시 주지 않는다)
+        again = session.scalars(select(models.ReviewSync).where(
+            models.ReviewSync.claim_token == token, models.ReviewSync.status == "running")).first()
+        if again is not None and not in_peer_stage(again):
+            logger.info("review sync claim resent", extra={"job_id": f"review-sync-{again.id}", "stage": "sync_claim"})
+            return _sync_claim_body(session, again, token, owner_profile(session, again.owner_id))
     ensure_daily_sync(session)  # 하루 한 번 자동 가져오기(등록 대기 후기가 있으면 아래에서 그것 먼저)
     # 후기 줄 안의 순서: 등록 → 가져오기. 등록 대기 후기가 있으면 그것 먼저(체험단 줄은 보지 않음)
     busy = busy_clause() | waiting_clause()
@@ -313,7 +341,6 @@ def claim_sync(session: Session = Depends(get_session)) -> dict:
             break
         _finish_sync(sync, "failed", "가져오지 못했어요: " + NO_PROFILE)
         session.commit()
-    token = secrets.token_hex(32)
     changed = session.execute(update(models.ReviewSync).where(
         models.ReviewSync.id == sync.id, models.ReviewSync.status == "queued", ~busy,
     ).values(status="running", claim_token=token, started_at=now(), updated_at=now(),
@@ -323,12 +350,7 @@ def claim_sync(session: Session = Depends(get_session)) -> dict:
         return {"sync": None}
     session.refresh(sync)
     logger.info("review sync claimed", extra={"job_id": f"review-sync-{sync.id}", "stage": "sync_claim"})
-    if sync.trigger == LOGIN_CHECK:
-        return {"sync": {"id": sync.id, "platform": sync.platform, "check": True, "known_keys": []},
-                "claim_token": token, "aside_profile": profile}
-    return {"sync": {"id": sync.id, "platform": sync.platform,
-                     "known_keys": known_keys(session, sync.owner_id, sync.platform)},
-            "claim_token": token, "aside_profile": profile}
+    return _sync_claim_body(session, sync, token, profile)
 
 
 def owned_sync(session: Session, sync_id: int, claim_token: str) -> models.ReviewSync:
@@ -476,7 +498,16 @@ def _summary(merged: _Merged, vanished: int, missed: int, note: str) -> str:
 @router.post("/syncs/{sync_id}/result", dependencies=[Depends(authenticate_agent)])
 def sync_result(sync_id: int, data: SyncResultInput, session: Session = Depends(get_session)) -> dict:
     sync = owned_sync(session, sync_id, data.claim_token)
-    if sync.status != "running" or in_peer_stage(sync) or sync.trigger == LOGIN_CHECK:
+    if sync.trigger != LOGIN_CHECK and (in_peer_stage(sync) or sync.status == "done"):
+        # 대답을 잃고 같은 결과를 다시 보낸 경우(이 표시로 결과를 낸 곳은 여기뿐): 다시 반영하지 않고, 다른 구매자 리뷰를
+        # 아직 읽는 중이면 그 대상을 다시 알려 줘 연결기가 이어 가게 한다
+        targets = peer_targets(session, sync.owner_id, sync.platform) if in_peer_stage(sync) else []
+        if in_peer_stage(sync) and not targets:
+            _finish_peer_stage(sync, "")
+            session.commit()
+        return {"accepted": True, "resent": True, "status": sync.status, "added": sync.added, "found": sync.found,
+                "vanished": 0, "peer_targets": targets}
+    if sync.status != "running" or sync.trigger == LOGIN_CHECK:
         # 멈춘 작업이거나 같은 결과를 다시 보낸 경우(로그인 확인 작업은 /login으로만): 반영하지 않는다
         return {"accepted": False, "status": sync.status}
     logins.report(session, sync.owner_id, logins.COUPANG, True)  # 리뷰관리 목록을 읽었다 = 로그인 상태

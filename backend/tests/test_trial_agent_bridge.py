@@ -1071,8 +1071,9 @@ def test_reviews_lane_runs_only_review_jobs(tmp_path, monkeypatch):
     with pytest.raises(KeyboardInterrupt):
         bridge.serve(api, SimpleNamespace(lane="reviews", aside=aside_file(tmp_path)), tmp_path)
     # 후기 줄 순서: 후기 등록 → 후기 가져오기. 체험단 작업(claim·picks·checks)은 맡지 않는다
-    assert calls == [("heartbeat", {"protocol_version": 2}), ("/api/reviews/agent/claim",),
-                     ("/api/reviews/agent/syncs/claim",)]
+    assert [c[0] for c in calls] == ["heartbeat", "/api/reviews/agent/claim", "/api/reviews/agent/syncs/claim"]
+    assert calls[0][1] == {"protocol_version": 2}
+    assert all(len(c[1]["request_id"]) == 32 for c in calls[1:])  # claim 번호(app/agent_claims.py)
 
 
 def test_all_lanes_run_both_in_separate_threads(tmp_path, monkeypatch, capsys):
