@@ -34,7 +34,7 @@
 ## 구조
 
 - `backend/app/main.py` — FastAPI 앱. `/health`(가동 감시용).
-- `backend/app/agent_common.py` — PC 연결기 공통(인증, 연결 상태, 작업 주인의 Aside 프로필, 연결기 경로 목록). `backend/app/timeutil.py` — 시간 도우미(UTC·한국 날짜). `backend/app/ops.py` — 운영 명령(`python -m app.ops busy`: 배포가 기다릴 진행 중 작업 수).
+- `backend/app/agent_common.py` — PC 연결기 공통(인증, 연결 상태, 작업 주인의 Aside 프로필, 연결기 경로 목록). `backend/app/timeutil.py` — 시간 도우미(UTC·한국 날짜). `backend/app/ops.py` — 운영 명령(`python -m app.ops busy`: 배포가 기다릴 진행 중 작업 수)과 `GET /health/agent.txt`가 쓰는 연결기 상태 숫자. `backend/app/drawing.py` — 카드뉴스와 대표 이미지가 같이 쓰는 그리기 도구(글꼴 찾기, 색, 글자 맞추기, 사진 열기).
 - `backend/app/auth.py` — 계정 로그인(서명 쿠키: 사용자 id + 비밀번호 해시로 만든 서명, 비밀번호를 바꾸면 기존 세션 무효), 아이디별·전체 로그인 실패 제한, 현재 사용자 의존성(`current_user`), 계정 관리 API(`/api/users`, `/api/me`). 프런트 요청 가로채기는 `frontend/proxy.ts`.
 - `backend/app/users.py` — 비밀번호 해시(scrypt), 아이디 규칙, 첫 관리자 만들 때 기존 데이터 옮기기(`adopt`), 관리 명령 `python -m app.users create|list|set-password|set-aside-profile`.
 - `/api/*`는 기능별 파일이다(2026-12-02에 `routes.py`를 나눔): `backend/app/posts_api.py`(글·버전·검토·사진·대표 이미지), `style_api.py`(문체 샘플·참고 블로그), `collections_api.py`(카드뉴스 모음·카드·브랜드), `routes_common.py`(공용 도우미·상태·Codex 로그인), `routes.py`는 이들을 묶기만 한다. 글 API: 업로드, 목록(`?scope=all|mine|others`, 화면 기본은 '전체', 응답에 `owner`·`can_edit`), 수정, 승인, 삭제, 사진 내려주기. 남의 글·카드뉴스를 바꾸려 하면 403.
