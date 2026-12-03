@@ -65,7 +65,7 @@
 ### Claude 실행(`backend/app/ai/claude_code.py`)
 - `claude -p --output-format json --tools "" --strict-mcp-config --disable-slash-commands --no-session-persistence --system-prompt <짧은 문장> --model <CLIP_CLAUDE_MODEL>`, 지시문은 표준 입력. 빈 임시 폴더를 작업 폴더이자 HOME으로 써서 설정·CLAUDE.md·기억을 읽지 않는다. `DISABLE_AUTOUPDATER`·`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`·`DISABLE_TELEMETRY`·`DISABLE_ERROR_REPORTING`을 켠다. 자식 프로세스에는 토큰과 PATH 등 몇 개만 넘긴다(서버 `.env`의 다른 비밀값은 안 넘김).
 - `--bare`는 OAuth 토큰을 읽지 않아 쓰지 않는다. CLI는 Dockerfile에서 `@anthropic-ai/claude-code@2.1.332`(stable)로 고정했고, 위 옵션은 그 버전의 `--help`로 확인했다. 올릴 때 다시 확인한다.
-- 모델 기본은 **haiku**: 대본은 글 2500자와 사진 메모를 읽고 짧은 JSON을 쓰는 가벼운 일이라 한도를 가장 덜 쓰는 모델로 충분하고, 자막 길이·장면 수·전체 길이는 서버가 다시 맞춘다. 사용자의 Claude Code 사용과 같은 Team 한도를 나눠 쓰므로 덜 쓰는 쪽을 골랐다. 문구가 아쉬우면 `.env`에 `CLIP_CLAUDE_MODEL=sonnet`.
+- 모델 기본은 **sonnet**(2026-12-03 메인이 바꿈): 사용자가 문구 품질 때문에 Codex 대신 Claude를 골랐으므로 가장 가벼운 haiku보다 sonnet이 맞다. 대본은 글 2500자와 사진 메모로 짧은 JSON을 쓰는 일이라 한 번에 쓰는 양은 적다. 사용자의 Claude Code 사용과 같은 Team 한도를 나눠 쓰므로, 한도가 빠듯하면 `.env`에 `CLIP_CLAUDE_MODEL=haiku`(워커가 처음 고른 값). 자막 길이·장면 수·전체 길이는 어느 모델이든 서버가 다시 맞춘다.
 - 오류: 토큰 없음·로그인 오류는 '서버의 Claude 로그인이 필요해요', 한도는 'Claude 사용 한도에 걸렸어요'. Codex 오류와 달리 워커 대기열 전체를 쉬지 않고 그 클립만 실패로 닫는다(블로그 초안은 계속). 토큰은 로그·화면 문구에서 가린다.
 - 답 모양이 틀리면 한 번 다시 묻고(무엇이 틀렸는지 알려 줌), 그래도 틀리면 실패. `AI_PROVIDER=fake`면 Claude를 부르지 않고 정해진 대본을 만든다(테스트·임시 앱).
 

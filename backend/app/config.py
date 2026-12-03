@@ -70,8 +70,8 @@ class Settings(BaseSettings):
     # 로그인 토큰: Claude Team 계정 PC에서 `claude setup-token`으로 만들어 서버 .env에 직접 넣는다. 로그·화면에 내지 않는다
     claude_code_oauth_token: str = Field(default="", repr=False)
     claude_bin: str = "claude"
-    # 대본은 짧은 글 정리라 한도를 가장 덜 쓰는 haiku가 기본. 문구가 아쉬우면 sonnet으로
-    clip_claude_model: str = "haiku"
+    # 대본 모델. 사용자가 문구 품질 때문에 Claude를 골라 sonnet이 기본(2026-12-03). 한도가 빠듯하면 haiku로
+    clip_claude_model: str = "sonnet"
     clip_claude_timeout_seconds: int = Field(default=180, ge=30, le=900)
     ffmpeg_bin: str = "ffmpeg"
     clip_render_timeout_seconds: int = Field(default=600, ge=60, le=3600)
