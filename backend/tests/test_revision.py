@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from app import worker
-from app.ai.base import Draft, Memo, Revision, build_revise_prompt
+from app.ai.base import Draft, Memo, Revision, build_prompt, build_revise_prompt
 from app.main import app
 
 
@@ -89,3 +89,24 @@ def test_revise_prompt():
     assert "[현재 초안]" in whole and "더 짧게" in whole and "글 전체 고치기" in whole and "첨부한 사진 1장" in whole
     part = build_revise_prompt(Memo("장소", "", "", ""), 1, [], Revision("유쾌하게", current, "문단 하나"), False)
     assert "[고칠 부분]\n<<<\n문단 하나\n>>>" in part and "일부분만 고치기" in part and "이번에는 첨부하지 않음" in part
+
+
+def test_revise_prompt_first_sentence_is_fixed():
+    """사진을 붙였는지에 따라 첫 문장만 달라진다. 지시문 문구가 조용히 바뀌지 않게 글자 그대로 고정한다."""
+    current = Draft("제목", "문단 하나\n\n[사진1]\n\n[사진2]", ["태그"], ["설명", "설명"])
+    memo = Memo("장소", "감상", "강조", "")
+    for revision in (Revision("더 짧게", current), Revision("유쾌하게", current, "문단 하나")):
+        attached = build_revise_prompt(memo, 2, ["샘플 글"], revision, True)
+        detached = build_revise_prompt(memo, 2, ["샘플 글"], revision, False)
+        first_attached, rest_attached = attached.split("\n", 1)
+        first_detached, rest_detached = detached.split("\n", 1)
+        assert first_attached == (
+            "너는 개인 블로그 글을 대신 써주는 작가야. 첨부한 사진 2장(첨부 순서대로 사진1부터)과 "
+            "아래 메모로 네이버 블로그에 올릴 한국어 글을 써줘."
+        )
+        assert first_detached == (
+            "너는 개인 블로그 글을 대신 써주는 작가야. 사진 2장(이번에는 첨부하지 않음)에 대해 쓴 글과 "
+            "아래 메모로 네이버 블로그에 올릴 한국어 글을 써줘."
+        )
+        assert rest_attached == rest_detached
+        assert attached.startswith(build_prompt(memo, 2, ["샘플 글"]))

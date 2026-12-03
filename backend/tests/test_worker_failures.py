@@ -315,3 +315,34 @@ def test_crash_in_collection_closes_it_as_failed(client, monkeypatch):
     assert worker.process_one()
     after = client.get(f"/api/collections/{created.json()['id']}").json()
     assert after["status"] == "failed" and "사진 원본이 없어요" in after["error"]
+
+
+# --- 쉬는 동안에도 로그인 풀림 재알림은 돈다(리팩토링 점검 7번) ---
+
+def test_pause_keeps_sending_login_reminders(monkeypatch):
+    calls = []
+    monkeypatch.setattr(worker.logins, "send_reminders", lambda session: calls.append(session))
+    monkeypatch.setattr(worker, "BEAT_SECONDS", 0.01)
+    monkeypatch.setattr(worker, "REMINDER_SECONDS", 0.02)
+    monkeypatch.setattr(worker, "_last_reminder", float("-inf"))
+    worker._pause(0.2, "한도 초과로 쉬는 중")
+    assert len(calls) >= 2  # 쉬기 시작할 때 한 번으로 끝나지 않고 간격마다 다시 본다
+
+
+def test_reminders_are_not_sent_more_often_than_the_interval(monkeypatch):
+    calls = []
+    monkeypatch.setattr(worker.logins, "send_reminders", lambda session: calls.append(session))
+    monkeypatch.setattr(worker, "BEAT_SECONDS", 0.01)
+    monkeypatch.setattr(worker, "_last_reminder", float("-inf"))
+    worker._pause(0.05, "쉬는 중")  # 기본 간격은 10분
+    assert len(calls) == 1
+
+
+def test_reminder_error_does_not_end_pause(monkeypatch, beats):
+    monkeypatch.setattr(worker.logins, "send_reminders", _boom)
+    monkeypatch.setattr(worker, "BEAT_SECONDS", 0.01)
+    monkeypatch.setattr(worker, "REMINDER_SECONDS", 0)
+    started = time.monotonic()
+    worker._pause(0.05, "쉬는 중")
+    # 재알림이 실패해도 쉬는 시간을 다 채운다(일찍 깨면 한도가 안 풀린 Codex를 다시 부른다)
+    assert time.monotonic() - started >= 0.05 and len(beats) >= 3
