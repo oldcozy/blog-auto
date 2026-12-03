@@ -135,7 +135,7 @@ def no_real_pid_file(tmp_path_factory, monkeypatch):
 @pytest.fixture
 def quick(monkeypatch):
     # 끊긴 동안은 요청 제한을 아주 짧게(Windows는 연결 거부도 제한 시간까지 기다린다), 회복 직전에 _answering으로 늘린다
-    monkeypatch.setattr(bridge, "API_TIMEOUT", 0.05)
+    monkeypatch.setattr(bridge.aside_common, "API_TIMEOUT", 0.05)
     yield _Clock(monkeypatch)
     # 테스트가 띄운 연결기를 끈다(다음 쉬기에서 Ctrl+C처럼 끝남). 남겨 두면 뒤 테스트 내내 돌며 요청을 보낸다
     monkeypatch.setattr(bridge.time, "sleep", _interrupt)
@@ -146,7 +146,7 @@ def quick(monkeypatch):
 
 
 def _answering(monkeypatch):
-    monkeypatch.setattr(bridge, "API_TIMEOUT", 2)
+    monkeypatch.setattr(bridge.aside_common, "API_TIMEOUT", 2)
 
 
 def test_reconnects_after_long_refusal_and_timeouts(tmp_path, quick, monkeypatch, capsys):
@@ -178,7 +178,7 @@ def test_reconnects_after_long_refusal_and_timeouts(tmp_path, quick, monkeypatch
     assert {line["lane"] for line in recovered} == {"trials", "reviews"}
     assert max(line["wait_seconds"] for line in errors) == bridge.IDLE_RETRY_MAX  # 다시 시도 간격은 10초를 넘지 않는다
     # 오류·회복 줄에 시각이 있다(기록만 보고 언제 끊기고 붙었는지 알 수 있게)
-    assert all(bridge.datetime.fromisoformat(line["time"]) for line in errors + recovered)
+    assert all(bridge.aside_common.datetime.fromisoformat(line["time"]) for line in errors + recovered)
 
 
 @pytest.mark.parametrize("lane", ["all", "trials"])

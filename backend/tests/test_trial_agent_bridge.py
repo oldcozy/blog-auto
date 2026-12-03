@@ -396,7 +396,7 @@ def test_run_files_timeout_is_not_held_by_grandchild_pipe(tmp_path):
                       "time.sleep(12)\n", encoding="utf-8")
     started = time.monotonic()
     with pytest.raises(subprocess.TimeoutExpired):
-        bridge.run_files([sys.executable, str(script)], 1)
+        bridge.aside_common.run_files([sys.executable, str(script)], 1)
     assert time.monotonic() - started < 8
 
 
@@ -416,7 +416,7 @@ def test_run_aside_completed_does_not_touch_sessions(monkeypatch):
 def _timeout_run(monkeypatch, sessions, started=1_800_000_000.0):
     """연결기 쪽 시간 초과(세션 id 모름). sessions: session list --json의 세션들."""
     calls = fake_aside(monkeypatch, [subprocess.TimeoutExpired(["aside.exe"], 1410)])
-    monkeypatch.setattr(bridge, "_exec_runs", {})
+    monkeypatch.setattr(bridge.aside_common, "_exec_runs", {})
     monkeypatch.setattr(bridge.time, "time", lambda: started)
     calls.sessions = json.dumps({"sessions": sessions})
     return calls
@@ -451,14 +451,14 @@ def test_run_aside_process_timeout_with_other_lane_running_does_not_stop(monkeyp
     """그 시각에 다른 줄의 aside exec가 돌고 있었으면 세션 목록이 하나여도 멈추지 않는다."""
     t = 1_800_000_000.0
     calls = _timeout_run(monkeypatch, [_session("mine", t + 2)], t)
-    bridge._exec_runs[999] = [t - 300, None]  # 후기 줄이 5분 전부터 등록 중
+    bridge.aside_common._exec_runs[999] = [t - 300, None]  # 후기 줄이 5분 전부터 등록 중
     out = bridge.run_aside("aside.exe", "p", ("23m", 1380), "work")
     assert not out["stopped"] and "다른 줄의 Aside 작업도 돌고 있었어요" in out["error"]
     assert calls.control == []
     # 다른 줄이 이 실행 전에 끝났으면 겹치지 않는다
-    bridge._exec_runs[999] = [t - 900, t - 600]
+    bridge.aside_common._exec_runs[999] = [t - 900, t - 600]
     calls = _timeout_run(monkeypatch, [_session("mine", t + 2)], t)
-    bridge._exec_runs[999] = [t - 900, t - 600]
+    bridge.aside_common._exec_runs[999] = [t - 900, t - 600]
     assert bridge.run_aside("aside.exe", "p", ("23m", 1380), "work")["stopped"]
 
 
@@ -747,7 +747,7 @@ class FlakyApi(ClientApi):
         result = super().post(path, data)
         if self.lose_after.get(action):
             self.lose_after[action] -= 1
-            raise bridge.TransientApiError("API 연결 오류: 응답 유실")
+            raise bridge.aside_common.TransientApiError("API 연결 오류: 응답 유실")
         return result
 
 
@@ -813,17 +813,17 @@ def http_api():
 def test_api_classifies_transient_auth_and_other_errors(http_api):
     api, _ = http_api
     assert api.post("heartbeat") == {"ok": True}
-    for code, expected in ((503, bridge.TransientApiError), (502, bridge.TransientApiError), (504, bridge.TransientApiError),
+    for code, expected in ((503, bridge.aside_common.TransientApiError), (502, bridge.aside_common.TransientApiError), (504, bridge.aside_common.TransientApiError),
                            (401, bridge.AuthError), (403, bridge.AuthError), (409, RuntimeError), (422, RuntimeError),
                            ("redirect", RuntimeError)):
         with pytest.raises(expected) as caught:
             api.post(str(code))
         assert type(caught.value) is expected
-        assert bridge.transient(caught.value) == (expected is bridge.TransientApiError)
+        assert bridge.transient(caught.value) == (expected is bridge.aside_common.TransientApiError)
     assert not bridge.transient(FileNotFoundError("state"))  # 로컬 파일 오류는 재시도 대상이 아니다
     # 연결 거부(10061)·끊김은 일시 오류
     closed = bridge.Api("http://127.0.0.1:9", "x" * 40)
-    with pytest.raises(bridge.TransientApiError):
+    with pytest.raises(bridge.aside_common.TransientApiError):
         closed.post("heartbeat")
 
 
@@ -857,7 +857,7 @@ def test_api_retries_once_on_connection_closed_by_server(http_api, monkeypatch):
     monkeypatch.setattr(bridge.time, "monotonic", lambda: clock[0])
     api.post("heartbeat")
     count = len(httpd.connections)
-    clock[0] += bridge.KEEPALIVE_IDLE + 1
+    clock[0] += bridge.aside_common.KEEPALIVE_IDLE + 1
     api.post("heartbeat")
     assert len(httpd.connections) == count + 1  # 오래 쉰 연결은 버리고 새로
 
@@ -876,19 +876,19 @@ def test_api_stale_retry_only_for_reused_connection(monkeypatch):
 
         def close(self):
             pass
-    monkeypatch.setattr(bridge.http.client, "HTTPConnection", Conn)
+    monkeypatch.setattr(bridge.aside_common.http.client, "HTTPConnection", Conn)
     api = bridge.Api("http://127.0.0.1:8000", "x" * 40)
-    with pytest.raises(bridge.TransientApiError):
+    with pytest.raises(bridge.aside_common.TransientApiError):
         api.post("heartbeat")
     assert len(sent) == 1
     api._local.conn, api._local.used = Conn(), time.monotonic()  # 쉬는 연결이 있는 상태
-    with pytest.raises(bridge.TransientApiError):
+    with pytest.raises(bridge.aside_common.TransientApiError):
         api.post("heartbeat")
     assert len(sent) == 3
 
 
 def test_serve_survives_transient_errors_while_idle(tmp_path, monkeypatch):
-    failures = [URLError(ConnectionAbortedError(10053, "중단")), bridge.TransientApiError("API 503: restarting"),
+    failures = [URLError(ConnectionAbortedError(10053, "중단")), bridge.aside_common.TransientApiError("API 503: restarting"),
                 ConnectionResetError(10054, "reset")]
     calls = []
 
@@ -914,7 +914,7 @@ def test_idle_retry_interval_is_capped(tmp_path, monkeypatch):
             raise KeyboardInterrupt
 
     def post(path, data=None):
-        raise bridge.TransientApiError("API 연결 오류")
+        raise bridge.aside_common.TransientApiError("API 연결 오류")
     monkeypatch.setattr(bridge.time, "sleep", sleep)
     with pytest.raises(KeyboardInterrupt):
         bridge.serve(SimpleNamespace(post=post), SimpleNamespace(lane="trials", aside=aside_file(tmp_path)), tmp_path)
@@ -982,9 +982,9 @@ def test_retries_exhausted_pause_only_that_job_and_loop_continues(server, tmp_pa
     assert {i["status"] for i in job["items"]} == {"pending"}
     assert len(calls) == 1  # 로그인 확인만. 신청은 실행하지 않았다
     # next 11회 시도(기다림 합 84초) 뒤 그 작업만 멈추고, 작업을 처리한 바퀴라 곧바로 다음 바퀴 → 평소 대기
-    assert sleeps == [*bridge.WORK_RETRY_DELAYS, bridge.BUSY_POLL, bridge.IDLE_POLL, bridge.IDLE_POLL]
+    assert sleeps == [*bridge.aside_common.WORK_RETRY_DELAYS, bridge.BUSY_POLL, bridge.IDLE_POLL, bridge.IDLE_POLL]
     actions = [path.rsplit("/", 1)[-1] for path, _ in api.calls]
-    assert actions.count("next") == len(bridge.WORK_RETRY_DELAYS) + 1 and actions.count("pause") == 1
+    assert actions.count("next") == len(bridge.aside_common.WORK_RETRY_DELAYS) + 1 and actions.count("pause") == 1
     assert [path for path, _ in api.calls][-4:] == ["heartbeat", "claim", "picks/claim",
                                                     "checks/claim"]  # 연결기는 살아서 다음 작업을 받는다
     with SessionLocal() as session:
@@ -1002,7 +1002,7 @@ def test_pause_that_cannot_be_sent_is_retried_after_reconnect(server, tmp_path, 
         if seconds == bridge.IDLE_POLL and sleeps.count(bridge.IDLE_POLL) == 2:
             raise KeyboardInterrupt
     monkeypatch.setattr(bridge.time, "sleep", sleep)
-    tries = len(bridge.WORK_RETRY_DELAYS) + 1
+    tries = len(bridge.aside_common.WORK_RETRY_DELAYS) + 1
     api = FlakyApi(server, fail_before={"next": tries, "pause": tries})
     with pytest.raises(KeyboardInterrupt):
         bridge.serve(api, SimpleNamespace(lane="trials", aside=aside_file(tmp_path), pick_timeout="15m"), tmp_path)
@@ -1126,7 +1126,7 @@ def test_transient_errors_retry_per_lane(tmp_path, monkeypatch):
 
     def post(path, data=None):
         if path == "heartbeat" and threading.current_thread().name == "lane-reviews":
-            raise bridge.TransientApiError("API 503")
+            raise bridge.aside_common.TransientApiError("API 503")
         return {}
 
     def sleep(seconds):
@@ -1246,9 +1246,9 @@ def test_run_aside_account_qualified_profile(monkeypatch):
     assert "--profile" not in calls[0] and calls[0][calls[0].index("--account") + 1] == "u1:seul-prof"
     assert calls.control == [["aside.exe", "session", "list", "--json", "--account", "u1:seul-prof"],
                              ["aside.exe", "session", "stop", "mine", "--account", "u1:seul-prof"]]
-    assert bridge._account("work") == ["--account", "u0:work"]
-    assert bridge._account("u1:seul-prof") == ["--account", "u1:seul-prof"]
-    assert bridge._account("") == []
+    assert bridge.aside_common._account("work") == ["--account", "u0:work"]
+    assert bridge.aside_common._account("u1:seul-prof") == ["--account", "u1:seul-prof"]
+    assert bridge.aside_common._account("") == []
 
 
 # ------------------------------------------------------------ 명령줄 길이(2026-11-19 서버 seul full 200개: WinError 206)
@@ -1269,7 +1269,7 @@ def captured_run(monkeypatch):
     def run_files(argv, seconds):
         argvs.append(argv)
         return 0, json.dumps({"session": {"id": "s"}, "outcome": "completed", "answer": "{}"}), ""
-    monkeypatch.setattr(bridge, "run_files", run_files)
+    monkeypatch.setattr(bridge.aside_common, "run_files", run_files)
     return argvs
 
 
@@ -1282,7 +1282,7 @@ def test_big_check_prompt_fits_windows_command_line(monkeypatch, mode):
     run = bridge.run_aside(r"C:\Users\someone\AppData\Local\Aside\CLI\current\aside.exe",
                            bridge.check_prompt(check), bridge.CHECK_FULL_TIMEOUT, "u1:20cbd2ce-abcd-efgh")
     assert run["ok"] and len(argvs) == 1
-    assert bridge.command_line_length(argvs[0]) <= bridge.COMMAND_LINE_MAX < 32767
+    assert bridge.command_line_length(argvs[0]) <= bridge.aside_common.COMMAND_LINE_MAX < 32767
     prompt = argvs[0][-1]
     assert "[데이터 끝]" in prompt and "bash 도구" in prompt and "JSON 한 줄만" in prompt  # 지시문 뒷부분이 잘리지 않음
     rows = [line for line in prompt.split("[데이터 시작]")[1].split("[데이터 끝]")[0].splitlines() if line[:1].isdigit()]
@@ -1321,7 +1321,7 @@ def test_check_prompt_data_cannot_break_out_of_lines():
 def test_run_aside_refuses_too_long_command_line_without_running(monkeypatch):
     argvs = captured_run(monkeypatch)
     run = bridge.run_aside("aside.exe", "가" * 31000, bridge.CHECK_TIMEOUT, "profile-1")
-    assert not run["ok"] and argvs == [] and bridge.TOO_LONG in run["error"] and "한도 30000자" in run["error"]
+    assert not run["ok"] and argvs == [] and bridge.aside_common.TOO_LONG in run["error"] and "한도 30000자" in run["error"]
     # 따옴표는 명령줄에서 \\"로 늘어나므로 그것까지 센다
     assert bridge.command_line_length(['a "b']) == len('"a \\"b"') == 7
 
@@ -1332,7 +1332,7 @@ def test_pick_prompt_with_many_exclusions_fits(monkeypatch):
     prompt = bridge.pick_prompt({"id": 1, "prompt": "니트", "max_count": 30, "exclude_event_ids": ids})
     assert ",".join(ids[:50]) in prompt
     bridge.run_aside("aside.exe", prompt, bridge.PICK_TIMEOUT, "p")
-    assert len(argvs) == 1 and bridge.command_line_length(argvs[0]) <= bridge.COMMAND_LINE_MAX
+    assert len(argvs) == 1 and bridge.command_line_length(argvs[0]) <= bridge.aside_common.COMMAND_LINE_MAX
     small = bridge.pick_prompt({"id": 1, "prompt": "니트", "max_count": 30, "exclude_event_ids": ids}, budget=9000)
     assert bridge.command_line_length([small]) <= 9000 and ids[0] in small and ids[-1] not in small  # 뒤(오래된 것)부터 뺀다
 
@@ -1369,7 +1369,7 @@ def test_restart_recovery_waits_for_connection(tmp_path, monkeypatch):
     def post(path, data=None):
         seen.append(path)
         if path.endswith("/check") and seen.count(path) == 1:
-            raise bridge.TransientApiError("API 연결 오류")
+            raise bridge.aside_common.TransientApiError("API 연결 오류")
         if path.endswith("/check"):
             return {"status": "completed"}
         return {}
@@ -1377,4 +1377,4 @@ def test_restart_recovery_waits_for_connection(tmp_path, monkeypatch):
     with pytest.raises(KeyboardInterrupt):
         bridge.serve(SimpleNamespace(post=post), SimpleNamespace(lane="trials", aside=aside_file(tmp_path)), tmp_path)
     assert seen.count(f"{job_id}/check") == 2 and not any(p.endswith("/pause") for p in seen)
-    assert sleeps == [bridge.WORK_RETRY_DELAYS[0], bridge.IDLE_POLL] and not (tmp_path / f"{job_id}.json").exists()
+    assert sleeps == [bridge.aside_common.WORK_RETRY_DELAYS[0], bridge.IDLE_POLL] and not (tmp_path / f"{job_id}.json").exists()

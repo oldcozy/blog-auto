@@ -81,7 +81,7 @@ CASES = {
     "coupang_sync": lambda: R.sync_prompt({"known_keys": ["111", 222, None, {"x": 1}]}),
     "coupang_sync_empty": lambda: R.sync_prompt({}),
     "coupang_peers": lambda: R.peers_prompt(TARGETS),
-    "coupang_login_check": lambda: R.login_check_prompt(),
+    "coupang_login_check": lambda: R.coupang_login_check_prompt(),
 }
 
 
