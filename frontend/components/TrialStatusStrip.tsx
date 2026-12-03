@@ -1,56 +1,27 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 
-import {
-  isCheckActive,
-  isPickActive,
-  loginsApi,
-  RESUMABLE_STATUSES,
-  trialApi,
-  type ServiceLoginView,
-  type TrialAgentStatus,
-  type TrialCheckState,
-  type TrialExecution,
-  type TrialLoginCheckState,
-  type TrialPickState,
-  type TrialSettings,
-} from "@/lib/api";
+import { isCheckActive, isPickActive, RESUMABLE_STATUSES, trialApi, type TrialExecution, type TrialSettings } from "@/lib/api";
 
-import { LABELS, ResumeBox } from "./TrialAgentPanel";
+import { applyLabel, LABELS, ResumeBox } from "./TrialAgentPanel";
+import { EXEC_ACTIVE_STATUSES as EXEC_ACTIVE, type TrialJobs } from "./TrialJobs";
 import styles from "./Trials.module.css";
-
-const EXEC_ACTIVE = ["queued", "starting", "running"];
-const EXEC_LABEL: Record<string, string> = {
-  queued: "신청: PC 전달 대기",
-  starting: "신청: 시작 전 점검 중(Aside 로그인 확인)",
-  running: "신청 진행 중",
-};
 
 /** 신청이 진행 중일 때 화면 곳곳(상태 줄·고르기 카드)에 보이는 안내. */
 export const APPLY_BUSY_NOTE = "신청이 진행 중이에요 · 끝나면 다시 신청하거나 새로 고를 수 있어요";
-/** 연결기에 넘어갔거나 기다리는 신청 작업 상태(이때는 새로 고르기도 막는다). */
-export const EXEC_ACTIVE_STATUSES = EXEC_ACTIVE;
 
 export type StripTarget = "pick" | "apply" | "check";
 
 type Props = {
+  /** 작업 상태(페이지의 useTrialJobs가 한 번 읽어 나눠 준다. 목록 다시 읽기도 그쪽이 작업이 바뀔 때 한 번 한다). */
+  jobs: TrialJobs;
   /** 진행 중 작업이나 안내의 [보기]/[이어서]: 그 기능이 있는 탭으로 옮기고 그 카드로 스크롤한다. */
   onGo: (target: StripTarget) => void;
-  /** 작업이 바뀌었을 때(목록을 다시 읽게). */
-  onChanged?: () => void;
   /** 이어서 신청에 보여 줄 지금 설정. */
   settings?: TrialSettings | null;
   /** 내 계정에 Aside 프로필이 없어 신청할 수 없음. */
   blocked?: boolean;
-  /** PC 실행기 연결 상태를 페이지 머리로 올린다. */
-  onRunner?: (runner: { enabled: boolean; connected: boolean }) => void;
-  /** 내 신청 작업이 바뀔 때(진행 중이면 화면이 신청·고르기 버튼과 체크 칸을 끈다). 새 폴링 없이 이 줄의 폴링을 같이 쓴다. */
-  onExecution?: (job: TrialExecution | null) => void;
-  /** 웹 실제 신청이 켜져 있는지(서버 TRIAL_WEB_APPLY). 꺼져 있으면 화면이 체크 칸·신청 막대를 숨긴다. */
-  onWebApply?: (on: boolean) => void;
-  /** 바뀌면 곧바로 한 번 다시 읽는다(신청 작업을 막 만들었을 때). */
-  refreshKey?: number;
 };
 
 /**
@@ -58,75 +29,10 @@ type Props = {
  * 로그인 풀림은 서버의 service_logins만 본다(docs/tasks/login-state.md, 예전의 메시지 짐작은 없앰). 홈 빨간 줄과 같은 문구.
  * 어느 탭을 보고 있어도 보인다. 각 카드의 자세한 상태·버튼은 그 탭의 카드에 있다.
  */
-export function TrialStatusStrip({ onGo, onChanged, settings, blocked = false, onRunner, onExecution, onWebApply, refreshKey = 0 }: Props) {
-  const [agent, setAgent] = useState<TrialAgentStatus | null>(null);
-  const [pick, setPick] = useState<TrialPickState | null>(null);
-  const [check, setCheck] = useState<TrialCheckState | null>(null);
-  const [login, setLogin] = useState<TrialLoginCheckState | null>(null);
-  const [musinsa, setMusinsa] = useState<ServiceLoginView | null>(null);
+export function TrialStatusStrip({ jobs, onGo, settings, blocked = false }: Props) {
+  const { agent, pick, check, login, musinsa } = jobs;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const refreshRef = useRef<() => void>(() => {});
-  const changedRef = useRef(onChanged);
-  changedRef.current = onChanged;
-  const runnerRef = useRef(onRunner);
-  runnerRef.current = onRunner;
-  const executionRef = useRef(onExecution);
-  executionRef.current = onExecution;
-  const webApplyRef = useRef(onWebApply);
-  webApplyRef.current = onWebApply;
-  const lastSig = useRef("");
-
-  useEffect(() => {
-    let stopped = false;
-    let timer: ReturnType<typeof setTimeout>;
-    async function refresh() {
-      clearTimeout(timer);
-      const [a, p, c, l, s] = await Promise.allSettled([
-        trialApi.agentStatus(), trialApi.pickState(), trialApi.checkState(), trialApi.loginCheckState(), loginsApi.list(),
-      ]);
-      if (stopped) return;
-      if (l.status === "fulfilled") setLogin(l.value);
-      if (s.status === "fulfilled") setMusinsa(s.value.items.find((i) => i.service === "musinsa") ?? null);
-      if (a.status === "fulfilled") {
-        setAgent(a.value);
-        executionRef.current?.(a.value.execution ?? null);
-        // 예전 서버(칸 없음)는 웹 신청이 있던 때라 켜짐으로 본다
-        webApplyRef.current?.(a.value.web_apply ?? true);
-        runnerRef.current?.({ enabled: a.value.enabled, connected: a.value.connected });
-      } else {
-        runnerRef.current?.({ enabled: true, connected: false });
-      }
-      if (p.status === "fulfilled") setPick(p.value);
-      if (c.status === "fulfilled") setCheck(c.value);
-      // 작업이 바뀌면(끝남 등) 목록을 다시 읽는다. 그 작업 카드가 다른 탭이라 안 보일 때를 위해
-      const sig = [
-        a.status === "fulfilled" ? `${a.value.execution?.id}:${a.value.execution?.status}` : "",
-        p.status === "fulfilled" ? `${p.value.pick?.id}:${p.value.pick?.status}` : "",
-        c.status === "fulfilled" ? `${c.value.check?.id}:${c.value.check?.status}` : "",
-        l.status === "fulfilled" ? `${l.value.state}:${l.value.check?.id}:${l.value.check?.status}` : "",
-      ].join("|");
-      if (lastSig.current && lastSig.current !== sig) changedRef.current?.();
-      lastSig.current = sig;
-      const busyNow =
-        (a.status === "fulfilled" && EXEC_ACTIVE.includes(a.value.execution?.status ?? "")) ||
-        (p.status === "fulfilled" && isPickActive(p.value.pick)) ||
-        (c.status === "fulfilled" && isCheckActive(c.value.check)) ||
-        (l.status === "fulfilled" && isCheckActive(l.value.check));
-      timer = setTimeout(refresh, busyNow ? 5000 : 20000);
-    }
-    refreshRef.current = () => void refresh();
-    void refresh();
-    return () => {
-      stopped = true;
-      clearTimeout(timer);
-    };
-  }, []);
-
-  // 신청 작업을 막 만들었으면 다음 폴링(최대 20초)을 기다리지 않고 바로 다시 읽는다
-  useEffect(() => {
-    if (refreshKey) refreshRef.current();
-  }, [refreshKey]);
 
   const job = agent?.execution ?? null;
   const pickJob = pick?.pick ?? null;
@@ -135,7 +41,7 @@ export function TrialStatusStrip({ onGo, onChanged, settings, blocked = false, o
   const running: { kind: StripTarget; text: string }[] = [];
   const doneCount = job ? job.items.filter((i) => !["pending", "running"].includes(i.status)).length : 0;
   if (job && EXEC_ACTIVE.includes(job.status)) {
-    running.push({ kind: "apply", text: `${EXEC_LABEL[job.status] ?? "신청 진행 중"} · ${doneCount}/${job.items.length}개` });
+    running.push({ kind: "apply", text: `${applyLabel(job.status)} · ${doneCount}/${job.items.length}개` });
   }
   // 멈춘 신청(확인 필요·중단·완료·점검 실패)에 남은 상품이 있으면 여기서 이어서 신청한다(예전 '에이전트가 신청' 카드)
   // 웹 신청이 꺼져 있으면(무신사 앱 전용) 이어서 신청은 보이지 않는다. 확인 필요 작업의 [작업 종료]·[중단]은 그대로
@@ -172,7 +78,7 @@ export function TrialStatusStrip({ onGo, onChanged, settings, blocked = false, o
     setError("");
     try {
       await trialApi.requestLoginCheck();
-      refreshRef.current();
+      jobs.refresh();
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -185,10 +91,7 @@ export function TrialStatusStrip({ onGo, onChanged, settings, blocked = false, o
     setBusy(true);
     setError("");
     try {
-      const execution = await trialApi.cancelAgent(job.id);
-      setAgent((current) => (current ? { ...current, execution } : current));
-      onExecution?.(execution);
-      onChanged?.();
+      jobs.setExecution(await trialApi.cancelAgent(job.id));
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -197,10 +100,7 @@ export function TrialStatusStrip({ onGo, onChanged, settings, blocked = false, o
   }
 
   function resumed(execution: TrialExecution) {
-    setAgent((current) => (current ? { ...current, execution } : current));
-    onExecution?.(execution);
-    refreshRef.current();
-    onChanged?.();
+    jobs.setExecution(execution);
   }
 
   const needsReview = job?.status === "needs_review";

@@ -1,8 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-
-import { isNotFound, trialApi, type TrialDaily, type TrialDailyDay } from "@/lib/api";
+import type { TrialDaily, TrialDailyDay } from "@/lib/api";
 
 import styles from "./Trials.module.css";
 
@@ -32,50 +30,19 @@ function newText(day: TrialDailyDay) {
 }
 
 type Props = {
+  /** 매일 소식(페이지의 useTrialJobs가 읽는다). 아직 못 읽었으면 null. */
+  data: TrialDaily | null;
+  /** 예전 서버(소식 API 없음). */
+  missing: boolean;
   /** [AI Pick 보기]: AI Pick 탭으로 옮긴다. */
   onShowCandidates: () => void;
-  /** 바뀌면 다시 읽는다(설정 저장, 고르기 끝남 등). */
-  refreshKey?: unknown;
 };
 
 /**
  * 매일 체험단 소식(docs/tasks/trials-daily.md): 오늘 새로 올라온 체험단 수와 AI가 고른 수, 최근 7일 표.
  * 하루 한 번 자동 고르기(신청 없음)가 만든다. 예전 서버(소식 API 없음)면 아무것도 보이지 않는다.
  */
-export function TrialDailyPanel({ onShowCandidates, refreshKey }: Props) {
-  const [data, setData] = useState<TrialDaily | null>(null);
-  const [missing, setMissing] = useState(false);
-  const refreshRef = useRef<() => void>(() => {});
-
-  useEffect(() => {
-    let stopped = false;
-    let timer: ReturnType<typeof setTimeout>;
-    async function refresh() {
-      clearTimeout(timer);
-      let active = false;
-      try {
-        const next = await trialApi.daily(7);
-        if (stopped) return;
-        setData(next);
-        active = isActive(next.today);
-      } catch (e) {
-        if (!stopped && isNotFound(e)) setMissing(true);
-      } finally {
-        if (!stopped) timer = setTimeout(refresh, active ? 10000 : 60000);
-      }
-    }
-    refreshRef.current = () => void refresh();
-    void refresh();
-    return () => {
-      stopped = true;
-      clearTimeout(timer);
-    };
-  }, []);
-
-  useEffect(() => {
-    refreshRef.current();
-  }, [refreshKey]);
-
+export function TrialDailyPanel({ data, missing, onShowCandidates }: Props) {
   if (missing || !data) return null;
   const today = data.today;
   const active = isActive(today);

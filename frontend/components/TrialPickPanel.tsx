@@ -6,7 +6,6 @@ import { isConflict, isPickActive, pickSummaryLine, trialApi, type TrialPickStat
 import { readJson, writeJson } from "@/lib/storage";
 
 import { APPLY_BUSY_NOTE } from "./TrialStatusStrip";
-import type { TrialRunner } from "./TrialTools";
 import styles from "./Trials.module.css";
 
 /** v2: 기본값을 150으로 바꾸면서(2026-11-17) 예전 저장값(대부분 30)은 무시한다. */
@@ -29,10 +28,10 @@ const shorten = (text: string, limit = 28) => {
 };
 
 type Props = {
-  /** 고르기가 끝나 후보가 바뀌었을 때 목록을 다시 읽는다. */
-  onPicked: () => void;
-  /** PC 실행기 연결 상태를 페이지 위 상태 줄로 올린다. */
-  onRunner?: (runner: TrialRunner) => void;
+  /** 고르기 상태(페이지의 useTrialJobs가 읽는다). 아직 못 읽었으면 null. */
+  state: TrialPickState | null;
+  /** 내가 시작·중단한 고르기, 지운 최근 문구를 바로 반영한다(목록 다시 읽기는 useTrialJobs가 작업이 바뀔 때 한 번 한다). */
+  onState: (update: (current: TrialPickState) => TrialPickState) => void;
   /** 내 계정에 Aside 프로필이 연결되지 않음: 고르기 버튼 대신 안내를 보인다. */
   noProfile?: ReactNode;
   /** 내 신청 작업이 진행 중: 끝날 때까지 새로 고르기를 막는다(서버도 409로 막는다). */
@@ -43,8 +42,7 @@ type Props = {
  * AI가 고르기(1단계): 취향 문구를 Aside에게 넘겨 무신사 체험단 목록에서 후보만 골라 오게 한다. 신청은 하지 않는다.
  * 고른 후보를 확인·제외한 뒤 무신사 앱에서 신청하고 카드의 [앱에서 신청함]을 누른다(웹 신청이 켜져 있으면 체크 → 하단 막대 [신청하기]).
  */
-export function TrialPickPanel({ onPicked, onRunner, noProfile, applyBusy = false }: Props) {
-  const [state, setState] = useState<TrialPickState | null>(null);
+export function TrialPickPanel({ state, onState, noProfile, applyBusy = false }: Props) {
   const [prompt, setPrompt] = useState("");
   const [maxCount, setMaxCount] = useState(DEFAULT_MAX);
   const [busy, setBusy] = useState(false);
@@ -53,11 +51,6 @@ export function TrialPickPanel({ onPicked, onRunner, noProfile, applyBusy = fals
   const [removing, setRemoving] = useState<string[]>([]);
   const [openPref, setOpenPref] = useState<boolean | null>(null);
   const filled = useRef(false);
-  const lastSeen = useRef("");
-  const pickedRef = useRef(onPicked);
-  pickedRef.current = onPicked;
-  const runnerRef = useRef(onRunner);
-  runnerRef.current = onRunner;
 
   useEffect(() => {
     const open = readJson<boolean>(OPEN_KEY);
@@ -66,38 +59,13 @@ export function TrialPickPanel({ onPicked, onRunner, noProfile, applyBusy = fals
     if (typeof saved === "number" && saved >= 1 && saved <= DEFAULT_MAX) setMaxCount(saved);
   }, []);
 
+  // 처음 상태를 받으면 직전 문구를 미리 채운다
+  const firstPrompt = state ? (state.recent_prompts[0] ?? "") : null;
   useEffect(() => {
-    let stopped = false;
-    let timer: ReturnType<typeof setTimeout>;
-    async function refresh() {
-      let active = false;
-      try {
-        const next = await trialApi.pickState();
-        if (stopped) return;
-        setState(next);
-        runnerRef.current?.({ enabled: next.enabled, connected: next.connected });
-        active = isPickActive(next.pick);
-        // 처음 열 때 직전 문구를 미리 채운다
-        if (!filled.current) {
-          filled.current = true;
-          setPrompt((current) => current || next.recent_prompts[0] || "");
-        }
-        // 진행 중이던 작업이 끝나면 목록을 다시 읽는다
-        const key = next.pick ? `${next.pick.id}:${next.pick.status}` : "";
-        if (lastSeen.current && lastSeen.current !== key && next.pick && !isPickActive(next.pick)) pickedRef.current();
-        lastSeen.current = key;
-      } catch {
-        if (!stopped) setState((current) => (current ? { ...current, connected: false } : null));
-      } finally {
-        if (!stopped) timer = setTimeout(refresh, active ? 3000 : 10000);
-      }
-    }
-    void refresh();
-    return () => {
-      stopped = true;
-      clearTimeout(timer);
-    };
-  }, []);
+    if (filled.current || firstPrompt === null) return;
+    filled.current = true;
+    setPrompt((current) => current || firstPrompt);
+  }, [firstPrompt]);
 
   const pick = state?.pick ?? null;
   const active = isPickActive(pick);
@@ -114,12 +82,11 @@ export function TrialPickPanel({ onPicked, onRunner, noProfile, applyBusy = fals
     writeJson(MAX_COUNT_KEY, maxCount);
     try {
       const created = await trialApi.startPick({ prompt: text, max_count: maxCount });
-      lastSeen.current = `${created.id}:${created.status}`;
-      setState((current) =>
-        current
-          ? { ...current, pick: created, recent_prompts: [text, ...current.recent_prompts.filter((p) => p !== text)].slice(0, 8) }
-          : current,
-      );
+      onState((current) => ({
+        ...current,
+        pick: created,
+        recent_prompts: [text, ...current.recent_prompts.filter((p) => p !== text)].slice(0, 8),
+      }));
     } catch (e) {
       setError(isConflict(e) ? "이미 고르는 중이에요. 끝나거나 중단한 뒤 다시 눌러 주세요." : (e as Error).message);
     } finally {
@@ -133,7 +100,7 @@ export function TrialPickPanel({ onPicked, onRunner, noProfile, applyBusy = fals
     setError("");
     try {
       const { recent_prompts } = await trialApi.deleteRecentPrompt(item);
-      setState((current) => (current ? { ...current, recent_prompts } : current));
+      onState((current) => ({ ...current, recent_prompts }));
     } catch (e) {
       setError(`기록을 지우지 못했어요: ${(e as Error).message}`);
     } finally {
@@ -147,8 +114,7 @@ export function TrialPickPanel({ onPicked, onRunner, noProfile, applyBusy = fals
     setError("");
     try {
       const updated = await trialApi.cancelPick(pick.id);
-      lastSeen.current = `${updated.id}:${updated.status}`;
-      setState((current) => (current ? { ...current, pick: updated } : current));
+      onState((current) => ({ ...current, pick: updated }));
     } catch (e) {
       setError((e as Error).message);
     } finally {
