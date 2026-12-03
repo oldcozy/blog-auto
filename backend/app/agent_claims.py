@@ -1,5 +1,8 @@
 """연결기 claim의 요청 번호(request_id) → 맡김 표시(claim_token). docs/tasks/trials-agent.md '주소 여러 개'.
 
+연결기 공용(2026-12-03 `app/trials/claim_keys.py`에서 옮김): 체험단 claim(신청·고르기·결과 확인)이 쓰고, 후기 claim도 같은 방법을 쓴다.
+HMAC 문자열의 'trials-claim:' 머리는 옮기기 전과 같은 표시가 나오게 그대로 둔다(종류 kind로 기능을 나눈다).
+
 연결기는 주소가 여러 개면 연결 오류·시간 초과 때 같은 요청을 다음 주소로 다시 보낸다(scripts/aside_common.py Api).
 claim이 서버에 닿아 작업을 '진행 중'으로 바꿨는데 대답을 잃으면, 다시 보낸 claim이 다른 작업을 받거나 빈손이 되고
 처음 작업은 시간 초과까지 줄을 막는다. 그래서 연결기는 논리 claim마다 번호를 만들어 재전송 때 같은 번호를 보내고,

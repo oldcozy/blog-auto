@@ -24,7 +24,7 @@ from app.agent_common import NO_PROFILE, ONLINE_SECONDS, authenticate_agent, ena
 from app.auth import current_user
 from app.config import get_settings
 from app.db import get_session
-from app.trials import claim_keys
+from app import agent_claims as claim_keys
 from app.trials import pause as trial_pause  # 아래 연결기 경로 함수 pause와 이름이 겹친다
 from app.trials import settings as trial_settings
 from app.trials.schemas import _utc, parse_announce

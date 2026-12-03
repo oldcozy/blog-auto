@@ -48,7 +48,8 @@ from sqlalchemy.orm import Session
 from app import logins, models
 from app.auth import current_user
 from app.db import get_session
-from app.trials import blocked, check_common, claim_keys, pause
+from app import agent_claims as claim_keys
+from app.trials import blocked, check_common, pause
 from app.agent_common import NO_PROFILE, authenticate_agent, enabled, online, owner_profile
 from app.timeutil import kst_date as _kst_day
 from app.trials.executions import IN_AGENT

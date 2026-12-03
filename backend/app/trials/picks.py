@@ -30,7 +30,8 @@ from sqlalchemy.orm import Session, aliased
 from app import logins, models
 from app.auth import current_user
 from app.db import get_session
-from app.trials import blocked, claim_keys, daily, pause
+from app import agent_claims as claim_keys
+from app.trials import blocked, daily, pause
 from app.trials import settings as trial_settings
 from app.agent_common import NO_PROFILE, authenticate_agent, enabled, now, online, owner_profile
 from app.trials.executions import web_apply
