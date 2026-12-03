@@ -16,6 +16,7 @@ from sqlalchemy import true
 from sqlalchemy.orm import Session
 from pydantic import BaseModel
 
+from app.timeutil import as_utc
 from app import models, worker_state
 from app.ai import codex_login
 from app.auth import admin_user, current_user
@@ -64,9 +65,9 @@ STALE_MESSAGE = "다른 곳에서 먼저 고쳤어요. 새로 불러온 뒤 다�
 _STALE_TOLERANCE = timedelta(milliseconds=1)
 
 
-def _as_utc(value: datetime) -> datetime:
-    # SQLite는 시간대 정보를 버리므로 시간대 없는 값은 UTC로 간주한다(schemas._as_utc_iso와 같은 규칙)
-    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+# SQLite는 시간대 정보를 버리므로 시간대 없는 값은 UTC로 본다(공통 timeutil.as_utc. 덮어쓰기 방지 비교는 빼기만 하므로
+# 시간대가 붙은 값을 UTC로 바꾸지 않아도 결과가 같다)
+_as_utc = as_utc
 
 
 def _check_not_stale(post: models.Post, base_updated_at: str | None) -> None:
