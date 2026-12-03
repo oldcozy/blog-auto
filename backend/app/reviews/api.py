@@ -54,6 +54,8 @@ APPROVABLE = (DRAFT, POLISHED, FAILED)
 MAX_PHOTO_BYTES = 25 * 1024 * 1024
 DRAFT_MAX = 5000
 ANSWERS_MAX_BYTES = 4000
+# answers 안에서 서버만 채우는 칸(가져오기가 넣는 작성 기한). 사용자 저장(만들기·PATCH)이 덮어쓰지 못한다
+SERVER_ANSWER_KEYS = ("deadline",)
 # 쇼핑몰별 상품 링크 주소(서버는 이 페이지를 읽지 않는다. 다른 사이트 링크를 잘못 붙여 넣는 것만 막는다)
 PLATFORM_HOSTS = {"coupang": "coupang.com", "musinsa": "musinsa.com"}
 
@@ -266,11 +268,25 @@ def _check_survey(value) -> list[dict]:
     return out
 
 
+def _user_answers(answers):
+    """사용자가 보낸 answers에서 서버만 채우는 칸을 뺀다(오래 열어 둔 화면이 옛 기한으로 되돌리지 않게)."""
+    if not isinstance(answers, dict):
+        return answers
+    return {key: value for key, value in answers.items() if key not in SERVER_ANSWER_KEYS}
+
+
+def _with_server_answers(clean: dict, current) -> dict:
+    """사용자 답(clean)에 지금 저장된 서버 칸을 그대로 붙인다."""
+    current = current if isinstance(current, dict) else {}
+    kept = {key: current[key] for key in SERVER_ANSWER_KEYS if current.get(key)}
+    return {**clean, **kept}
+
+
 def _parse_answers(text: str) -> dict:
     if not text.strip():
         return {}
     try:
-        return _check_answers(json.loads(text))
+        return _check_answers(_user_answers(json.loads(text)))
     except ValueError:
         raise HTTPException(422, "문항 답 형식이 올바르지 않아요.")
 
@@ -644,7 +660,7 @@ def update_review(review_id: int, changes: ReviewUpdate, session: Session = Depe
     elif changes.rating is not None:
         review.rating = _check_rating(changes.rating)
     if changes.answers is not None:
-        review.answers = _check_answers(changes.answers)
+        review.answers = _with_server_answers(_check_answers(_user_answers(changes.answers)), review.answers)
     if changes.draft is not None:
         review.draft = changes.draft.strip()
         if review.status == TODO and review.draft:
