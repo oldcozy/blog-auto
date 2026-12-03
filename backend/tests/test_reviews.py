@@ -452,6 +452,42 @@ def test_photo_add_remove_reorder_blur(client):
     assert client.post(f"/api/reviews/{rid}/photos", files=many).status_code == 422
 
 
+def test_failed_photo_add_leaves_no_files(client, monkeypatch):
+    """사진 추가가 중간에 실패하면(둘째 사진이 깨짐, 저장 직전 오류) 먼저 써 둔 파일을 지운다. 있던 사진은 그대로."""
+    from app.reviews import api as review_api
+
+    review = _create(client, photos=1)
+    rid = review["id"]
+    folder = Path(get_settings().upload_dir) / "reviews" / str(rid)
+
+    def files():
+        return sorted(path.name for path in folder.iterdir())
+
+    before = files()
+    assert len(before) == 1
+    bad = [("photos", ("ok.jpg", _jpeg("teal"), "image/jpeg")), ("photos", ("bad.jpg", b"not an image", "image/jpeg"))]
+    refused = client.post(f"/api/reviews/{rid}/photos", files=bad, data={"photo_blur": ["1", "0"]})
+    assert refused.status_code == 400 and "bad.jpg" in refused.json()["detail"]
+    assert files() == before  # 첫째 사진 파일(가린 파일 포함)이 남지 않는다
+    assert len(client.get(f"/api/reviews/{rid}").json()["photos"]) == 1
+
+    real_commit = review_api.Session.commit
+
+    def broken_commit(self):  # 새 사진 행을 저장하려는 커밋만 실패시킨다(로그인 확인 같은 다른 커밋은 그대로)
+        if any(isinstance(row, models.ProductReviewPhoto) for row in self.new):
+            raise RuntimeError("db down")
+        return real_commit(self)
+
+    with monkeypatch.context() as patch, pytest.raises(RuntimeError):  # 파일은 다 썼는데 저장이 실패
+        patch.setattr(review_api.Session, "commit", broken_commit)
+        client.post(f"/api/reviews/{rid}/photos", files=bad[:1])
+    assert files() == before
+    # 그 뒤 추가는 평소처럼 된다
+    added = client.post(f"/api/reviews/{rid}/photos", files=bad[:1]).json()
+    assert len(added["photos"]) == 2 and len(files()) == 2
+    assert all(client.get(photo["url"]).status_code == 200 for photo in added["photos"])
+
+
 def test_delete_removes_photo_folder(client):
     review = _create(client, photos=1)
     folder = Path(get_settings().upload_dir) / "reviews" / str(review["id"])

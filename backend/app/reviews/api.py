@@ -313,8 +313,10 @@ def _editable(review: models.ProductReview) -> None:
         raise HTTPException(409, STATUS_LOCKED.get(review.status, "지금은 고칠 수 없어요."))
 
 
-def _save_photos(review: models.ProductReview, uploads: list[UploadFile], blur: list[bool]) -> None:
-    """사진을 전처리해 reviews/<후기 id>/<번호>.jpg로 저장하고 행을 더한다."""
+def _save_photos(review: models.ProductReview, uploads: list[UploadFile], blur: list[bool],
+                 written: list[str] | None = None) -> None:
+    """사진을 전처리해 reviews/<후기 id>/<번호>.jpg로 저장하고 행을 더한다.
+    written을 주면 파일을 쓰기 직전에 그 상대 경로를 넣는다(중간에 실패하면 부르는 쪽이 _discard_files로 지운다)."""
     if len(review.photos) + len(uploads) > MAX_PHOTOS:
         raise HTTPException(422, f"사진은 {MAX_PHOTOS}장까지 넣을 수 있어요.")
     root = _upload_root()
@@ -329,6 +331,8 @@ def _save_photos(review: models.ProductReview, uploads: list[UploadFile], blur: 
             number += 1
         relative = f"reviews/{review.id}/{number}.jpg"
         used.add(relative)
+        if written is not None:
+            written.append(relative)
         try:
             width, height = process_image(data, root / relative, get_settings().max_image_px)
         except InvalidImage:
@@ -343,6 +347,17 @@ def _save_photos(review: models.ProductReview, uploads: list[UploadFile], blur: 
                 photo_path(photo, root)
             except FaceBlurError:
                 logger.exception("face blur failed", extra={"job_id": f"review-{review.id}", "stage": "upload"})
+
+
+def _discard_files(names: list[str]) -> None:
+    """저장하지 못한 사진 파일(가린 파일 포함)을 지운다. DB는 되돌려졌는데 파일만 남지 않게."""
+    root = _upload_root()
+    for name in names:
+        for path in (root / name, root / blur_relative(name)):
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                logger.exception("review photo cleanup failed", extra={"job_id": name, "stage": "upload"})
 
 
 def _renumber(review: models.ProductReview) -> None:
@@ -808,8 +823,14 @@ def add_photos(review_id: int, photos: list[UploadFile] = File(...), photo_blur:
                session: Session = Depends(get_session), user: models.User = Depends(current_user)):
     review = _get(review_id, session, user, lock=True)
     _editable(review)
-    _save_photos(review, photos, _blur_flags(photo_blur, len(photos)))
-    session.commit()
+    written: list[str] = []
+    try:
+        _save_photos(review, photos, _blur_flags(photo_blur, len(photos)), written)
+        session.commit()
+    except BaseException:  # 둘째 사진이 깨졌거나 저장이 실패: 먼저 써 둔 파일을 지운다(있던 사진은 그대로)
+        session.rollback()
+        _discard_files(written)
+        raise
     session.refresh(review)
     return _with_style_ref(session, review)
 
