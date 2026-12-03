@@ -1,0 +1,150 @@
+import { CLIP_LIMITS, type ClipPhoto, type ClipScene } from "@/lib/api";
+
+import css from "../clips.module.css";
+
+function sceneTag(index: number, count: number): string {
+  if (index === 0) return "첫 장면 · 크게";
+  if (index === count - 1 && count > 1) return `마지막 장면 · '${CLIP_LIMITS.tagline}'가 붙어요`;
+  return `${index + 1}번째 장면`;
+}
+
+/** 장면 표 고치기: 사진, 자막, 길이, 순서, 빼기·더하기. readOnly면 보기만. */
+export function SceneEditor({
+  scenes,
+  photos,
+  readOnly,
+  locked,
+  onChange,
+}: {
+  scenes: ClipScene[];
+  photos: ClipPhoto[];
+  readOnly: boolean;
+  locked: boolean;
+  onChange: (scenes: ClipScene[]) => void;
+}) {
+  const photoOf = (position: number) => photos.find((p) => p.position === position);
+  const total = scenes.reduce((sum, scene) => sum + (Number(scene.seconds) || 0), 0);
+  const over = total > CLIP_LIMITS.totalMax;
+
+  function patch(index: number, change: Partial<ClipScene>) {
+    onChange(scenes.map((scene, i) => (i === index ? { ...scene, ...change } : scene)));
+  }
+
+  function move(index: number, by: number) {
+    const next = [...scenes];
+    const [item] = next.splice(index, 1);
+    next.splice(index + by, 0, item);
+    onChange(next);
+  }
+
+  function add() {
+    const used = new Set(scenes.map((s) => s.photo));
+    const photo = photos.find((p) => !used.has(p.position))?.position ?? photos[0]?.position ?? 1;
+    const next = [...scenes];
+    next.splice(Math.max(scenes.length - 1, 0), 0, { photo, text: "", seconds: 4 });
+    onChange(next);
+  }
+
+  return (
+    <>
+      <p className="muted small" style={{ margin: "0 0 8px" }} aria-live="polite">
+        장면 {scenes.length}개 · 모두 {total.toFixed(1)}초
+        {over ? ` · ${CLIP_LIMITS.totalMax}초를 넘어요` : total < 20 && scenes.length ? " · 20~40초가 알맞아요" : ""}
+      </p>
+      <ol className={css.scenes}>
+        {scenes.map((scene, index) => {
+          const photo = photoOf(scene.photo);
+          return (
+            <li key={index} className={css.scene}>
+              {photo ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img className={css.scenePhoto} src={photo.url} alt={`사진 ${scene.photo}`} loading="lazy" />
+              ) : (
+                <span className={css.scenePhoto} aria-hidden="true" />
+              )}
+              <div className={css.sceneFields}>
+                <span className={css.sceneTag}>{sceneTag(index, scenes.length)}</span>
+                {readOnly ? (
+                  <p style={{ margin: 0, whiteSpace: "pre-line" }}>{scene.text || "(자막 없음)"}</p>
+                ) : (
+                  <textarea
+                    rows={2}
+                    maxLength={CLIP_LIMITS.textMax}
+                    value={scene.text}
+                    disabled={locked}
+                    aria-label={`${index + 1}번째 장면 자막`}
+                    placeholder="자막(한 줄 16자 안팎, 최대 2줄)"
+                    onChange={(e) => patch(index, { text: e.target.value })}
+                  />
+                )}
+                <div className={css.sceneRow}>
+                  {readOnly ? (
+                    <span className="muted small">
+                      사진 {scene.photo} · {scene.seconds}초
+                    </span>
+                  ) : (
+                    <>
+                      <select
+                        value={scene.photo}
+                        disabled={locked}
+                        aria-label={`${index + 1}번째 장면 사진`}
+                        onChange={(e) => patch(index, { photo: Number(e.target.value) })}
+                      >
+                        {photos.map((p) => (
+                          <option key={p.position} value={p.position}>
+                            사진 {p.position}
+                            {p.note ? ` · ${p.note.slice(0, 12)}` : ""}
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        className={css.seconds}
+                        type="number"
+                        inputMode="decimal"
+                        min={CLIP_LIMITS.secondsMin}
+                        max={CLIP_LIMITS.secondsMax}
+                        step={0.5}
+                        value={scene.seconds}
+                        disabled={locked}
+                        aria-label={`${index + 1}번째 장면 길이(초)`}
+                        onChange={(e) => patch(index, { seconds: Number(e.target.value) })}
+                      />
+                      <span className="muted small">초</span>
+                      <button type="button" className="btn small" disabled={locked || index === 0} onClick={() => move(index, -1)} aria-label="위로">
+                        ↑
+                      </button>
+                      <button
+                        type="button"
+                        className="btn small"
+                        disabled={locked || index === scenes.length - 1}
+                        onClick={() => move(index, 1)}
+                        aria-label="아래로"
+                      >
+                        ↓
+                      </button>
+                      <button
+                        type="button"
+                        className="btn small danger"
+                        disabled={locked || scenes.length <= 1}
+                        onClick={() => onChange(scenes.filter((_, i) => i !== index))}
+                      >
+                        빼기
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            </li>
+          );
+        })}
+      </ol>
+      {!readOnly && (
+        <div className="actions">
+          <button type="button" className="btn soft grow" disabled={locked || scenes.length >= CLIP_LIMITS.scenesMax} onClick={add}>
+            장면 더하기
+          </button>
+        </div>
+      )}
+    </>
+  );
+}

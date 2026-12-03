@@ -1,0 +1,139 @@
+// 클립(세로 짧은 영상, 클립 담당). 계약은 docs/tasks/clips.md.
+import { LONG_REQUEST_MS, json, request, scopeQuery, upload } from "./core";
+import type { Scope } from "./core";
+import type { Owner, PostStatus } from "./posts";
+
+export type ClipStatus =
+  | "new"
+  | "script_queued"
+  | "scripting"
+  | "ready"
+  | "render_queued"
+  | "rendering"
+  | "done"
+  | "failed";
+
+export const CLIP_STATUS_LABEL: Record<ClipStatus, string> = {
+  new: "대본 전",
+  script_queued: "대본 대기",
+  scripting: "대본 쓰는 중",
+  ready: "영상 전",
+  render_queued: "영상 대기",
+  rendering: "영상 만드는 중",
+  done: "완성",
+  failed: "실패",
+};
+
+export const isClipWorking = (status: ClipStatus) =>
+  status === "script_queued" || status === "scripting" || status === "render_queued" || status === "rendering";
+
+/** 서버(app/clips/scenes.py)와 같은 상한. 넘으면 서버가 거절한다. */
+export const CLIP_LIMITS = {
+  scenesMax: 10,
+  secondsMin: 1.5,
+  secondsMax: 8,
+  totalMax: 60,
+  textMax: 34,
+  captionMax: 1000,
+  hashtagsMax: 10,
+  tagline: "자세한 후기는 블로그에서",
+} as const;
+
+/** 장면 하나. photo는 글의 사진 번호([사진N], 1부터). */
+export type ClipScene = { photo: number; text: string; seconds: number };
+
+export type ClipPhoto = { position: number; id: number; url: string; note: string };
+
+export type Clip = {
+  id: number;
+  status: ClipStatus;
+  status_label: string;
+  post_id: number | null;
+  /** 글이 지워졌으면 null(영상은 남는다). */
+  post: { id: number; title: string; name: string; area: string; status: PostStatus; photos: ClipPhoto[] } | null;
+  scenes: ClipScene[];
+  total_seconds: number;
+  caption: string;
+  hashtags: string[];
+  music_id: number | null;
+  music_title: string;
+  /** 비면 영상 없음. */
+  video_url: string;
+  video_seconds: number;
+  video_bytes: number;
+  /** 영상을 만든 뒤 장면 표·음악을 고침. */
+  video_stale: boolean;
+  rendered_at: string | null;
+  error: string;
+  created_at: string;
+  updated_at: string;
+  owner: Owner | null;
+  can_edit: boolean;
+};
+
+export type ClipCandidate = {
+  id: number;
+  title: string;
+  name: string;
+  area: string;
+  status: PostStatus;
+  photo_count: number;
+  thumb_url: string;
+  clip_count: number;
+  updated_at: string;
+};
+
+export type ClipMusic = {
+  id: number;
+  title: string;
+  original_name: string;
+  size_bytes: number;
+  url: string;
+  created_at: string;
+};
+
+export type ClipMusicList = { items: ClipMusic[]; max_files: number; max_mb: number };
+
+export type ClipUpdate = {
+  base_updated_at?: string;
+  scenes?: ClipScene[];
+  caption?: string;
+  hashtags?: string[];
+  music_id?: number | null;
+};
+
+export const clipApi = {
+  list: (scope?: Scope) => request<Clip[]>(`/clips${scopeQuery(scope)}`),
+  candidates: () => request<ClipCandidate[]>("/clips/candidates"),
+  get: (id: number) => request<Clip>(`/clips/${id}`),
+  create: (postId: number, makeScript: boolean) =>
+    request<Clip>("/clips", json("POST", { post_id: postId, make_script: makeScript })),
+  update: (id: number, data: ClipUpdate) => request<Clip>(`/clips/${id}`, json("PATCH", data)),
+  script: (id: number, baseUpdatedAt?: string) =>
+    request<Clip>(`/clips/${id}/script`, json("POST", { base_updated_at: baseUpdatedAt })),
+  render: (id: number, baseUpdatedAt?: string) =>
+    request<Clip>(`/clips/${id}/render`, json("POST", { base_updated_at: baseUpdatedAt })),
+  cancel: (id: number) => request<Clip>(`/clips/${id}/cancel`, json("POST")),
+  remove: (id: number) => request<void>(`/clips/${id}`, json("DELETE")),
+  downloadUrl: (id: number) => `/api/clips/${id}/video?download=1`,
+  music: {
+    list: () => request<ClipMusicList>("/clips/music"),
+    upload: (file: File, title: string, onProgress?: (ratio: number) => void) => {
+      const form = new FormData();
+      form.append("file", file);
+      form.append("title", title);
+      return upload<ClipMusic>("/clips/music", form, onProgress);
+    },
+    remove: (id: number) => request<void>(`/clips/music/${id}`, json("DELETE"), LONG_REQUEST_MS),
+  },
+};
+
+/** '#태그 태그2, 태그3' → ['태그', '태그2', '태그3'] (최대 10개). */
+export function clipHashtags(text: string): string[] {
+  const tags: string[] = [];
+  for (const raw of text.split(/[\s,]+/)) {
+    const tag = raw.replace(/^#+/, "").trim();
+    if (tag && !tags.includes(tag)) tags.push(tag);
+  }
+  return tags.slice(0, CLIP_LIMITS.hashtagsMax);
+}

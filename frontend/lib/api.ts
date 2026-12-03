@@ -6,3 +6,4 @@ export * from "./api/collections";
 export * from "./api/trials";
 export * from "./api/account";
 export * from "./api/reviews";
+export * from "./api/clips";
