@@ -1,4 +1,4 @@
-# 써봄 지금 상태 (2026-12-03 기준)
+# 써봄 지금 상태 (2026-12-04 아침 기준)
 
 새 세션은 `CLAUDE.md` 다음에 이 문서를 읽는다. 이 문서는 **덮어쓰며 관리한다**: 일이 끝나거나 새로 생기면 해당 줄을 고치고, 맨 위 날짜를 바꾼다. 왜 그렇게 됐는지(경위)는 여기에 쌓지 않고 `docs/HANDOFF.md`에 남긴다.
 
@@ -9,7 +9,7 @@
 | 주소 | `sseobom.oldcozy.com`(Cloudflare Tunnel + Access로 허용 이메일 2개만, 그다음 써봄 로그인) |
 | 서버 | 서버 노트북 `D:\prod\app`, WSL Ubuntu + Docker(postgres·backend·worker·frontend·cloudflared). WSL 디스크는 `D:\wsl\Ubuntu` |
 | 반영 방법 | `main`에 push → GitHub Actions가 시험(CI) → 통과하면 노트북 러너가 자동 반영(Deploy). 문서만이면 `[skip ci]`. 비상용 손 배포는 `scripts/server/deploy.ps1` |
-| 마지막 반영 | 12-03 17시대 후기 claim 보강 push(아래 '진행 중'). 그 전: `925bb2c`(16:59, Deploy 9번 성공, 연결기 주소 여러 개), `0a009d1`(16:46, Deploy 8번, 클립 1단계, 처음으로 DB 덤프) |
+| 마지막 반영 | `ec93920`(12-03 17:18, Deploy 10번 성공, 후기 claim 보강). 그 전: `925bb2c`(16:59, Deploy 9번, 연결기 주소 여러 개), `0a009d1`(16:46, Deploy 8번, 클립 1단계, 처음으로 DB 덤프) |
 | 감시 | infra 저장소의 `laptop/watchdog`(써봄 `watchdog.ps1`은 꺼 둠) |
 | 연결기 | 서버 노트북의 작업 스케줄러 "blog-auto 체험단 연결기"(`--lane all`). 회사 PC·집 PC 연결기는 꺼 둠 |
 | AI | Codex(회사 ChatGPT 계정) 로그인 정상(12-03 확인) |
@@ -36,7 +36,7 @@
 
 ### 진행 중
 - **클립 1단계는 12-03 16:46에 운영에 반영됐다**(인계 기록 18의 20절). 사용자가 서버 `.env`에 Claude 토큰(`CLAUDE_CODE_OAUTH_TOKEN`)을 넣고 `docker compose up -d`를 해야 [대본 만들기]가 된다. 첫 사용 때 `docker stats`로 메모리를 본다(infra 부탁: WSL 전체 4GB).
-- **연결기 서버 주소 여러 개(루다 방식)와 claim 대답 유실 보강**(infra가 전한 사용자 요청, 인계 기록 18의 21절): 체험단 쪽은 16:59에 반영(Deploy 9번), 후기 쪽(후기 등록·가져오기 claim)은 17시대에 사용자가 퇴근 전 미리 승인한 push로 올림. **서버 `.env`의 `TRIAL_AGENT_API_BASE`를 `http://100.118.184.104:8000,http://127.0.0.1:8000`로 바꾸고 연결기를 다시 켜야 실제로 주소 둘을 쓴다**(infra에 알림, 바꿨는지는 infra 답이나 서버에서 확인). 배포 뒤 연결기가 다시 붙었는지는 Chrome 확장이 끊겨 회사 PC에서 못 봤다 → infra에 `/health/agent.txt` 확인 부탁.
+- **연결기 서버 주소 여러 개(루다 방식)와 claim 대답 유실 보강**(infra가 전한 사용자 요청, 인계 기록 18의 21절): 체험단 쪽은 16:59에 반영(Deploy 9번), 후기 쪽(후기 등록·가져오기 claim)은 12-03 17:18에 반영(Deploy 10번, 사용자가 퇴근 전 미리 승인한 push). **서버 `.env`의 `TRIAL_AGENT_API_BASE`를 `http://100.118.184.104:8000,http://127.0.0.1:8000`로 바꾸고 연결기를 다시 켜야 실제로 주소 둘을 쓴다**(infra에 알림, 바꿨는지는 infra 답이나 서버에서 확인). 배포 뒤 연결기가 다시 붙었는지는 Chrome 확장이 끊겨 회사 PC에서 못 봤다 → infra에 `/health/agent.txt` 확인 부탁.
 - 체험단 잠시 멈춤은 12-03 15:41에 운영에 반영됐다(인계 기록 18의 19절).
 - 리팩토링 6단계는 12-03 11:52에 운영에 반영됐고 연결기도 새 구조로 다시 붙었다(인계 기록 18의 18절). infra 세션이 감시에 `/health/agent.txt`를 연결하는 중이다.
 
