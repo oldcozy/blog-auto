@@ -17,7 +17,6 @@
 import hmac
 import logging
 import re
-import secrets
 import urllib.parse
 from datetime import datetime, time, timezone
 from typing import Any
@@ -31,7 +30,7 @@ from sqlalchemy.orm import Session, aliased
 from app import logins, models
 from app.auth import current_user
 from app.db import get_session
-from app.trials import blocked, daily, pause
+from app.trials import blocked, claim_keys, daily, pause
 from app.trials import settings as trial_settings
 from app.agent_common import NO_PROFILE, authenticate_agent, enabled, now, online, owner_profile
 from app.trials.executions import web_apply
@@ -325,13 +324,22 @@ CHALLENGE_PICK_MESSAGE = ("고르지 못했어요: 무신사 보안 확인(사�
 
 
 @agent_router.post("/claim", dependencies=[Depends(authenticate_agent)])
-def claim_pick(session: Session = Depends(get_session)) -> dict:
+def claim_pick(data: claim_keys.ClaimInput | None = None, session: Session = Depends(get_session)) -> dict:
     from app.trials.checks import expire_stale as expire_stale_checks  # 순환 import 방지
 
     expire_stale(session)
     expire_stale_checks(session)
     if not online(session):
         raise HTTPException(409, "새 PC 실행기의 연결을 먼저 확인해 주세요")
+    request_id = claim_keys.request_of(data)
+    token = claim_keys.token_for("pick", request_id)
+    if request_id:
+        # 대답을 잃고 다시 보낸 claim(같은 번호): 그 번호로 맡긴 고르기가 아직 진행 중이면 같은 작업을 다시 준다
+        again = session.scalars(select(models.TrialPick).where(
+            models.TrialPick.claim_token == token, models.TrialPick.status == "running")).first()
+        if again is not None:
+            logger.info("trial pick claim resent", extra={"job_id": f"pick-{again.id}", "stage": "pick_claim"})
+            return _claim_body(session, again, token, owner_profile(session, again.owner_id))
     if pause.paused():
         return {"pick": None}  # 잠시 멈춤: 대기 작업은 그대로 두고 내주지 않는다(풀면 이어 감)
     daily.ensure_daily_pick(session)
@@ -355,7 +363,6 @@ def claim_pick(session: Session = Depends(get_session)) -> dict:
         pick.message = "고르지 못했어요: " + NO_PROFILE
         session.commit()
         logger.warning("trial pick without aside profile", extra={"job_id": f"pick-{pick.id}", "stage": "pick_claim"})
-    token = secrets.token_hex(32)
     # 조건부 UPDATE로 두 실행기가 같은 작업을 맡지 못하게 한다.
     changed = session.execute(update(models.TrialPick).where(
         models.TrialPick.id == pick.id, models.TrialPick.status == "queued", ~busy,
@@ -366,6 +373,10 @@ def claim_pick(session: Session = Depends(get_session)) -> dict:
         return {"pick": None}
     session.refresh(pick)
     logger.info("trial pick claimed", extra={"job_id": f"pick-{pick.id}", "stage": "pick_claim"})
+    return _claim_body(session, pick, token, profile)
+
+
+def _claim_body(session: Session, pick: models.TrialPick, token: str, profile: str) -> dict:
     row = trial_settings.get_row(session, pick.owner_id)
     criteria = (row.option_criteria or "").strip()
     exclude = (row.exclude_criteria or "").strip()

@@ -1,8 +1,9 @@
-"""연결기 API 주소 여러 개(넘어가기, 2026-12-03 infra 요청).
+"""연결기 API 주소 여러 개(넘어가기)와 대답을 잃은 claim·next·결과 재전송(2026-12-03 infra 요청).
 
 가짜 HTTP 서버와 테스트 앱(TestClient)으로만 본다. 실제 서버·Aside는 부르지 않는다.
 """
 
+from datetime import datetime, timezone
 import json
 import socket
 import threading
@@ -10,7 +11,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 
 import pytest
-from test_trial_agent_bridge import bridge
+from sqlalchemy import delete, select
+
+from test_trial_agent_bridge import (  # noqa: F401  (fixture server를 같이 쓴다)
+    AUTH, TOKEN, FlakyApi, bridge, queue_job, queue_pick, server,
+)
+from app import models, users
+from app.db import SessionLocal
 
 common = bridge.aside_common
 
@@ -179,3 +186,158 @@ def test_env_value_with_two_addresses_reaches_api(tmp_path, monkeypatch):
     monkeypatch.setattr(bridge, "serve", lambda api, args, folder: seen.setdefault("api", api))
     bridge.main(["--env-file", str(path), "--state-dir", str(tmp_path / "state"), "serve"])
     assert seen["api"].bases == ["http://100.118.184.104:8000", "http://127.0.0.1:8000"]
+
+
+# ------------------------------------------------------------ claim 번호(연결기 쪽)
+
+def test_claim_keeps_request_id_after_transient_error_only():
+    sent, failures = [], [common.ConnectionLostError("lost"), None, RuntimeError("API 409"), None]
+
+    def post(path, data=None):
+        sent.append(data["request_id"])
+        failure = failures.pop(0)
+        if failure:
+            raise failure
+        return {"execution": None}
+    api = SimpleNamespace(post=post)
+    with pytest.raises(common.TransientApiError):
+        bridge.claim(api, "claim")
+    bridge.claim(api, "claim")
+    assert sent[0] == sent[1]  # 대답을 못 받은 claim은 같은 번호로 다시
+    with pytest.raises(RuntimeError):
+        bridge.claim(api, "claim")
+    bridge.claim(api, "claim")
+    assert len(set(sent)) == 3 and sent[2] != sent[1] and sent[3] != sent[2]  # 받았거나 다른 오류면 새 번호
+
+
+# ------------------------------------------------------------ 서버: 같은 번호의 claim은 같은 작업
+
+def _claim(client, path, request_id=None):
+    body = {} if request_id is None else {"request_id": request_id}
+    response = client.post(f"/api/trials/agent/{path}", headers=AUTH, json=body)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+@pytest.mark.usefixtures("web_apply_on")
+def test_execution_claim_resent_gets_same_job(server):
+    queue_job(server, 1, claim=False)
+    first = _claim(server, "claim", "1" * 32)
+    again = _claim(server, "claim", "1" * 32)
+    assert first["execution"]["id"] == again["execution"]["id"] and first["claim_token"] == again["claim_token"]
+    assert again["aside_profile"] == first["aside_profile"] != ""
+    assert _claim(server, "claim", "2" * 32)["execution"] is None  # 다른 번호는 새 작업(줄에 하나라 없음)
+    assert _claim(server, "claim")["execution"] is None  # 번호 없는 예전 연결기도 그대로
+    # 작업이 끝났으면 같은 번호로도 다시 주지 않는다
+    server.post(f"/api/trials/agent/{first['execution']['id']}/preflight-failed", headers=AUTH,
+                json={"claim_token": first["claim_token"], "detail": "점검 실패"})
+    assert _claim(server, "claim", "1" * 32)["execution"] is None
+
+
+@pytest.mark.usefixtures("web_apply_on")
+def test_lost_claim_response_is_recovered_by_connector(server):
+    """claim이 서버에 닿아 작업을 맡겼는데 대답을 잃음 → 연결기가 같은 번호로 다시 보내 같은 작업을 받는다."""
+    queue_job(server, 1, claim=False)
+    api = FlakyApi(server, lose_after={"claim": 1})
+    with pytest.raises(common.TransientApiError):
+        bridge.claim(api, "claim")
+    claimed = bridge.claim(api, "claim")
+    assert claimed["execution"] is not None and claimed["execution"]["status"] == "starting"
+    assert api.calls[0][1] == api.calls[1][1]
+    with SessionLocal() as session:
+        assert session.scalar(select(models.TrialExecution.claim_token)) == claimed["claim_token"]
+
+
+def test_pick_claim_resent_gets_same_job(server):
+    queue_pick(server)  # 번호 없는 claim으로 하나 맡김
+    with SessionLocal() as session:
+        session.execute(delete(models.TrialPick))
+        session.commit()
+    assert server.post("/api/trials/picks", json={"prompt": "니트", "max_count": 5}).status_code == 201
+    first = _claim(server, "picks/claim", "3" * 32)
+    again = _claim(server, "picks/claim", "3" * 32)
+    assert first["pick"]["id"] == again["pick"]["id"] and first == again
+    assert _claim(server, "picks/claim", "4" * 32)["pick"] is None
+
+
+@pytest.fixture
+def clean_checks():
+    with SessionLocal() as session:
+        session.execute(delete(models.TrialCheck))
+        session.commit()
+    yield
+    with SessionLocal() as session:
+        session.execute(delete(models.TrialCheck))
+        session.commit()
+
+
+@pytest.mark.usefixtures("clean_checks")
+def test_check_claim_resent_gets_same_job(server):
+    assert server.post("/api/trials/agent/heartbeat", headers=AUTH, json={"protocol_version": 2}).status_code == 200
+    with SessionLocal() as session:
+        owner = users.local_user(session)
+        now = datetime.now(timezone.utc)
+        session.add(models.TrialCheck(owner_id=owner.id, status="queued", trigger="manual", active_slot=1,
+                                      created_at=now, updated_at=now, result={"mode": "full"}))
+        session.commit()
+    first = _claim(server, "checks/claim", "5" * 32)
+    again = _claim(server, "checks/claim", "5" * 32)
+    assert first["check"]["id"] == again["check"]["id"] and first["claim_token"] == again["claim_token"]
+    assert again["check"]["mode"] == "full"
+    assert _claim(server, "checks/claim", "6" * 32)["check"] is None
+    # 결과를 두 번 보내도(대답 유실) 한 번만 반영
+    body = {"claim_token": first["claim_token"], "items": [], "tab_counts": {"전체": 0}}
+    path = f"/api/trials/agent/checks/{first['check']['id']}/result"
+    one, two = server.post(path, headers=AUTH, json=body), server.post(path, headers=AUTH, json=body)
+    assert one.status_code == two.status_code == 200 and two.json()["accepted"] is True
+    assert one.json()["check"]["status"] == two.json()["check"]["status"] == "done"
+    # 끝난 작업은 같은 번호로도 다시 주지 않는다
+    assert _claim(server, "checks/claim", "5" * 32)["check"] is None
+
+
+# ------------------------------------------------------------ 서버: 같은 번호의 next는 같은 상품
+
+@pytest.mark.usefixtures("web_apply_on")
+def test_next_resent_gets_same_item_and_report_twice_is_safe(server):
+    ids, execution, claim_token = queue_job(server, 2)
+    path = f"/api/trials/agent/{execution['id']}"
+    owner = {"claim_token": claim_token}
+    first = server.post(f"{path}/next", headers=AUTH, json={**owner, "request_id": "7" * 32})
+    again = server.post(f"{path}/next", headers=AUTH, json={**owner, "request_id": "7" * 32})
+    assert first.status_code == again.status_code == 200
+    assert first.json()["item"]["trial_id"] == again.json()["item"]["trial_id"] == ids[0]
+    # 다른 번호(새 next)는 지금처럼 거절: 앞 상품 결과가 아직 없다
+    assert server.post(f"{path}/next", headers=AUTH, json={**owner, "request_id": "8" * 32}).status_code == 409
+    assert server.post(f"{path}/next", headers=AUTH, json=owner).status_code == 409  # 번호 없는 예전 연결기
+    report = {**owner, "trial_id": ids[0], "status": "applied", "detail": "완료", "evidence": "신청 완료 화면"}
+    one = server.post(f"{path}/report", headers=AUTH, json=report)
+    two = server.post(f"{path}/report", headers=AUTH, json=report)
+    assert one.status_code == two.status_code == 200
+    assert [i["status"] for i in two.json()["items"]] == ["applied", "pending"]
+    following = server.post(f"{path}/next", headers=AUTH, json={**owner, "request_id": "7" * 32})
+    assert following.json()["item"]["trial_id"] == ids[1]  # 결과를 기록한 뒤의 next는 다음 상품
+
+
+@pytest.mark.usefixtures("web_apply_on")
+def test_lost_next_response_does_not_stop_job(server, tmp_path, monkeypatch):
+    """next 대답을 잃어 다시 보내도 409로 멈추지 않고 같은 상품을 한 번만 신청한다."""
+    from test_trial_agent_bridge import APPLIED, LOGGED_IN, aside_out, fake_aside
+    monkeypatch.setattr(bridge.time, "sleep", lambda _: None)
+    ids, execution, claim_token = queue_job(server, 2)
+    bridge.save_claim(tmp_path, execution["id"], claim_token)
+    calls = fake_aside(monkeypatch, [LOGGED_IN, aside_out(APPLIED, session="s-a"), aside_out(APPLIED, session="s-b")])
+    api = FlakyApi(server, lose_after={"next": 1})
+    result = bridge.run_aside_job(api, tmp_path, execution["id"], execution, "aside.exe", "", (TOKEN, claim_token))
+    job = server.get("/api/trials/executions").json()["execution"]
+    assert result == "completed" and [i["status"] for i in job["items"]] == ["applied", "applied"]
+    assert len(calls) == 3  # 로그인 확인 + 상품 2개(같은 상품을 두 번 누르지 않음)
+    nexts = [body for path, body in api.calls if path.endswith("/next")]
+    assert nexts[0] == nexts[1] and nexts[0]["request_id"] != nexts[2]["request_id"]
+
+
+def test_claim_input_rejects_bad_request_id(server):
+    assert server.post("/api/trials/agent/heartbeat", headers=AUTH, json={"protocol_version": 2}).status_code == 200
+    for path in ("claim", "picks/claim", "checks/claim"):
+        response = server.post(f"/api/trials/agent/{path}", headers=AUTH, json={"request_id": "not-hex"})
+        assert response.status_code == 422
+

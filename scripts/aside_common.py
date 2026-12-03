@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -236,6 +237,34 @@ def post_retry(api, path, data=None, job_id="", delays=WORK_RETRY_DELAYS):
             log("retry", job_id, "일시적 연결 오류 · 같은 요청을 다시 보냄", request=path.rsplit("/", 1)[-1],
                 attempt=attempt, wait_seconds=delay, error=launch_summary(exc)[:300])
             time.sleep(delay)
+
+
+_pending_claims = {}  # claim 경로 → 대답을 못 받은 claim의 번호(다음 claim에 같은 번호를 다시 보낸다)
+_pending_lock = threading.Lock()
+
+
+def claim(api, path):
+    """작업 받기(claim). 논리 요청마다 번호(request_id)를 붙이고, 일시 오류로 대답을 받지 못했으면 다음 claim에 같은 번호를
+    다시 보낸다(다음 주소로 넘어간 요청·줄 반복의 재시도 모두). 서버는 같은 번호가 다시 오면 그 번호로 이미 맡긴 작업을
+    다시 준다: 대답을 잃어도 처음 작업이 '진행 중'으로 묶이지 않는다. 대답을 받았거나 일시 오류가 아니면 번호를 버린다."""
+    with _pending_lock:
+        key = _pending_claims.get(path) or secrets.token_hex(16)
+        _pending_claims[path] = key
+    try:
+        result = api.post(path, {"request_id": key})
+    except Exception as exc:
+        if not transient(exc):
+            with _pending_lock:
+                _pending_claims.pop(path, None)
+        raise
+    with _pending_lock:
+        _pending_claims.pop(path, None)
+    return result
+
+
+def request_id():
+    """작업 중 요청 하나의 번호(재시도·다음 주소로 넘어가도 같은 번호를 보낸다)."""
+    return secrets.token_hex(16)
 
 
 def read_env(path):

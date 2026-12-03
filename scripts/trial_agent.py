@@ -34,7 +34,7 @@ if _HERE not in sys.path:
 import aside_common  # noqa: E402
 from aside_common import (  # noqa: E402
     NO_PROFILE, Api, AuthError, Heartbeat, _lane_state, clean, emit, find_aside, job_profile,
-    launch_summary, log, parse_answer, parse_last_json, post_retry, read_env, run_aside, transient,
+    claim, launch_summary, log, parse_answer, parse_last_json, post_retry, read_env, request_id, run_aside, transient,
 )
 import review_jobs  # noqa: E402  후기 줄(후기 담당)
 import trial_prompts  # noqa: E402  체험단 Aside 지시문
@@ -433,7 +433,7 @@ def serve_check(api, aside, folder=None):
     Aside는 작업 주인의 프로필(claim 응답 aside_profile)로만 실행한다. 없으면 실행하지 않고 실패로 기록한다.
     folder(상태 폴더)가 있으면 맡은 표시를 남겼다가 끝나면 지운다(도중에 꺼지면 recover_reads가 닫는다).
     """
-    claimed = api.post("checks/claim")
+    claimed = claim(api, "checks/claim")
     check = claimed.get("check") if isinstance(claimed, dict) else None
     if not check:
         return False
@@ -498,7 +498,8 @@ def run_aside_job(api, folder, job_id, execution, aside, profile="", secrets=())
         log("preflight", job_id, head + " · 상품은 대기 유지")
         return "preflight_failed"
     while True:
-        received = owned(api, folder, job_id, "next")
+        # 같은 번호로 재시도·다음 주소: 대답을 잃은 next를 다시 보내도 서버가 그 상품을 다시 준다(409로 멈추지 않음)
+        received = owned(api, folder, job_id, "next", request_id=request_id())
         item, policy = received.get("item"), received.get("policy") or {}
         if not item:
             status = received.get("execution", {}).get("status", "")
@@ -544,7 +545,7 @@ def serve_pick(api, aside, timeout, folder=None):
     Aside는 작업 주인의 프로필(claim 응답 aside_profile)로만 실행한다. 없으면 실행하지 않고 실패로 기록한다.
     folder(상태 폴더)가 있으면 맡은 표시를 남겼다가 끝나면 지운다(도중에 꺼지면 recover_reads가 닫는다).
     """
-    claimed = api.post("picks/claim")
+    claimed = claim(api, "picks/claim")
     pick = claimed.get("pick")
     if not pick:
         return False
@@ -679,7 +680,7 @@ def lane_step(lane, api, folder, aside, pick_timeout, pending_pauses):
     if lane == "trials":
         if pending_pauses:
             flush_pauses(api, folder, pending_pauses)
-        claimed = api.post("claim")
+        claimed = claim(api, "claim")
         job = claimed.get("execution")
         # 순서: 신청 → 고르기(수동 → 매일) → 결과 확인
         if job:

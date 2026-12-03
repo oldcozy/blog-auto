@@ -545,7 +545,9 @@ def test_serve_requires_aside_and_runs_nothing_else(tmp_path, monkeypatch):
     with pytest.raises(KeyboardInterrupt):
         bridge.serve(api, SimpleNamespace(lane="trials", aside=str(executable)), tmp_path)
     # 체험단 줄 순서: 신청 → 고르기 → 결과 확인. 후기 작업은 이 줄에서 맡지 않는다
-    assert calls == [("heartbeat", {"protocol_version": 2}), ("claim",), ("picks/claim",), ("checks/claim",)]
+    assert [c[0] for c in calls] == ["heartbeat", "claim", "picks/claim", "checks/claim"]
+    # claim마다 요청 번호(대답을 잃고 다시 보낼 때 같은 작업을 다시 받는다)
+    assert all(len(c[1]["request_id"]) == 32 for c in calls[1:]) and len({c[1]["request_id"] for c in calls[1:]}) == 3
     assert not runs  # 작업이 없으면 aside도 다른 프로그램도 실행하지 않는다
 
 
