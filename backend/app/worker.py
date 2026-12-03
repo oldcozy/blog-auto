@@ -60,6 +60,7 @@ def recover_interrupted() -> None:
         )
         if result.rowcount:
             logger.info("requeued %d interrupted proofread(s)", result.rowcount)
+        _recover_clips(session)
         session.commit()
 
 
@@ -464,8 +465,8 @@ def process_post() -> bool:
 
 
 def process_one() -> bool:
-    """대기 글을 먼저, 없으면 맞춤법·표현 검토, 첨삭 대기 후기, 그다음 대기 모음을 하나 처리한다. 처리할 것이 없으면 False."""
-    return process_post() or process_proofread() or process_review() or process_collection()
+    """대기 글을 먼저, 없으면 맞춤법·표현 검토, 첨삭 대기 후기, 대기 모음, 그다음 대기 클립을 하나 처리한다. 처리할 것이 없으면 False."""
+    return process_post() or process_proofread() or process_review() or process_collection() or process_clip()
 
 
 # ---------- 블로그 초안 맞춤법·표현 검토(docs/tasks/proofread.md) ----------
@@ -758,6 +759,215 @@ def process_review() -> bool:
         return False
     # 후기는 준비·저장 단계 오류를 따로 닫지 않는다: polishing으로 남아 다음 차례에 다시 처리된다
     return _run_ai_job(_ReviewJob(review_id))
+
+
+# ---------- 클립: 대본(Claude)·영상(ffmpeg) (docs/tasks/clips.md) ----------
+# 상태 칸이 대기열이다: script_queued → scripting → ready / render_queued → rendering → done.
+# Claude 로그인·한도 오류(ClaudeError)는 AIAuthError·AIQuotaError가 아니라서 대기열 전체를 쉬게 하지 않고 그 클립만 실패로 닫는다.
+
+_CLIP_CLAIM = {models.CLIP_SCRIPT_QUEUED: models.CLIP_SCRIPTING, models.CLIP_RENDER_QUEUED: models.CLIP_RENDERING}
+
+
+def _claim_next_clip() -> tuple[int, str] | None:
+    """가장 오래된 대기 클립을 '하는 중'으로 바꾸고 (id, 새 상태)를 돌려준다."""
+    with SessionLocal() as session:
+        clip = session.scalars(
+            select(models.Clip)
+            .where(models.Clip.status.in_(list(_CLIP_CLAIM)))
+            .order_by(models.Clip.id)
+            .limit(1)
+            .with_for_update(skip_locked=True)
+        ).first()
+        if clip is None:
+            return None
+        clip.status = _CLIP_CLAIM[clip.status]
+        session.commit()
+        return clip.id, clip.status
+
+
+def _recover_clips(session) -> None:
+    for running, queued in ((models.CLIP_SCRIPTING, models.CLIP_SCRIPT_QUEUED), (models.CLIP_RENDERING, models.CLIP_RENDER_QUEUED)):
+        result = session.execute(update(models.Clip).where(models.Clip.status == running).values(status=queued))
+        if result.rowcount:
+            logger.info("requeued %d interrupted clip(s)", result.rowcount)
+
+
+class _ClipJob(_AIJob):
+    running = ""
+
+    def __init__(self, clip_id: int):
+        super().__init__(clip_id, f"clip-{clip_id}")
+
+    def locked(self, session, log: dict) -> models.Clip | None:
+        clip = session.get(models.Clip, self.row_id, with_for_update=True, populate_existing=True)
+        if clip is None or clip.status != self.running:
+            logger.info("clip changed while working, result dropped", extra=log)
+            self.dropped()
+            return None
+        return clip
+
+    def dropped(self) -> None:
+        """결과를 버릴 때 치울 것(영상 임시 파일)."""
+
+    def _post(self, session, clip: models.Clip) -> models.Post | None:
+        post = session.get(models.Post, clip.post_id) if clip.post_id else None
+        if post is None:
+            self.failure = AIError("글이 지워져서 만들 수 없어요.")
+        elif not post.photos:
+            self.failure = AIError("글에 사진이 없어 클립을 만들 수 없어요.")
+        return post
+
+
+class _ClipScriptJob(_ClipJob):
+    name = "clip script"
+    stage = "clip_script"
+    started_message = "clip script started"
+    running = models.CLIP_SCRIPTING
+
+    def prepare(self, session) -> bool:
+        from app.clips import script
+
+        clip = session.get(models.Clip, self.row_id)
+        if clip is None:
+            return False
+        self.heartbeat = (None, f"클립 {clip.id} 대본 쓰는 중")
+        post = self._post(session, clip)
+        self.request = script.request_for(post) if post is not None and post.photos else None
+        return True
+
+    def call(self):
+        from app.clips import script
+
+        return script.write_script(self.request)
+
+    def requeue(self, clip: models.Clip, failure: Exception) -> None:
+        clip.status = models.CLIP_SCRIPT_QUEUED
+        clip.error = str(failure)
+
+    def fail(self, clip: models.Clip, failure: Exception) -> None:
+        message = _unexpected(failure)
+        if clip.scenes:
+            clip.status = models.CLIP_READY  # 다시 만들기가 실패해도 지금 장면 표는 남긴다
+            clip.error = f"대본을 다시 만들지 못했어요. 지금 장면 표는 그대로예요. {message}"
+        else:
+            clip.status = models.CLIP_FAILED
+            clip.error = f"대본을 만들지 못했어요. {message}"
+
+    def save(self, session, clip: models.Clip, result) -> None:
+        clip.scenes = result.scenes
+        clip.caption = result.caption
+        clip.hashtags = result.hashtags
+        clip.status = models.CLIP_READY
+        clip.error = ""
+
+
+class _ClipRenderJob(_ClipJob):
+    name = "clip render"
+    stage = "clip_render"
+    started_message = "clip render started"
+    running = models.CLIP_RENDERING
+
+    def __init__(self, clip_id: int):
+        super().__init__(clip_id)
+        self.output = None
+        self.workdir = None
+
+    def prepare(self, session) -> bool:
+        from pathlib import Path
+
+        from app.clips import api as clip_api
+        from app.clips.render import SceneInput
+
+        clip = session.get(models.Clip, self.row_id)
+        if clip is None:
+            return False
+        self.heartbeat = (None, f"클립 {clip.id} 영상 만드는 중")
+        post = self._post(session, clip)
+        folder = clip_api.clip_dir(clip.id)
+        stamp = int(time.time() * 1000)
+        self.output = folder / f"clip-{stamp}.mp4.part"
+        self.workdir = folder / f"work-{stamp}"
+        self.scenes: list = []
+        self.music = None
+        if self.failure is not None:
+            return True
+        root = Path(settings.upload_dir)
+        by_position = {photo.position: photo for photo in post.photos}
+        try:
+            for scene in clip.scenes or []:
+                photo = by_position.get(int(scene.get("photo") or 0))
+                if photo is None:
+                    raise AIError(f"장면의 사진 {scene.get('photo')}번이 글에 없어요. 장면 표를 고친 뒤 다시 만들어 주세요.")
+                # 얼굴 가리기를 켠 사진은 가린 사진(앱의 다른 곳과 같은 사진)
+                path = images.display_path(photo, root)
+                self.scenes.append(SceneInput(photo=path, text=str(scene.get("text") or ""), seconds=float(scene["seconds"])))
+            if not self.scenes:
+                raise AIError("장면이 없어 영상을 만들 수 없어요.")
+            if clip.music is not None and clip.music.owner_id == clip.owner_id:
+                self.music = root / clip.music.filename
+                if not self.music.is_file():
+                    raise AIError("고른 음악 파일이 없어요. 다른 음악을 고르거나 '음악 없음'으로 다시 만들어 주세요.")
+        except Exception as exc:
+            self.failure = exc
+        session.commit()  # display_path가 모자이크를 새로 만들었으면 찾은 얼굴 수를 남긴다
+        return True
+
+    def call(self):
+        from app.clips import render
+
+        self.output.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            return render.render(self.scenes, self.music, self.output, self.workdir)
+        except render.RenderError as exc:
+            raise AIError(str(exc)) from exc
+        finally:
+            import shutil
+
+            shutil.rmtree(self.workdir, ignore_errors=True)
+
+    def dropped(self) -> None:
+        if self.output is not None:
+            self.output.unlink(missing_ok=True)
+
+    def requeue(self, clip: models.Clip, failure: Exception) -> None:
+        clip.status = models.CLIP_RENDER_QUEUED
+        clip.error = str(failure)
+
+    def fail(self, clip: models.Clip, failure: Exception) -> None:
+        self.dropped()
+        clip.status = models.CLIP_READY
+        clip.error = f"영상을 만들지 못했어요. {_unexpected(failure)}"
+
+    def save(self, session, clip: models.Clip, result) -> None:
+        import os
+
+        final = self.output.with_suffix("")  # clip-<시각>.mp4
+        os.replace(self.output, final)
+        for old in final.parent.glob("clip-*.mp4"):
+            if old != final:
+                old.unlink(missing_ok=True)  # 클립마다 마지막 영상 하나만 남긴다
+        from app.clips.api import CLIPS_DIR
+
+        clip.video_path = f"{CLIPS_DIR}/{clip.id}/{final.name}"
+        clip.video_seconds = result.seconds
+        clip.video_bytes = result.bytes
+        clip.rendered_at = datetime.now(timezone.utc)
+        clip.status = models.CLIP_DONE
+        clip.error = ""
+
+    def finished_message(self, seconds: float, result) -> str:
+        return (f"clip render finished in {seconds:.0f}s ({result.seconds:.1f}s video, "
+                f"{result.bytes // 1024}KB, ffmpeg peak {result.peak_mb:.0f}MB)")
+
+
+def process_clip() -> bool:
+    """대기 클립 하나의 대본이나 영상을 만든다. 없으면 False."""
+    claimed = _claim_next_clip()
+    if claimed is None:
+        return False
+    clip_id, status = claimed
+    job = _ClipScriptJob(clip_id) if status == models.CLIP_SCRIPTING else _ClipRenderJob(clip_id)
+    return _run_guarded(job)
 
 
 def finish_collection_draft(draft: CollectionDraft, request: CollectionRequest) -> CollectionDraft:

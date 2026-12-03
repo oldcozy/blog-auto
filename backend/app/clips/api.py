@@ -1,0 +1,477 @@
+"""클립 API(/api/clips, docs/tasks/clips.md).
+
+- 클립에는 자기 글만 넣는다. 목록은 scope=all|mine|others, 다른 사람 것은 보기·내려받기만(바꾸려 하면 403)
+- 대본 만들기·영상 만들기는 상태 칸을 대기열로 쓰고 워커가 하나씩 처리한다(app/worker.py 클립 부분)
+- 장면 표·설명글·음악 고치기는 덮어쓰기 방지(base_updated_at이 다르면 409)
+- 음악은 계정별(남의 음악은 목록에도 안 보이고 고를 수도 없다)
+"""
+
+import shutil
+from datetime import datetime
+from pathlib import Path
+from typing import Literal
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
+from sqlalchemy import func, select, update
+from sqlalchemy.orm import Session, selectinload
+
+from app import models
+from app.auth import current_user
+from app.cards import short_area
+from app.clips import music as music_files
+from app.clips import scenes as limits
+from app.db import get_session
+from app.routes_common import _check_not_stale, _scope_filter, _upload_root, logger, settings
+from app.schemas import OwnerOut, photo_url
+
+router = APIRouter(prefix="/api")
+
+CLIPS_DIR = "clips"  # 업로드 폴더 아래 clips/<id>/clip-<시각>.mp4
+STATUS_LABELS = {
+    models.CLIP_NEW: "대본 전",
+    models.CLIP_SCRIPT_QUEUED: "대본 대기",
+    models.CLIP_SCRIPTING: "대본 쓰는 중",
+    models.CLIP_READY: "영상 전",
+    models.CLIP_RENDER_QUEUED: "영상 대기",
+    models.CLIP_RENDERING: "영상 만드는 중",
+    models.CLIP_DONE: "완성",
+    models.CLIP_FAILED: "실패",
+}
+EDITABLE = (models.CLIP_NEW, models.CLIP_READY, models.CLIP_DONE, models.CLIP_FAILED)
+
+
+def clip_dir(clip_id: int) -> Path:
+    return _upload_root() / CLIPS_DIR / str(clip_id)
+
+
+def _log(clip_id: int, stage: str) -> dict:
+    return {"job_id": f"clip-{clip_id}", "stage": stage}
+
+
+# ---------- 형식 ----------
+
+class SceneIn(BaseModel):
+    photo: int = Field(ge=1, le=100)
+    text: str = Field(default="", max_length=200)
+    seconds: float = Field(ge=limits.SECONDS_MIN, le=limits.SECONDS_MAX)
+
+
+class ClipCreate(BaseModel):
+    post_id: int
+    make_script: bool = True  # 만들면서 바로 대본 만들기를 대기열에 넣는다(사용자가 누른 것)
+
+
+class ClipUpdate(BaseModel):
+    base_updated_at: str | None = None
+    scenes: list[SceneIn] | None = Field(default=None, max_length=limits.SCENES_MAX)
+    caption: str | None = Field(default=None, max_length=limits.CAPTION_MAX)
+    hashtags: list[str] | None = Field(default=None, max_length=30)
+    music_id: int | None = None  # 보낼 때만 바꾼다. null이면 '음악 없음'
+
+
+class ClipAction(BaseModel):
+    base_updated_at: str | None = None
+
+
+class ClipPhotoOut(BaseModel):
+    position: int
+    id: int
+    url: str
+    note: str
+
+
+class ClipPostOut(BaseModel):
+    id: int
+    title: str
+    name: str  # 가게 이름(없으면 장소)
+    area: str
+    status: str
+    photos: list[ClipPhotoOut]
+
+
+class ClipOut(BaseModel):
+    id: int
+    status: str
+    status_label: str
+    post_id: int | None
+    post: ClipPostOut | None  # 글이 지워졌으면 null(영상은 남는다)
+    scenes: list[dict]
+    total_seconds: float
+    caption: str
+    hashtags: list[str]
+    music_id: int | None
+    music_title: str
+    video_url: str  # 비면 영상 없음
+    video_seconds: float
+    video_bytes: int
+    video_stale: bool  # 영상을 만든 뒤 장면 표·음악을 고침
+    rendered_at: datetime | None
+    error: str
+    created_at: datetime
+    updated_at: datetime
+    owner: OwnerOut | None
+    can_edit: bool
+
+
+class MusicOut(BaseModel):
+    id: int
+    title: str
+    original_name: str
+    size_bytes: int
+    url: str
+    created_at: datetime
+
+
+class MusicList(BaseModel):
+    items: list[MusicOut]
+    max_files: int
+    max_mb: int
+
+
+class CandidateOut(BaseModel):
+    id: int
+    title: str
+    name: str
+    area: str
+    status: str
+    photo_count: int
+    thumb_url: str
+    clip_count: int  # 이 글로 이미 만든 클립 수
+    updated_at: datetime
+
+
+def _post_name(post: models.Post) -> str:
+    return (post.store_name or "").strip() or (post.place or "").strip()
+
+
+def _post_out(post: models.Post | None) -> ClipPostOut | None:
+    if post is None:
+        return None
+    return ClipPostOut(
+        id=post.id, title=post.title or "", name=_post_name(post), area=short_area(post.store_address or ""),
+        status=post.status,
+        photos=[
+            ClipPhotoOut(position=p.position, id=p.id, url=photo_url(p.id, bool(p.blur_faces)), note=p.note or "")
+            for p in post.photos
+        ],
+    )
+
+
+def _video_url(clip: models.Clip) -> str:
+    if not clip.video_path:
+        return ""
+    stamp = int(clip.rendered_at.timestamp()) if clip.rendered_at else 0
+    return f"/api/clips/{clip.id}/video?v={stamp}"
+
+
+def clip_out(clip: models.Clip, user: models.User) -> ClipOut:
+    owner = clip.owner
+    return ClipOut(
+        id=clip.id, status=clip.status, status_label=STATUS_LABELS.get(clip.status, clip.status),
+        post_id=clip.post_id, post=_post_out(clip.post), scenes=list(clip.scenes or []),
+        total_seconds=limits.total_seconds(clip.scenes or []),
+        caption=clip.caption or "", hashtags=list(clip.hashtags or []),
+        music_id=clip.music_id, music_title=(clip.music.title if clip.music else ""),
+        video_url=_video_url(clip), video_seconds=clip.video_seconds or 0, video_bytes=clip.video_bytes or 0,
+        video_stale=bool(clip.video_path) and clip.status != models.CLIP_DONE,
+        rendered_at=clip.rendered_at, error=clip.error or "",
+        created_at=clip.created_at, updated_at=clip.updated_at,
+        owner=OwnerOut(id=owner.id, display_name=owner.display_name) if owner else None,
+        can_edit=clip.owner_id == user.id,
+    )
+
+
+def _query():
+    return select(models.Clip).options(
+        selectinload(models.Clip.post).selectinload(models.Post.photos),
+        selectinload(models.Clip.owner),
+        selectinload(models.Clip.music),
+    )
+
+
+def _fresh(session: Session, clip_id: int, user: models.User) -> ClipOut:
+    session.expire_all()
+    return clip_out(session.scalars(_query().where(models.Clip.id == clip_id)).one(), user)
+
+
+def _get(clip_id: int, session: Session, user: models.User, *, write: bool = True, lock: bool = False) -> models.Clip:
+    clip = session.get(models.Clip, clip_id, with_for_update=lock)
+    if clip is None:
+        raise HTTPException(404, "클립을 찾을 수 없어요")
+    if write and clip.owner_id != user.id:
+        raise HTTPException(403, "다른 사람 클립은 볼 수만 있어요")
+    return clip
+
+
+def _require(clip: models.Clip, *allowed: str) -> None:
+    if clip.status not in allowed:
+        label = STATUS_LABELS.get(clip.status, clip.status)
+        raise HTTPException(409, f"지금 상태({label})에서는 할 수 없어요. 진행 중이면 멈춘 뒤 해 주세요")
+
+
+def _own_post(session: Session, post_id: int | None, user: models.User) -> models.Post:
+    post = session.get(models.Post, post_id) if post_id else None
+    if post is None:
+        raise HTTPException(409, "글이 지워져서 대본이나 영상을 새로 만들 수 없어요. 지금 영상은 내려받을 수 있어요")
+    if post.owner_id != user.id:
+        raise HTTPException(403, "다른 사람 글로는 클립을 만들 수 없어요")
+    if not post.photos:
+        raise HTTPException(400, "사진이 있는 글만 클립으로 만들 수 있어요")
+    return post
+
+
+# ---------- 글 고르기 ----------
+
+@router.get("/clips/candidates", response_model=list[CandidateOut])
+def clip_candidates(session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> list[CandidateOut]:
+    """클립으로 만들 수 있는 내 글(사진이 있는 초안·승인·발행 글), 최근 것부터."""
+    counts = dict(session.execute(
+        select(models.Clip.post_id, func.count()).where(models.Clip.owner_id == user.id).group_by(models.Clip.post_id)
+    ).all())
+    posts = session.scalars(
+        select(models.Post).options(selectinload(models.Post.photos))
+        .where(models.Post.owner_id == user.id)
+        .where(models.Post.status.in_([models.DRAFT, models.APPROVED, models.PUBLISHED]))
+        .order_by(models.Post.updated_at.desc())
+    )
+    return [
+        CandidateOut(
+            id=post.id, title=post.title or "", name=_post_name(post), area=short_area(post.store_address or ""),
+            status=post.status, photo_count=len(post.photos),
+            thumb_url=photo_url(post.photos[0].id, bool(post.photos[0].blur_faces)),
+            clip_count=counts.get(post.id, 0), updated_at=post.updated_at,
+        )
+        for post in posts if post.photos
+    ]
+
+
+# ---------- 음악(계정별). /clips/{clip_id}보다 먼저 등록해야 /clips/music이 클립 번호로 읽히지 않는다 ----------
+
+def _music_out(track: models.ClipMusic) -> MusicOut:
+    return MusicOut(
+        id=track.id, title=track.title, original_name=track.original_name, size_bytes=track.size_bytes,
+        url=f"/api/clips/music/{track.id}/file", created_at=track.created_at,
+    )
+
+
+@router.get("/clips/music", response_model=MusicList)
+def list_music(session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> MusicList:
+    tracks = session.scalars(
+        select(models.ClipMusic).where(models.ClipMusic.owner_id == user.id).order_by(models.ClipMusic.id.desc())
+    )
+    return MusicList(items=[_music_out(t) for t in tracks], max_files=settings.clip_music_max_files,
+                     max_mb=settings.clip_music_max_mb)
+
+
+@router.post("/clips/music", status_code=201, response_model=MusicOut)
+def upload_music(
+    file: UploadFile = File(...), title: str = Form(default="", max_length=200),
+    session: Session = Depends(get_session), user: models.User = Depends(current_user),
+) -> MusicOut:
+    count = session.scalar(select(func.count()).select_from(models.ClipMusic).where(models.ClipMusic.owner_id == user.id))
+    if count >= settings.clip_music_max_files:
+        raise HTTPException(409, f"음악은 {settings.clip_music_max_files}개까지 올릴 수 있어요. 안 쓰는 음악을 지운 뒤 올려 주세요")
+    original = Path(file.filename or "").name[:300]
+    try:
+        relative, size = music_files.save(
+            file.file, original, user.id, _upload_root(), settings.clip_music_max_mb * 1024 * 1024
+        )
+    except music_files.MusicError as exc:
+        raise HTTPException(exc.status, str(exc))
+    track = models.ClipMusic(
+        owner_id=user.id, title=(title.strip() or Path(original).stem or "음악")[:200],
+        filename=relative, original_name=original, size_bytes=size,
+    )
+    session.add(track)
+    session.commit()
+    return _music_out(track)
+
+
+@router.delete("/clips/music/{music_id}", status_code=204)
+def delete_music(music_id: int, session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> None:
+    """음악을 지운다. 이 음악을 고른 클립은 '음악 없음'이 된다(이미 만든 영상은 그대로)."""
+    track = session.get(models.ClipMusic, music_id)
+    if track is None or track.owner_id != user.id:
+        raise HTTPException(404, "음악을 찾을 수 없어요")
+    busy = session.scalar(
+        select(func.count()).select_from(models.Clip)
+        .where(models.Clip.music_id == music_id, models.Clip.status.in_([models.CLIP_RENDER_QUEUED, models.CLIP_RENDERING]))
+    )
+    if busy:
+        raise HTTPException(409, "이 음악으로 영상을 만드는 중이에요. 끝난 뒤 지워 주세요")
+    session.execute(
+        update(models.Clip).where(models.Clip.music_id == music_id)
+        .values(music_id=None, status=models.CLIP_READY).where(models.Clip.status == models.CLIP_DONE)
+    )
+    session.execute(update(models.Clip).where(models.Clip.music_id == music_id).values(music_id=None))
+    path = _upload_root() / track.filename
+    session.delete(track)
+    session.commit()
+    path.unlink(missing_ok=True)
+
+
+@router.get("/clips/music/{music_id}/file")
+def get_music_file(music_id: int, session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> FileResponse:
+    track = session.get(models.ClipMusic, music_id)
+    if track is None or track.owner_id != user.id:
+        raise HTTPException(404, "음악을 찾을 수 없어요")
+    path = _upload_root() / track.filename
+    if not path.is_file():
+        raise HTTPException(404, "음악 파일이 없어요")
+    return FileResponse(path, media_type=music_files.EXTENSIONS.get(path.suffix.lower(), "application/octet-stream"))
+
+
+# ---------- 클립 ----------
+
+@router.get("/clips", response_model=list[ClipOut])
+def list_clips(
+    scope: Literal["all", "mine", "others"] = "mine",
+    session: Session = Depends(get_session), user: models.User = Depends(current_user),
+) -> list[ClipOut]:
+    query = _query().where(_scope_filter(models.Clip, scope, user)).order_by(models.Clip.id.desc())
+    return [clip_out(clip, user) for clip in session.scalars(query)]
+
+
+@router.post("/clips", status_code=201, response_model=ClipOut)
+def create_clip(data: ClipCreate, session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> ClipOut:
+    post = session.get(models.Post, data.post_id)
+    if post is None:
+        raise HTTPException(422, "글을 찾을 수 없어요. 목록을 새로고침해 주세요")
+    _own_post(session, post.id, user)
+    clip = models.Clip(
+        owner_id=user.id, post_id=post.id,
+        status=models.CLIP_SCRIPT_QUEUED if data.make_script else models.CLIP_NEW,
+    )
+    session.add(clip)
+    session.commit()
+    logger.info("clip created", extra=_log(clip.id, "upload"))
+    return _fresh(session, clip.id, user)
+
+
+@router.get("/clips/{clip_id}", response_model=ClipOut)
+def get_clip(clip_id: int, session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> ClipOut:
+    _get(clip_id, session, user, write=False)
+    return _fresh(session, clip_id, user)
+
+
+@router.patch("/clips/{clip_id}", response_model=ClipOut)
+def update_clip(
+    clip_id: int, data: ClipUpdate, session: Session = Depends(get_session), user: models.User = Depends(current_user),
+) -> ClipOut:
+    """장면 표·설명글·해시태그·음악 고치기. 대본·영상을 만드는 중에는 못 고친다. 영상 뒤 장면·음악을 바꾸면 '예전 영상'."""
+    clip = _get(clip_id, session, user, lock=True)
+    _require(clip, *EDITABLE)
+    _check_not_stale(clip, data.base_updated_at)
+    changed_video = False
+    if data.scenes is not None:
+        post = _own_post(session, clip.post_id, user)
+        scenes = [
+            {"photo": s.photo, "text": limits.clean_scene_text(s.text), "seconds": round(s.seconds, 1)}
+            for s in data.scenes
+        ]
+        problem = limits.check_scenes(scenes, len(post.photos))
+        if problem:
+            raise HTTPException(422, problem)
+        changed_video = changed_video or scenes != list(clip.scenes or [])
+        clip.scenes = scenes
+    if data.caption is not None:
+        clip.caption = data.caption.strip()
+    if data.hashtags is not None:
+        clip.hashtags = limits.clean_hashtags(data.hashtags)
+    if "music_id" in data.model_fields_set:
+        if data.music_id is not None:
+            track = session.get(models.ClipMusic, data.music_id)
+            if track is None or track.owner_id != user.id:
+                raise HTTPException(422, "고른 음악을 찾을 수 없어요. 음악 목록을 새로고침해 주세요")
+        changed_video = changed_video or data.music_id != clip.music_id
+        clip.music_id = data.music_id
+    if clip.scenes and clip.status in (models.CLIP_NEW, models.CLIP_FAILED):
+        clip.status = models.CLIP_READY
+        clip.error = ""
+    elif changed_video and clip.status == models.CLIP_DONE:
+        clip.status = models.CLIP_READY
+    clip.updated_at = models._now()  # 설명글만 고쳐도 덮어쓰기 방지 값을 바꾼다
+    session.commit()
+    return _fresh(session, clip_id, user)
+
+
+@router.post("/clips/{clip_id}/script", response_model=ClipOut)
+def request_script(
+    clip_id: int, data: ClipAction, session: Session = Depends(get_session), user: models.User = Depends(current_user),
+) -> ClipOut:
+    """[대본 만들기] Claude로 장면 표·설명글·해시태그를 (다시) 만든다. 지금 장면 표는 새 대본으로 바뀐다."""
+    clip = _get(clip_id, session, user, lock=True)
+    _require(clip, *EDITABLE)
+    _check_not_stale(clip, data.base_updated_at)
+    _own_post(session, clip.post_id, user)
+    clip.status = models.CLIP_SCRIPT_QUEUED
+    clip.error = ""
+    session.commit()
+    logger.info("clip script requested", extra=_log(clip_id, "script"))
+    return _fresh(session, clip_id, user)
+
+
+@router.post("/clips/{clip_id}/render", response_model=ClipOut)
+def request_render(
+    clip_id: int, data: ClipAction, session: Session = Depends(get_session), user: models.User = Depends(current_user),
+) -> ClipOut:
+    """[영상 만들기] 지금 장면 표와 음악으로 영상을 (다시) 만든다."""
+    clip = _get(clip_id, session, user, lock=True)
+    _require(clip, models.CLIP_READY, models.CLIP_DONE)
+    _check_not_stale(clip, data.base_updated_at)
+    post = _own_post(session, clip.post_id, user)
+    problem = limits.check_scenes(list(clip.scenes or []), len(post.photos))
+    if problem:
+        raise HTTPException(422, problem)
+    clip.status = models.CLIP_RENDER_QUEUED
+    clip.error = ""
+    session.commit()
+    logger.info("clip render requested", extra=_log(clip_id, "render"))
+    return _fresh(session, clip_id, user)
+
+
+@router.post("/clips/{clip_id}/cancel", response_model=ClipOut)
+def cancel_clip(clip_id: int, session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> ClipOut:
+    """대본·영상 만들기를 멈춘다. 워커가 이미 하고 있으면 끝난 결과를 버린다."""
+    clip = _get(clip_id, session, user, lock=True)
+    _require(clip, *models.CLIP_WORKING)
+    if clip.status in (models.CLIP_SCRIPT_QUEUED, models.CLIP_SCRIPTING):
+        clip.status = models.CLIP_READY if clip.scenes else models.CLIP_NEW
+    else:
+        clip.status = models.CLIP_READY
+    clip.error = ""
+    session.commit()
+    return _fresh(session, clip_id, user)
+
+
+@router.delete("/clips/{clip_id}", status_code=204)
+def delete_clip(clip_id: int, session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> None:
+    """클립과 영상 파일을 지운다. 글은 그대로 둔다. 만드는 중이면 먼저 멈춰야 한다."""
+    clip = _get(clip_id, session, user, lock=True)
+    _require(clip, *EDITABLE, models.CLIP_SCRIPT_QUEUED, models.CLIP_RENDER_QUEUED)
+    session.delete(clip)
+    session.commit()
+    shutil.rmtree(clip_dir(clip_id), ignore_errors=True)
+    logger.info("clip deleted", extra=_log(clip_id, "delete"))
+
+
+@router.get("/clips/{clip_id}/video")
+def get_video(
+    clip_id: int, download: bool = False,
+    session: Session = Depends(get_session), user: models.User = Depends(current_user),
+) -> FileResponse:
+    """영상(MP4). 다른 사람 클립도 보기·내려받기는 된다. download=1이면 내려받기 이름을 붙인다."""
+    clip = _get(clip_id, session, user, write=False)
+    path = _upload_root() / clip.video_path if clip.video_path else None
+    if path is None or not path.is_file():
+        raise HTTPException(404, "아직 만든 영상이 없어요")
+    name = f"clip-{clip.id}.mp4"
+    if clip.post is not None and _post_name(clip.post):
+        name = f"{_post_name(clip.post)}-clip-{clip.id}.mp4"
+    return FileResponse(
+        path, media_type="video/mp4",
+        filename=name if download else None,
+        content_disposition_type="attachment" if download else "inline",
+    )
