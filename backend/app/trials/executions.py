@@ -8,7 +8,6 @@
 import hmac
 import logging
 import re
-import secrets
 from datetime import datetime, timezone
 from typing import Literal
 
@@ -25,6 +24,7 @@ from app.agent_common import NO_PROFILE, ONLINE_SECONDS, authenticate_agent, ena
 from app.auth import current_user
 from app.config import get_settings
 from app.db import get_session
+from app.trials import claim_keys
 from app.trials import pause as trial_pause  # 아래 연결기 경로 함수 pause와 이름이 겹친다
 from app.trials import settings as trial_settings
 from app.trials.schemas import _utc, parse_announce
@@ -254,6 +254,11 @@ class OwnedInput(BaseModel):
     claim_token: str = Field(min_length=64, max_length=64)
 
 
+class NextInput(OwnedInput):
+    # 연결기가 next 요청마다 만든 번호(재시도·다음 주소로 넘어가도 같음). 대답을 잃고 다시 보낸 next에 같은 상품을 다시 준다
+    request_id: str = Field(default="", pattern=r"^([0-9a-f]{32})?$")
+
+
 class ReportInput(OwnedInput):
     trial_id: int
     status: str = Field(pattern=r"^(applied|already|failed|skipped|blocked|unknown)$")
@@ -425,7 +430,7 @@ def heartbeat(data: HeartbeatInput, session: Session = Depends(get_session)):
 
 
 @agent_router.post("/claim", dependencies=[Depends(authenticate_agent)])
-def claim(session: Session = Depends(get_session)):
+def claim(data: claim_keys.ClaimInput | None = None, session: Session = Depends(get_session)):
     # 조건부 UPDATE로 SQLite에서도 두 실행기가 같은 작업을 맡지 못하게 한다.
     from app.trials.checks import expire_stale as expire_stale_checks  # 순환 import 방지
 
@@ -433,6 +438,15 @@ def claim(session: Session = Depends(get_session)):
     expire_stale_checks(session)
     if not online(session):
         raise HTTPException(409, "새 PC 실행기의 연결을 먼저 확인해 주세요")
+    request_id = claim_keys.request_of(data)
+    token = claim_keys.token_for("execution", request_id)
+    if request_id:
+        # 대답을 잃고 다시 보낸 claim(같은 번호): 그 번호로 맡긴 작업이 아직 연결기 몫이면 같은 작업을 다시 준다
+        again = session.scalars(select(models.TrialExecution).where(
+            models.TrialExecution.claim_token == token, models.TrialExecution.status.in_(IN_AGENT))).first()
+        if again is not None:
+            logger.info("trial execution claim resent", extra={"job_id": again.id, "stage": "claim"})
+            return {"execution": output(again), "claim_token": token, "aside_profile": owner_profile(session, again.owner_id)}
     if trial_pause.paused():
         # 잠시 멈춤: 대기 묶음은 닫지 않고(웹 신청 꺼짐 정리도 하지 않음) 그대로 둔다. 풀면 이어 간다
         return {"execution": None}
@@ -462,7 +476,6 @@ def claim(session: Session = Depends(get_session)):
         close(job, "preflight_failed", "시작 전 점검 실패(상품은 대기 유지): " + NO_PROFILE)
         commit(session)
         logger.warning("trial execution without aside profile", extra={"job_id": job.id, "stage": "claim"})
-    token = secrets.token_hex(32)
     changed = session.execute(update(models.TrialExecution).where(
         models.TrialExecution.id == job.id, models.TrialExecution.status == "queued", ~busy,
     ).values(status="starting", claim_token=token, claimed_at=now(), version=models.TrialExecution.version + 1)
@@ -475,11 +488,15 @@ def claim(session: Session = Depends(get_session)):
 
 
 @agent_router.post("/{job_id}/next", dependencies=[Depends(authenticate_agent)])
-def next_item(job_id: str, data: OwnedInput, session: Session = Depends(get_session)):
+def next_item(job_id: str, data: NextInput, session: Session = Depends(get_session)):
     job = owned_job(session, job_id, data.claim_token)
     if job.status not in ("starting", "running"):
         return {"item": None, "execution": output(job), "policy": policy(job)}
-    if any(i["status"] == "running" for i in job.items):
+    running = next((i for i in job.items if i["status"] == "running"), None)
+    if running is not None and data.request_id and running.get("request_id") == data.request_id:
+        # 대답을 잃고 다시 보낸 같은 next: 이미 내준 상품을 다시 준다(아직 누르기 전이다)
+        return {"item": running, "execution": output(job), "policy": policy(job)}
+    if running is not None:
         raise HTTPException(409, "이전 상품 결과가 미확인이에요. 재신청하지 말고 결과를 기록해 주세요")
     if job.cancel_requested:
         close(job, "cancelled", "중단했어요")
@@ -499,6 +516,8 @@ def next_item(job_id: str, data: OwnedInput, session: Session = Depends(get_sess
             item = None
         else:
             item["status"] = "running"
+            if data.request_id:
+                item["request_id"] = data.request_id
             job.status = "running"
             if job.started_at is None:
                 # 연결기는 시작 전 점검(로그인 확인)이 통과해야 첫 상품을 받으러 온다

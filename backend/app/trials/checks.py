@@ -36,7 +36,6 @@ Aside는 탭 숫자와 당첨 탭만 읽는다.
 import hmac
 import logging
 import re
-import secrets
 from datetime import datetime
 from typing import Any
 
@@ -49,7 +48,7 @@ from sqlalchemy.orm import Session
 from app import logins, models
 from app.auth import current_user
 from app.db import get_session
-from app.trials import blocked, check_common, pause
+from app.trials import blocked, check_common, claim_keys, pause
 from app.agent_common import NO_PROFILE, authenticate_agent, enabled, online, owner_profile
 from app.timeutil import kst_date as _kst_day
 from app.trials.executions import IN_AGENT
@@ -280,10 +279,19 @@ def _trial_rows(session: Session, owner_id: int | None, mode: str = "full") -> l
 
 
 @agent_router.post("/claim", dependencies=[Depends(authenticate_agent)])
-def claim_check(session: Session = Depends(get_session)) -> dict:
+def claim_check(data: claim_keys.ClaimInput | None = None, session: Session = Depends(get_session)) -> dict:
     expire_stale(session)
     if not online(session):
         raise HTTPException(409, "새 PC 실행기의 연결을 먼저 확인해 주세요")
+    request_id = claim_keys.request_of(data)
+    token = claim_keys.token_for("check", request_id)
+    if request_id:
+        # 대답을 잃고 다시 보낸 claim(같은 번호): 그 번호로 맡긴 확인 작업이 아직 진행 중이면 같은 작업을 다시 준다
+        again = session.scalars(select(models.TrialCheck).where(
+            models.TrialCheck.claim_token == token, models.TrialCheck.status == "running")).first()
+        if again is not None:
+            logger.info("trial check claim resent", extra={"job_id": f"check-{again.id}", "stage": "check_claim"})
+            return _claim_body(session, again, token, owner_profile(session, again.owner_id))
     if pause.paused():
         return {"check": None}  # 잠시 멈춤: 결과 확인·로그인 확인 대기 작업은 그대로 두고 내주지 않는다
     ensure_daily(session)
@@ -301,7 +309,6 @@ def claim_check(session: Session = Depends(get_session)) -> dict:
         _finish(check, "failed", "확인하지 못했어요: " + NO_PROFILE)
         session.commit()
         logger.warning("trial check without aside profile", extra={"job_id": f"check-{check.id}", "stage": "check_claim"})
-    token = secrets.token_hex(32)
     # 조건부 UPDATE로 두 실행기가 같은 작업을 맡지 못하게 한다.
     other = select(models.TrialCheck.id).where(models.TrialCheck.status == "running").exists()
     changed = session.execute(update(models.TrialCheck).where(
@@ -313,6 +320,11 @@ def claim_check(session: Session = Depends(get_session)) -> dict:
         return {"check": None}
     session.refresh(check)
     logger.info("trial check claimed", extra={"job_id": f"check-{check.id}", "stage": "check_claim"})
+    return _claim_body(session, check, token, profile)
+
+
+def _claim_body(session: Session, check: models.TrialCheck, token: str, profile: str) -> dict:
+    """claim 대답. 다시 보낸 claim(같은 번호)에도 같은 규칙으로 다시 만든다(대상 목록은 그때의 앱 상태)."""
     mode = _mode(check)
     if mode == LOGIN_MODE:
         return {"check": {"id": check.id, "trigger": check.trigger, "mode": mode, "aside_profile": profile,

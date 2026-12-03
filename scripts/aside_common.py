@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -24,7 +25,11 @@ TRANSIENT_HTTP = (502, 503, 504)  # 서버 재시작·프록시 오류. 같은 �
 # 작업 중 요청: 일시 오류면 간격을 늘려(최대 10초) 다시 보낸다. 짧은 끊김(수십 초)은 견디고, 이 시간이 넘으면 그 작업만 멈춘다
 # (2026-11-19 서버: 루프백 8000이 몇 초~40초 끊김. 6분 끊김은 예전처럼 안전장치로 멈춤 → needs_review, 이미 누른 상품은 다시 누르지 않음)
 WORK_RETRY_DELAYS = (2, 4, 8, 10, 10, 10, 10, 10, 10, 10)  # 첫 시도 + 10번 = 최대 11회, 기다림 합 84초
-API_TIMEOUT = 15  # 요청 1회 제한(초)
+API_TIMEOUT = 15  # 요청 1회 제한(초): 연결된 뒤 대답을 기다리는 시간
+# 연결(TCP·TLS) 제한(초). 따로 짧게 둔다: 주소가 여러 개일 때 끊긴 주소(2026-12-03 서버 virtioproxy·Tailscale이 10~20초씩
+# 응답 없음)에서 15초를 다 기다리지 않고 몇 초 만에 다음 주소로 넘어가게. 로컬·Tailscale 연결은 보통 수 ms라 5초면 넉넉하다
+CONNECT_TIMEOUT = 5
+FAILOVER_LOG_EVERY = 60  # '다음 주소로 넘어감' 기록은 주소마다 이 간격(초)에 한 번만(끊긴 동안 몇 초마다 쌓이지 않게)
 # 연결 재사용(keep-alive): 이 시간 안에 다시 보내면 같은 연결을 쓴다. 서버(uvicorn·Next.js)는 쉬는 연결을 5초 뒤 닫는다
 KEEPALIVE_IDLE = 4
 # 다시 연결한 쉬는 연결이 서버 쪽에서 이미 닫혀 있었을 때(응답 없이 끊김) 새 연결로 한 번 더 보낸다
@@ -34,6 +39,10 @@ ERROR_BODY_MAX = 65536
 
 class TransientApiError(ConnectionError):
     """잠깐의 네트워크 오류(연결 끊김·시간 초과)나 HTTP 502/503/504."""
+
+
+class ConnectionLostError(TransientApiError):
+    """서버의 대답(HTTP 상태)을 받지 못한 연결 오류·시간 초과. 주소가 여러 개면 이때만 다음 주소로 넘어간다."""
 
 
 class AuthError(RuntimeError):
@@ -56,26 +65,41 @@ def _is_tailnet_ip(host):
         return False
 
 
+def _parse_base(base):
+    """주소 하나 → (scheme, host, port). http는 이 PC(localhost)와 Tailscale 대역만 허용한다."""
+    parts = urlsplit(base.strip())
+    if (parts.username or parts.password or parts.query or parts.fragment or parts.path not in ("", "/")
+            or not parts.hostname or (parts.scheme != "https" and not (
+                parts.scheme == "http" and (parts.hostname in ("localhost", "127.0.0.1", "::1")
+                                            or _is_tailnet_ip(parts.hostname))))):
+        raise ValueError("API 주소는 로컬 HTTP 또는 HTTPS 서버의 주소여야 해요")
+    return parts.scheme, parts.hostname, parts.port
+
+
 class Api:
-    """앱 API. 스레드(줄·heartbeat)마다 HTTP 연결 하나를 열어 두고 이어서 쓴다(keep-alive).
+    """앱 API. 스레드(줄·heartbeat)마다 주소별 HTTP 연결 하나를 열어 두고 이어서 쓴다(keep-alive).
 
     예전에는 요청마다 새 연결(urllib, Connection: close)이라 줄 2개가 3초마다 heartbeat·claim을 보내면 TIME_WAIT가
     300여 개 쌓였고, 서버의 루프백 127.0.0.1:8000 전달이 몇 초~수 분 거부·끊김(10061/10053, 인계 기록 15).
     리다이렉트는 따라가지 않는다(인증 헤더를 다른 서버에 전달하지 않음).
+
+    주소 여러 개(쉼표로 구분, 2026-12-03 infra 요청): 요청마다 앞 주소부터 보내고, 연결 오류·시간 초과(대답을 받지 못함)면
+    그 요청만 다음 주소로 보낸다. 서버가 대답한 HTTP 오류(4xx·5xx)는 넘기지 않는다. 모든 주소가 실패하면 마지막 오류를
+    올린다(호출하는 쪽의 재시도·재연결 규칙은 그대로). 대답을 잃은 요청이 다른 주소로 다시 갈 수 있으니 서버의 연결기 API는
+    같은 요청을 두 번 받아도 안전해야 한다(claim은 request_id, docs/tasks/trials-agent.md).
     """
 
     def __init__(self, base, token):
-        parts = urlsplit(base)
-        if (parts.username or parts.password or parts.query or parts.fragment or parts.path not in ("", "/")
-                or not parts.hostname or (parts.scheme != "https" and not (
-                    parts.scheme == "http" and (parts.hostname in ("localhost", "127.0.0.1", "::1")
-                                                or _is_tailnet_ip(parts.hostname))))):
+        bases = [b.strip().rstrip("/") for b in (base if isinstance(base, (list, tuple)) else str(base).split(","))]
+        if not bases or any(not b for b in bases):
             raise ValueError("API 주소는 로컬 HTTP 또는 HTTPS 서버의 주소여야 해요")
+        self.targets = [_parse_base(b) for b in bases]
         if len(token.encode()) < 32:
             raise ValueError("TRIAL_AGENT_TOKEN을 32바이트 이상으로 설정해 주세요")
-        self.base, self.token = base.rstrip("/"), token
-        self.scheme, self.host, self.port = parts.scheme, parts.hostname, parts.port
+        self.bases, self.base, self.token = bases, bases[0], token
         self._local = threading.local()
+        self._failover_logged = {}  # 주소 번호 → 마지막으로 '넘어감'을 기록한 시각
+        self._failover_lock = threading.Lock()
 
     def post(self, path, data=None):
         # "/api/"로 시작하면 그 주소(후기 등록 /api/reviews/agent/...), 아니면 체험단 연결기 주소 아래
@@ -96,48 +120,80 @@ class Api:
             return body, response.getheader("Content-Type", "") or ""
         return self._request("GET", path, None, {"X-Claim-Token": claim_token}, read)
 
-    def close(self):
-        """이 스레드의 연결을 닫는다(heartbeat 스레드가 끝날 때)."""
-        conn = getattr(self._local, "conn", None)
-        self._local.conn = None
-        if conn is not None:
-            try:
-                conn.close()
-            except Exception:
-                pass
+    def _conns(self):
+        conns = getattr(self._local, "conns", None)
+        if conns is None:
+            conns = self._local.conns = {}  # 주소 번호 → [연결, 마지막으로 쓴 시각]
+        return conns
 
-    def _connect(self):
+    def close(self, index=None):
+        """이 스레드의 연결을 닫는다(heartbeat 스레드가 끝날 때는 전부, 오류가 난 주소는 그 주소만)."""
+        conns = self._conns()
+        for key in (list(conns) if index is None else [index]):
+            entry = conns.pop(key, None)
+            if entry is not None:
+                try:
+                    entry[0].close()
+                except Exception:
+                    pass
+
+    def _connect(self, index):
         """(연결, 다시 쓰는 연결인지). 너무 오래 쉰 연결은 서버가 닫았을 수 있어 새로 연다."""
-        conn = getattr(self._local, "conn", None)
-        if conn is not None and time.monotonic() - getattr(self._local, "used", 0) > KEEPALIVE_IDLE:
-            self.close()
-            conn = None
-        if conn is not None:
-            return conn, True
-        factory = http.client.HTTPSConnection if self.scheme == "https" else http.client.HTTPConnection
-        conn = factory(self.host, self.port, timeout=API_TIMEOUT)
-        self._local.conn = conn
+        entry = self._conns().get(index)
+        if entry is not None and time.monotonic() - entry[1] > KEEPALIVE_IDLE:
+            self.close(index)
+            entry = None
+        if entry is not None:
+            return entry[0], True
+        scheme, host, port = self.targets[index]
+        factory = http.client.HTTPSConnection if scheme == "https" else http.client.HTTPConnection
+        # 연결은 짧게 기다린다(CONNECT_TIMEOUT). 대답 기다리기는 요청을 보낸 뒤 API_TIMEOUT으로 늘린다
+        conn = factory(host, port, timeout=min(CONNECT_TIMEOUT, API_TIMEOUT))
+        self._conns()[index] = [conn, 0]
         return conn, False
 
     def _request(self, method, target, body, headers, read):
         headers = {"Authorization": "Bearer " + self.token, **headers}
+        last = len(self.targets) - 1
+        for index in range(len(self.targets)):
+            try:
+                return self._request_at(index, method, target, body, headers, read)
+            except ConnectionLostError as exc:
+                if index == last:
+                    raise
+                self._note_failover(index, exc)
+
+    def _note_failover(self, index, exc):
+        """다음 주소로 넘어갈 때 한 줄. 주소·토큰 문자열은 쓰지 않고 몇 번째 주소인지만."""
+        now = time.monotonic()
+        with self._failover_lock:
+            if now - self._failover_logged.get(index, -FAILOVER_LOG_EVERY) < FAILOVER_LOG_EVERY:
+                return
+            self._failover_logged[index] = now
+        log("bridge", "", f"API 주소 {index + 1}번째 연결 오류 · 이 요청은 {index + 2}번째 주소로 보냄",
+            error=type(getattr(exc, "__context__", None) or exc).__name__)
+
+    def _request_at(self, index, method, target, body, headers, read):
         for attempt in (1, 2):
-            conn, reused = self._connect()
+            conn, reused = self._connect(index)
             try:
                 conn.request(method, target, body=body, headers=headers)
+                sock = getattr(conn, "sock", None)
+                if sock is not None:
+                    sock.settimeout(API_TIMEOUT)  # 보냈으면 대답은 평소 제한만큼 기다린다
                 response = conn.getresponse()
             except STALE_CONNECTION as exc:
-                self.close()
+                self.close(index)
                 if reused and attempt == 1:
                     continue  # 쉬는 동안 서버가 닫은 연결. 새 연결로 한 번 더(서버는 요청을 받지 못했다)
-                raise TransientApiError(f"API 연결 오류: {exc!r}") from None
+                raise ConnectionLostError(f"API 연결 오류: {exc!r}") from None
             except (OSError, http.client.HTTPException) as exc:
                 # [WinError 10053]·10061·시간 초과 등
-                self.close()
-                raise TransientApiError(f"API 연결 오류: {exc!r}") from None
-            return self._finish(response, read)
+                self.close(index)
+                raise ConnectionLostError(f"API 연결 오류: {exc!r}") from None
+            return self._finish(index, response, read)
 
-    def _finish(self, response, read):
+    def _finish(self, index, response, read):
         status = response.status
         try:
             if 200 <= status < 300:
@@ -145,15 +201,17 @@ class Api:
             else:
                 raw = response.read(ERROR_BODY_MAX)
         except (OSError, http.client.HTTPException) as exc:
-            self.close()  # 응답 본문이 끊긴 경우
-            raise TransientApiError(f"API 연결 오류: {exc!r}") from None
+            self.close(index)  # 응답 본문이 끊긴 경우
+            raise ConnectionLostError(f"API 연결 오류: {exc!r}") from None
         except Exception:
-            self.close()
+            self.close(index)
             raise
         if not response.isclosed():
-            self.close()  # 본문을 다 읽지 않았으면(큰 오류 응답·사진 크기 초과) 그 연결은 버린다
+            self.close(index)  # 본문을 다 읽지 않았으면(큰 오류 응답·사진 크기 초과) 그 연결은 버린다
         else:
-            self._local.used = time.monotonic()
+            entry = self._conns().get(index)
+            if entry is not None:
+                entry[1] = time.monotonic()
         if 200 <= status < 300:
             return result
         try:
@@ -179,6 +237,34 @@ def post_retry(api, path, data=None, job_id="", delays=WORK_RETRY_DELAYS):
             log("retry", job_id, "일시적 연결 오류 · 같은 요청을 다시 보냄", request=path.rsplit("/", 1)[-1],
                 attempt=attempt, wait_seconds=delay, error=launch_summary(exc)[:300])
             time.sleep(delay)
+
+
+_pending_claims = {}  # claim 경로 → 대답을 못 받은 claim의 번호(다음 claim에 같은 번호를 다시 보낸다)
+_pending_lock = threading.Lock()
+
+
+def claim(api, path):
+    """작업 받기(claim). 논리 요청마다 번호(request_id)를 붙이고, 일시 오류로 대답을 받지 못했으면 다음 claim에 같은 번호를
+    다시 보낸다(다음 주소로 넘어간 요청·줄 반복의 재시도 모두). 서버는 같은 번호가 다시 오면 그 번호로 이미 맡긴 작업을
+    다시 준다: 대답을 잃어도 처음 작업이 '진행 중'으로 묶이지 않는다. 대답을 받았거나 일시 오류가 아니면 번호를 버린다."""
+    with _pending_lock:
+        key = _pending_claims.get(path) or secrets.token_hex(16)
+        _pending_claims[path] = key
+    try:
+        result = api.post(path, {"request_id": key})
+    except Exception as exc:
+        if not transient(exc):
+            with _pending_lock:
+                _pending_claims.pop(path, None)
+        raise
+    with _pending_lock:
+        _pending_claims.pop(path, None)
+    return result
+
+
+def request_id():
+    """작업 중 요청 하나의 번호(재시도·다음 주소로 넘어가도 같은 번호를 보낸다)."""
+    return secrets.token_hex(16)
 
 
 def read_env(path):
