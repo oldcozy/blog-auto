@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 from aside_common import (
-    NO_PROFILE, WORK_RETRY_DELAYS, AuthError, Heartbeat, clean, job_profile, launch_summary, log,
+    NO_PROFILE, WORK_RETRY_DELAYS, AuthError, Heartbeat, claim, clean, job_profile, launch_summary, log,
     parse_answer, parse_last_json, post_retry, run_aside, transient,
 )
 import review_prompts  # 쿠팡 Aside 지시문
@@ -133,7 +133,7 @@ def run_review_job(api, review, claim_token, aside, folder, profile="", secrets=
 
 def serve_review(api, aside, folder, timeout=REVIEW_TIMEOUT):
     """등록할 후기가 있으면 하나 처리한다. Aside는 작업 주인의 프로필로만 실행하고, 없으면 실행하지 않고 실패로 기록한다."""
-    claimed = api.post(REVIEW_API + "claim")
+    claimed = claim(api, REVIEW_API + "claim")  # 대답을 잃으면 같은 번호로 다시(같은 작업을 다시 받는다)
     review = claimed.get("review") if isinstance(claimed, dict) else None
     if not review:
         return False
@@ -229,6 +229,8 @@ def run_sync_job(api, sync, claim_token, aside, profile="", secrets=(), timeout=
         # 끝까지 읽었다고 분명히(true) 답했을 때만. 서버는 이때만 목록에서 사라진 후기를 표시한다
         "complete": data.get("complete") is True and len(raw_items) <= MAX_SYNC_ITEMS,
         "session_id": run.get("session", ""), "peers": True}, job)
+    if result.get("resent"):
+        log("review-sync", job, "같은 결과를 다시 보냄 · 이미 반영됨")
     if not result.get("accepted"):
         log("review-sync", job, "앱에서 멈춰 결과를 반영하지 않음")
         return "cancelled"
@@ -328,7 +330,7 @@ def run_peer_job(api, sync_id, targets, claim_token, aside, profile="", secrets=
 
 def serve_sync(api, aside):
     """가져오기 작업이 있으면 하나 처리한다. 읽기만 하는 작업이라 오류가 나도 연결기를 멈추지 않고 실패로 기록한다."""
-    claimed = api.post(REVIEW_API + "syncs/claim")
+    claimed = claim(api, REVIEW_API + "syncs/claim")
     sync = claimed.get("sync") if isinstance(claimed, dict) else None
     if not sync:
         return False
