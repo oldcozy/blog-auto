@@ -49,7 +49,7 @@ from sqlalchemy.orm import Session
 from app import logins, models
 from app.auth import current_user
 from app.db import get_session
-from app.trials import blocked, check_common
+from app.trials import blocked, check_common, pause
 from app.agent_common import NO_PROFILE, authenticate_agent, enabled, online, owner_profile
 from app.timeutil import kst_date as _kst_day
 from app.trials.executions import IN_AGENT
@@ -163,6 +163,7 @@ def _day_label(value: datetime) -> str:
 def create_check(data: CreateInput | None = None, session: Session = Depends(get_session),
                  user: models.User = Depends(current_user)) -> dict:
     mode = data.mode if data else "incremental"
+    pause.refuse_if_paused()  # 체험단 잠시 멈춤(app/trials/pause.py). 관리 명령 start_for도 여기서 거절된다
     expire_stale(session)
     if session.scalars(select(models.TrialCheck.id).where(
         models.TrialCheck.owner_id == user.id, models.TrialCheck.active_slot == 1,
@@ -283,6 +284,8 @@ def claim_check(session: Session = Depends(get_session)) -> dict:
     expire_stale(session)
     if not online(session):
         raise HTTPException(409, "새 PC 실행기의 연결을 먼저 확인해 주세요")
+    if pause.paused():
+        return {"check": None}  # 잠시 멈춤: 결과 확인·로그인 확인 대기 작업은 그대로 두고 내주지 않는다
     ensure_daily(session)
     while True:
         if _busy(session):
@@ -496,6 +499,7 @@ def current_login_check(session: Session = Depends(get_session), user: models.Us
 @router.post("/login", status_code=201)
 def request_login_check(session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> dict:
     """[다시 로그인했어요]: Aside가 무신사 응모 내역 화면을 열어 로그인 여부만 확인한다(읽기만, 입력 없음)."""
+    pause.refuse_if_paused()  # [체크 통과했어요]도 이 요청이다
     expire_stale(session)
     if not user.aside_profile:
         raise HTTPException(409, NO_PROFILE)

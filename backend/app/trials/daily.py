@@ -19,7 +19,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app import logins, models
-from app.trials import blocked, settings as trial_settings
+from app.trials import blocked, pause, settings as trial_settings
 from app.timeutil import KST, as_utc as _utc, kst_date as kst_day, now  # noqa: F401  (테스트가 daily.now를 바꿔 끼운다)
 
 logger = logging.getLogger("app")
@@ -124,6 +124,8 @@ def auto_pick_allowed(session: Session, user: models.User, row: models.TrialSett
     조건: 설정 행 + 자동 고르기 켬 + Aside 프로필 + 사용 중지 아님 + 취향 문구(설정, 없으면 최근 문구) +
     무신사 로그인이 풀리지 않음 + 보안 확인에 막히지 않음.
     """
+    if pause.paused():
+        return False  # 체험단 잠시 멈춤(app/trials/pause.py): 조용히 만들지 않는다
     if row is None or not row.auto_pick or not user.aside_profile or user.disabled or not prompt_for(row)[0]:
         return False
     if logins.is_lost(session, user.id, logins.MUSINSA):

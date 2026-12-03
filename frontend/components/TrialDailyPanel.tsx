@@ -34,6 +34,8 @@ type Props = {
   data: TrialDaily | null;
   /** 예전 서버(소식 API 없음). */
   missing: boolean;
+  /** 체험단 잠시 멈춤(서버 TRIALS_PAUSED): '다음 자동 고르기' 대신 멈춤 문구. */
+  paused?: boolean;
   /** [AI Pick 보기]: AI Pick 탭으로 옮긴다. */
   onShowCandidates: () => void;
 };
@@ -42,10 +44,11 @@ type Props = {
  * 매일 체험단 소식(docs/tasks/trials-daily.md): 오늘 새로 올라온 체험단 수와 AI가 고른 수, 최근 7일 표.
  * 하루 한 번 자동 고르기(신청 없음)가 만든다. 예전 서버(소식 API 없음)면 아무것도 보이지 않는다.
  */
-export function TrialDailyPanel({ data, missing, onShowCandidates }: Props) {
+export function TrialDailyPanel({ data, missing, paused = false, onShowCandidates }: Props) {
   if (missing || !data) return null;
   const today = data.today;
-  const active = isActive(today);
+  // 멈춤 동안 대기 중인 고르기는 훑는 중이 아니다(서버가 연결기에 내주지 않는다)
+  const active = isActive(today) && !(paused && today.status === "queued");
   const hasToday = today.status !== "none";
 
   let line: string;
@@ -64,10 +67,11 @@ export function TrialDailyPanel({ data, missing, onShowCandidates }: Props) {
           ? `새로 올라온 ${today.new}개 · AI가 고른 ${today.picked}개${scanned}`
           : `오늘 새로: 기록 전(다음 고르기부터 셈) · AI가 고른 ${today.picked}개${scanned}`;
   }
-  else line = "오늘 새로: 아직 안 훑음(오늘 고르기가 돌면 셈)";
+  else line = paused ? "오늘 새로: 잠시 멈춤(고르기를 쉬어요)" : "오늘 새로: 아직 안 훑음(오늘 고르기가 돌면 셈)";
 
   let next = "";
-  if (!data.has_aside_profile) next = "Aside 프로필이 연결되면 매일 소식을 모아요.";
+  if (paused) next = "체험단은 잠시 멈췄어요. 매일 자동 고르기도 쉬어요.";
+  else if (!data.has_aside_profile) next = "Aside 프로필이 연결되면 매일 소식을 모아요.";
   else if (data.prompt_source === "none") next = data.no_prompt_message || "취향 문구를 한 번 적고 고르기를 돌리면 매일 소식이 시작돼요";
   else if (!data.auto_pick) next = "매일 자동 고르기가 꺼져 있어요. 체험단 설정에서 켤 수 있어요.";
   else if (data.login_lost) next = "무신사 로그인이 풀려 자동 고르기를 멈췄어요. 다시 로그인한 뒤 위의 [다시 로그인했어요]를 눌러 주세요.";

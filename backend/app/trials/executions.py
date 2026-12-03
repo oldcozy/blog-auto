@@ -25,6 +25,7 @@ from app.agent_common import NO_PROFILE, ONLINE_SECONDS, authenticate_agent, ena
 from app.auth import current_user
 from app.config import get_settings
 from app.db import get_session
+from app.trials import pause as trial_pause  # 아래 연결기 경로 함수 pause와 이름이 겹친다
 from app.trials import settings as trial_settings
 from app.trials.schemas import _utc, parse_announce
 
@@ -279,7 +280,8 @@ def status(session: Session = Depends(get_session), user: models.User = Depends(
     expire_unstarted(session)
     job = session.scalars(select(models.TrialExecution).where(models.TrialExecution.owner_id == user.id)
                           .order_by(models.TrialExecution.created_at.desc())).first()
-    return {"enabled": enabled(), "web_apply": web_apply(), "connected": online(session),
+    # paused: 체험단 잠시 멈춤(app/trials/pause.py). 화면은 멈춤 여부를 이 응답 하나로만 본다
+    return {"enabled": enabled(), "web_apply": web_apply(), "paused": trial_pause.paused(), "connected": online(session),
             "execution": output(job) if job else None,
             "max_items": MAX_EXECUTION_ITEMS, "has_aside_profile": bool(user.aside_profile),
             "queue_ahead": queue_ahead(session, job)}
@@ -292,6 +294,7 @@ def start(data: StartInput, session: Session = Depends(get_session), user: model
         if not same_start(session, existing, data, user):
             raise HTTPException(409, "같은 요청 번호로 다른 상품을 신청할 수 없어요")
         return output(existing)
+    trial_pause.refuse_if_paused()
     if not web_apply():
         raise HTTPException(409, APP_ONLY_MESSAGE)
     if not data.pilot_confirmed:
@@ -337,6 +340,7 @@ def resume(job_id: str, data: ResumeInput, session: Session = Depends(get_sessio
         if existing.owner_id != user.id or existing.id == job_id:
             raise HTTPException(409, "같은 요청 번호로 다른 작업을 만들 수 없어요")
         return output(existing)
+    trial_pause.refuse_if_paused()
     if not web_apply():
         raise HTTPException(409, APP_ONLY_MESSAGE)
     if not data.pilot_confirmed:
@@ -429,6 +433,9 @@ def claim(session: Session = Depends(get_session)):
     expire_stale_checks(session)
     if not online(session):
         raise HTTPException(409, "새 PC 실행기의 연결을 먼저 확인해 주세요")
+    if trial_pause.paused():
+        # 잠시 멈춤: 대기 묶음은 닫지 않고(웹 신청 꺼짐 정리도 하지 않음) 그대로 둔다. 풀면 이어 간다
+        return {"execution": None}
     # 줄마다 하나(docs/tasks/aside-lanes.md): 체험단 줄에서 이미 맡아 실행 중인 묶음이 있으면 주지 않는다.
     # 대기 묶음은 먼저 만든 것부터. 결과 확인 작업이 체험단 줄을 쓰는 중이어도 기다린다(trial_checks).
     # 후기 줄(후기 등록·가져오기)은 따로 돌므로 보지 않는다.

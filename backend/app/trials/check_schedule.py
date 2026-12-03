@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from app import logins, models
 from app.timeutil import kst_date as _kst_day
-from app.trials import blocked, check_common
+from app.trials import blocked, check_common, pause
 from app.trials.check_common import AFTER_STATUSES, LOGIN_TRIGGER
 from app.trials.check_report import APP_GROUPS, app_counts
 from app.trials.schemas import KST, _utc, musinsa_product_url
@@ -162,6 +162,8 @@ def auto_check_allowed(session: Session, user: models.User) -> bool:
 
     조건: Aside 프로필 + 사용 중지 아님 + 자동 확인 켬 + 무신사 로그인이 풀리지 않음 + 보안 확인에 막히지 않음.
     """
+    if pause.paused():
+        return False  # 체험단 잠시 멈춤(app/trials/pause.py): 매일·밀린 일·재시작 뒤 확인을 조용히 만들지 않는다
     if not user.aside_profile or user.disabled or not _auto_check_on(session, user.id):
         return False
     if logins.is_lost(session, user.id, logins.MUSINSA):

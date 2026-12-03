@@ -61,6 +61,8 @@ export type TrialJobs = {
   dailyMissing: boolean;
   /** PC 실행기 연결 상태. 신청 상태를 먼저 쓰고, 아직 없으면 고르기 상태. 둘 다 없으면 null(확인 중). */
   runner: { enabled: boolean; connected: boolean } | null;
+  /** 체험단 잠시 멈춤(서버 TRIALS_PAUSED). 신청 상태(/trials/executions)의 paused 하나만 본다. 못 읽었으면 false. */
+  paused: boolean;
   /** 기다리지 않고 전부 다시 읽는다. */
   refresh: () => void;
   /** 내가 방금 바꾼 작업을 바로 반영한다(다음 읽기를 기다리지 않게). */
@@ -216,11 +218,13 @@ export function useTrialJobs({ enabled = true, onChanged, dailyKey }: Options = 
     [runnerEnabled, runnerConnected],
   );
 
+  const paused = Boolean(agent?.paused);
+
   return useMemo(
     () => ({
-      agent, pick, check, checkUnsupported, login, musinsa, daily, dailyMissing, runner,
+      agent, pick, check, checkUnsupported, login, musinsa, daily, dailyMissing, runner, paused,
       refresh, setExecution, setPickState, setCheck,
     }),
-    [agent, pick, check, checkUnsupported, login, musinsa, daily, dailyMissing, runner, refresh, setExecution, setPickState, setCheck],
+    [agent, pick, check, checkUnsupported, login, musinsa, daily, dailyMissing, runner, paused, refresh, setExecution, setPickState, setCheck],
   );
 }

@@ -33,6 +33,9 @@ class Settings(BaseSettings):
     # 웹에서 Aside로 체험단 실제 신청. 2026-11-25 무신사 신청이 앱 전용이 돼 기본은 꺼짐(인계 기록 17-6).
     # 무신사가 웹 신청을 되돌리면 true로 다시 켠다(코드는 그대로 둠)
     trial_web_apply: bool = False
+    # 체험단 잠시 멈춤(2026-12-03 사용자 결정, app/trials/pause.py). 무신사 보안 확인이 강해져 고르기·결과 확인·로그인 확인·
+    # 신청을 모두 쉰다. 기본은 켬(push만으로 운영이 멈춘다). 다시 켜려면 서버 .env에 TRIALS_PAUSED=false를 넣고 재시작
+    trials_paused: bool = True
     # 알림(docs/INFRA.md 0-4, app/notify.py). Gmail SMTP + 앱 비밀번호가 기본. 비밀값은 로그·화면에 내지 않는다
     notify_email_user: str = ""  # 보내는 Gmail 주소
     notify_email_app_password: str = Field(default="", repr=False)

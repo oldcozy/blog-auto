@@ -12,6 +12,8 @@ os.environ["APP_PASSWORD"] = ""
 for _key in ("NOTIFY_EMAIL_USER", "NOTIFY_EMAIL_APP_PASSWORD", "SLACK_BOT_TOKEN"):
     os.environ[_key] = ""
 os.environ.setdefault("TRIAL_WEB_APPLY", "false")  # 운영과 같게 꺼짐. 웹 신청을 시험하는 테스트만 web_apply_on으로 켠다
+# 체험단 잠시 멈춤(운영 기본값은 켬)은 꺼 두고 기존 흐름을 시험한다. 멈춤을 시험하는 테스트만 trials_paused_on으로 켠다
+os.environ.setdefault("TRIALS_PAUSED", "false")
 
 import pytest  # noqa: E402
 
@@ -68,6 +70,14 @@ def web_apply_on(monkeypatch):
     from app.config import get_settings
 
     monkeypatch.setattr(get_settings(), "trial_web_apply", True)
+
+
+@pytest.fixture
+def trials_paused_on(monkeypatch):
+    """체험단 잠시 멈춤(TRIALS_PAUSED)을 켠다. 운영 기본값은 켬이지만 테스트는 꺼 두고, 멈춤을 시험하는 테스트만 이 fixture를 쓴다."""
+    from app.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "trials_paused", True)
 
 
 @pytest.fixture

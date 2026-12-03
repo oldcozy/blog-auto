@@ -8,6 +8,33 @@
 자세한 계약은 각 문서: 고르기·신청 `trials-agent.md`, 결과 확인·선정 이후 `trials-after.md`, 매일 소식 `trials-daily.md`,
 로그인 상태 `login-state.md`, 줄 나누기 `aside-lanes.md`.
 
+## 0. 잠시 멈춤 (2026-12-03 사용자 결정)
+
+무신사 보안 확인(Cloudflare '사람인지 확인')이 강해져 체험단 작업이 계속 막혀서(admin 계정은 12-02 08:30부터 막힘) 앱 전체 스위치로
+체험단을 잠시 멈췄다. 보안 확인을 우회하지 않는 원칙은 그대로다. 코드는 `backend/app/trials/pause.py`, 시험은 `tests/test_trial_pause.py`.
+
+- **스위치**: 환경변수 `TRIALS_PAUSED`(`config.trials_paused`). **코드 기본값은 켬(true)**이라 서버 `.env`를 고치지 않고 push만으로 멈춘다.
+  테스트는 conftest가 꺼 두고, 멈춤을 시험하는 테스트만 `trials_paused_on` fixture로 켠다.
+- **멈추는 것**(무신사에 닿는 작업을 새로 만들지 않음):
+  - 사용자가 누르는 요청은 409 + "체험단은 잠시 멈췄어요…"로 거절: 고르기(`POST /api/trials/picks`), 결과 확인(`POST /api/trials/checks`,
+    관리 명령 `python -m app.trials.checks start` 포함), 로그인 확인(`POST /api/trials/checks/login`: [다시 로그인했어요]·[체크 통과했어요]),
+    신청·이어서 신청(`POST /api/trials/executions`, `…/resume`).
+  - 자동으로 만드는 곳은 조용히 건너뜀: 매일 자동 고르기(`daily.auto_pick_allowed`), 매일 자동 결과 확인·연결기 재시작 뒤 다시 만들기·
+    [체크 통과했어요]의 밀린 일(`check_schedule.auto_check_allowed`). 같은 로그가 쌓이지 않는다.
+  - 연결기 claim(`agent/claim`, `agent/picks/claim`, `agent/checks/claim`)이 체험단 작업을 내주지 않는다(`{"…": null}`).
+    **이미 대기 중인 작업은 닫지 않고 그대로 둔다**(웹 신청 꺼짐 정리도 하지 않음). 풀면 다음 claim에서 이어 간다.
+  - 연결기 스크립트는 서버가 내준 작업 없이 혼자 무신사에 가는 곳이 없다(모든 `aside exec`가 claim 응답에서 시작하고,
+    재시작 정리 `recover_reads`·`recover_orphans`는 서버에 실패·멈춤만 알린다). 그래서 연결기는 고치지 않았다.
+  - 새 작업이 없으니 보안 확인 막힘 메일(`blocked.mail`)도 나가지 않는다.
+- **그대로인 것**: 체험단 기록 보기, 사람이 하는 기록([선정됐어요]·받은 날·후기 마감·글 연결·[앱에서 신청함]), 후기 마감 알림,
+  체험단 설정 저장, 후보 비우기, 상품 후기(쿠팡·무신사 후기 줄), 연결기 연결 상태·heartbeat, `/health/agent.txt`, `python -m app.ops busy`.
+- **화면**: `GET /api/trials/executions`의 `paused` 하나만 본다(`useTrialJobs().paused`). 체험단 화면 맨 위 상태 줄에 멈춤 안내
+  (`TrialPauseNotice`, 보안 확인 띠와 같은 모양), 고르기 카드·결과 확인 카드·신청 체크 칸·이어서 신청·로그인 풀림/보안 확인 띠와 그 버튼은 숨김,
+  대기 작업은 '멈춤 동안 대기' 한 줄, 매일 소식의 '다음 자동 고르기'는 멈춤 문구. 홈은 '오늘 새로 · 잠시 멈춤', 발표 지난 신청은
+  "체험단은 잠시 멈췄어요. 당첨 알림을 받은 카드는 [선정됐어요]" 할 일.
+- **다시 켜는 법**: 서버 `.env`에 `TRIALS_PAUSED=false`를 넣고 `docker compose up -d`(백엔드·워커 재시작). 또는 `config.py` 기본값을
+  `False`로 바꿔 push. 켜면 대기 작업은 그대로 이어 가고, 매일 자동 작업은 다음 claim부터 다시 만든다(이미 지난 시각이면 바로).
+
 ## 1. 단계별 흐름
 
 | 단계 | 언제 시작 | 연결기가 하는 일(Aside 1회 = `aside exec --profile <주인>`) | 서버가 저장·비교 | 끝난 뒤 |
