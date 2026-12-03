@@ -1,0 +1,780 @@
+# 예전 인계 기록 보관 (인계 기록 1~16, 2026-11-13 ~ 11-19)
+
+2026-12-03에 `docs/HANDOFF.md`에서 옮겼다. 내용은 고치지 않았다. 지금 상태는 `docs/STATUS.md`, 그 뒤 경위는 `docs/HANDOFF.md`(인계 기록 17~18)를 본다.
+맨 아래에는 `CLAUDE.md`에 있던 '진행 상황(2026-11-16)'과 '이어서 할 일'을 그대로 옮겨 두었다.
+
+---
+
+# 인계 기록 (2026-11-13)
+
+이 프로젝트를 처음 기획하고 1~4단계를 만든 세션의 내용을 정리한 문서다. 새 세션은 `CLAUDE.md`를 먼저 읽고, 배경과 이유가 필요할 때 이 문서를 본다. 결정이 바뀌면 `CLAUDE.md`를 고치고, 이 문서는 당시 기록으로 둔다.
+
+## 1. 사용자가 원하는 것
+
+- 사진을 올리고 간단한 방향성을 적으면 블로그 글이 자동으로 작성되고 포스팅되는 서비스.
+- 블로그는 개인용이다(읽는 사람은 누구나, 쓰는 사람은 본인 1명). 수익도 기대한다.
+- 서버를 항상 켜두고 휴대폰과 데스크톱 어디서든 접속해 작업하고 싶다.
+- 서버에는 서비스 상시 실행, 로그 모니터링(나중에 다른 프로젝트로 확장), 스토리지 역할을 맡기고 싶다.
+- 형상관리는 GitHub. Claude Code 플러그인 context mode(토큰 절약)와 frontend design(디자인)을 꼭 쓰고 싶다.
+- 대화는 한국어로 한다.
+
+## 2. 기기와 계정
+
+| 기기 | 사양 / 상태 | 역할 |
+|---|---|---|
+| 집 개발 데스크톱 | 라이젠5 7500F, RAM 32GB, RTX 5060(8GB), Windows | 메인 개발, Docker 실행, 네이버 자동화 개발 |
+| 집 서브 노트북 | Windows, 사양 미확인 | 필요할 때 클론해서 사용. 아직 안 씀 |
+| 집 서버용 노트북 | Windows, 사양 미확인(RAM, 저장 공간을 물어봤으나 답 없음), GPU 없음 | 7단계에서 상시 가동 서버 |
+| 회사 PC | Windows 11, Git/Node 24/Python 3.12 있음, Docker 없음 | 코드 작성과 개별 실행만. 지금까지의 작업 장소 |
+
+- AI 계정: 회사 ChatGPT Business(구 Team)와 Codex, Claude Team. 개인 구독은 없다. 사용자는 회사 계정을 이 프로젝트에 써도 괜찮다고 했다.
+- GitHub: `https://github.com/oldcozy/blog-auto` (private, 라이선스 없음). 회사 PC에 로그인 정보가 저장되어 푸시 가능.
+- 커밋 작성자는 회사 PC의 git 전역 설정으로 기록되어 있다. 개인 이메일로 바꿀지 두 번 물었으나 답이 없어 그대로 두었다.
+
+## 3. 결정과 이유
+
+### 플랫폼: 네이버 블로그
+
+- 처음에는 워드프레스(자체 호스팅 + 애드센스)를 권했다. 공식 API로 완전 자동 발행이 되고 수익화 제약이 적어서였다.
+- 사용자가 네이버 블로그로 하고 싶다고 해서 변경했다. 네이버는 공식 글쓰기 API가 없다.
+- 발행 방식은 세 가지 중 (b)로 정했다(사용자가 "권장 사항으로 진행"이라고 함).
+  - (a) 초안만 만들고 직접 붙여넣기 — 구현 완료. 자동화가 깨졌을 때의 대비책으로 유지한다.
+  - (b) 브라우저 자동화로 임시저장까지, 발행 버튼은 사용자가 직접 — **결정, 미구현**.
+  - (c) 발행까지 자동 — 계정 제재와 검색 저품질 위험 때문에 하지 않는다.
+- 네이버 수익(애드포스트)은 운영 기간, 글 수, 방문자 수 조건이 있다. 정확한 기준은 신청 시점에 확인한다.
+- AI가 양산한 글은 검색에서 불리하다. 직접 찍은 사진과 본인 경험 메모, 발행 전 검수가 이 서비스의 강점이므로 유지한다.
+
+### AI 호출: Codex CLI 우선
+
+- 사용자는 무료로 쓰고 싶어 했다. 검토한 것:
+  - **Ollama(로컬)**: RTX 5060 8GB로는 4B~8B급 모델까지 무난하다. 사진 분류나 태그 추출 같은 보조 작업은 가능하지만 한국어 본문 품질이 부족하고, 서버 노트북에는 GPU가 없다. 본문 작성에는 쓰지 않기로 했다.
+  - **Sign in with ChatGPT(구독 사용량을 앱에서 직접 사용)**: 처음에 Plus/Pro 전용이라고 잘못 답했다가, OpenAI 도움말 원문(2026-11-13 갱신)을 확인하고 Business도 대상임을 정정했다. 다만 참여 앱과 등록된 오픈소스 클라이언트만 되고, Business는 워크스페이스 관리자가 앱별로 허용해야 한다. 개발 문서는 오픈소스 앱의 사용량 연동을 아직 Plus/Pro로 적고 있어 문서 간 불일치가 있다. 자체 제작 비공개 앱이 등록 가능한지는 확인하지 못해 보류했다.
+    - https://help.openai.com/en/articles/20001542-using-your-chatgpt-plan-in-other-apps-and-sites
+    - https://developers.openai.com/siwc/quickstart
+  - **Codex CLI**: Business에 포함. 등록이나 앱별 승인이 필요 없다. **1순위로 결정하고 구현했다.**
+  - **유료 API / Gemini 무료 등급**: Codex가 막혔을 때의 대비책. 구조만 열어두고 구현하지 않았다.
+- Codex 방식의 주의점: 사용량이 업무용 Codex 한도와 공유된다. 워크스페이스 관리자가 사용 내역을 볼 수 있다. 계정이 회수되면 멈춘다. 로그인이 풀리면 다시 로그인해야 한다.
+
+### 개발과 배포
+
+- 개발은 집 개발 PC에서 먼저 하고, 서버 노트북 배포는 나중에 한다. 서버로 옮길 때는 레포를 클론해 `docker compose -f docker-compose.yml up -d --build`를 실행한다.
+- 이미지에 들어가지 않는 것은 따로 처리한다: `.env`, DB 데이터와 사진(필요할 때만 이전), Docker 설치, 상시 가동 설정, Codex 로그인.
+- 로그 모니터링과 인프라는 앱과 분리된 별도 묶음으로 서버에 둔다(모든 프로젝트가 공유). 처음에는 Dozzle + Uptime Kuma + Caddy로 가볍게 시작하고, 프로젝트가 늘면 Loki + Grafana로 바꾼다.
+- 서버의 인프라를 개발 PC의 앱과 연결하지는 않는다(개발 PC는 상시 가동이 아니어서 장애 알림만 생긴다). 개발 중 로그는 터미널로 본다.
+- 서버 기본 세팅(상시 가동 설정, Docker, Tailscale, 인프라 묶음)은 앱과 무관해서 미리 해둬도 된다. 우선순위는 앱 개발.
+- 원격 접속은 Tailscale. 회사 PC에서 집 서버로 VPN을 연결하는 것은 회사 보안 정책에 걸릴 수 있어 피한다.
+- 블로그 자체를 집 서버에 올리는 것은 권하지 않았다(워드프레스 검토 당시). 네이버로 바뀌어 지금은 해당 없다.
+
+## 4. 회사 PC에서 확인한 것
+
+- 프런트 빌드(Next.js 16.4.6), 백엔드 테스트 6개 통과.
+- Docker 없이 백엔드 + 워커 + 프런트를 띄워 프런트(프록시) → 백엔드 → SQLite → Codex까지 전체 흐름 실행.
+- Codex CLI 0.168.0, 기본 모델 `gpt-6.1-sol`. 사진 2장으로 초안 생성에 약 32초, 토큰 약 2만 2천. 합성 이미지 1장 분석은 약 9초, 토큰 약 2만(대부분 Codex 기본 지시문으로 보인다).
+- 메모가 한 줄뿐이면 글이 사진 묘사에 머문다. 메모에 감상과 강조할 점을 넣으니 메모 내용이 글의 중심이 됐다. 그래서 업로드 화면에 장소, 한 줄 감상, 강조할 점, 글 방향을 따로 받는다.
+- 저장된 사진의 촬영 정보(EXIF, GPS)가 0건인 것을 확인.
+- 화면은 브라우저에서 폭 480px로 확인(글 보기, 승인 후 화면, 목록, 새 글).
+
+### 확인하지 못한 것
+
+- Docker 실행 전체(한 번도 안 돌렸다). 특히 백엔드 이미지에 Node를 복사해 Codex CLI를 설치하는 방식, 컨테이너 안에서의 `codex login --device-auth`, `codex exec` 읽기 전용 샌드박스.
+- Postgres에서의 동작(SQLite로만 확인).
+- 코드 저장 시 컨테이너 즉시 반영(폴링 설정).
+- 아이폰 HEIC 실제 파일(코드는 있으나 샘플 파일로 확인하지 않음).
+- 휴대폰 실제 접속(큰 사진 여러 장 업로드, 복사 버튼).
+- Codex 사용량이 Business 한도에서 실제로 얼마나 차감되는지(ChatGPT 사용량 화면에서 사용자가 확인해야 한다).
+
+## 5. 회사 PC에 남아 있는 것
+
+- Codex CLI를 npm 전역으로 설치했다(`npm uninstall -g @openai/codex`로 제거 가능). 로그인 정보는 원래 있던 Codex 데스크톱 앱의 것이다.
+- `D:\dev\blog-auto\backend\.venv`, `frontend\node_modules`, `frontend\.next` (모두 git 제외).
+- 테스트로 만든 글과 사진(`backend\data`)은 삭제했다. 실제 시크릿은 없다.
+
+## 6. 다음에 할 일 후보
+
+`CLAUDE.md`의 "집 개발 PC에서 이어서 할 일"이 우선이다. 그 밖에 사용자에게 제안했고 아직 답을 받지 못한 것:
+
+Docker와 네이버 로그인 없이 가능한 것(회사 PC에서도 가능):
+
+1. **문체 샘플 반영** — 본인이 쓴 글 몇 편을 저장해 두고 지시문에 넣어 말투를 따라 쓰게 한다. 샘플은 사용자에게 받아야 한다. (추천 1순위)
+2. **서식 유지 복사** — 본문 복사 시 소제목과 문단 서식이 네이버 에디터에 그대로 붙게 한다. (추천)
+3. **메모 고쳐서 다시 쓰기** — 서버 쪽(`POST /api/posts/{id}/regenerate`에 메모 전달)은 있고 화면만 없다. (추천)
+4. 업로드 화면 보강 — 사진 순서 바꾸기, 빼기, 사진별 한 줄 메모.
+5. 접속 보호 — 와이파이나 Tailscale로 열기 전에 간단한 비밀번호 잠금.
+6. 화면 다듬기 — frontend design 플러그인 사용.
+7. HEIC 실제 파일 확인.
+
+작성은 되지만 확인에 조건이 필요한 것:
+
+- API 제공자(Gemini, Claude) — API 키가 있어야 확인 가능.
+- 서버 인프라 구성 파일(Dozzle, Uptime Kuma, Caddy) — Docker가 있어야 확인 가능.
+- 네이버 임시저장 자동화 — 네이버에 로그인한 브라우저가 필요. 회사 PC에 개인 로그인 세션을 남기지 않으려고 집 PC 작업으로 정했다.
+
+## 7. 사용자에게 받아야 할 것
+
+- 서버 노트북 사양(RAM, 저장 공간) — 인프라 묶음을 어디까지 올릴지 정하는 데 필요.
+- 본인 글 샘플 두세 편 — 문체 반영용.
+- (선택) Gemini 무료 API 키 — 대비용 제공자 확인.
+- (선택) 커밋 작성자 이메일을 개인 것으로 바꿀지.
+
+## 8. 서버 노트북 적용 순서 (7단계)
+
+기본 세팅(앱과 무관, 미리 가능):
+
+1. 상시 가동 설정: 절전 해제, 덮개 닫힘 동작, 충전 제한(60~80%), 정전 후 자동 부팅, Windows 업데이트 재부팅 시간.
+2. WSL2 + Docker 설치, 부팅 시 자동 시작.
+3. Tailscale.
+
+인프라 묶음(별도 레포 또는 별도 compose, 모든 프로젝트 공유):
+
+1. Caddy(서비스별 주소), Dozzle(로그), Uptime Kuma(가동 감시, 텔레그램이나 디스코드 알림).
+2. 백업: DB와 사진을 외장 디스크나 클라우드로 주기 백업. 노트북 디스크 하나는 백업이 아니다.
+
+앱 배포:
+
+1. 레포 클론, 서버용 `.env` 작성.
+2. `docker compose -f docker-compose.yml up -d --build`.
+3. `docker compose exec worker codex login --device-auth`.
+4. Uptime Kuma에 `/health` 등록.
+5. 휴대폰에서 Tailscale로 접속해 확인.
+6. 네이버 자동화를 서버에서 돌리려면 브라우저와 네이버 로그인 세션 유지가 필요하다. 방식은 5단계 구현 때 정한다.
+
+필요해지면: GitHub Actions 자동 배포, Loki + Grafana.
+
+---
+
+# 인계 기록 2 (2026-11-13 오후, 회사 PC 세션)
+
+이 세션에서 바뀐 결정은 `CLAUDE.md`에 반영했다. 여기에는 경위, 겪은 문제, 집에서 이어서 할 순서를 남긴다.
+
+## 1. 이 세션에서 한 일 (커밋 순서)
+
+| 내용 | 비고 |
+|---|---|
+| 회사 PC에 WSL2 Ubuntu 26.04 + Docker Engine 설치, Docker 전체 실행 확인 | Docker Desktop은 회사 라이선스 조건 때문에 쓰지 않음 |
+| 접속 보호(`APP_PASSWORD`), 업로드 화면 보강(사진 순서/빼기/사진별 메모), Alembic 도입 | Orca 워커 2개(Codex, Claude)로 병렬 작업 후 합침 |
+| 복사 HTML: 문단 사이 빈 줄, 모든 글자에 크기 지정 | 네이버 에디터가 크기 없는 글자를 커서 위치 크기로 붙임 |
+| 꾸미기 블록과 컨셉: 네이버 감성(기본), 담백하게, **맛집 리뷰형**, **참고 블로그** | 참고 글: https://m.blog.naver.com/khjrich99/224475466552 를 분석해 맛집 리뷰형을 만듦 |
+| 수정 요청(전체/부분 다시 쓰기), 되돌리기 | 부분 수정은 사진을 첨부하지 않아 사용량을 아낌 |
+| 참고 블로그 등록(구성 뼈대만 저장) | `/style` 화면 아래쪽 |
+| 대표 이미지 자동 생성(사진 2×2 + 가게 이름/특징 글자) | Codex 워커가 `cover-image` 브랜치에서 작업, 퇴근 직전 main에 합침. Docker 재빌드 후 화면 확인은 아직 |
+| 붙여넣기 시험 화면 `/paste-test` | 어떤 서식이 네이버 에디터에 살아남는지 확인용 |
+
+## 2. 겪은 문제와 교훈
+
+- **네이버 계정 보호조치**: Playwright가 띄운 Chrome(원격 디버깅 포트, "자동화 소프트웨어가 제어 중")에서 사용자가 네이버에 로그인하자 '아이디 보호조치'가 걸렸다. 사용자가 해제하고 비밀번호를 바꿨다. 이후 브라우저 자동화를 접고 복사 방식으로 확정했다. 다시 제안하지 않는다.
+- Chrome 확장(Claude in Chrome)은 `blog.naver.com` 접근이 정책상 막혀 있다.
+- **WSL 설치**: `wsl --install` 뒤 일반 "다시 시작"을 누르면 Windows 업데이트와 함께 밀린 VirtualMachinePlatform 켜기가 적용되지 않았다. "업데이트 및 다시 시작"으로 해결했다.
+- **WSL 유휴 종료**: 열린 WSL 창이 없으면 Ubuntu가 몇 초 뒤 꺼져 컨테이너도 같이 내려갔다. `%USERPROFILE%\.wslconfig`에 `instanceIdleTimeout=-1`, `vmIdleTimeout=-1`.
+- **Orca 워커를 코디네이터 탭에 띄우기**: `orca terminal create`로 현재 작업 공간에 탭을 만들고 다른 worktree로 `cd` 한 뒤 Codex를 실행하는 방식을 시도했다. Orca는 터미널과 작업 공간이 다르면 `worker-start --worktree <그 worktree>`를 거부하고, `--worktree current`로 붙이면 Codex 샌드박스 안에서 `orca`(PATH 밖)를 실행하지 못해 보고를 못 한다. **워커는 `worker-start --worktree new-child`(또는 해당 worktree 경로)로 Orca가 직접 띄우게 한다.** 또 Codex는 새 폴더에서 처음 실행할 때 "Trust this folder?"를 묻는다(사용자가 직접 선택).
+- 워커가 브라우저 시험 중 실제 Docker 앱(3000/8000)에 글을 올려 Codex 사용량을 쓴 일이 있었다. 작업 지시서에 "원래 저장소의 Docker 앱에 요청하지 말 것"을 넣는다.
+- Windows 터미널의 curl로 한글 폼 값을 보내면 깨진다. 시험할 때는 UTF-8 파일(`-F "field=<file"`)로 보낸다.
+
+## 3. 집 PC에서 이어서 할 순서
+
+1. `git pull`
+2. `.env` 만들기: `copy .env.example .env` 후 `APP_PASSWORD`(원하는 비밀번호), `SESSION_SECRET`(32바이트 이상 무작위, 예: `python -c "import secrets;print(secrets.token_hex(32))"`)을 채운다. 회사 PC `.env`의 `testpass123`은 시험용이다.
+3. `docker compose up --build` → 백엔드가 시작하면서 Alembic 마이그레이션(0001~0006)을 자동 적용한다.
+4. `docker compose exec worker codex login --device-auth` (최초 1회, 회사 ChatGPT Business 계정)
+5. 브라우저 http://localhost:3000 → 로그인 → 새 글 → 컨셉 "맛집 리뷰형"으로 실제 사진 몇 장 올려 보기
+6. `/style` 아래 "참고 블로그"에 마음에 드는 글 주소 등록 → 컨셉 "참고: …"로 써 보기
+7. 대표 이미지: 승인 화면의 "대표 이미지" 카드에서 만들고 저장해 보기(작업 지시서는 `docs/tasks/cover-image.md`, 기록용)
+8. 휴대폰 테스트: 집 PC 호스트(Windows)에 Tailscale 설치 → `tailscale serve`로 `localhost:3000`을 HTTPS로 → 휴대폰 Tailscale 앱으로 접속 → `/paste-test`와 실제 글을 네이버 블로그 앱에 붙여넣어 서식 확인
+
+## 4. 남은 작업 후보
+
+- 휴대폰 네이버 블로그 앱 붙여넣기 결과에 따라 휴대폰용 복사 방식 조정(서식이 깨지면 글자 복사 기본 등)
+- 실제 사진으로 맛집 리뷰형/참고 블로그 컨셉 결과 다듬기(지시문 `backend/app/ai/base.py`)
+- 참고 블로그 컨셉의 정렬: 지금은 AI가 `:::center`로 감싸야 가운데 정렬이 된다. 참고 글이 전부 가운데면 맛집 리뷰형처럼 앱이 전체를 가운데로 그리게 할 수 있다(참고 글 저장 시 가운데 비율 계산)
+- 본인 글 샘플(문체) 받아서 반영
+- 화면 다듬기(frontend design 플러그인)
+- 서버 노트북 배포(인계 기록 1의 8절)
+
+## 5. 회사 PC에 남아 있는 것
+
+- WSL2 Ubuntu(사용자 `jyahn`) + Docker Engine, `.wslconfig`, Docker 볼륨(시험 글 1~7번, 컨테이너 안 Codex 로그인)
+- Orca worktree: `C:\Users\jy.ahn\orca\workspaces\blog-auto\{upload-photos,auth-lock,cover-image}` 와 같은 이름의 브랜치(합친 뒤에는 지워도 됨)
+- 메모리: `C:\Users\jy.ahn\.claude\projects\D--dev-blog-auto\memory\` (네이버 자동화 보호조치 기록)
+
+---
+
+# 인계 기록 3 (2026-11-13 저녁 ~ 11-15, 집 PC 주말 세션)
+
+> 2026-11-16 정리: 아래 Codex 워커(Orca) 방식은 제거했고 지금은 Aside 연결기만 쓴다. 현재 방식은 [trials-agent.md](tasks/trials-agent.md).
+> 2026-11-16 체험단 실제 신청 연결 후속: [체험단 에이전트 연결](tasks/trials-agent.md).
+> 앱에서 실제 신청 작업을 만들고 Windows 연결기가 작업마다 전용 Codex 워커를 시작하도록 수정했다.
+> 일반 대화 우편함 방식은 미착수 문제가 있어 제거했다. Alembic 0015~0017이며 서버는 대상 사이트의 세션을 쓰지 않는다.
+> 전용 워커의 화면 조작 도구는 읽기 전용 창 목록 조회로 확인했다. 구 연결기는 종료하고 새 버전으로 시작해야 한다.
+> `TRIAL_AGENT_TERMINAL`은 실행 보고용 전용 대화 또는 실행용 Codex 대화로 설정하며 개발 조정 담당 Claude는 지정하지 않는다.
+> 멈춘 32개 작업은 종료되었다. 사용자 결정으로 첫 실행 2개 제한은 제거했으며, 한 묶음 최대 100개·동시 한 묶음·사용자 동의를 유지한다.
+> 실제 계정의 체험단 신청은 아직 실행하지 않았다. PC·Orca 대화·연결기가 켜져 있어야 하며 카카오는 미지원.
+
+회사 PC의 Claude가 바로 이어받도록 남긴다. 바뀐 결정은 `CLAUDE.md`에도 반영했다. 이 세션의 작업은 전부 main에 합쳐 푸시했다(마지막 `09992f7`). 작업 브랜치는 지웠다.
+
+## 1. 한 일 (main 커밋 순서)
+
+| 내용 | 계약/문서 |
+|---|---|
+| 글 분량을 메모 양·사진 수로 정함, 반복·사진 묘사·해설 금지, 참고 뼈대 압축, 참고 글 제목 기록(`posts.reference_title`) | 계기: 앙호두 글(참고 3개)이 어색함 |
+| 막다른 길 없애기(묶음 A): 작성/올림 취소, 다시 쓰기 실패 시 초안 유지, Codex 로그인·한도 오류 시 대기열 일시 정지, 워커 상태(`worker_state`) | `docs/tasks/usability-audit.md` (남은 것 묶음 E) |
+| 네이버 블로그 느낌 재디자인(frontend-design 플러그인), 버전 기록(`post_versions`), 충돌 방지(`base_updated_at` → 409), 올리기 5단계 체크, 대표 이미지 꾸밈 스타일 6종(제목은 항상 가게 이름) | 사용자가 화면 확인 후 만족 |
+| 인프라 설계 초안 | `docs/INFRA.md` |
+| 인스타 카드뉴스: 글 N개(1~8) → 카드(1080×1350) + 캡션, 매거진 사진 스타일 기본, 브랜드 설정(계정 이름 임시 `@yourmagazine`, 포인트 색 `#F5BA28`, 회차, 고정 해시태그), 가게별 메뉴 사진, 같은 스타일로 새로 만들기, 올림 완료 | `docs/tasks/insta-cards.md` |
+| 상단 메뉴: 내 글 / 카드뉴스 / 내 문체, 카드뉴스 탭에서는 "+ 새 카드뉴스" | |
+| 휴대폰 업로드 500 수정: `proxy.ts`를 거치는 요청 본문 한도 10MB → 300MB(`next.config.ts`의 `proxyClientMaxBodySize`) | |
+| 새 글 입력 보호: 글자 localStorage + 사진 IndexedDB 자동 임시 저장(7일), 실패 시 화면 유지·다시 올리기, 올리기 전 사진 긴 변 2000px로 줄이기, 진행률 | 계기: 휴대폰에서 다 쓴 글이 실패 후 사라짐(복구 불가였음) |
+| 글 옵션 6가지: 기타 요청(`posts.extra_request`), 참고 글 여러 개(`ref:a,b,…` 중 무작위 하나, `ref:auto`는 예전 글용), 얼굴 모자이크(사진별 체크, OpenCV YuNet, 원본 보존, `<이름>.blur.jpg`), 본문 `[해시태그]` 제거, 가게 정보 이모지 형식(📍위치/📍찾아가는 길/⏰영업시간/📞전화번호/🅿️주차), 제목 `장소 \| 문구` 고정(워커가 `fix_title`로 보정) | `docs/tasks/post-options.md` |
+
+마이그레이션은 0007~0012까지 늘었다(백엔드/워커 시작 시 자동 적용).
+
+## 2. 일하는 방식 (사용자 결정, 이 PC 메모리에만 있던 것)
+
+- **에이전트 3개 분담**: `.claude/agents/`의 `ui-ux`, `backend`, `ai-writing`을 동시에 백그라운드로 돌린다. 메인 세션은 계약 문서(`docs/tasks/*.md`) 작성 → 에이전트 배분 → 반영·커밋. 공통 규칙 `.claude/agent-rules.md`.
+- **에이전트가 끝나면 묻지 않고 바로 반영**: 백엔드 테스트 + 프런트 `tsc` → 필요한 재빌드/재시작 → 동작 확인 → 작업 브랜치에 커밋. **main 합치기와 푸시는 사용자에게 묻는다.**
+- 프런트를 크게 바꾼 뒤에는 Next 개발 캐시를 지우고 재시작한다(`docker compose exec -T frontend sh -c 'rm -rf .next/* .next/.[!.]*'` → `docker compose restart frontend`). 안 그러면 "Export … doesn't exist" 오류가 났다.
+- 테스트는 `.env`의 `APP_PASSWORD`와 상관없이 돈다(`conftest.py`가 비움).
+- 커밋 작성자 `oldcozy <young1007450@gmail.com>`.
+
+## 3. 회사 PC에서 이어서 시작하는 순서
+
+1. `git pull` (main). 회사 PC 저장소에서 `git config user.name oldcozy`, `git config user.email young1007450@gmail.com`이 되어 있는지 확인.
+2. **Docker 이미지 재빌드가 필요하다**: 백엔드에 `opencv-python-headless`와 얼굴 찾기 모델(YuNet, Dockerfile이 커밋 고정 주소 + SHA-256 확인으로 받음), 글꼴이 추가됐다.
+   `wsl -d Ubuntu --cd /mnt/d/dev/blog-auto -- docker compose up -d --build`
+   → 시작하면서 마이그레이션 0007~0012 자동 적용. 회사 PC의 DB·사진·Codex 로그인은 회사 PC Docker 볼륨에 있어 집 데이터와는 별개다.
+3. Docker 없이(SQLite) 돌릴 때: `pip install -r requirements-dev.txt`로 opencv가 깔린다. YuNet 모델 파일이 없으면 Haar cascade로 대체된다(정확도 낮음). 모델을 쓰려면 받아서 `.env`의 `FACE_MODEL_PATH`에 경로를 적는다(주소와 SHA는 `backend/Dockerfile`).
+4. 회사 PC에는 Tailscale을 깔지 않는다(사용자 결정). 휴대폰 시험은 집 PC(`https://ahn.tail3c793c.ts.net`, `tailscale serve --bg 3000`)에서만.
+
+## 4. 확인하지 못한 것 (실제 Codex·실기기)
+
+- 실제 Codex로: 바뀐 지시문의 앙호두 전후 비교, 제목 `장소 | 문구` 형식 준수, 기타 요청 반영, 카드뉴스 문구 생성, 수정 요청.
+- 실제 사람 얼굴 사진으로 모자이크 정도(사용자 휴대폰 사진으로 확인 필요).
+- 가게 정보 이모지 형식을 PC 네이버 에디터에 붙였을 때 빈 줄과 🅿️ 유지.
+- 휴대폰 네이버 블로그 앱 붙여넣기, 대표 이미지·카드 휴대폰 저장/공유, 새 글 임시 저장(비행기 모드 실패 → 다시 올리기).
+
+## 5. 남은 일과 열린 제안
+
+- 제목 예시의 "내돈내산"을 협찬 글에도 따라 쓸 수 있음 → 메모에 있을 때만 쓰게 할지 사용자에게 제안해 둠(답 없음).
+- 집 PC 보안: 집 PC 이더넷이 공인 IP라 3000/8000 포트가 Windows 방화벽만으로 막혀 있다. compose 포트를 `127.0.0.1:`로 묶자고 제안(아직 안 함). Tailscale serve는 localhost로 넘기므로 묶어도 휴대폰 접속은 된다.
+- 블로그를 같이 관리하는 사람 1명 공유: 그 사람이 Tailscale 앱 설치(3안). tailnet 멤버 초대가 "Needs Approval" 상태였다. 멤버 대신 기기 공유(Share)를 권했고, 멤버로 승인하면 ACL로 `ahn:443`만 허용하자고 제안.
+- 카드뉴스: 스크린샷 검은 띠 자동 자르기, 가게 4곳 마무리 카드 샘플, 빈 목록의 "글 골라서 카드뉴스 만들기" 버튼 정리(제안만).
+- 사용성 점검 묶음 E, 본인 글 문체 샘플 받기, 서버 노트북 배포와 도메인(`docs/INFRA.md`).
+- 하지 않기로 한 것: 피클 AI 등 제3자 에이전트로 네이버 자동 발행(계정 위험, 결정사항 위배), 인스타 비공식 로그인 자동화.
+
+---
+
+# 인계 기록 4 (2026-11-16, 회사 PC 세션: 체험단 기능)
+
+집 PC의 Claude가 이어받도록 남긴다. 브랜치는 **`trials`**(main에 아직 안 합침). 되살리기용 태그 **`trials-before-ai-pick`**(26928b9).
+
+## 1. 만든 것: 체험단 탭 (무신사)
+
+최종 흐름(사용자 결정):
+1. **AI가 고르기**: 취향 문구(매번 수정, 최근 문구 불러오기)와 최대 후보 수를 적고 [Aside에게 고르게 하기] → Aside가 무신사 체험단 목록을 훑어 **신청 없이** 후보만 돌려줌 → "AI 후보" 탭에 고른 이유·옵션 표시. 이미 신청·선정 이후·후보에서 뺀 상품은 제외(명령에 번호 목록 전달 + 앱에서 한 번 더 거름).
+2. **확인 후 실제 신청**: 후보를 100개 단위로 선택·제외·옵션 수정 → 동의 체크 → [실제 신청] → PC의 **연결기**(`scripts/trial_agent.py serve`)가 상품마다 `aside exec --json`으로 Aside에 신청을 맡기고 결과(JSON 한 줄)를 앱에 기록.
+3. 신청함 → 선정/미선정 → 받음 → 글 씀 관리.
+
+설정(체험단 탭 [설정]): 배송 요청사항(기본 "문 앞에 놔주세요", 띄어쓰기 차이는 같은 문구로 봄), **필수 동의 대행**(기본 꺼짐, 켜면 개인정보 수집·이용/제3자 제공/패널티 정책/0원 명시 결제만 체크, 선택 동의·실금액·결제수단·목록 밖 동의는 멈춤), 상품 사이 무작위 대기(사용자 결정으로 무작위 유지).
+
+자세한 계약: `docs/tasks/trials-agent.md`(현재 기준), 지운 기능과 되살리는 방법: `docs/tasks/trials-removed.md`, 옛 계약: `trials.md`, `trials-2.md`.
+
+## 2. 거쳐 온 결정 (다시 제안하지 말 것)
+- **카카오 선물하기 체험단은 하지 않는다.** PC 접속을 카카오가 막아 두었고(모바일 전용), 우회는 계정 제재 위험.
+- **우리 서버는 무신사를 직접 읽지 않는다**(robots.txt가 수집 금지). 목록 읽기와 클릭은 사용자 브라우저(Aside)에서만.
+- 무신사 체험단 페이지에는 자동화 감지가 켜져 있다(`isAutomationGuardEnabled`, `/preuser/api/v1/automation-signals`, 관찰 모드, 블랙리스트 엔드포인트 존재). 사용자가 위험을 알고 자기 계정으로 쓰기로 결정. **감지 회피 장치는 넣지 않는다**(무작위 대기만 사용자 결정으로 유지).
+- 실행 주체: Codex 워커(Orca + computer-use) → **Aside CLI**로 교체. Codex 방식은 화면 캡처·좌표 계산이라 느리고 다중 모니터 좌표 오류가 반복됐다. Aside는 로그인 확인 시험이 6초.
+- 북마크 가져오기·규칙 분류·차례로 신청·Codex 실행·옛 Aside 지시문 복사·자동 갱신은 지웠다(되살리기는 `trials-removed.md`).
+- 역할 분담(사용자 결정): 코드 수정은 Claude(+서브에이전트), Codex에는 맡기지 않는다.
+
+## 3. 집 PC에서 똑같이 쓰는 순서
+1. 코드: `git fetch` → `git checkout trials` (main에 합쳤다면 main). `git config user.name oldcozy`, `git config user.email young1007450@gmail.com` 확인.
+2. `.env`에 추가(값은 회사 PC와 달라도 됨, 커밋 금지):
+   - `TRIAL_AGENT_TOKEN=` 32바이트 이상 무작위(`python -c "import secrets;print(secrets.token_hex(32))"`)
+   - `TRIAL_AGENT_API_BASE=http://127.0.0.1:8000`
+   - (선택) `TRIAL_AGENT_ASIDE=`(aside.exe 경로, 비우면 PATH → `%LOCALAPPDATA%\Aside\CLI\current\aside.exe`), `TRIAL_AGENT_ASIDE_PROFILE=`(브라우저 프로필 id)
+3. `docker compose up -d --build` → 마이그레이션이 0020까지 자동 적용. 확인: `docker compose exec -T postgres psql -U blog -d blog -tc "select version_num from alembic_version"`.
+4. **Aside 설치**(Windows) → 첫 설정에서 Chrome 데이터 가져오기와 비밀번호 가져오기는 **Skip** → AI 구독은 **Claude** 연결 → **Set up Aside CLI** 실행(사용자 PATH에 `%LOCALAPPDATA%\Aside\CLI\current` 추가됨, 새 터미널부터 인식) → 기본 브라우저 지정·사용 통계는 꺼도 됨 → **Aside 브라우저에서 무신사 로그인**.
+5. 확인: `aside host profiles`(프로필이 connected), `aside exec --json --timeout 3m "https://www.musinsa.com/preuser/main 을 열고 로그인 상태만 확인해. 아무것도 누르지 마."` → `"outcome":"completed"`, 로그인됨.
+6. **연결기 실행**(Windows 호스트, Orca 불필요): `python scripts/trial_agent.py serve`. 표준 라이브러리만 쓴다. **집 PC는 호스트에 Python이 없으므로 Python 3.12를 설치**하거나 `backend/.venv`를 만든다. 백그라운드로 두려면 PowerShell `Start-Process ... -WindowStyle Hidden -RedirectStandardOutput "$env:LOCALAPPDATA\blog-auto\trial-agent\connector.log"`. 한 PC에 하나만(로컬 잠금). 체험단 화면에 "PC 실행기 연결됨"이 보이면 정상.
+7. 체험단 화면 [설정]에서 배송 요청사항·필수 동의 대행을 다시 정한다(DB가 PC마다 따로라 설정도 따로).
+8. **연결기 자동 실행 등록**(로그인할 때 자동으로 켜지고, 비정상 종료되면 다시 켬. 관리자 권한 불필요):
+   ```
+   powershell -ExecutionPolicy Bypass -File scripts\install_trial_agent_task.ps1
+   Start-ScheduledTask -TaskName "blog-auto 체험단 연결기"
+   ```
+   - `scripts/run_trial_agent.ps1`이 연결기를 감싸 실행한다. Python은 `backend\.venv` → `py` → `python` 순서로 찾고, 다른 경로면 `-Python "경로"`.
+   - 해제: `powershell -ExecutionPolicy Bypass -File scripts\install_trial_agent_task.ps1 -Uninstall`
+   - 로그: `%LOCALAPPDATA%log-auto	rial-agent\connector.log`(실행 중 출력은 `connector.log.tmp`, 끝나면 합쳐짐)
+   - 이미 다른 방법으로 띄운 연결기가 있으면 먼저 끈다(단일 실행 잠금).
+9. **휴대폰에서 쓰기**: 집 PC Tailscale 주소(`https://ahn.tail3c793c.ts.net`)로 체험단 화면을 열어 AI 고르기·신청을 누르면 집 PC의 Aside가 처리한다. PC는 절전 끄기, Docker·Aside(무신사 로그인)·연결기가 켜져 있어야 한다. **화면 잠금 상태에서 Aside가 동작하는지는 미확인** — 처음 한 번 잠근 채 1~2개로 시험.
+
+집 PC와 회사 PC는 Docker DB가 따로라 **체험단 기록(중복 방지 목록)도 따로**다. 같은 계정으로 양쪽에서 신청하면 앱의 중복 방지는 서로 모른다(Aside가 페이지의 "이미 신청"을 보고 거르는 것만 공통).
+
+## 4. 겪은 문제와 해결
+- **프런트가 옛 코드를 계속 보여 줌**(Docker 개발 서버가 파일 변경을 놓침, 여러 번): `docker compose exec -T frontend sh -c "rm -rf .next/* .next/.[!.]*"` → `docker compose restart frontend`.
+- **워커가 지운 코드를 계속 실행**(옛 `.pyc` 캐시): `docker compose exec -T worker sh -c "find /app/app -name '*.pyc' -delete"` → `docker compose restart worker`.
+- **연결기를 다른 Orca 대화에서 띄우면 워커 시작 실패**(Codex 방식 시절). Aside 방식은 Orca와 무관.
+- **Codex 로그인 토큰 무효화(token_revoked)**: 회사 PC에서 블로그 초안 생성이 "로그인 풀림"으로 멈춤 → 컨테이너에서 `codex logout` 후 `codex login --device-auth`. 집/회사 번갈아 로그인 때문으로 추정(미확정). 앱의 로그인 풀림 감지(`classify_failure`)는 실제 출력으로 동작 확인됨.
+- Windows의 Git Bash curl로 한글 폼 값을 보내면 깨진다 → UTF-8 파일로 `-F "x=<file"`.
+- 무신사 목록 카드는 `<a>`가 아니라 `div.gtm-impression-content[data-content-type=preuser][data-content-id]`이고 가상 스크롤이다(북마크 시절 정보, 다시 필요하면 참고).
+
+## 5. 회사 PC에 설치·설정된 것
+- WSL2 Docker(그대로), **Aside + Aside CLI**(Claude 구독 연결, 무신사 로그인), **context-mode 플러그인**(`/plugin marketplace add mksglu/context-mode` → `/plugin install context-mode@context-mode`, `ctx-doctor` 전부 PASS).
+- `.env`에 `TRIAL_AGENT_TOKEN` 등(시험용 `APP_PASSWORD=testpass123`도 그대로).
+- 연결기는 숨김 프로세스로 실행 중(PC를 끄면 꺼짐, 다시 켤 때 6번처럼 실행).
+- Orca의 끝난 대화·작업 폴더(upload-photos, auth-lock, cover-image)는 정리함.
+
+## 6. 남은 일과 확인 못 한 것
+- AI 고르기(2차 작업)의 실제 Aside 실행 결과, 실제 신청 성공(아직 실제 신청 성공 0건), 필수 동의 화면에서의 실제 동작.
+- Aside 창 최소화·화면 잠금 상태에서 동작하는지.
+- 선정/미선정을 Aside로 읽어 자동 반영 → 인계 기록 5에서 구현.
+- `trials` 브랜치를 main에 합치고 푸시(사용자 확인 필요).
+- 루트의 커밋 안 된 `AGENTS.md`(옛 CLAUDE.md 사본) 정리.
+
+# 계정 기능 적용 순서 (2026-11-16, `accounts` 브랜치)
+
+계정 2개(관리자 + 한 명)와 계정별 데이터 분리. 계약과 결정은 `docs/tasks/accounts.md`. 실행 중인 앱에 적용할 때 이 순서대로 한다.
+
+1. **코드 반영 후 마이그레이션**: `docker compose up -d --build backend worker` → 백엔드·워커 시작 때 Alembic **0021**(users, owner_id, 계정 단위 유일 제약, 체험단 마지막 신청 결과 `last_result_*`, 옵션 고르는 기준 `option_criteria`)이 자동 적용된다. 확인: `docker compose exec -T postgres psql -U blog -d blog -tc "select version_num from alembic_version"` → `0021`. 기존 행의 `owner_id`는 비어 있다.
+   - 적용 직후 `.env`에 `APP_PASSWORD`가 있으면 첫 관리자를 만들 때까지 모든 API가 401이고 로그인 화면에 "첫 관리자를 만들어 주세요"가 뜬다(예전 단일 비밀번호로는 더 이상 로그인되지 않는다). `APP_PASSWORD`가 비어 있으면 그동안은 잠금 없이 기본 사용자로 동작한다.
+   - `SESSION_SECRET`이 32바이트 이상이어야 로그인할 수 있다.
+2. **첫 관리자 만들기**(기존 데이터가 전부 이 계정으로 옮겨진다):
+   `docker compose exec backend python -m app.users create --username <아이디> --display-name <이름> --admin`
+   → 비밀번호를 두 번 묻는다(화면에 안 찍힘). 파이프로 넣으려면 `--password-stdin`. Docker 없이: `cd backend && .venv\Scripts\python -m app.users create ...`.
+   아이디는 영문 소문자·숫자·밑줄 3~30자, 비밀번호는 길이 제한 없음(빈 값만 안 됨). 목록 `python -m app.users list`, 비밀번호 재설정 `set-password --username <id>`.
+3. **두 번째 계정**: 관리자로 로그인 → 상단 [사용자 관리](`/admin/users`) → 만들기(아이디·이름·임시 비밀번호). 상대방은 로그인 후 [계정]에서 비밀번호를 바꾼다.
+4. **Aside 프로필 만들기·연결**(계정마다 다른 무신사 로그인):
+   - 같은 PC의 Aside에서 상대방용 브라우저 프로필을 새로 만들고, 상대방이 그 프로필에서 직접 무신사에 로그인한다.
+   - `aside host profiles`로 각 프로필의 PROFILE 값을 확인한다.
+   - [사용자 관리]에서 계정마다 Aside 프로필 id를 넣는다(또는 `python -m app.users set-aside-profile --username <id> --profile <PROFILE>`). 관리자 자신의 계정에도 지금 쓰던 프로필 id를 넣어야 한다.
+   - 프로필이 없는 계정은 체험단 고르기·신청을 만들 수 없고, 이미 대기 중인 작업은 실행하지 않고 닫힌다.
+5. **연결기 다시 시작**: 새 연결기가 작업마다 주인의 프로필로 `--profile`을 붙인다. `.env`의 `TRIAL_AGENT_ASIDE_PROFILE`과 `--aside-profile` 인자는 없앴다(남아 있으면 무시, 인자는 오류). 작업 스케줄러로 돌고 있으면 로그오프·로그인하거나 작업을 끝냈다가 다시 실행한다.
+6. 각 계정에서 체험단 [설정](배송 요청사항·필수 동의 대행·옵션 고르는 기준)과 문체 샘플·참고 블로그·인스타 브랜드 설정을 확인한다(계정별이라 두 번째 계정은 비어 있다).
+
+되돌리기(`alembic downgrade 0020`)는 두 계정이 같은 체험단·같은 참고 글을 갖고 있거나 둘 다 진행 중 작업이 있으면 예전 유일 제약을 만들지 못해 실패한다. 계정 정보와 주인 정보는 지워진다.
+
+# 인계 기록 5 (2026-11-16 저녁, 회사 PC → 집 PC)
+
+## 1. 오늘 회사 PC에서 끝낸 것 (`trials` 브랜치, 아직 main에 안 합침)
+- 계정 기능(위 "계정 기능 적용 순서")과 체험단 선정 이후 기능(`docs/tasks/trials-after.md`): Alembic **0022**까지.
+  - 발표일 저장·D-day, 신청함 기본 정렬 **발표 임박순** + 보기 **전체 / 발표 남 / 발표 전**, 10개씩 쪽 넘기기.
+  - [결과 확인](하루 한 번 자동): Aside가 `https://www.musinsa.com/preuser/history`(체험단 활동, 탭 전체/신청/당첨/종료) 목록만 읽어 당첨/미당첨 반영, 빈 발표일 채움. 신청 상세(배송지·전화가 보임)는 열지 않는다. **실제 Aside로는 아직 안 돌려 봄.**
+  - 선정 이후: [받았어요] → 후기 마감 D-10, [블로그 글 쓰기](`/new?trial=<id>`), 글 올림 완료 시 체험단 "글 씀".
+  - 체험단과 연결된 글은 초안 끝에 "이 글은 무신사 체험단으로 제품을 무상으로 제공받아 … 후기입니다." 문구를 한 번 붙인다(`worker.py`의 `_with_trial_notice`).
+- 신청 지시문: 전체 동의 아래가 전부 허용된 [필수]면 "전체 동의" 한 번, [선택]이 섞이면 하나씩.
+- 비밀번호 길이 제한 없음(빈 값만 거절).
+- 연결기 실행기(`run_trial_agent.ps1`)·자동 실행 등록 스크립트: Windows PowerShell 5.1에서 백틱 줄 잇기가 깨져 연결기를 못 띄우던 문제 수정.
+
+## 2. 회사 PC 상태
+- 실행 중인 앱에 0022까지 적용함. 적용 전 DB 백업: `D:\dev\blog-auto-backup\blog-20261116-164313.dump`(pg_dump -Fc).
+- **첫 관리자 계정은 아직 안 만듦**(사용자가 직접 비밀번호를 정함). 그래서 앱은 "첫 관리자를 만들어 주세요" 잠금 상태.
+- 연결기는 실행기로 숨김 실행 중(작업 스케줄러 등록은 안 함).
+- worktree `D:\dev\blog-auto-accounts`(브랜치 `accounts`, 지금 `trials`와 같은 커밋)는 작업이 끝나 지워도 된다(`git worktree remove ../blog-auto-accounts`).
+
+## 3. 집 PC에서 이어서 하는 순서
+1. `git fetch && git checkout trials && git pull`.
+2. `docker compose up -d --build` → 백엔드 시작 때 0021·0022가 자동 적용된다. 집 PC DB는 회사 PC와 따로라 데이터는 집 PC 것 그대로다. 먼저 백업을 권장:
+   `docker compose exec -T postgres pg_dump -U <POSTGRES_USER> -d <POSTGRES_DB> -Fc > blog-before-0021.dump`
+3. 프런트가 옛 화면이면 `.next` 지우고 재시작(인계 기록 4의 4절). 새 페이지(`/account`, `/admin/users`)가 있으니 frontend 재시작은 필수.
+4. 위 "계정 기능 적용 순서" 2~6: 관리자 만들기 → (집 PC의) Aside 프로필 id를 관리자 계정에 연결(`aside host profiles`로 확인, 회사 PC 프로필 id와 다르다) → 연결기 다시 시작.
+5. 자동 실행을 원하면 `powershell -ExecutionPolicy Bypass -File scripts\install_trial_agent_task.ps1`.
+
+## 4. 남은 일
+- 실제 Aside로 [결과 확인] 한 번 돌려 보고 `CHECK_SCREEN_GUIDE`(scripts/trial_agent.py) 다듬기. 당첨 표시 문구는 첫 당첨 때 확인.
+- 두 번째 사람 계정과 그 사람 Aside 프로필 만들기.
+- 휴대폰 폭에서 새 화면(결과 확인 상자, 후기 마감 상자, 새 글 화면 체험단 띠) 확인.
+- `trials`를 main에 합치기(사용자 확인 필요), 루트 `AGENTS.md` 정리.
+
+---
+
+# 인계 기록 6 (2026-11-16 밤, 집 PC → 회사 PC)
+
+인계 기록 5의 순서대로 집 PC에 계정·체험단을 적용하고, 아내 계정(seul)으로 실제 체험단 신청을 처음 성공시켰다. 모든 작업은 main에 있다(브랜치 없음).
+
+## 1. 집 PC 적용 상태
+- DB 0023까지(0021·0022는 PC를 켤 때 백엔드가 새 코드로 자동 적용, 0023은 아래 제외 조건). 백업: `D:\dev\blog-auto-backup\blog-home-20261116-0022.dump`, `...-before-move-to-seul.dump`.
+- 계정: `admin`(사용자 본인, 관리자), `seul`(아내). **집 PC의 기존 데이터(글 2·카드뉴스 1·문체 1·참고 블로그 4·인스타 브랜드)는 사용자 요청으로 전부 seul로 옮김.**
+- Aside: 집 PC 프로필 `af491107-c9ea-4301-9067-f7e1ecbd4df5`(이름은 "안재영 (직장)"이지만 **무신사는 아내 계정으로 로그인**) → seul 계정에 연결. admin에는 프로필 없음(본인 신청은 회사 PC에서).
+- Python 3.12(winget, 사용자 범위) 설치, 연결기 작업 스케줄러 등록(`-Python %LOCALAPPDATA%\Programs\Python\Python312\python.exe`).
+- `.env`에 `TRIAL_AGENT_TOKEN` 등 추가.
+
+## 2. 겪은 문제와 해결
+- **고르기에서 옵션이 비어 있음**: 무신사 상세는 신청 버튼을 눌러야 옵션 목록이 나와 고르기 단계(누르지 않음)에서 못 봄. 신청 단계에는 취향 문구가 아니라 [설정]의 "옵션 고르는 기준"만 넘어가는데 seul은 비어 있었다 → seul 기준을 채우고(사이즈 M/95, 신발 240, 모자·화장품 FREE, 무난한 색), 지시문은 옵션이 안 보이면 기준의 희망 옵션을 적게 함.
+- **후보가 적음**: Aside가 235개쯤 훑고 16개만 고름(지시문이 "맞지 않으면 채우지 마라"로 엄격). → 범주마다 최소 3개, 범주에 맞으면 기본으로 고르고 분명히 어긋나는 것만 빼게(애매하면 고르고 reason에), 시간이 부족하면 상세 열기 건너뛰기. 결과에 "전체 N개 중 M개" 표시(`scanned`).
+- **필수 동의 대행 켰는데 blocked**: 스위치만 켜고 [설정 저장]을 안 누름(PUT 요청 없음). 저장 안 됨 표시는 아직 없음(개선 후보).
+- **Aside `402 Insufficient credits`**: 집 PC Aside가 Claude 구독에 연결되지 않아 Aside 무료 크레딧을 쓰다 22개 신청 후 멈춤. Settings › Models에서 Claude(Subscription) 연결 후 정상. (`aside account list`의 `provider: google`은 Aside 로그인 방식이지 AI 제공자가 아니다.)
+- 무신사 체험단 패널티 정책: **1.5만 원 초과 상품 당첨 시 22% 제세공과금**. 동의 대행을 켜면 이 동의도 체크된다. 사용자에게 알림.
+
+## 3. 오늘 추가한 기능 (main 커밋)
+- 체험단 **제외 조건**(`trial_settings.exclude_criteria`, 0023): AI 고르기 지시에 넣고, 쉼표 낱말은 앱이 상품명·브랜드로 한 번 더 거름. 계약 `docs/tasks/trials-exclude.md`.
+- 최근 취향 문구 **✕ 지우기**(`DELETE /api/trials/picks/recent-prompts`).
+- 고르기 지시문 다듬기(위 2절), `scanned` 표시.
+- **멈춘 신청 작업 이어서 하기**(`POST /api/trials/executions/{id}/resume`, 작업 출력에 `remaining`·`retryable`, 화면의 [남은 N개 이어서 신청]). 계약 `docs/tasks/trials-resume.md`. 실제 앱 화면으로는 아직 안 눌러 봄.
+- 테스트 명령에 `-v "D:/dev/blog-auto/scripts:/scripts"` 추가(`.claude/agent-rules.md`, 연결기 테스트가 필요).
+
+## 4. 오늘 밤 신청 진행 (seul)
+- 1차 94개 작업: 22개 신청 성공 후 크레딧 부족으로 중단. #98(페르메논 머슬핏 크롭 피그먼트 긴팔 블랙)은 결과 불명확(applying/unknown).
+- 2차 71개 작업을 사용자가 돌려 두고 잠. 메인 세션이 감시 스크립트(일회성, 저장소 밖 scratchpad)로 작업이 멈추면 남은 상품을 새 작업으로 이어 가고(최대 3번, 크레딧·한도 오류면 중단), 마지막에 #98을 다시 신청하도록 함. 결과는 아래 5절.
+
+## 5. 밤사이 결과
+- 2차 작업 `7041f749…`(71개): 22:21경 시작 → 23:34경 끝까지 멈추지 않고 `completed`. 신청 70개, 이미 신청됨 1개. 이어서 하기(resume)는 쓸 일이 없었다.
+- #98(페르메논 머슬핏 크롭 피그먼트 긴팔 블랙): 23:36 마지막 작업 `19236f12…`로 다시 신청 → `applied`.
+- seul 계정 체험단 합계: `applied` 94개, `new` 54개(고르기 후보 중 아직 신청하지 않은 것). 실패·확인 필요 0개.
+- Aside Claude 구독으로 약 75개를 1시간 15분 동안 돌렸고 한도 오류는 없었다.
+
+## 6. 회사 PC에서 할 일
+1. `git pull` → 프런트 `.next` 지우고 재시작, 백엔드·워커 재시작(0023 자동 적용). 연결기는 다시 시작(지시문 변경).
+2. 회사 PC admin 계정 [설정]에 제외 조건을 필요하면 적는다.
+3. 남은 개선 후보: 설정 스위치를 바꾸고 저장하지 않으면 "저장 안 됨" 표시, 이어서 하기 화면 실제 확인, 휴대폰 폭 확인, 당첨 결과 확인(Aside로 응모 내역 읽기) 실제 실행.
+
+# 인계 기록 7 (2026-11-17 아침, 회사 PC)
+- 집 PC 커밋(인계 기록 6)을 받아 회사 PC 앱에 반영: DB 0023(백업 `D:\dev\blog-auto-backup\blog-20261117-081748-before-0023.dump`), 백엔드·워커·프런트 재시작, 연결기 재시작. pytest 582 passed.
+- 회사 PC 계정: `admin`(사용자 본인, 관리자) 생성 → Aside 프로필 `0b52d5ae-4d78-438c-9cfe-6d476a101752`(본인 무신사) 연결. 기존 회사 PC 데이터는 admin으로 옮겨짐.
+- **결과 확인 첫 실제 실행**: 처음 두 번은 Aside 브라우저의 무신사 로그인이 풀려 있어 로그인 화면에서 멈춤(정상 동작, 입력·우회 없음). 사용자가 다시 로그인한 뒤 성공: 응모 내역 85줄 확인, 발표 전 83, 확인 못 함 1, 못 맞춘 줄 1.
+  - 무신사 로그인은 **자동 로그인(로그인 상태 유지)을 체크**해야 오래 유지된다. 하루 한 번 자동 확인은 PC 켜짐 + 연결기 + Aside 무신사 로그인 세 가지가 다 있어야 돈다.
+- 회사 PC도 연결기 **작업 스케줄러 자동 실행 등록**(`scripts\install_trial_agent_task.ps1`, backend\.venv의 Python 사용). 집 PC는 인계 기록 6에서 이미 등록(`-Python %LOCALAPPDATA%\Programs\Python\Python312\python.exe`). 두 PC 모두 Windows 로그인 때 연결기가 켜진다. Aside 앱은 두 PC 모두 로그인 때 스스로 켜진다(회사 PC 재부팅 후 확인).
+- 남은 후보: 로그인 풀림을 앱에서 크게 알리기(제안만, 사용자 답 전).
+
+# 인계 기록 8 (2026-11-17 오후, 회사 PC)
+
+## 1. 오늘 바뀐 것 (main에 들어감)
+- **에이전트 구성**: 메인(조정+공통) 아래 Orca 고정 기능 담당 4개 — 블로그·카드뉴스·체험단·후기(`.claude/agents/`, 규칙 `.claude/agent-rules.md`, 화면 공통 규칙 `docs/ui-guide.md`). 작업 폴더 `C:\Users\jy.ahn\orca\workspaces\blog-auto\<blog|cards|trials|reviews>`, 브랜치 `oldcozy/<이름>`. Orca 담당은 이 회사 PC에만 있다(집 PC에서는 새로 띄워야 함).
+- **디자인**: 모노 셀렉트(흰 바탕·검은 굵은 글자·노토 산스 KR, 주 버튼 파랑, 알약 버튼). 되돌리기 태그 `design-before-mono`. 앱 이름 **써봄**(글꼴 함렛), 홈 인사도 함렛. 계정 메뉴에 **화면: 자동/밝게/어둡게**. 공용 부품 `SettingsLink`·`NewLink`·`ScopeSwitch`. frontend-design 플러그인을 회사 PC에 설치(집 PC는 이미 있음).
+- **홈 한눈에 보기**(`/`): 무작위 인사, 오늘 할 일(세 기능 합침), 체험단·블로그·카드뉴스 요약(`/api/home/<기능>`, 공용 스키마 `HomeSummary`). 블로그 목록은 `/blog`.
+- **블로그·카드뉴스**: 목록 범위 '전체/내 것'(전체 기본), 블로그 설정(`/style`)·카드뉴스 설정(`/collections/settings`) 분리, 상단의 새 글 버튼은 각 목록 머리로. 카드뉴스 한 묶음 디자인 통일. **대표 이미지 15종**(새 6·기본 띠 4·예전 5) + 기기 사진 섞어 만들기.
+- **체험단**: 탭 'AI Pick / 신청완료 / 선정결과', 신청완료 보기 '발표 완료 / 발표 대기', 선정결과 보기 '선정/미선정', 체험단 설정 화면(`/trials/settings`), 신청은 하단 확인 창, 진행·이어서 신청은 맨 위 상태 줄, 모든 탭 쪽 넘기기, 카드 결과 배지는 상품명 오른쪽·긴 상품명 한 줄(…). 최대 후보 기본 150. 동의는 '전체 동의' 한 번이 기본. Aside 지시문에 셸·localhost 금지(NO_SANDBOX). 결과 확인은 발표 지난 것만 읽는 증분(필요 시 '전체 다시 맞추기'), 앱 밖 응모 내역 가져오기로 무신사/앱 개수 일치. **매일 체험단 소식**(하루 한 번 자동 고르기, 새로 올라온 수·AI가 고른 수, DB 0024).
+- **계정(회사 PC)**: `admin` 생성, Aside 프로필 `0b52d5ae-…`(본인 무신사) 연결. 연결기는 작업 스케줄러로 자동 실행.
+- **DB**: 회사 PC는 **0026**까지(0024 매일 소식, 0025 상품 후기, 0026 쿠팡 '리뷰 쓸 상품' 가져오기). 백업 `D:\dev\blog-auto-backup\blog-20261117-081748-before-0023.dump`.
+
+## 2. 진행 중 (담당 브랜치에만 있음, main에 아직 없음)
+- **상품 후기(쿠팡 먼저)**: 계약 `docs/tasks/product-reviews.md`(쿠팡 리뷰 화면 구조 포함), DB 0025는 main에 있음. 후기 담당이 `/api/reviews`·첨삭·화면(블로그 담당이 시작한 것을 stash `716706a3`에서 이어받음), 체험단 담당이 연결기 '후기 등록' 작업(`review_agent.py`, Aside가 사진 첨부·등록). 흐름: 초안+사진 → 첨삭 → [이대로 등록] → Aside 등록. 첫 시험은 쿠팡 1건을 지켜보며.
+- **대표 이미지 꾸밈 위치 끌기**(블로그 담당).
+- **쿠팡 '리뷰 쓸 상품' 가져오기**(사용자 요청): [쿠팡에서 가져오기] → Aside가 리뷰관리 목록을 읽기만 → 새 상품만 '작성할 상품'(todo). 등록은 그 상품의 review_url로 바로. 체험단 담당(서버·연결기)·후기 담당(화면). 계약 `docs/tasks/product-reviews.md` 끝 절.
+
+## 3. 집 PC에서 이어 하는 순서
+1. `git checkout main && git pull`. 백업 후 `docker compose up -d --build`(0024·0025 자동). 프런트 `.next` 지우고 재시작(새 페이지 폴더 많음).
+2. 연결기 다시 시작(지시문이 많이 바뀜). 집 PC 연결기는 seul 계정용 프로필.
+3. Orca 담당이 필요하면 집 PC에서 새로 띄운다(규칙·정의는 저장소에 있음). 회사 PC 담당 브랜치의 진행 중 작업은 회사 PC에서 마무리해 main에 넣은 뒤 가져간다.
+4. Aside가 'sandboxed agent commands access localhost' 관리자 권한을 물으면 **거절**(필요 없음).
+
+## 4. 확인 못 한 것
+- 휴대폰 폭 실제 화면(체험단 카드 배지·상품명 펼침, 하단 확인 창, 홈 카드), 밝은 모드 일부 화면.
+- 실제 음식 사진으로 대표 이미지 15종, HEIC 미리보기.
+- 쿠팡 리뷰관리 목록 탭 이름, 별점 누를 때 문구, Aside의 사진 첨부 가능 여부(첫 등록 시험에서).
+- '이번 주 올림'은 올린 날짜 칸이 없어 수정일 기준(정확히 하려면 published_at 칸 추가).
+
+## 5. 추가 (2026-11-17 저녁, 회사 PC)
+- **상품 후기(쿠팡) main에 들어감**: 상단 메뉴 '후기'(`/reviews`). 후기 담당(화면·첨삭 `reviews.py`, `ai/reviews.py`, 워커 첨삭)과 체험단 담당(연결기 `review_agent.py`: 후기 등록·'리뷰 쓸 상품' 가져오기)을 합쳤다. 흐름: [쿠팡에서 가져오기](Aside가 리뷰관리 목록을 읽기만) → '작성할 상품' → 초안·사진 → 첨삭 → [이대로 등록] → Aside가 review_url로 바로 가서 별점·본문·한줄 요약·사진 첨부 후 등록. **실제 쿠팡으로는 아직 한 번도 안 돌려 봄**(첫 시험은 1건을 지켜보며, 사진 첨부 가능 여부 확인).
+- 고친 것: 로그인 잠금이 `/api/reviews/agent/*`를 막아 연결기가 401로 멈춤 → `main.AGENT_PATHS`에 더함(새 연결기 경로를 만들면 여기도). 라우터 순서: review_agent·sync 라우터를 `/api/reviews/{id}`보다 먼저 include.
+- **대표 이미지**: 꾸밈 위치 끌기(스타일별 자유/위아래/모서리/자리 버튼), 사진 고르기는 누른 순서대로·[+] 칸 같은 줄, 만든 뒤 [공유] 아래 세 버튼 [이미지 새로 만들기]·[꾸밈 스타일 새로 만들기]·[같은 꾸밈 스타일로 새로 만들기], 스타일 직접 고르기는 접힘.
+- 집 PC: `git pull` 후 재빌드·재시작이면 0025·0026 자동. 연결기도 재시작(후기 작업 추가). 집 PC 연결기는 seul 프로필이라 쿠팡 후기는 그 Aside 프로필의 쿠팡 로그인이 필요.
+
+- **추가 2 (16시, main d19bc15)**: 대표 이미지 무작위 값을 사진용(`photo_seed`)과 꾸밈용(`decor_seed`)으로 나눔 → [이미지 새로 만들기]는 사진 배치·자르기만, [꾸밈 스타일 새로 만들기]는 스타일만, [같은 꾸밈 스타일로 새로 만들기]는 꾸밈 색·변형만(`docs/tasks/cover-styles.md`). 쿠팡 가져오기는 '리뷰 작성' 탭 [리뷰 작성] 버튼의 `data-reference`(completedOrderVendorItemId)를 key로 읽음(버튼에 링크가 없음, 첫 실제 가져오기에서 3개 모두 빠졌던 원인). 등록 때 review_url이 비면 그 버튼으로 들어감. 다시 가져올 때 목록에서 사라진 '작성할 상품'은 '기간 지남'(failed + 고정 문구, 초안 있는 건 그대로), 작성 기한은 `answers.deadline`(D-day 표시). 후기 화면에 '기간 지남' 탭, 가져오기 결과 문구 중복 수정.
+- 다음: 사용자가 [쿠팡에서 가져오기]를 다시 눌러 3개(휴대폰 케이스·다꾸 스티커·깔창)가 들어오는지 확인 → 쿠팡 1건 첫 등록 시험(사진 첨부 확인).
+- **추가 3 (16시 반, 회사 PC)**: 후기 첨삭을 최소 700자(1200 안팎)·블로그 후기 말투(해요체, 산 계기→받았을 때→써 보며→좋은 점→아쉬운 점→추천)로. 사실은 풀어 쓰고 연결만, 말 안 한 성능·수치는 금지. 700자 미만이면 워커가 한 번 보강. 말투 참고는 **다른 구매자 리뷰**(사용자 정정: 내 리뷰가 아님) → 블로그 문체 샘플 → 기본. **DB 0027**: `product_reviews.peer_reviews`(JSON)·`peer_reviews_at`. [쿠팡에서 가져오기]가 목록을 읽은 뒤 상품 5개까지 상품평 베스트 리뷰 5개를 읽기만 함(실패해도 목록 결과는 유지), 후기 상세 [다른 구매자 리뷰 다시 읽기]. 짧은 초안이면 자주 나오는 항목으로 질문 칩.
+- **담당 변경**(사용자 지적 "체험단 담당이 왜 일을 하는거야?"): 후기의 Aside 작업(쿠팡 등록·가져오기·다른 구매자 리뷰)과 `review_agent.py`는 **후기 담당**. 연결기의 후기 절은 `scripts/review_jobs.py`로 분리(`trial_agent.py`가 불러 씀). 규칙 `.claude/agent-rules.md`.
+- 확인 못 한 것: 쿠팡 상품평 영역 생김새(첫 실행 note로 다듬기), 실제 Codex 700자 결과.
+- 집 PC: `git pull` 후 재시작이면 0027 자동. 연결기 재시작 필수(`review_jobs.py` 새 파일).
+- **16시 50분 가져오기 확인(마지막)**: 결과 '새 상품 0개 · 이미 있음 3개'로 정상(작성할 상품 3개: 휴대폰 케이스·다꾸 스티커·깔창 #1~3, 기한 문구 없음). 그러나 **다른 구매자 리뷰는 0개** — 세 후기 모두 `product_url`·`review_url`이 비어 peer 대상에서 빠졌다. Aside 메모: [리뷰 작성하기] 버튼 `data-reference`에 `productId`·`deliveryDate`·`vendorItemId`도 들어 있음.
+  - **다음 할 일(후기 담당)**: 가져오기 때 data-reference의 productId·vendorItemId·deliveryDate까지 받아 `review_url`(`https://my.coupang.com/productreview/register?completedOrderVendorItemId=…&productId=…&deliveryDate=…&vendorItemId=…`)과 `product_url`(`https://www.coupang.com/vp/products/<productId>?vendorItemId=…`)을 채우고, 이미 있는 후기도 빈 주소면 다시 가져올 때 채운다. 그 뒤 [쿠팡에서 가져오기] → 다른 구매자 리뷰 읽힘 확인(상품평 영역 생김새는 첫 실행 note로 지시문 다듬기) → 깔창 #3 다시 첨삭해 700자·말투 비교(지금 #3은 예전 규칙의 68자 첨삭 결과).
+  - **첨삭 순서(사용자 결정 17시)**: 후기를 쓸 때 **상품 정보를 먼저 읽고 → 사용자가 입력한 내용(초안·별점·빠른 체크·사용 기간·추천 대상·사진 수)을 읽고 → 쓴다.** DB 0028 `product_reviews.product_info`(Text, main에 들어감). 후기 담당 할 일: (1) 다른 구매자 리뷰를 읽을 때 같은 상품 페이지에서 상품 정보(상품명·주요 특징·소재·크기·구성·사용법, 판매자 설명 요약 1500자 안팎)도 읽어 product_info에 저장(`peer_reviews_at`은 "상품 페이지를 읽은 때"), (2) 첨삭 지시문을 [상품 정보] → [사용자 입력] → [다른 구매자 리뷰(말투 참고)] 순으로 넣고, 상품 정보는 상품을 바르게 부르고 사용자 경험과 이어 주는 데만 쓴다(사용자가 겪지 않은 효과를 경험처럼 쓰지 않음, 예: "설명에 아치 높이 ~라고 되어 있는데 평발인 제게 맞았어요"처럼 사용자 입력과 연결될 때만), (3) 후기 상세에 읽어 온 상품 정보 접힘 보기, (4) 테스트·문서.
+  - 집 PC에는 Orca 담당이 없으니 새로 띄운다(정의 `.claude/agents/`, 규칙 `.claude/agent-rules.md`). 회사 PC 담당 브랜치는 모두 main과 같음(남은 작업 없음).
+
+# 인계 기록 9 (2026-11-17 밤, 집 PC → 회사 PC)
+
+## 1. 한 일
+- **회사 PC 작업 받기**: `git pull`(인계 기록 8까지, 0028) → 백업(`D:\dev\blog-auto-backup\blog-home-20261117-before-pull.dump`) → 재빌드·`.next` 지우기·재시작·연결기 재시작. 모두 정상.
+- **집 PC에도 Orca 기능 담당 4개**: Orca 이름 블로그·카드뉴스·후기·체험단(작업 폴더 `C:\Users\young\orca\workspaces\blog-auto\<blog|cards|reviews|trials>`, 브랜치 `oldcozy/<이름>`, `--setup skip`). 일은 메인이 `orca terminal send`로 주고 `orca terminal wait --for tui-idle`로 끝을 기다렸다.
+  - 집 PC는 작업 폴더에 `.env`가 없어 테스트를 `docker compose run` 대신 `docker run ... blog-auto-backend`로 돌린다(전체 약 10분). 메인 폴더에 `frontend\node_modules`가 없어 타입 검사는 `blog-auto-frontend` 이미지 안에서.
+- **Aside 작업 동시 실행(줄 나누기)** — 사용자 요청("Aside는 다중 세션인데 왜 하나씩?"), 계약 `docs/tasks/aside-lanes.md`.
+  - 체험단 줄(신청·고르기·결과 확인)과 후기 줄(후기 등록·쿠팡 가져오기)이 **동시에** 돈다. 같은 줄 안에서는 하나씩.
+  - 서버 claim 조건에서 다른 줄 조건을 뺐다(`trials/executions.py`·`picks.py`·`checks.py`, `review_agent.py`).
+  - 연결기 `serve --lane all|trials|reviews`(기본 all = 스레드 두 개). 잠금은 줄마다 `<state-dir>/lane-<줄>.db`(옛 `bridge-lock.db`는 안 씀). 로그 줄마다 `lane`. 한 줄의 예상 못 한 오류는 그 줄만 30초 쉬고 다시(401/403은 프로세스 종료). 작업 스케줄러·`run_trial_agent.ps1`은 그대로.
+  - 실제 확인: 체험단 신청이 도는 동안 쿠팡 가져오기가 3분 만에 끝남(새 상품 33개).
+- **쿠팡 리뷰 가져오기 하루 한 번 자동** — 사용자 요청, 계약 `docs/tasks/review-daily-sync.md`, **DB 0029**(`review_syncs.trigger`, `review_settings.auto_sync`, `product_reviews.missing_since`).
+  - 예약은 **서버**가 한다(서버 노트북 이전 대비, PC 예약 작업 없음): 가져오기 claim 때 `ensure_daily_sync` — 한국 시간 **오전 9시 이후**, 그날 가져오기(수동 포함)가 없고, 자동 가져오기 켜짐, 쿠팡 가져오기를 한 번이라도 한 계정만.
+  - 목록에서 사라진 등록 전 후기(todo·draft·polishing·polished)는 `missing_since`만 채워 '기간 지남' 탭으로(상태는 그대로, **예전엔 failed로 바꿨던 동작을 바꿈**, 초안 있는 것도 대상). Aside가 `complete: true`(목록 끝까지 읽음)라고 할 때만 판정. 다시 보이면 비움.
+  - 기한은 목록 화면 안에서 보이는 것만 읽음(상세 안 열고 [리뷰 작성] 안 누름).
+  - 후기 설정에 자동 가져오기 켜기/끄기, 가져오기 칸에 '마지막(자동) · 다음 자동'.
+- 자동 체험단 동작 확인(사용자 질문): 결과 확인 하루 한 번(24시간 간격), 자동 고르기 오전 9시 이후 하루 한 번(설정 문구 없으면 최근 취향 문구). **자동으로는 고르기까지만, 신청은 사람이 확인 후**(사용자 결정 유지).
+
+## 2. seul 신청 결과 (집 PC)
+- 작업 `f3c6f149…`(93개, 21:24 시작 → 23:13 `completed`): **93개 모두 신청**, 실패·확인 필요 0개. 도중에 쿠팡 가져오기가 동시에 돌았다.
+- seul 체험단 합계: `applied` 187개, `new` 26개(아직 신청 안 한 후보).
+- 신청이 끝난 뒤 따로 띄웠던 후기 전용 실행기(`--lane reviews`)를 끄고 작업 스케줄러 연결기를 새 코드(기본 `all`, 두 줄)로 다시 시작해 확인함.
+- seul 결과 확인(당첨/미당첨)은 집 PC에서 아직 한 번도 안 돌았다(신청이 Aside를 쓰고 있었음). 다음에 집 PC 연결기가 켜지면 하루 한 번 자동으로 돈다.
+
+## 3. 회사 PC에서 할 일
+1. `git pull` → 백엔드·워커 재시작(0029 자동), 프런트는 기존 파일만 바뀜(그대로 반영, 이상하면 `.next` 지우고 재시작).
+2. **연결기 재시작 필수**(줄 나누기·새 가져오기 지시문). 새 코드는 기본 `all`이라 한 프로세스가 두 줄을 같이 돈다. 회사 PC 연결기 프로필(본인 계정)로 쿠팡 가져오기를 쓰려면 그 Aside 프로필에 쿠팡 로그인.
+3. 내일 오전 9시 이후 첫 **자동 가져오기**가 도는지 확인: `review_syncs`에 `trigger='daily'` 행, 결과 메시지에 `complete`로 '목록에서 사라짐 N개' 판정이 됐는지, 기한(`answers.deadline`)이 채워졌는지. complete가 안 오면 사라짐 판정은 하지 않는다(안전).
+4. 회사 PC Orca 담당 브랜치는 `git merge main`으로 최신을 받은 뒤 일한다(집 PC 담당 브랜치 `oldcozy/reviews`·`oldcozy/trials`는 main에 합쳐짐).
+
+## 4. 확인 못 한 것
+- 후기 화면(기간 지남 탭, 자동 가져오기 설정) 브라우저 확인.
+- 전체 테스트에서 `test_accounts.py::test_collections_only_take_own_posts_and_others_read_only`(카드뉴스)가 한 번 실패, 따로 돌리면 통과(원인 미확인, 순서·시간 문제로 보임).
+- 서버 노트북 이전 시: 연결기는 Aside가 있는 Windows PC에서 서버 주소(`--api-base` 또는 `.env`)로 붙는다. 자동 작업 예약은 서버 쪽이라 그대로.
+
+# 인계 기록 10 (2026-11-18 오전, 회사 PC)
+
+## 1. 한 일
+- 집 PC 작업(인계 기록 9, DB 0029) 받아 재시작, 회사 PC 담당 4곳 작업 폴더를 main으로 맞춤. 밤사이 Orca가 업데이트로 다시 시작돼 담당 창이 닫혀 있었다. 4곳 모두 다시 띄움(작업 폴더는 그대로).
+- 후기: 쿠팡 가져오기 때 `data-reference`로 상품 주소·리뷰 작성 주소 채우기, 상품 페이지에서 상품 정보(`product_info`) 읽기, 첨삭 순서 '상품 정보 → 사용자 입력 → 다른 구매자 리뷰'. **실제 쿠팡으로는 아직 안 돌려 봄**(사용자가 [쿠팡에서 가져오기]를 누른 뒤 확인).
+- 날짜 의존 버그: 체험단 매일 고르기·결과 확인, 후기 하루 한 번 가져오기의 기록 시각을 판단과 같은 시계로(테스트가 실제 오늘 날짜와 겹치면 실패하던 것).
+- **점검 목록 체계**(사용자 요청: 메인이 이끌며 개선점·자잘한 버그·불필요한 코드를 계속 찾아 목록으로): 담당별 점검 `docs/audit/{blog,cards,trials,reviews,common}.md`, 종합 목록 **`docs/BACKLOG.md`**(지금/다음/나중). 담당 보고에 `발견:` 줄을 넣는 규칙(`.claude/agent-rules.md` 보고 형식 4).
+- **서버 노트북 계획**(램 8GB·SSD 256GB·내장 그래픽, 가비아 도메인): `docs/INFRA.md` 0절 — Aside 때문에 Windows 11 + WSL2, 램 예산·증설 확인, 가비아 → 네임서버 Cloudflare, 텔레그램 알림, 원격 데스크톱으로 다시 로그인, 진행 순서. 14절 — 로그인 유지 종합(자동 로그인은 하지 않음, 계정·서비스별 로그인 상태 + 하루 한 번 확인 + 풀리면 멈춤·알림 + 사람이 다시 로그인).
+
+## 2. 다음
+- 사용자 확인 뒤 BACKLOG '지금' 칸을 담당들에게 넘긴다(메인 몫 M1·M2·M3·M7·문서).
+- 서버 사기 전에 '서버 이전 준비 묶음'(S)과 '로그인 상태 묶음'(L)·공통 알림(N).
+- 9시 이후 첫 자동 고르기·쿠팡 자동 가져오기 결과 확인.
+- 루트의 추적 안 된 `AGENTS.md`·`.codex/`는 예전 CLAUDE.md 사본 등이다. 사용자에게 묻고 정리한다.
+
+## 3. 추가 (2026-11-18 오전~점심, 회사 PC)
+- **9시 자동 고르기 실패 원인**: 쿠팡 자동 가져오기와 같은 Aside 프로필에서 동시에 돌다 23분 제한을 넘겼고, 시간 초과 뒤에도 세션이 남아(T1) 연결기가 68분 붙잡혔다. 고침: Aside 출력은 파일로 받아 시간 초과 즉시 돌아오고, 이 작업의 세션이라고 확실할 때만 `aside session stop`. 쿠팡 가져오기는 10시로 옮김. 고르기는 **사용자 결정(느려도 끝까지)**: 화면을 넘겨 보며 읽기만(페이지 API 직접 읽기 금지), 150개 기준 60분 제한, 자동 고르기가 로그인 외 이유로 실패하면 그날 1시간 뒤 한 번 더.
+- **쿠팡 9시 자동 가져오기 정상**: 상품 주소 3개 채움, 다른 구매자 리뷰·상품 정보 3개 상품 읽음(상세 설명은 대부분 이미지라 이미지 속 글자로 요약).
+- **BACKLOG '지금' 11개 완료**: T1·T4·T8·T10·T11, R2(무신사 후기는 직접 등록)·R3(쿠팡 승인 때 별점 필수)·R13, B4(제목 장소 중복)·B5(큰 JPEG 메모리 391→112MB), C1·C2(예전 카드 판단을 서버로, **DB 0030**), 메인 M1·M2·M3(포트 127.0.0.1)·M7(워커 init)·문서. 순서 따라 실패하던 테스트 3개도 고침. 전체 테스트 936개 통과.
+- 고르기 결과 '신규 N건 중 M건 골랐어요 · 전체 X건 중 Y건', 홈 '오늘 새로'는 오늘 처음 본 번호 수(첫 기록 날은 '처음 기록' 설명, `HomeStat.note`). 오늘 10:12 고르기가 첫 기록이라 179개(열려 있던 전체)가 기준이 됐고 내일부터 진짜 신규가 나온다.
+- 알림은 **슬랙**(개인 워크스페이스, 공용 채널 + 계정별 DM, INFRA 0-4). 루트 `AGENTS.md`·`.codex/`는 `D:\dev\blog-auto-backup\untracked-20261118\`로 옮김.
+- 집 PC: `git pull` 후 재시작이면 0030 자동. 포트가 `127.0.0.1`로 바뀌어도 `tailscale serve`(localhost:3000)는 그대로 된다. 집 PC `.env`에 `TRIAL_AGENT_PICK_TIMEOUT`이 있으면 그 값이 60분 기본값보다 우선한다(없애는 것을 권함). 연결기 재시작 필수.
+
+## 4. 추가 (2026-11-18 오후, 회사 PC) — 알림·로그인 상태 묶음
+- **알림은 Gmail**(슬랙은 회사 계정이라 접음): `backend/app/notify.py`(SMTP + 앱 비밀번호, 슬랙은 선택). 회사 PC `.env`에 `NOTIFY_EMAIL_USER`·`NOTIFY_EMAIL_APP_PASSWORD`·`NOTIFY_EMAIL_TO` 넣었고 시험 메일 도착 확인. **집 PC `.env`에도 같은 세 줄을 넣어야** 집에서 알림이 간다(값은 사용자가 직접). 시험: `docker compose exec backend python -m app.notify test`.
+- **로그인 상태 묶음**(계약 `docs/tasks/login-state.md`, DB **0031** `service_logins`·`users.notify_email`):
+  - 공통(메인): `app/logins.py`(상태 보고·바뀔 때 메일·하루 뒤 한 번 더·다시 확인됨), `GET /api/logins`, 계정 화면·사용자 관리 '알림 메일' 칸, 홈 빨간 안내, 워커가 10분마다 다시 알림 확인. 테스트는 conftest의 `reset_logins`가 상태를 비우고 메일을 막는다.
+  - 체험단: 점검·고르기(`logged_in`)·결과 확인·신청 결과로 보고, 풀리면 자동 고르기·결과 확인 멈춤·신청 409, [다시 로그인했어요] → 2분 확인 → 미뤄진 자동 작업 이어 감, 자동 고르기 결과 메일.
+  - 후기: 쿠팡 보고, 풀리면 자동 가져오기 멈춤·등록은 '로그인 기다림', [다시 로그인했어요] → 3분 확인, 새로 쓸 상품 메일.
+  - 블로그: Codex 만료 즉시 메일, **블로그 화면 [Codex 다시 로그인]**(기기 코드, 관리자만, 15분), 한도 초과는 풀리는 시각까지 쉼.
+  - 카드뉴스: 'AI 없이 직접 쓰기', Codex 풀림 안내.
+- 무신사·쿠팡 다시 로그인은 사람이 직접: 서버 노트북에 **Chrome 원격 데스크톱**(회사 PC에는 깔지 않음). INFRA 0-5절.
+- 확인 못 한 것: 실제 쿠팡·무신사 로그인 화면에서 Aside가 '로그인 필요'로 답하는지, 실제 Codex 기기 코드 로그인, 화면들 브라우저 확인. 마지막 전체 테스트(b63effe 기준): 1001 통과·1 건너뜀, tsc 통과. 17:01 앱·연결기 새 코드로 재시작, 그 뒤 회사 PC 종료(사용자 요청).
+- 집 PC 순서: `git pull` → 재시작(0031 자동) → `.env`에 알림 세 줄 → **연결기 재시작 필수**(로그인 확인 작업 새로 생김) → 계정 화면에서 알림 메일 확인.
+
+# 인계 기록 11 (2026-11-18 저녁, 집 PC — 서버 노트북 준비)
+
+## 1. 한 일
+- 회사 PC 작업(인계 기록 10, 0030·0031) 받아 적용: 백업 `D:\dev\blog-auto-backup\blog-home-20261118-before-pull.dump`, `docker compose up -d`(포트 127.0.0.1), 집 `.env`의 `TRIAL_AGENT_PICK_TIMEOUT=15m`은 주석 처리(60분 기본값), 부팅 직후 돌던 seul 자동 고르기(신규 23건 중 14건, 전체 310건)·쿠팡 자동 가져오기가 끝난 뒤 연결기 재시작.
+- seul 쿠팡 자동 가져오기는 **쿠팡 로그인 풀림**으로 실패 → 사용자가 Aside seul 프로필에서 다시 로그인 후 [다시 로그인했어요] 필요.
+- 집 PC Tailscale은 부팅 직후라 "starting"으로 보였을 뿐, 곧 연결됨(`ahn`·`iphone171`, serve `https://ahn.tail3c793c.ts.net` 정상 — 인계 기록 12에서 바로잡음). 집 PC `.env`에 알림 세 줄 없음(값을 안 가져옴).
+- **서버 노트북 준비**(사용자: Windows 11 Home, 램 12GB, i7-8750H, GTX 1050, 와이파이, 포맷 안 함, 집 PC 데이터만 옮김, 도메인 아직 없음, 노트북에 Claude Code 설치해 이어 함):
+  - `docker-compose.server.yml`(로그 회전, 메모리 한도, 프런트 healthcheck), `docker-compose.yml` 포트를 `BACKEND_PORT`·`FRONTEND_PORT`로 바꿀 수 있게(기본 8000/3000 그대로).
+  - `scripts/server/export-data.sh`·`import-data.sh`(DB 덤프 + 사진 볼륨, SHA256 확인). 집 PC에서 별도 프로젝트로 내보내기 → 넣기 → 운영 빌드로 띄우기까지 시험 통과(0031, seul 체험단 247건, 사진 16MB, 메모리 약 190MB).
+  - 노트북 설치 순서 `docs/SERVER_SETUP.md`(0절 노트북 정리: **게임만 지우고 문서·영상·사진은 절대 지우지 않음, 지우기 전 목록 확인**, 1~8절).
+## 2. 다음
+- 노트북의 Claude가 `docs/SERVER_SETUP.md`를 0절부터 따라 한다. 데이터 옮기기 직전에 집 PC 연결기를 멈춘다(4절).
+
+# 인계 기록 12 (2026-11-18 밤, 집 PC)
+
+## 1. 한 일
+- **마감 지난 후보 신청 막기**(사용자 보고: seul 신청 시 "#259: 신청 전이고 마감 전인 무신사 체험단만…" 422). 원인: 카드에 '마감 지남' 표시만 있고 체크 칸·전체 선택·N개씩 선택은 마감을 안 봄(체크는 쪽을 넘어 유지) + 서버 start는 하나라도 섞이면 요청 전체 거절. 체험단 담당이 고침(`5cd3112`, main `b94790c`, 푸시함):
+  - 화면: 마감 지난 후보는 체크 칸 꺼짐(이유 표시), 선택 대상·개수에서 빠짐, 30초마다 다시 봐서 켜 둔 사이 지난 것도 체크 풀림, [신청 시작] 직전에 다시 확인. 마감 시각이 지나면 같은 날이어도 '마감 지남'.
+  - 서버: start는 마감만 지난 상품은 빼고 작업 생성(message "마감이 지난 N개는 빼고 신청해요"), 전부 마감이면 422, 다른 이유는 여전히 422. 같은 요청 번호 재전송은 `same_start`. resume 안내 문구를 마감/기타로 나눔.
+  - 백엔드 테스트 1006 통과, tsc 통과. 브라우저 확인은 아직.
+- **seul 무신사/앱 개수 차이**(사용자 보고: 무신사 활동 내역 217개). 20:22 자동 결과 확인(incremental)이 전체 217/203, 신청 175/161로 다름 — incremental은 당첨·종료 탭만 읽어 앱 밖 신청(발표 전 14개)을 못 가져옴. 사용자가 [전체 다시 맞추기](full) 눌러 23:23 끝남: 신청 175/175로 맞음, 앱에 없던 40개 가져옴.
+- seul 후보: 사용자가 기존 후보 44개(마감 지난 8개 포함)를 지우고 23:03 직접 고르기 → 전체 309건 중 33건.
+- **오늘 밤 seul 신청(사용자 1회 요청, 자동 신청 정책은 그대로 '고르기까지만')**: 고르기·전체 맞추기가 끝난 뒤 메인이 후보 33개 전부를 신청 작업으로 만듦(작업 `eabece49…`, 23:23 시작, 대기 1~5초). 결과는 아래 2절.
+- 서버 노트북: 사양 확인(A절) 시작 후 윈도우 업데이트 중이라 멈춤. 내일 사용자가 이어서 진행 상황을 알려 줌. 데이터는 USB 대신 **Taildrop**(노트북이 같은 tailnet에 로그인하면 집 PC에서 `tailscale file cp`로 zip 전송, git·클라우드·메신저 금지).
+- 집 PC는 재부팅으로 Orca 담당 터미널이 닫혀 있었다(작업 폴더는 그대로). 이번엔 메인 세션에서 체험단 담당을 하위 에이전트로 띄워 같은 작업 폴더에서 일하게 함.
+
+## 2. seul 신청 결과
+- 작업 `eabece49…`(33개, 11/18 23:23 시작 → 11/19 00:00 `completed`, 약 37분): **33개 모두 신청**, 실패·확인 필요 0개.
+- seul 합계: `applied` 208개, `not_selected` 68개(이 중 26개는 3절의 중복), 후보 0개. 무신사 기준으로는 신청 175 + 33 = 208이 맞아야 한다(다음 결과 확인에서 대조).
+
+## 3. 발견 (BACKLOG 후보)
+- **T: full 결과 확인이 미당첨을 중복으로 가져옴.** full 뒤 앱 '종료' 68개 vs 무신사 42개. 11/16 앱으로 신청해 이미 미당첨이 된 26개(체험단 번호 키)를 Aside가 맞추지 못하고(full은 '신청' 카드 대상만 넘김) 응모 내역 키(`history-…`)로 26개를 다시 만듦. 고칠 것: full에도 결과가 난 앱 카드(known)를 넘기거나, 가져올 때 제목·옵션·신청일로 기존 카드와 맞추기. 중복 26개 정리는 사용자 확인 후(seul 데이터라 그대로 둠).
+- **T: 가져온 카드의 키가 응모 내역 번호(`history-…`)라 고르기 제외 번호(체험단 번호)와 안 맞음.** 앱 밖 신청 14개가 고르기에서 다시 후보가 될 수 있다(신청 단계에서 Aside가 '이미 신청'으로 넘기긴 함). 가져올 때 체험단 번호도 읽어 두면 해결.
+
+## 4. 회사 PC에서 할 일
+1. `git pull` → 프런트·백엔드 반영(DB 변경 없음, 기존 파일 수정만). 이상하면 `.next` 지우고 재시작.
+2. 회사 PC 담당 작업 폴더는 `git merge main` 후 일한다(`oldcozy/trials`는 main에 합쳐짐).
+3. 체험단 화면에서 마감 지난 후보 체크 칸이 꺼지는지 브라우저로 확인.
+4. 위 3절 두 항목을 BACKLOG에 넣고 체험단 담당에게.
+
+## 5. 집 PC 서버 이전 때(SERVER_SETUP 4절)
+- 집 PC 연결기 작업 끄기 → 진행 중 Aside 작업 끝나길 기다림 → `sh scripts/server/export-data.sh` → 결과 폴더와 `.env`를 zip → Taildrop으로 노트북에 → 집 PC `tailscale serve reset`.
+
+# 인계 기록 13 (2026-11-19 아침, 회사 PC)
+
+## 1. 한 일
+- 집 PC 작업(인계 기록 11·12) 받아 회사 PC 앱에 반영(DB 변경 없음).
+- **회사 PC 연결기 끔**(사용자 확인: 서버가 무신사·쿠팡을 맡으므로 회사 PC에서는 연결하지 않음). 07:59에 작업 스케줄러 'blog-auto 체험단 연결기'를 **사용 안 함**으로 바꾸고 실행 중인 연결기를 멈춤(그때 돌던 Aside 작업 없음). 회사 PC 앱(Docker)은 개발용으로 그대로 켜 둠. 이제 회사 PC 앱에서 체험단 고르기·신청·결과 확인·쿠팡 가져오기·등록을 눌러도 처리되지 않는다(대기로 남음).
+  - 다시 켜려면(PowerShell): `Enable-ScheduledTask -TaskName "blog-auto 체험단 연결기"; Start-ScheduledTask -TaskName "blog-auto 체험단 연결기"`.
+- 회사 PC Aside의 본인 무신사·쿠팡 로그인은 그대로 둠(연결기가 없으니 자동 작업은 안 돎). 서버 Aside에서 같은 계정으로 로그인하면 된다.
+- 인계 기록 12 3절의 두 항목을 BACKLOG에 올림(T-full 중복, T-history 키).
+
+## 2. 정함
+- **회사 PC 데이터는 서버로 옮기지 않는다**(사용자 결정 2026-11-19). 서버 노트북에는 집 개발 PC 데이터만 옮긴다. 본인 무신사 체험단은 서버에서 [전체 다시 맞추기], 쿠팡은 [쿠팡에서 가져오기]로 다시 채운다.
+- 서버 Aside 로그인(사용자 진행 중): 계정마다 프로필을 따로 쓴다(본인·seul). 무신사 '로그인 상태 유지'를 체크하고, 쿠팡도 같은 프로필에서 로그인한다. 서버 Aside 프로필 id는 집 PC와 달라서 `aside host profiles`로 확인해 서버 앱 사용자 관리에서 계정마다 다시 연결한다. 집 PC 데이터의 admin은 프로필이 비어 있었다. 확인은 체험단 [다시 로그인했어요] 또는 결과 확인.
+- **08:12 회사 PC 연결기 다시 켬**(사용자: 집 PC → 서버 노트북 데이터 옮기기가 아직 안 돼서 오늘 체험단은 회사 PC 앱으로). 서버 Aside에는 본인 무신사 로그인만 해 둠(서버 앱·연결기는 아직 안 씀). **서버가 데이터를 받아 무신사·쿠팡을 맡는 날 회사 PC 연결기를 다시 끈다**(위 1절 방법, 반대로 `Disable-ScheduledTask` + 프로세스 종료).
+
+## 3. 체험단 흐름 점검 (2026-11-19 오전, 사용자 승인)
+- 계기: 하루에 허점이 여러 번 드러남 — 결과 확인이 대상 2개를 놓침(check-7), 9시 고르기가 bash 도구 → Aside 관리자 권한 질문으로 12분 멈춤, 실행기가 연결기가 띄운 Aside 앱을 기다리며 멈춤, 고르기가 본 번호 일부(106)만 기록해 신규 4건으로 적게 잡힘.
+- 한 일: 흐름 문서 `docs/tasks/trials-flow.md`(단계별 시작 조건·지시문의 화면 가정 A1~A20·서버 저장·허점 표). 메인이 회사 PC 본인 프로필로 **읽기 전용 화면 조사** 1회(Aside 세션 `JOFdqxNpiSEhOIzD`, 무신사 목록·상세 2개·응모 내역 탭) → 결과로 지시문·서버를 맞춤:
+  - 목록은 기본 남성(gf=M 177) → 전체 gf=A(311)로 바꿔 번호 모으기, 번호는 카드 요소의 `data-content-id`(링크 없음).
+  - 상세엔 옵션 없음, 발표일 두 자리 연도('26.11.27 (금) 예정'), 모집기간 끝 = 마감, 신청한 것은 비활성 '신청 완료'.
+  - 응모 내역 탭 주소 `?tab=request|win|end`, **종료 탭은 신청일 최신순·발표일 없음·'미 당첨'**, **체험단 번호가 어디에도 없음** → 결과 확인은 대상의 가장 이른 신청일까지 읽고, 앱 밖 신청 카드는 상품명·옵션·신청일로 맞춤.
+  - T-full(전체 맞추기 미선정 중복) 고침, T-history(가져온 카드는 상품명으로 고르기에서 뺌) 고침, 무신사/앱 개수가 다르면 그 계정에 메일(하루 한 번).
+  - 고르기 결과 문구: '어제 이후 새로 올라온 체험단 N건 · 그중 M건 골랐어요 / (열려 있는 전체 X건 · 오늘 후보로 담은 것 Y건)'.
+  - Aside 지시문 공통: **bash 도구 금지**(관리자 권한 질문 원인), 긴 결과는 read_file로. 실행기는 연결기만 기다림(`WaitForExit`).
+- 회사 PC 연결기 10:11 새 코드로 재시작. 백엔드 1018 통과.
+- 확인할 것: 내일 9시 자동 고르기에서 scanned가 무신사 '총 N개'(오늘 311)와 비슷한지, 결과 문구·메일. seul 중복 26개 정리는 사용자 확인 후(집 PC/서버 데이터).
+- 서버 노트북: `git pull` → SERVER_SETUP 6절 8번(연결기 다시 켜기).
+
+## 4. 저녁 서버 이전 준비 (2026-11-19 오후)
+- **admin은 회사 PC 데이터를 옮기지 않고 서버에서 새로 시작**(사용자 결정). seul은 집 PC 데이터를 SERVER_SETUP 4절로 옮긴다.
+- 빈 계정에서 무신사 응모 내역을 처음 가져오는 길이 없어서(신청함 0건이면 결과 확인 자체가 409) 체험단 담당이 고침(462e528, main 354a5ca): full은 신청함 0건이어도 시작, 체험단 기록 0건이면 결과 확인 자리에 **[무신사 신청 내역 가져오기]**, full 시간 제한 40분(서버 정리 50분). 체험단 테스트 222 통과, tsc 통과.
+- 서버에서 admin 순서: Aside 프로필 연결 → 체험단 설정 다시 넣기(회사 PC 값은 채팅으로 전달) → [무신사 신청 내역 가져오기] 1회(약 210장, 개수 '일치' 확인) → 후기 [쿠팡에서 가져오기] → 계정 화면 알림 메일. SERVER_SETUP 6절 5번에 적음.
+- 회사 PC에만 있고 서버로 안 가는 것: 블로그 글 5·카드뉴스 1·참고 블로그 1·인스타 브랜드, 체험단 trial_seen 240(첫 고르기는 '처음 기록'으로 나옴).
+- **회사 PC 연결기 다시 끔**(사용자 요청): 작업 스케줄러 사용 안 함 + 프로세스 종료. 하루 한 번 작업(고르기·결과 확인·쿠팡 가져오기)은 연결기가 받으러 올 때만 만들어지므로 회사 앱·워커는 그대로 둬도 내일 9시에 겹치지 않는다.
+- 남은 확인: 서버에서 가져오기 210장이 40분 안에 끝나는지, 내일 9시 서버 자동 고르기(두 계정)와 결과 문구·메일.
+
+# 인계 기록 14 (2026-11-18 밤 ~ 11-19, 서버 노트북)
+
+서버 노트북(Lenovo 81FK, Windows 11 Home 23H2, 램 12GB, 와이파이 Intel AC 9560, 저장소 `D:\prod\app`)에서 `docs/SERVER_SETUP.md`를 진행한 기록. 사용자는 사진 백업을 하지 않아 개인 파일은 건드리지 않았다.
+
+## 1. 끝난 단계
+- A(사양)·0(정리)·B(최적화)·1절(상시 가동) 완료. C 빈 공간 18→50GB(게임·런처·Docker Desktop·개발 도구·은행 보안 모듈 제거). SourceTree는 실수로 지웠다가 재설치(제거 전 목록 확인을 받을 것).
+- 2절: gh 로그인·`setup-git`, Python 3.12, Tailscale(로그인됨, 기기 이름 `desktop-fmb81i0`, `100.118.184.104`), Chrome 원격 데스크톱(실행 중), WSL **2.6.3**(커널 6.6) + Ubuntu 26.04(C 드라이브, 사용자 young, systemd), Docker Engine 29.10 + Compose v5.8(공식 apt 저장소), 작업 스케줄러 "WSL 시작", Windows 방화벽 켬(개인·공용이 꺼져 있었음).
+- Aside 설치·Claude 연결·CLI 1.26. 본인 프로필 `d3ee1b67-61ac-4bc2-8052-6d3fb7032f8d`(안재영 (직장)), 무신사 로그인 확인(읽기 전용 시험 성공, 응모 내역 206건). **쿠팡 로그인·seul 프로필은 아직.**
+- 3절 `.env`: 회사 PC `.env`를 원격 데스크톱 파일 전송으로 받아 넣음(내용은 출력 안 함, CRLF→LF). 서버용 줄 추가: `COMPOSE_FILE`, `PUBLISH_HOST=0.0.0.0`, `PUBLIC_BASE_URL=https://desktop-fmb81i0.tail3c793c.ts.net`, `TRUST_CF_CONNECTING_IP=true`, `API_DOCS=false`. 옛 `TRIAL_AGENT_TERMINAL`은 주석으로.
+- 이미지 빌드 완료(main f02d266 + 아래 변경 기준, backend·worker·frontend, postgres:17, cloudflared:2026.10.2).
+
+## 2. 막혔던 것: WSL 안 HTTPS (해결)
+- 증상: WSL에서 거의 모든 HTTPS가 실패(`curl https://github.com` → 000, 서버가 decode error). Windows 자체와, WSL → Windows 중계(작은 CONNECT 프록시)를 거치면 정상. WSL이 만든 ClientHello를 Windows에서 그대로 보내도 정상.
+- 결론: 이 와이파이 노트북에서 WSL NAT·mirrored 모드의 가상 스위치 경로가 큰 패킷을 깨뜨린다. **`.wslconfig`에 `networkingMode=virtioproxy`로 해결**(되돌리면 다시 실패해 확인).
+- 배제: nProtect 방화벽 드라이버(INCA_TKFWFV, 사용자가 해제), MTU, 오프로드, TCP 옵션, 프록시, Hyper-V 방화벽, 와이파이 드라이버 업데이트, Tailscale, WSL 3.0.1/3.0.5 → 2.6.3.
+- 부작용: virtioproxy에서는 WSL의 `127.0.0.1` 바인드가 Windows로 안 넘어온다 → `docker-compose.yml` 포트를 `${PUBLISH_HOST:-127.0.0.1}`로(다른 PC는 그대로), 노트북만 `0.0.0.0` + 방화벽.
+- 25H2 업데이트는 0x80070057(Safe OS 단계 KB5043080 추가 실패)로 되돌아감. 23H2 그대로, 급하지 않음.
+
+## 3. 서버에만 있는 것 / 이번에 바꾼 것
+- 노트북 전용: `.wslconfig`(virtioproxy, memory 4GB), `.env` 위 줄들, 방화벽 켬, WSL 2.6.3.
+- 코드(main): `PUBLISH_HOST`(51d0529). Cloudflare 대비(e9d3dde): `TRUST_CF_CONNECTING_IP`일 때 접속자별 로그인 제한(접속자+아이디 5, 접속자 20, 전체 100/분, `/api/me` 비밀번호 확인 포함, M12), 터널 요청의 연결기 경로 404·Origin 확인(M13), `API_DOCS=false`. `docker-compose.server.yml`에 `cloudflared`(프로필 `tunnel`).
+- 결정(사용자, 11-19): 도메인 `oldcozy.com`(미구매), 써봄 주소 `sseobom.oldcozy.com`, **Cloudflare Tunnel + Access(이메일 2개, 30일) → 써봄 로그인**으로 바깥 접속. Caddy 불필요. 순서는 SERVER_SETUP 9절, 이유는 INFRA 0-3.
+
+## 4. 주의: 컨테이너가 이미 한 번 떴다
+- 11-19 08:08 Claude가 `docker compose up -d --build`를 실행하다 사용자가 중단했지만 컨테이너가 떠서 9시간 돌았다. DB는 빈 표만(0031, 계정·글·체험단 0건), 사진·Codex 볼륨 파일 0개, 워커는 안 뜸. 16:58 `docker compose stop`.
+- `import-data.sh`는 '한 번도 안 띄운 DB' 전제라 **메인 확인을 받은 뒤** `docker compose down` → `docker volume rm blog-auto_pgdata blog-auto_uploads`(빈 볼륨)로 되돌리고 넣는다(SERVER_SETUP 4절에 적음).
+
+## 5. 남은 순서(오늘 저녁)
+1. 집 PC: 연결기 끄기·`tailscale serve` 끄기·`export-data.sh` → USB로 `D:\prod\server-move`.
+2. 노트북: 4절의 빈 볼륨 정리(확인 후) → `import-data.sh` → `docker compose up -d` → health → Codex 로그인(사용자).
+3. 5절 `tailscale serve --bg 3000`, 6절 Aside 프로필 연결(admin `d3ee1b67-…`, seul은 프로필 만든 뒤) → 연결기 등록 → admin 새로 시작 순서(6절 5번) → seul 미당첨 중복 26개는 개수만 확인(정리는 메인 확인 뒤).
+4. 7절 재부팅 시험. 도메인은 구매 뒤 9절.
+## 6. 집 PC(개발 PC)에서 할 일 (11-19 저녁, 이 절만 따라 한다)
+사용자가 집 PC Claude에게 이 절을 맡긴다. 노트북 쪽은 서버 노트북 Claude가 한다.
+1. `git pull`(main). 집 PC 고유 변경이 있으면 먼저 사용자에게 알린다.
+2. **연결기 끄기**: `Get-ScheduledTask -TaskName "blog-auto 체험단 연결기"`로 상태 확인 → 앱의 체험단·후기 작업 중 `running`이 있으면 끝날 때까지 기다린다 → `Stop-ScheduledTask` 후 `Disable-ScheduledTask -TaskName "blog-auto 체험단 연결기"`(지우지 않는다).
+3. **`tailscale serve` 끄기**: `tailscale serve reset` → `tailscale serve status`로 비었는지 확인.
+4. **내보내기**: 저장소 루트(Git Bash)에서 `sh scripts/server/export-data.sh`. 끝나면 `D:\dev\blog-auto-backup\server-move-<시각>\`의 `db.dump`·`uploads.tgz`·`SHA256SUMS` 크기와, 스크립트가 출력한 계정·글·체험단 수를 사용자에게 보여 준다(노트북 import 결과와 맞춰 본다).
+5. **집 PC 앱 멈추기**: 내보낸 뒤 집 DB에 새 데이터가 생기면 서버와 갈라지므로 `docker compose stop`(볼륨은 지우지 않는다. 옮긴 데이터가 확인될 때까지 백업 역할).
+6. 사용자에게 "폴더 안 파일 3개를 USB로 노트북 `D:\prod\server-move\`에 복사"라고 안내하고 끝. 집 PC에서 노트북 쪽 작업(import 등)은 하지 않는다.
+- 이후 집 PC는 개발 전용. 앱을 다시 띄워도 연결기는 켜지 않는다(같은 무신사·쿠팡 계정으로 서버와 겹쳐 실행되는 사고 방지).
+
+### 6절 결과 (2026-11-19 20:20경, 집 PC)
+- 1 `git pull`(62ff82b) — 집 PC 고유 변경 없음.
+- 2 연결기: 체험단·후기 작업 running 0개 확인 → `Stop-ScheduledTask` + `Disable-ScheduledTask`(상태 Disabled, 지우지 않음).
+- 3 `tailscale serve`: 부팅 직후 Tailscale "starting"이라 처음엔 실패, 연결된 뒤 `serve reset` → `No serve config` 확인.
+- 4 내보내기: `D:\dev\blog-auto-backup\server-move-20261119-2021\` — `db.dump` 219KB, `uploads.tgz` 16MB, `SHA256SUMS`, `alembic_version.txt`(0031). 집 DB 개수: **계정 2, 글 4, 체험단 276(전부 seul), 상품 후기 33, 카드뉴스 1**(노트북 import 결과와 맞춰 볼 값).
+- 5 집 PC 앱 `docker compose stop`(볼륨 그대로, 백업 역할).
+- 6 USB 대신 **Taildrop**으로 파일 4개를 노트북(`desktop-fmb81i0`)에 보냄(사용자 요청). 노트북에서 `tailscale file get D:\prod\server-move`로 꺼낸 뒤 SERVER_SETUP 4절(빈 볼륨 정리는 확인 후 → `import-data.sh`). `.env`는 노트북에 이미 있어 보내지 않음.
+- 이후 집 PC는 개발 전용, 연결기는 켜지 않는다.
+
+### 노트북 진행 (11-19 20:25~21:00)
+- 빈 볼륨 정리(사용자 확인) → `import-data.sh` 해시 OK → 개수 일치(계정 2, 글 4, 체험단 276, 후기 33, 카드뉴스 1, 사진 파일 52) → `up -d` 4개 healthy → Codex 로그인(사용자) → `tailscale serve --bg 3000`(`https://desktop-fmb81i0.tail3c793c.ts.net`, tailnet 전용) → 연결기 등록·시작.
+- seul 미당첨 68 = 앱 키 26 + 응모 내역 키(`history-`) 42. 기록된 중복 26개와 맞음, **정리 안 함**(사용자 확인 대기).
+- **Aside 계정이 둘**: u0 `young…`(재영 프로필 `d3ee1b67…`, 무신사만) / u1 `kim…`(슬기 프로필 `20cbd2ce…` "김슬기 (seul)", 무신사·쿠팡). `--profile`은 기본 계정 u0의 프로필만 찾아 'not available for account u0'로 실패 → 연결기(`trial_agent.py`)가 `users.aside_profile`의 `u1:<id>` 형식을 받아 `--account u1:<id>`로 실행하게 고침(그냥 id면 예전처럼 `--profile` + 세션 조작 `u0:`). seul = `u1:20cbd2ce-…`로 연결. 읽기만 시험: 슬기 무신사·쿠팡 로그인됨, **재영 무신사 로그인 안 됨**(사용자가 다시 로그인해야 함).
+- 연결기 첫 실행 때 seul 자동 작업(쿠팡 가져오기 sync 3, AI 고르기 pick 12)이 옛 프로필로 돌아 failed(신청 없음).
+- 주의: `Stop-ScheduledTask`는 연결기 python을 끄지 못한다(남은 연결기가 단일 실행 잠금을 잡아 새 연결기가 코드 1로 끝남). 다시 켤 때는 진행 중 작업이 없는지 보고 `py`/`python` 프로세스도 끈 뒤 `Start-ScheduledTask`(SERVER_SETUP 6절 8번 보완 필요).
+
+### 바깥 접속 완료 (11-19 21:00~22:00)
+- `oldcozy.com`을 Cloudflare Registrar에서 구매(가비아 대신, 원가·네임서버 변경 불필요). Zero Trust Free, 터널 `sseobom-laptop`(cloudflared 컨테이너), Access 앱 `sseobom.oldcozy.com`(이메일 2개, 1개월, 일회용 PIN), 경로 `http://frontend:3000`. 순서·오류는 SERVER_SETUP 9절.
+- 노트북 `.env`: `CLOUDFLARE_TUNNEL_TOKEN`(사용자 입력), `COMPOSE_PROFILES=tunnel`, `PUBLIC_BASE_URL=https://sseobom.oldcozy.com`, `SESSION_COOKIE_SECURE=true`.
+- 사용자·슬기 휴대폰(LTE)으로 메일 코드 → 써봄 로그인 확인(ID 공급자에 One-time PIN 추가 후, SERVER_SETUP 9절 주의). 남은 것: 재부팅 시험(터널 포함), admin 체험단 새로 시작, 알림 시험, seul 중복 26개(확인 대기).
+
+# 인계 기록 15 (2026-11-19 밤, 서버 노트북 → 개발 PC)
+
+**사용자 결정(11-19 밤): 서버 노트북은 이제 운영만 한다. 개발(사용 불편 개선 등)은 개발 PC에서 하고 `main`에 push → 서버에서 `scripts/server/deploy.ps1`로 반영(SERVER_SETUP 10절).** 서버 저장소에는 커밋 안 된 변경을 두지 않는다.
+
+## 1. 운영 서버 현재 상태
+- 주소: 바깥 `https://sseobom.oldcozy.com`(Cloudflare Access 메일 코드 → 써봄 로그인, 본인·슬기 휴대폰 확인), 관리용 `https://desktop-fmb81i0.tail3c793c.ts.net`(Tailscale).
+- 컨테이너 5개: postgres·backend·worker·frontend·cloudflared(`COMPOSE_PROFILES=tunnel`). 데이터는 집 PC에서 이관(계정 2, 글 4, 체험단 276, 후기 33, 카드뉴스 1). admin은 체험단을 새로 시작하는 중(사용자가 휴대폰으로).
+- 연결기: 작업 스케줄러 "blog-auto 체험단 연결기"(Windows 로그인 때 자동). Aside 계정 2개: admin = u0 프로필 `d3ee1b67-…`(무신사만), seul = `u1:20cbd2ce-…`(무신사·쿠팡). 둘 다 읽기 시험으로 로그인 확인.
+- `.env`(서버 전용, 출력 금지): `COMPOSE_FILE`, `COMPOSE_PROFILES=tunnel`, `PUBLISH_HOST=0.0.0.0`, `PUBLIC_BASE_URL=https://sseobom.oldcozy.com`, `SESSION_COOKIE_SECURE=true`, `TRUST_CF_CONNECTING_IP=true`, `API_DOCS=false`, `CLOUDFLARE_TUNNEL_TOKEN`.
+- 남은 운영 일: 재부팅 시험(7절, 터널·두 Aside 프로필·연결기 자동 시작), 서버 Claude Code Remote Control, 알림 메일 시험, seul 미당첨 중복 26개(개수만 확인, 정리는 사용자 확인 뒤).
+
+## 2. 개발 PC에서 고칠 것 (서버에서 발견, 우선순위 순)
+1. **[버그] 결과 확인 full이 Windows 명령줄 길이 초과로 실패**: seul `trial_checks` 3(manual, full, 대상 200개) → `Aside 실행 실패: [WinError 206] 파일 이름이나 확장명이 너무 깁니다`. `run_aside`가 지시문을 `aside exec` 인자로 넘기는데 Windows 명령줄 한도(32767자)를 넘는다. 지시문을 파일·stdin으로 넘기거나(Aside CLI가 지원하는지 확인), 대상 목록을 나눠 실행. 체험단이 많은 계정의 결과 확인·신청 내역 가져오기(admin 약 210장)가 같은 문제를 겪을 수 있다.
+2. **[운영] 연결기 → 백엔드 `127.0.0.1:8000`이 가끔 끊김**(앱에 "PC 실행기 연결 안 됨"). 서버 WSL이 `networkingMode=virtioproxy`라 Windows 포트 전달을 dllhost가 한다.
+   - 컨테이너를 다시 만들면(`up -d`로 backend 재생성) 8000 전달이 옛 컨테이너를 붙잡아 계속 거부(10061) → `docker compose restart backend`로 회복. `deploy.ps1`이 이 확인·재시작을 한다.
+   - 재생성 없이도 몇 초~40초 끊김(10053 → timed out). 같은 시각 `100.118.184.104:8000`(Tailscale IP)·`127.0.0.1:3000`은 정상(150초 시험에서 127.0.0.1:8000만 3번 실패). 연결기 요청이 많아(줄 2개가 1~3초마다 heartbeat·claim, TIME_WAIT 300여 개) 루프백 8000 전달이 밀리는 것으로 추정.
+   - 후보: 연결기 HTTP 연결 재사용(keep-alive), 폴링 간격 늘리기, 재연결 대기 상한(지금 최대 60초라 짧은 끊김도 1분 넘게 '연결 안 됨')을 10초 안팎으로, 앱의 '연결 안 됨' 판정(30초)을 여유 있게. 운영 임시책으로 `TRIAL_AGENT_API_BASE=http://100.118.184.104:8000`도 검토(Tailscale 의존).
+3. **[운영] `Stop-ScheduledTask`가 연결기 python을 끄지 못함** → 새 연결기가 단일 실행 잠금으로 코드 1 종료. `run_trial_agent.ps1`이 멈춤 신호에 자식 python도 끄게 하거나 SERVER_SETUP 6절 8번 보완(`deploy.ps1`은 python까지 끔).
+4. (이번에 고침) Aside 계정이 둘 이상이면 `--profile`이 기본 계정 프로필만 찾는다 → `users.aside_profile`에 `u1:<id>` 형식 허용, 연결기가 `--account`로 실행(c98024c, 테스트 포함). 사용자 관리 화면 안내 문구에 이 형식을 적을지 검토.
+- 사용자 요청: 앱 **사용 불편 개선**을 개발 PC에서 진행(구체 목록은 사용자에게 받기).
+
+## 3. 이번 서버 작업에서 커밋한 것
+- c98024c 연결기 `u1:<id>` 지원·이관 기록 / faa6764·ec54ba4 바깥 접속(SERVER_SETUP 9절) / 이 커밋: `scripts/server/deploy.ps1`, SERVER_SETUP 10절, 이 기록.
+
+## 4. 운영 조치 (11-19 22:13)
+- 루프백 `127.0.0.1:8000`이 22:05~22:11에 계속 거부(10061)돼 seul 신청 작업 `896490…`이 연결기 안전장치로 멈춤 → `needs_review`(4개 신청, 6개 남음, 다시 누르지 않음). 사용자/슬기가 앱에서 남은 6개를 확인 후 다시 신청.
+- **서버 `.env`를 `TRIAL_AGENT_API_BASE=http://127.0.0.1:3000`으로 바꿈**(프런트가 `/api/*`를 백엔드로 넘김, 3000은 시험 중 한 번도 안 끊김) → 연결기 재시작, heartbeat 정상. 연결기는 http를 localhost만 허용해 Tailscale IP(http)는 못 씀. 2절 2번의 근본 해결 뒤 8000으로 되돌릴지 결정.
+- **22:20 원인 좁힘·재조치**: Aside가 **상품 신청(apply)을 하는 동안** 연결기가 쓰는 `127.0.0.1:<포트>`(8000이든 3000이든)가 거부(10061)·끊김(10053)된다. 같은 시각 같은 포트를 **이 PC의 Tailscale IP(`100.118.184.104`)로는 계속 정상**(2초 간격 25회 시험: 루프백 0/25, Tailscale 25/25). 짐작: Aside 샌드박스나 virtioproxy의 127.0.0.1 전용 리스너 문제(0.0.0.0 리스너는 멀쩡).
+  - 연결기(`trial_agent.py` `Api`)가 http를 localhost만 허용하던 것을 **Tailscale 대역(100.64.0.0/10)도 허용**(테스트 포함), 서버 `.env` **`TRIAL_AGENT_API_BASE=http://100.118.184.104:8000`**. 22:21 재시작 후 heartbeat 정상(백엔드 로그 클라이언트가 100.x). Tailscale이 꺼지면 연결기도 못 붙는다(재부팅 시험에서 확인).
+  - seul 작업 `c419e3…`(2개 신청)·`896490…`(4개 신청)은 앱에서 '이어서 신청'으로 취소됨. `52d514…`는 연결기 재시작 때 끊겨 `running`으로 남음(재시작한 연결기가 이어받지 않음) → 앱에서 '이어서 신청'으로 정리 필요. **연결기가 재시작되면 진행 중 신청을 이어받지 못하는 것도 개발 PC 확인 거리.**
+
+# 인계 기록 16 (2026-11-19 밤, 개발 PC → 서버 노트북 요청)
+
+서버 노트북 Claude가 할 일(사용자 요청, 이 절만 따라 한다. 코드는 고치지 않는다).
+1. **seul 신청 작업 `52d514…` 정리**: 연결기 재시작 뒤 앱에 "0/4 신청 진행 중"으로 멈춰 있고 '이어서 신청' 버튼이 안 나온다(연결기가 이어받지 않음 — 개발 PC에서 고치는 중).
+   - 먼저 연결기가 그 작업을 맡고 있지 않은지 확인(connector.log, 그 작업 `claim_token`·`updated_at`).
+   - 앱에서 [그만두기]로 풀리면 그걸로 끝. 안 풀리면 **그 작업만** `status='needs_review'`로 바꾼다(실행 중 항목은 다시 누르지 않게, 닫을 때 unknown이 된다 — `executions.close_reviewed`). 그 뒤 앱에서 '작업 종료' 또는 '이어서 신청'이 되는지 확인. 다른 작업·코드는 건드리지 않는다.
+   - 실행 중이던 상품이 실제로 신청됐는지는 다음 결과 확인(incremental)이나 무신사 응모 내역에서 확인(다시 누르지 않는다).
+2. 이 작업이 정리돼야 체험단 줄이 풀려 **admin [무신사 신청 내역 가져오기]**가 시작된다. 사용자가 누르면 진행·결과(무신사/앱 개수 일치)를 지켜본다.
+3. 한 일을 이 절 아래에 적고 커밋·push.
+
+## 16 결과 (서버 노트북, 11-19 22:40)
+1. `52d514…`: 연결기 로그에 이 작업이 없음(재시작한 연결기가 맡지 않음), 앱에 [그만두기] 없음 → 사용자가 직접 실행(자동 권한이 운영 DB 수정을 막아 `!` 명령으로)해 **그 작업만** `running → needs_review`(UPDATE 1). 진행 중이던 trial 461은 다시 누르지 않음, 다음 결과 확인에서 판정.
+2. admin [무신사 신청 내역 가져오기]는 사용자가 누르면 지켜볼 예정(인계 기록 15 2절 1번 명령줄 길이 버그가 고쳐졌는지 먼저 확인).
+- 연결 상태 추가 관찰: 연결기를 `http://100.118.184.104:8000`으로 바꾼 뒤에도 신청이 없을 때 10053이 자주 나지만 3~6초 안에 회복(예전 루프백은 신청 중 수 분 끊김). 신청 없을 때 75초 비교(0.5초 간격 Python urllib): `127.0.0.1:8000` 0/129 실패, `100.118.184.104:8000` 2/129, `https://desktop-fmb81i0.tail3c793c.ts.net`(tailscale serve → 3000) 0/129. 신청 중 비교는 아직. 근본 해결은 개발 PC(연결기 keep-alive·재시도, 또는 경로 선택).
+- **seul 개수 불일치(11-19 22:45, 사용자 질문)**: 무신사 seul 활동 내역 **254건** vs 앱 **286건**(+32). 앱: 신청함 217(앱 키 203 + `history-` 14), 미당첨 68(앱 키 26 + `history-` 42), 신청 확인 중 1(trial 461, 22:1x 연결 끊김 때 결과 모름). 22:33 이어서 신청 `06cd0ccd…` 3개 completed.
+  - 차이 중 **26 = 알려진 중복**(앱으로 신청했다 미당첨된 26개를 full 결과 확인이 못 맞추고 `history-` 카드로 다시 만듦, 인계 기록 12 3절). 나머지 약 6은 원인 미확인(461 실제 신청 여부, 앱 '신청함'인데 무신사 내역에 없는 것, 반영 시차).
+  - 개발 PC 순서(사용자 동의): ① 인계 기록 15 2절 1번 명령줄 길이 버그(WinError 206) 고침 → ② seul 결과 확인(full)로 무신사와 대조 → ③ 중복 26개 정리 기능·스크립트를 개발 PC에서 만들고 시험한 뒤 서버에 적용(운영 데이터 삭제라 사용자 확인 후). 서버에서는 지금 정리하지 않는다.
+- **admin [무신사 신청 내역 가져오기] 결과(11-19 22:42~22:46, `trial_checks` 4)**: 4분 30초에 done. 응모 내역 210줄(당첨 0, 미당첨 73, 발표 전 137) → 앱에 209개 생성. 무신사/앱 개수 **전체 210/209 · 신청 137/136 · 종료 73/73 (다름)**. 신청 1개가 빠짐 — 같은 날 같은 상품(또는 같은 `history-<날짜>-<digest>` 키)인 줄 2개가 한 카드로 합쳐진 것으로 추정(`checks.py` 키 생성 432~438행). 개발 PC에서 확인. 대상 목록이 비어 명령줄 길이 버그는 안 겪음.
+- **admin 새로 시작 끝(11-19 22:50)**: 체험단 설정(사용자), 신청 내역 가져오기(위), 계정 알림 메일(사용자), `app.notify test` 메일 도착 확인. 남은 운영 일: **재부팅 시험**(사용자가 노트북 앞에 있을 때 — 자동 로그인·WSL·컨테이너 5개·Tailscale(연결기가 Tailscale IP 사용)·Aside 두 프로필·연결기), 서버 Claude Code Remote Control.
+- **admin 1개 누락 후속(11-19 23:20)**: 배포 `ca90d73`에는 `checks.py`(응모 내역 키 생성 432~438행) 변경이 없어 [전체 다시 맞추기]를 눌러도 두 줄이 같은 `history-<날짜>-<digest>` 키로 다시 합쳐져 210/209 그대로일 것으로 판단(사용자에게 안내, 누르지 않음). **개발 PC: 같은 날·같은 내용 줄이 여럿이면 순번을 붙이는 등 키가 겹치지 않게 고친 뒤 반영 → admin [전체 다시 맞추기]로 채움.** 기존 카드 키와 호환(이미 만든 209개가 새 키로 중복 생성되지 않게) 주의.
+- 같은 날 확인: admin 수동 고르기(pick-14, 후보 8) 직후 3초 만에 **daily 고르기(pick-15)가 자동으로 또 시작**(admin 설정을 오늘 처음 넣어 오늘 자동 고르기가 아직 안 돈 상태, 수동 고르기를 친 날도 daily가 돈다). 사용자가 취소. 개발 PC 검토: 그날 수동 고르기를 했으면 daily를 건너뛸지.
+
+---
+
+# CLAUDE.md에 있던 진행 상황 (2026-11-16 기준, 2026-12-03에 옮김)
+
+아래는 옮길 때의 글 그대로다. 그 뒤로 서버 배포(11-19), 자동 배포(12-02) 등이 끝났다. 지금 상태는 `docs/STATUS.md`.
+
+## 진행 상황
+
+체험단(무신사, 2026-11-17부터 `main`에 합침): AI 고르기(취향 문구 → Aside가 후보) → 확인 → Aside 실제 신청 → 선정 이후 관리. 실제 신청은 회사 PC(본인 계정)와 집 PC(seul, 94건, 2026-11-16 밤)에서 성공했고 결과 확인(응모 내역 읽기)도 회사 PC에서 첫 실행 성공. 경위와 결정은 `docs/HANDOFF.md` 인계 기록 4~7. 카카오 선물하기 체험단은 하지 않는다(PC 접속 차단, 계정 위험).
+
+1. 뼈대 — 완료. 2026-11-13 회사 PC(WSL2 Ubuntu + Docker Engine)에서 `docker compose up --build`로 확인: 이미지 빌드, Postgres, 컨테이너 안 Codex 로그인(`--device-auth`)과 `codex exec`, 업로드부터 초안까지(사진 2장, 약 42초), 백엔드 코드 즉시 반영.
+2. 사진 업로드와 전처리 — 완료. 테스트로 확인.
+3. AI 초안 생성 — 완료. 회사 PC에서 Docker 없이 실제 Codex로 업로드부터 초안까지 확인(사진 2장, 약 32초, 토큰 약 2만).
+4. 미리보기, 수정, 승인 화면 — 완료. 2026-11-13 집 PC에서 frontend design 플러그인으로 네이버 블로그 느낌 재디자인, 사용자가 화면 확인 후 만족.
+   - 사용성 점검(`docs/tasks/usability-audit.md`) 묶음 A~D 반영: 작성/올림 취소, 다시 쓰기 실패 시 초안 유지, Codex 로그인·한도 오류 시 대기열 일시 정지, 워커 상태 표시, 버전 기록, 충돌 방지, 올리기 5단계 체크, 사진 여러 장 공유, 목록 상태 탭. 남은 것은 묶음 E.
+   - 글 분량을 메모 양과 사진 수로 정하고 반복·사진 묘사·해설 문장을 금지, 참고 뼈대를 사진 수에 맞게 압축(앙호두 사례: 1747자 → 목표 600~950자). **실제 Codex로 전후 비교는 아직.**
+   - 문체 샘플, 메모 고쳐서 다시 쓰기 화면 — 완료(fake 제공자로 브라우저 확인). 실제 샘플로 Codex 결과 말투는 아직 확인 안 함.
+   - 업로드 화면 사진 순서 바꾸기, 빼기, 사진별 메모(지시문 반영) — 완료. Alembic 도입, Postgres에서 기존 DB stamp 후 마이그레이션 확인.
+   - 접속 보호 — 완료. 지금은 계정 로그인(2026-11-16, `APP_PASSWORD`는 '계정이 없어도 잠금' 표시로만 남음).
+   - 컨셉(꾸미기): 네이버 감성(기본), 담백하게, 맛집 리뷰형, 참고 블로그(`ref:<id>`, 여러 개 `ref:a,b,…`는 글마다 무작위 하나. `ref:auto`는 예전 글용) — 완료. 업로드 때 기타 요청(`extra_request`)과 사진별 얼굴 가리기도 받는다(2026-11-15). 가게 정보(찾아가는 길, 주차 포함)와 별점은 사용자가 적은 값만 쓴다. 실제 Codex로 리뷰형 초안 확인.
+   - 수정 요청(전체/부분 다시 쓰기)과 되돌리기 — 완료(가짜 제공자 테스트). 실제 Codex로는 아직 안 돌려 봄.
+   - 참고 블로그 등록(`/style` 아래, 구성 뼈대만 저장) — 완료. 컨테이너에서 실제 글 읽기 확인.
+   - 새 글 입력 보호 — 완료(2026-11-15). 글자는 localStorage, 사진은 IndexedDB에 자동 임시 저장(7일), 실패 시 화면 유지와 다시 올리기, 올리기 전 사진 줄이기(긴 변 2000px). `proxy.ts`를 거치는 본문 한도를 300MB로(`next.config.ts`, 기본 10MB라 휴대폰 업로드가 500).
+   - 인스타 카드뉴스 — 완료(2026-11-15, 계약은 `docs/tasks/insta-cards.md`). 글 N개를 묶어 카드(1080×1350, `backend/app/cards/`, 기본 매거진 사진 스타일)와 캡션 생성, 브랜드 설정(`/style` 아래, 계정 이름은 임시 `@yourmagazine`), 올림 완료. 인스타 업로드는 직접. **실제 Codex로 카드 문구 생성은 아직.**
+   - 대표 이미지 자동 생성 — 완료. 집 PC에서 재빌드(글꼴 포함)와 꾸밈 스타일 샘플 확인. **휴대폰 저장·공유는 아직 확인 안 함.**
+5. 네이버에 올리기 — 복사 방식으로 확정. 승인 화면의 제목/본문/태그 복사, 사진 저장. PC 네이버 에디터에 붙여넣으면 소제목(굵게), 문단, 문단 사이 빈 줄이 유지되는 것을 확인. **휴대폰 네이버 블로그 앱에 붙여넣었을 때 서식 유지 여부는 미확인.**
+6. 휴대폰 전체 흐름 테스트 — 진행 중(2026-11-15 집 PC Tailscale로 휴대폰 접속·업로드 확인, 네이버 앱 붙여넣기와 저장·공유는 아직). 집 PC에서 한다(회사 PC에는 VPN인 Tailscale을 깔지 않는다). 집 PC 호스트(Windows)에 Tailscale을 설치하고 `tailscale serve`로 `localhost:3000`을 HTTPS로 연다(휴대폰 브라우저 복사 기능은 HTTPS가 필요).
+7. 서버 노트북 배포 — 완료(2026-11-19, 바깥 접속은 Cloudflare Tunnel + Access). 2026-12-02부터 push하면 자동으로 시험·반영된다(GitHub Actions). 백업 자동화(노트북 밖 보관)는 아직이고, DB 변경이 들어오는 배포 때만 받기 전에 `D:\prod\backups`에 덤프를 남긴다.
+
+### 이어서 할 일
+
+- 앙호두 글을 같은 메모로 다시 써서 바뀐 지시문 효과 비교(참고 컨셉의 "굵게 7줄" 요약 블록이 여전히 반복을 만드는지).
+- Codex 로그인 만료·한도 초과 오류 문구 분류(`codex.py`의 `classify_failure`)는 실제 출력으로 확인 못 함. 실제로 겪으면 로그로 확인.
+- 휴대폰에서 복사 → 네이버 블로그 앱 붙여넣기 확인. 서식이 깨지면 앱용으로 글자만 복사를 기본으로 하는 등 휴대폰 흐름을 다듬는다.
+- 본인 글 샘플을 받아 지시문에 반영(AI 글 느낌 줄이기).
+- 스키마 변경은 Alembic(`backend/alembic/`)으로 한다. `models.py`를 고친 뒤 `cd backend && .venv\Scripts\alembic revision --autogenerate --rev-id 00NN -m "영문_요약"`(번호는 메인이 정한 다음 번호, 파일 이름은 `YYYYMMDD_00NN_요약.py`)으로 리비전을 만들고 내용을 검토한다(개발용 override가 `backend/alembic`도 연결하므로 리비전 파일을 호스트에서 만들면 컨테이너 재시작만으로 반영된다). 적용은 백엔드/워커 시작 시 `init_db()`가 자동으로 한다(`alembic upgrade head`, 동시 실행 잠금 포함). `alembic.ini`는 ASCII로만 쓴다(Windows에서 cp949로 읽힘).

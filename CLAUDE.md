@@ -10,7 +10,7 @@
 
 화면에 보이는 앱 이름은 **써봄**(2026-11-17 사용자 결정: 체험단으로 써 보고, 블로그 후기를 쓰고, 카드뉴스로 올린다). 저장소·폴더·Docker 프로젝트 이름은 `blog-auto` 그대로(볼륨 이름은 `docker-compose.yml`의 `name: blog-auto`를 따른다). 사진과 메모를 올리면 AI가 블로그 초안을 작성하고, 사용자가 미리보기에서 수정·승인한 뒤 네이버 블로그에 올리는 개인용 서비스. 사용자는 2명(사용자 본인과 한 명, 2026-11-16 결정)이고 계정마다 로그인한다.
 
-기획 배경, 결정 이유, 검토하고 버린 선택지, 다음 작업 후보, 사용자에게 받아야 할 것은 `docs/HANDOFF.md`에 있다. 다음 작업을 정하기 전에 읽는다. **가장 최근 기록은 맨 아래 "인계 기록 18"의 10~15절(2026-12-02 회사 PC: 리팩토링 점검과 1~3단계, 커밋 규칙, 자동 시험·배포를 넣음, 첫 자동 배포가 C 드라이브 가득으로 실패해 운영이 25분 내려갔다가 복구, 고친 틀로 다시 배포 성공). 그 앞 절들은 "인계 기록 18"(2026-11-25 개발 PC: 무신사 체험단 신청이 앱 전용이 돼 웹 신청을 끄고(`TRIAL_WEB_APPLY`) 휴대폰 무신사 앱에서 신청하는 A안, 서버 반영 요청). 그 앞 "인계 기록 17"(11-19~25 서버 노트북: 관리 명령, 중복 정리, WSL·메모리 감시, 앱 전용 발견). 그 앞 "인계 기록 15"(2026-11-19 밤: 서버 노트북은 운영 전용, 개발은 개발 PC → push → 서버 `scripts/server/deploy.ps1`. 서버에서 발견한 고칠 것 목록). 그 앞 "인계 기록 14"(2026-11-19 서버 노트북: 설치 단계, WSL virtioproxy로 HTTPS 해결, 빈 컨테이너가 한 번 뜸, Cloudflare 바깥 접속 준비). 그 앞 "인계 기록 13"(2026-11-19 아침 회사 PC: 회사 PC 연결기 끔). 그 앞 "인계 기록 12"(2026-11-18 밤 집 PC: 마감 지난 후보 신청 막기, seul 개수 맞추기·밤 신청 결과, full 결과 확인 중복 발견). 서버 노트북 준비는 "인계 기록 11"(`docs/SERVER_SETUP.md`, `docker-compose.server.yml`, `scripts/server/`).**
+**지금 상태와 열린 일은 `docs/STATUS.md`에 있다. 다음 작업을 정하기 전에 읽는다**(덮어쓰며 관리하는 한 쪽짜리 문서. 일이 끝나거나 생기면 고친다). 기획 배경, 결정 이유, 검토하고 버린 선택지 같은 경위는 `docs/HANDOFF.md`에 있다(인계 기록 17~18, 가장 최근 것이 맨 아래). 그 전 기록(인계 기록 1~16)과 2026-11-16 기준 진행 상황은 `docs/HANDOFF-archive.md`로 옮겼다(2026-12-03, 필요할 때만 찾아본다). 큰 일을 마치면 `docs/STATUS.md`를 고치고 `docs/HANDOFF.md` 맨 아래에 경위를 적는다.
 서버 인프라(도메인, 서브도메인, Caddy, Tailscale, 모니터링, 백업) 설계는 `docs/INFRA.md`.
 
 ## 결정사항
@@ -94,46 +94,16 @@ cd ..\frontend && npm install && npm run dev                  # 터미널 3
 - `/health`는 가동 감시용으로 유지한다.
 - 데이터(DB, 업로드 사진, Codex 로그인 정보)는 Docker 볼륨에만 둔다.
 
-## 진행 상황 (2026-11-16)
-
-체험단(무신사, 2026-11-17부터 `main`에 합침): AI 고르기(취향 문구 → Aside가 후보) → 확인 → Aside 실제 신청 → 선정 이후 관리. 실제 신청은 회사 PC(본인 계정)와 집 PC(seul, 94건, 2026-11-16 밤)에서 성공했고 결과 확인(응모 내역 읽기)도 회사 PC에서 첫 실행 성공. 경위와 결정은 `docs/HANDOFF.md` 인계 기록 4~7. 카카오 선물하기 체험단은 하지 않는다(PC 접속 차단, 계정 위험).
-
-1. 뼈대 — 완료. 2026-11-13 회사 PC(WSL2 Ubuntu + Docker Engine)에서 `docker compose up --build`로 확인: 이미지 빌드, Postgres, 컨테이너 안 Codex 로그인(`--device-auth`)과 `codex exec`, 업로드부터 초안까지(사진 2장, 약 42초), 백엔드 코드 즉시 반영.
-2. 사진 업로드와 전처리 — 완료. 테스트로 확인.
-3. AI 초안 생성 — 완료. 회사 PC에서 Docker 없이 실제 Codex로 업로드부터 초안까지 확인(사진 2장, 약 32초, 토큰 약 2만).
-4. 미리보기, 수정, 승인 화면 — 완료. 2026-11-13 집 PC에서 frontend design 플러그인으로 네이버 블로그 느낌 재디자인, 사용자가 화면 확인 후 만족.
-   - 사용성 점검(`docs/tasks/usability-audit.md`) 묶음 A~D 반영: 작성/올림 취소, 다시 쓰기 실패 시 초안 유지, Codex 로그인·한도 오류 시 대기열 일시 정지, 워커 상태 표시, 버전 기록, 충돌 방지, 올리기 5단계 체크, 사진 여러 장 공유, 목록 상태 탭. 남은 것은 묶음 E.
-   - 글 분량을 메모 양과 사진 수로 정하고 반복·사진 묘사·해설 문장을 금지, 참고 뼈대를 사진 수에 맞게 압축(앙호두 사례: 1747자 → 목표 600~950자). **실제 Codex로 전후 비교는 아직.**
-   - 문체 샘플, 메모 고쳐서 다시 쓰기 화면 — 완료(fake 제공자로 브라우저 확인). 실제 샘플로 Codex 결과 말투는 아직 확인 안 함.
-   - 업로드 화면 사진 순서 바꾸기, 빼기, 사진별 메모(지시문 반영) — 완료. Alembic 도입, Postgres에서 기존 DB stamp 후 마이그레이션 확인.
-   - 접속 보호 — 완료. 지금은 계정 로그인(2026-11-16, `APP_PASSWORD`는 '계정이 없어도 잠금' 표시로만 남음).
-   - 컨셉(꾸미기): 네이버 감성(기본), 담백하게, 맛집 리뷰형, 참고 블로그(`ref:<id>`, 여러 개 `ref:a,b,…`는 글마다 무작위 하나. `ref:auto`는 예전 글용) — 완료. 업로드 때 기타 요청(`extra_request`)과 사진별 얼굴 가리기도 받는다(2026-11-15). 가게 정보(찾아가는 길, 주차 포함)와 별점은 사용자가 적은 값만 쓴다. 실제 Codex로 리뷰형 초안 확인.
-   - 수정 요청(전체/부분 다시 쓰기)과 되돌리기 — 완료(가짜 제공자 테스트). 실제 Codex로는 아직 안 돌려 봄.
-   - 참고 블로그 등록(`/style` 아래, 구성 뼈대만 저장) — 완료. 컨테이너에서 실제 글 읽기 확인.
-   - 새 글 입력 보호 — 완료(2026-11-15). 글자는 localStorage, 사진은 IndexedDB에 자동 임시 저장(7일), 실패 시 화면 유지와 다시 올리기, 올리기 전 사진 줄이기(긴 변 2000px). `proxy.ts`를 거치는 본문 한도를 300MB로(`next.config.ts`, 기본 10MB라 휴대폰 업로드가 500).
-   - 인스타 카드뉴스 — 완료(2026-11-15, 계약은 `docs/tasks/insta-cards.md`). 글 N개를 묶어 카드(1080×1350, `backend/app/cards/`, 기본 매거진 사진 스타일)와 캡션 생성, 브랜드 설정(`/style` 아래, 계정 이름은 임시 `@yourmagazine`), 올림 완료. 인스타 업로드는 직접. **실제 Codex로 카드 문구 생성은 아직.**
-   - 대표 이미지 자동 생성 — 완료. 집 PC에서 재빌드(글꼴 포함)와 꾸밈 스타일 샘플 확인. **휴대폰 저장·공유는 아직 확인 안 함.**
-5. 네이버에 올리기 — 복사 방식으로 확정. 승인 화면의 제목/본문/태그 복사, 사진 저장. PC 네이버 에디터에 붙여넣으면 소제목(굵게), 문단, 문단 사이 빈 줄이 유지되는 것을 확인. **휴대폰 네이버 블로그 앱에 붙여넣었을 때 서식 유지 여부는 미확인.**
-6. 휴대폰 전체 흐름 테스트 — 진행 중(2026-11-15 집 PC Tailscale로 휴대폰 접속·업로드 확인, 네이버 앱 붙여넣기와 저장·공유는 아직). 집 PC에서 한다(회사 PC에는 VPN인 Tailscale을 깔지 않는다). 집 PC 호스트(Windows)에 Tailscale을 설치하고 `tailscale serve`로 `localhost:3000`을 HTTPS로 연다(휴대폰 브라우저 복사 기능은 HTTPS가 필요).
-7. 서버 노트북 배포 — 완료(2026-11-19, 바깥 접속은 Cloudflare Tunnel + Access). 2026-12-02부터 push하면 자동으로 시험·반영된다(GitHub Actions). 백업 자동화(노트북 밖 보관)는 아직이고, DB 변경이 들어오는 배포 때만 받기 전에 `D:\prod\backups`에 덤프를 남긴다.
-
-### 이어서 할 일
-
-- 앙호두 글을 같은 메모로 다시 써서 바뀐 지시문 효과 비교(참고 컨셉의 "굵게 7줄" 요약 블록이 여전히 반복을 만드는지).
-- Codex 로그인 만료·한도 초과 오류 문구 분류(`codex.py`의 `classify_failure`)는 실제 출력으로 확인 못 함. 실제로 겪으면 로그로 확인.
-- 휴대폰에서 복사 → 네이버 블로그 앱 붙여넣기 확인. 서식이 깨지면 앱용으로 글자만 복사를 기본으로 하는 등 휴대폰 흐름을 다듬는다.
-- 본인 글 샘플을 받아 지시문에 반영(AI 글 느낌 줄이기).
-- 스키마 변경은 Alembic(`backend/alembic/`)으로 한다. `models.py`를 고친 뒤 `cd backend && .venv\Scripts\alembic revision --autogenerate --rev-id 00NN -m "영문_요약"`(번호는 메인이 정한 다음 번호, 파일 이름은 `YYYYMMDD_00NN_요약.py`)으로 리비전을 만들고 내용을 검토한다(개발용 override가 `backend/alembic`도 연결하므로 리비전 파일을 호스트에서 만들면 컨테이너 재시작만으로 반영된다). 적용은 백엔드/워커 시작 시 `init_db()`가 자동으로 한다(`alembic upgrade head`, 동시 실행 잠금 포함). `alembic.ini`는 ASCII로만 쓴다(Windows에서 cp949로 읽힘).
-
 ## 작업 환경
 
+- 스키마 변경은 Alembic(`backend/alembic/`)으로 한다. `models.py`를 고친 뒤 `cd backend && .venv\Scripts\alembic revision --autogenerate --rev-id 00NN -m "영문_요약"`(번호는 메인이 정한 다음 번호, 파일 이름은 `YYYYMMDD_00NN_요약.py`)으로 리비전을 만들고 내용을 검토한다(개발용 override가 `backend/alembic`도 연결하므로 리비전 파일을 호스트에서 만들면 컨테이너 재시작만으로 반영된다). 적용은 백엔드/워커 시작 시 `init_db()`가 자동으로 한다(`alembic upgrade head`, 동시 실행 잠금 포함). `alembic.ini`는 ASCII로만 쓴다(Windows에서 cp949로 읽힘).
 - 집 개발 데스크톱(RTX 5060 8GB, Docker 있음)과 회사 PC를 같은 개발 환경으로 본다(2026-11-13 사용자 결정). 어느 쪽에서든 Docker 실행, 네이버 로그인, 자동화 작업을 한다.
 - 회사 PC: WSL2 Ubuntu 26.04 안에 Docker Engine(Docker Desktop 아님, 라이선스 때문). `wsl -d Ubuntu --cd /mnt/d/dev/blog-auto -- docker compose ...`로 실행한다. 열린 WSL 창이 없으면 Ubuntu가 꺼지므로 `%USERPROFILE%\.wslconfig`에 `instanceIdleTimeout=-1`, `vmIdleTimeout=-1`을 넣었다. Docker 볼륨은 C(SSD)에 있다.
 - 워커는 코드를 저장해도 자동 재시작되지 않는다. 워커 코드를 고치면 `docker compose restart worker`.
 - 프런트에 새 페이지(폴더)를 추가하면 Docker 개발 환경에서는 `docker compose restart frontend`를 해야 인식된다(기존 파일 수정은 바로 반영).
 - Claude Code 플러그인 context mode, frontend design을 PC마다 설치해서 쓴다(`/plugin install frontend-design@claude-plugins-official`, context mode는 `/plugin marketplace add mksglu/context-mode` → `/plugin install context-mode@context-mode`). 집 PC는 frontend design만, 회사 PC는 context mode 설치됨(2026-11-16).
-- 체험단 실제 신청·AI 고르기는 PC에 **Aside**(무신사 로그인, Claude 구독 연결, Aside CLI)와 연결기(`python scripts/trial_agent.py serve`)가 켜져 있어야 한다. 지금 연결기는 서버 노트북에서만 돈다(회사 PC 연결기는 2026-11-19에 껐고 작업 스케줄러에서 '사용 안 함'). 집 PC 설정 순서는 `docs/HANDOFF.md` 인계 기록 4.
-- Docker 개발 환경에서 프런트가 옛 코드를 보이면 `.next` 캐시를 지우고 재시작, 워커가 지운 코드를 실행하면 `.pyc`를 지우고 재시작(인계 기록 4의 4절).
+- 체험단 실제 신청·AI 고르기는 PC에 **Aside**(무신사 로그인, Claude 구독 연결, Aside CLI)와 연결기(`python scripts/trial_agent.py serve`)가 켜져 있어야 한다. 지금 연결기는 서버 노트북에서만 돈다(회사 PC 연결기는 2026-11-19에 껐고 작업 스케줄러에서 '사용 안 함'). 집 PC 설정 순서는 `docs/HANDOFF-archive.md`의 인계 기록 4.
+- Docker 개발 환경에서 프런트가 옛 코드를 보이면 `.next` 캐시를 지우고 재시작, 워커가 지운 코드를 실행하면 `.pyc`를 지우고 재시작(`docs/HANDOFF-archive.md` 인계 기록 4의 4절).
 - 커밋 제목은 `종류(영역): 한 일`(예: `fix(trials): ...`, 2026-12-02 사용자 결정, infra 저장소와 같은 규칙). 자세한 규칙은 `.claude/agent-rules.md`의 "커밋·브랜치 규칙". PC마다 한 번 `git config core.hooksPath .githooks`로 제목 확인 훅을 켠다.
 - 커밋 작성자는 PC와 상관없이 개인 계정 `oldcozy <young1007450@gmail.com>`(GitHub 연동 계정, 2026-11-13 사용자 결정). 저장소 로컬 설정이라 PC마다 한 번 `git config user.name oldcozy` / `git config user.email young1007450@gmail.com`. 회사 PC도 이 저장소에서 설정해야 한다(그 전 회사 PC 커밋은 회사 계정으로 남아 있음).
 - 집 PC: Windows + Docker Desktop. 호스트에 Python, Node, Codex CLI 없음(전부 컨테이너에서). GitHub는 `gh auth login` + `gh auth setup-git`으로 로그인됨. Docker Desktop 자동 시작 켬. Tailscale serve로 `https://ahn.tail3c793c.ts.net` → `localhost:3000`(휴대폰 시험).
