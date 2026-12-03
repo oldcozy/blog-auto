@@ -7,7 +7,10 @@ JPEG 바이트를 직접 비교한다(이 테스트는 그 정도로 엄격하�
 
 환경 키는 실제로 쓰이는 글꼴 파일들의 해시와 글자 배치 엔진(raqm 여부)으로 만든다. 글꼴이 다르면 그림이 아예 다르기 때문이다.
 - 이 환경의 기준 폴더가 없으면 건너뛴다(회사 PC Windows 등). `RENDER_BASELINE=require`면 건너뛰지 않고 실패한다.
-- 지금 있는 기준: Docker 이미지(fonts-nanum + 꾸밈 글꼴 5종)와 GitHub 서버(ubuntu, fonts-nanum만). 폴더 안 env.json에 적혀 있다.
+- 지금 있는 기준 셋(폴더 안 env.json의 label): docker = Docker 이미지(fonts-nanum + 꾸밈 글꼴 5종),
+  ci = ubuntu 24.04 + fonts-nanum만(GitHub 서버와 같은 글꼴), ci-raqm = 거기에 libfribidi0가 있어 Pillow가 raqm으로
+  글자를 놓는 경우. GitHub 서버에 libfribidi0가 있는지는 확인하지 못해 둘 다 두었다(아래 ci 명령의 apt-get에
+  libfribidi0를 더하면 ci-raqm이 된다).
 
 기준 그림 다시 만들기(일부러 그림을 바꿨을 때만. 바뀐 PNG를 눈으로 확인하고 커밋한다):
   Docker 이미지(저장소 맨 위에서, Git Bash는 앞에 MSYS_NO_PATHCONV=1):
