@@ -36,14 +36,8 @@ export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="ko" suppressHydrationWarning className={`${brandFont.variable} ${uiFont.variable} ${displayFont.variable}`}>
       <head>
-        {/* 나눔고딕. 못 받으면 globals.css의 시스템 글꼴(애플 SD 고딕, 맑은 고딕)로 대체된다 */}
-        <link rel="preconnect" href="https://fonts.googleapis.com" />
-        <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="" />
-        {/* eslint-disable-next-line @next/next/no-page-custom-font */}
-        <link
-          rel="stylesheet"
-          href="https://fonts.googleapis.com/css2?family=Nanum+Gothic:wght@400;700;800&display=swap"
-        />
+        {/* 예전 나눔고딕 외부 스타일시트는 뺐다(2026-12-03): 모노 디자인 블록(globals.css)이 --font를 uiFont로 덮어
+            쓰이지 않았는데 화면을 열 때마다 구글에 그리기를 막는 요청을 보냈다. 글꼴은 next/font로 이 앱이 직접 낸다 */}
         {/* 저장된 밝기(밝게/어둡게)를 첫 그리기 전에 건다 */}
         <script dangerouslySetInnerHTML={{ __html: THEME_BOOT }} />
       </head>

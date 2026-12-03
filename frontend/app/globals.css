@@ -373,28 +373,6 @@ select {
   flex: none;
 }
 
-.appbar-new {
-  flex: none;
-  white-space: nowrap;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  min-height: 36px;
-  margin-left: 4px;
-  padding: 0 14px;
-  border-radius: 999px;
-  background: var(--accent);
-  color: var(--accent-text);
-  font-size: 15px;
-  font-weight: 800;
-  text-decoration: none;
-}
-
-/* '새 카드뉴스'는 휴대폰(480px 이하)에서 '새 카드'로 줄인다 */
-.appbar-new-short {
-  display: none;
-}
-
 /* ───────── 본문 틀 ───────── */
 .shell {
   max-width: 720px;
@@ -694,7 +672,6 @@ input[type="file"]::file-selector-button {
 .btn:focus-visible,
 .link-btn:focus-visible,
 .appbar-link:focus-visible,
-.appbar-new:focus-visible,
 a:focus-visible,
 summary:focus-visible,
 button:focus-visible {
@@ -1650,20 +1627,6 @@ details[open] > summary::after {
     left: 7px;
     right: 7px;
   }
-
-  .appbar-new {
-    margin-left: 2px;
-    padding: 0 11px;
-    font-size: 14px;
-  }
-
-  .appbar-new-full {
-    display: none;
-  }
-
-  .appbar-new-short {
-    display: inline;
-  }
 }
 
 /* 400px 이하: 카드뉴스 탭의 '+ 새 카드' 버튼까지 한 줄에 들어가게 간격을 조금 더 줄인다 */
@@ -1677,10 +1640,6 @@ details[open] > summary::after {
     left: 6px;
     right: 6px;
   }
-
-  .appbar-new {
-    padding: 0 10px;
-  }
 }
 
 /* 350px 이하(아주 좁은 화면) */
@@ -1692,10 +1651,6 @@ details[open] > summary::after {
   .appbar-link[aria-current="page"]::after {
     left: 5px;
     right: 5px;
-  }
-
-  .appbar-new {
-    padding: 0 9px;
   }
 }
 
