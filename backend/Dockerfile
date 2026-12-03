@@ -1,10 +1,10 @@
-# Codex CLI(npm 패키지)를 쓰기 위해 Node 실행 파일을 가져온다
+# Codex CLI·Claude Code CLI(npm 패키지)를 쓰기 위해 Node 실행 파일을 가져온다
 FROM node:24-slim AS node
 
 FROM python:3.12-slim
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends fonts-nanum \
+    && apt-get install -y --no-install-recommends fonts-nanum ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 
 # 대표 이미지 꾸밈용 한글 글꼴(SIL OFL 1.1, Google Fonts 저장소).
@@ -51,8 +51,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
+# 클립 대본용 Claude Code CLI는 버전을 고정한다(docs/tasks/clips.md). 올릴 때는 app/ai/claude_code.py의 옵션을 새 버전 --help로 확인한다
 RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && npm install -g @openai/codex \
+    && npm install -g @anthropic-ai/claude-code@2.1.332 \
     && npm cache clean --force
 
 COPY requirements.txt .

@@ -745,7 +745,75 @@ class ReviewSettings(Base):
     auto_sync: Mapped[bool] = mapped_column(Boolean, default=True, server_default=sa_true())  # 하루 한 번 자동 가져오기
 
 
+# 클립(세로 짧은 영상, docs/tasks/clips.md) 상태. *_queued/*ing는 워커 대기열
+CLIP_NEW = "new"  # 대본 없음
+CLIP_SCRIPT_QUEUED = "script_queued"  # 대본 만들기 대기
+CLIP_SCRIPTING = "scripting"  # 워커가 Claude로 대본을 쓰는 중
+CLIP_READY = "ready"  # 장면 표 있음(영상 없음, 또는 영상을 만든 뒤 고쳐서 예전 영상)
+CLIP_RENDER_QUEUED = "render_queued"  # 영상 만들기 대기
+CLIP_RENDERING = "rendering"  # 워커가 ffmpeg로 영상을 만드는 중
+CLIP_DONE = "done"  # 지금 장면 표·음악으로 만든 영상 있음
+CLIP_FAILED = "failed"  # 첫 대본 만들기 실패(장면 표 없음)
+CLIP_STATUSES = (
+    CLIP_NEW, CLIP_SCRIPT_QUEUED, CLIP_SCRIPTING, CLIP_READY, CLIP_RENDER_QUEUED, CLIP_RENDERING, CLIP_DONE, CLIP_FAILED,
+)
+CLIP_WORKING = (CLIP_SCRIPT_QUEUED, CLIP_SCRIPTING, CLIP_RENDER_QUEUED, CLIP_RENDERING)
+
+
+class ClipMusic(Base):
+    """계정별 배경 음악(사용자가 올린 파일만, 앱에 음악을 넣어 두지 않는다). 파일은 업로드 볼륨 clip_music/ 아래."""
+
+    __tablename__ = "clip_music"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    owner_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", name="fk_clip_music_owner_id"), nullable=True, index=True
+    )
+    title: Mapped[str] = mapped_column(String(200), default="")
+    filename: Mapped[str] = mapped_column(String(300))  # 업로드 폴더 기준 상대 경로
+    original_name: Mapped[str] = mapped_column(String(300), default="")
+    size_bytes: Mapped[int] = mapped_column(default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class Clip(Base):
+    """블로그 글 하나로 만드는 세로 영상(1080×1920 MP4).
+
+    scenes: [{"photo": 사진 번호(글의 [사진N], 1부터), "text": 자막, "seconds": 길이}] 순서대로. 첫 장면은 멈추게 하는 한 문장,
+    마지막 장면은 가게 이름·지역(+ '자세한 후기는 블로그에서'). 글을 지워도 클립과 영상은 남는다(post_id가 비거나 없는 글을 가리킴).
+    """
+
+    __tablename__ = "clips"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    owner_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", name="fk_clips_owner_id"), nullable=True, index=True
+    )
+    post_id: Mapped[int | None] = mapped_column(
+        ForeignKey("posts.id", name="fk_clips_post_id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    status: Mapped[str] = mapped_column(String(20), default=CLIP_NEW, index=True)
+    scenes: Mapped[list[dict]] = mapped_column(JSON, default=list)
+    caption: Mapped[str] = mapped_column(Text, default="")  # 올릴 때 쓸 설명글
+    hashtags: Mapped[list[str]] = mapped_column(JSON, default=list)  # '#' 없이
+    music_id: Mapped[int | None] = mapped_column(
+        ForeignKey("clip_music.id", name="fk_clips_music_id", ondelete="SET NULL"), nullable=True
+    )
+    video_path: Mapped[str] = mapped_column(String(300), default="")  # 업로드 폴더 기준. 마지막 영상 하나만 남긴다
+    video_seconds: Mapped[float] = mapped_column(default=0.0)
+    video_bytes: Mapped[int] = mapped_column(default=0)
+    rendered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    error: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    # 덮어쓰기 방지(글과 같은 방식). 워커가 상태만 바꿀 때도 바뀐다
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+    owner: Mapped[User | None] = relationship()
+    post: Mapped[Post | None] = relationship()
+    music: Mapped[ClipMusic | None] = relationship()
+
+
 OWNED_MODELS = (
     Post, StyleSample, ReferenceStyle, Collection, InstaBrand, Trial, TrialSettings, TrialPick, TrialExecution,
-    TrialCheck, TrialSeen, ProductReview, ReviewSettings, ReviewSync,
+    TrialCheck, TrialSeen, ProductReview, ReviewSettings, ReviewSync, ClipMusic, Clip,
 )

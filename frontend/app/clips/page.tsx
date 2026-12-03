@@ -1,0 +1,138 @@
+"use client";
+
+import Link from "next/link";
+import { useState } from "react";
+
+import { NewLink } from "@/components/NewLink";
+import { ScopeSwitch, useScope } from "@/components/ScopeSwitch";
+import { SettingsLink } from "@/components/SettingsLink";
+import { WorkerNotice } from "@/components/WorkerNotice";
+import { api, clipApi, isClipWorking, isNotFound, type Clip, type WorkerStatus } from "@/lib/api";
+import { usePolling } from "@/lib/poll";
+
+import { clipBadge, clipName } from "./clipText";
+
+import css from "./clips.module.css";
+
+const REFRESH_MS = 4000;
+const SCOPE_KEY = "blog-auto:clips-scope";
+
+const dateLabel = (iso: string) =>
+  new Date(iso).toLocaleString("ko-KR", { month: "long", day: "numeric", hour: "numeric", minute: "2-digit" });
+
+function excerpt(clip: Clip): string {
+  if (clip.error) return clip.error;
+  if (clip.status === "scripting" || clip.status === "script_queued") return "AI가 대본을 쓰고 있어요.";
+  if (clip.status === "rendering" || clip.status === "render_queued") return "영상을 만들고 있어요.";
+  if (!clip.post) return "글이 지워졌어요. 영상은 내려받을 수 있어요.";
+  return clip.scenes.map((scene) => scene.text.replace(/\n/g, " ")).slice(0, 2).join(" · ") || "아직 대본이 없어요.";
+}
+
+function Thumb({ clip }: { clip: Clip }) {
+  const photos = clip.post?.photos ?? [];
+  const first = photos.find((p) => p.position === clip.scenes[0]?.photo) ?? photos[0];
+  if (!first) return <span className={css.thumb} aria-hidden="true" />;
+  // eslint-disable-next-line @next/next/no-img-element
+  return <img className={css.thumb} src={first.url} alt="" loading="lazy" />;
+}
+
+export default function ClipsPage() {
+  const [clips, setClips] = useState<Clip[] | null>(null);
+  const [error, setError] = useState("");
+  const [unsupported, setUnsupported] = useState(false);
+  const [worker, setWorker] = useState<WorkerStatus | null>(null);
+  const [scope, chooseScope] = useScope(SCOPE_KEY);
+
+  usePolling(
+    async (live) => {
+      let data: Clip[];
+      try {
+        data = await clipApi.list(scope ?? undefined);
+      } catch (e) {
+        if (!live()) return false;
+        if (isNotFound(e)) {
+          setUnsupported(true);
+          setClips([]);
+          return false;
+        }
+        setError((e as Error).message);
+        throw e;
+      }
+      const working = data.some((c) => isClipWorking(c.status));
+      const workerStatus = working ? await api.workerStatus() : null;
+      if (!live()) return false;
+      setClips(data);
+      setWorker(workerStatus);
+      setError("");
+      return working;
+    },
+    REFRESH_MS,
+    { enabled: scope !== null, key: scope },
+  );
+
+  return (
+    <main>
+      <div className="page-head">
+        <div className="page-head-row">
+          <h1>클립</h1>
+          <div className="page-head-actions">
+            <SettingsLink href="/clips/music" label="음악" />
+            <NewLink href="/clips/new" label="새 클립" short="새 클립" />
+          </div>
+        </div>
+        <p className="page-lead">
+          {scope === "all"
+            ? "모든 사람의 클립이에요. 다른 사람 것은 이름이 붙고, 열어서 보거나 내려받기만 할 수 있어요."
+            : "내 블로그 글의 사진으로 네이버 클립·유튜브 쇼츠·인스타 릴스에 올릴 세로 영상을 만들어요."}
+        </p>
+      </div>
+      {!unsupported && <ScopeSwitch scope={scope} onChange={chooseScope} labels={["전체", "내 클립"]} />}
+      <WorkerNotice worker={worker} />
+      {error && <p className="notice error">{error} 다시 연결하는 중…</p>}
+      {!error && clips === null && <p className="muted">불러오는 중…</p>}
+      {unsupported && <p className="notice warn">서버가 아직 클립 기능을 지원하지 않아요. 서버를 새로 올린 뒤 다시 열어 주세요.</p>}
+
+      {!unsupported && clips?.length === 0 && (
+        <div className="card empty">
+          <p>
+            아직 클립이 없어요.
+            <br />
+            사진이 있는 내 글을 고르면 AI가 장면별 자막을 써 주고,
+            <br />
+            사진에 자막과 음악을 얹어 30초 안팎 영상을 만들어요.
+          </p>
+          <Link href="/clips/new" className="btn primary">
+            글 골라서 클립 만들기
+          </Link>
+        </div>
+      )}
+
+      {clips && clips.length > 0 && (
+        <ul className="post-list">
+          {clips.map((clip) => (
+            <li key={clip.id}>
+              <Link href={`/clips/${clip.id}`} className="post-row">
+                <div className="info">
+                  <div className="title">{clipName(clip)}</div>
+                  <div className="excerpt">{excerpt(clip)}</div>
+                  <div className="meta">
+                    <span className={`badge ${clipBadge(clip)}`}>{clip.status_label}</span>
+                    {!clip.can_edit && clip.owner && <span className="owner-tag">{clip.owner.display_name}</span>}
+                    {clip.scenes.length > 0 && (
+                      <span>
+                        장면 {clip.scenes.length}개 · {Math.round(clip.total_seconds)}초
+                      </span>
+                    )}
+                    {clip.video_url && clip.video_stale && <span>예전 영상</span>}
+                    <span>{dateLabel(clip.created_at)}</span>
+                  </div>
+                </div>
+                <Thumb clip={clip} />
+              </Link>
+            </li>
+          ))}
+        </ul>
+      )}
+    </main>
+  );
+}

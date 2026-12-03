@@ -66,6 +66,18 @@ class Settings(BaseSettings):
     codex_model: str = ""  # 비우면 Codex 기본 모델
     codex_timeout_seconds: int = 300
 
+    # 클립(docs/tasks/clips.md). 대본은 Claude Code CLI(app/ai/claude_code.py), 영상은 ffmpeg.
+    # 로그인 토큰: Claude Team 계정 PC에서 `claude setup-token`으로 만들어 서버 .env에 직접 넣는다. 로그·화면에 내지 않는다
+    claude_code_oauth_token: str = Field(default="", repr=False)
+    claude_bin: str = "claude"
+    # 대본은 짧은 글 정리라 한도를 가장 덜 쓰는 haiku가 기본. 문구가 아쉬우면 sonnet으로
+    clip_claude_model: str = "haiku"
+    clip_claude_timeout_seconds: int = Field(default=180, ge=30, le=900)
+    ffmpeg_bin: str = "ffmpeg"
+    clip_render_timeout_seconds: int = Field(default=600, ge=60, le=3600)
+    clip_music_max_files: int = Field(default=20, ge=1, le=200)  # 계정마다 올릴 수 있는 음악 수
+    clip_music_max_mb: int = Field(default=15, ge=1, le=100)  # 음악 파일 하나의 크기 상한
+
 
 @lru_cache
 def get_settings() -> Settings:

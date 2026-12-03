@@ -1,0 +1,134 @@
+/* 클립 화면의 배치·간격만(색·버튼 모양은 globals.css 공용 클래스). */
+
+/* 목록·글 고르기의 9:16 썸네일 */
+.thumb {
+  display: block;
+  flex: none;
+  width: 54px;
+  height: 96px;
+  object-fit: cover;
+  border-radius: var(--radius-sm);
+  background: var(--canvas);
+}
+
+:global(.post-row) img.thumb {
+  width: 54px;
+  height: 96px;
+}
+
+/* 글 고르기: 한 줄 전체가 누르는 버튼 */
+.pickRow {
+  width: 100%;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  align-items: center;
+}
+
+.pickRow :global(.info) > span {
+  display: block;
+}
+
+.pickRow :global(.info) > :global(.meta) {
+  display: flex;
+}
+
+.pickRow[aria-pressed="true"] {
+  background: var(--green-wash);
+}
+
+.pickRow:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+/* 영상 미리보기: 세로 화면 비율 그대로, 화면 높이를 넘지 않게 */
+.video {
+  display: block;
+  width: 100%;
+  max-width: 360px;
+  max-height: 70vh;
+  aspect-ratio: 9 / 16;
+  margin: 0 auto 12px;
+  border-radius: var(--radius-sm);
+  background: var(--canvas);
+}
+
+/* 장면 표 */
+.scenes {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 12px;
+}
+
+.scene {
+  display: grid;
+  grid-template-columns: 72px 1fr;
+  gap: 10px;
+  padding: 10px 0;
+  border-top: 1px solid var(--border);
+}
+
+.scene:first-child {
+  border-top: 0;
+}
+
+.scenePhoto {
+  width: 72px;
+  height: 128px;
+  object-fit: cover;
+  border-radius: var(--radius-sm);
+  background: var(--canvas);
+}
+
+.sceneFields {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.sceneFields textarea {
+  min-height: 0;
+}
+
+.sceneRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.sceneRow select,
+.sceneRow input {
+  width: auto;
+  min-width: 0;
+}
+
+.seconds {
+  max-width: 84px;
+}
+
+.sceneTag {
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.musicRow {
+  display: grid;
+  gap: 6px;
+  padding: 10px 0;
+  border-top: 1px solid var(--border);
+}
+
+.musicRow:first-child {
+  border-top: 0;
+}
+
+.musicRow audio {
+  width: 100%;
+}
