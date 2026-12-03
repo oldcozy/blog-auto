@@ -754,7 +754,7 @@ def cancel(review_id: int, session: Session = Depends(get_session), user: models
         review.status = POLISHED if review.polished.strip() else DRAFT
         session.commit()
         session.refresh(review)
-        return _out(review)
+        return _with_style_ref(session, review)
     if review.status != APPROVED or review.claim_token:
         raise HTTPException(409, "이미 등록을 시작해서 취소할 수 없어요." if review.status in (APPROVED, POSTING)
                             else "첨삭 중이거나 등록 대기 중인 후기만 취소할 수 있어요.")

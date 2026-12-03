@@ -244,14 +244,17 @@ def test_cancel_polishing_drops_late_result(client, monkeypatch):
     client.post(f"/api/reviews/{rid}/polish")
     provider = worker.get_provider()
     real = provider.polish_review
+    cancelled = []
 
     def cancel_midway(request, photos):
-        assert client.post(f"/api/reviews/{rid}/cancel").json()["status"] == "draft"
+        cancelled.append(client.post(f"/api/reviews/{rid}/cancel").json())
         return real(request, photos)
 
     monkeypatch.setattr(provider, "polish_review", cancel_midway)
     monkeypatch.setattr(worker, "get_provider", lambda: provider)
     assert worker.process_review() is True
+    # 취소 응답도 다른 응답처럼 말투 샘플 정보(style_ref)를 준다(화면이 이 응답으로 후기를 바꿔 끼운다)
+    assert cancelled[0]["status"] == "draft" and cancelled[0]["style_ref"]["source"] == "none"
     after = client.get(f"/api/reviews/{rid}").json()
     assert after["status"] == "draft" and after["polished"] == ""
 
