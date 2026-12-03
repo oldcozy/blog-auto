@@ -108,6 +108,37 @@ export type Proofread = {
   updated_at: string;
 };
 
+/**
+ * 글 목록 한 줄(GET /api/posts, 백엔드 PostListOut). 본문 전체 대신 body_preview(앞부분 원문, 블록 경계에서 자름)를 준다.
+ * 목록 화면은 이것을 bodyForPaste로 다듬어 앞 140자를 보인다.
+ */
+export type PostListItem = Pick<
+  Post,
+  | "id"
+  | "status"
+  | "place"
+  | "decor_style"
+  | "store_name"
+  | "store_address"
+  | "store_phone"
+  | "store_hours"
+  | "store_transit"
+  | "store_parking"
+  | "rating_taste"
+  | "rating_value"
+  | "rating_mood"
+  | "rating_access"
+  | "title"
+  | "tags"
+  | "revision_instruction"
+  | "error"
+  | "created_at"
+  | "updated_at"
+  | "photos"
+  | "owner"
+  | "can_edit"
+> & { body_preview: string };
+
 export type Decor = Pick<
   Post,
   | "decor_style"
@@ -291,7 +322,7 @@ export const api = {
     }
   },
   /** scope 기본은 내 글. others는 다른 사람 글(보기만). */
-  listPosts: (scope?: Scope) => request<Post[]>(`/posts${scopeQuery(scope)}`),
+  listPosts: (scope?: Scope) => request<PostListItem[]>(`/posts${scopeQuery(scope)}`),
   getPost: (id: number) => request<Post>(`/posts/${id}`),
   /** onProgress를 주면 올리는 진행률(0~1)을 알려 준다. */
   createPost: (form: FormData, onProgress?: (ratio: number) => void) => upload<Post>("/posts", form, onProgress),

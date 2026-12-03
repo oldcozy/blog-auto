@@ -90,6 +90,27 @@ class Ratings:
         return [(label, getattr(self, attr)) for label, attr in self.LABELS if getattr(self, attr) > 0]
 
 
+def post_to_memo(post) -> Memo:
+    """글(models.Post)의 메모 칸으로 지시문용 Memo를 만든다. 참고 뼈대(reference_skeleton)는 워커가 따로 채운다.
+
+    메모 칸을 늘리면 schemas.MemoFields, models.Post와 함께 여기를 고친다.
+    """
+    return Memo(
+        place=post.place,
+        impression=post.impression,
+        highlights=post.highlights,
+        direction=post.direction,
+        photo_notes=[photo.note for photo in post.photos],
+        decor_style=post.decor_style,
+        store=StoreInfo(
+            post.store_name, post.store_address, post.store_phone, post.store_hours,
+            post.store_transit, post.store_parking,
+        ),
+        ratings=Ratings(post.rating_taste, post.rating_value, post.rating_mood, post.rating_access),
+        extra_request=post.extra_request or "",
+    )
+
+
 @dataclass
 class Draft:
     title: str
@@ -513,6 +534,31 @@ def plain_body(body: str, limit: int = COLLECTION_BODY_CHARS) -> str:
         line = line.replace("**", "").replace("==", "")
         lines.append(line)
     return "\n".join(lines)[:limit].strip()
+
+
+LIST_PREVIEW_CHARS = 300  # 목록 화면은 앞 140자만 보인다. 서식·자리 표시가 빠져 짧아지는 것을 넉넉히 둔 값
+_FENCE = re.compile(r":::\s*(center|title|rating)", re.IGNORECASE)  # frontend BodyPreview.tsx의 FENCES
+
+
+def body_head(body: str, min_chars: int = LIST_PREVIEW_CHARS) -> str:
+    """글 목록용 본문 앞부분. 원문 그대로 블록(빈 줄로 나뉜 덩어리) 경계에서 자른다.
+
+    글자만 남긴 길이(plain_body)가 min_chars 이상이 되는 첫 빈 줄에서 끊고, ::: 블록 안에서는 끊지 않는다.
+    그래서 화면이 이것을 bodyForPaste로 다듬은 앞부분은 본문 전체를 다듬은 앞부분과 같다.
+    """
+    lines = body.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    in_fence = False
+    for index, raw in enumerate(lines):
+        line = raw.strip()
+        if in_fence:
+            in_fence = line != ":::"
+        elif _FENCE.fullmatch(line):
+            in_fence = True
+        elif not line:
+            head = "\n".join(lines[:index])
+            if len(plain_body(head, len(head))) >= min_chars:
+                return head
+    return body
 
 
 def clip(text: str, limit: int) -> str:

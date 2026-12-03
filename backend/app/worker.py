@@ -20,19 +20,17 @@ from app.ai import (
     CollectionRequest,
     CollectionStore,
     Draft,
-    Memo,
-    Ratings,
     Revision,
-    StoreInfo,
     get_provider,
 )
 from app.ai import codex_login
-from app.ai.base import finish_collection, fix_title, plain_body, strip_hashtag_marker
+from app.ai.base import finish_collection, fix_title, plain_body, post_to_memo, strip_hashtag_marker
 from app.cards import short_area
 from app.config import get_settings
 from app.db import SessionLocal, init_db
 from app.insta_brand import BRAND_HASHTAGS_MAX, CAPTION_LIMIT, apply_brand, get_brand  # noqa: F401 (worker.apply_brand 이름 유지)
 from app.logging_config import setup_logging
+from app.trials.post_link import TRIAL_NOTICE_KEY, notice_for_post  # noqa: F401 (worker.TRIAL_NOTICE_KEY 이름 유지)
 
 POLL_SECONDS = 3
 # 워커 상태 기록 간격. worker_state.ALIVE_SECONDS(30초)보다 충분히 짧아야 한다
@@ -87,19 +85,6 @@ def _with_all_photo_markers(body: str, photo_count: int) -> str:
     missing = [f"[사진{i}]" for i in range(1, photo_count + 1) if f"[사진{i}]" not in body]
     return body if not missing else body + "\n\n" + "\n\n".join(missing)
 
-
-
-TRIAL_NOTICE_KEY = "제품을 무상으로 제공받아"  # 이미 들어 있는지 볼 때 쓰는 문구
-
-
-def _with_trial_notice(session, post: models.Post, body: str) -> str:
-    """체험단과 연결된 글이면 본문 끝에 제품 제공 문구를 붙인다(이미 있으면 그대로). 사용자 결정 2026-11-16."""
-    trial = session.scalars(select(models.Trial).where(models.Trial.post_id == post.id)).first()
-    if trial is None or TRIAL_NOTICE_KEY in body:
-        return body
-    where = "무신사 체험단" if trial.source == models.TRIAL_SOURCE_MUSINSA else "체험단"
-    notice = f"> 이 글은 {where}으로 {TRIAL_NOTICE_KEY} 직접 사용해 보고 솔직하게 작성한 후기입니다."
-    return "\n\n".join([body.rstrip(), "---", notice])
 
 REFERENCE_TITLE_MAX = 200  # posts.reference_title 길이
 
@@ -393,20 +378,7 @@ class _PostJob(_AIJob):
         post = session.get(models.Post, self.row_id)
         if post is None:
             return False
-        self.memo = Memo(
-            place=post.place,
-            impression=post.impression,
-            highlights=post.highlights,
-            direction=post.direction,
-            photo_notes=[photo.note for photo in post.photos],
-            decor_style=post.decor_style,
-            store=StoreInfo(
-                post.store_name, post.store_address, post.store_phone, post.store_hours,
-                post.store_transit, post.store_parking,
-            ),
-            ratings=Ratings(post.rating_taste, post.rating_value, post.rating_mood, post.rating_access),
-            extra_request=post.extra_request or "",
-        )
+        self.memo = post_to_memo(post)
         ref = _pick_reference(
             session, post.decor_style, post.reference_title if post.revision_instruction else "", self.log, post.owner_id
         )
@@ -470,11 +442,11 @@ class _PostJob(_AIJob):
                 logger.error("revision target missing", extra=self.log)
             else:
                 body = strip_hashtag_marker(post.body.replace(revision.target, strip_hashtag_marker(replacement), 1))
-                post.body = _with_trial_notice(session, post, _with_all_photo_markers(body, len(post.photos)))
+                post.body = notice_for_post(session, post.id, _with_all_photo_markers(body, len(post.photos)))
                 _finish_revision(post, models.DRAFT, "")
             return
         post.title = fix_title(draft.title, self.memo)
-        post.body = _with_trial_notice(session, post, _with_all_photo_markers(strip_hashtag_marker(draft.body), len(post.photos)))
+        post.body = notice_for_post(session, post.id, _with_all_photo_markers(strip_hashtag_marker(draft.body), len(post.photos)))
         post.reference_title = self.ref_title
         post.tags = draft.tags
         if len(draft.captions) == len(post.photos):

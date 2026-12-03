@@ -14,7 +14,7 @@ import {
   api,
   isWorking,
   STATUS_LABEL,
-  type Post,
+  type PostListItem,
   type PostStatus,
   type WorkerStatus,
 } from "@/lib/api";
@@ -36,13 +36,13 @@ const TABS: { id: TabId; label: string; statuses: PostStatus[] | null; empty: st
 ];
 
 /** 목록에서 제목 아래 두 줄에 보일 글. 상태에 따라 본문 앞부분, 진행 상황, 오류를 보여준다. */
-function excerpt(post: Post): string {
+function excerpt(post: PostListItem): string {
   if (post.status === "failed") return post.error || "초안을 만들지 못했어요.";
   if (post.status === "queued") return post.error ? `잠시 멈춤: ${post.error}` : "차례를 기다리고 있어요.";
   if (post.status === "generating") {
     return post.revision_instruction ? `수정 요청 반영 중: ${post.revision_instruction}` : "AI가 초안을 쓰고 있어요.";
   }
-  return bodyForPaste(post.body, post)
+  return bodyForPaste(post.body_preview, post)
     .replace(/\(사진 \d+\)|\(지도:[^)]*\)|―+/g, " ")
     .replace(/\s+/g, " ")
     .trim()
@@ -54,7 +54,7 @@ const dateLabel = (iso: string) =>
 
 export default function Home() {
   const router = useRouter();
-  const [posts, setPosts] = useState<Post[] | null>(null);
+  const [posts, setPosts] = useState<PostListItem[] | null>(null);
   const [error, setError] = useState("");
   const [worker, setWorker] = useState<WorkerStatus | null>(null);
   const [tab, setTab] = useState<TabId>("all");
