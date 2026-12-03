@@ -9,7 +9,7 @@
 | 주소 | `sseobom.oldcozy.com`(Cloudflare Tunnel + Access로 허용 이메일 2개만, 그다음 써봄 로그인) |
 | 서버 | 서버 노트북 `D:\prod\app`, WSL Ubuntu + Docker(postgres·backend·worker·frontend·cloudflared). WSL 디스크는 `D:\wsl\Ubuntu` |
 | 반영 방법 | `main`에 push → GitHub Actions가 시험(CI) → 통과하면 노트북 러너가 자동 반영(Deploy). 문서만이면 `[skip ci]`. 비상용 손 배포는 `scripts/server/deploy.ps1` |
-| 마지막 반영 | `4736fee`(12-03 15:41, Deploy 7번 성공, 체험단 잠시 멈춤) |
+| 마지막 반영 | `0a009d1`(12-03 16:46, Deploy 8번 성공, 클립 1단계. 처음으로 DB 덤프 단계가 돎) |
 | 감시 | infra 저장소의 `laptop/watchdog`(써봄 `watchdog.ps1`은 꺼 둠) |
 | 연결기 | 서버 노트북의 작업 스케줄러 "blog-auto 체험단 연결기"(`--lane all`). 회사 PC·집 PC 연결기는 꺼 둠 |
 | AI | Codex(회사 ChatGPT 계정) 로그인 정상(12-03 확인) |
@@ -34,7 +34,8 @@
 - **체험단 다시 켤 때**: 사용자가 12-03에 체험단을 잠시 멈추기로 정함(admin 계정이 12-02 08:30부터 보안 확인에 막혀 있었음). 다시 켜라고 하면 `TRIALS_PAUSED=false`로 켜고, 막힘이 남아 있으면 서버 Aside 브라우저에서 체크를 통과한 뒤 체험단 화면의 [체크 통과했어요].
 
 ### 진행 중
-- **클립(세로 짧은 영상) 1단계를 `main`에 합쳤다**(인계 기록 18의 20절, 계약 `docs/tasks/clips.md`). **아직 올리지 않았다**: 올리면 Docker 이미지가 바뀌어 배포가 평소보다 오래 걸린다. 올린 뒤 사용자가 서버 `.env`에 Claude 토큰(`CLAUDE_CODE_OAUTH_TOKEN`)을 넣고 `docker compose up -d`를 해야 대본 만들기가 된다.
+- **클립 1단계는 12-03 16:46에 운영에 반영됐다**(인계 기록 18의 20절). 사용자가 서버 `.env`에 Claude 토큰(`CLAUDE_CODE_OAUTH_TOKEN`)을 넣고 `docker compose up -d`를 해야 [대본 만들기]가 된다. 첫 사용 때 `docker stats`로 메모리를 본다(infra 부탁: WSL 전체 4GB).
+- **연결기 서버 주소 여러 개(루다 방식)와 claim 대답 유실 보강**(infra가 전한 사용자 요청)을 `main`에 합쳤다(인계 기록 18의 21절). **아직 올리지 않았다**. 올린 뒤 서버 `.env`의 `TRIAL_AGENT_API_BASE`를 `http://100.118.184.104:8000,http://127.0.0.1:8000`로 바꾸고 연결기를 다시 켜야 적용된다(infra에 알린다). 후기 줄 claim 보강은 후기 워커가 하는 중.
 - 체험단 잠시 멈춤은 12-03 15:41에 운영에 반영됐다(인계 기록 18의 19절).
 - 리팩토링 6단계는 12-03 11:52에 운영에 반영됐고 연결기도 새 구조로 다시 붙었다(인계 기록 18의 18절). infra 세션이 감시에 `/health/agent.txt`를 연결하는 중이다.
 
