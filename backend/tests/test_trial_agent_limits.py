@@ -70,9 +70,9 @@ def test_challenge_pattern_matches_server():
 
 def test_tab_names_match_server():
     """무신사 응모 내역 탭 이름: 연결기 지시문이 tab_counts에 적게 하는 이름을 서버가 그대로 받는다(다른 이름은 버린다)."""
-    assert ("전체", *bridge.SYNC_TABS) == check_report.TAB_NAMES
-    assert tuple(check_report.APP_GROUPS) == bridge.SYNC_TABS
+    assert ("전체", *bridge.trial_prompts.SYNC_TABS) == check_report.TAB_NAMES
+    assert tuple(check_report.APP_GROUPS) == bridge.trial_prompts.SYNC_TABS
     for name in check_report.TAB_NAMES:
-        assert name in bridge.CHECK_SCREEN_GUIDE
-    for order in (bridge.CHECK_ORDER_FULL, bridge.CHECK_ORDER_INCREMENTAL, bridge.CHECK_ORDER_SYNC):
-        assert all(f'"{name}" 탭' in order or f"{name} 탭" in order or name in order for name in bridge.SYNC_TABS)
+        assert name in bridge.trial_prompts.CHECK_SCREEN_GUIDE
+    for order in (bridge.trial_prompts.CHECK_ORDER_FULL, bridge.trial_prompts.CHECK_ORDER_INCREMENTAL, bridge.trial_prompts.CHECK_ORDER_SYNC):
+        assert all(f'"{name}" 탭' in order or f"{name} 탭" in order or name in order for name in bridge.trial_prompts.SYNC_TABS)

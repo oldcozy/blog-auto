@@ -73,11 +73,11 @@ def test_sync_prompt_fits_command_line_with_many_numbers():
     unlinked = [{"trial_id": i, "tab": "종료", "applied_date": "2026-11-10", "title": "아주 긴 상품 이름 " * 10} for i in range(900)]
     check = {"mode": "sync", "app_counts": {"전체": 461}, "app_history": history, "unlinked": unlinked}
     text = bridge.check_prompt(check)
-    assert bridge.command_line_length([text]) <= bridge.PROMPT_BUDGET
+    assert bridge.aside_common.command_line_length([text]) <= bridge.aside_common.PROMPT_BUDGET
     assert all(n in text for n in history["신청"] + history["종료"])
     assert "지시문 길이 한도 때문에 오래된" in text
     small = bridge.check_prompt({**check, "unlinked": []})
-    assert bridge.command_line_length([small]) < 12000
+    assert bridge.aside_common.command_line_length([small]) < 12000
 
 
 def test_sync_result_reports_tabs_and_does_not_pair_by_elimination(client):

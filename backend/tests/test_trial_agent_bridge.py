@@ -616,7 +616,7 @@ def test_pick_and_apply_prompts_follow_screen_survey():
     """2026-11-19 화면 조사(Aside 세션 JOFdqxNpiSEhOIzD): 목록은 gf=M으로 열림 → gf=A, 카드에 a 링크 없음 → data-content-id,
     카테고리 탭 이름, 상세에 옵션 없음·모집기간 끝 = 마감·두 자리 연도 발표일, 신청한 상세는 비활성 '신청 완료'."""
     text = bridge.pick_prompt({"id": 1, "prompt": "니트", "max_count": 50})
-    assert bridge.PICK_LIST_URL.endswith("?gf=A") and "목록 주소: https://www.musinsa.com/preuser/main?gf=A" in text
+    assert bridge.trial_prompts.PICK_LIST_URL.endswith("?gf=A") and "목록 주소: https://www.musinsa.com/preuser/main?gf=A" in text
     for required in ("data-content-id", "성별 버튼에서 '전체'", "패션 소품", "'모자'·'장갑' 탭은 없고", "'이미 신청' 표시가 없고",
                      "모집기간 26.11.19 (목) - 26.11.25 (수)", "오늘마감 = 오늘", "당첨자 발표 26.11.27 (금) 예정",
                      "비활성 '신청 완료'"):
@@ -1278,11 +1278,11 @@ def test_big_check_prompt_fits_windows_command_line(monkeypatch, mode):
     argvs = captured_run(monkeypatch)
     check = _big_check(mode=mode)
     old_style = json.dumps({"앱의 신청 목록": check["trials"], "앱이 결과를 아는 카드": check["known"]}, ensure_ascii=False)
-    assert bridge.command_line_length([old_style]) > 32767  # 예전 방식(JSON)이면 한도를 넘는다
+    assert bridge.aside_common.command_line_length([old_style]) > 32767  # 예전 방식(JSON)이면 한도를 넘는다
     run = bridge.run_aside(r"C:\Users\someone\AppData\Local\Aside\CLI\current\aside.exe",
                            bridge.check_prompt(check), bridge.CHECK_FULL_TIMEOUT, "u1:20cbd2ce-abcd-efgh")
     assert run["ok"] and len(argvs) == 1
-    assert bridge.command_line_length(argvs[0]) <= bridge.aside_common.COMMAND_LINE_MAX < 32767
+    assert bridge.aside_common.command_line_length(argvs[0]) <= bridge.aside_common.COMMAND_LINE_MAX < 32767
     prompt = argvs[0][-1]
     assert "[데이터 끝]" in prompt and "bash 도구" in prompt and "JSON 한 줄만" in prompt  # 지시문 뒷부분이 잘리지 않음
     rows = [line for line in prompt.split("[데이터 시작]")[1].split("[데이터 끝]")[0].splitlines() if line[:1].isdigit()]
@@ -1303,12 +1303,12 @@ def test_check_prompt_trims_titles_then_drops_oldest_known_first():
     check = _big_check(trials=200, known=300)
     prompt = bridge.check_prompt(check)
     block = prompt.split("[데이터 시작]")[1].split("[데이터 끝]")[0]
-    assert bridge.command_line_length([prompt]) <= bridge.PROMPT_BUDGET
+    assert bridge.aside_common.command_line_length([prompt]) <= bridge.aside_common.PROMPT_BUDGET
     trial_rows = [line for line in block.splitlines() if line[:1] == "1" and " | 2026-11-16 | " in line]
     known_rows = [line for line in block.splitlines() if line[:1] == "5"]
     assert len(trial_rows) == 200 or not known_rows  # 결과를 아는 카드를 먼저 뺀다
     assert "지시문 길이 한도 때문에 오래된" in block and "trial_id 없이 적으세요" in block
-    assert all(len(line.rsplit(" | ", 1)[1]) <= bridge.CHECK_TITLE_LIMITS[-1] for line in trial_rows)
+    assert all(len(line.rsplit(" | ", 1)[1]) <= bridge.trial_prompts.CHECK_TITLE_LIMITS[-1] for line in trial_rows)
 
 
 def test_check_prompt_data_cannot_break_out_of_lines():
@@ -1323,7 +1323,7 @@ def test_run_aside_refuses_too_long_command_line_without_running(monkeypatch):
     run = bridge.run_aside("aside.exe", "가" * 31000, bridge.CHECK_TIMEOUT, "profile-1")
     assert not run["ok"] and argvs == [] and bridge.aside_common.TOO_LONG in run["error"] and "한도 30000자" in run["error"]
     # 따옴표는 명령줄에서 \\"로 늘어나므로 그것까지 센다
-    assert bridge.command_line_length(['a "b']) == len('"a \\"b"') == 7
+    assert bridge.aside_common.command_line_length(['a "b']) == len('"a \\"b"') == 7
 
 
 def test_pick_prompt_with_many_exclusions_fits(monkeypatch):
@@ -1332,9 +1332,9 @@ def test_pick_prompt_with_many_exclusions_fits(monkeypatch):
     prompt = bridge.pick_prompt({"id": 1, "prompt": "니트", "max_count": 30, "exclude_event_ids": ids})
     assert ",".join(ids[:50]) in prompt
     bridge.run_aside("aside.exe", prompt, bridge.PICK_TIMEOUT, "p")
-    assert len(argvs) == 1 and bridge.command_line_length(argvs[0]) <= bridge.aside_common.COMMAND_LINE_MAX
+    assert len(argvs) == 1 and bridge.aside_common.command_line_length(argvs[0]) <= bridge.aside_common.COMMAND_LINE_MAX
     small = bridge.pick_prompt({"id": 1, "prompt": "니트", "max_count": 30, "exclude_event_ids": ids}, budget=9000)
-    assert bridge.command_line_length([small]) <= 9000 and ids[0] in small and ids[-1] not in small  # 뒤(오래된 것)부터 뺀다
+    assert bridge.aside_common.command_line_length([small]) <= 9000 and ids[0] in small and ids[-1] not in small  # 뒤(오래된 것)부터 뺀다
 
 
 # ------------------------------------------------------------ 연결기 재시작 때 남은 신청 작업(2026-11-19 서버 seul 52d514…)

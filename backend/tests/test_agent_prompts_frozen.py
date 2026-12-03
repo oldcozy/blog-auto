@@ -13,8 +13,8 @@ spec = importlib.util.spec_from_file_location("trial_agent_prompts_frozen",
                                               Path(__file__).resolve().parents[2] / "scripts/trial_agent.py")
 bridge = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bridge)
-T = bridge  # 체험단 지시문
-R = bridge.review_jobs  # 쿠팡 지시문
+T = bridge.trial_prompts  # 체험단 지시문(scripts/trial_prompts.py)
+R = bridge.review_jobs.review_prompts  # 쿠팡 지시문(scripts/review_prompts.py)
 DATA = Path(__file__).with_name("agent_prompts")
 
 ITEM = {"title": "[무신사] 울 블렌드 오버핏 코트 체험단 5명 모집", "option": "M, 없으면 L / 블랙",
