@@ -216,7 +216,9 @@ export default function TrialsPage() {
   // 웹 실제 신청(서버 TRIAL_WEB_APPLY). 2026-11-25 무신사 신청이 앱 전용이 돼 기본 꺼짐: 체크 칸·[N개 신청하기]를 숨기고
   // 후보 카드의 [무신사에서 열기]·[앱에서 신청함]으로 신청한다(인계 기록 17-6). 읽기 전에는 꺼짐으로 두고,
   // 예전 서버(칸 없음)는 웹 신청이 있던 때라 켜짐으로 본다
-  const webApply = jobs.agent ? (jobs.agent.web_apply ?? true) : false;
+  // 체험단 잠시 멈춤(서버 TRIALS_PAUSED, 2026-12-03): 고르기·결과 확인 카드를 숨기고 웹 신청도 끈다(맨 위 상태 줄이 안내)
+  const paused = jobs.paused;
+  const webApply = !paused && (jobs.agent ? (jobs.agent.web_apply ?? true) : false);
   const applyBusy = Boolean(execution && !FINISHED.includes(execution.status));
   const pickBlocked = Boolean(execution && EXEC_ACTIVE_STATUSES.includes(execution.status));
   // 끝나지 않은 신청 작업에서 아직 차례가 오지 않은(또는 지금 누르는) 상품: '신청 대기 중'
@@ -392,7 +394,7 @@ export default function TrialsPage() {
   const tabName = tab === "skipped" ? "뺀 후보" : (TABS.find((t) => t.id === tab)?.label ?? "");
   // 탭에 맞는 작업: AI 후보 탭은 고르기 카드, 신청함 탭은 선정 결과 확인 한 줄. 신청은 하단 막대 → 확인 창,
   // 진행 상태·중단·이어서 신청은 맨 위 상태 줄, 설정은 /trials/settings
-  const showPick = tab === "candidates";
+  const showPick = tab === "candidates" && !paused;
   // 도구 줄(정렬·뺀 후보·후보 비우기)은 보일 것이 있을 때만(빈 줄의 여백이 남지 않게)
   const showTools =
     tab === "candidates" ? shown.length > 1 || counts.skipped > 0 || counts.candidates > 0 : paged && shown.length > 1;
@@ -422,6 +424,7 @@ export default function TrialsPage() {
           <TrialDailyPanel
             data={jobs.daily}
             missing={jobs.dailyMissing}
+            paused={paused}
             onShowCandidates={() => {
               choose("candidates");
               document.querySelector('[role="tablist"]')?.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -473,13 +476,13 @@ export default function TrialsPage() {
           </div>
 
           {showPick && <TrialPickPanel state={jobs.pick} onState={jobs.setPickState} noProfile={noProfile} applyBusy={pickBlocked} />}
-          {noProfile && tab !== "candidates" && (
+          {noProfile && (tab !== "candidates" || paused) && (
             // 계정에 Aside 프로필이 없으면 신청·결과 확인을 못 한다(AI 후보 탭은 고르기 카드가 같은 안내를 보인다)
             <div className="notice warn" role="note" style={{ margin: "12px 0 0" }}>
               {noProfile}
             </div>
           )}
-          {tab === "applied" && (
+          {tab === "applied" && !paused && (
             <TrialCheckPanel
               compact
               state={jobs.check}

@@ -377,6 +377,8 @@ export type TrialAgentStatus = {
   enabled: boolean;
   /** 웹에서 Aside로 실제 신청(서버 설정 TRIAL_WEB_APPLY). 2026-11-25 무신사 신청이 앱 전용이 돼 기본 false. 예전 서버는 없음 */
   web_apply?: boolean;
+  /** 체험단 잠시 멈춤(서버 설정 TRIALS_PAUSED, 2026-12-03). 고르기·결과 확인·로그인 확인·신청을 모두 쉰다. 예전 서버는 없음 */
+  paused?: boolean;
   connected: boolean;
   execution: TrialExecution | null;
   max_items: number;
