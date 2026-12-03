@@ -141,7 +141,7 @@
 4. 연결기 등록(Windows PowerShell, `<저장소>`에서):
    - 등록: `powershell -ExecutionPolicy Bypass -File scripts\install_trial_agent_task.ps1`
    - 시작: `Start-ScheduledTask -TaskName "blog-auto 체험단 연결기"`
-   - `.env`의 `TRIAL_AGENT_API_BASE=http://127.0.0.1:8000`은 그대로 둔다(WSL 포트가 Windows localhost로 넘어온다).
+   - `.env`의 `TRIAL_AGENT_API_BASE`는 `http://100.118.184.104:8000,http://127.0.0.1:8000`(이 PC의 Tailscale 주소 먼저, 그다음 WSL 포트가 넘어오는 Windows localhost). 앞 주소가 연결 오류·시간 초과면 그 요청만 뒤 주소로 넘어간다(2026-12-03, `docs/tasks/trials-agent.md` '주소 여러 개'). 바꾼 값은 연결기가 다시 떠야 적용된다.
    - 로그는 `%LOCALAPPDATA%\blog-auto\trial-agent\connector.log`. 앱 체험단 화면에 "PC 실행기 연결됨"이 보이면 된다.
 5. 첫 확인은 **읽기만 하는 작업**으로 한다: 체험단 [결과 확인], 후기 [쿠팡에서 가져오기]. 실제 신청은 그 뒤 1건을 지켜보며 한다.
    - **admin은 회사 PC 데이터를 옮기지 않고 새로 시작한다**(2026-11-19 사용자 결정). 체험단 기록이 0건이면 결과 확인 자리에 **[무신사 신청 내역 가져오기]**가 보인다. 한 번 눌러 무신사 응모 내역(세 탭)을 앱으로 가져온다(11-19 기준 약 210장, 시간 제한 40분). 그래야 발표 대기 중인 신청의 자동 결과 확인과 당첨 뒤 후기 마감 관리가 이어진다. 끝나면 개수 줄이 '일치'인지 본다.
