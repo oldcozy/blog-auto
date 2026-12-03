@@ -29,7 +29,8 @@
 ## 지금 열린 일
 
 ### 사용자에게 받아야 할 것
-- **push 승인**: push가 곧 운영 반영이라 매번 직접 묻는다.
+- **push 승인**: 코드가 든 push는 곧 운영 반영이라 매번 직접 묻는다. 문서만이면 일을 마칠 때 묻지 않고 `[skip ci]`로 올린다(12-03 사용자 결정).
+- **서버 `.env` 두 줄**(사용자가 서버 노트북에서): Claude 토큰 `CLAUDE_CODE_OAUTH_TOKEN`(`claude setup-token`, 비밀값이라 사용자만) → `docker compose up -d`. 연결기 주소 `TRIAL_AGENT_API_BASE=http://100.118.184.104:8000,http://127.0.0.1:8000` → 연결기 작업 다시 켜기(infra 세션이 할 수도 있음, infra에 알림).
 - **버전 고정용 서버 출력**: 노트북에서 `pip freeze`와 `codex --version` 결과(리팩토링 점검 1절 8번). 받으면 `requirements`를 잠그고 Dockerfile의 Codex 버전을 고정한다.
 - **체험단 다시 켤 때**: 사용자가 12-03에 체험단을 잠시 멈추기로 정함(admin 계정이 12-02 08:30부터 보안 확인에 막혀 있었음). 다시 켜라고 하면 `TRIALS_PAUSED=false`로 켜고, 막힘이 남아 있으면 서버 Aside 브라우저에서 체크를 통과한 뒤 체험단 화면의 [체크 통과했어요].
 
@@ -52,8 +53,24 @@
 - 실제 Codex로 쓴 무신사 체험단 후기의 길이·말투(300~450자인지). 첫 사용 때 본다.
 - 12-03에 바뀐 화면의 휴대폰 확인, Codex 로그인 패널의 코드 대기 중 다시 읽기.
 - 12-03 5단계에서 바뀐 것 중 실제 Aside·서버 연결기로 안 돌려 본 것(연결기가 다시 켜질 때 고르기·확인 정리), 기준 그림 테스트가 GitHub 서버에서 비교되는지(건너뛰면 환경 키가 안 맞는 것).
-- 배포의 DB 덤프 단계(아직 DB 변경이 든 배포가 없었음), 고친 `deploy.ps1`·`watchdog.ps1`의 서버 실물 실행.
+- 고친 `deploy.ps1`·`watchdog.ps1`의 서버 실물 실행(배포의 DB 덤프 단계는 12-03 16:26에 처음 돌아 성공).
+- 클립: 실제 Claude 대본(토큰을 넣은 뒤 첫 [대본 만들기]), 서버 노트북의 영상 만들기 시간·메모리(`docker stats`, WSL 전체 4GB), 화면에서 음악 올리기, 휴대폰 화면(메뉴 6개).
 - 12-02에 연결기가 다시 붙지 못한 원인(기록 쓰기 실패로 줄 스레드가 죽음)은 테스트로 재현했고 서버 기록 원문으로는 확인하지 못했다.
+
+## 집 PC에서 이어 하기 (12-03 회사 PC에서 바뀐 것 맞추기)
+
+12-03에 회사 PC에서 **새 담당 '클립'(clips)이 생기고, 서버 이미지(Dockerfile)·DB(리비전 0035)가 바뀌었다.** 집 PC의 Orca와 개발 환경은 그 전 상태라 아래를 한 번에 맞춘다(집 PC 메인 세션이 하면 된다). 이 PC의 Claude 기억(memory)에는 12-03에 정한 것이 없으니 `CLAUDE.md`와 이 문서를 기준으로 한다.
+
+1. **저장소**: 메인 폴더에서 `git pull`(`main`). 처음이면 `git config core.hooksPath .githooks`(커밋 영역에 `clips`가 더해진 훅).
+2. **기존 담당 네 개 최신화**: Orca의 블로그·카드뉴스·체험단·후기 작업 폴더마다 `git merge main`. 담당 브랜치(`oldcozy/<이름>`)는 PC마다 따로라 회사 PC의 담당 브랜치 커밋은 집에 없다(모두 `main`에 합쳐져 있으니 상관없음).
+3. **새 담당 '클립' 만들기**(Orca, 다른 넷과 같은 위치):
+   - `git worktree add <Orca 작업 폴더>/blog-auto/clips -b oldcozy/clips main`(다른 담당 폴더와 같은 부모 폴더. 회사 PC는 `C:/Users/jy.ahn/orca/workspaces/blog-auto/clips`)
+   - `orca worktree set --worktree path:<그 폴더> --display-name 클립 --parent-worktree path:<메인 폴더>`(손으로 만든 작업 폴더는 Orca가 이름 `oldcozy/clips`, 부모 없음으로 잡아서 맞춰 줘야 한다)
+   - 일을 줄 때 `orca orchestration worker-start --spec-file <지시서> --worktree path:<그 폴더> --agent claude --keep-open --run <집 메인 run>`
+   - 담당 정의는 `.claude/agents/clips.md`, 담당 파일은 `.claude/agent-rules.md` 표, 계약은 `docs/tasks/clips.md`.
+4. **Docker 개발 환경**: `backend/Dockerfile`에 ffmpeg와 Claude Code CLI가 들어갔다 → `docker compose build backend worker` 다음 `docker compose up -d`(처음 빌드는 오래 걸림). 시작할 때 DB 리비전 0035(클립 표)가 자동 적용된다. 새 화면 폴더(`/clips`)가 생겼으니 `docker compose restart frontend`.
+5. **개발에서 클립 시험**: `.env`에 `CLAUDE_CODE_OAUTH_TOKEN`이 없으면 [대본 만들기]만 'Claude 로그인이 필요해요'로 막히고, 장면 직접 쓰기·영상 만들기는 된다. 테스트는 가짜 제공자로 돈다(실제 `claude -p`는 부르지 않는다).
+6. **규칙 바뀐 것**: 코드가 든 push는 사용자에게 묻고, 일을 마칠 때 올리지 않은 커밋이 문서뿐이면 묻지 않고 `[skip ci]`로 올린다(`CLAUDE.md` 맨 위). 체험단은 잠시 멈춤(`TRIALS_PAUSED` 기본 켬).
 
 ## 문서 지도
 | 문서 | 내용 |
