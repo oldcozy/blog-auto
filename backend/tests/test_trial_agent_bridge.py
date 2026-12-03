@@ -881,7 +881,7 @@ def test_api_stale_retry_only_for_reused_connection(monkeypatch):
     with pytest.raises(bridge.aside_common.TransientApiError):
         api.post("heartbeat")
     assert len(sent) == 1
-    api._local.conn, api._local.used = Conn(), time.monotonic()  # 쉬는 연결이 있는 상태
+    api._conns()[0] = [Conn(), time.monotonic()]  # 첫 주소에 쉬는 연결이 있는 상태
     with pytest.raises(bridge.aside_common.TransientApiError):
         api.post("heartbeat")
     assert len(sent) == 3
