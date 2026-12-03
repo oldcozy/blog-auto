@@ -394,3 +394,11 @@ admin 무신사 체험단 1건 당첨('[액티브히트] 남성 기모 발열 �
   - 테스트는 `conftest.py`에서 멈춤을 꺼 두고(기존 흐름 그대로) `test_trial_pause.py`만 `trials_paused_on`으로 켠다. 흐름 문서 `docs/tasks/trials-flow.md` 0절.
 - **다시 켜는 법**: 서버 `D:\prod\app\.env`에 `TRIALS_PAUSED=false`를 넣고 `docker compose up -d backend worker`(재시작), 또는 `config.py` 기본값을 `False`로 바꿔 push. 켜면 대기 중이던 고르기·결과 확인이 이어서 돈다.
 - **운영에서 달라지는 것**(올리면 자동 반영): 체험단의 무신사 작업이 모두 멈춘다. 보안 확인 메일·배너도 더 나오지 않는다(새 작업이 없음).
+- **12-03 15:30 사용자 확인("push 해줘")으로 올림**(origin/main `4736fee`). CI 5번 성공 → Deploy 7번 성공(15:37~15:41). 배포 뒤 운영 확인(로그인된 브라우저, 읽기만): `/api/trials/executions`의 `paused: true`, 체험단 화면 맨 위에 멈춤 안내, 고르기·결과 확인·로그인 확인·체크 통과 버튼 없음, 연결기 `connected: true`, 워커 대기 중, DB 정상. 거절(409)은 운영에서 눌러 보지 않았다(작업이 생길 수 있어서, 테스트로만 확인).
+
+## 20. 개발 PC(회사) 12-03 오후: 클립(세로 짧은 영상) 기능 시작
+- 사용자: 네이버 클립·유튜브 쇼츠·릴스에 올릴 클립을 내 블로그 글로 만들고 싶다. 힉스필드는 유료라 못 쓸 것 같고 캔바로 되는지.
+- 검토(12-03 웹 검색): 캔바 Connect API의 자동 채우기(Autofill)는 공식 문서 안에서도 엔터프라이즈 전용과 Pro 이상으로 말이 엇갈림, MP4 내보내기는 있음. 캔바의 Veo 영상 생성은 무료 플랜에 없고 Pro 이상 월 사용량 안에서, 클립 하나 8초 안팎. AI가 지어낸 장면은 후기 영상에 맞지 않음 → **글의 실제 사진으로 서버에서 직접 만들기**를 권함.
+- 사용자 결정: 대본은 Codex보다 **Claude**("클로드가 낫지 않나?") → 연결 방법은 **Claude Code + 회사 Claude Team 계정**(추가 비용 없음, 사용자의 Claude Code와 한도를 같이 씀. 다른 안: Anthropic API 키, 우선 Codex). 메뉴는 **새 '클립' 메뉴**, 1단계는 **자막과 음악만**(목소리 해설 없음), 담당은 **새로 만듦**("이 세션 하위 에이전트로, 후기·체험단·블로그·카드뉴스와 같은 레벨").
+- 메인이 한 것: `.claude/agents/clips.md`, 담당 표·커밋 영역 `clips`(훅 포함), `CLAUDE.md` 구조·분담 줄(`b127ab1`), 계약 `docs/tasks/clips.md`(`d718ae3`). Orca 작업 폴더 `C:/Users/jy.ahn/orca/workspaces/blog-auto/clips`(브랜치 `oldcozy/clips`, 표시 이름 '클립', 부모 main). 1단계 지시: DB(리비전 0035)·Docker(ffmpeg, Claude Code CLI 버전 고정)·`app/ai/claude_code.py`·대본·장면 표·영상 만들기·음악·화면·문서. 이번에 허락한 공통 파일은 지시서에 적은 것만.
+- 사용자가 서버에서 할 일(워커가 끝난 뒤): Claude Team 계정으로 로그인된 PC에서 `claude setup-token` → 서버 `.env`의 `CLAUDE_CODE_OAUTH_TOKEN`에 직접 넣기(대화창에 붙이지 않음).
