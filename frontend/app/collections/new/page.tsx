@@ -15,6 +15,8 @@ import {
   type Post,
 } from "@/lib/api";
 
+import css from "./new.module.css";
+
 /** 카드뉴스로 고를 수 없는 이유. 고를 수 있으면 "". */
 function pickBlocker(post: Post): string {
   if (post.photos.length === 0) return "사진이 없어요";
@@ -125,7 +127,7 @@ export default function NewCollectionPage() {
       )}
 
       {posts && pickList.length > 0 && (
-        <ul className="post-list pick-list" aria-label="카드뉴스에 넣을 글">
+        <ul className={`post-list ${css.pickList}`} aria-label="카드뉴스에 넣을 글">
           {pickList.map((post) => {
             const blocker = pickBlocker(post);
             const order = picked.indexOf(post.id);
@@ -134,12 +136,12 @@ export default function NewCollectionPage() {
               <li key={post.id}>
                 <button
                   type="button"
-                  className="post-row pick-row"
+                  className={`post-row ${css.pickRow}`}
                   aria-pressed={order >= 0}
                   disabled={disabled}
                   onClick={() => togglePick(post.id)}
                 >
-                  <span className="pick-order" aria-hidden="true">
+                  <span className={css.order} aria-hidden="true">
                     {order >= 0 ? order + 1 : ""}
                   </span>
                   <span className="info">
@@ -147,7 +149,7 @@ export default function NewCollectionPage() {
                     <span className="excerpt">{post.title && post.title !== post.store_name ? post.title : post.store_address}</span>
                     <span className="meta">
                       {blocker ? (
-                        <span className="pick-blocker">{blocker}</span>
+                        <span className={css.blocker}>{blocker}</span>
                       ) : (
                         <>
                           <span className={`badge ${post.status}`}>{STATUS_LABEL[post.status]}</span>

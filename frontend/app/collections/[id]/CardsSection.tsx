@@ -4,6 +4,7 @@ import { CardDeck } from "@/components/CardDeck";
 import type { CardStyle, Collection, RenderedCard } from "@/lib/api";
 
 import type { MakeCardsOptions, RenderMode, RenderVersion } from "./useCollection";
+import css from "./editor.module.css";
 
 /** '같은 스타일로 새로 만들기'의 대상: 칩에서 고른 스타일, 랜덤이면 지금 카드의 스타일(없으면 ""). */
 export function variantStyleOf(style: string, lastStyle: string | null | undefined): string {
@@ -73,7 +74,7 @@ export function CardsSection({
           <span className="muted small">
             {styleLabel(collection.card_style)}
             {renderVersion && renderVersion.style === collection.card_style ? (
-              <span className="version-tag">버전 {renderVersion.version}</span>
+              <span className={css.versionTag}>버전 {renderVersion.version}</span>
             ) : null}
           </span>
         )}
@@ -141,15 +142,15 @@ export function CardsSection({
           {/* 같은 스타일 새 버전: 스타일은 그대로, 무작위 값(seed)만 바꿔 배치·꾸밈을 새로 뽑는다 */}
           <button
             type="button"
-            className="btn primary variant-btn"
+            className={`btn primary ${css.variantBtn}`}
             disabled={locked || !variantStyle}
             onClick={() => onMakeCards({ style: variantStyle, mode: "variant" })}
           >
-            <span className="variant-main">
+            <span className={css.variantMain}>
               <span aria-hidden="true">↻</span>{" "}
               {renderMode === "variant" ? "카드 만드는 중… (몇 초 걸려요)" : variantText.main}
             </span>
-            <span className="variant-sub">{variantText.sub}</span>
+            <span className={css.variantSub}>{variantText.sub}</span>
           </button>
           <div className="actions" style={{ marginTop: 8 }}>
             <button

@@ -4,6 +4,8 @@ import { useRef, useState } from "react";
 
 import type { RenderedCard } from "@/lib/api";
 
+import css from "./CardDeck.module.css";
+
 const KIND_LABEL: Record<RenderedCard["kind"], string> = { cover: "표지", item: "가게", outro: "마무리" };
 
 /**
@@ -31,12 +33,12 @@ export function CardDeck({ cards, stale }: { cards: RenderedCard[]; stale: boole
   }
 
   return (
-    <div className={`deck-wrap${stale ? " stale" : ""}`}>
-      <div className="deck" ref={track} onScroll={onScroll} tabIndex={0} aria-label="카드 미리보기, 옆으로 넘겨 보세요">
+    <div className={`${css.wrap}${stale ? ` ${css.stale}` : ""}`}>
+      <div className={css.deck} ref={track} onScroll={onScroll} tabIndex={0} aria-label="카드 미리보기, 옆으로 넘겨 보세요">
         {cards.map((card, index) => (
-          <figure key={card.url} className="deck-slide" aria-label={`${index + 1}번째 카드 (${KIND_LABEL[card.kind]})`}>
+          <figure key={card.url} className={css.slide} aria-label={`${index + 1}번째 카드 (${KIND_LABEL[card.kind]})`}>
             {broken.includes(index) ? (
-              <div className="deck-missing">카드 이미지를 불러오지 못했어요</div>
+              <div className={css.missing}>카드 이미지를 불러오지 못했어요</div>
             ) : (
               // eslint-disable-next-line @next/next/no-img-element
               <img
@@ -48,22 +50,22 @@ export function CardDeck({ cards, stale }: { cards: RenderedCard[]; stale: boole
                 onError={() => setBroken((current) => [...current, index])}
               />
             )}
-            <span className="deck-page">
+            <span className={css.page}>
               {index + 1} / {cards.length}
             </span>
           </figure>
         ))}
       </div>
-      <div className="deck-nav">
+      <div className={css.nav}>
         <button type="button" className="btn small" disabled={at === 0} onClick={() => go(at - 1)} aria-label="이전 카드">
           ‹ 이전
         </button>
-        <span className="deck-dots" aria-live="polite">
+        <span className={css.dots} aria-live="polite">
           <span className="sr-only">
             {cards.length}장 중 {at + 1}번째
           </span>
           {cards.map((card, index) => (
-            <span key={card.url} className={index === at ? "on" : ""} aria-hidden="true" />
+            <span key={card.url} className={index === at ? css.on : ""} aria-hidden="true" />
           ))}
         </span>
         <button

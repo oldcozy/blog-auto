@@ -21,6 +21,8 @@ import {
 import { startPolling } from "@/lib/poll";
 import { readJson, writeJson } from "@/lib/storage";
 
+import css from "./list.module.css";
+
 const REFRESH_MS = 4000;
 const TAB_KEY = "blog-auto:collections-tab";
 const SCOPE_KEY = "blog-auto:collections-scope";
@@ -47,10 +49,10 @@ function CollectionThumb({ collection }: { collection: Collection }) {
     : "";
   const [failed, setFailed] = useState(false);
   const src = cardUrl && !failed ? cardUrl : firstPhoto?.url;
-  if (!src) return <span className="collection-thumb" aria-hidden="true" />;
+  if (!src) return <span className={css.thumb} aria-hidden="true" />;
   return (
     // eslint-disable-next-line @next/next/no-img-element
-    <img className="collection-thumb" src={src} alt="" loading="lazy" onError={() => setFailed(true)} />
+    <img className={css.thumb} src={src} alt="" loading="lazy" onError={() => setFailed(true)} />
   );
 }
 

@@ -1,0 +1,14 @@
+/* 인스타 올리는 순서: 캡션 미리보기, 카드 썸네일(4:5). 2026-12-03 globals.css에서 옮김 */
+.captionPreview {
+  margin: 4px 0 0;
+  padding: 12px;
+  border-radius: var(--radius-sm);
+  background: var(--canvas);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+}
+
+.cardThumbs img {
+  aspect-ratio: 4 / 5;
+}

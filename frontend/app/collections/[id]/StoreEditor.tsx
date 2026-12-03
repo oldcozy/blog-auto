@@ -5,6 +5,7 @@ import type { Draft, ItemRef } from "@/lib/collectionDraft";
 
 import { CountField } from "./CountField";
 import type { DraftEditors } from "./useCollectionDraft";
+import css from "./editor.module.css";
 
 /** 가게 카드 사진 고르기: 메인 사진 한 장(카드 바탕) + 메뉴 사진 최대 3장(고른 순서대로 작은 사진으로 들어감). */
 function PhotoChoice({
@@ -28,10 +29,10 @@ function PhotoChoice({
   const full = extras.length >= MAX_MENU_PHOTOS;
   return (
     <>
-      <span className="photo-pick-label" id={`main-photo-${item.post_id}`}>
+      <span className={css.photoPickLabel} id={`main-photo-${item.post_id}`}>
         메인 사진 <span className="hint">카드 전체에 꽉 차게 깔려요. 가게 분위기나 대표 메뉴가 잘 보이는 사진으로</span>
       </span>
-      <div className="photo-strip" role="radiogroup" aria-labelledby={`main-photo-${item.post_id}`}>
+      <div className={css.photoStrip} role="radiogroup" aria-labelledby={`main-photo-${item.post_id}`}>
         {item.photos.map((photo, index) => (
           <button
             key={photo.id}
@@ -48,11 +49,11 @@ function PhotoChoice({
         ))}
       </div>
 
-      <span className="photo-pick-label" id={`menu-photo-${item.post_id}`}>
+      <span className={css.photoPickLabel} id={`menu-photo-${item.post_id}`}>
         메뉴 사진 <span className="char-count">{extras.length}/{MAX_MENU_PHOTOS}</span>
         <span className="hint">선택. 누른 순서대로 카드에 작게 들어가요. 다시 누르면 빠져요</span>
       </span>
-      <div className="photo-strip" role="group" aria-labelledby={`menu-photo-${item.post_id}`}>
+      <div className={css.photoStrip} role="group" aria-labelledby={`menu-photo-${item.post_id}`}>
         {item.photos.map((photo, index) => {
           const isMain = photo.id === current;
           const order = extras.indexOf(photo.id);
@@ -61,7 +62,7 @@ function PhotoChoice({
             <button
               key={photo.id}
               type="button"
-              className={isMain ? "is-main" : undefined}
+              className={isMain ? css.isMain : undefined}
               aria-pressed={picked}
               aria-label={`${name} 사진 ${index + 1}${isMain ? " (메인 사진)" : picked ? ` (메뉴 ${order + 1}번)` : ""}`}
               disabled={disabled || isMain || (!picked && full)}
@@ -69,8 +70,8 @@ function PhotoChoice({
             >
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img src={photo.url} alt="" loading="lazy" />
-              {picked && <span className="pick-no">{order + 1}</span>}
-              {isMain && <span className="pick-tag">메인</span>}
+              {picked && <span className={css.pickNo}>{order + 1}</span>}
+              {isMain && <span className={css.pickTag}>메인</span>}
             </button>
           );
         })}
@@ -100,17 +101,17 @@ export function StoreEditor({
   const name = item.store_name || item.place;
   const area = item.area ?? ""; // 카드에 찍히는 동네(서버가 계산)
   return (
-    <li className="store-item">
-      <div className="store-head">
-        <span className="page-no">{String(index + 2).padStart(2, "0")}</span>
-        <div className="store-name">
+    <li className={css.storeItem}>
+      <div className={css.storeHead}>
+        <span className={css.pageNo}>{String(index + 2).padStart(2, "0")}</span>
+        <div className={css.storeName}>
           <strong>{name}</strong>
           <span className="muted small">
             {[area, item.rating_taste > 0 ? `맛 ${"★".repeat(item.rating_taste)}` : ""].filter(Boolean).join(" · ") ||
               "동네·별점 없음"}
           </span>
         </div>
-        <div className="move-btns">
+        <div className={css.moveBtns}>
           <button
             type="button"
             className="btn small"
@@ -142,7 +143,7 @@ export function StoreEditor({
       {itemRef.extra_photo_ids.map((photoId, labelIndex) => {
         const photo = item.photos.find((entry) => entry.id === photoId);
         return (
-          <div key={photoId} className="menu-label-row">
+          <div key={photoId} className={css.menuLabelRow}>
             {photo && (
               // eslint-disable-next-line @next/next/no-img-element
               <img src={photo.url} alt="" loading="lazy" />
@@ -178,7 +179,7 @@ export function StoreEditor({
         disabled={locked}
         onChange={edit.setItemText(itemRef.post_id, "menu")}
       />
-      <Link href={`/posts/${itemRef.post_id}`} className="muted small store-link">
+      <Link href={`/posts/${itemRef.post_id}`} className={`muted small ${css.storeLink}`}>
         이 가게 글 보기
       </Link>
     </li>

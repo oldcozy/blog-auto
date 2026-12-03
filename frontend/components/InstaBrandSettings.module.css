@@ -1,0 +1,62 @@
+/* 인스타 브랜드 설정: @ 붙은 계정 칸, 포인트 색. 2026-12-03 globals.css에서 옮김 */
+.prefixInput {
+  display: flex;
+  align-items: stretch;
+  margin-top: 6px;
+}
+
+.prefixInput > span {
+  display: flex;
+  align-items: center;
+  padding: 0 10px;
+  border: 1px solid var(--border-strong);
+  border-right: 0;
+  border-radius: var(--radius-sm) 0 0 var(--radius-sm);
+  background: var(--canvas);
+  color: var(--muted);
+  font-weight: 700;
+}
+
+.prefixInput input {
+  margin-top: 0;
+  min-width: 0;
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+}
+
+.accentRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.accentRow input[type="color"] {
+  width: 48px;
+  height: 40px;
+  padding: 2px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  cursor: pointer;
+}
+
+.accentDot {
+  display: inline-block;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.15);
+}
+
+.accentDot:global(.small) {
+  width: 14px;
+  height: 14px;
+  margin-right: 6px;
+  vertical-align: -2px;
+}
+
+.accentHex {
+  color: var(--muted);
+  font-size: 14px;
+}

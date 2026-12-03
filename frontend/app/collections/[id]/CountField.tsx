@@ -1,5 +1,7 @@
 import { charCount } from "@/lib/collectionDraft";
 
+import css from "./editor.module.css";
+
 /** 글자 수를 세는 한 줄 입력 칸. 기준을 넘으면 경고만 하고 막지는 않는다. */
 export function CountField({
   id,
@@ -23,8 +25,8 @@ export function CountField({
   const n = charCount(value);
   const over = n > max;
   return (
-    <div className="count-field">
-      <label htmlFor={id} className="count-label">
+    <div className={css.countField}>
+      <label htmlFor={id} className={css.countLabel}>
         <span>
           {label}
           {hint && <span className="hint">{hint}</span>}

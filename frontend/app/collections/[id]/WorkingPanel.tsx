@@ -1,6 +1,8 @@
 import { WorkerNotice, workerStuck } from "@/components/WorkerNotice";
 import type { Collection, WorkerStatus } from "@/lib/api";
 
+import css from "./editor.module.css";
+
 const SLOW_MINUTES = 3;
 
 /** AI가 문구를 쓰는 중(대기·작성 중)일 때의 안내와 'AI 없이 직접 쓰기'·'작성 취소'. */
@@ -62,7 +64,7 @@ export function WorkingPanel({
           </p>
         </>
       )}
-      <ol className="store-chips">
+      <ol className={css.storeChips}>
         {collection.items.map((item) => (
           <li key={item.post_id}>
             {item.photos[0] && (

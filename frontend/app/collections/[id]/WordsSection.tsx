@@ -6,13 +6,14 @@ import type { Draft } from "@/lib/collectionDraft";
 import { CountField } from "./CountField";
 import { StoreEditor } from "./StoreEditor";
 import type { DraftEditors } from "./useCollectionDraft";
+import css from "./editor.module.css";
 
 /** 표지: 회차, 머리말, 큰 제목, 작은 제목. */
 function CoverFields({ draft, locked, edit }: { draft: Draft; locked: boolean; edit: DraftEditors }) {
   return (
     <>
-      <h3 className="words-sub">
-        <span className="page-no">01</span> 표지
+      <h3 className={css.wordsSub}>
+        <span className={css.pageNo}>01</span> 표지
       </h3>
       <label htmlFor="col-issue" style={{ marginTop: 12 }}>
         회차 번호
@@ -63,8 +64,8 @@ function CoverFields({ draft, locked, edit }: { draft: Draft; locked: boolean; e
 function OutroFields({ draft, locked, edit }: { draft: Draft; locked: boolean; edit: DraftEditors }) {
   return (
     <>
-      <h3 className="words-sub">
-        <span className="page-no">{String(draft.items.length + 2).padStart(2, "0")}</span> 마무리
+      <h3 className={css.wordsSub}>
+        <span className={css.pageNo}>{String(draft.items.length + 2).padStart(2, "0")}</span> 마무리
       </h3>
       <label className="check-row">
         <input
@@ -125,11 +126,11 @@ export function WordsSection({
 
       <CoverFields draft={draft} locked={locked} edit={edit} />
 
-      <h3 className="words-sub">가게 카드</h3>
+      <h3 className={css.wordsSub}>가게 카드</h3>
       <p className="muted small" style={{ margin: 0 }}>
         화살표로 순서를 바꿔요. 가게마다 메인 사진 1장과, 원하면 메뉴 사진을 3장까지 골라요.
       </p>
-      <ol className="store-list">
+      <ol className={css.storeList}>
         {draft.items.map((itemRef, index) => {
           const item = info.get(itemRef.post_id);
           const words = draft.cards.items.find((entry) => entry.post_id === itemRef.post_id) ?? { line: "", menu: "", menu_labels: [] as string[] };

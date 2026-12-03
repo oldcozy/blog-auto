@@ -1,0 +1,66 @@
+/* 카드뉴스 만들기: 글 고르기. 2026-12-03 globals.css에서 옮김 */
+.pickRow {
+  width: 100%;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  align-items: center;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.pickRow :global(.info) > span {
+  display: block;
+}
+
+.pickRow :global(.info) > :global(.meta) {
+  display: flex;
+}
+
+.pickRow[aria-pressed="true"] {
+  background: var(--green-wash);
+}
+
+.pickRow:disabled {
+  cursor: default;
+}
+
+.pickRow:disabled :global(.info),
+.pickRow:disabled img {
+  opacity: 0.45;
+}
+
+.order {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 2px solid var(--border-strong);
+  border-radius: 50%;
+  background: var(--surface);
+  color: #fff;
+  font-size: 14px;
+  font-weight: 800;
+}
+
+.pickRow[aria-pressed="true"] .order {
+  border-color: var(--green);
+  background: var(--green);
+}
+
+.pickRow:disabled .order {
+  opacity: 0.45;
+}
+
+.blocker {
+  color: var(--danger);
+  font-weight: 700;
+}
+
+.pickList + :global(.notice),
+.pickList {
+  margin-bottom: 8px;
+}

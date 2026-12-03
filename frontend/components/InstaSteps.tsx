@@ -7,6 +7,8 @@ import { copyText } from "@/lib/clipboard";
 import { canShareFiles, fetchAsFile, shareFiles } from "@/lib/share";
 import { readJson, writeJson } from "@/lib/storage";
 
+import css from "./InstaSteps.module.css";
+
 type StepId = "cards" | "caption" | "post";
 const STEP_IDS: StepId[] = ["cards", "caption", "post"];
 const stepsKey = (collectionId: number) => `blog-auto:insta-steps:${collectionId}`;
@@ -131,7 +133,7 @@ export function InstaSteps({
             <summary className="muted small" style={{ fontWeight: 700 }}>
               한 장씩 저장
             </summary>
-            <div className="thumbs card-thumbs" style={{ marginTop: 4 }}>
+            <div className={`thumbs ${css.cardThumbs}`} style={{ marginTop: 4 }}>
               {cards!.map((card, index) => (
                 <a
                   key={card.url}
@@ -168,7 +170,7 @@ export function InstaSteps({
               <summary className="muted small" style={{ fontWeight: 700 }}>
                 복사될 내용 보기
               </summary>
-              <p className="caption-preview">{captionText}</p>
+              <p className={css.captionPreview}>{captionText}</p>
             </details>
           )}
         </>
