@@ -8,11 +8,11 @@ case "$first" in
   Merge\ *|Revert\ *|fixup!\ *|squash!\ *) exit 0 ;;
 esac
 
-if ! printf '%s\n' "$first" | grep -Eq '^(feat|fix|docs|test|refactor|ci|chore)\((blog|cards|trials|reviews|common|server|cicd|docs|repo)\): .+'; then
+if ! printf '%s\n' "$first" | grep -Eq '^(feat|fix|docs|test|refactor|ci|chore)\((blog|cards|trials|reviews|clips|common|server|cicd|docs|repo)\): .+'; then
   echo "커밋 제목 형식이 다릅니다: $first" >&2
   echo "  형식: 종류(영역): 한 일" >&2
   echo "  종류: feat fix docs test refactor ci chore" >&2
-  echo "  영역: blog cards trials reviews common server cicd docs repo" >&2
+  echo "  영역: blog cards trials reviews clips common server cicd docs repo" >&2
   echo "  예)   fix(trials): 아무것도 못 읽은 결과는 실패로 닫기" >&2
   exit 1
 fi

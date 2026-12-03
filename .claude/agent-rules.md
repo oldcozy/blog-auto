@@ -1,6 +1,6 @@
 # 모든 에이전트 공통 규칙
 
-구성(2026-11-17 사용자 결정): **메인 세션 = 조정 + 공통 담당**, 그 아래 **기능별 에이전트 4개(블로그, 카드뉴스, 체험단, 후기)**. Orca에서 기능 에이전트는 메인 작업 폴더 아래의 고정 작업 폴더(worktree)에 하나씩 떠 있다.
+구성(2026-11-17 사용자 결정): **메인 세션 = 조정 + 공통 담당**, 그 아래 **기능별 에이전트 5개(블로그, 카드뉴스, 체험단, 후기, 클립)**(클립은 2026-12-03 사용자 결정으로 추가). Orca에서 기능 에이전트는 메인 작업 폴더 아래의 고정 작업 폴더(worktree)에 하나씩 떠 있다.
 
 ## 모두 지킬 것
 - 작업 전에 `CLAUDE.md`를 읽는다. 대화와 보고는 한국어로 한다. 사용자에게 보이는 문구는 쉬운 한국어로 쓴다.
@@ -22,6 +22,7 @@
   - `cards`: 카드뉴스(`cards/`, `collections_api.py`, `insta_brand.py`, 카드뉴스 화면)
   - `trials`: 체험단(`trials/`, `scripts/trial_agent.py`, 체험단 화면)
   - `reviews`: 상품 후기(`reviews/`, `ai/reviews.py`, `scripts/review_jobs.py`, 후기 화면)
+  - `clips`: 클립(세로 짧은 영상)(`clips/`, `ai/claude_code.py`, 클립 화면)
   - `common`: 공통 코드(모델·Alembic·인증·계정·설정·워커·`routes_common.py`·`agent_common.py`·`timeutil.py`, 공용 화면 틀·`lib/api/core.ts`, 테스트 틀)
   - `server`: 운영(`scripts/server/**`, Docker·compose, `.env.example`)
   - `cicd`: 자동 시험·배포 설정(`.github/**`)
@@ -29,7 +30,7 @@
   - `repo`: 규칙·설정 파일(`.claude/**`, `.githooks/**`, `.gitignore` 등)
 - 본문(필요할 때만): 한 줄 띄우고 **왜** 바꿨는지, 실제 서버·Codex·Aside에서 확인했는지. 긴 설명은 제목이 아니라 본문에 쓴다. 끝에 Co-Authored-By 줄.
 - 한 커밋에는 한 가지 일만. 비밀값·`.env`는 넣지 않는다.
-- 브랜치: 기능 담당은 `oldcozy/blog`, `oldcozy/cards`, `oldcozy/trials`, `oldcozy/reviews`. 메인이 `main`에 합친다(합치는 커밋 제목은 git 기본 그대로).
+- 브랜치: 기능 담당은 `oldcozy/blog`, `oldcozy/cards`, `oldcozy/trials`, `oldcozy/reviews`, `oldcozy/clips`. 메인이 `main`에 합친다(합치는 커밋 제목은 git 기본 그대로).
 - 제목 형식은 `.githooks/commit-msg`가 확인한다. 저장소를 새로 받으면 한 번: `git config core.hooksPath .githooks`(작업 폴더(worktree)들은 같은 설정을 같이 쓴다. `main`을 받아야 훅 파일이 생긴다).
 - 지난 커밋(이 규칙을 넣기 전 것)은 고치지 않는다.
 
@@ -41,8 +42,9 @@
 | **카드뉴스** | `backend/app/cards/`, `insta_brand.py`, `collections_api.py`(모음·카드 만들기·브랜드), `worker.py`의 모음(collections)·카드 부분, `frontend/app/collections/**`, `InstaSteps.tsx` 등 카드 화면 컴포넌트, `docs/tasks/insta-cards.md`, 관련 테스트 |
 | **체험단** | `backend/app/trials/**`, `scripts/trial_agent.py`(체험단 작업과 연결기 실행 반복), `scripts/aside_common.py`(연결기 공용 뼈대: API·재시도·Aside 실행·세션 제어·기록, 2026-12-03 분리), `scripts/trial_prompts.py`(Aside 지시문, 고정 테스트 `tests/agent_prompts/`)·`run_trial_agent.ps1`·`install_trial_agent_task.ps1`, `frontend/app/trials/**`, `Trial*.tsx`·`Trials.module.css`, `docs/tasks/trials*.md`, 관련 테스트 |
 | **후기** | `backend/app/reviews/`(패키지: `api`·`agent_api`·`syncs`·`daily`·`polishing` 등. `app/review_agent.py`는 예전 이름을 다시 내보내는 얇은 파일), `backend/app/ai/reviews.py`(첨삭 지시문), `scripts/review_jobs.py`·`scripts/review_prompts.py`(연결기의 후기 작업과 쿠팡 Aside 지시문), `worker.py`의 후기 첨삭 부분, `frontend/app/reviews/**`, 후기 화면 컴포넌트, `docs/tasks/product-reviews.md`, 연결기의 후기 작업(`scripts/review_jobs.py`로 분리, `trial_agent.py`에는 부르는 자리만), 관련 테스트. **후기의 Aside 작업(쿠팡 등록·가져오기·다른 구매자 리뷰 읽기)까지 전부 후기 담당**(2026-11-17 사용자 지적: 체험단 담당이 후기 일을 하지 않는다) |
+| **클립** | `backend/app/clips/`(패키지: API·대본·영상 만들기·음악), `backend/app/ai/claude_code.py`(Claude Code 실행, 다른 기능도 쓸 수 있게 일반 함수로), `worker.py`의 클립 부분, `frontend/app/clips/**`, `Clip*.tsx`·클립 화면 CSS 모듈, `frontend/lib/api/clips.ts`, `docs/tasks/clips.md`, 관련 테스트 |
 
-프런트 API는 기능별 파일이다(2026-12-02에 `lib/api.ts`를 나눔): `frontend/lib/api/posts.ts`(블로그), `collections.ts`(카드뉴스), `trials.ts`(체험단), `reviews.ts`(후기), `core.ts`·`account.ts`(메인). 화면은 지금처럼 `@/lib/api`에서 가져다 쓴다(`lib/api.ts`는 다시 내보내기만 한다). 다른 기능 파일의 타입이 필요하면 `import type`으로 가져오고, 값(함수·상수)은 `core.ts`의 것만 가져다 쓴다(서로 물리는 import를 막으려고). 어디에도 안 맞는 파일은 메인에 묻는다.
+프런트 API는 기능별 파일이다(2026-12-02에 `lib/api.ts`를 나눔): `frontend/lib/api/posts.ts`(블로그), `collections.ts`(카드뉴스), `trials.ts`(체험단), `reviews.ts`(후기), `clips.ts`(클립), `core.ts`·`account.ts`(메인). 화면은 지금처럼 `@/lib/api`에서 가져다 쓴다(`lib/api.ts`는 다시 내보내기만 한다). 다른 기능 파일의 타입이 필요하면 `import type`으로 가져오고, 값(함수·상수)은 `core.ts`의 것만 가져다 쓴다(서로 물리는 import를 막으려고). 어디에도 안 맞는 파일은 메인에 묻는다.
 
 ## 확인 명령 (자기 작업 폴더 루트에서)
 - 백엔드 테스트(회사 PC, 호스트 Python): `cd backend && D:\dev\blog-auto\backend\.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider`
