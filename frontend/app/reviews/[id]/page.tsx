@@ -1,51 +1,20 @@
 "use client";
 
 import Link from "next/link";
-import { useParams, useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
+import { useParams } from "next/navigation";
+import { useEffect, useMemo, useState } from "react";
 
 import { WorkerNotice } from "@/components/WorkerNotice";
-import {
-  api,
-  isNotFound,
-  isRedirectingToLogin,
-  MUSINSA_TRIAL_HISTORY_APP_URL,
-  MUSINSA_TRIAL_HISTORY_URL,
-  loginsApi,
-  REVIEW_MISSING_NOTE,
-  REVIEW_BADGE,
-  REVIEW_STATUS_LABEL,
-  reviewLength,
-  reviewApi,
-  reviewDeadline,
-  type Review,
-  type WorkerStatus,
-} from "@/lib/api";
-import { copyText } from "@/lib/clipboard";
-import { shrinkPhotos } from "@/lib/photoPrep";
-import { startPolling } from "@/lib/poll";
-import { useLeaveGuard } from "@/lib/useLeaveGuard";
+import { REVIEW_MISSING_NOTE, REVIEW_BADGE, REVIEW_STATUS_LABEL, reviewLength, reviewDeadline } from "@/lib/api";
 
 import { PhotoGrid } from "../PhotoGrid";
-import { cleanAnswers, ReviewFields, surveyStepText, type ReviewFieldsValue } from "../ReviewFields";
+import { ReviewFields } from "../ReviewFields";
 import styles from "../Reviews.module.css";
-
-const REFRESH_MS = 3000;
+import { MusinsaTrialSteps, PostActions } from "./PostActions";
+import { useReviewEditor } from "./useReviewEditor";
 
 const dateTime = (iso: string) =>
   new Date(iso).toLocaleString("ko-KR", { month: "long", day: "numeric", hour: "numeric", minute: "2-digit" });
-
-// 무신사 체험단 후기에 만족도 질문이 없으면(예전에 만든 후기) 기본 질문(의류)을 채운다
-const fieldsOf = (r: Review): ReviewFieldsValue => ({
-  rating: r.rating,
-  answers:
-    r.rules.fields.includes("survey") && !r.answers?.survey?.length
-      ? { ...(r.answers ?? {}), survey: r.rules.survey_default }
-      : (r.answers ?? {}),
-  draft: r.draft,
-});
-const productOf = (r: Review) => ({ product_url: r.product_url, product_name: r.product_name, option_text: r.option_text });
-const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
 /** 손가락으로 누르는 기기(휴대폰·태블릿)인지. 무신사를 앱 주소로 열지 정한다(사용자 에이전트는 보지 않는다). */
 function useTouchDevice() {
@@ -70,175 +39,30 @@ function trialDueText(daysLeft: number): { text: string; urgent: boolean } {
 
 export default function ReviewPage() {
   const id = Number(useParams<{ id: string }>().id);
-  const router = useRouter();
-  const [review, setReview] = useState<Review | null>(null);
-  const [missing, setMissing] = useState(false);
-  const [loadError, setLoadError] = useState("");
-  const [worker, setWorker] = useState<WorkerStatus | null>(null);
-  const [fields, setFields] = useState<ReviewFieldsValue>({ rating: null, answers: {}, draft: "" });
-  const [product, setProduct] = useState({ product_url: "", product_name: "", option_text: "" });
-  const [finalText, setFinalText] = useState("");
-  const [title, setTitle] = useState("");
-  const [busy, setBusy] = useState("");
-  const [error, setError] = useState("");
+  const editor = useReviewEditor(id);
+  const {
+    review,
+    missing,
+    loadError,
+    worker,
+    lostLogins,
+    editable,
+    fields,
+    setFields,
+    product,
+    setProduct,
+    finalText,
+    setFinalText,
+    title,
+    setTitle,
+    busy,
+    error,
+    peerNote,
+    inputsDirty,
+  } = editor;
+  const { save, polish, cancel, refreshPeers, resolve, remove, addPhotos } = editor.actions;
   const [confirmingDelete, setConfirmingDelete] = useState(false);
-  const [peerNote, setPeerNote] = useState("");
-  const [pollKey, setPollKey] = useState(0);
-  const [copied, setCopied] = useState("");
-  // 로그인이 풀린 쇼핑몰(service_logins). 풀린 동안 앱이 대신 올리는 등록 대기 후기는 '로그인 기다림'(login-state.md 후기 2)
-  const [lostLogins, setLostLogins] = useState<string[]>([]);
   const touch = useTouchDevice();
-
-  useEffect(() => {
-    let cancelled = false;
-    loginsApi.list().then(
-      (data) => !cancelled && setLostLogins(data.lost),
-      () => {},
-    );
-    return () => {
-      cancelled = true;
-    };
-  }, [pollKey]);
-  const baseline = useRef<Review | null>(null);
-
-  /** 서버 값으로 화면 입력을 맞춘다(고치는 중이 아닌 칸만 덮지 않도록 저장·상태 변경 때만 부른다). */
-  const adopt = useCallback((next: Review) => {
-    baseline.current = next;
-    setReview(next);
-    setFields(fieldsOf(next));
-    setProduct(productOf(next));
-    setFinalText(next.final_text || next.polished);
-    setTitle(next.title);
-  }, []);
-
-  useEffect(() => {
-    let cancelled = false;
-    let first = true;
-    const stop = startPolling(async () => {
-      let data: Review;
-      try {
-        data = await reviewApi.get(id);
-      } catch (e) {
-        if (cancelled) return false;
-        if (isNotFound(e)) {
-          setMissing(true);
-          return false;
-        }
-        setLoadError((e as Error).message);
-        throw e;
-      }
-      if (cancelled) return false;
-      setLoadError("");
-      const prev = baseline.current;
-      if (first || !prev || prev.status !== data.status || prev.updated_at !== data.updated_at) {
-        // 상태가 바뀌었을 때만 입력 칸을 새로 채운다(첨삭 끝남 등). 고치는 중에는 상태가 바뀌지 않는다.
-        if (first || !prev || prev.status !== data.status) adopt(data);
-        else setReview(data);
-      }
-      first = false;
-      const working = data.status === "polishing" || data.status === "approved" || data.status === "posting";
-      setWorker(data.status === "polishing" ? await api.workerStatus() : null);
-      return working;
-    }, REFRESH_MS);
-    return () => {
-      cancelled = true;
-      stop();
-    };
-  }, [id, adopt, pollKey]);
-
-  const editable = !!review && review.can_edit;
-  const inputsDirty = !!review && (!same(fields, fieldsOf(review)) || !same(product, productOf(review)));
-  const finalDirty = !!review && (finalText !== (review.final_text || review.polished) || title !== review.title);
-  useLeaveGuard(editable && (inputsDirty || finalDirty), "고친 내용이 아직 저장되지 않았어요. 나갈까요?");
-
-  async function run(label: string, action: () => Promise<Review | void>) {
-    setBusy(label);
-    setError("");
-    try {
-      const next = await action();
-      if (next) adopt(next);
-      setPollKey((k) => k + 1);
-    } catch (e) {
-      if (!isRedirectingToLogin()) setError((e as Error).message);
-    } finally {
-      setBusy("");
-    }
-  }
-
-  /** 초안·상품 칸을 저장한다(바뀐 것이 있을 때만). */
-  async function saveInputs(): Promise<Review> {
-    if (!review) throw new Error("후기를 불러오지 못했어요.");
-    if (!inputsDirty) return review;
-    return reviewApi.update(review.id, {
-      ...product,
-      answers: cleanAnswers(fields.answers),
-      draft: fields.draft,
-      ...(fields.rating ? { rating: fields.rating } : { clear_rating: true }),
-    });
-  }
-
-  const save = () => run("저장하는 중", saveInputs);
-  const polish = () =>
-    run("첨삭 요청하는 중", async () => {
-      const saved = await saveInputs();
-      adopt(saved);
-      return reviewApi.polish(saved.id);
-    });
-  const saveFinal = () => run("저장하는 중", () => reviewApi.update(id, { final_text: finalText, title }));
-  const approve = () =>
-    run("등록 요청하는 중", async () => {
-      if (inputsDirty) await saveInputs();
-      return reviewApi.approve(id, finalText, title);
-    });
-  // 무신사처럼 앱이 올리지 못하는 쇼핑몰: 복사해 직접 올린 뒤 [직접 등록했어요](BACKLOG R2)
-  const manualPosted = () =>
-    run("등록됨으로 바꾸는 중", async () => {
-      if (inputsDirty) await saveInputs();
-      return reviewApi.manualPosted(id, finalText, title);
-    });
-  const copy = (label: string, text: string) =>
-    run(`${label} 복사하는 중`, async () => {
-      await copyText(text);
-      setCopied(label);
-    });
-  const cancel = () => run("취소하는 중", () => reviewApi.cancel(id));
-  const refreshPeers = () =>
-    run("다른 구매자 리뷰 요청하는 중", async () => {
-      const result = await reviewApi.refreshPeers(id);
-      setPeerNote(result.message);
-      setReview(result.review); // 입력 칸은 그대로
-      baseline.current = result.review;
-    });
-  const resolve = (posted: boolean) => run("정리하는 중", () => reviewApi.resolve(id, posted));
-  const remove = () =>
-    run("지우는 중", async () => {
-      await reviewApi.remove(id);
-      router.replace("/reviews");
-    });
-
-  async function addPhotos(e: ChangeEvent<HTMLInputElement>) {
-    const picked = Array.from(e.target.files ?? []);
-    e.target.value = "";
-    if (!picked.length) return;
-    await run("사진 올리는 중", async () => {
-      const files = await shrinkPhotos(picked);
-      const form = new FormData();
-      files.forEach((file) => {
-        form.append("photos", file);
-        form.append("photo_blur", "0");
-      });
-      const next = await reviewApi.addPhotos(id, form);
-      setReview(next); // 입력 칸은 그대로 두고 사진만 새로
-      baseline.current = next;
-    });
-  }
-
-  const photoAction = (action: () => Promise<Review>) =>
-    run("사진 고치는 중", async () => {
-      const next = await action();
-      setReview(next);
-      baseline.current = next;
-    });
 
   const grid = useMemo(
     () => (review?.photos ?? []).map((p) => ({ key: p.id, src: p.url, blurFaces: p.blur_faces, name: p.original_name })),
@@ -278,8 +102,6 @@ export default function ReviewPage() {
   // 앱(PC의 Aside)이 대신 올리지 않는 쇼핑몰(지금은 무신사)은 복사해 직접 올린다(BACKLOG R2)
   const byHand = !rules.agent_post;
   const loginLost = !byHand && lostLogins.includes(review.platform);
-  // 대신 올리는 쇼핑몰(쿠팡)은 별점이 있어야 등록할 수 있다(저장 전 입력 칸 값으로 본다, BACKLOG R3)
-  const needsRating = rules.rating_required && !fields.rating;
   const disabled = Boolean(busy);
   const vanished = review.vanished;
   const polishedLength = reviewLength(review.polished, rules);
@@ -304,7 +126,6 @@ export default function ReviewPage() {
     trialMode && status !== "posted" && review.trial?.review_days_left != null
       ? trialDueText(review.trial.review_days_left)
       : null;
-  const musinsaUrl = touch ? MUSINSA_TRIAL_HISTORY_APP_URL : MUSINSA_TRIAL_HISTORY_URL;
 
   return (
     <main>
@@ -512,81 +333,7 @@ export default function ReviewPage() {
               <li>동의 체크 1개(홍보 콘텐츠 사용 동의) → [등록하기]</li>
             </ol>
           )}
-          {editable && trialMode && (
-            <>
-              <p className="hint" style={{ marginTop: 12 }}>
-                앱은 무신사에 대신 올리지 않아요. 본문을 복사해 무신사 당첨 탭의 [체험단 후기 작성]에 붙이고, 별점·만족도·사진·동의는 직접
-                고른 뒤 등록하고 [직접 등록했어요]를 눌러요.
-              </p>
-              <div className="actions" style={{ marginTop: 8 }}>
-                <button type="button" className="btn grow" disabled={disabled || !finalText.trim()} onClick={() => copy("본문", finalText.trim())}>
-                  {copied === "본문" ? "본문 복사됨" : "본문 복사"}
-                </button>
-                <a className="btn grow" href={musinsaUrl} target="_blank" rel="noopener noreferrer">
-                  무신사에서 열기
-                </a>
-              </div>
-              <div className="actions" style={{ marginTop: 8 }}>
-                <button type="button" className="btn grow" disabled={disabled || !finalDirty} onClick={saveFinal}>
-                  본문 저장
-                </button>
-                <button type="button" className="btn primary grow" disabled={disabled || !finalText.trim() || !review.can_approve} onClick={manualPosted}>
-                  {busy === "등록됨으로 바꾸는 중" ? busy : "직접 등록했어요"}
-                </button>
-              </div>
-            </>
-          )}
-          {editable && byHand && !trialMode && (
-            <>
-              <p className="hint" style={{ marginTop: 12 }}>
-                {platformName} 후기는 앱이 대신 올리지 못해요. 한줄 요약과 등록할 글을 복사해 {platformName}에 직접 올린 뒤 [직접 등록했어요]를 눌러요.
-              </p>
-              <div className="actions" style={{ marginTop: 8 }}>
-                <button type="button" className="btn grow" disabled={disabled || !title.trim()} onClick={() => copy("한줄 요약", title.trim())}>
-                  {copied === "한줄 요약" ? "한줄 요약 복사됨" : "한줄 요약 복사"}
-                </button>
-                <button type="button" className="btn grow" disabled={disabled || !finalText.trim()} onClick={() => copy("등록할 글", finalText.trim())}>
-                  {copied === "등록할 글" ? "등록할 글 복사됨" : "등록할 글 복사"}
-                </button>
-              </div>
-              <div className="actions" style={{ marginTop: 8 }}>
-                <button type="button" className="btn grow" disabled={disabled || !finalDirty} onClick={saveFinal}>
-                  등록할 글 저장
-                </button>
-                <button
-                  type="button"
-                  className="btn primary grow"
-                  disabled={disabled || !finalText.trim() || titleTooLong || !review.can_approve}
-                  onClick={manualPosted}
-                >
-                  {busy === "등록됨으로 바꾸는 중" ? busy : "직접 등록했어요"}
-                </button>
-              </div>
-            </>
-          )}
-          {editable && !byHand && (
-            <>
-              {needsRating && (
-                <p className="hint warn-text" style={{ marginTop: 12 }}>
-                  별점을 골라야 등록할 수 있어요. 아래 &apos;내 경험&apos;에서 별점을 고르고 저장해 주세요.
-                </p>
-              )}
-              <div className="actions" style={{ marginTop: 12 }}>
-                <button type="button" className="btn grow" disabled={disabled || !finalDirty} onClick={saveFinal}>
-                  등록할 글 저장
-                </button>
-                <button
-                  type="button"
-                  className="btn primary grow"
-                  disabled={disabled || !finalText.trim() || titleTooLong || needsRating || !review.can_approve}
-                  title={needsRating ? "별점을 골라야 등록할 수 있어요" : undefined}
-                  onClick={approve}
-                >
-                  {busy === "등록 요청하는 중" ? busy : "이대로 등록"}
-                </button>
-              </div>
-            </>
-          )}
+          <PostActions editor={editor} touch={touch} />
         </section>
       )}
 
@@ -716,10 +463,10 @@ export default function ReviewPage() {
             const ids = review.photos.map((p) => p.id);
             const target = index + offset;
             [ids[index], ids[target]] = [ids[target], ids[index]];
-            photoAction(() => reviewApi.reorderPhotos(id, ids));
+            editor.actions.reorderPhotos(ids);
           }}
-          onRemove={(index) => photoAction(() => reviewApi.removePhoto(id, review.photos[index].id))}
-          onBlur={(index, blur) => photoAction(() => reviewApi.setPhotoBlur(id, review.photos[index].id, blur))}
+          onRemove={(index) => editor.actions.removePhoto(review.photos[index].id)}
+          onBlur={(index, blur) => editor.actions.setPhotoBlur(review.photos[index].id, blur)}
         />
         {review.photos.length === 0 && <p className="muted small">사진이 없어요.</p>}
       </section>
@@ -777,33 +524,5 @@ export default function ReviewPage() {
         </div>
       )}
     </main>
-  );
-}
-
-/** 무신사 '체험단 후기 작성' 화면 순서: 1. 별점 2. 만족도(질문마다 고른 칸). 3~5(본문·사진·동의)는 아래에 이어진다. */
-function MusinsaTrialSteps({ review, fields }: { review: Review; fields: ReviewFieldsValue }) {
-  const survey = fields.answers.survey ?? [];
-  return (
-    <>
-      <ol className="small" style={{ margin: "12px 0 0", paddingLeft: 20, lineHeight: 1.7 }}>
-        <li>
-          별점:{" "}
-          {fields.rating ? <strong>{"★".repeat(fields.rating)}</strong> : <span className="warn-text">아래 &apos;내 경험&apos;에서 골라요</span>}
-        </li>
-        <li>
-          만족도
-          <ul style={{ margin: 0, paddingLeft: 16 }}>
-            {survey.map((item) => (
-              <li key={item.key}>
-                {item.question} → <strong className={item.step ? undefined : "warn-text"}>{surveyStepText(item)}</strong>
-              </li>
-            ))}
-          </ul>
-        </li>
-      </ol>
-      {!review.answers?.tip && (
-        <p className="hint warn-text">나만의 팁이 없어요. 체험단 필수 미션이라 아래 &apos;내 경험&apos;에 적고 다시 첨삭하면 좋아요.</p>
-      )}
-    </>
   );
 }
