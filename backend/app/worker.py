@@ -220,54 +220,161 @@ def _pause(seconds: float, message: str) -> None:
             return
 
 
-def process_post() -> bool:
-    """대기 글 하나를 처리한다. 처리할 글이 없으면 False."""
-    post_id = _claim_next()
-    if post_id is None:
+# ---------- AI 작업 공통 틀 ----------
+# 글 초안, 맞춤법·표현 검토, 카드 문구, 후기 첨삭이 같은 순서로 움직인다:
+#   집기 → 입력 읽고 세션 닫기 → 심장박동 켜고 AI 호출 → 다시 잠그고 아직 진행 중인지 확인
+#   → 로그인·한도 오류면 대기로 되돌리고 쉬기 / 오류면 실패 / 성공이면 저장.
+# 순서, 오류 분류, 로그, 쉬기는 _run_ai_job이 맡는다. 무엇을 읽고 쓰는지, 실패했을 때 무엇을 남기는지는 작업별 _AIJob이 정한다.
+
+class _AIJob:
+    """AI 작업 하나. 작업별로 이 클래스를 이어받아 읽기·AI 호출·쓰기만 채운다."""
+
+    name = ""  # 로그 문구에 쓰는 이름("<name> job crashed")
+    stage = ""  # 로그의 stage이자 "<stage> paused/failed/crashed/finished" 문구
+    started_message = ""
+    stale_message = ""
+
+    def __init__(self, row_id: int, job_id: int | str):
+        self.row_id = row_id
+        self.log: dict = {"job_id": job_id, "stage": self.stage}
+        self.heartbeat: tuple[int | None, str] = (None, "")  # 워커 상태 기록에 남길 (글 id, 문구)
+        # prepare가 AI를 부르기 전에 정한 실패. 있으면 AI 호출을 건너뛰고 AI 오류와 똑같이 처리한다
+        self.failure: Exception | None = None
+
+    def prepare(self, session) -> bool:
+        """AI 호출에 필요한 값만 읽어 둔다. 대상이 없어졌으면 False(할 일 없음)."""
+        raise NotImplementedError
+
+    def call(self):
+        """AI를 부르고 결과를 돌려준다. 긴 호출이라 세션 없이 돈다."""
+        raise NotImplementedError
+
+    def locked(self, session, log: dict):
+        """대상을 잠가(Postgres) 새로 읽는다. 그사이 취소·삭제됐으면 로그를 남기고 None(결과를 버린다)."""
+        raise NotImplementedError
+
+    def is_stale(self, session, row) -> bool:
+        """AI 호출 사이에 입력이 바뀌어 결과를 버려야 하면 True. 대상은 대기 상태 그대로 둔다."""
         return False
-    try:
-        return _write_post(post_id)
-    except Exception as exc:
-        # 준비·저장 단계의 예상 못 한 오류(얼굴 가릴 사진의 원본이 없음, 저장 순간 DB 끊김 등).
-        # AI 호출 오류는 _write_post 안에서 처리한다. 여기서 안 잡으면 글이 '작성 중'에 갇힌다(리팩토링 점검 1절 4번)
-        _close_crashed_post(post_id, exc)
-        return True
+
+    def requeue(self, row, failure: Exception) -> None:
+        """로그인·한도 오류: 대상 탓이 아니므로 실패로 만들지 않고 대기로 되돌린다."""
+        raise NotImplementedError
+
+    def fail(self, row, failure: Exception) -> None:
+        """실패를 적는다. 남길 것(기존 초안 등)과 문구는 작업마다 다르다."""
+        raise NotImplementedError
+
+    def save(self, session, row, result) -> None:
+        raise NotImplementedError
+
+    def finished_message(self, seconds: float, result) -> str:
+        return f"{self.log['stage']} finished in {seconds:.0f}s"
 
 
-def _close_crashed_post(post_id: int, exc: Exception) -> None:
-    log = {"job_id": post_id, "stage": "generate"}
-    logger.error("post job crashed", exc_info=exc, extra=log)
-    try:
-        with SessionLocal() as session:
-            post = _still_generating(session, post_id, log)
-            if post is None:
-                return
-            message = _friendly(exc)
-            if post.revision_instruction:
-                _finish_revision(post, models.DRAFT, f"수정 요청을 처리하지 못했습니다: {message}")
-            elif post.body.strip():
-                _finish_revision(post, models.DRAFT, f"다시 쓰기를 하지 못했습니다: {message}")
-            else:
-                post.status = models.FAILED
-                post.error = message
-            session.commit()
-    except Exception:
-        # DB가 끊겨 실패로도 못 닫았다: 빈 차례의 recover_interrupted가 대기열로 돌린다
-        logger.exception("could not close crashed post", extra=log)
-
-
-def _write_post(post_id: int) -> bool:
-    log = {"job_id": post_id, "stage": "generate"}
-    logger.info("generation started", extra=log)
+def _run_ai_job(job: _AIJob) -> bool:
+    """집어 둔 작업 하나를 끝까지 처리한다. 늘 True(처리할 것이 있었다)."""
+    log = job.log
+    logger.info(job.started_message, extra=log)
     started = time.monotonic()
 
     # 1) 필요한 값만 읽고 세션을 닫는다. 긴 AI 호출 동안 트랜잭션을 열어 두지 않고,
-    #    호출 뒤에는 글을 새로 읽어 그사이 취소·삭제됐는지 확인한다.
+    #    호출 뒤에는 대상을 새로 읽어 그사이 취소·삭제됐는지 확인한다.
     with SessionLocal() as session:
-        post = session.get(models.Post, post_id)
-        if post is None:
+        if not job.prepare(session):
             return True
-        memo = Memo(
+    stage = log["stage"]
+
+    # 2) AI 호출
+    result = None
+    failure = job.failure
+    if failure is None:
+        with _Heartbeat(*job.heartbeat):
+            try:
+                result = job.call()
+            except Exception as exc:
+                failure = exc
+
+    # 3) 결과 쓰기
+    pause: tuple[float, str] | None = None
+    with SessionLocal() as session:
+        row = job.locked(session, log)
+        if row is None:
+            return True
+        stale = job.is_stale(session, row)
+        if isinstance(failure, (AIAuthError, AIQuotaError)):
+            job.requeue(row, failure)
+            wait = _pause_seconds(failure)
+            pause = (wait, str(failure))
+            logger.warning("%s paused for %ss: %s", stage, wait, type(failure).__name__, extra=log)
+        elif stale:
+            logger.info(job.stale_message, extra=log)
+            return True
+        elif failure is not None:
+            job.fail(row, failure)
+            if isinstance(failure, AIError):
+                logger.error("%s failed: %s", stage, failure, extra=log)
+            else:
+                logger.error("%s crashed", stage, exc_info=failure, extra=log)
+        else:
+            job.save(session, row, result)
+        session.commit()
+
+    if pause:
+        _pause(*pause)
+    elif failure is None:
+        logger.info(job.finished_message(time.monotonic() - started, result), extra=log)
+    return True
+
+
+def _run_guarded(job: _AIJob) -> bool:
+    """_run_ai_job + 준비·저장 단계의 예상 못 한 오류(얼굴 가릴 사진의 원본이 없음, 저장 순간 DB 끊김 등) 닫기.
+
+    AI 호출 오류는 _run_ai_job 안에서 처리한다. 여기서 안 잡으면 대상이 '작성 중'에 갇힌다(리팩토링 점검 1절 4번).
+    """
+    try:
+        return _run_ai_job(job)
+    except Exception as exc:
+        _close_crashed(job, exc)
+        return True
+
+
+def _close_crashed(job: _AIJob, exc: Exception) -> None:
+    log = {"job_id": job.log["job_id"], "stage": job.stage}
+    logger.error("%s job crashed", job.name, exc_info=exc, extra=log)
+    try:
+        with SessionLocal() as session:
+            row = job.locked(session, log)
+            if row is None:
+                return
+            job.fail(row, exc)
+            session.commit()
+    except Exception:
+        # DB가 끊겨 실패로도 못 닫았다: 빈 차례의 recover_interrupted가 대기열로 돌린다
+        logger.exception("could not close crashed %s", job.name, extra=log)
+
+
+def _unexpected(failure: Exception) -> str:
+    """검토·후기 첨삭의 오류 문구 뒷부분. AIError는 이미 쉬운 문구로 만들어져 있다."""
+    return str(failure) if isinstance(failure, AIError) else f"예상하지 못한 오류예요. (원문: {failure})"
+
+
+# ---------- 블로그 글 초안·수정 요청 ----------
+
+class _PostJob(_AIJob):
+    name = "post"
+    stage = "generate"  # 수정 요청이면 prepare가 로그의 stage를 revise로 바꾼다
+    started_message = "generation started"
+
+    def __init__(self, post_id: int):
+        super().__init__(post_id, post_id)
+        self.heartbeat = (post_id, "")
+
+    def prepare(self, session) -> bool:
+        post = session.get(models.Post, self.row_id)
+        if post is None:
+            return False
+        self.memo = Memo(
             place=post.place,
             impression=post.impression,
             highlights=post.highlights,
@@ -282,19 +389,19 @@ def _write_post(post_id: int) -> bool:
             extra_request=post.extra_request or "",
         )
         ref = _pick_reference(
-            session, post.decor_style, post.reference_title if post.revision_instruction else "", log, post.owner_id
+            session, post.decor_style, post.reference_title if post.revision_instruction else "", self.log, post.owner_id
         )
-        memo.reference_skeleton = ref.skeleton if ref else ""
-        ref_title = (ref.title if ref else "")[:REFERENCE_TITLE_MAX]
+        self.memo.reference_skeleton = ref.skeleton if ref else ""
+        self.ref_title = (ref.title if ref else "")[:REFERENCE_TITLE_MAX]
         # 얼굴 모자이크를 켠 사진은 모자이크 파일을 보낸다(앱의 다른 곳과 같은 사진)
-        photo_paths = [images.display_path(photo) for photo in post.photos]
+        self.photo_paths = [images.display_path(photo) for photo in post.photos]
         # 문체 샘플은 글 주인의 것만(계정별)
-        style_samples = list(session.scalars(
+        self.style_samples = list(session.scalars(
             select(models.StyleSample.body)
             .where(models.StyleSample.owner_id == post.owner_id)
             .order_by(models.StyleSample.id)
         ))
-        revision = (
+        self.revision = (
             Revision(
                 instruction=post.revision_instruction,
                 current=Draft(post.title, post.body, list(post.tags or []), [p.caption for p in post.photos]),
@@ -305,75 +412,64 @@ def _write_post(post_id: int) -> bool:
         )
         # display_path가 모자이크를 새로 만들었으면 찾은 얼굴 수(faces_found)를 남긴다
         session.commit()
-    if revision:
-        log["stage"] = "revise"
+        if self.revision:
+            self.log["stage"] = "revise"
+        return True
 
-    # 2) AI 호출
-    draft: Draft | None = None
-    failure: Exception | None = None
-    with _Heartbeat(post_id):
-        try:
-            provider = get_provider()
-            if revision:
-                draft = provider.revise(memo, photo_paths, style_samples, revision)
-            else:
-                draft = provider.generate(memo, photo_paths, style_samples)
-        except Exception as exc:
-            failure = exc
+    def call(self) -> Draft:
+        provider = get_provider()
+        if self.revision:
+            return provider.revise(self.memo, self.photo_paths, self.style_samples, self.revision)
+        return provider.generate(self.memo, self.photo_paths, self.style_samples)
 
-    # 3) 결과 쓰기
-    pause: tuple[float, str] | None = None
-    with SessionLocal() as session:
-        post = _still_generating(session, post_id, log)
-        if post is None:
-            return True
-        if isinstance(failure, (AIAuthError, AIQuotaError)):
-            # 글 탓이 아니므로 실패로 만들지 않는다. 요청 내용(수정 요청 등)은 그대로 둔 채 대기열로 돌리고 쉰다.
-            post.status = models.QUEUED
-            post.error = str(failure)
-            wait = _pause_seconds(failure)
-            pause = (wait, str(failure))
-            logger.warning("%s paused for %ss: %s", log["stage"], wait, type(failure).__name__, extra=log)
-        elif failure is not None:
-            message = _friendly(failure)
-            if revision:
-                # 수정 요청이 실패하면 지금 초안은 그대로 두고 오류만 알린다
-                _finish_revision(post, models.DRAFT, f"수정 요청을 처리하지 못했습니다: {message}")
-            elif post.body.strip():
-                # 메모 고쳐서 다시 쓰기가 실패해도 기존 초안(제목, 본문, 태그)은 남긴다
-                _finish_revision(post, models.DRAFT, f"다시 쓰기를 하지 못했습니다: {message}")
-            else:
-                post.status = models.FAILED
-                post.error = message
-            if isinstance(failure, AIError):
-                logger.error("%s failed: %s", log["stage"], failure, extra=log)
-            else:
-                logger.error("%s crashed", log["stage"], exc_info=failure, extra=log)
-        elif revision and not revision.whole:
+    def locked(self, session, log: dict) -> models.Post | None:
+        return _still_generating(session, self.row_id, log)
+
+    def requeue(self, post: models.Post, failure: Exception) -> None:
+        # 요청 내용(수정 요청 등)은 그대로 둔 채 대기열로 돌린다
+        post.status = models.QUEUED
+        post.error = str(failure)
+
+    def fail(self, post: models.Post, failure: Exception) -> None:
+        message = _friendly(failure)
+        if post.revision_instruction:
+            # 수정 요청이 실패하면 지금 초안은 그대로 두고 오류만 알린다
+            _finish_revision(post, models.DRAFT, f"수정 요청을 처리하지 못했습니다: {message}")
+        elif post.body.strip():
+            # 메모 고쳐서 다시 쓰기가 실패해도 기존 초안(제목, 본문, 태그)은 남긴다
+            _finish_revision(post, models.DRAFT, f"다시 쓰기를 하지 못했습니다: {message}")
+        else:
+            post.status = models.FAILED
+            post.error = message
+
+    def save(self, session, post: models.Post, draft: Draft) -> None:
+        revision = self.revision
+        if revision and not revision.whole:
             replacement = draft.body.strip()
             if revision.target not in post.body or not replacement:
                 _finish_revision(post, models.DRAFT, "고칠 부분을 본문에서 찾지 못해 반영하지 못했습니다. 다시 요청해 주세요.")
-                logger.error("revision target missing", extra=log)
+                logger.error("revision target missing", extra=self.log)
             else:
                 body = strip_hashtag_marker(post.body.replace(revision.target, strip_hashtag_marker(replacement), 1))
                 post.body = _with_trial_notice(session, post, _with_all_photo_markers(body, len(post.photos)))
                 _finish_revision(post, models.DRAFT, "")
-        else:
-            post.title = fix_title(draft.title, memo)
-            post.body = _with_trial_notice(session, post, _with_all_photo_markers(strip_hashtag_marker(draft.body), len(post.photos)))
-            post.reference_title = ref_title
-            post.tags = draft.tags
-            if len(draft.captions) == len(post.photos):
-                for photo, caption in zip(post.photos, draft.captions):
-                    photo.caption = caption
-            _finish_revision(post, models.DRAFT, "")
-        session.commit()
+            return
+        post.title = fix_title(draft.title, self.memo)
+        post.body = _with_trial_notice(session, post, _with_all_photo_markers(strip_hashtag_marker(draft.body), len(post.photos)))
+        post.reference_title = self.ref_title
+        post.tags = draft.tags
+        if len(draft.captions) == len(post.photos):
+            for photo, caption in zip(post.photos, draft.captions):
+                photo.caption = caption
+        _finish_revision(post, models.DRAFT, "")
 
-    if pause:
-        _pause(*pause)
-    elif failure is None:
-        logger.info("%s finished in %.0fs", log["stage"], time.monotonic() - started, extra=log)
-    return True
+
+def process_post() -> bool:
+    """대기 글 하나를 처리한다. 처리할 글이 없으면 False."""
+    post_id = _claim_next()
+    if post_id is None:
+        return False
+    return _run_guarded(_PostJob(post_id))
 
 
 def process_one() -> bool:
@@ -399,96 +495,69 @@ def _claim_next_proofread() -> int | None:
         return job.id
 
 
-def process_proofread() -> bool:
-    """검토 대기 하나를 처리한다. 없으면 False. 글(status·updated_at)은 바꾸지 않고 제안만 남긴다."""
-    from app.ai.proofread import ProofreadRequest
+class _ProofreadJob(_AIJob):
+    """글(status·updated_at)은 바꾸지 않고 제안만 남긴다."""
 
-    job_id = _claim_next_proofread()
-    if job_id is None:
-        return False
-    try:
-        return _run_proofread(job_id, ProofreadRequest)
-    except Exception as exc:
-        _close_crashed_proofread(job_id, exc)  # 준비·저장 단계 오류로 '검토 중'에 갇히지 않게
-        return True
+    name = "proofread"
+    stage = "proofread"
+    started_message = "proofread started"
 
+    def __init__(self, job_id: int):
+        super().__init__(job_id, f"proofread-{job_id}")
 
-def _close_crashed_proofread(job_id: int, exc: Exception) -> None:
-    log = {"job_id": f"proofread-{job_id}", "stage": "proofread"}
-    logger.error("proofread job crashed", exc_info=exc, extra=log)
-    try:
-        with SessionLocal() as session:
-            job = session.get(models.PostProofread, job_id, with_for_update=True, populate_existing=True)
-            if job is None or job.status != models.PROOF_RUNNING:
-                return
-            job.status = models.PROOF_FAILED
-            job.error = f"검토하지 못했어요. 글은 그대로예요. 예상하지 못한 오류예요. (원문: {exc})"
-            session.commit()
-    except Exception:
-        logger.exception("could not close crashed proofread", extra=log)
+    def prepare(self, session) -> bool:
+        from app.ai.proofread import ProofreadRequest
 
-
-def _run_proofread(job_id: int, ProofreadRequest) -> bool:
-    log = {"job_id": f"proofread-{job_id}", "stage": "proofread"}
-    logger.info("proofread started", extra=log)
-    started = time.monotonic()
-    with SessionLocal() as session:
-        job = session.get(models.PostProofread, job_id)
+        job = session.get(models.PostProofread, self.row_id)
         if job is None:
-            return True
+            return False
         post = job.post
         style_samples = list(session.scalars(
             select(models.StyleSample.body)
             .where(models.StyleSample.owner_id == post.owner_id)
             .order_by(models.StyleSample.id)
         ))
-        post_id = post.id
-        request = ProofreadRequest(title=job.title, body=job.body, place=post.place, style_samples=style_samples)
+        self.heartbeat = (None, f"글 {post.id} 맞춤법·표현 검토 중")
+        self.request = ProofreadRequest(title=job.title, body=job.body, place=post.place, style_samples=style_samples)
+        return True
 
-    failure: Exception | None = None
-    suggestions = []
-    with _Heartbeat(None, f"글 {post_id} 맞춤법·표현 검토 중"):
-        try:
-            suggestions = get_provider().proofread(request)
-        except Exception as exc:
-            failure = exc
+    def call(self) -> list:
+        return get_provider().proofread(self.request)
 
-    pause: tuple[float, str] | None = None
-    with SessionLocal() as session:
-        job = session.get(models.PostProofread, job_id, with_for_update=True, populate_existing=True)
+    def locked(self, session, log: dict) -> models.PostProofread | None:
+        job = session.get(models.PostProofread, self.row_id, with_for_update=True, populate_existing=True)
         if job is None or job.status != models.PROOF_RUNNING:
             logger.info("proofread removed while running, result dropped", extra=log)
-            return True
-        if isinstance(failure, (AIAuthError, AIQuotaError)):
-            # 글 탓이 아니므로 대기로 돌려 두고 쉰다
-            job.status = models.PROOF_QUEUED
-            job.error = str(failure)
-            wait = _pause_seconds(failure)
-            pause = (wait, str(failure))
-            logger.warning("proofread paused for %ss: %s", wait, type(failure).__name__, extra=log)
-        elif failure is not None:
-            message = str(failure) if isinstance(failure, AIError) else f"예상하지 못한 오류예요. (원문: {failure})"
-            job.status = models.PROOF_FAILED
-            job.error = f"검토하지 못했어요. 글은 그대로예요. {message}"
-            if isinstance(failure, AIError):
-                logger.error("proofread failed: %s", failure, extra=log)
-            else:
-                logger.error("proofread crashed", exc_info=failure, extra=log)
-        else:
-            job.suggestions = [
-                {"id": index, "field": s.field, "kind": s.kind, "original": s.original,
-                 "suggestion": s.suggestion, "reason": s.reason, "applied": False}
-                for index, s in enumerate(suggestions, start=1)
-            ]
-            job.status = models.PROOF_DONE
-            job.error = ""
-        session.commit()
+            return None
+        return job
 
-    if pause:
-        _pause(*pause)
-    elif failure is None:
-        logger.info("proofread finished in %.0fs (%d suggestions)", time.monotonic() - started, len(suggestions), extra=log)
-    return True
+    def requeue(self, job: models.PostProofread, failure: Exception) -> None:
+        job.status = models.PROOF_QUEUED
+        job.error = str(failure)
+
+    def fail(self, job: models.PostProofread, failure: Exception) -> None:
+        job.status = models.PROOF_FAILED
+        job.error = f"검토하지 못했어요. 글은 그대로예요. {_unexpected(failure)}"
+
+    def save(self, session, job: models.PostProofread, suggestions: list) -> None:
+        job.suggestions = [
+            {"id": index, "field": s.field, "kind": s.kind, "original": s.original,
+             "suggestion": s.suggestion, "reason": s.reason, "applied": False}
+            for index, s in enumerate(suggestions, start=1)
+        ]
+        job.status = models.PROOF_DONE
+        job.error = ""
+
+    def finished_message(self, seconds: float, suggestions: list) -> str:
+        return f"proofread finished in {seconds:.0f}s ({len(suggestions)} suggestions)"
+
+
+def process_proofread() -> bool:
+    """검토 대기 하나를 처리한다. 없으면 False."""
+    job_id = _claim_next_proofread()
+    if job_id is None:
+        return False
+    return _run_guarded(_ProofreadJob(job_id))
 
 
 
@@ -549,97 +618,59 @@ def _collection_still_generating(session, collection_id: int, log: dict) -> mode
     return collection
 
 
+class _CollectionJob(_AIJob):
+    name = "collection"
+    stage = "collect"
+    started_message = "collection started"
+
+    def __init__(self, collection_id: int):
+        super().__init__(collection_id, f"collection-{collection_id}")
+        self.heartbeat = (None, f"모음 {collection_id} 문구 작성 중")
+
+    def prepare(self, session) -> bool:
+        collection = session.get(models.Collection, self.row_id)
+        if collection is None:
+            return False
+        self.request = _collection_request(session, collection)
+        if not self.request.stores:
+            self.failure = AIError("모음에 남은 글이 없어요. 글을 다시 골라 새 모음을 만들어 주세요.")
+        return True
+
+    def call(self) -> CollectionDraft:
+        return finish_collection_draft(get_provider().collect(self.request), self.request)
+
+    def locked(self, session, log: dict) -> models.Collection | None:
+        return _collection_still_generating(session, self.row_id, log)
+
+    def requeue(self, collection: models.Collection, failure: Exception) -> None:
+        collection.status = models.QUEUED
+        collection.error = str(failure)
+
+    def fail(self, collection: models.Collection, failure: Exception) -> None:
+        message = _friendly(failure)
+        if collection.cards:
+            # 다시 만들기가 실패해도 지금 문구는 남긴다
+            collection.status = models.DRAFT
+            collection.error = f"문구를 다시 만들지 못했어요: {message}"
+        else:
+            collection.status = models.FAILED
+            collection.error = message
+
+    def save(self, session, collection: models.Collection, result: CollectionDraft) -> None:
+        caption, hashtags = apply_brand(result.caption, result.hashtags, get_brand(session, collection.owner_id))
+        collection.cards = result.cards
+        collection.caption = caption
+        collection.hashtags = hashtags
+        collection.status = models.DRAFT
+        collection.error = ""
+
+
 def process_collection() -> bool:
     """대기 모음 하나의 카드 문구와 캡션을 만든다. 처리할 모음이 없으면 False."""
     collection_id = _claim_next_collection()
     if collection_id is None:
         return False
-    try:
-        return _write_collection(collection_id)
-    except Exception as exc:
-        _close_crashed_collection(collection_id, exc)  # 준비·저장 단계 오류로 '작성 중'에 갇히지 않게
-        return True
-
-
-def _close_crashed_collection(collection_id: int, exc: Exception) -> None:
-    log = {"job_id": f"collection-{collection_id}", "stage": "collect"}
-    logger.error("collection job crashed", exc_info=exc, extra=log)
-    try:
-        with SessionLocal() as session:
-            collection = _collection_still_generating(session, collection_id, log)
-            if collection is None:
-                return
-            message = _friendly(exc)
-            if collection.cards:
-                collection.status = models.DRAFT
-                collection.error = f"문구를 다시 만들지 못했어요: {message}"
-            else:
-                collection.status = models.FAILED
-                collection.error = message
-            session.commit()
-    except Exception:
-        logger.exception("could not close crashed collection", extra=log)
-
-
-def _write_collection(collection_id: int) -> bool:
-    log = {"job_id": f"collection-{collection_id}", "stage": "collect"}
-    logger.info("collection started", extra=log)
-    started = time.monotonic()
-    with SessionLocal() as session:
-        collection = session.get(models.Collection, collection_id)
-        if collection is None:
-            return True
-        request = _collection_request(session, collection)
-
-    result: CollectionDraft | None = None
-    failure: Exception | None = None
-    if not request.stores:
-        failure = AIError("모음에 남은 글이 없어요. 글을 다시 골라 새 모음을 만들어 주세요.")
-    else:
-        with _Heartbeat(None, f"모음 {collection_id} 문구 작성 중"):
-            try:
-                result = finish_collection_draft(get_provider().collect(request), request)
-            except Exception as exc:
-                failure = exc
-
-    pause: tuple[float, str] | None = None
-    with SessionLocal() as session:
-        collection = _collection_still_generating(session, collection_id, log)
-        if collection is None:
-            return True
-        if isinstance(failure, (AIAuthError, AIQuotaError)):
-            collection.status = models.QUEUED
-            collection.error = str(failure)
-            wait = _pause_seconds(failure)
-            pause = (wait, str(failure))
-            logger.warning("collect paused for %ss: %s", wait, type(failure).__name__, extra=log)
-        elif failure is not None:
-            message = _friendly(failure)
-            if collection.cards:
-                # 다시 만들기가 실패해도 지금 문구는 남긴다
-                collection.status = models.DRAFT
-                collection.error = f"문구를 다시 만들지 못했어요: {message}"
-            else:
-                collection.status = models.FAILED
-                collection.error = message
-            if isinstance(failure, AIError):
-                logger.error("collect failed: %s", failure, extra=log)
-            else:
-                logger.error("collect crashed", exc_info=failure, extra=log)
-        else:
-            caption, hashtags = apply_brand(result.caption, result.hashtags, get_brand(session, collection.owner_id))
-            collection.cards = result.cards
-            collection.caption = caption
-            collection.hashtags = hashtags
-            collection.status = models.DRAFT
-            collection.error = ""
-        session.commit()
-
-    if pause:
-        _pause(*pause)
-    elif failure is None:
-        logger.info("collect finished in %.0fs", time.monotonic() - started, extra=log)
-    return True
+    return _run_guarded(_CollectionJob(collection_id))
 
 
 # ---------- 상품 후기 첨삭(docs/tasks/product-reviews.md) ----------
@@ -655,87 +686,87 @@ def _next_polishing_review() -> int | None:
         ).first()
 
 
-def process_review() -> bool:
-    """첨삭 대기 후기 하나를 첨삭한다. 없으면 False. 실패하면 failed + error(초안은 그대로)."""
-    from app import reviews as review_api
-    from app.ai.reviews import finish_review, is_short, review_length
+class _ReviewJob(_AIJob):
+    """실패하면 failed + error(초안은 그대로)."""
 
-    review_id = _next_polishing_review()
-    if review_id is None:
-        return False
-    log = {"job_id": f"review-{review_id}", "stage": "polish"}
-    logger.info("review polish started", extra=log)
-    started = time.monotonic()
-    with SessionLocal() as session:
-        review = session.get(models.ProductReview, review_id)
+    name = "review"
+    stage = "polish"
+    started_message = "review polish started"
+    stale_message = "review input changed while polishing, result dropped and queued again"
+
+    def __init__(self, review_id: int):
+        super().__init__(review_id, f"review-{review_id}")
+        self.heartbeat = (None, f"후기 {review_id} 첨삭 중")
+
+    def prepare(self, session) -> bool:
+        from app import reviews as review_api
+
+        review = session.get(models.ProductReview, self.row_id)
         if review is None:
-            return True
-        request = review_api.polish_request(session, review)
-        photo_paths: list = []
-        failure: Exception | None = None
+            return False
+        self.request = review_api.polish_request(session, review)
+        self.photo_paths: list = []
         try:
             # 얼굴 가리기를 켠 사진은 모자이크 파일을 보낸다(앱의 다른 곳과 같은 사진)
-            photo_paths = [review_api.photo_path(photo) for photo in review.photos]
+            self.photo_paths = [review_api.photo_path(photo) for photo in review.photos]
         except Exception as exc:
-            failure = exc
+            self.failure = exc
+        return True
 
-    result = None
-    if failure is None:
-        with _Heartbeat(None, f"후기 {review_id} 첨삭 중"):
-            try:
-                provider = get_provider()
-                result = finish_review(provider.polish_review(request, photo_paths), request)
-                if is_short(result.text, request):
-                    # 700자(무신사 체험단은 200자) 미만이면 직전 결과를 보여 주고 한 번만 늘려 달라고 한다. 그래도 짧으면 긴 쪽을 쓴다
-                    # (화면이 '초안을 조금 더 적으면 길어져요'를 보여 준다)
-                    logger.info("polish too short (%d), retrying once", review_length(result.text, request), extra=log)
-                    retry = replace(request, short_result=result.text)
-                    longer = finish_review(provider.polish_review(retry, photo_paths), request)
-                    if review_length(longer.text, request) > review_length(result.text, request):
-                        result = longer
-            except Exception as exc:
-                failure = exc
+    def call(self):
+        from app.ai.reviews import finish_review, is_short, review_length
 
-    pause: tuple[float, str] | None = None
-    with SessionLocal() as session:
-        review = session.get(models.ProductReview, review_id, with_for_update=True, populate_existing=True)
+        request, photo_paths = self.request, self.photo_paths
+        provider = get_provider()
+        result = finish_review(provider.polish_review(request, photo_paths), request)
+        if is_short(result.text, request):
+            # 700자(무신사 체험단은 200자) 미만이면 직전 결과를 보여 주고 한 번만 늘려 달라고 한다. 그래도 짧으면 긴 쪽을 쓴다
+            # (화면이 '초안을 조금 더 적으면 길어져요'를 보여 준다)
+            logger.info("polish too short (%d), retrying once", review_length(result.text, request), extra=self.log)
+            retry = replace(request, short_result=result.text)
+            longer = finish_review(provider.polish_review(retry, photo_paths), request)
+            if review_length(longer.text, request) > review_length(result.text, request):
+                result = longer
+        return result
+
+    def locked(self, session, log: dict) -> models.ProductReview | None:
+        review = session.get(models.ProductReview, self.row_id, with_for_update=True, populate_existing=True)
         if review is None or review.status != "polishing":
             # 첨삭 중에 지웠거나 취소했으면 결과를 버린다
             logger.info("review changed while polishing, result dropped", extra=log)
-            return True
+            return None
+        return review
+
+    def is_stale(self, session, review: models.ProductReview) -> bool:
         # 취소 뒤 입력(초안·별점·만족도·팁·상품 정보 등 지시문에 들어가는 것 전부)을 고쳐 다시 요청했으면 지금 결과는
         # 옛 입력으로 만든 것이다. 버리고 polishing으로 둔다 → 다음 차례에 새 입력으로 다시 첨삭한다
-        stale = review_api.polish_request(session, review) != request
-        if isinstance(failure, (AIAuthError, AIQuotaError)):
-            # 후기 탓이 아니므로 첨삭 대기로 둔 채 쉰다
-            review.error = str(failure)
-            wait = _pause_seconds(failure)
-            pause = (wait, str(failure))
-            logger.warning("polish paused for %ss: %s", wait, type(failure).__name__, extra=log)
-        elif stale:
-            logger.info("review input changed while polishing, result dropped and queued again", extra=log)
-            return True
-        elif failure is not None:
-            message = str(failure) if isinstance(failure, AIError) else f"예상하지 못한 오류예요. (원문: {failure})"
-            review.status = "failed"
-            review.error = f"첨삭하지 못했어요. 초안은 그대로 있어요. {message}"
-            if isinstance(failure, AIError):
-                logger.error("polish failed: %s", failure, extra=log)
-            else:
-                logger.error("polish crashed", exc_info=failure, extra=log)
-        else:
-            review.polished = result.text
-            review.final_text = result.text  # 확인 화면에서 고칠 등록용 글의 시작점
-            review.title = result.title
-            review.status = "polished"
-            review.error = ""
-        session.commit()
+        from app import reviews as review_api
 
-    if pause:
-        _pause(*pause)
-    elif failure is None:
-        logger.info("polish finished in %.0fs", time.monotonic() - started, extra=log)
-    return True
+        return review_api.polish_request(session, review) != self.request
+
+    def requeue(self, review: models.ProductReview, failure: Exception) -> None:
+        # 후기는 status=polishing이 대기열이라 상태는 그대로 둔다
+        review.error = str(failure)
+
+    def fail(self, review: models.ProductReview, failure: Exception) -> None:
+        review.status = "failed"
+        review.error = f"첨삭하지 못했어요. 초안은 그대로 있어요. {_unexpected(failure)}"
+
+    def save(self, session, review: models.ProductReview, result) -> None:
+        review.polished = result.text
+        review.final_text = result.text  # 확인 화면에서 고칠 등록용 글의 시작점
+        review.title = result.title
+        review.status = "polished"
+        review.error = ""
+
+
+def process_review() -> bool:
+    """첨삭 대기 후기 하나를 첨삭한다. 없으면 False."""
+    review_id = _next_polishing_review()
+    if review_id is None:
+        return False
+    # 후기는 준비·저장 단계 오류를 따로 닫지 않는다: polishing으로 남아 다음 차례에 다시 처리된다
+    return _run_ai_job(_ReviewJob(review_id))
 
 
 def finish_collection_draft(draft: CollectionDraft, request: CollectionRequest) -> CollectionDraft:
@@ -787,5 +818,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-
-
