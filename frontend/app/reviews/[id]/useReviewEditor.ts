@@ -91,7 +91,8 @@ export function useReviewEditor(id: number) {
 
   useEffect(() => {
     let cancelled = false;
-    let first = true;
+    // 처음 열 때만 '처음'이다. 요청 뒤 다시 시작하는 폴링(pollKey)은 고치던 칸을 덮지 않는다(사진 고치기·다시 읽기 뒤)
+    let first = !baseline.current || baseline.current.id !== id;
     const stop = startPolling(async () => {
       let data: Review;
       try {
