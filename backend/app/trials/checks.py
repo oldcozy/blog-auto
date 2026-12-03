@@ -255,6 +255,8 @@ class FailInput(OwnedInput):
     login: bool | None = None
     # 보안 확인(Cloudflare '사람인지 확인'·캡차)에서 멈췄으면 True. 로그인 풀림이 아니다(로그인 상태를 바꾸지 않음)
     challenge: bool = False
+    # 연결기가 도중에 꺼졌다가 다시 켜져서 닫는 것이면 True(scripts/trial_agent.py recover_reads). 자동 확인이면 한 번 바로 다시 만든다
+    restarted: bool = False
 
 
 def _busy(session: Session) -> bool:
@@ -429,6 +431,8 @@ def fail_check(check_id: int, data: FailInput, session: Session = Depends(get_se
             # 로그인은 된 상태다(보안 확인 화면은 로그인 풀림이 아님): 로그인 상태는 확인 시각만 남기고 그대로
             logins.report(session, check.owner_id, logins.MUSINSA, None)
         else:
+            if data.restarted:
+                check.result = {**(check.result or {}), "restarted": True}
             _finish(check, "failed", prefix + detail)
             logins.report(session, check.owner_id, logins.MUSINSA, data.login, _one_line(data.message, 300))
         session.commit()

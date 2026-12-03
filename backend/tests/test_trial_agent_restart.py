@@ -162,3 +162,61 @@ def test_serve_closes_leftover_reads_on_start(client, tmp_path, monkeypatch):
     pick = _pick(client)
     assert pick["status"] == "failed" and bridge.READ_RESTARTED in pick["message"]
     assert _claims(tmp_path) == []
+
+
+# ---------------------------------------------------------------- 자동 결과 확인이 이렇게 닫혔을 때
+
+def _daily_checks():
+    from sqlalchemy import select
+
+    from app import models
+    from app.db import SessionLocal
+    with SessionLocal() as session:
+        rows = session.scalars(select(models.TrialCheck).where(models.TrialCheck.trigger == "daily")
+                               .order_by(models.TrialCheck.id)).all()
+        return [(row.id, row.status) for row in rows]
+
+
+def test_daily_check_closed_by_restart_is_made_again_once(client, tmp_path, monkeypatch):
+    add_trial(7)  # 발표일 모름: 자동 확인 대상
+    online(client)
+    api = ClientApi(client)
+    _killed(monkeypatch)
+    with pytest.raises(KeyboardInterrupt):
+        bridge.serve_check(api, "aside.exe", tmp_path)  # claim 때 자동 확인이 만들어져 바로 맡는다
+    assert [status for _, status in _daily_checks()] == ["running"]
+    bridge.recover_reads(api, tmp_path)
+    assert [status for _, status in _daily_checks()] == ["failed"]
+    assert client.get("/api/trials/checks/current").json()["next_daily_at"] is not None
+
+    # 다음 claim에서 24시간을 기다리지 않고 한 번 다시 만든다
+    _killed(monkeypatch)
+    with pytest.raises(KeyboardInterrupt):
+        bridge.serve_check(api, "aside.exe", tmp_path)
+    assert [status for _, status in _daily_checks()] == ["failed", "running"]
+    # 다시 만든 것도 같은 이유로 닫히면 그날은 더 만들지 않는다(연결기가 계속 죽는 동안 되풀이하지 않게)
+    bridge.recover_reads(api, tmp_path)
+    fake_aside(monkeypatch, [])
+    assert bridge.serve_check(api, "aside.exe", tmp_path) is False
+    assert [status for _, status in _daily_checks()] == ["failed", "failed"]
+
+
+def test_other_failures_and_manual_checks_still_wait_a_day(client, tmp_path, monkeypatch):
+    add_trial(7)
+    online(client)
+    api = ClientApi(client)
+    # 자동 확인이 다른 이유(Aside 실행 실패)로 실패하면 예전처럼 24시간 뒤
+    fake_aside(monkeypatch, [OSError("aside 없음")])
+    assert bridge.serve_check(api, "aside.exe", tmp_path) is True
+    assert [status for _, status in _daily_checks()] == ["failed"]
+    assert bridge.serve_check(api, "aside.exe", tmp_path) is False
+    # 수동 확인이 연결기가 다시 켜져 닫혀도 자동 확인을 대신 만들지 않는다(사용자가 다시 누른다)
+    assert client.post("/api/trials/checks").status_code == 201
+    _killed(monkeypatch)
+    with pytest.raises(KeyboardInterrupt):
+        bridge.serve_check(api, "aside.exe", tmp_path)
+    bridge.recover_reads(api, tmp_path)
+    assert _check(client)["status"] == "failed" and bridge.READ_RESTARTED in _check(client)["message"]
+    fake_aside(monkeypatch, [])
+    assert bridge.serve_check(api, "aside.exe", tmp_path) is False
+    assert len(_daily_checks()) == 1

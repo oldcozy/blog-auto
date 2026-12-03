@@ -1582,7 +1582,8 @@ def recover_reads(api, folder):
         job = f"{kind}-{job_id}"
         try:
             token = json.loads(path.read_text(encoding="utf-8"))["claim_token"]
-            post_retry(api, f"{route}/{job_id}/fail", {"claim_token": token, field: READ_RESTARTED}, job)
+            # restarted: 자동 결과 확인이면 서버가 한 번 바로 다시 만든다(고르기는 이 칸을 쓰지 않는다: 1시간 뒤 한 번 다시)
+            post_retry(api, f"{route}/{job_id}/fail", {"claim_token": token, field: READ_RESTARTED, "restarted": True}, job)
             log("recover", job, "지난 연결기가 하던 읽기 작업을 실패로 닫음")
         except Exception as exc:
             if transient(exc) or isinstance(exc, AuthError):
