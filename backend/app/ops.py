@@ -3,6 +3,9 @@
     python -m app.ops busy            지금 Aside·워커가 하고 있는 일의 수를 한 줄로 출력
     python -m app.ops busy --detail   종류별 수도 함께 출력
 
+`agent_status`는 `GET /health/agent.txt`(main.py)가 쓴다: 노트북 감시(infra 저장소 laptop/watchdog)가 연결기가 서버에
+붙어 있는지 로그인 없이 숫자로 본다(2026-12-03, 12-02에 작업은 '실행 중'인데 서버에 안 붙어 있던 일).
+
 `scripts/server/deploy.ps1`이 반영 전에 '진행 중 작업이 끝나길 기다릴 때' 쓴다(2026-12-02). 예전에는 PowerShell 안의
 SQL이 상태 이름을 따로 적어 두어 틀리거나 빠졌다(신청의 'starting' 빠짐, 카드뉴스·검토·후기 첨삭 빠짐).
 새 작업 종류를 만들면 `busy_jobs`에 더하고 `tests/test_ops.py`에 넣는다.
@@ -14,7 +17,8 @@ import sys
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app import models, worker_state
+from app import agent_common, models, worker_state
+from app.timeutil import as_utc, now
 
 
 def busy_jobs(session: Session) -> dict[str, int]:
@@ -39,6 +43,31 @@ def busy_jobs(session: Session) -> dict[str, int]:
     worker = worker_state.read(session)
     jobs["워커"] = 1 if worker["alive"] and worker["state"] == models.WORKER_WORKING else 0
     return jobs
+
+
+AGENT_STATUS_HELP = "붙음(1/0) 연결기수 마지막응답뒤초 진행중작업수 로그인풀린서비스수"
+
+
+def agent_status(session: Session) -> tuple[int, int, int, int, int]:
+    """(붙음 1/0, 연결기 수, 마지막 응답 뒤 초, 진행 중 작업 수, 로그인 풀린 서비스 수). 숫자만이고 이름·비밀값은 없다.
+
+    - 붙음: 화면의 '연결됨'과 같은 기준(agent_common.online, heartbeat가 45초 안).
+    - 연결기 수: 써봄은 연결 기록이 한 줄이라 0 또는 1.
+    - 마지막 응답 뒤 초: 연결 기록이 없으면 -1.
+    - 진행 중 작업 수: busy_jobs의 합(`python -m app.ops busy`와 같다).
+    - 로그인 풀린 서비스 수: service_logins에서 풀림(lost) 상태인 줄 수(무신사·쿠팡은 계정별, Codex는 앱 전체).
+    """
+    connected = 1 if agent_common.online(session) else 0
+    row = session.get(models.TrialAgentConnection, 1)
+    last_seen = -1 if row is None or row.last_seen_at is None else max(0, int((now() - as_utc(row.last_seen_at)).total_seconds()))
+    lost = session.scalar(select(func.count()).select_from(models.ServiceLogin).where(
+        models.ServiceLogin.state == models.LOGIN_LOST)) or 0
+    return connected, connected, last_seen, sum(busy_jobs(session).values()), int(lost)
+
+
+def agent_status_text(session: Session) -> str:
+    """첫 줄에 숫자 다섯 개(빈칸으로 나눔), 둘째 줄에 칸 설명. 감시는 첫 줄만 읽는다."""
+    return " ".join(str(n) for n in agent_status(session)) + "\n" + AGENT_STATUS_HELP + "\n"
 
 
 def main(argv=None) -> int:
