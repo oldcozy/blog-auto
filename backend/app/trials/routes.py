@@ -17,7 +17,7 @@ from app import models
 from app.auth import current_user
 from app.db import get_session
 from app.timeutil import now as _now
-from app.trials import blocked, daily
+from app.trials import blocked, daily, pause
 from app.trials import settings as trial_settings
 from app.schemas import HomeStat, HomeSummary, HomeTodo
 from app.trials.schemas import (
@@ -199,7 +199,8 @@ def _count(session: Session, owner_id: int, *statuses: str) -> int:
 
 
 # 홈 '오늘 새로'가 숫자가 아닐 때 숫자 아래 보이는 말(HomeStat.note)(체험단 화면 매일 소식 오늘 줄과 같은 말)
-NEW_TODAY_NOTES = {"baseline": "처음 기록", "scanning": "훑는 중", "not_scanned": "아직 안 훑음", "not_recorded": "기록 전"}
+NEW_TODAY_NOTES = {"baseline": "처음 기록", "scanning": "훑는 중", "not_scanned": "아직 안 훑음", "not_recorded": "기록 전",
+                   "paused": "잠시 멈춤"}
 
 
 def new_today_stat(today: dict) -> tuple[int | None, str | None]:
@@ -209,8 +210,11 @@ def new_today_stat(today: dict) -> tuple[int | None, str | None]:
     - 첫 기록인 날: 열려 있던 체험단을 처음 다 기록한 것이라 '새로 올라온' 수가 아니다 → '오늘 새로 · 처음 기록'
     - 오늘 고르기가 아직 안 돎 → '아직 안 훑음', 도는 중 → '훑는 중'
     - 돌았지만 본 번호를 안 보낸 예전 연결기 → '기록 전'
+    - 체험단 잠시 멈춤(app/trials/pause.py)인데 오늘 센 것이 없음 → '잠시 멈춤'
     """
-    if today.get("baseline"):
+    if pause.paused() and not today.get("recorded"):
+        note = "paused"
+    elif today.get("baseline"):
         note = "baseline"
     elif today.get("recorded"):
         return today["new"], None
@@ -264,7 +268,12 @@ def home_trials(session: Session = Depends(get_session), user: models.User = Dep
         models.Trial.owner_id == user.id, models.Trial.status == models.TRIAL_APPLIED,
         models.Trial.announce_at.is_not(None),
     )) if (days_left(t.announce_at) or 0) <= 0]
-    if announced and blocked.is_blocked(session, user.id):
+    if announced and pause.paused():
+        # 체험단 잠시 멈춤: 결과 확인을 하지 않으니 당첨 알림 → [선정됐어요]로 안내(체험단 화면 맨 위 안내와 같은 말)
+        todos.append(HomeTodo(key="trials-announced", title=f"발표 완료 {len(announced)}개 · 당첨 알림 확인",
+                              detail="체험단은 잠시 멈췄어요. 무신사 당첨 알림을 받은 카드는 [선정됐어요]를 눌러 주세요",
+                              href="/trials?tab=applied", action="보기", priority=12))
+    elif announced and blocked.is_blocked(session, user.id):
         # 보안 확인에 막혀 자동 확인을 쉬는 동안은 [결과 확인]을 재촉하지 않고 당첨 알림 → [선정됐어요]로 안내(미선정은 맞추지 않아도 됨)
         todos.append(HomeTodo(key="trials-announced", title=f"발표 완료 {len(announced)}개 · 당첨 알림 확인",
                               detail="무신사 보안 확인에 막혀 자동 확인을 쉬어요. 당첨 알림을 받은 카드는 [선정됐어요]를 눌러 주세요",

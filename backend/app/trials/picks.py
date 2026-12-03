@@ -31,7 +31,7 @@ from sqlalchemy.orm import Session, aliased
 from app import logins, models
 from app.auth import current_user
 from app.db import get_session
-from app.trials import blocked, daily
+from app.trials import blocked, daily, pause
 from app.trials import settings as trial_settings
 from app.agent_common import NO_PROFILE, authenticate_agent, enabled, now, online, owner_profile
 from app.trials.executions import web_apply
@@ -217,6 +217,7 @@ class PickIn(BaseModel):
 @router.post("", status_code=201)
 def create_pick(data: PickIn, session: Session = Depends(get_session),
                 user: models.User = Depends(current_user)) -> dict:
+    pause.refuse_if_paused()  # 체험단 잠시 멈춤(app/trials/pause.py)
     expire_stale(session)
     if session.scalars(select(models.TrialPick.id).where(
         models.TrialPick.owner_id == user.id, models.TrialPick.active_slot == 1,
@@ -331,6 +332,8 @@ def claim_pick(session: Session = Depends(get_session)) -> dict:
     expire_stale_checks(session)
     if not online(session):
         raise HTTPException(409, "새 PC 실행기의 연결을 먼저 확인해 주세요")
+    if pause.paused():
+        return {"pick": None}  # 잠시 멈춤: 대기 작업은 그대로 두고 내주지 않는다(풀면 이어 감)
     daily.ensure_daily_pick(session)
     # 줄마다 하나(docs/tasks/aside-lanes.md): 체험단 줄에서 이미 훑는 작업(결과 확인 포함)이 있으면 주지 않는다.
     # 대기 작업은 먼저 만든 것부터. 후기 줄 작업은 보지 않는다.
