@@ -453,7 +453,7 @@ class Trial(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
 
-    # 연결한 블로그 글(TrialOut.post). 글을 지우면 routes.delete_post가 post_id를 비운다
+    # 연결한 블로그 글(TrialOut.post). 글을 지우면 trials/post_link.on_post_deleted가 post_id를 비운다(블로그 쪽은 그 함수만 부른다)
     post: Mapped[Post | None] = relationship(foreign_keys=[post_id])
 
 
