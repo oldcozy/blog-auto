@@ -38,6 +38,7 @@ from sqlalchemy.orm import Session
 from app import images, logins, models
 from app.agent_common import NO_PROFILE, authenticate_agent, online, owner_profile
 from app.db import get_session
+from app.reviews import photos
 from app.reviews.clock import now
 from app.reviews.coupang import COUPANG_REVIEW_URL, SYNC_KEY, SyncItem, coupang_urls
 from app.reviews.daily import _resume_today, ensure_daily_sync
@@ -179,9 +180,12 @@ def photo(review_id: int, photo_id: int, x_claim_token: str = Header(default="")
     item = session.get(models.ProductReviewPhoto, photo_id)
     if item is None or item.review_id != review.id:
         raise HTTPException(404, "사진을 찾지 못했어요")
-    path = images.display_path(item)
-    if not path.is_file():
+    if not (photos.upload_root() / item.filename).is_file():
         raise HTTPException(404, "사진 파일이 없어요")
+    try:
+        path = photos.photo_path(item)
+    except images.FaceBlurError as exc:  # 가린 파일을 못 만들면 원본을 주지 않는다(연결기는 등록을 시작하지 않고 실패로 닫는다)
+        raise HTTPException(500, str(exc)) from exc
     return FileResponse(path)
 
 

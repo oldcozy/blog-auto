@@ -234,6 +234,36 @@ def test_photo_download_requires_claim_token(client):
     assert client.get(f"/api/reviews/agent/{review_id}/photos/{other_photo}", headers=headers).status_code == 404
 
 
+def test_photo_download_gives_blurred_file_when_face_blur_is_on(client):
+    """얼굴 가리기를 켠 사진은 가린 파일을 준다(가린 파일이 이미 있어도, 없어서 이때 만들어도). 원본은 주지 않는다."""
+    from app import images
+
+    review_id = add_review(photos=2)
+    root = Path(get_settings().upload_dir)
+    with SessionLocal() as session:
+        photos = session.get(models.ProductReview, review_id).photos
+        for photo in photos:
+            photo.blur_faces = True
+        names = [photo.filename for photo in photos]
+        session.commit()
+    (root / images.blur_relative(names[0])).write_bytes(b"\xff\xd8blurred")  # 올릴 때 만들어 둔 가린 파일
+    made = []
+
+    def fake_blur(src, dest):
+        made.append(src.name)
+        dest.write_bytes(b"\xff\xd8made-now")
+        return 0
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(images, "make_blurred", fake_blur)
+        claimed = client.post("/api/reviews/agent/claim", headers=AUTH).json()
+        headers = {**AUTH, "X-Claim-Token": claimed["claim_token"]}
+        got = [client.get(photo["url"], headers=headers) for photo in claimed["review"]["photos"]]
+    assert [r.status_code for r in got] == [200, 200]
+    assert got[0].content == b"\xff\xd8blurred" and got[1].content == b"\xff\xd8made-now"
+    assert made == [Path(names[1]).name]
+
+
 @pytest.mark.parametrize("status, expected", [("posted", "posted"), ("blocked", "failed"), ("not_found", "failed"),
                                               ("unknown", "needs_review")])
 def test_result_states(client, status, expected):

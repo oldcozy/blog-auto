@@ -26,8 +26,9 @@ from app.auth import current_user
 from app.config import get_settings
 from app.db import get_session
 from app.trials.schemas import musinsa_product_url
-from app.images import FaceBlurError, InvalidImage, blur_relative, make_blurred, process_image
+from app.images import FaceBlurError, InvalidImage, blur_relative, process_image
 from app.reviews import rules as review_rules
+from app.reviews.photos import photo_path  # noqa: F401  (워커가 app.reviews.api.photo_path로 쓴다)
 from app.reviews.polishing import get_settings_row, peer_texts, style_samples
 from app.reviews.rules import KINDS, PLATFORM_NAMES, SELLER_VALUES, TIP_MAX, rules_for
 from app.reviews.syncs import PEER_STATUSES
@@ -310,20 +311,6 @@ def _get(review_id: int, session: Session, user: models.User, *, lock: bool = Fa
 def _editable(review: models.ProductReview) -> None:
     if review.status not in EDITABLE:
         raise HTTPException(409, STATUS_LOCKED.get(review.status, "지금은 고칠 수 없어요."))
-
-
-def photo_path(photo: models.ProductReviewPhoto, upload_root: Path | None = None) -> Path:
-    """보여 주거나 쓸 후기 사진 파일. 얼굴 가리기가 켜져 있으면 모자이크 파일(없으면 이때 만든다, 원본이 새지 않게).
-
-    연결기 사진 내려받기(review_agent)와 첨삭 워커도 이 함수를 쓴다.
-    """
-    root = upload_root or _upload_root()
-    if not photo.blur_faces:
-        return root / photo.filename
-    dest = root / blur_relative(photo.filename)
-    if not dest.is_file():
-        make_blurred(root / photo.filename, dest)
-    return dest
 
 
 def _save_photos(review: models.ProductReview, uploads: list[UploadFile], blur: list[bool]) -> None:
