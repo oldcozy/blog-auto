@@ -31,7 +31,7 @@ from app.cards.common import (
     _stars,
     _text,
 )
-from app.cover import _font
+from app.drawing import load_font as _font
 
 # ---------- 매거진 지면(editorial) ----------
 # 따뜻한 종이색 바탕, 위쪽 머리말 줄과 얇은 선, 큰 사진, 명조 큰 제목. 잡지 본문면처럼 넉넉한 바깥 여백(80)과

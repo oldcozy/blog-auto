@@ -4,16 +4,25 @@
 특정 매체의 로고, 이름, 고유 디자인은 쓰지 않는다. 가게 이름, 동네, 별점은 사용자가 적은 값을 그대로 쓴다.
 """
 
-import colorsys
 import logging
 import random
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageOps, UnidentifiedImageError
+from PIL import Image, ImageDraw, ImageOps
 
-from app.cover import CoverError, DECOR_FONT_DIR, _font, _star, _wrap, contrast, find_font
+# 대표 이미지와 같이 쓰는 도구는 app/drawing.py에 있다. 카드 파일들이 쓰던 이름 그대로 가져온다.
+from app.drawing import DECOR_FONT_DIR, PHOTO_ERRORS, CoverError, contrast, find_font, open_photo, usable_font
+from app.drawing import DROP_CHARS as _DROP  # noqa: F401
+from app.drawing import clean_text as _clean
+from app.drawing import draw_spaced as _spaced
+from app.drawing import fit_text as _fit
+from app.drawing import hsv as _hsv
+from app.drawing import load_font as _font  # noqa: F401
+from app.drawing import spaced_width as _spaced_width
+from app.drawing import star as _star
+from app.drawing import word_lines as _word_lines  # noqa: F401
 from app.schemas import MAX_COLLECTION_POSTS, MAX_MENU_PHOTOS
 
 logger = logging.getLogger("cards")
@@ -111,80 +120,16 @@ def short_area(address: str) -> str:
 
 # ---------- 공용 도구 ----------
 
-_DROP = re.compile("[\U00010000-\U0010ffff\u2600-\u27bf\ufe0f\u200d\u20e3]")
-
-
-def _clean(text: str) -> str:
-    """한 줄로 모으고 글꼴에 없는 이모지와 서식 기호를 뺀다."""
-    text = _DROP.sub("", str(text or "")).replace("**", "").replace("==", "")
-    return " ".join(text.split())
-
-
 def _fonts(font_path: str) -> dict[str, str]:
     base = find_font(font_path)
     fonts = {}
     for role, candidates in FONT_CANDIDATES.items():
         fonts[role] = base
         for candidate in candidates:
-            # Pillow는 없는 경로라도 같은 파일 이름을 시스템 글꼴 폴더에서 찾아 버리므로 파일부터 확인한다.
-            if Path(candidate).is_file():
-                try:
-                    _font(candidate, 20)
-                    fonts[role] = candidate
-                    break
-                except OSError:
-                    continue
+            if usable_font(candidate):
+                fonts[role] = candidate
+                break
     return fonts
-
-
-def _word_lines(text: str, font, max_w: float, max_lines: int) -> list[str] | None:
-    """띄어쓰기 기준으로 줄을 나눈다. 줄 수가 같으면 줄 길이가 고르게 되도록 마지막 줄로 낱말을 옮긴다."""
-    words = text.split(" ")
-    if font.getlength(text) <= max_w:
-        return [text]
-    best = None
-    # 낱말 사이 나눔 위치를 모두 시험하기엔 많으므로 2~3줄까지만 고르게 나눈다
-    if max_lines >= 2:
-        for i in range(1, len(words)):
-            lines = [" ".join(words[:i]), " ".join(words[i:])]
-            if all(font.getlength(line) <= max_w for line in lines):
-                score = max(font.getlength(line) for line in lines)
-                if best is None or score < best[0]:
-                    best = (score, lines)
-    if best is None and max_lines >= 3:
-        for i in range(1, len(words)):
-            for j in range(i + 1, len(words)):
-                lines = [" ".join(words[:i]), " ".join(words[i:j]), " ".join(words[j:])]
-                if all(font.getlength(line) <= max_w for line in lines):
-                    score = max(font.getlength(line) for line in lines)
-                    if best is None or score < best[0]:
-                        best = (score, lines)
-    return best[1] if best else None
-
-
-def _fit(text: str, font_path: str, max_w: float, max_size: int, min_size: int, max_lines: int = 2):
-    """글자 크기를 max_size에서 min_size까지 줄여 max_lines줄에 맞춘다. 그래도 넘치면 끝을 '…'로 줄인다."""
-    text = _clean(text)
-    if not text:
-        return [], _font(font_path, max_size)
-    # 먼저 띄어쓰기에서만 줄을 바꿔 맞춰 보고(가게 이름이 낱말 중간에서 끊기지 않게), 안 되면 글자 단위로 나눈다
-    for size in range(max_size, min_size - 1, -2):
-        font = _font(font_path, size)
-        lines = _word_lines(text, font, max_w, max_lines)
-        if lines:
-            return lines, font
-    for size in range(max_size, min_size - 1, -2):
-        font = _font(font_path, size)
-        lines = _wrap(text, font, max_w, max_lines)
-        if lines:
-            return lines, font
-    font = _font(font_path, min_size)
-    while len(text) > 1:
-        text = text[:-1].rstrip()
-        lines = _wrap(text + "…", font, max_w, max_lines)
-        if lines:
-            return lines, font
-    return [text], font
 
 
 def _height(lines, font, gap: float = 0.25) -> int:
@@ -214,24 +159,6 @@ def _text(draw, x: float, top: float, lines, font, fill, align: str = "left", ga
     return _height(lines, font, gap)
 
 
-def _spaced_width(text: str, font, spacing: float) -> float:
-    return sum(font.getlength(ch) for ch in text) + spacing * max(0, len(text) - 1)
-
-
-def _spaced(draw, x: float, y: float, text: str, font, fill, spacing: float = 4, align: str = "left") -> float:
-    """자간을 벌린 한 줄(머리말, 쪽 번호). y는 글자 세로 가운데."""
-    text = _clean(text)
-    width = _spaced_width(text, font, spacing)
-    if align == "center":
-        x -= width / 2
-    elif align == "right":
-        x -= width
-    for ch in text:
-        draw.text((x, y), ch, font=font, fill=fill, anchor="lm")
-        x += font.getlength(ch) + spacing
-    return width
-
-
 def _stars(draw, x: float, cy: float, rating: int, radius: float, on, off, align: str = "left") -> float:
     """별 5개(매긴 만큼 채움). 글꼴에 기대지 않고 직접 그린다. 차지한 폭을 돌려준다."""
     step = radius * 2.3
@@ -247,10 +174,6 @@ def _stars(draw, x: float, cy: float, rating: int, radius: float, on, off, align
         else:
             draw.polygon(points, outline=off, width=max(2, round(radius / 7)))
     return width
-
-
-def _hsv(h: float, s: float, v: float) -> tuple[int, int, int]:
-    return tuple(round(c * 255) for c in colorsys.hsv_to_rgb(h % 1, s, v))
 
 
 def _readable(h: float, s: float, v: float, against, ratio: float, darker: bool) -> tuple[int, int, int]:
@@ -289,10 +212,8 @@ class _Photos:
             image = None
             if path is not None:
                 try:
-                    with Image.open(path) as opened:
-                        image = ImageOps.exif_transpose(opened).convert("RGB")
-                        image.thumbnail((1600, 1600))
-                except (OSError, UnidentifiedImageError, Image.DecompressionBombError):
+                    image = open_photo(path, 1600)
+                except PHOTO_ERRORS:
                     logger.warning("card photo unreadable: %s", path, extra={"stage": "cards"})
             self._cache[key] = image
         return self._cache[key]

@@ -31,7 +31,7 @@ from app.cards.common import (
     _text,
     _vertical_fade,
 )
-from app.cover import _font
+from app.drawing import load_font as _font
 
 # ---------- 사진 꽉 채움(fullbleed) ----------
 # 사진이 카드 전체를 덮고 어두운 그러데이션 위에 굵은 고딕 큰 흰 글씨. 포스터처럼 제목 하나가 화면을 잡고

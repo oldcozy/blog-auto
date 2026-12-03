@@ -9,7 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw
 
-from app import cover, models, posts_api
+from app import cover, drawing, models, posts_api
 from app.db import SessionLocal
 from app.main import app
 
@@ -84,7 +84,7 @@ def test_long_title_and_subtitle(photos):
 
 
 def test_missing_font(photos, monkeypatch):
-    monkeypatch.setattr(cover, "FONT_PATHS", ("/없는글꼴.ttf",))
+    monkeypatch.setattr(drawing, "FONT_PATHS", ("/없는글꼴.ttf",))
     with pytest.raises(cover.CoverFontError, match="COVER_FONT_PATH"):
         cover.create_cover(photos, "가게")
 
@@ -157,7 +157,7 @@ def test_api_validation_errors(setup_api, monkeypatch):
         assert client.post(endpoint, json=body).status_code == 422
     empty = client.post(f"/api/posts/{empty_id}/cover", json={})
     assert empty.status_code == 422 and "사진이 없습니다" in empty.json()["detail"]
-    monkeypatch.setattr(cover, "FONT_PATHS", ("/없는글꼴.ttf",))
+    monkeypatch.setattr(drawing, "FONT_PATHS", ("/없는글꼴.ttf",))
     missing = client.post(endpoint, json={})
     assert missing.status_code == 503 and "한글 글꼴" in missing.json()["detail"]
     assert "COVER_FONT_PATH" in missing.json()["detail"]

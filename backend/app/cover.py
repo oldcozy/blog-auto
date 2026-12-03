@@ -1,25 +1,45 @@
 """사진을 가운데 잘라 배치하고 한글 문구를 꾸밈 스타일로 얹는 대표 이미지."""
 
-import colorsys
-import functools
 import io
 import math
 import random
 from dataclasses import dataclass
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps, UnidentifiedImageError
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
+
+# 카드뉴스와 같이 쓰는 도구는 app/drawing.py에 있다. 이 파일과 테스트가 쓰던 이름 그대로 다시 내보낸다.
+# FONT_PATHS는 내보내지 않는다: find_font가 drawing의 값을 읽으므로 바꿔 끼울 때는 drawing.FONT_PATHS를 바꾼다.
+from app.drawing import (  # noqa: F401
+    DECOR_FONT_DIR,
+    FALLBACK_HUES,
+    PHOTO_ERRORS,
+    CoverError,
+    CoverFontError,
+    contrast,
+    find_font,
+    fit_lines,
+    open_photo,
+    photo_hue,
+    usable_font,
+)
+from app.drawing import best_split as _best_split  # noqa: F401
+from app.drawing import block_size as _block
+from app.drawing import draw_tracked as _draw_tracked
+from app.drawing import fit_tracked as _fit_tracked
+from app.drawing import hsv as _hsv
+from app.drawing import load_font as _font
+from app.drawing import luminance as _luminance  # noqa: F401
+from app.drawing import rotate as _rotate
+from app.drawing import shadow as _shadow
+from app.drawing import star as _star
+from app.drawing import tracked_width as _tracked_width
+from app.drawing import word_wrap as _word_wrap  # noqa: F401
+from app.drawing import wrap as _wrap  # noqa: F401
 
 SIZE = 900
 SAFE = 820  # 글씨 꾸밈이 들어갈 수 있는 최대 폭/높이(가장자리 40px 여백)
-FONT_PATHS = (
-    "/usr/share/fonts/truetype/nanum/NanumGothicBold.ttf",
-    "/usr/share/fonts/truetype/nanum/NanumBarunGothicBold.ttf",
-    "C:/Windows/Fonts/malgunbd.ttf",
-    "C:/Windows/Fonts/malgun.ttf",
-)
-# Dockerfile이 설치하는 꾸밈 글꼴. 없으면 기본 글꼴로 대신한다.
-DECOR_FONT_DIR = Path("/usr/share/fonts/truetype/cover")
+# 꾸밈 글꼴(DECOR_FONT_DIR 아래, Dockerfile이 설치). 없으면 기본 글꼴로 대신한다.
 DECOR_FONTS = {
     "hand": "Gaegu-Bold.ttf",
     "pen": "NanumPenScript-Regular.ttf",
@@ -101,26 +121,6 @@ INK = (38, 32, 30)
 WHITE = (255, 255, 255)
 CREAM = (255, 247, 228)
 POINT_BLUE = (47, 91, 255)  # 앱의 포인트 파랑(#2F5BFF)
-FALLBACK_HUES = (0.02, 0.08, 0.13, 0.55, 0.62, 0.92)
-
-
-class CoverError(ValueError):
-    """사용자에게 설명할 수 있는 커버 생성 오류."""
-
-
-class CoverFontError(CoverError):
-    pass
-
-
-def find_font(configured: str = "") -> str:
-    candidates = (configured,) if configured else FONT_PATHS
-    for candidate in candidates:
-        try:
-            ImageFont.truetype(candidate, 20)
-            return candidate
-        except OSError:
-            continue
-    raise CoverFontError("대표 이미지용 한글 글꼴을 찾을 수 없습니다. COVER_FONT_PATH에 사용 가능한 한글 글꼴 경로를 설정해 주세요.")
 
 
 def decor_fonts(base: str) -> dict[str, str]:
@@ -128,29 +128,13 @@ def decor_fonts(base: str) -> dict[str, str]:
     fonts = {"base": base}
     for role, name in DECOR_FONTS.items():
         path = DECOR_FONT_DIR / name
-        fonts[role] = base
-        # Pillow는 없는 경로라도 같은 파일 이름을 시스템 글꼴 폴더에서 찾아 버리므로 파일부터 확인한다.
-        if path.is_file():
-            try:
-                _font(str(path), 20)
-                fonts[role] = str(path)
-            except OSError:
-                pass
+        fonts[role] = str(path) if usable_font(path) else base
     fonts["serif"] = base
     for candidate in (DECOR_FONT_DIR / SERIF_FONT, *map(Path, SERIF_SYSTEM_PATHS)):
-        if candidate.is_file():
-            try:
-                _font(str(candidate), 20)
-                fonts["serif"] = str(candidate)
-                break
-            except OSError:
-                continue
+        if usable_font(candidate):
+            fonts["serif"] = str(candidate)
+            break
     return fonts
-
-
-@functools.lru_cache(maxsize=512)
-def _font(path: str, size: int) -> ImageFont.FreeTypeFont:
-    return ImageFont.truetype(path, size)
 
 
 def layout(count: int, box: tuple[int, int, int, int] = (0, 0, SIZE, SIZE),
@@ -183,69 +167,9 @@ def layout(count: int, box: tuple[int, int, int, int] = (0, 0, SIZE, SIZE),
 
 # ---------- 글자 맞추기 ----------
 
-def _best_split(text: str, font, positions) -> list[str]:
-    split = min(positions, key=lambda i: max(font.getlength(text[:i]), font.getlength(text[i:])))
-    return [text[:split].strip(), text[split:].strip()]
-
-
-def _word_wrap(text: str, font, max_width: float) -> list[str]:
-    lines: list[str] = []
-    for word in text.split(" "):
-        if lines and font.getlength(lines[-1] + " " + word) <= max_width:
-            lines[-1] += " " + word
-        else:
-            lines.append(word)
-    return lines
-
-
-def _wrap(text: str, font, max_width: float, max_lines: int, words_only: bool = False) -> list[str] | None:
-    def fits(lines):
-        return len(lines) <= max_lines and all(font.getlength(line) <= max_width for line in lines)
-
-    if font.getlength(text) <= max_width:
-        return [text]
-    if max_lines < 2 or len(text) < 2:
-        return None
-    spaces = [i for i, ch in enumerate(text) if ch == " "]
-    options = []
-    if spaces:
-        options.append(_best_split(text, font, spaces))
-        if max_lines > 2:
-            options.append(_word_wrap(text, font, max_width))
-    if not words_only:
-        options.append(_best_split(text, font, range(1, len(text))))
-    return next((lines for lines in options if fits(lines)), None)
-
-
-def fit_lines(text: str, font_path: str, max_width: float, max_size: int, max_lines: int = 2,
-              max_height: float | None = None, gap: float = 0.12) -> tuple[list[str], ImageFont.FreeTypeFont]:
-    """글자 크기를 줄여 가며 max_lines줄, max_width 폭(그리고 max_height 높이) 안에 맞춘다.
-
-    띄어쓰기가 있으면 먼저 그 자리에서만 줄을 바꿔 본다(글자를 max_size의 50%까지 줄여서). 안 되면 글자 사이에서도 바꾼다.
-    """
-    if " " in text and max_lines > 1:
-        for size in range(max_size, max(1, round(max_size * 0.5)) - 1, -1):
-            font = _font(font_path, size)
-            lines = _wrap(text, font, max_width, max_lines, words_only=True)
-            if lines and (max_height is None or _block(lines, font, gap)[1] <= max_height):
-                return lines, font
-    for size in range(max_size, 0, -1):
-        font = _font(font_path, size)
-        lines = _wrap(text, font, max_width, max_lines)
-        if lines and (max_height is None or _block(lines, font, gap)[1] <= max_height):
-            return lines, font
-    raise CoverError("제목이 너무 깁니다. 조금 짧게 적어 주세요.")
-
-
 def fit_title(text: str, font_path: str) -> tuple[list[str], ImageFont.FreeTypeFont]:
     """두 줄까지 허용하며 모든 글자가 안전 여백 안에 들어오도록 줄인다."""
     return fit_lines(text, font_path, 780, 88)
-
-
-def _block(lines: list[str], font, gap: float = 0.12) -> tuple[int, int]:
-    step = font.size * (1 + gap)
-    width = max(font.getlength(line) for line in lines)
-    return math.ceil(width), math.ceil(step * (len(lines) - 1) + font.size)
 
 
 def _draw_lines(draw, cx: float, top: float, lines, font, gap: float = 0.12, **kwargs) -> None:
@@ -256,41 +180,9 @@ def _draw_lines(draw, cx: float, top: float, lines, font, gap: float = 0.12, **k
 
 # ---------- 색 ----------
 
-def _hsv(h: float, s: float, v: float) -> tuple[int, int, int]:
-    return tuple(round(c * 255) for c in colorsys.hsv_to_rgb(h % 1, s, v))
-
-
-def _luminance(rgb) -> float:
-    def channel(c):
-        c /= 255
-        return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
-    r, g, b = (channel(c) for c in rgb[:3])
-    return 0.2126 * r + 0.7152 * g + 0.0722 * b
-
-
-def contrast(a, b) -> float:
-    la, lb = sorted((_luminance(a), _luminance(b)), reverse=True)
-    return (la + 0.05) / (lb + 0.05)
-
-
 def ink_for(background) -> tuple[int, int, int]:
     """배경 위에서 더 잘 읽히는 글자색(진한 먹색 또는 흰색)."""
     return INK if contrast(INK, background) >= contrast(WHITE, background) else WHITE
-
-
-def photo_hue(canvas: Image.Image, rng: random.Random) -> float:
-    """사진에서 많이 보이면서 채도가 있는 색의 색상값. 무채색 사진이면 기본 색 중 하나."""
-    quantized = canvas.resize((48, 48)).quantize(colors=8)
-    palette = quantized.getpalette()
-    scored = []
-    for count, index in quantized.getcolors() or []:
-        r, g, b = palette[index * 3:index * 3 + 3]
-        h, s, v = colorsys.rgb_to_hsv(r / 255, g / 255, b / 255)
-        if s > 0.2 and v > 0.2:
-            scored.append((count * s, h))
-    scored.sort(reverse=True)
-    hue = rng.choice(scored[:2])[1] if scored else rng.choice(FALLBACK_HUES)
-    return (hue + rng.uniform(-0.03, 0.03)) % 1
 
 
 def make_colors(hue: float, rng: random.Random) -> dict:
@@ -314,27 +206,6 @@ def _rot_rect(cx, cy, w, h, degrees):
     cos, sin = math.cos(a), math.sin(a)
     return [(cx + x * cos - y * sin, cy + x * sin + y * cos)
             for x, y in ((-w / 2, -h / 2), (w / 2, -h / 2), (w / 2, h / 2), (-w / 2, h / 2))]
-
-
-def _star(cx, cy, r):
-    return [(cx + (r if i % 2 == 0 else r * 0.45) * math.sin(math.pi * i / 5),
-             cy - (r if i % 2 == 0 else r * 0.45) * math.cos(math.pi * i / 5)) for i in range(10)]
-
-
-def _rotate(layer: Image.Image, degrees: float) -> Image.Image:
-    return layer.rotate(degrees, resample=Image.Resampling.BICUBIC, expand=True)
-
-
-def _shadow(layer: Image.Image, offset=(6, 10), blur=10, opacity=110, color=(0, 0, 0)) -> Image.Image:
-    pad = blur * 3 + max(abs(o) for o in offset)
-    out = Image.new("RGBA", (layer.width + 2 * pad, layer.height + 2 * pad), color + (0,))
-    shade = Image.new("RGBA", layer.size, color + (0,))
-    shade.putalpha(layer.getchannel("A").point(lambda a: a * opacity // 255))
-    out.alpha_composite(shade, (pad + offset[0], pad + offset[1]))
-    if blur:
-        out = out.filter(ImageFilter.GaussianBlur(blur))
-    out.alpha_composite(layer, (pad, pad))
-    return out
 
 
 def _paste_center(target: Image.Image, layer: Image.Image, center) -> None:
@@ -897,40 +768,6 @@ def _style_badge(canvas, title, subtitle, fonts, colors, rng):
 
 # ---------- basic 묶음(사진 위를 가로지르는 반투명 띠 + 가운데 이름) ----------
 
-def _tracked_width(text: str, font, tracking: float) -> float:
-    return sum(font.getlength(ch) for ch in text) + tracking * font.size * max(0, len(text) - 1)
-
-
-def _draw_tracked(draw, cx: float, cy: float, text: str, font, tracking: float, **kwargs) -> None:
-    """자간을 벌려(tracking: 글자 크기 대비) 가운데 맞춤으로 한 줄을 쓴다."""
-    x = cx - _tracked_width(text, font, tracking) / 2
-    for ch in text:
-        draw.text((x, cy), ch, font=font, anchor="lm", **kwargs)
-        x += font.getlength(ch) + tracking * font.size
-
-
-def _fit_tracked(text: str, font_path: str, max_width: float, max_size: int, tracking: float,
-                 max_lines: int = 2) -> tuple[list[str], ImageFont.FreeTypeFont]:
-    """자간을 넣은 폭으로 맞춘다. 띄어쓰기 자리에서 먼저 줄을 바꾼다."""
-    for size in range(max_size, 0, -1):
-        font = _font(font_path, size)
-        if _tracked_width(text, font, tracking) <= max_width:
-            return [text], font
-        words = text.split(" ")
-        if max_lines >= 2 and len(words) > 1:
-            best = min(range(1, len(words)),
-                       key=lambda i: max(len(" ".join(words[:i])), len(" ".join(words[i:]))))
-            lines = [" ".join(words[:best]), " ".join(words[best:])]
-            if size >= max_size * 0.5 and all(_tracked_width(line, font, tracking) <= max_width for line in lines):
-                return lines, font
-        if max_lines >= 2 and size < max_size * 0.5 and len(text) > 1:
-            half = (len(text) + 1) // 2
-            lines = [text[:half].strip(), text[half:].strip()]
-            if all(_tracked_width(line, font, tracking) <= max_width for line in lines):
-                return lines, font
-    raise CoverError("제목이 너무 깁니다. 조금 짧게 적어 주세요.")
-
-
 def _style_basic_glass(canvas, title, subtitle, fonts, colors, rng, place):
     """흐린 유리 띠: 띠 자리의 사진만 뿌옇게 흐리고 밝게 덮어 김 서린 창처럼. 글씨는 사진의 가장 진한 색."""
     lines, tf = fit_lines(title, fonts["heavy"], 760, 120, max_height=260, gap=0.06)
@@ -1091,11 +928,8 @@ def render_cover(paths: list[Path], title: str, subtitle: str = "", font_path: s
     images = []
     for path in paths:
         try:
-            with Image.open(path) as source:
-                image = ImageOps.exif_transpose(source).convert("RGB")
-                image.thumbnail((1800, 1800), Image.Resampling.LANCZOS)
-                images.append(image)
-        except (OSError, UnidentifiedImageError, Image.DecompressionBombError) as exc:
+            images.append(open_photo(path, 1800, Image.Resampling.LANCZOS))
+        except PHOTO_ERRORS as exc:
             raise CoverError("선택한 사진 파일을 열 수 없습니다. 사진을 확인해 주세요.") from exc
 
     title = " ".join(title.split())

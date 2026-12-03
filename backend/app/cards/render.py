@@ -33,7 +33,7 @@ from app.cards.magazine import (
     _mg_pick_variant,
     _mg_plan,
 )
-from app.cover import photo_hue
+from app.drawing import photo_hue
 
 logger = logging.getLogger("cards")
 
