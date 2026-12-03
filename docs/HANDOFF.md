@@ -402,3 +402,9 @@ admin 무신사 체험단 1건 당첨('[액티브히트] 남성 기모 발열 �
 - 사용자 결정: 대본은 Codex보다 **Claude**("클로드가 낫지 않나?") → 연결 방법은 **Claude Code + 회사 Claude Team 계정**(추가 비용 없음, 사용자의 Claude Code와 한도를 같이 씀. 다른 안: Anthropic API 키, 우선 Codex). 메뉴는 **새 '클립' 메뉴**, 1단계는 **자막과 음악만**(목소리 해설 없음), 담당은 **새로 만듦**("이 세션 하위 에이전트로, 후기·체험단·블로그·카드뉴스와 같은 레벨").
 - 메인이 한 것: `.claude/agents/clips.md`, 담당 표·커밋 영역 `clips`(훅 포함), `CLAUDE.md` 구조·분담 줄(`b127ab1`), 계약 `docs/tasks/clips.md`(`d718ae3`). Orca 작업 폴더 `C:/Users/jy.ahn/orca/workspaces/blog-auto/clips`(브랜치 `oldcozy/clips`, 표시 이름 '클립', 부모 main). 1단계 지시: DB(리비전 0035)·Docker(ffmpeg, Claude Code CLI 버전 고정)·`app/ai/claude_code.py`·대본·장면 표·영상 만들기·음악·화면·문서. 이번에 허락한 공통 파일은 지시서에 적은 것만.
 - 사용자가 서버에서 할 일(워커가 끝난 뒤): Claude Team 계정으로 로그인된 PC에서 `claude setup-token` → 서버 `.env`의 `CLAUDE_CODE_OAUTH_TOKEN`에 직접 넣기(대화창에 붙이지 않음).
+- **클립 워커 1단계** — `5cf8f16`(DB 0035 `clips`·`clip_music`), `3193f5b`(Dockerfile에 `ffmpeg`, `@anthropic-ai/claude-code@2.1.332` 고정, 설정), `8d73304`(`app/ai/claude_code.py`: 빈 임시 폴더를 작업 폴더·HOME으로, 도구·MCP·슬래시 명령·세션 기록 없음, 토큰 말고 다른 환경변수는 넘기지 않음, 로그인·한도 오류 문구), `62c32e1`(`app/clips/` 대본·장면·영상·음악 API와 워커 작업), `0992756`(화면 `/clips` 4개, 메뉴 '클립'), `237b526`(계약 세부). 합침 `main`.
+  - 영상 만들기: 장면별 조각을 만들어 다시 인코딩 없이 잇는다(한 번에 거르는 방식은 메모리 2.2GB → 이 방식 315MB). 그래서 전환은 0.2초 어두워졌다 밝아지기. 회사 PC WSL Docker에서 사진 6장·30초·음악: 10초, 4.3MB, h264 1080×1920 30fps, aac.
+  - Claude 오류는 Codex처럼 워커 대기열 전체를 쉬게 하지 않고 그 클립만 실패로 닫는다. 영상 만드는 1~3분 동안 블로그 초안은 그 뒤에 처리된다(워커 1개).
+  - 메인이 바꿈(`523b975`): 대본 기본 모델을 워커가 고른 haiku에서 **sonnet**으로(사용자가 문구 품질 때문에 Claude를 골랐으므로). 한도가 빠듯하면 `.env`의 `CLIP_CLAUDE_MODEL=haiku`.
+  - 메뉴가 6개가 됨: 390px 폭에서 약 30px 남고, 더 좁으면 메뉴 줄만 옆으로 밀린다(`.appbar-nav`의 `overflow-x: auto`). 실제 휴대폰으로는 아직 안 봄.
+  - 확인 못 함: 실제 `claude -p` 호출(Team 계정의 `setup-token`, 모델 별칭), 화면에서 음악 올리기(API 테스트로만), 서버 노트북의 영상 만들기 시간·메모리, 휴대폰 화면.
