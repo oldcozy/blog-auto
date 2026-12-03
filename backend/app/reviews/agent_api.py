@@ -25,6 +25,7 @@ import hmac
 import logging
 import re
 import secrets
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import Literal
 
@@ -38,12 +39,14 @@ from sqlalchemy.orm import Session
 from app import images, logins, models
 from app.agent_common import NO_PROFILE, authenticate_agent, online, owner_profile
 from app.db import get_session
+from app.reviews import photos
 from app.reviews.clock import now
 from app.reviews.coupang import COUPANG_REVIEW_URL, SYNC_KEY, SyncItem, coupang_urls
 from app.reviews.daily import _resume_today, ensure_daily_sync
 from app.reviews.rules import AGENT_PLATFORMS
 from app.reviews.syncs import (
-    LOGIN_CHECK, PEER_READING, PEER_REVIEWS_MAX, PEER_TARGETS_MAX, PEER_TEXT_MAX, SYNC_PLATFORMS,
+    LOGIN_CHECK, MISSING_STATUSES, PEER_READING, PEER_REVIEWS_MAX, PEER_TARGETS_MAX, PEER_TEXT_MAX, SYNC_PLATFORMS,
+    VANISHED,
     _finish_peer_stage, _finish_sync, _notify_daily_failure, expire_stale_syncs, in_peer_stage, peer_targets,
 )
 from app.timeutil import KST, as_utc as _utc
@@ -179,9 +182,12 @@ def photo(review_id: int, photo_id: int, x_claim_token: str = Header(default="")
     item = session.get(models.ProductReviewPhoto, photo_id)
     if item is None or item.review_id != review.id:
         raise HTTPException(404, "사진을 찾지 못했어요")
-    path = images.display_path(item)
-    if not path.is_file():
+    if not (photos.upload_root() / item.filename).is_file():
         raise HTTPException(404, "사진 파일이 없어요")
+    try:
+        path = photos.photo_path(item)
+    except images.FaceBlurError as exc:  # 가린 파일을 못 만들면 원본을 주지 않는다(연결기는 등록을 시작하지 않고 실패로 닫는다)
+        raise HTTPException(500, str(exc)) from exc
     return FileResponse(path)
 
 
@@ -353,13 +359,6 @@ def _delivered(value: str) -> datetime | None:
     return datetime(day.year, day.month, day.day, tzinfo=KST)
 
 
-# 예전(DB 0029 전) 방식: 목록에서 사라진 todo를 failed + 이 문구로 표시했다. 지금은 missing_since로 표시하고,
-# 이 문구의 후기는 다음 판정 때 todo + missing_since로 옮기거나, 다시 보이면 todo로 되돌린다
-VANISHED = "쿠팡 리뷰 작성 목록에서 사라졌어요(작성 기간이 지났거나 이미 작성됨)"
-# 사라짐을 판정하는 등록 전 상태. 등록 대기·등록 중·등록됨·실패·확인 필요처럼 이미 진행한 것은 건드리지 않는다
-MISSING_STATUSES = ("todo", "draft", "polishing", "polished")
-
-
 def _with_deadline(answers, deadline: str) -> dict:
     value = dict(answers) if isinstance(answers, dict) else {}
     deadline = " ".join(deadline.split())[:60]
@@ -377,42 +376,51 @@ def _option(item: SyncItem) -> str:
     return option[:300]
 
 
-@router.post("/syncs/{sync_id}/result", dependencies=[Depends(authenticate_agent)])
-def sync_result(sync_id: int, data: SyncResultInput, session: Session = Depends(get_session)) -> dict:
-    sync = owned_sync(session, sync_id, data.claim_token)
-    if sync.status != "running" or in_peer_stage(sync) or sync.trigger == LOGIN_CHECK:
-        # 멈춘 작업이거나 같은 결과를 다시 보낸 경우(로그인 확인 작업은 /login으로만): 반영하지 않는다
-        return {"accepted": False, "status": sync.status}
-    logins.report(session, sync.owner_id, logins.COUPANG, True)  # 리뷰관리 목록을 읽었다 = 로그인 상태
-    existing = {r.source_key: r for r in session.scalars(select(models.ProductReview).where(
-        models.ProductReview.owner_id == sync.owner_id, models.ProductReview.platform == sync.platform,
-        models.ProductReview.source_key.is_not(None)))}
-    seen, added, skipped, revived, linked = set(), 0, 0, 0, 0
-    for item in data.items:
+def _is_legacy_vanished(review: models.ProductReview) -> bool:
+    """예전(DB 0029 전) 방식으로 '사라짐' 표시된 후기(failed + VANISHED 문구)."""
+    return review.status == "failed" and review.error == VANISHED
+
+
+@dataclass
+class _Merged:
+    """목록 합치기 결과. seen: 이번 목록에 나온 key, 나머지는 메시지에 쓰는 개수."""
+    seen: set[str] = field(default_factory=set)
+    added: int = 0
+    skipped: int = 0
+    revived: int = 0
+    linked: int = 0
+
+
+def _merge_items(session: Session, sync: models.ReviewSync, items: list[SyncItem],
+                 existing: dict[str, models.ProductReview]) -> _Merged:
+    """목록의 상품을 후기에 합친다. 새 상품은 todo 후기로 만들고, 이미 있는 상품은 빈 주소·기한만 채우고
+    사라짐 표시가 있으면 지운다(다시 나타남)."""
+    out = _Merged()
+    for item in items:
         key = item.key.strip()
-        if not SYNC_KEY.fullmatch(key) or key in seen:
+        if not SYNC_KEY.fullmatch(key) or key in out.seen:
             continue
-        seen.add(key)
+        out.seen.add(key)
         old = existing.get(key)
         review_url, product_url = coupang_urls(key, item) if sync.platform == "coupang" else ("", "")
         if old is not None:  # 이미 있는 상품(등록했든 아니든)은 새로 만들지 않는다
-            skipped += 1
+            out.skipped += 1
             # 예전에 주소 없이 가져온 후기: 비어 있는 주소만 채운다(사용자가 넣은 주소는 그대로)
             filled = False
             if review_url and not old.review_url:
                 old.review_url, filled = review_url, True
             if product_url and not old.product_url:
                 old.product_url, filled = product_url, True
-            linked += 1 if filled else 0
+            out.linked += 1 if filled else 0
             if old.status not in ("posting", "posted"):
                 old.answers = _with_deadline(old.answers, item.deadline)  # 기한은 최신 화면 값으로
-            if old.status == "failed" and old.error == VANISHED:  # 예전 방식으로 사라졌다가 다시 나옴
+            if _is_legacy_vanished(old):  # 예전 방식으로 사라졌다가 다시 나옴
                 old.status, old.error = "todo", ""
                 old.missing_since = None
-                revived += 1
+                out.revived += 1
             elif old.missing_since is not None:  # 사라졌다가 다시 나옴(일부만 읽은 결과여도 보이면 비운다)
                 old.missing_since = None
-                revived += 1
+                out.revived += 1
             continue
         image_url = item.image_url.strip()
         review = models.ProductReview(
@@ -426,39 +434,66 @@ def sync_result(sync_id: int, data: SyncResultInput, session: Session = Depends(
             with session.begin_nested():
                 session.add(review)
         except IntegrityError:  # 같은 상품을 사용자가 동시에 만든 경우
-            skipped += 1
+            out.skipped += 1
             continue
-        added += 1
+        out.added += 1
+    return out
+
+
+def _mark_missing(existing: dict[str, models.ProductReview], seen: set[str]) -> int:
+    """목록에 나오지 않은 등록 전 구매 후기에 사라짐(missing_since)을 표시하고 그 수를 돌려준다(이미 표시된 것도 센다).
+    목록을 끝까지 읽었을 때만 부른다. 예전 방식 표시(failed + VANISHED)는 todo + missing_since로 옮긴다."""
+    stamp, count = now(), 0
+    for key, old in existing.items():
+        if key in seen or old.kind != "purchase":
+            continue
+        if _is_legacy_vanished(old):
+            old.status, old.error = "todo", ""
+        elif old.status not in MISSING_STATUSES:
+            continue
+        if old.missing_since is None:
+            old.missing_since = stamp
+        count += 1
+    return count
+
+
+def _summary(merged: _Merged, vanished: int, missed: int, note: str) -> str:
+    """가져오기 결과 한 줄(화면의 가져오기 상태에 그대로 보인다)."""
+    message = f"새 상품 {merged.added}개 가져옴 · 이미 있음 {merged.skipped}개"
+    if vanished:
+        message += f" · 목록에서 사라짐 {vanished}개(작성 기간 지남 또는 이미 작성)"
+    if merged.revived:
+        message += f" · 다시 나타난 {merged.revived}개"
+    if merged.linked:
+        message += f" · 상품 주소 채움 {merged.linked}개"
+    if missed:
+        message += f" · 읽었지만 못 가져온 {missed}개"
+    if note.strip():
+        message += " · Aside 메모: " + " ".join(note.split())[:500]
+    return message
+
+
+@router.post("/syncs/{sync_id}/result", dependencies=[Depends(authenticate_agent)])
+def sync_result(sync_id: int, data: SyncResultInput, session: Session = Depends(get_session)) -> dict:
+    sync = owned_sync(session, sync_id, data.claim_token)
+    if sync.status != "running" or in_peer_stage(sync) or sync.trigger == LOGIN_CHECK:
+        # 멈춘 작업이거나 같은 결과를 다시 보낸 경우(로그인 확인 작업은 /login으로만): 반영하지 않는다
+        return {"accepted": False, "status": sync.status}
+    logins.report(session, sync.owner_id, logins.COUPANG, True)  # 리뷰관리 목록을 읽었다 = 로그인 상태
+    existing = {r.source_key: r for r in session.scalars(select(models.ProductReview).where(
+        models.ProductReview.owner_id == sync.owner_id, models.ProductReview.platform == sync.platform,
+        models.ProductReview.source_key.is_not(None)))}
+    merged = _merge_items(session, sync, data.items, existing)
+    added = merged.added
     # '이미 있음'은 서버가 같은 key를 찾아 건너뛴 수만. key를 못 구해 빠진 것은 따로 센다
-    missed = max(data.missed, (data.scanned or 0) - len(seen))
-    found = len(seen) + missed
+    missed = max(data.missed, (data.scanned or 0) - len(merged.seen))
+    found = len(merged.seen) + missed
     # 목록에 나오지 않은 등록 전 후기: 목록을 끝까지 읽었다고 보고했을 때만 판정한다(일부만 읽고 잘못 표시하지 않게).
     # key를 못 구한 상품이 있거나 상한까지 받았으면 그중 하나일 수 있어 판정하지 않는다
     vanished = 0
     if data.complete and not missed and len(data.items) < MAX_SYNC_ITEMS:
-        stamp = now()
-        for key, old in existing.items():
-            if key in seen or old.kind != "purchase":
-                continue
-            legacy = old.status == "failed" and old.error == VANISHED
-            if legacy:
-                old.status, old.error = "todo", ""
-            elif old.status not in MISSING_STATUSES:
-                continue
-            if old.missing_since is None:
-                old.missing_since = stamp
-            vanished += 1
-    message = f"새 상품 {added}개 가져옴 · 이미 있음 {skipped}개"
-    if vanished:
-        message += f" · 목록에서 사라짐 {vanished}개(작성 기간 지남 또는 이미 작성)"
-    if revived:
-        message += f" · 다시 나타난 {revived}개"
-    if linked:
-        message += f" · 상품 주소 채움 {linked}개"
-    if missed:
-        message += f" · 읽었지만 못 가져온 {missed}개"
-    if data.note.strip():
-        message += " · Aside 메모: " + " ".join(data.note.split())[:500]
+        vanished = _mark_missing(existing, merged.seen)
+    message = _summary(merged, vanished, missed, data.note)
     sync.found, sync.added, sync.aside_session = found, added, data.session_id
     if sync.trigger == "daily" and added:  # 자동 가져오기에서 새로 쓸 상품이 생겼을 때 한 번
         logins.notify_user(session, sync.owner_id, f"쿠팡 리뷰 쓸 상품 {added}개가 새로 생겼어요",

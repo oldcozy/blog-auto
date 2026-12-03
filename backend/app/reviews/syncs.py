@@ -7,9 +7,11 @@
 from datetime import timedelta
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app import logins, models
+from app.agent_common import NO_PROFILE, owner_profile
 from app.reviews.clock import now
 from app.reviews.coupang import product_id
 from app.reviews.rules import PEER_PLATFORMS, SYNC_PLATFORMS  # noqa: F401  (가져오기·다른 구매자 리뷰를 할 줄 아는 쇼핑몰)
@@ -23,6 +25,11 @@ PEER_TARGETS_MAX = 5  # 한 번에 읽을 상품 수
 PEER_REVIEWS_MAX = 5  # 상품당 리뷰 수
 PEER_TEXT_MAX = 1000
 PEER_STATUSES = ("todo", "draft", "polished")  # 아직 등록 전이라 첨삭에 쓸 수 있는 후기
+# 예전(DB 0029 전) 방식: 목록에서 사라진 todo를 failed + 이 문구로 표시했다. 지금은 missing_since로 표시하고,
+# 이 문구의 후기는 다음 판정 때 todo + missing_since로 옮기거나, 다시 보이면 todo로 되돌린다
+VANISHED = "쿠팡 리뷰 작성 목록에서 사라졌어요(작성 기간이 지났거나 이미 작성됨)"
+# 사라짐을 판정하는 등록 전 상태. 등록 대기·등록 중·등록됨·실패·확인 필요처럼 이미 진행한 것은 건드리지 않는다
+MISSING_STATUSES = ("todo", "draft", "polishing", "polished")
 
 
 def sync_output(sync: models.ReviewSync | None) -> dict | None:
@@ -33,8 +40,18 @@ def sync_output(sync: models.ReviewSync | None) -> dict | None:
         return _utc(value).isoformat() if value else None
     return {"id": sync.id, "platform": sync.platform, "status": sync.status, "message": sync.message or "",
             "found": sync.found, "added": sync.added, "trigger": sync.trigger or "manual",
+            # 목록은 반영했고 다른 구매자 리뷰를 읽는 중(화면이 message 글자를 비교하지 않게)
+            "peer_stage": in_peer_stage(sync),
             "created_at": day(sync.created_at),
             "started_at": day(sync.started_at), "finished_at": day(sync.finished_at)}
+
+
+def is_vanished(review: models.ProductReview) -> bool:
+    """화면의 '기간 지남': 쇼핑몰 목록에서 사라진 등록 전 후기(missing_since), 또는 예전(DB 0029 전) 방식으로
+    사라짐 표시된 후기(failed + VANISHED 문구. 다음 가져오기가 missing_since로 옮긴다)."""
+    if review.status == "failed" and (review.error or "").strip() == VANISHED:
+        return True
+    return review.missing_since is not None and review.status in MISSING_STATUSES
 
 
 def _new_sync(owner_id: int, trigger: str, message: str, platform: str = SYNC_PLATFORMS[0]) -> models.ReviewSync:
@@ -44,6 +61,46 @@ def _new_sync(owner_id: int, trigger: str, message: str, platform: str = SYNC_PL
     at = now()
     return models.ReviewSync(owner_id=owner_id, platform=platform, trigger=trigger, status="queued", active_slot=1,
                              message=message, created_at=at, updated_at=at)
+
+
+# [다시 로그인했어요]가 만드는 가벼운 확인 작업(리뷰관리 화면이 로그인 상태로 열리는지 읽기만)
+LOGIN_CHECK = "login_check"
+LOGIN_CHECK_MESSAGE = "쿠팡 로그인을 확인하는 중이에요(리뷰관리 화면을 읽기만 해요)"
+SYNC_QUEUED_MESSAGE = "PC 실행기가 맡기를 기다려요"
+SYNC_BUSY_MESSAGE = "이미 가져오는 중이에요"
+
+
+class SyncRefused(Exception):
+    """사용자가 누른 가져오기를 만들 수 없다(Aside 프로필이 없거나, 이 계정의 끝나지 않은 작업이 이미 있다).
+    message는 화면에 그대로 보여 줄 문구. 라우트는 409로 바꿔 돌려준다."""
+
+    def __init__(self, message: str):
+        super().__init__(message)
+        self.message = message
+
+
+def start_user_sync(session: Session, owner_id: int, *, trigger: str = "manual", message: str = SYNC_QUEUED_MESSAGE,
+                    platform: str = SYNC_PLATFORMS[0], busy: str = SYNC_BUSY_MESSAGE,
+                    raced: str | None = None) -> models.ReviewSync:
+    """사용자가 누른 가져오기 작업을 만들어 커밋한다([쿠팡에서 가져오기], [다시 로그인했어요], [다른 구매자 리뷰 다시 읽기]).
+    만들 수 없으면 SyncRefused. busy는 끝나지 않은 작업이 보일 때, raced는 만드는 순간 다른 요청이 먼저 만들었을 때의
+    문구(없으면 busy와 같다). 하루 한 번 자동은 daily.py가 조건을 따로 보고 _new_sync로 만든다."""
+    expire_stale_syncs(session)
+    if not owner_profile(session, owner_id):
+        raise SyncRefused(NO_PROFILE)
+    active = session.scalars(select(models.ReviewSync).where(
+        models.ReviewSync.owner_id == owner_id, models.ReviewSync.active_slot == 1)).first()
+    if active is not None:
+        raise SyncRefused(busy)
+    sync = _new_sync(owner_id, trigger, message, platform=platform)
+    session.add(sync)
+    try:
+        session.commit()
+    except IntegrityError:
+        session.rollback()
+        raise SyncRefused(raced or busy) from None
+    session.refresh(sync)
+    return sync
 
 
 def _finish_sync(sync: models.ReviewSync, status: str, message: str) -> None:
@@ -99,11 +156,6 @@ def expire_stale_syncs(session: Session) -> None:
             changed = True
     if changed:
         session.commit()
-
-
-# [다시 로그인했어요]가 만드는 가벼운 확인 작업(리뷰관리 화면이 로그인 상태로 열리는지 읽기만)
-LOGIN_CHECK = "login_check"
-LOGIN_CHECK_MESSAGE = "쿠팡 로그인을 확인하는 중이에요(리뷰관리 화면을 읽기만 해요)"
 
 
 def _notify_daily_failure(session: Session, sync: models.ReviewSync, reason: str) -> None:

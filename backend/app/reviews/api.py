@@ -1,4 +1,4 @@
-"""상품 후기 API(/api/reviews, docs/tasks/product-reviews.md '블로그 담당').
+"""상품 후기 API(/api/reviews, docs/tasks/product-reviews.md, 후기 담당).
 
 사용자가 초안·사진을 올리면(draft) 첨삭을 요청하고(polishing → 워커 → polished), 전/후를 보고 고친 등록용 글로
 승인하면(approved) PC 연결기가 쇼핑몰에 등록한다(posting → posted/failed/needs_review, 연결기 쪽은 agent_api.py).
@@ -12,7 +12,6 @@ import re
 import shutil
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Literal
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
@@ -25,13 +24,19 @@ from app import models
 from app.auth import current_user
 from app.config import get_settings
 from app.db import get_session
-from app.trials.schemas import musinsa_product_url
-from app.images import FaceBlurError, InvalidImage, blur_relative, make_blurred, process_image
+from app.images import FaceBlurError, InvalidImage, blur_relative, process_image
 from app.reviews import rules as review_rules
+from app.reviews.daily import DAILY_SYNC_HOUR
+from app.reviews.photos import photo_path  # 워커도 app.reviews.api.photo_path로 쓴다
 from app.reviews.polishing import get_settings_row, peer_texts, style_samples
-from app.reviews.rules import KINDS, PLATFORM_NAMES, SELLER_VALUES, TIP_MAX, rules_for
-from app.reviews.syncs import PEER_STATUSES
+from app.reviews.rules import (
+    FINAL_MAX, KINDS, MAX_PHOTOS, MIN_DRAFT_TO_POLISH, PLATFORM_NAMES, SELLER_VALUES, TIP_MAX, rules_for,
+)
+from app.reviews.coupang import product_id
+from app.reviews.syncs import PEER_STATUSES, SyncRefused, is_vanished, start_user_sync
 from app.reviews.rules import TITLE_MAX as REVIEW_TITLE_MAX
+from app.timeutil import now as _now
+from app.trials.schemas import kst_date, musinsa_product_url, review_due_date
 
 logger = logging.getLogger("reviews")
 router = APIRouter(prefix="/api/reviews", tags=["reviews"])
@@ -45,11 +50,9 @@ EDITABLE = (TODO, DRAFT, POLISHED, FAILED, NEEDS_REVIEW)
 POLISHABLE = (TODO, DRAFT, POLISHED, FAILED)
 APPROVABLE = (DRAFT, POLISHED, FAILED)
 
-MAX_PHOTOS = 10
+# 사진 수(MAX_PHOTOS)·첨삭 최소 초안(MIN_DRAFT_TO_POLISH)·등록할 글 길이(FINAL_MAX)는 rules.py(화면에도 내려준다)
 MAX_PHOTO_BYTES = 25 * 1024 * 1024
 DRAFT_MAX = 5000
-FINAL_MAX = 3000
-MIN_DRAFT_TO_POLISH = 10
 ANSWERS_MAX_BYTES = 4000
 # 쇼핑몰별 상품 링크 주소(서버는 이 페이지를 읽지 않는다. 다른 사이트 링크를 잘못 붙여 넣는 것만 막는다)
 PLATFORM_HOSTS = {"coupang": "coupang.com", "musinsa": "musinsa.com"}
@@ -64,9 +67,6 @@ STATUS_LOCKED = {
 
 def _upload_root() -> Path:
     return Path(get_settings().upload_dir)
-
-
-from app.timeutil import now as _now  # noqa: E402
 
 
 # ---------------------------------------------------------------- 응답 모양
@@ -105,6 +105,8 @@ class ReviewOut(BaseModel):
     delivered_at: datetime | None
     # 가져오기 목록(쿠팡 '리뷰 쓸 수 있는 상품')에서 사라진 때(DB 0029). 다시 보이면 비워진다
     missing_since: datetime | None = None
+    # '기간 지남': 쇼핑몰 목록에서 사라진 등록 전 후기(syncs.is_vanished). 화면은 상태·문구를 비교하지 않고 이 값만 본다
+    vanished: bool = False
     post_detail: str
     posted_at: datetime | None
     created_at: datetime
@@ -126,9 +128,7 @@ class ReviewOut(BaseModel):
 
 def _trial_info(review: models.ProductReview) -> dict | None:
     """연결된 체험단의 머리 표시용 정보. 후기 마감은 무신사가 보여 준 날짜(review_due_at), 없으면 받은 날 + 10일."""
-    # 마감 계산은 체험단 카드(TrialOut)와 같은 함수 하나로
-    from app.trials.schemas import kst_date, review_due_date
-
+    # 마감 계산은 체험단 카드(TrialOut)와 같은 함수 하나로(review_due_date)
     session = object_session(review)
     if review.trial_id is None or session is None:
         return None
@@ -150,6 +150,7 @@ def _out(review: models.ProductReview) -> ReviewOut:
         trial=_trial_info(review), rules=rules.to_dict(),
         can_edit=review.status in EDITABLE, can_polish=review.status in POLISHABLE,
         can_approve=review.status in APPROVABLE, can_refresh_peers=rules.peers and review.status in PEER_STATUSES,
+        vanished=is_vanished(review),
         id=review.id, platform=review.platform, kind=review.kind, trial_id=review.trial_id,
         product_url=review.product_url, product_name=review.product_name, option_text=review.option_text,
         purchased_at=review.purchased_at, rating=review.rating, answers=review.answers or {},
@@ -312,22 +313,10 @@ def _editable(review: models.ProductReview) -> None:
         raise HTTPException(409, STATUS_LOCKED.get(review.status, "지금은 고칠 수 없어요."))
 
 
-def photo_path(photo: models.ProductReviewPhoto, upload_root: Path | None = None) -> Path:
-    """보여 주거나 쓸 후기 사진 파일. 얼굴 가리기가 켜져 있으면 모자이크 파일(없으면 이때 만든다, 원본이 새지 않게).
-
-    연결기 사진 내려받기(review_agent)와 첨삭 워커도 이 함수를 쓴다.
-    """
-    root = upload_root or _upload_root()
-    if not photo.blur_faces:
-        return root / photo.filename
-    dest = root / blur_relative(photo.filename)
-    if not dest.is_file():
-        make_blurred(root / photo.filename, dest)
-    return dest
-
-
-def _save_photos(review: models.ProductReview, uploads: list[UploadFile], blur: list[bool]) -> None:
-    """사진을 전처리해 reviews/<후기 id>/<번호>.jpg로 저장하고 행을 더한다."""
+def _save_photos(review: models.ProductReview, uploads: list[UploadFile], blur: list[bool],
+                 written: list[str] | None = None) -> None:
+    """사진을 전처리해 reviews/<후기 id>/<번호>.jpg로 저장하고 행을 더한다.
+    written을 주면 파일을 쓰기 직전에 그 상대 경로를 넣는다(중간에 실패하면 부르는 쪽이 _discard_files로 지운다)."""
     if len(review.photos) + len(uploads) > MAX_PHOTOS:
         raise HTTPException(422, f"사진은 {MAX_PHOTOS}장까지 넣을 수 있어요.")
     root = _upload_root()
@@ -342,6 +331,8 @@ def _save_photos(review: models.ProductReview, uploads: list[UploadFile], blur: 
             number += 1
         relative = f"reviews/{review.id}/{number}.jpg"
         used.add(relative)
+        if written is not None:
+            written.append(relative)
         try:
             width, height = process_image(data, root / relative, get_settings().max_image_px)
         except InvalidImage:
@@ -356,6 +347,17 @@ def _save_photos(review: models.ProductReview, uploads: list[UploadFile], blur: 
                 photo_path(photo, root)
             except FaceBlurError:
                 logger.exception("face blur failed", extra={"job_id": f"review-{review.id}", "stage": "upload"})
+
+
+def _discard_files(names: list[str]) -> None:
+    """저장하지 못한 사진 파일(가린 파일 포함)을 지운다. DB는 되돌려졌는데 파일만 남지 않게."""
+    root = _upload_root()
+    for name in names:
+        for path in (root / name, root / blur_relative(name)):
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                logger.exception("review photo cleanup failed", extra={"job_id": name, "stage": "upload"})
 
 
 def _renumber(review: models.ProductReview) -> None:
@@ -378,12 +380,10 @@ class ReviewSettingsOut(BaseModel):
     weight_kg: int | None = None
     usual_size: str = ""
     auto_sync: bool = True
-    daily_sync_hour: int = 10  # 자동 가져오기 시각(한국 시간, 화면 안내용. 값은 review_agent.DAILY_SYNC_HOUR)
+    daily_sync_hour: int = 10  # 자동 가져오기 시각(한국 시간, 화면 안내용. 값은 daily.DAILY_SYNC_HOUR)
 
 
 def _settings_out(row: models.ReviewSettings | None) -> ReviewSettingsOut:
-    from app.review_agent import DAILY_SYNC_HOUR
-
     if row is None:
         return ReviewSettingsOut(daily_sync_hour=DAILY_SYNC_HOUR)
     return ReviewSettingsOut(height_cm=row.height_cm, weight_kg=row.weight_kg, usual_size=row.usual_size,
@@ -565,17 +565,17 @@ def get_review(review_id: int, session: Session = Depends(get_session), user: mo
 
 
 def _with_style_ref(session: Session, review: models.ProductReview) -> ReviewOut:
-    from app.ai.reviews import peer_topics
+    from app.ai.reviews import peer_topics  # app.ai.reviews가 app.reviews.rules를 가져다 쓰므로 여기서 부른다
 
     out = _out(review)
     source, samples = style_samples(session, review)
     peers = peer_texts(review)
     # count: 참고하는 샘플 수, peer_count: 읽어 온 다른 구매자 리뷰 수, topics: 그 리뷰에 자주 나오는 항목(짧은 초안 질문용),
     # product_info: 상품 페이지에서 읽은 판매자 설명 요약(DB 0028, 상세에서 접어 보여 줌), peer_read_at: 상품 페이지를 읽은 때
-    read_at = getattr(review, "peer_reviews_at", None)
+    read_at = review.peer_reviews_at
     out.style_ref = {"source": source or "none", "count": len(samples), "peer_count": len(peers),
                      "topics": peer_topics(peers), "peer_read_at": read_at.isoformat() if read_at else None,
-                     "product_info": getattr(review, "product_info", "") or ""}
+                     "product_info": review.product_info or ""}
     return out
 
 
@@ -583,24 +583,22 @@ def _with_style_ref(session: Session, review: models.ProductReview) -> ReviewOut
 def refresh_peers(review_id: int, session: Session = Depends(get_session), user: models.User = Depends(current_user)):
     """[다른 구매자 리뷰 다시 읽기]: 이 후기를 '아직 안 읽음'으로 되돌리고 쿠팡 가져오기를 시작한다(DB 변경 없음).
     가져오기 작업이 목록을 읽은 뒤 이 상품의 베스트 리뷰를 다시 읽는다. 이미 가져오는 중이면 다음 가져오기 때 읽는다."""
-    from app import review_agent
-
     review = _get(review_id, session, user, lock=True)
     if not rules_for(review.platform, review.kind).peers:
         raise HTTPException(422, f"다른 구매자 리뷰는 {review_rules.names(review_rules.PEER_PLATFORMS)} 후기만 읽을 수 있어요.")
     if review.status not in PEER_STATUSES:
         raise HTTPException(409, "등록 전(작성할 상품·작성 중·확인 대기) 후기만 다시 읽을 수 있어요.")
-    if not review_agent.product_id(review):
+    if not product_id(review):
         raise HTTPException(422, "상품 링크(coupang.com/vp/products/…)를 넣어야 다른 구매자 리뷰를 읽을 수 있어요.")
     review.peer_reviews_at = None
     review.updated_at = _now()  # 다음 가져오기에서 맨 앞에 읽는다
     session.commit()
     started, message = True, "쿠팡 가져오기를 시작했어요. 목록을 읽은 뒤 이 상품의 다른 구매자 리뷰를 읽어요."
     try:
-        review_agent.start_sync(None, session, user)
-    except HTTPException as exc:
-        started, message = False, (f"{exc.detail}. 그 작업에서 이 상품도 읽어요(이미 다른 구매자 리뷰를 읽는 중이면 끝난 뒤 다시 눌러 주세요)."
-                                   if exc.status_code == 409 else str(exc.detail))
+        start_user_sync(session, user.id)
+    except SyncRefused as exc:
+        started = False
+        message = f"{exc.message}. 그 작업에서 이 상품도 읽어요(이미 다른 구매자 리뷰를 읽는 중이면 끝난 뒤 다시 눌러 주세요)."
     session.refresh(review)
     return {"review": _with_style_ref(session, review), "started": started, "message": message}
 
@@ -727,8 +725,6 @@ def manual_only_message(name: str) -> str:
     return f"{name} 후기는 아직 앱이 대신 올리지 못해요. 등록할 글을 복사해 {name}에 직접 올린 뒤 [직접 등록했어요]를 눌러 주세요."
 
 
-MANUAL_ONLY_MESSAGE = manual_only_message("무신사")  # 예전 이름
-
 
 @router.post("/{review_id}/manual-posted", response_model=ReviewOut)
 def manual_posted(review_id: int, body: ApproveIn, session: Session = Depends(get_session),
@@ -773,7 +769,7 @@ def cancel(review_id: int, session: Session = Depends(get_session), user: models
         review.status = POLISHED if review.polished.strip() else DRAFT
         session.commit()
         session.refresh(review)
-        return _out(review)
+        return _with_style_ref(session, review)
     if review.status != APPROVED or review.claim_token:
         raise HTTPException(409, "이미 등록을 시작해서 취소할 수 없어요." if review.status in (APPROVED, POSTING)
                             else "첨삭 중이거나 등록 대기 중인 후기만 취소할 수 있어요.")
@@ -827,8 +823,14 @@ def add_photos(review_id: int, photos: list[UploadFile] = File(...), photo_blur:
                session: Session = Depends(get_session), user: models.User = Depends(current_user)):
     review = _get(review_id, session, user, lock=True)
     _editable(review)
-    _save_photos(review, photos, _blur_flags(photo_blur, len(photos)))
-    session.commit()
+    written: list[str] = []
+    try:
+        _save_photos(review, photos, _blur_flags(photo_blur, len(photos)), written)
+        session.commit()
+    except BaseException:  # 둘째 사진이 깨졌거나 저장이 실패: 먼저 써 둔 파일을 지운다(있던 사진은 그대로)
+        session.rollback()
+        _discard_files(written)
+        raise
     session.refresh(review)
     return _with_style_ref(session, review)
 

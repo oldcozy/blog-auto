@@ -7,8 +7,6 @@ import { useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from "
 import {
   ApiError,
   isRedirectingToLogin,
-  REVIEW_MAX_PHOTOS,
-  REVIEW_MIN_DRAFT,
   REVIEW_PLATFORM_LABEL,
   reviewApi,
   type ReviewPlatform,
@@ -60,8 +58,10 @@ export default function NewReviewPage() {
   const dirty = Boolean(fields.draft.trim() || photos.length || productName.trim() || productUrl.trim());
   useLeaveGuard(dirty && !submitting, "적은 후기가 아직 저장되지 않았어요. 나갈까요?");
 
-  const tooMany = photos.length > REVIEW_MAX_PHOTOS;
-  const draftShort = fields.draft.trim().length < REVIEW_MIN_DRAFT;
+  // 사진 수·첨삭 최소 초안 한도는 서버 규칙으로. 규칙을 아직 못 받았으면 입력 칸도 없으니 첨삭은 막아 둔다(검사는 서버가 다시 한다)
+  const maxPhotos = rules?.max_photos ?? null;
+  const tooMany = maxPhotos !== null && photos.length > maxPhotos;
+  const draftShort = !rules || fields.draft.trim().length < rules.draft_min;
   const grid = useMemo(
     () => photos.map((p) => ({ key: p.key, src: urls[p.key] ?? "", blurFaces: p.blurFaces, name: p.file.name })),
     [photos, urls],
@@ -205,7 +205,7 @@ export default function NewReviewPage() {
           <div className="card-head">
             <h2 id="photos-heading">사진</h2>
             <span className="muted small">
-              {photos.length}/{REVIEW_MAX_PHOTOS}장
+              {maxPhotos === null ? `${photos.length}장` : `${photos.length}/${maxPhotos}장`}
             </span>
           </div>
           <p className="card-sub">이 순서대로 쇼핑몰에 붙어요. 얼굴이 나온 사진은 &quot;얼굴 가리기&quot;를 켜요. 위치 정보는 저장할 때 지워져요.</p>
@@ -213,9 +213,9 @@ export default function NewReviewPage() {
             사진 고르기
           </label>
           <input id="photos" type="file" accept="image/*,.heic,.heif" multiple disabled={submitting} onChange={addFiles} />
-          {tooMany && (
+          {tooMany && maxPhotos !== null && (
             <p className="notice error">
-              사진은 {REVIEW_MAX_PHOTOS}장까지예요. {photos.length - REVIEW_MAX_PHOTOS}장을 빼 주세요.
+              사진은 {maxPhotos}장까지예요. {photos.length - maxPhotos}장을 빼 주세요.
             </p>
           )}
           <PhotoGrid
@@ -246,7 +246,7 @@ export default function NewReviewPage() {
             저장만
           </button>
           <button type="submit" className="btn primary" disabled={submitting || tooMany || draftShort}>
-            {submitting ? progress || "올리는 중" : draftShort ? `초안을 ${REVIEW_MIN_DRAFT}자 이상 적어요` : "올리고 첨삭 받기"}
+            {submitting ? progress || "올리는 중" : draftShort && rules ? `초안을 ${rules.draft_min}자 이상 적어요` : "올리고 첨삭 받기"}
           </button>
         </div>
       </form>

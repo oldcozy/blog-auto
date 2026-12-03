@@ -55,10 +55,11 @@ def test_rules_table_values():
     assert set(RULES) == {("coupang", "purchase"), ("coupang", "trial"), ("musinsa", "purchase"), ("musinsa", "trial")}
     long_text = dict(title_max=30, text_min=700, target_min=None, target_max=1200, text_max=2000, fixed_box=False,
                      form="standard", survey_default=(), tip_max=0, draft_help_chars=250)
+    common = dict(max_photos=10, draft_min=10, final_max=3000)  # 쇼핑몰과 상관없이 같은 한도
     coupang = dict(platform="coupang", platform_name="쿠팡", agent_post=True, rating_required=True, body_info=False,
-                   sync=True, peers=True, fields=("seller", "usage_period"), **long_text)
+                   sync=True, peers=True, fields=("seller", "usage_period"), **long_text, **common)
     musinsa = dict(platform="musinsa", platform_name="무신사", agent_post=False, rating_required=False, body_info=True,
-                   sync=False, peers=False)
+                   sync=False, peers=False, **common)
     expected = {
         ("coupang", "purchase"): dict(kind="purchase", notice="", **coupang),
         ("coupang", "trial"): dict(kind="trial", notice=COUPANG_NOTICE, **coupang),
@@ -180,3 +181,51 @@ def test_review_out_says_what_can_be_done(client):
     # 화면에 그대로 보이던 묶음(예전 프런트 상수)과 같다
     assert EDITABLE == ("todo", "draft", "polished", "failed", "needs_review")
     assert POLISHABLE == ("todo", "draft", "polished", "failed") and PEER_STATUSES == ("todo", "draft", "polished")
+
+
+def test_rules_carry_common_limits_the_api_enforces(client):
+    """사진 수·첨삭 최소 초안·등록할 글 길이는 화면이 규칙(rules)으로 받는다. 그 값이 실제 API의 한도와 같다."""
+    from app.reviews import FINAL_MAX, MAX_PHOTOS, MIN_DRAFT_TO_POLISH
+
+    assert (MAX_PHOTOS, MIN_DRAFT_TO_POLISH, FINAL_MAX) == (10, 10, 3000)  # 예전 프런트 상수와 같은 값
+    for rules in RULES.values():
+        assert (rules.max_photos, rules.draft_min, rules.final_max) == (MAX_PHOTOS, MIN_DRAFT_TO_POLISH, FINAL_MAX)
+    made = client.post("/api/reviews", data={"draft": "가" * (MIN_DRAFT_TO_POLISH - 1)}).json()
+    limits = made["rules"]
+    assert client.post(f"/api/reviews/{made['id']}/polish").status_code == 422
+    client.patch(f"/api/reviews/{made['id']}", json={"draft": "가" * limits["draft_min"]})
+    assert client.post(f"/api/reviews/{made['id']}/polish").status_code == 200
+    client.post(f"/api/reviews/{made['id']}/cancel")
+    assert client.patch(f"/api/reviews/{made['id']}", json={"final_text": "가" * limits["final_max"]}).status_code == 200
+    assert client.patch(f"/api/reviews/{made['id']}", json={"final_text": "가" * (limits["final_max"] + 1)}).status_code == 422
+    files = [("photos", (f"{n}.jpg", b"x", "image/jpeg")) for n in range(limits["max_photos"] + 1)]
+    too_many = client.post("/api/reviews", data={"draft": "사진이 많아요"}, files=files)
+    assert too_many.status_code == 422 and too_many.json()["detail"] == f"사진은 {limits['max_photos']}장까지 넣을 수 있어요."
+
+
+def test_review_out_says_vanished(client):
+    """'기간 지남'은 서버가 판정해 내려준다(예전 프런트: missing_since + 등록 전 상태, 또는 failed + VANISHED 문구)."""
+    from datetime import datetime, timezone
+
+    from app.reviews.syncs import MISSING_STATUSES, VANISHED
+
+    rid = client.post("/api/reviews", data={"draft": "한 달 써 봤는데 좋아요"}).json()["id"]
+
+    def vanished(status, missing, error=""):
+        with SessionLocal() as session:
+            row = session.get(models.ProductReview, rid)
+            row.status, row.error = status, error
+            row.missing_since = datetime.now(timezone.utc) if missing else None
+            session.commit()
+        one = client.get(f"/api/reviews/{rid}").json()["vanished"]
+        assert client.get("/api/reviews").json()[0]["vanished"] is one  # 목록도 같은 값
+        return one
+
+    for status in models.REVIEW_STATUSES:
+        assert vanished(status, True) is (status in MISSING_STATUSES), status
+        assert vanished(status, False) is False, status
+    assert MISSING_STATUSES == ("todo", "draft", "polishing", "polished")
+    # 예전(DB 0029 전) 표시: 실패 + 그 문구(앞뒤 공백은 봐준다). 다른 실패는 아니다
+    assert vanished("failed", False, VANISHED) is True and vanished("failed", False, f" {VANISHED} ") is True
+    assert vanished("failed", False, "쿠팡 화면이 열리지 않았어요") is False
+    assert vanished("needs_review", False, VANISHED) is False

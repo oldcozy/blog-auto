@@ -90,7 +90,7 @@
 - 사라짐: 연결기 결과의 `complete`(Aside가 JSON에 `complete: true`라고 분명히 답했을 때만 true) + key 못 구한 상품 없음 + 상한 미만일 때만 판정. 대상은 쿠팡 `kind=purchase`이고 상태 `todo·draft·polishing·polished`(`MISSING_STATUSES`). 상태는 바꾸지 않고 `missing_since`만 채우며(처음 사라진 때 유지), 목록에 다시 보이면(complete가 아니어도) 비운다. 메시지 ' · 목록에서 사라짐 N개(…)'(지금 사라져 있는 수), ' · 다시 나타난 N개'.
 - 예전 방식(failed + `VANISHED` 문구)은 다음 판정 때 todo + missing_since로 옮기고, 다시 보이면 todo로.
 - 사라진 후기는 다른 구매자 리뷰 읽기 대상에서 뺀다.
-- 화면: 기본 탭에서 숨기고 '기간 지남' 탭에 모은다(`isReviewVanished`). 후기 설정에 자동 가져오기 켜기/끄기(`auto_sync`, 보내지 않으면 서버가 그대로 둠).
+- 화면: 기본 탭에서 숨기고 '기간 지남' 탭에 모은다(후기 응답의 `vanished`, 서버 `syncs.is_vanished`). 후기 설정에 자동 가져오기 켜기/끄기(`auto_sync`, 보내지 않으면 서버가 그대로 둠).
 - 기한: 가져오기 지시문이 목록 화면 안에서만(펼치기·안내) 기한을 찾게 했다. 상세·주문 화면은 열지 않는다.
 
 ## 상품 정보 먼저 읽고 쓰기 (2026-11-17 사용자 결정, DB 0028 `product_info`)
@@ -152,3 +152,6 @@
   - **지시문은 한 글자도 바뀌면 안 된다**: `backend/tests/test_review_prompts.py`가 네 경우 × 입력 4가지의 지시문 전체를 `tests/review_prompts/*.txt`와 비교한다. 지시문을 일부러 바꿀 때만 `REVIEW_PROMPTS_WRITE=1`로 다시 만들고 바뀐 줄을 읽는다. 표의 값은 `test_review_rules.py`가 지킨다.
 - **자동 가져오기 조건**: '이 계정이 하루 한 번 자동 가져오기를 하는가'는 `daily.daily_sync_eligible(session, user)` 하나(프로필 + 사용 중 + 자동 켜짐 + 가져온 적 있음 + 쿠팡 로그인 안 풀림). 화면 안내(`next_daily_sync_at`), 만들기(`ensure_daily_sync`), 로그인 뒤 이어 만들기(`_resume_today`)가 이것만 본다. 가져오기 작업 만들기는 `syncs._new_sync` 하나(수동·자동·로그인 확인).
 - **할 수 있는 일**: 후기 응답의 `can_edit`·`can_polish`·`can_approve`·`can_refresh_peers`(서버의 `EDITABLE`·`POLISHABLE`·`APPROVABLE`·`PEER_STATUSES`). 화면은 상태 묶음을 따로 두지 않는다.
+- **그 밖에 서버가 내려주는 값**(2026-12-03, 프런트 복사본을 없앰): 후기 응답의 `vanished`(기간 지남), 규칙의 `max_photos`·`draft_min`·`final_max`(사진 수·첨삭 최소 초안·등록할 글 길이, 쇼핑몰과 상관없이 같음), 가져오기 응답의 `peer_stage`(다른 구매자 리뷰를 읽는 단계). 화면은 상태·문구를 글자로 비교하지 않는다.
+- **가져오기 만들기**: 사용자가 누른 가져오기([쿠팡에서 가져오기]·[다시 로그인했어요]·[다른 구매자 리뷰 다시 읽기])는 `syncs.start_user_sync` 하나로 만든다(만들 수 없으면 `SyncRefused`, 라우트가 409로 바꿈). 하루 한 번 자동은 `daily.py`.
+- **후기 사진 파일 경로**: `reviews/photos.py`의 `photo_path` 하나(API·연결기 내려받기·워커). 후기 사진 표에는 `faces_found` 칸이 없어 블로그의 `images.display_path`를 쓰지 못한다.

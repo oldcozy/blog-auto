@@ -234,6 +234,36 @@ def test_photo_download_requires_claim_token(client):
     assert client.get(f"/api/reviews/agent/{review_id}/photos/{other_photo}", headers=headers).status_code == 404
 
 
+def test_photo_download_gives_blurred_file_when_face_blur_is_on(client):
+    """얼굴 가리기를 켠 사진은 가린 파일을 준다(가린 파일이 이미 있어도, 없어서 이때 만들어도). 원본은 주지 않는다."""
+    from app import images
+
+    review_id = add_review(photos=2)
+    root = Path(get_settings().upload_dir)
+    with SessionLocal() as session:
+        photos = session.get(models.ProductReview, review_id).photos
+        for photo in photos:
+            photo.blur_faces = True
+        names = [photo.filename for photo in photos]
+        session.commit()
+    (root / images.blur_relative(names[0])).write_bytes(b"\xff\xd8blurred")  # 올릴 때 만들어 둔 가린 파일
+    made = []
+
+    def fake_blur(src, dest):
+        made.append(src.name)
+        dest.write_bytes(b"\xff\xd8made-now")
+        return 0
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(images, "make_blurred", fake_blur)
+        claimed = client.post("/api/reviews/agent/claim", headers=AUTH).json()
+        headers = {**AUTH, "X-Claim-Token": claimed["claim_token"]}
+        got = [client.get(photo["url"], headers=headers) for photo in claimed["review"]["photos"]]
+    assert [r.status_code for r in got] == [200, 200]
+    assert got[0].content == b"\xff\xd8blurred" and got[1].content == b"\xff\xd8made-now"
+    assert made == [Path(names[1]).name]
+
+
 @pytest.mark.parametrize("status, expected", [("posted", "posted"), ("blocked", "failed"), ("not_found", "failed"),
                                               ("unknown", "needs_review")])
 def test_result_states(client, status, expected):
@@ -1058,6 +1088,21 @@ def test_old_connector_without_peers_flag_closes_immediately(client):
     assert result["status"] == "done" and result["peer_targets"] == []
 
 
+def test_sync_output_says_peer_stage(client):
+    """다른 구매자 리뷰를 읽는 단계인지는 서버가 내려준다(화면이 message 글자를 비교하지 않는다)."""
+    def stage():
+        return client.get("/api/reviews/syncs/current").json()["sync"]["peer_stage"]
+
+    _local_review(status="todo", product_url="https://www.coupang.com/vp/products/111")
+    sync_id, token = _claimed_sync(client)
+    assert stage() is False  # 목록을 읽는 중
+    result = client.post(f"/api/reviews/agent/syncs/{sync_id}/result", headers=AUTH,
+                         json={"claim_token": token, "items": [], "peers": True}).json()
+    assert result["status"] == "running" and result["peer_targets"] and stage() is True
+    client.post(f"/api/reviews/agent/syncs/{sync_id}/peers", headers=AUTH, json={"claim_token": token, "products": []})
+    assert stage() is False  # 끝남
+
+
 def test_refresh_peers_endpoint(client):
     rid = _local_review(status="draft", product_url="https://www.coupang.com/vp/products/111")
     no_link = _local_review(status="draft")
@@ -1070,7 +1115,11 @@ def test_refresh_peers_endpoint(client):
     assert body["started"] is True and body["review"]["style_ref"]["peer_read_at"] is None
     assert body["review"]["style_ref"]["peer_count"] == 1  # 다시 읽을 때까지 예전 리뷰는 그대로 참고
     again = client.post(f"/api/reviews/{rid}/peers/refresh").json()
-    assert again["started"] is False and "이미 가져오는 중" in again["message"]
+    assert again["started"] is False
+    assert again["message"] == ("이미 가져오는 중이에요. 그 작업에서 이 상품도 읽어요"
+                                "(이미 다른 구매자 리뷰를 읽는 중이면 끝난 뒤 다시 눌러 주세요).")
+    assert body["message"] == "쿠팡 가져오기를 시작했어요. 목록을 읽은 뒤 이 상품의 다른 구매자 리뷰를 읽어요."
+    assert len(syncs()) == 1  # 가져오기는 하나만 만들어진다
     with SessionLocal() as session:
         targets = review_agent.peer_targets(session, users.local_user(session).id, "coupang")
     assert targets[0]["review_id"] == rid

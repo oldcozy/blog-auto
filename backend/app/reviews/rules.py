@@ -25,6 +25,10 @@ MUSINSA_SURVEY_DEFAULT = (
 )
 TIP_MAX = 500  # 나만의 팁(무신사 체험단 필수 미션)
 SELLER_VALUES = ("up", "down")  # 쿠팡 판매자 만족도
+# 쇼핑몰과 상관없이 같은 한도. 서버(api.py)가 검사하고, 화면은 규칙(rules)에 실린 값으로 안내한다
+MAX_PHOTOS = 10  # 후기 하나의 사진 수
+MIN_DRAFT_TO_POLISH = 10  # 첨삭을 받을 수 있는 초안 글자 수
+FINAL_MAX = 3000  # 등록할 글 입력 칸의 최대 글자 수(쇼핑몰 칸의 한도 text_max와는 별개)
 
 # 후기 틀(form): 첨삭 지시문 틀(app/ai/reviews.py)과 화면 흐름
 FORM_STANDARD = "standard"  # 블로그 후기처럼 길게 쓰는 기본 틀
@@ -64,6 +68,10 @@ class ReviewRules:
     survey_default: tuple[dict, ...] = ()  # 만족도 기본 질문(fields에 survey가 있을 때)
     tip_max: int = 0  # 나만의 팁 최대 글자 수(fields에 tip이 있을 때)
     draft_help_chars: int = 250  # 초안이 이보다 짧으면 화면이 '조금만 더 적어 주세요' 질문을 보여 준다
+    # 쇼핑몰과 상관없이 같은 한도(화면 안내용. 서버는 위 상수로 검사한다)
+    max_photos: int = MAX_PHOTOS
+    draft_min: int = MIN_DRAFT_TO_POLISH
+    final_max: int = FINAL_MAX
 
     def to_dict(self) -> dict:
         data = asdict(self)
