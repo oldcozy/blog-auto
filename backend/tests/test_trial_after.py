@@ -437,7 +437,7 @@ def test_bridge_check_job_blocked_and_url_constant(client, monkeypatch):
     online(client)
     client.post("/api/trials/checks")
     calls = fake_aside(monkeypatch, [aside_out({"status": "blocked", "items": [], "note": "로그인 화면"})])
-    monkeypatch.setattr(bridge, "MUSINSA_APPLIED_URL", "https://www.musinsa.com/mypage/preuser")
+    monkeypatch.setattr(bridge.trial_prompts, "MUSINSA_APPLIED_URL", "https://www.musinsa.com/mypage/preuser")
     assert bridge.serve_check(ClientApi(client), "aside.exe") is True
     assert "응모 내역 주소: https://www.musinsa.com/mypage/preuser" in calls[0][-1]
     current = client.get("/api/trials/checks/current").json()["check"]
@@ -671,7 +671,7 @@ def test_check_prompt_incremental_keeps_reading_until_targets_found():
     rows = {line.split(" | ")[0]: line.split(" | ") for line in block.splitlines() if " | " in line and line[0].isdigit()}
     assert rows["1612"][2] == "2026-11-18" and rows["1700"][2] == ""
     for required in ("발표일이 아니라 신청일 최신순", "가장 이른 신청일보다 더 오래된", "모두 찾을 때까지", "멈추지 마세요", "모두 찾은 뒤에는", "연달아 3장",
-                     f"최대 {bridge.CHECK_MAX_ENDED}장", "목록 끝"):
+                     f"최대 {bridge.trial_prompts.CHECK_MAX_ENDED}장", "목록 끝"):
         assert required in text, required
     # 예전 문구(대상과 상관없이 '연달아 3장이면 멈춤')는 없어야 한다
     assert "연달아 3장 만나면 그 탭은 거기서 멈추세요" not in text
@@ -875,7 +875,7 @@ def test_check_item_limit_covers_long_history():
     assert checks.MAX_ITEMS_IN == bridge.MAX_CHECK_ITEMS >= 1000
     rows = [{"title": f"상품 {i}", "result": "not_selected", "history_id": str(i)} for i in range(400)]
     assert len(checks.ResultInput(claim_token="x" * 64, items=rows).items) == 400
-    assert bridge.CHECK_MAX_ENDED >= 400
+    assert bridge.trial_prompts.CHECK_MAX_ENDED >= 400
 
 
 def test_check_fuzzy_title_match_does_not_import_duplicates(client):

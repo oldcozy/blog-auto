@@ -129,8 +129,8 @@ def test_recover_reads_keeps_claim_while_app_is_unreachable(tmp_path, monkeypatc
     monkeypatch.setattr(bridge.time, "sleep", lambda _: None)
 
     def down(path, data=None):
-        raise bridge.TransientApiError("API 연결 오류")
-    with pytest.raises(bridge.TransientApiError):
+        raise bridge.aside_common.TransientApiError("API 연결 오류")
+    with pytest.raises(bridge.aside_common.TransientApiError):
         bridge.recover_reads(SimpleNamespace(post=down, token=""), tmp_path)
     assert _claims(tmp_path) == ["read-pick-3.json"]  # 연결이 돌아오면 다시 알린다
 

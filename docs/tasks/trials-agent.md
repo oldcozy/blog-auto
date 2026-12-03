@@ -224,7 +224,8 @@ Aside 실행 1회 = 상품 1개이므로 신청 직전 `check`는 `aside exec` �
 ## 선정 결과 확인 (2026-11-16)
 - 화면 신청함 탭의 [결과 확인] 또는 하루 한 번 자동(신청 설정 "하루 한 번 결과 자동 확인", 기본 켜짐). 자동 작업은 연결기가 작업을 받으러 올 때 만든다(연결기가 꺼져 있으면 안 생김).
 - 연결기는 신청 → 고르기 작업이 없을 때만 확인 작업을 받는다. 작업 주인의 Aside 프로필로 `aside exec` 한 번(15분), 무신사 마이페이지 응모 내역을 **읽기만** 한다(어떤 버튼도 누르지 않음, 로그인·인증·캡차면 멈춤).
-- 응모 내역 주소와 화면 설명은 `scripts/trial_agent.py`의 `MUSINSA_APPLIED_URL`, `CHECK_SCREEN_GUIDE` 두 상수만 고친다(아직 실제 화면 확인 전).
+- 응모 내역 주소와 화면 설명은 `scripts/trial_prompts.py`의 `MUSINSA_APPLIED_URL`, `CHECK_SCREEN_GUIDE` 두 상수만 고친다(아직 실제 화면 확인 전).
+- Aside 지시문(신청·시작 전 점검·고르기·결과 확인·로그인 확인)은 전부 `scripts/trial_prompts.py`에 있다(2026-12-03 `trial_agent.py`에서 옮김). 출력 전체는 `backend/tests/test_agent_prompts_frozen.py`가 고정 파일(`backend/tests/agent_prompts/`)로 지킨다. 문구를 일부러 바꾸면 `AGENT_PROMPTS_WRITE=1`로 다시 쓰고 바뀐 줄을 확인한다.
 - 반영: trial_id → 이벤트 id → 제목 일치 순으로 맞추고, `applied`인 것만 selected/not_selected로 바꾼다. 사용자가 이미 바꾼 상태는 건드리지 않는다.
 - 발표일(`announce_at`)은 신청·고르기 때 Aside가 상세 페이지에서 본 값을 저장한다(연도 없으면 다가오는 날짜, 한국 시간).
 - 후기 마감(2026-11-27, `docs/tasks/musinsa-trial-review.md`): 결과 확인 지시문(모든 mode)은 당첨 탭 카드의 '26.12.07까지 후기 등록 필수'를 `review_due`(YYYY-MM-DD)로 돌려 달라고 하고, 당첨 탭 카드는 이미 아는 카드여도 items에 넣게 한다(sync는 숫자가 같아도 당첨 탭은 연다). [체험단 후기 작성] 버튼은 누르지 않는다. 서버는 `parse_review_due`(YY.MM.DD·YYYY-MM-DD·MM.DD=가장 가까운 앞날)로 `trials.review_due_at`에 저장하고 빈 값으로 덮지 않는다.

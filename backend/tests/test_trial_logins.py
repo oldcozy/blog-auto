@@ -215,7 +215,7 @@ def test_connector_login_check_reads_only_and_posts_answer(client, monkeypatch):
     argv = calls[0]
     assert argv[argv.index("--timeout") + 1] == "2m" and argv[argv.index("--profile") + 1] == "test-profile"
     prompt = argv[-1]
-    assert "로그인 시도, 아이디·비밀번호 입력" in prompt and bridge.MUSINSA_APPLIED_URL in prompt
+    assert "로그인 시도, 아이디·비밀번호 입력" in prompt and bridge.trial_prompts.MUSINSA_APPLIED_URL in prompt
     assert musinsa(client)["state"] == "ok"
     assert client.get("/api/trials/checks/login").json()["check"]["id"] == check_id
 
