@@ -11,17 +11,16 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app import logins, models
-from app.agent_common import NO_PROFILE, online, owner_profile
+from app.agent_common import online, owner_profile
 from app.auth import current_user
 from app.db import get_session
 from app.reviews.daily import DAILY_SYNC_HOUR, auto_sync_on, next_daily_sync_at
 from app.reviews.syncs import (
-    FINAL_SYNC, LOGIN_CHECK, LOGIN_CHECK_MESSAGE, SYNC_PLATFORMS, _finish_sync, _new_sync, expire_stale_syncs,
-    sync_output,
+    FINAL_SYNC, LOGIN_CHECK, LOGIN_CHECK_MESSAGE, SYNC_PLATFORMS, SyncRefused, _finish_sync, expire_stale_syncs,
+    start_user_sync, sync_output,
 )
 
 sync_router = APIRouter(prefix="/api/reviews/syncs", tags=["review-syncs"])
@@ -34,21 +33,10 @@ class SyncStartInput(BaseModel):
 @sync_router.post("", status_code=201)
 def start_sync(data: SyncStartInput | None = None, session: Session = Depends(get_session),
                user: models.User = Depends(current_user)) -> dict:
-    expire_stale_syncs(session)
-    if not owner_profile(session, user.id):
-        raise HTTPException(409, NO_PROFILE)
-    active = session.scalars(select(models.ReviewSync).where(
-        models.ReviewSync.owner_id == user.id, models.ReviewSync.active_slot == 1)).first()
-    if active is not None:
-        raise HTTPException(409, "이미 가져오는 중이에요")
-    sync = _new_sync(user.id, "manual", "PC 실행기가 맡기를 기다려요", platform=(data or SyncStartInput()).platform)
-    session.add(sync)
     try:
-        session.commit()
-    except IntegrityError:
-        session.rollback()
-        raise HTTPException(409, "이미 가져오는 중이에요") from None
-    session.refresh(sync)
+        sync = start_user_sync(session, user.id, platform=(data or SyncStartInput()).platform)
+    except SyncRefused as exc:
+        raise HTTPException(409, exc.message) from None
     return {"sync": sync_output(sync)}
 
 
@@ -56,21 +44,12 @@ def start_sync(data: SyncStartInput | None = None, session: Session = Depends(ge
 def start_login_check(session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> dict:
     """[다시 로그인했어요]: 리뷰관리 화면이 로그인 상태로 열리는지 읽기만 하는 짧은 작업을 만든다(login-state.md 후기 3).
     확인되면 멈춘 등록을 이어 가고, 오늘 자동 가져오기가 아직이면 바로 만든다."""
-    expire_stale_syncs(session)
-    if not owner_profile(session, user.id):
-        raise HTTPException(409, NO_PROFILE)
-    active = session.scalars(select(models.ReviewSync).where(
-        models.ReviewSync.owner_id == user.id, models.ReviewSync.active_slot == 1)).first()
-    if active is not None:
-        raise HTTPException(409, "이미 쿠팡 작업이 진행 중이에요. 끝나면 로그인 상태도 함께 확인돼요")
-    sync = _new_sync(user.id, LOGIN_CHECK, LOGIN_CHECK_MESSAGE)
-    session.add(sync)
     try:
-        session.commit()
-    except IntegrityError:
-        session.rollback()
-        raise HTTPException(409, "이미 쿠팡 작업이 진행 중이에요") from None
-    session.refresh(sync)
+        sync = start_user_sync(session, user.id, trigger=LOGIN_CHECK, message=LOGIN_CHECK_MESSAGE,
+                               busy="이미 쿠팡 작업이 진행 중이에요. 끝나면 로그인 상태도 함께 확인돼요",
+                               raced="이미 쿠팡 작업이 진행 중이에요")
+    except SyncRefused as exc:
+        raise HTTPException(409, exc.message) from None
     return {"sync": sync_output(sync)}
 
 

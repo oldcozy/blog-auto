@@ -1100,7 +1100,11 @@ def test_refresh_peers_endpoint(client):
     assert body["started"] is True and body["review"]["style_ref"]["peer_read_at"] is None
     assert body["review"]["style_ref"]["peer_count"] == 1  # 다시 읽을 때까지 예전 리뷰는 그대로 참고
     again = client.post(f"/api/reviews/{rid}/peers/refresh").json()
-    assert again["started"] is False and "이미 가져오는 중" in again["message"]
+    assert again["started"] is False
+    assert again["message"] == ("이미 가져오는 중이에요. 그 작업에서 이 상품도 읽어요"
+                                "(이미 다른 구매자 리뷰를 읽는 중이면 끝난 뒤 다시 눌러 주세요).")
+    assert body["message"] == "쿠팡 가져오기를 시작했어요. 목록을 읽은 뒤 이 상품의 다른 구매자 리뷰를 읽어요."
+    assert len(syncs()) == 1  # 가져오기는 하나만 만들어진다
     with SessionLocal() as session:
         targets = review_agent.peer_targets(session, users.local_user(session).id, "coupang")
     assert targets[0]["review_id"] == rid

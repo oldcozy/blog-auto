@@ -7,9 +7,11 @@
 from datetime import timedelta
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app import logins, models
+from app.agent_common import NO_PROFILE, owner_profile
 from app.reviews.clock import now
 from app.reviews.coupang import product_id
 from app.reviews.rules import PEER_PLATFORMS, SYNC_PLATFORMS  # noqa: F401  (가져오기·다른 구매자 리뷰를 할 줄 아는 쇼핑몰)
@@ -44,6 +46,46 @@ def _new_sync(owner_id: int, trigger: str, message: str, platform: str = SYNC_PL
     at = now()
     return models.ReviewSync(owner_id=owner_id, platform=platform, trigger=trigger, status="queued", active_slot=1,
                              message=message, created_at=at, updated_at=at)
+
+
+# [다시 로그인했어요]가 만드는 가벼운 확인 작업(리뷰관리 화면이 로그인 상태로 열리는지 읽기만)
+LOGIN_CHECK = "login_check"
+LOGIN_CHECK_MESSAGE = "쿠팡 로그인을 확인하는 중이에요(리뷰관리 화면을 읽기만 해요)"
+SYNC_QUEUED_MESSAGE = "PC 실행기가 맡기를 기다려요"
+SYNC_BUSY_MESSAGE = "이미 가져오는 중이에요"
+
+
+class SyncRefused(Exception):
+    """사용자가 누른 가져오기를 만들 수 없다(Aside 프로필이 없거나, 이 계정의 끝나지 않은 작업이 이미 있다).
+    message는 화면에 그대로 보여 줄 문구. 라우트는 409로 바꿔 돌려준다."""
+
+    def __init__(self, message: str):
+        super().__init__(message)
+        self.message = message
+
+
+def start_user_sync(session: Session, owner_id: int, *, trigger: str = "manual", message: str = SYNC_QUEUED_MESSAGE,
+                    platform: str = SYNC_PLATFORMS[0], busy: str = SYNC_BUSY_MESSAGE,
+                    raced: str | None = None) -> models.ReviewSync:
+    """사용자가 누른 가져오기 작업을 만들어 커밋한다([쿠팡에서 가져오기], [다시 로그인했어요], [다른 구매자 리뷰 다시 읽기]).
+    만들 수 없으면 SyncRefused. busy는 끝나지 않은 작업이 보일 때, raced는 만드는 순간 다른 요청이 먼저 만들었을 때의
+    문구(없으면 busy와 같다). 하루 한 번 자동은 daily.py가 조건을 따로 보고 _new_sync로 만든다."""
+    expire_stale_syncs(session)
+    if not owner_profile(session, owner_id):
+        raise SyncRefused(NO_PROFILE)
+    active = session.scalars(select(models.ReviewSync).where(
+        models.ReviewSync.owner_id == owner_id, models.ReviewSync.active_slot == 1)).first()
+    if active is not None:
+        raise SyncRefused(busy)
+    sync = _new_sync(owner_id, trigger, message, platform=platform)
+    session.add(sync)
+    try:
+        session.commit()
+    except IntegrityError:
+        session.rollback()
+        raise SyncRefused(raced or busy) from None
+    session.refresh(sync)
+    return sync
 
 
 def _finish_sync(sync: models.ReviewSync, status: str, message: str) -> None:
@@ -99,11 +141,6 @@ def expire_stale_syncs(session: Session) -> None:
             changed = True
     if changed:
         session.commit()
-
-
-# [다시 로그인했어요]가 만드는 가벼운 확인 작업(리뷰관리 화면이 로그인 상태로 열리는지 읽기만)
-LOGIN_CHECK = "login_check"
-LOGIN_CHECK_MESSAGE = "쿠팡 로그인을 확인하는 중이에요(리뷰관리 화면을 읽기만 해요)"
 
 
 def _notify_daily_failure(session: Session, sync: models.ReviewSync, reason: str) -> None:
