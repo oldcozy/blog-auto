@@ -1,0 +1,261 @@
+/* 카드뉴스 편집 화면. 2026-12-03 globals.css에서 옮김 */
+
+/* ───── 카드: 같은 스타일 새 버전 ───── */
+.variantBtn {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  width: 100%;
+  margin-top: 16px;
+  padding: 10px 16px;
+  text-align: center;
+}
+
+.variantMain {
+  font-size: 16px;
+  font-weight: 800;
+}
+
+.variantSub {
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.4;
+  opacity: 0.9;
+}
+
+.versionTag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--green-wash);
+  color: var(--green-ink);
+  font-size: 12px;
+  font-weight: 800;
+}
+
+/* ───── 문구 편집 ───── */
+.countLabel {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.countLabel > span:first-child {
+  min-width: 0;
+}
+
+.wordsSub {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 28px 0 0;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+  font-size: 16px;
+}
+
+.pageNo {
+  display: inline-block;
+  min-width: 26px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--text);
+  color: var(--surface);
+  font-size: 12px;
+  font-weight: 800;
+  line-height: 1.6;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.storeList {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+}
+
+.storeItem {
+  padding: 14px 0 16px;
+  border-top: 1px dashed var(--border);
+}
+
+.storeItem:first-child {
+  border-top: 0;
+}
+
+.storeItem .countField label {
+  margin-top: 12px;
+}
+
+.storeHead {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.storeName {
+  flex: 1;
+  min-width: 0;
+}
+
+.storeName strong,
+.storeName span {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.moveBtns {
+  display: flex;
+  gap: 4px;
+  flex: none;
+}
+
+/* 안쪽 여백은 전역 .btn.small(0 14px)을 그대로 쓴다(옮기기 전에도 그 값이 이겼다) */
+.moveBtns :global(.btn) {
+  width: 40px;
+  font-size: 18px;
+}
+
+.storeLink {
+  display: inline-block;
+  margin-top: 8px;
+}
+
+/* ───── 사진 고르기(메인·메뉴 사진) ───── */
+.photoStrip {
+  display: flex;
+  gap: 6px;
+  margin-top: 10px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.photoStrip::-webkit-scrollbar {
+  display: none;
+}
+
+.photoStrip button {
+  position: relative;
+  flex: none;
+  padding: 0;
+  border: 3px solid transparent;
+  border-radius: 6px;
+  background: none;
+  cursor: pointer;
+}
+
+.photoStrip button[aria-checked="true"] {
+  border-color: var(--green);
+}
+
+.photoStrip img {
+  display: block;
+  width: 60px;
+  height: 75px; /* 카드처럼 4:5 */
+  object-fit: cover;
+  border-radius: 3px;
+}
+
+.photoPickLabel {
+  display: block;
+  margin-top: 12px;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.photoPickLabel :global(.hint) {
+  font-weight: 400;
+}
+
+.photoStrip button[aria-pressed="true"] {
+  border-color: var(--green);
+}
+
+.photoStrip button:disabled {
+  cursor: default;
+}
+
+.photoStrip button.isMain {
+  opacity: 0.45;
+}
+
+.photoStrip .pickNo {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--green);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 20px;
+  text-align: center;
+}
+
+.photoStrip .pickTag {
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  left: 3px;
+  border-radius: 3px;
+  background: rgba(0, 0, 0, 0.6);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 18px;
+  text-align: center;
+}
+
+.menuLabelRow {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.menuLabelRow > img {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  margin-top: 42px; /* 이름표 칸의 입력 상자와 높이를 맞춘다 */
+  border-radius: 50%;
+  object-fit: cover;
+}
+
+.menuLabelRow > .countField {
+  flex: 1;
+  min-width: 0;
+}
+
+/* ───── 문구를 쓰는 중: 가게 칩 ───── */
+.storeChips {
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 12px 0 0;
+  padding: 0;
+}
+
+.storeChips li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px 4px 4px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.storeChips img {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  object-fit: cover;
+}

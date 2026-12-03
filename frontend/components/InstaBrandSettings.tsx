@@ -12,6 +12,8 @@ import {
   type InstaBrand,
 } from "@/lib/api";
 
+import css from "./InstaBrandSettings.module.css";
+
 const PRESETS = [
   { label: "머스터드", value: "#F5BA28" },
   { label: "코랄", value: "#FF8C64" },
@@ -128,7 +130,7 @@ export function InstaBrandSettings() {
             계정 이름
             <span className="hint">카드 구석에 작게 찍혀요. @는 자동으로 붙어요. 비우면 안 찍혀요</span>
           </label>
-          <div className="prefix-input">
+          <div className={css.prefixInput}>
             <span aria-hidden="true">@</span>
             <input
               id="brand-handle"
@@ -148,8 +150,8 @@ export function InstaBrandSettings() {
             포인트 색
             <span className="hint">번호, 밑줄 같은 작은 강조에만 써요. 사진 위에서 잘 보이는 밝은 색이 좋아요</span>
           </span>
-          <div className="accent-row" role="group" aria-labelledby="brand-accent-label">
-            <span className="accent-dot" style={{ background: accentOk ? form.accent : "transparent" }} aria-hidden="true" />
+          <div className={css.accentRow} role="group" aria-labelledby="brand-accent-label">
+            <span className={css.accentDot} style={{ background: accentOk ? form.accent : "transparent" }} aria-hidden="true" />
             <input
               type="color"
               aria-label="색 직접 고르기"
@@ -157,7 +159,7 @@ export function InstaBrandSettings() {
               disabled={busy}
               onChange={(e) => change({ accent: e.target.value.toUpperCase() })}
             />
-            <code className="accent-hex">{form.accent}</code>
+            <code className={css.accentHex}>{form.accent}</code>
           </div>
           <div className="chips">
             {PRESETS.map((preset) => (
@@ -169,7 +171,7 @@ export function InstaBrandSettings() {
                 disabled={busy}
                 onClick={() => change({ accent: preset.value })}
               >
-                <span className="accent-dot small" style={{ background: preset.value }} aria-hidden="true" />
+                <span className={`${css.accentDot} small`} style={{ background: preset.value }} aria-hidden="true" />
                 {preset.label}
               </button>
             ))}
