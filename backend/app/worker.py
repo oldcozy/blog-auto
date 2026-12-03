@@ -832,7 +832,7 @@ class _ClipScriptJob(_ClipJob):
             return False
         self.heartbeat = (None, f"클립 {clip.id} 대본 쓰는 중")
         post = self._post(session, clip)
-        self.request = script.request_for(post) if post is not None and post.photos else None
+        self.request = script.request_for(post, clip.style) if post is not None and post.photos else None
         return True
 
     def call(self):
@@ -857,6 +857,8 @@ class _ClipScriptJob(_ClipJob):
         clip.scenes = result.scenes
         clip.caption = result.caption
         clip.hashtags = result.hashtags
+        if result.headline:  # 정보형만 위 제목을 새로 받는다(다른 스타일은 지금 값을 둔다)
+            clip.headline = result.headline
         clip.status = models.CLIP_READY
         clip.error = ""
 
@@ -889,6 +891,7 @@ class _ClipRenderJob(_ClipJob):
         self.workdir = folder / f"work-{stamp}"
         self.scenes: list = []
         self.music = None
+        self.look = None
         if self.failure is not None:
             return True
         root = Path(settings.upload_dir)
@@ -903,6 +906,9 @@ class _ClipRenderJob(_ClipJob):
                 self.scenes.append(SceneInput(photo=path, text=str(scene.get("text") or ""), seconds=float(scene["seconds"])))
             if not self.scenes:
                 raise AIError("장면이 없어 영상을 만들 수 없어요.")
+            from app.clips import script
+
+            self.look = script.look_for(post, clip.style, clip.headline)
             if clip.music is not None and clip.music.owner_id == clip.owner_id:
                 self.music = root / clip.music.filename
                 if not self.music.is_file():
@@ -917,7 +923,7 @@ class _ClipRenderJob(_ClipJob):
 
         self.output.parent.mkdir(parents=True, exist_ok=True)
         try:
-            return render.render(self.scenes, self.music, self.output, self.workdir)
+            return render.render(self.scenes, self.music, self.output, self.workdir, self.look)
         except render.RenderError as exc:
             raise AIError(str(exc)) from exc
         finally:
@@ -956,7 +962,8 @@ class _ClipRenderJob(_ClipJob):
         clip.error = ""
 
     def finished_message(self, seconds: float, result) -> str:
-        return (f"clip render finished in {seconds:.0f}s ({result.seconds:.1f}s video, "
+        style = self.look.style if self.look is not None else "basic"
+        return (f"clip render finished in {seconds:.0f}s (style {style}, {result.seconds:.1f}s video, "
                 f"{result.bytes // 1024}KB, ffmpeg peak {result.peak_mb:.0f}MB)")
 
 

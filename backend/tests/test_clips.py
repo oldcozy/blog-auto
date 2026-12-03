@@ -326,10 +326,14 @@ def test_music_upload_limits_and_ownership(client, monkeypatch):
 
 # ---------- 가짜 제공자로 대본 → 영상 ----------
 
-def _fake_render(scenes, music, out, workdir):
+def _fake_render(scenes, music, out, workdir, look=None):
+    _fake_render.looks.append(look)
     out.write_bytes(b"\x00\x00\x00\x18ftypmp42fake")
     return render.RenderResult(path=out, seconds=sum(s.seconds for s in scenes), bytes=out.stat().st_size,
                                elapsed=0.1, peak_mb=0)
+
+
+_fake_render.looks = []
 
 
 def test_flow_script_then_video(client, monkeypatch):
@@ -429,3 +433,210 @@ def test_caption_png_stays_in_safe_area(tmp_path):
     left, top, right, bottom = box
     assert top >= render.SAFE_TOP and bottom <= render.HEIGHT - render.SAFE_BOTTOM
     assert right <= render.WIDTH - render.SAFE_RIGHT
+
+
+# ---------- 스타일(기본·숏폼 자막형·정보형) ----------
+
+def test_old_and_default_clips_are_basic(client):
+    from sqlalchemy import text
+
+    clip = _ready_clip(client)
+    assert clip["style"] == "basic" and clip["style_label"] == "기본" and clip["headline"] == ""
+    with SessionLocal() as session:  # 스타일 칸 없이 넣은 줄(0036 전에 만든 클립)도 basic
+        session.execute(text(
+            "INSERT INTO clips (owner_id, post_id, status, scenes, caption, hashtags, video_path, video_seconds,"
+            " video_bytes, error, created_at, updated_at)"
+            " SELECT owner_id, post_id, 'ready', scenes, '', hashtags, '', 0, 0, '', created_at, updated_at FROM clips"
+            " WHERE id = :id"), {"id": clip["id"]})
+        session.commit()
+        old = session.scalars(select(models.Clip).order_by(models.Clip.id.desc())).first()
+        assert old.style == "basic" and old.headline == ""
+
+
+def test_create_with_style_and_patch_style_headline(client):
+    post = _post(client)
+    created = client.post("/api/clips", json={"post_id": post["id"], "make_script": False, "style": "shorts"}).json()
+    assert created["style"] == "shorts" and created["style_label"] == "숏폼 자막형"
+    assert client.post("/api/clips", json={"post_id": post["id"], "style": "fancy"}).status_code == 422
+
+    clip = client.patch(f"/api/clips/{created['id']}", json={"scenes": _scenes()}).json()
+    _set(models.Clip, clip["id"], status=models.CLIP_DONE, video_path="clips/x/clip-1.mp4")
+    clip = client.get(f"/api/clips/{clip['id']}").json()
+    # 정보형이 아닐 때 위 제목만 고치면 영상은 그대로
+    same = client.patch(f"/api/clips/{clip['id']}", json={"base_updated_at": clip["updated_at"], "headline": "구미 빵집"}).json()
+    assert same["status"] == models.CLIP_DONE and same["headline"] == "구미 빵집"
+    # 스타일을 바꾸면 예전 영상
+    changed = client.patch(f"/api/clips/{clip['id']}", json={"base_updated_at": same["updated_at"], "style": "info"}).json()
+    assert changed["style"] == "info" and changed["status"] == models.CLIP_READY and changed["video_stale"] is True
+    # 정보형에서 위 제목을 바꿔도 예전 영상, 길면 20자로 맞춘다
+    _set(models.Clip, clip["id"], status=models.CLIP_DONE)
+    long = client.patch(f"/api/clips/{clip['id']}", json={"headline": "아주 " * 15 + "==맛집=="}).json()
+    assert long["status"] == models.CLIP_READY and limits.visible_len(long["headline"]) <= limits.HEADLINE_MAX
+    # 덮어쓰기 방지·만드는 중 409는 그대로
+    assert client.patch(f"/api/clips/{clip['id']}", json={"base_updated_at": clip["updated_at"], "style": "basic"}).status_code == 409
+    client.post(f"/api/clips/{clip['id']}/render", json={})
+    assert client.patch(f"/api/clips/{clip['id']}", json={"style": "basic"}).status_code == 409
+
+
+def test_marks_are_kept_tidied_and_not_counted():
+    text = limits.clean_scene_text("==이 가격== ==실화?==\n==진짜== 감", 26, 3, True)
+    assert text.count("==") == 4  # 강조는 두 개만
+    assert limits.clean_scene_text("짝 안 맞는 ==표시", marks=True) == "짝 안 맞는 표시"
+    assert limits.clean_scene_text("==강조== 지움", marks=False) == "강조 지움"
+    assert limits.visible_len("==가나다라마바사아자==") == 9
+    assert limits.clean_scene_text("가\n나\n다\n라", lines_max=3) == "가\n나\n다 라"
+
+
+def test_phrases_follow_lines_or_words():
+    assert limits.phrases("웨이팅 30분\n그래도 ==또 감==") == ["웨이팅 30분", "그래도 ==또 감=="]
+    auto = limits.phrases("겉은 바삭하고 속은 촉촉한 ==앙버터== 진짜 최고")
+    assert 2 <= len(auto) <= 3 and "==앙버터==" in " ".join(auto)
+    assert limits.phrases("짧은 말") == ["짧은 말"]
+    assert len(limits.phrases("가\n나\n다\n라")) == 3
+
+
+@pytest.mark.parametrize("style", ["basic", "shorts", "info"])
+def test_normalize_follows_style_limits(style):
+    rules = limits.spec(style)
+    raw = [{"photo": 1, "text": "==아주== 긴 자막 " * 6, "seconds": 9}] * 14
+    result = limits.normalize_ai_scenes(raw, 2, "앙호두 · 구미시", style)
+    assert len(result) == rules.scenes_max
+    assert all(rules.seconds_min <= s["seconds"] <= rules.seconds_max for s in result)
+    assert rules.total_min - 0.5 <= limits.total_seconds(result) <= rules.total_max + 0.5
+    assert all(limits.visible_len(s["text"]) <= rules.text_max for s in result)
+    assert all("==" not in s["text"] for s in result) if not rules.marks else True
+    short = limits.normalize_ai_scenes([{"photo": 1, "text": "a", "seconds": 1}] * rules.scenes_min, 1, "", style)
+    assert limits.total_seconds(short) >= min(rules.total_min, rules.seconds_max * rules.scenes_min) - 0.5
+
+
+def test_prompts_differ_by_style():
+    import dataclasses
+
+    base = _request()
+    shorts = script.build_prompt(dataclasses.replace(base, style="shorts"))
+    info = script.build_prompt(dataclasses.replace(base, style="info"))
+    basic = script.build_prompt(base)
+    assert "==낱말==" in shorts and "구절" in shorts and "6~10개" in shorts
+    assert '"headline"' in info and "14자" in info and "5~8개" in info
+    assert "headline" not in basic and "4~8개" in basic
+    for prompt in (shorts, info, basic):
+        assert "지어내지 않습니다" in prompt
+
+
+def test_info_headline_is_read_or_falls_back():
+    import dataclasses
+
+    request = dataclasses.replace(_request(), style="info")
+    answer = {"scenes": _scenes(5), "caption": "설명", "hashtags": [], "headline": "구미 ==앙버터== 맛집"}
+    assert script.write_script(request, lambda p, r: json.dumps(answer)).headline == "구미 ==앙버터== 맛집"
+    answer.pop("headline")
+    assert script.write_script(request, lambda p, r: json.dumps(answer)).headline == "앙호두"
+    assert script.write_script(_request(), lambda p, r: json.dumps(answer)).headline == ""  # 기본은 위 제목 없음
+
+
+@pytest.mark.parametrize("style", ["shorts", "info"])
+def test_fake_provider_writes_style_script_and_render_gets_look(client, monkeypatch, style):
+    monkeypatch.setattr(render, "render", _fake_render)
+    post = _post(client, photos=3, store_hours="매일 10:00~20:00")
+    clip = client.post("/api/clips", json={"post_id": post["id"], "style": style}).json()
+    assert worker.process_one()
+    clip = client.get(f"/api/clips/{clip['id']}").json()
+    rules = limits.spec(style)
+    assert clip["status"] == models.CLIP_READY, clip["error"]
+    assert rules.scenes_min <= len(clip["scenes"]) <= rules.scenes_max
+    assert any("==" in s["text"] for s in clip["scenes"])
+    assert bool(clip["headline"]) is (style == "info")
+    client.post(f"/api/clips/{clip['id']}/render", json={})
+    _fake_render.looks.clear()
+    assert worker.process_one()
+    look = _fake_render.looks[-1]
+    assert look.style == style and look.store_name == "앙호두"
+    if style == "info":
+        assert look.subline == "구미 송정동 빵집"  # 제목의 장소에서 가게 이름을 뺀 것
+        assert ("영업시간", "매일 10:00~20:00") in look.store_info
+
+
+def test_render_log_has_style():
+    job = worker._ClipRenderJob(1)
+    job.look = render.Look(style="info")
+    message = job.finished_message(12, render.RenderResult(Path("x"), 30.0, 2048, 12.0, 300.0))
+    assert "style info" in message and "ffmpeg peak 300MB" in message
+
+
+def _font_or_skip():
+    try:
+        render.drawing.find_font()
+    except render.drawing.CoverFontError:
+        pytest.skip("한글 글꼴이 없는 PC")
+
+
+def _inside_safe(path: Path, *, allow_full: bool = False):
+    box = Image.open(path).getchannel("A").point(lambda a: 255 if a > 8 else 0).getbbox()
+    assert box is not None
+    left, top, right, bottom = box
+    assert top >= render.SAFE_TOP and bottom <= render.HEIGHT - render.SAFE_BOTTOM
+    if not allow_full:
+        assert left >= render.SAFE_LEFT - 2 and right <= render.WIDTH - render.SAFE_RIGHT + 2
+
+
+def test_shorts_captions_stay_in_safe_area(tmp_path):
+    _font_or_skip()
+    from app.clips.style_shorts import ShortsStyle
+
+    style = ShortsStyle(render.Look(style="shorts"))
+    style.phrase_png("겉바속촉 ==앙버터== 실화냐 진짜로", tmp_path / "p.png")
+    _inside_safe(tmp_path / "p.png", allow_full=True)  # 진행 막대 자리는 화면 폭 가득
+    style.phrase_png("==팝==", tmp_path / "pop.png", 1.24)
+    _inside_safe(tmp_path / "pop.png", allow_full=True)
+    style.outro_png("앙호두 · 구미시 송정동", tmp_path / "o.png")
+    alpha = Image.open(tmp_path / "o.png").getchannel("A")
+    assert alpha.getpixel((540, 100)) > 0  # 마지막 장면은 사진 전체를 조금 어둡게
+
+
+def test_info_frame_caption_and_card_layout(tmp_path):
+    _font_or_skip()
+    from app.clips.style_info import CAPTION_BOTTOM, PHOTO_Y, InfoStyle
+
+    look = render.Look(style="info", headline="구미 ==앙버터== 맛집", subline="구미 송정동 빵집", store_name="앙호두",
+                       area="구미시 송정동", store_info=(("주소", "경북 구미시 송정동 12-3"), ("영업시간", "매일 " * 30)))
+    style = InfoStyle(look)
+    style.draw_frame(tmp_path / "f.png")
+    band = Image.open(tmp_path / "f.png").getchannel("A").crop((0, 0, render.WIDTH, PHOTO_Y)).getbbox()
+    assert band is not None and band[1] >= render.SAFE_TOP and band[3] <= PHOTO_Y
+    style.caption_png("바삭한 ==소금빵==이 제일 맛있어요 두 줄로 넘어가요", tmp_path / "c.png")
+    _inside_safe(tmp_path / "c.png")
+    assert Image.open(tmp_path / "c.png").getchannel("A").getbbox()[3] <= CAPTION_BOTTOM + 20  # 테두리만큼
+    style._card("앙호두 · 구미시 송정동", tmp_path / "card.png")  # 영업시간이 길어도 넘치지 않게 줄여 그린다
+    box = Image.open(tmp_path / "card.png").getchannel("A").point(lambda a: 255 if a > 200 else 0).getbbox()
+    assert box[3] <= render.HEIGHT - render.SAFE_BOTTOM
+
+
+def test_glyph_fallback_for_missing_middle_dot():
+    from app.clips import richtext
+
+    path = richtext.display_font()
+    if "BlackHanSans" not in path:
+        pytest.skip("검은고딕이 없는 PC")
+    assert richtext.has_glyph(path, "가") and not richtext.has_glyph(path, "·")
+
+
+@pytest.mark.skipif(not HAS_FFMPEG, reason="ffmpeg가 없는 PC(호스트 Python)")
+@pytest.mark.parametrize("style", ["shorts", "info"])
+def test_real_render_each_style(tmp_path, style):
+    photos = []
+    for i, size in enumerate([(300, 400), (400, 300), (300, 300)]):
+        path = tmp_path / f"p{i}.jpg"
+        Image.new("RGB", size, ["tomato", "teal", "gold"][i]).save(path)
+        photos.append(path)
+    scenes = [render.SceneInput(photo=photos[0], text="이 가격\n==실화?==", seconds=1.5),
+              render.SceneInput(photo=photos[1], text="겉바속촉\n==앙버터==\n또 감", seconds=2.0),
+              render.SceneInput(photo=photos[2], text="앙호두 · 구미", seconds=1.5)]
+    look = render.Look(style=style, headline="구미 ==빵집==", subline="구미 송정동 빵집", store_name="앙호두", area="구미",
+                       store_info=(("주소", "경북 구미시 송정동 12-3"),))
+    result = render.render(scenes, None, tmp_path / "out.mp4", tmp_path / "work", look)
+    probe = json.loads(subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "stream=codec_name,width,height:format=duration", "-of", "json",
+         str(result.path)], capture_output=True, text=True, check=True).stdout)
+    codecs = {s["codec_name"]: s for s in probe["streams"]}
+    assert codecs["h264"]["width"] == 1080 and codecs["h264"]["height"] == 1920 and "aac" in codecs
+    assert abs(float(probe["format"]["duration"]) - 5.0) < 0.2
