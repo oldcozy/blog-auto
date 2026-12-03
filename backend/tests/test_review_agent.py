@@ -1088,6 +1088,21 @@ def test_old_connector_without_peers_flag_closes_immediately(client):
     assert result["status"] == "done" and result["peer_targets"] == []
 
 
+def test_sync_output_says_peer_stage(client):
+    """다른 구매자 리뷰를 읽는 단계인지는 서버가 내려준다(화면이 message 글자를 비교하지 않는다)."""
+    def stage():
+        return client.get("/api/reviews/syncs/current").json()["sync"]["peer_stage"]
+
+    _local_review(status="todo", product_url="https://www.coupang.com/vp/products/111")
+    sync_id, token = _claimed_sync(client)
+    assert stage() is False  # 목록을 읽는 중
+    result = client.post(f"/api/reviews/agent/syncs/{sync_id}/result", headers=AUTH,
+                         json={"claim_token": token, "items": [], "peers": True}).json()
+    assert result["status"] == "running" and result["peer_targets"] and stage() is True
+    client.post(f"/api/reviews/agent/syncs/{sync_id}/peers", headers=AUTH, json={"claim_token": token, "products": []})
+    assert stage() is False  # 끝남
+
+
 def test_refresh_peers_endpoint(client):
     rid = _local_review(status="draft", product_url="https://www.coupang.com/vp/products/111")
     no_link = _local_review(status="draft")

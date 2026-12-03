@@ -9,7 +9,6 @@ import { WorkerNotice } from "@/components/WorkerNotice";
 import {
   api,
   isNotFound,
-  isReviewVanished,
   isReviewWorking,
   isSyncActive,
   REVIEW_BADGE,
@@ -34,7 +33,7 @@ const TAB_KEY = "blog-auto:reviews-tab";
 type TabId = "todo" | "writing" | "check" | "posting" | "posted" | "failed" | "expired";
 
 /** 상태로 고르되 쿠팡 목록에서 사라진 후기는 빼고 '기간 지남'에만 보인다. */
-const inStatus = (...statuses: ReviewStatus[]) => (r: Review) => statuses.includes(r.status) && !isReviewVanished(r);
+const inStatus = (...statuses: ReviewStatus[]) => (r: Review) => statuses.includes(r.status) && !r.vanished;
 
 /** 탭. 쿠팡 목록에서 사라진 등록 전 후기는 기본 탭에서 숨기고 '기간 지남'에 모은다. */
 const TABS: { id: TabId; label: string; match: (r: Review) => boolean; empty: string }[] = [
@@ -46,13 +45,13 @@ const TABS: { id: TabId; label: string; match: (r: Review) => boolean; empty: st
   {
     id: "failed",
     label: "실패",
-    match: (r) => (r.status === "failed" && !isReviewVanished(r)) || r.status === "needs_review",
+    match: (r) => (r.status === "failed" && !r.vanished) || r.status === "needs_review",
     empty: "실패하거나 확인이 필요한 후기가 없어요.",
   },
   {
     id: "expired",
     label: "기간 지남",
-    match: isReviewVanished,
+    match: (r) => r.vanished,
     empty: "기간이 지난 상품이 없어요. 쿠팡 목록에서 사라진 상품이 여기에 모여요(다시 나타나면 원래 자리로 돌아가요).",
   },
 ];
@@ -60,7 +59,7 @@ const TABS: { id: TabId; label: string; match: (r: Review) => boolean; empty: st
 const dateLabel = (iso: string) => new Date(iso).toLocaleDateString("ko-KR", { month: "long", day: "numeric" });
 
 function excerpt(review: Review): string {
-  if (isReviewVanished(review)) return `${REVIEW_MISSING_NOTE} 필요 없으면 지워요.`;
+  if (review.vanished) return `${REVIEW_MISSING_NOTE} 필요 없으면 지워요.`;
   switch (review.status) {
     case "todo":
       return review.option_text || "초안과 사진을 넣고 첨삭을 받아요.";
@@ -89,7 +88,7 @@ function syncText(state: ReviewSyncState): { text: string; tone: "" | "warn" | "
       ? { text: "하루 한 번 자동 가져오기를 기다리는 중이에요. PC 연결기가 곧 시작해요.", tone: "" }
       : { text: "가져오기를 기다리는 중이에요. PC 연결기가 곧 시작해요.", tone: "" };
   if (sync?.status === "running")
-    return sync.message.includes("다른 구매자 리뷰 읽는 중")
+    return sync.peer_stage
       ? { text: `${sync.message}(상품 페이지 리뷰를 읽기만 해요)`, tone: "" }
       : { text: "쿠팡 리뷰관리에서 리뷰 쓸 수 있는 상품을 읽는 중이에요.", tone: "" };
   // 끝난 작업은 서버가 만든 요약(가져온 수·이미 있음·사라진 상품·실패 이유)을 그대로 보여 준다
@@ -326,7 +325,7 @@ export default function ReviewsPage() {
             <ul className="post-list" role="tabpanel">
               {shown.map((review) => {
                 const thumb = review.photos[0]?.url || review.image_url;
-                const vanished = isReviewVanished(review);
+                const vanished = review.vanished;
                 const deadline = review.status === "posted" || vanished ? null : reviewDeadline(review.answers?.deadline);
                 return (
                   <li key={review.id}>

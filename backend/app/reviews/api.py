@@ -30,9 +30,11 @@ from app.images import FaceBlurError, InvalidImage, blur_relative, process_image
 from app.reviews import rules as review_rules
 from app.reviews.photos import photo_path  # noqa: F401  (워커가 app.reviews.api.photo_path로 쓴다)
 from app.reviews.polishing import get_settings_row, peer_texts, style_samples
-from app.reviews.rules import KINDS, PLATFORM_NAMES, SELLER_VALUES, TIP_MAX, rules_for
+from app.reviews.rules import (
+    FINAL_MAX, KINDS, MAX_PHOTOS, MIN_DRAFT_TO_POLISH, PLATFORM_NAMES, SELLER_VALUES, TIP_MAX, rules_for,
+)
 from app.reviews.coupang import product_id
-from app.reviews.syncs import PEER_STATUSES, SyncRefused, start_user_sync
+from app.reviews.syncs import PEER_STATUSES, SyncRefused, is_vanished, start_user_sync
 from app.reviews.rules import TITLE_MAX as REVIEW_TITLE_MAX
 
 logger = logging.getLogger("reviews")
@@ -47,11 +49,9 @@ EDITABLE = (TODO, DRAFT, POLISHED, FAILED, NEEDS_REVIEW)
 POLISHABLE = (TODO, DRAFT, POLISHED, FAILED)
 APPROVABLE = (DRAFT, POLISHED, FAILED)
 
-MAX_PHOTOS = 10
+# 사진 수(MAX_PHOTOS)·첨삭 최소 초안(MIN_DRAFT_TO_POLISH)·등록할 글 길이(FINAL_MAX)는 rules.py(화면에도 내려준다)
 MAX_PHOTO_BYTES = 25 * 1024 * 1024
 DRAFT_MAX = 5000
-FINAL_MAX = 3000
-MIN_DRAFT_TO_POLISH = 10
 ANSWERS_MAX_BYTES = 4000
 # 쇼핑몰별 상품 링크 주소(서버는 이 페이지를 읽지 않는다. 다른 사이트 링크를 잘못 붙여 넣는 것만 막는다)
 PLATFORM_HOSTS = {"coupang": "coupang.com", "musinsa": "musinsa.com"}
@@ -107,6 +107,8 @@ class ReviewOut(BaseModel):
     delivered_at: datetime | None
     # 가져오기 목록(쿠팡 '리뷰 쓸 수 있는 상품')에서 사라진 때(DB 0029). 다시 보이면 비워진다
     missing_since: datetime | None = None
+    # '기간 지남': 쇼핑몰 목록에서 사라진 등록 전 후기(syncs.is_vanished). 화면은 상태·문구를 비교하지 않고 이 값만 본다
+    vanished: bool = False
     post_detail: str
     posted_at: datetime | None
     created_at: datetime
@@ -152,6 +154,7 @@ def _out(review: models.ProductReview) -> ReviewOut:
         trial=_trial_info(review), rules=rules.to_dict(),
         can_edit=review.status in EDITABLE, can_polish=review.status in POLISHABLE,
         can_approve=review.status in APPROVABLE, can_refresh_peers=rules.peers and review.status in PEER_STATUSES,
+        vanished=is_vanished(review),
         id=review.id, platform=review.platform, kind=review.kind, trial_id=review.trial_id,
         product_url=review.product_url, product_name=review.product_name, option_text=review.option_text,
         purchased_at=review.purchased_at, rating=review.rating, answers=review.answers or {},

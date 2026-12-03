@@ -40,8 +40,18 @@ def sync_output(sync: models.ReviewSync | None) -> dict | None:
         return _utc(value).isoformat() if value else None
     return {"id": sync.id, "platform": sync.platform, "status": sync.status, "message": sync.message or "",
             "found": sync.found, "added": sync.added, "trigger": sync.trigger or "manual",
+            # 목록은 반영했고 다른 구매자 리뷰를 읽는 중(화면이 message 글자를 비교하지 않게)
+            "peer_stage": in_peer_stage(sync),
             "created_at": day(sync.created_at),
             "started_at": day(sync.started_at), "finished_at": day(sync.finished_at)}
+
+
+def is_vanished(review: models.ProductReview) -> bool:
+    """화면의 '기간 지남': 쇼핑몰 목록에서 사라진 등록 전 후기(missing_since), 또는 예전(DB 0029 전) 방식으로
+    사라짐 표시된 후기(failed + VANISHED 문구. 다음 가져오기가 missing_since로 옮긴다)."""
+    if review.status == "failed" and (review.error or "").strip() == VANISHED:
+        return True
+    return review.missing_since is not None and review.status in MISSING_STATUSES
 
 
 def _new_sync(owner_id: int, trigger: str, message: str, platform: str = SYNC_PLATFORMS[0]) -> models.ReviewSync:

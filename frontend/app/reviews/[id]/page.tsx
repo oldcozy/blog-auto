@@ -12,11 +12,8 @@ import {
   MUSINSA_TRIAL_HISTORY_APP_URL,
   MUSINSA_TRIAL_HISTORY_URL,
   loginsApi,
-  isReviewVanished,
   REVIEW_MISSING_NOTE,
   REVIEW_BADGE,
-  REVIEW_MAX_PHOTOS,
-  REVIEW_MIN_DRAFT,
   REVIEW_STATUS_LABEL,
   reviewLength,
   reviewApi,
@@ -34,7 +31,6 @@ import { cleanAnswers, ReviewFields, surveyStepText, type ReviewFieldsValue } fr
 import styles from "../Reviews.module.css";
 
 const REFRESH_MS = 3000;
-const FINAL_MAX = 3000;
 
 const dateTime = (iso: string) =>
   new Date(iso).toLocaleString("ko-KR", { month: "long", day: "numeric", hour: "numeric", minute: "2-digit" });
@@ -276,7 +272,7 @@ export default function ReviewPage() {
   const platformName = rules.platform_name;
   const hasPolished = Boolean(review.polished.trim());
   const showCompare = hasPolished && (status === "polished" || status === "failed" || status === "needs_review");
-  const draftShort = fields.draft.trim().length < REVIEW_MIN_DRAFT;
+  const draftShort = fields.draft.trim().length < rules.draft_min;
   const hasTitle = rules.title_max > 0;
   const titleTooLong = hasTitle && title.trim().length > rules.title_max;
   // 앱(PC의 Aside)이 대신 올리지 않는 쇼핑몰(지금은 무신사)은 복사해 직접 올린다(BACKLOG R2)
@@ -285,7 +281,7 @@ export default function ReviewPage() {
   // 대신 올리는 쇼핑몰(쿠팡)은 별점이 있어야 등록할 수 있다(저장 전 입력 칸 값으로 본다, BACKLOG R3)
   const needsRating = rules.rating_required && !fields.rating;
   const disabled = Boolean(busy);
-  const vanished = isReviewVanished(review);
+  const vanished = review.vanished;
   const polishedLength = reviewLength(review.polished, rules);
   const polishedShort = hasPolished && polishedLength < rules.text_min;
   const ref = review.style_ref;
@@ -499,7 +495,7 @@ export default function ReviewPage() {
           <textarea
             id="final_text"
             rows={10}
-            maxLength={FINAL_MAX}
+            maxLength={rules.final_max}
             value={finalText}
             disabled={!editable || disabled}
             onChange={(e) => setFinalText(e.target.value)}
@@ -701,11 +697,11 @@ export default function ReviewPage() {
         <div className="card-head">
           <h2 id="photos-heading">사진</h2>
           <span className="muted small">
-            {review.photos.length}/{REVIEW_MAX_PHOTOS}장
+            {review.photos.length}/{rules.max_photos}장
           </span>
         </div>
         <p className="card-sub">이 순서대로 {platformName}에 붙어요. 얼굴이 나온 사진은 &quot;얼굴 가리기&quot;를 켜요.</p>
-        {editable && review.photos.length < REVIEW_MAX_PHOTOS && (
+        {editable && review.photos.length < rules.max_photos && (
           <>
             <label htmlFor="add-photos" className="sr-only">
               사진 더하기
@@ -766,7 +762,7 @@ export default function ReviewPage() {
             {busy === "첨삭 요청하는 중"
               ? busy
               : draftShort
-                ? `초안을 ${REVIEW_MIN_DRAFT}자 이상 적어요`
+                ? `초안을 ${rules.draft_min}자 이상 적어요`
                 : hasPolished
                   ? "다시 첨삭 받기"
                   : "첨삭 받기"}

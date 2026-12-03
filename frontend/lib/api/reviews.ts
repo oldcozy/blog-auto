@@ -92,6 +92,10 @@ export type ReviewRules = {
   tip_max: number;
   /** 초안이 이보다 짧으면 '조금만 더 적어 주시면 좋아요' 질문을 보여 준다 */
   draft_help_chars: number;
+  /** 쇼핑몰과 상관없이 같은 한도: 사진 수, 첨삭을 받을 수 있는 초안 글자 수, 등록할 글 입력 칸의 최대 글자 수 */
+  max_photos: number;
+  draft_min: number;
+  final_max: number;
 };
 
 /** 무신사 만족도 한 줄. step: 1 = 왼쪽 끝(left) ~ 5 = 오른쪽 끝(right), 무신사 화면의 동그라미 순서 그대로. 안 골랐으면 없음 */
@@ -130,6 +134,8 @@ export type Review = {
   delivered_at: string | null;
   /** 쿠팡 '리뷰 쓸 수 있는 상품' 목록에서 사라진 때(가져오기가 끝까지 읽었을 때만 채움). 다시 보이면 null */
   missing_since?: string | null;
+  /** 기간 지남: 쇼핑몰 목록에서 사라진 등록 전 후기(서버가 판정. 다시 나타나면 false) */
+  vanished: boolean;
   post_detail: string;
   posted_at: string | null;
   created_at: string;
@@ -190,6 +196,8 @@ export type ReviewSync = {
   added: number;
   /** manual(버튼) / daily(하루 한 번 자동) / login_check([다시 로그인했어요] 확인 작업) */
   trigger?: "manual" | "daily" | "login_check";
+  /** 목록은 반영했고 다른 구매자 리뷰를 읽는 중 */
+  peer_stage?: boolean;
   started_at: string | null;
   finished_at: string | null;
   created_at: string;
@@ -211,21 +219,12 @@ export const isSyncActive = (sync: ReviewSync | null | undefined) =>
 /** 서버·화면이 비교하는 글자 수(서버 review_length): 칸이 정해진 후기는 문구까지, 그 밖에는 무상 제공 문구를 뺀 본문 */
 export const reviewLength = (text: string, rules: ReviewRules) =>
   (rules.fixed_box || !rules.notice ? text : text.replace(rules.notice, "")).trim().length;
-export const REVIEW_MAX_PHOTOS = 10;
 
 /** 무신사 체험단 응모 내역 당첨 탭(후기 작성 버튼이 있는 곳). 휴대폰은 앱 주소로 연다(체험단 카드와 같은 방식) */
 export const MUSINSA_TRIAL_HISTORY_URL = "https://www.musinsa.com/preuser/history?tab=win";
 export const MUSINSA_TRIAL_HISTORY_APP_URL = `musinsaad://web?link=${encodeURIComponent(MUSINSA_TRIAL_HISTORY_URL)}`;
-export const REVIEW_MIN_DRAFT = 10;
-/** 예전 가져오기가 '쿠팡 목록에서 사라짐'으로 실패 처리한 후기(서버 review_agent.VANISHED 문구). */
-export const REVIEW_VANISHED = "쿠팡 리뷰 작성 목록에서 사라졌어요(작성 기간이 지났거나 이미 작성됨)";
-/** 서버가 사라짐(missing_since)을 표시하는 등록 전 상태(review_agent.MISSING_STATUSES) */
-const REVIEW_MISSING_STATUSES: ReviewStatus[] = ["todo", "draft", "polishing", "polished"];
+/** 기간 지남(review.vanished) 후기에 보여 주는 안내 */
 export const REVIEW_MISSING_NOTE = "쿠팡 '리뷰 쓸 수 있는 상품'에서 사라졌어요. 기간이 지났거나 이미 리뷰를 썼을 수 있어요.";
-/** 기간 지남: 쿠팡 목록에서 사라진 등록 전 후기(다시 나타나면 서버가 표시를 지운다). */
-export const isReviewVanished = (review: Pick<Review, "status" | "error" | "missing_since">) =>
-  (!!review.missing_since && REVIEW_MISSING_STATUSES.includes(review.status)) ||
-  (review.status === "failed" && review.error.trim() === REVIEW_VANISHED);
 
 /** 작성 기한 표시. 날짜면 D-3·D-day·기간 지남(7일 이내·지남은 urgent), 날짜가 아니면 화면 문구 그대로. */
 export function reviewDeadline(deadline: string | undefined, today: Date = new Date()): { text: string; urgent: boolean } | null {
