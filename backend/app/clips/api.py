@@ -4,6 +4,7 @@
 - 대본 만들기·영상 만들기는 상태 칸을 대기열로 쓰고 워커가 하나씩 처리한다(app/worker.py 클립 부분)
 - 장면 표·설명글·음악 고치기는 덮어쓰기 방지(base_updated_at이 다르면 409)
 - 음악은 계정별(남의 음악은 목록에도 안 보이고 고를 수도 없다)
+- 영상 스타일(기본·숏폼 자막형·정보형)은 클립마다 고르고 바꿀 수 있다. 바꾸면 만든 영상은 '예전 영상'
 """
 
 import shutil
@@ -40,6 +41,7 @@ STATUS_LABELS = {
     models.CLIP_FAILED: "실패",
 }
 EDITABLE = (models.CLIP_NEW, models.CLIP_READY, models.CLIP_DONE, models.CLIP_FAILED)
+ClipStyle = Literal["basic", "shorts", "info"]
 
 
 def clip_dir(clip_id: int) -> Path:
@@ -61,6 +63,7 @@ class SceneIn(BaseModel):
 class ClipCreate(BaseModel):
     post_id: int
     make_script: bool = True  # 만들면서 바로 대본 만들기를 대기열에 넣는다(사용자가 누른 것)
+    style: ClipStyle = models.CLIP_STYLE_BASIC  # 화면은 숏폼 자막형을 먼저 골라 둔다
 
 
 class ClipUpdate(BaseModel):
@@ -69,6 +72,8 @@ class ClipUpdate(BaseModel):
     caption: str | None = Field(default=None, max_length=limits.CAPTION_MAX)
     hashtags: list[str] | None = Field(default=None, max_length=30)
     music_id: int | None = None  # 보낼 때만 바꾼다. null이면 '음악 없음'
+    style: ClipStyle | None = None
+    headline: str | None = Field(default=None, max_length=100)  # 정보형 위 제목(표시 빼고 20자로 맞춘다)
 
 
 class ClipAction(BaseModel):
@@ -95,6 +100,9 @@ class ClipOut(BaseModel):
     id: int
     status: str
     status_label: str
+    style: str
+    style_label: str
+    headline: str
     post_id: int | None
     post: ClipPostOut | None  # 글이 지워졌으면 null(영상은 남는다)
     scenes: list[dict]
@@ -170,6 +178,7 @@ def clip_out(clip: models.Clip, user: models.User) -> ClipOut:
     owner = clip.owner
     return ClipOut(
         id=clip.id, status=clip.status, status_label=STATUS_LABELS.get(clip.status, clip.status),
+        style=clip.style, style_label=limits.STYLE_LABELS.get(clip.style, clip.style), headline=clip.headline or "",
         post_id=clip.post_id, post=_post_out(clip.post), scenes=list(clip.scenes or []),
         total_seconds=limits.total_seconds(clip.scenes or []),
         caption=clip.caption or "", hashtags=list(clip.hashtags or []),
@@ -341,7 +350,7 @@ def create_clip(data: ClipCreate, session: Session = Depends(get_session), user:
         raise HTTPException(422, "글을 찾을 수 없어요. 목록을 새로고침해 주세요")
     _own_post(session, post.id, user)
     clip = models.Clip(
-        owner_id=user.id, post_id=post.id,
+        owner_id=user.id, post_id=post.id, style=data.style,
         status=models.CLIP_SCRIPT_QUEUED if data.make_script else models.CLIP_NEW,
     )
     session.add(clip)
@@ -360,7 +369,8 @@ def get_clip(clip_id: int, session: Session = Depends(get_session), user: models
 def update_clip(
     clip_id: int, data: ClipUpdate, session: Session = Depends(get_session), user: models.User = Depends(current_user),
 ) -> ClipOut:
-    """장면 표·설명글·해시태그·음악 고치기. 대본·영상을 만드는 중에는 못 고친다. 영상 뒤 장면·음악을 바꾸면 '예전 영상'."""
+    """장면 표·설명글·해시태그·음악·스타일·위 제목 고치기. 대본·영상을 만드는 중에는 못 고친다.
+    영상 뒤 장면·음악·스타일(정보형이면 위 제목도)을 바꾸면 '예전 영상'."""
     clip = _get(clip_id, session, user, lock=True)
     _require(clip, *EDITABLE)
     _check_not_stale(clip, data.base_updated_at)
@@ -387,6 +397,13 @@ def update_clip(
                 raise HTTPException(422, "고른 음악을 찾을 수 없어요. 음악 목록을 새로고침해 주세요")
         changed_video = changed_video or data.music_id != clip.music_id
         clip.music_id = data.music_id
+    if data.style is not None:
+        changed_video = changed_video or data.style != clip.style
+        clip.style = data.style
+    if data.headline is not None:
+        headline = limits.clean_headline(data.headline)
+        changed_video = changed_video or (headline != clip.headline and clip.style == models.CLIP_STYLE_INFO)
+        clip.headline = headline
     if clip.scenes and clip.status in (models.CLIP_NEW, models.CLIP_FAILED):
         clip.status = models.CLIP_READY
         clip.error = ""
