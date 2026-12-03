@@ -758,6 +758,11 @@ CLIP_STATUSES = (
     CLIP_NEW, CLIP_SCRIPT_QUEUED, CLIP_SCRIPTING, CLIP_READY, CLIP_RENDER_QUEUED, CLIP_RENDERING, CLIP_DONE, CLIP_FAILED,
 )
 CLIP_WORKING = (CLIP_SCRIPT_QUEUED, CLIP_SCRIPTING, CLIP_RENDER_QUEUED, CLIP_RENDERING)
+# 영상 스타일(2026-12-04 사용자 결정). 1단계 영상은 basic, 예전 클립도 basic
+CLIP_STYLE_BASIC = "basic"  # 기본: 천천히 확대·이동, 아래쪽 자막 상자
+CLIP_STYLE_SHORTS = "shorts"  # 숏폼 자막형: 빠른 컷·펀치인, 크고 굵은 자막이 구절씩, 강조 단어 색
+CLIP_STYLE_INFO = "info"  # 정보형: 위 제목 띠 고정, 가운데 사진, 아래 자막, 마지막은 가게 정보 카드
+CLIP_STYLES = (CLIP_STYLE_BASIC, CLIP_STYLE_SHORTS, CLIP_STYLE_INFO)
 
 
 class ClipMusic(Base):
@@ -793,6 +798,9 @@ class Clip(Base):
         ForeignKey("posts.id", name="fk_clips_post_id", ondelete="SET NULL"), nullable=True, index=True
     )
     status: Mapped[str] = mapped_column(String(20), default=CLIP_NEW, index=True)
+    style: Mapped[str] = mapped_column(String(20), default=CLIP_STYLE_BASIC, server_default=CLIP_STYLE_BASIC)
+    # 정보형 위 제목 띠의 큰 줄(AI가 대본과 함께 만들고 사람이 고친다). 다른 스타일에서는 쓰지 않는다
+    headline: Mapped[str] = mapped_column(String(100), default="", server_default="")
     scenes: Mapped[list[dict]] = mapped_column(JSON, default=list)
     caption: Mapped[str] = mapped_column(Text, default="")  # 올릴 때 쓸 설명글
     hashtags: Mapped[list[str]] = mapped_column(JSON, default=list)  # '#' 없이
