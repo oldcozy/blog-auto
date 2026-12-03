@@ -129,12 +129,17 @@ def _daily_due(session: Session, owner_id: int, at: datetime) -> datetime | None
         if first is None:
             return None
         return datetime.combine(_kst_day(first), datetime.min.time(), tzinfo=KST)
-    last = session.scalars(select(models.TrialCheck).where(
+    recent = session.scalars(select(models.TrialCheck).where(
         models.TrialCheck.owner_id == owner_id, models.TrialCheck.trigger != LOGIN_TRIGGER,
-    ).order_by(models.TrialCheck.id.desc()).limit(1)).first()
-    if last is None:
+    ).order_by(models.TrialCheck.id.desc()).limit(2)).all()
+    if not recent:
         return at
+    last = recent[0]
     if last.status == "failed":
+        # 자동 확인이 연결기가 다시 켜지는 바람에 닫혔으면 24시간을 기다리지 않고 한 번 바로 다시(2026-12-03).
+        # 다시 만든 것도 같은 이유로 닫히면 그때는 24시간 뒤(연결기가 계속 죽는 동안 Aside를 되풀이해 돌리지 않게)
+        if last.trigger == "daily" and _restarted(last) and not (len(recent) > 1 and _restarted(recent[1])):
+            return at
         # 실패한 뒤 무신사 로그인이 다시 확인됐으면([다시 로그인했어요]) 24시간을 기다리지 않고 바로(T3)
         row = logins.get(session, owner_id, logins.MUSINSA)
         ended = _utc(last.finished_at or last.updated_at)
@@ -144,6 +149,11 @@ def _daily_due(session: Session, owner_id: int, at: datetime) -> datetime | None
         if isinstance(last.result, dict) and last.result.get("challenge") and not blocked.is_blocked(session, owner_id):
             return at
     return _utc(last.created_at) + DAILY_INTERVAL
+
+
+def _restarted(check: models.TrialCheck) -> bool:
+    """연결기가 다시 켜져서 실패로 닫힌 확인인지(checks.fail_check의 restarted)."""
+    return check.status == "failed" and isinstance(check.result, dict) and bool(check.result.get("restarted"))
 
 
 def auto_check_allowed(session: Session, user: models.User) -> bool:

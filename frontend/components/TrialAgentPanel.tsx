@@ -18,6 +18,10 @@ export const LABELS: Record<string, string> = {
   preflight_failed: "시작 전 점검 실패 · 상품은 대기 유지",
 };
 
+/** 맨 위 상태 줄에 보이는 신청 작업 이름("신청: PC 전달 대기" 등). 이름표는 LABELS 한 벌만 쓴다. */
+export const applyLabel = (status: string) =>
+  status === "running" ? LABELS.running : `신청: ${LABELS[status] ?? LABELS.running}`;
+
 export const FINISHED = ["completed", "cancelled", "preflight_failed"];
 
 /** 응답이 유실되어도 같은 요청 번호로 다시 보내 중복 실행을 막는다. */

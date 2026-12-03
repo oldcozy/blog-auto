@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 
-import { isCheckActive, isNotFound, trialApi, type TrialCheck, type TrialCheckMode, type TrialCheckState } from "@/lib/api";
+import { isCheckActive, trialApi, type TrialCheck, type TrialCheckMode, type TrialCheckState } from "@/lib/api";
 import { NO_ASIDE_PROFILE } from "@/lib/session";
 
 import styles from "./Trials.module.css";
@@ -27,12 +27,16 @@ function summary(check: TrialCheck): string {
 }
 
 type Props = {
+  /** 결과 확인 상태(페이지의 useTrialJobs가 읽는다). 아직 못 읽었으면 null. */
+  state: TrialCheckState | null;
+  /** 예전 서버(결과 확인 API 없음): 아무것도 보이지 않는다. */
+  unsupported: boolean;
+  /** 내가 시작·중단한 확인을 바로 반영한다(목록 다시 읽기는 useTrialJobs가 작업이 바뀔 때 한 번 한다). */
+  onCheck: (check: TrialCheck) => void;
   /** 내 계정에 Aside 프로필이 없을 때 보일 안내(페이지와 같은 문구). */
   noProfile: ReactNode;
   /** 신청 설정의 하루 한 번 자동 확인(예전 서버면 undefined). */
   autoCheck: boolean | undefined;
-  /** 확인이 끝나 목록을 다시 받아야 할 때. */
-  onChanged: () => void;
   /** 신청 카드 안 한 줄(버튼만, 자세한 숫자·자동 확인 안내는 접힌 '자세히'). */
   compact?: boolean;
 };
@@ -90,50 +94,11 @@ export function needsFirstImport(state: TrialCheckState | null): boolean {
 
 /**
  * 신청함 위 결과 확인: Aside가 내 무신사 체험단 응모 내역을 읽기만 해서 당첨/미당첨을 반영한다.
- * 진행 중이면 4초, 아니면 30초마다 상태를 본다. 예전 서버(404)면 아무것도 보이지 않는다.
+ * 상태는 페이지가 한 번 읽어 넘겨준다. 예전 서버(404)면 아무것도 보이지 않는다.
  */
-export function TrialCheckPanel({ noProfile, autoCheck, onChanged, compact = false }: Props) {
-  const [state, setState] = useState<TrialCheckState | null>(null);
-  const [unsupported, setUnsupported] = useState(false);
+export function TrialCheckPanel({ state, unsupported, onCheck, noProfile, autoCheck, compact = false }: Props) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const changedRef = useRef(onChanged);
-  changedRef.current = onChanged;
-  const lastVersion = useRef("");
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const refreshRef = useRef<() => void>(() => {});
-
-  useEffect(() => {
-    let stopped = false;
-    async function refresh() {
-      if (timerRef.current) clearTimeout(timerRef.current);
-      let active = false;
-      try {
-        const next = await trialApi.checkState();
-        if (stopped) return;
-        setState(next);
-        active = isCheckActive(next.check);
-        const check = next.check;
-        const version = check ? `${check.id}:${check.status}` : "";
-        // 진행 중이던 확인이 끝나면 목록을 다시 받는다(처음 열었을 때는 부르지 않는다)
-        if (lastVersion.current && lastVersion.current !== version && check && !isCheckActive(check)) changedRef.current();
-        lastVersion.current = version;
-      } catch (e) {
-        if (stopped) return;
-        if (isNotFound(e)) {
-          setUnsupported(true);
-          return;
-        }
-      }
-      if (!stopped) timerRef.current = setTimeout(refresh, active ? 4000 : 30000);
-    }
-    refreshRef.current = () => void refresh();
-    void refresh();
-    return () => {
-      stopped = true;
-      if (timerRef.current) clearTimeout(timerRef.current);
-    };
-  }, []);
 
   if (unsupported) return null;
 
@@ -152,9 +117,7 @@ export function TrialCheckPanel({ noProfile, autoCheck, onChanged, compact = fal
     setError("");
     try {
       const created = await trialApi.startCheck(mode);
-      setState((current) => (current ? { ...current, check: created } : current));
-      lastVersion.current = `${created.id}:${created.status}`;
-      refreshRef.current();
+      onCheck(created);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -168,8 +131,7 @@ export function TrialCheckPanel({ noProfile, autoCheck, onChanged, compact = fal
     setError("");
     try {
       const cancelled = await trialApi.cancelCheck(check.id);
-      setState((current) => (current ? { ...current, check: cancelled } : current));
-      refreshRef.current();
+      onCheck(cancelled);
     } catch (e) {
       setError((e as Error).message);
     } finally {
