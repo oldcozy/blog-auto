@@ -56,6 +56,19 @@ export const clipStyleLabel = (style: ClipStyle) => CLIP_STYLES.find((s) => s.ke
 /** 장면 하나. photo는 글의 사진 번호([사진N], 1부터). */
 export type ClipScene = { photo: number; text: string; seconds: number };
 
+/** 대본 기획 하나(docs/tasks/clips.md '기획'). */
+export type ClipConcept = { title: string; idea: string; hook: string };
+
+/** 대본 기획. 예전 클립·대본 없는 클립은 빈 객체. */
+export type ClipPlan = {
+  understanding?: string;
+  concepts?: ClipConcept[];
+  chosen?: number;
+  why?: string;
+  /** 지금까지 본 기획 이름(다른 기획 더 보기 때 피한다). */
+  seen?: string[];
+};
+
 export type ClipPhoto = { position: number; id: number; url: string; note: string };
 
 export type Clip = {
@@ -66,6 +79,7 @@ export type Clip = {
   style_label: string;
   /** 정보형 위 제목(다른 스타일은 쓰지 않음). */
   headline: string;
+  plan: ClipPlan;
   post_id: number | null;
   /** 글이 지워졌으면 null(영상은 남는다). */
   post: { id: number; title: string; name: string; area: string; status: PostStatus; photos: ClipPhoto[] } | null;
@@ -129,8 +143,9 @@ export const clipApi = {
   create: (postId: number, makeScript: boolean, style: ClipStyle) =>
     request<Clip>("/clips", json("POST", { post_id: postId, make_script: makeScript, style })),
   update: (id: number, data: ClipUpdate) => request<Clip>(`/clips/${id}`, json("PATCH", data)),
-  script: (id: number, baseUpdatedAt?: string) =>
-    request<Clip>(`/clips/${id}/script`, json("POST", { base_updated_at: baseUpdatedAt })),
+  /** concept: 이 기획으로 다시 쓰기, avoid: 이것들(+지금까지 본 기획)과 다른 기획 3개부터. 없으면 처음처럼. */
+  script: (id: number, baseUpdatedAt?: string, choice?: { concept: ClipConcept } | { avoid: string[] }) =>
+    request<Clip>(`/clips/${id}/script`, json("POST", { base_updated_at: baseUpdatedAt, ...choice })),
   render: (id: number, baseUpdatedAt?: string) =>
     request<Clip>(`/clips/${id}/render`, json("POST", { base_updated_at: baseUpdatedAt })),
   cancel: (id: number) => request<Clip>(`/clips/${id}/cancel`, json("POST")),
