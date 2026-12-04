@@ -8,6 +8,24 @@ export function clipBadge(clip: Clip): string {
   return "draft";
 }
 
+/** 쇼츠 자막형 위 제목('작은 줄\n큰 줄[\n큰 줄]', 서버 scenes.top_title_parts와 같은 규칙). 줄 바꿈이 없으면 큰 줄만. */
+export function splitTopTitle(headline: string): { small: string; big: string } {
+  const text = (headline ?? "").replaceAll("\r", "");
+  if (!text.includes("\n")) return { small: "", big: text };
+  const [small, ...rest] = text.split("\n");
+  return { small, big: rest.join("\n") };
+}
+
+/** 작은 줄·큰 줄을 저장할 모양으로. 둘 다 비면 빈 값(위 제목을 그리지 않음). */
+export function joinTopTitle(small: string, big: string): string {
+  return small.trim() || big.trim() ? `${small}\n${big}` : "";
+}
+
+/** 정보형에서 보이는 위 제목: 쇼츠 모양이면 큰 줄만 한 줄로. */
+export function infoHeadline(headline: string): string {
+  return headline.includes("\n") ? splitTopTitle(headline).big.split("\n").join(" ").trim() : headline;
+}
+
 export function clipName(clip: Clip): string {
   return clip.post?.name || clip.post?.title || `클립 #${clip.id}`;
 }

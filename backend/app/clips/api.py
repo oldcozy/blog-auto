@@ -4,7 +4,7 @@
 - 대본 만들기·영상 만들기는 상태 칸을 대기열로 쓰고 워커가 하나씩 처리한다(app/worker.py 클립 부분)
 - 장면 표·설명글·음악 고치기는 덮어쓰기 방지(base_updated_at이 다르면 409)
 - 음악은 계정별(남의 음악은 목록에도 안 보이고 고를 수도 없다)
-- 영상 스타일(기본·숏폼 자막형·정보형)은 클립마다 고르고 바꿀 수 있다. 바꾸면 만든 영상은 '예전 영상'
+- 영상 스타일(기본·쇼츠 자막형·정보형)은 클립마다 고르고 바꿀 수 있다. 바꾸면 만든 영상은 '예전 영상'
 """
 
 import shutil
@@ -63,7 +63,7 @@ class SceneIn(BaseModel):
 class ClipCreate(BaseModel):
     post_id: int
     make_script: bool = True  # 만들면서 바로 대본 만들기를 대기열에 넣는다(사용자가 누른 것)
-    style: ClipStyle = models.CLIP_STYLE_BASIC  # 화면은 숏폼 자막형을 먼저 골라 둔다
+    style: ClipStyle = models.CLIP_STYLE_BASIC  # 화면은 쇼츠 자막형을 먼저 골라 둔다
 
 
 class ClipUpdate(BaseModel):
@@ -73,7 +73,7 @@ class ClipUpdate(BaseModel):
     hashtags: list[str] | None = Field(default=None, max_length=30)
     music_id: int | None = None  # 보낼 때만 바꾼다. null이면 '음악 없음'
     style: ClipStyle | None = None
-    headline: str | None = Field(default=None, max_length=100)  # 정보형 위 제목(표시 빼고 20자로 맞춘다)
+    headline: str | None = Field(default=None, max_length=100)  # 위 제목(정보형 한 줄 20자, 쇼츠 '작은 줄\n큰 줄')
 
 
 class ClipAction(BaseModel):
@@ -422,8 +422,9 @@ def update_clip(
         changed_video = changed_video or data.style != clip.style
         clip.style = data.style
     if data.headline is not None:
-        headline = limits.clean_headline(data.headline)
-        changed_video = changed_video or (headline != clip.headline and clip.style == models.CLIP_STYLE_INFO)
+        headline = limits.headline_for_style(data.headline, clip.style)  # 쇼츠는 '작은 줄\n큰 줄', 정보형은 한 줄
+        changed_video = changed_video or (
+            headline != clip.headline and clip.style in (models.CLIP_STYLE_INFO, models.CLIP_STYLE_SHORTS))
         clip.headline = headline
     if clip.scenes and clip.status in (models.CLIP_NEW, models.CLIP_FAILED):
         clip.status = models.CLIP_READY

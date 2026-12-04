@@ -3,8 +3,9 @@
 장면 하나: {"photo": 사진 번호(글의 [사진N], 1부터), "text": 자막, "seconds": 길이(초)}.
 첫 장면은 멈추게 하는 한 문장(크게), 마지막 장면은 가게 이름·지역(+ 영상이 '자세한 후기는 블로그에서'를 붙인다).
 
-자막 표시(2026-12-04, 스타일): `==단어==`는 강조 색(블로그 본문과 같은 꼴), 줄 바꿈은 숏폼 자막형에서 한 구절씩 차례로 나온다.
-글자 수 상한은 `==` 표시를 빼고 센다. 기본 스타일 영상은 표시를 지우고 그린다.
+자막 표시(2026-12-04, 스타일): `==단어==`는 강조 색(블로그 본문과 같은 꼴). 정보형만 남기고, 기본·쇼츠 자막형은
+표시를 지우고 그린다(4단계: 실제 쇼츠는 강조 색이 없다). 글자 수 상한은 `==` 표시를 빼고 센다.
+위 고정 제목(clips.headline): 정보형은 한 줄, 쇼츠 자막형은 '작은 줄\n큰 줄(두 줄까지)'(top_title_parts).
 """
 
 import re
@@ -18,11 +19,13 @@ SCENES_MAX = 10
 SECONDS_MIN = 1.5
 SECONDS_MAX = 8.0
 TOTAL_MAX = 60.0
-# 자막: 한 줄 16자 안팎, 최대 2줄(숏폼 자막형은 3구절). 줄은 영상이 글자 폭에 맞춰 나눈다(직접 줄을 바꾸면 그대로)
+# 자막: 한 줄 16자 안팎, 최대 2줄(쇼츠 자막형도 2줄). 줄은 영상이 글자 폭에 맞춰 나눈다(직접 줄을 바꾸면 그대로)
 TEXT_LINE = 16
 TEXT_MAX = 34
-LINES_MAX = 3  # 화면에서 고칠 때 살리는 줄 수(숏폼 자막형의 구절 수). 기본·정보형 영상은 2줄로 다시 맞춘다
+LINES_MAX = 3  # 화면에서 고칠 때 살리는 줄 수(예전 숏폼 자막형의 구절 수). 기본·정보형 영상은 2줄로 다시 맞춘다
 HEADLINE_MAX = 20  # 정보형 위 제목(표시 빼고)
+TOP_SMALL_MAX = 24  # 쇼츠 자막형 위 제목 작은 줄
+TOP_BIG_MAX = 26  # 쇼츠 자막형 위 제목 큰 줄(두 줄 합쳐서, 줄 바꿈 빼고)
 CAPTION_MAX = 1000
 HASHTAGS_MAX = 10
 HASHTAG_LEN = 30
@@ -56,8 +59,8 @@ STYLES: dict[str, StyleSpec] = {
         TEXT_MAX, TEXT_MAX - 6, 2, False,
     ),
     models.CLIP_STYLE_SHORTS: StyleSpec(
-        models.CLIP_STYLE_SHORTS, "숏폼 자막형", "빠른 컷, 크고 굵은 자막이 구절씩, 핵심 단어 색", 6, 10, 1.5, 3.0, 15.0, 30.0,
-        26, 20, 3, True,
+        models.CLIP_STYLE_SHORTS, "쇼츠 자막형", "꽉 찬 화면에 작은 자막이 이어 말하듯", 6, 10, 1.5, 3.0, 15.0, 30.0,
+        24, 20, 2, False,
     ),
     models.CLIP_STYLE_INFO: StyleSpec(
         models.CLIP_STYLE_INFO, "정보형", "위 제목 띠 고정, 가운데 사진, 마지막에 가게 정보", 5, 8, 3.0, 4.0, 20.0, 40.0,
@@ -138,36 +141,43 @@ def clean_headline(text: str) -> str:
     return clip_text(strip_marks(line), HEADLINE_MAX)
 
 
-def phrases(text: str, max_phrases: int = 3, phrase_len: int = 9) -> list[str]:
-    """숏폼 자막형: 장면 자막을 차례로 보여 줄 구절로 나눈다. 직접 바꾼 줄이 있으면 줄이 구절,
-    없으면 낱말 경계에서 phrase_len자 안팎으로 나눈다(강조 표시는 낱말 안에 있으면 그대로 따라간다)."""
-    lines = [line.strip() for line in str(text or "").split("\n") if strip_marks(line).strip()]
-    if len(lines) > 1:
-        return lines[:max_phrases - 1] + [" ".join(lines[max_phrases - 1:])] if len(lines) > max_phrases else lines
-    line = lines[0] if lines else ""
-    if visible_len(line) <= phrase_len + 2:
-        return [line] if line else []
-    words = _mark_safe_words(line)
-    target = max(phrase_len, -(-visible_len(line) // max_phrases))  # 구절 수가 max_phrases를 넘지 않게
-    result, current = [], ""
-    for word in words:
-        joined = f"{current} {word}".strip()
-        if current and visible_len(joined) > target:
-            result.append(current)
-            current = word
-        else:
-            current = joined
-    if current:
-        result.append(current)
-    if len(result) > max_phrases:
-        result = result[:max_phrases - 1] + [" ".join(result[max_phrases - 1:])]
-    return result
+def _one_line(text: str) -> str:
+    return " ".join(strip_marks(text).replace("\n", " ").split())
 
 
-def _mark_safe_words(line: str) -> list[str]:
-    """띄어쓰기로 나누되 ==여러 낱말== 강조는 한 덩어리로 둔다."""
-    tokens = re.findall(r"==[^=]+==\S*|\S+", line)
-    return tokens or [line]
+def top_title_parts(text: str) -> tuple[str, list[str]]:
+    """쇼츠 자막형 위 제목 → (작은 줄, 큰 줄들). 줄 바꿈이 없으면 큰 줄만(정보형에서 쓰던 값),
+    있으면 첫 줄이 작은 줄(비어도 됨)이고 나머지가 큰 줄(두 줄까지)."""
+    text = str(text or "").replace("\r", "")
+    if "\n" not in text:
+        line = _one_line(text)
+        return "", [line] if line else []
+    small, rest = text.split("\n", 1)
+    big = [_one_line(line) for line in rest.split("\n")]
+    big = [line for line in big if line]
+    if len(big) > 2:
+        big = [big[0], " ".join(big[1:])]
+    return _one_line(small), big
+
+
+def clean_top_title(text: str) -> str:
+    """쇼츠 자막형 위 제목을 저장할 모양('작은 줄\n큰 줄[\n큰 줄]', 강조 표시 없음)으로. 둘 다 비면 빈 값."""
+    small, big = top_title_parts(text)
+    small = clip_text(small, TOP_SMALL_MAX) if len(small) > TOP_SMALL_MAX else small
+    if sum(len(line) for line in big) > TOP_BIG_MAX:
+        big = [clip_text(" ".join(big), TOP_BIG_MAX)]
+    if not small and not big:
+        return ""
+    return "\n".join([small, *big]) if big else small + "\n"  # 작은 줄만 있어도 줄 바꿈을 남겨 큰 줄과 헷갈리지 않게
+
+
+def headline_for_style(text: str, style: str | None) -> str:
+    """위 제목을 스타일에 맞게 다듬는다. 정보형은 한 줄(쇼츠 모양이면 큰 줄만), 쇼츠는 작은 줄 + 큰 줄."""
+    if style == models.CLIP_STYLE_SHORTS:
+        return clean_top_title(text)
+    if "\n" in str(text or ""):
+        text = " ".join(top_title_parts(text)[1])
+    return clean_headline(text)
 
 
 # ---------- 장면 표 ----------

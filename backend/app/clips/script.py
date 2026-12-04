@@ -2,11 +2,14 @@
 
 Claude에게는 JSON 하나만 달라고 한다. 모양이 틀리면 한 번 다시 묻고, 그래도 틀리면 실패로 닫는다.
 AI_PROVIDER=fake(테스트·임시 앱)면 Claude를 부르지 않고 글로 정해진 대본을 만든다.
-스타일(기본·숏폼 자막형·정보형)마다 말투·자막 길이·장면 수·강조 표시·(정보형) 위 제목을 다르게 요구한다(docs/tasks/clips.md '스타일').
+스타일(기본·쇼츠 자막형·정보형)마다 말투·자막 길이·장면 수·강조 표시·(정보형) 위 제목을 다르게 요구한다(docs/tasks/clips.md '스타일').
 
 3단계(docs/tasks/clips.md '기획'): 글을 요약하지 않는다. Claude를 숏폼 기획·편집자로 세우고 글은 재료로만 쓰게 한다.
 지시문 안에서 이해 → 기획안 3개 → 하나 골라 대본 순서로 생각하게 하고, 그 생각을 답의 plan에 받아 저장한다.
 사용자가 고른 기획(ScriptRequest.concept)이나 이미 본 기획 이름(avoid)을 지시문에 넣어 다시 만들 수 있다.
+
+4단계(docs/tasks/clips.md '담백하게'): 기획은 구성·순서에서 드러내고 말은 담백하게. 유행어·과장·의문형 훅·숫자 세기를
+쓰지 않게 하고(TONE_RULES), 자막은 한 흐름의 말을 여러 장면에 나눠 이어 말하듯 쓰게 한다.
 """
 
 import json
@@ -26,6 +29,7 @@ SYSTEM_PROMPT = (
     "당신은 한국 숏폼(네이버 클립·유튜브 쇼츠·인스타 릴스) 기획·편집자입니다. "
     "블로그 후기 글은 재료일 뿐입니다. 글을 요약하지 않고, 먼저 이 가게만의 매력을 파악해 "
     "보는 사람이 끝까지 보게 할 각도를 정한 뒤 자기 말로 대본을 씁니다. "
+    "기획은 구성과 순서로 드러내고, 말은 과장 없이 담백하게 씁니다. "
     "가격·메뉴 이름·영업시간·위치·조건 같은 사실은 재료에 있는 것만 씁니다. "
     "요청한 JSON 하나만 답하고 다른 말은 덧붙이지 않습니다."
 )
@@ -38,6 +42,17 @@ PLAN_IDEA_MAX = 120
 PLAN_HOOK_MAX = 60
 PLAN_WHY_MAX = 120
 PLAN_SEEN_MAX = 15  # 지금까지 본 기획 이름(다른 기획 더 보기 때 피할 목록)
+
+# 쓰지 않는 말(4단계, 2026-12-04 사용자 의견 "너무 과장스러워"). 지시문에 예로 넣고 테스트가 들어 있는지 본다
+BANNED_WORDS = ("POV", "실화", "미쳤다", "보스", "역대급", "한 판", "찐", "무조건", "레전드")
+ANGLE_EXAMPLES = ("누구와 가기 좋은지", "공간 둘러보기", "하루 코스", "가기 전에 알아 둘 것", "이 계절에 가기 좋은 이유",
+                  "메뉴 하나 자세히")
+TONE_RULES = f"""[말투] 어느 스타일이든 지킵니다.
+- 기획은 구성과 순서에서 드러나고, 말은 담백하게 씁니다. 글쓴이가 블로그에 쓰는 정도로 차분하게, 혼잣말이나 관찰하듯("~해서", "~인데", "~보다") 씁니다. 들뜬 말투가 아닙니다.
+- 쓰지 않는 것: 유행어·밈({", ".join(BANNED_WORDS)} 같은 말), 과장("최고", "완벽" 같은 단정), 의문형 낚시 훅("~가 몇 개?", "이게 말이 돼?"), 하나·둘·셋처럼 숫자를 세며 넘기는 연출, 느낌표.
+- 훅은 구체적인 사실이나 장면을 담담한 평서문으로 씁니다(예: "트리가 네 군데 있는 카페"). 물음표로 끝내지 않습니다.
+- 자막은 장면마다 끊긴 문구를 늘어놓지 말고, 한 흐름의 말을 여러 장면에 나눠 이어 말하듯 씁니다. 예: "입구부터 트리가 있어서" → "안쪽으로 들어갈수록" → "조금씩 더 반짝여요". 장면 하나 자막은 짧게(한 줄 위주, 길어도 두 줄).
+- 설명글(caption)도 같은 말투로 씁니다."""
 
 
 @dataclass(frozen=True)
@@ -151,23 +166,24 @@ def _style_rules(request: ScriptRequest) -> tuple[str, str, str, str]:
     example = ('{{' + plan + ', "scenes": [{{"photo": 1, "text": "자막", "seconds": 3.5}}], '
                '"caption": "설명글", "hashtags": ["태그1", "태그2"]}}')
     if request.style == "shorts":
-        intro = (f"요즘 숏폼처럼 빠르게 넘어가는 세로 영상({rules.total_min:g}~{rules.total_max:g}초)입니다. "
-                 "소리 없이 봐도 읽히게 크고 굵은 자막이 한 구절씩 바뀌어 나옵니다.")
-        tone = ("이 스타일의 결은 재미와 속도입니다. 컷이 빠르게 넘어가도 한 줄 한 줄이 다음 장면을 보고 싶게 만드는 기획, "
-                "반전·상황(POV)·모아 보기처럼 빠른 컷이 사는 각도가 잘 맞습니다.")
+        intro = (f"실제 유튜브 쇼츠처럼 사진이 화면을 꽉 채우고 컷이 효과 없이 바로 넘어가는 세로 영상"
+                 f"({rules.total_min:g}~{rules.total_max:g}초)입니다. 화면 가운데 아래에 작은 자막이 이어 말하듯 나옵니다.")
+        tone = ("이 스타일의 결은 가볍게 둘러보는 흐름입니다. 컷은 2~3초로 넘어가지만 말은 서두르지 않고, "
+                "한 문장을 두세 장면에 걸쳐 이어 말합니다.")
         body = f"""1. 장면은 {rules.scenes_min}~{rules.scenes_max}개. 장면마다 쓸 사진 번호(위 목록에 있는 번호만), 자막, 길이(초)를 정합니다.
-2. 첫 장면(훅): 고른 기획의 hook을 첫 1~2초에 넘기던 손을 멈추게 하는 아주 짧은 말로({rules.first_text_max}자 안쪽, 두 줄까지).
-3. 가운데 장면: 입말로 아주 짧게. 자막 하나는 2~3구절이고 구절마다 줄을 바꿉니다(줄 하나가 화면에 한 번씩 차례로 나옵니다). 구절은 8자 안팎, 한 장면 {rules.text_max}자 안쪽. 모양 예: "줄 서는 이유\\n==한 입==에 이해됨" (JSON 글자 안의 줄 바꿈은 \\n).
-4. 강조: 장면마다 가장 중요한 한두 낱말만 ==낱말== 처럼 감쌉니다(그 낱말이 노란색으로 나옵니다). 강조가 없는 장면이 있어도 됩니다.
-5. {outro} 길이는 {seconds}. 컷이 빨라야 하니 대부분 2~2.5초로."""
+2. 첫 장면(훅): 고른 기획의 hook을 담담한 평서문 한 줄로({rules.first_text_max}자 안쪽).
+3. 가운데 장면: 자막은 한 줄 12자 안팎, 길어도 두 줄({rules.text_max}자 안쪽). 한 문장을 두세 장면에 나눠 이어지게 씁니다([말투]의 예처럼).
+4. 강조 표시(==낱말==)나 색은 쓰지 않습니다. top_title: 영상 내내 위에 고정되는 제목. small은 작은 한 줄(16자 안팎, 기획의 느낌을 담은 말), big은 큰 제목(두 줄까지, 줄마다 12자 안팎, 줄 바꿈은 \\n). 고른 기획에서 나오고 사실은 6번 규칙대로. 물음표·느낌표 없이.
+5. {outro} 길이는 {seconds}. 대부분 2~3초로."""
+        example = example.replace('"scenes"', '"top_title": {{"small": "작은 줄", "big": "큰 제목 첫 줄\\n둘째 줄"}}, "scenes"', 1)
     elif request.style == "info":
         intro = (f"한국 맛집 정보 쇼츠처럼 위쪽에 큰 제목 띠가 내내 고정되고 가운데 사진, 아래 자막이 나오는 세로 영상"
                  f"({rules.total_min:g}~{rules.total_max:g}초)입니다.")
         tone = ("이 스타일의 결은 정보를 기획으로 묶는 것입니다. 글에 있는 정보를 나열하지 말고 하나의 틀로 묶습니다"
-                "(예: 'OO 좋은 이유 3가지', '가기 전에 알아 둘 것', 'OO와 OO 중 고르기'). 위 제목(headline)도 고른 기획에서 나옵니다.")
+                "(예: '가기 전에 알아 둘 것', '이런 날 가기 좋은 이유', 'OO와 OO 중 고르기'). 위 제목(headline)도 고른 기획에서 나옵니다.")
         body = f"""1. 장면은 {rules.scenes_min}~{rules.scenes_max}개. 장면마다 쓸 사진 번호(위 목록에 있는 번호만), 자막, 길이(초)를 정합니다.
 2. headline: 영상 내내 위에 고정되는 큰 제목 한 줄. 고른 기획을 한눈에 보여 주는 말로(14자 안팎, {limits.HEADLINE_MAX}자 안쪽). 가장 중요한 낱말 하나를 ==낱말== 처럼 감싸면 강조 색으로 나옵니다.
-3. 가운데 장면: 고른 기획의 틀을 따라 장면마다 정보 하나(예: '좋은 이유 3가지'면 장면마다 이유 하나와 그 근거). 한 줄 {limits.TEXT_LINE}자 안팎, 최대 2줄({rules.text_max - 2}자 안쪽). 장면마다 핵심 낱말 하나를 ==낱말== 로 감쌀 수 있습니다.
+3. 가운데 장면: 고른 기획의 틀을 따라 장면마다 정보 하나와 그 근거를 차분하게. 한 줄 {limits.TEXT_LINE}자 안팎, 최대 2줄({rules.text_max - 2}자 안쪽). 자막에는 강조 표시를 쓰지 않습니다.
 4. 첫 장면 자막: 고른 기획의 hook({rules.first_text_max}자 안쪽).
 5. 마지막 장면: 가게 이름과 지역만 짧게 적습니다(영상이 가게 정보 카드와 '{limits.OUTRO_TAGLINE}'를 붙입니다). 길이는 {seconds}."""
         example = example.replace('"scenes"', '"headline": "위 제목", "scenes"', 1)
@@ -192,8 +208,12 @@ def look_for(post, style: str, headline: str = ""):
     if request.store_name:
         place = place.replace(request.store_name, "")
     info = tuple((name, value) for name, value in request.store_info if name in ("주소", "영업시간", "전화"))
+    if style == "shorts":
+        top = limits.clean_top_title(headline)  # 비면 위 제목을 그리지 않는다
+    else:
+        top = limits.headline_for_style(headline, style) or request.store_name
     return Look(
-        style=style, headline=limits.clean_headline(headline) or request.store_name,
+        style=style, headline=top,
         subline=" ".join(place.split()) if "|" in (post.title or "") else request.area,
         store_name=request.store_name, area=request.area, store_info=info,
     )
@@ -202,7 +222,7 @@ def look_for(post, style: str, headline: str = ""):
 def _plan_steps(request: ScriptRequest, tone: str) -> str:
     steps = f"""[생각하는 순서] 생각은 모두 답의 plan 안에만 적고, 답은 JSON 하나만 합니다.
 1. 이해(plan.understanding): 이 글에서 이 가게만의 것 한두 가지, 누구에게 좋은지, 가장 눈길을 끄는 사진이 무엇인지 생각하고 '누구에게 왜 좋은 곳인지'를 한 줄로 적습니다.
-2. 기획안 {PLAN_CONCEPTS}개(plan.concepts): 서로 다른 각도로 생각합니다. 각도 예: 찾기·모아 보기, 순위·체크리스트, 상황(POV), 비교·반전, 추천 대상. 예일 뿐이니 이 글에 더 맞는 각도가 있으면 그것을 씁니다. 기획마다 title(짧은 이름, 15자 안쪽), idea(무엇을 어떤 흐름으로 보여 주는지 한 줄), hook(첫 장면 훅 문장).
+2. 기획안 {PLAN_CONCEPTS}개(plan.concepts): 서로 다른 각도로 생각합니다. 각도 예: {", ".join(ANGLE_EXAMPLES)}. 예일 뿐이니 이 글에 더 맞는 각도가 있으면 그것을 씁니다. 기획마다 title(짧은 이름, 15자 안쪽), idea(무엇을 어떤 흐름으로 보여 주는지 한 줄), hook(첫 장면 훅 문장).
 3. 하나 고르기(plan.chosen: 0~{PLAN_CONCEPTS - 1} 번호, plan.why: 고른 이유 한 줄). 고른 기획으로 대본(scenes)과 설명글을 씁니다.
 {tone}"""
     if request.concept:
@@ -247,10 +267,12 @@ def build_prompt(request: ScriptRequest) -> str:
 
 {_plan_steps(request, tone)}
 
+{TONE_RULES}
+
 [대본 규칙]
-- 흐름은 고른 기획이 이끕니다: 훅 → 근거·전개 → 마지막 한 방 → 가게 이름·지역.
+- 흐름은 고른 기획이 이끕니다: 훅 → 근거·전개 → 마무리 한마디 → 가게 이름·지역.
 - 글 순서를 따르지 않아도 됩니다. 기획에 안 맞는 내용은 뺍니다. 사진도 기획에 맞게 고르고, 같은 사진을 다시 써도 됩니다.
-- 자막은 당신의 말로 씁니다. 글 문장을 줄여 옮기지 않습니다(특히 훅). 의견·감탄·비유·추천 대상·보는 사람에게 하는 말("저장해 두세요" 같은)은 자유롭게 씁니다.
+- 자막은 당신의 말로 씁니다. 글 문장을 줄여 옮기지 않습니다(특히 훅). 느낌·의견·추천 대상은 자유롭게 쓰되 [말투]대로 담백하게.
 - 훅은 이 가게에만 맞는 구체적인 말로 씁니다. 다른 가게에 그대로 붙여도 말이 되는 훅(예: "여기 꼭 가 보세요")은 쓰지 않습니다.
 {rules}
 6. 사실은 그대로 지킵니다: 가격·메뉴 이름·영업시간·위치·무료 주차 같은 조건은 글 본문·가게 정보 블록·사진 설명에 있는 것만 씁니다. 없는 메뉴·가격·순위·숫자를 지어내지 않습니다(느낌과 의견은 당신의 말이어도 됩니다).
@@ -307,8 +329,14 @@ def parse_answer(text: str) -> dict:
     if not isinstance(hashtags, list):
         raise ScriptShapeError("hashtags가 목록이 아님")
     headline = data.get("headline")
+    top = data.get("top_title")  # 쇼츠 자막형 위 제목 {small, big}(없거나 모양이 틀리면 비움: 다시 묻지 않는다)
+    top_title = ""
+    if isinstance(top, dict):
+        small, big = top.get("small"), top.get("big")
+        top_title = "\n".join([small if isinstance(small, str) else "", big if isinstance(big, str) else ""])
     return {"scenes": cleaned, "caption": caption, "hashtags": hashtags,
-            "headline": headline if isinstance(headline, str) else "", "plan": parse_plan(data.get("plan"))}
+            "headline": headline if isinstance(headline, str) else "", "top_title": top_title,
+            "plan": parse_plan(data.get("plan"))}
 
 
 def parse_plan(plan) -> dict:
@@ -350,8 +378,10 @@ def finish(data: dict, request: ScriptRequest) -> ClipScript:
     """모양이 맞는 답을 계약(사진 번호, 장면 수, 자막·전체 길이)에 맞춘다."""
     caption = " ".join(data["caption"].split()) if "\n" not in data["caption"] else data["caption"].strip()
     headline = ""
-    if request.style == "info":  # 정보형만 위 제목을 쓴다. 빠지면 가게 이름
+    if request.style == "info":  # 정보형 위 제목. 빠지면 가게 이름
         headline = limits.clean_headline(data.get("headline") or "") or limits.clean_headline(request.store_name)
+    elif request.style == "shorts":  # 쇼츠 자막형 위 고정 제목(작은 줄\n큰 줄). 빠지면 없음(영상에 안 그림)
+        headline = limits.clean_top_title(data.get("top_title") or "")
     return ClipScript(
         scenes=limits.normalize_ai_scenes(data["scenes"], len(request.photos), request.store_label, request.style),
         caption=caption[: limits.CAPTION_MAX],
@@ -388,9 +418,9 @@ def get_asker() -> Asker:
 
 
 FAKE_CONCEPTS = (
-    ("사진으로 먼저 보기", "가장 눈길 가는 사진부터 거꾸로 훑고 마지막에 가게 이름", "이 장면 보고 바로 감"),
-    ("가기 전 체크리스트", "가기 전에 알아 둘 것을 하나씩 짚기", "가기 전에 저장해 두세요"),
-    ("이런 날 가세요", "어떤 날, 누구와 가면 좋은지 상황으로 보여 주기", "이런 날엔 여기"),
+    ("공간 둘러보기", "가장 눈길 가는 자리부터 거꾸로 둘러보고 마지막에 가게 이름", "사진이 많이 남는 곳"),
+    ("가기 전에 알아 둘 것", "가기 전에 알아 둘 것을 하나씩 짚기", "가기 전에 알아 두면 좋은 것"),
+    ("누구와 가기 좋은지", "어떤 날, 누구와 가면 좋은지 보여 주기", "조용히 이야기 나누기 좋은 곳"),
 )
 
 
@@ -420,14 +450,14 @@ def fake_answer(prompt: str, request: ScriptRequest) -> str:
     pick = lambda i: photos[i % len(photos)].position  # noqa: E731
     lines = [p.note or p.caption for p in photos[1:]] or []
     if request.style == "shorts":
-        bodies = ["이 비주얼\n==실화?==", "보자마자\n==저장==", "누구랑 와도\n좋은 곳", "분위기까지\n==완벽==",
-                  "재방문\n==무조건=="]
-        scenes = [{"photo": pick(0), "text": f"{hook}\n==여기==", "seconds": 2.5}]
+        bodies = ["들어서자마자", "창가 자리가 먼저 보여서", "천천히 둘러보게 돼요", "자리 사이가 넉넉한 편이라",
+                  "오래 앉아 있기 좋았어요"]
+        scenes = [{"photo": pick(0), "text": hook, "seconds": 2.5}]
         scenes += [{"photo": pick(i + 1), "text": (lines[i] if i < len(lines) and lines[i] else bodies[i % len(bodies)]),
                     "seconds": 2.2} for i in range(6)]
         scenes.append({"photo": pick(len(scenes)), "text": request.store_label or name, "seconds": 2.5})
     elif request.style == "info":
-        infos = ["가기 전에 ==이것==부터", "사진 찍기 ==좋은== 자리", "자리도 넉넉하고 깔끔해요", "누구와 와도 ==좋아요=="]
+        infos = ["가기 전에 이것부터", "사진 찍기 좋은 자리", "자리도 넉넉하고 깔끔해요", "누구와 와도 편한 곳"]
         scenes = [{"photo": pick(0), "text": hook, "seconds": 3.5}]
         scenes += [{"photo": pick(i + 1), "text": (lines[i] if i < len(lines) and lines[i] else infos[i % len(infos)]),
                     "seconds": 3.5} for i in range(4)]
@@ -448,4 +478,7 @@ def fake_answer(prompt: str, request: ScriptRequest) -> str:
     }
     if request.style == "info":
         answer["headline"] = f"{request.area.split()[-1] if request.area else ''} ==맛집== {name}".strip()
+    elif request.style == "shorts":
+        answer["top_title"] = {"small": "천천히 둘러보기 좋은 곳",
+                               "big": f"{request.area.split()[-1] if request.area else ''} {name}".strip()}
     return json.dumps(answer, ensure_ascii=False)

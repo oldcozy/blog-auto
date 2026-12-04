@@ -862,7 +862,7 @@ class _ClipScriptJob(_ClipJob):
         clip.caption = result.caption
         clip.hashtags = result.hashtags
         clip.plan = result.plan
-        if result.headline:  # 정보형만 위 제목을 새로 받는다(다른 스타일은 지금 값을 둔다)
+        if result.headline:  # 정보형·쇼츠는 위 제목을 새로 받는다(빠졌거나 기본 스타일이면 지금 값을 둔다)
             clip.headline = result.headline
         clip.status = models.CLIP_READY
         clip.error = ""

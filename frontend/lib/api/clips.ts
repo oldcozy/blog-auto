@@ -37,6 +37,9 @@ export const CLIP_LIMITS = {
   /** 강조 표시(==)까지 넣을 수 있게 입력칸은 조금 더 받는다(글자 수는 서버가 표시 빼고 센다). */
   textInputMax: 50,
   headlineMax: 20,
+  /** 쇼츠 자막형 위 제목: 작은 줄, 큰 줄(두 줄 합쳐서). */
+  topSmallMax: 24,
+  topBigMax: 26,
   captionMax: 1000,
   hashtagsMax: 10,
   tagline: "자세한 후기는 블로그에서",
@@ -46,7 +49,7 @@ export const CLIP_LIMITS = {
 export type ClipStyle = "basic" | "shorts" | "info";
 
 export const CLIP_STYLES: { key: ClipStyle; label: string; summary: string }[] = [
-  { key: "shorts", label: "숏폼 자막형", summary: "빠른 컷과 확대, 크고 굵은 자막이 한 구절씩 나오고 핵심 단어는 노란색" },
+  { key: "shorts", label: "쇼츠 자막형", summary: "꽉 찬 화면에 작은 자막이 이어 말하듯, 위에 제목을 고정할 수 있어요" },
   { key: "info", label: "정보형", summary: "위에 큰 제목이 내내 고정, 가운데 사진, 마지막에 가게 정보 카드" },
   { key: "basic", label: "기본", summary: "사진이 천천히 움직이고 아래에 자막 상자(처음 만든 영상과 같아요)" },
 ];
