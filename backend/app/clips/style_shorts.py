@@ -1,173 +1,177 @@
-"""숏폼 자막형(docs/tasks/clips.md '스타일').
+"""쇼츠 자막형(키 `shorts`, docs/tasks/clips.md '스타일'·'담백하게').
 
-- 자막: 아주 굵은 흰 글자 + 두꺼운 검은 테두리, 상자 없음. 화면 가운데보다 조금 아래. 한두 낱말은 노랑(==낱말==)
-- 구절씩: 장면 자막을 2~3구절로 나눠 차례로 보여 준다. 구절이 나올 때 몇 프레임 동안 조금 크게 → 원래 크기(튀어나오기)
-- 빠른 컷: 장면 사이 어두워지기 없이 바로 바뀐다. 세 장면마다 아주 짧은 흰 번쩍임. 장면 안에서 한 번 펀치인(갑자기 확대)
-- 화면 아래 안전 영역 바로 위에 얇은 진행 막대
+4단계(2026-12-04 사용자 의견 "너무 과장스러워", 실제 쇼츠 5편 관찰)로 효과를 빼고 담백하게 바꿨다.
+- 사진은 화면 가득. 장면 사이는 효과 없이 바로 바뀌고, 장면 안에서는 아주 느린 확대 또는 가로 훑기(정사각·가로 사진)만
+- 자막: 작은 흰 글자(나눔스퀘어 Bold) + 반투명 어두운 둥근 띠, 화면 가운데보다 조금 아래. 한 장면 자막은 한 번에 보인다.
+  강조 색은 쓰지 않는다(`==` 표시가 남아 있으면 지우고 그린다)
+- 위 고정 제목(선택, clips.headline = '작은 줄\\n큰 줄'): 띠 없이 흰 글자 + 옅은 그림자, 영상 내내 같은 자리. 비면 안 그린다
+- 마지막 장면: 가게 이름·지역 + '자세한 후기는 블로그에서'(같은 띠 모양)
 
-자막 그림은 구절(과 튀어나오기 프레임)마다 PNG 한 장씩 그리고, ffmpeg concat 입력(그림마다 보여 줄 시간)으로 한 줄기로 겹친다.
-한 장면 몫만 메모리에 올리는 것은 기본 스타일과 같다.
+장면마다 자막 그림(위 제목 포함) 한 장을 겹친다. 한 장면 몫만 메모리에 올리는 것은 기본 스타일과 같다.
 """
 
 from pathlib import Path
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFilter
 
 from app.clips import richtext
 from app.clips import scenes as limits
 from app.clips.render import (
-    FPS, HEIGHT, SAFE_BOTTOM, SAFE_LEFT, TEXT_WIDTH, WIDTH, Look, SceneJob, ffmpeg_head, prepare_photo, scene_frames,
-    scene_kind, segment_tail,
+    FPS, HEIGHT, SAFE_LEFT, SAFE_TOP, TEXT_WIDTH, WIDTH, Look, SceneJob, ffmpeg_head, photo_filter, prepare_photo,
+    scene_frames, scene_kind, segment_tail,
 )
 
 WHITE = (255, 255, 255, 255)
-INK = (0, 0, 0, 255)
-ACCENT = (255, 214, 0, 255)  # 강조 노랑
-ACCENT_HEX = "0xFFD600"
+SHADOW = (0, 0, 0, 255)
 
-CENTER_Y = 1160  # 구절 자막 덩어리의 가운데(화면 가운데 960보다 조금 아래)
-HOOK_CENTER_Y = 900
-PHRASE_SIZE, PHRASE_MIN, PHRASE_STROKE = 112, 64, 11
-HOOK_SIZE, HOOK_MIN, HOOK_STROKE = 140, 76, 13
-OUTRO_SIZE, OUTRO_MIN = 124, 64
-AREA_SIZE, TAGLINE_SIZE = 58, 46
-POP = (1.24, 1.12, 1.04)  # 구절이 나올 때 프레임마다 크기(그다음 1.0)
-PUNCH_FROM, PUNCH_TO = 1.0, 1.06  # 펀치인 전: 아주 조금 확대
-PUNCH_ZOOM = 1.32  # 펀치인 뒤 배율
-FLASH_EVERY, FLASH = 3, 0.12  # 세 장면마다 흰 번쩍임(초)
+# 자막 모양: "band"(반투명 어두운 둥근 띠 + 흰 글자) | "shadow"(흰 글자 + 옅은 그림자). 견본 두 장을 비교해 띠로 골랐다
+# (밝은 사진·흰 접시 위에서도 읽히고, 실제 쇼츠에서도 흔한 모양)
+CAPTION_LOOK = "band"
+BAND = (0, 0, 0, 150)
+BAND_PAD = (26, 14)
+BAND_RADIUS = 18
+CENTER_Y = 1190  # 자막 덩어리 가운데(화면 가운데 960과 아래 안전 영역 1520 사이)
+CAPTION_SIZE, CAPTION_MIN = 54, 40
+HOOK_SIZE, HOOK_MIN = 62, 44  # 첫 장면은 조금만 크게
+MAX_WIDTH = TEXT_WIDTH - 2 * BAND_PAD[0]
+
+# 위 고정 제목
+TOP_Y = SAFE_TOP + 24
+TOP_SMALL_SIZE = 42
+TOP_BIG_SIZE, TOP_BIG_MIN = 86, 56
+TOP_GAP = 16
+
+# 마지막 장면
+OUTRO_NAME_SIZE, OUTRO_NAME_MIN = 80, 52
+OUTRO_AREA_SIZE, TAGLINE_SIZE = 46, 40
+OUTRO_TOP = 760
+
+ZOOM = 1.04  # 세로 사진의 아주 느린 확대·축소 폭
 END_FADE = 0.45
-BAR_H = 10
-BAR_Y = HEIGHT - SAFE_BOTTOM - BAR_H - 6  # 아래 안전 영역 바로 위
-MAX_WIDTH = TEXT_WIDTH - 2 * PHRASE_STROKE
+
+
+def _shadowed(layer: Image.Image, paint, radius: int = 6, alpha: float = 0.8, offset: int = 3) -> None:
+    """paint(draw, fill)로 그린 글자에 옅은 그림자를 깔고 흰 글자를 얹는다."""
+    ink = Image.new("RGBA", layer.size, (0, 0, 0, 0))
+    paint(ImageDraw.Draw(ink), SHADOW)
+    ink = ink.filter(ImageFilter.GaussianBlur(radius))
+    if alpha != 1.0:
+        ink.putalpha(ink.getchannel("A").point(lambda a: round(a * alpha)))
+    layer.alpha_composite(ink, (0, offset))
+    paint(ImageDraw.Draw(layer), WHITE)
 
 
 class ShortsStyle:
     name = "shorts"
-    prepare_photo = staticmethod(prepare_photo)  # 화면 가득(가로 사진은 흐린 배경 위)
+    prepare_photo = staticmethod(prepare_photo)  # 화면 가득(정사각·가로 사진은 가로로 훑기)
 
-    def __init__(self, look: Look):
+    def __init__(self, look: Look, caption_look: str = CAPTION_LOOK):
         self.look = look
-        self.display = richtext.display_font()
+        self.caption_look = caption_look
         self.strong = richtext.strong_font()
+        self.display = richtext.display_font()
+        self.small_title, self.big_title = limits.top_title_parts(look.headline)
 
-    # ---------- 자막 그림 ----------
+    # ---------- 그림 ----------
 
-    def _layer(self, *, track: bool = True) -> Image.Image:
-        layer = Image.new("RGBA", (WIDTH, HEIGHT), (0, 0, 0, 0))
-        if track:  # 진행 막대가 지나갈 자리(흐린 흰 줄)
-            ImageDraw.Draw(layer).rectangle((0, BAR_Y, WIDTH, BAR_Y + BAR_H - 1), fill=(255, 255, 255, 70))
-        return layer
-
-    def _centered(self, layer: Image.Image, text: str, size: int, min_size: int, stroke: int, center_y: float,
-                  scale: float = 1.0) -> None:
-        lines, face = richtext.fit(text, self.display, MAX_WIDTH, size, min_size, max_lines=2, fallback=self.strong)
-        if scale != 1.0:
-            face = richtext.Face(self.display, round(face.size * scale), self.strong)
-            stroke = round(stroke * scale)
-        height = richtext.block_height(lines, face, 0.1)
-        richtext.draw_block(ImageDraw.Draw(layer), lines, face, SAFE_LEFT + TEXT_WIDTH / 2, center_y - height / 2,
-                            fill=WHITE, accent=ACCENT, stroke=stroke, gap=0.1)
-
-    def phrase_png(self, text: str, out: Path, scale: float = 1.0) -> None:
-        layer = self._layer()
-        self._centered(layer, text, PHRASE_SIZE, PHRASE_MIN, PHRASE_STROKE, CENTER_Y, scale)
-        layer.save(out, "PNG", compress_level=1)
-
-    def hook_png(self, text: str, out: Path, scale: float = 1.0) -> None:
-        layer = self._layer()
-        # 위쪽 2/3를 살짝 어둡게 해서 큰 글씨가 사진 위에서도 읽히게
-        shade = Image.new("L", (1, 1300))
-        shade.putdata([round(120 * min(1.0, 1.4 * (1 - abs(y - 900) / 650))) for y in range(1300)])
-        layer.paste((0, 0, 0, 255), (0, 250, WIDTH, 1550), shade.resize((WIDTH, 1300)))
-        self._centered(layer, text, HOOK_SIZE, HOOK_MIN, HOOK_STROKE, HOOK_CENTER_Y, scale)
-        layer.save(out, "PNG", compress_level=1)
-
-    def outro_png(self, text: str, out: Path, scale: float = 1.0) -> None:
-        """마지막 장면: 가게 이름(크게) · 지역 + '자세한 후기는 블로그에서'."""
-        layer = self._layer(track=False)
-        layer.paste((0, 0, 0, 120), (0, 0, WIDTH, HEIGHT))
-        draw = ImageDraw.Draw(layer)
-        plain = limits.strip_marks(text)
-        name, area = (plain.split(" · ", 1) + [""])[:2] if " · " in plain and "\n" not in plain else (text, "")
-        lines, face = richtext.fit(name, self.display, MAX_WIDTH, OUTRO_SIZE, OUTRO_MIN, 2, self.strong)
-        if scale != 1.0:
-            face = richtext.Face(self.display, round(face.size * scale), self.strong)
+    def _top_title(self, layer: Image.Image) -> None:
+        """위 고정 제목: 작은 줄 + 큰 줄(두 줄까지). 둘 다 비면 그리지 않는다."""
+        if not self.small_title and not self.big_title:
+            return
         cx = SAFE_LEFT + TEXT_WIDTH / 2
-        _, bottom = richtext.draw_block(draw, lines, face, cx, 700, fill=WHITE, accent=ACCENT, stroke=11, gap=0.1)
-        if area:
-            area_lines, area_face = richtext.fit(area, self.strong, MAX_WIDTH, AREA_SIZE, 36, 1)
-            _, bottom = richtext.draw_block(draw, area_lines, area_face, cx, bottom + 34, fill=ACCENT, accent=ACCENT,
-                                            stroke=6)
-        tag = richtext.Face(self.strong, TAGLINE_SIZE)
-        width = tag.width(limits.OUTRO_TAGLINE)
-        top = bottom + 70
-        draw.rounded_rectangle((cx - width / 2 - 36, top - 20, cx + width / 2 + 36, top + TAGLINE_SIZE + 26),
-                               radius=40, fill=(255, 255, 255, 240))
-        richtext.draw_line(draw, cx, top, limits.OUTRO_TAGLINE, tag, fill=INK, accent=INK)
+        top = TOP_Y
+        blocks = []
+        if self.small_title:
+            lines, face = richtext.fit(self.small_title, self.strong, TEXT_WIDTH, TOP_SMALL_SIZE, 30, 1)
+            blocks.append((lines, face, top, 0.1))
+            top += richtext.block_height(lines, face, 0.1) + TOP_GAP
+        if self.big_title:
+            lines, face = richtext.fit("\n".join(self.big_title), self.display, TEXT_WIDTH, TOP_BIG_SIZE, TOP_BIG_MIN, 2,
+                                       self.strong)
+            blocks.append((lines, face, top, 0.08))
+
+        def paint(draw, fill):
+            for lines, face, y, gap in blocks:
+                richtext.draw_block(draw, lines, face, cx, y, fill=fill, accent=fill, gap=gap)
+
+        _shadowed(layer, paint, radius=7, alpha=0.85)
+
+    def _caption(self, layer: Image.Image, text: str, size: int, min_size: int, center_y: float = CENTER_Y) -> None:
+        """작은 자막 한 덩어리(최대 2줄). band면 뒤에 반투명 둥근 띠, shadow면 옅은 그림자."""
+        parts = [part for part in limits.strip_marks(text).split("\n") if part.strip()]
+        if len(parts) > 2:  # 예전 숏폼 대본(3구절)은 한 줄로 모아 두 줄 안에 다시 나눈다
+            parts = [" ".join(parts)]
+        lines, face = richtext.fit("\n".join(parts), self.strong, MAX_WIDTH, size, min_size, 2)
+        height = richtext.block_height(lines, face, 0.22)
+        top = center_y - height / 2
+        cx = SAFE_LEFT + TEXT_WIDTH / 2
+        if self.caption_look == "band":
+            draw = ImageDraw.Draw(layer)
+            widest = max(face.width(line) for line in lines)
+            draw.rounded_rectangle(
+                (cx - widest / 2 - BAND_PAD[0], top - BAND_PAD[1], cx + widest / 2 + BAND_PAD[0],
+                 top + height + BAND_PAD[1] + face.size * 0.1),
+                radius=BAND_RADIUS, fill=BAND,
+            )
+            richtext.draw_block(draw, lines, face, cx, top, fill=WHITE, accent=WHITE, gap=0.22)
+            return
+        _shadowed(layer, lambda draw, fill: richtext.draw_block(draw, lines, face, cx, top, fill=fill, accent=fill,
+                                                                gap=0.22), radius=4, alpha=0.9, offset=2)
+
+    def caption_png(self, text: str, kind: str, out: Path) -> None:
+        """장면 하나의 그림(1080×1920, 투명): 위 제목 + 자막. kind: hook | body | outro."""
+        layer = Image.new("RGBA", (WIDTH, HEIGHT), (0, 0, 0, 0))
+        if kind == "outro":
+            layer.paste((0, 0, 0, 80), (0, 0, WIDTH, HEIGHT))  # 글자가 읽히게 사진을 아주 조금만 어둡게
+        self._top_title(layer)
+        if kind == "outro":
+            self._outro(layer, text)
+        elif kind == "hook":
+            self._caption(layer, text, HOOK_SIZE, HOOK_MIN)
+        else:
+            self._caption(layer, text, CAPTION_SIZE, CAPTION_MIN)
         layer.save(out, "PNG", compress_level=1)
+
+    def _outro(self, layer: Image.Image, text: str) -> None:
+        """마지막 장면: 가게 이름 · 지역(그림자 글자) + '자세한 후기는 블로그에서'(자막과 같은 띠)."""
+        plain = limits.strip_marks(text)
+        name, area = (plain.split(" · ", 1) + [""])[:2] if " · " in plain and "\n" not in plain else (plain, "")
+        cx = SAFE_LEFT + TEXT_WIDTH / 2
+        name_lines, name_face = richtext.fit(name, self.strong, TEXT_WIDTH, OUTRO_NAME_SIZE, OUTRO_NAME_MIN, 2)
+        bottom = OUTRO_TOP + richtext.block_height(name_lines, name_face, 0.12)
+        area_lines, area_face = [], None
+        if area:
+            area_lines, area_face = richtext.fit(area, self.strong, TEXT_WIDTH, OUTRO_AREA_SIZE, 30, 1)
+            area_top = bottom + 24
+            bottom = area_top + richtext.block_height(area_lines, area_face, 0.1)
+
+        def paint(draw, fill):
+            richtext.draw_block(draw, name_lines, name_face, cx, OUTRO_TOP, fill=fill, accent=fill, gap=0.12)
+            if area_face:
+                richtext.draw_block(draw, area_lines, area_face, cx, area_top, fill=fill, accent=fill)
+
+        _shadowed(layer, paint)
+        tag = richtext.Face(self.strong, TAGLINE_SIZE)
+        self._caption(layer, limits.OUTRO_TAGLINE, TAGLINE_SIZE, TAGLINE_SIZE, bottom + 60 + tag.size / 2)
 
     # ---------- 장면 조각 ----------
 
-    def caption_track(self, job: SceneJob, frames: int) -> tuple[Path, int | None]:
-        """자막 그림 목록(concat 입력)을 쓰고 (목록 파일, 펀치인 프레임)을 돌려준다."""
-        kind = scene_kind(job.index, job.count)
-        text = job.scene.text
-        if kind == "hook":
-            parts, draw = [text], self.hook_png
-        elif kind == "outro":
-            parts, draw = [text], self.outro_png
-        else:
-            parts, draw = limits.phrases(text) or [" "], self.phrase_png
-        bounds = [round(frames * i / len(parts)) for i in range(len(parts) + 1)]
-        entries: list[tuple[Path, int]] = []  # (그림, 보여 줄 프레임 수)
-        for number, part in enumerate(parts):
-            length = bounds[number + 1] - bounds[number]
-            pops = POP[: max(0, min(len(POP), length - 2))]
-            for step, scale in enumerate(pops):
-                path = job.workdir / f"cap-{job.index}-{number}-pop{step}.png"
-                draw(part, path, scale)
-                entries.append((path, 1))
-            path = job.workdir / f"cap-{job.index}-{number}.png"
-            draw(part, path)
-            entries.append((path, length - len(pops)))
-        lines = ["ffconcat version 1.0"]
-        for path, count in entries:
-            lines += [f"file '{path.resolve().as_posix()}'", f"duration {count / FPS:.6f}"]
-        lines.append(f"file '{entries[-1][0].resolve().as_posix()}'")  # 마지막 그림의 시간이 지켜지도록 한 번 더
-        listing = job.workdir / f"cap-{job.index}.txt"
-        listing.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        if kind == "outro":
-            punch = None
-        elif len(parts) > 1:
-            punch = bounds[1]  # 두 번째 구절이 나올 때 같이 확대
-        else:
-            punch = round(frames * 0.5)
-        return listing, punch
-
     def segment(self, ffmpeg: str, job: SceneJob) -> list[str]:
         frames = scene_frames(job.scene.seconds)
-        listing, punch = self.caption_track(job, frames)
-        if punch is None or punch <= 0 or punch >= frames - 1:
-            z = f"1+0.08*on/{max(frames - 1, 1)}"
-        else:
-            z = (f"if(lt(on,{punch}),{PUNCH_FROM}+{PUNCH_TO - PUNCH_FROM:.3f}*on/{punch},"
-                 f"{PUNCH_ZOOM}+0.04*(on-{punch})/{max(frames - punch, 1)})")
-        side = 0.42 if job.index % 2 else 0.58  # 펀치인 쪽을 장면마다 조금 바꾼다
-        x, y = f"(iw-iw/zoom)*{side}", "(ih-ih/zoom)*0.46"
-        effects = []
-        if job.index > 0 and job.index % FLASH_EVERY == 0:
-            effects.append(f"fade=t=in:st=0:d={FLASH}:color=white")
+        caption = job.workdir / f"caption-{job.index}.png"
+        self.caption_png(job.scene.text, scene_kind(job.index, job.count), caption)
+        p = f"(on/{max(frames - 1, 1)})"
+        # 세로 사진: 아주 느리게 확대(짝수 장면)·축소(홀수 장면). 정사각·가로 사진은 photo_filter가 가로로 훑는다
+        z = f"1+{ZOOM - 1:.3f}*{p}" if job.index % 2 == 0 else f"{ZOOM:.3f}-{ZOOM - 1:.3f}*{p}"
+        motion = (z, "(iw-iw/zoom)/2", "(ih-ih/zoom)/2")
+        effects = ""
         if job.index == job.count - 1:
-            effects.append(f"fade=t=out:st={max(frames / FPS - END_FADE, 0):.3f}:d={END_FADE}")
-        bar = f"-w+w*({job.start:.4f}+t)/{max(job.total, 0.1):.4f}"
+            effects = f",fade=t=out:st={max(frames / FPS - END_FADE, 0):.3f}:d={END_FADE}"
         graph = ";".join([
-            f"[0:v]zoompan=z='{z}':x='{x}':y='{y}':d={frames}:s={WIDTH}x{HEIGHT}:fps={FPS},setsar=1,format=yuv420p[p]",
-            "[1:v]format=rgba[c]",
-            f"color=c={ACCENT_HEX}:s={WIDTH}x{BAR_H}:r={FPS},format=rgba[bar]",
-            "[p][c]overlay=0:0:eof_action=repeat[pc]",
-            f"[pc][bar]overlay=x='{bar}':y={BAR_Y}:shortest=1,format=yuv420p,trim=end_frame={frames},setpts=PTS-STARTPTS"
-            + "".join("," + effect for effect in effects) + "[v]",
+            photo_filter(job.photo, job.index, frames, motion),
+            f"[1:v]format=rgba,loop=loop={frames - 1}:size=1:start=0,setpts=N/{FPS}/TB[c]",
+            f"[p][c]overlay=0:0:shortest=1,format=yuv420p,trim=end_frame={frames},setpts=PTS-STARTPTS{effects}[v]",
         ])
         out = job.workdir / f"scene-{job.index}.mp4"
-        return [*ffmpeg_head(ffmpeg), "-i", str(job.photo), "-f", "concat", "-safe", "0", "-i", str(listing),
-                "-filter_complex", graph, *segment_tail(frames, out)]
+        return [*ffmpeg_head(ffmpeg), "-i", str(job.photo), "-i", str(caption), "-filter_complex", graph,
+                *segment_tail(frames, out)]

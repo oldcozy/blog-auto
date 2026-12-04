@@ -25,7 +25,7 @@ import { usePolling } from "@/lib/poll";
 import { useLeaveGuard } from "@/lib/useLeaveGuard";
 
 import css from "../clips.module.css";
-import { clipBadge, clipName } from "../clipText";
+import { clipBadge, clipName, infoHeadline, joinTopTitle, splitTopTitle } from "../clipText";
 import { StylePicker } from "../StylePicker";
 import { PlanPanel } from "./PlanPanel";
 import { SceneEditor } from "./SceneEditor";
@@ -234,7 +234,14 @@ export default function ClipPage() {
   const hasScenes = draft.scenes.length > 0;
   const total = draft.scenes.reduce((sum, s) => sum + (Number(s.seconds) || 0), 0);
   const styleChanged = draft.style !== (clip.style ?? "basic");
-  const headlineOver = visibleLength(draft.headline) > CLIP_LIMITS.headlineMax;
+  const top = splitTopTitle(draft.headline);
+  const topBigLength = top.big.replaceAll("\n", "").length;
+  const headlineOver =
+    draft.style === "info"
+      ? visibleLength(infoHeadline(draft.headline)) > CLIP_LIMITS.headlineMax
+      : draft.style === "shorts"
+        ? top.small.length > CLIP_LIMITS.topSmallMax || topBigLength > CLIP_LIMITS.topBigMax
+        : false;
   const shareText = [clip.caption, clip.hashtags.map((t) => `#${t}`).join(" ")].filter(Boolean).join("\n\n");
 
   return (
@@ -350,7 +357,7 @@ export default function ClipPage() {
               <label htmlFor="clip-headline">
                 위 제목{" "}
                 <span className={`char-count${headlineOver ? " over" : ""}`}>
-                  {visibleLength(draft.headline)}/{CLIP_LIMITS.headlineMax}
+                  {visibleLength(infoHeadline(draft.headline))}/{CLIP_LIMITS.headlineMax}
                 </span>
                 <span className="hint">영상 내내 위에 고정돼요. 비우면 가게 이름. ==낱말== 처럼 감싸면 그 낱말이 노란색이에요.</span>
               </label>
@@ -358,10 +365,46 @@ export default function ClipPage() {
                 id="clip-headline"
                 type="text"
                 maxLength={CLIP_LIMITS.headlineMax + 8}
-                value={draft.headline}
+                value={infoHeadline(draft.headline)}
                 disabled={locked}
                 placeholder="예: 구미 ==앙버터== 맛집"
                 onChange={(e) => setDraft({ ...draft, headline: e.target.value })}
+              />
+            </>
+          )}
+          {draft.style === "shorts" && (
+            <>
+              <label htmlFor="clip-top-small">
+                위 제목 · 작은 줄{" "}
+                <span className={`char-count${top.small.length > CLIP_LIMITS.topSmallMax ? " over" : ""}`}>
+                  {top.small.length}/{CLIP_LIMITS.topSmallMax}
+                </span>
+                <span className="hint">작은 줄과 큰 줄이 영상 내내 위에 고정돼요. 둘 다 비우면 위 제목 없이 만들어요.</span>
+              </label>
+              <input
+                id="clip-top-small"
+                type="text"
+                maxLength={CLIP_LIMITS.topSmallMax + 8}
+                value={top.small}
+                disabled={locked}
+                placeholder="예: 연말에 가기 좋은 곳"
+                onChange={(e) => setDraft({ ...draft, headline: joinTopTitle(e.target.value.replaceAll("\n", " "), top.big) })}
+              />
+              <label htmlFor="clip-top-big">
+                위 제목 · 큰 줄{" "}
+                <span className={`char-count${topBigLength > CLIP_LIMITS.topBigMax ? " over" : ""}`}>
+                  {topBigLength}/{CLIP_LIMITS.topBigMax}
+                </span>
+                <span className="hint">두 줄까지. 줄을 바꾸면 그 자리에서 나뉘어요.</span>
+              </label>
+              <textarea
+                id="clip-top-big"
+                rows={2}
+                maxLength={CLIP_LIMITS.topBigMax + 8}
+                value={top.big}
+                disabled={locked}
+                placeholder={"예: 트리가 네 군데 있는\n청주 대형 카페"}
+                onChange={(e) => setDraft({ ...draft, headline: joinTopTitle(top.small, e.target.value) })}
               />
             </>
           )}
@@ -391,7 +434,7 @@ export default function ClipPage() {
           ) : (
             <p className="card-sub">
               {draft.style === "shorts"
-                ? "줄을 바꾸면 한 줄씩 차례로 나와요(최대 3줄). ==낱말== 처럼 감싸면 그 낱말이 노란색으로 강조돼요(한 장면에 한두 개)."
+                ? "자막은 짧게, 한 줄 위주(길어도 두 줄)예요. 한 문장을 여러 장면에 나눠 이어 말하듯 쓰면 실제 쇼츠처럼 보여요. 강조 색은 쓰지 않아요."
                 : draft.style === "info"
                   ? "자막은 한 줄 16자 안팎, 최대 2줄이에요. 사진 아래쪽에 들어가고, ==낱말== 처럼 감싸면 노란색으로 강조돼요."
                   : "자막은 한 줄 16자 안팎, 최대 2줄이에요. 앱 버튼에 가리지 않게 화면 가운데 아래쪽에 들어가요."}

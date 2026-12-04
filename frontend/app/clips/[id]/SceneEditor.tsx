@@ -14,7 +14,7 @@ function sceneTag(index: number, count: number, style: ClipStyle): string {
 
 const PLACEHOLDER: Record<ClipStyle, string> = {
   basic: "자막(한 줄 16자 안팎, 최대 2줄)",
-  shorts: "구절마다 줄 바꿈(최대 3줄), 강조는 ==낱말==",
+  shorts: "자막(한 줄 위주, 길어도 두 줄)",
   info: "자막(최대 2줄), 강조는 ==낱말==",
 };
 

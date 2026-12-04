@@ -1,9 +1,10 @@
 """영상 만들기: 장면 표 + 사진 + (음악) → 1080×1920, 30fps, H.264 + AAC MP4(docs/tasks/clips.md '흐름' 4번).
 
-이 파일은 공통 부분(사진 준비, 장면 조각 이어 붙이기, 소리, 실행)과 '기본' 스타일이다. 숏폼 자막형은 style_shorts.py,
+이 파일은 공통 부분(사진 준비, 장면 조각 이어 붙이기, 소리, 실행)과 '기본' 스타일이다. 쇼츠 자막형은 style_shorts.py,
 정보형은 style_info.py가 장면 조각 명령(자막 그림·움직임·전환·배치)만 따로 만든다(카드뉴스 app/cards/처럼 스타일별 파일).
 
-- 사진: 장면마다 1.5배 크기로 미리 맞춘 그림(세로가 아닌 사진은 흐린 배경 위에 통째로)을 ffmpeg zoompan으로 천천히 확대·이동
+- 사진: 장면마다 1.5배 크기로 미리 맞춘 그림을 ffmpeg zoompan으로 천천히 확대·이동. 정사각·가로 사진은 화면을 꽉 채우고
+  장면 동안 천천히 가로로 훑는다(4단계, 실제 쇼츠처럼). 너무 납작한 사진(가로/세로 PAN_MAX_RATIO 이상)만 흐린 배경 위에 통째로
 - 자막: PIL로 그린 투명 PNG를 장면 위에 겹친다(글꼴 찾기·줄 맞추기는 app/drawing.py). 안전 영역 밖에 그리지 않는다
 - 장면마다 영상 조각을 따로 만든 뒤 다시 인코딩 없이 이어 붙인다(메모리를 한 장면 몫만 씀). 장면 사이는 짧게 어두워졌다 밝아지는 전환
 - 소리: 음악이 있으면 소리 크기를 맞추고(loudnorm) 끝에서 서서히 줄인다. 영상보다 길면 자르고 짧으면 그대로 끝난다(뒤는 무음).
@@ -37,6 +38,11 @@ SAFE_LEFT = SAFE_RIGHT
 TEXT_WIDTH = WIDTH - SAFE_LEFT - SAFE_RIGHT  # 780
 SOURCE_SCALE = 1.5  # zoompan 입력 배율. 클수록 움직임이 매끄럽지만 느리다
 ZOOM = 1.12  # 확대·이동 폭
+# 정사각·가로 사진 꽉 채우기(4단계): 세로 사진 기준(가로/세로 0.75 이하)보다 넓고 이 값보다 좁으면 높이를 화면에 맞추고 가로로 훑는다.
+# 2 이상(파노라마 등)은 한 화면에 1/3도 안 보여 무엇인지 알기 어려우니 예전처럼 흐린 배경 위에 통째로 얹는다
+PORTRAIT_MAX_RATIO = 0.75
+PAN_MAX_RATIO = 2.0
+PAN_FROM, PAN_TO = 0.2, 0.8  # 훑는 범위(사진 왼쪽 끝 0 ~ 오른쪽 끝 1 가운데 이만큼만: 2~4초 장면에서 천천히)
 DIP = 0.2  # 장면 사이 전환: 앞 장면 끝과 다음 장면 처음을 이만큼(초) 어둡게
 END_FADE = 0.6  # 마지막 장면 끝 어두워지기(초)
 FADE_OUT = 2.0  # 음악 끝 줄이기(초)
@@ -95,14 +101,22 @@ class SceneJob:
 # ---------- 사진 ----------
 
 def prepare_photo(path: Path, out: Path) -> None:
-    """사진을 zoompan 입력(1620×2880)으로 맞춘다. 세로 사진은 꽉 채우고, 가로·정사각 사진은 흐린 배경 위에 통째로 얹는다."""
+    """사진을 zoompan·훑기 입력으로 맞춘다(높이 2880 = 화면의 1.5배).
+
+    - 세로 사진(가로/세로 0.75 이하): 1620×2880으로 꽉 채운다(zoompan으로 확대·이동)
+    - 정사각·가로 사진(0.75 초과 PAN_MAX_RATIO 미만): 높이 2880, 폭은 사진 비율대로(1620보다 넓다) → 장면 동안 가로로 훑는다
+    - 너무 납작한 사진: 1620×2880 흐린 배경 위에 통째로
+    """
     w, h = round(WIDTH * SOURCE_SCALE), round(HEIGHT * SOURCE_SCALE)
     try:
-        photo = drawing.open_photo(path, max(w, h))
+        photo = drawing.open_photo(path, round(h * PAN_MAX_RATIO))
     except drawing.PHOTO_ERRORS as exc:
         raise RenderError(f"사진 파일을 열지 못했어요({path.name}). 글에서 사진을 확인해 주세요.") from exc
-    if photo.width / photo.height <= 0.75:
+    ratio = photo.width / photo.height
+    if ratio <= PORTRAIT_MAX_RATIO:
         canvas = ImageOps.fit(photo, (w, h), Image.Resampling.LANCZOS)
+    elif ratio < PAN_MAX_RATIO:
+        canvas = photo.resize((max(w + 2, round(h * ratio)), h), Image.Resampling.LANCZOS)
     else:
         small = ImageOps.fit(photo, (w // 8, h // 8), Image.Resampling.BILINEAR)
         canvas = small.filter(ImageFilter.GaussianBlur(6)).resize((w, h), Image.Resampling.BILINEAR)
@@ -110,6 +124,27 @@ def prepare_photo(path: Path, out: Path) -> None:
         fitted = ImageOps.contain(photo, (w, round(h * 0.8)), Image.Resampling.LANCZOS)
         canvas.paste(fitted, ((w - fitted.width) // 2, (h - fitted.height) // 2))
     canvas.save(out, "JPEG", quality=90)
+
+
+def is_pan_photo(prepared: Path) -> bool:
+    """prepare_photo가 가로로 훑을 넓은 그림으로 맞췄는지(폭이 화면 비율보다 넓다)."""
+    with Image.open(prepared) as image:
+        return image.width > round(WIDTH * SOURCE_SCALE) + 1
+
+
+def photo_filter(prepared: Path, index: int, frames: int, motion: tuple[str, str, str]) -> str:
+    """[0:v](준비한 사진 한 장) → [p](1080×1920, frames장). 넓은 사진은 가로로 훑고(장면마다 방향을 번갈아),
+    그 밖에는 zoompan에 motion(z, x, y)을 준다."""
+    if is_pan_photo(prepared):
+        w, h = round(WIDTH * SOURCE_SCALE), round(HEIGHT * SOURCE_SCALE)
+        p = f"(n/{max(frames - 1, 1)})"
+        start, end = (PAN_FROM, PAN_TO) if index % 2 == 0 else (PAN_TO, PAN_FROM)
+        x = f"(iw-{w})*({start}+({end - start:+.3f})*{p})"
+        # 사진은 한 장만 읽고 loop가 요청받을 때 프레임을 내준다(-loop 1로 읽으면 미리 풀어 쌓는다)
+        return (f"[0:v]loop=loop={frames - 1}:size=1:start=0,setpts=N/{FPS}/TB,crop=w={w}:h={h}:x='{x}':y=0,"
+                f"scale={WIDTH}:{HEIGHT}:flags=bicubic,setsar=1,format=yuv420p[p]")
+    z, x, y = motion
+    return f"[0:v]zoompan=z='{z}':x='{x}':y='{y}':d={frames}:s={WIDTH}x{HEIGHT}:fps={FPS},setsar=1,format=yuv420p[p]"
 
 
 # ---------- 자막 ----------
@@ -236,14 +271,13 @@ def scene_command(ffmpeg: str, index: int, count: int, seconds: float, photo: Pa
     장면 사이 전환은 앞 장면 끝과 다음 장면 처음을 DIP초씩 어둡게 하는 것으로 대신한다.
     """
     frames = scene_frames(seconds)
-    z, x, y = _motion(index, frames)
     fades = []
     if index > 0:
         fades.append(f"fade=t=in:st=0:d={DIP}")
     end = END_FADE if index == count - 1 else DIP
     fades.append(f"fade=t=out:st={max(frames / FPS - end, 0):.3f}:d={end}")
     graph = ";".join([
-        f"[0:v]zoompan=z='{z}':x='{x}':y='{y}':d={frames}:s={WIDTH}x{HEIGHT}:fps={FPS},setsar=1,format=yuv420p[p]",
+        photo_filter(photo, index, frames, _motion(index, frames)),
         # 사진·자막은 한 장씩만 읽고 필터(zoompan, loop)가 요청받을 때 프레임을 만든다(-loop 1로 읽으면 미리 풀어 쌓는다)
         f"[1:v]format=rgba,loop=loop={frames - 1}:size=1:start=0,setpts=N/{FPS}/TB,fade=t=in:st=0.15:d=0.35:alpha=1[c]",
         f"[p][c]overlay=0:0:shortest=1,format=yuv420p,trim=end_frame={frames},setpts=PTS-STARTPTS," + ",".join(fades) + "[v]",
