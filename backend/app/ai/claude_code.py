@@ -75,8 +75,11 @@ def _env(token: str, home: str) -> dict:
     return env
 
 
-def command(exe: str, model: str) -> list[str]:
-    """실행할 명령(지시문은 표준 입력으로 넘긴다). 테스트가 옵션을 확인한다."""
+def command(exe: str, model: str, system_prompt: str | None = None) -> list[str]:
+    """실행할 명령(지시문은 표준 입력으로 넘긴다). 테스트가 옵션을 확인한다.
+
+    system_prompt를 주지 않으면 기본 SYSTEM_PROMPT(짧은 글 쓰는 도우미)를 쓴다.
+    """
     cmd = [
         exe, "-p",
         "--output-format", "json",
@@ -84,7 +87,7 @@ def command(exe: str, model: str) -> list[str]:
         "--strict-mcp-config",
         "--disable-slash-commands",
         "--no-session-persistence",
-        "--system-prompt", SYSTEM_PROMPT,
+        "--system-prompt", (system_prompt or SYSTEM_PROMPT),
     ]
     if model:
         cmd += ["--model", model]
@@ -108,8 +111,13 @@ def _hide(text: str, token: str) -> str:
     return re.sub(r"sk-ant-[A-Za-z0-9_\-]{8,}", "[토큰]", text)
 
 
-def run_text(prompt: str, *, model: str | None = None, timeout: int | None = None) -> str:
-    """지시문 하나를 보내고 Claude의 답(글자)만 돌려준다. 실패하면 ClaudeError 계열."""
+def run_text(
+    prompt: str, *, model: str | None = None, timeout: int | None = None, system_prompt: str | None = None,
+) -> str:
+    """지시문 하나를 보내고 Claude의 답(글자)만 돌려준다. 실패하면 ClaudeError 계열.
+
+    system_prompt: 이 호출만의 시스템 지시문(없으면 기본 SYSTEM_PROMPT).
+    """
     settings = get_settings()
     token = settings.claude_code_oauth_token.strip()
     if not token:
@@ -123,7 +131,7 @@ def run_text(prompt: str, *, model: str | None = None, timeout: int | None = Non
     with tempfile.TemporaryDirectory(prefix="claude-") as tmp:
         try:
             proc = subprocess.run(
-                command(exe, model),
+                command(exe, model, system_prompt),
                 input=prompt,
                 capture_output=True,
                 text=True,

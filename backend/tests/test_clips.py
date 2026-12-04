@@ -92,6 +92,11 @@ def _scenes(n: int = 4) -> list[dict]:
     return [{"photo": (i % 4) + 1, "text": f"장면 {i}", "seconds": 4} for i in range(n)]
 
 
+def _plan(n: int = 3, chosen: int = 1) -> dict:
+    return {"understanding": "버터 좋아하는 사람에게", "chosen": chosen, "why": "가장 구체적이라서",
+            "concepts": [{"title": f"기획{i}", "idea": f"흐름{i}", "hook": f"훅{i}"} for i in range(n)]}
+
+
 def _ready_clip(client: TestClient) -> dict:
     post = _post(client)
     created = client.post("/api/clips", json={"post_id": post["id"], "make_script": False}).json()
@@ -192,11 +197,17 @@ def test_prompt_has_rules_and_only_given_facts():
 
 
 def test_parse_answer_accepts_code_fence_and_rejects_bad_shapes():
-    good = {"scenes": _scenes(4), "caption": "설명", "hashtags": ["a"]}
+    good = {"plan": _plan(), "scenes": _scenes(4), "caption": "설명", "hashtags": ["a"]}
     assert script.parse_answer("```json\n" + json.dumps(good, ensure_ascii=False) + "\n```")["caption"] == "설명"
-    for bad in ("JSON 아님", json.dumps({"scenes": _scenes(2), "caption": "", "hashtags": []}),
-                json.dumps({"scenes": [{"photo": "x", "text": "a", "seconds": 1}] * 4, "caption": "", "hashtags": []}),
-                json.dumps({"scenes": _scenes(4), "caption": 3, "hashtags": []})):
+    for bad in ("JSON 아님", json.dumps({"plan": _plan(), "scenes": _scenes(2), "caption": "", "hashtags": []}),
+                json.dumps({"plan": _plan(), "scenes": [{"photo": "x", "text": "a", "seconds": 1}] * 4,
+                            "caption": "", "hashtags": []}),
+                json.dumps({"plan": _plan(), "scenes": _scenes(4), "caption": 3, "hashtags": []}),
+                json.dumps({"scenes": _scenes(4), "caption": "", "hashtags": []}),  # plan 없음
+                json.dumps({"plan": _plan(n=0), "scenes": _scenes(4), "caption": "", "hashtags": []}),
+                json.dumps({"plan": _plan(n=4), "scenes": _scenes(4), "caption": "", "hashtags": []}),
+                json.dumps({"plan": _plan(chosen=3), "scenes": _scenes(4), "caption": "", "hashtags": []}),
+                json.dumps({"plan": {**_plan(), "chosen": "1"}, "scenes": _scenes(4), "caption": "", "hashtags": []})):
         with pytest.raises(script.ScriptShapeError):
             script.parse_answer(bad)
 
@@ -218,7 +229,8 @@ def test_short_script_is_stretched_to_twenty_seconds():
 
 
 def test_write_script_retries_once_then_fails():
-    answers = ["형식 아님", json.dumps({"scenes": _scenes(5), "caption": "설명", "hashtags": ["#앙호두", "구미 맛집"]})]
+    answers = ["형식 아님", json.dumps({"plan": _plan(), "scenes": _scenes(5), "caption": "설명",
+                                       "hashtags": ["#앙호두", "구미 맛집"]})]
     prompts = []
 
     def ask(prompt, request):
@@ -527,7 +539,7 @@ def test_info_headline_is_read_or_falls_back():
     import dataclasses
 
     request = dataclasses.replace(_request(), style="info")
-    answer = {"scenes": _scenes(5), "caption": "설명", "hashtags": [], "headline": "구미 ==앙버터== 맛집"}
+    answer = {"plan": _plan(), "scenes": _scenes(5), "caption": "설명", "hashtags": [], "headline": "구미 ==앙버터== 맛집"}
     assert script.write_script(request, lambda p, r: json.dumps(answer)).headline == "구미 ==앙버터== 맛집"
     answer.pop("headline")
     assert script.write_script(request, lambda p, r: json.dumps(answer)).headline == "앙호두"
@@ -640,3 +652,201 @@ def test_real_render_each_style(tmp_path, style):
     codecs = {s["codec_name"]: s for s in probe["streams"]}
     assert codecs["h264"]["width"] == 1080 and codecs["h264"]["height"] == 1920 and "aac" in codecs
     assert abs(float(probe["format"]["duration"]) - 5.0) < 0.2
+
+
+# ---------- 3단계: 기획(docs/tasks/clips.md '기획') ----------
+
+@pytest.mark.parametrize("style", ["basic", "shorts", "info"])
+def test_prompt_plans_first_and_does_not_ask_for_summary(style):
+    import dataclasses
+
+    prompt = script.build_prompt(dataclasses.replace(_request(), style=style))
+    for step in ("[생각하는 순서]", "plan.understanding", "기획안 3개", "plan.concepts", "plan.chosen", "plan.why"):
+        assert step in prompt
+    assert "글 순서를 따르지 않아도 됩니다" in prompt and "당신의 말로" in prompt
+    assert "다른 가게에 그대로 붙여도" in prompt
+    assert "없는 메뉴·가격·순위·숫자를 지어내지 않습니다" in prompt and "가게 정보 블록" in prompt
+    assert '"plan"' in prompt and '"understanding"' in prompt and '"chosen"' in prompt
+    for summary in ("말투는 글과 같게", "글 내용만", "가장 좋았던 점", "후기 글로"):
+        assert summary not in prompt
+    assert "[이번에 쓸 기획" not in prompt and "[이미 본 기획" not in prompt
+
+
+def test_style_tones_differ():
+    import dataclasses
+
+    shorts = script.build_prompt(dataclasses.replace(_request(), style="shorts"))
+    info = script.build_prompt(dataclasses.replace(_request(), style="info"))
+    basic = script.build_prompt(_request())
+    assert "재미와 속도" in shorts
+    assert "줄 서는 이유\\n==한 입==" in shorts  # JSON 줄 바꿈 표시는 글자 그대로(진짜 줄 바꿈 아님)
+    assert "정보를 기획으로 묶는" in info and "headline" in info and "고른 기획" in info
+    assert "차분한 흐름" in basic
+
+
+def test_clip_asker_uses_planner_system_prompt(monkeypatch):
+    monkeypatch.setattr(get_settings(), "ai_provider", "codex")
+    calls = []
+    monkeypatch.setattr(claude_code, "run_text", lambda prompt, **kw: calls.append(kw) or "답")
+    assert script.get_asker()("지시문", _request()) == "답"
+    assert calls == [{"system_prompt": script.SYSTEM_PROMPT}]
+    assert "기획" in script.SYSTEM_PROMPT and "요약하지 않고" in script.SYSTEM_PROMPT
+    # 다른 호출자는 기본 시스템 지시문 그대로
+    assert claude_code.SYSTEM_PROMPT in claude_code.command("/usr/bin/claude", "opus")
+    assert script.SYSTEM_PROMPT in claude_code.command("/usr/bin/claude", "opus", script.SYSTEM_PROMPT)
+
+
+def test_clip_model_default_is_opus():
+    from app.config import Settings
+
+    fields = Settings.model_fields
+    assert fields["clip_claude_model"].default == "opus"
+    assert fields["clip_claude_timeout_seconds"].default >= 300
+
+
+def test_bad_plan_is_asked_again_then_fails():
+    good = {"plan": _plan(), "scenes": _scenes(5), "caption": "설명", "hashtags": []}
+    answers = [json.dumps({**good, "plan": _plan(n=4)}), json.dumps(good)]
+    prompts = []
+
+    def ask(prompt, request):
+        prompts.append(prompt)
+        return answers.pop(0)
+
+    result = script.write_script(_request(), ask)
+    assert "plan.concepts" in prompts[1] and "다시 요청" in prompts[1]
+    assert result.plan["chosen"] == 1 and len(result.plan["concepts"]) == 3
+    with pytest.raises(AIError, match="plan.chosen"):
+        script.write_script(_request(), lambda p, r: json.dumps({**good, "plan": _plan(chosen=5)}))
+
+
+def test_plan_text_is_trimmed_and_seen_is_kept():
+    long_plan = {**_plan(), "understanding": "가" * 500,
+                 "concepts": [{"title": "제" * 100, "idea": "흐" * 500, "hook": "훅" * 200}]}
+    long_plan["chosen"] = 0
+    plan = script.parse_plan(long_plan)
+    assert len(plan["understanding"]) == script.PLAN_UNDERSTANDING_MAX
+    concept = plan["concepts"][0]
+    assert len(concept["title"]) == script.PLAN_TITLE_MAX and len(concept["idea"]) == script.PLAN_IDEA_MAX
+    assert len(concept["hook"]) == script.PLAN_HOOK_MAX
+    result = script.finish_plan(script.parse_plan(_plan()), _request())
+    assert result["seen"] == ["기획0", "기획1", "기획2"]
+
+
+def test_chosen_concept_goes_into_prompt_and_stays_chosen():
+    import dataclasses
+
+    req = dataclasses.replace(_request(), concept=("트리 모아 보기", "트리를 하나씩", "트리만 4개"), seen=("예전 기획",))
+    prompt = script.build_prompt(req)
+    assert "[이번에 쓸 기획: 사용자가 골랐습니다]" in prompt
+    assert "트리 모아 보기" in prompt and "트리를 하나씩" in prompt and "트리만 4개" in prompt
+    # Claude가 고른 기획을 다른 번호에 두거나 바꿔 써도 0번·chosen으로 박는다
+    answer = {"plan": {**_plan(), "concepts": [{"title": "새 기획", "idea": "", "hook": ""},
+                                               {"title": "트리 모아 보기", "idea": "바꿔 씀", "hook": "바꿔 씀"}],
+                       "chosen": 0},
+              "scenes": _scenes(5), "caption": "설명", "hashtags": []}
+    plan = script.write_script(req, lambda p, r: json.dumps(answer)).plan
+    assert plan["chosen"] == 0
+    assert plan["concepts"][0] == {"title": "트리 모아 보기", "idea": "트리를 하나씩", "hook": "트리만 4개"}
+    assert [c["title"] for c in plan["concepts"]] == ["트리 모아 보기", "새 기획"]
+    assert plan["seen"] == ["예전 기획", "트리 모아 보기", "새 기획"]
+
+
+def test_avoid_list_goes_into_prompt():
+    req = script.request_for(_PostLike(), "shorts", {"avoid": ["기획0", "기획1", "기획0"]})
+    assert req.avoid == ("기획0", "기획1")
+    prompt = script.build_prompt(req)
+    assert "[이미 본 기획" in prompt and "- 기획0" in prompt and "- 기획1" in prompt
+    plan = json.loads(script.fake_answer(prompt, req))["plan"]
+    assert not {c["title"] for c in plan["concepts"]} & {"기획0", "기획1"}
+
+
+class _PostLike:
+    title = "구미 송정동 빵집 앙호두 | 앙버터 맛집"
+    store_name, place, store_address = "앙호두", "", "경북 구미시 송정동 12-3"
+    store_hours = store_phone = store_transit = store_parking = ""
+    body, tags = "버터가 듬뿍", []
+    photos = [type("P", (), {"position": i, "note": f"메모{i}", "caption": ""})() for i in (1, 2, 3)]
+
+
+def _order(scenes: list[dict]) -> list[int]:
+    return [s["photo"] for s in scenes[:-1]]
+
+
+@pytest.mark.parametrize("style", ["basic", "shorts", "info"])
+def test_fake_script_has_plan_and_not_post_order(client, style):
+    post = _post(client, photos=4)
+    clip = client.post("/api/clips", json={"post_id": post["id"], "style": style}).json()
+    assert clip["plan"] == {}
+    assert worker.process_one()
+    clip = client.get(f"/api/clips/{clip['id']}").json()
+    assert clip["status"] == models.CLIP_READY, clip["error"]
+    plan = clip["plan"]
+    assert len(plan["concepts"]) == 3 and 0 <= plan["chosen"] <= 2 and plan["understanding"] and plan["why"]
+    assert "request" not in plan
+    order = _order(clip["scenes"])
+    assert order != sorted(order)  # 글 순서 그대로가 아님
+
+
+def test_old_clip_plan_is_empty(client):
+    clip = _ready_clip(client)
+    _set(models.Clip, clip["id"], plan=None)
+    assert client.get(f"/api/clips/{clip['id']}").json()["plan"] == {}
+    assert all(c["plan"] == {} for c in client.get("/api/clips?scope=mine").json() if c["id"] == clip["id"])
+
+
+def test_rescript_with_chosen_concept_and_more_concepts(client, monkeypatch):
+    prompts = []
+    real = script.fake_answer
+    monkeypatch.setattr(script, "fake_answer", lambda p, r: prompts.append(p) or real(p, r))
+    post = _post(client, photos=3)
+    clip = client.post("/api/clips", json={"post_id": post["id"], "style": "shorts"}).json()
+    assert worker.process_one()
+    clip = client.get(f"/api/clips/{clip['id']}").json()
+    first = clip["plan"]
+    other = first["concepts"][2]
+
+    # 고르지 않은 기획으로 다시 만들기
+    response = client.post(f"/api/clips/{clip['id']}/script", json={"base_updated_at": clip["updated_at"], "concept": other})
+    assert response.status_code == 200 and response.json()["status"] == models.CLIP_SCRIPT_QUEUED
+    assert "request" not in response.json()["plan"]  # 워커에게 넘기는 값은 화면에 안 나감
+    with SessionLocal() as session:
+        assert session.get(models.Clip, clip["id"]).plan["request"]["concept"]["title"] == other["title"]
+    assert worker.process_one()
+    clip = client.get(f"/api/clips/{clip['id']}").json()
+    assert "[이번에 쓸 기획" in prompts[-1] and other["hook"] in prompts[-1]
+    assert clip["plan"]["concepts"][clip["plan"]["chosen"]]["title"] == other["title"]
+    with SessionLocal() as session:
+        assert "request" not in session.get(models.Clip, clip["id"]).plan
+
+    # 다른 기획 3개 더 보기: 지금까지 본 이름을 모두 피한다
+    seen = clip["plan"]["seen"]
+    assert set(c["title"] for c in first["concepts"]) <= set(seen)
+    response = client.post(f"/api/clips/{clip['id']}/script", json={"base_updated_at": clip["updated_at"], "avoid": []})
+    assert response.status_code == 200
+    assert worker.process_one()
+    clip = client.get(f"/api/clips/{clip['id']}").json()
+    assert "[이미 본 기획" in prompts[-1] and all(f"- {title}" in prompts[-1] for title in seen)
+    assert not {c["title"] for c in clip["plan"]["concepts"]} & set(seen)
+
+    # 둘 다 보내면 422, 만드는 중이면 409
+    both = client.post(f"/api/clips/{clip['id']}/script", json={"concept": other, "avoid": []})
+    assert both.status_code == 422
+    client.post(f"/api/clips/{clip['id']}/script", json={})
+    assert client.post(f"/api/clips/{clip['id']}/script", json={"concept": other}).status_code == 409
+
+
+def test_failed_rescript_keeps_plan_and_drops_request(client, monkeypatch):
+    post = _post(client, photos=3)
+    clip = client.post("/api/clips", json={"post_id": post["id"]}).json()
+    assert worker.process_one()
+    clip = client.get(f"/api/clips/{clip['id']}").json()
+    plan = clip["plan"]
+    client.post(f"/api/clips/{clip['id']}/script", json={"concept": plan["concepts"][1]})
+    monkeypatch.setattr(script, "fake_answer", lambda p, r: "형식 아님")
+    assert worker.process_one()
+    clip = client.get(f"/api/clips/{clip['id']}").json()
+    assert clip["status"] == models.CLIP_READY and "다시 만들지 못했어요" in clip["error"]
+    assert clip["plan"] == plan
+    with SessionLocal() as session:
+        assert "request" not in session.get(models.Clip, clip["id"]).plan

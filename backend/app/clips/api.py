@@ -80,6 +80,18 @@ class ClipAction(BaseModel):
     base_updated_at: str | None = None
 
 
+class ConceptIn(BaseModel):
+    title: str = Field(min_length=1, max_length=60)
+    idea: str = Field(default="", max_length=200)
+    hook: str = Field(default="", max_length=100)
+
+
+class ClipScriptAction(ClipAction):
+    """[대본 다시 만들기]. 둘 다 없으면 처음처럼 기획 3개부터(docs/tasks/clips.md '기획')."""
+    concept: ConceptIn | None = None  # 이 기획으로 대본 다시 만들기
+    avoid: list[str] | None = Field(default=None, max_length=30)  # 다른 기획 3개 더 보기: 이것들과 다른 각도로
+
+
 class ClipPhotoOut(BaseModel):
     position: int
     id: int
@@ -103,6 +115,7 @@ class ClipOut(BaseModel):
     style: str
     style_label: str
     headline: str
+    plan: dict  # 대본 기획. 예전 클립·대본 없는 클립은 {}(화면은 기획 칸을 숨김)
     post_id: int | None
     post: ClipPostOut | None  # 글이 지워졌으면 null(영상은 남는다)
     scenes: list[dict]
@@ -174,11 +187,19 @@ def _video_url(clip: models.Clip) -> str:
     return f"/api/clips/{clip.id}/video?v={stamp}"
 
 
+def plan_out(plan: dict | None) -> dict:
+    """화면에 내보낼 기획(워커에게 넘기는 'request'는 뺀다). 기획안이 없으면 {}."""
+    if not isinstance(plan, dict) or not plan.get("concepts"):
+        return {}
+    return {key: value for key, value in plan.items() if key != "request"}
+
+
 def clip_out(clip: models.Clip, user: models.User) -> ClipOut:
     owner = clip.owner
     return ClipOut(
         id=clip.id, status=clip.status, status_label=STATUS_LABELS.get(clip.status, clip.status),
         style=clip.style, style_label=limits.STYLE_LABELS.get(clip.style, clip.style), headline=clip.headline or "",
+        plan=plan_out(clip.plan),
         post_id=clip.post_id, post=_post_out(clip.post), scenes=list(clip.scenes or []),
         total_seconds=limits.total_seconds(clip.scenes or []),
         caption=clip.caption or "", hashtags=list(clip.hashtags or []),
@@ -416,13 +437,26 @@ def update_clip(
 
 @router.post("/clips/{clip_id}/script", response_model=ClipOut)
 def request_script(
-    clip_id: int, data: ClipAction, session: Session = Depends(get_session), user: models.User = Depends(current_user),
+    clip_id: int, data: ClipScriptAction, session: Session = Depends(get_session),
+    user: models.User = Depends(current_user),
 ) -> ClipOut:
-    """[대본 만들기] Claude로 장면 표·설명글·해시태그를 (다시) 만든다. 지금 장면 표는 새 대본으로 바뀐다."""
+    """[대본 만들기] Claude로 기획·장면 표·설명글·해시태그를 (다시) 만든다. 지금 장면 표는 새 대본으로 바뀐다.
+
+    concept: 그 기획으로 다시 쓴다. avoid: 이미 본 기획(지금까지 본 이름도 더함)과 다른 기획 3개부터.
+    요청은 plan['request']에 남기고 워커가 읽는다."""
+    if data.concept is not None and data.avoid is not None:
+        raise HTTPException(422, "기획 고르기와 다른 기획 더 보기는 함께 보낼 수 없어요")
     clip = _get(clip_id, session, user, lock=True)
     _require(clip, *EDITABLE)
     _check_not_stale(clip, data.base_updated_at)
     _own_post(session, clip.post_id, user)
+    plan = {key: value for key, value in (clip.plan or {}).items() if key != "request"}
+    seen = [str(title) for title in plan.get("seen") or []]
+    if data.concept is not None:
+        plan["request"] = {"concept": data.concept.model_dump(), "seen": seen}
+    elif data.avoid is not None:
+        plan["request"] = {"avoid": [*seen, *(title for title in data.avoid if title not in seen)]}
+    clip.plan = plan  # 새 dict로 바꿔 넣어야 JSON 칸 변경이 저장된다
     clip.status = models.CLIP_SCRIPT_QUEUED
     clip.error = ""
     session.commit()
