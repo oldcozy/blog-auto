@@ -70,9 +70,9 @@ class Settings(BaseSettings):
     # 로그인 토큰: Claude Team 계정 PC에서 `claude setup-token`으로 만들어 서버 .env에 직접 넣는다. 로그·화면에 내지 않는다
     claude_code_oauth_token: str = Field(default="", repr=False)
     claude_bin: str = "claude"
-    # 대본 모델. 사용자가 문구 품질 때문에 Claude를 골라 sonnet이 기본(2026-12-03). 한도가 빠듯하면 haiku로
-    clip_claude_model: str = "sonnet"
-    clip_claude_timeout_seconds: int = Field(default=180, ge=30, le=900)
+    # 대본 모델. 클립 3단계(2026-12-04)부터 opus: 요약이 아니라 기획·말맛이 중요하고 하루 몇 번뿐. 한도가 빠듯하면 sonnet·haiku로
+    clip_claude_model: str = "opus"
+    clip_claude_timeout_seconds: int = Field(default=300, ge=30, le=900)  # opus + 기획 3개를 먼저 쓰므로 180에서 늘림
     ffmpeg_bin: str = "ffmpeg"
     clip_render_timeout_seconds: int = Field(default=600, ge=60, le=3600)
     clip_music_max_files: int = Field(default=20, ge=1, le=200)  # 계정마다 올릴 수 있는 음악 수

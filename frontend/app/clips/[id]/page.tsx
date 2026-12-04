@@ -14,6 +14,7 @@ import {
   isConflict,
   isNotFound,
   type Clip,
+  type ClipConcept,
   type ClipMusic,
   type ClipScene,
   type ClipStyle,
@@ -26,6 +27,7 @@ import { useLeaveGuard } from "@/lib/useLeaveGuard";
 import css from "../clips.module.css";
 import { clipBadge, clipName } from "../clipText";
 import { StylePicker } from "../StylePicker";
+import { PlanPanel } from "./PlanPanel";
 import { SceneEditor } from "./SceneEditor";
 
 type Draft = {
@@ -150,6 +152,13 @@ export default function ClipPage() {
     run(async () => {
       setConfirm(null);
       return clipApi.script(id, clip!.updated_at);
+    });
+
+  // 기획 칸: 고르지 않은 기획으로, 또는 지금까지 본 것과 다른 기획 3개로 대본 다시 만들기
+  const scriptWith = (choice: { concept: ClipConcept } | { avoid: string[] }) =>
+    run(async () => {
+      setConfirm(null);
+      return clipApi.script(id, clip!.updated_at, choice);
     });
 
   // 스타일을 바꾼 뒤 '이 스타일에 맞게 대본 다시 만들기': 고친 내용(스타일 포함)을 저장하고 대본을 맡긴다
@@ -283,7 +292,7 @@ export default function ClipPage() {
             {clip.status === "script_queued" || clip.status === "render_queued"
               ? "차례를 기다리고 있어요. 앞의 글·카드뉴스 작업이 끝나면 바로 시작해요."
               : scripting
-                ? "보통 30초~1분 걸려요. 이 화면을 닫아도 계속 만들어요."
+                ? "기획 3개를 먼저 생각하고 대본을 써서 보통 1~3분 걸려요. 이 화면을 닫아도 계속 만들어요."
                 : "30초 영상이면 보통 1~3분 걸려요. 이 화면을 닫아도 계속 만들어요."}
           </p>
           {clip.error && <p className="notice warn">{clip.error}</p>}
@@ -357,6 +366,19 @@ export default function ClipPage() {
             </>
           )}
         </section>
+      )}
+
+      {(clip.plan?.concepts?.length ?? 0) > 0 && (
+        <PlanPanel
+          plan={clip.plan}
+          canAct={!readOnly && Boolean(clip.post)}
+          locked={locked}
+          scripting={scripting}
+          hasScript={clip.scenes.length > 0}
+          dirty={dirty}
+          onConcept={(concept) => scriptWith({ concept })}
+          onMore={() => scriptWith({ avoid: clip.plan.seen ?? (clip.plan.concepts ?? []).map((c) => c.title) })}
+        />
       )}
 
       {(hasScenes || editable) && !scripting && (

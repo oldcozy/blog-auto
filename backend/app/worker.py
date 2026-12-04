@@ -832,7 +832,9 @@ class _ClipScriptJob(_ClipJob):
             return False
         self.heartbeat = (None, f"클립 {clip.id} 대본 쓰는 중")
         post = self._post(session, clip)
-        self.request = script.request_for(post, clip.style) if post is not None and post.photos else None
+        plan_request = (clip.plan or {}).get("request")  # 다시 만들기 요청(고른 기획 또는 피할 목록)
+        self.request = (script.request_for(post, clip.style, plan_request)
+                        if post is not None and post.photos else None)
         return True
 
     def call(self):
@@ -846,6 +848,8 @@ class _ClipScriptJob(_ClipJob):
 
     def fail(self, clip: models.Clip, failure: Exception) -> None:
         message = _unexpected(failure)
+        if clip.plan and "request" in clip.plan:  # 실패하면 지금 기획은 두고 요청만 지운다
+            clip.plan = {key: value for key, value in clip.plan.items() if key != "request"}
         if clip.scenes:
             clip.status = models.CLIP_READY  # 다시 만들기가 실패해도 지금 장면 표는 남긴다
             clip.error = f"대본을 다시 만들지 못했어요. 지금 장면 표는 그대로예요. {message}"
@@ -857,6 +861,7 @@ class _ClipScriptJob(_ClipJob):
         clip.scenes = result.scenes
         clip.caption = result.caption
         clip.hashtags = result.hashtags
+        clip.plan = result.plan
         if result.headline:  # 정보형만 위 제목을 새로 받는다(다른 스타일은 지금 값을 둔다)
             clip.headline = result.headline
         clip.status = models.CLIP_READY

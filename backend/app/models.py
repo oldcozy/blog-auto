@@ -802,6 +802,9 @@ class Clip(Base):
     # 정보형 위 제목 띠의 큰 줄(AI가 대본과 함께 만들고 사람이 고친다). 다른 스타일에서는 쓰지 않는다
     headline: Mapped[str] = mapped_column(String(100), default="", server_default="")
     scenes: Mapped[list[dict]] = mapped_column(JSON, default=list)
+    # 대본 기획: 이해·기획안 3개·고른 번호·이유·본 기획 이름(docs/tasks/clips.md '기획'). 예전 클립은 NULL(화면은 기획 칸을 숨김).
+    # 'request'는 API가 남기고 워커가 읽는 다시 만들기 요청(고른 기획 또는 피할 목록)
+    plan: Mapped[dict | None] = mapped_column(JSON, nullable=True, default=dict)
     caption: Mapped[str] = mapped_column(Text, default="")  # 올릴 때 쓸 설명글
     hashtags: Mapped[list[str]] = mapped_column(JSON, default=list)  # '#' 없이
     music_id: Mapped[int | None] = mapped_column(
