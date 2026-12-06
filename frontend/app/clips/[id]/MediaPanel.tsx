@@ -24,8 +24,7 @@ export function MediaPanel({
   /** 올린 직후(장면에 바로 넣기, 추가 5). */
   onUploaded?: (item: ClipMedia) => void;
 }) {
-  const [file, setFile] = useState<File | null>(null);
-  const [note, setNote] = useState("");
+  const [label, setLabel] = useState("");
   const [progress, setProgress] = useState<number | null>(null);
   const [error, setError] = useState("");
   const [notes, setNotes] = useState<Record<number, string>>({});
@@ -36,32 +35,34 @@ export function MediaPanel({
   const uploading = progress !== null;
   const usedBy = (id: number) => clip.scenes.findIndex((scene) => scene.media === id);
 
-  function pick(next: File | null) {
+  // 여러 개를 골라도 한 번에 하나씩 올린다(Cloudflare 요청당 100MB). 메모는 올린 뒤 목록에서 적는다.
+  async function send(list: FileList | null) {
+    const files = Array.from(list ?? []).slice(0, Math.max(clip.media_max_files - media.length, 0)); // 비우기 전에 복사
+    if (input.current) input.current.value = "";
+    if (!files.length) return;
     setError("");
-    if (next && next.size > clip.media_max_mb * 1024 * 1024) {
-      setError(`파일 하나는 ${clip.media_max_mb}MB까지 올릴 수 있어요. 휴대폰 사진 앱에서 영상을 짧게 잘라 올려 주세요.`);
-      next = null;
-      if (input.current) input.current.value = "";
+    let current = media;
+    const skipped: string[] = [];
+    for (const [index, file] of files.entries()) {
+      if (file.size > clip.media_max_mb * 1024 * 1024) {
+        skipped.push(file.name);
+        continue;
+      }
+      setLabel(files.length > 1 ? `${index + 1}/${files.length} ` : "");
+      setProgress(0);
+      try {
+        const item = await clipApi.media.upload(clip.id, file, "", setProgress);
+        current = [...current, item];
+        onChange(current);
+        onUploaded?.(item);
+      } catch (e) {
+        setError((e as Error).message);
+        break;
+      } finally {
+        setProgress(null);
+      }
     }
-    setFile(next);
-  }
-
-  async function send() {
-    if (!file) return;
-    setError("");
-    setProgress(0);
-    try {
-      const item = await clipApi.media.upload(clip.id, file, note.trim(), setProgress);
-      onChange([...media, item]);
-      onUploaded?.(item);
-      setFile(null);
-      setNote("");
-      if (input.current) input.current.value = "";
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setProgress(null);
-    }
+    if (skipped.length) setError(`${clip.media_max_mb}MB가 넘어 뺐어요: ${skipped.join(", ")}. 휴대폰 사진 앱에서 짧게 잘라 올려 주세요.`);
   }
 
   async function saveNote(item: ClipMedia) {
@@ -89,14 +90,18 @@ export function MediaPanel({
   }
 
   return (
-    <section className="card" aria-labelledby="media-heading">
-      <h2 id="media-heading">직접 찍은 영상·사진</h2>
-      <p className="card-sub">
-        현장에서 찍은 휴대폰 영상이나 세로 사진을 넣으면 블로그 사진보다 생생해져요. 영상은 앞 {CLIP_MEDIA.maxSeconds}초까지 쓰고, 서버가 바꾸는 데
-        1~2분 걸려요. 메모를 적어 두면 AI가 대본에서 알맞은 장면에 넣어요(AI는 영상을 직접 보지 못해요).
+    // 소재가 있으면 접어 둔다(영상 대여섯 개면 편집 단계가 너무 길어진다). 없으면 펼쳐서 올리기를 보인다.
+    <details className="card" open={media.length === 0 || undefined}>
+      <summary>
+        <strong>찍은 영상·사진</strong>
+        {media.length > 0 && <span className="muted"> · {media.length}개</span>}
+      </summary>
+      <p className="card-sub" style={{ marginTop: 8 }}>
+        올리면 바로 장면에 들어가요. 메모를 적어 두면 대본을 다시 쓸 때 AI가 알맞은 자리에 넣어요. 영상은 앞 {CLIP_MEDIA.maxSeconds}초까지
+        쓰고, 서버가 다듬는 데 1~2분 걸려요.
       </p>
-      <p className="notice warn" role="note">
-        올린 영상·사진 속 얼굴은 가려지지 않아요. 다른 사람 얼굴이 나오면 빼거나 다른 장면을 써 주세요.
+      <p className="hint" role="note">
+        올린 영상·사진 속 얼굴은 가려지지 않아요.
       </p>
       {error && (
         <p className="notice error" role="alert">
@@ -126,7 +131,12 @@ export function MediaPanel({
                 {scene >= 0 ? ` · ${scene + 1}번째 장면에서 씀` : ""}
               </span>
               {item.status === "failed" && <span className="notice error small">{item.error}</span>}
-              {item.kind === "video" && item.url && <video className={css.mediaVideo} src={item.url} controls playsInline preload="none" />}
+              {item.kind === "video" && item.url && (
+                <details>
+                  <summary className="small">영상 보기</summary>
+                  <video className={css.mediaVideo} src={item.url} controls playsInline preload="none" />
+                </details>
+              )}
               {canEdit ? (
                 <input
                   type="text"
@@ -160,36 +170,26 @@ export function MediaPanel({
 
       {canEdit && (
         <>
-          <label htmlFor="clip-media-file">
-            올리기{" "}
-            <span className="hint">
-              영상(mp4, mov)이나 사진 · 파일 하나 {clip.media_max_mb}MB까지 · 한 번에 하나 · {clip.media_max_files}개까지(지금 {media.length}개)
-            </span>
-          </label>
           <input
-            id="clip-media-file"
             ref={input}
             type="file"
+            multiple
+            hidden
+            aria-hidden="true"
+            tabIndex={-1}
             accept={`${CLIP_MEDIA.videoAccept},${CLIP_MEDIA.photoAccept}`}
-            disabled={uploading || full}
-            onChange={(e) => pick(e.target.files?.[0] ?? null)}
+            onChange={(e) => send(e.target.files)}
           />
-          <input
-            type="text"
-            maxLength={CLIP_MEDIA.noteMax}
-            value={note}
-            disabled={uploading || full}
-            aria-label="올릴 파일 메모"
-            placeholder="메모(선택): 무엇이 나오는지"
-            onChange={(e) => setNote(e.target.value)}
-          />
-          <div className="actions">
-            <button type="button" className="btn primary grow" disabled={!file || uploading || full} onClick={send}>
-              {uploading ? `올리는 중… ${Math.round((progress ?? 0) * 100)}%` : full ? "더 올릴 수 없어요" : "올리기"}
+          <div className="actions" style={{ marginTop: 12 }}>
+            <button type="button" className="btn grow" disabled={uploading || full} onClick={() => input.current?.click()}>
+              {uploading ? `${label}올리는 중 ${Math.round((progress ?? 0) * 100)}%` : full ? "더 올릴 수 없어요" : "영상·사진 올리기"}
             </button>
           </div>
+          <p className="hint" style={{ marginTop: 8 }}>
+            파일 하나 {clip.media_max_mb}MB, {clip.media_max_files}개까지(지금 {media.length}개)
+          </p>
         </>
       )}
-    </section>
+    </details>
   );
 }

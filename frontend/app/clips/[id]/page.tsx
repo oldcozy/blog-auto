@@ -305,6 +305,7 @@ export default function ClipPage() {
       : draft.style === "shorts"
         ? top.small.length > CLIP_LIMITS.topSmallMax || topBigLength > CLIP_LIMITS.topBigMax
         : false;
+  const converting = (clip.media ?? []).filter((m) => m.status === "queued" || m.status === "converting").length;
   const shareText = [clip.caption, clip.hashtags.map((t) => `#${t}`).join(" ")].filter(Boolean).join("\n\n");
   const unused = (clip.media ?? []).filter((m) => m.status !== "failed" && !draft.scenes.some((s) => s.media === m.id));
   const unusedNotice =
@@ -333,7 +334,11 @@ export default function ClipPage() {
       <div className="status-strip">
         <span className={`badge ${clipBadge(clip)}`}>{clip.status_label}</span>
         <span>{clip.style_label || "기본"}</span>
-        {hasScenes && <span>{total.toFixed(1)}초</span>}
+        {clip.video_url && !clip.video_stale ? (
+          <span>{clip.video_seconds.toFixed(1)}초</span>
+        ) : (
+          hasScenes && <span>{total.toFixed(1)}초</span>
+        )}
         {clip.voice_status === "ready" && <span>목소리 있음</span>}
         {dirty && <span>저장 안 됨</span>}
       </div>
@@ -381,9 +386,11 @@ export default function ClipPage() {
         <>
           {working && (
             <section className="card" aria-live="polite">
-              <h2>{scripting ? "AI가 대본을 쓰고 있어요" : "영상을 만들고 있어요"}</h2>
+              <h2>{converting ? "올린 영상을 다듬고 있어요" : scripting ? "AI가 대본을 쓰고 있어요" : "영상을 만들고 있어요"}</h2>
               <p className="card-sub">
-                {clip.status === "script_queued" || clip.status === "render_queued"
+                {converting
+                  ? `${converting}개 남았어요. 끝나면 대본과 1차 영상을 바로 만들어요. 이 화면을 닫아도 계속돼요.`
+                  : clip.status === "script_queued" || clip.status === "render_queued"
                   ? "차례를 기다리고 있어요. 앞의 작업이 끝나면 바로 시작해요."
                   : scripting
                     ? "대본을 쓰고 나면 1차 영상까지 바로 만들어요. 보통 2~4분, 이 화면을 닫아도 계속돼요."
@@ -711,7 +718,7 @@ export default function ClipPage() {
         </SharePanel>
       )}
 
-      {next && !(editable && dirty) && (
+      {next && !(editable && dirty) && !(step === "video" && working) && (
         <div className="actions" style={{ marginTop: 4 }}>
           <button type="button" className="btn grow" onClick={() => go(next.id)}>
             다음: {next.label}
