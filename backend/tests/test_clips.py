@@ -338,7 +338,7 @@ def test_music_upload_limits_and_ownership(client, monkeypatch):
 
 # ---------- 가짜 제공자로 대본 → 영상 ----------
 
-def _fake_render(scenes, music, out, workdir, look=None):
+def _fake_render(scenes, music, out, workdir, look=None, sound="music"):
     _fake_render.looks.append(look)
     out.write_bytes(b"\x00\x00\x00\x18ftypmp42fake")
     return render.RenderResult(path=out, seconds=sum(s.seconds for s in scenes), bytes=out.stat().st_size,

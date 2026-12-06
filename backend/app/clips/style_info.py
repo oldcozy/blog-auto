@@ -17,7 +17,7 @@ from app.clips import richtext
 from app.clips import scenes as limits
 from app.clips.render import (
     FPS, HEIGHT, SAFE_BOTTOM, SAFE_LEFT, SAFE_TOP, SOURCE_SCALE, TEXT_WIDTH, WIDTH, Look, RenderError, SceneJob,
-    _motion, ffmpeg_head, scene_frames, scene_kind, segment_tail,
+    _motion, ffmpeg_head, scene_frames, scene_kind, segment_tail, source_args, video_chain,
 )
 
 BG = (14, 14, 14)
@@ -164,8 +164,13 @@ class InfoStyle:
             photo_fades.append(f"fade=t=out:st={max(frames / FPS - DIP, 0):.3f}:d={DIP}:color={BG_HEX}")
         end = f",fade=t=out:st={max(frames / FPS - END_FADE, 0):.3f}:d={END_FADE}" if job.index == job.count - 1 else ""
         loop = f"loop=loop={frames - 1}:size=1:start=0,setpts=N/{FPS}/TB"
+        if job.scene.video:  # 직접 찍은 영상: 1:1 칸에 가운데를 잘라 꽉 채운다
+            picture = f"[0:v]{video_chain(frames, PHOTO_SIZE, PHOTO_SIZE, True)}"
+        else:
+            picture = (f"[0:v]zoompan=z='{z}':x='{x}':y='{y}':d={frames}:s={PHOTO_SIZE}x{PHOTO_SIZE}:fps={FPS},"
+                       "setsar=1,format=yuv420p")
         graph = ";".join([
-            f"[0:v]zoompan=z='{z}':x='{x}':y='{y}':d={frames}:s={PHOTO_SIZE}x{PHOTO_SIZE}:fps={FPS},setsar=1,format=yuv420p"
+            picture
             + "".join("," + fade for fade in photo_fades)
             + f",pad={WIDTH}:{HEIGHT}:0:{PHOTO_Y}:color={BG_HEX}[p]",
             f"[1:v]format=rgba,{loop}[f]",
@@ -174,7 +179,7 @@ class InfoStyle:
             f"[pf][c]overlay=0:0:shortest=1,format=yuv420p,trim=end_frame={frames},setpts=PTS-STARTPTS{end}[v]",
         ])
         out = job.workdir / f"scene-{job.index}.mp4"
-        return [*ffmpeg_head(ffmpeg), "-i", str(job.photo), "-i", str(self.frame_png), "-i", str(caption),
+        return [*ffmpeg_head(ffmpeg), *source_args(job), "-i", str(self.frame_png), "-i", str(caption),
                 "-filter_complex", graph, *segment_tail(frames, out)]
 
     def _card(self, text: str, out: Path) -> None:
