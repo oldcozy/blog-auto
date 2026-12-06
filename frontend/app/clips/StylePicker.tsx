@@ -4,8 +4,9 @@ import css from "./clips.module.css";
 import basicPreview from "./styles/basic.jpg";
 import infoPreview from "./styles/info.jpg";
 import shortsPreview from "./styles/shorts.jpg";
+import storyPreview from "./styles/story.jpg";
 
-const PREVIEW: Record<ClipStyle, string> = { basic: basicPreview.src, info: infoPreview.src, shorts: shortsPreview.src };
+const PREVIEW: Record<ClipStyle, string> = { story: storyPreview.src, basic: basicPreview.src, info: infoPreview.src, shorts: shortsPreview.src };
 
 /** 영상 스타일 고르기(이름, 한 줄 설명, 견본 장면 그림). 글 고르기와 같은 한 줄 버튼 모양. */
 export function StylePicker({
@@ -31,7 +32,7 @@ export function StylePicker({
             <span className="info">
               <span className="title">
                 {style.label}
-                {style.key === "shorts" && <span className="muted small"> · 추천</span>}
+                {style.key === "story" && <span className="muted small"> · 추천</span>}
               </span>
               <span className="excerpt">{style.summary}</span>
             </span>

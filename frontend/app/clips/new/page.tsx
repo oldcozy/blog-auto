@@ -15,7 +15,7 @@ export default function NewClipPage() {
   const [posts, setPosts] = useState<ClipCandidate[] | null>(null);
   const [loadError, setLoadError] = useState("");
   const [picked, setPicked] = useState<number | null>(null);
-  const [style, setStyle] = useState<ClipStyle>("shorts");
+  const [style, setStyle] = useState<ClipStyle>("story");
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState("");
 
@@ -114,7 +114,7 @@ export default function NewClipPage() {
           대본 없이 만들기
         </button>
         <button type="button" className="btn primary" disabled={creating || picked === null} onClick={() => create(true)}>
-          {creating ? "만드는 중…" : picked === null ? "글을 골라 주세요" : "대본 만들기"}
+          {creating ? "만드는 중…" : picked === null ? "글을 골라 주세요" : "영상 만들기"}
         </button>
       </div>
     </main>

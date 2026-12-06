@@ -29,7 +29,7 @@ export const isClipWorking = (status: ClipStatus) =>
 
 /** 서버(app/clips/scenes.py)와 같은 상한. 넘으면 서버가 거절한다. */
 export const CLIP_LIMITS = {
-  scenesMax: 10,
+  scenesMax: 16,
   secondsMin: 1.5,
   secondsMax: 8,
   totalMax: 60,
@@ -46,9 +46,10 @@ export const CLIP_LIMITS = {
 } as const;
 
 /** 영상 스타일(docs/tasks/clips.md '스타일'). 예전 클립은 basic. */
-export type ClipStyle = "basic" | "shorts" | "info";
+export type ClipStyle = "story" | "basic" | "shorts" | "info";
 
 export const CLIP_STYLES: { key: ClipStyle; label: string; summary: string }[] = [
+  { key: "story", label: "해설형", summary: "가게 소개로 시작해 말에 맞춰 큰 자막이 나오고, 가게 정보로 끝나요" },
   { key: "shorts", label: "쇼츠 자막형", summary: "꽉 찬 화면에 작은 자막이 이어 말하듯, 위에 제목을 고정할 수 있어요" },
   { key: "info", label: "정보형", summary: "위에 큰 제목이 내내 고정, 가운데 사진, 마지막에 가게 정보 카드" },
   { key: "basic", label: "기본", summary: "사진이 천천히 움직이고 아래에 자막 상자(처음 만든 영상과 같아요)" },
@@ -89,6 +90,14 @@ export type ClipMedia = {
   thumb_url: string;
   created_at: string;
 };
+
+export type ClipVoiceStatus = "" | "queued" | "working" | "ready" | "failed";
+
+export const CLIP_VOICE = {
+  accept: ".mp4,.m4a,.mp3,.wav,audio/*,video/mp4",
+} as const;
+
+export const isVoiceWorking = (status: ClipVoiceStatus) => status === "queued" || status === "working";
 
 export const CLIP_MEDIA = {
   videoAccept: ".mp4,.mov,.m4v,video/mp4,video/quicktime",
@@ -142,6 +151,19 @@ export type Clip = {
   /** 영상을 만든 뒤 장면 표·음악을 고침. */
   video_stale: boolean;
   rendered_at: string | null;
+  /** 해설형: CapCut에서 목소리를 넣을 자막 없는 영상과 SRT(비면 없음). */
+  capcut_url: string;
+  srt_url: string;
+  /** 해설형 대본 전체(목소리 녹음·CapCut 글자→음성용). */
+  script_text: string;
+  /** 올린 목소리: '' 없음, queued·working 맞추는 중, ready, failed. */
+  voice_status: ClipVoiceStatus;
+  voice_name: string;
+  voice_seconds: number;
+  voice_error: string;
+  voice_url: string;
+  /** 낱말 시간을 못 찾아 글자 수로 대략 나눔. */
+  voice_approx: boolean;
   error: string;
   created_at: string;
   updated_at: string;
@@ -197,7 +219,16 @@ export const clipApi = {
     request<Clip>(`/clips/${id}/render`, json("POST", { base_updated_at: baseUpdatedAt })),
   cancel: (id: number) => request<Clip>(`/clips/${id}/cancel`, json("POST")),
   remove: (id: number) => request<void>(`/clips/${id}`, json("DELETE")),
-  downloadUrl: (id: number) => `/api/clips/${id}/video?download=1`,
+  downloadUrl: (id: number, variant?: "capcut") =>
+    `/api/clips/${id}/video?download=1${variant ? `&variant=${variant}` : ""}`,
+  voice: {
+    upload: (clipId: number, file: File, onProgress?: (ratio: number) => void) => {
+      const form = new FormData();
+      form.append("file", file);
+      return upload<Clip>(`/clips/${clipId}/voice`, form, onProgress);
+    },
+    remove: (clipId: number) => request<Clip>(`/clips/${clipId}/voice`, json("DELETE")),
+  },
   media: {
     upload: (clipId: number, file: File, note: string, onProgress?: (ratio: number) => void) => {
       const form = new FormData();

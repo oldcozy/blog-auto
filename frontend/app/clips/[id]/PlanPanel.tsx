@@ -10,7 +10,7 @@ type Pending = { kind: "concept"; concept: ClipConcept } | { kind: "more" } | nu
 
 /**
  * 대본 기획 칸(docs/tasks/clips.md '기획'): AI가 글을 어떻게 이해했고 어떤 각도로 만들었는지,
- * 고르지 않은 기획으로 다시 만들기, 다른 기획 3개 더 보기. 예전 클립(기획 없음)은 부르는 쪽이 숨긴다.
+ * 6단계부터 접어 둔다. 고르지 않은 기획으로 다시 만들기, 다른 기획 3개 더 보기. 예전 클립(기획 없음)은 부르는 쪽이 숨긴다.
  */
 export function PlanPanel({
   plan,
@@ -50,9 +50,11 @@ export function PlanPanel({
   const ask = (next: Exclude<Pending, null>) => (hasScript ? setPending(next) : go(next));
 
   return (
-    <section className="card" aria-labelledby="plan-heading">
-      <h2 id="plan-heading">기획</h2>
-      <p className="card-sub">AI가 글을 재료로 읽고 정한 영상의 각도예요. 글 순서대로 줄인 게 아니라 이 기획에 맞게 장면을 골랐어요.</p>
+    <details className="card">
+      <summary>
+        <strong>기획</strong> <span className="muted">· {chosen.title}</span>
+      </summary>
+      <p className="card-sub" style={{ marginTop: 8 }}>AI가 글을 재료로 읽고 정한 영상의 각도예요. 글 순서대로 줄인 게 아니라 이 기획에 맞게 장면을 골랐어요.</p>
       {scripting && <p className="notice">새 기획으로 대본을 쓰고 있어요. 끝나면 여기가 바뀌어요.</p>}
 
       {plan.understanding && (
@@ -125,6 +127,6 @@ export function PlanPanel({
           다른 기획 3개 더 보기는 지금까지 나온 기획과 다른 각도로 새로 생각해서 그중 하나로 대본을 써요.
         </p>
       )}
-    </section>
+    </details>
   );
 }
