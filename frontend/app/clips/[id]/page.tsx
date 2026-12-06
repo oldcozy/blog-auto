@@ -14,9 +14,12 @@ import {
   isConflict,
   isNotFound,
   type Clip,
+  CLIP_SOUNDS,
   type ClipConcept,
+  type ClipMedia,
   type ClipMusic,
   type ClipScene,
+  type ClipSound,
   type ClipStyle,
   type WorkerStatus,
 } from "@/lib/api";
@@ -27,6 +30,7 @@ import { useLeaveGuard } from "@/lib/useLeaveGuard";
 import css from "../clips.module.css";
 import { clipBadge, clipName, infoHeadline, joinTopTitle, splitTopTitle } from "../clipText";
 import { StylePicker } from "../StylePicker";
+import { MediaPanel } from "./MediaPanel";
 import { PlanPanel } from "./PlanPanel";
 import { SceneEditor } from "./SceneEditor";
 
@@ -37,6 +41,7 @@ type Draft = {
   music_id: number | null;
   style: ClipStyle;
   headline: string;
+  sound: ClipSound;
 };
 
 const draftOf = (clip: Clip): Draft => ({
@@ -46,7 +51,10 @@ const draftOf = (clip: Clip): Draft => ({
   music_id: clip.music_id,
   style: clip.style ?? "basic",
   headline: clip.headline ?? "",
+  sound: clip.sound ?? "music",
 });
+
+const mediaWorking = (clip: Clip) => (clip.media ?? []).some((m) => m.status === "queued" || m.status === "converting");
 
 /** 강조 표시(==)를 빼고 센 글자 수(서버와 같은 방식). */
 const visibleLength = (text: string) => text.replaceAll("==", "").length;
@@ -81,8 +89,9 @@ export default function ClipPage() {
     if (!keepDraft) setDraft(draftOf(next));
   }
 
-  // 처음 불러오기와 만드는 중 다시 읽기
+  // 처음 불러오기와 만드는 중(영상 변환 중 포함) 다시 읽기
   const working = clip ? isClipWorking(clip.status) : true;
+  const polling = clip ? working || mediaWorking(clip) : true;
   usePolling(
     async (live) => {
       let data: Clip;
@@ -104,10 +113,10 @@ export default function ClipPage() {
       setWorker(workerStatus);
       // 고치던 내용이 있으면 덮지 않는다(만드는 중에는 고칠 수 없어 늘 덮어도 된다)
       accept(data, Boolean(clip) && dirty && !stillWorking);
-      return stillWorking;
+      return stillWorking || mediaWorking(data);
     },
     3000,
-    { enabled: working, key: id },
+    { enabled: polling, key: id },
   );
 
   const canEdit = clip?.can_edit ?? false;
@@ -144,7 +153,11 @@ export default function ClipPage() {
       music_id: draft!.music_id,
       style: draft!.style,
       headline: draft!.headline,
+      sound: draft!.sound,
     });
+
+  // 소재를 올리거나 지워도 고치던 장면 표는 그대로 둔다
+  const setMedia = (media: ClipMedia[]) => setClip((current) => (current ? { ...current, media } : current));
 
   const save = () => run(saveDraft);
 
@@ -424,6 +437,10 @@ export default function ClipPage() {
         />
       )}
 
+      {(clip.can_edit ? Boolean(clip.post) : (clip.media ?? []).length > 0) && (
+        <MediaPanel clip={clip} canEdit={clip.can_edit && Boolean(clip.post)} onChange={setMedia} />
+      )}
+
       {(hasScenes || editable) && !scripting && (
         <section className="card" aria-labelledby="scenes-heading">
           <h2 id="scenes-heading">장면</h2>
@@ -444,6 +461,7 @@ export default function ClipPage() {
             style={draft.style}
             scenes={draft.scenes}
             photos={photos}
+            media={clip.media ?? []}
             readOnly={!editable}
             locked={locked}
             onChange={(scenes) => setDraft({ ...draft, scenes })}
@@ -453,7 +471,29 @@ export default function ClipPage() {
 
       {!readOnly && clip.post && (
         <section className="card" aria-labelledby="music-heading">
-          <h2 id="music-heading">음악</h2>
+          <h2 id="music-heading">소리</h2>
+          <div className={css.sound} role="radiogroup" aria-label="소리">
+            {CLIP_SOUNDS.map((option) => (
+              <label key={option.key}>
+                <input
+                  type="radio"
+                  name="clip-sound"
+                  value={option.key}
+                  checked={draft.sound === option.key}
+                  disabled={locked || !editable}
+                  onChange={() => setDraft({ ...draft, sound: option.key })}
+                />
+                <span>
+                  {option.label}
+                  <span className="hint">{option.summary}</span>
+                </span>
+              </label>
+            ))}
+          </div>
+          {draft.sound !== "music" && !draft.scenes.some((s) => (clip.media ?? []).some((m) => m.id === s.media && m.kind === "video")) && (
+            <p className="hint">현장 소리는 직접 찍은 영상 장면에서만 나와요. 지금 장면에는 영상이 없어요.</p>
+          )}
+          <h3 style={{ margin: "16px 0 4px" }}>음악</h3>
           <p className="card-sub">
             기본은 &apos;음악 없음&apos;이에요. 인스타·유튜브·네이버 앱에서 올릴 때 앱 안의 음악을 넣는 쪽이 저작권 걱정이 없어요. 내가 가진
             음악을 넣으려면 <Link href="/clips/music">음악</Link>에 먼저 올려요.

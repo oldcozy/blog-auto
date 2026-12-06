@@ -56,8 +56,46 @@ export const CLIP_STYLES: { key: ClipStyle; label: string; summary: string }[] =
 
 export const clipStyleLabel = (style: ClipStyle) => CLIP_STYLES.find((s) => s.key === style)?.label ?? "기본";
 
-/** 장면 하나. photo는 글의 사진 번호([사진N], 1부터). */
-export type ClipScene = { photo: number; text: string; seconds: number };
+/** 장면 하나. photo는 글의 사진 번호([사진N], 1부터), media는 직접 올린 영상·사진(id, 영상은 start초부터). 둘 중 하나. */
+export type ClipScene = { photo?: number; media?: number; start?: number; text: string; seconds: number };
+
+/** 소리(docs/tasks/clips.md '직접 찍은 영상'). */
+export type ClipSound = "music" | "mix" | "live";
+
+export const CLIP_SOUNDS: { key: ClipSound; label: string; summary: string }[] = [
+  { key: "music", label: "음악만", summary: "고른 음악만(음악을 안 고르면 소리 없음)" },
+  { key: "mix", label: "현장 소리 + 음악", summary: "영상 장면의 현장 소리에 음악을 작게 깔아요" },
+  { key: "live", label: "현장 소리만", summary: "영상 장면의 현장 소리만(사진 장면은 조용해요)" },
+];
+
+export type ClipMediaStatus = "queued" | "converting" | "ready" | "failed";
+
+/** 클립에 직접 올린 영상·세로 사진. */
+export type ClipMedia = {
+  id: number;
+  kind: "video" | "photo";
+  status: ClipMediaStatus;
+  status_label: string;
+  original_name: string;
+  size_bytes: number;
+  seconds: number;
+  width: number;
+  height: number;
+  has_audio: boolean;
+  note: string;
+  error: string;
+  /** 비면 아직 쓸 파일 없음(변환 중). */
+  url: string;
+  thumb_url: string;
+  created_at: string;
+};
+
+export const CLIP_MEDIA = {
+  videoAccept: ".mp4,.mov,.m4v,video/mp4,video/quicktime",
+  photoAccept: ".jpg,.jpeg,.png,.heic,.heif,.webp,image/*",
+  noteMax: 300,
+  maxSeconds: 60,
+} as const;
 
 /** 대본 기획 하나(docs/tasks/clips.md '기획'). */
 export type ClipConcept = { title: string; idea: string; hook: string };
@@ -92,6 +130,11 @@ export type Clip = {
   hashtags: string[];
   music_id: number | null;
   music_title: string;
+  sound: ClipSound;
+  sound_label: string;
+  media: ClipMedia[];
+  media_max_files: number;
+  media_max_mb: number;
   /** 비면 영상 없음. */
   video_url: string;
   video_seconds: number;
@@ -137,6 +180,7 @@ export type ClipUpdate = {
   music_id?: number | null;
   style?: ClipStyle;
   headline?: string;
+  sound?: ClipSound;
 };
 
 export const clipApi = {
@@ -154,6 +198,17 @@ export const clipApi = {
   cancel: (id: number) => request<Clip>(`/clips/${id}/cancel`, json("POST")),
   remove: (id: number) => request<void>(`/clips/${id}`, json("DELETE")),
   downloadUrl: (id: number) => `/api/clips/${id}/video?download=1`,
+  media: {
+    upload: (clipId: number, file: File, note: string, onProgress?: (ratio: number) => void) => {
+      const form = new FormData();
+      form.append("file", file);
+      form.append("note", note);
+      return upload<ClipMedia>(`/clips/${clipId}/media`, form, onProgress);
+    },
+    note: (clipId: number, mediaId: number, note: string) =>
+      request<ClipMedia>(`/clips/${clipId}/media/${mediaId}`, json("PATCH", { note })),
+    remove: (clipId: number, mediaId: number) => request<void>(`/clips/${clipId}/media/${mediaId}`, json("DELETE")),
+  },
   music: {
     list: () => request<ClipMusicList>("/clips/music"),
     upload: (file: File, title: string, onProgress?: (ratio: number) => void) => {

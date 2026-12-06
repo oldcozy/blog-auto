@@ -181,3 +181,44 @@
 .planOther :global(.actions) {
   margin-top: 4px;
 }
+
+/* 직접 찍은 영상·사진(5단계) */
+.mediaRow {
+  display: grid;
+  grid-template-columns: 72px 1fr;
+  gap: 10px;
+  padding: 10px 0;
+  border-top: 1px solid var(--border);
+}
+
+.mediaRow:first-of-type {
+  border-top: 0;
+}
+
+.mediaVideo {
+  width: 100%;
+  max-width: 220px;
+  aspect-ratio: 9 / 16;
+  max-height: 320px;
+  background: #000;
+  border-radius: var(--radius-sm);
+}
+
+.sound {
+  display: grid;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.sound label {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  margin: 0;
+  font-weight: 600;
+}
+
+.sound input {
+  width: auto;
+  margin-top: 3px;
+}
