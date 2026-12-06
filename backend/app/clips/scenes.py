@@ -248,12 +248,34 @@ def fit_durations(seconds: list[float], low: float = AI_TOTAL_MIN, high: float =
     return [_round(v) for v in values]
 
 
+def _media_slot(scenes: list[dict]) -> int:
+    """올린 소재를 넣을 장면: 첫·마지막 장면(훅·인트로, 아우트로)은 두고, 글 사진 장면 중 같은 사진을 두 번 쓰는 장면 →
+    첫 글 사진 장면 순. 없으면 -1. 화면(page.tsx의 slotFor)과 같은 규칙."""
+    middle = [i for i in range(1, len(scenes) - 1) if scenes[i].get("media_ref") is None]
+    repeated = [i for i in middle if sum(1 for s in scenes if s.get("media_ref") is None
+                                         and s.get("photo") == scenes[i].get("photo")) > 1]
+    return (repeated or middle or [-1])[0]
+
+
+def place_unused_media(scenes: list[dict], media) -> None:
+    """AI가 쓰지 않은 올린 소재를 장면에 넣는다(6단계 추가 6: 올린 소재는 기본으로 쓰인다). 자막·길이는 그대로."""
+    for ref in media:
+        if any(scene.get("media_ref") is ref for scene in scenes):
+            continue
+        slot = _media_slot(scenes)
+        if slot < 0:
+            return
+        scenes[slot]["media_ref"] = ref
+        scenes[slot]["start"] = 0
+
+
 def normalize_ai_scenes(raw: list, photo_count: int, store_label: str = "", style: str = models.CLIP_STYLE_BASIC,
                         media: tuple[MediaRef, ...] | list[MediaRef] = ()) -> list[dict]:
     """AI 장면 표를 계약(스타일별 상한)에 맞춘다. 모양 검사(script.parse_answer)는 끝난 상태로 받는다.
 
     - 사진 번호는 글에 있는 사진만(없는 번호는 아직 안 쓴 사진으로 바꾼다)
     - 소재 번호(AI에게 보인 '소재N', 1부터)는 media의 id로 바꾼다. 없는 번호면 사진 장면으로 바꾼다
+    - AI가 쓰지 않은 소재는 가운데 글 사진 장면에 넣는다(place_unused_media)
     - 장면은 스타일의 최대 수까지(넘으면 앞쪽과 마지막 장면을 남긴다)
     - 자막 길이·줄 수·강조 표시, 장면 길이, 전체 길이
     - 마지막 장면에 가게 이름이 없으면 가게 이름·지역으로 바꾼다
@@ -274,6 +296,7 @@ def normalize_ai_scenes(raw: list, photo_count: int, store_label: str = "", styl
             photo = unused[0] if unused else (len(used) % photo_count) + 1
         used.append(photo)
         scene["photo"] = photo
+    place_unused_media(scenes, media)
     for index, scene in enumerate(scenes):
         scene["text"] = clean_scene_text(
             scene.get("text") or "", rules.text_max if index else rules.first_text_max, rules.lines_max, rules.marks,

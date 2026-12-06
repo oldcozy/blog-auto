@@ -463,3 +463,16 @@ def test_probe_reads_fps_and_codec(tmp_path):
                     "-c:v", "libx264", "-preset", "ultrafast", str(src)], check=True)
     info = media_files.probe(src)
     assert info.fps == 25 and info.codec == "h264"
+
+
+def test_unused_media_are_placed_into_middle_scenes():
+    """추가 6: AI가 소재 5개 중 1개만 써도 나머지를 가운데 글 사진 장면에 넣는다(첫·마지막 장면은 그대로)."""
+    refs = [limits.MediaRef(id=100 + i, kind="video", status="ready", seconds=10) for i in range(5)]
+    raw = [{"photo": 1, "text": "첫 장면", "seconds": 3}, {"media": 2, "text": "둘", "seconds": 3}]
+    raw += [{"photo": 1 + i % 3, "text": f"장면 {i}", "seconds": 3} for i in range(6)]
+    raw += [{"photo": 2, "text": "마지막", "seconds": 3}]
+    scenes = limits.normalize_ai_scenes(raw, 3, "앙호두", models.CLIP_STYLE_SHORTS, refs)
+    used = [s.get("media") for s in scenes if s.get("media")]
+    assert sorted(used) == [100, 101, 102, 103, 104]
+    assert "photo" in scenes[0] and "photo" in scenes[-1]
+    assert [s["text"] for s in scenes][1] == "둘"
