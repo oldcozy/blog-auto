@@ -23,7 +23,7 @@
   - `codex`: ChatGPT 계정으로 로그인한 Codex CLI를 비대화형으로 실행한다(`backend/app/ai/codex.py`). 사용 가능한 계정은 회사 ChatGPT Business와 Claude Team뿐이고 개인 구독은 없어서, 추가 비용 없이 쓰려고 이 방식을 1순위로 정했다. 사용량은 그 계정의 Codex 한도에서 차감된다.
   - 구독 방식은 한도나 정책이 바뀌면 멈출 수 있으므로 API 제공자(anthropic, gemini)를 추가할 수 있는 구조를 유지한다. 아직 구현하지 않았다.
   - "Sign in with ChatGPT" 직접 연동은 Business도 대상이지만(2026-11-13 OpenAI 도움말 기준) 참여 앱과 등록된 오픈소스 클라이언트만 가능하고 워크스페이스 관리자가 앱별로 허용해야 한다. 자체 제작 비공개 앱의 등록 가능 여부는 미확인이라 보류.
-  - Ollama(개발 PC의 RTX 5060 8GB)는 보조 실험용 후보일 뿐이다. 서버 노트북에는 GPU가 없다.
+  - Ollama(개발 PC의 RTX 5060 8GB)는 보조 실험용 후보일 뿐이다. 서버 노트북에는 GTX 1050 4GB가 있지만 Docker에서 쓰는 설정(NVIDIA Container Toolkit)은 아직 없다(2026-12-06 확인, `docs/tasks/clips-voice.md`).
 - **작업 큐**: 별도 큐 서버 없이 `posts.status`를 대기열로 쓴다. 워커는 1개만 실행한다.
 - **계정**(2026-11-16 사용자 결정, `docs/tasks/accounts.md`): 계정별 아이디·비밀번호 로그인. 첫 계정은 관리자(서버 명령으로 만듦)이고 관리자가 다른 계정을 만든다. 바깥 접속은 `sseobom.oldcozy.com`(Cloudflare Tunnel + Cloudflare Access로 허용 이메일 2개만 통과, 그다음 써봄 로그인. 2026-11-19 사용자 결정, `docs/INFRA.md` 0-3절. 그 전까지는 Tailscale).
   - 블로그 글·카드뉴스는 계정별이고 "내 것 / 다른 사람 것"으로 나눠 보며, 다른 사람 것은 보기만 한다(사진 보기·저장, 복사는 허용). 카드뉴스에는 자기 글만 넣는다.
