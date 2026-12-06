@@ -113,12 +113,13 @@ def _duration(path: Path) -> float:
 
 
 def model_name() -> str:
-    return str(getattr(get_settings(), "clip_whisper_model", "") or DEFAULT_MODEL)
+    return get_settings().clip_whisper_model or DEFAULT_MODEL
 
 
 def model_root() -> Path:
-    """모델 파일은 처음 쓸 때 받아 업로드 볼륨에 둔다(이미지를 키우지 않고, 컨테이너를 새로 만들어도 남는다)."""
-    return Path(get_settings().upload_dir) / "models" / "whisper"
+    """모델 파일은 처음 쓸 때 받아 둔다(이미지를 키우지 않는다). 기본은 업로드 볼륨(컨테이너를 새로 만들어도 남는다)."""
+    settings = get_settings()
+    return Path(settings.clip_whisper_dir) if settings.clip_whisper_dir else Path(settings.upload_dir) / "models" / "whisper"
 
 
 def recognize(wav: Path, timeout: float) -> tuple[list | None, str, float]:
