@@ -111,6 +111,10 @@ def test_decorate_adds_transition_color_and_keeps_plain(monkeypatch, tmp_path):
     glitch = render.decorate(list(cmd), _job(tmp_path, index=2), strong, tmp_path / "prev.mp4", 1e12)
     assert "rgbashift" in glitch[glitch.index("-filter_complex") + 1] and "eval=frame" in " ".join(glitch)
     assert render.decorate(list(cmd), _job(tmp_path, index=0), strong, None, 1e12) == cmd  # 첫 장면: 펀치인 없음
+    threaded = render.one_decoder_thread(out)
+    assert threaded.count("-i") == 3 and all(threaded[i - 2:i] == ["-threads", "1"]
+                                              for i, arg in enumerate(threaded) if arg == "-i")
+    assert render.one_decoder_thread(threaded) == threaded  # 두 번 넣지 않는다
 
 
 def test_speed_ramp_only_on_video_scenes_without_live_sound(tmp_path):
