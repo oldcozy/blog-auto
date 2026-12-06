@@ -21,12 +21,13 @@ import shutil
 import subprocess
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFilter, ImageOps
 
 from app import drawing
+from app.clips import effects as fx_rules
 from app.clips import scenes as limits
 from app.config import get_settings
 
@@ -78,6 +79,7 @@ class SceneInput:
     audio: bool = False  # 영상에 소리 트랙이 있는지
     tall: bool = True  # 세로 영상(꽉 채움). 가로 영상은 흐린 배경 위에 통째로
     chunks: tuple | None = None  # 목소리에 맞춘 자막 덩어리 ((시작, 끝, 글자), ...). 없으면 읽는 속도로
+    ramp: bool = False  # 속도 변화(느리게 → 빠르게, 편집 효과). 영상 장면이고 현장 소리를 쓰지 않을 때만
 
     @property
     def video_start(self) -> float:
@@ -100,6 +102,7 @@ class Look:
     store_name: str = ""
     area: str = ""
     store_info: tuple[tuple[str, str], ...] = ()  # (이름, 값) 업로드 때 적은 가게 정보만
+    effects: fx_rules.Effects = field(default_factory=fx_rules.Effects)  # 편집 효과(기본 끔 = 예전 영상)
     captions: bool = True  # False면 장면 자막을 그리지 않는다(해설형의 CapCut용 영상. 인트로·아우트로 카드 글자는 남김)
 
 
@@ -171,18 +174,32 @@ def source_args(job: "SceneJob") -> list[str]:
     """장면 그림 입력(0번). 사진은 한 장, 영상은 시작 위치부터 장면 길이만큼만 읽는다."""
     if not job.scene.video:
         return ["-i", str(job.photo)]
-    return ["-ss", f"{job.scene.video_start:.3f}", "-t", f"{job.scene.seconds + 0.5:.3f}", "-i", str(job.photo)]
+    need = job.scene.seconds * (RAMP_INPUT if job.scene.ramp else 1.0)
+    return ["-ss", f"{job.scene.video_start:.3f}", "-t", f"{need + 0.5:.3f}", "-i", str(job.photo)]
 
 
-def video_chain(frames: int, width: int, height: int, fill: bool) -> str:
+# 속도 변화: 앞 절반은 0.6배(느리게), 뒤 절반은 1.7배(빠르게). 원본은 장면 길이의 1.15배를 쓴다
+RAMP_SLOW, RAMP_FAST = 0.6, 1.7
+RAMP_INPUT = (RAMP_SLOW + RAMP_FAST) / 2
+
+
+def ramp_filter(seconds: float) -> str:
+    """원본 시각 T → 화면 시각: 처음 a초(원본)는 느리게, 그 뒤는 빠르게."""
+    a = RAMP_SLOW * seconds / 2
+    return (f"setpts='if(lt(T-STARTT,{a:.3f}),(T-STARTT)/{RAMP_SLOW},"
+            f"{a:.3f}/{RAMP_SLOW}+(T-STARTT-{a:.3f})/{RAMP_FAST})/TB',")
+
+
+def video_chain(frames: int, width: int, height: int, fill: bool, ramp: bool = False) -> str:
     """[0:v](영상) 뒤에 붙일 필터: width×height로 맞추고 30fps, 모자라면 마지막 프레임을 멈춰 채운다.
     fill이면 가운데를 잘라 꽉 채우고, 아니면 흐린 배경 위에 통째로(가로 영상)."""
     pad = f"tpad=stop_mode=clone:stop_duration={frames / FPS + 1:.2f}"
     tail = f"fps={FPS},setsar=1,format=yuv420p,{pad},trim=end_frame={frames},setpts=PTS-STARTPTS"
+    head = ramp_filter(frames / FPS) if ramp else ""
     if fill:
-        return (f"scale={width}:{height}:force_original_aspect_ratio=increase:flags=bicubic,"
+        return (f"{head}scale={width}:{height}:force_original_aspect_ratio=increase:flags=bicubic,"
                 f"crop={width}:{height},{tail}")
-    return (f"split=2[vb][vf];[vb]scale={width // 8}:{height // 8}:force_original_aspect_ratio=increase,"
+    return (f"{head}split=2[vb][vf];[vb]scale={width // 8}:{height // 8}:force_original_aspect_ratio=increase,"
             f"crop={width // 8}:{height // 8},boxblur=4:2,scale={width}:{height},eq=brightness=-0.12[vbg];"
             f"[vf]scale={width}:{round(height * 0.8)}:force_original_aspect_ratio=decrease:flags=bicubic[vfg];"
             f"[vbg][vfg]overlay=(W-w)/2:(H-h)/2,{tail}")
@@ -197,7 +214,7 @@ def source_filter(job: "SceneJob", frames: int, motion: tuple[str, str, str]) ->
     """[0:v] → [p](1080×1920, frames장). 사진은 photo_filter(확대·훑기), 영상은 video_chain."""
     if not job.scene.video:
         return photo_filter(job.photo, job.index, frames, motion)
-    return f"[0:v]{video_chain(frames, WIDTH, HEIGHT, job.scene.tall)}[p]"
+    return f"[0:v]{video_chain(frames, WIDTH, HEIGHT, job.scene.tall, job.scene.ramp)}[p]"
 
 
 # ---------- 자막 ----------
@@ -536,6 +553,77 @@ def _run(cmd: list[str], deadline: float, music: Path | None) -> None:
         raise RenderError(f"영상을 만들다가 ffmpeg 오류가 났어요. (원문: {tail})")
 
 
+# ---------- 편집 효과(app/clips/effects.py) ----------
+
+XFADE = {"slideleft": "slideleft", "slideup": "slideup", "zoomin": "zoomin", "whip": "slideleft"}
+
+
+def with_effects(ffmpeg: str, scenes: list[SceneInput], fx: fx_rules.Effects, music: Path | None, sound: str,
+                 voice: Path | None, workdir: Path) -> list[SceneInput]:
+    """박자 맞춤(음악이 있고 목소리가 없을 때), 속도 변화(영상 장면, 현장 소리를 안 쓸 때)를 장면에 얹는다."""
+    if fx.speed and sound == "music":
+        scenes = [replace(s, ramp=True) if s.video else s for s in scenes]
+    if fx.beat and music is not None and voice is None and len(scenes) > 1:
+        from app.clips import beats
+
+        total = sum(s.seconds for s in scenes)
+        times = beats.onsets(ffmpeg, music, total + 1, workdir / "music.raw")
+        snapped = beats.snap([s.seconds for s in scenes], times)
+        scenes = [replace(s, seconds=sec) for s, sec in zip(scenes, snapped)]
+    return scenes
+
+
+def _last_frame(previous: Path, deadline: float) -> Path:
+    """앞 장면 조각의 마지막 프레임(전환에 쓴다)."""
+    still = previous.with_suffix(".last.jpg")
+    ffmpeg = shutil.which(get_settings().ffmpeg_bin) or "ffmpeg"
+    _run([*ffmpeg_head(ffmpeg), "-sseof", "-0.2", "-i", str(previous), "-update", "1", "-q:v", "3", str(still)],
+         deadline, None)
+    return still
+
+
+def decorate(cmd: list[str], job: "SceneJob", fx: fx_rules.Effects, previous: Path | None, deadline: float) -> list[str]:
+    """스타일이 만든 장면 명령의 끝([v])에 효과를 잇는다: 펀치인, 색감, 글리치·번쩍임, 앞 장면에서 넘어오는 전환.
+    장면을 하나씩 따로 그리는 방식은 그대로라 효과가 늘어도 ffmpeg 하나가 드는 메모리는 비슷하다."""
+    transition = fx_rules.transition_for(fx, job.index, job.count) if previous is not None else None
+    kind, seconds = transition or ("", 0.0)
+    post: list[str] = []
+    if fx.punch and job.index > 0:  # 장면 시작에 10% 당겼다가 0.3초 동안 풀기
+        post.append("scale=w='2*trunc(iw*(1+0.10*max(0,1-t/0.3))/2)':h=-2:eval=frame,"
+                    f"crop={WIDTH}:{HEIGHT},setsar=1")
+    color = fx_rules.color_filter(fx.color)
+    if color:
+        post.append(color)
+    if kind == "glitch":
+        post.append("rgbashift=rh=-18:bh=18:gv=6:enable='lt(t,0.15)',noise=alls=35:allf=t:enable='lt(t,0.1)'")
+    elif kind == "flash":
+        post.append(f"fade=t=in:st=0:d={seconds:.3f}:color=white")
+    if not post and kind not in XFADE:
+        return cmd
+    at = cmd.index("-filter_complex")
+    graph = cmd[at + 1]
+    if not graph.endswith("[v]"):
+        return cmd  # 모르는 모양은 손대지 않는다
+    graph = graph[:-3] + "[fx0]"
+    label = "fx0"
+    if post:
+        graph += f";[fx0]{','.join(post)},format=yuv420p[fx1]"
+        label = "fx1"
+    extra: list[str] = []
+    if kind in XFADE:
+        number = sum(1 for arg in cmd[:at] if arg == "-i")
+        still = _last_frame(previous, deadline)
+        extra = ["-loop", "1", "-framerate", str(FPS), "-t", f"{seconds:.3f}", "-i", str(still)]
+        graph += (f";[{number}:v]scale={WIDTH}:{HEIGHT},setsar=1,format=yuv420p,fps={FPS},settb=1/{FPS}[pv]"
+                  f";[{label}]fps={FPS},settb=1/{FPS}[cur];[pv][cur]xfade=transition={XFADE[kind]}:duration={seconds:.3f}:offset=0")
+        if kind == "whip":  # 빠르게 밀면서 가로로 흐리게
+            graph += f",avgblur=sizeX=40:sizeY=1:enable='lt(t,{seconds:.3f})'"
+        graph += "[fx2]"
+        label = "fx2"
+    graph += f";[{label}]null[v]"
+    return [*cmd[:at], *extra, "-filter_complex", graph, *cmd[at + 2:]]
+
+
 def render(scenes: list[SceneInput], music: Path | None, out: Path, workdir: Path, look: Look | None = None,
            sound: str = "music", voice: Path | None = None) -> RenderResult:
     """장면 표로 영상을 만든다. workdir에 사진·자막 그림과 장면 조각을 두고 out에 MP4를 쓴다.
@@ -548,11 +636,15 @@ def render(scenes: list[SceneInput], music: Path | None, out: Path, workdir: Pat
     if ffmpeg is None:
         raise RenderError("서버에 ffmpeg가 없어 영상을 만들 수 없어요. 서버 이미지를 새로 만들어야 해요.")
     started = time.monotonic()
-    reset_peak()
     deadline = started + settings.clip_render_timeout_seconds
     reset_peak()
     workdir.mkdir(parents=True, exist_ok=True)
     style = style_renderer(look)
+    fx = look.effects
+    try:
+        scenes = with_effects(ffmpeg, scenes, fx, music, sound, voice, workdir)
+    except subprocess.TimeoutExpired:
+        raise RenderError("음악 박자를 찾다가 시간이 다 됐어요. 다시 해 주세요.")
     prepared: dict[Path, Path] = {}
     segments: list[Path] = []
     frames = [scene_frames(scene.seconds) for scene in scenes]
@@ -568,7 +660,7 @@ def render(scenes: list[SceneInput], music: Path | None, out: Path, workdir: Pat
                 source = prepared[scene.photo]
             job = SceneJob(index=index, count=len(scenes), scene=scene, photo=source,
                            start=sum(frames[:index]) / FPS, total=total, workdir=workdir)
-            cmd = style.segment(ffmpeg, job)
+            cmd = decorate(style.segment(ffmpeg, job), job, fx, segments[-1] if segments else None, deadline)
             _run(cmd, deadline, None)
             segments.append(Path(cmd[-1]))
         list_file = workdir / "scenes.txt"

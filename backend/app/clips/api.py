@@ -23,6 +23,7 @@ from sqlalchemy.orm import Session, selectinload
 from app import models
 from app.auth import current_user
 from app.cards import short_area
+from app.clips import effects as fx_rules
 from app.clips import media as media_files
 from app.clips import music as music_files
 from app.clips import scenes as limits
@@ -75,6 +76,18 @@ class ClipCreate(BaseModel):
     style: ClipStyle = models.CLIP_STYLE_BASIC  # 화면은 쇼츠 자막형을 먼저 골라 둔다
 
 
+class EffectsIn(BaseModel):
+    """편집 효과. preset만 보내면 묶음 기본값, 효과를 같이 보내면 그것만 바꾼다."""
+
+    preset: Literal["off", "light", "normal", "strong"]
+    beat: bool | None = None
+    speed: bool | None = None
+    transitions: bool | None = None
+    motion: bool | None = None
+    karaoke: bool | None = None
+    color: Literal["none", "warm", "clean", "film"] = "none"
+
+
 class ClipUpdate(BaseModel):
     base_updated_at: str | None = None
     scenes: list[SceneIn] | None = Field(default=None, max_length=limits.SCENES_MAX)
@@ -84,6 +97,7 @@ class ClipUpdate(BaseModel):
     style: ClipStyle | None = None
     headline: str | None = Field(default=None, max_length=100)  # 위 제목(정보형 한 줄 20자, 쇼츠 '작은 줄\n큰 줄')
     sound: ClipSound | None = None
+    effects: EffectsIn | None = None
 
 
 class ClipAction(BaseModel):
@@ -174,6 +188,7 @@ class ClipOut(BaseModel):
     voice_error: str  # 실패 문구, 또는 ready인데 대략 맞춘 까닭 한 줄
     voice_url: str
     voice_approx: bool  # 지금 대본과 목소리를 대략(음절 비례) 맞춤
+    effects: dict  # 지금 쓰는 편집 효과(묶음 + 효과별 값 + 색감, 저장값이 없으면 스타일 기본)
     rendered_at: datetime | None
     error: str
     created_at: datetime
@@ -301,6 +316,7 @@ def clip_out(clip: models.Clip, user: models.User) -> ClipOut:
         voice_error=clip.voice_error or "",
         voice_url=f"/api/clips/{clip.id}/voice/file" if clip.voice_file and clip.voice_status == "ready" else "",
         voice_approx=bool(timing.approx) if (timing := voice_timing(clip)) else False,
+        effects=fx_rules.resolve(clip.effects, clip.style or models.CLIP_STYLE_BASIC).as_dict(),
         rendered_at=clip.rendered_at, error=clip.error or "",
         created_at=clip.created_at, updated_at=clip.updated_at,
         owner=OwnerOut(id=owner.id, display_name=owner.display_name) if owner else None,
@@ -528,6 +544,14 @@ def update_clip(
     if data.sound is not None:
         changed_video = changed_video or data.sound != clip.sound
         clip.sound = data.sound
+    if data.effects is not None:
+        overrides = {key: value for key, value in data.effects.model_dump().items()
+                     if key in fx_rules.TOGGLES and value is not None}
+        value = fx_rules.stored(data.effects.preset, overrides, data.effects.color)
+        if value != (clip.effects or {}):
+            changed_video = changed_video or (fx_rules.resolve(value, clip.style or "")
+                                              != fx_rules.resolve(clip.effects, clip.style or ""))
+            clip.effects = value
     if data.headline is not None:
         headline = limits.headline_for_style(data.headline, clip.style)  # 쇼츠는 '작은 줄\n큰 줄', 정보형은 한 줄
         changed_video = changed_video or (

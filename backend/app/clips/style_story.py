@@ -36,7 +36,8 @@ BADGE_SIZE = 46
 NAME_SIZE, NAME_MIN = 118, 64
 
 OUTRO_TAGLINE = "자세한 건 블로그에"
-ZOOM = 1.05
+ZOOM = 1.05  # 기본 확대(편집 효과가 없을 때와 같다. 효과가 있으면 Effects.zoom)
+POP_SECONDS, POP_SCALE = 0.08, 1.15  # 튀어나오는 자막('강하게'만)
 END_FADE = 0.4
 
 
@@ -51,14 +52,39 @@ class StoryStyle:
 
     # ---------- 그림 ----------
 
-    def chunk_png(self, text: str, out: Path) -> None:
-        """자막 덩어리 하나(1080×CAPTION_BAND, 투명): 흰 굵은 글씨 + 검은 테두리, 가운데."""
+    def _pieces(self, text: str, start: float, end: float) -> list[tuple[str, float, float, float]]:
+        """자막 덩어리 하나를 그릴 그림들 (글자, 크기 배율, 보일 때, 끝). 효과가 없으면 덩어리 한 장.
+        낱말 강조: 지금 읽는 낱말만 노란색(낱말 시간은 덩어리 시간을 음절 수로 나눔). 튀어나오기: 처음 0.08초는 1.15배."""
+        fx = self.look.effects
+        pop = POP_SECONDS if fx.pop and end - start > POP_SECONDS * 2 else 0.0
+        words = text.split()
+        if not fx.karaoke or len(words) < 2:
+            first = [(text, POP_SCALE, start, start + pop)] if pop else []
+            return [*first, (text, 1.0, start + pop, end)]
+        weights = [max(limits.syllables(word), 0.5) for word in words]
+        total = sum(weights)
+        pieces, at = [], start
+        for index, weight in enumerate(weights):
+            until = end if index == len(words) - 1 else at + (end - start) * weight / total
+            marked = " ".join(f"=={w}==" if i == index else w for i, w in enumerate(words))
+            if index == 0 and pop:
+                pieces.append((marked, POP_SCALE, at, at + pop))
+                pieces.append((marked, 1.0, at + pop, until))
+            else:
+                pieces.append((marked, 1.0, at, until))
+            at = until
+        return pieces
+
+    def chunk_png(self, text: str, out: Path, scale: float = 1.0) -> None:
+        """자막 덩어리 하나(1080×CAPTION_BAND, 투명): 흰 굵은 글씨 + 검은 테두리, 가운데.
+        ==낱말==은 노란색(낱말 강조), scale은 튀어나오기 첫 순간의 큰 글씨."""
         layer = Image.new("RGBA", (WIDTH, CAPTION_BAND), (0, 0, 0, 0))
         draw = ImageDraw.Draw(layer)
-        lines, face = richtext.fit(text, self.display, TEXT_WIDTH, CAPTION_SIZE, CAPTION_MIN, 2, self.strong)
+        size, least = round(CAPTION_SIZE * scale), round(CAPTION_MIN * scale)
+        lines, face = richtext.fit(text, self.display, TEXT_WIDTH, size, least, 2, self.strong)
         height = richtext.block_height(lines, face, 0.1)
         richtext.draw_block(draw, lines, face, SAFE_LEFT + TEXT_WIDTH / 2, (CAPTION_BAND - height) / 2, fill=WHITE,
-                            accent=WHITE, stroke=CAPTION_STROKE, gap=0.1)
+                            accent=ACCENT, stroke=round(CAPTION_STROKE * scale), gap=0.1)
         layer.save(out, "PNG", compress_level=1)
 
     def intro_png(self, out: Path) -> None:
@@ -131,7 +157,8 @@ class StoryStyle:
         seconds = frames / FPS
         kind = scene_kind(job.index, job.count)
         p = f"(on/{max(frames - 1, 1)})"
-        z = f"1+{ZOOM - 1:.3f}*{p}" if job.index % 2 == 0 else f"{ZOOM:.3f}-{ZOOM - 1:.3f}*{p}"
+        zoom = self.look.effects.zoom  # 편집 효과의 움직임(끄면 1.0, 기본 1.05)
+        z = f"1+{zoom - 1:.3f}*{p}" if job.index % 2 == 0 else f"{zoom:.3f}-{zoom - 1:.3f}*{p}"
         parts = [source_filter(job, frames, (z, "(iw-iw/zoom)/2", "(ih-ih/zoom)/2"))]
         inputs: list[str] = []
         loop = f"loop=loop={frames - 1}:size=1:start=0,setpts=N/{FPS}/TB"
@@ -146,15 +173,18 @@ class StoryStyle:
         elif self.look.captions:
             top = round(CAPTION_CENTER - CAPTION_BAND / 2)
             timed = job.scene.chunks if job.scene.chunks is not None else limits.caption_chunks(job.scene.text, seconds)
-            for number, (start, end, text) in enumerate(timed, start=1):
-                png = job.workdir / f"chunk-{job.index}-{number}.png"
-                self.chunk_png(text, png)
-                inputs += ["-i", str(png)]
+            number = 0
+            for chunk_index, (start, end, text) in enumerate(timed, start=1):
                 last = end >= seconds - 0.1
-                until = f"gte(t,{start:.3f})" if last else f"between(t,{start:.3f},{end:.3f})"
-                parts.append(f"[{number}:v]format=rgba,{loop}[c{number}]")
-                parts.append(f"[{current}][c{number}]overlay=0:{top}:shortest=1:enable='{until}'[o{number}]")
-                current = f"o{number}"
+                for piece, (png_text, scale, a, b) in enumerate(self._pieces(text, start, end), start=1):
+                    number += 1
+                    png = job.workdir / f"chunk-{job.index}-{chunk_index}-{piece}.png"
+                    self.chunk_png(png_text, png, scale)
+                    inputs += ["-i", str(png)]
+                    until = f"gte(t,{a:.3f})" if last and b >= end - 1e-6 else f"between(t,{a:.3f},{b:.3f})"
+                    parts.append(f"[{number}:v]format=rgba,{loop}[c{number}]")
+                    parts.append(f"[{current}][c{number}]overlay=0:{top}:shortest=1:enable='{until}'[o{number}]")
+                    current = f"o{number}"
         end = f",fade=t=out:st={max(seconds - END_FADE, 0):.3f}:d={END_FADE}" if job.index == job.count - 1 else ""
         parts.append(f"[{current}]format=yuv420p,trim=end_frame={frames},setpts=PTS-STARTPTS{end}[v]")
         out = job.workdir / f"scene-{job.index}.mp4"

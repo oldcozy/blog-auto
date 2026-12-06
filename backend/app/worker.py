@@ -970,7 +970,10 @@ class _ClipRenderJob(_ClipJob):
                                for s, seconds, chunks in zip(self.scenes, self.timing.seconds, self.timing.chunks)]
             from app.clips import script
 
-            self.look = script.look_for(post, clip.style, clip.headline)
+            from app.clips import effects
+
+            self.look = effects.with_effects(script.look_for(post, clip.style, clip.headline),
+                                             effects.resolve(clip.effects, clip.style or models.CLIP_STYLE_BASIC))
             if clip.music is not None and clip.music.owner_id == clip.owner_id:
                 self.music = root / clip.music.filename
                 if not self.music.is_file():
@@ -1193,7 +1196,7 @@ class _ClipVoiceJob(_AIJob):
         from app.clips import voice
 
         try:
-            return voice.process(self.source, self.output, settings.clip_render_timeout_seconds)
+            return voice.process(self.source, self.output, settings.clip_voice_timeout_seconds)
         except voice.VoiceError as exc:
             raise AIError(str(exc)) from exc
         finally:

@@ -825,6 +825,8 @@ class Clip(Base):
     voice_seconds: Mapped[float] = mapped_column(default=0.0, server_default="0")
     voice_words: Mapped[list | None] = mapped_column(JSON, nullable=True)  # 인식한 낱말 [[글자, 시작, 끝]](시간만 쓴다)
     voice_error: Mapped[str] = mapped_column(Text, default="", server_default="")
+    # 편집 효과(app/clips/effects.py): 고른 강도 묶음과 바꾼 효과만. 없으면 해설형 '보통', 다른 스타일 '끔'
+    effects: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     scenes: Mapped[list[dict]] = mapped_column(JSON, default=list)
     # 대본 기획: 이해·기획안 3개·고른 번호·이유·본 기획 이름(docs/tasks/clips.md '기획'). 예전 클립은 NULL(화면은 기획 칸을 숨김).
     # 'request'는 API가 남기고 워커가 읽는 다시 만들기 요청(고른 기획 또는 피할 목록)
