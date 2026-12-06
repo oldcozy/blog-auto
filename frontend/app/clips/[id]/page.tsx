@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { WorkerNotice } from "@/components/WorkerNotice";
 import {
@@ -13,9 +13,13 @@ import {
   isClipWorking,
   isConflict,
   isNotFound,
+  isVoiceWorking,
   type Clip,
   CLIP_SOUNDS,
+  CLIP_STYLES,
   type ClipConcept,
+  type ClipEffects,
+  clipPresetEffects,
   type ClipMedia,
   type ClipMusic,
   type ClipScene,
@@ -23,16 +27,18 @@ import {
   type ClipStyle,
   type WorkerStatus,
 } from "@/lib/api";
-import { copyText } from "@/lib/clipboard";
 import { usePolling } from "@/lib/poll";
 import { useLeaveGuard } from "@/lib/useLeaveGuard";
 
 import css from "../clips.module.css";
 import { clipBadge, clipName, infoHeadline, joinTopTitle, splitTopTitle } from "../clipText";
 import { StylePicker } from "../StylePicker";
+import { EffectsPanel } from "./EffectsPanel";
 import { MediaPanel } from "./MediaPanel";
 import { PlanPanel } from "./PlanPanel";
 import { SceneEditor } from "./SceneEditor";
+import { SharePanel } from "./SharePanel";
+import { VoicePanel } from "./VoicePanel";
 
 type Draft = {
   scenes: ClipScene[];
@@ -42,6 +48,7 @@ type Draft = {
   style: ClipStyle;
   headline: string;
   sound: ClipSound;
+  effects: ClipEffects;
 };
 
 const draftOf = (clip: Clip): Draft => ({
@@ -52,17 +59,41 @@ const draftOf = (clip: Clip): Draft => ({
   style: clip.style ?? "basic",
   headline: clip.headline ?? "",
   sound: clip.sound ?? "music",
+  effects: clip.effects ?? clipPresetEffects(clip.style === "story" ? "normal" : "off"),
 });
 
-const mediaWorking = (clip: Clip) => (clip.media ?? []).some((m) => m.status === "queued" || m.status === "converting");
+const mediaWorking = (clip: Clip) =>
+  (clip.media ?? []).some((m) => m.status === "queued" || m.status === "converting") || isVoiceWorking(clip.voice_status ?? "");
+
+/**
+ * 올린 소재를 넣을 장면(추가 5): 첫·마지막 장면(인트로·아우트로)은 두고, 글 사진을 쓰는 가운데 장면 중
+ * 같은 사진을 두 번 쓰는 장면 → 첫 사진 장면 순. 넣을 곳이 없으면 -1(대본 다시 쓰기를 권한다).
+ */
+function slotFor(scenes: ClipScene[]): number {
+  const middle = scenes.map((s, i) => ({ s, i })).filter(({ s, i }) => i > 0 && i < scenes.length - 1 && s.media == null);
+  const repeated = middle.find(({ s }) => scenes.filter((o) => o.media == null && o.photo === s.photo).length > 1);
+  return (repeated ?? middle[0])?.i ?? -1;
+}
+
+/** 단계(docs/tasks/clips.md '화면 흐름'): 순서대로 가도 되고 건너뛰거나 돌아가도 된다. 주소 #edit 처럼 남긴다. */
+const STEPS = [
+  { id: "video", label: "영상" },
+  { id: "edit", label: "편집" },
+  { id: "voice", label: "목소리" },
+  { id: "share", label: "올리기" },
+] as const;
+type Step = (typeof STEPS)[number]["id"];
+const isStep = (value: string): value is Step => STEPS.some((s) => s.id === value);
 
 /** 강조 표시(==)를 빼고 센 글자 수(서버와 같은 방식). */
 const visibleLength = (text: string) => text.replaceAll("==", "").length;
 
-const sameDraft = (a: Draft, b: Draft) =>
-  JSON.stringify({ ...a, hashtags: clipHashtags(a.hashtags) }) === JSON.stringify({ ...b, hashtags: clipHashtags(b.hashtags) });
+/** 효과는 키 순서와 상관없이 비교한다(묶음을 고르면 키 순서가 서버 응답과 달라진다). */
+const effectsKey = (fx: ClipEffects) => JSON.stringify(Object.entries(fx).sort(([x], [y]) => x.localeCompare(y)));
 
-const sizeLabel = (bytes: number) => (bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)}MB` : `${Math.round(bytes / 1024)}KB`);
+const sameDraft = (a: Draft, b: Draft) =>
+  JSON.stringify({ ...a, hashtags: clipHashtags(a.hashtags), effects: effectsKey(a.effects) }) ===
+  JSON.stringify({ ...b, hashtags: clipHashtags(b.hashtags), effects: effectsKey(b.effects) });
 
 type Confirm = "script" | "restyle" | "delete" | null;
 
@@ -79,7 +110,22 @@ export default function ClipPage() {
   const [worker, setWorker] = useState<WorkerStatus | null>(null);
   const [music, setMusic] = useState<ClipMusic[] | null>(null);
   const [confirm, setConfirm] = useState<Confirm>(null);
-  const [copied, setCopied] = useState("");
+  const [step, setStep] = useState<Step>("video");
+  /** 방금 올린 소재를 넣은 장면 번호(-1이면 넣을 곳이 없었음). */
+  const draftRef = useRef<Draft | null>(null);
+  draftRef.current = draft;
+  const [placed, setPlaced] = useState<{ media: ClipMedia; scene: number } | null>(null);
+
+  useEffect(() => {
+    const hash = window.location.hash.slice(1);
+    if (isStep(hash)) setStep(hash);
+  }, []);
+
+  function go(next: Step) {
+    setStep(next);
+    window.history.replaceState(null, "", `#${next}`);
+    window.scrollTo({ top: 0 });
+  }
 
   const dirty = Boolean(clip && draft && !sameDraft(draft, draftOf(clip)));
   useLeaveGuard(dirty, "저장하지 않은 수정이 있어요. 나가면 고친 내용이 사라져요. 나갈까요?");
@@ -154,6 +200,7 @@ export default function ClipPage() {
       style: draft!.style,
       headline: draft!.headline,
       sound: draft!.sound,
+      effects: draft!.effects,
     });
 
   // 소재를 올리거나 지워도 고치던 장면 표는 그대로 둔다
@@ -161,9 +208,32 @@ export default function ClipPage() {
 
   const save = () => run(saveDraft);
 
+  // 대본 다시 쓰기 확인은 편집 단계의 '다시 만들기' 칸에서 묻는다
+  function askScript() {
+    setConfirm("script");
+    if (step !== "edit") go("edit");
+    setTimeout(() => document.getElementById("make-heading")?.scrollIntoView({ block: "center" }), 50);
+  }
+
+  // 추가 5: 올린 소재는 바로 장면에 넣는다(저장은 사용자가). 사용자가 고른 장면 소재는 건드리지 않는다.
+  function placeMedia(...items: ClipMedia[]) {
+    const current = draftRef.current; // 올리는 동안 고친 장면도 살린다(올리기는 오래 걸린다)
+    if (!current || !clip?.can_edit || !items.length) return;
+    let scenes = current.scenes;
+    let index = -1;
+    for (const item of items) {
+      index = slotFor(scenes);
+      if (index < 0) break;
+      scenes = scenes.map((s, i) => (i === index ? { text: s.text, seconds: s.seconds, media: item.id, start: 0 } : s));
+    }
+    setDraft({ ...current, scenes });
+    setPlaced({ media: items[items.length - 1], scene: index });
+  }
+
   const makeScript = () =>
     run(async () => {
       setConfirm(null);
+      setPlaced(null);
       return clipApi.script(id, clip!.updated_at);
     });
 
@@ -207,16 +277,6 @@ export default function ClipPage() {
     }
   }
 
-  async function copy(label: string, text: string) {
-    try {
-      await copyText(text);
-      setCopied(label);
-      setTimeout(() => setCopied(""), 2000);
-    } catch {
-      setError("복사하지 못했어요. 글자를 길게 눌러 직접 복사해 주세요.");
-    }
-  }
-
   if (missing) {
     return (
       <main>
@@ -255,7 +315,26 @@ export default function ClipPage() {
       : draft.style === "shorts"
         ? top.small.length > CLIP_LIMITS.topSmallMax || topBigLength > CLIP_LIMITS.topBigMax
         : false;
+  const converting = (clip.media ?? []).filter((m) => m.status === "queued" || m.status === "converting").length;
   const shareText = [clip.caption, clip.hashtags.map((t) => `#${t}`).join(" ")].filter(Boolean).join("\n\n");
+  const unused = (clip.media ?? []).filter((m) => m.status !== "failed" && !draft.scenes.some((s) => s.media === m.id));
+  const unusedNotice =
+    editable && unused.length > 0 ? (
+      <div className="notice warn" role="note">
+        <p style={{ margin: 0 }}>올린 영상·사진 {unused.length}개가 아직 장면에 없어서 영상에 안 들어가요.</p>
+        <div className="actions">
+          <button type="button" className="btn small grow" disabled={locked} onClick={() => placeMedia(...unused)}>
+            장면에 넣기
+          </button>
+          <button type="button" className="btn small grow" disabled={locked || mediaWorking(clip)} onClick={() => askScript()}>
+            대본 다시 쓰기
+          </button>
+        </div>
+      </div>
+    ) : null;
+  const canRender = !locked && hasScenes && total <= CLIP_LIMITS.totalMax && !headlineOver;
+  const renderLabel = clip.video_url ? (dirty ? "저장하고 영상 다시 만들기" : "영상 다시 만들기") : dirty ? "저장하고 영상 만들기" : "영상 만들기";
+  const next = STEPS[STEPS.findIndex((s) => s.id === step) + 1];
 
   return (
     <main>
@@ -265,25 +344,33 @@ export default function ClipPage() {
       <div className="status-strip">
         <span className={`badge ${clipBadge(clip)}`}>{clip.status_label}</span>
         <span>{clip.style_label || "기본"}</span>
-        {hasScenes && (
-          <span>
-            장면 {draft.scenes.length}개 · {total.toFixed(1)}초
-          </span>
+        {clip.video_url && !clip.video_stale ? (
+          <span>{clip.video_seconds.toFixed(1)}초</span>
+        ) : (
+          hasScenes && <span>{total.toFixed(1)}초</span>
         )}
-        {clip.music_title && <span>음악: {clip.music_title}</span>}
+        {clip.voice_status === "ready" && <span>목소리 있음</span>}
         {dirty && <span>저장 안 됨</span>}
       </div>
-      <h1 style={{ margin: "0 0 12px" }}>{clipName(clip)}</h1>
+      <h1 style={{ margin: "0 0 8px" }}>{clipName(clip)}</h1>
+
+      <div className="tabs" role="tablist" aria-label="클립 만들기 단계">
+        {STEPS.map((s) => (
+          <button key={s.id} type="button" role="tab" className="tab" aria-selected={step === s.id} onClick={() => go(s.id)}>
+            {s.label}
+            {s.id === "video" && clip.video_url && !clip.video_stale && <span className="count">✓</span>}
+            {s.id === "voice" && clip.voice_status === "ready" && <span className="count">✓</span>}
+          </button>
+        ))}
+      </div>
 
       {readOnly && (
         <p className="notice" role="note">
-          {clip.owner?.display_name ? `${clip.owner.display_name}님이 만든 클립이에요.` : "다른 사람이 만든 클립이에요."} 보기와 내려받기, 설명글
-          복사만 할 수 있어요.
+          {clip.owner?.display_name ? `${clip.owner.display_name}님이 만든 클립이에요.` : "다른 사람이 만든 클립이에요."} 보기와 내려받기, 복사만
+          할 수 있어요.
         </p>
       )}
-      {!clip.post && (
-        <p className="notice warn">글이 지워져서 대본이나 영상을 새로 만들 수 없어요. 지금 영상은 내려받을 수 있어요.</p>
-      )}
+      {!clip.post && <p className="notice warn">글이 지워져서 대본이나 영상을 새로 만들 수 없어요. 지금 영상은 내려받을 수 있어요.</p>}
       {error && (
         <p className="notice error" role="alert">
           {error}
@@ -305,224 +392,318 @@ export default function ClipPage() {
         </p>
       )}
 
-      {working && (
-        <section className="card" aria-live="polite">
-          <h2>{scripting ? "AI가 대본을 쓰고 있어요" : "영상을 만들고 있어요"}</h2>
-          <p className="card-sub">
-            {clip.status === "script_queued" || clip.status === "render_queued"
-              ? "차례를 기다리고 있어요. 앞의 글·카드뉴스 작업이 끝나면 바로 시작해요."
-              : scripting
-                ? "기획 3개를 먼저 생각하고 대본을 써서 보통 1~3분 걸려요. 이 화면을 닫아도 계속 만들어요."
-                : "30초 영상이면 보통 1~3분 걸려요. 이 화면을 닫아도 계속 만들어요."}
-          </p>
-          {clip.error && <p className="notice warn">{clip.error}</p>}
-          <WorkerNotice worker={worker} />
-          {!readOnly && (
-            <div className="actions">
-              <button type="button" className="btn grow" disabled={busy} onClick={cancel}>
-                멈추기
-              </button>
-            </div>
+      {step === "video" && (
+        <>
+          {working && (
+            <section className="card" aria-live="polite">
+              <h2>{converting ? "올린 영상을 다듬고 있어요" : scripting ? "AI가 대본을 쓰고 있어요" : "영상을 만들고 있어요"}</h2>
+              <p className="card-sub">
+                {converting
+                  ? `${converting}개 남았어요. 끝나면 대본과 1차 영상을 바로 만들어요. 이 화면을 닫아도 계속돼요.`
+                  : clip.status === "script_queued" || clip.status === "render_queued"
+                  ? "차례를 기다리고 있어요. 앞의 작업이 끝나면 바로 시작해요."
+                  : scripting
+                    ? "대본을 쓰고 나면 1차 영상까지 바로 만들어요. 보통 2~4분, 이 화면을 닫아도 계속돼요."
+                    : "30초 영상이면 보통 1~3분 걸려요. 이 화면을 닫아도 계속 만들어요."}
+              </p>
+              <WorkerNotice worker={worker} />
+              {!readOnly && (
+                <div className="actions">
+                  <button type="button" className="btn grow" disabled={busy} onClick={cancel}>
+                    멈추기
+                  </button>
+                </div>
+              )}
+            </section>
           )}
-        </section>
-      )}
 
-      {clip.video_url && (
-        <section className="card" aria-labelledby="video-heading">
-          <h2 id="video-heading">영상</h2>
-          {clip.video_stale && !rendering && (
-            <p className="notice warn">영상을 만든 뒤 장면이나 음악을 고쳤어요. 고친 내용을 넣으려면 영상을 다시 만들어 주세요.</p>
+          {clip.video_url && (
+            <section className="card" aria-label="영상">
+              {clip.video_stale && !rendering && <p className="notice warn">고친 내용은 영상을 다시 만들어야 들어가요.</p>}
+              <video className={css.video} src={clip.video_url} controls playsInline preload="metadata" />
+              {unusedNotice}
+              {editable && (
+                <div className="actions">
+                  <button type="button" className={`btn grow${clip.video_stale || dirty ? " primary" : ""}`} disabled={!canRender} onClick={makeVideo}>
+                    {renderLabel}
+                  </button>
+                </div>
+              )}
+            </section>
           )}
-          <video className={css.video} src={clip.video_url} controls playsInline preload="metadata" />
-          <p className="muted small" style={{ margin: "0 0 8px" }}>
-            1080×1920 · {clip.video_seconds.toFixed(1)}초 · {sizeLabel(clip.video_bytes)}
-          </p>
-          <div className="actions">
-            <a className="btn primary grow" href={clipApi.downloadUrl(clip.id)} download>
-              내려받기(MP4)
-            </a>
-          </div>
-          <p className="hint" style={{ marginTop: 8 }}>
-            내려받은 영상을 네이버 클립·유튜브 쇼츠·인스타 릴스 앱에서 직접 올려요. 휴대폰에서는 내려받은 뒤 사진 앱(갤러리)에 저장돼요.
-          </p>
-        </section>
-      )}
 
-      {editable && (
-        <section className="card" aria-labelledby="style-heading">
-          <h2 id="style-heading">영상 스타일</h2>
-          <StylePicker value={draft.style} disabled={locked} onChange={(style) => setDraft({ ...draft, style })} />
-          {styleChanged && clip.scenes.length > 0 && (
-            <div className="confirm" style={{ marginTop: 12 }}>
-              <p>
-                대본도 이 스타일에 맞게 다시 만들까요? 자막 길이·장면 수·말투가 바뀌고 지금 장면·설명글은 새 대본으로 바뀌어요. 대본은 그대로 두고
-                아래 [영상 만들기]를 눌러도 돼요.
+          {!clip.video_url && !working && editable && (
+            <section className="card">
+              <h2>{hasScenes ? "영상을 만들어 볼까요?" : "대본부터 만들어요"}</h2>
+              <p className="card-sub">
+                {hasScenes ? "지금 장면 표로 영상을 만들어요." : "AI가 글을 읽고 대본을 쓴 뒤 1차 영상까지 바로 만들어요."}
               </p>
               <div className="actions">
-                <button type="button" className="btn primary grow" disabled={busy} onClick={restyleScript}>
-                  이 스타일로 대본 다시 만들기
+                {hasScenes ? (
+                  <button type="button" className="btn primary grow" disabled={!canRender} onClick={makeVideo}>
+                    {renderLabel}
+                  </button>
+                ) : (
+                  <button type="button" className="btn primary grow" disabled={locked} onClick={makeScript}>
+                    대본 만들기
+                  </button>
+                )}
+              </div>
+            </section>
+          )}
+
+          {(clip.plan?.concepts?.length ?? 0) > 0 && (
+            <PlanPanel
+              plan={clip.plan}
+              canAct={!readOnly && Boolean(clip.post)}
+              locked={locked}
+              scripting={scripting}
+              hasScript={clip.scenes.length > 0}
+              dirty={dirty}
+              onConcept={(concept) => scriptWith({ concept })}
+              onMore={() => scriptWith({ avoid: clip.plan.seen ?? (clip.plan.concepts ?? []).map((c) => c.title) })}
+            />
+          )}
+        </>
+      )}
+
+      {step === "edit" && (
+        <>
+          {editable && (
+            <details className="card" open={styleChanged}>
+              <summary>
+                <strong>스타일</strong> <span className="muted">· {CLIP_STYLES.find((s) => s.key === draft.style)?.label ?? "기본"}</span>
+              </summary>
+              <div style={{ marginTop: 12 }}>
+                <StylePicker value={draft.style} disabled={locked} onChange={(style) => setDraft({ ...draft, style })} />
+              </div>
+              {styleChanged && clip.scenes.length > 0 && (
+                <div className="confirm" style={{ marginTop: 12 }}>
+                  <p>대본도 이 스타일에 맞게 다시 쓸까요? 지금 장면·설명글은 새 대본으로 바뀌어요.</p>
+                  <div className="actions">
+                    <button type="button" className="btn primary grow" disabled={busy} onClick={restyleScript}>
+                      이 스타일로 대본 다시 만들기
+                    </button>
+                  </div>
+                </div>
+              )}
+              {draft.style === "info" && (
+                <>
+                  <label htmlFor="clip-headline">
+                    위 제목{" "}
+                    <span className={`char-count${headlineOver ? " over" : ""}`}>
+                      {visibleLength(infoHeadline(draft.headline))}/{CLIP_LIMITS.headlineMax}
+                    </span>
+                    <span className="hint">영상 내내 위에 고정돼요. 비우면 가게 이름. ==낱말== 처럼 감싸면 노란색이에요.</span>
+                  </label>
+                  <input
+                    id="clip-headline"
+                    type="text"
+                    maxLength={CLIP_LIMITS.headlineMax + 8}
+                    value={infoHeadline(draft.headline)}
+                    disabled={locked}
+                    placeholder="예: 구미 ==앙버터== 맛집"
+                    onChange={(e) => setDraft({ ...draft, headline: e.target.value })}
+                  />
+                </>
+              )}
+              {draft.style === "shorts" && (
+                <>
+                  <label htmlFor="clip-top-small">
+                    위 제목 · 작은 줄{" "}
+                    <span className={`char-count${top.small.length > CLIP_LIMITS.topSmallMax ? " over" : ""}`}>
+                      {top.small.length}/{CLIP_LIMITS.topSmallMax}
+                    </span>
+                    <span className="hint">둘 다 비우면 위 제목 없이 만들어요.</span>
+                  </label>
+                  <input
+                    id="clip-top-small"
+                    type="text"
+                    maxLength={CLIP_LIMITS.topSmallMax + 8}
+                    value={top.small}
+                    disabled={locked}
+                    placeholder="예: 연말에 가기 좋은 곳"
+                    onChange={(e) => setDraft({ ...draft, headline: joinTopTitle(e.target.value.replaceAll("\n", " "), top.big) })}
+                  />
+                  <label htmlFor="clip-top-big">
+                    위 제목 · 큰 줄{" "}
+                    <span className={`char-count${topBigLength > CLIP_LIMITS.topBigMax ? " over" : ""}`}>
+                      {topBigLength}/{CLIP_LIMITS.topBigMax}
+                    </span>
+                    <span className="hint">두 줄까지.</span>
+                  </label>
+                  <textarea
+                    id="clip-top-big"
+                    rows={2}
+                    maxLength={CLIP_LIMITS.topBigMax + 8}
+                    value={top.big}
+                    disabled={locked}
+                    placeholder={"예: 트리가 네 군데 있는\n청주 대형 카페"}
+                    onChange={(e) => setDraft({ ...draft, headline: joinTopTitle(top.small, e.target.value) })}
+                  />
+                </>
+              )}
+            </details>
+          )}
+
+          {editable && (
+            <EffectsPanel value={draft.effects} disabled={locked} onChange={(effects) => setDraft({ ...draft, effects })} />
+          )}
+
+          {(hasScenes || editable) && !scripting && (
+            <section className="card" aria-labelledby="scenes-heading">
+              <h2 id="scenes-heading">장면</h2>
+              {!hasScenes && <p className="card-sub">아직 장면이 없어요. 영상 단계에서 [대본 만들기]를 누르거나 직접 더해요.</p>}
+              {hasScenes && draft.style === "story" && clip.voice_status === "ready" && (
+                <p className="card-sub">목소리를 올려서 장면 길이는 목소리에 맞춰져요. 자막 글자는 그대로 쓰여요.</p>
+              )}
+              <SceneEditor
+                style={draft.style}
+                scenes={draft.scenes}
+                photos={photos}
+                media={clip.media ?? []}
+                readOnly={!editable}
+                locked={locked}
+                onChange={(scenes) => setDraft({ ...draft, scenes })}
+              />
+            </section>
+          )}
+
+          {(clip.can_edit ? Boolean(clip.post) : (clip.media ?? []).length > 0) && (
+            <MediaPanel clip={clip} canEdit={clip.can_edit && Boolean(clip.post)} onChange={setMedia} onUploaded={(item) => placeMedia(item)} />
+          )}
+          {placed && editable && (
+            <div className="notice" role="status">
+              <p style={{ margin: 0 }}>
+                {placed.scene >= 0
+                  ? `${placed.scene + 1}번째 장면에 넣었어요. 저장하고 영상을 다시 만들면 들어가요.`
+                  : "넣을 장면이 없어요. 대본을 다시 쓰면 메모를 보고 알맞은 장면에 넣어요."}
+              </p>
+              <div className="actions">
+                <button type="button" className="btn small grow" disabled={locked || mediaWorking(clip)} onClick={() => askScript()}>
+                  이 소재에 맞게 대본 다시 쓰기
+                </button>
+                <button type="button" className="btn small grow" onClick={() => setPlaced(null)}>
+                  닫기
                 </button>
               </div>
             </div>
           )}
-          {draft.style === "info" && (
-            <>
-              <label htmlFor="clip-headline">
-                위 제목{" "}
-                <span className={`char-count${headlineOver ? " over" : ""}`}>
-                  {visibleLength(infoHeadline(draft.headline))}/{CLIP_LIMITS.headlineMax}
-                </span>
-                <span className="hint">영상 내내 위에 고정돼요. 비우면 가게 이름. ==낱말== 처럼 감싸면 그 낱말이 노란색이에요.</span>
+
+          {!readOnly && clip.post && (
+            <section className="card" aria-labelledby="music-heading">
+              <h2 id="music-heading">소리</h2>
+              <div className={css.sound} role="radiogroup" aria-label="소리">
+                {CLIP_SOUNDS.map((option) => (
+                  <label key={option.key}>
+                    <input
+                      type="radio"
+                      name="clip-sound"
+                      value={option.key}
+                      checked={draft.sound === option.key}
+                      disabled={locked || !editable}
+                      onChange={() => setDraft({ ...draft, sound: option.key })}
+                    />
+                    <span>
+                      {option.label}
+                      <span className="hint">{option.summary}</span>
+                    </span>
+                  </label>
+                ))}
+              </div>
+              {draft.sound !== "music" && !draft.scenes.some((s) => (clip.media ?? []).some((m) => m.id === s.media && m.kind === "video")) && (
+                <p className="hint">현장 소리는 직접 찍은 영상 장면에서만 나와요.</p>
+              )}
+              <label htmlFor="clip-music">
+                음악 <span className="hint">앱에서 올릴 때 앱 음악을 넣는 쪽이 저작권 걱정이 없어요. 내 음악은 <Link href="/clips/music">음악</Link>에 먼저 올려요.</span>
               </label>
-              <input
-                id="clip-headline"
-                type="text"
-                maxLength={CLIP_LIMITS.headlineMax + 8}
-                value={infoHeadline(draft.headline)}
-                disabled={locked}
-                placeholder="예: 구미 ==앙버터== 맛집"
-                onChange={(e) => setDraft({ ...draft, headline: e.target.value })}
-              />
-            </>
+              <select
+                id="clip-music"
+                value={draft.music_id ?? ""}
+                disabled={locked || !editable}
+                onChange={(e) => setDraft({ ...draft, music_id: e.target.value ? Number(e.target.value) : null })}
+              >
+                <option value="">음악 없음</option>
+                {(music ?? []).map((track) => (
+                  <option key={track.id} value={track.id}>
+                    {track.title}
+                  </option>
+                ))}
+                {draft.music_id !== null && music && !music.some((t) => t.id === draft.music_id) && (
+                  <option value={draft.music_id}>{clip.music_title || "고른 음악"}</option>
+                )}
+              </select>
+            </section>
           )}
-          {draft.style === "shorts" && (
-            <>
-              <label htmlFor="clip-top-small">
-                위 제목 · 작은 줄{" "}
-                <span className={`char-count${top.small.length > CLIP_LIMITS.topSmallMax ? " over" : ""}`}>
-                  {top.small.length}/{CLIP_LIMITS.topSmallMax}
-                </span>
-                <span className="hint">작은 줄과 큰 줄이 영상 내내 위에 고정돼요. 둘 다 비우면 위 제목 없이 만들어요.</span>
-              </label>
-              <input
-                id="clip-top-small"
-                type="text"
-                maxLength={CLIP_LIMITS.topSmallMax + 8}
-                value={top.small}
-                disabled={locked}
-                placeholder="예: 연말에 가기 좋은 곳"
-                onChange={(e) => setDraft({ ...draft, headline: joinTopTitle(e.target.value.replaceAll("\n", " "), top.big) })}
-              />
-              <label htmlFor="clip-top-big">
-                위 제목 · 큰 줄{" "}
-                <span className={`char-count${topBigLength > CLIP_LIMITS.topBigMax ? " over" : ""}`}>
-                  {topBigLength}/{CLIP_LIMITS.topBigMax}
-                </span>
-                <span className="hint">두 줄까지. 줄을 바꾸면 그 자리에서 나뉘어요.</span>
-              </label>
-              <textarea
-                id="clip-top-big"
-                rows={2}
-                maxLength={CLIP_LIMITS.topBigMax + 8}
-                value={top.big}
-                disabled={locked}
-                placeholder={"예: 트리가 네 군데 있는\n청주 대형 카페"}
-                onChange={(e) => setDraft({ ...draft, headline: joinTopTitle(top.small, e.target.value) })}
-              />
-            </>
+
+          {editable && (
+            <section className="card" aria-labelledby="make-heading">
+              <h2 id="make-heading">다시 만들기</h2>
+              {confirm !== "script" && unusedNotice}
+              {confirm === "script" ? (
+                <div className="confirm">
+                  <p>대본을 다시 쓰면 지금 장면·설명글·해시태그가 바뀌어요{dirty ? "(저장하지 않은 수정도 사라져요)" : ""}. 할까요?</p>
+                  <div className="actions">
+                    <button type="button" className="btn primary grow" disabled={busy} onClick={makeScript}>
+                      다시 쓰기
+                    </button>
+                    <button type="button" className="btn grow" onClick={() => setConfirm(null)}>
+                      그만두기
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="actions">
+                  <button type="button" className="btn grow" disabled={locked} onClick={() => (clip.scenes.length ? setConfirm("script") : makeScript())}>
+                    {clip.scenes.length ? "대본 다시 쓰기" : "대본 만들기"}
+                  </button>
+                  <button type="button" className="btn primary grow" disabled={!canRender} onClick={() => makeVideo().then((ok) => ok && go("video"))}>
+                    {renderLabel}
+                  </button>
+                </div>
+              )}
+            </section>
           )}
-        </section>
-      )}
 
-      {(clip.plan?.concepts?.length ?? 0) > 0 && (
-        <PlanPanel
-          plan={clip.plan}
-          canAct={!readOnly && Boolean(clip.post)}
-          locked={locked}
-          scripting={scripting}
-          hasScript={clip.scenes.length > 0}
-          dirty={dirty}
-          onConcept={(concept) => scriptWith({ concept })}
-          onMore={() => scriptWith({ avoid: clip.plan.seen ?? (clip.plan.concepts ?? []).map((c) => c.title) })}
-        />
-      )}
-
-      {(clip.can_edit ? Boolean(clip.post) : (clip.media ?? []).length > 0) && (
-        <MediaPanel clip={clip} canEdit={clip.can_edit && Boolean(clip.post)} onChange={setMedia} />
-      )}
-
-      {(hasScenes || editable) && !scripting && (
-        <section className="card" aria-labelledby="scenes-heading">
-          <h2 id="scenes-heading">장면</h2>
-          {!hasScenes ? (
-            <p className="card-sub">
-              아직 장면이 없어요. 아래 [대본 만들기]를 누르면 AI가 써 주고, 직접 넣으려면 [장면 더하기]를 눌러요.
-            </p>
-          ) : (
-            <p className="card-sub">
-              {draft.style === "shorts"
-                ? "자막은 짧게, 한 줄 위주(길어도 두 줄)예요. 한 문장을 여러 장면에 나눠 이어 말하듯 쓰면 실제 쇼츠처럼 보여요. 강조 색은 쓰지 않아요."
-                : draft.style === "info"
-                  ? "자막은 한 줄 16자 안팎, 최대 2줄이에요. 사진 아래쪽에 들어가고, ==낱말== 처럼 감싸면 노란색으로 강조돼요."
-                  : "자막은 한 줄 16자 안팎, 최대 2줄이에요. 앱 버튼에 가리지 않게 화면 가운데 아래쪽에 들어가요."}
-            </p>
+          {!readOnly && !(clip.status === "scripting" || clip.status === "rendering") && (
+            <details className="card">
+              <summary>
+                <strong>클립 지우기</strong>
+              </summary>
+              <p className="card-sub" style={{ marginTop: 8 }}>
+                클립과 만든 영상을 지워요. 글은 그대로 남아요.
+              </p>
+              {confirm === "delete" ? (
+                <div className="actions">
+                  <button type="button" className="btn danger grow" disabled={busy} onClick={remove}>
+                    정말 지우기
+                  </button>
+                  <button type="button" className="btn grow" onClick={() => setConfirm(null)}>
+                    그만두기
+                  </button>
+                </div>
+              ) : (
+                <div className="actions">
+                  <button type="button" className="btn danger grow" disabled={busy} onClick={() => setConfirm("delete")}>
+                    지우기
+                  </button>
+                </div>
+              )}
+            </details>
           )}
-          <SceneEditor
-            style={draft.style}
-            scenes={draft.scenes}
-            photos={photos}
-            media={clip.media ?? []}
-            readOnly={!editable}
-            locked={locked}
-            onChange={(scenes) => setDraft({ ...draft, scenes })}
-          />
-        </section>
+        </>
       )}
 
-      {!readOnly && clip.post && (
-        <section className="card" aria-labelledby="music-heading">
-          <h2 id="music-heading">소리</h2>
-          <div className={css.sound} role="radiogroup" aria-label="소리">
-            {CLIP_SOUNDS.map((option) => (
-              <label key={option.key}>
-                <input
-                  type="radio"
-                  name="clip-sound"
-                  value={option.key}
-                  checked={draft.sound === option.key}
-                  disabled={locked || !editable}
-                  onChange={() => setDraft({ ...draft, sound: option.key })}
-                />
-                <span>
-                  {option.label}
-                  <span className="hint">{option.summary}</span>
-                </span>
-              </label>
-            ))}
-          </div>
-          {draft.sound !== "music" && !draft.scenes.some((s) => (clip.media ?? []).some((m) => m.id === s.media && m.kind === "video")) && (
-            <p className="hint">현장 소리는 직접 찍은 영상 장면에서만 나와요. 지금 장면에는 영상이 없어요.</p>
-          )}
-          <h3 style={{ margin: "16px 0 4px" }}>음악</h3>
-          <p className="card-sub">
-            기본은 &apos;음악 없음&apos;이에요. 인스타·유튜브·네이버 앱에서 올릴 때 앱 안의 음악을 넣는 쪽이 저작권 걱정이 없어요. 내가 가진
-            음악을 넣으려면 <Link href="/clips/music">음악</Link>에 먼저 올려요.
-          </p>
-          <select
-            value={draft.music_id ?? ""}
-            disabled={locked || !editable}
-            aria-label="넣을 음악"
-            onChange={(e) => setDraft({ ...draft, music_id: e.target.value ? Number(e.target.value) : null })}
-          >
-            <option value="">음악 없음</option>
-            {(music ?? []).map((track) => (
-              <option key={track.id} value={track.id}>
-                {track.title}
-              </option>
-            ))}
-            {draft.music_id !== null && music && !music.some((t) => t.id === draft.music_id) && (
-              <option value={draft.music_id}>{clip.music_title || "고른 음악"}</option>
-            )}
-          </select>
-        </section>
-      )}
+      {step === "voice" && <VoicePanel clip={clip} canEdit={!readOnly && Boolean(clip.post)} locked={locked} onClip={(next) => accept(next, dirty)} />}
 
-      {(clip.caption || clip.hashtags.length > 0 || (editable && hasScenes)) && (
-        <section className="card" aria-labelledby="caption-heading">
-          <h2 id="caption-heading">올릴 때 쓸 설명글</h2>
+      {step === "share" && (
+        <SharePanel clip={clip} stale={dirty && editable} onError={setError}>
           {editable ? (
-            <>
-              <label htmlFor="clip-caption" style={{ marginTop: 0 }}>
+            <details className="card" open={!clip.caption}>
+              <summary>
+                <strong>설명글·해시태그 고치기</strong>
+              </summary>
+              <label htmlFor="clip-caption">
                 설명글 <span className="char-count">{draft.caption.length}/{CLIP_LIMITS.captionMax}</span>
               </label>
               <textarea
@@ -538,95 +719,25 @@ export default function ClipPage() {
                 <span className={`char-count${clipHashtags(draft.hashtags).length >= CLIP_LIMITS.hashtagsMax ? " over" : ""}`}>
                   {clipHashtags(draft.hashtags).length}/{CLIP_LIMITS.hashtagsMax}개
                 </span>
-                <span className="hint">띄어 쓰거나 쉼표로 나눠요.</span>
               </label>
-              <textarea
-                id="clip-hashtags"
-                rows={2}
-                value={draft.hashtags}
-                disabled={locked}
-                onChange={(e) => setDraft({ ...draft, hashtags: e.target.value })}
-              />
-            </>
+              <textarea id="clip-hashtags" rows={2} value={draft.hashtags} disabled={locked} onChange={(e) => setDraft({ ...draft, hashtags: e.target.value })} />
+            </details>
           ) : (
-            <p style={{ whiteSpace: "pre-line", marginTop: 0 }}>{shareText}</p>
+            shareText && (
+              <section className="card">
+                <p style={{ whiteSpace: "pre-line", margin: 0 }}>{shareText}</p>
+              </section>
+            )
           )}
-          <div className="actions">
-            <button type="button" className="btn grow" disabled={!shareText || (dirty && editable)} onClick={() => copy("all", shareText)}>
-              {copied === "all" ? "복사했어요" : "설명글+해시태그 복사"}
-            </button>
-            <button
-              type="button"
-              className="btn grow"
-              disabled={!clip.hashtags.length || (dirty && editable)}
-              onClick={() => copy("tags", clip.hashtags.map((t) => `#${t}`).join(" "))}
-            >
-              {copied === "tags" ? "복사했어요" : "해시태그만 복사"}
-            </button>
-          </div>
-          {dirty && editable && <p className="hint">고친 설명글은 저장한 뒤 복사할 수 있어요.</p>}
-        </section>
+        </SharePanel>
       )}
 
-      {editable && (
-        <section className="card" aria-labelledby="make-heading">
-          <h2 id="make-heading">만들기</h2>
-          {confirm === "script" ? (
-            <div className="confirm">
-              <p>대본을 다시 만들면 지금 장면·설명글·해시태그가 새 대본으로 바뀌어요{dirty ? "(저장하지 않은 수정도 사라져요)" : ""}. 할까요?</p>
-              <div className="actions">
-                <button type="button" className="btn primary grow" disabled={busy} onClick={makeScript}>
-                  다시 만들기
-                </button>
-                <button type="button" className="btn grow" onClick={() => setConfirm(null)}>
-                  그만두기
-                </button>
-              </div>
-            </div>
-          ) : (
-            <div className="actions">
-              <button
-                type="button"
-                className="btn grow"
-                disabled={locked}
-                onClick={() => (hasScenes || clip.scenes.length ? setConfirm("script") : makeScript())}
-              >
-                {clip.scenes.length ? "대본 다시 만들기" : "대본 만들기"}
-              </button>
-              <button type="button" className="btn primary grow" disabled={locked || !hasScenes || total > CLIP_LIMITS.totalMax || headlineOver} onClick={makeVideo}>
-                {clip.video_url ? (dirty ? "저장하고 영상 다시 만들기" : "영상 다시 만들기") : dirty ? "저장하고 영상 만들기" : "영상 만들기"}
-              </button>
-            </div>
-          )}
-          <p className="hint" style={{ marginTop: 8 }}>
-            대본은 회사 Claude 계정 한도를 써요. 영상은 서버가 만들어요(1080×1920, 30초 영상이면 1~3분).
-          </p>
-        </section>
-      )}
-
-      {!readOnly && !(clip.status === "scripting" || clip.status === "rendering") && (
-        <section className="card" aria-labelledby="delete-heading">
-          <h2 id="delete-heading">지우기</h2>
-          {confirm === "delete" ? (
-            <div className="confirm">
-              <p>클립과 만든 영상을 지울까요? 글은 그대로 남아요.</p>
-              <div className="actions">
-                <button type="button" className="btn danger grow" disabled={busy} onClick={remove}>
-                  지우기
-                </button>
-                <button type="button" className="btn grow" onClick={() => setConfirm(null)}>
-                  그만두기
-                </button>
-              </div>
-            </div>
-          ) : (
-            <div className="actions">
-              <button type="button" className="btn danger grow" disabled={busy} onClick={() => setConfirm("delete")}>
-                클립 지우기
-              </button>
-            </div>
-          )}
-        </section>
+      {next && !(editable && dirty) && !(step === "video" && working) && (
+        <div className="actions" style={{ marginTop: 4 }}>
+          <button type="button" className="btn grow" onClick={() => go(next.id)}>
+            다음: {next.label}
+          </button>
+        </div>
       )}
 
       {editable && dirty && (

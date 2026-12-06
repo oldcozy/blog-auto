@@ -794,6 +794,9 @@ def _recover_clips(session) -> None:
                              .values(status=models.MEDIA_QUEUED))
     if result.rowcount:
         logger.info("requeued %d interrupted clip media", result.rowcount)
+    result = session.execute(update(models.Clip).where(models.Clip.voice_status == "working").values(voice_status="queued"))
+    if result.rowcount:
+        logger.info("requeued %d interrupted clip voice(s)", result.rowcount)
 
 
 class _ClipJob(_AIJob):
@@ -870,6 +873,26 @@ class _ClipScriptJob(_ClipJob):
             clip.headline = result.headline
         clip.status = models.CLIP_READY
         clip.error = ""
+        if _first_video_ready(session, clip):  # 6단계: 처음 대본이면 바로 1차 영상까지(화면에서 곧장 미리보기)
+            clip.status = models.CLIP_RENDER_QUEUED
+
+
+def _first_video_ready(session, clip: models.Clip) -> bool:
+    """영상이 아직 없고 바로 만들 수 있는가(처음 대본 뒤 1차 영상)."""
+    return not clip.video_path and _can_render(session, clip)
+
+
+def _can_render(session, clip: models.Clip) -> bool:
+    """장면 표가 바로 영상을 만들 수 있는 상태(소재 변환·목소리 맞추기가 끝남)인가."""
+    from app.clips import api as clip_api
+    from app.clips import scenes as limits
+
+    if clip.voice_status in ("queued", "working"):
+        return False
+    post = session.get(models.Post, clip.post_id) if clip.post_id else None
+    if post is None:
+        return False
+    return not limits.check_scenes(list(clip.scenes or []), len(post.photos), clip_api.media_map(clip), ready=True)
 
 
 class _ClipRenderJob(_ClipJob):
@@ -884,6 +907,8 @@ class _ClipRenderJob(_ClipJob):
         self.workdir = None
         self.sound = models.CLIP_SOUND_MUSIC
         self.scenes: list = []
+        self.voice = None
+        self.timing = None
 
     def prepare(self, session) -> bool:
         from pathlib import Path
@@ -899,6 +924,7 @@ class _ClipRenderJob(_ClipJob):
         folder = clip_api.clip_dir(clip.id)
         stamp = int(time.time() * 1000)
         self.output = folder / f"clip-{stamp}.mp4.part"
+        self.capcut = folder / f"capcut-{stamp}.mp4.part"
         self.workdir = folder / f"work-{stamp}"
         self.scenes: list = []
         self.music = None
@@ -932,9 +958,22 @@ class _ClipRenderJob(_ClipJob):
                 self.scenes.append(SceneInput(photo=path, text=str(scene.get("text") or ""), seconds=float(scene["seconds"])))
             if not self.scenes:
                 raise AIError("장면이 없어 영상을 만들 수 없어요.")
+            if clip.voice_status == "ready" and clip.voice_file and (root / clip.voice_file).is_file():
+                # 목소리에 맞춰 장면 길이·자막 덩어리 시간을 정한다(6단계 추가 4)
+                import dataclasses
+
+                from app.clips import voice
+
+                self.voice = root / clip.voice_file
+                self.timing = voice.align([s.text for s in self.scenes], clip.voice_words, float(clip.voice_seconds or 0))
+                self.scenes = [dataclasses.replace(s, seconds=max(seconds, 0.2), chunks=tuple(chunks))
+                               for s, seconds, chunks in zip(self.scenes, self.timing.seconds, self.timing.chunks)]
             from app.clips import script
 
-            self.look = script.look_for(post, clip.style, clip.headline)
+            from app.clips import effects
+
+            self.look = effects.with_effects(script.look_for(post, clip.style, clip.headline),
+                                             effects.resolve(clip.effects, clip.style or models.CLIP_STYLE_BASIC))
             if clip.music is not None and clip.music.owner_id == clip.owner_id:
                 self.music = root / clip.music.filename
                 if not self.music.is_file():
@@ -949,7 +988,18 @@ class _ClipRenderJob(_ClipJob):
 
         self.output.parent.mkdir(parents=True, exist_ok=True)
         try:
-            return render.render(self.scenes, self.music, self.output, self.workdir, self.look, self.sound)
+            result = render.render(self.scenes, self.music, self.output, self.workdir, self.look, self.sound, self.voice)
+            if self.look is not None and self.look.style == models.CLIP_STYLE_STORY:
+                # 해설형은 CapCut용(장면 자막 없는 영상, 카드 글자는 남김)도 같이 만든다(docs/tasks/clips.md 'CapCut용 받기')
+                import dataclasses
+                import shutil
+
+                shutil.rmtree(self.workdir, ignore_errors=True)
+                plain = render.render(self.scenes, self.music, self.capcut, self.workdir,
+                                      dataclasses.replace(self.look, captions=False), self.sound, self.voice)
+                result.elapsed += plain.elapsed
+                result.peak_mb = max(result.peak_mb, plain.peak_mb)
+            return result
         except render.RenderError as exc:
             raise AIError(str(exc)) from exc
         finally:
@@ -960,6 +1010,8 @@ class _ClipRenderJob(_ClipJob):
     def dropped(self) -> None:
         if self.output is not None:
             self.output.unlink(missing_ok=True)
+        if getattr(self, "capcut", None) is not None:
+            self.capcut.unlink(missing_ok=True)
 
     def requeue(self, clip: models.Clip, failure: Exception) -> None:
         clip.status = models.CLIP_RENDER_QUEUED
@@ -975,9 +1027,13 @@ class _ClipRenderJob(_ClipJob):
 
         final = self.output.with_suffix("")  # clip-<시각>.mp4
         os.replace(self.output, final)
-        for old in final.parent.glob("clip-*.mp4"):
-            if old != final:
-                old.unlink(missing_ok=True)  # 클립마다 마지막 영상 하나만 남긴다
+        capcut = self.capcut.with_suffix("") if self.capcut.is_file() else None
+        if capcut is not None:
+            os.replace(self.capcut, capcut)
+        for pattern, keep in (("clip-*.mp4", final), ("capcut-*.mp4", capcut)):
+            for old in final.parent.glob(pattern):
+                if old != keep:
+                    old.unlink(missing_ok=True)  # 클립마다 마지막 영상 하나만 남긴다(CapCut용은 해설형만)
         from app.clips.api import CLIPS_DIR
 
         clip.video_path = f"{CLIPS_DIR}/{clip.id}/{final.name}"
@@ -989,7 +1045,8 @@ class _ClipRenderJob(_ClipJob):
 
     def finished_message(self, seconds: float, result) -> str:
         style = self.look.style if self.look is not None else "basic"
-        return (f"clip render finished in {seconds:.0f}s (style {style}, sound {self.sound}, "
+        voice = "none" if self.timing is None else f"{'approx' if self.timing.approx else 'aligned'} {self.timing.matched:.2f}"
+        return (f"clip render finished in {seconds:.0f}s (style {style}, sound {self.sound}, voice {voice}, "
                 f"{sum(1 for s in self.scenes if s.video)} video scene(s), {result.seconds:.1f}s video, "
                 f"{result.bytes // 1024}KB, ffmpeg peak {result.peak_mb:.0f}MB)")
 
@@ -1092,11 +1149,112 @@ class _ClipMediaJob(_AIJob):
                 f"hdr {'yes' if result.hdr else 'no'}, ffmpeg peak {result.peak_mb:.0f}MB)")
 
 
+# 목소리(6단계 추가 4, app/clips/voice.py): voice_status queued → working → ready(실패면 failed)
+
+def _claim_next_voice() -> int | None:
+    with SessionLocal() as session:
+        clip = session.scalars(
+            select(models.Clip).where(models.Clip.voice_status == "queued")
+            .order_by(models.Clip.id).limit(1).with_for_update(skip_locked=True)
+        ).first()
+        if clip is None:
+            return None
+        clip.voice_status = "working"
+        session.commit()
+        return clip.id
+
+
+class _ClipVoiceJob(_AIJob):
+    name = "clip voice"
+    stage = "clip_voice"
+    started_message = "clip voice started"
+
+    def __init__(self, clip_id: int):
+        super().__init__(clip_id, f"clip-{clip_id}")
+        self.source = self.output = None
+        self.source_rel = ""
+
+    def prepare(self, session) -> bool:
+        from pathlib import Path
+
+        from app.clips import voice
+
+        clip = session.get(models.Clip, self.row_id)
+        if clip is None:
+            return False
+        self.heartbeat = (None, f"클립 {clip.id} 목소리 맞추는 중")
+        root = Path(settings.upload_dir)
+        self.source_rel = clip.voice_source
+        self.source = root / clip.voice_source if clip.voice_source else None
+        self.relative = f"{voice.voice_dir(clip.id)}/voice-{int(time.time() * 1000)}.m4a"
+        self.output = root / self.relative
+        if self.source is None or not self.source.is_file():
+            self.failure = AIError("올린 목소리 파일이 없어요. 다시 올려 주세요.")
+        return True
+
+    def call(self):
+        from app.clips import voice
+
+        try:
+            return voice.process(self.source, self.output, settings.clip_voice_timeout_seconds)
+        except voice.VoiceError as exc:
+            raise AIError(str(exc)) from exc
+        finally:
+            self.source.unlink(missing_ok=True)  # 원본은 지운다(소리만 남김)
+
+    def locked(self, session, log: dict):
+        clip = session.get(models.Clip, self.row_id, with_for_update=True, populate_existing=True)
+        if clip is None or clip.voice_status != "working" or clip.voice_source != self.source_rel:
+            logger.info("clip voice changed while working, result dropped", extra=log)
+            if self.output is not None:
+                self.output.unlink(missing_ok=True)
+            return None
+        return clip
+
+    def requeue(self, clip, failure: Exception) -> None:
+        clip.voice_status = "queued"
+
+    def fail(self, clip, failure: Exception) -> None:
+        if self.output is not None:
+            self.output.unlink(missing_ok=True)
+        clip.voice_status = "failed"
+        clip.voice_source = ""
+        clip.voice_error = f"목소리를 쓰지 못했어요. {_unexpected(failure)}"
+
+    def save(self, session, clip, result) -> None:
+        from pathlib import Path
+
+        old = clip.voice_file
+        clip.voice_file = self.relative
+        clip.voice_source = ""
+        clip.voice_seconds = result.seconds
+        clip.voice_words = result.words
+        clip.voice_error = result.note
+        clip.voice_status = "ready"
+        if clip.status in (models.CLIP_READY, models.CLIP_DONE) and _can_render(session, clip):
+            clip.status = models.CLIP_RENDER_QUEUED  # 목소리에 맞춘 영상을 바로 다시 만든다(인식 프로세스는 이미 끝남)
+            clip.error = ""
+        elif clip.status == models.CLIP_DONE:
+            clip.status = models.CLIP_READY  # 만든 영상은 목소리 전 것(예전 영상)
+        if old and old != self.relative:
+            (Path(settings.upload_dir) / old).unlink(missing_ok=True)
+        self.result = result
+
+    def finished_message(self, seconds: float, result) -> str:
+        words = len(result.words) if result.words is not None else "none"
+        return (f"clip voice finished in {seconds:.0f}s ({result.seconds:.1f}s voice, model {result.model}, "
+                f"{words} words, extract {result.elapsed_extract:.1f}s, recognize {result.elapsed_recognize:.1f}s, "
+                f"recognize peak {result.peak_mb:.0f}MB)")
+
+
 def process_clip() -> bool:
-    """올린 영상 바꾸기를 먼저, 그다음 대기 클립 하나의 대본이나 영상을 만든다. 없으면 False."""
+    """올린 영상 바꾸기·목소리 맞추기를 먼저, 그다음 대기 클립 하나의 대본이나 영상을 만든다. 없으면 False."""
     media_id = _claim_next_media()
     if media_id is not None:
         return _run_guarded(_ClipMediaJob(media_id))
+    voice_id = _claim_next_voice()
+    if voice_id is not None:
+        return _run_guarded(_ClipVoiceJob(voice_id))
     claimed = _claim_next_clip()
     if claimed is None:
         return False

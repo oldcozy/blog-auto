@@ -205,6 +205,17 @@ def _style_rules(request: ScriptRequest) -> tuple[str, str, str, str]:
 4. 강조 표시(==낱말==)나 색은 쓰지 않습니다. top_title: 영상 내내 위에 고정되는 제목. small은 작은 한 줄(16자 안팎, 기획의 느낌을 담은 말), big은 큰 제목(두 줄까지, 줄마다 12자 안팎, 줄 바꿈은 \\n). 고른 기획에서 나오고 사실은 6번 규칙대로. 물음표·느낌표 없이.
 5. {outro} 길이는 {seconds}. 대부분 2~3초로."""
         example = example.replace('"scenes"', '"top_title": {{"small": "작은 줄", "big": "큰 제목 첫 줄\\n둘째 줄"}}, "scenes"', 1)
+    elif request.style == "story":
+        intro = (f"목소리가 처음부터 끝까지 한 흐름으로 설명하는 세로 영상({rules.total_min:g}~{rules.total_max:g}초)입니다. "
+                 "목소리는 글쓴이가 나중에 CapCut의 '텍스트 음성 변환'으로 장면 자막을 읽혀 붙입니다. 첫 장면은 가게 이름 카드, "
+                 "마지막 장면은 가게 정보 카드 위로 해설이 흐르고, 가운데 장면은 해설이 1~3낱말씩 자막으로 나옵니다.")
+        tone = ("이 스타일의 결은 옆 사람에게 차분히 설명해 주는 해설입니다. 장면 자막을 이어 읽으면 하나의 자연스러운 "
+                "말이 되어야 합니다(쓰는 글이 아니라 말하는 문장).")
+        body = f"""1. 장면은 {rules.scenes_min}~{rules.scenes_max}개. 장면마다 text는 그 장면 동안 읽을 해설 한 구간입니다. 모든 장면의 text를 순서대로 이으면 하나의 해설이 됩니다. 구간은 문장 중간에서 끊어도 됩니다(예: "입구부터 트리가 있어서" → "안쪽으로 들어갈수록 더 반짝여요").
+2. 첫 장면(인트로 카드): 해설의 첫 문장, 고른 기획의 hook. 듣는 사람에게 묻는 자연스러운 질문도 됩니다(예: "트리가 네 군데 있는 카페, 가 보셨어요?"). [말투]의 물음표 금지는 이 첫 문장에만 예외이고, 낚시성 과장은 여전히 안 됩니다.
+3. 가운데 장면: 구간마다 한글 8~20음절({rules.text_max}자 안쪽, 한 줄). 그 구간 말에 맞는 사진(또는 직접 찍은 소재)을 고릅니다. 강조 표시(==)는 쓰지 않습니다.
+4. 마지막 장면(가게 정보 카드): 마무리 한마디(맛이나 느낌 한 줄) + "자세한 건 블로그에" 같은 말. 주소·영업시간은 카드가 보여 주니 읽지 않습니다.
+5. 해설 전체는 한글 약 120~220음절(초당 6.5음절로 읽어 20~35초). 장면 길이는 서버가 읽는 속도로 정하니 seconds는 대강 적어도 됩니다."""
     elif request.style == "info":
         intro = (f"한국 맛집 정보 쇼츠처럼 위쪽에 큰 제목 띠가 내내 고정되고 가운데 사진, 아래 자막이 나오는 세로 영상"
                  f"({rules.total_min:g}~{rules.total_max:g}초)입니다.")
@@ -272,7 +283,7 @@ def _plan_steps(request: ScriptRequest, tone: str) -> str:
     return steps
 
 
-MEDIA_RULE = """- 직접 찍은 소재: 글쓴이가 현장에서 직접 찍은 영상·사진입니다. 영상은 사진보다 눈길을 끌어서, 기획에 맞으면 훅이나 가운데 장면에 적극적으로 씁니다. 장면에 "photo" 대신 "media": 소재 번호를 적습니다. 당신은 영상을 볼 수 없으니 메모만 보고 고르고, 메모에 없는 장면 내용을 자막으로 지어내지 않습니다. 영상 장면은 "start"(영상 시작 위치, 초)를 적을 수 있습니다(메모에 '몇 초부터' 같은 말이 있을 때만, 없으면 0). 장면 길이는 그 영상 길이 안에서."""
+MEDIA_RULE = """- 직접 찍은 소재: 글쓴이가 현장에서 직접 찍은 영상·사진입니다. 글쓴이가 쓰려고 올린 것이니 **소재는 모두 한 번 이상 장면에 씁니다**(빠뜨리면 서버가 가운데 장면에 넣습니다). 영상은 사진보다 눈길을 끌어서 훅이나 가운데 장면에 씁니다. 장면에 "photo" 대신 "media": 소재 번호를 적습니다. 당신은 영상을 볼 수 없으니 메모만 보고 고르고, 메모에 없는 장면 내용을 자막으로 지어내지 않습니다. 영상 장면은 "start"(영상 시작 위치, 초)를 적을 수 있습니다(메모에 '몇 초부터' 같은 말이 있을 때만, 없으면 0). 장면 길이는 그 영상 길이 안에서."""
 
 
 def build_prompt(request: ScriptRequest) -> str:
@@ -499,7 +510,13 @@ def fake_answer(prompt: str, request: ScriptRequest) -> str:
     hook = plan["concepts"][plan["chosen"]]["hook"]
     pick = lambda i: photos[i % len(photos)].position  # noqa: E731
     lines = [p.note or p.caption for p in photos[1:]] or []
-    if request.style == "shorts":
+    if request.style == "story":
+        lines_story = ["창가 쪽 자리부터 보면", "햇빛이 길게 들어와서", "사진이 잘 나오는 편이에요", "자리 사이도 넉넉해서",
+                       "오래 앉아 있기 편했고", "메뉴는 많지 않은 대신", "하나씩 정성이 느껴졌어요"]
+        scenes = [{"photo": pick(0), "text": hook, "seconds": 2}]
+        scenes += [{"photo": pick(i + 1), "text": line, "seconds": 2} for i, line in enumerate(lines_story)]
+        scenes.append({"photo": pick(len(scenes)), "text": "다시 가고 싶은 곳, 자세한 건 블로그에 적어 뒀어요", "seconds": 2.5})
+    elif request.style == "shorts":
         bodies = ["들어서자마자", "창가 자리가 먼저 보여서", "천천히 둘러보게 돼요", "자리 사이가 넉넉한 편이라",
                   "오래 앉아 있기 좋았어요"]
         scenes = [{"photo": pick(0), "text": hook, "seconds": 2.5}]

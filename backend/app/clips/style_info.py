@@ -165,7 +165,7 @@ class InfoStyle:
         end = f",fade=t=out:st={max(frames / FPS - END_FADE, 0):.3f}:d={END_FADE}" if job.index == job.count - 1 else ""
         loop = f"loop=loop={frames - 1}:size=1:start=0,setpts=N/{FPS}/TB"
         if job.scene.video:  # 직접 찍은 영상: 1:1 칸에 가운데를 잘라 꽉 채운다
-            picture = f"[0:v]{video_chain(frames, PHOTO_SIZE, PHOTO_SIZE, True)}"
+            picture = f"[0:v]{video_chain(frames, PHOTO_SIZE, PHOTO_SIZE, True, job.scene.ramp)}"
         else:
             picture = (f"[0:v]zoompan=z='{z}':x='{x}':y='{y}':d={frames}:s={PHOTO_SIZE}x{PHOTO_SIZE}:fps={FPS},"
                        "setsar=1,format=yuv420p")

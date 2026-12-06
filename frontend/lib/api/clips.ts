@@ -29,7 +29,7 @@ export const isClipWorking = (status: ClipStatus) =>
 
 /** 서버(app/clips/scenes.py)와 같은 상한. 넘으면 서버가 거절한다. */
 export const CLIP_LIMITS = {
-  scenesMax: 10,
+  scenesMax: 16,
   secondsMin: 1.5,
   secondsMax: 8,
   totalMax: 60,
@@ -46,9 +46,10 @@ export const CLIP_LIMITS = {
 } as const;
 
 /** 영상 스타일(docs/tasks/clips.md '스타일'). 예전 클립은 basic. */
-export type ClipStyle = "basic" | "shorts" | "info";
+export type ClipStyle = "story" | "basic" | "shorts" | "info";
 
 export const CLIP_STYLES: { key: ClipStyle; label: string; summary: string }[] = [
+  { key: "story", label: "해설형", summary: "가게 소개로 시작해 말에 맞춰 큰 자막이 나오고, 가게 정보로 끝나요" },
   { key: "shorts", label: "쇼츠 자막형", summary: "꽉 찬 화면에 작은 자막이 이어 말하듯, 위에 제목을 고정할 수 있어요" },
   { key: "info", label: "정보형", summary: "위에 큰 제목이 내내 고정, 가운데 사진, 마지막에 가게 정보 카드" },
   { key: "basic", label: "기본", summary: "사진이 천천히 움직이고 아래에 자막 상자(처음 만든 영상과 같아요)" },
@@ -89,6 +90,51 @@ export type ClipMedia = {
   thumb_url: string;
   created_at: string;
 };
+
+/** 편집 효과(docs/tasks/clips.md '편집 효과'). 서버 app/clips/effects.py와 같은 기본값. */
+export type ClipPreset = "off" | "light" | "normal" | "strong";
+export type ClipColor = "none" | "warm" | "clean" | "film";
+export type ClipEffectToggle = "beat" | "speed" | "transitions" | "motion" | "karaoke";
+export type ClipEffects = { preset: ClipPreset; color: ClipColor } & Record<ClipEffectToggle, boolean>;
+
+export const CLIP_PRESETS: { key: ClipPreset; label: string; summary: string }[] = [
+  { key: "off", label: "없음", summary: "효과 없이 장면만 이어 붙여요." },
+  { key: "light", label: "담백", summary: "바로 컷과 짧은 밀기, 아주 느린 확대." },
+  { key: "normal", label: "보통", summary: "밀기·확대 전환, 영상 속도 변화, 읽는 낱말 강조." },
+  { key: "strong", label: "강하게", summary: "글리치·번쩍임·펀치인, 튀어나오는 자막까지." },
+];
+
+export const CLIP_COLORS: { key: ClipColor; label: string }[] = [
+  { key: "none", label: "없음" },
+  { key: "warm", label: "따뜻하게" },
+  { key: "clean", label: "깨끗하게" },
+  { key: "film", label: "필름 느낌" },
+];
+
+export const CLIP_EFFECT_TOGGLES: { key: ClipEffectToggle; label: string; summary: string }[] = [
+  { key: "beat", label: "박자 맞춤 컷", summary: "음악 박자에 장면 전환을 맞춰요(목소리가 있으면 목소리 기준)." },
+  { key: "speed", label: "속도 변화", summary: "직접 찍은 영상을 느리게 → 빠르게(현장 소리를 쓰면 빠져요)." },
+  { key: "transitions", label: "전환 효과", summary: "장면이 바뀔 때 밀기·확대 같은 전환." },
+  { key: "motion", label: "움직임", summary: "사진을 천천히 확대(강하게는 펀치인도)." },
+  { key: "karaoke", label: "낱말 강조 자막", summary: "지금 읽는 낱말만 노란색(해설형)." },
+];
+
+const PRESET_DEFAULTS: Record<ClipPreset, Record<ClipEffectToggle, boolean>> = {
+  off: { beat: false, speed: false, transitions: false, motion: true, karaoke: false },
+  light: { beat: true, speed: false, transitions: true, motion: true, karaoke: false },
+  normal: { beat: true, speed: true, transitions: true, motion: true, karaoke: true },
+  strong: { beat: true, speed: true, transitions: true, motion: true, karaoke: true },
+};
+
+export const clipPresetEffects = (preset: ClipPreset): ClipEffects => ({ preset, color: "none", ...PRESET_DEFAULTS[preset] });
+
+export type ClipVoiceStatus = "" | "queued" | "working" | "ready" | "failed";
+
+export const CLIP_VOICE = {
+  accept: ".mp4,.m4a,.mp3,.wav,audio/*,video/mp4",
+} as const;
+
+export const isVoiceWorking = (status: ClipVoiceStatus) => status === "queued" || status === "working";
 
 export const CLIP_MEDIA = {
   videoAccept: ".mp4,.mov,.m4v,video/mp4,video/quicktime",
@@ -142,6 +188,21 @@ export type Clip = {
   /** 영상을 만든 뒤 장면 표·음악을 고침. */
   video_stale: boolean;
   rendered_at: string | null;
+  /** 해설형: CapCut에서 목소리를 넣을 자막 없는 영상과 SRT(비면 없음). */
+  capcut_url: string;
+  srt_url: string;
+  /** 해설형 대본 전체(목소리 녹음·CapCut 글자→음성용). */
+  script_text: string;
+  /** 올린 목소리: '' 없음, queued·working 맞추는 중, ready, failed. */
+  voice_status: ClipVoiceStatus;
+  voice_name: string;
+  voice_seconds: number;
+  voice_error: string;
+  voice_url: string;
+  /** 낱말 시간을 못 찾아 글자 수로 대략 나눔. */
+  voice_approx: boolean;
+  /** 지금 쓰는 편집 효과(저장값이 없으면 스타일 기본: 해설형 보통, 다른 스타일 없음). */
+  effects: ClipEffects;
   error: string;
   created_at: string;
   updated_at: string;
@@ -181,6 +242,7 @@ export type ClipUpdate = {
   style?: ClipStyle;
   headline?: string;
   sound?: ClipSound;
+  effects?: ClipEffects;
 };
 
 export const clipApi = {
@@ -197,7 +259,16 @@ export const clipApi = {
     request<Clip>(`/clips/${id}/render`, json("POST", { base_updated_at: baseUpdatedAt })),
   cancel: (id: number) => request<Clip>(`/clips/${id}/cancel`, json("POST")),
   remove: (id: number) => request<void>(`/clips/${id}`, json("DELETE")),
-  downloadUrl: (id: number) => `/api/clips/${id}/video?download=1`,
+  downloadUrl: (id: number, variant?: "capcut") =>
+    `/api/clips/${id}/video?download=1${variant ? `&variant=${variant}` : ""}`,
+  voice: {
+    upload: (clipId: number, file: File, onProgress?: (ratio: number) => void) => {
+      const form = new FormData();
+      form.append("file", file);
+      return upload<Clip>(`/clips/${clipId}/voice`, form, onProgress);
+    },
+    remove: (clipId: number) => request<Clip>(`/clips/${clipId}/voice`, json("DELETE")),
+  },
   media: {
     upload: (clipId: number, file: File, note: string, onProgress?: (ratio: number) => void) => {
       const form = new FormData();

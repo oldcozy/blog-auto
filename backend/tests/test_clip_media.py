@@ -44,6 +44,12 @@ def _set(model, row_id: int, **fields) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _no_first_video(monkeypatch):
+    """대본 단계만 보는 테스트: 처음 대본 뒤 1차 영상 자동 만들기(6단계)를 끈다. 자동 만들기는 test_clip_story가 본다."""
+    monkeypatch.setattr(worker, "_first_video_ready", lambda session, clip: False)
+
+
+@pytest.fixture(autouse=True)
 def _clean_queue():
     """남긴 대기 클립·변환 대기 소재를 끝에 실패로 돌려 다른 테스트의 워커가 집지 않게 한다."""
     yield
@@ -249,7 +255,7 @@ def test_render_job_passes_media_scenes_and_sound(client, monkeypatch):
     clip = client.patch(f"/api/clips/{clip['id']}", json={"scenes": scenes, "sound": "live"}).json()
     seen = {}
 
-    def fake_render(scenes, music, out, workdir, look=None, sound="music"):
+    def fake_render(scenes, music, out, workdir, look=None, sound="music", voice=None):
         seen.update(scenes=scenes, sound=sound)
         out.write_bytes(FAKE_MP4)
         return render.RenderResult(path=out, seconds=9, bytes=10, elapsed=0.1, peak_mb=0)
@@ -457,3 +463,16 @@ def test_probe_reads_fps_and_codec(tmp_path):
                     "-c:v", "libx264", "-preset", "ultrafast", str(src)], check=True)
     info = media_files.probe(src)
     assert info.fps == 25 and info.codec == "h264"
+
+
+def test_unused_media_are_placed_into_middle_scenes():
+    """추가 6: AI가 소재 5개 중 1개만 써도 나머지를 가운데 글 사진 장면에 넣는다(첫·마지막 장면은 그대로)."""
+    refs = [limits.MediaRef(id=100 + i, kind="video", status="ready", seconds=10) for i in range(5)]
+    raw = [{"photo": 1, "text": "첫 장면", "seconds": 3}, {"media": 2, "text": "둘", "seconds": 3}]
+    raw += [{"photo": 1 + i % 3, "text": f"장면 {i}", "seconds": 3} for i in range(6)]
+    raw += [{"photo": 2, "text": "마지막", "seconds": 3}]
+    scenes = limits.normalize_ai_scenes(raw, 3, "앙호두", models.CLIP_STYLE_SHORTS, refs)
+    used = [s.get("media") for s in scenes if s.get("media")]
+    assert sorted(used) == [100, 101, 102, 103, 104]
+    assert "photo" in scenes[0] and "photo" in scenes[-1]
+    assert [s["text"] for s in scenes][1] == "둘"

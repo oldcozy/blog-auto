@@ -1,4 +1,5 @@
 from functools import lru_cache
+from typing import Literal
 
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -77,6 +78,11 @@ class Settings(BaseSettings):
     clip_render_timeout_seconds: int = Field(default=600, ge=60, le=3600)
     clip_music_max_files: int = Field(default=20, ge=1, le=200)  # 계정마다 올릴 수 있는 음악 수
     clip_music_max_mb: int = Field(default=15, ge=1, le=100)  # 음악 파일 하나의 크기 상한
+    # 목소리 맞추기(faster-whisper, CPU). base는 최대 약 420MB, small은 약 620MB(워커 1GB에 빠듯, 2026-12-06 실측)
+    clip_whisper_model: Literal["tiny", "base", "small"] = "base"
+    # 모델 파일을 처음 쓸 때 받아 둘 곳. 비우면 업로드 볼륨의 models/whisper(컨테이너를 새로 만들어도 남는다)
+    clip_whisper_dir: str = ""
+    clip_voice_timeout_seconds: int = Field(default=600, ge=60, le=3600)  # 소리 뽑기 + 인식(첫 사용은 모델 받기 포함)
 
 
 @lru_cache

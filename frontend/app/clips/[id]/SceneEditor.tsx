@@ -7,8 +7,9 @@ import { mediaLabel } from "./MediaPanel";
 const sourceValue = (scene: ClipScene) => (scene.media != null ? `m:${scene.media}` : `p:${scene.photo ?? 1}`);
 
 function sceneTag(index: number, count: number, style: ClipStyle): string {
-  if (index === 0) return style === "info" ? "첫 장면 · 가게 소개" : "첫 장면 · 크게";
+  if (index === 0) return style === "info" || style === "story" ? "첫 장면 · 가게 소개" : "첫 장면 · 크게";
   if (index === count - 1 && count > 1) {
+    if (style === "story") return "마지막 장면 · 가게 정보 카드";
     return style === "info"
       ? `마지막 장면 · 가게 정보 카드와 '${CLIP_LIMITS.tagline}'가 붙어요`
       : `마지막 장면 · '${CLIP_LIMITS.tagline}'가 붙어요`;
@@ -17,6 +18,7 @@ function sceneTag(index: number, count: number, style: ClipStyle): string {
 }
 
 const PLACEHOLDER: Record<ClipStyle, string> = {
+  story: "해설 한 문장(말에 맞춰 1~3낱말씩 나와요)",
   basic: "자막(한 줄 16자 안팎, 최대 2줄)",
   shorts: "자막(한 줄 위주, 길어도 두 줄)",
   info: "자막(최대 2줄), 강조는 ==낱말==",
@@ -73,7 +75,7 @@ export function SceneEditor({
     const used = new Set(scenes.map((s) => s.photo).filter((n): n is number => n != null));
     const photo = photos.find((p) => !used.has(p.position))?.position ?? photos[0]?.position ?? 1;
     const next = [...scenes];
-    next.splice(Math.max(scenes.length - 1, 0), 0, { photo, text: "", seconds: style === "shorts" ? 2.5 : 4 });
+    next.splice(Math.max(scenes.length - 1, 0), 0, { photo, text: "", seconds: style === "shorts" || style === "story" ? 2.5 : 4 });
     onChange(next);
   }
 
@@ -83,8 +85,8 @@ export function SceneEditor({
         장면 {scenes.length}개 · 모두 {total.toFixed(1)}초
         {over
           ? ` · ${CLIP_LIMITS.totalMax}초를 넘어요`
-          : style === "shorts"
-            ? total > 35
+          : style === "shorts" || style === "story"
+            ? total > (style === "story" ? 40 : 35)
               ? " · 숏폼은 15~30초가 알맞아요"
               : ""
             : total < 20 && scenes.length
@@ -116,7 +118,7 @@ export function SceneEditor({
                   <p style={{ margin: 0, whiteSpace: "pre-line" }}>{scene.text || "(자막 없음)"}</p>
                 ) : (
                   <textarea
-                    rows={style === "shorts" ? 3 : 2}
+                    rows={style === "shorts" || style === "story" ? 3 : 2}
                     maxLength={style === "basic" ? CLIP_LIMITS.textMax : CLIP_LIMITS.textInputMax}
                     value={scene.text}
                     disabled={locked}

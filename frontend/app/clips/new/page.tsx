@@ -2,22 +2,40 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
-import { clipApi, isNotFound, STATUS_LABEL, type ClipCandidate, type ClipStyle } from "@/lib/api";
+import { CLIP_MEDIA, CLIP_STYLES, clipApi, isNotFound, STATUS_LABEL, type ClipCandidate, type ClipStyle } from "@/lib/api";
 
 import css from "../clips.module.css";
 import { StylePicker } from "../StylePicker";
 
-/** 새 클립: 사진이 있는 내 글 하나와 영상 스타일을 고르고 대본 만들기를 누른다. */
+/** 서버(app/clips/media.py)와 같은 상한. 클립을 만들기 전이라 클립 응답의 값을 아직 모른다. */
+const MAX_MB = 95;
+const MAX_FILES = 15;
+
+type Picked = { key: string; file: File; url: string; note: string };
+
+const isVideo = (file: File) => file.type.startsWith("video/") || /\.(mp4|mov|m4v)$/i.test(file.name);
+const sizeLabel = (bytes: number) => (bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)}MB` : `${Math.round(bytes / 1024)}KB`);
+
+/**
+ * 새 클립(6단계 첫 단계): 글 고르기 + 찍은 영상·사진 같이 올리기 → [영상 만들기].
+ * 클립을 만들고 소재를 하나씩 올린 뒤 대본을 맡긴다. 워커는 소재 변환을 먼저 끝내고 대본 → 1차 영상까지 만든다.
+ */
 export default function NewClipPage() {
   const router = useRouter();
   const [posts, setPosts] = useState<ClipCandidate[] | null>(null);
   const [loadError, setLoadError] = useState("");
   const [picked, setPicked] = useState<number | null>(null);
-  const [style, setStyle] = useState<ClipStyle>("shorts");
+  const [style, setStyle] = useState<ClipStyle>("story");
+  const [files, setFiles] = useState<Picked[]>([]);
+  const [progress, setProgress] = useState("");
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState("");
+  const [madeId, setMadeId] = useState<number | null>(null);
+  const input = useRef<HTMLInputElement>(null);
+  const filesRef = useRef(files);
+  filesRef.current = files;
 
   useEffect(() => {
     let cancelled = false;
@@ -31,21 +49,69 @@ export default function NewClipPage() {
       });
     return () => {
       cancelled = true;
+      filesRef.current.forEach((f) => URL.revokeObjectURL(f.url));
     };
   }, []);
+
+  function add(list: FileList | null) {
+    const chosen = Array.from(list ?? []); // 먼저 복사한다: 입력칸을 비우면 FileList도 비워진다
+    if (input.current) input.current.value = "";
+    const next = [...files];
+    const skipped: string[] = [];
+    for (const file of chosen) {
+      if (next.length >= MAX_FILES) {
+        skipped.push(`${file.name}(${MAX_FILES}개까지)`);
+      } else if (file.size > MAX_MB * 1024 * 1024) {
+        skipped.push(`${file.name}(${MAX_MB}MB 넘음)`);
+      } else {
+        next.push({ key: `${file.name}-${file.size}-${file.lastModified}`, file, url: URL.createObjectURL(file), note: "" });
+      }
+    }
+    setFiles(next);
+    setError(skipped.length ? `빼고 골랐어요: ${skipped.join(", ")}. 휴대폰 사진 앱에서 짧게 잘라 올려 주세요.` : "");
+  }
+
+  function drop(key: string) {
+    const target = files.find((f) => f.key === key);
+    if (target) URL.revokeObjectURL(target.url);
+    setFiles(files.filter((f) => f.key !== key));
+  }
 
   async function create(makeScript: boolean) {
     if (picked === null) return;
     setCreating(true);
     setError("");
+    let clipId = madeId;
     try {
-      const clip = await clipApi.create(picked, makeScript, style);
-      router.push(`/clips/${clip.id}`);
+      if (clipId === null) {
+        const clip = await clipApi.create(picked, false, style);
+        clipId = clip.id;
+        setMadeId(clip.id);
+      }
+      for (const [index, item] of files.entries()) {
+        const label = `${isVideo(item.file) ? "영상" : "사진"} ${index + 1}/${files.length}`;
+        setProgress(`${label} 올리는 중`);
+        await clipApi.media.upload(clipId, item.file, item.note.trim(), (ratio) =>
+          setProgress(`${label} 올리는 중 ${Math.round(ratio * 100)}%`),
+        );
+        setFiles((current) => current.filter((f) => f.key !== item.key)); // 다시 누르면 남은 것만 올린다
+      }
+      setProgress("");
+      if (makeScript) await clipApi.script(clipId);
+      router.push(`/clips/${clipId}`);
     } catch (e) {
-      setError((e as Error).message);
+      setError(
+        clipId === null
+          ? (e as Error).message
+          : `${(e as Error).message} 클립은 만들어졌어요. 다시 누르면 남은 파일만 올려요.`,
+      );
+      setProgress("");
       setCreating(false);
     }
   }
+
+  const videos = files.filter((f) => isVideo(f.file)).length;
+  const styleLabel = CLIP_STYLES.find((s) => s.key === style)?.label ?? "";
 
   return (
     <main>
@@ -54,9 +120,7 @@ export default function NewClipPage() {
       </Link>
       <div className="page-head" style={{ paddingTop: 4 }}>
         <h1>새 클립</h1>
-        <p className="page-lead">
-          영상으로 만들 내 글을 하나 골라요. 글에 있는 사진만 쓰고, AI(Claude)가 장면별 자막과 올릴 때 쓸 설명글을 써 줘요.
-        </p>
+        <p className="page-lead">글을 고르고, 현장에서 찍은 영상이 있으면 같이 올려요. AI가 대본을 쓰고 1차 영상까지 만들어요.</p>
       </div>
 
       {loadError && <p className="notice error">{loadError}</p>}
@@ -68,53 +132,126 @@ export default function NewClipPage() {
       )}
 
       {posts && posts.length > 0 && (
-        <ul className="post-list" aria-label="클립으로 만들 글">
-          {posts.map((post) => (
-            <li key={post.id}>
-              <button
-                type="button"
-                className={`post-row ${css.pickRow}`}
-                aria-pressed={picked === post.id}
-                disabled={creating}
-                onClick={() => setPicked(post.id)}
-              >
-                <span className="info">
-                  <span className="title">{post.name || post.title || `글 #${post.id}`}</span>
-                  <span className="excerpt">{post.title && post.title !== post.name ? post.title : post.area}</span>
-                  <span className="meta">
-                    <span className={`badge ${post.status}`}>{STATUS_LABEL[post.status]}</span>
-                    <span>사진 {post.photo_count}장</span>
-                    {post.clip_count > 0 && <span>클립 {post.clip_count}개 있음</span>}
+        <section aria-labelledby="post-heading">
+          <h2 id="post-heading">글</h2>
+          <ul className="post-list" aria-label="클립으로 만들 글">
+            {posts.map((post) => (
+              <li key={post.id}>
+                <button
+                  type="button"
+                  className={`post-row ${css.pickRow}`}
+                  aria-pressed={picked === post.id}
+                  disabled={creating || madeId !== null}
+                  onClick={() => setPicked(post.id)}
+                >
+                  <span className="info">
+                    <span className="title">{post.name || post.title || `글 #${post.id}`}</span>
+                    <span className="excerpt">{post.title && post.title !== post.name ? post.title : post.area}</span>
+                    <span className="meta">
+                      <span className={`badge ${post.status}`}>{STATUS_LABEL[post.status]}</span>
+                      <span>사진 {post.photo_count}장</span>
+                      {post.clip_count > 0 && <span>클립 {post.clip_count}개 있음</span>}
+                    </span>
                   </span>
-                </span>
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img className={css.thumb} src={post.thumb_url} alt="" loading="lazy" />
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-
-      {posts && posts.length > 0 && (
-        <section aria-labelledby="style-heading" style={{ marginTop: 20 }}>
-          <h2 id="style-heading">영상 스타일</h2>
-          <p className="card-sub">AI가 고른 스타일에 맞춰 자막 길이·장면 수·말투를 바꿔 대본을 써요. 나중에 클립 화면에서 바꿀 수 있어요.</p>
-          <StylePicker value={style} onChange={setStyle} disabled={creating} />
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img className={css.thumb} src={post.thumb_url} alt="" loading="lazy" />
+                </button>
+              </li>
+            ))}
+          </ul>
         </section>
       )}
 
+      {posts && posts.length > 0 && (
+        <section className="card" aria-labelledby="media-heading" style={{ marginTop: 20 }}>
+          <h2 id="media-heading">찍은 영상·사진</h2>
+          <p className="card-sub">있으면 같이 올려요. 올린 건 모두 장면에 들어가고, 메모를 적으면 AI가 알맞은 자리에 넣어요.</p>
+          {files.map((item, index) => (
+            <div key={item.key} className={css.mediaRow}>
+              {isVideo(item.file) ? (
+                <video className={css.scenePhoto} src={`${item.url}#t=0.1`} muted playsInline preload="metadata" aria-label={item.file.name} />
+              ) : (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img className={css.scenePhoto} src={item.url} alt={item.file.name} />
+              )}
+              <div className={css.sceneFields}>
+                <span className="muted small">
+                  {isVideo(item.file) ? "영상" : "사진"} {index + 1} · {sizeLabel(item.file.size)}
+                </span>
+                <input
+                  type="text"
+                  maxLength={CLIP_MEDIA.noteMax}
+                  value={item.note}
+                  disabled={creating}
+                  aria-label={`${index + 1}번째 파일 메모`}
+                  placeholder="메모(선택): 무엇이 나오는지"
+                  onChange={(e) => setFiles(files.map((f) => (f.key === item.key ? { ...f, note: e.target.value } : f)))}
+                />
+                <div className="actions">
+                  <button type="button" className="btn small" disabled={creating} onClick={() => drop(item.key)}>
+                    빼기
+                  </button>
+                </div>
+              </div>
+            </div>
+          ))}
+          <input
+            ref={input}
+            type="file"
+            multiple
+            hidden
+            aria-hidden="true"
+            tabIndex={-1}
+            accept={`${CLIP_MEDIA.videoAccept},${CLIP_MEDIA.photoAccept}`}
+            onChange={(e) => add(e.target.files)}
+          />
+          <div className="actions" style={{ marginTop: files.length ? 12 : 0 }}>
+            <button type="button" className="btn grow" disabled={creating || files.length >= MAX_FILES} onClick={() => input.current?.click()}>
+              {files.length ? "더 고르기" : "영상·사진 고르기"}
+            </button>
+          </div>
+          <p className="hint" style={{ marginTop: 8 }}>
+            파일 하나 {MAX_MB}MB, {MAX_FILES}개까지 · 영상은 앞 {CLIP_MEDIA.maxSeconds}초 · 영상 속 얼굴은 가려지지 않아요
+          </p>
+        </section>
+      )}
+
+      {posts && posts.length > 0 && (
+        <details className="card">
+          <summary>
+            <strong>스타일</strong> <span className="muted">· {styleLabel}</span>
+          </summary>
+          <div style={{ marginTop: 12 }}>
+            <StylePicker value={style} onChange={setStyle} disabled={creating || madeId !== null} />
+          </div>
+        </details>
+      )}
+
       {error && (
-        <p className="notice error" role="alert">
-          {error}
-        </p>
+        <div className="notice error" role="alert">
+          <p style={{ margin: 0 }}>{error}</p>
+          {madeId !== null && (
+            <div className="actions">
+              <Link className="btn small grow" href={`/clips/${madeId}`}>
+                클립 화면으로
+              </Link>
+            </div>
+          )}
+        </div>
       )}
 
       <div className="dock">
         <button type="button" className="btn" disabled={creating || picked === null} onClick={() => create(false)}>
-          대본 없이 만들기
+          대본 없이
         </button>
         <button type="button" className="btn primary" disabled={creating || picked === null} onClick={() => create(true)}>
-          {creating ? "만드는 중…" : picked === null ? "글을 골라 주세요" : "대본 만들기"}
+          {creating
+            ? progress || "만드는 중…"
+            : picked === null
+              ? "글을 골라 주세요"
+              : videos
+                ? `영상 ${videos}개 넣어 만들기`
+                : "영상 만들기"}
         </button>
       </div>
     </main>

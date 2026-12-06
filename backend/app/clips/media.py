@@ -215,26 +215,29 @@ def has_filter(ffmpeg: str, name: str) -> bool:
 
 
 def video_filter(transfer: str, tonemap: bool) -> str:
-    """1080 폭, 30fps, SDR yuv420p. HDR이면 줄인 뒤(계산량·메모리를 줄이려고) 선형으로 풀어 BT.709로 톤 매핑한다."""
-    chain = [f"scale={WIDTH}:-2:flags=bicubic"]
+    """30fps, 1080 폭, SDR yuv420p. 프레임을 먼저 30fps로 솎고(60fps 원본의 절반을 일찍 버림) 줄인 뒤, HDR이면 선형으로 풀어
+    BT.709로 톤 매핑한다(계산량·메모리를 줄이는 순서)."""
+    chain = [f"fps={FPS}", f"scale={WIDTH}:-2:flags=bicubic"]
     if transfer in HDR_TRANSFERS and tonemap:
         chain += [
             f"zscale=tin={HDR_TRANSFERS[transfer]}:min=2020_ncl:pin=2020:t=linear:npl=100",
             "format=gbrpf32le", "zscale=p=709", "tonemap=tonemap=hable:desat=0",
             "zscale=t=709:m=709:r=tv",
         ]
-    chain += [f"fps={FPS}", "setsar=1", "format=yuv420p"]
+    chain += ["setsar=1", "format=yuv420p"]
     return ",".join(chain)
 
 
 def convert_command(ffmpeg: str, src: Path, out: Path, info: ProbeInfo, tonemap: bool) -> list[str]:
     """원본 → 장면에 쓸 mp4. 첫 영상·소리 트랙만 남기고(위치가 든 데이터 트랙은 버림) 메타데이터·챕터를 지운다.
     회전 정보는 ffmpeg가 자동으로 화면에 반영한다(세로 영상은 1080×1920이 된다)."""
-    cmd = [ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-threads", "2",
+    # 스레드: 디코더 1·필터 2·인코더 1. 4K HDR 60fps HEVC 8초에서 최대 메모리 693MB → 491MB, 시간 8.7초 → 7.1초
+    # (집 PC Docker, 메모리 1GB 제한, 2026-12-06). 디코더 스레드마다 4K 프레임을 따로 들고 있어서 크다.
+    cmd = [ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-threads", "1",
            "-i", str(src), "-t", f"{MAX_SECONDS:g}", "-map", "0:v:0", "-map", "0:a:0?",
            "-vf", video_filter(info.transfer, tonemap), "-filter_threads", "2",
            "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p", "-profile:v", "high",
-           "-threads", "2", "-x264-params", "rc-lookahead=8",
+           "-threads", "1", "-x264-params", "rc-lookahead=8",
            "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
            "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2",
            "-map_metadata", "-1", "-map_metadata:s", "-1", "-map_chapters", "-1",

@@ -8,3 +8,5 @@ pillow>=11.0
 pillow-heif>=0.20
 alembic>=1.14
 opencv-python-headless==4.14.0.94
+# 클립 목소리 낱말 시간(6단계, app/clips/whisper_words.py). 모델은 처음 쓸 때 업로드 볼륨 models/whisper에 받는다
+faster-whisper==1.2.1
