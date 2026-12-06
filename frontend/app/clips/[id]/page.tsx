@@ -18,6 +18,8 @@ import {
   CLIP_SOUNDS,
   CLIP_STYLES,
   type ClipConcept,
+  type ClipEffects,
+  clipPresetEffects,
   type ClipMedia,
   type ClipMusic,
   type ClipScene,
@@ -31,6 +33,7 @@ import { useLeaveGuard } from "@/lib/useLeaveGuard";
 import css from "../clips.module.css";
 import { clipBadge, clipName, infoHeadline, joinTopTitle, splitTopTitle } from "../clipText";
 import { StylePicker } from "../StylePicker";
+import { EffectsPanel } from "./EffectsPanel";
 import { MediaPanel } from "./MediaPanel";
 import { PlanPanel } from "./PlanPanel";
 import { SceneEditor } from "./SceneEditor";
@@ -45,6 +48,7 @@ type Draft = {
   style: ClipStyle;
   headline: string;
   sound: ClipSound;
+  effects: ClipEffects;
 };
 
 const draftOf = (clip: Clip): Draft => ({
@@ -55,6 +59,7 @@ const draftOf = (clip: Clip): Draft => ({
   style: clip.style ?? "basic",
   headline: clip.headline ?? "",
   sound: clip.sound ?? "music",
+  effects: clip.effects ?? clipPresetEffects(clip.style === "story" ? "normal" : "off"),
 });
 
 const mediaWorking = (clip: Clip) =>
@@ -83,8 +88,12 @@ const isStep = (value: string): value is Step => STEPS.some((s) => s.id === valu
 /** 강조 표시(==)를 빼고 센 글자 수(서버와 같은 방식). */
 const visibleLength = (text: string) => text.replaceAll("==", "").length;
 
+/** 효과는 키 순서와 상관없이 비교한다(묶음을 고르면 키 순서가 서버 응답과 달라진다). */
+const effectsKey = (fx: ClipEffects) => JSON.stringify(Object.entries(fx).sort(([x], [y]) => x.localeCompare(y)));
+
 const sameDraft = (a: Draft, b: Draft) =>
-  JSON.stringify({ ...a, hashtags: clipHashtags(a.hashtags) }) === JSON.stringify({ ...b, hashtags: clipHashtags(b.hashtags) });
+  JSON.stringify({ ...a, hashtags: clipHashtags(a.hashtags), effects: effectsKey(a.effects) }) ===
+  JSON.stringify({ ...b, hashtags: clipHashtags(b.hashtags), effects: effectsKey(b.effects) });
 
 type Confirm = "script" | "restyle" | "delete" | null;
 
@@ -191,6 +200,7 @@ export default function ClipPage() {
       style: draft!.style,
       headline: draft!.headline,
       sound: draft!.sound,
+      effects: draft!.effects,
     });
 
   // 소재를 올리거나 지워도 고치던 장면 표는 그대로 둔다
@@ -534,6 +544,10 @@ export default function ClipPage() {
                 </>
               )}
             </details>
+          )}
+
+          {editable && (
+            <EffectsPanel value={draft.effects} disabled={locked} onChange={(effects) => setDraft({ ...draft, effects })} />
           )}
 
           {(hasScenes || editable) && !scripting && (
