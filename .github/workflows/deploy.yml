@@ -57,7 +57,7 @@ jobs:
     timeout-minutes: 270
     steps:
       - name: 공통 배포 스크립트 받기(oldcozy/infra)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: oldcozy/infra
           ref: ${{ vars.INFRA_REF || 'main' }}
