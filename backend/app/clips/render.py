@@ -9,6 +9,10 @@
 - 장면마다 영상 조각을 따로 만든 뒤 다시 인코딩 없이 이어 붙인다(메모리를 한 장면 몫만 씀). 장면 사이는 짧게 어두워졌다 밝아지는 전환
 - 소리: 음악이 있으면 소리 크기를 맞추고(loudnorm) 끝에서 서서히 줄인다. 영상보다 길면 자르고 짧으면 그대로 끝난다(뒤는 무음).
   음악이 없어도 무음 AAC 트랙을 넣는다(앱들이 소리 트랙 없는 영상을 싫어함)
+- 직접 찍은 영상(5단계): 장면이 영상 소재를 가리키면 사진 대신 그 영상의 start초부터 장면 길이만큼 쓴다(source_args·source_filter).
+  세로 영상은 화면을 꽉 채우고, 가로 영상은 흐린 배경 위에 통째로. 영상이 장면보다 짧으면 마지막 프레임을 멈춰 채운다
+- 소리 고르기(clips.sound): music(음악만) | mix(현장 소리 + 작은 음악) | live(현장 소리만). 현장 소리는 영상 장면의 소리를
+  장면 자리에 맞춰 이어 붙인 트랙(live_command, 사진 장면은 무음)이다. 소리는 층(layer)으로 섞으므로 나중에 해설 음성도 층 하나로 더한다
 """
 
 import logging
@@ -68,9 +72,24 @@ class RenderResult:
 
 @dataclass(frozen=True)
 class SceneInput:
-    photo: Path
+    photo: Path  # 사진 파일, 또는 video면 바꾼 영상 파일(app/clips/media.py)
     text: str
     seconds: float
+    video: bool = False
+    start: float = 0.0  # 영상 시작 위치(초)
+    duration: float = 0.0  # 영상 길이(초). 시작 위치를 이 안으로 맞춘다
+    audio: bool = False  # 영상에 소리 트랙이 있는지
+    tall: bool = True  # 세로 영상(꽉 채움). 가로 영상은 흐린 배경 위에 통째로
+
+    @property
+    def video_start(self) -> float:
+        """장면 길이만큼 쓸 수 있게 맞춘 시작 위치(영상이 짧으면 0, 남은 부분이 모자라면 앞으로 당긴다)."""
+        if not self.video:
+            return 0.0
+        start = max(float(self.start or 0), 0.0)
+        if self.duration > 0:
+            start = min(start, max(self.duration - self.seconds, 0.0))
+        return round(start, 3)
 
 
 @dataclass(frozen=True)
@@ -92,7 +111,7 @@ class SceneJob:
     index: int
     count: int
     scene: SceneInput
-    photo: Path  # 스타일이 준비한 사진
+    photo: Path  # 스타일이 준비한 사진(영상 장면이면 영상 파일 그대로)
     start: float  # 영상 안에서 이 장면이 시작하는 시각(초)
     total: float  # 영상 전체 길이(초)
     workdir: Path
@@ -145,6 +164,41 @@ def photo_filter(prepared: Path, index: int, frames: int, motion: tuple[str, str
                 f"scale={WIDTH}:{HEIGHT}:flags=bicubic,setsar=1,format=yuv420p[p]")
     z, x, y = motion
     return f"[0:v]zoompan=z='{z}':x='{x}':y='{y}':d={frames}:s={WIDTH}x{HEIGHT}:fps={FPS},setsar=1,format=yuv420p[p]"
+
+
+# ---------- 직접 찍은 영상 ----------
+
+def source_args(job: "SceneJob") -> list[str]:
+    """장면 그림 입력(0번). 사진은 한 장, 영상은 시작 위치부터 장면 길이만큼만 읽는다."""
+    if not job.scene.video:
+        return ["-i", str(job.photo)]
+    return ["-ss", f"{job.scene.video_start:.3f}", "-t", f"{job.scene.seconds + 0.5:.3f}", "-i", str(job.photo)]
+
+
+def video_chain(frames: int, width: int, height: int, fill: bool) -> str:
+    """[0:v](영상) 뒤에 붙일 필터: width×height로 맞추고 30fps, 모자라면 마지막 프레임을 멈춰 채운다.
+    fill이면 가운데를 잘라 꽉 채우고, 아니면 흐린 배경 위에 통째로(가로 영상)."""
+    pad = f"tpad=stop_mode=clone:stop_duration={frames / FPS + 1:.2f}"
+    tail = f"fps={FPS},setsar=1,format=yuv420p,{pad},trim=end_frame={frames},setpts=PTS-STARTPTS"
+    if fill:
+        return (f"scale={width}:{height}:force_original_aspect_ratio=increase:flags=bicubic,"
+                f"crop={width}:{height},{tail}")
+    return (f"split=2[vb][vf];[vb]scale={width // 8}:{height // 8}:force_original_aspect_ratio=increase,"
+            f"crop={width // 8}:{height // 8},boxblur=4:2,scale={width}:{height},eq=brightness=-0.12[vbg];"
+            f"[vf]scale={width}:{round(height * 0.8)}:force_original_aspect_ratio=decrease:flags=bicubic[vfg];"
+            f"[vbg][vfg]overlay=(W-w)/2:(H-h)/2,{tail}")
+
+
+def is_tall(width: int, height: int) -> bool:
+    """세로 영상(가로/세로 0.75 이하)인지. 크기를 모르면 세로로 본다(휴대폰 영상은 대부분 세로)."""
+    return not (width > 0 and height > 0) or width / height <= PORTRAIT_MAX_RATIO
+
+
+def source_filter(job: "SceneJob", frames: int, motion: tuple[str, str, str]) -> str:
+    """[0:v] → [p](1080×1920, frames장). 사진은 photo_filter(확대·훑기), 영상은 video_chain."""
+    if not job.scene.video:
+        return photo_filter(job.photo, job.index, frames, motion)
+    return f"[0:v]{video_chain(frames, WIDTH, HEIGHT, job.scene.tall)}[p]"
 
 
 # ---------- 자막 ----------
@@ -263,26 +317,27 @@ def scene_kind(index: int, count: int) -> str:
     return "hook" if index == 0 else ("outro" if index == count - 1 and count > 1 else "body")
 
 
-def scene_command(ffmpeg: str, index: int, count: int, seconds: float, photo: Path, caption: Path, out: Path) -> list[str]:
+def scene_command(ffmpeg: str, job: "SceneJob", caption: Path, out: Path) -> list[str]:
     """장면 하나를 영상 조각(소리 없음)으로 만드는 명령.
 
     장면마다 따로 만드는 까닭: 한 번에 모든 장면을 거르면 장면마다 필터 메모리(약 60MB)가 쌓이고, 겹쳐 바뀌기(xfade)는 다음 장면
     프레임을 미리 쌓아 30초 영상에서 ffmpeg가 700MB를 넘었다(워커 한도 1GB, 2026-12-03 시험). 조각으로 만들면 한 장면 몫(약 350MB)만 쓴다.
     장면 사이 전환은 앞 장면 끝과 다음 장면 처음을 DIP초씩 어둡게 하는 것으로 대신한다.
     """
-    frames = scene_frames(seconds)
+    index, count = job.index, job.count
+    frames = scene_frames(job.scene.seconds)
     fades = []
     if index > 0:
         fades.append(f"fade=t=in:st=0:d={DIP}")
     end = END_FADE if index == count - 1 else DIP
     fades.append(f"fade=t=out:st={max(frames / FPS - end, 0):.3f}:d={end}")
     graph = ";".join([
-        photo_filter(photo, index, frames, _motion(index, frames)),
+        source_filter(job, frames, _motion(index, frames)),
         # 사진·자막은 한 장씩만 읽고 필터(zoompan, loop)가 요청받을 때 프레임을 만든다(-loop 1로 읽으면 미리 풀어 쌓는다)
         f"[1:v]format=rgba,loop=loop={frames - 1}:size=1:start=0,setpts=N/{FPS}/TB,fade=t=in:st=0.15:d=0.35:alpha=1[c]",
         f"[p][c]overlay=0:0:shortest=1,format=yuv420p,trim=end_frame={frames},setpts=PTS-STARTPTS," + ",".join(fades) + "[v]",
     ])
-    return [*ffmpeg_head(ffmpeg), "-i", str(photo), "-i", str(caption), "-filter_complex", graph, *segment_tail(frames, out)]
+    return [*ffmpeg_head(ffmpeg), *source_args(job), "-i", str(caption), "-filter_complex", graph, *segment_tail(frames, out)]
 
 
 class BasicStyle:
@@ -299,7 +354,7 @@ class BasicStyle:
         caption = job.workdir / f"caption-{job.index}.png"
         draw_caption(job.scene.text, scene_kind(job.index, job.count), caption, self.fonts)
         out = job.workdir / f"scene-{job.index}.mp4"
-        return scene_command(ffmpeg, job.index, job.count, job.scene.seconds, job.photo, caption, out)
+        return scene_command(ffmpeg, job, caption, out)
 
 
 def style_renderer(look: "Look"):
@@ -315,19 +370,71 @@ def style_renderer(look: "Look"):
     return BasicStyle(look)
 
 
-def final_command(ffmpeg: str, list_file: Path, total: float, music: Path | None, out: Path) -> list[str]:
-    """조각을 다시 인코딩하지 않고 이어 붙이고(concat demuxer, -c:v copy) 소리를 넣는다."""
+SOUNDS = ("music", "mix", "live")
+MIX_MUSIC_VOLUME = 0.3  # 현장 소리 + 음악일 때 음악 크기(현장 소리가 들리게)
+LIVE_FADE = 0.06  # 장면 사이 소리가 툭 끊기지 않게 장면 끝을 아주 짧게 줄였다 키운다
+
+
+def live_command(ffmpeg: str, scenes: list[SceneInput], out: Path) -> list[str] | None:
+    """현장 소리 트랙(48kHz 스테레오 wav): 영상 장면은 그 영상의 소리를 장면 자리에, 사진 장면·소리 없는 영상은 무음.
+    영상 소리가 하나도 없으면 None(만들 것 없음)."""
+    if not any(scene.video and scene.audio for scene in scenes):
+        return None
+    cmd = [ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y"]
+    parts = []
+    for index, scene in enumerate(scenes):
+        seconds = scene_frames(scene.seconds) / FPS
+        if scene.video and scene.audio:
+            cmd += ["-ss", f"{scene.video_start:.3f}", "-t", f"{seconds + 0.2:.3f}", "-i", str(scene.photo)]
+            stream = f"[{index}:a]"
+        else:
+            cmd += ["-f", "lavfi", "-t", f"{seconds:.3f}", "-i", "anullsrc=r=48000:cl=stereo"]
+            stream = f"[{index}:a]"
+        fade_at = max(seconds - LIVE_FADE, 0)
+        parts.append(
+            f"{stream}aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,apad,atrim=0:{seconds:.4f},"
+            f"asetpts=PTS-STARTPTS,afade=t=in:d={LIVE_FADE},afade=t=out:st={fade_at:.4f}:d={LIVE_FADE}[a{index}]"
+        )
+    joined = "".join(f"[a{index}]" for index in range(len(scenes)))
+    graph = ";".join([*parts, f"{joined}concat=n={len(scenes)}:v=0:a=1[a]"])
+    return cmd + ["-filter_complex", graph, "-map", "[a]", "-c:a", "pcm_s16le", str(out)]
+
+
+def final_command(ffmpeg: str, list_file: Path, total: float, music: Path | None, out: Path,
+                  live: Path | None = None, sound: str = "music") -> list[str]:
+    """조각을 다시 인코딩하지 않고 이어 붙이고(concat demuxer, -c:v copy) 소리를 넣는다.
+
+    소리는 층으로 섞는다: 현장 소리(sound가 mix·live이고 트랙이 있을 때), 음악(music·mix이고 고른 음악이 있을 때).
+    둘 다 없으면 무음 트랙. 나중에 해설 음성은 여기에 층 하나(현장 소리처럼 장면 자리에 맞춘 트랙)로 더하면 된다.
+    """
     cmd = [ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
            "-f", "concat", "-safe", "0", "-i", str(list_file)]
-    if music is not None:
+    layers: list[str] = []  # 필터 조각, 끝 이름은 [l0], [l1] ...
+    inputs = 1
+    use_live = live is not None and sound in ("mix", "live")
+    use_music = music is not None and sound in ("music", "mix")
+    if use_live:
+        cmd += ["-i", str(live)]
+        layers.append(f"[{inputs}:a]loudnorm=I=-16:TP=-2:LRA=11,aresample=48000,"
+                      f"aformat=sample_fmts=fltp:channel_layouts=stereo[l{len(layers)}]")
+        inputs += 1
+    if use_music:
         fade_at = max(total - FADE_OUT, 0)
-        cmd += ["-i", str(music), "-filter_complex", (
-            f"[1:a]atrim=0:{total:.3f},asetpts=PTS-STARTPTS,loudnorm=I=-18:TP=-2:LRA=11,"
-            f"aresample=48000,aformat=channel_layouts=stereo,afade=t=in:d=0.5,"
-            f"afade=t=out:st={fade_at:.3f}:d={FADE_OUT},apad,atrim=0:{total:.3f}[a]"
-        ), "-map", "0:v", "-map", "[a]"]
+        volume = f",volume={MIX_MUSIC_VOLUME}" if use_live else ""
+        cmd += ["-i", str(music)]
+        layers.append(
+            f"[{inputs}:a]atrim=0:{total:.3f},asetpts=PTS-STARTPTS,loudnorm=I=-18:TP=-2:LRA=11,"
+            f"aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,afade=t=in:d=0.5,"
+            f"afade=t=out:st={fade_at:.3f}:d={FADE_OUT}{volume}[l{len(layers)}]"
+        )
+        inputs += 1
+    if layers:
+        names = "".join(f"[l{index}]" for index in range(len(layers)))
+        mix = f"{names}amix=inputs={len(layers)}:duration=longest:normalize=0," if len(layers) > 1 else f"{names}anull,"
+        graph = ";".join([*layers, f"{mix}apad,atrim=0:{total:.3f}[a]"])
+        cmd += ["-filter_complex", graph, "-map", "0:v", "-map", "[a]"]
     else:
-        cmd += ["-f", "lavfi", "-t", f"{total:.3f}", "-i", "anullsrc=r=48000:cl=stereo", "-map", "0:v", "-map", "1:a"]
+        cmd += ["-f", "lavfi", "-t", f"{total:.3f}", "-i", "anullsrc=r=48000:cl=stereo", "-map", "0:v", "-map", f"{inputs}:a"]
     return cmd + [
         "-c:v", "copy", "-c:a", "aac", "-b:a", "160k", "-ar", "48000",
         "-t", f"{total:.3f}", "-movflags", "+faststart", "-f", "mp4", str(out),  # 임시 이름(.part)이라 형식을 적는다
@@ -352,8 +459,10 @@ def _run(cmd: list[str], deadline: float, music: Path | None) -> None:
         raise RenderError(f"영상을 만들다가 ffmpeg 오류가 났어요. (원문: {tail})")
 
 
-def render(scenes: list[SceneInput], music: Path | None, out: Path, workdir: Path, look: Look | None = None) -> RenderResult:
-    """장면 표로 영상을 만든다. workdir에 사진·자막 그림과 장면 조각을 두고 out에 MP4를 쓴다."""
+def render(scenes: list[SceneInput], music: Path | None, out: Path, workdir: Path, look: Look | None = None,
+           sound: str = "music") -> RenderResult:
+    """장면 표로 영상을 만든다. workdir에 사진·자막 그림과 장면 조각을 두고 out에 MP4를 쓴다.
+    sound: music | mix | live(현장 소리는 영상 장면의 소리)."""
     if not scenes:
         raise RenderError("장면이 없어 영상을 만들 수 없어요.")
     look = look or Look()
@@ -371,18 +480,27 @@ def render(scenes: list[SceneInput], music: Path | None, out: Path, workdir: Pat
     total = round(sum(frames) / FPS, 3)
     try:
         for index, scene in enumerate(scenes):
-            if scene.photo not in prepared:
-                target = workdir / f"photo-{len(prepared)}.jpg"
-                style.prepare_photo(scene.photo, target)
-                prepared[scene.photo] = target
-            job = SceneJob(index=index, count=len(scenes), scene=scene, photo=prepared[scene.photo],
+            source = scene.photo  # 영상 장면은 바꾼 영상을 그대로 읽는다
+            if not scene.video:
+                if scene.photo not in prepared:
+                    target = workdir / f"photo-{len(prepared)}.jpg"
+                    style.prepare_photo(scene.photo, target)
+                    prepared[scene.photo] = target
+                source = prepared[scene.photo]
+            job = SceneJob(index=index, count=len(scenes), scene=scene, photo=source,
                            start=sum(frames[:index]) / FPS, total=total, workdir=workdir)
             cmd = style.segment(ffmpeg, job)
             _run(cmd, deadline, None)
             segments.append(Path(cmd[-1]))
         list_file = workdir / "scenes.txt"
         list_file.write_text("".join(f"file '{p.resolve().as_posix()}'\n" for p in segments), encoding="utf-8")
-        _run(final_command(ffmpeg, list_file, total, music, out), deadline, music)
+        live = None
+        if sound in ("mix", "live"):
+            live_cmd = live_command(ffmpeg, scenes, workdir / "live.wav")
+            if live_cmd is not None:
+                _run(live_cmd, deadline, None)
+                live = workdir / "live.wav"
+        _run(final_command(ffmpeg, list_file, total, music, out, live, sound), deadline, music)
     except subprocess.TimeoutExpired:
         raise RenderError(f"영상 만들기가 {settings.clip_render_timeout_seconds}초 안에 끝나지 않았어요. 장면을 줄여 다시 해 주세요.")
     if not out.is_file() or out.stat().st_size == 0:

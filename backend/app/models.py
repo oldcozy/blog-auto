@@ -763,6 +763,18 @@ CLIP_STYLE_BASIC = "basic"  # 기본: 천천히 확대·이동, 아래쪽 자막
 CLIP_STYLE_SHORTS = "shorts"  # 숏폼 자막형: 빠른 컷·펀치인, 크고 굵은 자막이 구절씩, 강조 단어 색
 CLIP_STYLE_INFO = "info"  # 정보형: 위 제목 띠 고정, 가운데 사진, 아래 자막, 마지막은 가게 정보 카드
 CLIP_STYLES = (CLIP_STYLE_BASIC, CLIP_STYLE_SHORTS, CLIP_STYLE_INFO)
+# 소리(5단계, 2026-12-04 사용자 결정): 클립마다 고른다. 나중에 '해설 음성'이 층으로 더해질 수 있다(render.final_command)
+CLIP_SOUND_MUSIC = "music"  # 음악만(음악을 안 골랐으면 무음)
+CLIP_SOUND_MIX = "mix"  # 현장 소리 + 음악(음악은 작게)
+CLIP_SOUND_LIVE = "live"  # 현장 소리만
+CLIP_SOUNDS = (CLIP_SOUND_MUSIC, CLIP_SOUND_MIX, CLIP_SOUND_LIVE)
+# 클립에 직접 올린 소재(영상·세로 원본 사진, app/clips/media.py)
+MEDIA_VIDEO = "video"
+MEDIA_PHOTO = "photo"
+MEDIA_QUEUED = "queued"  # 영상: 워커 변환 대기(원본 파일이 source에 있음)
+MEDIA_CONVERTING = "converting"  # 워커가 ffmpeg로 바꾸는 중
+MEDIA_READY = "ready"  # 장면에 쓸 수 있음(사진은 올리자마자)
+MEDIA_FAILED = "failed"  # 변환 실패(원본은 지움. 지우고 다시 올린다)
 
 
 class ClipMusic(Base):
@@ -784,7 +796,8 @@ class ClipMusic(Base):
 class Clip(Base):
     """블로그 글 하나로 만드는 세로 영상(1080×1920 MP4).
 
-    scenes: [{"photo": 사진 번호(글의 [사진N], 1부터), "text": 자막, "seconds": 길이}] 순서대로. 첫 장면은 멈추게 하는 한 문장,
+    scenes: [{"photo": 사진 번호(글의 [사진N], 1부터), "text": 자막, "seconds": 길이}] 순서대로. 직접 올린 소재를 쓰는 장면은
+    "photo" 대신 {"media": clip_media.id, "start": 영상 시작 초}. 첫 장면은 멈추게 하는 한 문장,
     마지막 장면은 가게 이름·지역(+ '자세한 후기는 블로그에서'). 글을 지워도 클립과 영상은 남는다(post_id가 비거나 없는 글을 가리킴).
     """
 
@@ -801,6 +814,7 @@ class Clip(Base):
     style: Mapped[str] = mapped_column(String(20), default=CLIP_STYLE_BASIC, server_default=CLIP_STYLE_BASIC)
     # 정보형 위 제목 띠의 큰 줄(AI가 대본과 함께 만들고 사람이 고친다). 다른 스타일에서는 쓰지 않는다
     headline: Mapped[str] = mapped_column(String(100), default="", server_default="")
+    sound: Mapped[str] = mapped_column(String(10), default=CLIP_SOUND_MUSIC, server_default=CLIP_SOUND_MUSIC)
     scenes: Mapped[list[dict]] = mapped_column(JSON, default=list)
     # 대본 기획: 이해·기획안 3개·고른 번호·이유·본 기획 이름(docs/tasks/clips.md '기획'). 예전 클립은 NULL(화면은 기획 칸을 숨김).
     # 'request'는 API가 남기고 워커가 읽는 다시 만들기 요청(고른 기획 또는 피할 목록)
@@ -822,6 +836,41 @@ class Clip(Base):
     owner: Mapped[User | None] = relationship()
     post: Mapped[Post | None] = relationship()
     music: Mapped[ClipMusic | None] = relationship()
+    # 직접 올린 소재. 클립을 지우면 함께 지운다(파일은 clips/<id>/ 폴더째 API가 지움)
+    media: Mapped[list["ClipMedia"]] = relationship(
+        back_populates="clip", order_by="ClipMedia.id", cascade="all, delete-orphan", passive_deletes=True,
+    )
+
+
+class ClipMedia(Base):
+    """클립에 직접 올린 소재(5단계, docs/tasks/clips.md '직접 찍은 영상'): 휴대폰 영상 또는 세로 원본 사진.
+
+    영상은 워커가 앞 60초까지 1080 폭·H.264·30fps로 바꾸고(HDR은 SDR로, 위치 등 메타데이터는 지움) 원본(source)을 지운다.
+    장면은 {"media": 이 id, "start": 시작 초}로 가리킨다. 주인은 클립의 주인이다(owner_id를 따로 두지 않는다).
+    """
+
+    __tablename__ = "clip_media"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    clip_id: Mapped[int] = mapped_column(
+        ForeignKey("clips.id", name="fk_clip_media_clip_id", ondelete="CASCADE"), index=True
+    )
+    kind: Mapped[str] = mapped_column(String(10))  # video | photo
+    status: Mapped[str] = mapped_column(String(12), default=MEDIA_QUEUED, index=True)
+    original_name: Mapped[str] = mapped_column(String(300), default="")
+    source: Mapped[str] = mapped_column(String(300), default="")  # 변환 전 원본(업로드 폴더 기준). 변환이 끝나면 비운다
+    filename: Mapped[str] = mapped_column(String(300), default="")  # 장면에 쓰는 파일(영상 mp4·사진 jpg)
+    thumb: Mapped[str] = mapped_column(String(300), default="")  # 작은 그림(jpg)
+    size_bytes: Mapped[int] = mapped_column(default=0)  # 올린 원본 크기
+    seconds: Mapped[float] = mapped_column(default=0.0)  # 바꾼 영상 길이(60초까지). 사진은 0
+    width: Mapped[int] = mapped_column(default=0)
+    height: Mapped[int] = mapped_column(default=0)
+    has_audio: Mapped[bool] = mapped_column(Boolean, default=False, server_default=sa_false())
+    note: Mapped[str] = mapped_column(Text, default="")  # 사용자가 적은 메모(AI는 영상을 못 보므로 이걸로 고른다)
+    error: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+    clip: Mapped[Clip] = relationship(back_populates="media")
 
 
 OWNED_MODELS = (

@@ -1,6 +1,10 @@
-import { CLIP_LIMITS, type ClipPhoto, type ClipScene, type ClipStyle } from "@/lib/api";
+import { CLIP_LIMITS, type ClipMedia, type ClipPhoto, type ClipScene, type ClipStyle } from "@/lib/api";
 
 import css from "../clips.module.css";
+import { mediaLabel } from "./MediaPanel";
+
+/** 장면 그림 고르기 값: 글 사진 'p:번호', 직접 올린 소재 'm:id'. */
+const sourceValue = (scene: ClipScene) => (scene.media != null ? `m:${scene.media}` : `p:${scene.photo ?? 1}`);
 
 function sceneTag(index: number, count: number, style: ClipStyle): string {
   if (index === 0) return style === "info" ? "첫 장면 · 가게 소개" : "첫 장면 · 크게";
@@ -23,6 +27,7 @@ export function SceneEditor({
   style,
   scenes,
   photos,
+  media,
   readOnly,
   locked,
   onChange,
@@ -30,11 +35,26 @@ export function SceneEditor({
   style: ClipStyle;
   scenes: ClipScene[];
   photos: ClipPhoto[];
+  media: ClipMedia[];
   readOnly: boolean;
   locked: boolean;
   onChange: (scenes: ClipScene[]) => void;
 }) {
-  const photoOf = (position: number) => photos.find((p) => p.position === position);
+  const photoOf = (position?: number) => photos.find((p) => p.position === position);
+  const usable = media.filter((m) => m.status !== "failed");
+  const mediaOf = (id?: number) => media.find((m) => m.id === id);
+  const mediaIndex = (id?: number) => media.findIndex((m) => m.id === id);
+
+  function pickSource(index: number, value: string) {
+    const [kind, raw] = value.split(":");
+    const id = Number(raw);
+    const { text, seconds } = scenes[index];
+    onChange(
+      scenes.map((scene, i) =>
+        i !== index ? scene : kind === "m" ? { media: id, start: 0, text, seconds } : { photo: id, text, seconds },
+      ),
+    );
+  }
   const total = scenes.reduce((sum, scene) => sum + (Number(scene.seconds) || 0), 0);
   const over = total > CLIP_LIMITS.totalMax;
 
@@ -50,7 +70,7 @@ export function SceneEditor({
   }
 
   function add() {
-    const used = new Set(scenes.map((s) => s.photo));
+    const used = new Set(scenes.map((s) => s.photo).filter((n): n is number => n != null));
     const photo = photos.find((p) => !used.has(p.position))?.position ?? photos[0]?.position ?? 1;
     const next = [...scenes];
     next.splice(Math.max(scenes.length - 1, 0), 0, { photo, text: "", seconds: style === "shorts" ? 2.5 : 4 });
@@ -73,12 +93,20 @@ export function SceneEditor({
       </p>
       <ol className={css.scenes}>
         {scenes.map((scene, index) => {
-          const photo = photoOf(scene.photo);
+          const photo = scene.media == null ? photoOf(scene.photo) : undefined;
+          const item = scene.media != null ? mediaOf(scene.media) : undefined;
+          const thumb = photo?.url ?? item?.thumb_url;
+          const isVideo = item?.kind === "video";
           return (
             <li key={index} className={css.scene}>
-              {photo ? (
+              {thumb ? (
                 // eslint-disable-next-line @next/next/no-img-element
-                <img className={css.scenePhoto} src={photo.url} alt={`사진 ${scene.photo}`} loading="lazy" />
+                <img
+                  className={css.scenePhoto}
+                  src={thumb}
+                  alt={item ? mediaLabel(item, mediaIndex(item.id)) : `사진 ${scene.photo}`}
+                  loading="lazy"
+                />
               ) : (
                 <span className={css.scenePhoto} aria-hidden="true" />
               )}
@@ -100,23 +128,54 @@ export function SceneEditor({
                 <div className={css.sceneRow}>
                   {readOnly ? (
                     <span className="muted small">
-                      사진 {scene.photo} · {scene.seconds}초
+                      {item ? mediaLabel(item, mediaIndex(item.id)) : `사진 ${scene.photo}`}
+                      {isVideo ? ` · ${scene.start ?? 0}초부터` : ""} · {scene.seconds}초
                     </span>
                   ) : (
                     <>
                       <select
-                        value={scene.photo}
+                        value={sourceValue(scene)}
                         disabled={locked}
-                        aria-label={`${index + 1}번째 장면 사진`}
-                        onChange={(e) => patch(index, { photo: Number(e.target.value) })}
+                        aria-label={`${index + 1}번째 장면 사진·영상`}
+                        onChange={(e) => pickSource(index, e.target.value)}
                       >
-                        {photos.map((p) => (
-                          <option key={p.position} value={p.position}>
-                            사진 {p.position}
-                            {p.note ? ` · ${p.note.slice(0, 12)}` : ""}
-                          </option>
-                        ))}
+                        {usable.length > 0 && (
+                          <optgroup label="직접 찍은 영상·사진">
+                            {usable.map((m) => (
+                              <option key={m.id} value={`m:${m.id}`}>
+                                {mediaLabel(m, mediaIndex(m.id))}
+                                {m.status !== "ready" ? ` (${m.status_label})` : ""}
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                        <optgroup label="글 사진">
+                          {photos.map((p) => (
+                            <option key={p.position} value={`p:${p.position}`}>
+                              사진 {p.position}
+                              {p.note ? ` · ${p.note.slice(0, 12)}` : ""}
+                            </option>
+                          ))}
+                        </optgroup>
+                        {scene.media != null && !item && <option value={sourceValue(scene)}>지운 영상·사진</option>}
                       </select>
+                      {isVideo && (
+                        <>
+                          <input
+                            className={css.seconds}
+                            type="number"
+                            inputMode="decimal"
+                            min={0}
+                            max={Math.max((item?.seconds || 60) - 1, 0)}
+                            step={0.5}
+                            value={scene.start ?? 0}
+                            disabled={locked}
+                            aria-label={`${index + 1}번째 장면 영상 시작 위치(초)`}
+                            onChange={(e) => patch(index, { start: Number(e.target.value) })}
+                          />
+                          <span className="muted small">초부터</span>
+                        </>
+                      )}
                       <input
                         className={css.seconds}
                         type="number"

@@ -1,6 +1,8 @@
 """장면 표 상한과 맞추기. 대본(AI 답)은 서버가 고쳐서 맞추고, 화면에서 고친 것은 상한을 넘으면 거절한다(api.py).
 
 장면 하나: {"photo": 사진 번호(글의 [사진N], 1부터), "text": 자막, "seconds": 길이(초)}.
+직접 올린 소재(5단계)를 쓰는 장면은 "photo" 대신 {"media": clip_media.id, "start": 영상 시작 초}(사진 소재는 start 0).
+나중에 인트로·아우트로처럼 사진도 소재도 아닌 장면이 생기면 같은 자리에 다른 키(예: "kind")를 더한다(scene_source).
 첫 장면은 멈추게 하는 한 문장(크게), 마지막 장면은 가게 이름·지역(+ 영상이 '자세한 후기는 블로그에서'를 붙인다).
 
 자막 표시(2026-12-04, 스타일): `==단어==`는 강조 색(블로그 본문과 같은 꼴). 정보형만 남기고, 기본·쇼츠 자막형은
@@ -182,6 +184,43 @@ def headline_for_style(text: str, style: str | None) -> str:
 
 # ---------- 장면 표 ----------
 
+@dataclass(frozen=True)
+class MediaRef:
+    """장면이 가리킬 수 있는 직접 올린 소재(clip_media 한 줄 요약)."""
+
+    id: int
+    kind: str  # video | photo
+    status: str  # queued | converting | ready | failed
+    seconds: float = 0.0  # 영상 길이
+    note: str = ""
+    has_audio: bool = False
+
+
+def scene_media(scene: dict) -> int | None:
+    """장면이 직접 올린 소재를 가리키면 그 id, 글 사진이면 None."""
+    media = scene.get("media")
+    return media if isinstance(media, int) and not isinstance(media, bool) else None
+
+
+def scene_source(scene: dict) -> tuple[str, int]:
+    """('media', id) | ('photo', 번호)."""
+    media = scene_media(scene)
+    return ("media", media) if media is not None else ("photo", int(scene.get("photo") or 0))
+
+
+def clean_start(value, media: MediaRef | None, seconds: float) -> float:
+    """영상 시작 위치: 0 이상, 영상 길이를 알면 장면 길이만큼 남게(영상이 짧으면 0). 사진 소재는 0."""
+    if media is None or media.kind != "video":
+        return 0.0
+    try:
+        start = max(float(value or 0), 0.0)
+    except (TypeError, ValueError):
+        start = 0.0
+    if media.seconds > 0:
+        start = min(start, max(media.seconds - seconds, 0.0))
+    return _round(start)
+
+
 def total_seconds(scenes: list[dict]) -> float:
     return round(sum(float(scene.get("seconds") or 0) for scene in scenes), 2)
 
@@ -204,10 +243,12 @@ def fit_durations(seconds: list[float], low: float = AI_TOTAL_MIN, high: float =
     return [_round(v) for v in values]
 
 
-def normalize_ai_scenes(raw: list, photo_count: int, store_label: str = "", style: str = models.CLIP_STYLE_BASIC) -> list[dict]:
+def normalize_ai_scenes(raw: list, photo_count: int, store_label: str = "", style: str = models.CLIP_STYLE_BASIC,
+                        media: tuple[MediaRef, ...] | list[MediaRef] = ()) -> list[dict]:
     """AI 장면 표를 계약(스타일별 상한)에 맞춘다. 모양 검사(script.parse_answer)는 끝난 상태로 받는다.
 
     - 사진 번호는 글에 있는 사진만(없는 번호는 아직 안 쓴 사진으로 바꾼다)
+    - 소재 번호(AI에게 보인 '소재N', 1부터)는 media의 id로 바꾼다. 없는 번호면 사진 장면으로 바꾼다
     - 장면은 스타일의 최대 수까지(넘으면 앞쪽과 마지막 장면을 남긴다)
     - 자막 길이·줄 수·강조 표시, 장면 길이, 전체 길이
     - 마지막 장면에 가게 이름이 없으면 가게 이름·지역으로 바꾼다
@@ -218,6 +259,10 @@ def normalize_ai_scenes(raw: list, photo_count: int, store_label: str = "", styl
         scenes = scenes[: rules.scenes_max - 1] + [scenes[-1]]
     used: list[int] = []
     for scene in scenes:
+        number = scene.get("media")
+        if isinstance(number, int) and not isinstance(number, bool) and 1 <= number <= len(media):
+            scene["media_ref"] = media[number - 1]
+            continue
         photo = scene.get("photo")
         if not isinstance(photo, int) or not 1 <= photo <= photo_count:
             unused = [n for n in range(1, photo_count + 1) if n not in used]
@@ -236,10 +281,15 @@ def normalize_ai_scenes(raw: list, photo_count: int, store_label: str = "", styl
         [float(scene.get("seconds") or 3) for scene in scenes],
         rules.total_min, rules.total_max, rules.seconds_min, rules.seconds_max,
     )
-    return [
-        {"photo": scene["photo"], "text": scene["text"], "seconds": seconds}
-        for scene, seconds in zip(scenes, durations)
-    ]
+    result = []
+    for scene, seconds in zip(scenes, durations):
+        ref = scene.get("media_ref")
+        if ref is not None:
+            result.append({"media": ref.id, "start": clean_start(scene.get("start"), ref, seconds),
+                           "text": scene["text"], "seconds": seconds})
+        else:
+            result.append({"photo": scene["photo"], "text": scene["text"], "seconds": seconds})
+    return result
 
 
 def clean_hashtags(tags) -> list[str]:
@@ -251,14 +301,27 @@ def clean_hashtags(tags) -> list[str]:
     return result[:HASHTAGS_MAX]
 
 
-def check_scenes(scenes: list[dict], photo_count: int) -> str:
-    """화면에서 고친 장면 표 검사. 문제가 없으면 빈 문자열, 있으면 쉬운 문구."""
+def check_scenes(scenes: list[dict], photo_count: int, media: dict[int, MediaRef] | None = None,
+                 ready: bool = False) -> str:
+    """화면에서 고친 장면 표 검사. 문제가 없으면 빈 문자열, 있으면 쉬운 문구.
+    media: 이 클립의 소재(id → MediaRef). ready면 소재가 모두 변환을 마쳤는지도 본다(영상 만들기 직전)."""
+    media = media or {}
     if not scenes:
         return "장면이 하나도 없어요. 장면을 하나 이상 넣어 주세요."
     if len(scenes) > SCENES_MAX:
         return f"장면은 {SCENES_MAX}개까지 넣을 수 있어요."
     for index, scene in enumerate(scenes, start=1):
-        if not 1 <= scene["photo"] <= photo_count:
+        media_id = scene_media(scene)
+        if media_id is not None:
+            ref = media.get(media_id)
+            if ref is None or ref.status == models.MEDIA_FAILED:
+                return f"{index}번째 장면의 영상·사진을 찾을 수 없어요. 다른 사진이나 영상으로 바꿔 주세요."
+            if ready and ref.status != models.MEDIA_READY:
+                return f"{index}번째 장면의 영상을 아직 바꾸는 중이에요. 변환이 끝난 뒤 영상을 만들어 주세요."
+            if not SECONDS_MIN <= scene["seconds"] <= SECONDS_MAX:
+                return f"{index}번째 장면 길이는 {SECONDS_MIN:g}~{SECONDS_MAX:g}초로 맞춰 주세요."
+            continue
+        if not 1 <= int(scene.get("photo") or 0) <= photo_count:
             return f"{index}번째 장면의 사진 번호가 글에 없어요(사진은 1~{photo_count}번)."
         if not SECONDS_MIN <= scene["seconds"] <= SECONDS_MAX:
             return f"{index}번째 장면 길이는 {SECONDS_MIN:g}~{SECONDS_MAX:g}초로 맞춰 주세요."

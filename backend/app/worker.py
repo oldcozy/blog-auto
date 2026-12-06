@@ -790,6 +790,10 @@ def _recover_clips(session) -> None:
         result = session.execute(update(models.Clip).where(models.Clip.status == running).values(status=queued))
         if result.rowcount:
             logger.info("requeued %d interrupted clip(s)", result.rowcount)
+    result = session.execute(update(models.ClipMedia).where(models.ClipMedia.status == models.MEDIA_CONVERTING)
+                             .values(status=models.MEDIA_QUEUED))
+    if result.rowcount:
+        logger.info("requeued %d interrupted clip media", result.rowcount)
 
 
 class _ClipJob(_AIJob):
@@ -833,7 +837,7 @@ class _ClipScriptJob(_ClipJob):
         self.heartbeat = (None, f"클립 {clip.id} 대본 쓰는 중")
         post = self._post(session, clip)
         plan_request = (clip.plan or {}).get("request")  # 다시 만들기 요청(고른 기획 또는 피할 목록)
-        self.request = (script.request_for(post, clip.style, plan_request)
+        self.request = (script.request_for(post, clip.style, plan_request, clip.media)
                         if post is not None and post.photos else None)
         return True
 
@@ -878,6 +882,8 @@ class _ClipRenderJob(_ClipJob):
         super().__init__(clip_id)
         self.output = None
         self.workdir = None
+        self.sound = models.CLIP_SOUND_MUSIC
+        self.scenes: list = []
 
     def prepare(self, session) -> bool:
         from pathlib import Path
@@ -901,8 +907,23 @@ class _ClipRenderJob(_ClipJob):
             return True
         root = Path(settings.upload_dir)
         by_position = {photo.position: photo for photo in post.photos}
+        media = {item.id: item for item in clip.media}
+        self.sound = clip.sound or models.CLIP_SOUND_MUSIC
         try:
             for scene in clip.scenes or []:
+                media_id = scene.get("media")
+                if media_id is not None:  # 직접 찍은 소재(5단계)
+                    item = media.get(media_id)
+                    if item is None or item.status != models.MEDIA_READY or not item.filename:
+                        raise AIError("장면의 영상·사진이 없거나 아직 바꾸는 중이에요. 장면 표를 확인한 뒤 다시 만들어 주세요.")
+                    video = item.kind == models.MEDIA_VIDEO
+                    self.scenes.append(SceneInput(
+                        photo=root / item.filename, text=str(scene.get("text") or ""), seconds=float(scene["seconds"]),
+                        video=video, start=float(scene.get("start") or 0) if video else 0.0,
+                        duration=float(item.seconds or 0), audio=bool(item.has_audio),
+                        tall=render_is_tall(item.width, item.height),
+                    ))
+                    continue
                 photo = by_position.get(int(scene.get("photo") or 0))
                 if photo is None:
                     raise AIError(f"장면의 사진 {scene.get('photo')}번이 글에 없어요. 장면 표를 고친 뒤 다시 만들어 주세요.")
@@ -928,7 +949,7 @@ class _ClipRenderJob(_ClipJob):
 
         self.output.parent.mkdir(parents=True, exist_ok=True)
         try:
-            return render.render(self.scenes, self.music, self.output, self.workdir, self.look)
+            return render.render(self.scenes, self.music, self.output, self.workdir, self.look, self.sound)
         except render.RenderError as exc:
             raise AIError(str(exc)) from exc
         finally:
@@ -968,12 +989,112 @@ class _ClipRenderJob(_ClipJob):
 
     def finished_message(self, seconds: float, result) -> str:
         style = self.look.style if self.look is not None else "basic"
-        return (f"clip render finished in {seconds:.0f}s (style {style}, {result.seconds:.1f}s video, "
+        return (f"clip render finished in {seconds:.0f}s (style {style}, sound {self.sound}, "
+                f"{sum(1 for s in self.scenes if s.video)} video scene(s), {result.seconds:.1f}s video, "
                 f"{result.bytes // 1024}KB, ffmpeg peak {result.peak_mb:.0f}MB)")
 
 
+def render_is_tall(width: int, height: int) -> bool:
+    from app.clips.render import is_tall
+
+    return is_tall(width, height)
+
+
+# 직접 찍은 영상 바꾸기(5단계, app/clips/media.py): queued → converting → ready(실패면 failed). 원본은 끝나면 지운다
+
+def _claim_next_media() -> int | None:
+    with SessionLocal() as session:
+        item = session.scalars(
+            select(models.ClipMedia).where(models.ClipMedia.status == models.MEDIA_QUEUED)
+            .order_by(models.ClipMedia.id).limit(1).with_for_update(skip_locked=True)
+        ).first()
+        if item is None:
+            return None
+        item.status = models.MEDIA_CONVERTING
+        session.commit()
+        return item.id
+
+
+class _ClipMediaJob(_AIJob):
+    name = "clip media"
+    stage = "clip_media"
+    started_message = "clip media convert started"
+
+    def __init__(self, media_id: int):
+        super().__init__(media_id, f"clip-media-{media_id}")
+        self.source = self.output = self.thumb = None
+
+    def prepare(self, session) -> bool:
+        from pathlib import Path
+
+        item = session.get(models.ClipMedia, self.row_id)
+        if item is None:
+            return False
+        self.log["job_id"] = f"clip-{item.clip_id}"
+        self.heartbeat = (None, f"클립 {item.clip_id} 영상 바꾸는 중")
+        root = Path(settings.upload_dir)
+        stem = Path(item.source or f"m{item.id}").stem.replace("src-", "")
+        self.source = root / item.source if item.source else None
+        self.output = root / f"clips/{item.clip_id}/media/{stem}.mp4"
+        self.thumb = root / f"clips/{item.clip_id}/media/{stem}.thumb.jpg"
+        self.relative = (f"clips/{item.clip_id}/media/{stem}.mp4", f"clips/{item.clip_id}/media/{stem}.thumb.jpg")
+        if self.source is None or not self.source.is_file():
+            self.failure = AIError("올린 영상 파일이 없어요. 지우고 다시 올려 주세요.")
+        return True
+
+    def call(self):
+        from app.clips import media
+
+        try:
+            return media.convert(self.source, self.output, self.thumb, settings.clip_render_timeout_seconds)
+        except media.ConvertError as exc:
+            raise AIError(str(exc)) from exc
+        finally:
+            if self.source is not None:
+                self.source.unlink(missing_ok=True)  # 끝나면(실패해도) 원본을 지운다(위치 정보가 든 원본을 남기지 않게)
+
+    def locked(self, session, log: dict):
+        item = session.get(models.ClipMedia, self.row_id, with_for_update=True, populate_existing=True)
+        if item is None or item.status != models.MEDIA_CONVERTING:
+            logger.info("clip media removed while converting, result dropped", extra=log)
+            self._drop()
+            return None
+        return item
+
+    def _drop(self) -> None:
+        for path in (self.output, self.thumb):
+            if path is not None:
+                path.unlink(missing_ok=True)
+
+    def requeue(self, item, failure: Exception) -> None:
+        item.status = models.MEDIA_QUEUED
+
+    def fail(self, item, failure: Exception) -> None:
+        self._drop()
+        item.status = models.MEDIA_FAILED
+        item.source = ""
+        item.error = f"영상을 바꾸지 못했어요. {_unexpected(failure)}"
+
+    def save(self, session, item, result) -> None:
+        item.filename = self.relative[0]
+        item.thumb = self.relative[1] if self.thumb.is_file() else ""
+        item.source = ""
+        item.seconds = result.seconds
+        item.width, item.height = result.width, result.height
+        item.has_audio = result.has_audio
+        item.status = models.MEDIA_READY
+        item.error = ""
+
+    def finished_message(self, seconds: float, result) -> str:
+        return (f"clip media converted in {seconds:.0f}s ({result.seconds:.1f}s, {result.width}x{result.height}, "
+                f"hdr {'yes' if result.hdr else 'no'}, ffmpeg peak {result.peak_mb:.0f}MB)")
+
+
 def process_clip() -> bool:
-    """대기 클립 하나의 대본이나 영상을 만든다. 없으면 False."""
+    """올린 영상 바꾸기를 먼저, 그다음 대기 클립 하나의 대본이나 영상을 만든다. 없으면 False."""
+    media_id = _claim_next_media()
+    if media_id is not None:
+        return _run_guarded(_ClipMediaJob(media_id))
     claimed = _claim_next_clip()
     if claimed is None:
         return False

@@ -75,6 +75,7 @@ class ScriptRequest:
     concept: tuple[str, str, str] | None = None  # 사용자가 고른 기획(이름, 흐름, 훅): 이 기획으로 쓴다
     avoid: tuple[str, ...] = ()  # 이미 본 기획 이름: 이것들과 다른 각도로 새 기획 3개
     seen: tuple[str, ...] = ()  # 지금까지 본 기획 이름(지시문에는 안 넣고 새 plan.seen에 이어 붙인다)
+    media: tuple[limits.MediaRef, ...] = ()  # 직접 올린 소재(변환을 마친 것만). 지시문에는 '소재N'과 메모로 보인다
 
     @property
     def store_label(self) -> str:
@@ -94,10 +95,11 @@ class ScriptShapeError(ValueError):
     """AI 답이 약속한 JSON 모양이 아님. 메시지는 다시 물을 때 Claude에게 알려 준다."""
 
 
-def request_for(post, style: str = "basic", plan_request: dict | None = None) -> ScriptRequest:
+def request_for(post, style: str = "basic", plan_request: dict | None = None, media=()) -> ScriptRequest:
     """글을 대본 입력으로 바꾼다(사진은 보내지 않는다. 사진별 메모·설명만).
 
     plan_request: API가 clips.plan['request']에 남긴 값({"concept": {...}} 또는 {"avoid": [...]}).
+    media: 클립에 직접 올린 소재(clip_media 줄들). 변환을 마친 것만 대본 재료가 된다(AI는 영상을 못 보니 메모로 고른다).
     """
     concept, avoid, seen = _plan_request(plan_request)
     info = (
@@ -119,7 +121,34 @@ def request_for(post, style: str = "basic", plan_request: dict | None = None) ->
         concept=concept,
         avoid=avoid,
         seen=seen,
+        media=tuple(media_refs(media)),
     )
+
+
+def media_refs(rows) -> list[limits.MediaRef]:
+    """clip_media 줄(또는 MediaRef) → 장면에 쓸 수 있는(변환을 마친) MediaRef, 올린 순서대로."""
+    refs = []
+    for row in rows or ():
+        if isinstance(row, limits.MediaRef):
+            ref = row
+        else:
+            ref = limits.MediaRef(id=row.id, kind=row.kind, status=row.status, seconds=float(row.seconds or 0),
+                                  note=(row.note or "").strip(), has_audio=bool(row.has_audio))
+        if ref.status == "ready":
+            refs.append(ref)
+    return refs
+
+
+def media_lines(request: ScriptRequest) -> str:
+    """지시문의 소재 목록. 번호(소재N)는 이 목록 순서다."""
+    lines = []
+    for number, ref in enumerate(request.media, start=1):
+        if ref.kind == "video":
+            what = f"영상 {ref.seconds:.0f}초" + (", 현장 소리 있음" if ref.has_audio else "")
+        else:
+            what = "세로 사진"
+        lines.append(f"- 소재{number}: {what} / 메모: {ref.note or '(메모 없음)'}")
+    return "\n".join(lines)
 
 
 def _titles(value) -> tuple[str, ...]:
@@ -243,6 +272,9 @@ def _plan_steps(request: ScriptRequest, tone: str) -> str:
     return steps
 
 
+MEDIA_RULE = """- 직접 찍은 소재: 글쓴이가 현장에서 직접 찍은 영상·사진입니다. 영상은 사진보다 눈길을 끌어서, 기획에 맞으면 훅이나 가운데 장면에 적극적으로 씁니다. 장면에 "photo" 대신 "media": 소재 번호를 적습니다. 당신은 영상을 볼 수 없으니 메모만 보고 고르고, 메모에 없는 장면 내용을 자막으로 지어내지 않습니다. 영상 장면은 "start"(영상 시작 위치, 초)를 적을 수 있습니다(메모에 '몇 초부터' 같은 말이 있을 때만, 없으면 0). 장면 길이는 그 영상 길이 안에서."""
+
+
 def build_prompt(request: ScriptRequest) -> str:
     photo_lines = "\n".join(
         f"- 사진{p.position}: " + (" / ".join(part for part in (p.note, p.caption) if part) or "(설명 없음)")
@@ -250,9 +282,18 @@ def build_prompt(request: ScriptRequest) -> str:
     )
     info_lines = "\n".join(f"- {name}: {value}" for name, value in request.store_info) or "- (적힌 정보 없음)"
     intro, tone, rules, example = _style_rules(request)
+    material = "영상은 글에 있는 실제 사진에 자막과 음악만 얹습니다(목소리 해설 없음)."
+    media_block = media_rule = ""
+    if request.media:
+        material = "영상은 글에 있는 실제 사진과 글쓴이가 직접 찍은 영상·사진에 자막과 소리만 얹습니다(목소리 해설 없음)."
+        media_block = f"[직접 찍은 소재: 번호와 사용자가 적은 메모]\n{media_lines(request)}\n"
+        media_rule = MEDIA_RULE + "\n"
+        example = example.replace('"scenes": [{"photo": 1, "text": "자막", "seconds": 3.5}]',
+                                  '"scenes": [{"media": 1, "start": 0, "text": "자막", "seconds": 3}, '
+                                  '{"photo": 1, "text": "자막", "seconds": 3.5}]')
     return f"""내 블로그 후기 글을 재료로 삼아 네이버 클립·유튜브 쇼츠·인스타 릴스에 올릴 세로 짧은 영상을 기획하고 대본을 써 주세요.
 글을 줄여 옮기는 영상이 아니라, 이 글을 읽은 숏폼 기획자가 자기 생각으로 만든 영상이어야 합니다.
-{intro} 영상은 글에 있는 실제 사진에 자막과 음악만 얹습니다(목소리 해설 없음).
+{intro} {material}
 
 [재료]
 [가게 이름] {request.store_name or "(없음)"}
@@ -262,7 +303,7 @@ def build_prompt(request: ScriptRequest) -> str:
 [글 제목] {request.title or "(없음)"}
 [사진 목록: 번호와 사용자가 적은 설명]
 {photo_lines}
-[글 본문]
+{media_block}[글 본문]
 {request.body or "(본문 없음)"}
 
 {_plan_steps(request, tone)}
@@ -272,7 +313,7 @@ def build_prompt(request: ScriptRequest) -> str:
 [대본 규칙]
 - 흐름은 고른 기획이 이끕니다: 훅 → 근거·전개 → 마무리 한마디 → 가게 이름·지역.
 - 글 순서를 따르지 않아도 됩니다. 기획에 안 맞는 내용은 뺍니다. 사진도 기획에 맞게 고르고, 같은 사진을 다시 써도 됩니다.
-- 자막은 당신의 말로 씁니다. 글 문장을 줄여 옮기지 않습니다(특히 훅). 느낌·의견·추천 대상은 자유롭게 쓰되 [말투]대로 담백하게.
+{media_rule}- 자막은 당신의 말로 씁니다. 글 문장을 줄여 옮기지 않습니다(특히 훅). 느낌·의견·추천 대상은 자유롭게 쓰되 [말투]대로 담백하게.
 - 훅은 이 가게에만 맞는 구체적인 말로 씁니다. 다른 가게에 그대로 붙여도 말이 되는 훅(예: "여기 꼭 가 보세요")은 쓰지 않습니다.
 {rules}
 6. 사실은 그대로 지킵니다: 가격·메뉴 이름·영업시간·위치·무료 주차 같은 조건은 글 본문·가게 정보 블록·사진 설명에 있는 것만 씁니다. 없는 메뉴·가격·순위·숫자를 지어내지 않습니다(느낌과 의견은 당신의 말이어도 됩니다).
@@ -317,10 +358,18 @@ def parse_answer(text: str) -> dict:
         if not isinstance(text_value, str) or not text_value.strip():
             raise ScriptShapeError(f"{index}번째 장면의 text가 비었음")
         try:
-            photo = int(scene.get("photo"))
             seconds = float(scene.get("seconds"))
+            if scene.get("media") is not None:  # 직접 찍은 소재(소재 번호). 시작 위치는 틀려도 0으로
+                media = int(scene.get("media"))
+                try:
+                    start = float(scene.get("start") or 0)
+                except (TypeError, ValueError):
+                    start = 0.0
+                cleaned.append({"media": media, "start": start, "photo": None, "text": text_value, "seconds": seconds})
+                continue
+            photo = int(scene.get("photo"))
         except (TypeError, ValueError):
-            raise ScriptShapeError(f"{index}번째 장면의 photo·seconds가 숫자가 아님")
+            raise ScriptShapeError(f"{index}번째 장면의 photo(또는 media)·seconds가 숫자가 아님")
         cleaned.append({"photo": photo, "text": text_value, "seconds": seconds})
     caption = data.get("caption")
     hashtags = data.get("hashtags")
@@ -383,7 +432,8 @@ def finish(data: dict, request: ScriptRequest) -> ClipScript:
     elif request.style == "shorts":  # 쇼츠 자막형 위 고정 제목(작은 줄\n큰 줄). 빠지면 없음(영상에 안 그림)
         headline = limits.clean_top_title(data.get("top_title") or "")
     return ClipScript(
-        scenes=limits.normalize_ai_scenes(data["scenes"], len(request.photos), request.store_label, request.style),
+        scenes=limits.normalize_ai_scenes(data["scenes"], len(request.photos), request.store_label, request.style,
+                                          request.media),
         caption=caption[: limits.CAPTION_MAX],
         hashtags=limits.clean_hashtags(data["hashtags"]),
         headline=headline,
@@ -470,6 +520,10 @@ def fake_answer(prompt: str, request: ScriptRequest) -> str:
         while len(scenes) < limits.AI_SCENES_MIN - 1:
             scenes.append({"photo": photos[len(scenes) % len(photos)].position, "text": "또 가고 싶은 곳", "seconds": 4})
         scenes.append({"photo": photos[0].position, "text": request.store_label or name, "seconds": 4})
+    for offset, ref in enumerate(request.media[:2]):  # 직접 찍은 소재가 있으면 첫 장면 다음에 쓴다
+        if 1 + offset < len(scenes) - 1:
+            scenes[1 + offset] = {"media": offset + 1, "start": 0, "text": scenes[1 + offset]["text"],
+                                  "seconds": scenes[1 + offset]["seconds"]}
     answer = {
         "plan": plan,
         "scenes": scenes,

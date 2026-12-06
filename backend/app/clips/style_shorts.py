@@ -17,8 +17,8 @@ from PIL import Image, ImageDraw, ImageFilter
 from app.clips import richtext
 from app.clips import scenes as limits
 from app.clips.render import (
-    FPS, HEIGHT, SAFE_LEFT, SAFE_TOP, TEXT_WIDTH, WIDTH, Look, SceneJob, ffmpeg_head, photo_filter, prepare_photo,
-    scene_frames, scene_kind, segment_tail,
+    FPS, HEIGHT, SAFE_LEFT, SAFE_TOP, TEXT_WIDTH, WIDTH, Look, SceneJob, ffmpeg_head, prepare_photo, scene_frames,
+    scene_kind, segment_tail, source_args, source_filter,
 )
 
 WHITE = (255, 255, 255, 255)
@@ -168,10 +168,10 @@ class ShortsStyle:
         if job.index == job.count - 1:
             effects = f",fade=t=out:st={max(frames / FPS - END_FADE, 0):.3f}:d={END_FADE}"
         graph = ";".join([
-            photo_filter(job.photo, job.index, frames, motion),
+            source_filter(job, frames, motion),  # 직접 찍은 영상 장면은 영상 그대로
             f"[1:v]format=rgba,loop=loop={frames - 1}:size=1:start=0,setpts=N/{FPS}/TB[c]",
             f"[p][c]overlay=0:0:shortest=1,format=yuv420p,trim=end_frame={frames},setpts=PTS-STARTPTS{effects}[v]",
         ])
         out = job.workdir / f"scene-{job.index}.mp4"
-        return [*ffmpeg_head(ffmpeg), "-i", str(job.photo), "-i", str(caption), "-filter_complex", graph,
+        return [*ffmpeg_head(ffmpeg), *source_args(job), "-i", str(caption), "-filter_complex", graph,
                 *segment_tail(frames, out)]

@@ -5,6 +5,8 @@
 - 장면 표·설명글·음악 고치기는 덮어쓰기 방지(base_updated_at이 다르면 409)
 - 음악은 계정별(남의 음악은 목록에도 안 보이고 고를 수도 없다)
 - 영상 스타일(기본·쇼츠 자막형·정보형)은 클립마다 고르고 바꿀 수 있다. 바꾸면 만든 영상은 '예전 영상'
+- 직접 찍은 소재(5단계): 클립마다 영상·세로 사진을 하나씩 올린다(/clips/{id}/media). 영상은 워커가 바꾼 뒤 장면에 쓴다.
+  소리(sound)는 음악만 / 현장 소리 + 음악 / 현장 소리만
 """
 
 import shutil
@@ -21,6 +23,7 @@ from sqlalchemy.orm import Session, selectinload
 from app import models
 from app.auth import current_user
 from app.cards import short_area
+from app.clips import media as media_files
 from app.clips import music as music_files
 from app.clips import scenes as limits
 from app.db import get_session
@@ -42,6 +45,8 @@ STATUS_LABELS = {
 }
 EDITABLE = (models.CLIP_NEW, models.CLIP_READY, models.CLIP_DONE, models.CLIP_FAILED)
 ClipStyle = Literal["basic", "shorts", "info"]
+ClipSound = Literal["music", "mix", "live"]
+SOUND_LABELS = {"music": "음악만", "mix": "현장 소리 + 음악", "live": "현장 소리만"}
 
 
 def clip_dir(clip_id: int) -> Path:
@@ -55,7 +60,10 @@ def _log(clip_id: int, stage: str) -> dict:
 # ---------- 형식 ----------
 
 class SceneIn(BaseModel):
-    photo: int = Field(ge=1, le=100)
+    """글 사진(photo) 또는 직접 올린 소재(media = clip_media id, 영상은 start초부터) 중 하나."""
+    photo: int | None = Field(default=None, ge=1, le=100)
+    media: int | None = Field(default=None, ge=1)
+    start: float = Field(default=0, ge=0, le=media_files.MAX_SECONDS)
     text: str = Field(default="", max_length=200)
     seconds: float = Field(ge=limits.SECONDS_MIN, le=limits.SECONDS_MAX)
 
@@ -74,6 +82,7 @@ class ClipUpdate(BaseModel):
     music_id: int | None = None  # 보낼 때만 바꾼다. null이면 '음악 없음'
     style: ClipStyle | None = None
     headline: str | None = Field(default=None, max_length=100)  # 위 제목(정보형 한 줄 20자, 쇼츠 '작은 줄\n큰 줄')
+    sound: ClipSound | None = None
 
 
 class ClipAction(BaseModel):
@@ -90,6 +99,28 @@ class ClipScriptAction(ClipAction):
     """[대본 다시 만들기]. 둘 다 없으면 처음처럼 기획 3개부터(docs/tasks/clips.md '기획')."""
     concept: ConceptIn | None = None  # 이 기획으로 대본 다시 만들기
     avoid: list[str] | None = Field(default=None, max_length=30)  # 다른 기획 3개 더 보기: 이것들과 다른 각도로
+
+
+class MediaOut(BaseModel):
+    id: int
+    kind: str  # video | photo
+    status: str  # queued | converting | ready | failed
+    status_label: str
+    original_name: str
+    size_bytes: int
+    seconds: float
+    width: int
+    height: int
+    has_audio: bool
+    note: str
+    error: str
+    url: str  # 비면 아직 쓸 파일 없음
+    thumb_url: str
+    created_at: datetime
+
+
+class MediaNote(BaseModel):
+    note: str = Field(default="", max_length=media_files.NOTE_MAX)
 
 
 class ClipPhotoOut(BaseModel):
@@ -124,6 +155,11 @@ class ClipOut(BaseModel):
     hashtags: list[str]
     music_id: int | None
     music_title: str
+    sound: str
+    sound_label: str
+    media: list[MediaOut]
+    media_max_files: int
+    media_max_mb: int
     video_url: str  # 비면 영상 없음
     video_seconds: float
     video_bytes: int
@@ -187,6 +223,23 @@ def _video_url(clip: models.Clip) -> str:
     return f"/api/clips/{clip.id}/video?v={stamp}"
 
 
+def media_out(item: models.ClipMedia) -> MediaOut:
+    base = f"/api/clips/{item.clip_id}/media/{item.id}"
+    return MediaOut(
+        id=item.id, kind=item.kind, status=item.status,
+        status_label=media_files.STATUS_LABELS.get(item.status, item.status), original_name=item.original_name or "",
+        size_bytes=item.size_bytes or 0, seconds=item.seconds or 0, width=item.width or 0, height=item.height or 0,
+        has_audio=bool(item.has_audio), note=item.note or "", error=item.error or "",
+        url=f"{base}/file" if item.filename else "", thumb_url=f"{base}/thumb" if item.thumb else "",
+        created_at=item.created_at,
+    )
+
+
+def media_map(clip: models.Clip) -> dict[int, limits.MediaRef]:
+    return {item.id: limits.MediaRef(id=item.id, kind=item.kind, status=item.status, seconds=item.seconds or 0)
+            for item in clip.media}
+
+
 def plan_out(plan: dict | None) -> dict:
     """화면에 내보낼 기획(워커에게 넘기는 'request'는 뺀다). 기획안이 없으면 {}."""
     if not isinstance(plan, dict) or not plan.get("concepts"):
@@ -204,6 +257,9 @@ def clip_out(clip: models.Clip, user: models.User) -> ClipOut:
         total_seconds=limits.total_seconds(clip.scenes or []),
         caption=clip.caption or "", hashtags=list(clip.hashtags or []),
         music_id=clip.music_id, music_title=(clip.music.title if clip.music else ""),
+        sound=clip.sound or "music", sound_label=SOUND_LABELS.get(clip.sound or "music", ""),
+        media=[media_out(item) for item in clip.media],
+        media_max_files=media_files.MEDIA_MAX_FILES, media_max_mb=media_files.MEDIA_MAX_MB,
         video_url=_video_url(clip), video_seconds=clip.video_seconds or 0, video_bytes=clip.video_bytes or 0,
         video_stale=bool(clip.video_path) and clip.status != models.CLIP_DONE,
         rendered_at=clip.rendered_at, error=clip.error or "",
@@ -218,6 +274,7 @@ def _query():
         selectinload(models.Clip.post).selectinload(models.Post.photos),
         selectinload(models.Clip.owner),
         selectinload(models.Clip.music),
+        selectinload(models.Clip.media),
     )
 
 
@@ -398,11 +455,19 @@ def update_clip(
     changed_video = False
     if data.scenes is not None:
         post = _own_post(session, clip.post_id, user)
-        scenes = [
-            {"photo": s.photo, "text": limits.clean_scene_text(s.text), "seconds": round(s.seconds, 1)}
-            for s in data.scenes
-        ]
-        problem = limits.check_scenes(scenes, len(post.photos))
+        refs = media_map(clip)
+        scenes = []
+        for index, s in enumerate(data.scenes, start=1):
+            seconds = round(s.seconds, 1)
+            text = limits.clean_scene_text(s.text)
+            if (s.photo is None) == (s.media is None):
+                raise HTTPException(422, f"{index}번째 장면에 사진이나 영상 하나를 골라 주세요.")
+            if s.media is not None:
+                start = limits.clean_start(s.start, refs.get(s.media), seconds)
+                scenes.append({"media": s.media, "start": start, "text": text, "seconds": seconds})
+            else:
+                scenes.append({"photo": s.photo, "text": text, "seconds": seconds})
+        problem = limits.check_scenes(scenes, len(post.photos), refs)
         if problem:
             raise HTTPException(422, problem)
         changed_video = changed_video or scenes != list(clip.scenes or [])
@@ -421,6 +486,9 @@ def update_clip(
     if data.style is not None:
         changed_video = changed_video or data.style != clip.style
         clip.style = data.style
+    if data.sound is not None:
+        changed_video = changed_video or data.sound != clip.sound
+        clip.sound = data.sound
     if data.headline is not None:
         headline = limits.headline_for_style(data.headline, clip.style)  # 쇼츠는 '작은 줄\n큰 줄', 정보형은 한 줄
         changed_video = changed_video or (
@@ -474,7 +542,7 @@ def request_render(
     _require(clip, models.CLIP_READY, models.CLIP_DONE)
     _check_not_stale(clip, data.base_updated_at)
     post = _own_post(session, clip.post_id, user)
-    problem = limits.check_scenes(list(clip.scenes or []), len(post.photos))
+    problem = limits.check_scenes(list(clip.scenes or []), len(post.photos), media_map(clip), ready=True)
     if problem:
         raise HTTPException(422, problem)
     clip.status = models.CLIP_RENDER_QUEUED
@@ -527,3 +595,98 @@ def get_video(
         filename=name if download else None,
         content_disposition_type="attachment" if download else "inline",
     )
+
+
+# ---------- 직접 찍은 소재(5단계): 영상·세로 사진 ----------
+
+def _media(clip: models.Clip, media_id: int) -> models.ClipMedia:
+    item = next((m for m in clip.media if m.id == media_id), None)
+    if item is None:
+        raise HTTPException(404, "영상·사진을 찾을 수 없어요")
+    return item
+
+
+@router.post("/clips/{clip_id}/media", status_code=201, response_model=MediaOut)
+def upload_media(
+    clip_id: int, file: UploadFile = File(...), note: str = Form(default="", max_length=media_files.NOTE_MAX),
+    session: Session = Depends(get_session), user: models.User = Depends(current_user),
+) -> MediaOut:
+    """영상·세로 사진 하나를 올린다(한 요청에 하나, 95MB까지). 사진은 바로 쓸 수 있고, 영상은 워커가 바꾼 뒤 쓸 수 있다."""
+    clip = _get(clip_id, session, user)
+    if len(clip.media) >= media_files.MEDIA_MAX_FILES:
+        raise HTTPException(409, f"영상·사진은 클립 하나에 {media_files.MEDIA_MAX_FILES}개까지 올릴 수 있어요. 안 쓰는 것을 지운 뒤 올려 주세요")
+    original = Path(file.filename or "").name[:300]
+    root = _upload_root()
+    try:
+        kind = media_files.kind_of(original)
+        if kind == models.MEDIA_VIDEO:
+            source, size = media_files.save_video(file.file, original, clip.id, root,
+                                                  media_files.MEDIA_MAX_MB * 1024 * 1024)
+            item = models.ClipMedia(clip_id=clip.id, kind=kind, status=models.MEDIA_QUEUED, original_name=original,
+                                    source=source, size_bytes=size)
+        else:
+            filename, thumb, size, width, height = media_files.save_photo(
+                file.file, clip.id, root, media_files.PHOTO_MAX_MB * 1024 * 1024)
+            item = models.ClipMedia(clip_id=clip.id, kind=kind, status=models.MEDIA_READY, original_name=original,
+                                    filename=filename, thumb=thumb, size_bytes=size, width=width, height=height)
+    except media_files.MediaError as exc:
+        raise HTTPException(exc.status, str(exc))
+    item.note = note.strip()
+    session.add(item)
+    session.commit()
+    logger.info("clip media uploaded", extra=_log(clip.id, "media"))
+    return media_out(item)
+
+
+@router.patch("/clips/{clip_id}/media/{media_id}", response_model=MediaOut)
+def update_media(
+    clip_id: int, media_id: int, data: MediaNote,
+    session: Session = Depends(get_session), user: models.User = Depends(current_user),
+) -> MediaOut:
+    """메모 고치기(대본 재료. 영상에는 안 나오므로 만든 영상은 그대로)."""
+    item = _media(_get(clip_id, session, user), media_id)
+    item.note = data.note.strip()
+    session.commit()
+    return media_out(item)
+
+
+@router.delete("/clips/{clip_id}/media/{media_id}", status_code=204)
+def delete_media(
+    clip_id: int, media_id: int, session: Session = Depends(get_session), user: models.User = Depends(current_user),
+) -> None:
+    """소재를 지운다. 장면이 쓰고 있으면 먼저 장면에서 빼야 한다(만든 영상은 그대로)."""
+    clip = _get(clip_id, session, user, lock=True)
+    item = _media(clip, media_id)
+    used = [i for i, scene in enumerate(clip.scenes or [], start=1) if limits.scene_media(scene) == media_id]
+    if used:
+        raise HTTPException(409, f"{used[0]}번째 장면이 이 영상·사진을 쓰고 있어요. 장면에서 먼저 바꾼 뒤 지워 주세요")
+    paths = [item.source, item.filename, item.thumb]
+    session.delete(item)
+    session.commit()
+    root = _upload_root()
+    for relative in paths:
+        if relative:
+            (root / relative).unlink(missing_ok=True)
+
+
+def _media_file(clip_id: int, media_id: int, session: Session, user: models.User, which: str) -> FileResponse:
+    item = _media(_get(clip_id, session, user, write=False), media_id)
+    relative = item.thumb if which == "thumb" else item.filename
+    path = _upload_root() / relative if relative else None
+    if path is None or not path.is_file():
+        raise HTTPException(404, "아직 쓸 수 있는 파일이 없어요")
+    kind = "video/mp4" if path.suffix == ".mp4" else "image/jpeg"
+    return FileResponse(path, media_type=kind)
+
+
+@router.get("/clips/{clip_id}/media/{media_id}/file")
+def get_media_file(clip_id: int, media_id: int, session: Session = Depends(get_session),
+                   user: models.User = Depends(current_user)) -> FileResponse:
+    """바꾼 영상(mp4)이나 사진(jpg). 다른 사람 클립도 보기는 된다."""
+    return _media_file(clip_id, media_id, session, user, "file")
+
+
+@router.get("/clips/{clip_id}/media/{media_id}/thumb")
+def get_media_thumb(clip_id: int, media_id: int, session: Session = Depends(get_session),
+                    user: models.User = Depends(current_user)) -> FileResponse:
+    return _media_file(clip_id, media_id, session, user, "thumb")
