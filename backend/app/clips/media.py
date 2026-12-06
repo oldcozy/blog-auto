@@ -135,6 +135,8 @@ class ProbeInfo:
     has_video: bool
     has_audio: bool
     transfer: str  # color_transfer(HDR이면 smpte2084·arib-std-b67)
+    fps: float = 0.0  # 원본 프레임 수(avg_frame_rate, 로그용)
+    codec: str = ""  # 원본 영상 코덱(hevc·h264 등, 로그용)
 
 
 @dataclass
@@ -145,7 +147,8 @@ class ConvertResult:
     has_audio: bool
     hdr: bool
     elapsed: float
-    peak_mb: float  # ffmpeg 프로세스의 최대 메모리(MB, 리눅스 ru_maxrss 기준. render와 같은 값)
+    peak_mb: float  # 이 작업의 ffmpeg 한 번 한 번 중 최대 메모리(MB, 프로세스마다 wait4로 잼. Windows 0)
+    source: ProbeInfo | None = None  # 원본(해상도·fps·코덱을 로그에 남긴다)
 
 
 def ffprobe_bin() -> str | None:
@@ -163,7 +166,7 @@ def probe(path: Path, timeout: float = 60) -> ProbeInfo:
         raise ConvertError("서버에 ffprobe가 없어 영상을 바꿀 수 없어요. 서버 이미지를 새로 만들어야 해요.")
     proc = subprocess.run(
         [ffprobe, "-v", "error", "-show_entries",
-         "stream=codec_type,width,height,color_transfer:stream_side_data=rotation:stream_tags=rotate:format=duration",
+         "stream=codec_type,codec_name,width,height,avg_frame_rate,color_transfer:stream_side_data=rotation:stream_tags=rotate:format=duration",
          "-of", "json", str(path)],
         capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
     )
@@ -188,7 +191,17 @@ def probe(path: Path, timeout: float = 60) -> ProbeInfo:
         seconds=seconds, width=width, height=height, has_video=video is not None,
         has_audio=any(s.get("codec_type") == "audio" for s in streams),
         transfer=str((video or {}).get("color_transfer") or ""),
+        fps=_rate((video or {}).get("avg_frame_rate")), codec=str((video or {}).get("codec_name") or ""),
     )
+
+
+def _rate(text) -> float:
+    """'30000/1001' → 29.97, 읽지 못하면 0."""
+    try:
+        num, _, den = str(text or "").partition("/")
+        return round(float(num) / float(den or 1), 2) if float(den or 1) else 0.0
+    except ValueError:
+        return 0.0
 
 
 @lru_cache(maxsize=4)
@@ -234,8 +247,6 @@ def thumb_command(ffmpeg: str, video: Path, at: float, out: Path) -> list[str]:
             "-frames:v", "1", "-vf", f"scale={THUMB_PX}:-2", "-q:v", "4", str(out)]
 
 
-
-
 def convert(src: Path, out: Path, thumb: Path, timeout: float) -> ConvertResult:
     """영상 하나를 바꾸고 썸네일을 만든다. out은 다 만든 뒤에만 생긴다(.part로 쓰고 이름 바꿈)."""
     ffmpeg = shutil.which(get_settings().ffmpeg_bin)
@@ -251,7 +262,7 @@ def convert(src: Path, out: Path, thumb: Path, timeout: float) -> ConvertResult:
         logger.warning("ffmpeg has no zscale: HDR video converted without tone mapping (colors may look pale)")
     part = out.with_name(out.name + ".part")
     out.parent.mkdir(parents=True, exist_ok=True)
-    from app.clips import render
+    from app.clips import render  # render가 media를 부르지 않아 순환은 없지만 무거워서 여기서
 
     render.reset_peak()
     try:
@@ -266,11 +277,11 @@ def convert(src: Path, out: Path, thumb: Path, timeout: float) -> ConvertResult:
         part.unlink(missing_ok=True)
     done = probe(out)
     at = min(1.0, done.seconds / 2) if done.seconds else 0.0
-    subprocess.run(thumb_command(ffmpeg, out, at, thumb), capture_output=True, timeout=60)
+    render.run_measured(thumb_command(ffmpeg, out, at, thumb), 60)
     if not thumb.is_file():  # 썸네일이 없어도 영상은 쓸 수 있다
         logger.warning("clip media thumbnail failed: %s", out.name)
     return ConvertResult(
         seconds=round(min(done.seconds, MAX_SECONDS), 2), width=done.width, height=done.height,
         has_audio=done.has_audio, hdr=hdr, elapsed=time.monotonic() - started,
-        peak_mb=render.measured_peak_mb(),
+        peak_mb=render.measured_peak_mb(), source=info,
     )

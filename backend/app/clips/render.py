@@ -30,11 +30,6 @@ from app import drawing
 from app.clips import scenes as limits
 from app.config import get_settings
 
-try:
-    import resource  # 리눅스(서버·컨테이너)만. Windows 개발 PC에서는 최대 메모리를 0으로 적는다
-except ImportError:  # pragma: no cover
-    resource = None
-
 logger = logging.getLogger("worker")
 
 WIDTH, HEIGHT, FPS = 1080, 1920, 30
@@ -470,12 +465,7 @@ def final_command(ffmpeg: str, list_file: Path, total: float, music: Path | None
     ]
 
 
-def _child_peak_kb() -> int:
-    """워커가 띄운 자식 프로세스 전체의 최대 메모리(지금까지 가장 큰 것). 영상 로그는 run_measured가 잰 값을 쓴다."""
-    return resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss if resource else 0
-
-
-_PEAK_KB = [0]  # 지금 render·convert 한 번 동안 ffmpeg 한 번의 최대 메모리(KB)
+_PEAK_KB = [0]  # 지금 render·convert 한 번 동안 잰 ffmpeg 한 번의 최대 메모리(KB)
 
 
 def reset_peak() -> None:
@@ -486,31 +476,50 @@ def measured_peak_mb() -> float:
     return round(_PEAK_KB[0] / 1024, 1)
 
 
+def _wait4(pid: int):
+    """그 프로세스 하나의 (상태, rusage). 테스트가 가짜로 바꾼다."""
+    _, status, usage = os.wait4(pid, 0)
+    return status, usage
+
+
 def run_measured(cmd: list[str], timeout: float) -> subprocess.CompletedProcess:
-    """subprocess.run과 같지만 그 프로세스 하나의 최대 메모리를 잰다(리눅스 wait4). RUSAGE_CHILDREN은 워커가 띄운
-    모든 자식(음성 인식 포함)의 최댓값이라 ffmpeg 값이 가려진다(2026-12-06)."""
+    """subprocess.run(capture_output, text)과 같지만 그 프로세스 하나의 최대 메모리를 잰다(리눅스 wait4).
+    예전에 쓴 RUSAGE_CHILDREN은 워커가 켜진 뒤 끝난 모든 자식(썸네일·ffprobe·claude -p 포함)의 최댓값이라
+    작업마다 같은 값이 찍혔다(2026-12-06 운영 실측 327MB). Windows에는 wait4가 없어 0으로 둔다."""
     if not hasattr(os, "wait4"):
         return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
-    proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     timed_out = threading.Event()
 
     def kill():
         timed_out.set()
         proc.kill()
 
+    chunks = {"out": b"", "err": b""}
+
+    def drain(name, pipe):  # 두 출력을 따로 읽어 버퍼가 차서 멈추지 않게(communicate는 프로세스를 거둬 wait4를 못 씀)
+        chunks[name] = pipe.read()
+        pipe.close()
+
+    readers = [threading.Thread(target=drain, args=("out", proc.stdout), daemon=True),
+               threading.Thread(target=drain, args=("err", proc.stderr), daemon=True)]
+    for reader in readers:
+        reader.start()
     timer = threading.Timer(timeout, kill)
     timer.start()
     try:
-        err = proc.stderr.read()
-        _, status, usage = os.wait4(proc.pid, 0)
+        status, usage = _wait4(proc.pid)
     finally:
         timer.cancel()
-        proc.stderr.close()
+    for reader in readers:
+        reader.join()
     proc.returncode = os.waitstatus_to_exitcode(status)
+    out, err = chunks["out"], chunks["err"]
     if timed_out.is_set():
         raise subprocess.TimeoutExpired(cmd, timeout)
-    _PEAK_KB[0] = max(_PEAK_KB[0], usage.ru_maxrss)
-    return subprocess.CompletedProcess(cmd, proc.returncode, "", err.decode("utf-8", "replace"))
+    _PEAK_KB[0] = max(_PEAK_KB[0], int(usage.ru_maxrss))
+    return subprocess.CompletedProcess(cmd, proc.returncode, out.decode("utf-8", "replace"),
+                                       err.decode("utf-8", "replace"))
 
 
 def _run(cmd: list[str], deadline: float, music: Path | None) -> None:
@@ -541,6 +550,7 @@ def render(scenes: list[SceneInput], music: Path | None, out: Path, workdir: Pat
     started = time.monotonic()
     reset_peak()
     deadline = started + settings.clip_render_timeout_seconds
+    reset_peak()
     workdir.mkdir(parents=True, exist_ok=True)
     style = style_renderer(look)
     prepared: dict[Path, Path] = {}
@@ -576,5 +586,5 @@ def render(scenes: list[SceneInput], music: Path | None, out: Path, workdir: Pat
         raise RenderError("영상 파일이 만들어지지 않았어요. 다시 해 주세요.")
     return RenderResult(
         path=out, seconds=total, bytes=out.stat().st_size, elapsed=time.monotonic() - started,
-        peak_mb=measured_peak_mb() or round(_child_peak_kb() / 1024, 1),
+        peak_mb=measured_peak_mb(),
     )

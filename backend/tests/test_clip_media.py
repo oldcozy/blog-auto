@@ -5,8 +5,10 @@
 
 import io
 import json
+import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -418,3 +420,46 @@ def test_real_render_with_video_scene_and_live_sound(tmp_path, style):
     codecs = {s["codec_name"]: s for s in probe["streams"]}
     assert codecs["h264"]["width"] == 1080 and codecs["h264"]["height"] == 1920 and "aac" in codecs
     assert abs(float(probe["format"]["duration"]) - 6.5) < 0.25
+
+
+# ---------- 최대 메모리는 작업마다 ffmpeg 하나씩 잰다(2026-12-06 운영에서 모두 327MB로 찍힘) ----------
+
+@pytest.mark.skipif(not hasattr(os, "wait4"), reason="wait4가 없는 Windows(최대 메모리는 0)")
+def test_peak_is_per_process_not_worker_lifetime(monkeypatch):
+    real = render._wait4
+    fake_kb = iter([300 * 1024, 120 * 1024, 80 * 1024, 1024])
+
+    def fake_wait4(pid):
+        status, usage = real(pid)
+        return status, type("Usage", (), {"ru_maxrss": next(fake_kb)})()
+
+    monkeypatch.setattr(render, "_wait4", fake_wait4)
+    cmd = [sys.executable, "-c", "import sys; print('out'); print('err', file=sys.stderr)"]
+    render.reset_peak()
+    first = render.run_measured(cmd, 30)
+    assert first.returncode == 0 and first.stdout.strip() == "out" and "err" in first.stderr
+    assert render.measured_peak_mb() == 300  # 한 작업 안에서는 가장 큰 것
+    render.reset_peak()  # 다음 작업은 앞 작업 값과 섞이지 않는다
+    render.run_measured(cmd, 30)
+    render.run_measured(cmd, 30)
+    assert render.measured_peak_mb() == 120
+    with pytest.raises(subprocess.TimeoutExpired):
+        render.run_measured([sys.executable, "-c", "import time; time.sleep(5)"], 0.3)
+
+
+def test_convert_log_has_source_size_fps_codec():
+    source = media_files.ProbeInfo(seconds=6.9, width=3840, height=2160, has_video=True, has_audio=True,
+                                   transfer="arib-std-b67", fps=59.94, codec="hevc")
+    result = media_files.ConvertResult(seconds=6.9, width=1080, height=1920, has_audio=True, hdr=True, elapsed=10,
+                                       peak_mb=212.5, source=source)
+    message = worker._ClipMediaJob(1).finished_message(10, result)
+    assert "src 3840x2160 59.94fps hevc → 1080x1920" in message and "ffmpeg peak 212MB" in message
+
+
+@pytest.mark.skipif(not HAS_FFMPEG, reason="ffmpeg가 없는 PC(호스트 Python)")
+def test_probe_reads_fps_and_codec(tmp_path):
+    src = tmp_path / "v.mp4"
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=25:duration=1",
+                    "-c:v", "libx264", "-preset", "ultrafast", str(src)], check=True)
+    info = media_files.probe(src)
+    assert info.fps == 25 and info.codec == "h264"
