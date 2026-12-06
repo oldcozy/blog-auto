@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { WorkerNotice } from "@/components/WorkerNotice";
 import {
@@ -60,6 +60,16 @@ const draftOf = (clip: Clip): Draft => ({
 const mediaWorking = (clip: Clip) =>
   (clip.media ?? []).some((m) => m.status === "queued" || m.status === "converting") || isVoiceWorking(clip.voice_status ?? "");
 
+/**
+ * 올린 소재를 넣을 장면(추가 5): 첫·마지막 장면(인트로·아우트로)은 두고, 글 사진을 쓰는 가운데 장면 중
+ * 같은 사진을 두 번 쓰는 장면 → 첫 사진 장면 순. 넣을 곳이 없으면 -1(대본 다시 쓰기를 권한다).
+ */
+function slotFor(scenes: ClipScene[]): number {
+  const middle = scenes.map((s, i) => ({ s, i })).filter(({ s, i }) => i > 0 && i < scenes.length - 1 && s.media == null);
+  const repeated = middle.find(({ s }) => scenes.filter((o) => o.media == null && o.photo === s.photo).length > 1);
+  return (repeated ?? middle[0])?.i ?? -1;
+}
+
 /** 단계(docs/tasks/clips.md '화면 흐름'): 순서대로 가도 되고 건너뛰거나 돌아가도 된다. 주소 #edit 처럼 남긴다. */
 const STEPS = [
   { id: "video", label: "영상" },
@@ -92,6 +102,10 @@ export default function ClipPage() {
   const [music, setMusic] = useState<ClipMusic[] | null>(null);
   const [confirm, setConfirm] = useState<Confirm>(null);
   const [step, setStep] = useState<Step>("video");
+  /** 방금 올린 소재를 넣은 장면 번호(-1이면 넣을 곳이 없었음). */
+  const draftRef = useRef<Draft | null>(null);
+  draftRef.current = draft;
+  const [placed, setPlaced] = useState<{ media: ClipMedia; scene: number } | null>(null);
 
   useEffect(() => {
     const hash = window.location.hash.slice(1);
@@ -184,9 +198,32 @@ export default function ClipPage() {
 
   const save = () => run(saveDraft);
 
+  // 대본 다시 쓰기 확인은 편집 단계의 '다시 만들기' 칸에서 묻는다
+  function askScript() {
+    setConfirm("script");
+    if (step !== "edit") go("edit");
+    setTimeout(() => document.getElementById("make-heading")?.scrollIntoView({ block: "center" }), 50);
+  }
+
+  // 추가 5: 올린 소재는 바로 장면에 넣는다(저장은 사용자가). 사용자가 고른 장면 소재는 건드리지 않는다.
+  function placeMedia(...items: ClipMedia[]) {
+    const current = draftRef.current; // 올리는 동안 고친 장면도 살린다(올리기는 오래 걸린다)
+    if (!current || !clip?.can_edit || !items.length) return;
+    let scenes = current.scenes;
+    let index = -1;
+    for (const item of items) {
+      index = slotFor(scenes);
+      if (index < 0) break;
+      scenes = scenes.map((s, i) => (i === index ? { text: s.text, seconds: s.seconds, media: item.id, start: 0 } : s));
+    }
+    setDraft({ ...current, scenes });
+    setPlaced({ media: items[items.length - 1], scene: index });
+  }
+
   const makeScript = () =>
     run(async () => {
       setConfirm(null);
+      setPlaced(null);
       return clipApi.script(id, clip!.updated_at);
     });
 
@@ -269,6 +306,21 @@ export default function ClipPage() {
         ? top.small.length > CLIP_LIMITS.topSmallMax || topBigLength > CLIP_LIMITS.topBigMax
         : false;
   const shareText = [clip.caption, clip.hashtags.map((t) => `#${t}`).join(" ")].filter(Boolean).join("\n\n");
+  const unused = (clip.media ?? []).filter((m) => m.status !== "failed" && !draft.scenes.some((s) => s.media === m.id));
+  const unusedNotice =
+    editable && unused.length > 0 ? (
+      <div className="notice warn" role="note">
+        <p style={{ margin: 0 }}>올린 영상·사진 {unused.length}개가 아직 장면에 없어서 영상에 안 들어가요.</p>
+        <div className="actions">
+          <button type="button" className="btn small grow" disabled={locked} onClick={() => placeMedia(...unused)}>
+            장면에 넣기
+          </button>
+          <button type="button" className="btn small grow" disabled={locked || mediaWorking(clip)} onClick={() => askScript()}>
+            대본 다시 쓰기
+          </button>
+        </div>
+      </div>
+    ) : null;
   const canRender = !locked && hasScenes && total <= CLIP_LIMITS.totalMax && !headlineOver;
   const renderLabel = clip.video_url ? (dirty ? "저장하고 영상 다시 만들기" : "영상 다시 만들기") : dirty ? "저장하고 영상 만들기" : "영상 만들기";
   const next = STEPS[STEPS.findIndex((s) => s.id === step) + 1];
@@ -352,6 +404,7 @@ export default function ClipPage() {
             <section className="card" aria-label="영상">
               {clip.video_stale && !rendering && <p className="notice warn">고친 내용은 영상을 다시 만들어야 들어가요.</p>}
               <video className={css.video} src={clip.video_url} controls playsInline preload="metadata" />
+              {unusedNotice}
               {editable && (
                 <div className="actions">
                   <button type="button" className={`btn grow${clip.video_stale || dirty ? " primary" : ""}`} disabled={!canRender} onClick={makeVideo}>
@@ -496,7 +549,24 @@ export default function ClipPage() {
           )}
 
           {(clip.can_edit ? Boolean(clip.post) : (clip.media ?? []).length > 0) && (
-            <MediaPanel clip={clip} canEdit={clip.can_edit && Boolean(clip.post)} onChange={setMedia} />
+            <MediaPanel clip={clip} canEdit={clip.can_edit && Boolean(clip.post)} onChange={setMedia} onUploaded={(item) => placeMedia(item)} />
+          )}
+          {placed && editable && (
+            <div className="notice" role="status">
+              <p style={{ margin: 0 }}>
+                {placed.scene >= 0
+                  ? `${placed.scene + 1}번째 장면에 넣었어요. 저장하고 영상을 다시 만들면 들어가요.`
+                  : "넣을 장면이 없어요. 대본을 다시 쓰면 메모를 보고 알맞은 장면에 넣어요."}
+              </p>
+              <div className="actions">
+                <button type="button" className="btn small grow" disabled={locked || mediaWorking(clip)} onClick={() => askScript()}>
+                  이 소재에 맞게 대본 다시 쓰기
+                </button>
+                <button type="button" className="btn small grow" onClick={() => setPlaced(null)}>
+                  닫기
+                </button>
+              </div>
+            </div>
           )}
 
           {!readOnly && clip.post && (
@@ -548,6 +618,7 @@ export default function ClipPage() {
           {editable && (
             <section className="card" aria-labelledby="make-heading">
               <h2 id="make-heading">다시 만들기</h2>
+              {confirm !== "script" && unusedNotice}
               {confirm === "script" ? (
                 <div className="confirm">
                   <p>대본을 다시 쓰면 지금 장면·설명글·해시태그가 바뀌어요{dirty ? "(저장하지 않은 수정도 사라져요)" : ""}. 할까요?</p>

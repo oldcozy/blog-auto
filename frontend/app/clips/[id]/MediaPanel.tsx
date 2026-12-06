@@ -16,10 +16,13 @@ export function MediaPanel({
   clip,
   canEdit,
   onChange,
+  onUploaded,
 }: {
   clip: Clip;
   canEdit: boolean;
   onChange: (media: ClipMedia[]) => void;
+  /** 올린 직후(장면에 바로 넣기, 추가 5). */
+  onUploaded?: (item: ClipMedia) => void;
 }) {
   const [file, setFile] = useState<File | null>(null);
   const [note, setNote] = useState("");
@@ -50,6 +53,7 @@ export function MediaPanel({
     try {
       const item = await clipApi.media.upload(clip.id, file, note.trim(), setProgress);
       onChange([...media, item]);
+      onUploaded?.(item);
       setFile(null);
       setNote("");
       if (input.current) input.current.value = "";
