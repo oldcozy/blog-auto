@@ -1086,7 +1086,9 @@ class _ClipMediaJob(_AIJob):
         item.error = ""
 
     def finished_message(self, seconds: float, result) -> str:
-        return (f"clip media converted in {seconds:.0f}s ({result.seconds:.1f}s, {result.width}x{result.height}, "
+        src = result.source
+        origin = f"src {src.width}x{src.height} {src.fps:g}fps {src.codec or '?'} → " if src else ""
+        return (f"clip media converted in {seconds:.0f}s ({result.seconds:.1f}s, {origin}{result.width}x{result.height}, "
                 f"hdr {'yes' if result.hdr else 'no'}, ffmpeg peak {result.peak_mb:.0f}MB)")
 
 
