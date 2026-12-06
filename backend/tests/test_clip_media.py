@@ -42,6 +42,12 @@ def _set(model, row_id: int, **fields) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _no_first_video(monkeypatch):
+    """대본 단계만 보는 테스트: 처음 대본 뒤 1차 영상 자동 만들기(6단계)를 끈다. 자동 만들기는 test_clip_story가 본다."""
+    monkeypatch.setattr(worker, "_first_video_ready", lambda session, clip: False)
+
+
+@pytest.fixture(autouse=True)
 def _clean_queue():
     """남긴 대기 클립·변환 대기 소재를 끝에 실패로 돌려 다른 테스트의 워커가 집지 않게 한다."""
     yield
@@ -247,7 +253,7 @@ def test_render_job_passes_media_scenes_and_sound(client, monkeypatch):
     clip = client.patch(f"/api/clips/{clip['id']}", json={"scenes": scenes, "sound": "live"}).json()
     seen = {}
 
-    def fake_render(scenes, music, out, workdir, look=None, sound="music"):
+    def fake_render(scenes, music, out, workdir, look=None, sound="music", voice=None):
         seen.update(scenes=scenes, sound=sound)
         out.write_bytes(FAKE_MP4)
         return render.RenderResult(path=out, seconds=9, bytes=10, elapsed=0.1, peak_mb=0)

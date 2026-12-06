@@ -234,10 +234,6 @@ def thumb_command(ffmpeg: str, video: Path, at: float, out: Path) -> list[str]:
             "-frames:v", "1", "-vf", f"scale={THUMB_PX}:-2", "-q:v", "4", str(out)]
 
 
-def _child_peak_kb() -> int:
-    from app.clips.render import _child_peak_kb as peak
-
-    return peak()
 
 
 def convert(src: Path, out: Path, thumb: Path, timeout: float) -> ConvertResult:
@@ -255,9 +251,11 @@ def convert(src: Path, out: Path, thumb: Path, timeout: float) -> ConvertResult:
         logger.warning("ffmpeg has no zscale: HDR video converted without tone mapping (colors may look pale)")
     part = out.with_name(out.name + ".part")
     out.parent.mkdir(parents=True, exist_ok=True)
+    from app.clips import render
+
+    render.reset_peak()
     try:
-        proc = subprocess.run(convert_command(ffmpeg, src, part, info, tonemap), capture_output=True, text=True,
-                              encoding="utf-8", errors="replace", timeout=timeout)
+        proc = render.run_measured(convert_command(ffmpeg, src, part, info, tonemap), timeout)
         if proc.returncode != 0:
             tail = " ".join((proc.stderr or "").strip()[-300:].split())
             raise ConvertError(f"영상을 바꾸다가 ffmpeg 오류가 났어요. 다른 영상으로 올려 주세요. (원문: {tail})")
@@ -274,5 +272,5 @@ def convert(src: Path, out: Path, thumb: Path, timeout: float) -> ConvertResult:
     return ConvertResult(
         seconds=round(min(done.seconds, MAX_SECONDS), 2), width=done.width, height=done.height,
         has_audio=done.has_audio, hdr=hdr, elapsed=time.monotonic() - started,
-        peak_mb=round(_child_peak_kb() / 1024, 1),
+        peak_mb=render.measured_peak_mb(),
     )

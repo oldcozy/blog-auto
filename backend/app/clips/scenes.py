@@ -333,12 +333,9 @@ def pace_seconds(text: str, index: int, count: int) -> float:
     return _round(min(max(seconds, low), high))
 
 
-def caption_chunks(text: str, seconds: float, lead: float = 0.1) -> list[tuple[float, float, str]]:
-    """해설 구간을 1~3낱말 덩어리로 나눠 (시작, 끝, 글자). 시간은 음절 수에 비례해 장면 길이를 나눈다."""
-    words = " ".join(strip_marks(text).replace("\n", " ").split()).split(" ")
-    words = [word for word in words if word]
-    if not words:
-        return []
+def chunk_words(text: str) -> list[list[str]]:
+    """해설 구간을 1~3낱말 덩어리로(덩어리 하나는 CHUNK_SYLLABLES음절까지, 문장 끝에서 끊는다)."""
+    words = [word for word in strip_marks(text).replace("\n", " ").split() if word]
     chunks: list[list[str]] = []
     for word in words:
         last = chunks[-1] if chunks else None
@@ -347,6 +344,15 @@ def caption_chunks(text: str, seconds: float, lead: float = 0.1) -> list[tuple[f
             last.append(word)
         else:
             chunks.append([word])
+    return chunks
+
+
+def caption_chunks(text: str, seconds: float, lead: float = 0.1) -> list[tuple[float, float, str]]:
+    """해설 구간을 1~3낱말 덩어리로 나눠 (시작, 끝, 글자). 시간은 음절 수에 비례해 장면 길이를 나눈다.
+    목소리를 올렸으면 voice.align이 인식한 낱말 시간으로 대신 정한다."""
+    chunks = chunk_words(text)
+    if not chunks:
+        return []
     weights = [max(syllables(" ".join(chunk)), 1.0) for chunk in chunks]
     span = max(seconds - lead - 0.05, 0.3)
     result, at = [], lead

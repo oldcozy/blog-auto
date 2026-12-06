@@ -63,6 +63,12 @@ def _post(client: TestClient, photos: int = 4, **data) -> dict:
 
 
 @pytest.fixture(autouse=True)
+def _no_first_video(monkeypatch):
+    """대본 단계만 보는 테스트: 처음 대본 뒤 1차 영상 자동 만들기(6단계)를 끈다. 자동 만들기는 test_clip_story가 본다."""
+    monkeypatch.setattr(worker, "_first_video_ready", lambda session, clip: False)
+
+
+@pytest.fixture(autouse=True)
 def _clean_queue():
     """이 파일이 남긴 대기 클립을 끝에 실패로 돌려 다른 테스트의 워커가 집지 않게 한다."""
     yield
@@ -338,7 +344,7 @@ def test_music_upload_limits_and_ownership(client, monkeypatch):
 
 # ---------- 가짜 제공자로 대본 → 영상 ----------
 
-def _fake_render(scenes, music, out, workdir, look=None, sound="music"):
+def _fake_render(scenes, music, out, workdir, look=None, sound="music", voice=None):
     _fake_render.looks.append(look)
     out.write_bytes(b"\x00\x00\x00\x18ftypmp42fake")
     return render.RenderResult(path=out, seconds=sum(s.seconds for s in scenes), bytes=out.stat().st_size,

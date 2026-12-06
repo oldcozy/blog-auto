@@ -26,6 +26,7 @@ from app.cards import short_area
 from app.clips import media as media_files
 from app.clips import music as music_files
 from app.clips import scenes as limits
+from app.clips import voice as voice_files
 from app.db import get_session
 from app.routes_common import _check_not_stale, _scope_filter, _upload_root, logger, settings
 from app.schemas import OwnerOut, photo_url
@@ -167,6 +168,12 @@ class ClipOut(BaseModel):
     capcut_url: str  # 해설형: 장면 자막 없는 CapCut용 영상(비면 없음)
     srt_url: str  # 장면 자막 대본(SRT). 장면이 없으면 빈 값
     script_text: str  # 해설 한 흐름(장면 자막을 이은 글, 복사용)
+    voice_status: str  # ''(없음) | queued | working | ready | failed
+    voice_name: str
+    voice_seconds: float
+    voice_error: str  # 실패 문구, 또는 ready인데 대략 맞춘 까닭 한 줄
+    voice_url: str
+    voice_approx: bool  # 지금 대본과 목소리를 대략(음절 비례) 맞춤
     rendered_at: datetime | None
     error: str
     created_at: datetime
@@ -252,8 +259,17 @@ def capcut_path(clip: models.Clip) -> Path | None:
     return capcut if capcut.is_file() else None
 
 
+def voice_timing(clip: models.Clip):
+    """지금 장면 표와 목소리를 맞춘 결과(목소리가 ready일 때만, 아니면 None)."""
+    if clip.voice_status != "ready" or not clip.scenes:
+        return None
+    texts = [str(scene.get("text") or "") for scene in clip.scenes]
+    return voice_files.align(texts, clip.voice_words, float(clip.voice_seconds or 0))
+
+
 def script_text(scenes: list[dict]) -> str:
-    return " ".join(" ".join(limits.strip_marks(str(s.get("text") or "")).split()) for s in scenes if s.get("text")).strip()
+    """대본 전체(장면마다 한 줄: 읽기 쉽고 CapCut 글자→음성이 줄마다 쉰다)."""
+    return "\n".join(" ".join(limits.strip_marks(str(s.get("text") or "")).split()) for s in scenes if s.get("text")).strip()
 
 
 def plan_out(plan: dict | None) -> dict:
@@ -281,6 +297,10 @@ def clip_out(clip: models.Clip, user: models.User) -> ClipOut:
         capcut_url=(_video_url(clip) + "&variant=capcut") if capcut_path(clip) else "",
         srt_url=f"/api/clips/{clip.id}/captions.srt" if clip.scenes else "",
         script_text=script_text(list(clip.scenes or [])),
+        voice_status=clip.voice_status or "", voice_name=clip.voice_name or "", voice_seconds=clip.voice_seconds or 0,
+        voice_error=clip.voice_error or "",
+        voice_url=f"/api/clips/{clip.id}/voice/file" if clip.voice_file and clip.voice_status == "ready" else "",
+        voice_approx=bool(timing.approx) if (timing := voice_timing(clip)) else False,
         rendered_at=clip.rendered_at, error=clip.error or "",
         created_at=clip.created_at, updated_at=clip.updated_at,
         owner=OwnerOut(id=owner.id, display_name=owner.display_name) if owner else None,
@@ -564,6 +584,8 @@ def request_render(
     problem = limits.check_scenes(list(clip.scenes or []), len(post.photos), media_map(clip), ready=True)
     if problem:
         raise HTTPException(422, problem)
+    if clip.voice_status in ("queued", "working"):
+        raise HTTPException(422, "목소리를 맞추는 중이에요. 끝난 뒤 영상을 만들어 주세요")
     clip.status = models.CLIP_RENDER_QUEUED
     clip.error = ""
     session.commit()
@@ -605,7 +627,11 @@ def get_srt(clip_id: int, session: Session = Depends(get_session), user: models.
     if not clip.scenes:
         raise HTTPException(404, "아직 장면이 없어요")
     name = f"clip-{clip.id}.srt"
-    return Response(limits.srt(list(clip.scenes)), media_type="application/x-subrip; charset=utf-8",
+    scenes = list(clip.scenes)
+    timing = voice_timing(clip)
+    if timing is not None:  # 목소리가 있으면 영상과 같은 장면 길이
+        scenes = [{**scene, "seconds": seconds} for scene, seconds in zip(scenes, timing.seconds)]
+    return Response(limits.srt(scenes), media_type="application/x-subrip; charset=utf-8",
                     headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
@@ -726,3 +752,62 @@ def get_media_file(clip_id: int, media_id: int, session: Session = Depends(get_s
 def get_media_thumb(clip_id: int, media_id: int, session: Session = Depends(get_session),
                     user: models.User = Depends(current_user)) -> FileResponse:
     return _media_file(clip_id, media_id, session, user, "thumb")
+
+
+# ---------- 목소리(6단계 추가 4): 사용자가 먼저 만든 해설 소리 ----------
+
+@router.post("/clips/{clip_id}/voice", response_model=ClipOut)
+def upload_voice(
+    clip_id: int, file: UploadFile = File(...),
+    session: Session = Depends(get_session), user: models.User = Depends(current_user),
+) -> ClipOut:
+    """목소리 파일 하나를 올린다(있으면 바꾼다). 워커가 소리를 뽑고 낱말 시간을 찾는다. 영상을 만드는 중이면 409."""
+    clip = _get(clip_id, session, user, lock=True)
+    if clip.status in (models.CLIP_RENDER_QUEUED, models.CLIP_RENDERING):
+        raise HTTPException(409, "영상을 만드는 중이에요. 끝난 뒤 목소리를 올려 주세요")
+    original = Path(file.filename or "").name[:300]
+    root = _upload_root()
+    try:
+        source, _ = voice_files.save(file.file, original, clip.id, root, voice_files.MAX_MB * 1024 * 1024)
+    except voice_files.VoiceError as exc:
+        raise HTTPException(exc.status, str(exc))
+    if clip.voice_source:
+        (root / clip.voice_source).unlink(missing_ok=True)
+    clip.voice_source = source
+    clip.voice_name = original
+    clip.voice_status = "queued"
+    clip.voice_error = ""
+    session.commit()
+    logger.info("clip voice uploaded", extra=_log(clip.id, "voice"))
+    return _fresh(session, clip_id, user)
+
+
+@router.delete("/clips/{clip_id}/voice", response_model=ClipOut)
+def delete_voice(clip_id: int, session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> ClipOut:
+    """목소리를 뺀다(영상은 다시 읽는 속도로 맞춘다). 만든 영상은 '예전 영상'."""
+    clip = _get(clip_id, session, user, lock=True)
+    if clip.status in (models.CLIP_RENDER_QUEUED, models.CLIP_RENDERING):
+        raise HTTPException(409, "영상을 만드는 중이에요. 끝난 뒤 빼 주세요")
+    root = _upload_root()
+    for relative in (clip.voice_source, clip.voice_file):
+        if relative:
+            (root / relative).unlink(missing_ok=True)
+    had = bool(clip.voice_file)
+    clip.voice_source = clip.voice_file = clip.voice_name = clip.voice_error = ""
+    clip.voice_status = ""
+    clip.voice_seconds = 0
+    clip.voice_words = None
+    if had and clip.status == models.CLIP_DONE:
+        clip.status = models.CLIP_READY
+    session.commit()
+    return _fresh(session, clip_id, user)
+
+
+@router.get("/clips/{clip_id}/voice/file")
+def get_voice_file(clip_id: int, session: Session = Depends(get_session),
+                   user: models.User = Depends(current_user)) -> FileResponse:
+    clip = _get(clip_id, session, user, write=False)
+    path = _upload_root() / clip.voice_file if clip.voice_file else None
+    if path is None or not path.is_file():
+        raise HTTPException(404, "목소리 파일이 없어요")
+    return FileResponse(path, media_type="audio/mp4")

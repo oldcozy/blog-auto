@@ -145,7 +145,8 @@ class StoryStyle:
             current = "pk"
         elif self.look.captions:
             top = round(CAPTION_CENTER - CAPTION_BAND / 2)
-            for number, (start, end, text) in enumerate(limits.caption_chunks(job.scene.text, seconds), start=1):
+            timed = job.scene.chunks if job.scene.chunks is not None else limits.caption_chunks(job.scene.text, seconds)
+            for number, (start, end, text) in enumerate(timed, start=1):
                 png = job.workdir / f"chunk-{job.index}-{number}.png"
                 self.chunk_png(text, png)
                 inputs += ["-i", str(png)]

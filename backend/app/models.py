@@ -816,6 +816,15 @@ class Clip(Base):
     # 정보형 위 제목 띠의 큰 줄(AI가 대본과 함께 만들고 사람이 고친다). 다른 스타일에서는 쓰지 않는다
     headline: Mapped[str] = mapped_column(String(100), default="", server_default="")
     sound: Mapped[str] = mapped_column(String(10), default=CLIP_SOUND_MUSIC, server_default=CLIP_SOUND_MUSIC)
+    # 목소리(6단계 추가 4): 사용자가 CapCut·녹음으로 만든 해설 소리를 올리면 워커가 낱말 시간을 찾고, 영상 만들기가
+    # 자막 덩어리·장면 전환을 그 시간에 맞춘다(app/clips/voice.py). 클립당 하나
+    voice_status: Mapped[str] = mapped_column(String(12), default="", server_default="")  # ''|queued|working|ready|failed
+    voice_source: Mapped[str] = mapped_column(String(300), default="", server_default="")  # 올린 원본(처리하면 지움)
+    voice_file: Mapped[str] = mapped_column(String(300), default="", server_default="")  # 뽑은 소리(m4a)
+    voice_name: Mapped[str] = mapped_column(String(300), default="", server_default="")  # 올린 파일 이름
+    voice_seconds: Mapped[float] = mapped_column(default=0.0, server_default="0")
+    voice_words: Mapped[list | None] = mapped_column(JSON, nullable=True)  # 인식한 낱말 [[글자, 시작, 끝]](시간만 쓴다)
+    voice_error: Mapped[str] = mapped_column(Text, default="", server_default="")
     scenes: Mapped[list[dict]] = mapped_column(JSON, default=list)
     # 대본 기획: 이해·기획안 3개·고른 번호·이유·본 기획 이름(docs/tasks/clips.md '기획'). 예전 클립은 NULL(화면은 기획 칸을 숨김).
     # 'request'는 API가 남기고 워커가 읽는 다시 만들기 요청(고른 기획 또는 피할 목록)

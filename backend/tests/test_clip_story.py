@@ -104,7 +104,7 @@ def test_story_flow_script_srt_and_capcut_video(client, monkeypatch):
     clip = client.post("/api/clips", json={"post_id": post_id, "style": "story"}).json()
     assert worker.process_one()
     clip = client.get(f"/api/clips/{clip['id']}").json()
-    assert clip["status"] == models.CLIP_READY, clip["error"]
+    assert clip["status"] == models.CLIP_RENDER_QUEUED, clip["error"]  # 처음 대본 뒤 1차 영상까지 바로
     assert clip["style"] == "story" and len(clip["scenes"]) >= 7
     assert clip["script_text"].startswith(clip["scenes"][0]["text"])
     srt = client.get(clip["srt_url"])
@@ -112,14 +112,13 @@ def test_story_flow_script_srt_and_capcut_video(client, monkeypatch):
 
     looks = []
 
-    def fake_render(scenes, music, out, workdir, look=None, sound="music"):
+    def fake_render(scenes, music, out, workdir, look=None, sound="music", voice=None):
         looks.append(look)
         out.write_bytes(b"\x00\x00\x00\x18ftypmp42")
         return render.RenderResult(path=out, seconds=20, bytes=10, elapsed=0.1, peak_mb=0)
 
     if not HAS_FFMPEG:
         monkeypatch.setattr(render, "render", fake_render)
-    assert client.post(f"/api/clips/{clip['id']}/render", json={}).status_code == 200
     assert worker.process_one()
     clip = client.get(f"/api/clips/{clip['id']}").json()
     assert clip["status"] == models.CLIP_DONE, clip["error"]

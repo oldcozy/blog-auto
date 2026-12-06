@@ -16,8 +16,10 @@
 """
 
 import logging
+import os
 import shutil
 import subprocess
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -80,6 +82,7 @@ class SceneInput:
     duration: float = 0.0  # 영상 길이(초). 시작 위치를 이 안으로 맞춘다
     audio: bool = False  # 영상에 소리 트랙이 있는지
     tall: bool = True  # 세로 영상(꽉 채움). 가로 영상은 흐린 배경 위에 통째로
+    chunks: tuple | None = None  # 목소리에 맞춘 자막 덩어리 ((시작, 끝, 글자), ...). 없으면 읽는 속도로
 
     @property
     def video_start(self) -> float:
@@ -405,8 +408,11 @@ def live_command(ffmpeg: str, scenes: list[SceneInput], out: Path) -> list[str] 
     return cmd + ["-filter_complex", graph, "-map", "[a]", "-c:a", "pcm_s16le", str(out)]
 
 
+VOICE_MUSIC_VOLUME = 0.5  # 목소리가 있을 때 음악은 더 작게(말할 때는 sidechaincompress가 한 번 더 낮춘다)
+
+
 def final_command(ffmpeg: str, list_file: Path, total: float, music: Path | None, out: Path,
-                  live: Path | None = None, sound: str = "music") -> list[str]:
+                  live: Path | None = None, sound: str = "music", voice: Path | None = None) -> list[str]:
     """조각을 다시 인코딩하지 않고 이어 붙이고(concat demuxer, -c:v copy) 소리를 넣는다.
 
     소리는 층으로 섞는다: 현장 소리(sound가 mix·live이고 트랙이 있을 때), 음악(music·mix이고 고른 음악이 있을 때).
@@ -433,7 +439,25 @@ def final_command(ffmpeg: str, list_file: Path, total: float, music: Path | None
             f"afade=t=out:st={fade_at:.3f}:d={FADE_OUT}{volume}[l{len(layers)}]"
         )
         inputs += 1
-    if layers:
+    if voice is not None:
+        # 목소리(6단계): 맨 위 층. 배경(현장 소리·음악)은 목소리가 나올 때 sidechaincompress로 낮춘다(ducking)
+        cmd += ["-i", str(voice)]
+        voice_chain = (f"[{inputs}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,"
+                       f"loudnorm=I=-15:TP=-1.5:LRA=11,aresample=48000")
+        inputs += 1
+        if layers:
+            names = "".join(f"[l{index}]" for index in range(len(layers)))
+            bg = (f"{names}amix=inputs={len(layers)}:duration=longest:normalize=0,volume={VOICE_MUSIC_VOLUME}[bg]"
+                  if len(layers) > 1 else f"{names}volume={VOICE_MUSIC_VOLUME}[bg]")
+            graph = ";".join([
+                *layers, bg, f"{voice_chain},asplit=2[vo][vk]",
+                "[bg][vk]sidechaincompress=threshold=0.02:ratio=8:attack=20:release=400[bgd]",
+                f"[bgd][vo]amix=inputs=2:duration=longest:normalize=0,apad,atrim=0:{total:.3f}[a]",
+            ])
+        else:
+            graph = f"{voice_chain},apad,atrim=0:{total:.3f}[a]"
+        cmd += ["-filter_complex", graph, "-map", "0:v", "-map", "[a]"]
+    elif layers:
         names = "".join(f"[l{index}]" for index in range(len(layers)))
         mix = f"{names}amix=inputs={len(layers)}:duration=longest:normalize=0," if len(layers) > 1 else f"{names}anull,"
         graph = ";".join([*layers, f"{mix}apad,atrim=0:{total:.3f}[a]"])
@@ -447,14 +471,53 @@ def final_command(ffmpeg: str, list_file: Path, total: float, music: Path | None
 
 
 def _child_peak_kb() -> int:
+    """워커가 띄운 자식 프로세스 전체의 최대 메모리(지금까지 가장 큰 것). 영상 로그는 run_measured가 잰 값을 쓴다."""
     return resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss if resource else 0
+
+
+_PEAK_KB = [0]  # 지금 render·convert 한 번 동안 ffmpeg 한 번의 최대 메모리(KB)
+
+
+def reset_peak() -> None:
+    _PEAK_KB[0] = 0
+
+
+def measured_peak_mb() -> float:
+    return round(_PEAK_KB[0] / 1024, 1)
+
+
+def run_measured(cmd: list[str], timeout: float) -> subprocess.CompletedProcess:
+    """subprocess.run과 같지만 그 프로세스 하나의 최대 메모리를 잰다(리눅스 wait4). RUSAGE_CHILDREN은 워커가 띄운
+    모든 자식(음성 인식 포함)의 최댓값이라 ffmpeg 값이 가려진다(2026-12-06)."""
+    if not hasattr(os, "wait4"):
+        return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
+    proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    timed_out = threading.Event()
+
+    def kill():
+        timed_out.set()
+        proc.kill()
+
+    timer = threading.Timer(timeout, kill)
+    timer.start()
+    try:
+        err = proc.stderr.read()
+        _, status, usage = os.wait4(proc.pid, 0)
+    finally:
+        timer.cancel()
+        proc.stderr.close()
+    proc.returncode = os.waitstatus_to_exitcode(status)
+    if timed_out.is_set():
+        raise subprocess.TimeoutExpired(cmd, timeout)
+    _PEAK_KB[0] = max(_PEAK_KB[0], usage.ru_maxrss)
+    return subprocess.CompletedProcess(cmd, proc.returncode, "", err.decode("utf-8", "replace"))
 
 
 def _run(cmd: list[str], deadline: float, music: Path | None) -> None:
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise subprocess.TimeoutExpired(cmd, 0)
-    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=remaining)
+    proc = run_measured(cmd, remaining)
     if proc.returncode != 0:
         tail = " ".join((proc.stderr or "").strip()[-400:].split())
         if music is not None and str(music) in cmd and (
@@ -465,7 +528,7 @@ def _run(cmd: list[str], deadline: float, music: Path | None) -> None:
 
 
 def render(scenes: list[SceneInput], music: Path | None, out: Path, workdir: Path, look: Look | None = None,
-           sound: str = "music") -> RenderResult:
+           sound: str = "music", voice: Path | None = None) -> RenderResult:
     """장면 표로 영상을 만든다. workdir에 사진·자막 그림과 장면 조각을 두고 out에 MP4를 쓴다.
     sound: music | mix | live(현장 소리는 영상 장면의 소리)."""
     if not scenes:
@@ -476,6 +539,7 @@ def render(scenes: list[SceneInput], music: Path | None, out: Path, workdir: Pat
     if ffmpeg is None:
         raise RenderError("서버에 ffmpeg가 없어 영상을 만들 수 없어요. 서버 이미지를 새로 만들어야 해요.")
     started = time.monotonic()
+    reset_peak()
     deadline = started + settings.clip_render_timeout_seconds
     workdir.mkdir(parents=True, exist_ok=True)
     style = style_renderer(look)
@@ -505,12 +569,12 @@ def render(scenes: list[SceneInput], music: Path | None, out: Path, workdir: Pat
             if live_cmd is not None:
                 _run(live_cmd, deadline, None)
                 live = workdir / "live.wav"
-        _run(final_command(ffmpeg, list_file, total, music, out, live, sound), deadline, music)
+        _run(final_command(ffmpeg, list_file, total, music, out, live, sound, voice), deadline, music)
     except subprocess.TimeoutExpired:
         raise RenderError(f"영상 만들기가 {settings.clip_render_timeout_seconds}초 안에 끝나지 않았어요. 장면을 줄여 다시 해 주세요.")
     if not out.is_file() or out.stat().st_size == 0:
         raise RenderError("영상 파일이 만들어지지 않았어요. 다시 해 주세요.")
     return RenderResult(
         path=out, seconds=total, bytes=out.stat().st_size, elapsed=time.monotonic() - started,
-        peak_mb=round(_child_peak_kb() / 1024, 1),
+        peak_mb=measured_peak_mb() or round(_child_peak_kb() / 1024, 1),
     )
