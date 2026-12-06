@@ -762,7 +762,8 @@ CLIP_WORKING = (CLIP_SCRIPT_QUEUED, CLIP_SCRIPTING, CLIP_RENDER_QUEUED, CLIP_REN
 CLIP_STYLE_BASIC = "basic"  # 기본: 천천히 확대·이동, 아래쪽 자막 상자
 CLIP_STYLE_SHORTS = "shorts"  # 숏폼 자막형: 빠른 컷·펀치인, 크고 굵은 자막이 구절씩, 강조 단어 색
 CLIP_STYLE_INFO = "info"  # 정보형: 위 제목 띠 고정, 가운데 사진, 아래 자막, 마지막은 가게 정보 카드
-CLIP_STYLES = (CLIP_STYLE_BASIC, CLIP_STYLE_SHORTS, CLIP_STYLE_INFO)
+CLIP_STYLE_STORY = "story"  # 해설형(6단계): 인트로 카드 + 해설에 맞춘 짧은 자막 + 가게 정보 아우트로. 화면이 새 클립에 먼저 고른다
+CLIP_STYLES = (CLIP_STYLE_BASIC, CLIP_STYLE_SHORTS, CLIP_STYLE_INFO, CLIP_STYLE_STORY)
 # 소리(5단계, 2026-12-04 사용자 결정): 클립마다 고른다. 나중에 '해설 음성'이 층으로 더해질 수 있다(render.final_command)
 CLIP_SOUND_MUSIC = "music"  # 음악만(음악을 안 골랐으면 무음)
 CLIP_SOUND_MIX = "mix"  # 현장 소리 + 음악(음악은 작게)

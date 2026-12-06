@@ -102,6 +102,7 @@ class Look:
     store_name: str = ""
     area: str = ""
     store_info: tuple[tuple[str, str], ...] = ()  # (이름, 값) 업로드 때 적은 가게 정보만
+    captions: bool = True  # False면 장면 자막을 그리지 않는다(해설형의 CapCut용 영상. 인트로·아우트로 카드 글자는 남김)
 
 
 @dataclass(frozen=True)
@@ -367,6 +368,10 @@ def style_renderer(look: "Look"):
         from app.clips.style_info import InfoStyle
 
         return InfoStyle(look)
+    if look.style == "story":
+        from app.clips.style_story import StoryStyle
+
+        return StoryStyle(look)
     return BasicStyle(look)
 
 

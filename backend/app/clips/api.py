@@ -44,7 +44,7 @@ STATUS_LABELS = {
     models.CLIP_FAILED: "실패",
 }
 EDITABLE = (models.CLIP_NEW, models.CLIP_READY, models.CLIP_DONE, models.CLIP_FAILED)
-ClipStyle = Literal["basic", "shorts", "info"]
+ClipStyle = Literal["basic", "shorts", "info", "story"]
 ClipSound = Literal["music", "mix", "live"]
 SOUND_LABELS = {"music": "음악만", "mix": "현장 소리 + 음악", "live": "현장 소리만"}
 
@@ -164,6 +164,9 @@ class ClipOut(BaseModel):
     video_seconds: float
     video_bytes: int
     video_stale: bool  # 영상을 만든 뒤 장면 표·음악을 고침
+    capcut_url: str  # 해설형: 장면 자막 없는 CapCut용 영상(비면 없음)
+    srt_url: str  # 장면 자막 대본(SRT). 장면이 없으면 빈 값
+    script_text: str  # 해설 한 흐름(장면 자막을 이은 글, 복사용)
     rendered_at: datetime | None
     error: str
     created_at: datetime
@@ -240,6 +243,19 @@ def media_map(clip: models.Clip) -> dict[int, limits.MediaRef]:
             for item in clip.media}
 
 
+def capcut_path(clip: models.Clip) -> Path | None:
+    """마지막 영상과 같이 만든 CapCut용 영상(clips/<id>/capcut-<시각>.mp4). 해설형만 있다."""
+    if not clip.video_path:
+        return None
+    path = _upload_root() / clip.video_path
+    capcut = path.with_name(path.name.replace("clip-", "capcut-", 1))
+    return capcut if capcut.is_file() else None
+
+
+def script_text(scenes: list[dict]) -> str:
+    return " ".join(" ".join(limits.strip_marks(str(s.get("text") or "")).split()) for s in scenes if s.get("text")).strip()
+
+
 def plan_out(plan: dict | None) -> dict:
     """화면에 내보낼 기획(워커에게 넘기는 'request'는 뺀다). 기획안이 없으면 {}."""
     if not isinstance(plan, dict) or not plan.get("concepts"):
@@ -262,6 +278,9 @@ def clip_out(clip: models.Clip, user: models.User) -> ClipOut:
         media_max_files=media_files.MEDIA_MAX_FILES, media_max_mb=media_files.MEDIA_MAX_MB,
         video_url=_video_url(clip), video_seconds=clip.video_seconds or 0, video_bytes=clip.video_bytes or 0,
         video_stale=bool(clip.video_path) and clip.status != models.CLIP_DONE,
+        capcut_url=(_video_url(clip) + "&variant=capcut") if capcut_path(clip) else "",
+        srt_url=f"/api/clips/{clip.id}/captions.srt" if clip.scenes else "",
+        script_text=script_text(list(clip.scenes or [])),
         rendered_at=clip.rendered_at, error=clip.error or "",
         created_at=clip.created_at, updated_at=clip.updated_at,
         owner=OwnerOut(id=owner.id, display_name=owner.display_name) if owner else None,
@@ -577,19 +596,36 @@ def delete_clip(clip_id: int, session: Session = Depends(get_session), user: mod
     logger.info("clip deleted", extra=_log(clip_id, "delete"))
 
 
+@router.get("/clips/{clip_id}/captions.srt")
+def get_srt(clip_id: int, session: Session = Depends(get_session), user: models.User = Depends(current_user)):
+    """장면 자막 대본(SRT, CapCut PC·웹에서 가져와 '텍스트 음성 변환'). 시간은 지금 장면 표의 장면 자리."""
+    from fastapi.responses import Response
+
+    clip = _get(clip_id, session, user, write=False)
+    if not clip.scenes:
+        raise HTTPException(404, "아직 장면이 없어요")
+    name = f"clip-{clip.id}.srt"
+    return Response(limits.srt(list(clip.scenes)), media_type="application/x-subrip; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
 @router.get("/clips/{clip_id}/video")
 def get_video(
-    clip_id: int, download: bool = False,
+    clip_id: int, download: bool = False, variant: Literal["", "capcut"] = "",
     session: Session = Depends(get_session), user: models.User = Depends(current_user),
 ) -> FileResponse:
-    """영상(MP4). 다른 사람 클립도 보기·내려받기는 된다. download=1이면 내려받기 이름을 붙인다."""
+    """영상(MP4). 다른 사람 클립도 보기·내려받기는 된다. download=1이면 내려받기 이름을 붙인다.
+    variant=capcut이면 장면 자막 없는 CapCut용 영상(해설형만)."""
     clip = _get(clip_id, session, user, write=False)
     path = _upload_root() / clip.video_path if clip.video_path else None
+    if variant == "capcut":
+        path = capcut_path(clip)
     if path is None or not path.is_file():
         raise HTTPException(404, "아직 만든 영상이 없어요")
-    name = f"clip-{clip.id}.mp4"
+    tail = "-capcut" if variant == "capcut" else ""
+    name = f"clip-{clip.id}{tail}.mp4"
     if clip.post is not None and _post_name(clip.post):
-        name = f"{_post_name(clip.post)}-clip-{clip.id}.mp4"
+        name = f"{_post_name(clip.post)}-clip-{clip.id}{tail}.mp4"
     return FileResponse(
         path, media_type="video/mp4",
         filename=name if download else None,

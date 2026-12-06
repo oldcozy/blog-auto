@@ -899,6 +899,7 @@ class _ClipRenderJob(_ClipJob):
         folder = clip_api.clip_dir(clip.id)
         stamp = int(time.time() * 1000)
         self.output = folder / f"clip-{stamp}.mp4.part"
+        self.capcut = folder / f"capcut-{stamp}.mp4.part"
         self.workdir = folder / f"work-{stamp}"
         self.scenes: list = []
         self.music = None
@@ -949,7 +950,18 @@ class _ClipRenderJob(_ClipJob):
 
         self.output.parent.mkdir(parents=True, exist_ok=True)
         try:
-            return render.render(self.scenes, self.music, self.output, self.workdir, self.look, self.sound)
+            result = render.render(self.scenes, self.music, self.output, self.workdir, self.look, self.sound)
+            if self.look is not None and self.look.style == models.CLIP_STYLE_STORY:
+                # 해설형은 CapCut용(장면 자막 없는 영상, 카드 글자는 남김)도 같이 만든다(docs/tasks/clips.md 'CapCut용 받기')
+                import dataclasses
+                import shutil
+
+                shutil.rmtree(self.workdir, ignore_errors=True)
+                plain = render.render(self.scenes, self.music, self.capcut, self.workdir,
+                                      dataclasses.replace(self.look, captions=False), self.sound)
+                result.elapsed += plain.elapsed
+                result.peak_mb = max(result.peak_mb, plain.peak_mb)
+            return result
         except render.RenderError as exc:
             raise AIError(str(exc)) from exc
         finally:
@@ -960,6 +972,8 @@ class _ClipRenderJob(_ClipJob):
     def dropped(self) -> None:
         if self.output is not None:
             self.output.unlink(missing_ok=True)
+        if getattr(self, "capcut", None) is not None:
+            self.capcut.unlink(missing_ok=True)
 
     def requeue(self, clip: models.Clip, failure: Exception) -> None:
         clip.status = models.CLIP_RENDER_QUEUED
@@ -975,9 +989,13 @@ class _ClipRenderJob(_ClipJob):
 
         final = self.output.with_suffix("")  # clip-<시각>.mp4
         os.replace(self.output, final)
-        for old in final.parent.glob("clip-*.mp4"):
-            if old != final:
-                old.unlink(missing_ok=True)  # 클립마다 마지막 영상 하나만 남긴다
+        capcut = self.capcut.with_suffix("") if self.capcut.is_file() else None
+        if capcut is not None:
+            os.replace(self.capcut, capcut)
+        for pattern, keep in (("clip-*.mp4", final), ("capcut-*.mp4", capcut)):
+            for old in final.parent.glob(pattern):
+                if old != keep:
+                    old.unlink(missing_ok=True)  # 클립마다 마지막 영상 하나만 남긴다(CapCut용은 해설형만)
         from app.clips.api import CLIPS_DIR
 
         clip.video_path = f"{CLIPS_DIR}/{clip.id}/{final.name}"

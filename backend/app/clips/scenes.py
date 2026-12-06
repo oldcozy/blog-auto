@@ -17,7 +17,7 @@ from app import models
 from app.ai.base import clip as clip_text
 
 # 화면에서 고칠 때(그리고 영상 만들기 직전). 스타일과 상관없이 같다
-SCENES_MAX = 10
+SCENES_MAX = 16  # 해설형은 말 한 마디마다 컷이 바뀌어 장면이 많다(6단계에서 10 → 16)
 SECONDS_MIN = 1.5
 SECONDS_MAX = 8.0
 TOTAL_MAX = 60.0
@@ -67,6 +67,11 @@ STYLES: dict[str, StyleSpec] = {
     models.CLIP_STYLE_INFO: StyleSpec(
         models.CLIP_STYLE_INFO, "정보형", "위 제목 띠 고정, 가운데 사진, 마지막에 가게 정보", 5, 8, 3.0, 4.0, 20.0, 40.0,
         TEXT_MAX, TEXT_MAX - 6, 2, True,
+    ),
+    # 해설형(6단계): 장면 자막 = 읽어 줄 해설의 한 구간. 길이는 서버가 읽는 속도로 정한다(pace_seconds)
+    models.CLIP_STYLE_STORY: StyleSpec(
+        models.CLIP_STYLE_STORY, "해설형", "인트로 카드, 말에 맞춘 짧은 자막, 가게 정보로 끝", 7, 14, SECONDS_MIN, 3.5, 18.0, 40.0,
+        26, 26, 1, False,
     ),
 }
 STYLE_LABELS = {key: spec.label for key, spec in STYLES.items()}
@@ -273,14 +278,17 @@ def normalize_ai_scenes(raw: list, photo_count: int, store_label: str = "", styl
         scene["text"] = clean_scene_text(
             scene.get("text") or "", rules.text_max if index else rules.first_text_max, rules.lines_max, rules.marks,
         )
-    if store_label and len(scenes) > 1:
+    if store_label and len(scenes) > 1 and style != models.CLIP_STYLE_STORY:  # 해설형은 아우트로 카드가 이름을 그린다
         name = store_label.split(" · ")[0]
         if name.replace(" ", "") not in strip_marks(scenes[-1]["text"]).replace(" ", ""):
             scenes[-1]["text"] = clean_scene_text(store_label, marks=False)
-    durations = fit_durations(
-        [float(scene.get("seconds") or 3) for scene in scenes],
-        rules.total_min, rules.total_max, rules.seconds_min, rules.seconds_max,
-    )
+    if style == models.CLIP_STYLE_STORY:  # 해설형: 장면 길이는 읽는 속도로(AI가 적은 초는 쓰지 않는다)
+        durations = [pace_seconds(scene["text"], index, len(scenes)) for index, scene in enumerate(scenes)]
+    else:
+        durations = fit_durations(
+            [float(scene.get("seconds") or 3) for scene in scenes],
+            rules.total_min, rules.total_max, rules.seconds_min, rules.seconds_max,
+        )
     result = []
     for scene, seconds in zip(scenes, durations):
         ref = scene.get("media_ref")
@@ -290,6 +298,82 @@ def normalize_ai_scenes(raw: list, photo_count: int, store_label: str = "", styl
         else:
             result.append({"photo": scene["photo"], "text": scene["text"], "seconds": seconds})
     return result
+
+
+# ---------- 해설형: 읽는 속도, 자막 덩어리, SRT(6단계) ----------
+# 목소리는 사용자가 CapCut에서 붙인다(앱 안 목소리는 만들지 않음, 2026-12-06 사용자 결정). 그래서 시간은 말소리가 아니라
+# 읽는 속도(한국어 초당 약 6.5음절)로 정한다. 나중에 음성 엔진을 붙이면 단어별 시간으로 caption_chunks만 바꾸면 된다.
+SYLLABLES_PER_SECOND = 6.5
+INTRO_SECONDS = (1.5, 2.2)  # 인트로 카드
+OUTRO_SECONDS = (2.0, 3.0)  # 가게 정보 카드
+CHUNK_WORDS = 3
+CHUNK_SYLLABLES = 9  # 덩어리 하나가 넘지 않을 음절(한 줄에 크게 들어가게)
+FPS = 30  # render.FPS와 같다(장면 시간은 프레임 단위로 반올림된다)
+
+
+def syllables(text: str) -> float:
+    """읽는 데 드는 음절 수(한글 1, 숫자·영문 글자 0.5, 띄어쓰기·문장부호 0)."""
+    count = 0.0
+    for char in strip_marks(text):
+        if "가" <= char <= "힣":
+            count += 1
+        elif char.isalnum():
+            count += 0.5
+    return count
+
+
+def pace_seconds(text: str, index: int, count: int) -> float:
+    """해설 구간을 읽는 시간에 맞춘 장면 길이. 첫 장면은 인트로, 마지막 장면은 아우트로 카드 길이 안에서."""
+    seconds = syllables(text) / SYLLABLES_PER_SECOND + 0.3
+    low, high = SECONDS_MIN, STYLES[models.CLIP_STYLE_STORY].seconds_max
+    if index == 0:
+        low, high = INTRO_SECONDS
+    elif index == count - 1 and count > 1:
+        low, high = OUTRO_SECONDS
+    return _round(min(max(seconds, low), high))
+
+
+def caption_chunks(text: str, seconds: float, lead: float = 0.1) -> list[tuple[float, float, str]]:
+    """해설 구간을 1~3낱말 덩어리로 나눠 (시작, 끝, 글자). 시간은 음절 수에 비례해 장면 길이를 나눈다."""
+    words = " ".join(strip_marks(text).replace("\n", " ").split()).split(" ")
+    words = [word for word in words if word]
+    if not words:
+        return []
+    chunks: list[list[str]] = []
+    for word in words:
+        last = chunks[-1] if chunks else None
+        fits = last and len(last) < CHUNK_WORDS and syllables(" ".join([*last, word])) <= CHUNK_SYLLABLES
+        if fits and not last[-1].endswith((",", ".", "요", "다")):
+            last.append(word)
+        else:
+            chunks.append([word])
+    weights = [max(syllables(" ".join(chunk)), 1.0) for chunk in chunks]
+    span = max(seconds - lead - 0.05, 0.3)
+    result, at = [], lead
+    for chunk, weight in zip(chunks, weights):
+        length = span * weight / sum(weights)
+        result.append((round(at, 3), round(at + length, 3), " ".join(chunk)))
+        at += length
+    return result
+
+
+def _srt_time(seconds: float) -> str:
+    ms = int(round(seconds * 1000))
+    return f"{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d},{ms % 1000:03d}"
+
+
+def srt(scenes: list[dict]) -> str:
+    """CapCut용 자막 대본(SRT): 장면마다 한 줄, 시간은 영상의 장면 자리(프레임 단위로 맞춘 값).
+    CapCut에서 자막에 '텍스트 음성 변환'을 붙이면 장면마다 해설을 읽는다."""
+    out, at, number = [], 0.0, 0
+    for scene in scenes:
+        length = max(1, round(float(scene.get("seconds") or 0) * FPS)) / FPS
+        text = " ".join(strip_marks(str(scene.get("text") or "")).replace("\n", " ").split())
+        if text:
+            number += 1
+            out.append(f"{number}\n{_srt_time(at)} --> {_srt_time(at + length)}\n{text}\n")
+        at += length
+    return "\n".join(out)
 
 
 def clean_hashtags(tags) -> list[str]:
