@@ -5,6 +5,7 @@ import { useRef, useState } from "react";
 import { CLIP_MEDIA, clipApi, type Clip, type ClipMedia } from "@/lib/api";
 
 import css from "../clips.module.css";
+import { splitClipError } from "../clipText";
 
 const sizeLabel = (bytes: number) => (bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)}MB` : `${Math.round(bytes / 1024)}KB`);
 
@@ -130,7 +131,7 @@ export function MediaPanel({
                 {item.original_name} · {sizeLabel(item.size_bytes)}
                 {scene >= 0 ? ` · ${scene + 1}번째 장면에서 씀` : ""}
               </span>
-              {item.status === "failed" && <span className="notice error small">{item.error}</span>}
+              {item.status === "failed" && <span className="notice error small">{splitClipError(item.error).head}</span>}
               {item.kind === "video" && item.url && (
                 <details>
                   <summary className="small">영상 보기</summary>

@@ -10,7 +10,7 @@ import { WorkerNotice } from "@/components/WorkerNotice";
 import { api, clipApi, isClipWorking, isNotFound, type Clip, type WorkerStatus } from "@/lib/api";
 import { usePolling } from "@/lib/poll";
 
-import { clipBadge, clipName, plainSceneText } from "./clipText";
+import { clipBadge, clipName, plainSceneText, secondsLabel, splitClipError } from "./clipText";
 
 import css from "./clips.module.css";
 
@@ -21,7 +21,7 @@ const dateLabel = (iso: string) =>
   new Date(iso).toLocaleString("ko-KR", { month: "long", day: "numeric", hour: "numeric", minute: "2-digit" });
 
 function excerpt(clip: Clip): string {
-  if (clip.error) return clip.error;
+  if (clip.error) return splitClipError(clip.error).head;
   if (clip.status === "scripting" || clip.status === "script_queued") return "AI가 대본을 쓰고 있어요.";
   if (clip.status === "rendering" || clip.status === "render_queued") return "영상을 만들고 있어요.";
   if (!clip.post) return "글이 지워졌어요. 영상은 내려받을 수 있어요.";
@@ -121,7 +121,7 @@ export default function ClipsPage() {
                     {!clip.can_edit && clip.owner && <span className="owner-tag">{clip.owner.display_name}</span>}
                     {clip.scenes.length > 0 && (
                       <span>
-                        장면 {clip.scenes.length}개 · {Math.round(clip.total_seconds)}초
+                        장면 {clip.scenes.length}개 · {secondsLabel(clip.total_seconds)}
                       </span>
                     )}
                     {clip.video_url && clip.video_stale && <span>예전 영상</span>}
