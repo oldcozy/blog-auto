@@ -90,6 +90,11 @@ export function SharePanel({
       <section className="card" aria-labelledby="places-heading">
         <h2 id="places-heading">올릴 곳</h2>
         {stale && <p className="hint">고친 설명글은 저장한 뒤 복사할 수 있어요.</p>}
+        {clip.share_text && (
+          <p className="muted small" style={{ whiteSpace: "pre-line", margin: "0 0 8px" }} aria-label="복사될 설명">
+            {clip.share_text}
+          </p>
+        )}
         {PLACES.map((place) => {
           const desc = [clip.share_text, tags(place.tags)].filter(Boolean).join("\n\n");
           return (

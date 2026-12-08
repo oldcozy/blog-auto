@@ -9,7 +9,7 @@ const sourceValue = (scene: ClipScene) => (scene.media != null ? `m:${scene.medi
 
 function sceneTag(index: number, count: number, style: ClipStyle): string {
   if (index === 0) {
-    if (style === "story") return "첫 장면 · 가장 먹음직스러운 사진, 2초 안의 첫마디";
+    if (style === "story") return "첫 장면 · 가장 먹음직스러운 사진";
     return style === "info" ? "첫 장면 · 가게 소개" : "첫 장면 · 크게";
   }
   if (index === count - 1 && count > 1) {
