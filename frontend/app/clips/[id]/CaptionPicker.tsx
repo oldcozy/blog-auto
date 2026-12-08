@@ -25,15 +25,22 @@ const SAMPLE: Record<ClipCaption, string> = {
 /** 스타일마다 고르지 않았을 때의 자막 스타일(서버 captions.DEFAULTS와 같다). 기본형·정보형은 고르기 없음. */
 export const CAPTION_DEFAULT: Partial<Record<string, ClipCaption>> = { story: "clean", shorts: "clean" };
 
-/** 자막 스타일 7개(7단계 '추가 5', '추가 7'에서 기본 clean을 맨 앞에): 견본 그림 칩, 가로로 미는 한 줄. 고른 칩은 강조색 테두리 + ✓. */
+/**
+ * 자막 스타일 7개(7단계 '추가 5', '추가 7'에서 기본 clean을 맨 앞에): 견본 그림 칩, 가로로 미는 한 줄. 고른 칩은 강조색 테두리 + ✓.
+ * blogTag를 주면(해설형) 아래에 끝 블로그 안내 켜고 끄기 한 줄(8단계).
+ */
 export function CaptionPicker({
   value,
   disabled,
   onChange,
+  blogTag,
+  onBlogTag,
 }: {
   value: ClipCaption | "";
   disabled: boolean;
   onChange: (next: ClipCaption) => void;
+  blogTag?: boolean;
+  onBlogTag?: (next: boolean) => void;
 }) {
   return (
     <section className="card" aria-labelledby="caption-heading">
@@ -58,6 +65,13 @@ export function CaptionPicker({
           </button>
         ))}
       </div>
+      {blogTag !== undefined && onBlogTag && (
+        <label className="check-row">
+          <input type="checkbox" checked={blogTag} disabled={disabled} onChange={(e) => onBlogTag(e.target.checked)} />
+          끝에 &lsquo;자세한 후기는 블로그에&rsquo; 넣기
+          <span className="hint">마지막 장면 끝 2초에 자막보다 작은 글씨로 나와요.</span>
+        </label>
+      )}
     </section>
   );
 }

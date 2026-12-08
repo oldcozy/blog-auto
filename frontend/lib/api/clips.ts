@@ -109,7 +109,13 @@ export const CLIP_CAPTIONS: { key: ClipCaption; label: string }[] = [
   { key: "round", label: "둥근 카페" },
   { key: "serif", label: "감성 명조" },
 ];
-export type ClipEffects = { preset: ClipPreset; color: ClipColor; caption?: ClipCaption | "" } & Record<
+export type ClipEffects = {
+  preset: ClipPreset;
+  color: ClipColor;
+  caption?: ClipCaption | "";
+  /** 해설형 마지막 장면 끝의 작은 '자세한 후기는 블로그에'(8단계, 기본 켬). */
+  blog_tag?: boolean;
+} & Record<
   ClipEffectToggle,
   boolean
 >;
@@ -144,6 +150,9 @@ export type ClipPlan = {
 
 export type ClipPhoto = { position: number; id: number; url: string; note: string };
 
+/** 올리기 탭의 올릴 곳(서버 share.PLACES). */
+export type ClipSharePlace = "naver" | "youtube" | "instagram";
+
 export type Clip = {
   id: number;
   status: ClipStatus;
@@ -161,6 +170,10 @@ export type Clip = {
   caption: string;
   /** 올릴 때 설명란 글(요약 → 📍가게·위치 → 블로그 안내, 해시태그 빼고). 서버 app/clips/share.py */
   share_text: string;
+  /** 올릴 곳마다 설명란 글(8단계: 글 주소가 있으면 네이버 클립은 주소 줄, 유튜브·인스타는 프로필 링크 안내). */
+  share_texts: Partial<Record<ClipSharePlace, string>>;
+  /** 글의 네이버 블로그 글 주소(같은 글의 클립이 함께 쓴다). 글이 지워졌으면 빈 값. */
+  blog_url: string;
   hashtags: string[];
   music_id: number | null;
   music_title: string;
@@ -231,7 +244,9 @@ export type ClipUpdate = {
   headline?: string;
   sound?: ClipSound;
   /** 7단계부터 화면은 자막 스타일만 보낸다(효과 묶음은 서버 기본). */
-  effects?: { caption: ClipCaption };
+  effects?: { caption?: ClipCaption; blog_tag?: boolean };
+  /** 글의 네이버 블로그 글 주소(빈 값이면 지움). 틀리면 422. */
+  blog_url?: string;
 };
 
 export const clipApi = {

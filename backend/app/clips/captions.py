@@ -15,7 +15,7 @@
 핵심어(==)는 모양마다 어울리는 강조 색 하나(크기·움직임 변화 없음).
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from app.clips.richtext import Ink
 
@@ -152,6 +152,22 @@ def _serif() -> CaptionLook:
 
 
 LOOKS: dict[str, CaptionLook] = {look.key: look for look in (_clean(), _outline(), _band(), _hand(), _box(), _round(), _serif())}
+
+
+TAG_SIZE = 42  # 해설형 끝 블로그 안내(8단계): 자막(56~100px)보다 확실히 작게
+TAG_SHADOW = (200, 6, 2)
+
+
+def tag_ink(look: CaptionLook) -> Ink:
+    """마지막 장면 끝의 작은 '자세한 후기는 블로그에'(8단계): 고른 자막과 같은 글꼴·글자색, 상자·띠 없이.
+    상자·띠 모양(박스·반투명 띠)은 흰 글자 + 얇은 검은 테두리, 테두리는 크기에 맞춰 줄이고 그림자를 더해 밝은 사진에서도 읽히게.
+    손글씨(개구)는 같은 크기에서 글자가 작아 보여 조금 크게."""
+    c = look.caption
+    size = 50 if c.font == "hand" else TAG_SIZE
+    if c.box:
+        return Ink(c.font, size, 34, WHITE, stroke=2, stroke_fill=BLACK, shadow=TAG_SHADOW)
+    stroke = max(round(c.stroke * size / c.size), 2) if c.stroke else 0
+    return replace(c, size=size, least=34, accent=None, stroke=stroke, shadow=c.shadow or TAG_SHADOW, gap=0.1)
 
 
 def default_key(style: str | None) -> str:

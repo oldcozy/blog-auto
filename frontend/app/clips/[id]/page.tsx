@@ -50,6 +50,8 @@ type Draft = {
   sound: ClipSound;
   /** 자막 스타일(7단계). 효과 묶음은 화면에서 고르지 않는다('추가 4'). */
   captionLook: ClipCaption | "";
+  /** 해설형 끝의 작은 '자세한 후기는 블로그에'(8단계). */
+  blogTag: boolean;
 };
 
 const draftOf = (clip: Clip): Draft => ({
@@ -61,6 +63,7 @@ const draftOf = (clip: Clip): Draft => ({
   headline: clip.headline ?? "",
   sound: clip.sound ?? "music",
   captionLook: clip.effects?.caption ?? "",
+  blogTag: clip.effects?.blog_tag ?? true,
 });
 
 const mediaWorking = (clip: Clip) =>
@@ -192,6 +195,10 @@ export default function ClipPage() {
 
   const saveDraft = () => {
     const caption = draft!.captionLook;
+    const effects = {
+      ...(caption && caption !== (clip!.effects?.caption ?? "") ? { caption } : {}),
+      ...(draft!.blogTag !== (clip!.effects?.blog_tag ?? true) ? { blog_tag: draft!.blogTag } : {}),
+    };
     return clipApi.update(id, {
       base_updated_at: clip!.updated_at,
       scenes: draft!.scenes.map((s) => ({ ...s, seconds: Number(s.seconds) })),
@@ -201,7 +208,7 @@ export default function ClipPage() {
       style: draft!.style,
       headline: draft!.headline,
       sound: draft!.sound,
-      ...(caption && caption !== (clip!.effects?.caption ?? "") ? { effects: { caption } } : {}),
+      ...(Object.keys(effects).length ? { effects } : {}),
     });
   };
 
@@ -611,6 +618,8 @@ export default function ClipPage() {
               value={draft.captionLook || CAPTION_DEFAULT[draft.style] || ""}
               disabled={locked}
               onChange={(captionLook) => setDraft({ ...draft, captionLook })}
+              blogTag={draft.style === "story" ? draft.blogTag : undefined}
+              onBlogTag={(blogTag) => setDraft({ ...draft, blogTag })}
             />
           )}
 
@@ -758,7 +767,13 @@ export default function ClipPage() {
       {step === "voice" && <VoicePanel clip={clip} canEdit={!readOnly && Boolean(clip.post)} locked={locked} onClip={(next) => accept(next, dirty)} />}
 
       {step === "share" && (
-        <SharePanel clip={clip} stale={dirty && editable} onError={setError} onMakeVideo={() => go("video")}>
+        <SharePanel
+          clip={clip}
+          stale={dirty && editable}
+          onError={setError}
+          onMakeVideo={() => go("video")}
+          onSaved={editable ? (next) => accept(next, dirty) : undefined}
+        >
           {editable ? (
             <details className="card" open={!clip.caption}>
               <summary>

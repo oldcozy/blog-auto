@@ -1,0 +1,241 @@
+"""클립 8단계: 블로그로 이어지게(12-08 사용자 결정, docs/tasks/clips.md '블로그로 이어지게').
+
+- 해설형 마지막 장면 끝 2초의 작은 '자세한 후기는 블로그에'(effects.blog_tag, 기본 켬)
+- 올리기 탭의 네이버 블로그 글 주소(posts.blog_url) 저장과 올릴 곳마다 다른 설명란 블로그 줄
+실제 Claude·Codex는 부르지 않는다. ffmpeg가 있으면(Docker 이미지) 실제로 영상을 만들어 본다.
+"""
+
+import io
+import json
+import shutil
+import subprocess
+
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image
+from sqlalchemy import select
+
+from app import models
+from app.clips import captions, effects, render, share
+from app.clips.style_story import TAG_BAND, TAG_CENTER, TAG_SECONDS, StoryStyle, tag_window
+from app.db import SessionLocal
+from app.main import app
+
+HAS_FFMPEG = shutil.which("ffmpeg") is not None and shutil.which("ffprobe") is not None
+URL = "https://blog.naver.com/oldcozy/224000000000"
+
+
+def _jpeg() -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", (120, 160), "plum").save(buf, "JPEG")
+    return buf.getvalue()
+
+
+def _set(model, row_id: int, **fields) -> None:
+    with SessionLocal() as session:
+        row = session.get(model, row_id)
+        for key, value in fields.items():
+            setattr(row, key, value)
+        session.commit()
+
+
+@pytest.fixture
+def client():
+    with TestClient(app) as c:
+        yield c
+
+
+def _clip(client, style: str = "story") -> dict:
+    files = [("photos", (f"{i}.jpg", _jpeg(), "image/jpeg")) for i in range(2)]
+    response = client.post("/api/posts", files=files, data={"store_name": "앙호두", "store_address": "경북 구미시 송정동 12-3"})
+    post_id = response.json()["id"]
+    _set(models.Post, post_id, status=models.DRAFT, title="구미 송정동 빵집 앙호두 | 앙버터", body="버터.\n[사진1]")
+    clip = client.post("/api/clips", json={"post_id": post_id, "style": style, "make_script": False}).json()
+    scenes = [{"photo": 1, "text": "앙버터가 / ==3,500원==", "seconds": 2}, {"photo": 1, "text": "또 올게요", "seconds": 2}]
+    updated = client.patch(f"/api/clips/{clip['id']}", json={"scenes": scenes, "caption": "버터가 두꺼운 앙버터 집"})
+    assert updated.status_code == 200, updated.text
+    return updated.json()
+
+
+def _other_user_id() -> int:
+    with SessionLocal() as session:
+        user = session.scalar(select(models.User).where(models.User.username == "clipother"))
+        if user is None:
+            user = models.User(username="clipother", display_name="다른 사람", password_hash="")
+            session.add(user)
+            session.commit()
+        return user.id
+
+
+# ---------- 끝 블로그 안내(effects.blog_tag) ----------
+
+def test_blog_tag_on_by_default_and_kept_with_other_effects():
+    assert effects.resolve(None, "story").blog_tag is True
+    assert effects.resolve({"caption": "hand"}, "story").blog_tag is True
+    off = effects.resolve({"blog_tag": False, "caption": "hand", "preset": "light"}, "story")
+    assert off.blog_tag is False and off.caption == "hand" and off.preset == "light"
+    assert effects.resolve({"blog_tag": "no"}, "story").blog_tag is True  # 모르는 값은 기본
+    assert effects.stored("normal", {}, "none", "hand", False) == {"preset": "normal", "caption": "hand", "blog_tag": False}
+    assert "blog_tag" not in effects.stored("normal", {}, "none")
+    assert effects.resolve(None, "story").as_dict()["blog_tag"] is True
+
+
+def test_blog_tag_toggle_through_api_keeps_caption_and_marks_video_old(client):
+    clip = _clip(client)
+    assert clip["effects"]["blog_tag"] is True
+    clip = client.patch(f"/api/clips/{clip['id']}", json={"effects": {"caption": "hand"}}).json()
+    _set(models.Clip, clip["id"], status=models.CLIP_DONE, video_path="x.mp4")
+    clip = client.patch(f"/api/clips/{clip['id']}", json={"effects": {"blog_tag": False}}).json()
+    assert clip["effects"]["blog_tag"] is False and clip["effects"]["caption"] == "hand"
+    assert clip["video_stale"] is True  # 다른 효과처럼 '영상이 예전 것'
+    clip = client.patch(f"/api/clips/{clip['id']}", json={"effects": {"preset": "light"}}).json()
+    assert clip["effects"]["blog_tag"] is False and clip["effects"]["caption"] == "hand"  # 묶음을 바꿔도 남는다
+    with SessionLocal() as session:
+        assert session.get(models.Clip, clip["id"]).effects == {"preset": "light", "caption": "hand", "blog_tag": False}
+    clip = client.patch(f"/api/clips/{clip['id']}", json={"effects": {"blog_tag": True}}).json()
+    assert clip["effects"]["blog_tag"] is True
+
+
+@pytest.mark.parametrize(("seconds", "start", "fade"), [(5.0, 3.0, 0.3), (2.0, 0.0, 0.3), (1.2, 0.0, 0.3), (0.4, 0.0, 0.2)])
+def test_tag_window_is_last_two_seconds(seconds, start, fade):
+    assert TAG_SECONDS == 2.0
+    assert tag_window(seconds) == (pytest.approx(start), pytest.approx(fade))
+
+
+def _jobs(tmp_path, look, count=3, seconds=4.0):
+    photo = tmp_path / "p.jpg"
+    Image.new("RGB", (900, 1600), "teal").save(photo)
+    jobs = []
+    for index in range(count):
+        scene = render.SceneInput(photo=photo, text="트리가 / 네 군데", seconds=seconds)
+        jobs.append(render.SceneJob(index=index, count=count, scene=scene, photo=photo, start=index * seconds,
+                                    total=count * seconds, workdir=tmp_path))
+    return jobs
+
+
+def _graph(cmd: list[str]) -> str:
+    return cmd[cmd.index("-filter_complex") + 1]
+
+
+def test_tag_only_on_last_scene_end(tmp_path):
+    look = render.Look(style="story", effects=effects.resolve(None, "story"))
+    style = StoryStyle(look)
+    graphs = [_graph(style.segment("ffmpeg", job)) for job in _jobs(tmp_path, look)]
+    assert all("[tag]" not in graph for graph in graphs[:-1])
+    last = graphs[-1]
+    assert "[tag]" in last and "enable='gte(t,2.000)'" in last  # 4초 장면의 끝 2초
+    assert "fade=t=in:st=2.000:d=0.300:alpha=1" in last
+    assert (tmp_path / "tag-2.png").exists()
+    off = render.Look(style="story", effects=effects.resolve({"blog_tag": False}, "story"))
+    assert "[tag]" not in _graph(StoryStyle(off).segment("ffmpeg", _jobs(tmp_path, off)[-1]))
+
+
+@pytest.mark.parametrize("caption", captions.KEYS)
+def test_tag_is_small_below_captions_and_inside_safe_area(tmp_path, caption):
+    look = render.Look(style="story", effects=effects.resolve({"caption": caption}, "story"))
+    style = StoryStyle(look)
+    ink = captions.tag_ink(style.cap)
+    assert ink.size < style.cap.caption.size and ink.box is None  # 자막보다 작게, 상자·띠 없이
+    out = tmp_path / "tag.png"
+    style.tag_png(out)
+    box = Image.open(out).getchannel("A").point(lambda a: 255 if a > 160 else 0).getbbox()  # 글자(그림자 빼고)
+    assert box is not None
+    top = TAG_CENTER - TAG_BAND / 2
+    assert top + box[1] > 1052 + 40  # 자막 띠(가운데 47%, 752~1052) 아래
+    assert top + box[3] <= render.HEIGHT - render.SAFE_BOTTOM  # 아래 안전 영역 위
+    assert box[0] >= render.SAFE_LEFT - 16 and box[2] <= render.WIDTH - render.SAFE_LEFT + 16
+    assert box[3] - box[1] < 80  # 한 줄, 작게
+
+
+@pytest.mark.skipif(not HAS_FFMPEG, reason="ffmpeg가 없는 PC(호스트 Python)")
+def test_real_render_shows_tag_only_at_the_end(tmp_path):
+    photo = tmp_path / "p.jpg"
+    Image.new("RGB", (900, 1600), (40, 40, 40)).save(photo)
+    scenes = [render.SceneInput(photo=photo, text="트리가 네 군데", seconds=2.0),
+              render.SceneInput(photo=photo, text="또 올게요", seconds=3.0)]
+    look = render.Look(style="story", effects=effects.resolve(None, "story"))
+    result = render.render(scenes, None, tmp_path / "out.mp4", tmp_path / "work", look)
+    duration = float(json.loads(subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "json", str(result.path)],
+        capture_output=True, text=True, check=True).stdout)["format"]["duration"])
+    assert abs(duration - 5.0) < 0.2  # 장면 길이 그대로
+
+    def band_max(at: float) -> int:
+        frame = tmp_path / f"f{at}.png"
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", f"{at}", "-i", str(result.path), "-frames:v", "1", str(frame)],
+                       check=True)
+        region = Image.open(frame).convert("L").crop((0, TAG_CENTER - 40, render.WIDTH, TAG_CENTER + 40))
+        return region.getextrema()[1]
+
+    assert band_max(2.5) < 90  # 마지막 장면 앞쪽(끝 2초 전): 안내 없음
+    assert band_max(4.3) > 200  # 끝 2초 안(사라지기 전): 흰 글자
+
+
+# ---------- 글 주소(posts.blog_url) ----------
+
+@pytest.mark.parametrize("value", [URL, "http://blog.naver.com/a/1", "https://m.blog.naver.com/a/1", "https://naver.me/xYz12",
+                                   f"  {URL}  "])
+def test_blog_url_accepts_naver_blog(value):
+    assert share.clean_blog_url(value) == value.strip()
+
+
+@pytest.mark.parametrize("value", ["blog.naver.com/a/1", "https://blog.naver.com.evil.com/a", "https://cafe.naver.com/a",
+                                   "ftp://blog.naver.com/a", "https://blog.naver.com/a b",
+                                   "https://blog.naver.com/" + "a" * 500, "javascript:alert(1)"])
+def test_blog_url_rejects_other_addresses(value):
+    with pytest.raises(ValueError, match="네이버 블로그 글 주소"):
+        share.clean_blog_url(value)
+
+
+def test_blog_url_saved_on_post_and_shared_by_clips(client):
+    clip = _clip(client)
+    assert clip["blog_url"] == ""
+    response = client.patch(f"/api/clips/{clip['id']}", json={"blog_url": f" {URL} "})
+    assert response.status_code == 200, response.text
+    assert response.json()["blog_url"] == URL
+    assert response.json()["video_stale"] is False  # 영상과 상관없다
+    with SessionLocal() as session:
+        assert session.get(models.Post, clip["post_id"]).blog_url == URL
+    other = client.post("/api/clips", json={"post_id": clip["post_id"], "style": "shorts", "make_script": False}).json()
+    assert other["blog_url"] == URL  # 같은 글의 다른 클립에도
+    bad = client.patch(f"/api/clips/{clip['id']}", json={"blog_url": "https://example.com/a"})
+    assert bad.status_code == 422 and "네이버 블로그 글 주소" in bad.json()["detail"]
+    assert client.patch(f"/api/clips/{clip['id']}", json={"blog_url": ""}).json()["blog_url"] == ""  # 지우기
+    with SessionLocal() as session:
+        assert session.get(models.Post, clip["post_id"]).blog_url == ""
+
+
+def test_blog_url_only_by_owner(client):
+    clip = _clip(client)
+    _set(models.Clip, clip["id"], owner_id=_other_user_id())
+    assert client.patch(f"/api/clips/{clip['id']}", json={"blog_url": URL}).status_code == 403
+    with SessionLocal() as session:
+        assert session.get(models.Post, clip["post_id"]).blog_url == ""
+
+
+# ---------- 설명란(올릴 곳마다) ----------
+
+def test_share_texts_per_place():
+    no_url = share.descriptions("요약", "앙호두", "구미", "")
+    assert set(no_url) == {"naver", "youtube", "instagram"}
+    assert all(text.endswith("\n\n자세한 후기는 블로그에 있어요") for text in no_url.values())  # 주소 없으면 예전 그대로
+    assert no_url["naver"] == share.description("요약", "앙호두", "구미")
+    texts = share.descriptions("요약", "앙호두", "구미", URL)
+    assert texts["naver"] == f"요약\n\n📍앙호두\n📍구미\n\n자세한 후기는 블로그에 있어요\n{URL}"
+    for key in ("youtube", "instagram"):  # 설명 링크가 눌리지 않아 주소 대신 프로필 링크 안내
+        assert texts[key].endswith("\n\n자세한 후기는 프로필 링크의 블로그에 있어요") and URL not in texts[key]
+
+
+def test_share_text_keeps_blog_line_and_url_when_long():
+    for key, text in share.descriptions("가" * 5000, "앙호두", "구미", URL).items():
+        assert len(text) <= share.DESCRIPTION_MAX
+        assert text.endswith(URL if key == "naver" else share.PROFILE_LINE)
+    assert share.description("가" * 5000, "a", "b").endswith(share.BLOG_LINE)
+
+
+def test_clip_out_has_share_texts(client):
+    clip = _clip(client)
+    clip = client.patch(f"/api/clips/{clip['id']}", json={"blog_url": URL}).json()
+    assert clip["share_texts"]["naver"].endswith(URL)
+    assert clip["share_texts"]["youtube"].endswith(share.PROFILE_LINE)
+    assert clip["share_text"].endswith(share.BLOG_LINE)  # 올릴 곳을 모르는 예전 값은 그대로
