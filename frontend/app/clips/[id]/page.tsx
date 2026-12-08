@@ -368,7 +368,7 @@ export default function ClipPage() {
         ? { id: "voice", label: "목소리" }
         : { id: "video", label: "영상 만들기" }
       : step === "voice"
-        ? { id: "video", label: "영상 만들기" }
+        ? { id: "video", label: draft.style === "story" && clip.voice_status !== "ready" ? "목소리 없이 영상 만들기" : "영상 만들기" }
         : step === "video" && clip.video_url && !rendering
           ? { id: "share", label: "올리기" }
           : null;
@@ -455,9 +455,9 @@ export default function ClipPage() {
               {clip.video_stale && <p className="notice warn">고친 내용이 아직 영상에 없어요. 다시 만들면 들어가요.</p>}
               <video className={css.video} src={clip.video_url} controls playsInline preload="metadata" />
               {unusedNotice}
-              {editable && (
+              {editable && (clip.video_stale || dirty) && (
                 <div className="actions">
-                  <button type="button" className={`btn grow${clip.video_stale || dirty ? " primary" : ""}`} disabled={!canRender} onClick={makeVideo}>
+                  <button type="button" className="btn primary grow" disabled={!canRender} onClick={makeVideo}>
                     {renderLabel}
                   </button>
                 </div>
