@@ -102,7 +102,7 @@ def _hand() -> CaptionLook:
     return CaptionLook(
         "hand", LABELS["hand"],
         caption=Ink("hand", 100, 64, WHITE, YELLOW, shadow=soft, gap=0.08, **edge),
-        badge=Ink("pen", 66, 44, WHITE, WHITE, shadow=(170, 8, 3)),
+        badge=Ink("pen", 80, 52, WHITE, WHITE, shadow=(170, 8, 3)),  # 나눔펜은 같은 크기에서 작아 보여 키운다
         title=Ink("hand", 104, 60, WHITE, WHITE, shadow=(190, 10, 4), gap=0.04, **edge),
         area=Ink("pen", 58, 40, YELLOW, YELLOW, shadow=(170, 8, 3)),
         info=Ink("hand", 42, 32, WHITE, WHITE, gap=0.2),
