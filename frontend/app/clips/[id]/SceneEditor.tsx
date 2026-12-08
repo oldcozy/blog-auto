@@ -1,6 +1,7 @@
 import { CLIP_LIMITS, type ClipMedia, type ClipPhoto, type ClipScene, type ClipStyle } from "@/lib/api";
 
 import css from "../clips.module.css";
+import { plainSceneText } from "../clipText";
 import { mediaLabel } from "./MediaPanel";
 
 /** 장면 그림 고르기 값: 글 사진 'p:번호', 직접 올린 소재 'm:id'. */
@@ -120,7 +121,7 @@ export function SceneEditor({
               <div className={css.sceneFields}>
                 <span className={css.sceneTag}>{sceneTag(index, scenes.length, style)}</span>
                 {readOnly ? (
-                  <p style={{ margin: 0, whiteSpace: "pre-line" }}>{scene.text || "(자막 없음)"}</p>
+                  <p style={{ margin: 0, whiteSpace: "pre-line" }}>{plainSceneText(scene.text) || "(자막 없음)"}</p>
                 ) : (
                   <textarea
                     rows={style === "shorts" || style === "story" ? 3 : 2}
