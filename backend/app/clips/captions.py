@@ -38,6 +38,9 @@ SOFT_PINK = (255, 158, 196, 255)
 GOLD = (255, 217, 102, 255)
 RED = (214, 40, 40, 255)
 BAND = (0, 0, 0, 150)
+HAND_YELLOW = (255, 200, 0, 255)  # 손글씨 핵심어: 노랑을 조금 진하게(밝은 사진에서 흰 글자와 구분되게)
+HAND_SPACING = 0.05  # 손글씨 글자 사이(글자 크기 배율)
+SERIF_GOLD = (255, 205, 60, 255)  # 감성 명조 핵심어: 밝은 사진에서 읽히게 조금 진하게
 
 
 @dataclass(frozen=True)
@@ -95,14 +98,16 @@ def _band() -> CaptionLook:
 
 
 def _hand() -> CaptionLook:
-    soft = (200, 10, 4)
-    edge = dict(stroke=2, stroke_fill=(0, 0, 0, 90))  # 밝은 사진에서도 읽히게 아주 얇은 반투명 테두리
+    # 12-08 메인 견본 확인: 밝은 사진(망고스무디)에서 흰·노란 글자가 묻혀 그림자를 진하게 하고 얇은 테두리를 더 어둡게(1~2px,
+    # 두꺼운 테두리·띠는 쓰지 않음). 개구는 글자 모양보다 진행폭이 넓어 들쭉날쭉 벌어져 보여 광학 자간으로 잇는다(richtext.Face)
+    soft = (235, 8, 3)
+    edge = dict(stroke=2, stroke_fill=(0, 0, 0, 170), spacing=HAND_SPACING)
     return CaptionLook(
         "hand", LABELS["hand"],
-        caption=Ink("hand", 100, 64, WHITE, YELLOW, shadow=soft, gap=0.08, **edge),
-        sub=Ink("hand", 82, 56, WHITE, YELLOW, shadow=soft, gap=0.05, **edge), hook_size=(90, 60),
-        top_small=Ink("pen", 64, 44, WHITE, shadow=(170, 8, 3)),
-        top_big=Ink("hand", 104, 70, WHITE, shadow=(190, 10, 4), gap=0.0, **edge),
+        caption=Ink("hand", 100, 64, WHITE, HAND_YELLOW, shadow=soft, gap=0.08, **edge),
+        sub=Ink("hand", 82, 56, WHITE, HAND_YELLOW, shadow=soft, gap=0.05, **edge), hook_size=(90, 60),
+        top_small=Ink("pen", 64, 44, WHITE, shadow=(200, 8, 3)),
+        top_big=Ink("hand", 104, 70, WHITE, shadow=(220, 10, 4), gap=0.0, **edge),
         name=Ink("hand", 92, 60, WHITE, shadow=soft, gap=0.05, **edge),
     )
 
@@ -134,7 +139,8 @@ def _round() -> CaptionLook:
 
 def _serif() -> CaptionLook:
     soft = (210, 8, 3)
-    caption = Ink("serif", 74, 48, WHITE, GOLD, shadow=soft, gap=0.16)
+    # 밝은 사진에서도 읽히게(12-08): 그림자를 진하게, 아주 얇은 반투명 테두리, 핵심어는 조금 진한 금색
+    caption = Ink("serif", 74, 48, WHITE, SERIF_GOLD, shadow=(235, 8, 3), gap=0.16, stroke=2, stroke_fill=(0, 0, 0, 150))
     return CaptionLook(
         "serif", LABELS["serif"],
         caption=caption,

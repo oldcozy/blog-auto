@@ -76,14 +76,50 @@ def _shape(font, char: str) -> bytes:
     return image.tobytes()
 
 
-class Face:
-    """한 크기의 글꼴 한 벌: 주 글꼴 + 없는 글자를 대신 그릴 글꼴."""
+@functools.lru_cache(maxsize=8192)
+def ink_extent(path: str, size: int, char: str) -> tuple[float, float]:
+    """글자 하나를 기준선 원점에 그렸을 때 잉크의 (왼쪽, 오른쪽) x. 잉크가 없으면 (0, 진행폭)."""
+    font = drawing.load_font(path, size)
+    image = Image.new("L", (size * 3, size * 2))
+    ImageDraw.Draw(image).text((size, size * 1.5), char, font=font, fill=255, anchor="ls")
+    box = image.getbbox()
+    return (box[0] - size, box[2] - size) if box else (0.0, font.getlength(char))
 
-    def __init__(self, path: str, size: int, fallback: str | None = None):
-        self.path, self.size = path, size
+
+class Face:
+    """한 크기의 글꼴 한 벌: 주 글꼴 + 없는 글자를 대신 그릴 글꼴.
+
+    spacing(글자 크기 배율)을 주면 글꼴의 진행폭 대신 잉크 폭 + spacing으로 글자를 잇는다(광학 자간).
+    개구(손글씨)는 한글 글자 모양이 좁은데 진행폭이 넓고 글자마다 달라 '소 금빵'처럼 들쭉날쭉 벌어져 보여서 쓴다."""
+
+    SPACE = 0.28  # 광학 자간일 때 띄어쓰기 폭(글자 크기 배율)
+
+    def __init__(self, path: str, size: int, fallback: str | None = None, spacing: float | None = None):
+        self.path, self.size, self.spacing = path, size, spacing
+        self.fallback_path = fallback if fallback and fallback != path else None
         self.main = drawing.load_font(path, size)
-        self.fallback = drawing.load_font(fallback, size) if fallback and fallback != path else None
+        self.fallback = drawing.load_font(fallback, size) if self.fallback_path else None
         self.ascent = self.main.getmetrics()[0]
+
+    def _path_of(self, font) -> str:
+        return self.path if font is self.main else self.fallback_path
+
+    def glyphs(self, part: str, font) -> list[tuple[str, float, float]]:
+        """광학 자간: (글자, 그릴 x 보정, 진행폭)."""
+        out = []
+        for char in part:
+            if char.isspace():
+                out.append((char, 0.0, self.size * self.SPACE))
+                continue
+            left, right = ink_extent(self._path_of(font), self.size, char)
+            out.append((char, -left, right - left + self.size * self.spacing))
+        return out
+
+    def advance(self, part: str, font) -> float:
+        """같은 글꼴로 이어지는 글자들의 진행폭(한 번에 잰다: 커닝 포함)."""
+        if self.spacing is None:
+            return font.getlength(part)
+        return sum(step for _, _, step in self.glyphs(part, font))
 
     def runs(self, text: str) -> list[tuple[str, object]]:
         """글자들을 그릴 글꼴별로 묶는다."""
@@ -97,7 +133,7 @@ class Face:
         return result
 
     def width(self, line: str) -> float:
-        return sum(font.getlength(part) for span, _ in mark_spans(line) for part, font in self.runs(span))
+        return sum(self.advance(part, font) for span, _ in mark_spans(line) for part, font in self.runs(span))
 
 
 def _tokens(line: str) -> list[str]:
@@ -128,14 +164,14 @@ def _wrap(line: str, face: Face, max_width: float) -> list[str] | None:
 
 
 def fit(text: str, path: str, max_width: float, max_size: int, min_size: int, max_lines: int = 2,
-        fallback: str | None = None) -> tuple[list[str], Face]:
+        fallback: str | None = None, spacing: float | None = None) -> tuple[list[str], Face]:
     """글자를 줄여 가며 max_lines줄, max_width 폭 안에 맞춘다. 직접 바꾼 줄(\\n)은 줄 수에 들어간다.
     가장 작은 크기로도 안 맞으면 그 크기에서 낱말 단위로 앞쪽만 남긴다."""
     given = [" ".join(part.split()) for part in str(text or "").split("\n")]
     given = [part for part in given if strip_marks(part).strip()] or [" "]
     fallback = fallback or strong_font()
     for size in range(max_size, min_size - 1, -2):
-        face = Face(path, size, fallback)
+        face = Face(path, size, fallback, spacing)
         lines: list[str] = []
         for part in given:
             wrapped = _wrap(part, face, max_width)
@@ -145,7 +181,7 @@ def fit(text: str, path: str, max_width: float, max_size: int, min_size: int, ma
         else:
             if len(lines) <= max_lines:
                 return lines, face
-    face = Face(path, min_size, fallback)
+    face = Face(path, min_size, fallback, spacing)
     lines = []
     for part in given:
         lines += _wrap(part, face, max_width) or [part]
@@ -196,10 +232,19 @@ def draw_line(draw: ImageDraw.ImageDraw, cx: float, top: float, line: str, face:
     else:
         pieces = [(span, marked, word_fill(number) or fill) for span, marked, number in _word_spans(line, first_word)]
     for span, marked, color in pieces:
-        for part, font in face.runs(span):
-            draw.text((x, baseline), part, font=font, fill=accent if marked else color, anchor="ls",
-                      stroke_width=stroke, stroke_fill=stroke_fill)
-            x += font.getlength(part)
+        for part, font in face.runs(span):  # 같은 글꼴로 이어지는 글자는 한 번에 그린다(커닝·진행폭은 글꼴 그대로)
+            paint = accent if marked else color
+            if face.spacing is None:
+                draw.text((x, baseline), part, font=font, fill=paint, anchor="ls", stroke_width=stroke,
+                          stroke_fill=stroke_fill)
+            else:
+                at = x
+                for char, shift, step in face.glyphs(part, font):
+                    if not char.isspace():
+                        draw.text((at + shift, baseline), char, font=font, fill=paint, anchor="ls",
+                                  stroke_width=stroke, stroke_fill=stroke_fill)
+                    at += step
+            x += face.advance(part, font)
     return width
 
 
@@ -235,6 +280,7 @@ class Ink:
     pad: tuple[int, int] = (0, 0)  # 상자 안 여백(가로, 세로)
     radius: int = 0
     gap: float = 0.1  # 줄 사이(글자 크기 배율)
+    spacing: float | None = None  # 광학 자간(글자 사이, 글자 크기 배율). None이면 글꼴 진행폭 그대로(Face)
 
     def sized(self, size: int, least: int | None = None) -> "Ink":
         return replace(self, size=size, least=self.least if least is None else least)
@@ -251,7 +297,7 @@ def fit_ink(text: str, ink: Ink, max_width: float, max_lines: int = 2) -> tuple[
     """Ink의 글꼴·크기로 맞춘다(상자가 있으면 여백만큼, 부드러운 그림자가 있으면 번지는 만큼과 테두리만큼 좁게).
     그림자가 없는 모양(굵은 테두리·반투명 띠)은 6단계·4단계와 같은 폭으로 맞춘다."""
     width = max_width - (2 * ink.pad[0] if ink.box else 0) - (2 * (ink.shadow[1] + ink.stroke) if ink.shadow else 0)
-    return fit(text, font_path(ink.font), width, ink.size, ink.least, max_lines, strong_font())
+    return fit(text, font_path(ink.font), width, ink.size, ink.least, max_lines, strong_font(), ink.spacing)
 
 
 def ink_height(lines: list[str], face: Face, ink: Ink) -> float:
