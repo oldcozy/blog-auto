@@ -33,6 +33,7 @@ import { useLeaveGuard } from "@/lib/useLeaveGuard";
 import css from "../clips.module.css";
 import { clipBadge, clipName, infoHeadline, joinTopTitle, splitTopTitle } from "../clipText";
 import { StylePicker } from "../StylePicker";
+import { CAPTION_DEFAULT, CaptionPicker } from "./CaptionPicker";
 import { MediaPanel } from "./MediaPanel";
 import { SceneEditor } from "./SceneEditor";
 import { SharePanel } from "./SharePanel";
@@ -207,6 +208,13 @@ export default function ClipPage() {
   const setMedia = (media: ClipMedia[]) => setClip((current) => (current ? { ...current, media } : current));
 
   const save = () => run(saveDraft);
+
+  // 스타일을 바꾸면 자막 스타일도 그 스타일 기본으로(사용자가 고른 것이면 그대로)
+  function changeStyle(style: ClipStyle) {
+    const d = draftRef.current!;
+    const wasDefault = !d.captionLook || d.captionLook === CAPTION_DEFAULT[d.style];
+    setDraft({ ...d, style, captionLook: wasDefault ? (CAPTION_DEFAULT[style] ?? "") : d.captionLook });
+  }
 
   // 대본 다시 쓰기 확인은 편집 단계의 '다시 만들기' 칸에서 묻는다
   function askScript() {
@@ -529,7 +537,7 @@ export default function ClipPage() {
                 <strong>스타일</strong> <span className="muted">· {CLIP_STYLES.find((s) => s.key === draft.style)?.label ?? "기본"}</span>
               </summary>
               <div style={{ marginTop: 12 }}>
-                <StylePicker value={draft.style} disabled={locked} onChange={(style) => setDraft({ ...draft, style })} />
+                <StylePicker value={draft.style} disabled={locked} onChange={changeStyle} />
               </div>
               {styleChanged && clip.scenes.length > 0 && (
                 <div className="confirm" style={{ marginTop: 12 }}>
@@ -600,6 +608,14 @@ export default function ClipPage() {
             </details>
           )}
 
+
+          {editable && CAPTION_DEFAULT[draft.style] && (
+            <CaptionPicker
+              value={draft.captionLook || CAPTION_DEFAULT[draft.style] || ""}
+              disabled={locked}
+              onChange={(captionLook) => setDraft({ ...draft, captionLook })}
+            />
+          )}
 
           {(hasScenes || editable) && !scripting && (
             <section className="card" aria-labelledby="scenes-heading">
