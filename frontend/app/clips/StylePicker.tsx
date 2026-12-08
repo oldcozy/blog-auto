@@ -33,6 +33,7 @@ export function StylePicker({
               <span className="title">
                 {style.label}
                 {style.key === "story" && <span className="muted small"> · 추천</span>}
+                {value === style.key && <span className={css.picked}>✓ 고름</span>}
               </span>
               <span className="excerpt">{style.summary}</span>
             </span>

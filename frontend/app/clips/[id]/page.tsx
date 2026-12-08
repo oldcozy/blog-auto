@@ -31,9 +31,10 @@ import { usePolling } from "@/lib/poll";
 import { useLeaveGuard } from "@/lib/useLeaveGuard";
 
 import css from "../clips.module.css";
-import { clipBadge, clipName, infoHeadline, joinTopTitle, splitTopTitle } from "../clipText";
+import { clipBadge, clipName, infoHeadline, joinTopTitle, splitTopTitle, secondsLabel } from "../clipText";
 import { StylePicker } from "../StylePicker";
 import { CAPTION_DEFAULT, CaptionPicker } from "./CaptionPicker";
+import { ClipError } from "./ClipError";
 import { MediaPanel } from "./MediaPanel";
 import { SceneEditor } from "./SceneEditor";
 import { SharePanel } from "./SharePanel";
@@ -355,7 +356,7 @@ export default function ClipPage() {
   const captionLabel = CLIP_CAPTIONS.find((c) => c.key === draft.captionLook)?.label;
   const videoSummary = [
     `장면 ${draft.scenes.length}개`,
-    `약 ${Math.round(total)}초`,
+    secondsLabel(total),
     draft.style === "story" ? (clip.voice_status === "ready" ? "목소리 있음" : "목소리 없음") : "",
     captionLabel ? `자막 ${captionLabel}` : "",
   ]
@@ -382,9 +383,9 @@ export default function ClipPage() {
         <span className={`badge ${clipBadge(clip)}`}>{clip.status_label}</span>
         <span>{clip.style_label || "기본"}</span>
         {clip.video_url && !clip.video_stale ? (
-          <span>{clip.video_seconds.toFixed(1)}초</span>
+          <span>{secondsLabel(clip.video_seconds)}</span>
         ) : (
-          hasScenes && <span>{total.toFixed(1)}초</span>
+          hasScenes && <span>{secondsLabel(total)}</span>
         )}
         {clip.voice_status === "ready" && <span>목소리 있음</span>}
         {dirty && <span>저장 안 됨</span>}
@@ -423,11 +424,7 @@ export default function ClipPage() {
           </div>
         </div>
       )}
-      {clip.error && !working && (
-        <p className={`notice ${clip.status === "failed" ? "error" : "warn"}`} role="status">
-          {clip.error}
-        </p>
-      )}
+      {clip.error && !working && <ClipError text={clip.error} tone={clip.status === "failed" ? "error" : "warn"} />}
 
       {step === "video" && (
         <>
@@ -620,7 +617,7 @@ export default function ClipPage() {
           {(hasScenes || editable) && !scripting && (
             <section className="card" aria-labelledby="scenes-heading">
               <h2 id="scenes-heading">장면</h2>
-              {!hasScenes && <p className="card-sub">아직 장면이 없어요. 위 [대본 만들기]를 누르거나 직접 더해요.</p>}
+              {!hasScenes && <p className="card-sub">아직 장면이 없어요. 대본을 만들거나 장면을 더해 주세요.</p>}
               {hasScenes && draft.style === "story" && clip.voice_status === "ready" && (
                 <p className="card-sub">목소리를 올려서 장면 길이는 목소리에 맞춰져요. 자막 글자는 그대로 쓰여요.</p>
               )}

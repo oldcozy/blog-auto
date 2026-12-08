@@ -1,7 +1,7 @@
 import { CLIP_LIMITS, type ClipMedia, type ClipPhoto, type ClipScene, type ClipStyle } from "@/lib/api";
 
 import css from "../clips.module.css";
-import { plainSceneText } from "../clipText";
+import { plainSceneText, secondsLabel } from "../clipText";
 import { mediaLabel } from "./MediaPanel";
 
 /** 장면 그림 고르기 값: 글 사진 'p:번호', 직접 올린 소재 'm:id'. */
@@ -85,8 +85,9 @@ export function SceneEditor({
 
   return (
     <>
+      {scenes.length > 0 && (
       <p className="muted small" style={{ margin: "0 0 8px" }} aria-live="polite">
-        장면 {scenes.length}개 · 모두 {total.toFixed(1)}초
+        장면 {scenes.length}개 · 모두 {secondsLabel(total)}
         {over
           ? ` · ${CLIP_LIMITS.totalMax}초를 넘어요`
           : style === "shorts" || style === "story"
@@ -99,7 +100,8 @@ export function SceneEditor({
               ? " · 20~40초가 알맞아요"
               : ""}
       </p>
-      {style === "story" && !readOnly && (
+      )}
+      {style === "story" && !readOnly && scenes.length > 0 && (
         <p className="muted small" style={{ margin: "0 0 8px" }}>
           &quot; / &quot;로 자막 끊을 곳을, ==낱말==로 색을 바꿔 보일 핵심어를 정할 수 있어요. 표시는 영상에 안 나와요.
         </p>
@@ -142,7 +144,7 @@ export function SceneEditor({
                   {readOnly ? (
                     <span className="muted small">
                       {item ? mediaLabel(item, mediaIndex(item.id)) : `사진 ${scene.photo}`}
-                      {isVideo ? ` · ${scene.start ?? 0}초부터` : ""} · {scene.seconds}초
+                      {isVideo ? ` · ${scene.start ?? 0}초부터` : ""} · {secondsLabel(scene.seconds)}
                     </span>
                   ) : (
                     <>

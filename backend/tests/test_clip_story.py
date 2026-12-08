@@ -316,3 +316,56 @@ def test_share_description_format():
                     "자세한 후기는 블로그에 있어요")
     assert share.description("요약", "앙호두", "") == "요약\n\n📍앙호두\n\n자세한 후기는 블로그에 있어요"  # 위치가 없으면 뺀다
     assert len(share.description("가" * 5000, "a", "b")) <= share.DESCRIPTION_MAX
+
+
+# ---------- 글자 간격(12-08 메인 견본 확인: 손글씨가 '소 금빵'처럼 들쭉날쭉) ----------
+
+@pytest.mark.parametrize("caption", ["clean", "outline", "band", "hand", "box", "round", "serif"])
+def test_caption_width_same_whole_or_in_pieces(caption):
+    """핵심어 조각(==)으로 나눠 그려도 한 번에 잰 폭과 거의 같고, 실제로 그린 글자 폭도 잰 폭 안에 들어간다."""
+    from PIL import ImageDraw
+
+    from app.clips import captions, richtext
+
+    ink = captions.LOOKS[caption].caption
+    face = richtext.Face(richtext.font_path(ink.font), ink.size, richtext.strong_font(), ink.spacing)
+    plain, marked = "같이 마신 소금빵까지", "같이 마신 ==소금==빵까지"
+    assert face.width(marked) == pytest.approx(face.width(plain), rel=0.01)
+    if ink.spacing is None:  # 글꼴 진행폭 그대로: 줄 전체를 한 번에 잰 폭(커닝 포함)과 같다
+        assert face.width(plain) == pytest.approx(face.main.getlength(plain), rel=0.01)
+    layer = Image.new("L", (1600, 300))
+    richtext.draw_line(ImageDraw.Draw(layer), 800, 60, marked, face, fill=255, accent=255)
+    left, _, right, _ = layer.getbbox()
+    assert right - left <= face.width(plain) + 4 and right - left >= face.width(plain) * 0.85
+
+
+def test_hand_letters_have_even_gaps():
+    """손글씨(개구)는 글자 모양보다 진행폭이 넓고 들쭉날쭉해 광학 자간으로 잇는다: 그린 글자 사이 빈칸이 고르다."""
+    from PIL import ImageDraw
+
+    from app.clips import captions, richtext
+
+    ink = captions.LOOKS["hand"].caption
+    path = richtext.font_path(ink.font)
+    if path == richtext.strong_font():
+        pytest.skip("꾸밈 글꼴이 없는 PC(Docker 이미지에서 확인)")
+    def gaps(spacing):
+        """글자마다 따로 그려(draw_line과 같은 자리) 잉크 상자 사이 빈칸을 잰다."""
+        face = richtext.Face(path, ink.size, richtext.strong_font(), spacing)
+        boxes, x = [], 100.0
+        for char in "소금빵까지":
+            layer = Image.new("L", (1600, 300))
+            if spacing is None:
+                ImageDraw.Draw(layer).text((x, 200), char, font=face.main, fill=255, anchor="ls")
+                x += face.main.getlength(char)
+            else:
+                (_, shift, step), = face.glyphs(char, face.main)
+                ImageDraw.Draw(layer).text((x + shift, 200), char, font=face.main, fill=255, anchor="ls")
+                x += step
+            boxes.append(layer.getbbox())
+        return [b[0] - a[2] for a, b in zip(boxes, boxes[1:])]
+
+    old, new = gaps(None), gaps(ink.spacing)
+    assert max(new) - min(new) <= 2, new  # 고르다
+    assert max(old) - min(old) > 10, old  # 예전(글꼴 진행폭)은 '소'와 '금' 사이만 크게 벌어졌다
+    assert abs(sum(new) / len(new) - ink.size * ink.spacing) <= 2

@@ -25,7 +25,7 @@ const SAMPLE: Record<ClipCaption, string> = {
 /** 스타일마다 고르지 않았을 때의 자막 스타일(서버 captions.DEFAULTS와 같다). 기본형·정보형은 고르기 없음. */
 export const CAPTION_DEFAULT: Partial<Record<string, ClipCaption>> = { story: "clean", shorts: "clean" };
 
-/** 자막 스타일 7개(7단계 '추가 5', '추가 7'에서 기본 clean을 맨 앞에): 견본 그림 칩, 휴대폰에서 한 줄에 3개. */
+/** 자막 스타일 7개(7단계 '추가 5', '추가 7'에서 기본 clean을 맨 앞에): 견본 그림 칩, 가로로 미는 한 줄. 고른 칩은 강조색 테두리 + ✓. */
 export function CaptionPicker({
   value,
   disabled,
@@ -51,7 +51,10 @@ export function CaptionPicker({
           >
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img src={SAMPLE[item.key]} alt="" loading="lazy" />
-            <span>{item.label}</span>
+            <span>
+              {value === item.key ? "✓ " : ""}
+              {item.label}
+            </span>
           </button>
         ))}
       </div>

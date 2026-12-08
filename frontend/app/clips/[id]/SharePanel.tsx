@@ -5,6 +5,8 @@ import { useState } from "react";
 import { clipApi, type Clip } from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
 
+import { secondsLabel } from "../clipText";
+
 const sizeLabel = (bytes: number) => (bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)}MB` : `${Math.round(bytes / 1024)}KB`);
 
 /** 올릴 곳마다 다른 것: 제목 칸이 있는지, 해시태그 몇 개가 알맞은지. */
@@ -60,7 +62,7 @@ export function SharePanel({
         {clip.video_url ? (
           <>
             <p className="muted small" style={{ margin: "0 0 8px" }}>
-              1080×1920 · {clip.video_seconds.toFixed(1)}초 · {sizeLabel(clip.video_bytes)}
+              1080×1920 · {secondsLabel(clip.video_seconds)} · {sizeLabel(clip.video_bytes)}
             </p>
             <div className="actions">
               <a className="btn primary grow" href={clipApi.downloadUrl(clip.id)} download>
@@ -90,6 +92,11 @@ export function SharePanel({
       <section className="card" aria-labelledby="places-heading">
         <h2 id="places-heading">올릴 곳</h2>
         {stale && <p className="hint">고친 설명글은 저장한 뒤 복사할 수 있어요.</p>}
+        {!clip.caption.trim() && (
+          <p className="hint" style={{ margin: "0 0 8px" }}>
+            설명글이 비어 있어요. 위 [설명글·해시태그 고치기]에서 한 줄 요약을 적으면 같이 복사돼요.
+          </p>
+        )}
         {clip.share_text && (
           <p className="muted small" style={{ whiteSpace: "pre-line", margin: "0 0 8px" }} aria-label="복사될 설명">
             {clip.share_text}

@@ -38,3 +38,30 @@ export function plainSceneText(text: string): string {
     .map((line) => line.replace(/(?<!\d)\/|\/(?!\d)/g, " ").split(/\s+/).filter(Boolean).join(" "))
     .join("\n");
 }
+
+/** 길이 표시(화면 어디서나 같은 형식): 30초 안은 소수 한 자리("2.5초"), 30초부터는 정수("32초"). */
+export function secondsLabel(seconds: number): string {
+  const value = Number(seconds) || 0;
+  return value >= 30 ? `${Math.round(value)}초` : `${value.toFixed(1)}초`;
+}
+
+/**
+ * 서버 오류 문구 나누기: 앞 문장("대본을 만들지 못했어요.")은 누구나 보고, 뒤(원인·명령 같은 기술 내용)는 관리자만 '자세히'로.
+ * 서버(worker)는 늘 쉬운 앞 문장 + 원인 순으로 적는다.
+ */
+export function splitClipError(text: string): { head: string; detail: string } {
+  const value = (text ?? "").trim();
+  const match = value.match(/^(.+?(?:요|다)\.)\s*([\s\S]*)$/);
+  if (!match) return { head: value, detail: "" };
+  const [, head, rest] = match;
+  const keep = rest.match(/^지금 장면 표는 그대로예요\.\s*/); // 쉬운 덧붙임은 앞 문장에 남긴다
+  return keep ? { head: `${head} ${keep[0].trim()}`, detail: rest.slice(keep[0].length).trim() } : { head, detail: rest.trim() };
+}
+
+/** 실패 뒤 할 일 한 줄(앞 문장으로 어떤 일이 실패했는지 고른다). */
+export function clipErrorHint(head: string): string {
+  if (head.startsWith("대본")) return "잠시 뒤 [대본 만들기]나 [대본 다시 쓰기]를 다시 눌러 주세요. 계속되면 관리자에게 알려 주세요.";
+  if (head.startsWith("영상")) return "잠시 뒤 [영상 만들기]를 다시 눌러 주세요. 계속되면 관리자에게 알려 주세요.";
+  if (head.startsWith("목소리")) return "목소리 파일을 다시 올리거나 목소리 없이 만들어 주세요. 계속되면 관리자에게 알려 주세요.";
+  return "잠시 뒤 다시 해 주세요. 계속되면 관리자에게 알려 주세요.";
+}
