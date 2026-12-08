@@ -9,7 +9,7 @@ const sizeLabel = (bytes: number) => (bytes >= 1024 * 1024 ? `${(bytes / 1024 / 
 
 /** 올릴 곳마다 다른 것: 제목 칸이 있는지, 해시태그 몇 개가 알맞은지. */
 const PLACES = [
-  { key: "youtube", label: "유튜브 쇼츠", title: true, tags: 3 },
+  { key: "youtube", label: "유튜브 쇼츠", title: true, tags: 5 },
   { key: "instagram", label: "인스타 릴스", title: false, tags: 5 },
   { key: "naver", label: "네이버 클립", title: true, tags: 10 },
 ] as const;
@@ -91,7 +91,7 @@ export function SharePanel({
         <h2 id="places-heading">올릴 곳</h2>
         {stale && <p className="hint">고친 설명글은 저장한 뒤 복사할 수 있어요.</p>}
         {PLACES.map((place) => {
-          const desc = [clip.caption, tags(place.tags)].filter(Boolean).join("\n\n");
+          const desc = [clip.share_text, tags(place.tags)].filter(Boolean).join("\n\n");
           return (
             <div key={place.key} style={{ padding: "10px 0", borderTop: "1px solid var(--border)" }}>
               <h3 style={{ margin: "0 0 8px" }}>{place.label}</h3>

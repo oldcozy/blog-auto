@@ -56,7 +56,16 @@ TONE_RULES = f"""[말투] 어느 스타일이든 지킵니다.
 
 # ---------- 해설형 자막 품질(7단계, docs/tasks/clips.md '자막 품질'). 나중에 고치기 쉽게 숫자·문구를 여기 모은다 ----------
 STORY_CHUNK_SYLLABLES = 10  # 자막 덩어리 하나(한 호흡) 한글 음절 안팎. 서버는 scenes.CHUNK_SYLLABLES_LONG을 넘으면 다시 나눈다
-STORY_KEYWORDS = (3, limits.KEYWORDS_MAX)  # 영상 전체 핵심어(==) 수
+STORY_KEYWORDS = (2, limits.KEYWORDS_MAX)  # 영상 전체 핵심어(==) 수(12-08 '추가 7': 2~4개)
+STORY_HOOK_SYLLABLES = (12, 16)  # 첫 문장(2초 안) 한글 음절
+STORY_NAME_SECONDS = (2, 7)  # 가게 이름을 말로 한 번 말할 때(초)
+STORY_MENUS = (2, 5)  # 본문에서 다룰 메뉴(또는 볼거리) 수
+STORY_SECONDS = (20, 30)  # 보통 길이(최대는 scenes.STYLES의 total_max)
+STORY_HOOKS = (  # 실제 쇼츠 22편의 첫 문장 유형(docs/tasks/clips.md '레퍼런스'). 사실만
+    "가격·가성비(예: 만 원에 이 구성이요)", "내 추천(예: 청주에서 제일 자주 가는 빵집)", "유명세·화제(글에 있을 때만)",
+    "수고·거리(예: 한 시간 줄 서서 먹은)", "신상·발견(예: 이번 주에 문 연)", "궁금증 질문(예: 트리가 네 군데 있는 카페, 가 보셨어요?)",
+    "현장 감탄(예: 문 열자마자 버터 냄새가)", "눈 끄는 그림 + 소리 말(예: 바삭, 이 소리 들리세요?)",
+)
 STORY_CLICHES = ("분위기 좋아요", "강추", "꼭 가 보세요", "맛있어요(만으로 끝나는 말)", "인생 ○○", "가성비 최고", "재방문 의사")
 STORY_CHUNK_GOOD = "창가 쪽 자리부터 / 보면 / 햇빛이 길게 / 들어와요"
 STORY_CHUNK_BAD = "창가 쪽 / 자리부터 보면 햇빛이 / 길게 들어와요"
@@ -70,8 +79,8 @@ STORY_EXAMPLE = [  # 좋은 해설 예(가짜 가게). 사실은 늘 글·가게
     "커피 없이도 / 하나 금방 비웠어요",
 ]
 STORY_TEXT_RULES = f"""- 자막 끊기: 가운데 장면 text 안에서 자막이 바뀔 자리를 " / "로 표시합니다. 덩어리 하나 = 말할 때 한 호흡, 뜻이 이어지는 단위(1~3낱말, 한글 {STORY_CHUNK_SYLLABLES}음절 안팎). 조사·어미는 앞 낱말에 붙이고, 꾸미는 말과 꾸밈 받는 말은 가르지 않습니다. 좋은 예: "{STORY_CHUNK_GOOD}" / 나쁜 예: "{STORY_CHUNK_BAD}". "/"는 화면에 나오지 않습니다.
-- 핵심어: 영상 전체에서 {STORY_KEYWORDS[0]}~{STORY_KEYWORDS[1]}개만 ==낱말== 처럼 감쌉니다. 가격·메뉴 이름·숫자·이 가게만의 특징만 고르고, 한 덩어리에 하나까지. 꾸미려고 감싸지 않습니다(첫 장면과 마지막 장면에는 쓰지 않음).
-- 말맛: 문장마다 구체적인 것 하나(숫자, 메뉴 이름, 직접 본 것, 사진 메모의 감상)를 담습니다. 뻔한 말({", ".join(STORY_CLICHES)})로 채우지 않습니다. 첫 문장은 짧게, 묻는 말이나 의외의 사실 하나로 엽니다. 말끝이 '~요' 하나로만 반복되지 않게 '~더라고요', '~인데', '~거든요', '~했어요'처럼 자연스럽게 섞습니다.
+- 핵심어: 영상 전체에서 {STORY_KEYWORDS[0]}~{STORY_KEYWORDS[1]}개만 ==낱말== 처럼 감쌉니다. 가격·숫자·메뉴 이름 한 낱말만 고르고(예: ==3200원==, ==소금빵==), 한 덩어리에 하나까지. 꾸미려고 감싸지 않습니다.
+- 말맛: 문장마다 구체적인 것 하나(숫자, 메뉴 이름, 직접 본 것, 사진 메모의 감상)를 담습니다. 뻔한 말({", ".join(STORY_CLICHES)})로 채우지 않습니다. 말끝이 '~요' 하나로만 반복되지 않게 '~더라고요', '~인데', '~거든요', '~했어요'처럼 자연스럽게 섞습니다.
 - 좋은 해설 예(다른 가게입니다. 말투와 끊는 모양만 보고, 사실은 재료에서만 가져옵니다): {" → ".join(f'"{line}"' for line in STORY_EXAMPLE)}"""
 
 
@@ -226,16 +235,17 @@ def _style_rules(request: ScriptRequest) -> tuple[str, str, str, str]:
 5. {outro} 길이는 {seconds}. 대부분 2~3초로."""
         example = example.replace('"scenes"', '"top_title": {{"small": "작은 줄", "big": "큰 제목 첫 줄\\n둘째 줄"}}, "scenes"', 1)
     elif request.style == "story":
-        intro = (f"목소리가 처음부터 끝까지 한 흐름으로 설명하는 세로 영상({rules.total_min:g}~{rules.total_max:g}초)입니다. "
-                 "목소리는 글쓴이가 나중에 CapCut의 '텍스트 음성 변환'으로 장면 자막을 읽혀 붙입니다. 첫 장면은 가게 이름 카드, "
-                 "마지막 장면은 가게 정보 카드 위로 해설이 흐르고, 가운데 장면은 해설이 1~3낱말씩 자막으로 나옵니다.")
+        intro = (f"목소리가 처음부터 끝까지 한 흐름으로 설명하는 세로 영상(보통 {STORY_SECONDS[0]}~{STORY_SECONDS[1]}초, "
+                 f"최대 {rules.total_max:g}초)입니다. 목소리는 글쓴이가 나중에 CapCut의 '텍스트 음성 변환'으로 장면 자막을 읽혀 붙입니다. "
+                 "가게 이름 카드나 정보 카드는 없습니다. 모든 장면이 사진(또는 직접 찍은 영상) 위에 해설이 1~3낱말씩 자막으로 나옵니다.")
         tone = ("이 스타일의 결은 옆 사람에게 차분히 설명해 주는 해설입니다. 장면 자막을 이어 읽으면 하나의 자연스러운 "
                 "말이 되어야 합니다(쓰는 글이 아니라 말하는 문장).")
         body = f"""1. 장면은 {rules.scenes_min}~{rules.scenes_max}개. 장면마다 text는 그 장면 동안 읽을 해설 한 구간입니다. 모든 장면의 text를 순서대로 이으면 하나의 해설이 됩니다. 구간은 문장 중간에서 끊어도 됩니다(예: "입구부터 트리가 있어서" → "안쪽으로 들어갈수록 더 반짝여요").
-2. 첫 장면(인트로 카드): 해설의 첫 문장, 고른 기획의 hook. 듣는 사람에게 묻는 자연스러운 질문도 됩니다(예: "트리가 네 군데 있는 카페, 가 보셨어요?"). [말투]의 물음표 금지는 이 첫 문장에만 예외이고, 낚시성 과장은 여전히 안 됩니다.
-3. 가운데 장면: 구간마다 한글 8~20음절({rules.text_max}자 안쪽, 한 줄, " / " 표시는 세지 않음). 그 구간 말에 맞는 사진(또는 직접 찍은 소재)을 고릅니다. 자막 끊기·핵심어·말맛은 아래 규칙대로.
-4. 마지막 장면(가게 정보 카드): 마무리 한마디(맛이나 느낌 한 줄) + "자세한 건 블로그에" 같은 말. 주소·영업시간은 카드가 보여 주니 읽지 않습니다.
-5. 해설 전체는 한글 약 120~220음절(초당 6.5음절로 읽어 20~35초). 장면 길이는 서버가 읽는 속도로 정하니 seconds는 대강 적어도 됩니다.
+2. 첫 장면(0초): 가장 먹음직스럽거나 눈길을 끄는 사진(또는 영상). text는 2초 안에 끝나는 첫 문장(한글 {STORY_HOOK_SYLLABLES[0]}~{STORY_HOOK_SYLLABLES[1]}음절), 고른 기획의 hook을 아래 유형 하나로: {"; ".join(STORY_HOOKS)}. 재료에 있는 사실만 쓰고, 낚시성 과장은 안 됩니다. [말투]의 물음표 금지는 이 첫 문장에만 예외입니다.
+3. 가게 이름: {STORY_NAME_SECONDS[0]}~{STORY_NAME_SECONDS[1]}초 사이(둘째나 셋째 장면) 해설에서 한 번 말합니다(예: "여기는 청주 ○○인데요"). 그 뒤로는 되풀이하지 않습니다.
+4. 가운데 장면: 메뉴를 먹은 순서나 둘러본 순서대로 {STORY_MENUS[0]}~{STORY_MENUS[1]}가지. 메뉴마다 1~2문장, "이름 → 맛·식감 하나"(예: "소금빵은 / 겉이 얇게 바삭해요"). 가격·숫자는 글에 있는 그대로 메뉴와 붙여서, 가격은 앞쪽에서 말합니다. 글에 아쉬운 점이 있으면 솔직하게 하나까지만. 구간마다 한글 8~20음절({rules.text_max}자 안쪽, 한 줄, " / " 표시는 세지 않음)이고, 그 구간 말에 맞는 사진(또는 직접 찍은 소재)을 고릅니다.
+5. 마지막 장면: 한 문장으로 끝냅니다(추천 한마디나 짧은 질문). 사진은 첫 장면과 같은 사진(서버가 맞춥니다). 주소·영업시간·"자세한 건 블로그에" 같은 안내는 영상에서 말하지 않습니다(설명란에 앱이 붙입니다).
+6. 해설 전체는 한글 약 {round(STORY_SECONDS[0] * limits.SYLLABLES_PER_SECOND)}~{round(STORY_SECONDS[1] * limits.SYLLABLES_PER_SECOND)}음절(초당 {limits.SYLLABLES_PER_SECOND:g}음절로 읽어 {STORY_SECONDS[0]}~{STORY_SECONDS[1]}초). 장면 길이는 서버가 읽는 속도로 정하니 seconds는 대강 적어도 됩니다.
 {STORY_TEXT_RULES}"""
     elif request.style == "info":
         intro = (f"한국 맛집 정보 쇼츠처럼 위쪽에 큰 제목 띠가 내내 고정되고 가운데 사진, 아래 자막이 나오는 세로 영상"
@@ -350,7 +360,7 @@ def build_prompt(request: ScriptRequest) -> str:
 {rules}
 6. 사실은 그대로 지킵니다: 가격·메뉴 이름·영업시간·위치·무료 주차 같은 조건은 글 본문·가게 정보 블록·사진 설명에 있는 것만 씁니다. 없는 메뉴·가격·순위·숫자를 지어내지 않습니다(느낌과 의견은 당신의 말이어도 됩니다).
 7. 이모지는 쓰지 않습니다(영상 글꼴에 없음).
-8. caption: 올릴 때 쓸 설명글. 고른 기획에 맞춰 당신의 말로 2~4문장, 300자 안쪽(사실은 6번 규칙대로). hashtags: 해시태그 5~{limits.HASHTAGS_MAX}개('#' 없이, 띄어쓰기 없이).
+8. caption: 올릴 때 설명란 맨 위에 둘 한 줄 요약(고른 기획에 맞춘 당신의 말 한 문장, 80자 안쪽, 사실은 6번 규칙대로). 글에 대표 메뉴 가격이 있으면 둘째 줄에 '메뉴 이름 가격'만(예: 소금빵 3,200원). 가게 이름·위치·'블로그에' 안내는 앱이 붙이니 쓰지 않고, 이모지도 쓰지 않습니다. hashtags: 해시태그 5~{limits.HASHTAGS_MAX}개('#' 없이, 띄어쓰기 없이).
 
 [답 형식] 아래 모양의 JSON 하나만 답합니다(plan을 먼저 채웁니다). 설명이나 코드 블록 표시는 붙이지 않습니다.
 {example}
@@ -532,11 +542,11 @@ def fake_answer(prompt: str, request: ScriptRequest) -> str:
     pick = lambda i: photos[i % len(photos)].position  # noqa: E731
     lines = [p.note or p.caption for p in photos[1:]] or []
     if request.style == "story":
-        lines_story = ["창가 쪽 자리부터 / 보면", "햇빛이 길게 / 들어와서", "사진이 / 잘 나오는 편이에요", "자리 사이도 / 넉넉해서",
-                       "오래 앉아 있기 / 편했고", "==메뉴==는 많지 않은 / 대신", "하나씩 / 정성이 느껴졌어요"]
+        lines_story = [f"여기는 / {name}인데요", "창가 쪽 자리부터 / 보면", "햇빛이 길게 / 들어와서", "==대표 메뉴==는 / 겉이 바삭하고",
+                       "속은 / 촉촉한 편이에요", "자리 사이도 / 넉넉해서", "오래 앉아 있기 / 편했어요"]
         scenes = [{"photo": pick(0), "text": hook, "seconds": 2}]
         scenes += [{"photo": pick(i + 1), "text": line, "seconds": 2} for i, line in enumerate(lines_story)]
-        scenes.append({"photo": pick(len(scenes)), "text": "다시 가고 싶은 곳, 자세한 건 블로그에 적어 뒀어요", "seconds": 2.5})
+        scenes.append({"photo": pick(0), "text": "천천히 쉬어 가기 / 좋은 곳이에요", "seconds": 2})
     elif request.style == "shorts":
         bodies = ["들어서자마자", "창가 자리가 먼저 보여서", "천천히 둘러보게 돼요", "자리 사이가 넉넉한 편이라",
                   "오래 앉아 있기 좋았어요"]
@@ -565,7 +575,7 @@ def fake_answer(prompt: str, request: ScriptRequest) -> str:
     answer = {
         "plan": plan,
         "scenes": scenes,
-        "caption": f"{name}, {plan['concepts'][plan['chosen']]['title']}로 담아 봤어요. 자세한 이야기는 블로그에 적어 두었어요.",
+        "caption": f"{name}, {plan['concepts'][plan['chosen']]['title']}로 담아 봤어요",
         "hashtags": [name.replace(" ", ""), *(request.area.split() if request.area else []), "맛집", "후기"],
     }
     if request.style == "info":

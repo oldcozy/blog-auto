@@ -270,7 +270,7 @@ def align(texts: list[str], words: list | None, voice_seconds: float) -> Timing:
     last_word = max((end for _, end in times), default=0.0)
     end = max(voice_seconds, last_word) + 0.5
     if len(texts) > 1:
-        end = max(end, bounds[-1] + limits.OUTRO_SECONDS[0])
+        end = max(end, bounds[-1] + limits.LAST_SECONDS_MIN)
     else:
         end = max(end, MIN_SCENE)
     bounds.append(end)

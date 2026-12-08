@@ -27,6 +27,7 @@ from app.clips import effects as fx_rules
 from app.clips import media as media_files
 from app.clips import music as music_files
 from app.clips import scenes as limits
+from app.clips import share
 from app.clips import voice as voice_files
 from app.db import get_session
 from app.routes_common import _check_not_stale, _scope_filter, _upload_root, logger, settings
@@ -87,7 +88,7 @@ class EffectsIn(BaseModel):
     motion: bool | None = None
     karaoke: bool | None = None
     color: Literal["none", "warm", "clean", "film"] = "none"
-    caption: Literal["outline", "band", "hand", "box", "round", "serif", "bold"] | None = None
+    caption: Literal["clean", "outline", "band", "hand", "box", "round", "serif", "bold"] | None = None
 
 
 class ClipUpdate(BaseModel):
@@ -169,6 +170,7 @@ class ClipOut(BaseModel):
     scenes: list[dict]
     total_seconds: float
     caption: str
+    share_text: str  # 올릴 때 설명란 글(요약 → 📍가게·위치 → 블로그 안내, 해시태그 빼고). app/clips/share.py
     hashtags: list[str]
     music_id: int | None
     music_title: str
@@ -305,6 +307,8 @@ def clip_out(clip: models.Clip, user: models.User) -> ClipOut:
         post_id=clip.post_id, post=_post_out(clip.post), scenes=list(clip.scenes or []),
         total_seconds=limits.total_seconds(clip.scenes or []),
         caption=clip.caption or "", hashtags=list(clip.hashtags or []),
+        share_text=share.description(clip.caption or "", _post_name(clip.post) if clip.post else "",
+                                     short_area(clip.post.store_address or "") if clip.post else ""),
         music_id=clip.music_id, music_title=(clip.music.title if clip.music else ""),
         sound=clip.sound or "music", sound_label=SOUND_LABELS.get(clip.sound or "music", ""),
         media=[media_out(item) for item in clip.media],

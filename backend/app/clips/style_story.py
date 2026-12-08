@@ -1,53 +1,115 @@
-"""해설형(키 `story`, 6단계, docs/tasks/clips.md '고정 형식').
+"""해설형(키 `story`, 6단계, docs/tasks/clips.md '고정 형식'·'레퍼런스').
 
 사용자가 고른 참고 쇼츠(목소리가 한 흐름으로 설명하고, 자막은 말과 맞춘 1~3낱말 덩어리)를 따른다.
-목소리는 앱이 만들지 않고 사용자가 CapCut에서 SRT 자막에 붙인다. 자막 시간은 읽는 속도로 정한다(scenes.caption_chunks).
+목소리는 앱이 만들지 않고 사용자가 올리거나 CapCut에서 SRT 자막에 붙인다. 자막 시간은 읽는 속도로 정한다(scenes.caption_chunks).
 
-- 인트로(첫 장면, 1.5~2.2초): 대표 사진 위에 '지역 + 업종' 배지와 가게 이름. 글 제목의 장소 부분과 가게 정보에서만 가져온다
-- 본문: 사진·영상이 화면 가득(아주 느린 확대, 정사각·가로 사진은 가로 훑기, 영상은 그대로). 자막은 화면 세로 47% 높이 가운데,
-  덩어리(AI가 ' / '로 정함, 7단계)가 차례로 바뀐다. 핵심어(==)는 강조 색만(크기·움직임 변화 없음)
-- 아우트로(마지막 장면, 2~3초): 사진을 어둡게 깔고 가게 정보 카드(이름·지역·주소·영업시간·전화 중 적힌 것) + '자세한 건 블로그에'
-- 인트로·아우트로에는 덩어리 자막을 얹지 않는다(카드가 화면을 맡고, 해설은 SRT로 CapCut 목소리가 읽는다)
-- 글자 모양은 고른 자막 스타일(7단계, app/clips/captions.py). 기본 '굵은 테두리'는 6단계 모양 그대로
-  (검은고딕 84px 흰 글씨 + 검은 테두리 9px, 노란 배지·노란 '자세한 건 블로그에')
+7단계 '추가 7'(실제 쇼츠 22편, 2026-12-08 사용자 결정): 인트로 카드(지역 배지 + 가게 이름)와 아우트로 카드(가게 정보 +
+'자세한 건 블로그에')를 뺐다. 22편 중 그런 카드를 쓴 영상은 없었다. 가게 이름은 처음 몇 초 안에 말·자막으로 한 번, 위치와 블로그
+안내는 올릴 때 설명란으로.
+- 모든 장면: 사진·영상이 화면 가득. 자막은 화면 세로 47% 높이 가운데, 덩어리(AI가 ' / '로 정함)가 차례로 바뀐다.
+  핵심어(==)는 강조 색만(크기·움직임 변화 없음). 첫 장면과 마지막 장면은 같은 그림(scenes.normalize_ai_scenes)
+- 컷: 1.5초가 넘는 장면은 같은 그림을 다른 구도(넓게 → 가깝게, 다른 부분)로 2~3컷 나눈다(평균 컷 약 1.2초). 컷은 한 장면 조각
+  안에서 zoompan·crop 식으로만 바꿔 ffmpeg를 더 부르지 않는다(노트북 render 시간·메모리를 늘리지 않게). 자막 덩어리 시간은 컷과 따로 간다
+- 글자 모양은 고른 자막 스타일(7단계, app/clips/captions.py, 기본 'clean')
 
 자막 덩어리는 화면 전체가 아니라 자막 띠 크기(1080×CAPTION_BAND) 그림으로 만들어 그 자리에만 겹친다(메모리·계산을 줄인다).
 """
 
-from dataclasses import replace
+import math
 from pathlib import Path
 
-from PIL import Image, ImageDraw
+from PIL import Image
 
 from app.clips import captions, richtext
 from app.clips import scenes as limits
 from app.clips.render import (
-    FPS, HEIGHT, SAFE_BOTTOM, SAFE_LEFT, SAFE_TOP, TEXT_WIDTH, WIDTH, Look, SceneJob, ffmpeg_head, prepare_photo,
-    scene_frames, scene_kind, segment_tail, source_args, source_filter,
+    FPS, HEIGHT, PAN_FROM, PAN_TO, SAFE_LEFT, SOURCE_SCALE, TEXT_WIDTH, WIDTH, Look, SceneJob, ffmpeg_head,
+    is_pan_photo, prepare_photo, scene_frames, segment_tail, source_args, source_filter, video_chain,
 )
-
-WHITE = (255, 255, 255, 255)
-INK = (0, 0, 0, 255)
-ACCENT = captions.YELLOW
 
 CAPTION_CENTER = round(HEIGHT * 0.47)  # 약 902
 CAPTION_BAND = 300
 
-INTRO_TOP = 640
-NAME_SIZE, NAME_MIN = 118, 64  # 인트로 가게 이름(굵은 테두리 기준. 다른 모양은 글꼴 크기 비율대로)
-LABEL_SIZE = 34  # 아우트로 정보 이름표
-LABEL_FILL = captions.GRAY
-
-OUTRO_TAGLINE = "자세한 건 블로그에"
-ZOOM = 1.05  # 기본 확대(편집 효과가 없을 때와 같다. 효과가 있으면 Effects.zoom)
 POP_SECONDS, POP_SCALE = 0.08, 1.15  # 튀어나오는 자막('강하게'만)
 END_FADE = 0.4
 DIM = 0.3  # 가라오케 + 핵심어(7단계): 읽지 않는 낱말은 글자색을 바탕(상자 색, 없으면 검정) 쪽으로 30% 섞는다
+
+# 컷 나누기('추가 7'): 장면이 CUT_SECONDS보다 길면 ceil(길이 / CUT_SECONDS)컷(최대 CUTS_MAX)
+CUT_SECONDS = 1.5
+CUTS_MAX = 3
+# 컷마다 구도 (시작 확대, 가로 초점, 세로 초점): 넓게 → 가깝게(왼쪽 위) → 더 가깝게(오른쪽 아래)
+FRAMINGS = ((1.0, 0.5, 0.5), (1.3, 0.35, 0.4), (1.55, 0.65, 0.62))
+# 넓은 사진(가로로 훑기)의 컷마다 훑는 범위
+PAN_RANGES = ((PAN_FROM, 0.42), (0.62, PAN_TO), (0.4, 0.55))
+VIDEO_SKIP_MAX = 1.5  # 영상 장면 컷 사이에 건너뛰는 원본 시간(초) 상한
+VIDEO_SLACK_MIN = 0.6  # 영상이 장면보다 이만큼은 길어야 컷으로 나눈다
 
 
 def _dim(ink: richtext.Ink) -> tuple:
     base = ink.box or (0, 0, 0, 255)
     return tuple(round(a * (1 - DIM) + b * DIM) for a, b in zip(ink.fill[:3], base[:3])) + (ink.fill[3],)
+
+
+def cut_starts(frames: int) -> list[int]:
+    """장면 안 컷마다 시작 프레임. 한 컷이면 [0]."""
+    count = min(CUTS_MAX, max(1, math.ceil(frames / FPS / CUT_SECONDS - 1e-6)))
+    return [round(frames * k / count) for k in range(count)]
+
+
+def _piecewise(starts: list[int], values: list[str], var: str = "on") -> str:
+    """컷마다 다른 식: if(lt(on,F1),A,if(lt(on,F2),B,C))."""
+    expr = values[-1]
+    for start, value in zip(reversed(starts[1:]), reversed(values[:-1])):
+        expr = f"if(lt({var},{start}),{value},{expr})"
+    return expr
+
+
+def photo_cuts(job: SceneJob, frames: int, zoom: float) -> str:
+    """사진 장면을 컷마다 다른 구도로: [0:v] → [p]. 컷 안에서는 아주 천천히 확대(zoom - 1만큼)."""
+    starts = cut_starts(frames)
+    ends = [*starts[1:], frames]
+    if is_pan_photo(job.photo):  # 넓은 사진: 컷마다 다른 부분을 훑는다
+        w, h = round(WIDTH * SOURCE_SCALE), round(HEIGHT * SOURCE_SCALE)
+        parts = []
+        for k, (a, b) in enumerate(zip(starts, ends)):
+            lo, hi = PAN_RANGES[k] if len(starts) > 1 else (PAN_FROM, PAN_TO)
+            if job.index % 2:
+                lo, hi = hi, lo
+            parts.append(f"(iw-{w})*({lo}+({hi - lo:+.3f})*(n-{a})/{max(b - a - 1, 1)})")
+        x = _piecewise(starts, parts, "n")
+        return (f"[0:v]loop=loop={frames - 1}:size=1:start=0,setpts=N/{FPS}/TB,crop=w={w}:h={h}:x='{x}':y=0,"
+                f"scale={WIDTH}:{HEIGHT}:flags=bicubic,setsar=1,format=yuv420p[p]")
+    framings = FRAMINGS[: len(starts)] if len(starts) > 1 else ((1.0, 0.5, 0.5),)
+    zs, xs, ys = [], [], []
+    for (a, b), (base, fx, fy) in zip(zip(starts, ends), framings):
+        if len(starts) == 1 and job.index % 2:  # 한 컷이면 예전처럼 확대·축소를 번갈아
+            zs.append(f"{base * zoom:.3f}-{base * (zoom - 1):.3f}*(on-{a})/{max(b - a - 1, 1)}")
+        else:
+            zs.append(f"{base:.3f}+{base * (zoom - 1):.3f}*(on-{a})/{max(b - a - 1, 1)}")
+        xs.append(f"(iw-iw/zoom)*{fx}")
+        ys.append(f"(ih-ih/zoom)*{fy}")
+    z, x, y = (_piecewise(starts, values) for values in (zs, xs, ys))
+    return f"[0:v]zoompan=z='{z}':x='{x}':y='{y}':d={frames}:s={WIDTH}x{HEIGHT}:fps={FPS},setsar=1,format=yuv420p[p]"
+
+
+def video_plan(job: SceneJob, frames: int) -> tuple[float, list[tuple[float, float]]] | None:
+    """영상 장면 컷: (읽을 원본 길이, 컷마다 (원본 시작, 끝)). 영상이 장면보다 넉넉히 길 때만, 속도 변화와는 함께 쓰지 않는다."""
+    scene = job.scene
+    starts = cut_starts(frames)
+    if not scene.video or scene.ramp or len(starts) < 2 or scene.duration <= 0:
+        return None
+    seconds = frames / FPS
+    slack = scene.duration - scene.video_start - seconds
+    if slack < VIDEO_SLACK_MIN:
+        return None
+    skip = min(VIDEO_SKIP_MAX, slack / (len(starts) - 1))
+    ends = [*starts[1:], frames]
+    ranges, at = [], 0.0
+    for a, b in zip(starts, ends):
+        length = (b - a) / FPS
+        ranges.append((round(at, 3), round(at + length, 3)))
+        at += length + skip
+    return ranges[-1][1] + 0.3, ranges
 
 
 class StoryStyle:
@@ -103,97 +165,28 @@ class StoryStyle:
                              word_fill=word_fill)
         layer.save(out, "PNG", compress_level=1)
 
-    def _name_ink(self) -> richtext.Ink:
-        """인트로 가게 이름: 아우트로 이름 모양을 인트로 크기로(굵은 테두리는 6단계처럼 테두리 10px, 줄 사이 0.06)."""
-        title = self.cap.title
-        ink = title.sized(round(title.size * NAME_SIZE / 96), round(title.least * NAME_MIN / 56))
-        if self.cap.title_stroke_intro >= 0:
-            ink = replace(ink, stroke=self.cap.title_stroke_intro, gap=0.06)
-        return ink
-
-    def intro_png(self, out: Path) -> None:
-        """인트로 카드: 위아래를 어둡게, '지역 + 업종' 배지 + 가게 이름(크게)."""
-        layer = Image.new("RGBA", (WIDTH, HEIGHT), (0, 0, 0, 0))
-        layer.paste((0, 0, 0, 90), (0, 0, WIDTH, HEIGHT))
-        cx = SAFE_LEFT + TEXT_WIDTH / 2
-        badge = " ".join((self.look.subline or self.look.area or "").split())
-        name = self.look.store_name or limits.strip_marks(self.look.headline) or " "
-        top = INTRO_TOP
-        if badge:
-            ink = self.cap.badge
-            lines, face = richtext.fit_ink(badge, ink, TEXT_WIDTH, 1)
-            richtext.paint_block(layer, lines[:1], face, cx, top, ink)
-            top += face.size + 60
-        ink = self._name_ink()
-        lines, face = richtext.fit_ink(name, ink, TEXT_WIDTH, 2)
-        richtext.paint_block(layer, lines, face, cx, top, ink)
-        layer.save(out, "PNG", compress_level=1)
-
-    def outro_png(self, out: Path) -> None:
-        """아우트로: 사진을 어둡게 깔고 가게 정보 카드. 업로드 때 적은 정보만, 넘치면 정보 줄을 뒤에서부터 뺀다."""
-        info = list(self.look.store_info[:3])
-        while True:
-            layer = Image.new("RGBA", (WIDTH, HEIGHT), (0, 0, 0, 150))
-            if self._card(layer, info) or not info:
-                break
-            info.pop()
-        layer.save(out, "PNG", compress_level=1)
-
-    def _card(self, layer: Image.Image, info: list[tuple[str, str]]) -> bool:
-        cap = self.cap
-        draw = ImageDraw.Draw(layer)
-        left = SAFE_LEFT
-        strong = richtext.strong_font()
-        name = self.look.store_name or " "
-        name_lines, name_face = richtext.fit_ink(name, cap.title, TEXT_WIDTH, 2)
-        area_face = richtext.Face(richtext.font_path(cap.area.font), cap.area.size, strong)
-        label = richtext.Ink(cap.info.font, LABEL_SIZE, LABEL_SIZE, LABEL_FILL, LABEL_FILL)
-        label_face = richtext.Face(richtext.font_path(label.font), LABEL_SIZE, strong)
-        rows = [(name_, *richtext.fit_ink(" ".join(value.split()), cap.info, TEXT_WIDTH - 170, 2)) for name_, value in info]
-        tag = cap.tag
-        tag_face = richtext.Face(richtext.font_path(tag.font), tag.size, strong)
-        area_step = cap.area.size + 18
-        height = richtext.ink_height(name_lines, name_face, cap.title) + (area_step if self.look.area else 0) + 43
-        height += sum(28 + richtext.ink_height(lines, face, cap.info) for _, lines, face in rows) + 60 + tag.size + 40
-        top = max(SAFE_TOP + 60, (HEIGHT - SAFE_BOTTOM + SAFE_TOP) / 2 - height / 2)
-        indent = cap.title.pad[0] if cap.title.box else 0  # 상자가 있으면 상자 왼쪽 끝을 맞춘다
-        _, y = richtext.paint_block(layer, name_lines, name_face, left + indent, top, cap.title, align="left")
-        if self.look.area:
-            richtext.paint_block(layer, [self.look.area], area_face, left, y + 18, cap.area, align="left")
-            y += area_step
-        y += 40
-        draw.rectangle((left, y, left + TEXT_WIDTH, y + 2), fill=(255, 255, 255, 120))
-        y += 3
-        for name_, lines, face in rows:
-            y += 28
-            richtext.paint_block(layer, [name_], label_face, left, y + 2, label, align="left")
-            _, y = richtext.paint_block(layer, lines, face, left + 170, y, cap.info, align="left")
-        y += 60
-        indent = tag.pad[0] if tag.box else 0
-        richtext.paint_block(layer, [OUTRO_TAGLINE], tag_face, left + indent, y, tag, align="left")
-        return y + tag.size + 22 <= HEIGHT - SAFE_BOTTOM
-
     # ---------- 장면 조각 ----------
 
     def segment(self, ffmpeg: str, job: SceneJob) -> list[str]:
         frames = scene_frames(job.scene.seconds)
         seconds = frames / FPS
-        kind = scene_kind(job.index, job.count)
-        p = f"(on/{max(frames - 1, 1)})"
-        zoom = self.look.effects.zoom  # 편집 효과의 움직임(끄면 1.0, 기본 1.05)
-        z = f"1+{zoom - 1:.3f}*{p}" if job.index % 2 == 0 else f"{zoom:.3f}-{zoom - 1:.3f}*{p}"
-        parts = [source_filter(job, frames, (z, "(iw-iw/zoom)/2", "(ih-ih/zoom)/2"))]
+        zoom = self.look.effects.zoom  # 편집 효과의 움직임(끄면 1.0, 기본 1.03)
+        plan = video_plan(job, frames)
+        if plan is not None:  # 영상 장면: 원본의 떨어진 구간을 이어 붙여 컷
+            need, ranges = plan
+            pick = "+".join(f"between(t,{a:.3f},{b - 0.001:.3f})" for a, b in ranges)
+            head = ["-ss", f"{job.scene.video_start:.3f}", "-t", f"{need:.3f}", "-i", str(job.photo)]
+            first = (f"[0:v]select='{pick}',setpts=N/{FPS}/TB,"
+                     f"{video_chain(frames, WIDTH, HEIGHT, job.scene.tall)}[p]")
+        elif job.scene.video:
+            head, first = source_args(job), source_filter(job, frames, ("1", "0", "0"))
+        else:
+            head, first = source_args(job), photo_cuts(job, frames, zoom)
+        parts = [first]
         inputs: list[str] = []
         loop = f"loop=loop={frames - 1}:size=1:start=0,setpts=N/{FPS}/TB"
         current = "p"
-        if kind in ("hook", "outro"):
-            card = job.workdir / f"card-{job.index}.png"
-            self.intro_png(card) if kind == "hook" else self.outro_png(card)
-            inputs += ["-i", str(card)]
-            parts.append(f"[1:v]format=rgba,{loop}[k]")
-            parts.append(f"[p][k]overlay=0:0:shortest=1[pk]")
-            current = "pk"
-        elif self.look.captions:
+        if self.look.captions:
             top = round(CAPTION_CENTER - CAPTION_BAND / 2)
             timed = job.scene.chunks if job.scene.chunks is not None else limits.caption_chunks(job.scene.text, seconds)
             number = 0
@@ -211,5 +204,4 @@ class StoryStyle:
         end = f",fade=t=out:st={max(seconds - END_FADE, 0):.3f}:d={END_FADE}" if job.index == job.count - 1 else ""
         parts.append(f"[{current}]format=yuv420p,trim=end_frame={frames},setpts=PTS-STARTPTS{end}[v]")
         out = job.workdir / f"scene-{job.index}.mp4"
-        return [*ffmpeg_head(ffmpeg), *source_args(job), *inputs, "-filter_complex", ";".join(parts),
-                *segment_tail(frames, out)]
+        return [*ffmpeg_head(ffmpeg), *head, *inputs, "-filter_complex", ";".join(parts), *segment_tail(frames, out)]

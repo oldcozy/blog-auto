@@ -49,7 +49,7 @@ export const CLIP_LIMITS = {
 export type ClipStyle = "story" | "basic" | "shorts" | "info";
 
 export const CLIP_STYLES: { key: ClipStyle; label: string; summary: string }[] = [
-  { key: "story", label: "해설형", summary: "가게 소개로 시작해 말에 맞춰 큰 자막이 나오고, 가게 정보로 끝나요" },
+  { key: "story", label: "해설형", summary: "먹음직스러운 장면으로 시작해 말에 맞춰 자막이 나오고, 첫 장면으로 끝나요" },
   { key: "shorts", label: "쇼츠 자막형", summary: "꽉 찬 화면에 작은 자막이 이어 말하듯, 위에 제목을 고정할 수 있어요" },
   { key: "info", label: "정보형", summary: "위에 큰 제목이 내내 고정, 가운데 사진, 마지막에 가게 정보 카드" },
   { key: "basic", label: "기본", summary: "사진이 천천히 움직이고 아래에 자막 상자(처음 만든 영상과 같아요)" },
@@ -99,8 +99,9 @@ export type ClipPreset = "base" | "off" | "light" | "normal" | "strong";
 export type ClipColor = "none" | "warm" | "clean" | "film";
 export type ClipEffectToggle = "beat" | "speed" | "transitions" | "motion" | "karaoke";
 /** 자막 스타일(7단계, 서버 app/clips/captions.py). 해설형·쇼츠 자막형만 고르고, 다른 스타일은 빈 값. */
-export type ClipCaption = "outline" | "band" | "hand" | "box" | "round" | "serif";
+export type ClipCaption = "clean" | "outline" | "band" | "hand" | "box" | "round" | "serif";
 export const CLIP_CAPTIONS: { key: ClipCaption; label: string }[] = [
+  { key: "clean", label: "기본" },
   { key: "outline", label: "굵은 테두리" },
   { key: "band", label: "반투명 띠" },
   { key: "hand", label: "손글씨" },
@@ -158,6 +159,8 @@ export type Clip = {
   scenes: ClipScene[];
   total_seconds: number;
   caption: string;
+  /** 올릴 때 설명란 글(요약 → 📍가게·위치 → 블로그 안내, 해시태그 빼고). 서버 app/clips/share.py */
+  share_text: string;
   hashtags: string[];
   music_id: number | null;
   music_title: string;

@@ -49,6 +49,7 @@ FONT_FILES = {
     "jua": str(drawing.DECOR_FONT_DIR / "Jua-Regular.ttf"),
     "serif": NANUM_DIR + "NanumMyeongjoBold.ttf",
     "gothic": NANUM_DIR + "NanumGothic.ttf",
+    "barun": NANUM_DIR + "NanumBarunGothicBold.ttf",
 }
 
 

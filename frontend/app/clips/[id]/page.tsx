@@ -66,7 +66,7 @@ const mediaWorking = (clip: Clip) =>
   (clip.media ?? []).some((m) => m.status === "queued" || m.status === "converting") || isVoiceWorking(clip.voice_status ?? "");
 
 /**
- * 올린 소재를 넣을 장면(추가 5): 첫·마지막 장면(인트로·아우트로)은 두고, 글 사진을 쓰는 가운데 장면 중
+ * 올린 소재를 넣을 장면(추가 5): 첫·마지막 장면은 두고, 글 사진을 쓰는 가운데 장면 중
  * 같은 사진을 두 번 쓰는 장면 → 첫 사진 장면 순. 넣을 곳이 없으면 -1(대본 다시 쓰기를 권한다).
  */
 function slotFor(scenes: ClipScene[]): number {
@@ -334,7 +334,7 @@ export default function ClipPage() {
         ? top.small.length > CLIP_LIMITS.topSmallMax || topBigLength > CLIP_LIMITS.topBigMax
         : false;
   const converting = (clip.media ?? []).filter((m) => m.status === "queued" || m.status === "converting").length;
-  const shareText = [clip.caption, clip.hashtags.map((t) => `#${t}`).join(" ")].filter(Boolean).join("\n\n");
+  const shareText = [clip.share_text, clip.hashtags.map((t) => `#${t}`).join(" ")].filter(Boolean).join("\n\n");
   const unused = (clip.media ?? []).filter((m) => m.status !== "failed" && !draft.scenes.some((s) => s.media === m.id));
   const unusedNotice =
     editable && unused.length > 0 ? (
@@ -770,9 +770,12 @@ export default function ClipPage() {
               <label htmlFor="clip-caption">
                 설명글 <span className="char-count">{draft.caption.length}/{CLIP_LIMITS.captionMax}</span>
               </label>
+              <p className="hint" style={{ margin: "0 0 6px" }}>
+                첫 줄은 한 줄 요약, 둘째 줄부터는 가격 같은 덧붙임이에요. 가게 이름·위치(📍)와 블로그 안내는 복사할 때 붙어요.
+              </p>
               <textarea
                 id="clip-caption"
-                rows={5}
+                rows={3}
                 maxLength={CLIP_LIMITS.captionMax}
                 value={draft.caption}
                 disabled={locked}

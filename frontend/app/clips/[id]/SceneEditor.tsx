@@ -8,9 +8,12 @@ import { mediaLabel } from "./MediaPanel";
 const sourceValue = (scene: ClipScene) => (scene.media != null ? `m:${scene.media}` : `p:${scene.photo ?? 1}`);
 
 function sceneTag(index: number, count: number, style: ClipStyle): string {
-  if (index === 0) return style === "info" || style === "story" ? "첫 장면 · 가게 소개" : "첫 장면 · 크게";
+  if (index === 0) {
+    if (style === "story") return "첫 장면 · 가장 먹음직스러운 사진, 2초 안의 첫마디";
+    return style === "info" ? "첫 장면 · 가게 소개" : "첫 장면 · 크게";
+  }
   if (index === count - 1 && count > 1) {
-    if (style === "story") return "마지막 장면 · 가게 정보 카드";
+    if (style === "story") return "마지막 장면 · 첫 장면 사진으로 끝나요";
     return style === "info"
       ? `마지막 장면 · 가게 정보 카드와 '${CLIP_LIMITS.tagline}'가 붙어요`
       : `마지막 장면 · '${CLIP_LIMITS.tagline}'가 붙어요`;
@@ -87,8 +90,10 @@ export function SceneEditor({
         {over
           ? ` · ${CLIP_LIMITS.totalMax}초를 넘어요`
           : style === "shorts" || style === "story"
-            ? total > (style === "story" ? 40 : 35)
-              ? " · 숏폼은 15~30초가 알맞아요"
+            ? total > (style === "story" ? 30 : 35)
+              ? style === "story"
+                ? " · 해설형은 20~30초가 알맞아요"
+                : " · 숏폼은 15~30초가 알맞아요"
               : ""
             : total < 20 && scenes.length
               ? " · 20~40초가 알맞아요"

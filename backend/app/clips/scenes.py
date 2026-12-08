@@ -36,7 +36,7 @@ HASHTAG_LEN = 30
 OUTRO_TAGLINE = "자세한 후기는 블로그에서"
 MARK = "=="
 MARKS_PER_SCENE = 2  # 한 장면에 강조는 한두 단어만
-KEYWORDS_MAX = 5  # 해설형 핵심어: 영상 전체에서(AI 대본, 7단계)
+KEYWORDS_MAX = 4  # 해설형 핵심어: 영상 전체에서(AI 대본, 7단계 '추가 7': 실제 쇼츠는 2~4개)
 BREAK = "/"  # 해설형 자막 끊는 자리(7단계)
 _BREAK = re.compile(r"(?<!\d)/|/(?!\d)")  # 숫자 사이(1/2)가 아닌 '/'
 
@@ -75,8 +75,10 @@ STYLES: dict[str, StyleSpec] = {
     ),
     # 해설형(6단계): 장면 자막 = 읽어 줄 해설의 한 구간. 길이는 서버가 읽는 속도로 정한다(pace_seconds)
     # 7단계: 핵심어(==)를 남긴다(그리기는 강조 색만, 크기·움직임 변화 없음)
+    # 7단계 '추가 7'(실제 쇼츠 22편): 인트로·아우트로 카드 없이 먹음직스러운 첫 장면으로 시작해 같은 사진으로 끝난다. 기본 20~30초, 최대 45초
     models.CLIP_STYLE_STORY: StyleSpec(
-        models.CLIP_STYLE_STORY, "해설형", "인트로 카드, 말에 맞춘 짧은 자막, 가게 정보로 끝", 7, 14, SECONDS_MIN, 3.5, 18.0, 40.0,
+        models.CLIP_STYLE_STORY, "해설형", "먹음직스러운 첫 장면, 말에 맞춘 짧은 자막, 첫 장면으로 끝", 7, 14, SECONDS_MIN, 3.5, 15.0,
+        45.0,
         26, 26, 1, True,
     ),
 }
@@ -378,14 +380,19 @@ def normalize_ai_scenes(raw: list, photo_count: int, store_label: str = "", styl
         scene["text"] = clean_scene_text(
             scene.get("text") or "", rules.text_max if index else rules.first_text_max, rules.lines_max, rules.marks,
         )
-    if style == models.CLIP_STYLE_STORY:  # 핵심어: 가운데 장면에만(인트로·아우트로는 카드), 덩어리마다 하나, 모두 5개까지
+    if style == models.CLIP_STYLE_STORY:  # 핵심어: 덩어리마다 하나, 모두 KEYWORDS_MAX개까지
         left = KEYWORDS_MAX
-        for index, scene in enumerate(scenes):
-            if index == 0 or index == len(scenes) - 1:
-                scene["text"] = strip_marks(scene["text"])
+        for scene in scenes:
+            scene["text"], left = limit_keywords(scene["text"], left)
+        if len(scenes) > 1:  # 마지막 장면은 첫 장면과 같은 그림(반복 재생이 자연스럽게, '추가 7')
+            first, last = scenes[0], scenes[-1]
+            last.pop("media_ref", None)
+            if first.get("media_ref") is not None:
+                last["media_ref"] = first["media_ref"]
+                last["start"] = first.get("start")
             else:
-                scene["text"], left = limit_keywords(scene["text"], left)
-    if store_label and len(scenes) > 1 and style != models.CLIP_STYLE_STORY:  # 해설형은 아우트로 카드가 이름을 그린다
+                last["photo"] = first["photo"]
+    if store_label and len(scenes) > 1 and style != models.CLIP_STYLE_STORY:  # 해설형은 이름을 처음 2~7초에 말로 한 번
         name = store_label.split(" · ")[0]
         if name.replace(" ", "") not in strip_marks(scenes[-1]["text"]).replace(" ", ""):
             scenes[-1]["text"] = clean_scene_text(store_label, marks=False)
@@ -409,10 +416,10 @@ def normalize_ai_scenes(raw: list, photo_count: int, store_label: str = "", styl
 
 # ---------- 해설형: 읽는 속도, 자막 덩어리, SRT(6단계) ----------
 # 목소리는 사용자가 CapCut에서 붙인다(앱 안 목소리는 만들지 않음, 2026-12-06 사용자 결정). 그래서 시간은 말소리가 아니라
-# 읽는 속도(한국어 초당 약 6.5음절)로 정한다. 나중에 음성 엔진을 붙이면 단어별 시간으로 caption_chunks만 바꾸면 된다.
-SYLLABLES_PER_SECOND = 6.5
-INTRO_SECONDS = (1.5, 2.2)  # 인트로 카드
-OUTRO_SECONDS = (2.0, 3.0)  # 가게 정보 카드
+# 읽는 속도로 정한다. 나중에 음성 엔진을 붙이면 단어별 시간으로 caption_chunks만 바꾸면 된다.
+# 7단계 '추가 7': 실제 쇼츠 22편의 해설 속도(초당 약 7.5음절)로 올렸다(6단계는 6.5).
+SYLLABLES_PER_SECOND = 7.5
+LAST_SECONDS_MIN = 1.5  # 마지막 장면(첫 장면 사진으로 끝맺는 한 문장)은 이만큼은 보인다
 CHUNK_WORDS = 3
 CHUNK_SYLLABLES = 9  # 덩어리 하나가 넘지 않을 음절(한 줄에 크게 들어가게)
 CHUNK_SYLLABLES_LONG = 14  # AI가 정한 덩어리(/)가 이보다 길면 위 규칙으로 다시 나눈다
@@ -431,13 +438,11 @@ def syllables(text: str) -> float:
 
 
 def pace_seconds(text: str, index: int, count: int) -> float:
-    """해설 구간을 읽는 시간에 맞춘 장면 길이. 첫 장면은 인트로, 마지막 장면은 아우트로 카드 길이 안에서."""
+    """해설 구간을 읽는 시간에 맞춘 장면 길이(마지막 장면은 LAST_SECONDS_MIN 이상)."""
     seconds = syllables(text) / SYLLABLES_PER_SECOND + 0.3
     low, high = SECONDS_MIN, STYLES[models.CLIP_STYLE_STORY].seconds_max
-    if index == 0:
-        low, high = INTRO_SECONDS
-    elif index == count - 1 and count > 1:
-        low, high = OUTRO_SECONDS
+    if index == count - 1 and count > 1:
+        low = max(low, LAST_SECONDS_MIN)
     return _round(min(max(seconds, low), high))
 
 

@@ -47,7 +47,7 @@ def test_presets_defaults_and_stored_overrides():
     assert base.preset == "base" and base.beat and not base.transitions and not base.speed and not base.karaoke
     assert base.motion and base.zoom == pytest.approx(1.03) and not base.punch and not base.pop and base.color == "none"
     assert effects.transition_for(base, 2, 5) is None
-    assert effects.resolve({}, "shorts") == replace(base, caption="band")
+    assert effects.resolve({}, "shorts") == base  # 쇼츠 자막형 기본도 clean('추가 7')
     assert effects.resolve({"caption": "hand"}, "basic") == replace(base, caption="")
     assert effects.resolve({"preset": "normal"}, "story").karaoke  # 묶음을 저장한 예전 클립은 저장값 그대로
     light = effects.resolve({"preset": "light"}, "story")
@@ -177,7 +177,7 @@ def test_effects_api_and_render_job_uses_them(client, monkeypatch):
                                                                           "color": "film"}})
     assert changed.status_code == 200, changed.text
     assert changed.json()["effects"] == {"preset": "strong", "beat": False, "speed": True, "transitions": True,
-                                         "motion": True, "karaoke": True, "color": "film", "caption": "outline"}
+                                         "motion": True, "karaoke": True, "color": "film", "caption": "clean"}
     with SessionLocal() as session:
         assert session.get(models.Clip, clip["id"]).effects == {"preset": "strong", "beat": False, "color": "film"}
     assert client.patch(f"/api/clips/{clip['id']}", json={"effects": {"preset": "loud"}}).status_code == 422
@@ -199,7 +199,7 @@ def test_effects_api_and_render_job_uses_them(client, monkeypatch):
 
 def test_caption_look_saved_alone_and_kept_with_effects(client):
     clip = _clip(client)
-    assert clip["effects"]["caption"] == "outline"  # 해설형 기본: 굵은 테두리(6단계 그대로)
+    assert clip["effects"]["caption"] == "clean"  # 해설형 기본: clean('추가 7')
     only = client.patch(f"/api/clips/{clip['id']}", json={"effects": {"caption": "hand"}})
     assert only.status_code == 200, only.text
     assert only.json()["effects"]["caption"] == "hand" and only.json()["effects"]["preset"] == "base"
@@ -210,7 +210,7 @@ def test_caption_look_saved_alone_and_kept_with_effects(client):
     old = client.patch(f"/api/clips/{clip['id']}", json={"effects": {"caption": "bold"}}).json()  # 예전 이름
     assert old["effects"]["caption"] == "outline"
     assert client.patch(f"/api/clips/{clip['id']}", json={"effects": {"caption": "neon"}}).status_code == 422
-    assert effects.resolve({"caption": "neon"}, "story").caption == "outline"  # 모르는 저장값은 기본
+    assert effects.resolve({"caption": "neon"}, "story").caption == "clean"  # 모르는 저장값은 기본
     assert effects.resolve({"caption": "hand"}, "basic").caption == ""  # 기본형·정보형은 고르기 없음
     assert effects.resolve({"caption": "hand"}, "shorts").caption == "hand"
 
