@@ -89,6 +89,7 @@ class EffectsIn(BaseModel):
     karaoke: bool | None = None
     color: Literal["none", "warm", "clean", "film"] = "none"
     caption: Literal["clean", "outline", "band", "hand", "box", "round", "serif", "bold"] | None = None
+    blog_tag: bool | None = None  # 해설형 끝의 작은 '자세한 후기는 블로그에'(8단계)
 
 
 class ClipUpdate(BaseModel):
@@ -101,6 +102,7 @@ class ClipUpdate(BaseModel):
     headline: str | None = Field(default=None, max_length=100)  # 위 제목(정보형 한 줄 20자, 쇼츠 '작은 줄\n큰 줄')
     sound: ClipSound | None = None
     effects: EffectsIn | None = None
+    blog_url: str | None = Field(default=None, max_length=1000)  # 글의 네이버 블로그 글 주소(8단계). 빈 값이면 지운다
 
 
 class ClipAction(BaseModel):
@@ -171,6 +173,8 @@ class ClipOut(BaseModel):
     total_seconds: float
     caption: str
     share_text: str  # 올릴 때 설명란 글(요약 → 📍가게·위치 → 블로그 안내, 해시태그 빼고). app/clips/share.py
+    share_texts: dict[str, str]  # 올릴 곳(naver·youtube·instagram)마다 설명란 글(8단계: 글 주소가 있으면 블로그 줄이 다르다)
+    blog_url: str  # 글의 네이버 블로그 글 주소(posts.blog_url). 글이 지워졌으면 빈 값
     hashtags: list[str]
     music_id: int | None
     music_title: str
@@ -300,6 +304,9 @@ def plan_out(plan: dict | None) -> dict:
 
 def clip_out(clip: models.Clip, user: models.User) -> ClipOut:
     owner = clip.owner
+    post = clip.post
+    blog_url = (post.blog_url or "") if post else ""
+    share_args = (clip.caption or "", _post_name(post) if post else "", short_area(post.store_address or "") if post else "")
     return ClipOut(
         id=clip.id, status=clip.status, status_label=STATUS_LABELS.get(clip.status, clip.status),
         style=clip.style, style_label=limits.STYLE_LABELS.get(clip.style, clip.style), headline=clip.headline or "",
@@ -307,8 +314,8 @@ def clip_out(clip: models.Clip, user: models.User) -> ClipOut:
         post_id=clip.post_id, post=_post_out(clip.post), scenes=list(clip.scenes or []),
         total_seconds=limits.total_seconds(clip.scenes or []),
         caption=clip.caption or "", hashtags=list(clip.hashtags or []),
-        share_text=share.description(clip.caption or "", _post_name(clip.post) if clip.post else "",
-                                     short_area(clip.post.store_address or "") if clip.post else ""),
+        share_text=share.description(*share_args), share_texts=share.descriptions(*share_args, blog_url),
+        blog_url=blog_url,
         music_id=clip.music_id, music_title=(clip.music.title if clip.music else ""),
         sound=clip.sound or "music", sound_label=SOUND_LABELS.get(clip.sound or "music", ""),
         media=[media_out(item) for item in clip.media],
@@ -555,13 +562,28 @@ def update_clip(
         if data.effects.preset is not None:  # 효과 묶음을 바꾸면 효과 값은 새로, 자막 스타일은 남긴다
             overrides = {key: item for key, item in data.effects.model_dump().items()
                          if key in fx_rules.TOGGLES and item is not None}
-            value = fx_rules.stored(data.effects.preset, overrides, data.effects.color, value.get("caption"))
+            value = fx_rules.stored(data.effects.preset, overrides, data.effects.color, value.get("caption"),
+                                    value.get("blog_tag"))
         if data.effects.caption is not None:
             value["caption"] = fx_rules.captions.ALIASES.get(data.effects.caption, data.effects.caption)
+        if data.effects.blog_tag is not None:
+            value["blog_tag"] = data.effects.blog_tag
         if value != (clip.effects or {}):
             changed_video = changed_video or (fx_rules.resolve(value, clip.style or "")
                                               != fx_rules.resolve(clip.effects, clip.style or ""))
             clip.effects = value
+    if data.blog_url is not None:  # 글에 저장(같은 글의 다른 클립에도 보인다). 영상과는 상관없다
+        try:
+            blog_url = share.clean_blog_url(data.blog_url)
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from None
+        post = session.get(models.Post, clip.post_id) if clip.post_id else None
+        if post is None:
+            raise HTTPException(409, "글이 지워져서 글 주소를 저장할 수 없어요")
+        if post.owner_id != user.id:
+            raise HTTPException(403, "다른 사람 글의 주소는 바꿀 수 없어요")
+        if blog_url != (post.blog_url or ""):
+            post.blog_url = blog_url
     if data.headline is not None:
         headline = limits.headline_for_style(data.headline, clip.style)  # 쇼츠는 '작은 줄\n큰 줄', 정보형은 한 줄
         changed_video = changed_video or (

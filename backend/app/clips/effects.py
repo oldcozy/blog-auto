@@ -10,6 +10,8 @@ clips.effects(JSON)에는 사용자가 고른 값만 둔다: {"preset": "normal"
 클립은 모든 스타일이 '기본'(base): 박자 맞춤 컷(음악이 있고 목소리가 없을 때만) · 장면 넘김은 바로 컷 · 사진 아주 천천히 확대(3%) ·
 속도 변화·가라오케·색감 없음. 묶음을 저장한 예전 클립은 저장값 그대로 그린다(API의 effects도 그대로 받는다).
 자막 스타일(7단계, app/clips/captions.py)도 같은 JSON의 "caption"에 둔다(효과 묶음과 따로 바꾼다. 없으면 스타일 기본).
+8단계(12-08, 블로그 조회수): 해설형 마지막 장면 끝 2초의 작은 '자세한 후기는 블로그에'를 "blog_tag"(true/false, 없으면 켬)로
+켜고 끈다. 묶음·자막 스타일과 따로 바꾸고, 묶음을 바꿔도 남는다.
 """
 
 from dataclasses import dataclass, replace
@@ -53,6 +55,7 @@ class Effects:
     karaoke: bool = False
     color: str = "none"
     caption: str = ""  # 자막 스타일 키(captions.KEYS, 고르기가 없는 스타일은 빈 값)
+    blog_tag: bool = True  # 해설형 마지막 장면 끝의 작은 블로그 안내(8단계)
 
     @property
     def pop(self) -> bool:
@@ -70,7 +73,7 @@ class Effects:
 
     def as_dict(self) -> dict:
         return {"preset": self.preset, **{key: getattr(self, key) for key in TOGGLES}, "color": self.color,
-                "caption": self.caption}
+                "caption": self.caption, "blog_tag": self.blog_tag}
 
 
 def default_preset(style: str) -> str:
@@ -87,11 +90,13 @@ def resolve(raw: dict | None, style: str) -> Effects:
         if isinstance(raw.get(key), bool):
             values[key] = raw[key]
     color = raw.get("color") if raw.get("color") in COLORS else "none"
-    return Effects(preset=preset, color=color, caption=captions.resolve_key(raw.get("caption"), style), **values)
+    blog_tag = raw["blog_tag"] if isinstance(raw.get("blog_tag"), bool) else True
+    return Effects(preset=preset, color=color, caption=captions.resolve_key(raw.get("caption"), style),
+                   blog_tag=blog_tag, **values)
 
 
-def stored(preset: str, overrides: dict, color: str, caption: str | None = None) -> dict:
-    """저장할 값: 묶음, 묶음 기본과 다른 효과, 색감(기본 없음이면 뺌), 자막 스타일(고른 것만)."""
+def stored(preset: str, overrides: dict, color: str, caption: str | None = None, blog_tag: bool | None = None) -> dict:
+    """저장할 값: 묶음, 묶음 기본과 다른 효과, 색감(기본 없음이면 뺌), 자막 스타일(고른 것만), 블로그 안내(바꾼 적 있으면)."""
     values = {"preset": preset}
     base = _DEFAULTS[preset]
     for key in TOGGLES:
@@ -101,6 +106,8 @@ def stored(preset: str, overrides: dict, color: str, caption: str | None = None)
         values["color"] = color
     if caption:
         values["caption"] = captions.ALIASES.get(caption, caption)
+    if isinstance(blog_tag, bool):
+        values["blog_tag"] = blog_tag
     return values
 
 

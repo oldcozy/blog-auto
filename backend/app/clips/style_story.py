@@ -11,6 +11,8 @@
 - 컷: 1.5초가 넘는 장면은 같은 그림을 다른 구도(넓게 → 가깝게, 다른 부분)로 2~3컷 나눈다(평균 컷 약 1.2초). 컷은 한 장면 조각
   안에서 zoompan·crop 식으로만 바꿔 ffmpeg를 더 부르지 않는다(노트북 render 시간·메모리를 늘리지 않게). 자막 덩어리 시간은 컷과 따로 간다
 - 글자 모양은 고른 자막 스타일(7단계, app/clips/captions.py, 기본 'clean')
+- 8단계(12-08, 블로그 조회수): 마지막 장면 끝 TAG_SECONDS(장면이 더 짧으면 장면 전체) 동안 아래쪽에 작은 '자세한 후기는 블로그에'
+  (카드·띠·상자 없이 자막 글꼴로 작게, 0.3초 동안 나타남). 편집 효과 blog_tag로 끈다. 마지막 컷에 글자 그림 한 겹만 더한다
 
 자막 덩어리는 화면 전체가 아니라 자막 띠 크기(1080×CAPTION_BAND) 그림으로 만들어 그 자리에만 겹친다(메모리·계산을 줄인다).
 """
@@ -44,6 +46,13 @@ PAN_RANGES = ((PAN_FROM, 0.42), (0.62, PAN_TO), (0.4, 0.55))
 VIDEO_SKIP_MAX = 1.5  # 영상 장면 컷 사이에 건너뛰는 원본 시간(초) 상한
 VIDEO_SLACK_MIN = 0.6  # 영상이 장면보다 이만큼은 길어야 컷으로 나눈다
 
+# 끝 블로그 안내(8단계): 자막(가운데 47%, 띠 752~1052)과 아래 안전 영역(아래 400px) 사이
+TAG_TEXT = "자세한 후기는 블로그에"
+TAG_SECONDS = 2.0
+TAG_FADE = 0.3
+TAG_CENTER = 1400
+TAG_BAND = 140
+
 
 def _dim(ink: richtext.Ink) -> tuple:
     base = ink.box or (0, 0, 0, 255)
@@ -54,6 +63,12 @@ def cut_starts(frames: int) -> list[int]:
     """장면 안 컷마다 시작 프레임. 한 컷이면 [0]."""
     count = min(CUTS_MAX, max(1, math.ceil(frames / FPS / CUT_SECONDS - 1e-6)))
     return [round(frames * k / count) for k in range(count)]
+
+
+def tag_window(seconds: float) -> tuple[float, float]:
+    """마지막 장면 안에서 블로그 안내가 보이는 (시작, 나타나는 시간): 끝 TAG_SECONDS, 장면이 더 짧으면 처음부터."""
+    start = max(seconds - TAG_SECONDS, 0.0)
+    return start, min(TAG_FADE, max(seconds - start, 0.0) / 2)
 
 
 def _piecewise(starts: list[int], values: list[str], var: str = "on") -> str:
@@ -165,6 +180,15 @@ class StoryStyle:
                              word_fill=word_fill)
         layer.save(out, "PNG", compress_level=1)
 
+    def tag_png(self, out: Path) -> None:
+        """끝 블로그 안내 한 줄(1080×TAG_BAND, 투명), 가운데."""
+        layer = Image.new("RGBA", (WIDTH, TAG_BAND), (0, 0, 0, 0))
+        ink = captions.tag_ink(self.cap)
+        lines, face = richtext.fit_ink(TAG_TEXT, ink, TEXT_WIDTH, 1)
+        height = richtext.ink_height(lines, face, ink)
+        richtext.paint_block(layer, lines, face, SAFE_LEFT + TEXT_WIDTH / 2, (TAG_BAND - height) / 2, ink)
+        layer.save(out, "PNG", compress_level=1)
+
     # ---------- 장면 조각 ----------
 
     def segment(self, ffmpeg: str, job: SceneJob) -> list[str]:
@@ -201,6 +225,17 @@ class StoryStyle:
                     parts.append(f"[{number}:v]format=rgba,{loop}[c{number}]")
                     parts.append(f"[{current}][c{number}]overlay=0:{top}:shortest=1:enable='{until}'[o{number}]")
                     current = f"o{number}"
+        if job.index == job.count - 1 and self.look.effects.blog_tag:
+            number = len(inputs) // 2 + 1  # 0번은 사진·영상, 그 뒤 자막 그림들
+            png = job.workdir / f"tag-{job.index}.png"
+            self.tag_png(png)
+            inputs += ["-i", str(png)]
+            start, fade = tag_window(seconds)
+            appear = f",fade=t=in:st={start:.3f}:d={fade:.3f}:alpha=1" if fade > 0 else ""
+            parts.append(f"[{number}:v]format=rgba,{loop}{appear}[tag]")
+            parts.append(f"[{current}][tag]overlay=0:{round(TAG_CENTER - TAG_BAND / 2)}:shortest=1:"
+                         f"enable='gte(t,{start:.3f})'[ot]")
+            current = "ot"
         end = f",fade=t=out:st={max(seconds - END_FADE, 0):.3f}:d={END_FADE}" if job.index == job.count - 1 else ""
         parts.append(f"[{current}]format=yuv420p,trim=end_frame={frames},setpts=PTS-STARTPTS{end}[v]")
         out = job.workdir / f"scene-{job.index}.mp4"

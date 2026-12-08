@@ -177,7 +177,8 @@ def test_effects_api_and_render_job_uses_them(client, monkeypatch):
                                                                           "color": "film"}})
     assert changed.status_code == 200, changed.text
     assert changed.json()["effects"] == {"preset": "strong", "beat": False, "speed": True, "transitions": True,
-                                         "motion": True, "karaoke": True, "color": "film", "caption": "clean"}
+                                         "motion": True, "karaoke": True, "color": "film", "caption": "clean",
+                                         "blog_tag": True}
     with SessionLocal() as session:
         assert session.get(models.Clip, clip["id"]).effects == {"preset": "strong", "beat": False, "color": "film"}
     assert client.patch(f"/api/clips/{clip['id']}", json={"effects": {"preset": "loud"}}).status_code == 422
