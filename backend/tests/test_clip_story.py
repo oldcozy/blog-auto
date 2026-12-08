@@ -156,7 +156,8 @@ def test_story_flow_script_srt_and_capcut_video(client, monkeypatch):
     clip = client.post("/api/clips", json={"post_id": post_id, "style": "story"}).json()
     assert worker.process_one()
     clip = client.get(f"/api/clips/{clip['id']}").json()
-    assert clip["status"] == models.CLIP_RENDER_QUEUED, clip["error"]  # 처음 대본 뒤 1차 영상까지 바로
+    assert clip["status"] == models.CLIP_READY, clip["error"]  # 7단계: 대본만 쓰고 영상은 [영상 만들기]로만
+    assert not worker.process_one()  # 영상 대기열에 들어가지 않았다
     assert clip["style"] == "story" and len(clip["scenes"]) >= 7
     assert clip["script_text"].startswith(clip["scenes"][0]["text"])
     srt = client.get(clip["srt_url"])
@@ -171,6 +172,7 @@ def test_story_flow_script_srt_and_capcut_video(client, monkeypatch):
 
     if not HAS_FFMPEG:
         monkeypatch.setattr(render, "render", fake_render)
+    assert client.post(f"/api/clips/{clip['id']}/render", json={}).status_code == 200
     assert worker.process_one()
     clip = client.get(f"/api/clips/{clip['id']}").json()
     assert clip["status"] == models.CLIP_DONE, clip["error"]

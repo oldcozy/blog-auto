@@ -7,6 +7,7 @@ import { useEffect, useRef, useState } from "react";
 import { WorkerNotice } from "@/components/WorkerNotice";
 import {
   api,
+  CLIP_CAPTIONS,
   CLIP_LIMITS,
   clipApi,
   clipHashtags,
@@ -74,11 +75,14 @@ function slotFor(scenes: ClipScene[]): number {
   return (repeated ?? middle[0])?.i ?? -1;
 }
 
-/** 단계(docs/tasks/clips.md '화면 흐름'): 순서대로 가도 되고 건너뛰거나 돌아가도 된다. 주소 #edit 처럼 남긴다. */
+/**
+ * 단계(docs/tasks/clips.md '화면 흐름'): 순서대로 가도 되고 건너뛰거나 돌아가도 된다. 주소 #edit 처럼 남긴다.
+ * 7단계 '추가 3': 영상은 편집·목소리 뒤 마지막에 만든다(자동으로 만들지 않는다).
+ */
 const STEPS = [
-  { id: "video", label: "영상" },
   { id: "edit", label: "편집" },
   { id: "voice", label: "목소리" },
+  { id: "video", label: "영상" },
   { id: "share", label: "올리기" },
 ] as const;
 type Step = (typeof STEPS)[number]["id"];
@@ -109,7 +113,7 @@ export default function ClipPage() {
   const [worker, setWorker] = useState<WorkerStatus | null>(null);
   const [music, setMusic] = useState<ClipMusic[] | null>(null);
   const [confirm, setConfirm] = useState<Confirm>(null);
-  const [step, setStep] = useState<Step>("video");
+  const [step, setStep] = useState<Step>("edit");
   /** 방금 올린 소재를 넣은 장면 번호(-1이면 넣을 곳이 없었음). */
   const draftRef = useRef<Draft | null>(null);
   draftRef.current = draft;
@@ -343,7 +347,26 @@ export default function ClipPage() {
     ) : null;
   const canRender = !locked && hasScenes && total <= CLIP_LIMITS.totalMax && !headlineOver;
   const renderLabel = clip.video_url ? (dirty ? "저장하고 영상 다시 만들기" : "영상 다시 만들기") : dirty ? "저장하고 영상 만들기" : "영상 만들기";
-  const next = STEPS[STEPS.findIndex((s) => s.id === step) + 1];
+  const captionLabel = CLIP_CAPTIONS.find((c) => c.key === draft.effects.caption)?.label;
+  const videoSummary = [
+    `장면 ${draft.scenes.length}개`,
+    `약 ${Math.round(total)}초`,
+    draft.style === "story" ? (clip.voice_status === "ready" ? "목소리 있음" : "목소리 없음") : "",
+    captionLabel ? `자막 ${captionLabel}` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  // 다음 단계: 편집 → 목소리(해설형만) → 영상 만들기 → 올리기(영상이 있을 때)
+  const next: { id: Step; label: string } | null =
+    step === "edit"
+      ? draft.style === "story"
+        ? { id: "voice", label: "목소리" }
+        : { id: "video", label: "영상 만들기" }
+      : step === "voice"
+        ? { id: "video", label: "영상 만들기" }
+        : step === "video" && clip.video_url && !rendering
+          ? { id: "share", label: "올리기" }
+          : null;
 
   return (
     <main>
@@ -403,17 +426,13 @@ export default function ClipPage() {
 
       {step === "video" && (
         <>
-          {working && (
+          {rendering && (
             <section className="card" aria-live="polite">
-              <h2>{converting ? "올린 영상을 다듬고 있어요" : scripting ? "AI가 대본을 쓰고 있어요" : "영상을 만들고 있어요"}</h2>
+              <h2>영상을 만들고 있어요</h2>
               <p className="card-sub">
-                {converting
-                  ? `${converting}개 남았어요. 끝나면 대본과 1차 영상을 바로 만들어요. 이 화면을 닫아도 계속돼요.`
-                  : clip.status === "script_queued" || clip.status === "render_queued"
+                {clip.status === "render_queued"
                   ? "차례를 기다리고 있어요. 앞의 작업이 끝나면 바로 시작해요."
-                  : scripting
-                    ? "대본을 쓰고 나면 1차 영상까지 바로 만들어요. 보통 2~4분, 이 화면을 닫아도 계속돼요."
-                    : "30초 영상이면 보통 1~3분 걸려요. 이 화면을 닫아도 계속 만들어요."}
+                  : "1~2분쯤 걸려요. 다른 화면에 가도 계속 만들어요."}
               </p>
               <WorkerNotice worker={worker} />
               {!readOnly && (
@@ -426,9 +445,9 @@ export default function ClipPage() {
             </section>
           )}
 
-          {clip.video_url && (
+          {!rendering && clip.video_url && (
             <section className="card" aria-label="영상">
-              {clip.video_stale && !rendering && <p className="notice warn">고친 내용은 영상을 다시 만들어야 들어가요.</p>}
+              {clip.video_stale && <p className="notice warn">고친 내용이 아직 영상에 없어요. 다시 만들면 들어가요.</p>}
               <video className={css.video} src={clip.video_url} controls playsInline preload="metadata" />
               {unusedNotice}
               {editable && (
@@ -441,31 +460,72 @@ export default function ClipPage() {
             </section>
           )}
 
-          {!clip.video_url && !working && editable && (
+          {!rendering && !clip.video_url && (
             <section className="card">
-              <h2>{hasScenes ? "영상을 만들어 볼까요?" : "대본부터 만들어요"}</h2>
-              <p className="card-sub">
-                {hasScenes ? "지금 장면 표로 영상을 만들어요." : "AI가 글을 읽고 대본을 쓴 뒤 1차 영상까지 바로 만들어요."}
-              </p>
-              <div className="actions">
-                {hasScenes ? (
-                  <button type="button" className="btn primary grow" disabled={!canRender} onClick={makeVideo}>
-                    {renderLabel}
-                  </button>
-                ) : (
-                  <button type="button" className="btn primary grow" disabled={locked} onClick={makeScript}>
-                    대본 만들기
-                  </button>
-                )}
-              </div>
+              <h2>영상 만들기</h2>
+              {hasScenes ? (
+                <p className="card-sub">{videoSummary}</p>
+              ) : (
+                <p className="card-sub">{scripting ? "AI가 대본을 쓰고 있어요. 끝나면 만들 수 있어요." : "장면이 없어요. 편집에서 대본을 먼저 만들어 주세요."}</p>
+              )}
+              {unusedNotice}
+              {editable && (
+                <div className="actions">
+                  {hasScenes ? (
+                    <button type="button" className="btn primary grow" disabled={!canRender} onClick={makeVideo}>
+                      {renderLabel}
+                    </button>
+                  ) : (
+                    <button type="button" className="btn grow" onClick={() => go("edit")}>
+                      편집으로
+                    </button>
+                  )}
+                </div>
+              )}
             </section>
           )}
-
         </>
       )}
 
       {step === "edit" && (
         <>
+          {(scripting || (converting > 0 && !rendering)) && (
+            <section className="card" aria-live="polite">
+              <h2>{scripting ? "AI가 대본을 쓰고 있어요" : "올린 영상을 다듬고 있어요"}</h2>
+              <p className="card-sub">
+                {converting
+                  ? `올린 영상·사진 ${converting}개를 다듬는 중이에요. ${scripting ? "끝나면 대본을 써요. " : ""}다른 화면에 가도 계속돼요.`
+                  : clip.status === "script_queued"
+                    ? "차례를 기다리고 있어요. 앞의 작업이 끝나면 바로 시작해요."
+                    : "보통 1~3분 걸려요. 다른 화면에 가도 계속 써요. 다 쓰면 여기에 장면이 나와요."}
+              </p>
+              <WorkerNotice worker={worker} />
+              {!readOnly && scripting && (
+                <div className="actions">
+                  <button type="button" className="btn grow" disabled={busy} onClick={cancel}>
+                    멈추기
+                  </button>
+                </div>
+              )}
+            </section>
+          )}
+          {rendering && (
+            <p className="notice" role="status">
+              영상을 만드는 중이라 지금은 고칠 수 없어요. <button type="button" className="btn small" onClick={() => go("video")}>영상 보기</button>
+            </p>
+          )}
+          {!hasScenes && !working && editable && (
+            <section className="card">
+              <h2>대본부터 만들어요</h2>
+              <p className="card-sub">AI가 글을 읽고 장면별 대본을 써요. 영상은 편집을 마친 뒤 마지막에 만들어요.</p>
+              <div className="actions">
+                <button type="button" className="btn primary grow" disabled={locked} onClick={makeScript}>
+                  대본 만들기
+                </button>
+              </div>
+            </section>
+          )}
+
           {editable && (
             <details className="card" open={styleChanged}>
               <summary>
@@ -550,7 +610,7 @@ export default function ClipPage() {
           {(hasScenes || editable) && !scripting && (
             <section className="card" aria-labelledby="scenes-heading">
               <h2 id="scenes-heading">장면</h2>
-              {!hasScenes && <p className="card-sub">아직 장면이 없어요. 영상 단계에서 [대본 만들기]를 누르거나 직접 더해요.</p>}
+              {!hasScenes && <p className="card-sub">아직 장면이 없어요. 위 [대본 만들기]를 누르거나 직접 더해요.</p>}
               {hasScenes && draft.style === "story" && clip.voice_status === "ready" && (
                 <p className="card-sub">목소리를 올려서 장면 길이는 목소리에 맞춰져요. 자막 글자는 그대로 쓰여요.</p>
               )}
@@ -635,7 +695,7 @@ export default function ClipPage() {
 
           {editable && (
             <section className="card" aria-labelledby="make-heading">
-              <h2 id="make-heading">다시 만들기</h2>
+              <h2 id="make-heading">대본 다시 쓰기</h2>
               {confirm !== "script" && confirm !== "feel" && unusedNotice}
               {confirm === "script" || confirm === "feel" ? (
                 <div className="confirm">
@@ -653,9 +713,6 @@ export default function ClipPage() {
                 <div className="actions">
                   <button type="button" className="btn grow" disabled={locked} onClick={() => (clip.scenes.length ? setConfirm("feel") : makeScript())}>
                     {clip.scenes.length ? "다른 느낌으로 대본 다시 쓰기" : "대본 만들기"}
-                  </button>
-                  <button type="button" className="btn primary grow" disabled={!canRender} onClick={() => makeVideo().then((ok) => ok && go("video"))}>
-                    {renderLabel}
                   </button>
                 </div>
               )}
@@ -694,7 +751,7 @@ export default function ClipPage() {
       {step === "voice" && <VoicePanel clip={clip} canEdit={!readOnly && Boolean(clip.post)} locked={locked} onClip={(next) => accept(next, dirty)} />}
 
       {step === "share" && (
-        <SharePanel clip={clip} stale={dirty && editable} onError={setError}>
+        <SharePanel clip={clip} stale={dirty && editable} onError={setError} onMakeVideo={() => go("video")}>
           {editable ? (
             <details className="card" open={!clip.caption}>
               <summary>
@@ -729,7 +786,7 @@ export default function ClipPage() {
         </SharePanel>
       )}
 
-      {next && !(editable && dirty) && !(step === "video" && working) && (
+      {next && !(editable && dirty) && !(step === "edit" && (working || !hasScenes)) && (
         <div className="actions" style={{ marginTop: 4 }}>
           <button type="button" className="btn grow" onClick={() => go(next.id)}>
             다음: {next.label}

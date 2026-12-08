@@ -97,6 +97,14 @@ export type ClipColor = "none" | "warm" | "clean" | "film";
 export type ClipEffectToggle = "beat" | "speed" | "transitions" | "motion" | "karaoke";
 /** 자막 스타일(7단계, 서버 app/clips/captions.py). 해설형·쇼츠 자막형만 고르고, 다른 스타일은 빈 값. */
 export type ClipCaption = "outline" | "band" | "hand" | "box" | "round" | "serif";
+export const CLIP_CAPTIONS: { key: ClipCaption; label: string }[] = [
+  { key: "outline", label: "굵은 테두리" },
+  { key: "band", label: "반투명 띠" },
+  { key: "hand", label: "손글씨" },
+  { key: "box", label: "박스" },
+  { key: "round", label: "둥근 카페" },
+  { key: "serif", label: "감성 명조" },
+];
 export type ClipEffects = { preset: ClipPreset; color: ClipColor; caption?: ClipCaption | "" } & Record<
   ClipEffectToggle,
   boolean

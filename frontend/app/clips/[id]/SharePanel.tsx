@@ -24,7 +24,20 @@ function titleOf(clip: Clip): string {
  * 올리기 단계: 영상 내려받기와 올릴 곳(유튜브 쇼츠·인스타 릴스·네이버 클립)마다 제목·설명·해시태그 복사.
  * 설명글·해시태그 고치기는 부르는 쪽(초안과 함께 저장)이 children으로 넣는다.
  */
-export function SharePanel({ clip, stale, onError, children }: { clip: Clip; stale: boolean; onError: (message: string) => void; children?: React.ReactNode }) {
+export function SharePanel({
+  clip,
+  stale,
+  onError,
+  onMakeVideo,
+  children,
+}: {
+  clip: Clip;
+  stale: boolean;
+  onError: (message: string) => void;
+  /** 영상이 없을 때 영상 단계로 가는 버튼(7단계: 영상은 마지막에 만든다). */
+  onMakeVideo?: () => void;
+  children?: React.ReactNode;
+}) {
   const [copied, setCopied] = useState("");
 
   async function copy(key: string, text: string) {
@@ -59,9 +72,16 @@ export function SharePanel({ clip, stale, onError, children }: { clip: Clip; sta
             </p>
           </>
         ) : (
-          <p className="card-sub" style={{ marginBottom: 0 }}>
-            아직 영상이 없어요. 영상 단계에서 먼저 만들어 주세요.
-          </p>
+          <>
+            <p className="card-sub">영상을 먼저 만들어 주세요.</p>
+            {onMakeVideo && (
+              <div className="actions">
+                <button type="button" className="btn primary grow" onClick={onMakeVideo}>
+                  영상 만들러 가기
+                </button>
+              </div>
+            )}
+          </>
         )}
       </section>
 
