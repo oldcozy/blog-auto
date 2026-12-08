@@ -133,6 +133,9 @@ class Post(Base):
     store_transit: Mapped[str] = mapped_column(String(300), default="")  # 지하철, 버스 등 찾아가는 길
     store_parking: Mapped[str] = mapped_column(String(300), default="")
 
+    # 네이버에 올린 이 글의 주소(사용자가 붙여 넣음, 없으면 빈 값). 클립 설명란에 블로그 링크로 쓴다(2026-12-08)
+    blog_url: Mapped[str] = mapped_column(String(500), default="", server_default="")
+
     # 별점(0 = 매기지 않음, 1~5). 사용자가 직접 매긴 값만 별점 블록에 쓴다
     rating_taste: Mapped[int] = mapped_column(default=0)
     rating_value: Mapped[int] = mapped_column(default=0)
