@@ -27,6 +27,7 @@ from app.clips import effects as fx_rules
 from app.clips import media as media_files
 from app.clips import music as music_files
 from app.clips import scenes as limits
+from app.clips import share
 from app.clips import voice as voice_files
 from app.db import get_session
 from app.routes_common import _check_not_stale, _scope_filter, _upload_root, logger, settings
@@ -77,15 +78,17 @@ class ClipCreate(BaseModel):
 
 
 class EffectsIn(BaseModel):
-    """편집 효과. preset만 보내면 묶음 기본값, 효과를 같이 보내면 그것만 바꾼다."""
+    """편집 효과. preset만 보내면 묶음 기본값, 효과를 같이 보내면 그것만 바꾼다.
+    caption(자막 스타일, 7단계)만 보내면 효과는 그대로 두고 자막 스타일만 바꾼다."""
 
-    preset: Literal["off", "light", "normal", "strong"]
+    preset: Literal["off", "light", "normal", "strong"] | None = None
     beat: bool | None = None
     speed: bool | None = None
     transitions: bool | None = None
     motion: bool | None = None
     karaoke: bool | None = None
     color: Literal["none", "warm", "clean", "film"] = "none"
+    caption: Literal["clean", "outline", "band", "hand", "box", "round", "serif", "bold"] | None = None
 
 
 class ClipUpdate(BaseModel):
@@ -167,6 +170,7 @@ class ClipOut(BaseModel):
     scenes: list[dict]
     total_seconds: float
     caption: str
+    share_text: str  # 올릴 때 설명란 글(요약 → 📍가게·위치 → 블로그 안내, 해시태그 빼고). app/clips/share.py
     hashtags: list[str]
     music_id: int | None
     music_title: str
@@ -284,7 +288,7 @@ def voice_timing(clip: models.Clip):
 
 def script_text(scenes: list[dict]) -> str:
     """대본 전체(장면마다 한 줄: 읽기 쉽고 CapCut 글자→음성이 줄마다 쉰다)."""
-    return "\n".join(" ".join(limits.strip_marks(str(s.get("text") or "")).split()) for s in scenes if s.get("text")).strip()
+    return "\n".join(" ".join(limits.plain_text(str(s.get("text") or "")).split()) for s in scenes if s.get("text")).strip()
 
 
 def plan_out(plan: dict | None) -> dict:
@@ -303,6 +307,8 @@ def clip_out(clip: models.Clip, user: models.User) -> ClipOut:
         post_id=clip.post_id, post=_post_out(clip.post), scenes=list(clip.scenes or []),
         total_seconds=limits.total_seconds(clip.scenes or []),
         caption=clip.caption or "", hashtags=list(clip.hashtags or []),
+        share_text=share.description(clip.caption or "", _post_name(clip.post) if clip.post else "",
+                                     short_area(clip.post.store_address or "") if clip.post else ""),
         music_id=clip.music_id, music_title=(clip.music.title if clip.music else ""),
         sound=clip.sound or "music", sound_label=SOUND_LABELS.get(clip.sound or "music", ""),
         media=[media_out(item) for item in clip.media],
@@ -545,9 +551,13 @@ def update_clip(
         changed_video = changed_video or data.sound != clip.sound
         clip.sound = data.sound
     if data.effects is not None:
-        overrides = {key: value for key, value in data.effects.model_dump().items()
-                     if key in fx_rules.TOGGLES and value is not None}
-        value = fx_rules.stored(data.effects.preset, overrides, data.effects.color)
+        value = dict(clip.effects or {})
+        if data.effects.preset is not None:  # 효과 묶음을 바꾸면 효과 값은 새로, 자막 스타일은 남긴다
+            overrides = {key: item for key, item in data.effects.model_dump().items()
+                         if key in fx_rules.TOGGLES and item is not None}
+            value = fx_rules.stored(data.effects.preset, overrides, data.effects.color, value.get("caption"))
+        if data.effects.caption is not None:
+            value["caption"] = fx_rules.captions.ALIASES.get(data.effects.caption, data.effects.caption)
         if value != (clip.effects or {}):
             changed_video = changed_video or (fx_rules.resolve(value, clip.style or "")
                                               != fx_rules.resolve(clip.effects, clip.style or ""))

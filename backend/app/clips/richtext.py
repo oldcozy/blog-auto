@@ -1,14 +1,17 @@
-"""강조 표시(==낱말==)가 든 자막 그리기(쇼츠 자막형·정보형).
+"""강조 표시(==낱말==)가 든 자막 그리기(해설형·쇼츠 자막형·정보형).
 
 - 낱말 경계에서 줄을 바꾸고, 맞을 때까지 글자를 줄인다(직접 바꾼 줄은 그대로 두고 그 안에서만 다시 나눈다)
-- 굵은 꾸밈 글꼴(검은고딕)에 없는 글자(가운뎃점 등)는 나눔 글꼴로 그 글자만 바꿔 그린다
+- 꾸밈 글꼴(검은고딕·개구·나눔펜 등)에 없는 글자(가운뎃점, 드문 한글 등)는 나눔 글꼴로 그 글자만 바꿔 그린다
 - 강조 조각은 강조 색, 나머지는 기본 색. 테두리(stroke)는 둘 다 같은 색
+- 자막 모양(7단계, app/clips/captions.py)은 Ink 하나로 적는다: 글꼴·색·테두리·부드러운 그림자·상자(paint_block)
 """
 
 import functools
 import re
+from dataclasses import dataclass, replace
+from typing import Callable
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFilter
 
 from app import drawing
 from app.clips.scenes import MARK, mark_spans, strip_marks
@@ -35,6 +38,27 @@ def caption_font() -> str:
 def display_font() -> str:
     """아주 굵은 제목 글꼴: 검은고딕(대표 이미지용 OFL), 없으면 굵은 본문 글꼴."""
     return str(BLACK_HAN) if drawing.usable_font(BLACK_HAN) else strong_font()
+
+
+# 자막 모양(7단계)이 쓰는 글꼴. 모두 서버 이미지에 있다(꾸밈 글꼴은 Dockerfile, 나눔은 fonts-nanum). 없으면 굵은 본문 글꼴
+NANUM_DIR = "/usr/share/fonts/truetype/nanum/"
+FONT_FILES = {
+    "hand": str(drawing.DECOR_FONT_DIR / "Gaegu-Bold.ttf"),
+    "pen": str(drawing.DECOR_FONT_DIR / "NanumPenScript-Regular.ttf"),
+    "dohyeon": str(drawing.DECOR_FONT_DIR / "DoHyeon-Regular.ttf"),
+    "jua": str(drawing.DECOR_FONT_DIR / "Jua-Regular.ttf"),
+    "serif": NANUM_DIR + "NanumMyeongjoBold.ttf",
+    "gothic": NANUM_DIR + "NanumGothic.ttf",
+    "barun": NANUM_DIR + "NanumBarunGothicBold.ttf",
+}
+
+
+def font_path(name: str) -> str:
+    """글꼴 이름 → 파일. display(검은고딕)·strong(나눔스퀘어 B)과 FONT_FILES의 이름. 없으면 굵은 본문 글꼴."""
+    if name == "display":
+        return display_font()
+    path = FONT_FILES.get(name)
+    return path if path and drawing.usable_font(path) else strong_font()
 
 
 @functools.lru_cache(maxsize=4096)
@@ -136,27 +160,151 @@ def block_height(lines: list[str], face: Face, gap: float) -> float:
     return line_step(face, gap) * (len(lines) - 1) + face.size
 
 
+WordFill = Callable[[int], tuple | None]  # 낱말 번호(덩어리 전체에서 0부터) → 그 낱말 색(None이면 기본 색)
+
+
+def _word_spans(line: str, first: int) -> list[tuple[str, bool, int]]:
+    """(글자 조각, 강조, 낱말 번호). 띄어쓰기는 앞 낱말에 붙인다."""
+    out: list[tuple[str, bool, int]] = []
+    word, seen, space = first, False, False
+    for span, marked in mark_spans(line):
+        for char in span:
+            if char.isspace():
+                space = True
+            elif space and seen:
+                word, space = word + 1, False
+            else:
+                space = False
+            seen = seen or not char.isspace()
+            if out and out[-1][1] == marked and out[-1][2] == word:
+                out[-1] = (out[-1][0] + char, marked, word)
+            else:
+                out.append((char, marked, word))
+    return out
+
+
 def draw_line(draw: ImageDraw.ImageDraw, cx: float, top: float, line: str, face: Face, *, fill, accent, stroke: int = 0,
-              stroke_fill=(0, 0, 0, 255), align: str = "center") -> float:
-    """한 줄을 그린다(cx는 가운데 정렬이면 가운데, 왼쪽 정렬이면 왼쪽 끝). 그린 폭을 돌려준다."""
+              stroke_fill=(0, 0, 0, 255), align: str = "center", word_fill: WordFill | None = None,
+              first_word: int = 0) -> float:
+    """한 줄을 그린다(cx는 가운데 정렬이면 가운데, 왼쪽 정렬이면 왼쪽 끝). 그린 폭을 돌려준다.
+    word_fill: 낱말마다 색(가라오케). 강조(핵심어)는 늘 강조 색."""
     width = face.width(line)
     x = cx - width / 2 if align == "center" else cx
     baseline = top + face.ascent * 0.92  # 글꼴마다 위 여백이 달라 크기 기준으로 살짝 끌어올린다
-    for span, marked in mark_spans(line):
+    if word_fill is None:
+        pieces = [(span, marked, fill) for span, marked in mark_spans(line)]
+    else:
+        pieces = [(span, marked, word_fill(number) or fill) for span, marked, number in _word_spans(line, first_word)]
+    for span, marked, color in pieces:
         for part, font in face.runs(span):
-            draw.text((x, baseline), part, font=font, fill=accent if marked else fill, anchor="ls",
+            draw.text((x, baseline), part, font=font, fill=accent if marked else color, anchor="ls",
                       stroke_width=stroke, stroke_fill=stroke_fill)
             x += font.getlength(part)
     return width
 
 
 def draw_block(draw: ImageDraw.ImageDraw, lines: list[str], face: Face, cx: float, top: float, *, fill, accent,
-               stroke: int = 0, gap: float = 0.14, align: str = "center") -> tuple[float, float]:
+               stroke: int = 0, stroke_fill=(0, 0, 0, 255), gap: float = 0.14, align: str = "center",
+               word_fill: WordFill | None = None) -> tuple[float, float]:
     """줄들을 그린다. (위, 아래) y."""
     step = line_step(face, gap)
+    first = 0
     for index, line in enumerate(lines):
-        draw_line(draw, cx, top + step * index, line, face, fill=fill, accent=accent, stroke=stroke, align=align)
+        draw_line(draw, cx, top + step * index, line, face, fill=fill, accent=accent, stroke=stroke,
+                  stroke_fill=stroke_fill, align=align, word_fill=word_fill, first_word=first)
+        first += len(strip_marks(line).split())
     return top, top + block_height(lines, face, gap)
 
 
-__all__ = ["MARK", "Face", "fit", "draw_line", "draw_block", "block_height", "strong_font", "display_font", "has_glyph"]
+# ---------- 자막 모양 한 벌(7단계) ----------
+
+@dataclass(frozen=True)
+class Ink:
+    """글자 한 벌의 모양. 크기는 쓰는 자리마다 정하고(size·least), 색·테두리·그림자·상자는 모양마다 같다."""
+
+    font: str  # font_path의 이름(display, strong, hand, pen, dohyeon, jua, serif, gothic)
+    size: int
+    least: int  # 맞출 때 가장 작은 크기
+    fill: tuple = (255, 255, 255, 255)
+    accent: tuple | None = None  # 핵심어 색(없으면 fill)
+    stroke: int = 0
+    stroke_fill: tuple = (0, 0, 0, 255)
+    shadow: tuple[int, int, int] | None = None  # 부드러운 그림자 (알파, 흐림, 아래로 px)
+    box: tuple | None = None  # 상자 색
+    box_lines: bool = False  # True면 줄마다 상자, 아니면 덩어리 하나에 상자 하나
+    pad: tuple[int, int] = (0, 0)  # 상자 안 여백(가로, 세로)
+    radius: int = 0
+    gap: float = 0.1  # 줄 사이(글자 크기 배율)
+
+    def sized(self, size: int, least: int | None = None) -> "Ink":
+        return replace(self, size=size, least=self.least if least is None else least)
+
+    def scaled(self, scale: float) -> "Ink":
+        """튀어나오는 자막('강하게')처럼 잠깐 크게."""
+        if scale == 1.0:
+            return self
+        return replace(self, size=round(self.size * scale), least=round(self.least * scale),
+                       stroke=round(self.stroke * scale))
+
+
+def fit_ink(text: str, ink: Ink, max_width: float, max_lines: int = 2) -> tuple[list[str], Face]:
+    """Ink의 글꼴·크기로 맞춘다(상자가 있으면 여백만큼, 부드러운 그림자가 있으면 번지는 만큼과 테두리만큼 좁게).
+    그림자가 없는 모양(굵은 테두리·반투명 띠)은 6단계·4단계와 같은 폭으로 맞춘다."""
+    width = max_width - (2 * ink.pad[0] if ink.box else 0) - (2 * (ink.shadow[1] + ink.stroke) if ink.shadow else 0)
+    return fit(text, font_path(ink.font), width, ink.size, ink.least, max_lines, strong_font())
+
+
+def ink_height(lines: list[str], face: Face, ink: Ink) -> float:
+    return block_height(lines, face, ink.gap)
+
+
+def _blurred(layer: Image.Image, paint: Callable[[ImageDraw.ImageDraw], None], blur: int) -> None:
+    """paint로 그린 그림자를 흐려서 layer에 겹친다(그린 곳 둘레만 흐려 빠르게)."""
+    shade = Image.new("RGBA", layer.size, (0, 0, 0, 0))
+    paint(ImageDraw.Draw(shade))
+    box = shade.getbbox()
+    if box is None:
+        return
+    margin = blur * 3
+    box = (max(box[0] - margin, 0), max(box[1] - margin, 0), min(box[2] + margin, layer.width),
+           min(box[3] + margin, layer.height))
+    part = shade.crop(box).filter(ImageFilter.GaussianBlur(blur)) if blur else shade.crop(box)
+    layer.alpha_composite(part, (box[0], box[1]))
+
+
+def paint_block(layer: Image.Image, lines: list[str], face: Face, x: float, top: float, ink: Ink, *,
+                align: str = "center", word_fill: WordFill | None = None) -> tuple[float, float]:
+    """Ink 모양으로 줄들을 그린다: 상자 → 그림자 → 글자(테두리). x는 가운데 정렬이면 가운데, 왼쪽 정렬이면 글자 왼쪽 끝.
+    (위, 아래) y를 돌려준다."""
+    step = line_step(face, ink.gap)
+    height = block_height(lines, face, ink.gap)
+    accent = ink.accent or ink.fill
+    if ink.box:
+        draw = ImageDraw.Draw(layer)
+        widths = [face.width(line) for line in lines]
+        rows = list(enumerate(widths)) if ink.box_lines else [(0, max(widths))]
+        for index, width in rows:
+            left = x - width / 2 if align == "center" else x
+            y = top + step * index
+            bottom = (y + face.size if ink.box_lines else top + height) + ink.pad[1] + face.size * 0.1
+            draw.rounded_rectangle((left - ink.pad[0], y - ink.pad[1], left + width + ink.pad[0], bottom),
+                                   radius=ink.radius, fill=ink.box)
+    if ink.shadow:
+        alpha, blur, down = ink.shadow
+        dark = (0, 0, 0, alpha)
+        _blurred(layer, lambda draw: draw_block(draw, lines, face, x, top + down, fill=dark, accent=dark,
+                                                stroke=ink.stroke, stroke_fill=dark, gap=ink.gap, align=align), blur)
+
+    def text(draw):
+        draw_block(draw, lines, face, x, top, fill=ink.fill, accent=accent, stroke=ink.stroke,
+                   stroke_fill=ink.stroke_fill, gap=ink.gap, align=align, word_fill=word_fill)
+
+    if ink.stroke and ink.stroke_fill[3] < 255:  # 반투명 테두리는 따로 그려 겹친다(그림자를 지우지 않게)
+        _blurred(layer, text, 0)
+    else:
+        text(ImageDraw.Draw(layer))
+    return top, top + height
+
+
+__all__ = ["MARK", "Face", "Ink", "fit", "fit_ink", "paint_block", "ink_height", "draw_line", "draw_block",
+           "block_height", "strong_font", "display_font", "font_path", "has_glyph"]

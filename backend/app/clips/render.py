@@ -104,6 +104,7 @@ class Look:
     store_info: tuple[tuple[str, str], ...] = ()  # (이름, 값) 업로드 때 적은 가게 정보만
     effects: fx_rules.Effects = field(default_factory=fx_rules.Effects)  # 편집 효과(기본 끔 = 예전 영상)
     captions: bool = True  # False면 장면 자막을 그리지 않는다(해설형의 CapCut용 영상. 인트로·아우트로 카드 글자는 남김)
+    keywords: bool = False  # 해설형 장면에 핵심어(==)가 있는지(render가 채운다. 가라오케 그리는 방법이 바뀐다)
 
 
 @dataclass(frozen=True)
@@ -641,6 +642,10 @@ def render(scenes: list[SceneInput], music: Path | None, out: Path, workdir: Pat
     if not scenes:
         raise RenderError("장면이 없어 영상을 만들 수 없어요.")
     look = look or Look()
+    if look.style == "story":  # 핵심어가 있는 영상은 가라오케를 핵심어와 헷갈리지 않게 그린다(style_story._pieces)
+        look = replace(look, keywords=any(limits.has_marks(scene.text) for scene in scenes))
+    else:  # 자막 끊는 표시(/)는 해설형만 쓴다. 다른 스타일은 글자로 나오지 않게 지운다
+        scenes = [replace(scene, text=limits.strip_breaks(scene.text)) for scene in scenes]
     settings = get_settings()
     ffmpeg = shutil.which(settings.ffmpeg_bin)
     if ffmpeg is None:

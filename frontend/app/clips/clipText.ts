@@ -29,3 +29,12 @@ export function infoHeadline(headline: string): string {
 export function clipName(clip: Clip): string {
   return clip.post?.name || clip.post?.title || `클립 #${clip.id}`;
 }
+
+/** 화면에 보일 장면 글자: 강조(==)와 자막 끊는 표시(숫자 사이가 아닌 /)를 뺀다(서버 scenes.plain_text와 같은 규칙). */
+export function plainSceneText(text: string): string {
+  return (text ?? "")
+    .replaceAll("==", "")
+    .split("\n")
+    .map((line) => line.replace(/(?<!\d)\/|\/(?!\d)/g, " ").split(/\s+/).filter(Boolean).join(" "))
+    .join("\n");
+}

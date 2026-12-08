@@ -140,7 +140,9 @@ def test_voice_upload_checks_and_worker_flow(client, monkeypatch):
         return render.RenderResult(path=out, seconds=sum(s.seconds for s in scenes), bytes=10, elapsed=0.1, peak_mb=0)
 
     monkeypatch.setattr(render, "render", fake_render)
-    assert current["status"] == "render_queued"  # 목소리가 맞춰지면 영상을 바로 다시 만든다
+    assert current["status"] == "ready"  # 7단계: 목소리를 맞춰도 영상은 [영상 만들기]를 눌러야 만든다
+    assert not worker.process_one()
+    assert client.post(f"/api/clips/{clip['id']}/render", json={}).status_code == 200
     assert worker.process_one()
     scenes, voice_path = seen["calls"][0]
     assert voice_path is not None and voice_path.name.endswith(".m4a")

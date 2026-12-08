@@ -871,28 +871,9 @@ class _ClipScriptJob(_ClipJob):
         clip.plan = result.plan
         if result.headline:  # 정보형·쇼츠는 위 제목을 새로 받는다(빠졌거나 기본 스타일이면 지금 값을 둔다)
             clip.headline = result.headline
-        clip.status = models.CLIP_READY
+        # 7단계 '추가 3': 대본만 쓰고 끝낸다. 영상은 편집·목소리 뒤 사용자가 [영상 만들기]를 누를 때만 만든다
+        clip.status = models.CLIP_READY  # 예전 영상이 있으면 새 대본보다 예전 것(영상 탭에 다시 만들기)
         clip.error = ""
-        if _first_video_ready(session, clip):  # 6단계: 처음 대본이면 바로 1차 영상까지(화면에서 곧장 미리보기)
-            clip.status = models.CLIP_RENDER_QUEUED
-
-
-def _first_video_ready(session, clip: models.Clip) -> bool:
-    """영상이 아직 없고 바로 만들 수 있는가(처음 대본 뒤 1차 영상)."""
-    return not clip.video_path and _can_render(session, clip)
-
-
-def _can_render(session, clip: models.Clip) -> bool:
-    """장면 표가 바로 영상을 만들 수 있는 상태(소재 변환·목소리 맞추기가 끝남)인가."""
-    from app.clips import api as clip_api
-    from app.clips import scenes as limits
-
-    if clip.voice_status in ("queued", "working"):
-        return False
-    post = session.get(models.Post, clip.post_id) if clip.post_id else None
-    if post is None:
-        return False
-    return not limits.check_scenes(list(clip.scenes or []), len(post.photos), clip_api.media_map(clip), ready=True)
 
 
 class _ClipRenderJob(_ClipJob):
@@ -1231,11 +1212,8 @@ class _ClipVoiceJob(_AIJob):
         clip.voice_words = result.words
         clip.voice_error = result.note
         clip.voice_status = "ready"
-        if clip.status in (models.CLIP_READY, models.CLIP_DONE) and _can_render(session, clip):
-            clip.status = models.CLIP_RENDER_QUEUED  # 목소리에 맞춘 영상을 바로 다시 만든다(인식 프로세스는 이미 끝남)
-            clip.error = ""
-        elif clip.status == models.CLIP_DONE:
-            clip.status = models.CLIP_READY  # 만든 영상은 목소리 전 것(예전 영상)
+        if clip.status == models.CLIP_DONE:  # 7단계: 영상을 바로 다시 만들지 않는다. 만든 영상은 목소리 전 것(예전 영상)
+            clip.status = models.CLIP_READY
         if old and old != self.relative:
             (Path(settings.upload_dir) / old).unlink(missing_ok=True)
         self.result = result

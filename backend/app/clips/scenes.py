@@ -7,6 +7,8 @@
 
 자막 표시(2026-12-04, 스타일): `==단어==`는 강조 색(블로그 본문과 같은 꼴). 정보형만 남기고, 기본·쇼츠 자막형은
 표시를 지우고 그린다(4단계: 실제 쇼츠는 강조 색이 없다). 글자 수 상한은 `==` 표시를 빼고 센다.
+해설형(7단계): `==핵심어==`(영상 전체 3~5개, 덩어리마다 하나까지)를 남기고, 장면 글자 안의 ` / `는 자막 덩어리를 끊는 자리다.
+`/`는 영상·SRT·대본 복사 어디에도 글자로 나오지 않는다(plain_text). 숫자 사이의 `/`(예: 1/2)는 글자로 둔다.
 위 고정 제목(clips.headline): 정보형은 한 줄, 쇼츠 자막형은 '작은 줄\n큰 줄(두 줄까지)'(top_title_parts).
 """
 
@@ -34,6 +36,9 @@ HASHTAG_LEN = 30
 OUTRO_TAGLINE = "자세한 후기는 블로그에서"
 MARK = "=="
 MARKS_PER_SCENE = 2  # 한 장면에 강조는 한두 단어만
+KEYWORDS_MAX = 4  # 해설형 핵심어: 영상 전체에서(AI 대본, 7단계 '추가 7': 실제 쇼츠는 2~4개)
+BREAK = "/"  # 해설형 자막 끊는 자리(7단계)
+_BREAK = re.compile(r"(?<!\d)/|/(?!\d)")  # 숫자 사이(1/2)가 아닌 '/'
 
 
 @dataclass(frozen=True)
@@ -69,9 +74,12 @@ STYLES: dict[str, StyleSpec] = {
         TEXT_MAX, TEXT_MAX - 6, 2, True,
     ),
     # 해설형(6단계): 장면 자막 = 읽어 줄 해설의 한 구간. 길이는 서버가 읽는 속도로 정한다(pace_seconds)
+    # 7단계: 핵심어(==)를 남긴다(그리기는 강조 색만, 크기·움직임 변화 없음)
+    # 7단계 '추가 7'(실제 쇼츠 22편): 인트로·아우트로 카드 없이 먹음직스러운 첫 장면으로 시작해 같은 사진으로 끝난다. 기본 20~30초, 최대 45초
     models.CLIP_STYLE_STORY: StyleSpec(
-        models.CLIP_STYLE_STORY, "해설형", "인트로 카드, 말에 맞춘 짧은 자막, 가게 정보로 끝", 7, 14, SECONDS_MIN, 3.5, 18.0, 40.0,
-        26, 26, 1, False,
+        models.CLIP_STYLE_STORY, "해설형", "먹음직스러운 첫 장면, 말에 맞춘 짧은 자막, 첫 장면으로 끝", 7, 14, SECONDS_MIN, 3.5, 15.0,
+        45.0,
+        26, 26, 1, True,
     ),
 }
 STYLE_LABELS = {key: spec.label for key, spec in STYLES.items()}
@@ -118,13 +126,67 @@ def tidy_marks(line: str, keep: int = MARKS_PER_SCENE) -> str:
     return "".join(out)
 
 
-def clean_scene_text(text: str, limit: int = TEXT_MAX, lines_max: int = LINES_MAX, marks: bool = True) -> str:
-    """줄 바꿈은 lines_max줄까지 살리고 줄마다 띄어쓰기를 모은 뒤 (표시 빼고) limit자 안으로 자른다.
+def has_marks(text: str) -> bool:
+    """짝이 맞는 강조 표시가 하나라도 있는지."""
+    return any(marked and part.strip() for part, marked in mark_spans(str(text or "").replace("\n", " ")))
 
-    강조 표시는 장면 전체에서 앞쪽 MARKS_PER_SCENE개만 남긴다. 너무 길어 잘라야 하면 표시를 지우고 한 줄로 자른다.
+
+# ---------- 자막 끊는 자리(/, 7단계) ----------
+
+def strip_breaks(text: str) -> str:
+    """끊는 표시(/)를 띄어쓰기로 바꾸고 줄마다 띄어쓰기를 모은다(줄 바꿈은 그대로)."""
+    return "\n".join(" ".join(_BREAK.sub(" ", line).split()) for line in str(text or "").replace("\r", "").split("\n"))
+
+
+def has_breaks(text: str) -> bool:
+    return bool(_BREAK.search(str(text or "")))
+
+
+def plain_text(text: str) -> str:
+    """화면·SRT·복사에 보이는 글자: 강조 표시와 끊는 표시를 뺀다(줄 바꿈은 그대로)."""
+    return strip_breaks(strip_marks(text))
+
+
+def tidy_breaks(line: str) -> str:
+    """끊는 표시를 ' / ' 모양으로 맞추고 빈 덩어리(앞뒤·겹친 표시)를 없앤다."""
+    if not has_breaks(line):
+        return line
+    parts = [" ".join(part.split()) for part in _BREAK.split(line)]
+    return " / ".join(part for part in parts if strip_marks(part).strip())
+
+
+def split_breaks(text: str) -> list[str]:
+    """끊는 표시로 나눈 덩어리 글자들(빈 것 빼고)."""
+    return [part for part in (" ".join(p.split()) for p in _BREAK.split(str(text or ""))) if strip_marks(part).strip()]
+
+
+def text_len(text: str) -> int:
+    """글자 수 상한에 세는 길이(표시 빼고)."""
+    return len(plain_text(text))
+
+
+def _shorten(text: str, limit: int) -> str:
+    """너무 긴 장면 글자: 표시를 지우고, 끊는 표시가 있으면 들어가는 덩어리까지만, 없으면 낱말 경계에서 자른다."""
+    text = strip_marks(text)
+    if has_breaks(text):
+        kept: list[str] = []
+        for part in split_breaks(text):
+            if text_len(" / ".join([*kept, part])) > limit:
+                break
+            kept.append(part)
+        if kept:
+            return " / ".join(kept)
+    return clip_text(strip_breaks(text), limit)
+
+
+def clean_scene_text(text: str, limit: int = TEXT_MAX, lines_max: int = LINES_MAX, marks: bool = True) -> str:
+    """줄 바꿈은 lines_max줄까지 살리고 줄마다 띄어쓰기·끊는 표시를 모은 뒤 (표시 빼고) limit자 안으로 자른다.
+
+    강조 표시는 장면 전체에서 앞쪽 MARKS_PER_SCENE개만 남긴다(끊는 표시가 있으면 덩어리마다 하나). 너무 길어 잘라야 하면 강조 표시를 지우고 한 줄로 자른다
+    (끊는 표시가 있으면 들어가는 덩어리까지).
     """
-    lines = [" ".join(line.split()) for line in str(text or "").replace("\r", "").split("\n")]
-    lines = [line for line in lines if strip_marks(line).strip()]
+    lines = [tidy_breaks(" ".join(line.split())) for line in str(text or "").replace("\r", "").split("\n")]
+    lines = [line for line in lines if plain_text(line).strip()]
     if not marks:
         lines = [strip_marks(line) for line in lines]
     if len(lines) > lines_max:  # 넘치는 줄은 마지막 줄에 붙인다
@@ -132,12 +194,29 @@ def clean_scene_text(text: str, limit: int = TEXT_MAX, lines_max: int = LINES_MA
     left = MARKS_PER_SCENE
     tidy = []
     for line in lines:
+        if has_breaks(line):  # 끊는 표시가 있으면(해설형) 덩어리마다 하나까지
+            line, left = limit_keywords(line, left + len(split_breaks(line)) - 1)
+            tidy.append(line)
+            continue
         line = tidy_marks(line, left)
         left -= line.count(MARK) // 2
         tidy.append(line)
-    if sum(visible_len(line) for line in tidy) + len(tidy) - 1 <= limit:
+    if sum(text_len(line) for line in tidy) + len(tidy) - 1 <= limit:
         return "\n".join(tidy)
-    return clip_text(" ".join(strip_marks(line) for line in tidy), limit)
+    return _shorten(" ".join(tidy), limit)
+
+
+def limit_keywords(text: str, left: int) -> tuple[str, int]:
+    """해설형 핵심어: 덩어리(/)마다 하나, 모두 left개까지 남긴다. (고친 글자, 남은 수)."""
+    if not has_breaks(text):
+        text = tidy_marks(text, min(left, 1))
+        return text, left - text.count(MARK) // 2
+    parts = []
+    for part in split_breaks(text):
+        part = tidy_marks(part, min(left, 1))
+        left -= part.count(MARK) // 2
+        parts.append(part)
+    return " / ".join(parts), left
 
 
 def clean_headline(text: str) -> str:
@@ -301,7 +380,19 @@ def normalize_ai_scenes(raw: list, photo_count: int, store_label: str = "", styl
         scene["text"] = clean_scene_text(
             scene.get("text") or "", rules.text_max if index else rules.first_text_max, rules.lines_max, rules.marks,
         )
-    if store_label and len(scenes) > 1 and style != models.CLIP_STYLE_STORY:  # 해설형은 아우트로 카드가 이름을 그린다
+    if style == models.CLIP_STYLE_STORY:  # 핵심어: 덩어리마다 하나, 모두 KEYWORDS_MAX개까지
+        left = KEYWORDS_MAX
+        for scene in scenes:
+            scene["text"], left = limit_keywords(scene["text"], left)
+        if len(scenes) > 1:  # 마지막 장면은 첫 장면과 같은 그림(반복 재생이 자연스럽게, '추가 7')
+            first, last = scenes[0], scenes[-1]
+            last.pop("media_ref", None)
+            if first.get("media_ref") is not None:
+                last["media_ref"] = first["media_ref"]
+                last["start"] = first.get("start")
+            else:
+                last["photo"] = first["photo"]
+    if store_label and len(scenes) > 1 and style != models.CLIP_STYLE_STORY:  # 해설형은 이름을 처음 2~7초에 말로 한 번
         name = store_label.split(" · ")[0]
         if name.replace(" ", "") not in strip_marks(scenes[-1]["text"]).replace(" ", ""):
             scenes[-1]["text"] = clean_scene_text(store_label, marks=False)
@@ -325,17 +416,18 @@ def normalize_ai_scenes(raw: list, photo_count: int, store_label: str = "", styl
 
 # ---------- 해설형: 읽는 속도, 자막 덩어리, SRT(6단계) ----------
 # 목소리는 사용자가 CapCut에서 붙인다(앱 안 목소리는 만들지 않음, 2026-12-06 사용자 결정). 그래서 시간은 말소리가 아니라
-# 읽는 속도(한국어 초당 약 6.5음절)로 정한다. 나중에 음성 엔진을 붙이면 단어별 시간으로 caption_chunks만 바꾸면 된다.
-SYLLABLES_PER_SECOND = 6.5
-INTRO_SECONDS = (1.5, 2.2)  # 인트로 카드
-OUTRO_SECONDS = (2.0, 3.0)  # 가게 정보 카드
+# 읽는 속도로 정한다. 나중에 음성 엔진을 붙이면 단어별 시간으로 caption_chunks만 바꾸면 된다.
+# 7단계 '추가 7': 실제 쇼츠 22편의 해설 속도(초당 약 7.5음절)로 올렸다(6단계는 6.5).
+SYLLABLES_PER_SECOND = 7.5
+LAST_SECONDS_MIN = 1.5  # 마지막 장면(첫 장면 사진으로 끝맺는 한 문장)은 이만큼은 보인다
 CHUNK_WORDS = 3
 CHUNK_SYLLABLES = 9  # 덩어리 하나가 넘지 않을 음절(한 줄에 크게 들어가게)
+CHUNK_SYLLABLES_LONG = 14  # AI가 정한 덩어리(/)가 이보다 길면 위 규칙으로 다시 나눈다
 FPS = 30  # render.FPS와 같다(장면 시간은 프레임 단위로 반올림된다)
 
 
 def syllables(text: str) -> float:
-    """읽는 데 드는 음절 수(한글 1, 숫자·영문 글자 0.5, 띄어쓰기·문장부호 0)."""
+    """읽는 데 드는 음절 수(한글 1, 숫자·영문 글자 0.5, 띄어쓰기·문장부호·표시(==, /) 0)."""
     count = 0.0
     for char in strip_marks(text):
         if "가" <= char <= "힣":
@@ -346,32 +438,90 @@ def syllables(text: str) -> float:
 
 
 def pace_seconds(text: str, index: int, count: int) -> float:
-    """해설 구간을 읽는 시간에 맞춘 장면 길이. 첫 장면은 인트로, 마지막 장면은 아우트로 카드 길이 안에서."""
+    """해설 구간을 읽는 시간에 맞춘 장면 길이(마지막 장면은 LAST_SECONDS_MIN 이상)."""
     seconds = syllables(text) / SYLLABLES_PER_SECOND + 0.3
     low, high = SECONDS_MIN, STYLES[models.CLIP_STYLE_STORY].seconds_max
-    if index == 0:
-        low, high = INTRO_SECONDS
-    elif index == count - 1 and count > 1:
-        low, high = OUTRO_SECONDS
+    if index == count - 1 and count > 1:
+        low = max(low, LAST_SECONDS_MIN)
     return _round(min(max(seconds, low), high))
 
 
-def chunk_words(text: str) -> list[list[str]]:
-    """해설 구간을 1~3낱말 덩어리로(덩어리 하나는 CHUNK_SYLLABLES음절까지, 문장 끝에서 끊는다)."""
-    words = [word for word in strip_marks(text).replace("\n", " ").split() if word]
+def _marked_word(chars: list[tuple[str, bool]]) -> str:
+    out, current = [], False
+    for char, marked in chars:
+        if marked != current:
+            out.append(MARK)
+            current = marked
+        out.append(char)
+    if current:
+        out.append(MARK)
+    return "".join(out)
+
+
+def word_groups(text: str) -> list[list[str]]:
+    """장면 글자 → 끊는 표시(/)로 나눈 무리마다 낱말들. 표시가 없으면 무리 하나.
+    강조(==…==)는 낱말마다 다시 감싸서 무리·덩어리로 나눠도 짝이 맞는다(짝이 안 맞으면 강조 없음)."""
+    text = str(text or "").replace("\r", "").replace("\n", " ")
+    balanced = text.count(MARK) % 2 == 0
+    cuts = {match.start() for match in _BREAK.finditer(text)}
+    groups: list[list[str]] = [[]]
+    word: list[tuple[str, bool]] = []
+    marked, at = False, 0
+
+    def close():
+        if word:
+            groups[-1].append(_marked_word(word))
+            word.clear()
+
+    while at < len(text):
+        if text.startswith(MARK, at):
+            marked = (not marked) if balanced else False
+            at += len(MARK)
+            continue
+        char = text[at]
+        if at in cuts:
+            close()
+            groups.append([])
+        elif char.isspace():
+            close()
+        else:
+            word.append((char, marked))
+        at += 1
+    close()
+    return [group for group in groups if group]
+
+
+def _auto_chunks(words: list[str]) -> list[list[str]]:
+    """예전 규칙: 1~3낱말, 덩어리 하나는 CHUNK_SYLLABLES음절까지, 문장 끝(, . 요 다)에서 끊는다."""
     chunks: list[list[str]] = []
     for word in words:
         last = chunks[-1] if chunks else None
         fits = last and len(last) < CHUNK_WORDS and syllables(" ".join([*last, word])) <= CHUNK_SYLLABLES
-        if fits and not last[-1].endswith((",", ".", "요", "다")):
+        if fits and not strip_marks(last[-1]).endswith((",", ".", "요", "다")):
             last.append(word)
         else:
             chunks.append([word])
     return chunks
 
 
+def chunk_words(text: str) -> list[list[str]]:
+    """해설 구간을 자막 덩어리(낱말 목록)로. AI(또는 사용자)가 ' / '로 끊을 곳을 정했으면 그대로 따르고, 너무 긴 덩어리
+    (CHUNK_SYLLABLES_LONG음절 넘음)만 예전 규칙으로 다시 나눈다. 표시가 없으면(예전 클립) 예전 규칙.
+    낱말에 강조 표시(==)가 남는다(그리기가 강조 색으로 쓴다. 음절·목소리 맞추기는 표시를 세지 않는다)."""
+    groups = word_groups(text)
+    if len(groups) <= 1:
+        return _auto_chunks(groups[0] if groups else [])
+    chunks: list[list[str]] = []
+    for group in groups:
+        if syllables(" ".join(group)) > CHUNK_SYLLABLES_LONG:
+            chunks += _auto_chunks(group)
+        else:
+            chunks.append(group)
+    return chunks
+
+
 def caption_chunks(text: str, seconds: float, lead: float = 0.1) -> list[tuple[float, float, str]]:
-    """해설 구간을 1~3낱말 덩어리로 나눠 (시작, 끝, 글자). 시간은 음절 수에 비례해 장면 길이를 나눈다.
+    """해설 구간을 자막 덩어리로 나눠(chunk_words) (시작, 끝, 글자). 시간은 음절 수에 비례해 장면 길이를 나눈다.
     목소리를 올렸으면 voice.align이 인식한 낱말 시간으로 대신 정한다."""
     chunks = chunk_words(text)
     if not chunks:
@@ -397,7 +547,7 @@ def srt(scenes: list[dict]) -> str:
     out, at, number = [], 0.0, 0
     for scene in scenes:
         length = max(1, round(float(scene.get("seconds") or 0) * FPS)) / FPS
-        text = " ".join(strip_marks(str(scene.get("text") or "")).replace("\n", " ").split())
+        text = " ".join(plain_text(str(scene.get("text") or "")).replace("\n", " ").split())
         if text:
             number += 1
             out.append(f"{number}\n{_srt_time(at)} --> {_srt_time(at + length)}\n{text}\n")

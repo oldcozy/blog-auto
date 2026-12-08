@@ -133,55 +133,6 @@
   width: 100%;
 }
 
-/* 기획 칸(배치·간격만. 색은 공용 변수) */
-.planBlock {
-  display: grid;
-  gap: 4px;
-  margin: 0 0 12px;
-}
-
-.planBlock p,
-.planOther p {
-  margin: 0;
-}
-
-.planChosen {
-  padding: 12px;
-  border: 2px solid var(--text);
-  border-radius: var(--radius-sm);
-}
-
-.planLabel {
-  display: block;
-  margin: 0 0 4px;
-  font-size: 13px;
-  font-weight: 800;
-  color: var(--muted);
-}
-
-.planTitle {
-  font-weight: 800;
-  font-size: 17px;
-}
-
-.planList {
-  list-style: none;
-  margin: 0 0 12px;
-  padding: 0;
-  display: grid;
-}
-
-.planOther {
-  display: grid;
-  gap: 4px;
-  padding: 10px 0;
-  border-top: 1px solid var(--border);
-}
-
-.planOther :global(.actions) {
-  margin-top: 4px;
-}
-
 /* 직접 찍은 영상·사진(5단계) */
 .mediaRow {
   display: grid;
@@ -221,4 +172,30 @@
 .sound input {
   width: auto;
   margin-top: 3px;
+}
+
+/* 자막 스타일 고르기(7단계): 견본 그림 칩 3×2 */
+.captionGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.captionChip {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  min-height: 0;
+  padding: 4px 4px 6px;
+  border-radius: var(--radius-sm);
+  font-size: 14px;
+}
+
+.captionChip img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 240 / 165;
+  object-fit: cover;
+  border-radius: calc(var(--radius-sm) - 2px);
 }

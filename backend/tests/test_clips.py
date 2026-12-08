@@ -63,12 +63,6 @@ def _post(client: TestClient, photos: int = 4, **data) -> dict:
 
 
 @pytest.fixture(autouse=True)
-def _no_first_video(monkeypatch):
-    """대본 단계만 보는 테스트: 처음 대본 뒤 1차 영상 자동 만들기(6단계)를 끈다. 자동 만들기는 test_clip_story가 본다."""
-    monkeypatch.setattr(worker, "_first_video_ready", lambda session, clip: False)
-
-
-@pytest.fixture(autouse=True)
 def _clean_queue():
     """이 파일이 남긴 대기 클립을 끝에 실패로 돌려 다른 테스트의 워커가 집지 않게 한다."""
     yield
@@ -606,12 +600,13 @@ def _inside_safe(path: Path, *, allow_full: bool = False):
         assert left >= render.SAFE_LEFT - 2 and right <= render.WIDTH - render.SAFE_RIGHT + 2
 
 
-@pytest.mark.parametrize("look", ["band", "shadow"])
+@pytest.mark.parametrize("look", ["band", "outline", "hand", "box", "round", "serif"])
 def test_shorts_captions_stay_in_safe_area(tmp_path, look):
     _font_or_skip()
+    from app.clips import effects
     from app.clips.style_shorts import CENTER_Y, ShortsStyle
 
-    style = ShortsStyle(render.Look(style="shorts"), caption_look=look)
+    style = ShortsStyle(render.Look(style="shorts", effects=effects.resolve({"caption": look}, "shorts")))
     style.caption_png("겉은 바삭하고 속은 ==촉촉한== 앙버터가 있어서", "body", tmp_path / "p.png")
     _inside_safe(tmp_path / "p.png")
     box = Image.open(tmp_path / "p.png").getchannel("A").getbbox()

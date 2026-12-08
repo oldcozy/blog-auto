@@ -1,4 +1,4 @@
-"""클립 6단계: 해설형(인트로 카드 + 읽는 속도에 맞춘 짧은 자막 + 가게 정보 아우트로)과 CapCut용 받기.
+"""클립 6단계: 해설형(읽는 속도에 맞춘 짧은 자막, 7단계 '추가 7'부터 카드 없이 첫 장면 사진으로 끝)과 CapCut용 받기.
 
 실제 Claude·음성 엔진은 부르지 않는다. ffmpeg가 있으면(Docker 이미지) 실제로 영상을 만들어 본다.
 """
@@ -58,15 +58,68 @@ def _post(client) -> int:
 
 def test_reading_pace_and_chunks():
     assert limits.syllables("앙버터 2개!") == 4.5  # 숫자는 0.5
-    assert limits.pace_seconds("가" * 13, 3, 9) == pytest.approx(2.3)  # 13음절 / 6.5 + 0.3
-    assert limits.pace_seconds("가", 0, 9) == limits.INTRO_SECONDS[0]
-    assert limits.pace_seconds("가" * 60, 8, 9) == limits.OUTRO_SECONDS[1]
+    assert limits.SYLLABLES_PER_SECOND == 7.5  # 실제 쇼츠 22편의 해설 속도('추가 7')
+    assert limits.pace_seconds("가" * 15, 3, 9) == pytest.approx(2.3)  # 15음절 / 7.5 + 0.3
+    assert limits.pace_seconds("가", 0, 9) == limits.SECONDS_MIN  # 첫 장면도 읽는 속도대로(인트로 카드 없음)
+    assert limits.pace_seconds("가", 8, 9) == limits.LAST_SECONDS_MIN
     chunks = limits.caption_chunks("입구부터 트리가 있어서 안쪽으로 들어갈수록 더 반짝여요", 3.0)
     assert 2 <= len(chunks) <= 5
     assert all(1 <= len(text.split()) <= limits.CHUNK_WORDS for _, _, text in chunks)
     assert chunks[0][0] == pytest.approx(0.1) and chunks[-1][1] <= 3.0
     assert all(a[1] == pytest.approx(b[0], abs=0.002) for a, b in zip(chunks, chunks[1:]))  # 끊김 없이 이어짐
     assert " ".join(text for _, _, text in chunks) == "입구부터 트리가 있어서 안쪽으로 들어갈수록 더 반짝여요"
+
+
+# ---------- 자막 품질(7단계): 끊는 자리(/)·핵심어(==) ----------
+
+def test_chunks_follow_breaks_and_resplit_long_ones():
+    assert limits.chunk_words("창가 쪽 자리부터 / 보면 / 햇빛이 길게 / 들어와요") == [
+        ["창가", "쪽", "자리부터"], ["보면"], ["햇빛이", "길게"], ["들어와요"]]
+    long = limits.chunk_words("입구부터 트리가 있어서 안쪽으로 들어갈수록 / 반짝여요")  # 14음절 넘는 덩어리만 예전 규칙으로
+    assert long[-1] == ["반짝여요"] and len(long) >= 3
+    old = "창가 쪽 자리부터 보면 햇빛이 길게 들어와요"  # 표시 없는 예전 장면은 예전 규칙 그대로
+    assert limits.chunk_words(old) == limits._auto_chunks(old.split())
+    assert limits.chunk_words("하루 ==1/2== 판매") == [["하루", "==1/2==", "판매"]]  # 숫자 사이 /는 글자
+
+
+def test_keyword_marks_survive_chunking_and_are_limited():
+    assert limits.chunk_words("==소금빵==은 / 3200원인데") == [["==소금빵==은"], ["3200원인데"]]
+    assert limits.chunk_words("==버터 소금빵==이 / 좋아요") == [["==버터==", "==소금빵==이"], ["좋아요"]]
+    raw = [{"photo": 1, "text": "==첫== 장면", "seconds": 2}]
+    raw += [{"photo": 2, "text": "==가==와 ==나== / ==다== 맛", "seconds": 2} for _ in range(6)]
+    raw.append({"photo": 3, "text": "==끝== 장면", "seconds": 2})
+    scenes = limits.normalize_ai_scenes(raw, 4, "앙호두 · 구미", "story")
+    assert scenes[0]["text"] == "==첫== 장면"  # 카드가 없으니 첫 장면에도 쓸 수 있다
+    assert scenes[1]["text"] == "==가==와 나 / ==다== 맛"  # 덩어리마다 하나
+    assert sum(s["text"].count("==") // 2 for s in scenes) == limits.KEYWORDS_MAX == 4  # 영상 전체 4개까지
+
+
+def test_break_marks_never_show_as_text():
+    text = "창가 쪽 ==자리==부터 / 보면 / 햇빛이 길게"
+    assert limits.plain_text(text) == "창가 쪽 자리부터 보면 햇빛이 길게"
+    assert limits.syllables(text) == limits.syllables(limits.plain_text(text))
+    assert limits.pace_seconds(text, 3, 9) == limits.pace_seconds(limits.plain_text(text), 3, 9)
+    assert "/" not in limits.srt([{"photo": 1, "text": text, "seconds": 2}])
+    from app.clips.api import script_text
+    assert script_text([{"text": text}, {"text": "끝 / 장면"}]) == "창가 쪽 자리부터 보면 햇빛이 길게\n끝 장면"
+    from app.clips import voice
+    words = [(w, 0.3 * i, 0.3 * i + 0.3) for i, w in enumerate(limits.plain_text(text).split())]
+    timing = voice.align([text], words, 2.5)
+    assert [c[2] for c in timing.chunks[0]] == ["창가 쪽 ==자리==부터", "보면", "햇빛이 길게"] and not timing.approx
+    assert limits.clean_scene_text("a /  / b /", 26) == "a / b"
+    assert limits.text_len("가 / 나") == 3
+
+
+def test_story_prompt_asks_breaks_keywords_and_taste():
+    request = script.ScriptRequest(title="t", store_name="앙호두", area="구미", store_info=(), body="b",
+                                   photos=(script.PhotoInfo(position=1),), style="story")
+    prompt = script.build_prompt(request)
+    assert '" / "로 표시' in prompt and script.STORY_CHUNK_GOOD in prompt and script.STORY_CHUNK_BAD in prompt
+    assert "==낱말==" in prompt and "한 덩어리에 하나까지" in prompt
+    assert all(word in prompt for word in script.STORY_CLICHES)
+    other = script.build_prompt(script.ScriptRequest(title="t", store_name="a", area="", store_info=(), body="b",
+                                                     photos=(script.PhotoInfo(position=1),), style="shorts"))
+    assert script.STORY_CHUNK_GOOD not in other
 
 
 def test_srt_follows_scene_frames():
@@ -78,25 +131,33 @@ def test_srt_follows_scene_frames():
     assert "2\n00:00:03,500 --> 00:00:06,000\n자세한 건 블로그에" in text  # 빈 자막 장면은 건너뛰되 시간은 센다
 
 
-def test_story_prompt_is_one_narration_with_intro_outro():
+def test_story_prompt_follows_reference_shorts():
     photos = tuple(script.PhotoInfo(position=i) for i in range(1, 5))
     request = script.ScriptRequest(title="t", store_name="앙호두", area="구미", store_info=(), body="b", photos=photos,
                                    style="story")
     prompt = script.build_prompt(request)
     assert "모든 장면의 text를 순서대로 이으면 하나의 해설" in prompt and "CapCut" in prompt
-    assert "가게 이름 카드" in prompt and "가게 정보 카드" in prompt and "초당 6.5음절" in prompt
+    assert "카드는 없습니다" in prompt and "초당 7.5음절" in prompt and "20~30초" in prompt
+    assert all(hook in prompt for hook in script.STORY_HOOKS)  # 첫 문장 유형 8가지
+    assert "2~7초" in prompt and "첫 장면과 같은 사진" in prompt and "2~4개" in prompt
+    assert "자세한 건 블로그에\" 같은 안내는 영상에서 말하지 않습니다" in prompt
     for word in script.BANNED_WORDS:
         assert word in prompt  # 쓰지 않는 말 목록은 그대로
 
 
-def test_story_normalize_paces_scenes_and_keeps_outro_narration():
-    raw = [{"photo": 1, "text": "트리가 네 군데 있는 카페, 가 보셨어요?", "seconds": 9}]
+def test_story_normalize_paces_scenes_and_ends_on_first_photo():
+    raw = [{"photo": 4, "text": "트리가 네 군데 있는 카페, 가 보셨어요?", "seconds": 9}]
     raw += [{"photo": 2, "text": "창가 쪽 자리부터 보면", "seconds": 9} for _ in range(6)]
-    raw.append({"photo": 3, "text": "자세한 건 블로그에 적어 뒀어요", "seconds": 9})
+    raw.append({"photo": 3, "text": "밤에 가면 더 반짝여요", "seconds": 9})
     scenes = limits.normalize_ai_scenes(raw, 4, "앙호두 · 구미", "story")
-    assert scenes[-1]["text"] == "자세한 건 블로그에 적어 뒀어요"  # 이름은 아우트로 카드가 그린다
+    assert scenes[-1]["text"] == "밤에 가면 더 반짝여요"  # 이름을 끝에 붙이지 않는다(처음 2~7초에 말로 한 번)
+    assert scenes[-1]["photo"] == scenes[0]["photo"] == 4  # 첫 장면 사진으로 끝난다
     assert scenes[1]["seconds"] == limits.pace_seconds("창가 쪽 자리부터 보면", 1, len(scenes))
-    assert limits.INTRO_SECONDS[0] <= scenes[0]["seconds"] <= limits.INTRO_SECONDS[1]
+    assert scenes[0]["seconds"] == limits.pace_seconds(scenes[0]["text"], 0, len(scenes))
+    video = [{"media": 1, "start": 2.5, "text": "바삭, 이 소리 들리세요?", "seconds": 2}, *raw[1:]]
+    ref = limits.MediaRef(id=7, kind="video", status="ready", seconds=20.0)
+    scenes = limits.normalize_ai_scenes(video, 4, "앙호두 · 구미", "story", media=(ref,))
+    assert scenes[-1]["media"] == scenes[0]["media"] == 7 and scenes[-1]["start"] == scenes[0]["start"] == 2.5
 
 
 def test_story_flow_script_srt_and_capcut_video(client, monkeypatch):
@@ -104,7 +165,8 @@ def test_story_flow_script_srt_and_capcut_video(client, monkeypatch):
     clip = client.post("/api/clips", json={"post_id": post_id, "style": "story"}).json()
     assert worker.process_one()
     clip = client.get(f"/api/clips/{clip['id']}").json()
-    assert clip["status"] == models.CLIP_RENDER_QUEUED, clip["error"]  # 처음 대본 뒤 1차 영상까지 바로
+    assert clip["status"] == models.CLIP_READY, clip["error"]  # 7단계: 대본만 쓰고 영상은 [영상 만들기]로만
+    assert not worker.process_one()  # 영상 대기열에 들어가지 않았다
     assert clip["style"] == "story" and len(clip["scenes"]) >= 7
     assert clip["script_text"].startswith(clip["scenes"][0]["text"])
     srt = client.get(clip["srt_url"])
@@ -119,6 +181,7 @@ def test_story_flow_script_srt_and_capcut_video(client, monkeypatch):
 
     if not HAS_FFMPEG:
         monkeypatch.setattr(render, "render", fake_render)
+    assert client.post(f"/api/clips/{clip['id']}/render", json={}).status_code == 200
     assert worker.process_one()
     clip = client.get(f"/api/clips/{clip['id']}").json()
     assert clip["status"] == models.CLIP_DONE, clip["error"]
@@ -130,7 +193,7 @@ def test_story_flow_script_srt_and_capcut_video(client, monkeypatch):
 
 
 @pytest.mark.skipif(not HAS_FFMPEG, reason="ffmpeg가 없는 PC(호스트 Python)")
-def test_real_story_render_has_cards_and_chunks(tmp_path):
+def test_real_story_render_has_chunks_and_no_cards(tmp_path):
     photo = tmp_path / "p.jpg"
     Image.new("RGB", (900, 1600), "teal").save(photo)
     scenes = [render.SceneInput(photo=photo, text="트리가 네 군데 있는 카페", seconds=2.0),
@@ -145,21 +208,111 @@ def test_real_story_render_has_cards_and_chunks(tmp_path):
     codecs = {s["codec_name"]: s for s in probe["streams"]}
     assert codecs["h264"]["height"] == 1920 and "aac" in codecs
     assert abs(float(probe["format"]["duration"]) - 6.0) < 0.2
-    assert list((tmp_path / "work").glob("chunk-1-*.png")) and (tmp_path / "work" / "card-0.png").is_file()
+    work = tmp_path / "work"
+    assert list(work.glob("chunk-0-*.png")) and list(work.glob("chunk-2-*.png"))  # 첫·마지막 장면도 자막 덩어리
+    assert not list(work.glob("card-*.png"))  # 인트로·아우트로 카드 없음('추가 7')
 
 
-def test_story_pngs_stay_in_safe_area(tmp_path):
+@pytest.mark.parametrize("caption", ["clean", "outline", "band", "hand", "box", "round", "serif"])
+def test_story_pngs_stay_in_safe_area(tmp_path, caption):
+    from app.clips import effects
     from app.clips.style_story import StoryStyle
 
-    look = render.Look(style="story", subline="구미 송정동 빵집", store_name="앙호두 베이커리 본점", area="구미",
+    look = render.Look(style="story", effects=effects.resolve({"caption": caption}, "story"), subline="구미 송정동 빵집", store_name="앙호두 베이커리 본점", area="구미",
                        store_info=(("주소", "경북 구미시 송정동 12-3 아주 긴 주소 2층"), ("영업시간", "11:00~20:00"),
                                    ("전화", "054-000-0000")))
+    from app.clips.style_story import CAPTION_BAND, CAPTION_CENTER
+
     style = StoryStyle(look)
-    for name, draw in (("intro", style.intro_png), ("outro", style.outro_png)):
-        out = tmp_path / f"{name}.png"
-        draw(out)
-        alpha = Image.open(out).getchannel("A")
-        # 글자(불투명)는 위 250 · 아래 400 안전 영역 안에만
-        top = alpha.crop((0, 0, render.WIDTH, render.SAFE_TOP)).getextrema()[1]
-        bottom = alpha.crop((0, render.HEIGHT - render.SAFE_BOTTOM, render.WIDTH, render.HEIGHT)).getextrema()[1]
-        assert top <= 160 and bottom <= 160, name
+    out = tmp_path / "chunk.png"
+    style.chunk_png("==앙호두 베이커리== 본점의 소금빵", out)
+    alpha = Image.open(out).getchannel("A")
+    box = alpha.getbbox()
+    assert box is not None
+    # 글자(불투명)는 좌우 안전 여백 안, 화면 세로 45~55% 둘레(자막 띠가 화면 위 250 · 아래 400 안전 영역 밖으로 나가지 않음)
+    assert box[0] >= render.SAFE_LEFT - 16 and box[2] <= render.WIDTH - render.SAFE_LEFT + 16, box
+    top = CAPTION_CENTER - CAPTION_BAND / 2
+    assert render.SAFE_TOP <= top + box[1] and top + box[3] <= render.HEIGHT - render.SAFE_BOTTOM
+    assert 0.45 <= CAPTION_CENTER / render.HEIGHT <= 0.55
+
+
+@pytest.mark.parametrize("caption", ["clean", "outline", "band", "hand", "box", "round", "serif"])
+def test_caption_look_fonts_fall_back_per_missing_glyph(caption):
+    """자막 스타일 7개: 꾸밈 글꼴에 없는 글자(가운뎃점·드문 한글)는 그 글자만 나눔 글꼴로 그린다."""
+    from app.clips import captions, richtext
+
+    look = captions.LOOKS[caption]
+    for ink in (look.caption, look.sub, look.top_big, look.top_small, look.name):
+        path = richtext.font_path(ink.font)
+        if path == richtext.strong_font() and ink.font not in ("strong",):
+            pytest.skip("꾸밈 글꼴이 없는 PC(Docker 이미지에서 확인)")
+        face = richtext.Face(path, ink.size, richtext.strong_font())
+        text = "앙버터 · 3,800원 똠얌꿍 뷁"
+        runs = face.runs(text)
+        assert "".join(part for part, _ in runs) == text
+        for part, font in runs:
+            for char in part.replace(" ", ""):
+                assert richtext.has_glyph(font.path, char), (caption, ink.font, char)
+
+
+# ---------- 실제 쇼츠 22편 기준('추가 7'): 컷 나누기·기본 자막·설명란 ----------
+
+def test_long_scenes_split_into_cuts_of_the_same_photo():
+    from app.clips import style_story
+
+    assert style_story.cut_starts(render.scene_frames(1.2)) == [0]  # 1.5초 안은 한 컷
+    assert style_story.cut_starts(render.scene_frames(2.4)) == [0, 36]  # 2.4초 → 두 컷(1.2초씩)
+    starts = style_story.cut_starts(render.scene_frames(6.0))
+    assert len(starts) == style_story.CUTS_MAX and starts[0] == 0  # 길어도 세 컷까지
+    expr = style_story._piecewise([0, 36, 72], ["a", "b", "c"])
+    assert expr == "if(lt(on,36),a,if(lt(on,72),b,c))"
+
+
+def test_cut_average_near_reference_and_total_unchanged():
+    """컷을 나눠도 장면 길이 합 = 영상 길이(자막 시간은 그대로), 평균 컷은 0.8~1.5초."""
+    from app.clips import style_story
+
+    texts = ["트리가 네 군데 있는 카페, 가 보셨어요?", "여기는 / 청주 베이커리카페 공간인데요", "입구 옆 트리부터 / 곰인형이 / 가득 걸려 있어요",
+             "빵이랑 같이 마신 / ==망고스무디==는", "망고가 / 위에 듬뿍 / 올라가 있더라고요", "밤에 가면 / 더 반짝여요"]
+    seconds = [limits.pace_seconds(t, i, len(texts)) for i, t in enumerate(texts)]
+    frames = [render.scene_frames(s) for s in seconds]
+    cuts = sum(len(style_story.cut_starts(f)) for f in frames)
+    assert 0.8 <= sum(seconds) / cuts <= 1.5
+    assert sum(frames) == render.scene_frames(sum(seconds)) or abs(sum(frames) - sum(seconds) * render.FPS) <= len(frames)
+
+
+def test_video_scene_cuts_skip_ahead_only_with_slack(tmp_path):
+    from app.clips import style_story
+
+    def job(duration, ramp=False):
+        scene = render.SceneInput(photo=tmp_path / "v.mp4", text="", seconds=3.0, video=True, start=1.0,
+                                  duration=duration, ramp=ramp)
+        return render.SceneJob(index=1, count=3, scene=scene, photo=tmp_path / "v.mp4", start=0, total=9, workdir=tmp_path)
+
+    frames = render.scene_frames(3.0)
+    need, ranges = style_story.video_plan(job(10.0), frames)
+    assert len(ranges) == 2 and ranges[0][0] == 0 and ranges[1][0] > ranges[0][1]  # 사이를 건너뛴다
+    assert sum(b - a for a, b in ranges) == pytest.approx(3.0, abs=0.05) and need <= 10.0 - 1.0
+    assert style_story.video_plan(job(4.2), frames) is None  # 영상이 장면만큼뿐이면 그대로
+    assert style_story.video_plan(job(10.0, ramp=True), frames) is None
+
+
+def test_clean_caption_is_default_for_story_and_shorts():
+    from app.clips import captions, effects, richtext
+
+    assert captions.KEYS[0] == "clean" and captions.LABELS["clean"] == "기본"
+    assert effects.resolve(None, "story").caption == effects.resolve({}, "shorts").caption == "clean"
+    ink = captions.LOOKS["clean"].caption
+    assert 52 <= ink.size <= 60 and 3 <= ink.stroke <= 4 and ink.box is None
+    assert richtext.FONT_FILES["barun"].endswith("NanumBarunGothicBold.ttf")
+
+
+def test_share_description_format():
+    from app.clips import share
+
+    text = share.description("트리가 네 군데 있는 카페에 다녀왔어요. 자세한 이야기는 블로그에 적어 두었어요.\n망고스무디 6,500원",
+                             "베이커리카페 공간", "청주 상당구")
+    assert text == ("트리가 네 군데 있는 카페에 다녀왔어요.\n\n📍베이커리카페 공간\n📍청주 상당구\n망고스무디 6,500원\n\n"
+                    "자세한 후기는 블로그에 있어요")
+    assert share.description("요약", "앙호두", "") == "요약\n\n📍앙호두\n\n자세한 후기는 블로그에 있어요"  # 위치가 없으면 뺀다
+    assert len(share.description("가" * 5000, "a", "b")) <= share.DESCRIPTION_MAX

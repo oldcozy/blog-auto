@@ -3,6 +3,7 @@
 ffmpeg가 있으면(Docker) 실제로 영상을 만들어 본다.
 """
 
+from dataclasses import replace
 import io
 import math
 import shutil
@@ -41,8 +42,14 @@ def client():
 # ---------- 규칙 ----------
 
 def test_presets_defaults_and_stored_overrides():
-    assert effects.resolve(None, "story").preset == "normal"
-    assert effects.resolve(None, "shorts") == effects.Effects()  # 예전 스타일은 예전 영상 그대로
+    # 7단계 새 기본(모든 스타일): 박자 맞춤 컷 · 바로 컷 · 아주 천천히 확대 · 속도 변화·가라오케·색감 없음
+    base = effects.resolve(None, "story")
+    assert base.preset == "base" and base.beat and not base.transitions and not base.speed and not base.karaoke
+    assert base.motion and base.zoom == pytest.approx(1.03) and not base.punch and not base.pop and base.color == "none"
+    assert effects.transition_for(base, 2, 5) is None
+    assert effects.resolve({}, "shorts") == base  # 쇼츠 자막형 기본도 clean('추가 7')
+    assert effects.resolve({"caption": "hand"}, "basic") == replace(base, caption="")
+    assert effects.resolve({"preset": "normal"}, "story").karaoke  # 묶음을 저장한 예전 클립은 저장값 그대로
     light = effects.resolve({"preset": "light"}, "story")
     assert light.transitions and not light.karaoke and not light.speed and light.color == "none"
     strong = effects.resolve({"preset": "strong", "color": "film"}, "story")
@@ -51,7 +58,7 @@ def test_presets_defaults_and_stored_overrides():
     assert effects.resolve({"preset": "normal", "motion": False}, "story").zoom == 1.0
     assert effects.stored("normal", {"beat": True, "speed": False}, "warm") == {
         "preset": "normal", "speed": False, "color": "warm"}  # 묶음 기본과 같은 값은 저장하지 않는다
-    assert effects.resolve({"preset": "weird", "beat": "yes"}, "story").preset == "normal"
+    assert effects.resolve({"preset": "weird", "beat": "yes"}, "story").preset == "base"
 
 
 def test_transition_schedule():
@@ -136,11 +143,15 @@ def test_karaoke_pieces_highlight_one_word_at_a_time():
     normal = StoryStyle(effects.with_effects(Look(style="story"), effects.resolve({"preset": "normal"}, "story")))
     pieces = normal._pieces("입구부터 트리가 있어서", 0.0, 1.5)
     assert [p[0] for p in pieces] == ["==입구부터== 트리가 있어서", "입구부터 ==트리가== 있어서", "입구부터 트리가 ==있어서=="]
+    assert [p[4] for p in pieces] == [None, None, None]  # 핵심어 없는 영상: 읽는 낱말만 노랑(예전 그대로)
+    keyed = StoryStyle(replace(normal.look, keywords=True))  # 핵심어가 있는 영상: 핵심어 노랑 고정, 읽는 낱말 번호로 흐리게
+    assert [(p[0], p[4]) for p in keyed._pieces("==3800원== 앙버터", 0.0, 1.0)] == [("==3800원== 앙버터", 0),
+                                                                                ("==3800원== 앙버터", 1)]
     assert pieces[0][2] == 0 and pieces[-1][3] == 1.5
     strong = StoryStyle(effects.with_effects(Look(style="story"), effects.resolve({"preset": "strong"}, "story")))
     assert strong._pieces("입구부터 트리가", 0.0, 1.0)[0][1] == POP_SCALE
     plain = StoryStyle(Look(style="story"))
-    assert plain._pieces("입구부터 트리가", 0.0, 1.0) == [("입구부터 트리가", 1.0, 0.0, 1.0)]
+    assert plain._pieces("입구부터 트리가", 0.0, 1.0) == [("입구부터 트리가", 1.0, 0.0, 1.0, None)]
 
 
 # ---------- API·워커 ----------
@@ -161,12 +172,12 @@ def _clip(client) -> dict:
 
 def test_effects_api_and_render_job_uses_them(client, monkeypatch):
     clip = _clip(client)
-    assert clip["effects"]["preset"] == "normal" and clip["effects"]["karaoke"] is True
+    assert clip["effects"]["preset"] == "base" and clip["effects"]["karaoke"] is False
     changed = client.patch(f"/api/clips/{clip['id']}", json={"effects": {"preset": "strong", "beat": False,
                                                                           "color": "film"}})
     assert changed.status_code == 200, changed.text
     assert changed.json()["effects"] == {"preset": "strong", "beat": False, "speed": True, "transitions": True,
-                                         "motion": True, "karaoke": True, "color": "film"}
+                                         "motion": True, "karaoke": True, "color": "film", "caption": "clean"}
     with SessionLocal() as session:
         assert session.get(models.Clip, clip["id"]).effects == {"preset": "strong", "beat": False, "color": "film"}
     assert client.patch(f"/api/clips/{clip['id']}", json={"effects": {"preset": "loud"}}).status_code == 422
@@ -184,6 +195,24 @@ def test_effects_api_and_render_job_uses_them(client, monkeypatch):
     assert seen and seen[0].preset == "strong" and seen[0].color == "film" and not seen[0].beat
     after = client.patch(f"/api/clips/{clip['id']}", json={"effects": {"preset": "light"}}).json()
     assert after["video_stale"] is True
+
+
+def test_caption_look_saved_alone_and_kept_with_effects(client):
+    clip = _clip(client)
+    assert clip["effects"]["caption"] == "clean"  # 해설형 기본: clean('추가 7')
+    only = client.patch(f"/api/clips/{clip['id']}", json={"effects": {"caption": "hand"}})
+    assert only.status_code == 200, only.text
+    assert only.json()["effects"]["caption"] == "hand" and only.json()["effects"]["preset"] == "base"
+    with SessionLocal() as session:
+        assert session.get(models.Clip, clip["id"]).effects == {"caption": "hand"}  # 효과 묶음은 저장하지 않는다
+    kept = client.patch(f"/api/clips/{clip['id']}", json={"effects": {"preset": "light"}}).json()
+    assert kept["effects"]["caption"] == "hand" and kept["effects"]["preset"] == "light"
+    old = client.patch(f"/api/clips/{clip['id']}", json={"effects": {"caption": "bold"}}).json()  # 예전 이름
+    assert old["effects"]["caption"] == "outline"
+    assert client.patch(f"/api/clips/{clip['id']}", json={"effects": {"caption": "neon"}}).status_code == 422
+    assert effects.resolve({"caption": "neon"}, "story").caption == "clean"  # 모르는 저장값은 기본
+    assert effects.resolve({"caption": "hand"}, "basic").caption == ""  # 기본형·정보형은 고르기 없음
+    assert effects.resolve({"caption": "hand"}, "shorts").caption == "hand"
 
 
 @pytest.mark.skipif(not HAS_FFMPEG, reason="ffmpeg가 없는 PC(호스트 Python)")

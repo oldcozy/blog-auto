@@ -9,7 +9,7 @@ const sizeLabel = (bytes: number) => (bytes >= 1024 * 1024 ? `${(bytes / 1024 / 
 
 /** 올릴 곳마다 다른 것: 제목 칸이 있는지, 해시태그 몇 개가 알맞은지. */
 const PLACES = [
-  { key: "youtube", label: "유튜브 쇼츠", title: true, tags: 3 },
+  { key: "youtube", label: "유튜브 쇼츠", title: true, tags: 5 },
   { key: "instagram", label: "인스타 릴스", title: false, tags: 5 },
   { key: "naver", label: "네이버 클립", title: true, tags: 10 },
 ] as const;
@@ -24,7 +24,20 @@ function titleOf(clip: Clip): string {
  * 올리기 단계: 영상 내려받기와 올릴 곳(유튜브 쇼츠·인스타 릴스·네이버 클립)마다 제목·설명·해시태그 복사.
  * 설명글·해시태그 고치기는 부르는 쪽(초안과 함께 저장)이 children으로 넣는다.
  */
-export function SharePanel({ clip, stale, onError, children }: { clip: Clip; stale: boolean; onError: (message: string) => void; children?: React.ReactNode }) {
+export function SharePanel({
+  clip,
+  stale,
+  onError,
+  onMakeVideo,
+  children,
+}: {
+  clip: Clip;
+  stale: boolean;
+  onError: (message: string) => void;
+  /** 영상이 없을 때 영상 단계로 가는 버튼(7단계: 영상은 마지막에 만든다). */
+  onMakeVideo?: () => void;
+  children?: React.ReactNode;
+}) {
   const [copied, setCopied] = useState("");
 
   async function copy(key: string, text: string) {
@@ -59,9 +72,16 @@ export function SharePanel({ clip, stale, onError, children }: { clip: Clip; sta
             </p>
           </>
         ) : (
-          <p className="card-sub" style={{ marginBottom: 0 }}>
-            아직 영상이 없어요. 영상 단계에서 먼저 만들어 주세요.
-          </p>
+          <>
+            <p className="card-sub">영상을 먼저 만들어 주세요.</p>
+            {onMakeVideo && (
+              <div className="actions">
+                <button type="button" className="btn primary grow" onClick={onMakeVideo}>
+                  영상 만들러 가기
+                </button>
+              </div>
+            )}
+          </>
         )}
       </section>
 
@@ -70,8 +90,13 @@ export function SharePanel({ clip, stale, onError, children }: { clip: Clip; sta
       <section className="card" aria-labelledby="places-heading">
         <h2 id="places-heading">올릴 곳</h2>
         {stale && <p className="hint">고친 설명글은 저장한 뒤 복사할 수 있어요.</p>}
+        {clip.share_text && (
+          <p className="muted small" style={{ whiteSpace: "pre-line", margin: "0 0 8px" }} aria-label="복사될 설명">
+            {clip.share_text}
+          </p>
+        )}
         {PLACES.map((place) => {
-          const desc = [clip.caption, tags(place.tags)].filter(Boolean).join("\n\n");
+          const desc = [clip.share_text, tags(place.tags)].filter(Boolean).join("\n\n");
           return (
             <div key={place.key} style={{ padding: "10px 0", borderTop: "1px solid var(--border)" }}>
               <h3 style={{ margin: "0 0 8px" }}>{place.label}</h3>

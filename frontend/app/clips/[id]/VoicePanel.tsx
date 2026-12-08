@@ -7,7 +7,7 @@ import { copyText } from "@/lib/clipboard";
 
 /**
  * 목소리 단계(docs/tasks/clips.md '목소리'): 대본을 CapCut 글자→음성이나 휴대폰 녹음으로 읽어 파일 하나를 올리면
- * 서버가 낱말 시간을 찾아 자막·장면을 목소리에 맞추고 영상을 다시 만든다. CapCut에서 직접 넣는 받기는 접어 둔다.
+ * 서버가 낱말 시간을 찾아 자막·장면을 목소리에 맞춘다(영상은 다음 단계에서 사용자가 만든다, 7단계). CapCut에서 직접 넣는 받기는 접어 둔다.
  */
 export function VoicePanel({
   clip,
@@ -108,7 +108,7 @@ export function VoicePanel({
               <strong>{clip.voice_name || "올린 목소리"}</strong>
               {clip.voice_seconds > 0 && <span className="muted"> · {clip.voice_seconds.toFixed(1)}초</span>}
             </p>
-            {working && <p className="notice">목소리에 자막을 맞추고 있어요. 끝나면 영상을 바로 다시 만들어요.</p>}
+            {working && <p className="notice">목소리에 자막을 맞추고 있어요. 1분 안쪽이면 끝나고, 다른 화면에 가도 돼요.</p>}
             {clip.voice_status === "failed" && <p className="notice error">{clip.voice_error || "목소리를 맞추지 못했어요."}</p>}
             {clip.voice_status === "ready" && clip.voice_approx && (
               <p className="notice warn">타이밍을 대략 맞췄어요. 목소리가 대본과 많이 다르면 자막이 조금 어긋날 수 있어요.</p>
