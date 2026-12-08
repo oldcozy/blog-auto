@@ -19,8 +19,7 @@ import {
   CLIP_SOUNDS,
   CLIP_STYLES,
   type ClipConcept,
-  type ClipEffects,
-  clipPresetEffects,
+  type ClipCaption,
   type ClipMedia,
   type ClipMusic,
   type ClipScene,
@@ -34,7 +33,6 @@ import { useLeaveGuard } from "@/lib/useLeaveGuard";
 import css from "../clips.module.css";
 import { clipBadge, clipName, infoHeadline, joinTopTitle, splitTopTitle } from "../clipText";
 import { StylePicker } from "../StylePicker";
-import { EffectsPanel } from "./EffectsPanel";
 import { MediaPanel } from "./MediaPanel";
 import { SceneEditor } from "./SceneEditor";
 import { SharePanel } from "./SharePanel";
@@ -48,7 +46,8 @@ type Draft = {
   style: ClipStyle;
   headline: string;
   sound: ClipSound;
-  effects: ClipEffects;
+  /** 자막 스타일(7단계). 효과 묶음은 화면에서 고르지 않는다('추가 4'). */
+  captionLook: ClipCaption | "";
 };
 
 const draftOf = (clip: Clip): Draft => ({
@@ -59,7 +58,7 @@ const draftOf = (clip: Clip): Draft => ({
   style: clip.style ?? "basic",
   headline: clip.headline ?? "",
   sound: clip.sound ?? "music",
-  effects: clip.effects ?? clipPresetEffects(clip.style === "story" ? "normal" : "off"),
+  captionLook: clip.effects?.caption ?? "",
 });
 
 const mediaWorking = (clip: Clip) =>
@@ -91,12 +90,8 @@ const isStep = (value: string): value is Step => STEPS.some((s) => s.id === valu
 /** 강조 표시(==)를 빼고 센 글자 수(서버와 같은 방식). */
 const visibleLength = (text: string) => text.replaceAll("==", "").length;
 
-/** 효과는 키 순서와 상관없이 비교한다(묶음을 고르면 키 순서가 서버 응답과 달라진다). */
-const effectsKey = (fx: ClipEffects) => JSON.stringify(Object.entries(fx).sort(([x], [y]) => x.localeCompare(y)));
-
 const sameDraft = (a: Draft, b: Draft) =>
-  JSON.stringify({ ...a, hashtags: clipHashtags(a.hashtags), effects: effectsKey(a.effects) }) ===
-  JSON.stringify({ ...b, hashtags: clipHashtags(b.hashtags), effects: effectsKey(b.effects) });
+  JSON.stringify({ ...a, hashtags: clipHashtags(a.hashtags) }) === JSON.stringify({ ...b, hashtags: clipHashtags(b.hashtags) });
 
 type Confirm = "script" | "feel" | "restyle" | "delete" | null;
 
@@ -193,8 +188,9 @@ export default function ClipPage() {
     }
   }
 
-  const saveDraft = () =>
-    clipApi.update(id, {
+  const saveDraft = () => {
+    const caption = draft!.captionLook;
+    return clipApi.update(id, {
       base_updated_at: clip!.updated_at,
       scenes: draft!.scenes.map((s) => ({ ...s, seconds: Number(s.seconds) })),
       caption: draft!.caption,
@@ -203,8 +199,9 @@ export default function ClipPage() {
       style: draft!.style,
       headline: draft!.headline,
       sound: draft!.sound,
-      effects: draft!.effects,
+      ...(caption && caption !== (clip!.effects?.caption ?? "") ? { effects: { caption } } : {}),
     });
+  };
 
   // 소재를 올리거나 지워도 고치던 장면 표는 그대로 둔다
   const setMedia = (media: ClipMedia[]) => setClip((current) => (current ? { ...current, media } : current));
@@ -347,7 +344,7 @@ export default function ClipPage() {
     ) : null;
   const canRender = !locked && hasScenes && total <= CLIP_LIMITS.totalMax && !headlineOver;
   const renderLabel = clip.video_url ? (dirty ? "저장하고 영상 다시 만들기" : "영상 다시 만들기") : dirty ? "저장하고 영상 만들기" : "영상 만들기";
-  const captionLabel = CLIP_CAPTIONS.find((c) => c.key === draft.effects.caption)?.label;
+  const captionLabel = CLIP_CAPTIONS.find((c) => c.key === draft.captionLook)?.label;
   const videoSummary = [
     `장면 ${draft.scenes.length}개`,
     `약 ${Math.round(total)}초`,
@@ -603,9 +600,6 @@ export default function ClipPage() {
             </details>
           )}
 
-          {editable && (
-            <EffectsPanel value={draft.effects} disabled={locked} onChange={(effects) => setDraft({ ...draft, effects })} />
-          )}
 
           {(hasScenes || editable) && !scripting && (
             <section className="card" aria-labelledby="scenes-heading">

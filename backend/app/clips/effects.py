@@ -5,7 +5,10 @@
 4단계에서 '과장스럽다'고 한 흰 번쩍임·튀어나오는 큰 자막·글리치는 '강하게'에만 넣는다.
 
 clips.effects(JSON)에는 사용자가 고른 값만 둔다: {"preset": "normal", "beat": false, "color": "warm"}처럼 묶음과 묶음에서 바꾼 것.
-값이 없으면(예전 클립) 해설형은 '보통', 다른 스타일은 '끔'(예전 영상과 똑같이).
+값이 없으면(예전 클립) 해설형은 '보통', 다른 스타일은 '끔'(예전 영상과 똑같이)이었다.
+12-08(7단계 '추가 4', 사용자 "편집 효과가 뭔지 모르겠고 선택지가 다 별로"): 화면에서 효과 칸을 뺐다. 묶음(preset)이 저장되지 않은
+클립은 모든 스타일이 '기본'(base): 박자 맞춤 컷(음악이 있고 목소리가 없을 때만) · 장면 넘김은 바로 컷 · 사진 아주 천천히 확대(3%) ·
+속도 변화·가라오케·색감 없음. 묶음을 저장한 예전 클립은 저장값 그대로 그린다(API의 effects도 그대로 받는다).
 자막 스타일(7단계, app/clips/captions.py)도 같은 JSON의 "caption"에 둔다(효과 묶음과 따로 바꾼다. 없으면 스타일 기본).
 """
 
@@ -14,13 +17,15 @@ from dataclasses import dataclass, replace
 from app.clips import captions
 
 PRESETS = ("light", "normal", "strong")
-PRESET_LABELS = {"off": "효과 없음", "light": "담백", "normal": "보통", "strong": "강하게"}
+PRESET_LABELS = {"base": "기본", "off": "효과 없음", "light": "담백", "normal": "보통", "strong": "강하게"}
+BASE = "base"  # 묶음을 저장하지 않은 클립(7단계부터 화면에서 고르지 않는다)
 TOGGLES = ("beat", "speed", "transitions", "motion", "karaoke")
 COLORS = ("none", "warm", "clean", "film")
 COLOR_LABELS = {"none": "없음", "warm": "따뜻하게", "clean": "깨끗하게", "film": "필름 느낌"}
 
 # 묶음마다 켜지는 효과(사용자가 '자세히'에서 하나씩 바꿀 수 있다)
 _DEFAULTS = {
+    "base": dict(beat=True, speed=False, transitions=False, motion=True, karaoke=False),
     "off": dict(beat=False, speed=False, transitions=False, motion=True, karaoke=False),
     "light": dict(beat=True, speed=False, transitions=True, motion=True, karaoke=False),
     "normal": dict(beat=True, speed=True, transitions=True, motion=True, karaoke=True),
@@ -28,7 +33,7 @@ _DEFAULTS = {
 }
 
 # 사진 천천히 확대(해설형 Ken Burns) 정도. 움직임을 끄면 1.0(멈춤)
-ZOOM = {"off": 1.05, "light": 1.03, "normal": 1.06, "strong": 1.10}
+ZOOM = {"base": 1.03, "off": 1.05, "light": 1.03, "normal": 1.06, "strong": 1.10}
 TRANSITION_SECONDS = {"light": 0.2, "normal": 0.25, "strong": 0.2}
 # 장면 들어올 때 쓰는 전환을 차례로 돌려 쓴다. cut은 전환 없음
 _TRANSITIONS = {
@@ -40,7 +45,7 @@ _TRANSITIONS = {
 
 @dataclass(frozen=True)
 class Effects:
-    preset: str = "off"  # off | light | normal | strong
+    preset: str = "off"  # base | off | light | normal | strong (render.Look 기본은 off = 효과 없는 예전 영상)
     beat: bool = False
     speed: bool = False
     transitions: bool = False
@@ -69,7 +74,8 @@ class Effects:
 
 
 def default_preset(style: str) -> str:
-    return "normal" if style == "story" else "off"
+    """묶음을 저장하지 않은 클립: 스타일과 상관없이 '기본'(7단계)."""
+    return BASE
 
 
 def resolve(raw: dict | None, style: str) -> Effects:

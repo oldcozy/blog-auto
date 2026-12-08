@@ -91,8 +91,11 @@ export type ClipMedia = {
   created_at: string;
 };
 
-/** 편집 효과(docs/tasks/clips.md '편집 효과'). 서버 app/clips/effects.py와 같은 기본값. */
-export type ClipPreset = "off" | "light" | "normal" | "strong";
+/**
+ * 편집 효과(docs/tasks/clips.md '편집 효과'). 7단계부터 화면에서 고르지 않고 서버 기본값('base')으로 그린다.
+ * 응답에는 지금 쓰는 값이 다 들어 있고, 화면은 자막 스타일(caption)만 보낸다.
+ */
+export type ClipPreset = "base" | "off" | "light" | "normal" | "strong";
 export type ClipColor = "none" | "warm" | "clean" | "film";
 export type ClipEffectToggle = "beat" | "speed" | "transitions" | "motion" | "karaoke";
 /** 자막 스타일(7단계, 서버 app/clips/captions.py). 해설형·쇼츠 자막형만 고르고, 다른 스타일은 빈 값. */
@@ -109,37 +112,6 @@ export type ClipEffects = { preset: ClipPreset; color: ClipColor; caption?: Clip
   ClipEffectToggle,
   boolean
 >;
-
-export const CLIP_PRESETS: { key: ClipPreset; label: string; summary: string }[] = [
-  { key: "off", label: "없음", summary: "효과 없이 장면만 이어 붙여요." },
-  { key: "light", label: "담백", summary: "바로 컷과 짧은 밀기, 아주 느린 확대." },
-  { key: "normal", label: "보통", summary: "밀기·확대 전환, 영상 속도 변화, 읽는 낱말 강조." },
-  { key: "strong", label: "강하게", summary: "글리치·번쩍임·펀치인, 튀어나오는 자막까지." },
-];
-
-export const CLIP_COLORS: { key: ClipColor; label: string }[] = [
-  { key: "none", label: "없음" },
-  { key: "warm", label: "따뜻하게" },
-  { key: "clean", label: "깨끗하게" },
-  { key: "film", label: "필름 느낌" },
-];
-
-export const CLIP_EFFECT_TOGGLES: { key: ClipEffectToggle; label: string; summary: string }[] = [
-  { key: "beat", label: "박자 맞춤 컷", summary: "음악 박자에 장면 전환을 맞춰요(목소리가 있으면 목소리 기준)." },
-  { key: "speed", label: "속도 변화", summary: "직접 찍은 영상을 느리게 → 빠르게(현장 소리를 쓰면 빠져요)." },
-  { key: "transitions", label: "전환 효과", summary: "장면이 바뀔 때 밀기·확대 같은 전환." },
-  { key: "motion", label: "움직임", summary: "사진을 천천히 확대(강하게는 펀치인도)." },
-  { key: "karaoke", label: "낱말 강조 자막", summary: "지금 읽는 낱말만 노란색(해설형)." },
-];
-
-const PRESET_DEFAULTS: Record<ClipPreset, Record<ClipEffectToggle, boolean>> = {
-  off: { beat: false, speed: false, transitions: false, motion: true, karaoke: false },
-  light: { beat: true, speed: false, transitions: true, motion: true, karaoke: false },
-  normal: { beat: true, speed: true, transitions: true, motion: true, karaoke: true },
-  strong: { beat: true, speed: true, transitions: true, motion: true, karaoke: true },
-};
-
-export const clipPresetEffects = (preset: ClipPreset): ClipEffects => ({ preset, color: "none", ...PRESET_DEFAULTS[preset] });
 
 export type ClipVoiceStatus = "" | "queued" | "working" | "ready" | "failed";
 
@@ -255,7 +227,8 @@ export type ClipUpdate = {
   style?: ClipStyle;
   headline?: string;
   sound?: ClipSound;
-  effects?: ClipEffects;
+  /** 7단계부터 화면은 자막 스타일만 보낸다(효과 묶음은 서버 기본). */
+  effects?: { caption: ClipCaption };
 };
 
 export const clipApi = {

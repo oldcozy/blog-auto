@@ -42,8 +42,14 @@ def client():
 # ---------- 규칙 ----------
 
 def test_presets_defaults_and_stored_overrides():
-    assert effects.resolve(None, "story").preset == "normal"
-    assert effects.resolve(None, "shorts") == effects.Effects(caption="band")  # 예전 스타일은 예전 영상 그대로
+    # 7단계 새 기본(모든 스타일): 박자 맞춤 컷 · 바로 컷 · 아주 천천히 확대 · 속도 변화·가라오케·색감 없음
+    base = effects.resolve(None, "story")
+    assert base.preset == "base" and base.beat and not base.transitions and not base.speed and not base.karaoke
+    assert base.motion and base.zoom == pytest.approx(1.03) and not base.punch and not base.pop and base.color == "none"
+    assert effects.transition_for(base, 2, 5) is None
+    assert effects.resolve({}, "shorts") == replace(base, caption="band")
+    assert effects.resolve({"caption": "hand"}, "basic") == replace(base, caption="")
+    assert effects.resolve({"preset": "normal"}, "story").karaoke  # 묶음을 저장한 예전 클립은 저장값 그대로
     light = effects.resolve({"preset": "light"}, "story")
     assert light.transitions and not light.karaoke and not light.speed and light.color == "none"
     strong = effects.resolve({"preset": "strong", "color": "film"}, "story")
@@ -52,7 +58,7 @@ def test_presets_defaults_and_stored_overrides():
     assert effects.resolve({"preset": "normal", "motion": False}, "story").zoom == 1.0
     assert effects.stored("normal", {"beat": True, "speed": False}, "warm") == {
         "preset": "normal", "speed": False, "color": "warm"}  # 묶음 기본과 같은 값은 저장하지 않는다
-    assert effects.resolve({"preset": "weird", "beat": "yes"}, "story").preset == "normal"
+    assert effects.resolve({"preset": "weird", "beat": "yes"}, "story").preset == "base"
 
 
 def test_transition_schedule():
@@ -166,7 +172,7 @@ def _clip(client) -> dict:
 
 def test_effects_api_and_render_job_uses_them(client, monkeypatch):
     clip = _clip(client)
-    assert clip["effects"]["preset"] == "normal" and clip["effects"]["karaoke"] is True
+    assert clip["effects"]["preset"] == "base" and clip["effects"]["karaoke"] is False
     changed = client.patch(f"/api/clips/{clip['id']}", json={"effects": {"preset": "strong", "beat": False,
                                                                           "color": "film"}})
     assert changed.status_code == 200, changed.text
@@ -196,7 +202,7 @@ def test_caption_look_saved_alone_and_kept_with_effects(client):
     assert clip["effects"]["caption"] == "outline"  # 해설형 기본: 굵은 테두리(6단계 그대로)
     only = client.patch(f"/api/clips/{clip['id']}", json={"effects": {"caption": "hand"}})
     assert only.status_code == 200, only.text
-    assert only.json()["effects"]["caption"] == "hand" and only.json()["effects"]["preset"] == "normal"
+    assert only.json()["effects"]["caption"] == "hand" and only.json()["effects"]["preset"] == "base"
     with SessionLocal() as session:
         assert session.get(models.Clip, clip["id"]).effects == {"caption": "hand"}  # 효과 묶음은 저장하지 않는다
     kept = client.patch(f"/api/clips/{clip['id']}", json={"effects": {"preset": "light"}}).json()
