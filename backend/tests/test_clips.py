@@ -606,12 +606,13 @@ def _inside_safe(path: Path, *, allow_full: bool = False):
         assert left >= render.SAFE_LEFT - 2 and right <= render.WIDTH - render.SAFE_RIGHT + 2
 
 
-@pytest.mark.parametrize("look", ["band", "shadow"])
+@pytest.mark.parametrize("look", ["band", "outline", "hand", "box", "round", "serif"])
 def test_shorts_captions_stay_in_safe_area(tmp_path, look):
     _font_or_skip()
+    from app.clips import effects
     from app.clips.style_shorts import CENTER_Y, ShortsStyle
 
-    style = ShortsStyle(render.Look(style="shorts"), caption_look=look)
+    style = ShortsStyle(render.Look(style="shorts", effects=effects.resolve({"caption": look}, "shorts")))
     style.caption_png("겉은 바삭하고 속은 ==촉촉한== 앙버터가 있어서", "body", tmp_path / "p.png")
     _inside_safe(tmp_path / "p.png")
     box = Image.open(tmp_path / "p.png").getchannel("A").getbbox()

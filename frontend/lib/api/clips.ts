@@ -95,7 +95,12 @@ export type ClipMedia = {
 export type ClipPreset = "off" | "light" | "normal" | "strong";
 export type ClipColor = "none" | "warm" | "clean" | "film";
 export type ClipEffectToggle = "beat" | "speed" | "transitions" | "motion" | "karaoke";
-export type ClipEffects = { preset: ClipPreset; color: ClipColor } & Record<ClipEffectToggle, boolean>;
+/** 자막 스타일(7단계, 서버 app/clips/captions.py). 해설형·쇼츠 자막형만 고르고, 다른 스타일은 빈 값. */
+export type ClipCaption = "outline" | "band" | "hand" | "box" | "round" | "serif";
+export type ClipEffects = { preset: ClipPreset; color: ClipColor; caption?: ClipCaption | "" } & Record<
+  ClipEffectToggle,
+  boolean
+>;
 
 export const CLIP_PRESETS: { key: ClipPreset; label: string; summary: string }[] = [
   { key: "off", label: "없음", summary: "효과 없이 장면만 이어 붙여요." },

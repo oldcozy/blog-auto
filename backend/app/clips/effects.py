@@ -6,9 +6,12 @@
 
 clips.effects(JSON)에는 사용자가 고른 값만 둔다: {"preset": "normal", "beat": false, "color": "warm"}처럼 묶음과 묶음에서 바꾼 것.
 값이 없으면(예전 클립) 해설형은 '보통', 다른 스타일은 '끔'(예전 영상과 똑같이).
+자막 스타일(7단계, app/clips/captions.py)도 같은 JSON의 "caption"에 둔다(효과 묶음과 따로 바꾼다. 없으면 스타일 기본).
 """
 
 from dataclasses import dataclass, replace
+
+from app.clips import captions
 
 PRESETS = ("light", "normal", "strong")
 PRESET_LABELS = {"off": "효과 없음", "light": "담백", "normal": "보통", "strong": "강하게"}
@@ -44,6 +47,7 @@ class Effects:
     motion: bool = True
     karaoke: bool = False
     color: str = "none"
+    caption: str = ""  # 자막 스타일 키(captions.KEYS, 고르기가 없는 스타일은 빈 값)
 
     @property
     def pop(self) -> bool:
@@ -60,7 +64,8 @@ class Effects:
         return ZOOM.get(self.preset, 1.05) if self.motion else 1.0
 
     def as_dict(self) -> dict:
-        return {"preset": self.preset, **{key: getattr(self, key) for key in TOGGLES}, "color": self.color}
+        return {"preset": self.preset, **{key: getattr(self, key) for key in TOGGLES}, "color": self.color,
+                "caption": self.caption}
 
 
 def default_preset(style: str) -> str:
@@ -76,11 +81,11 @@ def resolve(raw: dict | None, style: str) -> Effects:
         if isinstance(raw.get(key), bool):
             values[key] = raw[key]
     color = raw.get("color") if raw.get("color") in COLORS else "none"
-    return Effects(preset=preset, color=color, **values)
+    return Effects(preset=preset, color=color, caption=captions.resolve_key(raw.get("caption"), style), **values)
 
 
-def stored(preset: str, overrides: dict, color: str) -> dict:
-    """저장할 값: 묶음, 묶음 기본과 다른 효과, 색감(기본 없음이면 뺌)."""
+def stored(preset: str, overrides: dict, color: str, caption: str | None = None) -> dict:
+    """저장할 값: 묶음, 묶음 기본과 다른 효과, 색감(기본 없음이면 뺌), 자막 스타일(고른 것만)."""
     values = {"preset": preset}
     base = _DEFAULTS[preset]
     for key in TOGGLES:
@@ -88,6 +93,8 @@ def stored(preset: str, overrides: dict, color: str) -> dict:
             values[key] = overrides[key]
     if color != "none":
         values["color"] = color
+    if caption:
+        values["caption"] = captions.ALIASES.get(caption, caption)
     return values
 
 

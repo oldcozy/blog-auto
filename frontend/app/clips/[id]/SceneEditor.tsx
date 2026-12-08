@@ -18,7 +18,7 @@ function sceneTag(index: number, count: number, style: ClipStyle): string {
 }
 
 const PLACEHOLDER: Record<ClipStyle, string> = {
-  story: "해설 한 문장(말에 맞춰 1~3낱말씩 나와요)",
+  story: "해설 한 구간(예: 창가 쪽 자리부터 / 보면)",
   basic: "자막(한 줄 16자 안팎, 최대 2줄)",
   shorts: "자막(한 줄 위주, 길어도 두 줄)",
   info: "자막(최대 2줄), 강조는 ==낱말==",
@@ -93,6 +93,11 @@ export function SceneEditor({
               ? " · 20~40초가 알맞아요"
               : ""}
       </p>
+      {style === "story" && !readOnly && (
+        <p className="muted small" style={{ margin: "0 0 8px" }}>
+          &quot; / &quot;로 자막 끊을 곳을, ==낱말==로 색을 바꿔 보일 핵심어를 정할 수 있어요. 표시는 영상에 안 나와요.
+        </p>
+      )}
       <ol className={css.scenes}>
         {scenes.map((scene, index) => {
           const photo = scene.media == null ? photoOf(scene.photo) : undefined;
