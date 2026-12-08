@@ -35,7 +35,6 @@ import { clipBadge, clipName, infoHeadline, joinTopTitle, splitTopTitle } from "
 import { StylePicker } from "../StylePicker";
 import { EffectsPanel } from "./EffectsPanel";
 import { MediaPanel } from "./MediaPanel";
-import { PlanPanel } from "./PlanPanel";
 import { SceneEditor } from "./SceneEditor";
 import { SharePanel } from "./SharePanel";
 import { VoicePanel } from "./VoicePanel";
@@ -95,7 +94,7 @@ const sameDraft = (a: Draft, b: Draft) =>
   JSON.stringify({ ...a, hashtags: clipHashtags(a.hashtags), effects: effectsKey(a.effects) }) ===
   JSON.stringify({ ...b, hashtags: clipHashtags(b.hashtags), effects: effectsKey(b.effects) });
 
-type Confirm = "script" | "restyle" | "delete" | null;
+type Confirm = "script" | "feel" | "restyle" | "delete" | null;
 
 export default function ClipPage() {
   const id = Number(useParams<{ id: string }>().id);
@@ -237,12 +236,22 @@ export default function ClipPage() {
       return clipApi.script(id, clip!.updated_at);
     });
 
-  // 기획 칸: 고르지 않은 기획으로, 또는 지금까지 본 것과 다른 기획 3개로 대본 다시 만들기
-  const scriptWith = (choice: { concept: ClipConcept } | { avoid: string[] }) =>
+  // [다른 느낌으로 대본 다시 쓰기](7단계 '추가 2'): AI가 처음 생각한 기획 중 아직 안 쓴 것 하나로 다시 쓴다.
+  // 안 쓴 기획이 없으면 지금까지 본 것과 다른 기획 3개부터, 기획이 없는 예전 클립은 그냥 다시 쓴다.
+  const scriptWith = (choice?: { concept: ClipConcept } | { avoid: string[] }) =>
     run(async () => {
       setConfirm(null);
+      setPlaced(null);
       return clipApi.script(id, clip!.updated_at, choice);
     });
+
+  function otherFeel() {
+    const concepts = clip!.plan?.concepts ?? [];
+    if (!concepts.length) return scriptWith();
+    const chosen = Math.min(Math.max(clip!.plan.chosen ?? 0, 0), concepts.length - 1);
+    const unused = concepts.find((_, index) => index !== chosen);
+    return scriptWith(unused ? { concept: unused } : { avoid: clip!.plan.seen ?? concepts.map((c) => c.title) });
+  }
 
   // 스타일을 바꾼 뒤 '이 스타일에 맞게 대본 다시 만들기': 고친 내용(스타일 포함)을 저장하고 대본을 맡긴다
   const restyleScript = () =>
@@ -452,18 +461,6 @@ export default function ClipPage() {
             </section>
           )}
 
-          {(clip.plan?.concepts?.length ?? 0) > 0 && (
-            <PlanPanel
-              plan={clip.plan}
-              canAct={!readOnly && Boolean(clip.post)}
-              locked={locked}
-              scripting={scripting}
-              hasScript={clip.scenes.length > 0}
-              dirty={dirty}
-              onConcept={(concept) => scriptWith({ concept })}
-              onMore={() => scriptWith({ avoid: clip.plan.seen ?? (clip.plan.concepts ?? []).map((c) => c.title) })}
-            />
-          )}
         </>
       )}
 
@@ -639,12 +636,12 @@ export default function ClipPage() {
           {editable && (
             <section className="card" aria-labelledby="make-heading">
               <h2 id="make-heading">다시 만들기</h2>
-              {confirm !== "script" && unusedNotice}
-              {confirm === "script" ? (
+              {confirm !== "script" && confirm !== "feel" && unusedNotice}
+              {confirm === "script" || confirm === "feel" ? (
                 <div className="confirm">
                   <p>대본을 다시 쓰면 지금 장면·설명글·해시태그가 바뀌어요{dirty ? "(저장하지 않은 수정도 사라져요)" : ""}. 할까요?</p>
                   <div className="actions">
-                    <button type="button" className="btn primary grow" disabled={busy} onClick={makeScript}>
+                    <button type="button" className="btn primary grow" disabled={busy} onClick={confirm === "feel" ? otherFeel : makeScript}>
                       다시 쓰기
                     </button>
                     <button type="button" className="btn grow" onClick={() => setConfirm(null)}>
@@ -654,8 +651,8 @@ export default function ClipPage() {
                 </div>
               ) : (
                 <div className="actions">
-                  <button type="button" className="btn grow" disabled={locked} onClick={() => (clip.scenes.length ? setConfirm("script") : makeScript())}>
-                    {clip.scenes.length ? "대본 다시 쓰기" : "대본 만들기"}
+                  <button type="button" className="btn grow" disabled={locked} onClick={() => (clip.scenes.length ? setConfirm("feel") : makeScript())}>
+                    {clip.scenes.length ? "다른 느낌으로 대본 다시 쓰기" : "대본 만들기"}
                   </button>
                   <button type="button" className="btn primary grow" disabled={!canRender} onClick={() => makeVideo().then((ok) => ok && go("video"))}>
                     {renderLabel}
