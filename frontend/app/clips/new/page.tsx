@@ -1,10 +1,10 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { Suspense, useEffect, useRef, useState } from "react";
 
-import { CLIP_MEDIA, CLIP_STYLES, clipApi, isNotFound, STATUS_LABEL, type ClipCandidate, type ClipStyle } from "@/lib/api";
+import { CLIP_MEDIA, clipApi, isNotFound, STATUS_LABEL, type ClipCandidate, type ClipStyle } from "@/lib/api";
 
 import css from "../clips.module.css";
 import { StylePicker } from "../StylePicker";
@@ -18,15 +18,30 @@ type Picked = { key: string; file: File; url: string; note: string };
 const isVideo = (file: File) => file.type.startsWith("video/") || /\.(mp4|mov|m4v)$/i.test(file.name);
 const sizeLabel = (bytes: number) => (bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)}MB` : `${Math.round(bytes / 1024)}KB`);
 
-/**
- * 새 클립(6단계 첫 단계): 글 고르기 + 찍은 영상·사진 같이 올리기 → [영상 만들기].
- * 클립을 만들고 소재를 하나씩 올린 뒤 대본을 맡긴다. 워커는 소재 변환을 먼저 끝내고 대본 → 1차 영상까지 만든다.
- */
+/** useSearchParams는 Suspense 안에서 읽어야 한다(Next). */
 export default function NewClipPage() {
+  return (
+    <Suspense fallback={<main><p className="muted">불러오는 중…</p></main>}>
+      <NewClip />
+    </Suspense>
+  );
+}
+
+/**
+ * 새 클립(7단계 '추가 1'): 1단계 글 고르기 → 2단계 찍은 영상·사진과 스타일 → [대본 만들기].
+ * 고른 글은 주소(?post=번호)에 남겨 뒤로 가기는 1단계, 새로고침은 2단계 그대로다. 단계를 오가도 고른 파일·메모·스타일은 남는다.
+ * 클립을 만들고 소재를 하나씩 올린 뒤 대본을 맡긴다. 워커는 소재 변환을 먼저 끝내고 대본만 쓴다(영상은 사용자가 마지막에 만든다).
+ */
+function NewClip() {
   const router = useRouter();
+  const params = useSearchParams();
   const [posts, setPosts] = useState<ClipCandidate[] | null>(null);
   const [loadError, setLoadError] = useState("");
-  const [picked, setPicked] = useState<number | null>(null);
+  const wanted = Number(params.get("post")) || null;
+  const post = posts?.find((p) => p.id === wanted) ?? null;
+  const picked = post?.id ?? null;
+  /** 1단계에서 눌러 왔으면 [글 바꾸기]는 뒤로 가기(기록이 쌓이지 않게). */
+  const pushed = useRef(false);
   const [style, setStyle] = useState<ClipStyle>("story");
   const [files, setFiles] = useState<Picked[]>([]);
   const [progress, setProgress] = useState("");
@@ -110,8 +125,19 @@ export default function NewClipPage() {
     }
   }
 
+  function choose(id: number) {
+    pushed.current = true;
+    router.push(`/clips/new?post=${id}`);
+    window.scrollTo({ top: 0 });
+  }
+
+  function change() {
+    if (pushed.current) router.back();
+    else router.replace("/clips/new");
+  }
+
   const videos = files.filter((f) => isVideo(f.file)).length;
-  const styleLabel = CLIP_STYLES.find((s) => s.key === style)?.label ?? "";
+  const step = post ? 2 : 1;
 
   return (
     <main>
@@ -120,7 +146,15 @@ export default function NewClipPage() {
       </Link>
       <div className="page-head" style={{ paddingTop: 4 }}>
         <h1>새 클립</h1>
-        <p className="page-lead">글을 고르고, 현장에서 찍은 영상이 있으면 같이 올려요. AI가 대본을 쓰고 1차 영상까지 만들어요.</p>
+        <p className="muted small" style={{ margin: "0 0 4px" }} aria-label={`${step}단계`}>
+          {step === 1 ? <strong>1 글 고르기</strong> : "1 글 고르기"} ·{" "}
+          {step === 2 ? <strong>2 영상·사진과 스타일</strong> : "2 영상·사진과 스타일"}
+        </p>
+        <p className="page-lead">
+          {step === 1
+            ? "클립으로 만들 글을 골라 주세요."
+            : "현장에서 찍은 영상이 있으면 같이 올리고 스타일을 골라요. AI가 대본을 써요."}
+        </p>
       </div>
 
       {loadError && <p className="notice error">{loadError}</p>}
@@ -131,30 +165,29 @@ export default function NewClipPage() {
         </p>
       )}
 
-      {posts && posts.length > 0 && (
-        <section aria-labelledby="post-heading">
-          <h2 id="post-heading">글</h2>
+      {step === 1 && posts && posts.length > 0 && (
+        <section aria-label="글">
           <ul className="post-list" aria-label="클립으로 만들 글">
-            {posts.map((post) => (
-              <li key={post.id}>
+            {posts.map((item) => (
+              <li key={item.id}>
                 <button
                   type="button"
                   className={`post-row ${css.pickRow}`}
-                  aria-pressed={picked === post.id}
+                  aria-pressed={wanted === item.id}
                   disabled={creating || madeId !== null}
-                  onClick={() => setPicked(post.id)}
+                  onClick={() => choose(item.id)}
                 >
                   <span className="info">
-                    <span className="title">{post.name || post.title || `글 #${post.id}`}</span>
-                    <span className="excerpt">{post.title && post.title !== post.name ? post.title : post.area}</span>
+                    <span className="title">{item.name || item.title || `글 #${item.id}`}</span>
+                    <span className="excerpt">{item.title && item.title !== item.name ? item.title : item.area}</span>
                     <span className="meta">
-                      <span className={`badge ${post.status}`}>{STATUS_LABEL[post.status]}</span>
-                      <span>사진 {post.photo_count}장</span>
-                      {post.clip_count > 0 && <span>클립 {post.clip_count}개 있음</span>}
+                      <span className={`badge ${item.status}`}>{STATUS_LABEL[item.status]}</span>
+                      <span>사진 {item.photo_count}장</span>
+                      {item.clip_count > 0 && <span>클립 {item.clip_count}개 있음</span>}
                     </span>
                   </span>
                   {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img className={css.thumb} src={post.thumb_url} alt="" loading="lazy" />
+                  <img className={css.thumb} src={item.thumb_url} alt="" loading="lazy" />
                 </button>
               </li>
             ))}
@@ -162,8 +195,26 @@ export default function NewClipPage() {
         </section>
       )}
 
-      {posts && posts.length > 0 && (
-        <section className="card" aria-labelledby="media-heading" style={{ marginTop: 20 }}>
+      {post && (
+        <section className="card" aria-label="고른 글">
+          <div className={css.mediaRow} style={{ gridTemplateColumns: "auto 1fr auto", alignItems: "center", padding: 0 }}>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img className={css.thumb} src={post.thumb_url} alt="" />
+            <div className={css.sceneFields}>
+              <strong>{post.name || post.title || `글 #${post.id}`}</strong>
+              <span className="muted small">
+                <span className={`badge ${post.status}`}>{STATUS_LABEL[post.status]}</span> 사진 {post.photo_count}장
+              </span>
+            </div>
+            <button type="button" className="btn small" disabled={creating || madeId !== null} onClick={change}>
+              글 바꾸기
+            </button>
+          </div>
+        </section>
+      )}
+
+      {post && (
+        <section className="card" aria-labelledby="media-heading">
           <h2 id="media-heading">찍은 영상·사진</h2>
           <p className="card-sub">있으면 같이 올려요. 올린 건 모두 장면에 들어가고, 메모를 적으면 AI가 알맞은 자리에 넣어요.</p>
           {files.map((item, index) => (
@@ -216,15 +267,11 @@ export default function NewClipPage() {
         </section>
       )}
 
-      {posts && posts.length > 0 && (
-        <details className="card">
-          <summary>
-            <strong>스타일</strong> <span className="muted">· {styleLabel}</span>
-          </summary>
-          <div style={{ marginTop: 12 }}>
-            <StylePicker value={style} onChange={setStyle} disabled={creating || madeId !== null} />
-          </div>
-        </details>
+      {post && (
+        <section className="card" aria-labelledby="style-heading">
+          <h2 id="style-heading">스타일</h2>
+          <StylePicker value={style} onChange={setStyle} disabled={creating || madeId !== null} />
+        </section>
       )}
 
       {error && (
@@ -240,20 +287,16 @@ export default function NewClipPage() {
         </div>
       )}
 
-      <div className="dock">
-        <button type="button" className="btn" disabled={creating || picked === null} onClick={() => create(false)}>
-          대본 없이
-        </button>
-        <button type="button" className="btn primary" disabled={creating || picked === null} onClick={() => create(true)}>
-          {creating
-            ? progress || "만드는 중…"
-            : picked === null
-              ? "글을 골라 주세요"
-              : videos
-                ? `영상 ${videos}개 넣어 만들기`
-                : "영상 만들기"}
-        </button>
-      </div>
+      {post && (
+        <div className="dock">
+          <button type="button" className="btn" disabled={creating} onClick={() => create(false)}>
+            대본 없이
+          </button>
+          <button type="button" className="btn primary" disabled={creating} onClick={() => create(true)}>
+            {creating ? progress || "만드는 중…" : videos ? `영상 ${videos}개 넣어 대본 만들기` : "대본 만들기"}
+          </button>
+        </div>
+      )}
     </main>
   );
 }
