@@ -5,7 +5,6 @@
 > - 서버에서 하는 일: 운영 DB 조회·원인 조사, 사용자 확인을 받은 데이터 정리(중복 합치기 등), 배포, 상태 확인. 원인을 찾으면 인계 기록에 적고, 고치는 건 개발 PC에서 한다.
 > - 예외: 급한 운영 장애(사용자가 서버에서 고치라고 할 때 포함)만 서버에서 바로 고친다. 이때도 반드시 커밋·push하고 인계 기록에 남긴다. 전체 테스트(회사 PC에서 6~8분, 메모리를 씀)는 가능하면 개발 PC에서 돌리고, 서버에서는 고친 부분의 테스트만 돌린다.
 > - 집 PC가 꺼져 있고 회사 PC에서 서버에 원격 접속한 경우에도 같다: 코드 수정은 회사 PC 저장소에서 한다.
-> **서버 노트북(`D:\prod\app` 아래 저장소)에서 처음 연 경우: 다른 일보다 먼저 `docs/SERVER_SETUP.md`를 따라 한다: PC 사양 확인(A) → 정리(0, 게임만 지우고 개인 파일은 절대 건드리지 않음) → 최적화(B) → 설치(1절~)**(2026-11-18 사용자 결정). 서버 설치가 끝나면 이 줄을 지운다.
 > **⚠ 서버 노트북에는 결혼식 사진 등 다시 구할 수 없는 사진·영상·문서가 있다. 파일·폴더를 지우거나 옮기거나 덮어쓰는 명령, 포맷·파티션 변경, 자동 삭제 기능은 절대 쓰지 않는다. `D:\prod` 밖의 개인 폴더는 읽지도 쓰지도 않는다. 예외는 C 드라이브의 불필요한 큰 파일(Windows 업데이트 찌꺼기·임시 파일·제거한 게임 잔여 폴더)뿐이고, `SERVER_SETUP.md` 0절 4번 절차로 목록을 보여 주고 확인받은 경로만 지운다(사진·영상이 하나라도 있으면 지우지 않음). 애매하면 멈추고 묻는다**(사용자 당부, 상세는 `docs/SERVER_SETUP.md` 맨 위).
 
 화면에 보이는 앱 이름은 **써봄**(2026-11-17 사용자 결정: 체험단으로 써 보고, 블로그 후기를 쓰고, 카드뉴스로 올린다). 저장소·폴더·Docker 프로젝트 이름은 `blog-auto` 그대로(볼륨 이름은 `docker-compose.yml`의 `name: blog-auto`를 따른다). 사진과 메모를 올리면 AI가 블로그 초안을 작성하고, 사용자가 미리보기에서 수정·승인한 뒤 네이버 블로그에 올리는 개인용 서비스. 사용자는 2명(사용자 본인과 한 명, 2026-11-16 결정)이고 계정마다 로그인한다.
@@ -47,7 +46,7 @@
 - 글 버전 기록(`post_versions`, 글당 20개)과 덮어쓰기 방지(`base_updated_at`이 다르면 409)는 `posts_api.py`.
 - `backend/app/trials/` — 체험단: AI 고르기(`picks.py`, Aside가 취향 문구로 후보만 고름), Aside 실제 신청 큐(`executions.py`), 선정 결과 확인(`checks.py`와 `history_match.py`·`check_report.py`·`check_schedule.py`, Aside가 무신사 응모 내역을 읽기만 해서 당첨/미당첨 반영, 하루 한 번 자동). 발표일·받은 날·후기 마감(받은 날+10일)·글 연결은 `docs/tasks/trials-after.md`. 문서 `docs/tasks/trials-agent.md`.
 - `scripts/trial_agent.py` — Windows PC에서 실행하는 연결기(`serve`, 작업 스케줄러 자동 실행). 공용 뼈대는 `scripts/aside_common.py`, Aside 지시문은 `scripts/trial_prompts.py`·`review_prompts.py`(한 글자라도 바꾸면 `tests/agent_prompts/` 고정 테스트가 알려 준다). 체험단 줄(신청·고르기·결과 확인)과 후기 줄(`scripts/review_jobs.py`: 쿠팡 등록·가져오기·상품 페이지 읽기)이 동시에 돈다(`--lane all|trials|reviews`, `docs/tasks/aside-lanes.md`). 작업 주인의 Aside 프로필로 `aside exec --profile <id>`를 실행한다(프로필 없으면 실행하지 않고 실패 보고).
-- 클립(세로 짧은 영상, 2026-12-03 사용자 결정): 내 블로그 글로 네이버 클립·유튜브 쇼츠·인스타 릴스용 1080×1920 MP4를 만든다. 대본은 Claude Code(회사 Claude Team 계정, `backend/app/ai/claude_code.py`), 영상은 서버에서 ffmpeg로(사진·자막·음악, 1단계는 목소리 해설 없음). `backend/app/clips/`, 화면 `frontend/app/clips/`, 계약 `docs/tasks/clips.md`. 올리기는 사용자가 각 앱에서 직접.
+- 클립(세로 짧은 영상, 2026-12-03 사용자 결정): 내 블로그 글로 네이버 클립·유튜브 쇼츠·인스타 릴스용 1080×1920 MP4를 만든다. 대본은 Claude Code(회사 Claude Team 계정, `backend/app/ai/claude_code.py`, `.env`의 `CLAUDE_CODE_OAUTH_TOKEN`. 개발 `.env`에는 없어서 [대본 만들기]만 실패하고 장면 직접 쓰기·영상 만들기는 된다), 영상은 서버 워커가 ffmpeg로. 흐름은 대본 → 편집 → 목소리(올린 파일에 faster-whisper로 자막 시간 맞춤, 건너뛰기 가능) → [영상 만들기] → 올리기(설명란은 올릴 곳마다, `share.py`). 기본 스타일은 해설형(`style_story.py`, 실제 쇼츠 22편 기준: 카드 없이 사진으로 시작, 끝 2초 작은 블로그 안내). 장면 글자의 ` / `는 자막 끊는 곳, `==낱말==`은 핵심어 강조. 자막 모양 7개(`captions.py`)와 효과는 DB 칸 없이 `clips.effects` JSON. `backend/app/clips/`, 화면 `frontend/app/clips/`, 계약 `docs/tasks/clips.md`(조사 `clips-shorts-ref.md`, 목소리 실험 `clips-voice.md`). 올리기는 사용자가 각 앱에서 직접.
 - 상품 후기: `backend/app/reviews/`(패키지. `api.py` 사용자 API·첨삭 큐, `agent_api.py` 연결기용 API, `syncs*.py`·`daily.py` 가져오기와 하루 한 번 자동), `backend/app/ai/reviews.py`(첨삭 지시문: 상품 정보 → 사용자 입력 → 다른 구매자 리뷰), 화면 `frontend/app/reviews/`. 계약 `docs/tasks/product-reviews.md`·`review-daily-sync.md`.
 - 체험단 예비 기능 기록: docs/tasks/trials-removed.md
 - `frontend/app/style/` — 문체 샘플 관리 화면(`/style`).
@@ -60,7 +59,7 @@
 
 ## 실행
 
-Docker(집 개발 PC, 서버):
+Docker(집 개발 PC, 회사 PC(WSL, 아래 '작업 환경'), 서버):
 
 ```
 copy .env.example .env                                  # SESSION_SECRET 등을 채운다
@@ -73,7 +72,7 @@ docker compose exec worker codex login --device-auth   # 최초 1회
 - 프런트·백엔드 포트는 이 PC 안(`127.0.0.1`)에서만 열린다(같은 와이파이의 다른 기기에서는 안 보임). 휴대폰은 Tailscale로.
 - 서버 배포는 `docs/SERVER_SETUP.md` 10절(`main`에 push하면 자동, `scripts/server/deploy.ps1`은 비상용). 서버는 `.env`의 `COMPOSE_FILE=docker-compose.yml:docker-compose.server.yml`로 서버용 구성(메모리 한도, 로그 회전, cloudflared)을 함께 쓴다. `-f docker-compose.yml`만 주면 그것들이 빠지니 서버에서는 `docker compose ...`만 친다.
 
-Docker 없이(회사 PC). DB는 SQLite(`backend/data/`)를 쓴다:
+Docker 없이(호스트 Python, 회사 PC에는 테스트용 `backend/.venv`가 있다). DB는 SQLite(`backend/data/`)를 쓴다:
 
 ```
 cd backend
@@ -84,7 +83,7 @@ python -m venv .venv
 cd ..\frontend && npm install && npm run dev                  # 터미널 3
 ```
 
-테스트: `cd backend && .venv\Scripts\python -m pytest`. 호스트에 Python이 없는 집 PC에서는 일회용 컨테이너로 돌린다(명령은 `.claude/agent-rules.md`).
+테스트: `cd backend && .venv\Scripts\python -m pytest -q -p no:cacheprovider`(전체 6~8분). 하나만: `... -m pytest tests/test_clip_blog.py -q` 또는 `-k 이름`. 카드 그림을 많이 그리는 시험은 `slow` 표시(`-m "not slow"`로 건너뜀, 카드 일을 합치기 전에는 전부). 호스트 가상환경에는 ffmpeg가 없어 영상 그리기 시험은 건너뛰니, 클립 영상은 Docker 이미지로 돌린다. 호스트에 Python이 없는 집 PC에서는 일회용 컨테이너로 돌린다(명령은 `.claude/agent-rules.md`). 프런트는 린트 스크립트가 없고 타입 검사만: `cd frontend && npx tsc --noEmit`. CI(`.github/workflows/ci.yml`)도 이 두 가지(pytest, tsc)만 돌린다.
 
 ## 지킬 것 (서버 노트북 이전 대비)
 
