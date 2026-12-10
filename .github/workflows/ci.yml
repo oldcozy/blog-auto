@@ -3,6 +3,8 @@
 # 이 워크플로 이름("CI")을 deploy.yml이 workflow_run으로 기다린다. 이름을 바꾸면 deploy.yml도 같이 바꾼다.
 # 비밀값은 쓰지 않는다(테스트는 SQLite·가짜 AI로 돈다: backend/tests/conftest.py).
 name: CI
+# 실행 목록 이름(run-name): PR은 "CI · PR #번호 · 제목", push는 공백 한 칸(' ')으로 GitHub 기본 이름(커밋 제목 첫 줄)을 쓴다(표현식에 첫 줄만 자르는 함수가 없고 빈 문자열은 거짓이라 공백), 그 밖은 "CI · 수동 · 브랜치". Deploy가 이 이름을 그대로 가져다 쓴다.
+run-name: "${{ github.event_name == 'pull_request' && format('CI · PR #{0} · {1}', github.event.pull_request.number, github.event.pull_request.title) || github.event_name == 'push' && ' ' || format('CI · 수동 · {0}', github.ref_name) }}"
 
 on:
   push:

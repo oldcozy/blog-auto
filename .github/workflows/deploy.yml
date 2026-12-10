@@ -9,6 +9,8 @@
 # - 비밀값은 INFRA_READ_TOKEN 하나(비공개인 oldcozy/infra를 읽기만 하는 토큰). 로그에 찍지 않는다.
 #   배포 스크립트도 .env 값을 찍지 않는다.
 name: Deploy
+# 실행 목록 이름(run-name): CI 뒤 자동 배포는 "배포 · <배포하는 CI 실행 이름>", 수동은 "배포 · 수동 · 브랜치".
+run-name: "${{ github.event_name == 'workflow_run' && format('배포 · {0}', github.event.workflow_run.display_title) || format('배포 · 수동 · {0}', github.ref_name) }}"
 
 on:
   workflow_run:
