@@ -69,12 +69,8 @@
 12-03에 회사 PC에서 **새 담당 '클립'(clips)이 생기고, 서버 이미지(Dockerfile)·DB(리비전 0035)가 바뀌었다.** 집 PC의 Orca와 개발 환경은 그 전 상태라 아래를 한 번에 맞춘다(집 PC 메인 세션이 하면 된다). 이 PC의 Claude 기억(memory)에는 12-03에 정한 것이 없으니 `CLAUDE.md`와 이 문서를 기준으로 한다.
 
 1. **저장소**: 메인 폴더에서 `git pull`(`main`). 처음이면 `git config core.hooksPath .githooks`(커밋 영역에 `clips`가 더해진 훅).
-2. **기존 담당 네 개 최신화**: Orca의 블로그·카드뉴스·체험단·후기 작업 폴더마다 `git merge main`. 담당 브랜치(`oldcozy/<이름>`)는 PC마다 따로라 회사 PC의 담당 브랜치 커밋은 집에 없다(모두 `main`에 합쳐져 있으니 상관없음).
-3. **새 담당 '클립' 만들기**(Orca, 다른 넷과 같은 위치):
-   - `git worktree add <Orca 작업 폴더>/blog-auto/clips -b oldcozy/clips main`(다른 담당 폴더와 같은 부모 폴더. 회사 PC는 `C:/Users/jy.ahn/orca/workspaces/blog-auto/clips`)
-   - `orca worktree set --worktree path:<그 폴더> --display-name 클립 --parent-worktree path:<메인 폴더>`(손으로 만든 작업 폴더는 Orca가 이름 `oldcozy/clips`, 부모 없음으로 잡아서 맞춰 줘야 한다)
-   - 일을 줄 때 `orca orchestration worker-start --spec-file <지시서> --worktree path:<그 폴더> --agent claude --keep-open --run <집 메인 run>`
-   - 담당 정의는 `.claude/agents/clips.md`, 담당 파일은 `.claude/agent-rules.md` 표, 계약은 `docs/tasks/clips.md`.
+2. **Orca 담당 폴더는 더 쓰지 않음**(12-10부터 코드 수정은 클라우드 작업자, `docs/cloud-workers.md`): 집 PC에 클립 담당을 새로 만들 필요는 없다. 집 PC의 블로그·카드뉴스·체험단·후기 작업 폴더는 회사 PC처럼 정리해도 된다(사용자 승인 뒤. 폴더마다 `git log --oneline main..HEAD`가 비고 `git status --short`에 고친 파일이 없는지 본 다음 `orca worktree rm --worktree "path:<폴더>" --force --delete-branch`). 회사 PC는 12-10에 다섯 개를 정리했다.
+3. (비움: 예전 "클립 담당 만들기"는 2번으로 대신)
 4. **Docker 개발 환경**: `backend/Dockerfile`에 ffmpeg와 Claude Code CLI가 들어갔다 → `docker compose build backend worker` 다음 `docker compose up -d`(처음 빌드는 오래 걸림). 시작할 때 DB 리비전 0035(클립 표)가 자동 적용된다. 새 화면 폴더(`/clips`)가 생겼으니 `docker compose restart frontend`.
 5. **개발에서 클립 시험**: `.env`에 `CLAUDE_CODE_OAUTH_TOKEN`이 없으면 [대본 만들기]만 'Claude 로그인이 필요해요'로 막히고, 장면 직접 쓰기·영상 만들기는 된다. 테스트는 가짜 제공자로 돈다(실제 `claude -p`는 부르지 않는다).
 6. **규칙 바뀐 것**: 코드가 든 push는 사용자에게 묻고, 일을 마칠 때 올리지 않은 커밋이 문서뿐이면 묻지 않고 `[skip ci]`로 올린다(`CLAUDE.md` 맨 위). 체험단은 잠시 멈춤(`TRIALS_PAUSED` 기본 켬).
