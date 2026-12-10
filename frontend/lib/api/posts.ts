@@ -73,6 +73,7 @@ export type Post = {
   // 처리 중인 수정 요청(없으면 빈 문자열). target이 비어 있으면 글 전체
   revision_instruction: string;
   revision_target: string;
+  blog_url: string; // 네이버 블로그 글 주소(없으면 ""). 클립 설명란에 들어간다
   can_undo: boolean; // 바로 앞 버전으로 되돌릴 수 있는지
   // 참고 블로그 컨셉(ref:)으로 실제 따라 쓴 참고 글 제목. 없으면 "" (예전 응답에는 빠져 있을 수 있다)
   reference_title?: string;
@@ -349,6 +350,7 @@ export const api = {
   approve: (id: number) => request<Post>(`/posts/${id}/approve`, json("POST")),
   unapprove: (id: number) => request<Post>(`/posts/${id}/unapprove`, json("POST")),
   markPublished: (id: number) => request<Post>(`/posts/${id}/published`, json("POST")),
+  setBlogUrl: (id: number, blogUrl: string) => request<Post>(`/posts/${id}/blog-url`, json("PUT", { blog_url: blogUrl })),
   unpublish: (id: number) => request<Post>(`/posts/${id}/unpublish`, json("POST")),
   cancel: (id: number) => request<Post>(`/posts/${id}/cancel`, json("POST")),
   deletePost: (id: number) => request<void>(`/posts/${id}`, json("DELETE")),

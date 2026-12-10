@@ -80,6 +80,7 @@ class PostOut(BaseModel):
     tags: list[str]
     revision_instruction: str
     revision_target: str
+    blog_url: str = ""  # 네이버 블로그 글 주소(클립 설명란에 들어간다). 없으면 빈 문자열
     prev_body: str = Field("", exclude=True)  # 되돌리기 가능 여부 계산용, 응답에는 넣지 않는다
     error: str
     created_at: datetime
