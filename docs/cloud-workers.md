@@ -29,6 +29,7 @@
 등급·모델: 일반 · claude-sonnet-5-5
 먼저 읽을 것: CLAUDE.md, docs/cloud-workers.md("작업자 규칙"·"추측하지 않기"·"확인 명령"), .claude/agent-rules.md("커밋·브랜치 규칙"), <관련 docs/tasks/*.md>
 전용 브랜치: claude/<배정 키>
+준비: sudo apt-get install -y fonts-nanum ffmpeg  (백엔드 시험이 있는 일. 프런트만이면 "없음". 아래 "확인 명령")
 고쳐도 되는 파일: <경로들>   (이 밖은 고치지 않는다)
 할 일: <무엇을, 왜. 배경 숫자·근거 포함>
 완료 기준: <무엇이 되면 끝인지>
@@ -58,5 +59,5 @@
 - 확인한 것과 추정한 것을 나눠 쓴다.
 
 ## 확인 명령 (클라우드 리눅스, 준비는 `.github/workflows/ci.yml`과 같게)
-- 백엔드: `cd backend && python -m pip install -q -r requirements-dev.txt && python -m pytest -q -p no:cacheprovider`(Python 3.12, 전체 약 6분). 하나만: `... -m pytest tests/<파일> -q`. CI는 한글 글꼴 `fonts-nanum`을 깔고 돈다. 못 깔면 그 때문에 실패한 시험을 PR에 적는다. ffmpeg가 없으면 영상 그리기 시험은 건너뛴다(메인이 Docker로 돌린다).
+- 백엔드: `cd backend && python -m pip install -q -r requirements-dev.txt && python -m pytest -q -p no:cacheprovider`(Python 3.12, 전체 약 6분). 하나만: `... -m pytest tests/<파일> -q`. CI는 한글 글꼴 `fonts-nanum`을 깔고 돈다. 클라우드 환경(Default)은 네 저장소가 같이 써서 앱 전용 패키지가 없으므로, 배정서 "준비:" 줄의 설치를 먼저 한다(infra 표준 "클라우드 작업 환경", 12-10). 설치가 안 되면 PR에 "못 함"과 글꼴 탓으로 실패한 시험 수를 적고 PR CI로 대신한다(첫 작업 PR #1은 글꼴이 없어 347개 실패). ffmpeg가 없으면 영상 그리기 시험은 건너뛴다(메인이 Docker로 돌린다).
 - 프런트: `cd frontend && npm ci && npx tsc --noEmit`(Node 24). 린트 스크립트는 없다.
