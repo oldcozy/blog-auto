@@ -78,6 +78,7 @@ docker compose exec worker codex login --device-auth   # 최초 1회
 - 프런트 http://localhost:3000 · 백엔드 http://localhost:8000
 - 프런트·백엔드 포트는 이 PC 안(`127.0.0.1`)에서만 열린다(같은 와이파이의 다른 기기에서는 안 보임). 휴대폰은 Tailscale로.
 - 서버 배포는 `docs/SERVER_SETUP.md` 10절(`main`에 push하면 자동, `scripts/server/deploy.ps1`은 비상용). 서버는 `.env`의 `COMPOSE_FILE=docker-compose.yml:docker-compose.server.yml`로 서버용 구성(메모리 한도, 로그 회전, cloudflared)을 함께 쓴다. `-f docker-compose.yml`만 주면 그것들이 빠지니 서버에서는 `docker compose ...`만 친다.
+- 사용자가 서버 노트북 cmd 창에 붙여 넣을 명령은 **큰따옴표**로 쓴다(`wsl -d Ubuntu --cd /mnt/d/prod/app -- ...`의 안쪽 인자도). cmd에서는 작은따옴표가 안 먹어, 2026-12-04에 `grep -c '^CLAUDE_CODE_OAUTH_TOKEN=..*' .env`가 0이 나와 '토큰 없음'으로 잘못 본 적이 있다. 서버 `.env`는 CRLF라 '값이 있는 줄' 검사는 `..*` 대신 `[^[:space:]]`처럼 줄 끝 `\r`에 속지 않게 쓰고, 비밀값은 값 대신 개수·있음/없음만 찍는다.
 
 Docker 없이(호스트 Python, 회사 PC에는 테스트용 `backend/.venv`가 있다). DB는 SQLite(`backend/data/`)를 쓴다:
 
