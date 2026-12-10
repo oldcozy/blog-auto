@@ -113,6 +113,10 @@ export default function PostPage() {
   const [busy, setBusy] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [confirmingUnpublish, setConfirmingUnpublish] = useState(false);
+  const [blogUrl, setBlogUrl] = useState(""); // 네이버 글 주소 입력칸
+  const [urlMessage, setUrlMessage] = useState("");
+  const savedBlogUrl = post?.blog_url ?? "";
+  useEffect(() => setBlogUrl(savedBlogUrl), [savedBlogUrl]);
   const [loadError, setLoadError] = useState(""); // 자동으로 다시 읽기 실패(계속 다시 시도한다)
   const [worker, setWorker] = useState<WorkerStatus | null>(null);
   const [now, setNow] = useState(() => Date.now());
@@ -295,6 +299,21 @@ export default function PostPage() {
 
   async function unpublish() {
     if (await run(() => api.unpublish(id))) setConfirmingUnpublish(false);
+  }
+
+  async function saveBlogUrl() {
+    setBusy(true);
+    setUrlMessage("");
+    try {
+      const next = await api.setBlogUrl(id, blogUrl.trim());
+      setPost(next); // updated_at이 바뀌므로 화면의 글을 바꿔 다음 고치기가 409로 막히지 않게
+      setBlogUrl(next.blog_url ?? "");
+      setUrlMessage(next.blog_url ? "저장했어요. 클립 설명란에 같이 들어가요." : "주소를 지웠어요.");
+    } catch (e) {
+      setUrlMessage((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
   }
 
   function startMemoEditing() {
@@ -564,6 +583,44 @@ export default function PostPage() {
       {!readOnly && post.status === "published" && (
         <div className="notice ok">
           <p>네이버에 올린 글이에요.</p>
+          <label htmlFor="blog-url" style={{ display: "block", marginTop: 8 }}>
+            네이버 글 주소
+          </label>
+          <input
+            id="blog-url"
+            type="url"
+            inputMode="url"
+            autoComplete="off"
+            placeholder="https://blog.naver.com/..."
+            value={blogUrl}
+            maxLength={500}
+            onChange={(e) => {
+              setBlogUrl(e.target.value);
+              setUrlMessage("");
+            }}
+          />
+          <div className="actions" style={{ marginTop: 8 }}>
+            <button
+              type="button"
+              className="btn small grow"
+              disabled={busy || blogUrl.trim() === savedBlogUrl}
+              onClick={saveBlogUrl}
+            >
+              {busy ? "저장하는 중" : blogUrl.trim() || !savedBlogUrl ? "주소 저장" : "주소 지우기"}
+            </button>
+          </div>
+          {urlMessage && (
+            <p className="hint" role="status" style={{ marginTop: 8 }}>
+              {urlMessage}
+            </p>
+          )}
+          {savedBlogUrl && (
+            <p style={{ marginTop: 8 }}>
+              <a href={post.blog_url} target="_blank" rel="noopener noreferrer">
+              네이버에서 보기
+            </a>
+            </p>
+          )}
           {confirmingUnpublish ? (
             <>
               <p style={{ marginTop: 6 }}>
@@ -586,6 +643,14 @@ export default function PostPage() {
             </div>
           )}
         </div>
+      )}
+
+      {(readOnly || post.status !== "published") && post.blog_url && (
+        <p className="hint">
+          <a href={post.blog_url} target="_blank" rel="noopener noreferrer">
+              네이버에서 보기
+            </a>
+        </p>
       )}
 
       {hasDraft && !editing && (

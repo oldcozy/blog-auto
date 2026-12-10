@@ -11,30 +11,14 @@
 """
 
 import re
-from urllib.parse import urlsplit
+
+from app.blog_links import BLOG_HOSTS, BLOG_URL_ERROR, BLOG_URL_MAX, clean_blog_url  # noqa: F401 (옛 이름 그대로 쓸 수 있게)
 
 BLOG_LINE = "자세한 후기는 블로그에 있어요"
 PROFILE_LINE = "자세한 후기는 프로필 링크의 블로그에 있어요"
 PLACES = ("naver", "youtube", "instagram")  # 올리기 탭의 올릴 곳(화면 PLACES와 같은 키)
 DESCRIPTION_MAX = 1800  # 인스타 릴스 설명 2200자(해시태그 포함) 안쪽으로 넉넉히. 유튜브 5000자, 네이버 클립은 더 짧지 않다
 _BLOG_SENTENCE = re.compile(r"\s*[^.!?。\n]*블로그[^.!?。\n]*[.!?。]?")
-
-
-BLOG_URL_MAX = 500  # posts.blog_url 길이
-BLOG_HOSTS = ("blog.naver.com", "m.blog.naver.com", "naver.me")
-BLOG_URL_ERROR = "네이버 블로그 글 주소를 붙여 주세요(blog.naver.com 또는 naver.me 주소)."
-
-
-def clean_blog_url(raw: str) -> str:
-    """글 주소 칸 값: 앞뒤 공백을 빼고, 빈 값(지우기)이나 네이버 블로그 주소만. 틀리면 ValueError(BLOG_URL_ERROR)."""
-    value = (raw or "").strip()
-    if not value:
-        return ""
-    parts = urlsplit(value)
-    if (len(value) > BLOG_URL_MAX or parts.scheme.lower() not in ("http", "https")
-            or (parts.hostname or "").lower() not in BLOG_HOSTS or any(ch.isspace() for ch in value)):
-        raise ValueError(BLOG_URL_ERROR)
-    return value
 
 
 def blog_block(place: str, blog_url: str) -> str:

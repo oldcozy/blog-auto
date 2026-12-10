@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 
 from app import models
 from app.auth import current_user
+from app.blog_links import clean_blog_url
 from app.cover import STYLE_GROUPS as COVER_STYLE_GROUPS
 from app.cover import STYLES as COVER_STYLES
 from app.cover import ANCHORS as COVER_ANCHORS
@@ -448,6 +449,25 @@ def unpublish(post_id: int, session: Session = Depends(get_session), user: model
     post.status = models.APPROVED
     session.commit()
     logger.info("post unpublished", extra={"job_id": post.id, "stage": "publish"})
+    return post
+
+
+class BlogUrlIn(BaseModel):
+    blog_url: str = Field(max_length=1000)
+
+
+@router.put("/posts/{post_id}/blog-url", response_model=PostOut)
+def set_blog_url(post_id: int, data: BlogUrlIn, session: Session = Depends(get_session),
+                 user: models.User = Depends(current_user)) -> models.Post:
+    """네이버에 올린 글의 주소를 저장한다(빈 값이면 지움). 본문이 아니라서 버전 기록·덮어쓰기 검사는 하지 않는다."""
+    post = _get_post(post_id, session, user)
+    _require_status(post, models.APPROVED, models.PUBLISHED)
+    try:
+        post.blog_url = clean_blog_url(data.blog_url)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from None
+    post.updated_at = models._now()
+    session.commit()
     return post
 
 
