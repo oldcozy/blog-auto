@@ -3,7 +3,9 @@
 2026-12-10 사용자 결정: 코드를 고치는 일은 **클라우드 작업자**(Anthropic 서버에서 도는 Claude Code 세션)가 하고, 메인 세션은 일 나누기·검토·합치기·운영을 한다. infra 표준(`oldcozy/infra`의 `docs/cloud-workers.md`, infra `faef01a`)을 따르고, 여기에는 써봄에 맞춘 것과 작업자가 꼭 볼 규칙을 옮겨 적었다(작업자는 infra 저장소를 읽지 못할 수 있다). 빼거나 바꾸려면 infra와 먼저 맞춘다.
 
 ## 흐름
-1. 메인이 배정서(아래 틀)를 써서 클라우드 작업을 한 번 실행으로 만든다: `RemoteTrigger create`, `run_once_at`(UTC, 1~2분 뒤), environment `Default`, 저장소 `oldcozy/blog-auto`, allowed_tools `Bash·Read·Write·Edit·Glob·Grep`, 모델은 등급표대로, **`clear_mcp_connections: true`**(안 넣으면 계정의 Gmail 등 커넥터가 붙는다).
+1. 메인이 배정서(아래 틀)를 써서 클라우드 작업을 한 번 실행으로 만든다: `RemoteTrigger create`, `run_once_at`(UTC, 1~2분 뒤), environment `Default`(id `env_011Eh1YpcwTQr5RvVfDjE5ne`, 네 저장소가 같이 씀), 저장소 `oldcozy/blog-auto`, allowed_tools `Bash·Read·Write·Edit·Glob·Grep`, 모델은 등급표대로, **`clear_mcp_connections: true`**(안 넣으면 계정의 Gmail 등 커넥터가 붙는다).
+   - 예약은 Claude 계정 단위라 집 PC·회사 PC 어디서 만들어도 같은 목록에 보인다(`RemoteTrigger list`). 몸통 꼴은 첫 작업 `trig_012h7m7RyG4kQ9Yzw9cVzRfU`를 `RemoteTrigger get`으로 보고 본뜬다(`job_config.ccr`의 `environment_id`·`session_context`(model·sources·allowed_tools)·`events[0].data.message.content`에 배정서, `uuid`는 새로).
+   - PR·CI 확인: 집 PC는 `gh`, 회사 PC는 `gh` 로그인이 없어 공개 API(`https://api.github.com/repos/oldcozy/blog-auto/pulls?head=oldcozy:claude/<배정 키>`, `.../actions/runs?head_sha=<커밋>`)로 본다.
 2. 작업자는 `claude/<배정 키>` 브랜치에서 고치고 main 대상 PR을 연다. 합치지 않는다. PR CI는 GitHub 서버 러너에서 돈다(`ci.yml`, 자체 러너 없음).
 3. 메인이 검토한다: 고쳐도 되는 파일 밖이 바뀌었는지, 비밀값, PR CI 결과. 클라우드에서 못 한 확인(Docker 이미지의 영상 그리기 시험, 개발 Docker에서 390px 화면 점검)은 메인이 한다.
 4. 사용자 승인 → 메인이 main에 합치고 push(= 시험 뒤 운영 반영) → `docs/STATUS.md`·`docs/HANDOFF.md`.

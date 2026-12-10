@@ -497,3 +497,9 @@ admin 무신사 체험단 1건 당첨('[액티브히트] 남성 기모 발열 �
 - 사용자 승인으로 `56818dd`(run-name)·PR #1(`bcf7025`, 합침 `7820566`)·기록 `23a4377`을 한 번에 올림: CI 48471917323(13:26~13:33 KST)·Deploy 48472849895(13:33~13:42) 성공, GitHub에서 PR #1은 '합쳐짐'으로 바뀜. 실행 목록에 CI는 커밋 제목, 배포는 "배포 · <커밋 제목>"으로 보이는 것 확인. 클라우드 예약은 `enabled false`·`run_once_fired`로 저절로 꺼짐.
 - infra 요청으로 클라우드 배정서에 `준비:` 줄(써봄은 `sudo apt-get install -y fonts-nanum ffmpeg`)을 넣음(`3c71fa0`). 클라우드 환경(Default)은 네 저장소가 같이 써서 앱 전용 패키지는 배정서에서 깐다(infra 표준 `13b74ca`). 환경 설치 스크립트를 고칠지는 사용자가 아직 정하지 않음. 다음 배정 때 apt가 되는지 infra에 알려 준다.
 - 사용자 승인으로 회사 PC의 써봄 Orca 담당 폴더 다섯 개(블로그·카드뉴스·클립·후기·체험단)를 정리함: 모두 main에 없는 커밋·고친 파일이 없는 것을 확인하고 `orca worktree rm --force --delete-branch`로 Orca 등록·폴더·로컬 브랜치를 지움. 같이 지워진 것: 블로그 폴더 `tmp/`(11-17 대표 이미지 비교 시험 사진·스크립트 28개, 24MB)와 폴더마다의 옛 Codex 설정 사본(`AGENTS.md`·`.codex`, 메인 폴더 것이 더 새것). GitHub의 `oldcozy/reviews`·`oldcozy/trials` 브랜치는 다 합쳐진 상태로 남겨 둠. 클립 Orca 작업자 창은 그 전에 이미 닫혀 있었음.
+
+**집 개발 PC에서 열 때(12-10, infra 요청으로 회사 PC와 같게 맞춤, infra HANDOFF `7b5bdaf`와 같은 순서):**
+1. 메인 폴더에서 `git pull`(`main`) → 클라우드 작업자 표준(`docs/cloud-workers.md`, CLAUDE.md "infra 관제" 블록)과 이 기록이 들어온다. infra 저장소도 `git pull`.
+2. 코드 수정은 클라우드 작업자에게(`docs/cloud-workers.md` 배정서 틀·`준비:` 줄). 클라우드 예약은 Claude 계정 단위라 집에서도 같은 목록이 보인다(`RemoteTrigger list`, 만드는 몸통은 첫 작업 `trig_012h7m7RyG4kQ9Yzw9cVzRfU`를 본뜸). 집 PC는 `gh`로 PR·CI를 본다. 합치기·push는 사용자 승인 뒤 메인이.
+3. 집 PC의 Orca 담당 폴더(블로그·카드뉴스·체험단·후기, 클립은 집에 만들지 않았으면 없음)는 오늘 회사 PC와 같은 확인(`git log --oneline main..HEAD`가 비었는지, `git status --short`에 고친 파일이 없는지, 추적 안 하는 파일 목록) 뒤 사용자에게 보여 주고 승인받은 것만 `orca worktree rm --worktree "path:<폴더>" --force --delete-branch`. 안 합친 커밋이 있으면 지우지 말고 먼저 처리한다.
+4. Claude 기억(memory)은 PC마다 따로다. 회사 PC에서 정한 규칙은 `CLAUDE.md`·`docs/`에 있는 것을 기준으로 하고, 기억에만 있는 것에 기대지 않는다(회사 PC 기억에만 있던 클라우드 환경 id·예약 만드는 꼴은 12-10에 `docs/cloud-workers.md`로 옮김).
