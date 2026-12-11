@@ -1,0 +1,5 @@
+# 들어 보는 견본 소리·페이지와 모델·가상환경은 올리지 않는다(스크립트로 다시 만든다). voices/와 report.json만 올린다.
+samples/**/*.wav
+samples/**/*.html
+hf/
+.venv/

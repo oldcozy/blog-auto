@@ -1,0 +1,218 @@
+[
+  {
+    "id": "M2a-1",
+    "pick": false,
+    "f0": 216,
+    "spread": 3.13,
+    "rate": 4.99,
+    "closest": "M2a-L",
+    "sim": 0.994
+  },
+  {
+    "id": "M2a-2",
+    "pick": false,
+    "f0": 242,
+    "spread": 3.78,
+    "rate": 5.63,
+    "closest": "M2a-L",
+    "sim": 0.993
+  },
+  {
+    "id": "M2a-3",
+    "pick": true,
+    "f0": 312,
+    "spread": 2.19,
+    "rate": 4.38,
+    "closest": "M2a-pick",
+    "sim": 0.988
+  },
+  {
+    "id": "M2a-L",
+    "pick": true,
+    "f0": 234,
+    "spread": 3.99,
+    "rate": 5.75,
+    "closest": "M2a-N",
+    "sim": 0.991
+  },
+  {
+    "id": "M2a-N",
+    "pick": true,
+    "f0": 276,
+    "spread": 3.21,
+    "rate": 5.29,
+    "closest": "M2a-L",
+    "sim": 0.991
+  },
+  {
+    "id": "M2a-pick",
+    "pick": true,
+    "f0": 308,
+    "spread": 3.24,
+    "rate": 4.6,
+    "closest": "M2a-3",
+    "sim": 0.988
+  },
+  {
+    "id": "M4c-1",
+    "pick": false,
+    "f0": 308,
+    "spread": 2.88,
+    "rate": 4.52,
+    "closest": "M2a-3",
+    "sim": 0.988
+  },
+  {
+    "id": "M4c-2",
+    "pick": false,
+    "f0": 218,
+    "spread": 2.44,
+    "rate": 4.88,
+    "closest": "M2a-L",
+    "sim": 0.991
+  },
+  {
+    "id": "M4c-3",
+    "pick": false,
+    "f0": 188,
+    "spread": 4.51,
+    "rate": 5.11,
+    "closest": "M2a-L",
+    "sim": 0.984
+  },
+  {
+    "id": "M4c-C",
+    "pick": false,
+    "f0": 247,
+    "spread": 3.63,
+    "rate": 5.44,
+    "closest": "M2a-L",
+    "sim": 0.993
+  },
+  {
+    "id": "M4c-E",
+    "pick": false,
+    "f0": 211,
+    "spread": 3.88,
+    "rate": 4.83,
+    "closest": "M2a-L",
+    "sim": 0.992
+  },
+  {
+    "id": "M4c-pick",
+    "pick": false,
+    "f0": 180,
+    "spread": 3.69,
+    "rate": 5.14,
+    "closest": "M2a-L",
+    "sim": 0.987
+  },
+  {
+    "id": "F2b-1",
+    "pick": false,
+    "f0": 312,
+    "spread": 3.44,
+    "rate": 4.95,
+    "closest": "F2c-pick",
+    "sim": 0.991
+  },
+  {
+    "id": "F2b-2",
+    "pick": false,
+    "f0": 320,
+    "spread": 3.46,
+    "rate": 5.26,
+    "closest": "F2c-pick",
+    "sim": 0.987
+  },
+  {
+    "id": "F2b-3",
+    "pick": false,
+    "f0": 304,
+    "spread": 3.68,
+    "rate": 4.88,
+    "closest": "F2c-pick",
+    "sim": 0.986
+  },
+  {
+    "id": "F2b-C",
+    "pick": false,
+    "f0": 324,
+    "spread": 3.6,
+    "rate": 5.15,
+    "closest": "F2c-pick",
+    "sim": 0.989
+  },
+  {
+    "id": "F2b-S",
+    "pick": false,
+    "f0": 316,
+    "spread": 3.97,
+    "rate": 4.94,
+    "closest": "F2c-pick",
+    "sim": 0.986
+  },
+  {
+    "id": "F2b-pick",
+    "pick": false,
+    "f0": 300,
+    "spread": 3.43,
+    "rate": 4.99,
+    "closest": "F2c-pick",
+    "sim": 0.985
+  },
+  {
+    "id": "F2c-1",
+    "pick": false,
+    "f0": 293,
+    "spread": 3.88,
+    "rate": 5.34,
+    "closest": "F2c-pick",
+    "sim": 0.985
+  },
+  {
+    "id": "F2c-2",
+    "pick": false,
+    "f0": 308,
+    "spread": 3.69,
+    "rate": 4.99,
+    "closest": "F2c-pick",
+    "sim": 0.989
+  },
+  {
+    "id": "F2c-3",
+    "pick": false,
+    "f0": 289,
+    "spread": 3.89,
+    "rate": 4.83,
+    "closest": "F2c-pick",
+    "sim": 0.976
+  },
+  {
+    "id": "F2c-C",
+    "pick": false,
+    "f0": 282,
+    "spread": 3.77,
+    "rate": 4.22,
+    "closest": "F2c-pick",
+    "sim": 0.98
+  },
+  {
+    "id": "F2c-M",
+    "pick": false,
+    "f0": 286,
+    "spread": 4.17,
+    "rate": 4.93,
+    "closest": "F2c-pick",
+    "sim": 0.992
+  },
+  {
+    "id": "F2c-pick",
+    "pick": true,
+    "f0": 289,
+    "spread": 4.07,
+    "rate": 5.51,
+    "closest": "-",
+    "sim": 0
+  }
+]

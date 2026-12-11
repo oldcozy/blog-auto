@@ -1,0 +1,85 @@
+{
+  "script": [
+    "이 국수 한 그릇 먹으려고, 아침부터 줄을 서요.",
+    "시장 안쪽 간판도 작은 가게인데요, 육수를 열두 시간 끓인대요.",
+    "면은 매일 아침 직접 뽑아서, 쫄깃함이 달라요.",
+    "고명으로 올라간 수육이, 입에서 그냥 녹아요.",
+    "가격은 구천 원인데, 양도 넉넉해요.",
+    "웨이팅이 싫다면? 오후 세 시쯤 가 보세요.",
+    "자세한 후기는 블로그에 적어 뒀어요."
+  ],
+  "voices": [
+    {
+      "id": "M2a-pick",
+      "gender": "남",
+      "label": "2차에서 고른 M2a(원본)",
+      "chosen_by": "사용자",
+      "file": "M2a-pick.wav",
+      "seconds": 26.9
+    },
+    {
+      "id": "M2a-2",
+      "gender": "남",
+      "label": "M2a 같은 설명, 다른 판 2",
+      "chosen_by": "메인(억양·빠르기·높이가 고른 것과 가까움)",
+      "file": "M2a-2.wav",
+      "seconds": 21.8
+    },
+    {
+      "id": "M2a-3",
+      "gender": "남",
+      "label": "M2a 같은 설명, 다른 판 3",
+      "chosen_by": "사용자",
+      "file": "M2a-3.wav",
+      "seconds": 26.4
+    },
+    {
+      "id": "M2a-L",
+      "gender": "남",
+      "label": "M2a + 조금 더 낮고 꽉 찬 목소리(밝음은 그대로)",
+      "chosen_by": "사용자",
+      "file": "M2a-L.wav",
+      "seconds": 21.2
+    },
+    {
+      "id": "M2a-N",
+      "gender": "남",
+      "label": "M2a + 더 자연스러운 대화체(진행자 티 덜)",
+      "chosen_by": "사용자",
+      "file": "M2a-N.wav",
+      "seconds": 22.0
+    },
+    {
+      "id": "F2c-pick",
+      "gender": "여",
+      "label": "2차에서 고른 F2c(원본)",
+      "chosen_by": "사용자",
+      "file": "F2c-pick.wav",
+      "seconds": 22.0
+    },
+    {
+      "id": "M4c-C",
+      "gender": "남",
+      "label": "M4c + 발음 더 또렷하게",
+      "chosen_by": "메인(억양·빠르기·높이가 고른 것과 가까움)",
+      "file": "M4c-C.wav",
+      "seconds": 21.8
+    },
+    {
+      "id": "F2c-1",
+      "gender": "여",
+      "label": "F2c 같은 설명, 다른 판 1",
+      "chosen_by": "메인(억양·빠르기·높이가 고른 것과 가까움)",
+      "file": "F2c-1.wav",
+      "seconds": 26.4
+    },
+    {
+      "id": "F2c-M",
+      "gender": "여",
+      "label": "F2c + 조금 덜 아이 같게(20대 중반), 장난기는 그대로",
+      "chosen_by": "메인(억양·빠르기·높이가 고른 것과 가까움)",
+      "file": "F2c-M.wav",
+      "seconds": 23.5
+    }
+  ]
+}

@@ -1,0 +1,86 @@
+{
+  "ref_text": "여기 아직도 모르는 사람 있어요? 골목 끝에 숨어 있는 작은 빵집인데요, 아침 열 시에 문 열자마자 소금빵이 다 팔려요. 한 입 베어 물면 버터가 쭉 흘러나와요. 자세한 후기는 블로그에 적어 뒀어요.",
+  "voices": [
+    {
+      "id": "M2a-pick",
+      "gender": "남",
+      "label": "2차에서 고른 M2a(원본)",
+      "file": "M2a-pick.wav",
+      "instruct": "Korean male in his late 20s, clearly masculine mid-low pitch (not high, not feminine), bright upbeat delivery with punchy rhythm, a smile in the voice, crisp articulation, energetic short-form video host. Speaks fast like a viral Korean short-form video, about seven syllables per second, no long pauses. Not slow, not dark, not breathy, not whispery, not eerie; full energetic voice with a smile.",
+      "seed": 21,
+      "chosen_by": "사용자"
+    },
+    {
+      "id": "M2a-2",
+      "gender": "남",
+      "label": "M2a 같은 설명, 다른 판 2",
+      "instruct": "Korean male in his late 20s, clearly masculine mid-low pitch (not high, not feminine), bright upbeat delivery with punchy rhythm, a smile in the voice, crisp articulation, energetic short-form video host. Speaks fast like a viral Korean short-form video, about seven syllables per second, no long pauses. Not slow, not dark, not breathy, not whispery, not eerie; full energetic voice with a smile.",
+      "seed": 102,
+      "file": "M2a-2.wav",
+      "chosen_by": "메인(억양·빠르기·높이가 고른 것과 가까움)"
+    },
+    {
+      "id": "M2a-3",
+      "gender": "남",
+      "label": "M2a 같은 설명, 다른 판 3",
+      "instruct": "Korean male in his late 20s, clearly masculine mid-low pitch (not high, not feminine), bright upbeat delivery with punchy rhythm, a smile in the voice, crisp articulation, energetic short-form video host. Speaks fast like a viral Korean short-form video, about seven syllables per second, no long pauses. Not slow, not dark, not breathy, not whispery, not eerie; full energetic voice with a smile.",
+      "seed": 103,
+      "file": "M2a-3.wav",
+      "chosen_by": "사용자"
+    },
+    {
+      "id": "M2a-L",
+      "gender": "남",
+      "label": "M2a + 조금 더 낮고 꽉 찬 목소리(밝음은 그대로)",
+      "instruct": "Korean male in his late 20s, clearly masculine mid-low pitch (not high, not feminine), bright upbeat delivery with punchy rhythm, a smile in the voice, crisp articulation, energetic short-form video host. Speaks fast like a viral Korean short-form video, about seven syllables per second, no long pauses. Not slow, not dark, not breathy, not whispery, not eerie; full energetic voice with a smile. Slightly lower and fuller chest voice than a typical bright host, still young, bright and upbeat.",
+      "seed": 104,
+      "file": "M2a-L.wav",
+      "chosen_by": "사용자"
+    },
+    {
+      "id": "M2a-N",
+      "gender": "남",
+      "label": "M2a + 더 자연스러운 대화체(진행자 티 덜)",
+      "instruct": "Korean male in his late 20s, clearly masculine mid-low pitch (not high, not feminine), bright upbeat delivery with punchy rhythm, a smile in the voice, crisp articulation, energetic short-form video host. Speaks fast like a viral Korean short-form video, about seven syllables per second, no long pauses. Not slow, not dark, not breathy, not whispery, not eerie; full energetic voice with a smile. Sounds like a real person chatting with friends rather than an announcer, natural and relaxed but still energetic.",
+      "seed": 105,
+      "file": "M2a-N.wav",
+      "chosen_by": "사용자"
+    },
+    {
+      "id": "F2c-pick",
+      "gender": "여",
+      "label": "2차에서 고른 F2c(원본)",
+      "file": "F2c-pick.wav",
+      "instruct": "Korean female in her early 20s, bright bubbly voice with bouncy rhythm and genuine excitement, expressive exclamations, quick pace with crisp consonants, like a charming food reporter who makes everything sound delicious. Extra playful and teasing, hooks the viewer with the first question, bursts of excitement. Speaks fast like a viral Korean short-form video, about seven syllables per second, no long pauses. Not slow, not dark, not breathy, not whispery, not eerie; full energetic voice with a smile.",
+      "seed": 33,
+      "chosen_by": "사용자"
+    },
+    {
+      "id": "M4c-C",
+      "gender": "남",
+      "label": "M4c + 발음 더 또렷하게",
+      "instruct": "Korean male in his early 30s, warm natural mid-low voice, smiling while talking, friendly older-brother vibe, relaxed but lively, sounds like a real person not an announcer. Speaks fast like a viral Korean short-form video, about seven syllables per second, no long pauses. Not slow, not dark, not breathy, not whispery, not eerie; full energetic voice with a smile. Very clear articulation, every word easy to catch, still casual and friendly.",
+      "seed": 305,
+      "file": "M4c-C.wav",
+      "chosen_by": "메인(억양·빠르기·높이가 고른 것과 가까움)"
+    },
+    {
+      "id": "F2c-1",
+      "gender": "여",
+      "label": "F2c 같은 설명, 다른 판 1",
+      "instruct": "Korean female in her early 20s, bright bubbly voice with bouncy rhythm and genuine excitement, expressive exclamations, quick pace with crisp consonants, like a charming food reporter who makes everything sound delicious. Extra playful and teasing, hooks the viewer with the first question, bursts of excitement. Speaks fast like a viral Korean short-form video, about seven syllables per second, no long pauses. Not slow, not dark, not breathy, not whispery, not eerie; full energetic voice with a smile.",
+      "seed": 401,
+      "file": "F2c-1.wav",
+      "chosen_by": "메인(억양·빠르기·높이가 고른 것과 가까움)"
+    },
+    {
+      "id": "F2c-M",
+      "gender": "여",
+      "label": "F2c + 조금 덜 아이 같게(20대 중반), 장난기는 그대로",
+      "instruct": "Korean female in her early 20s, bright bubbly voice with bouncy rhythm and genuine excitement, expressive exclamations, quick pace with crisp consonants, like a charming food reporter who makes everything sound delicious. Extra playful and teasing, hooks the viewer with the first question, bursts of excitement. Speaks fast like a viral Korean short-form video, about seven syllables per second, no long pauses. Not slow, not dark, not breathy, not whispery, not eerie; full energetic voice with a smile. Slightly more mature, mid 20s rather than teen-like, keeps the playful teasing energy.",
+      "seed": 404,
+      "file": "F2c-M.wav",
+      "chosen_by": "메인(억양·빠르기·높이가 고른 것과 가까움)"
+    }
+  ]
+}

@@ -1,0 +1,86 @@
+{
+  "text": "여기 아직도 모르는 사람 있어요? 골목 끝에 숨어 있는 작은 빵집인데요, 아침 열 시에 문 열자마자 소금빵이 다 팔려요. 한 입 베어 물면 버터가 쭉 흘러나와요. 자세한 후기는 블로그에 적어 뒀어요.",
+  "voices": [
+    {
+      "id": "M4a",
+      "gender": "남",
+      "label": "M4 그대로(다른 씨앗) + 빠르게",
+      "instruct": "Korean male in his early 30s, soft friendly mid-range voice with playful teasing energy, like a fun older brother recommending his favorite spot, light laughter in the voice, endings of sentences lift slightly, casual and warm. Speaks fast like a viral Korean short-form video, about seven syllables per second, no long pauses. Not slow, not dark, not breathy, not whispery, not eerie; full energetic voice with a smile.",
+      "seed": 11,
+      "file": "M4a.wav",
+      "seconds": 15.4
+    },
+    {
+      "id": "M4b",
+      "gender": "남",
+      "label": "M4 + 자신감·힘 더, 첫마디로 확 끌기",
+      "instruct": "Korean male in his early 30s, soft friendly mid-range voice with playful teasing energy, like a fun older brother recommending his favorite spot, light laughter in the voice, endings of sentences lift slightly, casual and warm. More confident and punchy, grabs attention with the first question, lively and bright. Speaks fast like a viral Korean short-form video, about seven syllables per second, no long pauses. Not slow, not dark, not breathy, not whispery, not eerie; full energetic voice with a smile.",
+      "seed": 12,
+      "file": "M4b.wav",
+      "seconds": 17.6
+    },
+    {
+      "id": "M4c",
+      "gender": "남",
+      "label": "M4 + 조금 더 낮고 따뜻하게, 웃으며",
+      "instruct": "Korean male in his early 30s, warm natural mid-low voice, smiling while talking, friendly older-brother vibe, relaxed but lively, sounds like a real person not an announcer. Speaks fast like a viral Korean short-form video, about seven syllables per second, no long pauses. Not slow, not dark, not breathy, not whispery, not eerie; full energetic voice with a smile.",
+      "seed": 13,
+      "file": "M4c.wav",
+      "seconds": 15.4
+    },
+    {
+      "id": "M2a",
+      "gender": "남",
+      "label": "M2 다듬기: 확실한 남자 음역 + 밝고 리듬감",
+      "instruct": "Korean male in his late 20s, clearly masculine mid-low pitch (not high, not feminine), bright upbeat delivery with punchy rhythm, a smile in the voice, crisp articulation, energetic short-form video host. Speaks fast like a viral Korean short-form video, about seven syllables per second, no long pauses. Not slow, not dark, not breathy, not whispery, not eerie; full energetic voice with a smile.",
+      "seed": 21,
+      "file": "M2a.wav",
+      "seconds": 16.7
+    },
+    {
+      "id": "M2b",
+      "gender": "남",
+      "label": "M2 + M4 섞기: 자연스러운데 힘 있는 진행자",
+      "instruct": "Korean male in his late 20s, natural conversational masculine voice, energetic and fun like a popular food YouTuber talking to friends, playful emphasis on key words, sentence endings lift slightly. Speaks fast like a viral Korean short-form video, about seven syllables per second, no long pauses. Not slow, not dark, not breathy, not whispery, not eerie; full energetic voice with a smile.",
+      "seed": 22,
+      "file": "M2b.wav",
+      "seconds": 15.0
+    },
+    {
+      "id": "F2a",
+      "gender": "여",
+      "label": "F2 그대로(다른 씨앗) + 빠르게",
+      "instruct": "Korean female in her early 20s, bright bubbly voice with bouncy rhythm and genuine excitement, expressive exclamations, quick pace with crisp consonants, like a charming food reporter who makes everything sound delicious. Speaks fast like a viral Korean short-form video, about seven syllables per second, no long pauses. Not slow, not dark, not breathy, not whispery, not eerie; full energetic voice with a smile.",
+      "seed": 31,
+      "file": "F2a.wav",
+      "seconds": 16.6
+    },
+    {
+      "id": "F2b",
+      "gender": "여",
+      "label": "F2 + 조금 더 어른스럽게(20대 중반), 밝음은 그대로",
+      "instruct": "Korean female in her mid 20s, bright lively voice but slightly more mature and less childish, confident and friendly, genuine excitement about food, crisp consonants. Speaks fast like a viral Korean short-form video, about seven syllables per second, no long pauses. Not slow, not dark, not breathy, not whispery, not eerie; full energetic voice with a smile.",
+      "seed": 32,
+      "file": "F2b.wav",
+      "seconds": 15.7
+    },
+    {
+      "id": "F2c",
+      "gender": "여",
+      "label": "F2 + 더 통통 튀고 장난스럽게, 첫마디 훅",
+      "instruct": "Korean female in her early 20s, bright bubbly voice with bouncy rhythm and genuine excitement, expressive exclamations, quick pace with crisp consonants, like a charming food reporter who makes everything sound delicious. Extra playful and teasing, hooks the viewer with the first question, bursts of excitement. Speaks fast like a viral Korean short-form video, about seven syllables per second, no long pauses. Not slow, not dark, not breathy, not whispery, not eerie; full energetic voice with a smile.",
+      "seed": 33,
+      "file": "F2c.wav",
+      "seconds": 14.1
+    },
+    {
+      "id": "F2d",
+      "gender": "여",
+      "label": "F2 + 자연스러운 대화체(아나운서 말고 진짜 사람)",
+      "instruct": "Korean female in her early 20s, bright cheerful voice, natural everyday conversational tone like telling a friend about a great find, sounds like a real person not an announcer, warm and lively. Speaks fast like a viral Korean short-form video, about seven syllables per second, no long pauses. Not slow, not dark, not breathy, not whispery, not eerie; full energetic voice with a smile.",
+      "seed": 34,
+      "file": "F2d.wav",
+      "seconds": 15.3
+    }
+  ]
+}
