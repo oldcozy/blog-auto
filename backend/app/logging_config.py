@@ -9,17 +9,18 @@ from datetime import datetime, timezone
 EXTRA_FIELDS = ("job_id", "stage", "reference_id", "service", "state", "previous", "owner_id", "error")
 
 
-# 뮤즈 피드 열쇠·사진 서명이 경로에 들어 있으므로 로그 어디에도 그대로 남기지 않는다(docs/tasks/muse-feed.md)
-_MUSE_SECRET_PATH = re.compile(r"(/api/muse/(?:feed|photo)/)[^\s\"'<>]*")
+# 뮤즈 미디어 서명이 경로에 들어 있으므로 로그 어디에도 그대로 남기지 않는다(docs/tasks/muse-feed.md).
+# 뮤즈 열쇠는 Authorization 헤더로만 오고, 헤더는 어떤 로그에도 남기지 않는다
+_MUSE_SECRET_PATH = re.compile(r"(/api/muse/media/)[^\s\"'<>]*")
 
 
 def redact(text: str) -> str:
-    """`/api/muse/feed/<열쇠>`·`/api/muse/photo/<서명>`을 `/api/muse/feed/***`·`/api/muse/photo/***`로."""
+    """`/api/muse/media/<서명>`을 `/api/muse/media/***`로."""
     return _MUSE_SECRET_PATH.sub(r"\1***", text)
 
 
 class RedactFilter(logging.Filter):
-    """메시지(uvicorn.access의 경로 인자 포함)에서 뮤즈 열쇠·서명을 가린다."""
+    """메시지(uvicorn.access의 경로 인자 포함)에서 뮤즈 미디어 서명을 가린다."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         try:

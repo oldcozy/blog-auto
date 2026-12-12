@@ -1,11 +1,13 @@
-"""뮤즈로 영상 만들기 1단계: 사용자가 고른 글만 Meta Muse가 주기적으로 읽어 가는 읽기 전용 피드(docs/tasks/muse-feed.md).
+"""뮤즈로 영상 만들기 1단계: 사용자가 고른 완성 글만 Meta Muse가 주기적으로 읽어 가는 읽기 전용 피드(docs/tasks/muse-feed.md).
 
 - 로그인 필요(일반 인증): 글을 뮤즈로 보내기·취소·다시 보내기, 피드 열쇠 만들기·바꾸기·끄기.
-- 로그인 없이 여는 경로는 딱 둘(main.py 미들웨어 예외 = PUBLIC_PREFIXES):
-  `GET /api/muse/feed/{열쇠}`, `GET /api/muse/photo/{사진 id}.{만료 unix}.{서명}`.
-- 열쇠 원문은 만들 때 한 번만 보여 주고 sha256 hex만 저장한다. 끄거나 바꾼 열쇠·없는 열쇠·틀린 서명은 모두 같은 404.
+- 로그인 쿠키 없이 여는 경로는 딱 둘(main.py 미들웨어 예외 = is_public_path):
+  `GET /api/muse/feed`(정확히 이 경로), `GET /api/muse/media/{p|v}{id}.{만료 unix}.{서명}`.
+  둘 다 `Authorization: Bearer <열쇠>` 헤더가 필요하다(Cloudflare를 거치지 않는 Tailscale 안쪽 주소도 있으므로 이게 진짜 문).
+  헤더 없음·형식 틀림·틀린 열쇠·꺼진 열쇠는 모두 같은 401, 미디어 서명·만료·취소·종류 바꿔치기는 모두 같은 404.
+- 열쇠 원문은 만들 때 한 번만 보여 주고 sha256 hex만 저장한다.
 - 두 공개 경로는 열쇠(틀린 열쇠는 공통 칸)마다 분당 30번까지(메모리, 백엔드 프로세스 1개).
-- 로그에 열쇠·서명이 남지 않게 logging_config.py가 경로를 가린다.
+- 로그에 미디어 서명이 남지 않게 logging_config.py가 경로를 가린다. Authorization 헤더는 어디에도 남기지 않는다.
 """
 
 import hashlib
@@ -35,22 +37,30 @@ from app.images import FaceBlurError, display_path
 logger = logging.getLogger("app")
 router = APIRouter(prefix="/api")
 
-FEED_PREFIX = "/api/muse/feed/"
-PHOTO_PREFIX = "/api/muse/photo/"
-PUBLIC_PREFIXES = (FEED_PREFIX, PHOTO_PREFIX)  # 미들웨어가 로그인 없이 넘기는 접두사(이 둘뿐)
-PHOTO_TTL = 48 * 3600  # 사진 서명 주소 유효 시간(초)
+FEED_PATH = "/api/muse/feed"  # 정확히 이 경로만 공개
+MEDIA_PREFIX = "/api/muse/media/"  # 이 접두사 아래만 공개
+MEDIA_TTL = 48 * 3600  # 미디어 서명 주소 유효 시간(초)
 RATE_LIMIT = 30  # 열쇠마다 RATE_WINDOW초 안
 RATE_WINDOW = 60
-COMMON_BUCKET = "-"  # 틀린 열쇠·틀린 서명이 같이 쓰는 칸
+COMMON_BUCKET = "-"  # 헤더가 없거나 틀린 열쇠가 같이 쓰는 칸
 NOTE_MAX = 200
+SENDABLE = (models.APPROVED, models.PUBLISHED)  # 완성된 글만 뮤즈로 보낸다
 PUBLIC_HEADERS = {"Cache-Control": "no-store", "X-Robots-Tag": "noindex"}
 NOT_FOUND = "Not Found"
+UNAUTHORIZED = "Unauthorized"
 OTHERS_FORBIDDEN = "다른 사람 글은 뮤즈로 보낼 수 없어요"
-_SIGNED = re.compile(r"(\d{1,12})\.(\d{1,12})\.([0-9a-f]{64})")
+KIND_PHOTO, KIND_VIDEO = "p", "v"
+_SIGNED = re.compile(r"([pv])(\d{1,12})\.(\d{1,12})\.([0-9a-f]{64})")
+_BEARER = re.compile(r"Bearer ([A-Za-z0-9_-]{20,200})")
 _INLINE_MARKERS = re.compile(r"\[(?:사진\d{1,3}|가게정보|지도|해시태그)\]")
 
 _hits: dict[str, deque[float]] = {}
 _hits_lock = Lock()
+
+
+def is_public_path(path: str) -> bool:
+    """로그인 쿠키 없이 넘기는 경로인가(main.py 미들웨어). 열쇠는 각 경로에서 확인한다."""
+    return path == FEED_PATH or path.startswith(MEDIA_PREFIX)
 
 
 # ---------------------------------------------------------------- 요청 제한
@@ -86,6 +96,11 @@ def _not_found() -> JSONResponse:
     return JSONResponse({"detail": NOT_FOUND}, status_code=404, headers=PUBLIC_HEADERS)
 
 
+def _unauthorized() -> JSONResponse:
+    return JSONResponse({"detail": UNAUTHORIZED}, status_code=401,
+                        headers={**PUBLIC_HEADERS, "WWW-Authenticate": "Bearer"})
+
+
 # ---------------------------------------------------------------- 열쇠·서명
 
 def hash_token(token: str) -> str:
@@ -96,25 +111,34 @@ def _secret_ok() -> bool:
     return len(get_settings().session_secret.encode()) >= 32
 
 
-def _photo_signature(token_hash: str, photo_id: int, expires: int) -> str:
-    # 키는 SESSION_SECRET에서 "muse-photo" 용도로 만들고 열쇠 해시를 섞는다(열쇠를 바꾸면 옛 사진 주소도 막힌다)
-    key = hmac.digest(get_settings().session_secret.encode(), b"muse-photo:" + token_hash.encode(), "sha256")
-    return hmac.new(key, f"{photo_id}.{expires}".encode(), hashlib.sha256).hexdigest()
+def _media_signature(token_hash: str, kind: str, media_id: int, expires: int) -> str:
+    # 키는 SESSION_SECRET에서 "muse-media" 용도로 만들고 열쇠 해시를 섞는다(열쇠를 바꾸면 옛 주소도 막힌다).
+    # 서명 대상에 종류(p|v)를 넣어 사진 서명으로 영상을(또는 반대로) 열 수 없다
+    key = hmac.digest(get_settings().session_secret.encode(), b"muse-media:" + token_hash.encode(), "sha256")
+    return hmac.new(key, f"{kind}{media_id}.{expires}".encode(), hashlib.sha256).hexdigest()
 
 
-def signed_photo_path(token_hash: str, photo_id: int, now: float | None = None) -> str:
-    expires = int(now if now is not None else time.time()) + PHOTO_TTL
-    return f"{PHOTO_PREFIX}{photo_id}.{expires}.{_photo_signature(token_hash, photo_id, expires)}"
+def signed_media_path(token_hash: str, kind: str, media_id: int, now: float | None = None) -> str:
+    expires = int(now if now is not None else time.time()) + MEDIA_TTL
+    return f"{MEDIA_PREFIX}{kind}{media_id}.{expires}.{_media_signature(token_hash, kind, media_id, expires)}"
 
 
 def _active_token(session: Session, token_hash: str) -> models.MuseFeedToken | None:
     row = session.scalar(select(models.MuseFeedToken).where(models.MuseFeedToken.token_hash == token_hash))
-    if row is None or not row.enabled:
+    if row is None or not row.enabled or not hmac.compare_digest(row.token_hash, token_hash):
         return None
     user = session.get(models.User, row.user_id)
     if user is None or user.disabled:
         return None
     return row
+
+
+def _bearer_row(request: Request, session: Session) -> models.MuseFeedToken | None:
+    """Authorization: Bearer <열쇠>가 켜진 열쇠면 그 행, 아니면 None(어떤 이유든 구별하지 않는다)."""
+    match = _BEARER.fullmatch(request.headers.get("authorization", ""))
+    if match is None:
+        return None
+    return _active_token(session, hash_token(match[1]))
 
 
 # ---------------------------------------------------------------- 본문을 일반 글로
@@ -126,7 +150,32 @@ def body_text(body: str) -> str:
     return "\n".join(line for line in lines if line).strip()
 
 
-# ---------------------------------------------------------------- 공개 경로(로그인 없음)
+# ---------------------------------------------------------------- 글에 붙은 영상
+
+def post_videos(session: Session, post: models.Post) -> list[models.ClipMedia]:
+    """이 글의 클립(클립 주인 = 글 주인)에 올린 영상 중 변환이 끝난 것. 같은 파일은 한 번만, 올린 순서대로.
+
+    처리본(`filename`, clips/media.py가 -map_metadata -1로 위치 정보 등을 지운 것)만 쓰고 원본(`source`)은 쓰지 않는다."""
+    if post.owner_id is None:
+        return []
+    rows = session.scalars(
+        select(models.ClipMedia).join(models.Clip, models.Clip.id == models.ClipMedia.clip_id)
+        .where(models.Clip.post_id == post.id, models.Clip.owner_id == post.owner_id,
+               models.ClipMedia.kind == "video", models.ClipMedia.status == models.MEDIA_READY,
+               models.ClipMedia.filename != "")
+        .order_by(models.ClipMedia.id)
+    )
+    seen: set[str] = set()
+    result = []
+    for item in rows:
+        if item.filename in seen:
+            continue
+        seen.add(item.filename)
+        result.append(item)
+    return result
+
+
+# ---------------------------------------------------------------- 공개 경로(로그인 쿠키 없음, Bearer 필요)
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
@@ -137,24 +186,24 @@ def _iso(value: datetime | None) -> str | None:
         return None
     if value.tzinfo is None:  # SQLite는 시간대를 버린다(저장은 UTC)
         value = value.replace(tzinfo=timezone.utc)
-    return value.isoformat()
+    return value.astimezone(timezone.utc).isoformat()
 
 
 def _base_url(request: Request) -> str:
     return (get_settings().public_base_url.strip() or str(request.base_url)).rstrip("/")
 
 
-@router.get("/muse/feed/{token}")
-def muse_feed(token: str, request: Request, session: Session = Depends(get_session)):
-    """이 열쇠 계정 글의 waiting 요청만 내보내고 taken으로 바꾼다. 다른 것은 아무것도 내지 않는다."""
-    row = _active_token(session, hash_token(token)) if 20 <= len(token) <= 200 else None
+@router.get("/muse/feed")
+def muse_feed(request: Request, session: Session = Depends(get_session)):
+    """이 열쇠 계정의 완성 글(approved·published)에 걸린 waiting 요청만 내보내고 taken으로 바꾼다."""
+    row = _bearer_row(request, session)
     if not _allow(row.token_hash if row is not None else COMMON_BUCKET):
         return _limited()
     if row is None:
-        return _not_found()
+        return _unauthorized()
     if not _secret_ok():
         logger.warning("SESSION_SECRET이 짧아 뮤즈 피드를 낼 수 없음", extra={"stage": "muse_feed"})
-        return _not_found()
+        return _unauthorized()
     owner_id = row.user_id
     requests = list(session.scalars(
         select(models.MuseRequest)
@@ -169,6 +218,12 @@ def muse_feed(token: str, request: Request, session: Session = Depends(get_sessi
         post = session.get(models.Post, item.post_id)
         if post is None or post.owner_id != owner_id:  # 글 주인 = 열쇠 주인을 한 번 더 확인
             continue
+        if post.status not in SENDABLE:  # 완성 글이 아니면 이번에는 빼고 waiting 그대로 둔다
+            continue
+        media = [{"kind": "photo", "url": base + signed_media_path(row.token_hash, KIND_PHOTO, photo.id),
+                  "seconds": 0} for photo in post.photos]
+        media += [{"kind": "video", "url": base + signed_media_path(row.token_hash, KIND_VIDEO, video.id),
+                   "seconds": round(float(video.seconds or 0), 2)} for video in post_videos(session, post)]
         items.append({
             "id": item.id,
             "title": post.title or "",
@@ -176,7 +231,7 @@ def muse_feed(token: str, request: Request, session: Session = Depends(get_sessi
             "place": post.place or "",
             "store_name": post.store_name or "",
             "store_address": post.store_address or "",
-            "photos": [{"url": base + signed_photo_path(row.token_hash, photo.id)} for photo in post.photos],
+            "media": media,
             "request_note": item.note or "",
             "created_at": _iso(item.created_at),
         })
@@ -188,25 +243,48 @@ def muse_feed(token: str, request: Request, session: Session = Depends(get_sessi
     return JSONResponse({"items": items}, headers=PUBLIC_HEADERS)
 
 
-@router.get("/muse/photo/{signed}")
-def muse_photo(signed: str, session: Session = Depends(get_session)):
-    """서명 주소의 사진. 모자이크·EXIF 제거된 파일(display_path)만 낸다. 무엇이 틀려도 같은 404."""
-    match = _SIGNED.fullmatch(signed)
-    if match is None:
-        return _limited() if not _allow(COMMON_BUCKET) else _not_found()
-    photo_id, expires, signature = int(match[1]), int(match[2]), match[3]
-    photo = session.get(models.Photo, photo_id)
-    post = session.get(models.Post, photo.post_id) if photo is not None else None
-    row = None
-    if post is not None and post.owner_id is not None and _secret_ok():
-        candidate = session.scalar(select(models.MuseFeedToken).where(models.MuseFeedToken.user_id == post.owner_id))
-        if candidate is not None and hmac.compare_digest(
-                signature, _photo_signature(candidate.token_hash, photo_id, expires)):
-            row = _active_token(session, candidate.token_hash)
+def _media_post(session: Session, kind: str, media_id: int, owner_id: int):
+    """(글, 사진 또는 영상 행). 열쇠 주인의 것이 아니거나 조건이 안 맞으면 None."""
+    if kind == KIND_PHOTO:
+        photo = session.get(models.Photo, media_id)
+        post = session.get(models.Post, photo.post_id) if photo is not None else None
+        if post is None or post.owner_id != owner_id:
+            return None
+        return post, photo
+    video = session.get(models.ClipMedia, media_id)
+    clip = session.get(models.Clip, video.clip_id) if video is not None else None
+    post = session.get(models.Post, clip.post_id) if clip is not None and clip.post_id is not None else None
+    if post is None or post.owner_id != owner_id:
+        return None
+    if all(item.id != video.id for item in post_videos(session, post)):  # 주인·종류·변환 끝·중복 규칙 그대로
+        return None
+    return post, video
+
+
+@router.get("/muse/media/{signed}")
+def muse_media(signed: str, request: Request, session: Session = Depends(get_session)):
+    """서명 주소의 사진(p)·영상(v). Bearer 열쇠와 서명이 둘 다 맞아야 한다.
+
+    사진은 모자이크·EXIF 제거된 파일(display_path), 영상은 변환이 끝난 처리본(filename)만 낸다."""
+    row = _bearer_row(request, session)
     if not _allow(row.token_hash if row is not None else COMMON_BUCKET):
         return _limited()
+    if row is None or not _secret_ok():
+        return _unauthorized()
+    match = _SIGNED.fullmatch(signed)
+    if match is None:
+        return _not_found()
+    kind, media_id, expires, signature = match[1], int(match[2]), int(match[3]), match[4]
     now = time.time()
-    if row is None or not (now < expires <= now + PHOTO_TTL + 60):
+    if not hmac.compare_digest(signature, _media_signature(row.token_hash, kind, media_id, expires)):
+        return _not_found()
+    if not (now < expires <= now + MEDIA_TTL + 60):
+        return _not_found()
+    found = _media_post(session, kind, media_id, row.user_id)
+    if found is None:
+        return _not_found()
+    post, media = found
+    if post.status not in SENDABLE:
         return _not_found()
     open_request = session.scalar(
         select(models.MuseRequest.id).where(
@@ -217,16 +295,21 @@ def muse_photo(signed: str, session: Session = Depends(get_session)):
     )
     if open_request is None:
         return _not_found()
-    root = get_settings().upload_dir
-    if not (Path(root) / photo.filename).is_file():
+    root = Path(get_settings().upload_dir)
+    if kind == KIND_VIDEO:
+        path = (root / media.filename).resolve()
+        if not path.is_relative_to(root.resolve()) or not path.is_file():
+            return _not_found()
+        return FileResponse(path, media_type="video/mp4", headers=PUBLIC_HEADERS)
+    if not (root / media.filename).is_file():
         return _not_found()
-    before = photo.faces_found
+    before = media.faces_found
     try:
-        path = display_path(photo, Path(root))
+        path = display_path(media, root)
     except FaceBlurError:
-        logger.exception("face blur failed", extra={"job_id": post.id, "stage": "muse_photo"})
+        logger.exception("face blur failed", extra={"job_id": post.id, "stage": "muse_media"})
         return JSONResponse({"detail": "사진을 준비하지 못했어요"}, status_code=503, headers=PUBLIC_HEADERS)
-    if photo.faces_found != before:
+    if media.faces_found != before:
         session.commit()
     return FileResponse(path, media_type="image/jpeg", headers=PUBLIC_HEADERS)
 
@@ -274,8 +357,10 @@ def get_post_muse(post_id: int, user: models.User = Depends(current_user),
 @router.post("/posts/{post_id}/muse", status_code=201)
 def send_post_to_muse(post_id: int, data: MuseSend, user: models.User = Depends(current_user),
                       session: Session = Depends(get_session)) -> dict:
-    """자기 글만, 본문이 있어야 한다. 이미 대기 중이거나 가져간 요청이 있으면 409."""
+    """자기 글만, 완성 글(approved·published)이고 본문이 있어야 한다. 이미 대기 중이거나 가져간 요청이 있으면 409."""
     post = _own_post(session, post_id, user, lock=True)  # 글 행을 잠가 같은 글 두 번 보내기를 막는다(Postgres)
+    if post.status not in SENDABLE:
+        raise HTTPException(400, "승인했거나 올린 글만 뮤즈로 보낼 수 있어요")
     if not (post.body or "").strip():
         raise HTTPException(400, "본문이 있는 글만 뮤즈로 보낼 수 있어요")
     if _open_request(session, post.id) is not None:
@@ -340,7 +425,7 @@ def get_token(user: models.User = Depends(current_user), session: Session = Depe
 
 @router.post("/muse/token")
 def create_token(user: models.User = Depends(current_user), session: Session = Depends(get_session)):
-    """새 열쇠 만들기(있으면 바꾸기: 옛 열쇠와 옛 사진 주소는 바로 막힌다). 원문은 이 응답에서 한 번만 준다."""
+    """새 열쇠 만들기(있으면 바꾸기: 옛 열쇠와 옛 미디어 주소는 바로 막힌다). 원문은 이 응답에서 한 번만 준다."""
     token = secrets.token_urlsafe(32)
     row = session.scalar(select(models.MuseFeedToken).where(models.MuseFeedToken.user_id == user.id)
                          .with_for_update())
@@ -354,12 +439,12 @@ def create_token(user: models.User = Depends(current_user), session: Session = D
         row.last_read_at = None
     session.commit()
     logger.info("muse token set", extra={"stage": "muse"})
-    return _no_store({**_token_view(row), "token": token, "feed_path": FEED_PREFIX + token})
+    return _no_store({**_token_view(row), "token": token, "feed_path": FEED_PATH})
 
 
 @router.delete("/muse/token")
 def disable_token(user: models.User = Depends(current_user), session: Session = Depends(get_session)):
-    """열쇠 끄기. 피드·사진 주소가 모두 404가 된다(다시 쓰려면 새로 만들기)."""
+    """열쇠 끄기. 피드·미디어 주소가 모두 401이 된다(다시 쓰려면 새로 만들기)."""
     row = session.scalar(select(models.MuseFeedToken).where(models.MuseFeedToken.user_id == user.id))
     if row is not None and row.enabled:
         row.enabled = False
