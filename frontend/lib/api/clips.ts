@@ -218,6 +218,8 @@ export type Clip = {
   muse_result: MuseRequest | null;
   /** 켜진 뮤즈 열쇠가 있는가(없으면 [뮤즈에게 맡기기]를 막는다). 자기 클립만. */
   muse_connected: boolean;
+  /** 클립을 지우면 같이 지워질 뮤즈 결과 영상 수(자기 클립만, 확인 문구용). 예전 서버는 없음. */
+  muse_video_count?: number;
 };
 
 export type ClipMaker = "sseobom" | "muse";
@@ -286,6 +288,8 @@ export const clipApi = {
     request<Clip>(`/clips/${id}/render`, json("POST", { base_updated_at: baseUpdatedAt })),
   cancel: (id: number) => request<Clip>(`/clips/${id}/cancel`, json("POST")),
   remove: (id: number) => request<void>(`/clips/${id}`, json("DELETE")),
+  /** 써봄 영상만 지우기(장면표·클립은 남는다). */
+  removeVideo: (id: number) => request<Clip>(`/clips/${id}/video`, json("DELETE")),
   downloadUrl: (id: number, variant?: "capcut") =>
     `/api/clips/${id}/video?download=1${variant ? `&variant=${variant}` : ""}`,
   voice: {
