@@ -31,7 +31,7 @@ Muse는 바깥에서 부를 API가 없고, 대신 주소를 주기적으로 읽�
 - `POST /api/posts/{id}/muse` `{note}` → 201. 자기 글만(남의 글 403), 승인·발행이 아닌 글 400, 본문 없는 글 400, 이미 열린 요청 409
 - `GET /api/muse/requests` → `{requests: [...]}`(내 요청 waiting·taken·done, 최근 것부터 100개, 각 항목에 `post_title`)
 - `POST /api/muse/requests/{id}/cancel`(waiting·taken만) / `POST /api/muse/requests/{id}/resend`(taken·done → waiting. 같은 글에 열린 요청이 따로 있으면 409)
-- 요청 응답마다 `results: [{id, variant, seconds, size_bytes, width, height, updated_at}]`(자막 있음 먼저)
+- 요청 응답마다 `results: [{id, variant, seconds, size_bytes, width, height, updated_at}]`(자막 있는 판 먼저)
 - `GET /api/muse/token` → `{exists, enabled, created_at, last_read_at}`(열쇠 원문은 없다)
 - `POST /api/muse/token` → 만들기·바꾸기. 응답에만 `token`이 한 번 들어 있다(`feed_path`는 늘 `/api/muse/feed`). 바꾸면 옛 열쇠와 옛 미디어 주소가 바로 막힌다
 - `DELETE /api/muse/token` → 끄기
@@ -110,7 +110,7 @@ Cloudflare는 12-12에 서비스 토큰(Service Auth) 대신 **Bypass + Bearer**
 응답의 items 하나가 영상 요청 하나야(id는 바뀌지 않는 요청 번호). 각 항목의 title·body_text·place·store_name·store_address와 media(사진 photo·영상 video, url)로 세로 짧은 영상(9:16, 15~30초)을 만들어 줘.
 request_note가 있으면 그 요청을 따라 줘.
 한 번 읽은 항목은 다시 나오지 않으니 받은 즉시 저장해 둬. media 주소는 48시간 뒤에 막히니 그 안에 내려받아.
-영상을 다 만들면 https://sseobom.oldcozy.com/api/muse/results 로 POST 해 줘(같은 Authorization 헤더). multipart 칸: request_id(항목 id), with_subs(자막 있는 mp4), no_subs(자막 없는 mp4). h264+aac, 120초 이하, 한 번에 95MB까지라 크면 파일을 하나씩 따로 보내.
+영상을 다 만들면 https://sseobom.oldcozy.com/api/muse/results 로 POST 해 줘(같은 Authorization 헤더). multipart 칸: request_id(항목 id), with_subs(자막이 들어간 mp4 하나). h264+aac, 120초 이하, 한 번에 95MB까지라 크면 파일을 하나씩 따로 보내.
 items가 비어 있으면 아무것도 하지 마. 열쇠와 상태 주소는 비밀이니 다른 사람에게 보여 주지 마.
 ```
 
@@ -118,7 +118,7 @@ items가 비어 있으면 아무것도 하지 마. 열쇠와 상태 주소는 �
 뮤즈가 만든 영상을 써봄으로 돌려준다. **Cloudflare Access 앱 `muse-public`에 `/api/muse/results`를 Bypass로 더해야** 바깥에서 닿는다(infra 담당).
 
 `POST /api/muse/results` — 피드와 같은 Bearer(같은 함수, 같은 401·`WWW-Authenticate: Bearer`, sha256 + `compare_digest`).
-- 본문: `multipart/form-data`. 칸 `request_id`(피드 항목 `id`), `with_subs`(자막 있음 mp4), `no_subs`(자막 없음 mp4). 두 파일은 각각 선택, 하나 이상 필수. 한쪽씩 따로 올려도 된다. 빈 파일은 안 보낸 것으로 친다. 받은 파일 이름은 쓰지 않는다.
+- 본문: `multipart/form-data`. 칸 `request_id`(피드 항목 `id`), `with_subs`(자막이 들어간 mp4 하나, 화면에는 "뮤즈 영상"). `no_subs`는 12-12부터 새로 만들지 않지만 예전 요청 호환으로 받는다(오류 없이 200, 받기·검사 규칙 그대로, 화면은 새 요청의 no_subs를 숨기고 예전 것은 "예전 자막 없는 판"으로 접는다). 하나 이상 필수. 빈 파일은 안 보낸 것으로 친다. 받은 파일 이름은 쓰지 않는다.
 - 크기: 요청 하나 **95MB**(95×1024×1024)까지. 본문은 메모리에 올리지 않고 업로드 폴더 `muse/.incoming/`에 흘려 쓰며 센다. 끊기거나 서버가 꺼질 때도 받던 `.part`를 지우고, 백엔드가 시작할 때 `muse/.incoming/`의 `.part`를 비운다.
 - `request_id`: 없으면 400. 숫자 10자리 이하·2^31-1 이하가 아니면(문자·음수·너무 큰 수) 없는 요청과 같은 404.
 - ffprobe는 `-protocol_whitelist file -f mov`로만 연다(mp4/mov 밖의 형식·다른 프로토콜을 따라가지 않게).
@@ -199,3 +199,16 @@ items가 비어 있으면 아무것도 하지 마. 열쇠와 상태 주소는 �
 항목에 follow가 "strict"이면 scenes 순서·길이·자막 글(text, ' / '는 자막 끊는 곳, ==낱말==은 keyword_color), caption의 글꼴·색·크기, fonts의 글꼴 파일, samples의 견본 그림을 그대로 따라 줘. reference는 참고만.
 바꾼 것이 있으면 결과를 올릴 때 multipart 칸 notes(500자까지)에 적어 줘.
 ```
+
+### 흐름 다듬기(12-12, 이슈 #12)
+- 클립 응답에 읽기 전용 칸 `muse_result`: 그 클립으로 맡긴 요청 중 결과 영상이 있는 가장 최근 것(자기 클립만). 목록의 클립 칸 안에서 '써봄/뮤즈' 비교에 쓴다. `muse`(가장 최근 요청, 취소 포함)는 그대로.
+- `/clips`의 "뮤즈 요청" 묶음에는 `clip_id`가 없는 예전 요청만 남고, 최근 3개만 보이며 [더 보기]로 펼친다. 결과는 썸네일+▶로 작게, 누르면 플레이어.
+- 피드 `fonts[]`의 family·google_fonts·weight는 실제로 내주는 파일 기준이다(꾸밈 글꼴이 없어 대체되면 대체 글꼴 이름, Google Fonts 이름은 null). `muse_spec.served_font_info`.
+- 해설형 대본 첫 장면: 음식·대표 메뉴 사진 우선, 바깥·간판·입구는 피함(`script.FIRST_SCENE_RULE`, 사진 메모·글 속 [사진N] 앞 80자로 점수). 지시문 바뀐 줄: `2. 첫 장면(0초): 먹음직스러운 음식·대표 메뉴 사진(또는 영상)으로 시작합니다. 사진 메모와 글 속 위치(어느 소제목·문장 아래에 있는 사진인지)를 보고 고르고, 가게 바깥·간판·입구·건물 사진은 첫 장면에 쓰지 않습니다(음식 사진이 하나도 없을 때만 마지막 수단). [단서가 있으면: 서버가 메모·글 위치로 본 추천: 사진N(더 알맞은 음식 사진이 있으면 그것을).] text는 …`
+
+
+## 12-12 덧붙임: 자막 있는 판 하나만 · 요청 지우기
+- 사용자 결정: 뮤즈는 앞으로 **자막 있는 판 하나**만 만든다. 피드 항목(클립에서 맡긴 요청)에 `"outputs": ["with_subs"]`가 들어가고 `instructions`에서 자막 없는 판 이야기를 뺐다. 새 spec에도 `outputs`를 굳히며, 요청 응답의 `subs_only`는 그 칸이 있는 요청이다. `with_subs`만 올려도 `done`이 된다.
+- 화면: 뮤즈 결과는 "뮤즈 영상" 하나. `subs_only`가 아닌 예전 요청에 이미 받은 `no_subs`는 "예전 자막 없는 판"으로 접어 둔다.
+- `DELETE /api/muse/requests/{id}`(로그인 필요, 204): 주인만, 남의 것·없는 것은 404. 대기·가져감이면 같은 트랜잭션에서 취소로 바꾼 뒤 행과 결과 행을 지우고(상태 버전도 올림), 커밋이 끝나면 `muse/<id>/` 폴더(결과 영상·견본·임시 파일)를 지운다(업로드 폴더 안일 때만). 지운 요청의 media(p·v·s·t·f) 주소는 404. 공개 경로는 늘지 않았다.
+- 화면: "뮤즈 요청" 묶음과 클립 안 뮤즈 결과 항목마다 [지우기](두 단계 확인). 클립 목록 카드의 점 세 개 메뉴 > 지우기도 같은 확인이며, 클립을 지우면 열린 요청은 취소·견본 삭제(받은 결과는 남음, 지우려면 위 [지우기]).

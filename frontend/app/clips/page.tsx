@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useState } from "react";
 
-import { MuseRequests } from "@/components/MusePanel";
+import { ClipVideoCompare, MuseRequests } from "@/components/MusePanel";
 import { NewLink } from "@/components/NewLink";
 import { ScopeSwitch, useScope } from "@/components/ScopeSwitch";
 import { SettingsLink } from "@/components/SettingsLink";
@@ -52,9 +52,52 @@ function MakerBadge({ clip }: { clip: Clip }) {
   );
 }
 
+/** 카드 점 세 개 메뉴 > 지우기(두 단계 확인, 클립 화면과 같은 방식). 열린 뮤즈 요청은 서버가 취소한다. */
+function ClipMenu({ clip, onDeleted, onError }: { clip: Clip; onDeleted: (id: number) => void; onError: (message: string) => void }) {
+  const [confirming, setConfirming] = useState(false);
+  const [working, setWorking] = useState(false);
+  const label = clipName(clip);
+  async function remove() {
+    setWorking(true);
+    try {
+      await clipApi.remove(clip.id);
+      onDeleted(clip.id);
+    } catch (e) {
+      onError((e as Error).message);
+      setConfirming(false);
+    } finally {
+      setWorking(false);
+    }
+  }
+  return (
+    <div className={css.cardFoot}>
+      <details className={css.cardMenu}>
+        <summary aria-label={`${label} 메뉴`}>⋯</summary>
+        <div className={css.cardMenuBody}>
+          {confirming ? (
+            <>
+              <button type="button" className="btn small danger" disabled={working} onClick={remove}>
+                {working ? "지우는 중…" : "정말 지우기"}
+              </button>
+              <button type="button" className="btn small" disabled={working} onClick={() => setConfirming(false)}>
+                그만두기
+              </button>
+            </>
+          ) : (
+            <button type="button" className="btn small danger" onClick={() => setConfirming(true)}>
+              지우기
+            </button>
+          )}
+        </div>
+      </details>
+    </div>
+  );
+}
+
 export default function ClipsPage() {
   const [clips, setClips] = useState<Clip[] | null>(null);
   const [error, setError] = useState("");
+  const [menuError, setMenuError] = useState("");
   const [unsupported, setUnsupported] = useState(false);
   const [worker, setWorker] = useState<WorkerStatus | null>(null);
   const [scope, chooseScope] = useScope(SCOPE_KEY);
@@ -107,6 +150,7 @@ export default function ClipsPage() {
       {error && <p className="notice error">{error} 다시 연결하는 중…</p>}
       {!error && clips === null && <p className="muted">불러오는 중…</p>}
       {unsupported && <p className="notice warn">서버가 아직 클립 기능을 지원하지 않아요. 서버를 새로 올린 뒤 다시 열어 주세요.</p>}
+      {menuError && <p className="notice error" role="alert">{menuError}</p>}
       <MuseRequests />
 
       {!unsupported && clips?.length === 0 && (
@@ -147,6 +191,14 @@ export default function ClipsPage() {
                 </div>
                 <Thumb clip={clip} />
               </Link>
+              <ClipVideoCompare
+                sseobomUrl={clip.video_url}
+                request={clip.muse_result}
+                onDeleted={() => setClips((list) => list && list.map((c) => (c.id === clip.id ? { ...c, muse_result: null, muse: null } : c)))}
+              />
+              {clip.can_edit && (
+                <ClipMenu clip={clip} onDeleted={(id) => { setMenuError(""); setClips((list) => list && list.filter((c) => c.id !== id)); }} onError={setMenuError} />
+              )}
             </li>
           ))}
         </ul>

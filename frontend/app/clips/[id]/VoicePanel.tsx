@@ -16,6 +16,7 @@ export function VoicePanel({
   clip,
   canEdit,
   locked,
+  muse,
   onClip,
 }: {
   clip: Clip;
@@ -23,6 +24,8 @@ export function VoicePanel({
   canEdit: boolean;
   /** 대본·영상 작업 중이거나 저장 중. */
   locked: boolean;
+  /** 만들 곳이 뮤즈: 목소리는 뮤즈가 입히니 올리기는 보조, CapCut 칸은 숨긴다. */
+  muse?: boolean;
   onClip: (clip: Clip) => void;
 }) {
   const [progress, setProgress] = useState<number | null>(null);
@@ -86,7 +89,9 @@ export function VoicePanel({
       <section className="card" aria-labelledby="voice-heading">
         <h2 id="voice-heading">목소리</h2>
         <p className="card-sub">
-          아래 대본을 CapCut 글자→음성으로 읽히거나 직접 녹음해서 올리면, 자막과 장면이 목소리에 맞춰져요.
+          {muse
+            ? "목소리는 뮤즈가 입혀요. 직접 녹음한 목소리를 쓰고 싶을 때만 올려요."
+            : "아래 대본을 CapCut 글자→음성으로 읽히거나 직접 녹음해서 올리면, 자막과 장면이 목소리에 맞춰져요."}
         </p>
         {error && (
           <p className="notice error" role="alert">
@@ -137,7 +142,7 @@ export function VoicePanel({
                   목소리 빼기
                 </button>
               )}
-              <button type="button" className={`btn grow${has ? "" : " primary"}`} disabled={busy} onClick={() => input.current?.click()}>
+              <button type="button" className={`btn grow${has || muse ? "" : " primary"}`} disabled={busy} onClick={() => input.current?.click()}>
                 {progress !== null ? `올리는 중 ${Math.round(progress * 100)}%` : has ? "다른 목소리로 바꾸기" : "목소리 올리기"}
               </button>
             </div>
@@ -148,7 +153,7 @@ export function VoicePanel({
         )}
       </section>
 
-      {(clip.capcut_url || clip.srt_url) && (
+      {!muse && (clip.capcut_url || clip.srt_url) && (
         <details className="card">
           <summary>
             <strong>CapCut에서 직접 넣기</strong>

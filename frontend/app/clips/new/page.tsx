@@ -5,7 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useRef, useState } from "react";
 
 import { CLIP_MEDIA, clipApi, isNotFound, STATUS_LABEL, type ClipCandidate, type ClipMaker, type ClipStyle } from "@/lib/api";
-import { MUSE_ESTIMATE, museApi } from "@/lib/api/muse";
+import { museApi } from "@/lib/api/muse";
 
 import css from "../clips.module.css";
 import { MakerPicker, museBlockReason } from "../MakerPicker";
@@ -165,7 +165,7 @@ function NewClip() {
         <h1>새 클립</h1>
         <p className="muted small" style={{ margin: "0 0 4px" }} aria-label={`${step}단계`}>
           {step === 1 ? <strong>1 글 고르기</strong> : "1 글 고르기"} ·{" "}
-          {step === 2 ? <strong>2 영상·사진·스타일·만들 곳</strong> : "2 영상·사진·스타일·만들 곳"}
+          {step === 2 ? <strong>2 영상·사진·만들 곳·스타일</strong> : "2 영상·사진·만들 곳·스타일"}{maker === "muse" && " → 뮤즈에게 맡기기"}
         </p>
         <p className="page-lead">
           {step === 1
@@ -285,13 +285,6 @@ function NewClip() {
       )}
 
       {post && (
-        <section className="card" aria-labelledby="style-heading">
-          <h2 id="style-heading">스타일</h2>
-          <StylePicker value={style} onChange={setStyle} disabled={creating || madeId !== null} />
-        </section>
-      )}
-
-      {post && (
         <section className="card" aria-labelledby="maker-heading">
           <h2 id="maker-heading">만들 곳</h2>
           <p className="card-sub">
@@ -304,7 +297,13 @@ function NewClip() {
               {museBlocked}. 써봄을 고르거나 스타일을 바꿔 주세요.
             </p>
           )}
-          {maker === "muse" && !makerBlocked && <p className="hint">뮤즈는 보통 {MUSE_ESTIMATE} 걸려요.</p>}
+        </section>
+      )}
+
+      {post && (
+        <section className="card" aria-labelledby="style-heading">
+          <h2 id="style-heading">스타일</h2>
+          <StylePicker value={style} onChange={setStyle} disabled={creating || madeId !== null} />
         </section>
       )}
 
@@ -321,6 +320,11 @@ function NewClip() {
         </div>
       )}
 
+      {post && maker === "muse" && !makerBlocked && (
+        <p className="hint" style={{ textAlign: "center", margin: "4px 0 8px" }}>
+          뮤즈에게는 마지막 단계에서 맡겨요
+        </p>
+      )}
       {post && (
         <div className="dock">
           <button type="button" className="btn" disabled={creating || makerBlocked} onClick={() => create(false)}>

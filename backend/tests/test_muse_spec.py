@@ -26,7 +26,7 @@ from tests.test_muse_feed import (  # noqa: F401
 )
 from tests.test_muse_results import HAS_FFMPEG, env, needs_ffmpeg, videos  # noqa: F401
 
-SPEC_KEYS = {"follow", "instructions", "style", "headline", "caption", "scenes", "total_seconds", "ending", "fonts",
+SPEC_KEYS = {"follow", "instructions", "outputs", "style", "headline", "caption", "scenes", "total_seconds", "ending", "fonts",
              "samples", "reference"}
 SCENES = [
     {"photo": 1, "text": "구미에서 / ==칼국수== 찾으면", "seconds": 2.5},
@@ -240,7 +240,7 @@ def test_feed_fields_follow_spec(env):
     assert item["reference"]["note"] == muse_spec.REFERENCE_NOTE and "effects" in item["reference"]
     assert [sample["scene"] for sample in item["samples"]] == ["title", "caption"]
     assert "/api/muse/media/s" in item["samples"][0]["url"] and "/api/muse/media/t" in item["samples"][1]["url"]
-    assert [font["family"] for font in item["fonts"]] == ["Gaegu Bold"]
+    assert [font["family"] for font in item["fonts"]] == [_expected_family("hand")]
 
 
 def test_shorts_spec_has_headline_and_outro(env):
@@ -250,7 +250,7 @@ def test_shorts_spec_has_headline_and_outro(env):
     assert item["headline"] == {"small": "연말에 가기 좋은 곳", "big": ["구미 칼국수 맛집"], "from": 0, "until": 7.5}
     assert item["ending"]["text"].endswith("자세한 후기는 블로그에서")
     assert item["caption"] == json.loads(json.dumps(captions.describe("hand", "shorts")))
-    assert [font["family"] for font in item["fonts"]] == ["Gaegu Bold", "Nanum Pen Script"]
+    assert [font["family"] for font in item["fonts"]] == [_expected_family("hand"), _expected_family("pen")]
 
 
 def test_old_requests_keep_old_feed_shape(env):
@@ -548,3 +548,134 @@ def test_notes_saved_limit_and_not_logged(env, videos, caplog):
     assert request_row(request_id).notes == secret
     with SessionLocal() as session:
         assert session.scalar(select(models.MuseRequest.notes).where(models.MuseRequest.id == request_id)) == secret
+
+
+def _expected_family(name: str) -> str:
+    """CI·클라우드에는 꾸밈 글꼴이 없을 수 있다: 실제로 내주는 파일 기준의 family."""
+    return muse_spec.served_font_info(name, muse_spec.font_file(name))["family"]
+
+
+def test_served_font_info_names_the_substitute_not_the_missing_font(tmp_path, monkeypatch):
+    from app.clips import richtext
+
+    # 파일이 원래 가리키는 것 그대로면 이름 쪽 family·Google Fonts 이름
+    nanum = Path(richtext.NANUM_DIR) / "NanumGothic.ttf"
+    monkeypatch.setitem(richtext.FONT_FILES, "hand", str(nanum))
+    own = muse_spec.font_file("hand")
+    assert own is not None
+    assert muse_spec.served_font_info("hand", own)["google_fonts"] == "Gaegu"
+    # 꾸밈 글꼴이 없어 굵은 본문 글꼴로 대체됐으면 그 파일의 family(Google Fonts 이름 없음)
+    monkeypatch.setitem(richtext.FONT_FILES, "hand", str(tmp_path / "missing" / "Gaegu-Bold.ttf"))
+    swapped_path = muse_spec.font_file("hand")
+    assert swapped_path is not None
+    swapped = muse_spec.served_font_info("hand", swapped_path)
+    assert swapped["family"] != "Gaegu Bold" and swapped["google_fonts"] is None
+    # 어느 이름의 파일도 아니면 파일 이름, 파일이 없으면 이름 쪽 값
+    assert muse_spec.served_font_info("jua", tmp_path / "Mystery-Regular.ttf")["family"] == "Mystery-Regular"
+    assert muse_spec.served_font_info("jua", None)["family"] == "Jua"
+
+
+def test_feed_fonts_follow_substituted_file(env, monkeypatch):
+    from app.clips import richtext
+
+    a, _, _ = env
+    monkeypatch.setitem(richtext.FONT_FILES, "hand", "/nonexistent/Gaegu-Bold.ttf")
+    token, *_ = setup_request(a)
+    font = only_item(token)["fonts"][0]
+    # 개구가 없어 대체 글꼴로 그려지므로 피드도 Gaegu라고 하지 않는다
+    assert font["family"] != "Gaegu Bold" and font["google_fonts"] is None
+    assert font["file"] and "Gaegu" not in font["file"]
+
+
+def test_clip_list_carries_latest_result_request_read_only(env):
+    a, b, _ = env
+    token, post, clip, after = setup_request(a)
+    first = only_item(token)["id"]
+    # 결과가 오기 전에는 비어 있다
+    listed = {item["id"]: item for item in a.get("/api/clips").json()}
+    assert listed[clip["id"]]["muse_result"] is None
+    with SessionLocal() as session:
+        session.get(models.MuseRequest, first).status = models.MUSE_DONE
+        session.add(models.MuseResult(request_id=first, owner_id=session.get(models.MuseRequest, first).owner_id,
+                                      variant="with_subs", filename=f"muse/{first}/x.mp4", size_bytes=10, seconds=4.0,
+                                      width=1080, height=1920))
+        session.commit()
+    listed = {item["id"]: item for item in a.get("/api/clips").json()}
+    assert listed[clip["id"]]["muse_result"]["id"] == first
+    assert [r["variant"] for r in listed[clip["id"]]["muse_result"]["results"]] == ["with_subs"]
+    # 다시 맡겨 새 요청(결과 없음)이 최근이어도 받은 결과는 그대로 보인다(muse는 새 요청)
+    again = entrust(a, a.get(f"/api/clips/{clip['id']}").json())
+    assert again.status_code == 200, again.text
+    listed = {item["id"]: item for item in a.get("/api/clips").json()}
+    assert listed[clip["id"]]["muse"]["id"] != first and listed[clip["id"]]["muse"]["results"] == []
+    assert listed[clip["id"]]["muse_result"]["id"] == first
+    # 남의 클립에는 붙지 않는다
+    others = {item["id"]: item for item in b.get("/api/clips?scope=all").json()}
+    assert others[clip["id"]]["muse_result"] is None and others[clip["id"]]["muse"] is None
+
+
+# ---------------------------------------------------------------- 자막 있는 판 하나(12-12) · 요청 지우기
+
+def test_new_request_feed_outputs_with_subs_only(env):
+    a, _, _ = env
+    token, post, clip, after = setup_request(a)
+    item = only_item(token)
+    assert item["outputs"] == ["with_subs"]
+    assert "no_subs" not in item["instructions"] and "자막 없는" not in item["instructions"]
+
+
+@needs_ffmpeg
+def test_with_subs_only_makes_done_and_no_subs_still_ok(env, videos):
+    from tests.test_muse_results import result_rows, status_of, upload
+
+    a, _, _ = env
+    token, post, clip, after = setup_request(a)
+    item = only_item(token)
+    assert upload(token, item["id"], {"with_subs": videos["good"]}).status_code == 200
+    assert status_of(item["id"]) == models.MUSE_DONE
+    assert upload(token, item["id"], {"no_subs": videos["good"]}).status_code == 200  # 예전 요청 호환
+    assert [row.variant for row in result_rows(item["id"])] == ["no_subs", "with_subs"]
+
+
+def test_delete_request_unauthorized_and_others_404(env):
+    a, b, _ = env
+    token, post, clip, after = setup_request(a)
+    item = only_item(token)
+    with TestClient(app) as anonymous:
+        assert anonymous.delete(f"/api/muse/requests/{item['id']}").status_code == 401
+    assert b.delete(f"/api/muse/requests/{item['id']}").status_code == 404
+    assert a.delete("/api/muse/requests/999999").status_code == 404
+    assert request_row(item["id"]) is not None
+
+
+def test_delete_taken_request_leaves_feed_and_media_404(env):
+    a, _, _ = env
+    token, post, clip, after = setup_request(a)
+    item = only_item(token)  # 피드로 가져간(taken) 상태
+    title, caption = _sample_urls(item)
+    font = media_path(item["fonts"][0]["url"])
+    photo = media_path(item["scenes"][0]["url"])
+    assert get_media(title, token).status_code == 200
+    folder = Path(get_settings().upload_dir) / f"muse/{item['id']}"
+    assert list(folder.glob("sample-*.png"))
+    assert a.delete(f"/api/muse/requests/{item['id']}").status_code == 204
+    assert request_row(item["id"]) is None
+    assert feed(token).json()["items"] == []
+    for path in (title, caption, font, photo):
+        assert get_media(path, token).status_code == 404
+    assert not folder.exists()
+
+
+@needs_ffmpeg
+def test_delete_done_request_removes_results_and_folder(env, videos):
+    from tests.test_muse_results import result_rows, upload
+
+    a, _, _ = env
+    token, post, clip, after = setup_request(a)
+    item = only_item(token)
+    assert upload(token, item["id"], {"with_subs": videos["good"]}).status_code == 200
+    folder = Path(get_settings().upload_dir) / f"muse/{item['id']}"
+    assert any(folder.glob("with_subs-*.mp4"))
+    assert a.delete(f"/api/muse/requests/{item['id']}").status_code == 204
+    assert result_rows(item["id"]) == [] and not folder.exists()
+    assert a.get("/api/muse/requests").json()["requests"] == []

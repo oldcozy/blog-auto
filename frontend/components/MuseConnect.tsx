@@ -15,7 +15,7 @@ export function museInstruction(feedUrl: string, token: string, statusUrl = "<�
     "응답의 items 하나가 영상 요청 하나야(id는 바뀌지 않는 요청 번호). 각 항목의 title·body_text·place·store_name·store_address와 media(사진 photo·영상 video, url)로 세로 짧은 영상(9:16, 15~30초)을 만들어 줘.",
     "request_note가 있으면 그 요청을 따라 줘.",
     "한 번 읽은 항목은 다시 나오지 않으니 받은 즉시 저장해 둬. media 주소는 48시간 뒤에 막히니 그 안에 내려받아.",
-    `영상을 다 만들면 ${origin}${MUSE_RESULTS_PATH} 로 POST 해 줘(같은 Authorization 헤더). multipart 칸: request_id(항목 id), with_subs(자막 있는 mp4), no_subs(자막 없는 mp4). h264+aac, 120초 이하, 한 번에 95MB까지라 크면 파일을 하나씩 따로 보내.`,
+    `영상을 다 만들면 ${origin}${MUSE_RESULTS_PATH} 로 POST 해 줘(같은 Authorization 헤더). multipart 칸: request_id(항목 id), with_subs(자막이 들어간 mp4 하나). h264+aac, 120초 이하, 한 번에 95MB까지라 크면 파일을 하나씩 따로 보내.`,
     "items가 비어 있으면 아무것도 하지 마. 열쇠와 상태 주소는 비밀이니 다른 사람에게 보여 주지 마.",
   ].join("\n");
 }
