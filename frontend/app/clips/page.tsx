@@ -3,6 +3,8 @@
 import Link from "next/link";
 import { useState } from "react";
 
+import { ConfirmButton } from "@/components/ui/ConfirmButton";
+
 import { ClipVideoCompare, MuseRequests } from "@/components/MusePanel";
 import { NewLink } from "@/components/NewLink";
 import { ScopeSwitch, useScope } from "@/components/ScopeSwitch";
@@ -11,7 +13,7 @@ import { WorkerNotice } from "@/components/WorkerNotice";
 import { api, clipApi, isClipWorking, isNotFound, type Clip, type WorkerStatus } from "@/lib/api";
 import { usePolling } from "@/lib/poll";
 
-import { clipBadge, clipName, plainSceneText, secondsLabel, splitClipError } from "./clipText";
+import { clipBadge, clipDeleteWhat, clipName, isClipBusy, plainSceneText, secondsLabel, splitClipError } from "./clipText";
 import { museProgress } from "./progress";
 
 import css from "./clips.module.css";
@@ -52,42 +54,24 @@ function MakerBadge({ clip }: { clip: Clip }) {
   );
 }
 
-/** 카드 점 세 개 메뉴 > 지우기(두 단계 확인, 클립 화면과 같은 방식). 열린 뮤즈 요청은 서버가 취소한다. */
+/** 카드 점 세 개 메뉴 > [클립 지우기](상세 맨 아래와 같은 부품·같은 문구). 그 클립의 뮤즈 요청·결과도 서버가 같이 지운다. */
 function ClipMenu({ clip, onDeleted, onError }: { clip: Clip; onDeleted: (id: number) => void; onError: (message: string) => void }) {
-  const [confirming, setConfirming] = useState(false);
-  const [working, setWorking] = useState(false);
-  const label = clipName(clip);
-  async function remove() {
-    setWorking(true);
-    try {
-      await clipApi.remove(clip.id);
-      onDeleted(clip.id);
-    } catch (e) {
-      onError((e as Error).message);
-      setConfirming(false);
-    } finally {
-      setWorking(false);
-    }
-  }
   return (
     <div className={css.cardFoot}>
       <details className={css.cardMenu}>
-        <summary aria-label={`${label} 메뉴`}>⋯</summary>
+        <summary aria-label={`${clipName(clip)} 메뉴`}>⋯</summary>
         <div className={css.cardMenuBody}>
-          {confirming ? (
-            <>
-              <button type="button" className="btn small danger" disabled={working} onClick={remove}>
-                {working ? "지우는 중…" : "정말 지우기"}
-              </button>
-              <button type="button" className="btn small" disabled={working} onClick={() => setConfirming(false)}>
-                그만두기
-              </button>
-            </>
-          ) : (
-            <button type="button" className="btn small danger" onClick={() => setConfirming(true)}>
-              지우기
-            </button>
-          )}
+          <ConfirmButton
+            label="클립 지우기"
+            what={clipDeleteWhat(clip)}
+            disabled={isClipBusy(clip)}
+            onConfirm={async () => {
+              await clipApi.remove(clip.id);
+              onDeleted(clip.id);
+            }}
+            onError={onError}
+          />
+          {isClipBusy(clip) && <p className="hint">만드는 중이에요. 멈춘 뒤 지울 수 있어요.</p>}
         </div>
       </details>
     </div>
@@ -191,11 +175,7 @@ export default function ClipsPage() {
                 </div>
                 <Thumb clip={clip} />
               </Link>
-              <ClipVideoCompare
-                sseobomUrl={clip.video_url}
-                request={clip.muse_result}
-                onDeleted={() => setClips((list) => list && list.map((c) => (c.id === clip.id ? { ...c, muse_result: null, muse: null } : c)))}
-              />
+              <ClipVideoCompare sseobomUrl={clip.video_url} request={clip.muse_result} />
               {clip.can_edit && (
                 <ClipMenu clip={clip} onDeleted={(id) => { setMenuError(""); setClips((list) => list && list.filter((c) => c.id !== id)); }} onError={setMenuError} />
               )}

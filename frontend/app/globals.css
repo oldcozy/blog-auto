@@ -1972,3 +1972,26 @@ h3 {
     border-radius: var(--radius) var(--radius) 0 0;
   }
 }
+
+/* ───────── 공통 화면 부품(components/ui, docs/ui-rules.md) ───────── */
+/* 취소 확인 상자: 지우기(빨강)와 다른 모양 */
+.confirm.neutral {
+  background: var(--canvas);
+  color: var(--text);
+}
+
+.video-card-player {
+  display: block;
+  width: 100%;
+  max-width: 360px;
+  max-height: 70vh;
+  aspect-ratio: 9 / 16;
+  margin: 0 auto;
+  border-radius: var(--radius-sm);
+  background: #000;
+}
+
+.video-card-meta {
+  margin: 6px 0 0;
+  text-align: center;
+}

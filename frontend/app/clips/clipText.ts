@@ -65,3 +65,16 @@ export function clipErrorHint(head: string): string {
   if (head.startsWith("목소리")) return "목소리 파일을 다시 올리거나 목소리 없이 만들어 주세요. 계속되면 관리자에게 알려 주세요.";
   return "잠시 뒤 다시 해 주세요. 계속되면 관리자에게 알려 주세요.";
 }
+
+/** 클립 지우기 확인 문구(목록 `⋯` 메뉴·상세 맨 아래가 같은 말). 뮤즈 영상·요청도 같이 지워진다(12-13 infra 결정). */
+export function clipDeleteWhat(clip: Pick<Clip, "video_url" | "muse_video_count" | "muse">): string {
+  const parts = [clip.video_url ? "클립과 써봄 영상이 지워져요." : "클립이 지워져요."];
+  const muse = clip.muse_video_count ?? 0;
+  if (muse > 0) parts.push(`뮤즈 영상 ${muse}개도 함께 지워져요.`);
+  else if (clip.muse && clip.muse.status !== "cancelled") parts.push("뮤즈에게 맡긴 요청도 함께 지워져요.");
+  parts.push("글은 그대로 남아요.");
+  return parts.join(" ");
+}
+
+/** 서버가 지우기를 막는 상태(대본 쓰는 중·영상 만드는 중). 대기 중은 지울 수 있다. */
+export const isClipBusy = (clip: Pick<Clip, "status">) => clip.status === "scripting" || clip.status === "rendering";

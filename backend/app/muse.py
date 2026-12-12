@@ -30,7 +30,7 @@ from threading import Lock
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app import models, muse_spec
@@ -556,17 +556,29 @@ def entrust_clip(session: Session, clip: models.Clip, user: models.User, note: s
     return item
 
 
-def cancel_clip_requests(session: Session, clip_id: int, user_id: int) -> list[int]:
-    """클립을 지울 때: 그 클립에 걸린 열린(waiting·taken) 요청을 취소한다(커밋은 부르는 쪽). 취소한 요청 id들.
+def drop_requests(session: Session, items: list[models.MuseRequest], user_id: int) -> list[int]:
+    """요청들을 지운다(뮤즈 지우기·클립 지우기 공용, 커밋은 부르는 쪽). 지운 요청 id들.
 
-    받은 결과 영상과 done 요청은 그대로 둔다. 견본 파일은 커밋 뒤 muse_spec.remove_samples로 지운다."""
-    ids = list(session.scalars(select(models.MuseRequest.id).where(
-        models.MuseRequest.clip_id == clip_id, models.MuseRequest.status.in_(models.MUSE_OPEN))))
+    대기·가져감이면 먼저 취소로 바꾼 같은 트랜잭션에서 행과 결과 행(ORM cascade)을 지운다.
+    파일은 커밋이 끝난 뒤 remove_request_disk로 지운다(커밋이 실패하면 파일은 남는다)."""
+    opened = [item for item in items if item.status in models.MUSE_OPEN]
+    for item in opened:
+        item.status = models.MUSE_CANCELLED
+    if opened:
+        session.flush()
+    ids = [item.id for item in items]
+    for item in items:
+        session.delete(item)
     if ids:
-        session.execute(update(models.MuseRequest).where(models.MuseRequest.id.in_(ids))
-                        .values(status=models.MUSE_CANCELLED))
         bump_version(session, user_id)
     return ids
+
+
+def remove_request_disk(request_ids: list[int]) -> None:
+    """커밋 뒤: 지운 요청들의 muse/<id>/ 폴더(결과 영상·견본·임시 파일)를 지운다(업로드 폴더 안일 때만)."""
+    muse_results.remove_request_files(request_ids)
+    for request_id in request_ids:
+        muse_spec.remove_samples(request_id)
 
 
 def clip_requests(session: Session, clip_ids: list[int]) -> dict[int, dict]:
@@ -656,14 +668,9 @@ def delete_request(request_id: int, user: models.User = Depends(current_user),
     item = session.get(models.MuseRequest, request_id, with_for_update=True)
     if item is None or item.owner_id != user.id:
         raise HTTPException(404, "요청을 찾을 수 없습니다")
-    if item.status in models.MUSE_OPEN:
-        item.status = models.MUSE_CANCELLED
-        session.flush()
-    session.delete(item)  # 결과 행은 ORM cascade로 같이 지운다
-    bump_version(session, user.id)
+    ids = drop_requests(session, [item], user.id)
     session.commit()
-    muse_results.remove_request_files([request_id])
-    muse_spec.remove_samples(request_id)
+    remove_request_disk(ids)
     logger.info("muse request deleted", extra={"job_id": request_id, "stage": "muse"})
     return Response(status_code=204)
 

@@ -12,14 +12,15 @@ import {
   type MuseRequest,
   type MuseResult,
 } from "@/lib/api/muse";
+import { ConfirmButton } from "@/components/ui/ConfirmButton";
 
 import css from "@/app/clips/clips.module.css";
 
 /**
  * 뮤즈로 영상 만들기(docs/tasks/muse-feed.md) 화면 조각. 2단계(12-12)부터 클립 화면에만 있다.
  * - 3단계(12-12)부터 보내기는 클립에서 한다: /clips/new에서 만들 곳을 뮤즈로 고르고, 클립 화면 [뮤즈에게 맡기기].
- * - MuseRequests: 클립 목록(/clips) 위 "뮤즈 요청" 묶음(취소·다시 보내기, 결과 영상 보기·내려받기).
- * - MuseClipResults: 클립 화면(/clips/[id])에서 이 글의 뮤즈 결과 영상.
+ * - MuseRequests: 클립 목록(/clips) 위 "뮤즈 요청" 묶음(clip_id가 빈 요청만: 취소·다시 보내기·지우기, 결과 영상 보기·내려받기).
+ * - 클립 화면의 뮤즈 영상은 클립 화면의 "뮤즈 영상" 카드(VideoCard) 한 곳에서 보기·내려받기·지우기(12-13 infra 결정).
  * 열쇠는 계정 화면 "뮤즈 연결"(MuseConnect)에서 만든다.
  */
 
@@ -49,46 +50,11 @@ export function MuseNotes({ notes }: { notes: string }) {
   );
 }
 
-/** 두 단계 확인 지우기(클립 지우기와 같은 방식: [지우기] → [정말 지우기]/[그만두기]). */
-export function MuseDeleteButton({ requestId, onDone, onError, label = "지우기", busy }: {
-  requestId: number;
-  onDone: () => void | Promise<void>;
-  onError?: (message: string) => void;
-  label?: string;
-  busy?: boolean;
-}) {
-  const [confirming, setConfirming] = useState(false);
-  const [working, setWorking] = useState(false);
-  async function remove() {
-    setWorking(true);
-    try {
-      await museApi.remove(requestId);
-      setConfirming(false);
-      await onDone();
-    } catch (e) {
-      onError?.((e as Error).message);
-    } finally {
-      setWorking(false);
-    }
-  }
-  if (confirming) {
-    return (
-      <>
-        <button type="button" className="btn small danger grow" disabled={working || busy} onClick={remove}>
-          {working ? "지우는 중…" : "정말 지우기"}
-        </button>
-        <button type="button" className="btn small grow" disabled={working} onClick={() => setConfirming(false)}>
-          그만두기
-        </button>
-      </>
-    );
-  }
-  return (
-    <button type="button" className="btn small danger grow" disabled={busy} onClick={() => setConfirming(true)}>
-      {label}
-    </button>
-  );
-}
+/** 뮤즈 지우기·취소 확인 문구(상세·목록이 같은 말을 쓴다, docs/tasks/clips-ux-audit.md 5절). */
+export const MUSE_DELETE_LABEL = "뮤즈 영상 지우기";
+export const MUSE_DELETE_WHAT = "뮤즈 영상과 요청 메모가 지워져요.";
+export const MUSE_CANCEL_LABEL = "뮤즈 요청 취소";
+export const MUSE_CANCEL_WHAT = "뮤즈 요청을 취소할까요? 뮤즈가 사진·영상을 더 받아 가지 못해요. 다시 맡기면 새 요청으로 가요.";
 
 /** 새 요청(subs_only)이면 자막 있는 판(with_subs)만, 예전 요청이면 자막 없는 판(no_subs)도 '예전 자막 없는 판'으로 접어 둔다. */
 export function splitResults(request: Pick<MuseRequest, "results" | "subs_only">) {
@@ -243,23 +209,19 @@ export function MuseRequests() {
               </button>
             )}
             {(item.status === "waiting" || item.status === "taken") && (
-              <button
-                type="button"
-                className="btn small grow"
+              <ConfirmButton
+                tone="cancel"
+                label={MUSE_CANCEL_LABEL}
+                what={MUSE_CANCEL_WHAT}
                 disabled={busy !== null}
-                onClick={() => act(item.id, () => museApi.cancel(item.id), "취소했어요. 사진·영상 주소도 막혔어요.")}
-              >
-                취소
-              </button>
+                onConfirm={() => act(item.id, () => museApi.cancel(item.id), "취소했어요. 사진·영상 주소도 막혔어요.")}
+              />
             )}
-            <MuseDeleteButton
-              requestId={item.id}
-              busy={busy !== null}
-              onDone={async () => {
-                setMessage({ text: "지웠어요. 받은 영상도 같이 지워졌어요." });
-                await load();
-              }}
-              onError={(text) => setMessage({ text, error: true })}
+            <ConfirmButton
+              label={MUSE_DELETE_LABEL}
+              what={MUSE_DELETE_WHAT}
+              disabled={busy !== null}
+              onConfirm={() => act(item.id, () => museApi.remove(item.id), "지웠어요. 받은 영상도 같이 지워졌어요.")}
             />
           </div>
         </div>
@@ -280,47 +242,10 @@ export function MuseRequests() {
   );
 }
 
-/** 클립 화면: 이 글에 뮤즈 결과가 있으면 그린다(없으면 아무것도 그리지 않음). 자기 클립에서만 부른다. */
-export function MuseClipResults({ postId }: { postId: number }) {
-  const [request, setRequest] = useState<MuseRequest | null>(null);
-  const [error, setError] = useState("");
-
-  useEffect(() => {
-    let cancelled = false;
-    museApi
-      .list()
-      .then((data) => {
-        // 이 글의 요청 중 결과가 있는 가장 최근 것(뒤에 새로 보낸 요청이 아직 결과가 없어도 받은 영상은 보인다)
-        if (!cancelled) setRequest(data.requests.find((item) => item.post_id === postId && item.results.length) ?? null);
-      })
-      .catch(() => {
-        // 결과를 못 읽어도 클립 화면은 그대로 쓴다
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [postId]);
-
-  if (!request || !request.results.length) return null;
-  return (
-    <section className="card" aria-labelledby="muse-results-heading">
-      <h2 id="muse-results-heading">뮤즈가 만든 영상</h2>
-      <p className="card-sub">
-        <MuseStatusBadge request={request} /> {statusLine(request)}
-      </p>
-      <MuseResultVideos request={request} />
-      {error && <p className="notice error" role="alert">{error}</p>}
-      <div className="actions">
-        <MuseDeleteButton requestId={request.id} onDone={() => setRequest(null)} onError={setError} />
-      </div>
-    </section>
-  );
-}
-
-/** 클립 목록의 한 클립 아래: 써봄 영상과 뮤즈 결과를 나란히 비교(펼칠 때만 영상을 불러온다). 뮤즈 결과가 없으면 아무것도 그리지 않는다. */
-export function ClipVideoCompare({ sseobomUrl, request, onDeleted }: { sseobomUrl: string; request: MuseRequest | null; onDeleted?: () => void | Promise<void> }) {
+/** 클립 목록의 한 클립 아래: 써봄 영상과 뮤즈 결과를 나란히 비교(펼칠 때만 영상을 불러온다, 보기만). 뮤즈 결과가 없으면 아무것도 그리지 않는다.
+ * 지우기는 클립 화면의 영상 카드에서 한다(같은 일은 한 곳). */
+export function ClipVideoCompare({ sseobomUrl, request }: { sseobomUrl: string; request: MuseRequest | null }) {
   const [open, setOpen] = useState(false);
-  const [error, setError] = useState("");
   if (!request) return null;
   const { main, legacy } = splitResults(request);
   if (!main.length && !legacy.length) return null;
@@ -345,10 +270,6 @@ export function ClipVideoCompare({ sseobomUrl, request, onDeleted }: { sseobomUr
           ))}
         </div>
       )}
-      {error && <p className="notice error" role="alert">{error}</p>}
-      <div className="actions">
-        <MuseDeleteButton requestId={request.id} label="뮤즈 결과 지우기" onDone={() => onDeleted?.()} onError={setError} />
-      </div>
     </details>
   );
 }

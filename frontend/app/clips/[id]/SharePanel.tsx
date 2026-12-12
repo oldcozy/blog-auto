@@ -31,22 +31,22 @@ function titleOf(clip: Clip): string {
 }
 
 /**
- * 올리기 단계: 영상 내려받기와 올릴 곳(유튜브 쇼츠·인스타 릴스·네이버 클립)마다 제목·설명·해시태그 복사.
+ * 올리기 단계: 영상 카드 안내(내려받기는 영상 단계 카드 한 곳)와 올릴 곳(유튜브 쇼츠·인스타 릴스·네이버 클립)마다 제목·설명·해시태그 복사.
  * 설명글·해시태그 고치기는 부르는 쪽(초안과 함께 저장)이 children으로 넣는다.
  */
 export function SharePanel({
   clip,
   stale,
   onError,
-  onMakeVideo,
+  onVideoStep,
   onSaved,
   children,
 }: {
   clip: Clip;
   stale: boolean;
   onError: (message: string) => void;
-  /** 영상이 없을 때 영상 단계로 가는 버튼(7단계: 영상은 마지막에 만든다). */
-  onMakeVideo?: () => void;
+  /** 영상 단계(영상 카드: 보기·내려받기·지우기)로 가는 버튼. */
+  onVideoStep?: () => void;
   /** 글 주소를 저장한 뒤 새 클립(고치던 장면·설명글은 그대로 둔다). 없으면 주소 칸은 보기만. */
   onSaved?: (next: Clip) => void;
   children?: React.ReactNode;
@@ -83,37 +83,30 @@ export function SharePanel({
   }
 
   const title = titleOf(clip);
+  const hasMuseVideo = Boolean(clip.muse_result?.results.length);
   const tags = (count: number) => clip.hashtags.slice(0, count).map((t) => `#${t}`).join(" ");
 
   return (
     <>
+      {/* 내려받기는 영상 단계의 영상 카드 한 곳(같은 일은 한 곳, docs/ui-rules.md). 여기서는 그리로 보내기만 한다 */}
       <section className="card" aria-labelledby="download-heading">
         <h2 id="download-heading">영상</h2>
-        {clip.video_url ? (
-          <>
-            <p className="muted small" style={{ margin: "0 0 8px" }}>
-              1080×1920 · {secondsLabel(clip.video_seconds)} · {sizeLabel(clip.video_bytes)}
-            </p>
-            <div className="actions">
-              <a className="btn primary grow" href={clipApi.downloadUrl(clip.id)} download>
-                내려받기(MP4)
-              </a>
-            </div>
-            <p className="hint" style={{ marginTop: 8 }}>
-              휴대폰에서는 사진 앱에 저장돼요. 각 앱에서 직접 올려요.
-            </p>
-          </>
-        ) : (
-          <>
-            <p className="card-sub">영상을 먼저 만들어 주세요.</p>
-            {onMakeVideo && (
-              <div className="actions">
-                <button type="button" className="btn primary grow" onClick={onMakeVideo}>
-                  영상 만들러 가기
-                </button>
-              </div>
-            )}
-          </>
+        <p className="card-sub">
+          {clip.video_url || hasMuseVideo
+            ? "영상은 [영상] 단계의 써봄·뮤즈 영상 카드에서 내려받아요. 휴대폰에서는 사진 앱에 저장되고, 각 앱에서 직접 올려요."
+            : "영상을 먼저 만들어 주세요."}
+        </p>
+        {clip.video_url && (
+          <p className="muted small" style={{ margin: "0 0 8px" }}>
+            써봄 영상 1080×1920 · {secondsLabel(clip.video_seconds)} · {sizeLabel(clip.video_bytes)}
+          </p>
+        )}
+        {onVideoStep && (
+          <div className="actions">
+            <button type="button" className="btn grow" onClick={onVideoStep}>
+              {clip.video_url || hasMuseVideo ? "영상 카드로" : "영상 만들러 가기"}
+            </button>
+          </div>
         )}
       </section>
 
