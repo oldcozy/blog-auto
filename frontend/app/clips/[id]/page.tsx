@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 
-import { MuseClipResults } from "@/components/MusePanel";
+import { MuseClipResults, MuseNotes, MuseResultVideos } from "@/components/MusePanel";
 import { WorkerNotice } from "@/components/WorkerNotice";
 import {
   api,
@@ -21,6 +21,8 @@ import {
   CLIP_STYLES,
   type ClipConcept,
   type ClipCaption,
+  type ClipMaker,
+  MUSE_CAPTION,
   type ClipMedia,
   type ClipMusic,
   type ClipScene,
@@ -28,11 +30,14 @@ import {
   type ClipStyle,
   type WorkerStatus,
 } from "@/lib/api";
+import { MUSE_APPROX, MUSE_ESTIMATE, MUSE_NOTE_MAX, MUSE_NOT_CONNECTED, museApi } from "@/lib/api/muse";
 import { usePolling } from "@/lib/poll";
 import { useLeaveGuard } from "@/lib/useLeaveGuard";
 
 import css from "../clips.module.css";
 import { clipBadge, clipName, infoHeadline, joinTopTitle, splitTopTitle, secondsLabel } from "../clipText";
+import { MakerPicker, museBlockReason } from "../MakerPicker";
+import { museProgress, sseobomProgress, type Progress } from "../progress";
 import { StylePicker } from "../StylePicker";
 import { CAPTION_DEFAULT, CaptionPicker } from "./CaptionPicker";
 import { ClipError } from "./ClipError";
@@ -53,7 +58,13 @@ type Draft = {
   captionLook: ClipCaption | "";
   /** 해설형 끝의 작은 '자세한 후기는 블로그에'(8단계). */
   blogTag: boolean;
+  /** 만들 곳(뮤즈 3단계). */
+  maker: ClipMaker;
 };
+
+/** 자막 모양을 고르지 않았을 때의 값: 뮤즈는 손글씨, 써봄은 스타일 기본(서버와 같다). 고르기가 없는 스타일은 빈 값. */
+const captionDefault = (style: ClipStyle, maker: ClipMaker): ClipCaption | "" =>
+  CAPTION_DEFAULT[style] ? (maker === "muse" ? MUSE_CAPTION : CAPTION_DEFAULT[style]!) : "";
 
 const draftOf = (clip: Clip): Draft => ({
   scenes: clip.scenes.map((s) => ({ ...s })),
@@ -65,6 +76,7 @@ const draftOf = (clip: Clip): Draft => ({
   sound: clip.sound ?? "music",
   captionLook: clip.effects?.caption ?? "",
   blogTag: clip.effects?.blog_tag ?? true,
+  maker: clip.maker ?? "sseobom",
 });
 
 const mediaWorking = (clip: Clip) =>
@@ -119,6 +131,10 @@ export default function ClipPage() {
   const draftRef = useRef<Draft | null>(null);
   draftRef.current = draft;
   const [placed, setPlaced] = useState<{ media: ClipMedia; scene: number } | null>(null);
+  /** 뮤즈에게 남길 메모(선택). */
+  const [museNote, setMuseNote] = useState("");
+  /** 같은 글의 다른 클립 중 써봄 영상이 있는 것(뮤즈 결과와 나란히 비교). */
+  const [sibling, setSibling] = useState<Clip | null>(null);
 
   useEffect(() => {
     const hash = window.location.hash.slice(1);
@@ -170,6 +186,37 @@ export default function ClipPage() {
   );
 
   const canEdit = clip?.can_edit ?? false;
+  const postId = clip?.post?.id ?? null;
+  const isMuse = clip?.maker === "muse";
+  useEffect(() => {
+    if (!canEdit || !isMuse || postId === null) return;
+    let cancelled = false;
+    clipApi
+      .list("mine")
+      .then((list) => {
+        if (!cancelled) setSibling(list.find((c) => c.id !== id && c.post_id === postId && c.video_url && c.maker !== "muse") ?? null);
+      })
+      .catch(() => {
+        // 비교할 영상을 못 읽어도 화면은 그대로 쓴다
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [canEdit, isMuse, postId, id]);
+
+  // 뮤즈에게 맡긴 동안(대기·만드는 중)은 천천히 다시 읽어 결과가 오면 보인다
+  const museOpen = clip?.muse?.status === "waiting" || clip?.muse?.status === "taken";
+  usePolling(
+    async (live) => {
+      const data = await clipApi.get(id);
+      if (!live()) return false;
+      setClip((current) => (current ? { ...current, muse: data.muse, muse_connected: data.muse_connected } : current));
+      return data.muse?.status === "waiting" || data.muse?.status === "taken";
+    },
+    30000,
+    { enabled: Boolean(museOpen) && !polling, key: `muse-${id}` },
+  );
+
   useEffect(() => {
     if (!canEdit) return;
     clipApi.music
@@ -197,7 +244,7 @@ export default function ClipPage() {
   const saveDraft = () => {
     const caption = draft!.captionLook;
     const effects = {
-      ...(caption && caption !== (clip!.effects?.caption ?? "") ? { caption } : {}),
+      ...(caption && caption !== (clip!.effects?.caption || captionDefault(clip!.style ?? "basic", clip!.maker)) ? { caption } : {}),
       ...(draft!.blogTag !== (clip!.effects?.blog_tag ?? true) ? { blog_tag: draft!.blogTag } : {}),
     };
     return clipApi.update(id, {
@@ -209,6 +256,7 @@ export default function ClipPage() {
       style: draft!.style,
       headline: draft!.headline,
       sound: draft!.sound,
+      ...(draft!.maker !== clip!.maker ? { maker: draft!.maker } : {}),
       ...(Object.keys(effects).length ? { effects } : {}),
     });
   };
@@ -218,11 +266,17 @@ export default function ClipPage() {
 
   const save = () => run(saveDraft);
 
-  // 스타일을 바꾸면 자막 스타일도 그 스타일 기본으로(사용자가 고른 것이면 그대로)
+  // 스타일·만들 곳을 바꾸면 자막 스타일도 그 기본으로(사용자가 고른 것이면 그대로). 뮤즈 기본은 손글씨
   function changeStyle(style: ClipStyle) {
     const d = draftRef.current!;
-    const wasDefault = !d.captionLook || d.captionLook === CAPTION_DEFAULT[d.style];
-    setDraft({ ...d, style, captionLook: wasDefault ? (CAPTION_DEFAULT[style] ?? "") : d.captionLook });
+    const wasDefault = !d.captionLook || d.captionLook === captionDefault(d.style, d.maker);
+    setDraft({ ...d, style, captionLook: wasDefault ? captionDefault(style, d.maker) : d.captionLook });
+  }
+
+  function changeMaker(maker: ClipMaker) {
+    const d = draftRef.current!;
+    const wasDefault = !d.captionLook || d.captionLook === captionDefault(d.style, d.maker);
+    setDraft({ ...d, maker, captionLook: wasDefault ? captionDefault(d.style, maker) : d.captionLook });
   }
 
   // 대본 다시 쓰기 확인은 편집 단계의 '다시 만들기' 칸에서 묻는다
@@ -285,6 +339,22 @@ export default function ClipPage() {
       const base = dirty ? await saveDraft() : clip!;
       if (dirty) accept(base);
       return clipApi.render(id, base.updated_at);
+    });
+
+  // [뮤즈에게 맡기기]: 고친 내용이 있으면 저장한 뒤 지금 장면표·디자인을 굳혀 보낸다
+  const entrustMuse = () =>
+    run(async () => {
+      const base = dirty ? await saveDraft() : clip!;
+      if (dirty) accept(base);
+      const next = await clipApi.entrust(id, base.updated_at, museNote.trim());
+      setMuseNote("");
+      return next;
+    });
+
+  const cancelMuse = () =>
+    run(async () => {
+      await museApi.cancel(clip!.muse!.id);
+      return clipApi.get(id);
     });
 
   const cancel = () => run(() => clipApi.cancel(id));
@@ -361,7 +431,26 @@ export default function ClipPage() {
     ) : null;
   const canRender = !locked && hasScenes && total <= CLIP_LIMITS.totalMax && !headlineOver;
   const renderLabel = clip.video_url ? (dirty ? "저장하고 영상 다시 만들기" : "영상 다시 만들기") : dirty ? "저장하고 영상 만들기" : "영상 만들기";
-  const captionLabel = CLIP_CAPTIONS.find((c) => c.key === draft.captionLook)?.label;
+  const museBlocked = museBlockReason({ postStatus: clip.post?.status, style: draft.style, connected: clip.muse_connected });
+  const museState = museProgress(clip);
+  const museWorking = clip.muse?.status === "waiting" || clip.muse?.status === "taken";
+  // 진행 상태(써봄·뮤즈 같은 자리·같은 말투): 지금 대기·만드는 중인 쪽
+  const sseobomState = sseobomProgress(clip);
+  const active: Progress | null =
+    clip.maker === "muse"
+      ? museWorking
+        ? museState
+        : null
+      : sseobomState && (sseobomState.label === "대기" || sseobomState.label === "만드는 중")
+        ? sseobomState
+        : null;
+  const canEntrust = !locked && hasScenes && total <= CLIP_LIMITS.totalMax && !headlineOver && !museBlocked && clip.muse?.status !== "taken";
+  const entrustLabel =
+    clip.muse?.status === "taken"
+      ? "뮤즈가 만드는 중이에요"
+      : `${dirty ? "저장하고 " : ""}${clip.muse?.status === "waiting" ? "새 장면표로 다시 맡기기" : clip.muse && clip.muse.status !== "cancelled" ? "다시 맡기기" : "뮤즈에게 맡기기"}`;
+  const compareVideo: Clip | null = clip.video_url ? clip : sibling;
+  const captionLabel = CLIP_CAPTIONS.find((c) => c.key === (draft.captionLook || captionDefault(draft.style, draft.maker)))?.label;
   const videoSummary = [
     `장면 ${draft.scenes.length}개`,
     secondsLabel(total),
@@ -375,9 +464,17 @@ export default function ClipPage() {
     step === "edit"
       ? draft.style === "story"
         ? { id: "voice", label: "목소리" }
-        : { id: "video", label: "영상 만들기" }
+        : { id: "video", label: draft.maker === "muse" ? "뮤즈에게 맡기기" : "영상 만들기" }
       : step === "voice"
-        ? { id: "video", label: draft.style === "story" && clip.voice_status !== "ready" ? "목소리 없이 영상 만들기" : "영상 만들기" }
+        ? {
+            id: "video",
+            label:
+              draft.maker === "muse"
+                ? "뮤즈에게 맡기기"
+                : draft.style === "story" && clip.voice_status !== "ready"
+                  ? "목소리 없이 영상 만들기"
+                  : "영상 만들기",
+          }
         : step === "video" && clip.video_url && !rendering
           ? { id: "share", label: "올리기" }
           : null;
@@ -388,8 +485,13 @@ export default function ClipPage() {
         {readOnly ? "다른 사람 클립" : "클립"}
       </Link>
       <div className="status-strip">
-        <span className={`badge ${clipBadge(clip)}`}>{clip.status_label}</span>
+        {clip.maker === "muse" && museState ? (
+          <span className={`badge ${museState.badge}`}>뮤즈 {museState.label}</span>
+        ) : (
+          <span className={`badge ${clipBadge(clip)}`}>{clip.status_label}</span>
+        )}
         <span>{clip.style_label || "기본"}</span>
+        <span>만들 곳 {clip.maker === "muse" ? "뮤즈" : "써봄"}</span>
         {clip.video_url && !clip.video_stale ? (
           <span>{secondsLabel(clip.video_seconds)}</span>
         ) : (
@@ -436,28 +538,35 @@ export default function ClipPage() {
 
       {step === "video" && (
         <>
-          {rendering && (
-            <section className="card" aria-live="polite">
-              <h2>영상을 만들고 있어요</h2>
-              <p className="card-sub">
-                {clip.status === "render_queued"
-                  ? "차례를 기다리고 있어요. 앞의 작업이 끝나면 바로 시작해요."
-                  : "1~2분쯤 걸려요. 다른 화면에 가도 계속 만들어요."}
-              </p>
-              <WorkerNotice worker={worker} />
+          {active && (
+            <section className="card" aria-live="polite" aria-labelledby="progress-heading">
+              <h2 id="progress-heading">
+                {active.maker === "뮤즈" ? "뮤즈가 영상을 만들고 있어요" : "영상을 만들고 있어요"}
+              </h2>
+              <ProgressLine progress={active} />
+              {active.maker === "써봄" && <WorkerNotice worker={worker} />}
               {!readOnly && (
                 <div className="actions">
-                  <button type="button" className="btn grow" disabled={busy} onClick={cancel}>
-                    멈추기
+                  <button type="button" className="btn grow" disabled={busy} onClick={active.maker === "뮤즈" ? cancelMuse : cancel}>
+                    {active.maker === "뮤즈" ? "맡긴 것 취소" : "멈추기"}
                   </button>
                 </div>
               )}
             </section>
           )}
 
+          {editable && (
+            <section className="card" aria-labelledby="maker-heading">
+              <h2 id="maker-heading">만들 곳</h2>
+              <MakerPicker value={draft.maker} onChange={changeMaker} disabled={locked} museBlocked={museBlocked} />
+              {draft.maker !== clip.maker && <p className="hint">바꾼 만들 곳은 저장하거나 아래 버튼을 누르면 남아요.</p>}
+            </section>
+          )}
+
           <div className={css.sideBySide}>
-            {!rendering && clip.video_url && (
-              <section className="card" aria-label="영상">
+            {draft.maker === "sseobom" && !rendering && clip.video_url && (
+              <section className="card" aria-label="써봄 영상">
+                <h2>써봄 영상</h2>
                 {clip.video_stale && <p className="notice warn">고친 내용이 아직 영상에 없어요. 다시 만들면 들어가요.</p>}
                 <video className={css.video} src={clip.video_url} controls playsInline preload="metadata" />
                 {unusedNotice}
@@ -471,7 +580,7 @@ export default function ClipPage() {
               </section>
             )}
 
-            {!rendering && !clip.video_url && (
+            {draft.maker === "sseobom" && !rendering && !clip.video_url && (
               <section className="card">
                 <h2>영상 만들기</h2>
                 {hasScenes ? (
@@ -495,7 +604,69 @@ export default function ClipPage() {
                 )}
               </section>
             )}
-            {clip.can_edit && clip.post && <MuseClipResults postId={clip.post.id} />}
+            {draft.maker === "sseobom" && clip.can_edit && clip.post && <MuseClipResults postId={clip.post.id} />}
+
+            {draft.maker === "muse" && compareVideo && (
+              <section className="card" aria-labelledby="compare-heading">
+                <h2 id="compare-heading">써봄 영상</h2>
+                <p className="card-sub">
+                  {compareVideo.id === clip.id ? "이 클립을 써봄으로 만들었던 영상이에요." : "같은 글로 써봄이 만든 영상이에요."}{" "}
+                  {compareVideo.id !== clip.id && <Link href={`/clips/${compareVideo.id}#video`}>그 클립 보기</Link>}
+                </p>
+                <video className={css.video} src={compareVideo.video_url} controls playsInline preload="metadata" />
+              </section>
+            )}
+
+            {draft.maker === "muse" && (
+              <section className="card" aria-labelledby="muse-heading">
+                <h2 id="muse-heading">{clip.muse?.results.length ? "뮤즈 영상" : "뮤즈에게 맡기기"}</h2>
+                {museState && !museWorking && <ProgressLine progress={museState} />}
+                {clip.muse?.notes && <MuseNotes notes={clip.muse.notes} />}
+                {clip.muse && <MuseResultVideos results={clip.muse.results} />}
+                {editable && (
+                  <>
+                    {hasScenes ? (
+                      <p className="card-sub" style={{ marginTop: 12 }}>
+                        {videoSummary} · 지금 장면표·자막 모양·글꼴을 그대로 보내요. 보통 {MUSE_ESTIMATE} 걸려요.
+                      </p>
+                    ) : (
+                      <p className="card-sub">{scripting ? "AI가 대본을 쓰고 있어요. 끝나면 맡길 수 있어요." : "장면이 없어요. 편집에서 대본을 먼저 만들어 주세요."}</p>
+                    )}
+                    {museBlocked && (
+                      <p className="notice warn" role="note">
+                        {museBlocked}
+                        {museBlocked === MUSE_NOT_CONNECTED && (
+                          <>
+                            {" "}
+                            <Link href="/account">계정 관리로</Link>
+                          </>
+                        )}
+                      </p>
+                    )}
+                    {unusedNotice}
+                    {hasScenes && !museBlocked && !museWorking && (
+                      <>
+                        <label htmlFor="muse-note">
+                          뮤즈에게 남길 메모 <span className="hint">선택, {MUSE_NOTE_MAX}자까지</span>
+                        </label>
+                        <textarea id="muse-note" rows={2} maxLength={MUSE_NOTE_MAX} value={museNote} disabled={locked} onChange={(e) => setMuseNote(e.target.value)} />
+                      </>
+                    )}
+                    <div className="actions">
+                      {hasScenes ? (
+                        <button type="button" className="btn primary grow" disabled={!canEntrust} onClick={entrustMuse}>
+                          {entrustLabel}
+                        </button>
+                      ) : (
+                        <button type="button" className="btn grow" onClick={() => go("edit")}>
+                          편집으로
+                        </button>
+                      )}
+                    </div>
+                  </>
+                )}
+              </section>
+            )}
           </div>
         </>
       )}
@@ -619,7 +790,7 @@ export default function ClipPage() {
 
           {editable && CAPTION_DEFAULT[draft.style] && (
             <CaptionPicker
-              value={draft.captionLook || CAPTION_DEFAULT[draft.style] || ""}
+              value={draft.captionLook || captionDefault(draft.style, draft.maker)}
               disabled={locked}
               onChange={(captionLook) => setDraft({ ...draft, captionLook })}
               blogTag={draft.style === "story" ? draft.blogTag : undefined}
@@ -669,7 +840,9 @@ export default function ClipPage() {
 
           {!readOnly && clip.post && (
             <section className="card" aria-labelledby="music-heading">
-              <h2 id="music-heading">소리</h2>
+              <h2 id="music-heading">
+                소리 {draft.maker === "muse" && <span className={css.approx}>{MUSE_APPROX}</span>}
+              </h2>
               <div className={css.sound} role="radiogroup" aria-label="소리">
                 {CLIP_SOUNDS.map((option) => (
                   <label key={option.key}>
@@ -692,7 +865,8 @@ export default function ClipPage() {
                 <p className="hint">현장 소리는 직접 찍은 영상 장면에서만 나와요.</p>
               )}
               <label htmlFor="clip-music">
-                음악 <span className="hint">앱에서 올릴 때 앱 음악을 넣는 쪽이 저작권 걱정이 없어요. 내 음악은 <Link href="/clips/music">음악</Link>에 먼저 올려요.</span>
+                음악 {draft.maker === "muse" && <span className={css.approx}>{MUSE_APPROX}</span>}
+                <span className="hint">앱에서 올릴 때 앱 음악을 넣는 쪽이 저작권 걱정이 없어요. 내 음악은 <Link href="/clips/music">음악</Link>에 먼저 올려요.</span>
               </label>
               <select
                 id="clip-music"
@@ -828,11 +1002,29 @@ export default function ClipPage() {
           <button type="button" className="btn" disabled={busy} onClick={() => setDraft(draftOf(clip))}>
             되돌리기
           </button>
-          <button type="button" className="btn primary" disabled={busy || total > CLIP_LIMITS.totalMax || headlineOver} onClick={save}>
+          {/* 영상 단계에는 [저장하고 영상 만들기]·[저장하고 뮤즈에게 맡기기]가 주 버튼이라 저장은 보조로(주 버튼은 하나) */}
+          <button
+            type="button"
+            className={step === "video" ? "btn" : "btn primary"}
+            disabled={busy || total > CLIP_LIMITS.totalMax || headlineOver}
+            onClick={save}
+          >
             {busy ? "저장 중…" : "저장"}
           </button>
         </div>
       )}
     </main>
+  );
+}
+
+/** 진행 상태 한 줄(써봄·뮤즈 같은 모양): [만들 곳 상태] 설명. */
+function ProgressLine({ progress }: { progress: Progress }) {
+  return (
+    <p className="card-sub" role="status">
+      <span className={`badge ${progress.badge}`}>
+        {progress.maker} {progress.label}
+      </span>{" "}
+      {progress.detail}
+    </p>
   );
 }

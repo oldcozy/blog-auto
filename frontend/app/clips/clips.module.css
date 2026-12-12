@@ -278,10 +278,16 @@
   }
 }
 
-/* 새 클립: 글 줄 아래 [클립 만들기]·[뮤즈로 보내기] */
-.candidateActions {
-  margin: 0 0 12px;
-  padding: 0 12px;
-  align-items: flex-start;
-  flex-wrap: wrap;
+
+/* 뮤즈를 고른 동안 뮤즈가 똑같이 따르기 어려운 설정(음악·소리 등) 옆 표시(뮤즈 3단계) */
+.approx {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--muted, inherit);
+  font-size: 0.75rem;
+  font-weight: 400;
+  vertical-align: middle;
 }
