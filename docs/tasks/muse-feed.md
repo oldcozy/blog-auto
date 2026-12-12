@@ -187,7 +187,9 @@ items가 비어 있으면 아무것도 하지 마. 열쇠와 상태 주소는 �
 | `f`·`g` | 요청 id | spec `fonts`의 첫째·둘째 글꼴 파일(`font/ttf`·`font/otf`). 파일은 서버 이미지의 OFL 글꼴 폴더(`/usr/share/fonts/truetype/cover`, `.../nanum`) 안만, 경로는 서버가 정함 |
 | `v`(넓힘) | 클립 소재 id | 영상 소재에 더해, **열린 요청의 spec 장면이 쓰는** 클립 소재 사진(처리본 jpg, `image/jpeg`) |
 - 열쇠 주인의 열린(waiting·taken) 요청이고 spec이 있고 글이 승인·발행일 때만. 종류 바꿔치기·남의 요청·spec 없는 요청·취소 뒤·spec에 없는 글꼴은 모두 404, 열쇠 없음은 401.
-- 견본은 처음 요청될 때 써봄 렌더러(`style_story.chunk_png`·`style_shorts.caption_png`)의 자막 그림을 장면 사진 위에 얹어 `muse/<request_id>/sample-title.png`·`sample-caption.png`에 두고 다시 쓴다(동기 경로라 스레드에서 그린다). 그리기 결과는 바꾸지 않는다. 영상 장면의 바탕은 작은 그림(thumb).
+- 견본은 처음 요청될 때 써봄 렌더러(`style_story.chunk_png`·`style_shorts.caption_png`)의 자막 그림을 장면 사진 위에 얹어 `muse/<request_id>/sample-title-<지문>.png`·`sample-caption-<지문>.png`에 두고 다시 쓴다(동기 경로라 스레드에서 그린다). 그리기 결과는 바꾸지 않는다. 영상 장면의 바탕은 작은 그림(thumb).
+- 견본 캐시(12-12 [메인] 보안 검토): 지문 = 견본 소재의 (종류, id, `display_path`로 고른 실제 파일, mtime·크기, 얼굴 가림)의 sha256 앞 16자. 얼굴 가림을 켜거나 사진을 바꾸면 새로 그리고 같은 요청의 옛 견본은 지운다(가리기 전 얼굴이 든 PNG가 남지 않게). 실패는 (요청, 종류)별로 5분 기억해 그동안 그리지 않고 바로 503(로그는 처음 실패 때 한 번), 같은 견본은 (요청, 종류)별 잠금으로 한 번에 하나만 그린다.
+- 클립을 지우면 그 클립에 걸린 열린(waiting·taken) 요청은 cancelled로 바꾸고 견본 PNG를 지운다(피드에서 빠지고 s·t·f·g 404). done 요청과 받은 결과 영상은 그대로.
 
 ### 결과 notes
 `POST /api/muse/results`에 선택 칸 `notes`(500자, 넘거나 UTF-8이 아니면 400). 요청에 최근 것만 저장(`muse_requests.notes`, 안 보내면 그대로), 클립 화면·뮤즈 요청 묶음에 "뮤즈가 바꾼 점". 로그에는 남기지 않는다.

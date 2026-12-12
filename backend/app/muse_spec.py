@@ -7,13 +7,17 @@
   장면 소재는 글 사진(`post`, photos.id) 또는 클립 소재(`clip`, clip_media.id)로 적어 둔다.
 - 자막 모양(caption)은 app/clips/captions.py의 describe()에서 바로 뽑는다(두 곳이 따로 놀지 않게).
 - 견본 PNG(1080×1920): 써봄 렌더러(style_story·style_shorts)의 자막 그림을 장면 사진 위에 그대로 얹는다. 제목 장면 1장(`s`),
-  자막 장면 1장(`t`). 처음 요청될 때 그려 `muse/<request_id>/sample-*.png`에 두고 다시 쓴다. 그리기 결과는 바꾸지 않는다.
+  자막 장면 1장(`t`). 처음 요청될 때 그려 `muse/<request_id>/sample-<이름>-<입력 지문>.png`에 두고 다시 쓴다(얼굴 가림·사진이
+  바뀌면 지문이 달라져 새로 그림). 실패는 5분 기억해 바로 503, 같은 견본은 한 번에 하나만 그린다. 그리기 결과는 바꾸지 않는다.
 - 글꼴 파일(`f` 첫째, `g` 둘째): spec의 글꼴 이름만, 파일 경로는 서버가 정한다(서버 이미지의 OFL 글꼴 폴더 안만).
 """
 
+import hashlib
 import io
 import logging
 import os
+import threading
+import time
 import uuid
 from pathlib import Path
 
@@ -217,15 +221,7 @@ def sample_dir(request_id: int) -> str:
 
 def _background(scene: dict, post: models.Post, clip_media: dict[int, models.ClipMedia], root: Path) -> Image.Image:
     """장면 소재를 화면 가득(1080×1920)으로. 영상 장면은 작은 그림(thumb), 못 열면 어두운 바탕."""
-    path = None
-    if scene.get("source") == "post":
-        photo = next((p for p in post.photos if p.id == scene.get("id")), None)
-        if photo is not None:
-            path = display_path(photo, root)
-    else:
-        item = clip_media.get(int(scene.get("id") or 0))
-        if item is not None:
-            path = root / (item.filename if item.kind == "photo" else (item.thumb or ""))
+    path, _ = _scene_source(scene, post, clip_media, root)
     try:
         if path is not None and path.is_file():
             with Image.open(path) as image:
@@ -277,25 +273,125 @@ def _overlay(spec: dict, scene: dict, which: str) -> Image.Image:
     return layer
 
 
+SAMPLE_FAIL_SECONDS = 300  # 견본 그리기에 실패하면 (요청, 종류)별로 이만큼 다시 그리지 않고 바로 503
+_sample_failed: dict[tuple[int, str], float] = {}
+_sample_locks: dict[tuple[int, str], threading.Lock] = {}
+_sample_state = threading.Lock()
+
+
+class SampleUnavailable(RuntimeError):
+    """최근에 그리기에 실패한 견본(기억하는 동안은 다시 그리지 않는다)."""
+
+
+def reset_samples() -> None:
+    with _sample_state:
+        _sample_failed.clear()
+        _sample_locks.clear()
+
+
+def _sample_lock(key: tuple[int, str]) -> threading.Lock:
+    with _sample_state:
+        return _sample_locks.setdefault(key, threading.Lock())
+
+
+def _recently_failed(key: tuple[int, str]) -> bool:
+    with _sample_state:
+        failed = _sample_failed.get(key)
+        if failed is None:
+            return False
+        if time.monotonic() - failed < SAMPLE_FAIL_SECONDS:
+            return True
+        del _sample_failed[key]
+        return False
+
+
+def _scene_source(scene: dict, post: models.Post, clip_media: dict[int, models.ClipMedia],
+                  root: Path) -> tuple[Path | None, bool]:
+    """장면 소재 → (그릴 때 쓰는 실제 파일, 얼굴 가림 여부). 글 사진은 display_path(가림이면 모자이크 파일)."""
+    if scene.get("source") == "post":
+        photo = next((p for p in post.photos if p.id == scene.get("id")), None)
+        if photo is not None:
+            return display_path(photo, root), bool(photo.blur_faces)
+        return None, False
+    item = clip_media.get(int(scene.get("id") or 0))
+    if item is not None:
+        return root / (item.filename if item.kind == "photo" else (item.thumb or "")), False
+    return None, False
+
+
+def _fingerprint(scene: dict, post: models.Post, clip_media: dict[int, models.ClipMedia], root: Path) -> str:
+    """견본 입력 지문: (종류, id, 실제 파일 경로, mtime·크기, 가림 여부)의 sha256 앞 16자.
+
+    얼굴 가림을 켜거나 사진을 바꾸면 지문이 달라져 새로 그린다(지우기 훅을 곳곳에 다는 것보다 빠뜨릴 곳이 없다)."""
+    path, blurred = _scene_source(scene, post, clip_media, root)
+    stat = path.stat() if path is not None and path.is_file() else None
+    parts = [str(scene.get("source") or ""), str(scene.get("id") or ""), str(path or ""),
+             str(stat.st_mtime_ns if stat else ""), str(stat.st_size if stat else ""), "blur" if blurred else "plain"]
+    return hashlib.sha256("\x1f".join(parts).encode()).hexdigest()[:16]
+
+
+def _draw(spec: dict, scene: dict, which: str, post: models.Post, clip_media: dict[int, models.ClipMedia],
+          root: Path) -> Image.Image:
+    image = _background(scene, post, clip_media, root).convert("RGBA")
+    image.alpha_composite(_overlay(spec, scene, which))
+    return image.convert("RGB")
+
+
+def remove_samples(request_id: int) -> None:
+    """그 요청의 견본 PNG를 지운다(받은 결과 영상은 그대로). 기억한 실패·잠금도 잊는다."""
+    folder = Path(get_settings().upload_dir) / sample_dir(request_id)
+    for path in folder.glob("sample-*.png"):
+        path.unlink(missing_ok=True)
+    with _sample_state:
+        for kind in SAMPLE_KINDS:
+            _sample_failed.pop((int(request_id), kind), None)
+            _sample_locks.pop((int(request_id), kind), None)
+
+
 def sample_file(request: models.MuseRequest, post: models.Post, clip_media: dict[int, models.ClipMedia],
                 kind: str) -> Path:
-    """견본 PNG(처음이면 그려 두고 다시 쓴다). 동기 함수: 경로 함수가 스레드에서 부른다."""
+    """견본 PNG(입력 지문이 같으면 그려 둔 것을 다시 쓴다). 동기 함수: 경로 함수가 스레드에서 부른다.
+
+    파일 이름은 `sample-<이름>-<지문>.png`. 지문이 바뀌면 새로 그리고 같은 요청의 옛 견본은 지운다.
+    같은 (요청, 종류)는 한 번에 하나만 그리고, 실패하면 SAMPLE_FAIL_SECONDS 동안 SampleUnavailable(그리지 않음)."""
     which = SAMPLE_KINDS[kind]
+    key = (int(request.id), kind)
+    if _recently_failed(key):
+        raise SampleUnavailable(kind)
     root = Path(get_settings().upload_dir)
     folder = root / sample_dir(request.id)
-    path = folder / f"sample-{which}.png"
-    if path.is_file():
-        return path
     spec = request.spec or {}
     scenes = list(spec.get("scenes") or [])
     scene = scenes[0] if which == "title" else _caption_scene(scenes)
-    image = _background(scene, post, clip_media, root).convert("RGBA")
-    image.alpha_composite(_overlay(spec, scene, which))
-    folder.mkdir(parents=True, exist_ok=True)
-    temp = folder / f".sample-{which}-{uuid.uuid4().hex}.png"
     try:
-        image.convert("RGB").save(temp, "PNG", optimize=True)
-        os.replace(temp, path)
-    finally:
-        temp.unlink(missing_ok=True)
+        path = folder / f"sample-{which}-{_fingerprint(scene, post, clip_media, root)}.png"
+    except Exception:
+        _remember_failure(key)
+        raise
+    if path.is_file():
+        return path
+    with _sample_lock(key):
+        if path.is_file():  # 기다리는 동안 다른 요청이 그렸다
+            return path
+        if _recently_failed(key):
+            raise SampleUnavailable(kind)
+        temp = folder / f".sample-{which}-{uuid.uuid4().hex}.png"
+        try:
+            image = _draw(spec, scene, which, post, clip_media, root)
+            folder.mkdir(parents=True, exist_ok=True)
+            image.save(temp, "PNG", optimize=True)
+            os.replace(temp, path)
+        except Exception:
+            _remember_failure(key)
+            raise
+        finally:
+            temp.unlink(missing_ok=True)
+        for old in folder.glob(f"sample-{which}*.png"):  # 지문이 다른 옛 견본(예전 이름 sample-<이름>.png 포함)
+            if old != path:
+                old.unlink(missing_ok=True)
     return path
+
+
+def _remember_failure(key: tuple[int, str]) -> None:
+    with _sample_state:
+        _sample_failed[key] = time.monotonic()

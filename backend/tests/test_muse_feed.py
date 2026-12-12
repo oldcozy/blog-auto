@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 from sqlalchemy import delete, select
 
-from app import models, muse
+from app import models, muse, muse_spec
 from app.config import get_settings
 from app.db import SessionLocal
 from app.logging_config import JsonFormatter, RedactFilter, redact
@@ -39,8 +39,10 @@ def _jpeg(color="plum") -> bytes:
 @pytest.fixture
 def muse_env(accounts):  # noqa: F811
     muse.reset_limits()
+    muse_spec.reset_samples()
     yield accounts
     muse.reset_limits()
+    muse_spec.reset_samples()
     with SessionLocal() as session:
         # 시험에서 만든 클립 소재를 먼저 지운다(SQLite는 외래 키를 강제하지 않아 소재가 남으면 다음 클립 id에 붙는다)
         owners = select(models.User.id).where(models.User.username.in_(("alice", "bob")))

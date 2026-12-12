@@ -278,7 +278,7 @@ def test_samples_drawn_once_and_reused(env, style):
     assert first.status_code == 200 and first.headers["content-type"] == "image/png"
     assert Image.open(io.BytesIO(first.content)).size == (1080, 1920)
     root = Path(get_settings().upload_dir)
-    path = root / f"muse/{item['id']}/sample-title.png"
+    [path] = (root / f"muse/{item['id']}").glob("sample-title-*.png")  # 이름에 입력 지문
     stamp = path.stat().st_mtime_ns
     assert get_media(title, token).content == first.content and path.stat().st_mtime_ns == stamp  # 다시 그리지 않는다
     # 자막이 실제로 얹혔다: 같은 장면 사진만 그린 바탕과 달라야 한다(BytesIO를 되감지 않아 자막이 빠진 적이 있다)
@@ -292,7 +292,149 @@ def test_samples_drawn_once_and_reused(env, style):
     assert overlay.getbbox() is not None  # 투명하지 않은 글자 그림
     second = get_media(caption, token)
     assert second.status_code == 200 and second.content != first.content
-    assert (root / f"muse/{item['id']}/sample-caption.png").is_file()
+    assert len(list((root / f"muse/{item['id']}").glob("sample-caption-*.png"))) == 1
+
+
+def test_sample_redrawn_after_face_blur_turned_on(env, monkeypatch):
+    """견본을 받은 뒤 그 사진에 얼굴 가림을 켜면 다음 s는 모자이크 파일로 새로 그리고 옛 파일은 지운다."""
+    a, _, _ = env
+    import app.images as images
+
+    def fake_blur(source, dest):  # 모자이크 대신 눈에 띄게 다른 그림(내용이 달라졌는지 보려고)
+        Path(dest).parent.mkdir(parents=True, exist_ok=True)
+        Image.new("RGB", (120, 200), "red").save(dest, "JPEG")
+        return 1
+
+    monkeypatch.setattr(images, "make_blurred", fake_blur)
+    token, post, clip, after = setup_request(a)
+    item = only_item(token)
+    title, _ = _sample_urls(item)
+    first = get_media(title, token)
+    assert first.status_code == 200
+    folder = Path(get_settings().upload_dir) / f"muse/{item['id']}"
+    [old] = folder.glob("sample-title-*.png")
+    with SessionLocal() as session:
+        row = session.get(models.MuseRequest, item["id"])
+        photo_id = row.spec["scenes"][0]["id"]
+        assert row.spec["scenes"][0]["source"] == "post"
+        session.get(models.Photo, photo_id).blur_faces = True
+        session.commit()
+    drawn = []
+    real = muse_spec._background
+
+    def spy(scene, post_row, clip_media, root):
+        drawn.append(muse_spec._scene_source(scene, post_row, clip_media, root)[0])
+        return real(scene, post_row, clip_media, root)
+
+    monkeypatch.setattr(muse_spec, "_background", spy)
+    second = get_media(title, token)
+    assert second.status_code == 200 and second.content != first.content
+    assert drawn and drawn[0].name.endswith(".blur.jpg")  # 모자이크 파일로 그렸다
+    [new] = folder.glob("sample-title-*.png")
+    assert new != old and not old.exists()
+    pixel = Image.open(io.BytesIO(second.content)).convert("RGB").getpixel((5, 5))
+    assert pixel[0] > 200 and pixel[1] < 60  # 빨간 모자이크 그림이 바탕
+    assert get_media(title, token).content == second.content and len(drawn) == 1  # 다시 쓰고 다시 안 그림
+
+
+def test_sample_failure_remembered_and_logged_once(env, monkeypatch):
+    a, _, _ = env
+    token, post, clip, after = setup_request(a)
+    title, caption = _sample_urls(only_item(token))
+    calls = []
+
+    def broken(*args):
+        calls.append(args)
+        raise OSError("disk")
+
+    monkeypatch.setattr(muse_spec, "_draw", broken)
+    records: list[logging.LogRecord] = []
+
+    class Keep(logging.Handler):
+        def emit(self, record):
+            records.append(record)
+
+    keep = Keep(logging.DEBUG)
+    app_logger = logging.getLogger("app")
+    app_logger.addHandler(keep)
+    try:
+        assert get_media(title, token).status_code == 503
+        assert get_media(title, token).status_code == 503  # 5분 안: 그리지 않는다
+    finally:
+        app_logger.removeHandler(keep)
+    assert len(calls) == 1
+    failures = [r for r in records if r.getMessage() == "muse sample failed"]
+    assert len(failures) == 1 and failures[0].levelno == logging.ERROR  # 처음 실패 때 한 번만
+    assert all(r.levelno <= logging.DEBUG for r in records if getattr(r, "stage", None) == "muse_sample"
+               and r.getMessage() != "muse sample failed")
+    assert get_media(caption, token).status_code == 503 and len(calls) == 2  # 종류마다 따로 기억
+    # 5분이 지나면 다시 그린다
+    monkeypatch.setattr(muse_spec, "_draw", lambda *args: Image.new("RGB", (1080, 1920), "white"))
+    now = time.monotonic()
+    monkeypatch.setattr(muse_spec.time, "monotonic", lambda: now + muse_spec.SAMPLE_FAIL_SECONDS + 1)
+    assert get_media(title, token).status_code == 200
+
+
+def test_concurrent_sample_requests_draw_once(env, monkeypatch):
+    import threading
+
+    a, _, _ = env
+    token, post, clip, after = setup_request(a)
+    calls = []
+    gate = threading.Event()
+
+    def slow(*args):
+        calls.append(1)
+        gate.wait(5)
+        return Image.new("RGB", (1080, 1920), "white")
+
+    monkeypatch.setattr(muse_spec, "_draw", slow)
+    item_id = only_item(token)["id"]
+    results = []
+
+    def fetch():
+        with SessionLocal() as session:
+            row = session.get(models.MuseRequest, item_id)
+            post_row = session.get(models.Post, row.post_id)
+            results.append(muse_spec.sample_file(row, post_row, {}, "s"))
+
+    threads = [threading.Thread(target=fetch) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    time.sleep(0.3)
+    gate.set()
+    for thread in threads:
+        thread.join(10)
+    assert len(calls) == 1 and len(results) == 2 and results[0] == results[1] and results[0].is_file()
+
+
+def test_deleting_clip_cancels_open_requests_and_samples(env):
+    a, _, _ = env
+    token, post, clip, after = setup_request(a)
+    item = only_item(token)
+    title, caption = _sample_urls(item)
+    font = media_path(item["fonts"][0]["url"])
+    assert get_media(title, token).status_code == 200
+    folder = Path(get_settings().upload_dir) / f"muse/{item['id']}"
+    assert list(folder.glob("sample-*.png"))
+    assert a.delete(f"/api/clips/{clip['id']}").status_code == 204
+    row = request_row(item["id"])
+    assert row.status == models.MUSE_CANCELLED and row.clip_id is None
+    assert feed(token).json()["items"] == []
+    for path in (title, caption, font):
+        assert get_media(path, token).status_code == 404
+    assert not list(folder.glob("sample-*.png"))
+
+
+def test_deleting_clip_keeps_done_request(env):
+    a, _, _ = env
+    token, post, clip, after = setup_request(a)
+    item = only_item(token)
+    with SessionLocal() as session:
+        session.get(models.MuseRequest, item["id"]).status = models.MUSE_DONE
+        session.commit()
+    assert a.delete(f"/api/clips/{clip['id']}").status_code == 204
+    assert request_row(item["id"]).status == models.MUSE_DONE  # done 요청(받은 결과)은 그대로
 
 
 def test_sample_and_font_url_rules(env, monkeypatch, tmp_path):
@@ -361,14 +503,16 @@ def test_clip_photo_media_only_for_spec_scenes(env):
     assert get_media(path, token).status_code == 404
 
 
-def test_deleting_clip_keeps_request_and_feed(env):
+def test_deleting_clip_cancels_taken_request_keeps_spec(env):
+    """클립을 지우면 뮤즈가 가져간(taken) 요청도 취소된다(12-12 [메인] 보안 검토). 굳힌 spec은 기록으로 남는다."""
     a, _, _ = env
     token, post, clip, after = setup_request(a)
+    assert only_item(token)["follow"] == "strict"
+    assert request_row(after["muse"]["id"]).status == models.MUSE_TAKEN
     assert a.delete(f"/api/clips/{clip['id']}").status_code == 204
     row = request_row(after["muse"]["id"])
-    assert row.clip_id is None and row.spec
-    item = only_item(token)
-    assert item["follow"] == "strict"
+    assert row.clip_id is None and row.spec and row.status == models.MUSE_CANCELLED
+    assert feed(token).json()["items"] == []
 
 
 # ---------------------------------------------------------------- notes

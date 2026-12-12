@@ -30,7 +30,7 @@ from threading import Lock
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from app import models, muse_spec
@@ -323,8 +323,14 @@ def _spec_media(session: Session, kind: str, request_id: int, owner_id: int):
         return FileResponse(found[0], media_type=found[1], headers=PUBLIC_HEADERS)
     clip = session.get(models.Clip, item.clip_id) if item.clip_id else None
     clip_media = {media.id: media for media in clip.media} if clip is not None and clip.owner_id == owner_id else {}
+    before = [photo.faces_found for photo in post.photos]
     try:
         path = muse_spec.sample_file(item, post, clip_media, kind)
+        if [photo.faces_found for photo in post.photos] != before:
+            session.commit()  # 얼굴 가림 파일을 이때 만들었으면 기록(안 하면 다음 요청이 다시 만들어 지문이 바뀐다)
+    except muse_spec.SampleUnavailable:  # 최근 실패를 기억하는 동안: 그리지 않고 로그도 남기지 않는다
+        logger.debug("muse sample skipped", extra={"job_id": item.id, "stage": "muse_sample"})
+        return JSONResponse({"detail": "견본을 준비하지 못했어요"}, status_code=503, headers=PUBLIC_HEADERS)
     except (OSError, ValueError, FaceBlurError):
         logger.exception("muse sample failed", extra={"job_id": item.id, "stage": "muse_sample"})
         return JSONResponse({"detail": "견본을 준비하지 못했어요"}, status_code=503, headers=PUBLIC_HEADERS)
@@ -547,6 +553,19 @@ def entrust_clip(session: Session, clip: models.Clip, user: models.User, note: s
     session.commit()
     logger.info("muse clip entrusted", extra={"job_id": f"clip-{clip.id}", "stage": "muse"})
     return item
+
+
+def cancel_clip_requests(session: Session, clip_id: int, user_id: int) -> list[int]:
+    """클립을 지울 때: 그 클립에 걸린 열린(waiting·taken) 요청을 취소한다(커밋은 부르는 쪽). 취소한 요청 id들.
+
+    받은 결과 영상과 done 요청은 그대로 둔다. 견본 파일은 커밋 뒤 muse_spec.remove_samples로 지운다."""
+    ids = list(session.scalars(select(models.MuseRequest.id).where(
+        models.MuseRequest.clip_id == clip_id, models.MuseRequest.status.in_(models.MUSE_OPEN))))
+    if ids:
+        session.execute(update(models.MuseRequest).where(models.MuseRequest.id.in_(ids))
+                        .values(status=models.MUSE_CANCELLED))
+        bump_version(session, user_id)
+    return ids
 
 
 def clip_requests(session: Session, clip_ids: list[int]) -> dict[int, dict]:

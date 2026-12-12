@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from app import models
 from app import muse as muse_api
+from app import muse_spec
 from app.auth import current_user
 from app.cards import short_area
 from app.clips import effects as fx_rules
@@ -717,11 +718,15 @@ def delete_clip(clip_id: int, session: Session = Depends(get_session), user: mod
     """클립과 영상 파일을 지운다. 글은 그대로 둔다. 만드는 중이면 먼저 멈춰야 한다."""
     clip = _get(clip_id, session, user, lock=True)
     _require(clip, *EDITABLE, models.CLIP_SCRIPT_QUEUED, models.CLIP_RENDER_QUEUED)
-    # 뮤즈 요청은 남긴다(굳힌 spec으로 피드·결과가 그대로 돈다). SQLite는 외래 키 SET NULL을 안 하므로 직접 비운다
+    # 열린(waiting·taken) 뮤즈 요청은 취소하고 견본을 지운다. 받은 결과·done 요청은 남긴다.
+    # SQLite는 외래 키 SET NULL을 안 하므로 clip_id는 직접 비운다
+    cancelled = muse_api.cancel_clip_requests(session, clip_id, user.id)
     session.execute(update(models.MuseRequest).where(models.MuseRequest.clip_id == clip_id).values(clip_id=None))
     session.delete(clip)
     session.commit()
     shutil.rmtree(clip_dir(clip_id), ignore_errors=True)
+    for request_id in cancelled:
+        muse_spec.remove_samples(request_id)
     logger.info("clip deleted", extra=_log(clip_id, "delete"))
 
 
