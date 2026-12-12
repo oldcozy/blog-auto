@@ -17,7 +17,8 @@ from sqlalchemy import select
 
 from app import models
 from app.clips import captions, effects, render, share
-from app.clips.style_story import TAG_BAND, TAG_CENTER, TAG_SECONDS, StoryStyle, tag_window
+from app.clips import scenes as limits
+from app.clips.style_story import OUTRO_CENTER, OUTRO_SECONDS, TOP_BAND, StoryStyle, outro_fade
 from app.db import SessionLocal
 from app.main import app
 
@@ -96,10 +97,10 @@ def test_blog_tag_toggle_through_api_keeps_caption_and_marks_video_old(client):
     assert clip["effects"]["blog_tag"] is True
 
 
-@pytest.mark.parametrize(("seconds", "start", "fade"), [(5.0, 3.0, 0.3), (2.0, 0.0, 0.3), (1.2, 0.0, 0.3), (0.4, 0.0, 0.2)])
-def test_tag_window_is_last_two_seconds(seconds, start, fade):
-    assert TAG_SECONDS == 2.0
-    assert tag_window(seconds) == (pytest.approx(start), pytest.approx(fade))
+@pytest.mark.parametrize(("seconds", "fade"), [(2.0, 0.3), (0.4, 0.2), (0.0, 0.0)])
+def test_outro_fade(seconds, fade):
+    assert OUTRO_SECONDS == 2.0
+    assert outro_fade(seconds) == pytest.approx(fade)
 
 
 def _jobs(tmp_path, look, count=3, seconds=4.0):
@@ -117,58 +118,125 @@ def _graph(cmd: list[str]) -> str:
     return cmd[cmd.index("-filter_complex") + 1]
 
 
-def test_tag_only_on_last_scene_end(tmp_path):
+def test_outro_card_only_on_last_scene_after_narration(tmp_path):
     look = render.Look(style="story", effects=effects.resolve(None, "story"))
     style = StoryStyle(look)
+    assert [style.extra_seconds(i, 3) for i in range(3)] == [0.0, 0.0, OUTRO_SECONDS]
     graphs = [_graph(style.segment("ffmpeg", job)) for job in _jobs(tmp_path, look)]
     assert all("[tag]" not in graph for graph in graphs[:-1])
     last = graphs[-1]
-    assert "[tag]" in last and "enable='gte(t,2.000)'" in last  # 4초 장면의 끝 2초
-    assert "fade=t=in:st=2.000:d=0.300:alpha=1" in last
-    assert (tmp_path / "tag-2.png").exists()
+    assert "[tag]" in last and "enable='gte(t,4.000)'" in last  # 해설(4초)이 끝난 뒤 카드
+    assert "fade=t=in:st=4.000:d=0.300:alpha=1" in last
+    assert "trim=end_frame=180" in last  # 4초 + 카드 2초
+    assert "between(t,0.000,4.000)" in last or "between(t," in last  # 마지막 덩어리는 카드가 나오면 사라진다
+    assert "gte(t,0.000)" not in last  # 카드 뒤까지 자막이 남지 않는다
+    assert (tmp_path / "outro-2.png").exists()
     off = render.Look(style="story", effects=effects.resolve({"blog_tag": False}, "story"))
-    assert "[tag]" not in _graph(StoryStyle(off).segment("ffmpeg", _jobs(tmp_path, off)[-1]))
+    off_style = StoryStyle(off)
+    assert off_style.extra_seconds(2, 3) == 0.0
+    off_graph = _graph(off_style.segment("ffmpeg", _jobs(tmp_path, off)[-1]))
+    assert "[tag]" not in off_graph and "trim=end_frame=120" in off_graph  # 끄면 예전처럼
+
+
+def test_old_small_bottom_tag_is_gone(tmp_path):
+    look = render.Look(style="story", effects=effects.resolve(None, "story"))
+    assert not (tmp_path / "tag-2.png").exists()
+    StoryStyle(look).segment("ffmpeg", _jobs(tmp_path, look)[-1])
+    assert not list(tmp_path.glob("tag-*.png"))  # 작은 아래쪽 안내 그림은 이제 만들지 않는다(큰 카드 하나만)
 
 
 @pytest.mark.parametrize("caption", captions.KEYS)
-def test_tag_is_small_below_captions_and_inside_safe_area(tmp_path, caption):
+def test_outro_card_is_centered_dimmed_and_inside_safe_area(tmp_path, caption):
     look = render.Look(style="story", effects=effects.resolve({"caption": caption}, "story"))
     style = StoryStyle(look)
-    ink = captions.tag_ink(style.cap)
-    assert ink.size < style.cap.caption.size and ink.box is None  # 자막보다 작게, 상자·띠 없이
-    out = tmp_path / "tag.png"
-    style.tag_png(out)
-    box = Image.open(out).getchannel("A").point(lambda a: 255 if a > 160 else 0).getbbox()  # 글자(그림자 빼고)
+    out = tmp_path / "outro.png"
+    style.outro_png(out)
+    card = Image.open(out)
+    assert card.size == (render.WIDTH, render.HEIGHT)
+    assert card.getpixel((5, 5))[3] == 80  # 사진을 조금 어둡게(쇼츠 끝 장면과 같은 값)
+    box = card.getchannel("A").point(lambda a: 255 if a > 160 else 0).getbbox()  # 글자(어둡게 제외)
     assert box is not None
-    top = TAG_CENTER - TAG_BAND / 2
-    assert top + box[1] > 1052 + 40  # 자막 띠(가운데 47%, 752~1052) 아래
-    assert top + box[3] <= render.HEIGHT - render.SAFE_BOTTOM  # 아래 안전 영역 위
+    assert abs((box[1] + box[3]) / 2 - OUTRO_CENTER) < 60  # 화면 가운데
     assert box[0] >= render.SAFE_LEFT - 16 and box[2] <= render.WIDTH - render.SAFE_LEFT + 16
-    assert box[3] - box[1] < 80  # 한 줄, 작게
+
+
+def test_outro_card_matches_shorts_tagline(tmp_path):
+    """쇼츠 끝 장면의 '자세한 후기는 블로그에서'와 같은 글꼴·크기·색(같은 그리기 도구)."""
+    from app.clips import style_shorts
+    from app.clips.style_story import OUTRO_CENTER as center
+
+    look = render.Look(style="story", effects=effects.resolve({"caption": "clean"}, "story"))
+    story = StoryStyle(look)
+    ref = Image.new("RGBA", (render.WIDTH, render.HEIGHT), (0, 0, 0, 0))
+    ref.paste(style_shorts.OUTRO_DIM, (0, 0, render.WIDTH, render.HEIGHT))
+    style_shorts.paint_caption(ref, limits.OUTRO_TAGLINE, style_shorts.tagline_ink(story.cap), center)
+    out = tmp_path / "o.png"
+    story.outro_png(out)
+    assert Image.open(out).tobytes() == ref.tobytes()
+
+
+# ---------- 위 고정 제목(해설형도 쇼츠처럼) ----------
+
+def test_empty_headline_draws_no_top_title(tmp_path):
+    """예전 해설형 클립(headline 없음)은 프레임이 바뀌지 않는다: 위 제목 그림·겹치기가 없다."""
+    look = render.Look(style="story", effects=effects.resolve(None, "story"))
+    style = StoryStyle(look)
+    assert style.top_png(tmp_path / "top.png") is False and not (tmp_path / "top.png").exists()
+    for job in _jobs(tmp_path, look):
+        assert "[top]" not in _graph(style.segment("ffmpeg", job))
+    assert not list(tmp_path.glob("top-*.png"))
+
+
+@pytest.mark.parametrize("caption", captions.KEYS)
+def test_top_title_same_place_as_shorts(tmp_path, caption):
+    from app.clips import style_shorts
+
+    headline = "천천히 둘러보기 좋은 곳\n청주 트리 카페\n오래 앉기 좋아요"
+    fx = effects.resolve({"caption": caption}, "story")
+    story = StoryStyle(render.Look(style="story", headline=headline, effects=fx))
+    shorts = style_shorts.ShortsStyle(render.Look(style="shorts", headline=headline,
+                                                  effects=effects.resolve({"caption": caption}, "shorts")))
+    top = tmp_path / "top.png"
+    assert story.top_png(top) is True
+    ref = Image.new("RGBA", (render.WIDTH, render.HEIGHT), (0, 0, 0, 0))
+    shorts._top_title(ref)
+    assert Image.open(top).tobytes() == ref.crop((0, 0, render.WIDTH, TOP_BAND)).tobytes()
+    assert ref.crop((0, TOP_BAND, render.WIDTH, render.HEIGHT)).getchannel("A").getbbox() is None  # 띠 밖에는 아무것도 없다
+    for job in _jobs(tmp_path, render.Look(style="story", headline=headline, effects=fx)):
+        graph = _graph(story.segment("ffmpeg", job))
+        assert "[top]" in graph and graph.index("[top]") > graph.index("c1")  # 자막 위, 장면마다 처음부터 끝까지
+        assert "overlay=0:0:shortest=1[otop]" in graph
+
+
+def test_headline_saved_and_cleaned_for_story(client):
+    clip = _clip(client, "story")
+    saved = client.patch(f"/api/clips/{clip['id']}", json={"headline": "작은 줄\n큰 줄 하나\n큰 줄 둘"}).json()
+    assert saved["headline"] == "작은 줄\n큰 줄 하나\n큰 줄 둘"
 
 
 @pytest.mark.skipif(not HAS_FFMPEG, reason="ffmpeg가 없는 PC(호스트 Python)")
-def test_real_render_shows_tag_only_at_the_end(tmp_path):
+def test_real_render_shows_card_only_after_narration_and_title_all_along(tmp_path):
     photo = tmp_path / "p.jpg"
     Image.new("RGB", (900, 1600), (40, 40, 40)).save(photo)
     scenes = [render.SceneInput(photo=photo, text="트리가 네 군데", seconds=2.0),
               render.SceneInput(photo=photo, text="또 올게요", seconds=3.0)]
-    look = render.Look(style="story", effects=effects.resolve(None, "story"))
+    look = render.Look(style="story", headline="작은 줄\n큰 제목", captions=False, effects=effects.resolve(None, "story"))
     result = render.render(scenes, None, tmp_path / "out.mp4", tmp_path / "work", look)
     duration = float(json.loads(subprocess.run(
         ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "json", str(result.path)],
         capture_output=True, text=True, check=True).stdout)["format"]["duration"])
-    assert abs(duration - 5.0) < 0.2  # 장면 길이 그대로
+    assert abs(duration - (5.0 + OUTRO_SECONDS)) < 0.2  # 해설 5초 + 끝 카드 2초
 
-    def band_max(at: float) -> int:
-        frame = tmp_path / f"f{at}.png"
+    def peak(at: float, top: int, bottom: int) -> int:
+        frame = tmp_path / f"f{at}-{top}.png"
         subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", f"{at}", "-i", str(result.path), "-frames:v", "1", str(frame)],
                        check=True)
-        region = Image.open(frame).convert("L").crop((0, TAG_CENTER - 40, render.WIDTH, TAG_CENTER + 40))
-        return region.getextrema()[1]
+        return Image.open(frame).convert("L").crop((0, top, render.WIDTH, bottom)).getextrema()[1]
 
-    assert band_max(2.5) < 90  # 마지막 장면 앞쪽(끝 2초 전): 안내 없음
-    assert band_max(4.3) > 200  # 끝 2초 안(사라지기 전): 흰 글자
+    center = (OUTRO_CENTER - 40, OUTRO_CENTER + 40)
+    assert peak(2.5, *center) < 90  # 카드 전: 가운데에 흰 글자 없음
+    assert peak(6.3, *center) > 200  # 카드 안: 가운데 흰 글자
+    assert peak(0.5, 250, 600) > 200 and peak(6.3, 250, 600) > 200  # 위 제목은 처음부터 끝까지
 
 
 # ---------- 글 주소(posts.blog_url) ----------

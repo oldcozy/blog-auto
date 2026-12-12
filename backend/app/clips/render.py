@@ -662,7 +662,10 @@ def render(scenes: list[SceneInput], music: Path | None, out: Path, workdir: Pat
         raise RenderError("음악 박자를 찾다가 시간이 다 됐어요. 다시 해 주세요.")
     prepared: dict[Path, Path] = {}
     segments: list[Path] = []
-    frames = [scene_frames(scene.seconds) for scene in scenes]
+    # 해설형 끝 카드처럼 스타일이 마지막 장면 뒤에 더 붙이는 시간(없으면 0)
+    extra = getattr(style, "extra_seconds", None)
+    frames = [scene_frames(scene.seconds + (extra(index, len(scenes)) if extra else 0.0))
+              for index, scene in enumerate(scenes)]
     total = round(sum(frames) / FPS, 3)
     try:
         for index, scene in enumerate(scenes):

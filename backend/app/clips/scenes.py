@@ -9,7 +9,7 @@
 표시를 지우고 그린다(4단계: 실제 쇼츠는 강조 색이 없다). 글자 수 상한은 `==` 표시를 빼고 센다.
 해설형(7단계): `==핵심어==`(영상 전체 3~5개, 덩어리마다 하나까지)를 남기고, 장면 글자 안의 ` / `는 자막 덩어리를 끊는 자리다.
 `/`는 영상·SRT·대본 복사 어디에도 글자로 나오지 않는다(plain_text). 숫자 사이의 `/`(예: 1/2)는 글자로 둔다.
-위 고정 제목(clips.headline): 정보형은 한 줄, 쇼츠 자막형은 '작은 줄\n큰 줄(두 줄까지)'(top_title_parts).
+위 고정 제목(clips.headline): 정보형은 한 줄, 쇼츠 자막형·해설형은 '작은 줄\n큰 줄(두 줄까지)'(top_title_parts).
 """
 
 import re
@@ -258,8 +258,8 @@ def clean_top_title(text: str) -> str:
 
 
 def headline_for_style(text: str, style: str | None) -> str:
-    """위 제목을 스타일에 맞게 다듬는다. 정보형은 한 줄(쇼츠 모양이면 큰 줄만), 쇼츠는 작은 줄 + 큰 줄."""
-    if style == models.CLIP_STYLE_SHORTS:
+    """위 제목을 스타일에 맞게 다듬는다. 정보형은 한 줄(쇼츠 모양이면 큰 줄만), 쇼츠·해설형은 작은 줄 + 큰 줄."""
+    if style in (models.CLIP_STYLE_SHORTS, models.CLIP_STYLE_STORY):
         return clean_top_title(text)
     if "\n" in str(text or ""):
         text = " ".join(top_title_parts(text)[1])

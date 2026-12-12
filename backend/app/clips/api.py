@@ -621,9 +621,9 @@ def update_clip(
     if data.maker is not None:
         clip.maker = data.maker  # 영상과는 상관없다(써봄 영상은 그대로 남는다)
     if data.headline is not None:
-        headline = limits.headline_for_style(data.headline, clip.style)  # 쇼츠는 '작은 줄\n큰 줄', 정보형은 한 줄
+        headline = limits.headline_for_style(data.headline, clip.style)  # 쇼츠·해설형은 '작은 줄\n큰 줄', 정보형은 한 줄
         changed_video = changed_video or (
-            headline != clip.headline and clip.style in (models.CLIP_STYLE_INFO, models.CLIP_STYLE_SHORTS))
+            headline != clip.headline and clip.style in (models.CLIP_STYLE_INFO, models.CLIP_STYLE_SHORTS, models.CLIP_STYLE_STORY))
         clip.headline = headline
     if clip.scenes and clip.status in (models.CLIP_NEW, models.CLIP_FAILED):
         clip.status = models.CLIP_READY
