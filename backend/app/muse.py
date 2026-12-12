@@ -61,8 +61,8 @@ NOT_FOUND = "Not Found"
 UNAUTHORIZED = "Unauthorized"
 OTHERS_FORBIDDEN = "다른 사람 글은 뮤즈로 보낼 수 없어요"
 KIND_PHOTO, KIND_VIDEO = "p", "v"  # 글 사진 / 클립 소재(영상, 3단계부터 장면에 쓴 클립 소재 사진도)
-SPEC_KINDS = (*muse_spec.SAMPLE_KINDS, *muse_spec.FONT_KINDS)  # 3단계: 견본 s·t, 글꼴 f·g(id = 요청 id, spec 있는 요청만)
-_SIGNED = re.compile(r"([pvstfg])(\d{1,12})\.(\d{1,12})\.([0-9a-f]{64})")
+SPEC_KINDS = (*muse_spec.SAMPLE_KINDS, *muse_spec.FONT_KINDS)  # 3단계: 견본 s·t(12-12 끝 강조 u), 글꼴 f·g(id = 요청 id, spec 있는 요청만)
+_SIGNED = re.compile(r"([pvstufg])(\d{1,12})\.(\d{1,12})\.([0-9a-f]{64})")
 _BEARER = re.compile(r"Bearer ([A-Za-z0-9_-]{20,200})")
 _STATUS_ID = re.compile(r"[A-Za-z0-9_-]{20,200}")
 _INLINE_MARKERS = re.compile(r"\[(?:사진\d{1,3}|가게정보|지도|해시태그)\]")
