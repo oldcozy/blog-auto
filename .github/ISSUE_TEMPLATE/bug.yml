@@ -1,0 +1,25 @@
+name: 버그 신고
+description: 고장·이상 동작을 알린다. 쉬운 말로 한 줄이어도 된다.
+title: "[버그] "
+labels: ["버그"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: 무엇이 이상한가요?
+      placeholder: 예) 휴대폰에서 루다 접속하면 502가 나와요
+    validations:
+      required: true
+  - type: input
+    id: where
+    attributes:
+      label: 어디서(앱·화면·주소)
+  - type: input
+    id: when
+    attributes:
+      label: 언제부터(대략)
+  - type: textarea
+    id: more
+    attributes:
+      label: 더 아는 것(오류 문구·사진, 없으면 비움)
+      description: 비밀번호·토큰은 적지 마세요.
