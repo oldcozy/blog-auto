@@ -3,24 +3,24 @@
 2026-12-12 사용자 요청. 사용자가 고른 **완성된 블로그 글**(승인·발행)만 **Meta Muse**(사용자의 개인 AI 에이전트)가 10분마다 읽어 가서 영상을 만든다.
 Muse는 바깥에서 부를 API가 없고, 대신 주소를 주기적으로 읽을 수 있다. 그래서 써봄이 **읽기 전용 피드**를 열어 둔다.
 클립의 "지어낸 장면 금지"(`docs/tasks/clips.md` 12-03 결정)는 뮤즈 연동에 한해 풀었다(사용자 결정). 전체 설계는 infra(확정안), 써봄 세부는 이 문서.
-이 경로에는 써봄 자막·목소리 처리를 넣지 않는다. 결과 받기는 2단계다.
+이 경로에는 써봄 자막·목소리 처리를 넣지 않는다. 결과 받기는 2단계(12-12, 아래 "2단계")다.
 
-코드: `backend/app/muse.py`(API·피드·서명·제한), 표 `muse_requests`·`muse_feed_tokens`(리비전 0042), 로그 가리기 `backend/app/logging_config.py`,
-화면 `frontend/components/MusePanel.tsx`(글 화면)·`MuseConnect.tsx`(계정 화면), 시험 `backend/tests/test_muse_feed.py`.
+코드: `backend/app/muse.py`(API·피드·서명·제한), `backend/app/muse_results.py`(2단계 결과 받기), 표 `muse_requests`·`muse_feed_tokens`(리비전 0042)·`muse_results`(0043), 로그 가리기 `backend/app/logging_config.py`,
+화면 `frontend/components/MusePanel.tsx`(클립 화면 조각)·`MuseConnect.tsx`(계정 화면), 시험 `backend/tests/test_muse_feed.py`·`test_muse_results.py`.
 
 ## 흐름
 1. 계정 화면 **"뮤즈 연결"** 에서 [열쇠 만들기] → 피드 주소 `https://sseobom.oldcozy.com/api/muse/feed`(늘 보임)와 **열쇠(한 번만 보임)** 를 따로 보여 준다. 둘 다 뮤즈에 알려 준다(아래 지시 예시).
-2. 글 화면(내 글, 상태가 **승인 `approved` 또는 발행 `published`** 일 때만)에서 **"뮤즈로 보내기"**(메모 200자까지 선택) → 요청이 `waiting`.
-3. 뮤즈가 피드를 읽으면 그 요청이 피드에 한 번 나오고 `taken`이 된다(글 화면: "뮤즈가 가져감 · 시각").
-4. 다시 가져가게 하려면 [다시 보내기](`taken` → `waiting`). 그만두려면 [취소](`cancelled`, 사진·영상 주소도 바로 막힘).
-5. 2단계(예정): 뮤즈가 만든 영상을 받아 `done`으로 바꾸는 길. 1단계에는 없다.
+2. 새 클립 화면(`/clips/new`)의 글마다 [클립 만들기] 옆 **"뮤즈로 보내기"**(내 글, 상태가 **승인 `approved` 또는 발행 `published`** 일 때만, 메모 200자까지 선택) → 요청이 `waiting`. 2단계부터 글 화면에는 없다.
+3. 뮤즈가 피드를 읽으면 그 요청이 피드에 한 번 나오고 `taken`이 된다(클립 목록 "뮤즈 요청": "가져감 · 시각").
+4. 다시 가져가게 하려면 [다시 보내기](`taken`·`done` → `waiting`, 받은 결과는 남음). 그만두려면 [취소](`waiting`·`taken`만, `cancelled`, 사진·영상 주소도 바로 막힘).
+5. 뮤즈가 만든 영상을 `POST /api/muse/results`로 돌려주면 `done`. 클립 목록·클립 화면에서 보고 내려받는다.
 
 ## 상태
 | 상태 | 뜻 |
 |---|---|
 | `waiting` | 보냄, 뮤즈가 아직 안 가져감. 피드에 나온다(글이 승인·발행 상태일 때만. 아니면 그대로 waiting으로 기다림) |
 | `taken` | 피드로 내보냄(`taken_at`). 다시 나오지 않는다. 사진·영상 주소는 열려 있다 |
-| `done` | 2단계용(1단계에서는 만들지 않음) |
+| `done` | 뮤즈가 결과 영상을 돌려줌(같은 칸을 다시 받을 수 있다) |
 | `cancelled` | 사용자가 취소. 사진·영상 주소도 막힌다 |
 
 한 글에 `waiting`/`taken`은 하나만이다(두 번 보내면 409). 글을 지우면 요청도 지운다.
@@ -29,16 +29,19 @@ Muse는 바깥에서 부를 API가 없고, 대신 주소를 주기적으로 읽�
 로그인 필요(일반 쿠키 인증):
 - `GET /api/posts/{id}/muse` → `{request: {id, post_id, status, note, created_at, taken_at, updated_at} | null}`(이 글의 가장 최근 요청)
 - `POST /api/posts/{id}/muse` `{note}` → 201. 자기 글만(남의 글 403), 승인·발행이 아닌 글 400, 본문 없는 글 400, 이미 열린 요청 409
-- `POST /api/muse/requests/{id}/cancel`(waiting·taken만) / `POST /api/muse/requests/{id}/resend`(taken만 → waiting)
+- `GET /api/muse/requests` → `{requests: [...]}`(내 요청 waiting·taken·done, 최근 것부터 100개, 각 항목에 `post_title`)
+- `POST /api/muse/requests/{id}/cancel`(waiting·taken만) / `POST /api/muse/requests/{id}/resend`(taken·done → waiting. 같은 글에 열린 요청이 따로 있으면 409)
+- 요청 응답마다 `results: [{id, variant, seconds, size_bytes, width, height, updated_at}]`(자막 있음 먼저)
 - `GET /api/muse/token` → `{exists, enabled, created_at, last_read_at}`(열쇠 원문은 없다)
 - `POST /api/muse/token` → 만들기·바꾸기. 응답에만 `token`이 한 번 들어 있다(`feed_path`는 늘 `/api/muse/feed`). 바꾸면 옛 열쇠와 옛 미디어 주소가 바로 막힌다
 - `DELETE /api/muse/token` → 끄기
 
-로그인 쿠키 없이 여는 경로는 **딱 둘**이고, 둘 다 **`Authorization: Bearer <열쇠>` 헤더가 필수**다:
+로그인 쿠키 없이 여는 경로는 **딱 셋**이고, 셋 다 **`Authorization: Bearer <열쇠>` 헤더가 필수**다:
 - `GET /api/muse/feed` (정확히 이 경로. `/api/muse/feed/abc`, `/api/muse/feedx`, `/api/muse/token` 등은 쿠키 없으면 401)
 - `GET /api/muse/media/{p|v}{id}.{만료 unix}.{서명}` (사진 `p`·영상 `v` 공용, 서명 주소 + 같은 Bearer 헤더 둘 다 맞아야 통과)
+- `POST /api/muse/results` (정확히 이 경로. 2단계, 아래)
 
-Cloudflare는 12-12에 서비스 토큰(Service Auth) 대신 **Bypass + Bearer**로 열었다(뮤즈는 비밀값을 하나만 보낼 수 있어 Cloudflare 헤더를 못 붙임). Access 앱 `muse-public`이 `/api/muse/feed`와 `/api/muse/media/`만 로그인 없이 통과시키고, 그 밖의 `/api/muse/*`(열쇠·요청 관리)와 나머지 화면은 그대로 Access 로그인 뒤다. 그래서 **앱의 Bearer 확인이 유일한 문**이다: 열쇠 비교(해시·`compare_digest`), 분당 한도(피드 30·미디어 300), 로그 가리기를 빼거나 약하게 바꾸지 않는다. `Cf-Access-Jwt-Assertion`은 검사하지 않는다.
+Cloudflare는 12-12에 서비스 토큰(Service Auth) 대신 **Bypass + Bearer**로 열었다(뮤즈는 비밀값을 하나만 보낼 수 있어 Cloudflare 헤더를 못 붙임). Access 앱 `muse-public`이 `/api/muse/feed`와 `/api/muse/media/`만 로그인 없이 통과시키고(2단계 `/api/muse/results`는 더해야 함), 그 밖의 `/api/muse/*`(열쇠·요청 관리)와 나머지 화면은 그대로 Access 로그인 뒤다. 그래서 **앱의 Bearer 확인이 유일한 문**이다: 열쇠 비교(해시·`compare_digest`), 분당 한도(피드 30·미디어 300·결과 10), 로그 가리기를 빼거나 약하게 바꾸지 않는다. `Cf-Access-Jwt-Assertion`은 검사하지 않는다.
 
 ### 피드 응답 예
 ```json
@@ -95,5 +98,41 @@ request_note가 있으면 그 요청을 따라 줘.
 items가 비어 있으면 아무것도 하지 마. 열쇠는 비밀이니 다른 사람에게 보여 주지 마.
 ```
 
-## 2단계 예정(아직 없음)
-- 뮤즈가 만든 영상(또는 링크)을 써봄으로 돌려받아 요청을 `done`으로 바꾸는 길. 받는 방법은 infra 설계가 정해지면 정한다.
+## 2단계: 결과 받기 (12-12, 이슈 #8)
+뮤즈가 만든 영상을 써봄으로 돌려준다. **Cloudflare Access 앱 `muse-public`에 `/api/muse/results`를 Bypass로 더해야** 바깥에서 닿는다(infra 담당).
+
+`POST /api/muse/results` — 피드와 같은 Bearer(같은 함수, 같은 401·`WWW-Authenticate: Bearer`, sha256 + `compare_digest`).
+- 본문: `multipart/form-data`. 칸 `request_id`(피드 항목 `id`), `with_subs`(자막 있음 mp4), `no_subs`(자막 없음 mp4). 두 파일은 각각 선택, 하나 이상 필수. 한쪽씩 따로 올려도 된다. 빈 파일은 안 보낸 것으로 친다. 받은 파일 이름은 쓰지 않는다.
+- 크기: 요청 하나 **95MB**(95×1024×1024)까지. 본문은 메모리에 올리지 않고 업로드 폴더 `muse/.incoming/`에 흘려 쓰며 센다.
+- 검사 순서: 인증 → 한도 → 크기 → `request_id`가 그 열쇠 주인의 `taken`·`done` 요청인가 → ffprobe(파일마다).
+- 저장: `muse/<request_id>/<variant>-<무작위>.mp4`, 표 `muse_results`((request_id, variant) 유일). 같은 칸을 다시 받으면 새 파일을 다 받은 뒤 행을 바꾸고 옛 파일을 지운다. 성공하면 요청은 `done`.
+- 성공 200: `{"id": <첫 결과 id>, "request_id": 12, "files": [{"variant": "with_subs", "id": 3, "seconds": 24.5, "size_bytes": 31457280}]}`(이번에 올린 것만).
+
+| 경우 | 코드 |
+|---|---|
+| 헤더 없음·틀린 열쇠·꺼진 열쇠 | 401(피드와 같은 본문) |
+| 한도 넘음(열쇠마다 분당 **10**, 피드·미디어와 따로 칸. 틀린 열쇠는 기존 공통 칸 30) | 429(`Retry-After: 60`) |
+| multipart 아님·`request_id` 없음·파일 없음 | 400 |
+| `Content-Length`가 95MB 넘음(본문 읽기 전) 또는 흘려 받다가 넘음(받던 파일 지움) | 413 `{"detail": "파일을 하나씩 올려 주세요(요청 한 번에 95MB까지)"}` |
+| 서버 디스크 남은 공간 2GB 아래 | 507 |
+| 남의 요청·`waiting`·`cancelled`·없는 id | 404(모두 같은 `{"detail": "Not Found"}`) |
+| mp4/mov 아님·영상 h264 아님·소리 aac 아님·120초 넘음 | 422 `{"detail": "no_subs: 영상이 h264가 아니에요"}`처럼 칸과 까닭. 하나라도 걸리면 이번 파일 모두 지움 |
+| 서버에 ffprobe 없음 | 503 |
+
+결과 보기(로그인 필요, 공개 경로 아님): `GET /api/muse/results/{id}/file` — 자기 것만(남의 것·없는 것 404), `video/mp4`, Range 응답, `?download=1`이면 `Content-Disposition: attachment`.
+글을 지우면 요청·결과 행과 `muse/<request_id>/` 폴더를 같이 지운다(업로드 폴더 밖이면 지우지 않음).
+로그: `/api/muse/results/…`도 가리기 대상(`/api/muse/results/***`). 성공 때 `stage=muse_result`로 request_id·variant·크기만 남긴다(열쇠·파일 이름·내용은 남기지 않음).
+
+### 화면 자리
+- 글 화면(`/posts/[id]`): 뮤즈 칸 없음(2단계에서 뺌).
+- `/clips/new`: 후보 글마다 [클립 만들기] 옆 [뮤즈로 보내기](메모 칸). 승인·발행 글만. 요청이 있으면 상태(대기·가져감·완료)와 시각.
+- `/clips` 위 "뮤즈 요청": 요청마다 글 제목·상태·시각·메모, [취소](대기·가져감), [다시 보내기](가져감·완료), 결과 영상 두 개 재생(`<video controls playsinline preload="metadata">`)과 내려받기.
+- `/clips/[id]` 영상 탭: 이 글에 결과가 있으면 써봄 영상 옆(760px 이상 2열, 휴대폰은 아래로)에 "뮤즈가 만든 영상".
+- 계정 화면 "뮤즈 연결"(열쇠)은 그대로.
+
+### 뮤즈에 덧붙일 지시(예)
+```
+영상을 다 만들면 https://sseobom.oldcozy.com/api/muse/results 로 POST 해 줘(헤더 Authorization: Bearer <열쇠>).
+multipart 칸: request_id(받은 항목 id), with_subs(자막 있는 mp4), no_subs(자막 없는 mp4). h264+aac, 120초 이하.
+한 번에 95MB까지라 크면 파일을 하나씩 따로 보내.
+```
