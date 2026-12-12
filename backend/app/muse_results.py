@@ -43,6 +43,7 @@ MAX_SECONDS = 120.0
 MUSE_DIR = "muse"  # 업로드 폴더 기준 muse/<request_id>/<variant>-<무작위>.mp4
 INCOMING_DIR = ".incoming"  # muse/.incoming/<무작위>.part(받는 중인 파일)
 FIELD_MAX = 32  # request_id 칸 최대 길이(바이트)
+REQUEST_ID_MAX = 2 ** 31 - 1  # 이보다 큰 id는 없다(Postgres integer). 넘으면 404
 RECEIVABLE = (models.MUSE_TAKEN, models.MUSE_DONE)
 TOO_LARGE = "파일을 하나씩 올려 주세요(요청 한 번에 95MB까지)"
 VIDEO_FORMATS = {"mov", "mp4", "m4a", "3gp", "3g2", "mj2"}  # ffprobe format_name "mov,mp4,m4a,3gp,3g2,mj2"
@@ -190,6 +191,9 @@ async def _receive(request: Request, incoming: Path) -> _Body:
     except Exception:  # 깨진 multipart 등
         parser.abort()
         raise UploadRejected(400, "본문을 읽지 못했어요(multipart 형식을 확인해 주세요)")
+    except BaseException:  # 서버가 꺼지거나 연결이 끊길 때(CancelledError 등)도 받던 파일을 지운다
+        parser.abort()
+        raise
     return parser.body
 
 
@@ -206,12 +210,12 @@ def _check_video(path: Path, ffprobe: str) -> _Checked:
     """mp4/mov 계열, 영상 h264, 소리가 있으면 aac, 120초 이하. 아니면 UploadRejected(422, 짧은 까닭)."""
     try:
         proc = subprocess.run(
-            [ffprobe, "-v", "error", "-show_entries",
+            [ffprobe, "-v", "error", "-protocol_whitelist", "file", "-f", "mov", "-show_entries",
              "stream=codec_type,codec_name,width,height:stream_disposition=attached_pic:format=format_name,duration",
              "-of", "json", str(path)],
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
         )
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError, ValueError):
         raise UploadRejected(422, "영상 파일을 읽지 못했어요")
     if proc.returncode != 0:
         raise UploadRejected(422, "영상 파일을 읽지 못했어요")
@@ -347,6 +351,20 @@ def remove_request_files(request_ids: list[int]) -> None:
             shutil.rmtree(folder, ignore_errors=True)
 
 
+def clear_incoming() -> None:
+    """앱 시작 때: 받다가 끊겨 남은 임시 파일(muse/.incoming/*.part)을 비운다. 업로드 폴더 안일 때만."""
+    root = _root()
+    folder = root / MUSE_DIR / INCOMING_DIR
+    try:
+        if not folder.is_dir() or folder.is_symlink() or not _inside(root, folder):
+            return
+        for item in folder.iterdir():
+            if item.is_file() and not item.is_symlink() and item.suffix == ".part":
+                item.unlink(missing_ok=True)
+    except OSError:
+        logger.warning("could not clear muse incoming folder", extra={"stage": "muse_result"})
+
+
 # ---------------------------------------------------------------- 경로
 
 @router.post(muse.RESULTS_PATH.removeprefix("/api"))
@@ -371,12 +389,15 @@ async def receive_results(request: Request):
     try:
         body = await _receive(request, incoming)
         raw_id = body.fields.get("request_id", b"").decode("ascii", "replace").strip()
-        if not raw_id.isdigit() or len(raw_id) > 12:
+        if not raw_id:
             raise UploadRejected(400, "request_id(피드 항목 id)가 필요해요")
         if not any(item.size > 0 for item in body.files.values()):
             raise UploadRejected(400, "with_subs나 no_subs 영상을 하나 이상 올려 주세요")
         for variant in [name for name, item in body.files.items() if item.size == 0]:  # 빈 칸은 안 보낸 것으로
             body.files.pop(variant).path.unlink(missing_ok=True)
+        # 숫자 10자리 이하·2^31-1 이하만(문자·음수·너무 큰 수는 없는 요청과 같은 404)
+        if not (raw_id.isascii() and raw_id.isdigit() and len(raw_id) <= 10 and int(raw_id) <= REQUEST_ID_MAX):
+            return muse._not_found()
         request_id = int(raw_id)
         if not await run_in_threadpool(_owns_request, request_id, owner_id):
             return muse._not_found()

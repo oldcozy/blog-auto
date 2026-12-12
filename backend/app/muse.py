@@ -14,6 +14,7 @@
 
 import hashlib
 import hmac
+import ipaddress
 import logging
 import re
 import secrets
@@ -64,6 +65,8 @@ _INLINE_MARKERS = re.compile(r"\[(?:사진\d{1,3}|가게정보|지도|해시태�
 
 _hits: dict[str, deque[float]] = {}
 _hits_lock = Lock()
+_SWEEP_EVERY = 60  # 빈 칸 치우기는 가끔만(부를 때마다 모든 칸을 돌지 않는다)
+_last_sweep = 0.0
 
 
 def is_public_path(path: str) -> bool:
@@ -81,17 +84,26 @@ def reset_limits() -> None:
         _hits.clear()
 
 
+def _sweep(now: float) -> None:
+    """창이 지난 기록만 남은 칸을 지운다(_hits_lock 안에서, _SWEEP_EVERY초에 한 번)."""
+    global _last_sweep
+    if now - _last_sweep < _SWEEP_EVERY:
+        return
+    _last_sweep = now
+    for key in list(_hits):
+        entries = _hits[key]
+        if not entries or entries[-1] <= now - RATE_WINDOW:
+            del _hits[key]
+
+
 def _allow(bucket: str, limit: int = RATE_LIMIT) -> bool:
     """이 칸의 요청을 하나 센다. 지난 RATE_WINDOW초에 limit번을 넘으면 False."""
     with _hits_lock:
         now = time.monotonic()
-        for key in list(_hits):
-            entries = _hits[key]
-            while entries and entries[0] <= now - RATE_WINDOW:
-                entries.popleft()
-            if not entries:
-                del _hits[key]
+        _sweep(now)
         entries = _hits.setdefault(bucket, deque())
+        while entries and entries[0] <= now - RATE_WINDOW:
+            entries.popleft()
         if len(entries) >= limit:
             return False
         entries.append(now)
@@ -328,8 +340,16 @@ def muse_media(signed: str, request: Request, session: Session = Depends(get_ses
 # ---------------------------------------------------------------- 상태 주소(열쇠 없음)
 
 def _client_ip(request: Request) -> str:
-    return (request.headers.get("cf-connecting-ip") or "").strip()[:64] or (
+    """한도용 IP 칸: CF-Connecting-IP(없으면 접속 주소). IPv6는 /64로 묶어 한 칸."""
+    raw = (request.headers.get("cf-connecting-ip") or "").strip()[:64] or (
         request.client.host if request.client else "-")
+    try:
+        address = ipaddress.ip_address(raw)
+    except ValueError:
+        return raw
+    if address.version == 6:
+        return str(ipaddress.ip_network(f"{address}/64", strict=False))
+    return str(address)
 
 
 def bump_version(session: Session, user_id: int) -> None:
@@ -343,8 +363,10 @@ def bump_version(session: Session, user_id: int) -> None:
 
 @router.get("/muse/status/{status_id}")
 def muse_status(status_id: str, request: Request, session: Session = Depends(get_session)):
-    """{version, pending}만. 뮤즈의 가벼운 확인 스크립트가 30초~1분마다 보고, 바뀔 때만 피드를 읽는다."""
-    if not _allow(f"status-ip:{_client_ip(request)}", STATUS_IP_LIMIT) or not _allow("status-all", STATUS_ALL_LIMIT):
+    """{version, pending}만. 뮤즈의 가벼운 확인 스크립트가 30초~1분마다 보고, 바뀔 때만 피드를 읽는다.
+
+    한도: IP 칸(분당 120)은 모든 요청, 전체 칸(분당 600)은 맞는 id 요청만 센다(모르는 id를 쏟아부어 남의 확인을 막지 못하게)."""
+    if not _allow(f"status-ip:{_client_ip(request)}", STATUS_IP_LIMIT):
         return _limited()
     if _STATUS_ID.fullmatch(status_id) is None:
         return _not_found()
@@ -352,6 +374,8 @@ def muse_status(status_id: str, request: Request, session: Session = Depends(get
     row = session.scalar(select(models.MuseStatus).where(models.MuseStatus.status_hash == status_hash))
     if row is None or not hmac.compare_digest(row.status_hash or "", status_hash):
         return _not_found()
+    if not _allow("status-all", STATUS_ALL_LIMIT):
+        return _limited()
     user = session.get(models.User, row.user_id)
     if user is None or user.disabled:
         return _not_found()

@@ -13,6 +13,7 @@ from app.db import init_db
 from app.logging_config import setup_logging
 from app.logins import router as logins_router
 from app.muse import is_public_path as is_muse_public_path
+from app.muse_results import clear_incoming as clear_muse_incoming
 from app.review_agent import router as review_agent_router, sync_router as review_sync_router
 from app.reviews import router as reviews_router
 from app.routes import router
@@ -34,6 +35,7 @@ async def lifespan(app: FastAPI):
     except Exception:
         # DB가 잠시 내려가 있어도 /health 는 응답해야 하므로 기동은 계속한다.
         logger.exception("init_db failed")
+    clear_muse_incoming()  # 지난번에 받다가 꺼져 남은 뮤즈 결과 임시 파일(.part)을 비운다
     logger.info("backend started")
     yield
 

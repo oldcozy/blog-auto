@@ -46,6 +46,8 @@ def videos(tmp_path_factory) -> dict[str, bytes]:
         "mpeg4": _ffmpeg(folder / "mpeg4.mp4", *color, "-t", "1", "-c:v", "mpeg4"),
         "mp3": _ffmpeg(folder / "mp3.mp4", *color, *tone, "-t", "1", "-c:v", "libx264", "-pix_fmt", "yuv420p",
                        "-c:a", "libmp3lame", "-shortest"),
+        "mkv": _ffmpeg(folder / "h264.mkv", *color, "-t", "1", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                       "-f", "matroska"),
         "long": _ffmpeg(folder / "long.mp4", "-f", "lavfi", "-i", "color=c=plum:size=16x16:rate=1", "-t", "121",
                         "-c:v", "libx264", "-pix_fmt", "yuv420p"),
     }
@@ -160,7 +162,16 @@ def test_400_without_files_or_request_id(env):
     assert response.status_code == 400 and "하나 이상" in response.json()["detail"]
     assert upload(token, request["id"], {"with_subs": b""}).status_code == 400  # 빈 파일은 안 보낸 것
     assert upload(token, None, {"with_subs": FAKE_MP4}).status_code == 400
-    assert upload(token, "abc", {"with_subs": FAKE_MP4}).status_code == 400
+    assert incoming_files() == [] and status_of(request["id"]) == models.MUSE_TAKEN
+
+
+def test_bad_request_id_is_404_not_500(env):
+    a, _, _ = env
+    token, _, request = taken_request(a)
+    for raw in ("abc", "-1", "1.5", "１２", "2147483648", "99999999999", "12345678901", "0x10"):
+        response = upload(token, raw, {"with_subs": FAKE_MP4})
+        assert response.status_code == 404, raw
+        assert response.json() == {"detail": "Not Found"}
     assert incoming_files() == [] and status_of(request["id"]) == models.MUSE_TAKEN
 
 
@@ -235,8 +246,9 @@ def test_507_when_disk_nearly_full(env, monkeypatch):
 def test_422_for_bad_videos(env, videos):
     a, _, _ = env
     token, _, request = taken_request(a)
-    cases = {"fake": FAKE_MP4, "mpeg4": videos["mpeg4"], "mp3": videos["mp3"], "long": videos["long"]}
-    expected = {"fake": "읽지 못했", "mpeg4": "h264", "mp3": "aac", "long": "120초"}
+    cases = {"fake": FAKE_MP4, "mkv": videos["mkv"], "mpeg4": videos["mpeg4"], "mp3": videos["mp3"],
+             "long": videos["long"]}
+    expected = {"fake": "", "mkv": "", "mpeg4": "h264", "mp3": "aac", "long": "120초"}
     for name, content in cases.items():
         response = upload(token, request["id"], {"no_subs": content})
         assert response.status_code == 422, name
@@ -519,3 +531,62 @@ def test_status_id_not_in_logs(env):
             logger.removeHandler(keep)
     formatted = "\n".join(JsonFormatter().format(r) for r in records)
     assert status_id not in formatted
+
+
+def test_status_unknown_ids_do_not_block_valid_id(env):
+    a, _, _ = env
+    status_id = make_status(a)
+    # 모르는 id를 IP 여러 개로 전체 한도보다 많이 보내도(IP 칸만 씀) 맞는 id는 통과한다
+    for i in range(muse.STATUS_ALL_LIMIT + 50):
+        assert get_status("u" * 43, f"10.0.{i // 100}.{i % 100}").status_code == 404
+    assert get_status(status_id, "192.0.2.50").status_code == 200
+
+
+def test_status_ipv6_same_64_is_one_bucket(env):
+    a, _, _ = env
+    status_id = make_status(a)
+    for i in range(muse.STATUS_IP_LIMIT):
+        assert get_status(status_id, f"2001:db8:1:2::{i + 1:x}").status_code == 200
+    assert get_status(status_id, "2001:db8:1:2:ffff::9").status_code == 429  # 같은 /64
+    assert get_status(status_id, "2001:db8:1:3::1").status_code == 200  # 다른 /64
+
+
+def test_limits_sweep_old_buckets(env, monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr(muse.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(muse, "_last_sweep", 0.0)
+    assert muse._allow("old-bucket", 5)
+    clock[0] += muse.RATE_WINDOW + muse._SWEEP_EVERY + 1
+    assert muse._allow("new-bucket", 5)
+    assert "old-bucket" not in muse._hits and "new-bucket" in muse._hits
+
+
+def test_receive_cleans_part_file_on_cancel(env, tmp_path):
+    import asyncio
+
+    head, _, content_type = multipart(1, b"")
+
+    class Cut:
+        headers = {"content-type": content_type}
+
+        async def stream(self):
+            yield head
+            yield b"\0" * 50_000
+            raise asyncio.CancelledError()
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(muse_results._receive(Cut(), tmp_path))
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_clear_incoming_on_start(env):
+    folder = Path(get_settings().upload_dir) / muse_results.MUSE_DIR / muse_results.INCOMING_DIR
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "left.part").write_bytes(b"x")
+    keep = folder / "note.txt"
+    keep.write_text("keep")
+    muse_results.clear_incoming()
+    assert not (folder / "left.part").exists() and keep.exists()
+    keep.unlink()
+    with TestClient(app):  # 앱 시작 때도 부른다
+        pass
