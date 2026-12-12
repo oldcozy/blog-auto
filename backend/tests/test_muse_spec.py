@@ -26,7 +26,7 @@ from tests.test_muse_feed import (  # noqa: F401
 )
 from tests.test_muse_results import HAS_FFMPEG, env, needs_ffmpeg, videos  # noqa: F401
 
-SPEC_KEYS = {"follow", "instructions", "style", "headline", "caption", "scenes", "total_seconds", "ending", "fonts",
+SPEC_KEYS = {"follow", "instructions", "outputs", "style", "headline", "caption", "scenes", "total_seconds", "ending", "fonts",
              "samples", "reference"}
 SCENES = [
     {"photo": 1, "text": "구미에서 / ==칼국수== 찾으면", "seconds": 2.5},
@@ -612,3 +612,70 @@ def test_clip_list_carries_latest_result_request_read_only(env):
     # 남의 클립에는 붙지 않는다
     others = {item["id"]: item for item in b.get("/api/clips?scope=all").json()}
     assert others[clip["id"]]["muse_result"] is None and others[clip["id"]]["muse"] is None
+
+
+# ---------------------------------------------------------------- 자막 있는 판 하나(12-12) · 요청 지우기
+
+def test_new_request_feed_outputs_with_subs_only(env):
+    a, _, _ = env
+    token, post, clip, after = setup_request(a)
+    item = only_item(token)
+    assert item["outputs"] == ["with_subs"]
+    assert "no_subs" not in item["instructions"] and "자막 없는" not in item["instructions"]
+
+
+@needs_ffmpeg
+def test_with_subs_only_makes_done_and_no_subs_still_ok(env, videos):
+    from tests.test_muse_results import result_rows, status_of, upload
+
+    a, _, _ = env
+    token, post, clip, after = setup_request(a)
+    item = only_item(token)
+    assert upload(token, item["id"], {"with_subs": videos["good"]}).status_code == 200
+    assert status_of(item["id"]) == models.MUSE_DONE
+    assert upload(token, item["id"], {"no_subs": videos["good"]}).status_code == 200  # 예전 요청 호환
+    assert [row.variant for row in result_rows(item["id"])] == ["no_subs", "with_subs"]
+
+
+def test_delete_request_unauthorized_and_others_404(env):
+    a, b, _ = env
+    token, post, clip, after = setup_request(a)
+    item = only_item(token)
+    with TestClient(app) as anonymous:
+        assert anonymous.delete(f"/api/muse/requests/{item['id']}").status_code == 401
+    assert b.delete(f"/api/muse/requests/{item['id']}").status_code == 404
+    assert a.delete("/api/muse/requests/999999").status_code == 404
+    assert request_row(item["id"]) is not None
+
+
+def test_delete_taken_request_leaves_feed_and_media_404(env):
+    a, _, _ = env
+    token, post, clip, after = setup_request(a)
+    item = only_item(token)  # 피드로 가져간(taken) 상태
+    title, caption = _sample_urls(item)
+    font = media_path(item["fonts"][0]["url"])
+    photo = media_path(item["scenes"][0]["url"])
+    assert get_media(title, token).status_code == 200
+    folder = Path(get_settings().upload_dir) / f"muse/{item['id']}"
+    assert list(folder.glob("sample-*.png"))
+    assert a.delete(f"/api/muse/requests/{item['id']}").status_code == 204
+    assert request_row(item["id"]) is None
+    assert feed(token).json()["items"] == []
+    for path in (title, caption, font, photo):
+        assert get_media(path, token).status_code == 404
+    assert not folder.exists()
+
+
+@needs_ffmpeg
+def test_delete_done_request_removes_results_and_folder(env, videos):
+    from tests.test_muse_results import result_rows, upload
+
+    a, _, _ = env
+    token, post, clip, after = setup_request(a)
+    item = only_item(token)
+    assert upload(token, item["id"], {"with_subs": videos["good"]}).status_code == 200
+    folder = Path(get_settings().upload_dir) / f"muse/{item['id']}"
+    assert any(folder.glob("with_subs-*.mp4"))
+    assert a.delete(f"/api/muse/requests/{item['id']}").status_code == 204
+    assert result_rows(item["id"]) == [] and not folder.exists()
+    assert a.get("/api/muse/requests").json()["requests"] == []

@@ -34,7 +34,8 @@ logger = logging.getLogger("app")
 
 SPEC_VERSION = 1
 STYLES = (models.CLIP_STYLE_STORY, models.CLIP_STYLE_SHORTS)  # 자막 모양을 고르는 스타일만 뮤즈에게 맡긴다
-INSTRUCTIONS = "scenes·caption·fonts·samples를 그대로 따르고, 바꾼 것은 결과 올릴 때 notes로 알려 주세요"
+INSTRUCTIONS = "scenes·caption·fonts·samples를 그대로 따르고, 자막이 들어간 영상 하나만 with_subs로 올려 주세요. 바꾼 것은 결과 올릴 때 notes로 알려 주세요"
+OUTPUTS = ["with_subs"]  # 12-12 사용자 결정: 뮤즈는 자막 있는 판 하나만 만든다
 REFERENCE_NOTE = "참고용: 뮤즈가 똑같이 따르기 어려워 비슷하게만 맞춰 주세요"
 SAMPLE_KINDS = {"s": "title", "t": "caption"}  # 서명 주소 종류 → 견본 이름
 FONT_KINDS = ("f", "g")  # spec fonts[0], fonts[1]
@@ -124,6 +125,7 @@ def build(clip: models.Clip, post: models.Post, music_title: str = "") -> dict:
                   "at": last["at"], "seconds": last["seconds"], "place": "center_outro"}
     return {
         "version": SPEC_VERSION,
+        "outputs": list(OUTPUTS),  # 새 요청만 이 칸이 있다(예전 요청의 no_subs 결과는 화면에서 접어 둔다)
         "clip_id": clip.id,
         "style": clip.style,
         "headline_raw": clip.headline or "",
@@ -173,6 +175,7 @@ def feed_fields(spec: dict, request_id: int, sign) -> dict:
     return {
         "follow": "strict",
         "instructions": INSTRUCTIONS,
+        "outputs": list(OUTPUTS),
         "style": spec.get("style"),
         "headline": spec.get("headline"),
         "caption": spec.get("caption"),

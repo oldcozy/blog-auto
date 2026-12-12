@@ -28,7 +28,7 @@ from pathlib import Path
 from threading import Lock
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
@@ -456,7 +456,8 @@ def request_view(item: models.MuseRequest | None, *, post_title: str | None = No
     if item is None:
         return None
     view = {"id": item.id, "post_id": item.post_id, "status": item.status, "note": item.note or "",
-            "clip_id": item.clip_id, "has_spec": isinstance(item.spec, dict), "notes": item.notes or "",
+            "clip_id": item.clip_id, "has_spec": isinstance(item.spec, dict),
+            "subs_only": isinstance(item.spec, dict) and item.spec.get("outputs") == muse_spec.OUTPUTS, "notes": item.notes or "",
             "created_at": _iso(item.created_at), "taken_at": _iso(item.taken_at), "updated_at": _iso(item.updated_at),
             "results": [result_view(row) for row in sorted(
                 item.results, key=lambda row: models.MUSE_VARIANTS.index(row.variant))]}
@@ -644,6 +645,27 @@ def resend_request(request_id: int, user: models.User = Depends(current_user),
     bump_version(session, user.id)
     session.commit()
     return {"request": request_view(item)}
+
+
+@router.delete("/muse/requests/{request_id}", status_code=204)
+def delete_request(request_id: int, user: models.User = Depends(current_user),
+                   session: Session = Depends(get_session)) -> Response:
+    """뮤즈 요청 지우기(주인만, 남의 것·없는 것은 404). 대기·가져감이면 먼저 취소로 바꾼 같은 트랜잭션에서 행과 결과 행을 지운다.
+
+    커밋이 끝난 뒤에 muse/<id>/ 폴더(결과 영상·견본·임시 파일)를 지운다(업로드 폴더 안일 때만)."""
+    item = session.get(models.MuseRequest, request_id, with_for_update=True)
+    if item is None or item.owner_id != user.id:
+        raise HTTPException(404, "요청을 찾을 수 없습니다")
+    if item.status in models.MUSE_OPEN:
+        item.status = models.MUSE_CANCELLED
+        session.flush()
+    session.delete(item)  # 결과 행은 ORM cascade로 같이 지운다
+    bump_version(session, user.id)
+    session.commit()
+    muse_results.remove_request_files([request_id])
+    muse_spec.remove_samples(request_id)
+    logger.info("muse request deleted", extra={"job_id": request_id, "stage": "muse"})
+    return Response(status_code=204)
 
 
 def _token_view(row: models.MuseFeedToken | None) -> dict:

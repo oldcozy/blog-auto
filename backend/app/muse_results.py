@@ -1,7 +1,7 @@
 """뮤즈로 영상 만들기 2단계: 뮤즈가 만든 영상을 돌려받는 길(docs/tasks/muse-feed.md "2단계").
 
 - `POST /api/muse/results`(로그인 쿠키 없이 여는 셋째 경로, 정확히 이 경로만): 피드와 같은 Bearer 열쇠.
-  multipart 칸 `request_id`(피드 항목 id), `with_subs`·`no_subs`(mp4, 각각 선택·하나 이상 필수).
+  multipart 칸 `request_id`(피드 항목 id), `with_subs`(mp4, 새 요청은 이것 하나만), `no_subs`(예전 요청 호환으로만 받는다, 하나 이상 필수).
   검사 순서: 인증 → 한도(열쇠마다 분당 10, 피드·미디어와 따로) → 크기(요청 하나 95MB, 디스크 남은 공간 2GB) →
   그 열쇠 주인의 taken·done 요청인가(아니면 모두 같은 404) → ffprobe(mp4/mov, h264, 소리는 aac, 120초 이하, 아니면 422).
   본문은 메모리에 통째로 올리지 않고 업로드 폴더의 임시 파일로 흘려 쓰며 센다(넘는 순간 끊고 지운다).
@@ -51,7 +51,7 @@ REQUEST_ID_MAX = 2 ** 31 - 1  # 이보다 큰 id는 없다(Postgres integer). �
 RECEIVABLE = (models.MUSE_TAKEN, models.MUSE_DONE)
 TOO_LARGE = "파일을 하나씩 올려 주세요(요청 한 번에 95MB까지)"
 VIDEO_FORMATS = {"mov", "mp4", "m4a", "3gp", "3g2", "mj2"}  # ffprobe format_name "mov,mp4,m4a,3gp,3g2,mj2"
-VARIANT_LABELS = {"with_subs": "자막 있음", "no_subs": "자막 없음"}
+VARIANT_LABELS = {"with_subs": "뮤즈 영상", "no_subs": "예전 자막 없는 판"}
 
 
 class UploadRejected(Exception):
