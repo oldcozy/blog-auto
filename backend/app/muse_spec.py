@@ -126,21 +126,30 @@ def card_draw(card, names: list[str], store: dict) -> dict:
             line.update({"text": item.text, "lines": list(item.lines), "font": captions.font_info(key),
                          "font_index": names.index(key) if key in names else None, "size": item.face.size,
                          "color": captions.color_hex(item.color), "line_gap": item.gap})
+            if item.ink:  # 기본형·쇼츠 모양: 테두리·그림자·상자까지 그 글자 모양 그대로
+                info = captions.ink_info(item.ink)
+                line.update({"align": item.align, "stroke": info["stroke"], "shadow": info["shadow"],
+                             "text_box": info["box"], "letter_spacing": info["letter_spacing"]})
+            elif item.stroke:
+                line["stroke"] = {"width": item.stroke, "color": captions.color_hex(item.stroke_fill)}
             if item.box:
                 x0, y0, x1, y1, radius, color = item.box
                 line["box"] = {"x": x0, "y": round(y0, 1), "width": x1 - x0, "height": round(y1 - y0, 1),
                                "radius": radius, "color": captions.color_hex(color)}
         lines.append(line)
     x0, y0, x1, y1 = card.shade
+    theme = card.theme  # 줄마다 align이 있으면 그 줄이 우선(가운데 정렬 줄은 x가 가운데 좌표)
     return {"kind": "end_card", "align": "left", "left": SAFE_LEFT, "width": TEXT_WIDTH,
-            "shade": {"box": [x0, y0, x1, y1], "color": captions.color_hex(end_card.BG), "alpha": end_card.SHADE_ALPHA},
+            "shade": {"box": [x0, y0, x1, y1], "color": captions.color_hex(theme.shade_color), "alpha": theme.shade_alpha},
             "lines": lines, "store": store}
 
 
-def story_card(key: str, style: str, headline: str, post=None):
-    """해설형 끝 카드 계획과 그 재료(가게 이름·지역·정보 줄). post가 없으면(예전 spec) 재료 없이 노란 상자만."""
+def story_card(key: str, style: str, headline: str, post=None, text: str = ""):
+    """끝 카드 계획과 그 재료(가게 이름·지역·정보 줄). post가 없으면(예전 spec) 재료 없이 상자만.
+    text는 쇼츠 끝 장면 글('가게 · 지역', 가게 이름을 따로 못 찾을 때만 쓴다)."""
     from app.clips.render import Look, RenderError
     from app.clips.script import look_for
+    from app.clips.style_shorts import ShortsStyle
     from app.clips.style_story import StoryStyle
 
     fx = fx_rules.resolve({"caption": key}, style)
@@ -148,23 +157,29 @@ def story_card(key: str, style: str, headline: str, post=None):
     look = replace(base, effects=fx)
     store = {"name": look.store_name, "area": look.area, "info": [list(row) for row in look.store_info]}
     try:
+        if style == models.CLIP_STYLE_SHORTS:
+            shorts = ShortsStyle(look)
+            plan = shorts.end_card_plan(text, shorts.title_bottom(Image.new("RGBA", (WIDTH, HEIGHT), (0, 0, 0, 0))))
+            return plan, store
         return StoryStyle(look).end_card_plan(), store
     except RenderError as error:
         raise SpecError(str(error)) from None
 
 
 def ending_draw(key: str, names: list[str], style: str, card: dict | None = None) -> dict:
-    """끝 강조 그리는 법. 해설형은 정보형과 같은 끝 카드(card_draw), 쇼츠는 style_shorts의 실제 값에서 뽑는다.
-    쇼츠: dim은 끝 장면 전체를 어둡게 하는 색(RGBA), tagline은 글자 모양, 가게 이름·지역 아래라 name_top에서 이어진다."""
+    """끝 카드 그리는 법. 두 형 모두 공통 함수(end_card.py)의 계획에서 뽑은 card_draw(줄마다 글꼴·크기·색·자리·상자)다.
+    예전 쇼츠 spec(draw가 없는 center_outro)을 읽을 때는 이 함수가 빈 카드 없이 예전 모양(dim·tagline)을 만들어 낸다."""
     from app.clips import style_shorts as shorts
     from app.clips.render import SAFE_LEFT, TEXT_WIDTH
 
+    if card is not None:
+        return card
     if style == models.CLIP_STYLE_STORY:
-        return card if card is not None else card_draw(*_card_args(key, style, "", names))
+        return card_draw(*_card_args(key, style, "", names))
     found = captions.look(key, style)
     draw = {"left": SAFE_LEFT, "width": TEXT_WIDTH, "align": "center", "dim": list(shorts.OUTRO_DIM),
             "tagline": _ink_draw(shorts.tagline_ink(found), names, 2)}
-    draw["name_top"] = shorts.OUTRO_TOP
+    draw["name_top"] = 760
     draw["name"] = _ink_draw(found.name, names, 2)
     return draw
 
@@ -248,9 +263,11 @@ def build(clip: models.Clip, post: models.Post, music_title: str = "") -> dict:
         if ending and headline:
             headline["until"] = round(total + OUTRO_SECONDS, 2)
     else:
-        ending = {"text": "\n".join(part for part in (limits.plain_text(last["text"]), limits.OUTRO_TAGLINE) if part),
-                  "at": last["at"], "seconds": last["seconds"], "place": "center_outro",
-                  "draw": ending_draw(key, names, clip.style)}
+        # 쇼츠: 마지막 장면 위에 끝 카드(해설형과 같은 공통 카드, 모양은 쇼츠 자막 모양). 장면 길이 안에서 보인다
+        plan, store = story_card(key, clip.style, limits.clean_top_title(clip.headline or ""), post,
+                                 limits.plain_text(last["text"]))
+        ending = {"text": limits.OUTRO_TAGLINE, "at": last["at"], "seconds": last["seconds"], "place": "center_outro",
+                  "kind": "end_card", "draw": ending_draw(key, names, clip.style, card_draw(plan, names, store))}
     return {
         "version": SPEC_VERSION,
         "outputs": list(OUTPUTS),  # 새 요청만 이 칸이 있다(예전 요청의 no_subs 결과는 화면에서 접어 둔다)
@@ -464,7 +481,10 @@ def _overlay(spec: dict, scene: dict, which: str) -> Image.Image:
         return layer
     from app.clips.style_shorts import ShortsStyle
 
-    renderer = ShortsStyle(Look(style=style, headline=spec.get("headline_raw") or "", effects=fx))
+    store = ((spec.get("ending") or {}).get("draw") or {}).get("store") or {}  # spec에 굳힌 가게 정보(끝 카드 견본)
+    renderer = ShortsStyle(Look(style=style, headline=spec.get("headline_raw") or "", effects=fx,
+                                store_name=str(store.get("name") or ""), area=str(store.get("area") or ""),
+                                store_info=tuple((str(a), str(b)) for a, b in (store.get("info") or []))))
     out = io.BytesIO()
     kind = {"title": "hook", "caption": "body", "outro": "outro"}[which]
     renderer.caption_png(limits.strip_breaks(text), kind, out)
