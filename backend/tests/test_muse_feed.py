@@ -538,13 +538,28 @@ def test_rate_limit_31st_request(muse_env):
         assert anonymous.get("/api/muse/media/p1.2.3").status_code == 429
 
 
-def test_rate_limit_shared_by_feed_and_media(muse_env):
+def test_rate_limit_feed_and_media_counted_separately(muse_env):
+    a, _, _ = muse_env
+    token, path, _ = _feed_photo(a)  # 피드 1번
+    with TestClient(app) as anonymous:
+        # 미디어는 분당 300번까지, 피드 횟수에 깎이지 않는다
+        for _ in range(muse.MEDIA_RATE_LIMIT):
+            assert anonymous.get(path, headers=bearer(token)).status_code == 200
+        assert anonymous.get(path, headers=bearer(token)).status_code == 429
+        # 미디어가 한도에 닿아도 피드는 남은 29번을 그대로 쓴다
+        for _ in range(muse.RATE_LIMIT - 1):
+            assert anonymous.get("/api/muse/feed", headers=bearer(token)).status_code == 200
+        assert anonymous.get("/api/muse/feed", headers=bearer(token)).status_code == 429
+
+
+def test_rate_limit_feed_does_not_eat_media(muse_env):
     a, _, _ = muse_env
     token, path, _ = _feed_photo(a)  # 피드 1번
     with TestClient(app) as anonymous:
         for _ in range(muse.RATE_LIMIT - 1):
-            assert anonymous.get(path, headers=bearer(token)).status_code == 200
-        assert anonymous.get(path, headers=bearer(token)).status_code == 429
+            assert anonymous.get("/api/muse/feed", headers=bearer(token)).status_code == 200
+        assert anonymous.get("/api/muse/feed", headers=bearer(token)).status_code == 429
+        assert anonymous.get(path, headers=bearer(token)).status_code == 200
 
 
 # ---------------------------------------------------------------- 인증 예외

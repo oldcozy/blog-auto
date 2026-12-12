@@ -40,7 +40,8 @@ router = APIRouter(prefix="/api")
 FEED_PATH = "/api/muse/feed"  # 정확히 이 경로만 공개
 MEDIA_PREFIX = "/api/muse/media/"  # 이 접두사 아래만 공개
 MEDIA_TTL = 48 * 3600  # 미디어 서명 주소 유효 시간(초)
-RATE_LIMIT = 30  # 열쇠마다 RATE_WINDOW초 안
+RATE_LIMIT = 30  # 피드: 열쇠마다 RATE_WINDOW초 안(틀린 열쇠의 공통 칸도 이 한도)
+MEDIA_RATE_LIMIT = 300  # 미디어: 열쇠마다 따로(사진 많은 글도 피드 한 번 뒤 다 받게)
 RATE_WINDOW = 60
 COMMON_BUCKET = "-"  # 헤더가 없거나 틀린 열쇠가 같이 쓰는 칸
 NOTE_MAX = 200
@@ -70,8 +71,8 @@ def reset_limits() -> None:
         _hits.clear()
 
 
-def _allow(bucket: str) -> bool:
-    """이 칸의 요청을 하나 센다. 지난 RATE_WINDOW초에 RATE_LIMIT번을 넘으면 False."""
+def _allow(bucket: str, limit: int = RATE_LIMIT) -> bool:
+    """이 칸의 요청을 하나 센다. 지난 RATE_WINDOW초에 limit번을 넘으면 False."""
     with _hits_lock:
         now = time.monotonic()
         for key in list(_hits):
@@ -81,7 +82,7 @@ def _allow(bucket: str) -> bool:
             if not entries:
                 del _hits[key]
         entries = _hits.setdefault(bucket, deque())
-        if len(entries) >= RATE_LIMIT:
+        if len(entries) >= limit:
             return False
         entries.append(now)
         return True
@@ -197,7 +198,7 @@ def _base_url(request: Request) -> str:
 def muse_feed(request: Request, session: Session = Depends(get_session)):
     """이 열쇠 계정의 완성 글(approved·published)에 걸린 waiting 요청만 내보내고 taken으로 바꾼다."""
     row = _bearer_row(request, session)
-    if not _allow(row.token_hash if row is not None else COMMON_BUCKET):
+    if not (_allow(f"feed:{row.token_hash}") if row is not None else _allow(COMMON_BUCKET)):
         return _limited()
     if row is None:
         return _unauthorized()
@@ -267,7 +268,7 @@ def muse_media(signed: str, request: Request, session: Session = Depends(get_ses
 
     사진은 모자이크·EXIF 제거된 파일(display_path), 영상은 변환이 끝난 처리본(filename)만 낸다."""
     row = _bearer_row(request, session)
-    if not _allow(row.token_hash if row is not None else COMMON_BUCKET):
+    if not (_allow(f"media:{row.token_hash}", MEDIA_RATE_LIMIT) if row is not None else _allow(COMMON_BUCKET)):
         return _limited()
     if row is None or not _secret_ok():
         return _unauthorized()
