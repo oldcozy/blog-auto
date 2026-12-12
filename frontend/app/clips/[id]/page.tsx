@@ -56,7 +56,7 @@ type Draft = {
   sound: ClipSound;
   /** 자막 스타일(7단계). 효과 묶음은 화면에서 고르지 않는다('추가 4'). */
   captionLook: ClipCaption | "";
-  /** 해설형 끝의 작은 '자세한 후기는 블로그에'(8단계). */
+  /** 해설형 끝의 큰 '자세한 후기는 블로그에서' 카드(8단계 작은 안내를 12-12에 바꿈). */
   blogTag: boolean;
   /** 만들 곳(뮤즈 3단계). */
   maker: ClipMaker;
@@ -409,7 +409,7 @@ export default function ClipPage() {
   const headlineOver =
     draft.style === "info"
       ? visibleLength(infoHeadline(draft.headline)) > CLIP_LIMITS.headlineMax
-      : draft.style === "shorts"
+      : draft.style === "shorts" || draft.style === "story"
         ? top.small.length > CLIP_LIMITS.topSmallMax || topBigLength > CLIP_LIMITS.topBigMax
         : false;
   const converting = (clip.media ?? []).filter((m) => m.status === "queued" || m.status === "converting").length;
@@ -775,7 +775,7 @@ export default function ClipPage() {
                   />
                 </>
               )}
-              {draft.style === "shorts" && (
+              {(draft.style === "shorts" || draft.style === "story") && (
                 <>
                   <label htmlFor="clip-top-small">
                     위 제목 · 작은 줄{" "}

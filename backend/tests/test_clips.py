@@ -960,3 +960,42 @@ def test_patch_shorts_top_title_marks_video_stale(client):
     assert changed["headline"] == "작은 줄\n큰 줄 하나\n큰 줄 둘" and changed["status"] == models.CLIP_READY
     cleared = client.patch(f"/api/clips/{clip['id']}", json={"headline": "\n"}).json()
     assert cleared["headline"] == ""
+
+
+# ---------- 해설형도 위 고정 제목(12-12) ----------
+
+def test_story_prompt_asks_top_title_and_reads_it():
+    import dataclasses
+
+    request = dataclasses.replace(_request(), style="story")
+    prompt = script.build_prompt(request)
+    assert "top_title" in prompt and '"top_title": {"small"' in prompt
+    shorts = script.build_prompt(dataclasses.replace(request, style="shorts"))
+    sentence = "영상 내내 위에 고정되는 제목. small은 작은 한 줄(16자 안팎, 기획의 느낌을 담은 말), big은 큰 제목(두 줄까지, 줄마다 12자 안팎"
+    assert sentence in prompt and sentence in shorts  # 쇼츠와 같은 문장
+    answer = {"plan": _plan(), "caption": "설명", "hashtags": [],
+              "scenes": [{"photo": 1, "text": "트리가 / ==네 군데== 있어요", "seconds": 2.5}] * 7,
+              "top_title": {"small": "연말에 가기 좋은 곳", "big": "트리가 네 군데 있는\n구미 카페"}}
+    result = script.write_script(request, lambda p, r: json.dumps(answer))
+    assert result.headline == "연말에 가기 좋은 곳\n트리가 네 군데 있는\n구미 카페"
+    answer["top_title"] = "문자열이라 모양이 틀림"
+    assert script.write_script(request, lambda p, r: json.dumps(answer)).headline == ""  # 틀리면 위 제목 없음(다시 묻지 않는다)
+    answer.pop("top_title")
+    assert script.write_script(request, lambda p, r: json.dumps(answer)).headline == ""
+
+
+def test_story_look_draws_top_title_only_when_saved(client):
+    post = _post(client)
+    with SessionLocal() as session:
+        row = session.get(models.Post, post["id"])
+        assert script.look_for(row, "story", "").headline == ""  # 비면 가게 이름으로 채우지 않는다(예전 클립 그대로)
+        assert script.look_for(row, "story", "작은 줄\n큰 줄").headline == "작은 줄\n큰 줄"
+
+
+def test_patch_story_top_title_marks_video_stale(client):
+    post = _post(client)
+    clip = client.post("/api/clips", json={"post_id": post["id"], "style": "story", "make_script": False}).json()
+    clip = client.patch(f"/api/clips/{clip['id']}", json={"scenes": _scenes()}).json()
+    _set(models.Clip, clip["id"], status=models.CLIP_DONE, video_path="clips/x/clip-1.mp4")
+    changed = client.patch(f"/api/clips/{clip['id']}", json={"headline": "작은 줄\n큰 줄 하나\n큰 줄 둘"}).json()
+    assert changed["headline"] == "작은 줄\n큰 줄 하나\n큰 줄 둘" and changed["status"] == models.CLIP_READY

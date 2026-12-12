@@ -208,7 +208,7 @@ def test_real_story_render_has_chunks_and_no_cards(tmp_path):
          str(result.path)], capture_output=True, text=True, check=True).stdout)
     codecs = {s["codec_name"]: s for s in probe["streams"]}
     assert codecs["h264"]["height"] == 1920 and "aac" in codecs
-    assert abs(float(probe["format"]["duration"]) - 6.0) < 0.2
+    assert abs(float(probe["format"]["duration"]) - 8.0) < 0.2
     work = tmp_path / "work"
     assert list(work.glob("chunk-0-*.png")) and list(work.glob("chunk-2-*.png"))  # 첫·마지막 장면도 자막 덩어리
     assert not list(work.glob("card-*.png"))  # 인트로·아우트로 카드 없음('추가 7')

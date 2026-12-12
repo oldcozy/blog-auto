@@ -236,4 +236,4 @@ def test_real_render_with_effects(tmp_path, preset, color):
     result = render.render(scenes, music, tmp_path / "out.mp4", tmp_path / "work", look)
     probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,width,height:format=duration",
                             "-of", "csv=p=0", str(result.path)], capture_output=True, text=True).stdout
-    assert "1080,1920" in probe and abs(result.seconds - 8.2) < 0.2
+    assert "1080,1920" in probe and abs(result.seconds - 10.2) < 0.2

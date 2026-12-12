@@ -248,7 +248,9 @@ def _style_rules(request: ScriptRequest) -> tuple[str, str, str, str]:
 4. 가운데 장면: 메뉴를 먹은 순서나 둘러본 순서대로 {STORY_MENUS[0]}~{STORY_MENUS[1]}가지. 메뉴마다 1~2문장, "이름 → 맛·식감 하나"(예: "소금빵은 / 겉이 얇게 바삭해요"). 가격·숫자는 글에 있는 그대로 메뉴와 붙여서, 가격은 앞쪽에서 말합니다. 글에 아쉬운 점이 있으면 솔직하게 하나까지만. 구간마다 한글 8~20음절({rules.text_max}자 안쪽, 한 줄, " / " 표시는 세지 않음)이고, 그 구간 말에 맞는 사진(또는 직접 찍은 소재)을 고릅니다.
 5. 마지막 장면: 한 문장으로 끝냅니다(추천 한마디나 짧은 질문). 사진은 첫 장면과 같은 사진(서버가 맞춥니다). 주소·영업시간·"자세한 건 블로그에" 같은 안내는 영상에서 말하지 않습니다(설명란에 앱이 붙입니다).
 6. 해설 전체는 한글 약 {round(STORY_SECONDS[0] * limits.SYLLABLES_PER_SECOND)}~{round(STORY_SECONDS[1] * limits.SYLLABLES_PER_SECOND)}음절(초당 {limits.SYLLABLES_PER_SECOND:g}음절로 읽어 {STORY_SECONDS[0]}~{STORY_SECONDS[1]}초). 장면 길이는 서버가 읽는 속도로 정하니 seconds는 대강 적어도 됩니다.
+7. top_title: 영상 내내 위에 고정되는 제목. small은 작은 한 줄(16자 안팎, 기획의 느낌을 담은 말), big은 큰 제목(두 줄까지, 줄마다 12자 안팎, 줄 바꿈은 \\n). 고른 기획에서 나오고 사실은 재료에 있는 것만. 물음표·느낌표 없이.
 {STORY_TEXT_RULES}"""
+        example = example.replace('"scenes"', '"top_title": {{"small": "작은 줄", "big": "큰 제목 첫 줄\\n둘째 줄"}}, "scenes"', 1)
     elif request.style == "info":
         intro = (f"한국 맛집 정보 쇼츠처럼 위쪽에 큰 제목 띠가 내내 고정되고 가운데 사진, 아래 자막이 나오는 세로 영상"
                  f"({rules.total_min:g}~{rules.total_max:g}초)입니다.")
@@ -281,8 +283,8 @@ def look_for(post, style: str, headline: str = ""):
     if request.store_name:
         place = place.replace(request.store_name, "")
     info = tuple((name, value) for name, value in request.store_info if name in ("주소", "영업시간", "전화"))
-    if style == "shorts":
-        top = limits.clean_top_title(headline)  # 비면 위 제목을 그리지 않는다
+    if style in ("shorts", "story"):
+        top = limits.clean_top_title(headline)  # 비면 위 제목을 그리지 않는다(예전 해설형 클립도 그대로)
     else:
         top = limits.headline_for_style(headline, style) or request.store_name
     return Look(
@@ -508,7 +510,7 @@ def finish(data: dict, request: ScriptRequest) -> ClipScript:
     headline = ""
     if request.style == "info":  # 정보형 위 제목. 빠지면 가게 이름
         headline = limits.clean_headline(data.get("headline") or "") or limits.clean_headline(request.store_name)
-    elif request.style == "shorts":  # 쇼츠 자막형 위 고정 제목(작은 줄\n큰 줄). 빠지면 없음(영상에 안 그림)
+    elif request.style in ("shorts", "story"):  # 쇼츠 자막형·해설형 위 고정 제목(작은 줄\n큰 줄). 빠지면 없음(영상에 안 그림)
         headline = limits.clean_top_title(data.get("top_title") or "")
     try:
         scenes = limits.normalize_ai_scenes(data["scenes"], len(request.photos), request.store_label, request.style,
@@ -621,7 +623,7 @@ def fake_answer(prompt: str, request: ScriptRequest) -> str:
     }
     if request.style == "info":
         answer["headline"] = f"{request.area.split()[-1] if request.area else ''} ==맛집== {name}".strip()
-    elif request.style == "shorts":
+    elif request.style in ("shorts", "story"):
         answer["top_title"] = {"small": "천천히 둘러보기 좋은 곳",
                                "big": f"{request.area.split()[-1] if request.area else ''} {name}".strip()}
     return json.dumps(answer, ensure_ascii=False)

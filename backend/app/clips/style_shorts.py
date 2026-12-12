@@ -34,9 +34,41 @@ TOP_SMALL_LINES, TOP_BIG_LINES = 1, 2  # 작은 줄·큰 줄의 최대 줄 수(�
 # 마지막 장면
 OUTRO_AREA_SIZE, TAGLINE_SIZE = 46, 40
 OUTRO_TOP = 760
+OUTRO_DIM = (0, 0, 0, 80)  # 끝 장면에서 글자가 읽히게 사진을 아주 조금만 어둡게
 
 ZOOM = 1.04  # 세로 사진의 아주 느린 확대·축소 폭
 END_FADE = 0.45
+
+
+# ---------- 해설형도 같이 쓰는 그리기(위 제목·가운데 자막·끝 강조) ----------
+
+def paint_top_title(layer: Image.Image, cap: captions.CaptionLook, small_title: str, big_title: list[str]) -> None:
+    """위 고정 제목: 작은 줄 + 큰 줄(두 줄까지). 둘 다 비면 그리지 않는다."""
+    cx = SAFE_LEFT + TEXT_WIDTH / 2
+    top = TOP_Y
+    if small_title:
+        ink = cap.top_small
+        lines, face = richtext.fit_ink(small_title, ink, TEXT_WIDTH, TOP_SMALL_LINES)
+        _, bottom = richtext.paint_block(layer, lines, face, cx, top, ink)
+        top = bottom + TOP_GAP + (2 * ink.pad[1] if ink.box else 0)
+    if big_title:
+        ink = cap.top_big
+        lines, face = richtext.fit_ink("\n".join(big_title), ink, TEXT_WIDTH, TOP_BIG_LINES)
+        richtext.paint_block(layer, lines, face, cx, top + (ink.pad[1] if ink.box else 0), ink)
+
+
+def paint_caption(layer: Image.Image, text: str, ink: richtext.Ink, center_y: float = CENTER_Y) -> None:
+    """자막 한 덩어리(최대 2줄). 강조 색은 쓰지 않는다(표시는 지운다)."""
+    parts = [part for part in limits.plain_text(text).split("\n") if part.strip()]
+    if len(parts) > 2:  # 예전 숏폼 대본(3구절)은 한 줄로 모아 두 줄 안에 다시 나눈다
+        parts = [" ".join(parts)]
+    lines, face = richtext.fit_ink("\n".join(parts), ink, TEXT_WIDTH, 2)
+    height = richtext.ink_height(lines, face, ink)
+    richtext.paint_block(layer, lines, face, SAFE_LEFT + TEXT_WIDTH / 2, center_y - height / 2, ink)
+
+
+def tagline_ink(cap: captions.CaptionLook) -> richtext.Ink:
+    return cap.sub.sized(TAGLINE_SIZE, TAGLINE_SIZE)
 
 
 class ShortsStyle:
@@ -51,33 +83,16 @@ class ShortsStyle:
     # ---------- 그림 ----------
 
     def _top_title(self, layer: Image.Image) -> None:
-        """위 고정 제목: 작은 줄 + 큰 줄(두 줄까지). 둘 다 비면 그리지 않는다."""
-        cx = SAFE_LEFT + TEXT_WIDTH / 2
-        top = TOP_Y
-        if self.small_title:
-            ink = self.cap.top_small
-            lines, face = richtext.fit_ink(self.small_title, ink, TEXT_WIDTH, TOP_SMALL_LINES)
-            _, bottom = richtext.paint_block(layer, lines, face, cx, top, ink)
-            top = bottom + TOP_GAP + (2 * ink.pad[1] if ink.box else 0)
-        if self.big_title:
-            ink = self.cap.top_big
-            lines, face = richtext.fit_ink("\n".join(self.big_title), ink, TEXT_WIDTH, TOP_BIG_LINES)
-            richtext.paint_block(layer, lines, face, cx, top + (ink.pad[1] if ink.box else 0), ink)
+        paint_top_title(layer, self.cap, self.small_title, self.big_title)
 
     def _caption(self, layer: Image.Image, text: str, ink: richtext.Ink, center_y: float = CENTER_Y) -> None:
-        """자막 한 덩어리(최대 2줄). 강조 색은 쓰지 않는다(표시는 지운다)."""
-        parts = [part for part in limits.plain_text(text).split("\n") if part.strip()]
-        if len(parts) > 2:  # 예전 숏폼 대본(3구절)은 한 줄로 모아 두 줄 안에 다시 나눈다
-            parts = [" ".join(parts)]
-        lines, face = richtext.fit_ink("\n".join(parts), ink, TEXT_WIDTH, 2)
-        height = richtext.ink_height(lines, face, ink)
-        richtext.paint_block(layer, lines, face, SAFE_LEFT + TEXT_WIDTH / 2, center_y - height / 2, ink)
+        paint_caption(layer, text, ink, center_y)
 
     def caption_png(self, text: str, kind: str, out: Path) -> None:
         """장면 하나의 그림(1080×1920, 투명): 위 제목 + 자막. kind: hook | body | outro."""
         layer = Image.new("RGBA", (WIDTH, HEIGHT), (0, 0, 0, 0))
         if kind == "outro":
-            layer.paste((0, 0, 0, 80), (0, 0, WIDTH, HEIGHT))  # 글자가 읽히게 사진을 아주 조금만 어둡게
+            layer.paste(OUTRO_DIM, (0, 0, WIDTH, HEIGHT))
         self._top_title(layer)
         if kind == "outro":
             self._outro(layer, text)
@@ -99,8 +114,7 @@ class ShortsStyle:
             area_ink = ink.sized(OUTRO_AREA_SIZE, 30)
             lines, face = richtext.fit_ink(area, area_ink, TEXT_WIDTH, 1)
             _, bottom = richtext.paint_block(layer, lines, face, cx, bottom + 24, area_ink)
-        tag = self.cap.sub.sized(TAGLINE_SIZE, TAGLINE_SIZE)
-        self._caption(layer, limits.OUTRO_TAGLINE, tag, bottom + 60 + TAGLINE_SIZE / 2)
+        self._caption(layer, limits.OUTRO_TAGLINE, tagline_ink(self.cap), bottom + 60 + TAGLINE_SIZE / 2)
 
     # ---------- 장면 조각 ----------
 

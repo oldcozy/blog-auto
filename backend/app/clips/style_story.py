@@ -11,10 +11,12 @@
 - 컷: 1.5초가 넘는 장면은 같은 그림을 다른 구도(넓게 → 가깝게, 다른 부분)로 2~3컷 나눈다(평균 컷 약 1.2초). 컷은 한 장면 조각
   안에서 zoompan·crop 식으로만 바꿔 ffmpeg를 더 부르지 않는다(노트북 render 시간·메모리를 늘리지 않게). 자막 덩어리 시간은 컷과 따로 간다
 - 글자 모양은 고른 자막 스타일(7단계, app/clips/captions.py, 기본 'clean')
-- 8단계(12-08, 블로그 조회수): 마지막 장면 끝 TAG_SECONDS(장면이 더 짧으면 장면 전체) 동안 아래쪽에 작은 '자세한 후기는 블로그에'
-  (카드·띠·상자 없이 자막 글꼴로 작게, 0.3초 동안 나타남). 편집 효과 blog_tag로 끈다. 마지막 컷에 글자 그림 한 겹만 더한다
+- 9단계(12-12 사용자 결정, 뮤즈 결과를 보고): 쇼츠 자막형과 똑같이 (A) 영상 내내 위에 고정되는 제목(작은 줄·큰 줄, clips.headline,
+  비어 있으면 그리지 않는다 = 예전 해설형 영상은 그대로)과 (B) 끝의 큰 가운데 '자세한 후기는 블로그에서' 카드(사진을 조금 어둡게 하고
+  0.3초 동안 나타남)를 넣는다. 카드는 마지막 장면(추천 한 문장)이 끝난 뒤 OUTRO_SECONDS 동안 같은 사진 위에 붙는다
+  (영상이 그만큼 길어진다). 예전 8단계의 작은 아래쪽 안내(끝 2초)는 이 카드로 바꿨다. 편집 효과 blog_tag로 카드를 끈다
 
-자막 덩어리는 화면 전체가 아니라 자막 띠 크기(1080×CAPTION_BAND) 그림으로 만들어 그 자리에만 겹친다(메모리·계산을 줄인다).
+자막 덩어리는 화면 전체가 아니라 자막 띠 크기(1080×CAPTION_BAND) 그림으로(위 제목은 위쪽 띠 1080×TOP_BAND) 만들어 그 자리에만 겹친다(메모리·계산을 줄인다).
 """
 
 import math
@@ -24,6 +26,7 @@ from PIL import Image
 
 from app.clips import captions, richtext
 from app.clips import scenes as limits
+from app.clips.style_shorts import OUTRO_DIM, TOP_Y, paint_caption, paint_top_title, tagline_ink  # noqa: F401
 from app.clips.render import (
     FPS, HEIGHT, PAN_FROM, PAN_TO, SAFE_LEFT, SOURCE_SCALE, TEXT_WIDTH, WIDTH, Look, SceneJob, ffmpeg_head,
     is_pan_photo, prepare_photo, scene_frames, segment_tail, source_args, source_filter, video_chain,
@@ -46,12 +49,13 @@ PAN_RANGES = ((PAN_FROM, 0.42), (0.62, PAN_TO), (0.4, 0.55))
 VIDEO_SKIP_MAX = 1.5  # 영상 장면 컷 사이에 건너뛰는 원본 시간(초) 상한
 VIDEO_SLACK_MIN = 0.6  # 영상이 장면보다 이만큼은 길어야 컷으로 나눈다
 
-# 끝 블로그 안내(8단계): 자막(가운데 47%, 띠 752~1052)과 아래 안전 영역(아래 400px) 사이
-TAG_TEXT = "자세한 후기는 블로그에"
-TAG_SECONDS = 2.0
-TAG_FADE = 0.3
-TAG_CENTER = 1400
-TAG_BAND = 140
+# 위 고정 제목 그림: 위쪽 띠(쇼츠와 같은 좌표에 그려 위쪽만 잘라 쓴다)
+TOP_BAND = 680
+
+# 끝 블로그 카드(9단계): 마지막 장면이 끝난 뒤 이만큼 더 보인다. 쇼츠 끝 장면(가운데 큰 글씨)과 같은 모양
+OUTRO_SECONDS = 2.0
+OUTRO_FADE = 0.3
+OUTRO_CENTER = HEIGHT // 2
 
 
 def _dim(ink: richtext.Ink) -> tuple:
@@ -65,10 +69,9 @@ def cut_starts(frames: int) -> list[int]:
     return [round(frames * k / count) for k in range(count)]
 
 
-def tag_window(seconds: float) -> tuple[float, float]:
-    """마지막 장면 안에서 블로그 안내가 보이는 (시작, 나타나는 시간): 끝 TAG_SECONDS, 장면이 더 짧으면 처음부터."""
-    start = max(seconds - TAG_SECONDS, 0.0)
-    return start, min(TAG_FADE, max(seconds - start, 0.0) / 2)
+def outro_fade(seconds: float) -> float:
+    """끝 카드가 나타나는 시간(카드가 아주 짧으면 그 절반까지만)."""
+    return min(OUTRO_FADE, max(seconds, 0.0) / 2)
 
 
 def _piecewise(starts: list[int], values: list[str], var: str = "on") -> str:
@@ -134,6 +137,11 @@ class StoryStyle:
     def __init__(self, look: Look):
         self.look = look
         self.cap = captions.look(look.effects.caption, "story")
+        self.small_title, self.big_title = limits.top_title_parts(look.headline)
+
+    def extra_seconds(self, index: int, count: int) -> float:
+        """장면 길이에 더해 이어 붙이는 끝 카드 시간(마지막 장면만, blog_tag를 끄면 없음)."""
+        return OUTRO_SECONDS if index == count - 1 and self.look.effects.blog_tag else 0.0
 
     # ---------- 그림 ----------
 
@@ -180,20 +188,28 @@ class StoryStyle:
                              word_fill=word_fill)
         layer.save(out, "PNG", compress_level=1)
 
-    def tag_png(self, out: Path) -> None:
-        """끝 블로그 안내 한 줄(1080×TAG_BAND, 투명), 가운데."""
-        layer = Image.new("RGBA", (WIDTH, TAG_BAND), (0, 0, 0, 0))
-        ink = captions.tag_ink(self.cap)
-        lines, face = richtext.fit_ink(TAG_TEXT, ink, TEXT_WIDTH, 1)
-        height = richtext.ink_height(lines, face, ink)
-        richtext.paint_block(layer, lines, face, SAFE_LEFT + TEXT_WIDTH / 2, (TAG_BAND - height) / 2, ink)
+    def top_png(self, out: Path) -> bool:
+        """위 고정 제목 그림(1080×TOP_BAND, 투명). 제목이 비어 있으면 그리지 않고 False."""
+        if not (self.small_title or self.big_title):
+            return False
+        layer = Image.new("RGBA", (WIDTH, TOP_BAND), (0, 0, 0, 0))
+        paint_top_title(layer, self.cap, self.small_title, self.big_title)
+        layer.save(out, "PNG", compress_level=1)
+        return True
+
+    def outro_png(self, out: Path) -> None:
+        """끝 카드 그림(1080×1920, 투명): 사진을 조금 어둡게 + 가운데 '자세한 후기는 블로그에서'(쇼츠 끝 장면과 같은 글자)."""
+        layer = Image.new("RGBA", (WIDTH, HEIGHT), (0, 0, 0, 0))
+        layer.paste(OUTRO_DIM, (0, 0, WIDTH, HEIGHT))
+        paint_caption(layer, limits.OUTRO_TAGLINE, tagline_ink(self.cap), OUTRO_CENTER)
         layer.save(out, "PNG", compress_level=1)
 
     # ---------- 장면 조각 ----------
 
     def segment(self, ffmpeg: str, job: SceneJob) -> list[str]:
-        frames = scene_frames(job.scene.seconds)
-        seconds = frames / FPS
+        extra = self.extra_seconds(job.index, job.count)
+        frames = scene_frames(job.scene.seconds + extra)
+        seconds = frames / FPS - extra  # 해설이 끝나는 때(그 뒤는 끝 카드)
         zoom = self.look.effects.zoom  # 편집 효과의 움직임(끄면 1.0, 기본 1.03)
         plan = video_plan(job, frames)
         if plan is not None:  # 영상 장면: 원본의 떨어진 구간을 이어 붙여 컷
@@ -221,22 +237,30 @@ class StoryStyle:
                     png = job.workdir / f"chunk-{job.index}-{chunk_index}-{piece}.png"
                     self.chunk_png(png_text, png, scale, reading)
                     inputs += ["-i", str(png)]
-                    until = f"gte(t,{a:.3f})" if last and b >= end - 1e-6 else f"between(t,{a:.3f},{b:.3f})"
+                    # 마지막 덩어리는 해설이 끝날 때까지만(그 뒤는 끝 카드)
+                    until = f"between(t,{a:.3f},{seconds:.3f})" if last and b >= end - 1e-6 and extra else (
+                        f"gte(t,{a:.3f})" if last and b >= end - 1e-6 else f"between(t,{a:.3f},{b:.3f})")
                     parts.append(f"[{number}:v]format=rgba,{loop}[c{number}]")
                     parts.append(f"[{current}][c{number}]overlay=0:{top}:shortest=1:enable='{until}'[o{number}]")
                     current = f"o{number}"
-        if job.index == job.count - 1 and self.look.effects.blog_tag:
-            number = len(inputs) // 2 + 1  # 0번은 사진·영상, 그 뒤 자막 그림들
-            png = job.workdir / f"tag-{job.index}.png"
-            self.tag_png(png)
+        if extra:  # 끝 카드: 해설이 끝난 뒤 사진을 조금 어둡게 하고 가운데 '자세한 후기는 블로그에서'
+            number = len(inputs) // 2 + 1
+            png = job.workdir / f"outro-{job.index}.png"
+            self.outro_png(png)
             inputs += ["-i", str(png)]
-            start, fade = tag_window(seconds)
-            appear = f",fade=t=in:st={start:.3f}:d={fade:.3f}:alpha=1" if fade > 0 else ""
+            fade = outro_fade(extra)
+            appear = f",fade=t=in:st={seconds:.3f}:d={fade:.3f}:alpha=1" if fade > 0 else ""
             parts.append(f"[{number}:v]format=rgba,{loop}{appear}[tag]")
-            parts.append(f"[{current}][tag]overlay=0:{round(TAG_CENTER - TAG_BAND / 2)}:shortest=1:"
-                         f"enable='gte(t,{start:.3f})'[ot]")
+            parts.append(f"[{current}][tag]overlay=0:0:shortest=1:enable='gte(t,{seconds:.3f})'[ot]")
             current = "ot"
-        end = f",fade=t=out:st={max(seconds - END_FADE, 0):.3f}:d={END_FADE}" if job.index == job.count - 1 else ""
+        top_png = job.workdir / f"top-{job.index}.png"
+        if self.top_png(top_png):  # 위 고정 제목: 영상 처음부터 끝까지(끝 카드의 어둡게 위에 그린다)
+            number = len(inputs) // 2 + 1
+            inputs += ["-i", str(top_png)]
+            parts.append(f"[{number}:v]format=rgba,{loop}[top]")
+            parts.append(f"[{current}][top]overlay=0:0:shortest=1[otop]")
+            current = "otop"
+        end = f",fade=t=out:st={max(frames / FPS - END_FADE, 0):.3f}:d={END_FADE}" if job.index == job.count - 1 else ""
         parts.append(f"[{current}]format=yuv420p,trim=end_frame={frames},setpts=PTS-STARTPTS{end}[v]")
         out = job.workdir / f"scene-{job.index}.mp4"
         return [*ffmpeg_head(ffmpeg), *head, *inputs, "-filter_complex", ";".join(parts), *segment_tail(frames, out)]

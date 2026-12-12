@@ -235,12 +235,66 @@ def test_feed_fields_follow_spec(env):
     assert served.status_code == 200 and served.headers["content-type"] == "image/jpeg"
     assert get_media(media_path(first["url"]), token).status_code == 200
     # 끝 줄·참고·견본·글꼴
-    assert item["ending"]["text"] == "자세한 후기는 블로그에" and item["ending"]["seconds"] == 2.0
-    assert item["headline"] is None  # 해설형은 위 제목이 없다
+    # 해설형도 쇼츠처럼: 끝은 마지막 장면이 끝난 뒤(at = total) 가운데 큰 강조
+    ending = item["ending"]
+    assert (ending["text"], ending["seconds"], ending["at"], ending["place"]) == ("자세한 후기는 블로그에서", 2.0, 7.5, "center_outro")
+    assert ending["draw"]["center_y"] == 960 and ending["draw"]["dim"] == [0, 0, 0, 80]
+    assert item["headline"] is None  # 위 제목은 대본이 만든 값이 있을 때만(이 클립은 비어 있다)
     assert item["reference"]["note"] == muse_spec.REFERENCE_NOTE and "effects" in item["reference"]
-    assert [sample["scene"] for sample in item["samples"]] == ["title", "caption"]
-    assert "/api/muse/media/s" in item["samples"][0]["url"] and "/api/muse/media/t" in item["samples"][1]["url"]
+    assert [sample["scene"] for sample in item["samples"]] == ["title", "caption", "outro"]
+    assert [sample["url"].split("/api/muse/media/")[1][0] for sample in item["samples"]] == ["s", "t", "u"]
     assert [font["family"] for font in item["fonts"]] == [_expected_family("hand")]
+
+
+def test_story_spec_has_headline_and_outro_draw(env):
+    from app.clips import style_shorts as shorts
+    from app.clips import style_story as story
+
+    a, _, _ = env
+    token, post, clip, after = setup_request(a, headline="연말에 가기 좋은 곳\n구미 칼국수 맛집")
+    item = only_item(token)
+    headline = item["headline"]
+    assert {k: v for k, v in headline.items() if k != "draw"} == {
+        "small": "연말에 가기 좋은 곳", "big": ["구미 칼국수 맛집"], "from": 0, "until": 9.5}  # 마지막 장면 7.5 + 끝 강조 2초
+    look = captions.look("hand", "story")
+    assert headline["draw"]["top"] == shorts.TOP_Y and headline["draw"]["small"]["size"] == look.top_small.size
+    index = headline["draw"]["small"]["font_index"]
+    assert index is not None and item["fonts"][index]["family"] == _expected_family(look.top_small.font)  # 위 제목 글꼴도 받는다
+    draw = item["ending"]["draw"]
+    tag = shorts.tagline_ink(look)
+    assert draw["tagline"]["size"] == tag.size and draw["tagline"]["color"] == captions.color_hex(tag.fill)
+    assert draw["center_y"] == story.OUTRO_CENTER and item["ending"]["at"] == item["total_seconds"]
+    assert item["fonts"][draw["tagline"]["font_index"]]["family"] == _expected_family(tag.font)
+    assert "ending이 있으면" in item["instructions"] and "가운데 크게" in item["instructions"]
+
+
+def test_story_spec_without_blog_tag_has_no_ending(env):
+    a, _, _ = env
+    token = make_token(a)
+    post = make_post(a)
+    clip = make_clip(a, post["id"], headline="작은 줄\n큰 줄")
+    patched = a.patch(f"/api/clips/{clip['id']}", json={"effects": {"blog_tag": False}})
+    assert patched.status_code == 200, patched.text
+    assert entrust(a, patched.json()).status_code == 200
+    item = only_item(token)
+    assert item["ending"] is None and item["headline"]["until"] == 7.5
+
+
+def test_old_story_spec_still_feeds(env):
+    """12-12 전 해설형 spec(작은 아래쪽 안내, draw 없음)도 피드가 그대로 나간다."""
+    from sqlalchemy import select
+
+    a, _, _ = env
+    token, post, clip, after = setup_request(a)
+    with SessionLocal() as session:
+        row = session.scalars(select(models.MuseRequest)).first()
+        spec = dict(row.spec)
+        spec["ending"] = {"text": "자세한 후기는 블로그에", "at": 5.5, "seconds": 2.0, "place": "bottom_small"}
+        row.spec = spec
+        session.commit()
+    item = only_item(token)
+    assert item["ending"] == {"text": "자세한 후기는 블로그에", "at": 5.5, "seconds": 2.0, "place": "bottom_small"}
+    assert item["headline"] is None and set(item) == ITEM_KEYS | SPEC_KEYS
 
 
 def test_shorts_spec_has_headline_and_outro(env):
@@ -251,6 +305,7 @@ def test_shorts_spec_has_headline_and_outro(env):
         "small": "연말에 가기 좋은 곳", "big": ["구미 칼국수 맛집"], "from": 0, "until": 7.5}
     assert "draw" in item["headline"]
     assert item["ending"]["text"].endswith("자세한 후기는 블로그에서")
+    assert item["ending"]["draw"]["name_top"] > 0 and "center_y" not in item["ending"]["draw"]
     assert item["caption"] == json.loads(json.dumps(captions.describe("hand", "shorts")))
     assert [font["family"] for font in item["fonts"]] == [_expected_family("hand"), _expected_family("pen")]
 
@@ -475,15 +530,17 @@ def test_deleting_clip_cancels_open_requests_and_samples(env):
     token, post, clip, after = setup_request(a)
     item = only_item(token)
     title, caption = _sample_urls(item)
+    outro = media_path(item["samples"][2]["url"])
     font = media_path(item["fonts"][0]["url"])
     assert get_media(title, token).status_code == 200
+    assert get_media(outro, token).status_code == 200
     folder = Path(get_settings().upload_dir) / f"muse/{item['id']}"
     assert list(folder.glob("sample-*.png"))
     assert a.delete(f"/api/clips/{clip['id']}").status_code == 204
     row = request_row(item["id"])
     assert row.status == models.MUSE_CANCELLED and row.clip_id is None
     assert feed(token).json()["items"] == []
-    for path in (title, caption, font):
+    for path in (title, caption, outro, font):
         assert get_media(path, token).status_code == 404
     assert not list(folder.glob("sample-*.png"))
 
@@ -520,6 +577,12 @@ def test_sample_and_font_url_rules(env, monkeypatch, tmp_path):
     assert get_media(title.replace("/media/s", "/media/t", 1), token).status_code == 404
     assert get_media(font.replace("/media/f", "/media/g", 1), token).status_code == 404
     assert get_media(title.replace("/media/s", "/media/p", 1), token).status_code == 404
+    outro = media_path(item["samples"][2]["url"])
+    assert get_media(outro, token).status_code == 200
+    assert get_media(outro[:-1] + ("0" if outro[-1] != "0" else "1"), token).status_code == 404  # 끝 강조 견본도 위조 서명은 404
+    assert get_media(outro.replace("/media/u", "/media/s", 1), token).status_code == 404
+    assert get_media(outro.replace("/media/u", "/media/t", 1), token).status_code == 404
+    assert get_media(title.replace("/media/s", "/media/u", 1), token).status_code == 404
     # spec의 둘째 글꼴이 없으면(해설형 손글씨는 하나) g는 서명이 맞아도 404
     g_path = muse.signed_media_path(muse.hash_token(token), "g", request_id)
     assert get_media(g_path, token).status_code == 404
@@ -533,25 +596,48 @@ def test_sample_and_font_url_rules(env, monkeypatch, tmp_path):
     other = make_token(b)
     other_path = muse.signed_media_path(muse.hash_token(other), "s", request_id)
     assert get_media(other_path, other).status_code == 404
+    assert get_media(muse.signed_media_path(muse.hash_token(other), "u", request_id), other).status_code == 404
+    assert get_media(outro, None).status_code == 401
     # spec 없는(예전) 요청의 s·f는 404
     old_post = make_post(a)
     old = send(a, old_post["id"])
-    for kind in ("s", "t", "f"):
+    for kind in ("s", "t", "u", "f"):
         assert get_media(muse.signed_media_path(muse.hash_token(token), kind, old["id"]), token).status_code == 404
     # 취소 뒤 404
     assert get_media(caption, token).status_code == 200
     assert a.post(f"/api/muse/requests/{request_id}/cancel").status_code == 200
-    for path in (title, caption, font):
+    for path in (title, caption, outro, font):
         assert get_media(path, token).status_code == 404
 
 
 def test_spec_media_blocked_after_token_rotate(env):
     a, _, _ = env
     token, post, clip, after = setup_request(a)
-    title, _ = _sample_urls(only_item(token))
+    item = only_item(token)
+    title, _ = _sample_urls(item)
+    outro = media_path(item["samples"][2]["url"])
     new = make_token(a)
     assert get_media(title, token).status_code == 401  # 옛 열쇠
     assert get_media(title, new).status_code == 404  # 옛 주소(옛 열쇠 서명)
+    assert get_media(outro, token).status_code == 401 and get_media(outro, new).status_code == 404
+
+
+@pytest.mark.parametrize("style", ["story", "shorts"])
+def test_outro_sample_drawn_dimmed_and_reused(env, style):
+    a, _, _ = env
+    token, post, clip, after = setup_request(a, style=style, headline="작은 줄\n큰 줄")
+    item = only_item(token)
+    outro = media_path(item["samples"][2]["url"])
+    first = get_media(outro, token)
+    assert first.status_code == 200 and first.headers["content-type"] == "image/png"
+    image = Image.open(io.BytesIO(first.content)).convert("RGB")
+    assert image.size == (1080, 1920)
+    plain = Image.open(io.BytesIO(get_media(media_path(item["samples"][1]["url"]), token).content)).convert("RGB")
+    assert image.getpixel((5, 1900)) != plain.getpixel((5, 1900))  # 사진을 어둡게 한 끝 장면
+    root = Path(get_settings().upload_dir)
+    [path] = (root / f"muse/{item['id']}").glob("sample-outro-*.png")
+    stamp = path.stat().st_mtime_ns
+    assert get_media(outro, token).content == first.content and path.stat().st_mtime_ns == stamp
 
 
 def test_clip_photo_media_only_for_spec_scenes(env):

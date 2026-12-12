@@ -7,7 +7,7 @@
   장면 소재는 글 사진(`post`, photos.id) 또는 클립 소재(`clip`, clip_media.id)로 적어 둔다.
 - 자막 모양(caption)은 app/clips/captions.py의 describe()에서 바로 뽑는다(두 곳이 따로 놀지 않게).
 - 견본 PNG(1080×1920): 써봄 렌더러(style_story·style_shorts)의 자막 그림을 장면 사진 위에 그대로 얹는다. 제목 장면 1장(`s`),
-  자막 장면 1장(`t`). 처음 요청될 때 그려 `muse/<request_id>/sample-<이름>-<입력 지문>.png`에 두고 다시 쓴다(얼굴 가림·사진이
+  자막 장면 1장(`t`), 끝 강조 장면 1장(`u`, 12-12 해설형에도 끝 강조가 생겨 더함). 처음 요청될 때 그려 `muse/<request_id>/sample-<이름>-<입력 지문>.png`에 두고 다시 쓴다(얼굴 가림·사진이
   바뀌면 지문이 달라져 새로 그림). 실패는 5분 기억해 바로 503, 같은 견본은 한 번에 하나만 그린다. 그리기 결과는 바꾸지 않는다.
 - 글꼴 파일(`f` 첫째, `g` 둘째): spec의 글꼴 이름만, 파일 경로는 서버가 정한다(서버 이미지의 OFL 글꼴 폴더 안만).
 """
@@ -37,12 +37,13 @@ STYLES = (models.CLIP_STYLE_STORY, models.CLIP_STYLE_SHORTS)  # 자막 모양을
 INSTRUCTIONS = (
     "scenes·headline·caption·fonts·samples를 그대로 따르고, 자막이 들어간 영상 하나만 with_subs로 올려 주세요. "
     "headline이 있으면 영상 처음부터 끝까지 위쪽에 고정해 주세요(견본 s 모양 그대로, 그리는 법은 headline.draw). "
+    "ending이 있으면 마지막에 그 글을 draw대로 가운데 크게 보여 주세요(견본 u 모양 그대로, 장면이 끝난 뒤 ending.seconds 동안). "
     "목소리는 script를 한 흐름으로 낱말 그대로 읽고, 장면 전환만 scenes의 at·seconds에 맞추세요. "
     "문장을 고치거나 줄이거나 더하지 마세요. 자막 글도 scenes 그대로입니다. "
     "바꾼 것은 결과 올릴 때 notes로 알려 주세요. 바꾼 것이 없어도 notes에 '바꾼 것 없음'이라고 적어 주세요")
 OUTPUTS = ["with_subs"]  # 12-12 사용자 결정: 뮤즈는 자막 있는 판 하나만 만든다
 REFERENCE_NOTE = "참고용: 뮤즈가 똑같이 따르기 어려워 비슷하게만 맞춰 주세요"
-SAMPLE_KINDS = {"s": "title", "t": "caption"}  # 서명 주소 종류 → 견본 이름
+SAMPLE_KINDS = {"s": "title", "t": "caption", "u": "outro"}  # 서명 주소 종류 → 견본 이름
 FONT_KINDS = ("f", "g")  # spec fonts[0], fonts[1]
 FONT_DIRS = (richtext.drawing.DECOR_FONT_DIR, Path(richtext.NANUM_DIR))
 FONT_TYPES = {".ttf": "font/ttf", ".otf": "font/otf"}
@@ -95,15 +96,48 @@ def _ink_draw(ink, names: list[str], lines: int) -> dict:
     return {"max_lines": lines, "font_index": names.index(key) if key in names else None, **info}
 
 
-def headline_draw(key: str, names: list[str]) -> dict:
-    """위 고정 제목 그리는 법(1080×1920 기준 px). style_shorts의 실제 그리기 값에서 바로 뽑는다(두 곳이 따로 놀지 않게)."""
+def headline_draw(key: str, names: list[str], style: str = models.CLIP_STYLE_SHORTS) -> dict:
+    """위 고정 제목 그리는 법(1080×1920 기준 px). style_shorts의 실제 그리기 값에서 바로 뽑는다(두 곳이 따로 놀지 않게).
+    해설형도 같은 값을 쓴다(style_story가 style_shorts의 그리기 도구를 그대로 부른다)."""
     from app.clips import style_shorts as shorts
     from app.clips.render import SAFE_LEFT, TEXT_WIDTH
 
-    found = captions.look(key, models.CLIP_STYLE_SHORTS)
+    found = captions.look(key, style)
     return {"top": shorts.TOP_Y, "left": SAFE_LEFT, "width": TEXT_WIDTH, "align": "center", "line_gap": shorts.TOP_GAP,
             "small": _ink_draw(found.top_small, names, shorts.TOP_SMALL_LINES),
             "big": _ink_draw(found.top_big, names, shorts.TOP_BIG_LINES)}
+
+
+def ending_draw(key: str, names: list[str], style: str) -> dict:
+    """끝 강조('자세한 후기는 블로그에서') 그리는 법. style_shorts·style_story의 실제 값에서 뽑는다.
+    dim은 끝 장면 전체를 어둡게 하는 색(RGBA), tagline은 글자 모양, center_y는 글 가운데 높이(해설형은 화면 가운데 고정,
+    쇼츠는 가게 이름·지역 아래라 name_top에서 이어진다)."""
+    from app.clips import style_shorts as shorts
+    from app.clips import style_story as story
+    from app.clips.render import SAFE_LEFT, TEXT_WIDTH
+
+    found = captions.look(key, style)
+    draw = {"left": SAFE_LEFT, "width": TEXT_WIDTH, "align": "center", "dim": list(shorts.OUTRO_DIM),
+            "tagline": _ink_draw(shorts.tagline_ink(found), names, 2)}
+    if style == models.CLIP_STYLE_STORY:
+        draw["center_y"] = story.OUTRO_CENTER
+    else:
+        draw["name_top"] = shorts.OUTRO_TOP
+        draw["name"] = _ink_draw(found.name, names, 2)
+    return draw
+
+
+def font_names(key: str, style: str, with_top: bool) -> list[str]:
+    """뮤즈가 받을 글꼴 이름(처음 나온 순서, 자막 글꼴이 첫째). 해설형은 자막 글꼴 말고도 끝 강조(쇼츠와 같은 tagline)와
+    위 제목(있을 때)의 글꼴을 더한다. 파일은 f·g 둘뿐이라 셋째부터는 쇼츠처럼 파일 없이 이름만 남는다."""
+    names = captions.fonts_of(key, style)
+    if style == models.CLIP_STYLE_STORY:
+        from app.clips import style_shorts as shorts
+
+        found = captions.look(key, style)
+        extra = [shorts.tagline_ink(found), *([found.top_small, found.top_big] if with_top else [])]
+        names += [ink.font for ink in extra if ink.font not in names]
+    return names
 
 
 def build(clip: models.Clip, post: models.Post, music_title: str = "") -> dict:
@@ -147,24 +181,27 @@ def build(clip: models.Clip, post: models.Post, music_title: str = "") -> dict:
         scenes.append(item)
     fx = fx_rules.resolve(clip.effects, clip.style)
     headline = None
-    if not story:
-        small, big = limits.top_title_parts(clip.headline or "")
-        if small or big:
-            headline = {"small": small, "big": big, "from": 0, "until": total,
-                        "draw": headline_draw(key, captions.fonts_of(key, clip.style))}
+    small, big = limits.top_title_parts(clip.headline or "")
+    names = font_names(key, clip.style, bool(small or big))
+    if small or big:  # 해설형도 쇼츠처럼(12-12). 예전 해설형 클립은 headline이 비어 있어 그대로 없다
+        headline = {"small": small, "big": big, "from": 0, "until": total,
+                    "draw": headline_draw(key, names, clip.style)}
     script, spans = build_script([scene["narration"] for scene in scenes])
     for scene, (begin, end) in zip(scenes, spans):
         scene["script_from"], scene["script_until"] = begin, end
     last = scenes[-1]
-    if story:
-        from app.clips.style_story import TAG_SECONDS, TAG_TEXT
+    if story:  # 마지막 장면(추천 한 문장)이 끝난 뒤 큰 가운데 강조가 붙는다(blog_tag를 끄면 없음). 영상은 그만큼 길어진다
+        from app.clips.style_story import OUTRO_SECONDS, OUTRO_FADE
 
-        length = round(min(TAG_SECONDS, last["seconds"]), 2)
-        ending = ({"text": TAG_TEXT, "at": round(total - length, 2), "seconds": length, "place": "bottom_small"}
+        ending = ({"text": limits.OUTRO_TAGLINE, "at": total, "seconds": OUTRO_SECONDS, "fade": OUTRO_FADE,
+                   "place": "center_outro", "draw": ending_draw(key, names, clip.style)}
                   if fx.blog_tag else None)
+        if ending and headline:
+            headline["until"] = round(total + OUTRO_SECONDS, 2)
     else:
         ending = {"text": "\n".join(part for part in (limits.plain_text(last["text"]), limits.OUTRO_TAGLINE) if part),
-                  "at": last["at"], "seconds": last["seconds"], "place": "center_outro"}
+                  "at": last["at"], "seconds": last["seconds"], "place": "center_outro",
+                  "draw": ending_draw(key, names, clip.style)}
     return {
         "version": SPEC_VERSION,
         "outputs": list(OUTPUTS),  # 새 요청만 이 칸이 있다(예전 요청의 no_subs 결과는 화면에서 접어 둔다)
@@ -173,7 +210,7 @@ def build(clip: models.Clip, post: models.Post, music_title: str = "") -> dict:
         "headline_raw": clip.headline or "",
         "headline": headline,
         "caption": caption,
-        "fonts": captions.fonts_of(key, clip.style),
+        "fonts": names,
         "script": script,
         "scenes": scenes,
         "total_seconds": total,
@@ -224,7 +261,15 @@ def feed_fields(spec: dict, request_id: int, sign) -> dict:
     headline = spec.get("headline")
     if isinstance(headline, dict) and "draw" not in headline:  # 예전 spec: 저장된 자막 모양 키로 지금 값을 뽑는다
         names = list(spec.get("fonts") or [])
-        headline = {**headline, "draw": headline_draw((spec.get("caption") or {}).get("key") or "", names)}
+        headline = {**headline, "draw": headline_draw((spec.get("caption") or {}).get("key") or "", names,
+                                                      spec.get("style") or models.CLIP_STYLE_SHORTS)}
+    ending = spec.get("ending")
+    if isinstance(ending, dict) and ending.get("place") == "center_outro" and "draw" not in ending:  # 예전 쇼츠 spec
+        try:
+            ending = {**ending, "draw": ending_draw((spec.get("caption") or {}).get("key") or "", list(spec.get("fonts") or []),
+                                                    spec.get("style") or models.CLIP_STYLE_SHORTS)}
+        except ValueError:
+            pass
     return {
         "follow": "strict",
         "instructions": INSTRUCTIONS,
@@ -235,7 +280,7 @@ def feed_fields(spec: dict, request_id: int, sign) -> dict:
         "script": script,
         "scenes": scenes,
         "total_seconds": spec.get("total_seconds"),
-        "ending": spec.get("ending"),
+        "ending": ending,
         "fonts": fonts,
         "samples": [{"scene": name, "url": sign(kind, request_id)} for kind, name in SAMPLE_KINDS.items()],
         "reference": spec.get("reference"),
@@ -321,6 +366,15 @@ def _caption_scene(scenes: list[dict]) -> dict:
     return next((scene for scene in middle if limits.has_marks(scene.get("text") or "")), middle[0])
 
 
+def _paste_top(renderer, layer: Image.Image) -> None:
+    """해설형 견본에 위 고정 제목 그림(위쪽 띠)을 얹는다. 제목이 비면 아무것도 안 한다."""
+    top = io.BytesIO()
+    if renderer.top_png(top):
+        top.seek(0)
+        with Image.open(top) as image:
+            layer.alpha_composite(image.convert("RGBA"))
+
+
 def _overlay(spec: dict, scene: dict, which: str) -> Image.Image:
     """써봄 렌더러가 그 장면에 얹는 자막 그림(1080×1920, 투명)."""
     from app.clips.render import Look
@@ -333,10 +387,21 @@ def _overlay(spec: dict, scene: dict, which: str) -> Image.Image:
     if style == models.CLIP_STYLE_STORY:
         from app.clips.style_story import CAPTION_BAND, CAPTION_CENTER, StoryStyle
 
+        renderer = StoryStyle(Look(style=style, headline=spec.get("headline_raw") or "", effects=fx,
+                                   keywords=limits.has_marks(text)))
+        if which == "outro":  # 끝 강조 견본: 사진을 조금 어둡게 + 가운데 '자세한 후기는 블로그에서' + 위 제목
+            card = io.BytesIO()
+            renderer.outro_png(card)
+            card.seek(0)
+            with Image.open(card) as image:
+                layer.alpha_composite(image.convert("RGBA"))
+            _paste_top(renderer, layer)
+            return layer
         chunks = limits.caption_chunks(text, float(scene.get("seconds") or 2))
+        if which == "title":  # 제목 견본에는 위 고정 제목도 함께(headline이 없으면 그리지 않는다)
+            _paste_top(renderer, layer)
         if not chunks:
             return layer
-        renderer = StoryStyle(Look(style=style, effects=fx, keywords=limits.has_marks(text)))
         band = io.BytesIO()  # 렌더러는 파일 자리에 PNG를 쓴다(디스크 대신 메모리)
         # 자막 견본은 핵심어(==)가 든 덩어리를 보여 준다(핵심어 색이 보이게). 제목 견본은 첫 덩어리
         chunk = chunks[0][2] if which == "title" else next((c[2] for c in chunks if limits.has_marks(c[2])), chunks[0][2])
@@ -349,7 +414,8 @@ def _overlay(spec: dict, scene: dict, which: str) -> Image.Image:
 
     renderer = ShortsStyle(Look(style=style, headline=spec.get("headline_raw") or "", effects=fx))
     out = io.BytesIO()
-    renderer.caption_png(limits.strip_breaks(text), "hook" if which == "title" else "body", out)
+    kind = {"title": "hook", "caption": "body", "outro": "outro"}[which]
+    renderer.caption_png(limits.strip_breaks(text), kind, out)
     out.seek(0)
     with Image.open(out) as image:
         layer.alpha_composite(image.convert("RGBA"))
@@ -445,7 +511,7 @@ def sample_file(request: models.MuseRequest, post: models.Post, clip_media: dict
     folder = root / sample_dir(request.id)
     spec = request.spec or {}
     scenes = list(spec.get("scenes") or [])
-    scene = scenes[0] if which == "title" else _caption_scene(scenes)
+    scene = scenes[0] if which == "title" else scenes[-1] if which == "outro" else _caption_scene(scenes)
     try:
         path = folder / f"sample-{which}-{_fingerprint(scene, post, clip_media, root)}.png"
     except Exception:

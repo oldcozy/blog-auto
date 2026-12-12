@@ -114,7 +114,7 @@ export type ClipEffects = {
   preset: ClipPreset;
   color: ClipColor;
   caption?: ClipCaption | "";
-  /** 해설형 마지막 장면 끝의 작은 '자세한 후기는 블로그에'(8단계, 기본 켬). */
+  /** 해설형 끝의 큰 가운데 '자세한 후기는 블로그에서' 카드(8단계 작은 안내를 12-12에 바꿈, 기본 켬). */
   blog_tag?: boolean;
 } & Record<
   ClipEffectToggle,

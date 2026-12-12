@@ -248,3 +248,28 @@ items가 비어 있으면 아무것도 하지 마. 열쇠와 상태 주소는 �
  "scenes": ["… (위와 같은 모양, script_from·script_until 포함)"],
  "ending": {"text": "바다칼국수 · 구미\n자세한 후기는 블로그에서", "place": "center_outro"}}
 ```
+
+
+## 12-12 덧붙임 2: 해설형도 위 고정 제목 · 끝 큰 강조 (이슈 #18)
+12-12 사용자 결정: 해설형에도 쇼츠 자막형처럼 위 고정 제목(A)과 끝의 큰 가운데 '자세한 후기는 블로그에서'(B)를 넣는다(써봄 렌더와 뮤즈 spec 모두. 써봄 쪽은 `docs/tasks/clips.md` "끝 블로그 안내").
+- `headline`: 해설형도 쇼츠와 같은 모양 `{small, big, from: 0, until, draw}`(대본이 `top_title`을 줬거나 사용자가 적었을 때만, 없으면 null = 예전 해설형 클립). `draw`는 쇼츠와 같은 값(`style_shorts.TOP_Y` 등 + `captions.py`의 `top_small`·`top_big`). 끝 강조가 있으면 `until`은 마지막 장면 끝 + 강조 시간(영상 끝까지).
+- `ending`(해설형): 예전 `{text: "자세한 후기는 블로그에", place: "bottom_small"}`(끝 2초 작은 안내)를 **바꿨다**: `{text: "자세한 후기는 블로그에서", at: total_seconds, seconds: 2.0, fade: 0.3, place: "center_outro", draw}`. 마지막 장면(추천 한 문장)이 끝난 **뒤** 붙는 카드라 영상 길이는 `total_seconds + ending.seconds`(`total_seconds`는 장면 합 그대로). 블로그 안내를 껐으면 null. 쇼츠의 `ending`도 `draw`가 생겼다(끝 장면 전체의 가게 이름 줄 + 안내).
+- `ending.draw`(1080×1920 기준 px, `style_shorts.OUTRO_DIM`·`tagline_ink`·`style_story.OUTRO_CENTER`에서 바로 뽑음): `left`·`width`·`align`(글 상자 가운데 정렬), `dim`([r,g,b,a], 끝 장면 전체를 이 색으로 덮어 사진을 조금 어둡게. 알파 0~255), `tagline`(글 모양: `max_lines`, `font_index`, `font`, `size`, `color`, `stroke`, `shadow`, `box`, `line_gap`…, 위 제목 `small`과 같은 모양), `center_y`(해설형: 글 가운데 높이 960). 쇼츠는 `center_y` 대신 `name_top`(가게 이름 줄 위 y)·`name`(가게 이름 글 모양)이 있고 안내 글은 그 아래 이어진다.
+- 견본 `u`(`samples[2]`, `scene: "outro"`): 마지막 장면 사진을 어둡게 하고 끝 강조(해설형은 가운데 안내 + 위 제목, 쇼츠는 가게 이름 + 안내 + 위 제목)를 그린 1080×1920 PNG. 서명·주인 확인·취소 뒤 404·열쇠 바꾸기·로그 가리기·위조 시험은 `s`·`t`와 똑같다(`muse.py`의 서명 주소 정규식에 `u` 한 글자만 더함: 허용 파일 밖이지만 배정서가 새 종류 `u`를 허락해서, 하는 일은 그것 하나). 견본 캐시 지문·실패 기억·잠금도 같다.
+- `fonts`: 해설형은 자막 글꼴 다음에 끝 강조(쇼츠 안내와 같은 글자) 글꼴과, 위 제목이 있으면 그 글꼴이 더해진다(파일은 `f`·`g` 둘까지, 셋째부터는 쇼츠처럼 이름만).
+- `instructions`에 한 문장: "ending이 있으면 마지막에 그 글을 draw대로 가운데 크게 보여 주세요(견본 u 모양 그대로, 장면이 끝난 뒤 ending.seconds 동안)."
+- 예전 spec(해설형 `bottom_small`, `draw` 없음)과 예전 쇼츠 spec(`draw` 없는 `center_outro`)도 피드가 정상이다: `center_outro`면 `draw`를 읽을 때 만들어 낸다(시험 `test_old_story_spec_still_feeds`).
+
+### 피드 응답 예(값은 가짜, 해설형 + 위 제목, 일부만)
+```json
+{"id": 23, "follow": "strict", "style": "story", "total_seconds": 7.5,
+ "headline": {"small": "연말에 가기 좋은 곳", "big": ["구미 칼국수 맛집"], "from": 0, "until": 9.5,
+  "draw": {"top": 274, "left": 150, "width": 780, "align": "center", "line_gap": 16, "small": "… (쇼츠와 같은 모양)", "big": "…"}},
+ "ending": {"text": "자세한 후기는 블로그에서", "at": 7.5, "seconds": 2.0, "fade": 0.3, "place": "center_outro",
+  "draw": {"left": 150, "width": 780, "align": "center", "dim": [0, 0, 0, 80], "center_y": 960,
+   "tagline": {"max_lines": 2, "font_index": 0, "font": {"key": "hand", "family": "Gaegu Bold", "google_fonts": "Gaegu", "weight": 700},
+               "size": 40, "min_size": 40, "color": "#ffffff", "stroke": {"width": 2, "color": "#000000aa"},
+               "shadow": {"color": "#000000eb", "blur": 8, "offset_y": 3}, "box": null, "line_gap": 0.05, "letter_spacing": 0.05}}},
+ "samples": [{"scene": "title", "url": "…/api/muse/media/s23.…"}, {"scene": "caption", "url": "…/media/t23.…"}, {"scene": "outro", "url": "…/media/u23.…"}],
+ "…": "scenes·script·caption·fonts·reference는 그대로"}
+```
