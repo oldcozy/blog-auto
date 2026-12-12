@@ -512,3 +512,8 @@ admin 무신사 체험단 1건 당첨('[액티브히트] 남성 기모 발열 �
 - 측정: 서버 노트북 CPU로는 모델 올리기만 4.3GB(최대 6.7~13GB)라 불가, bf16 CPU는 너무 느림, 서버 GTX 1050은 그래픽카드 메모리 5.0GB가 필요해 지금 그대로는 넘침. 사용자: "메모리 문제라며, 서버 그래픽카드로 만들 수 있나" → 그대로는 안 되고 줄이기 실험 + infra 설정 + 호환 확인이 필요하다고 답함. 만들 곳(① PC 연결기 추천 / ② Modal / ③ 1050 실험)은 주말에 집에서 정하기로.
 - 이 PC에서 겪은 함정: fp16이면 설계 모델의 소리 변환 단계가 넘쳐 무음(-1), 0.6B는 CUDA assert → 각각 그 단계만 float32 / 전체 float32. 자세한 것은 `docs/tasks/clips-voice.md` 12-11 절.
 - 클라우드 세션은 이날 써봄 것이 없음(계정 전체 9개 모두 꺼짐 확인).
+
+## 31. 집 PC 맞춤 끝(12-12)
+
+- infra 부탁(사용자 지시)으로 집 PC `D:\dev\blog-auto`를 `git pull`(36커밋 뒤 → `4454eb9`), `core.hooksPath`는 `.githooks` 그대로.
+- 사용자 승인으로 집 PC Orca 작업 폴더 5개(blog·cards·clips·reviews·trials)와 `oldcozy/<이름>` 브랜치를 지움(모두 main에 합쳐져 있고 고친 파일 없음 확인). 남아 있던 로컬 브랜치 `oldcozy/clips-peak-fix`(main에 합쳐짐)도 지움. 이제 코드 수정은 클라우드 작업자가 한다(`docs/cloud-workers.md`).
