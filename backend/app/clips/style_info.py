@@ -13,7 +13,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageOps
 
 from app import drawing
-from app.clips import richtext
+from app.clips import end_card, richtext
 from app.clips import scenes as limits
 from app.clips.render import (
     FPS, HEIGHT, SAFE_BOTTOM, SAFE_LEFT, SAFE_TOP, SOURCE_SCALE, TEXT_WIDTH, WIDTH, Look, RenderError, SceneJob,
@@ -99,48 +99,11 @@ class InfoStyle:
         layer.save(out, "PNG", compress_level=1)
 
     def card_png(self, text: str, out: Path, info: tuple[tuple[str, str], ...]) -> None:
-        """마지막 장면 가게 정보 카드. 업로드 때 적은 값만 쓴다(없으면 이름·지역만). 넘치면 RenderError."""
+        """마지막 장면 가게 정보 카드(공통 end_card). 업로드 때 적은 값만 쓴다(없으면 이름·지역만). 넘치면 RenderError."""
         layer = Image.new("RGBA", (WIDTH, HEIGHT), (0, 0, 0, 0))
-        draw = ImageDraw.Draw(layer)
-        layer.paste((*BG, 185), (0, PHOTO_Y, WIDTH, PHOTO_Y + PHOTO_SIZE))
-        plain = limits.strip_marks(text)
-        name = self.look.store_name or plain.split(" · ")[0]
-        area = self.look.area or (plain.split(" · ", 1)[1] if " · " in plain else "")
-        left, width = SAFE_LEFT, TEXT_WIDTH
-        name_lines, name_face = richtext.fit(name, self.display, width, 92, 56, 2, self.strong)
-        rows = []
-        for label, value in info[:3]:
-            value_lines, value_face = richtext.fit(" ".join(value.split()), self.strong, width - 170, 38, 30, 2)
-            rows.append((label, value_lines, value_face))
-        label_face = richtext.Face(self.strong, 34)
-        area_face = richtext.Face(self.strong, 46)
-        tag_face = richtext.Face(self.strong, 42)
-        # 높이를 먼저 재서 사진 칸 가운데(아래 끝은 자막 선)에 놓는다
-        heights = [richtext.block_height(name_lines, name_face, 0.08)]
-        if area:
-            heights.append(18 + 46)
-        heights.append(40 + 3)  # 구분선
-        heights += [28 + richtext.block_height(lines, face, 0.25) for _, lines, face in rows]
-        heights.append(60 + 42 + 40)  # 꼬리 문구 상자
-        top = max(PHOTO_Y + 40, PHOTO_Y + (CAPTION_BOTTOM + 10 - PHOTO_Y - sum(heights)) / 2)
-        _, y = richtext.draw_block(draw, name_lines, name_face, left, top, fill=WHITE, accent=ACCENT, gap=0.08,
-                                   align="left")
-        if area:
-            richtext.draw_line(draw, left, y + 18, area, area_face, fill=ACCENT, accent=ACCENT, align="left")
-            y += 18 + 46
-        y += 40
-        draw.rectangle((left, y, left + width, y + 2), fill=(255, 255, 255, 120))
-        y += 3
-        for label, lines, face in rows:
-            y += 28
-            richtext.draw_line(draw, left, y + 2, label, label_face, fill=MUTED, accent=MUTED, align="left")
-            _, y = richtext.draw_block(draw, lines, face, left + 170, y, fill=WHITE, accent=WHITE, gap=0.25, align="left")
-        y += 60
-        tag_w = tag_face.width(limits.OUTRO_TAGLINE)
-        draw.rounded_rectangle((left, y - 18, left + tag_w + 64, y + 42 + 22), radius=36, fill=ACCENT)
-        richtext.draw_line(draw, left + 32, y, limits.OUTRO_TAGLINE, tag_face, fill=INK, accent=INK, align="left")
-        if y + 64 > HEIGHT - SAFE_BOTTOM:
-            raise RenderError("가게 정보가 너무 길어 마지막 장면에 다 들어가지 않아요. 글의 가게 정보를 줄여 주세요.")
+        card = end_card.plan(self.look, text, info, shade=(0, PHOTO_Y, WIDTH, PHOTO_Y + PHOTO_SIZE), region_top=PHOTO_Y,
+                             region_bottom=CAPTION_BOTTOM + 10)
+        end_card.paint(layer, card)
         layer.save(out, "PNG", compress_level=1)
 
     # ---------- 장면 조각 ----------

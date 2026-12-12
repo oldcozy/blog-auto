@@ -238,12 +238,16 @@ def test_feed_fields_follow_spec(env):
     # 해설형도 쇼츠처럼: 끝은 마지막 장면이 끝난 뒤(at = total) 가운데 큰 강조
     ending = item["ending"]
     assert (ending["text"], ending["seconds"], ending["at"], ending["place"]) == ("자세한 후기는 블로그에서", 2.0, 7.5, "center_outro")
-    assert ending["draw"]["center_y"] == 960 and ending["draw"]["dim"] == [0, 0, 0, 80]
+    assert ending["kind"] == "end_card" and ending["draw"]["kind"] == "end_card"  # 정보형 끝 카드와 같은 모양
+    assert ending["draw"]["shade"] == {"box": [0, 0, 1080, 1920], "color": "#0e0e0e", "alpha": 185}
+    kinds = [line["kind"] for line in ending["draw"]["lines"]]
+    assert kinds[0] == "name" and kinds[-1] == "tag" and "rule" in kinds
+    assert ending["draw"]["lines"][-1]["box"]["color"] == "#ffd600"  # 노란 둥근 상자
     assert item["headline"] is None  # 위 제목은 대본이 만든 값이 있을 때만(이 클립은 비어 있다)
     assert item["reference"]["note"] == muse_spec.REFERENCE_NOTE and "effects" in item["reference"]
     assert [sample["scene"] for sample in item["samples"]] == ["title", "caption", "outro"]
     assert [sample["url"].split("/api/muse/media/")[1][0] for sample in item["samples"]] == ["s", "t", "u"]
-    assert [font["family"] for font in item["fonts"]] == [_expected_family("hand")]
+    assert [font["family"] for font in item["fonts"]] == [_expected_family("hand"), _expected_family("display")]  # 파일은 둘까지(끝 카드의 가게 이름 글꼴이 둘째)
 
 
 def test_story_spec_has_headline_and_outro_draw(env):
@@ -261,11 +265,15 @@ def test_story_spec_has_headline_and_outro_draw(env):
     index = headline["draw"]["small"]["font_index"]
     assert index is not None and item["fonts"][index]["family"] == _expected_family(look.top_small.font)  # 위 제목 글꼴도 받는다
     draw = item["ending"]["draw"]
-    tag = shorts.tagline_ink(look)
-    assert draw["tagline"]["size"] == tag.size and draw["tagline"]["color"] == captions.color_hex(tag.fill)
-    assert draw["center_y"] == story.OUTRO_CENTER and item["ending"]["at"] == item["total_seconds"]
-    assert item["fonts"][draw["tagline"]["font_index"]]["family"] == _expected_family(tag.font)
-    assert "ending이 있으면" in item["instructions"] and "가운데 크게" in item["instructions"]
+    assert item["ending"]["kind"] == "end_card" and item["ending"]["at"] == item["total_seconds"]
+    by_kind = {line["kind"]: line for line in draw["lines"]}
+    assert by_kind["name"]["size"] <= 92 and by_kind["name"]["color"] == "#ffffff" and by_kind["area"]["color"] == "#ffd600"
+    assert by_kind["rule"]["height"] == 2 and by_kind["tag"]["text"] == "자세한 후기는 블로그에서"
+    assert by_kind["tag"]["color"] == "#111111" and by_kind["tag"]["box"]["radius"] == 36
+    assert by_kind["name"]["font"]["key"] == "display"  # 가게 이름은 검은고딕
+    assert by_kind["tag"]["font"]["key"] == "strong"
+    assert draw["store"]["name"] == "바다칼국수"
+    assert "ending이 있으면" in item["instructions"] and "화면을 어둡게" in item["instructions"]
 
 
 def test_story_spec_without_blog_tag_has_no_ending(env):
@@ -638,6 +646,18 @@ def test_outro_sample_drawn_dimmed_and_reused(env, style):
     [path] = (root / f"muse/{item['id']}").glob("sample-outro-*.png")
     stamp = path.stat().st_mtime_ns
     assert get_media(outro, token).content == first.content and path.stat().st_mtime_ns == stamp
+
+
+def test_story_outro_sample_is_the_end_card_from_the_spec(env):
+    """견본 u는 spec에 굳힌 가게 정보로 끝 카드(어둡게 + 노란 상자)를 그린다. 쇼츠 견본은 카드가 아니다."""
+    a, _, _ = env
+    token, post, clip, after = setup_request(a, style="story", headline="작은 줄\n큰 줄")
+    item = only_item(token)
+    assert item["ending"]["draw"]["store"]["area"]
+    image = Image.open(io.BytesIO(get_media(media_path(item["samples"][2]["url"]), token).content)).convert("RGB")
+    yellow = sum(1 for px in image.crop((100, 700, 980, 1500)).getdata() if px == (255, 214, 0))
+    assert yellow > 2000  # 노란 둥근 상자와 노란 지역 글자
+    assert image.getpixel((5, 1900)) != (14, 14, 14)  # 사진 위에 어둡게(알파 185)라 바탕색 그대로는 아니다
 
 
 def test_clip_photo_media_only_for_spec_scenes(env):
