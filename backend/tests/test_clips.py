@@ -617,8 +617,8 @@ def test_shorts_captions_stay_in_safe_area(tmp_path, look):
     assert Image.open(tmp_path / "p.png").tobytes() == Image.open(tmp_path / "q.png").tobytes()
     style.caption_png("앙호두 · 구미시 송정동", "outro", tmp_path / "o.png")
     alpha = Image.open(tmp_path / "o.png").getchannel("A")
-    assert alpha.getpixel((540, 100)) > 0  # 마지막 장면은 사진 전체를 아주 조금 어둡게
-    assert alpha.crop((0, 0, render.WIDTH, render.SAFE_TOP + 300)).getextrema()[1] < 100  # 위 제목 없음
+    assert alpha.getpixel((540, 100)) > 0  # 마지막 장면은 사진 전체를 공통 세기(185)로 어둡게
+    assert alpha.crop((0, 0, render.WIDTH, render.SAFE_TOP + 300)).getextrema()[1] <= 185  # 위 제목 없음(어둡게 까는 것뿐)
 
 
 def test_shorts_top_title_drawn_only_when_given(tmp_path):

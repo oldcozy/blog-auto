@@ -33,7 +33,7 @@ def test_basic_outro_uses_common_card_with_white_tag_box(tmp_path):
     render.draw_end_card(_basic(store_info=INFO), "앙호두 · 구미", out)
     card = Image.open(out)
     assert card.size == (WIDTH, HEIGHT)
-    assert card.getpixel((5, 5)) == (0, 0, 0, 110)  # 예전 outro와 같은 어둡게 깔기
+    assert card.getpixel((5, 5)) == (*end_card.BG, end_card.SHADE_ALPHA)  # 모든 형 공통 어둡게 깔기(알파 185)
     box = _opaque_box(out)
     assert box and SAFE_TOP <= box[1] and box[3] <= HEIGHT - SAFE_BOTTOM + 70  # 안전 영역 안
     theme = render.basic_end_theme()
@@ -66,7 +66,7 @@ def test_basic_segment_draws_card_only_for_last_scene(tmp_path):
         style.segment("ffmpeg", render.SceneJob(index=index, count=3, scene=scene, photo=photo, start=0, total=9,
                                                workdir=tmp_path))
     middle, last = Image.open(tmp_path / "caption-1.png"), Image.open(tmp_path / "caption-2.png")
-    assert last.getpixel((5, 5)) == (0, 0, 0, 110) and middle.getpixel((5, 5))[3] == 0  # 어둡게 까는 것은 끝 장면만
+    assert last.getpixel((5, 5)) == (*end_card.BG, end_card.SHADE_ALPHA) and middle.getpixel((5, 5))[3] == 0  # 어둡게 까는 것은 끝 장면만
 
 
 def test_basic_overflow_drops_rows_then_raises():
@@ -140,3 +140,21 @@ def test_info_and_story_default_theme_values_are_the_old_constants():
     assert (theme.align, theme.shade_color, theme.shade_alpha) == ("left", end_card.BG, end_card.SHADE_ALPHA)
     assert (theme.label_color, theme.value_color, theme.rule_color) == (end_card.MUTED, end_card.WHITE, end_card.RULE)
     assert theme.name is theme.area is theme.tag is None
+
+
+# ---------- 2026-12-13 [메인] 보정: 공통 어둡게 깔기 · 쇼츠 꼬리 문구 상자 ----------
+
+def test_shade_is_one_common_value_for_all_styles():
+    assert end_card.SHADE_ALPHA == 185
+    assert render.basic_end_theme().shade_alpha == end_card.SHADE_ALPHA
+    assert style_shorts.end_theme(captions.look("", "shorts")).shade_alpha == end_card.SHADE_ALPHA
+    assert style_shorts.OUTRO_DIM[3] == end_card.SHADE_ALPHA
+
+
+@pytest.mark.parametrize("key", ["clean", "bold"])
+def test_shorts_tagline_is_boxed_and_big(key):
+    ink = style_shorts.tagline_ink(captions.look(key, "shorts"))
+    assert ink.box and ink.box[3] >= 200 and ink.least >= 42 and ink.size >= 42
+    card = _shorts(key, store_info=INFO).end_card_plan("", SAFE_TOP)
+    tag = [item for item in card.items if item.kind == "tag"][0]
+    assert tag.ink.box and tag.face.size >= 42

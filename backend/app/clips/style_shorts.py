@@ -13,6 +13,7 @@
 장면마다 자막 그림(위 제목 포함) 한 장을 겹친다. 한 장면 몫만 메모리에 올리는 것은 기본 스타일과 같다.
 """
 
+from dataclasses import replace
 from pathlib import Path
 
 from PIL import Image
@@ -32,8 +33,10 @@ TOP_GAP = 16
 TOP_SMALL_LINES, TOP_BIG_LINES = 1, 2  # 작은 줄·큰 줄의 최대 줄 수(뮤즈 피드 headline.draw도 이 값을 읽는다)
 
 # 마지막 장면
-OUTRO_AREA_SIZE, TAGLINE_SIZE = 46, 40
-OUTRO_DIM = (0, 0, 0, 80)  # 끝 장면에서 글자가 읽히게 사진을 아주 조금만 어둡게(쇼츠 그대로. 글자는 테두리·그림자로 읽힌다)
+OUTRO_AREA_SIZE, TAGLINE_SIZE = 46, 44
+OUTRO_DIM = (*end_card.BG, end_card.SHADE_ALPHA)  # 끝 장면 어둡게 까는 색·세기는 모든 형 공통(end_card.py 한 곳)
+TAG_MIN = 42  # 꼬리 문구 글자 최소 크기
+TAG_BOX = (255, 255, 255, 240)  # 꼬리 문구 흰 둥근 상자
 
 ZOOM = 1.04  # 세로 사진의 아주 느린 확대·축소 폭
 END_FADE = 0.45
@@ -70,13 +73,15 @@ def paint_caption(layer: Image.Image, text: str, ink: richtext.Ink, center_y: fl
 
 
 def tagline_ink(cap: captions.CaptionLook) -> richtext.Ink:
-    return cap.sub.sized(TAGLINE_SIZE, TAGLINE_SIZE)
+    """꼬리 문구: 고른 자막 글꼴, 흰 둥근 상자 + 검은 글자(자막처럼 보이지 않게), 최소 42px."""
+    return replace(cap.sub, size=TAGLINE_SIZE, least=TAG_MIN, fill=(17, 17, 17, 255), accent=None, stroke=0, shadow=None,
+                   box=TAG_BOX, box_lines=False, pad=(36, 20), radius=26)
 
 
 def end_theme(cap: captions.CaptionLook) -> end_card.Theme:
     """쇼츠 끝 카드 모양: 고른 자막 스타일의 가게 이름·지역·꼬리 문구 글자 모양(가운데 정렬), 정보 줄은 자막 글꼴."""
     return end_card.Theme(
-        align="center", shade_color=OUTRO_DIM, shade_alpha=OUTRO_DIM[3], body_font=cap.sub.font,
+        align="center", body_font=cap.sub.font,
         value_stroke=min(cap.sub.stroke, 3), value_stroke_fill=cap.sub.stroke_fill,
         name=cap.name, area=cap.name.sized(OUTRO_AREA_SIZE, 30), tag=tagline_ink(cap),
     )

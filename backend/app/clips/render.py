@@ -264,19 +264,16 @@ def _draw_block(draw: ImageDraw.ImageDraw, lines: list[str], font, top: float, *
     return top, top + height
 
 
-END_SHADE = (0, 0, 0, 110)  # 기본형 끝 장면에서 사진을 어둡게 까는 색(예전 outro와 같다)
-
-
 def basic_end_theme():
     """기본형 끝 카드 모양: 예전 outro의 hook 글꼴(검은고딕)·검은 테두리 흰 글자, 꼬리 문구는 흰 상자(노란 상자 대신), 가운데 정렬."""
     from app.clips import end_card, richtext
 
     edge = dict(stroke=6, stroke_fill=INK)
     return end_card.Theme(
-        align="center", shade_color=END_SHADE, shade_alpha=END_SHADE[3],
+        align="center",  # 어둡게 까는 세기는 공통 값(end_card.SHADE_ALPHA)
         name=richtext.Ink("display", OUTRO_SIZE, 56, WHITE, gap=0.14, **edge),
         area=richtext.Ink("display", 56, 40, WHITE, gap=0.14, **edge),
-        tag=richtext.Ink("strong", TAGLINE_SIZE, 34, INK, box=(255, 255, 255, 235), pad=(34, 20), radius=22),
+        tag=richtext.Ink("strong", TAGLINE_SIZE, 42, INK, box=(255, 255, 255, 235), pad=(34, 20), radius=22),
         value_stroke=3,
     )
 

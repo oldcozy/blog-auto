@@ -284,6 +284,6 @@ items가 비어 있으면 아무것도 하지 마. 열쇠와 상태 주소는 �
 
 ### 쇼츠 끝 카드(12-13 사용자 결정: 끝 카드를 모든 형에, 모양은 형마다)
 - 쇼츠 `ending`도 `kind: "end_card"`가 생겼다. `text`는 `자세한 후기는 블로그에서`, `at`·`seconds`는 마지막 장면 그대로(해설형처럼 뒤에 붙지 않고 마지막 장면 위에 보인다). 예전 쇼츠 `ending.draw`의 `dim`·`name_top`·`name`·`tagline`은 새 spec에서 사라졌다(예전 spec은 읽을 때 만들어 내므로 피드는 그대로 정상).
-- `ending.draw`는 해설형과 같은 `card_draw` 모양이다(`lines`·`shade`·`store`). 다른 점: `align: "left"`는 정보 줄(라벨·값)만, 이름·지역·꼬리 문구 줄은 줄마다 `align: "center"`(x가 가운데 좌표)이고 글자 모양이 `stroke`(`{width, color}`)·`shadow`·`text_box`(자막 띠 상자)·`letter_spacing`으로 적혀 있다. `tag`는 노란 상자 `box`가 아니라 `text_box`(자막 모양의 띠, 없을 수도). `shade`는 쇼츠 `OUTRO_DIM`(`#000000`, 알파 80). 카드는 위 고정 제목 아래 안전 영역 가운데에서 시작한다.
+- `ending.draw`는 해설형과 같은 `card_draw` 모양이다(`lines`·`shade`·`store`). 다른 점: `align: "left"`는 정보 줄(라벨·값)만, 이름·지역·꼬리 문구 줄은 줄마다 `align: "center"`(x가 가운데 좌표)이고 글자 모양이 `stroke`(`{width, color}`)·`shadow`·`text_box`(자막 띠 상자)·`letter_spacing`으로 적혀 있다. `tag`는 노란 상자 `box`가 아니라 `text_box`(자막 모양의 띠, 없을 수도). `shade`는 모든 형 공통 값(`#0E0E0E`, 알파 185)이다. `tag`는 흰 둥근 `text_box`(검은 글자, 42px 이상)이다(2026-12-13 보정). 카드는 위 고정 제목 아래 안전 영역 가운데에서 시작한다.
 - 견본 `u`는 쇼츠 카드 프레임(어둡게 + 카드 + 위 제목)이다. 서명·주인·취소·지문 캐시 규칙은 그대로.
 - 기본형·정보형은 뮤즈 맡기기 대상이 아니다(`muse_spec.STYLES` = 해설형·쇼츠 자막형만). 그래서 spec은 바뀌지 않는다.
