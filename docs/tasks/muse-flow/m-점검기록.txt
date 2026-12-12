@@ -1,0 +1,15 @@
+만들 곳 버튼: 2개, 44px 미만 0개
+뒤로 가기 뒤 만들 곳 뮤즈 남음: true, 스타일: 해설형 · 추천✓ 
+아래 고정 버튼: 2개, 44px 미만 0개
+뮤즈 클립 자막 모양 손글씨 미리 고름: true
+편집 단계 '비슷하게만' 표시(뮤즈): 2곳
+영상 단계 주 버튼: ["뮤즈에게 맡기기"]
+주 버튼: 1개, 44px 미만 0개
+써봄으로 바꾼 뒤 주 버튼: ["저장하고 영상 만들기"]
+써봄으로 바꾼 뒤 '비슷하게만' 표시: 0곳
+다시 뮤즈 '비슷하게만' 표시: 2곳
+피드 항목 칸: id,title,body_text,place,store_name,store_address,media,request_note,created_at,follow,instructions,style,headline,caption,scenes,total_seconds,ending,fonts,samples,reference
+견본 title: 200 image/png
+견본 caption: 200 image/png
+결과 올리기: 200
+열쇠 없음 주 버튼: [["다시 맡기기",true]]
