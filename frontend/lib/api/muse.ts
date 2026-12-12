@@ -35,6 +35,14 @@ export type MuseToken = {
   feed_path?: string;
 };
 
+export type MuseStatusId = {
+  exists: boolean;
+  created_at: string | null;
+  /** 만들기·새로 만들기 응답에만 한 번 들어 있다. */
+  status_id?: string;
+  status_path?: string;
+};
+
 type One = { request: MuseRequest | null };
 type Many = { requests: MuseRequest[] };
 
@@ -48,6 +56,8 @@ export const museApi = {
   token: () => request<MuseToken>("/muse/token", { cache: "no-store" }),
   makeToken: () => request<MuseToken>("/muse/token", json("POST")),
   disableToken: () => request<MuseToken>("/muse/token", json("DELETE")),
+  statusId: () => request<MuseStatusId>("/muse/status-id", { cache: "no-store" }),
+  makeStatusId: () => request<MuseStatusId>("/muse/status-id", json("POST")),
 };
 
 export const MUSE_NOTE_MAX = 200;
@@ -65,6 +75,7 @@ export function museResultUrl(result: MuseResult, download = false): string {
   return `/api/muse/results/${result.id}/file?v=${version}${download ? "&download=1" : ""}`;
 }
 export const MUSE_FEED_PATH = "/api/muse/feed";
+export const MUSE_RESULTS_PATH = "/api/muse/results";
 
 export function museTime(value: string | null): string {
   if (!value) return "";
