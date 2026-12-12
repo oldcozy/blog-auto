@@ -85,7 +85,7 @@ async def password_lock(request: Request, call_next):
     # PC 실행기 경로는 세션 쿠키 대신 자체 Bearer 인증을 각 경로에서 강제한다(체험단·후기 연결기 모두 authenticate_agent).
     if path.startswith(AGENT_PATHS):
         return await call_next(request)
-    if (path == "/api" or path.startswith("/api/")) and path not in {"/api/login", "/api/session", "/api/logout"}:
+    if (path == "/api" or path.startswith("/api/")) and path not in {"/api/login", "/api/session", "/api/logout", "/api/healthz"}:
         # 계정 확인은 DB를 읽으므로 스레드에서 한다. 확인한 사용자 id는 라우트의 current_user가 쓴다
         try:
             user_id = await run_in_threadpool(request_user_id, request)
@@ -104,6 +104,15 @@ async def password_lock(request: Request, call_next):
 def health() -> dict:
     """가동 감시용. 프로세스가 살아 있으면 ok."""
     return {"status": "ok"}
+
+
+@app.get("/api/healthz")
+def healthz() -> PlainTextResponse:
+    """바깥 감시용(Cloudflare Tunnel 너머에서 로그인 없이). DB를 읽지 않고 본문 `ok`만 낸다.
+
+    인증 예외는 정확히 이 경로 하나(password_lock 의 집합)뿐이다.
+    """
+    return PlainTextResponse("ok", headers={"Cache-Control": "no-store"})
 
 
 @app.get("/health/agent.txt")
