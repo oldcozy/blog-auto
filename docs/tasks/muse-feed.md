@@ -215,7 +215,7 @@ items가 비어 있으면 아무것도 하지 마. 열쇠와 상태 주소는 �
 
 ## 12-12 덧붙임: 위 고정 제목 · 한 흐름 대본 (이슈 #14, SPEC_VERSION 2)
 - 문제: 뮤즈 영상에 써봄의 위쪽 고정 제목이 빠졌고, 해설형은 장면마다 문장을 끊어 넣어서 뮤즈가 조각마다 읽거나 다시 쓰면 대본이 어색해졌다.
-- `instructions`: 따를 것이 "scenes·headline·caption·fonts·samples"가 되었고, "headline이 있으면 영상 처음부터 끝까지 위쪽에 고정(견본 s 모양 그대로)", "목소리는 `script`를 한 흐름으로 낱말 그대로 읽고 장면 전환만 scenes의 at·seconds에 맞추세요. 문장을 고치거나 줄이거나 더하지 마세요. 자막 글도 scenes 그대로"가 더해졌다. `follow: "strict"`는 그대로.
+- `instructions`: 따를 것이 "scenes·headline·caption·fonts·samples"가 되었고, "headline이 있으면 영상 처음부터 끝까지 위쪽에 고정(견본 s 모양 그대로)", "목소리는 `script`를 한 흐름으로 낱말 그대로 읽고 장면 전환만 scenes의 at·seconds에 맞추세요. 문장을 고치거나 줄이거나 더하지 마세요. 자막 글도 scenes 그대로"가 더해졌다. 끝 문장은 "바꾼 것은 결과 올릴 때 notes로 알려 주세요. 바꾼 것이 없어도 notes에 '바꾼 것 없음'이라고 적어 주세요"(시험이 확인). `follow: "strict"`는 그대로.
 - `headline.draw`(위 제목이 있을 때, 쇼츠 자막형): 1080×1920 기준 px. `top`(위 여백), `left`·`width`(글 상자, 가운데 정렬), `line_gap`(작은 줄과 큰 줄 사이), `small`·`big`(`max_lines`, `font_index`(피드 `fonts[]`의 몇 번째 글꼴인지), `font`, `size`·`min_size`(글이 길면 min_size까지 줄임), `color`, `stroke`{width,color}, `shadow`{color,blur,offset_y}, `box`, `line_gap`(글자 크기 배율)). 값은 `style_shorts.py`의 상수(`TOP_Y`·`TOP_GAP`·`TOP_SMALL_LINES`·`TOP_BIG_LINES`)와 `captions.py`의 `top_small`·`top_big`에서 바로 뽑는다(시험이 같은지 본다). 해설형은 위 제목이 없어 `headline`이 null.
 - `script`: 장면 글(`narration`, 표시를 걷은 말)을 순서대로 띄어쓰기 하나로 이은 글. ` / `와 `==`는 없다. 장면마다 `script_from`·`script_until`(0부터 센 글자 자리, 끝은 포함 안 함, 글이 빈 장면은 같은 값)이 있어 `script[script_from:script_until] == narration`. 끝 안내(`ending`)는 script에 넣지 않는다.
 - 예전 spec(version 1, 이 칸들 없음)도 피드가 정상이다: 읽을 때 `script`·`script_from/until`을 장면 글에서, `headline.draw`를 저장된 자막 모양 키로 만들어 낸다. 새로 맡긴 요청은 spec에 굳힌다.
@@ -223,7 +223,7 @@ items가 비어 있으면 아무것도 하지 마. 열쇠와 상태 주소는 �
 ### 피드 응답 예(값은 가짜, 해설형)
 ```json
 {"id": 21, "follow": "strict", "style": "story", "outputs": ["with_subs"], "total_seconds": 7.5,
- "instructions": "scenes·headline·caption·fonts·samples를 그대로 따르고, … 목소리는 script를 한 흐름으로 낱말 그대로 읽고, 장면 전환만 scenes의 at·seconds에 맞추세요. 문장을 고치거나 줄이거나 더하지 마세요. …",
+ "instructions": "scenes·headline·caption·fonts·samples를 그대로 따르고, … 목소리는 script를 한 흐름으로 낱말 그대로 읽고, 장면 전환만 scenes의 at·seconds에 맞추세요. 문장을 고치거나 줄이거나 더하지 마세요. … 바꾼 것이 없어도 notes에 '바꾼 것 없음'이라고 적어 주세요",
  "headline": null,
  "script": "구미에서 칼국수 찾으면 바지락이 가득 들어가요 국물이 시원해요",
  "scenes": [
