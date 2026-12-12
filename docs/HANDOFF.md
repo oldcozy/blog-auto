@@ -517,3 +517,4 @@ admin 무신사 체험단 1건 당첨('[액티브히트] 남성 기모 발열 �
 
 - infra 부탁(사용자 지시)으로 집 PC `D:\dev\blog-auto`를 `git pull`(36커밋 뒤 → `4454eb9`), `core.hooksPath`는 `.githooks` 그대로.
 - 사용자 승인으로 집 PC Orca 작업 폴더 5개(blog·cards·clips·reviews·trials)와 `oldcozy/<이름>` 브랜치를 지움(모두 main에 합쳐져 있고 고친 파일 없음 확인). 남아 있던 로컬 브랜치 `oldcozy/clips-peak-fix`(main에 합쳐짐)도 지움. 이제 코드 수정은 클라우드 작업자가 한다(`docs/cloud-workers.md`).
+- **12-12 장애 재발 막기(infra 부탁 3·4번)**: 사용자가 "판단 질문은 infra 메인에 보내고, infra가 괜찮다면 push·합치기 해도 된다"고 정함. 4번 cloudflared `--protocol http2`(`0ecb388`)는 루다에서 배포 뒤 530(터널 안 붙음)이 나서 써봄은 CI를 취소(Deploy 안 뜸)하고 되돌림(`69825ab`, 운영은 QUIC 그대로. Deploy 첫 회는 노트북→GitHub fetch 실패, 다시 돌려 성공). 3번 바깥 감시 주소는 `/api/session` 대신 infra 결정으로 새 `GET /api/healthz`(로그인 없이 200 `ok`, no-store, DB 안 읽음, 인증 예외는 이 경로 하나) → 클라우드 작업자 이슈 #2 → PR #3(작업자가 PR을 안 열어 메인이 엶) → `d87f96e` 운영 반영. 바깥은 Access 302(사용자 Bypass 필요, infra가 안내), Tailscale serve 안쪽은 200 ok.
