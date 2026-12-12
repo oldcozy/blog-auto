@@ -39,7 +39,7 @@ INSTRUCTIONS = (
     "headline이 있으면 영상 처음부터 끝까지 위쪽에 고정해 주세요(견본 s 모양 그대로, 그리는 법은 headline.draw). "
     "목소리는 script를 한 흐름으로 낱말 그대로 읽고, 장면 전환만 scenes의 at·seconds에 맞추세요. "
     "문장을 고치거나 줄이거나 더하지 마세요. 자막 글도 scenes 그대로입니다. "
-    "바꾼 것은 결과 올릴 때 notes로 알려 주세요")
+    "바꾼 것은 결과 올릴 때 notes로 알려 주세요. 바꾼 것이 없어도 notes에 '바꾼 것 없음'이라고 적어 주세요")
 OUTPUTS = ["with_subs"]  # 12-12 사용자 결정: 뮤즈는 자막 있는 판 하나만 만든다
 REFERENCE_NOTE = "참고용: 뮤즈가 똑같이 따르기 어려워 비슷하게만 맞춰 주세요"
 SAMPLE_KINDS = {"s": "title", "t": "caption"}  # 서명 주소 종류 → 견본 이름

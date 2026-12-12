@@ -266,6 +266,7 @@ def test_script_is_one_flow_with_scene_spans(env):
     assert item["scenes"][0]["script_from"] == 0
     assert item["scenes"][1]["script_from"] == item["scenes"][0]["script_until"] + 1
     assert "script" in item["instructions"] and "headline" in item["instructions"] and item["follow"] == "strict"
+    assert "바꾼 것이 없어도 notes에 '바꾼 것 없음'이라고 적어 주세요" in item["instructions"]
 
 
 def test_build_script_joins_fragments_and_skips_empty():
