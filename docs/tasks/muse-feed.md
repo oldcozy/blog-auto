@@ -38,7 +38,7 @@ Muse는 바깥에서 부를 API가 없고, 대신 주소를 주기적으로 읽�
 - `GET /api/muse/feed` (정확히 이 경로. `/api/muse/feed/abc`, `/api/muse/feedx`, `/api/muse/token` 등은 쿠키 없으면 401)
 - `GET /api/muse/media/{p|v}{id}.{만료 unix}.{서명}` (사진 `p`·영상 `v` 공용, 서명 주소 + 같은 Bearer 헤더 둘 다 맞아야 통과)
 
-앱은 Cloudflare Access(서비스 토큰) 뒤에 있지만 Tailscale 안쪽 주소로는 Cloudflare를 거치지 않으므로 **Bearer 확인이 진짜 문**이다. `Cf-Access-Jwt-Assertion`은 검사하지 않는다.
+Cloudflare는 12-12에 서비스 토큰(Service Auth) 대신 **Bypass + Bearer**로 열었다(뮤즈는 비밀값을 하나만 보낼 수 있어 Cloudflare 헤더를 못 붙임). Access 앱 `muse-public`이 `/api/muse/feed`와 `/api/muse/media/`만 로그인 없이 통과시키고, 그 밖의 `/api/muse/*`(열쇠·요청 관리)와 나머지 화면은 그대로 Access 로그인 뒤다. 그래서 **앱의 Bearer 확인이 유일한 문**이다: 열쇠 비교(해시·`compare_digest`), 분당 한도(피드 30·미디어 300), 로그 가리기를 빼거나 약하게 바꾸지 않는다. `Cf-Access-Jwt-Assertion`은 검사하지 않는다.
 
 ### 피드 응답 예
 ```json
