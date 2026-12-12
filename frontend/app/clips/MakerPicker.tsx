@@ -22,6 +22,7 @@ export function MakerPicker({
   museBlocked?: string;
 }) {
   return (
+    <>
     <ul className="post-list" aria-label="만들 곳">
       {CLIP_MAKERS.map((maker) => {
         const blocked = maker.key === "muse" ? museBlocked : undefined;
@@ -43,15 +44,16 @@ export function MakerPicker({
                 {blocked && <span className="meta">{blocked}</span>}
               </span>
             </button>
-            {blocked === MUSE_NOT_CONNECTED && (
-              <p className="hint" style={{ margin: "4px 12px 8px" }}>
-                <Link href="/account">계정 관리 &gt; 뮤즈 연결</Link>
-              </p>
-            )}
           </li>
         );
       })}
     </ul>
+    {museBlocked === MUSE_NOT_CONNECTED && (
+      <p className="hint" style={{ margin: "8px 0 0", overflowWrap: "anywhere" }}>
+        <Link href="/account">계정 관리 &gt; 뮤즈 연결</Link>
+      </p>
+    )}
+    </>
   );
 }
 

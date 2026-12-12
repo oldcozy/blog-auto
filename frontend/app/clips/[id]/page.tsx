@@ -449,12 +449,24 @@ export default function ClipPage() {
     clip.muse?.status === "taken"
       ? "뮤즈가 만드는 중이에요"
       : `${dirty ? "저장하고 " : ""}${clip.muse?.status === "waiting" ? "새 장면표로 다시 맡기기" : clip.muse && clip.muse.status !== "cancelled" ? "다시 맡기기" : "뮤즈에게 맡기기"}`;
+  /** 뮤즈 모드에서 결과가 오기 전에는 올리기 탭을 흐리게(영상이 없으니 올릴 곳별 설명도 없다). */
+  const shareWaiting = draft.maker === "muse" && !clip.muse?.results.length;
+  /** 뮤즈 모드 영상 단계의 주 버튼은 화면 아래 고정 바에(휴대폰에서 엄지가 닿게). */
+  const museDock = step === "video" && draft.maker === "muse" && editable && hasScenes;
   const compareVideo: Clip | null = clip.video_url ? clip : sibling;
   const captionLabel = CLIP_CAPTIONS.find((c) => c.key === (draft.captionLook || captionDefault(draft.style, draft.maker)))?.label;
   const videoSummary = [
     `장면 ${draft.scenes.length}개`,
     secondsLabel(total),
-    draft.style === "story" ? (clip.voice_status === "ready" ? "목소리 있음" : "목소리 없음") : "",
+    draft.style === "story"
+      ? clip.voice_status === "ready"
+        ? draft.maker === "muse"
+          ? "내 목소리"
+          : "목소리 있음"
+        : draft.maker === "muse"
+          ? "목소리: 뮤즈가 입힘"
+          : "목소리 없음"
+      : "",
     captionLabel ? `자막 ${captionLabel}` : "",
   ]
     .filter(Boolean)
@@ -491,7 +503,7 @@ export default function ClipPage() {
           <span className={`badge ${clipBadge(clip)}`}>{clip.status_label}</span>
         )}
         <span>{clip.style_label || "기본"}</span>
-        <span>만들 곳 {clip.maker === "muse" ? "뮤즈" : "써봄"}</span>
+        <span className="badge">{clip.maker === "muse" ? "뮤즈" : "써봄"}</span>
         {clip.video_url && !clip.video_stale ? (
           <span>{secondsLabel(clip.video_seconds)}</span>
         ) : (
@@ -504,8 +516,16 @@ export default function ClipPage() {
 
       <div className="tabs" role="tablist" aria-label="클립 만들기 단계">
         {STEPS.map((s) => (
-          <button key={s.id} type="button" role="tab" className="tab" aria-selected={step === s.id} onClick={() => go(s.id)}>
-            {s.label}
+          <button
+            key={s.id}
+            type="button"
+            role="tab"
+            className="tab"
+            style={s.id === "share" && shareWaiting ? { opacity: 0.5 } : undefined}
+            aria-selected={step === s.id}
+            onClick={() => go(s.id)}
+          >
+            {s.id === "video" && draft.maker === "muse" ? "맡기기" : s.label}
             {s.id === "video" && clip.video_url && !clip.video_stale && <span className="count">✓</span>}
             {s.id === "voice" && clip.voice_status === "ready" && <span className="count">✓</span>}
           </button>
@@ -632,6 +652,11 @@ export default function ClipPage() {
                     ) : (
                       <p className="card-sub">{scripting ? "AI가 대본을 쓰고 있어요. 끝나면 맡길 수 있어요." : "장면이 없어요. 편집에서 대본을 먼저 만들어 주세요."}</p>
                     )}
+                    {hasScenes && (
+                      <p className="hint" style={{ margin: "0 0 8px" }}>
+                        사진은 얼굴 가림을 켠 것만 가려져요(끈 사진은 그대로 나가요).
+                      </p>
+                    )}
                     {museBlocked && (
                       <p className="notice warn" role="note">
                         {museBlocked}
@@ -652,17 +677,14 @@ export default function ClipPage() {
                         <textarea id="muse-note" rows={2} maxLength={MUSE_NOTE_MAX} value={museNote} disabled={locked} onChange={(e) => setMuseNote(e.target.value)} />
                       </>
                     )}
-                    <div className="actions">
-                      {hasScenes ? (
-                        <button type="button" className="btn primary grow" disabled={!canEntrust} onClick={entrustMuse}>
-                          {entrustLabel}
-                        </button>
-                      ) : (
+                    {/* 주 버튼 [뮤즈에게 맡기기]는 화면 아래 고정 바(엄지 닿는 곳)에 있다 */}
+                    {!hasScenes && (
+                      <div className="actions">
                         <button type="button" className="btn grow" onClick={() => go("edit")}>
                           편집으로
                         </button>
-                      )}
-                    </div>
+                      </div>
+                    )}
                   </>
                 )}
               </section>
@@ -942,9 +964,18 @@ export default function ClipPage() {
         </>
       )}
 
-      {step === "voice" && <VoicePanel clip={clip} canEdit={!readOnly && Boolean(clip.post)} locked={locked} onClip={(next) => accept(next, dirty)} />}
+      {step === "voice" && <VoicePanel clip={clip} canEdit={!readOnly && Boolean(clip.post)} locked={locked} muse={draft.maker === "muse"} onClip={(next) => accept(next, dirty)} />}
 
-      {step === "share" && (
+      {step === "share" && shareWaiting && (
+        <section className="card">
+          <h2>올리기</h2>
+          <p className="card-sub" style={{ marginBottom: 0 }}>
+            뮤즈 결과가 오면 여기서 올릴 곳별 설명을 볼 수 있어요.
+          </p>
+        </section>
+      )}
+
+      {step === "share" && !shareWaiting && (
         <SharePanel
           clip={clip}
           stale={dirty && editable}
@@ -991,26 +1022,39 @@ export default function ClipPage() {
 
       {next && !(editable && dirty) && !(step === "edit" && (working || !hasScenes)) && (
         <div className="actions" style={{ marginTop: 4 }}>
-          <button type="button" className="btn grow" onClick={() => go(next.id)}>
+          <button
+            type="button"
+            className={`btn grow${step === "voice" && draft.maker === "muse" ? " primary" : ""}`}
+            onClick={() => go(next.id)}
+          >
             다음: {next.label}
           </button>
         </div>
       )}
 
-      {editable && dirty && (
+      {((editable && dirty) || museDock) && (
         <div className="dock">
-          <button type="button" className="btn" disabled={busy} onClick={() => setDraft(draftOf(clip))}>
-            되돌리기
-          </button>
-          {/* 영상 단계에는 [저장하고 영상 만들기]·[저장하고 뮤즈에게 맡기기]가 주 버튼이라 저장은 보조로(주 버튼은 하나) */}
-          <button
-            type="button"
-            className={step === "video" ? "btn" : "btn primary"}
-            disabled={busy || total > CLIP_LIMITS.totalMax || headlineOver}
-            onClick={save}
-          >
-            {busy ? "저장 중…" : "저장"}
-          </button>
+          {editable && dirty && (
+            <>
+              <button type="button" className="btn" disabled={busy} onClick={() => setDraft(draftOf(clip))}>
+                되돌리기
+              </button>
+              {/* 영상 단계에는 [저장하고 영상 만들기]·[저장하고 뮤즈에게 맡기기]가 주 버튼이라 저장은 보조로(주 버튼은 하나) */}
+              <button
+                type="button"
+                className={step === "video" ? "btn" : "btn primary"}
+                disabled={busy || total > CLIP_LIMITS.totalMax || headlineOver}
+                onClick={save}
+              >
+                {busy ? "저장 중…" : "저장"}
+              </button>
+            </>
+          )}
+          {museDock && (
+            <button type="button" className="btn primary" disabled={!canEntrust} onClick={entrustMuse}>
+              {entrustLabel}
+            </button>
+          )}
         </div>
       )}
     </main>

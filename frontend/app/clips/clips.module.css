@@ -291,3 +291,44 @@
   font-weight: 400;
   vertical-align: middle;
 }
+
+/* 뮤즈 결과 영상 작게(썸네일 + 재생 버튼, 누르면 펼침) */
+.museThumb {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 4px 10px 4px 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.museThumb video {
+  width: 40px;
+  height: 56px;
+  object-fit: cover;
+  border-radius: 4px;
+  background: var(--canvas);
+  pointer-events: none;
+}
+
+.museThumb .play {
+  font-size: 1.1rem;
+}
+
+/* 목록 한 줄 아래 써봄/뮤즈 영상 비교 */
+.compareGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 12px;
+  margin-top: 8px;
+}
+
+.compare {
+  margin: 4px 12px 12px;
+}

@@ -214,6 +214,8 @@ export type Clip = {
   maker: ClipMaker;
   /** 이 클립으로 뮤즈에게 맡긴 가장 최근 요청(취소 포함). 없거나 남의 클립이면 null. */
   muse: MuseRequest | null;
+  /** 이 클립으로 맡긴 요청 중 결과 영상이 있는 가장 최근 것(읽기 전용, 목록의 써봄/뮤즈 비교). 자기 클립만. */
+  muse_result: MuseRequest | null;
   /** 켜진 뮤즈 열쇠가 있는가(없으면 [뮤즈에게 맡기기]를 막는다). 자기 클립만. */
   muse_connected: boolean;
 };

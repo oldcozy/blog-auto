@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useState } from "react";
 
-import { MuseRequests } from "@/components/MusePanel";
+import { ClipVideoCompare, MuseRequests } from "@/components/MusePanel";
 import { NewLink } from "@/components/NewLink";
 import { ScopeSwitch, useScope } from "@/components/ScopeSwitch";
 import { SettingsLink } from "@/components/SettingsLink";
@@ -147,6 +147,7 @@ export default function ClipsPage() {
                 </div>
                 <Thumb clip={clip} />
               </Link>
+              <ClipVideoCompare sseobomUrl={clip.video_url} request={clip.muse_result} />
             </li>
           ))}
         </ul>

@@ -23,6 +23,8 @@ import css from "@/app/clips/clips.module.css";
  * 열쇠는 계정 화면 "뮤즈 연결"(MuseConnect)에서 만든다.
  */
 
+/** 목록 위 "뮤즈 요청" 묶음에 먼저 보이는 개수(나머지는 [더 보기]). */
+const MUSE_GROUP_SHOWN = 3;
 const BADGE: Record<string, string> = { waiting: "queued", taken: "draft", done: "published" };
 const sizeLabel = (bytes: number) => `${(bytes / 1024 / 1024).toFixed(1)}MB`;
 const secondsLabel = (seconds: number) => `${Math.round(seconds)}초`;
@@ -47,9 +49,35 @@ export function MuseNotes({ notes }: { notes: string }) {
   );
 }
 
-/** 결과 영상(자막 있음/없음) 재생과 내려받기. */
-export function MuseResultVideos({ results }: { results: MuseResult[] }) {
+/** 결과 영상 작게: 첫 프레임 썸네일 + 재생 버튼. 누르면 큰 플레이어로 펼친다(목록을 밀어내지 않게). */
+function CompactResult({ result }: { result: MuseResult }) {
+  const [open, setOpen] = useState(false);
+  if (open) return <MuseResultVideos results={[result]} />;
+  return (
+    <div style={{ margin: "8px 0 0" }}>
+      <button type="button" className={css.museThumb} onClick={() => setOpen(true)} aria-label={`${MUSE_VARIANT_LABEL[result.variant]} 영상 펼치기`}>
+        <video src={`${museResultUrl(result)}#t=0.1`} muted playsInline preload="metadata" aria-hidden="true" tabIndex={-1} />
+        <span className="play" aria-hidden="true">▶</span>
+        <span className="small">
+          {MUSE_VARIANT_LABEL[result.variant]} · {secondsLabel(result.seconds)}
+        </span>
+      </button>
+    </div>
+  );
+}
+
+/** 결과 영상(자막 있음/없음) 재생과 내려받기. compact면 썸네일 + 재생 버튼으로 작게 보인다. */
+export function MuseResultVideos({ results, compact }: { results: MuseResult[]; compact?: boolean }) {
   if (!results.length) return null;
+  if (compact) {
+    return (
+      <div>
+        {results.map((result) => (
+          <CompactResult key={result.id} result={result} />
+        ))}
+      </div>
+    );
+  }
   return (
     <div>
       {results.map((result) => (
@@ -81,6 +109,7 @@ export function MuseRequests() {
   const [requests, setRequests] = useState<MuseRequest[] | null>(null);
   const [busy, setBusy] = useState<number | null>(null);
   const [message, setMessage] = useState<{ text: string; error?: boolean } | null>(null);
+  const [all, setAll] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -108,7 +137,10 @@ export function MuseRequests() {
     }
   }
 
-  if (!requests || requests.length === 0) {
+  // 클립에서 맡긴 요청은 그 클립 칸에 붙는다. 여기에는 클립이 없는(예전·지운 클립) 요청만 남긴다.
+  const loose = requests?.filter((item) => item.clip_id === null) ?? [];
+  const shown = all ? loose : loose.slice(0, MUSE_GROUP_SHOWN);
+  if (loose.length === 0) {
     return message ? <p className={message.error ? "notice error" : "hint"}>{message.text}</p> : null;
   }
   return (
@@ -118,7 +150,7 @@ export function MuseRequests() {
         뮤즈가 피드로 글을 가져가 영상을 만들어 돌려줘요. 열쇠는 <Link href="/account">계정 관리</Link>의 &quot;뮤즈 연결&quot;에서
         만들어요.
       </p>
-      {requests.map((item) => (
+      {shown.map((item) => (
         <div key={item.id} className={css.museItem}>
           <div>
             <strong>{item.post_title || `글 #${item.post_id}`}</strong>
@@ -133,7 +165,7 @@ export function MuseRequests() {
               <Link href={`/clips/${item.clip_id}#video`}>맡긴 클립 보기</Link>
             </div>
           )}
-          <MuseResultVideos results={item.results} />
+          <MuseResultVideos results={item.results} compact />
           <div className="actions">
             {(item.status === "taken" || item.status === "done") && (
               <button
@@ -160,6 +192,13 @@ export function MuseRequests() {
           </div>
         </div>
       ))}
+      {loose.length > MUSE_GROUP_SHOWN && (
+        <div className="actions">
+          <button type="button" className="btn small grow" aria-expanded={all} onClick={() => setAll(!all)}>
+            {all ? "접기" : `더 보기 (${loose.length - MUSE_GROUP_SHOWN}개)`}
+          </button>
+        </div>
+      )}
       {message && (
         <p className={message.error ? "notice error" : "hint"} role={message.error ? "alert" : "status"}>
           {message.text}
@@ -198,5 +237,34 @@ export function MuseClipResults({ postId }: { postId: number }) {
       </p>
       <MuseResultVideos results={request.results} />
     </section>
+  );
+}
+
+/** 클립 목록의 한 클립 아래: 써봄 영상과 뮤즈 결과를 나란히 비교(펼칠 때만 영상을 불러온다). 뮤즈 결과가 없으면 아무것도 그리지 않는다. */
+export function ClipVideoCompare({ sseobomUrl, request }: { sseobomUrl: string; request: MuseRequest | null }) {
+  const [open, setOpen] = useState(false);
+  if (!request || !request.results.length) return null;
+  return (
+    <details className={css.compare} onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary className="small">
+        영상 비교 · 써봄 {sseobomUrl ? "있음" : "없음"} / 뮤즈 {request.results.map((r) => MUSE_VARIANT_LABEL[r.variant]).join("·")}
+      </summary>
+      {open && (
+        <div className={css.compareGrid}>
+          {sseobomUrl && (
+            <figure style={{ margin: 0 }}>
+              <figcaption className="muted small">써봄</figcaption>
+              <video src={sseobomUrl} controls playsInline preload="metadata" className={css.museVideo} />
+            </figure>
+          )}
+          {request.results.map((result) => (
+            <figure key={result.id} style={{ margin: 0 }}>
+              <figcaption className="muted small">뮤즈 · {MUSE_VARIANT_LABEL[result.variant]}</figcaption>
+              <video src={museResultUrl(result)} controls playsInline preload="metadata" className={css.museVideo} />
+            </figure>
+          ))}
+        </div>
+      )}
+    </details>
   );
 }
