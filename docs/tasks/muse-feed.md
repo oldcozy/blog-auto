@@ -36,12 +36,13 @@ Muse는 바깥에서 부를 API가 없고, 대신 주소를 주기적으로 읽�
 - `POST /api/muse/token` → 만들기·바꾸기. 응답에만 `token`이 한 번 들어 있다(`feed_path`는 늘 `/api/muse/feed`). 바꾸면 옛 열쇠와 옛 미디어 주소가 바로 막힌다
 - `DELETE /api/muse/token` → 끄기
 
-로그인 쿠키 없이 여는 경로는 **딱 셋**이고, 셋 다 **`Authorization: Bearer <열쇠>` 헤더가 필수**다:
+로그인 쿠키 없이 여는 경로는 **딱 넷**이다. 상태 주소를 뺀 셋은 **`Authorization: Bearer <열쇠>` 헤더가 필수**다:
 - `GET /api/muse/feed` (정확히 이 경로. `/api/muse/feed/abc`, `/api/muse/feedx`, `/api/muse/token` 등은 쿠키 없으면 401)
 - `GET /api/muse/media/{p|v}{id}.{만료 unix}.{서명}` (사진 `p`·영상 `v` 공용, 서명 주소 + 같은 Bearer 헤더 둘 다 맞아야 통과)
 - `POST /api/muse/results` (정확히 이 경로. 2단계, 아래)
+- `GET /api/muse/status/{status_id}` (그 아래 한 단계만. 열쇠 없음, `{version, pending}`만. 아래 "상태 주소")
 
-Cloudflare는 12-12에 서비스 토큰(Service Auth) 대신 **Bypass + Bearer**로 열었다(뮤즈는 비밀값을 하나만 보낼 수 있어 Cloudflare 헤더를 못 붙임). Access 앱 `muse-public`이 `/api/muse/feed`와 `/api/muse/media/`만 로그인 없이 통과시키고(2단계 `/api/muse/results`는 더해야 함), 그 밖의 `/api/muse/*`(열쇠·요청 관리)와 나머지 화면은 그대로 Access 로그인 뒤다. 그래서 **앱의 Bearer 확인이 유일한 문**이다: 열쇠 비교(해시·`compare_digest`), 분당 한도(피드 30·미디어 300·결과 10), 로그 가리기를 빼거나 약하게 바꾸지 않는다. `Cf-Access-Jwt-Assertion`은 검사하지 않는다.
+Cloudflare는 12-12에 서비스 토큰(Service Auth) 대신 **Bypass + Bearer**로 열었다(뮤즈는 비밀값을 하나만 보낼 수 있어 Cloudflare 헤더를 못 붙임). Access 앱 `muse-public`이 `/api/muse/feed`와 `/api/muse/media/`만 로그인 없이 통과시키고(2단계 `/api/muse/results`·`/api/muse/status/`는 더해야 함), 그 밖의 `/api/muse/*`(열쇠·요청 관리)와 나머지 화면은 그대로 Access 로그인 뒤다. 그래서 **앱의 Bearer 확인이 유일한 문**이다: 열쇠 비교(해시·`compare_digest`), 분당 한도(피드 30·미디어 300·결과 10·상태 IP 120/전체 600), 로그 가리기를 빼거나 약하게 바꾸지 않는다. `Cf-Access-Jwt-Assertion`은 검사하지 않는다.
 
 ### 피드 응답 예
 ```json
@@ -88,14 +89,29 @@ Cloudflare는 12-12에 서비스 토큰(Service Auth) 대신 **Bypass + Bearer**
 - 로그: 미디어 서명 부분을 `/api/muse/media/***`로 가린다(uvicorn.access와 앱 로그 모두). `Authorization` 헤더는 어떤 로그에도 남기지 않는다. 피드 읽기는 `stage=muse_feed`로 항목 수만 남긴다.
 - `SESSION_SECRET`이 32바이트보다 짧으면 피드·미디어는 401(경고 로그).
 
+## 상태 주소 (12-12, 이슈 #8 덧붙임)
+뮤즈의 가벼운 확인 스크립트는 열쇠를 못 든다. 그래서 열쇠 없이 여는 **상태 주소**를 보고, 바뀔 때만 피드를 읽는다.
+- `GET /api/muse/status/{status_id}` → 정확히 `{"version": n, "pending": k}`(다른 키 없음).
+  - `version`: 그 계정의 뮤즈 요청이 새로 생기거나 다시 보내질 때마다 1 오른다(취소·가져감에는 그대로).
+  - `pending`: 그 계정의 `waiting` 요청 수.
+- `status_id`: 열쇠와 별개의 `secrets.token_urlsafe(32)`. DB(`muse_status`, 계정당 한 행)에는 sha256 hex만. 계정 화면 "뮤즈 연결"의 [상태 주소 만들기]·[새로 만들기]에서 전체 주소를 한 번만 보여 준다. 새로 만들면 옛 주소는 404. 열쇠를 바꾸거나 꺼도 상태 주소는 따로 동작한다.
+- 관리(로그인 필요): `GET /api/muse/status-id` → `{exists, created_at}`, `POST /api/muse/status-id` → `{exists, created_at, status_id, status_path}`.
+- 모르는 id·형식 틀림은 404(늘 같은 본문). 헤더 `Cache-Control: no-store`, `X-Robots-Tag: noindex`.
+- 한도: IP마다 분당 120(IP는 `CF-Connecting-IP`, 없으면 접속 주소) + 전체 분당 600 칸 하나(헤더 위조로 IP 칸을 바꿔도 못 넘게). 피드·미디어·결과 한도와 칸이 따로다. 넘으면 429(`Retry-After: 60`).
+- 공개 판정은 `/api/muse/status/` 아래 한 단계만(`/api/muse/status`·`/api/muse/statusx`·`/api/muse/status/a/b`는 쿠키 없으면 401). 로그에는 `/api/muse/status/***`로 가린다.
+- 사용자 구분 없는 전체 숫자(`/api/muse/feed/status` 같은 것)는 만들지 않는다.
+- **Cloudflare Access 앱 `muse-public`에 `/api/muse/status/`도 Bypass로 더해야** 바깥에서 닿는다(infra 담당).
+
 ## 뮤즈에 줄 지시 (계정 화면의 [지시 복사]와 같다)
 ```
-이 주소를 10분마다 GET으로 읽어 줘: https://sseobom.oldcozy.com/api/muse/feed
+30초마다 상태 주소를 헤더 없이 GET으로 봐: https://sseobom.oldcozy.com/api/muse/status/<상태 id>
+응답 {"version", "pending"}의 version이 지난번과 달라지면(그리고 10분마다 한 번은) 이 주소를 GET으로 읽어 줘: https://sseobom.oldcozy.com/api/muse/feed
 읽을 때와 media의 url을 내려받을 때 모두 헤더 `Authorization: Bearer <열쇠>`를 붙여.
 응답의 items 하나가 영상 요청 하나야(id는 바뀌지 않는 요청 번호). 각 항목의 title·body_text·place·store_name·store_address와 media(사진 photo·영상 video, url)로 세로 짧은 영상(9:16, 15~30초)을 만들어 줘.
 request_note가 있으면 그 요청을 따라 줘.
 한 번 읽은 항목은 다시 나오지 않으니 받은 즉시 저장해 둬. media 주소는 48시간 뒤에 막히니 그 안에 내려받아.
-items가 비어 있으면 아무것도 하지 마. 열쇠는 비밀이니 다른 사람에게 보여 주지 마.
+영상을 다 만들면 https://sseobom.oldcozy.com/api/muse/results 로 POST 해 줘(같은 Authorization 헤더). multipart 칸: request_id(항목 id), with_subs(자막 있는 mp4), no_subs(자막 없는 mp4). h264+aac, 120초 이하, 한 번에 95MB까지라 크면 파일을 하나씩 따로 보내.
+items가 비어 있으면 아무것도 하지 마. 열쇠와 상태 주소는 비밀이니 다른 사람에게 보여 주지 마.
 ```
 
 ## 2단계: 결과 받기 (12-12, 이슈 #8)
@@ -128,11 +144,4 @@ items가 비어 있으면 아무것도 하지 마. 열쇠는 비밀이니 다른
 - `/clips/new`: 후보 글마다 [클립 만들기] 옆 [뮤즈로 보내기](메모 칸). 승인·발행 글만. 요청이 있으면 상태(대기·가져감·완료)와 시각.
 - `/clips` 위 "뮤즈 요청": 요청마다 글 제목·상태·시각·메모, [취소](대기·가져감), [다시 보내기](가져감·완료), 결과 영상 두 개 재생(`<video controls playsinline preload="metadata">`)과 내려받기.
 - `/clips/[id]` 영상 탭: 이 글에 결과가 있으면 써봄 영상 옆(760px 이상 2열, 휴대폰은 아래로)에 "뮤즈가 만든 영상".
-- 계정 화면 "뮤즈 연결"(열쇠)은 그대로.
-
-### 뮤즈에 덧붙일 지시(예)
-```
-영상을 다 만들면 https://sseobom.oldcozy.com/api/muse/results 로 POST 해 줘(헤더 Authorization: Bearer <열쇠>).
-multipart 칸: request_id(받은 항목 id), with_subs(자막 있는 mp4), no_subs(자막 없는 mp4). h264+aac, 120초 이하.
-한 번에 95MB까지라 크면 파일을 하나씩 따로 보내.
-```
+- 계정 화면 "뮤즈 연결": 열쇠는 그대로, 옆에 "상태 주소" 만들기·새로 만들기(위 "상태 주소").
