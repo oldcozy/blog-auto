@@ -15,6 +15,7 @@ from PIL import Image
 from sqlalchemy import select
 
 from app import models, worker
+from app.ai.base import AIError
 from app.clips import render, script
 from app.clips import scenes as limits
 from app.db import SessionLocal
@@ -87,7 +88,7 @@ def test_keyword_marks_survive_chunking_and_are_limited():
     assert limits.chunk_words("==버터 소금빵==이 / 좋아요") == [["==버터==", "==소금빵==이"], ["좋아요"]]
     raw = [{"photo": 1, "text": "==첫== 장면", "seconds": 2}]
     raw += [{"photo": 2, "text": "==가==와 ==나== / ==다== 맛", "seconds": 2} for _ in range(6)]
-    raw.append({"photo": 3, "text": "==끝== 장면", "seconds": 2})
+    raw.append({"photo": 3, "text": "==끝== 장면이에요", "seconds": 2})
     scenes = limits.normalize_ai_scenes(raw, 4, "앙호두 · 구미", "story")
     assert scenes[0]["text"] == "==첫== 장면"  # 카드가 없으니 첫 장면에도 쓸 수 있다
     assert scenes[1]["text"] == "==가==와 나 / ==다== 맛"  # 덩어리마다 하나
@@ -369,3 +370,109 @@ def test_hand_letters_have_even_gaps():
     assert max(new) - min(new) <= 2, new  # 고르다
     assert max(old) - min(old) > 10, old  # 예전(글꼴 진행폭)은 '소'와 '금' 사이만 크게 벌어졌다
     assert abs(sum(new) / len(new) - ink.size * ink.spacing) <= 2
+
+
+# ---------- 장면 글은 자르지 않고 나눈다(12-12 화양가옥 클립 17: 마지막 장면이 문장 중간에서 끊김) ----------
+
+def _filler(n=6):
+    return [{"photo": 2, "text": f"창가 쪽 {i}번 자리부터 보면", "seconds": 2} for i in range(n)]
+
+
+def _joined(texts):
+    return "".join(limits.plain_text(t) for t in texts).replace(" ", "")
+
+
+@pytest.mark.parametrize("last", [
+    "첫 만남 점심이라면 피자랑 파스타 하나씩 나눠 보세요",  # 무표시, 낱말 경계
+    "첫 만남 점심이라면 / 피자랑 파스타 / 하나씩 나눠서 / 천천히 드셔 보세요",  # 끊는 표시
+    "==첫 만남== 점심이라면 피자랑 ==파스타== 하나씩 나눠서 천천히 드셔 보세요",  # 핵심어, 띄어쓴 강조
+    "가" * 30 + "해요",  # 띄어쓰기 없는 긴 낱말
+])
+def test_long_scene_text_is_split_not_cut(last):
+    raw = [{"photo": 4, "text": "트리가 네 군데 있는 카페, 가 보셨어요?", "seconds": 2}, *_filler(), {"photo": 3, "text": last, "seconds": 2}]
+    scenes = limits.normalize_ai_scenes(raw, 4, "앙호두 · 구미", "story")
+    limit = limits.STYLES["story"].text_max
+    assert all(limits.text_len(s["text"]) <= limit for s in scenes)
+    assert _joined(s["text"] for s in scenes) == _joined(r["text"] for r in raw)  # 한 글자도 안 사라짐
+    assert len(scenes) > len(raw)
+    tail = [s for s in scenes[len(raw) - 1:]]
+    assert all(s["photo"] == scenes[0]["photo"] for s in tail)  # 마지막을 나눠도 조각 모두 첫 장면 그림
+    assert scenes[0]["seconds"] == limits.pace_seconds(scenes[0]["text"], 0, len(scenes))
+    assert not any(limits.mark_spans(s["text"]) and s["text"].count("==") % 2 for s in scenes)  # 강조 짝이 맞음
+
+
+def test_hwayang_last_sentence_splits_in_two_and_ends_with_boseyo():
+    last = "첫 만남 점심이라면 피자랑 파스타 하나씩 나눠서 드셔 보세요"
+    assert limits.text_len(last) > 26
+    raw = [{"photo": 4, "text": "트리가 네 군데 있는 카페, 가 보셨어요?", "seconds": 2}, *_filler(), {"photo": 3, "text": last, "seconds": 2}]
+    scenes = limits.normalize_ai_scenes(raw, 4, "화양가옥", "story")
+    pieces = scenes[len(raw) - 1:]
+    assert len(pieces) == 2 and pieces[-1]["text"].endswith("보세요")
+    assert " ".join(p["text"] for p in pieces) == last
+
+
+def test_split_keeps_break_chunks_and_marks_whole():
+    parts = limits.split_scene_text("==소금빵==은 / 겉이 얇게 바삭하고 / 안은 쫀득해서 / 계속 손이 가요", 18)
+    assert parts == ["==소금빵==은 / 겉이 얇게 바삭하고", "안은 쫀득해서 / 계속 손이 가요"]
+    assert limits.split_scene_text("==버터 소금빵==이 정말 맛있어서 또 시켰어요 진짜로", 14)[0] == "==버터 소금빵==이 정말"
+    assert limits.split_scene_text("짧아요", 26) == ["짧아요"]
+
+
+def test_split_video_scene_pieces_share_the_media():
+    ref = limits.MediaRef(id=7, kind="video", status="ready", seconds=20.0)
+    raw = [{"photo": 1, "text": "첫 장면이에요", "seconds": 2}, {"media": 1, "start": 3.0, "seconds": 2,
+           "text": "이 집은 소금빵도 맛있고 커피도 맛있어서 자꾸 오게 돼요"}, *_filler(3), {"photo": 2, "text": "또 올게요", "seconds": 2}]
+    scenes = limits.normalize_ai_scenes(raw, 4, "앙호두", "story", media=(ref,))
+    cuts = [s for s in scenes if s.get("media") == 7]
+    assert len(cuts) >= 2 and all(s["start"] == 3.0 for s in cuts)
+
+
+def _answer(scenes):
+    return json.dumps({"plan": {"understanding": "u", "concepts": [{"title": "t", "idea": "i", "hook": "h"}], "chosen": 0, "why": "w"},
+                       "scenes": scenes, "caption": "c", "hashtags": ["a"]}, ensure_ascii=False)
+
+
+def _request():
+    photos = tuple(script.PhotoInfo(position=n) for n in range(1, 5))
+    return script.ScriptRequest(title="t", store_name="가게", area="구미", store_info=(), body="본문", photos=photos,
+                                style="story")
+
+
+def _scenes_with_last(last, n=6):
+    return [{"photo": 4, "text": "트리가 있는 카페, 가 보셨어요?", "seconds": 2},
+            *[{"photo": 2, "text": f"{i}번 자리부터 보면", "seconds": 2} for i in range(n)],
+            {"photo": 3, "text": last, "seconds": 2}]
+
+
+def test_last_scene_not_a_sentence_asks_again_then_fails():
+    request = _request()
+    asked = []
+
+    def ask(prompt, req):
+        asked.append(prompt)
+        return _answer(_scenes_with_last("밤에 가면 더 반짝이는"))
+
+    with pytest.raises(AIError):
+        script.write_script(request, ask)
+    assert len(asked) == 2 and "마지막 장면이 문장으로 끝나지 않았어요" in asked[1]
+    calls = iter([_answer(_scenes_with_last("밤에 가면 더 반짝이는")), _answer(_scenes_with_last("밤에 가면 더 반짝여요"))])
+    result = script.write_script(request, lambda p, r: next(calls))
+    assert result.scenes[-1]["text"] == "밤에 가면 더 반짝여요"
+
+
+def test_too_many_scenes_after_split_asks_again_then_fails():
+    long_text = "창가 쪽 자리부터 보면 트리가 반짝이고 안쪽은 조용해서 이야기하기 좋아요"  # 장면 하나가 둘로 나뉨
+    big = [{"photo": 2, "text": long_text, "seconds": 2} for _ in range(8)]
+    raw = [{"photo": 4, "text": "가 보셨어요?", "seconds": 2}, *big, {"photo": 3, "text": "또 올게요", "seconds": 2}]
+    request = _request()
+    asked = []
+
+    def ask(prompt, req):
+        asked.append(prompt)
+        return _answer(raw)
+
+    with pytest.raises(AIError):
+        script.write_script(request, ask)
+    assert len(asked) == 2 and "장면 글이 너무 길어" in asked[1] and "개로 나뉨" in asked[1]
+    with pytest.raises(limits.SceneFitError):
+        limits.normalize_ai_scenes(raw, 4, "가게", "story")
