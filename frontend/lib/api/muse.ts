@@ -18,6 +18,11 @@ export type MuseRequest = {
   post_id: number;
   status: MuseStatus;
   note: string;
+  /** 3단계: 클립에서 맡긴 요청의 클립(클립을 지웠거나 예전 요청이면 null)과 장면표를 굳혔는지. */
+  clip_id: number | null;
+  has_spec: boolean;
+  /** 뮤즈가 결과를 올리며 알려 준 바꾼 점(최근 것, 없으면 빈 값). */
+  notes: string;
   created_at: string | null;
   taken_at: string | null;
   updated_at: string | null;
@@ -61,12 +66,18 @@ export const museApi = {
 };
 
 export const MUSE_NOTE_MAX = 200;
+/** 진행 상태 말(써봄 영상 만들기와 같은 말투: 대기·만드는 중·완료·실패/취소). */
 export const MUSE_STATUS_LABEL: Record<MuseStatus, string> = {
   waiting: "대기",
-  taken: "가져감",
+  taken: "만드는 중",
   done: "완료",
   cancelled: "취소",
 };
+/** 뮤즈에게 맡겼을 때 걸리는 대략의 시간(뮤즈가 10분마다 읽고 만든다). */
+export const MUSE_ESTIMATE = "10분~1시간";
+export const MUSE_NOT_CONNECTED = "뮤즈 연결 안 됨 — 계정 화면에서 열쇠를 만들어 주세요";
+/** 뮤즈가 똑같이 따르기 어려운 설정(음악·효과 등) 옆에 붙이는 말. 피드에는 reference(참고용)로만 간다. */
+export const MUSE_APPROX = "뮤즈는 비슷하게만 맞춤";
 export const MUSE_VARIANT_LABEL: Record<MuseVariant, string> = { with_subs: "자막 있음", no_subs: "자막 없음" };
 
 /** 결과 영상 주소(로그인 필요). 같은 칸을 다시 받으면 id는 그대로라 updated_at을 붙여 새로 받게 한다. */

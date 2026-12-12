@@ -4,7 +4,6 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 
 import {
-  MUSE_NOTE_MAX,
   MUSE_STATUS_LABEL,
   MUSE_VARIANT_LABEL,
   museApi,
@@ -18,7 +17,7 @@ import css from "@/app/clips/clips.module.css";
 
 /**
  * 뮤즈로 영상 만들기(docs/tasks/muse-feed.md) 화면 조각. 2단계(12-12)부터 클립 화면에만 있다.
- * - MuseSend: 새 클립(/clips/new)의 글마다 [뮤즈로 보내기](메모 칸 포함). 이미 요청이 있으면 상태만.
+ * - 3단계(12-12)부터 보내기는 클립에서 한다: /clips/new에서 만들 곳을 뮤즈로 고르고, 클립 화면 [뮤즈에게 맡기기].
  * - MuseRequests: 클립 목록(/clips) 위 "뮤즈 요청" 묶음(취소·다시 보내기, 결과 영상 보기·내려받기).
  * - MuseClipResults: 클립 화면(/clips/[id])에서 이 글의 뮤즈 결과 영상.
  * 열쇠는 계정 화면 "뮤즈 연결"(MuseConnect)에서 만든다.
@@ -32,11 +31,20 @@ export function MuseStatusBadge({ request }: { request: MuseRequest }) {
   return <span className={`badge ${BADGE[request.status] ?? ""}`}>뮤즈 {MUSE_STATUS_LABEL[request.status]}</span>;
 }
 
-function statusLine(request: MuseRequest): string {
+export function statusLine(request: MuseRequest): string {
   if (request.status === "waiting") return `보낸 시각 ${museTime(request.updated_at ?? request.created_at)}`;
   if (request.status === "taken") return `가져간 시각 ${museTime(request.taken_at)}`;
   if (request.status === "done") return `받은 시각 ${museTime(request.updated_at)}`;
   return "";
+}
+
+/** 뮤즈가 결과를 올리며 알려 준 바꾼 점(3단계 notes). */
+export function MuseNotes({ notes }: { notes: string }) {
+  return (
+    <p className="small" style={{ whiteSpace: "pre-line", margin: "8px 0 0" }}>
+      <strong>뮤즈가 바꾼 점</strong> {notes}
+    </p>
+  );
 }
 
 /** 결과 영상(자막 있음/없음) 재생과 내려받기. */
@@ -64,90 +72,6 @@ export function MuseResultVideos({ results }: { results: MuseResult[] }) {
           </div>
         </figure>
       ))}
-    </div>
-  );
-}
-
-/** 새 클립 화면의 글 하나에 붙는 [뮤즈로 보내기]. 승인·발행 글에서만 쓴다(부르는 쪽이 거른다). */
-export function MuseSend({
-  postId,
-  request,
-  onChange,
-}: {
-  postId: number;
-  request: MuseRequest | null;
-  onChange: (request: MuseRequest | null) => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const [note, setNote] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState<{ text: string; error?: boolean } | null>(null);
-
-  async function send() {
-    setBusy(true);
-    setMessage(null);
-    try {
-      const result = await museApi.send(postId, note.trim());
-      onChange(result.request);
-      setNote("");
-      setOpen(false);
-      setMessage({ text: "보냈어요. 뮤즈가 다음에 피드를 읽을 때 가져가요." });
-    } catch (e) {
-      setMessage({ text: (e as Error).message, error: true });
-      try {
-        onChange((await museApi.get(postId)).request);
-      } catch {
-        // 상태를 다시 읽지 못해도 오류 문구는 그대로 보인다
-      }
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  const active = request && request.status !== "cancelled";
-  if (active) {
-    return (
-      <div className="muted small" role="status">
-        <MuseStatusBadge request={request} /> {statusLine(request)} · <Link href="/clips">클립 목록에서 보기</Link>
-        {message && <span className="hint"> {message.text}</span>}
-      </div>
-    );
-  }
-  return (
-    <div>
-      {open ? (
-        <>
-          <label htmlFor={`muse-note-${postId}`} style={{ marginTop: 0 }}>
-            뮤즈에게 남길 메모
-            <span className="hint">선택, {MUSE_NOTE_MAX}자까지(예: 30초 안으로, 국물 장면 먼저)</span>
-          </label>
-          <textarea
-            id={`muse-note-${postId}`}
-            rows={2}
-            maxLength={MUSE_NOTE_MAX}
-            value={note}
-            disabled={busy}
-            onChange={(e) => setNote(e.target.value)}
-          />
-          <div className="actions">
-            <button type="button" className="btn small" disabled={busy} onClick={() => setOpen(false)}>
-              닫기
-            </button>
-            <button type="button" className="btn small primary grow" disabled={busy} onClick={send}>
-              {busy ? "보내는 중…" : "뮤즈로 보내기"}
-            </button>
-          </div>
-        </>
-      ) : (
-        <button type="button" className="btn small" onClick={() => setOpen(true)}>
-          뮤즈로 보내기
-        </button>
-      )}
-      {message && (
-        <p className={message.error ? "notice error" : "hint"} role={message.error ? "alert" : "status"}>
-          {message.text}
-        </p>
-      )}
     </div>
   );
 }
@@ -203,6 +127,12 @@ export function MuseRequests() {
             <MuseStatusBadge request={item} /> {statusLine(item)}
           </div>
           {item.note && <div className="small">메모: {item.note}</div>}
+          {item.notes && <MuseNotes notes={item.notes} />}
+          {item.clip_id && (
+            <div className="small">
+              <Link href={`/clips/${item.clip_id}#video`}>맡긴 클립 보기</Link>
+            </div>
+          )}
           <MuseResultVideos results={item.results} />
           <div className="actions">
             {(item.status === "taken" || item.status === "done") && (

@@ -1,6 +1,7 @@
 // 클립(세로 짧은 영상, 클립 담당). 계약은 docs/tasks/clips.md.
 import { LONG_REQUEST_MS, json, request, scopeQuery, upload } from "./core";
 import type { Scope } from "./core";
+import type { MuseRequest } from "./muse";
 import type { Owner, PostStatus } from "./posts";
 
 export type ClipStatus =
@@ -209,7 +210,23 @@ export type Clip = {
   updated_at: string;
   owner: Owner | null;
   can_edit: boolean;
+  /** 만들 곳(뮤즈 3단계): 써봄이 영상을 만든다 / 장면표·디자인을 굳혀 뮤즈에게 맡긴다. */
+  maker: ClipMaker;
+  /** 이 클립으로 뮤즈에게 맡긴 가장 최근 요청(취소 포함). 없거나 남의 클립이면 null. */
+  muse: MuseRequest | null;
+  /** 켜진 뮤즈 열쇠가 있는가(없으면 [뮤즈에게 맡기기]를 막는다). 자기 클립만. */
+  muse_connected: boolean;
 };
+
+export type ClipMaker = "sseobom" | "muse";
+export const CLIP_MAKERS: { key: ClipMaker; label: string; summary: string }[] = [
+  { key: "sseobom", label: "써봄", summary: "써봄이 바로 영상을 만들어요. 1~2분이면 돼요." },
+  { key: "muse", label: "뮤즈", summary: "장면표·자막 모양·글꼴을 그대로 뮤즈에게 맡겨요. 10분~1시간 걸려요." },
+];
+/** 뮤즈에게 맡길 수 있는 스타일(서버 muse_spec.STYLES: 자막 모양을 고르는 스타일). */
+export const MUSE_STYLES: ClipStyle[] = ["story", "shorts"];
+/** 뮤즈를 고르면 미리 골라 두는 자막 모양(서버 clips/api.py MUSE_CAPTION). */
+export const MUSE_CAPTION: ClipCaption = "hand";
 
 export type ClipCandidate = {
   id: number;
@@ -247,14 +264,18 @@ export type ClipUpdate = {
   effects?: { caption?: ClipCaption; blog_tag?: boolean };
   /** 글의 네이버 블로그 글 주소(빈 값이면 지움). 틀리면 422. */
   blog_url?: string;
+  maker?: ClipMaker;
 };
 
 export const clipApi = {
   list: (scope?: Scope) => request<Clip[]>(`/clips${scopeQuery(scope)}`),
   candidates: () => request<ClipCandidate[]>("/clips/candidates"),
   get: (id: number) => request<Clip>(`/clips/${id}`),
-  create: (postId: number, makeScript: boolean, style: ClipStyle) =>
-    request<Clip>("/clips", json("POST", { post_id: postId, make_script: makeScript, style })),
+  create: (postId: number, makeScript: boolean, style: ClipStyle, maker: ClipMaker = "sseobom") =>
+    request<Clip>("/clips", json("POST", { post_id: postId, make_script: makeScript, style, maker })),
+  /** [뮤즈에게 맡기기]: 지금 장면표·디자인을 굳혀 뮤즈 요청을 만든다(만들 곳이 뮤즈인 클립만). */
+  entrust: (id: number, baseUpdatedAt?: string, note = "") =>
+    request<Clip>(`/clips/${id}/muse`, json("POST", { base_updated_at: baseUpdatedAt, note })),
   update: (id: number, data: ClipUpdate) => request<Clip>(`/clips/${id}`, json("PATCH", data)),
   /** concept: 이 기획으로 다시 쓰기, avoid: 이것들(+지금까지 본 기획)과 다른 기획 3개부터. 없으면 처음처럼. */
   script: (id: number, baseUpdatedAt?: string, choice?: { concept: ClipConcept } | { avoid: string[] }) =>

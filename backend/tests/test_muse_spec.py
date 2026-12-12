@@ -1,0 +1,550 @@
+"""뮤즈 3단계(docs/tasks/muse-feed.md "3단계"): 만들 곳 고르기, 장면표·디자인 굳히기(spec), 피드 칸, 견본·글꼴 주소, notes.
+
+계정 두 개(alice, bob)로 로그인한 상태에서 시험한다. 장면은 "장면 직접 쓰기"(PATCH)로만 만든다(실제 AI 호출 없음).
+"""
+
+import io
+import json
+import logging
+import time
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image
+from sqlalchemy import select
+
+from app import models, muse, muse_spec
+from app.clips import captions
+from app.config import get_settings
+from app.db import SessionLocal
+from app.logging_config import JsonFormatter
+from app.main import app
+from tests.test_accounts import accounts  # noqa: F401  (픽스처 재사용)
+from tests.test_muse_feed import (  # noqa: F401
+    ITEM_KEYS, bearer, feed, get_media, make_post, make_token, media_path, muse_env, send,
+)
+from tests.test_muse_results import HAS_FFMPEG, env, needs_ffmpeg, videos  # noqa: F401
+
+SPEC_KEYS = {"follow", "instructions", "style", "headline", "caption", "scenes", "total_seconds", "ending", "fonts",
+             "samples", "reference"}
+SCENES = [
+    {"photo": 1, "text": "구미에서 / ==칼국수== 찾으면", "seconds": 2.5},
+    {"photo": 2, "text": "바지락이 / ==가득== 들어가요", "seconds": 3.0},
+    {"photo": 1, "text": "국물이 시원해요", "seconds": 2.0},
+]
+
+
+def _jpeg(color="tan", size=(120, 200)) -> bytes:
+    buffer = io.BytesIO()
+    Image.new("RGB", size, color).save(buffer, "JPEG")
+    return buffer.getvalue()
+
+
+def make_clip(client, post_id, *, style="story", maker="muse", scenes=SCENES, headline=None) -> dict:
+    response = client.post("/api/clips", json={"post_id": post_id, "make_script": False, "style": style, "maker": maker})
+    assert response.status_code == 201, response.text
+    clip = response.json()
+    if scenes:
+        body = {"base_updated_at": clip["updated_at"], "scenes": scenes}
+        if headline is not None:
+            body["headline"] = headline
+        response = client.patch(f"/api/clips/{clip['id']}", json=body)
+        assert response.status_code == 200, response.text
+        clip = response.json()
+    return clip
+
+
+def entrust(client, clip, note=""):
+    return client.post(f"/api/clips/{clip['id']}/muse", json={"base_updated_at": clip["updated_at"], "note": note})
+
+
+def setup_request(client, **kwargs) -> tuple[str, dict, dict, dict]:
+    """열쇠·완성 글·뮤즈 클립·맡긴 요청 → (열쇠, 글, 클립, 맡긴 뒤 클립)."""
+    token = make_token(client)
+    post = make_post(client)
+    clip = make_clip(client, post["id"], **kwargs)
+    response = entrust(client, clip)
+    assert response.status_code == 200, response.text
+    return token, post, clip, response.json()
+
+
+def add_clip_photo(clip_id: int) -> int:
+    """클립 소재 사진(처리본만 둔다)."""
+    root = Path(get_settings().upload_dir)
+    name = f"clips/{clip_id}/ph-{time.time_ns()}.jpg"
+    (root / name).parent.mkdir(parents=True, exist_ok=True)
+    (root / name).write_bytes(_jpeg("teal", (300, 500)))
+    with SessionLocal() as session:
+        item = models.ClipMedia(clip_id=clip_id, kind="photo", status=models.MEDIA_READY, filename=name,
+                                source="", width=300, height=500, original_name="IMG_PHOTO.JPG")
+        session.add(item)
+        session.commit()
+        return item.id
+
+
+def request_row(request_id: int) -> models.MuseRequest:
+    with SessionLocal() as session:
+        return session.get(models.MuseRequest, request_id)
+
+
+def only_item(token) -> dict:
+    response = feed(token)
+    assert response.status_code == 200, response.text
+    items = response.json()["items"]
+    assert len(items) == 1
+    return items[0]
+
+
+# ---------------------------------------------------------------- 만들 곳·기본 자막
+
+def test_muse_maker_defaults_caption_to_hand_and_sseobom_unchanged(env):
+    a, _, _ = env
+    post = make_post(a)
+    muse_clip = make_clip(a, post["id"], maker="muse", scenes=None)
+    assert muse_clip["maker"] == "muse" and muse_clip["effects"]["caption"] == "hand"
+    plain = make_clip(a, post["id"], maker="sseobom", scenes=None)
+    assert plain["maker"] == "sseobom" and plain["effects"]["caption"] == captions.DEFAULTS["story"] == "clean"
+    shorts = make_clip(a, post["id"], style="shorts", maker="muse", scenes=None)
+    assert shorts["effects"]["caption"] == "hand"
+    basic = make_clip(a, post["id"], style="basic", maker="muse", scenes=None)
+    assert basic["effects"]["caption"] == ""  # 자막 모양을 고르지 않는 스타일은 그대로
+    default = a.post("/api/clips", json={"post_id": post["id"], "make_script": False, "style": "story"}).json()
+    assert default["maker"] == "sseobom" and default["effects"]["caption"] == "clean"
+    # 화면에서 만들 곳을 바꿀 수 있다
+    changed = a.patch(f"/api/clips/{plain['id']}", json={"base_updated_at": plain["updated_at"], "maker": "muse"})
+    assert changed.status_code == 200 and changed.json()["maker"] == "muse"
+    assert a.post("/api/clips", json={"post_id": post["id"], "maker": "other"}).status_code == 422
+
+
+# ---------------------------------------------------------------- 맡기기 규칙
+
+def test_entrust_rules(env):
+    a, b, _ = env
+    post = make_post(a)
+    clip = make_clip(a, post["id"])
+    response = entrust(a, clip)
+    assert response.status_code == 409 and response.json()["detail"] == muse.NOT_CONNECTED  # 열쇠 없음
+    assert a.get(f"/api/clips/{clip['id']}").json()["muse_connected"] is False
+    make_token(a)
+    assert a.get(f"/api/clips/{clip['id']}").json()["muse_connected"] is True
+    assert entrust(b, clip).status_code == 403  # 남의 클립
+    sseobom = make_clip(a, post["id"], maker="sseobom")
+    assert entrust(a, sseobom).status_code == 409  # 만들 곳이 써봄
+    basic = make_clip(a, post["id"], style="basic")
+    assert entrust(a, basic).status_code == 400  # 해설형·쇼츠 자막형만
+    empty = make_clip(a, post["id"], scenes=None)
+    assert entrust(a, empty).status_code == 409  # 장면 없음(대본 전)
+    draft = make_post(a, status=models.DRAFT)
+    draft_clip = make_clip(a, draft["id"])
+    assert entrust(a, draft_clip).status_code == 400  # 완성 글만
+    stale = entrust(a, {**clip, "updated_at": "2000-01-01T00:00:00"})
+    assert stale.status_code == 409
+    done = entrust(a, clip, note="30초 안으로")
+    assert done.status_code == 200, done.text
+    view = done.json()["muse"]
+    assert view["status"] == "waiting" and view["clip_id"] == clip["id"] and view["has_spec"] is True
+    assert view["note"] == "30초 안으로"
+    listed = next(item for item in a.get("/api/clips").json() if item["id"] == clip["id"])
+    assert listed["maker"] == "muse" and listed["muse"]["id"] == view["id"]
+    # 다른 사람에게는 뮤즈 요청이 보이지 않는다
+    other = next(item for item in b.get("/api/clips?scope=all").json() if item["id"] == clip["id"])
+    assert other["muse"] is None and other["muse_connected"] is False
+
+
+def test_unknown_caption_key_is_400(env):
+    a, _, _ = env
+    make_token(a)
+    post = make_post(a)
+    clip = make_clip(a, post["id"])
+    with SessionLocal() as session:
+        session.get(models.Clip, clip["id"]).effects = {"caption": "sparkle"}
+        session.commit()
+    fresh = a.get(f"/api/clips/{clip['id']}").json()
+    response = entrust(a, fresh)
+    assert response.status_code == 400 and "자막 모양" in response.json()["detail"]
+    with pytest.raises(ValueError):
+        captions.describe("sparkle", "story")
+
+
+def test_reentrust_replaces_waiting_but_not_taken(env):
+    a, _, _ = env
+    token, post, clip, after = setup_request(a)
+    first = after["muse"]["id"]
+    again = entrust(a, after)
+    assert again.status_code == 200, again.text
+    second = again.json()["muse"]["id"]
+    assert second != first and request_row(first).status == models.MUSE_CANCELLED
+    only_item(token)  # 가져감
+    taken = a.get(f"/api/clips/{clip['id']}").json()
+    assert taken["muse"]["status"] == "taken"
+    blocked = entrust(a, taken)
+    assert blocked.status_code == 409 and "만드는 중" in blocked.json()["detail"]
+    # 같은 글의 예전 방식 요청이 열려 있으면 다른 클립에서 맡길 수 없다
+    other_post = make_post(a)
+    send(a, other_post["id"])
+    other_clip = make_clip(a, other_post["id"])
+    assert entrust(a, other_clip).status_code == 409
+
+
+# ---------------------------------------------------------------- 굳히기·피드
+
+def test_spec_is_frozen_after_send(env):
+    a, _, _ = env
+    token, post, clip, after = setup_request(a)
+    edited = a.patch(f"/api/clips/{clip['id']}", json={
+        "base_updated_at": after["updated_at"], "scenes": [{"photo": 2, "text": "바뀐 자막", "seconds": 4}],
+        "effects": {"caption": "box"}})
+    assert edited.status_code == 200, edited.text
+    item = only_item(token)
+    assert [scene["text"] for scene in item["scenes"]] == [scene["text"] for scene in SCENES]
+    assert item["caption"]["key"] == "hand"
+
+
+def test_feed_fields_follow_spec(env):
+    a, _, _ = env
+    token = make_token(a)
+    post = make_post(a)
+    clip = make_clip(a, post["id"], scenes=None)
+    media_id = add_clip_photo(clip["id"])
+    scenes = [SCENES[0], {"media": media_id, "start": 0, "text": "직접 찍은 ==사진==", "seconds": 2.0}, SCENES[1]]
+    clip = a.patch(f"/api/clips/{clip['id']}", json={"base_updated_at": clip["updated_at"], "scenes": scenes}).json()
+    assert entrust(a, clip).status_code == 200
+    item = only_item(token)
+    assert set(item) == ITEM_KEYS | SPEC_KEYS
+    assert item["follow"] == "strict" and item["instructions"] == muse_spec.INSTRUCTIONS and item["style"] == "story"
+    # caption은 captions.py에서 바로 뽑은 값과 같다
+    assert item["caption"] == json.loads(json.dumps(captions.describe("hand", "story")))
+    assert item["caption"]["font"] == "Gaegu Bold" and item["caption"]["google_fonts"] == "Gaegu"
+    assert item["caption"]["color"] == "#ffffff" and item["caption"]["keyword_color"] == "#ffc800"
+    # 장면: 순서·시작점·길이·글(표시 그대로)·내레이션·소재 주소
+    assert [scene["index"] for scene in item["scenes"]] == [1, 2, 3]
+    assert [scene["at"] for scene in item["scenes"]] == [0, 2.5, 4.5]
+    assert [scene["seconds"] for scene in item["scenes"]] == [2.5, 2.0, 3.0]
+    assert item["scenes"][0]["text"] == "구미에서 / ==칼국수== 찾으면"
+    assert item["scenes"][0]["narration"] == "구미에서 칼국수 찾으면"
+    assert item["total_seconds"] == 7.5
+    photos = a.get(f"/api/posts/{post['id']}").json()["photos"]
+    first = item["scenes"][0]
+    assert first["kind"] == "photo" and first["media_id"] == f"p{photos[0]['id']}"
+    assert f"/api/muse/media/p{photos[0]['id']}." in first["url"]
+    second = item["scenes"][1]
+    assert second["kind"] == "photo" and second["media_id"] == f"v{media_id}"
+    assert all(scene["captions"] for scene in item["scenes"])  # 해설형 자막 덩어리 시간
+    served = get_media(media_path(second["url"]), token)
+    assert served.status_code == 200 and served.headers["content-type"] == "image/jpeg"
+    assert get_media(media_path(first["url"]), token).status_code == 200
+    # 끝 줄·참고·견본·글꼴
+    assert item["ending"]["text"] == "자세한 후기는 블로그에" and item["ending"]["seconds"] == 2.0
+    assert item["headline"] is None  # 해설형은 위 제목이 없다
+    assert item["reference"]["note"] == muse_spec.REFERENCE_NOTE and "effects" in item["reference"]
+    assert [sample["scene"] for sample in item["samples"]] == ["title", "caption"]
+    assert "/api/muse/media/s" in item["samples"][0]["url"] and "/api/muse/media/t" in item["samples"][1]["url"]
+    assert [font["family"] for font in item["fonts"]] == ["Gaegu Bold"]
+
+
+def test_shorts_spec_has_headline_and_outro(env):
+    a, _, _ = env
+    token, post, clip, after = setup_request(a, style="shorts", headline="연말에 가기 좋은 곳\n구미 칼국수 맛집")
+    item = only_item(token)
+    assert item["headline"] == {"small": "연말에 가기 좋은 곳", "big": ["구미 칼국수 맛집"], "from": 0, "until": 7.5}
+    assert item["ending"]["text"].endswith("자세한 후기는 블로그에서")
+    assert item["caption"] == json.loads(json.dumps(captions.describe("hand", "shorts")))
+    assert [font["family"] for font in item["fonts"]] == ["Gaegu Bold", "Nanum Pen Script"]
+
+
+def test_old_requests_keep_old_feed_shape(env):
+    a, _, _ = env
+    token = make_token(a)
+    post = make_post(a)
+    send(a, post["id"])
+    item = only_item(token)
+    assert set(item) == ITEM_KEYS
+
+
+# ---------------------------------------------------------------- 견본·글꼴 주소
+
+def _sample_urls(item) -> tuple[str, str]:
+    return media_path(item["samples"][0]["url"]), media_path(item["samples"][1]["url"])
+
+
+@pytest.mark.parametrize("style", ["story", "shorts"])
+def test_samples_drawn_once_and_reused(env, style):
+    a, _, _ = env
+    token, post, clip, after = setup_request(a, style=style, headline="작은 줄\n큰 줄")
+    item = only_item(token)
+    title, caption = _sample_urls(item)
+    first = get_media(title, token)
+    assert first.status_code == 200 and first.headers["content-type"] == "image/png"
+    assert Image.open(io.BytesIO(first.content)).size == (1080, 1920)
+    root = Path(get_settings().upload_dir)
+    [path] = (root / f"muse/{item['id']}").glob("sample-title-*.png")  # 이름에 입력 지문
+    stamp = path.stat().st_mtime_ns
+    assert get_media(title, token).content == first.content and path.stat().st_mtime_ns == stamp  # 다시 그리지 않는다
+    # 자막이 실제로 얹혔다: 같은 장면 사진만 그린 바탕과 달라야 한다(BytesIO를 되감지 않아 자막이 빠진 적이 있다)
+    with SessionLocal() as session:
+        row = session.get(models.MuseRequest, item["id"])
+        bare = muse_spec._background(row.spec["scenes"][0], session.get(models.Post, row.post_id), {},
+                                     Path(get_settings().upload_dir))
+    drawn = Image.open(io.BytesIO(first.content)).convert("RGB")
+    assert drawn.tobytes() != bare.tobytes()
+    overlay = muse_spec._overlay(row.spec, row.spec["scenes"][0], "title")
+    assert overlay.getbbox() is not None  # 투명하지 않은 글자 그림
+    second = get_media(caption, token)
+    assert second.status_code == 200 and second.content != first.content
+    assert len(list((root / f"muse/{item['id']}").glob("sample-caption-*.png"))) == 1
+
+
+def test_sample_redrawn_after_face_blur_turned_on(env, monkeypatch):
+    """견본을 받은 뒤 그 사진에 얼굴 가림을 켜면 다음 s는 모자이크 파일로 새로 그리고 옛 파일은 지운다."""
+    a, _, _ = env
+    import app.images as images
+
+    def fake_blur(source, dest):  # 모자이크 대신 눈에 띄게 다른 그림(내용이 달라졌는지 보려고)
+        Path(dest).parent.mkdir(parents=True, exist_ok=True)
+        Image.new("RGB", (120, 200), "red").save(dest, "JPEG")
+        return 1
+
+    monkeypatch.setattr(images, "make_blurred", fake_blur)
+    token, post, clip, after = setup_request(a)
+    item = only_item(token)
+    title, _ = _sample_urls(item)
+    first = get_media(title, token)
+    assert first.status_code == 200
+    folder = Path(get_settings().upload_dir) / f"muse/{item['id']}"
+    [old] = folder.glob("sample-title-*.png")
+    with SessionLocal() as session:
+        row = session.get(models.MuseRequest, item["id"])
+        photo_id = row.spec["scenes"][0]["id"]
+        assert row.spec["scenes"][0]["source"] == "post"
+        session.get(models.Photo, photo_id).blur_faces = True
+        session.commit()
+    drawn = []
+    real = muse_spec._background
+
+    def spy(scene, post_row, clip_media, root):
+        drawn.append(muse_spec._scene_source(scene, post_row, clip_media, root)[0])
+        return real(scene, post_row, clip_media, root)
+
+    monkeypatch.setattr(muse_spec, "_background", spy)
+    second = get_media(title, token)
+    assert second.status_code == 200 and second.content != first.content
+    assert drawn and drawn[0].name.endswith(".blur.jpg")  # 모자이크 파일로 그렸다
+    [new] = folder.glob("sample-title-*.png")
+    assert new != old and not old.exists()
+    pixel = Image.open(io.BytesIO(second.content)).convert("RGB").getpixel((5, 5))
+    assert pixel[0] > 200 and pixel[1] < 60  # 빨간 모자이크 그림이 바탕
+    assert get_media(title, token).content == second.content and len(drawn) == 1  # 다시 쓰고 다시 안 그림
+
+
+def test_sample_failure_remembered_and_logged_once(env, monkeypatch):
+    a, _, _ = env
+    token, post, clip, after = setup_request(a)
+    title, caption = _sample_urls(only_item(token))
+    calls = []
+
+    def broken(*args):
+        calls.append(args)
+        raise OSError("disk")
+
+    monkeypatch.setattr(muse_spec, "_draw", broken)
+    records: list[logging.LogRecord] = []
+
+    class Keep(logging.Handler):
+        def emit(self, record):
+            records.append(record)
+
+    keep = Keep(logging.DEBUG)
+    app_logger = logging.getLogger("app")
+    app_logger.addHandler(keep)
+    try:
+        assert get_media(title, token).status_code == 503
+        assert get_media(title, token).status_code == 503  # 5분 안: 그리지 않는다
+    finally:
+        app_logger.removeHandler(keep)
+    assert len(calls) == 1
+    failures = [r for r in records if r.getMessage() == "muse sample failed"]
+    assert len(failures) == 1 and failures[0].levelno == logging.ERROR  # 처음 실패 때 한 번만
+    assert all(r.levelno <= logging.DEBUG for r in records if getattr(r, "stage", None) == "muse_sample"
+               and r.getMessage() != "muse sample failed")
+    assert get_media(caption, token).status_code == 503 and len(calls) == 2  # 종류마다 따로 기억
+    # 5분이 지나면 다시 그린다
+    monkeypatch.setattr(muse_spec, "_draw", lambda *args: Image.new("RGB", (1080, 1920), "white"))
+    now = time.monotonic()
+    monkeypatch.setattr(muse_spec.time, "monotonic", lambda: now + muse_spec.SAMPLE_FAIL_SECONDS + 1)
+    assert get_media(title, token).status_code == 200
+
+
+def test_concurrent_sample_requests_draw_once(env, monkeypatch):
+    import threading
+
+    a, _, _ = env
+    token, post, clip, after = setup_request(a)
+    calls = []
+    gate = threading.Event()
+
+    def slow(*args):
+        calls.append(1)
+        gate.wait(5)
+        return Image.new("RGB", (1080, 1920), "white")
+
+    monkeypatch.setattr(muse_spec, "_draw", slow)
+    item_id = only_item(token)["id"]
+    results = []
+
+    def fetch():
+        with SessionLocal() as session:
+            row = session.get(models.MuseRequest, item_id)
+            post_row = session.get(models.Post, row.post_id)
+            results.append(muse_spec.sample_file(row, post_row, {}, "s"))
+
+    threads = [threading.Thread(target=fetch) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    time.sleep(0.3)
+    gate.set()
+    for thread in threads:
+        thread.join(10)
+    assert len(calls) == 1 and len(results) == 2 and results[0] == results[1] and results[0].is_file()
+
+
+def test_deleting_clip_cancels_open_requests_and_samples(env):
+    a, _, _ = env
+    token, post, clip, after = setup_request(a)
+    item = only_item(token)
+    title, caption = _sample_urls(item)
+    font = media_path(item["fonts"][0]["url"])
+    assert get_media(title, token).status_code == 200
+    folder = Path(get_settings().upload_dir) / f"muse/{item['id']}"
+    assert list(folder.glob("sample-*.png"))
+    assert a.delete(f"/api/clips/{clip['id']}").status_code == 204
+    row = request_row(item["id"])
+    assert row.status == models.MUSE_CANCELLED and row.clip_id is None
+    assert feed(token).json()["items"] == []
+    for path in (title, caption, font):
+        assert get_media(path, token).status_code == 404
+    assert not list(folder.glob("sample-*.png"))
+
+
+def test_deleting_clip_keeps_done_request(env):
+    a, _, _ = env
+    token, post, clip, after = setup_request(a)
+    item = only_item(token)
+    with SessionLocal() as session:
+        session.get(models.MuseRequest, item["id"]).status = models.MUSE_DONE
+        session.commit()
+    assert a.delete(f"/api/clips/{clip['id']}").status_code == 204
+    assert request_row(item["id"]).status == models.MUSE_DONE  # done 요청(받은 결과)은 그대로
+
+
+def test_sample_and_font_url_rules(env, monkeypatch, tmp_path):
+    a, b, _ = env
+    fonts = tmp_path / "fonts"
+    fonts.mkdir()
+    (fonts / "hand.ttf").write_bytes(b"\x00\x01\x00\x00fake-font")
+    (fonts / "outside.ttf").write_bytes(b"\x00\x01\x00\x00fake-font")
+    monkeypatch.setattr(muse_spec, "FONT_DIRS", (fonts,))
+    monkeypatch.setattr(muse_spec, "font_source", lambda name: str(fonts / f"{name}.ttf"))
+    token, post, clip, after = setup_request(a)
+    item = only_item(token)
+    request_id = item["id"]
+    title, caption = _sample_urls(item)
+    font = media_path(item["fonts"][0]["url"])
+    got = get_media(font, token)
+    assert got.status_code == 200 and got.headers["content-type"] == "font/ttf" and got.content.endswith(b"fake-font")
+    # 위조 서명·종류 바꿔치기(s↔t, f→g, s→p)
+    forged = title[:-1] + ("0" if title[-1] != "0" else "1")
+    assert get_media(forged, token).status_code == 404
+    assert get_media(title.replace("/media/s", "/media/t", 1), token).status_code == 404
+    assert get_media(font.replace("/media/f", "/media/g", 1), token).status_code == 404
+    assert get_media(title.replace("/media/s", "/media/p", 1), token).status_code == 404
+    # spec의 둘째 글꼴이 없으면(해설형 손글씨는 하나) g는 서명이 맞아도 404
+    g_path = muse.signed_media_path(muse.hash_token(token), "g", request_id)
+    assert get_media(g_path, token).status_code == 404
+    # spec의 글꼴이 정해 둔 폴더 밖이면 404
+    monkeypatch.setattr(muse_spec, "font_source", lambda name: str(tmp_path / "elsewhere.ttf"))
+    (tmp_path / "elsewhere.ttf").write_bytes(b"x")
+    assert get_media(font, token).status_code == 404
+    monkeypatch.setattr(muse_spec, "font_source", lambda name: str(fonts / f"{name}.ttf"))
+    # 열쇠 없음 401, 남의 열쇠로 만든 서명 404
+    assert get_media(title, None).status_code == 401
+    other = make_token(b)
+    other_path = muse.signed_media_path(muse.hash_token(other), "s", request_id)
+    assert get_media(other_path, other).status_code == 404
+    # spec 없는(예전) 요청의 s·f는 404
+    old_post = make_post(a)
+    old = send(a, old_post["id"])
+    for kind in ("s", "t", "f"):
+        assert get_media(muse.signed_media_path(muse.hash_token(token), kind, old["id"]), token).status_code == 404
+    # 취소 뒤 404
+    assert get_media(caption, token).status_code == 200
+    assert a.post(f"/api/muse/requests/{request_id}/cancel").status_code == 200
+    for path in (title, caption, font):
+        assert get_media(path, token).status_code == 404
+
+
+def test_spec_media_blocked_after_token_rotate(env):
+    a, _, _ = env
+    token, post, clip, after = setup_request(a)
+    title, _ = _sample_urls(only_item(token))
+    new = make_token(a)
+    assert get_media(title, token).status_code == 401  # 옛 열쇠
+    assert get_media(title, new).status_code == 404  # 옛 주소(옛 열쇠 서명)
+
+
+def test_clip_photo_media_only_for_spec_scenes(env):
+    a, b, _ = env
+    token = make_token(a)
+    post = make_post(a)
+    clip = make_clip(a, post["id"], scenes=None)
+    unused = add_clip_photo(clip["id"])
+    path = muse.signed_media_path(muse.hash_token(token), "v", unused)
+    send(a, post["id"])  # 열린 요청은 있지만 spec이 이 사진을 쓰지 않는다
+    assert get_media(path, token).status_code == 404
+
+
+def test_deleting_clip_cancels_taken_request_keeps_spec(env):
+    """클립을 지우면 뮤즈가 가져간(taken) 요청도 취소된다(12-12 [메인] 보안 검토). 굳힌 spec은 기록으로 남는다."""
+    a, _, _ = env
+    token, post, clip, after = setup_request(a)
+    assert only_item(token)["follow"] == "strict"
+    assert request_row(after["muse"]["id"]).status == models.MUSE_TAKEN
+    assert a.delete(f"/api/clips/{clip['id']}").status_code == 204
+    row = request_row(after["muse"]["id"])
+    assert row.clip_id is None and row.spec and row.status == models.MUSE_CANCELLED
+    assert feed(token).json()["items"] == []
+
+
+# ---------------------------------------------------------------- notes
+
+def _upload_with_notes(token, request_id, video: bytes, notes: str | None):
+    data = {"request_id": str(request_id)}
+    if notes is not None:
+        data["notes"] = notes
+    with TestClient(app) as anonymous:
+        return anonymous.post("/api/muse/results", data=data, files=[("with_subs", ("a.mp4", video, "video/mp4"))],
+                              headers=bearer(token))
+
+
+@needs_ffmpeg
+def test_notes_saved_limit_and_not_logged(env, videos, caplog):
+    a, _, _ = env
+    token, post, clip, after = setup_request(a)
+    request_id = only_item(token)["id"]
+    too_long = _upload_with_notes(token, request_id, videos["good"], "가" * 501)
+    assert too_long.status_code == 400 and "500자" in too_long.json()["detail"]
+    assert request_row(request_id).status == models.MUSE_TAKEN
+    secret = "자막SECRETNOTE" + "나" * 480
+    with caplog.at_level(logging.DEBUG):
+        ok = _upload_with_notes(token, request_id, videos["good"], secret)
+    assert ok.status_code == 200, ok.text
+    assert request_row(request_id).notes == secret
+    view = a.get(f"/api/clips/{clip['id']}").json()["muse"]
+    assert view["status"] == "done" and view["notes"] == secret and view["results"]
+    formatter = JsonFormatter()
+    assert all("SECRETNOTE" not in formatter.format(record) for record in caplog.records)
+    # notes 없이 다시 올리면 지난 notes는 그대로
+    assert _upload_with_notes(token, request_id, videos["good"], None).status_code == 200
+    assert request_row(request_id).notes == secret
+    with SessionLocal() as session:
+        assert session.scalar(select(models.MuseRequest.notes).where(models.MuseRequest.id == request_id)) == secret

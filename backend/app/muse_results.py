@@ -9,6 +9,7 @@
 - 같은 칸(variant)을 다시 받으면 새 파일을 다 받은 뒤 행을 바꾸고 옛 파일을 지운다. 받으면 요청은 `done`.
 - `GET /api/muse/results/{id}/file`(로그인 필요): 자기 것만, Range 응답, `?download=1`이면 내려받기.
 - 로그에는 request_id·variant·크기만 남긴다(열쇠·파일 이름·내용은 남기지 않는다).
+- 3단계: 선택 칸 `notes`(뮤즈가 바꾼 점, 500자까지, 넘으면 400). 요청에 최근 것만 저장하고 로그에는 남기지 않는다.
 """
 
 import json
@@ -43,6 +44,9 @@ MAX_SECONDS = 120.0
 MUSE_DIR = "muse"  # 업로드 폴더 기준 muse/<request_id>/<variant>-<무작위>.mp4
 INCOMING_DIR = ".incoming"  # muse/.incoming/<무작위>.part(받는 중인 파일)
 FIELD_MAX = 32  # request_id 칸 최대 길이(바이트)
+NOTES_MAX = 500  # 3단계 notes 칸(뮤즈가 바꾼 점) 최대 글자 수
+NOTES_BYTES = NOTES_MAX * 4  # 흘려 받을 때 바이트 상한(UTF-8 한 글자 4바이트까지)
+NOTES_TOO_LONG = f"notes는 {NOTES_MAX}자까지 보내 주세요"
 REQUEST_ID_MAX = 2 ** 31 - 1  # 이보다 큰 id는 없다(Postgres integer). 넘으면 404
 RECEIVABLE = (models.MUSE_TAKEN, models.MUSE_DONE)
 TOO_LARGE = "파일을 하나씩 올려 주세요(요청 한 번에 95MB까지)"
@@ -138,7 +142,9 @@ class _StreamParser:
             self._current = _Received(self._name, self.incoming / f"{uuid.uuid4().hex}.part")
             self.body.files[self._name] = self._current
             self._out = open(self._current.path, "wb")
-        elif self._name == "request_id":
+        elif self._name in ("request_id", "notes"):
+            if self._name in self.body.fields:
+                raise UploadRejected(400, f"{self._name} 칸이 두 번 들어 있어요")
             self.body.fields[self._name] = b""
 
     def _part_data(self, data: bytes, start: int, end: int) -> None:
@@ -149,6 +155,11 @@ class _StreamParser:
             value = self.body.fields[self._name] + data[start:end]
             if len(value) > FIELD_MAX:
                 raise UploadRejected(400, "request_id가 너무 길어요")
+            self.body.fields[self._name] = value
+        elif self._name == "notes":
+            value = self.body.fields[self._name] + data[start:end]
+            if len(value) > NOTES_BYTES:
+                raise UploadRejected(400, NOTES_TOO_LONG)
             self.body.fields[self._name] = value
 
     def _part_end(self) -> None:
@@ -286,7 +297,21 @@ def _owns_request(request_id: int, owner_id: int) -> bool:
         return _receivable(session, request_id, owner_id) is not None
 
 
-def _store(request_id: int, owner_id: int, body: _Body, checked: dict[str, _Checked]) -> dict | None:
+def _notes(body: _Body) -> str | None:
+    """notes 칸(선택): 없으면 None, 있으면 앞뒤 빈칸을 뺀 글(500자 넘거나 UTF-8이 아니면 400). 로그에는 남기지 않는다."""
+    if "notes" not in body.fields:
+        return None
+    try:
+        text = body.fields["notes"].decode("utf-8").replace("\r\n", "\n").strip()
+    except UnicodeDecodeError:
+        raise UploadRejected(400, "notes를 UTF-8 글자로 보내 주세요")
+    if len(text) > NOTES_MAX:
+        raise UploadRejected(400, NOTES_TOO_LONG)
+    return text
+
+
+def _store(request_id: int, owner_id: int, body: _Body, checked: dict[str, _Checked],
+           notes: str | None = None) -> dict | None:
     """검사를 마친 파일을 제자리로 옮기고 행을 넣거나 바꾼다. 요청이 그새 취소됐으면 None(404)."""
     root = _root()
     moved: list[Path] = []
@@ -319,6 +344,8 @@ def _store(request_id: int, owner_id: int, body: _Body, checked: dict[str, _Chec
                 row.seconds, row.width, row.height = info.seconds, info.width, info.height
                 rows.append(row)
             item.status = models.MUSE_DONE
+            if notes is not None:  # 최근 것만 남긴다
+                item.notes = notes
             session.commit()
         except BaseException:
             session.rollback()
@@ -391,6 +418,7 @@ async def receive_results(request: Request):
         raw_id = body.fields.get("request_id", b"").decode("ascii", "replace").strip()
         if not raw_id:
             raise UploadRejected(400, "request_id(피드 항목 id)가 필요해요")
+        notes = _notes(body)
         if not any(item.size > 0 for item in body.files.values()):
             raise UploadRejected(400, "with_subs나 no_subs 영상을 하나 이상 올려 주세요")
         for variant in [name for name, item in body.files.items() if item.size == 0]:  # 빈 칸은 안 보낸 것으로
@@ -402,7 +430,7 @@ async def receive_results(request: Request):
         if not await run_in_threadpool(_owns_request, request_id, owner_id):
             return muse._not_found()
         checked = await run_in_threadpool(_check_all, body)
-        stored = await run_in_threadpool(_store, request_id, owner_id, body, checked)
+        stored = await run_in_threadpool(_store, request_id, owner_id, body, checked, notes)
         if stored is None:
             return muse._not_found()
         return JSONResponse(stored, headers=muse.PUBLIC_HEADERS)

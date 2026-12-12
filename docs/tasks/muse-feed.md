@@ -147,3 +147,55 @@ items가 비어 있으면 아무것도 하지 마. 열쇠와 상태 주소는 �
 - `/clips` 위 "뮤즈 요청": 요청마다 글 제목·상태·시각·메모, [취소](대기·가져감), [다시 보내기](가져감·완료), 결과 영상 두 개 재생(`<video controls playsinline preload="metadata">`)과 내려받기.
 - `/clips/[id]` 영상 탭: 이 글에 결과가 있으면 써봄 영상 옆(760px 이상 2열, 휴대폰은 아래로)에 "뮤즈가 만든 영상".
 - 계정 화면 "뮤즈 연결": 열쇠는 그대로, 옆에 "상태 주소" 만들기·새로 만들기(위 "상태 주소").
+
+## 3단계: 만들 곳 고르기와 장면표·글꼴·견본 넘기기 (12-12, 이슈 #10)
+12-12 사용자(infra 경유): 뮤즈 첫 영상은 자연스러웠지만 제목 자막·글꼴은 써봄(손글씨)이 낫다. 말 설명 대신 정해진 재료(장면표·글꼴·견본)를 줘서 뮤즈가 최대한 똑같이 만들게 한다.
+
+코드: `backend/app/muse_spec.py`(굳히기·피드 칸·견본·글꼴), `muse.py`(맡기기 `entrust_clip`, 미디어 종류 s·t·f·g), `muse_results.py`(notes),
+`clips/api.py`(`clips.maker`, `POST /api/clips/{id}/muse`), `clips/captions.py`(`describe`·`fonts_of`: 그리는 값을 그대로 풀어 적음), 리비전 0044, 시험 `tests/test_muse_spec.py`.
+화면 `/clips/new`·`/clips/[id]`(`MakerPicker.tsx`, `progress.ts`), 점검 사진 `docs/tasks/muse-flow/`.
+
+### 흐름
+1. `/clips/new` 2단계 마지막 칸 **"만들 곳: 써봄 / 뮤즈"**(`clips.maker`, 기본 `sseobom`). 뮤즈를 고르면 자막 모양을 `hand`(손글씨)로 미리 골라 둔다(써봄 기본 clean은 그대로).
+   뮤즈는 승인·발행 글, 해설형·쇼츠 자막형(자막 모양을 고르는 스타일)만, 열쇠가 켜져 있을 때만 고를 수 있다(아니면 까닭을 보이고 막음).
+2. 클립은 써봄과 똑같이 만든다(대본 만들기 또는 장면 직접 쓰기, 장면표 편집, 디자인). 클립 화면 영상 단계에서도 만들 곳을 바꿀 수 있다.
+3. 영상 단계 주 버튼: 써봄 [영상 만들기], 뮤즈 **[뮤즈에게 맡기기]**(보통 10분~1시간, 열쇠가 없으면 "뮤즈 연결 안 됨 — 계정 화면에서 열쇠를 만들어 주세요"로 막음, 메모 200자 선택).
+   누른 순간의 장면표·디자인을 `muse_requests.spec`(JSON)에 **굳히고** `clip_id`를 단다. 보낸 뒤 클립을 고쳐도 피드는 그대로(다시 맡기면 새 요청·새 spec).
+   - 같은 클립의 `waiting` 요청이 있으면 그것을 취소하고 새 spec으로 낸다. `taken`이면 409(결과가 오거나 취소한 뒤). 다른 클립·예전 방식의 열린 요청이 있으면 409.
+   - 클립을 지워도 요청·spec은 남는다(`clip_id`만 비움).
+4. 뮤즈를 고른 동안 음악·소리 칸 옆에 "뮤즈는 비슷하게만 맞춤". 피드에는 `reference` 아래 참고용으로만.
+5. 진행 상태는 써봄·뮤즈가 같은 자리·같은 말투: **대기 · 만드는 중 · 완료 · 실패/취소**(뮤즈 `taken` = 만드는 중).
+6. 결과: 클립 목록에 "써봄 …/뮤즈 …" 배지. 뮤즈 클립의 영상 단계는 같은 글의 써봄 영상(이 클립 것 또는 같은 글의 다른 써봄 클립)과 뮤즈 결과를 나란히(760px 이상 2열, 휴대폰은 위아래). 뮤즈가 보낸 notes도 보인다.
+7. 예전 `/clips/new` 후보 옆 [뮤즈로 보내기]는 없앴다(`POST /api/posts/{id}/muse`는 남아 있고, 그 요청은 피드에 예전 모양 그대로 나간다).
+
+### 피드 항목에 더하는 칸(spec이 있을 때만. 없으면 1단계의 9개 그대로)
+- `follow: "strict"`, `instructions`: "scenes·caption·fonts·samples를 그대로 따르고, 바꾼 것은 결과 올릴 때 notes로 알려 주세요"
+- `style`(story|shorts), `total_seconds`
+- `headline`: 쇼츠만 `{small, big: [줄], from: 0, until: 전체 초}`(해설형은 null)
+- `caption`: `captions.describe(key, style)` 그대로 — `key`, `label`, `font`(글꼴 이름), `google_fonts`, `color`·`keyword_color`·`stroke_color`(hex, 알파가 있으면 `#rrggbbaa`), `stroke_width`, `shadow`, `size`, `roles`(자리마다 글꼴·크기·색·테두리·그림자·상자). 크기는 1080×1920 기준 px.
+- `scenes`(순서대로): `index`, `kind`(photo|video), `media_id`(`p31`·`v7`), `url`(서명 주소), `at`(영상 안 시작 초), `seconds`, `source_start`(영상 소재 시작 초), `text`(` / `·`==핵심어==` 그대로), `narration`(표시를 뺀 말), 해설형은 `captions`(자막 덩어리 `{from, until, text}`, 써봄이 읽는 속도로 정한 시간)
+- `ending`: 해설형 `{"text": "자세한 후기는 블로그에", at, seconds: 2, place: "bottom_small"}`(블로그 안내를 껐으면 null), 쇼츠 `{text: 끝 장면 + "자세한 후기는 블로그에서", place: "center_outro"}`
+- `fonts`: `[{family, google_fonts, weight, file, url}]`(그 자막 모양이 쓰는 글꼴, 최대 2개)
+- `samples`: `[{scene: "title", url}, {scene: "caption", url}]`(견본 PNG 1080×1920)
+- `reference`: `{note, music, sound, voice, effects}` — 참고용(비슷하게만)
+
+### 새 미디어 종류(서명 형식 `{kind}{id}.{만료}.{서명}` 그대로, Bearer·서명·주인·취소·열쇠 바꾸기·로그 가리기 규칙은 p·v와 같다)
+| 종류 | id | 내는 것 |
+|---|---|---|
+| `s` | 요청 id | 제목 장면 견본 PNG(첫 장면 + 첫 자막 덩어리, 쇼츠는 위 제목 + 첫 자막) |
+| `t` | 요청 id | 자막 장면 견본 PNG(핵심어가 든 가운데 장면, 핵심어 덩어리) |
+| `f`·`g` | 요청 id | spec `fonts`의 첫째·둘째 글꼴 파일(`font/ttf`·`font/otf`). 파일은 서버 이미지의 OFL 글꼴 폴더(`/usr/share/fonts/truetype/cover`, `.../nanum`) 안만, 경로는 서버가 정함 |
+| `v`(넓힘) | 클립 소재 id | 영상 소재에 더해, **열린 요청의 spec 장면이 쓰는** 클립 소재 사진(처리본 jpg, `image/jpeg`) |
+- 열쇠 주인의 열린(waiting·taken) 요청이고 spec이 있고 글이 승인·발행일 때만. 종류 바꿔치기·남의 요청·spec 없는 요청·취소 뒤·spec에 없는 글꼴은 모두 404, 열쇠 없음은 401.
+- 견본은 처음 요청될 때 써봄 렌더러(`style_story.chunk_png`·`style_shorts.caption_png`)의 자막 그림을 장면 사진 위에 얹어 `muse/<request_id>/sample-title-<지문>.png`·`sample-caption-<지문>.png`에 두고 다시 쓴다(동기 경로라 스레드에서 그린다). 그리기 결과는 바꾸지 않는다. 영상 장면의 바탕은 작은 그림(thumb).
+- 견본 캐시(12-12 [메인] 보안 검토): 지문 = 견본 소재의 (종류, id, `display_path`로 고른 실제 파일, mtime·크기, 얼굴 가림)의 sha256 앞 16자. 얼굴 가림을 켜거나 사진을 바꾸면 새로 그리고 같은 요청의 옛 견본은 지운다(가리기 전 얼굴이 든 PNG가 남지 않게). 실패는 (요청, 종류)별로 5분 기억해 그동안 그리지 않고 바로 503(로그는 처음 실패 때 한 번), 같은 견본은 (요청, 종류)별 잠금으로 한 번에 하나만 그린다.
+- 클립을 지우면 그 클립에 걸린 열린(waiting·taken) 요청은 cancelled로 바꾸고 견본 PNG를 지운다(피드에서 빠지고 s·t·f·g 404). done 요청과 받은 결과 영상은 그대로.
+
+### 결과 notes
+`POST /api/muse/results`에 선택 칸 `notes`(500자, 넘거나 UTF-8이 아니면 400). 요청에 최근 것만 저장(`muse_requests.notes`, 안 보내면 그대로), 클립 화면·뮤즈 요청 묶음에 "뮤즈가 바꾼 점". 로그에는 남기지 않는다.
+
+### 뮤즈에 줄 지시에 더할 줄(계정 화면 [지시 복사]는 아직 그대로, 메인이 정하면 더한다)
+```
+항목에 follow가 "strict"이면 scenes 순서·길이·자막 글(text, ' / '는 자막 끊는 곳, ==낱말==은 keyword_color), caption의 글꼴·색·크기, fonts의 글꼴 파일, samples의 견본 그림을 그대로 따라 줘. reference는 참고만.
+바꾼 것이 있으면 결과를 올릴 때 multipart 칸 notes(500자까지)에 적어 줘.
+```

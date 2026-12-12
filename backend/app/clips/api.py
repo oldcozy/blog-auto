@@ -21,6 +21,8 @@ from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session, selectinload
 
 from app import models
+from app import muse as muse_api
+from app import muse_spec
 from app.auth import current_user
 from app.cards import short_area
 from app.clips import effects as fx_rules
@@ -49,6 +51,8 @@ STATUS_LABELS = {
 EDITABLE = (models.CLIP_NEW, models.CLIP_READY, models.CLIP_DONE, models.CLIP_FAILED)
 ClipStyle = Literal["basic", "shorts", "info", "story"]
 ClipSound = Literal["music", "mix", "live"]
+ClipMaker = Literal["sseobom", "muse"]  # 만들 곳(뮤즈 3단계): 써봄 워커가 영상을 만들기 / 장면표·디자인을 굳혀 뮤즈에게 맡기기
+MUSE_CAPTION = "hand"  # 뮤즈를 고르면 미리 골라 두는 자막 모양(12-12 사용자: 제목 자막·글꼴은 써봄 손글씨가 낫다)
 SOUND_LABELS = {"music": "음악만", "mix": "현장 소리 + 음악", "live": "현장 소리만"}
 
 
@@ -75,6 +79,7 @@ class ClipCreate(BaseModel):
     post_id: int
     make_script: bool = True  # 만들면서 바로 대본 만들기를 대기열에 넣는다(사용자가 누른 것)
     style: ClipStyle = models.CLIP_STYLE_BASIC  # 화면은 쇼츠 자막형을 먼저 골라 둔다
+    maker: ClipMaker = models.CLIP_MAKER_SSEOBOM
 
 
 class EffectsIn(BaseModel):
@@ -103,10 +108,16 @@ class ClipUpdate(BaseModel):
     sound: ClipSound | None = None
     effects: EffectsIn | None = None
     blog_url: str | None = Field(default=None, max_length=1000)  # 글의 네이버 블로그 글 주소(8단계). 빈 값이면 지운다
+    maker: ClipMaker | None = None  # 만들 곳. 자막 모양은 화면이 effects.caption으로 같이 보낸다
+
 
 
 class ClipAction(BaseModel):
     base_updated_at: str | None = None
+
+
+class ClipMuseAction(ClipAction):
+    note: str = Field(default="", max_length=200)  # 뮤즈에게 남길 메모(선택)
 
 
 class ConceptIn(BaseModel):
@@ -203,6 +214,10 @@ class ClipOut(BaseModel):
     updated_at: datetime
     owner: OwnerOut | None
     can_edit: bool
+    maker: str  # sseobom | muse
+    # 이 클립으로 뮤즈에게 맡긴 가장 최근 요청(muse.request_view: status·notes·results 등). 없으면 null. 자기 클립만
+    muse: dict | None = None
+    muse_connected: bool = False  # 켜진 뮤즈 열쇠가 있는가(자기 클립만, 없으면 [뮤즈에게 맡기기]를 막는다)
 
 
 class MusicOut(BaseModel):
@@ -302,7 +317,7 @@ def plan_out(plan: dict | None) -> dict:
     return {key: value for key, value in plan.items() if key != "request"}
 
 
-def clip_out(clip: models.Clip, user: models.User) -> ClipOut:
+def clip_out(clip: models.Clip, user: models.User, muse: dict | None = None, connected: bool = False) -> ClipOut:
     owner = clip.owner
     post = clip.post
     blog_url = (post.blog_url or "") if post else ""
@@ -334,7 +349,16 @@ def clip_out(clip: models.Clip, user: models.User) -> ClipOut:
         created_at=clip.created_at, updated_at=clip.updated_at,
         owner=OwnerOut(id=owner.id, display_name=owner.display_name) if owner else None,
         can_edit=clip.owner_id == user.id,
+        maker=clip.maker or models.CLIP_MAKER_SSEOBOM,
+        muse=muse if clip.owner_id == user.id else None,
+        muse_connected=connected if clip.owner_id == user.id else False,
     )
+
+
+def _muse_extra(session: Session, clips: list[models.Clip], user: models.User) -> tuple[dict[int, dict], bool]:
+    """자기 클립의 뮤즈 요청(클립마다 최근 것)과 열쇠 연결 여부(한 번에 읽는다)."""
+    own = [clip.id for clip in clips if clip.owner_id == user.id]
+    return muse_api.clip_requests(session, own), muse_api.connected(session, user.id)
 
 
 def _query():
@@ -348,7 +372,9 @@ def _query():
 
 def _fresh(session: Session, clip_id: int, user: models.User) -> ClipOut:
     session.expire_all()
-    return clip_out(session.scalars(_query().where(models.Clip.id == clip_id)).one(), user)
+    clip = session.scalars(_query().where(models.Clip.id == clip_id)).one()
+    requests, connected = _muse_extra(session, [clip], user)
+    return clip_out(clip, user, requests.get(clip.id), connected)
 
 
 def _get(clip_id: int, session: Session, user: models.User, *, write: bool = True, lock: bool = False) -> models.Clip:
@@ -486,7 +512,9 @@ def list_clips(
     session: Session = Depends(get_session), user: models.User = Depends(current_user),
 ) -> list[ClipOut]:
     query = _query().where(_scope_filter(models.Clip, scope, user)).order_by(models.Clip.id.desc())
-    return [clip_out(clip, user) for clip in session.scalars(query)]
+    clips = list(session.scalars(query))
+    requests, connected = _muse_extra(session, clips, user)
+    return [clip_out(clip, user, requests.get(clip.id), connected) for clip in clips]
 
 
 @router.post("/clips", status_code=201, response_model=ClipOut)
@@ -496,9 +524,11 @@ def create_clip(data: ClipCreate, session: Session = Depends(get_session), user:
         raise HTTPException(422, "글을 찾을 수 없어요. 목록을 새로고침해 주세요")
     _own_post(session, post.id, user)
     clip = models.Clip(
-        owner_id=user.id, post_id=post.id, style=data.style,
+        owner_id=user.id, post_id=post.id, style=data.style, maker=data.maker,
         status=models.CLIP_SCRIPT_QUEUED if data.make_script else models.CLIP_NEW,
     )
+    if data.maker == models.CLIP_MAKER_MUSE and fx_rules.captions.default_key(data.style):
+        clip.effects = {"caption": MUSE_CAPTION}  # 뮤즈는 손글씨를 미리 골라 둔다(써봄 기본은 그대로)
     session.add(clip)
     session.commit()
     logger.info("clip created", extra=_log(clip.id, "upload"))
@@ -584,6 +614,8 @@ def update_clip(
             raise HTTPException(403, "다른 사람 글의 주소는 바꿀 수 없어요")
         if blog_url != (post.blog_url or ""):
             post.blog_url = blog_url
+    if data.maker is not None:
+        clip.maker = data.maker  # 영상과는 상관없다(써봄 영상은 그대로 남는다)
     if data.headline is not None:
         headline = limits.headline_for_style(data.headline, clip.style)  # 쇼츠는 '작은 줄\n큰 줄', 정보형은 한 줄
         changed_video = changed_video or (
@@ -649,6 +681,24 @@ def request_render(
     return _fresh(session, clip_id, user)
 
 
+@router.post("/clips/{clip_id}/muse", response_model=ClipOut)
+def entrust_muse(
+    clip_id: int, data: ClipMuseAction, session: Session = Depends(get_session), user: models.User = Depends(current_user),
+) -> ClipOut:
+    """[뮤즈에게 맡기기](뮤즈 3단계): 지금 장면표·디자인을 굳혀 뮤즈 요청을 만든다(app/muse.py entrust_clip)."""
+    clip = _get(clip_id, session, user, lock=True)
+    if (clip.maker or models.CLIP_MAKER_SSEOBOM) != models.CLIP_MAKER_MUSE:
+        raise HTTPException(409, "만들 곳을 뮤즈로 고른 클립만 맡길 수 있어요")
+    _require(clip, models.CLIP_READY, models.CLIP_DONE)
+    _check_not_stale(clip, data.base_updated_at)
+    post = _own_post(session, clip.post_id, user)
+    problem = limits.check_scenes(list(clip.scenes or []), len(post.photos), media_map(clip), ready=True)
+    if problem:
+        raise HTTPException(422, problem)
+    muse_api.entrust_clip(session, clip, user, data.note)
+    return _fresh(session, clip_id, user)
+
+
 @router.post("/clips/{clip_id}/cancel", response_model=ClipOut)
 def cancel_clip(clip_id: int, session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> ClipOut:
     """대본·영상 만들기를 멈춘다. 워커가 이미 하고 있으면 끝난 결과를 버린다."""
@@ -668,9 +718,15 @@ def delete_clip(clip_id: int, session: Session = Depends(get_session), user: mod
     """클립과 영상 파일을 지운다. 글은 그대로 둔다. 만드는 중이면 먼저 멈춰야 한다."""
     clip = _get(clip_id, session, user, lock=True)
     _require(clip, *EDITABLE, models.CLIP_SCRIPT_QUEUED, models.CLIP_RENDER_QUEUED)
+    # 열린(waiting·taken) 뮤즈 요청은 취소하고 견본을 지운다. 받은 결과·done 요청은 남긴다.
+    # SQLite는 외래 키 SET NULL을 안 하므로 clip_id는 직접 비운다
+    cancelled = muse_api.cancel_clip_requests(session, clip_id, user.id)
+    session.execute(update(models.MuseRequest).where(models.MuseRequest.clip_id == clip_id).values(clip_id=None))
     session.delete(clip)
     session.commit()
     shutil.rmtree(clip_dir(clip_id), ignore_errors=True)
+    for request_id in cancelled:
+        muse_spec.remove_samples(request_id)
     logger.info("clip deleted", extra=_log(clip_id, "delete"))
 
 

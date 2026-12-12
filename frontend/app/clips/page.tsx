@@ -12,6 +12,7 @@ import { api, clipApi, isClipWorking, isNotFound, type Clip, type WorkerStatus }
 import { usePolling } from "@/lib/poll";
 
 import { clipBadge, clipName, plainSceneText, secondsLabel, splitClipError } from "./clipText";
+import { museProgress } from "./progress";
 
 import css from "./clips.module.css";
 
@@ -22,6 +23,8 @@ const dateLabel = (iso: string) =>
   new Date(iso).toLocaleString("ko-KR", { month: "long", day: "numeric", hour: "numeric", minute: "2-digit" });
 
 function excerpt(clip: Clip): string {
+  const muse = clip.maker === "muse" ? museProgress(clip) : null;
+  if (muse) return muse.detail;
   if (clip.error) return splitClipError(clip.error).head;
   if (clip.status === "scripting" || clip.status === "script_queued") return "AI가 대본을 쓰고 있어요.";
   if (clip.status === "rendering" || clip.status === "render_queued") return "영상을 만들고 있어요.";
@@ -35,6 +38,18 @@ function Thumb({ clip }: { clip: Clip }) {
   if (!first) return <span className={css.thumb} aria-hidden="true" />;
   // eslint-disable-next-line @next/next/no-img-element
   return <img className={css.thumb} src={first.url} alt="" loading="lazy" />;
+}
+
+/** 목록 배지: 써봄은 클립 상태, 뮤즈는 맡긴 요청 상태(같은 말투: 대기·만드는 중·완료·취소). 맡기기 전이면 클립 상태. */
+function MakerBadge({ clip }: { clip: Clip }) {
+  const muse = clip.maker === "muse" ? museProgress(clip) : null;
+  return (
+    <>
+      <span className={`badge ${muse ? muse.badge : clipBadge(clip)}`}>
+        {clip.maker === "muse" ? "뮤즈" : "써봄"} {muse ? muse.label : clip.status_label}
+      </span>
+    </>
+  );
 }
 
 export default function ClipsPage() {
@@ -118,7 +133,7 @@ export default function ClipsPage() {
                   <div className="title">{clipName(clip)}</div>
                   <div className="excerpt">{excerpt(clip)}</div>
                   <div className="meta">
-                    <span className={`badge ${clipBadge(clip)}`}>{clip.status_label}</span>
+                    <MakerBadge clip={clip} />
                     <span>{clip.style_label || "기본"}</span>
                     {!clip.can_edit && clip.owner && <span className="owner-tag">{clip.owner.display_name}</span>}
                     {clip.scenes.length > 0 && (

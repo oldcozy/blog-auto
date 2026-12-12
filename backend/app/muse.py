@@ -9,6 +9,9 @@
   헤더 없음·형식 틀림·틀린 열쇠·꺼진 열쇠는 모두 같은 401, 미디어 서명·만료·취소·종류 바꿔치기는 모두 같은 404.
 - 열쇠 원문은 만들 때 한 번만 보여 주고 sha256 hex만 저장한다.
 - 공개 경로는 열쇠마다 칸을 따로 센다: 피드 분당 30, 미디어 300, 결과 10(틀린 열쇠는 공통 칸 30. 메모리, 백엔드 프로세스 1개).
+- 3단계(app/muse_spec.py): 클립에서 [뮤즈에게 맡기기]로 만든 요청은 장면표·디자인을 spec으로 굳히고, 피드 항목에 follow·caption·
+  scenes·fonts·samples 등을 더한다. 미디어 종류에 견본(s 제목·t 자막)과 글꼴(f·g, id = 요청 id)을 더하고, v는 spec 장면이 쓰는
+  클립 소재 사진(처리본)도 낸다. 서명·Bearer·주인·취소·열쇠 바꾸기 규칙은 p·v와 같다.
 - 로그에 미디어 서명이 남지 않게 logging_config.py가 경로를 가린다. Authorization 헤더는 어디에도 남기지 않는다.
 """
 
@@ -27,10 +30,10 @@ from threading import Lock
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
-from app import models
+from app import models, muse_spec
 from app.ai.base import plain_body, strip_hashtag_marker
 from app.auth import current_user
 from app.config import get_settings
@@ -57,8 +60,9 @@ PUBLIC_HEADERS = {"Cache-Control": "no-store", "X-Robots-Tag": "noindex"}
 NOT_FOUND = "Not Found"
 UNAUTHORIZED = "Unauthorized"
 OTHERS_FORBIDDEN = "다른 사람 글은 뮤즈로 보낼 수 없어요"
-KIND_PHOTO, KIND_VIDEO = "p", "v"
-_SIGNED = re.compile(r"([pv])(\d{1,12})\.(\d{1,12})\.([0-9a-f]{64})")
+KIND_PHOTO, KIND_VIDEO = "p", "v"  # 글 사진 / 클립 소재(영상, 3단계부터 장면에 쓴 클립 소재 사진도)
+SPEC_KINDS = (*muse_spec.SAMPLE_KINDS, *muse_spec.FONT_KINDS)  # 3단계: 견본 s·t, 글꼴 f·g(id = 요청 id, spec 있는 요청만)
+_SIGNED = re.compile(r"([pvstfg])(\d{1,12})\.(\d{1,12})\.([0-9a-f]{64})")
 _BEARER = re.compile(r"Bearer ([A-Za-z0-9_-]{20,200})")
 _STATUS_ID = re.compile(r"[A-Za-z0-9_-]{20,200}")
 _INLINE_MARKERS = re.compile(r"\[(?:사진\d{1,3}|가게정보|지도|해시태그)\]")
@@ -247,7 +251,7 @@ def muse_feed(request: Request, session: Session = Depends(get_session)):
                   "seconds": 0} for photo in post.photos]
         media += [{"kind": "video", "url": base + signed_media_path(row.token_hash, KIND_VIDEO, video.id),
                    "seconds": round(float(video.seconds or 0), 2)} for video in post_videos(session, post)]
-        items.append({
+        entry = {
             "id": item.id,
             "title": post.title or "",
             "body_text": body_text(post.body),
@@ -257,7 +261,12 @@ def muse_feed(request: Request, session: Session = Depends(get_session)):
             "media": media,
             "request_note": item.note or "",
             "created_at": _iso(item.created_at),
-        })
+        }
+        if isinstance(item.spec, dict):  # 3단계: 클립에서 맡긴 요청은 굳힌 장면표·디자인을 그대로 따르게
+            entry.update(muse_spec.feed_fields(
+                item.spec, item.id,
+                lambda kind, media_id: base + signed_media_path(row.token_hash, kind, media_id)))
+        items.append(entry)
         item.status = models.MUSE_TAKEN
         item.taken_at = now
     row.last_read_at = now
@@ -279,9 +288,53 @@ def _media_post(session: Session, kind: str, media_id: int, owner_id: int):
     post = session.get(models.Post, clip.post_id) if clip is not None and clip.post_id is not None else None
     if post is None or post.owner_id != owner_id:
         return None
-    if all(item.id != video.id for item in post_videos(session, post)):  # 주인·종류·변환 끝·중복 규칙 그대로
-        return None
-    return post, video
+    if any(item.id == video.id for item in post_videos(session, post)):  # 주인·종류·변환 끝·중복 규칙 그대로
+        return post, video
+    # 3단계: 장면에 쓴 클립 소재 사진은 그 글의 열린 요청 spec이 가리킬 때만(처리본 filename만, 같은 주인 클립)
+    if (video.kind == "photo" and video.status == models.MEDIA_READY and video.filename
+            and clip.owner_id == post.owner_id and video.id in _spec_media_ids(session, post)):
+        return post, video
+    return None
+
+
+def _spec_media_ids(session: Session, post: models.Post) -> set[int]:
+    ids: set[int] = set()
+    for spec in session.scalars(select(models.MuseRequest.spec).where(
+            models.MuseRequest.post_id == post.id, models.MuseRequest.owner_id == post.owner_id,
+            models.MuseRequest.status.in_(models.MUSE_OPEN))):
+        ids |= muse_spec.media_refs(spec)
+    return ids
+
+
+def _spec_media(session: Session, kind: str, request_id: int, owner_id: int):
+    """견본(s·t)·글꼴(f·g): 열쇠 주인의 열린 요청이고 spec이 있고 글이 완성 상태일 때만. 아니면 404."""
+    item = session.get(models.MuseRequest, request_id)
+    if item is None or item.owner_id != owner_id or item.status not in models.MUSE_OPEN:
+        return _not_found()
+    if not isinstance(item.spec, dict) or not item.spec.get("scenes"):
+        return _not_found()
+    post = session.get(models.Post, item.post_id)
+    if post is None or post.owner_id != owner_id or post.status not in SENDABLE:
+        return _not_found()
+    if kind in muse_spec.FONT_KINDS:
+        found = muse_spec.font_for(item.spec, kind)
+        if found is None:
+            return _not_found()
+        return FileResponse(found[0], media_type=found[1], headers=PUBLIC_HEADERS)
+    clip = session.get(models.Clip, item.clip_id) if item.clip_id else None
+    clip_media = {media.id: media for media in clip.media} if clip is not None and clip.owner_id == owner_id else {}
+    before = [photo.faces_found for photo in post.photos]
+    try:
+        path = muse_spec.sample_file(item, post, clip_media, kind)
+        if [photo.faces_found for photo in post.photos] != before:
+            session.commit()  # 얼굴 가림 파일을 이때 만들었으면 기록(안 하면 다음 요청이 다시 만들어 지문이 바뀐다)
+    except muse_spec.SampleUnavailable:  # 최근 실패를 기억하는 동안: 그리지 않고 로그도 남기지 않는다
+        logger.debug("muse sample skipped", extra={"job_id": item.id, "stage": "muse_sample"})
+        return JSONResponse({"detail": "견본을 준비하지 못했어요"}, status_code=503, headers=PUBLIC_HEADERS)
+    except (OSError, ValueError, FaceBlurError):
+        logger.exception("muse sample failed", extra={"job_id": item.id, "stage": "muse_sample"})
+        return JSONResponse({"detail": "견본을 준비하지 못했어요"}, status_code=503, headers=PUBLIC_HEADERS)
+    return FileResponse(path, media_type="image/png", headers=PUBLIC_HEADERS)
 
 
 @router.get("/muse/media/{signed}")
@@ -303,6 +356,8 @@ def muse_media(signed: str, request: Request, session: Session = Depends(get_ses
         return _not_found()
     if not (now < expires <= now + MEDIA_TTL + 60):
         return _not_found()
+    if kind in SPEC_KINDS:
+        return _spec_media(session, kind, media_id, row.user_id)
     found = _media_post(session, kind, media_id, row.user_id)
     if found is None:
         return _not_found()
@@ -323,7 +378,8 @@ def muse_media(signed: str, request: Request, session: Session = Depends(get_ses
         path = (root / media.filename).resolve()
         if not path.is_relative_to(root.resolve()) or not path.is_file():
             return _not_found()
-        return FileResponse(path, media_type="video/mp4", headers=PUBLIC_HEADERS)
+        return FileResponse(path, media_type="image/jpeg" if media.kind == "photo" else "video/mp4",
+                            headers=PUBLIC_HEADERS)
     if not (root / media.filename).is_file():
         return _not_found()
     before = media.faces_found
@@ -400,6 +456,7 @@ def request_view(item: models.MuseRequest | None, *, post_title: str | None = No
     if item is None:
         return None
     view = {"id": item.id, "post_id": item.post_id, "status": item.status, "note": item.note or "",
+            "clip_id": item.clip_id, "has_spec": isinstance(item.spec, dict), "notes": item.notes or "",
             "created_at": _iso(item.created_at), "taken_at": _iso(item.taken_at), "updated_at": _iso(item.updated_at),
             "results": [result_view(row) for row in sorted(
                 item.results, key=lambda row: models.MUSE_VARIANTS.index(row.variant))]}
@@ -453,6 +510,73 @@ def send_post_to_muse(post_id: int, data: MuseSend, user: models.User = Depends(
     session.commit()
     logger.info("muse request created", extra={"job_id": post.id, "stage": "muse"})
     return {"request": request_view(item)}
+
+
+NOT_CONNECTED = "뮤즈 연결 안 됨 — 계정 화면에서 열쇠를 만들어 주세요"
+
+
+def connected(session: Session, user_id: int) -> bool:
+    """켜진 피드 열쇠가 있는가(없으면 뮤즈가 읽어 갈 수 없다)."""
+    row = session.scalar(select(models.MuseFeedToken).where(models.MuseFeedToken.user_id == user_id))
+    return bool(row and row.enabled)
+
+
+def entrust_clip(session: Session, clip: models.Clip, user: models.User, note: str = "") -> models.MuseRequest:
+    """3단계 [뮤즈에게 맡기기]: 지금 클립의 장면표·디자인을 spec으로 굳혀 새 요청을 만든다(커밋까지).
+
+    같은 클립의 아직 안 가져간(waiting) 요청이 있으면 그것을 취소하고 새 spec으로 다시 낸다.
+    뮤즈가 가져간(taken) 요청이나 다른 클립·예전 방식의 열린 요청이 있으면 409(한 글에 열린 요청은 하나)."""
+    if clip.post_id is None or session.get(models.Post, clip.post_id) is None:
+        raise HTTPException(409, "글이 지워져서 뮤즈에게 맡길 수 없어요")
+    post = _own_post(session, clip.post_id, user, lock=True)
+    if post.status not in SENDABLE:
+        raise HTTPException(400, "승인했거나 올린 글만 뮤즈에게 맡길 수 있어요")
+    if not (post.body or "").strip():
+        raise HTTPException(400, "본문이 있는 글만 뮤즈에게 맡길 수 있어요")
+    if not connected(session, user.id):
+        raise HTTPException(409, NOT_CONNECTED)
+    try:
+        spec = muse_spec.build(clip, post, clip.music.title if clip.music else "")
+    except muse_spec.SpecError as error:
+        raise HTTPException(400, str(error)) from None
+    current = _open_request(session, post.id)
+    if current is not None:
+        if current.clip_id != clip.id:
+            raise HTTPException(409, "이 글은 이미 뮤즈로 보낸 요청이 있어요. 클립 목록의 뮤즈 요청에서 취소한 뒤 맡겨 주세요")
+        if current.status != models.MUSE_WAITING:
+            raise HTTPException(409, "뮤즈가 이 클립을 만드는 중이에요. 결과가 오거나 취소한 뒤 다시 맡겨 주세요")
+        current.status = models.MUSE_CANCELLED  # 아직 안 가져갔으니 새 장면표로 바꿔 낸다
+    item = models.MuseRequest(post_id=post.id, owner_id=user.id, status=models.MUSE_WAITING,
+                              note=(note or "").strip()[:NOTE_MAX], clip_id=clip.id, spec=spec)
+    session.add(item)
+    bump_version(session, user.id)
+    session.commit()
+    logger.info("muse clip entrusted", extra={"job_id": f"clip-{clip.id}", "stage": "muse"})
+    return item
+
+
+def cancel_clip_requests(session: Session, clip_id: int, user_id: int) -> list[int]:
+    """클립을 지울 때: 그 클립에 걸린 열린(waiting·taken) 요청을 취소한다(커밋은 부르는 쪽). 취소한 요청 id들.
+
+    받은 결과 영상과 done 요청은 그대로 둔다. 견본 파일은 커밋 뒤 muse_spec.remove_samples로 지운다."""
+    ids = list(session.scalars(select(models.MuseRequest.id).where(
+        models.MuseRequest.clip_id == clip_id, models.MuseRequest.status.in_(models.MUSE_OPEN))))
+    if ids:
+        session.execute(update(models.MuseRequest).where(models.MuseRequest.id.in_(ids))
+                        .values(status=models.MUSE_CANCELLED))
+        bump_version(session, user_id)
+    return ids
+
+
+def clip_requests(session: Session, clip_ids: list[int]) -> dict[int, dict]:
+    """클립마다 가장 최근 뮤즈 요청(취소 포함, 클립 화면·목록의 진행 상태)."""
+    if not clip_ids:
+        return {}
+    latest: dict[int, dict] = {}
+    for item in session.scalars(select(models.MuseRequest).where(models.MuseRequest.clip_id.in_(clip_ids))
+                                .order_by(models.MuseRequest.id.desc())):
+        latest.setdefault(item.clip_id, request_view(item))
+    return latest
 
 
 LISTED = (models.MUSE_WAITING, models.MUSE_TAKEN, models.MUSE_DONE)

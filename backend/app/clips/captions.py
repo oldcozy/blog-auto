@@ -186,3 +186,93 @@ def resolve_key(raw, style: str | None) -> str:
 def look(key: str | None, style: str | None) -> CaptionLook:
     """그릴 때 쓰는 모양(모르는 키면 스타일 기본, 스타일 기본도 없으면 clean)."""
     return LOOKS.get(resolve_key(key, style) or "clean", LOOKS["clean"])
+
+
+# ---------------------------------------------------------------- 밖에서 읽는 자막 정보(뮤즈 3단계, app/muse_spec.py)
+# 그리는 값(LOOKS)을 그대로 풀어 적을 뿐 그리기 결과는 바꾸지 않는다. 뮤즈 피드의 caption이 여기서 바로 나와 두 곳이 따로 놀지 않는다.
+
+# Ink.font 이름 → (글꼴 이름, Google Fonts 이름 또는 None, 굵기). 파일은 richtext.font_path가 정한다(서버 이미지의 OFL 글꼴)
+FONT_FAMILIES = {
+    "barun": ("NanumBarunGothic Bold", None, 700),
+    "display": ("Black Han Sans", "Black Han Sans", 400),
+    "strong": ("NanumSquare Bold", None, 700),
+    "hand": ("Gaegu Bold", "Gaegu", 700),
+    "pen": ("Nanum Pen Script", "Nanum Pen Script", 400),
+    "dohyeon": ("Do Hyeon", "Do Hyeon", 400),
+    "jua": ("Jua", "Jua", 400),
+    "serif": ("Nanum Myeongjo Bold", "Nanum Myeongjo", 700),
+    "gothic": ("Nanum Gothic", "Nanum Gothic", 400),
+}
+
+
+def color_hex(color: tuple | None) -> str | None:
+    """(r, g, b, a) → '#rrggbb'(불투명) 또는 '#rrggbbaa'. 없으면 None."""
+    if color is None:
+        return None
+    r, g, b, *rest = color
+    alpha = rest[0] if rest else 255
+    return f"#{r:02x}{g:02x}{b:02x}" + (f"{alpha:02x}" if alpha != 255 else "")
+
+
+def font_info(name: str) -> dict:
+    family, google, weight = FONT_FAMILIES.get(name, FONT_FAMILIES["strong"])
+    return {"key": name, "family": family, "google_fonts": google, "weight": weight}
+
+
+def ink_info(ink: Ink) -> dict:
+    """글자 한 벌을 그대로 적는다(크기는 1080×1920 기준 px, 그림자는 알파·흐림·아래로 px)."""
+    return {
+        "font": font_info(ink.font),
+        "size": ink.size,
+        "min_size": ink.least,
+        "color": color_hex(ink.fill),
+        "keyword_color": color_hex(ink.accent or ink.fill),
+        "stroke": {"width": ink.stroke, "color": color_hex(ink.stroke_fill)} if ink.stroke else None,
+        "shadow": ({"color": color_hex((0, 0, 0, ink.shadow[0])), "blur": ink.shadow[1], "offset_y": ink.shadow[2]}
+                   if ink.shadow else None),
+        "box": ({"color": color_hex(ink.box), "per_line": ink.box_lines, "padding": list(ink.pad),
+                 "radius": ink.radius} if ink.box else None),
+        "line_gap": ink.gap,
+        "letter_spacing": ink.spacing,
+    }
+
+
+def describe(key: str, style: str) -> dict:
+    """자막 모양 하나를 밖에서 읽을 수 있게(뮤즈 피드 caption). 모르는 key는 ValueError(예전 이름 bold는 outline으로 읽는다).
+
+    style: story(해설형: 가운데 자막 덩어리 + 끝 작은 블로그 안내) | shorts(쇼츠 자막형: 위 제목 두 줄 + 아래 자막 + 끝 가게 이름)."""
+    key = ALIASES.get(key, key) if isinstance(key, str) else key
+    if key not in LOOKS:
+        raise ValueError(f"모르는 자막 모양이에요: {key}")
+    if style not in DEFAULTS:
+        raise ValueError(f"자막 모양을 고를 수 없는 스타일이에요: {style}")
+    found = LOOKS[key]
+    if style == "story":
+        roles = {"caption": found.caption, "tag": tag_ink(found)}
+    else:
+        roles = {"caption": found.sub, "hook": found.sub.sized(*found.hook_size), "top_small": found.top_small,
+                 "top_big": found.top_big, "name": found.name}
+    main = roles["caption"]
+    return {
+        "key": key,
+        "label": found.label,
+        "font": main.font and font_info(main.font)["family"],
+        "google_fonts": font_info(main.font)["google_fonts"],
+        "color": color_hex(main.fill),
+        "keyword_color": color_hex(main.accent or main.fill),
+        "stroke_color": color_hex(main.stroke_fill) if main.stroke else None,
+        "stroke_width": main.stroke,
+        "shadow": ({"color": color_hex((0, 0, 0, main.shadow[0])), "blur": main.shadow[1], "offset_y": main.shadow[2]}
+                   if main.shadow else None),
+        "size": main.size,
+        "roles": {name: ink_info(ink) for name, ink in roles.items()},
+    }
+
+
+def fonts_of(key: str, style: str) -> list[str]:
+    """이 자막 모양이 그 스타일에서 쓰는 글꼴 이름(Ink.font), 처음 나온 순서대로."""
+    seen: list[str] = []
+    for role in describe(key, style)["roles"].values():
+        if role["font"]["key"] not in seen:
+            seen.append(role["font"]["key"])
+    return seen

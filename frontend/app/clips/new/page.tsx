@@ -4,11 +4,11 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useRef, useState } from "react";
 
-import { MuseSend } from "@/components/MusePanel";
-import { CLIP_MEDIA, clipApi, isNotFound, STATUS_LABEL, type ClipCandidate, type ClipStyle } from "@/lib/api";
-import { museApi, type MuseRequest } from "@/lib/api/muse";
+import { CLIP_MEDIA, clipApi, isNotFound, STATUS_LABEL, type ClipCandidate, type ClipMaker, type ClipStyle } from "@/lib/api";
+import { MUSE_ESTIMATE, museApi } from "@/lib/api/muse";
 
 import css from "../clips.module.css";
+import { MakerPicker, museBlockReason } from "../MakerPicker";
 import { StylePicker } from "../StylePicker";
 
 /** 서버(app/clips/media.py)와 같은 상한. 클립을 만들기 전이라 클립 응답의 값을 아직 모른다. */
@@ -30,7 +30,8 @@ export default function NewClipPage() {
 }
 
 /**
- * 새 클립(7단계 '추가 1'): 1단계 글 고르기 → 2단계 찍은 영상·사진과 스타일 → [대본 만들기].
+ * 새 클립(7단계 '추가 1'): 1단계 글 고르기 → 2단계 찍은 영상·사진과 스타일·만들 곳(써봄/뮤즈, 뮤즈 3단계) → [대본 만들기].
+ * 뮤즈를 골라도 클립은 써봄과 똑같이 만들고(대본·장면표·디자인), 클립 화면 마지막에 [뮤즈에게 맡기기]로 굳혀 보낸다.
  * 고른 글은 주소(?post=번호)에 남겨 뒤로 가기는 1단계, 새로고침은 2단계 그대로다. 단계를 오가도 고른 파일·메모·스타일은 남는다.
  * 클립을 만들고 소재를 하나씩 올린 뒤 대본을 맡긴다. 워커는 소재 변환을 먼저 끝내고 대본만 쓴다(영상은 사용자가 마지막에 만든다).
  */
@@ -38,8 +39,8 @@ function NewClip() {
   const router = useRouter();
   const params = useSearchParams();
   const [posts, setPosts] = useState<ClipCandidate[] | null>(null);
-  /** 글마다 가장 최근 뮤즈 요청(취소한 것은 목록에 없다). */
-  const [museByPost, setMuseByPost] = useState<Record<number, MuseRequest>>({});
+  /** 켜진 뮤즈 열쇠가 있는가(모르면 null: 막지 않고 클립 화면에서 다시 본다). */
+  const [museConnected, setMuseConnected] = useState<boolean | null>(null);
   const [loadError, setLoadError] = useState("");
   const wanted = Number(params.get("post")) || null;
   const post = posts?.find((p) => p.id === wanted) ?? null;
@@ -47,6 +48,7 @@ function NewClip() {
   /** 1단계에서 눌러 왔으면 [글 바꾸기]는 뒤로 가기(기록이 쌓이지 않게). */
   const pushed = useRef(false);
   const [style, setStyle] = useState<ClipStyle>("story");
+  const [maker, setMaker] = useState<ClipMaker>("sseobom");
   const [files, setFiles] = useState<Picked[]>([]);
   const [progress, setProgress] = useState("");
   const [creating, setCreating] = useState(false);
@@ -67,15 +69,12 @@ function NewClip() {
         if (!cancelled) setLoadError(isNotFound(e) ? "서버가 아직 클립 기능을 지원하지 않아요." : e.message);
       });
     museApi
-      .list()
-      .then(({ requests }) => {
-        if (cancelled) return;
-        const latest: Record<number, MuseRequest> = {};
-        for (const item of requests) latest[item.post_id] ??= item; // 최근 것부터 온다
-        setMuseByPost(latest);
+      .token()
+      .then((token) => {
+        if (!cancelled) setMuseConnected(token.enabled);
       })
       .catch(() => {
-        // 뮤즈 상태를 못 읽어도 클립은 만들 수 있다(보내기에서 겹치면 서버가 409로 알려 준다)
+        // 열쇠 상태를 못 읽어도 클립은 만들 수 있다(맡길 때 서버가 다시 본다)
       });
     return () => {
       cancelled = true;
@@ -114,7 +113,7 @@ function NewClip() {
     let clipId = madeId;
     try {
       if (clipId === null) {
-        const clip = await clipApi.create(picked, false, style);
+        const clip = await clipApi.create(picked, false, style, maker);
         clipId = clip.id;
         setMadeId(clip.id);
       }
@@ -153,6 +152,9 @@ function NewClip() {
 
   const videos = files.filter((f) => isVideo(f.file)).length;
   const step = post ? 2 : 1;
+  const museBlocked = post ? museBlockReason({ postStatus: post.status, style, connected: museConnected }) : "";
+  /** 뮤즈를 고른 뒤 스타일을 바꿔 막히면 만들지 않는다(고른 값은 그대로 두고 까닭을 보인다). */
+  const makerBlocked = maker === "muse" && Boolean(museBlocked);
 
   return (
     <main>
@@ -163,12 +165,12 @@ function NewClip() {
         <h1>새 클립</h1>
         <p className="muted small" style={{ margin: "0 0 4px" }} aria-label={`${step}단계`}>
           {step === 1 ? <strong>1 글 고르기</strong> : "1 글 고르기"} ·{" "}
-          {step === 2 ? <strong>2 영상·사진과 스타일</strong> : "2 영상·사진과 스타일"}
+          {step === 2 ? <strong>2 영상·사진·스타일·만들 곳</strong> : "2 영상·사진·스타일·만들 곳"}
         </p>
         <p className="page-lead">
           {step === 1
             ? "클립으로 만들 글을 골라 주세요."
-            : "현장에서 찍은 영상이 있으면 같이 올리고 스타일을 골라요. AI가 대본을 써요."}
+            : "현장에서 찍은 영상이 있으면 같이 올리고 스타일과 만들 곳을 골라요. AI가 대본을 써요."}
         </p>
       </div>
 
@@ -204,30 +206,6 @@ function NewClip() {
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img className={css.thumb} src={item.thumb_url} alt="" loading="lazy" />
                 </button>
-                <div className={`actions ${css.candidateActions}`}>
-                  <button
-                    type="button"
-                    className="btn small primary"
-                    disabled={creating || madeId !== null}
-                    onClick={() => choose(item.id)}
-                  >
-                    클립 만들기
-                  </button>
-                  {(item.status === "approved" || item.status === "published") && (
-                    <MuseSend
-                      postId={item.id}
-                      request={museByPost[item.id] ?? null}
-                      onChange={(request) =>
-                        setMuseByPost((current) => {
-                          const next = { ...current };
-                          if (request) next[item.id] = request;
-                          else delete next[item.id];
-                          return next;
-                        })
-                      }
-                    />
-                  )}
-                </div>
               </li>
             ))}
           </ul>
@@ -313,6 +291,23 @@ function NewClip() {
         </section>
       )}
 
+      {post && (
+        <section className="card" aria-labelledby="maker-heading">
+          <h2 id="maker-heading">만들 곳</h2>
+          <p className="card-sub">
+            어느 쪽이든 대본·장면표·자막 모양은 여기서 똑같이 만들어요. 뮤즈를 고르면 마지막에 [뮤즈에게 맡기기]로 그대로 보내요(손글씨
+            자막으로 시작).
+          </p>
+          <MakerPicker value={maker} onChange={setMaker} disabled={creating || madeId !== null} museBlocked={museBlocked} />
+          {makerBlocked && (
+            <p className="notice warn" role="note">
+              {museBlocked}. 써봄을 고르거나 스타일을 바꿔 주세요.
+            </p>
+          )}
+          {maker === "muse" && !makerBlocked && <p className="hint">뮤즈는 보통 {MUSE_ESTIMATE} 걸려요.</p>}
+        </section>
+      )}
+
       {error && (
         <div className="notice error" role="alert">
           <p style={{ margin: 0 }}>{error}</p>
@@ -328,10 +323,10 @@ function NewClip() {
 
       {post && (
         <div className="dock">
-          <button type="button" className="btn" disabled={creating} onClick={() => create(false)}>
+          <button type="button" className="btn" disabled={creating || makerBlocked} onClick={() => create(false)}>
             대본 없이
           </button>
-          <button type="button" className="btn primary" disabled={creating} onClick={() => create(true)}>
+          <button type="button" className="btn primary" disabled={creating || makerBlocked} onClick={() => create(true)}>
             {creating ? progress || "만드는 중…" : videos ? `영상 ${videos}개 넣어 대본 만들기` : "대본 만들기"}
           </button>
         </div>
