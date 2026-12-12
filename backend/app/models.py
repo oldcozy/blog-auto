@@ -801,6 +801,11 @@ class ClipMusic(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
+CLIP_MAKER_SSEOBOM = "sseobom"
+CLIP_MAKER_MUSE = "muse"
+CLIP_MAKERS = (CLIP_MAKER_SSEOBOM, CLIP_MAKER_MUSE)
+
+
 class Clip(Base):
     """블로그 글 하나로 만드는 세로 영상(1080×1920 MP4).
 
@@ -820,6 +825,8 @@ class Clip(Base):
     )
     status: Mapped[str] = mapped_column(String(20), default=CLIP_NEW, index=True)
     style: Mapped[str] = mapped_column(String(20), default=CLIP_STYLE_BASIC, server_default=CLIP_STYLE_BASIC)
+    # 만들 곳(뮤즈 3단계, docs/tasks/muse-feed.md): sseobom = 써봄 워커가 영상 만들기, muse = 장면표·디자인을 굳혀 뮤즈에게 맡기기
+    maker: Mapped[str] = mapped_column(String(10), default=CLIP_MAKER_SSEOBOM, server_default=CLIP_MAKER_SSEOBOM)
     # 정보형 위 제목 띠의 큰 줄(AI가 대본과 함께 만들고 사람이 고친다). 다른 스타일에서는 쓰지 않는다
     headline: Mapped[str] = mapped_column(String(100), default="", server_default="")
     sound: Mapped[str] = mapped_column(String(10), default=CLIP_SOUND_MUSIC, server_default=CLIP_SOUND_MUSIC)
@@ -914,6 +921,13 @@ class MuseRequest(Base):
     )
     status: Mapped[str] = mapped_column(String(12), default=MUSE_WAITING, index=True)
     note: Mapped[str] = mapped_column(String(200), default="", server_default="")
+    # 3단계: 클립에서 [뮤즈에게 맡기기]로 만든 요청은 그 클립과 그 순간의 장면표·디자인(spec, app/muse_spec.py)을 굳혀 둔다.
+    # 예전 요청(글에서 바로 보낸 것)은 둘 다 비어 있고 피드에도 예전 모양 그대로 나간다
+    clip_id: Mapped[int | None] = mapped_column(
+        ForeignKey("clips.id", name="fk_muse_requests_clip_id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    spec: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    notes: Mapped[str] = mapped_column(Text, default="", server_default="")  # 뮤즈가 결과와 함께 알려 준 바꾼 점(최근 것)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     taken_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
