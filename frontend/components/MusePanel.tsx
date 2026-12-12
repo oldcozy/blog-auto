@@ -7,7 +7,7 @@ import { MUSE_NOTE_MAX, museApi, museTime, type MuseRequest } from "@/lib/api/mu
 
 /**
  * 뮤즈로 보내기(docs/tasks/muse-feed.md): 이 글을 Meta Muse가 피드로 읽어 가게 내놓는다.
- * 자기 글(can_edit)에서만 보인다. 대기 중이면 취소, 뮤즈가 가져갔으면 다시 보내기·취소.
+ * 자기 글(can_edit)이고 승인했거나 올린 글에서만 보인다. 대기 중이면 취소, 뮤즈가 가져갔으면 다시 보내기·취소.
  */
 export function MusePanel({ postId }: { postId: number }) {
   const [request, setRequest] = useState<MuseRequest | null>(null);
@@ -50,8 +50,8 @@ export function MusePanel({ postId }: { postId: number }) {
     <section className="card" aria-labelledby="muse-heading">
       <h2 id="muse-heading">뮤즈로 보내기</h2>
       <p className="card-sub">
-        뮤즈가 피드를 읽을 때 이 글(제목·본문·가게 이름과 주소·사진)을 가져가 영상을 만들어요. 피드 주소는{" "}
-        <Link href="/account">계정 관리</Link>의 &quot;뮤즈 연결&quot;에서 만들어요.
+        뮤즈가 피드를 읽을 때 이 글(제목·본문·가게 이름과 주소·사진, 이 글 클립에 올린 영상)을 가져가 영상을 만들어요.
+        열쇠는 <Link href="/account">계정 관리</Link>의 &quot;뮤즈 연결&quot;에서 만들어요.
       </p>
       {!loaded && <p className="muted small">불러오는 중…</p>}
       {loaded && open && request && (
@@ -82,7 +82,7 @@ export function MusePanel({ postId }: { postId: number }) {
               type="button"
               className="btn grow"
               disabled={busy}
-              onClick={() => act(() => museApi.cancel(request.id), "취소했어요. 사진 주소도 막혔어요.")}
+              onClick={() => act(() => museApi.cancel(request.id), "취소했어요. 사진·영상 주소도 막혔어요.")}
             >
               취소
             </button>

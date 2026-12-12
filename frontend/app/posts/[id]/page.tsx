@@ -805,7 +805,9 @@ export default function PostPage() {
 
       {!readOnly && hasDraft && <VersionHistory post={post} busy={busy} run={run} />}
 
-      {!readOnly && hasDraft && !editing && <MusePanel postId={post.id} />}
+      {!readOnly && (post.status === "approved" || post.status === "published") && !editing && (
+        <MusePanel postId={post.id} />
+      )}
 
       {!readOnly && post.status !== "generating" && (
         <div style={{ marginTop: 24 }}>

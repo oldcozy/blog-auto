@@ -16,7 +16,7 @@ export type MuseToken = {
   enabled: boolean;
   created_at: string | null;
   last_read_at: string | null;
-  /** 만들기·바꾸기 응답에만 한 번 들어 있다. */
+  /** 만들기·바꾸기 응답에만 한 번 들어 있다(피드 주소에는 열쇠가 들어가지 않는다). */
   token?: string;
   feed_path?: string;
 };
@@ -34,6 +34,7 @@ export const museApi = {
 };
 
 export const MUSE_NOTE_MAX = 200;
+export const MUSE_FEED_PATH = "/api/muse/feed";
 
 export function museTime(value: string | null): string {
   if (!value) return "";
