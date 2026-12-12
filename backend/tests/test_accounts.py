@@ -203,6 +203,19 @@ def test_tunnel_blocks_agent_paths_and_foreign_origin(accounts, tunnel):
     assert a.post("/api/logout", headers={**me, "Origin": "https://SSEOBOM.example.com"}).status_code == 200
 
 
+def test_tunnel_origin_check_skips_only_muse_results(accounts, tunnel):
+    a, _, _ = accounts
+    foreign = {**_cf("198.51.100.7"), "Origin": "https://meta.ai"}
+    # 뮤즈 결과 받기는 Bearer로만 지키므로 다른 Origin이어도 앱의 열쇠 검사(401)까지 간다
+    assert a.post("/api/muse/results", headers=foreign).status_code == 401
+    assert a.post("/api/muse/results", headers={**foreign, "Authorization": "Bearer x"}).status_code == 401
+    # 비슷한 경로와 다른 변경 요청은 그대로 403
+    assert a.post("/api/muse/results/", headers=foreign).status_code == 403
+    assert a.post("/api/muse/resultsx", headers=foreign).status_code == 403
+    assert a.post("/api/logout", headers=foreign).status_code == 403
+    assert a.post("/api/muse/token", headers=foreign).status_code == 403
+
+
 def test_password_change_and_disable_revoke_sessions(accounts):
     a, b, (_, bob_id) = accounts
     # 관리자가 bob 비밀번호 재설정 → bob의 기존 세션 무효

@@ -12,7 +12,7 @@ from app.config import get_settings
 from app.db import init_db
 from app.logging_config import setup_logging
 from app.logins import router as logins_router
-from app.muse import is_public_path as is_muse_public_path
+from app.muse import RESULTS_PATH as MUSE_RESULTS_PATH, is_public_path as is_muse_public_path
 from app.muse_results import clear_incoming as clear_muse_incoming
 from app.review_agent import router as review_agent_router, sync_router as review_sync_router
 from app.reviews import router as reviews_router
@@ -78,7 +78,9 @@ async def password_lock(request: Request, call_next):
         # 바깥(Cloudflare Tunnel)에서 온 요청: 연결기 경로는 아예 없는 것처럼, 변경 요청은 우리 주소에서 온 것만(M13)
         if path.startswith(AGENT_PATHS):
             return JSONResponse({"detail": "Not Found"}, status_code=404)
-        if request.method not in {"GET", "HEAD", "OPTIONS"}:
+        # 뮤즈 결과 받기(정확히 POST /api/muse/results)는 쿠키가 아닌 Bearer 열쇠로만 받으므로 CSRF 걱정이 없다.
+        # 뮤즈가 Origin(https://meta.ai 등)을 붙여 보내 403이 나던 것을 이 경로만 뺀다(12-12 infra 확인)
+        if request.method not in {"GET", "HEAD", "OPTIONS"} and path != MUSE_RESULTS_PATH:
             origin = request.headers.get("origin")
             if origin is None and request.headers.get("sec-fetch-site", "same-origin") not in {"same-origin", "none"}:
                 origin = ""
