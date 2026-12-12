@@ -332,3 +332,31 @@
 .compare {
   margin: 4px 12px 12px;
 }
+
+/* 목록 카드의 점 세 개 메뉴 */
+.cardFoot {
+  display: flex;
+  justify-content: flex-end;
+  margin: 0 12px 8px;
+}
+
+.cardMenu summary {
+  list-style: none;
+  cursor: pointer;
+  padding: 4px 12px;
+  min-height: 32px;
+  border-radius: var(--radius-sm);
+  line-height: 24px;
+  font-weight: 700;
+}
+
+.cardMenu summary::-webkit-details-marker {
+  display: none;
+}
+
+.cardMenuBody {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}

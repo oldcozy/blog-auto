@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 
-import { MuseClipResults, MuseNotes, MuseResultVideos } from "@/components/MusePanel";
+import { MuseClipResults, MuseDeleteButton, MuseNotes, MuseResultVideos } from "@/components/MusePanel";
 import { WorkerNotice } from "@/components/WorkerNotice";
 import {
   api,
@@ -642,7 +642,12 @@ export default function ClipPage() {
                 <h2 id="muse-heading">{clip.muse?.results.length ? "뮤즈 영상" : "뮤즈에게 맡기기"}</h2>
                 {museState && !museWorking && <ProgressLine progress={museState} />}
                 {clip.muse?.notes && <MuseNotes notes={clip.muse.notes} />}
-                {clip.muse && <MuseResultVideos results={clip.muse.results} />}
+                {clip.muse && <MuseResultVideos request={clip.muse} />}
+                {clip.muse && editable && clip.muse.results.length > 0 && (
+                  <div className="actions">
+                    <MuseDeleteButton requestId={clip.muse.id} label="뮤즈 결과 지우기" onDone={reload} onError={setError} />
+                  </div>
+                )}
                 {editable && (
                   <>
                     {hasScenes ? (

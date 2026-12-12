@@ -49,10 +49,58 @@ export function MuseNotes({ notes }: { notes: string }) {
   );
 }
 
+/** 두 단계 확인 지우기(클립 지우기와 같은 방식: [지우기] → [정말 지우기]/[그만두기]). */
+export function MuseDeleteButton({ requestId, onDone, onError, label = "지우기", busy }: {
+  requestId: number;
+  onDone: () => void | Promise<void>;
+  onError?: (message: string) => void;
+  label?: string;
+  busy?: boolean;
+}) {
+  const [confirming, setConfirming] = useState(false);
+  const [working, setWorking] = useState(false);
+  async function remove() {
+    setWorking(true);
+    try {
+      await museApi.remove(requestId);
+      setConfirming(false);
+      await onDone();
+    } catch (e) {
+      onError?.((e as Error).message);
+    } finally {
+      setWorking(false);
+    }
+  }
+  if (confirming) {
+    return (
+      <>
+        <button type="button" className="btn small danger grow" disabled={working || busy} onClick={remove}>
+          {working ? "지우는 중…" : "정말 지우기"}
+        </button>
+        <button type="button" className="btn small grow" disabled={working} onClick={() => setConfirming(false)}>
+          그만두기
+        </button>
+      </>
+    );
+  }
+  return (
+    <button type="button" className="btn small danger grow" disabled={busy} onClick={() => setConfirming(true)}>
+      {label}
+    </button>
+  );
+}
+
+/** 새 요청(subs_only)이면 자막 있는 판(with_subs)만, 예전 요청이면 자막 없는 판(no_subs)도 '예전 자막 없는 판'으로 접어 둔다. */
+export function splitResults(request: Pick<MuseRequest, "results" | "subs_only">) {
+  const main = request.results.filter((r) => r.variant === "with_subs");
+  const legacy = request.subs_only ? [] : request.results.filter((r) => r.variant === "no_subs");
+  return { main, legacy };
+}
+
 /** 결과 영상 작게: 첫 프레임 썸네일 + 재생 버튼. 누르면 큰 플레이어로 펼친다(목록을 밀어내지 않게). */
 function CompactResult({ result }: { result: MuseResult }) {
   const [open, setOpen] = useState(false);
-  if (open) return <MuseResultVideos results={[result]} />;
+  if (open) return <ResultList results={[result]} />;
   return (
     <div style={{ margin: "8px 0 0" }}>
       <button type="button" className={css.museThumb} onClick={() => setOpen(true)} aria-label={`${MUSE_VARIANT_LABEL[result.variant]} 영상 펼치기`}>
@@ -66,9 +114,24 @@ function CompactResult({ result }: { result: MuseResult }) {
   );
 }
 
-/** 결과 영상(자막 있음/없음) 재생과 내려받기. compact면 썸네일 + 재생 버튼으로 작게 보인다. */
-export function MuseResultVideos({ results, compact }: { results: MuseResult[]; compact?: boolean }) {
-  if (!results.length) return null;
+/** 뮤즈 영상 하나 재생과 내려받기(예전 자막 없는 판은 접어 둔다). compact면 썸네일 + 재생 버튼으로 작게 보인다. */
+export function MuseResultVideos({ request, compact }: { request: Pick<MuseRequest, "results" | "subs_only">; compact?: boolean }) {
+  const { main, legacy } = splitResults(request);
+  if (!main.length && !legacy.length) return null;
+  return (
+    <div>
+      <ResultList results={main} compact={compact} />
+      {legacy.length > 0 && (
+        <details style={{ marginTop: 8 }}>
+          <summary className="muted small">예전 자막 없는 판 ({legacy.length}개)</summary>
+          <ResultList results={legacy} compact={compact} />
+        </details>
+      )}
+    </div>
+  );
+}
+
+function ResultList({ results, compact }: { results: MuseResult[]; compact?: boolean }) {
   if (compact) {
     return (
       <div>
@@ -95,7 +158,7 @@ export function MuseResultVideos({ results, compact }: { results: MuseResult[]; 
           />
           <div className="actions">
             <a className="btn small grow" href={museResultUrl(result, true)} download>
-              {MUSE_VARIANT_LABEL[result.variant]} 내려받기
+              {result.variant === "with_subs" ? "영상" : MUSE_VARIANT_LABEL[result.variant]} 내려받기
             </a>
           </div>
         </figure>
@@ -165,7 +228,7 @@ export function MuseRequests() {
               <Link href={`/clips/${item.clip_id}#video`}>맡긴 클립 보기</Link>
             </div>
           )}
-          <MuseResultVideos results={item.results} compact />
+          <MuseResultVideos request={item} compact />
           <div className="actions">
             {(item.status === "taken" || item.status === "done") && (
               <button
@@ -189,6 +252,15 @@ export function MuseRequests() {
                 취소
               </button>
             )}
+            <MuseDeleteButton
+              requestId={item.id}
+              busy={busy !== null}
+              onDone={async () => {
+                setMessage({ text: "지웠어요. 받은 영상도 같이 지워졌어요." });
+                await load();
+              }}
+              onError={(text) => setMessage({ text, error: true })}
+            />
           </div>
         </div>
       ))}
@@ -211,6 +283,7 @@ export function MuseRequests() {
 /** 클립 화면: 이 글에 뮤즈 결과가 있으면 그린다(없으면 아무것도 그리지 않음). 자기 클립에서만 부른다. */
 export function MuseClipResults({ postId }: { postId: number }) {
   const [request, setRequest] = useState<MuseRequest | null>(null);
+  const [error, setError] = useState("");
 
   useEffect(() => {
     let cancelled = false;
@@ -235,19 +308,26 @@ export function MuseClipResults({ postId }: { postId: number }) {
       <p className="card-sub">
         <MuseStatusBadge request={request} /> {statusLine(request)}
       </p>
-      <MuseResultVideos results={request.results} />
+      <MuseResultVideos request={request} />
+      {error && <p className="notice error" role="alert">{error}</p>}
+      <div className="actions">
+        <MuseDeleteButton requestId={request.id} onDone={() => setRequest(null)} onError={setError} />
+      </div>
     </section>
   );
 }
 
 /** 클립 목록의 한 클립 아래: 써봄 영상과 뮤즈 결과를 나란히 비교(펼칠 때만 영상을 불러온다). 뮤즈 결과가 없으면 아무것도 그리지 않는다. */
-export function ClipVideoCompare({ sseobomUrl, request }: { sseobomUrl: string; request: MuseRequest | null }) {
+export function ClipVideoCompare({ sseobomUrl, request, onDeleted }: { sseobomUrl: string; request: MuseRequest | null; onDeleted?: () => void | Promise<void> }) {
   const [open, setOpen] = useState(false);
-  if (!request || !request.results.length) return null;
+  const [error, setError] = useState("");
+  if (!request) return null;
+  const { main, legacy } = splitResults(request);
+  if (!main.length && !legacy.length) return null;
   return (
     <details className={css.compare} onToggle={(e) => setOpen(e.currentTarget.open)}>
       <summary className="small">
-        영상 비교 · 써봄 {sseobomUrl ? "있음" : "없음"} / 뮤즈 {request.results.map((r) => MUSE_VARIANT_LABEL[r.variant]).join("·")}
+        영상 비교 · 써봄 {sseobomUrl ? "있음" : "없음"} / 뮤즈 {main.length ? "있음" : "예전 자막 없는 판만"}
       </summary>
       {open && (
         <div className={css.compareGrid}>
@@ -257,14 +337,18 @@ export function ClipVideoCompare({ sseobomUrl, request }: { sseobomUrl: string; 
               <video src={sseobomUrl} controls playsInline preload="metadata" className={css.museVideo} />
             </figure>
           )}
-          {request.results.map((result) => (
+          {[...main, ...legacy].map((result) => (
             <figure key={result.id} style={{ margin: 0 }}>
-              <figcaption className="muted small">뮤즈 · {MUSE_VARIANT_LABEL[result.variant]}</figcaption>
+              <figcaption className="muted small">{result.variant === "with_subs" ? "뮤즈" : `뮤즈 · ${MUSE_VARIANT_LABEL[result.variant]}`}</figcaption>
               <video src={museResultUrl(result)} controls playsInline preload="metadata" className={css.museVideo} />
             </figure>
           ))}
         </div>
       )}
+      {error && <p className="notice error" role="alert">{error}</p>}
+      <div className="actions">
+        <MuseDeleteButton requestId={request.id} label="뮤즈 결과 지우기" onDone={() => onDeleted?.()} onError={setError} />
+      </div>
     </details>
   );
 }
