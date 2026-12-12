@@ -15,6 +15,9 @@
 ## infra 관제 (2026-12-09)
 - 이 앱은 infra(`oldcozy/infra`)의 공통 규칙을 따른다: https://github.com/oldcozy/infra/blob/main/docs/app-rules.md
 - 코드 수정은 클라우드 작업자가 한다(2026-12-10 사용자 결정): 표준 https://github.com/oldcozy/infra/blob/main/docs/cloud-workers.md, 써봄 적용은 `docs/cloud-workers.md`(배정서 틀·작업자 규칙·확인 명령).
+- 라벨로 배정(12-12): 이슈 본문에 배정서를 쓰고 `등급-일반`/`등급-핵심` + `작업자-시작` 라벨을 붙이면 작업자가 저절로 뜬다. 원인 모를 버그는 `조사-요청`(조사만).
+- 작업자가 `검토-대기`(메인이 검토·합치기) 또는 `작업자-질문`(`[메인]` 답 + `작업자-시작` 다시)을 붙인다.
+- 자세한 건 `docs/cloud-workers.md` "라벨로 배정하기"와 infra 표준(위 링크의 "라벨로 배정하기").
 - 공용 시설(배포 방식·러너·watchdog·감시·노트북 설정)은 직접 바꾸지 않고 infra 메인 세션에 요청한다.
 - 노트북 전체에 영향을 주는 일(WSL 재시작·.wslconfig·Docker 정리·큰 빌드·GPU 등)은 infra에 먼저 말하고 순서를 받는다.
 - 배포 실패·이상은 바로, 작업이 있던 날은 끝날 때 한 번 infra 메인에 세 줄로 보고한다(바뀐 것·걸린 것·부탁할 것).
