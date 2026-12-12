@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 
+import { MuseClipResults } from "@/components/MusePanel";
 import { WorkerNotice } from "@/components/WorkerNotice";
 import {
   api,
@@ -454,45 +455,48 @@ export default function ClipPage() {
             </section>
           )}
 
-          {!rendering && clip.video_url && (
-            <section className="card" aria-label="영상">
-              {clip.video_stale && <p className="notice warn">고친 내용이 아직 영상에 없어요. 다시 만들면 들어가요.</p>}
-              <video className={css.video} src={clip.video_url} controls playsInline preload="metadata" />
-              {unusedNotice}
-              {editable && (clip.video_stale || dirty) && (
-                <div className="actions">
-                  <button type="button" className="btn primary grow" disabled={!canRender} onClick={makeVideo}>
-                    {renderLabel}
-                  </button>
-                </div>
-              )}
-            </section>
-          )}
-
-          {!rendering && !clip.video_url && (
-            <section className="card">
-              <h2>영상 만들기</h2>
-              {hasScenes ? (
-                <p className="card-sub">{videoSummary}</p>
-              ) : (
-                <p className="card-sub">{scripting ? "AI가 대본을 쓰고 있어요. 끝나면 만들 수 있어요." : "장면이 없어요. 편집에서 대본을 먼저 만들어 주세요."}</p>
-              )}
-              {unusedNotice}
-              {editable && (
-                <div className="actions">
-                  {hasScenes ? (
+          <div className={css.sideBySide}>
+            {!rendering && clip.video_url && (
+              <section className="card" aria-label="영상">
+                {clip.video_stale && <p className="notice warn">고친 내용이 아직 영상에 없어요. 다시 만들면 들어가요.</p>}
+                <video className={css.video} src={clip.video_url} controls playsInline preload="metadata" />
+                {unusedNotice}
+                {editable && (clip.video_stale || dirty) && (
+                  <div className="actions">
                     <button type="button" className="btn primary grow" disabled={!canRender} onClick={makeVideo}>
                       {renderLabel}
                     </button>
-                  ) : (
-                    <button type="button" className="btn grow" onClick={() => go("edit")}>
-                      편집으로
-                    </button>
-                  )}
-                </div>
-              )}
-            </section>
-          )}
+                  </div>
+                )}
+              </section>
+            )}
+
+            {!rendering && !clip.video_url && (
+              <section className="card">
+                <h2>영상 만들기</h2>
+                {hasScenes ? (
+                  <p className="card-sub">{videoSummary}</p>
+                ) : (
+                  <p className="card-sub">{scripting ? "AI가 대본을 쓰고 있어요. 끝나면 만들 수 있어요." : "장면이 없어요. 편집에서 대본을 먼저 만들어 주세요."}</p>
+                )}
+                {unusedNotice}
+                {editable && (
+                  <div className="actions">
+                    {hasScenes ? (
+                      <button type="button" className="btn primary grow" disabled={!canRender} onClick={makeVideo}>
+                        {renderLabel}
+                      </button>
+                    ) : (
+                      <button type="button" className="btn grow" onClick={() => go("edit")}>
+                        편집으로
+                      </button>
+                    )}
+                  </div>
+                )}
+              </section>
+            )}
+            {clip.can_edit && clip.post && <MuseClipResults postId={clip.post.id} />}
+          </div>
         </>
       )}
 
