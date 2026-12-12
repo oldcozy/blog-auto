@@ -492,8 +492,10 @@ def test_status_independent_of_token_and_rotation(env):
         assert row.status_hash == muse.hash_token(new_id) and new_id not in (row.status_hash or "")
 
 
-def test_status_ip_limit_and_global_limit(env):
+def test_status_ip_limit_and_global_limit(env, monkeypatch):
     a, _, _ = env
+    # 시간을 고정한다: 느린 기계에서 720번 요청이 1분을 넘기면 창이 지나 한도가 풀려 흔들렸다
+    monkeypatch.setattr(muse.time, "monotonic", lambda: 5000.0)
     token = make_token(a)
     status_id = make_status(a)
     for _ in range(muse.STATUS_IP_LIMIT):
