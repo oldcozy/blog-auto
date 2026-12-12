@@ -12,6 +12,7 @@ from app.config import get_settings
 from app.db import init_db
 from app.logging_config import setup_logging
 from app.logins import router as logins_router
+from app.muse import is_public_path as is_muse_public_path
 from app.review_agent import router as review_agent_router, sync_router as review_sync_router
 from app.reviews import router as reviews_router
 from app.routes import router
@@ -84,6 +85,10 @@ async def password_lock(request: Request, call_next):
                 return JSONResponse({"detail": "허용되지 않은 요청이에요"}, status_code=403)
     # PC 실행기 경로는 세션 쿠키 대신 자체 Bearer 인증을 각 경로에서 강제한다(체험단·후기 연결기 모두 authenticate_agent).
     if path.startswith(AGENT_PATHS):
+        return await call_next(request)
+    # 뮤즈 피드(정확히 /api/muse/feed)와 미디어 서명 주소(/api/muse/media/ 아래): 쿠키 대신
+    # Bearer 열쇠(둘 다)와 서명(미디어)을 각 경로에서 확인한다(app/muse.py). 예외는 이 둘뿐
+    if is_muse_public_path(path):
         return await call_next(request)
     if (path == "/api" or path.startswith("/api/")) and path not in {"/api/login", "/api/session", "/api/logout", "/api/healthz"}:
         # 계정 확인은 DB를 읽으므로 스레드에서 한다. 확인한 사용자 id는 라우트의 current_user가 쓴다

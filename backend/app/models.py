@@ -175,6 +175,10 @@ class Post(Base):
     proofreads: Mapped[list["PostProofread"]] = relationship(
         back_populates="post", order_by="PostProofread.id", cascade="all, delete-orphan"
     )
+    # 뮤즈 요청(docs/tasks/muse-feed.md). 글을 지우면 같이 지운다(SQLite 때문에 ORM에서도)
+    muse_requests: Mapped[list["MuseRequest"]] = relationship(
+        back_populates="post", order_by="MuseRequest.id", cascade="all, delete-orphan"
+    )
 
 
 # 맞춤법·표현 검토 상태(docs/tasks/proofread.md)
@@ -888,7 +892,51 @@ class ClipMedia(Base):
     clip: Mapped[Clip] = relationship(back_populates="media")
 
 
+# 뮤즈 요청 상태(docs/tasks/muse-feed.md). 한 글에 waiting/taken은 하나만(app/muse.py가 막는다)
+MUSE_WAITING = "waiting"  # 뮤즈가 아직 안 가져감(피드에 나온다)
+MUSE_TAKEN = "taken"  # 피드로 내보냄
+MUSE_DONE = "done"  # 2단계(결과 받음)용. 1단계에서는 만들지 않는다
+MUSE_CANCELLED = "cancelled"
+MUSE_OPEN = (MUSE_WAITING, MUSE_TAKEN)
+
+
+class MuseRequest(Base):
+    """사용자가 고른 글을 Meta Muse(사용자의 개인 AI 에이전트)가 읽어 가도록 내놓은 요청(docs/tasks/muse-feed.md)."""
+
+    __tablename__ = "muse_requests"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    post_id: Mapped[int] = mapped_column(
+        ForeignKey("posts.id", name="fk_muse_requests_post_id", ondelete="CASCADE"), index=True
+    )
+    owner_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", name="fk_muse_requests_owner_id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    status: Mapped[str] = mapped_column(String(12), default=MUSE_WAITING, index=True)
+    note: Mapped[str] = mapped_column(String(200), default="", server_default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    taken_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+    post: Mapped[Post] = relationship(back_populates="muse_requests")
+
+
+class MuseFeedToken(Base):
+    """계정당 하나인 뮤즈 피드 열쇠. 원문은 만들 때 한 번만 보여 주고 sha256 hex만 저장한다."""
+
+    __tablename__ = "muse_feed_tokens"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", name="fk_muse_feed_tokens_user_id", ondelete="CASCADE"), unique=True
+    )
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default=sa_true())
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    last_read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 OWNED_MODELS = (
     Post, StyleSample, ReferenceStyle, Collection, InstaBrand, Trial, TrialSettings, TrialPick, TrialExecution,
-    TrialCheck, TrialSeen, ProductReview, ReviewSettings, ReviewSync, ClipMusic, Clip,
+    TrialCheck, TrialSeen, ProductReview, ReviewSettings, ReviewSync, ClipMusic, Clip, MuseRequest,
 )
