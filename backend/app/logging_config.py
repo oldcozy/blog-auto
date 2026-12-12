@@ -1,5 +1,6 @@
 import json
 import logging
+import re
 import sys
 from datetime import datetime, timezone
 
@@ -8,20 +9,43 @@ from datetime import datetime, timezone
 EXTRA_FIELDS = ("job_id", "stage", "reference_id", "service", "state", "previous", "owner_id", "error")
 
 
+# 뮤즈 피드 열쇠·사진 서명이 경로에 들어 있으므로 로그 어디에도 그대로 남기지 않는다(docs/tasks/muse-feed.md)
+_MUSE_SECRET_PATH = re.compile(r"(/api/muse/(?:feed|photo)/)[^\s\"'<>]*")
+
+
+def redact(text: str) -> str:
+    """`/api/muse/feed/<열쇠>`·`/api/muse/photo/<서명>`을 `/api/muse/feed/***`·`/api/muse/photo/***`로."""
+    return _MUSE_SECRET_PATH.sub(r"\1***", text)
+
+
+class RedactFilter(logging.Filter):
+    """메시지(uvicorn.access의 경로 인자 포함)에서 뮤즈 열쇠·서명을 가린다."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            message = record.getMessage()
+        except Exception:
+            return True
+        masked = redact(message)
+        if masked != message:
+            record.msg, record.args = masked, None
+        return True
+
+
 class JsonFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
         entry = {
             "time": datetime.fromtimestamp(record.created, timezone.utc).isoformat(),
             "level": record.levelname,
             "logger": record.name,
-            "message": record.getMessage(),
+            "message": redact(record.getMessage()),
         }
         for field in EXTRA_FIELDS:
             value = getattr(record, field, None)
             if value is not None:
                 entry[field] = value
         if record.exc_info:
-            entry["exception"] = self.formatException(record.exc_info)
+            entry["exception"] = redact(self.formatException(record.exc_info))
         return json.dumps(entry, ensure_ascii=False)
 
 
@@ -29,6 +53,7 @@ def setup_logging(level: str = "INFO") -> None:
     """모든 로그를 표준 출력에 JSON 한 줄로 남긴다 (서버의 로그 수집기가 그대로 가져간다)."""
     handler = logging.StreamHandler(sys.stdout)
     handler.setFormatter(JsonFormatter())
+    handler.addFilter(RedactFilter())
 
     root = logging.getLogger()
     root.handlers = [handler]
