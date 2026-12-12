@@ -217,6 +217,8 @@ class ClipOut(BaseModel):
     maker: str  # sseobom | muse
     # 이 클립으로 뮤즈에게 맡긴 가장 최근 요청(muse.request_view: status·notes·results 등). 없으면 null. 자기 클립만
     muse: dict | None = None
+    # 이 클립으로 맡긴 요청 중 결과 영상이 있는 가장 최근 것(읽기 전용, 목록에서 써봄/뮤즈 비교용). 없으면 null. 자기 클립만
+    muse_result: dict | None = None
     muse_connected: bool = False  # 켜진 뮤즈 열쇠가 있는가(자기 클립만, 없으면 [뮤즈에게 맡기기]를 막는다)
 
 
@@ -317,7 +319,8 @@ def plan_out(plan: dict | None) -> dict:
     return {key: value for key, value in plan.items() if key != "request"}
 
 
-def clip_out(clip: models.Clip, user: models.User, muse: dict | None = None, connected: bool = False) -> ClipOut:
+def clip_out(clip: models.Clip, user: models.User, muse: dict | None = None, connected: bool = False,
+             muse_result: dict | None = None) -> ClipOut:
     owner = clip.owner
     post = clip.post
     blog_url = (post.blog_url or "") if post else ""
@@ -351,14 +354,15 @@ def clip_out(clip: models.Clip, user: models.User, muse: dict | None = None, con
         can_edit=clip.owner_id == user.id,
         maker=clip.maker or models.CLIP_MAKER_SSEOBOM,
         muse=muse if clip.owner_id == user.id else None,
+        muse_result=muse_result if clip.owner_id == user.id else None,
         muse_connected=connected if clip.owner_id == user.id else False,
     )
 
 
-def _muse_extra(session: Session, clips: list[models.Clip], user: models.User) -> tuple[dict[int, dict], bool]:
-    """자기 클립의 뮤즈 요청(클립마다 최근 것)과 열쇠 연결 여부(한 번에 읽는다)."""
+def _muse_extra(session: Session, clips: list[models.Clip], user: models.User) -> tuple[dict[int, dict], dict[int, dict], bool]:
+    """자기 클립의 뮤즈 요청(클립마다 최근 것·결과가 있는 최근 것)과 열쇠 연결 여부(한 번에 읽는다)."""
     own = [clip.id for clip in clips if clip.owner_id == user.id]
-    return muse_api.clip_requests(session, own), muse_api.connected(session, user.id)
+    return muse_api.clip_requests(session, own), muse_api.clip_result_requests(session, own), muse_api.connected(session, user.id)
 
 
 def _query():
@@ -373,8 +377,8 @@ def _query():
 def _fresh(session: Session, clip_id: int, user: models.User) -> ClipOut:
     session.expire_all()
     clip = session.scalars(_query().where(models.Clip.id == clip_id)).one()
-    requests, connected = _muse_extra(session, [clip], user)
-    return clip_out(clip, user, requests.get(clip.id), connected)
+    requests, results, connected = _muse_extra(session, [clip], user)
+    return clip_out(clip, user, requests.get(clip.id), connected, results.get(clip.id))
 
 
 def _get(clip_id: int, session: Session, user: models.User, *, write: bool = True, lock: bool = False) -> models.Clip:
@@ -513,8 +517,8 @@ def list_clips(
 ) -> list[ClipOut]:
     query = _query().where(_scope_filter(models.Clip, scope, user)).order_by(models.Clip.id.desc())
     clips = list(session.scalars(query))
-    requests, connected = _muse_extra(session, clips, user)
-    return [clip_out(clip, user, requests.get(clip.id), connected) for clip in clips]
+    requests, results, connected = _muse_extra(session, clips, user)
+    return [clip_out(clip, user, requests.get(clip.id), connected, results.get(clip.id)) for clip in clips]
 
 
 @router.post("/clips", status_code=201, response_model=ClipOut)

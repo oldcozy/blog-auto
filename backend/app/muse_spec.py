@@ -167,7 +167,7 @@ def feed_fields(spec: dict, request_id: int, sign) -> dict:
     fonts = []
     for kind, name in zip(FONT_KINDS, spec.get("fonts") or []):
         path = font_file(name)
-        info = captions.font_info(name)
+        info = served_font_info(name, path)
         fonts.append({"family": info["family"], "google_fonts": info["google_fonts"], "weight": info["weight"],
                       "file": path.name if path else None, "url": sign(kind, request_id) if path else None})
     return {
@@ -190,6 +190,32 @@ def feed_fields(spec: dict, request_id: int, sign) -> dict:
 def font_source(name: str) -> str:
     """글꼴 이름 → 그릴 때 쓰는 파일(렌더러와 같은 함수)."""
     return richtext.font_path(name)
+
+
+def _intended_path(name: str) -> Path | None:
+    """글꼴 이름이 원래 가리키는 파일(대체되지 않았다면 이 파일이 그려진다)."""
+    if name == "display":
+        return Path(richtext.BLACK_HAN)
+    if name == "strong":
+        return Path(richtext.STRONG_FONTS[0])
+    raw = richtext.FONT_FILES.get(name)
+    return Path(raw) if raw else None
+
+
+def served_font_info(name: str, path: Path | None) -> dict:
+    """내주는 글꼴 파일에 맞는 family 이름·Google Fonts 이름·굵기. 꾸밈 글꼴이 없어 다른 글꼴로 대체됐으면
+    이름 쪽 family(예: Gaegu)가 아니라 실제 파일(예: 나눔스퀘어)의 이름을 적는다(뮤즈가 엉뚱한 글꼴을 받지 않게)."""
+    info = captions.font_info(name)
+    if path is None:
+        return info
+    intended = _intended_path(name)
+    if intended is not None and path == intended.resolve():
+        return info
+    for other in captions.FONT_FAMILIES:
+        other_path = _intended_path(other)
+        if other != name and other_path is not None and path == other_path.resolve():
+            return captions.font_info(other)
+    return {"key": name, "family": path.stem, "google_fonts": None, "weight": 400}
 
 
 def font_file(name: str) -> Path | None:

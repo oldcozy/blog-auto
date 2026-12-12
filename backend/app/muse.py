@@ -579,6 +579,18 @@ def clip_requests(session: Session, clip_ids: list[int]) -> dict[int, dict]:
     return latest
 
 
+def clip_result_requests(session: Session, clip_ids: list[int]) -> dict[int, dict]:
+    """클립마다 결과 영상이 있는 가장 최근 요청(읽기 전용, 목록의 써봄/뮤즈 비교). 취소·결과 없는 요청은 건너뛴다."""
+    if not clip_ids:
+        return {}
+    latest: dict[int, dict] = {}
+    for item in session.scalars(select(models.MuseRequest).where(models.MuseRequest.clip_id.in_(clip_ids))
+                                .order_by(models.MuseRequest.id.desc())):
+        if item.clip_id not in latest and item.results:
+            latest[item.clip_id] = request_view(item)
+    return latest
+
+
 LISTED = (models.MUSE_WAITING, models.MUSE_TAKEN, models.MUSE_DONE)
 LIST_MAX = 100
 

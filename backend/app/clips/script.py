@@ -240,8 +240,10 @@ def _style_rules(request: ScriptRequest) -> tuple[str, str, str, str]:
                  "가게 이름 카드나 정보 카드는 없습니다. 모든 장면이 사진(또는 직접 찍은 영상) 위에 해설이 1~3낱말씩 자막으로 나옵니다.")
         tone = ("이 스타일의 결은 옆 사람에게 차분히 설명해 주는 해설입니다. 장면 자막을 이어 읽으면 하나의 자연스러운 "
                 "말이 되어야 합니다(쓰는 글이 아니라 말하는 문장).")
+        recommended = first_scene_photo(request)
+        first_hint = f" 서버가 메모·글 위치로 본 추천: 사진{recommended}(더 알맞은 음식 사진이 있으면 그것을)." if recommended else ""
         body = f"""1. 장면은 {rules.scenes_min}~{rules.scenes_max}개. 장면마다 text는 그 장면 동안 읽을 해설 한 구간입니다. 모든 장면의 text를 순서대로 이으면 하나의 해설이 됩니다. 구간은 문장 중간에서 끊어도 됩니다(예: "입구부터 트리가 있어서" → "안쪽으로 들어갈수록 더 반짝여요").
-2. 첫 장면(0초): 가장 먹음직스럽거나 눈길을 끄는 사진(또는 영상). text는 2초 안에 끝나는 첫 문장(한글 {STORY_HOOK_SYLLABLES[0]}~{STORY_HOOK_SYLLABLES[1]}음절), 고른 기획의 hook을 아래 유형 하나로: {"; ".join(STORY_HOOKS)}. 재료에 있는 사실만 쓰고, 낚시성 과장은 안 됩니다. [말투]의 물음표 금지는 이 첫 문장에만 예외입니다.
+2. {FIRST_SCENE_RULE}{first_hint} text는 2초 안에 끝나는 첫 문장(한글 {STORY_HOOK_SYLLABLES[0]}~{STORY_HOOK_SYLLABLES[1]}음절), 고른 기획의 hook을 아래 유형 하나로: {"; ".join(STORY_HOOKS)}. 재료에 있는 사실만 쓰고, 낚시성 과장은 안 됩니다. [말투]의 물음표 금지는 이 첫 문장에만 예외입니다.
 3. 가게 이름: {STORY_NAME_SECONDS[0]}~{STORY_NAME_SECONDS[1]}초 사이(둘째나 셋째 장면) 해설에서 한 번 말합니다(예: "여기는 청주 ○○인데요"). 그 뒤로는 되풀이하지 않습니다.
 4. 가운데 장면: 메뉴를 먹은 순서나 둘러본 순서대로 {STORY_MENUS[0]}~{STORY_MENUS[1]}가지. 메뉴마다 1~2문장, "이름 → 맛·식감 하나"(예: "소금빵은 / 겉이 얇게 바삭해요"). 가격·숫자는 글에 있는 그대로 메뉴와 붙여서, 가격은 앞쪽에서 말합니다. 글에 아쉬운 점이 있으면 솔직하게 하나까지만. 구간마다 한글 8~20음절({rules.text_max}자 안쪽, 한 줄, " / " 표시는 세지 않음)이고, 그 구간 말에 맞는 사진(또는 직접 찍은 소재)을 고릅니다.
 5. 마지막 장면: 한 문장으로 끝냅니다(추천 한마디나 짧은 질문). 사진은 첫 장면과 같은 사진(서버가 맞춥니다). 주소·영업시간·"자세한 건 블로그에" 같은 안내는 영상에서 말하지 않습니다(설명란에 앱이 붙입니다).
@@ -312,6 +314,41 @@ def _plan_steps(request: ScriptRequest, tone: str) -> str:
 [이미 본 기획: 이것들과 다른 각도로 새 기획 {PLAN_CONCEPTS}개를 냅니다. 이름만 바꾼 같은 기획은 안 됩니다]
 {names}"""
     return steps
+
+
+# 첫 장면 사진 고르기(해설형): 가게 바깥·간판 사진이 '가장 먹음직스러운 사진' 자리에 골라지던 일을 막는다.
+# 사진 메모·글 속 위치(그 사진 태그 바로 앞의 소제목·문장)로 점수를 매긴다. AI에게는 지시문으로, 서버는 추천 한 장만 알려 준다.
+FOOD_WORDS = ("메뉴", "음식", "요리", "디저트", "커피", "라떼", "빵", "케이크", "국수", "면", "밥", "고기", "대표", "시그니처",
+              "먹", "맛", "플레이팅", "한 상", "세트")
+OUTSIDE_WORDS = ("외관", "간판", "입구", "바깥", "건물", "외부", "전경", "주차", "거리", "정면", "출입문", "가게 앞")
+FIRST_SCENE_RULE = ("첫 장면(0초): 먹음직스러운 음식·대표 메뉴 사진(또는 영상)으로 시작합니다. 사진 메모와 글 속 위치(어느 소제목·"
+                    "문장 아래에 있는 사진인지)를 보고 고르고, 가게 바깥·간판·입구·건물 사진은 첫 장면에 쓰지 않습니다"
+                    "(음식 사진이 하나도 없을 때만 마지막 수단).")
+_CONTEXT_CHARS = 80
+
+
+def _word_score(text: str, weight: float) -> float:
+    return weight * (sum(1 for w in FOOD_WORDS if w in text) - 3 * sum(1 for w in OUTSIDE_WORDS if w in text))
+
+
+def first_scene_photo(request: "ScriptRequest") -> int | None:
+    """첫 장면에 쓸 사진 번호(음식·대표 메뉴 우선, 바깥·간판은 피함). 믿을 만한 단서가 없으면 None.
+
+    점수 = 그 사진 메모·설명(가중 1) + 글 속에서 [사진N] 바로 앞 80자(소제목·문장, 가중 0.5).
+    1점 이상인 사진 중 가장 높은 것(같으면 번호 작은 것)만 추천한다. 바깥 말이 든 사진은 음수라 절대 추천하지 않는다.
+    """
+    best: tuple[float, int] | None = None
+    for photo in request.photos:
+        text = " ".join(part for part in (photo.note, photo.caption) if part)
+        score = _word_score(text, 1.0)
+        tag = f"[사진{photo.position}]"
+        at = request.body.find(tag)
+        if at >= 0:
+            before = request.body[max(0, at - _CONTEXT_CHARS):at]
+            score += _word_score(re.split(r"\[사진\d+\]", before)[-1], 0.5)  # 앞 사진의 소제목은 이 사진 것이 아니다
+        if score >= 1 and (best is None or score > best[0]):
+            best = (score, photo.position)
+    return best[1] if best else None
 
 
 MEDIA_RULE = """- 직접 찍은 소재: 글쓴이가 현장에서 직접 찍은 영상·사진입니다. 글쓴이가 쓰려고 올린 것이니 **소재는 모두 한 번 이상 장면에 씁니다**(빠뜨리면 서버가 가운데 장면에 넣습니다). 영상은 사진보다 눈길을 끌어서 훅이나 가운데 장면에 씁니다. 장면에 "photo" 대신 "media": 소재 번호를 적습니다. 당신은 영상을 볼 수 없으니 메모만 보고 고르고, 메모에 없는 장면 내용을 자막으로 지어내지 않습니다. 영상 장면은 "start"(영상 시작 위치, 초)를 적을 수 있습니다(메모에 '몇 초부터' 같은 말이 있을 때만, 없으면 0). 장면 길이는 그 영상 길이 안에서."""
