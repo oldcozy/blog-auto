@@ -8,6 +8,7 @@ import { BodyPreview } from "@/components/BodyPreview";
 import { DecorFields } from "@/components/DecorFields";
 import { PhotoBlurPanel } from "@/components/PhotoBlurPanel";
 import { MemoFields } from "@/components/MemoFields";
+import { MusePanel } from "@/components/MusePanel";
 import { PublishSteps } from "@/components/PublishSteps";
 import { ProofreadPanel } from "@/components/ProofreadPanel";
 import { RevisionPanel } from "@/components/RevisionPanel";
@@ -803,6 +804,8 @@ export default function PostPage() {
       {readOnly && hasDraft && <PublishSteps post={post} readOnly />}
 
       {!readOnly && hasDraft && <VersionHistory post={post} busy={busy} run={run} />}
+
+      {!readOnly && hasDraft && !editing && <MusePanel postId={post.id} />}
 
       {!readOnly && post.status !== "generating" && (
         <div style={{ marginTop: 24 }}>

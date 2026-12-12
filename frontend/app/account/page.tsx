@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState, type FormEvent } from "react";
 
+import { MuseConnect } from "@/components/MuseConnect";
 import { meApi, PASSWORD_MIN } from "@/lib/api";
 import { refreshSession, useSession } from "@/lib/session";
 
@@ -240,6 +241,8 @@ export default function AccountPage() {
               </p>
             )}
           </section>
+
+          <MuseConnect />
         </>
       )}
     </main>
