@@ -334,7 +334,8 @@ def request_view(item: models.MuseRequest | None, *, post_title: str | None = No
         return None
     view = {"id": item.id, "post_id": item.post_id, "status": item.status, "note": item.note or "",
             "created_at": _iso(item.created_at), "taken_at": _iso(item.taken_at), "updated_at": _iso(item.updated_at),
-            "results": [result_view(row) for row in item.results]}
+            "results": [result_view(row) for row in sorted(
+                item.results, key=lambda row: models.MUSE_VARIANTS.index(row.variant))]}
     if post_title is not None:
         view["post_title"] = post_title
     return view
