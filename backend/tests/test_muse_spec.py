@@ -312,8 +312,13 @@ def test_shorts_spec_has_headline_and_outro(env):
     assert {k: v for k, v in item["headline"].items() if k != "draw"} == {
         "small": "연말에 가기 좋은 곳", "big": ["구미 칼국수 맛집"], "from": 0, "until": 7.5}
     assert "draw" in item["headline"]
-    assert item["ending"]["text"].endswith("자세한 후기는 블로그에서")
-    assert item["ending"]["draw"]["name_top"] > 0 and "center_y" not in item["ending"]["draw"]
+    ending = item["ending"]
+    assert ending["text"] == "자세한 후기는 블로그에서" and ending["kind"] == "end_card"  # 해설형처럼 끝 카드(12-13)
+    draw = ending["draw"]
+    assert draw["kind"] == "end_card" and draw["store"]["name"] and "name_top" not in draw and "dim" not in draw
+    assert [line["kind"] for line in draw["lines"]][-1] == "tag" and draw["lines"][0]["kind"] == "name"
+    assert draw["lines"][0]["align"] == "center" and draw["lines"][0]["stroke"]  # 쇼츠 자막 모양(가운데, 테두리)
+    assert draw["lines"][0]["y"] >= 250 + 100  # 위 고정 제목 아래에서 시작
     assert item["caption"] == json.loads(json.dumps(captions.describe("hand", "shorts")))
     assert [font["family"] for font in item["fonts"]] == [_expected_family("hand"), _expected_family("pen")]
 
@@ -649,7 +654,7 @@ def test_outro_sample_drawn_dimmed_and_reused(env, style):
 
 
 def test_story_outro_sample_is_the_end_card_from_the_spec(env):
-    """견본 u는 spec에 굳힌 가게 정보로 끝 카드(어둡게 + 노란 상자)를 그린다. 쇼츠 견본은 카드가 아니다."""
+    """견본 u는 spec에 굳힌 가게 정보로 끝 카드(어둡게 + 노란 상자)를 그린다. 쇼츠 견본은 같은 카드를 쇼츠 모양(흰 글자, 노란 상자 없음)으로."""
     a, _, _ = env
     token, post, clip, after = setup_request(a, style="story", headline="작은 줄\n큰 줄")
     item = only_item(token)
@@ -847,3 +852,17 @@ def test_delete_done_request_removes_results_and_folder(env, videos):
     assert a.delete(f"/api/muse/requests/{item['id']}").status_code == 204
     assert result_rows(item["id"]) == [] and not folder.exists()
     assert a.get("/api/muse/requests").json()["requests"] == []
+
+
+def test_shorts_outro_sample_is_the_end_card_in_shorts_look(env):
+    a, _, _ = env
+    token, post, clip, after = setup_request(a, style="shorts", headline="작은 줄\n큰 줄")
+    item = only_item(token)
+    store = item["ending"]["draw"]["store"]
+    assert store["area"]
+    image = Image.open(io.BytesIO(get_media(media_path(item["samples"][2]["url"]), token).content)).convert("RGB")
+    assert image.size == (1080, 1920)
+    yellow = sum(1 for px in image.crop((100, 700, 980, 1500)).getdata() if px == (255, 214, 0))
+    assert yellow < 50  # 정보형·해설형의 노란 상자·노란 지역이 아니라 쇼츠 모양
+    plain = Image.open(io.BytesIO(get_media(media_path(item["samples"][1]["url"]), token).content)).convert("RGB")
+    assert image.crop((100, 700, 980, 1500)).tobytes() != plain.crop((100, 700, 980, 1500)).tobytes()

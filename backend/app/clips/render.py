@@ -264,6 +264,31 @@ def _draw_block(draw: ImageDraw.ImageDraw, lines: list[str], font, top: float, *
     return top, top + height
 
 
+def basic_end_theme():
+    """기본형 끝 카드 모양: 예전 outro의 hook 글꼴(검은고딕)·검은 테두리 흰 글자, 꼬리 문구는 흰 상자(노란 상자 대신), 가운데 정렬."""
+    from app.clips import end_card, richtext
+
+    edge = dict(stroke=6, stroke_fill=INK)
+    return end_card.Theme(
+        align="center",  # 어둡게 까는 세기는 공통 값(end_card.SHADE_ALPHA)
+        name=richtext.Ink("display", OUTRO_SIZE, 56, WHITE, gap=0.14, **edge),
+        area=richtext.Ink("display", 56, 40, WHITE, gap=0.14, **edge),
+        tag=richtext.Ink("strong", TAGLINE_SIZE, 42, INK, box=(255, 255, 255, 235), pad=(34, 20), radius=22),
+        value_stroke=3,
+    )
+
+
+def draw_end_card(look: "Look", text: str, out: Path) -> None:
+    """기본형 마지막 장면 그림(1080×1920, 투명): 화면을 어둡게 + 공통 끝 카드(이름·지역·정보 줄·'자세한 후기는 블로그에서' 상자)."""
+    from app.clips import end_card
+
+    layer = Image.new("RGBA", (WIDTH, HEIGHT), (0, 0, 0, 0))
+    card = end_card.drop_rows(look, text, look.store_info, shade=(0, 0, WIDTH, HEIGHT), region_top=SAFE_TOP,
+                              region_bottom=HEIGHT - SAFE_BOTTOM, theme=basic_end_theme())
+    end_card.paint(layer, card)
+    layer.save(out, "PNG", optimize=False, compress_level=1)
+
+
 def draw_caption(text: str, kind: str, out: Path, fonts: tuple[str, str] | None = None) -> None:
     """장면 하나의 자막 PNG(1080×1920, 투명). kind: hook(첫 장면) | body | outro(마지막 장면)."""
     body_font, hook_font = fonts or _fonts()
@@ -363,13 +388,18 @@ class BasicStyle:
     name = "basic"
 
     def __init__(self, look: "Look"):
+        self.look = look
         self.fonts = _fonts()
 
     prepare_photo = staticmethod(prepare_photo)
 
     def segment(self, ffmpeg: str, job: SceneJob) -> list[str]:
         caption = job.workdir / f"caption-{job.index}.png"
-        draw_caption(job.scene.text, scene_kind(job.index, job.count), caption, self.fonts)
+        kind = scene_kind(job.index, job.count)
+        if kind == "outro":  # 마지막 장면은 공통 끝 카드(2026-12-13 사용자 결정: 모든 형에 끝 카드, 모양은 형마다)
+            draw_end_card(self.look, job.scene.text, caption)
+        else:
+            draw_caption(job.scene.text, kind, caption, self.fonts)
         out = job.workdir / f"scene-{job.index}.mp4"
         return scene_command(ffmpeg, job, caption, out)
 
