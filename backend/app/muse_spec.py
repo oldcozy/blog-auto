@@ -1,0 +1,301 @@
+"""뮤즈 3단계: 클립의 장면표·디자인을 굳혀 뮤즈에게 넘기는 재료(docs/tasks/muse-feed.md "3단계").
+
+클립 화면에서 [뮤즈에게 맡기기]를 누른 순간의 장면표·스타일·위 제목·자막 모양을 `muse_requests.spec`(JSON)에 굳힌다.
+보낸 뒤 클립을 고쳐도 뮤즈가 보는 것은 바뀌지 않는다(다시 맡기면 새 요청·새 spec).
+
+- spec에는 주소를 넣지 않는다(서명 주소는 열쇠에 묶여 있고 48시간이면 막히므로 피드를 읽을 때마다 새로 만든다).
+  장면 소재는 글 사진(`post`, photos.id) 또는 클립 소재(`clip`, clip_media.id)로 적어 둔다.
+- 자막 모양(caption)은 app/clips/captions.py의 describe()에서 바로 뽑는다(두 곳이 따로 놀지 않게).
+- 견본 PNG(1080×1920): 써봄 렌더러(style_story·style_shorts)의 자막 그림을 장면 사진 위에 그대로 얹는다. 제목 장면 1장(`s`),
+  자막 장면 1장(`t`). 처음 요청될 때 그려 `muse/<request_id>/sample-*.png`에 두고 다시 쓴다. 그리기 결과는 바꾸지 않는다.
+- 글꼴 파일(`f` 첫째, `g` 둘째): spec의 글꼴 이름만, 파일 경로는 서버가 정한다(서버 이미지의 OFL 글꼴 폴더 안만).
+"""
+
+import io
+import logging
+import os
+import uuid
+from pathlib import Path
+
+from PIL import Image, ImageOps
+
+from app import models
+from app.clips import captions, richtext
+from app.clips import effects as fx_rules
+from app.clips import scenes as limits
+from app.config import get_settings
+from app.images import display_path
+
+logger = logging.getLogger("app")
+
+SPEC_VERSION = 1
+STYLES = (models.CLIP_STYLE_STORY, models.CLIP_STYLE_SHORTS)  # 자막 모양을 고르는 스타일만 뮤즈에게 맡긴다
+INSTRUCTIONS = "scenes·caption·fonts·samples를 그대로 따르고, 바꾼 것은 결과 올릴 때 notes로 알려 주세요"
+REFERENCE_NOTE = "참고용: 뮤즈가 똑같이 따르기 어려워 비슷하게만 맞춰 주세요"
+SAMPLE_KINDS = {"s": "title", "t": "caption"}  # 서명 주소 종류 → 견본 이름
+FONT_KINDS = ("f", "g")  # spec fonts[0], fonts[1]
+FONT_DIRS = (richtext.drawing.DECOR_FONT_DIR, Path(richtext.NANUM_DIR))
+FONT_TYPES = {".ttf": "font/ttf", ".otf": "font/otf"}
+WIDTH, HEIGHT = 1080, 1920
+
+
+class SpecError(ValueError):
+    """맡길 수 없음(메시지는 화면에 그대로 보인다)."""
+
+
+# ---------------------------------------------------------------- 굳히기
+
+def caption_key(clip: models.Clip) -> str:
+    """클립에 저장된 자막 모양(없으면 스타일 기본). 저장값이 모르는 key면 SpecError."""
+    raw = (clip.effects or {}).get("caption") if isinstance(clip.effects, dict) else None
+    if raw is not None:
+        key = captions.ALIASES.get(raw, raw) if isinstance(raw, str) else raw
+        if key not in captions.KEYS:
+            raise SpecError("모르는 자막 모양이에요. 자막 모양을 다시 골라 주세요")
+    return captions.resolve_key(raw, clip.style)
+
+
+def _timeline(scenes: list[dict]) -> list[float]:
+    starts, at = [], 0.0
+    for scene in scenes:
+        starts.append(round(at, 2))
+        at += float(scene.get("seconds") or 0)
+    return starts
+
+
+def build(clip: models.Clip, post: models.Post, music_title: str = "") -> dict:
+    """지금 클립의 장면표·디자인을 굳힌 spec. 맡길 수 없으면 SpecError."""
+    if clip.style not in STYLES:
+        raise SpecError("뮤즈에게는 해설형·쇼츠 자막형만 맡길 수 있어요. 스타일을 바꿔 주세요")
+    key = caption_key(clip)
+    try:
+        caption = captions.describe(key, clip.style)
+    except ValueError as error:
+        raise SpecError(str(error)) from None
+    raw_scenes = list(clip.scenes or [])
+    if not raw_scenes:
+        raise SpecError("장면이 없어요. 대본을 만들거나 장면을 직접 써 주세요")
+    photos = {photo.position: photo for photo in post.photos}
+    media = {item.id: item for item in clip.media}
+    starts = _timeline(raw_scenes)
+    total = limits.total_seconds(raw_scenes)
+    story = clip.style == models.CLIP_STYLE_STORY
+    scenes = []
+    for index, (scene, at) in enumerate(zip(raw_scenes, starts)):
+        text = str(scene.get("text") or "")
+        seconds = round(float(scene.get("seconds") or 0), 2)
+        item = {"index": index + 1, "at": at, "seconds": seconds, "text": text,
+                "narration": " ".join(limits.plain_text(text).split())}
+        media_id = limits.scene_media(scene)
+        if media_id is not None:
+            found = media.get(media_id)
+            if found is None or found.status != models.MEDIA_READY or not found.filename:
+                raise SpecError(f"{index + 1}번째 장면의 영상·사진이 아직 준비되지 않았어요")
+            item.update({"source": "clip", "id": found.id, "kind": found.kind,
+                         "source_start": round(float(scene.get("start") or 0), 2) if found.kind == "video" else 0})
+        else:
+            photo = photos.get(scene.get("photo"))
+            if photo is None:
+                raise SpecError(f"{index + 1}번째 장면의 사진을 찾을 수 없어요")
+            item.update({"source": "post", "id": photo.id, "kind": "photo", "source_start": 0})
+        if story:  # 해설형 자막 덩어리(' / '로 끊은 곳) 시간: 써봄이 읽는 속도로 정한 그대로
+            item["captions"] = [{"from": round(at + a, 2), "until": round(at + b, 2), "text": chunk}
+                                for a, b, chunk in limits.caption_chunks(text, seconds)]
+        scenes.append(item)
+    fx = fx_rules.resolve(clip.effects, clip.style)
+    headline = None
+    if not story:
+        small, big = limits.top_title_parts(clip.headline or "")
+        if small or big:
+            headline = {"small": small, "big": big, "from": 0, "until": total}
+    last = scenes[-1]
+    if story:
+        from app.clips.style_story import TAG_SECONDS, TAG_TEXT
+
+        length = round(min(TAG_SECONDS, last["seconds"]), 2)
+        ending = ({"text": TAG_TEXT, "at": round(total - length, 2), "seconds": length, "place": "bottom_small"}
+                  if fx.blog_tag else None)
+    else:
+        ending = {"text": "\n".join(part for part in (limits.plain_text(last["text"]), limits.OUTRO_TAGLINE) if part),
+                  "at": last["at"], "seconds": last["seconds"], "place": "center_outro"}
+    return {
+        "version": SPEC_VERSION,
+        "clip_id": clip.id,
+        "style": clip.style,
+        "headline_raw": clip.headline or "",
+        "headline": headline,
+        "caption": caption,
+        "fonts": captions.fonts_of(key, clip.style),
+        "scenes": scenes,
+        "total_seconds": total,
+        "ending": ending,
+        "reference": {
+            "note": REFERENCE_NOTE,
+            "music": music_title or None,
+            "sound": clip.sound or models.CLIP_SOUND_MUSIC,
+            "voice": clip.voice_status == "ready",
+            "effects": {name: value for name, value in fx.as_dict().items() if name not in ("caption", "blog_tag")},
+        },
+    }
+
+
+def media_refs(spec: dict | None) -> set[int]:
+    """spec 장면이 쓰는 클립 소재 id(클립 소재 사진도 피드 주소로 내보내기 위해)."""
+    if not isinstance(spec, dict):
+        return set()
+    return {int(scene["id"]) for scene in spec.get("scenes") or [] if scene.get("source") == "clip"}
+
+
+# ---------------------------------------------------------------- 피드 항목
+
+def feed_fields(spec: dict, request_id: int, sign) -> dict:
+    """피드 항목에 더할 칸. sign(kind, id) → 전체 서명 주소."""
+    scenes = []
+    for scene in spec.get("scenes") or []:
+        kind = "p" if scene.get("source") == "post" else "v"
+        entry = {key: scene[key] for key in ("index", "kind", "at", "seconds", "source_start", "text", "narration")
+                 if key in scene}
+        entry["media_id"] = f"{kind}{scene['id']}"
+        entry["url"] = sign(kind, int(scene["id"]))
+        if "captions" in scene:
+            entry["captions"] = scene["captions"]
+        scenes.append(entry)
+    fonts = []
+    for kind, name in zip(FONT_KINDS, spec.get("fonts") or []):
+        path = font_file(name)
+        info = captions.font_info(name)
+        fonts.append({"family": info["family"], "google_fonts": info["google_fonts"], "weight": info["weight"],
+                      "file": path.name if path else None, "url": sign(kind, request_id) if path else None})
+    return {
+        "follow": "strict",
+        "instructions": INSTRUCTIONS,
+        "style": spec.get("style"),
+        "headline": spec.get("headline"),
+        "caption": spec.get("caption"),
+        "scenes": scenes,
+        "total_seconds": spec.get("total_seconds"),
+        "ending": spec.get("ending"),
+        "fonts": fonts,
+        "samples": [{"scene": name, "url": sign(kind, request_id)} for kind, name in SAMPLE_KINDS.items()],
+        "reference": spec.get("reference"),
+    }
+
+
+# ---------------------------------------------------------------- 글꼴 파일
+
+def font_source(name: str) -> str:
+    """글꼴 이름 → 그릴 때 쓰는 파일(렌더러와 같은 함수)."""
+    return richtext.font_path(name)
+
+
+def font_file(name: str) -> Path | None:
+    """글꼴 이름 → 서버 이미지의 OFL 글꼴 파일(정해 둔 폴더 안, ttf·otf만). 없으면 None."""
+    if name not in captions.FONT_FAMILIES:
+        return None
+    path = Path(font_source(name)).resolve()
+    if path.suffix.lower() not in FONT_TYPES or not path.is_file():
+        return None
+    if not any(path.is_relative_to(Path(folder).resolve()) for folder in FONT_DIRS):
+        return None
+    return path
+
+
+def font_for(spec: dict, kind: str) -> tuple[Path, str] | None:
+    names = list(spec.get("fonts") or [])
+    index = FONT_KINDS.index(kind)
+    if index >= len(names):
+        return None
+    path = font_file(names[index])
+    return (path, FONT_TYPES[path.suffix.lower()]) if path else None
+
+
+# ---------------------------------------------------------------- 견본 PNG
+
+def sample_dir(request_id: int) -> str:
+    return f"muse/{int(request_id)}"
+
+
+def _background(scene: dict, post: models.Post, clip_media: dict[int, models.ClipMedia], root: Path) -> Image.Image:
+    """장면 소재를 화면 가득(1080×1920)으로. 영상 장면은 작은 그림(thumb), 못 열면 어두운 바탕."""
+    path = None
+    if scene.get("source") == "post":
+        photo = next((p for p in post.photos if p.id == scene.get("id")), None)
+        if photo is not None:
+            path = display_path(photo, root)
+    else:
+        item = clip_media.get(int(scene.get("id") or 0))
+        if item is not None:
+            path = root / (item.filename if item.kind == "photo" else (item.thumb or ""))
+    try:
+        if path is not None and path.is_file():
+            with Image.open(path) as image:
+                return ImageOps.fit(ImageOps.exif_transpose(image).convert("RGB"), (WIDTH, HEIGHT),
+                                    Image.Resampling.LANCZOS)
+    except (OSError, ValueError):
+        logger.warning("muse sample background failed", extra={"stage": "muse_sample"})
+    return Image.new("RGB", (WIDTH, HEIGHT), (40, 40, 40))
+
+
+def _caption_scene(scenes: list[dict]) -> dict:
+    """자막 견본에 쓸 장면: 핵심어가 있는 가운데 장면, 없으면 둘째 장면(하나뿐이면 첫 장면)."""
+    middle = scenes[1:-1] or scenes[1:] or scenes
+    return next((scene for scene in middle if limits.has_marks(scene.get("text") or "")), middle[0])
+
+
+def _overlay(spec: dict, scene: dict, which: str) -> Image.Image:
+    """써봄 렌더러가 그 장면에 얹는 자막 그림(1080×1920, 투명)."""
+    from app.clips.render import Look
+
+    style = spec.get("style")
+    key = (spec.get("caption") or {}).get("key") or ""
+    fx = fx_rules.resolve({"caption": key}, style)
+    text = str(scene.get("text") or "")
+    layer = Image.new("RGBA", (WIDTH, HEIGHT), (0, 0, 0, 0))
+    if style == models.CLIP_STYLE_STORY:
+        from app.clips.style_story import CAPTION_BAND, CAPTION_CENTER, StoryStyle
+
+        chunks = limits.caption_chunks(text, float(scene.get("seconds") or 2))
+        if not chunks:
+            return layer
+        renderer = StoryStyle(Look(style=style, effects=fx, keywords=limits.has_marks(text)))
+        band = io.BytesIO()  # 렌더러는 파일 자리에 PNG를 쓴다(디스크 대신 메모리)
+        # 자막 견본은 핵심어(==)가 든 덩어리를 보여 준다(핵심어 색이 보이게). 제목 견본은 첫 덩어리
+        chunk = chunks[0][2] if which == "title" else next((c[2] for c in chunks if limits.has_marks(c[2])), chunks[0][2])
+        renderer.chunk_png(chunk, band)
+        band.seek(0)
+        with Image.open(band) as image:
+            layer.alpha_composite(image.convert("RGBA"), (0, round(CAPTION_CENTER - CAPTION_BAND / 2)))
+        return layer
+    from app.clips.style_shorts import ShortsStyle
+
+    renderer = ShortsStyle(Look(style=style, headline=spec.get("headline_raw") or "", effects=fx))
+    out = io.BytesIO()
+    renderer.caption_png(limits.strip_breaks(text), "hook" if which == "title" else "body", out)
+    out.seek(0)
+    with Image.open(out) as image:
+        layer.alpha_composite(image.convert("RGBA"))
+    return layer
+
+
+def sample_file(request: models.MuseRequest, post: models.Post, clip_media: dict[int, models.ClipMedia],
+                kind: str) -> Path:
+    """견본 PNG(처음이면 그려 두고 다시 쓴다). 동기 함수: 경로 함수가 스레드에서 부른다."""
+    which = SAMPLE_KINDS[kind]
+    root = Path(get_settings().upload_dir)
+    folder = root / sample_dir(request.id)
+    path = folder / f"sample-{which}.png"
+    if path.is_file():
+        return path
+    spec = request.spec or {}
+    scenes = list(spec.get("scenes") or [])
+    scene = scenes[0] if which == "title" else _caption_scene(scenes)
+    image = _background(scene, post, clip_media, root).convert("RGBA")
+    image.alpha_composite(_overlay(spec, scene, which))
+    folder.mkdir(parents=True, exist_ok=True)
+    temp = folder / f".sample-{which}-{uuid.uuid4().hex}.png"
+    try:
+        image.convert("RGB").save(temp, "PNG", optimize=True)
+        os.replace(temp, path)
+    finally:
+        temp.unlink(missing_ok=True)
+    return path
