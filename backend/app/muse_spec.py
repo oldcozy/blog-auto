@@ -32,9 +32,14 @@ from app.images import display_path
 
 logger = logging.getLogger("app")
 
-SPEC_VERSION = 1
+SPEC_VERSION = 2
 STYLES = (models.CLIP_STYLE_STORY, models.CLIP_STYLE_SHORTS)  # 자막 모양을 고르는 스타일만 뮤즈에게 맡긴다
-INSTRUCTIONS = "scenes·caption·fonts·samples를 그대로 따르고, 자막이 들어간 영상 하나만 with_subs로 올려 주세요. 바꾼 것은 결과 올릴 때 notes로 알려 주세요"
+INSTRUCTIONS = (
+    "scenes·headline·caption·fonts·samples를 그대로 따르고, 자막이 들어간 영상 하나만 with_subs로 올려 주세요. "
+    "headline이 있으면 영상 처음부터 끝까지 위쪽에 고정해 주세요(견본 s 모양 그대로, 그리는 법은 headline.draw). "
+    "목소리는 script를 한 흐름으로 낱말 그대로 읽고, 장면 전환만 scenes의 at·seconds에 맞추세요. "
+    "문장을 고치거나 줄이거나 더하지 마세요. 자막 글도 scenes 그대로입니다. "
+    "바꾼 것은 결과 올릴 때 notes로 알려 주세요. 바꾼 것이 없어도 notes에 '바꾼 것 없음'이라고 적어 주세요")
 OUTPUTS = ["with_subs"]  # 12-12 사용자 결정: 뮤즈는 자막 있는 판 하나만 만든다
 REFERENCE_NOTE = "참고용: 뮤즈가 똑같이 따르기 어려워 비슷하게만 맞춰 주세요"
 SAMPLE_KINDS = {"s": "title", "t": "caption"}  # 서명 주소 종류 → 견본 이름
@@ -66,6 +71,39 @@ def _timeline(scenes: list[dict]) -> list[float]:
         starts.append(round(at, 2))
         at += float(scene.get("seconds") or 0)
     return starts
+
+
+def build_script(narrations: list[str]) -> tuple[str, list[tuple[int, int]]]:
+    """장면 글(표시를 걷은 것)을 순서대로 띄어쓰기 하나로 이어 한 흐름의 대본으로, 장면마다 (시작, 끝) 글자 자리(0부터, 끝은 포함 안 함).
+    해설형은 문장을 장면마다 끊어 넣으므로 이어 붙이면 원래 문장이 된다. 빈 장면은 이어 붙이지 않고 그 자리만 적는다."""
+    script, spans = "", []
+    for text in narrations:
+        text = " ".join(str(text or "").split())
+        if not text:
+            spans.append((len(script), len(script)))
+            continue
+        if script:
+            script += " "
+        spans.append((len(script), len(script) + len(text)))
+        script += text
+    return script, spans
+
+
+def _ink_draw(ink, names: list[str], lines: int) -> dict:
+    info = captions.ink_info(ink)
+    key = info["font"]["key"]
+    return {"max_lines": lines, "font_index": names.index(key) if key in names else None, **info}
+
+
+def headline_draw(key: str, names: list[str]) -> dict:
+    """위 고정 제목 그리는 법(1080×1920 기준 px). style_shorts의 실제 그리기 값에서 바로 뽑는다(두 곳이 따로 놀지 않게)."""
+    from app.clips import style_shorts as shorts
+    from app.clips.render import SAFE_LEFT, TEXT_WIDTH
+
+    found = captions.look(key, models.CLIP_STYLE_SHORTS)
+    return {"top": shorts.TOP_Y, "left": SAFE_LEFT, "width": TEXT_WIDTH, "align": "center", "line_gap": shorts.TOP_GAP,
+            "small": _ink_draw(found.top_small, names, shorts.TOP_SMALL_LINES),
+            "big": _ink_draw(found.top_big, names, shorts.TOP_BIG_LINES)}
 
 
 def build(clip: models.Clip, post: models.Post, music_title: str = "") -> dict:
@@ -112,7 +150,11 @@ def build(clip: models.Clip, post: models.Post, music_title: str = "") -> dict:
     if not story:
         small, big = limits.top_title_parts(clip.headline or "")
         if small or big:
-            headline = {"small": small, "big": big, "from": 0, "until": total}
+            headline = {"small": small, "big": big, "from": 0, "until": total,
+                        "draw": headline_draw(key, captions.fonts_of(key, clip.style))}
+    script, spans = build_script([scene["narration"] for scene in scenes])
+    for scene, (begin, end) in zip(scenes, spans):
+        scene["script_from"], scene["script_until"] = begin, end
     last = scenes[-1]
     if story:
         from app.clips.style_story import TAG_SECONDS, TAG_TEXT
@@ -132,6 +174,7 @@ def build(clip: models.Clip, post: models.Post, music_title: str = "") -> dict:
         "headline": headline,
         "caption": caption,
         "fonts": captions.fonts_of(key, clip.style),
+        "script": script,
         "scenes": scenes,
         "total_seconds": total,
         "ending": ending,
@@ -157,10 +200,16 @@ def media_refs(spec: dict | None) -> set[int]:
 def feed_fields(spec: dict, request_id: int, sign) -> dict:
     """피드 항목에 더할 칸. sign(kind, id) → 전체 서명 주소."""
     scenes = []
-    for scene in spec.get("scenes") or []:
+    raw_scenes = list(spec.get("scenes") or [])
+    script, spans = spec.get("script"), None
+    if not isinstance(script, str):  # 예전 spec(version 1): 장면 글에서 바로 이어 만든다
+        script, spans = build_script([scene.get("narration") or "" for scene in raw_scenes])
+    for number, scene in enumerate(raw_scenes):
         kind = "p" if scene.get("source") == "post" else "v"
-        entry = {key: scene[key] for key in ("index", "kind", "at", "seconds", "source_start", "text", "narration")
-                 if key in scene}
+        entry = {key: scene[key] for key in ("index", "kind", "at", "seconds", "source_start", "text", "narration",
+                             "script_from", "script_until") if key in scene}
+        if spans is not None:
+            entry["script_from"], entry["script_until"] = spans[number]
         entry["media_id"] = f"{kind}{scene['id']}"
         entry["url"] = sign(kind, int(scene["id"]))
         if "captions" in scene:
@@ -172,13 +221,18 @@ def feed_fields(spec: dict, request_id: int, sign) -> dict:
         info = served_font_info(name, path)
         fonts.append({"family": info["family"], "google_fonts": info["google_fonts"], "weight": info["weight"],
                       "file": path.name if path else None, "url": sign(kind, request_id) if path else None})
+    headline = spec.get("headline")
+    if isinstance(headline, dict) and "draw" not in headline:  # 예전 spec: 저장된 자막 모양 키로 지금 값을 뽑는다
+        names = list(spec.get("fonts") or [])
+        headline = {**headline, "draw": headline_draw((spec.get("caption") or {}).get("key") or "", names)}
     return {
         "follow": "strict",
         "instructions": INSTRUCTIONS,
         "outputs": list(OUTPUTS),
         "style": spec.get("style"),
-        "headline": spec.get("headline"),
+        "headline": headline,
         "caption": spec.get("caption"),
+        "script": script,
         "scenes": scenes,
         "total_seconds": spec.get("total_seconds"),
         "ending": spec.get("ending"),

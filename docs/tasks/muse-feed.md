@@ -169,7 +169,7 @@ items가 비어 있으면 아무것도 하지 마. 열쇠와 상태 주소는 �
 7. 예전 `/clips/new` 후보 옆 [뮤즈로 보내기]는 없앴다(`POST /api/posts/{id}/muse`는 남아 있고, 그 요청은 피드에 예전 모양 그대로 나간다).
 
 ### 피드 항목에 더하는 칸(spec이 있을 때만. 없으면 1단계의 9개 그대로)
-- `follow: "strict"`, `instructions`: "scenes·caption·fonts·samples를 그대로 따르고, 바꾼 것은 결과 올릴 때 notes로 알려 주세요"
+- `follow: "strict"`, `instructions`(12-12 이후 문구는 맨 아래 덧붙임): "scenes·caption·fonts·samples를 그대로 따르고, 바꾼 것은 결과 올릴 때 notes로 알려 주세요"
 - `style`(story|shorts), `total_seconds`
 - `headline`: 쇼츠만 `{small, big: [줄], from: 0, until: 전체 초}`(해설형은 null)
 - `caption`: `captions.describe(key, style)` 그대로 — `key`, `label`, `font`(글꼴 이름), `google_fonts`, `color`·`keyword_color`·`stroke_color`(hex, 알파가 있으면 `#rrggbbaa`), `stroke_width`, `shadow`, `size`, `roles`(자리마다 글꼴·크기·색·테두리·그림자·상자). 크기는 1080×1920 기준 px.
@@ -212,3 +212,39 @@ items가 비어 있으면 아무것도 하지 마. 열쇠와 상태 주소는 �
 - 화면: 뮤즈 결과는 "뮤즈 영상" 하나. `subs_only`가 아닌 예전 요청에 이미 받은 `no_subs`는 "예전 자막 없는 판"으로 접어 둔다.
 - `DELETE /api/muse/requests/{id}`(로그인 필요, 204): 주인만, 남의 것·없는 것은 404. 대기·가져감이면 같은 트랜잭션에서 취소로 바꾼 뒤 행과 결과 행을 지우고(상태 버전도 올림), 커밋이 끝나면 `muse/<id>/` 폴더(결과 영상·견본·임시 파일)를 지운다(업로드 폴더 안일 때만). 지운 요청의 media(p·v·s·t·f) 주소는 404. 공개 경로는 늘지 않았다.
 - 화면: "뮤즈 요청" 묶음과 클립 안 뮤즈 결과 항목마다 [지우기](두 단계 확인). 클립 목록 카드의 점 세 개 메뉴 > 지우기도 같은 확인이며, 클립을 지우면 열린 요청은 취소·견본 삭제(받은 결과는 남음, 지우려면 위 [지우기]).
+
+## 12-12 덧붙임: 위 고정 제목 · 한 흐름 대본 (이슈 #14, SPEC_VERSION 2)
+- 문제: 뮤즈 영상에 써봄의 위쪽 고정 제목이 빠졌고, 해설형은 장면마다 문장을 끊어 넣어서 뮤즈가 조각마다 읽거나 다시 쓰면 대본이 어색해졌다.
+- `instructions`: 따를 것이 "scenes·headline·caption·fonts·samples"가 되었고, "headline이 있으면 영상 처음부터 끝까지 위쪽에 고정(견본 s 모양 그대로)", "목소리는 `script`를 한 흐름으로 낱말 그대로 읽고 장면 전환만 scenes의 at·seconds에 맞추세요. 문장을 고치거나 줄이거나 더하지 마세요. 자막 글도 scenes 그대로"가 더해졌다. 끝 문장은 "바꾼 것은 결과 올릴 때 notes로 알려 주세요. 바꾼 것이 없어도 notes에 '바꾼 것 없음'이라고 적어 주세요"(시험이 확인). `follow: "strict"`는 그대로.
+- `headline.draw`(위 제목이 있을 때, 쇼츠 자막형): 1080×1920 기준 px. `top`(위 여백), `left`·`width`(글 상자, 가운데 정렬), `line_gap`(작은 줄과 큰 줄 사이), `small`·`big`(`max_lines`, `font_index`(피드 `fonts[]`의 몇 번째 글꼴인지), `font`, `size`·`min_size`(글이 길면 min_size까지 줄임), `color`, `stroke`{width,color}, `shadow`{color,blur,offset_y}, `box`, `line_gap`(글자 크기 배율)). 값은 `style_shorts.py`의 상수(`TOP_Y`·`TOP_GAP`·`TOP_SMALL_LINES`·`TOP_BIG_LINES`)와 `captions.py`의 `top_small`·`top_big`에서 바로 뽑는다(시험이 같은지 본다). 해설형은 위 제목이 없어 `headline`이 null.
+- `script`: 장면 글(`narration`, 표시를 걷은 말)을 순서대로 띄어쓰기 하나로 이은 글. ` / `와 `==`는 없다. 장면마다 `script_from`·`script_until`(0부터 센 글자 자리, 끝은 포함 안 함, 글이 빈 장면은 같은 값)이 있어 `script[script_from:script_until] == narration`. 끝 안내(`ending`)는 script에 넣지 않는다.
+- 예전 spec(version 1, 이 칸들 없음)도 피드가 정상이다: 읽을 때 `script`·`script_from/until`을 장면 글에서, `headline.draw`를 저장된 자막 모양 키로 만들어 낸다. 새로 맡긴 요청은 spec에 굳힌다.
+
+### 피드 응답 예(값은 가짜, 해설형)
+```json
+{"id": 21, "follow": "strict", "style": "story", "outputs": ["with_subs"], "total_seconds": 7.5,
+ "instructions": "scenes·headline·caption·fonts·samples를 그대로 따르고, … 목소리는 script를 한 흐름으로 낱말 그대로 읽고, 장면 전환만 scenes의 at·seconds에 맞추세요. 문장을 고치거나 줄이거나 더하지 마세요. … 바꾼 것이 없어도 notes에 '바꾼 것 없음'이라고 적어 주세요",
+ "headline": null,
+ "script": "구미에서 칼국수 찾으면 바지락이 가득 들어가요 국물이 시원해요",
+ "scenes": [
+  {"index": 1, "at": 0, "seconds": 2.5, "text": "구미에서 / ==칼국수== 찾으면", "narration": "구미에서 칼국수 찾으면", "script_from": 0, "script_until": 12, "kind": "photo", "media_id": "p31", "url": "https://sseobom.oldcozy.com/api/muse/media/p31.1765700000.<서명>", "source_start": 0, "captions": [{"from": 0.1, "until": 0.9, "text": "구미에서"}]},
+  {"index": 2, "at": 2.5, "seconds": 3.0, "text": "바지락이 / ==가득== 들어가요", "narration": "바지락이 가득 들어가요", "script_from": 13, "script_until": 25, "kind": "photo", "media_id": "p32", "url": "…", "source_start": 0, "captions": ["…"]},
+  {"index": 3, "at": 5.5, "seconds": 2.0, "text": "국물이 시원해요", "narration": "국물이 시원해요", "script_from": 26, "script_until": 34, "kind": "photo", "media_id": "p31", "url": "…", "source_start": 0, "captions": ["…"]}
+ ],
+ "ending": {"text": "자세한 후기는 블로그에", "at": 5.5, "seconds": 2.0, "place": "bottom_small"},
+ "…": "caption·fonts·samples·reference는 그대로"}
+```
+
+### 피드 응답 예(값은 가짜, 쇼츠형, 일부만)
+```json
+{"id": 22, "follow": "strict", "style": "shorts",
+ "headline": {"small": "연말에 가기 좋은 곳", "big": ["구미 칼국수 맛집"], "from": 0, "until": 7.5,
+  "draw": {"top": 274, "left": 150, "width": 780, "align": "center", "line_gap": 16,
+   "small": {"max_lines": 1, "font_index": 1, "font": {"key": "pen", "family": "Nanum Pen Script", "google_fonts": "Nanum Pen Script", "weight": 400},
+             "size": 64, "min_size": 44, "color": "#ffffff", "stroke": null, "shadow": {"color": "#000000c8", "blur": 8, "offset_y": 3}, "box": null, "line_gap": 0.1},
+   "big": {"max_lines": 2, "font_index": 0, "font": {"key": "hand", "family": "Gaegu Bold", "google_fonts": "Gaegu", "weight": 700},
+           "size": 104, "min_size": 70, "color": "#ffffff", "stroke": {"width": 2, "color": "#000000aa"}, "shadow": {"color": "#000000dc", "blur": 10, "offset_y": 4}, "box": null, "line_gap": 0.0}}},
+ "script": "구미에서 칼국수 찾으면 바지락이 가득 들어가요 국물이 시원해요",
+ "scenes": ["… (위와 같은 모양, script_from·script_until 포함)"],
+ "ending": {"text": "바다칼국수 · 구미\n자세한 후기는 블로그에서", "place": "center_outro"}}
+```

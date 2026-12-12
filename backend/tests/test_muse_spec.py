@@ -27,7 +27,7 @@ from tests.test_muse_feed import (  # noqa: F401
 from tests.test_muse_results import HAS_FFMPEG, env, needs_ffmpeg, videos  # noqa: F401
 
 SPEC_KEYS = {"follow", "instructions", "outputs", "style", "headline", "caption", "scenes", "total_seconds", "ending", "fonts",
-             "samples", "reference"}
+             "script", "samples", "reference"}
 SCENES = [
     {"photo": 1, "text": "구미에서 / ==칼국수== 찾으면", "seconds": 2.5},
     {"photo": 2, "text": "바지락이 / ==가득== 들어가요", "seconds": 3.0},
@@ -247,10 +247,72 @@ def test_shorts_spec_has_headline_and_outro(env):
     a, _, _ = env
     token, post, clip, after = setup_request(a, style="shorts", headline="연말에 가기 좋은 곳\n구미 칼국수 맛집")
     item = only_item(token)
-    assert item["headline"] == {"small": "연말에 가기 좋은 곳", "big": ["구미 칼국수 맛집"], "from": 0, "until": 7.5}
+    assert {k: v for k, v in item["headline"].items() if k != "draw"} == {
+        "small": "연말에 가기 좋은 곳", "big": ["구미 칼국수 맛집"], "from": 0, "until": 7.5}
+    assert "draw" in item["headline"]
     assert item["ending"]["text"].endswith("자세한 후기는 블로그에서")
     assert item["caption"] == json.loads(json.dumps(captions.describe("hand", "shorts")))
     assert [font["family"] for font in item["fonts"]] == [_expected_family("hand"), _expected_family("pen")]
+
+
+def test_script_is_one_flow_with_scene_spans(env):
+    a, _, _ = env
+    token, post, clip, after = setup_request(a)
+    item = only_item(token)
+    assert item["script"] == "구미에서 칼국수 찾으면 바지락이 가득 들어가요 국물이 시원해요"
+    assert "/" not in item["script"] and "==" not in item["script"]
+    for scene in item["scenes"]:
+        assert item["script"][scene["script_from"]:scene["script_until"]] == scene["narration"]
+    assert item["scenes"][0]["script_from"] == 0
+    assert item["scenes"][1]["script_from"] == item["scenes"][0]["script_until"] + 1
+    assert "script" in item["instructions"] and "headline" in item["instructions"] and item["follow"] == "strict"
+    assert "바꾼 것이 없어도 notes에 '바꾼 것 없음'이라고 적어 주세요" in item["instructions"]
+
+
+def test_build_script_joins_fragments_and_skips_empty():
+    script, spans = muse_spec.build_script(["구미에서   칼국수", "", "찾으면"])
+    assert script == "구미에서 칼국수 찾으면" and spans == [(0, 8), (8, 8), (9, 12)]
+
+
+def test_headline_draw_matches_renderer_values(env):
+    from app.clips import style_shorts as shorts
+    from app.clips.render import SAFE_LEFT, TEXT_WIDTH
+
+    a, _, _ = env
+    token, post, clip, after = setup_request(a, style="shorts", headline="연말에 가기 좋은 곳\n구미 칼국수 맛집")
+    item = only_item(token)
+    draw = item["headline"]["draw"]
+    assert (draw["top"], draw["left"], draw["width"], draw["line_gap"]) == (shorts.TOP_Y, SAFE_LEFT, TEXT_WIDTH, shorts.TOP_GAP)
+    assert (draw["small"]["max_lines"], draw["big"]["max_lines"]) == (shorts.TOP_SMALL_LINES, shorts.TOP_BIG_LINES)
+    look = captions.look("hand", "shorts")
+    for name, ink in (("small", look.top_small), ("big", look.top_big)):
+        got = draw[name]
+        assert got["size"] == ink.size and got["color"] == captions.color_hex(ink.fill)
+        assert got["line_gap"] == ink.gap
+        assert got["font"]["family"] == captions.font_info(ink.font)["family"]
+        assert item["fonts"][got["font_index"]]["family"] == _expected_family(ink.font)
+        assert (got["stroke"] or {}).get("width", 0) == ink.stroke
+
+
+def test_old_spec_without_new_fields_still_feeds(env):
+    from sqlalchemy import select
+
+    a, _, _ = env
+    token, post, clip, after = setup_request(a, style="shorts", headline="작은 줄\n큰 줄")
+    with SessionLocal() as session:
+        row = session.scalars(select(models.MuseRequest)).first()
+        spec = dict(row.spec)
+        spec["version"] = 1
+        spec.pop("script")
+        spec["headline"] = {key: value for key, value in spec["headline"].items() if key != "draw"}
+        spec["scenes"] = [{k: v for k, v in scene.items() if not k.startswith("script_")} for scene in spec["scenes"]]
+        row.spec = spec
+        session.commit()
+    item = only_item(token)
+    assert set(item) == ITEM_KEYS | SPEC_KEYS
+    assert item["script"] == " ".join(scene["narration"] for scene in item["scenes"] if scene["narration"])
+    assert item["headline"]["draw"]["small"]["size"] == captions.look("hand", "shorts").top_small.size
+    assert all("script_from" in scene for scene in item["scenes"])
 
 
 def test_old_requests_keep_old_feed_shape(env):
