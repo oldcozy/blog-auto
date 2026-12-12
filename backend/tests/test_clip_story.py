@@ -476,3 +476,39 @@ def test_too_many_scenes_after_split_asks_again_then_fails():
     assert len(asked) == 2 and "장면 글이 너무 길어" in asked[1] and "개로 나뉨" in asked[1]
     with pytest.raises(limits.SceneFitError):
         limits.normalize_ai_scenes(raw, 4, "가게", "story")
+
+
+def test_story_prompt_asks_one_story_order_and_natural_speech():
+    photos = tuple(script.PhotoInfo(position=i) for i in range(1, 5))
+    request = script.ScriptRequest(title="t", store_name="앙호두", area="구미", store_info=(), body="b", photos=photos,
+                                   style="story")
+    prompt = script.build_prompt(request)
+    assert "이야기 한 편을 먼저 씁니다" in prompt and "왜 여기 갔는지 → 무엇이 좋았는지" in prompt  # 쓰는 순서 ①②③
+    assert "장면 구간으로 나눕니다" in prompt and "소리 내 읽어 본다고 생각하고" in prompt
+    assert "같은 연결어미가 연달아 두 번 넘게" in prompt and "~고요" in prompt and "~했고" in prompt
+    assert "레이스보" in prompt and "쉬운 말로 풀어" in prompt
+    assert "추천 한 문장으로 끝냅니다(질문으로 맺지 않습니다)" in prompt and "자세한 후기는 블로그에서" in prompt
+    assert "마침표(.)를 붙입니다" in prompt and "해요체 중심" in prompt
+    assert prompt.count('"scenes": [{"photo": 1, "text": "자막"') == 1  # 답 형식 예시 JSON 모양 그대로
+
+
+def test_story_example_marks_sentence_ends_only_where_sentences_end():
+    joined = " ".join(script.STORY_EXAMPLE)
+    assert joined.count(".") >= 4 and "!" not in joined
+    assert script.STORY_EXAMPLE[-1].endswith("세요.")
+
+
+def test_story_sentence_end_marks_survive_scenes_and_muse_script():
+    from app import muse_spec
+
+    raw = [{"photo": 1, "text": "여기는 / 앙호두인데요.", "seconds": 3},
+           {"photo": 2, "text": "소금빵이 / 하루 세 번 / 나온대요.", "seconds": 3},
+           {"photo": 3, "text": "겉은 바삭하고", "seconds": 3},
+           {"photo": 4, "text": "빵 좋아하시면 / 오전에 가 보세요.", "seconds": 3}]
+    scenes = limits.normalize_ai_scenes(raw, 4, "앙호두 · 구미", "story")
+    assert [scene["text"] for scene in scenes][-1].endswith("가 보세요.")
+    narrations = [" ".join(limits.plain_text(scene["text"]).split()) for scene in scenes]
+    assert narrations[0] == "여기는 앙호두인데요." and narrations[1].endswith("나온대요.")
+    full, _ = muse_spec.build_script(narrations)
+    assert "인데요. 소금빵이" in full and full.endswith("가 보세요.") and "/" not in full  # 부호 남고 표시(/)만 빠짐
+    assert limits.ends_sentence("오전에 가 보세요.") and limits.ends_sentence("오전에 가 보세요")
