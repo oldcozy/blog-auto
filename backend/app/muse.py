@@ -1,12 +1,13 @@
 """뮤즈로 영상 만들기 1단계: 사용자가 고른 완성 글만 Meta Muse가 주기적으로 읽어 가는 읽기 전용 피드(docs/tasks/muse-feed.md).
 
 - 로그인 필요(일반 인증): 글을 뮤즈로 보내기·취소·다시 보내기, 피드 열쇠 만들기·바꾸기·끄기.
-- 로그인 쿠키 없이 여는 경로는 딱 둘(main.py 미들웨어 예외 = is_public_path):
-  `GET /api/muse/feed`(정확히 이 경로), `GET /api/muse/media/{p|v}{id}.{만료 unix}.{서명}`.
-  둘 다 `Authorization: Bearer <열쇠>` 헤더가 필요하다(Cloudflare를 거치지 않는 Tailscale 안쪽 주소도 있으므로 이게 진짜 문).
+- 로그인 쿠키 없이 여는 경로는 셋(main.py 미들웨어 예외 = is_public_path):
+  `GET /api/muse/feed`(정확히 이 경로), `GET /api/muse/media/{p|v}{id}.{만료 unix}.{서명}`,
+  `POST /api/muse/results`(정확히 이 경로, 2단계 결과 받기는 muse_results.py).
+  셋 다 `Authorization: Bearer <열쇠>` 헤더가 필요하다(Cloudflare를 거치지 않는 Tailscale 안쪽 주소도 있으므로 이게 진짜 문).
   헤더 없음·형식 틀림·틀린 열쇠·꺼진 열쇠는 모두 같은 401, 미디어 서명·만료·취소·종류 바꿔치기는 모두 같은 404.
 - 열쇠 원문은 만들 때 한 번만 보여 주고 sha256 hex만 저장한다.
-- 두 공개 경로는 열쇠(틀린 열쇠는 공통 칸)마다 분당 30번까지(메모리, 백엔드 프로세스 1개).
+- 공개 경로는 열쇠마다 칸을 따로 센다: 피드 분당 30, 미디어 300, 결과 10(틀린 열쇠는 공통 칸 30. 메모리, 백엔드 프로세스 1개).
 - 로그에 미디어 서명이 남지 않게 logging_config.py가 경로를 가린다. Authorization 헤더는 어디에도 남기지 않는다.
 """
 
@@ -39,6 +40,7 @@ router = APIRouter(prefix="/api")
 
 FEED_PATH = "/api/muse/feed"  # 정확히 이 경로만 공개
 MEDIA_PREFIX = "/api/muse/media/"  # 이 접두사 아래만 공개
+RESULTS_PATH = "/api/muse/results"  # 정확히 이 경로만 공개(POST, 2단계 결과 받기)
 MEDIA_TTL = 48 * 3600  # 미디어 서명 주소 유효 시간(초)
 RATE_LIMIT = 30  # 피드: 열쇠마다 RATE_WINDOW초 안(틀린 열쇠의 공통 칸도 이 한도)
 MEDIA_RATE_LIMIT = 300  # 미디어: 열쇠마다 따로(사진 많은 글도 피드 한 번 뒤 다 받게)
@@ -61,7 +63,7 @@ _hits_lock = Lock()
 
 def is_public_path(path: str) -> bool:
     """로그인 쿠키 없이 넘기는 경로인가(main.py 미들웨어). 열쇠는 각 경로에서 확인한다."""
-    return path == FEED_PATH or path.startswith(MEDIA_PREFIX)
+    return path in (FEED_PATH, RESULTS_PATH) or path.startswith(MEDIA_PREFIX)
 
 
 # ---------------------------------------------------------------- 요청 제한
@@ -321,11 +323,21 @@ class MuseSend(BaseModel):
     note: str = Field(default="", max_length=NOTE_MAX)
 
 
-def request_view(item: models.MuseRequest | None) -> dict | None:
+def result_view(row: models.MuseResult) -> dict:
+    """뮤즈 결과 영상 하나(파일 경로는 내지 않는다. 보기·내려받기는 GET /api/muse/results/{id}/file)."""
+    return {"id": row.id, "variant": row.variant, "seconds": row.seconds, "size_bytes": row.size_bytes,
+            "width": row.width, "height": row.height, "updated_at": _iso(row.updated_at)}
+
+
+def request_view(item: models.MuseRequest | None, *, post_title: str | None = None) -> dict | None:
     if item is None:
         return None
-    return {"id": item.id, "post_id": item.post_id, "status": item.status, "note": item.note or "",
-            "created_at": _iso(item.created_at), "taken_at": _iso(item.taken_at), "updated_at": _iso(item.updated_at)}
+    view = {"id": item.id, "post_id": item.post_id, "status": item.status, "note": item.note or "",
+            "created_at": _iso(item.created_at), "taken_at": _iso(item.taken_at), "updated_at": _iso(item.updated_at),
+            "results": [result_view(row) for row in item.results]}
+    if post_title is not None:
+        view["post_title"] = post_title
+    return view
 
 
 def _own_post(session: Session, post_id: int, user: models.User, *, lock: bool = False) -> models.Post:
@@ -374,6 +386,24 @@ def send_post_to_muse(post_id: int, data: MuseSend, user: models.User = Depends(
     return {"request": request_view(item)}
 
 
+LISTED = (models.MUSE_WAITING, models.MUSE_TAKEN, models.MUSE_DONE)
+LIST_MAX = 100
+
+
+@router.get("/muse/requests")
+def list_requests(user: models.User = Depends(current_user), session: Session = Depends(get_session)) -> dict:
+    """{requests: [...]} — 내 요청(대기·가져감·완료, 최근 것부터) + 글 제목 + 결과. 취소한 것은 빼고 낸다."""
+    rows = session.execute(
+        select(models.MuseRequest, models.Post.title)
+        .join(models.Post, models.Post.id == models.MuseRequest.post_id)
+        .where(models.MuseRequest.owner_id == user.id, models.Post.owner_id == user.id,
+               models.MuseRequest.status.in_(LISTED))
+        .order_by(models.MuseRequest.id.desc())
+        .limit(LIST_MAX)
+    ).all()
+    return {"requests": [request_view(item, post_title=title or "") for item, title in rows]}
+
+
 def _own_request(session: Session, request_id: int, user: models.User) -> models.MuseRequest:
     item = session.get(models.MuseRequest, request_id, with_for_update=True)
     if item is None:
@@ -397,10 +427,13 @@ def cancel_request(request_id: int, user: models.User = Depends(current_user),
 @router.post("/muse/requests/{request_id}/resend")
 def resend_request(request_id: int, user: models.User = Depends(current_user),
                    session: Session = Depends(get_session)) -> dict:
-    """뮤즈가 가져간 요청(taken)을 다시 대기(waiting)로 돌린다."""
+    """뮤즈가 가져갔거나(taken) 결과를 돌려준(done) 요청을 다시 대기(waiting)로 돌린다. 받은 결과는 그대로 둔다."""
     item = _own_request(session, request_id, user)
-    if item.status != models.MUSE_TAKEN:
-        raise HTTPException(409, "뮤즈가 가져간 요청만 다시 보낼 수 있어요")
+    if item.status not in (models.MUSE_TAKEN, models.MUSE_DONE):
+        raise HTTPException(409, "뮤즈가 가져갔거나 완료한 요청만 다시 보낼 수 있어요")
+    other = _open_request(session, item.post_id)
+    if other is not None and other.id != item.id:
+        raise HTTPException(409, "이 글은 이미 뮤즈로 보낸 요청이 있어요")
     item.status = models.MUSE_WAITING
     item.taken_at = None
     session.commit()
@@ -452,3 +485,9 @@ def disable_token(user: models.User = Depends(current_user), session: Session = 
         session.commit()
         logger.info("muse token disabled", extra={"stage": "muse"})
     return _no_store(_token_view(row))
+
+
+# 2단계 결과 받기(POST /api/muse/results, GET /api/muse/results/{id}/file). muse_results가 이 모듈을 쓰므로 맨 끝에서 붙인다
+from app import muse_results  # noqa: E402
+
+router.include_router(muse_results.router)

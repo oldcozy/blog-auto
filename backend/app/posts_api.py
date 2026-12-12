@@ -24,6 +24,7 @@ from app.cover import ANCHORS as COVER_ANCHORS
 from app.cover import MOVES as COVER_MOVES
 from app.cover import CoverError, CoverFontError, render_cover
 from app.db import get_session
+from app import muse_results
 from app.trials import post_link as trial_post_link
 from app.images import FaceBlurError, InvalidImage, display_path, ensure_blurred, make_blurred, process_image
 from app.routes_common import (
@@ -501,9 +502,11 @@ def delete_post(post_id: int, session: Session = Depends(get_session), user: mod
     post = _get_post(post_id, session, user, lock=True)
     _require_status(post, models.QUEUED, models.DRAFT, models.FAILED, models.APPROVED, models.PUBLISHED)
     trial_post_link.on_post_deleted(session, post.id)
+    muse_requests = muse_results.request_ids_of_post(session, post.id)  # 뮤즈 결과 파일(muse/<요청 id>/)도 같이 지운다
     session.delete(post)
     session.commit()
     shutil.rmtree(_upload_root() / str(post_id), ignore_errors=True)
+    muse_results.remove_request_files(muse_requests)
 
 
 # ---------- 맞춤법·표현 검토(docs/tasks/proofread.md) ----------
