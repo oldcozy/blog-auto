@@ -510,9 +510,13 @@ def finish(data: dict, request: ScriptRequest) -> ClipScript:
         headline = limits.clean_headline(data.get("headline") or "") or limits.clean_headline(request.store_name)
     elif request.style == "shorts":  # 쇼츠 자막형 위 고정 제목(작은 줄\n큰 줄). 빠지면 없음(영상에 안 그림)
         headline = limits.clean_top_title(data.get("top_title") or "")
+    try:
+        scenes = limits.normalize_ai_scenes(data["scenes"], len(request.photos), request.store_label, request.style,
+                                            request.media)
+    except limits.SceneFitError as error:  # 해설형: 자르지 않고는 못 맞춤 → write_script가 한 번 다시 묻는다
+        raise ScriptShapeError(str(error))
     return ClipScript(
-        scenes=limits.normalize_ai_scenes(data["scenes"], len(request.photos), request.store_label, request.style,
-                                          request.media),
+        scenes=scenes,
         caption=caption[: limits.CAPTION_MAX],
         hashtags=limits.clean_hashtags(data["hashtags"]),
         headline=headline,
