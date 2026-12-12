@@ -182,7 +182,7 @@ COPY --from=builder /usr/bin/caddy /usr/bin/caddy
 | 로그 | Alloy → Loki → Grafana | Docker 라벨 `com.docker.compose.project`, `com.docker.compose.service`를 Loki 라벨 `project`, `service`로 |
 | 컨테이너 CPU/메모리/네트워크 | cAdvisor → Prometheus → Grafana | 같은 compose 라벨 |
 | 서버 전체(디스크, 온도, 메모리) | node-exporter → Prometheus | — |
-| 살아 있나 | Uptime Kuma | 프로젝트마다 `/health` 등록, 알림은 메일(Gmail SMTP) |
+| 살아 있나 | Uptime Kuma | 프로젝트마다 `/health` 등록, 알림은 메일(Gmail SMTP). 바깥 감시용은 로그인 없이 200 `ok`를 주는 `https://sseobom.oldcozy.com/api/healthz`(Access에서 이 경로만 Bypass, DB 안 읽음) |
 | 실시간 로그 훑어보기(선택) | Dozzle | compose 프로젝트별 묶음 |
 
 - 로그 수집은 **Grafana Alloy**를 쓴다(Promtail은 지원 종료 예정이라 새로 쓰지 않는다).
