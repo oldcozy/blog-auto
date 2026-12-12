@@ -35,7 +35,7 @@
 - **버전 고정용 서버 출력**: 노트북에서 `pip freeze`와 `codex --version` 결과(리팩토링 점검 1절 8번). 받으면 `requirements`를 잠그고 Dockerfile의 Codex 버전을 고정한다.
 - **체험단 다시 켤 때**: 사용자가 12-03에 체험단을 잠시 멈추기로 정함(admin 계정이 12-02 08:30부터 보안 확인에 막혀 있었음). 다시 켜라고 하면 `TRIALS_PAUSED=false`로 켜고, 막힘이 남아 있으면 서버 Aside 브라우저에서 체크를 통과한 뒤 체험단 화면의 [체크 통과했어요].
 
-- **바깥 감시 주소 `/api/healthz`(12-12, `d87f96e`)**: 로그인 없이 200 `ok`. 사용자가 Cloudflare Access에서 이 경로만 Bypass하면 infra Blackbox outside_200에 들어감(안내는 infra). cloudflared http2 전환은 루다에서 530이라 되돌림(QUIC 유지).
+- **바깥 감시 주소 `/api/healthz`(12-12, `d87f96e`)**: 로그인 없이 200 `ok`. infra가 Access 앱 health-public에 넣어 바깥에서도 200, infra 감시에 들어감. cloudflared http2 전환은 루다에서 530이라 되돌림(QUIC 유지).
 - **뮤즈 연결 1단계(12-12, `a30f3fb`)**: 글 화면 "뮤즈로 보내기"(완성 글만), 계정 화면 "뮤즈 연결"(열쇠 만들기·바꾸기·끄기). 공개는 `GET /api/muse/feed`(Bearer)와 `/api/muse/media/`(서명+Bearer) 둘. 남은 일: infra가 Cloudflare 서비스 토큰 정책 → 사용자가 열쇠 만들어 뮤즈에 지시 → 시험본 보고 2단계(결과 받기) 결정. `docs/tasks/muse-feed.md`.
 ### 진행 중
 - **코드 수정은 클라우드 작업자로(12-10 사용자 결정, infra 표준)**: 메인이 배정서로 클라우드 작업을 만들고(`docs/cloud-workers.md`), 작업자는 `claude/<배정 키>` 브랜치·PR까지, 메인이 검토·개발 Docker 확인 뒤 사용자 승인으로 합친다. Orca 기능 담당 방식은 그 전 것. 첫 작업 `sseobom-20261210-post-blog-url`(PR #1, claude-sonnet-5-5): 글 화면 '네이버에 올린 글' 칸에서 네이버 글 주소 넣기(`PUT /api/posts/{id}/blog-url`, 주소 검사는 `backend/app/blog_links.py`로 옮겨 클립과 같이 씀). PR CI 통과, 메인이 회사 PC 관련 시험 53개·tsc·개발 Docker 390px(저장·틀린 주소 안내·지우기·올림 취소 뒤 링크) 확인. 클라우드 환경에는 한글 글꼴이 없어 작업자가 백엔드 전체 시험을 다 못 돌린다(글꼴 탓 347개 실패, PR CI가 대신 확인).
