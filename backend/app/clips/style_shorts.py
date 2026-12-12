@@ -42,10 +42,11 @@ END_FADE = 0.45
 
 # ---------- 해설형도 같이 쓰는 그리기(위 제목·가운데 자막·끝 강조) ----------
 
-def paint_top_title(layer: Image.Image, cap: captions.CaptionLook, small_title: str, big_title: list[str]) -> None:
-    """위 고정 제목: 작은 줄 + 큰 줄(두 줄까지). 둘 다 비면 그리지 않는다."""
+def paint_top_title(layer: Image.Image, cap: captions.CaptionLook, small_title: str, big_title: list[str]) -> float:
+    """위 고정 제목: 작은 줄 + 큰 줄(두 줄까지). 둘 다 비면 그리지 않는다. 제목이 끝나는 y(해설형 끝 카드가 그 아래에서 시작)를 돌려준다."""
     cx = SAFE_LEFT + TEXT_WIDTH / 2
     top = TOP_Y
+    bottom = float(TOP_Y)
     if small_title:
         ink = cap.top_small
         lines, face = richtext.fit_ink(small_title, ink, TEXT_WIDTH, TOP_SMALL_LINES)
@@ -54,7 +55,9 @@ def paint_top_title(layer: Image.Image, cap: captions.CaptionLook, small_title: 
     if big_title:
         ink = cap.top_big
         lines, face = richtext.fit_ink("\n".join(big_title), ink, TEXT_WIDTH, TOP_BIG_LINES)
-        richtext.paint_block(layer, lines, face, cx, top + (ink.pad[1] if ink.box else 0), ink)
+        _, bottom = richtext.paint_block(layer, lines, face, cx, top + (ink.pad[1] if ink.box else 0), ink)
+        bottom += ink.pad[1] if ink.box else 0
+    return bottom
 
 
 def paint_caption(layer: Image.Image, text: str, ink: richtext.Ink, center_y: float = CENTER_Y) -> None:

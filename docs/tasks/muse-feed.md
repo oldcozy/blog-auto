@@ -273,3 +273,11 @@ items가 비어 있으면 아무것도 하지 마. 열쇠와 상태 주소는 �
  "samples": [{"scene": "title", "url": "…/api/muse/media/s23.…"}, {"scene": "caption", "url": "…/media/t23.…"}, {"scene": "outro", "url": "…/media/u23.…"}],
  "…": "scenes·script·caption·fonts·reference는 그대로"}
 ```
+
+### 해설형 끝 카드(12-12 사용자 답: 마지막 화면 전체가 어둡고 가운데 틀 안에 글자)
+- `ending`(해설형)에 `kind: "end_card"`가 생겼다. 위 `center_outro`의 가운데 안내 한 줄은 **정보형 끝 카드와 같은 카드**로 바뀌었다(`center_y`·`dim`·`tagline`은 해설형에서 사라짐. 쇼츠 `ending.draw`는 그대로).
+- `ending.draw`(해설형, 1080×1920 기준 px, `app/clips/end_card.py`의 계획에서 바로 뽑음): `kind: "end_card"`, `align: "left"`(줄은 왼쪽 정렬, x가 글 왼쪽 끝), `left`·`width`, `shade`(`{box: [0,0,1080,1920], color: "#0e0e0e", alpha: 185}` 화면 전체를 이 색·알파로 덮음), `lines`(위에서 아래 순서 — 각 줄 `kind`: `name`·`area`·`rule`·`label`·`value`·`tag`, `x`·`y`(줄 위)·`width`, 글이 있는 줄은 `text`·`lines`(미리 나눈 줄)·`font`·`font_index`·`size`·`color`·`line_gap`, `rule`은 `color`·`height`(2), `tag`는 `box`(`x`·`y`·`width`·`height`·`radius`·`color` 노란 둥근 상자)), `store`(`name`·`area`·`info`: 만든 때 굳힌 가게 정보. 견본이 이걸로 그린다).
+- 가게 주소·영업시간·전화가 없으면 `lines`에 `name`·`area`·`rule`·`tag`만 있다. 위 제목이 있으면 카드는 제목 아래에서 시작한다. 블로그 주소(URL)는 카드에 없다.
+- 견본 `u`는 이 끝 카드 프레임(사진 어둡게 + 카드 + 위 제목)이다. 서명·주인·취소·지문 캐시 규칙은 그대로.
+- `fonts`(해설형): 자막 글꼴 다음에 위 제목 글꼴(있으면), 끝 카드를 켰으면 `display`(가게 이름)·`strong`(나머지)가 더해진다(파일은 둘까지, `lines[].font`에 글꼴 이름이 다 적혀 있다).
+- `instructions`: "ending이 있으면 마지막에 화면을 어둡게 하고 견본 u의 카드 모양 그대로 보여 주세요(ending.draw의 줄들, 장면이 끝난 뒤 ending.seconds 동안)."

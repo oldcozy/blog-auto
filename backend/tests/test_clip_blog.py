@@ -18,7 +18,7 @@ from sqlalchemy import select
 from app import models
 from app.clips import captions, effects, render, share
 from app.clips import scenes as limits
-from app.clips.style_story import OUTRO_CENTER, OUTRO_SECONDS, TOP_BAND, StoryStyle, outro_fade
+from app.clips.style_story import OUTRO_SECONDS, TOP_BAND, StoryStyle, outro_fade
 from app.db import SessionLocal
 from app.main import app
 
@@ -145,34 +145,62 @@ def test_old_small_bottom_tag_is_gone(tmp_path):
     assert not list(tmp_path.glob("tag-*.png"))  # 작은 아래쪽 안내 그림은 이제 만들지 않는다(큰 카드 하나만)
 
 
+INFO = (("주소", "경북 구미시 송정동 12-3"), ("영업시간", "매일 10:00~21:00"), ("전화", "054-123-4567"))
+
+
+def _story(caption="clean", headline="", **look):
+    return StoryStyle(render.Look(style="story", headline=headline, effects=effects.resolve({"caption": caption}, "story"),
+                                  **look))
+
+
 @pytest.mark.parametrize("caption", captions.KEYS)
-def test_outro_card_is_centered_dimmed_and_inside_safe_area(tmp_path, caption):
-    look = render.Look(style="story", effects=effects.resolve({"caption": caption}, "story"))
-    style = StoryStyle(look)
+def test_outro_card_dims_whole_screen_and_stays_inside_safe_area(tmp_path, caption):
+    style = _story(caption, store_name="앙호두", area="구미 송정동", store_info=INFO)
     out = tmp_path / "outro.png"
     style.outro_png(out)
     card = Image.open(out)
     assert card.size == (render.WIDTH, render.HEIGHT)
-    assert card.getpixel((5, 5))[3] == 80  # 사진을 조금 어둡게(쇼츠 끝 장면과 같은 값)
-    box = card.getchannel("A").point(lambda a: 255 if a > 160 else 0).getbbox()  # 글자(어둡게 제외)
+    assert card.getpixel((5, 5)) == (14, 14, 14, 185) and card.getpixel((render.WIDTH - 5, render.HEIGHT - 5))[3] == 185
+    box = card.getchannel("A").point(lambda a: 255 if a > 200 else 0).getbbox()  # 글자·상자(어둡게 제외)
     assert box is not None
-    assert abs((box[1] + box[3]) / 2 - OUTRO_CENTER) < 60  # 화면 가운데
-    assert box[0] >= render.SAFE_LEFT - 16 and box[2] <= render.WIDTH - render.SAFE_LEFT + 16
+    assert box[0] >= render.SAFE_LEFT - 8 and box[2] <= render.WIDTH - render.SAFE_LEFT + 80  # 노란 상자 안쪽 여백까지
+    assert render.SAFE_TOP <= box[1] and box[3] <= render.HEIGHT - render.SAFE_BOTTOM + 70
+    assert abs((box[1] + box[3]) / 2 - render.HEIGHT / 2) < 160  # 안전 영역 가운데쯤
 
 
-def test_outro_card_matches_shorts_tagline(tmp_path):
-    """쇼츠 끝 장면의 '자세한 후기는 블로그에서'와 같은 글꼴·크기·색(같은 그리기 도구)."""
-    from app.clips import style_shorts
-    from app.clips.style_story import OUTRO_CENTER as center
+def test_outro_card_uses_shared_info_card_and_no_url(tmp_path):
+    """정보형과 같은 공통 함수가 정한 줄(이름·지역·구분선·정보 줄·노란 상자)을 그리고, 블로그 주소는 넣지 않는다."""
+    style = _story(store_name="앙호두", area="구미 송정동", store_info=INFO)
+    kinds = [item.kind for item in style.end_card_plan().items]
+    assert kinds == ["name", "area", "rule", "label", "value", "label", "value", "label", "value", "tag"]
+    texts = " ".join(item.text for item in style.end_card_plan().items)
+    assert "http" not in texts and "blog.naver" not in texts and limits.OUTRO_TAGLINE in texts
 
-    look = render.Look(style="story", effects=effects.resolve({"caption": "clean"}, "story"))
-    story = StoryStyle(look)
-    ref = Image.new("RGBA", (render.WIDTH, render.HEIGHT), (0, 0, 0, 0))
-    ref.paste(style_shorts.OUTRO_DIM, (0, 0, render.WIDTH, render.HEIGHT))
-    style_shorts.paint_caption(ref, limits.OUTRO_TAGLINE, style_shorts.tagline_ink(story.cap), center)
-    out = tmp_path / "o.png"
-    story.outro_png(out)
-    assert Image.open(out).tobytes() == ref.tobytes()
+
+def test_outro_card_without_info_is_name_area_and_tag_only(tmp_path):
+    style = _story(store_name="앙호두", area="구미 송정동")
+    assert [item.kind for item in style.end_card_plan().items] == ["name", "area", "rule", "tag"]
+    style.outro_png(tmp_path / "o.png")
+
+
+def test_outro_card_overflow_drops_info_rows_then_raises(tmp_path):
+    long = tuple((name, "아주 긴 값 " * 40) for name in ("주소", "영업시간", "전화"))
+    plan = _story(store_name="앙호두", area="구미", store_info=long).end_card_plan()  # 정보 줄을 줄여서라도 들어간다
+    assert plan.items[-1].kind == "tag" and plan.bottom + 64 <= render.HEIGHT - render.SAFE_BOTTOM
+    from app.clips import end_card
+
+    with pytest.raises(render.RenderError, match="가게 정보가 너무 길어"):
+        end_card.plan(render.Look(style="story", store_name="앙호두"), "", (), shade=(0, 0, 1, 1), region_top=1400,
+                      region_bottom=1520)
+
+
+def test_outro_card_starts_below_the_top_title(tmp_path):
+    headline = "천천히 둘러보기 좋은 곳\n청주 트리 카페\n오래 앉기 좋아요"
+    with_title = _story("clean", headline, store_name="앙호두", area="구미", store_info=INFO)
+    bottom = with_title.title_bottom()
+    assert bottom > render.SAFE_TOP + 100
+    assert with_title.end_card_plan().items[0].y >= bottom
+    assert _story("clean", "", store_name="앙호두").title_bottom() == render.SAFE_TOP
 
 
 # ---------- 위 고정 제목(해설형도 쇼츠처럼) ----------
@@ -233,9 +261,9 @@ def test_real_render_shows_card_only_after_narration_and_title_all_along(tmp_pat
                        check=True)
         return Image.open(frame).convert("L").crop((0, top, render.WIDTH, bottom)).getextrema()[1]
 
-    center = (OUTRO_CENTER - 40, OUTRO_CENTER + 40)
-    assert peak(2.5, *center) < 90  # 카드 전: 가운데에 흰 글자 없음
-    assert peak(6.3, *center) > 200  # 카드 안: 가운데 흰 글자
+    middle = (render.HEIGHT // 2 - 40, render.HEIGHT // 2 + 40)
+    assert peak(2.5, *middle) < 90  # 카드 전: 가운데에 흰 글자 없음
+    assert peak(6.3, 700, 1200) > 150  # 카드 안: 가게 정보가 없어도 노란 상자가 가운데쯤에
     assert peak(0.5, 250, 600) > 200 and peak(6.3, 250, 600) > 200  # 위 제목은 처음부터 끝까지
 
 

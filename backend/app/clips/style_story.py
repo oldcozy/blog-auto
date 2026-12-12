@@ -15,6 +15,9 @@
   비어 있으면 그리지 않는다 = 예전 해설형 영상은 그대로)과 (B) 끝의 큰 가운데 '자세한 후기는 블로그에서' 카드(사진을 조금 어둡게 하고
   0.3초 동안 나타남)를 넣는다. 카드는 마지막 장면(추천 한 문장)이 끝난 뒤 OUTRO_SECONDS 동안 같은 사진 위에 붙는다
   (영상이 그만큼 길어진다). 예전 8단계의 작은 아래쪽 안내(끝 2초)는 이 카드로 바꿨다. 편집 효과 blog_tag로 카드를 끈다
+- 10단계(12-12 사용자 결정, 기억하는 끝 화면): (B)를 작은 가운데 글자 대신 정보형 끝 카드로 바꿨다. 화면 전체를 어둡게(알파 185) 깔고
+  안전 영역 가운데에 가게 이름·지역·구분선·주소/영업시간/전화·노란 상자 '자세한 후기는 블로그에서'(app/clips/end_card.py, 정보형과 공통).
+  위 고정 제목과 겹치면 카드가 제목 아래에서 시작한다. 블로그 주소(URL)는 영상에 넣지 않는다(설명문 share에)
 
 자막 덩어리는 화면 전체가 아니라 자막 띠 크기(1080×CAPTION_BAND) 그림으로(위 제목은 위쪽 띠 1080×TOP_BAND) 만들어 그 자리에만 겹친다(메모리·계산을 줄인다).
 """
@@ -24,11 +27,11 @@ from pathlib import Path
 
 from PIL import Image
 
-from app.clips import captions, richtext
+from app.clips import captions, end_card, richtext
 from app.clips import scenes as limits
-from app.clips.style_shorts import OUTRO_DIM, TOP_Y, paint_caption, paint_top_title, tagline_ink  # noqa: F401
+from app.clips.style_shorts import TOP_Y, paint_top_title  # noqa: F401
 from app.clips.render import (
-    FPS, HEIGHT, PAN_FROM, PAN_TO, SAFE_LEFT, SOURCE_SCALE, TEXT_WIDTH, WIDTH, Look, SceneJob, ffmpeg_head,
+    FPS, HEIGHT, PAN_FROM, PAN_TO, SAFE_BOTTOM, SAFE_LEFT, SAFE_TOP, SOURCE_SCALE, TEXT_WIDTH, WIDTH, Look, SceneJob, ffmpeg_head,
     is_pan_photo, prepare_photo, scene_frames, segment_tail, source_args, source_filter, video_chain,
 )
 
@@ -52,10 +55,9 @@ VIDEO_SLACK_MIN = 0.6  # 영상이 장면보다 이만큼은 길어야 컷으로
 # 위 고정 제목 그림: 위쪽 띠(쇼츠와 같은 좌표에 그려 위쪽만 잘라 쓴다)
 TOP_BAND = 680
 
-# 끝 블로그 카드(9단계): 마지막 장면이 끝난 뒤 이만큼 더 보인다. 쇼츠 끝 장면(가운데 큰 글씨)과 같은 모양
+# 끝 카드(10단계): 마지막 장면이 끝난 뒤 이만큼 더 보인다. 정보형 끝 카드(app/clips/end_card.py)와 같은 모양
 OUTRO_SECONDS = 2.0
 OUTRO_FADE = 0.3
-OUTRO_CENTER = HEIGHT // 2
 
 
 def _dim(ink: richtext.Ink) -> tuple:
@@ -197,11 +199,22 @@ class StoryStyle:
         layer.save(out, "PNG", compress_level=1)
         return True
 
+    def title_bottom(self) -> float:
+        """위 고정 제목이 끝나는 y(제목이 없으면 안전 영역 위). 끝 카드가 그 아래에서 시작한다."""
+        if not (self.small_title or self.big_title):
+            return float(SAFE_TOP)
+        scratch = Image.new("RGBA", (WIDTH, TOP_BAND), (0, 0, 0, 0))
+        return max(float(SAFE_TOP), paint_top_title(scratch, self.cap, self.small_title, self.big_title))
+
+    def end_card_plan(self) -> end_card.CardPlan:
+        """끝 카드 계획(정보형 끝 카드와 같은 공통 함수, 화면 전체를 어둡게, 안전 영역 가운데). 뮤즈 spec도 이 계획을 읽는다."""
+        return end_card.drop_rows(self.look, "", self.look.store_info, shade=(0, 0, WIDTH, HEIGHT),
+                                  region_top=self.title_bottom(), region_bottom=HEIGHT - SAFE_BOTTOM)
+
     def outro_png(self, out: Path) -> None:
-        """끝 카드 그림(1080×1920, 투명): 사진을 조금 어둡게 + 가운데 '자세한 후기는 블로그에서'(쇼츠 끝 장면과 같은 글자)."""
+        """끝 카드 그림(1080×1920, 투명): 화면 전체를 어둡게 + 정보형과 같은 가게 정보 카드(이름·지역·정보 줄·'자세한 후기는 블로그에서')."""
         layer = Image.new("RGBA", (WIDTH, HEIGHT), (0, 0, 0, 0))
-        layer.paste(OUTRO_DIM, (0, 0, WIDTH, HEIGHT))
-        paint_caption(layer, limits.OUTRO_TAGLINE, tagline_ink(self.cap), OUTRO_CENTER)
+        end_card.paint(layer, self.end_card_plan())
         layer.save(out, "PNG", compress_level=1)
 
     # ---------- 장면 조각 ----------
@@ -243,7 +256,7 @@ class StoryStyle:
                     parts.append(f"[{number}:v]format=rgba,{loop}[c{number}]")
                     parts.append(f"[{current}][c{number}]overlay=0:{top}:shortest=1:enable='{until}'[o{number}]")
                     current = f"o{number}"
-        if extra:  # 끝 카드: 해설이 끝난 뒤 사진을 조금 어둡게 하고 가운데 '자세한 후기는 블로그에서'
+        if extra:  # 끝 카드: 해설이 끝난 뒤 화면을 어둡게 하고 가게 정보 카드
             number = len(inputs) // 2 + 1
             png = job.workdir / f"outro-{job.index}.png"
             self.outro_png(png)
