@@ -97,7 +97,7 @@ Cloudflare는 12-12에 서비스 토큰(Service Auth) 대신 **Bypass + Bearer**
 - `status_id`: 열쇠와 별개의 `secrets.token_urlsafe(32)`. DB(`muse_status`, 계정당 한 행)에는 sha256 hex만. 계정 화면 "뮤즈 연결"의 [상태 주소 만들기]·[새로 만들기]에서 전체 주소를 한 번만 보여 준다. 새로 만들면 옛 주소는 404. 열쇠를 바꾸거나 꺼도 상태 주소는 따로 동작한다.
 - 관리(로그인 필요): `GET /api/muse/status-id` → `{exists, created_at}`, `POST /api/muse/status-id` → `{exists, created_at, status_id, status_path}`.
 - 모르는 id·형식 틀림은 404(늘 같은 본문). 헤더 `Cache-Control: no-store`, `X-Robots-Tag: noindex`.
-- 한도: IP마다 분당 120(IP는 `CF-Connecting-IP`, 없으면 접속 주소) + 전체 분당 600 칸 하나(헤더 위조로 IP 칸을 바꿔도 못 넘게). 피드·미디어·결과 한도와 칸이 따로다. 넘으면 429(`Retry-After: 60`).
+- 한도: IP마다 분당 120(IP는 `CF-Connecting-IP`, 없으면 접속 주소. IPv6는 /64로 묶어 한 칸) + 전체 분당 600 칸 하나(헤더 위조로 IP 칸을 바꿔도 못 넘게). 전체 칸은 **맞는 id 요청만** 센다(모르는 id를 쏟아부어 남의 확인을 막지 못하게). 피드·미디어·결과 한도와 칸이 따로다. 넘으면 429(`Retry-After: 60`).
 - 공개 판정은 `/api/muse/status/` 아래 한 단계만(`/api/muse/status`·`/api/muse/statusx`·`/api/muse/status/a/b`는 쿠키 없으면 401). 로그에는 `/api/muse/status/***`로 가린다.
 - 사용자 구분 없는 전체 숫자(`/api/muse/feed/status` 같은 것)는 만들지 않는다.
 - **Cloudflare Access 앱 `muse-public`에 `/api/muse/status/`도 Bypass로 더해야** 바깥에서 닿는다(infra 담당).
@@ -119,7 +119,9 @@ items가 비어 있으면 아무것도 하지 마. 열쇠와 상태 주소는 �
 
 `POST /api/muse/results` — 피드와 같은 Bearer(같은 함수, 같은 401·`WWW-Authenticate: Bearer`, sha256 + `compare_digest`).
 - 본문: `multipart/form-data`. 칸 `request_id`(피드 항목 `id`), `with_subs`(자막 있음 mp4), `no_subs`(자막 없음 mp4). 두 파일은 각각 선택, 하나 이상 필수. 한쪽씩 따로 올려도 된다. 빈 파일은 안 보낸 것으로 친다. 받은 파일 이름은 쓰지 않는다.
-- 크기: 요청 하나 **95MB**(95×1024×1024)까지. 본문은 메모리에 올리지 않고 업로드 폴더 `muse/.incoming/`에 흘려 쓰며 센다.
+- 크기: 요청 하나 **95MB**(95×1024×1024)까지. 본문은 메모리에 올리지 않고 업로드 폴더 `muse/.incoming/`에 흘려 쓰며 센다. 끊기거나 서버가 꺼질 때도 받던 `.part`를 지우고, 백엔드가 시작할 때 `muse/.incoming/`의 `.part`를 비운다.
+- `request_id`: 없으면 400. 숫자 10자리 이하·2^31-1 이하가 아니면(문자·음수·너무 큰 수) 없는 요청과 같은 404.
+- ffprobe는 `-protocol_whitelist file -f mov`로만 연다(mp4/mov 밖의 형식·다른 프로토콜을 따라가지 않게).
 - 검사 순서: 인증 → 한도 → 크기 → `request_id`가 그 열쇠 주인의 `taken`·`done` 요청인가 → ffprobe(파일마다).
 - 저장: `muse/<request_id>/<variant>-<무작위>.mp4`, 표 `muse_results`((request_id, variant) 유일). 같은 칸을 다시 받으면 새 파일을 다 받은 뒤 행을 바꾸고 옛 파일을 지운다. 성공하면 요청은 `done`.
 - 성공 200: `{"id": <첫 결과 id>, "request_id": 12, "files": [{"variant": "with_subs", "id": 3, "seconds": 24.5, "size_bytes": 31457280}]}`(이번에 올린 것만).
