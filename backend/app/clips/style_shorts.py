@@ -29,6 +29,7 @@ CENTER_Y = 1190  # 자막 덩어리 가운데(화면 가운데 960과 아래 안
 # 위 고정 제목
 TOP_Y = SAFE_TOP + 24
 TOP_GAP = 16
+TOP_SMALL_LINES, TOP_BIG_LINES = 1, 2  # 작은 줄·큰 줄의 최대 줄 수(뮤즈 피드 headline.draw도 이 값을 읽는다)
 
 # 마지막 장면
 OUTRO_AREA_SIZE, TAGLINE_SIZE = 46, 40
@@ -55,12 +56,12 @@ class ShortsStyle:
         top = TOP_Y
         if self.small_title:
             ink = self.cap.top_small
-            lines, face = richtext.fit_ink(self.small_title, ink, TEXT_WIDTH, 1)
+            lines, face = richtext.fit_ink(self.small_title, ink, TEXT_WIDTH, TOP_SMALL_LINES)
             _, bottom = richtext.paint_block(layer, lines, face, cx, top, ink)
             top = bottom + TOP_GAP + (2 * ink.pad[1] if ink.box else 0)
         if self.big_title:
             ink = self.cap.top_big
-            lines, face = richtext.fit_ink("\n".join(self.big_title), ink, TEXT_WIDTH, 2)
+            lines, face = richtext.fit_ink("\n".join(self.big_title), ink, TEXT_WIDTH, TOP_BIG_LINES)
             richtext.paint_block(layer, lines, face, cx, top + (ink.pad[1] if ink.box else 0), ink)
 
     def _caption(self, layer: Image.Image, text: str, ink: richtext.Ink, center_y: float = CENTER_Y) -> None:
