@@ -13,6 +13,7 @@ from app.db import init_db
 from app.logging_config import setup_logging
 from app.logins import router as logins_router
 from app.muse import is_public_path as is_muse_public_path
+from app.muse_results import clear_incoming as clear_muse_incoming
 from app.review_agent import router as review_agent_router, sync_router as review_sync_router
 from app.reviews import router as reviews_router
 from app.routes import router
@@ -34,6 +35,7 @@ async def lifespan(app: FastAPI):
     except Exception:
         # DB가 잠시 내려가 있어도 /health 는 응답해야 하므로 기동은 계속한다.
         logger.exception("init_db failed")
+    clear_muse_incoming()  # 지난번에 받다가 꺼져 남은 뮤즈 결과 임시 파일(.part)을 비운다
     logger.info("backend started")
     yield
 
@@ -86,8 +88,9 @@ async def password_lock(request: Request, call_next):
     # PC 실행기 경로는 세션 쿠키 대신 자체 Bearer 인증을 각 경로에서 강제한다(체험단·후기 연결기 모두 authenticate_agent).
     if path.startswith(AGENT_PATHS):
         return await call_next(request)
-    # 뮤즈 피드(정확히 /api/muse/feed)와 미디어 서명 주소(/api/muse/media/ 아래): 쿠키 대신
-    # Bearer 열쇠(둘 다)와 서명(미디어)을 각 경로에서 확인한다(app/muse.py). 예외는 이 둘뿐
+    # 뮤즈 피드(정확히 /api/muse/feed), 미디어 서명 주소(/api/muse/media/ 아래), 결과 받기(정확히 /api/muse/results),
+    # 상태 주소(/api/muse/status/ 아래 한 단계, 열쇠 없이 {version, pending}만):
+    # 상태 주소 밖의 셋은 쿠키 대신 Bearer 열쇠와 서명(미디어)을 각 경로에서 확인한다(app/muse.py·muse_results.py). 예외는 이 넷뿐
     if is_muse_public_path(path):
         return await call_next(request)
     if (path == "/api" or path.startswith("/api/")) and path not in {"/api/login", "/api/session", "/api/logout", "/api/healthz"}:

@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useState } from "react";
 
+import { MuseRequests } from "@/components/MusePanel";
 import { NewLink } from "@/components/NewLink";
 import { ScopeSwitch, useScope } from "@/components/ScopeSwitch";
 import { SettingsLink } from "@/components/SettingsLink";
@@ -91,6 +92,7 @@ export default function ClipsPage() {
       {error && <p className="notice error">{error} 다시 연결하는 중…</p>}
       {!error && clips === null && <p className="muted">불러오는 중…</p>}
       {unsupported && <p className="notice warn">서버가 아직 클립 기능을 지원하지 않아요. 서버를 새로 올린 뒤 다시 열어 주세요.</p>}
+      <MuseRequests />
 
       {!unsupported && clips?.length === 0 && (
         <div className="card empty">

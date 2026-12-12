@@ -4,7 +4,9 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useRef, useState } from "react";
 
+import { MuseSend } from "@/components/MusePanel";
 import { CLIP_MEDIA, clipApi, isNotFound, STATUS_LABEL, type ClipCandidate, type ClipStyle } from "@/lib/api";
+import { museApi, type MuseRequest } from "@/lib/api/muse";
 
 import css from "../clips.module.css";
 import { StylePicker } from "../StylePicker";
@@ -36,6 +38,8 @@ function NewClip() {
   const router = useRouter();
   const params = useSearchParams();
   const [posts, setPosts] = useState<ClipCandidate[] | null>(null);
+  /** 글마다 가장 최근 뮤즈 요청(취소한 것은 목록에 없다). */
+  const [museByPost, setMuseByPost] = useState<Record<number, MuseRequest>>({});
   const [loadError, setLoadError] = useState("");
   const wanted = Number(params.get("post")) || null;
   const post = posts?.find((p) => p.id === wanted) ?? null;
@@ -61,6 +65,17 @@ function NewClip() {
       })
       .catch((e: Error) => {
         if (!cancelled) setLoadError(isNotFound(e) ? "서버가 아직 클립 기능을 지원하지 않아요." : e.message);
+      });
+    museApi
+      .list()
+      .then(({ requests }) => {
+        if (cancelled) return;
+        const latest: Record<number, MuseRequest> = {};
+        for (const item of requests) latest[item.post_id] ??= item; // 최근 것부터 온다
+        setMuseByPost(latest);
+      })
+      .catch(() => {
+        // 뮤즈 상태를 못 읽어도 클립은 만들 수 있다(보내기에서 겹치면 서버가 409로 알려 준다)
       });
     return () => {
       cancelled = true;
@@ -189,6 +204,30 @@ function NewClip() {
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img className={css.thumb} src={item.thumb_url} alt="" loading="lazy" />
                 </button>
+                <div className={`actions ${css.candidateActions}`}>
+                  <button
+                    type="button"
+                    className="btn small primary"
+                    disabled={creating || madeId !== null}
+                    onClick={() => choose(item.id)}
+                  >
+                    클립 만들기
+                  </button>
+                  {(item.status === "approved" || item.status === "published") && (
+                    <MuseSend
+                      postId={item.id}
+                      request={museByPost[item.id] ?? null}
+                      onChange={(request) =>
+                        setMuseByPost((current) => {
+                          const next = { ...current };
+                          if (request) next[item.id] = request;
+                          else delete next[item.id];
+                          return next;
+                        })
+                      }
+                    />
+                  )}
+                </div>
               </li>
             ))}
           </ul>
