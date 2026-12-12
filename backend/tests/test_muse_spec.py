@@ -550,15 +550,14 @@ def test_deleting_clip_cancels_open_requests_and_samples(env):
     folder = Path(get_settings().upload_dir) / f"muse/{item['id']}"
     assert list(folder.glob("sample-*.png"))
     assert a.delete(f"/api/clips/{clip['id']}").status_code == 204
-    row = request_row(item["id"])
-    assert row.status == models.MUSE_CANCELLED and row.clip_id is None
+    assert request_row(item["id"]) is None  # 12-13: 열린 요청은 취소한 뒤 같이 지운다
     assert feed(token).json()["items"] == []
     for path in (title, caption, outro, font):
         assert get_media(path, token).status_code == 404
-    assert not list(folder.glob("sample-*.png"))
+    assert not folder.exists()
 
 
-def test_deleting_clip_keeps_done_request(env):
+def test_deleting_clip_deletes_done_request(env):
     a, _, _ = env
     token, post, clip, after = setup_request(a)
     item = only_item(token)
@@ -566,7 +565,7 @@ def test_deleting_clip_keeps_done_request(env):
         session.get(models.MuseRequest, item["id"]).status = models.MUSE_DONE
         session.commit()
     assert a.delete(f"/api/clips/{clip['id']}").status_code == 204
-    assert request_row(item["id"]).status == models.MUSE_DONE  # done 요청(받은 결과)은 그대로
+    assert request_row(item["id"]) is None  # 12-13 infra 결정: done 요청(받은 결과)도 클립과 같이 지운다
 
 
 def test_sample_and_font_url_rules(env, monkeypatch, tmp_path):
@@ -676,15 +675,14 @@ def test_clip_photo_media_only_for_spec_scenes(env):
     assert get_media(path, token).status_code == 404
 
 
-def test_deleting_clip_cancels_taken_request_keeps_spec(env):
-    """클립을 지우면 뮤즈가 가져간(taken) 요청도 취소된다(12-12 [메인] 보안 검토). 굳힌 spec은 기록으로 남는다."""
+def test_deleting_clip_cancels_and_deletes_taken_request(env):
+    """클립을 지우면 뮤즈가 가져간(taken) 요청도 취소된다(12-12 [메인] 보안 검토). 12-13부터는 취소한 뒤 행도 지운다."""
     a, _, _ = env
     token, post, clip, after = setup_request(a)
     assert only_item(token)["follow"] == "strict"
     assert request_row(after["muse"]["id"]).status == models.MUSE_TAKEN
     assert a.delete(f"/api/clips/{clip['id']}").status_code == 204
-    row = request_row(after["muse"]["id"])
-    assert row.clip_id is None and row.spec and row.status == models.MUSE_CANCELLED
+    assert request_row(after["muse"]["id"]) is None
     assert feed(token).json()["items"] == []
 
 

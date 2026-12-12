@@ -12,7 +12,7 @@
 import shutil
 from datetime import datetime
 from pathlib import Path
-from typing import Literal
+from typing import Literal, NamedTuple
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
@@ -22,7 +22,6 @@ from sqlalchemy.orm import Session, selectinload
 
 from app import models
 from app import muse as muse_api
-from app import muse_spec
 from app.auth import current_user
 from app.cards import short_area
 from app.clips import effects as fx_rules
@@ -220,6 +219,7 @@ class ClipOut(BaseModel):
     # 이 클립으로 맡긴 요청 중 결과 영상이 있는 가장 최근 것(읽기 전용, 목록에서 써봄/뮤즈 비교용). 없으면 null. 자기 클립만
     muse_result: dict | None = None
     muse_connected: bool = False  # 켜진 뮤즈 열쇠가 있는가(자기 클립만, 없으면 [뮤즈에게 맡기기]를 막는다)
+    muse_video_count: int = 0  # 클립을 지우면 같이 지워질 뮤즈 결과 영상 수(자기 클립만, 확인 문구용)
 
 
 class MusicOut(BaseModel):
@@ -320,7 +320,7 @@ def plan_out(plan: dict | None) -> dict:
 
 
 def clip_out(clip: models.Clip, user: models.User, muse: dict | None = None, connected: bool = False,
-             muse_result: dict | None = None) -> ClipOut:
+             muse_result: dict | None = None, muse_videos: int = 0) -> ClipOut:
     owner = clip.owner
     post = clip.post
     blog_url = (post.blog_url or "") if post else ""
@@ -356,13 +356,39 @@ def clip_out(clip: models.Clip, user: models.User, muse: dict | None = None, con
         muse=muse if clip.owner_id == user.id else None,
         muse_result=muse_result if clip.owner_id == user.id else None,
         muse_connected=connected if clip.owner_id == user.id else False,
+        muse_video_count=muse_videos if clip.owner_id == user.id else 0,
     )
 
 
-def _muse_extra(session: Session, clips: list[models.Clip], user: models.User) -> tuple[dict[int, dict], dict[int, dict], bool]:
-    """자기 클립의 뮤즈 요청(클립마다 최근 것·결과가 있는 최근 것)과 열쇠 연결 여부(한 번에 읽는다)."""
+class MuseExtra(NamedTuple):
+    requests: dict[int, dict]
+    results: dict[int, dict]
+    videos: dict[int, int]
+    connected: bool
+
+
+def _muse_videos(session: Session, clip_ids: list[int], owner_id: int) -> dict[int, int]:
+    """클립마다 그 클립으로 맡긴 (자기) 뮤즈 요청의 결과 영상 수(클립을 지우면 같이 지워진다)."""
+    if not clip_ids:
+        return {}
+    rows = session.execute(
+        select(models.MuseRequest.clip_id, func.count(models.MuseResult.id))
+        .join(models.MuseResult, models.MuseResult.request_id == models.MuseRequest.id)
+        .where(models.MuseRequest.clip_id.in_(clip_ids), models.MuseRequest.owner_id == owner_id)
+        .group_by(models.MuseRequest.clip_id))
+    return {clip_id: int(count) for clip_id, count in rows}
+
+
+def _muse_extra(session: Session, clips: list[models.Clip], user: models.User) -> MuseExtra:
+    """자기 클립의 뮤즈 요청(클립마다 최근 것·결과가 있는 최근 것)·결과 영상 수와 열쇠 연결 여부(한 번에 읽는다)."""
     own = [clip.id for clip in clips if clip.owner_id == user.id]
-    return muse_api.clip_requests(session, own), muse_api.clip_result_requests(session, own), muse_api.connected(session, user.id)
+    return MuseExtra(requests=muse_api.clip_requests(session, own), results=muse_api.clip_result_requests(session, own),
+                     videos=_muse_videos(session, own, user.id), connected=muse_api.connected(session, user.id))
+
+
+def _clip_out(clip: models.Clip, user: models.User, extra: MuseExtra) -> ClipOut:
+    return clip_out(clip, user, extra.requests.get(clip.id), extra.connected, extra.results.get(clip.id),
+                    extra.videos.get(clip.id, 0))
 
 
 def _query():
@@ -377,8 +403,7 @@ def _query():
 def _fresh(session: Session, clip_id: int, user: models.User) -> ClipOut:
     session.expire_all()
     clip = session.scalars(_query().where(models.Clip.id == clip_id)).one()
-    requests, results, connected = _muse_extra(session, [clip], user)
-    return clip_out(clip, user, requests.get(clip.id), connected, results.get(clip.id))
+    return _clip_out(clip, user, _muse_extra(session, [clip], user))
 
 
 def _get(clip_id: int, session: Session, user: models.User, *, write: bool = True, lock: bool = False) -> models.Clip:
@@ -517,8 +542,8 @@ def list_clips(
 ) -> list[ClipOut]:
     query = _query().where(_scope_filter(models.Clip, scope, user)).order_by(models.Clip.id.desc())
     clips = list(session.scalars(query))
-    requests, results, connected = _muse_extra(session, clips, user)
-    return [clip_out(clip, user, requests.get(clip.id), connected, results.get(clip.id)) for clip in clips]
+    extra = _muse_extra(session, clips, user)
+    return [_clip_out(clip, user, extra) for clip in clips]
 
 
 @router.post("/clips", status_code=201, response_model=ClipOut)
@@ -719,19 +744,48 @@ def cancel_clip(clip_id: int, session: Session = Depends(get_session), user: mod
 
 @router.delete("/clips/{clip_id}", status_code=204)
 def delete_clip(clip_id: int, session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> None:
-    """클립과 영상 파일을 지운다. 글은 그대로 둔다. 만드는 중이면 먼저 멈춰야 한다."""
+    """클립과 영상 파일을 지운다. 글은 그대로 둔다. 만드는 중이면 먼저 멈춰야 한다.
+
+    그 클립으로 맡긴 (자기) 뮤즈 요청·결과도 같이 지운다(12-13 infra 결정: 열린 요청은 취소한 뒤 지움,
+    파일은 뮤즈 지우기와 같은 길 muse.drop_requests → 커밋 → muse.remove_request_disk).
+    이미 clip_id가 빈 예전 요청은 건드리지 않는다(목록 '뮤즈 요청' 묶음에서 사용자가 지운다)."""
     clip = _get(clip_id, session, user, lock=True)
     _require(clip, *EDITABLE, models.CLIP_SCRIPT_QUEUED, models.CLIP_RENDER_QUEUED)
-    # 열린(waiting·taken) 뮤즈 요청은 취소하고 견본을 지운다. 받은 결과·done 요청은 남긴다.
-    # SQLite는 외래 키 SET NULL을 안 하므로 clip_id는 직접 비운다
-    cancelled = muse_api.cancel_clip_requests(session, clip_id, user.id)
+    requests = list(session.scalars(select(models.MuseRequest).where(
+        models.MuseRequest.clip_id == clip_id, models.MuseRequest.owner_id == user.id).with_for_update()))
+    dropped = muse_api.drop_requests(session, requests, user.id)
+    # 남의 요청이 걸려 있을 리 없지만 남으면 clip_id만 비운다(SQLite는 외래 키 SET NULL을 안 한다)
     session.execute(update(models.MuseRequest).where(models.MuseRequest.clip_id == clip_id).values(clip_id=None))
     session.delete(clip)
     session.commit()
     shutil.rmtree(clip_dir(clip_id), ignore_errors=True)
-    for request_id in cancelled:
-        muse_spec.remove_samples(request_id)
+    muse_api.remove_request_disk(dropped)
     logger.info("clip deleted", extra=_log(clip_id, "delete"))
+
+
+@router.delete("/clips/{clip_id}/video", response_model=ClipOut)
+def delete_video(clip_id: int, session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> ClipOut:
+    """써봄 영상만 지운다(영상 파일·CapCut용 파일과 영상 칸). 장면표·클립·목소리·뮤즈 요청은 그대로.
+
+    만드는 중(영상 대기·만드는 중)이면 409. 파일은 이 클립 폴더(업로드 폴더 안) 안에 있을 때만 지운다."""
+    clip = _get(clip_id, session, user, lock=True)
+    if clip.status in (models.CLIP_RENDER_QUEUED, models.CLIP_RENDERING):
+        raise HTTPException(409, "영상을 만드는 중이에요. 멈추거나 끝난 뒤 지워 주세요")
+    files = [path for path in (_upload_root() / clip.video_path if clip.video_path else None, capcut_path(clip)) if path]
+    clip.video_path = ""
+    clip.video_seconds = 0
+    clip.video_bytes = 0
+    clip.rendered_at = None
+    if clip.status == models.CLIP_DONE:
+        clip.status = models.CLIP_READY
+    clip.updated_at = models._now()
+    session.commit()
+    folder = clip_dir(clip_id).resolve()
+    for path in files:
+        if path.resolve().parent == folder and path.is_file() and not path.is_symlink():
+            path.unlink(missing_ok=True)
+    logger.info("clip video deleted", extra=_log(clip_id, "delete_video"))
+    return _fresh(session, clip_id, user)
 
 
 @router.get("/clips/{clip_id}/captions.srt")
