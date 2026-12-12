@@ -86,8 +86,9 @@ async def password_lock(request: Request, call_next):
     # PC 실행기 경로는 세션 쿠키 대신 자체 Bearer 인증을 각 경로에서 강제한다(체험단·후기 연결기 모두 authenticate_agent).
     if path.startswith(AGENT_PATHS):
         return await call_next(request)
-    # 뮤즈 피드(정확히 /api/muse/feed), 미디어 서명 주소(/api/muse/media/ 아래), 결과 받기(정확히 /api/muse/results):
-    # 쿠키 대신 Bearer 열쇠(셋 다)와 서명(미디어)을 각 경로에서 확인한다(app/muse.py·muse_results.py). 예외는 이 셋뿐
+    # 뮤즈 피드(정확히 /api/muse/feed), 미디어 서명 주소(/api/muse/media/ 아래), 결과 받기(정확히 /api/muse/results),
+    # 상태 주소(/api/muse/status/ 아래 한 단계, 열쇠 없이 {version, pending}만):
+    # 상태 주소 밖의 셋은 쿠키 대신 Bearer 열쇠와 서명(미디어)을 각 경로에서 확인한다(app/muse.py·muse_results.py). 예외는 이 넷뿐
     if is_muse_public_path(path):
         return await call_next(request)
     if (path == "/api" or path.startswith("/api/")) and path not in {"/api/login", "/api/session", "/api/logout", "/api/healthz"}:

@@ -1,10 +1,11 @@
 """뮤즈로 영상 만들기 1단계: 사용자가 고른 완성 글만 Meta Muse가 주기적으로 읽어 가는 읽기 전용 피드(docs/tasks/muse-feed.md).
 
 - 로그인 필요(일반 인증): 글을 뮤즈로 보내기·취소·다시 보내기, 피드 열쇠 만들기·바꾸기·끄기.
-- 로그인 쿠키 없이 여는 경로는 셋(main.py 미들웨어 예외 = is_public_path):
+- 로그인 쿠키 없이 여는 경로는 넷(main.py 미들웨어 예외 = is_public_path):
   `GET /api/muse/feed`(정확히 이 경로), `GET /api/muse/media/{p|v}{id}.{만료 unix}.{서명}`,
   `POST /api/muse/results`(정확히 이 경로, 2단계 결과 받기는 muse_results.py).
-  셋 다 `Authorization: Bearer <열쇠>` 헤더가 필요하다(Cloudflare를 거치지 않는 Tailscale 안쪽 주소도 있으므로 이게 진짜 문).
+  `GET /api/muse/status/{status_id}`(그 아래 한 단계만, 열쇠 없이 {version, pending}만 내는 가벼운 확인).
+  상태 주소 밖의 셋은 `Authorization: Bearer <열쇠>` 헤더가 필요하다(Cloudflare를 거치지 않는 Tailscale 안쪽 주소도 있으므로 이게 진짜 문).
   헤더 없음·형식 틀림·틀린 열쇠·꺼진 열쇠는 모두 같은 401, 미디어 서명·만료·취소·종류 바꿔치기는 모두 같은 404.
 - 열쇠 원문은 만들 때 한 번만 보여 주고 sha256 hex만 저장한다.
 - 공개 경로는 열쇠마다 칸을 따로 센다: 피드 분당 30, 미디어 300, 결과 10(틀린 열쇠는 공통 칸 30. 메모리, 백엔드 프로세스 1개).
@@ -25,7 +26,7 @@ from threading import Lock
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app import models
@@ -41,6 +42,9 @@ router = APIRouter(prefix="/api")
 FEED_PATH = "/api/muse/feed"  # 정확히 이 경로만 공개
 MEDIA_PREFIX = "/api/muse/media/"  # 이 접두사 아래만 공개
 RESULTS_PATH = "/api/muse/results"  # 정확히 이 경로만 공개(POST, 2단계 결과 받기)
+STATUS_PREFIX = "/api/muse/status/"  # 이 아래 한 단계만 공개(열쇠 없는 상태 주소)
+STATUS_IP_LIMIT = 120  # 상태 주소: IP마다 분당
+STATUS_ALL_LIMIT = 600  # 상태 주소: 전체 분당(헤더 위조로 IP 칸을 바꿔도 못 넘게)
 MEDIA_TTL = 48 * 3600  # 미디어 서명 주소 유효 시간(초)
 RATE_LIMIT = 30  # 피드: 열쇠마다 RATE_WINDOW초 안(틀린 열쇠의 공통 칸도 이 한도)
 MEDIA_RATE_LIMIT = 300  # 미디어: 열쇠마다 따로(사진 많은 글도 피드 한 번 뒤 다 받게)
@@ -55,6 +59,7 @@ OTHERS_FORBIDDEN = "다른 사람 글은 뮤즈로 보낼 수 없어요"
 KIND_PHOTO, KIND_VIDEO = "p", "v"
 _SIGNED = re.compile(r"([pv])(\d{1,12})\.(\d{1,12})\.([0-9a-f]{64})")
 _BEARER = re.compile(r"Bearer ([A-Za-z0-9_-]{20,200})")
+_STATUS_ID = re.compile(r"[A-Za-z0-9_-]{20,200}")
 _INLINE_MARKERS = re.compile(r"\[(?:사진\d{1,3}|가게정보|지도|해시태그)\]")
 
 _hits: dict[str, deque[float]] = {}
@@ -63,6 +68,9 @@ _hits_lock = Lock()
 
 def is_public_path(path: str) -> bool:
     """로그인 쿠키 없이 넘기는 경로인가(main.py 미들웨어). 열쇠는 각 경로에서 확인한다."""
+    if path.startswith(STATUS_PREFIX):
+        rest = path[len(STATUS_PREFIX):]
+        return bool(rest) and "/" not in rest
     return path in (FEED_PATH, RESULTS_PATH) or path.startswith(MEDIA_PREFIX)
 
 
@@ -317,6 +325,41 @@ def muse_media(signed: str, request: Request, session: Session = Depends(get_ses
     return FileResponse(path, media_type="image/jpeg", headers=PUBLIC_HEADERS)
 
 
+# ---------------------------------------------------------------- 상태 주소(열쇠 없음)
+
+def _client_ip(request: Request) -> str:
+    return (request.headers.get("cf-connecting-ip") or "").strip()[:64] or (
+        request.client.host if request.client else "-")
+
+
+def bump_version(session: Session, user_id: int) -> None:
+    """요청을 새로 보내거나 다시 보낼 때: 그 계정의 상태 버전을 1 올린다(커밋은 부르는 쪽이)."""
+    row = session.scalar(select(models.MuseStatus).where(models.MuseStatus.user_id == user_id).with_for_update())
+    if row is None:
+        session.add(models.MuseStatus(user_id=user_id, version=1))
+    else:
+        row.version = (row.version or 0) + 1
+
+
+@router.get("/muse/status/{status_id}")
+def muse_status(status_id: str, request: Request, session: Session = Depends(get_session)):
+    """{version, pending}만. 뮤즈의 가벼운 확인 스크립트가 30초~1분마다 보고, 바뀔 때만 피드를 읽는다."""
+    if not _allow(f"status-ip:{_client_ip(request)}", STATUS_IP_LIMIT) or not _allow("status-all", STATUS_ALL_LIMIT):
+        return _limited()
+    if _STATUS_ID.fullmatch(status_id) is None:
+        return _not_found()
+    status_hash = hash_token(status_id)
+    row = session.scalar(select(models.MuseStatus).where(models.MuseStatus.status_hash == status_hash))
+    if row is None or not hmac.compare_digest(row.status_hash or "", status_hash):
+        return _not_found()
+    user = session.get(models.User, row.user_id)
+    if user is None or user.disabled:
+        return _not_found()
+    pending = session.scalar(select(func.count()).select_from(models.MuseRequest).where(
+        models.MuseRequest.owner_id == row.user_id, models.MuseRequest.status == models.MUSE_WAITING)) or 0
+    return JSONResponse({"version": int(row.version or 0), "pending": int(pending)}, headers=PUBLIC_HEADERS)
+
+
 # ---------------------------------------------------------------- 로그인 필요
 
 class MuseSend(BaseModel):
@@ -382,6 +425,7 @@ def send_post_to_muse(post_id: int, data: MuseSend, user: models.User = Depends(
     item = models.MuseRequest(post_id=post.id, owner_id=user.id, status=models.MUSE_WAITING,
                               note=data.note.strip()[:NOTE_MAX])
     session.add(item)
+    bump_version(session, user.id)
     session.commit()
     logger.info("muse request created", extra={"job_id": post.id, "stage": "muse"})
     return {"request": request_view(item)}
@@ -437,6 +481,7 @@ def resend_request(request_id: int, user: models.User = Depends(current_user),
         raise HTTPException(409, "이 글은 이미 뮤즈로 보낸 요청이 있어요")
     item.status = models.MUSE_WAITING
     item.taken_at = None
+    bump_version(session, user.id)
     session.commit()
     return {"request": request_view(item)}
 
@@ -486,6 +531,34 @@ def disable_token(user: models.User = Depends(current_user), session: Session = 
         session.commit()
         logger.info("muse token disabled", extra={"stage": "muse"})
     return _no_store(_token_view(row))
+
+
+# ---------------------------------------------------------------- 상태 주소 관리(로그인 필요)
+
+def _status_view(row: models.MuseStatus | None) -> dict:
+    return {"exists": bool(row and row.status_hash), "created_at": _iso(row.created_at) if row else None}
+
+
+@router.get("/muse/status-id")
+def get_status_id(user: models.User = Depends(current_user), session: Session = Depends(get_session)):
+    """{exists, created_at}. 상태 주소 원문은 다시 보여 주지 않는다(보려면 새로 만들기)."""
+    row = session.scalar(select(models.MuseStatus).where(models.MuseStatus.user_id == user.id))
+    return _no_store(_status_view(row))
+
+
+@router.post("/muse/status-id")
+def create_status_id(user: models.User = Depends(current_user), session: Session = Depends(get_session)):
+    """상태 주소 만들기·새로 만들기(옛 주소는 바로 404). 열쇠와 따로 동작한다. 원문은 이 응답에서 한 번만."""
+    status_id = secrets.token_urlsafe(32)
+    row = session.scalar(select(models.MuseStatus).where(models.MuseStatus.user_id == user.id).with_for_update())
+    if row is None:
+        row = models.MuseStatus(user_id=user.id, version=0)
+        session.add(row)
+    row.status_hash = hash_token(status_id)
+    row.created_at = _now()
+    session.commit()
+    logger.info("muse status id set", extra={"stage": "muse"})
+    return _no_store({**_status_view(row), "status_id": status_id, "status_path": STATUS_PREFIX + status_id})
 
 
 # 2단계 결과 받기(POST /api/muse/results, GET /api/muse/results/{id}/file). muse_results가 이 모듈을 쓰므로 맨 끝에서 붙인다

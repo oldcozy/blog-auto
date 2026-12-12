@@ -10,9 +10,9 @@ EXTRA_FIELDS = ("job_id", "stage", "reference_id", "service", "state", "previous
 
 
 # 뮤즈 미디어 서명이 경로에 들어 있으므로 로그 어디에도 그대로 남기지 않는다(docs/tasks/muse-feed.md).
-# 결과 경로(/api/muse/results 아래·뒤 물음표)도 규칙을 맞춰 가린다(경로 자체엔 비밀이 없다).
+# 상태 주소(/api/muse/status/<id>)도 id가 곧 비밀이라 가린다. 결과 경로(/api/muse/results 아래·뒤 물음표)도 규칙을 맞춰 가린다(경로 자체엔 비밀이 없다).
 # 뮤즈 열쇠는 Authorization 헤더로만 오고, 헤더·올린 파일 이름·내용은 어떤 로그에도 남기지 않는다
-_MUSE_SECRET_PATH = re.compile(r"(/api/muse/media/|/api/muse/results/|/api/muse/results\?)[^\s\"'<>]*")
+_MUSE_SECRET_PATH = re.compile(r"(/api/muse/media/|/api/muse/status/|/api/muse/results/|/api/muse/results\?)[^\s\"'<>]*")
 
 
 def redact(text: str) -> str:

@@ -1,4 +1,4 @@
-"""뮤즈 2단계(docs/tasks/muse-feed.md "2단계"): POST /api/muse/results로 영상 받기와 결과 보기.
+"""뮤즈 2단계(docs/tasks/muse-feed.md "2단계"): POST /api/muse/results로 영상 받기와 결과 보기, 상태 주소.
 
 계정 두 개(alice, bob)로 로그인한 상태에서 시험한다. 시험 영상은 ffmpeg로 짧게 만든다(ffmpeg·ffprobe가 없으면 그 시험만 건너뜀).
 """
@@ -56,6 +56,7 @@ def env(muse_env):  # noqa: F811
     yield muse_env
     with SessionLocal() as session:
         session.execute(delete(models.MuseResult))
+        session.execute(delete(models.MuseStatus))
         session.commit()
     shutil.rmtree(Path(get_settings().upload_dir) / muse_results.MUSE_DIR, ignore_errors=True)
 
@@ -404,3 +405,117 @@ def test_logs_have_no_token_or_filename(env, videos):
     formatted = "\n".join(JsonFormatter().format(r) for r in records)
     for secret in (token, "z" * 43, "SECRETNAME", "Bearer", stored.rsplit("/", 1)[1]):
         assert secret not in formatted, secret
+
+
+# ---------------------------------------------------------------- 상태 주소(열쇠 없음)
+
+def make_status(client) -> str:
+    response = client.post("/api/muse/status-id")
+    assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
+    body = response.json()
+    assert body["status_path"] == "/api/muse/status/" + body["status_id"] and body["exists"] is True
+    return body["status_id"]
+
+
+def get_status(status_id: str, ip: str | None = None):
+    with TestClient(app) as anonymous:
+        return anonymous.get(f"/api/muse/status/{status_id}", headers={"CF-Connecting-IP": ip} if ip else {})
+
+
+def test_status_path_public_one_level_only(env):
+    assert muse.is_public_path("/api/muse/status/abc")
+    for path in ("/api/muse/status", "/api/muse/status/", "/api/muse/statusx", "/api/muse/statusx/abc",
+                 "/api/muse/status/abc/def", "/api/muse/status-id"):
+        assert not muse.is_public_path(path), path
+    with TestClient(app) as anonymous:
+        for path in ("/api/muse/status", "/api/muse/statusx", "/api/muse/status/a/b", "/api/muse/status-id"):
+            assert anonymous.get(path).status_code == 401, path
+        assert anonymous.post("/api/muse/status-id").status_code == 401
+
+
+def test_status_unknown_404_same_body(env):
+    bodies = set()
+    for status_id in ("u" * 43, "short", "x" * 300):
+        response = get_status(status_id)
+        assert response.status_code == 404
+        bodies.add(response.text)
+    assert len(bodies) == 1
+
+
+def test_status_version_and_pending(env):
+    a, b, _ = env
+    status_id = make_status(a)
+    first = get_status(status_id)
+    assert first.status_code == 200 and first.json() == {"version": 0, "pending": 0}
+    assert set(first.json()) == {"version", "pending"}
+    assert first.headers["cache-control"] == "no-store" and first.headers["x-robots-tag"] == "noindex"
+    token = make_token(a)
+    post = make_post(a)
+    request = send(a, post["id"])
+    assert get_status(status_id).json() == {"version": 1, "pending": 1}
+    send(b, make_post(b)["id"])  # 다른 사람 요청은 세지 않는다
+    assert get_status(status_id).json() == {"version": 1, "pending": 1}
+    assert feed(token).status_code == 200  # 가져감: pending 줄고 version 그대로
+    assert get_status(status_id).json() == {"version": 1, "pending": 0}
+    assert a.post(f"/api/muse/requests/{request['id']}/resend").status_code == 200
+    assert get_status(status_id).json() == {"version": 2, "pending": 1}
+    assert a.post(f"/api/muse/requests/{request['id']}/cancel").status_code == 200
+    assert get_status(status_id).json() == {"version": 2, "pending": 0}
+
+
+def test_status_independent_of_token_and_rotation(env):
+    a, _, _ = env
+    status_id = make_status(a)
+    make_token(a)
+    make_token(a)  # 열쇠 바꾸기
+    assert get_status(status_id).status_code == 200
+    assert a.delete("/api/muse/token").status_code == 200  # 열쇠 끄기
+    assert get_status(status_id).status_code == 200
+    new_id = make_status(a)
+    assert get_status(status_id).status_code == 404
+    assert get_status(new_id).status_code == 200
+    assert a.get("/api/muse/status-id").json()["exists"] is True
+    with SessionLocal() as session:
+        row = session.scalar(select(models.MuseStatus))
+        assert row.status_hash == muse.hash_token(new_id) and new_id not in (row.status_hash or "")
+
+
+def test_status_ip_limit_and_global_limit(env):
+    a, _, _ = env
+    token = make_token(a)
+    status_id = make_status(a)
+    for _ in range(muse.STATUS_IP_LIMIT):
+        assert get_status(status_id, "203.0.113.1").status_code == 200
+    limited = get_status(status_id, "203.0.113.1")
+    assert limited.status_code == 429 and limited.headers["retry-after"] == "60"
+    assert get_status(status_id, "203.0.113.2").status_code == 200  # 다른 IP는 통과
+    assert feed(token).status_code == 200  # 피드 칸과 따로
+    muse.reset_limits()
+    # 전체 칸: IP를 바꿔도 분당 600을 넘지 못한다
+    for i in range(muse.STATUS_ALL_LIMIT):
+        assert get_status(status_id, f"198.51.100.{i % 250}-{i}").status_code == 200
+    assert get_status(status_id, "192.0.2.9").status_code == 429
+
+
+def test_status_id_not_in_logs(env):
+    a, _, _ = env
+    status_id = make_status(a)
+    assert redact(f"GET /api/muse/status/{status_id} HTTP/1.1") == "GET /api/muse/status/*** HTTP/1.1"
+    records: list[logging.LogRecord] = []
+
+    class Keep(logging.Handler):
+        def emit(self, record):
+            records.append(record)
+
+    keep = Keep()
+    loggers = [logging.getLogger(name) for name in ("", "app", "uvicorn", "uvicorn.access", "httpx")]
+    for logger in loggers:
+        logger.addHandler(keep)
+    try:
+        assert get_status(status_id).status_code == 200
+        assert a.post("/api/muse/status-id").status_code == 200
+    finally:
+        for logger in loggers:
+            logger.removeHandler(keep)
+    formatted = "\n".join(JsonFormatter().format(r) for r in records)
+    assert status_id not in formatted

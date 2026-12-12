@@ -969,6 +969,23 @@ class MuseFeedToken(Base):
     last_read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+class MuseStatus(Base):
+    """계정당 하나: 뮤즈 상태 주소(GET /api/muse/status/{status_id}, 열쇠 없이 여는 가벼운 확인)와 요청 버전.
+
+    status_id 원문은 만들 때 한 번만 보여 주고 sha256 hex만 저장한다(열쇠와 별개). version은 요청을 새로 보내거나
+    다시 보낼 때마다 1 오른다. 계정을 지우면 함께 지운다."""
+
+    __tablename__ = "muse_status"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", name="fk_muse_status_user_id", ondelete="CASCADE"), unique=True
+    )
+    status_hash: Mapped[str | None] = mapped_column(String(64), unique=True, nullable=True)
+    version: Mapped[int] = mapped_column(default=0, server_default="0")
+    created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 OWNED_MODELS = (
     Post, StyleSample, ReferenceStyle, Collection, InstaBrand, Trial, TrialSettings, TrialPick, TrialExecution,
     TrialCheck, TrialSeen, ProductReview, ReviewSettings, ReviewSync, ClipMusic, Clip, MuseRequest,
