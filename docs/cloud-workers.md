@@ -6,20 +6,19 @@
 이슈와 PR이 로컬(회사 PC·집 PC)과 클라우드를 잇는 **작업 공책**이다(12-11 사용자 결정, infra 표준). 배정서·질문·답·결과가 GitHub에 남아 어느 PC에서든 같은 기록을 본다.
 
 0. 메인이 배정서(아래 틀)를 `oldcozy/blog-auto` 이슈로 쓴다(제목 `[배정] <한 일>`). 집 PC는 `gh issue create`, 회사 PC는 `gh` 로그인이 없어 Chrome으로 만든다.
-1. 클라우드 작업에는 짧게만 보낸다: `배정 키: <키>` / `oldcozy/blog-auto 이슈 #N의 본문과 댓글을 모두 읽고 그대로 해. 이 지시와 이슈가 어긋나면 이 지시를 따른다.` 만드는 설정: `RemoteTrigger create`, `run_once_at`(UTC, 1~2분 뒤), environment `Default`(id `env_011Eh1YpcwTQr5RvVfDjE5ne`, 네 저장소가 같이 씀), 저장소 `oldcozy/blog-auto`, allowed_tools `Bash·Read·Write·Edit·Glob·Grep`, 모델은 등급표대로, **`clear_mcp_connections: true`**(안 넣으면 계정의 Gmail 등 커넥터가 붙는다).
-   - 예약은 Claude 계정 단위라 집 PC·회사 PC 어디서 만들어도 같은 목록에 보인다(`RemoteTrigger list`). 몸통 꼴은 첫 작업 `trig_012h7m7RyG4kQ9Yzw9cVzRfU`를 `RemoteTrigger get`으로 보고 본뜬다(`job_config.ccr`의 `environment_id`·`session_context`(model·sources·allowed_tools)·`events[0].data.message.content`에 배정서, `uuid`는 새로).
+1. 이슈에 등급 라벨(`등급-일반`/`등급-핵심`)을 붙여 만들고, 만든 뒤 `작업자-시작`을 따로 붙인다 → 상시 라벨 작업자("[상시] ..." 클라우드 작업)가 저절로 뜬다(아래 "라벨로 배정하기"). **일마다 `RemoteTrigger` 1회 작업(run_once_at)을 만들지 않는다**(infra `a3027a1`, 사용자 요청: claude.ai "예약됨" 목록에 끝난 작업이 쌓임). 1회 작업은 라벨 연결 고장 같은 예외에만 쓰고, 이름은 `[1회]`로 시작하며(environment `Default` id `env_011Eh1YpcwTQr5RvVfDjE5ne`, `clear_mcp_connections: true`, 몸통 꼴은 `trig_012h7m7RyG4kQ9Yzw9cVzRfU`), 끝나면 사용자에게 지워 달라고 알린다.
    - PR·CI 확인: 집 PC는 `gh`, 회사 PC는 `gh` 로그인이 없어 공개 API(`https://api.github.com/repos/oldcozy/blog-auto/pulls?head=oldcozy:claude/<배정 키>`, `.../actions/runs?head_sha=<커밋>`)로 본다.
 2. 작업자는 `gh api repos/oldcozy/blog-auto/issues/N`(본문)·`.../comments`(댓글)로 읽고, `claude/<배정 키>` 브랜치에서 고쳐 main 대상 PR(`Closes #N`)을 연다. 합치지 않는다. 막히면 이슈에 `[작업자 질문]`을 남기고 멈춘다. PR CI는 GitHub 서버 러너에서 돈다(`ci.yml`, 자체 러너 없음).
 3. 메인이 검토한다: 고쳐도 되는 파일 밖이 바뀌었는지, 비밀값, PR CI 결과, "관련 과거 수정 확인함"과 고친 버그의 회귀 시험. 클라우드에서 못 한 확인(Docker 이미지의 영상 그리기 시험, 개발 Docker에서 390px 화면 점검)은 메인이 한다.
 4. 사용자 승인 → 메인이 main에 합치고 push(= 시험 뒤 운영 반영, 이슈는 저절로 닫힘) → `docs/STATUS.md`·`docs/HANDOFF.md`. PR의 "배운 것" 중 다음에도 쓸 것은 이 문서나 CLAUDE.md에 한 번 옮긴다.
-5. 끝난 작업은 `RemoteTrigger get`으로 `enabled: false`·`ended_reason: run_once_fired`인지 본다(지우기는 사용자가 `claude.ai/code/routines`에서).
+5. (예외로 1회 작업을 썼을 때만) 끝난 작업이 `enabled: false`·`ended_reason: run_once_fired`인지 보고, 사용자에게 `claude.ai/code/routines`에서 지워 달라고 알린다.
 - 이슈 댓글 표식: 작업자 `[작업자 질문]`·`[작업자 보고]`, 메인 `[메인]`. 작업자 댓글은 사용자 계정(oldcozy) 이름이라 GitHub 알림이 안 올 수 있다 → 메인이 작업을 보낸 뒤 실행 기록(`list_runs`·`get_run_log`)과 이슈를 직접 본다.
-- 이어 맡기기: `[작업자 질문]`이 오면 메인이 이슈에 `[메인]` 답을 달고, 같은 배정 키·같은 브랜치로 새 클라우드 작업을 보낸다("이슈 #N 최신 댓글까지 읽고 브랜치 claude/<키>에서 이어서 해").
+- 이어 맡기기: `[작업자 질문]`이 오면 메인이 이슈에 `[메인]` 답을 달고 `작업자-시작` 라벨을 다시 붙인다(같은 배정 키·같은 브랜치에서 이어 함).
 - GitHub Free라 Actions 시간이 한정이다. PR 하나에 CI가 두 번(PR, 합친 뒤 main) 도니 작은 일은 한 배정으로 묶는다.
 - 예전 방식(Orca 고정 작업 폴더의 기능 에이전트, 2026-11-17~12-10)은 쓰지 않는다. 기능 영역(`blog`·`cards`·`trials`·`reviews`·`clips`, `.claude/agent-rules.md` "담당 나누기")은 배정서의 "고쳐도 되는 파일"과 커밋 영역을 정할 때 쓴다.
 
 ## 라벨로 배정하기 (12-12, infra 표준 "라벨로 배정하기")
-infra가 이 저장소에 라벨 9개·클라우드 작업 3개(일반 Sonnet·핵심 Opus·조사 Sonnet)·GitHub 연결을 만들었다. 라벨을 붙이면 작업자가 저절로 뜬다(메인이 꺼져 있어도, 휴대폰에서도). 위 `RemoteTrigger` 방식도 그대로 쓸 수 있다.
+infra가 이 저장소에 라벨 9개·클라우드 작업 3개(일반 Sonnet·핵심 Opus·조사 Sonnet)·GitHub 연결을 만들었다. 라벨을 붙이면 작업자가 저절로 뜬다(메인이 꺼져 있어도, 휴대폰에서도). 일은 이 방식으로만 맡긴다(위 1번).
 - 기능: 이슈 본문에 배정서 → `등급-일반` 또는 `등급-핵심` + `작업자-시작`. **이슈를 만들 때는 등급 라벨만 붙이고, 만든 뒤에 `작업자-시작`을 따로 붙인다**(12-14: 만들기 화면에서 두 라벨을 함께 붙였더니 "라벨 붙음"이 두 번 와 작업자가 둘 깨어남. 맡기 규칙으로 늦은 쪽이 바로 끝나 피해는 없었음, infra 표준에 반영).
 - 버그: 사용자가 "버그 신고" 양식(`.github/ISSUE_TEMPLATE/bug.yml`, `버그` 라벨)으로 올림 → 원인을 모르면 메인이 `조사-요청`(조사만, 코드 안 고침, 원인·계획을 댓글로) → 메인이 배정서를 확정하고 `등급-…` + `작업자-시작`.
 - 상태: 작업자가 `작업-중` → `검토-대기`(메인이 검토·합치기) 또는 `작업자-질문`(메인이 `[메인]` 답을 달고 `작업자-시작`을 다시 붙이면 같은 브랜치에서 이어 함).
