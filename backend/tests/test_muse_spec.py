@@ -187,6 +187,48 @@ def test_reentrust_replaces_waiting_but_not_taken(env):
     assert entrust(a, other_clip).status_code == 409
 
 
+@needs_ffmpeg
+def test_reentrust_after_done_and_delete_touch_only_their_request(env, videos):
+    """점검 4번(12-14): 결과가 있는 클립을 다시 맡기면 새 요청만 생기고(받은 요청·영상은 그대로),
+    뮤즈 영상 지우기(결과가 있는 요청)는 진행 중인 새 요청을 건드리지 않는다. 다른 클립의 요청도 그대로."""
+    from tests.test_muse_results import result_rows, upload
+
+    a, _, _ = env
+    token, post, clip, after = setup_request(a)
+    other_post = make_post(a)
+    other = entrust(a, make_clip(a, other_post["id"])).json()["muse"]["id"]
+    items = feed(token).json()["items"]
+    done_id = after["muse"]["id"]
+    assert {item["id"] for item in items} == {done_id, other}
+    assert upload(token, done_id, {"with_subs": videos["good"]}).status_code == 200
+    current = a.get(f"/api/clips/{clip['id']}").json()
+    assert current["muse"]["id"] == done_id and current["muse"]["status"] == "done"
+
+    again = entrust(a, current)
+    assert again.status_code == 200, again.text
+    fresh = again.json()
+    new_id = fresh["muse"]["id"]
+    assert new_id != done_id and fresh["muse"]["status"] == "waiting"
+    assert fresh["muse_result"]["id"] == done_id  # 보이는 영상은 받은 요청 것
+    assert request_row(done_id).status == models.MUSE_DONE and len(result_rows(done_id)) == 1
+    assert request_row(other).status == models.MUSE_TAKEN
+
+    # 대기 중에 또 맡기면 이 클립의 대기 요청만 취소된다
+    third = entrust(a, fresh)
+    assert third.status_code == 200, third.text
+    third_id = third.json()["muse"]["id"]
+    assert request_row(new_id).status == models.MUSE_CANCELLED
+    assert request_row(done_id).status == models.MUSE_DONE and request_row(other).status == models.MUSE_TAKEN
+
+    # 뮤즈 영상 지우기 = 결과가 있는 요청만 지운다. 새로 맡긴 요청은 그대로 대기
+    assert a.delete(f"/api/muse/requests/{done_id}").status_code == 204
+    assert request_row(done_id) is None and result_rows(done_id) == []
+    assert request_row(third_id).status == models.MUSE_WAITING and request_row(other).status == models.MUSE_TAKEN
+    view = a.get(f"/api/clips/{clip['id']}").json()
+    assert view["muse"]["id"] == third_id and view["muse_result"] is None
+    assert [item["id"] for item in feed(token).json()["items"]] == [third_id]
+
+
 # ---------------------------------------------------------------- 굳히기·피드
 
 def test_spec_is_frozen_after_send(env):
