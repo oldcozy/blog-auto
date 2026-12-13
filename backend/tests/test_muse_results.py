@@ -310,6 +310,23 @@ def test_success_marks_done_and_replace_swaps_file(env, videos):
 
 
 @needs_ffmpeg
+def test_replace_upload_bumps_request_and_result_time(env, videos):
+    """점검 1번(12-14): 결과를 다시 받아(교체) 저장하면 요청 updated_at과 결과 행 시각이 새로 된다(처음 받은 시각에 머물지 않음)."""
+    a, _, _ = env
+    token, post, request = taken_request(a)
+    assert upload(token, request["id"], {"with_subs": videos["good"]}).status_code == 200
+    first = a.get(f"/api/posts/{post['id']}/muse").json()["request"]
+    assert first["status"] == "done"
+    again = upload(token, request["id"], {"with_subs": videos["silent"]})
+    assert again.status_code == 200, again.text
+    second = a.get(f"/api/posts/{post['id']}/muse").json()["request"]
+    assert second["status"] == "done"
+    assert second["updated_at"] > first["updated_at"]
+    assert second["results"][0]["id"] == first["results"][0]["id"]
+    assert second["results"][0]["updated_at"] > first["results"][0]["updated_at"]
+
+
+@needs_ffmpeg
 def test_single_variant_upload_ok(env, videos):
     a, _, _ = env
     token, _, request = taken_request(a)
