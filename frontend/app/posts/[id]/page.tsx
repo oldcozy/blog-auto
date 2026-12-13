@@ -5,7 +5,7 @@ import { useParams, useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "react";
 
 import { BodyPreview } from "@/components/BodyPreview";
-import { DecorFields } from "@/components/DecorFields";
+import { DecorFields, StoreInputs } from "@/components/DecorFields";
 import { PhotoBlurPanel } from "@/components/PhotoBlurPanel";
 import { MemoFields } from "@/components/MemoFields";
 import { PublishSteps } from "@/components/PublishSteps";
@@ -13,6 +13,8 @@ import { ProofreadPanel } from "@/components/ProofreadPanel";
 import { RevisionPanel } from "@/components/RevisionPanel";
 import { VersionHistory } from "@/components/VersionHistory";
 import { WorkerNotice, workerStuck } from "@/components/WorkerNotice";
+
+import { StoreCard } from "./StoreCard";
 import {
   api,
   EMPTY_DECOR,
@@ -50,11 +52,10 @@ const draftOf = (post: Post): Draft => ({ title: post.title, body: post.body, ta
 const FORMAT_HELP: [string, string][] = [
   ["## 소제목", "굵은 소제목"],
   ["[사진1]", "1번 사진 자리"],
-  ["[가게정보]", "적어 둔 가게 정보 블록"],
+  ["[가게정보]", "가게 정보 상자(적은 칸만, 비면 안 보임)"],
   ["[지도]", "지도 자리 안내"],
   [":::center ~ :::", "가운데 정렬 줄들"],
   [":::title ~ :::", "큰 제목 블록"],
-  [":::rating ~ :::", "별점(항목: 이유)"],
   ["> 문장", "크게 강조한 문장"],
   ["---", "구분선"],
   ["**굵게**", "굵은 글씨"],
@@ -538,8 +539,29 @@ export default function PostPage() {
             <p className="card-sub">지금 초안 대신 새 초안을 써요. 지금 글은 버전 기록에 남아서 다시 돌아갈 수 있어요.</p>
           )}
           <MemoFields value={memo} onChange={(text) => setMemo((current) => ({ ...current, ...text }))} idPrefix="memo-" />
-          <hr className="divide" />
-          <DecorFields value={memo} onChange={(decor) => setMemo((current) => ({ ...current, ...decor }))} disabled={busy} idPrefix="memo" />
+          <details className="fold">
+            <summary>
+              꾸미기
+              <span className="hint">선택 · 내 참고 블로그</span>
+            </summary>
+            <div style={{ padding: "4px 0 12px" }}>
+              <DecorFields
+                value={memo}
+                onChange={(style) => setMemo((current) => ({ ...current, decor_style: style }))}
+                disabled={busy}
+                idPrefix="memo"
+              />
+            </div>
+          </details>
+          <details className="fold">
+            <summary>
+              가게 정보
+              <span className="hint">선택 · 적은 칸만 정보 상자에</span>
+            </summary>
+            <div style={{ padding: "4px 0 12px" }}>
+              <StoreInputs value={memo} onChange={(store) => setMemo((current) => ({ ...current, ...store }))} disabled={busy} idPrefix="memo-store" />
+            </div>
+          </details>
           {post.photos.some((photo) => photo.note) && (
             <>
               <span className="label">
@@ -720,6 +742,8 @@ export default function PostPage() {
         </section>
       )}
 
+      {!readOnly && hasDraft && !editingMemo && <StoreCard post={post} busy={busy} locked={editing} run={run} />}
+
       {!readOnly && !working && !editing && (
         <PhotoBlurPanel
           post={post}
@@ -776,7 +800,7 @@ export default function PostPage() {
         <section className="card" aria-labelledby="restart-heading">
           <h2 id="restart-heading">처음부터 다시 쓰기</h2>
           <p className="card-sub">
-            메모(감상, 강조할 점, 컨셉, 가게 정보)를 고쳐서 AI가 새 초안을 써요. 지금 초안을 조금 고치는 게 아니라 통째로 바꿔요.
+            메모(감상, 강조할 점, 꾸미기)를 고쳐서 AI가 새 초안을 써요. 가게 정보만 바꿀 때는 위 가게 정보에서 고치면 돼요. 지금 초안을 조금 고치는 게 아니라 통째로 바꿔요.
           </p>
           {editing ? (
             <p className="muted small" style={{ margin: 0 }}>

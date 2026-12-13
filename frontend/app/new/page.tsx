@@ -3,10 +3,10 @@
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 
-import { DecorFields } from "@/components/DecorFields";
+import { DecorFields, StoreInputs, storeCount } from "@/components/DecorFields";
 import { MemoFields } from "@/components/MemoFields";
 import { PhotoPicker, type PickedPhoto } from "@/components/PhotoPicker";
-import { api, ApiError, EMPTY_DECOR, isRedirectingToLogin, trialApi, type Decor, type Trial } from "@/lib/api";
+import { api, ApiError, EMPTY_DECOR, isRedirectingToLogin, refIds, trialApi, type Decor, type Trial } from "@/lib/api";
 import {
   clearDraft,
   loadPhotos,
@@ -33,6 +33,17 @@ function hasContent(memo: MemoText, decor: Decor, photoCount: number): boolean {
     const value = decor[key];
     return typeof value === "string" ? value.trim() !== String(EMPTY_DECOR[key]).trim() : value !== EMPTY_DECOR[key];
   });
+}
+
+/**
+ * 임시 저장에서 되살린 꾸미기 값. 예전 저장에 남은 칸(별점 등)은 버리고, 새로 고를 수 없게 된 컨셉
+ * (네이버 감성·맛집 리뷰형·참고 글 돌아가며)은 담백하게로 바꾼다(2026-12-14).
+ */
+function restoredDecor(saved: Partial<Decor> | undefined): Decor {
+  const decor = Object.fromEntries(
+    (Object.keys(EMPTY_DECOR) as (keyof Decor)[]).map((key) => [key, String(saved?.[key] ?? EMPTY_DECOR[key])]),
+  ) as Decor;
+  return refIds(decor.decor_style).length ? decor : { ...decor, decor_style: "plain" };
 }
 
 /** 체험단으로 장소/주제 칸 채울 문구: 브랜드가 제목에 없으면 앞에 붙인다. */
@@ -65,6 +76,9 @@ export default function NewPost() {
   const [photos, setPhotos] = useState<PickedPhoto[]>([]);
   const [decor, setDecor] = useState<Decor>(EMPTY_DECOR);
   const [submitting, setSubmitting] = useState(false);
+  // 선택 영역(꾸미기·가게 정보)은 접어 둔다. 닫는 건 사용자만(휴대폰 한글 입력 중 접히지 않게, 2026-11-29)
+  const [decorOpen, setDecorOpen] = useState(false);
+  const [storeOpen, setStoreOpen] = useState(false);
   const [progress, setProgress] = useState<Progress | null>(null);
   const [error, setError] = useState("");
   const [errorIsNetwork, setErrorIsNetwork] = useState(false); // 연결 문제(다시 해 보면 될 수 있음)
@@ -108,7 +122,7 @@ export default function NewPost() {
   useEffect(() => {
     setTrialId(trialIdFromUrl());
     const draft = readDraft();
-    if (draft && hasContent({ ...EMPTY_MEMO, ...draft.memo }, { ...EMPTY_DECOR, ...draft.decor }, draft.photos.length)) {
+    if (draft && hasContent({ ...EMPTY_MEMO, ...draft.memo }, restoredDecor(draft.decor), draft.photos.length)) {
       setOffer(draft);
       setPhase("offer");
     } else {
@@ -150,7 +164,10 @@ export default function NewPost() {
     // 주소로 체험단을 고르지 않았으면 임시 저장에 남은 체험단 연결을 이어 간다
     if (offer.trial_id && !trialIdFromUrl()) setTrialId(offer.trial_id);
     setMemo({ ...EMPTY_MEMO, ...offer.memo });
-    setDecor({ ...EMPTY_DECOR, ...offer.decor });
+    const decor = restoredDecor(offer.decor);
+    setDecor(decor);
+    if (storeCount(decor) > 0) setStoreOpen(true);
+    if (decor.decor_style !== "plain") setDecorOpen(true);
     setPhotos(restored);
     const missing = offer.photos.length - restored.length;
     setRestoreNote(missing > 0 ? `사진 ${missing}장은 불러오지 못했어요. 그 사진은 다시 골라 주세요.` : "");
@@ -285,7 +302,7 @@ export default function NewPost() {
     <main>
       <div className="page-head">
         <h1>새 글</h1>
-        <p className="page-lead">사진과 메모를 올리면 AI가 초안을 써요. 메모를 자세히 쓸수록 내 경험에 가까운 글이 나와요.</p>
+        <p className="page-lead">사진과 메모만 있으면 AI가 초안을 써요. 메모를 자세히 쓸수록 내 경험에 가까운 글이 나와요.</p>
       </div>
 
       {phase === "offer" && offer && (
@@ -388,10 +405,37 @@ export default function NewPost() {
             )}
           </section>
 
-          <section className="card" aria-labelledby="decor-heading">
-            <h2 id="decor-heading">꾸미기</h2>
-            <p className="card-sub">글 모양과, 정보 블록에 들어갈 가게 정보예요. 적은 것만 들어가요.</p>
-            <DecorFields value={decor} onChange={setDecor} disabled={submitting} />
+          <section className="card" aria-labelledby="options-heading">
+            <h2 id="options-heading">더 정하기</h2>
+            <p className="card-sub">안 정해도 초안을 만들 수 있어요. 가게 정보는 초안이 나온 뒤 글 화면에서 적어도 돼요.</p>
+            <details className="fold" open={decorOpen} onToggle={(e) => setDecorOpen(e.currentTarget.open)}>
+              <summary>
+                꾸미기
+                <span className="hint">
+                  {refIds(decor.decor_style).length ? `참고 블로그 ${refIds(decor.decor_style).length}개` : "선택 · 안 고르면 담백하게"}
+                </span>
+              </summary>
+              <div style={{ padding: "4px 0 12px" }}>
+                <DecorFields
+                  value={decor}
+                  onChange={(style) => setDecor((current) => ({ ...current, decor_style: style }))}
+                  disabled={submitting}
+                />
+              </div>
+            </details>
+            <details className="fold" open={storeOpen} onToggle={(e) => setStoreOpen(e.currentTarget.open)}>
+              <summary>
+                가게 정보
+                <span className="hint">{storeCount(decor) ? `${storeCount(decor)}칸 적음` : "선택 · 나중에 적어도 돼요"}</span>
+              </summary>
+              <div style={{ padding: "4px 0 12px" }}>
+                <StoreInputs
+                  value={decor}
+                  onChange={(store) => setDecor((current) => ({ ...current, ...store }))}
+                  disabled={submitting}
+                />
+              </div>
+            </details>
           </section>
 
           {error && (
@@ -421,15 +465,10 @@ export default function NewPost() {
             </p>
           )}
 
-          <div className="dock">
-            <button type="submit" className="btn primary" disabled={photos.length === 0 || tooMany || submitting}>
-              {submitting
-                ? busyLabel
-                : photos.length === 0
-                  ? "사진을 먼저 골라 주세요"
-                  : error
-                    ? "다시 올리기"
-                    : "올리고 초안 만들기"}
+          {/* 주 버튼은 하나(docs/ui-rules.md: 만들기는 아래 고정 바가 아니라 그 일을 하는 자리에) */}
+          <div className="actions" style={{ marginTop: 0 }}>
+            <button type="submit" className="btn primary grow" disabled={photos.length === 0 || tooMany || submitting}>
+              {submitting ? busyLabel : photos.length === 0 ? "사진을 먼저 골라 주세요" : error ? "다시 초안 만들기" : "초안 만들기"}
             </button>
           </div>
         </form>
