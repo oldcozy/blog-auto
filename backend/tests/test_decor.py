@@ -130,6 +130,7 @@ def test_review_concept_with_extra_store_fields_and_no_ratings(client: TestClien
 
 def test_old_rating_fields_are_ignored(client: TestClient):
     assert client.post("/api/posts", files=_photo(), data={"rating_taste": "6"}).status_code == 201
+    _drain()  # 대기 글을 남기면 다른 테스트의 process_one()이 이 글을 먼저 집는다
 
 
 def test_review_prompt_rules():
