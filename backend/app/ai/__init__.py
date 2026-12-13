@@ -10,7 +10,6 @@ from app.ai.base import (
     Draft,
     Memo,
     Provider,
-    Ratings,
     Revision,
     StoreInfo,
 )
@@ -18,7 +17,7 @@ from app.config import get_settings
 
 __all__ = [
     "AIAuthError", "AIError", "AIQuotaError", "CollectionDraft", "CollectionRequest", "CollectionStore",
-    "Draft", "Memo", "Provider", "Ratings", "Revision", "StoreInfo", "get_provider",
+    "Draft", "Memo", "Provider", "Revision", "StoreInfo", "get_provider",
 ]
 
 

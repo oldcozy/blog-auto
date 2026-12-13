@@ -136,11 +136,7 @@ class Post(Base):
     # 네이버에 올린 이 글의 주소(사용자가 붙여 넣음, 없으면 빈 값). 클립 설명란에 블로그 링크로 쓴다(2026-12-08)
     blog_url: Mapped[str] = mapped_column(String(500), default="", server_default="")
 
-    # 별점(0 = 매기지 않음, 1~5). 사용자가 직접 매긴 값만 별점 블록에 쓴다
-    rating_taste: Mapped[int] = mapped_column(default=0)
-    rating_value: Mapped[int] = mapped_column(default=0)
-    rating_mood: Mapped[int] = mapped_column(default=0)
-    rating_access: Mapped[int] = mapped_column(default=0)
+    # 별점 칸(rating_taste·value·mood·access)은 2026-12-14에 없앴다(리비전 0045, 사용자 결정)
 
     # AI가 만들고 사용자가 고치는 결과
     title: Mapped[str] = mapped_column(String(300), default="")

@@ -6,7 +6,6 @@ from app.cards.common import (
     CardStore,
     H,
     INK,
-    STAR_W,
     W,
     WHITE,
     _Ctx,
@@ -27,7 +26,6 @@ from app.cards.common import (
     _spaced,
     _spaced_width,
     _stack,
-    _stars,
     _text,
     _vertical_fade,
 )
@@ -71,7 +69,7 @@ def _fb_shade(rgba: Image.Image, kind: str, box) -> None:
 
 
 def _fb_text(ctx: _Ctx, store: CardStore, number: int, width: float, align: str):
-    """가게 글자 묶음: 번호—동네 / 이름 / 한 줄 소개 / 추천 알약·별점. 크기는 덱 공통."""
+    """가게 글자 묶음: 번호—동네 / 이름 / 한 줄 소개 / 추천 알약. 크기는 덱 공통."""
     c, f, t = ctx.colors, ctx.fonts, ctx.tokens
     num_f, area_f, label = _font(f["heavy"], t["num"]), _font(f["sans"], t["small"] + 2), _font(f["sans"], t["small"] - 2)
     num = f"{number:02d}"
@@ -83,8 +81,7 @@ def _fb_text(ctx: _Ctx, store: CardStore, number: int, width: float, align: str)
                          t["name"][2])
     line, lf = _deck_fit(ctx, "line", store.line, lambda s: s.line, f["sans"], width, *t["line"])
     pill_w = label.getlength("추천") + 28
-    star_room = STAR_W + 36 if any(s.rating for s in ctx.deck.stores) else 0
-    menu, mf = _deck_fit(ctx, "menu", store.menu, lambda s: s.menu, f["sans_r"], width - pill_w - 18 - star_room,
+    menu, mf = _deck_fit(ctx, "menu", store.menu, lambda s: s.menu, f["sans_r"], width - pill_w - 18,
                          t["menu"][0], t["menu"][1], 1)
     meta_h = round(t["num"] * 1.05)
 
@@ -98,15 +95,10 @@ def _fb_text(ctx: _Ctx, store: CardStore, number: int, width: float, align: str)
 
     def tail(draw, x, y):
         cy = y + 20
-        menu_w = pill_w + 18 + mf.getlength(menu[0]) if menu else 0
-        gap = 36 if menu and store.rating else 0
-        x0 = _gx(x, width, menu_w + gap + (STAR_W if store.rating else 0), align)
-        if menu:
-            draw.rounded_rectangle((x0, cy - 21, x0 + pill_w, cy + 21), radius=21, fill=c["accent"])
-            draw.text((x0 + pill_w / 2, cy), "추천", font=label, fill=INK, anchor="mm")
-            draw.text((x0 + pill_w + 18, cy), menu[0], font=mf, fill=WHITE, anchor="lm")
-        if store.rating:
-            _stars(draw, x0 + menu_w + gap, cy, store.rating, t["star"], c["accent"], (220, 220, 220))
+        x0 = _gx(x, width, pill_w + 18 + mf.getlength(menu[0]), align)
+        draw.rounded_rectangle((x0, cy - 21, x0 + pill_w, cy + 21), radius=21, fill=c["accent"])
+        draw.text((x0 + pill_w / 2, cy), "추천", font=label, fill=INK, anchor="mm")
+        draw.text((x0 + pill_w + 18, cy), menu[0], font=mf, fill=WHITE, anchor="lm")
 
     rows = [(0, meta_h, meta),
             (t["gap_name"], _height(name, nf, t["lead_name"]),
@@ -115,7 +107,7 @@ def _fb_text(ctx: _Ctx, store: CardStore, number: int, width: float, align: str)
     if line:
         rows.append((t["gap_line"], _height(line, lf, t["lead_line"]),
                      lambda d, x, y: _text(d, _ax(x, width, align), y, line, lf, WHITE, align, gap=t["lead_line"])))
-    if menu or store.rating:
+    if menu:
         rows.append((t["gap_tail"], 40, tail))
     return _stack(rows)
 

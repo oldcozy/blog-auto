@@ -5,7 +5,6 @@ from PIL import Image, ImageDraw
 from app.cards.common import (
     CardStore,
     H,
-    STAR_W,
     W,
     _Ctx,
     _arch_mask,
@@ -27,7 +26,6 @@ from app.cards.common import (
     _spaced,
     _spaced_width,
     _stack,
-    _stars,
     _text,
 )
 from app.drawing import load_font as _font
@@ -59,28 +57,23 @@ def _bl_number(draw, ctx: _Ctx, xy, text: str, anchor: str) -> None:
 
 
 def _bl_text(ctx: _Ctx, store: CardStore, width: float, align: str):
-    """가게 글자 묶음: 동네 / 이름(둥근 글꼴) / 한 줄 소개 / 추천 알약·별점. 크기는 덱 공통."""
+    """가게 글자 묶음: 동네 / 이름(둥근 글꼴) / 한 줄 소개 / 추천 알약. 크기는 덱 공통."""
     c, f, t = ctx.colors, ctx.fonts, ctx.tokens
     area_f, label = _font(f["sans"], t["small"] + 2), _font(f["sans"], t["small"])
     area = _fit_spaced(store.area, area_f, 4, width)
     name, nf = _deck_fit(ctx, "name", store.name, lambda s: s.name, f["block"], width, *t["name"])
     line, lf = _deck_fit(ctx, "line", store.line, lambda s: s.line, f["sans"], width, *t["line"])
-    star_room = STAR_W + 30 if any(s.rating for s in ctx.deck.stores) else 0
-    menu, mf = _deck_fit(ctx, "menu", store.menu, lambda s: s.menu, f["sans"], width - 120 - star_room,
+    menu, mf = _deck_fit(ctx, "menu", store.menu, lambda s: s.menu, f["sans"], width - 120,
                          t["menu"][0], t["menu"][1], 1)
     ax = _ax(0, width, align)
 
     def tail(draw, x, y):
         cy = y + 26
-        pill = label.getlength("추천") + mf.getlength(menu[0]) + 70 if menu else 0
-        gap = 30 if menu and store.rating else 0
-        x0 = _gx(x, width, pill + gap + (STAR_W if store.rating else 0), align)
-        if menu:
-            draw.rounded_rectangle((x0, cy - 26, x0 + pill, cy + 26), radius=26, fill=c["accent"])
-            draw.text((x0 + 26, cy), "추천", font=label, fill=c["on_accent"], anchor="lm")
-            draw.text((x0 + 44 + label.getlength("추천"), cy), menu[0], font=mf, fill=c["on_accent"], anchor="lm")
-        if store.rating:
-            _stars(draw, x0 + pill + gap, cy, store.rating, t["star"], c["accent"], c["muted"])
+        pill = label.getlength("추천") + mf.getlength(menu[0]) + 70
+        x0 = _gx(x, width, pill, align)
+        draw.rounded_rectangle((x0, cy - 26, x0 + pill, cy + 26), radius=26, fill=c["accent"])
+        draw.text((x0 + 26, cy), "추천", font=label, fill=c["on_accent"], anchor="lm")
+        draw.text((x0 + 44 + label.getlength("추천"), cy), menu[0], font=mf, fill=c["on_accent"], anchor="lm")
 
     # 동네가 없는 가게도 같은 자리를 비워 두어 이름 시작선이 장마다 같게 한다
     rows = [(0, 30, lambda d, x, y: _spaced(d, x + ax, y + 15, area, area_f, c["muted"], 4, align=align) if area
@@ -91,7 +84,7 @@ def _bl_text(ctx: _Ctx, store: CardStore, width: float, align: str):
     if line:
         rows.append((t["gap_line"], _height(line, lf, t["lead_line"]),
                      lambda d, x, y: _text(d, x + ax, y, line, lf, c["ink"], align, gap=t["lead_line"])))
-    if menu or store.rating:
+    if menu:
         rows.append((t["gap_tail"], 52, tail))
     return _stack(rows)
 

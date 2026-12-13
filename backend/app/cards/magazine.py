@@ -11,7 +11,6 @@ from app.cards.common import (
     H,
     INK,
     MAG_EXTRA_MAX,
-    STAR_W,
     W,
     WHITE,
     _Ctx,
@@ -34,7 +33,6 @@ from app.cards.common import (
     _percentile,
     _spaced,
     _spaced_width,
-    _stars,
     _text,
     _vertical_fade,
 )
@@ -166,7 +164,7 @@ def _mg_pill(draw, ctx: _Ctx, cx: float, cy: float, text: str, size: int = 26) -
 
 def _mg_text(ctx: _Ctx, store: CardStore, number: int, width: float, *, show_number: bool = True,
              show_name: bool = True):
-    """가게 글자 묶음(번호·동네 / 이름 / 한 줄 소개 / 추천·별점)의 높이와 그리는 함수. 크기는 덱 공통."""
+    """가게 글자 묶음(번호·동네 / 이름 / 한 줄 소개 / 추천)의 높이와 그리는 함수. 크기는 덱 공통."""
     c, f, t = ctx.colors, ctx.fonts, ctx.tokens
     rows = []  # (앞 간격, 높이, 그리기(draw, x, y, align))
     area = _clean(store.area)
@@ -200,25 +198,19 @@ def _mg_text(ctx: _Ctx, store: CardStore, number: int, width: float, *, show_num
     if line:
         rows.append((t["gap_line"], _height(line, lf, t["lead_line"]),
                      lambda draw, x, y, align: _text(draw, x, y, line, lf, WHITE, align, gap=t["lead_line"])))
-    star_room = 200 if any(s.rating for s in ctx.deck.stores) else 0
-    menu, mf = _deck_fit(ctx, "menu", store.menu, lambda s: s.menu, f["sans_r"], width - 130 - star_room,
+    menu, mf = _deck_fit(ctx, "menu", store.menu, lambda s: s.menu, f["sans_r"], width - 130,
                          t["menu"][0], t["menu"][1], 1)
-    if menu or store.rating:
+    if menu:
         label = _font(f["sans"], t["small"] - 2)
 
         def tail(draw, x, y, align):
             pill_w = label.getlength("추천") + 28
-            parts = (pill_w + 18 + mf.getlength(menu[0]) if menu else 0)
-            parts += (30 if menu and store.rating else 0) + (STAR_W if store.rating else 0)
+            parts = pill_w + 18 + mf.getlength(menu[0])
             x = x - parts / 2 if align == "center" else x
             cy = y + 22
-            if menu:
-                draw.rounded_rectangle((x, cy - 21, x + pill_w, cy + 21), radius=21, fill=c["accent"])
-                draw.text((x + pill_w / 2, cy), "추천", font=label, fill=c["on_accent"], anchor="mm")
-                draw.text((x + pill_w + 18, cy), menu[0], font=mf, fill=WHITE, anchor="lm")
-                x += pill_w + 18 + mf.getlength(menu[0]) + 30
-            if store.rating:
-                _stars(draw, x, cy, store.rating, t["star"], c["accent"], (225, 225, 225))
+            draw.rounded_rectangle((x, cy - 21, x + pill_w, cy + 21), radius=21, fill=c["accent"])
+            draw.text((x + pill_w / 2, cy), "추천", font=label, fill=c["on_accent"], anchor="mm")
+            draw.text((x + pill_w + 18, cy), menu[0], font=mf, fill=WHITE, anchor="lm")
 
         rows.append((t["gap_tail"], 44, tail))
     if rows:

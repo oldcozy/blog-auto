@@ -5,7 +5,6 @@ from PIL import Image, ImageDraw
 from app.cards.common import (
     CardStore,
     H,
-    STAR_W,
     W,
     _Ctx,
     _ax,
@@ -28,7 +27,6 @@ from app.cards.common import (
     _spaced,
     _spaced_width,
     _stack,
-    _stars,
     _text,
 )
 from app.drawing import load_font as _font
@@ -62,20 +60,19 @@ def _ed_header(draw, ctx: _Ctx, page: int) -> None:
 
 
 def _ed_text(ctx: _Ctx, store: CardStore, number: int, width: float, align: str = "left"):
-    """가게 글자 묶음: 번호—동네 / 이름(명조) / 한 줄 소개 / 추천·별점. 크기는 덱 공통(_deck_fit)."""
+    """가게 글자 묶음: 번호—동네 / 이름(명조) / 한 줄 소개 / 추천. 크기는 덱 공통(_deck_fit)."""
     c, f, t = ctx.colors, ctx.fonts, ctx.tokens
     narrow = width < 600
     small = t["small"]
     label_f, area_f, num_f = _font(f["sans"], small), _font(f["sans_r"], small), _font(f["serif"], t["num"])
     label_w = label_f.getlength("추천") + 20
-    star_room = 0 if narrow or not any(s.rating for s in ctx.deck.stores) else STAR_W + 36
     name_max, name_min, name_lines = t["name"]
     if narrow:  # 세로 한쪽 사진 배치: 좁은 단이라 한 단계 작게, 세 줄까지
         name_max, name_lines = round(name_max * 0.82), 3
     name, nf = _deck_fit(ctx, "name", store.name, lambda s: s.name, f["serif"], width, name_max, name_min, name_lines)
     line, lf = _deck_fit(ctx, "line", store.line, lambda s: s.line, f["serif_r"], width, t["line"][0], t["line"][1],
                          3 if narrow else t["line"][2])
-    menu, mf = _deck_fit(ctx, "menu", store.menu, lambda s: s.menu, f["sans_r"], width - label_w - star_room,
+    menu, mf = _deck_fit(ctx, "menu", store.menu, lambda s: s.menu, f["sans_r"], width - label_w,
                          t["menu"][0], t["menu"][1], 1)
     area = _fit_spaced(store.area, area_f, 3, width - 136)
     num = f"{number:02d}"
@@ -89,21 +86,11 @@ def _ed_text(ctx: _Ctx, store: CardStore, number: int, width: float, align: str 
         if area:
             _spaced(draw, x0 + num_w + 72, cy, area, area_f, c["muted"], 3)
 
-    def tail(show_menu, show_stars):
-        def fn(draw, x, y):
-            cy = y + 18
-            menu_w = label_w + mf.getlength(menu[0]) if show_menu else 0
-            gap = 36 if show_menu and show_stars else 0
-            x0 = x if align == "left" and gap else _gx(x, width, menu_w + gap + (STAR_W if show_stars else 0), align)
-            if show_menu:
-                draw.text((x0, cy), "추천", font=label_f, fill=c["accent"], anchor="lm")
-                draw.text((x0 + label_w, cy), menu[0], font=mf, fill=c["ink"], anchor="lm")
-            if show_stars:
-                if align == "left" and gap:  # 왼쪽 정렬: 별점은 오른쪽 끝
-                    _stars(draw, x + width, cy, store.rating, t["star"], c["accent"], c["muted"], align="right")
-                else:
-                    _stars(draw, x0 + menu_w + gap, cy, store.rating, t["star"], c["accent"], c["muted"])
-        return fn
+    def tail(draw, x, y):
+        cy = y + 18
+        x0 = _gx(x, width, label_w + mf.getlength(menu[0]), align)
+        draw.text((x0, cy), "추천", font=label_f, fill=c["accent"], anchor="lm")
+        draw.text((x0 + label_w, cy), menu[0], font=mf, fill=c["ink"], anchor="lm")
 
     rows = [(0, 40, meta),
             (t["gap_name"], _height(name, nf, t["lead_name"]),
@@ -112,10 +99,8 @@ def _ed_text(ctx: _Ctx, store: CardStore, number: int, width: float, align: str 
     if line:
         rows.append((t["gap_line"], _height(line, lf, t["lead_line"]),
                      lambda d, x, y: _text(d, _ax(x, width, align), y, line, lf, c["ink"], align, gap=t["lead_line"])))
-    if menu and store.rating and narrow:
-        rows += [(t["gap_tail"], 36, tail(True, False)), (8, 36, tail(False, True))]
-    elif menu or store.rating:
-        rows.append((t["gap_tail"], 36, tail(bool(menu), bool(store.rating))))
+    if menu:
+        rows.append((t["gap_tail"], 36, tail))
     return _stack(rows)
 
 

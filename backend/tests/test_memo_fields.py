@@ -36,14 +36,12 @@ FULL_MEMO = {
     "store_hours": "11:00~21:00\n월 휴무",
     "store_transit": "성수역 도보 5분",
     "store_parking": "주차 불가",
+    # 별점 칸은 2026-12-14에 없앴다. 예전 화면이 보내도 조용히 무시한다
     "rating_taste": "5",
-    "rating_value": "4",
-    "rating_mood": "3",
-    "rating_access": "0",
 }
 
-PROMPT_AFTER_UPLOAD = "2b0b990a08feaed17b1430921bc87e6bd6c86128d830b93eeb75fd8e41a2715d"
-PROMPT_AFTER_REGENERATE = "ebcea88ff563c0c9ade78f96fed76da33fd6144fbc98ad4a5958337e01b75d8b"
+PROMPT_AFTER_UPLOAD = "1c78feebaacaeac45c10b4bd09af2d009ae339b666378a730f1fc88ce1ec7621"
+PROMPT_AFTER_REGENERATE = "f528474ba7ed181b5d9042db46afc7c7add86bc378c5253080bb6b5ad579ea15"
 
 
 def _prompt(post_id: int) -> str:
@@ -62,9 +60,9 @@ def test_upload_memo_reaches_prompt_unchanged(client):
     created = client.post("/api/posts", files=_photos(), data=data)
     assert created.status_code == 201, created.text
     post = created.json()
-    # 글자는 앞뒤 공백을 떼고, 별점은 숫자로 저장한다
+    # 글자는 앞뒤 공백을 떼고, 별점은 받지 않는다
     assert post["place"] == "서울 성수 카페 소금" and post["store_name"] == "소금"
-    assert post["extra_request"] == "짧게 써 주세요" and post["rating_taste"] == 5 and post["rating_access"] == 0
+    assert post["extra_request"] == "짧게 써 주세요" and not any(key.startswith("rating") for key in post)
     assert [p["note"] for p in post["photos"]] == ["첫 사진 메모", ""]
     prompt = _prompt(post["id"])
     for text in ("서울 성수 카페 소금", "창가 자리가 좋았다", "소금빵", "성수역 3번 출구", "짧게 써 주세요",
@@ -81,7 +79,7 @@ def test_upload_memo_reaches_prompt_unchanged(client):
     assert again.status_code == 200, again.text
     body = again.json()
     assert body["place"] == "성수 카페 소금 2호점" and body["store_phone"] == "02-000-0000"
-    assert body["rating_value"] == 2 and body["decor_style"] == "plain" and body["impression"] == "창가 자리가 좋았다"
+    assert "rating_value" not in body and body["decor_style"] == "plain" and body["impression"] == "창가 자리가 좋았다"
     assert _sha(_prompt(post["id"])) == PROMPT_AFTER_REGENERATE
 
     client.post(f"/api/posts/{post['id']}/cancel")
@@ -100,11 +98,6 @@ def test_upload_validation_errors_are_unchanged(client):
     }]})
     assert _upload_error(client, store_phone="1" * 51)[1]["detail"][0]["loc"] == ["body", "store_phone"]
     assert _upload_error(client, extra_request="가" * 1001)[1]["detail"][0]["ctx"] == {"max_length": 1000}
-    assert _upload_error(client, rating_mood="6") == (422, {"detail": [{
-        "type": "less_than_equal", "loc": ["body", "rating_mood"], "msg": "Input should be less than or equal to 5",
-        "input": "6", "ctx": {"le": 5},
-    }]})
-    assert _upload_error(client, rating_taste="좋음")[1]["detail"][0]["type"] == "int_parsing"
     # 컨셉은 한국어 문구 하나로 알린다(길이와 상관없이)
     from app.models import DECOR_STYLE_ERROR
 
@@ -118,8 +111,6 @@ def test_regenerate_validation_errors_are_unchanged(client):
     url = f"/api/posts/{created['id']}/regenerate"
     too_long = client.post(url, json={"store_name": "가" * 201})
     assert too_long.status_code == 422 and too_long.json()["detail"][0]["loc"] == ["body", "store_name"]
-    bad_rating = client.post(url, json={"rating_access": -1})
-    assert bad_rating.status_code == 422 and bad_rating.json()["detail"][0]["type"] == "greater_than_equal"
     from app.models import DECOR_STYLE_ERROR
 
     bad_style = client.post(url, json={"decor_style": "fancy"})

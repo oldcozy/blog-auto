@@ -12,7 +12,6 @@ from app import images, models, worker
 from app.ai.base import (
     Draft,
     Memo,
-    Ratings,
     Revision,
     StoreInfo,
     build_prompt,
@@ -133,9 +132,8 @@ def test_worker_sends_display_paths(client: TestClient, monkeypatch):
 
 
 def test_prompts_do_not_ask_for_hashtag_marker():
-    ratings = Ratings(taste=4)
     for style in ("naver", "plain", "review"):
-        assert "[해시태그]" not in build_prompt(Memo("공간", "", "", "", decor_style=style, store=STORE, ratings=ratings), 2)
+        assert "[해시태그]" not in build_prompt(Memo("공간", "", "", "", decor_style=style, store=STORE), 2)
     skeleton = "[사진]\n[기본] 2줄 (줄당 약 30자)\n[별점 줄] 1줄 (줄당 약 40자)\n[해시태그 줄] 1줄 (줄당 약 60자)"
     prompt = build_prompt(Memo("공간", "", "", "", decor_style="ref:1", reference_skeleton=skeleton), 1)
     assert "[해시태그]" not in prompt and "[해시태그 줄] 1줄" not in prompt
@@ -240,6 +238,15 @@ def test_fix_title_without_store_name_uses_place():
     assert fix_title("서울 성수 카페 | 주말 기록", memo) == "서울 성수 카페 | 주말 기록"
     # 근거가 하나도 없으면 정리만 한다
     assert fix_title("  그냥   제목 ", Memo("", "", "", "")) == "그냥 제목"
+
+
+@pytest.mark.parametrize(
+    "title, expected",
+    [("| 솔직후기", "솔직후기"), (" ｜ 주말 기록 ", "주말 기록"), ("", ""), ("카페 | 후기", "카페 | 후기")],
+)
+def test_fix_title_without_store_or_place_does_not_break(title, expected):
+    """가게 정보 없이 초안을 먼저 만들 때(2026-12-14): 가게 이름·장소가 다 비어도 왼쪽이 빈 `| 문구`를 남기지 않는다."""
+    assert fix_title(title, Memo("", "", "", "")) == expected
 
 
 @pytest.mark.parametrize(

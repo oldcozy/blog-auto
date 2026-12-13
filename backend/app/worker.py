@@ -593,7 +593,6 @@ def _collection_request(session, collection: models.Collection) -> CollectionReq
                 highlights=post.highlights,
                 photo_notes=[photo.note for photo in post.photos],
                 body=plain_body(post.body),
-                rating_taste=post.rating_taste,
             )
         )
     return CollectionRequest(title=collection.title, stores=stores)

@@ -1,7 +1,7 @@
 """인스타 카드뉴스(1080×1350) 렌더러. 표지, 가게마다 1장, 마무리를 한 스타일·한 색 조합으로 그린다.
 
 매거진 카드뉴스의 분위기(큰 제목 글씨, 넉넉한 여백, 큰 사진, 작은 머리말, 쪽 번호, 얇은 선)만 가져오고
-특정 매체의 로고, 이름, 고유 디자인은 쓰지 않는다. 가게 이름, 동네, 별점은 사용자가 적은 값을 그대로 쓴다.
+특정 매체의 로고, 이름, 고유 디자인은 쓰지 않는다. 가게 이름, 동네는 사용자가 적은 값을 그대로 쓴다.
 
 여러 파일로 나눴다: common(공용 도구), 스타일별 editorial·fullbleed·frame·block·magazine, render(묶음 그리기).
 예전 `app.cards.<이름>` 경로가 그대로 동작하도록 모든 이름을 여기서 다시 내보낸다. 테스트에서 바꿔 끼울 때는
@@ -36,7 +36,6 @@ from app.cards.common import (  # noqa: F401
     MAG_EXTRA_MAX,
     MAX_STORES,
     NANUM,
-    STAR_W,
     STYLES,
     TOKENS,
     VARIANTS,
@@ -81,7 +80,6 @@ from app.cards.common import (  # noqa: F401
     _spaced,
     _spaced_width,
     _stack,
-    _stars,
     _tall,
     _text,
     _vertical_fade,

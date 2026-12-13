@@ -793,3 +793,53 @@ def test_0031_service_logins(tmp_path):
         config.attributes["connection"] = conn
         command.upgrade(config, "head")
     engine.dispose()
+
+
+RATING_COLUMNS = ("rating_taste", "rating_value", "rating_mood", "rating_access")
+
+
+def _check_0045(engine) -> None:
+    """0045: 글 별점 칸 지우기(이슈 #29). 다른 칸·글은 그대로, 되돌리면 칸이 0으로 되살아난다."""
+    config = Config(str(ALEMBIC_INI))
+    config.attributes["from_app"] = True
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.upgrade(config, "0044")
+        conn.execute(text(
+            "INSERT INTO posts (id, status, place, impression, highlights, direction, title, body, tags, error,"
+            " store_name, rating_taste, rating_access, created_at, updated_at) VALUES (1, 'draft', '', '', '', '',"
+            " '옛 글', ':::rating\n맛: 좋음\n:::', '[]', '', '가게', 5, 3, '2026-11-01 00:00:00', '2026-11-01 00:00:00')"
+        ))
+        command.upgrade(config, "0045")
+    columns = {c["name"] for c in inspect(engine).get_columns("posts")}
+    assert not columns & set(RATING_COLUMNS) and {"store_name", "decor_style", "body"} <= columns
+    with engine.connect() as conn:
+        assert tuple(conn.execute(text("SELECT title, store_name FROM posts WHERE id = 1")).one()) == ("옛 글", "가게")
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.downgrade(config, "0044")
+    with engine.connect() as conn:
+        row = conn.execute(text("SELECT " + ", ".join(RATING_COLUMNS) + ", store_name FROM posts WHERE id = 1")).one()
+    assert tuple(row) == (0, 0, 0, 0, "가게")  # 지운 점수는 돌아오지 않는다
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.upgrade(config, "head")
+    engine.dispose()
+
+
+def test_0045_drop_post_ratings_sqlite(tmp_path):
+    _check_0045(create_engine(f"sqlite:///{tmp_path / 'ratings.db'}"))
+
+
+def test_0045_drop_post_ratings_postgres():
+    """TEST_POSTGRES_URL(빈 DB, 예: postgresql+psycopg://t:t@localhost/t)이 있을 때만. 표를 모두 지우고 시작한다."""
+    import os
+
+    url = os.environ.get("TEST_POSTGRES_URL")
+    if not url:
+        pytest.skip("TEST_POSTGRES_URL 없음")
+    engine = create_engine(url)
+    with engine.begin() as conn:
+        conn.execute(text("DROP SCHEMA public CASCADE"))
+        conn.execute(text("CREATE SCHEMA public"))
+    _check_0045(engine)

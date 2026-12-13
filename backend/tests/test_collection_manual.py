@@ -31,7 +31,7 @@ def test_manual_makes_blank_draft_from_stuck_collection(client: TestClient, stat
     assert body["cards"]["outro"] == {"line": "", "show": True}
     assert body["caption"] == "" and body["hashtags"] == []
 
-    # 바로 카드를 만들 수 있다(가게 이름·동네·별점은 글에 적은 값)
+    # 바로 카드를 만들 수 있다(가게 이름·동네는 글에 적은 값)
     rendered = client.post(f"/api/collections/{created['id']}/render", json={"style": "magazine", "seed": 1})
     assert rendered.status_code == 200, rendered.text
     assert client.get(f"/api/collections/{created['id']}").json()["cards_count"] == 4

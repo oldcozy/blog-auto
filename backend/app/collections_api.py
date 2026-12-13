@@ -90,7 +90,6 @@ class _StorePick:
     post_id: int
     name: str
     area: str
-    rating: int
     photo: models.Photo | None  # 메인 사진. 고른 사진이 없거나 지워졌으면 그 글의 첫 사진
     extra: list[models.Photo]  # 메뉴 사진(고른 순서, 최대 MAX_MENU_PHOTOS장)
     line: str
@@ -99,7 +98,7 @@ class _StorePick:
 
 
 def _store_picks(collection: models.Collection) -> list[_StorePick]:
-    """가게마다 카드에 그릴 이름·동네·별점·메인 사진·메뉴 사진·문구·이름표를 고른다.
+    """가게마다 카드에 그릴 이름·동네·메인 사진·메뉴 사진·문구·이름표를 고른다.
 
     카드 서명(_cards_signature)과 카드 입력(_card_deck)이 같이 쓴다. 한쪽만 다르게 고르면 '예전 카드' 판정이 틀린다.
     목록을 불러올 때마다 불리므로 여기서는 사진 파일을 열거나 얼굴 가리기 파일을 만들지 않는다(_card_photo는 _card_deck만).
@@ -118,7 +117,6 @@ def _store_picks(collection: models.Collection) -> list[_StorePick]:
             post_id=post.id,
             name=_post_name(post),
             area=short_area(post.store_address),
-            rating=post.rating_taste,
             photo=by_id.get(item.photo_id) or (post.photos[0] if post.photos else None),
             extra=extra,
             line=str(card_item.get("line") or ""),
@@ -129,7 +127,7 @@ def _store_picks(collection: models.Collection) -> list[_StorePick]:
 
 
 def _cards_signature(collection: models.Collection) -> str:
-    """카드에 그리는 내용의 서명(BACKLOG C1). 표지·마무리 문구, 가게 순서, 가게 이름·동네·별점, 메인·메뉴 사진,
+    """카드에 그리는 내용의 서명(BACKLOG C1). 표지·마무리 문구, 가게 순서, 가게 이름·동네, 메인·메뉴 사진,
     가게 한 줄·추천 메뉴·이름표, 회차, 스타일. 캡션·해시태그는 카드에 그리지 않으므로 넣지 않는다.
     항목·글·사진이 읽혀 있어야 한다(_collection_query)."""
     cards = collection.cards or {}
@@ -139,7 +137,9 @@ def _cards_signature(collection: models.Collection) -> str:
             "post": pick.post_id,
             "name": pick.name,
             "area": pick.area,
-            "rating": pick.rating,
+            # 별점은 2026-12-14에 없앴다. 별 없이 만든 카드의 서명이 바뀌지 않게 0으로 남긴다
+            # (별을 그렸던 카드는 서명이 달라져 '예전 카드'로 보인다: 다시 만들면 별이 빠진다)
+            "rating": 0,
             "photo": pick.photo.id if pick.photo else None,
             "blur": [bool(p.blur_faces) for p in ([pick.photo] if pick.photo else []) + pick.extra],
             "extra": [p.id for p in pick.extra],
@@ -494,7 +494,7 @@ def _card_photo(photo: models.Photo) -> Path:
 
 
 def _card_deck(collection: models.Collection, brand: dict | None = None) -> CardDeck:
-    """모음을 렌더러 입력으로 바꾼다. 가게 이름, 동네, 별점은 글에 사용자가 적은 값에서 가져온다.
+    """모음을 렌더러 입력으로 바꾼다. 가게 이름, 동네는 글에 사용자가 적은 값에서 가져온다.
 
     brand(insta_brand.get_brand)의 handle, accent와 모음의 회차(issue)도 넣는다.
     """
@@ -504,7 +504,6 @@ def _card_deck(collection: models.Collection, brand: dict | None = None) -> Card
             photo=_card_photo(pick.photo) if pick.photo else None,
             name=pick.name,
             area=pick.area,
-            rating=pick.rating,
             post_id=pick.post_id,
             extra_photos=[_card_photo(p) for p in pick.extra],
             menu_labels=pick.labels,

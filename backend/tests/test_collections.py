@@ -22,7 +22,7 @@ def _jpeg(color: str = "plum", size=(120, 90)) -> bytes:
     return buf.getvalue()
 
 def _post(client: TestClient, *, photos: int = 2, **data) -> dict:
-    data = {"store_name": "앙호두", "store_address": "경북 구미시 송정동 12-3", "rating_taste": "4", **data}
+    data = {"store_name": "앙호두", "store_address": "경북 구미시 송정동 12-3", **data}
     files = [("photos", (f"{i}.jpg", _jpeg(), "image/jpeg")) for i in range(photos)]
     response = client.post("/api/posts", files=files, data=data)
     assert response.status_code == 201, response.text
@@ -104,7 +104,7 @@ def test_create_returns_queued_with_items_and_photos(client: TestClient):
     assert [item["position"] for item in created["items"]] == [1, 2]
     first, second = created["items"]
     assert first["store_name"] == "" and first["place"] == "송정 카페거리"
-    assert second["store_name"] == "앙호두" and second["rating_taste"] == 4
+    assert second["store_name"] == "앙호두" and "rating_taste" not in second
     assert second["store_address"] == "경북 구미시 송정동 12-3"
     assert second["photo_id"] is None
     assert [p["id"] for p in second["photos"]] == [p["id"] for p in a["photos"]]

@@ -92,9 +92,8 @@ class FakeProvider:
 
 
 def _basic_body(memo: Memo, subject: str, photo_count: int, naver: bool) -> list[str]:
-    parts = [f"## {subject} 이야기"]
-    if memo.store.items():
-        parts.append("[가게정보]")
+    # 실제 제공자처럼 가게 정보가 없어도 [가게정보] 자리를 둔다(나중에 적으면 앱이 채우고, 비면 안 보인다)
+    parts = [f"## {subject} 이야기", "[가게정보]"]
     parts.append(memo.impression or "가짜 제공자가 만든 초안입니다.")
     if naver:
         # 꾸미기 블록이 화면과 복사에서 어떻게 보이는지 확인할 수 있게 하나씩 넣는다
@@ -103,23 +102,18 @@ def _basic_body(memo: Memo, subject: str, photo_count: int, naver: bool) -> list
         parts += [f"[사진{i}]", f"사진 {i}에 대한 **설명** 문단입니다."]
     if naver:
         parts += ["---", "> 또 오고 싶은 곳이에요"]
-    if memo.ratings.items():
-        parts.append(_rating_block(memo))
     return parts
 
 
 def _review_body(memo: Memo, subject: str, photo_count: int) -> list[str]:
     parts = [f"오늘 소개할 곳은\n{subject}이에요.\n가짜 제공자가 만든 리뷰형 초안이에요.", "---"]
     parts += [f":::title\n{memo.store.name or subject}\n특징 한 줄 요약\n:::", "---"]
-    if memo.store.items():
-        parts.append("[가게정보]")
-        if memo.store.address:
-            parts.append("[지도]")
+    parts.append("[가게정보]")
+    if memo.store.address:
+        parts.append("[지도]")
     for i in range(1, photo_count + 1):
         parts += [f"[사진{i}]", f"{{파랑:사진 {i} 이야기}}\n짧은 줄로 쓴 설명이에요.\n{{분홍:놓치면 안 될 점!}}"]
     parts.append("솔직한 총평 문단이에요.")
-    if memo.ratings.items():
-        parts.append(_rating_block(memo))
     return parts
 
 
@@ -129,11 +123,6 @@ def _title(memo: Memo, subject: str) -> str:
     region = title_region(memo.store.address)
     place = f"{region} {name}" if region and region not in name else name
     return f"{place} | 가짜 제공자 초안 솔직후기"
-
-
-def _rating_block(memo: Memo) -> str:
-    lines = [f"{label}: {label}에 대한 한 줄 이유" for label, _ in memo.ratings.items()]
-    return ":::rating\n" + "\n".join(lines) + "\n:::"
 
 
 def _note(memo: Memo, position: int) -> str:

@@ -24,7 +24,6 @@ from app.cards.common import (
     _second,
     _spaced,
     _stack,
-    _stars,
     _text,
 )
 from app.drawing import load_font as _font
@@ -85,10 +84,6 @@ def _fr_text(ctx: _Ctx, store: CardStore, number: int, width: float, align: str)
                      lambda d, x, y: _text(d, x + ax, y, line, lf, c["ink"], align, gap=t["lead_line"])))
     if menu:
         rows.append((t["gap_tail"], mf.size, lambda d, x, y: _text(d, x + ax, y, menu, mf, c["muted"], align)))
-    if store.rating:
-        r = t["star"]
-        rows.append((t["gap_tail"] + 4, 2 * r + 2, lambda d, x, y: _stars(d, x + ax, y + r + 1, store.rating, r,
-                                                                           c["accent"], c["rule"], align=align)))
     return _stack(rows)
 
 
