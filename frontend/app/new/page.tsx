@@ -77,8 +77,6 @@ export default function NewPost() {
   const [decor, setDecor] = useState<Decor>(EMPTY_DECOR);
   const decorTouched = useRef(false); // 사용자가 꾸미기를 직접 고르거나 임시 저장을 불러왔으면 기본값으로 덮지 않는다
   const [submitting, setSubmitting] = useState(false);
-  // 선택 영역(꾸미기·가게 정보)은 접어 둔다. 닫는 건 사용자만(휴대폰 한글 입력 중 접히지 않게, 2026-11-29)
-  const [decorOpen, setDecorOpen] = useState(false);
   const [progress, setProgress] = useState<Progress | null>(null);
   const [error, setError] = useState("");
   const [errorIsNetwork, setErrorIsNetwork] = useState(false); // 연결 문제(다시 해 보면 될 수 있음)
@@ -183,7 +181,6 @@ export default function NewPost() {
     setMemo({ ...EMPTY_MEMO, ...offer.memo });
     const decor = restoredDecor(offer.decor);
     setDecor(decor);
-    if (decor.decor_style !== "plain") setDecorOpen(true);
     setPhotos(restored);
     const missing = offer.photos.length - restored.length;
     setRestoreNote(missing > 0 ? `사진 ${missing}장은 불러오지 못했어요. 그 사진은 다시 골라 주세요.` : "");
@@ -440,26 +437,18 @@ export default function NewPost() {
           </section>
 
           <section className="card" aria-labelledby="options-heading">
-            <h2 id="options-heading">더 정하기</h2>
-            <p className="card-sub">안 정해도 초안을 만들 수 있어요. 꾸미기는 지난번에 고른 것으로 시작해요.</p>
-            <details className="fold" open={decorOpen} onToggle={(e) => setDecorOpen(e.currentTarget.open)}>
-              <summary>
-                꾸미기
-                <span className="hint">
-                  {refIds(decor.decor_style).length ? `참고 블로그 ${refIds(decor.decor_style).length}개 · 지난번처럼` : "선택 · 안 고르면 담백하게"}
-                </span>
-              </summary>
-              <div style={{ padding: "4px 0 12px" }}>
-                <DecorFields
-                  value={decor}
-                  onChange={(style) => {
-                    decorTouched.current = true;
-                    setDecor((current) => ({ ...current, decor_style: style }));
-                  }}
-                  disabled={submitting}
-                />
-              </div>
-            </details>
+            <h2 id="options-heading">참고 블로그 선택</h2>
+            <p className="card-sub">
+              {refIds(decor.decor_style).length ? `참고 블로그 ${refIds(decor.decor_style).length}개 · 지난번처럼 골라져 있어요. ` : ""}안 고르면 담백하게 써요.
+            </p>
+            <DecorFields
+              value={decor}
+              onChange={(style) => {
+                decorTouched.current = true;
+                setDecor((current) => ({ ...current, decor_style: style }));
+              }}
+              disabled={submitting}
+            />
           </section>
 
           {error && (
