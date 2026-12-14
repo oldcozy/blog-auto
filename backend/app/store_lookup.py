@@ -1,4 +1,4 @@
-"""가게 찾기(2026-12-14, 이슈 #34): 네이버 검색 API(공식 지역검색)와 플레이스 글자 붙여 넣어 나누기.
+"""가게 찾기(2026-12-14, 이슈 #34): NAVER API HUB 지역 검색(공식, 이슈 #40에서 옛 openapi.naver.com 대신)와 플레이스 글자 붙여 넣어 나누기.
 
 네이버 페이지를 읽지 않는다(CLAUDE.md "발행 방식": 자동화·비공식 API 금지). 사용자가 직접 복사해 붙여 넣은 글자만 규칙으로 나눈다(AI 호출 없음).
 글자에 없는 값은 만들지 않는다.
@@ -7,19 +7,62 @@ import html
 import json
 import logging
 import re
+import threading
 from dataclasses import dataclass
+from datetime import date
 import urllib.error
 import urllib.parse
 import urllib.request
 
-LOCAL_URL = "https://openapi.naver.com/v1/search/local.json"
+from app.timeutil import kst_date, now
+
+LOCAL_URL = "https://naverapihub.apigw.ntruss.com/search/v1/local"  # NAVER API HUB 지역 검색(옛 openapi.naver.com 아님)
 MAX_RESULTS = 5
 TIMEOUT_SECONDS = 5
 MAX_PASTE_CHARS = 20000
+LIMIT_MESSAGE = "오늘 검색 한도를 다 썼어요. 내일 다시 하거나 아래에 직접 적어 주세요"
+
+# 본문 오류 코드(문서의 SE01~SE06·SE99). 화면에는 쉬운 말로만 보이고, 모르는 코드는 "검색 실패"
+BODY_ERRORS = {
+    "SE01": "검색어 형식이 맞지 않아요. 가게 이름을 다시 적어 주세요",
+    "SE02": "검색 개수 설정이 맞지 않아요(앱 점검이 필요해요)",
+    "SE03": "검색 시작 위치 설정이 맞지 않아요(앱 점검이 필요해요)",
+    "SE04": "검색 정렬 설정이 맞지 않아요(앱 점검이 필요해요)",
+    "SE05": "검색 API 주소가 맞지 않아요(앱 점검이 필요해요)",
+    "SE06": "검색어 글자 형식이 맞지 않아요. 가게 이름을 다시 적어 주세요",
+    "SE99": "네이버 검색 쪽에 문제가 생겼어요. 잠시 뒤 다시 해 보세요",
+}
+UNKNOWN_FAILURE = "검색 실패"
 
 
 class LookupError_(Exception):
     """네이버 검색을 못 했다(사용자에게 보일 문구)."""
+
+
+# ---- 하루 호출 상한(STORE_LOOKUP_DAILY_MAX) ----
+# 백엔드 프로세스가 하나라 메모리 셈으로 충분하다(재시작하면 0부터). 한국 날짜가 바뀌면 0부터.
+_calls = {"day": None, "count": 0}
+_calls_lock = threading.Lock()
+
+
+def _today() -> date:
+    return kst_date(now())
+
+
+def reserve_call(daily_max: int) -> None:
+    """네이버를 부르기 전에 호출 수를 센다. 상한(0이면 막지 않음)을 넘으면 부르지 않고 안내한다."""
+    with _calls_lock:
+        today = _today()
+        if _calls["day"] != today:
+            _calls["day"], _calls["count"] = today, 0
+        if daily_max > 0 and _calls["count"] >= daily_max:
+            raise LookupError_(LIMIT_MESSAGE)
+        _calls["count"] += 1
+
+
+def calls_today() -> int:
+    with _calls_lock:
+        return _calls["count"] if _calls["day"] == _today() else 0
 
 
 _TAG = re.compile(r"<[^>]*>")
@@ -34,33 +77,69 @@ def clean_text(value: object) -> str:
 
 
 def _place(item: dict) -> dict:
+    # telephone은 문서상 늘 빈 값이다. 값이 오면 그대로 쓰고, 비면 AI 찾기(find_store)의 전화 후보로 채운다
     return {
         "name": clean_text(item.get("title")),
         "category": clean_text(item.get("category")),
         "address": clean_text(item.get("roadAddress")) or clean_text(item.get("address")),
         "phone": clean_text(item.get("telephone")),
         "link": clean_text(item.get("link")),
+        "description": clean_text(item.get("description")),
+        "mapx": clean_text(item.get("mapx")),
+        "mapy": clean_text(item.get("mapy")),
     }
 
 
-def search_places(query: str, client_id: str, client_secret: str) -> list[dict]:
-    """공식 지역검색 API로 가게 후보를 최대 5곳 찾는다."""
-    url = f"{LOCAL_URL}?{urllib.parse.urlencode({'query': query, 'display': MAX_RESULTS})}"
+def _error_code(body: bytes | str | None) -> str:
+    """오류 본문에서 SE 코드를 찾는다(최상위 또는 error 안). 못 읽으면 빈 문자열."""
+    try:
+        data = json.loads(body or b"")
+    except (ValueError, TypeError):
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    inner = data.get("error") if isinstance(data.get("error"), dict) else {}
+    code = data.get("errorCode") or inner.get("errorCode") or inner.get("code") or data.get("code")
+    return str(code or "")[:20]
+
+
+def _body_error(code: str) -> str:
+    return BODY_ERRORS.get(code, UNKNOWN_FAILURE)
+
+
+def search_places(query: str, client_id: str, client_secret: str, daily_max: int = 0) -> list[dict]:
+    """NAVER API HUB 지역 검색으로 가게 후보를 최대 5곳 찾는다. 키·본문은 로그에 남기지 않는다."""
+    log = logging.getLogger("app")
+    reserve_call(daily_max)
+    params = {"query": query, "display": MAX_RESULTS, "start": 1, "sort": "random", "format": "json"}
     request = urllib.request.Request(
-        url, headers={"X-Naver-Client-Id": client_id, "X-Naver-Client-Secret": client_secret}
+        f"{LOCAL_URL}?{urllib.parse.urlencode(params)}",
+        headers={"X-NCP-APIGW-API-KEY-ID": client_id, "X-NCP-APIGW-API-KEY": client_secret},
     )
     try:
         with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
             data = json.loads(response.read().decode("utf-8"))
-    except urllib.error.HTTPError as error:  # URLError의 하위라 먼저 잡는다. 로그에는 상태 코드만 남긴다
-        logging.getLogger("app").warning("naver local search http error", extra={"stage": "store_lookup", "status": error.code})
-        if error.code in (401, 403):
-            raise LookupError_("네이버 검색 키를 확인해 주세요(키가 틀렸거나 검색 API 사용이 꺼져 있어요)") from None
+    except urllib.error.HTTPError as error:  # URLError의 하위라 먼저 잡는다. 로그에는 상태 코드·오류 코드만 남긴다
+        try:
+            code = _error_code(error.read())
+        except OSError:
+            code = ""
+        log.warning("naver apihub local search http error", extra={"stage": "store_lookup", "status": error.code, "error_code": code})
+        if error.code == 401:
+            raise LookupError_("키를 확인해 주세요(검색 키가 틀렸어요)") from None
+        if error.code == 403:
+            raise LookupError_("API 사용 허용을 확인해 주세요(NAVER API HUB에서 이 앱의 검색 사용이 켜져 있는지, https인지)") from None
         if error.code == 429:
-            raise LookupError_("네이버 검색이 잠시 몰렸어요. 잠시 뒤 다시 해 보세요") from None
+            raise LookupError_("오늘 검색 한도를 다 썼어요. 내일 다시 하거나 아래에 직접 적어 주세요") from None
+        if code:
+            raise LookupError_(_body_error(code)) from None
         raise LookupError_("네이버 검색에 연결하지 못했어요. 잠시 뒤 다시 해 보세요") from None
     except (urllib.error.URLError, TimeoutError, ValueError, OSError):
         raise LookupError_("네이버 검색에 연결하지 못했어요. 잠시 뒤 다시 해 보세요") from None
+    code = _error_code(json.dumps(data)) if isinstance(data, dict) and ("errorCode" in data or "error" in data) else ""
+    if code:  # 200인데 본문이 오류인 경우
+        log.warning("naver apihub local search body error", extra={"stage": "store_lookup", "error_code": code})
+        raise LookupError_(_body_error(code))
     items = data.get("items") if isinstance(data, dict) else None
     places = [_place(item) for item in (items or [])[:MAX_RESULTS] if isinstance(item, dict)]
     return [place for place in places if place["name"]]
@@ -145,7 +224,7 @@ def parse_paste(text: str) -> dict:
 # 영업시간·주차·교통·메뉴·가격을 Codex가 웹 검색으로 찾아 후보로 적는다. 칸마다 출처 링크가 있어야 하고,
 # 출처 없는 값은 finish_find가 버린다(AI가 지어낸 값이 글에 들어가지 않게). 네이버 페이지를 긁지 않고 로그인·자동화 브라우저도 없다.
 
-FIND_FIELDS = ("hours", "parking", "transit")
+FIND_FIELDS = ("hours", "parking", "transit", "phone")
 MAX_MENUS = 20
 _FIELD_MAX = 300
 
@@ -162,6 +241,7 @@ def build_find_prompt(request: FindRequest) -> str:
         "웹 검색으로 아래 가게의 공개 정보를 찾아 JSON으로만 답해.\n"
         f"가게 이름: {request.name}{where}\n\n"
         "찾을 것: hours(영업시간·휴무·라스트오더), parking(주차 가능 여부와 방법), transit(대중교통·오시는 길), "
+        "phone(가게 대표 전화번호, 지역번호 포함), "
         "menus(대표 메뉴 이름과 가격).\n"
         "규칙:\n"
         "- 검색 결과에서 확인한 값만 적는다. 짐작·일반 상식·비슷한 가게 정보로 채우지 않는다.\n"

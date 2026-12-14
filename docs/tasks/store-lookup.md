@@ -2,7 +2,7 @@
 
 새 글·다시 쓰기·글 화면의 "가게 정보"에 [가게 찾기]와 "플레이스에서 복사한 글자 붙여 넣기"를 둔다.
 
-- `GET /api/store-lookup?q=`: 네이버 검색 API 지역검색(공식, `NAVER_SEARCH_CLIENT_ID/SECRET`). 후보 최대 5곳 `{name, category, address(도로명 우선), phone, link}`, 태그·엔티티 제거. 키가 없으면 503 "네이버 검색 키가 없어요", 연결 실패 502.
+- `GET /api/store-lookup?q=`: NAVER API HUB 지역 검색(공식, `NAVER_SEARCH_CLIENT_ID/SECRET`, 이슈 #40에서 옛 openapi.naver.com에서 옮김). 후보 최대 5곳 `{name, category, address(도로명 우선), phone, link}`, 태그·엔티티 제거. 키가 없으면 503 "네이버 검색 키가 없어요", 연결 실패 502.
 - `POST /api/store-lookup/parse {text}`: 붙여 넣은 글자를 **규칙으로** 나눈다(`app/store_lookup.py`, AI 호출 없음). `hours`·`parking`·`transit`·`menus[{name,price}]`. 글자에 없는 값은 만들지 않는다.
 - 하지 않는 것: 네이버 로그인·자동화 브라우저·플레이스 페이지 수집·비공식 내부 API(CLAUDE.md "발행 방식").
 - 화면: `frontend/components/StoreLookup.tsx`를 `StoreInputs`(DecorFields.tsx)가 맨 위에 그린다. 입력 칸은 항상 그린다(2026-11-29 키패드 결함). 이미 적은 칸이 다르면 바꿀지 확인.
@@ -21,3 +21,12 @@
 - 네이버 플레이스·지도 페이지를 직접 긁지 않고, 자동화 브라우저·로그인이 없다. 일반 웹 검색 결과를 AI가 읽고 정리한다.
 - 노트북 부담: 가게 1곳당 Codex 1번(웹 검색 포함). 한 번에 보통 30초~2분(Codex 글쓰기 호출과 같은 수준, 시간 제한은 `CODEX_TIMEOUT_SECONDS` 300초). 워커는 1개라 초안 작성과 같은 줄에 선다(그동안 다음 초안이 기다린다). 새 컨테이너·브라우저·의존성 없음, 메모리는 Codex 프로세스 하나(초안 작성과 같음), 이미지 크기 그대로. 화면 읽기는 3초마다 한 줄 조회.
 - 표 `store_lookups`는 후보를 잠깐 두는 용도라 계정 이전(`OWNED_MODELS`)에는 넣지 않았다. 지우기 기능 없음(필요하면 나중에 오래된 줄 정리).
+
+## NAVER API HUB로 옮김 (2026-12-14, 이슈 #40)
+
+- 주소 `GET https://naverapihub.apigw.ntruss.com/search/v1/local`, 인자 `query`·`display=5`·`start=1`·`sort=random`·`format=json`, 헤더 `X-NCP-APIGW-API-KEY-ID`(= `NAVER_SEARCH_CLIENT_ID`)·`X-NCP-APIGW-API-KEY`(= `NAVER_SEARCH_CLIENT_SECRET`). 옛 `X-Naver-Client-*` 헤더는 없앴다. 키는 NAVER API HUB 애플리케이션에서 받은 것이어야 한다.
+- 오류 안내: 401 "키를 확인해 주세요" / 403 "API 사용 허용을 확인해 주세요" / 429 "오늘 검색 한도를 다 썼어요" / 본문 SE01~SE06·SE99는 `store_lookup.BODY_ERRORS`의 쉬운 말, 모르는 코드는 "검색 실패". 로그에는 상태 코드·오류 코드만.
+- 응답 칸: `name`·`category`·`address`(도로명 우선)·`phone`·`link`에 `description`·`mapx`·`mapy`(받은 그대로)를 더했다. `telephone`은 문서상 늘 비므로 전화는 AI 찾기의 `phone` 후보(출처 링크 필수, 없으면 "못 찾음")로 보여 준다.
+- 하루 상한 `STORE_LOOKUP_DAILY_MAX`(기본 200, 0이면 막지 않음): 한국 날짜 기준 메모리 셈(재시작하면 0부터), 넘으면 네이버를 부르지 않고 429 안내와 같은 문구. 키가 없을 때·상한에 막힌 호출은 세지 않는다.
+- 클라우드에서 근거 문서 사이트(api.ncloud-docs.com 등)를 읽지 못해(네트워크 허용 목록 밖) 배정서의 적힌 값대로 만들었다. SE 코드 뜻은 옛 네이버 검색 API 규칙을 따랐고, 응답 필드·오류 본문 모양은 실제 키로 한 번 확인해야 한다.
+- Codex 잠금(`LOCKED_CONFIG`): `approval_policy="never"`, `project_doc_max_bytes=0` 추가. my-gpt의 `features.apps/plugins/hooks/multi_agent/…` 줄은 0.177.4에서 받아들이는지 확인하지 못해 넣지 않았다.

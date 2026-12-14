@@ -90,6 +90,7 @@ STORE_FIND_SCHEMA = _strict({
     "hours": _strict(_FOUND),
     "parking": _strict(_FOUND),
     "transit": _strict(_FOUND),
+    "phone": _strict(_FOUND),
     "menus": {
         "type": "array",
         "items": _strict({"name": {"type": "string"}, "price": {"type": "string"}, "source": {"type": "string"}, "date": {"type": "string"}}),
@@ -101,7 +102,10 @@ STORE_FIND_SCHEMA = _strict({
 CODEX_ENV_KEYS = ("PATH", "HOME", "CODEX_HOME", "LANG", "LC_ALL", "TZ", "TMPDIR", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR",
                   "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy")
 # 쉘·명령 실행 도구를 끈다(웹 페이지 속 숨은 지시로 비밀값이 나가는 것을 막는다)
-LOCKED_CONFIG = ("features.shell_tool=false", "features.unified_exec=false")
+# 승인 묻기·프로젝트 문서 읽기도 끈다(oldcozy/my-gpt app/brain/safety.py와 같은 이름 중 핵심만).
+# my-gpt의 features.apps·plugins·hooks·multi_agent·view_image·image_generation·memories·browser_use·computer_use·remote_control 등은
+# 이 저장소의 codex 0.177.4로 받아들이는지 클라우드에서 확인하지 못해 넣지 않았다(PR 본문 참고)
+LOCKED_CONFIG = ("features.shell_tool=false", "features.unified_exec=false", 'approval_policy="never"', "project_doc_max_bytes=0")
 
 
 def codex_env() -> dict:

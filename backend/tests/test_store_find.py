@@ -45,6 +45,8 @@ def test_flow_with_fake_provider_drops_values_without_source(client: TestClient)
     assert result["parking"] == {"found": False, "value": "", "source": "", "date": ""}
     assert result["transit"]["found"] is False
     assert [m["name"] for m in result["menus"]] == ["대표 메뉴"]
+    # 전화는 네이버가 비워 주므로 AI 후보로 온다(출처 링크 함께)
+    assert result["phone"]["found"] and result["phone"]["value"] == "02-000-0000" and result["phone"]["source"].startswith("https://")
 
 
 def test_same_store_pending_is_reused_and_limit(client: TestClient):
@@ -99,12 +101,14 @@ def test_finish_find_cleans_html_and_invalid_sources():
     assert out["parking"]["found"] is False  # http(s)가 아닌 출처는 버린다
     assert out["transit"]["found"] and out["transit"]["date"] == ""  # 날짜 꼴이 아니면 비운다
     assert out["menus"] == [{"name": "라떼", "price": "5,000원", "source": "https://a.example/m", "date": ""}]
+    assert out["phone"] == {"found": False, "value": "", "source": "", "date": ""}  # 못 찾으면 "못 찾음"
+    assert finish_find({"phone": {"value": "02-1", "source": ""}})["phone"]["found"] is False  # 출처 없는 전화는 버린다
     assert finish_find({})["menus"] == [] and finish_find("x")["hours"]["found"] is False  # type: ignore[arg-type]
 
 
 def test_prompt_forbids_guessing():
     prompt = build_find_prompt(FindRequest(name="가게", address="주소"))
-    assert "가게" in prompt and "주소" in prompt and "source" in prompt and "짐작" in prompt
+    assert "가게" in prompt and "주소" in prompt and "source" in prompt and "짐작" in prompt and "phone" in prompt
 
 
 def _run_codex(monkeypatch, tmp_path, web: bool):

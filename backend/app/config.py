@@ -37,11 +37,13 @@ class Settings(BaseSettings):
     # 체험단 잠시 멈춤(2026-12-03 사용자 결정, app/trials/pause.py). 무신사 보안 확인이 강해져 고르기·결과 확인·로그인 확인·
     # 신청을 모두 쉰다. 기본은 켬(push만으로 운영이 멈춘다). 다시 켜려면 서버 .env에 TRIALS_PAUSED=false를 넣고 재시작
     trials_paused: bool = True
-    # 가게 찾기(이슈 #34): 네이버 개발자센터 "검색" API 키(공식 지역검색). 비우면 [가게 찾기]는 안내만 한다
+    # 가게 찾기(이슈 #34, #40): NAVER API HUB(네이버 클라우드) 지역 검색 키. 비우면 [가게 찾기]는 안내만 한다
     naver_search_client_id: str = ""
     naver_search_client_secret: str = Field(default="", repr=False)
     # 가게 찾기의 영업시간·주차·메뉴 AI 찾기에서만 Codex 웹 검색을 켠다(`-c web_search="live"`). 0이면 끄고 검색 없이 답하게 한다(찾은 값 없음)
     store_web_search: bool = True
+    # 가게 찾기 하루 네이버 호출 상한(한국 날짜 기준, 메모리 셈이라 재시작하면 0부터). 0이면 막지 않는다. 지금은 한시적 무료라 나중에 종량제가 될 수 있어 둔다
+    store_lookup_daily_max: int = 200
     # 알림(docs/INFRA.md 0-4, app/notify.py). Gmail SMTP + 앱 비밀번호가 기본. 비밀값은 로그·화면에 내지 않는다
     notify_email_user: str = ""  # 보내는 Gmail 주소
     notify_email_app_password: str = Field(default="", repr=False)

@@ -499,14 +499,16 @@ def set_store(post_id: int, data: StoreUpdate, session: Session = Depends(get_se
 @router.get("/store-lookup")
 def store_lookup_search(q: Annotated[str, Query(min_length=1, max_length=100)],
                         user: models.User = Depends(current_user)) -> list[dict]:
-    """가게 찾기(이슈 #34): 네이버 공식 지역검색으로 후보 최대 5곳. 키가 없으면 503."""
+    """가게 찾기(이슈 #34, #40): NAVER API HUB 지역 검색으로 후보 최대 5곳(하루 호출 상한 STORE_LOOKUP_DAILY_MAX). 키가 없으면 503."""
     query = q.strip()
     if not query:
         raise HTTPException(422, "가게 이름을 적어 주세요")
     if not (settings.naver_search_client_id and settings.naver_search_client_secret):
         raise HTTPException(503, "네이버 검색 키가 없어요")
     try:
-        return store_lookup.search_places(query, settings.naver_search_client_id, settings.naver_search_client_secret)
+        return store_lookup.search_places(
+            query, settings.naver_search_client_id, settings.naver_search_client_secret, settings.store_lookup_daily_max
+        )
     except store_lookup.LookupError_ as error:
         raise HTTPException(502, str(error)) from None
 

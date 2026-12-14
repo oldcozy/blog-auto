@@ -98,6 +98,7 @@ class FakeProvider:
             "hours": {"value": f"{request.name} 매일 10:00~21:00", "source": base, "date": "2026-12-01"},
             "parking": {"value": "건물 주차장 이용(가짜)", "source": "", "date": ""},  # 출처 없음 → 버려진다
             "transit": {"value": "", "source": "", "date": ""},
+            "phone": {"value": "02-000-0000", "source": base, "date": ""},
             "menus": [
                 {"name": "대표 메뉴", "price": "12,000원", "source": base, "date": ""},
                 {"name": "출처 없는 메뉴", "price": "9,000원", "source": "", "date": ""},

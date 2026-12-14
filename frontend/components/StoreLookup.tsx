@@ -78,6 +78,7 @@ export function StoreLookup({
     if (findPicked.hours && result.hours?.found) next.store_hours = result.hours.value;
     if (findPicked.parking && result.parking?.found) next.store_parking = result.parking.value;
     if (findPicked.transit && result.transit?.found) next.store_transit = result.transit.value;
+    if (findPicked.phone && result.phone?.found) next.store_phone = result.phone.value;
     const count = fill(next);
     const lines = (result.menus ?? []).filter((_, i) => findPicked[`menu${i}`]).map((m) => `${m.name} ${m.price}`.trim());
     if (lines.length && onMenus) onMenus(lines.join("\n"));
@@ -201,7 +202,7 @@ export function StoreLookup({
 
       <div style={{ marginTop: 14 }}>
         <button type="button" className="btn" disabled={disabled || finding || findActive || !value.store_name.trim()} onClick={startFind}>
-          {finding || findActive ? "AI가 찾는 중… (1~2분)" : "영업시간·주차·메뉴 AI로 찾기"}
+          {finding || findActive ? "AI가 찾는 중… (1~2분)" : "영업시간·주차·전화·메뉴 AI로 찾기"}
         </button>
         <span className="muted small" style={{ display: "block", marginTop: 4 }}>
           아래 가게 이름 칸의 가게를 웹에서 찾아요. 출처가 있는 것만 보여 주고, 체크한 것만 넣어요.
@@ -215,8 +216,8 @@ export function StoreLookup({
       {find?.status === "done" && (
         <fieldset style={{ border: 0, padding: 0, margin: "10px 0 0" }}>
           <legend className="small">'{find.name}' 찾은 내용 (체크한 것만 들어가요)</legend>
-          {(["hours", "parking", "transit"] as const).map((key) => {
-            const label = { hours: "영업시간", parking: "주차", transit: "교통" }[key];
+          {(["hours", "parking", "transit", "phone"] as const).map((key) => {
+            const label = { hours: "영업시간", parking: "주차", transit: "교통", phone: "전화" }[key];
             const item = find.result[key];
             return item?.found ? (
               <label key={key} style={{ display: "flex", gap: 8, alignItems: "flex-start", margin: "6px 0", fontWeight: "normal" }}>

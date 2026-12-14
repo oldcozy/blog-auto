@@ -184,7 +184,7 @@ export type StoreFind = {
   status: "queued" | "running" | "done" | "failed";
   name: string;
   address: string;
-  result: { hours?: StoreFoundField; parking?: StoreFoundField; transit?: StoreFoundField; menus?: StoreFoundMenu[] };
+  result: { hours?: StoreFoundField; parking?: StoreFoundField; transit?: StoreFoundField; phone?: StoreFoundField; menus?: StoreFoundMenu[] };
   error: string;
 };
 
