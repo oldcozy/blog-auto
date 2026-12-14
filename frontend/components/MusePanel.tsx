@@ -4,7 +4,6 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 
 import {
-  MUSE_IDLE_POLL_MS,
   MUSE_OPEN_POLL_MS,
   MUSE_STATUS_LABEL,
   MUSE_VARIANT_LABEL,
@@ -102,6 +101,15 @@ export function museDeleteWhat(request: MuseRequest, newer?: MuseRequest | null)
   if (newer && newer.id !== request.id && museOpen(newer))
     parts.push(`${museTime(museSince(newer))}에 새로 맡긴 요청(${MUSE_STATUS_LABEL[newer.status]})은 그대로예요.`);
   return parts.join(" ");
+}
+
+/**
+ * 지우기 확인 창의 key: 지울 요청·받은 시각·영상 수·상태와 따로 진행 중인 새 요청이 바뀌면 key가 바뀌어 열린 확인 창이 닫힌다.
+ * 창이 열린 동안 다시 읽기로 새 결과가 와도, 사용자가 본 문구와 다른 것을 지우지 않게 한다(PR #32 검토 1번).
+ */
+export function museDeleteKey(request: MuseRequest, newer?: MuseRequest | null): string {
+  const other = newer && newer.id !== request.id ? `${newer.id}:${newer.status}` : "";
+  return [request.id, request.status, museReceivedAt(request) ?? "", request.results.map((r) => r.id).join(","), other].join("|");
 }
 
 /** 만드는 중인 요청을 다시 보낼 때 확인 문구(뮤즈가 만들던 것은 받지 않는다). */
@@ -204,8 +212,7 @@ export function MuseRequests() {
     }
   }, []);
 
-  // 열어 둔 동안 다시 읽는다: 맡긴 동안은 30초, 끝난 뒤에도 60초마다(뮤즈가 결과를 바꿔 보내면 보이게), 탭으로 돌아오면 바로
-  const anyOpen = requests?.some((item) => item.clip_id === null && museOpen(item)) ?? false;
+  // 클립 없는 요청 중 열린 것(대기·만드는 중)이 있는 동안만 30초마다 다시 읽는다. 다 끝나면 멈추고, 지우기·취소를 하면(busy) 다시 켜진다
   usePolling(
     async (live) => {
       let data: { requests: MuseRequest[] };
@@ -217,9 +224,10 @@ export function MuseRequests() {
       }
       if (!live()) return false;
       setRequests(data.requests);
-      return true;
+      // 클립 없는 요청이 없으면 멈춘다(검토 3번: 모든 사용자가 60초마다 끝없이 읽지 않게). 열린 요청이 있는 동안만 계속 읽는다.
+      return data.requests.some((item) => item.clip_id === null && museOpen(item));
     },
-    anyOpen ? MUSE_OPEN_POLL_MS : MUSE_IDLE_POLL_MS,
+    MUSE_OPEN_POLL_MS,
     { enabled: busy === null, key: "muse-requests" },
   );
 
@@ -301,6 +309,7 @@ export function MuseRequests() {
               />
             )}
             <ConfirmButton
+              key={museDeleteKey(item)}
               label={MUSE_DELETE_LABEL}
               what={museDeleteWhat(item)}
               disabled={busy !== null}
