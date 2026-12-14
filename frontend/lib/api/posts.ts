@@ -168,6 +168,26 @@ export const STORE_KEYS = [
   "store_parking",
 ] as const satisfies readonly (keyof StoreFields)[];
 
+/** 가게 찾기(네이버 공식 지역검색) 후보 한 곳. */
+export type StorePlace = { name: string; category: string; address: string; phone: string; link: string };
+
+/** 플레이스에서 복사한 글자를 규칙으로 나눈 결과(없는 값은 빈 값). */
+export type StorePasteParsed = { hours: string; parking: string; transit: string; menus: { name: string; price: string }[] };
+
+/** AI 웹 검색으로 찾은 칸 하나(출처 없는 값은 서버가 버려 found=false). */
+export type StoreFoundField = { found: boolean; value: string; source: string; date: string };
+export type StoreFoundMenu = { name: string; price: string; source: string; date: string };
+/** 가게 정보 AI 찾기(워커 대기열): queued → running → done | failed. result는 done일 때만 값이 있다. */
+export type StoreFind = {
+  id: number;
+  post_id: number | null;
+  status: "queued" | "running" | "done" | "failed";
+  name: string;
+  address: string;
+  result: { hours?: StoreFoundField; parking?: StoreFoundField; transit?: StoreFoundField; menus?: StoreFoundMenu[] };
+  error: string;
+};
+
 /** 글에서 가게 정보 칸만 뽑는다. */
 export const pickStore = (post: Pick<Post, keyof StoreFields>): StoreFields =>
   Object.fromEntries(STORE_KEYS.map((key) => [key, post[key]])) as StoreFields;
@@ -345,6 +365,14 @@ export const api = {
   /** 가게 정보만 저장(AI를 다시 돌리지 않음). 초안·승인·올림 상태에서. base가 다르면 409. */
   setStore: (id: number, store: Partial<StoreFields>, base?: string) =>
     request<Post>(`/posts/${id}/store`, json("PUT", { ...store, base_updated_at: base })),
+  /** 가게 찾기: 네이버 공식 지역검색 후보 최대 5곳. 키가 없으면 503. */
+  searchStores: (q: string) => request<StorePlace[]>(`/store-lookup?q=${encodeURIComponent(q)}`),
+  /** 영업시간·주차·교통·메뉴·가격을 AI가 웹 검색으로 찾게 맡긴다(수십 초~분, 워커). postId는 글 화면에서만. */
+  startStoreFind: (name: string, address: string, postId?: number) =>
+    request<StoreFind>("/store-lookup/find", json("POST", { name, address, post_id: postId ?? null })),
+  getStoreFind: (id: number) => request<StoreFind>(`/store-lookup/find/${id}`),
+  /** 붙여 넣은 플레이스 글자를 규칙으로 나눈다(AI 호출 없음). */
+  parseStorePaste: (text: string) => request<StorePasteParsed>("/store-lookup/parse", json("POST", { text })),
   setBlogUrl: (id: number, blogUrl: string) => request<Post>(`/posts/${id}/blog-url`, json("PUT", { blog_url: blogUrl })),
   unpublish: (id: number) => request<Post>(`/posts/${id}/unpublish`, json("POST")),
   cancel: (id: number) => request<Post>(`/posts/${id}/cancel`, json("POST")),

@@ -206,6 +206,35 @@ class PostProofread(Base):
     post: Mapped[Post] = relationship(back_populates="proofreads")
 
 
+# 가게 정보 AI 찾기(이슈 #34) 상태: 맞춤법 검토와 같은 대기열 꼴
+STORE_QUEUED = "queued"
+STORE_RUNNING = "running"
+STORE_DONE = "done"
+STORE_FAILED = "failed"
+
+
+class StoreLookupJob(Base):
+    """가게 하나의 영업시간·주차·교통·메뉴·가격을 AI가 웹 검색으로 찾아 둔 후보(docs/tasks/store-lookup.md).
+
+    새 글(아직 글 없음)에서도 쓰므로 owner_id 기준이고 post_id는 있을 때만. result는
+    {hours|parking|transit: {found, value, source, date}, menus: [{name, price, source, date}]}이고
+    출처 링크 없는 값은 담지 않는다(app/store_lookup.finish_find). 글에 넣는 것은 사용자가 체크한 것만.
+    """
+
+    __tablename__ = "store_lookups"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    owner_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=True)
+    post_id: Mapped[int | None] = mapped_column(ForeignKey("posts.id", ondelete="CASCADE"), index=True, nullable=True)
+    status: Mapped[str] = mapped_column(String(20), default=STORE_QUEUED, index=True)
+    name: Mapped[str] = mapped_column(String(100), default="")
+    address: Mapped[str] = mapped_column(String(200), default="")
+    result: Mapped[dict] = mapped_column(JSON, default=dict)
+    error: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+
 class PostVersion(Base):
     """글의 이전 버전(제목, 본문, 태그). 직접 수정, 다시 쓰기, 수정 요청, 되돌리기 직전 내용을 남긴다."""
 

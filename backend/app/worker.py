@@ -60,6 +60,13 @@ def recover_interrupted() -> None:
         )
         if result.rowcount:
             logger.info("requeued %d interrupted proofread(s)", result.rowcount)
+        result = session.execute(
+            update(models.StoreLookupJob)
+            .where(models.StoreLookupJob.status == models.STORE_RUNNING)
+            .values(status=models.STORE_QUEUED)
+        )
+        if result.rowcount:
+            logger.info("requeued %d interrupted store lookup(s)", result.rowcount)
         _recover_clips(session)
         session.commit()
 
@@ -466,7 +473,7 @@ def process_post() -> bool:
 
 def process_one() -> bool:
     """대기 글을 먼저, 없으면 맞춤법·표현 검토, 첨삭 대기 후기, 대기 모음, 그다음 대기 클립을 하나 처리한다. 처리할 것이 없으면 False."""
-    return process_post() or process_proofread() or process_review() or process_collection() or process_clip()
+    return process_post() or process_proofread() or process_store_lookup() or process_review() or process_collection() or process_clip()
 
 
 # ---------- 블로그 초안 맞춤법·표현 검토(docs/tasks/proofread.md) ----------
@@ -551,6 +558,80 @@ def process_proofread() -> bool:
         return False
     return _run_guarded(_ProofreadJob(job_id))
 
+
+
+# ---------- 가게 정보 AI 찾기(이슈 #34, docs/tasks/store-lookup.md) ----------
+
+def _claim_next_store_lookup() -> int | None:
+    with SessionLocal() as session:
+        job = session.scalars(
+            select(models.StoreLookupJob)
+            .where(models.StoreLookupJob.status == models.STORE_QUEUED)
+            .order_by(models.StoreLookupJob.id)
+            .limit(1)
+            .with_for_update(skip_locked=True)
+        ).first()
+        if job is None:
+            return None
+        job.status = models.STORE_RUNNING
+        session.commit()
+        return job.id
+
+
+class _StoreLookupJob(_AIJob):
+    """가게 1곳당 AI 호출 1번(웹 검색 켬). 결과는 후보로만 남기고 글은 건드리지 않는다."""
+
+    name = "store lookup"
+    stage = "store_lookup"
+    started_message = "store lookup started"
+
+    def __init__(self, job_id: int):
+        super().__init__(job_id, f"store-lookup-{job_id}")
+
+    def prepare(self, session) -> bool:
+        from app.store_lookup import FindRequest
+
+        job = session.get(models.StoreLookupJob, self.row_id)
+        if job is None:
+            return False
+        self.heartbeat = (job.post_id, f"가게 정보 찾는 중: {job.name}")
+        self.request = FindRequest(name=job.name, address=job.address)
+        return True
+
+    def call(self) -> dict:
+        return get_provider().find_store(self.request)
+
+    def locked(self, session, log: dict) -> models.StoreLookupJob | None:
+        job = session.get(models.StoreLookupJob, self.row_id, with_for_update=True, populate_existing=True)
+        if job is None or job.status != models.STORE_RUNNING:
+            logger.info("store lookup removed while running, result dropped", extra=log)
+            return None
+        return job
+
+    def requeue(self, job: models.StoreLookupJob, failure: Exception) -> None:
+        job.status = models.STORE_QUEUED
+        job.error = str(failure)
+
+    def fail(self, job: models.StoreLookupJob, failure: Exception) -> None:
+        job.status = models.STORE_FAILED
+        job.error = f"찾지 못했어요. 칸에 직접 적어 주세요. {_unexpected(failure)}"
+
+    def save(self, session, job: models.StoreLookupJob, result: dict) -> None:
+        job.result = result
+        job.status = models.STORE_DONE
+        job.error = ""
+
+    def finished_message(self, seconds: float, result: dict) -> str:
+        found = sum(1 for key in ("hours", "parking", "transit") if result[key]["found"]) + len(result["menus"])
+        return f"store lookup finished in {seconds:.0f}s ({found} items)"
+
+
+def process_store_lookup() -> bool:
+    """가게 찾기 대기 하나를 처리한다. 없으면 False."""
+    job_id = _claim_next_store_lookup()
+    if job_id is None:
+        return False
+    return _run_guarded(_StoreLookupJob(job_id))
 
 
 # ---------- 인스타 카드뉴스 모음 ----------
