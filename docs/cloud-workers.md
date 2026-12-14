@@ -14,6 +14,7 @@
 5. (예외로 1회 작업을 썼을 때만) 끝난 작업이 `enabled: false`·`ended_reason: run_once_fired`인지 보고, 사용자에게 `claude.ai/code/routines`에서 지워 달라고 알린다.
 - 이슈 댓글 표식: 작업자 `[작업자 질문]`·`[작업자 보고]`, 메인 `[메인]`. 작업자 댓글은 사용자 계정(oldcozy) 이름이라 GitHub 알림이 안 올 수 있다 → 메인이 작업을 보낸 뒤 실행 기록(`list_runs`·`get_run_log`)과 이슈를 직접 본다.
 - 이어 맡기기: `[작업자 질문]`이 오면 메인이 이슈에 `[메인]` 답을 달고 `작업자-시작` 라벨을 다시 붙인다(같은 배정 키·같은 브랜치에서 이어 함).
+- CI 동시 실행(12-15): PR은 PR마다 따로 돌고 같은 PR의 옛 실행만 취소된다. main push CI는 커밋마다 따로 돌고 취소되지 않는다(연달아 합쳐도 Deploy가 skipped 되지 않음).
 - GitHub Free라 Actions 시간이 한정이다. PR 하나에 CI가 두 번(PR, 합친 뒤 main) 도니 작은 일은 한 배정으로 묶는다.
 - 예전 방식(Orca 고정 작업 폴더의 기능 에이전트, 2026-11-17~12-10)은 쓰지 않는다. 기능 영역(`blog`·`cards`·`trials`·`reviews`·`clips`, `.claude/agent-rules.md` "담당 나누기")은 배정서의 "고쳐도 되는 파일"과 커밋 영역을 정할 때 쓴다.
 

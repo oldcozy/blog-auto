@@ -16,9 +16,11 @@ on:
 permissions:
   contents: read
 
+# PR는 PR마다 따로(같은 PR에 새 커밋이 오면 그 PR의 옛 실행만 취소). main push는 커밋마다 따로 돌고 취소하지 않는다
+# (연달아 합쳐도 앞 커밋 CI가 취소돼 Deploy가 건너뛰어지지 않게). 배포 순서는 deploy.yml의 concurrency가 따로 지킨다.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('{0}-{1}', github.event_name, github.sha) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   backend:
