@@ -9,7 +9,7 @@
 | 주소 | `sseobom.oldcozy.com`(Cloudflare Tunnel + Access로 허용 이메일 2개만, 그다음 써봄 로그인) |
 | 서버 | 서버 노트북 `D:\prod\app`, WSL Ubuntu + Docker(postgres·backend·worker·frontend·cloudflared). WSL 디스크는 `D:\wsl\Ubuntu` |
 | 반영 방법 | `main`에 push → GitHub Actions가 시험(CI) → 통과하면 노트북 러너가 자동 반영(Deploy). 문서만이면 `[skip ci]`. 비상용 손 배포는 `scripts/server/deploy.ps1` |
-| 마지막 반영 | `704cc3b`(12-13 새벽, PR #27 클립 화면 정리, DB 변경 없음). 12-12 밤~12-13 차례: `ec987fe` 뮤즈 Origin, `26bcd6c` PR #16, `9b03a80` PR #17, `4a92e50` PR #19, `059a376` PR #22, `e3a9fd3` PR #24, `7cd3add` PR #25, `704cc3b` PR #27(경위 `docs/HANDOFF.md` 32). 그 전: `23a4377`(12-10) |
+| 마지막 반영 | `a3d4f5e`(12-14, Deploy #38, PR #32 클립 뮤즈 상태 + PR #33 새 글 꾸미기·별점 칸 삭제 **DB 0045**, 받기 전 백업 `D:\prod\backups\before-a3d4f5e-*.dump`, health OK. 0045 적용(`alembic current`)은 사용자가 노트북에 갈 때 확인). 그 전: `704cc3b`(12-13 새벽, PR #27 클립 화면 정리, DB 변경 없음). 12-12 밤~12-13 차례: `ec987fe` 뮤즈 Origin, `26bcd6c` PR #16, `9b03a80` PR #17, `4a92e50` PR #19, `059a376` PR #22, `e3a9fd3` PR #24, `7cd3add` PR #25, `704cc3b` PR #27(경위 `docs/HANDOFF.md` 32). 그 전: `23a4377`(12-10) |
 | 감시 | infra 저장소의 `laptop/watchdog`(써봄 `watchdog.ps1`은 꺼 둠) |
 | 연결기 | 서버 노트북의 작업 스케줄러 "blog-auto 체험단 연결기"(`--lane all`). 회사 PC·집 PC 연결기는 꺼 둠 |
 | AI | Codex(회사 ChatGPT 계정) 로그인 정상(12-03 확인) |
@@ -38,6 +38,9 @@
 - **바깥 감시 주소 `/api/healthz`(12-12, `d87f96e`)**: 로그인 없이 200 `ok`. infra가 Access 앱 health-public에 넣어 바깥에서도 200, infra 감시에 들어감. cloudflared http2 전환은 루다에서 530이라 되돌림(QUIC 유지).
 - **뮤즈 연결(12-12, 1단계 `a30f3fb`, 2단계 `cb6a8ae`, 3단계 `b36ae87`, 다듬기 `05be4e5`)**: 뮤즈는 자막 있는 판 하나만, 요청·클립 지우기 있음. 3단계부터 `/clips/new` 마지막에 "만들 곳: 써봄/뮤즈", 클립 화면 [뮤즈에게 맡기기]가 장면표·자막(손글씨 기본)·글꼴·견본 PNG를 `muse_requests.spec`에 굳혀 피드에 실음(리비전 0044), 결과 notes, 써봄/뮤즈 나란히 비교. 다음 배정 후보 6개는 PR #11 "남은 것". 클립 화면에서 "뮤즈로 보내기"(완성 글만)·"뮤즈 요청" 묶음(상태·취소·다시 보내기·결과 영상 두 개)·클립 옆 나란히 보기. 계정 화면 "뮤즈 연결"(열쇠, 상태 주소). 공개 경로: `GET /api/muse/feed`(Bearer), `/api/muse/media/`(서명+Bearer), `POST /api/muse/results`(Bearer, 95MB·mp4 h264/aac·120초), `GET /api/muse/status/{id}`(열쇠 없이 version·pending만). Cloudflare는 Bypass라 앱 검사가 유일한 문. 남은 일: infra가 results·status Bypass 추가 → 뮤즈 첫 시험 업로드(Origin 403이면 results만 Origin 검사에서 빼기, 큰 파일 시간 확인). `docs/tasks/muse-feed.md`.
 ### 진행 중
+- **12-14 묶음(인계 기록 31)**: 뮤즈 주고받기는 저장소 문서 `docs/muse/`(뮤즈 점검 27개 `2026-12-14-clips-review.md`). 클립 ①(#28, PR #32) 반영 → ②~⑤는 차례로 이슈. 블로그: #29(PR #33) 반영, 조사 #30(가게정보 네이버 자동) · #31(복사 시 글자색·사진) 작업자 보고 기다림 → 받으면 구현 배정. 일 맡기기는 라벨로만(등급 라벨 먼저, `작업자-시작`은 따로).
+  - **0045 되돌리기 순서**: 옛 코드로 돌아갈 때는 먼저 `alembic downgrade 0044`(별점 칸 4개가 0으로 되살아남) → 그다음 코드 되돌리기(옛 모델이 `rating_*`를 읽어 글 조회가 깨지므로 순서 지킴). 점수까지 살리려면 위 백업 덤프에서 `pg_restore`. 다음 리비전은 0046(down_revision 0045).
+  - 남은 손질: `docs/tasks/insta-cards.md` 32·51줄에 `rating_taste`가 남아 있음(문서만).
 - **클립 품질 묶음 끝(12-13 새벽, 모두 운영 반영)**: 뮤즈 피드 위 제목·한 흐름 대본(#16), 해설형 자르지 않고 나누기(#17), 해설형 위 제목(#19), 네 형 모두 끝 카드(#22·#24, 화면 어둡게+가운데 카드+'자세한 후기는 블로그에서' 상자), 해설형 대본 지시문 다듬기(#25), 클립 화면 정리(#27: 써봄 영상만 지우기, 클립 지우면 그 뮤즈 영상도, 지우기·취소 통일, 공통 `frontend/components/ui/`·`docs/ui-rules.md`). 사용자가 12-13에 직접 써 봄(비교 클립은 만들지 않음).
 - **아침 목록(12-13, infra)**: ① 자막 끝 마침표 빼기 — 대본에 문장 끝 '.'이 생겨 화면 자막·SRT 끝에도 보임. 그릴 때·SRT에서만 문장 끝 '.'을 빼고 narration·뮤즈 script에는 남김(일반 등급). ② 잘림 정리 — 장면표 직접 고친 글은 자르지 말고 400+글자 수 표시, 기본·정보형·쇼츠 AI 대본은 상한 넘으면 다시 묻기 한 번 뒤 실패(나누지 않음). ③ Playwright 화면 캡처 시험(infra가 따로). ④ 화면 배정서에는 "docs/ui-rules.md와 frontend/components/ui를 따른다"를 넣는다.
 - **옛 뮤즈 요청**: 12-13 전에 클립만 지워져 남은 뮤즈 결과(clip_id 빈 것)는 자동으로 지우지 않음. `/clips` 위 '뮤즈 요청' 묶음에서 사용자가 직접 지움.

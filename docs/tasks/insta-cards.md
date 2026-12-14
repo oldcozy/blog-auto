@@ -29,7 +29,7 @@
 }
 ```
 - 글자 수 기준: kicker 12자, title 16자, subtitle 24자, line 24자, menu 20자, outro.line 24자 이내.
-- 가게 이름, 별점, 동네는 cards에 넣지 않는다. 렌더링할 때 그 글의 `store_name`(없으면 `place`), `rating_taste`, `store_address`에서 가져온다.
+- 가게 이름, 동네는 cards에 넣지 않는다. 렌더링할 때 그 글의 `store_name`(없으면 `place`), `store_address`에서 가져온다(별점은 12-14 #29에서 없앰, 리비전 0045).
   - 모음 응답의 항목마다 `area`(카드에 찍히는 동네, `short_area(store_address)`)를 내려 준다(2026-12-03). 편집 화면은 주소를 따로 해석하지 않고 이 값을 보여 준다.
   - 서명과 카드 입력은 `collections_api._store_picks` 한 곳에서 메인 사진·메뉴 사진·이름·동네·별점·이름표를 고른다(한쪽만 바꾸지 않는다).
 
@@ -48,7 +48,7 @@
   - 서명 전에 만든 예전 카드(`cards_signature` 빈 값): 장수는 `card-*.jpg` 파일 수, `cards_stale=false`, `cards_signed=false`(화면은 "다시 만들면 정확해요" 안내, 올림 완료는 막지 않음).
 - `GET /api/collections/{id}/cards/{index}` → JPEG(없으면 404).
 - `GET /api/cards/styles` → `[{"id":"random","label":"랜덤"}, ...cards.STYLES]`.
-- CollectionOut: `{id, title, status, error, cards, caption, hashtags, card_style, created_at, updated_at, items: [{post_id, position, photo_id, store_name, place, rating_taste, store_address, photos: [{id, url}]}]}` (photos는 그 글의 사진 전부, 카드 사진 고르기용).
+- CollectionOut: `{id, title, status, error, cards, caption, hashtags, card_style, created_at, updated_at, items: [{post_id, position, photo_id, store_name, place, store_address, photos: [{id, url}]}]}` (photos는 그 글의 사진 전부, 카드 사진 고르기용).
 
 ### 워커와 AI (AI 글 품질)
 - 워커는 대기 글(posts)을 먼저 처리하고, 없으면 대기 모음(collections)을 처리한다. 취소·삭제 확인, Codex 로그인/한도 일시 정지, heartbeat는 글과 같은 방식.
