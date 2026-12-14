@@ -12,6 +12,7 @@ import {
   MuseResultVideos,
   MuseStaleNotice,
   MuseStatusBadge,
+  museDeleteKey,
   museDeleteWhat,
   splitResults,
   statusLine,
@@ -400,8 +401,24 @@ export default function ClipPage() {
     run(async () => {
       const base = dirty ? await saveDraft() : clip!;
       if (dirty) accept(base);
-      if (clip!.muse?.status === "taken") await museApi.cancel(clip!.muse.id);
-      const next = await clipApi.entrust(id, base.updated_at, museNote.trim());
+      let cancelled = false;
+      if (clip!.muse?.status === "taken") {
+        await museApi.cancel(clip!.muse.id);
+        cancelled = true;
+      }
+      let next: Clip;
+      try {
+        next = await clipApi.entrust(id, base.updated_at, museNote.trim());
+      } catch (e) {
+        if (!cancelled) throw e;
+        // 취소만 되고 새 요청이 안 생긴 반쪽 상태(검토 2번): 화면을 '취소됨'으로 맞추고 분명히 알린다(고치던 장면표는 그대로)
+        try {
+          accept(await clipApi.get(id), true);
+        } catch {
+          // 다시 읽기를 못 해도 아래 안내는 보인다
+        }
+        throw new Error(`앞 요청은 취소됐지만 새로 맡기지 못했어요(${(e as Error).message}). 고친 뒤 [뮤즈에게 맡기기]로 다시 맡겨 주세요.`);
+      }
       setMuseNote("");
       return next;
     });
@@ -412,10 +429,10 @@ export default function ClipPage() {
       accept(await clipApi.removeVideo(id), dirty);
     });
 
-  const removeMuse = () =>
+  // 확인 창을 열 때 보이던 요청 id만 지운다(검토 1번). 창이 열린 동안 다시 읽기로 대상이 바뀌면 확인 창은 닫힌다(아래 museDeleteKey).
+  const removeMuse = (requestId: number) =>
     run(async () => {
-      const request = clip!.muse_result ?? clip!.muse;
-      if (request) await museApi.remove(request.id);
+      await museApi.remove(requestId);
       accept(await clipApi.get(id), dirty);
     });
 
@@ -515,6 +532,8 @@ export default function ClipPage() {
       : sseobomState && (sseobomState.label === "대기" || sseobomState.label === "만드는 중")
         ? sseobomState
         : null;
+  /** 취소하고 다시 맡기기에 필요한 조건(canEntrust와 같은 검사). 못 맡길 장면표면 취소만 되는 반쪽 상태를 막으려고 버튼을 숨긴다. */
+  const canReentrust = hasScenes && total <= CLIP_LIMITS.totalMax && !headlineOver && !museBlocked;
   const canEntrust = !locked && hasScenes && total <= CLIP_LIMITS.totalMax && !headlineOver && !museBlocked && clip.muse?.status !== "taken";
   const entrustLabel =
     clip.muse?.status === "taken"
@@ -648,7 +667,7 @@ export default function ClipPage() {
                   {active.maker === "뮤즈" ? (
                     <>
                       <ConfirmButton tone="cancel" label={MUSE_CANCEL_LABEL} what={MUSE_CANCEL_WHAT} disabled={busy} onConfirm={cancelMuse} />
-                      {museStuck && editable && hasScenes && !museBlocked && (
+                      {museStuck && editable && canReentrust && (
                         <ConfirmButton
                           tone="cancel"
                           label={`${dirty ? "저장하고 " : ""}취소하고 다시 맡기기`}
@@ -760,10 +779,11 @@ export default function ClipPage() {
                 remove={
                   museShown && editable ? (
                     <ConfirmButton
+                      key={museDeleteKey(museShown, clip.muse)}
                       label={MUSE_DELETE_LABEL}
                       what={museDeleteWhat(museShown, clip.muse)}
                       disabled={locked}
-                      onConfirm={removeMuse}
+                      onConfirm={() => removeMuse(museShown.id)}
                       onError={setError}
                     />
                   ) : undefined
