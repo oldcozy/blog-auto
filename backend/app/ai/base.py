@@ -72,6 +72,8 @@ class Memo:
     reference_skeleton: str = ""
     # 기타 칸에 적은 추가 요청(분량, 말투, 구성, 강조 등). 지시문의 [추가 요청] 칸으로 들어간다
     extra_request: str = ""
+    # 초안 때 AI가 웹 검색으로 찾은 메뉴·가격(출처 있는 것만, 가게 정보 칸에는 넣지 않는다). [{name, price}]
+    found_menus: list[dict] = field(default_factory=list)
 
 
 def post_to_memo(post) -> Memo:
@@ -367,6 +369,16 @@ def build_prompt(
     )
     store_lines = memo.store.lines()
     store_section = "[가게 정보]\n" + "\n".join(store_lines) + "\n\n" if store_lines else ""
+    menu_lines = [
+        f"- {item['name']}" + (f" {item['price']}" if item.get("price") else "")
+        for item in memo.found_menus
+        if item.get("name")
+    ]
+    if menu_lines:
+        store_section += (
+            "[웹에서 찾은 메뉴·가격(출처 확인됨)]\n" + "\n".join(menu_lines) + "\n"
+            "- 사진·메모와 맞는 메뉴만 쓰고, 여기 없는 메뉴나 가격은 지어내지 마.\n\n"
+        )
     store_rule = (
         "- [가게 정보]는 블로그 주인이 확인한 사실이야. 본문에 `[가게정보]`를 한 번 넣고, 가게 이름은 본문에서 자연스럽게 불러도 돼.\n"
         if store_lines

@@ -373,6 +373,10 @@ export const api = {
   startStoreFind: (name: string, address: string, postId?: number) =>
     request<StoreFind>("/store-lookup/find", json("POST", { name, address, post_id: postId ?? null })),
   getStoreFind: (id: number) => request<StoreFind>(`/store-lookup/find/${id}`),
+  /** 이 글에 묶인 가장 최근 가게 찾기 결과(초안 때 자동으로 찾은 것 포함). 없으면 null. */
+  getPostStoreLookup: (id: number) => request<StoreFind | null>(`/posts/${id}/store-lookup`, { cache: "no-store" }),
+  /** 새 글 꾸미기 기본값: 내가 지난번에 고른 꾸미기(처음이면 plain). */
+  getDecorDefault: () => request<{ decor_style: DecorStyle }>("/decor-default", { cache: "no-store" }),
   /** 붙여 넣은 플레이스 글자를 규칙으로 나눈다(AI 호출 없음). */
   parseStorePaste: (text: string) => request<StorePasteParsed>("/store-lookup/parse", json("POST", { text })),
   setBlogUrl: (id: number, blogUrl: string) => request<Post>(`/posts/${id}/blog-url`, json("PUT", { blog_url: blogUrl })),

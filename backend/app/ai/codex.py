@@ -104,7 +104,29 @@ STORE_FIND_SCHEMA = _strict({
 CODEX_ENV_KEYS = ("PATH", "HOME", "CODEX_HOME", "LANG", "LC_ALL", "TZ", "TMPDIR", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR",
                   "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy")
 # 쉘·명령 실행 도구를 끈다(웹 페이지 속 숨은 지시로 비밀값이 나가는 것을 막는다)
-LOCKED_CONFIG = ("features.shell_tool=false", "features.unified_exec=false")
+# my-gpt `app/brain/safety.py`와 같은 목록. 샌드박스는 `-s read-only`로 따로 주므로 sandbox_mode는 겹치지 않게 뺐고,
+# 사진을 `-i`로 넣으므로 features.view_image는 끄지 않는다(2026-12-14, 이슈 #46).
+LOCKED_CONFIG = (
+    'approval_policy="never"',
+    "sandbox_workspace_write.network_access=false",
+    "project_doc_max_bytes=0",
+    "features.shell_tool=false",
+    "features.unified_exec=false",
+    "features.apps=false",
+    "features.plugins=false",
+    "features.hooks=false",
+    "features.multi_agent=false",
+    "features.sleep_tool=false",
+    "features.image_generation=false",
+    "features.goals=false",
+    "features.memories=false",
+    "features.skill_search=false",
+    "features.tool_suggest=false",
+    "features.browser_use=false",
+    "features.computer_use=false",
+    "features.collaboration_modes=false",
+    "features.remote_control=false",
+)
 
 
 def codex_env() -> dict:

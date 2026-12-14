@@ -24,7 +24,7 @@ from app.ai import (
     get_provider,
 )
 from app.ai import codex_login
-from app.ai.base import finish_collection, fix_title, plain_body, post_to_memo, strip_hashtag_marker
+from app.ai.base import Memo, finish_collection, fix_title, plain_body, post_to_memo, strip_hashtag_marker
 from app.cards import short_area
 from app.config import get_settings
 from app.db import SessionLocal, init_db
@@ -93,6 +93,10 @@ def _with_all_photo_markers(body: str, photo_count: int) -> str:
     missing = [f"[사진{i}]" for i in range(1, photo_count + 1) if f"[사진{i}]" not in body]
     return body if not missing else body + "\n\n" + "\n\n".join(missing)
 
+
+STORE_NOT_FOUND_NOTICE = "가게 정보를 못 찾았어요. 가게 정보 카드에서 다시 찾거나 직접 적어 주세요."
+# AI 찾기 결과 칸 → Post.store_<attr> / StoreInfo.<attr>(지도는 칸이 없어 결과에만 둔다)
+_STORE_FIELDS = {"address": "address", "phone": "phone", "hours": "hours", "transit": "transit", "parking": "parking"}
 
 REFERENCE_TITLE_MAX = 200  # posts.reference_title 길이
 
@@ -164,11 +168,16 @@ def _still_generating(session, post_id: int, log: dict) -> models.Post | None:
 class _Heartbeat:
     """긴 AI 호출 동안 별도 스레드에서 주기적으로 '작성 중'을 기록해 워커가 살아 있는 것으로 보이게 한다."""
 
-    def __init__(self, post_id: int | None, message: str = ""):
+    def __init__(self, post_id: int | None, message: str = "", job: "_AIJob | None" = None):
         self.post_id = post_id
-        self.message = message
+        self._message = message
+        self._job = job  # 작업이 단계 문구(job.progress)를 바꾸면 그것을 기록한다
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, name="heartbeat", daemon=True)
+
+    @property
+    def message(self) -> str:
+        return (self._job.progress if self._job is not None else "") or self._message
 
     def _run(self) -> None:
         while not self._stop.wait(BEAT_SECONDS):
@@ -252,6 +261,8 @@ class _AIJob:
         self.heartbeat: tuple[int | None, str] = (None, "")  # 워커 상태 기록에 남길 (글 id, 문구)
         # prepare가 AI를 부르기 전에 정한 실패. 있으면 AI 호출을 건너뛰고 AI 오류와 똑같이 처리한다
         self.failure: Exception | None = None
+        # 작업이 AI 호출 안에서 단계를 바꿀 때 워커 상태 문구(예: "가게 정보 찾는 중…"). 비면 heartbeat 문구
+        self.progress = ""
 
     def prepare(self, session) -> bool:
         """AI 호출에 필요한 값만 읽어 둔다. 대상이 없어졌으면 False(할 일 없음)."""
@@ -301,7 +312,7 @@ def _run_ai_job(job: _AIJob) -> bool:
     result = None
     failure = job.failure
     if failure is None:
-        with _Heartbeat(*job.heartbeat):
+        with _Heartbeat(*job.heartbeat, job=job):
             try:
                 result = job.call()
             except Exception as exc:
@@ -409,6 +420,16 @@ class _PostJob(_AIJob):
             if post.revision_instruction
             else None
         )
+        # 처음 쓰는 초안이고 가게 이름이 있는데 가게 정보 칸이 비어 있으면 초안 전에 AI로 가게 정보를 찾는다(이슈 #46)
+        self.lookup_request = None
+        self.find_result: dict | None = None
+        self.find_note = ""
+        self.fill: dict[str, str] = {}
+        store_blank = not all((post.store_address, post.store_phone, post.store_hours, post.store_transit, post.store_parking))
+        if not self.revision and not post.body.strip() and post.store_name.strip() and store_blank and get_settings().store_web_search:
+            from app.store_lookup import FindRequest
+
+            self.lookup_request = FindRequest(name=post.store_name.strip(), address=post.store_address.strip())
         # display_path가 모자이크를 새로 만들었으면 찾은 얼굴 수(faces_found)를 남긴다
         session.commit()
         if self.revision:
@@ -419,7 +440,39 @@ class _PostJob(_AIJob):
         provider = get_provider()
         if self.revision:
             return provider.revise(self.memo, self.photo_paths, self.style_samples, self.revision)
-        return provider.generate(self.memo, self.photo_paths, self.style_samples)
+        memo = self.memo
+        if self.lookup_request is not None:
+            self.progress = "가게 정보 찾는 중…"
+            worker_state.beat(models.WORKER_WORKING, self.progress, post_id=self.row_id)
+            memo = self._find_store(provider)
+            self.progress = "초안 쓰는 중…"
+            worker_state.beat(models.WORKER_WORKING, self.progress, post_id=self.row_id)
+        return provider.generate(memo, self.photo_paths, self.style_samples)
+
+    def _find_store(self, provider) -> Memo:
+        """가게 정보 찾기. 실패해도 초안은 만든다(로그인·한도 오류만 글 전체를 대기로 되돌린다). 찾은 값은 빈 칸에만 넣는다."""
+        from app.store_lookup import finish_find
+
+        try:
+            found = finish_find(provider.find_store(self.lookup_request))  # 다시 정리해도 같다(출처 없는 값은 이미 버려짐)
+            fill = {key: found[key]["value"] for key in _STORE_FIELDS if found[key]["found"]}
+            menus = [{"name": item["name"], "price": item["price"]} for item in found["menus"]]
+        except (AIAuthError, AIQuotaError):
+            raise
+        except Exception as exc:
+            logger.warning("store lookup in draft failed, drafting without it: %s", exc, extra=self.log)
+            self.find_note = STORE_NOT_FOUND_NOTICE
+            return self.memo
+        self.find_result = found
+        self.fill = fill
+        if not self.fill and not menus:
+            self.find_note = STORE_NOT_FOUND_NOTICE
+        store = self.memo.store
+        filled = replace(store, **{
+            attr: self.fill[key] for key, attr in _STORE_FIELDS.items()
+            if key in self.fill and not getattr(store, attr).strip()
+        })
+        return replace(self.memo, store=filled, found_menus=menus)
 
     def locked(self, session, log: dict) -> models.Post | None:
         return _still_generating(session, self.row_id, log)
@@ -460,7 +513,17 @@ class _PostJob(_AIJob):
         if len(draft.captions) == len(post.photos):
             for photo, caption in zip(post.photos, draft.captions):
                 photo.caption = caption
-        _finish_revision(post, models.DRAFT, "")
+        if self.find_result is not None:
+            # 찾은 값은 체크 없이 빈 칸에만. 사용자가 적은 칸(초안을 쓰는 사이 적은 것 포함)은 덮어쓰지 않는다
+            for key, attr in _STORE_FIELDS.items():
+                if key in self.fill and not (getattr(post, f"store_{attr}") or "").strip():
+                    setattr(post, f"store_{attr}", self.fill[key])
+            # 글 화면 가게 정보 카드가 출처 링크를 보여 주도록 찾은 결과를 남긴다
+            session.add(models.StoreLookupJob(
+                owner_id=post.owner_id, post_id=post.id, status=models.STORE_DONE, name=self.lookup_request.name[:100],
+                address=self.lookup_request.address[:200], result=self.find_result,
+            ))
+        _finish_revision(post, models.DRAFT, self.find_note)
 
 
 def process_post() -> bool:
