@@ -588,6 +588,28 @@ def store_find_get(job_id: int, session: Session = Depends(get_session),
     return job
 
 
+class StorePickedIn(BaseModel):
+    menus: list[int] = Field(default_factory=list, max_length=store_lookup.MAX_MENUS)  # 찾은 결과 menus의 번호(0부터)
+
+
+@router.put("/store-lookup/find/{job_id}/picked", response_model=StoreFindOut)
+def store_find_pick(job_id: int, data: StorePickedIn, session: Session = Depends(get_session),
+                    user: models.User = Depends(current_user)) -> models.StoreLookupJob:
+    """글 화면에서 찾은 메뉴 중 체크한 것을 이 결과(result["picked"])에 남긴다. 다음 초안 때 '웹에서 찾은 메뉴(참고)'로 AI에 넘어가고 메모 '강조할 점'에는 붙지 않는다."""
+    job = session.get(models.StoreLookupJob, job_id)
+    if job is None:
+        raise HTTPException(404, "찾기를 찾을 수 없어요")
+    if job.owner_id != user.id:
+        raise HTTPException(403, "내 찾기만 바꿀 수 있어요")
+    if job.status != models.STORE_DONE:
+        raise HTTPException(409, "끝난 찾기만 고를 수 있어요")
+    menus = (job.result or {}).get("menus") or []
+    picked = [{"name": menus[i]["name"], "price": menus[i].get("price", "")} for i in dict.fromkeys(data.menus) if 0 <= i < len(menus)]
+    job.result = {**(job.result or {}), "picked": picked}  # 새 dict로 바꿔야 JSON 칸 변경이 저장된다
+    session.commit()
+    return job
+
+
 @router.get("/decor-default")
 def decor_default(session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> dict:
     """새 글의 꾸미기 기본값(이슈 #46): 내가 지난번에 고른 꾸미기. 따로 저장하는 칸 없이 내 가장 최근 글의 꾸미기를 쓴다.

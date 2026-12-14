@@ -184,7 +184,7 @@ export type StoreFind = {
   status: "queued" | "running" | "done" | "failed";
   name: string;
   address: string;
-  result: { address?: StoreFoundField; phone?: StoreFoundField; map?: StoreFoundField; hours?: StoreFoundField; parking?: StoreFoundField; transit?: StoreFoundField; menus?: StoreFoundMenu[] };
+  result: { name?: StoreFoundField; address?: StoreFoundField; phone?: StoreFoundField; map?: StoreFoundField; hours?: StoreFoundField; parking?: StoreFoundField; transit?: StoreFoundField; menus?: StoreFoundMenu[] };
   error: string;
 };
 
@@ -373,6 +373,8 @@ export const api = {
   startStoreFind: (name: string, address: string, postId?: number) =>
     request<StoreFind>("/store-lookup/find", json("POST", { name, address, post_id: postId ?? null })),
   getStoreFind: (id: number) => request<StoreFind>(`/store-lookup/find/${id}`),
+  /** 찾은 메뉴 중 체크한 것(번호)을 남긴다. 다음 초안 때 참고 메뉴로 AI에 넘어간다(메모에는 붙지 않음). */
+  pickStoreMenus: (id: number, menus: number[]) => request<StoreFind>(`/store-lookup/find/${id}/picked`, json("PUT", { menus })),
   /** 이 글에 묶인 가장 최근 가게 찾기 결과(초안 때 자동으로 찾은 것 포함). 없으면 null. */
   getPostStoreLookup: (id: number) => request<StoreFind | null>(`/posts/${id}/store-lookup`, { cache: "no-store" }),
   /** 새 글 꾸미기 기본값: 내가 지난번에 고른 꾸미기(처음이면 plain). */

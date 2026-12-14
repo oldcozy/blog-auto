@@ -90,9 +90,16 @@ export function StoreLookup({
     if (findPicked.parking && result.parking?.found) next.store_parking = result.parking.value;
     if (findPicked.transit && result.transit?.found) next.store_transit = result.transit.value;
     const count = fill(next);
-    const lines = (result.menus ?? []).filter((_, i) => findPicked[`menu${i}`]).map((m) => `${m.name} ${m.price}`.trim());
-    if (lines.length && onMenus) onMenus(lines.join("\n"));
-    setNote(`체크한 ${count + (onMenus ? lines.length : 0)}개를 넣었어요. 출처를 눌러 맞는지 확인해 주세요.`);
+    const indexes = (result.menus ?? []).map((_, i) => i).filter((i) => findPicked[`menu${i}`]);
+    if (postId && find) {
+      // 글 화면: 메모(강조할 점)에 붙이지 않고 참고 메뉴로 저장한다. 다음에 글을 다시 쓸 때 AI가 본다
+      if (indexes.length) api.pickStoreMenus(find.id, indexes).catch((e) => setFindError(errorText(e)));
+      setNote(`체크한 ${count + indexes.length}개를 넣었어요. 메뉴는 글을 다시 쓸 때 AI가 참고해요. 출처를 눌러 맞는지 확인해 주세요.`);
+    } else {
+      const lines = indexes.map((i) => `${result.menus![i].name} ${result.menus![i].price}`.trim());
+      if (lines.length && onMenus) onMenus(lines.join("\n"));
+      setNote(`체크한 ${count + (onMenus ? lines.length : 0)}개를 넣었어요. 출처를 눌러 맞는지 확인해 주세요.`);
+    }
     setFind(null);
     setFindPicked({});
   }
@@ -265,7 +272,7 @@ export function StoreLookup({
             <label key={`${menu.name}-${i}`} style={{ display: "flex", gap: 8, alignItems: "flex-start", margin: "6px 0", fontWeight: "normal" }}>
               <input
                 type="checkbox"
-                disabled={!onMenus}
+                disabled={!onMenus && !postId}
                 checked={findPicked[`menu${i}`] ?? false}
                 onChange={() => setFindPicked((cur) => ({ ...cur, [`menu${i}`]: !cur[`menu${i}`] }))}
               />
@@ -274,7 +281,7 @@ export function StoreLookup({
               </span>
             </label>
           ))}
-          {!onMenus && (find.result.menus ?? []).length > 0 && (
+          {!onMenus && !postId && (find.result.menus ?? []).length > 0 && (
             <p className="muted small" style={{ margin: "6px 0" }}>
               메뉴·가격은 글 만들 때 메모에만 넣을 수 있어요.
             </p>

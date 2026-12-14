@@ -225,3 +225,38 @@ def _post_with_style(client, style: str) -> None:
     response = client.post("/api/posts", files=[("photos", ("a.jpg", buf.getvalue(), "image/jpeg"))],
                            data={"place": "x", "decor_style": style})
     assert response.status_code == 201, response.text
+
+
+def test_new_post_screen_sends_store_name_as_place_and_trial_keeps_its_place(client: TestClient):
+    # 새 글 화면(frontend/app/new/page.tsx)은 장소 칸 없이 가게 이름을 place로 보낸다
+    post_id = _create(client, place="수원 행궁동 시험카페", store_name="수원 행궁동 시험카페")
+    _drain()
+    assert _get(client, post_id)["place"] == "수원 행궁동 시험카페"
+    # 체험단 글: place는 남고 가게 이름이 비어 가게 찾기가 돌지 않는다
+    calls = []
+    FakeProvider_find = FakeProvider.find_store
+    FakeProvider.find_store = lambda self, request: calls.append(request) or FakeProvider_find(self, request)
+    try:
+        trial_post = _create(client, place="브랜드 체험단 상품")
+        _drain()
+    finally:
+        FakeProvider.find_store = FakeProvider_find
+    post = _get(client, trial_post)
+    assert post["place"] == "브랜드 체험단 상품" and post["store_name"] == "" and calls == []
+
+
+def test_picked_menus_go_to_draft_ai_as_reference_not_highlights(client: TestClient, monkeypatch):
+    post_id = _create(client, store_name="행궁 카페", highlights="내가 적은 강조")
+    _drain()
+    job_id = client.get(f"/api/posts/{post_id}/store-lookup").json()["id"]
+    response = client.put(f"/api/store-lookup/find/{job_id}/picked", json={"menus": [0, 0, 7]})  # 중복·없는 번호는 무시
+    assert response.status_code == 200, response.text
+    assert response.json()["result"]["picked"] == [{"name": "대표 메뉴", "price": "12,000원"}]
+    memos = []
+    real = FakeProvider.generate
+    monkeypatch.setattr(FakeProvider, "generate", lambda self, memo, photos, samples: memos.append(memo) or real(self, memo, photos, samples))
+    assert client.post(f"/api/posts/{post_id}/regenerate").status_code == 200
+    _drain()
+    assert memos and memos[-1].found_menus == [{"name": "대표 메뉴", "price": "12,000원"}]
+    assert memos[-1].highlights == "내가 적은 강조"  # 강조할 점에 붙지 않는다
+    assert "[웹에서 찾은 메뉴·가격(출처 확인됨)]" in build_prompt(memos[-1], 1)

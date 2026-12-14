@@ -101,6 +101,18 @@ _STORE_FIELDS = {"address": "address", "phone": "phone", "hours": "hours", "tran
 REFERENCE_TITLE_MAX = 200  # posts.reference_title 길이
 
 
+def _picked_menus(session, post_id: int) -> list[dict]:
+    """글 화면에서 직접 가게를 찾아 체크한 메뉴·가격(StoreLookupJob.result["picked"]). 없으면 빈 목록."""
+    job = session.scalars(
+        select(models.StoreLookupJob)
+        .where(models.StoreLookupJob.post_id == post_id, models.StoreLookupJob.status == models.STORE_DONE)
+        .order_by(models.StoreLookupJob.id.desc())
+        .limit(1)
+    ).first()
+    picked = (job.result or {}).get("picked") if job else None
+    return [{"name": m["name"], "price": m.get("price", "")} for m in (picked or []) if isinstance(m, dict) and m.get("name")]
+
+
 def _pick_reference(
     session, decor_style: str, current_title: str, log: dict, owner_id: int | None = None
 ) -> models.ReferenceStyle | None:
@@ -425,6 +437,7 @@ class _PostJob(_AIJob):
         self.find_result: dict | None = None
         self.find_note = ""
         self.fill: dict[str, str] = {}
+        self.picked_menus = _picked_menus(session, post.id)  # 글 화면에서 직접 찾아 체크한 메뉴(참고 메뉴 길)
         store_blank = not all((post.store_address, post.store_phone, post.store_hours, post.store_transit, post.store_parking))
         if not self.revision and not post.body.strip() and post.store_name.strip() and store_blank and get_settings().store_web_search:
             from app.store_lookup import FindRequest
@@ -440,7 +453,7 @@ class _PostJob(_AIJob):
         provider = get_provider()
         if self.revision:
             return provider.revise(self.memo, self.photo_paths, self.style_samples, self.revision)
-        memo = self.memo
+        memo = replace(self.memo, found_menus=self.picked_menus) if self.picked_menus else self.memo
         if self.lookup_request is not None:
             self.progress = "가게 정보 찾는 중…"
             worker_state.beat(models.WORKER_WORKING, self.progress, post_id=self.row_id)
