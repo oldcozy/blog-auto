@@ -706,6 +706,11 @@ details > summary::after {
   flex: none;
 }
 
+/* ⋯ 같은 아이콘만 있는 summary는 아래 화살표를 붙이지 않는다 */
+details > summary.iconSummary::after {
+  display: none;
+}
+
 details[open] > summary::after {
   transform: rotate(-135deg) translateY(-2px);
 }

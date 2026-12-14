@@ -5,7 +5,7 @@ import { useState } from "react";
 
 import { ConfirmButton } from "@/components/ui/ConfirmButton";
 
-import { ClipVideoCompare, MuseRequests, statusLine, useNow } from "@/components/MusePanel";
+import { MuseRequests, statusLine, useNow } from "@/components/MusePanel";
 import { NewLink } from "@/components/NewLink";
 import { ScopeSwitch, useScope } from "@/components/ScopeSwitch";
 import { SettingsLink } from "@/components/SettingsLink";
@@ -65,7 +65,7 @@ function ClipMenu({ clip, onDeleted, onError }: { clip: Clip; onDeleted: (id: nu
   return (
     <div className={css.cardFoot}>
       <details className={css.cardMenu}>
-        <summary aria-label={`${clipName(clip)} 메뉴`}>⋯</summary>
+        <summary className="iconSummary" aria-label={`${clipName(clip)} 메뉴`}>⋯</summary>
         <div className={css.cardMenuBody}>
           <ConfirmButton
             label="클립 지우기"
@@ -165,7 +165,7 @@ export default function ClipsPage() {
       {clips && clips.length > 0 && (
         <ul className="post-list">
           {clips.map((clip) => (
-            <li key={clip.id}>
+            <li key={clip.id} className={clip.can_edit ? css.cardItem : undefined}>
               <Link href={`/clips/${clip.id}`} className="post-row">
                 <div className="info">
                   <div className="title">{clipName(clip)}</div>
@@ -180,12 +180,12 @@ export default function ClipsPage() {
                       </span>
                     )}
                     {clip.video_url && clip.video_stale && <span>예전 영상</span>}
+                    {clip.muse_result && <span>뮤즈 영상 있음</span>}
                     <span>{dateLabel(clip.created_at)}</span>
                   </div>
                 </div>
                 <Thumb clip={clip} />
               </Link>
-              <ClipVideoCompare sseobomUrl={clip.video_url} request={clip.muse_result} />
               {clip.can_edit && (
                 <ClipMenu clip={clip} onDeleted={(id) => { setMenuError(""); setClips((list) => list && list.filter((c) => c.id !== id)); }} onError={setMenuError} />
               )}
