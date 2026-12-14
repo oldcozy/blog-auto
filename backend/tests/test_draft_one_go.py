@@ -116,7 +116,7 @@ def test_no_lookup_without_name_or_when_all_filled_or_on_rewrite(client: TestCli
     _drain()
     calls = []
     monkeypatch.setattr(FakeProvider, "find_store", lambda self, request: calls.append(request) or {})
-    _create(client, place="")  # 가게 이름도 장소도 없음
+    _create(client)  # 가게 이름 없음
     _drain()
     _create(client, store_name="가게", store_address="a", store_phone="b", store_hours="c", store_transit="d", store_parking="e")
     _drain()  # 칸을 다 적음
@@ -196,7 +196,7 @@ def test_codex_command_line_carries_locked_config(monkeypatch):
 
 
 def test_post_store_lookup_is_null_when_none_and_404_for_missing(client: TestClient):
-    post_id = _create(client, place="")
+    post_id = _create(client)
     _drain()
     assert client.get(f"/api/posts/{post_id}/store-lookup").json() is None
     assert client.get("/api/posts/999999/store-lookup").status_code == 404
@@ -227,50 +227,22 @@ def _post_with_style(client, style: str) -> None:
     assert response.status_code == 201, response.text
 
 
-def test_blank_store_name_searches_by_place_and_fills_name(client: TestClient, monkeypatch):
-    seen = []
-    real = FakeProvider.find_store
-    monkeypatch.setattr(FakeProvider, "find_store", lambda self, request: seen.append(request.name) or real(self, request))
-    post_id = _create(client, place="수원 행궁동 시험카페")
+def test_new_post_screen_sends_store_name_as_place_and_trial_keeps_its_place(client: TestClient):
+    # 새 글 화면(frontend/app/new/page.tsx)은 장소 칸 없이 가게 이름을 place로 보낸다
+    post_id = _create(client, place="수원 행궁동 시험카페", store_name="수원 행궁동 시험카페")
     _drain()
-    assert seen == ["수원 행궁동 시험카페"]  # 찾기 요청 이름 = 메모 장소 글자
-    post = _get(client, post_id)
-    assert post["status"] == "draft" and post["store_name"] == "수원 행궁동 시험카페(가짜 정식 이름)"
-    assert post["store_address"].startswith("경기 수원시")
-    assert client.get(f"/api/posts/{post_id}/store-lookup").json()["name"] == "수원 행궁동 시험카페"
-
-
-def test_user_store_name_is_kept_and_place_not_used(client: TestClient, monkeypatch):
-    seen = []
-    real = FakeProvider.find_store
-    monkeypatch.setattr(FakeProvider, "find_store", lambda self, request: seen.append(request.name) or real(self, request))
-    post_id = _create(client, place="수원 시험", store_name="내가 적은 가게")
-    _drain()
-    assert seen == ["내가 적은 가게"]
-    assert _get(client, post_id)["store_name"] == "내가 적은 가게"  # 찾은 이름이 덮지 않는다
-
-
-def test_non_store_place_drafts_quietly_without_notice(client: TestClient, monkeypatch):
-    from app.store_lookup import finish_find
-
-    monkeypatch.setattr(FakeProvider, "find_store", lambda self, request: finish_find({}))
-    post_id = _create(client, place="제주 여행")
-    _drain()
-    post = _get(client, post_id)
-    assert post["status"] == "draft" and post["body"].strip()
-    assert post["error"] == "" and post["store_name"] == ""
-    assert client.get(f"/api/posts/{post_id}/store-lookup").json() is None  # 빈 결과는 남기지 않는다
-    # 가게 이름 칸에서 온 빈 결과는 지금처럼 안내한다
-    other = _create(client, place="제주 여행", store_name="없는 가게")
-    _drain()
-    assert "가게 정보를 못 찾았어요" in _get(client, other)["error"]
-
-
-def test_find_prompt_tells_ai_to_return_nothing_for_non_store_topics():
-    from app.store_lookup import FindRequest, build_find_prompt
-
-    prompt = build_find_prompt(FindRequest(name="봄 코디"))
-    assert "특정 가게·장소 하나를 가리키지 않으면" in prompt and "name(찾은 가게의 정식 이름)" in prompt
+    assert _get(client, post_id)["place"] == "수원 행궁동 시험카페"
+    # 체험단 글: place는 남고 가게 이름이 비어 가게 찾기가 돌지 않는다
+    calls = []
+    FakeProvider_find = FakeProvider.find_store
+    FakeProvider.find_store = lambda self, request: calls.append(request) or FakeProvider_find(self, request)
+    try:
+        trial_post = _create(client, place="브랜드 체험단 상품")
+        _drain()
+    finally:
+        FakeProvider.find_store = FakeProvider_find
+    post = _get(client, trial_post)
+    assert post["place"] == "브랜드 체험단 상품" and post["store_name"] == "" and calls == []
 
 
 def test_picked_menus_go_to_draft_ai_as_reference_not_highlights(client: TestClient, monkeypatch):

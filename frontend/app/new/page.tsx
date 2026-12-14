@@ -3,7 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 
-import { DecorFields, StoreInputs, storeCount } from "@/components/DecorFields";
+import { DecorFields } from "@/components/DecorFields";
 import { MemoFields } from "@/components/MemoFields";
 import { PhotoPicker, type PickedPhoto } from "@/components/PhotoPicker";
 import { api, ApiError, EMPTY_DECOR, isRedirectingToLogin, refIds, trialApi, type Decor, type Trial } from "@/lib/api";
@@ -46,9 +46,6 @@ function restoredDecor(saved: Partial<Decor> | undefined): Decor {
   return refIds(decor.decor_style).length ? decor : { ...decor, decor_style: "plain" };
 }
 
-/** 가게 이름 칸은 따로 그리므로 접힌 '가게 정보 직접 적기'에 적은 칸 수는 이름을 뺀다. */
-const otherStoreCount = (decor: Decor) => storeCount(decor) - (decor.store_name.trim() ? 1 : 0);
-
 /** 체험단으로 장소/주제 칸 채울 문구: 브랜드가 제목에 없으면 앞에 붙인다. */
 function trialPlace(trial: Trial): string {
   const title = trial.title.trim();
@@ -82,7 +79,6 @@ export default function NewPost() {
   const [submitting, setSubmitting] = useState(false);
   // 선택 영역(꾸미기·가게 정보)은 접어 둔다. 닫는 건 사용자만(휴대폰 한글 입력 중 접히지 않게, 2026-11-29)
   const [decorOpen, setDecorOpen] = useState(false);
-  const [storeOpen, setStoreOpen] = useState(false);
   const [progress, setProgress] = useState<Progress | null>(null);
   const [error, setError] = useState("");
   const [errorIsNetwork, setErrorIsNetwork] = useState(false); // 연결 문제(다시 해 보면 될 수 있음)
@@ -187,7 +183,6 @@ export default function NewPost() {
     setMemo({ ...EMPTY_MEMO, ...offer.memo });
     const decor = restoredDecor(offer.decor);
     setDecor(decor);
-    if (otherStoreCount(decor) > 0) setStoreOpen(true);
     if (decor.decor_style !== "plain") setDecorOpen(true);
     setPhotos(restored);
     const missing = offer.photos.length - restored.length;
@@ -284,7 +279,9 @@ export default function NewPost() {
         (count, total) => setProgress({ kind: "prep", done: count, total }),
       );
       const form = new FormData();
-      Object.entries(memo).forEach(([field, value]) => form.append(field, value));
+      // 새 글 화면에는 장소 칸이 없다: 체험단 글은 체험단 이름이 장소(가게 이름 칸은 비어 가게 찾기가 돌지 않음), 아니면 가게 이름이 장소(AI가 글 주제를 알게)
+      const place = trialId !== null ? memo.place.trim() : decor.store_name.trim() || memo.place.trim();
+      Object.entries({ ...memo, place }).forEach(([field, value]) => form.append(field, value));
       // 사진과 사진별 메모는 목록 순서대로 같은 개수만큼 넣는다
       photos.forEach((photo, index) => {
         form.append("photos", files[index]);
@@ -323,7 +320,7 @@ export default function NewPost() {
     <main>
       <div className="page-head">
         <h1>새 글</h1>
-        <p className="page-lead">사진과 메모만 있으면 AI가 초안을 써요. 메모를 자세히 쓸수록 내 경험에 가까운 글이 나와요.</p>
+        <p className="page-lead">가게 이름을 적고 사진을 올리면 AI가 가게 정보를 찾아 채우고 초안을 써요. 메모를 자세히 쓸수록 내 경험에 가까운 글이 나와요.</p>
       </div>
 
       {phase === "offer" && offer && (
@@ -381,6 +378,23 @@ export default function NewPost() {
             </div>
           )}
 
+          <section className="card" aria-labelledby="store-name-heading">
+            <h2 id="store-name-heading">가게 이름</h2>
+            <p className="card-sub">선택이에요. 적으면 초안을 만들 때 AI가 주소·영업시간·주차 등을 찾아 가게 정보 칸을 채워요. 틀린 칸은 초안이 나온 뒤 글 화면의 가게 정보에서 고쳐요.</p>
+            <label htmlFor="new-store_name" className="sr-only">
+              가게 이름
+            </label>
+            <input
+              id="new-store_name"
+              type="text"
+              maxLength={200}
+              value={decor.store_name}
+              onChange={(e) => setDecor((current) => ({ ...current, store_name: e.target.value }))}
+              disabled={submitting}
+              placeholder="예: 수원 행궁동 ○○카페"
+            />
+          </section>
+
           <section className="card" aria-labelledby="photos-heading">
             <div className="card-head">
               <h2 id="photos-heading">사진</h2>
@@ -414,10 +428,9 @@ export default function NewPost() {
           </section>
 
           <section className="card" aria-labelledby="memo-heading">
-            <h2 id="memo-heading">메모</h2>
-            <p className="card-sub">짧아도 괜찮아요. 내가 직접 느낀 것을 적으면 AI가 지어내지 않아요.</p>
+            <p className="card-sub" id="memo-heading">짧아도 괜찮아요. 내가 직접 느낀 것을 적으면 AI가 지어내지 않아요.</p>
 
-            <MemoFields value={memo} onChange={setMemo} disabled={submitting} />
+            <MemoFields value={memo} onChange={setMemo} disabled={submitting} hidePlace />
 
             {memoTooShort && (
               <p className="notice" role="status">
@@ -426,26 +439,9 @@ export default function NewPost() {
             )}
           </section>
 
-          <section className="card" aria-labelledby="store-name-heading">
-            <h2 id="store-name-heading">가게 이름</h2>
-            <p className="card-sub">선택이에요. 비워 두면 메모의 장소로 가게를 찾아요. 정확히 고르고 싶으면 적어 주세요. 초안을 만들 때 AI가 주소·영업시간·주차 등을 찾아 빈 칸에만 채워요(직접 적은 칸은 그대로).</p>
-            <label htmlFor="new-store_name" className="sr-only">
-              가게 이름
-            </label>
-            <input
-              id="new-store_name"
-              type="text"
-              maxLength={200}
-              value={decor.store_name}
-              onChange={(e) => setDecor((current) => ({ ...current, store_name: e.target.value }))}
-              disabled={submitting}
-              placeholder="예: 수원 행궁동 ○○카페"
-            />
-          </section>
-
           <section className="card" aria-labelledby="options-heading">
             <h2 id="options-heading">더 정하기</h2>
-            <p className="card-sub">안 정해도 초안을 만들 수 있어요. 꾸미기는 지난번에 고른 것으로 시작하고, 가게 정보는 초안이 나온 뒤 글 화면에서 고쳐도 돼요.</p>
+            <p className="card-sub">안 정해도 초안을 만들 수 있어요. 꾸미기는 지난번에 고른 것으로 시작해요.</p>
             <details className="fold" open={decorOpen} onToggle={(e) => setDecorOpen(e.currentTarget.open)}>
               <summary>
                 꾸미기
@@ -461,21 +457,6 @@ export default function NewPost() {
                     setDecor((current) => ({ ...current, decor_style: style }));
                   }}
                   disabled={submitting}
-                />
-              </div>
-            </details>
-            <details className="fold" open={storeOpen} onToggle={(e) => setStoreOpen(e.currentTarget.open)}>
-              <summary>
-                가게 정보 직접 적기
-                <span className="hint">{otherStoreCount(decor) ? `${otherStoreCount(decor)}칸 적음` : "선택 · 비워 두면 AI가 찾아요"}</span>
-              </summary>
-              <div style={{ padding: "4px 0 12px" }}>
-                <StoreInputs
-                  value={decor}
-                  onChange={(store) => setDecor((current) => ({ ...current, ...store }))}
-                  disabled={submitting}
-                  hideName
-                  onMenus={(lines) => setMemo((current) => ({ ...current, highlights: current.highlights.trim() ? `${current.highlights.trim()}\n${lines}` : lines }))}
                 />
               </div>
             </details>

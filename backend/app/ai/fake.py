@@ -95,7 +95,6 @@ class FakeProvider:
         """가짜 검색 결과: 출처 있는 값 몇 개와 출처 없는 값 하나(finish_find가 버리는지 보려고)를 돌려준다."""
         base = "https://example.com/fake-store"
         return finish_find({
-            "name": {"value": f"{request.name}(가짜 정식 이름)", "source": base, "date": ""},
             "address": {"value": "경기 수원시 팔달구 행궁로 1(가짜)", "source": base, "date": ""},
             "phone": {"value": "031-000-0000", "source": base, "date": ""},
             "map": {"value": "https://map.naver.com/p/entry/place/1", "source": "https://map.naver.com/p/entry/place/1", "date": ""},

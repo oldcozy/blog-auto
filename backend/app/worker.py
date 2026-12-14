@@ -437,15 +437,12 @@ class _PostJob(_AIJob):
         self.find_result: dict | None = None
         self.find_note = ""
         self.fill: dict[str, str] = {}
-        self.from_place = False  # 가게 이름 칸이 비어 메모 '장소'로 찾는 경우(가게가 아닌 주제일 수 있다)
         self.picked_menus = _picked_menus(session, post.id)  # 글 화면에서 직접 찾아 체크한 메뉴(참고 메뉴 길)
         store_blank = not all((post.store_address, post.store_phone, post.store_hours, post.store_transit, post.store_parking))
-        find_name = post.store_name.strip() or post.place.strip()
-        if not self.revision and not post.body.strip() and find_name and store_blank and get_settings().store_web_search:
+        if not self.revision and not post.body.strip() and post.store_name.strip() and store_blank and get_settings().store_web_search:
             from app.store_lookup import FindRequest
 
-            self.from_place = not post.store_name.strip()
-            self.lookup_request = FindRequest(name=find_name[:100], address=post.store_address.strip())
+            self.lookup_request = FindRequest(name=post.store_name.strip(), address=post.store_address.strip())
         # display_path가 모자이크를 새로 만들었으면 찾은 얼굴 수(faces_found)를 남긴다
         session.commit()
         if self.revision:
@@ -479,10 +476,6 @@ class _PostJob(_AIJob):
             logger.warning("store lookup in draft failed, drafting without it: %s", exc, extra=self.log)
             self.find_note = STORE_NOT_FOUND_NOTICE
             return self.memo
-        if self.from_place and found["name"]["found"]:
-            fill["name"] = found["name"]["value"]  # 가게 이름 칸이 빈 글에만(save가 다시 확인)
-        if self.from_place and not fill and not menus:
-            return self.memo  # 장소가 가게가 아닐 수 있다: 안내 없이, 찾은 결과도 남기지 않고 초안만 쓴다
         self.find_result = found
         self.fill = fill
         if not self.fill and not menus:
@@ -492,9 +485,6 @@ class _PostJob(_AIJob):
             attr: self.fill[key] for key, attr in _STORE_FIELDS.items()
             if key in self.fill and not getattr(store, attr).strip()
         })
-        if "name" in self.fill and not store.name.strip():
-            filled = replace(filled, name=self.fill["name"][:200])
-        self.memo = replace(self.memo, store=filled)  # 제목 보정(fix_title)이 찾은 가게 이름을 쓴다
         return replace(self.memo, store=filled, found_menus=menus)
 
     def locked(self, session, log: dict) -> models.Post | None:
@@ -538,9 +528,9 @@ class _PostJob(_AIJob):
                 photo.caption = caption
         if self.find_result is not None:
             # 찾은 값은 체크 없이 빈 칸에만. 사용자가 적은 칸(초안을 쓰는 사이 적은 것 포함)은 덮어쓰지 않는다
-            for key, attr in {"name": "name", **_STORE_FIELDS}.items():
+            for key, attr in _STORE_FIELDS.items():
                 if key in self.fill and not (getattr(post, f"store_{attr}") or "").strip():
-                    setattr(post, f"store_{attr}", self.fill[key][:200] if key == "name" else self.fill[key])
+                    setattr(post, f"store_{attr}", self.fill[key])
             # 글 화면 가게 정보 카드가 출처 링크를 보여 주도록 찾은 결과를 남긴다
             session.add(models.StoreLookupJob(
                 owner_id=post.owner_id, post_id=post.id, status=models.STORE_DONE, name=self.lookup_request.name[:100],

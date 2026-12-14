@@ -14,12 +14,15 @@ export function MemoFields({
   onChange,
   disabled,
   idPrefix = "",
+  hidePlace,
 }: {
   value: MemoText;
   onChange: (next: MemoText) => void;
   disabled?: boolean;
   /** 한 화면에 다른 칸과 id가 겹치지 않게 붙이는 말(글 화면은 "memo-"). */
   idPrefix?: string;
+  /** 새 글 화면은 '장소 / 주제' 칸을 그리지 않는다(가게 이름을 장소로 넘김, 2026-12-14). 값은 그대로 value에 남는다. */
+  hidePlace?: boolean;
 }) {
   const text: MemoText = {
     place: value.place,
@@ -34,13 +37,17 @@ export function MemoFields({
 
   return (
     <>
-      <label htmlFor={id("place")} style={{ marginTop: 0 }}>
-        장소 / 주제
-        <span className="hint">{MEMO_HINTS.place.hint}</span>
-      </label>
-      <input id={id("place")} name="place" type="text" maxLength={200} value={text.place} onChange={set("place")} disabled={disabled} />
+      {!hidePlace && (
+        <>
+          <label htmlFor={id("place")} style={{ marginTop: 0 }}>
+            장소 / 주제
+            <span className="hint">{MEMO_HINTS.place.hint}</span>
+          </label>
+          <input id={id("place")} name="place" type="text" maxLength={200} value={text.place} onChange={set("place")} disabled={disabled} />
+        </>
+      )}
 
-      <label htmlFor={id("impression")}>
+      <label htmlFor={id("impression")} style={hidePlace ? { marginTop: 0 } : undefined}>
         한 줄 감상
         <span className="hint">{MEMO_HINTS.impression.hint}</span>
       </label>
