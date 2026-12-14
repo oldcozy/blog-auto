@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Annotated, Literal
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session, selectinload
@@ -24,7 +24,7 @@ from app.cover import ANCHORS as COVER_ANCHORS
 from app.cover import MOVES as COVER_MOVES
 from app.cover import CoverError, CoverFontError, render_cover
 from app.db import get_session
-from app import muse_results
+from app import muse_results, store_lookup
 from app.trials import post_link as trial_post_link
 from app.images import FaceBlurError, InvalidImage, display_path, ensure_blurred, make_blurred, process_image
 from app.routes_common import (
@@ -494,6 +494,31 @@ def set_store(post_id: int, data: StoreUpdate, session: Session = Depends(get_se
     session.commit()
     logger.info("store info saved", extra={"job_id": post.id, "stage": "store"})
     return post
+
+
+@router.get("/store-lookup")
+def store_lookup_search(q: Annotated[str, Query(min_length=1, max_length=100)],
+                        user: models.User = Depends(current_user)) -> list[dict]:
+    """가게 찾기(이슈 #34): 네이버 공식 지역검색으로 후보 최대 5곳. 키가 없으면 503."""
+    query = q.strip()
+    if not query:
+        raise HTTPException(422, "가게 이름을 적어 주세요")
+    if not (settings.naver_search_client_id and settings.naver_search_client_secret):
+        raise HTTPException(503, "네이버 검색 키가 없어요")
+    try:
+        return store_lookup.search_places(query, settings.naver_search_client_id, settings.naver_search_client_secret)
+    except store_lookup.LookupError_ as error:
+        raise HTTPException(502, str(error)) from None
+
+
+class StorePasteIn(BaseModel):
+    text: str = Field(max_length=store_lookup.MAX_PASTE_CHARS)
+
+
+@router.post("/store-lookup/parse")
+def store_lookup_parse(data: StorePasteIn, user: models.User = Depends(current_user)) -> dict:
+    """플레이스에서 복사해 붙여 넣은 글자를 규칙으로 나눈다(AI 호출 없음)."""
+    return store_lookup.parse_paste(data.text)
 
 
 @router.post("/posts/{post_id}/cancel", response_model=PostOut)

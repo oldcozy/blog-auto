@@ -168,6 +168,12 @@ export const STORE_KEYS = [
   "store_parking",
 ] as const satisfies readonly (keyof StoreFields)[];
 
+/** 가게 찾기(네이버 공식 지역검색) 후보 한 곳. */
+export type StorePlace = { name: string; category: string; address: string; phone: string; link: string };
+
+/** 플레이스에서 복사한 글자를 규칙으로 나눈 결과(없는 값은 빈 값). */
+export type StorePasteParsed = { hours: string; parking: string; transit: string; menus: { name: string; price: string }[] };
+
 /** 글에서 가게 정보 칸만 뽑는다. */
 export const pickStore = (post: Pick<Post, keyof StoreFields>): StoreFields =>
   Object.fromEntries(STORE_KEYS.map((key) => [key, post[key]])) as StoreFields;
@@ -345,6 +351,10 @@ export const api = {
   /** 가게 정보만 저장(AI를 다시 돌리지 않음). 초안·승인·올림 상태에서. base가 다르면 409. */
   setStore: (id: number, store: Partial<StoreFields>, base?: string) =>
     request<Post>(`/posts/${id}/store`, json("PUT", { ...store, base_updated_at: base })),
+  /** 가게 찾기: 네이버 공식 지역검색 후보 최대 5곳. 키가 없으면 503. */
+  searchStores: (q: string) => request<StorePlace[]>(`/store-lookup?q=${encodeURIComponent(q)}`),
+  /** 붙여 넣은 플레이스 글자를 규칙으로 나눈다(AI 호출 없음). */
+  parseStorePaste: (text: string) => request<StorePasteParsed>("/store-lookup/parse", json("POST", { text })),
   setBlogUrl: (id: number, blogUrl: string) => request<Post>(`/posts/${id}/blog-url`, json("PUT", { blog_url: blogUrl })),
   unpublish: (id: number) => request<Post>(`/posts/${id}/unpublish`, json("POST")),
   cancel: (id: number) => request<Post>(`/posts/${id}/cancel`, json("POST")),
