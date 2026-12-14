@@ -134,7 +134,10 @@ def _run_codex(monkeypatch, tmp_path, web: bool):
 
 def test_codex_turns_web_search_on_only_for_store_find(monkeypatch, tmp_path):
     cmd, result = _run_codex(monkeypatch, tmp_path, True)
-    assert cmd[cmd.index("-c") + 1] == 'web_search="live"' and "read-only" in cmd
+    assert 'web_search="live"' in cmd and "read-only" in cmd
     assert result["hours"]["found"] is True
-    cmd, _ = _run_codex(monkeypatch, tmp_path, False)
-    assert "-c" not in cmd
+    # 꺼 두면 AI를 아예 부르지 않는다(다른 호출은 web_search="disabled", test_store_lookup.py)
+    import pytest
+    from app.ai.base import AIError
+    with pytest.raises(AIError):
+        _run_codex(monkeypatch, tmp_path, False)
