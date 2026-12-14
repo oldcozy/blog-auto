@@ -29,7 +29,7 @@ from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
 from app import models
-from app import muse
+from app import muse, muse_spec
 from app.auth import current_user
 from app.clips.media import ffprobe_bin
 from app.config import get_settings
@@ -52,7 +52,7 @@ REQUEST_ID_MAX = 2 ** 31 - 1  # 이보다 큰 id는 없다(Postgres integer). �
 RECEIVABLE = (models.MUSE_TAKEN, models.MUSE_DONE)
 TOO_LARGE = "파일을 하나씩 올려 주세요(요청 한 번에 95MB까지)"
 VIDEO_FORMATS = {"mov", "mp4", "m4a", "3gp", "3g2", "mj2"}  # ffprobe format_name "mov,mp4,m4a,3gp,3g2,mj2"
-VARIANT_LABELS = {"with_subs": "뮤즈 영상", "no_subs": "예전 자막 없는 판"}
+VARIANT_LABELS = {"with_subs": "뮤즈 영상", "no_subs": "예전 자막 없는 판", "with_voice": "목소리 입힌 영상"}
 
 
 class UploadRejected(Exception):
@@ -293,9 +293,24 @@ def _receivable(session: Session, request_id: int, owner_id: int, *, lock: bool 
     return item
 
 
-def _owns_request(request_id: int, owner_id: int) -> bool:
+def _request_spec(request_id: int, owner_id: int) -> tuple[bool, dict | None]:
+    """(받을 수 있는 요청인가, 그 요청의 spec)."""
     with SessionLocal() as session:
-        return _receivable(session, request_id, owner_id) is not None
+        item = _receivable(session, request_id, owner_id)
+        return (item is not None, item.spec if item is not None and isinstance(item.spec, dict) else None)
+
+
+def _check_kind(spec: dict | None, body: _Body, checked: dict[str, _Checked]) -> None:
+    """요청 종류에 맞는 칸만 받는다: 목소리 요청은 with_voice만(길이는 원본과 ±0.5초), 그 밖은 with_voice를 받지 않는다."""
+    allowed = muse_spec.expected_variants(spec)
+    wrong = [name for name in body.files if name not in allowed]
+    if wrong:
+        raise UploadRejected(400, f"이 요청에는 {' 또는 '.join(allowed)} 영상만 올릴 수 있어요")
+    if checked and muse_spec.kind_of(spec) == muse_spec.KIND_VOICE:
+        expected = float(spec.get("video_seconds") or 0)
+        got = checked["with_voice"].seconds
+        if abs(got - expected) > muse_spec.VOICE_LENGTH_TOLERANCE:
+            raise UploadRejected(422, f"영상 길이가 원본({expected:.1f}초)과 {muse_spec.VOICE_LENGTH_TOLERANCE}초보다 많이 달라요({got:.1f}초)")
 
 
 def _notes(body: _Body) -> str | None:
@@ -423,16 +438,19 @@ async def receive_results(request: Request):
             raise UploadRejected(400, "request_id(피드 항목 id)가 필요해요")
         notes = _notes(body)
         if not any(item.size > 0 for item in body.files.values()):
-            raise UploadRejected(400, "with_subs나 no_subs 영상을 하나 이상 올려 주세요")
+            raise UploadRejected(400, "with_subs(목소리 요청은 with_voice) 영상을 하나 이상 올려 주세요")
         for variant in [name for name, item in body.files.items() if item.size == 0]:  # 빈 칸은 안 보낸 것으로
             body.files.pop(variant).path.unlink(missing_ok=True)
         # 숫자 10자리 이하·2^31-1 이하만(문자·음수·너무 큰 수는 없는 요청과 같은 404)
         if not (raw_id.isascii() and raw_id.isdigit() and len(raw_id) <= 10 and int(raw_id) <= REQUEST_ID_MAX):
             return muse._not_found()
         request_id = int(raw_id)
-        if not await run_in_threadpool(_owns_request, request_id, owner_id):
+        owned, spec = await run_in_threadpool(_request_spec, request_id, owner_id)
+        if not owned:
             return muse._not_found()
+        _check_kind(spec, body, {})  # 칸 이름이 틀린 것은 영상을 읽기 전에 거른다
         checked = await run_in_threadpool(_check_all, body)
+        _check_kind(spec, body, checked)
         stored = await run_in_threadpool(_store, request_id, owner_id, body, checked, notes)
         if stored is None:
             return muse._not_found()

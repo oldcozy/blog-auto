@@ -963,7 +963,7 @@ class MuseRequest(Base):
     )
 
 
-MUSE_VARIANTS = ("with_subs", "no_subs")  # 뮤즈 결과 영상: 자막 있음 / 없음
+MUSE_VARIANTS = ("with_subs", "no_subs", "with_voice")  # 뮤즈 결과 영상: 자막 있음 / 없음(예전) / 목소리 입힌 판(kind=voice 요청)
 
 
 class MuseResult(Base):

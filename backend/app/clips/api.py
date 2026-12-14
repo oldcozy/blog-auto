@@ -119,6 +119,10 @@ class ClipMuseAction(ClipAction):
     note: str = Field(default="", max_length=200)  # 뮤즈에게 남길 메모(선택)
 
 
+class ClipMuseVoiceAction(ClipMuseAction):
+    voice: str = Field(default="", max_length=40)  # 뮤즈 목소리 이름(빈 값이면 지난번 고른 것, 없으면 기본값)
+
+
 class ConceptIn(BaseModel):
     title: str = Field(min_length=1, max_length=60)
     idea: str = Field(default="", max_length=200)
@@ -219,6 +223,11 @@ class ClipOut(BaseModel):
     # 이 클립으로 맡긴 요청 중 결과 영상이 있는 가장 최근 것(읽기 전용, 목록에서 써봄/뮤즈 비교용). 없으면 null. 자기 클립만
     muse_result: dict | None = None
     muse_connected: bool = False  # 켜진 뮤즈 열쇠가 있는가(자기 클립만, 없으면 [뮤즈에게 맡기기]를 막는다)
+    # 목소리 입히기(kind=voice) 요청: muse·muse_result와 같은 모양, 자막 요청과 따로 센다
+    muse_voice: dict | None = None
+    muse_voice_result: dict | None = None
+    muse_voice_last: str = ""  # 지난번 고른 목소리(없으면 기본값). 자기 클립만
+    muse_voice_blocked: str = ""  # 목소리를 입힐 수 없는 까닭(녹음한 목소리가 들어 있을 때). 자기 클립만
     muse_video_count: int = 0  # 클립을 지우면 같이 지워질 뮤즈 결과 영상 수(자기 클립만, 확인 문구용)
 
 
@@ -320,7 +329,9 @@ def plan_out(plan: dict | None) -> dict:
 
 
 def clip_out(clip: models.Clip, user: models.User, muse: dict | None = None, connected: bool = False,
-             muse_result: dict | None = None, muse_videos: int = 0) -> ClipOut:
+             muse_result: dict | None = None, muse_videos: int = 0,
+             muse_voice: dict | None = None, muse_voice_result: dict | None = None,
+             voice_last: str = "") -> ClipOut:
     owner = clip.owner
     post = clip.post
     blog_url = (post.blog_url or "") if post else ""
@@ -357,6 +368,10 @@ def clip_out(clip: models.Clip, user: models.User, muse: dict | None = None, con
         muse_result=muse_result if clip.owner_id == user.id else None,
         muse_connected=connected if clip.owner_id == user.id else False,
         muse_video_count=muse_videos if clip.owner_id == user.id else 0,
+        muse_voice=muse_voice if clip.owner_id == user.id else None,
+        muse_voice_result=muse_voice_result if clip.owner_id == user.id else None,
+        muse_voice_last=voice_last if clip.owner_id == user.id else "",
+        muse_voice_blocked=muse_api.recorded_voice_reason(clip) if clip.owner_id == user.id else "",
     )
 
 
@@ -365,6 +380,9 @@ class MuseExtra(NamedTuple):
     results: dict[int, dict]
     videos: dict[int, int]
     connected: bool
+    voice_requests: dict[int, dict] = {}
+    voice_results: dict[int, dict] = {}
+    voice_last: str = ""
 
 
 def _muse_videos(session: Session, clip_ids: list[int], owner_id: int) -> dict[int, int]:
@@ -383,12 +401,16 @@ def _muse_extra(session: Session, clips: list[models.Clip], user: models.User) -
     """자기 클립의 뮤즈 요청(클립마다 최근 것·결과가 있는 최근 것)·결과 영상 수와 열쇠 연결 여부(한 번에 읽는다)."""
     own = [clip.id for clip in clips if clip.owner_id == user.id]
     return MuseExtra(requests=muse_api.clip_requests(session, own), results=muse_api.clip_result_requests(session, own),
-                     videos=_muse_videos(session, own, user.id), connected=muse_api.connected(session, user.id))
+                     videos=_muse_videos(session, own, user.id), connected=muse_api.connected(session, user.id),
+                     voice_requests=muse_api.clip_requests(session, own, voice=True),
+                     voice_results=muse_api.clip_result_requests(session, own, voice=True),
+                     voice_last=muse_api.last_voice(session, user.id))
 
 
 def _clip_out(clip: models.Clip, user: models.User, extra: MuseExtra) -> ClipOut:
     return clip_out(clip, user, extra.requests.get(clip.id), extra.connected, extra.results.get(clip.id),
-                    extra.videos.get(clip.id, 0))
+                    extra.videos.get(clip.id, 0), extra.voice_requests.get(clip.id), extra.voice_results.get(clip.id),
+                    extra.voice_last)
 
 
 def _query():
@@ -725,6 +747,21 @@ def entrust_muse(
     if problem:
         raise HTTPException(422, problem)
     muse_api.entrust_clip(session, clip, user, data.note)
+    return _fresh(session, clip_id, user)
+
+
+@router.post("/clips/{clip_id}/muse-voice", response_model=ClipOut)
+def entrust_muse_voice(
+    clip_id: int, data: ClipMuseVoiceAction, session: Session = Depends(get_session),
+    user: models.User = Depends(current_user),
+) -> ClipOut:
+    """[뮤즈에게 목소리 입히기]: 완성된 써봄 영상에 뮤즈가 목소리만 입혀 돌려주게 맡긴다(app/muse.py entrust_voice).
+    녹음한 목소리가 들어 있으면 409, 남의 클립은 403."""
+    clip = _get(clip_id, session, user, lock=True)
+    _require(clip, models.CLIP_DONE)
+    _check_not_stale(clip, data.base_updated_at)
+    voice = data.voice.strip() or muse_api.last_voice(session, user.id)
+    muse_api.entrust_voice(session, clip, user, voice, data.note)
     return _fresh(session, clip_id, user)
 
 

@@ -10,6 +10,7 @@ import {
   MUSE_DELETE_LABEL,
   MuseNotes,
   MuseResultVideos,
+  MuseVoiceCard,
   MuseStaleNotice,
   MuseStatusBadge,
   museDeleteKey,
@@ -57,6 +58,7 @@ import {
   MUSE_VARIANT_LABEL,
   museApi,
   museOpen,
+  type ClipWithVoice,
   museReceivedAt,
   museResultUrl,
   museSince,
@@ -242,14 +244,27 @@ export default function ClipPage() {
 
   // 뮤즈 상태 다시 읽기(12-14 점검 2번): 맡긴 동안(대기·만드는 중)은 30초, 끝난 뒤에도 60초마다(뮤즈가 결과를 바꿔 보내면 보이게),
   // 탭·창으로 돌아오면 바로. 고치던 장면표는 건드리지 않고 뮤즈 칸만 바꾼다.
-  const museInFlight = museOpen(clip?.muse);
-  const museKnown = Boolean(clip?.can_edit && (clip?.muse || clip?.muse_result));
+  const voiceFields = clip as ClipWithVoice | null;
+  const museInFlight = museOpen(clip?.muse) || museOpen(voiceFields?.muse_voice);
+  const museKnown = Boolean(clip?.can_edit && (clip?.muse || clip?.muse_result || voiceFields?.muse_voice || voiceFields?.muse_voice_result));
   usePolling(
     async (live) => {
       const data = await clipApi.get(id);
       if (!live()) return false;
+      const voice = data as ClipWithVoice;
       setClip((current) =>
-        current ? { ...current, muse: data.muse, muse_result: data.muse_result, muse_connected: data.muse_connected } : current,
+        current
+          ? ({
+              ...current,
+              muse: data.muse,
+              muse_result: data.muse_result,
+              muse_connected: data.muse_connected,
+              muse_voice: voice.muse_voice,
+              muse_voice_result: voice.muse_voice_result,
+              muse_voice_last: voice.muse_voice_last,
+              muse_voice_blocked: voice.muse_voice_blocked,
+            } as Clip)
+          : current,
       );
       return true;
     },
@@ -776,6 +791,17 @@ export default function ClipPage() {
                 </>
               )}
             </VideoCard>
+
+            {clip.can_edit && draft.maker === "sseobom" && (
+              <MuseVoiceCard
+                clip={clip as ClipWithVoice}
+                now={now}
+                busy={busy}
+                blockedNote={dirty ? "저장하지 않은 고침이 있어요. 저장한 뒤 맡겨 주세요." : undefined}
+                onClip={(next) => accept(next, dirty)}
+                onError={setError}
+              />
+            )}
 
             {clip.can_edit && (
               <VideoCard

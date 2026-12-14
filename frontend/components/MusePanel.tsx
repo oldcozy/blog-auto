@@ -4,20 +4,26 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 
 import {
+  MUSE_NOTE_MAX,
   MUSE_OPEN_POLL_MS,
   MUSE_STATUS_LABEL,
+  MUSE_VOICES,
+  MUSE_VOICE_DEFAULT,
   MUSE_VARIANT_LABEL,
   elapsedLabel,
   museApi,
   museOpen,
+  museVoiceLabel,
   museReceivedAt,
   museResultUrl,
   museSince,
   museStale,
   museTime,
+  type ClipWithVoice,
   type MuseRequest,
   type MuseResult,
 } from "@/lib/api/muse";
+import { clipApi } from "@/lib/api/clips";
 import { usePolling } from "@/lib/poll";
 import { ConfirmButton } from "@/components/ui/ConfirmButton";
 
@@ -333,3 +339,193 @@ export function MuseRequests() {
     </section>
   );
 }
+
+
+/**
+ * [뮤즈에게 목소리 입히기](12-15 #51): 완성된 써봄 영상에 뮤즈가 목소리만 입혀 같은 길이 MP4로 돌려준다.
+ * 목소리는 8개 중 고르고 지난번 고른 목소리가 기본이다. 녹음한 목소리가 들어 있으면 막고 까닭을 보여 준다.
+ * 결과는 "써봄 영상 / 목소리 입힌 영상"을 나란히 보여 주고, 뮤즈가 알려 준 notes(넘친 장면 등)도 보여 준다.
+ */
+export function MuseVoiceCard({
+  clip,
+  now,
+  busy,
+  blockedNote,
+  onClip,
+  onError,
+}: {
+  clip: ClipWithVoice;
+  now: number;
+  busy: boolean;
+  /** 저장하지 않은 고침이 있으면 그 까닭(있으면 버튼을 막는다). */
+  blockedNote?: string;
+  onClip: (next: ClipWithVoice) => void;
+  onError: (message: string) => void;
+}) {
+  const request = clip.muse_voice ?? null;
+  const shown = clip.muse_voice_result ?? (request?.results.length ? request : null);
+  const result = shown?.results.find((r) => r.variant === "with_voice") ?? null;
+  const working = museOpen(request);
+  const last = clip.muse_voice_last || MUSE_VOICE_DEFAULT;
+  const [voice, setVoice] = useState<string>(last);
+  const [note, setNote] = useState("");
+  const [sending, setSending] = useState(false);
+  // 지난번 고른 목소리가 서버에서 바뀌어 오면(다른 기기에서 맡긴 경우) 아직 안 만졌을 때만 따라간다
+  const [touched, setTouched] = useState(false);
+  useEffect(() => {
+    if (!touched) setVoice(last);
+  }, [last, touched]);
+
+  const hasVideo = Boolean(clip.video_url) && !clip.video_stale;
+  const blocked = clip.muse_voice_blocked || "";
+  if (!clip.can_edit) return null;
+  if (!hasVideo && !shown && !request) return null;
+
+  const send = async () => {
+    setSending(true);
+    try {
+      onClip(await museApi.entrustVoice(clip.id, clip.updated_at, voice, note.trim()));
+      setNote("");
+      setTouched(false);
+    } catch (e) {
+      onError((e as Error).message);
+    } finally {
+      setSending(false);
+    }
+  };
+  const cancel = async () => {
+    if (!request) return;
+    try {
+      await museApi.cancel(request.id);
+      onClip(await clipApi.get(clip.id));
+    } catch (e) {
+      onError((e as Error).message);
+    }
+  };
+  const remove = async (id: number) => {
+    try {
+      await museApi.remove(id);
+      onClip(await clipApi.get(clip.id));
+    } catch (e) {
+      onError((e as Error).message);
+    }
+  };
+
+  const disabled = busy || sending || Boolean(blocked) || Boolean(blockedNote) || !hasVideo || request?.status === "taken";
+  return (
+    <section className="card" aria-labelledby="muse-voice-heading">
+      <h2 id="muse-voice-heading">뮤즈 목소리</h2>
+      <p className="card-sub">
+        써봄 영상의 그림·자막·음악·길이는 그대로 두고 뮤즈가 목소리만 입혀 돌려줘요. 음악은 목소리가 나올 때 줄여요. {MUSE_VOICE_HINT}
+      </p>
+      {blocked && (
+        <p className="notice warn" role="note">
+          {blocked}
+        </p>
+      )}
+      {!blocked && blockedNote && <p className="hint">{blockedNote}</p>}
+      {request && (
+        <p className="hint" style={{ margin: "0 0 8px" }}>
+          <MuseStatusBadge request={request} /> {museVoiceLabel(request.voice)} · {statusLine(request, now)}
+        </p>
+      )}
+      <MuseStaleNotice request={request} now={now} />
+      {hasVideo && !blocked && (
+        <>
+          <label htmlFor="muse-voice-pick">목소리 고르기</label>
+          <select
+            id="muse-voice-pick"
+            value={voice}
+            disabled={disabled || working}
+            onChange={(e) => {
+              setVoice(e.target.value);
+              setTouched(true);
+            }}
+          >
+            {MUSE_VOICES.map((v) => (
+              <option key={v.key} value={v.key}>
+                {v.label}
+                {v.key === last ? " (지난번)" : ""}
+              </option>
+            ))}
+          </select>
+          {!working && (
+            <>
+              <label htmlFor="muse-voice-note">
+                뮤즈에게 남길 메모 <span className="hint">선택, {MUSE_NOTE_MAX}자까지</span>
+              </label>
+              <textarea id="muse-voice-note" rows={2} maxLength={MUSE_NOTE_MAX} value={note} disabled={disabled} onChange={(e) => setNote(e.target.value)} />
+            </>
+          )}
+        </>
+      )}
+      <div className="actions">
+        {hasVideo && !blocked && (
+          working && request?.status === "waiting" ? (
+            <ConfirmButton
+              tone="cancel"
+              label="목소리를 바꿔 다시 맡기기"
+              what={`${museTime(museSince(request))}에 맡긴 대기 중 요청을 취소하고 ${museVoiceLabel(voice)} 목소리로 새로 맡겨요.`}
+              disabled={disabled}
+              onConfirm={send}
+              onError={onError}
+            />
+          ) : (
+            <button type="button" className="btn primary" disabled={disabled} onClick={send}>
+              {result ? "목소리 다시 입히기" : "뮤즈에게 목소리 입히기"}
+            </button>
+          )
+        )}
+        {working && <ConfirmButton tone="cancel" label={MUSE_CANCEL_LABEL} what={MUSE_CANCEL_WHAT} disabled={busy || sending} onConfirm={cancel} onError={onError} />}
+      </div>
+      {result && shown && (
+        <div>
+          <p className="hint" style={{ margin: "12px 0 0" }}>
+            <MuseStatusBadge request={shown} /> {museVoiceLabel(shown.voice)} · {statusLine(shown, now)}
+          </p>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 12, marginTop: 8 }}>
+            <figure style={{ margin: 0 }}>
+              <figcaption className="muted small" style={{ marginBottom: 6 }}>
+                써봄 영상 · {secondsLabel(clip.video_seconds)}
+              </figcaption>
+              {clip.video_url ? (
+                <video src={clip.video_url} controls playsInline preload="metadata" className={css.museVideo} style={{ aspectRatio: "9 / 16" }} />
+              ) : (
+                <p className="hint">써봄 영상을 지웠어요.</p>
+              )}
+            </figure>
+            <figure style={{ margin: 0 }}>
+              <figcaption className="muted small" style={{ marginBottom: 6 }}>
+                {MUSE_VARIANT_LABEL[result.variant]} · {secondsLabel(result.seconds)} · {sizeLabel(result.size_bytes)}
+              </figcaption>
+              <video
+                src={museResultUrl(result)}
+                controls
+                playsInline
+                preload="metadata"
+                className={css.museVideo}
+                style={{ aspectRatio: result.width && result.height ? `${result.width} / ${result.height}` : "9 / 16" }}
+              />
+            </figure>
+          </div>
+          <div className="actions">
+            <a className="btn small grow" href={museResultUrl(result, true)} download>
+              목소리 입힌 영상 내려받기
+            </a>
+            <ConfirmButton
+              label="목소리 영상 지우기"
+              what={museDeleteWhat(shown, request)}
+              key={museDeleteKey(shown, request)}
+              disabled={busy || sending}
+              onConfirm={() => remove(shown.id)}
+              onError={onError}
+            />
+          </div>
+          {shown.notes && <MuseNotes notes={shown.notes} />}
+        </div>
+      )}
+    </section>
+  );
+}
+
+const MUSE_VOICE_HINT = "뮤즈는 10분 안쪽에 가져가고, 다 만들면 여기 보여요.";

@@ -42,6 +42,26 @@ INSTRUCTIONS = (
     "목소리는 script를 한 흐름으로 낱말 그대로 읽고, 장면 전환만 scenes의 at·seconds에 맞추세요. "
     "문장을 고치거나 줄이거나 더하지 마세요. 자막 글도 scenes 그대로입니다. "
     "바꾼 것은 결과 올릴 때 notes로 알려 주세요. 바꾼 것이 없어도 notes에 '바꾼 것 없음'이라고 적어 주세요")
+VOICE_INSTRUCTIONS = (
+    "영상의 그림·자막·음악·길이는 바꾸지 말고 목소리만 더한다. 음악은 목소리가 나올 때 줄인다. "
+    "script를 한 흐름으로 낱말 그대로 읽고(문장을 고치거나 더하지 마세요), 각 장면의 목소리는 scenes의 at·seconds 안에 맞춥니다. "
+    "목소리가 장면보다 길면 읽기 속도 → 문장 줄이기 → 그대로 두고 notes에 알리기 순서로 처리하고, "
+    "결과(with_voice)는 영상 길이 ±0.5초 안으로 올려 주세요")
+VOICES = {  # 뮤즈 목소리 이름 → 화면에 보이는 한국어 느낌(첫째가 기본값)
+    "bright-female": "밝고 능청맞은 여자",
+    "lively-female": "활기찬 여자",
+    "warm-female": "따뜻한 여자",
+    "nasal-female": "비음 개성 여자",
+    "comic-male": "느긋한 코믹 남자",
+    "rough-male": "투박한 남자",
+    "resonant-male": "울림 있는 남자",
+    "deep-narrator": "깊은 내레이터",
+}
+DEFAULT_VOICE = "bright-female"
+KIND_CLIP, KIND_VOICE = "clip", "voice"
+VOICE_OUTPUTS = ["with_voice"]
+VOICE_LENGTH_TOLERANCE = 0.5  # 결과 길이가 원본과 이만큼(초) 넘게 다르면 422
+VIDEO_KIND = "w"  # 서명 주소 종류: 써봄이 만든 완성 MP4(id = 요청 id, kind가 voice인 요청만)
 OUTPUTS = ["with_subs"]  # 12-12 사용자 결정: 뮤즈는 자막 있는 판 하나만 만든다
 REFERENCE_NOTE = "참고용: 뮤즈가 똑같이 따르기 어려워 비슷하게만 맞춰 주세요"
 SAMPLE_KINDS = {"s": "title", "t": "caption", "u": "outro"}  # 서명 주소 종류 → 견본 이름
@@ -288,6 +308,67 @@ def build(clip: models.Clip, post: models.Post, music_title: str = "") -> dict:
             "voice": clip.voice_status == "ready",
             "effects": {name: value for name, value in fx.as_dict().items() if name not in ("caption", "blog_tag")},
         },
+    }
+
+
+def kind_of(spec: dict | None) -> str:
+    """요청 spec의 종류: 'voice'(목소리 입히기) 아니면 'clip'(예전 방식·글에서 바로 보낸 것 포함)."""
+    return KIND_VOICE if isinstance(spec, dict) and spec.get("kind") == KIND_VOICE else KIND_CLIP
+
+
+def expected_variants(spec: dict | None) -> tuple[str, ...]:
+    """이 요청에 올릴 수 있는 결과 칸. 목소리 요청은 with_voice만, 나머지는 예전 그대로(with_subs, 옛 no_subs)."""
+    return ("with_voice",) if kind_of(spec) == KIND_VOICE else ("with_subs", "no_subs")
+
+
+def build_voice(clip: models.Clip, voice: str) -> dict:
+    """[뮤즈에게 목소리 입히기]: 완성된 써봄 영상과 장면 시간·대본을 굳힌 spec. 맡길 수 없으면 SpecError.
+    영상의 그림·자막은 건드리지 않으므로 자막 모양·글꼴·견본은 굳히지 않는다(스타일 제한도 없다)."""
+    if voice not in VOICES:
+        raise SpecError("모르는 목소리예요. 목록에서 골라 주세요")
+    if clip.status != models.CLIP_DONE or not clip.video_path:
+        raise SpecError("써봄 영상을 먼저 만들어 주세요")
+    if clip.voice_status == "ready":
+        raise SpecError("녹음한 목소리가 들어 있어 목소리를 더 입힐 수 없어요. 목소리 없이 다시 만든 뒤 맡겨 주세요")
+    raw_scenes = list(clip.scenes or [])
+    if not raw_scenes:
+        raise SpecError("장면이 없어요. 대본을 만들거나 장면을 직접 써 주세요")
+    starts = _timeline(raw_scenes)
+    scenes = []
+    for index, (scene, at) in enumerate(zip(raw_scenes, starts)):
+        text = str(scene.get("text") or "")
+        scenes.append({"index": index + 1, "at": at, "seconds": round(float(scene.get("seconds") or 0), 2), "text": text,
+                       "narration": " ".join(limits.plain_text(text).split())})
+    script, spans = build_script([scene["narration"] for scene in scenes])
+    for scene, (begin, end) in zip(scenes, spans):
+        scene["script_from"], scene["script_until"] = begin, end
+    return {
+        "version": SPEC_VERSION,
+        "kind": KIND_VOICE,
+        "outputs": list(VOICE_OUTPUTS),
+        "clip_id": clip.id,
+        "voice": voice,
+        "script": script,
+        "scenes": scenes,
+        "video_seconds": round(float(clip.video_seconds or 0), 2),
+        "video_stamp": clip.rendered_at.isoformat() if clip.rendered_at else "",  # 영상을 다시 만들면 옛 주소는 막는다
+    }
+
+
+def voice_feed_fields(spec: dict, request_id: int, sign) -> dict:
+    """목소리 요청의 피드 항목에 더할 칸. sign(kind, id) → 전체 서명 주소."""
+    scenes = [{key: scene[key] for key in ("index", "at", "seconds", "text", "narration", "script_from", "script_until")
+               if key in scene} for scene in spec.get("scenes") or []]
+    return {
+        "kind": KIND_VOICE,
+        "follow": "strict",
+        "instructions": VOICE_INSTRUCTIONS,
+        "outputs": list(VOICE_OUTPUTS),
+        "voice": spec.get("voice") or DEFAULT_VOICE,
+        "video": {"url": sign(VIDEO_KIND, request_id), "seconds": spec.get("video_seconds")},
+        "total_seconds": spec.get("video_seconds"),
+        "script": spec.get("script") or "",
+        "scenes": scenes,
     }
 
 
