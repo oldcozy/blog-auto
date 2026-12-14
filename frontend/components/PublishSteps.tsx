@@ -2,10 +2,10 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 
-import { bodyAsHtml, bodyForPaste } from "@/components/BodyPreview";
+import { bodyAsHtml, bodyBlocks, bodyForPaste, colorSpots } from "@/components/BodyPreview";
 import { CoverMaker } from "@/components/CoverMaker";
 import type { Post } from "@/lib/api";
-import { copyRich, copyText } from "@/lib/clipboard";
+import { canCopyImage, copyImage, copyRich, copyText } from "@/lib/clipboard";
 import { canShareFiles, fetchAsFile, shareFiles } from "@/lib/share";
 import { readJson, writeJson } from "@/lib/storage";
 
@@ -24,11 +24,13 @@ export function PublishSteps({ post, readOnly = false }: { post: Post; readOnly?
   const [canShare, setCanShare] = useState(false);
   const [photoFiles, setPhotoFiles] = useState<File[] | null>(null);
   const [preparing, setPreparing] = useState(false);
+  const [canCopyPhoto, setCanCopyPhoto] = useState(false);
 
   useEffect(() => {
     const saved = readJson<StepId[]>(stepsKey(post.id));
     if (Array.isArray(saved)) setDone(saved.filter((id) => STEP_IDS.includes(id)));
     setCanShare(canShareFiles());
+    setCanCopyPhoto(canCopyImage());
   }, [post.id]);
 
   // 사진이 바뀌면(드물다) 준비한 파일을 버린다
@@ -86,10 +88,34 @@ export function PublishSteps({ post, readOnly = false }: { post: Post; readOnly?
     }
   }
 
+  async function copyPhoto(photo: Post["photos"][number]) {
+    try {
+      await copyImage(photo.url);
+      say("photos", `사진 ${photo.position}을(를) 복사했어요. 네이버 글쓰기의 (사진 ${photo.position}) 자리에 붙여넣으세요.`);
+    } catch {
+      say("photos", "사진을 복사하지 못했어요. 아래에서 저장해 주세요.", true);
+    }
+  }
+
+  // 본문의 (사진 N) 나오는 순서대로. 본문에 없는 사진은 뒤에 붙인다
+  const orderedPhotos = (() => {
+    const byPosition = new Map(post.photos.map((photo) => [photo.position, photo]));
+    const seen = new Set<number>();
+    const list: Post["photos"] = [];
+    for (const block of bodyBlocks(post.body, post)) {
+      if (block.kind !== "photo" || seen.has(block.position)) continue;
+      seen.add(block.position);
+      const photo = byPosition.get(block.position);
+      if (photo) list.push(photo);
+    }
+    return [...list, ...post.photos.filter((photo) => !seen.has(photo.position))];
+  })();
+  const spots = colorSpots(post.body, post);
+
   const tagsText = post.tags.map((tag) => `#${tag}`).join(" ");
   const count = done.length;
 
-  const allSteps: { id: StepId; title: string; note?: string; body: ReactNode }[] = [
+  const allSteps: { id: StepId; title: string; note?: string; body: ReactNode; extra?: ReactNode }[] = [
     {
       id: "title",
       title: "제목",
@@ -114,6 +140,30 @@ export function PublishSteps({ post, readOnly = false }: { post: Post; readOnly?
             글자만 복사
           </button>
         </div>
+      ),
+      extra: (
+        <>
+          <p className="muted small" style={{ margin: "6px 0 0" }}>
+            글자만 복사하면 색 글씨는 빠져요.
+          </p>
+          {spots.length > 0 && (
+            <details style={{ marginTop: 8 }}>
+              <summary className="muted small" style={{ fontWeight: 700 }}>
+                색 칠할 곳 {spots.length}군데 (휴대폰 앱용)
+              </summary>
+              <p className="muted small" style={{ margin: "4px 0" }}>
+                휴대폰 앱에 붙여 넣으면 색이 빠져요. 아래 문구를 찾아 직접 칠하세요. PC는 서식 복사로 색이 살아남아요.
+              </p>
+              <ol className="small" style={{ margin: 0, paddingLeft: 20 }}>
+                {spots.map((spot, i) => (
+                  <li key={i}>
+                    {spot.paragraph}번째 문단 · “{spot.text}” · <b>{spot.color}</b>
+                  </li>
+                ))}
+              </ol>
+            </details>
+          )}
+        </>
       ),
     },
     {
@@ -141,7 +191,16 @@ export function PublishSteps({ post, readOnly = false }: { post: Post; readOnly?
               </button>
             </div>
           )}
-          <details style={{ marginTop: canShare ? 8 : 0 }} open={!canShare}>
+          {canCopyPhoto && (
+            <div className="actions" style={{ marginTop: canShare ? 8 : 0, flexWrap: "wrap" }}>
+              {orderedPhotos.map((photo) => (
+                <button key={photo.id} type="button" className="btn" onClick={() => copyPhoto(photo)}>
+                  사진 {photo.position} 복사
+                </button>
+              ))}
+            </div>
+          )}
+          <details style={{ marginTop: canShare || canCopyPhoto ? 8 : 0 }} open={!canShare && !canCopyPhoto}>
             <summary className="muted small" style={{ fontWeight: 700 }}>
               한 장씩 저장
             </summary>
@@ -195,6 +254,7 @@ export function PublishSteps({ post, readOnly = false }: { post: Post; readOnly?
                 <span className="step-title">{step.title}</span>
                 {step.note && <p className="step-note">{step.note}</p>}
                 {step.body}
+                {step.extra}
                 {message?.step === step.id && (
                   <p className={message.error ? "notice error" : "muted small"} role="status" style={{ margin: "8px 0 0" }}>
                     {message.text}
@@ -245,6 +305,7 @@ export function PublishSteps({ post, readOnly = false }: { post: Post; readOnly?
                 <span className="step-title">{step.title}</span>
                 {step.note && <p className="step-note">{step.note}</p>}
                 {step.body}
+                {step.extra}
                 {message?.step === step.id && (
                   <p className={message.error ? "notice error" : "muted small"} role="status" style={{ margin: "8px 0 0" }}>
                     {message.text}
