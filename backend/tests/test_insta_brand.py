@@ -48,7 +48,7 @@ def _put_brand(client: TestClient, **changes) -> dict:
 
 def _post(client: TestClient, photos: int = 4, notes: list[str] | None = None) -> dict:
     files = [("photos", (f"{i}.jpg", _jpeg(), "image/jpeg")) for i in range(photos)]
-    data = {"store_name": "앙호두", "store_address": "경북 구미시 송정동 12-3", "rating_taste": "4"}
+    data = {"store_name": "앙호두", "store_address": "경북 구미시 송정동 12-3"}
     if notes is not None:
         data["notes"] = notes
     response = client.post("/api/posts", files=files, data=data)

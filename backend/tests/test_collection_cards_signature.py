@@ -162,8 +162,8 @@ def _cards_plain(post_ids: list[int]) -> dict:
 
 def test_signature_value_is_pinned(client: TestClient):
     """서명에 들어가는 항목·이름·순서·기본값을 고정한다(운영 모음의 서명이 그대로 나와야 한다)."""
-    a = _post(client, photos=4, store_name="  가게A ", store_address="경기 수원시 영통구 매탄동 1", rating_taste="5")
-    b = _post(client, photos=1, store_name="", place="송정 카페거리", store_address="", rating_taste="0")
+    a = _post(client, photos=4, store_name="  가게A ", store_address="경기 수원시 영통구 매탄동 1")
+    b = _post(client, photos=1, store_name="", place="송정 카페거리", store_address="")
     collection = _create(client, [a["id"], b["id"]], title="수원 맛집")
     cards = {
         "cover": {"kicker": "수원", "title": "", "subtitle": "부제"},
@@ -192,7 +192,7 @@ def test_signature_value_is_pinned(client: TestClient):
         "issue": 7,
         "items": [
             {
-                "post": a["id"], "name": "가게A", "area": "영통구 매탄동", "rating": 5,
+                "post": a["id"], "name": "가게A", "area": "영통구 매탄동", "rating": 0,  # 별점은 없앴다(별 없이 만든 카드 서명이 그대로 나오게 0)
                 "photo": pa[1], "blur": [False, True, False], "extra": [pa[3], pa[0]],
                 "line": "한 줄", "menu": "메뉴1 · 메뉴2", "labels": ["라떼", ""],
             },
@@ -222,7 +222,7 @@ def test_signature_uses_photo_notes_as_labels_and_first_photo_when_main_missing(
         "style": "magazine", "title": "표지", "kicker": "", "subtitle": "",
         "outro": {"line": "", "show": True}, "issue": None,
         "items": [{
-            "post": a["id"], "name": "가게A", "area": "구미시 송정동", "rating": 4,
+            "post": a["id"], "name": "가게A", "area": "구미시 송정동", "rating": 0,
             "photo": pa[0], "blur": [False, False, False], "extra": [pa[2], pa[1]],
             "line": "줄", "menu": "", "labels": ["소금빵", ""],
         }],
@@ -231,10 +231,10 @@ def test_signature_uses_photo_notes_as_labels_and_first_photo_when_main_missing(
 
 
 @pytest.mark.parametrize(
-    "change", ["extra", "extra_order", "label", "note", "blur_main", "blur_extra", "style", "rating", "address", "name"]
+    "change", ["extra", "extra_order", "label", "note", "blur_main", "blur_extra", "style", "address", "name"]
 )
 def test_more_changes_drawn_on_cards_make_them_stale(client: TestClient, change):
-    """메뉴 사진, 이름표, 얼굴 가리기, 스타일, 글의 별점·주소·이름이 바뀌면 예전 카드다."""
+    """메뉴 사진, 이름표, 얼굴 가리기, 스타일, 글의 주소·이름이 바뀌면 예전 카드다."""
     a = _post(client, photos=4, store_name="가게A")
     collection = _create(client, [a["id"]])
     pa = [p["id"] for p in a["photos"]]
@@ -261,8 +261,6 @@ def test_more_changes_drawn_on_cards_make_them_stale(client: TestClient, change)
         _set_photo(pa[2], blur_faces=True)
     elif change == "style":
         _set(collection["id"], card_style="editorial")
-    elif change == "rating":
-        _set_post(a["id"], rating_taste=2)
     elif change == "address":
         _set_post(a["id"], store_address="서울 강남구 역삼동 1")
     else:

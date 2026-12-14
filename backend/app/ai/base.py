@@ -65,29 +65,13 @@ class Memo:
     direction: str
     # 사진별 한 줄 메모. 사진 순서대로, 없으면 빈 문자열
     photo_notes: list[str] = field(default_factory=list)
-    # 꾸미기 스타일(컨셉): naver(네이버 감성) | plain(담백하게) | review(맛집 리뷰형)
-    decor_style: str = "naver"
+    # 꾸미기 스타일(컨셉): ref:...(참고 블로그) | plain(담백하게, 기본). naver·review는 예전 글에만 남아 있다(2026-12-14)
+    decor_style: str = "plain"
     store: StoreInfo = field(default_factory=StoreInfo)
-    ratings: "Ratings" = field(default_factory=lambda: Ratings())
     # 참고 블로그 컨셉(ref:...)일 때 워커가 채우는 구성 뼈대. 비어 있으면 참고 글 없이 쓴다
     reference_skeleton: str = ""
     # 기타 칸에 적은 추가 요청(분량, 말투, 구성, 강조 등). 지시문의 [추가 요청] 칸으로 들어간다
     extra_request: str = ""
-
-
-@dataclass
-class Ratings:
-    """사용자가 매긴 별점(0 = 매기지 않음, 1~5). 본문의 :::rating 블록에서 앱이 별을 그린다."""
-
-    taste: int = 0
-    value: int = 0
-    mood: int = 0
-    access: int = 0
-
-    LABELS = (("맛", "taste"), ("가성비", "value"), ("분위기", "mood"), ("접근성", "access"))
-
-    def items(self) -> list[tuple[str, int]]:
-        return [(label, getattr(self, attr)) for label, attr in self.LABELS if getattr(self, attr) > 0]
 
 
 def post_to_memo(post) -> Memo:
@@ -106,7 +90,6 @@ def post_to_memo(post) -> Memo:
             post.store_name, post.store_address, post.store_phone, post.store_hours,
             post.store_transit, post.store_parking,
         ),
-        ratings=Ratings(post.rating_taste, post.rating_value, post.rating_mood, post.rating_access),
         extra_request=post.extra_request or "",
     )
 
@@ -168,13 +151,12 @@ SAMPLE_TONE_RULE = (
 FORMAT_RULES = """[본문 서식] body에서 쓸 수 있는 표시. 블록 사이에는 빈 줄을 하나 둬.
 - `## 소제목`
 - `[사진N]`: 사진 자리. 한 줄에 단독으로.
-- `[가게정보]`: 가게 정보 상자 자리. 한 줄에 단독으로. [가게 정보]가 주어졌을 때만 글 앞부분(첫 소제목 앞이나 첫 사진 바로 뒤)에 딱 한 번 넣어. 앱이 사용자가 적은 정보로 상자를 그리므로 주소, 전화번호, 영업시간을 본문에 다시 쓰지 마.
+- `[가게정보]`: 가게 정보 상자 자리. 한 줄에 단독으로. 글 앞부분(첫 소제목 앞이나 첫 사진 바로 뒤)에 딱 한 번 넣어. 앱이 블로그 주인이 적은 정보로 상자를 그리고(정보가 없으면 안 보인다) 나중에 적어도 그 자리에 들어가므로, 주소, 전화번호, 영업시간을 본문에 다시 쓰지 마.
 - `:::center`로 시작하고 `:::`로 끝나는 블록: 안의 줄을 줄바꿈 그대로 가운데 정렬로 보여줘. 한 줄은 25자 안팎으로 짧게.
 - `> 문장`: 가운데 큰 글씨 강조 문장. 한 줄짜리.
 - `---`: 구분선.
 - `:::title`로 시작하고 `:::`로 끝나는 블록: 첫 줄은 큰 굵은 제목(가게 이름 등), 다음 줄들은 회색 굵은 특징 문구(한 줄 20자 안팎).
 - `[지도]`: 네이버 지도 자리 표시. 한 줄에 단독으로. 주소가 주어졌을 때만 `[가게정보]` 바로 뒤에 넣어(사용자가 네이버 '장소' 기능으로 직접 넣는다).
-- `:::rating`으로 시작하고 `:::`로 끝나는 블록: 한 줄에 `항목: 한 줄 이유`. 항목은 [별점]에 있는 것만 그대로 쓰고, 별은 앱이 그리므로 점수나 ⭐를 쓰지 마.
 - 문장 안에서 `**굵게**`, `==형광펜==`: 메뉴 이름이나 핵심 단어에만 써.
 - 문장 안에서 색 강조 `{파랑:문구}`, `{분홍:문구}`, `{보라:문구}`, `{회색:문구}`: 굵은 색 글씨가 된다.
 - 위에 없는 마크다운(표, 목록, 링크, 이미지, ### 이하 제목)은 쓰지 마."""
@@ -183,23 +165,20 @@ NAVER_STYLE_RULES = """[꾸미기: 네이버 감성]
 - 감상과 분위기를 말하는 부분은 `:::center` 짧은 줄 블록으로 써(글 전체에서 2~4개). 정보나 설명이 많은 부분은 일반 문단으로.
 - 이모지는 내용과 맞는 것만, 블록마다 많아야 1개, 글 전체 4~8개. 'ㅎㅎ' 같은 표현은 1~2번까지.
 - 글 마지막 부분에 `> 문장` 강조 문장을 한 번 넣어. `---` 구분선은 큰 흐름이 바뀔 때만 0~1번.
-- `**굵게**`와 `==형광펜==`은 합쳐서 3~5번. 색 강조, `:::title`, `[지도]`는 쓰지 마.
-- [별점]이 있으면 글 끝에 `:::rating` 블록을 넣어."""
+- `**굵게**`와 `==형광펜==`은 합쳐서 3~5번. 색 강조, `:::title`, `[지도]`는 쓰지 마."""
 
 PLAIN_STYLE_RULES = """[꾸미기: 담백하게]
 - 소제목과 일반 문단 위주로 써. `:::center`, `:::title`, `>` 강조 문장, `---`, `==형광펜==`, 색 강조, `[지도]`, 이모지는 쓰지 마.
-- `**굵게**`는 꼭 필요한 곳에만 2번 이하.
-- [별점]이 있으면 글 끝에 `:::rating` 블록을 넣어."""
+- `**굵게**`는 꼭 필요한 곳에만 2번 이하."""
 
 REVIEW_STYLE_RULES = """[꾸미기: 맛집 리뷰형] 글 전체가 가운데 정렬로 보인다. 모든 문단을 한 줄 25자 안팎에서 줄바꿈해 짧은 줄로 써.
 - 소제목(##)은 쓰지 마. 흐름은 `{파랑:짧은 강조 줄}`로 나눠(메뉴 이름이나 다음 이야기의 제목처럼).
 - 구성 순서:
   1. 도입: "오늘 소개할 곳은 ~" 같은 짧은 줄 3~5줄 문단
   2. `---` → `:::title`(첫 줄은 가게 이름 또는 장소, 다음 2~3줄은 특징 요약) → `---`
-  3. `[가게정보]`(가게 정보가 있을 때), 바로 뒤에 `[지도]`(주소가 있을 때)
+  3. `[가게정보]`, 바로 뒤에 `[지도]`(주소가 있을 때)
   4. 사진마다 `[사진N]` 다음에 그 사진 이야기를 짧은 줄 문단 1~4줄로. 사진 순서대로. 메모에 없는 사진은 1줄이면 돼.
   5. 솔직한 총평 문단(좋았던 점과 아쉬운 점)
-  6. `:::rating`([별점]이 있을 때)
 - 색 강조: `{파랑:}`은 메뉴 이름과 핵심 정보, `{분홍:}`은 감탄이나 놓치면 안 될 점(1~2번), `{보라:}`는 알게 된 사실(0~2번). 합쳐서 5~10번.
 - 이모지는 0~3개만. `==형광펜==`과 `>` 강조 문장은 쓰지 마.
 - 가격, 메뉴 구성처럼 메모와 사진으로 확인되는 정보는 줄을 나눠 또렷하게 적어."""
@@ -209,8 +188,8 @@ STYLE_RULES = {"naver": NAVER_STYLE_RULES, "plain": PLAIN_STYLE_RULES, "review":
 REFERENCE_STYLE_RULES = """[꾸미기: 참고 글 구성 따라 하기]
 아래 [참고 구성]은 다른 블로그 글에서 문장을 모두 지우고 남긴 구성 뼈대를 이번 글 사진 수에 맞게 줄인 거야. 블록 순서, 정렬, 강조 방식(굵게, 색), 줄 길이, 사진과 글의 리듬을 이 뼈대와 비슷하게 만들어.
 - 내용은 이번 메모와 사진으로만 써. 뼈대의 줄 수는 최대치야. 분량과 메모가 우선이니 할 말이 없으면 줄이나 블록을 줄여.
-- 뼈대 표시를 [본문 서식]으로 옮기는 법: [가운데 …] 줄 → `:::center` 블록(색 줄은 블록 안에서 `{파랑:…}`처럼), [가운데 굵게 크기24] 다음 [가운데 굵게 회색] → `:::title`, [인용구] → `> 문장`, [구분선] → `---`, [지도] → `[지도]`, [별점 줄] → `:::rating`, [사진] → 이번 글의 `[사진N]`, 가게 정보 묶음 → `[가게정보]`.
-- [스티커], [해시태그 줄](태그는 앱이 따로 붙인다), [사진 여러 장 묶음]의 묶음 형태, 첫 사진(대표 이미지)은 이번 글에서는 따라 하지 마.
+- 뼈대 표시를 [본문 서식]으로 옮기는 법: [가운데 …] 줄 → `:::center` 블록(색 줄은 블록 안에서 `{파랑:…}`처럼), [가운데 굵게 크기24] 다음 [가운데 굵게 회색] → `:::title`, [인용구] → `> 문장`, [구분선] → `---`, [지도] → `[지도]`, [사진] → 이번 글의 `[사진N]`, 가게 정보 묶음 → `[가게정보]`.
+- [스티커], [해시태그 줄](태그는 앱이 따로 붙인다), [별점 줄](별점은 쓰지 않는다), [사진 여러 장 묶음]의 묶음 형태, 첫 사진(대표 이미지)은 이번 글에서는 따라 하지 마.
 - 뼈대에 소제목(크기19 이상의 굵은 왼쪽 줄)이 없으면 `##`를 쓰지 마.
 
 [참고 구성]
@@ -220,7 +199,6 @@ REFERENCE_STYLE_RULES = """[꾸미기: 참고 글 구성 따라 하기]
 LENGTH_BASE = 200  # 도입과 마무리
 LENGTH_PER_PHOTO = 60  # 사진 한 장당 1~2줄
 LENGTH_PER_MEMO_CHAR = 2.5  # 메모 한 글자가 본문에서 풀어지는 정도
-LENGTH_PER_RATING = 25  # :::rating 한 줄
 LENGTH_MIN = 400
 LENGTH_MAX = {"naver": 1200, "plain": 1200, "review": 1600, "ref": 1600}
 
@@ -255,9 +233,8 @@ def body_length(memo: Memo, photo_count: int, concept: str) -> tuple[int, int]:
         LENGTH_BASE
         + LENGTH_PER_PHOTO * photo_count
         + LENGTH_PER_MEMO_CHAR * memo_chars(memo)
-        + LENGTH_PER_RATING * len(memo.ratings.items())
     )
-    cap = LENGTH_MAX.get(concept, LENGTH_MAX["naver"])
+    cap = LENGTH_MAX.get(concept, LENGTH_MAX["plain"])
     target = min(max(target, LENGTH_MIN), cap)
     low = max(round(target * 0.8 / 50) * 50, LENGTH_MIN - 100)
     high = min(round(target * 1.2 / 50) * 50, cap)
@@ -315,7 +292,8 @@ def fix_title(title: str, memo: Memo) -> str:
 
     - `|`(전각 포함)는 정확히 한 번, 앞뒤 띄어쓰기 하나씩.
     - 왼쪽에 가게 이름이 없으면 붙인다. 왼쪽이 비었으면 지역 + 가게 이름(없으면 사용자가 적은 장소)으로 만든다.
-    - 가게 이름도 장소도 없으면 형식을 만들 근거가 없으므로 정리만 해서 돌려준다.
+    - 가게 이름도 장소도 없으면 형식을 만들 근거가 없으므로 정리만 해서 돌려준다. 이때 왼쪽이 빈 `| 문구`는
+      `문구`만 남긴다(가게 정보 없이 초안을 먼저 만들 때, 2026-12-14).
     """
     text = " ".join(str(title or "").replace("｜", "|").split())
     parts = [part.strip() for part in text.split("|") if part.strip()]
@@ -323,7 +301,7 @@ def fix_title(title: str, memo: Memo) -> str:
     store_name = memo.store.name.strip()
     name = store_name or memo.place.strip()
     if not name and not left:
-        return text[:TITLE_MAX]
+        return (right or text)[:TITLE_MAX]
     if not left and store_name:
         # 구분자 없이 '청주 카페 앙호두 다녀왔어요'처럼 앞 몇 단어가 이미 장소면 그 단어들을 왼쪽으로 쓴다(장소가 두 번 붙지 않게)
         left, right = _split_leading_place(right, store_name)
@@ -387,29 +365,23 @@ def build_prompt(
     store_rule = (
         "- [가게 정보]는 블로그 주인이 확인한 사실이야. 본문에 `[가게정보]`를 한 번 넣고, 가게 이름은 본문에서 자연스럽게 불러도 돼.\n"
         if store_lines
-        else "- [가게 정보]가 없으므로 `[가게정보]`는 넣지 마.\n"
+        else "- [가게 정보]는 아직 없어. `[가게정보]` 자리만 한 번 넣어 두고(블로그 주인이 나중에 적으면 앱이 채운다), "
+        "가게 이름, 주소, 전화번호, 영업시간은 지어내지 마. '아래 정보'처럼 그 자리를 가리키는 말도 쓰지 마.\n"
     )
     use_reference = memo.decor_style.startswith("ref:") and bool(memo.reference_skeleton.strip())
     if use_reference:
         decor_rules = REFERENCE_STYLE_RULES.replace("{skeleton}", fit_skeleton(memo.reference_skeleton, photo_count))
     else:
-        decor_rules = STYLE_RULES.get(memo.decor_style, NAVER_STYLE_RULES)
+        # 참고 글을 못 찾았거나(지워짐) 고르지 않았으면 담백하게(2026-12-14 사용자 결정). naver·review는 예전 글만
+        decor_rules = STYLE_RULES.get(memo.decor_style, PLAIN_STYLE_RULES)
     sample_decor_note = SAMPLE_DECOR_NOTE + "\n" if style_section else ""
-    rating_items = memo.ratings.items()
-    rating_section = (
-        "[별점] (블로그 주인이 매긴 점수. 이유는 이 점수와 어울리게 써)\n"
-        + "\n".join(f"- {label}: {score}/5" for label, score in rating_items)
-        + "\n\n"
-        if rating_items
-        else ""
-    )
-    rating_rule = "" if rating_items else "- [별점]이 없으므로 `:::rating`은 넣지 마.\n"
     if use_reference:
         concept, heading_rule = "ref", "소제목(##)은 [참고 구성]에 있을 때만 써."
     elif memo.decor_style == "review":
         concept, heading_rule = "review", "소제목(##)은 쓰지 마."
     else:
-        concept, heading_rule = memo.decor_style, "소제목(##)은 0~3개, 글이 짧으면 쓰지 않아도 돼."
+        concept = memo.decor_style if memo.decor_style in STYLE_RULES else "plain"
+        heading_rule = "소제목(##)은 0~3개, 글이 짧으면 쓰지 않아도 돼."
     low, high = body_length(memo, photo_count, concept)
     markers = ", ".join(f"[사진{i}]" for i in range(1, photo_count + 1))
     extra = memo.extra_request.strip()
@@ -437,7 +409,7 @@ def build_prompt(
 [메모]
 {memo_text}
 
-{extra_section}{store_section}{rating_section}{photo_notes_section}{style_section}{FORMAT_RULES}
+{extra_section}{store_section}{photo_notes_section}{style_section}{FORMAT_RULES}
 
 {decor_rules}
 
@@ -447,8 +419,9 @@ def build_prompt(
 - 메모의 감상과 강조할 점을 글의 중심으로 삼아. 분량은 메모 양에 맞춘 거라 메모가 짧으면 글도 짧아도 돼. 분량을 채우려고 같은 사실을 되풀이하거나 사진을 묘사하지 마(예: '~에 눈길이 갔어요').
 - 같은 사실(메뉴 이름, 추천 이유, 주문 팁 등)은 강조 블록에서 1번, 본문에서 1번까지만 말해. 도입, 요약, 총평에서 같은 말을 다시 하지 마.
 - 독자에게 글이나 사진을 해설하는 문장('~적어둡니다', '사진 속 ~', '정리해 보면')은 쓰지 마. 블로그 주인이 겪은 일을 이야기하듯 써.
-{photo_notes_rule}{store_rule}{rating_rule}{tone_rule}
-{sample_decor_note}- body: 표시를 뺀 글자 기준 {low}~{high}자(메모 양과 사진 수로 정한 분량이야. 넘기지 마). [본문 서식]만 써. {heading_rule} 사진이 들어갈 자리에 {markers} 를 각각 한 번씩, 한 줄에 단독으로 넣어.
+{photo_notes_rule}{store_rule}{tone_rule}
+{sample_decor_note}- 별점(점수, ⭐, `:::rating`)은 쓰지 마.
+- body: 표시를 뺀 글자 기준 {low}~{high}자(메모 양과 사진 수로 정한 분량이야. 넘기지 마). [본문 서식]만 써. {heading_rule} 사진이 들어갈 자리에 {markers} 를 각각 한 번씩, 한 줄에 단독으로 넣어.
 - title: `장소 | 문구` 한 줄, `|`는 한 번만. 장소 = 지역(시 이름) + 업종 + 가게 이름, 문구 = 검색에 걸릴 핵심어 + 후기 느낌. 예: `청주 베이커리카페 공간 | 크리스마스 대형 카페 내돈내산 솔직후기`.{title_hint} 메모, 가게 정보, 사진에 없는 사실(지역, 메뉴, 행사)은 넣지 마.
 - tags: 5~8개, '#' 없이
 - photo_captions: 사진 순서대로 한 줄 설명 {photo_count}개
@@ -497,7 +470,7 @@ DEFAULT_OUTRO_LINE = "자세한 후기는 블로그에서"
 
 @dataclass
 class CollectionStore:
-    """모음에 들어가는 가게 하나(= 글 하나)의 자료. 가게 이름, 동네, 별점은 카드에 앱이 직접 넣는다."""
+    """모음에 들어가는 가게 하나(= 글 하나)의 자료. 가게 이름, 동네는 카드에 앱이 직접 넣는다."""
 
     post_id: int
     name: str  # store_name, 없으면 place
@@ -506,7 +479,6 @@ class CollectionStore:
     highlights: str = ""
     photo_notes: list[str] = field(default_factory=list)
     body: str = ""  # 서식 표시를 뺀 본문
-    rating_taste: int = 0  # 0 = 매기지 않음
 
 
 @dataclass
@@ -537,6 +509,7 @@ def plain_body(body: str, limit: int = COLLECTION_BODY_CHARS) -> str:
 
 
 LIST_PREVIEW_CHARS = 300  # 목록 화면은 앞 140자만 보인다. 서식·자리 표시가 빠져 짧아지는 것을 넉넉히 둔 값
+# rating은 예전 글의 별점 블록(2026-12-14에 없앰). 블록째 건너뛰도록 남긴다
 _FENCE = re.compile(r":::\s*(center|title|rating)", re.IGNORECASE)  # frontend BodyPreview.tsx의 FENCES
 
 
@@ -628,8 +601,6 @@ def _collection_store_section(index: int, store: CollectionStore) -> str:
     lines = [f"<가게{index} post_id={store.post_id}>", f"- 이름: {store.name}"]
     if store.area:
         lines.append(f"- 동네: {store.area}")
-    if store.rating_taste:
-        lines.append(f"- 맛 별점: {store.rating_taste}/5")
     if store.impression.strip():
         lines.append(f"- 한 줄 감상: {store.impression.strip()}")
     if store.highlights.strip():
@@ -654,7 +625,7 @@ def build_collection_prompt(request: CollectionRequest) -> str:
 {stores}
 
 [카드 문구]
-- 가게 이름, 동네, 별점은 앱이 블로그 주인이 적은 값으로 카드에 크게 넣어. 카드 문구(cover, items, outro)에는 가게 이름을 쓰지 마.
+- 가게 이름, 동네는 앱이 블로그 주인이 적은 값으로 카드에 크게 넣어. 카드 문구(cover, items, outro)에는 가게 이름을 쓰지 마.
 - cover.kicker: {limits['kicker']}자 이내 작은 머리말. 가게들 동네가 같으면 그 동네, 다르면 주제의 공통점.
 - cover.title: {limits['title']}자 이내 표지 제목. 주제를 살리고, 가게 수를 넣으면 실제 수({count}곳)로.
 - cover.subtitle: {limits['subtitle']}자 이내. 할 말이 없으면 빈 문자열.

@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from app import models, worker
-from app.ai.base import LENGTH_MAX, Memo, Ratings, body_length, build_prompt, memo_chars
+from app.ai.base import LENGTH_MAX, Memo, body_length, build_prompt, memo_chars
 from app.db import SessionLocal
 from app.main import app
 from app.references import fit_skeleton
@@ -29,7 +29,6 @@ CASE = Memo(
     "",
     photo_notes=[""] * 5,
     decor_style="ref:auto",
-    ratings=Ratings(5, 5, 3, 3),
 )
 
 

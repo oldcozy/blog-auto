@@ -53,6 +53,7 @@ from app.schemas import (
     ProofreadOut,
     RestoreIn,
     RevisionIn,
+    StoreUpdate,
     VersionOut,
     VersionSummary,
 )
@@ -134,9 +135,9 @@ def create_post(
     trial_id: str | None = Form(None, max_length=20),
     session: Session = Depends(get_session), user: models.User = Depends(current_user),
 ) -> models.Post:
-    """사진과 메모를 받아 글을 만들고 초안 생성을 대기열에 넣는다.
+    """사진과 메모를 받아 글을 만들고 초안 생성을 대기열에 넣는다. 가게 정보는 비워도 된다(나중에 PUT /posts/{id}/store).
 
-    메모 칸(place, impression, store_*, rating_* 등)은 Form 칸 그대로 보내고 MemoFields가 검사한다.
+    메모 칸(place, impression, store_* 등)은 Form 칸 그대로 보내고 MemoFields가 검사한다.
 
     notes는 사진별 한 줄 메모로, photos와 같은 순서·같은 개수로 보낸다. 빠지면 전부 빈 메모로 본다.
     blur_faces는 사진별 얼굴 모자이크 여부("0"/"1")로, notes와 같은 방식이다. 빠지면 전부 끔.
@@ -469,6 +470,29 @@ def set_blog_url(post_id: int, data: BlogUrlIn, session: Session = Depends(get_s
         raise HTTPException(422, str(error)) from None
     post.updated_at = models._now()
     session.commit()
+    return post
+
+
+@router.put("/posts/{post_id}/store", response_model=PostOut)
+def set_store(post_id: int, data: StoreUpdate, session: Session = Depends(get_session),
+              user: models.User = Depends(current_user)) -> models.Post:
+    """가게 정보만 고친다(2026-12-14, 이슈 #29). AI를 다시 돌리지 않고 본문의 [가게정보] 상자에 바로 반영된다.
+
+    초안이 나온 뒤(초안·승인·올림)에만 된다. 쓰는 중에는 워커가 글을 덮어쓰므로 막는다. 제목·본문은 그대로라 버전 기록은 남기지 않는다.
+    """
+    post = _get_post(post_id, session, user, lock=True)
+    _require_status(post, models.DRAFT, models.APPROVED, models.PUBLISHED)
+    _check_not_stale(post, data.base_updated_at)
+    changes = {
+        field: value.strip()
+        for field, value in data.model_dump(exclude_unset=True, exclude={"base_updated_at"}).items()
+        if value is not None
+    }
+    for field, value in changes.items():
+        setattr(post, field, value)
+    post.updated_at = models._now()
+    session.commit()
+    logger.info("store info saved", extra={"job_id": post.id, "stage": "store"})
     return post
 
 

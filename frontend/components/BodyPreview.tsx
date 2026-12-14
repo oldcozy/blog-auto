@@ -1,14 +1,17 @@
-import { RATING_FIELDS, type Decor, type Photo } from "@/lib/api";
+import type { Decor, Photo, StoreFields } from "@/lib/api";
 
 /*
  * 본문 표시 형식 (AI 지시문 backend/app/ai/base.py 의 FORMAT_RULES 와 맞춘다)
  *   블록: ## 소제목 · [사진N] · [가게정보] · [지도] · > 강조 문장 · ---
  *         [해시태그] 는 예전 글에만 있다. 태그는 따로 복사하므로 미리보기·서식 복사·글자 복사 모두에서 뺀다
- *         :::center ~ ::: (가운데 짧은 줄) · :::title ~ ::: (제목 블록) · :::rating ~ ::: (별점, "항목: 이유")
+ *         :::center ~ ::: (가운데 짧은 줄) · :::title ~ ::: (제목 블록)
+ *         :::rating ~ ::: 는 예전 글의 별점 블록이다(2026-12-14에 별점을 없앰). 블록째 조용히 뺀다
  *   문장 안: **굵게** · ==형광펜== · {파랑:…} {분홍:…} {보라:…} {회색:…}
  * 블록은 빈 줄로 나눈다. 미리보기와 서식 복사는 같은 HTML(blockHtml)을 쓰고, 글자 복사는 bodyForPaste를 쓴다.
  * 서식은 네이버 에디터 붙여넣기 시험(/paste-test)에서 살아남는 것만 쓴다.
- * 컨셉이 review(맛집 리뷰형)이면 글 전체를 가운데 정렬하고 가게 정보를 가운데 블록으로 그린다.
+ * 컨셉이 review(맛집 리뷰형, 예전 글)이면 글 전체를 가운데 정렬하고 가게 정보를 가운데 블록으로 그린다.
+ * 가게 정보는 초안이 나온 뒤에 적어도 된다: 비어 있으면 [가게정보] 블록을 그리지 않고, 적었는데 본문에 [가게정보]가
+ * 없으면(예전 글) 첫 사진 바로 뒤(사진이 없으면 맨 앞)에 넣는다(withStore). 미리보기·서식 복사·글자 복사 모두 같다.
  */
 
 type Block =
@@ -24,7 +27,7 @@ type Block =
   | { kind: "divider" }
   | { kind: "paragraph"; text: string };
 
-/** 본문을 그리는 데 필요한 글의 값: 컨셉, 가게 정보, 별점, 태그. */
+/** 본문을 그리는 데 필요한 글의 값: 컨셉, 가게 정보, 태그. */
 export type BodyContext = Decor & { tags: string[] };
 
 const PHOTO_MARKER = /^\[사진\s*(\d+)\]$/;
@@ -116,7 +119,7 @@ const sameText = (a: string, b: string) => {
   return norm(a) !== "" && norm(a) === norm(b);
 };
 
-function storeItems(ctx: BodyContext): StoreItem[] {
+function storeItems(ctx: StoreFields): StoreItem[] {
   // "찾아가는 길"에 주소를 그대로 다시 적었으면 같은 줄이 두 번 나오지 않게 뺀다(미리보기·서식 복사·글자 복사 공통)
   const transit = sameText(ctx.store_transit, ctx.store_address) ? "" : ctx.store_transit;
   const items: [string, string, boolean][] = [
@@ -131,20 +134,21 @@ function storeItems(ctx: BodyContext): StoreItem[] {
     .filter(([, values]) => values.length > 0);
 }
 
-const hasStore = (ctx: BodyContext) => Boolean(ctx.store_name.trim()) || storeItems(ctx).length > 0;
+/** 가게 정보를 하나라도 적었는지. 없으면 [가게정보] 블록을 그리지 않는다. */
+export const hasStore = (ctx: StoreFields) => Boolean(ctx.store_name.trim()) || storeItems(ctx).length > 0;
 
-/** 별점 블록의 "항목: 이유" 줄을 사용자가 매긴 점수와 짝짓는다. 점수가 없는 항목은 뺀다. */
-function ratingRows(lines: string[], ctx: BodyContext): [label: string, score: number, reason: string][] {
-  return lines.flatMap((line) => {
-    const match = line.match(/^([^:：]+)[:：]\s*(.*)$/);
-    const label = (match ? match[1] : line).replace(/[⭐★☆\d/]/g, "").trim();
-    const field = RATING_FIELDS.find(([, name]) => name === label);
-    const score = field ? ctx[field[0]] : 0;
-    return score > 0 ? [[label, score, match ? match[2].trim() : ""] as [string, number, string]] : [];
-  });
+/**
+ * 그릴 블록 목록. 가게 정보를 적었는데 본문에 [가게정보]가 없으면 첫 사진 바로 뒤(사진이 없으면 맨 앞)에 넣는다.
+ * 가게 정보 없이 초안을 먼저 만든 예전 글도 나중에 적은 가게 정보가 바로 보이게(2026-12-14).
+ */
+function withStore(blocks: Block[], ctx: BodyContext): Block[] {
+  if (!hasStore(ctx) || blocks.some((block) => block.kind === "store")) return blocks;
+  const at = blocks.findIndex((block) => block.kind === "photo") + 1;
+  return [...blocks.slice(0, at), { kind: "store" }, ...blocks.slice(at)];
 }
 
-const stars = (score: number) => "⭐".repeat(score);
+/** 글 화면·복사가 쓰는 블록 목록(parseBody + withStore). */
+export const bodyBlocks = (body: string, ctx: BodyContext) => withStore(parseBody(body), ctx);
 
 // 서식. 글씨 크기는 모든 글자에 직접 준다. 안 주면 네이버 에디터가 붙여넣는 커서 위치의 크기를 따라가서
 // 소제목과 본문 크기가 같아지거나 정보 블록이 본문보다 작아진다. 크기는 에디터의 단계(13, 15, 16, 19, 24 …) 중에서 고른다.
@@ -209,13 +213,8 @@ function blockHtml(block: Block, ctx: BodyContext): string {
       const sub = rest.map((line) => span(STYLE.subtitle, inlineHtml(line))).join("<br>");
       return `<p style="${STYLE.center}"><b>${span(STYLE.title, inlineHtml(first))}</b></p>${sub ? `<p style="${STYLE.center}"><b>${sub}</b></p>` : ""}`;
     }
-    case "rating": {
-      const rows = ratingRows(block.lines, ctx);
-      if (!rows.length) return "";
-      return rows
-        .map(([label, score, reason]) => p(sized(`<b>${escapeHtml(label)}</b> ${stars(score)}${reason ? `<br>${inlineHtml(reason)}` : ""}`)))
-        .join("");
-    }
+    case "rating":
+      return ""; // 예전 글의 별점 블록(별점은 없앴다)
     case "quote":
       return `<p style="${STYLE.center}">${span(STYLE.quote, `“ ${inlineHtml(block.text)} ”`)}</p>`;
     case "divider":
@@ -230,7 +229,7 @@ export function BodyPreview({ body, photos, ctx }: { body: string; photos: Photo
   const byPosition = new Map(photos.map((photo) => [photo.position, photo]));
   return (
     <div className="preview">
-      {parseBody(body).map((block, index) => {
+      {bodyBlocks(body, ctx).map((block, index) => {
         if (block.kind === "photo") {
           const photo = byPosition.get(block.position);
           if (!photo) return <p key={index} className="muted">[사진{block.position}] (해당 사진 없음)</p>;
@@ -244,12 +243,6 @@ export function BodyPreview({ body, photos, ctx }: { body: string; photos: Photo
           );
         }
         if (block.kind === "divider") return <hr key={index} />;
-        if (block.kind === "store" && !hasStore(ctx)) {
-          return <p key={index} className="muted">[가게정보] (가게 정보를 적지 않아 붙여넣을 때는 빠집니다)</p>;
-        }
-        if (block.kind === "rating" && !ratingRows(block.lines, ctx).length) {
-          return <p key={index} className="muted">[별점] (별점을 매기지 않아 붙여넣을 때는 빠집니다)</p>;
-        }
         const html = blockHtml(block, ctx);
         return html ? <div key={index} className="decor-block" dangerouslySetInnerHTML={{ __html: html }} /> : null;
       })}
@@ -264,7 +257,7 @@ export function BodyPreview({ body, photos, ctx }: { body: string; photos: Photo
 export function bodyAsHtml(body: string, ctx: BodyContext): string {
   let html = "";
   let afterHeading = false;
-  parseBody(body).forEach((block) => {
+  bodyBlocks(body, ctx).forEach((block) => {
     const part = blockHtml(block, ctx);
     if (!part) return;
     if (html && !afterHeading) html += BLANK;
@@ -276,7 +269,7 @@ export function bodyAsHtml(body: string, ctx: BodyContext): string {
 
 /** 서식을 받지 못하는 곳에 붙여넣을 글자. 표시 기호를 빼고 사진 자리는 (사진 N) 으로 남긴다. */
 export function bodyForPaste(body: string, ctx: BodyContext): string {
-  return parseBody(body)
+  return bodyBlocks(body, ctx)
     .map((block) => {
       switch (block.kind) {
         case "heading":
@@ -296,9 +289,7 @@ export function bodyForPaste(body: string, ctx: BodyContext): string {
         case "title":
           return block.lines.map(stripInline).join("\n");
         case "rating":
-          return ratingRows(block.lines, ctx)
-            .map(([label, score, reason]) => `${label} ${stars(score)}${reason ? `\n${stripInline(reason)}` : ""}`)
-            .join("\n");
+          return ""; // 예전 글의 별점 블록
         case "quote":
           return `“ ${stripInline(block.text)} ”`;
         case "divider":

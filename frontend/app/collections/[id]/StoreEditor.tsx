@@ -106,10 +106,7 @@ export function StoreEditor({
         <span className={css.pageNo}>{String(index + 2).padStart(2, "0")}</span>
         <div className={css.storeName}>
           <strong>{name}</strong>
-          <span className="muted small">
-            {[area, item.rating_taste > 0 ? `맛 ${"★".repeat(item.rating_taste)}` : ""].filter(Boolean).join(" · ") ||
-              "동네·별점 없음"}
-          </span>
+          <span className="muted small">{area || "동네 없음"}</span>
         </div>
         <div className={css.moveBtns}>
           <button

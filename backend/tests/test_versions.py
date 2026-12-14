@@ -276,7 +276,7 @@ def test_delete_post_removes_versions(client: TestClient):
 
 LIST_FIELDS = {
     "id", "owner", "can_edit", "status", "place", "decor_style", "store_name", "store_address", "store_phone",
-    "store_hours", "store_transit", "store_parking", "rating_taste", "rating_value", "rating_mood", "rating_access",
+    "store_hours", "store_transit", "store_parking",
     "title", "tags", "revision_instruction", "error", "created_at", "updated_at", "photos", "body_preview",
 }
 

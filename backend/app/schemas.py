@@ -1,7 +1,6 @@
 from datetime import datetime, timezone
 from typing import Annotated, Literal
 
-from annotated_types import Interval
 
 from pydantic import (
     BaseModel, ConfigDict, Field, StringConstraints, computed_field, field_serializer, field_validator, model_validator,
@@ -71,10 +70,6 @@ class PostOut(BaseModel):
     store_hours: str
     store_transit: str
     store_parking: str
-    rating_taste: int
-    rating_value: int
-    rating_mood: int
-    rating_access: int
     title: str
     body: str
     tags: list[str]
@@ -100,7 +95,7 @@ class PostOut(BaseModel):
 class PostListOut(BaseModel):
     """글 목록 한 줄(GET /api/posts). 목록 화면(app/blog)과 카드뉴스 글 고르기(app/collections/new)가 쓰는 칸만.
 
-    본문 전체 대신 body_preview(앞부분 원문, ai.base.body_head)를 준다. 목록 화면은 이것을 가게 정보·별점 칸과 함께
+    본문 전체 대신 body_preview(앞부분 원문, ai.base.body_head)를 준다. 목록 화면은 이것을 가게 정보 칸과 함께
     bodyForPaste로 다듬어 앞 140자를 보인다. 목록은 작성 중인 글이 있으면 4초마다 다시 받으므로 가볍게 둔다.
     """
 
@@ -118,10 +113,6 @@ class PostListOut(BaseModel):
     store_hours: str
     store_transit: str
     store_parking: str
-    rating_taste: int
-    rating_value: int
-    rating_mood: int
-    rating_access: int
     title: str
     tags: list[str]
     revision_instruction: str  # 작성 중 줄에 "수정 요청 반영 중: …"으로 보인다
@@ -175,9 +166,6 @@ def _text(limit: int | None = None):
     return Annotated[str, StringConstraints(max_length=limit)] if limit else str
 
 
-_Rating = Annotated[int, Interval(ge=0, le=5)]  # 0 = 매기지 않음, 1~5
-
-
 class MemoFields(BaseModel):
     """글 메모 칸(업로드 Form과 MemoUpdate가 같이 쓴다). 칸·길이 제한은 여기 한 곳에만 적는다.
 
@@ -189,7 +177,7 @@ class MemoFields(BaseModel):
     impression: _text() = ""
     highlights: _text() = ""
     direction: _text() = ""
-    decor_style: str = "naver"  # models.STYLE_NAVER
+    decor_style: str = "plain"  # models.STYLE_PLAIN. 참고 블로그를 고르지 않으면 담백하게(2026-12-14)
     extra_request: _text(MAX_EXTRA_REQUEST_CHARS) = ""
     store_name: _text(200) = ""
     store_address: _text(300) = ""
@@ -197,10 +185,6 @@ class MemoFields(BaseModel):
     store_hours: _text(500) = ""
     store_transit: _text(300) = ""
     store_parking: _text(300) = ""
-    rating_taste: _Rating = 0
-    rating_value: _Rating = 0
-    rating_mood: _Rating = 0
-    rating_access: _Rating = 0
 
     def post_values(self) -> dict:
         """새 글(models.Post)에 넣을 값. 글자는 앞뒤 공백을 뗀다(컨셉은 검사한 값 그대로)."""
@@ -215,7 +199,7 @@ class MemoUpdate(MemoFields):
 
     # naver | plain | review | ref:<id> | ref:<id>,<id>,...(2~5개, 중복 없음) | ref:auto.
     # 정규식 ^(naver|plain|review|ref:(auto|\d{1,9}(,\d{1,9}){0,4}))$ + 중복 검사는 아래 _decor_style(한국어 오류 문구)
-    decor_style: str = Field("naver", max_length=60)
+    decor_style: str = Field("plain", max_length=60)
     base_updated_at: str | None = Field(None, max_length=64)
 
     @model_validator(mode="before")
@@ -233,6 +217,21 @@ class MemoUpdate(MemoFields):
         if not is_valid_decor_style(value):
             raise ValueError(DECOR_STYLE_ERROR)
         return value
+
+
+class StoreUpdate(BaseModel):
+    """초안이 나온 뒤 가게 정보만 고치기(PUT /posts/{id}/store). AI를 다시 돌리지 않고 [가게정보] 상자에 바로 반영된다.
+
+    보낸 칸만 바꾼다. 길이 제한은 MemoFields와 같다.
+    """
+
+    store_name: _text(200) | None = None
+    store_address: _text(300) | None = None
+    store_phone: _text(50) | None = None
+    store_hours: _text(500) | None = None
+    store_transit: _text(300) | None = None
+    store_parking: _text(300) | None = None
+    base_updated_at: str | None = Field(None, max_length=64)
 
 
 class RestoreIn(BaseModel):
@@ -483,7 +482,6 @@ class CollectionItemOut(BaseModel):
     extra_photo_ids: list[int]  # 메뉴 사진(순서대로, 최대 3장)
     store_name: str
     place: str
-    rating_taste: int
     store_address: str
     area: str = ""  # 카드에 찍히는 동네(cards.short_area). 화면은 주소를 따로 해석하지 않고 이 값을 보여 준다
     photos: list[CollectionPhotoOut]  # 그 글의 사진 전부(카드 사진 고르기용)
@@ -552,7 +550,6 @@ class CollectionOut(BaseModel):
                     extra_photo_ids=list(item.extra_photo_ids or []),
                     store_name=item.post.store_name,
                     place=item.post.place,
-                    rating_taste=item.post.rating_taste,
                     store_address=item.post.store_address,
                     area=short_area(item.post.store_address),
                     photos=[

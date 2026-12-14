@@ -111,7 +111,7 @@ def _deck(photos: list[Path], count: int, seed: int) -> CardDeck:
     for i in range(count):
         extra = [photos[(i + k + 1) % len(photos)] for k in range(i % 4)]
         stores.append(CardStore(
-            photos[i % len(photos)], names[i], "구미시 송정동" if i % 3 else "서울 성동구 성수동", rating=i % 6,
+            photos[i % len(photos)], names[i], "구미시 송정동" if i % 3 else "서울 성동구 성수동",
             line="앙버터는 따로 주문해요 🍞" if i % 2 else "줄이 길어도 **기다릴 만한** 곳, 소금빵이 금방 나가요",
             menu="고구마 · 앙버터" if i % 2 == 0 else "", post_id=i + 1, extra_photos=extra,
             menu_labels=["소금빵", "앙버터", "라테"][:len(extra)]))

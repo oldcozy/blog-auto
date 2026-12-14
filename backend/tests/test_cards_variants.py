@@ -25,7 +25,7 @@ def photos(tmp_path):
 
 def _deck(photos, count=3, **overrides) -> CardDeck:
     stores = [
-        CardStore(photos[i % 8], f"가게 {i + 1}", "구미시 송정동", rating=i % 6, line="앙버터는 따로 주문해요",
+        CardStore(photos[i % 8], f"가게 {i + 1}", "구미시 송정동", line="앙버터는 따로 주문해요",
                   menu="고구마 · 앙버터" if i % 2 == 0 else "",
                   extra_photos=[photos[(i + 3) % 8]] if i % 2 else [])
         for i in range(count)
@@ -115,7 +115,6 @@ def test_every_layout_cover_outro_renders(photos, monkeypatch, style, count):
         deck.stores[0].name = "띄어 쓴 아주 긴 가게 이름 본점 (가상의 이름 시험)"
         deck.stores[0].line = "한 줄 소개가 아주 길게 이어지는 경우를 시험합니다 " * 4
         deck.stores[0].menu = "메뉴 · " * 15
-        deck.stores[0].rating = 5
         _force(monkeypatch, layout, covers[i % len(covers)], outros[i % len(outros)])
         images, _, ctx = cards._render(deck, style, "", i, "")
         assert ctx.plan == [layout] * count and ctx.cover_kind == covers[i % len(covers)]

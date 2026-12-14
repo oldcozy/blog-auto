@@ -22,7 +22,7 @@ def photos(tmp_path):
 
 def _deck(photos, count=3, **overrides) -> CardDeck:
     stores = [
-        CardStore(photos[i % len(photos)], f"가게 {i + 1}", "구미시 송정동", rating=i % 6, line="앙버터는 따로 주문해요",
+        CardStore(photos[i % len(photos)], f"가게 {i + 1}", "구미시 송정동", line="앙버터는 따로 주문해요",
                   menu="고구마 · 앙버터" if i % 2 == 0 else "", post_id=i + 1)
         for i in range(count)
     ]

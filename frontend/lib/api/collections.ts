@@ -17,7 +17,7 @@ export const COLLECTION_STATUS_LABEL: Record<CollectionStatus, string> = {
 
 export const isCollectionWorking = (status: CollectionStatus) => status === "queued" || status === "generating";
 
-/** 카드에 들어가는 문구. 가게 이름, 별점, 동네는 여기 없고 그 글에서 가져와 그린다. */
+/** 카드에 들어가는 문구. 가게 이름, 동네는 여기 없고 그 글에서 가져와 그린다. */
 export type CollectionCards = {
   cover: { kicker: string; title: string; subtitle: string };
   /** menu_labels: 메뉴 사진 이름표(메뉴 사진 순서와 짝, 최대 3개). 없으면 서버가 사진별 메모를 쓴다. */
@@ -38,7 +38,6 @@ export type CollectionItem = {
   extra_photo_ids?: number[]; // 메뉴 사진(최대 3장, 메인과 다른 사진, 고른 순서). 예전 서버면 없음
   store_name: string;
   place: string;
-  rating_taste: number;
   store_address: string;
   area?: string; // 카드에 찍히는 동네(서버가 주소에서 뽑음). 예전 서버면 없음
   photos: { id: number; url: string; note?: string }[]; // note: 사진별 메모

@@ -19,8 +19,8 @@ export type Photo = {
 export type PostStatus = "queued" | "generating" | "draft" | "failed" | "approved" | "published";
 
 /**
- * naver: 네이버 감성(가운데 짧은 줄, 이모지, 강조 문장) · plain: 담백하게 · review: 맛집 리뷰형
- * ref:<id> 참고 글 하나 · ref:<id>,<id>,... 참고 글 여러 개(2~5개) 중 글마다 하나 · ref:auto 예전 "참고 글 돌아가며"(새로 고를 수 없음)
+ * ref:<id> 참고 글 하나 · ref:<id>,<id>,... 참고 글 여러 개(2~5개) 중 글마다 하나 · plain: 담백하게(참고 글을 안 고르면, 기본)
+ * 예전 글에만 남은 값(새로 고를 수 없음, 2026-12-14): naver 네이버 감성 · review 맛집 리뷰형 · ref:auto 참고 글 돌아가며
  */
 export type DecorStyle = "naver" | "plain" | "review" | `ref:${string}`;
 
@@ -62,11 +62,6 @@ export type Post = {
   store_hours: string;
   store_transit: string;
   store_parking: string;
-  // 별점(0 = 매기지 않음, 1~5)
-  rating_taste: number;
-  rating_value: number;
-  rating_mood: number;
-  rating_access: number;
   title: string;
   body: string;
   tags: string[];
@@ -125,10 +120,6 @@ export type PostListItem = Pick<
   | "store_hours"
   | "store_transit"
   | "store_parking"
-  | "rating_taste"
-  | "rating_value"
-  | "rating_mood"
-  | "rating_access"
   | "title"
   | "tags"
   | "revision_instruction"
@@ -149,36 +140,37 @@ export type Decor = Pick<
   | "store_hours"
   | "store_transit"
   | "store_parking"
-  | "rating_taste"
-  | "rating_value"
-  | "rating_mood"
-  | "rating_access"
 >;
 
 export const EMPTY_DECOR: Decor = {
-  decor_style: "naver",
+  decor_style: "plain",
   store_name: "",
   store_address: "",
   store_phone: "",
   store_hours: "",
   store_transit: "",
   store_parking: "",
-  rating_taste: 0,
-  rating_value: 0,
-  rating_mood: 0,
-  rating_access: 0,
 };
 
 /** 글에서 꾸미기 관련 값만 뽑는다. */
 export const pickDecor = (post: Post): Decor =>
   Object.fromEntries(Object.keys(EMPTY_DECOR).map((key) => [key, post[key as keyof Decor]])) as Decor;
 
-export const RATING_FIELDS = [
-  ["rating_taste", "맛"],
-  ["rating_value", "가성비"],
-  ["rating_mood", "분위기"],
-  ["rating_access", "접근성"],
-] as const;
+/** 가게 정보 칸(Decor에서 컨셉을 뺀 것). 글 화면에서 초안이 나온 뒤 따로 저장한다(api.setStore). */
+export type StoreFields = Omit<Decor, "decor_style">;
+
+export const STORE_KEYS = [
+  "store_name",
+  "store_address",
+  "store_transit",
+  "store_hours",
+  "store_phone",
+  "store_parking",
+] as const satisfies readonly (keyof StoreFields)[];
+
+/** 글에서 가게 정보 칸만 뽑는다. */
+export const pickStore = (post: Pick<Post, keyof StoreFields>): StoreFields =>
+  Object.fromEntries(STORE_KEYS.map((key) => [key, post[key]])) as StoreFields;
 
 /** 다시 쓰기에 보내는 메모: 글자 칸(lib/memo.ts) + 꾸미기. */
 export type Memo = MemoText & Decor;
@@ -350,6 +342,9 @@ export const api = {
   approve: (id: number) => request<Post>(`/posts/${id}/approve`, json("POST")),
   unapprove: (id: number) => request<Post>(`/posts/${id}/unapprove`, json("POST")),
   markPublished: (id: number) => request<Post>(`/posts/${id}/published`, json("POST")),
+  /** 가게 정보만 저장(AI를 다시 돌리지 않음). 초안·승인·올림 상태에서. base가 다르면 409. */
+  setStore: (id: number, store: Partial<StoreFields>, base?: string) =>
+    request<Post>(`/posts/${id}/store`, json("PUT", { ...store, base_updated_at: base })),
   setBlogUrl: (id: number, blogUrl: string) => request<Post>(`/posts/${id}/blog-url`, json("PUT", { blog_url: blogUrl })),
   unpublish: (id: number) => request<Post>(`/posts/${id}/unpublish`, json("POST")),
   cancel: (id: number) => request<Post>(`/posts/${id}/cancel`, json("POST")),

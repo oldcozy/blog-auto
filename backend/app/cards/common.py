@@ -1,7 +1,7 @@
 """인스타 카드뉴스(1080×1350) 렌더러. 표지, 가게마다 1장, 마무리를 한 스타일·한 색 조합으로 그린다.
 
 매거진 카드뉴스의 분위기(큰 제목 글씨, 넉넉한 여백, 큰 사진, 작은 머리말, 쪽 번호, 얇은 선)만 가져오고
-특정 매체의 로고, 이름, 고유 디자인은 쓰지 않는다. 가게 이름, 동네, 별점은 사용자가 적은 값을 그대로 쓴다.
+특정 매체의 로고, 이름, 고유 디자인은 쓰지 않는다. 가게 이름, 동네는 사용자가 적은 값을 그대로 쓴다.
 """
 
 import logging
@@ -21,7 +21,6 @@ from app.drawing import fit_text as _fit
 from app.drawing import hsv as _hsv
 from app.drawing import load_font as _font  # noqa: F401
 from app.drawing import spaced_width as _spaced_width
-from app.drawing import star as _star
 from app.drawing import word_lines as _word_lines  # noqa: F401
 from app.schemas import MAX_COLLECTION_POSTS, MAX_MENU_PHOTOS
 
@@ -55,12 +54,11 @@ WHITE = (255, 255, 255)
 
 @dataclass
 class CardStore:
-    """가게 카드 한 장. name, area, rating은 사용자가 적은 값(가게 이름, 주소에서 뽑은 동네, 맛 별점)."""
+    """가게 카드 한 장. name, area는 사용자가 적은 값(가게 이름, 주소에서 뽑은 동네). 별점은 2026-12-14에 없앴다."""
 
     photo: Path | None
     name: str
     area: str = ""
-    rating: int = 0  # 0 = 매기지 않음
     line: str = ""
     menu: str = ""
     post_id: int = 0
@@ -157,23 +155,6 @@ def _text(draw, x: float, top: float, lines, font, fill, align: str = "left", ga
             draw.text((lx, cy), ch, font=font, fill=fill, anchor="lm", **kwargs)
             lx += font.getlength(ch) + spacing
     return _height(lines, font, gap)
-
-
-def _stars(draw, x: float, cy: float, rating: int, radius: float, on, off, align: str = "left") -> float:
-    """별 5개(매긴 만큼 채움). 글꼴에 기대지 않고 직접 그린다. 차지한 폭을 돌려준다."""
-    step = radius * 2.3
-    width = step * 4 + radius * 2
-    if align == "center":
-        x -= width / 2
-    elif align == "right":
-        x -= width
-    for i in range(5):
-        points = _star(x + radius + i * step, cy, radius)
-        if i < rating:
-            draw.polygon(points, fill=on)
-        else:
-            draw.polygon(points, outline=off, width=max(2, round(radius / 7)))
-    return width
 
 
 def _readable(h: float, s: float, v: float, against, ratio: float, darker: bool) -> tuple[int, int, int]:
@@ -398,7 +379,6 @@ VARIANTS = {
     "frame": (FR_LAYOUTS, FR_COVERS, FR_OUTROS),
     "block": (BL_LAYOUTS, BL_COVERS, BL_OUTROS),
 }
-STAR_W = 15 * 2.3 * 4 + 30  # 반지름 15 별 5개 폭
 CTA = "자세한 후기는 블로그에서"
 
 # 스타일 디자인 규칙(토큰). 한 묶음의 표지·내용·마무리는 이 값만 쓴다. 같은 스타일의 변형(배치, 정렬, 여백)도 같은 값을 공유한다.
@@ -408,31 +388,31 @@ CTA = "자세한 후기는 블로그에서"
 # 휴대폰에서 1080px 카드는 대략 1/3로 줄어 보이므로 본문(한 줄 소개)은 28px 아래로 내리지 않는다.
 TOKENS: dict[str, dict] = {
     "editorial": {
-        "m": 80, "head_y": 72, "small": 24, "num": 34, "star": 14,
+        "m": 80, "head_y": 72, "small": 24, "num": 34,
         "name": (84, 46, 2), "line": (36, 28, 2), "menu": (28, 24), "title": (128, 64), "sub": (38, 28),
         "head": (88, 48), "list": 42, "lead_title": 0.12, "lead_name": 0.14, "lead_line": 0.45,
         "track_title": -0.035, "track_name": -0.025, "gap_name": 18, "gap_line": 28, "gap_tail": 26, "gap_photo": 44,
     },
     "fullbleed": {
-        "m": 72, "head_y": 76, "small": 26, "num": 60, "star": 15,
+        "m": 72, "head_y": 76, "small": 26, "num": 60,
         "name": (108, 56, 2), "line": (38, 30, 2), "menu": (30, 24), "title": (148, 72), "sub": (40, 28),
         "head": (92, 52), "list": 42, "lead_title": 0.06, "lead_name": 0.08, "lead_line": 0.36,
         "track_title": -0.02, "track_name": -0.02, "gap_name": 18, "gap_line": 24, "gap_tail": 30, "gap_photo": 0,
     },
     "frame": {
-        "m": 104, "head_y": 62, "small": 22, "num": 22, "star": 12,
+        "m": 104, "head_y": 62, "small": 22, "num": 22,
         "name": (64, 40, 2), "line": (32, 28, 2), "menu": (26, 22), "title": (84, 48), "sub": (32, 26),
         "head": (64, 40), "list": 38, "lead_title": 0.22, "lead_name": 0.2, "lead_line": 0.5,
         "track_title": -0.02, "track_name": -0.015, "gap_name": 20, "gap_line": 28, "gap_tail": 20, "gap_photo": 52,
     },
     "block": {
-        "m": 72, "head_y": 76, "small": 24, "num": 156, "star": 15,
+        "m": 72, "head_y": 76, "small": 24, "num": 156,
         "name": (92, 50, 2), "line": (34, 28, 2), "menu": (28, 22), "title": (132, 64), "sub": (36, 26),
         "head": (84, 50), "list": 40, "lead_title": 0.1, "lead_name": 0.1, "lead_line": 0.4,
         "track_title": -0.01, "track_name": -0.01, "gap_name": 16, "gap_line": 22, "gap_tail": 28, "gap_photo": 48,
     },
     "magazine": {
-        "m": 72, "head_y": 76, "small": 26, "num": 54, "num_big": 520, "star": 15,
+        "m": 72, "head_y": 76, "small": 26, "num": 54, "num_big": 520,
         "name": (112, 52, 2), "line": (38, 30, 2), "menu": (30, 24), "title": (164, 76), "sub": (40, 28),
         "head": (88, 50), "list": 42, "lead_title": 0.06, "lead_name": 0.08, "lead_line": 0.34,
         "track_title": -0.025, "track_name": -0.02, "gap_name": 18, "gap_line": 24, "gap_tail": 30, "gap_photo": 0,

@@ -27,7 +27,7 @@ def _request() -> CollectionRequest:
                 post_id=2, name="앙호두 구미송정점", area="구미시 송정동",
                 impression="남편이랑 친구 가게 오픈 기념 방문",
                 highlights="1. 고구마와 앙버터가 맛있었다.\n2. 앙버터는 따로 주문해야 한다!",
-                photo_notes=["", "포장 상자"], body="고구마 호두과자가 생각보다 촉촉했어요.", rating_taste=5,
+                photo_notes=["", "포장 상자"], body="고구마 호두과자가 생각보다 촉촉했어요.",
             ),
             CollectionStore(post_id=5, name="송정 커피", area="구미시 송정동"),
         ],
@@ -44,7 +44,7 @@ def test_prompt_contents():
         assert f"{limit}자 이내" in prompt
     assert "사진은 첨부하지 않았어" in prompt
     assert "post_id=2" in prompt and "post_id=5" in prompt and "가게 2곳" in prompt
-    assert "맛 별점: 5/5" in prompt and "포장 상자" in prompt and "고구마 호두과자가" in prompt
+    assert "별점" not in prompt and "포장 상자" in prompt and "고구마 호두과자가" in prompt
     assert "지어내지 마" in prompt and "광고 문구" in prompt and "되풀이하지 마" in prompt
     # 캡션 형식
     assert "훅 한 줄" in prompt and "이모지 1개 + 가게 이름" in prompt and "저장이나 공유" in prompt

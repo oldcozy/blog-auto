@@ -24,7 +24,7 @@ def photos(tmp_path):
 
 def _deck(photos, count=4) -> CardDeck:
     stores = [
-        CardStore(photos[i % 6], NAMES[i % 4], "수원시 팔달구" if i % 2 == 0 else "", rating=(5, 0, 3, 4)[i % 4],
+        CardStore(photos[i % 6], NAMES[i % 4], "수원시 팔달구" if i % 2 == 0 else "",
                   line=("짧은 소개", "햇살 드는 창가에서 쉬어가기", "칼국수 다음엔 볶음밥으로 마무리하면 좋아요", "")[i % 4],
                   menu=("라테", "칼국수 · 볶음밥", "", "미나리 샤브샤브 · 반반육수")[i % 4], post_id=i + 1,
                   extra_photos=[photos[(i + 1) % 6], photos[(i + 2) % 6]])

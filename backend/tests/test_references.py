@@ -91,6 +91,6 @@ def test_reference_prompt_uses_skeleton():
     assert "[꾸미기: 참고 글 구성 따라 하기]" in prompt and "[참고 구성]\n(참고 글은 사진 1장, 이번 글은 사진 1장" in prompt
     assert "[인용구] → `> 문장`" in prompt
     assert "소제목(##)은 [참고 구성]에 있을 때만" in prompt
-    # 뼈대가 없으면(참고 글이 지워짐) 기본 꾸미기로
+    # 뼈대가 없으면(참고 글이 지워짐) 담백하게로(2026-12-14 사용자 결정, 전에는 네이버 감성)
     fallback = build_prompt(Memo("시험", "", "", "", decor_style="ref:1"), 1)
-    assert "[꾸미기: 네이버 감성]" in fallback and "[참고 구성]" not in fallback
+    assert "[꾸미기: 담백하게]" in fallback and "[참고 구성]" not in fallback
