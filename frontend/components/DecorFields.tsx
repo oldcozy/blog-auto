@@ -141,6 +141,7 @@ export function StoreInputs({
   idPrefix = "store",
   onMenus,
   postId,
+  hideName,
 }: {
   value: StoreFields;
   onChange: (next: StoreFields) => void;
@@ -150,6 +151,8 @@ export function StoreInputs({
   onMenus?: (lines: string) => void;
   /** 글 화면에서만 넘긴다(AI 찾기가 내 글에 묶임). */
   postId?: number;
+  /** 가게 이름 칸을 다른 곳에 따로 그릴 때(새 글 화면, 2026-12-14) 여기서는 뺀다. */
+  hideName?: boolean;
 }) {
   const set = (field: StoreField) => (e: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
     onChange({ ...pickStoreValues(value), [field]: e.target.value });
@@ -157,7 +160,7 @@ export function StoreInputs({
     <>
       {/* 입력 칸은 항상 그린다(조건부로 그리면 입력 중 칸이 사라져 휴대폰 키패드가 내려간다, 2026-11-29) */}
       <StoreLookup value={pickStoreValues(value)} onChange={onChange} disabled={disabled} idPrefix={idPrefix} onMenus={onMenus} postId={postId} />
-      {STORE_FIELDS.map(({ field, label, max, multiline, type, hint, placeholder }, index) => (
+      {STORE_FIELDS.filter(({ field }) => !(hideName && field === "store_name")).map(({ field, label, max, multiline, type, hint, placeholder }, index) => (
         <div key={field}>
           <label htmlFor={`${idPrefix}-${field}`} style={{ marginTop: index === 0 ? 0 : 14 }}>
             {label}

@@ -481,6 +481,12 @@ export default function PostPage() {
               &quot;{post.revision_instruction}&quot; {post.revision_target ? "(고른 부분만)" : "(글 전체)"}
             </p>
           )}
+          {post.status === "generating" && worker?.state === "working" && worker.post_id === post.id && worker.message && (
+            <p role="status" style={{ margin: "0 0 4px" }}>
+              <b>{worker.message}</b>
+              <span className="muted small"> (가게 정보 찾는 중… → 초안 쓰는 중…)</span>
+            </p>
+          )}
           <p className="card-sub">
             보통 1분 안에 끝나요. 이 화면은 자동으로 바뀌니 다른 일을 하다 와도 돼요.{" "}
             <b>{minutes < 1 ? "방금 시작" : `${minutes}분째`}</b>

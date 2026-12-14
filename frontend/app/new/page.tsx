@@ -46,6 +46,9 @@ function restoredDecor(saved: Partial<Decor> | undefined): Decor {
   return refIds(decor.decor_style).length ? decor : { ...decor, decor_style: "plain" };
 }
 
+/** 가게 이름 칸은 따로 그리므로 접힌 '가게 정보 직접 적기'에 적은 칸 수는 이름을 뺀다. */
+const otherStoreCount = (decor: Decor) => storeCount(decor) - (decor.store_name.trim() ? 1 : 0);
+
 /** 체험단으로 장소/주제 칸 채울 문구: 브랜드가 제목에 없으면 앞에 붙인다. */
 function trialPlace(trial: Trial): string {
   const title = trial.title.trim();
@@ -75,6 +78,7 @@ export default function NewPost() {
   const [memo, setMemo] = useState<MemoText>(EMPTY_MEMO);
   const [photos, setPhotos] = useState<PickedPhoto[]>([]);
   const [decor, setDecor] = useState<Decor>(EMPTY_DECOR);
+  const decorTouched = useRef(false); // 사용자가 꾸미기를 직접 고르거나 임시 저장을 불러왔으면 기본값으로 덮지 않는다
   const [submitting, setSubmitting] = useState(false);
   // 선택 영역(꾸미기·가게 정보)은 접어 둔다. 닫는 건 사용자만(휴대폰 한글 입력 중 접히지 않게, 2026-11-29)
   const [decorOpen, setDecorOpen] = useState(false);
@@ -153,8 +157,25 @@ export default function NewPost() {
     };
   }, [saveNow]);
 
+  // 꾸미기 기본값: 지난번에 고른 꾸미기(처음이면 담백하게). 고르기 전에만 채운다(2026-12-14, 이슈 #46)
+  useEffect(() => {
+    if (phase !== "editing") return;
+    let stopped = false;
+    api.getDecorDefault().then(
+      ({ decor_style }) => {
+        if (stopped || decorTouched.current || refIds(decor_style).length === 0) return;
+        setDecor((current) => (current.decor_style === "plain" ? { ...current, decor_style } : current));
+      },
+      () => {}, // 못 불러오면 담백하게로 둔다
+    );
+    return () => {
+      stopped = true;
+    };
+  }, [phase]);
+
   async function continueDraft() {
     if (!offer) return;
+    decorTouched.current = true;
     setRestoring(true);
     const files = await loadPhotos(offer.photos.map((photo) => photo.key));
     const restored = offer.photos
@@ -166,7 +187,7 @@ export default function NewPost() {
     setMemo({ ...EMPTY_MEMO, ...offer.memo });
     const decor = restoredDecor(offer.decor);
     setDecor(decor);
-    if (storeCount(decor) > 0) setStoreOpen(true);
+    if (otherStoreCount(decor) > 0) setStoreOpen(true);
     if (decor.decor_style !== "plain") setDecorOpen(true);
     setPhotos(restored);
     const missing = offer.photos.length - restored.length;
@@ -405,34 +426,55 @@ export default function NewPost() {
             )}
           </section>
 
+          <section className="card" aria-labelledby="store-name-heading">
+            <h2 id="store-name-heading">가게 이름</h2>
+            <p className="card-sub">선택이에요. 적으면 초안을 만들 때 AI가 주소·영업시간·주차 등을 찾아 빈 칸에만 채워요(직접 적은 칸은 그대로).</p>
+            <label htmlFor="new-store_name" className="sr-only">
+              가게 이름
+            </label>
+            <input
+              id="new-store_name"
+              type="text"
+              maxLength={200}
+              value={decor.store_name}
+              onChange={(e) => setDecor((current) => ({ ...current, store_name: e.target.value }))}
+              disabled={submitting}
+              placeholder="예: 수원 행궁동 ○○카페"
+            />
+          </section>
+
           <section className="card" aria-labelledby="options-heading">
             <h2 id="options-heading">더 정하기</h2>
-            <p className="card-sub">안 정해도 초안을 만들 수 있어요. 가게 정보는 초안이 나온 뒤 글 화면에서 적어도 돼요.</p>
+            <p className="card-sub">안 정해도 초안을 만들 수 있어요. 꾸미기는 지난번에 고른 것으로 시작하고, 가게 정보는 초안이 나온 뒤 글 화면에서 고쳐도 돼요.</p>
             <details className="fold" open={decorOpen} onToggle={(e) => setDecorOpen(e.currentTarget.open)}>
               <summary>
                 꾸미기
                 <span className="hint">
-                  {refIds(decor.decor_style).length ? `참고 블로그 ${refIds(decor.decor_style).length}개` : "선택 · 안 고르면 담백하게"}
+                  {refIds(decor.decor_style).length ? `참고 블로그 ${refIds(decor.decor_style).length}개 · 지난번처럼` : "선택 · 안 고르면 담백하게"}
                 </span>
               </summary>
               <div style={{ padding: "4px 0 12px" }}>
                 <DecorFields
                   value={decor}
-                  onChange={(style) => setDecor((current) => ({ ...current, decor_style: style }))}
+                  onChange={(style) => {
+                    decorTouched.current = true;
+                    setDecor((current) => ({ ...current, decor_style: style }));
+                  }}
                   disabled={submitting}
                 />
               </div>
             </details>
             <details className="fold" open={storeOpen} onToggle={(e) => setStoreOpen(e.currentTarget.open)}>
               <summary>
-                가게 정보
-                <span className="hint">{storeCount(decor) ? `${storeCount(decor)}칸 적음` : "선택 · 나중에 적어도 돼요"}</span>
+                가게 정보 직접 적기
+                <span className="hint">{otherStoreCount(decor) ? `${otherStoreCount(decor)}칸 적음` : "선택 · 비워 두면 AI가 찾아요"}</span>
               </summary>
               <div style={{ padding: "4px 0 12px" }}>
                 <StoreInputs
                   value={decor}
                   onChange={(store) => setDecor((current) => ({ ...current, ...store }))}
                   disabled={submitting}
+                  hideName
                   onMenus={(lines) => setMemo((current) => ({ ...current, highlights: current.highlights.trim() ? `${current.highlights.trim()}\n${lines}` : lines }))}
                 />
               </div>

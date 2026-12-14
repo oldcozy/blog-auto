@@ -588,6 +588,39 @@ def store_find_get(job_id: int, session: Session = Depends(get_session),
     return job
 
 
+@router.get("/decor-default")
+def decor_default(session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> dict:
+    """새 글의 꾸미기 기본값(이슈 #46): 내가 지난번에 고른 꾸미기. 따로 저장하는 칸 없이 내 가장 최근 글의 꾸미기를 쓴다.
+
+    참고 블로그는 지금도 내 것으로 남아 있는 것만 남기고, 없거나 예전 컨셉(naver·review)이면 담백하게(plain).
+    """
+    latest = session.scalars(
+        select(models.Post.decor_style).where(models.Post.owner_id == user.id).order_by(models.Post.id.desc()).limit(1)
+    ).first()
+    style = "plain"
+    ids = models.reference_ids(latest) if latest else None  # ref:auto·naver·review는 새로 고를 수 없어 담백하게
+    if ids:
+        alive = [rid for rid in ids if session.scalars(
+            select(models.ReferenceStyle.id).where(models.ReferenceStyle.id == rid, models.ReferenceStyle.owner_id == user.id)
+        ).first()]
+        if alive:
+            style = "ref:" + ",".join(str(rid) for rid in alive)
+    return {"decor_style": style}
+
+
+@router.get("/posts/{post_id}/store-lookup", response_model=StoreFindOut | None)
+def post_store_lookup(post_id: int, session: Session = Depends(get_session),
+                      user: models.User = Depends(current_user)) -> models.StoreLookupJob | None:
+    """이 글에 묶인 가장 최근의 끝난 가게 찾기 결과(초안 때 자동으로 찾은 것 포함). 글 화면 가게 정보 카드가 출처 링크를 보여 준다. 없으면 null."""
+    _get_post(post_id, session, user, write=False)
+    return session.scalars(
+        select(models.StoreLookupJob)
+        .where(models.StoreLookupJob.post_id == post_id, models.StoreLookupJob.status == models.STORE_DONE)
+        .order_by(models.StoreLookupJob.id.desc())
+        .limit(1)
+    ).first()
+
+
 @router.post("/posts/{post_id}/cancel", response_model=PostOut)
 def cancel(post_id: int, session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> models.Post:
     """대기 중이거나 작성 중인 글의 작성을 취소한다.
