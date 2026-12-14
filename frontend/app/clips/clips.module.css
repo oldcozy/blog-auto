@@ -321,30 +321,28 @@
   font-size: 1.1rem;
 }
 
-/* 목록 한 줄 아래 써봄/뮤즈 영상 비교 */
-.compareGrid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
-  gap: 12px;
-  margin-top: 8px;
-}
-
-.compare {
-  margin: 4px 12px 12px;
-}
-
 /* 목록 카드의 점 세 개 메뉴 */
+/* 카드 오른쪽 위, 썸네일 왼쪽. 카드 아래에 따로 줄을 차지하지 않는다 */
+.cardItem {
+  position: relative;
+}
+
+.cardItem :global(.info) {
+  padding-right: 32px;
+}
+
 .cardFoot {
-  display: flex;
-  justify-content: flex-end;
-  margin: 0 12px 8px;
+  position: absolute;
+  top: 6px;
+  right: calc(var(--gutter) + 54px + 6px);
+  z-index: 1;
 }
 
 .cardMenu summary {
   list-style: none;
   cursor: pointer;
-  padding: 4px 12px;
-  min-height: 32px;
+  padding: 0 8px;
+  min-height: 28px;
   border-radius: var(--radius-sm);
   line-height: 24px;
   font-weight: 700;
@@ -355,6 +353,16 @@
 }
 
 .cardMenuBody {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  width: max-content;
+  max-width: min(280px, calc(100vw - 32px));
+  padding: 8px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
   display: flex;
   flex-wrap: wrap;
   gap: 8px;

@@ -333,35 +333,3 @@ export function MuseRequests() {
     </section>
   );
 }
-
-/** 클립 목록의 한 클립 아래: 써봄 영상과 뮤즈 결과를 나란히 비교(펼칠 때만 영상을 불러온다, 보기만). 뮤즈 결과가 없으면 아무것도 그리지 않는다.
- * 지우기는 클립 화면의 영상 카드에서 한다(같은 일은 한 곳). */
-export function ClipVideoCompare({ sseobomUrl, request }: { sseobomUrl: string; request: MuseRequest | null }) {
-  const [open, setOpen] = useState(false);
-  if (!request) return null;
-  const { main, legacy } = splitResults(request);
-  if (!main.length && !legacy.length) return null;
-  return (
-    <details className={css.compare} onToggle={(e) => setOpen(e.currentTarget.open)}>
-      <summary className="small">
-        영상 비교 · 써봄 {sseobomUrl ? "있음" : "없음"} / 뮤즈 {main.length ? "있음" : "예전 자막 없는 판만"}
-      </summary>
-      {open && (
-        <div className={css.compareGrid}>
-          {sseobomUrl && (
-            <figure style={{ margin: 0 }}>
-              <figcaption className="muted small">써봄</figcaption>
-              <video src={sseobomUrl} controls playsInline preload="metadata" className={css.museVideo} />
-            </figure>
-          )}
-          {[...main, ...legacy].map((result) => (
-            <figure key={result.id} style={{ margin: 0 }}>
-              <figcaption className="muted small">{result.variant === "with_subs" ? "뮤즈" : `뮤즈 · ${MUSE_VARIANT_LABEL[result.variant]}`}</figcaption>
-              <video src={museResultUrl(result)} controls playsInline preload="metadata" className={css.museVideo} />
-            </figure>
-          ))}
-        </div>
-      )}
-    </details>
-  );
-}
