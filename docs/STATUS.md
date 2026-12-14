@@ -9,7 +9,7 @@
 | 주소 | `sseobom.oldcozy.com`(Cloudflare Tunnel + Access로 허용 이메일 2개만, 그다음 써봄 로그인) |
 | 서버 | 서버 노트북 `D:\prod\app`, WSL Ubuntu + Docker(postgres·backend·worker·frontend·cloudflared). WSL 디스크는 `D:\wsl\Ubuntu` |
 | 반영 방법 | `main`에 push → GitHub Actions가 시험(CI) → 통과하면 노트북 러너가 자동 반영(Deploy). 문서만이면 `[skip ci]`. 비상용 손 배포는 `scripts/server/deploy.ps1` |
-| 마지막 반영 | `a3d4f5e`(12-14, Deploy #38, PR #32 클립 뮤즈 상태 + PR #33 새 글 꾸미기·별점 칸 삭제 **DB 0045**, 받기 전 백업 `D:\prod\backups\before-a3d4f5e-*.dump`, health OK. 0045 적용(`alembic current`)은 사용자가 노트북에 갈 때 확인). 그 전: `704cc3b`(12-13 새벽, PR #27 클립 화면 정리, DB 변경 없음). 12-12 밤~12-13 차례: `ec987fe` 뮤즈 Origin, `26bcd6c` PR #16, `9b03a80` PR #17, `4a92e50` PR #19, `059a376` PR #22, `e3a9fd3` PR #24, `7cd3add` PR #25, `704cc3b` PR #27(경위 `docs/HANDOFF.md` 32). 그 전: `23a4377`(12-10) |
+| 마지막 반영 | `c2c7f23`(12-14, PR #37 휴대폰 색 칠할 곳 목록·사진 한 장씩 복사(#35) + PR #38 클립 ② 예전 영상 유지·저장 안 된 수정 확인(#36), DB 변경 없음, CI·Deploy 성공). 그 전: `a3d4f5e`(12-14, Deploy #38, PR #32 클립 뮤즈 상태 + PR #33 새 글 꾸미기·별점 칸 삭제 **DB 0045**, 받기 전 백업 `D:\prod\backups\before-a3d4f5e-*.dump`, health OK. 0045 적용(`alembic current`)은 사용자가 노트북에 갈 때 확인). 그 전: `704cc3b`(12-13 새벽, PR #27 클립 화면 정리, DB 변경 없음). 12-12 밤~12-13 차례: `ec987fe` 뮤즈 Origin, `26bcd6c` PR #16, `9b03a80` PR #17, `4a92e50` PR #19, `059a376` PR #22, `e3a9fd3` PR #24, `7cd3add` PR #25, `704cc3b` PR #27(경위 `docs/HANDOFF.md` 32). 그 전: `23a4377`(12-10) |
 | 감시 | infra 저장소의 `laptop/watchdog`(써봄 `watchdog.ps1`은 꺼 둠) |
 | 연결기 | 서버 노트북의 작업 스케줄러 "blog-auto 체험단 연결기"(`--lane all`). 회사 PC·집 PC 연결기는 꺼 둠 |
 | AI | Codex(회사 ChatGPT 계정) 로그인 정상(12-03 확인) |
