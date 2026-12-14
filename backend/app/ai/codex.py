@@ -6,6 +6,7 @@ ChatGPT 계정으로 로그인한 Codex CLI가 설치되어 있어야 한다 (`c
 
 import json
 import logging
+import os
 import re
 import shutil
 import subprocess
@@ -96,6 +97,17 @@ STORE_FIND_SCHEMA = _strict({
 })
 
 
+# Codex에 넘기는 환경변수 허용 목록. 워커의 비밀값(DB 비밀번호, 세션 비밀, 네이버 키 등)은 넘기지 않는다.
+CODEX_ENV_KEYS = ("PATH", "HOME", "CODEX_HOME", "LANG", "LC_ALL", "TZ", "TMPDIR", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR",
+                  "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy")
+# 쉘·명령 실행 도구를 끈다(웹 페이지 속 숨은 지시로 비밀값이 나가는 것을 막는다)
+LOCKED_CONFIG = ("features.shell_tool=false", "features.unified_exec=false")
+
+
+def codex_env() -> dict:
+    return {key: os.environ[key] for key in CODEX_ENV_KEYS if key in os.environ}
+
+
 class CodexProvider:
     def generate(self, memo: Memo, photos: list[Path], style_samples: list[str]) -> Draft:
         return _to_draft(self._run(build_prompt(memo, len(photos), style_samples), photos, OUTPUT_SCHEMA))
@@ -122,6 +134,8 @@ class CodexProvider:
 
     def find_store(self, request: FindRequest) -> dict:
         # 이 호출에만 웹 검색을 켠다(`-c web_search="live"`, Codex 0.177.4 exec이 받는 것을 확인). 사진은 보내지 않는다
+        if not get_settings().store_web_search:
+            raise AIError("가게 정보 AI 찾기가 꺼져 있어요(STORE_WEB_SEARCH=0).")
         data = self._run(build_find_prompt(request), [], STORE_FIND_SCHEMA, web_search=get_settings().store_web_search)
         return finish_find(data)
 
@@ -140,8 +154,9 @@ class CodexProvider:
             cmd = [exe, "exec", "--skip-git-repo-check", "--ephemeral", "-s", "read-only", "--color", "never"]
             if settings.codex_model:
                 cmd += ["-m", settings.codex_model]
-            if web_search:
-                cmd += ["-c", 'web_search="live"']
+            for setting in LOCKED_CONFIG:
+                cmd += ["-c", setting]
+            cmd += ["-c", f'web_search="{"live" if web_search else "disabled"}"']
             for photo in photos:
                 cmd += ["-i", str(photo.resolve())]
             # -i 는 여러 값을 받으므로 반드시 다른 옵션을 사이에 두고 지시문(-: 표준 입력)을 마지막에 둔다.
@@ -157,6 +172,7 @@ class CodexProvider:
                     errors="replace",
                     timeout=settings.codex_timeout_seconds,
                     cwd=tmp,
+                    env=codex_env(),
                 )
             except subprocess.TimeoutExpired:
                 raise AIError(f"Codex가 {settings.codex_timeout_seconds}초 안에 끝나지 않았어요. 다시 시도해 주세요.")

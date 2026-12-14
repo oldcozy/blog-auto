@@ -5,6 +5,7 @@
 """
 import html
 import json
+import logging
 import re
 from dataclasses import dataclass
 import urllib.error
@@ -51,6 +52,13 @@ def search_places(query: str, client_id: str, client_secret: str) -> list[dict]:
     try:
         with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
             data = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as error:  # URLError의 하위라 먼저 잡는다. 로그에는 상태 코드만 남긴다
+        logging.getLogger("app").warning("naver local search http error", extra={"stage": "store_lookup", "status": error.code})
+        if error.code in (401, 403):
+            raise LookupError_("네이버 검색 키를 확인해 주세요(키가 틀렸거나 검색 API 사용이 꺼져 있어요)") from None
+        if error.code == 429:
+            raise LookupError_("네이버 검색이 잠시 몰렸어요. 잠시 뒤 다시 해 보세요") from None
+        raise LookupError_("네이버 검색에 연결하지 못했어요. 잠시 뒤 다시 해 보세요") from None
     except (urllib.error.URLError, TimeoutError, ValueError, OSError):
         raise LookupError_("네이버 검색에 연결하지 못했어요. 잠시 뒤 다시 해 보세요") from None
     items = data.get("items") if isinstance(data, dict) else None

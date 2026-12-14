@@ -132,3 +132,61 @@ def test_others_cannot_write_store(client):
             session.delete(session.get(models.Post, post_id))
             session.delete(session.get(models.User, other_id))
             session.commit()
+
+
+def _http_error(code):
+    def boom(request, timeout):
+        raise store_lookup.urllib.error.HTTPError("u", code, "x", {}, None)
+    return boom
+
+
+def test_naver_401_and_429_are_distinguished(client, monkeypatch):
+    _keys(monkeypatch)
+    monkeypatch.setattr(store_lookup.urllib.request, "urlopen", _http_error(401))
+    r = client.get("/api/store-lookup", params={"q": "a"})
+    assert r.status_code == 502 and "키" in r.json()["detail"]
+    monkeypatch.setattr(store_lookup.urllib.request, "urlopen", _http_error(429))
+    r = client.get("/api/store-lookup", params={"q": "a"})
+    assert r.status_code == 502 and "잠시" in r.json()["detail"] and "키" not in r.json()["detail"]
+
+
+def _capture_codex(monkeypatch, tmp_env):
+    import json
+    import subprocess
+    from pathlib import Path
+    from app.ai import codex
+    seen = {}
+    monkeypatch.setattr(codex.shutil, "which", lambda name: "/usr/bin/codex")
+    for key, value in tmp_env.items():
+        monkeypatch.setenv(key, value)
+
+    def run(cmd, **kwargs):
+        seen["cmd"], seen["env"] = cmd, kwargs.get("env")
+        Path(cmd[cmd.index("-o") + 1]).write_text(json.dumps({"title": "t", "body": "b", "tags": [], "photo_captions": []}), encoding="utf-8")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(codex.subprocess, "run", run)
+    monkeypatch.setattr(codex, "report_login", lambda *a, **k: None)
+    return codex, seen
+
+
+def test_codex_locks_tools_and_filters_env(monkeypatch):
+    codex, seen = _capture_codex(monkeypatch, {"POSTGRES_PASSWORD": "pw", "SESSION_SECRET": "s", "NAVER_SEARCH_CLIENT_SECRET": "n", "HOME": "/root"})
+    codex.CodexProvider()._run("p", [], web_search=True)
+    cmd = seen["cmd"]
+    assert "features.shell_tool=false" in cmd and "features.unified_exec=false" in cmd
+    assert 'web_search="live"' in cmd
+    assert "POSTGRES_PASSWORD" not in seen["env"] and "SESSION_SECRET" not in seen["env"] and "NAVER_SEARCH_CLIENT_SECRET" not in seen["env"]
+    assert seen["env"].get("HOME") == "/root"
+    codex.CodexProvider()._run("p", [])
+    assert 'web_search="disabled"' in seen["cmd"]
+
+
+def test_find_store_off_does_not_call_ai(monkeypatch):
+    import pytest
+    from app.ai.base import AIError
+    codex, seen = _capture_codex(monkeypatch, {})
+    monkeypatch.setattr(codex.get_settings(), "store_web_search", False)
+    with pytest.raises(AIError):
+        codex.CodexProvider().find_store(store_lookup.FindRequest(name="가게", address="주소"))
+    assert "cmd" not in seen
