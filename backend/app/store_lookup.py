@@ -6,6 +6,7 @@
 import html
 import json
 import re
+from dataclasses import dataclass
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -130,3 +131,74 @@ def parse_paste(text: str) -> dict:
         "transit": " ".join(item for item in transit if item),
         "menus": menus,
     }
+
+
+# ---- AI 웹 검색으로 찾기(2026-12-14, [메인] 범위 바꿈) ----
+# 영업시간·주차·교통·메뉴·가격을 Codex가 웹 검색으로 찾아 후보로 적는다. 칸마다 출처 링크가 있어야 하고,
+# 출처 없는 값은 finish_find가 버린다(AI가 지어낸 값이 글에 들어가지 않게). 네이버 페이지를 긁지 않고 로그인·자동화 브라우저도 없다.
+
+FIND_FIELDS = ("hours", "parking", "transit")
+MAX_MENUS = 20
+_FIELD_MAX = 300
+
+
+@dataclass
+class FindRequest:
+    name: str
+    address: str = ""
+
+
+def build_find_prompt(request: FindRequest) -> str:
+    where = f"\n주소: {request.address}" if request.address else ""
+    return (
+        "웹 검색으로 아래 가게의 공개 정보를 찾아 JSON으로만 답해.\n"
+        f"가게 이름: {request.name}{where}\n\n"
+        "찾을 것: hours(영업시간·휴무·라스트오더), parking(주차 가능 여부와 방법), transit(대중교통·오시는 길), "
+        "menus(대표 메뉴 이름과 가격).\n"
+        "규칙:\n"
+        "- 검색 결과에서 확인한 값만 적는다. 짐작·일반 상식·비슷한 가게 정보로 채우지 않는다.\n"
+        "- 값마다 확인한 웹 페이지 주소(source, http로 시작)를 반드시 적는다. 주소를 대지 못하는 값은 value를 빈 문자열로 둔다.\n"
+        "- date는 그 페이지에 적힌 날짜(YYYY-MM-DD, 알 수 있을 때만). 모르면 빈 문자열.\n"
+        "- 같은 가게가 아닌 것 같으면(이름·주소가 다름) 그 정보는 쓰지 않는다.\n"
+        "- 가격은 페이지에 적힌 그대로 '12,000원' 꼴로. 못 찾은 메뉴는 만들지 않는다.\n"
+        "- 네이버에 로그인하거나 사진을 보는 등의 일은 하지 않는다. 일반 웹 검색 결과만 읽는다.\n"
+        "- 못 찾은 칸은 value를 빈 문자열로 둔다. menus는 못 찾으면 빈 목록."
+    )
+
+
+def _source(value: object) -> str:
+    url = clean_text(value)
+    parsed = urllib.parse.urlparse(url)
+    return url[:500] if parsed.scheme in ("http", "https") and parsed.netloc else ""
+
+
+def _date(value: object) -> str:
+    text = clean_text(value)
+    return text if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text) else ""
+
+
+def finish_find(raw: dict) -> dict:
+    """AI 답을 화면에 줄 후보로 정리한다. 태그·엔티티를 없애고, 출처 링크가 없는 값은 버린다.
+
+    칸: {found, value, source, date}(못 찾았거나 출처가 없으면 found=False에 빈 값), menus: [{name, price, source, date}].
+    """
+    out: dict = {}
+    for key in FIND_FIELDS:
+        item = raw.get(key) if isinstance(raw, dict) else None
+        item = item if isinstance(item, dict) else {}
+        value, source = clean_text(item.get("value"))[:_FIELD_MAX], _source(item.get("source"))
+        if value and source:
+            out[key] = {"found": True, "value": value, "source": source, "date": _date(item.get("date"))}
+        else:
+            out[key] = {"found": False, "value": "", "source": "", "date": ""}
+    menus: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+    for item in (raw.get("menus") if isinstance(raw, dict) else None) or []:
+        if not isinstance(item, dict):
+            continue
+        name, price, source = clean_text(item.get("name"))[:60], clean_text(item.get("price"))[:30], _source(item.get("source"))
+        if name and source and (name, price) not in seen:
+            seen.add((name, price))
+            menus.append({"name": name, "price": price, "source": source, "date": _date(item.get("date"))})
+    out["menus"] = menus[:MAX_MENUS]
+    return out

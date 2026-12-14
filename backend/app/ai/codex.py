@@ -32,6 +32,7 @@ from app.ai.proofread import KINDS as PROOF_KINDS
 from app.ai.proofread import ProofreadRequest, Suggestion, build_proofread_prompt, finish_proofread
 from app.ai.reviews import ReviewDraft, ReviewRequest, build_review_prompt, finish_review
 from app.config import get_settings
+from app.store_lookup import FindRequest, build_find_prompt, finish_find
 
 OUTPUT_SCHEMA = {
     "type": "object",
@@ -82,6 +83,18 @@ PROOFREAD_SCHEMA = _strict({
     },
 })
 
+# 가게 정보 AI 찾기 결과(출처 없는 값은 finish_find가 버린다)
+_FOUND = {"value": {"type": "string"}, "source": {"type": "string"}, "date": {"type": "string"}}
+STORE_FIND_SCHEMA = _strict({
+    "hours": _strict(_FOUND),
+    "parking": _strict(_FOUND),
+    "transit": _strict(_FOUND),
+    "menus": {
+        "type": "array",
+        "items": _strict({"name": {"type": "string"}, "price": {"type": "string"}, "source": {"type": "string"}, "date": {"type": "string"}}),
+    },
+})
+
 
 class CodexProvider:
     def generate(self, memo: Memo, photos: list[Path], style_samples: list[str]) -> Draft:
@@ -107,7 +120,12 @@ class CodexProvider:
         data = self._run(build_proofread_prompt(request), [], PROOFREAD_SCHEMA)
         return finish_proofread(data.get("suggestions") or [], request)
 
-    def _run(self, prompt: str, photos: list[Path], schema: dict = OUTPUT_SCHEMA) -> dict:
+    def find_store(self, request: FindRequest) -> dict:
+        # 이 호출에만 웹 검색을 켠다(`-c web_search="live"`, Codex 0.177.4 exec이 받는 것을 확인). 사진은 보내지 않는다
+        data = self._run(build_find_prompt(request), [], STORE_FIND_SCHEMA, web_search=get_settings().store_web_search)
+        return finish_find(data)
+
+    def _run(self, prompt: str, photos: list[Path], schema: dict = OUTPUT_SCHEMA, web_search: bool = False) -> dict:
         settings = get_settings()
         exe = shutil.which(settings.codex_bin)
         if exe is None:
@@ -122,6 +140,8 @@ class CodexProvider:
             cmd = [exe, "exec", "--skip-git-repo-check", "--ephemeral", "-s", "read-only", "--color", "never"]
             if settings.codex_model:
                 cmd += ["-m", settings.codex_model]
+            if web_search:
+                cmd += ["-c", 'web_search="live"']
             for photo in photos:
                 cmd += ["-i", str(photo.resolve())]
             # -i 는 여러 값을 받으므로 반드시 다른 옵션을 사이에 두고 지시문(-: 표준 입력)을 마지막에 둔다.

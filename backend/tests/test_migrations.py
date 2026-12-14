@@ -843,3 +843,48 @@ def test_0045_drop_post_ratings_postgres():
         conn.execute(text("DROP SCHEMA public CASCADE"))
         conn.execute(text("CREATE SCHEMA public"))
     _check_0045(engine)
+
+
+def _check_0046(engine) -> None:
+    """0046: 가게 정보 AI 찾기 표(이슈 #34). 올리면 생기고 되돌리면 지워진다(다른 표는 그대로)."""
+    config = Config(str(ALEMBIC_INI))
+    config.attributes["from_app"] = True
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.upgrade(config, "0045")
+        assert "store_lookups" not in inspect(conn).get_table_names()
+        command.upgrade(config, "0046")
+        conn.execute(text(
+            "INSERT INTO store_lookups (id, status, name, address, result, error, created_at, updated_at)"
+            " VALUES (1, 'queued', '가게', '', '{}', '', '2026-12-14 00:00:00', '2026-12-14 00:00:00')"
+        ))
+    names = inspect(engine).get_table_names()
+    assert "store_lookups" in names and "posts" in names
+    columns = {c["name"] for c in inspect(engine).get_columns("store_lookups")}
+    assert {"owner_id", "post_id", "status", "name", "address", "result", "error"} <= columns
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.downgrade(config, "0045")
+    assert "store_lookups" not in inspect(engine).get_table_names()
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.upgrade(config, "head")
+    engine.dispose()
+
+
+def test_0046_store_lookups_sqlite(tmp_path):
+    _check_0046(create_engine(f"sqlite:///{tmp_path / 'store.db'}"))
+
+
+def test_0046_store_lookups_postgres():
+    """TEST_POSTGRES_URL(빈 DB)이 있을 때만. 표를 모두 지우고 시작한다."""
+    import os
+
+    url = os.environ.get("TEST_POSTGRES_URL")
+    if not url:
+        pytest.skip("TEST_POSTGRES_URL 없음")
+    engine = create_engine(url)
+    with engine.begin() as conn:
+        conn.execute(text("DROP SCHEMA public CASCADE"))
+        conn.execute(text("CREATE SCHEMA public"))
+    _check_0046(engine)

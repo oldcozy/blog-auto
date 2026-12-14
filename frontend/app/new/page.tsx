@@ -433,6 +433,7 @@ export default function NewPost() {
                   value={decor}
                   onChange={(store) => setDecor((current) => ({ ...current, ...store }))}
                   disabled={submitting}
+                  onMenus={(lines) => setMemo((current) => ({ ...current, highlights: current.highlights.trim() ? `${current.highlights.trim()}\n${lines}` : lines }))}
                 />
               </div>
             </details>

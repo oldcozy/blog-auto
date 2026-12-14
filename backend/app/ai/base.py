@@ -135,6 +135,11 @@ class Provider(Protocol):
         결과는 finish_proofread로 정리해 돌려준다."""
         ...
 
+    def find_store(self, request) -> dict:
+        """가게의 영업시간·주차·교통·메뉴·가격을 웹 검색으로 찾는다(app.store_lookup.FindRequest → finish_find 결과).
+        출처 링크 없는 값은 finish_find가 버린다."""
+        ...
+
 
 # 샘플 한 편에서 지시문에 넣는 최대 글자 수. 말투를 파악하기에 충분하고 토큰을 과하게 쓰지 않는 길이.
 STYLE_SAMPLE_MAX_CHARS = 2000

@@ -57,7 +57,7 @@ export function StoreCard({
       </p>
       {open ? (
         <>
-          <StoreInputs value={value} onChange={setValue} disabled={busy} idPrefix="post-store" />
+          <StoreInputs value={value} onChange={setValue} disabled={busy} idPrefix="post-store" postId={post.id} />
           <div className="actions">
             <button type="button" className="btn primary grow" disabled={busy || locked || !dirty} onClick={save}>
               {busy ? "저장하는 중…" : "가게 정보 저장"}

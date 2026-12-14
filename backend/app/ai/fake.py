@@ -4,6 +4,7 @@ from pathlib import Path
 
 from app.ai.base import CollectionDraft, CollectionRequest, Draft, Memo, Revision, finish_collection, title_region
 from app.ai.proofread import ProofreadRequest, Suggestion, finish_proofread
+from app.store_lookup import FindRequest, finish_find
 from app.ai.reviews import ReviewDraft, ReviewRequest, finish_review
 
 # 가짜 검토가 찾는 흔한 틀림(원래, 제안, 종류, 이유)
@@ -89,6 +90,19 @@ class FakeProvider:
                 for _ in range(text.count(wrong)):  # 같은 틀림이 여러 번이면 하나씩
                     raw.append({"field": field_name, "kind": kind, "original": wrong, "suggestion": right, "reason": reason})
         return finish_proofread(raw, request)
+
+    def find_store(self, request: FindRequest) -> dict:
+        """가짜 검색 결과: 출처 있는 값 몇 개와 출처 없는 값 하나(finish_find가 버리는지 보려고)를 돌려준다."""
+        base = "https://example.com/fake-store"
+        return finish_find({
+            "hours": {"value": f"{request.name} 매일 10:00~21:00", "source": base, "date": "2026-12-01"},
+            "parking": {"value": "건물 주차장 이용(가짜)", "source": "", "date": ""},  # 출처 없음 → 버려진다
+            "transit": {"value": "", "source": "", "date": ""},
+            "menus": [
+                {"name": "대표 메뉴", "price": "12,000원", "source": base, "date": ""},
+                {"name": "출처 없는 메뉴", "price": "9,000원", "source": "", "date": ""},
+            ],
+        })
 
 
 def _basic_body(memo: Memo, subject: str, photo_count: int, naver: bool) -> list[str]:

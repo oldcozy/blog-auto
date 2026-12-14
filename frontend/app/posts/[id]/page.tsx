@@ -559,7 +559,8 @@ export default function PostPage() {
               <span className="hint">선택 · 적은 칸만 정보 상자에</span>
             </summary>
             <div style={{ padding: "4px 0 12px" }}>
-              <StoreInputs value={memo} onChange={(store) => setMemo((current) => ({ ...current, ...store }))} disabled={busy} idPrefix="memo-store" />
+              <StoreInputs value={memo} onChange={(store) => setMemo((current) => ({ ...current, ...store }))} disabled={busy} idPrefix="memo-store"
+                onMenus={(lines) => setMemo((current) => ({ ...current, highlights: current.highlights.trim() ? `${current.highlights.trim()}\n${lines}` : lines }))} />
             </div>
           </details>
           {post.photos.some((photo) => photo.note) && (

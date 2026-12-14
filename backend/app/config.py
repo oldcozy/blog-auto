@@ -40,6 +40,8 @@ class Settings(BaseSettings):
     # 가게 찾기(이슈 #34): 네이버 개발자센터 "검색" API 키(공식 지역검색). 비우면 [가게 찾기]는 안내만 한다
     naver_search_client_id: str = ""
     naver_search_client_secret: str = Field(default="", repr=False)
+    # 가게 찾기의 영업시간·주차·메뉴 AI 찾기에서만 Codex 웹 검색을 켠다(`-c web_search="live"`). 0이면 끄고 검색 없이 답하게 한다(찾은 값 없음)
+    store_web_search: bool = True
     # 알림(docs/INFRA.md 0-4, app/notify.py). Gmail SMTP + 앱 비밀번호가 기본. 비밀값은 로그·화면에 내지 않는다
     notify_email_user: str = ""  # 보내는 Gmail 주소
     notify_email_app_password: str = Field(default="", repr=False)

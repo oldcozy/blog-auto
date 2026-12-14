@@ -1,8 +1,9 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
-import { api, type StoreFields, type StorePasteParsed, type StorePlace } from "@/lib/api";
+import { api, type StoreFields, type StoreFind, type StorePasteParsed, type StorePlace } from "@/lib/api";
+import { startPolling } from "@/lib/poll";
 
 const errorText = (e: unknown) => (e instanceof Error ? e.message : "잠시 뒤 다시 해 보세요");
 
@@ -17,12 +18,15 @@ export function StoreLookup({
   disabled,
   idPrefix,
   onMenus,
+  postId,
 }: {
   value: StoreFields;
   onChange: (next: StoreFields) => void;
   disabled?: boolean;
   idPrefix: string;
   onMenus?: (lines: string) => void;
+  /** 글 화면에서만(내 글). 새 글 화면은 없음. */
+  postId?: number;
 }) {
   const [query, setQuery] = useState("");
   const [places, setPlaces] = useState<StorePlace[] | null>(null);
@@ -34,6 +38,53 @@ export function StoreLookup({
   const [parseError, setParseError] = useState("");
   const [picked, setPicked] = useState<boolean[]>([]);
   const [note, setNote] = useState("");
+  // AI 웹 검색 찾기: 후보를 보여 주고 사용자가 체크한 것만 칸·메모에 넣는다
+  const [find, setFind] = useState<StoreFind | null>(null);
+  const [finding, setFinding] = useState(false);
+  const [findError, setFindError] = useState("");
+  const [findPicked, setFindPicked] = useState<Record<string, boolean>>({});
+
+  // 맡긴 찾기가 끝날 때까지 3초마다 다시 읽는다(숨긴 탭에서는 멈춤, 화면 복귀 때 바로 읽음)
+  const findId = find?.id;
+  const findActive = find?.status === "queued" || find?.status === "running";
+  useEffect(() => {
+    if (!findId || !findActive) return;
+    return startPolling(async () => {
+      const next = await api.getStoreFind(findId);
+      setFind(next);
+      return next.status === "queued" || next.status === "running";
+    }, 3000);
+  }, [findId, findActive]);
+
+  async function startFind() {
+    const name = value.store_name.trim();
+    if (!name) return;
+    setFinding(true);
+    setFindError("");
+    setFindPicked({});
+    try {
+      setFind(await api.startStoreFind(name, value.store_address.trim(), postId));
+    } catch (e) {
+      setFindError(errorText(e));
+    } finally {
+      setFinding(false);
+    }
+  }
+
+  function addFound() {
+    const result = find?.result;
+    if (!result) return;
+    const next: Partial<StoreFields> = {};
+    if (findPicked.hours && result.hours?.found) next.store_hours = result.hours.value;
+    if (findPicked.parking && result.parking?.found) next.store_parking = result.parking.value;
+    if (findPicked.transit && result.transit?.found) next.store_transit = result.transit.value;
+    const count = fill(next);
+    const lines = (result.menus ?? []).filter((_, i) => findPicked[`menu${i}`]).map((m) => `${m.name} ${m.price}`.trim());
+    if (lines.length && onMenus) onMenus(lines.join("\n"));
+    setNote(`체크한 ${count + (onMenus ? lines.length : 0)}개를 넣었어요. 출처를 눌러 맞는지 확인해 주세요.`);
+    setFind(null);
+    setFindPicked({});
+  }
 
   /** 채울 값 중 이미 적은 칸이 다른 값이면 바꿀지 묻는다. */
   function fill(next: Partial<StoreFields>) {
@@ -148,6 +199,67 @@ export function StoreLookup({
         </ul>
       )}
 
+      <div style={{ marginTop: 14 }}>
+        <button type="button" className="btn" disabled={disabled || finding || findActive || !value.store_name.trim()} onClick={startFind}>
+          {finding || findActive ? "AI가 찾는 중… (1~2분)" : "영업시간·주차·메뉴 AI로 찾기"}
+        </button>
+        <span className="muted small" style={{ display: "block", marginTop: 4 }}>
+          아래 가게 이름 칸의 가게를 웹에서 찾아요. 출처가 있는 것만 보여 주고, 체크한 것만 넣어요.
+        </span>
+      </div>
+      {(findError || find?.status === "failed") && (
+        <p className="muted small" role="alert" style={{ margin: "6px 0 0" }}>
+          {findError || find?.error}
+        </p>
+      )}
+      {find?.status === "done" && (
+        <fieldset style={{ border: 0, padding: 0, margin: "10px 0 0" }}>
+          <legend className="small">'{find.name}' 찾은 내용 (체크한 것만 들어가요)</legend>
+          {(["hours", "parking", "transit"] as const).map((key) => {
+            const label = { hours: "영업시간", parking: "주차", transit: "교통" }[key];
+            const item = find.result[key];
+            return item?.found ? (
+              <label key={key} style={{ display: "flex", gap: 8, alignItems: "flex-start", margin: "6px 0", fontWeight: "normal" }}>
+                <input type="checkbox" checked={findPicked[key] ?? false} onChange={() => setFindPicked((cur) => ({ ...cur, [key]: !cur[key] }))} />
+                <span>
+                  {label}: {item.value} <FoundSource source={item.source} date={item.date} />
+                </span>
+              </label>
+            ) : (
+              <p key={key} className="muted small" style={{ margin: "6px 0" }}>
+                {label}: 못 찾음
+              </p>
+            );
+          })}
+          {(find.result.menus ?? []).length === 0 && (
+            <p className="muted small" style={{ margin: "6px 0" }}>
+              메뉴·가격: 못 찾음
+            </p>
+          )}
+          {(find.result.menus ?? []).map((menu, i) => (
+            <label key={`${menu.name}-${i}`} style={{ display: "flex", gap: 8, alignItems: "flex-start", margin: "6px 0", fontWeight: "normal" }}>
+              <input
+                type="checkbox"
+                disabled={!onMenus}
+                checked={findPicked[`menu${i}`] ?? false}
+                onChange={() => setFindPicked((cur) => ({ ...cur, [`menu${i}`]: !cur[`menu${i}`] }))}
+              />
+              <span>
+                {menu.name} {menu.price} <FoundSource source={menu.source} date={menu.date} />
+              </span>
+            </label>
+          ))}
+          {!onMenus && (find.result.menus ?? []).length > 0 && (
+            <p className="muted small" style={{ margin: "6px 0" }}>
+              메뉴·가격은 글 만들 때 메모에만 넣을 수 있어요.
+            </p>
+          )}
+          <button type="button" className="btn" disabled={disabled || !Object.values(findPicked).some(Boolean)} onClick={addFound}>
+            체크한 것 넣기
+          </button>
+        </fieldset>
+      )}
+
       <label htmlFor={`${idPrefix}-paste`} style={{ marginTop: 14 }}>
         플레이스에서 복사한 글자 붙여 넣기<span className="hint">네이버 플레이스에서 직접 복사해 와요. 시간·주차·교통·메뉴를 나눠 줘요</span>
       </label>
@@ -182,5 +294,15 @@ export function StoreLookup({
         </p>
       )}
     </div>
+  );
+}
+
+/** 찾은 값의 출처 링크와 날짜(알 때만). */
+function FoundSource({ source, date }: { source: string; date: string }) {
+  return (
+    <span className="muted small">
+      (<a href={source} target="_blank" rel="noopener noreferrer">출처</a>
+      {date && ` · ${date}`})
+    </span>
   );
 }

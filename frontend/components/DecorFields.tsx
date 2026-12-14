@@ -140,6 +140,7 @@ export function StoreInputs({
   disabled,
   idPrefix = "store",
   onMenus,
+  postId,
 }: {
   value: StoreFields;
   onChange: (next: StoreFields) => void;
@@ -147,13 +148,15 @@ export function StoreInputs({
   idPrefix?: string;
   /** 붙여 넣은 글에서 체크한 메뉴·가격 줄을 메모(가격 정보)에 넣는다. 없으면 메뉴 목록은 안 보인다(글 화면의 가게 정보 카드). */
   onMenus?: (lines: string) => void;
+  /** 글 화면에서만 넘긴다(AI 찾기가 내 글에 묶임). */
+  postId?: number;
 }) {
   const set = (field: StoreField) => (e: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
     onChange({ ...pickStoreValues(value), [field]: e.target.value });
   return (
     <>
       {/* 입력 칸은 항상 그린다(조건부로 그리면 입력 중 칸이 사라져 휴대폰 키패드가 내려간다, 2026-11-29) */}
-      <StoreLookup value={pickStoreValues(value)} onChange={onChange} disabled={disabled} idPrefix={idPrefix} onMenus={onMenus} />
+      <StoreLookup value={pickStoreValues(value)} onChange={onChange} disabled={disabled} idPrefix={idPrefix} onMenus={onMenus} postId={postId} />
       {STORE_FIELDS.map(({ field, label, max, multiline, type, hint, placeholder }, index) => (
         <div key={field}>
           <label htmlFor={`${idPrefix}-${field}`} style={{ marginTop: index === 0 ? 0 : 14 }}>

@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Upload
 from fastapi.responses import FileResponse
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session, selectinload
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from app import models
 from app.auth import current_user
@@ -519,6 +519,67 @@ class StorePasteIn(BaseModel):
 def store_lookup_parse(data: StorePasteIn, user: models.User = Depends(current_user)) -> dict:
     """플레이스에서 복사해 붙여 넣은 글자를 규칙으로 나눈다(AI 호출 없음)."""
     return store_lookup.parse_paste(data.text)
+
+
+class StoreFindIn(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    address: str = Field("", max_length=200)
+    post_id: int | None = None  # 글 화면에서 부를 때만(내 글이어야 한다). 새 글 화면은 없음
+
+
+class StoreFindOut(BaseModel):
+    """AI 찾기 결과 후보. status: queued → running → done | failed. result는 done일 때만 값이 있다."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    post_id: int | None
+    status: str
+    name: str
+    address: str
+    result: dict
+    error: str
+
+
+MAX_PENDING_FINDS = 3  # 한 사람이 동시에 맡길 수 있는 찾기 수(Codex 사용량·워커 부담)
+
+
+@router.post("/store-lookup/find", response_model=StoreFindOut)
+def store_find_start(data: StoreFindIn, session: Session = Depends(get_session),
+                     user: models.User = Depends(current_user)) -> models.StoreLookupJob:
+    """영업시간·주차·교통·메뉴·가격 AI 찾기를 워커 대기열에 맡긴다(가게 1곳당 AI 1번). 같은 가게가 이미 대기·진행 중이면 그것을 돌려준다."""
+    name = store_lookup.clean_text(data.name)
+    address = store_lookup.clean_text(data.address)
+    if not name:
+        raise HTTPException(422, "가게 이름을 적어 주세요")
+    if data.post_id is not None:
+        _get_post(data.post_id, session, user)  # 남의 글이면 403, 없으면 404
+    pending = list(session.scalars(
+        select(models.StoreLookupJob).where(
+            models.StoreLookupJob.owner_id == user.id,
+            models.StoreLookupJob.status.in_((models.STORE_QUEUED, models.STORE_RUNNING)),
+        ).order_by(models.StoreLookupJob.id)
+    ))
+    for job in pending:
+        if job.name == name and job.address == address:
+            return job
+    if len(pending) >= MAX_PENDING_FINDS:
+        raise HTTPException(429, "찾는 중인 가게가 많아요. 끝나면 다시 눌러 주세요")
+    job = models.StoreLookupJob(owner_id=user.id, post_id=data.post_id, name=name, address=address, result={})
+    session.add(job)
+    session.commit()
+    return job
+
+
+@router.get("/store-lookup/find/{job_id}", response_model=StoreFindOut)
+def store_find_get(job_id: int, session: Session = Depends(get_session),
+                   user: models.User = Depends(current_user)) -> models.StoreLookupJob:
+    job = session.get(models.StoreLookupJob, job_id)
+    if job is None:
+        raise HTTPException(404, "찾기를 찾을 수 없어요")
+    if job.owner_id != user.id:
+        raise HTTPException(403, "내 찾기만 볼 수 있어요")
+    return job
 
 
 @router.post("/posts/{post_id}/cancel", response_model=PostOut)
