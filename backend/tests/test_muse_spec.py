@@ -906,3 +906,187 @@ def test_shorts_outro_sample_is_the_end_card_in_shorts_look(env):
     assert yellow < 50  # 정보형·해설형의 노란 상자·노란 지역이 아니라 쇼츠 모양
     plain = Image.open(io.BytesIO(get_media(media_path(item["samples"][1]["url"]), token).content)).convert("RGB")
     assert image.crop((100, 700, 980, 1500)).tobytes() != plain.crop((100, 700, 980, 1500)).tobytes()
+
+
+# ---------------------------------------------------------------- 목소리 입히기(kind=voice, 12-15 #51)
+
+
+def make_done_clip(client, post_id, *, seconds=1.0, voice_status="", style="shorts") -> dict:
+    """써봄 영상이 완성된 클립(영상 파일은 DB·디스크에 직접 둔다)."""
+    clip = make_clip(client, post_id, style=style, maker="sseobom")
+    root = Path(get_settings().upload_dir)
+    name = f"clips/{clip['id']}/clip-{time.time_ns()}.mp4"
+    (root / name).parent.mkdir(parents=True, exist_ok=True)
+    (root / name).write_bytes(b"fake-mp4")
+    with SessionLocal() as session:
+        row = session.get(models.Clip, clip["id"])
+        row.status, row.video_path, row.video_seconds = models.CLIP_DONE, name, seconds
+        row.rendered_at = muse._now()
+        row.voice_status = voice_status
+        session.commit()
+    return client.get(f"/api/clips/{clip['id']}").json()
+
+
+def entrust_voice(client, clip, voice=None, note=""):
+    body = {"base_updated_at": clip["updated_at"], "note": note}
+    if voice is not None:
+        body["voice"] = voice
+    return client.post(f"/api/clips/{clip['id']}/muse-voice", json=body)
+
+
+def voice_setup(client, **kwargs):
+    token = make_token(client)
+    post = make_post(client)
+    return token, post, make_done_clip(client, post["id"], **kwargs)
+
+
+def test_voice_request_feed_has_kind_voice_video_and_scene_times(env):
+    a, _, _ = env
+    token, _, clip = voice_setup(a, seconds=7.5)
+    response = entrust_voice(a, clip, "warm-female")
+    assert response.status_code == 200, response.text
+    view = response.json()
+    assert view["muse"] is None  # 자막 요청 칸과 섞이지 않는다
+    assert view["muse_voice"]["kind"] == "voice" and view["muse_voice"]["voice"] == "warm-female"
+    item = only_item(token)
+    assert item["kind"] == "voice" and item["voice"] == "warm-female" and item["follow"] == "strict"
+    assert item["outputs"] == ["with_voice"] and item["media"] == []
+    assert "목소리만 더한다" in item["instructions"] and "음악은 목소리가 나올 때 줄인다" in item["instructions"]
+    assert item["video"]["seconds"] == 7.5 and item["total_seconds"] == 7.5
+    assert item["script"] == "구미에서 칼국수 찾으면 바지락이 가득 들어가요 국물이 시원해요"
+    assert [(s["at"], s["seconds"]) for s in item["scenes"]] == [(0.0, 2.5), (2.5, 3.0), (5.5, 2.0)]
+    assert all({"script_from", "script_until", "narration"} <= set(s) for s in item["scenes"])
+    assert "samples" not in item and "fonts" not in item
+    media = get_media(media_path(item["video"]["url"]), token)
+    assert media.status_code == 200 and media.content == b"fake-mp4" and media.headers["content-type"] == "video/mp4"
+    assert get_media(media_path(item["video"]["url"]), "x" * 40).status_code == 401
+
+
+def test_voice_video_404_after_cancel_rerender_and_for_clip_requests(env):
+    a, _, _ = env
+    token, _, clip = voice_setup(a)
+    entrust_voice(a, clip)
+    url = only_item(token)["video"]["url"]
+    with SessionLocal() as session:  # 영상을 다시 만들었다 → 옛 주소는 막는다
+        row = session.get(models.Clip, clip["id"])
+        row.rendered_at = muse._now().replace(year=2001)
+        session.commit()
+    assert get_media(media_path(url), token).status_code == 404
+    with SessionLocal() as session:
+        row = session.get(models.Clip, clip["id"])
+        row.rendered_at = None
+        session.commit()
+    assert get_media(media_path(url), token).status_code == 404  # 표식이 다르면(빈 값) 막힌다
+    # 자막 요청의 id로 w 주소를 만들어도 열리지 않는다
+    token2, _, _, after = setup_request(a)  # 새 열쇠(옛 열쇠는 바뀐다)
+    signed = muse.signed_media_path(muse.hash_token(token2), "w", after["muse"]["id"])
+    assert get_media(signed, token2).status_code == 404
+
+
+def test_clip_request_feed_shape_unchanged_and_has_no_kind(env):
+    a, _, _ = env
+    token, _, _, _ = setup_request(a)
+    item = only_item(token)
+    assert "kind" not in item and "video" not in item and item["outputs"] == ["with_subs"]
+
+
+def test_voice_request_rules(env):
+    a, b, _ = env
+    token, post, clip = voice_setup(a)
+    assert entrust_voice(b, clip).status_code == 403  # 남의 클립
+    assert entrust_voice(a, clip, "no-such-voice").status_code == 400
+    # 영상이 없는 클립
+    raw = make_clip(a, make_post(a)["id"], maker="sseobom")
+    assert entrust_voice(a, raw).status_code == 409
+    # 첫 요청은 기본값, 재요청은 대기 중인 요청만 바꿔 낸다
+    first = entrust_voice(a, clip)
+    assert first.status_code == 200 and first.json()["muse_voice"]["voice"] == "bright-female"
+    second = entrust_voice(a, first.json(), "rough-male")
+    assert second.status_code == 200
+    assert second.json()["muse_voice"]["id"] != first.json()["muse_voice"]["id"]
+    assert request_row(first.json()["muse_voice"]["id"]).status == models.MUSE_CANCELLED
+    only_item(token)  # 가져가면
+    taken = entrust_voice(a, second.json())
+    assert taken.status_code == 409
+
+
+def test_voice_blocked_when_recorded_voice_in_clip(env):
+    a, _, _ = env
+    _, _, clip = voice_setup(a, voice_status="ready")
+    assert "녹음한 목소리" in clip["muse_voice_blocked"]
+    response = entrust_voice(a, clip)
+    assert response.status_code == 409 and "녹음한 목소리" in response.json()["detail"]
+    assert a.get("/api/muse/requests").json()["requests"] == []
+    # 녹음이 없으면 막히지 않는다
+    _, _, free = voice_setup(a)
+    assert free["muse_voice_blocked"] == ""
+
+
+def test_voice_requires_connected_key(env):
+    a, _, _ = env
+    post = make_post(a)
+    clip = make_done_clip(a, post["id"])
+    assert entrust_voice(a, clip).status_code == 409
+
+
+def test_last_voice_is_remembered_from_recent_voice_request(env):
+    a, _, _ = env
+    _, _, clip = voice_setup(a)
+    assert clip["muse_voice_last"] == "bright-female"
+    result = entrust_voice(a, clip, "deep-narrator").json()
+    assert result["muse_voice_last"] == "deep-narrator"
+    other = make_done_clip(a, make_post(a)["id"])
+    assert other["muse_voice_last"] == "deep-narrator"
+    # voice 칸을 비우면 지난번 목소리로 맡긴다
+    sent = entrust_voice(a, other).json()
+    assert sent["muse_voice"]["voice"] == "deep-narrator"
+
+
+def _voice_upload(token, request_id, content, variant="with_voice"):
+    from tests.test_muse_results import upload
+
+    return upload(token, request_id, {variant: content})
+
+
+@needs_ffmpeg
+def test_with_voice_result_rules(env, videos):
+    a, _, _ = env
+    token, _, clip = voice_setup(a, seconds=1.0)
+    request_id = entrust_voice(a, clip).json()["muse_voice"]["id"]
+    only_item(token)
+    # 자막판만 보내면 거부
+    assert _voice_upload(token, request_id, videos["good"], "with_subs").status_code == 400
+    assert _voice_upload(token, request_id, videos["good"], "no_subs").status_code == 400
+    # 길이가 ±0.5초를 넘게 다르면 422
+    with SessionLocal() as session:
+        row = session.get(models.MuseRequest, request_id)
+        row.spec = {**row.spec, "video_seconds": 3.0}
+        session.commit()
+    too_long = _voice_upload(token, request_id, videos["good"])
+    assert too_long.status_code == 422 and "길이" in too_long.json()["detail"]
+    assert request_row(request_id).status == models.MUSE_TAKEN
+    with SessionLocal() as session:
+        row = session.get(models.MuseRequest, request_id)
+        row.spec = {**row.spec, "video_seconds": 1.3}
+        session.commit()
+    ok = _voice_upload(token, request_id, videos["good"])
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["files"][0]["variant"] == "with_voice"
+    view = a.get(f"/api/clips/{clip['id']}").json()
+    assert view["muse_voice"]["status"] == "done" and view["muse_voice_result"]["results"][0]["variant"] == "with_voice"
+    assert view["muse"] is None and view["muse_result"] is None
+
+
+@needs_ffmpeg
+def test_clip_request_rejects_with_voice_and_variants_do_not_overwrite(env, videos):
+    a, _, _ = env
+    token, _, clip, after = setup_request(a)
+    only_item(token)
+    request_id = after["muse"]["id"]
+    assert _voice_upload(token, request_id, videos["good"]).status_code == 400
+    assert _voice_upload(token, request_id, videos["good"], "with_subs").status_code == 200
+    # 같은 글 두 번째 요청(목소리)은 자막 결과를 덮지 않는다: 다른 요청·다른 칸
+    voice_clip = make_done_clip(a, make_post(a)["id"], seconds=1.0)
+    voice_id = entrust_voice(a, voice_clip).json()["muse_voice"]["id"]
+    assert voice_id != request_id
+    assert [r.variant for r in __import__("tests.test_muse_results", fromlist=["x"]).result_rows(request_id)] == ["with_subs"]

@@ -62,7 +62,7 @@ UNAUTHORIZED = "Unauthorized"
 OTHERS_FORBIDDEN = "다른 사람 글은 뮤즈로 보낼 수 없어요"
 KIND_PHOTO, KIND_VIDEO = "p", "v"  # 글 사진 / 클립 소재(영상, 3단계부터 장면에 쓴 클립 소재 사진도)
 SPEC_KINDS = (*muse_spec.SAMPLE_KINDS, *muse_spec.FONT_KINDS)  # 3단계: 견본 s·t(12-12 끝 강조 u), 글꼴 f·g(id = 요청 id, spec 있는 요청만)
-_SIGNED = re.compile(r"([pvstufg])(\d{1,12})\.(\d{1,12})\.([0-9a-f]{64})")
+_SIGNED = re.compile(r"([pvstufgw])(\d{1,12})\.(\d{1,12})\.([0-9a-f]{64})")
 _BEARER = re.compile(r"Bearer ([A-Za-z0-9_-]{20,200})")
 _STATUS_ID = re.compile(r"[A-Za-z0-9_-]{20,200}")
 _INLINE_MARKERS = re.compile(r"\[(?:사진\d{1,3}|가게정보|지도|해시태그)\]")
@@ -247,10 +247,12 @@ def muse_feed(request: Request, session: Session = Depends(get_session)):
             continue
         if post.status not in SENDABLE:  # 완성 글이 아니면 이번에는 빼고 waiting 그대로 둔다
             continue
-        media = [{"kind": "photo", "url": base + signed_media_path(row.token_hash, KIND_PHOTO, photo.id),
+        voice_request = muse_spec.kind_of(item.spec) == muse_spec.KIND_VOICE
+        media = [] if voice_request else [{"kind": "photo", "url": base + signed_media_path(row.token_hash, KIND_PHOTO, photo.id),
                   "seconds": 0} for photo in post.photos]
-        media += [{"kind": "video", "url": base + signed_media_path(row.token_hash, KIND_VIDEO, video.id),
-                   "seconds": round(float(video.seconds or 0), 2)} for video in post_videos(session, post)]
+        if not voice_request:
+            media += [{"kind": "video", "url": base + signed_media_path(row.token_hash, KIND_VIDEO, video.id),
+                       "seconds": round(float(video.seconds or 0), 2)} for video in post_videos(session, post)]
         entry = {
             "id": item.id,
             "title": post.title or "",
@@ -262,7 +264,11 @@ def muse_feed(request: Request, session: Session = Depends(get_session)):
             "request_note": item.note or "",
             "created_at": _iso(item.created_at),
         }
-        if isinstance(item.spec, dict):  # 3단계: 클립에서 맡긴 요청은 굳힌 장면표·디자인을 그대로 따르게
+        if voice_request:  # 목소리 입히기: 써봄 영상 하나와 대본·장면 시간만(그림·자막은 바꾸지 않는다)
+            entry.update(muse_spec.voice_feed_fields(
+                item.spec, item.id,
+                lambda kind, media_id: base + signed_media_path(row.token_hash, kind, media_id)))
+        elif isinstance(item.spec, dict):  # 3단계: 클립에서 맡긴 요청은 굳힌 장면표·디자인을 그대로 따르게
             entry.update(muse_spec.feed_fields(
                 item.spec, item.id,
                 lambda kind, media_id: base + signed_media_path(row.token_hash, kind, media_id)))
@@ -306,12 +312,36 @@ def _spec_media_ids(session: Session, post: models.Post) -> set[int]:
     return ids
 
 
+def _voice_video(session: Session, request_id: int, owner_id: int):
+    """목소리 요청의 써봄 완성 영상(w): 열쇠 주인의 열린 voice 요청이고 글이 완성 상태이며 영상을 다시 만들지 않았을 때만. 아니면 404."""
+    item = session.get(models.MuseRequest, request_id)
+    if item is None or item.owner_id != owner_id or item.status not in models.MUSE_OPEN:
+        return _not_found()
+    if muse_spec.kind_of(item.spec) != muse_spec.KIND_VOICE:
+        return _not_found()
+    post = session.get(models.Post, item.post_id)
+    clip = session.get(models.Clip, item.clip_id) if item.clip_id else None
+    if post is None or post.owner_id != owner_id or post.status not in SENDABLE:
+        return _not_found()
+    if clip is None or clip.owner_id != owner_id or not clip.video_path or clip.status != models.CLIP_DONE:
+        return _not_found()
+    if (clip.rendered_at.isoformat() if clip.rendered_at else "") != (item.spec.get("video_stamp") or ""):
+        return _not_found()
+    root = Path(get_settings().upload_dir)
+    path = (root / clip.video_path).resolve()
+    if not path.is_relative_to(root.resolve()) or not path.is_file():
+        return _not_found()
+    return FileResponse(path, media_type="video/mp4", headers=PUBLIC_HEADERS)
+
+
 def _spec_media(session: Session, kind: str, request_id: int, owner_id: int):
     """견본(s·t)·글꼴(f·g): 열쇠 주인의 열린 요청이고 spec이 있고 글이 완성 상태일 때만. 아니면 404."""
     item = session.get(models.MuseRequest, request_id)
     if item is None or item.owner_id != owner_id or item.status not in models.MUSE_OPEN:
         return _not_found()
     if not isinstance(item.spec, dict) or not item.spec.get("scenes"):
+        return _not_found()
+    if muse_spec.kind_of(item.spec) == muse_spec.KIND_VOICE:  # 목소리 요청에는 견본·글꼴이 없다
         return _not_found()
     post = session.get(models.Post, item.post_id)
     if post is None or post.owner_id != owner_id or post.status not in SENDABLE:
@@ -356,6 +386,8 @@ def muse_media(signed: str, request: Request, session: Session = Depends(get_ses
         return _not_found()
     if not (now < expires <= now + MEDIA_TTL + 60):
         return _not_found()
+    if kind == muse_spec.VIDEO_KIND:
+        return _voice_video(session, media_id, row.user_id)
     if kind in SPEC_KINDS:
         return _spec_media(session, kind, media_id, row.user_id)
     found = _media_post(session, kind, media_id, row.user_id)
@@ -457,6 +489,7 @@ def request_view(item: models.MuseRequest | None, *, post_title: str | None = No
         return None
     view = {"id": item.id, "post_id": item.post_id, "status": item.status, "note": item.note or "",
             "clip_id": item.clip_id, "has_spec": isinstance(item.spec, dict),
+            "kind": muse_spec.kind_of(item.spec), "voice": (item.spec or {}).get("voice") or "",
             "subs_only": isinstance(item.spec, dict) and item.spec.get("outputs") == muse_spec.OUTPUTS, "notes": item.notes or "",
             "created_at": _iso(item.created_at), "taken_at": _iso(item.taken_at), "updated_at": _iso(item.updated_at),
             "results": [result_view(row) for row in sorted(
@@ -556,6 +589,59 @@ def entrust_clip(session: Session, clip: models.Clip, user: models.User, note: s
     return item
 
 
+VOICE_OPEN_CONFLICT = "뮤즈가 이 클립으로 만드는 중이에요. 결과가 오거나 취소한 뒤 다시 맡겨 주세요"
+
+
+def recorded_voice_reason(clip: models.Clip) -> str:
+    """5·6단계로 녹음한 목소리가 들어 있으면 막는 까닭(없으면 빈 글)."""
+    if clip.voice_status == "ready":
+        return "녹음한 목소리가 들어 있어 목소리를 더 입힐 수 없어요. 목소리 없이 다시 만든 뒤 맡겨 주세요"
+    return ""
+
+
+def last_voice(session: Session, user_id: int) -> str:
+    """내 가장 최근 목소리 요청의 voice(없으면 기본값). DB 칸 없이 spec JSON에서 읽는다."""
+    for spec in session.scalars(select(models.MuseRequest.spec).where(models.MuseRequest.owner_id == user_id)
+                                .order_by(models.MuseRequest.id.desc()).limit(50)):
+        if muse_spec.kind_of(spec) == muse_spec.KIND_VOICE and spec.get("voice") in muse_spec.VOICES:
+            return spec["voice"]
+    return muse_spec.DEFAULT_VOICE
+
+
+def entrust_voice(session: Session, clip: models.Clip, user: models.User, voice: str, note: str = "") -> models.MuseRequest:
+    """[뮤즈에게 목소리 입히기]: 완성된 써봄 영상과 대본·장면 시간을 굳혀 kind=voice 요청을 만든다(커밋까지).
+
+    같은 클립의 아직 안 가져간 voice 요청은 취소하고 새로 낸다. 그 밖의 열린 요청(가져감, 다른 클립, 자막 요청)이 있으면 409."""
+    if clip.post_id is None or session.get(models.Post, clip.post_id) is None:
+        raise HTTPException(409, "글이 지워져서 뮤즈에게 맡길 수 없어요")
+    post = _own_post(session, clip.post_id, user, lock=True)
+    if post.status not in SENDABLE:
+        raise HTTPException(400, "승인했거나 올린 글만 뮤즈에게 맡길 수 있어요")
+    if not connected(session, user.id):
+        raise HTTPException(409, NOT_CONNECTED)
+    reason = recorded_voice_reason(clip)
+    if reason:
+        raise HTTPException(409, reason)
+    try:
+        spec = muse_spec.build_voice(clip, voice)
+    except muse_spec.SpecError as error:
+        raise HTTPException(400, str(error)) from None
+    current = _open_request(session, post.id)
+    if current is not None:
+        if current.clip_id != clip.id or muse_spec.kind_of(current.spec) != muse_spec.KIND_VOICE:
+            raise HTTPException(409, "이 글은 이미 뮤즈로 보낸 요청이 있어요. 클립 목록의 뮤즈 요청에서 취소한 뒤 맡겨 주세요")
+        if current.status != models.MUSE_WAITING:
+            raise HTTPException(409, VOICE_OPEN_CONFLICT)
+        current.status = models.MUSE_CANCELLED
+    item = models.MuseRequest(post_id=post.id, owner_id=user.id, status=models.MUSE_WAITING,
+                              note=(note or "").strip()[:NOTE_MAX], clip_id=clip.id, spec=spec)
+    session.add(item)
+    bump_version(session, user.id)
+    session.commit()
+    logger.info("muse voice entrusted", extra={"job_id": f"clip-{clip.id}", "stage": "muse"})
+    return item
+
+
 def drop_requests(session: Session, items: list[models.MuseRequest], user_id: int) -> list[int]:
     """요청들을 지운다(뮤즈 지우기·클립 지우기 공용, 커밋은 부르는 쪽). 지운 요청 id들.
 
@@ -581,25 +667,30 @@ def remove_request_disk(request_ids: list[int]) -> None:
         muse_spec.remove_samples(request_id)
 
 
-def clip_requests(session: Session, clip_ids: list[int]) -> dict[int, dict]:
-    """클립마다 가장 최근 뮤즈 요청(취소 포함, 클립 화면·목록의 진행 상태)."""
+def _is_voice(item: models.MuseRequest) -> bool:
+    return muse_spec.kind_of(item.spec) == muse_spec.KIND_VOICE
+
+
+def clip_requests(session: Session, clip_ids: list[int], *, voice: bool = False) -> dict[int, dict]:
+    """클립마다 가장 최근 뮤즈 요청(취소 포함, 클립 화면·목록의 진행 상태). voice=True면 목소리 요청만, 아니면 그 밖의 요청."""
     if not clip_ids:
         return {}
     latest: dict[int, dict] = {}
     for item in session.scalars(select(models.MuseRequest).where(models.MuseRequest.clip_id.in_(clip_ids))
                                 .order_by(models.MuseRequest.id.desc())):
-        latest.setdefault(item.clip_id, request_view(item))
+        if _is_voice(item) == voice:
+            latest.setdefault(item.clip_id, request_view(item))
     return latest
 
 
-def clip_result_requests(session: Session, clip_ids: list[int]) -> dict[int, dict]:
+def clip_result_requests(session: Session, clip_ids: list[int], *, voice: bool = False) -> dict[int, dict]:
     """클립마다 결과 영상이 있는 가장 최근 요청(읽기 전용, 목록의 써봄/뮤즈 비교). 취소·결과 없는 요청은 건너뛴다."""
     if not clip_ids:
         return {}
     latest: dict[int, dict] = {}
     for item in session.scalars(select(models.MuseRequest).where(models.MuseRequest.clip_id.in_(clip_ids))
                                 .order_by(models.MuseRequest.id.desc())):
-        if item.clip_id not in latest and item.results:
+        if item.clip_id not in latest and item.results and _is_voice(item) == voice:
             latest[item.clip_id] = request_view(item)
     return latest
 

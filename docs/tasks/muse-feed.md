@@ -287,3 +287,34 @@ items가 비어 있으면 아무것도 하지 마. 열쇠와 상태 주소는 �
 - `ending.draw`는 해설형과 같은 `card_draw` 모양이다(`lines`·`shade`·`store`). 다른 점: `align: "left"`는 정보 줄(라벨·값)만, 이름·지역·꼬리 문구 줄은 줄마다 `align: "center"`(x가 가운데 좌표)이고 글자 모양이 `stroke`(`{width, color}`)·`shadow`·`text_box`(자막 띠 상자)·`letter_spacing`으로 적혀 있다. `tag`는 노란 상자 `box`가 아니라 `text_box`(자막 모양의 띠, 없을 수도). `shade`는 모든 형 공통 값(`#0E0E0E`, 알파 185)이다. `tag`는 흰 둥근 `text_box`(검은 글자, 42px 이상)이다(2026-12-13 보정). 카드는 위 고정 제목 아래 안전 영역 가운데에서 시작한다.
 - 견본 `u`는 쇼츠 카드 프레임(어둡게 + 카드 + 위 제목)이다. 서명·주인·취소·지문 캐시 규칙은 그대로.
 - 기본형·정보형은 뮤즈 맡기기 대상이 아니다(`muse_spec.STYLES` = 해설형·쇼츠 자막형만). 그래서 spec은 바뀌지 않는다.
+
+## 12-15: 목소리 입히기(`kind: "voice"`, `with_voice`) (이슈 #51, 뮤즈 답 `docs/muse/2026-12-15-voice-answers.md`)
+써봄이 만든 클립 MP4(자막·음악·효과 그대로)에 뮤즈가 **목소리만 입혀 같은 길이 MP4로** 돌려준다. **DB 리비전 없음**: `muse_requests.spec` JSON에 `kind`("voice", 없으면 `clip`)·`voice`를 담고, 결과 칸 `variant`(String(12))에 `with_voice`를 더했다.
+
+### 흐름
+1. 클립 화면(만들 곳 = 써봄, 영상 완성) "뮤즈 목소리" 카드 → 목소리 8개 중 고르기(지난번 고른 것이 기본 = 내 최근 voice 요청의 `spec.voice`, 없으면 `bright-female`) → [뮤즈에게 목소리 입히기] = `POST /api/clips/{id}/muse-voice` `{base_updated_at, voice, note}`(voice를 비우면 지난번 목소리).
+2. 막는 조건: 남의 클립 403 · 영상 완성이 아님 409 · 켜진 열쇠 없음 409 · **녹음한 목소리가 들어 있음(`voice_status=ready`) 409**(화면은 `muse_voice_blocked`로 버튼을 막고 까닭을 보임) · 모르는 voice 400 · 같은 글에 가져간(taken)·다른 종류·다른 클립의 열린 요청이 있음 409. 대기 중인 같은 클립의 voice 요청만 취소하고 새로 낸다.
+3. 뮤즈는 피드로 가져가 써봄 영상을 받고, 오디오만 합성해(영상은 stream copy) `POST /api/muse/results`로 `with_voice` 칸에 올린다.
+
+### 피드 voice 항목(값은 가짜. 자막 요청 항목과 달리 `media`는 빈 배열, `samples`·`fonts`·`headline`·`ending` 없음)
+```json
+{"id": 31, "kind": "voice", "follow": "strict", "outputs": ["with_voice"], "voice": "warm-female",
+ "title": "…", "body_text": "…", "place": "…", "store_name": "…", "store_address": "…", "media": [],
+ "request_note": "", "created_at": "2026-12-15T09:00:00+00:00",
+ "instructions": "영상의 그림·자막·음악·길이는 바꾸지 말고 목소리만 더한다. 음악은 목소리가 나올 때 줄인다. …",
+ "video": {"url": "…/api/muse/media/w31.1797463037.<서명>", "seconds": 7.5}, "total_seconds": 7.5,
+ "script": "구미에서 칼국수 찾으면 바지락이 가득 들어가요 국물이 시원해요",
+ "scenes": [{"index": 1, "at": 0.0, "seconds": 2.5, "text": "구미에서 / ==칼국수== 찾으면", "narration": "구미에서 칼국수 찾으면", "script_from": 0, "script_until": 14},
+            {"index": 2, "at": 2.5, "seconds": 3.0, "…": "…"}]}
+```
+- 자막 요청 항목은 그대로다(`kind` 칸 없음 = clip).
+- 새 미디어 종류 `w`: `/api/muse/media/w{요청 id}.{만료}.{서명}` = 그 voice 요청의 써봄 완성 MP4(서명·Bearer·주인·열쇠 바꾸기 규칙은 p·v와 같다). 요청이 열려 있고(waiting·taken) 글이 완성 상태이며, **요청한 뒤 영상을 다시 만들지 않았을 때만**(`video_stamp`) 열린다. 아니면 같은 404. voice가 아닌 요청 id로 만든 `w` 주소도 404.
+- `voice`: `bright-female`(기본), `lively-female`, `warm-female`, `nasal-female`, `comic-male`, `rough-male`, `resonant-male`, `deep-narrator`.
+
+### 결과 받기 규칙(`POST /api/muse/results`, 인증·한도·크기·mp4·h264/aac·120초·95MB 검사는 그대로)
+| 요청 종류 | 받는 칸 | 그 밖 칸 | 길이 |
+|---|---|---|---|
+| voice | `with_voice`만 | `with_subs`·`no_subs`면 400 | 원본(`video.seconds`)과 ±0.5초 넘게 다르면 422 |
+| clip(예전 포함) | `with_subs`(+예전 `no_subs`) | `with_voice`면 400 | 지금처럼 |
+- 칸 이름 검사는 영상을 읽기 전에, 길이는 ffprobe 뒤에 한다. 걸리면 이번에 받은 파일을 모두 지우고 요청 상태는 그대로.
+- voice 요청의 결과·`notes`는 클립 화면 "뮤즈 목소리" 카드에 "써봄 영상 / 목소리 입힌 영상"으로 나란히 보인다. 클립 응답의 `muse`·`muse_result`는 이제 자막 요청만, 목소리 요청은 `muse_voice`·`muse_voice_result`(+`muse_voice_last`·`muse_voice_blocked`)로 따로 간다. 지우기는 기존 뮤즈 영상 지우기(`DELETE /api/muse/requests/{id}`)와 같다.

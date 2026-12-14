@@ -1,9 +1,10 @@
 // 뮤즈 피드(docs/tasks/muse-feed.md): 글을 뮤즈로 보내기·취소·다시 보내기, 피드 열쇠 만들기·바꾸기·끄기,
 // 뮤즈가 돌려준 결과 영상 보기(2단계).
 import { json, request } from "./core";
+import type { Clip } from "./clips";
 
 export type MuseStatus = "waiting" | "taken" | "done" | "cancelled";
-export type MuseVariant = "with_subs" | "no_subs";
+export type MuseVariant = "with_subs" | "no_subs" | "with_voice";
 export type MuseResult = {
   id: number;
   variant: MuseVariant;
@@ -23,6 +24,10 @@ export type MuseRequest = {
   has_spec: boolean;
   /** 12-12부터 뮤즈는 자막 있는 판 하나만 만든다. 새 요청이면 true(예전 no_subs 결과는 화면에서 숨김). */
   subs_only?: boolean;
+  /** 목소리 입히기 요청이면 "voice"(그 밖은 "clip"). 예전 서버는 없음. */
+  kind?: "clip" | "voice";
+  /** 목소리 요청에서 고른 뮤즈 목소리 이름(그 밖은 빈 값). */
+  voice?: string;
   /** 뮤즈가 결과를 올리며 알려 준 바꾼 점(최근 것, 없으면 빈 값). */
   notes: string;
   created_at: string | null;
@@ -50,6 +55,31 @@ export type MuseStatusId = {
   status_path?: string;
 };
 
+/** 클립 응답에 붙는 목소리 입히기 칸(예전 서버는 없다). 자막 요청(muse·muse_result)과 따로 센다. */
+export type MuseVoiceFields = {
+  muse_voice?: MuseRequest | null;
+  muse_voice_result?: MuseRequest | null;
+  /** 지난번 고른 목소리(없으면 기본값). */
+  muse_voice_last?: string;
+  /** 목소리를 입힐 수 없는 까닭(녹음한 목소리가 들어 있을 때). 없으면 빈 값. */
+  muse_voice_blocked?: string;
+};
+export type ClipWithVoice = Clip & MuseVoiceFields;
+
+/** 뮤즈 목소리 8개(값은 뮤즈 이름, 화면에는 한국어 느낌). 첫째가 기본값. */
+export const MUSE_VOICES: { key: string; label: string }[] = [
+  { key: "bright-female", label: "밝고 능청맞은 여자" },
+  { key: "lively-female", label: "활기찬 여자" },
+  { key: "warm-female", label: "따뜻한 여자" },
+  { key: "nasal-female", label: "비음 개성 여자" },
+  { key: "comic-male", label: "느긋한 코믹 남자" },
+  { key: "rough-male", label: "투박한 남자" },
+  { key: "resonant-male", label: "울림 있는 남자" },
+  { key: "deep-narrator", label: "깊은 내레이터" },
+];
+export const MUSE_VOICE_DEFAULT = "bright-female";
+export const museVoiceLabel = (key: string | undefined) => MUSE_VOICES.find((v) => v.key === key)?.label ?? key ?? "";
+
 type One = { request: MuseRequest | null };
 type Many = { requests: MuseRequest[] };
 
@@ -66,6 +96,9 @@ export const museApi = {
   makeToken: () => request<MuseToken>("/muse/token", json("POST")),
   disableToken: () => request<MuseToken>("/muse/token", json("DELETE")),
   statusId: () => request<MuseStatusId>("/muse/status-id", { cache: "no-store" }),
+  /** [뮤즈에게 목소리 입히기]: 완성된 써봄 영상에 목소리만 입혀 돌려받는다(voice를 비우면 지난번 목소리). */
+  entrustVoice: (clipId: number, baseUpdatedAt: string | undefined, voice: string, note = "") =>
+    request<ClipWithVoice>(`/clips/${clipId}/muse-voice`, json("POST", { base_updated_at: baseUpdatedAt, voice, note })),
   makeStatusId: () => request<MuseStatusId>("/muse/status-id", json("POST")),
 };
 
@@ -128,7 +161,7 @@ export function museStale(request: MuseRequest | null | undefined, now: number):
 export const MUSE_NOT_CONNECTED = "뮤즈 연결 안 됨 — 계정 화면에서 열쇠를 만들어 주세요";
 /** 뮤즈가 똑같이 따르기 어려운 설정(음악·효과 등) 옆에 붙이는 말. 피드에는 reference(참고용)로만 간다. */
 export const MUSE_APPROX = "뮤즈는 비슷하게만 맞춤";
-export const MUSE_VARIANT_LABEL: Record<MuseVariant, string> = { with_subs: "뮤즈 영상", no_subs: "예전 자막 없는 판" };
+export const MUSE_VARIANT_LABEL: Record<MuseVariant, string> = { with_subs: "뮤즈 영상", no_subs: "예전 자막 없는 판", with_voice: "목소리 입힌 영상" };
 
 /** 결과 영상 주소(로그인 필요). 같은 칸을 다시 받으면 id는 그대로라 updated_at을 붙여 새로 받게 한다. */
 export function museResultUrl(result: MuseResult, download = false): string {
