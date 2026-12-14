@@ -161,6 +161,7 @@ export default function ClipPage() {
   const [worker, setWorker] = useState<WorkerStatus | null>(null);
   const [music, setMusic] = useState<ClipMusic[] | null>(null);
   const [confirm, setConfirm] = useState<Confirm>(null);
+  const [reloadAsk, setReloadAsk] = useState(false);
   const [step, setStep] = useState<Step>("edit");
   /** 방금 올린 소재를 넣은 장면 번호(-1이면 넣을 곳이 없었음). */
   const draftRef = useRef<Draft | null>(null);
@@ -340,37 +341,47 @@ export default function ClipPage() {
     setPlaced({ media: items[items.length - 1], scene: index });
   }
 
-  const makeScript = () =>
+  // 저장 안 된 수정이 있을 때 덮는 동작은 모두 saveUnsaved(true=저장하고 실행)로 부른다(편집 내용을 말없이 버리지 않는다)
+  const scriptBase = async (saveFirst: boolean) => {
+    if (!saveFirst) return clip!;
+    const saved = await saveDraft();
+    accept(saved);
+    return saved;
+  };
+
+  const makeScript = (saveFirst = false) =>
     run(async () => {
       setConfirm(null);
       setPlaced(null);
-      return clipApi.script(id, clip!.updated_at);
+      const base = await scriptBase(saveFirst);
+      return clipApi.script(id, base.updated_at);
     });
 
   // [다른 느낌으로 대본 다시 쓰기](7단계 '추가 2'): AI가 처음 생각한 기획 중 아직 안 쓴 것 하나로 다시 쓴다.
   // 안 쓴 기획이 없으면 지금까지 본 것과 다른 기획 3개부터, 기획이 없는 예전 클립은 그냥 다시 쓴다.
-  const scriptWith = (choice?: { concept: ClipConcept } | { avoid: string[] }) =>
+  const scriptWith = (saveFirst: boolean, choice?: { concept: ClipConcept } | { avoid: string[] }) =>
     run(async () => {
       setConfirm(null);
       setPlaced(null);
-      return clipApi.script(id, clip!.updated_at, choice);
+      const base = await scriptBase(saveFirst);
+      return clipApi.script(id, base.updated_at, choice);
     });
 
-  function otherFeel() {
+  function otherFeel(saveFirst = false) {
     const concepts = clip!.plan?.concepts ?? [];
-    if (!concepts.length) return scriptWith();
+    if (!concepts.length) return scriptWith(saveFirst);
     const chosen = Math.min(Math.max(clip!.plan.chosen ?? 0, 0), concepts.length - 1);
     const unused = concepts.find((_, index) => index !== chosen);
-    return scriptWith(unused ? { concept: unused } : { avoid: clip!.plan.seen ?? concepts.map((c) => c.title) });
+    return scriptWith(saveFirst, unused ? { concept: unused } : { avoid: clip!.plan.seen ?? concepts.map((c) => c.title) });
   }
 
   // 스타일을 바꾼 뒤 '이 스타일에 맞게 대본 다시 만들기': 고친 내용(스타일 포함)을 저장하고 대본을 맡긴다
-  const restyleScript = () =>
+  // 저장하고 실행(기본): 스타일을 포함한 수정을 저장하고 맡긴다. 버리고 실행: 수정(스타일 포함)을 버리고 저장된 스타일로 맡긴다
+  const restyleScript = (saveFirst = true) =>
     run(async () => {
       setConfirm(null);
-      const saved = await saveDraft();
-      accept(saved);
-      return clipApi.script(id, saved.updated_at);
+      const base = await scriptBase(saveFirst);
+      return clipApi.script(id, base.updated_at);
     });
 
   const makeVideo = () =>
@@ -445,6 +456,7 @@ export default function ClipPage() {
     });
 
   async function reload() {
+    setReloadAsk(false);
     setConflict("");
     try {
       accept(await clipApi.get(id));
@@ -643,10 +655,21 @@ export default function ClipPage() {
         <div className="notice warn" role="alert">
           <p>{conflict}</p>
           <div className="actions">
-            <button type="button" className="btn primary grow" onClick={reload}>
-              새로 불러오기
-            </button>
+            {!reloadAsk && (
+              <Button kind="primary" onClick={() => (dirty ? setReloadAsk(true) : reload())}>
+                새로 불러오기
+              </Button>
+            )}
           </div>
+          {reloadAsk && (
+            <UnsavedChoice
+              text="저장하지 않은 수정이 있어요. 새로 불러오면 고친 내용이 사라져요. 다른 곳에서 먼저 고쳐서 지금은 저장할 수 없어요."
+              discardLabel="버리고 새로 불러오기"
+              busy={busy}
+              onDiscard={reload}
+              onCancel={() => setReloadAsk(false)}
+            />
+          )}
         </div>
       )}
       {clip.error && !working && <ClipError text={clip.error} tone={clip.status === "failed" ? "error" : "warn"} />}
@@ -700,10 +723,16 @@ export default function ClipPage() {
             <VideoCard
               id="sseobom-video-heading"
               title="써봄 영상"
-              src={rendering ? "" : clip.video_url}
+              src={clip.video_url}
               meta={clip.video_url ? `${secondsLabel(clip.video_seconds)} · ${sizeLabel(clip.video_bytes)}` : undefined}
               downloadHref={clip.video_url ? clipApi.downloadUrl(clip.id) : undefined}
-              status={clip.video_url && clip.video_stale && !rendering ? <p className="notice warn">고친 내용이 아직 영상에 없어요. 다시 만들면 들어가요.</p> : undefined}
+              status={
+                clip.video_url && rendering ? (
+                  <p className="notice">예전 영상이에요. 새 영상을 만드는 중이고, 끝나면 이 자리가 바뀌어요. 그 전에는 이 영상을 보고 내려받을 수 있어요.</p>
+                ) : clip.video_url && clip.video_stale ? (
+                  <p className="notice warn">고친 내용이 아직 영상에 없어요. 다시 만들면 들어가요.</p>
+                ) : undefined
+              }
               remove={
                 editable && clip.video_url ? (
                   <ConfirmButton label="써봄 영상 지우기" what={SSEOBOM_DELETE_WHAT} disabled={locked} onConfirm={removeVideo} onError={setError} />
@@ -895,7 +924,16 @@ export default function ClipPage() {
               <h2>대본부터 만들어요</h2>
               <p className="card-sub">AI가 글을 읽고 장면별 대본을 써요. 영상은 편집을 마친 뒤 마지막에 만들어요.</p>
               <div className="actions">
-                <button type="button" className="btn primary grow" disabled={locked} onClick={makeScript}>
+                <button
+                  type="button"
+                  className="btn primary grow"
+                  disabled={locked}
+                  onClick={() => {
+                    if (!dirty) return makeScript();
+                    setConfirm("script");
+                    toScriptCard();
+                  }}
+                >
                   대본 만들기
                 </button>
               </div>
@@ -912,12 +950,16 @@ export default function ClipPage() {
               </div>
               {styleChanged && clip.scenes.length > 0 && (
                 <div className="confirm" style={{ marginTop: 12 }}>
-                  <p>대본도 이 스타일에 맞게 다시 쓸까요? 지금 장면·설명글은 새 대본으로 바뀌어요.</p>
-                  <div className="actions">
-                    <button type="button" className="btn primary grow" disabled={busy} onClick={restyleScript}>
-                      이 스타일로 대본 다시 만들기
-                    </button>
-                  </div>
+                  <p>대본도 이 스타일에 맞게 다시 쓸까요? 지금 장면·설명글은 새 대본으로 바뀌어요. 저장하지 않은 수정이 있어요.</p>
+                  <UnsavedButtons
+                    saveLabel="저장하고 대본 다시 쓰기"
+                    discardLabel="버리고 대본 다시 쓰기"
+                    cancelLabel="스타일 되돌리기"
+                    busy={busy}
+                    onSave={() => restyleScript(true)}
+                    onDiscard={() => restyleScript(false)}
+                    onCancel={() => setDraft({ ...draft, style: clip.style ?? "basic" })}
+                  />
                 </div>
               )}
               {draft.style === "info" && (
@@ -1087,19 +1129,33 @@ export default function ClipPage() {
               {confirm !== "script" && confirm !== "feel" && unusedNotice(false)}
               {confirm === "script" || confirm === "feel" ? (
                 <div className="confirm">
-                  <p>대본을 다시 쓰면 지금 장면·설명글·해시태그가 바뀌어요{dirty ? "(저장하지 않은 수정도 사라져요)" : ""}. 할까요?</p>
-                  <div className="actions">
-                    <button type="button" className="btn primary grow" disabled={busy} onClick={confirm === "feel" ? otherFeel : makeScript}>
-                      다시 쓰기
-                    </button>
-                    <button type="button" className="btn grow" onClick={() => setConfirm(null)}>
-                      그만두기
-                    </button>
-                  </div>
+                  <p>
+                    대본을 다시 쓰면 지금 장면·설명글·해시태그가 바뀌어요.
+                    {dirty ? " 저장하지 않은 수정이 있어요. 저장하고 쓸지, 버리고 쓸지 골라 주세요." : " 할까요?"}
+                  </p>
+                  {dirty ? (
+                    <UnsavedButtons
+                      saveLabel="저장하고 다시 쓰기"
+                      discardLabel="버리고 다시 쓰기"
+                      busy={busy}
+                      onSave={() => (confirm === "feel" ? otherFeel(true) : makeScript(true))}
+                      onDiscard={() => (confirm === "feel" ? otherFeel(false) : makeScript(false))}
+                      onCancel={() => setConfirm(null)}
+                    />
+                  ) : (
+                    <div className="actions">
+                      <button type="button" className="btn primary grow" disabled={busy} onClick={() => (confirm === "feel" ? otherFeel() : makeScript())}>
+                        다시 쓰기
+                      </button>
+                      <button type="button" className="btn grow" onClick={() => setConfirm(null)}>
+                        그만두기
+                      </button>
+                    </div>
+                  )}
                 </div>
               ) : (
                 <div className="actions">
-                  <button type="button" className="btn grow" disabled={locked} onClick={() => (clip.scenes.length ? setConfirm("feel") : makeScript())}>
+                  <button type="button" className="btn grow" disabled={locked} onClick={() => (clip.scenes.length || dirty ? setConfirm(clip.scenes.length ? "feel" : "script") : makeScript())}>
                     {clip.scenes.length ? "다른 느낌으로 대본 다시 쓰기" : "대본 만들기"}
                   </button>
                 </div>
@@ -1219,5 +1275,49 @@ function ProgressLine({ progress }: { progress: Progress }) {
       </span>{" "}
       {progress.detail}
     </p>
+  );
+}
+
+/** 저장 안 된 수정을 덮는 동작 앞의 확인 버튼 줄: 저장하고 실행 / 버리고 실행 / 취소(모든 곳 같은 방식) */
+function UnsavedButtons({
+  saveLabel,
+  discardLabel,
+  cancelLabel = "그만두기",
+  busy,
+  onSave,
+  onDiscard,
+  onCancel,
+}: {
+  saveLabel?: string;
+  discardLabel: string;
+  cancelLabel?: string;
+  busy: boolean;
+  onSave?: () => unknown;
+  onDiscard: () => unknown;
+  onCancel: () => void;
+}) {
+  return (
+    <div className="actions">
+      {onSave && saveLabel && (
+        <Button kind="primary" small disabled={busy} onClick={onSave}>
+          {saveLabel}
+        </Button>
+      )}
+      <Button small disabled={busy} onClick={onDiscard}>
+        {discardLabel}
+      </Button>
+      <Button small disabled={busy} onClick={onCancel}>
+        {cancelLabel}
+      </Button>
+    </div>
+  );
+}
+
+function UnsavedChoice({ text, discardLabel, busy, onDiscard, onCancel }: { text: string; discardLabel: string; busy: boolean; onDiscard: () => unknown; onCancel: () => void }) {
+  return (
+    <div className="confirm neutral" role="alertdialog" aria-label="저장하지 않은 수정">
+      <p>{text}</p>
+      <UnsavedButtons discardLabel={discardLabel} busy={busy} onDiscard={onDiscard} onCancel={onCancel} />
+    </div>
   );
 }
