@@ -428,7 +428,7 @@ export default function NewPost() {
 
           <section className="card" aria-labelledby="store-name-heading">
             <h2 id="store-name-heading">가게 이름</h2>
-            <p className="card-sub">선택이에요. 적으면 초안을 만들 때 AI가 주소·영업시간·주차 등을 찾아 빈 칸에만 채워요(직접 적은 칸은 그대로).</p>
+            <p className="card-sub">선택이에요. 비워 두면 메모의 장소로 가게를 찾아요. 정확히 고르고 싶으면 적어 주세요. 초안을 만들 때 AI가 주소·영업시간·주차 등을 찾아 빈 칸에만 채워요(직접 적은 칸은 그대로).</p>
             <label htmlFor="new-store_name" className="sr-only">
               가게 이름
             </label>

@@ -87,6 +87,7 @@ PROOFREAD_SCHEMA = _strict({
 # 가게 정보 AI 찾기 결과(출처 없는 값은 finish_find가 버린다)
 _FOUND = {"value": {"type": "string"}, "source": {"type": "string"}, "date": {"type": "string"}}
 STORE_FIND_SCHEMA = _strict({
+    "name": _strict(_FOUND),
     "address": _strict(_FOUND),
     "phone": _strict(_FOUND),
     "map": _strict(_FOUND),
