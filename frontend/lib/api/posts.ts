@@ -184,7 +184,7 @@ export type StoreFind = {
   status: "queued" | "running" | "done" | "failed";
   name: string;
   address: string;
-  result: { hours?: StoreFoundField; parking?: StoreFoundField; transit?: StoreFoundField; menus?: StoreFoundMenu[] };
+  result: { address?: StoreFoundField; phone?: StoreFoundField; map?: StoreFoundField; hours?: StoreFoundField; parking?: StoreFoundField; transit?: StoreFoundField; menus?: StoreFoundMenu[] };
   error: string;
 };
 
@@ -365,6 +365,8 @@ export const api = {
   /** 가게 정보만 저장(AI를 다시 돌리지 않음). 초안·승인·올림 상태에서. base가 다르면 409. */
   setStore: (id: number, store: Partial<StoreFields>, base?: string) =>
     request<Post>(`/posts/${id}/store`, json("PUT", { ...store, base_updated_at: base })),
+  /** 화면이 [가게 찾기](네이버 API) 칸을 보일지(키 값은 오지 않고 있음/없음만). */
+  storeLookupOptions: () => request<{ naver_enabled: boolean }>("/store-lookup/options"),
   /** 가게 찾기: 네이버 공식 지역검색 후보 최대 5곳. 키가 없으면 503. */
   searchStores: (q: string) => request<StorePlace[]>(`/store-lookup?q=${encodeURIComponent(q)}`),
   /** 영업시간·주차·교통·메뉴·가격을 AI가 웹 검색으로 찾게 맡긴다(수십 초~분, 워커). postId는 글 화면에서만. */

@@ -43,6 +43,15 @@ export function StoreLookup({
   const [finding, setFinding] = useState(false);
   const [findError, setFindError] = useState("");
   const [findPicked, setFindPicked] = useState<Record<string, boolean>>({});
+  // 네이버 검색 키가 없으면 [가게 찾기] 검색칸을 숨긴다(키가 생기면 다시 보임). 모를 때(확인 전·실패)는 숨긴다
+  const [naverEnabled, setNaverEnabled] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    api.storeLookupOptions().then((o) => alive && setNaverEnabled(o.naver_enabled), () => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   // 맡긴 찾기가 끝날 때까지 3초마다 다시 읽는다(숨긴 탭에서는 멈춤, 화면 복귀 때 바로 읽음)
   const findId = find?.id;
@@ -75,6 +84,8 @@ export function StoreLookup({
     const result = find?.result;
     if (!result) return;
     const next: Partial<StoreFields> = {};
+    if (findPicked.address && result.address?.found) next.store_address = result.address.value;
+    if (findPicked.phone && result.phone?.found) next.store_phone = result.phone.value;
     if (findPicked.hours && result.hours?.found) next.store_hours = result.hours.value;
     if (findPicked.parking && result.parking?.found) next.store_parking = result.parking.value;
     if (findPicked.transit && result.transit?.found) next.store_transit = result.transit.value;
@@ -148,6 +159,8 @@ export function StoreLookup({
 
   return (
     <div style={{ marginBottom: 14 }}>
+      {naverEnabled && (
+        <>
       <label htmlFor={`${idPrefix}-lookup`}>
         가게 찾기<span className="hint">네이버 지역검색. 골라서 이름·주소·전화를 채워요</span>
       </label>
@@ -199,9 +212,12 @@ export function StoreLookup({
         </ul>
       )}
 
-      <div style={{ marginTop: 14 }}>
+        </>
+      )}
+
+      <div style={{ marginTop: naverEnabled ? 14 : 0 }}>
         <button type="button" className="btn" disabled={disabled || finding || findActive || !value.store_name.trim()} onClick={startFind}>
-          {finding || findActive ? "AI가 찾는 중… (1~2분)" : "영업시간·주차·메뉴 AI로 찾기"}
+          {finding || findActive ? "AI가 찾는 중… (1~2분)" : "가게 정보 AI로 찾기"}
         </button>
         <span className="muted small" style={{ display: "block", marginTop: 4 }}>
           아래 가게 이름 칸의 가게를 웹에서 찾아요. 출처가 있는 것만 보여 주고, 체크한 것만 넣어요.
@@ -215,8 +231,17 @@ export function StoreLookup({
       {find?.status === "done" && (
         <fieldset style={{ border: 0, padding: 0, margin: "10px 0 0" }}>
           <legend className="small">'{find.name}' 찾은 내용 (체크한 것만 들어가요)</legend>
-          {(["hours", "parking", "transit"] as const).map((key) => {
-            const label = { hours: "영업시간", parking: "주차", transit: "교통" }[key];
+          <p className="small" style={{ margin: "6px 0" }}>
+            찾은 가게: {find.name} · {find.result.address?.found ? find.result.address.value : "주소를 못 찾았어요(맞는 가게인지 확인해 주세요)"}
+          </p>
+          {find.result.map?.found && (
+            <p className="small" style={{ margin: "6px 0" }}>
+              지도: <a href={find.result.map.value} target="_blank" rel="noopener noreferrer">지도에서 열기</a>
+              <span className="muted small"> (맞는 가게인지 확인용이에요)</span>
+            </p>
+          )}
+          {(["address", "phone", "hours", "parking", "transit"] as const).map((key) => {
+            const label = { address: "주소", phone: "전화", hours: "영업시간", parking: "주차", transit: "교통" }[key];
             const item = find.result[key];
             return item?.found ? (
               <label key={key} style={{ display: "flex", gap: 8, alignItems: "flex-start", margin: "6px 0", fontWeight: "normal" }}>

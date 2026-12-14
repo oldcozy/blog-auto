@@ -496,6 +496,12 @@ def set_store(post_id: int, data: StoreUpdate, session: Session = Depends(get_se
     return post
 
 
+@router.get("/store-lookup/options")
+def store_lookup_options(user: models.User = Depends(current_user)) -> dict:
+    """화면이 [가게 찾기](네이버 API) 칸을 보일지 정한다. 키 값은 내보내지 않고 있음/없음만."""
+    return {"naver_enabled": store_lookup.naver_search_enabled(settings.naver_search_client_id, settings.naver_search_client_secret)}
+
+
 @router.get("/store-lookup")
 def store_lookup_search(q: Annotated[str, Query(min_length=1, max_length=100)],
                         user: models.User = Depends(current_user)) -> list[dict]:

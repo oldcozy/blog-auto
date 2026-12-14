@@ -622,7 +622,7 @@ class _StoreLookupJob(_AIJob):
         job.error = ""
 
     def finished_message(self, seconds: float, result: dict) -> str:
-        found = sum(1 for key in ("hours", "parking", "transit") if result[key]["found"]) + len(result["menus"])
+        found = sum(1 for key in ("address", "phone", "map", "hours", "parking", "transit") if result[key]["found"]) + len(result["menus"])
         return f"store lookup finished in {seconds:.0f}s ({found} items)"
 
 

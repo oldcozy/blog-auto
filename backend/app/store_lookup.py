@@ -145,7 +145,8 @@ def parse_paste(text: str) -> dict:
 # 영업시간·주차·교통·메뉴·가격을 Codex가 웹 검색으로 찾아 후보로 적는다. 칸마다 출처 링크가 있어야 하고,
 # 출처 없는 값은 finish_find가 버린다(AI가 지어낸 값이 글에 들어가지 않게). 네이버 페이지를 긁지 않고 로그인·자동화 브라우저도 없다.
 
-FIND_FIELDS = ("hours", "parking", "transit")
+FIND_FIELDS = ("address", "phone", "hours", "parking", "transit")
+MAP_HOSTS = ("map.naver.com", "naver.me", "place.map.kakao.com", "map.kakao.com")  # 지도 링크로 받는 호스트(정확히 일치)
 MAX_MENUS = 20
 _FIELD_MAX = 300
 
@@ -161,11 +162,11 @@ def build_find_prompt(request: FindRequest) -> str:
     return (
         "웹 검색으로 아래 가게의 공개 정보를 찾아 JSON으로만 답해.\n"
         f"가게 이름: {request.name}{where}\n\n"
-        "찾을 것: hours(영업시간·휴무·라스트오더), parking(주차 가능 여부와 방법), transit(대중교통·오시는 길), "
+        "찾을 것: address(도로명 주소), phone(전화번호), map(네이버 지도 map.naver.com·naver.me 또는 카카오맵 place.map.kakao.com·map.kakao.com의 이 가게 페이지 주소), hours(영업시간·휴무·라스트오더), parking(주차 가능 여부와 방법), transit(대중교통·오시는 길), "
         "menus(대표 메뉴 이름과 가격).\n"
         "규칙:\n"
         "- 검색 결과에서 확인한 값만 적는다. 짐작·일반 상식·비슷한 가게 정보로 채우지 않는다.\n"
-        "- 값마다 확인한 웹 페이지 주소(source, http로 시작)를 반드시 적는다. 주소를 대지 못하는 값은 value를 빈 문자열로 둔다.\n"
+        "- 값마다 확인한 웹 페이지 주소(source, http로 시작)를 반드시 적는다. map은 value와 source에 같은 지도 주소를 적는다(주소를 지어내지 않는다). 주소를 대지 못하는 값은 value를 빈 문자열로 둔다.\n"
         "- date는 그 페이지에 적힌 날짜(YYYY-MM-DD, 알 수 있을 때만). 모르면 빈 문자열.\n"
         "- 같은 가게가 아닌 것 같으면(이름·주소가 다름) 그 정보는 쓰지 않는다.\n"
         "- 가격은 페이지에 적힌 그대로 '12,000원' 꼴로. 못 찾은 메뉴는 만들지 않는다.\n"
@@ -188,7 +189,7 @@ def _date(value: object) -> str:
 def finish_find(raw: dict) -> dict:
     """AI 답을 화면에 줄 후보로 정리한다. 태그·엔티티를 없애고, 출처 링크가 없는 값은 버린다.
 
-    칸: {found, value, source, date}(못 찾았거나 출처가 없으면 found=False에 빈 값), menus: [{name, price, source, date}].
+    칸(address·phone·map·hours·parking·transit): {found, value, source, date}(못 찾았거나 출처가 없으면 found=False에 빈 값), menus: [{name, price, source, date}].
     """
     out: dict = {}
     for key in FIND_FIELDS:
@@ -199,6 +200,14 @@ def finish_find(raw: dict) -> dict:
             out[key] = {"found": True, "value": value, "source": source, "date": _date(item.get("date"))}
         else:
             out[key] = {"found": False, "value": "", "source": "", "date": ""}
+    # 지도 링크: 지도 호스트이고 값이 그 칸의 출처 링크와 같을 때만 받는다(AI가 주소를 지어내지 못하게)
+    item = raw.get("map") if isinstance(raw, dict) else None
+    item = item if isinstance(item, dict) else {}
+    link, source = _source(item.get("value")), _source(item.get("source"))
+    if link and link == source and urllib.parse.urlparse(link).hostname in MAP_HOSTS:
+        out["map"] = {"found": True, "value": link, "source": source, "date": _date(item.get("date"))}
+    else:
+        out["map"] = {"found": False, "value": "", "source": "", "date": ""}
     menus: list[dict] = []
     seen: set[tuple[str, str]] = set()
     for item in (raw.get("menus") if isinstance(raw, dict) else None) or []:
@@ -210,3 +219,8 @@ def finish_find(raw: dict) -> dict:
             menus.append({"name": name, "price": price, "source": source, "date": _date(item.get("date"))})
     out["menus"] = menus[:MAX_MENUS]
     return out
+
+
+def naver_search_enabled(client_id: str, client_secret: str) -> bool:
+    """네이버 검색 키가 있는지(값은 내보내지 않고 있음/없음만)."""
+    return bool(client_id and client_secret)
