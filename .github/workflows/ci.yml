@@ -24,7 +24,7 @@ jobs:
   backend:
     name: 백엔드 테스트
     runs-on: ubuntu-latest
-    # 전체(slow 포함) 1170개: 깨끗한 리눅스 컨테이너에서 5분 33초(2026-12-02 잼), 회사 PC(Windows)에서 약 11분
+    # 전체(slow 포함) 1700여 개: 병렬(-n auto) 4코어에서 약 2분 40초(2026-12-14), 직렬은 5~10분
     timeout-minutes: 30
     defaults:
       run:
@@ -45,7 +45,8 @@ jobs:
             backend/requirements-dev.txt
       - run: python -m pip install -r requirements-dev.txt
       # 배포 문턱이라 slow(카드 조합 11개)도 뺀 것 없이 전부 돌린다
-      - run: python -m pytest -q -p no:cacheprovider
+      # pytest-xdist로 병렬(-n auto). 시험마다 워커별 임시 DB·업로드 폴더를 쓴다(tests/conftest.py의 mkdtemp)
+      - run: python -m pytest -q -p no:cacheprovider -n auto
 
   frontend:
     name: 프런트 타입 검사
