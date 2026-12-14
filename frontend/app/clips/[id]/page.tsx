@@ -8,12 +8,15 @@ import {
   MUSE_CANCEL_LABEL,
   MUSE_CANCEL_WHAT,
   MUSE_DELETE_LABEL,
-  MUSE_DELETE_WHAT,
   MuseNotes,
   MuseResultVideos,
+  MuseStaleNotice,
   MuseStatusBadge,
+  museDeleteKey,
+  museDeleteWhat,
   splitResults,
   statusLine,
+  useNow,
 } from "@/components/MusePanel";
 import { Button } from "@/components/ui/Button";
 import { ConfirmButton } from "@/components/ui/ConfirmButton";
@@ -46,11 +49,19 @@ import {
 import {
   MUSE_APPROX,
   MUSE_ESTIMATE,
+  MUSE_IDLE_POLL_MS,
   MUSE_NOTE_MAX,
   MUSE_NOT_CONNECTED,
+  MUSE_OPEN_POLL_MS,
+  MUSE_STATUS_LABEL,
   MUSE_VARIANT_LABEL,
   museApi,
+  museOpen,
+  museReceivedAt,
   museResultUrl,
+  museSince,
+  museStale,
+  museTime,
 } from "@/lib/api/muse";
 import { usePolling } from "@/lib/poll";
 import { useLeaveGuard } from "@/lib/useLeaveGuard";
@@ -228,18 +239,23 @@ export default function ClipPage() {
     };
   }, [canEdit, isMuse, postId, id]);
 
-  // 뮤즈에게 맡긴 동안(대기·만드는 중)은 천천히 다시 읽어 결과가 오면 보인다
-  const museOpen = clip?.muse?.status === "waiting" || clip?.muse?.status === "taken";
+  // 뮤즈 상태 다시 읽기(12-14 점검 2번): 맡긴 동안(대기·만드는 중)은 30초, 끝난 뒤에도 60초마다(뮤즈가 결과를 바꿔 보내면 보이게),
+  // 탭·창으로 돌아오면 바로. 고치던 장면표는 건드리지 않고 뮤즈 칸만 바꾼다.
+  const museInFlight = museOpen(clip?.muse);
+  const museKnown = Boolean(clip?.can_edit && (clip?.muse || clip?.muse_result));
   usePolling(
     async (live) => {
       const data = await clipApi.get(id);
       if (!live()) return false;
-      setClip((current) => (current ? { ...current, muse: data.muse, muse_connected: data.muse_connected } : current));
-      return data.muse?.status === "waiting" || data.muse?.status === "taken";
+      setClip((current) =>
+        current ? { ...current, muse: data.muse, muse_result: data.muse_result, muse_connected: data.muse_connected } : current,
+      );
+      return true;
     },
-    30000,
-    { enabled: Boolean(museOpen) && !polling, key: `muse-${id}` },
+    museInFlight ? MUSE_OPEN_POLL_MS : MUSE_IDLE_POLL_MS,
+    { enabled: museKnown && !polling && !busy, key: `muse-${id}` },
   );
+  const now = useNow();
 
   useEffect(() => {
     if (!canEdit) return;
@@ -380,16 +396,43 @@ export default function ClipPage() {
       return clipApi.get(id);
     });
 
+  // 오래 걸리는 요청(점검 3번): 만드는 중인 요청을 취소하고 지금 장면표로 새로 맡긴다(대기 중이면 서버가 취소하고 새로 낸다)
+  const cancelAndEntrust = () =>
+    run(async () => {
+      const base = dirty ? await saveDraft() : clip!;
+      if (dirty) accept(base);
+      let cancelled = false;
+      if (clip!.muse?.status === "taken") {
+        await museApi.cancel(clip!.muse.id);
+        cancelled = true;
+      }
+      let next: Clip;
+      try {
+        next = await clipApi.entrust(id, base.updated_at, museNote.trim());
+      } catch (e) {
+        if (!cancelled) throw e;
+        // 취소만 되고 새 요청이 안 생긴 반쪽 상태(검토 2번): 화면을 '취소됨'으로 맞추고 분명히 알린다(고치던 장면표는 그대로)
+        try {
+          accept(await clipApi.get(id), true);
+        } catch {
+          // 다시 읽기를 못 해도 아래 안내는 보인다
+        }
+        throw new Error(`앞 요청은 취소됐지만 새로 맡기지 못했어요(${(e as Error).message}). 고친 뒤 [뮤즈에게 맡기기]로 다시 맡겨 주세요.`);
+      }
+      setMuseNote("");
+      return next;
+    });
+
   // 써봄 영상만 지우기·뮤즈 영상 지우기: 고치던 장면 표는 그대로 둔다(덮어쓰기 방지 값만 새로)
   const removeVideo = () =>
     run(async () => {
       accept(await clipApi.removeVideo(id), dirty);
     });
 
-  const removeMuse = () =>
+  // 확인 창을 열 때 보이던 요청 id만 지운다(검토 1번). 창이 열린 동안 다시 읽기로 대상이 바뀌면 확인 창은 닫힌다(아래 museDeleteKey).
+  const removeMuse = (requestId: number) =>
     run(async () => {
-      const request = clip!.muse_result ?? clip!.muse;
-      if (request) await museApi.remove(request.id);
+      await museApi.remove(requestId);
       accept(await clipApi.get(id), dirty);
     });
 
@@ -478,7 +521,7 @@ export default function ClipPage() {
   const renderLabel = clip.video_url ? (dirty ? "저장하고 영상 다시 만들기" : "영상 다시 만들기") : dirty ? "저장하고 영상 만들기" : "영상 만들기";
   const museBlocked = museBlockReason({ postStatus: clip.post?.status, style: draft.style, connected: clip.muse_connected });
   const museState = museProgress(clip);
-  const museWorking = clip.muse?.status === "waiting" || clip.muse?.status === "taken";
+  const museWorking = museOpen(clip.muse);
   // 진행 상태(써봄·뮤즈 같은 자리·같은 말투): 지금 대기·만드는 중인 쪽
   const sseobomState = sseobomProgress(clip);
   const active: Progress | null =
@@ -489,6 +532,8 @@ export default function ClipPage() {
       : sseobomState && (sseobomState.label === "대기" || sseobomState.label === "만드는 중")
         ? sseobomState
         : null;
+  /** 취소하고 다시 맡기기에 필요한 조건(canEntrust와 같은 검사). 못 맡길 장면표면 취소만 되는 반쪽 상태를 막으려고 버튼을 숨긴다. */
+  const canReentrust = hasScenes && total <= CLIP_LIMITS.totalMax && !headlineOver && !museBlocked;
   const canEntrust = !locked && hasScenes && total <= CLIP_LIMITS.totalMax && !headlineOver && !museBlocked && clip.muse?.status !== "taken";
   const entrustLabel =
     clip.muse?.status === "taken"
@@ -501,6 +546,9 @@ export default function ClipPage() {
   const museSplit = museShown ? splitResults(museShown) : { main: [], legacy: [] };
   const museVideo = museSplit.main[0] ?? museSplit.legacy[0] ?? null;
   const museLegacy = museSplit.legacy.filter((r) => r !== museVideo);
+  /** 보이는 영상과 다른, 진행 중인 새 요청(다시 맡긴 뒤). 지우기·안내에서 둘을 나눠 말한다(점검 4번). */
+  const museNewer = museShown && clip.muse && clip.muse.id !== museShown.id && museWorking ? clip.muse : null;
+  const museStuck = museStale(clip.muse, now);
   const captionLabel = CLIP_CAPTIONS.find((c) => c.key === (draft.captionLook || captionDefault(draft.style, draft.maker)))?.label;
   const videoSummary = [
     `장면 ${draft.scenes.length}개`,
@@ -611,11 +659,24 @@ export default function ClipPage() {
                 {active.maker === "뮤즈" ? "뮤즈가 영상을 만들고 있어요" : "영상을 만들고 있어요"}
               </h2>
               <ProgressLine progress={active} />
+              {active.maker === "뮤즈" && clip.muse && <p className="hint" style={{ margin: "0 0 8px" }}>{statusLine(clip.muse, now)}</p>}
+              {active.maker === "뮤즈" && <MuseStaleNotice request={clip.muse} now={now} />}
               {active.maker === "써봄" && <WorkerNotice worker={worker} />}
               {!readOnly && (
                 <div className="actions">
                   {active.maker === "뮤즈" ? (
-                    <ConfirmButton tone="cancel" label={MUSE_CANCEL_LABEL} what={MUSE_CANCEL_WHAT} disabled={busy} onConfirm={cancelMuse} />
+                    <>
+                      <ConfirmButton tone="cancel" label={MUSE_CANCEL_LABEL} what={MUSE_CANCEL_WHAT} disabled={busy} onConfirm={cancelMuse} />
+                      {museStuck && editable && canReentrust && (
+                        <ConfirmButton
+                          tone="cancel"
+                          label={`${dirty ? "저장하고 " : ""}취소하고 다시 맡기기`}
+                          what={`${museTime(museSince(clip.muse!))}에 ${clip.muse!.status === "taken" ? "뮤즈가 가져간" : "맡긴"} 요청(${MUSE_STATUS_LABEL[clip.muse!.status]})을 취소하고, 지금 장면표로 새로 맡겨요. 이미 받은 뮤즈 영상은 그대로예요.`}
+                          disabled={busy || locked}
+                          onConfirm={cancelAndEntrust}
+                        />
+                      )}
+                    </>
                   ) : (
                     <Button disabled={busy} onClick={cancel}>
                       멈추기
@@ -697,14 +758,34 @@ export default function ClipPage() {
                 downloadHref={museVideo ? museResultUrl(museVideo, true) : undefined}
                 status={
                   museShown ? (
-                    <p className="card-sub">
-                      <MuseStatusBadge request={museShown} /> {statusLine(museShown)}
-                    </p>
+                    <>
+                      <p className="card-sub">
+                        <MuseStatusBadge request={museShown} /> {museNewer ? "보이는 영상: " : ""}
+                        {statusLine(museShown, now)}
+                      </p>
+                      {museNewer ? (
+                        <p className="hint" role="status" style={{ margin: "0 0 8px" }}>
+                          {museTime(museSince(museNewer))}에 새로 맡긴 요청은 {MUSE_STATUS_LABEL[museNewer.status]}이에요. 새 영상이 오면 이
+                          자리에 바뀌어 보여요.
+                        </p>
+                      ) : museOpen(museShown) && museShown.results.length > 0 ? (
+                        <p className="hint" role="status" style={{ margin: "0 0 8px" }}>
+                          보이는 영상은 {museTime(museReceivedAt(museShown))}에 받은 지난 영상이에요. 새 영상이 오면 바뀌어 보여요.
+                        </p>
+                      ) : null}
+                    </>
                   ) : undefined
                 }
                 remove={
                   museShown && editable ? (
-                    <ConfirmButton label={MUSE_DELETE_LABEL} what={MUSE_DELETE_WHAT} disabled={locked} onConfirm={removeMuse} onError={setError} />
+                    <ConfirmButton
+                      key={museDeleteKey(museShown, clip.muse)}
+                      label={MUSE_DELETE_LABEL}
+                      what={museDeleteWhat(museShown, clip.muse)}
+                      disabled={locked}
+                      onConfirm={() => removeMuse(museShown.id)}
+                      onError={setError}
+                    />
                   ) : undefined
                 }
                 empty={
@@ -726,7 +807,7 @@ export default function ClipPage() {
                   <>
                     {hasScenes ? (
                       <p className="card-sub" style={{ marginTop: 12 }}>
-                        {videoSummary} · 지금 장면표·자막 모양·글꼴을 그대로 보내요. 보통 {MUSE_ESTIMATE} 걸려요.
+                        {videoSummary} · 지금 장면표·자막 모양·글꼴을 그대로 보내요. {MUSE_ESTIMATE}
                       </p>
                     ) : (
                       <p className="card-sub">{scripting ? "AI가 대본을 쓰고 있어요. 끝나면 맡길 수 있어요." : "장면이 없어요. 편집에서 대본을 먼저 만들어 주세요."}</p>
@@ -757,7 +838,16 @@ export default function ClipPage() {
                       </>
                     )}
                     <div className="actions">
-                      {hasScenes ? (
+                      {hasScenes && clip.muse?.status === "waiting" ? (
+                        // 대기 중에 다시 맡기면 앞 요청이 취소된다: 무엇이 취소되는지 확인을 거친다(점검 4번)
+                        <ConfirmButton
+                          tone="cancel"
+                          label={entrustLabel}
+                          what={`${museTime(museSince(clip.muse))}에 맡긴 대기 중 요청을 취소하고, 지금 장면표로 새로 맡겨요.${museShown ? " 이미 받은 뮤즈 영상은 그대로예요." : ""}`}
+                          disabled={!canEntrust}
+                          onConfirm={entrustMuse}
+                        />
+                      ) : hasScenes ? (
                         <Button kind="primary" disabled={!canEntrust} onClick={entrustMuse}>
                           {entrustLabel}
                         </Button>

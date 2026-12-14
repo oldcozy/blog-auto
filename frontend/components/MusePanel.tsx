@@ -4,14 +4,21 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 
 import {
+  MUSE_OPEN_POLL_MS,
   MUSE_STATUS_LABEL,
   MUSE_VARIANT_LABEL,
+  elapsedLabel,
   museApi,
+  museOpen,
+  museReceivedAt,
   museResultUrl,
+  museSince,
+  museStale,
   museTime,
   type MuseRequest,
   type MuseResult,
 } from "@/lib/api/muse";
+import { usePolling } from "@/lib/poll";
 import { ConfirmButton } from "@/components/ui/ConfirmButton";
 
 import css from "@/app/clips/clips.module.css";
@@ -34,11 +41,39 @@ export function MuseStatusBadge({ request }: { request: MuseRequest }) {
   return <span className={`badge ${BADGE[request.status] ?? ""}`}>뮤즈 {MUSE_STATUS_LABEL[request.status]}</span>;
 }
 
-export function statusLine(request: MuseRequest): string {
-  if (request.status === "waiting") return `보낸 시각 ${museTime(request.updated_at ?? request.created_at)}`;
-  if (request.status === "taken") return `가져간 시각 ${museTime(request.taken_at)}`;
-  if (request.status === "done") return `받은 시각 ${museTime(request.updated_at)}`;
+/** 상태 한 줄. 받은 시각은 결과 영상 행의 시각(교체하면 바뀐다), 진행 중이면 지난 시간도 붙인다(now를 주면). */
+export function statusLine(request: MuseRequest, now?: number): string {
+  const elapsed = now !== undefined && museOpen(request) ? elapsedLabel(museSince(request), now) : "";
+  if (request.status === "waiting") return `보낸 시각 ${museTime(museSince(request))}${elapsed ? ` · ${elapsed} 지남` : ""}`;
+  if (request.status === "taken") return `가져간 시각 ${museTime(request.taken_at)}${elapsed ? ` · ${elapsed}째 만드는 중` : ""}`;
+  if (request.status === "done") return `받은 시각 ${museTime(museReceivedAt(request))}`;
   return "";
+}
+
+/** 지금 시각(지난 시간 표시용). intervalMs마다 화면을 다시 그린다. */
+export function useNow(intervalMs = 30_000): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), intervalMs);
+    return () => clearInterval(timer);
+  }, [intervalMs]);
+  return now;
+}
+
+/** 진행 중인 요청이 오래 걸리면(lib/api/muse.ts 기준 상수) 안내. 아니면 아무것도 그리지 않는다. */
+export function MuseStaleNotice({ request, now, children }: { request: MuseRequest | null | undefined; now: number; children?: React.ReactNode }) {
+  if (!request || !museStale(request, now)) return null;
+  const elapsed = elapsedLabel(museSince(request), now);
+  return (
+    <div className="notice warn" role="note">
+      <p style={{ margin: 0 }}>
+        {request.status === "waiting"
+          ? `맡긴 지 ${elapsed}이 지났는데 뮤즈가 아직 안 가져갔어요. 뮤즈가 멈췄거나 연결이 끊겼을 수 있어요. 계정 관리의 "뮤즈 연결"을 확인하거나, 취소하고 다시 맡겨 보세요.`
+          : `뮤즈가 가져간 지 ${elapsed}이 지났는데 아직 영상이 안 왔어요. 뮤즈가 멈췄을 수 있어요. 요청을 취소하고 다시 맡겨 보세요.`}
+      </p>
+      {children}
+    </div>
+  );
 }
 
 /** 뮤즈가 결과를 올리며 알려 준 바꾼 점(3단계 notes). */
@@ -53,6 +88,33 @@ export function MuseNotes({ notes }: { notes: string }) {
 /** 뮤즈 지우기·취소 확인 문구(상세·목록이 같은 말을 쓴다, docs/tasks/clips-ux-audit.md 5절). */
 export const MUSE_DELETE_LABEL = "뮤즈 영상 지우기";
 export const MUSE_DELETE_WHAT = "뮤즈 영상과 요청 메모가 지워져요.";
+
+/** 뮤즈 영상 지우기 확인 문구: 어느 요청(받은·보낸 시각)의 무엇이 지워지는지, 진행 중이면 먼저 취소된다는 것, 따로 진행 중인 새 요청은 그대로라는 것. */
+export function museDeleteWhat(request: MuseRequest, newer?: MuseRequest | null): string {
+  const count = request.results.length;
+  const which =
+    request.status === "done"
+      ? `${museTime(museReceivedAt(request))}에 받은`
+      : `${museTime(museSince(request) ?? request.created_at)}에 보낸`;
+  const parts = [`${which} 뮤즈 요청${count ? `과 영상 ${count}개` : ""}, 요청 메모가 지워져요.`];
+  if (museOpen(request)) parts.push(`이 요청은 ${MUSE_STATUS_LABEL[request.status]} 상태라 먼저 취소돼요.`);
+  if (newer && newer.id !== request.id && museOpen(newer))
+    parts.push(`${museTime(museSince(newer))}에 새로 맡긴 요청(${MUSE_STATUS_LABEL[newer.status]})은 그대로예요.`);
+  return parts.join(" ");
+}
+
+/**
+ * 지우기 확인 창의 key: 지울 요청·받은 시각·영상 수·상태와 따로 진행 중인 새 요청이 바뀌면 key가 바뀌어 열린 확인 창이 닫힌다.
+ * 창이 열린 동안 다시 읽기로 새 결과가 와도, 사용자가 본 문구와 다른 것을 지우지 않게 한다(PR #32 검토 1번).
+ */
+export function museDeleteKey(request: MuseRequest, newer?: MuseRequest | null): string {
+  const other = newer && newer.id !== request.id ? `${newer.id}:${newer.status}` : "";
+  return [request.id, request.status, museReceivedAt(request) ?? "", request.results.map((r) => r.id).join(","), other].join("|");
+}
+
+/** 만드는 중인 요청을 다시 보낼 때 확인 문구(뮤즈가 만들던 것은 받지 않는다). */
+export const MUSE_RESEND_TAKEN_WHAT =
+  "뮤즈가 만들고 있는 요청을 처음부터 다시 보내요. 지금 만들던 영상은 받지 않아요(이미 받은 영상은 그대로). 다시 보낼까요?";
 export const MUSE_CANCEL_LABEL = "뮤즈 요청 취소";
 export const MUSE_CANCEL_WHAT = "뮤즈 요청을 취소할까요? 뮤즈가 사진·영상을 더 받아 가지 못해요. 다시 맡기면 새 요청으로 가요.";
 
@@ -140,6 +202,8 @@ export function MuseRequests() {
   const [message, setMessage] = useState<{ text: string; error?: boolean } | null>(null);
   const [all, setAll] = useState(false);
 
+  const now = useNow();
+
   const load = useCallback(async () => {
     try {
       setRequests((await museApi.list()).requests);
@@ -148,9 +212,24 @@ export function MuseRequests() {
     }
   }, []);
 
-  useEffect(() => {
-    void load();
-  }, [load]);
+  // 클립 없는 요청 중 열린 것(대기·만드는 중)이 있는 동안만 30초마다 다시 읽는다. 다 끝나면 멈추고, 지우기·취소를 하면(busy) 다시 켜진다
+  usePolling(
+    async (live) => {
+      let data: { requests: MuseRequest[] };
+      try {
+        data = await museApi.list();
+      } catch (e) {
+        if (live()) setRequests((current) => current ?? []); // 뮤즈를 쓰지 않거나 서버가 아직 모르면 묶음을 숨긴다
+        throw e;
+      }
+      if (!live()) return false;
+      setRequests(data.requests);
+      // 클립 없는 요청이 없으면 멈춘다(검토 3번: 모든 사용자가 60초마다 끝없이 읽지 않게). 열린 요청이 있는 동안만 계속 읽는다.
+      return data.requests.some((item) => item.clip_id === null && museOpen(item));
+    },
+    MUSE_OPEN_POLL_MS,
+    { enabled: busy === null, key: "muse-requests" },
+  );
 
   async function act(id: number, work: () => Promise<unknown>, done: string) {
     setBusy(id);
@@ -185,8 +264,9 @@ export function MuseRequests() {
             <strong>{item.post_title || `글 #${item.post_id}`}</strong>
           </div>
           <div className="muted small">
-            <MuseStatusBadge request={item} /> {statusLine(item)}
+            <MuseStatusBadge request={item} /> {statusLine(item, now)}
           </div>
+          <MuseStaleNotice request={item} now={now} />
           {item.note && <div className="small">메모: {item.note}</div>}
           {item.notes && <MuseNotes notes={item.notes} />}
           {item.clip_id && (
@@ -196,7 +276,7 @@ export function MuseRequests() {
           )}
           <MuseResultVideos request={item} compact />
           <div className="actions">
-            {(item.status === "taken" || item.status === "done") && (
+            {item.status === "done" && (
               <button
                 type="button"
                 className="btn small grow"
@@ -208,6 +288,17 @@ export function MuseRequests() {
                 다시 보내기
               </button>
             )}
+            {item.status === "taken" && (
+              <ConfirmButton
+                tone="cancel"
+                label="다시 보내기"
+                what={MUSE_RESEND_TAKEN_WHAT}
+                disabled={busy !== null}
+                onConfirm={() =>
+                  act(item.id, () => museApi.resend(item.id), "다시 보냈어요. 뮤즈가 다음에 읽을 때 또 가져가요.")
+                }
+              />
+            )}
             {(item.status === "waiting" || item.status === "taken") && (
               <ConfirmButton
                 tone="cancel"
@@ -218,8 +309,9 @@ export function MuseRequests() {
               />
             )}
             <ConfirmButton
+              key={museDeleteKey(item)}
               label={MUSE_DELETE_LABEL}
-              what={MUSE_DELETE_WHAT}
+              what={museDeleteWhat(item)}
               disabled={busy !== null}
               onConfirm={() => act(item.id, () => museApi.remove(item.id), "지웠어요. 받은 영상도 같이 지워졌어요.")}
             />

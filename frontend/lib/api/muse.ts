@@ -77,8 +77,54 @@ export const MUSE_STATUS_LABEL: Record<MuseStatus, string> = {
   done: "완료",
   cancelled: "취소",
 };
-/** 뮤즈에게 맡겼을 때 걸리는 대략의 시간(뮤즈가 10분마다 읽고 만든다). */
-export const MUSE_ESTIMATE = "10분~1시간";
+/** 맡길 때 안내(12-14 점검 3번): 뮤즈는 10분마다 읽어 가지만, 만드는 시간은 정해져 있지 않아 예상 시간을 적지 않는다. */
+export const MUSE_ESTIMATE = "뮤즈가 10분 안쪽에 가져가고, 다 만들면 여기 보여요(만드는 시간은 그때그때 달라요).";
+/** 이만큼 지나도 뮤즈가 안 가져가면(대기) 멈췄을 수 있다고 알린다. 뮤즈는 10분마다 읽는다. */
+export const MUSE_WAITING_STALE_MIN = 30;
+/** 가져간 뒤 이만큼 지나도 결과가 안 오면(만드는 중) 멈췄을 수 있다고 알리고 취소·다시 맡기기를 권한다. */
+export const MUSE_TAKEN_STALE_MIN = 120;
+/** 열어 둔 화면이 뮤즈 상태를 다시 읽는 간격: 맡긴 동안(대기·만드는 중)과 끝난 뒤(교체 알아채기). 탭으로 돌아오면 바로 읽는다. */
+export const MUSE_OPEN_POLL_MS = 30_000;
+export const MUSE_IDLE_POLL_MS = 60_000;
+
+/** 진행 중(대기·만드는 중)인가. */
+export function museOpen(request: Pick<MuseRequest, "status"> | null | undefined): boolean {
+  return request?.status === "waiting" || request?.status === "taken";
+}
+
+/** 결과를 받은 시각: 결과 영상 행 중 가장 최근(교체하면 바뀐다). 결과가 없으면 요청 시각. */
+export function museReceivedAt(request: Pick<MuseRequest, "results" | "updated_at">): string | null {
+  const times = request.results.map((r) => r.updated_at).filter((t): t is string => Boolean(t));
+  if (!times.length) return request.updated_at;
+  return times.reduce((a, b) => (new Date(b).getTime() > new Date(a).getTime() ? b : a));
+}
+
+/** 진행 중인 요청이 시작된 시각(대기: 맡긴 시각, 만드는 중: 가져간 시각). */
+export function museSince(request: MuseRequest): string | null {
+  if (request.status === "waiting") return request.updated_at ?? request.created_at;
+  if (request.status === "taken") return request.taken_at;
+  return null;
+}
+
+/** 지난 시간 말: "3분", "1시간 20분", "2일". */
+export function elapsedLabel(fromIso: string | null, now: number): string {
+  if (!fromIso) return "";
+  const minutes = Math.max(0, Math.floor((now - new Date(fromIso).getTime()) / 60000));
+  if (minutes < 1) return "1분 안";
+  if (minutes < 60) return `${minutes}분`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 48) return minutes % 60 ? `${hours}시간 ${minutes % 60}분` : `${hours}시간`;
+  return `${Math.floor(hours / 24)}일`;
+}
+
+/** 진행 중인 요청이 기준(대기 30분, 만드는 중 2시간)보다 오래됐는가. */
+export function museStale(request: MuseRequest | null | undefined, now: number): boolean {
+  if (!request || !museOpen(request)) return false;
+  const since = museSince(request);
+  if (!since) return false;
+  const limit = request.status === "waiting" ? MUSE_WAITING_STALE_MIN : MUSE_TAKEN_STALE_MIN;
+  return now - new Date(since).getTime() > limit * 60000;
+}
 export const MUSE_NOT_CONNECTED = "뮤즈 연결 안 됨 — 계정 화면에서 열쇠를 만들어 주세요";
 /** 뮤즈가 똑같이 따르기 어려운 설정(음악·효과 등) 옆에 붙이는 말. 피드에는 reference(참고용)로만 간다. */
 export const MUSE_APPROX = "뮤즈는 비슷하게만 맞춤";

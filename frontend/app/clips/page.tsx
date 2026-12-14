@@ -5,12 +5,13 @@ import { useState } from "react";
 
 import { ConfirmButton } from "@/components/ui/ConfirmButton";
 
-import { ClipVideoCompare, MuseRequests } from "@/components/MusePanel";
+import { ClipVideoCompare, MuseRequests, statusLine, useNow } from "@/components/MusePanel";
 import { NewLink } from "@/components/NewLink";
 import { ScopeSwitch, useScope } from "@/components/ScopeSwitch";
 import { SettingsLink } from "@/components/SettingsLink";
 import { WorkerNotice } from "@/components/WorkerNotice";
 import { api, clipApi, isClipWorking, isNotFound, type Clip, type WorkerStatus } from "@/lib/api";
+import { MUSE_IDLE_POLL_MS, museOpen, museStale } from "@/lib/api/muse";
 import { usePolling } from "@/lib/poll";
 
 import { clipBadge, clipDeleteWhat, clipName, isClipBusy, plainSceneText, secondsLabel, splitClipError } from "./clipText";
@@ -24,8 +25,13 @@ const SCOPE_KEY = "blog-auto:clips-scope";
 const dateLabel = (iso: string) =>
   new Date(iso).toLocaleString("ko-KR", { month: "long", day: "numeric", hour: "numeric", minute: "2-digit" });
 
-function excerpt(clip: Clip): string {
+function excerpt(clip: Clip, now: number): string {
   const muse = clip.maker === "muse" ? museProgress(clip) : null;
+  // 뮤즈: 받은 시각은 결과 영상 행의 시각, 진행 중이면 지난 시간과 멈춤 안내(12-14 점검 1·3번)
+  if (muse && clip.muse && clip.muse.status !== "cancelled") {
+    const line = statusLine(clip.muse, now);
+    return museStale(clip.muse, now) ? `${line} · 오래 걸려요. 열어서 확인해 주세요` : line;
+  }
   if (muse) return muse.detail;
   if (clip.error) return splitClipError(clip.error).head;
   if (clip.status === "scripting" || clip.status === "script_queued") return "AI가 대본을 쓰고 있어요.";
@@ -85,6 +91,10 @@ export default function ClipsPage() {
   const [unsupported, setUnsupported] = useState(false);
   const [worker, setWorker] = useState<WorkerStatus | null>(null);
   const [scope, chooseScope] = useScope(SCOPE_KEY);
+  const now = useNow();
+  const anyWorking = clips?.some((c) => isClipWorking(c.status)) ?? false;
+  // 뮤즈 영상이 있거나 맡긴 클립이 있으면, 만드는 중이 아니어도 천천히 다시 읽는다(뮤즈가 결과를 바꿔 보내면 보이게, 12-14 점검 2번)
+  const anyMuse = clips?.some((c) => c.muse_result || museOpen(c.muse) || c.muse?.status === "done") ?? false;
 
   usePolling(
     async (live) => {
@@ -107,9 +117,9 @@ export default function ClipsPage() {
       setClips(data);
       setWorker(workerStatus);
       setError("");
-      return working;
+      return working || data.some((c) => c.muse_result || museOpen(c.muse) || c.muse?.status === "done");
     },
-    REFRESH_MS,
+    anyWorking ? REFRESH_MS : anyMuse ? MUSE_IDLE_POLL_MS : REFRESH_MS,
     { enabled: scope !== null, key: scope },
   );
 
@@ -159,7 +169,7 @@ export default function ClipsPage() {
               <Link href={`/clips/${clip.id}`} className="post-row">
                 <div className="info">
                   <div className="title">{clipName(clip)}</div>
-                  <div className="excerpt">{excerpt(clip)}</div>
+                  <div className="excerpt">{excerpt(clip, now)}</div>
                   <div className="meta">
                     <MakerBadge clip={clip} />
                     <span>{clip.style_label || "기본"}</span>
