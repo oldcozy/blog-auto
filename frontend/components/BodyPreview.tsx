@@ -302,6 +302,36 @@ export function bodyForPaste(body: string, ctx: BodyContext): string {
     .join("\n\n");
 }
 
+/** 휴대폰 앱에 붙여 넣은 뒤 직접 칠할 곳 한 군데. paragraph: 본문 글이 있는 블록(소제목·문단·가운데 줄·제목·강조 문장)을 센 번호. */
+export type ColorSpot = { paragraph: number; text: string; color: string };
+
+/**
+ * 본문의 {파랑:…} {분홍:…} {보라:…} {회색:…} ==형광펜== 문구를 나오는 순서대로 모은다.
+ * 서식 복사(blockHtml)가 색을 그리는 블록(문단·가운데 줄·제목·강조 문장)만 센다. 소제목은 색을 그리지 않아 뺀다.
+ */
+export function colorSpots(body: string, ctx: BodyContext): ColorSpot[] {
+  const spots: ColorSpot[] = [];
+  let paragraph = 0;
+  for (const block of bodyBlocks(body, ctx)) {
+    let texts: string[];
+    if (block.kind === "paragraph" || block.kind === "quote") texts = [block.text];
+    else if (block.kind === "center" || block.kind === "title") texts = block.lines;
+    else if (block.kind === "heading") texts = [];
+    else continue;
+    paragraph += 1;
+    for (const text of texts) {
+      for (const m of text.matchAll(/==(.+?)==|\{(파랑|분홍|보라|회색):(.+?)\}/g)) {
+        spots.push(
+          m[1] !== undefined
+            ? { paragraph, text: stripInline(m[1]), color: "형광펜(노랑)" }
+            : { paragraph, text: stripInline(m[3]), color: m[2] },
+        );
+      }
+    }
+  }
+  return spots;
+}
+
 /**
  * 본문을 블록 단위 원문으로 나눈다(빈 줄 기준, ::: 블록은 안의 빈 줄과 상관없이 한 덩어리).
  * 수정 요청에서 "이 부분만 고치기"의 대상으로 쓰며, 서버는 이 원문을 본문에서 찾아 바꾼다.
