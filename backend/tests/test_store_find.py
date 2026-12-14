@@ -45,6 +45,7 @@ def test_flow_with_fake_provider_drops_values_without_source(client: TestClient)
     assert result["parking"] == {"found": False, "value": "", "source": "", "date": ""}
     assert result["transit"]["found"] is False
     assert [m["name"] for m in result["menus"]] == ["대표 메뉴"]
+    assert result["address"]["found"] and result["phone"]["found"] and result["map"]["found"]
 
 
 def test_same_store_pending_is_reused_and_limit(client: TestClient):
@@ -141,3 +142,37 @@ def test_codex_turns_web_search_on_only_for_store_find(monkeypatch, tmp_path):
     from app.ai.base import AIError
     with pytest.raises(AIError):
         _run_codex(monkeypatch, tmp_path, False)
+
+
+def test_finish_find_address_phone_and_map_rules():
+    ok = "https://map.naver.com/p/entry/place/1"
+    raw = {
+        "address": {"value": "수원시 행궁로 1", "source": "https://a.example/a", "date": ""},
+        "phone": {"value": "031-000-0000", "source": "", "date": ""},  # 출처 없음 → 버림
+        "map": {"value": ok, "source": ok, "date": ""},
+    }
+    out = finish_find(raw)
+    assert out["address"]["found"] and not out["phone"]["found"]
+    assert out["map"] == {"found": True, "value": ok, "source": ok, "date": ""}
+    for host in ("https://place.map.kakao.com/123", "https://map.kakao.com/?q=a", "https://naver.me/abc"):
+        assert finish_find({"map": {"value": host, "source": host}})["map"]["found"] is True
+    bad = [
+        {"value": "https://evil.example/map", "source": "https://evil.example/map"},  # 다른 호스트
+        {"value": "https://map.naver.com.evil.example/x", "source": "https://map.naver.com.evil.example/x"},  # 비슷한 호스트
+        {"value": ok, "source": "https://a.example/page"},  # 출처와 다른 링크
+        {"value": ok, "source": ""},  # 출처 없음
+        {"value": "", "source": ok},
+    ]
+    for item in bad:
+        assert finish_find({"map": item})["map"] == {"found": False, "value": "", "source": "", "date": ""}
+
+
+def test_store_lookup_options_hides_key_value(client, monkeypatch):
+    from app.posts_api import settings
+    monkeypatch.setattr(settings, "naver_search_client_id", "")
+    monkeypatch.setattr(settings, "naver_search_client_secret", "")
+    assert client.get("/api/store-lookup/options").json() == {"naver_enabled": False}
+    monkeypatch.setattr(settings, "naver_search_client_id", "id")
+    monkeypatch.setattr(settings, "naver_search_client_secret", "SECRETVALUE")
+    r = client.get("/api/store-lookup/options")
+    assert r.json() == {"naver_enabled": True} and "SECRETVALUE" not in r.text
