@@ -345,7 +345,7 @@ def _store(request_id: int, owner_id: int, body: _Body, checked: dict[str, _Chec
                 row.seconds, row.width, row.height = info.seconds, info.width, info.height
                 rows.append(row)
             item.status = models.MUSE_DONE
-            # 같은 칸을 다시 받아도(이미 done) 요청 시각을 새로 한다: 화면 "받은 시각"·목록 순서가 교체를 따라가게
+            # 같은 칸을 다시 받아도(이미 done) 요청 시각을 새로 한다: 화면 "받은 시각"이 교체를 따라가게(목록 순서는 id 기준이라 바뀌지 않음)
             item.updated_at = muse._now()
             if notes is not None:  # 최근 것만 남긴다
                 item.notes = notes
