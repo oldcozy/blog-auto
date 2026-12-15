@@ -17,7 +17,7 @@ import sys
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app import agent_common, models, worker_state
+from app import agent_common, logins, models, worker_state
 from app.timeutil import as_utc, now
 
 
@@ -45,28 +45,36 @@ def busy_jobs(session: Session) -> dict[str, int]:
     return jobs
 
 
-AGENT_STATUS_HELP = "붙음(1/0) 연결기수 마지막응답뒤초 진행중작업수 로그인풀린서비스수"
+AGENT_STATUS_HELP = "붙음(1/0) 연결기수 마지막응답뒤초 진행중작업수 로그인풀린서비스수(무신사·쿠팡) Codex로그인(1/0/-1모름)"
+AGENT_STATUS_UNKNOWN = "-1 -1 -1 -1 -1 -1"  # DB를 못 읽을 때(main.py가 503과 함께 낸다)
 
 
-def agent_status(session: Session) -> tuple[int, int, int, int, int]:
-    """(붙음 1/0, 연결기 수, 마지막 응답 뒤 초, 진행 중 작업 수, 로그인 풀린 서비스 수). 숫자만이고 이름·비밀값은 없다.
+def agent_status(session: Session) -> tuple[int, int, int, int, int, int]:
+    """(붙음 1/0, 연결기 수, 마지막 응답 뒤 초, 진행 중 작업 수, 로그인 풀린 서비스 수, Codex 로그인). 숫자만이고 이름·비밀값은 없다.
 
     - 붙음: 화면의 '연결됨'과 같은 기준(agent_common.online, heartbeat가 45초 안).
     - 연결기 수: 써봄은 연결 기록이 한 줄이라 0 또는 1.
     - 마지막 응답 뒤 초: 연결 기록이 없으면 -1.
     - 진행 중 작업 수: busy_jobs의 합(`python -m app.ops busy`와 같다).
-    - 로그인 풀린 서비스 수: service_logins에서 풀림(lost) 상태인 줄 수(무신사·쿠팡은 계정별, Codex는 앱 전체).
+    - 로그인 풀린 서비스 수: 무신사·쿠팡만(계정별 줄 수). Codex는 여섯째 칸이 따로 본다(2026-12-15).
+    - Codex 로그인: service_logins의 codex 줄이 정상이면 1, 풀림이면 0, 줄이 없으면 -1(모름).
     """
     connected = 1 if agent_common.online(session) else 0
     row = session.get(models.TrialAgentConnection, 1)
     last_seen = -1 if row is None or row.last_seen_at is None else max(0, int((now() - as_utc(row.last_seen_at)).total_seconds()))
     lost = session.scalar(select(func.count()).select_from(models.ServiceLogin).where(
-        models.ServiceLogin.state == models.LOGIN_LOST)) or 0
-    return connected, connected, last_seen, sum(busy_jobs(session).values()), int(lost)
+        models.ServiceLogin.state == models.LOGIN_LOST,
+        models.ServiceLogin.service.in_((logins.MUSINSA, logins.COUPANG)))) or 0
+    codex = logins.get(session, None, logins.CODEX)
+    if codex is None:
+        codex_state = -1
+    else:
+        codex_state = 0 if codex.state == models.LOGIN_LOST else 1 if codex.state == models.LOGIN_OK else -1
+    return connected, connected, last_seen, sum(busy_jobs(session).values()), int(lost), codex_state
 
 
 def agent_status_text(session: Session) -> str:
-    """첫 줄에 숫자 다섯 개(빈칸으로 나눔), 둘째 줄에 칸 설명. 감시는 첫 줄만 읽는다."""
+    """첫 줄에 숫자 여섯 개(빈칸으로 나눔), 둘째 줄에 칸 설명. 감시는 첫 줄만 읽는다."""
     return " ".join(str(n) for n in agent_status(session)) + "\n" + AGENT_STATUS_HELP + "\n"
 
 
