@@ -47,30 +47,48 @@ def _seen(seconds_ago: int) -> None:
 def test_no_connection_record(client, clean):
     response = client.get("/health/agent.txt")
     assert response.status_code == 200 and response.headers["content-type"].startswith("text/plain")
-    connected, count, last_seen, busy, lost = _numbers(response)
-    assert (connected, count, last_seen, lost) == (0, 0, -1, 0) and busy >= 0
+    connected, count, last_seen, busy, lost, codex = _numbers(response)
+    assert (connected, count, last_seen, lost, codex) == (0, 0, -1, 0, -1) and busy >= 0
     assert response.text.splitlines()[1] == ops.AGENT_STATUS_HELP
 
 
 def test_connected_then_stale(client, clean):
     _seen(5)
-    connected, count, last_seen, _busy, _lost = _numbers(client.get("/health/agent.txt"))
+    connected, count, last_seen, _busy, _lost, _codex = _numbers(client.get("/health/agent.txt"))
     assert (connected, count) == (1, 1) and 4 <= last_seen <= 30
     # 작업은 '실행 중'인데 서버에 안 붙은 경우: heartbeat가 오래 없다
     _seen(600)
-    connected, count, last_seen, _busy, _lost = _numbers(client.get("/health/agent.txt"))
+    connected, count, last_seen, _busy, _lost, _codex = _numbers(client.get("/health/agent.txt"))
     assert (connected, count) == (0, 0) and last_seen >= 600
 
 
-def test_busy_matches_ops_and_counts_lost_logins(client, clean):
+def _report(musinsa_ok=None, codex_ok=None):
     with SessionLocal() as session:
         user = users.local_user(session)
-        logins.report(session, user.id, logins.MUSINSA, False, "로그인 화면")
-        logins.report(session, None, logins.CODEX, False, "만료")
+        if musinsa_ok is not None:
+            logins.report(session, user.id, logins.MUSINSA, musinsa_ok, "x")
+        if codex_ok is not None:
+            logins.report(session, None, logins.CODEX, codex_ok, "x")
         session.commit()
-        expected_busy = sum(ops.busy_jobs(session).values())
-    _connected, _count, _last, busy, lost = _numbers(client.get("/health/agent.txt"))
-    assert busy == expected_busy and lost == 2
+        return sum(ops.busy_jobs(session).values())
+
+
+def test_busy_matches_ops_and_lost_count_excludes_codex(client, clean):
+    expected_busy = _report(musinsa_ok=False, codex_ok=False)
+    _c, _n, _last, busy, lost, codex = _numbers(client.get("/health/agent.txt"))
+    assert busy == expected_busy and lost == 1 and codex == 0
+
+
+def test_codex_states(client, clean):
+    assert _numbers(client.get("/health/agent.txt"))[4:] == [0, -1]  # 줄 없음 = 모름
+    _report(codex_ok=True)
+    assert _numbers(client.get("/health/agent.txt"))[4:] == [0, 1]
+    _report(codex_ok=False)
+    assert _numbers(client.get("/health/agent.txt"))[4:] == [0, 0]
+    _report(codex_ok=True)  # 다시 로그인하면 1로 돌아온다
+    assert _numbers(client.get("/health/agent.txt"))[4:] == [0, 1]
+    _report(musinsa_ok=False)
+    assert _numbers(client.get("/health/agent.txt"))[4:] == [1, 1]
 
 
 def test_needs_no_login_even_when_locked(client, clean, monkeypatch):
@@ -93,4 +111,4 @@ def test_db_failure_gives_503_and_minus_ones(client, clean, monkeypatch):
 
     monkeypatch.setattr(ops, "agent_status_text", boom)
     response = client.get("/health/agent.txt")
-    assert response.status_code == 503 and response.text.splitlines()[0] == "-1 -1 -1 -1 -1"
+    assert response.status_code == 503 and response.text.splitlines()[0] == "-1 -1 -1 -1 -1 -1"

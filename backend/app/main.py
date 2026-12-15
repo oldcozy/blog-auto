@@ -127,11 +127,11 @@ def healthz() -> PlainTextResponse:
 
 @app.get("/health/agent.txt")
 def health_agent(request: Request) -> PlainTextResponse:
-    """노트북 감시용: 연결기가 서버에 붙어 있는지 숫자 한 줄(app.ops.agent_status_text).
+    """노트북 감시용: 연결기가 서버에 붙어 있는지 숫자 한 줄(여섯 개, app.ops.agent_status_text).
 
     로그인 없이 본다. `/api` 아래가 아니라서 프런트가 넘겨 주지 않고(바깥에서는 닿지 않음), 노트북 안의 8000번에서만 보인다.
     그래도 Cloudflare를 거쳐 온 요청이면 없는 주소처럼 답한다. 숫자만 내고 이름·비밀값은 내지 않는다.
-    DB를 읽지 못하면 503과 `-1 -1 -1 -1 -1`(감시는 200이 아니면 '모름'으로 본다).
+    DB를 읽지 못하면 503과 `-1 -1 -1 -1 -1 -1`(감시는 200이 아니면 '모름'으로 본다).
     """
     from app import ops
     from app.db import SessionLocal
@@ -144,4 +144,4 @@ def health_agent(request: Request) -> PlainTextResponse:
             return PlainTextResponse(ops.agent_status_text(session), headers=headers)
     except Exception:
         logger.exception("agent status failed", extra={"stage": "health"})
-        return PlainTextResponse("-1 -1 -1 -1 -1\n" + ops.AGENT_STATUS_HELP + "\n", status_code=503, headers=headers)
+        return PlainTextResponse(ops.AGENT_STATUS_UNKNOWN + "\n" + ops.AGENT_STATUS_HELP + "\n", status_code=503, headers=headers)
