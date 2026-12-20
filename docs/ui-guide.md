@@ -16,7 +16,8 @@
 - 머리: `.page-head`, `.page-head-row`(제목 + 오른쪽 버튼), `.page-head-actions`(오른쪽 버튼 여러 개), `.page-lead`, `.back`
 - 버튼: `.btn`, `.btn.primary`, `.btn.small`, `.link-btn`(글자 링크는 본문 안 보조 동작에만)
 - 탭: `.tabs` + `.tab`(`aria-selected`, 개수는 `.count`)
-- 상자: `.card`, `.card-head`, `.card-sub`, `.fold`(접기), `.notice`(`.warn` `.error`), `.confirm`
+- 상자: `.card`, `.card-head`, `.card-sub`, `.fold`(접기), `.notice`(`.warn` `.error`), `.confirm`. 테두리·모서리·여백 규칙은 `docs/ui-rules.md` "테두리·모서리·여백"(12-20)
+- 단계: `.step-next`(탭 마지막 카드의 [다음] 줄, `components/ui/StepNext`)
 - 목록: `.post-list`, `.post-row`, `.badge.<상태>`, `.owner-tag`, `.empty`
 - 기타: `.chip(s)`, `.hint`, `.muted`, `.dock`(하단 고정 막대), `.status-strip`
 
