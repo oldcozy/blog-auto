@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useState, type FormEvent } from "react";
 
 import { MuseConnect } from "@/components/MuseConnect";
+import { SHOW_TRIALS } from "@/lib/features";
 import { meApi, PASSWORD_MIN } from "@/lib/api";
 import { refreshSession, useSession } from "@/lib/session";
 
@@ -222,6 +223,7 @@ export default function AccountPage() {
             </form>
           </section>
 
+          {SHOW_TRIALS && (
           <section className="card" aria-labelledby="aside-heading">
             <h2 id="aside-heading">체험단 신청용 Aside 프로필</h2>
             {user.has_aside_profile ? (
@@ -241,6 +243,7 @@ export default function AccountPage() {
               </p>
             )}
           </section>
+          )}
 
           <MuseConnect />
         </>
