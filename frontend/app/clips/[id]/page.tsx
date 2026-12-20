@@ -511,6 +511,9 @@ export default function ClipPage() {
   const hasScenes = draft.scenes.length > 0;
   /** 직접 찍은 영상을 쓰는 장면이 있는가(있을 때만 현장 소리를 고른다). */
   const hasVideoScene = draft.scenes.some((s) => (clip.media ?? []).some((m) => m.id === s.media && m.kind === "video"));
+  /** 영상 장면이 없는데 sound=live로 저장된 예전 클립: 음악이 안 들어가니 소리 고르기를 다시 보여 준다 */
+  const liveWithoutVideo = !hasVideoScene && draft.sound === "live";
+  const showSound = hasVideoScene || liveWithoutVideo;
   const total = draft.scenes.reduce((sum, s) => sum + (Number(s.seconds) || 0), 0);
   const styleChanged = draft.style !== (clip.style ?? "basic");
   const top = splitTopTitle(draft.headline);
@@ -1137,9 +1140,14 @@ export default function ClipPage() {
           {!readOnly && clip.post && (
             <section className="card" aria-labelledby="music-heading">
               <h2 id="music-heading">
-                {hasVideoScene ? "소리·음악" : "음악"} {draft.maker === "muse" && <span className={css.approx}>{MUSE_APPROX}</span>}
+                {showSound ? "소리·음악" : "음악"} {draft.maker === "muse" && <span className={css.approx}>{MUSE_APPROX}</span>}
               </h2>
-              {hasVideoScene && (
+              {liveWithoutVideo && (
+                <p className="hint" role="alert">
+                  현장 소리만으로 되어 있어 음악이 안 들어가요. 아래에서 소리를 바꿔 주세요.
+                </p>
+              )}
+              {showSound && (
                 <div className={css.sound} role="radiogroup" aria-label="소리">
                   {CLIP_SOUNDS.map((option) => (
                     <label key={option.key}>
@@ -1160,10 +1168,10 @@ export default function ClipPage() {
                 </div>
               )}
               {/* 사진만일 때는 제목이 곧 '음악'이라 칸 이름은 화면 읽기용으로만 */}
-              <label htmlFor="clip-music" className={hasVideoScene ? undefined : "sr-only"}>
+              <label htmlFor="clip-music" className={showSound ? undefined : "sr-only"}>
                 음악 {draft.maker === "muse" && <span className={css.approx}>{MUSE_APPROX}</span>}
               </label>
-              <p className="hint" style={{ margin: hasVideoScene ? "4px 0 0" : 0 }}>
+              <p className="hint" style={{ margin: showSound ? "4px 0 0" : 0 }}>
                 앱에서 올릴 때 앱 음악을 넣는 쪽이 저작권 걱정이 없어요. 내 음악은 <Link href="/clips/music">음악</Link>에 먼저 올려요.
               </p>
               <select
@@ -1185,6 +1193,7 @@ export default function ClipPage() {
             </section>
           )}
 
+          {!editable && nextButton && <section className="card">{nextButton}</section>}
           {editable && (
             <section className="card" aria-labelledby="make-heading">
               <h2 id="make-heading">대본 다시 쓰기</h2>
