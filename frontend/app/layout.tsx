@@ -3,6 +3,7 @@ import { Gowun_Batang, Hahmlet, Noto_Sans_KR } from "next/font/google";
 import type { ReactNode } from "react";
 
 import { AppBar } from "@/components/AppBar";
+import { SHOW_TRIALS } from "@/lib/features";
 import { THEME_BOOT } from "@/lib/theme";
 
 import "./globals.css";
@@ -17,7 +18,9 @@ const uiFont = Noto_Sans_KR({ weight: ["400", "500", "700", "800", "900"], prelo
 export const metadata: Metadata = {
   // 앱 이름(2026-11-17 사용자 결정): 써봄 — 써 보고(체험단) 쓰고(블로그) 올린다(카드뉴스). 저장소·폴더 이름은 blog-auto 그대로
   title: "써봄",
-  description: "체험단으로 써 보고, 블로그 후기를 쓰고, 카드뉴스로 올려요",
+  description: SHOW_TRIALS
+    ? "체험단으로 써 보고, 블로그 후기를 쓰고, 카드뉴스로 올려요"
+    : "블로그 글을 쓰고, 클립과 카드뉴스로 올려요",
   applicationName: "써봄",
   appleWebApp: { title: "써봄" },
 };
