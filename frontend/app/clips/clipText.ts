@@ -54,7 +54,7 @@ export function splitClipError(text: string): { head: string; detail: string } {
   const match = value.match(/^(.+?(?:요|다)\.)\s*([\s\S]*)$/);
   if (!match) return { head: value, detail: "" };
   const [, head, rest] = match;
-  const keep = rest.match(/^지금 장면 표는 그대로예요\.\s*/); // 쉬운 덧붙임은 앞 문장에 남긴다
+  const keep = rest.match(/^(?:지금 장면 표는 그대로예요\.|대본이 너무 길어요\. 글을 줄이거나 다른 스타일로 만들어 보세요\.)\s*/); // 쉬운 덧붙임은 앞 문장에 남긴다
   return keep ? { head: `${head} ${keep[0].trim()}`, detail: rest.slice(keep[0].length).trim() } : { head, detail: rest.trim() };
 }
 
