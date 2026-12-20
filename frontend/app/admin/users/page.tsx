@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 
 import { ApiError, PASSWORD_MIN, USERNAME_PATTERN, userApi, type AdminUser } from "@/lib/api";
+import { SHOW_TRIALS } from "@/lib/features";
 import { refreshSession, useSession } from "@/lib/session";
 
 type Message = { text: string; error?: boolean } | null;
@@ -94,9 +95,9 @@ function UserCard({ user, isMe, onSaved }: { user: AdminUser; isMe: boolean; onS
           {user.disabled && <span className="badge failed">사용 중지</span>}
         </div>
       </div>
-      <p className="muted small" style={{ margin: "4px 0 0", overflowWrap: "anywhere" }}>
+      {SHOW_TRIALS && <p className="muted small" style={{ margin: "4px 0 0", overflowWrap: "anywhere" }}>
         Aside 프로필: {user.aside_profile ? <code>{user.aside_profile}</code> : <span className="warn-text">연결 안 됨 (체험단 신청·고르기 못 함)</span>}
-      </p>
+      </p>}
 
       <details className="fold">
         <summary>고치기</summary>
@@ -236,7 +237,7 @@ function CreateUser({ onCreated }: { onCreated: (user: AdminUser) => void }) {
   return (
     <section className="card" aria-labelledby="create-heading">
       <h2 id="create-heading">사용자 만들기</h2>
-      <p className="card-sub">만든 사람은 자기 글, 카드뉴스, 체험단, 문체만 고칠 수 있어요. 다른 사람 글은 보기만 해요.</p>
+      <p className="card-sub">만든 사람은 {SHOW_TRIALS ? "자기 글, 카드뉴스, 체험단, 문체만" : "자기 글, 카드뉴스, 문체만"} 고칠 수 있어요. 다른 사람 글은 보기만 해요.</p>
       <form onSubmit={submit}>
         <label htmlFor="new-username" style={{ marginTop: 0 }}>
           아이디
@@ -327,7 +328,7 @@ export default function AdminUsersPage() {
     <main>
       <div className="page-head">
         <h1>사용자 관리</h1>
-        <p className="page-lead">같이 쓰는 사람의 계정을 만들고, 비밀번호와 체험단 신청용 Aside 프로필을 정해요.</p>
+        <p className="page-lead">같이 쓰는 사람의 계정을 만들고, {SHOW_TRIALS ? "비밀번호와 체험단 신청용 Aside 프로필을 정해요." : "비밀번호를 정해요."}</p>
       </div>
 
       {notAdmin ? (

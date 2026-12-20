@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 
 import { codexLoginApi, loginsApi, type CodexLoginView, type ServiceLoginView } from "@/lib/api";
+import { SHOW_TRIALS } from "@/lib/features";
 import { copyText } from "@/lib/clipboard";
 import { usePolling } from "@/lib/poll";
 import { useSession } from "@/lib/session";
@@ -99,7 +100,7 @@ export function CodexLoginPanel({ mode }: { mode: "banner" | "settings" }) {
       {mode === "settings" && <h2 className="card-head">Codex 로그인(AI 글쓰기)</h2>}
       <p>
         {lost
-          ? "Codex 로그인이 풀려서 블로그 초안·후기 첨삭·카드뉴스 문구를 쓰지 못하고 있어요."
+          ? (SHOW_TRIALS ? "Codex 로그인이 풀려서 블로그 초안·후기 첨삭·카드뉴스 문구를 쓰지 못하고 있어요." : "Codex 로그인이 풀려서 블로그 초안·카드뉴스 문구를 쓰지 못하고 있어요.")
           : "Codex(회사 ChatGPT 계정)로 AI 글을 써요. 로그인이 풀리면 여기서 휴대폰으로 다시 로그인할 수 있어요."}
       </p>
 
