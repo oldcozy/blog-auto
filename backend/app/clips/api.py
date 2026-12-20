@@ -10,7 +10,7 @@
 """
 
 import shutil
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal, NamedTuple
 
@@ -32,7 +32,7 @@ from app.clips import share
 from app.clips import voice as voice_files
 from app.db import get_session
 from app.routes_common import _check_not_stale, _scope_filter, _upload_root, logger, settings
-from app.schemas import OwnerOut, photo_url
+from app.schemas import HomeStat, HomeSummary, HomeTodo, OwnerOut, photo_url
 
 router = APIRouter(prefix="/api")
 
@@ -566,6 +566,58 @@ def list_clips(
     clips = list(session.scalars(query))
     extra = _muse_extra(session, clips, user)
     return [_clip_out(clip, user, extra) for clip in clips]
+
+
+HOME_CLIPS_TODO_LIMIT = 5
+
+
+def _home_clip_name(clip: models.Clip) -> str:
+    """홈 한 줄 이름: 연결된 글의 가게 이름·지역, 없으면 첫 장면 자막, 그래도 없으면 번호."""
+    name = _post_name(clip.post) if clip.post is not None else ""
+    if not name and clip.scenes:
+        name = str((clip.scenes[0] or {}).get("text") or "").replace(" / ", " ").strip()[:30]
+    return name or f"클립 {clip.id}번"
+
+
+@router.get("/home/clips", response_model=HomeSummary)
+def home_clips(session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> HomeSummary:
+    """홈 '클립' 요약(docs/tasks/home.md). 로그인한 사용자 자기 것만.
+
+    stats: 만드는 중(대본·영상 대기와 진행) · 영상 전(대본 확인 필요) · 완성 · 실패. 누르면 클립 목록.
+    todos: 실패(priority 15, 다시 만들기)가 먼저, 대본은 있는데 영상 전인 것(priority 20, 대본 확인·영상 만들기),
+    각각 최근 것부터, 합쳐 최대 5개. 만드는 중·완성은 할 일이 아니다.
+    """
+    counts = dict(
+        session.execute(
+            select(models.Clip.status, func.count()).where(models.Clip.owner_id == user.id).group_by(models.Clip.status)
+        ).all()
+    )
+    stats = [
+        HomeStat(key="working", label="만드는 중", value=sum(counts.get(s, 0) for s in models.CLIP_WORKING), href="/clips"),
+        HomeStat(key="ready", label="영상 전", value=counts.get(models.CLIP_READY, 0), href="/clips"),
+        HomeStat(key="done", label="완성", value=counts.get(models.CLIP_DONE, 0), href="/clips"),
+        HomeStat(key="failed", label="실패", value=counts.get(models.CLIP_FAILED, 0), href="/clips"),
+    ]
+    todos: list[HomeTodo] = []
+    for status in (models.CLIP_FAILED, models.CLIP_READY):
+        query = (
+            select(models.Clip)
+            .options(selectinload(models.Clip.post))
+            .where(models.Clip.owner_id == user.id, models.Clip.status == status)
+            .order_by(models.Clip.updated_at.desc(), models.Clip.id.desc())
+            .limit(HOME_CLIPS_TODO_LIMIT - len(todos))
+        )
+        for clip in session.scalars(query):
+            name = _home_clip_name(clip)
+            if status == models.CLIP_FAILED:
+                error = (clip.error or "").strip()
+                detail = error.splitlines()[0][:60] if error else "대본을 만들지 못했어요"
+                todos.append(HomeTodo(key=f"clip-{clip.id}", title=f"{name} 다시 만들기", detail=detail,
+                                      href=f"/clips/{clip.id}", action="다시 만들기", priority=15))
+            else:
+                todos.append(HomeTodo(key=f"clip-{clip.id}", title=f"{name} 대본 확인", detail="대본이 다 됐어요, 확인하고 영상을 만들어요",
+                                      href=f"/clips/{clip.id}", action="확인하기", priority=20))
+    return HomeSummary(stats=stats, todos=todos, updated_at=datetime.now(timezone.utc))
 
 
 @router.post("/clips", status_code=201, response_model=ClipOut)
