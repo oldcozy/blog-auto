@@ -460,10 +460,38 @@ def test_last_scene_not_a_sentence_asks_again_then_fails():
     assert result.scenes[-1]["text"] == "밤에 가면 더 반짝여요"
 
 
-def test_too_many_scenes_after_split_asks_again_then_fails():
-    long_text = "창가 쪽 자리부터 보면 트리가 반짝이고 안쪽은 조용해서 이야기하기 좋아요"  # 장면 하나가 둘로 나뉨
-    big = [{"photo": 2, "text": long_text, "seconds": 2} for _ in range(8)]
-    raw = [{"photo": 4, "text": "가 보셨어요?", "seconds": 2}, *big, {"photo": 3, "text": "또 올게요", "seconds": 2}]
+def _long_raw(n_long: int):
+    """긴 글(26자 넘어 둘로 나뉨)과 짧은 글이 번갈아 나오는 같은 사진 장면 + 첫·끝 장면."""
+    long_text = "창가 쪽 자리부터 보면 트리가 반짝이고 안쪽은 조용해요"
+    mid = []
+    for _ in range(n_long):
+        mid += [{"photo": 2, "text": long_text, "seconds": 2}, {"photo": 2, "text": "좋아요", "seconds": 2}]
+    return [{"photo": 4, "text": "가 보셨어요?", "seconds": 2}, *mid, {"photo": 3, "text": "또 올게요", "seconds": 2}]
+
+
+def _check_fit(scenes):
+    assert len(scenes) <= 14
+    assert all(limits.text_len(scene["text"]) <= 26 for scene in scenes)
+    assert limits.ends_sentence(scenes[-1]["text"])
+
+
+def test_overflow_pieces_are_merged_into_14_scenes():
+    for n_long in (5, 6):  # 조각 수 17, 20 안팎(이웃 짧은 조각을 합쳐야 14 안)
+        raw = _long_raw(n_long)
+        cut = sum(len(limits.split_scene_text(s["text"], 26)) for s in raw)
+        assert cut > 14
+        scenes = limits.normalize_ai_scenes(raw, 4, "가게", "story")
+        _check_fit(scenes)
+
+
+def test_unmergeable_overflow_fails_with_easy_first_sentence():
+    # 서로 다른 사진이라 합칠 수 없고 조각이 14개를 넘는다
+    long_text = "창가 쪽 자리부터 보면 트리가 반짝이고 안쪽은 조용해서 이야기하기 좋아요"
+    raw = [{"photo": (i % 4) + 1, "text": long_text, "seconds": 2} for i in range(10)]
+    raw.append({"photo": 3, "text": "또 올게요", "seconds": 2})
+    with pytest.raises(limits.SceneFitError) as error:
+        limits.normalize_ai_scenes(raw, 4, "가게", "story")
+    assert str(error.value).startswith("대본이 너무 길어요. 글을 줄이거나 다른 스타일로 만들어 보세요.")
     request = _request()
     asked = []
 
@@ -471,11 +499,16 @@ def test_too_many_scenes_after_split_asks_again_then_fails():
         asked.append(prompt)
         return _answer(raw)
 
-    with pytest.raises(AIError):
+    with pytest.raises(AIError) as failed:
         script.write_script(request, ask)
-    assert len(asked) == 2 and "장면 글이 너무 길어" in asked[1] and "개로 나뉨" in asked[1]
-    with pytest.raises(limits.SceneFitError):
-        limits.normalize_ai_scenes(raw, 4, "가게", "story")
+    assert str(failed.value).startswith("대본이 너무 길어요. 글을 줄이거나 다른 스타일로 만들어 보세요.")
+    assert len(asked) == 2 and "개로 나뉨" in asked[1]
+
+
+def test_story_retry_prompt_gives_numbers():
+    text = script.retry_prompt("원래", "문제", "story")
+    assert "14개 이하" in text and "26자" in text
+    assert "14개" not in script.retry_prompt("원래", "문제", "basic")
 
 
 def test_story_prompt_asks_one_story_order_and_natural_speech():

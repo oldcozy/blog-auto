@@ -348,6 +348,9 @@ def place_unused_media(scenes: list[dict], media) -> None:
         scenes[slot]["start"] = 0
 
 
+TOO_LONG_HEAD = "대본이 너무 길어요. 글을 줄이거나 다른 스타일로 만들어 보세요."
+
+
 class SceneFitError(ValueError):
     """해설형 AI 장면을 자르지 않고는 맞출 수 없을 때(너무 많음·마지막이 문장 끝이 아님). script.finish가 다시 묻는 문제로 바꾼다."""
 
@@ -410,6 +413,30 @@ def split_scene_text(text: str, limit: int, marks: bool = True) -> list[str]:
     return [_merge_marks(piece) for piece in pieces]
 
 
+def _same_picture(a: dict, b: dict) -> bool:
+    return a.get("photo") == b.get("photo") and a.get("media_ref") == b.get("media_ref")
+
+
+def merge_pieces(cut: list[dict], origins: list[int], limit: int, scenes_max: int) -> None:
+    """해설형: 나눈 조각이 scenes_max를 넘으면 같은 사진을 쓰는 이웃 조각을 합친다(제자리에서 고친다).
+    합친 글은 limit자(표시 빼고)를 넘지 않고 ' / '(자막 끊는 자리)로 이어 붙인다. 첫·마지막 조각은 그대로 둔다.
+    내용은 지우지 않는다. 더 합칠 수 없으면 멈춘다(호출한 쪽이 그래도 넘는지 본다)."""
+    while len(cut) > scenes_max:
+        best: tuple[int, int] | None = None
+        for i in range(1, len(cut) - 2):  # i, i+1 모두 첫·마지막이 아님
+            if not _same_picture(cut[i], cut[i + 1]):
+                continue
+            size = text_len(f"{cut[i]['text']} / {cut[i + 1]['text']}")
+            if size <= limit and (best is None or size < best[0]):
+                best = (size, i)
+        if best is None:
+            return
+        i = best[1]
+        cut[i] = {**cut[i], "text": f"{cut[i]['text']} / {cut[i + 1]['text']}"}
+        del cut[i + 1]
+        del origins[i + 1]
+
+
 def normalize_ai_scenes(raw: list, photo_count: int, store_label: str = "", style: str = models.CLIP_STYLE_BASIC,
                         media: tuple[MediaRef, ...] | list[MediaRef] = ()) -> list[dict]:
     """AI 장면 표를 계약(스타일별 상한)에 맞춘다. 모양 검사(script.parse_answer)는 끝난 상태로 받는다.
@@ -418,8 +445,8 @@ def normalize_ai_scenes(raw: list, photo_count: int, store_label: str = "", styl
     - 소재 번호(AI에게 보인 '소재N', 1부터)는 media의 id로 바꾼다. 없는 번호면 사진 장면으로 바꾼다
     - AI가 쓰지 않은 소재는 가운데 글 사진 장면에 넣는다(place_unused_media)
     - 장면은 스타일의 최대 수까지(넘으면 앞쪽과 마지막 장면을 남긴다. 해설형은 자르지 않는다: 아래)
-    - 해설형: 장면 글이 상한을 넘으면 자르지 않고 같은 사진·소재의 여러 장면으로 나눈다(split_scene_text). 나눈 결과가
-      스타일 최대 수를 넘거나 마지막 장면이 문장 끝이 아니면 SceneFitError(script.finish가 한 번 다시 묻는다)
+    - 해설형: 장면 글이 상한을 넘으면 자르지 않고 같은 사진·소재의 여러 장면으로 나눈다(split_scene_text). 나눈 조각이 최대 수를 넘으면
+      같은 사진의 이웃 조각을 합치고(merge_pieces), 합쳐도 넘거나 마지막 장면이 문장 끝이 아니면 SceneFitError(script.finish가 한 번 다시 묻는다)
     - 자막 길이·줄 수·강조 표시, 장면 길이, 전체 길이
     - 마지막 장면에 가게 이름이 없으면 가게 이름·지역으로 바꾼다
     """
@@ -444,14 +471,17 @@ def normalize_ai_scenes(raw: list, photo_count: int, store_label: str = "", styl
     last_from = len(scenes) - 1  # 해설형: 마지막 원래 장면에서 나온 조각이 시작하는 자리
     if story:
         cut: list[dict] = []
+        origins: list[int] = []
         for index, scene in enumerate(scenes):
-            if index == len(scenes) - 1:
-                last_from = len(cut)
             for piece in split_scene_text(scene.get("text") or "", rules.text_max, rules.marks):
                 cut.append({**scene, "text": piece})
+                origins.append(index)
+        split_count = len(cut)
+        merge_pieces(cut, origins, rules.text_max, rules.scenes_max)
+        last_from = origins.index(len(scenes) - 1)
         if len(cut) > rules.scenes_max:
-            why = f"장면 글이 너무 길어 {len(cut)}개로 나뉨" if len(cut) > len(scenes) else f"장면이 {len(cut)}개로 너무 많음"
-            raise SceneFitError(f"{why}(최대 {rules.scenes_max}개)")
+            why = f"장면 글이 너무 길어 {split_count}개로 나뉨" if split_count > len(scenes) else f"장면이 {split_count}개로 너무 많음"
+            raise SceneFitError(f"{TOO_LONG_HEAD} {why}(합쳐도 {len(cut)}개, 최대 {rules.scenes_max}개)")
         scenes = cut
     for index, scene in enumerate(scenes):
         scene["text"] = clean_scene_text(

@@ -414,10 +414,17 @@ def build_prompt(request: ScriptRequest) -> str:
 """
 
 
-def retry_prompt(prompt: str, problem: str) -> str:
+def retry_prompt(prompt: str, problem: str, style: str | None = None) -> str:
+    extra = ""
+    if style == "story":  # 해설형: 너무 길었으면 숫자로 짧게 쓰라고 다시 지시한다
+        rules = limits.spec("story")
+        extra = (
+            f" 장면은 {rules.scenes_max}개 이하, 장면 글 한 구간은 {rules.text_max}자 이하(8~20음절)로 더 짧게 쓰고,"
+            f" 전체 장면이 {rules.scenes_max}개를 넘지 않게 해 주세요."
+        )
     return (
         prompt
-        + f"\n[다시 요청] 앞의 답은 형식이 맞지 않았어요({problem}). 위 [답 형식]의 JSON 하나만 다시 답해 주세요."
+        + f"\n[다시 요청] 앞의 답은 형식이 맞지 않았어요({problem}).{extra} 위 [답 형식]의 JSON 하나만 다시 답해 주세요."
     )
 
 
@@ -547,8 +554,10 @@ def write_script(request: ScriptRequest, ask: Asker | None = None) -> ClipScript
         return finish(parse_answer(ask(prompt, request)), request)
     except ScriptShapeError as first:
         try:
-            return finish(parse_answer(ask(retry_prompt(prompt, str(first)), request)), request)
+            return finish(parse_answer(ask(retry_prompt(prompt, str(first), request.style), request)), request)
         except ScriptShapeError as second:
+            if limits.TOO_LONG_HEAD in str(second):  # 누구나 보는 첫 문장이 '줄이세요' 안내가 되게
+                raise AIError(f"{limits.TOO_LONG_HEAD} ({str(second).replace(limits.TOO_LONG_HEAD, '').strip()})")
             raise AIError(f"Claude가 보낸 대본이 형식에 맞지 않아 읽지 못했어요(두 번 시도). 다시 눌러 주세요. ({second})")
 
 
