@@ -108,7 +108,7 @@ export type HomeTodo = {
   priority: number;
 };
 export type HomeSummary = { stats: HomeStat[]; todos: HomeTodo[]; updated_at: string | null };
-export type HomeArea = "trials" | "blog" | "cards";
+export type HomeArea = "trials" | "blog" | "clips" | "cards";
 
 export const homeApi = {
   /** 기능별 요약. 아직 그 기능이 요약을 안 만든 서버면 null(카드에 숫자 없이 버튼만 보임). */

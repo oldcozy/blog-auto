@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 
 import { api } from "@/lib/api";
+import { SHOW_TRIALS } from "@/lib/features";
 import { useSession } from "@/lib/session";
 import { applyTheme, readTheme, type ThemeChoice } from "@/lib/theme";
 
@@ -19,14 +20,19 @@ const MENU: { href: string; label: string; match: (path: string) => boolean }[] 
   // 블로그 설정(문체 샘플·참고 블로그, /style)은 블로그에, 카드뉴스 설정(/collections/settings)은 카드뉴스에 속한다(2026-11-17)
   { href: "/", label: "홈", match: (path) => path === "/" },
   { href: "/blog", label: "블로그", match: (path) => path.startsWith("/blog") || path.startsWith("/posts") || path.startsWith("/style") },
-  { href: "/collections", label: "카드뉴스", match: (path) => path.startsWith("/collections") },
   { href: "/clips", label: "클립", match: (path) => path.startsWith("/clips") },
-  { href: "/trials", label: "체험단", match: (path) => path.startsWith("/trials") },
-  { href: "/reviews", label: "후기", match: (path) => path.startsWith("/reviews") },
+  { href: "/collections", label: "카드뉴스", match: (path) => path.startsWith("/collections") },
+  // 체험단·후기는 lib/features.ts의 SHOW_TRIALS가 true일 때만 막대에 나온다
+  ...(SHOW_TRIALS
+    ? [
+        { href: "/trials", label: "체험단", match: (path: string) => path.startsWith("/trials") },
+        { href: "/reviews", label: "후기", match: (path: string) => path.startsWith("/reviews") },
+      ]
+    : []),
 ];
 
 /**
- * 위쪽 막대: 앱 이름, 홈, 블로그, 카드뉴스, 클립, 체험단, 후기, 계정 메뉴(내 이름 · 계정 · 사용자 관리 · 로그아웃).
+ * 위쪽 막대: 앱 이름, 홈, 블로그, 클립, 카드뉴스, (체험단, 후기는 SHOW_TRIALS일 때만), 계정 메뉴(내 이름 · 계정 · 사용자 관리 · 로그아웃).
  * 새 글·새 카드뉴스 버튼은 2026-11-17부터 각 목록 화면 머리에 있다(NewLink). 좁은 휴대폰에서는 앱 이름, 계정 메뉴(아이콘만)를 줄여 보여 준다.
  */
 export function AppBar() {

@@ -7,28 +7,33 @@ import { pickGreeting } from "@/components/home/greetings";
 import styles from "@/components/home/Home.module.css";
 import { NewLink } from "@/components/NewLink";
 import { homeApi, loginsApi, type HomeArea, type HomeSummary, type HomeTodo, type ServiceLoginView } from "@/lib/api";
+import { SHOW_TRIALS } from "@/lib/features";
 import { useSession } from "@/lib/session";
 
 /**
- * 홈 '한눈에 보기'(2026-11-17, docs/tasks/home.md). 오늘 할 일 + 기능별 요약 카드 3개.
+ * 홈 '한눈에 보기'(2026-11-17, docs/tasks/home.md). 오늘 할 일 + 기능별 요약 카드(블로그·클립·카드뉴스, 체험단은 SHOW_TRIALS일 때만).
  * 숫자·할 일은 기능마다 GET /api/home/<기능>이 주고, 모양은 여기 한 곳에서 그린다.
  * 예전 주소 /?pick=1(글 고르기)은 새 카드뉴스 화면으로 보낸다.
  */
 
 type AreaState = { data: HomeSummary | null; error: boolean; loaded: boolean };
 
+const TRIALS_AREA = {
+  id: "trials" as HomeArea,
+  title: "체험단",
+  href: "/trials",
+  action: (
+    <Link href="/trials?tab=candidates" className="btn">
+      AI Pick 보기
+    </Link>
+  ),
+};
+
+// 순서: 블로그 → 클립 → 카드뉴스. 체험단 칸은 SHOW_TRIALS(lib/features.ts)가 true일 때만 맨 앞에 붙는다
 const AREAS: { id: HomeArea; title: string; href: string; action: React.ReactNode }[] = [
-  {
-    id: "trials",
-    title: "체험단",
-    href: "/trials",
-    action: (
-      <Link href="/trials?tab=candidates" className="btn">
-        AI Pick 보기
-      </Link>
-    ),
-  },
+  ...(SHOW_TRIALS ? [TRIALS_AREA] : []),
   { id: "blog", title: "블로그", href: "/blog", action: <NewLink href="/new" label="새 글" /> },
+  { id: "clips", title: "클립", href: "/clips", action: <NewLink href="/clips/new" label="새 클립" /> },
   {
     id: "cards",
     title: "카드뉴스",
@@ -63,7 +68,7 @@ function mergeTodos(states: Record<HomeArea, AreaState>): HomeTodo[] {
 
 export default function HomePage() {
   const session = useSession();
-  const [states, setStates] = useState<Record<HomeArea, AreaState>>({ trials: EMPTY, blog: EMPTY, cards: EMPTY });
+  const [states, setStates] = useState<Record<HomeArea, AreaState>>({ trials: EMPTY, blog: EMPTY, clips: EMPTY, cards: EMPTY });
   // 풀린 로그인(무신사·쿠팡·Codex). 못 읽으면 조용히 넘어간다
   const [lostLogins, setLostLogins] = useState<ServiceLoginView[]>([]);
 
@@ -119,7 +124,7 @@ export default function HomePage() {
         {!loaded && todos.length === 0 ? (
           <p className="muted">불러오는 중…</p>
         ) : todos.length === 0 ? (
-          <p className={styles.allClear}>지금 급한 일은 없어요. 새 체험단 AI Pick이나 글을 둘러보세요.</p>
+          <p className={styles.allClear}>{SHOW_TRIALS ? "지금 급한 일은 없어요. 새 체험단 AI Pick이나 글을 둘러보세요." : "지금 급한 일은 없어요. 새 글이나 클립을 만들어 보세요."}</p>
         ) : (
           <ul className={styles.todos}>
             {todos.map((todo) => {
