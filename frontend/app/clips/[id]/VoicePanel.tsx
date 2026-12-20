@@ -17,6 +17,7 @@ export function VoicePanel({
   canEdit,
   locked,
   muse,
+  next,
   onClip,
 }: {
   clip: Clip;
@@ -26,6 +27,8 @@ export function VoicePanel({
   locked: boolean;
   /** 만들 곳이 뮤즈: 목소리는 뮤즈가 입히니 올리기는 보조, CapCut 칸은 숨긴다. */
   muse?: boolean;
+  /** [다음: …] 버튼(StepNext). 목소리 카드 맨 아래 줄에 넣는다(docs/ui-rules.md "자리"). */
+  next?: React.ReactNode;
   onClip: (clip: Clip) => void;
 }) {
   const [progress, setProgress] = useState<number | null>(null);
@@ -80,6 +83,7 @@ export function VoicePanel({
         <p className="card-sub" style={{ marginBottom: 0 }}>
           목소리는 해설형 영상에 넣어요. 편집에서 스타일을 해설형으로 바꾸고 대본을 다시 만들어 주세요.
         </p>
+        {next}
       </section>
     );
   }
@@ -151,6 +155,7 @@ export function VoicePanel({
             </p>
           </>
         )}
+        {next}
       </section>
 
       {!muse && (clip.capcut_url || clip.srt_url) && (

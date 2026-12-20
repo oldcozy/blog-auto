@@ -21,6 +21,7 @@ import {
 } from "@/components/MusePanel";
 import { Button } from "@/components/ui/Button";
 import { ConfirmButton } from "@/components/ui/ConfirmButton";
+import { StepNext } from "@/components/ui/StepNext";
 import { VideoCard } from "@/components/ui/VideoCard";
 import { WorkerNotice } from "@/components/WorkerNotice";
 import {
@@ -508,6 +509,8 @@ export default function ClipPage() {
   const locked = busy || working;
   const photos = clip.post?.photos ?? [];
   const hasScenes = draft.scenes.length > 0;
+  /** 직접 찍은 영상을 쓰는 장면이 있는가(있을 때만 현장 소리를 고른다). */
+  const hasVideoScene = draft.scenes.some((s) => (clip.media ?? []).some((m) => m.id === s.media && m.kind === "video"));
   const total = draft.scenes.reduce((sum, s) => sum + (Number(s.seconds) || 0), 0);
   const styleChanged = draft.style !== (clip.style ?? "basic");
   const top = splitTopTitle(draft.headline);
@@ -593,7 +596,10 @@ export default function ClipPage() {
   ]
     .filter(Boolean)
     .join(" · ");
-  // 다음 단계: 편집 → 목소리(해설형만) → 영상 만들기 → 올리기(영상이 있을 때)
+  /** 맡기기(영상) 탭에서 크게 보일 쪽(12-20): 고른 만들 곳. 뮤즈 카드를 못 보는 다른 사람 클립은 써봄 카드. */
+  const primary: ClipMaker = clip.can_edit ? draft.maker : "sseobom";
+  const primaryVideo = primary === "muse" ? Boolean(museVideo) : Boolean(clip.video_url) && !rendering;
+  // 다음 단계: 편집 → 목소리(해설형만) → 영상 만들기 → 올리기(고른 쪽 영상이 있을 때)
   const next: { id: Step; label: string } | null =
     step === "edit"
       ? draft.style === "story"
@@ -609,9 +615,203 @@ export default function ClipPage() {
                   ? "목소리 없이 영상 만들기"
                   : "영상 만들기",
           }
-        : step === "video" && clip.video_url && !rendering
+        : step === "video" && primaryVideo
           ? { id: "share", label: "올리기" }
           : null;
+  /** [다음: …]은 그 탭 마지막 작업 카드의 맨 아래 줄(docs/ui-rules.md "자리"). 저장 안 된 수정이 있으면 아래 고정 바가 먼저라 숨긴다 */
+  const nextButton =
+    next && !(editable && dirty) && !(step === "edit" && (working || !hasScenes)) ? (
+      <StepNext label={next.label} primary={step === "voice" && draft.maker === "muse"} onClick={() => go(next.id)} />
+    ) : null;
+
+  /* 써봄 영상·뮤즈 영상 카드(맡기기 탭). 같은 모양·같은 안 순서(보기 · 내려받기 · 지우기, 주 버튼은 고른 쪽 카드에만) */
+  const sseobomCard = (
+    <VideoCard
+      id="sseobom-video-heading"
+      title="써봄 영상"
+      folded={primary !== "sseobom"}
+      foldNote={
+        rendering ? (
+          "만드는 중이에요"
+        ) : (
+          <>
+            만들 곳을 바꾸면 만들 수 있어요
+            {sibling && (
+              <>
+                {" "}
+                · 같은 글로 만든 써봄 영상은 <Link href={`/clips/${sibling.id}#video`}>그 클립</Link>에 있어요
+              </>
+            )}
+          </>
+        )
+      }
+      src={clip.video_url}
+      meta={clip.video_url ? `${secondsLabel(clip.video_seconds)} · ${sizeLabel(clip.video_bytes)}` : undefined}
+      downloadHref={clip.video_url ? clipApi.downloadUrl(clip.id) : undefined}
+      status={
+        clip.video_url && rendering ? (
+          <p className="notice">예전 영상이에요. 새 영상을 만드는 중이고, 끝나면 이 자리가 바뀌어요. 그 전에는 이 영상을 보고 내려받을 수 있어요.</p>
+        ) : clip.video_url && clip.video_stale ? (
+          <p className="notice warn">고친 내용이 아직 영상에 없어요. 다시 만들면 들어가요.</p>
+        ) : undefined
+      }
+      remove={
+        editable && clip.video_url ? (
+          <ConfirmButton label="써봄 영상 지우기" what={SSEOBOM_DELETE_WHAT} disabled={locked} onConfirm={removeVideo} onError={setError} />
+        ) : undefined
+      }
+      empty={
+        rendering ? (
+          <p className="hint">만드는 중이에요. 다 되면 여기에 나와요.</p>
+        ) : !clip.can_edit ? undefined : (
+          <p className="card-sub">
+            {hasScenes ? videoSummary : scripting ? "AI가 대본을 쓰고 있어요. 끝나면 만들 수 있어요." : "장면이 없어요. 편집에서 대본을 먼저 만들어 주세요."}
+          </p>
+        )
+      }
+    >
+      {draft.maker === "sseobom" && editable && !rendering && (
+        <>
+          {unusedNotice(true)}
+          {hasScenes && (!clip.video_url || clip.video_stale || dirty) && (
+            <div className="actions">
+              <Button kind="primary" disabled={!canRender} onClick={makeVideo}>
+                {renderLabel}
+              </Button>
+            </div>
+          )}
+          {!hasScenes && !scripting && (
+            <div className="actions">
+              <Button onClick={() => go("edit")}>편집으로</Button>
+            </div>
+          )}
+        </>
+      )}
+      {primary === "sseobom" && nextButton}
+    </VideoCard>
+  );
+  const museVoiceCard = clip.can_edit && draft.maker === "sseobom" && (
+    <MuseVoiceCard
+      clip={clip as ClipWithVoice}
+      now={now}
+      busy={busy}
+      blockedNote={dirty ? "저장하지 않은 고침이 있어요. 저장한 뒤 맡겨 주세요." : undefined}
+      onClip={(next) => accept(next, dirty)}
+      onError={setError}
+    />
+  );
+  const museCard = clip.can_edit && (
+    <VideoCard
+      id="muse-video-heading"
+      title="뮤즈 영상"
+      folded={primary !== "muse"}
+      foldNote="만들 곳을 바꾸면 맡길 수 있어요"
+      src={museVideo ? museResultUrl(museVideo) : ""}
+      aspect={museVideo?.width && museVideo.height ? `${museVideo.width} / ${museVideo.height}` : undefined}
+      meta={museVideo ? `${MUSE_VARIANT_LABEL[museVideo.variant]} · ${secondsLabel(museVideo.seconds)} · ${sizeLabel(museVideo.size_bytes)}` : undefined}
+      downloadHref={museVideo ? museResultUrl(museVideo, true) : undefined}
+      status={
+        museShown ? (
+          <>
+            <p className="card-sub">
+              <MuseStatusBadge request={museShown} /> {museNewer ? "보이는 영상: " : ""}
+              {statusLine(museShown, now)}
+            </p>
+            {museNewer ? (
+              <p className="hint" role="status" style={{ margin: "0 0 8px" }}>
+                {museTime(museSince(museNewer))}에 새로 맡긴 요청은 {MUSE_STATUS_LABEL[museNewer.status]}이에요. 새 영상이 오면 이
+                자리에 바뀌어 보여요.
+              </p>
+            ) : museOpen(museShown) && museShown.results.length > 0 ? (
+              <p className="hint" role="status" style={{ margin: "0 0 8px" }}>
+                보이는 영상은 {museTime(museReceivedAt(museShown))}에 받은 지난 영상이에요. 새 영상이 오면 바뀌어 보여요.
+              </p>
+            ) : null}
+          </>
+        ) : undefined
+      }
+      remove={
+        museShown && editable ? (
+          <ConfirmButton
+            key={museDeleteKey(museShown, clip.muse)}
+            label={MUSE_DELETE_LABEL}
+            what={museDeleteWhat(museShown, clip.muse)}
+            disabled={locked}
+            onConfirm={() => removeMuse(museShown.id)}
+            onError={setError}
+          />
+        ) : undefined
+      }
+      empty={
+        museState && !museWorking && clip.muse?.status === "cancelled" ? (
+          <ProgressLine progress={museState} />
+        ) : undefined
+      }
+    >
+      {museShown?.notes && <MuseNotes notes={museShown.notes} />}
+      {museShown && museLegacy.length > 0 && (
+        <details style={{ marginTop: 8 }}>
+          <summary className="muted small">예전 자막 없는 판 ({museLegacy.length}개)</summary>
+          <MuseResultVideos request={{ results: museLegacy, subs_only: false }} />
+        </details>
+      )}
+      {draft.maker === "muse" && editable && (
+        <>
+          {hasScenes ? (
+            <p className="card-sub" style={{ marginTop: 12 }}>
+              {videoSummary} · 지금 장면표·자막 모양·글꼴을 그대로 보내요. {MUSE_ESTIMATE}
+            </p>
+          ) : (
+            <p className="card-sub">{scripting ? "AI가 대본을 쓰고 있어요. 끝나면 맡길 수 있어요." : "장면이 없어요. 편집에서 대본을 먼저 만들어 주세요."}</p>
+          )}
+          {hasScenes && (
+            <p className="hint" style={{ margin: "0 0 8px" }}>
+              사진은 얼굴 가림을 켠 것만 가려져요(끈 사진은 그대로 나가요).
+            </p>
+          )}
+          {museBlocked && (
+            <p className="notice warn" role="note">
+              {museBlocked}
+              {museBlocked === MUSE_NOT_CONNECTED && (
+                <>
+                  {" "}
+                  <Link href="/account">계정 관리로</Link>
+                </>
+              )}
+            </p>
+          )}
+          {unusedNotice(true)}
+          {hasScenes && !museBlocked && !museWorking && (
+            <>
+              <label htmlFor="muse-note">
+                뮤즈에게 남길 메모 <span className="hint">선택, {MUSE_NOTE_MAX}자까지</span>
+              </label>
+              <textarea id="muse-note" rows={2} maxLength={MUSE_NOTE_MAX} value={museNote} disabled={locked} onChange={(e) => setMuseNote(e.target.value)} />
+            </>
+          )}
+          <div className="actions">
+            {hasScenes && clip.muse?.status === "waiting" ? (
+              // 대기 중에 다시 맡기면 앞 요청이 취소된다: 무엇이 취소되는지 확인을 거친다(점검 4번)
+              <ConfirmButton
+                tone="cancel"
+                label={entrustLabel}
+                what={`${museTime(museSince(clip.muse))}에 맡긴 대기 중 요청을 취소하고, 지금 장면표로 새로 맡겨요.${museShown ? " 이미 받은 뮤즈 영상은 그대로예요." : ""}`}
+                disabled={!canEntrust}
+                onConfirm={entrustMuse}
+              />
+            ) : hasScenes ? (
+              <Button kind="primary" disabled={!canEntrust} onClick={entrustMuse}>
+                {entrustLabel}
+              </Button>
+            ) : (
+              <Button onClick={() => go("edit")}>편집으로</Button>
+            )}
+          </div>
+        </>
+      )}
+      {primary === "muse" && nextButton}
+    </VideoCard>
+  );
 
   return (
     <main>
@@ -728,193 +928,26 @@ export default function ClipPage() {
           {editable && (
             <section className="card" aria-labelledby="maker-heading">
               <h2 id="maker-heading">만들 곳</h2>
+              <p className="card-sub">써봄이나 뮤즈 중 하나만 만들면 돼요.</p>
               <MakerPicker value={draft.maker} onChange={changeMaker} disabled={locked} museBlocked={museBlocked} />
               {draft.maker !== clip.maker && <p className="hint">바꾼 만들 곳은 저장하거나 그 카드의 버튼을 누르면 남아요.</p>}
             </section>
           )}
 
-          {/* 써봄 영상·뮤즈 영상: 만들 곳과 상관없이 같은 모양·같은 순서(보기 · 내려받기 · 지우기, 주 버튼은 고른 쪽 카드에만) */}
-          <div className={css.sideBySide}>
-            <VideoCard
-              id="sseobom-video-heading"
-              title="써봄 영상"
-              src={clip.video_url}
-              meta={clip.video_url ? `${secondsLabel(clip.video_seconds)} · ${sizeLabel(clip.video_bytes)}` : undefined}
-              downloadHref={clip.video_url ? clipApi.downloadUrl(clip.id) : undefined}
-              status={
-                clip.video_url && rendering ? (
-                  <p className="notice">예전 영상이에요. 새 영상을 만드는 중이고, 끝나면 이 자리가 바뀌어요. 그 전에는 이 영상을 보고 내려받을 수 있어요.</p>
-                ) : clip.video_url && clip.video_stale ? (
-                  <p className="notice warn">고친 내용이 아직 영상에 없어요. 다시 만들면 들어가요.</p>
-                ) : undefined
-              }
-              remove={
-                editable && clip.video_url ? (
-                  <ConfirmButton label="써봄 영상 지우기" what={SSEOBOM_DELETE_WHAT} disabled={locked} onConfirm={removeVideo} onError={setError} />
-                ) : undefined
-              }
-              empty={
-                rendering ? (
-                  <p className="hint">만드는 중이에요. 다 되면 여기에 나와요.</p>
-                ) : !clip.can_edit ? undefined : draft.maker !== "sseobom" ? (
-                  <p className="hint">
-                    만들 곳을 써봄으로 고르면 여기서 만들 수 있어요.
-                    {sibling && (
-                      <>
-                        {" "}
-                        같은 글로 만든 써봄 영상은 <Link href={`/clips/${sibling.id}#video`}>그 클립</Link>에 있어요.
-                      </>
-                    )}
-                  </p>
-                ) : (
-                  <p className="card-sub">
-                    {hasScenes ? videoSummary : scripting ? "AI가 대본을 쓰고 있어요. 끝나면 만들 수 있어요." : "장면이 없어요. 편집에서 대본을 먼저 만들어 주세요."}
-                  </p>
-                )
-              }
-            >
-              {draft.maker === "sseobom" && editable && !rendering && (
-                <>
-                  {unusedNotice(true)}
-                  {hasScenes && (!clip.video_url || clip.video_stale || dirty) && (
-                    <div className="actions">
-                      <Button kind="primary" disabled={!canRender} onClick={makeVideo}>
-                        {renderLabel}
-                      </Button>
-                    </div>
-                  )}
-                  {!hasScenes && !scripting && (
-                    <div className="actions">
-                      <Button onClick={() => go("edit")}>편집으로</Button>
-                    </div>
-                  )}
-                </>
-              )}
-            </VideoCard>
-
-            {clip.can_edit && draft.maker === "sseobom" && (
-              <MuseVoiceCard
-                clip={clip as ClipWithVoice}
-                now={now}
-                busy={busy}
-                blockedNote={dirty ? "저장하지 않은 고침이 있어요. 저장한 뒤 맡겨 주세요." : undefined}
-                onClip={(next) => accept(next, dirty)}
-                onError={setError}
-              />
-            )}
-
-            {clip.can_edit && (
-              <VideoCard
-                id="muse-video-heading"
-                title="뮤즈 영상"
-                src={museVideo ? museResultUrl(museVideo) : ""}
-                aspect={museVideo?.width && museVideo.height ? `${museVideo.width} / ${museVideo.height}` : undefined}
-                meta={museVideo ? `${MUSE_VARIANT_LABEL[museVideo.variant]} · ${secondsLabel(museVideo.seconds)} · ${sizeLabel(museVideo.size_bytes)}` : undefined}
-                downloadHref={museVideo ? museResultUrl(museVideo, true) : undefined}
-                status={
-                  museShown ? (
-                    <>
-                      <p className="card-sub">
-                        <MuseStatusBadge request={museShown} /> {museNewer ? "보이는 영상: " : ""}
-                        {statusLine(museShown, now)}
-                      </p>
-                      {museNewer ? (
-                        <p className="hint" role="status" style={{ margin: "0 0 8px" }}>
-                          {museTime(museSince(museNewer))}에 새로 맡긴 요청은 {MUSE_STATUS_LABEL[museNewer.status]}이에요. 새 영상이 오면 이
-                          자리에 바뀌어 보여요.
-                        </p>
-                      ) : museOpen(museShown) && museShown.results.length > 0 ? (
-                        <p className="hint" role="status" style={{ margin: "0 0 8px" }}>
-                          보이는 영상은 {museTime(museReceivedAt(museShown))}에 받은 지난 영상이에요. 새 영상이 오면 바뀌어 보여요.
-                        </p>
-                      ) : null}
-                    </>
-                  ) : undefined
-                }
-                remove={
-                  museShown && editable ? (
-                    <ConfirmButton
-                      key={museDeleteKey(museShown, clip.muse)}
-                      label={MUSE_DELETE_LABEL}
-                      what={museDeleteWhat(museShown, clip.muse)}
-                      disabled={locked}
-                      onConfirm={() => removeMuse(museShown.id)}
-                      onError={setError}
-                    />
-                  ) : undefined
-                }
-                empty={
-                  draft.maker !== "muse" ? (
-                    <p className="hint">만들 곳을 뮤즈로 고르면 여기서 맡길 수 있어요.</p>
-                  ) : museState && !museWorking && clip.muse?.status === "cancelled" ? (
-                    <ProgressLine progress={museState} />
-                  ) : undefined
-                }
-              >
-                {museShown?.notes && <MuseNotes notes={museShown.notes} />}
-                {museShown && museLegacy.length > 0 && (
-                  <details style={{ marginTop: 8 }}>
-                    <summary className="muted small">예전 자막 없는 판 ({museLegacy.length}개)</summary>
-                    <MuseResultVideos request={{ results: museLegacy, subs_only: false }} />
-                  </details>
-                )}
-                {draft.maker === "muse" && editable && (
-                  <>
-                    {hasScenes ? (
-                      <p className="card-sub" style={{ marginTop: 12 }}>
-                        {videoSummary} · 지금 장면표·자막 모양·글꼴을 그대로 보내요. {MUSE_ESTIMATE}
-                      </p>
-                    ) : (
-                      <p className="card-sub">{scripting ? "AI가 대본을 쓰고 있어요. 끝나면 맡길 수 있어요." : "장면이 없어요. 편집에서 대본을 먼저 만들어 주세요."}</p>
-                    )}
-                    {hasScenes && (
-                      <p className="hint" style={{ margin: "0 0 8px" }}>
-                        사진은 얼굴 가림을 켠 것만 가려져요(끈 사진은 그대로 나가요).
-                      </p>
-                    )}
-                    {museBlocked && (
-                      <p className="notice warn" role="note">
-                        {museBlocked}
-                        {museBlocked === MUSE_NOT_CONNECTED && (
-                          <>
-                            {" "}
-                            <Link href="/account">계정 관리로</Link>
-                          </>
-                        )}
-                      </p>
-                    )}
-                    {unusedNotice(true)}
-                    {hasScenes && !museBlocked && !museWorking && (
-                      <>
-                        <label htmlFor="muse-note">
-                          뮤즈에게 남길 메모 <span className="hint">선택, {MUSE_NOTE_MAX}자까지</span>
-                        </label>
-                        <textarea id="muse-note" rows={2} maxLength={MUSE_NOTE_MAX} value={museNote} disabled={locked} onChange={(e) => setMuseNote(e.target.value)} />
-                      </>
-                    )}
-                    <div className="actions">
-                      {hasScenes && clip.muse?.status === "waiting" ? (
-                        // 대기 중에 다시 맡기면 앞 요청이 취소된다: 무엇이 취소되는지 확인을 거친다(점검 4번)
-                        <ConfirmButton
-                          tone="cancel"
-                          label={entrustLabel}
-                          what={`${museTime(museSince(clip.muse))}에 맡긴 대기 중 요청을 취소하고, 지금 장면표로 새로 맡겨요.${museShown ? " 이미 받은 뮤즈 영상은 그대로예요." : ""}`}
-                          disabled={!canEntrust}
-                          onConfirm={entrustMuse}
-                        />
-                      ) : hasScenes ? (
-                        <Button kind="primary" disabled={!canEntrust} onClick={entrustMuse}>
-                          {entrustLabel}
-                        </Button>
-                      ) : (
-                        <Button onClick={() => go("edit")}>편집으로</Button>
-                      )}
-                    </div>
-                  </>
-                )}
-              </VideoCard>
-            )}
-          </div>
+          {/* 써봄 영상·뮤즈 영상(12-20): 고른 만들 곳 카드만 크게(주 버튼 포함) 먼저, 다른 쪽은 접힌 한 줄로 아래에.
+              다른 쪽에 영상이 있으면 펼쳐서 보기·내려받기·지우기를 할 수 있다(docs/ui-rules.md "자리") */}
+          {primary === "sseobom" ? (
+            <>
+              {sseobomCard}
+              {museVoiceCard}
+              {museCard}
+            </>
+          ) : (
+            <>
+              {museCard}
+              {sseobomCard}
+            </>
+          )}
         </>
       )}
 
@@ -1100,36 +1133,39 @@ export default function ClipPage() {
             </div>
           )}
 
+          {/* 소리·음악(12-20): 직접 찍은 영상 장면이 있을 때만 현장 소리 고르기. 사진만이면 '음악' 고르기만(저장된 sound 값은 그대로) */}
           {!readOnly && clip.post && (
             <section className="card" aria-labelledby="music-heading">
               <h2 id="music-heading">
-                소리 {draft.maker === "muse" && <span className={css.approx}>{MUSE_APPROX}</span>}
+                {hasVideoScene ? "소리·음악" : "음악"} {draft.maker === "muse" && <span className={css.approx}>{MUSE_APPROX}</span>}
               </h2>
-              <div className={css.sound} role="radiogroup" aria-label="소리">
-                {CLIP_SOUNDS.map((option) => (
-                  <label key={option.key}>
-                    <input
-                      type="radio"
-                      name="clip-sound"
-                      value={option.key}
-                      checked={draft.sound === option.key}
-                      disabled={locked || !editable}
-                      onChange={() => setDraft({ ...draft, sound: option.key })}
-                    />
-                    <span>
-                      {option.label}
-                      <span className="hint">{option.summary}</span>
-                    </span>
-                  </label>
-                ))}
-              </div>
-              {draft.sound !== "music" && !draft.scenes.some((s) => (clip.media ?? []).some((m) => m.id === s.media && m.kind === "video")) && (
-                <p className="hint">현장 소리는 직접 찍은 영상 장면에서만 나와요.</p>
+              {hasVideoScene && (
+                <div className={css.sound} role="radiogroup" aria-label="소리">
+                  {CLIP_SOUNDS.map((option) => (
+                    <label key={option.key}>
+                      <input
+                        type="radio"
+                        name="clip-sound"
+                        value={option.key}
+                        checked={draft.sound === option.key}
+                        disabled={locked || !editable}
+                        onChange={() => setDraft({ ...draft, sound: option.key })}
+                      />
+                      <span>
+                        {option.label}
+                        <span className="hint">{option.summary}</span>
+                      </span>
+                    </label>
+                  ))}
+                </div>
               )}
-              <label htmlFor="clip-music">
+              {/* 사진만일 때는 제목이 곧 '음악'이라 칸 이름은 화면 읽기용으로만 */}
+              <label htmlFor="clip-music" className={hasVideoScene ? undefined : "sr-only"}>
                 음악 {draft.maker === "muse" && <span className={css.approx}>{MUSE_APPROX}</span>}
-                <span className="hint">앱에서 올릴 때 앱 음악을 넣는 쪽이 저작권 걱정이 없어요. 내 음악은 <Link href="/clips/music">음악</Link>에 먼저 올려요.</span>
               </label>
+              <p className="hint" style={{ margin: hasVideoScene ? "4px 0 0" : 0 }}>
+                앱에서 올릴 때 앱 음악을 넣는 쪽이 저작권 걱정이 없어요. 내 음악은 <Link href="/clips/music">음악</Link>에 먼저 올려요.
+              </p>
               <select
                 id="clip-music"
                 value={draft.music_id ?? ""}
@@ -1186,13 +1222,23 @@ export default function ClipPage() {
                   </button>
                 </div>
               )}
+              {nextButton}
             </section>
           )}
 
         </>
       )}
 
-      {step === "voice" && <VoicePanel clip={clip} canEdit={!readOnly && Boolean(clip.post)} locked={locked} muse={draft.maker === "muse"} onClip={(next) => accept(next, dirty)} />}
+      {step === "voice" && (
+        <VoicePanel
+          clip={clip}
+          canEdit={!readOnly && Boolean(clip.post)}
+          locked={locked}
+          muse={draft.maker === "muse"}
+          next={nextButton}
+          onClip={(next) => accept(next, dirty)}
+        />
+      )}
 
       {step === "share" && shareWaiting && (
         <section className="card">
@@ -1209,6 +1255,7 @@ export default function ClipPage() {
           stale={dirty && editable}
           onError={setError}
           onVideoStep={() => go("video")}
+          videoStepLabel={draft.maker === "muse" ? "맡기기" : "영상"}
           onSaved={editable ? (next) => accept(next, dirty) : undefined}
         >
           {editable ? (
@@ -1246,18 +1293,6 @@ export default function ClipPage() {
             )
           )}
         </SharePanel>
-      )}
-
-      {next && !(editable && dirty) && !(step === "edit" && (working || !hasScenes)) && (
-        <div className="actions" style={{ marginTop: 4 }}>
-          <button
-            type="button"
-            className={`btn grow${step === "voice" && draft.maker === "muse" ? " primary" : ""}`}
-            onClick={() => go(next.id)}
-          >
-            다음: {next.label}
-          </button>
-        </div>
       )}
 
       {/* 클립 전체 지우기: 탭과 상관없이 맨 아래 한 곳(목록 카드 ⋯ 메뉴와 같은 부품·문구) */}
