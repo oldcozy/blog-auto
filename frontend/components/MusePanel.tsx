@@ -471,7 +471,7 @@ export function MuseVoiceCard({
               onError={onError}
             />
           ) : (
-            <button type="button" className="btn primary" disabled={disabled} onClick={send}>
+            <button type="button" className="btn primary grow" disabled={disabled} onClick={send}>
               {result ? "목소리 다시 입히기" : "뮤즈에게 목소리 입히기"}
             </button>
           )

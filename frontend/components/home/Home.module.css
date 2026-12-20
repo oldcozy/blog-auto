@@ -258,7 +258,7 @@
   font-weight: 600;
 }
 
+/* 버튼 모양은 앱 공용(알약). 12-20에 여기서만 쓰던 14px 둥근 네모를 뺐다 */
 .areaAction :global(.btn) {
   min-height: 48px;
-  border-radius: 14px;
 }
