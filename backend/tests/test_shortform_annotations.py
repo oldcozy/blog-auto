@@ -1,0 +1,402 @@
+"""숏폼 그림 장면의 움직이는 주석(이슈 #91): Claude 주석 계획 읽기, 자막 띠 피하기, 실제 ffmpeg로 그린 표시, 계획 저장·재사용."""
+
+import base64
+import io
+import json
+import shutil
+import subprocess
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from PIL import Image
+
+from app import models
+from app.ai import claude_code
+from app.ai import shortform as writer
+from app.clips import render as clip_render
+from app.clips import style_explain as explain
+from app.config import get_settings
+from app.shortform import jobs
+from app.shortform import render as sf_render
+
+HAS_FFMPEG = shutil.which("ffmpeg") is not None and shutil.which("ffprobe") is not None
+needs_ffmpeg = pytest.mark.skipif(not HAS_FFMPEG, reason="ffmpeg가 없는 PC(호스트 Python)")
+
+
+def _font_or_skip():
+    try:
+        clip_render.drawing.find_font()
+    except clip_render.drawing.CoverFontError:
+        pytest.skip("한글 글꼴이 없는 PC")
+
+
+GOOD = {"focus": {"x": 0.4, "y": 0.3, "zoom": 1.3},
+        "marks": [{"type": "circle", "x": 0.4, "y": 0.3, "text": "", "at": 0.8},
+                  {"type": "label", "x": 0.4, "y": 0.2, "text": "주탑", "at": 1.2}]}
+
+
+# ---------- 계획 읽기(가짜 Claude 답) ----------
+
+def test_finish_annotations_keeps_good_answer():
+    plan = writer.finish_annotations(GOOD, 4.0)
+    assert plan["focus"] == {"x": 0.4, "y": 0.3, "zoom": 1.3}
+    assert [m["type"] for m in plan["marks"]] == ["circle", "label"]
+    assert plan["marks"][1] == {"type": "label", "x": 0.4, "y": 0.2, "text": "주탑", "at": 1.2}
+
+
+def test_finish_annotations_drops_out_of_range_and_unknown_marks():
+    data = {"focus": {"x": 3, "y": -1, "zoom": 9}, "marks": [
+        {"type": "circle", "x": 1.4, "y": 0.5, "at": 1},  # 범위 밖
+        {"type": "sparkle", "x": 0.5, "y": 0.5, "at": 1},  # 모르는 종류(장식)
+        {"type": "arrow", "x": "왼쪽", "y": 0.5, "at": 1},  # 숫자 아님
+        {"type": "arrow", "x": True, "y": 0.5, "at": 1},
+        {"type": "arrow", "x": 0.2, "y": 0.9, "at": 99},  # at은 장면 안으로
+    ]}
+    plan = writer.finish_annotations(data, 4.0)
+    assert plan["focus"] == {"x": 1.0, "y": 0.0, "zoom": writer.FOCUS_ZOOM_MAX}  # focus는 범위 안으로 맞춘다
+    assert plan["marks"] == [{"type": "arrow", "x": 0.2, "y": 0.9, "text": "", "at": round(4.0 - writer.MARK_TAIL, 2)}]
+
+
+def test_finish_annotations_drops_long_text_empty_label_and_caps_count():
+    data = {"marks": [
+        {"type": "label", "x": 0.5, "y": 0.5, "text": "열세 글자가 넘는 아주 긴 이름표", "at": 0.5},  # 글자 넘침
+        {"type": "label", "x": 0.5, "y": 0.5, "text": "", "at": 0.5},
+        {"type": "circle", "x": 0.1, "y": 0.1, "at": 2.0},
+        {"type": "arrow", "x": 0.2, "y": 0.2, "at": 1.0},
+        {"type": "circle", "x": 0.3, "y": 0.3, "at": 0.2},  # 세 번째는 버림(장면당 0~2개)
+    ]}
+    plan = writer.finish_annotations(data, 5.0)
+    assert plan["focus"] is None
+    assert len(plan["marks"]) == writer.MARKS_MAX == 2
+    assert [m["at"] for m in plan["marks"]] == [1.0, 2.0]  # 나타나는 순서로
+
+
+def test_counter_only_with_number_said_in_scene():
+    data = {"marks": [{"type": "counter", "x": 0.5, "y": 0.3, "text": "높이", "at": 0.5},
+                      {"type": "counter", "x": 0.5, "y": 0.3, "text": "500m", "at": 0.5},
+                      {"type": "counter", "x": 0.5, "y": 0.3, "text": "1,200m", "at": 0.6}]}
+    plan = writer.finish_annotations(data, 4.0, scene_text="다리 길이는 무려 ==1,200m== 예요")
+    assert [m["text"] for m in plan["marks"]] == ["1,200m"]
+    assert writer.counter_value("약 1,200년") == ("약 ", 1200.0, 0, "년")
+    assert writer.counter_value("3.5배") == ("", 3.5, 1, "배")
+
+
+def test_card_never_zooms():
+    plan = writer.finish_annotations({"focus": {"x": 0.5, "y": 0.5, "zoom": 1.5}, "marks": []}, 3.0, "card")
+    assert plan["focus"]["zoom"] == 1.0
+
+
+def _picture(path: Path, size=(900, 1600), color="gray") -> Path:
+    Image.new("RGB", size, color).save(path)
+    return path
+
+
+@pytest.mark.parametrize("answer", ["모르겠어요", "[1, 2]", '{"marks": "동그라미"}', ""])
+def test_strange_answer_means_no_marks(tmp_path, answer):
+    picture = _picture(tmp_path / "p.jpg")
+    plan = writer.plan_annotations("이 다리는", picture, 4.0, ask=lambda prompt, image: answer)
+    assert plan == writer.empty_annotations()
+
+
+def test_plan_annotations_sends_picture_and_scene_text(tmp_path):
+    picture = _picture(tmp_path / "p.jpg", (2000, 3000))
+    seen = {}
+
+    def ask(prompt, image):
+        seen.update(prompt=prompt, image=image)
+        return "```json\n" + json.dumps(GOOD, ensure_ascii=False) + "\n```"
+
+    plan = writer.plan_annotations("이 ==주탑== 높이가", picture, 4.0, ask=ask)
+    assert plan["marks"] and plan["focus"]["zoom"] == 1.3
+    assert "이 주탑 높이가" in seen["prompt"] and "0~2개" in seen["prompt"]
+    with Image.open(io.BytesIO(seen["image"])) as sent:
+        assert sent.format == "JPEG" and max(sent.size) == writer.PLAN_IMAGE_SIDE  # 줄여 보낸다
+
+
+def test_fake_provider_plans_nothing_without_calling(tmp_path):
+    picture = _picture(tmp_path / "p.jpg")
+    assert writer.plan_annotations("글", picture, 3.0) == writer.empty_annotations()  # 시험은 AI_PROVIDER=fake
+
+
+def test_claude_gets_picture_inline_with_tools_off(monkeypatch):
+    seen = {}
+    lines = [{"type": "system", "subtype": "init"},
+             {"type": "assistant", "message": {"content": [{"type": "text", "text": "..."}]}},
+             {"type": "result", "is_error": False, "result": json.dumps(GOOD)}]
+
+    def run(cmd, **kwargs):
+        seen.update(cmd=cmd, **kwargs)
+        return subprocess.CompletedProcess(cmd, 0, "\n".join(json.dumps(x) for x in lines), "")
+
+    monkeypatch.setattr(get_settings(), "claude_code_oauth_token", "sk-ant-oat01-SECRETSECRETSECRET")
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/claude")
+    monkeypatch.setattr(subprocess, "run", run)
+    answer = writer._claude_with_image("지시문", b"\xff\xd8jpeg")
+    assert json.loads(answer) == GOOD
+    cmd = seen["cmd"]
+    assert cmd[cmd.index("--tools") + 1] == ""  # 도구는 그대로 끈다(파일을 읽게 하지 않는다)
+    assert cmd[cmd.index("--input-format") + 1] == "stream-json"
+    assert cmd[cmd.index("--output-format") + 1] == "stream-json" and "--verbose" in cmd
+    message = json.loads(seen["input"])
+    image, text = message["message"]["content"]
+    assert base64.b64decode(image["source"]["data"]) == b"\xff\xd8jpeg" and text["text"] == "지시문"
+    assert seen["env"]["HOME"] == seen["cwd"]
+
+
+def test_claude_limit_error_is_raised(monkeypatch):
+    def run(cmd, **kwargs):
+        return subprocess.CompletedProcess(cmd, 1, json.dumps({"type": "result", "is_error": True,
+                                                               "result": "usage limit reached"}), "")
+
+    monkeypatch.setattr(get_settings(), "claude_code_oauth_token", "sk-ant-oat01-SECRET")
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/claude")
+    monkeypatch.setattr(subprocess, "run", run)
+    with pytest.raises(claude_code.ClaudeLimitError):
+        writer._claude_with_image("지시문", b"x")
+
+
+# ---------- 자리 맞추기(자막 띠 피하기) ----------
+
+def _band_free(box) -> bool:
+    return box[3] <= explain.BAND_TOP or box[1] >= explain.BAND_BOTTOM
+
+
+def test_band_is_caption_band():
+    assert explain.BAND_TOP < explain.CAPTION_CENTER - explain.CAPTION_BAND / 2
+    assert explain.BAND_BOTTOM > explain.CAPTION_CENTER + explain.CAPTION_BAND / 2
+
+
+def test_label_in_caption_band_moves_out():
+    spot = explain.place_static(300, 90, 540, explain.CAPTION_CENTER - 20)  # 띠 한가운데(약간 위)
+    assert spot is not None
+    assert _band_free((spot[0], spot[1], spot[0] + 300, spot[1] + 90))
+    assert spot[1] + 90 <= explain.BAND_TOP  # 대상이 띠 가운데보다 위면 띠 위로
+    low = explain.place_static(300, 90, 540, explain.CAPTION_CENTER + 40)
+    assert low[1] >= explain.BAND_BOTTOM
+    edge = explain.place_static(300, 90, 5, 400)  # 화면 밖으로 나가지 않는다
+    assert edge[0] >= explain.EDGE
+
+
+def _job(tmp_path, photo: Path, seconds=4.0, index=0, count=2):
+    scene = clip_render.SceneInput(photo=photo, text="글", seconds=seconds)
+    prepared = tmp_path / f"prepared-{index}.jpg"
+    clip_render.prepare_photo(photo, prepared)
+    return clip_render.SceneJob(index=index, count=count, scene=scene, photo=prepared, start=0.0, total=8.0,
+                                workdir=tmp_path)
+
+
+@pytest.mark.parametrize("size", [(900, 1600), (1600, 1200), (1080, 1920)], ids=["portrait", "wide", "tall"])
+def test_marks_in_caption_band_are_moved_out_by_camera(tmp_path, size):
+    """대상이 자막 띠 높이(화면 55~60%)에 있어도 카메라를 옮겨 동그라미·화살표가 띠를 피한다(나타난 때와 장면 끝 둘 다)."""
+    _font_or_skip()
+    job = _job(tmp_path, _picture(tmp_path / "p.jpg", size))
+    plan = {"focus": {"x": 0.5, "y": 0.575, "zoom": 1.0},
+            "marks": [{"type": "circle", "x": 0.5, "y": 0.575, "text": "여기", "at": 0.5},
+                      {"type": "arrow", "x": 0.6, "y": 0.6, "text": "", "at": 1.5}]}
+    frames = clip_render.scene_frames(4.0)
+    camera, marks = explain.prepare_marks(job, plan, frames, card=False)
+    assert [m.kind for m in marks] == ["circle", "arrow"]
+    for mark in marks:
+        for n in (round(mark.at * clip_render.FPS), frames - 1):
+            x, y = camera.screen(*mark.point, n)
+            box = (x - mark.anchor[0], y - mark.anchor[1],
+                   x - mark.anchor[0] + mark.image.width, y - mark.anchor[1] + mark.image.height)
+            assert explain.fits(box) and _band_free(box)
+
+
+def test_camera_expressions_match_python_positions():
+    camera = explain.Camera(frames=120, zoom=1.4, cx=0.3, cy=0.7)
+    z, left, top = camera.exprs("n")
+    for n in (0, 10, 24, 60, 119):
+        env = {"n": n, "clip": lambda v, lo, hi: min(max(v, lo), hi)}
+        values = [eval(e.replace("^", "**"), {}, env) for e in (z, left, top)]
+        assert values == pytest.approx(list(camera.state(n)), abs=1e-6)
+
+
+def test_video_scene_has_no_marks(tmp_path):
+    video = tmp_path / "v.mp4"
+    video.write_bytes(b"")
+    explain.write_marks(tmp_path, 0, video, GOOD)
+    scene = clip_render.SceneInput(photo=video, text="영상", seconds=3.0, video=True, duration=3.0)
+    job = clip_render.SceneJob(index=0, count=1, scene=scene, photo=video, start=0.0, total=3.0, workdir=tmp_path)
+    assert explain.read_marks(job) is None
+
+
+def test_marks_for_other_picture_are_ignored(tmp_path):
+    job = _job(tmp_path, _picture(tmp_path / "p.jpg"))
+    explain.write_marks(tmp_path, 0, tmp_path / "other.jpg", GOOD)
+    assert explain.read_marks(job) is None
+    explain.write_marks(tmp_path, 0, tmp_path / "p.jpg", GOOD)
+    assert explain.read_marks(job)["marks"] == GOOD["marks"]
+
+
+def test_input_cap_trims_marks(tmp_path):
+    """자막 조각이 많아 장면 입력이 상한에 닿으면 표시를 버린다(자막은 그대로)."""
+    _font_or_skip()
+    style = explain.ExplainStyle(sf_render.look())
+    photo = _picture(tmp_path / "p.jpg")
+    words = [f"낱말{k}" for k in range(explain.INPUTS_MAX)]
+    chunks = tuple((k * 0.2, k * 0.2 + 0.2, word) for k, word in enumerate(words))
+    scene = clip_render.SceneInput(photo=photo, text=" ".join(words), seconds=len(words) * 0.2, chunks=chunks)
+    prepared = tmp_path / "prepared.jpg"
+    clip_render.prepare_photo(photo, prepared)
+    job = clip_render.SceneJob(index=0, count=2, scene=scene, photo=prepared, start=0.0, total=9.0, workdir=tmp_path)
+    explain.write_marks(tmp_path, 0, photo, GOOD)
+    cmd = style.segment("ffmpeg", job)
+    assert cmd.count("-i") >= explain.INPUTS_MAX
+    assert not any("mark-0-" in part for part in cmd)
+    few = clip_render.SceneInput(photo=photo, text="짧은 글", seconds=3.0, chunks=((0.1, 2.9, "짧은 글"),))
+    job = clip_render.SceneJob(index=0, count=2, scene=few, photo=prepared, start=0.0, total=9.0, workdir=tmp_path)
+    cmd = style.segment("ffmpeg", job)
+    assert sum("mark-0-" in part for part in cmd) == 2 and cmd.count("-i") <= explain.INPUTS_MAX
+
+
+# ---------- 계획 저장·재사용 ----------
+
+def _data(tmp_path, kinds=(models.SF_ASSET_UPLOAD, models.SF_ASSET_UPLOAD_VIDEO)) -> tuple[jobs.RenderJob, list]:
+    scenes, visuals, inputs = [], {}, []
+    for n, kind in enumerate(kinds, start=1):
+        path = _picture(tmp_path / f"scene-{n}.jpg")
+        scenes.append({"n": n, "text": f"장면 {n} 글", "seconds": 3.0, "visual": {"kind": kind}})
+        visuals[n] = jobs.Visual(kind, f"x/{n}.jpg", 3.0 if kind == models.SF_ASSET_UPLOAD_VIDEO else 0.0)
+        inputs.append(clip_render.SceneInput(photo=path, text=scenes[-1]["text"], seconds=3.0,
+                                             video=kind == models.SF_ASSET_UPLOAD_VIDEO))
+    return jobs.RenderJob(7, scenes, visuals, "", None), inputs
+
+
+def test_plan_marks_asks_once_and_reuses_saved_plan(tmp_path):
+    data, inputs = _data(tmp_path)
+    calls = []
+
+    def plan(text, path, seconds, kind):
+        calls.append(text)
+        return writer.finish_annotations(GOOD, seconds)
+
+    work = tmp_path / "work"
+    work.mkdir()
+    fresh = {}
+    counts = sf_render.plan_marks(data, inputs, work, fresh, plan)
+    assert calls == ["장면 1 글"]  # 영상 조각 장면은 묻지 않는다
+    assert counts["planned"] == 1 and counts["marks"] == 2
+    assert explain.marks_path(work, 0).is_file() and not explain.marks_path(work, 1).exists()
+    assert set(fresh) == {1} and fresh[1]["key"] == sf_render.annotation_key(inputs[0].photo, "장면 1 글")
+
+    data.scenes[0]["annotations"] = fresh[1]  # RenderStep.save가 남긴 것
+    again = {}
+    counts = sf_render.plan_marks(data, inputs, tmp_path / "work", again, plan)
+    assert calls == ["장면 1 글"] and counts["reused"] == 1 and again == {}
+
+    _picture(inputs[0].photo, color="white")  # 그림이 바뀌면 다시 계획
+    sf_render.plan_marks(data, inputs, work, again, plan)
+    assert len(calls) == 2 and 1 in again
+
+
+def test_plan_marks_failure_renders_without_marks_and_stops_on_limit(tmp_path):
+    data, inputs = _data(tmp_path, (models.SF_ASSET_UPLOAD, models.SF_ASSET_GEN_IMAGE, models.SF_ASSET_CARD))
+    calls = []
+
+    def plan(text, path, seconds, kind):
+        calls.append(kind)
+        raise claude_code.ClaudeLimitError("한도")
+
+    work = tmp_path / "work"
+    work.mkdir()
+    fresh = {}
+    counts = sf_render.plan_marks(data, inputs, work, fresh, plan)
+    assert calls == [""] and counts["failed"] == 1  # 한도에 걸리면 남은 장면은 묻지 않는다
+    assert fresh == {} and not list(work.glob(f"{explain.MARKS_PREFIX}*"))
+
+    def broken(text, path, seconds, kind):
+        calls.append(kind)
+        raise RuntimeError("뜻밖의 오류")
+
+    counts = sf_render.plan_marks(data, inputs, work, {}, broken)
+    assert counts["failed"] == 3 and calls[-1] == "card"  # 다른 오류는 장면마다 따로, 렌더는 막지 않는다
+
+
+def test_render_step_save_stores_new_plans_in_scenes(monkeypatch):
+    step = jobs.RenderStep()
+    monkeypatch.setattr(jobs, "files_after_commit", lambda *args, **kwargs: None)
+    monkeypatch.setattr(step, "done", lambda sf, new: None)
+    sf = SimpleNamespace(video_path="", video_seconds=0.0,
+                         scenes=[{"n": 1, "text": "가"}, {"n": 2, "text": "나", "annotations": {"key": "old"}}])
+    plan = {"key": "k1", "focus": None, "marks": []}
+    step.save(None, sf, None, sf_render.Rendered("shortforms/1/video.mp4", 8.0, {1: plan}))
+    assert (sf.video_path, sf.video_seconds) == ("shortforms/1/video.mp4", 8.0)
+    assert sf.scenes[0]["annotations"] == plan and sf.scenes[1]["annotations"] == {"key": "old"}
+    step.save(None, sf, None, ("shortforms/1/video2.mp4", 9.0))  # 예전 꼴(계획 없음)도 그대로
+    assert sf.video_path == "shortforms/1/video2.mp4"
+    assert sf_render.Rendered("a", 1.0) == ("a", 1.0)
+
+
+# ---------- 실제 영상(ffmpeg) ----------
+
+def _frame(video: Path, at: float, out: Path) -> Image.Image:
+    subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-ss", f"{at:.3f}", "-i", str(video),
+                    "-frames:v", "1", str(out)], check=True)
+    return Image.open(out).convert("RGB")
+
+
+def _red(image: Image.Image, top: int, bottom: int) -> int:
+    band = image.crop((0, top, image.width, bottom)).resize((image.width // 4, max((bottom - top) // 4, 1)))
+    data = band.tobytes()
+    return sum(1 for k in range(0, len(data), 3) if data[k] > 170 and data[k + 1] < 90 and data[k + 2] < 90)
+
+
+def _render_scene(tmp_path, name: str, plan: dict | None) -> Path:
+    work = tmp_path / f"work-{name}"
+    photo = tmp_path / "gray.jpg"
+    if not photo.exists():
+        _picture(photo, (900, 1600), (128, 128, 128))
+    if plan is not None:
+        work.mkdir(parents=True, exist_ok=True)
+        explain.write_marks(work, 0, photo, plan)
+    scene = clip_render.SceneInput(photo=photo, text="이 다리 / 높이는 / 300m", seconds=3.0,
+                                   chunks=((0.1, 1.0, "이 다리"), (1.0, 2.0, "높이는"), (2.0, 2.95, "300m")))
+    out = tmp_path / f"{name}.mp4"
+    clip_render.render([scene], None, out, work, sf_render.look(), sound="music")
+    return out
+
+
+@needs_ffmpeg
+def test_real_render_draws_red_marks_outside_caption_band(tmp_path):
+    _font_or_skip()
+    focus_only = {"focus": {"x": 0.5, "y": 0.4, "zoom": 1.2}, "marks": []}
+    marked = {"focus": {"x": 0.5, "y": 0.4, "zoom": 1.2},
+              "marks": [{"type": "circle", "x": 0.5, "y": 0.35, "text": "", "at": 1.0},
+                        {"type": "counter", "x": 0.5, "y": 0.2, "text": "300m", "at": 1.2}]}
+    plain = _render_scene(tmp_path, "plain", focus_only)
+    drawn = _render_scene(tmp_path, "drawn", marked)
+    before_a, before_b = _frame(plain, 0.5, tmp_path / "a0.png"), _frame(drawn, 0.5, tmp_path / "b0.png")
+    after_a, after_b = _frame(plain, 2.5, tmp_path / "a1.png"), _frame(drawn, 2.5, tmp_path / "b1.png")
+    assert _red(before_b, 0, 1920) == 0  # 나타나기 전에는 없다(같은 카메라)
+    assert _red(after_a, 0, 1920) == 0
+    assert _red(after_b, 0, explain.BAND_TOP) > 50  # 표시가 들어간 프레임은 표시 없는 프레임과 다르다
+    diff = sum(abs(a - b) for a, b in zip(after_a.resize((108, 192)).tobytes(), after_b.resize((108, 192)).tobytes()))
+    assert diff > 2000
+    assert _red(after_b, explain.BAND_TOP, explain.BAND_BOTTOM) == 0  # 자막 띠와 겹치지 않는다
+
+
+@needs_ffmpeg
+def test_real_render_job_plans_marks_and_logs(monkeypatch, caplog):
+    _font_or_skip()
+    folder = jobs.shortform_dir(9191)
+    folder.mkdir(parents=True, exist_ok=True)
+    photo = _picture(folder / "scene-1.jpg", (900, 1600), (90, 120, 160))
+    relative = photo.relative_to(Path(get_settings().upload_dir)).as_posix()
+    scenes = [{"n": 1, "text": "이 ==주탑== 높이가", "seconds": 2.5, "visual": {"kind": models.SF_ASSET_UPLOAD}},
+              {"n": 2, "text": "카드 장면", "seconds": 2.0, "visual": {"kind": models.SF_ASSET_CARD}}]
+    data = jobs.RenderJob(9191, scenes, {1: jobs.Visual(models.SF_ASSET_UPLOAD, relative, 0.0),
+                                         2: jobs.Visual(models.SF_ASSET_CARD, "", 0.0)}, "", None)
+    asked = []
+    monkeypatch.setattr(writer, "plan_annotations",
+                        lambda text, path, seconds, kind: asked.append(kind) or writer.finish_annotations(GOOD, seconds, kind))
+    with caplog.at_level("INFO", logger="worker"):
+        result = jobs.render_video(data)
+    path, seconds = result
+    assert (Path(get_settings().upload_dir) / path).is_file() and seconds == pytest.approx(4.5, abs=0.05)
+    assert asked == ["", "card"] and set(result.annotations) == {1, 2}
+    assert result.annotations[2]["focus"]["zoom"] == 1.0  # 카드는 확대하지 않는다
+    finished = next(r.getMessage() for r in caplog.records if "shortform render finished" in r.getMessage())
+    assert "mark(s)" in finished and "ffmpeg peak" in finished

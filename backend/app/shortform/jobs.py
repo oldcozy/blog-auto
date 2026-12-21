@@ -713,7 +713,7 @@ class RenderJob:
 def render_video(data: RenderJob) -> tuple[str, float]:
     """영상 만들기 자리(이슈 #5): 숏폼 장면 → clips.render.SceneInput(영상 조각은 video=True·duration=seconds, 그림은 photo)
     → clips.render.render()(영상 장면은 기존 video_chain), 새 스타일 explain. (업로드 폴더 기준 영상 경로, 길이 초)를 돌려준다.
-    실제 일은 app/shortform/render.py(render_job)."""
+    실제 일은 app/shortform/render.py(render_job). 돌려준 값의 .annotations(있으면)는 새로 정한 주석 계획(이슈 #91)."""
     from app.shortform import render as shortform_render
 
     return shortform_render.render_job(data)
@@ -747,6 +747,13 @@ class RenderStep(Step):
     def save(self, session, sf, data, result):
         old = sf.video_path
         sf.video_path, sf.video_seconds = result
+        annotations = getattr(result, "annotations", None) or {}
+        if annotations:  # 새로 정한 주석 계획을 장면 데이터에 남겨 다시 만들 때 쓴다(이슈 #91)
+            sf.scenes = [
+                {**scene, "annotations": annotations[int(scene.get("n") or index)]}
+                if int(scene.get("n") or index) in annotations else scene
+                for index, scene in enumerate(sf.scenes or [], start=1)
+            ]
         # 예전 영상은 커밋한 뒤에 지우고(#84), 커밋되지 않으면 새로 만든 영상을 지운다
         files_after_commit(session, stale=[old] if old and old != sf.video_path else [], fresh=[sf.video_path])
         self.done(sf, models.SF_FINAL_REVIEW)
