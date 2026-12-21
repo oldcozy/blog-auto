@@ -7,9 +7,11 @@ import { shortformApi } from "@/lib/api";
 import css from "../shortform.module.css";
 import { colorCounts, secondsLabel } from "../shortformText";
 import type { StepProps } from "./common";
+import { MuseVoiceCard } from "./MuseVoiceCard";
 
-/** 영상: 미리 보기, 확인 목록(사실 색 요약·AI 표시), [최종 승인](③), [되돌리기]. */
-export function VideoStep({ sf, canEdit, busy, run, go }: StepProps) {
+/** 영상: 미리 보기, 뮤즈 목소리(목소리 없이 만든 영상, #95), 확인 목록(사실 색 요약·AI 표시), [최종 승인](③), [되돌리기]. */
+export function VideoStep(props: StepProps) {
+  const { sf, canEdit, busy, run, go } = props;
   const counts = colorCounts(sf.research.claims ?? []);
   const confirmed = (sf.research.claims ?? []).filter((c) => c.color === "yellow" && c.confirmed).length;
   const aiImages = sf.assets.filter((a) => a.ai_generated && a.status !== "rejected").length;
@@ -37,6 +39,8 @@ export function VideoStep({ sf, canEdit, busy, run, go }: StepProps) {
           </p>
         )}
       </section>
+
+      <MuseVoiceCard {...props} />
 
       {sf.has_video && (
         <section className="card" aria-labelledby="check-heading">
