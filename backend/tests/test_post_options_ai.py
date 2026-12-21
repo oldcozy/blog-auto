@@ -123,9 +123,6 @@ def test_worker_sends_display_paths(client: TestClient, monkeypatch):
 
     monkeypatch.setattr(worker, "get_provider", lambda: Provider())
     monkeypatch.setattr(images, "display_path", lambda photo: Path(f"/shown/{photo.id}.jpg"), raising=False)
-    while worker.process_one():  # 앞 시험이 남긴 대기 글은 이 시험의 제공자로 처리하지 않는다(병렬 나눔 순서 문제)
-        pass
-    sent.clear()
     post = client.post("/api/posts", files=_photo(2), data={"place": "공간"}).json()
     _drain(client, post["id"])
     assert sent == [[Path(f"/shown/{p['id']}.jpg") for p in post["photos"]]]
