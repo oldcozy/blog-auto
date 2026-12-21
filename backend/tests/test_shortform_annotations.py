@@ -205,6 +205,44 @@ def test_marks_in_caption_band_are_moved_out_by_camera(tmp_path, size):
             assert explain.fits(box) and _band_free(box)
 
 
+@pytest.mark.parametrize("size", [(900, 1600), (1200, 1500), (2251, 3000), (1600, 1200), (3000, 1000), (1500, 2000)],
+                         ids=["portrait", "square-ish", "edge-0.75", "landscape", "very-wide", "near-fit"])
+def test_picture_point_matches_prepared_photo(tmp_path, size):
+    """그림 비율 좌표 → prepare_photo가 만든 그림 픽셀이 실제로 같은 자리(경계 비율 0.75 근처 포함)."""
+    for fx, fy in ((0.3, 0.5), (0.7, 0.35)):
+        image = Image.new("RGB", size, (128, 128, 128))
+        r = max(size) // 40
+        x, y = round(fx * size[0]), round(fy * size[1])
+        image.paste((250, 20, 20), (x - r, y - r, x + r, y + r))
+        photo = tmp_path / "dot.jpg"
+        image.save(photo, quality=95)
+        prepared = tmp_path / "prepared.jpg"
+        clip_render.prepare_photo(photo, prepared)
+        with Image.open(prepared) as made:
+            px, py = explain.picture_point(clip_render.drawing.open_photo(photo, 512).size, fx, fy, made.width)
+            red, green, _ = made.convert("RGB").getpixel((round(px), round(py)))
+        assert red > 200 and green < 80
+
+
+def test_wide_photo_is_cropped_even_at_left_edge(tmp_path):
+    """넓은 그림은 focus가 왼쪽 끝이어도(crop_x 0) 화면 비율로 잘라 쓴다(안 자르면 zoompan이 옆으로 찌그러뜨린다)."""
+    _font_or_skip()
+    job = _job(tmp_path, _picture(tmp_path / "p.jpg", (1200, 1500)))
+    plan = {"focus": {"x": 0.1, "y": 0.3, "zoom": 1.2},
+            "marks": [{"type": "circle", "x": 0.2, "y": 0.3, "text": "", "at": 0.5}]}
+    camera, marks = explain.prepare_marks(job, plan, clip_render.scene_frames(3.0), card=False)
+    assert camera.crop_x == 0 and f"crop={explain.REGION_W}:{explain.REGION_H}:0:0," in camera.source()
+    portrait = _job(tmp_path, _picture(tmp_path / "q.jpg", (900, 1600)), index=1)
+    camera, _ = explain.prepare_marks(portrait, plan, clip_render.scene_frames(3.0), card=False)
+    assert camera.crop_x is None and "crop=" not in camera.source()
+
+
+def test_overlay_uses_same_frame_number_as_zoompan():
+    camera = explain.Camera(frames=90, zoom=1.3, cx=0.3, cy=0.4)
+    x, _ = camera.screen_exprs(100, 200, explain.OVERLAY_FRAME)
+    assert "(t*30)" in x and "n/" not in x
+
+
 def test_camera_expressions_match_python_positions():
     camera = explain.Camera(frames=120, zoom=1.4, cx=0.3, cy=0.7)
     z, left, top = camera.exprs("n")
@@ -312,7 +350,25 @@ def test_plan_marks_failure_renders_without_marks_and_stops_on_limit(tmp_path):
         raise RuntimeError("뜻밖의 오류")
 
     counts = sf_render.plan_marks(data, inputs, work, {}, broken)
-    assert counts["failed"] == 3 and calls[-1] == "card"  # 다른 오류는 장면마다 따로, 렌더는 막지 않는다
+    assert counts["failed"] == 3 and calls[-1] == "card"  # Claude 밖의 뜻밖의 오류는 장면마다 따로, 렌더는 막지 않는다
+
+    def slow(text, path, seconds, kind):
+        calls.append("slow")
+        raise claude_code.ClaudeError("Claude가 90초 안에 답하지 않았어요.")
+
+    counts = sf_render.plan_marks(data, inputs, work, {}, slow)
+    assert counts["failed"] == 1 and calls.count("slow") == 1  # 시간 초과 같은 Claude 오류도 한 번이면 멈춘다
+
+
+def test_plan_marks_stops_after_time_budget(tmp_path, monkeypatch):
+    data, inputs = _data(tmp_path, (models.SF_ASSET_UPLOAD, models.SF_ASSET_UPLOAD))
+    clock = iter([0.0, 1.0, sf_render.PLAN_BUDGET_SECONDS + 1.0])
+    monkeypatch.setattr(sf_render.time, "monotonic", lambda: next(clock))
+    calls = []
+    work = tmp_path / "work"
+    work.mkdir()
+    sf_render.plan_marks(data, inputs, work, {}, lambda *args: calls.append(1) or writer.empty_annotations())
+    assert calls == [1]
 
 
 def test_render_step_save_stores_new_plans_in_scenes(monkeypatch):
@@ -400,3 +456,32 @@ def test_real_render_job_plans_marks_and_logs(monkeypatch, caplog):
     assert result.annotations[2]["focus"]["zoom"] == 1.0  # 카드는 확대하지 않는다
     finished = next(r.getMessage() for r in caplog.records if "shortform render finished" in r.getMessage())
     assert "mark(s)" in finished and "ffmpeg peak" in finished
+
+
+def test_render_falls_back_without_marks_when_ffmpeg_rejects_them(tmp_path, monkeypatch):
+    """표시 때문에 렌더가 실패하면 표시를 지우고 한 번 더 만든다(이번 계획은 저장하지 않는다). 표시가 없을 때 실패는 그대로."""
+    folder = jobs.shortform_dir(9192)
+    folder.mkdir(parents=True, exist_ok=True)
+    photo = _picture(folder / "scene-1.jpg")
+    relative = photo.relative_to(Path(get_settings().upload_dir)).as_posix()
+    data = jobs.RenderJob(9192, [{"n": 1, "text": "글", "seconds": 2.0, "visual": {"kind": models.SF_ASSET_UPLOAD}}],
+                          {1: jobs.Visual(models.SF_ASSET_UPLOAD, relative, 0.0)}, "", None)
+    monkeypatch.setattr(writer, "plan_annotations", lambda *args: writer.finish_annotations(GOOD, 2.0))
+    seen = []
+
+    def render(inputs, music, out, workdir, look, sound, voice):
+        has_marks = bool(list(Path(workdir).glob(f"{explain.MARKS_PREFIX}*")))
+        seen.append(has_marks)
+        if has_marks:
+            raise clip_render.RenderError("필터 오류")
+        Path(out).write_bytes(b"mp4")
+        return clip_render.RenderResult(path=out, seconds=2.0, bytes=3, elapsed=0.1, peak_mb=10.0)
+
+    monkeypatch.setattr(sf_render.clip_render, "render", render)
+    result = sf_render.render_job(data)
+    assert seen == [True, False] and result.annotations == {}
+    monkeypatch.setattr(writer, "plan_annotations", lambda *args: writer.empty_annotations())
+    monkeypatch.setattr(sf_render.clip_render, "render",
+                        lambda *args, **kwargs: (_ for _ in ()).throw(clip_render.RenderError("다른 오류")))
+    with pytest.raises(sf_render.AIError, match="다른 오류"):
+        sf_render.render_job(data)

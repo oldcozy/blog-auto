@@ -245,6 +245,8 @@ def _children_peak_mb() -> float:
 
 # ---------- 주석 계획(이슈 #91) ----------
 
+PLAN_BUDGET_SECONDS = 240  # 영상 한 편의 주석 계획에 쓸 시간 상한(넘으면 남은 장면은 표시 없이)
+
 def annotation_key(path: Path, text: str) -> str:
     """주석 계획을 다시 쓸 수 있는지 가리는 열쇠: 그림 내용 + 장면 글(둘 중 하나라도 바뀌면 다시 계획)."""
     digest = hashlib.sha1()
@@ -271,13 +273,15 @@ def plan_marks(data: jobs.RenderJob, inputs: list[clip_render.SceneInput], workd
                fresh: dict | None = None, plan=None) -> dict:
     """그림·카드 장면마다 주석 계획을 정해 작업 폴더에 둔다(style_explain.write_marks). 저장된 계획(열쇠 같음)은 그대로,
     없으면 Claude에 묻는다(plan(text, path, seconds, kind) → 계획, 시험용). 새로 정한 계획은 fresh[장면 번호]에
-    {key, focus, marks}로 담는다(RenderStep.save가 장면 데이터에 저장). Claude 로그인·한도 오류가 나면 남은 장면은 묻지 않는다.
+    {key, focus, marks}로 담는다(RenderStep.save가 장면 데이터에 저장). Claude 오류(로그인·한도·시간 초과·실행 실패)가
+    한 번 나거나 계획에 PLAN_BUDGET_SECONDS를 넘게 쓰면 남은 장면은 묻지 않는다(주석은 덤이라 렌더를 오래 붙잡지 않는다).
     돌려주는 것: 로그용 숫자 {planned, reused, failed, marks}."""
     plan = plan or writer.plan_annotations
     fresh = fresh if fresh is not None else {}
     counts = {"planned": 0, "reused": 0, "failed": 0, "marks": 0}
     log = {"job_id": f"shortform-{data.shortform_id}", "stage": "shortform_marks"}
     stop = False
+    started = time.monotonic()
     for index, (scene, item) in enumerate(zip(data.scenes, inputs)):
         if item.video:
             continue
@@ -292,18 +296,22 @@ def plan_marks(data: jobs.RenderJob, inputs: list[clip_render.SceneInput], workd
         result = stored_annotations(scene, key, item.seconds)
         if result is not None:
             counts["reused"] += 1
-        elif not stop:
+        elif not stop and time.monotonic() - started < PLAN_BUDGET_SECONDS:
             try:
                 result = plan(text, item.photo, item.seconds, kind)
             except Exception as exc:  # 주석은 덤: 표시 없이 렌더(저장하지 않아 다음에 다시 묻는다)
                 counts["failed"] += 1
-                stop = isinstance(exc, (claude_code.ClaudeLoginError, claude_code.ClaudeLimitError))
+                stop = isinstance(exc, claude_code.ClaudeError)
                 logger.warning(f"shortform marks not planned for scene {n}: {exc}", extra=log)
                 continue
             counts["planned"] += 1
             fresh[n] = {"key": key, **result}
         if result and (result.get("focus") or result.get("marks")):
-            style_explain.write_marks(workdir, index, item.photo, result)
+            try:
+                style_explain.write_marks(workdir, index, item.photo, result)
+            except OSError as exc:
+                logger.warning(f"shortform marks not written for scene {n}: {exc}", extra=log)
+                continue
             counts["marks"] += len(result.get("marks") or [])
     return counts
 
@@ -344,7 +352,17 @@ def render_job(data: jobs.RenderJob) -> Rendered:
         logger.info(f"shortform marks: {marks['planned']} planned, {marks['reused']} reused, {marks['failed']} failed, "
                     f"{marks['marks']} mark(s)", extra=log)
         try:
-            result = clip_render.render(inputs, None, part, workdir, look(), sound="music", voice=voice)
+            try:
+                result = clip_render.render(inputs, None, part, workdir, look(), sound="music", voice=voice)
+            except clip_render.RenderError as exc:
+                if not style_explain.clear_marks(workdir):
+                    raise
+                # 표시 때문에 실패했을 수 있다: 표시 없이 한 번 더(이번 계획은 저장하지 않는다)
+                logger.warning(f"shortform render failed with marks, retrying without: {exc}", extra=log)
+                annotations.clear()
+                marks["marks"] = 0
+                part.unlink(missing_ok=True)
+                result = clip_render.render(inputs, None, part, workdir, look(), sound="music", voice=voice)
         except clip_render.RenderError as exc:
             raise AIError(str(exc)) from exc
         os.replace(part, final)

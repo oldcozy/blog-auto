@@ -135,6 +135,15 @@ def write_marks(workdir: Path, index: int, photo: Path, plan: dict) -> None:
     marks_path(workdir, index).write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
 
 
+def clear_marks(workdir: Path) -> int:
+    """작업 폴더의 주석 계획을 모두 지운다(표시 때문에 렌더가 실패했을 때 표시 없이 다시 만들려고). 지운 개수."""
+    count = 0
+    for path in Path(workdir).glob(f"{MARKS_PREFIX}*.json"):
+        path.unlink(missing_ok=True)
+        count += 1
+    return count
+
+
 def read_marks(job: SceneJob) -> dict | None:
     """이 장면의 주석 계획(없거나 그림이 다르면 None). 영상 조각 장면은 늘 None."""
     if job.scene.video:
@@ -153,17 +162,17 @@ def read_marks(job: SceneJob) -> dict | None:
     return data
 
 
-def picture_point(size: tuple[int, int], fx: float, fy: float) -> tuple[float, float]:
-    """원래 그림(방향 바로잡은 크기 size)의 비율 좌표 → render.prepare_photo가 만든 그림의 픽셀 좌표(같은 규칙으로 계산)."""
+def picture_point(size: tuple[int, int], fx: float, fy: float, prepared_width: int = REGION_W) -> tuple[float, float]:
+    """원래 그림(방향 바로잡은 크기 size)의 비율 좌표 → render.prepare_photo가 만든 그림의 픽셀 좌표(같은 규칙으로 계산).
+    어느 규칙으로 맞췄는지는 만든 그림의 폭(prepared_width)으로 가린다(작게 연 size의 비율은 경계 0.75·2.0 근처에서 어긋날 수 있다)."""
     ow, oh = size
     ratio = ow / oh
     w, h = REGION_W, REGION_H
-    if ratio <= PORTRAIT_MAX_RATIO:  # ImageOps.fit(가운데 기준 잘라 꽉 채움)
+    if prepared_width > w + 1:  # 높이 2880, 폭은 비율대로(통째로) → 가로로 훑을 넓은 그림
+        return fx * prepared_width, fy * h
+    if ratio < (PORTRAIT_MAX_RATIO + PAN_MAX_RATIO) / 2:  # ImageOps.fit(가운데 기준 잘라 꽉 채움)
         scale = max(w / ow, h / oh)
         return fx * ow * scale - (ow * scale - w) / 2, fy * oh * scale - (oh * scale - h) / 2
-    if ratio < PAN_MAX_RATIO:  # 높이 2880, 폭은 비율대로(통째로)
-        width = max(w + 2, round(h * ratio))
-        return fx * width, fy * h
     # 너무 납작한 그림: 흐린 배경 위 가운데에 통째로(폭 w, 높이 0.8h 안)
     scale = min(w / ow, round(h * 0.8) / oh)
     fw, fh = round(ow * scale), round(oh * scale)
@@ -180,7 +189,7 @@ class Camera:
     zoom: float = 1.0
     cx: float = 0.5
     cy: float = 0.5
-    crop_x: int = 0
+    crop_x: int | None = None  # 넓은 그림이면 잘라 쓸 왼쪽(0이어도 자른다), 화면 비율 그림이면 None
     still: bool = False  # 글자 카드: 움직이지 않음
 
     @property
@@ -208,7 +217,7 @@ class Camera:
         return (px - left) * k, (py - top) * k
 
     def exprs(self, var: str) -> tuple[str, str, str]:
-        """(배율, 왼쪽, 위) ffmpeg 식. var는 zoompan이면 on, overlay면 n."""
+        """(배율, 왼쪽, 위) ffmpeg 식. var는 zoompan이면 on, overlay면 OVERLAY_FRAME(t·FPS)."""
         if self.still:
             return "1", "0", "0"
         u = f"min(max({var}/{self.ease},0),1)"
@@ -226,7 +235,7 @@ class Camera:
     def source(self) -> str:
         """[0:v](준비한 그림) → [p]."""
         z, left, top = self.exprs("on")
-        crop = f"crop={REGION_W}:{REGION_H}:{self.crop_x}:0," if self.crop_x else ""
+        crop = f"crop={REGION_W}:{REGION_H}:{self.crop_x}:0," if self.crop_x is not None else ""
         return (f"[0:v]{crop}zoompan=z='{z}':x='{left}':y='{top}':d={self.frames}:s={WIDTH}x{HEIGHT}:fps={FPS},"
                 f"setsar=1,format=yuv420p[p]")
 
@@ -399,7 +408,7 @@ def _grid(want: float) -> list[float]:
     return sorted((k / 20 for k in range(21)), key=lambda value: (abs(value - want), value))
 
 
-def plan_camera(frames: int, focus: dict | None, anchored: list, still: bool, crop_x: int,
+def plan_camera(frames: int, focus: dict | None, anchored: list, still: bool, crop_x: int | None,
                 want: tuple[float, float]) -> tuple[Camera, list[Sprite], list]:
     """자막 띠를 피하는 카메라와 표시 모양을 고른다. 맞는 것이 없으면 뒤의 표시부터 하나씩 버린다.
     (카메라, 고른 모양들, 남은 표시들)."""
@@ -433,15 +442,16 @@ def prepare_marks(job: SceneJob, plan: dict, frames: int, card: bool) -> tuple[C
     marks = [m for m in plan.get("marks") or [] if isinstance(m, dict)]
     fx, fy = (focus["x"], focus["y"]) if focus else (
         (sum(m["x"] for m in marks) / len(marks), sum(m["y"] for m in marks) / len(marks)) if marks else (0.5, 0.5))
-    focus_px = picture_point(size, fx, fy)
-    crop_x = 0
-    if prepared_width > REGION_W + 1:  # 넓은 그림: focus 둘레를 화면 비율로 잘라 쓴다
+    focus_px = picture_point(size, fx, fy, prepared_width)
+    crop_x = None
+    if prepared_width > REGION_W + 1:  # 넓은 그림: focus 둘레를 화면 비율로 잘라 쓴다(왼쪽 끝 0이어도 자른다)
         crop_x = round(min(max(focus_px[0] - REGION_W / 2, 0), prepared_width - REGION_W))
-    want = (min(max((focus_px[0] - crop_x) / REGION_W, 0.0), 1.0), min(max(focus_px[1] / REGION_H, 0.0), 1.0))
+    shift = crop_x or 0
+    want = (min(max((focus_px[0] - shift) / REGION_W, 0.0), 1.0), min(max(focus_px[1] / REGION_H, 0.0), 1.0))
     anchored, loose = [], []
     for mark in marks:
-        px, py = picture_point(size, mark["x"], mark["y"])
-        point = (px - crop_x, py)
+        px, py = picture_point(size, mark["x"], mark["y"], prepared_width)
+        point = (px - shift, py)
         if not (0 <= point[0] <= REGION_W and 0 <= point[1] <= REGION_H):
             continue  # 잘라 낸 부분에 있는 대상
         text = str(mark.get("text") or "")
@@ -480,6 +490,10 @@ def prepare_marks(job: SceneJob, plan: dict, frames: int, card: bool) -> tuple[C
     return camera, placed
 
 
+# overlay에서 zoompan의 on(0부터)과 같은 프레임 번호. overlay의 n은 ffmpeg 6.1에서 첫 프레임이 1이라 한 프레임 앞선다
+OVERLAY_FRAME = f"(t*{FPS})"
+
+
 def mark_filters(mark: PlacedMark, number: int, png: Path, camera: Camera, current: str, loop: str
                  ) -> tuple[list[str], list[str], str]:
     """표시 하나의 (입력, 필터 줄들, 다음 이름). 나타나기: 알파 0 → 1(MARK_APPEAR초) + 미끄러져 들어오기."""
@@ -499,7 +513,7 @@ def mark_filters(mark: PlacedMark, number: int, png: Path, camera: Camera, curre
         mark.image.save(png, "PNG", compress_level=1)
         chain = f"[{number}:v]format=rgba,{loop},{fade}[m{number}]"
     if mark.kind in ("circle", "arrow"):
-        x, y = camera.screen_exprs(*mark.point, "n")
+        x, y = camera.screen_exprs(*mark.point, OVERLAY_FRAME)
         x, y = f"{x}-{mark.anchor[0]}", f"{y}-{mark.anchor[1]}"
     else:
         x, y = str(mark.spot[0]), str(mark.spot[1])
@@ -564,28 +578,25 @@ class ExplainStyle(StoryStyle):
                     png = job.workdir / f"chunk-{job.index}-{chunk_index}-{piece}.png"
                     self.chunk_png(png_text, png, scale, reading)
                     captions_list.append((png, a, b, last and b >= end - 1e-6))
-        camera, marks = None, []
+        camera, inputs, mark_parts, current = None, [], [], "p"
         plan = read_marks(job)
         if plan is not None:
             try:
                 camera, marks = prepare_marks(job, plan, frames, is_card(job.scene.photo, job.workdir))
-            except (OSError, ValueError, KeyError, TypeError) as exc:  # 주석은 덤: 못 그리면 지금처럼
+                room = max(INPUTS_MAX - 1 - len(captions_list) - (1 if last_scene else 0), 0)
+                if len(marks) > room:
+                    logger.info(f"shortform marks trimmed for scene {job.index + 1}: {len(marks)} → {room} (input cap)")
+                    marks = marks[:room]
+                for k, mark in enumerate(marks, start=1):  # 표시는 자막 아래 층
+                    more, lines, current = mark_filters(mark, k, job.workdir / f"mark-{job.index}-{k}.png", camera,
+                                                        current, loop)
+                    inputs += more
+                    mark_parts += lines
+            except Exception as exc:  # 주석은 덤: 못 그리면 지금처럼(컷 + 자막만)
                 logger.warning(f"shortform marks skipped for scene {job.index + 1}: {exc}")
-                camera, marks = None, []
-            room = INPUTS_MAX - 1 - len(captions_list) - (1 if last_scene else 0)
-            if len(marks) > max(room, 0):
-                logger.info(f"shortform marks trimmed for scene {job.index + 1}: {len(marks)} → {max(room, 0)} (input cap)")
-                marks = marks[:max(room, 0)]
-        parts = [self._first(job, frames, camera)]
-        inputs: list[str] = []
-        current = "p"
-        number = 0
-        for k, mark in enumerate(marks):  # 표시는 자막 아래 층
-            number += 1
-            more, lines, current = mark_filters(mark, number, job.workdir / f"mark-{job.index}-{k}.png", camera, current,
-                                                loop)
-            inputs += more
-            parts += lines
+                camera, inputs, mark_parts, current = None, [], [], "p"
+        parts = [self._first(job, frames, camera), *mark_parts]
+        number = len(inputs) // 2
         top = round(CAPTION_CENTER - CAPTION_BAND / 2)
         for png, a, b, to_end in captions_list:
             number += 1

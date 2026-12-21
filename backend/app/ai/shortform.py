@@ -604,6 +604,7 @@ MARKS_MAX = 2  # 장면당 표시 상한([메인] 12-21: 0~2개)
 MARK_TEXT_MAX = 12  # 표시 글자(띄어쓰기 포함)
 FOCUS_ZOOM_MIN, FOCUS_ZOOM_MAX = 1.0, 1.6
 MARK_TAIL = 0.8  # 표시가 장면 끝 이만큼(초) 전까지는 나타나야 읽힌다
+ANNOTATION_TIMEOUT = 90  # 장면 하나 계획을 기다리는 상한(초). 주석은 덤이라 렌더를 오래 붙잡지 않는다
 PLAN_IMAGE_SIDE = 1024  # Claude에 보낼 그림의 긴 변(토큰·메모리 절약, 좌표는 0~1 비율이라 크기와 상관없다)
 _NUMBER = re.compile(r"\d[\d,]*(?:\.\d+)?")
 
@@ -771,7 +772,7 @@ def _claude_with_image(prompt: str, image: bytes) -> str:
                                      "data": base64.b64encode(image).decode("ascii")}},
         {"type": "text", "text": prompt},
     ]}}
-    timeout = settings.clip_claude_timeout_seconds
+    timeout = min(settings.clip_claude_timeout_seconds, ANNOTATION_TIMEOUT)
     with tempfile.TemporaryDirectory(prefix="claude-") as tmp:
         try:
             proc = subprocess.run(cmd, input=json.dumps(message, ensure_ascii=False) + "\n", capture_output=True,
