@@ -1423,6 +1423,8 @@ class _ShortformJob(_AIJob):
         self.step = shortform_jobs.STEPS[running]
         self.log["stage"] = f"shortform_{self.step.name}"
         self.data = None
+        self.result = None
+        self.uncharged = None  # 바로 적지 못한 돈 든 결과(charge 실패)
 
     def prepare(self, session) -> bool:
         from app.shortform import jobs as shortform_jobs, states as shortform_states
@@ -1438,12 +1440,28 @@ class _ShortformJob(_AIJob):
         return True
 
     def call(self):
-        return self.step.call(self.data)
+        from app.shortform import jobs as shortform_jobs
+
+        self.result = self.step.call(self.data)
+        paid = self.step.paid(self.data, self.result)
+        if paid is not None:
+            # 돈 든 호출은 바로 따로 적는다(#84): 그사이 되돌리기·그만두기·지우기로 결과를 버리거나 저장하다 터져도 남게.
+            # 적다가 터지면 로그만 남기고 결과는 그대로 쓴다(save에서 다시 적지는 않는다)
+            try:
+                shortform_jobs.charge(self.row_id, getattr(self.data, "owner_id", None), paid)
+            except Exception:
+                logger.exception("shortform usage not recorded, will record on save", extra=self.log)
+                self.uncharged = paid  # 저장할 때 같은 트랜잭션에서 적는다(돈 기록을 잃지 않게)
+        return self.result
 
     def locked(self, session, log: dict) -> models.Shortform | None:
         sf = session.get(models.Shortform, self.row_id, with_for_update=True, populate_existing=True)
         if sf is None or sf.status != self.running:
             logger.info("shortform changed while working, result dropped", extra=log)
+            try:
+                self.step.discard(self.data, self.result)  # 버린 결과의 파일(만든 영상 등)을 지운다
+            except Exception:
+                logger.exception("shortform dropped result not cleaned", extra=log)
             return None
         return sf
 
@@ -1458,6 +1476,13 @@ class _ShortformJob(_AIJob):
         self.step.fail(object_session(sf), sf, self.data, failure, _unexpected(failure))
 
     def save(self, session, sf: models.Shortform, result) -> None:
+        from app.shortform import budget as shortform_budget
+
+        if self.uncharged is not None:
+            paid = self.uncharged
+            shortform_budget.record(session, owner_id=sf.owner_id, ref_id=sf.id, provider=paid.provider, model=paid.model,
+                                    unit=paid.unit, quantity=paid.quantity, cost_usd=paid.cost_usd)
+            sf.cost_usd = round((sf.cost_usd or 0.0) + paid.cost_usd, 6)
         self.step.save(session, sf, self.data, result)
 
 

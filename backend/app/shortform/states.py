@@ -5,6 +5,7 @@
   assets_*·voice_*)에, 승인 ③(final_approved_at)이 없으면 approved에 들어가지 못한다.
 - 사람 단계에 들어가면 그 단계와 그 뒤의 승인을 지운다(대본을 다시 보게 되면 ②가 풀리고, 그림·목소리로 돌아가면 ③이 풀린다).
 - 그만두기(cancelled)는 approved와 cancelled 밖 어디서든. 다시 열지 않는다.
+- [되돌리기](API /back, back())는 완성(approved)·그만둔 편에서 할 수 없다(409, #84). 그림·목소리를 바꾸는 것(#75·#80)과 같은 정책.
 - 주제는 사용자가 떠오른 것마다 한 줄로 넣는 것이 기본 길이다(12-21 사용자 결정): 만들면서 [시작] = 승인 ① → 바로 research_queued.
   AI 주제 후보(topic_queued → topic_working → topic_wait)는 고를 수 있는 길이고, 후보를 기다리는 중에도 직접 쓴 주제로 시작할 수 있다.
 """
@@ -129,6 +130,23 @@ def can_move(current: str, new: str) -> bool:
     if new == S.SF_CANCELLED:
         return current not in (S.SF_CANCELLED, S.SF_APPROVED)
     return new in FORWARD.get(current, ()) or is_back(current, new)
+
+
+def back_refusal(sf: models.Shortform) -> str:
+    """[되돌리기]를 할 수 없는 까닭. 비면 할 수 있다(어디로 갈 수 있는지는 move가 본다)."""
+    if sf.status == S.SF_APPROVED:
+        return "완성된 숏폼은 되돌릴 수 없어요"
+    if sf.status == S.SF_CANCELLED:
+        return "그만둔 숏폼은 되돌릴 수 없어요"
+    return ""
+
+
+def back(sf: models.Shortform, to: str) -> None:
+    """[되돌리기]: 앞의 사람 단계(BACK_TARGETS의 값)로. 완성·그만둔 편이면 StateError."""
+    reason = back_refusal(sf)
+    if reason:
+        raise StateError(reason)
+    move(sf, BACK_TARGETS[to])
 
 
 def gate_reason(sf: models.Shortform, new: str) -> str:
