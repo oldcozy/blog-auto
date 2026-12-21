@@ -1424,6 +1424,7 @@ class _ShortformJob(_AIJob):
         self.log["stage"] = f"shortform_{self.step.name}"
         self.data = None
         self.result = None
+        self.uncharged = None  # 바로 적지 못한 돈 든 결과(charge 실패)
 
     def prepare(self, session) -> bool:
         from app.shortform import jobs as shortform_jobs, states as shortform_states
@@ -1449,7 +1450,8 @@ class _ShortformJob(_AIJob):
             try:
                 shortform_jobs.charge(self.row_id, getattr(self.data, "owner_id", None), paid)
             except Exception:
-                logger.exception("shortform usage not recorded", extra=self.log)
+                logger.exception("shortform usage not recorded, will record on save", extra=self.log)
+                self.uncharged = paid  # 저장할 때 같은 트랜잭션에서 적는다(돈 기록을 잃지 않게)
         return self.result
 
     def locked(self, session, log: dict) -> models.Shortform | None:
@@ -1474,6 +1476,13 @@ class _ShortformJob(_AIJob):
         self.step.fail(object_session(sf), sf, self.data, failure, _unexpected(failure))
 
     def save(self, session, sf: models.Shortform, result) -> None:
+        from app.shortform import budget as shortform_budget
+
+        if self.uncharged is not None:
+            paid = self.uncharged
+            shortform_budget.record(session, owner_id=sf.owner_id, ref_id=sf.id, provider=paid.provider, model=paid.model,
+                                    unit=paid.unit, quantity=paid.quantity, cost_usd=paid.cost_usd)
+            sf.cost_usd = round((sf.cost_usd or 0.0) + paid.cost_usd, 6)
         self.step.save(session, sf, self.data, result)
 
 

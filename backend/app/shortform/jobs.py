@@ -389,6 +389,15 @@ class CheckStep(Step):
         self.done(sf, models.SF_SCRIPT_REVIEW)
 
 
+def _locked_spend_reason(session: Session, usd: float) -> str:
+    """월 상한 확인을 API의 확인과 줄 세워서(budget.lock, 부르는 쪽 커밋에 풀림) 본다. 잠금을 오래 못 잡으면 그 까닭."""
+    try:
+        budget.lock(session)
+    except budget.LockBusy as exc:
+        return str(exc)
+    return budget.spend_reason(session, usd)
+
+
 @dataclass
 class AssetJob:
     asset_id: int
@@ -412,10 +421,7 @@ class AssetsStep(Step):
             session.commit()
             return None
         asset.status = models.SF_ASSET_WORKING
-        refused = providers.image_off_reason()
-        if not refused:
-            budget.lock(session)  # 상한 확인을 API의 확인과 줄 세운다(커밋에 풀림)
-            refused = budget.spend_reason(session, providers.image_estimate_usd())
+        refused = providers.image_off_reason() or _locked_spend_reason(session, providers.image_estimate_usd())
         session.commit()
         return AssetJob(asset.id, asset.scene_no, asset.prompt, refused, sf.owner_id)
 
@@ -572,11 +578,8 @@ class VoiceStep(Step):
         source = pending_voice(sf)
         owner = sf.owner_id
         if mode == VOICE_AI:
-            refused = providers.tts_off_reason()
-            if not refused:
-                budget.lock(session)  # 상한 확인을 API의 확인과 줄 세운다(워커 _run_ai_job이 세션을 닫을 때 풀림)
-                refused = budget.spend_reason(session, providers.tts_estimate_usd(text))
-                session.commit()
+            refused = providers.tts_off_reason() or _locked_spend_reason(session, providers.tts_estimate_usd(text))
+            session.commit()  # 잠금을 푼다
             return VoiceJob(mode, text, refused, owner_id=owner)
         if mode == VOICE_NONE:
             refused = "목소리 없이 만들려면 올린 목소리를 먼저 빼 주세요." if (sf.voice_path or source) else ""

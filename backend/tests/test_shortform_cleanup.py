@@ -730,3 +730,31 @@ def test_render_failure_through_worker_shows_plain_message(client, monkeypatch):
     row = _row(sf["id"])
     assert row.error == "영상을 만들지 못 했어요. 영상을 만들다 멈췄어요."
     assert _leftovers(sf["id"]) == [] and not row.video_path
+
+
+def test_usage_recorded_on_save_when_immediate_charge_fails(client, monkeypatch):
+    """바로 적기(charge)가 실패하면 저장할 때 같은 트랜잭션에서 한 번 적는다(돈 기록을 잃지 않게)."""
+    sf = _gen_image_script(client)
+
+    def broken_charge(shortform_id, owner_id, result):
+        raise RuntimeError("DB 잠깐 끊김")
+
+    monkeypatch.setattr(jobs, "charge", broken_charge)
+    assert _run(sf["id"]) == models.SF_VOICE_WAIT
+    usage = _usage(sf["id"])
+    assert len(usage) == 1 and usage[0].cost_usd == providers.FAKE_IMAGE_USD
+    assert _row(sf["id"]).cost_usd == pytest.approx(providers.FAKE_IMAGE_USD)
+
+
+def test_worker_lock_wait_gives_plain_reason(client, monkeypatch):
+    sf = _gen_image_script(client)
+
+    def busy(session):
+        raise budget.LockBusy("다른 요청이 숏폼 상한을 확인하는 중이에요. 잠시 뒤 다시 해 주세요.")
+
+    monkeypatch.setattr(budget, "lock", busy)
+    assert _run(sf["id"]) == models.SF_VOICE_WAIT
+    row = _row(sf["id"])
+    failed = [a for a in row.assets if a.kind == models.SF_ASSET_GEN_IMAGE]
+    assert failed[0].status == models.SF_ASSET_FAILED and "잠시 뒤" in failed[0].error
+    assert "예상하지 못한" not in failed[0].error and not _usage(sf["id"])
