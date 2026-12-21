@@ -164,8 +164,10 @@ class CodexProvider:
         data = self._run(build_find_prompt(request), [], STORE_FIND_SCHEMA, web_search=get_settings().store_web_search)
         return finish_find(data)
 
-    def _run(self, prompt: str, photos: list[Path], schema: dict = OUTPUT_SCHEMA, web_search: bool = False) -> dict:
+    def _run(self, prompt: str, photos: list[Path], schema: dict = OUTPUT_SCHEMA, web_search: bool = False,
+             timeout: int | None = None) -> dict:
         settings = get_settings()
+        timeout = timeout or settings.codex_timeout_seconds  # 숏폼 조사(웹 검색 여러 번)는 더 길게 준다
         exe = shutil.which(settings.codex_bin)
         if exe is None:
             raise AIError("Codex CLI를 찾을 수 없습니다. 설치와 로그인(codex login)을 확인하세요.")
@@ -195,12 +197,12 @@ class CodexProvider:
                     text=True,
                     encoding="utf-8",
                     errors="replace",
-                    timeout=settings.codex_timeout_seconds,
+                    timeout=timeout,
                     cwd=tmp,
                     env=codex_env(),
                 )
             except subprocess.TimeoutExpired:
-                raise AIError(f"Codex가 {settings.codex_timeout_seconds}초 안에 끝나지 않았어요. 다시 시도해 주세요.")
+                raise AIError(f"Codex가 {timeout}초 안에 끝나지 않았어요. 다시 시도해 주세요.")
 
             if proc.returncode != 0:
                 error = classify_failure(proc.returncode, f"{proc.stdout or ''}\n{proc.stderr or ''}")
