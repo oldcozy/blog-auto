@@ -24,6 +24,7 @@
 import hashlib
 import logging
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -245,7 +246,10 @@ def _children_peak_mb() -> float:
 
 # ---------- 주석 계획(이슈 #91) ----------
 
-PLAN_BUDGET_SECONDS = 240  # 영상 한 편의 주석 계획에 쓸 시간 상한(넘으면 남은 장면은 표시 없이)
+PLAN_BUDGET_SECONDS = 240  # 영상 한 편의 주석 계획에 쓸 시간 상한(장면마다 남은 만큼만 기다리고, 다 쓰면 남은 장면은 표시 없이)
+PLAN_LEAST_SECONDS = 10  # 남은 예산이 이보다 적으면 더 묻지 않는다(Claude CLI가 뜨는 데만 몇 초)
+MARK_RETRIES = 2  # 표시 때문에 렌더가 실패했을 때 그 장면 표시를 빼고 다시 만드는 횟수 상한
+_NOT_MARKS = re.compile(r"memory|killed|allocate", re.IGNORECASE)  # 표시와 상관없는 실패(메모리 등)
 
 def annotation_key(path: Path, text: str) -> str:
     """주석 계획을 다시 쓸 수 있는지 가리는 열쇠: 그림 내용 + 장면 글(둘 중 하나라도 바뀌면 다시 계획)."""
@@ -264,20 +268,24 @@ def stored_annotations(scene: dict, key: str, seconds: float) -> dict | None:
         return None
     try:
         return writer.finish_annotations({"focus": saved.get("focus"), "marks": saved.get("marks") or []}, seconds,
-                                         "card" if (scene.get("visual") or {}).get("kind") == models.SF_ASSET_CARD else "")
+                                         "card" if (scene.get("visual") or {}).get("kind") == models.SF_ASSET_CARD else "",
+                                         str(scene.get("text") or ""))
     except writer.ShapeError:
         return None
 
 
 def plan_marks(data: jobs.RenderJob, inputs: list[clip_render.SceneInput], workdir: Path,
-               fresh: dict | None = None, plan=None) -> dict:
+               fresh: dict | None = None, plan=None, written: dict | None = None) -> dict:
     """그림·카드 장면마다 주석 계획을 정해 작업 폴더에 둔다(style_explain.write_marks). 저장된 계획(열쇠 같음)은 그대로,
-    없으면 Claude에 묻는다(plan(text, path, seconds, kind) → 계획, 시험용). 새로 정한 계획은 fresh[장면 번호]에
-    {key, focus, marks}로 담는다(RenderStep.save가 장면 데이터에 저장). Claude 오류(로그인·한도·시간 초과·실행 실패)가
-    한 번 나거나 계획에 PLAN_BUDGET_SECONDS를 넘게 쓰면 남은 장면은 묻지 않는다(주석은 덤이라 렌더를 오래 붙잡지 않는다).
+    없으면 Claude에 묻는다(plan(text, path, seconds, kind, timeout=남은 예산) → 계획, 시험용). 새로 정한 계획은
+    fresh[장면 번호]에 {key, focus, marks}로 담는다(RenderStep.save가 장면 데이터에 저장). 작업 폴더에 둔 장면은
+    written[장면 순번] = (장면 번호, key)(렌더가 표시 때문에 실패하면 그 장면을 '표시 없음'으로 바꾸는 데 쓴다).
+    한 편에 PLAN_BUDGET_SECONDS: 장면마다 남은 예산만큼만 기다리고, Claude 오류(로그인·한도·시간 초과·실행 실패)가 한 번 나거나
+    예산을 다 쓰면 남은 장면은 묻지 않는다(주석은 덤이라 렌더를 오래 붙잡지 않는다).
     돌려주는 것: 로그용 숫자 {planned, reused, failed, marks}."""
     plan = plan or writer.plan_annotations
     fresh = fresh if fresh is not None else {}
+    written = written if written is not None else {}
     counts = {"planned": 0, "reused": 0, "failed": 0, "marks": 0}
     log = {"job_id": f"shortform-{data.shortform_id}", "stage": "shortform_marks"}
     stop = False
@@ -296,9 +304,9 @@ def plan_marks(data: jobs.RenderJob, inputs: list[clip_render.SceneInput], workd
         result = stored_annotations(scene, key, item.seconds)
         if result is not None:
             counts["reused"] += 1
-        elif not stop and time.monotonic() - started < PLAN_BUDGET_SECONDS:
+        elif not stop and (left := PLAN_BUDGET_SECONDS - (time.monotonic() - started)) >= PLAN_LEAST_SECONDS:
             try:
-                result = plan(text, item.photo, item.seconds, kind)
+                result = plan(text, item.photo, item.seconds, kind, timeout=min(writer.ANNOTATION_TIMEOUT, left))
             except Exception as exc:  # 주석은 덤: 표시 없이 렌더(저장하지 않아 다음에 다시 묻는다)
                 counts["failed"] += 1
                 stop = isinstance(exc, claude_code.ClaudeError)
@@ -312,8 +320,20 @@ def plan_marks(data: jobs.RenderJob, inputs: list[clip_render.SceneInput], workd
             except OSError as exc:
                 logger.warning(f"shortform marks not written for scene {n}: {exc}", extra=log)
                 continue
+            written[index] = (n, key)
             counts["marks"] += len(result.get("marks") or [])
     return counts
+
+
+def marks_failure(exc: Exception, workdir: Path, written: dict) -> int | None:
+    """렌더 실패가 표시 때문일 수 있으면 그 장면 순번, 아니면 None. 장면 조각을 만들다 난 ffmpeg 오류이고(이어 붙이기 전),
+    그 장면에 표시를 그렸고(style_explain.last_segment), 메모리 같은 표시와 상관없는 원인이 아닐 때만."""
+    message = str(exc)
+    tail = message.split("(원문:", 1)[1].strip(" )") if "(원문:" in message else ""
+    if "ffmpeg 오류" not in message or not tail or _NOT_MARKS.search(tail):
+        return None
+    index = style_explain.last_segment(workdir)
+    return index if index in written else None
 
 
 class Rendered(tuple):
@@ -348,23 +368,26 @@ def render_job(data: jobs.RenderJob) -> Rendered:
         voice, voice_seconds = _voice(data)
         inputs = scene_inputs(data, workdir, voice_seconds)
         annotations: dict = {}
-        marks = plan_marks(data, inputs, workdir, annotations)
+        written: dict = {}
+        marks = plan_marks(data, inputs, workdir, annotations, written=written)
         logger.info(f"shortform marks: {marks['planned']} planned, {marks['reused']} reused, {marks['failed']} failed, "
                     f"{marks['marks']} mark(s)", extra=log)
-        try:
+        retries = 0
+        while True:
             try:
                 result = clip_render.render(inputs, None, part, workdir, look(), sound="music", voice=voice)
+                break
             except clip_render.RenderError as exc:
-                if not style_explain.clear_marks(workdir):
-                    raise
-                # 표시 때문에 실패했을 수 있다: 표시 없이 한 번 더(이번 계획은 저장하지 않는다)
-                logger.warning(f"shortform render failed with marks, retrying without: {exc}", extra=log)
-                annotations.clear()
-                marks["marks"] = 0
+                index = marks_failure(exc, workdir, written) if retries < MARK_RETRIES else None
+                if index is None:  # 표시와 상관없는 실패(메모리·시간·이어 붙이기 등)는 그대로 실패
+                    raise AIError(str(exc)) from exc
+                # 표시 때문에 실패: 그 장면 표시를 빼고 다시 만들고, 계획도 '표시 없음'으로 저장해 다음엔 두 번 돌지 않게
+                retries += 1
+                n, key = written.pop(index)
+                style_explain.marks_path(workdir, index).unlink(missing_ok=True)
+                annotations[n] = {"key": key, **writer.empty_annotations()}
                 part.unlink(missing_ok=True)
-                result = clip_render.render(inputs, None, part, workdir, look(), sound="music", voice=voice)
-        except clip_render.RenderError as exc:
-            raise AIError(str(exc)) from exc
+                logger.warning(f"shortform render failed with marks on scene {n}, retrying without them: {exc}", extra=log)
         os.replace(part, final)
     except Exception:
         part.unlink(missing_ok=True)

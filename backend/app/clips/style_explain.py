@@ -135,13 +135,23 @@ def write_marks(workdir: Path, index: int, photo: Path, plan: dict) -> None:
     marks_path(workdir, index).write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
 
 
-def clear_marks(workdir: Path) -> int:
-    """작업 폴더의 주석 계획을 모두 지운다(표시 때문에 렌더가 실패했을 때 표시 없이 다시 만들려고). 지운 개수."""
-    count = 0
-    for path in Path(workdir).glob(f"{MARKS_PREFIX}*.json"):
-        path.unlink(missing_ok=True)
-        count += 1
-    return count
+LAST_SEGMENT = "sf-last-segment.json"  # 마지막으로 만든(만들던) 장면 조각과 표시 수
+
+
+def last_segment(workdir: Path) -> int | None:
+    """장면 조각을 만들다 렌더가 실패했을 때 그 장면 순번(표시를 그린 장면일 때만). 조각을 다 만든 뒤(이어 붙이기,
+    scenes.txt가 있음)의 실패나 표시 없는 장면이면 None. render는 장면마다 segment → ffmpeg 차례로 부른다."""
+    workdir = Path(workdir)
+    if (workdir / "scenes.txt").exists():
+        return None
+    try:
+        data = json.loads((workdir / LAST_SEGMENT).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or not data.get("marks"):
+        return None
+    index = data.get("index")
+    return index if isinstance(index, int) else None
 
 
 def read_marks(job: SceneJob) -> dict | None:
@@ -595,6 +605,11 @@ class ExplainStyle(StoryStyle):
             except Exception as exc:  # 주석은 덤: 못 그리면 지금처럼(컷 + 자막만)
                 logger.warning(f"shortform marks skipped for scene {job.index + 1}: {exc}")
                 camera, inputs, mark_parts, current = None, [], [], "p"
+        try:  # 렌더가 이 장면에서 실패하면 표시 때문인지 가린다(shortform.render.marks_failure)
+            (job.workdir / LAST_SEGMENT).write_text(
+                json.dumps({"index": job.index, "marks": len(inputs) // 2 + (camera is not None)}), encoding="utf-8")
+        except OSError:
+            pass
         parts = [self._first(job, frames, camera), *mark_parts]
         number = len(inputs) // 2
         top = round(CAPTION_CENTER - CAPTION_BAND / 2)
