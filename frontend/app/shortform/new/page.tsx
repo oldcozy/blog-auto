@@ -113,11 +113,23 @@ function NewShortform() {
   const topicText = topic.trim();
   const blocked = usage?.start_blocked ?? "";
 
-  /** [시작] = 승인 ①. 후보를 받던 숏폼이 있으면 그것을 직접 쓴 주제로 시작한다. */
+  /** 후보를 받는 동안 워커가 상태를 바꾸면(updated_at이 바뀜) 409가 날 수 있다. 새로 읽어 한 번만 다시 한다. */
+  async function onFresh(action: (sf: Shortform) => Promise<Shortform>): Promise<Shortform> {
+    try {
+      return await action(pending!);
+    } catch (e) {
+      if (!isConflict(e)) throw e;
+      const fresh = await shortformApi.get(pending!.id);
+      setPending(fresh);
+      return action(fresh);
+    }
+  }
+
+  /** [시작] = 승인 ①. 후보를 받던 숏폼이 있으면 그것을 직접 쓴 주제로 시작한다(새로 만들지 않는다). */
   async function start() {
     const made = await run(() =>
       pending && !pending.topic_approved_at
-        ? shortformApi.approveTopic(pending, { topic: topicText, title: topicText.slice(0, SHORTFORM_LIMITS.titleMax) })
+        ? onFresh((sf) => shortformApi.approveTopic(sf, { topic: topicText, title: topicText.slice(0, SHORTFORM_LIMITS.titleMax) }))
         : shortformApi.create({ seed: topicText }),
     );
     if (made) router.push(`/shortform/${made.id}`);
@@ -142,12 +154,14 @@ function NewShortform() {
     const title = pickedTitle.trim();
     const made = await run(() =>
       title && title !== candidate.title
-        ? shortformApi.approveTopic(pending, {
-            topic: candidate.summary || title,
-            title,
-            angle: (candidate.angle as keyof typeof ANGLE_LABELS) || "",
-          })
-        : shortformApi.approveTopic(pending, { candidate: picked + 1 }),
+        ? onFresh((sf) =>
+            shortformApi.approveTopic(sf, {
+              topic: candidate.summary || title,
+              title,
+              angle: (candidate.angle as keyof typeof ANGLE_LABELS) || "",
+            }),
+          )
+        : onFresh((sf) => shortformApi.approveTopic(sf, { candidate: picked + 1 })),
     );
     if (made) router.push(`/shortform/${made.id}`);
   }
@@ -193,7 +207,7 @@ function NewShortform() {
           [시작]을 누르면 이 주제로 승인한 거예요(승인 ①). 바로 출처 있는 사실을 모으고 대본을 써요.
         </p>
         <div className="actions" style={{ marginTop: 12 }}>
-          <Button kind="primary" disabled={busy || !topicText || Boolean(blocked)} onClick={start}>
+          <Button kind="primary" disabled={busy || !topicText || Boolean(blocked && !pending)} onClick={start}>
             {busy ? "시작하는 중…" : "시작"}
           </Button>
         </div>

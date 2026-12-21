@@ -177,7 +177,7 @@
 }
 
 .fact.yellow {
-  border-left-color: #e0a800;
+  border-left-color: var(--warn-text);
 }
 
 .fact.red {

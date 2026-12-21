@@ -234,3 +234,16 @@ def test_create_with_interests_feeds_topic_step(client, monkeypatch):
 
     for bad in (["가" * 61], [f"분야{i}" for i in range(11)]):
         assert client.post("/api/shortforms", json={"suggest": True, "interests": bad}).status_code == 422
+
+
+def test_edit_while_assets_queued_drops_pending_images(client):
+    """승인 ② 뒤 그림 대기 중에 문장을 고치면 대본 확인으로 돌아가고, 아직 만들지 않은 AI 그림은 버린다(다시 승인해도 옛 줄을 그리지 않게)."""
+    sf = _to_script_review(client)
+    sf = _act(client, sf, "approve-script")
+    assert sf["status"] == models.SF_ASSETS_QUEUED
+    _add_asset(sf["id"], 1, "", status=models.SF_ASSET_QUEUED, kind=models.SF_ASSET_GEN_IMAGE)
+    sf = _get(client, sf["id"])
+    n = sf["scenes"][0]["n"]
+    sf = _post(client, sf, f"scenes/{n}/text", text="그림 대기 중에 고친 문장")
+    assert sf["status"] == models.SF_SCRIPT_REVIEW
+    assert all(a["status"] != models.SF_ASSET_QUEUED for a in sf["assets"])

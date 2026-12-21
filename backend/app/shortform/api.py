@@ -409,7 +409,10 @@ def edit_scene_text(shortform_id: int, scene_no: int, data: SceneTextRequest, se
     """[문장 고치기]: 장면 글을 고치고 코드 대조만 다시 한다(AI 호출 없음). 승인 ② 뒤에 고치면 대본 확인으로 돌아가
     승인 ②·③이 풀린다. 하는 중이면 409, 비었거나 길면 422."""
     sf = _for_action(shortform_id, data, session, user)
+    before = sf.status
     _review_call(lambda: review.edit_scene_text(sf, scene_no, data.text))
+    if sf.status != before:  # 대본 확인으로 되돌아갔으면 아직 만들지 않은 AI 그림은 버린다(/back과 같다)
+        _drop_pending_assets(sf)
     return _commit(session, sf, user, "scene_text")
 
 

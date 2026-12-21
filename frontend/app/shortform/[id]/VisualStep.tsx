@@ -24,7 +24,11 @@ function Media({ sf, visual }: { sf: Shortform; visual: ShortformVisual }) {
   }
   const src = shortformApi.scene.fileUrl(sf.id, visual.n, visual.asset_id);
   if (visual.asset_kind === "upload_video") {
-    return <video className={css.visualMedia} src={src} muted playsInline controls preload="metadata" aria-label={`장면 ${visual.n} 영상 조각`} />;
+    return (
+      <a href={src} target="_blank" rel="noopener noreferrer" aria-label={`장면 ${visual.n} 영상 조각 크게 보기`}>
+        <video className={css.visualMedia} src={src} muted playsInline preload="metadata" />
+      </a>
+    );
   }
   // eslint-disable-next-line @next/next/no-img-element
   return <img className={css.visualMedia} src={src} alt={`장면 ${visual.n} 그림`} loading="lazy" />;
@@ -239,7 +243,7 @@ function VoiceCard({ sf, canEdit, busy, run, usage, mode, setMode }: StepProps &
       )}
       {pending && <p className="hint">올린 목소리: {voice.name || "파일"} · [영상 만들기]를 누르면 대본에 맞춰요.</p>}
       {voice.note && <p className="hint">{voice.note}</p>}
-      {voice.warning && (
+      {voice.warning && sf.status === "voice_wait" && voice.warning !== sf.error && (
         <p className="notice warn" role="alert">
           {voice.warning} 그대로 쓰려면 [영상 만들기]를 한 번 더 누르고, 아니면 다시 녹음해 올려 주세요.
         </p>
@@ -271,7 +275,7 @@ function VoiceCard({ sf, canEdit, busy, run, usage, mode, setMode }: StepProps &
 
 /** 그림·영상 조각·목소리(승인 ② 뒤): 장면마다 올리기·카드·빼기·지시문 복사, 화풍, 목소리, [영상 만들기]. */
 export function VisualStep(props: StepProps) {
-  const { sf, canEdit, busy, run, onError, go } = props;
+  const { sf, canEdit, busy, run, onError } = props;
   const savedMode = (sf.options.voice?.mode ?? "upload") as VoiceMode;
   const [mode, setMode] = useState<VoiceMode>(savedMode);
   useEffect(() => setMode(savedMode), [savedMode]);
@@ -337,7 +341,7 @@ export function VisualStep(props: StepProps) {
               kind="primary"
               disabled={busy || sf.missing_pictures.length > 0 || !voiceReady || noneBlocked}
               onClick={async () => {
-                if (await run(() => shortformApi.render(sf, mode))) go("video");
+                await run(() => shortformApi.render(sf, mode)); // 영상 차례가 되면 화면이 영상 탭으로 따라간다
               }}
             >
               영상 만들기

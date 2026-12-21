@@ -48,7 +48,7 @@ export function VideoStep({ sf, canEdit, busy, run, go }: StepProps) {
             <li>그림·영상 조각이 사실과 어긋나지 않는지 장면마다 봐 주세요.</li>
             <li>화면 속에 깨진 글자·이상한 간판·로고가 없는지 봐 주세요.</li>
             <li>
-              AI 표시: 영상 끝 2초에 &quot;출처는 설명란 · AI로 만든 영상&quot;이 들어가요.
+              AI 표시: Flow 영상 조각처럼 AI로 만든 장면이 있으면 설명란에 AI 표시가 들어가요. 유튜브는 &apos;변경되거나 합성된 콘텐츠&apos;를 켜요.
               {aiImages ? ` 써봄이 만든 AI 그림 ${aiImages}장.` : ""}
             </li>
           </ul>

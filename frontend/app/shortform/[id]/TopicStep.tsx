@@ -3,12 +3,22 @@
 import { useState } from "react";
 
 import { Button } from "@/components/ui/Button";
-import { ANGLE_LABELS, SHORTFORM_LIMITS, shortformApi } from "@/lib/api";
+import { ANGLE_LABELS, SHORTFORM_LIMITS, isConflict, shortformApi, type Shortform } from "@/lib/api";
 
 import css from "../shortform.module.css";
 import type { StepProps } from "./common";
 
 const angleLabel = (angle?: string) => (angle && angle in ANGLE_LABELS ? ANGLE_LABELS[angle as keyof typeof ANGLE_LABELS] : "");
+
+/** 후보를 기다리는 동안 워커가 상태를 바꾸면 409가 날 수 있다. 새로 읽어 한 번만 다시 한다. */
+async function onFresh(sf: Shortform, action: (sf: Shortform) => Promise<Shortform>): Promise<Shortform> {
+  try {
+    return await action(sf);
+  } catch (e) {
+    if (!isConflict(e)) throw e;
+    return action(await shortformApi.get(sf.id));
+  }
+}
 
 /** 주제 단계: 정한 주제를 보여 주고, 아직 주제 고르기면 후보 고르기·직접 쓰기(승인 ①). */
 export function TopicStep({ sf, canEdit, busy, run }: StepProps) {
@@ -38,7 +48,9 @@ export function TopicStep({ sf, canEdit, busy, run }: StepProps) {
           <Button
             kind="primary"
             disabled={busy || !topic.trim()}
-            onClick={() => run(() => shortformApi.approveTopic(sf, { topic: topic.trim(), title: topic.trim().slice(0, SHORTFORM_LIMITS.titleMax) }))}
+            onClick={() =>
+              run(() => onFresh(sf, (s) => shortformApi.approveTopic(s, { topic: topic.trim(), title: topic.trim().slice(0, SHORTFORM_LIMITS.titleMax) })))
+            }
           >
             시작
           </Button>

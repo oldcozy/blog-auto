@@ -23,8 +23,11 @@ import type { StepProps } from "./common";
 const WORKING_STATES = new Set([
   "topic_working", "researching", "scripting", "checking", "assets_working", "voice_working", "rendering",
 ]);
+/** 서버는 대본 확인과 승인 ② 뒤 사람·대기 단계에서만 받는다(주제 고르기로 되돌아간 편은 안 된다). 화면은 대기 중에도 숨긴다. */
 const canEditText = (sf: Shortform) =>
-  !WORKING_STATES.has(sf.status) && !sf.status.endsWith("_queued") && sf.status !== "cancelled" && sf.status !== "approved" && sf.scenes.length > 0;
+  sf.scenes.length > 0 &&
+  (sf.status === "script_review" ||
+    (Boolean(sf.script_approved_at) && !WORKING_STATES.has(sf.status) && !sf.status.endsWith("_queued") && sf.status !== "cancelled" && sf.status !== "approved"));
 
 function safeUrl(url: string): string {
   try {
