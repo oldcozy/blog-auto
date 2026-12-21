@@ -106,15 +106,14 @@ def _jpeg(color="skyblue") -> bytes:
     Image.new("RGB", (64, 48), color).save(buf, "JPEG")
     return buf.getvalue()
 
-    while worker.process_one():  # 만든 글이 뒤 테스트의 대기열에 남지 않게
-        pass
-
 
 @pytest.fixture
 def post(client):
     created = client.post("/api/posts", files=[("photos", ("a.jpg", _jpeg(), "image/jpeg"))], data={"place": "위치 시험"})
     assert created.status_code == 201, created.text
-    return created.json()
+    yield created.json()
+    while worker.process_one():  # 만든 글이 뒤 테스트의 대기열에 남지 않게
+        pass
 
 
 def test_api_returns_box_and_applies_position(client, post):
