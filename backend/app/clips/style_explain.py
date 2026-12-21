@@ -9,8 +9,9 @@
   목소리가 없으면 읽는 속도(scenes.caption_chunks). 핵심어(==)는 강조 색
 - 영상 조각(사용자가 Flow 등에서 만든 장면 영상)은 잘라 컷을 내지 않고 처음부터 장면 길이만큼 그대로(render.video_chain).
   원래 소리는 쓰지 않는다(숏폼 render가 sound=music·audio=False로 부른다)
-- 그림은 해설형처럼 컷마다 다른 구도로 천천히 확대·이동. 써봄 글자 카드(파일 이름이 CARD_PREFIX로 시작)는 글자가 잘리지 않게
-  한 구도로 아주 천천히 확대만
+- 그림은 해설형처럼 컷마다 다른 구도로 천천히 확대·이동. 글자 카드는 확대·컷 없이 그대로(글자가 잘리지 않게).
+  카드인지는 숏폼 render가 장면 kind(card)로 정해 작업 폴더에 CARD_PREFIX 이름으로 둔 파일인지로 안다(올린 그림은 작업 폴더 밖이라
+  이름이 같아도 카드가 아니다)
 """
 
 from pathlib import Path
@@ -37,11 +38,17 @@ NOTICE_BAND = 120  # 안내 그림 높이(1080×NOTICE_BAND)
 NOTICE_TOP = HEIGHT - SAFE_BOTTOM - NOTICE_BAND  # 1400: 아래 안전 영역 바로 위
 END_FADE = 0.4
 
-CARD_PREFIX = "sf-card-"  # 숏폼 render가 그린 글자 카드 파일 이름 앞부분
+CARD_PREFIX = "sf-card-"  # 숏폼 render가 글자 카드(kind=card)를 작업 폴더에 둘 때 쓰는 이름 앞부분
 
 
-def is_card(path: Path) -> bool:
-    return Path(path).name.startswith(CARD_PREFIX)
+def card_path(workdir: Path, n: int) -> Path:
+    return Path(workdir) / f"{CARD_PREFIX}{n}.png"
+
+
+def is_card(path: Path, workdir: Path) -> bool:
+    """숏폼 render가 작업 폴더에 둔 글자 카드인지(올린 파일은 작업 폴더 밖에 있다)."""
+    path = Path(path)
+    return path.name.startswith(CARD_PREFIX) and path.parent.resolve() == Path(workdir).resolve()
 
 
 def pair_text(text: str) -> str:
@@ -105,15 +112,13 @@ class ExplainStyle(StoryStyle):
         return limits.caption_chunks(pair_text(job.scene.text), seconds)
 
     def _first(self, job: SceneJob, frames: int) -> str:
-        """[0:v] → [p]: 영상 조각은 그대로, 글자 카드는 한 구도로 천천히 확대, 그림은 해설형 컷."""
-        zoom = self.look.effects.zoom
+        """[0:v] → [p]: 영상 조각은 그대로, 글자 카드는 확대·컷 없이 멈춘 그림, 그림은 해설형 컷."""
         if job.scene.video:
             return source_filter(job, frames, ("1", "0", "0"))
-        if is_card(job.scene.photo):
-            z = f"1+{zoom - 1:.3f}*on/{max(frames - 1, 1)}"
-            return (f"[0:v]zoompan=z='{z}':x='(iw-iw/zoom)/2':y='(ih-ih/zoom)/2':d={frames}:s={WIDTH}x{HEIGHT}:fps={FPS},"
-                    f"setsar=1,format=yuv420p[p]")
-        return photo_cuts(job, frames, zoom)
+        if is_card(job.scene.photo, job.workdir):
+            return (f"[0:v]loop=loop={frames - 1}:size=1:start=0,setpts=N/{FPS}/TB,"
+                    f"scale={WIDTH}:{HEIGHT}:flags=bicubic,setsar=1,format=yuv420p[p]")
+        return photo_cuts(job, frames, self.look.effects.zoom)
 
     def segment(self, ffmpeg: str, job: SceneJob) -> list[str]:
         frames = scene_frames(job.scene.seconds)

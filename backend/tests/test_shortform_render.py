@@ -10,12 +10,14 @@ from PIL import Image
 
 from app import models
 from app.ai.base import AIError
+from app.clips import media
 from app.clips import render as clip_render
 from app.clips import style_explain
 from app.clips.scenes import word_groups
 from app.config import get_settings
 from app.shortform import jobs
 from app.shortform import render as sf_render
+from app.shortform import voice as sf_voice
 
 HAS_FFMPEG = shutil.which("ffmpeg") is not None and shutil.which("ffprobe") is not None
 needs_ffmpeg = pytest.mark.skipif(not HAS_FFMPEG, reason="ffmpeg가 없는 PC(호스트 Python)")
@@ -61,12 +63,16 @@ def test_timing_without_voice_uses_scene_seconds_and_short_chunks():
 
 
 def test_timing_without_voice_keeps_video_clip_length():
-    """목소리 없이 장면 seconds가 비면 영상 조각은 조각 길이 그대로(읽는 속도 상한 3.5초로 자르지 않는다)."""
-    data = jobs.RenderJob(1, [{"n": 1, "text": "짧은 말"}, {"n": 2, "text": "짧은 말"}],
+    """목소리 없이(voice_mode none): 목소리 걸음이 읽는 속도로 seconds를 채워도 영상 조각 장면은 조각 제 길이([메인] 5),
+    그림 장면은 seconds 그대로. 조각 길이는 60초 상한."""
+    data = jobs.RenderJob(1, [{"n": 1, "text": "짧은 말", "seconds": 1.5}, {"n": 2, "text": "짧은 말", "seconds": 1.5},
+                              {"n": 3, "text": "짧은 말", "seconds": 1.5}],
                           {1: jobs.Visual(models.SF_ASSET_UPLOAD_VIDEO, "x.mp4", 8.0),
-                           2: jobs.Visual(models.SF_ASSET_UPLOAD, "x.jpg", 0.0)}, "", None)
-    seconds, _ = sf_render.timing(data, 0.0)
-    assert seconds[0] == 8.0 and seconds[1] < 8.0
+                           2: jobs.Visual(models.SF_ASSET_UPLOAD, "x.jpg", 0.0),
+                           3: jobs.Visual(models.SF_ASSET_UPLOAD_VIDEO, "y.mp4", 75.0)}, "", None)
+    seconds, chunks = sf_render.timing(data, 0.0)
+    assert seconds == [8.0, 1.5, 60.0]
+    assert chunks[0][-1][1] <= 8.0
 
 
 def test_timing_with_voice_follows_word_times():
@@ -75,11 +81,21 @@ def test_timing_with_voice_follows_word_times():
              ["중력", 2.6, 3.0], ["때문이에요", 3.1, 3.9]]
     data = jobs.RenderJob(1, scenes, {}, "v.m4a", words)
     seconds, chunks = sf_render.timing(data, 4.2)
-    assert abs(seconds[0] - (2.6 - 0.08)) < 0.05  # 두 번째 장면은 '중력' 바로 앞에서 바뀐다(voice.align)
+    # 장면 경계는 목소리 걸음과 같은 shortform.voice.timing 그대로(화면에 보인 장면 길이 = 영상, [메인] 6)
+    assert seconds == sf_voice.timing(scenes, words, 4.2).seconds
+    assert abs(seconds[0] - (2.6 - 0.08)) < 0.05  # 두 번째 장면은 '중력' 바로 앞에서 바뀐다
     first = chunks[0]
     assert all(_words(text) <= 2 for _, _, text in first)
     assert first[0][0] == pytest.approx(0.2, abs=0.01)
     assert first[-1][0] == pytest.approx(1.5, abs=0.05) or first[-1][0] == pytest.approx(0.9, abs=0.05)
+    for scene_chunks, length in zip(chunks, seconds):
+        assert all(end <= length for _, end, _ in scene_chunks)
+
+
+def test_timing_with_voice_keeps_chunks_inside_scene():
+    """자막 덩어리는 장면 길이 안으로 자른다(한두 낱말 timing과 장면 경계 timing이 조금 달라도 다음 장면으로 넘치지 않게)."""
+    assert sf_render._clip_chunks([(0.1, 0.9, "가"), (0.9, 2.5, "나"), (2.4, 2.6, "다")], 2.0) == [(0.1, 0.9, "가"),
+                                                                                                (0.9, 2.0, "나")]
 
 
 # ---------- 글자 카드 ----------
@@ -149,11 +165,17 @@ def test_explain_segment_places_captions_and_notice_only_on_last_scene(tmp_path)
 def test_explain_card_scene_is_one_framing_and_video_is_not_cut(tmp_path):
     _font_or_skip()
     style = style_explain.ExplainStyle(sf_render.look())
-    card = tmp_path / f"{style_explain.CARD_PREFIX}1.png"
+    card = style_explain.card_path(tmp_path, 1)
     Image.new("RGB", (1080, 1920), "navy").save(card)
     scene = clip_render.SceneInput(photo=card, text="카드", seconds=3.5, chunks=((0.1, 3.4, "카드"),))
     graph = " ".join(style.segment("ffmpeg", _job(tmp_path, scene, 0, 2)))
-    assert "zoompan" in graph and "if(lt(on" not in graph  # 컷 나누기(구도 바꾸기) 없음
+    assert "zoompan" not in graph and "crop=" not in graph  # 카드는 확대·컷 없이 그대로
+    # 작업 폴더 밖의 올린 그림은 이름이 sf-card-여도 카드가 아니다(kind=card일 때만 render가 작업 폴더에 둔다)
+    other = tmp_path / "uploads"
+    other.mkdir()
+    upload = other / f"{style_explain.CARD_PREFIX}9.png"
+    Image.new("RGB", (900, 1600), "navy").save(upload)
+    assert style_explain.is_card(card, tmp_path) and not style_explain.is_card(upload, tmp_path)
     video = clip_render.SceneInput(photo=tmp_path / "v.mp4", text="영상", seconds=3.5, video=True, duration=8.0,
                                    chunks=((0.1, 3.4, "영상"),))
     cmd = style.segment("ffmpeg", _job(tmp_path, video, 0, 2))
@@ -214,6 +236,52 @@ def _max_volume(path: Path) -> float:
     return float(line.split("max_volume:")[1].split("dB")[0])
 
 
+def test_card_scene_uses_drawn_card_file_when_present(tmp_path):
+    """#82가 그린 카드 그림(visual.path)이 있으면 그 파일 그대로(사용자가 고친 문구), 없을 때만 장면 글로 그린다([메인] 1)."""
+    _font_or_skip()
+    folder = _sf_folder(9003)
+    drawn = _photo(folder / "scene-1-abc.png", "crimson", (1080, 1920))
+    scenes = [{"n": 1, "text": "높이는 ==300미터==", "seconds": 2.0, "visual": {"kind": "card"}},
+              {"n": 2, "text": "그냥 글", "seconds": 2.0, "visual": {"kind": "card"}}]
+    visuals = {1: jobs.Visual(models.SF_ASSET_CARD, _relative(drawn), 0.0), 2: jobs.Visual(models.SF_ASSET_CARD, "", 0.0)}
+    work = tmp_path / "work"
+    first, second = sf_render.scene_inputs(jobs.RenderJob(9003, scenes, visuals, "", None), work, 0.0)
+    assert first.photo == style_explain.card_path(work, 1) and first.photo.read_bytes() == drawn.read_bytes()
+    assert second.photo == style_explain.card_path(work, 2) and second.photo.read_bytes() != drawn.read_bytes()
+    assert drawn.is_file()  # 원본 카드는 그대로
+    assert style_explain.is_card(first.photo, work) and style_explain.is_card(second.photo, work)
+
+
+def test_needs_convert_only_for_non_h264_hdr_or_big():
+    def info(codec="h264", width=1080, height=1920, transfer="bt709"):
+        return media.ProbeInfo(seconds=5.0, width=width, height=height, has_video=True, has_audio=False,
+                               transfer=transfer, fps=30.0, codec=codec)
+
+    assert not sf_render.needs_convert(info())
+    assert not sf_render.needs_convert(info(width=1920, height=1080))  # 가로 1080p
+    assert sf_render.needs_convert(info(codec="hevc"))
+    assert sf_render.needs_convert(info(transfer="arib-std-b67"))  # HLG
+    assert sf_render.needs_convert(info(transfer="smpte2084"))  # PQ
+    assert sf_render.needs_convert(info(width=1440, height=2560))
+
+
+@needs_ffmpeg
+def test_non_h264_clip_is_converted_in_workdir_and_original_kept(tmp_path):
+    folder = _sf_folder(9004)
+    src = folder / "scene-1.mp4"
+    subprocess.run(["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi",
+                    "-i", "testsrc2=size=720x1280:rate=24:duration=2", "-c:v", "mpeg4", str(src)], check=True)
+    before = src.read_bytes()
+    data = jobs.RenderJob(9004, [{"n": 1, "text": "영상", "seconds": 2.0}],
+                          {1: jobs.Visual(models.SF_ASSET_UPLOAD_VIDEO, _relative(src), 2.0)}, "", None)
+    work = tmp_path / "work"
+    (scene,) = sf_render.scene_inputs(data, work, 0.0)
+    assert scene.photo.parent == work and scene.photo != src
+    converted = media.probe(scene.photo)
+    assert converted.codec == "h264" and converted.width == 1080
+    assert src.read_bytes() == before
+
+
 def test_scene_inputs_missing_file_is_easy_error(tmp_path):
     data = jobs.RenderJob(9001, [{"n": 1, "text": "가", "seconds": 2.0}],
                           {1: jobs.Visual(models.SF_ASSET_UPLOAD, "shortforms/9001/none.jpg", 0.0)}, "", None)
@@ -247,6 +315,7 @@ def test_render_job_without_scenes_is_easy_error():
 
 # ---------- 실제 영상(ffmpeg) ----------
 
+CLIP_SECONDS = (3.0, 2.5, 2.0)  # 목소리 없이는 영상 조각 장면 = 조각 제 길이. 목소리가 있으면 3번은 장면보다 짧다(멈춰 채움)
 SCENE_TEXTS = ["물은 왜 아래로 ==흐를까요==", "답은 바로 중력 때문이에요", "오늘도 하나 배웠어요"]
 
 
@@ -257,8 +326,9 @@ def _case(shortform_id: int, kinds: list[str]) -> jobs.RenderJob:
         scenes.append({"n": n, "text": text, "seconds": 2.5, "visual": {"kind": kind}})
         if kind == models.SF_ASSET_UPLOAD_VIDEO:
             size = (1280, 720) if n == 2 else (720, 1280)
-            path = _clip(folder / f"scene-{n}.mp4", 4.0 if n != 3 else 1.5, size=size)  # 3번은 장면보다 짧다(멈춰 채움)
-            visuals[n] = jobs.Visual(kind, _relative(path), 4.0 if n != 3 else 1.5)
+            length = CLIP_SECONDS[n - 1]
+            path = _clip(folder / f"scene-{n}.mp4", length, size=size)
+            visuals[n] = jobs.Visual(kind, _relative(path), length)
         elif kind == models.SF_ASSET_CARD:
             visuals[n] = jobs.Visual(kind, "", 0.0)
         else:
@@ -278,6 +348,7 @@ def _case(shortform_id: int, kinds: list[str]) -> jobs.RenderJob:
 def test_real_shortform_render_is_vertical_30fps_with_sound(shortform_id, kinds, caplog):
     _font_or_skip()
     data = _case(shortform_id, kinds)
+    expected = sum(CLIP_SECONDS[i] if kind == models.SF_ASSET_UPLOAD_VIDEO else 2.5 for i, kind in enumerate(kinds))
     with caplog.at_level("INFO", logger="worker"):
         path, seconds = jobs.render_video(data)
     out = Path(get_settings().upload_dir) / path
@@ -288,8 +359,8 @@ def test_real_shortform_render_is_vertical_30fps_with_sound(shortform_id, kinds,
     assert info["video"]["r_frame_rate"] == "30/1"
     assert info["video"]["codec_name"] == "h264"
     assert [a["codec_name"] for a in info["audio"]] == ["aac"]
-    assert seconds == pytest.approx(7.5, abs=0.05)
-    assert info["seconds"] == pytest.approx(7.5, abs=0.2)
+    assert seconds == pytest.approx(expected, abs=0.05)
+    assert info["seconds"] == pytest.approx(expected, abs=0.2)
     finished = [r.getMessage() for r in caplog.records if "shortform render finished" in r.getMessage()]
     assert finished and "ffmpeg peak" in finished[0] and "children max" in finished[0]
     assert any("shortform render started" in r.getMessage() for r in caplog.records)
