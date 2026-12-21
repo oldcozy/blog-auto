@@ -1,0 +1,143 @@
+"""숏폼 설명란(이슈 #7, 설계 5절·6-4절): 대본·사실 목록에서 코드로 만든다(AI를 부르지 않는다).
+
+유튜브·인스타·네이버 클립 세 가지 글을 한 번에 만든다. 담는 것(위에서부터, 길이 상한에 걸리면 아래부터 덜어 낸다):
+제목 한 줄 → 장면 핵심 2~3줄 → AI 표시 → 출처(대본이 쓴 사실의 것만, 빨강 사실은 뺀다) → 해시태그 3~5개.
+AI 표시는 올린 장면 중 AI로 만든 것이 하나라도 있거나 모를 때(올린 것이 없을 때) 넣는다.
+"""
+
+import re
+from urllib.parse import urlsplit
+
+from app import models
+from app.clips.scenes import plain_text
+from app.shortform import factcheck
+
+AI_NOTICE = "이 영상의 일부 장면은 AI로 만들었습니다"
+LIMITS = {"youtube": 5000, "instagram": 2200, "naver": 300}  # 네이버 클립은 짧게(설계값)
+SCENE_LINES = 3
+LINE_MAX = 60
+SOURCES_MAX = 8
+TAGS_MIN, TAGS_MAX = 3, 5
+FILLER_TAGS = ("상식", "잡학", "숏츠", "알아두면좋은")
+STOP_WORDS = {"이유", "정말", "진짜", "사실", "무엇", "어떻게", "왜", "그리고", "하지만", "에서", "대한", "하는", "있는"}
+
+
+def _clip(text: str, size: int) -> str:
+    text = " ".join(str(text or "").split())
+    return text if len(text) <= size else text[: max(size - 1, 0)].rstrip() + "…"
+
+
+def _plain(text: str) -> str:
+    return " ".join(plain_text(str(text or "")).replace(" / ", " ").split())
+
+
+def used_claims(sf: models.Shortform) -> list[dict]:
+    """대본이 쓴 사실 중 빨강이 아닌 것. 초록·직접 확인함(노랑)이 먼저, 그다음 나머지(원래 순서 유지)."""
+    research = sf.research if isinstance(sf.research, dict) else {}
+    claims = [c for c in (research.get("claims") or []) if isinstance(c, dict)]
+    scene_ids = {str(cid) for s in (sf.scenes or []) if isinstance(s, dict) for cid in (s.get("claim_ids") or [])}
+    chosen = []
+    for claim in claims:
+        if str(claim.get("id")) not in scene_ids and not (not scene_ids and claim.get("used") is True):
+            continue
+        if claim.get("color") == factcheck.RED or (claim.get("model") or {}).get("verdict") == factcheck.MISMATCH:
+            continue
+        chosen.append(claim)
+
+    def sure(claim: dict) -> bool:
+        return claim.get("color") == factcheck.GREEN or bool(claim.get("confirmed"))
+
+    return sorted(chosen, key=lambda c: 0 if sure(c) else 1)
+
+
+def source_lines(sf: models.Shortform) -> list[str]:
+    """출처 줄("제목 - 주소"). 사실 순서대로, 같은 출처는 한 번만. 열어 봤더니 안 열린 출처는 뺀다."""
+    research = sf.research if isinstance(sf.research, dict) else {}
+    by_id = {str(s.get("id")): s for s in (research.get("sources") or []) if isinstance(s, dict)}
+    lines, seen = [], set()
+    for claim in used_claims(sf):
+        ids = [str(i) for i in (claim.get("source_ids") or [])] or [
+            str(e.get("source_id")) for e in (claim.get("evidence") or []) if isinstance(e, dict)]
+        for sid in ids:
+            source = by_id.get(sid)
+            if not source or sid in seen or source.get("fail"):
+                continue
+            url = factcheck.where(source)
+            if not re.match(r"^https?://[^\s/]+", url, re.IGNORECASE):
+                continue
+            seen.add(sid)
+            name = _clip(source.get("title") or source.get("org") or urlsplit(url).netloc, 80)
+            lines.append(f"{name} - {url}")
+    return lines[:SOURCES_MAX]
+
+
+def ai_notice_needed(sf: models.Shortform) -> bool:
+    """올린 장면 중 AI 생성이 하나라도 있으면 True. 올린 것이 하나도 없으면(모르면) True."""
+    live = [a for a in (sf.assets or []) if a.status not in (models.SF_ASSET_REJECTED, models.SF_ASSET_FAILED)]
+    return not live or any(a.ai_generated or a.kind == "gen_image" for a in live)
+
+
+def key_lines(sf: models.Shortform) -> list[str]:
+    texts = [_clip(_plain(s.get("text")), LINE_MAX) for s in (sf.scenes or []) if isinstance(s, dict)]
+    texts = [t for t in texts if t]
+    if len(texts) <= SCENE_LINES:
+        return texts
+    picks = [0, len(texts) // 2, len(texts) - 1]
+    return [texts[i] for i in picks]
+
+
+def hashtags(sf: models.Shortform) -> list[str]:
+    words = []
+    for source in (sf.topic, sf.title, sf.seed):
+        for word in re.findall(r"[0-9A-Za-z가-힣]+", plain_text(str(source or ""))):
+            if len(word) >= 2 and word not in STOP_WORDS and not word.isdigit() and word not in words:
+                words.append(word[:20])
+    tags = words[: TAGS_MAX - 1]
+    for filler in FILLER_TAGS:
+        if len(tags) >= TAGS_MIN + 1:
+            break
+        tags.append(filler)
+    return [f"#{t}" for t in tags[:TAGS_MAX]]
+
+
+def _fit(blocks: list[tuple[str, list[str]]], limit: int) -> str:
+    """blocks = [(이름, 줄들)] 중요한 것부터. 한도를 넘으면 마지막 블록부터 줄을 덜어 내고, 그래도 넘으면 글자를 자른다."""
+    parts = [[name, list(lines)] for name, lines in blocks]
+
+    def render() -> str:
+        return "\n\n".join("\n".join(lines) for _, lines in parts if lines)
+
+    for name in ("sources", "scenes"):
+        while len(render()) > limit:
+            part = next((p for p in parts if p[0] == name), None)
+            if not part or not part[1]:
+                break
+            part[1].pop()
+    text = render()
+    if len(text) > limit:
+        # 제목·AI 표시·해시태그만 남겨도 넘는 경우: 제목을 줄인다
+        for part in parts:
+            if part[0] == "title" and part[1]:
+                part[1][0] = _clip(part[1][0], max(10, len(part[1][0]) - (len(text) - limit)))
+        text = render()
+    return text[:limit]
+
+
+def build(sf: models.Shortform) -> dict:
+    title = _clip(_plain(sf.title or sf.topic or sf.seed), 100)
+    scenes = key_lines(sf)
+    sources = source_lines(sf)
+    notice = [AI_NOTICE] if ai_notice_needed(sf) else []
+    tags = [" ".join(hashtags(sf))]
+
+    def blocks(include_scenes: int, source_title: str, src: list[str]):
+        return [("title", [title] if title else []), ("scenes", scenes[:include_scenes]), ("ai", notice),
+                ("sources", ([source_title] + src) if src else []), ("tags", tags)]
+
+    out = {
+        "youtube": _fit(blocks(SCENE_LINES, "출처", sources), LIMITS["youtube"]),
+        "instagram": _fit(blocks(SCENE_LINES, "출처", sources), LIMITS["instagram"]),
+        # 네이버 클립은 짧게: 제목 + 핵심 한 줄 + AI 표시 + 출처는 한 곳만(나머지는 유튜브 설명란)
+        "naver": _fit(blocks(1, "출처", sources[:1]), LIMITS["naver"]),
+    }
+    return out
