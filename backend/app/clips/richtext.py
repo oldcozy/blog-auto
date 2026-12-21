@@ -11,8 +11,6 @@ import re
 from dataclasses import dataclass, replace
 from typing import Callable
 
-import cv2
-import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
 from app import drawing
@@ -222,27 +220,12 @@ def _word_spans(line: str, first: int) -> list[tuple[str, bool, int]]:
 
 
 def _outline(draw: ImageDraw.ImageDraw, placed: list[tuple[float, float, str, object]], stroke: int, stroke_fill) -> None:
-    """테두리를 직접 그린다: 글자 채움 모양(테두리 없이)을 반지름 stroke 원판으로 넓혀 stroke_fill로 칠한다.
+    """테두리를 직접 그린다(공용 함수는 app.drawing.draw_outline): 글자 채움 모양을 반지름 stroke 원판으로 넓혀 칠한다.
 
-    Pillow 11.3부터 stroke_width 테두리(FreeType 윤곽 따라 그리기)가 윤곽이 겹친 글자에서 바깥 테두리를 빠뜨린다.
+    Pillow stroke_width 테두리(FreeType 윤곽 따라 그리기)는 판과 상관없이 윤곽이 겹친 글자에서 바깥 테두리를 빠뜨린다.
     검은고딕(굵은 테두리 자막)의 '아·히·위·는·얇' 둘레에 흰 글자가 바탕에 그대로 닿고 ㅇ 속이 뚫려 '아주'가 '0 주'처럼
-    보였다(이슈 #104, 11.0~11.2는 멀쩡). 채움 모양만 쓰면 윤곽 방향과 상관없이 같은 둥근 테두리가 된다."""
-    mask = Image.new("L", draw.im.size)
-    pen = ImageDraw.Draw(mask)
-    for x, y, text, font in placed:
-        pen.text((x, y), text, font=font, fill=255, anchor="ls")
-    box = mask.getbbox()
-    if box is None:
-        return
-    pad = stroke + 1
-    box = (max(box[0] - pad, 0), max(box[1] - pad, 0), min(box[2] + pad, mask.width), min(box[3] + pad, mask.height))
-    grown = cv2.dilate(np.asarray(mask.crop(box)), _disk(stroke))
-    draw.bitmap((box[0], box[1]), Image.fromarray(grown), fill=stroke_fill)
-
-
-@functools.lru_cache(maxsize=64)
-def _disk(radius: int):
-    return cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * radius + 1, 2 * radius + 1))
+    보였다(이슈 #104). 채움 모양만 쓰면 윤곽 방향과 상관없이 같은 둥근 테두리가 된다."""
+    drawing.draw_outline(draw, placed, stroke, stroke_fill)
 
 
 def draw_line(draw: ImageDraw.ImageDraw, cx: float, top: float, line: str, face: Face, *, fill, accent, stroke: int = 0,

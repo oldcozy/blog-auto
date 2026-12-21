@@ -33,6 +33,7 @@ from app.drawing import luminance as _luminance  # noqa: F401
 from app.drawing import rotate as _rotate
 from app.drawing import shadow as _shadow
 from app.drawing import star as _star
+from app.drawing import stroked_text
 from app.drawing import tracked_width as _tracked_width
 from app.drawing import word_wrap as _word_wrap  # noqa: F401
 from app.drawing import wrap as _wrap  # noqa: F401
@@ -175,7 +176,7 @@ def fit_title(text: str, font_path: str) -> tuple[list[str], ImageFont.FreeTypeF
 def _draw_lines(draw, cx: float, top: float, lines, font, gap: float = 0.12, **kwargs) -> None:
     step = font.size * (1 + gap)
     for index, line in enumerate(lines):
-        draw.text((cx, top + index * step + font.size / 2), line, font=font, anchor="mm", **kwargs)
+        stroked_text(draw, (cx, top + index * step + font.size / 2), line, font, anchor="mm", **kwargs)
 
 
 # ---------- 색 ----------
@@ -317,7 +318,7 @@ def _fit_sub(text: str, font_path: str, max_width: float, max_size: int):
 def _draw_left(draw, x: float, top: float, lines, font, gap: float = 0.12, **kwargs) -> None:
     step = font.size * (1 + gap)
     for index, line in enumerate(lines):
-        draw.text((x, top + index * step + font.size / 2), line, font=font, anchor="lm", **kwargs)
+        stroked_text(draw, (x, top + index * step + font.size / 2), line, font, anchor="lm", **kwargs)
 
 
 # ---------- 스타일 ----------
@@ -563,11 +564,11 @@ def _style_basic(canvas, title, subtitle, fonts, colors, rng, place):
     canvas = Image.alpha_composite(canvas, overlay)
     draw = ImageDraw.Draw(canvas)
     for index, line in enumerate(lines):
-        draw.text((450, top + index * title_height), line, font=title_font, anchor="mt",
-                  fill="white", stroke_width=2, stroke_fill=(0, 0, 0, 200))
+        stroked_text(draw, (450, top + index * title_height), line, title_font, anchor="mt",
+                     fill="white", stroke_width=2, stroke_fill=(0, 0, 0, 200))
     if subtitle:
-        draw.text((450, top + len(lines) * title_height + 12), subtitle, font=subtitle_font,
-                  anchor="mt", fill="white", stroke_width=1, stroke_fill="black")
+        stroked_text(draw, (450, top + len(lines) * title_height + 12), subtitle, subtitle_font,
+                     anchor="mt", fill="white", stroke_width=1, stroke_fill="black")
     return canvas
 
 

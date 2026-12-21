@@ -29,6 +29,7 @@ from app.cards.common import (
     _text,
 )
 from app.drawing import load_font as _font
+from app.drawing import stroked_text
 
 # ---------- 컬러 블록(block) ----------
 # 사진에서 뽑은 진한 색 바탕, 모양 있는 사진 창, 큰 번호와 둥근 글꼴. 포스터 같은 스타일.
@@ -50,8 +51,8 @@ def _bl_header(draw, ctx: _Ctx, page: int) -> None:
 def _bl_number(draw, ctx: _Ctx, xy, text: str, anchor: str) -> None:
     """바탕색 테두리를 두른 큰 번호(사진 창에 걸쳐도 또렷하게). 크기는 모든 배치가 같다."""
     font = _font(ctx.fonts["heavy"], ctx.tk("num"))
-    draw.text(xy, text, font=font, fill=ctx.colors["bg"], anchor=anchor, stroke_width=10,
-              stroke_fill=ctx.colors["bg"])
+    stroked_text(draw, xy, text, font, fill=ctx.colors["bg"], anchor=anchor, stroke_width=10,
+                 stroke_fill=ctx.colors["bg"])
     draw.text(xy, text, font=font, fill=ctx.colors["accent"], anchor=anchor)
     ctx.used_sizes.setdefault("num", set()).add(font.size)
 

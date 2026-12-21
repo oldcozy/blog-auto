@@ -1,6 +1,6 @@
 """굵은 테두리 자막의 테두리 빠짐(이슈 #104).
 
-Pillow 11.3부터 draw.text(stroke_width=...) 테두리가 윤곽이 겹친 글자에서 바깥 테두리를 빠뜨려, 숏폼 #3 장면 5
+Pillow draw.text(stroke_width=...) 테두리는 판과 상관없이 윤곽이 겹친 글자에서 바깥 테두리를 빠뜨려, 숏폼 #3 장면 5
 "아주 얇게 입히는"의 '아'가 '0 주'처럼 보이고 '히'·'늄'·'얇' 둘레에 흰 얼룩이 생겼다(검은고딕). richtext는 이제 채움 모양을
 원판으로 넓혀 테두리를 직접 그린다. 시험: 글자 잉크에서 (테두리 - 2)px 안쪽은 모두 테두리나 글자로 덮여 있어야 한다.
 """
@@ -63,7 +63,7 @@ def test_outline_covers_every_glyph_edge():
 
 
 def test_gap_check_catches_pillow_outline():
-    """시험이 고치기 전 결과(Pillow stroke_width)를 잡는다. 서버 Pillow(11.3 이상)에서는 검은고딕·나눔스퀘어 모두 빠진 곳이 있다.
+    """시험이 고치기 전 결과(Pillow stroke_width)를 잡는다. Pillow 11.2·11.3·13 모두 검은고딕·나눔스퀘어에 빠진 곳이 있다.
     Pillow가 이 문제를 고치면 이 시험은 넘어간다(그때는 직접 그리기를 다시 볼 만하다)."""
     _font_or_skip()
     face = richtext.Face(richtext.display_font(), 84, richtext.strong_font())
@@ -122,3 +122,47 @@ def test_semi_transparent_outline_still_drawn():
     alpha = np.asarray(layer)[:, :, 3]
     assert (alpha == 128).sum() > 500  # 테두리만 있는 자리
     assert (alpha == 255).sum() > 500  # 글자
+
+
+# ---------- 이슈 #108: 카드·표지·클립 끝 카드도 직접 그린 테두리 ----------
+
+def _stroked_alpha(face: richtext.Face, text: str, stroke: int, anchor: str = "mt") -> np.ndarray:
+    from app import drawing
+    layer = Image.new("RGBA", (int(face.width(text)) + 80, face.size * 2), (0, 0, 0, 0))
+    drawing.stroked_text(ImageDraw.Draw(layer), (40 + face.width(text) / 2, face.size * 0.3), text, face.main,
+                         fill=WHITE, stroke_width=stroke, stroke_fill=BLACK, anchor=anchor)
+    return np.asarray(layer)[:, :, 3]
+
+
+def test_shared_stroked_text_has_no_gaps():
+    """drawing.stroked_text(카드 번호·표지 제목·끝 카드가 쓴다)는 자막 글꼴마다 테두리가 빠짐없다."""
+    _font_or_skip()
+    for path in _fonts():
+        face = richtext.Face(path, 84, richtext.strong_font())
+        fill = _stroked_alpha(face, PLAIN, 0)
+        assert _gaps(fill, _stroked_alpha(face, PLAIN, 9), 9) == 0, path
+
+
+def test_no_pillow_stroke_width_left_in_renderers():
+    """그리는 코드에 Pillow draw.text(..., stroke_width=...)가 남아 있지 않다(drawing.stroked_text를 쓴다)."""
+    import pathlib
+    import re
+    root = pathlib.Path(__file__).resolve().parents[1] / "app"
+    for rel in ("clips/render.py", "cards/block.py", "cards/magazine.py", "cover.py"):
+        text = (root / rel).read_text(encoding="utf-8")
+        assert not re.search(r"\.text\([^)]*stroke_width", text, re.S), rel
+
+
+def test_cover_draw_lines_stroke_has_no_gaps():
+    """표지 스티커형이 쓰는 _draw_lines(stroke_width=...)도 빠짐없다."""
+    _font_or_skip()
+    from app import cover
+    face = richtext.Face(richtext.display_font(), 84, richtext.strong_font())
+
+    def alpha(stroke):
+        layer = Image.new("RGBA", (int(face.width(PLAIN)) + 80, face.size * 2), (0, 0, 0, 0))
+        kw = {"stroke_width": stroke, "stroke_fill": BLACK} if stroke else {}
+        cover._draw_lines(ImageDraw.Draw(layer), layer.width / 2, face.size * 0.3, [PLAIN], face.main, fill=WHITE, **kw)
+        return np.asarray(layer)[:, :, 3]
+
+    assert _gaps(alpha(0), alpha(9), 9) == 0

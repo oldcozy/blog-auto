@@ -12,7 +12,9 @@ import random
 import re
 from pathlib import Path
 
-from PIL import Image, ImageFilter, ImageFont, ImageOps, UnidentifiedImageError
+import cv2
+import numpy as np
+from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps, UnidentifiedImageError
 
 
 # ---------- 글꼴 ----------
@@ -290,6 +292,39 @@ def star(cx, cy, r):
 
 def rotate(layer: Image.Image, degrees: float) -> Image.Image:
     return layer.rotate(degrees, resample=Image.Resampling.BICUBIC, expand=True)
+
+
+@functools.lru_cache(maxsize=64)
+def _disk(radius: int):
+    return cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * radius + 1, 2 * radius + 1))
+
+
+def draw_outline(draw: ImageDraw.ImageDraw, placed, stroke: int, stroke_fill) -> None:
+    """테두리를 직접 그린다: 글자 채움 모양(테두리 없이)을 반지름 stroke 원판으로 넓혀 stroke_fill로 칠한다.
+
+    Pillow stroke_width 테두리(FreeType 윤곽 따라 그리기)는 판과 상관없이 윤곽이 겹친 글자(검은고딕·개구·나눔손글씨펜 등)에서
+    바깥 테두리를 빠뜨린다(이슈 #104, #108). 채움 모양만 쓰면 윤곽 방향과 상관없이 같은 둥근 테두리가 된다.
+    placed: (x, y, 글자, 글꼴, anchor) 목록(anchor가 없으면 "ls")."""
+    mask = Image.new("L", draw.im.size)
+    pen = ImageDraw.Draw(mask)
+    for item in placed:
+        x, y, text, font, *rest = item
+        pen.text((x, y), text, font=font, fill=255, anchor=rest[0] if rest else "ls")
+    box = mask.getbbox()
+    if box is None:
+        return
+    pad = stroke + 1
+    box = (max(box[0] - pad, 0), max(box[1] - pad, 0), min(box[2] + pad, mask.width), min(box[3] + pad, mask.height))
+    grown = cv2.dilate(np.asarray(mask.crop(box)), _disk(stroke))
+    draw.bitmap((box[0], box[1]), Image.fromarray(grown), fill=stroke_fill)
+
+
+def stroked_text(draw: ImageDraw.ImageDraw, xy, text: str, font, *, fill, stroke_width: int = 0, stroke_fill=None,
+                 anchor: str = "la") -> None:
+    """draw.text(stroke_width=...) 대신: 테두리는 draw_outline으로 직접 그리고 그 위에 글자를 채운다."""
+    if stroke_width and text:
+        draw_outline(draw, [(xy[0], xy[1], text, font, anchor)], stroke_width, stroke_fill if stroke_fill is not None else fill)
+    draw.text(xy, text, font=font, fill=fill, anchor=anchor)
 
 
 def shadow(layer: Image.Image, offset=(6, 10), blur=10, opacity=110, color=(0, 0, 0)) -> Image.Image:
