@@ -283,11 +283,24 @@ def test_scene_without_number_that_relies_on_red_fact_blocks(client, real_provid
     assert sf["scenes"][4]["claim_ids"] == []  # 장면 번호는 그대로, 쓰는지만 다른 모델 답으로 안다
     assert any("빨강 사실이 1개" in b for b in sf["script_blockers"])
 
-    # 그 장면 글을 고치면(다른 모델이 본 글이 아니게 되면) 더는 쓰는 사실로 치지 않는다
-    _edit(sf["id"], lambda r: review.edit_scene_text(r, 5, "다음엔 계단 쪽을 한번 보세요."))
+    # 말투만 고쳐도 계속 기대는 것으로 본다(보수적, 12-21 [메인] 다시 검토 1). 풀리는 건 다음 검증 걸음에서만
+    _edit(sf["id"], lambda r: review.edit_scene_text(r, 5, "다음에는 손잡이를 한번 보세요."))
     sf = _get(client, sf["id"])
-    assert sf["research"]["claims"][2]["used"] is False
-    assert not any("빨강" in b for b in sf["script_blockers"])
+    assert sf["research"]["claims"][2]["used"] is True
+    assert any("빨강 사실이 1개" in b for b in sf["script_blockers"])
+
+
+def test_uses_attach_even_when_claim_has_no_verdict(client, real_providers):
+    """uses의 번호가 답의 claims에 없어도 사실 목록에 있으면 붙인다(12-21 [메인] 다시 검토 3)."""
+    real_providers["check"] = json.dumps({
+        "claims": [{"id": "c1", "verdict": "match"}, {"id": "c2", "verdict": "match"}],
+        "scenes": [], "uses": [{"n": 5, "claim_ids": ["c3", "c9"]}]})
+    sf = _create(client, seed="에스컬레이터 손잡이")
+    assert _run(sf["id"]) == models.SF_SCRIPT_REVIEW
+    sf = _get(client, sf["id"])
+    c3 = sf["research"]["claims"][2]
+    assert c3["model"]["verdict"] == "unknown" and [u["n"] for u in c3["model"]["scenes"]] == [5]
+    assert c3["used"] is True and any("빨강 사실이 1개" in b for b in sf["script_blockers"])
 
 
 def test_model_mismatch_red_blocks_even_if_unused(client, real_providers):

@@ -248,6 +248,11 @@ def _year_now() -> int:
     return _now().year
 
 
+# 숫자 없이 붙여 쓴 만·천·백+년: 이 낱말이거나, 뒤에 햇수를 뜻하는 말이 없으면 값이 아니다
+_NYEON_WORDS = ("만년필", "만년설", "만년 2등", "백년초", "천년고도", "백년가게", "백년해로", "천년만년")
+_NYEON_VALUE = ("동안", "간", "전", "째", "의", "만에")
+
+
 def extract(text: str) -> list[Quantity]:
     """글에서 값(숫자·단위·연도)을 뽑는다. 강조·끊는 표시는 먼저 지운다. 위치(start·end)는 정리한 글 기준."""
     text = clean(text)
@@ -311,9 +316,10 @@ def extract(text: str) -> list[Quantity]:
             continue
         # 연도·햇수: "1973년", "50여 년", "50년 전", "3년 동안"
         if rest.startswith(("년", " 년")):
-            if not has_digit and not over and rest.startswith("년"):
+            if not has_digit and not over and rest.startswith("년") and (
+                    text.startswith(_NYEON_WORDS, start) or not text[at + 1:].lstrip().startswith(_NYEON_VALUE)):
                 taken.append((start, at + 1))
-                continue  # '만년필·만년설·백년초·천년고도·백년가게': 숫자 없이 붙여 쓴 만·천·백+년은 낱말이다
+                continue  # '만년필·백년초·천년고도·백년가게': 숫자 없이 붙여 쓴 만·천·백+년 낱말('천년 동안·백년 전'은 값)
             stop = at + rest.index("년") + 1
             approx = "over" if over else _approx(text, start, stop)
             after = text[stop:]
@@ -596,7 +602,10 @@ def color_claim(claim: dict, sources: dict[str, dict], verdict: dict | None, ext
     for item, source in cited:
         name = source.get("title") or source.get("url")
         fail = source.get("fail") or ""
-        if fail in ("missing", "refused"):
+        if fail == "refused":  # 내부 주소: 404와 달리 빼 주지 않는다
+            red.append(f"내부 주소라 열지 않음({name}: {source.get('error') or fail})")
+            continue
+        if fail == "missing":
             gone.append(f"출처 주소가 열리지 않아요({name}: {source.get('error') or fail})")
             continue
         if not source.get("opened"):
@@ -681,8 +690,10 @@ def apply(research: dict, scenes: list[dict], verdicts: dict | None = None, topi
         for item in verdicts.get("claims") or []:
             if isinstance(item, dict) and item.get("id"):
                 model_by_id[str(item["id"])] = {"verdict": str(item.get("verdict") or UNKNOWN),
-                                                "note": str(item.get("note") or "")[:300],
-                                                "scenes": uses.get(str(item["id"]), [])}
+                                                "note": str(item.get("note") or "")[:300]}
+        for claim in claims:  # 판정(claims)에 없는 번호여도 사실 목록에 있으면 기대는 장면을 붙인다
+            cid = str(claim.get("id"))
+            model_by_id[cid] = {**model_by_id.get(cid, {"verdict": UNKNOWN, "note": ""}), "scenes": uses.get(cid, [])}
     for claim in claims:
         cid = str(claim.get("id"))
         model = model_by_id.get(cid) if verdicts is not None else claim.get("model")
@@ -690,10 +701,9 @@ def apply(research: dict, scenes: list[dict], verdicts: dict | None = None, topi
         old_color, old_reasons, old_confirmed = claim.get("color"), claim.get("reasons"), claim.get("confirmed")
         color, reasons = color_claim(claim, sources, claim["model"], comparison.claim_yellow.get(cid, []))
         claim["color"], claim["reasons"] = color, reasons
-        # 쓰는 사실: 장면이 가리킨 번호(코드가 이은 것 포함) + 다른 모델이 기댄다고 본 장면(글이 그대로일 때만)
-        claim["used"] = cid in comparison.used or any(
-            texts.get(int(u.get("n") or 0)) == u.get("text") for u in (claim["model"].get("scenes") or [])
-            if isinstance(u, dict))
+        # 쓰는 사실: 장면이 가리킨 번호(코드가 이은 것 포함) + 다른 모델이 기댄다고 본 장면.
+        # 모델이 본 장면은 사람이 글을 고쳐도 계속 기대는 것으로 본다(보수적). 풀리는 건 다음 검증에서 모델이 뺄 때뿐
+        claim["used"] = cid in comparison.used or bool(claim["model"].get("scenes"))
         claim["confirmed"] = bool(keep_confirmed and old_confirmed and color == YELLOW
                                   and old_color == YELLOW and old_reasons == reasons)
     old_issues = {i.get("key"): i for i in (research.get("script_issues") or []) if isinstance(i, dict)}

@@ -521,6 +521,22 @@ def test_numberless_thousand_years_with_space_is_still_years():
     assert (_q("천 년 동안").value, _q("천 년 동안").unit) == (1000, "years")
 
 
+@pytest.mark.parametrize("text, value, unit", [
+    ("천년 동안 이어졌어요", 1000, "years"),
+    ("천년의 역사가 있죠", 1000, "years"),
+    ("천년간 지켜 왔어요", 1000, "years"),
+])
+def test_numberless_nyeon_with_duration_word_is_value(text, value, unit):
+    q = _q(text)
+    assert (q.value, q.unit) == (value, unit)
+
+
+def test_numberless_hundred_years_ago_is_a_year(monkeypatch):
+    monkeypatch.setattr(factcheck, "_now", lambda: datetime(2026, 12, 21, tzinfo=timezone.utc))
+    q = _q("백년 전에 생겼어요")
+    assert q.unit == "year" and same(q, _q("1926년"))
+
+
 def test_one_missing_source_is_dropped_when_others_confirm():
     claim = _claim(("s1", "1973년 준공", "1973", True), ("s2", "73년에 준공된", "1973년", True), ("s4", "x", "1973", None))
     assert _color(claim) == (GREEN, [])
@@ -573,3 +589,18 @@ def test_dns_lookup_counts_against_the_deadline():
     page = sources.fetch("https://slow-dns.example/x", resolver=slow, timeout=0.5)
     assert time.monotonic() - started < 2
     assert page.fail == sources.FAIL_ERROR
+
+
+def test_refused_internal_source_stays_red():
+    sources_ = {
+        "a": {"id": "a", "url": "https://www.example.go.kr/a", "kind": "public", "opened": True, "fail": ""},
+        "b": {"id": "b", "url": "https://news.example.com/b", "kind": "news", "opened": True, "fail": ""},
+        "c": {"id": "c", "url": "http://10.0.0.5/x", "kind": "public", "opened": False, "fail": "refused",
+              "error": "내부·사설 주소는 열지 않아요"},
+    }
+    claim = {"id": "c1", "text": "1973년", "kind": "year", "value": "1973", "unit": "년",
+             "evidence": [{"source_id": "a", "quote": "1973년 준공 기록", "value": "1973", "found": True},
+                          {"source_id": "b", "quote": "73년 준공 다른 기록", "value": "1973", "found": True},
+                          {"source_id": "c", "quote": "내부 쪽 구절", "value": "1973", "found": None}]}
+    color, reasons = factcheck.color_claim(claim, sources_, MATCH, [])
+    assert color == RED and any("내부 주소라 열지 않음" in r for r in reasons)  # 404와 달리 빼 주지 않는다
