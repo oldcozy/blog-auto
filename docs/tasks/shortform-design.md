@@ -1,6 +1,8 @@
 # 숏폼 영상 만들기 설계: AI가 주제를 내고, 사람이 세 번 승인한다
 
 작성 2026-12-20 · 이슈 #67 · 배정 키 `sseobom-20261220-shortform-design` · **조사·설계만(코드 없음)**
+
+> **12-21 사용자 결정(이슈 #67 댓글)**: 60초로 시작 · 숏폼에 한해 AI 그림 허용 · 글 작업은 회사 구독 · **새 유료 키(Gemini API) 없이 1단계**: 그림은 장면마다 사용자가 올린 그림(`upload`)이나 써봄 글자 카드(`card`), 목소리는 파일 올리기. 그림·음성 제공자는 `SHORTFORM_IMAGE_PROVIDER`·`SHORTFORM_TTS_PROVIDER` = `none`(기본)|`fake`|`gemini`(아직 없음) 자리만 두고, 월 상한 코드는 두되 기본 꺼짐(실제 0원). 아래 요약·4절의 'Gemini 키 하나'·'안 A 900~1,400원'은 키를 만든 뒤의 이야기다. 뼈대 구현(#71): 표·상태는 3-3·3-4 그대로(`app/models.py` `SF_*`), 규칙 `backend/app/shortform/states.py`, 상한 `budget.py`(월·하루 모두 앱 전체), 대본 넘침 합치기는 클립 #61 방식(`backend/app/shortform/limits.py` 설명).
 레퍼런스 분석은 `docs/tasks/shortform-ref.md`, 지금 클립 계약은 `docs/tasks/clips.md`, 목소리 실험은 `docs/tasks/clips-voice.md`.
 이름은 가칭이다: 기능 이름 "숏폼", 주소 `/shortform`, 표 `shortforms`(클립 스타일 키 `shorts`와 헷갈리지 않게 다르게 잡았다).
 
@@ -222,8 +224,8 @@
 | 이름(가칭) | 뜻 | 단계 |
 |---|---|---|
 | `GEMINI_API_KEY` | 그림·(나중에) 음성·영상·검증. **사용자가 만들고 결제를 연결한다** | 1 |
-| `SHORTFORM_IMAGE_PROVIDER`, `SHORTFORM_IMAGE_MODEL` | `gemini`/`fake`, 그림 모델 이름(모델이 자주 바뀌어 설정으로 둔다) | 1 |
-| `SHORTFORM_TTS_PROVIDER`, `SHORTFORM_TTS_MODEL` | `gemini`/`none` | 1 |
+| `SHORTFORM_IMAGE_PROVIDER`, `SHORTFORM_IMAGE_MODEL` | `none`(기본)/`fake`/`gemini`(아직 없음, 12-21), 그림 모델 이름(모델이 자주 바뀌어 설정으로 둔다) | 1 |
+| `SHORTFORM_TTS_PROVIDER`, `SHORTFORM_TTS_MODEL` | `none`(기본)/`fake`/`gemini`(아직 없음, 12-21) | 1 |
 | `SHORTFORM_MONTHLY_BUDGET_KRW`, `SHORTFORM_USD_KRW` | 월 상한(추천 30000), 환율 | 1 |
 | `SHORTFORM_DAILY_MAX` | 하루에 시작할 수 있는 편 수(회사 구독 한도 보호, 추천 2) | 1 |
 | `SHORTFORM_RESEARCH_TIMEOUT_SECONDS` | 조사 시간 제한(추천 600) | 1 |
