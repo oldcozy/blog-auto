@@ -696,6 +696,116 @@ def fake_script(topic: str, research_data: dict) -> str:
                                   for i, ((t, c), shot) in enumerate(zip(scenes, shots), start=1)]}, ensure_ascii=False)
 
 
+# ---------- 샷 계획만 다시(이슈 #110) ----------
+# #107(장면별 샷 계획) 전에 만든 편은 장면에 shot·setting이 없어 [AI 그림 전체 다시 그리기]를 해도 같은 장소·시점이 되풀이된다.
+# 다시 그리기 전에 대본 모델에 샷 계획만 한 번 묻는다. 대본 글·사실 번호·장면 종류는 바꾸지 않고 visual의 shot·setting·prompt만.
+
+def needs_shot_plan(scenes: list[dict] | None) -> bool:
+    """그림 장면(글자 카드 빼고) 가운데 shot이 없거나 모르는 값이거나 setting이 빈 것이 있으면 True."""
+    for scene in scenes or []:
+        visual = scene.get("visual") if isinstance(scene.get("visual"), dict) else {}
+        if _pictured(visual) and (visual.get("shot") not in SHOT_PHRASES or not _text(visual.get("setting"), SETTING_MAX)):
+            return True
+    return False
+
+
+def _scene_no(scene: dict, index: int) -> int:
+    return int(scene.get("n") or index)
+
+
+def _pictured_scenes(scenes: list[dict]) -> list[tuple[int, dict]]:
+    out = []
+    for index, scene in enumerate(scenes or [], start=1):
+        visual = scene.get("visual") if isinstance(scene.get("visual"), dict) else {}
+        if _pictured(visual):
+            out.append((_scene_no(scene, index), scene))
+    return out
+
+
+def build_shot_plan_prompt(topic: str, title: str, scenes: list[dict]) -> str:
+    shots = ", ".join(f"{name}({label})" for name, label in SHOT_GUIDE.items())
+    lines = []
+    for n, scene in _pictured_scenes(scenes):
+        visual = scene.get("visual") or {}
+        picture = _text(visual.get("action"), 300) or _text(visual.get("prompt"), 300)
+        lines.append(f"{n}. {_text(plain_text(str(scene.get('text') or '')), 120)}" + (f" / 그림: {picture}" if picture else ""))
+    return f"""이미 쓴 세로 해설 영상 대본에 장면별 그림 샷 계획만 붙여 주세요. 대본 글은 바꾸지 않습니다.
+
+[주제] {_text(topic, 200)}
+[제목] {_text(title, 100)}
+
+[그림 장면] (번호. 장면 글 / 지금 그림 설명)
+{chr(10).join(lines) or '(없음)'}
+
+[규칙]
+- 장면마다 shot 하나: {shots}.
+- 이웃한 두 장면은 같은 shot을 쓰지 않습니다. 한 편에 {SHOT_MIN_KINDS}종류 이상을 씁니다. 첫 장면은 aerial·macro·cutaway 중 하나로
+  눈길을 끕니다. 장면 글 내용에 맞는 것만 고릅니다(archive는 옛날·연도 이야기, scale은 크기 이야기, process는 만드는·하는 과정 이야기일 때).
+- setting: 그 장면이 어디에서 무엇을 보여 주는지 영어 한 문장(예: "a ramyeon factory line with noodle blocks on a conveyor").
+  이웃한 두 장면은 같은 setting을 쓰지 않습니다(같은 부엌·같은 냄비를 장면마다 되풀이하지 않기). 한국 맥락은 그 장면이 한국 물건·음식·장소를
+  보여 줄 때만 넣습니다. 특정 상표 이름·로고·실제 인물은 넣지 않습니다.
+- 위 [그림 장면]의 번호를 하나도 빼지 않고 모두 답합니다.
+
+[답 형식] JSON 하나만:
+{{"scenes": [{{"n": 1, "shot": "aerial", "setting": "..."}}]}}
+"""
+
+
+def apply_shot_plan(scenes: list[dict], answer: dict) -> list[dict]:
+    """샷 계획 답({"scenes": [{n, shot, setting}]})을 장면에 붙인 새 목록. 그림 장면이 하나라도 빠졌거나 setting이 비면 ShapeError.
+    이웃 같은 샷·종류 수·첫 장면 규칙은 plan_shots가 고쳐 맞추고, 장면 지시문(visual.prompt)을 샷·장소가 앞에 오게 다시 만든다."""
+    raw = answer.get("scenes")
+    if not isinstance(raw, list):
+        raise ShapeError("scenes 목록이 없음")
+    given: dict[int, tuple[str, str]] = {}
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        try:
+            n = int(item.get("n"))
+        except (TypeError, ValueError):
+            continue
+        given[n] = (str(item.get("shot") or "").strip().lower(), _text(item.get("setting"), SETTING_MAX))
+    pictured = [n for n, _ in _pictured_scenes(scenes)]
+    missing = [n for n in pictured if n not in given or not given[n][1]]
+    if missing:
+        raise ShapeError(f"장면 {', '.join(map(str, missing[:5]))}의 shot·setting이 없음")
+    out = []
+    for index, scene in enumerate(scenes or [], start=1):
+        visual = dict(scene.get("visual") or {}) if isinstance(scene.get("visual"), dict) else {}
+        n = _scene_no(scene, index)
+        if _pictured(visual):
+            shot, setting = given[n]
+            visual["shot"] = shot if shot in SHOT_PHRASES else ""
+            visual["setting"] = setting
+            visual.pop("shot_auto", None)
+        out.append({**scene, "visual": visual})
+    visuals = [scene["visual"] for scene in out]
+    old_prompts = [str(v.get("prompt") or "") for v in visuals]
+    plan_shots(visuals)
+    for visual, old in zip(visuals, old_prompts):
+        if not _pictured(visual):
+            continue
+        shot, setting, override = visual.get("shot") or "", visual.get("setting") or "", bool(visual.get("shot_auto"))
+        if visual.get("action"):
+            visual["prompt"] = video_prompt(_text(visual.get("style"), 300), visual["action"], visual.get("context") or "",
+                                            shot, setting, override)
+        else:  # 동작 글이 없는 예전 장면: 지금 지시문 앞에 샷·장소만 붙인다
+            visual["prompt"] = " ".join(p for p in (shot_lead(shot, setting, override), old) if p)
+    return out
+
+
+def plan_scene_shots(topic: str, title: str, scenes: list[dict], ask=None) -> list[dict]:
+    """예전 편의 샷 계획만 대본 모델(Claude)로 채운 새 장면 목록(이슈 #110). 대본 글은 그대로. 형식이 틀리면 한 번 다시 묻고,
+    그래도 안 되면 AIError(부르는 쪽은 샷 없이 그대로 그린다). AI_PROVIDER=fake면 정해진 계획을 쓴다."""
+    if _fake() and ask is None:
+        fake = [{"n": n, "shot": SHOT_FILL_ORDER[i % len(SHOT_FILL_ORDER)], "setting": f"Setting {n}"}
+                for i, (n, _) in enumerate(_pictured_scenes(scenes))]
+        return apply_shot_plan(scenes, {"scenes": fake})
+    return _ask_twice(build_shot_plan_prompt(topic, title, scenes), lambda data: apply_shot_plan(scenes, data), ask,
+                      what="샷 계획")
+
+
 # ---------- ④ 검증(다른 모델) ----------
 
 def _data(value, limit: int) -> str:

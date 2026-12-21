@@ -800,6 +800,39 @@ def redraw_scene(shortform_id: int, scene_no: int, data: Action, session: Sessio
     return _queue_ai_images(session, sf, user, [scene_no], "asset_redraw")
 
 
+@router.post("/shortforms/{shortform_id}/images/redraw-all", response_model=ShortformOut)
+def redraw_all_images(shortform_id: int, data: Action, session: Session = Depends(get_session),
+                      user: models.User = Depends(current_user)) -> ShortformOut:
+    """[AI 그림 전체 다시 그리기](이슈 #110): AI 그림 장면(실패 포함)을 모두 새로 그린다. 올린 그림·영상 조각·글자 카드는 그대로.
+    예전 편(샷 계획 없음)이면 첫 그림 걸음이 샷 계획만 대본 모델로 먼저 채운다(대본 글은 그대로). 기준 그림은 새로 그린 첫 그림.
+    월 상한·제공자 꺼짐은 [AI 그림 모두 만들기]와 같다. 그리는 동안(그림 대기·만드는 중) 다른 그림 바꾸기는 409."""
+    sf = _get(shortform_id, session, user)
+    _check_not_stale(sf, data.base_updated_at)
+    refusal = assets.edit_refusal(sf)
+    if refusal:
+        raise HTTPException(409, refusal)
+    numbers = assets.ai_redrawable(sf)
+    if not numbers:
+        raise HTTPException(409, "다시 그릴 AI 그림 장면이 없어요")
+    assets.mark_shot_fill(sf)  # 막히면(상한 등) 커밋하지 않으므로 표시도 남지 않는다
+    return _queue_ai_images(session, sf, user, numbers, "asset_redraw_all")
+
+
+@router.post("/shortforms/{shortform_id}/reopen-visual", response_model=ShortformOut)
+def reopen_visual(shortform_id: int, data: Action, session: Session = Depends(get_session),
+                  user: models.User = Depends(current_user)) -> ShortformOut:
+    """[그림·목소리로 돌아가기](이슈 #110): 영상 확인 → 그림·목소리 고르기. 승인 ③만 풀리고(①② 그대로) 이제 맞지 않는 예전 영상·오류를
+    비운다(assets.reopen, 그림을 바꿀 때와 같은 길). 완성(approved)된 편은 다시 열지 않는다(409, 12-21 정책)."""
+    sf = _for_action(shortform_id, data, session, user)
+    if sf.status != models.SF_FINAL_REVIEW:
+        raise HTTPException(409, assets.edit_refusal(sf) or "영상 확인에서만 그림·목소리로 돌아갈 수 있어요")
+    try:
+        old = assets.reopen(sf)
+    except assets.AssetError as exc:
+        raise _asset_error(exc)
+    return _commit_files(session, sf, user, "reopen_visual", old)
+
+
 @router.post("/shortforms/{shortform_id}/visual-style", response_model=ShortformOut)
 def set_visual_style(shortform_id: int, data: StyleRequest, session: Session = Depends(get_session),
                      user: models.User = Depends(current_user)) -> ShortformOut:

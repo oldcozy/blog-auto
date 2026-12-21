@@ -14,6 +14,7 @@ save/fail(잠근 행에 쓰기)을 채우고, 순서·로그인/한도 오류 �
   복구 때 지운다(recover).
 """
 
+import copy
 import hashlib
 import logging
 import shutil
@@ -251,6 +252,15 @@ def scene_shot(sf: models.Shortform, scene_no: int) -> tuple[str, str]:
     return "", ""
 
 
+# [AI 그림 전체 다시 그리기](이슈 #110)가 남기는 표시: 다음 그림 걸음이 그리기 전에 샷 계획만 대본 모델로 먼저 채운다(예전 편)
+SHOT_FILL_KEY = "shot_fill"
+
+
+def _without_shot_fill(sf: models.Shortform) -> None:
+    if (sf.options or {}).get(SHOT_FILL_KEY):
+        sf.options = {k: v for k, v in (sf.options or {}).items() if k != SHOT_FILL_KEY}
+
+
 def _next_queued_asset(sf: models.Shortform) -> models.ShortformAsset | None:
     queued = [a for a in sf.assets if a.status == models.SF_ASSET_QUEUED]
     return min(queued, key=lambda a: a.id) if queued else None
@@ -452,6 +462,13 @@ class AssetJob:
     reference: str = ""  # 색감을 맞출 기준 그림(절대 경로, 없으면 빈 값)
     shot: str = ""  # 장면별 샷 계획(이슈 #105, 예전 대본은 빈 값)
     setting: str = ""
+    # 예전 편 샷 계획 채우기(이슈 #110): 장면 사본(채울 때만), 주제·제목, 채운 결과(call이 채운다, 실패하면 None)
+    plan_scenes: list | None = None
+    topic: str = ""
+    title: str = ""
+    planned: list | None = None
+    plan_tried: bool = False
+    shortform_id: int = 0
 
 
 class AssetsStep(Step):
@@ -474,14 +491,39 @@ class AssetsStep(Step):
         style = str((sf.options or {}).get("visual_style") or "")  # assets.STYLE_KEY(순환 피하려고 이름만)
         reference = reference_image(sf, asset.scene_no)
         shot, setting = scene_shot(sf, asset.scene_no)
+        plan_scenes = None
+        if (sf.options or {}).get(SHOT_FILL_KEY):
+            if writer.needs_shot_plan(sf.scenes):
+                plan_scenes = copy.deepcopy(list(sf.scenes or []))
+            else:
+                _without_shot_fill(sf)  # 이미 샷 계획이 있다(채울 것 없음)
         session.commit()
-        return AssetJob(asset.id, asset.scene_no, asset.prompt, refused, sf.owner_id, style, reference, shot, setting)
+        return AssetJob(asset.id, asset.scene_no, asset.prompt, refused, sf.owner_id, style, reference, shot, setting,
+                        plan_scenes=plan_scenes, topic=sf.topic, title=sf.title, shortform_id=sf.id)
+
+    def _plan_shots(self, data: AssetJob) -> None:
+        """예전 편이면 그리기 전에 샷 계획만 채운다(이슈 #110). 실패하면 샷 없이 그대로 그린다(대본 글은 바꾸지 않는다)."""
+        data.plan_tried = True
+        try:
+            data.planned = writer.plan_scene_shots(data.topic, data.title, data.plan_scenes)
+        except Exception:
+            logger.warning("shortform shot plan failed, drawing without shots", exc_info=True,
+                           extra=_log(data.shortform_id, "shortform_shot_plan"))
+            data.planned = None
+            return
+        for index, scene in enumerate(data.planned, start=1):
+            if int(scene.get("n") or index) == data.scene_no:
+                visual = scene.get("visual") or {}
+                data.shot, data.setting = str(visual.get("shot") or ""), str(visual.get("setting") or "")
+                data.prompt = image_prompt(scene)
 
     def call(self, data: AssetJob | None):
         if data is None:
             return None
         if data.refused:
             raise StepRefused(data.refused)
+        if data.plan_scenes is not None:
+            self._plan_shots(data)
         extra = {}  # 화풍·기준 그림이 있을 때만 넘긴다(make_image(prompt) 한 인자로 부르던 곳과 같은 꼴을 지킨다)
         if data.style:
             extra["style"] = data.style
@@ -499,7 +541,34 @@ class AssetsStep(Step):
     def _after(self, sf: models.Shortform) -> None:
         self.done(sf, models.SF_ASSETS_QUEUED if _next_queued_asset(sf) else models.SF_VOICE_WAIT)
 
+    @staticmethod
+    def _keep_shot_plan(sf: models.Shortform, data: AssetJob | None) -> None:
+        """채운 샷 계획을 장면에 남긴다(그림이 실패해도: 다음 장면들이 쓰게). 묻는 사이 대본 글이 바뀌었으면 버린다.
+        표시는 한 번 해 봤으면 지운다(실패해도 다시 묻지 않고 샷 없이 그린다)."""
+        if data is None or not data.plan_tried:
+            return
+        _without_shot_fill(sf)
+        if not data.planned or script_key(sf.scenes) != script_key(data.plan_scenes) \
+                or len(sf.scenes or []) != len(data.plan_scenes or []):
+            return
+        planned = {int(s.get("n") or i): s.get("visual") or {} for i, s in enumerate(data.planned, start=1)}
+        scenes = []
+        for index, scene in enumerate(sf.scenes or [], start=1):
+            new = planned.get(int(scene.get("n") or index))
+            if new is not None and new.get("kind") != models.SF_ASSET_CARD:
+                visual = {k: v for k, v in (scene.get("visual") or {}).items() if k != "shot_auto"}
+                visual.update({k: new[k] for k in ("shot", "setting", "prompt", "shot_auto") if k in new})
+                scene = {**scene, "visual": visual}
+            scenes.append(scene)
+        sf.scenes = scenes
+        by_no = {int(s.get("n") or i): s for i, s in enumerate(scenes, start=1)}
+        for asset in sf.assets:  # 아직 그리지 않은 AI 그림 줄의 지시문도 새 계획으로
+            if (asset.kind == models.SF_ASSET_GEN_IMAGE and asset.scene_no in by_no
+                    and (asset.status in (models.SF_ASSET_QUEUED, models.SF_ASSET_WORKING) or asset.id == data.asset_id)):
+                asset.prompt = image_prompt(by_no[asset.scene_no])
+
     def save(self, session, sf, data: AssetJob | None, result: providers.ImageResult | None):
+        self._keep_shot_plan(sf, data)
         if data is not None:
             asset = session.get(models.ShortformAsset, data.asset_id)
             if asset is not None and asset.status == models.SF_ASSET_WORKING:
@@ -520,6 +589,7 @@ class AssetsStep(Step):
         if data is None:  # 그림을 고르기 전에 막힘(승인 없음 등)
             super().fail(session, sf, data, failure, message)
             return
+        self._keep_shot_plan(sf, data)
         asset = session.get(models.ShortformAsset, data.asset_id)
         if asset is not None and asset.status == models.SF_ASSET_WORKING:
             asset.status = models.SF_ASSET_FAILED
@@ -527,6 +597,7 @@ class AssetsStep(Step):
         self._after(sf)
 
     def requeue(self, session, sf, data, failure):
+        self._keep_shot_plan(sf, data)
         if data is not None:
             asset = session.get(models.ShortformAsset, data.asset_id)
             if asset is not None and asset.status == models.SF_ASSET_WORKING:
