@@ -17,6 +17,7 @@ from app.muse_results import clear_incoming as clear_muse_incoming
 from app.review_agent import router as review_agent_router, sync_router as review_sync_router
 from app.reviews import router as reviews_router
 from app.routes import router
+from app.shortform.api import router as shortform_router
 from app.trials.routes import home_router as trial_home_router, router as trials_router
 from app.trials.executions import router as trial_execution_router, agent_router as trial_agent_router
 from app.trials.picks import router as trial_pick_router, agent_router as trial_pick_agent_router
@@ -59,6 +60,8 @@ app.include_router(trial_home_router)
 app.include_router(review_agent_router)
 app.include_router(review_sync_router)
 app.include_router(reviews_router)
+# 숏폼(docs/tasks/shortform-design.md). 블로그 클립(/api/clips)과 따로
+app.include_router(shortform_router)
 
 
 # 로그인 잠금을 거치지 않는 PC 실행기 경로(목록과 인증은 app/agent_common.py)

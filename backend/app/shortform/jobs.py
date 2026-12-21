@@ -1,0 +1,425 @@
+"""숏폼 워커 걸음(설계 3-6). app/worker.py의 process_shortform()이 줄 맨 끝에서 부른다.
+
+한 번에 한 걸음만 한다(주제 후보 한 번, 조사 한 번, 대본 한 번, 검증 한 번, 그림 한 장, 목소리 한 번, 영상 한 편). 걸음 사이에
+블로그 초안이 끼어들 수 있다. 걸음마다 Step이 prepare(세션 안에서 입력 읽기) → call(세션 없이 AI·제공자 호출) →
+save/fail(잠근 행에 쓰기)을 채우고, 순서·로그인/한도 오류 쉬기·결과 버리기는 worker._run_ai_job이 맡는다.
+
+- 실패하면 바로 앞의 사람 단계로 돌아가고 error에 까닭을 적는다(states.FAIL_BACK). 그림 한 장 실패는 그 장만 failed로 두고 계속.
+- 돈이 들 수 있는 걸음(AI 그림·AI 음성)은 승인 ②(script_approved_at)가 없으면 부르지 않는다. 상태 규칙(states.move)과
+  여기 prepare에서 두 번 막는다. 호출 전에 월 상한(budget.spend_reason)을 본다.
+- 아직 없는 걸음: 목소리 파일 처리·자막 시간 맞추기(이슈 #4), 영상 만들기(이슈 #5, render_video).
+"""
+
+import logging
+from dataclasses import dataclass
+from pathlib import Path
+
+from sqlalchemy import select, update
+from sqlalchemy.orm import Session
+
+from app import models
+from app.ai import shortform as writer
+from app.ai.base import AIError
+from app.config import get_settings
+from app.db import SessionLocal
+from app.shortform import budget, limits, providers, states
+from app.timeutil import now as _now
+
+logger = logging.getLogger("worker")
+SHORTFORMS_DIR = "shortforms"  # 업로드 폴더 아래 shortforms/<id>/
+
+
+class StepRefused(AIError):
+    """걸음을 시작하지 않음(승인 없음·상한·파일 없음 등). 사람이 읽는 말."""
+
+
+def shortform_dir(shortform_id: int) -> Path:
+    return Path(get_settings().upload_dir) / SHORTFORMS_DIR / str(shortform_id)
+
+
+def _relative(path: Path) -> str:
+    return path.relative_to(Path(get_settings().upload_dir)).as_posix()
+
+
+def _log(shortform_id: int, stage: str) -> dict:
+    return {"job_id": f"shortform-{shortform_id}", "stage": stage}
+
+
+# ---------- 장면 그림 ----------
+
+def live_assets(sf: models.Shortform) -> dict[int, models.ShortformAsset]:
+    """장면 번호 → 살아 있는(버리지 않은) 마지막 그림."""
+    found: dict[int, models.ShortformAsset] = {}
+    for asset in sf.assets:
+        if asset.status != models.SF_ASSET_REJECTED:
+            found[asset.scene_no] = asset
+    return found
+
+
+def scene_numbers(sf: models.Shortform) -> list[int]:
+    return [int(scene.get("n") or index) for index, scene in enumerate(sf.scenes or [], start=1)]
+
+
+def missing_pictures(sf: models.Shortform) -> list[int]:
+    """그림이 준비되지 않은 장면 번호(올릴 그림을 아직 안 올렸거나, 만들기 실패·대기)."""
+    live = live_assets(sf)
+    return [n for n in scene_numbers(sf) if n not in live or live[n].status != models.SF_ASSET_DONE]
+
+
+def wanted_gen_images(sf: models.Shortform) -> list[int]:
+    """승인 ② 뒤 AI 그림으로 만들 장면 번호(아직 살아 있는 그림이 없는 gen_image 장면)."""
+    live = live_assets(sf)
+    return [int(scene.get("n") or index) for index, scene in enumerate(sf.scenes or [], start=1)
+            if (scene.get("visual") or {}).get("kind") == models.SF_ASSET_GEN_IMAGE
+            and int(scene.get("n") or index) not in live]
+
+
+def plan_assets(session: Session, sf: models.Shortform) -> None:
+    """장면마다 그림 줄을 만든다(이미 있으면 그대로). 글자 카드는 바로 done(그림은 영상 만들 때 그린다, 이슈 #3·#5),
+    AI 그림은 queued, 올리기는 사용자가 올릴 때까지 만들지 않는다(그림·목소리 단계에서 올린다, 이슈 #3)."""
+    live = live_assets(sf)
+    for index, scene in enumerate(sf.scenes or [], start=1):
+        n = int(scene.get("n") or index)
+        if n in live:
+            continue
+        visual = scene.get("visual") or {}
+        kind = visual.get("kind") or models.SF_ASSET_CARD
+        if kind == models.SF_ASSET_CARD:
+            sf.assets.append(models.ShortformAsset(scene_no=n, kind=kind, status=models.SF_ASSET_DONE, provider="sseobom"))
+        elif kind == models.SF_ASSET_GEN_IMAGE:
+            sf.assets.append(models.ShortformAsset(scene_no=n, kind=kind, status=models.SF_ASSET_QUEUED,
+                                                   prompt=str(visual.get("prompt") or "")[:4000], ai_generated=True))
+    session.flush()
+
+
+def _next_queued_asset(sf: models.Shortform) -> models.ShortformAsset | None:
+    queued = [a for a in sf.assets if a.status == models.SF_ASSET_QUEUED]
+    return min(queued, key=lambda a: a.id) if queued else None
+
+
+# ---------- 상태 ----------
+
+def fall_back(sf: models.Shortform, running: str) -> None:
+    """실패: 바로 앞의 사람 단계로. 그 단계의 승인이 모자라면 더 앞의 사람 단계로."""
+    for target in (states.FAIL_BACK.get(running, models.SF_TOPIC_WAIT), models.SF_SCRIPT_REVIEW, models.SF_TOPIC_WAIT):
+        if states.can_move(sf.status, target) and not states.gate_reason(sf, target):
+            states.move(sf, target)
+            return
+    sf.status = models.SF_TOPIC_WAIT  # 여기까지 오지 않는다(topic_wait은 언제나 갈 수 있다)
+
+
+def claim_next() -> tuple[int, str] | None:
+    """가장 오래된 대기 숏폼을 '하는 중'으로 바꾸고 (id, 새 상태)를 돌려준다. 없으면 None.
+
+    승인이 모자란 채 대기에 있으면(손으로 DB를 고친 경우 등) 하지 않고 사람 단계로 돌려놓는다."""
+    while True:
+        with SessionLocal() as session:
+            sf = session.scalars(
+                select(models.Shortform)
+                .where(models.Shortform.status.in_(list(states.QUEUED)))
+                .order_by(models.Shortform.id)
+                .limit(1)
+                .with_for_update(skip_locked=True)
+            ).first()
+            if sf is None:
+                return None
+            running = states.QUEUED_TO_WORKING[sf.status]
+            reason = states.gate_reason(sf, running)
+            if reason:
+                logger.warning("shortform queued without approval, sent back", extra=_log(sf.id, "shortform"))
+                sf.error = reason
+                fall_back(sf, running)
+                session.commit()
+                continue
+            states.move(sf, running)
+            session.commit()
+            return sf.id, running
+
+
+def recover(session: Session) -> None:
+    """워커가 하다가 죽은 것을 대기로 되돌린다(app/worker.py recover_interrupted가 부른다)."""
+    for working, queued in states.WORKING_TO_QUEUED.items():
+        result = session.execute(update(models.Shortform).where(models.Shortform.status == working).values(status=queued))
+        if result.rowcount:
+            logger.info("requeued %d interrupted shortform(s) %s", result.rowcount, working)
+    result = session.execute(update(models.ShortformAsset).where(models.ShortformAsset.status == models.SF_ASSET_WORKING)
+                             .values(status=models.SF_ASSET_QUEUED))
+    if result.rowcount:
+        logger.info("requeued %d interrupted shortform asset(s)", result.rowcount)
+
+
+# ---------- 걸음 ----------
+
+class Step:
+    name = ""
+    what = ""  # 실패 문구 "<what>하지 못했어요"
+
+    def prepare(self, session: Session, sf: models.Shortform):
+        raise NotImplementedError
+
+    def call(self, data):
+        raise NotImplementedError
+
+    def save(self, session: Session, sf: models.Shortform, data, result) -> None:
+        raise NotImplementedError
+
+    def fail(self, session: Session, sf: models.Shortform, data, failure: Exception, message: str) -> None:
+        sf.error = f"{self.what} 못 했어요. {message}"
+        fall_back(sf, sf.status)
+
+    def requeue(self, session: Session, sf: models.Shortform, data, failure: Exception) -> None:
+        """로그인·한도 오류: 이 편 탓이 아니므로 대기로 되돌린다."""
+        states.move(sf, states.WORKING_TO_QUEUED[sf.status])
+        sf.error = str(failure)
+
+    def done(self, sf: models.Shortform, new: str) -> None:
+        states.move(sf, new)
+        sf.error = ""
+
+
+class TopicStep(Step):
+    name, what = "topic", "주제 후보를 만들지"
+
+    def prepare(self, session, sf):
+        avoid = [str(c.get("title", "")) for c in (sf.candidates or []) if isinstance(c, dict)]
+        return {"seed": sf.seed, "avoid": avoid}
+
+    def call(self, data):
+        return writer.suggest_topics(data["seed"], data["avoid"], limits.CANDIDATES)
+
+    def save(self, session, sf, data, result):
+        sf.candidates = list(result)[: limits.CANDIDATES]
+        self.done(sf, models.SF_TOPIC_WAIT)
+
+
+class ResearchStep(Step):
+    name, what = "research", "조사를"
+
+    def prepare(self, session, sf):
+        return {"topic": sf.topic, "title": sf.title, "angle": sf.angle}
+
+    def call(self, data):
+        return writer.research(data["topic"], data["title"], data["angle"])
+
+    def save(self, session, sf, data, result):
+        sf.research = result
+        self.done(sf, models.SF_SCRIPT_QUEUED)
+
+
+def tidy_scenes(raw: list) -> list[dict]:
+    """대본 단계 답을 장면 꼴로(번호 다시 매김, 그림 종류 확인, 상한). 넘침 합치기는 이슈 #2(limits.py 설명)."""
+    if not raw:
+        raise AIError("대본에 장면이 없어요.")
+    if len(raw) > limits.SCENES_MAX:
+        raise AIError(f"장면이 {len(raw)}개로 너무 많아요(최대 {limits.SCENES_MAX}개).")
+    scenes = []
+    for n, scene in enumerate(raw, start=1):
+        visual = dict(scene.get("visual") or {})
+        if visual.get("kind") not in models.SF_ASSET_KINDS:
+            visual["kind"] = models.SF_ASSET_CARD
+        scenes.append({**scene, "n": n, "visual": visual})
+    return scenes
+
+
+class ScriptStep(Step):
+    name, what = "script", "대본을 쓰지"
+
+    def prepare(self, session, sf):
+        return {"topic": sf.topic, "title": sf.title, "research": sf.research or {}}
+
+    def call(self, data):
+        raw = writer.write_script(data["topic"], data["title"], data["research"], limits.SCENES_TARGET, limits.SCENES_MAX)
+        return tidy_scenes(raw)
+
+    def save(self, session, sf, data, result):
+        sf.scenes = result
+        self.done(sf, models.SF_CHECK_QUEUED)
+
+
+class CheckStep(Step):
+    name, what = "check", "검증을"
+
+    def prepare(self, session, sf):
+        return {"research": sf.research or {}, "scenes": sf.scenes or []}
+
+    def call(self, data):
+        return writer.check(data["research"], data["scenes"])
+
+    def save(self, session, sf, data, result):
+        sf.research = result
+        self.done(sf, models.SF_SCRIPT_REVIEW)
+
+
+@dataclass
+class AssetJob:
+    asset_id: int
+    scene_no: int
+    prompt: str
+    refused: str  # 비어 있지 않으면 부르지 않는다(제공자 꺼짐·월 상한)
+
+
+class AssetsStep(Step):
+    """그림 한 장. 남은 대기 그림이 있으면 assets_queued로 돌아가 다음 차례에 또 한 장."""
+
+    name, what = "assets", "그림을 만들지"
+
+    def prepare(self, session, sf):
+        if sf.script_approved_at is None:  # 상태 규칙이 먼저 막지만 돈이 드는 걸음이라 한 번 더
+            raise StepRefused("대본·사실 승인 전에는 그림을 만들지 않아요.")
+        plan_assets(session, sf)
+        asset = _next_queued_asset(sf)
+        if asset is None:
+            session.commit()
+            return None
+        asset.status = models.SF_ASSET_WORKING
+        refused = providers.image_off_reason() or budget.spend_reason(session, providers.image_estimate_usd())
+        session.commit()
+        return AssetJob(asset.id, asset.scene_no, asset.prompt, refused)
+
+    def call(self, data: AssetJob | None):
+        if data is None:
+            return None
+        if data.refused:
+            raise StepRefused(data.refused)
+        return providers.make_image(data.prompt)
+
+    def _after(self, sf: models.Shortform) -> None:
+        self.done(sf, models.SF_ASSETS_QUEUED if _next_queued_asset(sf) else models.SF_VOICE_WAIT)
+
+    def save(self, session, sf, data: AssetJob | None, result: providers.ImageResult | None):
+        if data is not None:
+            asset = session.get(models.ShortformAsset, data.asset_id)
+            if asset is not None and asset.status == models.SF_ASSET_WORKING:
+                folder = shortform_dir(sf.id)
+                folder.mkdir(parents=True, exist_ok=True)
+                path = folder / f"scene-{asset.scene_no}-{asset.id}.{result.ext}"
+                path.write_bytes(result.data)
+                asset.path = _relative(path)
+                asset.status = models.SF_ASSET_DONE
+                asset.error = ""
+                asset.provider, asset.model, asset.cost_usd = result.provider, result.model, result.cost_usd
+                asset.ai_generated = True
+            # 사람이 그사이 그림을 바꿨어도 이미 쓴 돈은 적는다
+            budget.record(session, owner_id=sf.owner_id, ref_id=sf.id, provider=result.provider, model=result.model,
+                          unit=result.unit, quantity=result.quantity, cost_usd=result.cost_usd)
+            sf.cost_usd = round((sf.cost_usd or 0.0) + result.cost_usd, 6)
+        self._after(sf)
+
+    def fail(self, session, sf, data: AssetJob | None, failure, message):
+        if data is None:  # 그림을 고르기 전에 막힘(승인 없음 등)
+            super().fail(session, sf, data, failure, message)
+            return
+        asset = session.get(models.ShortformAsset, data.asset_id)
+        if asset is not None and asset.status == models.SF_ASSET_WORKING:
+            asset.status = models.SF_ASSET_FAILED
+            asset.error = message
+        self._after(sf)
+
+    def requeue(self, session, sf, data, failure):
+        if data is not None:
+            asset = session.get(models.ShortformAsset, data.asset_id)
+            if asset is not None and asset.status == models.SF_ASSET_WORKING:
+                asset.status = models.SF_ASSET_QUEUED
+        super().requeue(session, sf, data, failure)
+
+
+VOICE_AI = "ai"
+VOICE_UPLOAD = "upload"
+VOICE_MODES = (VOICE_UPLOAD, VOICE_AI)
+
+
+def voice_mode(sf: models.Shortform) -> str:
+    mode = ((sf.options or {}).get("voice") or {}).get("mode")
+    return mode if mode in VOICE_MODES else VOICE_UPLOAD
+
+
+def narration(sf: models.Shortform) -> str:
+    return " ".join(str(scene.get("text") or "").replace("==", "").replace(" / ", " ") for scene in sf.scenes or [])
+
+
+@dataclass
+class VoiceJob:
+    mode: str
+    text: str
+    refused: str
+
+
+class VoiceStep(Step):
+    name, what = "voice", "목소리를 준비하지"
+
+    def prepare(self, session, sf):
+        if sf.script_approved_at is None:
+            raise StepRefused("대본·사실 승인 전에는 목소리를 만들지 않아요.")
+        mode = voice_mode(sf)
+        text = narration(sf)
+        if mode == VOICE_AI:
+            refused = providers.tts_off_reason() or budget.spend_reason(session, providers.tts_estimate_usd(text))
+        else:
+            refused = "" if sf.voice_path else "목소리 파일을 먼저 올려 주세요."
+        return VoiceJob(mode, text, refused)
+
+    def call(self, data: VoiceJob):
+        if data.refused:
+            raise StepRefused(data.refused)
+        if data.mode == VOICE_AI:
+            return providers.make_voice(data.text)
+        # 올린 파일: 소리 뽑기·자막 시간 맞추기는 이슈 #4(app/clips/voice.py의 process·align을 그대로 부른다)
+        return None
+
+    def save(self, session, sf, data: VoiceJob, result: providers.VoiceResult | None):
+        if result is not None:
+            folder = shortform_dir(sf.id)
+            folder.mkdir(parents=True, exist_ok=True)
+            path = folder / f"voice-{int(_now().timestamp())}.{result.ext}"
+            path.write_bytes(result.data)
+            sf.voice_path = _relative(path)
+            sf.voice_seconds = result.seconds
+            budget.record(session, owner_id=sf.owner_id, ref_id=sf.id, provider=result.provider, model=result.model,
+                          unit=result.unit, quantity=result.quantity, cost_usd=result.cost_usd)
+            sf.cost_usd = round((sf.cost_usd or 0.0) + result.cost_usd, 6)
+        self.done(sf, models.SF_RENDER_QUEUED)
+
+
+@dataclass
+class RenderJob:
+    shortform_id: int
+    scenes: list
+    pictures: dict  # 장면 번호 → (종류, 업로드 폴더 기준 경로)
+    voice_path: str
+    voice_words: list | None
+
+
+def render_video(data: RenderJob) -> tuple[str, float]:
+    """영상 만들기 자리(이슈 #5): 숏폼 장면 → clips.render.SceneInput → clips.render.render(), 새 스타일 explain.
+    (업로드 폴더 기준 영상 경로, 길이 초)를 돌려준다."""
+    raise AIError("숏폼 영상 만들기는 아직 준비 중이에요(이슈 #5).")
+
+
+class RenderStep(Step):
+    name, what = "render", "영상을 만들지"
+
+    def prepare(self, session, sf):
+        missing = missing_pictures(sf)
+        if missing:
+            raise StepRefused(f"그림이 없는 장면이 있어요: {', '.join(map(str, missing))}")
+        live = live_assets(sf)
+        pictures = {n: (asset.kind, asset.path) for n, asset in live.items()}
+        return RenderJob(sf.id, list(sf.scenes or []), pictures, sf.voice_path, sf.voice_words)
+
+    def call(self, data: RenderJob):
+        return render_video(data)
+
+    def save(self, session, sf, data, result):
+        sf.video_path, sf.video_seconds = result
+        self.done(sf, models.SF_FINAL_REVIEW)
+
+
+STEPS: dict[str, Step] = {
+    models.SF_TOPIC_WORKING: TopicStep(),
+    models.SF_RESEARCHING: ResearchStep(),
+    models.SF_SCRIPTING: ScriptStep(),
+    models.SF_CHECKING: CheckStep(),
+    models.SF_ASSETS_WORKING: AssetsStep(),
+    models.SF_VOICE_WORKING: VoiceStep(),
+    models.SF_RENDERING: RenderStep(),
+}

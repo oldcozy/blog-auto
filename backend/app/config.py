@@ -89,6 +89,22 @@ class Settings(BaseSettings):
     clip_whisper_dir: str = ""
     clip_voice_timeout_seconds: int = Field(default=600, ge=60, le=3600)  # 소리 뽑기 + 인식(첫 사용은 모델 받기 포함)
 
+    # 숏폼(AI가 주제를 내는 세로 영상, docs/tasks/shortform-design.md 3-7). 1단계는 새 유료 키 없이 시작한다(12-21 사용자 결정):
+    # 그림은 사용자가 올리거나 써봄 글자 카드, 목소리는 파일 올리기. 그림·음성 제공자는 자리만 두고 기본은 none(돈 드는 호출 없음).
+    # gemini는 아직 만들지 않았다(키가 생기면 이슈를 따로 낸다). fake는 시험·개발용(파일만 만들고 가짜 값을 ai_usage에 적는다)
+    shortform_image_provider: Literal["none", "fake", "gemini"] = "none"
+    shortform_image_model: str = ""
+    shortform_tts_provider: Literal["none", "fake", "gemini"] = "none"
+    shortform_tts_model: str = ""
+    # 그림·음성(나중에 영상)을 부를 Gemini API 키. 아직 쓰는 코드가 없다. 로그·화면에 내지 않는다
+    gemini_api_key: str = Field(default="", repr=False)
+    # 월 상한(원, 앱 전체. ai_usage 합계 + 이번 값이 넘으면 돈 드는 단계가 멈춘다). 0이면 돈 드는 호출을 모두 막는다
+    shortform_monthly_budget_krw: int = Field(default=30000, ge=0)
+    shortform_usd_krw: float = Field(default=1450.0, gt=0)  # 비용 계산 환율(설계 0절 가정)
+    # 하루(한국 날짜)에 새로 시작할 수 있는 숏폼 편 수(앱 전체, 회사 구독 한도 보호). 0이면 새로 시작하지 못한다
+    shortform_daily_max: int = Field(default=2, ge=0)
+    shortform_research_timeout_seconds: int = Field(default=600, ge=60, le=1800)  # 조사(웹 검색 여러 번, 이슈 #2)
+
 
 @lru_cache
 def get_settings() -> Settings:
