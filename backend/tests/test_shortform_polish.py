@@ -78,7 +78,7 @@ def test_caption_overflow_logs_dropped_words(tmp_path, caplog):
     with caplog.at_level("WARNING", logger="worker"):
         style.chunk_png("라면 봉지는 왜 은색일까요?", tmp_path / "ok.png")
         assert not [r for r in caplog.records if "caption overflow" in r.getMessage()]
-        style.chunk_png("가나다라마바사아자차카타파하 " * 12 + "마지막낱말", tmp_path / "long.png")
+        style.chunk_png("라면 봉지는 " * 30 + "마지막낱말", tmp_path / "long.png")  # 짧은 낱말(글꼴이 달라도 한 낱말은 한 줄에 든다)
     dropped = [r.getMessage() for r in caplog.records if "caption overflow" in r.getMessage()]
     assert dropped and "마지막낱말" in dropped[0]
 
