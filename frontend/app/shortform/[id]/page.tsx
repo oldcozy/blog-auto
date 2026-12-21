@@ -136,7 +136,7 @@ export default function ShortformPage() {
 
   const canEdit = sf.can_edit;
   const stage = stageOf(sf);
-  const props: StepProps = { sf, canEdit, busy, run, onError: setError, usage, go };
+  const props: StepProps = { sf, canEdit, busy, run, onError: setError, usage, go, accept };
   const ended = sf.status === "approved" || sf.status === "cancelled";
   const deletable = !sf.working || sf.status.endsWith("_queued");
 

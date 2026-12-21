@@ -1,6 +1,7 @@
 // 숏폼(주제부터 AI와 만드는 60초 세로 영상, 이슈 #85). 계약은 docs/tasks/shortform-design.md, 서버 app/shortform/api.py.
 import { json, request, scopeQuery, upload } from "./core";
 import type { Scope } from "./core";
+import type { MuseRequest } from "./muse";
 import type { Owner } from "./posts";
 
 export type ShortformStatus =
@@ -175,6 +176,22 @@ export type ShortformVoiceOptions = {
   warning?: string;
 };
 
+/** 뮤즈 목소리(12-21 #95, 한 편 보기에서 주인에게만. 목록·다른 사람 것은 null). 클립과 같은 뮤즈 요청·결과다. */
+export type ShortformMuseVoice = {
+  /** 가장 최근 요청(취소 포함) */
+  request: MuseRequest | null;
+  /** 목소리 입힌 영상이 있는 가장 최근 요청 */
+  result: MuseRequest | null;
+  /** 최근 요청이 진행 중인데 영상이 바뀌어(다시 만듦·목소리 넣음) 뮤즈가 받을 수 없음 */
+  stale: boolean;
+  /** 받은 목소리 판이 지금 영상보다 먼저 만든 영상 기준(영상을 다시 만들었음) */
+  result_stale?: boolean;
+  /** 맡길 수 없는 까닭(영상 없음·목소리가 들어간 영상). 비면 맡길 수 있다 */
+  blocked: string;
+  /** 지난번 고른 목소리 */
+  last: string;
+};
+
 export type Shortform = {
   id: number;
   status: ShortformStatus;
@@ -213,6 +230,7 @@ export type Shortform = {
   can_edit: boolean;
   created_at: string;
   updated_at: string;
+  muse_voice?: ShortformMuseVoice | null;
 };
 
 export type ShortformUsage = {
@@ -283,6 +301,9 @@ export const shortformApi = {
   /** [영상 만들기] */
   render: (sf: Shortform, voiceMode: "upload" | "ai" | "none") =>
     request<Shortform>(`/shortforms/${sf.id}/render`, json("POST", { ...base(sf), voice_mode: voiceMode })),
+  /** [뮤즈에게 목소리 입히기](voice를 비우면 지난번 목소리). 숏폼 상태는 바뀌지 않는다 */
+  museVoice: (sf: Shortform, voice: string, note = "") =>
+    request<Shortform>(`/shortforms/${sf.id}/muse-voice`, json("POST", { ...base(sf), voice, note })),
   /** 승인 ③ */
   approveFinal: (sf: Shortform) => request<Shortform>(`/shortforms/${sf.id}/approve-final`, json("POST", base(sf))),
   back: (sf: Shortform, to: "topic" | "script" | "voice") =>

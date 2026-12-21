@@ -10,4 +10,6 @@ export type StepProps = {
   onError: (message: string) => void;
   usage: ShortformUsage | null;
   go: (step: "topic" | "script" | "visual" | "video" | "share") => void;
+  /** 다시 읽은 값을 화면에 넣는다(뮤즈 목소리처럼 워커 밖에서 바뀌는 것을 따로 다시 읽을 때). */
+  accept: (next: Shortform) => void;
 };

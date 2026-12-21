@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 
 import { buttonClass } from "@/components/ui/Button";
 import { isNotFound, shortformApi, type ShortformDescription } from "@/lib/api";
+import { museResultUrl } from "@/lib/api/muse";
 import { copyText } from "@/lib/clipboard";
 
 import css from "../shortform.module.css";
@@ -21,6 +22,7 @@ export function ShareStep({ sf, onError, go }: StepProps) {
   const [state, setState] = useState<"loading" | "ready" | "missing" | "error">("loading");
   const [copied, setCopied] = useState("");
   const open = Boolean(sf.final_approved_at) && sf.has_video;
+  const museVoice = sf.muse_voice?.result?.results.find((r) => r.variant === "with_voice") ?? null;
 
   useEffect(() => {
     if (!open) return;
@@ -73,7 +75,17 @@ export function ShareStep({ sf, onError, go }: StepProps) {
           <a className={buttonClass("primary")} href={shortformApi.downloadUrl(sf.id)} download>
             영상 내려받기
           </a>
+          {museVoice && (
+            <a className={buttonClass()} href={museResultUrl(museVoice, true)} download>
+              뮤즈 목소리 판 내려받기
+            </a>
+          )}
         </div>
+        {!museVoice && sf.can_edit && (
+          <p className="hint">
+            목소리 없이 만든 영상이면 영상 탭에서 뮤즈에게 목소리를 입힐 수 있어요(기다리지 않고 이 영상을 올려도 돼요).
+          </p>
+        )}
       </section>
       <section className="card" aria-labelledby="desc-heading">
         <h2 id="desc-heading">설명란</h2>

@@ -288,6 +288,9 @@ function VoiceCard({ sf, canEdit, busy, run, usage, mode, setMode }: StepProps &
         </p>
       )}
       {mode === "none" && editable && (sf.has_voice || pending) && <p className="hint">목소리 없이 만들려면 올린 목소리를 먼저 빼 주세요.</p>}
+      {mode === "none" && editable && !sf.has_voice && !pending && (
+        <p className="hint">목소리 없이 영상을 만든 뒤 영상 탭에서 [뮤즈에게 목소리 입히기]로 뮤즈 목소리를 입힐 수 있어요.</p>
+      )}
       {mode === "ai" && editable && <p className="hint">AI 음성은 돈이 들어요. 이번 달 남은 돈 안에서만 만들어요.</p>}
       {progress !== null && (
         <p className="hint" role="status">

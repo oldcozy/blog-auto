@@ -330,18 +330,7 @@ def build_voice(clip: models.Clip, voice: str) -> dict:
         raise SpecError("써봄 영상을 먼저 만들어 주세요")
     if clip.voice_status == "ready":
         raise SpecError("녹음한 목소리가 들어 있어 목소리를 더 입힐 수 없어요. 목소리 없이 다시 만든 뒤 맡겨 주세요")
-    raw_scenes = list(clip.scenes or [])
-    if not raw_scenes:
-        raise SpecError("장면이 없어요. 대본을 만들거나 장면을 직접 써 주세요")
-    starts = _timeline(raw_scenes)
-    scenes = []
-    for index, (scene, at) in enumerate(zip(raw_scenes, starts)):
-        text = str(scene.get("text") or "")
-        scenes.append({"index": index + 1, "at": at, "seconds": round(float(scene.get("seconds") or 0), 2), "text": text,
-                       "narration": " ".join(limits.plain_text(text).split())})
-    script, spans = build_script([scene["narration"] for scene in scenes])
-    for scene, (begin, end) in zip(scenes, spans):
-        scene["script_from"], scene["script_until"] = begin, end
+    script, scenes = _voice_scenes(clip.scenes, "장면이 없어요. 대본을 만들거나 장면을 직접 써 주세요")
     return {
         "version": SPEC_VERSION,
         "kind": KIND_VOICE,
@@ -355,11 +344,72 @@ def build_voice(clip: models.Clip, voice: str) -> dict:
     }
 
 
+def _voice_scenes(raw: list | None, empty: str) -> tuple[str, list[dict]]:
+    """목소리 요청의 (한 흐름 대본, 장면들: index·at·seconds·text·narration·script_from·script_until). 장면이 없으면 SpecError(empty)."""
+    raw_scenes = [scene for scene in raw or [] if isinstance(scene, dict)]
+    if not raw_scenes:
+        raise SpecError(empty)
+    starts = _timeline(raw_scenes)
+    scenes = []
+    for index, (scene, at) in enumerate(zip(raw_scenes, starts)):
+        text = str(scene.get("text") or "")
+        scenes.append({"index": index + 1, "at": at, "seconds": round(float(scene.get("seconds") or 0), 2), "text": text,
+                       "narration": " ".join(limits.plain_text(text).split())})
+    script, spans = build_script([scene["narration"] for scene in scenes])
+    for scene, (begin, end) in zip(scenes, spans):
+        scene["script_from"], scene["script_until"] = begin, end
+    return script, scenes
+
+
+# ---------------------------------------------------------------- 숏폼 목소리(12-21 #95)
+
+SOURCE_SHORTFORM = "shortform"  # 피드 voice 항목의 source 칸: 숏폼 요청만 이 칸이 있다(클립 목소리 요청은 칸 없음)
+SHORTFORM_VOICE_STATES = (models.SF_FINAL_REVIEW, models.SF_APPROVED)  # 완성 영상이 있는 단계에서만 맡긴다
+SHORTFORM_VOICE_NOTE = ("숏폼(블로그 글이 아닌 정보 영상)이에요. 가게 이름·주소 칸은 비어 있고, title은 숏폼 제목이에요. "
+                        "숫자·연도·단위는 읽는 방식대로 풀어 읽되 자막은 그대로 둡니다")
+
+
+def shortform_voice_refusal(sf: models.Shortform) -> str:
+    """숏폼 완성 영상에 뮤즈 목소리를 입힐 수 없는 까닭(비면 맡길 수 있다). 화면이 버튼을 막고 그대로 보여 준다."""
+    if sf.status not in SHORTFORM_VOICE_STATES or not sf.video_path:
+        return "영상을 먼저 만들어 주세요(영상 확인이나 완성 단계에서 맡길 수 있어요)"
+    if sf.voice_path:
+        return "목소리가 들어간 영상이에요. 목소리 없이 다시 만든 뒤 맡겨 주세요"
+    return ""
+
+
+def build_shortform_voice(sf: models.Shortform, voice: str) -> dict:
+    """[뮤즈에게 목소리 입히기](숏폼): 목소리 없이 만든 완성 영상과 장면 시간·대본을 굳힌 spec(클립 build_voice와 같은 모양에
+    source·shortform_id만 더한다). 영상 표식은 영상 파일 경로(영상을 다시 만들면 새 이름이 되어 옛 주소가 막힌다)."""
+    if voice not in VOICES:
+        raise SpecError("모르는 목소리예요. 목록에서 골라 주세요")
+    reason = shortform_voice_refusal(sf)
+    if reason:
+        raise SpecError(reason)
+    script, scenes = _voice_scenes(sf.scenes, "장면이 없어요. 대본을 먼저 만들어 주세요")
+    return {
+        "version": SPEC_VERSION,
+        "kind": KIND_VOICE,
+        "source": SOURCE_SHORTFORM,
+        "outputs": list(VOICE_OUTPUTS),
+        "shortform_id": sf.id,
+        "voice": voice,
+        "script": script,
+        "scenes": scenes,
+        "video_seconds": round(float(sf.video_seconds or 0), 2),
+        "video_stamp": sf.video_path,
+    }
+
+
+def is_shortform(spec: dict | None) -> bool:
+    return isinstance(spec, dict) and spec.get("source") == SOURCE_SHORTFORM
+
+
 def voice_feed_fields(spec: dict, request_id: int, sign) -> dict:
     """목소리 요청의 피드 항목에 더할 칸. sign(kind, id) → 전체 서명 주소."""
     scenes = [{key: scene[key] for key in ("index", "at", "seconds", "text", "narration", "script_from", "script_until")
                if key in scene} for scene in spec.get("scenes") or []]
-    return {
+    fields = {
         "kind": KIND_VOICE,
         "follow": "strict",
         "instructions": VOICE_INSTRUCTIONS,
@@ -370,6 +420,10 @@ def voice_feed_fields(spec: dict, request_id: int, sign) -> dict:
         "script": spec.get("script") or "",
         "scenes": scenes,
     }
+    if is_shortform(spec):  # 숏폼 요청만: 어디서 왔는지와 읽을 때 알 점(클립 목소리 항목 모양은 그대로)
+        fields["source"] = SOURCE_SHORTFORM
+        fields["instructions"] = f"{VOICE_INSTRUCTIONS}. {SHORTFORM_VOICE_NOTE}"
+    return fields
 
 
 def media_refs(spec: dict | None) -> set[int]:
