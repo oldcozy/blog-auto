@@ -9,6 +9,7 @@ import io
 import os
 import shlex
 import stat
+import time
 from pathlib import Path
 
 import pytest
@@ -92,12 +93,14 @@ class FakeCodex:
         return out
 
 
-WRITES_SCENE = 'cp $SOURCE scene.png'
+# 진짜 Codex처럼 그림을 기본 자리($CODEX_HOME/generated_images/<세션>/exec-<n>.png)에만 둔다(작업 폴더에는 쓰지 않는다)
+GEN = 'g="$CODEX_HOME/generated_images/sess-$n"; mkdir -p "$g"; cp $SOURCE "$g/exec-$n.png"'
+WRITES_GENERATED = GEN
 
 
 @pytest.fixture
 def fake_codex(tmp_path, monkeypatch):
-    def make(body: str = WRITES_SCENE) -> FakeCodex:
+    def make(body: str = WRITES_GENERATED) -> FakeCodex:
         fake = FakeCodex(tmp_path / f"fake-{len(list(tmp_path.glob('fake-*')))}", body)
         monkeypatch.setattr(get_settings(), "codex_bin", str(fake.bin))
         return fake
@@ -108,25 +111,35 @@ def _size(data: bytes) -> tuple[int, int]:
     return Image.open(io.BytesIO(data)).size
 
 
+def _generated(tmp_path) -> Path:
+    return tmp_path / "codex-home" / "generated_images"
+
+
 # ---------- 제공자 ----------
 
-def test_codex_image_makes_vertical_png_and_zero_cost(fake_codex):
+def test_codex_image_makes_vertical_png_and_zero_cost(fake_codex, tmp_path):
     fake = fake_codex()
     result = providers.make_image("육교 위에서 내려다본 도시", style="")
     assert result.provider == "codex" and result.cost_usd == 0.0 and result.ext == "png" and result.unit == "image"
     assert _size(result.data) == (1080, 1920)  # 936×1664를 lanczos로 키움
     [(args, prompt)] = fake.calls()
     assert args[:2] == ["exec", "--skip-git-repo-check"]
-    assert "workspace-write" in args and "features.image_generation=true" in args
-    assert "sandbox_workspace_write.network_access=false" in args and 'web_search="disabled"' in args
+    # 셸 끔·읽기 전용·남기지 않는 세션(PR #92 [메인] 검토)
+    assert args[args.index("-s") + 1] == "read-only" and "--ephemeral" in args and "--json" in args
+    assert "features.shell_tool=false" in args and "features.unified_exec=false" in args
+    assert "workspace-write" not in args and "features.image_generation=true" in args
+    assert 'web_search="disabled"' in args
     assert "-i" not in args and args[-1] == "-"
     assert "육교 위에서 내려다본 도시" in prompt and providers.DEFAULT_STYLE in prompt
-    assert "no text" in prompt and "9:16" in prompt and "scene.png" in prompt
+    assert "no text" in prompt and "9:16" in prompt and "Do not run any commands." in prompt
+    assert "save" not in prompt.lower()  # 파일 저장은 시키지 않는다
     assert "same style" not in prompt  # 기준 그림이 없으면 화풍 맞추기 문구도 없다
+    # 받은 원본과 빈 하위 폴더는 지우고 기본 자리 폴더는 둔다
+    assert _generated(tmp_path).is_dir() and list(_generated(tmp_path).iterdir()) == []
 
 
 def test_codex_image_crops_other_ratio_and_uses_reference(fake_codex, tmp_path):
-    fake = fake_codex("cp $SOURCE out.png")  # 이름이 달라도 작업 폴더의 그림 하나를 받는다
+    fake = fake_codex()
     _png(fake.source, size=(1200, 1200))
     reference = _png(tmp_path / "ref.png")
     result = providers.make_image("다리", style="수채 삽화", reference=reference)
@@ -140,7 +153,7 @@ def test_codex_image_crops_other_ratio_and_uses_reference(fake_codex, tmp_path):
 
 def test_reference_failure_retries_without_reference(fake_codex, tmp_path):
     """기준 그림을 넣은 호출이 실패하면 기준 그림 없이(고정 문구만) 한 번 더 한다(이슈 #90 ②)."""
-    fake = fake_codex('for a in "$@"; do [ "$a" = "-i" ] && exit 2; done; cp $SOURCE scene.png')
+    fake = fake_codex('for a in "$@"; do [ "$a" = "-i" ] && exit 2; done; ' + GEN)
     result = providers.make_image("다리", reference=_png(tmp_path / "ref.png"))
     assert _size(result.data) == (1080, 1920)
     (first, first_prompt), (second, second_prompt) = fake.calls()
@@ -155,16 +168,38 @@ def test_reference_auth_failure_does_not_retry(fake_codex, tmp_path):
     assert len(fake.calls()) == 1
 
 
-def test_codex_image_falls_back_to_generated_images(fake_codex, tmp_path):
-    home = tmp_path / "codex-home"
-    fake_codex('mkdir -p "$CODEX_HOME/generated_images/s1" && cp $SOURCE "$CODEX_HOME/generated_images/s1/ig_1.png"')
-    stale = home / "generated_images" / "old.png"
-    stale.parent.mkdir(parents=True, exist_ok=True)
-    _png(stale, color="red")
-    os.utime(stale, (1, 1))  # 예전 그림은 고르지 않는다
+def test_takes_only_new_image_and_keeps_old_ones(fake_codex, tmp_path):
+    """작업 폴더에 파일이 없어도 기본 자리에 이번에 새로 생긴 그림을 받는다. 호출 전부터 있던 그림은 고르지도 지우지도 않는다."""
+    fake_codex(GEN)
+    old = _generated(tmp_path) / "older-session" / "exec-old.png"
+    old.parent.mkdir(parents=True)
+    _png(old, color="red")
+    os.utime(old, (4_000_000_000, 4_000_000_000))  # 미래 시각이라도 호출 전 목록에 있으면 고르지 않는다
     result = providers.make_image("탑")
-    assert _size(result.data) == (1080, 1920)
     assert Image.open(io.BytesIO(result.data)).getpixel((540, 960))[2] > 100  # steelblue(파랑), 예전 빨강이 아님
+    assert old.is_file()  # 예전 그림은 그대로
+    assert sorted(p.name for p in _generated(tmp_path).iterdir()) == ["older-session"]  # 이번 세션 폴더는 지움
+
+
+def test_json_saved_path_comes_first(fake_codex, tmp_path):
+    """--json 이벤트에 saved_path가 있으면 그것을 받는다(같이 생긴 다른 그림보다 먼저). 둘 다 지운다."""
+    body = (GEN + '; other="$g/zz-later.png"; cp $SOURCE "$other"; touch -d "2099-01-01" "$other"; '
+            'convert_red="$g/exec-chosen.png"; cp ' + "{red}" + ' "$convert_red"; '
+            'printf \'{"type":"item.completed","item":{"type":"image_generation","saved_path":"%s"}}\\n\' "$convert_red"')
+    red = _png(tmp_path / "red.png", color="red")
+    fake_codex(body.replace("{red}", str(red)))
+    result = providers.make_image("탑")
+    assert Image.open(io.BytesIO(result.data)).getpixel((540, 960))[0] > 200  # saved_path의 빨강
+    assert list(_generated(tmp_path).iterdir()) == []
+
+
+def test_saved_path_outside_generated_is_ignored(fake_codex, tmp_path):
+    secret = _png(tmp_path / "someone-upload.png", color="red")
+    fake_codex('printf \'{"item":{"saved_path":"%s"}}\\n\' ' + f'"{secret}"')
+    with pytest.raises(AIError) as caught:
+        providers.make_image("탑")
+    assert "남기지 않았어요" in str(caught.value)
+    assert secret.is_file()  # 기본 자리 밖 파일은 받지도 지우지도 않는다
 
 
 @pytest.mark.parametrize("body, error, words", [
@@ -172,14 +207,17 @@ def test_codex_image_falls_back_to_generated_images(fake_codex, tmp_path):
     (f'echo "{SECRET_OUTPUT}" ; echo "You have hit your usage limit." >&2; exit 1', AIQuotaError, "한도"),
     (f'echo "{SECRET_OUTPUT}" >&2; exit 3', AIError, "코드 3"),
     ("exit 0", AIError, "남기지 않았어요"),
-    ("echo hello > scene.png", AIError, "열 수 없어요"),
+    ("cp $SOURCE scene.png", AIError, "남기지 않았어요"),  # 작업 폴더의 파일은 받지 않는다(기본 자리만)
+    ('g="$CODEX_HOME/generated_images/s"; mkdir -p "$g"; echo hello > "$g/exec.png"', AIError, "열 수 없어요"),
 ])
-def test_codex_image_errors_are_plain(fake_codex, body, error, words):
+def test_codex_image_errors_are_plain(fake_codex, tmp_path, body, error, words):
     fake_codex(body)
     with pytest.raises(error) as caught:
         providers.make_image("탑")
     message = str(caught.value)
     assert words in message and SECRET_OUTPUT not in message and "원문" not in message
+    gen = _generated(tmp_path)
+    assert not gen.exists() or list(gen.iterdir()) == []  # 실패해도 이번에 생긴 파일은 지운다
 
 
 def test_codex_auth_failure_marks_login_lost_and_blocks(fake_codex):
@@ -192,12 +230,18 @@ def test_codex_auth_failure_marks_login_lost_and_blocks(fake_codex):
     assert not providers.auto_fill()
 
 
-def test_codex_image_timeout(fake_codex, monkeypatch):
-    fake_codex("sleep 5")
+def test_codex_image_timeout_kills_whole_group(fake_codex, monkeypatch, tmp_path):
+    """시간이 넘으면 Codex가 띄운 자식까지 묶음 전체를 끝낸다."""
+    marker = tmp_path / "child-alive"
+    fake_codex(f'(sleep 3; touch "{marker}") & sleep 30')
     monkeypatch.setattr(get_settings(), "shortform_image_timeout_seconds", 1)
+    started = time.monotonic()
     with pytest.raises(AIError) as caught:
         providers.make_image("탑")
     assert "1초 안에 끝나지 않았어요" in str(caught.value)
+    assert time.monotonic() - started < 10
+    time.sleep(3.5)
+    assert not marker.exists()  # 자식도 죽었다
 
 
 def test_auto_provider_picks_codex_only_when_set_up(fake_codex, monkeypatch):
@@ -318,7 +362,7 @@ def test_approval_fills_empty_scenes_with_codex_and_matches_style(client, fake_c
 
 
 def test_failed_scene_stays_failed_and_others_continue(client, fake_codex):
-    fake_codex('if grep -q "장면 2" "$d/prompt"; then exit 3; fi; cp $SOURCE scene.png')
+    fake_codex('if grep -q "장면 2" "$d/prompt"; then exit 3; fi; ' + GEN)
     sf = _script_review(client, {1: models.SF_ASSET_UPLOAD, 2: models.SF_ASSET_UPLOAD})
     sf = _act(client, sf, "approve-script")
     assert _run(sf["id"]) == models.SF_VOICE_WAIT
@@ -374,6 +418,35 @@ def test_make_missing_and_redraw(client, fake_codex):
     assert sf["missing_pictures"] == []
     _act(client, sf, "images", expect=409)  # 빈 장면 없음
     assert len(fake.calls()) == 5
+
+
+def test_make_missing_never_drops_user_uploads(client, fake_codex):
+    """[AI 그림 모두 만들기]는 사용자가 올린 영상 조각(길이를 모르는 것 포함)·그림을 버리지 않는다(PR #92 [메인] 검토)."""
+    fake = fake_codex()
+    sf = _script_review(client, {1: models.SF_ASSET_UPLOAD, 2: models.SF_ASSET_UPLOAD, 3: models.SF_ASSET_UPLOAD})
+    sf = _act(client, sf, "approve-script")
+    assert _run(sf["id"]) == models.SF_VOICE_WAIT
+    calls = len(fake.calls())
+    with SessionLocal() as session:  # 1: 길이 모르는 영상 조각(준비 안 됨), 2: 올린 그림, 3: 빈 장면
+        row = session.get(models.Shortform, sf["id"])
+        for asset in row.assets:
+            if asset.scene_no in (1, 2, 3):
+                asset.status = models.SF_ASSET_REJECTED
+        row.assets.append(models.ShortformAsset(scene_no=1, kind=models.SF_ASSET_UPLOAD_VIDEO, status=models.SF_ASSET_DONE,
+                                                provider="upload", path="", seconds=0.0))
+        row.assets.append(models.ShortformAsset(scene_no=2, kind=models.SF_ASSET_UPLOAD, status=models.SF_ASSET_DONE,
+                                                provider="upload", path="x.jpg"))
+        session.commit()
+    sf = _get(client, sf["id"])
+    assert 1 in sf["missing_pictures"] and 3 in sf["missing_pictures"]
+    upload_ids = {_live(sf)[1]["id"], _live(sf)[2]["id"]}
+    sf = _act(client, sf, "images")
+    assert [a["scene_no"] for a in sf["assets"] if a["status"] == models.SF_ASSET_QUEUED] == [3]
+    assert {_live(sf)[1]["id"], _live(sf)[2]["id"]} == upload_ids  # 올린 것은 그대로 살아 있다
+    assert _run(sf["id"]) == models.SF_VOICE_WAIT
+    assert len(fake.calls()) == calls + 1
+    sf = _get(client, sf["id"])
+    _act(client, sf, "images", expect=409)  # 남은 빈 칸은 올린 영상 조각뿐: AI로 채우지 않는다
 
 
 def test_redraw_from_final_review_only_releases_final_approval(client, fake_codex, monkeypatch):

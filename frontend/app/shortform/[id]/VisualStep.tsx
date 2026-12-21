@@ -9,7 +9,7 @@ import { copyText } from "@/lib/clipboard";
 
 import css from "../shortform.module.css";
 import { VISUAL_KIND_LABEL, plainText, secondsLabel } from "../shortformText";
-import { aiImageApi, pendingImages } from "./aiImages";
+import { aiFillable, aiImageApi, pendingImages } from "./aiImages";
 import type { StepProps } from "./common";
 
 /** 그림·영상을 바꿀 수 있는 상태(서버 assets.EDIT_STATES). 영상 확인에서 바꾸면 그림·목소리 고르기로 돌아간다. */
@@ -321,6 +321,7 @@ export function VisualStep(props: StepProps) {
   const editable = canEdit && ASSET_EDIT.has(sf.status);
   const aiOn = usage ? !usage.image_off : false;
   const drawing = pendingImages(sf).length;
+  const fillable = aiFillable(sf).length;
   const texts = new Map(sf.scenes.map((s) => [s.n, s.text]));
 
   if (!sf.script_approved_at && sf.status !== "cancelled") {
@@ -370,7 +371,7 @@ export function VisualStep(props: StepProps) {
             비어 있는 장면: {sf.missing_pictures.join(", ")}
           </p>
         )}
-        {editable && aiOn && sf.missing_pictures.length > 0 && (
+        {editable && aiOn && fillable > 0 && (
           <div className="actions" style={{ marginBottom: 8 }}>
             <Button small disabled={busy} onClick={() => run(() => aiImageApi.missing(sf))}>
               AI 그림 모두 만들기

@@ -351,10 +351,16 @@ def use_card(session, sf: models.Shortform, n: int, main: str, sub: str) -> tupl
 # ---------- AI 그림 만들기·다시 그리기(이슈 #90) ----------
 
 def missing_for_ai(sf: models.Shortform) -> list[int]:
-    """[AI 그림 모두 만들기]가 채울 장면: 그림·영상 조각이 준비되지 않은 장면(비었거나 AI 그림 만들기 실패)."""
+    """[AI 그림 모두 만들기]가 채울 장면: 그림·영상 조각이 준비되지 않은 장면 가운데 비었거나 AI 그림 만들기가 실패한 것.
+    사용자가 올린 영상 조각·그림은 준비되지 않았어도(길이 모르는 영상 조각 등) 절대 버리지 않는다(PR #92 [메인] 검토).
+    대기·하는 중인 줄도 건드리지 않는다. 그런 장면은 장면별 [다시 그리기]로만 바꾼다."""
     live = jobs.live_assets(sf)
-    return [n for n in jobs.missing_pictures(sf)
-            if n not in live or live[n].status not in (models.SF_ASSET_QUEUED, models.SF_ASSET_WORKING)]
+    out = []
+    for n in jobs.missing_pictures(sf):
+        asset = live.get(n)
+        if asset is None or (asset.kind == models.SF_ASSET_GEN_IMAGE and asset.status == models.SF_ASSET_FAILED):
+            out.append(n)
+    return out
 
 
 def queue_ai(sf: models.Shortform, numbers: list[int]) -> list[str]:
