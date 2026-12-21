@@ -132,9 +132,27 @@ def test_codex_image_crops_other_ratio_and_uses_reference(fake_codex, tmp_path):
     result = providers.make_image("다리", style="수채 삽화", reference=reference)
     assert _size(result.data) == (1080, 1920)
     [(args, prompt)] = fake.calls()
-    assert args[args.index("-i") + 1] == str(reference.resolve()) and args[-1] == "-"
+    at = args.index("-i")
+    assert args[at + 1] == str(reference.resolve()) and args[at + 2].startswith("--") and args[-1] == "-"
     assert "Style: 수채 삽화" in prompt and providers.DEFAULT_STYLE not in prompt
     assert "same style, same colors" in prompt
+
+
+def test_reference_failure_retries_without_reference(fake_codex, tmp_path):
+    """기준 그림을 넣은 호출이 실패하면 기준 그림 없이(고정 문구만) 한 번 더 한다(이슈 #90 ②)."""
+    fake = fake_codex('for a in "$@"; do [ "$a" = "-i" ] && exit 2; done; cp $SOURCE scene.png')
+    result = providers.make_image("다리", reference=_png(tmp_path / "ref.png"))
+    assert _size(result.data) == (1080, 1920)
+    (first, first_prompt), (second, second_prompt) = fake.calls()
+    assert "-i" in first and "same style" in first_prompt
+    assert "-i" not in second and "same style" not in second_prompt
+
+
+def test_reference_auth_failure_does_not_retry(fake_codex, tmp_path):
+    fake = fake_codex('echo "Error: not logged in" >&2; exit 1')
+    with pytest.raises(AIAuthError):
+        providers.make_image("다리", reference=_png(tmp_path / "ref.png"))
+    assert len(fake.calls()) == 1
 
 
 def test_codex_image_falls_back_to_generated_images(fake_codex, tmp_path):

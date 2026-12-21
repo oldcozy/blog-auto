@@ -196,6 +196,10 @@ CODEX_IMAGE_BAD_FILE = "Codex가 만든 그림 파일을 열 수 없어요. [다
 CODEX_NOT_RUN = "Codex CLI를 실행하지 못했어요. 서버의 Codex 설치를 확인해 주세요."
 
 
+class CodexImageTimeout(AIError):
+    """Codex 그림이 시간 안에 끝나지 않음(기준 그림 없이 다시 하지 않는다)."""
+
+
 def build_image_prompt(prompt: str, style: str = "", with_reference: bool = False) -> str:
     """Codex에 넘길 그림 지시문: 장면 지시문 + 화풍 + 고정 문구(세로 9:16, 글자 없음, 얼굴보다 대상)."""
     lines = [
@@ -270,32 +274,52 @@ def to_vertical(path: Path) -> bytes:
 
 def codex_image(prompt: str, *, style: str = "", reference: Path | None = None) -> ImageResult:
     """로그인한 Codex CLI로 장면 그림 한 장(ChatGPT 구독, 0원). 오류 문구에는 Codex 출력 원문·비밀값을 넣지 않는다.
-    로그인 풀림은 AIAuthError, 한도는 AIQuotaError(워커가 대기열을 쉬고 다시 한다), 그 밖은 AIError."""
-    from app.ai.codex import classify_failure, codex_env, report_login
-
+    로그인 풀림은 AIAuthError, 한도는 AIQuotaError(워커가 대기열을 쉬고 다시 한다), 그 밖은 AIError.
+    기준 그림을 넣은 호출이 그 밖의 오류(코드·파일 없음·못 여는 파일)로 실패하면 기준 그림 없이 고정 문구만으로 한 번 더 한다
+    (이슈 #90 ② "안 되면 고정 문구만"). 시간 초과는 다시 하지 않는다(두 배로 기다리게 되므로)."""
     settings = get_settings()
     exe = shutil.which(settings.codex_bin)
     if exe is None:
         raise AIError(CODEX_MISSING)
     if reference is not None and not reference.is_file():
         reference = None
+    if reference is not None:
+        try:
+            data = _codex_image_once(exe, prompt, style, reference)
+        except (AIAuthError, AIQuotaError, CodexImageTimeout):
+            raise
+        except AIError:
+            logger.warning("codex image with reference failed, retrying without it", extra={"stage": "shortform_image"})
+            data = _codex_image_once(exe, prompt, style, None)
+    else:
+        data = _codex_image_once(exe, prompt, style, None)
+    model = settings.shortform_image_model or settings.codex_model or "codex"
+    return ImageResult(data, "png", "codex", model, 0.0)
+
+
+def _codex_image_once(exe: str, prompt: str, style: str, reference: Path | None) -> bytes:
+    from app.ai.codex import classify_failure, codex_env, report_login
+
+    settings = get_settings()
     timeout = settings.shortform_image_timeout_seconds
     with tempfile.TemporaryDirectory(prefix="sf-image-") as tmp:
         work = Path(tmp)
-        cmd = [exe, "exec", "--skip-git-repo-check", "--ephemeral", "-s", "workspace-write", "--color", "never"]
+        cmd = [exe, "exec", "--skip-git-repo-check", "--ephemeral", "-s", "workspace-write"]
+        if reference is not None:
+            # -i는 여러 값을 받으므로 바로 뒤에 다른 옵션을 두고 지시문(-: 표준 입력)은 맨 끝에 둔다(app/ai/codex.py와 같은 규칙)
+            cmd += ["-i", str(reference.resolve())]
+        cmd += ["--color", "never"]
         if settings.codex_model:
             cmd += ["-m", settings.codex_model]
         for setting in IMAGE_CONFIG:
             cmd += ["-c", setting]
-        if reference is not None:
-            cmd += ["-i", str(reference.resolve())]
-        cmd.append("-")  # -i는 여러 값을 받으므로 지시문(표준 입력)은 맨 끝에
+        cmd.append("-")
         started = time.time()
         try:
             proc = subprocess.run(cmd, input=build_image_prompt(prompt, style, reference is not None), capture_output=True,
                                   text=True, encoding="utf-8", errors="replace", timeout=timeout, cwd=work, env=codex_env())
         except subprocess.TimeoutExpired:
-            raise AIError(CODEX_IMAGE_TIMEOUT.format(seconds=timeout))
+            raise CodexImageTimeout(CODEX_IMAGE_TIMEOUT.format(seconds=timeout))
         except OSError:
             raise AIError(CODEX_NOT_RUN)
         if proc.returncode != 0:
@@ -312,9 +336,7 @@ def codex_image(prompt: str, *, style: str = "", reference: Path | None = None) 
         found = find_image(work, started)
         if found is None:
             raise AIError(CODEX_IMAGE_NO_FILE)
-        data = to_vertical(found)
-    model = settings.shortform_image_model or settings.codex_model or "codex"
-    return ImageResult(data, "png", "codex", model, 0.0)
+        return to_vertical(found)
 
 
 # ---------- 목소리 ----------
