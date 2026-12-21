@@ -77,15 +77,19 @@ def edit_refusal(sf: models.Shortform) -> str:
     return f"지금 상태({states.label(sf.status)})에서는 그림·영상을 바꿀 수 없어요. 끝나길 기다리거나 되돌린 뒤 바꿔 주세요"
 
 
-def reopen(sf: models.Shortform) -> None:
-    """영상 확인에서 그림을 바꾸면 '그림·목소리 고르기'로(승인 ③만 풀린다). 그 영상은 이제 맞지 않으므로 영상·오류를 비운다."""
-    if sf.status != models.SF_VOICE_WAIT:
-        try:
-            states.move(sf, models.SF_VOICE_WAIT)
-        except states.StateError as exc:
-            raise AssetError(str(exc), 409)
-        sf.video_path, sf.video_seconds = "", 0.0
-        sf.error = ""
+def reopen(sf: models.Shortform) -> list[str]:
+    """영상 확인에서 그림을 바꾸면 '그림·목소리 고르기'로(승인 ③만 풀린다). 그 영상은 이제 맞지 않으므로 영상·오류를 비운다.
+    커밋한 뒤 지울 예전 영상 파일(업로드 폴더 기준)을 돌려준다(#84)."""
+    if sf.status == models.SF_VOICE_WAIT:
+        return []
+    try:
+        states.move(sf, models.SF_VOICE_WAIT)
+    except states.StateError as exc:
+        raise AssetError(str(exc), 409)
+    old = [sf.video_path] if sf.video_path else []
+    sf.video_path, sf.video_seconds = "", 0.0
+    sf.error = ""
+    return old
 
 
 def scene_of(sf: models.Shortform, n: int) -> dict:
@@ -289,8 +293,7 @@ def _touch(sf: models.Shortform) -> None:
 def attach_upload(session, sf: models.Shortform, n: int, saved: Saved) -> tuple[models.ShortformAsset, list]:
     """올린 파일을 그 장면의 새 줄로. 예전 줄은 버린다. (새 줄, 지울 예전 줄)을 돌려준다(커밋은 부르는 쪽)."""
     scene = scene_of(sf, n)
-    reopen(sf)
-    old = reject_live(sf, n)
+    old = reopen(sf) + reject_live(sf, n)
     asset = models.ShortformAsset(
         scene_no=n, kind=saved.kind, status=models.SF_ASSET_DONE, provider="upload",
         prompt=str((scene.get("visual") or {}).get("prompt") or "")[:4000], path=jobs._relative(saved.path),
@@ -309,8 +312,7 @@ def remove(sf: models.Shortform, n: int) -> list:
     scene_of(sf, n)
     if n not in jobs.live_assets(sf):
         raise AssetError(f"{n}번 장면에는 뺄 그림·영상이 없어요", 409)
-    reopen(sf)
-    old = reject_live(sf, n)
+    old = reopen(sf) + reject_live(sf, n)
     _touch(sf)
     return old
 
@@ -333,8 +335,7 @@ def card_file(sf: models.Shortform, asset: models.ShortformAsset) -> None:
 def use_card(session, sf: models.Shortform, n: int, main: str, sub: str) -> tuple[models.ShortformAsset, list]:
     """그 장면을 글자 카드로 바꾼다(큰 글자를 비우면 장면에서 고르고, 작은 글자만 적으면 그것은 쓴다). 카드는 바로 그린다."""
     scene_of(sf, n)
-    reopen(sf)
-    old = reject_live(sf, n)
+    old = reopen(sf) + reject_live(sf, n)
     prompt = cards.to_prompt(main, sub)
     asset = models.ShortformAsset(scene_no=n, kind=models.SF_ASSET_CARD, status=models.SF_ASSET_DONE, provider="sseobom",
                                   prompt=prompt)

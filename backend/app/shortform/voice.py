@@ -62,6 +62,16 @@ def save(stream, original_name: str, folder: Path, root: Path, max_bytes: int) -
     return target.relative_to(root).as_posix(), size
 
 
+# 클립 process가 '올린 파일 탓'으로 내는 문구(소리 스트림이 없거나 읽을 수 없어 ffmpeg가 뽑지 못함). 클립 코드는 고치지 않으므로
+# 문구로 가른다. 이 문구가 아닌 VoiceError(서버에 ffmpeg 없음, 처리 시간 초과 등)는 서버 탓으로 보고 원본을 둔다(#84)
+USER_FAULT_MARK = "소리를 뽑지 못했어요"
+
+
+def user_file_fault(exc: Exception) -> bool:
+    """올린 목소리 파일 탓의 실패인지(그러면 원본을 지우고 다시 올리게 한다). 모르면 False(원본을 둔다)."""
+    return isinstance(exc, VoiceError) and USER_FAULT_MARK in str(exc)
+
+
 def output_for(source: str) -> str:
     """올린 원본(…/src-<uuid>.ext)에서 뽑은 소리를 둘 자리(…/voice-<uuid>.m4a). 같은 원본을 다시 처리하면 덮어쓴다."""
     path = Path(source)

@@ -6,15 +6,22 @@ save/fail(잠근 행에 쓰기)을 채우고, 순서·로그인/한도 오류 �
 
 - 실패하면 바로 앞의 사람 단계로 돌아가고 error에 까닭을 적는다(states.FAIL_BACK). 그림 한 장 실패는 그 장만 failed로 두고 계속.
 - 돈이 들 수 있는 걸음(AI 그림·AI 음성)은 승인 ②(script_approved_at)가 없으면 부르지 않는다. 상태 규칙(states.move)과
-  여기 prepare에서 두 번 막는다. 호출 전에 월 상한(budget.spend_reason)을 본다.
-- 아직 없는 걸음: 목소리 파일 처리·자막 시간 맞추기(이슈 #4), 영상 만들기(이슈 #5, render_video).
+  여기 prepare에서 두 번 막는다. 호출 전에 월 상한(budget.spend_reason)을 잠금(budget.lock) 안에서 본다.
+- 돈 든 호출은 끝나자마자 따로 커밋해 ai_usage에 적는다(charge, #84). 그사이 사람이 되돌리거나 그만두거나 지워 결과를 버려도,
+  저장하다 터져도 이미 쓴 돈은 남는다.
+- 파일 지우는 순서(#84, api._commit_files와 같은 방식): 예전 파일은 DB 커밋 뒤에 지우고, 커밋되지 않으면 새로 만든 파일을
+  지운다(files_after_commit). 결과를 버린 영상은 바로 지운다(Step.discard). 워커가 죽어 남은 렌더 찌꺼기(work-*·.part)는
+  복구 때 지운다(recover).
 """
 
+import hashlib
 import logging
+import shutil
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from sqlalchemy import select, update
+from sqlalchemy import event, select, update
 from sqlalchemy.orm import Session
 
 from app import models
@@ -33,6 +40,11 @@ class StepRefused(AIError):
     """걸음을 시작하지 않음(승인 없음·상한·파일 없음 등). 사람이 읽는 말."""
 
 
+class VoiceFileError(AIError):
+    """올린 목소리 파일 탓의 실패(소리 없음·읽을 수 없음). 원본을 지우고 다시 올리게 한다. 서버 탓(ffmpeg 없음·시간 초과·
+    워커 크래시)은 이것이 아니라 원본을 둔다(#84)."""
+
+
 def shortform_dir(shortform_id: int) -> Path:
     return Path(get_settings().upload_dir) / SHORTFORMS_DIR / str(shortform_id)
 
@@ -43,6 +55,93 @@ def _relative(path: Path) -> str:
 
 def _log(shortform_id: int, stage: str) -> dict:
     return {"job_id": f"shortform-{shortform_id}", "stage": stage}
+
+
+def new_stamp() -> str:
+    """파일 이름에 붙일 겹치지 않는 표식(초 + uuid 앞 8자). 같은 초에 두 번 만들어도 다른 이름이 된다."""
+    return f"{int(_now().timestamp())}-{uuid.uuid4().hex[:8]}"
+
+
+# ---------- 파일 지우기 ----------
+
+def unlink_files(relatives) -> None:
+    """업로드 폴더 기준 파일들을 지운다(숏폼 폴더 shortforms/ 아래 것만, 없으면 그냥 지나간다)."""
+    root = Path(get_settings().upload_dir)
+    base = (root / SHORTFORMS_DIR).resolve()
+    for relative in relatives:
+        if not relative:
+            continue
+        path = (root / relative).resolve()
+        if base not in path.parents:
+            continue
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            logger.warning("shortform file not removed: %s", relative)
+
+
+_AFTER = "shortform_files_after_commit"
+
+
+def files_after_commit(session: Session, stale=(), fresh=()) -> None:
+    """이 세션의 트랜잭션이 커밋되면 stale(예전 파일)을, 커밋되지 않고 끝나면(되돌림·오류·크래시) fresh(새로 만든 파일)를
+    지운다. 커밋은 부르는 쪽(worker._run_ai_job)이 한다."""
+    queue = session.info.get(_AFTER)
+    if queue is None:
+        queue = session.info[_AFTER] = {"committed": False, "items": []}
+        event.listen(session, "after_commit", _mark_committed)
+        event.listen(session, "after_transaction_end", _drain_files)
+    queue["items"].append(([r for r in stale if r], [r for r in fresh if r]))
+
+
+def _mark_committed(session: Session) -> None:
+    queue = session.info.get(_AFTER)
+    if queue is not None:
+        queue["committed"] = True
+
+
+def _drain_files(session: Session, transaction) -> None:
+    queue = session.info.get(_AFTER)
+    if transaction.parent is not None or queue is None or not queue["items"]:
+        return
+    committed, items = queue["committed"], queue["items"]
+    queue["committed"], queue["items"] = False, []
+    for stale, fresh in items:
+        unlink_files(stale if committed else fresh)
+
+
+def sweep_render_leftovers() -> int:
+    """워커가 렌더 도중 죽어 남은 작업 폴더(work-*)와 덜 쓴 영상(video-*.mp4.part)을 지운다. 워커가 쉬는 때(복구)만 부른다.
+    사용자가 올리는 중인 장면 조각(scene-*.part, API가 쓴다)은 건드리지 않는다."""
+    root = Path(get_settings().upload_dir) / SHORTFORMS_DIR
+    if not root.is_dir():
+        return 0
+    removed = 0
+    for folder in root.iterdir():
+        if not folder.is_dir():
+            continue
+        for work in folder.glob("work-*"):
+            if work.is_dir():
+                shutil.rmtree(work, ignore_errors=True)
+                removed += 1
+        for part in folder.glob("video-*.mp4.part"):
+            part.unlink(missing_ok=True)
+            removed += 1
+    return removed
+
+
+# ---------- 돈 기록 ----------
+
+def charge(shortform_id: int, owner_id: int | None, result) -> None:
+    """돈 든 호출 하나를 바로 따로 커밋해 적는다(결과를 버려도 남게). 숏폼 줄이 있으면 cost_usd도 올린다(덮어쓰기 방지 시각은
+    그대로: 사용자가 보던 화면이 409가 나지 않게)."""
+    with SessionLocal() as session:
+        budget.record(session, owner_id=owner_id, ref_id=shortform_id, provider=result.provider, model=result.model,
+                      unit=result.unit, quantity=result.quantity, cost_usd=result.cost_usd)
+        if result.cost_usd:
+            session.execute(update(models.Shortform).where(models.Shortform.id == shortform_id).values(
+                cost_usd=models.Shortform.cost_usd + result.cost_usd, updated_at=models.Shortform.updated_at))
+        session.commit()
 
 
 # ---------- 장면 그림 ----------
@@ -163,6 +262,9 @@ def recover(session: Session) -> None:
                              .values(status=models.SF_ASSET_QUEUED))
     if result.rowcount:
         logger.info("requeued %d interrupted shortform asset(s)", result.rowcount)
+    removed = sweep_render_leftovers()
+    if removed:
+        logger.info("removed %d leftover shortform render file(s)", removed)
 
 
 # ---------- 걸음 ----------
@@ -192,6 +294,13 @@ class Step:
     def done(self, sf: models.Shortform, new: str) -> None:
         states.move(sf, new)
         sf.error = ""
+
+    def paid(self, data, result):
+        """call 결과 가운데 돈 든 것(providers.ImageResult·VoiceResult). 없으면 None. 워커가 바로 charge로 적는다."""
+        return None
+
+    def discard(self, data, result) -> None:
+        """결과를 버릴 때(그사이 되돌림·그만둠·지움) 걸음이 만든 파일을 지운다."""
 
 
 class TopicStep(Step):
@@ -286,6 +395,7 @@ class AssetJob:
     scene_no: int
     prompt: str
     refused: str  # 비어 있지 않으면 부르지 않는다(제공자 꺼짐·월 상한)
+    owner_id: int | None = None
 
 
 class AssetsStep(Step):
@@ -302,9 +412,12 @@ class AssetsStep(Step):
             session.commit()
             return None
         asset.status = models.SF_ASSET_WORKING
-        refused = providers.image_off_reason() or budget.spend_reason(session, providers.image_estimate_usd())
+        refused = providers.image_off_reason()
+        if not refused:
+            budget.lock(session)  # 상한 확인을 API의 확인과 줄 세운다(커밋에 풀림)
+            refused = budget.spend_reason(session, providers.image_estimate_usd())
         session.commit()
-        return AssetJob(asset.id, asset.scene_no, asset.prompt, refused)
+        return AssetJob(asset.id, asset.scene_no, asset.prompt, refused, sf.owner_id)
 
     def call(self, data: AssetJob | None):
         if data is None:
@@ -312,6 +425,9 @@ class AssetsStep(Step):
         if data.refused:
             raise StepRefused(data.refused)
         return providers.make_image(data.prompt)
+
+    def paid(self, data, result):
+        return result
 
     def _after(self, sf: models.Shortform) -> None:
         self.done(sf, models.SF_ASSETS_QUEUED if _next_queued_asset(sf) else models.SF_VOICE_WAIT)
@@ -324,15 +440,13 @@ class AssetsStep(Step):
                 folder.mkdir(parents=True, exist_ok=True)
                 path = folder / f"scene-{asset.scene_no}-{asset.id}.{result.ext}"
                 path.write_bytes(result.data)
+                files_after_commit(session, fresh=[_relative(path)])
                 asset.path = _relative(path)
                 asset.status = models.SF_ASSET_DONE
                 asset.error = ""
                 asset.provider, asset.model, asset.cost_usd = result.provider, result.model, result.cost_usd
                 asset.ai_generated = True
-            # 사람이 그사이 그림을 바꿨어도 이미 쓴 돈은 적는다
-            budget.record(session, owner_id=sf.owner_id, ref_id=sf.id, provider=result.provider, model=result.model,
-                          unit=result.unit, quantity=result.quantity, cost_usd=result.cost_usd)
-            sf.cost_usd = round((sf.cost_usd or 0.0) + result.cost_usd, 6)
+            # 쓴 돈(ai_usage·cost_usd)은 호출이 끝나자마자 워커가 charge로 적었다(사람이 그사이 바꿨어도)
         self._after(sf)
 
     def fail(self, session, sf, data: AssetJob | None, failure, message):
@@ -369,8 +483,24 @@ def narration(sf: models.Shortform) -> str:
 
 
 def voice_options(sf: models.Shortform) -> dict:
-    """options["voice"] 사본: mode, 올린 원본 source(처리 대기)·name, 맞춘 결과 matched·approx·note·warning, warned(경고를 본 목소리)."""
+    """options["voice"] 사본: mode, 올린 원본 source(처리 대기)·name, 맞춘 결과 matched·approx·note·warning,
+    warned(경고를 본 목소리 경로)·warned_script(그때 장면 글 해시, script_key). 대본을 고치면 해시가 달라져 다시 경고한다(#84)."""
     return dict((sf.options or {}).get("voice") or {})
+
+
+def script_key(scenes: list[dict] | None) -> str:
+    """장면 글(읽을 대본)의 짧은 해시. 목소리 경고를 '이 목소리 + 이 대본'으로 기억하는 데 쓴다."""
+    joined = "\n".join(str(scene.get("text") or "") for scene in scenes or [])
+    return hashlib.sha1(joined.encode("utf-8")).hexdigest()[:16]
+
+
+def voice_error(sf: models.Shortform) -> bool:
+    """지금 error가 목소리 걸음의 경고·실패 문구인지(목소리를 바꾸면 지울 것). 영상 만들기 실패 등 다른 까닭은 False."""
+    error = sf.error or ""
+    if not error:
+        return False
+    warning = str(voice_options(sf).get("warning") or "")
+    return error.startswith(VoiceStep.what) or (bool(warning) and error == warning)
 
 
 def pending_voice(sf: models.Shortform) -> str:
@@ -389,6 +519,33 @@ class VoiceJob:
     refused: str
     source: str = ""  # 처리할 올린 원본(업로드 폴더 기준). 비면 이미 처리한 voice_path를 다시 맞추기만
     output: str = ""  # 뽑은 소리를 둘 곳(업로드 폴더 기준)
+    owner_id: int | None = None
+    clips: dict = field(default_factory=dict)  # 장면 번호 → 영상 조각 길이(목소리 없이 만들 때 장면 길이)
+
+
+def clip_lengths(sf: models.Shortform) -> dict[int, float]:
+    """장면 번호 → 살아 있는 영상 조각의 길이(초). 그림·카드 장면은 없다."""
+    return {n: float(asset.seconds) for n, asset in live_assets(sf).items()
+            if asset.kind in models.SF_ASSET_VIDEO_KINDS and asset.seconds and asset.seconds > 0}
+
+
+def unvoiced_seconds(scenes: list[dict] | None, clips: dict[int, float]) -> list[float]:
+    """목소리 없이 만들 때 장면 길이: 영상 조각 장면은 조각 제 길이(60초 상한, 영상 만들기 render.timing과 같은 값),
+    그림·카드 장면은 글을 읽는 시간(voice.paced_seconds)."""
+    paced = voice.paced_seconds(scenes)
+    out = []
+    for index, (scene, read) in enumerate(zip(scenes or [], paced), start=1):
+        clip = clips.get(int(scene.get("n") or index), 0.0)
+        out.append(min(clip, limits.TOTAL_MAX) if clip > 0 else read)
+    return out
+
+
+def unvoiced_note(seconds: list[float]) -> str:
+    total = sum(seconds)
+    if total <= limits.TOTAL_MAX:
+        return ""
+    return (f"목소리 없이 만들면 영상이 {total:.0f}초로 {limits.TOTAL_MAX:.0f}초보다 길어요. "
+            "영상 조각을 짧게 잘라 올리거나 장면을 줄이면 좋아요.")
 
 
 @dataclass
@@ -413,17 +570,22 @@ class VoiceStep(Step):
         mode = voice_mode(sf)
         text = narration(sf)
         source = pending_voice(sf)
+        owner = sf.owner_id
         if mode == VOICE_AI:
-            refused = providers.tts_off_reason() or budget.spend_reason(session, providers.tts_estimate_usd(text))
-            return VoiceJob(mode, text, refused)
+            refused = providers.tts_off_reason()
+            if not refused:
+                budget.lock(session)  # 상한 확인을 API의 확인과 줄 세운다(워커 _run_ai_job이 세션을 닫을 때 풀림)
+                refused = budget.spend_reason(session, providers.tts_estimate_usd(text))
+                session.commit()
+            return VoiceJob(mode, text, refused, owner_id=owner)
         if mode == VOICE_NONE:
             refused = "목소리 없이 만들려면 올린 목소리를 먼저 빼 주세요." if (sf.voice_path or source) else ""
-            return VoiceJob(mode, text, refused)
+            return VoiceJob(mode, text, refused, owner_id=owner, clips=clip_lengths(sf))
         if source:
             missing = not (Path(get_settings().upload_dir) / source).is_file()
             return VoiceJob(mode, text, "올린 목소리 파일이 없어요. 다시 올려 주세요." if missing else "",
-                            source, voice.output_for(source))
-        return VoiceJob(mode, text, "" if sf.voice_path else "목소리 파일을 먼저 올려 주세요.")
+                            source, voice.output_for(source), owner_id=owner)
+        return VoiceJob(mode, text, "" if sf.voice_path else "목소리 파일을 먼저 올려 주세요.", owner_id=owner)
 
     def call(self, data: VoiceJob):
         if data.refused:
@@ -436,27 +598,34 @@ class VoiceStep(Step):
         try:
             result = voice.process(root / data.source, root / data.output)
         except voice.VoiceError as exc:
+            if voice.user_file_fault(exc):
+                raise VoiceFileError(str(exc)) from exc
             raise AIError(str(exc)) from exc
         return VoiceFile(data.output, result.seconds, result.words, result.note)
 
+    def paid(self, data, result):
+        return result if isinstance(result, providers.VoiceResult) else None
+
     def save(self, session, sf, data: VoiceJob, result):
-        root = Path(get_settings().upload_dir)
         options = voice_options(sf)
         for key in ("matched", "approx", "note", "warning"):
             options.pop(key, None)
         options["mode"] = data.mode
         if data.mode == VOICE_NONE:
-            sf.scenes = voice.with_seconds(sf.scenes, voice.paced_seconds(sf.scenes))
+            seconds = unvoiced_seconds(sf.scenes, data.clips)
+            sf.scenes = voice.with_seconds(sf.scenes, seconds)
+            options["note"] = unvoiced_note(seconds)  # 60초를 넘으면 알림만(막지는 않는다)
             _set_voice_options(sf, options)
             self.done(sf, models.SF_RENDER_QUEUED)
             return
-        # 지울 파일은 시간 맞추기까지 끝난 뒤에 지운다(중간에 터져 되돌려도 예전 목소리 파일이 남아 있게)
-        stale = []
+        # 예전 파일은 커밋한 뒤에 지우고, 커밋되지 않으면 새 파일을 지운다(files_after_commit)
+        stale, fresh = [], []
         if isinstance(result, providers.VoiceResult):
             folder = shortform_dir(sf.id)
             folder.mkdir(parents=True, exist_ok=True)
-            path = folder / f"voice-{int(_now().timestamp())}.{result.ext}"
+            path = folder / f"voice-{new_stamp()}.{result.ext}"
             path.write_bytes(result.data)
+            fresh.append(_relative(path))
             stale += [sf.voice_path, pending_voice(sf)]  # AI 음성으로 바꾸면 올린 목소리(처리한 것·대기 원본)는 지운다
             options.pop("source", None)
             options.pop("name", None)
@@ -464,44 +633,47 @@ class VoiceStep(Step):
             sf.voice_seconds = result.seconds
             sf.voice_words = None  # AI 음성은 대본 그대로라 글자 비율로 나눈다(인식은 2단계)
             options["heard_note"] = ""
-            budget.record(session, owner_id=sf.owner_id, ref_id=sf.id, provider=result.provider, model=result.model,
-                          unit=result.unit, quantity=result.quantity, cost_usd=result.cost_usd)
-            sf.cost_usd = round((sf.cost_usd or 0.0) + result.cost_usd, 6)
+            # 쓴 돈(ai_usage·cost_usd)은 호출이 끝나자마자 워커가 charge로 적었다
         elif isinstance(result, VoiceFile):
+            fresh.append(result.path)
             stale += [sf.voice_path, data.source]  # 예전 소리와 올린 원본(소리만 남김)
             sf.voice_path, sf.voice_seconds, sf.voice_words = result.path, result.seconds, result.words
             options.pop("source", None)
             options.pop("warned", None)
+            options.pop("warned_script", None)
             options["heard_note"] = result.note  # 처리 때 알림(인식기 없음 등). 다시 맞출 때도 그대로 보인다
+        files_after_commit(session, stale=[r for r in stale if r and r != sf.voice_path], fresh=fresh)
         fit = voice.timing(sf.scenes, sf.voice_words, sf.voice_seconds)
         sf.scenes = voice.with_seconds(sf.scenes, fit.seconds)
         warning = voice.mismatch(fit, sf.voice_words)
         notes = (str(options.get("heard_note") or ""), voice.length_note(sf.voice_seconds))
         options.update(matched=fit.matched, approx=fit.approx, note=" ".join(n for n in notes if n), warning=warning)
-        if warning and options.get("warned") != sf.voice_path:
-            options["warned"] = sf.voice_path  # 다시 [영상 만들기]를 누르면 이 목소리로 그대로 만든다
+        key = script_key(sf.scenes)
+        if warning and (options.get("warned") != sf.voice_path or options.get("warned_script") != key):
+            # 이 목소리 + 이 대본으로 한 번만 멈춘다. 다시 [영상 만들기]를 누르면 그대로 만든다. 대본을 고치면 다시 경고
+            options["warned"], options["warned_script"] = sf.voice_path, key
             _set_voice_options(sf, options)
             states.move(sf, models.SF_VOICE_WAIT)
             sf.error = warning
         else:
             _set_voice_options(sf, options)
             self.done(sf, models.SF_RENDER_QUEUED)
-        for relative in stale:
-            if relative and relative != sf.voice_path:
-                (root / relative).unlink(missing_ok=True)
 
     def fail(self, session, sf, data: VoiceJob | None, failure, message):
-        """올린 원본을 처리하지 못했으면 원본·뽑다 만 소리를 지우고 다시 올리게 한다(이전에 처리한 목소리는 그대로)."""
+        """올린 원본이 파일 탓으로 처리되지 않았으면(소리 없음·읽을 수 없음, VoiceFileError) 원본을 지우고 다시 올리게 한다.
+        서버 탓(ffmpeg 없음·시간 초과·워커 크래시 등)이면 원본은 두어 고친 뒤 다시 [영상 만들기]를 누를 수 있게 한다(#84).
+        뽑다 만 소리는 어느 쪽이든 지운다. 이전에 처리한 목소리는 그대로."""
         if data is not None and data.source:
             root = Path(get_settings().upload_dir)
-            (root / data.source).unlink(missing_ok=True)
             if data.output:
-                (root / data.output).unlink(missing_ok=True)
-            options = voice_options(sf)
-            if options.get("source") == data.source:
-                options.pop("source", None)
-                options.pop("name", None)
-                _set_voice_options(sf, options)
+                unlink_files([data.output])
+            if isinstance(failure, VoiceFileError) or not (root / data.source).is_file():
+                unlink_files([data.source])
+                options = voice_options(sf)
+                if options.get("source") == data.source:
+                    options.pop("source", None)
+                    options.pop("name", None)
+                    _set_voice_options(sf, options)
         super().fail(session, sf, data, failure, message)
 
 
@@ -570,8 +742,16 @@ class RenderStep(Step):
         return render_video(data)
 
     def save(self, session, sf, data, result):
+        old = sf.video_path
         sf.video_path, sf.video_seconds = result
+        # 예전 영상은 커밋한 뒤에 지우고(#84), 커밋되지 않으면 새로 만든 영상을 지운다
+        files_after_commit(session, stale=[old] if old and old != sf.video_path else [], fresh=[sf.video_path])
         self.done(sf, models.SF_FINAL_REVIEW)
+
+    def discard(self, data, result) -> None:
+        """그사이 되돌리거나 그만둬 결과를 버리면 만든 영상 파일을 지운다(아무 데서도 가리키지 않는다)."""
+        if result:
+            unlink_files([result[0]])
 
 
 STEPS: dict[str, Step] = {

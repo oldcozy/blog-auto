@@ -13,6 +13,8 @@
 - 소리: 목소리만(음악 없음, 1단계). 영상 조각의 원래 소리는 쓰지 않는다(sound=music + audio=False → 현장 소리 트랙을 안 만든다).
   목소리도 없으면 render가 무음 트랙을 넣는다
 - 렌더 시작·끝·시간·ffmpeg 최대 메모리를 로그 한 줄씩 남긴다(노트북 실측용)
+- 파일: shortforms/<id>/video-<stamp>.mp4(.part로 쓰고 다 되면 이름 바꿈), 작업 폴더 work-<stamp>. 실패하면 둘 다 지운다.
+  예전 영상은 jobs.RenderStep.save가 커밋 뒤에, 버린 결과는 RenderStep.discard가, 워커가 죽어 남은 것은 jobs.recover가 지운다(#84)
 """
 
 import logging
@@ -241,7 +243,7 @@ def render_job(data: jobs.RenderJob) -> tuple[str, float]:
     log = {"job_id": f"shortform-{data.shortform_id}", "stage": "shortform_render"}
     folder = jobs.shortform_dir(data.shortform_id)
     folder.mkdir(parents=True, exist_ok=True)
-    stamp = f"{int(time.time())}"
+    stamp = jobs.new_stamp()  # 초 + uuid: 같은 초에 두 번 만들어도 이름이 겹치지 않는다(#84)
     part = folder / f"video-{stamp}.mp4.part"
     final = part.with_suffix("")
     workdir = folder / f"work-{stamp}"
