@@ -114,18 +114,22 @@ def test_pick_reference_from_several(refs):
 
 
 def test_worker_sends_display_paths(client: TestClient, monkeypatch):
-    sent: list[list[Path]] = []
+    # _drain은 시험 DB에 남은 다른 대기 글(다른 시험 파일이 만든 것)도 처리하므로
+    # 이 글의 호출만 골라 본다(xdist에서 파일 순서에 따라 깨지던 것, 2026-12-21)
+    place = "사진경로시험"
+    sent: list[tuple[str, list[Path]]] = []
 
     class Provider(FakeProvider):
         def generate(self, memo, photos, style_samples):
-            sent.append(list(photos))
+            sent.append((memo.place, list(photos)))
             return super().generate(memo, photos, style_samples)
 
     monkeypatch.setattr(worker, "get_provider", lambda: Provider())
     monkeypatch.setattr(images, "display_path", lambda photo: Path(f"/shown/{photo.id}.jpg"), raising=False)
-    post = client.post("/api/posts", files=_photo(2), data={"place": "공간"}).json()
+    post = client.post("/api/posts", files=_photo(2), data={"place": place}).json()
     _drain(client, post["id"])
-    assert sent == [[Path(f"/shown/{p['id']}.jpg") for p in post["photos"]]]
+    mine = [photos for memo_place, photos in sent if memo_place == place]
+    assert mine == [[Path(f"/shown/{p['id']}.jpg") for p in post["photos"]]]
 
 
 # ---------- 4. 본문 해시태그 빼기 ----------
