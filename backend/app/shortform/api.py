@@ -1,0 +1,405 @@
+"""숏폼 API(/api/shortforms, docs/tasks/shortform-design.md 3-4·3-5·5절). 화면은 이슈 #6.
+
+- 목록은 scope=all|mine|others(기본 mine), 다른 사람 것은 보기만(바꾸려 하면 403). 클립과 같다.
+- 상태 바꾸기는 모두 app/shortform/states.py 규칙을 탄다(할 수 없으면 409). 바꾸는 요청은 base_updated_at이 다르면 409.
+- 승인 ① 주제(기본: 만들 때 주제 한 줄로 바로 [시작], 고르면 AI 후보) → 조사·대본·검증(0원) → 승인 ② 대본·사실 → 그림·목소리(돈이 들 수 있다) → [영상 만들기] → 승인 ③.
+- 새로 만들기는 하루 편 수 상한(앱 전체), 승인 ②·[영상 만들기]는 월 상한(앱 전체)을 본다(app/shortform/budget.py).
+- 클립 표·API(app/clips/)는 건드리지 않는다(설계 3-2).
+"""
+
+import shutil
+from datetime import datetime
+from typing import Literal
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.orm import Session, selectinload
+
+from app import models
+from app.auth import current_user
+from app.config import get_settings
+from app.db import get_session
+from app.routes_common import _check_not_stale, _scope_filter, logger
+from app.schemas import OwnerOut
+from app.shortform import budget, jobs, limits, providers, review, states
+
+router = APIRouter(prefix="/api")
+
+
+def _log(shortform_id: int, stage: str) -> dict:
+    return {"job_id": f"shortform-{shortform_id}", "stage": stage}
+
+
+# ---------- 형식 ----------
+
+class ShortformCreate(BaseModel):
+    """새로 만들기. 기본 길(12-21 사용자 결정)은 떠오른 주제 한 줄(seed)을 넣고 [시작] = 승인 ① → 바로 조사(research_queued).
+    suggest=true면 seed를 방향으로 AI 주제 후보부터 받는다(topic_queued, 비워도 됨)."""
+    seed: str = Field(default="", max_length=200)
+    title: str = Field(default="", max_length=100)  # 비우면 seed 앞 100자
+    angle: Literal["", "myth", "fact", "why", "how"] = ""
+    suggest: bool = False
+
+
+class Action(BaseModel):
+    base_updated_at: str | None = None
+
+
+class TopicApprove(Action):
+    """승인 ①. candidate(후보 번호, 1부터)를 주면 그 후보의 제목·유형을 바탕으로, topic·title·angle을 주면 그 값으로.
+    후보를 기다리는 중(topic_queued·topic_working)에도 직접 쓴 주제로 시작할 수 있다(그 후보 결과는 버린다)."""
+    candidate: int | None = Field(default=None, ge=1, le=limits.CANDIDATES)
+    topic: str = Field(default="", max_length=200)
+    title: str = Field(default="", max_length=100)
+    angle: Literal["", "myth", "fact", "why", "how"] = ""
+
+
+class RenderRequest(Action):
+    """[영상 만들기]: 목소리 방식(upload = 올린 파일, ai = AI 음성)."""
+    voice_mode: Literal["upload", "ai"] = "upload"
+
+
+class BackRequest(Action):
+    to: Literal["topic", "script", "voice"]
+
+
+class AssetOut(BaseModel):
+    id: int
+    scene_no: int
+    kind: str
+    status: str
+    error: str
+    provider: str
+    model: str
+    prompt: str
+    has_file: bool
+    seconds: float  # 영상 조각 길이(그림은 0)
+    cost_usd: float
+    ai_generated: bool
+    created_at: datetime
+
+
+class ShortformOut(BaseModel):
+    id: int
+    status: str
+    status_label: str
+    next_action: str  # 사람 차례면 "주제 고르기"·"대본 확인"·"목소리 고르기"·"영상 확인", 아니면 빈 값
+    working: bool  # 워커 차례(대기·하는 중)
+    error: str
+    seed: str
+    candidates: list[dict]
+    topic: str
+    title: str
+    angle: str
+    target_seconds: int
+    research: dict
+    scenes: list[dict]
+    options: dict
+    assets: list[AssetOut]
+    missing_pictures: list[int]  # 그림·영상 조각이 준비되지 않은 장면 번호
+    script_blockers: list[str]  # 승인 ②를 막는 까닭
+    voice_seconds: float
+    has_voice: bool
+    video_seconds: float
+    has_video: bool
+    description: str
+    topic_approved_at: datetime | None
+    script_approved_at: datetime | None
+    final_approved_at: datetime | None
+    cost_estimate_krw: int
+    cost_usd: float
+    owner: OwnerOut | None
+    can_edit: bool
+    created_at: datetime
+    updated_at: datetime
+
+
+class UsageOut(BaseModel):
+    """화면 위 "이번 달 쓴 돈 ○○원 / 상한 ○○원"과 새로 만들기·AI 그림·AI 음성을 쓸 수 있는지."""
+    month_spent_krw: int
+    month_spent_mine_krw: int
+    budget_krw: int
+    left_krw: int
+    today_started: int
+    daily_max: int
+    start_blocked: str  # 비면 새로 시작할 수 있다
+    image_off: str  # 비면 AI 그림을 만들 수 있다
+    tts_off: str  # 비면 AI 음성을 만들 수 있다
+
+
+def _asset_out(asset: models.ShortformAsset) -> AssetOut:
+    return AssetOut(
+        id=asset.id, scene_no=asset.scene_no, kind=asset.kind, status=asset.status, error=asset.error,
+        provider=asset.provider, model=asset.model, prompt=asset.prompt, has_file=bool(asset.path), seconds=asset.seconds,
+        cost_usd=asset.cost_usd, ai_generated=asset.ai_generated, created_at=asset.created_at,
+    )
+
+
+def shortform_out(sf: models.Shortform, user: models.User) -> ShortformOut:
+    owner = sf.owner
+    mine = sf.owner_id == user.id
+    return ShortformOut(
+        id=sf.id, status=sf.status, status_label=states.label(sf.status), next_action=states.NEXT_ACTION.get(sf.status, ""),
+        working=sf.status in states.QUEUED or sf.status in states.WORKING, error=sf.error, seed=sf.seed,
+        candidates=list(sf.candidates or []), topic=sf.topic, title=sf.title, angle=sf.angle,
+        target_seconds=sf.target_seconds, research=dict(sf.research or {}), scenes=list(sf.scenes or []),
+        options=dict(sf.options or {}), assets=[_asset_out(a) for a in sf.assets],
+        missing_pictures=jobs.missing_pictures(sf) if sf.scenes else [],
+        script_blockers=review.script_blockers(sf) if sf.status == models.SF_SCRIPT_REVIEW else [],
+        voice_seconds=sf.voice_seconds, has_voice=bool(sf.voice_path), video_seconds=sf.video_seconds,
+        has_video=bool(sf.video_path), description=sf.description, topic_approved_at=sf.topic_approved_at,
+        script_approved_at=sf.script_approved_at, final_approved_at=sf.final_approved_at,
+        cost_estimate_krw=sf.cost_estimate_krw, cost_usd=sf.cost_usd,
+        owner=OwnerOut(id=owner.id, display_name=owner.display_name) if owner else None, can_edit=mine,
+        created_at=sf.created_at, updated_at=sf.updated_at,
+    )
+
+
+def _query():
+    return select(models.Shortform).options(selectinload(models.Shortform.owner), selectinload(models.Shortform.assets))
+
+
+def _fresh(session: Session, shortform_id: int, user: models.User) -> ShortformOut:
+    session.expire_all()
+    sf = session.scalars(_query().where(models.Shortform.id == shortform_id)).one()
+    return shortform_out(sf, user)
+
+
+def _get(shortform_id: int, session: Session, user: models.User, *, write: bool = True) -> models.Shortform:
+    sf = session.get(models.Shortform, shortform_id, with_for_update=write)
+    if sf is None:
+        raise HTTPException(404, "숏폼을 찾을 수 없어요")
+    if write and sf.owner_id != user.id:
+        raise HTTPException(403, "다른 사람 숏폼은 볼 수만 있어요")
+    return sf
+
+
+def _for_action(shortform_id: int, data: Action, session: Session, user: models.User) -> models.Shortform:
+    sf = _get(shortform_id, session, user)
+    _check_not_stale(sf, data.base_updated_at)
+    return sf
+
+
+def _move(sf: models.Shortform, new: str) -> None:
+    try:
+        states.move(sf, new)
+    except states.StateError as exc:
+        raise HTTPException(409, str(exc))
+
+
+def _commit(session: Session, sf: models.Shortform, user: models.User, stage: str) -> ShortformOut:
+    session.commit()
+    logger.info("shortform %s", stage, extra=_log(sf.id, f"shortform_{stage}"))
+    return _fresh(session, sf.id, user)
+
+
+# ---------- 목록·보기·만들기 ----------
+
+@router.get("/shortforms/usage", response_model=UsageOut)
+def shortform_usage(session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> UsageOut:
+    settings = get_settings()
+    return UsageOut(
+        month_spent_krw=budget.month_spent_krw(session), month_spent_mine_krw=budget.month_spent_krw(session, owner_id=user.id),
+        budget_krw=budget.budget_krw(), left_krw=budget.budget_left_krw(session),
+        today_started=budget.today_started(session), daily_max=settings.shortform_daily_max,
+        start_blocked=budget.start_reason(session), image_off=providers.image_off_reason(), tts_off=providers.tts_off_reason(),
+    )
+
+
+@router.get("/shortforms", response_model=list[ShortformOut])
+def list_shortforms(
+    scope: Literal["all", "mine", "others"] = "mine",
+    session: Session = Depends(get_session), user: models.User = Depends(current_user),
+) -> list[ShortformOut]:
+    query = _query().where(_scope_filter(models.Shortform, scope, user)).order_by(models.Shortform.id.desc())
+    return [shortform_out(sf, user) for sf in session.scalars(query)]
+
+
+@router.post("/shortforms", status_code=201, response_model=ShortformOut)
+def create_shortform(data: ShortformCreate, session: Session = Depends(get_session),
+                     user: models.User = Depends(current_user)) -> ShortformOut:
+    seed = data.seed.strip()
+    if not data.suggest and not seed:
+        raise HTTPException(422, "주제를 한 줄 적어 주세요")
+    reason = budget.start_reason(session)
+    if reason:
+        raise HTTPException(429, reason)
+    sf = models.Shortform(
+        owner_id=user.id, seed=seed, target_seconds=limits.TARGET_SECONDS, options={},
+        status=models.SF_TOPIC_QUEUED if data.suggest else models.SF_TOPIC_WAIT,
+    )
+    if not data.suggest:  # [시작] = 승인 ①
+        sf.topic, sf.title, sf.angle = seed, (data.title.strip() or seed)[:100], data.angle
+        states.approve(sf, "topic")
+    session.add(sf)
+    session.flush()
+    return _commit(session, sf, user, "created")
+
+
+@router.get("/shortforms/{shortform_id}", response_model=ShortformOut)
+def get_shortform(shortform_id: int, session: Session = Depends(get_session),
+                  user: models.User = Depends(current_user)) -> ShortformOut:
+    _get(shortform_id, session, user, write=False)
+    return _fresh(session, shortform_id, user)
+
+
+@router.delete("/shortforms/{shortform_id}", status_code=204)
+def delete_shortform(shortform_id: int, session: Session = Depends(get_session),
+                     user: models.User = Depends(current_user)) -> None:
+    """숏폼과 파일(업로드 폴더의 shortforms/<id>/)을 지운다. 워커가 하는 중이면 409(먼저 그만두거나 되돌린다).
+    ai_usage(이미 쓴 돈)는 남긴다(월 상한에 계속 센다)."""
+    sf = _get(shortform_id, session, user)
+    if sf.status in states.WORKING:
+        raise HTTPException(409, f"지금 상태({states.label(sf.status)})에서는 지울 수 없어요. 그만둔 뒤 지워 주세요")
+    session.delete(sf)
+    session.commit()
+    shutil.rmtree(jobs.shortform_dir(shortform_id), ignore_errors=True)
+    logger.info("shortform deleted", extra=_log(shortform_id, "shortform_delete"))
+
+
+# ---------- 주제(승인 ①) ----------
+
+@router.post("/shortforms/{shortform_id}/topics", response_model=ShortformOut)
+def request_topics(shortform_id: int, data: Action, session: Session = Depends(get_session),
+                   user: models.User = Depends(current_user)) -> ShortformOut:
+    """주제 후보 다시 받기(지금 후보와 다른 것으로)."""
+    sf = _for_action(shortform_id, data, session, user)
+    if sf.status != models.SF_TOPIC_WAIT:
+        raise HTTPException(409, f"지금 상태({states.label(sf.status)})에서는 주제 후보를 다시 받을 수 없어요")
+    _move(sf, models.SF_TOPIC_QUEUED)
+    sf.error = ""
+    return _commit(session, sf, user, "topics")
+
+
+@router.post("/shortforms/{shortform_id}/approve-topic", response_model=ShortformOut)
+def approve_topic(shortform_id: int, data: TopicApprove, session: Session = Depends(get_session),
+                  user: models.User = Depends(current_user)) -> ShortformOut:
+    sf = _for_action(shortform_id, data, session, user)
+    picked: dict = {}
+    if data.candidate is not None:
+        candidates = list(sf.candidates or [])
+        if data.candidate > len(candidates):
+            raise HTTPException(422, "없는 후보예요")
+        picked = candidates[data.candidate - 1] or {}
+    title = (data.title or str(picked.get("title") or "")).strip()[:100]
+    topic = (data.topic or str(picked.get("summary") or "") or title).strip()[:200]
+    angle = data.angle or str(picked.get("angle") or "")
+    if not topic or not title:
+        raise HTTPException(422, "주제와 제목을 적어 주세요")
+    sf.topic, sf.title, sf.angle = topic, title, angle if angle in ("myth", "fact", "why", "how") else ""
+    try:
+        states.approve(sf, "topic")
+    except states.StateError as exc:
+        raise HTTPException(409, str(exc))
+    sf.error = ""
+    return _commit(session, sf, user, "topic_approved")
+
+
+# ---------- 대본·사실(승인 ②) ----------
+
+@router.post("/shortforms/{shortform_id}/research", response_model=ShortformOut)
+def request_research(shortform_id: int, data: Action, session: Session = Depends(get_session),
+                     user: models.User = Depends(current_user)) -> ShortformOut:
+    """[다시 조사]: 대본 확인에서 조사부터 다시(0원)."""
+    sf = _for_action(shortform_id, data, session, user)
+    if sf.status != models.SF_SCRIPT_REVIEW:
+        raise HTTPException(409, f"지금 상태({states.label(sf.status)})에서는 다시 조사할 수 없어요")
+    _move(sf, models.SF_RESEARCH_QUEUED)
+    sf.error = ""
+    return _commit(session, sf, user, "research_again")
+
+
+@router.post("/shortforms/{shortform_id}/approve-script", response_model=ShortformOut)
+def approve_script(shortform_id: int, data: Action, session: Session = Depends(get_session),
+                   user: models.User = Depends(current_user)) -> ShortformOut:
+    """승인 ②: 빨강·확인 안 한 노랑·검증 안 한 사실이 있거나, AI 그림 장면이 있는데 그림 제공자가 꺼져 있거나,
+    예상 값이 월 상한을 넘으면 409. 승인하면 그림 단계로(올린 그림·글자 카드뿐이면 0원으로 바로 그림·목소리 고르기)."""
+    sf = _for_action(shortform_id, data, session, user)
+    if sf.status != models.SF_SCRIPT_REVIEW:
+        raise HTTPException(409, f"지금 상태({states.label(sf.status)})에서는 승인할 수 없어요")
+    blockers = review.script_blockers(sf)
+    if blockers:
+        raise HTTPException(409, " · ".join(blockers))
+    usd = review.estimate_usd(sf)
+    reason = budget.spend_reason(session, usd)
+    if reason:
+        raise HTTPException(409, reason)
+    sf.cost_estimate_krw = budget.usd_to_krw(usd)
+    try:
+        states.approve(sf, "script")
+    except states.StateError as exc:
+        raise HTTPException(409, str(exc))
+    sf.error = ""
+    return _commit(session, sf, user, "script_approved")
+
+
+# ---------- 그림·목소리 → 영상 ----------
+
+@router.post("/shortforms/{shortform_id}/render", response_model=ShortformOut)
+def request_render(shortform_id: int, data: RenderRequest, session: Session = Depends(get_session),
+                   user: models.User = Depends(current_user)) -> ShortformOut:
+    """[영상 만들기]: 목소리 방식을 정하고 목소리 → 영상 차례로. 그림·영상 조각이 빠진 장면이 있으면 409."""
+    sf = _for_action(shortform_id, data, session, user)
+    if sf.status != models.SF_VOICE_WAIT:
+        raise HTTPException(409, f"지금 상태({states.label(sf.status)})에서는 영상을 만들 수 없어요")
+    missing = jobs.missing_pictures(sf)
+    if missing:
+        raise HTTPException(409, f"그림·영상이 없는 장면이 있어요: {', '.join(map(str, missing))}. "
+                                 "영상 조각이나 그림을 올리거나 글자 카드로 바꿔 주세요")
+    if data.voice_mode == jobs.VOICE_AI:
+        reason = providers.tts_off_reason() or budget.spend_reason(session, providers.tts_estimate_usd(jobs.narration(sf)))
+        if reason:
+            raise HTTPException(409, reason)
+    elif not sf.voice_path:
+        raise HTTPException(409, "목소리 파일을 먼저 올려 주세요")
+    options = dict(sf.options or {})
+    options["voice"] = {**(options.get("voice") or {}), "mode": data.voice_mode}
+    sf.options = options
+    _move(sf, models.SF_VOICE_QUEUED)
+    sf.error = ""
+    return _commit(session, sf, user, "render_requested")
+
+
+@router.post("/shortforms/{shortform_id}/approve-final", response_model=ShortformOut)
+def approve_final(shortform_id: int, data: Action, session: Session = Depends(get_session),
+                  user: models.User = Depends(current_user)) -> ShortformOut:
+    """승인 ③: 완성 영상 확인. 내려받기·설명란 복사가 열린다(이슈 #7)."""
+    sf = _for_action(shortform_id, data, session, user)
+    try:
+        states.approve(sf, "final")
+    except states.StateError as exc:
+        raise HTTPException(409, str(exc))
+    sf.error = ""
+    return _commit(session, sf, user, "final_approved")
+
+
+# ---------- 되돌리기·그만두기 ----------
+
+@router.post("/shortforms/{shortform_id}/back", response_model=ShortformOut)
+def go_back(shortform_id: int, data: BackRequest, session: Session = Depends(get_session),
+            user: models.User = Depends(current_user)) -> ShortformOut:
+    """앞의 사람 단계(주제·대본·그림과 목소리)로 되돌린다. 하는 중이면 워커가 끝낸 결과를 버린다.
+    대본으로 돌아가면 승인 ②·③이, 그림·목소리로 돌아가면 승인 ③이 풀린다."""
+    sf = _for_action(shortform_id, data, session, user)
+    _move(sf, states.BACK_TARGETS[data.to])
+    _drop_pending_assets(sf)
+    sf.error = ""
+    return _commit(session, sf, user, f"back_{data.to}")
+
+
+@router.post("/shortforms/{shortform_id}/cancel", response_model=ShortformOut)
+def cancel_shortform(shortform_id: int, data: Action, session: Session = Depends(get_session),
+                     user: models.User = Depends(current_user)) -> ShortformOut:
+    """그만두기. 다시 열지 않는다(지우기는 따로). 하는 중이면 워커가 끝낸 결과를 버린다."""
+    sf = _for_action(shortform_id, data, session, user)
+    _move(sf, models.SF_CANCELLED)
+    _drop_pending_assets(sf)
+    return _commit(session, sf, user, "cancelled")
+
+
+def _drop_pending_assets(sf: models.Shortform) -> None:
+    """아직 만들지 않은(대기·하는 중) 그림은 버린다(되돌리거나 그만두면 돈 드는 호출을 이어 하지 않게)."""
+    for asset in sf.assets:
+        if asset.status in (models.SF_ASSET_QUEUED, models.SF_ASSET_WORKING):
+            asset.status = models.SF_ASSET_REJECTED

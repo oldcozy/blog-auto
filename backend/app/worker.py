@@ -68,6 +68,7 @@ def recover_interrupted() -> None:
         if result.rowcount:
             logger.info("requeued %d interrupted store lookup(s)", result.rowcount)
         _recover_clips(session)
+        _recover_shortforms(session)
         session.commit()
 
 
@@ -548,8 +549,10 @@ def process_post() -> bool:
 
 
 def process_one() -> bool:
-    """대기 글을 먼저, 없으면 맞춤법·표현 검토, 첨삭 대기 후기, 대기 모음, 그다음 대기 클립을 하나 처리한다. 처리할 것이 없으면 False."""
-    return process_post() or process_proofread() or process_store_lookup() or process_review() or process_collection() or process_clip()
+    """대기 글을 먼저, 없으면 맞춤법·표현 검토, 첨삭 대기 후기, 대기 모음, 대기 클립, 맨 끝에 숏폼 한 걸음을 처리한다.
+    처리할 것이 없으면 False."""
+    return (process_post() or process_proofread() or process_store_lookup() or process_review() or process_collection()
+            or process_clip() or process_shortform())
 
 
 # ---------- 블로그 초안 맞춤법·표현 검토(docs/tasks/proofread.md) ----------
@@ -1395,6 +1398,77 @@ def process_clip() -> bool:
     clip_id, status = claimed
     job = _ClipScriptJob(clip_id) if status == models.CLIP_SCRIPTING else _ClipRenderJob(clip_id)
     return _run_guarded(job)
+
+
+# ---------- 숏폼: 주제·조사·대본·검증·그림·목소리·영상 (docs/tasks/shortform-design.md 3-4·3-6) ----------
+# 상태 칸이 대기열이다(app/shortform/states.py). 줄의 맨 끝이고 한 번에 한 걸음만 한다(그림은 한 장씩).
+# 걸음별 읽기·호출·쓰기는 app/shortform/jobs.py의 Step이 맡고, 순서·쉬기·결과 버리기는 _run_ai_job 그대로.
+
+def _recover_shortforms(session) -> None:
+    from app.shortform import jobs as shortform_jobs
+
+    shortform_jobs.recover(session)
+
+
+class _ShortformJob(_AIJob):
+    name = "shortform"
+    stage = "shortform"
+    started_message = "shortform step started"
+
+    def __init__(self, shortform_id: int, running: str):
+        from app.shortform import jobs as shortform_jobs
+
+        super().__init__(shortform_id, f"shortform-{shortform_id}")
+        self.running = running
+        self.step = shortform_jobs.STEPS[running]
+        self.log["stage"] = f"shortform_{self.step.name}"
+        self.data = None
+
+    def prepare(self, session) -> bool:
+        from app.shortform import jobs as shortform_jobs, states as shortform_states
+
+        sf = session.get(models.Shortform, self.row_id)
+        if sf is None or sf.status != self.running:
+            return False
+        self.heartbeat = (None, f"숏폼 {sf.id} {shortform_states.label(self.running)}")
+        try:
+            self.data = self.step.prepare(session, sf)
+        except shortform_jobs.StepRefused as exc:
+            self.failure = exc
+        return True
+
+    def call(self):
+        return self.step.call(self.data)
+
+    def locked(self, session, log: dict) -> models.Shortform | None:
+        sf = session.get(models.Shortform, self.row_id, with_for_update=True, populate_existing=True)
+        if sf is None or sf.status != self.running:
+            logger.info("shortform changed while working, result dropped", extra=log)
+            return None
+        return sf
+
+    def requeue(self, sf: models.Shortform, failure: Exception) -> None:
+        from sqlalchemy.orm import object_session
+
+        self.step.requeue(object_session(sf), sf, self.data, failure)
+
+    def fail(self, sf: models.Shortform, failure: Exception) -> None:
+        from sqlalchemy.orm import object_session
+
+        self.step.fail(object_session(sf), sf, self.data, failure, _unexpected(failure))
+
+    def save(self, session, sf: models.Shortform, result) -> None:
+        self.step.save(session, sf, self.data, result)
+
+
+def process_shortform() -> bool:
+    """대기 숏폼 하나의 한 걸음을 처리한다. 없으면 False."""
+    from app.shortform import jobs as shortform_jobs
+
+    claimed = shortform_jobs.claim_next()
+    if claimed is None:
+        return False
+    return _run_guarded(_ShortformJob(*claimed))
 
 
 def finish_collection_draft(draft: CollectionDraft, request: CollectionRequest) -> CollectionDraft:
