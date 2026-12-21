@@ -24,7 +24,7 @@ from app.config import get_settings
 from app.db import get_session
 from app.routes_common import _check_not_stale, _scope_filter, logger
 from app.schemas import OwnerOut
-from app.shortform import assets, budget, cards, jobs, limits, providers, review, states, voice
+from app.shortform import assets, budget, cards, description, jobs, limits, providers, review, states, voice
 
 router = APIRouter(prefix="/api")
 
@@ -694,6 +694,14 @@ def set_visual_style(shortform_id: int, data: StyleRequest, session: Session = D
         raise HTTPException(409, "그만둔 숏폼은 바꿀 수 없어요")
     assets.set_style(sf, data.text)
     return _commit(session, sf, user, "visual_style")
+
+
+@router.get("/shortforms/{shortform_id}/description")
+def get_description(shortform_id: int, session: Session = Depends(get_session),
+                    user: models.User = Depends(current_user)) -> dict:
+    """설명란 글(유튜브·인스타·네이버 클립). 코드로 만든다(AI 호출 없음). 보기 권한은 숏폼 보기와 같다."""
+    sf = _get(shortform_id, session, user, write=False)
+    return description.build(sf)
 
 
 # ---------- 화면에서 보는 파일(이슈 #85): 장면 그림·영상 조각, 완성 영상. 다른 사람 숏폼도 보기·내려받기는 된다 ----------
