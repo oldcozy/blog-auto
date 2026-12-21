@@ -40,6 +40,7 @@ from app.drawing import contrast
 from app.drawing import load_font as _font
 from app.drawing import rotate as _rotate
 from app.drawing import shadow as _shadow
+from app.drawing import stroked_text
 
 # ---------- 매거진 사진(magazine) ----------
 # 사진이 카드 전체를 덮고 흰 글씨. 다시 만들 때마다 표지·내용·마무리 배치가 seed로 바뀌지만 한 묶음 안의 내용 장은 모두
@@ -607,8 +608,8 @@ def _mg_outro_grid(ctx: _Ctx, page: int) -> Image.Image:
         tile.alpha_composite(_vertical_fade(tile.size, tile.height - label_h - 110, tile.height - label_h, 0, 200))
         _darken_for_text(tile, (0, tile.height - label_h, tile.width, tile.height), WHITE)
         tdraw = ImageDraw.Draw(tile)
-        tdraw.text((18, 14), f"{i + 1:02d}", font=num_f, fill=c["accent"], anchor="la",
-                   stroke_width=2, stroke_fill=(20, 20, 20))
+        stroked_text(tdraw, (18, 14), f"{i + 1:02d}", num_f, fill=c["accent"], anchor="la",
+                     stroke_width=2, stroke_fill=(20, 20, 20))
         _text(tdraw, 18, tile.height - label_h + 8, name, nf, WHITE)
         mask = Image.new("L", tile.size, 0)
         ImageDraw.Draw(mask).rounded_rectangle((0, 0, tile.width - 1, tile.height - 1), radius=18, fill=255)

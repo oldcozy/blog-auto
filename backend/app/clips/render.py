@@ -260,7 +260,7 @@ def _draw_block(draw: ImageDraw.ImageDraw, lines: list[str], font, top: float, *
         )
     for index, line in enumerate(lines):
         y = top + step * index
-        draw.text((cx, y), line, font=font, fill=fill, anchor="mt", stroke_width=stroke, stroke_fill=INK)
+        drawing.stroked_text(draw, (cx, y), line, font, fill=fill, anchor="mt", stroke_width=stroke, stroke_fill=INK)
     return top, top + height
 
 
