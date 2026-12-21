@@ -4,7 +4,7 @@ import { won } from "./shortformText";
 
 import css from "./shortform.module.css";
 
-/** 위 "이번 달 쓴 돈 ○○원 / 상한 ○○원"과 오늘 시작한 편 수. failed면 이 칸만 "불러오지 못함"(목록은 그대로 보인다). */
+/** 위 "이번 달 쓴 돈 ○○원 / 상한 ○○원". failed면 이 칸만 "불러오지 못함"(목록은 그대로 보인다). */
 export function UsageCard({ usage, failed = false }: { usage: ShortformUsage | null; failed?: boolean }) {
   if (!usage && failed) {
     return (
@@ -27,13 +27,8 @@ export function UsageCard({ usage, failed = false }: { usage: ShortformUsage | n
           <span className={ratio >= 1 ? css.over : undefined} style={{ width: `${ratio * 100}%` }} />
         </div>
         <p className="hint" style={{ margin: 0 }}>
-          내가 쓴 돈 {won(usage.month_spent_mine_krw)} · 남은 돈 {won(usage.left_krw)} · 오늘 시작 {usage.today_started}/{usage.daily_max}편
+          내가 쓴 돈 {won(usage.month_spent_mine_krw)} · 남은 돈 {won(usage.left_krw)}
         </p>
-        {usage.start_blocked && (
-          <p className="notice warn" style={{ margin: 0 }}>
-            {usage.start_blocked}
-          </p>
-        )}
       </div>
     </section>
   );

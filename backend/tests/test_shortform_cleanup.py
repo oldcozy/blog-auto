@@ -34,7 +34,6 @@ HUMAN_OR_END = set(states.HUMAN) | {models.SF_APPROVED, models.SF_CANCELLED}
 @pytest.fixture(autouse=True)
 def _shortform_env(monkeypatch):
     settings = get_settings()
-    monkeypatch.setattr(settings, "shortform_daily_max", 1000)
     monkeypatch.setattr(settings, "shortform_image_provider", "none")
     monkeypatch.setattr(settings, "shortform_tts_provider", "none")
     _wipe()
@@ -276,28 +275,21 @@ def test_paid_image_recorded_once_on_success(client):
     assert _row(sf["id"]).cost_usd == pytest.approx(providers.FAKE_IMAGE_USD)
 
 
-def test_deleted_shortforms_still_count_for_today(client):
-    """지운 편도 하루 편 수에 센다(지워서 한도를 늘리지 못하게). 돈 든 줄이 있던 편은 표시 줄을 더 적지 않는다."""
-    get_settings().shortform_daily_max = 3
+def test_deleted_shortform_marker_costs_nothing(client):
+    """지운 편의 0원 표시 줄은 돈에 들지 않는다. 돈 든 줄이 있던 편은 표시 줄을 더 적지 않는다."""
     first = _create(client)
     second = _create(client)
     assert client.delete(f"/api/shortforms/{first['id']}").status_code == 204
     with SessionLocal() as session:
-        assert budget.today_started(session) == 2
         budget.record(session, owner_id=None, ref_id=second["id"], provider="fake", model="m", unit="image",
                       quantity=1, cost_usd=0.04)
         session.commit()
     assert client.delete(f"/api/shortforms/{second['id']}").status_code == 204
-    assert len(_usage(second["id"])) == 1  # 돈 든 줄이 그 편을 센다(표시 줄 없음)
+    assert len(_usage(second["id"])) == 1
     markers = _usage(first["id"])
     assert len(markers) == 1 and markers[0].unit == budget.DELETED_UNIT and markers[0].cost_usd == 0
     with SessionLocal() as session:
-        assert budget.today_started(session) == 2
-        assert budget.month_spent_usd(session) == pytest.approx(0.04)  # 표시 줄은 돈에 들지 않는다
-    _create(client)
-    response = client.post("/api/shortforms", json={"seed": "하나 더"})
-    assert response.status_code == 429 and "3편" in response.json()["detail"]
-    assert client.get("/api/shortforms/usage").json()["today_started"] == 3
+        assert budget.month_spent_usd(session) == pytest.approx(0.04)
 
 
 def test_budget_lock_waits_for_other_transaction():

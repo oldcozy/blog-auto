@@ -104,8 +104,6 @@ class Settings(BaseSettings):
     # 월 상한(원, 앱 전체. ai_usage 합계 + 이번 값이 넘으면 돈 드는 단계가 멈춘다). 0이면 돈 드는 호출을 모두 막는다
     shortform_monthly_budget_krw: int = Field(default=30000, ge=0)
     shortform_usd_krw: float = Field(default=1450.0, gt=0)  # 비용 계산 환율(설계 0절 가정)
-    # 하루(한국 날짜)에 새로 시작할 수 있는 숏폼 편 수(앱 전체, 회사 구독 한도 보호). 0이면 새로 시작하지 못한다
-    shortform_daily_max: int = Field(default=2, ge=0)
     shortform_research_timeout_seconds: int = Field(default=600, ge=60, le=1800)  # 조사(웹 검색 여러 번, 이슈 #2)
 
 

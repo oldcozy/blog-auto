@@ -32,7 +32,6 @@ SECRET_OUTPUT = "TOKEN-sk-should-not-leak"
 @pytest.fixture(autouse=True)
 def _env(monkeypatch, tmp_path):
     settings = get_settings()
-    monkeypatch.setattr(settings, "shortform_daily_max", 1000)
     monkeypatch.setattr(settings, "shortform_image_provider", "codex")
     monkeypatch.setattr(settings, "shortform_tts_provider", "none")
     monkeypatch.setattr(settings, "shortform_image_timeout_seconds", 60)
