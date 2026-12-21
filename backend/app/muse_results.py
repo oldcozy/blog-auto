@@ -288,7 +288,7 @@ def _receivable(session: Session, request_id: int, owner_id: int, *, lock: bool 
     item = session.get(models.MuseRequest, request_id, with_for_update=lock)
     if item is None or item.owner_id != owner_id or item.status not in RECEIVABLE:
         return None
-    if item.shortform_id is not None:  # 숏폼 목소리 요청(12-21 #95): 숏폼 주인 = 열쇠 주인. 영상을 다시 만들었어도 받는다(화면이 알린다)
+    if item.shortform_id is not None:  # 숏폼 목소리 요청(12-21 #95): 숏폼 주인 = 열쇠 주인. 영상을 다시 만들었어도 받는다(화면이 result_stale로 알린다)
         sf = session.get(models.Shortform, item.shortform_id)
         return item if sf is not None and sf.owner_id == owner_id and muse_spec.is_shortform(item.spec) else None
     post = session.get(models.Post, item.post_id) if item.post_id is not None else None

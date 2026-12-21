@@ -184,6 +184,8 @@ export type ShortformMuseVoice = {
   result: MuseRequest | null;
   /** 최근 요청이 진행 중인데 영상이 바뀌어(다시 만듦·목소리 넣음) 뮤즈가 받을 수 없음 */
   stale: boolean;
+  /** 받은 목소리 판이 지금 영상보다 먼저 만든 영상 기준(영상을 다시 만들었음) */
+  result_stale?: boolean;
   /** 맡길 수 없는 까닭(영상 없음·목소리가 들어간 영상). 비면 맡길 수 있다 */
   blocked: string;
   /** 지난번 고른 목소리 */

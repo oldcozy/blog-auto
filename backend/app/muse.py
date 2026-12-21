@@ -730,14 +730,16 @@ def entrust_shortform_voice(session: Session, sf: models.Shortform, user: models
 
 def shortform_voice_view(session: Session, sf: models.Shortform) -> dict:
     """숏폼 화면의 뮤즈 목소리 칸: {request(가장 최근 요청, 취소 포함), result(결과가 있는 가장 최근 요청), stale(최근 요청의 영상이
-    지금 영상과 다름 → 뮤즈가 받을 수 없다), blocked(맡길 수 없는 까닭), last(지난번 고른 목소리)}."""
+    지금 영상과 다름 → 뮤즈가 받을 수 없다), result_stale(받은 목소리 판이 지금 영상보다 먼저 만든 영상 기준),
+    blocked(맡길 수 없는 까닭), last(지난번 고른 목소리)}."""
     rows = list(session.scalars(select(models.MuseRequest).where(models.MuseRequest.shortform_id == sf.id)
                                 .order_by(models.MuseRequest.id.desc()).limit(20)))
     latest = rows[0] if rows else None
     with_result = next((item for item in rows if item.results), None)
     stale = bool(latest is not None and latest.status in models.MUSE_OPEN
                  and _shortform_ready(session, latest, sf.owner_id) is None)
-    return {"request": request_view(latest), "result": request_view(with_result), "stale": stale,
+    result_stale = bool(with_result is not None and (with_result.spec or {}).get("video_stamp") != sf.video_path)
+    return {"request": request_view(latest), "result": request_view(with_result), "stale": stale, "result_stale": result_stale,
             "blocked": muse_spec.shortform_voice_refusal(sf),
             "last": last_voice(session, sf.owner_id) if sf.owner_id is not None else muse_spec.DEFAULT_VOICE}
 

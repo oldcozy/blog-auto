@@ -116,6 +116,7 @@ def test_entrust_feeds_voice_item_with_source_and_scene_times(sf_env):
     assert muse_view["request"]["shortform_id"] == sf_id and muse_view["request"]["post_id"] is None
     assert muse_view["request"]["voice"] == "deep-narrator" and muse_view["last"] == "deep-narrator"
     assert muse_view["stale"] is False and muse_view["blocked"] == "" and muse_view["result"] is None
+    assert muse_view["result_stale"] is False
 
     item = only_item(token)
     assert ITEM_KEYS <= set(item)
@@ -281,10 +282,12 @@ def test_with_voice_result_rules_and_view(sf_env, videos):  # noqa: F811
     assert result["variant"] == "with_voice"
     file = a.get(f"/api/muse/results/{result['id']}/file?download=1")
     assert file.status_code == 200 and "attachment" in file.headers["content-disposition"]
+    assert muse_view["result_stale"] is False
     # 영상을 다시 만들었어도 이미 가져간 요청의 결과는 받는다(화면이 '예전 영상 기준'을 알린다)
     set_sf(sf_id, video_path=video_file(sf_id))
     again = upload(token, request_id, {"with_voice": videos["good"]})
     assert again.status_code == 200, again.text
+    assert view(a, sf_id)["muse_voice"]["result_stale"] is True  # 화면이 '예전 영상 기준'을 알린다
 
 
 @needs_ffmpeg

@@ -203,6 +203,11 @@ export function MuseVoiceCard({ sf, canEdit, busy, run, onError, accept }: StepP
               onError={onError}
             />
           </div>
+          {info.result_stale && (
+            <p className="notice warn" role="note">
+              이 목소리 판은 지금 영상보다 먼저 만든 영상으로 만들었어요. 그림·자막이 다를 수 있으니 지금 영상으로 다시 맡겨 주세요.
+            </p>
+          )}
           {shown.notes && <MuseNotes notes={shown.notes} />}
         </div>
       )}
