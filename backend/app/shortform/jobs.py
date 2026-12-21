@@ -172,18 +172,43 @@ def missing_pictures(sf: models.Shortform) -> list[int]:
     return [n for n in scene_numbers(sf) if n not in live or not asset_ready(live[n])]
 
 
+def _wants_ai(kind: str, fill: bool) -> bool:
+    """이 종류의 장면을 AI 그림으로 만들지: gen_image는 언제나, 올릴 차례인 장면(upload·upload_video)은 fill일 때만."""
+    return kind == models.SF_ASSET_GEN_IMAGE or (fill and kind in models.SF_ASSET_USER_KINDS)
+
+
 def wanted_gen_images(sf: models.Shortform) -> list[int]:
-    """승인 ② 뒤 AI 그림으로 만들 장면 번호(아직 살아 있는 그림이 없는 gen_image 장면)."""
+    """승인 ② 뒤 AI 그림으로 만들 장면 번호(아직 살아 있는 그림이 없는 gen_image 장면. 0원 제공자(codex)를 쓸 수 있으면
+    올릴 차례인 장면도, providers.auto_fill)."""
     live = live_assets(sf)
-    return [int(scene.get("n") or index) for index, scene in enumerate(sf.scenes or [], start=1)
-            if (scene.get("visual") or {}).get("kind") == models.SF_ASSET_GEN_IMAGE
-            and int(scene.get("n") or index) not in live]
+    wanted = [(int(scene.get("n") or index), (scene.get("visual") or {}).get("kind") or models.SF_ASSET_CARD)
+              for index, scene in enumerate(sf.scenes or [], start=1)]
+    wanted = [(n, kind) for n, kind in wanted if n not in live and kind != models.SF_ASSET_CARD]
+    if not wanted:
+        return []
+    fill = any(kind in models.SF_ASSET_USER_KINDS for _, kind in wanted) and providers.auto_fill()
+    return [n for n, kind in wanted if _wants_ai(kind, fill)]
 
 
-def plan_assets(session: Session, sf: models.Shortform) -> None:
+def image_prompt(scene: dict) -> str:
+    """장면의 그림 지시문(visual.prompt). 비어 있으면(글자 카드 장면 등) 장면 글에서 강조 표시를 뺀 것."""
+    prompt = str((scene.get("visual") or {}).get("prompt") or "").strip()
+    if not prompt:
+        prompt = " ".join(str(scene.get("text") or "").replace("==", "").replace(" / ", " ").split())
+    return prompt[:4000]
+
+
+def new_ai_asset(n: int, scene: dict) -> models.ShortformAsset:
+    """AI 그림 대기 줄 하나(워커가 한 장씩 만든다)."""
+    return models.ShortformAsset(scene_no=n, kind=models.SF_ASSET_GEN_IMAGE, status=models.SF_ASSET_QUEUED,
+                                 prompt=image_prompt(scene), ai_generated=True)
+
+
+def plan_assets(session: Session, sf: models.Shortform, fill: bool = False) -> None:
     """장면마다 그림 줄을 만든다(이미 있으면 그대로). 글자 카드는 바로 done이고 그 자리에서 그린다(실패하면 path가 비고
     영상 만들 때 다시 그릴 수 있다, app/shortform/assets.py card_file), AI 그림은 queued, 사용자가 올리는 것(영상 조각
-    upload_video·그림 upload)은 올릴 때 줄이 생긴다(app/shortform/assets.py)."""
+    upload_video·그림 upload)은 올릴 때 줄이 생긴다(app/shortform/assets.py). fill이면(승인 ② 뒤 첫 걸음, 0원 제공자)
+    올릴 차례인 장면도 AI 그림 대기 줄로 채운다(이슈 #90)."""
     from app.shortform import assets  # assets가 이 파일을 부른다(순환 피하기)
 
     live = live_assets(sf)
@@ -194,18 +219,26 @@ def plan_assets(session: Session, sf: models.Shortform) -> None:
             continue
         visual = scene.get("visual") or {}
         kind = visual.get("kind") or models.SF_ASSET_CARD
-        if kind in models.SF_ASSET_USER_KINDS:
-            continue
         if kind == models.SF_ASSET_CARD:
             card = models.ShortformAsset(scene_no=n, kind=kind, status=models.SF_ASSET_DONE, provider="sseobom")
             sf.assets.append(card)
             new_cards.append(card)
-        elif kind == models.SF_ASSET_GEN_IMAGE:
-            sf.assets.append(models.ShortformAsset(scene_no=n, kind=kind, status=models.SF_ASSET_QUEUED,
-                                                   prompt=str(visual.get("prompt") or "")[:4000], ai_generated=True))
+        elif _wants_ai(kind, fill):
+            sf.assets.append(new_ai_asset(n, scene))
     session.flush()
     for card in new_cards:
         assets.card_file(sf, card)
+
+
+def reference_image(sf: models.Shortform, scene_no: int) -> str:
+    """화풍을 맞출 기준 그림(절대 경로): 이 편에서 이미 만든 AI 그림 가운데 가장 앞 장면 것(그 장면 자신은 빼고). 없으면 빈 값."""
+    for n, asset in sorted(live_assets(sf).items()):
+        if (n != scene_no and asset.kind == models.SF_ASSET_GEN_IMAGE and asset.status == models.SF_ASSET_DONE
+                and asset.path):
+            path = Path(get_settings().upload_dir) / asset.path
+            if path.is_file():
+                return str(path)
+    return ""
 
 
 def _next_queued_asset(sf: models.Shortform) -> models.ShortformAsset | None:
@@ -405,6 +438,8 @@ class AssetJob:
     prompt: str
     refused: str  # 비어 있지 않으면 부르지 않는다(제공자 꺼짐·월 상한)
     owner_id: int | None = None
+    style: str = ""  # 한 편 공통 화풍(비면 제공자 기본 화풍)
+    reference: str = ""  # 화풍을 맞출 기준 그림(절대 경로, 없으면 빈 값)
 
 
 class AssetsStep(Step):
@@ -415,22 +450,31 @@ class AssetsStep(Step):
     def prepare(self, session, sf):
         if sf.script_approved_at is None:  # 상태 규칙이 먼저 막지만 돈이 드는 걸음이라 한 번 더
             raise StepRefused("대본·사실 승인 전에는 그림을 만들지 않아요.")
-        plan_assets(session, sf)
+        # 대기 줄이 하나도 없으면 승인 ② 뒤 첫 걸음이다: 0원 제공자면 그림이 없는 장면을 AI 그림으로 채운다.
+        # [다시 그리기]·[AI 그림 모두 만들기]는 줄을 넣고 오므로 채우지 않는다(사용자가 뺀 장면을 다시 채우지 않게)
+        plan_assets(session, sf, fill=_next_queued_asset(sf) is None and providers.auto_fill())
         asset = _next_queued_asset(sf)
         if asset is None:
             session.commit()
             return None
         asset.status = models.SF_ASSET_WORKING
         refused = providers.image_off_reason() or _locked_spend_reason(session, providers.image_estimate_usd())
+        style = str((sf.options or {}).get("visual_style") or "")  # assets.STYLE_KEY(순환 피하려고 이름만)
+        reference = reference_image(sf, asset.scene_no)
         session.commit()
-        return AssetJob(asset.id, asset.scene_no, asset.prompt, refused, sf.owner_id)
+        return AssetJob(asset.id, asset.scene_no, asset.prompt, refused, sf.owner_id, style, reference)
 
     def call(self, data: AssetJob | None):
         if data is None:
             return None
         if data.refused:
             raise StepRefused(data.refused)
-        return providers.make_image(data.prompt)
+        extra = {}  # 화풍·기준 그림이 있을 때만 넘긴다(make_image(prompt) 한 인자로 부르던 곳과 같은 꼴을 지킨다)
+        if data.style:
+            extra["style"] = data.style
+        if data.reference:
+            extra["reference"] = Path(data.reference)
+        return providers.make_image(data.prompt, **extra)
 
     def paid(self, data, result):
         return result

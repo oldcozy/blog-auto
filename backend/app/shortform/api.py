@@ -741,6 +741,46 @@ def use_scene_card(shortform_id: int, scene_no: int, data: CardRequest, session:
     return _finish_asset_edit(session, sf, user, "asset_card", old, asset.path)
 
 
+def _queue_ai_images(session: Session, sf: models.Shortform, user: models.User, numbers: list[int],
+                     stage: str) -> ShortformOut:
+    """AI 그림 대기 줄을 넣고 그림 대기로(이슈 #90). 제공자가 꺼졌거나 월 상한을 넘으면 409(codex는 0원)."""
+    off = providers.image_off_reason()
+    if off:
+        raise HTTPException(409, off)
+    _lock_budget(session)
+    reason = budget.spend_reason(session, len(numbers) * providers.image_estimate_usd())
+    if reason:
+        raise HTTPException(409, reason)
+    try:
+        old = assets.queue_ai(sf, numbers)
+    except assets.AssetError as exc:
+        raise _asset_error(exc)
+    return _finish_asset_edit(session, sf, user, stage, old)
+
+
+@router.post("/shortforms/{shortform_id}/images", response_model=ShortformOut)
+def make_missing_images(shortform_id: int, data: Action, session: Session = Depends(get_session),
+                        user: models.User = Depends(current_user)) -> ShortformOut:
+    """[AI 그림 모두 만들기]: 그림·영상 조각이 빠진 장면(비었거나 만들기 실패)만 AI 그림으로 채운다. 올린 것·카드는 그대로."""
+    sf = _get(shortform_id, session, user)
+    _check_not_stale(sf, data.base_updated_at)
+    refusal = assets.edit_refusal(sf)
+    if refusal:
+        raise HTTPException(409, refusal)
+    numbers = assets.missing_for_ai(sf)
+    if not numbers:
+        raise HTTPException(409, "비어 있는 장면이 없어요")
+    return _queue_ai_images(session, sf, user, numbers, "asset_ai_missing")
+
+
+@router.post("/shortforms/{shortform_id}/scenes/{scene_no}/redraw", response_model=ShortformOut)
+def redraw_scene(shortform_id: int, scene_no: int, data: Action, session: Session = Depends(get_session),
+                 user: models.User = Depends(current_user)) -> ShortformOut:
+    """[다시 그리기]: 그 장면을 AI 그림으로 새로 만든다(지금 것은 버림). 영상 확인에서 하면 승인 ③만 풀린다."""
+    sf = _for_asset_edit(shortform_id, scene_no, data.base_updated_at, session, user)
+    return _queue_ai_images(session, sf, user, [scene_no], "asset_redraw")
+
+
 @router.post("/shortforms/{shortform_id}/visual-style", response_model=ShortformOut)
 def set_visual_style(shortform_id: int, data: StyleRequest, session: Session = Depends(get_session),
                      user: models.User = Depends(current_user)) -> ShortformOut:
