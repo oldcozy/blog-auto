@@ -1,11 +1,19 @@
-"""승인 ② 전에 보는 것(설계 5·6절): 사실 색(초록·노랑·빨강)과 그림 준비, 예상 값.
+"""승인 ② 전에 보는 것(설계 5·6절): 사실 색(초록·노랑·빨강)과 그림 준비, 예상 값. 대본 문장 고치기·[직접 확인함].
 
-사실 색 계산(출처 열어 보기·코드 대조·다른 모델)은 이슈 #2가 research.claims[].color에 채운다. 여기서는 그 값으로 잠금만 정한다:
+사실 색은 검증 걸음(jobs.CheckStep → factcheck.apply)이 research.claims[].color에, 대본 문제(사실 목록에 없는 숫자·이름,
+근거 없는 센 표현, 다른 모델이 짚은 장면)는 research.script_issues[]에 채운다. 여기서는 그 값으로 잠금을 정한다:
 빨강이 하나라도 있으면 잠금, 노랑은 사람이 하나씩 [직접 확인함](confirmed)을 눌러야, 색이 없는(검증 안 된) 사실도 잠금.
+
+API 연결은 화면 이슈(#6)가 한다(12-21 [메인]): edit_scene_text(대본 문장 고치기 → 코드 대조만 다시, 승인 ②·③ 풀기),
+confirm(노랑 [직접 확인함]). 둘 다 states.StateError(409)·ValueError(422)를 낸다. 커밋은 부르는 쪽이 한다.
 """
 
+from urllib.parse import urlsplit
+
 from app import models
-from app.shortform import budget, jobs, providers
+from app.ai import shortform as writer
+from app.clips.scenes import text_len, tidy_breaks
+from app.shortform import budget, factcheck, jobs, providers, states
 
 GREEN, YELLOW, RED = "green", "yellow", "red"
 
@@ -14,13 +22,20 @@ def claims(sf: models.Shortform) -> list[dict]:
     return [c for c in ((sf.research or {}).get("claims") or []) if isinstance(c, dict)]
 
 
+def script_issues(sf: models.Shortform) -> list[dict]:
+    return [i for i in ((sf.research or {}).get("script_issues") or []) if isinstance(i, dict)]
+
+
 def script_blockers(sf: models.Shortform) -> list[str]:
     """승인 ②를 막는 까닭(사람이 읽는 말). 비면 승인할 수 있다."""
     reasons = []
     if not sf.scenes:
         reasons.append("대본이 없어요")
-    items = claims(sf)
-    red = sum(1 for c in items if c.get("color") == RED)
+    every = claims(sf)
+    items = [c for c in every if c.get("used") is not False]  # 대본이 쓰지 않는 사실은 막지 않는다
+    # 다른 모델이 '불일치'로 본 빨강은 쓰든 안 쓰든 막는다(12-21 [메인] 검토 3)
+    red = sum(1 for c in every if c.get("color") == RED
+              and (c.get("used") is not False or (c.get("model") or {}).get("verdict") == factcheck.MISMATCH))
     yellow = sum(1 for c in items if c.get("color") == YELLOW and not c.get("confirmed"))
     unchecked = sum(1 for c in items if c.get("color") not in (GREEN, YELLOW, RED))
     if red:
@@ -29,6 +44,13 @@ def script_blockers(sf: models.Shortform) -> list[str]:
         reasons.append(f"노랑 사실 {yellow}개를 직접 확인해 주세요")
     if unchecked:
         reasons.append(f"검증하지 않은 사실이 {unchecked}개 있어요")
+    issues = script_issues(sf)
+    issue_red = sum(1 for i in issues if i.get("color") == RED)
+    issue_yellow = sum(1 for i in issues if i.get("color") == YELLOW and not i.get("confirmed"))
+    if issue_red:
+        reasons.append(f"대본에 사실 목록에 없는 숫자·이름이 {issue_red}곳 있어요. 문장을 고쳐 주세요")
+    if issue_yellow:
+        reasons.append(f"대본에서 확인할 곳 {issue_yellow}개를 직접 확인해 주세요")
     if jobs.wanted_gen_images(sf):
         off = providers.image_off_reason()
         if off:
@@ -46,3 +68,69 @@ def estimate_usd(sf: models.Shortform) -> float:
 
 def estimate_krw(sf: models.Shortform) -> int:
     return budget.usd_to_krw(estimate_usd(sf))
+
+
+# ---------- 대본 문장 고치기·직접 확인(API는 화면 이슈 #6) ----------
+
+def recheck(sf: models.Shortform) -> None:
+    """사람이 문장을 고친 뒤: AI 호출 없이 코드 대조·색만 다시(다른 모델 판정·출처 열기 결과는 지난 검증 것 그대로)."""
+    sf.research, sf.scenes = factcheck.apply(sf.research or {}, sf.scenes or [], None, sf.topic, sf.title,
+                                             fixed=writer.fixed_phrases(sf.options))
+
+
+def edit_scene_text(sf: models.Shortform, n: int, text: str) -> None:
+    """장면 n의 글을 고친다. 승인 ② 뒤에 고치면 대본 확인으로 돌아가 승인 ②·③이 풀린다(12-21 [메인], states.move가 지운다).
+
+    대본 확인(script_review)과 그 뒤 사람·대기 단계에서만 고칠 수 있다. 하는 중(그림·목소리·영상)이면 StateError.
+    글이 비었거나 길면 ValueError. 고친 뒤 코드 대조를 다시 해서 숫자를 새로 넣으면 빨강이 된다."""
+    if sf.status in states.WORKING:
+        raise states.StateError(f"지금은 {states.label(sf.status)}이라 대본을 고칠 수 없어요. 끝난 뒤 고쳐 주세요")
+    if sf.status != models.SF_SCRIPT_REVIEW and sf.status not in states.AFTER_SCRIPT:
+        raise states.StateError(f"지금 상태({states.label(sf.status)})에서는 대본을 고칠 수 없어요")
+    text = tidy_breaks(" ".join(str(text or "").replace("\r", "").split()))
+    if not text:
+        raise ValueError("장면 글이 비었어요")
+    if text_len(text) > writer.SCENE_TEXT_MAX:
+        raise ValueError(f"장면 글은 {writer.SCENE_TEXT_MAX}자까지예요(지금 {text_len(text)}자). 나눠 쓰거나 줄여 주세요")
+    scenes = [dict(scene) for scene in sf.scenes or []]
+    index = next((i for i, scene in enumerate(scenes, start=1) if int(scene.get("n") or i) == n), None)
+    if index is None:
+        raise ValueError(f"장면 {n}이(가) 없어요")
+    scene = scenes[index - 1]
+    if scene.get("text") == text:
+        return
+    # 고친 글에 아직 남은 고유명사는 그대로 둔다(빼 버리면 한글 이름 대조가 사라져 빨강이 없어진다)
+    names = [name for name in scene.get("names") or [] if factcheck.norm(str(name)) and factcheck.norm(str(name)) in factcheck.norm(text)]
+    scenes[index - 1] = {**scene, "text": text, "seconds": writer.scene_seconds(text), "names": names}
+    if sf.status != models.SF_SCRIPT_REVIEW:
+        states.move(sf, models.SF_SCRIPT_REVIEW)  # 되돌리기: 승인 ②·③을 지운다
+    sf.script_approved_at = None
+    sf.final_approved_at = None
+    sf.scenes = scenes
+    recheck(sf)
+
+
+def confirm(sf: models.Shortform, item_id: str, checked: bool = True, url: str = "") -> None:
+    """노랑 사실(c…)이나 대본 확인할 곳(p…)에 [직접 확인함]을 켜고 끈다. url은 사람이 확인한 출처(설명란 출처 목록에 들어간다).
+    대본 확인 단계에서만. 빨강은 확인으로 넘길 수 없다(StateError). 없는 번호·잘못된 주소는 ValueError."""
+    if sf.status != models.SF_SCRIPT_REVIEW:
+        raise states.StateError("대본 확인 단계에서만 확인할 수 있어요")
+    url = str(url or "").strip()
+    if url and (urlsplit(url).scheme not in ("http", "https") or not urlsplit(url).hostname):
+        raise ValueError("출처 주소는 http·https 주소로 적어 주세요")
+    research = dict(sf.research or {})
+    for key in ("claims", "script_issues"):
+        items = [dict(item) for item in research.get(key) or [] if isinstance(item, dict)]
+        for item in items:
+            if str(item.get("id")) != str(item_id):
+                continue
+            if item.get("color") == RED:
+                raise states.StateError("빨강은 확인으로 넘길 수 없어요. 문장을 고치거나 다시 조사해 주세요")
+            if item.get("color") != YELLOW:
+                raise states.StateError("노랑만 직접 확인해요")
+            item["confirmed"] = bool(checked)
+            item["confirmed_url"] = url[:1000] if checked else ""
+            research[key] = items
+            sf.research = research
+            return
+    raise ValueError(f"'{item_id}'을(를) 찾을 수 없어요")

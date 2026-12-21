@@ -22,7 +22,7 @@ from app.ai import shortform as writer
 from app.ai.base import AIError
 from app.config import get_settings
 from app.db import SessionLocal
-from app.shortform import budget, limits, providers, states, voice
+from app.shortform import budget, factcheck, limits, providers, sources, states, voice
 from app.timeutil import now as _now
 
 logger = logging.getLogger("worker")
@@ -199,10 +199,11 @@ class TopicStep(Step):
 
     def prepare(self, session, sf):
         avoid = [str(c.get("title", "")) for c in (sf.candidates or []) if isinstance(c, dict)]
-        return {"seed": sf.seed, "avoid": avoid}
+        # AI 후보는 관심 분야 목록 안에서(options["interests"], 없으면 처음 목록. 12-21 사용자 결정)
+        return {"seed": sf.seed, "avoid": avoid, "interests": writer.interests_of(sf.options)}
 
     def call(self, data):
-        return writer.suggest_topics(data["seed"], data["avoid"], limits.CANDIDATES)
+        return writer.suggest_topics(data["seed"], data["avoid"], limits.CANDIDATES, data["interests"])
 
     def save(self, session, sf, data, result):
         sf.candidates = list(result)[: limits.CANDIDATES]
@@ -224,7 +225,8 @@ class ResearchStep(Step):
 
 
 def tidy_scenes(raw: list) -> list[dict]:
-    """대본 단계 답을 장면 꼴로(번호 다시 매김, 그림 종류 확인, 상한). 넘침 합치기는 이슈 #2(limits.py 설명)."""
+    """대본 단계 답을 장면 꼴로(번호 다시 매김, 그림 종류 확인, 상한). 넘침 나누기·합치기·다시 묻기는
+    writer.write_script(fit_scenes, 클립 #61 방식)가 먼저 해서 여기서 넘치는 일은 없어야 한다."""
     if not raw:
         raise AIError("대본에 장면이 없어요.")
     if len(raw) > limits.SCENES_MAX:
@@ -242,10 +244,15 @@ class ScriptStep(Step):
     name, what = "script", "대본을 쓰지"
 
     def prepare(self, session, sf):
-        return {"topic": sf.topic, "title": sf.title, "research": sf.research or {}}
+        # 대본 모델에는 사실 목록만 준다(웹 근거 구절·주소는 writer.fact_lines가 빼고 넘긴다)
+        return {"topic": sf.topic, "title": sf.title, "angle": sf.angle, "research": sf.research or {},
+                "options": dict(sf.options or {}), "image_on": not providers.image_off_reason(),
+                "target_seconds": sf.target_seconds or limits.TARGET_SECONDS}
 
     def call(self, data):
-        raw = writer.write_script(data["topic"], data["title"], data["research"], limits.SCENES_TARGET, limits.SCENES_MAX)
+        raw = writer.write_script(data["topic"], data["title"], data["research"], limits.SCENES_TARGET, limits.SCENES_MAX,
+                                  options=data["options"], image_on=data["image_on"], angle=data["angle"],
+                                  target_seconds=min(data["target_seconds"], int(limits.TOTAL_MAX)))
         return tidy_scenes(raw)
 
     def save(self, session, sf, data, result):
@@ -254,16 +261,22 @@ class ScriptStep(Step):
 
 
 class CheckStep(Step):
+    """검증 한 걸음(설계 6-1): 출처 주소 열어 보기(sources) → 다른 모델 판정(writer.check) → 코드 대조·색(factcheck.apply)."""
+
     name, what = "check", "검증을"
 
     def prepare(self, session, sf):
-        return {"research": sf.research or {}, "scenes": sf.scenes or []}
+        return {"research": sf.research or {}, "scenes": sf.scenes or [], "topic": sf.topic, "title": sf.title,
+                "fixed": writer.fixed_phrases(sf.options)}
 
     def call(self, data):
-        return writer.check(data["research"], data["scenes"])
+        opened = sources.open_sources(data["research"], sources.fetcher_for(data["research"]))
+        verdicts = writer.check(opened, data["scenes"])
+        return factcheck.apply(opened, data["scenes"], verdicts, data["topic"], data["title"],
+                               keep_confirmed=False, fixed=data["fixed"])
 
     def save(self, session, sf, data, result):
-        sf.research = result
+        sf.research, sf.scenes = result  # 장면에는 코드가 이어 준 사실 번호가 더해질 수 있다
         self.done(sf, models.SF_SCRIPT_REVIEW)
 
 
