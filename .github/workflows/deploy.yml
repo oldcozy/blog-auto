@@ -119,6 +119,7 @@ jobs:
             echo "== 빌드: $s (지금 / 여유 $(df -Pk / | awk 'NR==2 { printf "%.1fGB", $4 / 1048576 }'))";
             log=$(mktemp); rc=0;
             timeout 1200 docker compose build "$s" > "$log" 2>&1 || rc=$?;
+            if [ "$rc" -ne 0 ]; then echo "-- 오류 줄"; grep -aiE "error|failed|err!|cannot|not found" "$log" | grep -av "^#[0-9]* DONE" | tail -n 40; echo "-- 끝 줄"; fi;
             tail -n 15 "$log"; rm -f "$log";
             if [ "$rc" -ne 0 ]; then echo "빌드 실패: $s (끝 코드 $rc). 컨테이너는 그대로 두었어요."; exit "$rc"; fi;
             done;
