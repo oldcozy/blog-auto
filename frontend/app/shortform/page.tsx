@@ -63,6 +63,7 @@ function ItemMenu({ sf, onDeleted, onError }: { sf: Shortform; onDeleted: (id: n
 export default function ShortformListPage() {
   const [items, setItems] = useState<Shortform[] | null>(null);
   const [usage, setUsage] = useState<ShortformUsage | null>(null);
+  const [usageFailed, setUsageFailed] = useState(false);
   const [error, setError] = useState("");
   const [menuError, setMenuError] = useState("");
   const [unsupported, setUnsupported] = useState(false);
@@ -72,9 +73,13 @@ export default function ShortformListPage() {
   usePolling(
     async (live) => {
       let data: Shortform[];
-      let used: ShortformUsage | null = null;
+      // 사용량이 실패해도 목록은 보이게(사용량 칸만 "불러오지 못함")
+      const usageRead = shortformApi.usage().then(
+        (value) => value,
+        () => null,
+      );
       try {
-        [data, used] = await Promise.all([shortformApi.list(scope ?? undefined), shortformApi.usage()]);
+        data = await shortformApi.list(scope ?? undefined);
       } catch (e) {
         if (!live()) return false;
         if (isNotFound(e)) {
@@ -85,11 +90,13 @@ export default function ShortformListPage() {
         setError((e as Error).message);
         throw e;
       }
+      const used = await usageRead;
       const working = data.some((s) => s.working);
       const workerStatus = working ? await api.workerStatus() : null;
       if (!live()) return false;
       setItems(data);
-      setUsage(used);
+      if (used) setUsage(used); // 한 번 실패해도 전에 읽은 값은 둔다
+      setUsageFailed(used === null);
       setWorker(workerStatus);
       setError("");
       return working;
@@ -113,7 +120,7 @@ export default function ShortformListPage() {
             : "주제 한 줄로 시작해요. AI가 출처 있는 사실로 60초 대본을 쓰고, 세 번 확인해서 질 좋은 한 편을 만들어요."}
         </p>
       </div>
-      {!unsupported && <UsageCard usage={usage} />}
+      {!unsupported && <UsageCard usage={usage} failed={usageFailed} />}
       {!unsupported && <ScopeSwitch scope={scope} onChange={chooseScope} labels={["전체", "내 숏폼"]} />}
       <WorkerNotice worker={worker} />
       {error && <p className="notice error">{error} 다시 연결하는 중…</p>}

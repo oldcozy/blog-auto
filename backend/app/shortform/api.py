@@ -421,6 +421,13 @@ class ConfirmRequest(Action):
     url: str = Field(default="", max_length=1000)
 
 
+def _refuse_closed(sf: models.Shortform) -> None:
+    """완성·그만둔 편은 대본을 다시 열지 않는다(#88 되돌리기와 같은 까닭, 409)."""
+    reason = states.back_refusal(sf)
+    if reason:
+        raise HTTPException(409, reason)
+
+
 def _review_call(action) -> None:
     """review 함수의 StateError는 409, ValueError는 422로(StateError가 ValueError를 물려받으므로 먼저 본다)."""
     try:
@@ -435,13 +442,18 @@ def _review_call(action) -> None:
 def edit_scene_text(shortform_id: int, scene_no: int, data: SceneTextRequest, session: Session = Depends(get_session),
                     user: models.User = Depends(current_user)) -> ShortformOut:
     """[문장 고치기]: 장면 글을 고치고 코드 대조만 다시 한다(AI 호출 없음). 승인 ② 뒤에 고치면 대본 확인으로 돌아가
-    승인 ②·③이 풀린다. 하는 중이면 409, 비었거나 길면 422."""
+    승인 ②·③이 풀린다. 그때 예전 영상은 비우고 파일은 커밋한 뒤 지운다. 완성·그만둔 편·하는 중이면 409, 비었거나 길면 422."""
     sf = _for_action(shortform_id, data, session, user)
+    _refuse_closed(sf)
     before = sf.status
     _review_call(lambda: review.edit_scene_text(sf, scene_no, data.text))
+    old: list[str] = []
     if sf.status != before:  # 대본 확인으로 되돌아갔으면 아직 만들지 않은 AI 그림은 버린다(/back과 같다)
         _drop_pending_assets(sf)
-    return _commit(session, sf, user, "scene_text")
+        if sf.video_path:  # 만든 영상은 예전 대본 것(assets.reopen과 같다)
+            old = [sf.video_path]
+            sf.video_path, sf.video_seconds = "", 0.0
+    return _commit_files(session, sf, user, "scene_text", old)
 
 
 @router.post("/shortforms/{shortform_id}/confirm", response_model=ShortformOut)
@@ -449,6 +461,7 @@ def confirm_item(shortform_id: int, data: ConfirmRequest, session: Session = Dep
                  user: models.User = Depends(current_user)) -> ShortformOut:
     """노랑 [직접 확인함](대본 확인 단계에서만). 빨강·초록은 409, 없는 번호·잘못된 주소는 422."""
     sf = _for_action(shortform_id, data, session, user)
+    _refuse_closed(sf)
     _review_call(lambda: review.confirm(sf, data.item_id, data.checked, data.url))
     return _commit(session, sf, user, "confirm")
 
@@ -458,6 +471,7 @@ def recheck(shortform_id: int, data: Action, session: Session = Depends(get_sess
             user: models.User = Depends(current_user)) -> ShortformOut:
     """[다시 확인]: AI 호출 없이 코드 대조·색만 다시(0원). 대본 확인 단계에서만."""
     sf = _for_action(shortform_id, data, session, user)
+    _refuse_closed(sf)
     if sf.status != models.SF_SCRIPT_REVIEW:
         raise HTTPException(409, f"지금 상태({states.label(sf.status)})에서는 다시 확인할 수 없어요")
     review.recheck(sf)

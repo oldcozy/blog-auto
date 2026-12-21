@@ -7,6 +7,7 @@ import { Suspense, useEffect, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import {
   ANGLE_LABELS,
+  ApiError,
   DEFAULT_INTERESTS,
   SHORTFORM_LIMITS,
   isConflict,
@@ -53,6 +54,7 @@ function NewShortform() {
   const [pickedTitle, setPickedTitle] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [missing, setMissing] = useState(false); // ?id=의 숏폼이 없거나 남의 것
 
   useEffect(() => {
     const saved = readJson<string[]>(INTERESTS_KEY);
@@ -84,8 +86,22 @@ function NewShortform() {
   const waiting = pending ? pending.status === "topic_queued" || pending.status === "topic_working" : Boolean(pendingId);
   usePolling(
     async (live) => {
-      const data = await shortformApi.get(pendingId!);
+      let data: Shortform;
+      try {
+        data = await shortformApi.get(pendingId!);
+      } catch (e) {
+        // 없거나(404) 볼 수 없으면(403) 다시 읽지 않는다
+        if (e instanceof ApiError && (e.status === 404 || e.status === 403)) {
+          if (live()) setMissing(true);
+          return false;
+        }
+        throw e;
+      }
       if (!live()) return false;
+      if (!data.can_edit) {
+        setMissing(true); // 남의 숏폼은 여기서 이어 만들 수 없다(보기는 목록에서)
+        return false;
+      }
       setPending(data);
       if (data.topic_approved_at) {
         router.replace(`/shortform/${data.id}`);
@@ -94,8 +110,10 @@ function NewShortform() {
       return data.status === "topic_queued" || data.status === "topic_working";
     },
     3000,
-    { enabled: pendingId !== null && (waiting || pending === null), key: pendingId },
+    { enabled: pendingId !== null && !missing && (waiting || pending === null), key: pendingId },
   );
+
+  useEffect(() => setMissing(false), [pendingId]);
 
   async function run<T>(action: () => Promise<T>): Promise<T | null> {
     setBusy(true);
@@ -172,6 +190,24 @@ function NewShortform() {
   }
 
   const candidates = pending?.status === "topic_wait" ? pending.candidates : [];
+  // 후보를 받는(받은) 숏폼이 있으면 관심 분야는 그 숏폼에 이미 들어갔다: 바꾸면 다음 새 숏폼부터(12-21 [메인] 검토 3)
+  const interestsLocked = pendingId !== null;
+
+  if (missing) {
+    return (
+      <main>
+        <Link href="/shortform" className="back">
+          숏폼
+        </Link>
+        <div className="card empty">
+          <p>찾을 수 없어요. 지워졌거나 다른 사람의 숏폼이에요.</p>
+          <Link href="/shortform" className="btn primary">
+            숏폼 목록으로
+          </Link>
+        </div>
+      </main>
+    );
+  }
 
   return (
     <main>
@@ -226,14 +262,16 @@ function NewShortform() {
               key={item}
               type="button"
               className="chip"
-              disabled={busy || interests.length <= 1}
-              aria-label={`${item} 빼기`}
+              disabled={busy || interestsLocked || interests.length <= 1}
+              aria-label={interestsLocked ? item : `${item} 빼기`}
               onClick={() => saveInterests(interests.filter((x) => x !== item))}
             >
               {item}
-              <span className={css.chipRemove} aria-hidden="true">
-                ×
-              </span>
+              {!interestsLocked && (
+                <span className={css.chipRemove} aria-hidden="true">
+                  ×
+                </span>
+              )}
             </button>
           ))}
         </div>
@@ -246,7 +284,7 @@ function NewShortform() {
             value={newInterest}
             maxLength={SHORTFORM_LIMITS.interestMax}
             placeholder="관심 분야 더하기"
-            disabled={interests.length >= SHORTFORM_LIMITS.interestsMax}
+            disabled={interestsLocked || interests.length >= SHORTFORM_LIMITS.interestsMax}
             onChange={(e) => setNewInterest(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.nativeEvent.isComposing) {
@@ -255,16 +293,22 @@ function NewShortform() {
               }
             }}
           />
-          <Button small grow={false} disabled={!newInterest.trim()} onClick={addInterest}>
+          <Button small grow={false} disabled={interestsLocked || !newInterest.trim()} onClick={addInterest}>
             더하기
           </Button>
         </div>
-        <p className="hint" style={{ margin: "6px 0 0" }}>
-          {interests.length}/{SHORTFORM_LIMITS.interestsMax}개 · 이 브라우저에 기억해요.{" "}
-          <button type="button" className="link-btn" style={{ padding: 0 }} onClick={() => saveInterests(DEFAULT_INTERESTS)}>
-            처음 목록으로
-          </button>
-        </p>
+        {interestsLocked ? (
+          <p className="hint" style={{ margin: "6px 0 0" }}>
+            이 숏폼의 후보는 처음 받을 때의 관심 분야로 받아요. 관심 분야 바꾸기는 다음 새 숏폼부터 적용돼요.
+          </p>
+        ) : (
+          <p className="hint" style={{ margin: "6px 0 0" }}>
+            {interests.length}/{SHORTFORM_LIMITS.interestsMax}개 · 이 브라우저에 기억해요.{" "}
+            <button type="button" className="link-btn" style={{ padding: 0 }} onClick={() => saveInterests(DEFAULT_INTERESTS)}>
+              처음 목록으로
+            </button>
+          </p>
+        )}
 
         {waiting ? (
           <p className="notice" role="status">

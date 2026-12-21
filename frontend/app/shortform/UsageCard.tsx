@@ -4,8 +4,17 @@ import { won } from "./shortformText";
 
 import css from "./shortform.module.css";
 
-/** 위 "이번 달 쓴 돈 ○○원 / 상한 ○○원"과 오늘 시작한 편 수. */
-export function UsageCard({ usage }: { usage: ShortformUsage | null }) {
+/** 위 "이번 달 쓴 돈 ○○원 / 상한 ○○원"과 오늘 시작한 편 수. failed면 이 칸만 "불러오지 못함"(목록은 그대로 보인다). */
+export function UsageCard({ usage, failed = false }: { usage: ShortformUsage | null; failed?: boolean }) {
+  if (!usage && failed) {
+    return (
+      <section className="card" aria-label="이번 달 쓴 돈">
+        <p className="muted small" style={{ margin: 0 }}>
+          이번 달 쓴 돈: 불러오지 못함
+        </p>
+      </section>
+    );
+  }
   if (!usage) return null;
   const ratio = usage.budget_krw > 0 ? Math.min(1, usage.month_spent_krw / usage.budget_krw) : 0;
   return (
