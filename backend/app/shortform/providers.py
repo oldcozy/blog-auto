@@ -1,18 +1,38 @@
-"""숏폼 그림·음성 제공자 자리(설계 3-7). SHORTFORM_IMAGE_PROVIDER·SHORTFORM_TTS_PROVIDER = none | fake | gemini.
+"""숏폼 그림·음성 제공자 자리(설계 3-7). SHORTFORM_IMAGE_PROVIDER = auto | none | fake | gemini | codex,
+SHORTFORM_TTS_PROVIDER = none | fake | gemini.
 
-- none(기본): 돈 드는 호출을 하지 않는다. AI 그림·AI 음성은 만들 수 없고 까닭(off_reason)을 보여 준다.
-  1단계는 사용자가 장면마다 그림을 올리거나(upload) 써봄 글자 카드(card), 목소리는 파일 올리기(12-21 사용자 결정).
+- none: 돈 드는 호출을 하지 않는다. AI 그림·AI 음성은 만들 수 없고 까닭(off_reason)을 보여 준다.
+  사용자가 장면마다 그림을 올리거나(upload) 써봄 글자 카드(card), 목소리는 파일 올리기(12-21 사용자 결정).
 - fake: 시험·개발용. 바깥을 부르지 않고 파일만 만든다. 값은 1K 그림·Gemini TTS 가격으로 적어 월 상한 계산을 시험한다.
 - gemini: 아직 만들지 않았다(새 유료 키 없이 시작). 고르면 off_reason이 그 까닭을 말한다. 키가 생기면 이슈를 따로 낸다.
-이 모듈은 세션을 쓰지 않는다(워커가 세션 없이 부른다). 비용 기록·상한은 app/shortform/budget.py.
+- codex(그림만, 이슈 #90): 로그인한 Codex CLI의 그림 만들기(ChatGPT 구독, 추가 비용 0원). 장면마다 빈 임시 폴더에서
+  셸 없이(읽기 전용) `codex exec`로 세로 9:16 한 장을 만들게 하고, Codex가 기본 자리($CODEX_HOME/generated_images)에 둔
+  그림 하나를 1080×1920으로 맞춰(lanczos) 돌려준 뒤 원본은 지운다. 한 편의 첫 그림을
+  기준 그림으로 `-i`에 넣어 화풍·색감을 맞춘다. ai_usage에는 0원·provider=codex로 적힌다(jobs.charge).
+- auto(그림 기본값): AI_PROVIDER=codex이고 Codex CLI가 있으면 codex, 아니면 none처럼 꺼짐(까닭을 보여 준다).
+  Codex 로그인이 풀린 것으로 기록돼 있으면(service_logins) 그 까닭을 보여 주고 만들지 않는다.
+- 0원 제공자(codex)는 승인 ② 뒤 그림이 없는 장면(올릴 차례인 upload·upload_video 장면)도 AI 그림으로 채운다(auto_fill).
+  돈이 드는 제공자(gemini)·시험용(fake)은 대본이 gen_image로 적은 장면만 만든다.
+이 모듈은 호출에 세션을 받지 않는다(워커가 세션 없이 부른다). Codex 로그인 상태만 짧은 세션으로 읽는다.
+비용 기록·상한은 app/shortform/budget.py.
 """
 
 import hashlib
 import io
+import logging
+import os
+import shutil
+import subprocess
+import tempfile
+import time
 import wave
 from dataclasses import dataclass
+from pathlib import Path
 
+from app.ai.base import AIAuthError, AIError, AIQuotaError
 from app.config import get_settings
+
+logger = logging.getLogger("worker")
 
 FAKE_IMAGE_USD = 0.0336  # 설계 4-2: Nano Banana 3 1K 한 장
 FAKE_TTS_USD_PER_SECOND = 0.0135 / 60  # 설계 4-2: Gemini 3.8 Flash TTS 1분
@@ -21,6 +41,11 @@ CHARS_PER_SECOND = 7.0  # 한국어 해설 읽는 속도(어림). 가짜 음성 
 FAKE_IMAGE_SIZE = (1080, 1920)
 
 IMAGE_OFF = "AI 그림 제공자가 꺼져 있어요(SHORTFORM_IMAGE_PROVIDER=none). 장면 그림을 올리거나 글자 카드로 바꿔 주세요."
+INSTEAD = "장면 그림을 올리거나 글자 카드로 바꿔 주세요."
+CODEX_NOT_SET = "AI 그림을 만들 Codex가 설정돼 있지 않아요(AI_PROVIDER가 codex가 아님). " + INSTEAD
+CODEX_MISSING = "서버에 Codex CLI가 없어 AI 그림을 만들 수 없어요. " + INSTEAD
+CODEX_LOGIN_LOST = ("Codex 로그인이 풀려 AI 그림을 만들 수 없어요. 관리자가 블로그 화면의 [Codex 다시 로그인]으로 다시 로그인한 뒤 "
+                    "[다시 그리기]를 눌러 주세요. 또는 " + INSTEAD)
 TTS_OFF = "AI 음성 제공자가 꺼져 있어요(SHORTFORM_TTS_PROVIDER=none). 목소리 파일을 올려 주세요."
 GEMINI_NOT_READY = "Gemini {what}은(는) 아직 만들지 않았어요(새 유료 키 없이 시작, 12-21 결정). {instead}"
 
@@ -58,21 +83,53 @@ class VoiceResult:
 # ---------- 그림 ----------
 
 def image_provider() -> str:
-    return get_settings().shortform_image_provider
+    """실제로 쓸 그림 제공자(auto를 풀어서): none | fake | gemini | codex."""
+    settings = get_settings()
+    name = settings.shortform_image_provider
+    if name != "auto":
+        return name
+    if settings.ai_provider == "codex" and shutil.which(settings.codex_bin):
+        return "codex"
+    return "none"
+
+
+def _codex_login_lost() -> bool:
+    """앱 전체 Codex 로그인 상태(service_logins)가 '풀림'인지. 읽지 못하면 풀리지 않은 것으로 본다(호출이 알려 준다)."""
+    from app import logins
+    from app.db import SessionLocal
+
+    try:
+        with SessionLocal() as session:
+            return logins.is_lost(session, None, logins.CODEX)
+    except Exception:
+        logger.warning("codex login state not readable", exc_info=True, extra={"stage": "shortform_image"})
+        return False
 
 
 def image_off_reason() -> str:
     """AI 그림을 만들 수 없으면 까닭, 되면 빈 문자열."""
+    settings = get_settings()
     name = image_provider()
     if name == "fake":
         return ""
     if name == "gemini":
-        return GEMINI_NOT_READY.format(what="그림", instead="장면 그림을 올리거나 글자 카드로 바꿔 주세요.")
+        return GEMINI_NOT_READY.format(what="그림", instead=INSTEAD)
+    if name == "codex":
+        if shutil.which(settings.codex_bin) is None:
+            return CODEX_MISSING
+        return CODEX_LOGIN_LOST if _codex_login_lost() else ""
+    if settings.shortform_image_provider == "auto":  # auto인데 Codex를 쓸 수 없음
+        return CODEX_NOT_SET if settings.ai_provider != "codex" else CODEX_MISSING
     return IMAGE_OFF
 
 
+def auto_fill() -> bool:
+    """승인 ② 뒤 그림이 없는 장면(올릴 차례인 장면)도 AI 그림으로 채울지. 0원 제공자(codex)가 쓸 수 있을 때만."""
+    return image_provider() == "codex" and not image_off_reason()
+
+
 def image_estimate_usd() -> float:
-    """AI 그림 한 장의 예상 값(달러). 꺼져 있으면 0."""
+    """AI 그림 한 장의 예상 값(달러). 꺼져 있거나 구독(codex)이면 0."""
     name = image_provider()
     if name == "fake":
         return FAKE_IMAGE_USD
@@ -91,13 +148,277 @@ def _fake_png(prompt: str) -> bytes:
     return out.getvalue()
 
 
-def make_image(prompt: str) -> ImageResult:
-    """장면 그림 한 장. 꺼져 있으면 ProviderOff. 그림 지시문에는 글자·숫자를 넣지 않는다(설계 6-5, 지시문은 이슈 #3)."""
+def make_image(prompt: str, *, style: str = "", reference: Path | None = None) -> ImageResult:
+    """장면 그림 한 장. 꺼져 있으면 ProviderOff. 그림 안에는 글자·숫자를 넣지 않는다(설계 6-5).
+
+    style은 한 편 공통 화풍(비면 DEFAULT_STYLE), reference는 화풍을 맞출 기준 그림(한 편의 첫 AI 그림, codex만 쓴다)."""
     reason = image_off_reason()
     if reason:
         raise ProviderOff(reason)
+    if image_provider() == "codex":
+        return codex_image(prompt, style=style, reference=reference)
     model = get_settings().shortform_image_model or "fake-image"
     return ImageResult(_fake_png(prompt), "png", "fake", model, FAKE_IMAGE_USD)
+
+
+# ---------- Codex 그림(이슈 #90) ----------
+
+# 기본 화풍: 레퍼런스 채널('신비한 건축사전') 숏폼 느낌(이슈 #90 [메인] 댓글, 12-21). 사용자가 화풍을 적으면 그것을 쓴다
+DEFAULT_STYLE = "photorealistic, cinematic wide/aerial establishing shot, natural light, documentary look, no text"
+IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp"}
+IMAGE_MAX_BYTES = 60 * 1024 * 1024
+GENERATED_DIR = "generated_images"  # Codex가 그림을 두는 기본 자리($CODEX_HOME/generated_images/<세션>/…)
+# 그림 만들기에 쓰는 Codex 설정(PR #92 [메인] 검토): 글쓰기(app/ai/codex.py LOCKED_CONFIG)와 같은 규칙으로 셸을 끈다
+# (장면 지시문에는 웹에서 온 글로 쓴 대본이 들어간다). 그림 도구만 켜고, 읽기 전용 샌드박스·빈 임시 폴더·비밀값 없는
+# 환경변수(codex_env)로 돌린다. 그림은 Codex가 기본 자리에 둔 것을 받는다(--json 이벤트의 saved_path → 이번에 새로 생긴 파일)
+IMAGE_CONFIG = (
+    'approval_policy="never"',
+    "sandbox_workspace_write.network_access=false",
+    "project_doc_max_bytes=0",
+    'web_search="disabled"',
+    "features.image_generation=true",
+    "features.shell_tool=false",
+    "features.unified_exec=false",
+    "features.apps=false",
+    "features.plugins=false",
+    "features.hooks=false",
+    "features.multi_agent=false",
+    "features.goals=false",
+    "features.memories=false",
+    "features.skill_search=false",
+    "features.tool_suggest=false",
+    "features.browser_use=false",
+    "features.computer_use=false",
+    "features.collaboration_modes=false",
+    "features.remote_control=false",
+)
+CODEX_IMAGE_FAILED = "Codex가 그림을 만들다 멈췄어요(코드 {code}). [다시 그리기]로 다시 해 주세요."
+CODEX_IMAGE_TIMEOUT = "Codex 그림이 {seconds}초 안에 끝나지 않았어요. [다시 그리기]로 다시 해 주세요."
+CODEX_IMAGE_NO_FILE = "Codex가 그림 파일을 남기지 않았어요. [다시 그리기]로 다시 해 주세요."
+CODEX_IMAGE_BAD_FILE = "Codex가 만든 그림 파일을 열 수 없어요. [다시 그리기]로 다시 해 주세요."
+CODEX_NOT_RUN = "Codex CLI를 실행하지 못했어요. 서버의 Codex 설치를 확인해 주세요."
+
+
+class CodexImageTimeout(AIError):
+    """Codex 그림이 시간 안에 끝나지 않음(기준 그림 없이 다시 하지 않는다)."""
+
+
+def build_image_prompt(prompt: str, style: str = "", with_reference: bool = False) -> str:
+    """Codex에 넘길 그림 지시문: 장면 지시문 + 화풍 + 고정 문구(세로 9:16, 글자 없음, 얼굴보다 대상). 파일 저장은 시키지 않는다
+    (셸이 꺼져 있다. 그림 도구가 기본 자리에 둔 것을 받는다)."""
+    lines = [
+        "Use your built-in image generation tool to create exactly ONE new image.",
+        "Format: vertical 9:16 portrait (tall), full-bleed, no borders.",
+        f"Scene: {' '.join(str(prompt or '').split())}",
+        f"Style: {' '.join(str(style or '').split()) or DEFAULT_STYLE}",
+    ]
+    if with_reference:
+        lines.append("The attached image is the reference picture of this video. Keep the same art style, the same "
+                     "color palette and the same lighting (same style, same colors), but draw the new scene above; do not "
+                     "copy its composition.")
+    lines += [
+        "Rules: absolutely no text, letters, numbers, captions, subtitles, signs, logos or watermarks inside the image. "
+        "Focus on the subject (building, object, place) rather than close-ups of people's faces, and do not depict "
+        "real, identifiable people.",
+        "Do not run any commands.",
+        "Do not browse the web. When the image is generated, reply with one word: done",
+    ]
+    return "\n".join(lines)
+
+
+def _codex_home() -> Path:
+    home = os.environ.get("CODEX_HOME")
+    return Path(home) if home else Path.home() / ".codex"
+
+
+def _generated_root() -> Path:
+    return _codex_home() / GENERATED_DIR
+
+
+def _usable_image(path: Path, root: Path) -> bool:
+    """받아도 되는 그림 파일: 기본 자리 안, 링크 아님, 그림 확장자, 크기 0보다 크고 상한 이하."""
+    try:
+        if path.is_symlink() or not path.is_file() or path.suffix.lower() not in IMAGE_SUFFIXES:
+            return False
+        if not path.resolve().is_relative_to(root.resolve()):
+            return False
+        size = path.stat().st_size
+    except (OSError, ValueError):
+        return False
+    return 0 < size <= IMAGE_MAX_BYTES
+
+
+def generated_images(root: Path | None = None) -> set[Path]:
+    """기본 자리의 그림 파일들(호출 전후를 비교해 이번에 새로 생긴 것을 고른다). 링크 폴더는 따라가지 않는다."""
+    root = root or _generated_root()
+    if not root.is_dir():
+        return set()
+    return {path for path in root.rglob("*") if _usable_image(path, root)}
+
+
+def _saved_paths(events: str) -> list[Path]:
+    """--json 이벤트(줄마다 JSON)에서 그림 항목의 saved_path(또는 savedPath) 값들을 찾는다."""
+    import json
+
+    found: list[Path] = []
+
+    def walk(value) -> None:
+        if isinstance(value, dict):
+            for key, item in value.items():
+                if key in ("saved_path", "savedPath") and isinstance(item, str) and item:
+                    found.append(Path(item))
+                else:
+                    walk(item)
+        elif isinstance(value, list):
+            for item in value:
+                walk(item)
+
+    for line in (events or "").splitlines():
+        line = line.strip()
+        if line.startswith("{"):
+            try:
+                walk(json.loads(line))
+            except ValueError:
+                continue
+    return found
+
+
+def find_image(events: str, before: set[Path]) -> tuple[Path | None, set[Path]]:
+    """이번 호출이 만든 그림 하나와, 이번에 새로 생긴 그림 파일들(받은 뒤 지울 것)을 돌려준다.
+    --json 이벤트의 saved_path(기본 자리 안, 이번에 새로 생긴 것)를 먼저 쓰고, 없으면 호출 전 목록에 없던 가장 새 파일."""
+    root = _generated_root()
+    new = generated_images(root) - before
+    for path in reversed(_saved_paths(events)):
+        if _usable_image(path, root) and path not in before:
+            return path, new | {path}
+    if not new:
+        return None, new
+    return max(new, key=lambda p: p.stat().st_mtime), new
+
+
+def drop_generated(files: set[Path]) -> None:
+    """받은 그림 원본과 빈 하위 폴더를 지운다(기본 자리 안의 것만, 기본 자리 폴더 자체는 둔다)."""
+    root = _generated_root().resolve()
+    folders = set()
+    for path in files:
+        try:
+            if path.resolve().is_relative_to(root) and not path.is_symlink():
+                path.unlink(missing_ok=True)
+                folders.add(path.parent)
+        except (OSError, ValueError):
+            logger.warning("codex generated image not removed", exc_info=True, extra={"stage": "shortform_image"})
+    for folder in sorted(folders, key=lambda p: len(p.parts), reverse=True):
+        current = folder
+        while True:
+            try:
+                resolved = current.resolve()
+                if resolved == root or not resolved.is_relative_to(root):
+                    break
+                current.rmdir()  # 비어 있지 않으면 OSError로 멈춘다
+            except OSError:
+                break
+            current = current.parent
+
+
+def to_vertical(path: Path) -> bytes:
+    """그림을 1080×1920(9:16)로: 비율이 다르면 가운데를 잘라 맞추고 lanczos로 키운다. 촬영 정보 없이 PNG로."""
+    from PIL import Image, ImageOps
+
+    try:
+        with Image.open(path) as image:
+            image = ImageOps.exif_transpose(image)
+            fitted = ImageOps.fit(image.convert("RGB"), FAKE_IMAGE_SIZE, method=Image.Resampling.LANCZOS)
+    except Exception:
+        raise AIError(CODEX_IMAGE_BAD_FILE)
+    out = io.BytesIO()
+    fitted.save(out, "PNG")
+    return out.getvalue()
+
+
+def codex_image(prompt: str, *, style: str = "", reference: Path | None = None) -> ImageResult:
+    """로그인한 Codex CLI로 장면 그림 한 장(ChatGPT 구독, 0원). 오류 문구에는 Codex 출력 원문·비밀값을 넣지 않는다.
+    로그인 풀림은 AIAuthError, 한도는 AIQuotaError(워커가 대기열을 쉬고 다시 한다), 그 밖은 AIError.
+    기준 그림을 넣은 호출이 그 밖의 오류(코드·파일 없음·못 여는 파일)로 실패하면 기준 그림 없이 고정 문구만으로 한 번 더 한다
+    (이슈 #90 ② "안 되면 고정 문구만"). 시간 초과는 다시 하지 않는다(두 배로 기다리게 되므로)."""
+    settings = get_settings()
+    exe = shutil.which(settings.codex_bin)
+    if exe is None:
+        raise AIError(CODEX_MISSING)
+    if reference is not None and not reference.is_file():
+        reference = None
+    if reference is not None:
+        try:
+            data = _codex_image_once(exe, prompt, style, reference)
+        except (AIAuthError, AIQuotaError, CodexImageTimeout):
+            raise
+        except AIError:
+            logger.warning("codex image with reference failed, retrying without it", extra={"stage": "shortform_image"})
+            data = _codex_image_once(exe, prompt, style, None)
+    else:
+        data = _codex_image_once(exe, prompt, style, None)
+    model = settings.shortform_image_model or settings.codex_model or "codex"
+    return ImageResult(data, "png", "codex", model, 0.0)
+
+
+def _run_group(cmd: list[str], prompt: str, cwd: Path, timeout: int) -> tuple[int, str, str]:
+    """명령을 새 프로세스 묶음으로 돌린다. 시간이 넘으면 묶음 전체(Codex가 띄운 자식까지)를 끝내고 CodexImageTimeout."""
+    import signal
+
+    from app.ai.codex import codex_env
+
+    try:
+        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                encoding="utf-8", errors="replace", cwd=cwd, env=codex_env(), start_new_session=True)
+    except OSError:
+        raise AIError(CODEX_NOT_RUN)
+    try:
+        stdout, stderr = proc.communicate(prompt, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+        proc.communicate()
+        raise CodexImageTimeout(CODEX_IMAGE_TIMEOUT.format(seconds=timeout))
+    return proc.returncode, stdout or "", stderr or ""
+
+
+def _codex_image_once(exe: str, prompt: str, style: str, reference: Path | None) -> bytes:
+    from app.ai.codex import classify_failure, report_login
+
+    settings = get_settings()
+    timeout = settings.shortform_image_timeout_seconds
+    with tempfile.TemporaryDirectory(prefix="sf-image-") as tmp:
+        cmd = [exe, "exec", "--skip-git-repo-check", "--ephemeral", "-s", "read-only", "--json"]
+        if reference is not None:
+            # -i는 여러 값을 받으므로 바로 뒤에 다른 옵션을 두고 지시문(-: 표준 입력)은 맨 끝에 둔다(app/ai/codex.py와 같은 규칙)
+            cmd += ["-i", str(reference.resolve())]
+        cmd += ["--color", "never"]
+        if settings.codex_model:
+            cmd += ["-m", settings.codex_model]
+        for setting in IMAGE_CONFIG:
+            cmd += ["-c", setting]
+        cmd.append("-")
+        before = generated_images()  # 워커는 하나지만 호출 전 목록과 비교해 이번에 생긴 것만 받는다
+        code, stdout, stderr = _run_group(cmd, build_image_prompt(prompt, style, reference is not None), Path(tmp), timeout)
+        found, new = find_image(stdout, before)
+        try:
+            if code != 0:
+                error = classify_failure(code, f"{stdout}\n{stderr}")
+                if isinstance(error, AIAuthError):
+                    report_login(False, "Codex 로그인이 풀렸어요(숏폼 그림 실패로 확인).")
+                    raise error
+                if isinstance(error, AIQuotaError):
+                    report_login(None)  # 한도는 로그인 풀림이 아니다
+                    raise error
+                logger.warning("codex image failed (exit %s)", code, extra={"stage": "shortform_image"})
+                raise AIError(CODEX_IMAGE_FAILED.format(code=code))
+            report_login(True, "Codex 숏폼 그림 성공으로 확인.")
+            if found is None:
+                raise AIError(CODEX_IMAGE_NO_FILE)
+            return to_vertical(found)
+        finally:
+            drop_generated(new)  # 받은 원본·이번에 생긴 다른 그림과 빈 하위 폴더를 지운다(실패해도)
 
 
 # ---------- 목소리 ----------

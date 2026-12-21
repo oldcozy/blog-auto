@@ -92,8 +92,11 @@ class Settings(BaseSettings):
     # 숏폼(AI가 주제를 내는 세로 영상, docs/tasks/shortform-design.md 3-7). 1단계는 새 유료 키 없이 시작한다(12-21 사용자 결정):
     # 그림은 사용자가 올리거나 써봄 글자 카드, 목소리는 파일 올리기. 그림·음성 제공자는 자리만 두고 기본은 none(돈 드는 호출 없음).
     # gemini는 아직 만들지 않았다(키가 생기면 이슈를 따로 낸다). fake는 시험·개발용(파일만 만들고 가짜 값을 ai_usage에 적는다)
-    shortform_image_provider: Literal["none", "fake", "gemini"] = "none"
+    # 그림만 codex가 더 있다(이슈 #90): 로그인한 Codex CLI의 그림 만들기(ChatGPT 구독, 0원). auto(기본)는 AI_PROVIDER=codex이고
+    # Codex CLI가 있으면 codex, 아니면 none처럼 꺼짐. none을 적으면 언제나 꺼진다
+    shortform_image_provider: Literal["auto", "none", "fake", "gemini", "codex"] = "auto"
     shortform_image_model: str = ""
+    shortform_image_timeout_seconds: int = Field(default=420, ge=60, le=1800)  # Codex 그림 한 장(보통 1분 안팎)
     shortform_tts_provider: Literal["none", "fake", "gemini"] = "none"
     shortform_tts_model: str = ""
     # 그림·음성(나중에 영상)을 부를 Gemini API 키. 아직 쓰는 코드가 없다. 로그·화면에 내지 않는다

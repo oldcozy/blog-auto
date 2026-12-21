@@ -3,6 +3,8 @@
 12-21 사용자 결정: 1단계 화면은 생성 영상 중심이다. 사용자가 Flow(Omni Flash)·Gemini 앱에서 장면마다 영상 조각·그림을
 손으로 만들어 올리고, 모자란 장면은 써봄 글자 카드로 채운다. 바깥 그림·영상 API는 부르지 않는다.
 
+- AI 그림(이슈 #90): [AI 그림 모두 만들기](빠진 장면만)·장면별 [다시 그리기]는 queue_ai로 대기 줄을 넣고 그림 대기로 보낸다.
+  제공자는 app/shortform/providers.py(codex면 0원). 영상 확인에서 하면 승인 ③만 풀린다(다른 바꾸기와 같다).
 - 장면 하나에 살아 있는 것은 하나(그림 upload, 영상 조각 upload_video, 글자 카드 card, AI 그림 gen_image). 바꾸면 예전 줄은
   rejected로 남기고(비용 기록과 짝), 사용자가 올린 파일·카드 파일은 지운다(AI 그림 파일은 둔다).
 - 그림·영상을 바꿀 수 있는 때(EDIT_STATES): 승인 ② 뒤 사람 차례인 '그림·목소리 고르기', 그리고 영상 확인.
@@ -344,6 +346,42 @@ def use_card(session, sf: models.Shortform, n: int, main: str, sub: str) -> tupl
     card_file(sf, asset)
     _touch(sf)
     return asset, old
+
+
+# ---------- AI 그림 만들기·다시 그리기(이슈 #90) ----------
+
+def missing_for_ai(sf: models.Shortform) -> list[int]:
+    """[AI 그림 모두 만들기]가 채울 장면: 그림·영상 조각이 준비되지 않은 장면 가운데 비었거나 AI 그림 만들기가 실패한 것.
+    사용자가 올린 영상 조각·그림은 준비되지 않았어도(길이 모르는 영상 조각 등) 절대 버리지 않는다(PR #92 [메인] 검토).
+    대기·하는 중인 줄도 건드리지 않는다. 그런 장면은 장면별 [다시 그리기]로만 바꾼다."""
+    live = jobs.live_assets(sf)
+    out = []
+    for n in jobs.missing_pictures(sf):
+        asset = live.get(n)
+        if asset is None or (asset.kind == models.SF_ASSET_GEN_IMAGE and asset.status == models.SF_ASSET_FAILED):
+            out.append(n)
+    return out
+
+
+def queue_ai(sf: models.Shortform, numbers: list[int]) -> list[str]:
+    """장면들을 AI 그림 대기 줄로 바꾸고 그림 대기로 보낸다(워커가 한 장씩, 첫 AI 그림을 기준 그림으로 화풍을 맞춘다).
+    예전 줄은 버린다(올린 파일·카드 파일은 커밋 뒤 지우고 AI 그림 파일은 둔다, reject_live). 영상 확인에서 하면
+    '그림·목소리 고르기'를 거쳐 가므로 승인 ③만 풀리고 예전 영상을 지운다(#82 규칙, reopen).
+    커밋한 뒤 지울 파일(업로드 폴더 기준)을 돌려준다(커밋은 부르는 쪽)."""
+    if not numbers:
+        raise AssetError("AI 그림으로 채울 장면이 없어요", 409)
+    scenes = {n: scene_of(sf, n) for n in numbers}
+    old = reopen(sf)
+    for n, scene in scenes.items():
+        old += reject_live(sf, n)
+        sf.assets.append(jobs.new_ai_asset(n, scene))
+    try:
+        states.move(sf, models.SF_ASSETS_QUEUED)
+    except states.StateError as exc:
+        raise AssetError(str(exc), 409)
+    sf.error = ""
+    _touch(sf)
+    return old
 
 
 def set_style(sf: models.Shortform, text: str) -> None:
