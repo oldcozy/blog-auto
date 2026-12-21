@@ -41,3 +41,14 @@
    - warm-female: `~/workspace/voice-samples/shortform-warm.mp3` (9.9초)
    - ElevenLabs Adam: `~/workspace/voice-samples/shortform-adam.mp3` (9.4초, 크레딧 63 사용)
    - **추천: resonant-male.** 정보 해설에 맞는 차분하고 또렷한 한국어 남성 목소리라 연도·숫자·외래어 발음이 가장 안정적이고, 크레딧이 들지 않습니다. Adam은 개성은 강하지만 영어권 억양이 남아 숫자·외래어에서 어색할 수 있어, 숏폼 기본값으로는 resonant-male을 권합니다. 최종 선택은 사용자가 견본을 듣고 정하면 됩니다.
+### 추가 요청: 숏폼 디자인 목소리 선택 항목 (2026-12-21)
+
+사용자가 견본을 듣고, resonant-male과 비슷한 느낌으로 ElevenLabs에서 디자인한 목소리 3개를 모두 쓰기로 했습니다(가장 마음에 든 것은 3번). 써봄 목소리 선택 항목에 아래 3개를 추가해 주세요.
+
+- `shortform-1` — 디자인 목소리 1번
+- `shortform-2` — 디자인 목소리 2번
+- `shortform-3` — 디자인 목소리 3번 (**숏폼 기본값**으로 해 주세요)
+
+- 셋 다 ElevenLabs 디자인 목소리라 영상 1개당 크레딧 약 300~400이 차감됩니다(무료 월 1만 크레딧 기준). 선택 화면에 크레딧이 드는 목소리임을 표시하면 좋겠습니다.
+- 기존 `resonant-male`은 크레딧이 들지 않는 대안으로 그대로 유지해 주세요.
+- 피드 `voice` 칸에 `shortform-1`/`shortform-2`/`shortform-3` 이름이 오면, 뮤즈가 ElevenLabs 라이브러리에 저장해 둔 해당 목소리로 합성합니다. 써봄 쪽에서는 이름만 보내면 됩니다.
