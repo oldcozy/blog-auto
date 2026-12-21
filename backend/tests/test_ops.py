@@ -85,3 +85,18 @@ def test_cli_prints_total_first(rows, capsys):
     lines = capsys.readouterr().out.strip().splitlines()
     assert lines[0].isdigit()
     assert any(line.startswith("워커:") for line in lines[1:])
+
+
+def test_shortform_working_steps_are_busy(rows):
+    """숏폼 걸음(하는 중 *_working·researching·scripting·checking·rendering)은 배포가 기다린다. 대기·사람 차례는 세지 않는다(이슈 #75)."""
+    from app.shortform import states
+
+    worker_state.beat(models.WORKER_IDLE)
+    before = _busy()["숏폼"]
+    for status in (*states.QUEUED, *states.HUMAN, models.SF_APPROVED, models.SF_CANCELLED):
+        _add(rows, models.Shortform(status=status, options={}))
+    assert _busy()["숏폼"] == before
+    for status in states.WORKING:
+        _add(rows, models.Shortform(status=status, options={}))
+    assert models.SF_RENDERING in states.WORKING and models.SF_ASSETS_WORKING in states.WORKING
+    assert _busy()["숏폼"] - before == len(states.WORKING)
