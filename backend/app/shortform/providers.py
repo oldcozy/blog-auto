@@ -204,14 +204,16 @@ class CodexImageTimeout(AIError):
 
 
 # 실제 모양 지키기(이슈 #94: 첫 편의 라면 면 블록이 실제와 달랐다). 음식·제품은 실제 제품 사진처럼
-REALISM_RULE = ("Realism: draw every real object, food, package, tool and place exactly as it really looks - true shape, "
+REALISM_RULE = ("Realism (within the given Style): draw every real object, food, package, tool and place exactly as it "
+                "really looks - true shape, "
                 "proportions, materials, textures and colors, like an unedited real photograph. No distorted, melted, merged, "
                 "duplicated, extra or invented parts and no strange shapes. Food and packaged products look like real product "
                 "photography / real food photography with accurate shapes.")
 # 한국 맥락(이슈 #94 [메인]: 그림이 실제 한국 물건 느낌이 안 났다). 장면이 다른 나라를 말하면 그쪽을 따른다
 KOREA_RULE = ("Context: this video is for a Korean audience. Unless the scene clearly says another country, everyday products, "
               "food, packaging, kitchens, homes, shops and streets look the way they really do in South Korea today (Korean "
-              "products, Korean homes, Korean convenience stores). Never show brand names, logos or trademarks.")
+              "products, Korean homes, Korean convenience stores). If the scene or its Real-world context describes another "
+              "country or setting, follow that instead. Never show brand names, logos or trademarks.")
 
 
 def build_image_prompt(prompt: str, style: str = "", with_reference: bool = False) -> str:

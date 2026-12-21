@@ -9,14 +9,15 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from app import models
+from app import models, muse_spec
 from app.ai.base import AIError
 from app.clips import media
 from app.clips import render as clip_render
+from app.clips import scenes as clip_scenes
 from app.clips import style_explain
 from app.clips.scenes import word_groups
 from app.config import get_settings
-from app.shortform import glyphs, jobs
+from app.shortform import jobs
 from app.shortform import render as sf_render
 from app.shortform import voice as sf_voice
 
@@ -70,11 +71,13 @@ def test_regroup_joins_voice_chunks_back_into_lines():
 
 
 def test_timing_without_voice_is_slower_with_line_chunks():
-    """목소리 없이: 그림·카드 장면은 seconds × SLOW(1.2), 자막은 한 줄씩이고 한 조각 CAPTION_LEAST초 이상(이슈 #94)."""
-    data = jobs.RenderJob(1, [{"n": 1, "text": "물은 왜 아래로 흐를까요? 궁금하지 않나요", "seconds": 3.0},
+    """목소리 없이: 저장된 seconds(목소리 걸음이 이미 SLOW배로 적음)는 그대로, 저장값이 없을 때만 읽는 속도 × SLOW.
+    자막은 한 줄씩이고 한 조각 CAPTION_LEAST초 이상(이슈 #94, PR #97 검토 1: 두 번 곱하지 않는다)."""
+    data = jobs.RenderJob(1, [{"n": 1, "text": "물은 왜 아래로 흐를까요? 궁금하지 않나요", "seconds": 3.6},
                               {"n": 2, "text": "==중력== 때문이에요"}], {}, "", None)
     seconds, chunks = sf_render.timing(data, 0.0)
-    assert seconds[0] == pytest.approx(3.0 * style_explain.SLOW) and seconds[1] > 0  # 두 번째는 읽는 속도 × 1.2
+    paced = clip_scenes.pace_seconds("==중력== 때문이에요", 1, 2)
+    assert seconds[0] == 3.6 and seconds[1] == pytest.approx(paced * style_explain.SLOW, abs=0.01)
     assert [text for _, _, text in chunks[0]] == ["물은 왜 아래로 흐를까요?", "궁금하지 않나요"]
     for scene_chunks, length in zip(chunks, seconds):
         assert scene_chunks and scene_chunks[-1][1] <= length
@@ -83,14 +86,14 @@ def test_timing_without_voice_is_slower_with_line_chunks():
 
 def test_timing_without_voice_keeps_video_clip_length():
     """목소리 없이(voice_mode none): 목소리 걸음이 읽는 속도로 seconds를 채워도 영상 조각 장면은 조각 제 길이([메인] 5),
-    그림 장면은 seconds × SLOW. 조각 길이는 60초 상한."""
+    그림 장면은 저장된 seconds 그대로(SLOW는 목소리 걸음이 이미 곱했다). 조각 길이는 60초 상한."""
     data = jobs.RenderJob(1, [{"n": 1, "text": "짧은 말", "seconds": 1.5}, {"n": 2, "text": "짧은 말", "seconds": 1.5},
                               {"n": 3, "text": "짧은 말", "seconds": 1.5}],
                           {1: jobs.Visual(models.SF_ASSET_UPLOAD_VIDEO, "x.mp4", 8.0),
                            2: jobs.Visual(models.SF_ASSET_UPLOAD, "x.jpg", 0.0),
                            3: jobs.Visual(models.SF_ASSET_UPLOAD_VIDEO, "y.mp4", 75.0)}, "", None)
     seconds, chunks = sf_render.timing(data, 0.0)
-    assert seconds == [8.0, pytest.approx(1.5 * style_explain.SLOW), 60.0]
+    assert seconds == [8.0, 1.5, 60.0]
     assert chunks[0][-1][1] <= 8.0
 
 
@@ -380,8 +383,8 @@ def _case(shortform_id: int, kinds: list[str]) -> jobs.RenderJob:
 def test_real_shortform_render_is_vertical_30fps_with_sound(shortform_id, kinds, caplog):
     _font_or_skip()
     data = _case(shortform_id, kinds)
-    expected = sum(CLIP_SECONDS[i] if kind == models.SF_ASSET_UPLOAD_VIDEO else 2.5 * style_explain.SLOW
-                   for i, kind in enumerate(kinds))  # 그림·카드는 1.2배 천천히(이슈 #94)
+    expected = sum(CLIP_SECONDS[i] if kind == models.SF_ASSET_UPLOAD_VIDEO else 2.5
+                   for i, kind in enumerate(kinds))  # 그림·카드는 저장된 seconds 그대로
     with caplog.at_level("INFO", logger="worker"):
         path, seconds = jobs.render_video(data)
     out = Path(get_settings().upload_dir) / path
@@ -397,6 +400,65 @@ def test_real_shortform_render_is_vertical_30fps_with_sound(shortform_id, kinds,
     finished = [r.getMessage() for r in caplog.records if "shortform render finished" in r.getMessage()]
     assert finished and "ffmpeg peak" in finished[0] and "children max" in finished[0]
     assert any("shortform render started" in r.getMessage() for r in caplog.records)
+
+
+def _unvoiced_case(shortform_id: int, kinds: list[str]) -> tuple[list[dict], dict, list[float]]:
+    """목소리 걸음(VOICE_NONE)처럼 장면 길이를 세어 저장한 장면, 그림·조각, 센 길이."""
+    case = _case(shortform_id, kinds)
+    bare = [{key: value for key, value in scene.items() if key != "seconds"} for scene in case.scenes]
+    clips = {n: visual.seconds for n, visual in case.visuals.items() if visual.kind == models.SF_ASSET_UPLOAD_VIDEO}
+    counted = jobs.unvoiced_seconds(bare, clips)
+    return sf_voice.with_seconds(bare, counted), case.visuals, counted
+
+
+def test_unvoiced_seconds_are_slow_only_for_picture_and_card_scenes():
+    """PR #97 검토 1: 1.2배는 저장값(jobs.unvoiced_seconds)에서 한 번, 그림·카드 장면만. 영상 조각은 제 길이."""
+    scenes = [{"n": 1, "text": SCENE_TEXTS[0]}, {"n": 2, "text": SCENE_TEXTS[1]}]
+    paced = sf_voice.paced_seconds(scenes)
+    assert jobs.unvoiced_seconds(scenes, {}) == [round(p * style_explain.SLOW, 2) for p in paced]
+    assert jobs.unvoiced_seconds(scenes, {2: 4.0}) == [round(paced[0] * style_explain.SLOW, 2), 4.0]
+
+
+def test_unvoiced_note_counts_the_same_slow_total():
+    """60초 알림은 저장되는 장면 길이 합(1.2배 뒤)을 말한다: 읽는 속도로는 60초 안이어도 1.2배로 넘으면 알린다."""
+    text = "가나다라마바사아자차카타파하 " * 3
+    scenes = [{"n": n, "text": text} for n in range(1, 9)]
+    paced = sum(sf_voice.paced_seconds(scenes))
+    counted = jobs.unvoiced_seconds(scenes, {})
+    total = sum(counted)
+    assert total == pytest.approx(paced * style_explain.SLOW, abs=0.1)
+    if total > 60.0:
+        assert f"{total:.0f}초" in jobs.unvoiced_note(counted)
+    assert jobs.unvoiced_note([30.0, 31.0]) and "61초" in jobs.unvoiced_note([30.0, 31.0])
+
+
+def test_unvoiced_stored_seconds_are_not_multiplied_again():
+    """렌더는 저장값을 그대로 쓴다(두 번 곱하지 않음). 뮤즈 요청서 장면 길이도 같은 값."""
+    scenes = [{"n": 1, "text": SCENE_TEXTS[0]}, {"n": 2, "text": SCENE_TEXTS[1]}]
+    counted = jobs.unvoiced_seconds(scenes, {})
+    stored = sf_voice.with_seconds(scenes, counted)
+    seconds, _ = sf_render.timing(jobs.RenderJob(1, stored, {}, "", None), 0.0)
+    assert seconds == pytest.approx(counted)
+    _, asked = muse_spec._voice_scenes(stored, "없음")
+    assert [scene["seconds"] for scene in asked] == pytest.approx(counted)
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("shortform_id, kinds", [
+    (9111, [models.SF_ASSET_UPLOAD, models.SF_ASSET_GEN_IMAGE, models.SF_ASSET_CARD]),
+    (9112, [models.SF_ASSET_UPLOAD_VIDEO, models.SF_ASSET_UPLOAD, models.SF_ASSET_CARD]),
+], ids=["pictures", "mixed"])
+def test_real_unvoiced_muse_request_length_matches_video(shortform_id, kinds):
+    """PR #97 검토 1: 목소리 없이 만든 편은 뮤즈 요청서 장면 길이 합 = 실제 영상 길이(±0.1초) = 화면 장면 초 합."""
+    _font_or_skip()
+    stored, visuals, counted = _unvoiced_case(shortform_id, kinds)
+    _, asked = muse_spec._voice_scenes(stored, "없음")
+    asked_total = sum(scene["seconds"] for scene in asked)
+    path, seconds = jobs.render_video(jobs.RenderJob(shortform_id, stored, visuals, "", None))
+    info = _probe(Path(get_settings().upload_dir) / path)
+    assert asked_total == pytest.approx(sum(counted), abs=0.05)  # 화면 장면 초 = 저장값
+    assert seconds == pytest.approx(asked_total, abs=0.1)
+    assert info["seconds"] == pytest.approx(asked_total, abs=0.1)
 
 
 @needs_ffmpeg

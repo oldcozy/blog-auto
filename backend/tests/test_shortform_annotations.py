@@ -566,7 +566,7 @@ def test_real_render_job_plans_marks_and_logs(monkeypatch, caplog):
     with caplog.at_level("INFO", logger="worker"):
         result = jobs.render_video(data)
     path, seconds = result
-    expected = (2.5 + 2.0) * explain.SLOW  # 목소리 없이: 그림·카드는 1.2배 천천히(이슈 #94)
+    expected = 2.5 + 2.0  # 저장된 seconds 그대로(1.2배는 목소리 걸음이 저장 때 곱한다)
     assert (Path(get_settings().upload_dir) / path).is_file() and seconds == pytest.approx(expected, abs=0.05)
     assert asked == [""] and set(result.annotations) == {1}  # 글자 카드는 계획하지 않는다(이슈 #94)
     finished = next(r.getMessage() for r in caplog.records if "shortform render finished" in r.getMessage())

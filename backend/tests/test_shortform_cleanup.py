@@ -20,6 +20,7 @@ from app import models, worker
 from app.ai.base import AIError
 from app.clips import media
 from app.clips import render as clip_render
+from app.clips import style_explain
 from app.clips import voice as clip_voice
 from app.config import get_settings
 from app.db import SessionLocal
@@ -603,7 +604,8 @@ def test_no_voice_video_scene_uses_clip_length(client):
     assert row.status == models.SF_RENDER_QUEUED
     seconds = [scene["seconds"] for scene in row.scenes]
     paced = voice.paced_seconds(row.scenes)
-    assert seconds[0] == 8.0 and seconds[1:] == paced[1:]  # 그림 화면의 '잘림' 경고와 실제 영상이 같게
+    slow = [round(p * style_explain.SLOW, 2) for p in paced]  # 그림 장면은 읽는 속도 × 1.2(이슈 #94, 저장값에서 곱함)
+    assert seconds[0] == 8.0 and seconds[1:] == slow[1:]  # 그림 화면의 '잘림' 경고와 실제 영상이 같게
     assert row.options["voice"]["note"] == ""
     data = jobs.RenderJob(row.id, row.scenes, {1: jobs.Visual(models.SF_ASSET_UPLOAD_VIDEO, "x.mp4", 8.0)}, "", None)
     assert sf_render.timing(data, 0.0)[0][0] == 8.0  # 영상 만들기도 같은 길이

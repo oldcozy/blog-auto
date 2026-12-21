@@ -718,9 +718,13 @@ class ExplainStyle(StoryStyle):
             return super().chunk_png(text, out, scale, current)
         ink = self.cap.caption.scaled(scale)
         one = ink.sized(ink.size, max(ink.least, round(ONE_LINE_LEAST * scale)))
+        words = " ".join(text.split("\n")).split()
         lines, face = richtext.fit_ink(text, one, TEXT_WIDTH, 1)
-        if " ".join(lines).split() != " ".join(text.split("\n")).split():  # 한 줄로는 잘림
+        if " ".join(lines).split() != words:  # 한 줄로는 잘림
             lines, face = richtext.fit_ink(text, ink, TEXT_WIDTH, 2)
+            if " ".join(lines).split() != words:  # 두 줄 가장 작은 글자로도 넘쳐 뒷낱말이 버려짐(PR #97 검토 2)
+                logger.warning(f"shortform caption overflow, dropped words: {' '.join(words[len(' '.join(lines).split()):])!r}"
+                               f" (caption {text!r})")
         layer = Image.new("RGBA", (WIDTH, CAPTION_BAND), (0, 0, 0, 0))
         height = richtext.ink_height(lines, face, ink)
         richtext.paint_block(layer, lines, face, SAFE_LEFT + TEXT_WIDTH / 2, (CAPTION_BAND - height) / 2, ink)

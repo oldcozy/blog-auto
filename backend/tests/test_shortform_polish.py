@@ -70,6 +70,18 @@ def test_caption_half_sentence_stays_on_one_line(tmp_path):
     assert height("라면 봉지는 왜 은색일까요? 빛과 산소를 막으려고 알루미늄을") > one * 1.4  # 너무 길면 두 줄
 
 
+
+def test_caption_overflow_logs_dropped_words(tmp_path, caplog):
+    """두 줄로도 넘쳐 뒷낱말이 버려지면 로그를 남긴다(PR #97 검토 2). 넘치지 않으면 남기지 않는다."""
+    _font_or_skip()
+    style = style_explain.ExplainStyle(sf_render.look())
+    with caplog.at_level("WARNING", logger="worker"):
+        style.chunk_png("라면 봉지는 왜 은색일까요?", tmp_path / "ok.png")
+        assert not [r for r in caplog.records if "caption overflow" in r.getMessage()]
+        style.chunk_png("가나다라마바사아자차카타파하 " * 12 + "마지막낱말", tmp_path / "long.png")
+    dropped = [r.getMessage() for r in caplog.records if "caption overflow" in r.getMessage()]
+    assert dropped and "마지막낱말" in dropped[0]
+
 def test_card_with_celsius_keeps_bold_font():
     """℃ 하나 때문에 카드 큰 글자가 가는 글꼴로 바뀌지 않는다(℃ → 도로 바꿔 굵은 글꼴 그대로)."""
     _font_or_skip()
@@ -101,7 +113,8 @@ def test_image_prompt_asks_real_shapes_and_korean_context():
     prompt = providers.build_image_prompt("Instant noodles in a pot", "")
     assert providers.REALISM_RULE in prompt and providers.KOREA_RULE in prompt
     assert "real product photography" in prompt and "South Korea" in prompt and "logos" in prompt
-    assert prompt.index("Realism:") < prompt.index("Do not run any commands.")
+    assert prompt.index("Realism (within the given Style):") < prompt.index("Do not run any commands.")
+    assert "follow that instead" in providers.KOREA_RULE  # 다른 나라·맥락이면 그쪽(PR #97 검토 2)
 
 
 def test_script_prompt_asks_visual_context_from_scene_text():

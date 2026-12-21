@@ -97,7 +97,7 @@
 | | AI 실행기 | `backend/app/ai/codex.py`의 `_run(prompt, photos, schema, web_search)`, `claude_code.py` | 그대로 부른다. 웹 검색은 `find_store`가 이미 쓰는 `web_search="live"` |
 | | 워커 뼈대 | `worker.py`의 `_AIJob`, 상태값 대기열, 멈춘 작업 되돌리기 | 같은 틀로 일 하나 추가 |
 | | 덮어쓰기 방지, 내 것/남의 것, 화면 부품 | `base_updated_at` 409 규칙, `current_user`, `frontend/components/ui` | 같은 규칙 |
-| **고쳐 쓸 것** | 영상 스타일 | `style_story.py`(해설형) | 가게 이름 머리글·"블로그에서" 끝 안내를 뺀 **새 스타일 클래스**(가칭 `explain`)를 하나 더한다. 끝 2초는 "출처는 설명란 · AI로 만든 그림" 작은 안내. 기존 `story`는 건드리지 않는다 |
+| **고쳐 쓸 것** | 영상 스타일 | `style_story.py`(해설형) | 가게 이름 머리글·"블로그에서" 끝 안내를 뺀 **새 스타일 클래스**(가칭 `explain`)를 하나 더한다. 영상 끝 안내 문구는 넣지 않는다(이슈 #94 12-21 사용자 결정: 출처·AI 표시는 설명란에만, 처음에는 끝 2초 "출처는 설명란 · AI로 만든 영상" 작은 안내였다). 기존 `story`는 건드리지 않는다 |
 | | 길이·장면 상한 | `scenes.py`의 `SCENES_MAX = 16`, `TOTAL_MAX = 60.0` | 1단계(60초·14장면)는 **지금 상한 안**이라 안 고친다. 2단계에 숏폼 스타일만 상한을 따로 둔다 |
 | | 영상 시간 제한 | `config.py`의 `clip_render_timeout_seconds = 600` | 1단계는 그대로. 170초 편은 7~9분(추정)이라 2단계에 숏폼용 값을 따로 둔다 |
 | | 설명란 만들기 | `share.py`(가게·블로그 주소 중심) | 숏폼용 함수를 새로: 요약 3~6줄 + 출처 목록 + AI 표시 + 해시태그 |
