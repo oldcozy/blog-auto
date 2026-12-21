@@ -31,7 +31,7 @@ def script_blockers(sf: models.Shortform) -> list[str]:
     reasons = []
     if not sf.scenes:
         reasons.append("대본이 없어요")
-    items = claims(sf)
+    items = [c for c in claims(sf) if c.get("used") is not False]  # 대본이 쓰지 않는 사실은 막지 않는다
     red = sum(1 for c in items if c.get("color") == RED)
     yellow = sum(1 for c in items if c.get("color") == YELLOW and not c.get("confirmed"))
     unchecked = sum(1 for c in items if c.get("color") not in (GREEN, YELLOW, RED))
@@ -71,7 +71,8 @@ def estimate_krw(sf: models.Shortform) -> int:
 
 def recheck(sf: models.Shortform) -> None:
     """사람이 문장을 고친 뒤: AI 호출 없이 코드 대조·색만 다시(다른 모델 판정·출처 열기 결과는 지난 검증 것 그대로)."""
-    sf.research, sf.scenes = factcheck.apply(sf.research or {}, sf.scenes or [], None, sf.topic, sf.title)
+    sf.research, sf.scenes = factcheck.apply(sf.research or {}, sf.scenes or [], None, sf.topic, sf.title,
+                                             fixed=writer.fixed_phrases(sf.options))
 
 
 def edit_scene_text(sf: models.Shortform, n: int, text: str) -> None:
@@ -95,7 +96,9 @@ def edit_scene_text(sf: models.Shortform, n: int, text: str) -> None:
     scene = scenes[index - 1]
     if scene.get("text") == text:
         return
-    scenes[index - 1] = {**scene, "text": text, "seconds": writer.scene_seconds(text), "names": []}
+    # 고친 글에 아직 남은 고유명사는 그대로 둔다(빼 버리면 한글 이름 대조가 사라져 빨강이 없어진다)
+    names = [name for name in scene.get("names") or [] if factcheck.norm(str(name)) and factcheck.norm(str(name)) in factcheck.norm(text)]
+    scenes[index - 1] = {**scene, "text": text, "seconds": writer.scene_seconds(text), "names": names}
     if sf.status != models.SF_SCRIPT_REVIEW:
         states.move(sf, models.SF_SCRIPT_REVIEW)  # 되돌리기: 승인 ②·③을 지운다
     sf.script_approved_at = None

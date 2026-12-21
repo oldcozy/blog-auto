@@ -148,7 +148,7 @@ RESEARCH_ANSWER = {
              {"source_id": "x1", "quote": "손잡이 속도는 디딤판 속도와 같거나 2% 이내로 빠르게", "value": "2%"},
              {"source_id": "x3", "quote": "없는 출처", "value": ""}]},
         {"id": "k2", "text": "손잡이 속도 차이는 2% 이내다", "kind": "number", "value": "2", "unit": "%", "basis": "기준",
-         "evidence": [{"source_id": "x1", "quote": "2% 이내로 빠르게", "value": "2%"},
+         "evidence": [{"source_id": "x1", "quote": "같거나 2% 이내로 빠르게", "value": "2%"},
                       {"source_id": "x2", "quote": "속도 차이는 최대 2퍼센트", "value": "2%"}]},
         {"id": "k3", "text": "나무위키 속설", "kind": "other", "value": "", "unit": "", "basis": "",
          "evidence": [{"source_id": "x4", "quote": "속설", "value": ""}]},
@@ -236,8 +236,9 @@ def test_real_flow_prompts_and_colors(client, real_providers):
     colors = {c["id"]: c["color"] for c in research["claims"]}
     assert colors == {"c1": YELLOW, "c2": GREEN, "c3": RED}  # 원리는 노랑, 나무위키만은 빨강
     assert sf["scenes"][1]["visual"]["kind"] == "upload_video"  # gen_image는 제공자가 꺼져 있어 바꿈
-    blockers = " ".join(sf["script_blockers"])
-    assert "빨강 사실이 1개" in blockers and "노랑 사실 1개" in blockers
+    assert [c["used"] for c in research["claims"]] == [True, True, False]
+    # 대본이 쓰지 않는 빨강(c3)은 승인을 막지 않는다. 노랑(c1)은 [직접 확인함] 전까지 막는다
+    assert sf["script_blockers"] == ["노랑 사실 1개를 직접 확인해 주세요"]
     _act(client, sf, "approve-script", 409)
 
 
@@ -263,7 +264,8 @@ def test_script_with_number_not_in_facts_is_red_until_edited(client, real_provid
     assert sf["research"]["script_issues"] == []
     assert sf["research"]["claims"][0]["confirmed"] and sf["research"]["claims"][0]["confirmed_url"]
     assert sf["research"]["claims"][0]["model"]["verdict"] == "match"  # 판정은 지난 검증 것 그대로
-    assert sf["script_blockers"] == ["빨강 사실이 1개 있어요. 문장을 고치거나 사실을 빼거나 다시 조사해 주세요"]
+    assert sf["script_blockers"] == []  # 빨강 c3은 대본이 쓰지 않는다
+    _act(client, sf, "approve-script")
 
 
 # ---------- 대본 고치기 → 승인 ②·③ 풀기([메인] 12-21) ----------
@@ -313,6 +315,34 @@ def test_edit_validates_text(client):
             _edit(sf["id"], lambda r: review.edit_scene_text(r, 1, bad))
     with pytest.raises(ValueError):
         _edit(sf["id"], lambda r: review.edit_scene_text(r, 99, "없는 장면"))
+
+
+def test_edit_keeps_korean_names_still_in_text(client):
+    """고친 글에 남은 한글 고유명사(대본 모델이 names로 알려 준 것)는 대조를 계속한다. 지운 이름은 뺀다."""
+    sf = _create(client)
+    _run(sf["id"])
+
+    def put_name(row):
+        scenes = [dict(s) for s in row.scenes]
+        scenes[5] = {**scenes[5], "names": ["가나상사"]}
+        row.scenes = scenes
+
+    _edit(sf["id"], put_name)
+    _edit(sf["id"], lambda r: review.edit_scene_text(r, 6, "가나상사가 처음 만들었대요."))
+    row = _row(sf["id"])
+    assert row.scenes[5]["names"] == ["가나상사"]
+    assert [(i["kind"], i["color"]) for i in row.research["script_issues"]] == [("name", RED)]
+    _edit(sf["id"], lambda r: review.edit_scene_text(r, 6, "누가 처음 만들었을까요?"))
+    row = _row(sf["id"])
+    assert row.scenes[5]["names"] == [] and row.research["script_issues"] == []
+
+
+def test_fixed_opening_numbers_are_not_checked(client):
+    sf = _create(client)
+    _edit(sf["id"], lambda r: setattr(r, "options", {**(r.options or {}), "opening": "오늘의 1분 상식!"}))
+    assert _run(sf["id"]) == models.SF_SCRIPT_REVIEW
+    row = _row(sf["id"])
+    assert row.scenes[0]["text"].startswith("오늘의 1분 상식!") and row.research["script_issues"] == []
 
 
 # ---------- 대본 장면 맞추기(클립 #61 방식) ----------
@@ -406,6 +436,11 @@ def test_finish_research_needs_claims():
         "notes": "n"})
     assert len(data["sources"]) == 1 and data["sources"][0]["kind"] == "other"
     assert data["claims"][0]["kind"] == "other" and data["claims"][0]["source_ids"] == ["s1"]  # 같은 주소는 한 출처
+    with pytest.raises(AIError, match="출처 있는 사실"):  # 근거 구절이 없는 사실은 버린다(검증할 길이 없다)
+        writer.finish_research({"sources": [{"id": "a", "url": "https://a.example/1", "title": "A", "org": "o", "kind": "news"}],
+                                "claims": [{"id": "z", "text": "t", "kind": "number", "value": "1", "unit": "", "basis": "",
+                                            "evidence": [{"source_id": "nope", "quote": "q", "value": "1"}]}],
+                                "notes": ""})
 
 
 def test_check_answer_shape():

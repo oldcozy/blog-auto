@@ -258,12 +258,14 @@ class CheckStep(Step):
     name, what = "check", "검증을"
 
     def prepare(self, session, sf):
-        return {"research": sf.research or {}, "scenes": sf.scenes or [], "topic": sf.topic, "title": sf.title}
+        return {"research": sf.research or {}, "scenes": sf.scenes or [], "topic": sf.topic, "title": sf.title,
+                "fixed": writer.fixed_phrases(sf.options)}
 
     def call(self, data):
         opened = sources.open_sources(data["research"], sources.fetcher_for(data["research"]))
         verdicts = writer.check(opened, data["scenes"])
-        return factcheck.apply(opened, data["scenes"], verdicts, data["topic"], data["title"], keep_confirmed=False)
+        return factcheck.apply(opened, data["scenes"], verdicts, data["topic"], data["title"],
+                               keep_confirmed=False, fixed=data["fixed"])
 
     def save(self, session, sf, data, result):
         sf.research, sf.scenes = result  # 장면에는 코드가 이어 준 사실 번호가 더해질 수 있다

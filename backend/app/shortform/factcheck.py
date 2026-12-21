@@ -137,7 +137,8 @@ _UNIT_NAMES = sorted(_UNITS, key=len, reverse=True)
 
 _NUM = r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?"
 _TERM = rf"(?:{_NUM}\s?[십백천]?\s?[만억조]?|[십백천]\s?[만억조]?|[만억조])"
-_MORE = rf"(?:(?:{_NUM})?\s?[십백천]\s?[만억조]?|(?:{_NUM})?\s?[만억조])"  # 뒤 마디는 십·백·천·만·억·조가 있어야 잇는다
+# 뒤 마디는 십·백·천·만·억·조가 있어야 잇는다. 그런 말 바로 뒤에 붙은 수("4천500", "1만 2000")도 잇는다("2024 10"은 잇지 않음)
+_MORE = rf"(?:(?:{_NUM})?\s?[십백천]\s?[만억조]?|(?:{_NUM})?\s?[만억조]|(?<=[십백천만억조])\s?{_NUM})"
 _PHRASE = re.compile(rf"(?<![A-Za-z0-9.,_\-])(?:{_TERM})(?:\s?{_MORE})*")
 _TERM_PARTS = re.compile(rf"({_NUM})?\s?([십백천])?\s?([만억조])?")
 _SMALL = {"십": 10, "백": 100, "천": 1000}
@@ -146,7 +147,8 @@ _NATIVE = {"한": 1, "두": 2, "세": 3, "네": 4, "다섯": 5, "여섯": 6, "�
 _SINO = {"일": 1, "이": 2, "삼": 3, "사": 4, "오": 5, "육": 6, "칠": 7, "팔": 8, "구": 9, "십": 10}
 # 값을 말하지 않는 수("수십 년", "몇 명", "수천만 원")는 대조하지 않는다
 _VAGUE = re.compile(r"(?<![가-힣])(?:수\s?[십백천만억조]+|몇\s?[십백천만억조]*)")
-_FRACTION = re.compile(r"(?<![가-힣0-9])(\d+|[일이삼사오육칠팔구십])\s?분의\s?(\d+|[일이삼사오육칠팔구])(?![0-9])")
+# "3분의 1", "삼분의 일". 한자어 수는 띄어 쓰지 않은 삼~십만("이 분의 이야기"·"이분의"는 사람이다)
+_FRACTION = re.compile(r"(?<![가-힣0-9])(\d+\s?|[삼사오육칠팔구십](?=분의))분의\s?(\d+|[일이삼사오육칠팔구](?![가-힣]{2}))(?![0-9])")
 _TIMES = re.compile(r"(?<![가-힣])(한|두|세|네|다섯|여섯|일곱|여덟|아홉|열)\s?배(?![추꼽달우송포신구경])")
 _HALF = re.compile(r"절반")
 _CENTURY = re.compile(r"(\d{1,2})\s?세기")
@@ -155,7 +157,7 @@ _BEFORE_OVER = ("최소", "적어도")
 _BEFORE_UNDER = ("최대",)
 _AFTER = (  # (붙는 말, 뜻) 긴 것부터
     ("남짓", "over"), ("이상", "over"), ("넘는", "over"), ("넘게", "over"), ("넘어", "over"), ("넘었", "over"),
-    ("초과", "over"), ("여", "over"), ("쯤", "about"), ("정도", "about"), ("가량", "about"), ("안팎", "about"),
+    ("초과", "over"), ("쯤", "about"), ("정도", "about"), ("가량", "about"), ("안팎", "about"),
     ("내외", "about"), ("남짓이", "over"), ("가까이", "under"), ("가까운", "under"), ("미만", "under"),
     ("이하", "under"), ("못 되는", "under"), ("이 안 되는", "under"), ("안 되는", "under"), ("이내", "under"),
 )
@@ -263,13 +265,17 @@ def extract(text: str) -> list[Quantity]:
         taken.append(match.span())
     for match in _FRACTION.finditer(text):
         whole, part = match.groups()
+        whole = whole.strip()
         whole_v = float(whole) if whole.isdigit() else _SINO.get(whole, 0)
         part_v = float(part) if part.isdigit() else _SINO.get(part, 0)
         if whole_v and free(*match.span()):
-            add(Quantity(part_v / whole_v, "ratio", match.group(0), approx=_approx(text, match.start(), match.end()),
+            # 분수는 원래 어림이다("3분의 1" ≈ 33%). 표시가 따로 있으면 그것을 따른다
+            add(Quantity(part_v / whole_v, "ratio", match.group(0), approx=_approx(text, match.start(), match.end()) or "about",
                          step=0.01, start=match.start(), end=match.end()))
     for match in _HALF.finditer(text):
-        add(Quantity(0.5, "ratio", "절반", approx=_approx(text, match.start(), match.end()), step=0.01,
+        approx = _approx(text, match.start(), match.end())
+        # "절반 이상·절반이 넘게" = 50%부터 넉넉히(75% 앞까지), "절반" = 45~55%
+        add(Quantity(0.5, "ratio", "절반", approx=approx, step=0.25 if approx in ("over", "under") else 0.1,
                      start=match.start(), end=match.end()))
     for match in _TIMES.finditer(text):
         if free(*match.span()):
@@ -317,6 +323,8 @@ def extract(text: str) -> list[Quantity]:
                     add(Quantity(float(year_now - value), "year", raw + " 전", approx="about", step=max(step, 2.0),
                                  start=start, end=stop))
                 continue
+            if value == 1 and after.startswith(("에 ", "당", "마다")):
+                continue  # "1년에 약 2억 잔"
             duration = over or after.startswith(("간", " 동안", "동안", "째", " 만에", "만에", "이 걸", " 걸", "이나", "씩"))
             if has_digit and 1000 <= value <= 2999 and value.is_integer() and not duration and "," not in phrase:
                 add(Quantity(value, "year", raw, approx=approx, start=start, end=stop))
@@ -324,6 +332,10 @@ def extract(text: str) -> list[Quantity]:
                 add(Quantity(value, "years", raw, approx=approx, step=step, start=start, end=stop))
             continue
         unit_text, unit_end = _match_unit(text, at)
+        if value == 1 and unit_text and _UNITS[unit_text][0][0] in ("s", "day", "month") and \
+                text[unit_end:].lstrip().startswith(("에 ", "당", "마다")):
+            taken.append((start, unit_end))
+            continue  # "1초에 0.5m", "1시간당"의 1은 비율의 분모다(값이 아니다)
         if not unit_text:
             if not has_digit:
                 continue  # 숫자 없는 '천'·'만'은 뒤에 단위·세는 말이 있을 때만
@@ -361,9 +373,11 @@ def _close(q: Quantity, f: Quantity, q_value: float, f_value: float) -> bool:
         return True
     approx = q.approx or ("about" if f.approx else "")
     step = max(q.step, f.step if f.approx else 0.0)
-    rel = 0.0 if "year" in (q.unit, f.unit) else abs(q_value) * 0.05  # 연도에 5%(약 100년)는 맞지 않다
-    if approx == "about":
-        return abs(q_value - f_value) <= max(step / 2, rel) + eps
+    year = "year" in (q.unit, f.unit)
+    rel = 0.0 if year else abs(q_value) * 0.05  # 연도에 5%(약 100년)는 맞지 않다
+    if approx == "about":  # 끝자리 단위의 반, 다만 10%를 넘지 않게("약 100만 명"이 145만 명을 덮지 않게)
+        cap = math.inf if year else abs(q_value) * 0.1
+        return abs(q_value - f_value) <= min(step / 2, cap) + eps
     if approx == "over":
         return q_value - eps <= f_value < q_value + max(step, rel) - eps
     if approx == "under":
@@ -393,8 +407,11 @@ def claim_quantities(claim: dict) -> list[Quantity]:
         joined = value if not unit or value.endswith(unit) else f"{value}{unit}"
         if str(claim.get("kind")) == "year" and unit in ("", "년") and re.fullmatch(r"\d{3,4}", value):
             joined = f"{value}년"
+        elif unit == "년" and str(claim.get("kind")) != "year":
+            joined = f"{value}년간"  # 연도가 아닌 햇수("1200년" 된 절)
         found += extract(joined)
     found += extract(str(claim.get("text") or ""))
+    found += extract(str(claim.get("basis") or ""))  # 기준("2024년 기준")도 대본 모델이 보는 값이다
     return found
 
 
@@ -477,25 +494,40 @@ def _corpus(claims: list[dict], extra: list[str]) -> str:
     return norm(" ".join(parts))
 
 
-def compare(scenes: list[dict], claims: list[dict], topic: str = "", title: str = "") -> Comparison:
-    """대본의 숫자·연도·이름·센 표현을 사실 목록과 글자로 대조한다(AI 호출 없음)."""
+def _without(text: str, fixed: list[str]) -> str:
+    """고정 첫마디·맺음말(사용자가 정한 말)은 대조하지 않는다."""
+    for phrase in fixed:
+        phrase = " ".join(plain_text(str(phrase or "")).split())
+        if phrase:
+            text = " ".join(plain_text(text).split()).replace(phrase, " ")
+    return text
+
+
+def compare(scenes: list[dict], claims: list[dict], topic: str = "", title: str = "",
+            fixed: list[str] | None = None) -> Comparison:
+    """대본의 숫자·연도·이름·센 표현을 사실 목록과 글자로 대조한다(AI 호출 없음).
+
+    가리킨 사실 밖의 값: 단위까지 같은 다른 사실의 값이면 그 사실 번호를 장면에 이어 준다(사람이 번호를 고칠 수 없어서).
+    단위 없는 수는 잇지 않고 빨강(어느 사실의 '3'인지 알 수 없다)."""
     result = Comparison()
     by_id = {str(c.get("id")): c for c in claims if c.get("id")}
     all_q = {cid: claim_quantities(c) for cid, c in by_id.items()}
     corpus = _corpus(claims, [topic, title])
+    chosen = extract(clean(f"{topic} {title}"))  # 사람이 고른 주제·제목 속 수는 그 사람이 승인한 말이다
     for index, scene in enumerate(scenes, start=1):
         n = int(scene.get("n") or index)
-        text = str(scene.get("text") or "")
+        text = _without(str(scene.get("text") or ""), fixed or [])
         own = [str(c) for c in (scene.get("claim_ids") or []) if str(c) in by_id]
         result.used.update(own)
         own_q = [q for cid in own for q in all_q[cid]]
         spans = _year_spans(own_q)
         for q in extract(text):
-            if any(same(q, f) for f in own_q):
+            if any(same(q, f) for f in own_q) or any(q.raw == f.raw for f in chosen):
                 continue
             if q.unit == "years" and not q.approx and any(abs(q.value - s) < 1e-9 for s in spans):
                 continue  # "3년 걸려"(착공 1970 · 준공 1973)
-            other = next((cid for cid, qs in all_q.items() if cid not in own and any(same(q, f) for f in qs)), None)
+            other = None if not q.unit else next(
+                (cid for cid, qs in all_q.items() if cid not in own and any(f.unit and same(q, f) for f in qs)), None)
             if other:
                 result.links.setdefault(n, []).append(other)
                 own.append(other)
@@ -607,7 +639,7 @@ def color_claim(claim: dict, sources: dict[str, dict], verdict: dict | None, ext
 
 
 def apply(research: dict, scenes: list[dict], verdicts: dict | None = None, topic: str = "", title: str = "",
-          keep_confirmed: bool = True) -> tuple[dict, list[dict]]:
+          keep_confirmed: bool = True, fixed: list[str] | None = None) -> tuple[dict, list[dict]]:
     """색을 매긴 research와(사실 번호를 이은) scenes를 새로 돌려준다.
 
     verdicts가 None이면 지난 검증의 다른 모델 판정(claims[].model)을 그대로 쓴다(사람이 문장을 고친 뒤 코드 대조만 다시).
@@ -616,7 +648,7 @@ def apply(research: dict, scenes: list[dict], verdicts: dict | None = None, topi
     sources = {str(s.get("id")): s for s in (research.get("sources") or []) if isinstance(s, dict)}
     claims = [dict(c) for c in (research.get("claims") or []) if isinstance(c, dict)]
     scenes = [dict(s) for s in scenes or []]
-    comparison = compare(scenes, claims, topic, title)
+    comparison = compare(scenes, claims, topic, title, fixed)
     for index, scene in enumerate(scenes, start=1):
         n = int(scene.get("n") or index)
         if comparison.links.get(n):

@@ -279,6 +279,8 @@ def finish_research(data: dict) -> dict:
             quote = _text((e or {}).get("quote"), 300)
             if sid and quote and sid not in {x["source_id"] for x in evidence}:
                 evidence.append({"source_id": sid, "quote": quote, "value": _text(e.get("value"), 60)})
+        if not evidence:  # 근거 구절이 없는 사실은 대본에 주지 않는다(검증할 길이 없다)
+            continue
         claims.append({
             "id": f"c{len(claims) + 1}", "text": _text(item.get("text"), 200),
             "kind": item.get("kind") if item.get("kind") in CLAIM_KINDS else "other",
@@ -315,7 +317,7 @@ def fake_research(topic: str) -> dict:
                           {"source_id": "b", "quote": "처음 나온 해는 1973년이다", "value": "1973년"}]},
             {"text": "길이는 120m다", "kind": "number", "value": "120", "unit": "m", "basis": "전체 길이",
              "evidence": [{"source_id": "a", "quote": "전체 길이는 120m", "value": "120m"},
-                          {"source_id": "b", "quote": "길이 120미터", "value": "120미터"}]},
+                          {"source_id": "b", "quote": "다리의 총길이는 120미터이다", "value": "120미터"}]},
         ],
         "notes": "가짜 조사입니다.",
     })
@@ -398,6 +400,12 @@ def scene_seconds(text: str) -> float:
     return round(max(1.5, _nonspace(text) / CHARS_PER_SECOND), 1)
 
 
+def fixed_phrases(options: dict | None) -> list[str]:
+    """[여는 말, 맺는 말](설정에 정한 고정 문구, 없으면 빈 글자). 검증은 이 문구 속 숫자를 대조하지 않는다."""
+    options = options or {}
+    return [_text(options.get("opening"), OPENING_MAX), _text(options.get("closing"), CLOSING_MAX)]
+
+
 def fit_scenes(data: dict, claim_ids: set[str], scenes_max: int, options: dict | None = None, image_on: bool = False,
                target_seconds: int = 60) -> list[dict]:
     """AI 대본을 장면 꼴로 맞춘다(클립 해설형 #61과 같은 방식: 자르지 않는다).
@@ -421,8 +429,7 @@ def fit_scenes(data: dict, claim_ids: set[str], scenes_max: int, options: dict |
         names = [_text(x, 60) for x in (scene.get("names") or []) if _text(x, 60)] if isinstance(scene.get("names"), list) else []
         scenes.append({"text": tidy_breaks(" ".join(scene["text"].split())), "claim_ids": list(dict.fromkeys(ids)),
                        "names": names[:6], "visual": {"kind": kind, "action": _text(visual.get("action"), 400)}})
-    opening = _text(options.get("opening"), OPENING_MAX)
-    closing = _text(options.get("closing"), CLOSING_MAX)
+    opening, closing = fixed_phrases(options)
     if opening and not plain_text(scenes[0]["text"]).replace(" ", "").startswith(plain_text(opening).replace(" ", "")):
         scenes.insert(0, {**scenes[0], "text": opening, "claim_ids": [], "names": []})
     if closing and not plain_text(scenes[-1]["text"]).replace(" ", "").endswith(plain_text(closing).replace(" ", "")):

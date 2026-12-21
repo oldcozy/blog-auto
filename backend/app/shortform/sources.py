@@ -16,13 +16,14 @@ import ipaddress
 import re
 import socket
 import ssl
+import threading
 import time
 import zlib
 from dataclasses import dataclass
 from html import unescape
 from html.parser import HTMLParser
 from typing import Callable
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import quote, urljoin, urlsplit
 
 from app.config import get_settings
 from app.shortform.factcheck import norm
@@ -132,6 +133,7 @@ def check_url(url: str, resolver: Resolver = resolve, allow_ip: Callable[[str], 
     if not all(allow_ip(ip) for ip in ips):
         raise UnsafeURL("내부·사설 주소는 열지 않아요")
     target = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
+    target = quote(target, safe="/?&=%:@!$'()*+,;~-._")  # 한글 경로·검색어는 퍼센트 꼴로(이미 바꾼 %xx는 그대로)
     return scheme, host, port, target, ips[0]
 
 
@@ -165,7 +167,7 @@ def _read(response, deadline: float, limit: int) -> tuple[bytes, bool]:
     while size <= limit:
         if time.monotonic() > deadline:
             raise TimeoutError("시간 초과")
-        chunk = response.read(min(65536, limit + 1 - size))
+        chunk = response.read1(min(65536, limit + 1 - size))
         if not chunk:
             break
         chunks.append(chunk)
@@ -209,40 +211,44 @@ class _TextParser(HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=True)
         self.parts: list[str] = []
+        self.head: list[str] = []  # 제목·설명(정규식 대신 여기서 모은다: 큰 쪽에서 정규식이 오래 걸리지 않게)
         self.skip = 0
+        self.in_title = False
 
     def handle_starttag(self, tag, attrs):
+        if tag == "title":
+            self.in_title = True
+        if tag == "meta":
+            values = {k.lower(): (v or "") for k, v in attrs if k}
+            if values.get("name", values.get("property", "")).lower() in ("description", "og:description"):
+                self.head.append(values.get("content", ""))
         if tag in self.SKIP:
             self.skip += 1
         elif tag in ("br", "p", "div", "li", "tr", "td", "th", "h1", "h2", "h3", "h4", "section", "article"):
             self.parts.append(" ")
 
     def handle_endtag(self, tag):
+        if tag == "title":
+            self.in_title = False
         if tag in self.SKIP and self.skip:
             self.skip -= 1
 
     def handle_data(self, data):
-        if not self.skip:
+        if self.in_title:
+            self.head.append(data)
+        elif not self.skip:
             self.parts.append(data)
 
 
 def page_text(html: str) -> str:
     """HTML → 보이는 글(스크립트·스타일 빼고, 띄어쓰기 모음). 제목(title)과 설명(meta description)도 넣는다."""
-    head = []
-    title = re.search(r"<title[^>]*>(.*?)</title>", html, re.IGNORECASE | re.DOTALL)
-    if title:
-        head.append(unescape(title.group(1)))
-    for match in re.finditer(r"<meta[^>]+(?:name|property)=[\"'](?:og:)?description[\"'][^>]*>", html, re.IGNORECASE):
-        content = re.search(r"content=[\"']([^\"']*)", match.group(0), re.IGNORECASE)
-        if content:
-            head.append(unescape(content.group(1)))
     parser = _TextParser()
     try:
         parser.feed(html)
         parser.close()
     except Exception:  # 깨진 HTML: 읽은 데까지
         pass
-    return " ".join(" ".join([*head, *parser.parts]).split())
+    return " ".join(unescape(" ".join([*parser.head, *parser.parts])).split())
 
 
 def fetch(url: str, *, resolver: Resolver = resolve, allow_ip: Callable[[str], bool] = is_public_ip,
@@ -251,6 +257,7 @@ def fetch(url: str, *, resolver: Resolver = resolve, allow_ip: Callable[[str], b
     page = Page(url=url)
     deadline = time.monotonic() + timeout
     current = url
+    expired = threading.Event()
     try:
         for hop in range(max_redirects + 1):
             scheme, host, port, target, ip = check_url(current, resolver, allow_ip)
@@ -258,6 +265,11 @@ def fetch(url: str, *, resolver: Resolver = resolve, allow_ip: Callable[[str], b
             if left <= 0:
                 raise TimeoutError("시간 초과")
             conn = _connection(scheme, host, port, ip, left)
+            # 소켓 시간 제한은 받을 때마다 다시 시작해서, 1바이트씩 천천히 보내는 쪽은 그것만으로 못 막는다.
+            # 마감 시각에 연결을 끊는 감시를 둔다(헤더 읽기·본문 읽기 모두)
+            watchdog = threading.Timer(left, _cut, args=(conn, expired))
+            watchdog.daemon = True
+            watchdog.start()
             try:
                 conn.request("GET", target, headers={
                     "Host": host if port == PORTS[scheme] else f"{host}:{port}",
@@ -267,7 +279,7 @@ def fetch(url: str, *, resolver: Resolver = resolve, allow_ip: Callable[[str], b
                 response = conn.getresponse()
                 page.status = response.status
                 if response.status in (301, 302, 303, 307, 308):
-                    location = response.getheader("Location") or ""
+                    location = _header_text(response.getheader("Location") or "")
                     if not location:
                         raise ValueError("이동할 주소가 없는 redirect")
                     if hop >= max_redirects:
@@ -292,6 +304,7 @@ def fetch(url: str, *, resolver: Resolver = resolve, allow_ip: Callable[[str], b
                 page.text = text if "text/plain" in content_type else page_text(text)
                 return page
             finally:
+                watchdog.cancel()
                 conn.close()
         raise ValueError("redirect가 너무 많아요")
     except UnsafeURL as exc:
@@ -300,14 +313,35 @@ def fetch(url: str, *, resolver: Resolver = resolve, allow_ip: Callable[[str], b
         page.fail, page.error = FAIL_MISSING, str(exc)
     except (TimeoutError, socket.timeout):
         page.fail, page.error = FAIL_ERROR, f"{int(timeout)}초 안에 열리지 않았어요"
-    except (OSError, ssl.SSLError, http.client.HTTPException, ValueError) as exc:
+    except (OSError, ssl.SSLError, http.client.HTTPException, ValueError, zlib.error, UnicodeError) as exc:
         page.fail, page.error = FAIL_ERROR, f"열지 못했어요({type(exc).__name__}: {str(exc)[:120]})"
+    if expired.is_set() and page.fail in ("", FAIL_ERROR):
+        page.fail, page.error, page.text = FAIL_ERROR, f"{int(timeout)}초 안에 다 읽지 못했어요", ""
     return page
+
+
+def _cut(conn: http.client.HTTPConnection, expired: threading.Event) -> None:
+    expired.set()
+    sock = conn.sock
+    if sock is not None:
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+
+def _header_text(value: str) -> str:
+    """http.client는 헤더를 latin-1로 읽는다. UTF-8로 보낸 한글 주소를 되살린다."""
+    try:
+        return value.encode("latin-1").decode("utf-8")
+    except (UnicodeEncodeError, UnicodeDecodeError):
+        return value
 
 
 # ---------- 구절 대조 ----------
 
 _ELLIPSIS = re.compile(r"…|\.{3,}|⋯")
+QUOTE_MIN = 8  # 이보다 짧은 구절("1973년")은 어느 쪽에나 있을 수 있어 확인으로 치지 않는다(띄어쓰기·부호 빼고)
 
 
 def quote_found(quote: str, text: str) -> bool:
@@ -315,7 +349,7 @@ def quote_found(quote: str, text: str) -> bool:
     page = norm(text)
     parts = [norm(p) for p in _ELLIPSIS.split(str(quote or ""))]
     parts = [p for p in parts if p]
-    if not parts or not page:
+    if not parts or not page or sum(len(p) for p in parts) < QUOTE_MIN:
         return False
     at = 0
     for part in parts:
@@ -343,7 +377,10 @@ def open_sources(research: dict, fetcher: Fetcher | None = None) -> dict:
             source.update(opened=False, fail=FAIL_ERROR, error=f"출처가 많아 {MAX_SOURCES}개까지만 열어 봤어요", status=0)
             texts[sid] = None
             continue
-        page = fetcher(str(source.get("url") or ""))
+        try:
+            page = fetcher(str(source.get("url") or ""))
+        except Exception as exc:  # 출처 하나 때문에 검증 전체를 버리지 않는다
+            page = Page(str(source.get("url") or ""), fail=FAIL_ERROR, error=f"열지 못했어요({type(exc).__name__})")
         source.update(opened=page.opened, fail=page.fail, error=page.error, status=page.status,
                       read_at=_now().isoformat(), truncated=page.truncated)
         texts[sid] = page.text if page.opened and page.fail != FAIL_NOT_TEXT else None

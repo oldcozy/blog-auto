@@ -5,6 +5,8 @@
 
 import http.server
 import threading
+import time
+import zlib
 from datetime import datetime, timezone
 
 import pytest
@@ -79,7 +81,8 @@ def test_approx_markers():
     ("1973년", "1970년대", False),  # 사실보다 자세한 값은 지어낸 것
     ("절반", "50%", True),
     ("절반", "40%", False),
-    ("3분의 1", "33.3%", False),  # 어림 표시 없이 33.3%와 1/3은 다르다
+    ("3분의 1", "33.3%", True),  # 분수는 그 자체로 어림말(3분의 1 ≈ 33%)
+    ("3분의 1", "40%", False),
     ("약 3분의 1", "33%", True),
     ("두 배", "2배", True),
     ("19세기", "1876년", True),
@@ -267,7 +270,10 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):  # noqa: N802
         self.server.hits.append((self.headers.get("Host"), self.path))  # 답하기 전에 적는다(시험이 먼저 세지 않게)
-        status, headers, body = self.routes.get(self.path, (404, {}, b"no"))
+        route = self.routes.get(self.path, (404, {}, b"no"))
+        if callable(route):
+            return route(self)
+        status, headers, body = route
         self.send_response(status)
         for key, value in headers.items():
             self.send_header(key, value)
@@ -315,7 +321,8 @@ def test_fetch_reads_text_and_finds_quotes(server, monkeypatch):
     assert page.opened and page.status == 200 and "준공" in page.text and "1999" not in page.text
     assert sources.quote_found("이 다리는 1973년 10월에 준공되었다", page.text)
     assert sources.quote_found("이 다리는 … 준공되었다.", page.text)
-    assert sources.quote_found("길이 1200m", page.text)  # 쉼표·띄어쓰기 무시
+    assert sources.quote_found("준공되었다. 길이 1200m", page.text)  # 쉼표·띄어쓰기 무시
+    assert not sources.quote_found("길이 1200m", page.text)  # 너무 짧은 구절은 확인으로 치지 않는다
     assert not sources.quote_found("1975년 10월에 준공", page.text)
     assert server.hits[-1] == ("good.test", "/a")  # 이름으로 요청하고(기본 포트라 Host에 포트 없음), 연결은 확인한 IP로
     assert "준공 연도 1973" in sources.fetch(f"http://good.test:{port}/euc", resolver=resolver, allow_ip=allow).text
@@ -358,7 +365,7 @@ def test_open_sources_marks_found_and_failures():
     research = {
         "sources": [{"id": "s1", "url": "https://a.example/1"}, {"id": "s2", "url": "https://b.example/2"},
                     {"id": "s3", "url": "https://c.example/3"}],
-        "claims": [{"id": "c1", "evidence": [{"source_id": "s1", "quote": "1973년 준공"},
+        "claims": [{"id": "c1", "evidence": [{"source_id": "s1", "quote": "이 다리는 1973년 준공"},
                                              {"source_id": "s2", "quote": "없는 구절"},
                                              {"source_id": "s3", "quote": "1973"}]}],
     }
@@ -377,3 +384,125 @@ def test_upper_bound_is_not_a_superlative():
     assert factcheck.strong_words("손잡이는 최대 2%까지 빨라요") == []
     assert factcheck.strong_words("국내 최대 규모예요") == ["국내 최대"]
     assert _q("최대 2%").approx == "under"
+
+
+# ---------- 검토에서 나온 거짓 빨강·거짓 통과 ----------
+
+@pytest.mark.parametrize("text, value, unit", [
+    ("한 잔에 4천500원", 4500, "won"),
+    ("1만 2000명", 12000, "n:명"),
+    ("삼분의 일이 남아요", 1 / 3, "ratio"),
+])
+def test_more_korean_numbers(text, value, unit):
+    q = _q(text)
+    assert abs(q.value - value) < 1e-6 and q.unit == unit
+
+
+@pytest.mark.parametrize("text", ["이 분의 이야기예요", "여기 사람 2명이 여러 번 왔어요"])
+def test_words_that_look_like_numbers(text):
+    found = extract(text)
+    assert all(q.approx != "over" for q in found)  # '여기·여러'는 '~여'(넘음)가 아니다
+    assert all(q.unit != "ratio" for q in found)  # '이 분의'는 분수가 아니다
+
+
+def test_half_over_and_rate_denominators():
+    assert _q("절반 이상이에요").approx == "over"
+    assert same(_q("절반 이상이에요"), _q("62%"))
+    assert [q.raw for q in extract("1년에 약 2억 잔을 팔아요")] == ["2억 잔"]  # '1년에'는 비율의 분모
+    assert [q.raw for q in extract("1초에 0.5m씩 움직여요")] == ["0.5m"]
+    assert not same(_q("약 120m"), _q("100m"))  # '약'은 반올림 자리 안만(20%나 벗어나면 다름)
+
+
+def test_basis_and_duration_numbers_are_fact_values():
+    claims = [{"id": "c1", "text": "2024년 기준 하루 이용객은 3만 명이다", "kind": "number", "value": "3만", "unit": "명",
+               "basis": "2024년 기준"},
+              {"id": "c2", "text": "1200여 년 된 절", "kind": "number", "value": "1200", "unit": "년", "basis": ""}]
+    result = factcheck.compare([_scene(1, "2024년 기준 하루 3만 명이 와요", ["c1"]),
+                                _scene(2, "1200여 년 동안 이어졌죠", ["c2"])], claims)
+    assert result.issues == []
+
+
+def test_auto_link_needs_a_unit_and_skips_fixed_phrases_and_topic():
+    claims = [{"id": "c1", "text": "계단은 3층이다", "kind": "number", "value": "3", "unit": "층"}]
+    result = factcheck.compare([_scene(1, "딱 3가지만 기억하세요")], claims)
+    assert [(i.text, i.color) for i in result.issues] == [("3가지", RED)]  # 단위가 다른 '3'을 c1에 잇지 않는다
+    result = factcheck.compare([_scene(1, "3층까지 올라가요")], claims)
+    assert result.issues == [] and result.links == {1: ["c1"]}  # 단위까지 같으면 잇는다
+    fixed = ["오늘의 1분 상식!"]
+    result = factcheck.compare([_scene(1, "오늘의 1분 상식! 손잡이 이야기예요")], claims, fixed=fixed)
+    assert result.issues == []  # 설정에 정한 고정 첫마디 속 숫자는 대조하지 않는다
+    result = factcheck.compare([_scene(1, "생활 속 비밀 2편이에요")], claims, title="생활 속 비밀 2편")
+    assert result.issues == []  # 사람이 고른 제목 속 숫자
+
+
+# ---------- 출처 열기: 검토에서 나온 것 ----------
+
+def test_page_text_reads_title_and_description_without_regex():
+    html = ('<html><head><title>다리 소개</title><meta name="description" content="1973년에 지은 다리">'
+            '<meta property="og:description" content="길이 1,200m"></head><body>본문</body></html>')
+    text = sources.page_text(html)
+    assert "다리 소개" in text and "1973년에 지은 다리" in text and "길이 1,200m" in text and "본문" in text
+    started = time.monotonic()
+    sources.page_text("<meta name='description' " + "a=b " * 200_000)  # 닫히지 않은 큰 태그도 금방 끝난다
+    assert time.monotonic() - started < 5
+
+
+def test_quote_must_be_long_enough():
+    assert not sources.quote_found("1973", "이 다리는 1973년에 지었다")
+    assert sources.quote_found("다리는 1973년에 지었", "이 다리는 1973년에 지었다")
+
+
+def _slow(handler):
+    handler.send_response(200)
+    handler.send_header("Content-Type", "text/plain; charset=utf-8")
+    handler.end_headers()
+    try:
+        for _ in range(60):  # 0.1초마다 1바이트: 받을 때마다 소켓 시간 제한이 다시 시작돼 그것만으로는 안 끊긴다
+            handler.wfile.write(b"a")
+            handler.wfile.flush()
+            time.sleep(0.1)
+    except OSError:
+        pass
+
+
+def test_fetch_hard_deadline_for_slow_pages(server, monkeypatch):
+    port, resolver, allow = _local(server, monkeypatch)
+    _Handler.routes = {"/slow": _slow}
+    started = time.monotonic()
+    page = sources.fetch(f"http://good.test:{port}/slow", resolver=resolver, allow_ip=allow, timeout=1)
+    assert time.monotonic() - started < 3
+    assert not page.opened and page.fail == sources.FAIL_ERROR and "1초" in page.error
+
+
+def test_fetch_bad_gzip_is_a_plain_failure(server, monkeypatch):
+    port, resolver, allow = _local(server, monkeypatch)
+    _Handler.routes = {"/z": (200, {"Content-Type": "text/html", "Content-Encoding": "gzip"}, b"not gzip at all")}
+    page = sources.fetch(f"http://good.test:{port}/z", resolver=resolver, allow_ip=allow)
+    assert page.fail == sources.FAIL_ERROR
+    good = zlib.compress("압축한 본문 1973년".encode("utf-8"))
+    _Handler.routes = {"/d": (200, {"Content-Type": "text/plain; charset=utf-8", "Content-Encoding": "deflate"}, good)}
+    assert "1973" in sources.fetch(f"http://good.test:{port}/d", resolver=resolver, allow_ip=allow).text
+
+
+def test_fetch_korean_path_and_redirect(server, monkeypatch):
+    port, resolver, allow = _local(server, monkeypatch)
+    korean = "/%EB%8B%A4%EB%A6%AC"  # /다리
+    _Handler.routes = {
+        korean: (200, {"Content-Type": "text/plain; charset=utf-8"}, "다리 본문".encode("utf-8")),
+        "/go": (302, {"Location": "/다리".encode("utf-8").decode("latin-1")}, b""),  # UTF-8 그대로 보낸 주소
+    }
+    page = sources.fetch(f"http://good.test:{port}/다리", resolver=resolver, allow_ip=allow)
+    assert page.opened and "다리 본문" in page.text
+    page = sources.fetch(f"http://good.test:{port}/go", resolver=resolver, allow_ip=allow)
+    assert page.opened and server.hits[-1] == ("good.test", korean)
+
+
+def test_open_sources_survives_a_broken_fetcher():
+    research = {"sources": [{"id": "s1", "url": "https://a.example/1"}],
+                "claims": [{"id": "c1", "evidence": [{"source_id": "s1", "quote": "아무 구절이나 길게"}]}]}
+
+    def broken(url):
+        raise RuntimeError("boom")
+
+    opened = sources.open_sources(research, broken)
+    assert opened["sources"][0]["fail"] == sources.FAIL_ERROR and opened["claims"][0]["evidence"][0]["found"] is None
