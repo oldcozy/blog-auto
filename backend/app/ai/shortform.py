@@ -46,7 +46,9 @@ DEFAULT_INTERESTS = (
 
 # 대본 꼴(이슈 #67 레퍼런스 실측): 말 속도 약 7.2자/초(공백 제외) → 60초 ≈ 430자, 장면 12~15개(컷 4~5초)
 CHARS_PER_SECOND = 7.2
-SCENE_TEXT_MAX = 40  # 장면(컷 하나) 글 상한, 띄어쓰기 포함·강조 표시 빼고. 4~5초 ≈ 공백 빼고 30~36자
+# 장면(컷 하나) 글 상한, 띄어쓰기 포함·강조 표시 빼고. 430자를 장면 14개에 나누면 장면마다 공백 빼고 약 31자(띄어쓰기 넣어 약 38자,
+# 4~5초)라 여유를 둔다. limits.TEXT_MAX(26, 클립 해설형 값)로는 16장면에 약 340자(47초)밖에 못 담는다
+SCENE_TEXT_MAX = 48
 SCENES_LOW = 12  # 지시문에서 바라는 장면 수 범위
 KEYWORDS_MAX = 4  # ==핵심어== 영상 전체에서
 LENGTH_SLACK = 1.1  # 목표 길이의 10%까지는 받아 준다
@@ -366,7 +368,7 @@ def build_script_prompt(topic: str, title: str, angle: str, research_data: dict,
 [말투·꼴] (레퍼런스 10편 실측)
 - 합니다체를 바탕으로 "~거든요", "~죠"를 섞어 말하듯 씁니다. 짧은 문장, 한 장면에 한 생각.
 - 전체 길이: 공백 빼고 약 {chars}자(60초, 1초에 약 {CHARS_PER_SECOND}자). {round(chars * LENGTH_SLACK)}자를 넘지 않습니다.
-- 장면 {low}~{scenes_target}개(최대 {scenes_max}개), 장면 하나는 4~5초 분량으로 {SCENE_TEXT_MAX}자 이하(띄어쓰기 포함).
+- 장면 {low}~{scenes_target}개(최대 {scenes_max}개), 장면 하나는 4~5초 분량으로 띄어쓰기 포함 35~40자 안팎({SCENE_TEXT_MAX}자 이하).
 - 첫 장면 첫 문장에서 바로 대상을 보여 주고 궁금증을 겁니다(인사·자기소개 없이). 마지막 장면은 한 문장으로 맺고 문장 끝(다·요·죠)으로 끝냅니다.
 {('- 첫 장면 글은 정확히 "' + opening + '"로 시작합니다.' + chr(10)) if opening else ''}{('- 마지막 장면 글은 정확히 "' + closing + '"로 끝냅니다.' + chr(10)) if closing else ''}- 자막 끊는 자리는 " / "로 표시할 수 있습니다. 핵심어 2~{KEYWORDS_MAX}개만 ==핵심어==로 감쌉니다(영상 전체에서).
 

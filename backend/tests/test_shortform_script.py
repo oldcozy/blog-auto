@@ -323,7 +323,7 @@ def _answer(texts, **visual):
 
 
 def test_fit_splits_long_scene_without_cutting():
-    long = "이건 아주 긴 장면 글이라서 한 컷에 다 넣으면 자막이 넘치고 / 읽기도 어렵거든요."
+    long = "이건 아주 긴 장면 글이라서 한 컷에 다 넣으면 자막이 넘치고 / 읽기도 어렵고 말하는 시간도 너무 길어지거든요."
     scenes = writer.fit_scenes(_answer(["처음이에요.", long, "끝이에요."]), {"c1"}, 16)
     joined = " ".join(s["text"] for s in scenes[1:-1]).replace(" / ", " ")
     assert len(scenes) > 3 and joined.replace(" ", "") == long.replace(" / ", " ").replace(" ", "")

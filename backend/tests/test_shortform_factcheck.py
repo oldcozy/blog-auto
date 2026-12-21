@@ -370,3 +370,10 @@ def test_open_sources_marks_found_and_failures():
     assert [s["opened"] for s in opened["sources"]] == [True, True, False]
     assert opened["sources"][2]["fail"] == "missing" and opened["sources"][0]["read_at"]
     assert research["sources"][0].get("opened") is None  # 받은 것은 바꾸지 않는다
+
+
+def test_upper_bound_is_not_a_superlative():
+    """'최대 2%'는 허용 범위(상한)이지 '최대 규모' 같은 센 표현이 아니다."""
+    assert factcheck.strong_words("손잡이는 최대 2%까지 빨라요") == []
+    assert factcheck.strong_words("국내 최대 규모예요") == ["국내 최대"]
+    assert _q("최대 2%").approx == "under"
