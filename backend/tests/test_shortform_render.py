@@ -240,7 +240,9 @@ def test_card_scene_uses_drawn_card_file_when_present(tmp_path):
     """#82가 그린 카드 그림(visual.path)이 있으면 그 파일 그대로(사용자가 고친 문구), 없을 때만 장면 글로 그린다([메인] 1)."""
     _font_or_skip()
     folder = _sf_folder(9003)
-    drawn = _photo(folder / "scene-1-abc.png", "crimson", (1080, 1920))
+    from app.shortform import cards
+
+    drawn = cards.save(cards.CardText("300미터", "사람이 고친 문구"), folder / "scene-1-abc.png")  # #82가 그린 카드
     scenes = [{"n": 1, "text": "높이는 ==300미터==", "seconds": 2.0, "visual": {"kind": "card"}},
               {"n": 2, "text": "그냥 글", "seconds": 2.0, "visual": {"kind": "card"}}]
     visuals = {1: jobs.Visual(models.SF_ASSET_CARD, _relative(drawn), 0.0), 2: jobs.Visual(models.SF_ASSET_CARD, "", 0.0)}
