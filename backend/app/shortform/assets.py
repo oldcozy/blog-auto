@@ -1,0 +1,459 @@
+"""숏폼 장면 그림·영상 조각 올리기·바꾸기·빼기, 글자 카드, [지시문 복사], 영상 조각 길이 맞추기 계획(이슈 #75).
+
+12-21 사용자 결정: 1단계 화면은 생성 영상 중심이다. 사용자가 Flow(Omni Flash)·Gemini 앱에서 장면마다 영상 조각·그림을
+손으로 만들어 올리고, 모자란 장면은 써봄 글자 카드로 채운다. 바깥 그림·영상 API는 부르지 않는다.
+
+- 장면 하나에 살아 있는 것은 하나(그림 upload, 영상 조각 upload_video, 글자 카드 card, AI 그림 gen_image). 바꾸면 예전 줄은
+  rejected로 남기고(비용 기록과 짝), 사용자가 올린 파일·카드 파일은 지운다(AI 그림 파일은 둔다).
+- 그림·영상을 바꿀 수 있는 때(EDIT_STATES): 승인 ② 뒤 사람 차례인 '그림·목소리 고르기', 그리고 영상 확인.
+  영상 확인에서 바꾸면 '그림·목소리 고르기'로 돌아가 승인 ③만 풀리고 예전 영상·오류를 비운다(이슈 #75 [메인] 댓글).
+  완성(approved)된 편은 바꿀 수 없다(409, 목소리 #80 _voice_editable과 같은 정책).
+- 올릴 때 검사: 형식(그림 jpg/png/webp, 영상 mp4/mov/webm, 확장자 + 파일 머리), 크기(클립 업로드와 같은 값,
+  app/clips/media.py PHOTO_MAX_MB·MEDIA_MAX_MB), 영상은 ffprobe로 길이·해상도(회전 반영)를 읽는다.
+  세로가 아니거나 1080×1920보다 작으면 받기는 하되 경고(quality_warnings)를 남긴다.
+- 경고·해상도는 표에 칸을 늘리지 않으려고 shortforms.options["asset_meta"][<그림 id>]에 둔다.
+- 영상 조각이 장면보다 짧으면 마지막 프레임을 멈춰 채우고, 길면 앞부분만 쓴다(plan_video). 렌더(이슈 #5)는
+  jobs.RenderJob.plans와 Visual.plan(실제 장면 길이)을 쓴다. clips/render.py video_chain이 이미 그렇게 자르고 채운다.
+"""
+
+import json
+import logging
+import subprocess
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+from typing import BinaryIO
+
+from app import images, models
+from app.clips import media as clip_media
+from app.config import get_settings
+from app.shortform import cards, jobs, limits, states
+from app.timeutil import now as _now
+
+logger = logging.getLogger("app")
+
+IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
+VIDEO_EXTENSIONS = {".mp4", ".mov", ".webm"}
+IMAGE_MAX_PX = clip_media.PHOTO_MAX_PX  # 긴 변 2560(9:16을 꽉 채우기에 넉넉하다)
+TARGET_W, TARGET_H = 1080, 1920
+VIDEO_MAX_SECONDS = clip_media.MAX_SECONDS  # 한 장면 조각으로 60초면 넉넉하다(Flow 조각은 8초 안팎)
+FREEZE_WARN_SECONDS = 1.0  # 이보다 오래 멈춰 있으면 알려 준다
+PROBE_TIMEOUT = 60
+META_KEY = "asset_meta"
+STYLE_KEY = "visual_style"
+STYLE_MAX = 500
+CHUNK = clip_media.CHUNK
+EDIT_STATES = (models.SF_VOICE_WAIT, models.SF_FINAL_REVIEW)
+
+SMALL_WARNING = "해상도가 {w}×{h}로 1080×1920보다 작아 흐릴 수 있어요"
+NOT_VERTICAL_WARNING = "세로(9:16) {what}이 아니에요({w}×{h}). 화면에 꽉 차지 않거나 잘릴 수 있어요"
+# [지시문 복사]에 붙는 고정 문구(설계 6-5: 그림 속 글자는 만들지 않는다, 기준 그림으로 화풍을 잡는다)
+FIXED_VIDEO = ("세로 9:16(1080×1920) 영상, 약 {seconds}초. 기준 그림과 같은 화풍·색감·등장 인물·물건 모양을 그대로 유지. "
+               "화면에 글자·숫자·간판·로고·자막을 넣지 않음. 실제 인물의 얼굴을 닮게 하지 않음.")
+FIXED_IMAGE = ("세로 9:16(1080×1920) 그림. 기준 그림과 같은 화풍·색감·등장 인물·물건 모양을 그대로 유지. "
+               "그림 안에 글자·숫자·간판·로고를 넣지 않음. 실제 인물의 얼굴을 닮게 하지 않음.")
+
+
+class AssetError(ValueError):
+    """올린 파일·요청을 받을 수 없음. status는 HTTP 상태 코드, 메시지는 화면에 그대로 보인다."""
+
+    def __init__(self, message: str, status: int = 400):
+        super().__init__(message)
+        self.status = status
+
+
+# ---------- 언제 바꿀 수 있나 ----------
+
+def edit_refusal(sf: models.Shortform) -> str:
+    """그림·영상을 바꿀 수 없는 까닭. 비면 바꿀 수 있다."""
+    if sf.status in EDIT_STATES:
+        return ""
+    if sf.status == models.SF_CANCELLED:
+        return "그만둔 숏폼은 바꿀 수 없어요"
+    if sf.status == models.SF_APPROVED:
+        return "완성된 숏폼은 그림·영상을 바꿀 수 없어요"
+    if sf.status not in states.AFTER_SCRIPT:
+        return "대본·사실을 승인한 뒤에 그림·영상을 올릴 수 있어요"
+    return f"지금 상태({states.label(sf.status)})에서는 그림·영상을 바꿀 수 없어요. 끝나길 기다리거나 되돌린 뒤 바꿔 주세요"
+
+
+def reopen(sf: models.Shortform) -> None:
+    """영상 확인에서 그림을 바꾸면 '그림·목소리 고르기'로(승인 ③만 풀린다). 그 영상은 이제 맞지 않으므로 영상·오류를 비운다."""
+    if sf.status != models.SF_VOICE_WAIT:
+        try:
+            states.move(sf, models.SF_VOICE_WAIT)
+        except states.StateError as exc:
+            raise AssetError(str(exc), 409)
+        sf.video_path, sf.video_seconds = "", 0.0
+        sf.error = ""
+
+
+def scene_of(sf: models.Shortform, n: int) -> dict:
+    for index, scene in enumerate(sf.scenes or [], start=1):
+        if int(scene.get("n") or index) == n:
+            return scene
+    raise AssetError(f"{n}번 장면이 없어요", 404)
+
+
+# ---------- 파일 받기 ----------
+
+@dataclass
+class Saved:
+    kind: str  # upload | upload_video
+    path: Path  # 저장한 파일(절대)
+    width: int
+    height: int
+    seconds: float  # 영상 길이(그림 0)
+    extra: dict  # 영상 코덱·fps·HDR·소리 등(렌더 참고)
+
+
+def kind_of(name: str) -> str:
+    suffix = Path(name or "").suffix.lower()
+    if suffix in IMAGE_EXTENSIONS:
+        return models.SF_ASSET_UPLOAD
+    if suffix in VIDEO_EXTENSIONS:
+        return models.SF_ASSET_UPLOAD_VIDEO
+    raise AssetError("그림(jpg·png·webp)이나 영상 조각(mp4·mov·webm)만 올릴 수 있어요", 415)
+
+
+def _looks_like_video(head: bytes, suffix: str) -> bool:
+    if suffix == ".webm":
+        return head[:4] == b"\x1a\x45\xdf\xa3"  # EBML 머리(webm·mkv)
+    return clip_media.looks_like_video(head)
+
+
+def _new_name(n: int, ext: str) -> str:
+    return f"scene-{n}-{uuid.uuid4().hex[:10]}{ext}"
+
+
+def save_upload(stream: BinaryIO, original_name: str, shortform_id: int, n: int) -> Saved:
+    """올린 파일을 숏폼 폴더에 저장하고 검사한다. 받을 수 없으면 AssetError(저장한 것은 지운다)."""
+    kind = kind_of(original_name)
+    folder = jobs.shortform_dir(shortform_id)
+    folder.mkdir(parents=True, exist_ok=True)
+    if kind == models.SF_ASSET_UPLOAD:
+        return _save_image(stream, folder, n)
+    return _save_video(stream, Path(original_name).suffix.lower(), folder, n)
+
+
+def _save_image(stream: BinaryIO, folder: Path, n: int) -> Saved:
+    limit = clip_media.PHOTO_MAX_MB * 1024 * 1024
+    data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise AssetError(f"그림은 {clip_media.PHOTO_MAX_MB}MB까지 올릴 수 있어요", 413)
+    if not data:
+        raise AssetError("빈 파일이에요")
+    target = folder / _new_name(n, ".jpg")
+    try:
+        width, height = images.process_image(data, target, IMAGE_MAX_PX)  # 회전 바로잡기, 촬영 정보(GPS) 지우기
+    except images.InvalidImage:
+        target.unlink(missing_ok=True)
+        raise AssetError("그림 파일을 열 수 없어요", 415)
+    return Saved(models.SF_ASSET_UPLOAD, target, width, height, 0.0, {})
+
+
+def _save_video(stream: BinaryIO, suffix: str, folder: Path, n: int) -> Saved:
+    limit = clip_media.MEDIA_MAX_MB * 1024 * 1024
+    target = folder / _new_name(n, suffix)
+    part = target.with_name(target.name + ".part")
+    size, head = 0, b""
+    try:
+        with part.open("wb") as out:
+            while chunk := stream.read(CHUNK):
+                if len(head) < 16:
+                    head += chunk[: 16 - len(head)]
+                size += len(chunk)
+                if size > limit:
+                    raise AssetError(f"영상 조각은 {clip_media.MEDIA_MAX_MB}MB까지 올릴 수 있어요", 413)
+                out.write(chunk)
+        if size == 0:
+            raise AssetError("빈 파일이에요")
+        if not _looks_like_video(head, suffix):
+            raise AssetError("영상 파일이 아니에요(mp4·mov·webm)", 415)
+        info = probe_video(part)
+        part.rename(target)
+    except BaseException:
+        part.unlink(missing_ok=True)
+        raise
+    extra = {"codec": info["codec"], "fps": info["fps"], "has_audio": info["has_audio"], "transfer": info["transfer"]}
+    return Saved(models.SF_ASSET_UPLOAD_VIDEO, target, info["width"], info["height"], info["seconds"], extra)
+
+
+def probe_video(path: Path) -> dict:
+    """ffprobe로 길이·해상도(회전 반영)를 읽는다. 바깥 주소를 따라가지 않게 file 프로토콜만 허락한다(뮤즈 513a07c와 같은 까닭)."""
+    ffprobe = clip_media.ffprobe_bin()
+    if ffprobe is None:
+        raise AssetError("서버에 ffprobe가 없어 영상 조각을 읽을 수 없어요. 서버 이미지를 새로 만들어야 해요.", 503)
+    try:
+        proc = subprocess.run(
+            [ffprobe, "-v", "error", "-protocol_whitelist", "file", "-show_entries",
+             "stream=codec_type,codec_name,width,height,avg_frame_rate,color_transfer:stream_side_data=rotation"
+             ":stream_tags=rotate:format=duration",
+             "-of", "json", str(path)],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=PROBE_TIMEOUT,
+        )
+        data = json.loads(proc.stdout or "{}") if proc.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        data = None
+    if data is None:
+        raise AssetError("영상 파일을 읽지 못했어요. Flow·휴대폰에서 받은 mp4·mov·webm인지 확인해 주세요.", 415)
+    streams = data.get("streams") or []
+    video = next((s for s in streams if s.get("codec_type") == "video" and s.get("width")), None)
+    if video is None:
+        raise AssetError("영상이 들어 있지 않은 파일이에요", 415)
+    width, height = int(video.get("width") or 0), int(video.get("height") or 0)
+    rotation = 0
+    try:
+        for side in video.get("side_data_list") or []:
+            if "rotation" in side:
+                rotation = int(float(side["rotation"]))
+        rotation = rotation or int(float((video.get("tags") or {}).get("rotate") or 0))
+    except (TypeError, ValueError):
+        rotation = 0
+    if abs(rotation) % 180 == 90:
+        width, height = height, width
+    try:
+        seconds = round(float((data.get("format") or {}).get("duration") or 0), 3)
+    except (TypeError, ValueError):
+        seconds = 0.0
+    if seconds <= 0:
+        raise AssetError("영상 길이를 읽지 못했어요. 다른 형식(mp4)으로 다시 받아 올려 주세요.", 415)
+    if seconds > VIDEO_MAX_SECONDS:
+        raise AssetError(f"영상 조각은 {int(VIDEO_MAX_SECONDS)}초까지예요({seconds:.1f}초). 장면에 쓸 부분만 잘라 올려 주세요.", 413)
+    return {
+        "seconds": seconds, "width": width, "height": height, "codec": str(video.get("codec_name") or ""),
+        "fps": clip_media._rate(video.get("avg_frame_rate")), "transfer": str(video.get("color_transfer") or ""),
+        "has_audio": any(s.get("codec_type") == "audio" for s in streams),
+    }
+
+
+def quality_warnings(kind: str, width: int, height: int) -> list[str]:
+    """세로가 아니거나 1080×1920보다 작으면 경고(받기는 한다)."""
+    what = "영상" if kind in models.SF_ASSET_VIDEO_KINDS else "그림"
+    warnings = []
+    if width >= height:
+        warnings.append(NOT_VERTICAL_WARNING.format(what=what, w=width, h=height))
+    if min(width, height) < TARGET_W or max(width, height) < TARGET_H:
+        warnings.append(SMALL_WARNING.format(w=width, h=height))
+    return warnings
+
+
+# ---------- 줄 바꾸기 ----------
+
+def _absolute(relative: str) -> Path:
+    return Path(get_settings().upload_dir) / relative
+
+
+def drop_files(sf_id: int, relatives: list[str]) -> None:
+    """버린 줄의 파일을 지운다(그 숏폼 폴더 바로 안에 있는 것만). 커밋한 뒤에 부른다."""
+    folder = jobs.shortform_dir(sf_id).resolve()
+    for relative in relatives:
+        path = _absolute(relative)
+        if path.resolve().parent == folder:
+            path.unlink(missing_ok=True)
+
+
+def _set_meta(sf: models.Shortform, asset_id: int, meta: dict | None) -> None:
+    options = dict(sf.options or {})
+    found = dict(options.get(META_KEY) or {})
+    if meta is None:
+        found.pop(str(asset_id), None)
+    else:
+        found[str(asset_id)] = meta
+    options[META_KEY] = found
+    sf.options = options
+
+
+def meta_of(sf: models.Shortform, asset_id: int) -> dict:
+    return dict(((sf.options or {}).get(META_KEY) or {}).get(str(asset_id)) or {})
+
+
+def reject_live(sf: models.Shortform, n: int) -> list[str]:
+    """그 장면의 살아 있는 줄을 버린다. 사용자가 올린 것·카드는 path를 비우고 그 파일(업로드 폴더 기준)을 돌려준다
+    (커밋 뒤에 drop_files로 지운다). AI 그림은 돈 든 결과라 파일·path를 둔다."""
+    files = []
+    for asset in sf.assets:
+        if asset.scene_no == n and asset.status != models.SF_ASSET_REJECTED:
+            asset.status = models.SF_ASSET_REJECTED
+            _set_meta(sf, asset.id, None)
+            if asset.path and asset.kind != models.SF_ASSET_GEN_IMAGE:
+                files.append(asset.path)
+                asset.path = ""
+    return files
+
+
+def _touch(sf: models.Shortform) -> None:
+    sf.updated_at = _now()  # 줄만 바꿔도 덮어쓰기 방지 시각이 바뀌게
+
+
+def attach_upload(session, sf: models.Shortform, n: int, saved: Saved) -> tuple[models.ShortformAsset, list]:
+    """올린 파일을 그 장면의 새 줄로. 예전 줄은 버린다. (새 줄, 지울 예전 줄)을 돌려준다(커밋은 부르는 쪽)."""
+    scene = scene_of(sf, n)
+    reopen(sf)
+    old = reject_live(sf, n)
+    asset = models.ShortformAsset(
+        scene_no=n, kind=saved.kind, status=models.SF_ASSET_DONE, provider="upload",
+        prompt=str((scene.get("visual") or {}).get("prompt") or "")[:4000], path=jobs._relative(saved.path),
+        seconds=saved.seconds, ai_generated=False,
+    )
+    sf.assets.append(asset)
+    session.flush()
+    _set_meta(sf, asset.id, {"width": saved.width, "height": saved.height,
+                             "warnings": quality_warnings(saved.kind, saved.width, saved.height), **saved.extra})
+    _touch(sf)
+    return asset, old
+
+
+def remove(sf: models.Shortform, n: int) -> list:
+    """그 장면의 그림·영상을 뺀다(장면은 '그림 없음'이 되어 [영상 만들기] 전에 다시 채워야 한다)."""
+    scene_of(sf, n)
+    if n not in jobs.live_assets(sf):
+        raise AssetError(f"{n}번 장면에는 뺄 그림·영상이 없어요", 409)
+    reopen(sf)
+    old = reject_live(sf, n)
+    _touch(sf)
+    return old
+
+
+def card_file(sf: models.Shortform, asset: models.ShortformAsset) -> None:
+    """글자 카드 그림을 그려 asset.path에 둔다. 글꼴이 없는 등 실패하면 path를 비워 둔다(영상 만들기 걸음이
+    jobs.RenderStep에서 한 번 더 그리고, 그래도 없으면 영상을 만들지 않는다)."""
+    try:
+        scene = scene_of(sf, asset.scene_no)
+        text = cards.card_text(scene, sf.research, asset.prompt)
+        folder = jobs.shortform_dir(sf.id)
+        path = cards.save(text, folder / _new_name(asset.scene_no, ".png"))
+        asset.path = jobs._relative(path)
+    except Exception:  # 카드 그림 실패가 승인·워커를 막지 않게
+        logger.warning("shortform card draw failed", exc_info=True,
+                       extra={"job_id": f"shortform-{sf.id}", "stage": "shortform_card"})
+        asset.path = ""
+
+
+def use_card(session, sf: models.Shortform, n: int, main: str, sub: str) -> tuple[models.ShortformAsset, list]:
+    """그 장면을 글자 카드로 바꾼다(큰 글자를 비우면 장면에서 고르고, 작은 글자만 적으면 그것은 쓴다). 카드는 바로 그린다."""
+    scene_of(sf, n)
+    reopen(sf)
+    old = reject_live(sf, n)
+    prompt = cards.to_prompt(main, sub)
+    asset = models.ShortformAsset(scene_no=n, kind=models.SF_ASSET_CARD, status=models.SF_ASSET_DONE, provider="sseobom",
+                                  prompt=prompt)
+    sf.assets.append(asset)
+    session.flush()
+    card_file(sf, asset)
+    _touch(sf)
+    return asset, old
+
+
+def set_style(sf: models.Shortform, text: str) -> None:
+    options = dict(sf.options or {})
+    options[STYLE_KEY] = " ".join(str(text or "").split())[:STYLE_MAX]
+    sf.options = options
+
+
+# ---------- [지시문 복사] ----------
+
+def style_of(sf: models.Shortform) -> str:
+    return str((sf.options or {}).get(STYLE_KEY) or "")
+
+
+def scene_seconds(sf: models.Shortform, scene: dict) -> float:
+    """장면 길이(초): 대본이 적은 값, 없으면 목표 길이를 장면 수로 나눈 값."""
+    try:
+        seconds = float(scene.get("seconds") or 0)
+    except (TypeError, ValueError):
+        seconds = 0.0
+    if seconds > 0:
+        return round(seconds, 2)
+    count = max(1, len(sf.scenes or []))
+    return round(float(sf.target_seconds or limits.TARGET_SECONDS) / count, 2)
+
+
+def full_prompt(sf: models.Shortform, scene: dict) -> str:
+    """Flow·Gemini 앱에 붙여 넣을 완성 지시문: 장면 지시문 + 한 편 공통 화풍 + 고정 문구. 글자 카드 장면은 빈 값."""
+    visual = scene.get("visual") or {}
+    kind = visual.get("kind") or models.SF_ASSET_CARD
+    prompt = str(visual.get("prompt") or "").strip()
+    if kind == models.SF_ASSET_CARD or not prompt:
+        return ""
+    parts = [prompt]
+    style = style_of(sf)
+    if style:
+        parts.append(f"화풍: {style}")
+    if kind in models.SF_ASSET_VIDEO_KINDS:
+        parts.append(FIXED_VIDEO.format(seconds=f"{scene_seconds(sf, scene):g}"))
+    else:
+        parts.append(FIXED_IMAGE)
+    return "\n".join(parts)
+
+
+# ---------- 영상 조각 길이 맞추기 ----------
+
+@dataclass(frozen=True)
+class VideoPlan:
+    """영상 조각을 장면 길이에 맞추는 계획. take초를 쓰고, 모자라면 마지막 프레임을 freeze초 멈추고, 남으면 trimmed초를 버린다."""
+    scene_seconds: float
+    take_seconds: float
+    freeze_seconds: float
+    trimmed_seconds: float
+
+    def as_dict(self) -> dict:
+        return {"scene_seconds": self.scene_seconds, "take_seconds": self.take_seconds,
+                "freeze_seconds": self.freeze_seconds, "trimmed_seconds": self.trimmed_seconds}
+
+
+def plan_video(clip_seconds: float, scene_secs: float) -> VideoPlan:
+    clip_seconds, scene_secs = max(0.0, float(clip_seconds or 0)), max(0.0, float(scene_secs or 0))
+    take = min(clip_seconds, scene_secs)
+    return VideoPlan(round(scene_secs, 3), round(take, 3), round(max(0.0, scene_secs - clip_seconds), 3),
+                     round(max(0.0, clip_seconds - scene_secs), 3))
+
+
+def plan_warnings(plan: VideoPlan) -> list[str]:
+    if plan.freeze_seconds >= FREEZE_WARN_SECONDS:
+        return [f"영상 조각이 장면보다 {plan.freeze_seconds:.1f}초 짧아 마지막 화면이 멈춰 있어요. 더 긴 조각을 올리면 자연스러워요"]
+    return []
+
+
+def render_plans(sf: models.Shortform) -> dict[int, VideoPlan]:
+    """영상 조각 장면마다 계획(대본의 장면 길이 기준). 렌더(이슈 #5)는 실제 목소리에 맞춘 길이로 Visual.plan을 다시 부를 수 있다."""
+    live = jobs.live_assets(sf)
+    plans = {}
+    for index, scene in enumerate(sf.scenes or [], start=1):
+        n = int(scene.get("n") or index)
+        asset = live.get(n)
+        if asset is not None and asset.kind in models.SF_ASSET_VIDEO_KINDS and asset.seconds > 0:
+            plans[n] = plan_video(asset.seconds, scene_seconds(sf, scene))
+    return plans
+
+
+# ---------- 화면용 장면별 보기 ----------
+
+def scene_visuals(sf: models.Shortform) -> list[dict]:
+    """장면마다: 바라는 종류·지시문·완성 지시문, 지금 붙은 그림·영상, 경고, 영상 조각 길이 계획, 카드 문구."""
+    live = jobs.live_assets(sf)
+    out = []
+    for index, scene in enumerate(sf.scenes or [], start=1):
+        n = int(scene.get("n") or index)
+        visual = scene.get("visual") or {}
+        asset = live.get(n)
+        warnings: list[str] = []
+        plan = None
+        card = None
+        if asset is not None:
+            warnings += list(meta_of(sf, asset.id).get("warnings") or [])
+            if asset.kind in models.SF_ASSET_VIDEO_KINDS and asset.seconds > 0:
+                plan = plan_video(asset.seconds, scene_seconds(sf, scene))
+                warnings += plan_warnings(plan)
+            if asset.kind == models.SF_ASSET_CARD:
+                text = cards.card_text(scene, sf.research, asset.prompt)
+                card = {"main": text.main, "sub": text.sub}
+        out.append({
+            "n": n, "kind": str(visual.get("kind") or models.SF_ASSET_CARD), "prompt": str(visual.get("prompt") or ""),
+            "full_prompt": full_prompt(sf, scene), "scene_seconds": scene_seconds(sf, scene),
+            "asset_id": asset.id if asset else None, "asset_kind": asset.kind if asset else "",
+            "has_file": bool(asset and asset.path), "ready": bool(asset and jobs.asset_ready(asset)),
+            "clip_seconds": asset.seconds if asset else 0.0, "video_plan": plan.as_dict() if plan else None,
+            "quality_warnings": warnings, "card": card,
+        })
+    return out

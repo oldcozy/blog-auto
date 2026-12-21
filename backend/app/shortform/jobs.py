@@ -11,7 +11,7 @@ save/fail(잠근 행에 쓰기)을 채우고, 순서·로그인/한도 오류 �
 """
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from sqlalchemy import select, update
@@ -22,7 +22,7 @@ from app.ai import shortform as writer
 from app.ai.base import AIError
 from app.config import get_settings
 from app.db import SessionLocal
-from app.shortform import budget, factcheck, limits, providers, sources, states
+from app.shortform import budget, factcheck, limits, providers, sources, states, voice
 from app.timeutil import now as _now
 
 logger = logging.getLogger("worker")
@@ -82,9 +82,13 @@ def wanted_gen_images(sf: models.Shortform) -> list[int]:
 
 
 def plan_assets(session: Session, sf: models.Shortform) -> None:
-    """장면마다 그림 줄을 만든다(이미 있으면 그대로). 글자 카드는 바로 done(그림은 영상 만들 때 그린다, 이슈 #3·#5),
-    AI 그림은 queued, 사용자가 올리는 것(영상 조각 upload_video·그림 upload)은 올릴 때 줄이 생긴다(이슈 #3)."""
+    """장면마다 그림 줄을 만든다(이미 있으면 그대로). 글자 카드는 바로 done이고 그 자리에서 그린다(실패하면 path가 비고
+    영상 만들 때 다시 그릴 수 있다, app/shortform/assets.py card_file), AI 그림은 queued, 사용자가 올리는 것(영상 조각
+    upload_video·그림 upload)은 올릴 때 줄이 생긴다(app/shortform/assets.py)."""
+    from app.shortform import assets  # assets가 이 파일을 부른다(순환 피하기)
+
     live = live_assets(sf)
+    new_cards: list[models.ShortformAsset] = []
     for index, scene in enumerate(sf.scenes or [], start=1):
         n = int(scene.get("n") or index)
         if n in live:
@@ -94,11 +98,15 @@ def plan_assets(session: Session, sf: models.Shortform) -> None:
         if kind in models.SF_ASSET_USER_KINDS:
             continue
         if kind == models.SF_ASSET_CARD:
-            sf.assets.append(models.ShortformAsset(scene_no=n, kind=kind, status=models.SF_ASSET_DONE, provider="sseobom"))
+            card = models.ShortformAsset(scene_no=n, kind=kind, status=models.SF_ASSET_DONE, provider="sseobom")
+            sf.assets.append(card)
+            new_cards.append(card)
         elif kind == models.SF_ASSET_GEN_IMAGE:
             sf.assets.append(models.ShortformAsset(scene_no=n, kind=kind, status=models.SF_ASSET_QUEUED,
                                                    prompt=str(visual.get("prompt") or "")[:4000], ai_generated=True))
     session.flush()
+    for card in new_cards:
+        assets.card_file(sf, card)
 
 
 def _next_queued_asset(sf: models.Shortform) -> models.ShortformAsset | None:
@@ -347,7 +355,8 @@ class AssetsStep(Step):
 
 VOICE_AI = "ai"
 VOICE_UPLOAD = "upload"
-VOICE_MODES = (VOICE_UPLOAD, VOICE_AI)
+VOICE_NONE = "none"  # 목소리 없이(자막만, 장면 길이는 글자 수 기준)
+VOICE_MODES = (VOICE_UPLOAD, VOICE_AI, VOICE_NONE)
 
 
 def voice_mode(sf: models.Shortform) -> str:
@@ -359,14 +368,43 @@ def narration(sf: models.Shortform) -> str:
     return " ".join(str(scene.get("text") or "").replace("==", "").replace(" / ", " ") for scene in sf.scenes or [])
 
 
+def voice_options(sf: models.Shortform) -> dict:
+    """options["voice"] 사본: mode, 올린 원본 source(처리 대기)·name, 맞춘 결과 matched·approx·note·warning, warned(경고를 본 목소리)."""
+    return dict((sf.options or {}).get("voice") or {})
+
+
+def pending_voice(sf: models.Shortform) -> str:
+    """올렸지만 아직 처리하지 않은 목소리 원본(업로드 폴더 기준). 없으면 빈 값."""
+    return str(voice_options(sf).get("source") or "")
+
+
+def _set_voice_options(sf: models.Shortform, values: dict) -> None:
+    sf.options = {**(sf.options or {}), "voice": values}
+
+
 @dataclass
 class VoiceJob:
     mode: str
     text: str
     refused: str
+    source: str = ""  # 처리할 올린 원본(업로드 폴더 기준). 비면 이미 처리한 voice_path를 다시 맞추기만
+    output: str = ""  # 뽑은 소리를 둘 곳(업로드 폴더 기준)
+
+
+@dataclass
+class VoiceFile:
+    """올린 목소리를 처리한 결과(소리 파일과 인식 낱말). 시간 맞추기는 save에서 지금 장면으로 한다."""
+    path: str
+    seconds: float
+    words: list | None
+    note: str
 
 
 class VoiceStep(Step):
+    """목소리 한 번 + 자막 시간 맞추기. upload: 올린 원본이 있으면 소리 뽑기·인식(app/shortform/voice.py), 이미 처리했으면 맞추기만.
+    ai: providers.make_voice(꺼져 있으면 까닭). none: 목소리 없이 장면 길이를 글자 수로. 끝나면 장면 길이(scenes[].seconds)를 적고
+    render_queued. 녹음이 대본과 많이 다르면 한 번 voice_wait로 돌아가 경고한다(다시 누르면 그대로 만든다)."""
+
     name, what = "voice", "목소리를 준비하지"
 
     def prepare(self, session, sf):
@@ -374,32 +412,97 @@ class VoiceStep(Step):
             raise StepRefused("대본·사실 승인 전에는 목소리를 만들지 않아요.")
         mode = voice_mode(sf)
         text = narration(sf)
+        source = pending_voice(sf)
         if mode == VOICE_AI:
             refused = providers.tts_off_reason() or budget.spend_reason(session, providers.tts_estimate_usd(text))
-        else:
-            refused = "" if sf.voice_path else "목소리 파일을 먼저 올려 주세요."
-        return VoiceJob(mode, text, refused)
+            return VoiceJob(mode, text, refused)
+        if mode == VOICE_NONE:
+            refused = "목소리 없이 만들려면 올린 목소리를 먼저 빼 주세요." if (sf.voice_path or source) else ""
+            return VoiceJob(mode, text, refused)
+        if source:
+            missing = not (Path(get_settings().upload_dir) / source).is_file()
+            return VoiceJob(mode, text, "올린 목소리 파일이 없어요. 다시 올려 주세요." if missing else "",
+                            source, voice.output_for(source))
+        return VoiceJob(mode, text, "" if sf.voice_path else "목소리 파일을 먼저 올려 주세요.")
 
     def call(self, data: VoiceJob):
         if data.refused:
             raise StepRefused(data.refused)
         if data.mode == VOICE_AI:
             return providers.make_voice(data.text)
-        # 올린 파일: 소리 뽑기·자막 시간 맞추기는 이슈 #4(app/clips/voice.py의 process·align을 그대로 부른다)
-        return None
+        if not data.source:
+            return None  # 목소리 없음, 또는 이미 처리한 목소리(맞추기만)
+        root = Path(get_settings().upload_dir)
+        try:
+            result = voice.process(root / data.source, root / data.output)
+        except voice.VoiceError as exc:
+            raise AIError(str(exc)) from exc
+        return VoiceFile(data.output, result.seconds, result.words, result.note)
 
-    def save(self, session, sf, data: VoiceJob, result: providers.VoiceResult | None):
-        if result is not None:
+    def save(self, session, sf, data: VoiceJob, result):
+        root = Path(get_settings().upload_dir)
+        options = voice_options(sf)
+        for key in ("matched", "approx", "note", "warning"):
+            options.pop(key, None)
+        options["mode"] = data.mode
+        if data.mode == VOICE_NONE:
+            sf.scenes = voice.with_seconds(sf.scenes, voice.paced_seconds(sf.scenes))
+            _set_voice_options(sf, options)
+            self.done(sf, models.SF_RENDER_QUEUED)
+            return
+        # 지울 파일은 시간 맞추기까지 끝난 뒤에 지운다(중간에 터져 되돌려도 예전 목소리 파일이 남아 있게)
+        stale = []
+        if isinstance(result, providers.VoiceResult):
             folder = shortform_dir(sf.id)
             folder.mkdir(parents=True, exist_ok=True)
             path = folder / f"voice-{int(_now().timestamp())}.{result.ext}"
             path.write_bytes(result.data)
+            stale += [sf.voice_path, pending_voice(sf)]  # AI 음성으로 바꾸면 올린 목소리(처리한 것·대기 원본)는 지운다
+            options.pop("source", None)
+            options.pop("name", None)
             sf.voice_path = _relative(path)
             sf.voice_seconds = result.seconds
+            sf.voice_words = None  # AI 음성은 대본 그대로라 글자 비율로 나눈다(인식은 2단계)
+            options["heard_note"] = ""
             budget.record(session, owner_id=sf.owner_id, ref_id=sf.id, provider=result.provider, model=result.model,
                           unit=result.unit, quantity=result.quantity, cost_usd=result.cost_usd)
             sf.cost_usd = round((sf.cost_usd or 0.0) + result.cost_usd, 6)
-        self.done(sf, models.SF_RENDER_QUEUED)
+        elif isinstance(result, VoiceFile):
+            stale += [sf.voice_path, data.source]  # 예전 소리와 올린 원본(소리만 남김)
+            sf.voice_path, sf.voice_seconds, sf.voice_words = result.path, result.seconds, result.words
+            options.pop("source", None)
+            options.pop("warned", None)
+            options["heard_note"] = result.note  # 처리 때 알림(인식기 없음 등). 다시 맞출 때도 그대로 보인다
+        fit = voice.timing(sf.scenes, sf.voice_words, sf.voice_seconds)
+        sf.scenes = voice.with_seconds(sf.scenes, fit.seconds)
+        warning = voice.mismatch(fit, sf.voice_words)
+        notes = (str(options.get("heard_note") or ""), voice.length_note(sf.voice_seconds))
+        options.update(matched=fit.matched, approx=fit.approx, note=" ".join(n for n in notes if n), warning=warning)
+        if warning and options.get("warned") != sf.voice_path:
+            options["warned"] = sf.voice_path  # 다시 [영상 만들기]를 누르면 이 목소리로 그대로 만든다
+            _set_voice_options(sf, options)
+            states.move(sf, models.SF_VOICE_WAIT)
+            sf.error = warning
+        else:
+            _set_voice_options(sf, options)
+            self.done(sf, models.SF_RENDER_QUEUED)
+        for relative in stale:
+            if relative and relative != sf.voice_path:
+                (root / relative).unlink(missing_ok=True)
+
+    def fail(self, session, sf, data: VoiceJob | None, failure, message):
+        """올린 원본을 처리하지 못했으면 원본·뽑다 만 소리를 지우고 다시 올리게 한다(이전에 처리한 목소리는 그대로)."""
+        if data is not None and data.source:
+            root = Path(get_settings().upload_dir)
+            (root / data.source).unlink(missing_ok=True)
+            if data.output:
+                (root / data.output).unlink(missing_ok=True)
+            options = voice_options(sf)
+            if options.get("source") == data.source:
+                options.pop("source", None)
+                options.pop("name", None)
+                _set_voice_options(sf, options)
+        super().fail(session, sf, data, failure, message)
 
 
 @dataclass(frozen=True)
@@ -413,6 +516,14 @@ class Visual:
     def is_video(self) -> bool:
         return self.kind in models.SF_ASSET_VIDEO_KINDS
 
+    def plan(self, scene_seconds: float):
+        """영상 조각을 실제 장면 길이에 맞추는 계획(assets.VideoPlan: 짧으면 마지막 프레임 멈춤, 길면 앞부분만). 그림이면 None."""
+        if not self.is_video:
+            return None
+        from app.shortform import assets
+
+        return assets.plan_video(self.seconds, scene_seconds)
+
 
 @dataclass
 class RenderJob:
@@ -421,6 +532,7 @@ class RenderJob:
     visuals: dict  # 장면 번호 → Visual
     voice_path: str
     voice_words: list | None
+    plans: dict = field(default_factory=dict)  # 장면 번호 → assets.VideoPlan(영상 조각만, 대본의 장면 길이 기준)
 
 
 def render_video(data: RenderJob) -> tuple[str, float]:
@@ -436,8 +548,20 @@ class RenderStep(Step):
         missing = missing_pictures(sf)
         if missing:
             raise StepRefused(f"그림·영상이 없는 장면이 있어요: {', '.join(map(str, missing))}")
-        visuals = {n: Visual(asset.kind, asset.path, asset.seconds) for n, asset in live_assets(sf).items()}
-        return RenderJob(sf.id, list(sf.scenes or []), visuals, sf.voice_path, sf.voice_words)
+        from app.shortform import assets
+
+        live = live_assets(sf)
+        for asset in live.values():  # 승인 ② 때 그리지 못한 글자 카드는 여기서 한 번 더
+            if asset.kind == models.SF_ASSET_CARD and not asset.path:
+                assets.card_file(sf, asset)
+        blank = sorted(n for n, asset in live.items() if asset.kind == models.SF_ASSET_CARD and not asset.path)
+        if blank:
+            session.commit()
+            raise StepRefused(f"글자 카드를 그리지 못했어요: {', '.join(map(str, blank))}번 장면. 서버 글꼴을 확인해 주세요")
+        session.commit()  # 다시 그린 카드 path를 남긴다
+        visuals = {n: Visual(asset.kind, asset.path, asset.seconds) for n, asset in live.items()}
+        return RenderJob(sf.id, list(sf.scenes or []), visuals, sf.voice_path, sf.voice_words,
+                         plans=assets.render_plans(sf))
 
     def call(self, data: RenderJob):
         return render_video(data)

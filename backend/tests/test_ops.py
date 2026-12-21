@@ -85,3 +85,14 @@ def test_cli_prints_total_first(rows, capsys):
     lines = capsys.readouterr().out.strip().splitlines()
     assert lines[0].isdigit()
     assert any(line.startswith("워커:") for line in lines[1:])
+
+
+def test_shortform_left_working_does_not_block_deploy(rows):
+    """숏폼 걸음은 워커 칸이 덮는다. 걸음이 예외로 끝나 '하는 중' 상태가 표에 남아도 배포가 기다리지 않는다(이슈 #75)."""
+    worker_state.beat(models.WORKER_IDLE)
+    before = _busy()
+    _add(rows, models.Shortform(status=models.SF_RENDERING, options={}))
+    _add(rows, models.Shortform(status=models.SF_ASSETS_WORKING, options={}))
+    assert _busy() == before
+    worker_state.beat(models.WORKER_WORKING, "숏폼 1 영상 만드는 중")
+    assert _busy()["워커"] == 1

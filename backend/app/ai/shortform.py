@@ -470,10 +470,14 @@ def write_script(topic: str, title: str, research_data: dict, scenes_target: int
     claim_ids = {str(c.get("id")) for c in (research_data or {}).get("claims") or [] if isinstance(c, dict)}
     finish = lambda data: fit_scenes(data, claim_ids, scenes_max, options, image_on, target_seconds)  # noqa: E731
     if _fake() and ask is None:
-        return finish(parse_json(fake_script(topic, research_data)))
+        # 가짜 대본은 뼈대(#72) 약속대로 장면마다 4초(그림·목소리 시험이 이 길이에 기댄다). 진짜 대본은 글자 수로 센다
+        return [{**scene, "seconds": FAKE_SCENE_SECONDS} for scene in finish(parse_json(fake_script(topic, research_data)))]
     prompt = build_script_prompt(topic, title, angle, research_data, scenes_target, scenes_max, options, image_on,
                                  target_seconds)
     return _ask_twice(prompt, finish, ask, what="대본")
+
+
+FAKE_SCENE_SECONDS = 4.0
 
 
 def fake_script(topic: str, research_data: dict) -> str:

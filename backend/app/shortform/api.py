@@ -9,9 +9,11 @@
 
 import shutil
 from datetime import datetime
+from pathlib import Path
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
@@ -22,7 +24,7 @@ from app.config import get_settings
 from app.db import get_session
 from app.routes_common import _check_not_stale, _scope_filter, logger
 from app.schemas import OwnerOut
-from app.shortform import budget, jobs, limits, providers, review, states
+from app.shortform import assets, budget, cards, jobs, limits, providers, review, states, voice
 
 router = APIRouter(prefix="/api")
 
@@ -56,8 +58,8 @@ class TopicApprove(Action):
 
 
 class RenderRequest(Action):
-    """[영상 만들기]: 목소리 방식(upload = 올린 파일, ai = AI 음성)."""
-    voice_mode: Literal["upload", "ai"] = "upload"
+    """[영상 만들기]: 목소리 방식(upload = 올린 파일, ai = AI 음성, none = 목소리 없이 자막만)."""
+    voice_mode: Literal["upload", "ai", "none"] = "upload"
 
 
 class BackRequest(Action):
@@ -77,7 +79,27 @@ class AssetOut(BaseModel):
     seconds: float  # 영상 조각 길이(그림은 0)
     cost_usd: float
     ai_generated: bool
+    width: int  # 올린 그림·영상의 해상도(모르면 0)
+    height: int
+    quality_warnings: list[str]  # 세로가 아님·1080×1920보다 작음(받기는 한다)
     created_at: datetime
+
+
+class SceneVisualOut(BaseModel):
+    """장면마다 그림·영상 칸(이슈 #75): [지시문 복사], 지금 붙은 것, 경고, 영상 조각 길이 맞추기 계획."""
+    n: int
+    kind: str  # 대본이 바라는 종류(upload_video | upload | card | gen_image)
+    prompt: str  # 장면 지시문(visual.prompt)
+    full_prompt: str  # [지시문 복사]: 장면 지시문 + 한 편 공통 화풍 + 고정 문구(9:16·기준 그림 유지·글자 없음). 카드면 빈 값
+    scene_seconds: float
+    asset_id: int | None
+    asset_kind: str  # 지금 붙은 것의 종류(없으면 빈 값)
+    has_file: bool
+    ready: bool
+    clip_seconds: float  # 영상 조각 길이
+    video_plan: dict | None  # {scene_seconds, take_seconds, freeze_seconds, trimmed_seconds}
+    quality_warnings: list[str]
+    card: dict | None  # 글자 카드면 {main, sub}
 
 
 class ShortformOut(BaseModel):
@@ -97,6 +119,8 @@ class ShortformOut(BaseModel):
     scenes: list[dict]
     options: dict
     assets: list[AssetOut]
+    visual_style: str  # 한 편 공통 화풍 문구([지시문 복사]에 붙는다)
+    visuals: list[SceneVisualOut]  # 장면마다 그림·영상 칸
     missing_pictures: list[int]  # 그림·영상 조각이 준비되지 않은 장면 번호
     script_blockers: list[str]  # 승인 ②를 막는 까닭
     voice_seconds: float
@@ -128,11 +152,13 @@ class UsageOut(BaseModel):
     tts_off: str  # 비면 AI 음성을 만들 수 있다
 
 
-def _asset_out(asset: models.ShortformAsset) -> AssetOut:
+def _asset_out(sf: models.Shortform, asset: models.ShortformAsset) -> AssetOut:
+    meta = assets.meta_of(sf, asset.id)
     return AssetOut(
         id=asset.id, scene_no=asset.scene_no, kind=asset.kind, status=asset.status, error=asset.error,
         provider=asset.provider, model=asset.model, prompt=asset.prompt, has_file=bool(asset.path), seconds=asset.seconds,
-        cost_usd=asset.cost_usd, ai_generated=asset.ai_generated, created_at=asset.created_at,
+        cost_usd=asset.cost_usd, ai_generated=asset.ai_generated, width=int(meta.get("width") or 0),
+        height=int(meta.get("height") or 0), quality_warnings=list(meta.get("warnings") or []), created_at=asset.created_at,
     )
 
 
@@ -144,7 +170,8 @@ def shortform_out(sf: models.Shortform, user: models.User) -> ShortformOut:
         working=sf.status in states.QUEUED or sf.status in states.WORKING, error=sf.error, seed=sf.seed,
         candidates=list(sf.candidates or []), topic=sf.topic, title=sf.title, angle=sf.angle,
         target_seconds=sf.target_seconds, research=dict(sf.research or {}), scenes=list(sf.scenes or []),
-        options=dict(sf.options or {}), assets=[_asset_out(a) for a in sf.assets],
+        options=dict(sf.options or {}), assets=[_asset_out(sf, a) for a in sf.assets],
+        visual_style=assets.style_of(sf), visuals=[SceneVisualOut(**v) for v in assets.scene_visuals(sf)],
         missing_pictures=jobs.missing_pictures(sf) if sf.scenes else [],
         script_blockers=review.script_blockers(sf) if sf.status == models.SF_SCRIPT_REVIEW else [],
         voice_seconds=sf.voice_seconds, has_voice=bool(sf.voice_path), video_seconds=sf.video_seconds,
@@ -351,7 +378,10 @@ def request_render(shortform_id: int, data: RenderRequest, session: Session = De
         reason = providers.tts_off_reason() or budget.spend_reason(session, providers.tts_estimate_usd(jobs.narration(sf)))
         if reason:
             raise HTTPException(409, reason)
-    elif not sf.voice_path:
+    elif data.voice_mode == jobs.VOICE_NONE:
+        if sf.voice_path or jobs.pending_voice(sf):
+            raise HTTPException(409, "목소리 없이 만들려면 올린 목소리를 먼저 빼 주세요")
+    elif not (sf.voice_path or jobs.pending_voice(sf)):
         raise HTTPException(409, "목소리 파일을 먼저 올려 주세요")
     options = dict(sf.options or {})
     options["voice"] = {**(options.get("voice") or {}), "mode": data.voice_mode}
@@ -359,6 +389,84 @@ def request_render(shortform_id: int, data: RenderRequest, session: Session = De
     _move(sf, models.SF_VOICE_QUEUED)
     sf.error = ""
     return _commit(session, sf, user, "render_requested")
+
+
+# ---------- 목소리(이슈 #4): 올리기·빼기·듣기. 처리·시간 맞추기는 [영상 만들기] 뒤 워커(jobs.VoiceStep) ----------
+
+VOICE_BUSY = (models.SF_VOICE_QUEUED, models.SF_VOICE_WORKING, models.SF_RENDER_QUEUED, models.SF_RENDERING)
+
+
+def _voice_editable(sf: models.Shortform) -> None:
+    """목소리를 바꿀 수 있는 상태인지. 맞추는 중·영상 만드는 중·끝난 편은 409."""
+    if sf.status in VOICE_BUSY:
+        raise HTTPException(409, f"지금 상태({states.label(sf.status)})에서는 목소리를 바꿀 수 없어요. 끝난 뒤 바꿔 주세요")
+    if sf.status in (models.SF_APPROVED, models.SF_CANCELLED):
+        raise HTTPException(409, f"지금 상태({states.label(sf.status)})에서는 목소리를 바꿀 수 없어요")
+
+
+def _drop_voice(sf: models.Shortform) -> dict:
+    """올린 원본·처리한 소리 파일을 지우고 목소리 칸을 비운다. 남길 options["voice"](방식만)를 돌려준다."""
+    root = Path(get_settings().upload_dir)
+    pending = jobs.pending_voice(sf)
+    # 뽑다 만 소리(워커 결과를 버린 경우 남을 수 있다)까지 지운다
+    for relative in (sf.voice_path, pending, voice.output_for(pending) if pending else ""):
+        if relative:
+            (root / relative).unlink(missing_ok=True)
+    sf.voice_path, sf.voice_seconds, sf.voice_words = "", 0.0, None
+    mode = jobs.voice_options(sf).get("mode")
+    return {"mode": mode} if mode else {}
+
+
+def _voice_changed(sf: models.Shortform, values: dict) -> None:
+    sf.options = {**(sf.options or {}), "voice": values}
+    if sf.status in (models.SF_VOICE_WAIT, models.SF_FINAL_REVIEW):  # 목소리 경고·실패 문구만 지운다(다른 단계 까닭은 둔다)
+        sf.error = ""
+    if sf.status == models.SF_FINAL_REVIEW:  # 만든 영상은 예전 목소리 것: 그림·목소리 고르기로(승인 ③ 풀림)
+        _move(sf, models.SF_VOICE_WAIT)
+
+
+@router.post("/shortforms/{shortform_id}/voice", response_model=ShortformOut)
+def upload_voice(
+    shortform_id: int, file: UploadFile = File(...), base_updated_at: str | None = Form(default=None),
+    session: Session = Depends(get_session), user: models.User = Depends(current_user),
+) -> ShortformOut:
+    """목소리 파일 하나를 올린다(있으면 바꾼다: 예전 소리는 지운다). 직접 녹음·뮤즈 목소리 등 mp4·mov·m4a·mp3·wav.
+    소리 뽑기·낱말 시간 찾기·장면 길이 맞추기는 [영상 만들기] 뒤 워커가 한다."""
+    sf = _get(shortform_id, session, user)
+    _check_not_stale(sf, base_updated_at)
+    _voice_editable(sf)
+    original = Path(file.filename or "").name[:300]
+    root = Path(get_settings().upload_dir)
+    try:
+        source, _ = voice.save(file.file, original, jobs.shortform_dir(sf.id) / voice.FOLDER, root,
+                               voice.MAX_MB * 1024 * 1024)
+    except voice.VoiceError as exc:
+        raise HTTPException(exc.status, str(exc))
+    _drop_voice(sf)
+    _voice_changed(sf, {"mode": jobs.VOICE_UPLOAD, "source": source, "name": original})
+    return _commit(session, sf, user, "voice_uploaded")
+
+
+@router.delete("/shortforms/{shortform_id}/voice", response_model=ShortformOut)
+def delete_voice(shortform_id: int, base_updated_at: str | None = None, session: Session = Depends(get_session),
+                 user: models.User = Depends(current_user)) -> ShortformOut:
+    """목소리를 뺀다(목소리 없이 만들기 전에, 또는 다시 올리기 전에)."""
+    sf = _get(shortform_id, session, user)
+    _check_not_stale(sf, base_updated_at)
+    _voice_editable(sf)
+    _voice_changed(sf, _drop_voice(sf))
+    return _commit(session, sf, user, "voice_deleted")
+
+
+@router.get("/shortforms/{shortform_id}/voice/file")
+def get_voice_file(shortform_id: int, session: Session = Depends(get_session),
+                   user: models.User = Depends(current_user)) -> FileResponse:
+    """처리한 목소리(m4a, AI 음성은 wav). 다른 사람 숏폼도 듣기는 된다."""
+    sf = _get(shortform_id, session, user, write=False)
+    path = Path(get_settings().upload_dir) / sf.voice_path if sf.voice_path else None
+    if path is None or not path.is_file():
+        raise HTTPException(404, "목소리 파일이 없어요")
+    return FileResponse(path, media_type=voice.media_type(sf.voice_path))
 
 
 @router.post("/shortforms/{shortform_id}/approve-final", response_model=ShortformOut)
@@ -403,3 +511,114 @@ def _drop_pending_assets(sf: models.Shortform) -> None:
     for asset in sf.assets:
         if asset.status in (models.SF_ASSET_QUEUED, models.SF_ASSET_WORKING):
             asset.status = models.SF_ASSET_REJECTED
+
+
+# ---------- 장면 그림·영상 조각 올리기·바꾸기·빼기, 글자 카드, 화풍(이슈 #75) ----------
+# 바꿀 수 있는 때는 승인 ② 뒤 '그림·목소리 고르기'와 영상 확인·완성(assets.EDIT_STATES). 영상 확인·완성에서 바꾸면
+# '그림·목소리 고르기'로 돌아가 승인 ③만 풀린다. 예전 줄은 rejected로 남기고 올린 파일은 지운다.
+
+class CardRequest(Action):
+    """글자 카드로 바꾸기. main(큰 글자: 숫자·연도·짧은 문구)을 비우면 장면에서 고른다(이어진 사실의 숫자·연도, ==강조==).
+    sub(작은 글자)만 적으면 큰 글자는 장면에서 고르고 작은 글자는 적은 것을 쓴다. 너무 길면 422(말없이 자르지 않는다)."""
+    main: str = Field(default="", max_length=cards.MAIN_MAX)
+    sub: str = Field(default="", max_length=cards.SUB_MAX)
+
+
+class StyleRequest(Action):
+    """한 편 공통 화풍 문구(예: "부드러운 수채 삽화, 따뜻한 색"). [지시문 복사]마다 붙는다."""
+    text: str = Field(default="", max_length=assets.STYLE_MAX)
+
+
+def _asset_error(exc: assets.AssetError) -> HTTPException:
+    return HTTPException(exc.status, str(exc))
+
+
+def _for_asset_edit(shortform_id: int, scene_no: int, base_updated_at: str | None, session: Session,
+                    user: models.User) -> models.Shortform:
+    sf = _get(shortform_id, session, user)
+    _check_not_stale(sf, base_updated_at)
+    refusal = assets.edit_refusal(sf)
+    if refusal:
+        raise HTTPException(409, refusal)
+    try:
+        assets.scene_of(sf, scene_no)
+    except assets.AssetError as exc:
+        raise _asset_error(exc)
+    return sf
+
+
+def _finish_asset_edit(session: Session, sf: models.Shortform, user: models.User, stage: str, old: list[str],
+                       new_file: str = "") -> ShortformOut:
+    """커밋하고 버린 줄의 파일을 지운다(커밋한 뒤에: 실패해 되돌려도 예전 파일은 남게). 커밋이 실패하면 새로 만든 파일을 지운다."""
+    shortform_id = sf.id
+    try:
+        session.commit()
+    except BaseException:
+        session.rollback()
+        if new_file:
+            assets.drop_files(shortform_id, [new_file])
+        raise
+    logger.info("shortform %s", stage, extra=_log(shortform_id, f"shortform_{stage}"))
+    assets.drop_files(shortform_id, old)
+    return _fresh(session, shortform_id, user)
+
+
+@router.post("/shortforms/{shortform_id}/scenes/{scene_no}/upload", response_model=ShortformOut)
+def upload_scene_asset(shortform_id: int, scene_no: int, file: UploadFile = File(...),
+                       base_updated_at: str | None = Form(default=None),
+                       session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> ShortformOut:
+    """장면 그림(jpg·png·webp) 또는 영상 조각(mp4·mov·webm)을 올리거나 바꾼다. 세로가 아니거나 작으면 받고 경고를 남긴다
+    (visuals[].quality_warnings·assets[].quality_warnings)."""
+    sf = _for_asset_edit(shortform_id, scene_no, base_updated_at, session, user)
+    session.rollback()  # 파일을 받는 동안 잠금·트랜잭션을 쥐고 있지 않는다
+    try:
+        saved = assets.save_upload(file.file, Path(file.filename or "").name, shortform_id, scene_no)
+    except assets.AssetError as exc:
+        raise _asset_error(exc)
+    try:
+        sf = _for_asset_edit(shortform_id, scene_no, base_updated_at, session, user)  # 받는 사이 바뀌었는지 다시
+        asset, old = assets.attach_upload(session, sf, scene_no, saved)
+    except BaseException as exc:
+        session.rollback()
+        saved.path.unlink(missing_ok=True)
+        if isinstance(exc, assets.AssetError):
+            raise _asset_error(exc)
+        raise
+    logger.info("shortform scene upload %s %.1fs %dx%d", asset.kind, saved.seconds, saved.width, saved.height,
+                extra=_log(sf.id, "shortform_asset_upload"))
+    return _finish_asset_edit(session, sf, user, "asset_uploaded", old, asset.path)
+
+
+@router.post("/shortforms/{shortform_id}/scenes/{scene_no}/remove", response_model=ShortformOut)
+def remove_scene_asset(shortform_id: int, scene_no: int, data: Action, session: Session = Depends(get_session),
+                       user: models.User = Depends(current_user)) -> ShortformOut:
+    """장면의 그림·영상 조각을 뺀다(그 장면은 다시 채워야 [영상 만들기]를 할 수 있다)."""
+    sf = _for_asset_edit(shortform_id, scene_no, data.base_updated_at, session, user)
+    try:
+        old = assets.remove(sf, scene_no)
+    except assets.AssetError as exc:
+        raise _asset_error(exc)
+    return _finish_asset_edit(session, sf, user, "asset_removed", old)
+
+
+@router.post("/shortforms/{shortform_id}/scenes/{scene_no}/card", response_model=ShortformOut)
+def use_scene_card(shortform_id: int, scene_no: int, data: CardRequest, session: Session = Depends(get_session),
+                   user: models.User = Depends(current_user)) -> ShortformOut:
+    """장면을 글자·숫자 카드(1080×1920)로 바꾸거나 카드 문구를 고친다. 카드는 바로 그린다(0원)."""
+    sf = _for_asset_edit(shortform_id, scene_no, data.base_updated_at, session, user)
+    try:
+        asset, old = assets.use_card(session, sf, scene_no, data.main, data.sub)
+    except assets.AssetError as exc:
+        raise _asset_error(exc)
+    return _finish_asset_edit(session, sf, user, "asset_card", old, asset.path)
+
+
+@router.post("/shortforms/{shortform_id}/visual-style", response_model=ShortformOut)
+def set_visual_style(shortform_id: int, data: StyleRequest, session: Session = Depends(get_session),
+                     user: models.User = Depends(current_user)) -> ShortformOut:
+    """한 편 공통 화풍 문구를 정한다(그림·영상은 바뀌지 않으므로 승인은 그대로)."""
+    sf = _for_action(shortform_id, data, session, user)
+    if sf.status == models.SF_CANCELLED:
+        raise HTTPException(409, "그만둔 숏폼은 바꿀 수 없어요")
+    assets.set_style(sf, data.text)
+    return _commit(session, sf, user, "visual_style")
