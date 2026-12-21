@@ -21,6 +21,7 @@ const MENU: { href: string; label: string; match: (path: string) => boolean }[] 
   { href: "/", label: "홈", match: (path) => path === "/" },
   { href: "/blog", label: "블로그", match: (path) => path.startsWith("/blog") || path.startsWith("/posts") || path.startsWith("/style") },
   { href: "/clips", label: "클립", match: (path) => path.startsWith("/clips") },
+  { href: "/shortform", label: "숏폼", match: (path) => path.startsWith("/shortform") },
   { href: "/collections", label: "카드뉴스", match: (path) => path.startsWith("/collections") },
   // 체험단·후기는 lib/features.ts의 SHOW_TRIALS가 true일 때만 막대에 나온다
   ...(SHOW_TRIALS

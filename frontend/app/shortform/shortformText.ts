@@ -1,0 +1,125 @@
+import type { FactColor, Shortform, ShortformClaim, ShortformStatus } from "@/lib/api";
+
+/** 한 편 화면의 단계 띠(설계 3-5): 주제 → 대본·사실 → 그림·영상 조각·목소리 → 영상 → 올리기. */
+export const STEPS = [
+  { id: "topic", label: "주제" },
+  { id: "script", label: "대본·사실" },
+  { id: "visual", label: "그림·목소리" },
+  { id: "video", label: "영상" },
+  { id: "share", label: "올리기" },
+] as const;
+export type Step = (typeof STEPS)[number]["id"];
+export const isStep = (value: string): value is Step => STEPS.some((s) => s.id === value);
+
+const STAGE: Record<ShortformStatus, Step> = {
+  topic_queued: "topic",
+  topic_working: "topic",
+  topic_wait: "topic",
+  research_queued: "script",
+  researching: "script",
+  script_queued: "script",
+  scripting: "script",
+  check_queued: "script",
+  checking: "script",
+  script_review: "script",
+  assets_queued: "visual",
+  assets_working: "visual",
+  voice_wait: "visual",
+  voice_queued: "visual",
+  voice_working: "visual",
+  render_queued: "video",
+  rendering: "video",
+  final_review: "video",
+  approved: "share",
+  cancelled: "topic",
+};
+
+/** 지금 상태가 속한 단계. 그만둔 편은 승인 시각으로 어디까지 갔는지 본다. */
+export function stageOf(sf: Shortform): Step {
+  if (sf.status !== "cancelled") return STAGE[sf.status];
+  if (sf.has_video) return "video";
+  if (sf.script_approved_at) return "visual";
+  if (sf.topic_approved_at) return "script";
+  return "topic";
+}
+
+export const stepIndex = (step: Step) => STEPS.findIndex((s) => s.id === step);
+
+const QUEUED: ShortformStatus[] = ["topic_queued", "research_queued", "script_queued", "check_queued", "assets_queued", "voice_queued", "render_queued"];
+
+/** 목록·머리의 상태 배지 색(globals.css .badge). */
+export function statusBadge(sf: Shortform): string {
+  if (sf.status === "approved") return "approved";
+  if (sf.status === "cancelled") return "failed";
+  if (sf.working) return QUEUED.includes(sf.status) ? "queued" : "generating";
+  return "draft";
+}
+
+/** 지금 워커가 하는 일을 쉬운 말로(진행 카드). */
+export function workingLine(sf: Shortform): string {
+  switch (sf.status) {
+    case "topic_queued":
+    case "topic_working":
+      return "AI가 주제 후보 5개를 고르고 있어요. 기다리는 동안 직접 쓴 주제로 바로 시작해도 돼요.";
+    case "research_queued":
+    case "researching":
+      return "출처가 붙은 사실을 모으고 있어요(0원). 몇 분 걸려요.";
+    case "script_queued":
+    case "scripting":
+      return "모은 사실 안에서만 대본을 쓰고 있어요(0원).";
+    case "check_queued":
+    case "checking":
+      return "다른 모델과 코드가 사실을 하나씩 확인하고 있어요(0원).";
+    case "assets_queued":
+    case "assets_working":
+      return "AI 그림을 만들고 있어요.";
+    case "voice_queued":
+    case "voice_working":
+      return "목소리를 대본에 맞추고 있어요.";
+    case "render_queued":
+    case "rendering":
+      return "영상을 만들고 있어요. 1~3분쯤 걸려요. 다른 화면에 가도 계속 만들어요.";
+    default:
+      return "";
+  }
+}
+
+export const won = (krw: number) => `${Math.round(krw).toLocaleString("ko-KR")}원`;
+export const secondsLabel = (s: number) => (s >= 60 ? `${Math.floor(s / 60)}분 ${Math.round(s % 60)}초` : `${Math.round(s * 10) / 10}초`);
+
+export const shortformName = (sf: Shortform) => sf.title || sf.topic || sf.seed || `숏폼 ${sf.id}`;
+
+/** 화면에 보일 장면 글: 강조 표시(==)를 빼고 끊는 표시(숫자 사이가 아닌 '/')를 띄어쓰기로(서버 clips/scenes.plain_text와 같다). */
+export const plainText = (text: string) =>
+  text
+    .replaceAll("==", "")
+    .replace(/(?<!\d)\/|\/(?!\d)/g, " ")
+    .split("\n")
+    .map((line) => line.split(/\s+/).filter(Boolean).join(" "))
+    .join("\n");
+/** 글자 수 상한에 세는 길이(서버 text_len과 같다). */
+export const visibleLength = (text: string) => plainText(text).length;
+
+export const COLOR_LABEL: Record<Exclude<FactColor, "">, string> = { green: "초록", yellow: "노랑", red: "빨강" };
+/** 사실 색 → 배지 클래스(초록 approved · 노랑 draft · 빨강 failed). */
+export const colorBadge = (color?: FactColor) => (color === "green" ? "approved" : color === "yellow" ? "draft" : color === "red" ? "failed" : "");
+
+export function colorCounts(claims: ShortformClaim[]) {
+  const used = claims.filter((c) => c.used !== false);
+  return {
+    green: used.filter((c) => c.color === "green").length,
+    yellow: used.filter((c) => c.color === "yellow").length,
+    red: used.filter((c) => c.color === "red").length,
+    unchecked: used.filter((c) => !c.color).length,
+    total: used.length,
+  };
+}
+
+export const VERDICT_LABEL: Record<string, string> = { match: "일치", mismatch: "불일치", unknown: "확인 불가" };
+
+export const VISUAL_KIND_LABEL: Record<string, string> = {
+  upload_video: "영상 조각",
+  upload: "그림",
+  card: "글자 카드",
+  gen_image: "AI 그림",
+};

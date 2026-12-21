@@ -12,7 +12,7 @@
 import shutil
 from datetime import datetime
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
@@ -37,6 +37,10 @@ def _log(shortform_id: int, stage: str) -> dict:
 
 # ---------- 형식 ----------
 
+INTERESTS_MAX = 10  # ai/shortform.interests_of와 같다
+INTEREST_MAX = 60
+
+
 class ShortformCreate(BaseModel):
     """새로 만들기. 기본 길(12-21 사용자 결정)은 떠오른 주제 한 줄(seed)을 넣고 [시작] = 승인 ① → 바로 조사(research_queued).
     suggest=true면 seed를 방향으로 AI 주제 후보부터 받는다(topic_queued, 비워도 됨)."""
@@ -44,6 +48,19 @@ class ShortformCreate(BaseModel):
     title: str = Field(default="", max_length=100)  # 비우면 seed 앞 100자
     angle: Literal["", "myth", "fact", "why", "how"] = ""
     suggest: bool = False
+    # AI 후보를 낼 관심 분야(12-21 사용자 결정, 이슈 #85 [메인] 1안). suggest=true일 때만 options["interests"]에 넣는다.
+    # 규칙은 ai/shortform.interests_of와 같다(최대 10개·각 60자). 비우면 처음 목록(DEFAULT_INTERESTS)
+    interests: list[Annotated[str, Field(max_length=INTEREST_MAX)]] = Field(default_factory=list, max_length=INTERESTS_MAX)
+
+
+def _clean_interests(items: list[str]) -> list[str]:
+    """띄어쓰기를 정리하고 빈 것·겹친 것을 뺀다."""
+    out: list[str] = []
+    for item in items:
+        text = " ".join(str(item or "").split())
+        if text and text not in out:
+            out.append(text)
+    return out
 
 
 class Action(BaseModel):
@@ -282,6 +299,9 @@ def create_shortform(data: ShortformCreate, session: Session = Depends(get_sessi
         owner_id=user.id, seed=seed, target_seconds=limits.TARGET_SECONDS, options={},
         status=models.SF_TOPIC_QUEUED if data.suggest else models.SF_TOPIC_WAIT,
     )
+    interests = _clean_interests(data.interests)
+    if data.suggest and interests:
+        sf.options = {"interests": interests}
     if not data.suggest:  # [시작] = 승인 ①
         sf.topic, sf.title, sf.angle = seed, (data.title.strip() or seed)[:100], data.angle
         states.approve(sf, "topic")
@@ -387,6 +407,75 @@ def approve_script(shortform_id: int, data: Action, session: Session = Depends(g
         raise HTTPException(409, str(exc))
     sf.error = ""
     return _commit(session, sf, user, "script_approved")
+
+
+class SceneTextRequest(Action):
+    """[문장 고치기]: 장면 글. 길이 검사(강조 표시 빼고 limits.TEXT_MAX자)는 review.edit_scene_text가 한다(넘으면 422)."""
+    text: str = Field(max_length=limits.TEXT_MAX * 3)
+
+
+class ConfirmRequest(Action):
+    """노랑 [직접 확인함] 켜기·끄기. item_id는 사실(c…)·대본 확인할 곳(p…)의 id, url은 사람이 확인한 출처(선택)."""
+    item_id: str = Field(min_length=1, max_length=40)
+    checked: bool = True
+    url: str = Field(default="", max_length=1000)
+
+
+def _refuse_closed(sf: models.Shortform) -> None:
+    """완성·그만둔 편은 대본을 다시 열지 않는다(#88 되돌리기와 같은 까닭, 409)."""
+    reason = states.back_refusal(sf)
+    if reason:
+        raise HTTPException(409, reason)
+
+
+def _review_call(action) -> None:
+    """review 함수의 StateError는 409, ValueError는 422로(StateError가 ValueError를 물려받으므로 먼저 본다)."""
+    try:
+        action()
+    except states.StateError as exc:
+        raise HTTPException(409, str(exc))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+
+
+@router.post("/shortforms/{shortform_id}/scenes/{scene_no}/text", response_model=ShortformOut)
+def edit_scene_text(shortform_id: int, scene_no: int, data: SceneTextRequest, session: Session = Depends(get_session),
+                    user: models.User = Depends(current_user)) -> ShortformOut:
+    """[문장 고치기]: 장면 글을 고치고 코드 대조만 다시 한다(AI 호출 없음). 승인 ② 뒤에 고치면 대본 확인으로 돌아가
+    승인 ②·③이 풀린다. 그때 예전 영상은 비우고 파일은 커밋한 뒤 지운다. 완성·그만둔 편·하는 중이면 409, 비었거나 길면 422."""
+    sf = _for_action(shortform_id, data, session, user)
+    _refuse_closed(sf)
+    before = sf.status
+    _review_call(lambda: review.edit_scene_text(sf, scene_no, data.text))
+    old: list[str] = []
+    if sf.status != before:  # 대본 확인으로 되돌아갔으면 아직 만들지 않은 AI 그림은 버린다(/back과 같다)
+        _drop_pending_assets(sf)
+        if sf.video_path:  # 만든 영상은 예전 대본 것(assets.reopen과 같다)
+            old = [sf.video_path]
+            sf.video_path, sf.video_seconds = "", 0.0
+    return _commit_files(session, sf, user, "scene_text", old)
+
+
+@router.post("/shortforms/{shortform_id}/confirm", response_model=ShortformOut)
+def confirm_item(shortform_id: int, data: ConfirmRequest, session: Session = Depends(get_session),
+                 user: models.User = Depends(current_user)) -> ShortformOut:
+    """노랑 [직접 확인함](대본 확인 단계에서만). 빨강·초록은 409, 없는 번호·잘못된 주소는 422."""
+    sf = _for_action(shortform_id, data, session, user)
+    _refuse_closed(sf)
+    _review_call(lambda: review.confirm(sf, data.item_id, data.checked, data.url))
+    return _commit(session, sf, user, "confirm")
+
+
+@router.post("/shortforms/{shortform_id}/recheck", response_model=ShortformOut)
+def recheck(shortform_id: int, data: Action, session: Session = Depends(get_session),
+            user: models.User = Depends(current_user)) -> ShortformOut:
+    """[다시 확인]: AI 호출 없이 코드 대조·색만 다시(0원). 대본 확인 단계에서만."""
+    sf = _for_action(shortform_id, data, session, user)
+    _refuse_closed(sf)
+    if sf.status != models.SF_SCRIPT_REVIEW:
+        raise HTTPException(409, f"지금 상태({states.label(sf.status)})에서는 다시 확인할 수 없어요")
+    review.recheck(sf)
+    return _commit(session, sf, user, "recheck")
 
 
 # ---------- 그림·목소리 → 영상 ----------
@@ -669,3 +758,44 @@ def get_description(shortform_id: int, session: Session = Depends(get_session),
     """설명란 글(유튜브·인스타·네이버 클립). 코드로 만든다(AI 호출 없음). 보기 권한은 숏폼 보기와 같다."""
     sf = _get(shortform_id, session, user, write=False)
     return description.build(sf)
+
+
+# ---------- 화면에서 보는 파일(이슈 #85): 장면 그림·영상 조각, 완성 영상. 다른 사람 숏폼도 보기·내려받기는 된다 ----------
+
+SCENE_MEDIA_TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp",
+                     ".mp4": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm"}
+
+
+def _shortform_file(sf: models.Shortform, relative: str) -> Path | None:
+    """업로드 폴더 기준 경로를 그 숏폼 폴더 안의 파일로. 폴더 밖이거나 없으면 None."""
+    if not relative:
+        return None
+    path = (Path(get_settings().upload_dir) / relative).resolve()
+    folder = jobs.shortform_dir(sf.id).resolve()
+    if folder not in path.parents or not path.is_file():
+        return None
+    return path
+
+
+@router.get("/shortforms/{shortform_id}/scenes/{scene_no}/file")
+def get_scene_file(shortform_id: int, scene_no: int, session: Session = Depends(get_session),
+                   user: models.User = Depends(current_user)) -> FileResponse:
+    """장면에 지금 붙은 그림·영상 조각·글자 카드 파일(버린 것은 내주지 않는다)."""
+    sf = _get(shortform_id, session, user, write=False)
+    asset = jobs.live_assets(sf).get(scene_no)
+    path = _shortform_file(sf, asset.path) if asset else None
+    if path is None:
+        raise HTTPException(404, "이 장면에는 그림·영상이 없어요")
+    return FileResponse(path, media_type=SCENE_MEDIA_TYPES.get(path.suffix.lower(), "application/octet-stream"))
+
+
+@router.get("/shortforms/{shortform_id}/video")
+def get_video(shortform_id: int, download: bool = False, session: Session = Depends(get_session),
+              user: models.User = Depends(current_user)) -> FileResponse:
+    """완성 영상(MP4). download=1이면 내려받기 이름 shortform-{id}.mp4를 붙인다."""
+    sf = _get(shortform_id, session, user, write=False)
+    path = _shortform_file(sf, sf.video_path)
+    if path is None:
+        raise HTTPException(404, "아직 만든 영상이 없어요")
+    return FileResponse(path, media_type="video/mp4", filename=f"shortform-{sf.id}.mp4" if download else None,
+                        content_disposition_type="attachment" if download else "inline")
