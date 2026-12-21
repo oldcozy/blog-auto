@@ -11,6 +11,8 @@ import re
 from dataclasses import dataclass, replace
 from typing import Callable
 
+import cv2
+import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
 from app import drawing
@@ -219,11 +221,36 @@ def _word_spans(line: str, first: int) -> list[tuple[str, bool, int]]:
     return out
 
 
+def _outline(draw: ImageDraw.ImageDraw, placed: list[tuple[float, float, str, object]], stroke: int, stroke_fill) -> None:
+    """테두리를 직접 그린다: 글자 채움 모양(테두리 없이)을 반지름 stroke 원판으로 넓혀 stroke_fill로 칠한다.
+
+    Pillow 11.3부터 stroke_width 테두리(FreeType 윤곽 따라 그리기)가 윤곽이 겹친 글자에서 바깥 테두리를 빠뜨린다.
+    검은고딕(굵은 테두리 자막)의 '아·히·위·는·얇' 둘레에 흰 글자가 바탕에 그대로 닿고 ㅇ 속이 뚫려 '아주'가 '0 주'처럼
+    보였다(이슈 #104, 11.0~11.2는 멀쩡). 채움 모양만 쓰면 윤곽 방향과 상관없이 같은 둥근 테두리가 된다."""
+    mask = Image.new("L", draw.im.size)
+    pen = ImageDraw.Draw(mask)
+    for x, y, text, font in placed:
+        pen.text((x, y), text, font=font, fill=255, anchor="ls")
+    box = mask.getbbox()
+    if box is None:
+        return
+    pad = stroke + 1
+    box = (max(box[0] - pad, 0), max(box[1] - pad, 0), min(box[2] + pad, mask.width), min(box[3] + pad, mask.height))
+    grown = cv2.dilate(np.asarray(mask.crop(box)), _disk(stroke))
+    draw.bitmap((box[0], box[1]), Image.fromarray(grown), fill=stroke_fill)
+
+
+@functools.lru_cache(maxsize=64)
+def _disk(radius: int):
+    return cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * radius + 1, 2 * radius + 1))
+
+
 def draw_line(draw: ImageDraw.ImageDraw, cx: float, top: float, line: str, face: Face, *, fill, accent, stroke: int = 0,
               stroke_fill=(0, 0, 0, 255), align: str = "center", word_fill: WordFill | None = None,
               first_word: int = 0) -> float:
     """한 줄을 그린다(cx는 가운데 정렬이면 가운데, 왼쪽 정렬이면 왼쪽 끝). 그린 폭을 돌려준다.
-    word_fill: 낱말마다 색(가라오케). 강조(핵심어)는 늘 강조 색."""
+    word_fill: 낱말마다 색(가라오케). 강조(핵심어)는 늘 강조 색.
+    테두리는 줄 전체를 먼저 그리고(_outline) 그 위에 글자를 채운다(뒤 조각의 테두리가 앞 글자를 덮지 않는다)."""
     width = face.width(line)
     x = cx - width / 2 if align == "center" else cx
     baseline = top + face.ascent * 0.92  # 글꼴마다 위 여백이 달라 크기 기준으로 살짝 끌어올린다
@@ -231,20 +258,26 @@ def draw_line(draw: ImageDraw.ImageDraw, cx: float, top: float, line: str, face:
         pieces = [(span, marked, fill) for span, marked in mark_spans(line)]
     else:
         pieces = [(span, marked, word_fill(number) or fill) for span, marked, number in _word_spans(line, first_word)]
+    placed: list[tuple[float, float, str, object]] = []  # (x, 기준선, 글자, 글꼴)
+    paints: list = []
     for span, marked, color in pieces:
         for part, font in face.runs(span):  # 같은 글꼴로 이어지는 글자는 한 번에 그린다(커닝·진행폭은 글꼴 그대로)
             paint = accent if marked else color
             if face.spacing is None:
-                draw.text((x, baseline), part, font=font, fill=paint, anchor="ls", stroke_width=stroke,
-                          stroke_fill=stroke_fill)
+                placed.append((x, baseline, part, font))
+                paints.append(paint)
             else:
                 at = x
                 for char, shift, step in face.glyphs(part, font):
                     if not char.isspace():
-                        draw.text((at + shift, baseline), char, font=font, fill=paint, anchor="ls",
-                                  stroke_width=stroke, stroke_fill=stroke_fill)
+                        placed.append((at + shift, baseline, char, font))
+                        paints.append(paint)
                     at += step
             x += face.advance(part, font)
+    if stroke:
+        _outline(draw, placed, stroke, stroke_fill)
+    for (at, y, text, font), paint in zip(placed, paints):
+        draw.text((at, y), text, font=font, fill=paint, anchor="ls")
     return width
 
 

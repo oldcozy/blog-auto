@@ -190,12 +190,13 @@ export function MuseVoiceCard({ sf, canEdit, busy, run, onError, accept }: StepP
             </figcaption>
             <video className={css.video} src={museResultUrl(result)} controls playsInline preload="metadata" />
           </figure>
+          {/* 두 버튼은 같은 작은 크기·한 줄(이슈 #104: 휴대폰 폭에서 내려받기만 두 줄로 꺾이고 왼쪽 정렬이라 어긋나 보였다) */}
           <div className="actions">
-            <a className={buttonClass()} href={museResultUrl(result, true)} download>
-              목소리 입힌 영상 내려받기
+            <a className={buttonClass("secondary", { small: true })} href={museResultUrl(result, true)} download>
+              목소리 판 내려받기
             </a>
             <ConfirmButton
-              label="목소리 영상 지우기"
+              label="목소리 판 지우기"
               what={museDeleteWhat(shown, request)}
               key={museDeleteKey(shown, request)}
               disabled={busy}
