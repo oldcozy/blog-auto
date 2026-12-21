@@ -39,7 +39,7 @@ def test_too_few_kinds_bad_opener_and_missing_fields():
     few = _visuals(("macro", "a"), ("wide", "b"), ("macro", "c"), ("wide", "d"), ("macro", "e"))
     assert any("2가지(최소 4가지)" in p for p in writer.shot_problems(few))
     opener = _visuals(("wide", "a"), ("macro", "b"), ("aerial", "c"), ("scale", "d"))
-    assert any("첫 장면" in p for p in writer.shot_problems(opener))
+    assert any("첫 그림 장면" in p for p in writer.shot_problems(opener))
     missing = _visuals(("aerial", "a"), ("closeup", "b"), ("", ""), ("scale", "d"))
     problems = writer.shot_problems(missing)
     assert "장면 2의 shot이 없거나 모르는 값" in problems and "장면 3의 setting이 비었음" in problems
@@ -181,9 +181,11 @@ def test_reference_is_color_only_and_korea_rule_is_per_scene():
     assert providers.REFERENCE_RULE in prompt and "same style, same colors" not in prompt
     assert "Match ONLY its color palette, lighting, texture and photographic tone" in providers.REFERENCE_RULE
     assert "Do NOT copy its objects, props, background, place, composition or camera angle" in providers.REFERENCE_RULE
-    assert providers.KOREA_RULE.startswith("Context: this video is for a Korean audience. Only when this scene itself")
-    assert "Korean convenience stores" not in providers.KOREA_RULE and "Korean homes" not in providers.KOREA_RULE
-    assert "follow that instead" in providers.KOREA_RULE and "logos" in providers.KOREA_RULE
+    rule = providers.KOREA_SCENE_RULE
+    assert rule in prompt and providers.KOREA_RULE not in prompt
+    assert rule.startswith("Context: this video is for a Korean audience. Only when this scene itself")
+    assert "Korean convenience stores" not in rule and "Korean homes" not in rule
+    assert "follow that instead" in rule and "logos" in rule
     # 보안 문구는 그대로
     assert "Do not run any commands." in prompt and "Do not browse the web." in prompt
     assert "features.shell_tool=false" in providers.IMAGE_CONFIG
@@ -196,3 +198,81 @@ def test_default_styles_do_not_fix_a_viewpoint():
         assert "aerial" not in lowered and "establishing" not in lowered and "depth of field" not in lowered
     prompt = writer.build_script_prompt("라면", "라면", "why", {"claims": []}, 14, 16)
     assert "구도·시점·장소는 넣지 않습니다" in prompt
+
+
+
+# ---------- PR #107 검토 반영 ----------
+
+def test_shots_only_first_answer_is_kept_when_retry_fails_on_length():
+    """검토 1: 첫 답이 샷 규칙만 어겨 다시 물었는데 두 번째 답이 길이로 실패하면, 첫 답을 샷만 고쳐 쓴다(대본 단계 성공)."""
+    too_long = _answer([("macro", f"s{i}") for i in range(30)], [f"말{i}이죠." for i in range(30)])
+    for second in (too_long, "형식이 아닌 답"):
+        prompts = []
+        answers = [json.dumps(_answer(BAD), ensure_ascii=False),
+                   second if isinstance(second, str) else json.dumps(second, ensure_ascii=False)]
+
+        def ask(prompt):
+            prompts.append(prompt)
+            return answers.pop(0)
+
+        scenes = writer.write_script("라면", "라면", {"claims": []}, 14, 16, image_on=True, ask=ask)
+        assert len(prompts) == 2 and "샷 계획" in prompts[1]
+        assert [s["text"] for s in scenes] == [f"장면 {i} 이야기예요." for i in range(1, 5)]  # 첫 답 그대로
+        assert _rule_problems([s["visual"] for s in scenes]) == []
+
+
+def test_first_answer_with_length_problem_is_not_used_as_fallback():
+    """첫 답이 길이로 실패했다면(샷 문제가 아니면) 두 번째도 실패할 때 예전처럼 대본 단계가 실패한다."""
+    from app.ai.base import AIError
+
+    too_long = json.dumps(_answer([("macro", f"s{i}") for i in range(30)], [f"말{i}이죠." for i in range(30)]),
+                          ensure_ascii=False)
+    answers = [too_long, too_long]
+    with pytest.raises(AIError, match="대본이 너무 길어요"):
+        writer.write_script("라면", "라면", {"claims": []}, 14, 16, image_on=True, ask=lambda prompt: answers.pop(0))
+
+
+def test_card_scenes_are_left_out_of_the_plan():
+    """검토 2: 글자 카드 장면은 shot·setting을 보지 않는다. 그림 장면끼리의 차례로 이웃을 본다."""
+    visuals = [{"kind": "gen_image", "shot": "aerial", "setting": "a city"},
+               {"kind": "card", "shot": "", "setting": ""},
+               {"kind": "gen_image", "shot": "macro", "setting": "a brick"},
+               {"kind": "card", "shot": "", "setting": ""},
+               {"kind": "upload_video", "shot": "process", "setting": "a kiln"},
+               {"kind": "gen_image", "shot": "scale", "setting": "a brick in a hand"}]
+    assert writer.shot_problems(visuals) == []
+    neighbors = [dict(v) for v in visuals]
+    neighbors[2]["shot"] = "aerial"  # 카드를 사이에 두어도 그림 장면끼리는 이웃이다
+    assert any("장면 1과 3이 같은 shot(aerial)" in p for p in writer.shot_problems(neighbors))
+    writer.plan_shots(neighbors)
+    assert neighbors[1]["shot"] == "" and neighbors[3]["shot"] == ""  # 카드에는 샷을 넣지 않는다
+    assert _rule_problems(neighbors) == []
+    # 카드 장면만 setting이 비어 있으면 다시 묻지 않는다
+    plan = PLAN[:2] + [("", "")] + PLAN[2:]
+    data = _answer(plan)
+    data["scenes"][2]["visual"]["kind"] = "card"
+    scenes = writer.fit_scenes(data, set(), 16, image_on=True, strict_shots=True)
+    assert scenes[2]["visual"]["kind"] == "card" and scenes[2]["visual"]["shot"] == ""
+
+
+def test_changed_shot_says_the_shot_wins():
+    """검토 3: plan_shots가 shot을 바꾼 장면은 지시문에 샷이 우선이라고 적고, 그림 지시문에는 언제나 샷 우선 줄이 있다."""
+    scenes = writer.fit_scenes(_answer(BAD), set(), 16, image_on=True)
+    changed = [s for s in scenes if s["visual"].get("shot_auto")]
+    kept = [s for s in scenes if not s["visual"].get("shot_auto")]
+    assert changed and kept
+    for scene in changed:
+        visual = scene["visual"]
+        assert visual["prompt"].startswith(writer.shot_lead(visual["shot"], visual["setting"]) + " " + writer.SHOT_OVERRIDE)
+    for scene in kept:
+        assert writer.SHOT_OVERRIDE not in scene["visual"]["prompt"]
+    visual = changed[0]["visual"]
+    prompt = providers.build_image_prompt(visual["prompt"], "", shot=visual["shot"], setting=visual["setting"])
+    assert providers.SHOT_RULE in prompt and writer.SHOT_OVERRIDE not in prompt and prompt.count("Shot: ") == 1
+
+
+def test_old_scene_without_shot_keeps_the_old_korea_rule():
+    """검토 4: 샷 계획이 없는 예전 숏폼은 예전 한국 맥락 문구(약해지지 않게), 샷 우선 줄도 없다."""
+    prompt = providers.build_image_prompt("Instant noodles in a pot", "", with_reference=True)
+    assert providers.KOREA_RULE in prompt and providers.KOREA_SCENE_RULE not in prompt
+    assert "Korean convenience stores" in prompt and providers.SHOT_RULE not in prompt

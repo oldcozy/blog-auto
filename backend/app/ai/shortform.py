@@ -109,6 +109,10 @@ class ShapeError(ValueError):
     """AI 답 모양이 틀림(한 번 다시 묻는다)."""
 
 
+class ShotPlanError(ShapeError):
+    """샷 계획만 규칙을 어김(이슈 #105). 길이·형식은 맞아서 plan_shots로 고치면 쓸 수 있다."""
+
+
 def _fake() -> bool:
     return get_settings().ai_provider == "fake"
 
@@ -140,8 +144,9 @@ def _text(value, limit: int) -> str:
     return " ".join(str(value or "").split())[:limit]
 
 
-def _ask_twice(prompt: str, finish, ask=None, what: str = "답"):
-    """Claude에 묻고 finish로 모양을 맞춘다. 틀리면 까닭을 붙여 한 번 다시 묻는다(클립 #61 script.write_script와 같은 방식)."""
+def _ask_twice(prompt: str, finish, ask=None, what: str = "답", fallback=None):
+    """Claude에 묻고 finish로 모양을 맞춘다. 틀리면 까닭을 붙여 한 번 다시 묻는다(클립 #61 script.write_script와 같은 방식).
+    다시 물은 답도 쓸 수 없으면 fallback()(첫 답을 덜 엄격하게 받기 등)을 해 보고, 결과가 있으면 그것을 쓴다."""
     ask = ask or _claude
     try:
         return finish(parse_json(ask(prompt)))
@@ -150,6 +155,9 @@ def _ask_twice(prompt: str, finish, ask=None, what: str = "답"):
         try:
             return finish(parse_json(ask(retry)))
         except (ShapeError, SceneFitError) as second:
+            result = fallback() if fallback is not None else None
+            if result is not None:
+                return result
             if TOO_LONG_HEAD in str(second):
                 raise AIError(f"{TOO_LONG_HEAD} ({str(second).replace(TOO_LONG_HEAD, '').strip()})")
             raise AIError(f"Claude가 보낸 {what}이(가) 형식에 맞지 않아 읽지 못했어요(두 번 시도). 다시 해 주세요. ({second})")
@@ -443,20 +451,32 @@ def build_script_prompt(topic: str, title: str, angle: str, research_data: dict,
 CONTEXT_MAX = 500  # visual_context 글자 수
 
 
-def shot_lead(shot: str, setting: str) -> str:
-    """장면 지시문 맨 앞에 붙는 샷·장소(이슈 #105). 모르는 shot·빈 setting은 뺀다(예전 대본은 빈 값)."""
+# 코드가 shot을 바꾼 장면(plan_shots, shot_auto)은 모델이 쓴 동작·장소 글이 예전 시점을 말할 수 있다: 샷이 우선이라고 적는다
+SHOT_OVERRIDE = "This Shot decides the camera viewpoint and scale; ignore any other camera angle mentioned below."
+
+
+def shot_lead(shot: str, setting: str, override: bool = False) -> str:
+    """장면 지시문 맨 앞에 붙는 샷·장소(이슈 #105). 모르는 shot·빈 setting은 뺀다(예전 대본은 빈 값).
+    override면(코드가 바꾼 shot) 샷이 우선이라는 문장을 붙인다."""
     parts = [f"Shot: {SHOT_PHRASES[shot]}" if shot in SHOT_PHRASES else "",
-             f"Setting: {_text(setting, SETTING_MAX)}" if _text(setting, SETTING_MAX) else ""]
+             f"Setting: {_text(setting, SETTING_MAX)}" if _text(setting, SETTING_MAX) else "",
+             SHOT_OVERRIDE if override and shot in SHOT_PHRASES else ""]
     return " ".join(p for p in parts if p)
 
 
-def video_prompt(style: str, action: str, context: str = "", shot: str = "", setting: str = "") -> str:
+def video_prompt(style: str, action: str, context: str = "", shot: str = "", setting: str = "",
+                 override: bool = False) -> str:
     """Flow(Omni Flash)·Gemini 앱에 붙여 넣을 장면 영상 지시문: 샷·장소 + 화풍 고정 문구 + 한 편 공통 실제 맥락 + 장면 동작
     + 9:16·글자 없음."""
     context = _text(context, CONTEXT_MAX)
-    parts = [shot_lead(shot, setting), _text(style, 300) or DEFAULT_VISUAL_STYLE,
+    parts = [shot_lead(shot, setting, override), _text(style, 300) or DEFAULT_VISUAL_STYLE,
              f"Real-world context: {context}" if context else "", _text(action, 400), VIDEO_TAIL]
     return " ".join(p for p in parts if p)
+
+
+def _pictured(visual: dict) -> bool:
+    """샷 계획을 보는 장면: 글자 카드가 아닌 것(카드는 그림이 없어 shot·setting을 보지 않는다, #107 검토 2)."""
+    return visual.get("kind") != "card"
 
 
 def _same_setting(a: str, b: str) -> bool:
@@ -465,26 +485,29 @@ def _same_setting(a: str, b: str) -> bool:
 
 def shot_problems(visuals: list[dict]) -> list[str]:
     """샷 계획 검사(이슈 #105): 장면마다 shot·setting이 있고, 이웃한 두 장면이 같은 shot·같은 setting이 아니고,
-    한 편에 SHOT_MIN_KINDS종류 이상(장면이 적으면 장면 수), 첫 장면은 SHOT_OPENERS. 문제가 없으면 빈 목록."""
+    한 편에 SHOT_MIN_KINDS종류 이상(장면이 적으면 장면 수), 첫 장면은 SHOT_OPENERS. 문제가 없으면 빈 목록.
+    글자 카드 장면은 빼고 본다(그림 장면끼리의 차례로 이웃을 본다, #107 검토 2)."""
     problems = []
-    shots = [str(v.get("shot") or "") for v in visuals]
-    settings = [_text(v.get("setting"), SETTING_MAX) for v in visuals]
-    for n, (shot, setting) in enumerate(zip(shots, settings), start=1):
+    picked = [(n, v) for n, v in enumerate(visuals, start=1) if _pictured(v)]
+    numbers = [n for n, _ in picked]
+    shots = [str(v.get("shot") or "") for _, v in picked]
+    settings = [_text(v.get("setting"), SETTING_MAX) for _, v in picked]
+    for n, shot, setting in zip(numbers, shots, settings):
         if shot not in SHOT_PHRASES:
             problems.append(f"장면 {n}의 shot이 없거나 모르는 값")
         if not setting:
             problems.append(f"장면 {n}의 setting이 비었음")
-    for n in range(1, len(visuals)):
-        if shots[n] and shots[n] == shots[n - 1]:
-            problems.append(f"장면 {n}과 {n + 1}이 같은 shot({shots[n]})")
-        if _same_setting(settings[n], settings[n - 1]):
-            problems.append(f"장면 {n}과 {n + 1}이 같은 setting")
-    need = min(SHOT_MIN_KINDS, len(visuals))
+    for i in range(1, len(picked)):
+        if shots[i] and shots[i] == shots[i - 1]:
+            problems.append(f"장면 {numbers[i - 1]}과 {numbers[i]}이 같은 shot({shots[i]})")
+        if _same_setting(settings[i], settings[i - 1]):
+            problems.append(f"장면 {numbers[i - 1]}과 {numbers[i]}이 같은 setting")
+    need = min(SHOT_MIN_KINDS, len(picked))
     kinds = len({s for s in shots if s in SHOT_PHRASES})
     if kinds < need:
         problems.append(f"shot 종류가 {kinds}가지(최소 {need}가지)")
-    if visuals and shots[0] not in SHOT_OPENERS:
-        problems.append(f"첫 장면 shot은 {'·'.join(SHOT_OPENERS)} 중 하나")
+    if picked and shots[0] not in SHOT_OPENERS:
+        problems.append(f"첫 그림 장면 shot은 {'·'.join(SHOT_OPENERS)} 중 하나")
     return problems
 
 
@@ -493,8 +516,11 @@ def plan_shots(visuals: list[dict]) -> None:
     이웃할 때 쓴다. 모델이 고른 shot은 되도록 두고, 빠지거나 이웃과 같은 것만 덜 쓴 종류로 바꾼다(archive·diagram은 넣지 않는다)."""
     from collections import Counter
 
+    all_visuals = visuals
+    visuals = [v for v in all_visuals if _pictured(v)]  # 글자 카드는 그대로 둔다(#107 검토 2)
     count = len(visuals)
-    shots = [str(v.get("shot") or "") if v.get("shot") in SHOT_PHRASES else "" for v in visuals]
+    given = [str(v.get("shot") or "") for v in visuals]
+    shots = [shot if shot in SHOT_PHRASES else "" for shot in given]
 
     def pick(i: int, choices: tuple[str, ...]) -> str:
         banned = {shots[i - 1] if i > 0 else "", shots[i + 1] if i + 1 < count else ""}
@@ -515,8 +541,13 @@ def plan_shots(visuals: list[dict]) -> None:
         if spot is None or not missing:
             break
         shots[spot] = missing[0]  # 아직 안 쓴 종류라 이웃과 겹치지 않는다
-    for visual, shot in zip(visuals, shots):
+    for visual, before, shot in zip(visuals, given, shots):
         visual["shot"] = shot
+        if shot != before:
+            visual["shot_auto"] = True  # 코드가 바꾼 shot: 지시문에 샷이 우선이라고 적는다
+    for visual in all_visuals:
+        if not _pictured(visual) and visual.get("shot") not in SHOT_PHRASES:
+            visual["shot"] = ""
 
 
 def _nonspace(text: str) -> int:
@@ -590,7 +621,7 @@ def fit_scenes(data: dict, claim_ids: set[str], scenes_max: int, options: dict |
     if strict_shots:  # 길이 문제가 먼저(다시 묻는 말에 더 중요한 까닭이 들어가게)
         problems = shot_problems(planned)
         if problems:
-            raise ShapeError("샷 계획이 규칙에 맞지 않음: " + "; ".join(problems[:4]))
+            raise ShotPlanError("샷 계획이 규칙에 맞지 않음: " + "; ".join(problems[:4]))
     visuals = [dict(scene["visual"]) for scene in cut]
     plan_shots(visuals)
     left = KEYWORDS_MAX
@@ -601,7 +632,7 @@ def fit_scenes(data: dict, claim_ids: set[str], scenes_max: int, options: dict |
         if context:
             visual["context"] = context
         visual["prompt"] = video_prompt(style, visual.get("action") or "", context, visual.get("shot") or "",
-                                        visual.get("setting") or "")
+                                        visual.get("setting") or "", bool(visual.get("shot_auto")))
         result.append({"n": n, "text": text, "claim_ids": scene["claim_ids"], "names": scene["names"], "visual": visual,
                        "seconds": scene_seconds(text)})
     return result
@@ -612,18 +643,31 @@ def write_script(topic: str, title: str, research_data: dict, scenes_target: int
                  ask=None) -> list[dict]:
     claim_ids = {str(c.get("id")) for c in (research_data or {}).get("claims") or [] if isinstance(c, dict)}
     tries: list[int] = []
+    shots_only: list[dict] = []  # 샷 계획만 어긴 첫 답(길이·형식은 맞음)
 
     def finish(data: dict) -> list[dict]:
         # 첫 답만 샷 계획을 엄격히 본다(어기면 한 번 다시 묻는다). 다시 물은 답은 plan_shots가 고쳐 맞춘다(샷 때문에 대본을 버리지 않게)
         tries.append(1)
-        return fit_scenes(data, claim_ids, scenes_max, options, image_on, target_seconds, strict_shots=len(tries) == 1)
+        strict = len(tries) == 1
+        try:
+            return fit_scenes(data, claim_ids, scenes_max, options, image_on, target_seconds, strict_shots=strict)
+        except ShotPlanError:
+            shots_only.append(data)
+            raise
+
+    def fallback() -> list[dict] | None:
+        # 샷만 틀린 첫 답을 다시 물었는데 두 번째 답이 길이·형식으로 실패하면, 첫 답을 샷만 고쳐 쓴다(#107 검토 1:
+        # 샷 규칙 때문에 예전엔 성공했을 대본이 실패하지 않게)
+        if not shots_only:
+            return None
+        return fit_scenes(shots_only[0], claim_ids, scenes_max, options, image_on, target_seconds)
 
     if _fake() and ask is None:
         # 가짜 대본은 뼈대(#72) 약속대로 장면마다 4초(그림·목소리 시험이 이 길이에 기댄다). 진짜 대본은 글자 수로 센다
         return [{**scene, "seconds": FAKE_SCENE_SECONDS} for scene in finish(parse_json(fake_script(topic, research_data)))]
     prompt = build_script_prompt(topic, title, angle, research_data, scenes_target, scenes_max, options, image_on,
                                  target_seconds)
-    return _ask_twice(prompt, finish, ask, what="대본")
+    return _ask_twice(prompt, finish, ask, what="대본", fallback=fallback)
 
 
 FAKE_SCENE_SECONDS = 4.0

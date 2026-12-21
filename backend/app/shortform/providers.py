@@ -214,12 +214,20 @@ REALISM_RULE = ("Realism (within the given Style): draw every real object, food,
                 "duplicated, extra or invented parts and no strange shapes. Food and packaged products look like real product "
                 "photography / real food photography with accurate shapes.")
 # 한국 맥락(이슈 #94 [메인]: 그림이 실제 한국 물건 느낌이 안 났다). 장면이 다른 나라를 말하면 그쪽을 따른다.
-# 이슈 #105: 예시 소품(부엌·편의점)을 매 장면에 부르지 않게, 그 장면이 일상 물건·음식·장소를 보여 줄 때만 적용한다
-KOREA_RULE = ("Context: this video is for a Korean audience. Only when this scene itself shows everyday products, food, "
-              "packaging, homes, shops or streets, make them look the way they really do in South Korea today. Do not add "
-              "Korean props, kitchens or shops to a scene whose Shot and Setting do not call for them. If the scene or its "
-              "Real-world context describes another country or setting, follow that instead. Never show brand names, logos "
-              "or trademarks.")
+# 샷 계획이 없는 예전 숏폼(shot 빈 값)은 이 문구 그대로(#107 검토 4: 다시 그리기에서 한국 맥락이 약해지지 않게)
+KOREA_RULE = ("Context: this video is for a Korean audience. Unless the scene clearly says another country, everyday products, "
+              "food, packaging, kitchens, homes, shops and streets look the way they really do in South Korea today (Korean "
+              "products, Korean homes, Korean convenience stores). If the scene or its Real-world context describes another "
+              "country or setting, follow that instead. Never show brand names, logos or trademarks.")
+# 이슈 #105: 샷 계획이 있는 장면은 예시 소품(부엌·편의점)을 매 장면에 부르지 않게, 그 장면이 일상 물건·음식·장소를 보여 줄 때만
+KOREA_SCENE_RULE = ("Context: this video is for a Korean audience. Only when this scene itself shows everyday products, food, "
+                    "packaging, homes, shops or streets, make them look the way they really do in South Korea today. Do not add "
+                    "Korean props, kitchens or shops to a scene whose Shot and Setting do not call for them. If the scene or "
+                    "its Real-world context describes another country or setting, follow that instead. Never show brand names, "
+                    "logos or trademarks.")
+# 샷이 정한 시점이 우선(#107 검토 3: 코드가 shot을 바꾼 장면은 장면 글이 다른 시점을 말할 수 있다)
+SHOT_RULE = ("Viewpoint: use exactly the camera viewpoint and scale given by Shot. If the Scene text mentions a different "
+             "camera angle, follow the Shot.")
 # 기준 그림은 색감만(이슈 #105: "same style, same colors"로 붙이자 장소·소품·구도까지 따라 그려 장면이 다 같아 보였다)
 REFERENCE_RULE = ("The attached image is a color reference for this video only. Match ONLY its color palette, lighting, "
                   "texture and photographic tone. Do NOT copy its objects, props, background, place, composition or camera "
@@ -230,23 +238,28 @@ def build_image_prompt(prompt: str, style: str = "", with_reference: bool = Fals
                        setting: str = "") -> str:
     """Codex에 넘길 그림 지시문: 샷·장소(맨 앞) + 장면 지시문 + 화풍 + 고정 문구(세로 9:16, 글자 없음, 얼굴보다 대상,
     실제 모양 그대로·한국 맥락). 파일 저장은 시키지 않는다(셸이 꺼져 있다. 그림 도구가 기본 자리에 둔 것을 받는다)."""
-    from app.ai.shortform import shot_lead
+    from app.ai.shortform import SHOT_OVERRIDE, SHOT_PHRASES, shot_lead
 
     lead = shot_lead(shot, setting)
     scene = " ".join(str(prompt or "").split())
     if lead and scene.startswith(lead):  # 장면 지시문(visual.prompt)도 샷·장소로 시작한다: 두 번 쓰지 않는다
         scene = scene[len(lead):].strip()
+        if scene.startswith(SHOT_OVERRIDE):  # 코드가 바꾼 shot의 문장은 아래 SHOT_RULE이 대신한다
+            scene = scene[len(SHOT_OVERRIDE):].strip()
+    planned = shot in SHOT_PHRASES
     lines = [lead,
              "Use your built-in image generation tool to create exactly ONE new image.",
              "Format: vertical 9:16 portrait (tall), full-bleed, no borders.",
              f"Scene: {scene}",
              f"Style: {' '.join(str(style or '').split()) or DEFAULT_STYLE}"]
     lines = [line for line in lines if line]
+    if planned:
+        lines.append(SHOT_RULE)
     if with_reference:
         lines.append(REFERENCE_RULE)
     lines += [
         REALISM_RULE,
-        KOREA_RULE,
+        KOREA_SCENE_RULE if planned else KOREA_RULE,
         "Rules: absolutely no text, letters, numbers, captions, subtitles, signs, logos or watermarks inside the image. "
         "Focus on the subject (building, object, place) rather than close-ups of people's faces, and do not depict "
         "real, identifiable people.",
