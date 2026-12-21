@@ -60,6 +60,15 @@ def test_timing_without_voice_uses_scene_seconds_and_short_chunks():
         assert scene_chunks[-1][1] <= length
 
 
+def test_timing_without_voice_keeps_video_clip_length():
+    """목소리 없이 장면 seconds가 비면 영상 조각은 조각 길이 그대로(읽는 속도 상한 3.5초로 자르지 않는다)."""
+    data = jobs.RenderJob(1, [{"n": 1, "text": "짧은 말"}, {"n": 2, "text": "짧은 말"}],
+                          {1: jobs.Visual(models.SF_ASSET_UPLOAD_VIDEO, "x.mp4", 8.0),
+                           2: jobs.Visual(models.SF_ASSET_UPLOAD, "x.jpg", 0.0)}, "", None)
+    seconds, _ = sf_render.timing(data, 0.0)
+    assert seconds[0] == 8.0 and seconds[1] < 8.0
+
+
 def test_timing_with_voice_follows_word_times():
     scenes = [{"n": 1, "text": "물은 왜 아래로 흐를까요"}, {"n": 2, "text": "중력 때문이에요"}]
     words = [["물은", 0.2, 0.5], ["왜", 0.6, 0.8], ["아래로", 0.9, 1.4], ["흐를까요", 1.5, 2.2],

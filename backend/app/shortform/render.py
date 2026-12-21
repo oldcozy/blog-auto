@@ -13,6 +13,7 @@
 import logging
 import os
 import shutil
+import subprocess
 import time
 from pathlib import Path
 
@@ -97,6 +98,9 @@ def timing(data: jobs.RenderJob, voice_seconds: float) -> tuple[list[float], lis
             given = float(scene.get("seconds") or 0)
         except (TypeError, ValueError):
             given = 0.0
+        if given <= 0:  # 영상 조각은 조각 길이(목소리가 없을 때 읽는 속도로 자르지 않게), 그 밖은 읽는 속도
+            visual = data.visuals.get(_scene_no(scene, index + 1))
+            given = float(visual.seconds) if visual is not None and visual.is_video and visual.seconds > 0 else 0.0
         seconds.append(given if given > 0 else limits.pace_seconds(text, index, count))
     return seconds, [limits.caption_chunks(text, sec) for text, sec in zip(texts, seconds)]
 
@@ -126,7 +130,7 @@ def scene_inputs(data: jobs.RenderJob, workdir: Path, voice_seconds: float) -> l
         if visual.is_video:
             try:
                 info = media.probe(path)
-            except (media.ConvertError, OSError, ValueError) as exc:
+            except (media.ConvertError, OSError, ValueError, subprocess.TimeoutExpired) as exc:
                 raise AIError(f"장면 {n}의 영상 조각을 읽지 못했어요. 다른 파일로 올려 주세요.") from exc
             if not info.has_video:
                 raise AIError(f"장면 {n}의 영상 조각에 화면이 없어요. 다른 파일로 올려 주세요.")
@@ -147,7 +151,7 @@ def _voice(data: jobs.RenderJob) -> tuple[Path | None, float]:
         raise AIError("목소리 파일이 없어요. 다시 올려 주세요.")
     try:
         seconds = media.probe(path).seconds
-    except (media.ConvertError, OSError, ValueError) as exc:
+    except (media.ConvertError, OSError, ValueError, subprocess.TimeoutExpired) as exc:
         raise AIError("목소리 파일을 읽지 못했어요. 다시 올려 주세요.") from exc
     if seconds <= 0:
         words = data.voice_words or []
@@ -178,12 +182,12 @@ def render_job(data: jobs.RenderJob) -> tuple[str, float]:
     final = part.with_suffix("")
     workdir = folder / f"work-{stamp}"
     started = time.monotonic()
+    videos = sum(1 for visual in data.visuals.values() if visual.is_video)
+    logger.info(f"shortform render started ({len(data.scenes)} scene(s), {videos} video, "
+                f"voice {'yes' if data.voice_path else 'no'})", extra=log)
     try:
         voice, voice_seconds = _voice(data)
         inputs = scene_inputs(data, workdir, voice_seconds)
-        videos = sum(1 for scene in inputs if scene.video)
-        logger.info(f"shortform render started ({len(inputs)} scene(s), {videos} video, "
-                    f"voice {'yes' if voice else 'no'}, {sum(s.seconds for s in inputs):.1f}s planned)", extra=log)
         try:
             result = clip_render.render(inputs, None, part, workdir, look(), sound="music", voice=voice)
         except clip_render.RenderError as exc:
@@ -195,7 +199,7 @@ def render_job(data: jobs.RenderJob) -> tuple[str, float]:
         raise
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
-    logger.info(f"shortform render finished in {time.monotonic() - started:.1f}s ({len(inputs)} scene(s), {videos} video, "
+    logger.info(f"shortform render finished in {time.monotonic() - started:.1f}s ({len(inputs)} scene(s), "
                 f"{result.seconds:.1f}s video, {result.bytes // 1024}KB, ffmpeg peak {result.peak_mb:.0f}MB, "
                 f"children max {_children_peak_mb():.0f}MB)", extra=log)
     return final.relative_to(Path(get_settings().upload_dir)).as_posix(), result.seconds
