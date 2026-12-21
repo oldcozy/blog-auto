@@ -1,0 +1,350 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+
+import { Button } from "@/components/ui/Button";
+import { ConfirmButton } from "@/components/ui/ConfirmButton";
+import { SHORTFORM_LIMITS, SHORTFORM_UPLOAD, shortformApi, type Shortform, type ShortformVisual } from "@/lib/api";
+import { copyText } from "@/lib/clipboard";
+
+import css from "../shortform.module.css";
+import { VISUAL_KIND_LABEL, plainText, secondsLabel } from "../shortformText";
+import type { StepProps } from "./common";
+
+/** 그림·영상을 바꿀 수 있는 상태(서버 assets.EDIT_STATES). 영상 확인에서 바꾸면 그림·목소리 고르기로 돌아간다. */
+const ASSET_EDIT = new Set(["voice_wait", "final_review"]);
+/** 목소리를 바꿀 수 없는 상태(서버 api._voice_editable). */
+const VOICE_LOCKED = new Set(["voice_queued", "voice_working", "render_queued", "rendering", "approved", "cancelled"]);
+
+type VoiceMode = "upload" | "ai" | "none";
+
+function Media({ sf, visual }: { sf: Shortform; visual: ShortformVisual }) {
+  if (!visual.has_file) {
+    return <span className={css.visualEmpty}>{visual.asset_kind === "card" ? "카드 그리는 중" : "비어 있음"}</span>;
+  }
+  const src = shortformApi.scene.fileUrl(sf.id, visual.n, visual.asset_id);
+  if (visual.asset_kind === "upload_video") {
+    return <video className={css.visualMedia} src={src} muted playsInline controls preload="metadata" aria-label={`장면 ${visual.n} 영상 조각`} />;
+  }
+  // eslint-disable-next-line @next/next/no-img-element
+  return <img className={css.visualMedia} src={src} alt={`장면 ${visual.n} 그림`} loading="lazy" />;
+}
+
+function CardForm({ visual, busy, onSave, onClose }: { visual: ShortformVisual; busy: boolean; onSave: (main: string, sub: string) => void; onClose: () => void }) {
+  const [main, setMain] = useState(visual.card?.main ?? "");
+  const [sub, setSub] = useState(visual.card?.sub ?? "");
+  return (
+    <div className="confirm neutral" style={{ marginTop: 8 }}>
+      <label htmlFor={`card-main-${visual.n}`}>
+        큰 글자 <span className="hint">숫자·연도·짧은 문구, 비우면 장면에서 골라요</span>
+      </label>
+      <input id={`card-main-${visual.n}`} value={main} maxLength={SHORTFORM_LIMITS.cardMainMax} onChange={(e) => setMain(e.target.value)} />
+      <label htmlFor={`card-sub-${visual.n}`} style={{ marginTop: 8 }}>
+        작은 글자 <span className="hint">선택</span>
+      </label>
+      <input id={`card-sub-${visual.n}`} value={sub} maxLength={SHORTFORM_LIMITS.cardSubMax} onChange={(e) => setSub(e.target.value)} />
+      <div className="actions" style={{ marginTop: 8 }}>
+        <Button kind="primary" small disabled={busy} onClick={() => onSave(main.trim(), sub.trim())}>
+          글자 카드로
+        </Button>
+        <Button small disabled={busy} onClick={onClose}>
+          그만두기
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function SceneVisual({ sf, visual, text, editable, busy, run, onError }: {
+  sf: Shortform;
+  visual: ShortformVisual;
+  text: string;
+  editable: boolean;
+  busy: boolean;
+  run: StepProps["run"];
+  onError: (message: string) => void;
+}) {
+  const videoInput = useRef<HTMLInputElement>(null);
+  const imageInput = useRef<HTMLInputElement>(null);
+  const [cardOpen, setCardOpen] = useState(false);
+  const [progress, setProgress] = useState<number | null>(null);
+  const [copied, setCopied] = useState(false);
+  const wanted = VISUAL_KIND_LABEL[visual.kind] ?? visual.kind;
+  const current = visual.asset_kind ? (VISUAL_KIND_LABEL[visual.asset_kind] ?? visual.asset_kind) : "";
+
+  async function send(file: File | undefined) {
+    if (!file) return;
+    setProgress(0);
+    await run(() => shortformApi.scene.upload(sf, visual.n, file, setProgress));
+    setProgress(null);
+  }
+
+  async function copyPrompt() {
+    try {
+      await copyText(visual.full_prompt);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      onError("복사하지 못했어요. 글자를 길게 눌러 직접 복사해 주세요.");
+    }
+  }
+
+  return (
+    <li className={css.visual}>
+      <Media sf={sf} visual={visual} />
+      <div style={{ minWidth: 0 }}>
+        <div className={css.sceneHead}>
+          <strong>장면 {visual.n}</strong>
+          <span>{secondsLabel(visual.scene_seconds)}</span>
+          {visual.ready ? <span className="badge approved">준비됨 · {current}</span> : <span className="badge draft">{current ? `${current} 준비 중` : "비어 있음"}</span>}
+          {visual.kind !== visual.asset_kind && <span>대본은 {wanted}</span>}
+        </div>
+        <p className={css.sceneText} style={{ fontSize: 15 }}>
+          {plainText(text)}
+        </p>
+        {visual.card && (
+          <p className="muted small" style={{ margin: "4px 0" }}>
+            카드: {visual.card.main}
+            {visual.card.sub ? ` / ${visual.card.sub}` : ""}
+          </p>
+        )}
+        {visual.video_plan && (
+          <p className="muted small" style={{ margin: "4px 0" }}>
+            조각 {secondsLabel(visual.clip_seconds)} 중 {secondsLabel(visual.video_plan.take_seconds)} 씀
+            {visual.video_plan.trimmed_seconds > 0 ? ` · 뒤 ${secondsLabel(visual.video_plan.trimmed_seconds)} 버림` : ""}
+          </p>
+        )}
+        {visual.quality_warnings.map((w) => (
+          <p key={w} className="notice warn" style={{ margin: "6px 0" }}>
+            {w}
+          </p>
+        ))}
+        {visual.full_prompt && (
+          <details>
+            <summary className="small">Flow 영상 지시문</summary>
+            <div className={css.prompt}>{visual.full_prompt}</div>
+          </details>
+        )}
+        {progress !== null && (
+          <p className="hint" role="status">
+            올리는 중 {Math.round(progress * 100)}%
+          </p>
+        )}
+        <div className="actions" style={{ marginTop: 6 }}>
+          {visual.full_prompt && (
+            <Button small grow={false} onClick={copyPrompt}>
+              {copied ? "복사했어요" : "지시문 복사"}
+            </Button>
+          )}
+          {editable && (
+            <>
+              <Button small grow={false} disabled={busy} onClick={() => videoInput.current?.click()}>
+                영상 조각 올리기
+              </Button>
+              <Button small grow={false} disabled={busy} onClick={() => imageInput.current?.click()}>
+                그림 올리기
+              </Button>
+              <Button small grow={false} disabled={busy} onClick={() => setCardOpen(true)}>
+                글자 카드
+              </Button>
+              {visual.asset_id !== null && (
+                <ConfirmButton
+                  label="빼기"
+                  what={`장면 ${visual.n}의 ${current || "그림"}을 빼요. 빼면 다시 채워야 영상을 만들 수 있어요.`}
+                  disabled={busy}
+                  onConfirm={() => run(() => shortformApi.scene.remove(sf, visual.n))}
+                />
+              )}
+            </>
+          )}
+        </div>
+        {editable && cardOpen && (
+          <CardForm
+            visual={visual}
+            busy={busy}
+            onClose={() => setCardOpen(false)}
+            onSave={async (main, sub) => {
+              if (await run(() => shortformApi.scene.card(sf, visual.n, main, sub))) setCardOpen(false);
+            }}
+          />
+        )}
+        <input ref={videoInput} type="file" hidden accept={SHORTFORM_UPLOAD.videoAccept} onChange={(e) => { send(e.target.files?.[0]); e.target.value = ""; }} />
+        <input ref={imageInput} type="file" hidden accept={SHORTFORM_UPLOAD.imageAccept} onChange={(e) => { send(e.target.files?.[0]); e.target.value = ""; }} />
+      </div>
+    </li>
+  );
+}
+
+function StyleCard({ sf, editable, busy, run }: { sf: Shortform; editable: boolean; busy: boolean; run: StepProps["run"] }) {
+  const [text, setText] = useState(sf.visual_style);
+  useEffect(() => setText(sf.visual_style), [sf.visual_style]);
+  return (
+    <section className="card" aria-labelledby="style-heading">
+      <h2 id="style-heading">화풍</h2>
+      <p className="card-sub">한 편 공통 그림 느낌이에요. 장면마다 [지시문 복사]에 같이 붙어요. 예: 부드러운 수채 삽화, 따뜻한 색</p>
+      <textarea rows={2} aria-labelledby="style-heading" value={text} readOnly={!editable} maxLength={SHORTFORM_LIMITS.styleMax} onChange={(e) => setText(e.target.value)} />
+      {editable && (
+        <div className="actions" style={{ marginTop: 8 }}>
+          <Button small disabled={busy || text.trim() === sf.visual_style} onClick={() => run(() => shortformApi.visualStyle(sf, text.trim()))}>
+            화풍 저장
+          </Button>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function VoiceCard({ sf, canEdit, busy, run, usage, mode, setMode }: StepProps & { mode: VoiceMode; setMode: (m: VoiceMode) => void }) {
+  const input = useRef<HTMLInputElement>(null);
+  const [progress, setProgress] = useState<number | null>(null);
+  const voice = sf.options.voice ?? {};
+  const pending = Boolean(voice.source);
+  const editable = canEdit && !VOICE_LOCKED.has(sf.status);
+  const ttsOn = usage ? !usage.tts_off : false;
+
+  async function send(file: File | undefined) {
+    if (!file) return;
+    setProgress(0);
+    if (await run(() => shortformApi.voice.upload(sf, file, setProgress))) setMode("upload");
+    setProgress(null);
+  }
+
+  return (
+    <section className="card" aria-labelledby="voice-heading">
+      <h2 id="voice-heading">목소리</h2>
+      {editable && (
+        <div className={css.chips} role="radiogroup" aria-label="목소리 방식">
+          <button type="button" className="chip" role="radio" aria-checked={mode === "upload"} onClick={() => setMode("upload")}>
+            파일 올리기
+          </button>
+          <button type="button" className="chip" role="radio" aria-checked={mode === "none"} onClick={() => setMode("none")}>
+            목소리 없이
+          </button>
+          {ttsOn && (
+            <button type="button" className="chip" role="radio" aria-checked={mode === "ai"} onClick={() => setMode("ai")}>
+              AI 음성
+            </button>
+          )}
+        </div>
+      )}
+      {sf.has_voice && (
+        <>
+          <audio controls preload="none" src={shortformApi.voice.fileUrl(sf)} style={{ width: "100%" }} />
+          <p className="hint" style={{ margin: "4px 0 0" }}>
+            {voice.name ? `${voice.name} · ` : ""}
+            {secondsLabel(sf.voice_seconds)}
+            {voice.approx ? " · 낱말 시간을 못 찾아 글자 수로 나눴어요" : ""}
+          </p>
+        </>
+      )}
+      {pending && <p className="hint">올린 목소리: {voice.name || "파일"} · [영상 만들기]를 누르면 대본에 맞춰요.</p>}
+      {voice.note && <p className="hint">{voice.note}</p>}
+      {voice.warning && (
+        <p className="notice warn" role="alert">
+          {voice.warning} 그대로 쓰려면 [영상 만들기]를 한 번 더 누르고, 아니면 다시 녹음해 올려 주세요.
+        </p>
+      )}
+      {mode === "none" && editable && (sf.has_voice || pending) && <p className="hint">목소리 없이 만들려면 올린 목소리를 먼저 빼 주세요.</p>}
+      {mode === "ai" && editable && <p className="hint">AI 음성은 돈이 들어요. 이번 달 남은 돈 안에서만 만들어요.</p>}
+      {progress !== null && (
+        <p className="hint" role="status">
+          올리는 중 {Math.round(progress * 100)}%
+        </p>
+      )}
+      {editable && (
+        <div className="actions" style={{ marginTop: 8 }}>
+          {mode === "upload" && (
+            <Button small disabled={busy} onClick={() => input.current?.click()}>
+              {sf.has_voice || pending ? "목소리 바꾸기" : "목소리 파일 올리기"}
+            </Button>
+          )}
+          {(sf.has_voice || pending) && (
+            <ConfirmButton label="목소리 빼기" what="올린 목소리 파일이 지워져요." disabled={busy} onConfirm={() => run(() => shortformApi.voice.remove(sf))} />
+          )}
+        </div>
+      )}
+      <input ref={input} type="file" hidden accept={SHORTFORM_UPLOAD.voiceAccept} onChange={(e) => { send(e.target.files?.[0]); e.target.value = ""; }} />
+      {!sf.has_voice && !pending && !editable && <p className="card-sub">목소리가 없어요.</p>}
+    </section>
+  );
+}
+
+/** 그림·영상 조각·목소리(승인 ② 뒤): 장면마다 올리기·카드·빼기·지시문 복사, 화풍, 목소리, [영상 만들기]. */
+export function VisualStep(props: StepProps) {
+  const { sf, canEdit, busy, run, onError, go } = props;
+  const savedMode = (sf.options.voice?.mode ?? "upload") as VoiceMode;
+  const [mode, setMode] = useState<VoiceMode>(savedMode);
+  useEffect(() => setMode(savedMode), [savedMode]);
+  const editable = canEdit && ASSET_EDIT.has(sf.status);
+  const texts = new Map(sf.scenes.map((s) => [s.n, s.text]));
+
+  if (!sf.script_approved_at && sf.status !== "cancelled") {
+    return (
+      <section className="card">
+        <h2>그림·영상 조각·목소리</h2>
+        <p className="card-sub">대본·사실을 승인하면 열려요. 그 전에는 돈이 드는 일을 하지 않아요.</p>
+        {sf.visuals.some((v) => v.full_prompt) && (
+          <p className="hint">미리 Flow에서 만들어 두려면 아래 장면 지시문을 복사해 쓰세요(승인 뒤 올릴 수 있어요).</p>
+        )}
+        <ol className={css.sceneList}>
+          {sf.visuals
+            .filter((v) => v.full_prompt)
+            .map((v) => (
+              <SceneVisual key={v.n} sf={sf} visual={v} text={texts.get(v.n) ?? ""} editable={false} busy={busy} run={run} onError={onError} />
+            ))}
+        </ol>
+      </section>
+    );
+  }
+
+  const voiceReady = mode !== "upload" || sf.has_voice || Boolean(sf.options.voice?.source);
+  const noneBlocked = mode === "none" && (sf.has_voice || Boolean(sf.options.voice?.source));
+  const canRender = sf.status === "voice_wait" && canEdit;
+
+  return (
+    <>
+      {sf.status === "final_review" && canEdit && (
+        <p className="notice" role="note">
+          영상을 만든 뒤예요. 그림·목소리를 바꾸면 그림·목소리 고르기로 돌아가 영상을 다시 만들어야 해요(승인 ③ 풀림).
+        </p>
+      )}
+      <section className="card" aria-labelledby="visuals-heading">
+        <h2 id="visuals-heading">장면 그림·영상 조각</h2>
+        <p className="card-sub">
+          장면마다 [지시문 복사]로 Flow에서 영상 조각을 만들어 올려요. 첫 장면에서 만든 그림을 기준 그림으로 넣으면 화풍이 이어져요. 모자란 장면만 그림이나 글자 카드로.
+        </p>
+        {sf.missing_pictures.length > 0 && (
+          <p className="notice warn" role="note">
+            비어 있는 장면: {sf.missing_pictures.join(", ")}
+          </p>
+        )}
+        <ol className={css.sceneList}>
+          {sf.visuals.map((v) => (
+            <SceneVisual key={v.n} sf={sf} visual={v} text={texts.get(v.n) ?? ""} editable={editable} busy={busy} run={run} onError={onError} />
+          ))}
+        </ol>
+      </section>
+      <StyleCard sf={sf} editable={canEdit && sf.status !== "cancelled"} busy={busy} run={run} />
+      <VoiceCard {...props} mode={mode} setMode={setMode} />
+      {canRender && (
+        <section className="card" aria-labelledby="render-heading">
+          <h2 id="render-heading">영상 만들기</h2>
+          {sf.missing_pictures.length > 0 && <p className="hint">모든 장면을 채워야 만들 수 있어요.</p>}
+          {!voiceReady && <p className="hint">목소리 파일을 올리거나 [목소리 없이]를 골라 주세요.</p>}
+          {noneBlocked && <p className="hint">목소리 없이 만들려면 올린 목소리를 먼저 빼 주세요.</p>}
+          <div className="actions">
+            <Button
+              kind="primary"
+              disabled={busy || sf.missing_pictures.length > 0 || !voiceReady || noneBlocked}
+              onClick={async () => {
+                if (await run(() => shortformApi.render(sf, mode))) go("video");
+              }}
+            >
+              영상 만들기
+            </Button>
+          </div>
+        </section>
+      )}
+    </>
+  );
+}

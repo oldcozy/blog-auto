@@ -1,0 +1,312 @@
+// 숏폼(주제부터 AI와 만드는 60초 세로 영상, 이슈 #85). 계약은 docs/tasks/shortform-design.md, 서버 app/shortform/api.py.
+import { json, request, scopeQuery, upload } from "./core";
+import type { Scope } from "./core";
+import type { Owner } from "./posts";
+
+export type ShortformStatus =
+  | "topic_queued"
+  | "topic_working"
+  | "topic_wait"
+  | "research_queued"
+  | "researching"
+  | "script_queued"
+  | "scripting"
+  | "check_queued"
+  | "checking"
+  | "script_review"
+  | "assets_queued"
+  | "assets_working"
+  | "voice_wait"
+  | "voice_queued"
+  | "voice_working"
+  | "render_queued"
+  | "rendering"
+  | "final_review"
+  | "approved"
+  | "cancelled";
+
+/** 서버와 같은 상한(app/shortform/limits.py, ai/shortform.py, assets.py, cards.py). 넘으면 서버가 거절한다. */
+export const SHORTFORM_LIMITS = {
+  /** 장면 글자 수(강조 표시 == 빼고). limits.TEXT_MAX = ai/shortform.SCENE_TEXT_MAX */
+  textMax: 48,
+  seedMax: 200,
+  titleMax: 100,
+  styleMax: 500,
+  cardMainMax: 26,
+  cardSubMax: 60,
+  interestsMax: 10,
+  interestMax: 60,
+  candidates: 5,
+} as const;
+
+/** AI 후보의 처음 관심 분야(ai/shortform.DEFAULT_INTERESTS와 같다, 12-21 사용자 결정). */
+export const DEFAULT_INTERESTS = [
+  "생활 속 IT·기술의 \"왜\"",
+  "음식·가게의 \"왜\"",
+  "AI 도구를 직접 써 본 이야기",
+  "돈·제도의 \"왜\"",
+];
+
+export type ShortformAngle = "" | "myth" | "fact" | "why" | "how";
+export const ANGLE_LABELS: Record<Exclude<ShortformAngle, "">, string> = {
+  myth: "오해 뒤집기",
+  fact: "뜻밖의 사실",
+  why: "~한 이유",
+  how: "방법",
+};
+
+export const CLAIM_KIND_LABELS: Record<string, string> = {
+  number: "숫자",
+  year: "연도",
+  name: "이름",
+  definition: "정의",
+  principle: "원리",
+  other: "그 밖",
+};
+
+export type FactColor = "green" | "yellow" | "red" | "";
+
+export type ShortformCandidate = { title: string; angle?: string; summary?: string; facts?: string[] };
+
+export type ShortformSource = {
+  id: string;
+  url: string;
+  title?: string;
+  org?: string;
+  kind?: string;
+  /** 서버가 열어 봤는지(true 열림, false 안 열림, 없으면 안 열어 봄) */
+  opened?: boolean | null;
+  fail?: string;
+  error?: string;
+  final_url?: string;
+};
+
+export type ShortformClaim = {
+  id: string;
+  text: string;
+  kind?: string;
+  value?: string | number | null;
+  unit?: string;
+  basis?: string;
+  evidence?: { source_id: string; quote?: string; value?: string | number | null; found?: boolean | null }[];
+  source_ids?: string[];
+  color?: FactColor;
+  reasons?: string[];
+  model?: { verdict?: "match" | "mismatch" | "unknown" | string; note?: string };
+  /** 대본이 쓰지 않는 사실이면 false */
+  used?: boolean;
+  confirmed?: boolean;
+  confirmed_url?: string;
+};
+
+export type ShortformScriptIssue = {
+  id: string;
+  scene?: number;
+  kind?: string;
+  text?: string;
+  color?: FactColor;
+  message?: string;
+  scene_text?: string;
+  confirmed?: boolean;
+};
+
+export type ShortformResearch = {
+  sources?: ShortformSource[];
+  claims?: ShortformClaim[];
+  script_issues?: ShortformScriptIssue[];
+  notes?: string;
+};
+
+export type ShortformScene = {
+  n: number;
+  text: string;
+  seconds?: number;
+  claim_ids?: string[];
+  names?: string[];
+  visual?: { kind?: string; action?: string; style?: string; prompt?: string };
+};
+
+export type ShortformAsset = {
+  id: number;
+  scene_no: number;
+  kind: string;
+  status: string;
+  error: string;
+  provider: string;
+  model: string;
+  prompt: string;
+  has_file: boolean;
+  seconds: number;
+  cost_usd: number;
+  ai_generated: boolean;
+  width: number;
+  height: number;
+  quality_warnings: string[];
+  created_at: string;
+};
+
+/** 장면마다 그림·영상 칸(서버 assets.scene_visuals). */
+export type ShortformVisual = {
+  n: number;
+  /** 대본이 바라는 종류: upload_video | upload | card | gen_image */
+  kind: string;
+  prompt: string;
+  /** [지시문 복사]: 장면 지시문 + 화풍 + 고정 문구(9:16·기준 그림 유지·글자 없음). 카드면 빈 값 */
+  full_prompt: string;
+  scene_seconds: number;
+  asset_id: number | null;
+  asset_kind: string;
+  has_file: boolean;
+  ready: boolean;
+  clip_seconds: number;
+  video_plan: { scene_seconds: number; take_seconds: number; freeze_seconds: number; trimmed_seconds: number } | null;
+  quality_warnings: string[];
+  card: { main: string; sub: string } | null;
+};
+
+export type ShortformVoiceOptions = {
+  mode?: "upload" | "ai" | "none";
+  name?: string;
+  source?: string;
+  matched?: number;
+  approx?: boolean;
+  note?: string;
+  /** 녹음이 대본과 많이 다를 때 경고 문구 */
+  warning?: string;
+};
+
+export type Shortform = {
+  id: number;
+  status: ShortformStatus;
+  status_label: string;
+  /** 사람 차례면 "주제 고르기"·"대본 확인"·"목소리 고르기"·"영상 확인" */
+  next_action: string;
+  /** 워커 차례(대기·하는 중) */
+  working: boolean;
+  error: string;
+  seed: string;
+  candidates: ShortformCandidate[];
+  topic: string;
+  title: string;
+  angle: string;
+  target_seconds: number;
+  research: ShortformResearch;
+  scenes: ShortformScene[];
+  options: { voice?: ShortformVoiceOptions; interests?: string[]; [key: string]: unknown };
+  assets: ShortformAsset[];
+  visual_style: string;
+  visuals: ShortformVisual[];
+  missing_pictures: number[];
+  /** 승인 ②를 막는 까닭(대본 확인 단계에서만) */
+  script_blockers: string[];
+  voice_seconds: number;
+  has_voice: boolean;
+  video_seconds: number;
+  has_video: boolean;
+  description: string;
+  topic_approved_at: string | null;
+  script_approved_at: string | null;
+  final_approved_at: string | null;
+  cost_estimate_krw: number;
+  cost_usd: number;
+  owner: Owner | null;
+  can_edit: boolean;
+  created_at: string;
+  updated_at: string;
+};
+
+export type ShortformUsage = {
+  month_spent_krw: number;
+  month_spent_mine_krw: number;
+  budget_krw: number;
+  left_krw: number;
+  today_started: number;
+  daily_max: number;
+  /** 비면 새로 시작할 수 있다 */
+  start_blocked: string;
+  image_off: string;
+  tts_off: string;
+};
+
+/** 올릴 곳마다 설명란(#7, GET /shortforms/{id}/description). 아직 없으면 404. */
+export type ShortformDescription = { youtube: string; instagram: string; naver: string };
+
+export type ShortformCreate = {
+  seed: string;
+  title?: string;
+  angle?: ShortformAngle;
+  /** true면 AI 주제 후보부터(seed는 방향, 비워도 됨) */
+  suggest?: boolean;
+  /** AI 후보를 낼 관심 분야(suggest일 때만 쓴다) */
+  interests?: string[];
+};
+
+export const SHORTFORM_UPLOAD = {
+  visualAccept: ".jpg,.jpeg,.png,.webp,.mp4,.mov,.webm,image/jpeg,image/png,image/webp,video/mp4,video/quicktime,video/webm",
+  videoAccept: ".mp4,.mov,.webm,video/mp4,video/quicktime,video/webm",
+  imageAccept: ".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp",
+  voiceAccept: ".mp4,.mov,.m4a,.mp3,.wav,audio/*,video/mp4,video/quicktime",
+} as const;
+
+const base = (sf: Pick<Shortform, "updated_at">) => ({ base_updated_at: sf.updated_at });
+
+function uploadForm(file: File, baseUpdatedAt: string): FormData {
+  const form = new FormData();
+  form.append("file", file);
+  form.append("base_updated_at", baseUpdatedAt);
+  return form;
+}
+
+export const shortformApi = {
+  list: (scope?: Scope) => request<Shortform[]>(`/shortforms${scopeQuery(scope)}`),
+  usage: () => request<ShortformUsage>("/shortforms/usage"),
+  get: (id: number) => request<Shortform>(`/shortforms/${id}`),
+  create: (data: ShortformCreate) => request<Shortform>("/shortforms", json("POST", data)),
+  remove: (id: number) => request<void>(`/shortforms/${id}`, json("DELETE")),
+  /** AI 주제 후보 다시 받기(주제 고르기 단계) */
+  topics: (sf: Shortform) => request<Shortform>(`/shortforms/${sf.id}/topics`, json("POST", base(sf))),
+  /** 승인 ①: 후보 번호(1부터) 또는 직접 쓴 주제 */
+  approveTopic: (sf: Shortform, choice: { candidate: number } | { topic: string; title: string; angle?: ShortformAngle }) =>
+    request<Shortform>(`/shortforms/${sf.id}/approve-topic`, json("POST", { ...base(sf), ...choice })),
+  /** [다시 조사](대본 확인에서 조사부터, 0원) */
+  research: (sf: Shortform) => request<Shortform>(`/shortforms/${sf.id}/research`, json("POST", base(sf))),
+  /** 승인 ② */
+  approveScript: (sf: Shortform) => request<Shortform>(`/shortforms/${sf.id}/approve-script`, json("POST", base(sf))),
+  /** [문장 고치기]: 코드 대조만 다시(AI 호출 없음). 승인 ② 뒤면 대본 확인으로 돌아간다 */
+  editSceneText: (sf: Shortform, n: number, text: string) =>
+    request<Shortform>(`/shortforms/${sf.id}/scenes/${n}/text`, json("POST", { ...base(sf), text })),
+  /** 노랑 [직접 확인함] 켜기·끄기(url은 확인한 출처, 선택) */
+  confirm: (sf: Shortform, itemId: string, checked: boolean, url = "") =>
+    request<Shortform>(`/shortforms/${sf.id}/confirm`, json("POST", { ...base(sf), item_id: itemId, checked, url })),
+  /** [다시 확인]: 코드 대조·색만 다시(0원) */
+  recheck: (sf: Shortform) => request<Shortform>(`/shortforms/${sf.id}/recheck`, json("POST", base(sf))),
+  /** [영상 만들기] */
+  render: (sf: Shortform, voiceMode: "upload" | "ai" | "none") =>
+    request<Shortform>(`/shortforms/${sf.id}/render`, json("POST", { ...base(sf), voice_mode: voiceMode })),
+  /** 승인 ③ */
+  approveFinal: (sf: Shortform) => request<Shortform>(`/shortforms/${sf.id}/approve-final`, json("POST", base(sf))),
+  back: (sf: Shortform, to: "topic" | "script" | "voice") =>
+    request<Shortform>(`/shortforms/${sf.id}/back`, json("POST", { ...base(sf), to })),
+  cancel: (sf: Shortform) => request<Shortform>(`/shortforms/${sf.id}/cancel`, json("POST", base(sf))),
+  scene: {
+    upload: (sf: Shortform, n: number, file: File, onProgress?: (ratio: number) => void) =>
+      upload<Shortform>(`/shortforms/${sf.id}/scenes/${n}/upload`, uploadForm(file, sf.updated_at), onProgress),
+    remove: (sf: Shortform, n: number) => request<Shortform>(`/shortforms/${sf.id}/scenes/${n}/remove`, json("POST", base(sf))),
+    card: (sf: Shortform, n: number, main = "", sub = "") =>
+      request<Shortform>(`/shortforms/${sf.id}/scenes/${n}/card`, json("POST", { ...base(sf), main, sub })),
+    /** 장면에 지금 붙은 그림·영상·카드. 바뀐 뒤 새로 받게 asset id를 붙인다 */
+    fileUrl: (id: number, n: number, assetId: number | null) => `/api/shortforms/${id}/scenes/${n}/file?v=${assetId ?? 0}`,
+  },
+  visualStyle: (sf: Shortform, text: string) =>
+    request<Shortform>(`/shortforms/${sf.id}/visual-style`, json("POST", { ...base(sf), text })),
+  voice: {
+    upload: (sf: Shortform, file: File, onProgress?: (ratio: number) => void) =>
+      upload<Shortform>(`/shortforms/${sf.id}/voice`, uploadForm(file, sf.updated_at), onProgress),
+    remove: (sf: Shortform) =>
+      request<Shortform>(`/shortforms/${sf.id}/voice?base_updated_at=${encodeURIComponent(sf.updated_at)}`, json("DELETE")),
+    fileUrl: (sf: Shortform) => `/api/shortforms/${sf.id}/voice/file?v=${encodeURIComponent(sf.updated_at)}`,
+  },
+  videoUrl: (sf: Shortform) => `/api/shortforms/${sf.id}/video?v=${encodeURIComponent(sf.updated_at)}`,
+  downloadUrl: (id: number) => `/api/shortforms/${id}/video?download=1`,
+  description: (id: number) => request<ShortformDescription>(`/shortforms/${id}/description`),
+};

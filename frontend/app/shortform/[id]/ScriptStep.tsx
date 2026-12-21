@@ -1,0 +1,332 @@
+"use client";
+
+import { useState } from "react";
+
+import { Button } from "@/components/ui/Button";
+import { ConfirmButton } from "@/components/ui/ConfirmButton";
+import {
+  CLAIM_KIND_LABELS,
+  SHORTFORM_LIMITS,
+  shortformApi,
+  type Shortform,
+  type ShortformClaim,
+  type ShortformScene,
+  type ShortformScriptIssue,
+  type ShortformSource,
+} from "@/lib/api";
+
+import css from "../shortform.module.css";
+import { COLOR_LABEL, VERDICT_LABEL, colorBadge, colorCounts, plainText, secondsLabel, visibleLength } from "../shortformText";
+import type { StepProps } from "./common";
+
+/** 하는 중(워커 차례)이면 대본을 고칠 수 없다(서버 review.edit_scene_text). 그만둔 편·완성도 막는다. */
+const WORKING_STATES = new Set([
+  "topic_working", "researching", "scripting", "checking", "assets_working", "voice_working", "rendering",
+]);
+const canEditText = (sf: Shortform) =>
+  !WORKING_STATES.has(sf.status) && !sf.status.endsWith("_queued") && sf.status !== "cancelled" && sf.status !== "approved" && sf.scenes.length > 0;
+
+function safeUrl(url: string): string {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.href : "";
+  } catch {
+    return "";
+  }
+}
+
+function SourceLine({ source, quote, found }: { source: ShortformSource | undefined; quote?: string; found?: boolean | null }) {
+  if (!source) return <li className="muted">출처를 찾을 수 없어요</li>;
+  const href = safeUrl(source.url);
+  const opened = source.opened === true ? "주소 열림 ✓" : source.opened === false ? "주소 안 열림 ✗" : "";
+  const quoted = found === true ? "구절 있음 ✓" : found === false ? "구절 못 찾음 ✗" : "";
+  return (
+    <li>
+      <span>{source.org || source.title || source.url}</span>
+      {(opened || quoted) && <span className="muted"> · {[opened, quoted].filter(Boolean).join(" · ")}</span>}{" "}
+      {href && (
+        <a href={href} target="_blank" rel="noopener noreferrer">
+          출처 열기
+        </a>
+      )}
+      {quote && <div className={css.quote}>“{quote}”</div>}
+    </li>
+  );
+}
+
+function ConfirmBox({ checked, url, disabled, onChange }: { checked: boolean; url: string; disabled: boolean; onChange: (checked: boolean, url: string) => void }) {
+  const [draftUrl, setDraftUrl] = useState(url);
+  return (
+    <div style={{ marginTop: 8 }}>
+      {!checked && (
+        <input
+          type="url"
+          inputMode="url"
+          placeholder="확인한 출처 주소(선택, 설명란 출처에 들어가요)"
+          aria-label="확인한 출처 주소"
+          value={draftUrl}
+          maxLength={1000}
+          disabled={disabled}
+          onChange={(e) => setDraftUrl(e.target.value)}
+        />
+      )}
+      <label className={css.check} style={{ marginTop: 6 }}>
+        <input type="checkbox" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked, e.target.checked ? draftUrl.trim() : "")} />
+        직접 확인함{checked && url ? <span className="muted small"> · {url}</span> : null}
+      </label>
+    </div>
+  );
+}
+
+function FactCard({ claim, sources, editable, busy, onConfirm }: {
+  claim: ShortformClaim;
+  sources: Map<string, ShortformSource>;
+  editable: boolean;
+  busy: boolean;
+  onConfirm: (id: string, checked: boolean, url: string) => void;
+}) {
+  const color = claim.color || "";
+  const evidence = claim.evidence?.length
+    ? claim.evidence
+    : (claim.source_ids ?? []).map((id) => ({ source_id: id, quote: undefined, found: undefined }));
+  const value = [claim.value, claim.unit].filter((x) => x !== undefined && x !== null && x !== "").join(" ");
+  return (
+    <div className={`${css.fact} ${color ? css[color] : ""}`}>
+      <div className={css.factHead}>
+        <span className={`badge ${colorBadge(color)}`}>{color ? COLOR_LABEL[color] : "검증 전"}</span>
+        <span className="muted small">
+          사실 {claim.id} · {CLAIM_KIND_LABELS[claim.kind ?? ""] ?? "그 밖"}
+          {value ? ` · ${value}` : ""}
+          {claim.used === false ? " · 대본에 안 씀" : ""}
+        </span>
+      </div>
+      <p>{claim.text}</p>
+      {claim.basis && <p className="muted small">기준: {claim.basis}</p>}
+      {evidence.length > 0 ? (
+        <ul className={css.sources}>
+          {evidence.map((e, i) => (
+            <SourceLine key={`${e.source_id}-${i}`} source={sources.get(e.source_id)} quote={e.quote} found={e.found} />
+          ))}
+        </ul>
+      ) : (
+        <p className="muted small">출처 없음</p>
+      )}
+      {claim.model?.verdict && (
+        <p className="small">
+          다른 모델: {VERDICT_LABEL[claim.model.verdict] ?? claim.model.verdict}
+          {claim.model.note ? ` — ${claim.model.note}` : ""}
+        </p>
+      )}
+      {claim.reasons && claim.reasons.length > 0 && color !== "green" && <p className="small muted">까닭: {claim.reasons.join(" · ")}</p>}
+      {color === "yellow" && (editable || claim.confirmed) && (
+        <ConfirmBox
+          checked={Boolean(claim.confirmed)}
+          url={claim.confirmed_url ?? ""}
+          disabled={!editable || busy}
+          onChange={(checked, url) => onConfirm(claim.id, checked, url)}
+        />
+      )}
+      {color === "red" && editable && <p className="small" style={{ color: "var(--danger)" }}>문장을 고치거나 다시 조사해 주세요.</p>}
+    </div>
+  );
+}
+
+function IssueCard({ issue, editable, busy, onConfirm }: {
+  issue: ShortformScriptIssue;
+  editable: boolean;
+  busy: boolean;
+  onConfirm: (id: string, checked: boolean, url: string) => void;
+}) {
+  const color = issue.color || "";
+  return (
+    <div className={`${css.fact} ${color ? css[color] : ""}`}>
+      <div className={css.factHead}>
+        <span className={`badge ${colorBadge(color)}`}>{color ? COLOR_LABEL[color] : "확인"}</span>
+        <span className="muted small">대본 확인할 곳 {issue.id}</span>
+      </div>
+      <p>{issue.message || issue.text}</p>
+      {color === "yellow" && (editable || issue.confirmed) && (
+        <ConfirmBox checked={Boolean(issue.confirmed)} url="" disabled={!editable || busy} onChange={(checked, url) => onConfirm(issue.id, checked, url)} />
+      )}
+    </div>
+  );
+}
+
+function SceneText({ sf, scene, editable, busy, run }: { sf: Shortform; scene: ShortformScene; editable: boolean; busy: boolean; run: StepProps["run"] }) {
+  const [editing, setEditing] = useState(false);
+  const [text, setText] = useState(scene.text);
+  const length = visibleLength(text);
+  const over = length > SHORTFORM_LIMITS.textMax;
+  if (!editing) {
+    return (
+      <>
+        <p className={css.sceneText}>{plainText(scene.text)}</p>
+        {editable && (
+          <div className="actions" style={{ marginTop: 6 }}>
+            <Button
+              small
+              grow={false}
+              disabled={busy}
+              onClick={() => {
+                setText(scene.text);
+                setEditing(true);
+              }}
+            >
+              문장 고치기
+            </Button>
+          </div>
+        )}
+      </>
+    );
+  }
+  return (
+    <div>
+      <label htmlFor={`scene-${scene.n}-text`} className="sr-only">
+        장면 {scene.n} 문장
+      </label>
+      <textarea id={`scene-${scene.n}-text`} rows={3} value={text} onChange={(e) => setText(e.target.value)} />
+      <p className="hint" style={{ margin: "4px 0 0" }}>
+        <span className={`char-count${over ? " over" : ""}`}>
+          {length}/{SHORTFORM_LIMITS.textMax}자
+        </span>{" "}
+        · 고치면 코드가 숫자·이름을 다시 대조해요(AI 호출 없음). 사실 목록에 없는 숫자를 넣으면 빨강이 돼요.
+        {sf.script_approved_at ? " 승인 ②·③이 풀리고 대본 확인으로 돌아가요." : ""}
+      </p>
+      <div className="actions" style={{ marginTop: 8 }}>
+        <Button
+          kind="primary"
+          small
+          disabled={busy || over || !text.trim() || text === scene.text}
+          onClick={async () => {
+            if (await run(() => shortformApi.editSceneText(sf, scene.n, text))) setEditing(false);
+          }}
+        >
+          저장
+        </Button>
+        <Button small disabled={busy} onClick={() => setEditing(false)}>
+          그만두기
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/** 대본·사실(설계 6-4, 승인 ②): 왼쪽 장면 문장, 오른쪽 사실 카드. */
+export function ScriptStep({ sf, canEdit, busy, run }: StepProps) {
+  const claims = (sf.research.claims ?? []).filter(Boolean);
+  const issues = (sf.research.script_issues ?? []).filter(Boolean);
+  const sources = new Map((sf.research.sources ?? []).map((s) => [s.id, s]));
+  const byId = new Map(claims.map((c) => [c.id, c]));
+  const reviewing = sf.status === "script_review";
+  const editableText = canEdit && canEditText(sf);
+  const confirmable = canEdit && reviewing;
+  const counts = colorCounts(claims);
+  const total = sf.scenes.reduce((sum, s) => sum + (s.seconds ?? 0), 0);
+  const linked = new Set(sf.scenes.flatMap((s) => s.claim_ids ?? []));
+  const loose = claims.filter((c) => !linked.has(c.id) && (c.used !== false || c.color === "red"));
+  const looseIssues = issues.filter((i) => !sf.scenes.some((s) => s.n === i.scene));
+  const confirm = (id: string, checked: boolean, url: string) => run(() => shortformApi.confirm(sf, id, checked, url));
+
+  if (!sf.scenes.length) {
+    return (
+      <section className="card">
+        <h2>대본·사실</h2>
+        <p className="card-sub">{sf.topic_approved_at ? "대본을 쓰는 중이에요. 끝나면 여기에 장면과 사실이 나와요." : "주제를 먼저 정해 주세요."}</p>
+      </section>
+    );
+  }
+
+  return (
+    <>
+      <section className="card" aria-labelledby="script-heading">
+        <h2 id="script-heading">대본 · 사실 확인</h2>
+        <p className="card-sub">
+          사실 {counts.total}개: 초록 {counts.green} · 노랑 {counts.yellow} · 빨강 {counts.red}
+          {counts.unchecked ? ` · 검증 전 ${counts.unchecked}` : ""} · 예상 길이 {secondsLabel(total)}
+        </p>
+        {!reviewing && editableText && (
+          <p className="notice warn" role="note">
+            대본을 승인한 뒤예요. 문장을 고치면 대본 확인으로 돌아가고, 승인 ②·③을 다시 해야 해요.
+          </p>
+        )}
+        <ol className={css.sceneList}>
+          {sf.scenes.map((scene) => {
+            const facts = (scene.claim_ids ?? []).map((id) => byId.get(id)).filter((c): c is ShortformClaim => Boolean(c));
+            const sceneIssues = issues.filter((i) => i.scene === scene.n);
+            return (
+              <li key={scene.n} className={css.sceneRow}>
+                <div>
+                  <div className={css.sceneHead}>
+                    <strong>장면 {scene.n}</strong>
+                    {scene.seconds ? <span>{secondsLabel(scene.seconds)}</span> : null}
+                  </div>
+                  <SceneText key={scene.text} sf={sf} scene={scene} editable={editableText} busy={busy} run={run} />
+                </div>
+                <div className={css.facts}>
+                  {facts.length === 0 && sceneIssues.length === 0 && <p className="muted small" style={{ margin: 0 }}>이 장면에 붙은 사실이 없어요.</p>}
+                  {facts.map((claim) => (
+                    <FactCard key={claim.id} claim={claim} sources={sources} editable={confirmable} busy={busy} onConfirm={confirm} />
+                  ))}
+                  {sceneIssues.map((issue) => (
+                    <IssueCard key={issue.id} issue={issue} editable={confirmable} busy={busy} onConfirm={confirm} />
+                  ))}
+                </div>
+              </li>
+            );
+          })}
+        </ol>
+      </section>
+
+      {(loose.length > 0 || looseIssues.length > 0) && (
+        <section className="card" aria-labelledby="loose-heading">
+          <h2 id="loose-heading">장면에 안 붙은 사실</h2>
+          <div className={css.facts}>
+            {loose.map((claim) => (
+              <FactCard key={claim.id} claim={claim} sources={sources} editable={confirmable} busy={busy} onConfirm={confirm} />
+            ))}
+            {looseIssues.map((issue) => (
+              <IssueCard key={issue.id} issue={issue} editable={confirmable} busy={busy} onConfirm={confirm} />
+            ))}
+          </div>
+        </section>
+      )}
+
+      {reviewing && canEdit && (
+        <section className="card" aria-labelledby="approve-script-heading">
+          <h2 id="approve-script-heading">대본 승인(승인 ②)</h2>
+          {sf.script_blockers.length > 0 ? (
+            <div className="notice warn" role="note">
+              <p style={{ margin: "0 0 4px", fontWeight: 800 }}>아직 승인할 수 없어요</p>
+              <ul style={{ margin: 0, paddingLeft: 18 }}>
+                {sf.script_blockers.map((reason) => (
+                  <li key={reason}>{reason}</li>
+                ))}
+              </ul>
+            </div>
+          ) : (
+            <p className="card-sub">
+              승인하면 그림·영상 조각·목소리 단계로 가요. 올린 영상 조각·그림·글자 카드와 목소리 파일만 쓰면 돈이 들지 않아요.
+            </p>
+          )}
+          <div className="actions">
+            <Button disabled={busy} onClick={() => run(() => shortformApi.recheck(sf))}>
+              다시 확인
+            </Button>
+            <ConfirmButton
+              label="다시 조사"
+              tone="cancel"
+              what="지금 대본과 사실을 버리고 조사부터 다시 해요(0원, 몇 분 걸려요)."
+              disabled={busy}
+              onConfirm={() => run(() => shortformApi.research(sf))}
+            />
+          </div>
+          <div className="actions" style={{ marginTop: 8 }}>
+            <Button kind="primary" disabled={busy || sf.script_blockers.length > 0} onClick={() => run(() => shortformApi.approveScript(sf))}>
+              대본 승인
+            </Button>
+          </div>
+        </section>
+      )}
+    </>
+  );
+}

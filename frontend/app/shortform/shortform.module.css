@@ -1,0 +1,302 @@
+/* 숏폼 화면의 배치·간격만(색·버튼 모양은 globals.css 공용 클래스, docs/ui-rules.md). 휴대폰 우선. */
+
+/* 목록 위 이번 달 사용량 */
+.usage {
+  display: grid;
+  gap: 6px;
+}
+
+.usageBar {
+  height: 8px;
+  border-radius: 999px;
+  background: var(--canvas);
+  overflow: hidden;
+}
+
+.usageBar > span {
+  display: block;
+  height: 100%;
+  background: var(--green);
+}
+
+.usageBar > span.over {
+  background: var(--danger);
+}
+
+/* 9:16 썸네일(목록·장면) */
+.thumb {
+  display: block;
+  flex: none;
+  width: 54px;
+  height: 96px;
+  object-fit: cover;
+  border-radius: var(--radius-sm);
+  background: var(--canvas);
+}
+
+:global(.post-row) img.thumb {
+  width: 54px;
+  height: 96px;
+}
+
+/* 관심 분야·후보 줄 */
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 8px 0;
+}
+
+.chipRemove {
+  margin-left: 6px;
+  font-weight: 800;
+}
+
+.addRow {
+  display: flex;
+  gap: 8px;
+}
+
+.addRow > input {
+  flex: 1;
+  min-width: 0;
+}
+
+/* 카드 안 고르기 목록(안쪽 상자 하나, 줄로 나눈다) */
+.pickList {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+
+.pickList > li + li {
+  border-top: 1px solid var(--border);
+}
+
+.pickRow {
+  display: block;
+  width: 100%;
+  padding: 14px 16px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pickRow[aria-pressed="true"] {
+  background: var(--green-wash);
+}
+
+.pickRow:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.pickTitle {
+  display: block;
+  font-weight: 800;
+  overflow-wrap: anywhere;
+}
+
+.pickMeta {
+  display: block;
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+/* 대본·사실: 휴대폰은 장면 아래에 사실 카드, 넓은 화면은 왼쪽 문장·오른쪽 사실 */
+.sceneList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 12px;
+}
+
+.sceneRow {
+  display: grid;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.sceneList > li:first-child.sceneRow {
+  border-top: 0;
+  padding-top: 0;
+}
+
+@media (min-width: 760px) {
+  .sceneRow {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
+    align-items: start;
+  }
+}
+
+.sceneHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+  font-size: 14px;
+  color: var(--muted);
+}
+
+.sceneText {
+  margin: 0;
+  font-size: 17px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
+.facts {
+  display: grid;
+  gap: 8px;
+}
+
+/* 사실 카드: 안쪽 상자(1px 선), 왼쪽 굵은 색 띠로 초록·노랑·빨강 */
+.fact {
+  padding: 12px 14px;
+  border: 1px solid var(--border-strong);
+  border-left-width: 4px;
+  border-radius: var(--radius-sm);
+  font-size: 15px;
+  overflow-wrap: anywhere;
+}
+
+.fact.green {
+  border-left-color: var(--green);
+}
+
+.fact.yellow {
+  border-left-color: #e0a800;
+}
+
+.fact.red {
+  border-left-color: var(--danger);
+}
+
+.fact p {
+  margin: 4px 0;
+}
+
+.factHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.sources {
+  list-style: none;
+  margin: 6px 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+  font-size: 14px;
+}
+
+.quote {
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 700;
+}
+
+.check input {
+  width: 20px;
+  height: 20px;
+}
+
+/* 장면 그림·영상 칸 */
+.visual {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  gap: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.sceneList > li:first-child.visual {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.visualMedia {
+  width: 72px;
+  height: 128px;
+  object-fit: cover;
+  border-radius: var(--radius-sm);
+  background: var(--canvas);
+}
+
+.visualEmpty {
+  display: grid;
+  place-items: center;
+  width: 72px;
+  height: 128px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-sm);
+  color: var(--muted);
+  font-size: 13px;
+  text-align: center;
+}
+
+.prompt {
+  margin: 6px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  max-height: 9em;
+  overflow: auto;
+}
+
+/* 완성 영상 미리보기 */
+.video {
+  display: block;
+  width: 100%;
+  max-width: 360px;
+  max-height: 70vh;
+  aspect-ratio: 9 / 16;
+  margin: 0 auto 12px;
+  border-radius: var(--radius-sm);
+  background: var(--canvas);
+}
+
+.checklist {
+  margin: 8px 0;
+  padding-left: 20px;
+}
+
+.checklist li {
+  margin: 4px 0;
+}
+
+/* 설명란 복사 칸 */
+.copyBox {
+  width: 100%;
+  min-height: 120px;
+  font-size: 14px;
+}
+
+.place + .place {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
