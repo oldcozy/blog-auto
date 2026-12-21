@@ -276,3 +276,11 @@ def test_old_scene_without_shot_keeps_the_old_korea_rule():
     prompt = providers.build_image_prompt("Instant noodles in a pot", "", with_reference=True)
     assert providers.KOREA_RULE in prompt and providers.KOREA_SCENE_RULE not in prompt
     assert "Korean convenience stores" in prompt and providers.SHOT_RULE not in prompt
+
+
+
+def test_cutaway_phrase_asks_a_real_cross_section():
+    """#105 [메인] 실제 견본: cutaway가 단면 대신 열린 봉지로 나왔다. 평평한 자른 면과 속 층을 분명히 요구한다."""
+    phrase = writer.SHOT_PHRASES["cutaway"]
+    assert "cross-section cut straight through the object" in phrase and "museum cutaway model" in phrase
+    assert "the cut face is flat and clearly visible" in phrase and "opened package" in phrase

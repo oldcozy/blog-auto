@@ -71,8 +71,10 @@ SHOT_PHRASES = {
     "aerial": "Aerial view from high above (drone / bird's-eye view) showing the whole place and its surroundings.",
     "wide": "Wide establishing shot of the real site, showing the full scene and its surroundings.",
     "macro": "Extreme close-up macro shot of one small detail filling the frame, shallow depth of field.",
-    "cutaway": ("Cutaway / cross-section view: the object or building cut open like a 3D see-through illustration so "
-                "the inside structure is visible, still realistic."),
+    # #105 [메인] 실제 견본: 예전 문구는 단면 대신 열린 봉지 사진이 나왔다. 평평한 자른 면·속 층을 분명히
+    "cutaway": ("Cutaway: a clean technical cross-section cut straight through the object, showing its internal "
+                "layers/parts side by side like a museum cutaway model; the cut face is flat and clearly visible. "
+                "Not simply an opened package or an open lid."),
     "process": ("Process shot at a real factory line or work site where it is made or done, machines and materials in "
                 "action, no identifiable faces."),
     "archive": ("Archival look: an old photograph from the period the scene talks about (film grain, faded or black "
