@@ -2,11 +2,12 @@
 
 해설형(style_story.py)에서 가게 요소를 뺀 것이다. 기존 `story`(블로그 클립)는 건드리지 않고 그림 도구(photo_cuts·chunk_png·_pieces)만
 물려받는다.
-- 위 고정 제목·끝 가게 카드('자세한 후기는 블로그에서')가 없다. 대신 마지막 NOTICE_SECONDS초에 아래쪽 작은 안내
-  '출처는 설명란 · AI로 만든 영상'(영상 길이는 늘지 않는다)
+- 위 고정 제목·끝 가게 카드('자세한 후기는 블로그에서')가 없다. 끝 안내 문구도 넣지 않는다(이슈 #94 [메인]: 출처·AI 표시는
+  설명란에만)
 - 자막(레퍼런스 10편 실측, 이슈 #67 [메인] 12-21): 화면 높이 55~60% 가운데(CAPTION_CENTER), 흰 굵은 글씨 + 검은 테두리
-  (자막 모양 outline = 검은고딕), 한 번에 한두 낱말(pair_text). 시간은 목소리 낱말 시각(voice.align → SceneInput.chunks),
-  목소리가 없으면 읽는 속도(scenes.caption_chunks). 핵심어(==)는 강조 색
+  (자막 모양 outline = 검은고딕). 한 번에 한 줄(반 문장, line_text, 이슈 #94: 한두 낱말씩은 너무 빨리 지나갔다), 한 조각은
+  CAPTION_LEAST초 이상(hold, 짧은 조각은 이웃과 합친다). 시간은 목소리 낱말 시각(voice.align → SceneInput.chunks),
+  목소리가 없으면 읽는 속도(timed_lines). 핵심어(==)는 강조 색. 그리기 전에 글꼴에 없는 글자를 바꾼다(shortform.glyphs)
 - 영상 조각(사용자가 Flow 등에서 만든 장면 영상)은 잘라 컷을 내지 않고 처음부터 장면 길이만큼 그대로(render.video_chain).
   원래 소리는 쓰지 않는다(숏폼 render가 sound=music·audio=False로 부른다)
 - 그림은 해설형처럼 컷마다 다른 구도로 천천히 확대·이동. 글자 카드는 확대·컷 없이 그대로(글자가 잘리지 않게).
@@ -14,7 +15,8 @@
   이름이 같아도 카드가 아니다)
 - 주석(이슈 #91): 숏폼 render가 그림·카드 장면의 주석 계획(app/ai/shortform.plan_annotations)을 작업 폴더에
   MARKS_PREFIX<장면 순번>.json으로 두면, 그 장면은 컷 대신 focus 쪽으로 천천히 다가가는 한 컷(레퍼런스 컷 4~5초)이 되고
-  그 위에 빨간 표시(동그라미·화살표·빨간 띠 흰 글씨 라벨·숫자 올라가기)가 at초에 0.3초 동안 나타난다. 동그라미·화살표는
+  그 위에 빨간 표시(동그라미·화살표·빨간 띠 흰 글씨 라벨·숫자 올라가기)가 at초에 0.3초 동안 나타난다. 이슈 #94: 진한 빨강 한
+  가지, 선 굵기·라벨 띠 높이 일정, 동그라미는 물체 크기(r)에 맞춤, 글자 카드 장면에는 표시를 넣지 않는다(카드가 곧 강조). 동그라미·화살표는
   카메라를 따라 그림 속 대상에 붙어 있고(overlay 식), 라벨·숫자는 나타난 자리에 멈춘다. 자막 띠(CAPTION_CENTER ± 띠 절반)와
   겹치지 않게 카메라·화살표 방향·라벨 자리를 고르고, 맞출 수 없는 표시는 버린다. 표시는 작은 PNG + overlay라 메모리가
   거의 늘지 않고, 장면 하나의 ffmpeg 입력은 INPUTS_MAX개까지(넘치는 표시는 버린다). 영상 조각 장면에는 넣지 않는다
@@ -23,6 +25,7 @@
 import json
 import logging
 import math
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -36,19 +39,19 @@ from app.clips.render import (
     SceneJob, ffmpeg_head, scene_frames, segment_tail, source_args, source_filter,
 )
 from app.clips.style_story import CAPTION_BAND, StoryStyle, photo_cuts
+from app.shortform import glyphs
 
 logger = logging.getLogger("worker")
 
 STYLE = "explain"
 CAPTION_KEY = "outline"  # 기본 자막 모양: 흰 굵은 글씨 + 검은 테두리(captions.py)
 CAPTION_CENTER = round(HEIGHT * 0.575)  # 약 1104(화면 높이 55~60% 가운데). 띠 954~1254는 아래 안전 영역(1520) 안
-PAIR_SYLLABLES = 6  # 이웃 두 낱말을 합쳐도 이 음절 이하면 한 덩어리(넘으면 한 낱말씩)
-
-NOTICE_TEXT = "출처는 설명란 · AI로 만든 영상"
-NOTICE_SECONDS = 2.0
-NOTICE_FADE = 0.3
-NOTICE_BAND = 120  # 안내 그림 높이(1080×NOTICE_BAND)
-NOTICE_TOP = HEIGHT - SAFE_BOTTOM - NOTICE_BAND  # 1400: 아래 안전 영역 바로 위
+LINE_SYLLABLES = 11  # 자막 한 조각(한 줄, 반 문장)에 담을 음절(검은고딕 70px 안팎으로 자막 폭 780에 한 줄로 들어가는 만큼)
+ONE_LINE_LEAST = 64  # 자막 조각은 이 크기까지 줄여서라도 한 줄로, 그래도 안 들어가면 원래 크기 두 줄
+LINE_LEAST = 4  # 이보다 짧은 조각은 이웃 조각과 합쳐도 한 줄에 들어가면 합친다
+CAPTION_LEAST = 1.2  # 자막 한 조각이 보이는 최소 시간(초, 이슈 #94)
+SLOW = 1.2  # 목소리 없을 때 장면 길이·다가가기를 이만큼 느리게(이슈 #94: 전체 약 20% 느리게)
+_CLAUSE_END = re.compile(r"[,.?!]$")
 END_FADE = 0.4
 
 CARD_PREFIX = "sf-card-"  # 숏폼 render가 글자 카드(kind=card)를 작업 폴더에 둘 때 쓰는 이름 앞부분
@@ -64,25 +67,129 @@ def is_card(path: Path, workdir: Path) -> bool:
     return path.name.startswith(CARD_PREFIX) and path.parent.resolve() == Path(workdir).resolve()
 
 
-def pair_text(text: str) -> str:
-    """장면 글자를 한두 낱말 덩어리로 끊는다(' / '). 이미 있는 끊는 표시는 지키고 그 안에서만 이웃 낱말을 짝짓는다.
-    강조(==)는 낱말마다 다시 감싼다(scenes.word_groups). 두 낱말짜리 핵심어(==백 년==)는 나누지 않고 한 덩어리로.
-    voice.align·caption_chunks가 이 끊음을 그대로 따른다."""
-    pieces: list[str] = []
-    for group in limits.word_groups(text):
-        marked = [limits.has_marks(word) for word in group]
-        at = 0
-        while at < len(group):
-            phrase = at + 1 < len(group) and marked[at] and marked[at + 1]
-            next_is_phrase = at + 2 < len(group) and marked[at + 1] and marked[at + 2]
-            if phrase or (at + 1 < len(group) and not next_is_phrase
-                          and limits.syllables(group[at] + group[at + 1]) <= PAIR_SYLLABLES):
-                pieces.append(f"{group[at]} {group[at + 1]}")
-                at += 2
-            else:
-                pieces.append(group[at])
-                at += 1
-    return " / ".join(pieces)
+def _syl(words: list[str]) -> float:
+    return limits.syllables(" ".join(words))
+
+
+def _clauses(groups: list[list[str]]) -> list[list[str]]:
+    """끊는 표시(/) 무리를 문장부호(, . ? !)로 한 번 더 나누고, LINE_LEAST음절보다 짧은 조각은 이웃과 합쳐도 한 줄이면 합친다."""
+    parts: list[list[str]] = []
+    for group in groups:
+        current: list[str] = []
+        for word in group:
+            current.append(word)
+            if _CLAUSE_END.search(limits.strip_marks(word)):
+                parts.append(current)
+                current = []
+        if current:
+            parts.append(current)
+    merged: list[list[str]] = []
+    for part in parts:
+        if merged and min(_syl(merged[-1]), _syl(part)) < LINE_LEAST and _syl(merged[-1] + part) <= LINE_SYLLABLES:
+            merged[-1] = merged[-1] + part
+        else:
+            merged.append(part)
+    return merged
+
+
+def _balanced(words: list[str]) -> list[list[str]]:
+    """낱말들을 한 줄(LINE_SYLLABLES음절)씩 되도록 고르게 나눈다. 조각 수는 가장 적게, 그 안에서 가장 긴 조각이 짧게.
+    두 낱말짜리 핵심어(==백== ==년==) 사이는 되도록 자르지 않는다."""
+    count = min(len(words), max(1, math.ceil(_syl(words) / LINE_SYLLABLES - 1e-9)))
+    if count <= 1:
+        return [words]
+    marked = [limits.has_marks(word) for word in words]
+
+    best: dict[tuple[int, int], tuple[float, list[int]]] = {}
+
+    def solve(at: int, left: int) -> tuple[float, list[int]]:
+        """words[at:]를 left조각으로: (가장 긴 조각 음절 + 벌점, 자를 자리들)."""
+        if (at, left) in best:
+            return best[(at, left)]
+        if left == 1:
+            result = (_syl(words[at:]), [])
+        else:
+            result = (math.inf, [])
+            for cut in range(at + 1, len(words) - left + 2):
+                penalty = 100.0 if marked[cut - 1] and marked[cut] else 0.0
+                rest, cuts = solve(cut, left - 1)
+                score = max(_syl(words[at:cut]) + penalty, rest)
+                if score < result[0]:
+                    result = (score, [cut, *cuts])
+        best[(at, left)] = result
+        return result
+
+    cuts = [0, *solve(0, count)[1], len(words)]
+    return [words[a:b] for a, b in zip(cuts, cuts[1:])]
+
+
+def line_text(text: str, pieces_max: int | None = None) -> str:
+    """장면 글자를 한 줄(반 문장) 덩어리로 끊는다(' / '). 이미 있는 끊는 표시와 문장부호에서 끊고, 긴 것은 고르게 나눈다.
+    pieces_max를 주면(장면 길이로 정한 조각 수 상한) 넘치는 만큼 이웃 두 조각을 합친다(합친 글자가 가장 짧은 쪽부터).
+    강조(==)는 낱말마다 다시 감싼다(scenes.word_groups). voice.align·timed_lines가 이 끊음을 그대로 따른다."""
+    parts: list[list[str]] = []
+    for clause in _clauses(limits.word_groups(text)):
+        parts += _balanced(clause)
+    while pieces_max is not None and len(parts) > max(pieces_max, 1):
+        k = min(range(len(parts) - 1), key=lambda i: (_syl(parts[i] + parts[i + 1]), i))
+        parts[k:k + 2] = [parts[k] + parts[k + 1]]
+    return " / ".join(" ".join(part) for part in parts)
+
+
+def pieces_for(seconds: float, lead: float = 0.1) -> int:
+    """장면 길이 안에서 자막 조각이 저마다 CAPTION_LEAST초 넘게 보일 수 있는 조각 수(1 이상)."""
+    return max(1, math.floor((seconds - lead - 0.05) / CAPTION_LEAST + 1e-9))
+
+
+def timed_lines(text: str, seconds: float, lead: float = 0.1) -> list[tuple[float, float, str]]:
+    """line_text로 끊은 글자(' / ')를 장면 길이 안에서 음절 수 비율로 (시작, 끝, 글자). 조각을 다시 나누지 않는다
+    (scenes.caption_chunks는 끊는 표시가 없는 글자를 한두 낱말로 다시 나눈다)."""
+    pieces = [piece.strip() for piece in str(text or "").split(" / ") if limits.strip_marks(piece).strip()]
+    if not pieces:
+        return []
+    weights = [max(limits.syllables(piece), 1.0) for piece in pieces]
+    span = max(seconds - lead - 0.05, 0.3)
+    result, at = [], lead
+    for piece, weight in zip(pieces, weights):
+        length = span * weight / sum(weights)
+        result.append((round(at, 3), round(at + length, 3), piece))
+        at += length
+    return result
+
+
+def regroup(chunks: list[tuple[float, float, str]], text: str) -> list[tuple[float, float, str]]:
+    """목소리 맞추기가 돌려준 자막 덩어리(끊는 표시가 하나도 없는 장면은 한두 낱말로 더 잘게 나뉜다)를 line_text 조각으로
+    다시 묶는다. 낱말 수가 맞지 않으면 그대로 둔다."""
+    pieces = [piece.split() for piece in str(text or "").split(" / ") if piece.strip()]
+    out, at = [], 0
+    for words in pieces:
+        need, taken, first = len(words), 0, at
+        while taken < need and at < len(chunks):
+            taken += len(chunks[at][2].split())
+            at += 1
+        if taken != need:
+            return list(chunks)
+        out.append((chunks[first][0], chunks[at - 1][1], " ".join(words)))
+    return out if at == len(chunks) else list(chunks)
+
+
+def hold(chunks: list[tuple[float, float, str]], least: float = CAPTION_LEAST) -> list[tuple[float, float, str]]:
+    """least초보다 짧게 보이는 자막 조각은 이웃 조각(더 짧은 쪽)과 합친다. 조각이 하나 남거나 다 길어질 때까지."""
+    items = [list(chunk) for chunk in chunks]
+    while len(items) > 1:
+        short = [k for k, item in enumerate(items) if item[1] - item[0] < least - 1e-6]
+        if not short:
+            break
+        k = min(short, key=lambda i: (items[i][1] - items[i][0], i))
+        if k == 0:
+            other = 1
+        elif k == len(items) - 1:
+            other = k - 1
+        else:
+            other = k - 1 if items[k - 1][1] - items[k - 1][0] <= items[k + 1][1] - items[k + 1][0] else k + 1
+        a, b = sorted((k, other))
+        items[a:b + 1] = [[items[a][0], items[b][1], f"{items[a][2]} {items[b][2]}"]]
+    return [(round(a, 3), round(b, 3), text) for a, b, text in items]
 
 
 def caption_look(look: Look) -> captions.CaptionLook:
@@ -91,26 +198,28 @@ def caption_look(look: Look) -> captions.CaptionLook:
     return captions.LOOKS.get(key, captions.LOOKS[CAPTION_KEY])
 
 
-def notice_ink() -> richtext.Ink:
-    """끝 안내 글자: 해설형 끝 블로그 안내와 같은 작은 크기. 가운뎃점(·)이 있는 나눔바른고딕(clean)으로."""
-    return captions.tag_ink(captions.LOOKS["clean"])
-
-
 # ---------- 주석(이슈 #91) ----------
 
 MARKS_PREFIX = "sf-marks-"  # 숏폼 render가 장면 순번(0부터)별 주석 계획을 작업 폴더에 둘 때 쓰는 이름 앞부분
-INPUTS_MAX = 24  # 장면 하나 ffmpeg 입력 상한(그림 1 + 자막 조각 + 끝 안내 + 표시). 넘치는 표시는 버린다
-RED = (230, 28, 34, 255)  # 레퍼런스 빨강
-SHADE = (0, 0, 0, 110)  # 밝은 그림 위에서도 보이게 아주 옅은 그림자
+INPUTS_MAX = 24  # 장면 하나 ffmpeg 입력 상한(그림 1 + 자막 조각 + 표시). 넘치는 표시는 버린다
+# 표시 모양(이슈 #94: 레퍼런스처럼 차분하게): 진한 빨강 한 가지, 선 굵기 하나, 라벨·숫자 띠는 같은 글자 크기·같은 높이
+RED = (196, 18, 28, 255)
+SHADE = (0, 0, 0, 90)  # 밝은 그림 위에서도 보이게 아주 옅은 그림자
 MARK_APPEAR = 0.3  # 나타나기(초)
-SLIDE = 48  # 화살표·라벨이 나타나며 미끄러지는 거리(px)
+SLIDE = 40  # 화살표·라벨이 나타나며 미끄러지는 거리(px)
 COUNT_SECONDS, COUNT_STEPS = 0.8, 12  # 숫자 올라가기
-CIRCLE_RADIUS, CIRCLE_WIDTH = 120, 12
-ARROW_LENGTH, ARROW_WIDTH, ARROW_HEAD, ARROW_GAP = 230, 16, 58, 18
-LABEL_INK = richtext.Ink("display", 58, 40, captions.WHITE, box=RED, pad=(24, 12), radius=8)
-COUNTER_INK = richtext.Ink("display", 92, 56, captions.WHITE, box=RED, pad=(28, 12), radius=10)
+LINE_WIDTH = 9  # 동그라미·화살표 선 굵기
+CIRCLE_RADIUS = 110  # 물체 크기(r)를 모를 때 동그라미 반지름(화면 px)
+CIRCLE_MIN, CIRCLE_MAX = 48, 300
+CIRCLE_PAD = 1.15  # 물체를 살짝 여유 있게 감싼다
+ARROW_LENGTH, ARROW_HEAD, ARROW_GAP = 200, 44, 18
+TAG_SIZE = 50  # 라벨·숫자 글자 크기(줄이지 않는다. 안 들어가면 그 표시를 버린다)
+TAG_HEIGHT = 78  # 라벨·숫자 띠 높이(글자와 상관없이 같다)
+TAG_PAD = 22  # 띠 좌우 여백
+TAG_RADIUS = 6
+TAG_INK = richtext.Ink("display", TAG_SIZE, TAG_SIZE, captions.WHITE)
 LABEL_WIDTH = 520
-EASE_SECONDS = 0.8  # focus 쪽으로 다가가는 시간(그 뒤로는 아주 천천히 DRIFT만큼 더)
+EASE_SECONDS = 0.8 * SLOW  # focus 쪽으로 다가가는 시간(그 뒤로는 아주 천천히 DRIFT만큼 더)
 DRIFT = 0.03
 ZOOM_LIMIT = 1.6  # 자막 띠를 피하려고 더 다가갈 때의 상한(ai.shortform.FOCUS_ZOOM_MAX와 같다)
 REGION_W, REGION_H = round(WIDTH * SOURCE_SCALE), round(HEIGHT * SOURCE_SCALE)  # zoompan이 보는 그림(1620×2880)
@@ -286,30 +395,43 @@ def _shaded(layer: Image.Image, paint) -> Image.Image:
     return layer
 
 
-def text_tag(text: str, ink: richtext.Ink = LABEL_INK) -> Image.Image:
-    """흰 글씨 빨간 띠 한 줄(딱 맞게 자른 RGBA)."""
-    layer = Image.new("RGBA", (LABEL_WIDTH + 200, ink.size * 3), (0, 0, 0, 0))
-    lines, face = richtext.fit_ink(text, ink, LABEL_WIDTH, 1)
-    height = richtext.ink_height(lines, face, ink)
-    richtext.paint_block(layer, lines, face, layer.width / 2, (layer.height - height) / 2, ink)
-    return layer.crop(layer.getbbox() or (0, 0, 1, 1))
+def text_tag(text: str) -> Image.Image | None:
+    """흰 글씨 진한 빨간 띠 한 줄(딱 맞게 자른 RGBA). 글자 크기 TAG_SIZE·띠 높이 TAG_HEIGHT로 늘 같고, 글자는 띠 가운데
+    (글자의 실제 잉크 기준). 글꼴에 없는 글자는 바꾸거나 빼고(shortform.glyphs), 한 줄에 안 들어가거나 비면 None."""
+    text = " ".join(glyphs.safe_ink(text, TAG_INK).split())
+    if not limits.strip_marks(text).strip():
+        return None
+    lines, face = richtext.fit_ink(text, TAG_INK, LABEL_WIDTH, 1)
+    if len(lines) != 1 or face.width(lines[0]) > LABEL_WIDTH + 1:
+        return None
+    layer = Image.new("RGBA", (LABEL_WIDTH + 200, TAG_SIZE * 3), (0, 0, 0, 0))
+    height = richtext.ink_height(lines, face, TAG_INK)
+    richtext.paint_block(layer, lines, face, layer.width / 2, (layer.height - height) / 2, TAG_INK)
+    bbox = layer.getbbox()
+    if bbox is None:
+        return None
+    ink = layer.crop(bbox)
+    tag = Image.new("RGBA", (ink.width + TAG_PAD * 2, max(TAG_HEIGHT, ink.height + 12)), (0, 0, 0, 0))
+    ImageDraw.Draw(tag).rounded_rectangle((0, 0, tag.width - 1, tag.height - 1), radius=TAG_RADIUS, fill=RED)
+    tag.alpha_composite(ink, ((tag.width - ink.width) // 2, (tag.height - ink.height) // 2))
+    return tag
 
 
 def _paste_tag(layer: Image.Image, tag: Image.Image, cx: float, cy: float) -> None:
     layer.alpha_composite(tag, (round(cx - tag.width / 2), round(cy - tag.height / 2)))
 
 
-def circle_sprites(text: str) -> list[Sprite]:
-    """빨간 테두리 동그라미(+ 글자가 있으면 아래, 안 맞으면 위에 라벨)."""
-    variants = (1, -1) if text else (0,)
+def circle_sprites(text: str, radius: float = CIRCLE_RADIUS) -> list[Sprite]:
+    """빨간 테두리 동그라미(반지름 radius, 물체 크기에 맞춤) + 글자가 있으면 아래, 안 맞으면 위에 라벨."""
+    tag = text_tag(text) if text else None
+    variants = (1, -1) if tag is not None else (0,)
+    r = round(min(max(radius, CIRCLE_MIN), CIRCLE_MAX))
     sprites = []
     for side in variants:
         c = _CANVAS // 2
         layer = Image.new("RGBA", (_CANVAS, _CANVAS), (0, 0, 0, 0))
-        r = CIRCLE_RADIUS
-        _shaded(layer, lambda d, color: d.ellipse((c - r, c - r, c + r, c + r), outline=color, width=CIRCLE_WIDTH))
-        if text:
-            tag = text_tag(text)
+        _shaded(layer, lambda d, color: d.ellipse((c - r, c - r, c + r, c + r), outline=color, width=LINE_WIDTH))
+        if tag is not None:
             _paste_tag(layer, tag, c, c + side * (r + 14 + tag.height / 2))
         sprites.append(_cropped(layer, c))
     return sprites
@@ -329,14 +451,14 @@ def arrow_sprite(text: str, direction: tuple[int, int]) -> Sprite:
     layer = Image.new("RGBA", (_CANVAS, _CANVAS), (0, 0, 0, 0))
 
     def paint(d, color):
-        d.line([tail, neck], fill=color, width=ARROW_WIDTH)
-        d.ellipse((tail[0] - ARROW_WIDTH / 2, tail[1] - ARROW_WIDTH / 2, tail[0] + ARROW_WIDTH / 2,
-                   tail[1] + ARROW_WIDTH / 2), fill=color)
+        d.line([tail, neck], fill=color, width=LINE_WIDTH)
+        d.ellipse((tail[0] - LINE_WIDTH / 2, tail[1] - LINE_WIDTH / 2, tail[0] + LINE_WIDTH / 2,
+                   tail[1] + LINE_WIDTH / 2), fill=color)
         d.polygon(head, fill=color)
 
     _shaded(layer, paint)
-    if text:
-        tag = text_tag(text)
+    tag = text_tag(text) if text else None
+    if tag is not None:
         reach = abs(ux) * tag.width / 2 + abs(uy) * tag.height / 2 + 10  # 꼬리 너머로 띠 절반만큼
         _paste_tag(layer, tag, tail[0] - ux * reach, tail[1] - uy * reach)
     return _cropped(layer, c)
@@ -346,7 +468,7 @@ def counter_frames(text: str) -> tuple[list[Image.Image], tuple[int, int]] | Non
     """숫자 올라가기 칸들(0 → 값, COUNT_STEPS칸, 끝으로 갈수록 느리게)과 칸 크기. 숫자가 없으면 None."""
     from app.ai.shortform import counter_value
 
-    parsed = counter_value(text)
+    parsed = counter_value(glyphs.substitute(text))
     if parsed is None:
         return None
     head, value, decimals, tail = parsed
@@ -356,7 +478,10 @@ def counter_frames(text: str) -> tuple[list[Image.Image], tuple[int, int]] | Non
         p = k / (COUNT_STEPS - 1)
         shown = value * (1 - (1 - p) ** 3)
         number = f"{shown:,.{decimals}f}" if comma else f"{shown:.{decimals}f}"
-        cells.append(text_tag(f"{head}{number}{tail}", COUNTER_INK))
+        cell = text_tag(f"{head}{number}{tail}")
+        if cell is None:
+            return None
+        cells.append(cell)
     w = max(cell.width for cell in cells)
     h = max(cell.height for cell in cells)
     framed = []
@@ -382,6 +507,11 @@ def place_static(width: int, height: int, x: float, y: float) -> tuple[int, int]
     return None
 
 
+def _overlaps(box: tuple[float, float, float, float], others: list) -> bool:
+    x0, y0, x1, y1 = box
+    return any(x0 < b[2] and b[0] < x1 and y0 < b[3] and b[1] < y1 for b in others)
+
+
 @dataclass
 class PlacedMark:
     kind: str
@@ -404,13 +534,27 @@ def _anchored_ok(sprite: Sprite, point: tuple[float, float], camera: Camera, at:
     return all(fits(sprite.box(*camera.screen(*point, n))) for n in (_frame_of(at, camera), camera.frames - 1))
 
 
-def _choose(anchored: list[tuple[dict, tuple[float, float], list[Sprite]]], camera: Camera) -> list[Sprite] | None:
+LATE_TAIL = 0.8  # 표시를 늦출 때도 장면 끝 이만큼 전에는 나타나야 읽힌다(ai.shortform.MARK_TAIL과 같다)
+
+
+def _times(at: float, camera: Camera) -> list[float]:
+    """표시가 나타날 때 후보: 계획한 때, 안 맞으면 카메라가 다 다가간 때(장면 끝 LATE_TAIL 전까지만). 다가가기가 느려져
+    (EASE_SECONDS × SLOW) 일찍 나타나는 표시가 아직 자막 띠에 걸리는 일이 있다(이슈 #94)."""
+    settled = round(camera.ease / FPS, 2)
+    late = settled > at and settled <= camera.frames / FPS - LATE_TAIL
+    return [at, settled] if late else [at]
+
+
+def _choose(anchored: list[tuple[dict, tuple[float, float], list[Sprite]]], camera: Camera
+            ) -> list[tuple[Sprite, float]] | None:
+    """표시마다 (고른 모양, 나타날 때). 하나라도 맞출 수 없으면 None."""
     chosen = []
     for mark, point, sprites in anchored:
-        sprite = next((sp for sp in sprites if _anchored_ok(sp, point, camera, mark["at"])), None)
-        if sprite is None:
+        found = next(((sp, at) for at in _times(mark["at"], camera) for sp in sprites
+                      if _anchored_ok(sp, point, camera, at)), None)
+        if found is None:
             return None
-        chosen.append(sprite)
+        chosen.append(found)
     return chosen
 
 
@@ -419,9 +563,9 @@ def _grid(want: float) -> list[float]:
 
 
 def plan_camera(frames: int, focus: dict | None, anchored: list, still: bool, crop_x: int | None,
-                want: tuple[float, float]) -> tuple[Camera, list[Sprite], list]:
+                want: tuple[float, float]) -> tuple[Camera, list[tuple[Sprite, float]], list]:
     """자막 띠를 피하는 카메라와 표시 모양을 고른다. 맞는 것이 없으면 뒤의 표시부터 하나씩 버린다.
-    (카메라, 고른 모양들, 남은 표시들)."""
+    (카메라, 고른 (모양, 나타날 때)들, 남은 표시들)."""
     zoom = 1.0 if still else float((focus or {}).get("zoom") or 1.0)
     zooms = [zoom] if still else [round(zoom + 0.1 * k, 2) for k in range(7) if zoom + 0.1 * k <= ZOOM_LIMIT + 1e-6]
     centers = [(0.5, 0.5)] if still else sorted(
@@ -441,7 +585,8 @@ def plan_camera(frames: int, focus: dict | None, anchored: list, still: bool, cr
 
 
 def prepare_marks(job: SceneJob, plan: dict, frames: int, card: bool) -> tuple[Camera, list[PlacedMark]]:
-    """주석 계획 → 카메라와 놓을 표시들(맞출 수 없는 표시는 버린다)."""
+    """주석 계획 → 카메라와 놓을 표시들(맞출 수 없는 표시는 버린다). 글자 카드는 표시 없이(이슈 #94: 카드가 곧 강조라
+    카드의 큰 숫자 위에 동그라미·숫자가 겹쳤다)."""
     try:
         size = drawing.open_photo(job.scene.photo, 512).size
     except drawing.PHOTO_ERRORS:
@@ -449,7 +594,7 @@ def prepare_marks(job: SceneJob, plan: dict, frames: int, card: bool) -> tuple[C
     with Image.open(job.photo) as prepared:
         prepared_width = prepared.width
     focus = plan.get("focus") if isinstance(plan.get("focus"), dict) else None
-    marks = [m for m in plan.get("marks") or [] if isinstance(m, dict)]
+    marks = [] if card else [m for m in plan.get("marks") or [] if isinstance(m, dict)]
     fx, fy = (focus["x"], focus["y"]) if focus else (
         (sum(m["x"] for m in marks) / len(marks), sum(m["y"] for m in marks) / len(marks)) if marks else (0.5, 0.5))
     focus_px = picture_point(size, fx, fy, prepared_width)
@@ -458,6 +603,9 @@ def prepare_marks(job: SceneJob, plan: dict, frames: int, card: bool) -> tuple[C
         crop_x = round(min(max(focus_px[0] - REGION_W / 2, 0), prepared_width - REGION_W))
     shift = crop_x or 0
     want = (min(max((focus_px[0] - shift) / REGION_W, 0.0), 1.0), min(max(focus_px[1] / REGION_H, 0.0), 1.0))
+    # 그림 비율 1(폭) → 준비한 그림 픽셀, 그리고 다가간 뒤(focus 배율) 화면 픽셀: 물체 크기(r)를 동그라미 반지름으로
+    per_width = picture_point(size, 1.0, 0.0, prepared_width)[0] - picture_point(size, 0.0, 0.0, prepared_width)[0]
+    near = 1.0 if card else float((focus or {}).get("zoom") or 1.0)
     anchored, loose = [], []
     for mark in marks:
         px, py = picture_point(size, mark["x"], mark["y"], prepared_width)
@@ -466,21 +614,30 @@ def prepare_marks(job: SceneJob, plan: dict, frames: int, card: bool) -> tuple[C
             continue  # 잘라 낸 부분에 있는 대상
         text = str(mark.get("text") or "")
         if mark["type"] == "circle":
-            anchored.append((mark, point, circle_sprites(text)))
+            r = mark.get("r")
+            radius = (float(r) * per_width * near * WIDTH / REGION_W * CIRCLE_PAD
+                      if isinstance(r, (int, float)) and not isinstance(r, bool) and r > 0 else CIRCLE_RADIUS)
+            anchored.append((mark, point, circle_sprites(text, radius)))
         elif mark["type"] == "arrow":
             anchored.append((mark, point, [arrow_sprite(text, d) for d in ARROW_DIRECTIONS]))
         else:
             loose.append((mark, point))
     camera, sprites, kept = plan_camera(frames, focus, anchored, card, crop_x, want)
     placed = []
-    for (mark, point, _), sprite in zip(kept, sprites):
+    for (mark, point, _), (sprite, at) in zip(kept, sprites):
         slide = (0, 0)
         if mark["type"] == "arrow":  # 꼬리 쪽에서 대상 쪽으로 미끄러져 들어온다
             tip = sprite.anchor
             cx, cy = sprite.image.width / 2, sprite.image.height / 2
             norm = math.hypot(tip[0] - cx, tip[1] - cy) or 1
             slide = (round((tip[0] - cx) / norm * SLIDE), round((tip[1] - cy) / norm * SLIDE))
-        placed.append(PlacedMark(mark["type"], mark["at"], sprite.image, sprite.anchor, point, slide=slide))
+        placed.append(PlacedMark(mark["type"], at, sprite.image, sprite.anchor, point, slide=slide))
+    taken = []  # 먼저 놓은 표시 자리(라벨·숫자가 다른 표시와 겹쳐 글자가 겹쳐 보이지 않게)
+    for item in placed:
+        frame = _frame_of(item.at, camera)
+        x, y = camera.screen(*item.point, frame)
+        taken.append((x - item.anchor[0], y - item.anchor[1], x - item.anchor[0] + item.image.width,
+                      y - item.anchor[1] + item.image.height))
     for mark, point in loose:
         sx, sy = camera.screen(*point, _frame_of(mark["at"], camera))
         if mark["type"] == "counter":
@@ -489,12 +646,16 @@ def prepare_marks(job: SceneJob, plan: dict, frames: int, card: bool) -> tuple[C
                 continue
             cells, (w, h) = made
             spot = place_static(w, h, sx, sy)
-            if spot is not None:
+            if spot is not None and not _overlaps((spot[0], spot[1], spot[0] + w, spot[1] + h), taken):
+                taken.append((spot[0], spot[1], spot[0] + w, spot[1] + h))
                 placed.append(PlacedMark("counter", mark["at"], spot=spot, cells=cells, cell=(w, h), slide=(0, -SLIDE // 2)))
             continue
         tag = text_tag(str(mark.get("text") or ""))
+        if tag is None:
+            continue
         spot = place_static(tag.width, tag.height, sx, sy)
-        if spot is not None:
+        if spot is not None and not _overlaps((spot[0], spot[1], spot[0] + tag.width, spot[1] + tag.height), taken):
+            taken.append((spot[0], spot[1], spot[0] + tag.width, spot[1] + tag.height))
             placed.append(PlacedMark("label", mark["at"], tag, spot=spot, slide=(0, -SLIDE // 2)))
     placed.sort(key=lambda m: m.at)
     return camera, placed
@@ -549,19 +710,26 @@ class ExplainStyle(StoryStyle):
     def top_png(self, out: Path) -> bool:
         return False
 
-    def notice_png(self, out: Path) -> None:
-        """끝 안내 그림(1080×NOTICE_BAND, 투명), 가운데."""
-        layer = Image.new("RGBA", (WIDTH, NOTICE_BAND), (0, 0, 0, 0))
-        ink = notice_ink()
-        lines, face = richtext.fit_ink(NOTICE_TEXT, ink, TEXT_WIDTH, 1)
+    def chunk_png(self, text: str, out: Path, scale: float = 1.0, current: int | None = None) -> None:
+        """자막 조각 그림(1080×CAPTION_BAND, 투명). 그리기 전에 글꼴에 없는 글자를 바꾸고(℃ → 도 등), 숫자 사이 ~는 테두리가
+        붙지 않게 ～로. 조각은 반 문장이라 먼저 ONE_LINE_LEAST까지 줄여 한 줄로, 안 되면 원래 크기 두 줄로(해설형과 같다)."""
+        text = glyphs.safe_ink(text, self.cap.caption)
+        if current is not None:  # 낱말 강조(가라오케)는 숏폼에서 끈다. 켜면 해설형 그대로
+            return super().chunk_png(text, out, scale, current)
+        ink = self.cap.caption.scaled(scale)
+        one = ink.sized(ink.size, max(ink.least, round(ONE_LINE_LEAST * scale)))
+        lines, face = richtext.fit_ink(text, one, TEXT_WIDTH, 1)
+        if " ".join(lines).split() != " ".join(text.split("\n")).split():  # 한 줄로는 잘림
+            lines, face = richtext.fit_ink(text, ink, TEXT_WIDTH, 2)
+        layer = Image.new("RGBA", (WIDTH, CAPTION_BAND), (0, 0, 0, 0))
         height = richtext.ink_height(lines, face, ink)
-        richtext.paint_block(layer, lines, face, SAFE_LEFT + TEXT_WIDTH / 2, (NOTICE_BAND - height) / 2, ink)
+        richtext.paint_block(layer, lines, face, SAFE_LEFT + TEXT_WIDTH / 2, (CAPTION_BAND - height) / 2, ink)
         layer.save(out, "PNG", compress_level=1)
 
     def chunks(self, job: SceneJob, seconds: float) -> list[tuple[float, float, str]]:
         if job.scene.chunks is not None:
             return list(job.scene.chunks)
-        return limits.caption_chunks(pair_text(job.scene.text), seconds)
+        return hold(timed_lines(line_text(job.scene.text, pieces_for(seconds)), seconds))
 
     def _first(self, job: SceneJob, frames: int, camera: Camera | None = None) -> str:
         """[0:v] → [p]: 영상 조각은 그대로, 글자 카드는 확대·컷 없이 멈춘 그림, 주석 계획이 있는 그림은 focus 쪽 한 컷,
@@ -593,7 +761,7 @@ class ExplainStyle(StoryStyle):
         if plan is not None:
             try:
                 camera, marks = prepare_marks(job, plan, frames, is_card(job.scene.photo, job.workdir))
-                room = max(INPUTS_MAX - 1 - len(captions_list) - (1 if last_scene else 0), 0)
+                room = max(INPUTS_MAX - 1 - len(captions_list), 0)
                 if len(marks) > room:
                     logger.info(f"shortform marks trimmed for scene {job.index + 1}: {len(marks)} → {room} (input cap)")
                     marks = marks[:room]
@@ -616,19 +784,11 @@ class ExplainStyle(StoryStyle):
         for png, a, b, to_end in captions_list:
             number += 1
             inputs += ["-i", str(png)]
-            until = f"gte(t,{a:.3f})" if to_end else f"between(t,{a:.3f},{b:.3f})"
+            # 끝은 열린 구간(lt): between은 양 끝을 다 넣어 b = 다음 조각 a인 프레임에 두 조각이 겹쳐 그려졌다(이슈 #94)
+            until = f"gte(t,{a:.3f})" if to_end else f"gte(t,{a:.3f})*lt(t,{b:.3f})"
             parts.append(f"[{number}:v]format=rgba,{loop}[c{number}]")
             parts.append(f"[{current}][c{number}]overlay=0:{top}:shortest=1:enable='{until}'[o{number}]")
             current = f"o{number}"
-        if last_scene:  # 끝 안내: 영상 마지막 NOTICE_SECONDS초(장면이 더 짧으면 장면 처음부터)
-            number += 1
-            png = job.workdir / f"notice-{job.index}.png"
-            self.notice_png(png)
-            inputs += ["-i", str(png)]
-            at = max(seconds - NOTICE_SECONDS, 0.0)
-            parts.append(f"[{number}:v]format=rgba,{loop},fade=t=in:st={at:.3f}:d={NOTICE_FADE}:alpha=1[n]")
-            parts.append(f"[{current}][n]overlay=0:{NOTICE_TOP}:shortest=1:enable='gte(t,{at:.3f})'[on]")
-            current = "on"
         end = f",fade=t=out:st={max(seconds - END_FADE, 0):.3f}:d={END_FADE}" if last_scene else ""
         parts.append(f"[{current}]format=yuv420p,trim=end_frame={frames},setpts=PTS-STARTPTS{end}[v]")
         out = job.workdir / f"scene-{job.index}.mp4"

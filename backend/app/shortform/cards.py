@@ -2,7 +2,8 @@
 
 - 그림 속 글자는 AI가 만들지 않는다(설계 6-5). 연도·수치·이름·짧은 문구는 써봄이 이 카드로 그린다.
 - 큰 글자(숫자·연도·짧은 문구)는 아주 굵은 제목 글꼴(검은고딕), 작은 글자는 클립 자막과 같은 굵은 본문 글꼴(나눔스퀘어 B).
-  검은고딕에 없는 글자가 있으면 큰 글자도 굵은 본문 글꼴로 그린다.
+  검은고딕에 없는 글자가 있으면 큰 글자도 굵은 본문 글꼴로 그린다. 그 전에 비슷한 글자로 바꾸고(℃ → 도 등, 이슈 #94:
+  ℃ 하나 때문에 큰 숫자가 가는 글꼴로 바뀌었다) 그래도 글꼴에 없는 글자는 뺀다(app/shortform/glyphs.py).
 - 자막이 화면 가운데 55~60% 높이에 얹히므로(레퍼런스 실측, 이슈 #67 [메인]) 카드 글자는 그보다 위(25~48%)에 둔다.
 - 카드 문구: 사람이 적은 것(asset.prompt, 첫 줄 = 큰 글자, 둘째 줄 = 작은 글자)이 먼저. 없으면 장면에 이어진 사실 중
   숫자·연도(값 + 단위), 그것도 없으면 장면 글의 ==강조== 낱말, 그것도 없으면 장면 글.
@@ -16,6 +17,7 @@ from PIL import Image, ImageDraw
 from app import drawing
 from app.clips import richtext
 from app.clips.scenes import strip_marks
+from app.shortform import glyphs
 
 WIDTH, HEIGHT = 1080, 1920
 BG_TOP = (24, 26, 33)
@@ -112,8 +114,9 @@ def render(text: CardText) -> Image.Image:
     """카드 한 장(1080×1920 RGB)."""
     image = _background()
     draw = ImageDraw.Draw(image)
-    main = drawing.clean_text(text.main) or "…"
+    main = glyphs.substitute(drawing.clean_text(text.main)) or "..."
     main_font_path = _main_font(main)
+    main = glyphs.safe(main, (main_font_path,)) or "..."
     max_w = WIDTH - SIDE * 2
     lines, font = drawing.fit_text(main, main_font_path, max_w, 230, 90, max_lines=2)
     block_w, block_h = drawing.block_size(lines, font)
@@ -123,7 +126,7 @@ def render(text: CardText) -> Image.Image:
     bar_w = min(block_w, 360)
     bar_y = bottom + 18
     draw.rounded_rectangle(((WIDTH - bar_w) / 2, bar_y, (WIDTH + bar_w) / 2, bar_y + 12), radius=6, fill=ACCENT)
-    sub = drawing.clean_text(text.sub)
+    sub = glyphs.safe(drawing.clean_text(text.sub), (richtext.strong_font(),))
     if sub:
         sub_lines, sub_font = drawing.fit_text(sub, richtext.strong_font(), max_w, 64, 40, max_lines=2)
         _draw_lines(draw, sub_lines, sub_font, max(SUB_TOP * HEIGHT, bar_y + 60), SUB_INK, gap=0.25)
