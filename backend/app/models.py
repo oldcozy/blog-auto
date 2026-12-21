@@ -1025,8 +1025,150 @@ class MuseStatus(Base):
     created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+
+# ---------- 숏폼(AI가 주제를 내는 세로 영상, docs/tasks/shortform-design.md 3-3·3-4) ----------
+# 상태 칸이 대기열이다(클립처럼). *_queued는 워커가 집을 차례, *_working(조사·대본·검증·영상은 -ing)은 워커가 하는 중,
+# *_wait·*_review는 사람 차례. 사람 승인 세 곳: ① topic_wait ② script_review ③ final_review.
+# 상태 바꾸기 규칙(어디서 어디로 갈 수 있는지, 돈 드는 상태의 승인 ② 조건)은 app/shortform/states.py.
+SF_TOPIC_QUEUED = "topic_queued"  # AI가 주제 후보 5개를 낼 차례
+SF_TOPIC_WORKING = "topic_working"
+SF_TOPIC_WAIT = "topic_wait"  # 사람①: 후보에서 고르거나 직접 쓴다
+SF_RESEARCH_QUEUED = "research_queued"  # 조사: 출처 달린 사실 목록
+SF_RESEARCHING = "researching"
+SF_SCRIPT_QUEUED = "script_queued"  # 대본: 사실 목록 안에서만
+SF_SCRIPTING = "scripting"
+SF_CHECK_QUEUED = "check_queued"  # 검증: 출처 열어 보기 + 코드 대조 + 다른 모델
+SF_CHECKING = "checking"
+SF_SCRIPT_REVIEW = "script_review"  # 사람②: 대본·사실 승인(이 뒤부터 돈이 들 수 있다)
+SF_ASSETS_QUEUED = "assets_queued"  # 장면 그림을 한 장씩(shortform_assets의 queued가 실제 줄)
+SF_ASSETS_WORKING = "assets_working"
+SF_VOICE_WAIT = "voice_wait"  # 사람: 그림 훑어보기·바꾸기 + 목소리 고르기 → [영상 만들기]
+SF_VOICE_QUEUED = "voice_queued"  # 목소리(올린 파일 처리 또는 AI 음성) + 자막 시간 맞추기
+SF_VOICE_WORKING = "voice_working"
+SF_RENDER_QUEUED = "render_queued"  # 영상 만들기(ffmpeg)
+SF_RENDERING = "rendering"
+SF_FINAL_REVIEW = "final_review"  # 사람③: 완성 영상 확인
+SF_APPROVED = "approved"  # 내려받기·설명란 복사가 열린다
+SF_CANCELLED = "cancelled"  # 그만둠(다시 열지 않는다)
+SF_STATUSES = (
+    SF_TOPIC_QUEUED, SF_TOPIC_WORKING, SF_TOPIC_WAIT, SF_RESEARCH_QUEUED, SF_RESEARCHING, SF_SCRIPT_QUEUED,
+    SF_SCRIPTING, SF_CHECK_QUEUED, SF_CHECKING, SF_SCRIPT_REVIEW, SF_ASSETS_QUEUED, SF_ASSETS_WORKING, SF_VOICE_WAIT,
+    SF_VOICE_QUEUED, SF_VOICE_WORKING, SF_RENDER_QUEUED, SF_RENDERING, SF_FINAL_REVIEW, SF_APPROVED, SF_CANCELLED,
+)
+# 장면 그림·영상 조각(shortform_assets)
+SF_ASSET_GEN_IMAGE = "gen_image"  # AI 그림(그림 제공자가 none이면 만들 수 없다)
+SF_ASSET_UPLOAD = "upload"  # 사용자가 올린 그림(Gemini 앱 등에서 손으로 만든 것, 12-21 결정)
+SF_ASSET_CARD = "card"  # 써봄이 그리는 글자·숫자 카드
+SF_ASSET_KINDS = (SF_ASSET_GEN_IMAGE, SF_ASSET_UPLOAD, SF_ASSET_CARD)  # 2단계: gen_video, photo(자료 사진)
+SF_ASSET_QUEUED = "queued"
+SF_ASSET_WORKING = "working"
+SF_ASSET_DONE = "done"
+SF_ASSET_FAILED = "failed"
+SF_ASSET_REJECTED = "rejected"  # 사람이 버림(다른 그림으로 바꿈)
+
+
+class Shortform(Base):
+    """숏폼 영상 한 편(블로그 글과 상관없음). 블로그 클립(clips)과 표·API를 나눈다(설계 3-2).
+
+    JSON 칸의 꼴(설계 3-3): candidates = 주제 후보 [{title, angle, summary, facts}],
+    research = {"sources": [...], "claims": [...]}, scenes = [{n, text, claim_ids, visual: {kind, prompt}, seconds}],
+    options = 자막 모양·목소리 방식 등(칸을 늘리지 않으려고 JSON). 승인 세 번은 *_approved_at 시각으로 남긴다.
+    """
+
+    __tablename__ = "shortforms"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    owner_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", name="fk_shortforms_owner_id"), nullable=True, index=True
+    )
+    status: Mapped[str] = mapped_column(String(20), default=SF_TOPIC_QUEUED, index=True)
+    error: Mapped[str] = mapped_column(Text, default="")  # 실패 까닭(사람이 읽는 말). 다음 걸음이 잘 되면 지운다
+    seed: Mapped[str] = mapped_column(String(200), default="")  # 사용자가 준 방향 한 줄(비워도 됨)
+    candidates: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    topic: Mapped[str] = mapped_column(String(200), default="")
+    title: Mapped[str] = mapped_column(String(100), default="")
+    angle: Mapped[str] = mapped_column(String(20), default="")  # myth(오해 뒤집기)·fact·why·how
+    target_seconds: Mapped[int] = mapped_column(default=60)
+    research: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    scenes: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    options: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    voice_path: Mapped[str] = mapped_column(String(300), default="")  # 업로드 폴더 기준
+    voice_seconds: Mapped[float] = mapped_column(default=0.0)
+    voice_words: Mapped[list | None] = mapped_column(JSON, nullable=True)  # [[글자, 시작, 끝]] 클립과 같은 꼴
+    video_path: Mapped[str] = mapped_column(String(300), default="")
+    video_seconds: Mapped[float] = mapped_column(default=0.0)
+    description: Mapped[str] = mapped_column(Text, default="")  # 설명란(출처·AI 표시 포함, 이슈 #7)
+    topic_approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    script_approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    final_approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    cost_estimate_krw: Mapped[int] = mapped_column(default=0)  # 승인 ② 때 보여 준 예상 값
+    cost_usd: Mapped[float] = mapped_column(default=0.0)  # 실제 쓴 값(ai_usage 합계를 같이 올린다)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, index=True)
+    # 덮어쓰기 방지(글·클립과 같은 방식). 워커가 상태만 바꿀 때도 바뀐다
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+    owner: Mapped[User | None] = relationship()
+    assets: Mapped[list["ShortformAsset"]] = relationship(
+        back_populates="shortform", order_by="ShortformAsset.id", cascade="all, delete-orphan", passive_deletes=True,
+    )
+
+
+class ShortformAsset(Base):
+    """숏폼 장면에 쓰는 그림(한 줄이 곧 대기열). 주인은 숏폼의 주인이다(owner_id를 따로 두지 않는다).
+
+    한 장면에 살아 있는 것(rejected가 아닌 것)은 하나다. 바꾸면 예전 것은 rejected로 남긴다(비용 기록과 짝을 맞추려고).
+    """
+
+    __tablename__ = "shortform_assets"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    shortform_id: Mapped[int] = mapped_column(
+        ForeignKey("shortforms.id", name="fk_shortform_assets_shortform_id", ondelete="CASCADE"), index=True
+    )
+    scene_no: Mapped[int] = mapped_column()  # 장면 번호(scenes[].n, 1부터)
+    kind: Mapped[str] = mapped_column(String(12))  # gen_image | upload | card
+    status: Mapped[str] = mapped_column(String(12), default=SF_ASSET_QUEUED, index=True)
+    error: Mapped[str] = mapped_column(Text, default="")
+    provider: Mapped[str] = mapped_column(String(20), default="")
+    model: Mapped[str] = mapped_column(String(100), default="")
+    prompt: Mapped[str] = mapped_column(Text, default="")
+    path: Mapped[str] = mapped_column(String(300), default="")  # 업로드 폴더 기준. 글자 카드는 영상 만들 때 그리면 비어 있다
+    seconds: Mapped[float] = mapped_column(default=0.0)  # 영상 조각이면 길이(2단계)
+    op_id: Mapped[str] = mapped_column(String(200), default="")  # 바깥 서비스 작업 번호(2단계 생성 영상)
+    cost_usd: Mapped[float] = mapped_column(default=0.0)
+    ai_generated: Mapped[bool] = mapped_column(Boolean, default=False, server_default=sa_false())
+    license: Mapped[str] = mapped_column(String(100), default="")
+    attribution: Mapped[str] = mapped_column(String(300), default="")
+    source_url: Mapped[str] = mapped_column(String(1000), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+    shortform: Mapped[Shortform] = relationship(back_populates="assets")
+
+
+class AiUsage(Base):
+    """돈 드는 바깥 AI 호출 기록(그림·음성 등). 월 상한과 화면의 '이번 달 쓴 돈'은 이 표의 합계로 센다(app/shortform/budget.py).
+
+    구독(Codex·Claude Code)으로 돈 없이 부른 것은 적지 않는다. ref_id는 기능별 행 id(숏폼이면 shortforms.id, 외래 키 없음).
+    """
+
+    __tablename__ = "ai_usage"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    owner_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", name="fk_ai_usage_owner_id"), nullable=True, index=True
+    )
+    feature: Mapped[str] = mapped_column(String(20), default="shortform")
+    ref_id: Mapped[int | None] = mapped_column(nullable=True)
+    provider: Mapped[str] = mapped_column(String(20), default="")
+    model: Mapped[str] = mapped_column(String(100), default="")
+    unit: Mapped[str] = mapped_column(String(20), default="")  # image | audio_second | video_second ...
+    quantity: Mapped[float] = mapped_column(default=0.0)
+    cost_usd: Mapped[float] = mapped_column(default=0.0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, index=True)
+
 OWNED_MODELS = (
     Post, StyleSample, ReferenceStyle, Collection, InstaBrand, Trial, TrialSettings, TrialPick, TrialExecution,
     TrialCheck, TrialSeen, ProductReview, ReviewSettings, ReviewSync, ClipMusic, Clip, MuseRequest,
-    MuseResult,
+    MuseResult, Shortform, AiUsage,
 )
