@@ -174,9 +174,6 @@ class UsageOut(BaseModel):
     month_spent_mine_krw: int
     budget_krw: int
     left_krw: int
-    today_started: int
-    daily_max: int
-    start_blocked: str  # 비면 새로 시작할 수 있다
     image_off: str  # 비면 AI 그림을 만들 수 있다
     tts_off: str  # 비면 AI 음성을 만들 수 있다
 
@@ -278,12 +275,10 @@ def _commit(session: Session, sf: models.Shortform, user: models.User, stage: st
 
 @router.get("/shortforms/usage", response_model=UsageOut)
 def shortform_usage(session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> UsageOut:
-    settings = get_settings()
     return UsageOut(
         month_spent_krw=budget.month_spent_krw(session), month_spent_mine_krw=budget.month_spent_krw(session, owner_id=user.id),
         budget_krw=budget.budget_krw(), left_krw=budget.budget_left_krw(session),
-        today_started=budget.today_started(session), daily_max=settings.shortform_daily_max,
-        start_blocked=budget.start_reason(session), image_off=providers.image_off_reason(), tts_off=providers.tts_off_reason(),
+        image_off=providers.image_off_reason(), tts_off=providers.tts_off_reason(),
     )
 
 
@@ -303,9 +298,6 @@ def create_shortform(data: ShortformCreate, session: Session = Depends(get_sessi
     if not data.suggest and not seed:
         raise HTTPException(422, "주제를 한 줄 적어 주세요")
     _lock_budget(session)  # 확인하고 새 줄을 넣기까지(커밋) 다른 새로 만들기를 기다리게 한다
-    reason = budget.start_reason(session)
-    if reason:
-        raise HTTPException(429, reason)
     sf = models.Shortform(
         owner_id=user.id, seed=seed, target_seconds=limits.TARGET_SECONDS, options={},
         status=models.SF_TOPIC_QUEUED if data.suggest else models.SF_TOPIC_WAIT,

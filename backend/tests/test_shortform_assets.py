@@ -28,7 +28,6 @@ HUMAN_OR_END = set(states.HUMAN) | {models.SF_APPROVED, models.SF_CANCELLED}
 @pytest.fixture(autouse=True)
 def _shortform_env(monkeypatch):
     settings = get_settings()
-    monkeypatch.setattr(settings, "shortform_daily_max", 1000)
     monkeypatch.setattr(settings, "shortform_image_provider", "none")
     monkeypatch.setattr(settings, "shortform_tts_provider", "none")
     _wipe()

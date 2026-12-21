@@ -25,7 +25,6 @@ HUMAN_OR_END = set(states.HUMAN) | {models.SF_APPROVED, models.SF_CANCELLED}
 def _shortform_env(monkeypatch):
     """하루 상한을 넉넉히, 제공자는 기본(none), 비용 기록은 비우고 시작. 끝나면 남은 숏폼을 그만둠으로(다른 테스트의 워커가 집지 않게)."""
     settings = get_settings()
-    monkeypatch.setattr(settings, "shortform_daily_max", 1000)
     monkeypatch.setattr(settings, "shortform_monthly_budget_krw", 30000)
     monkeypatch.setattr(settings, "shortform_image_provider", "none")
     monkeypatch.setattr(settings, "shortform_tts_provider", "none")
@@ -382,16 +381,13 @@ def test_budget_counts_this_kst_month_only():
     assert (kst_start.day, kst_start.hour, kst_start.minute) == (1, 0, 0)
 
 
-def test_daily_limit(client, monkeypatch):
-    monkeypatch.setattr(get_settings(), "shortform_daily_max", 2)
-    first = _create(client, suggest=False)
-    _create(client, suggest=False)
-    response = client.post("/api/shortforms", json={"seed": "셋째"})
-    assert response.status_code == 429 and "2편" in response.json()["detail"]
+def test_no_daily_limit(client):
+    """하루 편 수 제한은 없다(12-21 사용자 결정). 몇 편이든 새로 시작할 수 있고 usage에 하루 칸이 없다."""
+    for _ in range(5):
+        _create(client, suggest=False)
+    assert client.post("/api/shortforms", json={"seed": "여섯째"}).status_code == 201
     usage = client.get("/api/shortforms/usage").json()
-    assert usage["today_started"] == 2 and usage["start_blocked"]
-    _set(first["id"], created_at=budget.day_start() - timedelta(minutes=1))  # 어제(한국 날짜) 것은 세지 않는다
-    assert client.post("/api/shortforms", json={"seed": "넷째"}).status_code == 201
+    assert "today_started" not in usage and "daily_max" not in usage and "start_blocked" not in usage
 
 
 def test_usage_endpoint_shows_off_reasons(client):

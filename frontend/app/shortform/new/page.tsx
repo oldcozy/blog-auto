@@ -129,7 +129,6 @@ function NewShortform() {
   }
 
   const topicText = topic.trim();
-  const blocked = usage?.start_blocked ?? "";
 
   /** 후보를 받는 동안 워커가 상태를 바꾸면(updated_at이 바뀜) 409가 날 수 있다. 새로 읽어 한 번만 다시 한다. */
   async function onFresh(action: (sf: Shortform) => Promise<Shortform>): Promise<Shortform> {
@@ -243,7 +242,7 @@ function NewShortform() {
           [시작]을 누르면 이 주제로 승인한 거예요(승인 ①). 바로 출처 있는 사실을 모으고 대본을 써요.
         </p>
         <div className="actions" style={{ marginTop: 12 }}>
-          <Button kind="primary" disabled={busy || !topicText || Boolean(blocked && !pending)} onClick={start}>
+          <Button kind="primary" disabled={busy || !topicText} onClick={start}>
             {busy ? "시작하는 중…" : "시작"}
           </Button>
         </div>
@@ -316,7 +315,7 @@ function NewShortform() {
           </p>
         ) : (
           <div className="actions" style={{ marginTop: 12 }}>
-            <Button disabled={busy || Boolean(blocked && !pending)} onClick={suggest}>
+            <Button disabled={busy} onClick={suggest}>
               {candidates.length ? "다른 후보 5개 받기" : "AI 후보 5개 받기"}
             </Button>
           </div>

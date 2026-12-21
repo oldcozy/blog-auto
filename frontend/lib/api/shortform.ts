@@ -238,10 +238,6 @@ export type ShortformUsage = {
   month_spent_mine_krw: number;
   budget_krw: number;
   left_krw: number;
-  today_started: number;
-  daily_max: number;
-  /** 비면 새로 시작할 수 있다 */
-  start_blocked: string;
   image_off: string;
   tts_off: string;
 };

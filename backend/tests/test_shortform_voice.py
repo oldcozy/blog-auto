@@ -30,7 +30,6 @@ has_ffmpeg = shutil.which(get_settings().ffmpeg_bin) is not None
 @pytest.fixture(autouse=True)
 def _shortform_env(monkeypatch):
     settings = get_settings()
-    monkeypatch.setattr(settings, "shortform_daily_max", 1000)
     monkeypatch.setattr(settings, "shortform_image_provider", "none")
     monkeypatch.setattr(settings, "shortform_tts_provider", "none")
     _wipe()
