@@ -5,6 +5,8 @@
   assets_*·voice_*)에, 승인 ③(final_approved_at)이 없으면 approved에 들어가지 못한다.
 - 사람 단계에 들어가면 그 단계와 그 뒤의 승인을 지운다(대본을 다시 보게 되면 ②가 풀리고, 그림·목소리로 돌아가면 ③이 풀린다).
 - 그만두기(cancelled)는 approved와 cancelled 밖 어디서든. 다시 열지 않는다.
+- 주제는 사용자가 떠오른 것마다 한 줄로 넣는 것이 기본 길이다(12-21 사용자 결정): 만들면서 [시작] = 승인 ① → 바로 research_queued.
+  AI 주제 후보(topic_queued → topic_working → topic_wait)는 고를 수 있는 길이고, 후보를 기다리는 중에도 직접 쓴 주제로 시작할 수 있다.
 """
 
 from datetime import datetime
@@ -49,8 +51,8 @@ FAIL_BACK = {
 
 # 앞으로 가는 길(되돌리기·그만두기는 아래 규칙으로 따로)
 FORWARD: dict[str, tuple[str, ...]] = {
-    S.SF_TOPIC_QUEUED: (S.SF_TOPIC_WORKING,),
-    S.SF_TOPIC_WORKING: (S.SF_TOPIC_WAIT, S.SF_TOPIC_QUEUED),
+    S.SF_TOPIC_QUEUED: (S.SF_TOPIC_WORKING, S.SF_RESEARCH_QUEUED),  # 후보를 기다리다 직접 쓴 주제로 시작(승인 ①)
+    S.SF_TOPIC_WORKING: (S.SF_TOPIC_WAIT, S.SF_TOPIC_QUEUED, S.SF_RESEARCH_QUEUED),
     S.SF_TOPIC_WAIT: (S.SF_TOPIC_QUEUED, S.SF_RESEARCH_QUEUED),  # 후보 다시 받기 / 승인 ①
     S.SF_RESEARCH_QUEUED: (S.SF_RESEARCHING,),
     S.SF_RESEARCHING: (S.SF_SCRIPT_QUEUED, S.SF_RESEARCH_QUEUED),
@@ -105,6 +107,8 @@ NEXT_ACTION = {
     S.SF_VOICE_WAIT: "목소리 고르기",
     S.SF_FINAL_REVIEW: "영상 확인",
 }
+# 승인 ①(주제로 시작)을 누를 수 있는 상태: 주제 고르기, 그리고 AI 후보를 기다리는 중(직접 쓴 주제로 바로 시작)
+TOPIC_STAGE = (S.SF_TOPIC_QUEUED, S.SF_TOPIC_WORKING, S.SF_TOPIC_WAIT)
 # 되돌리기 목적지(API의 to 값)
 BACK_TARGETS = {"topic": S.SF_TOPIC_WAIT, "script": S.SF_SCRIPT_REVIEW, "voice": S.SF_VOICE_WAIT}
 
@@ -163,11 +167,11 @@ def move(sf: models.Shortform, new: str) -> None:
 def approve(sf: models.Shortform, which: str, when: datetime | None = None) -> None:
     """승인 ①(topic) ②(script) ③(final): 시각을 남기고 다음 상태로. 상태가 맞지 않으면 StateError(시각도 남기지 않는다)."""
     at, need, nxt = {
-        "topic": ("topic_approved_at", S.SF_TOPIC_WAIT, S.SF_RESEARCH_QUEUED),
-        "script": ("script_approved_at", S.SF_SCRIPT_REVIEW, S.SF_ASSETS_QUEUED),
-        "final": ("final_approved_at", S.SF_FINAL_REVIEW, S.SF_APPROVED),
+        "topic": ("topic_approved_at", TOPIC_STAGE, S.SF_RESEARCH_QUEUED),
+        "script": ("script_approved_at", (S.SF_SCRIPT_REVIEW,), S.SF_ASSETS_QUEUED),
+        "final": ("final_approved_at", (S.SF_FINAL_REVIEW,), S.SF_APPROVED),
     }[which]
-    if sf.status != need:
+    if sf.status not in need:
         raise StateError(f"지금 상태({label(sf.status)})에서는 승인할 수 없어요")
     setattr(sf, at, when or _now())
     move(sf, nxt)

@@ -1032,7 +1032,7 @@ class MuseStatus(Base):
 # 상태 바꾸기 규칙(어디서 어디로 갈 수 있는지, 돈 드는 상태의 승인 ② 조건)은 app/shortform/states.py.
 SF_TOPIC_QUEUED = "topic_queued"  # AI가 주제 후보 5개를 낼 차례
 SF_TOPIC_WORKING = "topic_working"
-SF_TOPIC_WAIT = "topic_wait"  # 사람①: 후보에서 고르거나 직접 쓴다
+SF_TOPIC_WAIT = "topic_wait"  # 사람①: AI 후보에서 고르거나 직접 쓴다(기본 길은 만들 때 바로 [시작])
 SF_RESEARCH_QUEUED = "research_queued"  # 조사: 출처 달린 사실 목록
 SF_RESEARCHING = "researching"
 SF_SCRIPT_QUEUED = "script_queued"  # 대본: 사실 목록 안에서만
@@ -1059,7 +1059,13 @@ SF_STATUSES = (
 SF_ASSET_GEN_IMAGE = "gen_image"  # AI 그림(그림 제공자가 none이면 만들 수 없다)
 SF_ASSET_UPLOAD = "upload"  # 사용자가 올린 그림(Gemini 앱 등에서 손으로 만든 것, 12-21 결정)
 SF_ASSET_CARD = "card"  # 써봄이 그리는 글자·숫자 카드
-SF_ASSET_KINDS = (SF_ASSET_GEN_IMAGE, SF_ASSET_UPLOAD, SF_ASSET_CARD)  # 2단계: gen_video, photo(자료 사진)
+# 사용자가 올린 영상 조각(Flow·학생 AI Pro의 Omni Flash 등에서 장면별로 만든 것, 12-21 사용자 결정: 1단계 화면은 생성 영상 중심).
+# seconds(길이)가 있어야 쓸 수 있다. 영상 만들기는 clips/render.py의 영상 장면 처리(video_chain)를 다시 쓴다(이슈 #5)
+SF_ASSET_UPLOAD_VIDEO = "upload_video"
+SF_ASSET_KINDS = (SF_ASSET_UPLOAD_VIDEO, SF_ASSET_UPLOAD, SF_ASSET_CARD, SF_ASSET_GEN_IMAGE)  # 2단계: gen_video, photo(자료 사진)
+SF_ASSET_VIDEO_KINDS = (SF_ASSET_UPLOAD_VIDEO,)
+# 사용자가 올리는 것(승인 ② 때 줄을 만들지 않고, 올릴 때 생긴다)
+SF_ASSET_USER_KINDS = (SF_ASSET_UPLOAD_VIDEO, SF_ASSET_UPLOAD)
 SF_ASSET_QUEUED = "queued"
 SF_ASSET_WORKING = "working"
 SF_ASSET_DONE = "done"
@@ -1073,6 +1079,8 @@ class Shortform(Base):
     JSON 칸의 꼴(설계 3-3): candidates = 주제 후보 [{title, angle, summary, facts}],
     research = {"sources": [...], "claims": [...]}, scenes = [{n, text, claim_ids, visual: {kind, prompt}, seconds}],
     options = 자막 모양·목소리 방식 등(칸을 늘리지 않으려고 JSON). 승인 세 번은 *_approved_at 시각으로 남긴다.
+    주제는 분야를 정하지 않는다(12-21 사용자 결정): 기본 길은 사용자가 주제 한 줄을 넣고 [시작](= 승인 ①) → 바로 조사.
+    visual.kind는 upload_video(올린 영상 조각, 1단계 중심)·upload(올린 그림)·card(글자 카드)·gen_image(AI 그림, 제공자 필요).
     """
 
     __tablename__ = "shortforms"
@@ -1083,11 +1091,11 @@ class Shortform(Base):
     )
     status: Mapped[str] = mapped_column(String(20), default=SF_TOPIC_QUEUED, index=True)
     error: Mapped[str] = mapped_column(Text, default="")  # 실패 까닭(사람이 읽는 말). 다음 걸음이 잘 되면 지운다
-    seed: Mapped[str] = mapped_column(String(200), default="")  # 사용자가 준 방향 한 줄(비워도 됨)
+    seed: Mapped[str] = mapped_column(String(200), default="")  # 사용자가 넣은 주제 한 줄(기본 길) 또는 후보를 받을 방향
     candidates: Mapped[list | None] = mapped_column(JSON, nullable=True)
     topic: Mapped[str] = mapped_column(String(200), default="")
     title: Mapped[str] = mapped_column(String(100), default="")
-    angle: Mapped[str] = mapped_column(String(20), default="")  # myth(오해 뒤집기)·fact·why·how
+    angle: Mapped[str] = mapped_column(String(20), default="")  # 제목 유형(분야와 상관없음): myth·fact·why·how (app/ai/shortform.py ANGLES)
     target_seconds: Mapped[int] = mapped_column(default=60)
     research: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     scenes: Mapped[list | None] = mapped_column(JSON, nullable=True)
@@ -1114,9 +1122,9 @@ class Shortform(Base):
 
 
 class ShortformAsset(Base):
-    """숏폼 장면에 쓰는 그림(한 줄이 곧 대기열). 주인은 숏폼의 주인이다(owner_id를 따로 두지 않는다).
+    """숏폼 장면에 쓰는 그림 또는 영상 조각(한 줄이 곧 대기열). 주인은 숏폼의 주인이다(owner_id를 따로 두지 않는다).
 
-    한 장면에 살아 있는 것(rejected가 아닌 것)은 하나다. 바꾸면 예전 것은 rejected로 남긴다(비용 기록과 짝을 맞추려고).
+    한 장면에 살아 있는 것(rejected가 아닌 것)은 하나다(그림이든 영상 조각이든). 바꾸면 예전 것은 rejected로 남긴다(비용 기록과 짝을 맞추려고).
     """
 
     __tablename__ = "shortform_assets"
@@ -1126,14 +1134,14 @@ class ShortformAsset(Base):
         ForeignKey("shortforms.id", name="fk_shortform_assets_shortform_id", ondelete="CASCADE"), index=True
     )
     scene_no: Mapped[int] = mapped_column()  # 장면 번호(scenes[].n, 1부터)
-    kind: Mapped[str] = mapped_column(String(12))  # gen_image | upload | card
+    kind: Mapped[str] = mapped_column(String(12))  # upload_video | upload | card | gen_image (SF_ASSET_KINDS)
     status: Mapped[str] = mapped_column(String(12), default=SF_ASSET_QUEUED, index=True)
     error: Mapped[str] = mapped_column(Text, default="")
     provider: Mapped[str] = mapped_column(String(20), default="")
     model: Mapped[str] = mapped_column(String(100), default="")
     prompt: Mapped[str] = mapped_column(Text, default="")
     path: Mapped[str] = mapped_column(String(300), default="")  # 업로드 폴더 기준. 글자 카드는 영상 만들 때 그리면 비어 있다
-    seconds: Mapped[float] = mapped_column(default=0.0)  # 영상 조각이면 길이(2단계)
+    seconds: Mapped[float] = mapped_column(default=0.0)  # 영상 조각(upload_video)의 길이. 영상 조각은 0이면 쓸 수 없다
     op_id: Mapped[str] = mapped_column(String(200), default="")  # 바깥 서비스 작업 번호(2단계 생성 영상)
     cost_usd: Mapped[float] = mapped_column(default=0.0)
     ai_generated: Mapped[bool] = mapped_column(Boolean, default=False, server_default=sa_false())

@@ -103,9 +103,7 @@ def _get(client: TestClient, shortform_id: int) -> dict:
 
 
 def _to_script_review(client: TestClient) -> dict:
-    sf = _create(client)
-    assert _run(sf["id"]) == models.SF_TOPIC_WAIT
-    sf = _act(client, _get(client, sf["id"]), "approve-topic", candidate=1)
+    sf = _create(client)  # 기본 길: 주제 한 줄로 [시작]
     assert sf["status"] == models.SF_RESEARCH_QUEUED and sf["topic_approved_at"]
     assert _run(sf["id"]) == models.SF_SCRIPT_REVIEW
     return _get(client, sf["id"])
@@ -137,10 +135,15 @@ def test_paid_states_need_script_approval(paid):
 
 
 def test_approve_needs_right_status_and_back_clears_approvals():
-    sf = models.Shortform(status=models.SF_TOPIC_QUEUED)
+    sf = models.Shortform(status=models.SF_SCRIPT_REVIEW)
     with pytest.raises(states.StateError):
         states.approve(sf, "topic")
     assert sf.topic_approved_at is None
+    for status in states.TOPIC_STAGE:  # 후보를 기다리는 중에도 주제로 시작할 수 있다
+        sf = models.Shortform(status=status)
+        states.approve(sf, "topic")
+        assert sf.status == models.SF_RESEARCH_QUEUED and sf.topic_approved_at
+    sf = models.Shortform(status=models.SF_TOPIC_QUEUED)
     sf.status = models.SF_SCRIPT_REVIEW
     sf.topic_approved_at = utc_now()
     states.approve(sf, "script")
@@ -160,10 +163,22 @@ def test_approve_needs_right_status_and_back_clears_approvals():
 
 # ---------- 흐름 ----------
 
+def test_start_with_own_topic_skips_candidates(client):
+    """12-21 사용자 결정: 기본 길은 떠오른 주제 한 줄 → [시작](= 승인 ①) → 바로 조사. AI 후보 단계를 거치지 않는다."""
+    assert client.post("/api/shortforms", json={"seed": "  "}).status_code == 422
+    sf = _create(client, seed="양말은 왜 한 짝만 사라질까", angle="why")
+    assert sf["status"] == models.SF_RESEARCH_QUEUED and sf["topic_approved_at"] and sf["candidates"] == []
+    assert (sf["topic"], sf["title"], sf["angle"]) == ("양말은 왜 한 짝만 사라질까", "양말은 왜 한 짝만 사라질까", "why")
+    assert sf["can_edit"] and sf["owner"]
+    assert worker.process_shortform() is True  # 한 번에 한 걸음: 조사만
+    assert _get(client, sf["id"])["status"] == models.SF_SCRIPT_QUEUED
+
+
 def test_fake_flow_upload_and_card_costs_nothing(client, monkeypatch):
-    """새 유료 키 없이(그림·음성 제공자 none): 글자 카드·올린 그림 → 승인 ② 뒤 바로 그림·목소리 고르기, 0원."""
-    sf = _create(client)
-    assert sf["status"] == models.SF_TOPIC_QUEUED and sf["can_edit"] and sf["owner"]
+    """새 유료 키 없이(그림·음성 제공자 none): 글자 카드·올린 영상 조각 → 승인 ② 뒤 바로 그림·목소리 고르기, 0원.
+    AI 주제 후보 길(고를 수 있는 길)도 같이 지난다."""
+    sf = _create(client, suggest=True)
+    assert sf["status"] == models.SF_TOPIC_QUEUED
     assert worker.process_shortform() is True  # 한 번에 한 걸음
     sf = _get(client, sf["id"])
     assert sf["status"] == models.SF_TOPIC_WAIT and len(sf["candidates"]) == 5 and sf["next_action"] == "주제 고르기"
@@ -176,23 +191,33 @@ def test_fake_flow_upload_and_card_costs_nothing(client, monkeypatch):
     sf = _get(client, sf["id"])
     assert sf["scenes"] and sf["script_blockers"] == [] and sf["research"]["claims"][0]["color"] == "green"
 
-    # 장면 2는 사용자가 올릴 그림
+    # 장면 2는 사용자가 올릴 영상 조각(12-21: 1단계 화면은 생성 영상 중심), 장면 3은 올릴 그림
     scenes = [dict(scene) for scene in sf["scenes"]]
-    scenes[1]["visual"] = {"kind": models.SF_ASSET_UPLOAD, "prompt": "다리 그림"}
+    scenes[1]["visual"] = {"kind": models.SF_ASSET_UPLOAD_VIDEO, "prompt": "장면 2 영상 지시문"}
+    scenes[2]["visual"] = {"kind": models.SF_ASSET_UPLOAD, "prompt": "장면 3 그림 지시문"}
     _set(sf["id"], scenes=scenes)
     sf = _act(client, _get(client, sf["id"]), "approve-script")
     assert sf["status"] == models.SF_ASSETS_QUEUED and sf["cost_estimate_krw"] == 0
     assert worker.process_shortform() is True
     sf = _get(client, sf["id"])
     assert sf["status"] == models.SF_VOICE_WAIT  # 카드는 바로 준비, AI 그림 없음
-    assert sf["missing_pictures"] == [2]
+    assert sf["missing_pictures"] == [2, 3]
     assert {a["kind"] for a in sf["assets"]} == {models.SF_ASSET_CARD}
     assert _usage_count() == 0
 
-    _act(client, sf, "render", 409)  # 그림 빠짐
-    with SessionLocal() as session:  # 올리기 API는 이슈 #3. 올린 그림 한 장을 직접 넣는다
-        session.add(models.ShortformAsset(shortform_id=sf["id"], scene_no=2, kind=models.SF_ASSET_UPLOAD,
+    assert "2, 3" in _act(client, sf, "render", 409)["detail"]  # 그림·영상 빠짐
+    with SessionLocal() as session:  # 올리기 API는 이슈 #3. 올린 영상 조각(길이 모름)과 그림을 직접 넣는다
+        session.add(models.ShortformAsset(shortform_id=sf["id"], scene_no=2, kind=models.SF_ASSET_UPLOAD_VIDEO,
+                                          status=models.SF_ASSET_DONE, path="shortforms/x/cut.mp4"))
+        session.add(models.ShortformAsset(shortform_id=sf["id"], scene_no=3, kind=models.SF_ASSET_UPLOAD,
                                           status=models.SF_ASSET_DONE, path="shortforms/x/up.png"))
+        session.commit()
+    sf = _get(client, sf["id"])
+    assert sf["missing_pictures"] == [2]  # 영상 조각은 길이가 있어야 쓸 수 있다
+    with SessionLocal() as session:
+        video = session.scalar(select(models.ShortformAsset).where(
+            models.ShortformAsset.kind == models.SF_ASSET_UPLOAD_VIDEO))
+        video.seconds = 5.0
         session.commit()
     sf = _get(client, sf["id"])
     assert sf["missing_pictures"] == []
@@ -206,12 +231,13 @@ def test_fake_flow_upload_and_card_costs_nothing(client, monkeypatch):
     seen = {}
 
     def fake_render(data):
-        seen["pictures"] = data.pictures
+        seen["visuals"] = data.visuals
         return "shortforms/x/video.mp4", 58.0
 
     monkeypatch.setattr(jobs, "render_video", fake_render)
     assert _run(sf["id"]) == models.SF_FINAL_REVIEW
-    assert set(seen["pictures"]) == {s["n"] for s in sf["scenes"]}
+    assert set(seen["visuals"]) == {s["n"] for s in sf["scenes"]}
+    assert seen["visuals"][2].is_video and seen["visuals"][2].seconds == 5.0 and not seen["visuals"][3].is_video
     sf = _get(client, sf["id"])
     assert sf["has_video"] and sf["video_seconds"] == 58.0
     sf = _act(client, sf, "approve-final")
@@ -230,15 +256,22 @@ def test_render_slot_not_ready_goes_back_to_voice_wait(client):
     assert "이슈 #5" in sf["error"] and sf["script_approved_at"]
 
 
-def test_direct_topic_and_topic_retry(client):
-    sf = _create(client, suggest=False)
-    assert sf["status"] == models.SF_TOPIC_WAIT and worker.process_shortform() is False
-    _act(client, sf, "approve-topic", 422)  # 주제·제목 없음
-    sf = _act(client, sf, "topics")
+def test_candidates_are_optional_and_can_be_skipped(client):
+    """AI 후보는 고를 수 있는 길. 후보를 기다리는 중에도 직접 쓴 주제로 바로 시작할 수 있다(후보 결과는 버림)."""
+    sf = _create(client, seed="", suggest=True)
     assert sf["status"] == models.SF_TOPIC_QUEUED
-    assert _run(sf["id"]) == models.SF_TOPIC_WAIT
-    sf = _act(client, _get(client, sf["id"]), "approve-topic", topic="육교는 왜 사라질까", title="육교가 사라지는 이유", angle="why")
-    assert (sf["topic"], sf["title"], sf["angle"]) == ("육교는 왜 사라질까", "육교가 사라지는 이유", "why")
+    claimed = jobs.claim_next()
+    assert claimed == (sf["id"], models.SF_TOPIC_WORKING)
+    _act(client, _get(client, sf["id"]), "approve-topic", 422)  # 주제·제목 없음
+    sf = _act(client, _get(client, sf["id"]), "approve-topic", topic="잠은 왜 올까", title="잠이 오는 이유", angle="why")
+    assert sf["status"] == models.SF_RESEARCH_QUEUED
+    worker._run_guarded(worker._ShortformJob(*claimed))  # 끝난 후보 결과는 버린다
+    sf = _get(client, sf["id"])
+    assert sf["candidates"] == [] and sf["status"] == models.SF_RESEARCH_QUEUED
+    assert (sf["topic"], sf["title"], sf["angle"]) == ("잠은 왜 올까", "잠이 오는 이유", "why")
+    sf = _act(client, sf, "back", to="topic")
+    sf = _act(client, sf, "topics")  # 후보 다시 받기
+    assert _run(sf["id"]) == models.SF_TOPIC_WAIT and len(_get(client, sf["id"])["candidates"]) == 5
 
 
 def test_non_fake_ai_provider_fails_back_with_reason(client, monkeypatch):
@@ -247,7 +280,9 @@ def test_non_fake_ai_provider_fails_back_with_reason(client, monkeypatch):
     sf = _create(client)
     assert _run(sf["id"]) == models.SF_TOPIC_WAIT
     sf = _get(client, sf["id"])
-    assert "이슈 #2" in sf["error"] and sf["candidates"] == []
+    assert "이슈 #2" in sf["error"] and sf["research"] == {} and sf["topic_approved_at"] is None
+    sf = _act(client, sf, "approve-topic", topic=sf["topic"], title=sf["title"])  # 주제는 남아 있어 다시 시작할 수 있다
+    assert sf["status"] == models.SF_RESEARCH_QUEUED
 
 
 # ---------- 승인 ②와 돈 ----------
@@ -350,12 +385,12 @@ def test_daily_limit(client, monkeypatch):
     monkeypatch.setattr(get_settings(), "shortform_daily_max", 2)
     first = _create(client, suggest=False)
     _create(client, suggest=False)
-    response = client.post("/api/shortforms", json={})
+    response = client.post("/api/shortforms", json={"seed": "셋째"})
     assert response.status_code == 429 and "2편" in response.json()["detail"]
     usage = client.get("/api/shortforms/usage").json()
     assert usage["today_started"] == 2 and usage["start_blocked"]
     _set(first["id"], created_at=budget.day_start() - timedelta(minutes=1))  # 어제(한국 날짜) 것은 세지 않는다
-    assert client.post("/api/shortforms", json={}).status_code == 201
+    assert client.post("/api/shortforms", json={"seed": "넷째"}).status_code == 201
 
 
 def test_usage_endpoint_shows_off_reasons(client):
@@ -407,12 +442,12 @@ def test_back_and_research_again(client):
 def test_cancel_while_working_drops_result(client):
     sf = _create(client)
     claimed = jobs.claim_next()
-    assert claimed == (sf["id"], models.SF_TOPIC_WORKING)
+    assert claimed == (sf["id"], models.SF_RESEARCHING)
     sf = _act(client, _get(client, sf["id"]), "cancel")
     assert sf["status"] == models.SF_CANCELLED
     worker._run_guarded(worker._ShortformJob(*claimed))
     sf = _get(client, sf["id"])
-    assert sf["status"] == models.SF_CANCELLED and sf["candidates"] == []
+    assert sf["status"] == models.SF_CANCELLED and sf["research"] == {}
     _act(client, sf, "cancel", 409)
     assert worker.process_shortform() is False
 
@@ -469,16 +504,18 @@ def test_others_can_view_only(client):
 
 
 def test_stale_base_updated_at_is_409(client):
-    sf = _create(client, suggest=False)
+    sf = _create(client)
     old = dict(sf)
     _set(sf["id"], seed="바뀜")
-    response = _act(client, old, "topics", 409)
-    assert response["detail"]
-    _act(client, _get(client, sf["id"]), "topics")
+    response = _act(client, old, "cancel", 409)
+    assert "바뀌" in response["detail"] or response["detail"]
+    assert _get(client, sf["id"])["status"] == models.SF_RESEARCH_QUEUED
+    _act(client, _get(client, sf["id"]), "cancel")
 
 
 def test_review_estimate_counts_only_paid_things():
     sf = models.Shortform(scenes=[{"n": 1, "text": "가", "visual": {"kind": "card"}},
-                                  {"n": 2, "text": "나", "visual": {"kind": "upload"}}], options={})
+                                  {"n": 2, "text": "나", "visual": {"kind": "upload"}},
+                                  {"n": 3, "text": "다", "visual": {"kind": "upload_video"}}], options={})
     sf.assets = []
     assert review.estimate_usd(sf) == 0.0

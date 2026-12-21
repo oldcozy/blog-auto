@@ -2,7 +2,7 @@
 
 - 목록은 scope=all|mine|others(기본 mine), 다른 사람 것은 보기만(바꾸려 하면 403). 클립과 같다.
 - 상태 바꾸기는 모두 app/shortform/states.py 규칙을 탄다(할 수 없으면 409). 바꾸는 요청은 base_updated_at이 다르면 409.
-- 승인 ① 주제 → 조사·대본·검증(0원) → 승인 ② 대본·사실 → 그림·목소리(돈이 들 수 있다) → [영상 만들기] → 승인 ③.
+- 승인 ① 주제(기본: 만들 때 주제 한 줄로 바로 [시작], 고르면 AI 후보) → 조사·대본·검증(0원) → 승인 ② 대본·사실 → 그림·목소리(돈이 들 수 있다) → [영상 만들기] → 승인 ③.
 - 새로 만들기는 하루 편 수 상한(앱 전체), 승인 ②·[영상 만들기]는 월 상한(앱 전체)을 본다(app/shortform/budget.py).
 - 클립 표·API(app/clips/)는 건드리지 않는다(설계 3-2).
 """
@@ -34,8 +34,12 @@ def _log(shortform_id: int, stage: str) -> dict:
 # ---------- 형식 ----------
 
 class ShortformCreate(BaseModel):
-    seed: str = Field(default="", max_length=200)  # 방향 한 줄(비워도 됨)
-    suggest: bool = True  # true: AI 주제 후보부터(topic_queued). false: 주제를 직접 쓴다(바로 topic_wait)
+    """새로 만들기. 기본 길(12-21 사용자 결정)은 떠오른 주제 한 줄(seed)을 넣고 [시작] = 승인 ① → 바로 조사(research_queued).
+    suggest=true면 seed를 방향으로 AI 주제 후보부터 받는다(topic_queued, 비워도 됨)."""
+    seed: str = Field(default="", max_length=200)
+    title: str = Field(default="", max_length=100)  # 비우면 seed 앞 100자
+    angle: Literal["", "myth", "fact", "why", "how"] = ""
+    suggest: bool = False
 
 
 class Action(BaseModel):
@@ -43,7 +47,8 @@ class Action(BaseModel):
 
 
 class TopicApprove(Action):
-    """승인 ①. candidate(후보 번호, 1부터)를 주면 그 후보의 제목·유형을 바탕으로, topic·title·angle을 주면 그 값으로."""
+    """승인 ①. candidate(후보 번호, 1부터)를 주면 그 후보의 제목·유형을 바탕으로, topic·title·angle을 주면 그 값으로.
+    후보를 기다리는 중(topic_queued·topic_working)에도 직접 쓴 주제로 시작할 수 있다(그 후보 결과는 버린다)."""
     candidate: int | None = Field(default=None, ge=1, le=limits.CANDIDATES)
     topic: str = Field(default="", max_length=200)
     title: str = Field(default="", max_length=100)
@@ -69,6 +74,7 @@ class AssetOut(BaseModel):
     model: str
     prompt: str
     has_file: bool
+    seconds: float  # 영상 조각 길이(그림은 0)
     cost_usd: float
     ai_generated: bool
     created_at: datetime
@@ -91,7 +97,7 @@ class ShortformOut(BaseModel):
     scenes: list[dict]
     options: dict
     assets: list[AssetOut]
-    missing_pictures: list[int]  # 그림이 준비되지 않은 장면 번호
+    missing_pictures: list[int]  # 그림·영상 조각이 준비되지 않은 장면 번호
     script_blockers: list[str]  # 승인 ②를 막는 까닭
     voice_seconds: float
     has_voice: bool
@@ -125,7 +131,7 @@ class UsageOut(BaseModel):
 def _asset_out(asset: models.ShortformAsset) -> AssetOut:
     return AssetOut(
         id=asset.id, scene_no=asset.scene_no, kind=asset.kind, status=asset.status, error=asset.error,
-        provider=asset.provider, model=asset.model, prompt=asset.prompt, has_file=bool(asset.path),
+        provider=asset.provider, model=asset.model, prompt=asset.prompt, has_file=bool(asset.path), seconds=asset.seconds,
         cost_usd=asset.cost_usd, ai_generated=asset.ai_generated, created_at=asset.created_at,
     )
 
@@ -213,13 +219,19 @@ def list_shortforms(
 @router.post("/shortforms", status_code=201, response_model=ShortformOut)
 def create_shortform(data: ShortformCreate, session: Session = Depends(get_session),
                      user: models.User = Depends(current_user)) -> ShortformOut:
+    seed = data.seed.strip()
+    if not data.suggest and not seed:
+        raise HTTPException(422, "주제를 한 줄 적어 주세요")
     reason = budget.start_reason(session)
     if reason:
         raise HTTPException(429, reason)
     sf = models.Shortform(
-        owner_id=user.id, seed=data.seed.strip(), target_seconds=limits.TARGET_SECONDS,
-        status=models.SF_TOPIC_QUEUED if data.suggest else models.SF_TOPIC_WAIT, options={},
+        owner_id=user.id, seed=seed, target_seconds=limits.TARGET_SECONDS, options={},
+        status=models.SF_TOPIC_QUEUED if data.suggest else models.SF_TOPIC_WAIT,
     )
+    if not data.suggest:  # [시작] = 승인 ①
+        sf.topic, sf.title, sf.angle = seed, (data.title.strip() or seed)[:100], data.angle
+        states.approve(sf, "topic")
     session.add(sf)
     session.flush()
     return _commit(session, sf, user, "created")
@@ -327,13 +339,14 @@ def approve_script(shortform_id: int, data: Action, session: Session = Depends(g
 @router.post("/shortforms/{shortform_id}/render", response_model=ShortformOut)
 def request_render(shortform_id: int, data: RenderRequest, session: Session = Depends(get_session),
                    user: models.User = Depends(current_user)) -> ShortformOut:
-    """[영상 만들기]: 목소리 방식을 정하고 목소리 → 영상 차례로. 그림이 빠진 장면이 있으면 409."""
+    """[영상 만들기]: 목소리 방식을 정하고 목소리 → 영상 차례로. 그림·영상 조각이 빠진 장면이 있으면 409."""
     sf = _for_action(shortform_id, data, session, user)
     if sf.status != models.SF_VOICE_WAIT:
         raise HTTPException(409, f"지금 상태({states.label(sf.status)})에서는 영상을 만들 수 없어요")
     missing = jobs.missing_pictures(sf)
     if missing:
-        raise HTTPException(409, f"그림이 없는 장면이 있어요: {', '.join(map(str, missing))}. 그림을 올리거나 글자 카드로 바꿔 주세요")
+        raise HTTPException(409, f"그림·영상이 없는 장면이 있어요: {', '.join(map(str, missing))}. "
+                                 "영상 조각이나 그림을 올리거나 글자 카드로 바꿔 주세요")
     if data.voice_mode == jobs.VOICE_AI:
         reason = providers.tts_off_reason() or budget.spend_reason(session, providers.tts_estimate_usd(jobs.narration(sf)))
         if reason:

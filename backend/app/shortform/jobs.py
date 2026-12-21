@@ -60,10 +60,17 @@ def scene_numbers(sf: models.Shortform) -> list[int]:
     return [int(scene.get("n") or index) for index, scene in enumerate(sf.scenes or [], start=1)]
 
 
+def asset_ready(asset: models.ShortformAsset) -> bool:
+    """영상에 쓸 수 있는지: 다 됐고, 영상 조각이면 길이(seconds)가 있다."""
+    if asset.status != models.SF_ASSET_DONE:
+        return False
+    return asset.kind not in models.SF_ASSET_VIDEO_KINDS or asset.seconds > 0
+
+
 def missing_pictures(sf: models.Shortform) -> list[int]:
-    """그림이 준비되지 않은 장면 번호(올릴 그림을 아직 안 올렸거나, 만들기 실패·대기)."""
+    """그림·영상 조각이 준비되지 않은 장면 번호(아직 안 올렸거나, 만들기 실패·대기, 길이 모르는 영상 조각)."""
     live = live_assets(sf)
-    return [n for n in scene_numbers(sf) if n not in live or live[n].status != models.SF_ASSET_DONE]
+    return [n for n in scene_numbers(sf) if n not in live or not asset_ready(live[n])]
 
 
 def wanted_gen_images(sf: models.Shortform) -> list[int]:
@@ -76,7 +83,7 @@ def wanted_gen_images(sf: models.Shortform) -> list[int]:
 
 def plan_assets(session: Session, sf: models.Shortform) -> None:
     """장면마다 그림 줄을 만든다(이미 있으면 그대로). 글자 카드는 바로 done(그림은 영상 만들 때 그린다, 이슈 #3·#5),
-    AI 그림은 queued, 올리기는 사용자가 올릴 때까지 만들지 않는다(그림·목소리 단계에서 올린다, 이슈 #3)."""
+    AI 그림은 queued, 사용자가 올리는 것(영상 조각 upload_video·그림 upload)은 올릴 때 줄이 생긴다(이슈 #3)."""
     live = live_assets(sf)
     for index, scene in enumerate(sf.scenes or [], start=1):
         n = int(scene.get("n") or index)
@@ -84,6 +91,8 @@ def plan_assets(session: Session, sf: models.Shortform) -> None:
             continue
         visual = scene.get("visual") or {}
         kind = visual.get("kind") or models.SF_ASSET_CARD
+        if kind in models.SF_ASSET_USER_KINDS:
+            continue
         if kind == models.SF_ASSET_CARD:
             sf.assets.append(models.ShortformAsset(scene_no=n, kind=kind, status=models.SF_ASSET_DONE, provider="sseobom"))
         elif kind == models.SF_ASSET_GEN_IMAGE:
@@ -380,18 +389,30 @@ class VoiceStep(Step):
         self.done(sf, models.SF_RENDER_QUEUED)
 
 
+@dataclass(frozen=True)
+class Visual:
+    """장면 하나에 붙은 그림 또는 영상 조각."""
+    kind: str  # upload_video | upload | card | gen_image
+    path: str  # 업로드 폴더 기준. 글자 카드는 비어 있을 수 있다(영상 만들 때 그림)
+    seconds: float  # 영상 조각 길이(그림은 0)
+
+    @property
+    def is_video(self) -> bool:
+        return self.kind in models.SF_ASSET_VIDEO_KINDS
+
+
 @dataclass
 class RenderJob:
     shortform_id: int
     scenes: list
-    pictures: dict  # 장면 번호 → (종류, 업로드 폴더 기준 경로)
+    visuals: dict  # 장면 번호 → Visual
     voice_path: str
     voice_words: list | None
 
 
 def render_video(data: RenderJob) -> tuple[str, float]:
-    """영상 만들기 자리(이슈 #5): 숏폼 장면 → clips.render.SceneInput → clips.render.render(), 새 스타일 explain.
-    (업로드 폴더 기준 영상 경로, 길이 초)를 돌려준다."""
+    """영상 만들기 자리(이슈 #5): 숏폼 장면 → clips.render.SceneInput(영상 조각은 video=True·duration=seconds, 그림은 photo)
+    → clips.render.render()(영상 장면은 기존 video_chain), 새 스타일 explain. (업로드 폴더 기준 영상 경로, 길이 초)를 돌려준다."""
     raise AIError("숏폼 영상 만들기는 아직 준비 중이에요(이슈 #5).")
 
 
@@ -401,10 +422,9 @@ class RenderStep(Step):
     def prepare(self, session, sf):
         missing = missing_pictures(sf)
         if missing:
-            raise StepRefused(f"그림이 없는 장면이 있어요: {', '.join(map(str, missing))}")
-        live = live_assets(sf)
-        pictures = {n: (asset.kind, asset.path) for n, asset in live.items()}
-        return RenderJob(sf.id, list(sf.scenes or []), pictures, sf.voice_path, sf.voice_words)
+            raise StepRefused(f"그림·영상이 없는 장면이 있어요: {', '.join(map(str, missing))}")
+        visuals = {n: Visual(asset.kind, asset.path, asset.seconds) for n, asset in live_assets(sf).items()}
+        return RenderJob(sf.id, list(sf.scenes or []), visuals, sf.voice_path, sf.voice_words)
 
     def call(self, data: RenderJob):
         return render_video(data)
