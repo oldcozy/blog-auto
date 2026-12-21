@@ -253,7 +253,7 @@ def test_render_slot_not_ready_goes_back_to_voice_wait(client):
     _act(client, _get(client, sf["id"]), "render")
     assert _run(sf["id"]) == models.SF_VOICE_WAIT
     sf = _get(client, sf["id"])
-    assert "이슈 #5" in sf["error"] and sf["script_approved_at"]
+    assert "목소리 파일이 없어요" in sf["error"] and sf["script_approved_at"]
 
 
 def test_candidates_are_optional_and_can_be_skipped(client):

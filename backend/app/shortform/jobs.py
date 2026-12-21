@@ -524,8 +524,11 @@ class RenderJob:
 
 def render_video(data: RenderJob) -> tuple[str, float]:
     """영상 만들기 자리(이슈 #5): 숏폼 장면 → clips.render.SceneInput(영상 조각은 video=True·duration=seconds, 그림은 photo)
-    → clips.render.render()(영상 장면은 기존 video_chain), 새 스타일 explain. (업로드 폴더 기준 영상 경로, 길이 초)를 돌려준다."""
-    raise AIError("숏폼 영상 만들기는 아직 준비 중이에요(이슈 #5).")
+    → clips.render.render()(영상 장면은 기존 video_chain), 새 스타일 explain. (업로드 폴더 기준 영상 경로, 길이 초)를 돌려준다.
+    실제 일은 app/shortform/render.py(render_job)."""
+    from app.shortform import render as shortform_render
+
+    return shortform_render.render_job(data)
 
 
 class RenderStep(Step):

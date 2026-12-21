@@ -418,6 +418,10 @@ def style_renderer(look: "Look"):
         from app.clips.style_story import StoryStyle
 
         return StoryStyle(look)
+    if look.style == "explain":  # 숏폼 해설형(app/clips/style_explain.py)
+        from app.clips.style_explain import ExplainStyle
+
+        return ExplainStyle(look)
     return BasicStyle(look)
 
 
