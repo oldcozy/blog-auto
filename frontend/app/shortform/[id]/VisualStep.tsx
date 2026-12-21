@@ -4,11 +4,12 @@ import { useEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/Button";
 import { ConfirmButton } from "@/components/ui/ConfirmButton";
-import { SHORTFORM_LIMITS, SHORTFORM_UPLOAD, shortformApi, type Shortform, type ShortformVisual } from "@/lib/api";
+import { SHORTFORM_LIMITS, SHORTFORM_UPLOAD, shortformApi, type Shortform, type ShortformAsset, type ShortformVisual } from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
 
 import css from "../shortform.module.css";
 import { VISUAL_KIND_LABEL, plainText, secondsLabel } from "../shortformText";
+import { aiImageApi, pendingImages } from "./aiImages";
 import type { StepProps } from "./common";
 
 /** 그림·영상을 바꿀 수 있는 상태(서버 assets.EDIT_STATES). 영상 확인에서 바꾸면 그림·목소리 고르기로 돌아간다. */
@@ -18,9 +19,21 @@ const VOICE_LOCKED = new Set(["voice_queued", "voice_working", "render_queued", 
 
 type VoiceMode = "upload" | "ai" | "none";
 
-function Media({ sf, visual }: { sf: Shortform; visual: ShortformVisual }) {
+/** AI 그림 줄의 상태 문구(대기·만드는 중). 그 밖이면 빈 값. */
+function drawingLabel(asset: ShortformAsset | undefined): string {
+  if (asset?.status === "queued") return "AI 그림 차례 기다리는 중";
+  if (asset?.status === "working") return "AI 그림 그리는 중";
+  return "";
+}
+
+function Media({ sf, visual, asset }: { sf: Shortform; visual: ShortformVisual; asset?: ShortformAsset }) {
   if (!visual.has_file) {
-    return <span className={css.visualEmpty}>{visual.asset_kind === "card" ? "카드 그리는 중" : "비어 있음"}</span>;
+    const drawing = drawingLabel(asset);
+    return (
+      <span className={css.visualEmpty} role={drawing ? "status" : undefined}>
+        {drawing || (visual.asset_kind === "card" ? "카드 그리는 중" : "비어 있음")}
+      </span>
+    );
   }
   const src = shortformApi.scene.fileUrl(sf.id, visual.n, visual.asset_id);
   if (visual.asset_kind === "upload_video") {
@@ -59,11 +72,13 @@ function CardForm({ visual, busy, onSave, onClose }: { visual: ShortformVisual; 
   );
 }
 
-function SceneVisual({ sf, visual, text, editable, busy, run, onError }: {
+function SceneVisual({ sf, visual, text, editable, aiOn, busy, run, onError }: {
   sf: Shortform;
   visual: ShortformVisual;
   text: string;
   editable: boolean;
+  /** AI 그림을 만들 수 있으면 true(서버 usage.image_off가 빔) */
+  aiOn: boolean;
   busy: boolean;
   run: StepProps["run"];
   onError: (message: string) => void;
@@ -75,6 +90,9 @@ function SceneVisual({ sf, visual, text, editable, busy, run, onError }: {
   const [copied, setCopied] = useState(false);
   const wanted = VISUAL_KIND_LABEL[visual.kind] ?? visual.kind;
   const current = visual.asset_kind ? (VISUAL_KIND_LABEL[visual.asset_kind] ?? visual.asset_kind) : "";
+  const asset = visual.asset_id === null ? undefined : sf.assets.find((a) => a.id === visual.asset_id);
+  const drawing = drawingLabel(asset);
+  const failed = asset?.status === "failed";
 
   async function send(file: File | undefined) {
     if (!file) return;
@@ -95,12 +113,16 @@ function SceneVisual({ sf, visual, text, editable, busy, run, onError }: {
 
   return (
     <li className={css.visual}>
-      <Media sf={sf} visual={visual} />
+      <Media sf={sf} visual={visual} asset={asset} />
       <div style={{ minWidth: 0 }}>
         <div className={css.sceneHead}>
           <strong>장면 {visual.n}</strong>
           <span>{secondsLabel(visual.scene_seconds)}</span>
-          {visual.ready ? <span className="badge approved">준비됨 · {current}</span> : <span className="badge draft">{current ? `${current} 준비 중` : "비어 있음"}</span>}
+          {visual.ready ? (
+            <span className="badge approved">준비됨 · {current}</span>
+          ) : (
+            <span className="badge draft">{drawing || (failed ? `${current} 실패` : current ? `${current} 준비 중` : "비어 있음")}</span>
+          )}
           {visual.kind !== visual.asset_kind && <span>대본은 {wanted}</span>}
         </div>
         <p className={css.sceneText} style={{ fontSize: 15 }}>
@@ -116,6 +138,11 @@ function SceneVisual({ sf, visual, text, editable, busy, run, onError }: {
           <p className="muted small" style={{ margin: "4px 0" }}>
             조각 {secondsLabel(visual.clip_seconds)} 중 {secondsLabel(visual.video_plan.take_seconds)} 씀
             {visual.video_plan.trimmed_seconds > 0 ? ` · 뒤 ${secondsLabel(visual.video_plan.trimmed_seconds)} 버림` : ""}
+          </p>
+        )}
+        {failed && asset?.error && (
+          <p className="notice warn" style={{ margin: "6px 0" }}>
+            {asset.error}
           </p>
         )}
         {visual.quality_warnings.map((w) => (
@@ -140,6 +167,18 @@ function SceneVisual({ sf, visual, text, editable, busy, run, onError }: {
               {copied ? "복사했어요" : "지시문 복사"}
             </Button>
           )}
+          {editable && aiOn && (visual.asset_id === null || failed ? (
+            <Button small grow={false} disabled={busy} onClick={() => run(() => aiImageApi.redraw(sf, visual.n))}>
+              {failed ? "AI 그림 다시" : "AI 그림"}
+            </Button>
+          ) : (
+            <ConfirmButton
+              label="다시 그리기"
+              what={`장면 ${visual.n}의 ${current || "그림"}을 버리고 AI 그림으로 새로 그려요.${sf.status === "final_review" ? " 영상을 다시 만들어야 해요." : ""}`}
+              disabled={busy}
+              onConfirm={() => run(() => aiImageApi.redraw(sf, visual.n))}
+            />
+          ))}
           {editable && (
             <>
               <Button small grow={false} disabled={busy} onClick={() => videoInput.current?.click()}>
@@ -185,7 +224,7 @@ function StyleCard({ sf, editable, busy, run }: { sf: Shortform; editable: boole
   return (
     <section className="card" aria-labelledby="style-heading">
       <h2 id="style-heading">화풍</h2>
-      <p className="card-sub">한 편 공통 그림 느낌이에요. 장면마다 [지시문 복사]에 같이 붙어요. 예: 부드러운 수채 삽화, 따뜻한 색</p>
+      <p className="card-sub">한 편 공통 그림 느낌이에요. 장면마다 [지시문 복사]와 AI 그림에 같이 붙어요(비우면 AI 그림은 실사·넓은 구도·자연광 다큐 느낌). 예: 부드러운 수채 삽화, 따뜻한 색</p>
       <textarea rows={2} aria-labelledby="style-heading" value={text} readOnly={!editable} maxLength={SHORTFORM_LIMITS.styleMax} onChange={(e) => setText(e.target.value)} />
       {editable && (
         <div className="actions" style={{ marginTop: 8 }}>
@@ -275,11 +314,13 @@ function VoiceCard({ sf, canEdit, busy, run, usage, mode, setMode }: StepProps &
 
 /** 그림·영상 조각·목소리(승인 ② 뒤): 장면마다 올리기·카드·빼기·지시문 복사, 화풍, 목소리, [영상 만들기]. */
 export function VisualStep(props: StepProps) {
-  const { sf, canEdit, busy, run, onError } = props;
+  const { sf, canEdit, busy, run, onError, usage } = props;
   const savedMode = (sf.options.voice?.mode ?? "upload") as VoiceMode;
   const [mode, setMode] = useState<VoiceMode>(savedMode);
   useEffect(() => setMode(savedMode), [savedMode]);
   const editable = canEdit && ASSET_EDIT.has(sf.status);
+  const aiOn = usage ? !usage.image_off : false;
+  const drawing = pendingImages(sf).length;
   const texts = new Map(sf.scenes.map((s) => [s.n, s.text]));
 
   if (!sf.script_approved_at && sf.status !== "cancelled") {
@@ -294,7 +335,7 @@ export function VisualStep(props: StepProps) {
           {sf.visuals
             .filter((v) => v.full_prompt)
             .map((v) => (
-              <SceneVisual key={v.n} sf={sf} visual={v} text={texts.get(v.n) ?? ""} editable={false} busy={busy} run={run} onError={onError} />
+              <SceneVisual key={v.n} sf={sf} visual={v} text={texts.get(v.n) ?? ""} editable={false} aiOn={false} busy={busy} run={run} onError={onError} />
             ))}
         </ol>
       </section>
@@ -315,16 +356,30 @@ export function VisualStep(props: StepProps) {
       <section className="card" aria-labelledby="visuals-heading">
         <h2 id="visuals-heading">장면 그림·영상 조각</h2>
         <p className="card-sub">
-          장면마다 [지시문 복사]로 Flow에서 영상 조각을 만들어 올려요. 첫 장면에서 만든 그림을 기준 그림으로 넣으면 화풍이 이어져요. 모자란 장면만 그림이나 글자 카드로.
+          {aiOn
+            ? "대본을 승인하면 비어 있는 장면을 AI 그림(Codex, 0원)으로 한 장씩 채워요. 첫 AI 그림을 기준으로 화풍을 맞춰요. 마음에 안 들면 [다시 그리기], 직접 만든 영상 조각·그림을 올리거나 글자 카드로 바꿔도 돼요."
+            : "장면마다 [지시문 복사]로 Flow에서 영상 조각을 만들어 올려요. 첫 장면에서 만든 그림을 기준 그림으로 넣으면 화풍이 이어져요. 모자란 장면만 그림이나 글자 카드로."}
         </p>
-        {sf.missing_pictures.length > 0 && (
+        {drawing > 0 && (
+          <p className="notice" role="status">
+            AI 그림 만드는 중이에요. {drawing}장 남았어요(한 장에 1분쯤). 다 되면 바로 고를 수 있어요.
+          </p>
+        )}
+        {sf.missing_pictures.length > 0 && drawing === 0 && (
           <p className="notice warn" role="note">
             비어 있는 장면: {sf.missing_pictures.join(", ")}
           </p>
         )}
+        {editable && aiOn && sf.missing_pictures.length > 0 && (
+          <div className="actions" style={{ marginBottom: 8 }}>
+            <Button small disabled={busy} onClick={() => run(() => aiImageApi.missing(sf))}>
+              AI 그림 모두 만들기
+            </Button>
+          </div>
+        )}
         <ol className={css.sceneList}>
           {sf.visuals.map((v) => (
-            <SceneVisual key={v.n} sf={sf} visual={v} text={texts.get(v.n) ?? ""} editable={editable} busy={busy} run={run} onError={onError} />
+            <SceneVisual key={v.n} sf={sf} visual={v} text={texts.get(v.n) ?? ""} editable={editable} aiOn={aiOn} busy={busy} run={run} onError={onError} />
           ))}
         </ol>
       </section>
