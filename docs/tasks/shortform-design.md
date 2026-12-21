@@ -3,6 +3,8 @@
 작성 2026-12-20 · 이슈 #67 · 배정 키 `sseobom-20261220-shortform-design` · **조사·설계만(코드 없음)**
 
 > **12-21 사용자 결정(이슈 #67 댓글)**: 60초로 시작 · 숏폼에 한해 AI 그림 허용 · 글 작업은 회사 구독 · **새 유료 키(Gemini API) 없이 1단계**: 그림은 장면마다 사용자가 올린 그림(`upload`)이나 써봄 글자 카드(`card`), 목소리는 파일 올리기. 그림·음성 제공자는 `SHORTFORM_IMAGE_PROVIDER`·`SHORTFORM_TTS_PROVIDER` = `none`(기본)|`fake`|`gemini`(아직 없음) 자리만 두고, 월 상한 코드는 두되 기본 꺼짐(실제 0원). 아래 요약·4절의 'Gemini 키 하나'·'안 A 900~1,400원'은 키를 만든 뒤의 이야기다. 뼈대 구현(#71): 표·상태는 3-3·3-4 그대로(`app/models.py` `SF_*`), 규칙 `backend/app/shortform/states.py`, 상한 `budget.py`(월·하루 모두 앱 전체), 대본 넘침 합치기는 클립 #61 방식(`backend/app/shortform/limits.py` 설명).
+>
+> **12-21 추가 결정(이슈 #71 [메인] 댓글)**: ① 주제는 **분야를 정하지 않는다**(건축·시설 해설로 묶지 않음, 아래 6-3의 건축 규칙은 쓰지 않는다. 제목 유형·사실 종류는 숫자·연도·이름·정의·원리 같은 일반 값, 채널의 일관성은 형식에서). ② 새로 만들기의 **기본 길은 사용자가 주제 한 줄을 넣고 [시작] = 승인 ① → 바로 `research_queued`**. AI 주제 후보 5개는 고를 수 있는 길(후보를 기다리는 중에도 직접 쓴 주제로 시작 가능). ③ 1단계 목표는 질 좋은 한 편, 화면은 **생성 영상 중심**: 사용자가 Flow·학생 AI Pro(Omni Flash)에서 장면별 영상 조각을 만들어 올린다 (`shortform_assets.kind = upload_video`, `seconds` 필수). 모자란 장면만 그림(`upload`)·글자 카드(`card`). 장면 하나에 그림 또는 영상 조각 하나. 영상 만들기는 `clips/render.py`의 영상 장면 처리(`video_chain`)를 다시 쓴다(이슈 #5). 그래서 아래 4-3의 '안 A 그림+움직임 추천'은 1단계에 그대로 맞지 않는다.
 레퍼런스 분석은 `docs/tasks/shortform-ref.md`, 지금 클립 계약은 `docs/tasks/clips.md`, 목소리 실험은 `docs/tasks/clips-voice.md`.
 이름은 가칭이다: 기능 이름 "숏폼", 주소 `/shortform`, 표 `shortforms`(클립 스타일 키 `shorts`와 헷갈리지 않게 다르게 잡았다).
 
