@@ -8,7 +8,8 @@ SHORTFORM_TTS_PROVIDER = none | fake | gemini.
 - codex(그림만, 이슈 #90): 로그인한 Codex CLI의 그림 만들기(ChatGPT 구독, 추가 비용 0원). 장면마다 빈 임시 폴더에서
   셸 없이(읽기 전용) `codex exec`로 세로 9:16 한 장을 만들게 하고, Codex가 기본 자리($CODEX_HOME/generated_images)에 둔
   그림 하나를 1080×1920으로 맞춰(lanczos) 돌려준 뒤 원본은 지운다. 한 편의 첫 그림을
-  기준 그림으로 `-i`에 넣어 화풍·색감을 맞춘다. ai_usage에는 0원·provider=codex로 적힌다(jobs.charge).
+  기준 그림으로 `-i`에 넣되 색감·빛·질감·사진 톤만 맞춘다(이슈 #105: 장소·소품까지 따라 그려 장면이 다 같아 보였다).
+  장소·시점은 장면별 샷 계획(shot·setting, app/ai/shortform.py)이 정하고 지시문 맨 앞에 둔다. ai_usage에는 0원·provider=codex로 적힌다(jobs.charge).
 - auto(그림 기본값): AI_PROVIDER=codex이고 Codex CLI가 있으면 codex, 아니면 none처럼 꺼짐(까닭을 보여 준다).
   Codex 로그인이 풀린 것으로 기록돼 있으면(service_logins) 그 까닭을 보여 주고 만들지 않는다.
 - 0원 제공자(codex)는 승인 ② 뒤 그림이 없는 장면(올릴 차례인 upload·upload_video 장면)도 AI 그림으로 채운다(auto_fill).
@@ -148,23 +149,26 @@ def _fake_png(prompt: str) -> bytes:
     return out.getvalue()
 
 
-def make_image(prompt: str, *, style: str = "", reference: Path | None = None) -> ImageResult:
+def make_image(prompt: str, *, style: str = "", reference: Path | None = None, shot: str = "",
+               setting: str = "") -> ImageResult:
     """장면 그림 한 장. 꺼져 있으면 ProviderOff. 그림 안에는 글자·숫자를 넣지 않는다(설계 6-5).
 
-    style은 한 편 공통 화풍(비면 DEFAULT_STYLE), reference는 화풍을 맞출 기준 그림(한 편의 첫 AI 그림, codex만 쓴다)."""
+    style은 한 편 공통 화풍(비면 DEFAULT_STYLE), reference는 색감을 맞출 기준 그림(한 편의 첫 AI 그림, codex만 쓴다),
+    shot·setting은 장면별 샷 계획(이슈 #105, 예전 대본은 빈 값)."""
     reason = image_off_reason()
     if reason:
         raise ProviderOff(reason)
     if image_provider() == "codex":
-        return codex_image(prompt, style=style, reference=reference)
+        return codex_image(prompt, style=style, reference=reference, shot=shot, setting=setting)
     model = get_settings().shortform_image_model or "fake-image"
     return ImageResult(_fake_png(prompt), "png", "fake", model, FAKE_IMAGE_USD)
 
 
 # ---------- Codex 그림(이슈 #90) ----------
 
-# 기본 화풍: 레퍼런스 채널('신비한 건축사전') 숏폼 느낌(이슈 #90 [메인] 댓글, 12-21). 사용자가 화풍을 적으면 그것을 쓴다
-DEFAULT_STYLE = "photorealistic, cinematic wide/aerial establishing shot, natural light, documentary look, no text"
+# 기본 화풍: 레퍼런스 채널('신비한 건축사전') 숏폼 느낌(이슈 #90 [메인] 댓글, 12-21). 사용자가 화풍을 적으면 그것을 쓴다.
+# 이슈 #105: 시점(예전 "wide/aerial establishing shot")은 빼고 색감·빛·톤만. 시점은 장면별 샷 계획이 정한다
+DEFAULT_STYLE = "photorealistic, cinematic color grading, natural light, documentary look, no text"
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp"}
 IMAGE_MAX_BYTES = 60 * 1024 * 1024
 GENERATED_DIR = "generated_images"  # Codex가 그림을 두는 기본 자리($CODEX_HOME/generated_images/<세션>/…)
@@ -209,26 +213,37 @@ REALISM_RULE = ("Realism (within the given Style): draw every real object, food,
                 "proportions, materials, textures and colors, like an unedited real photograph. No distorted, melted, merged, "
                 "duplicated, extra or invented parts and no strange shapes. Food and packaged products look like real product "
                 "photography / real food photography with accurate shapes.")
-# 한국 맥락(이슈 #94 [메인]: 그림이 실제 한국 물건 느낌이 안 났다). 장면이 다른 나라를 말하면 그쪽을 따른다
-KOREA_RULE = ("Context: this video is for a Korean audience. Unless the scene clearly says another country, everyday products, "
-              "food, packaging, kitchens, homes, shops and streets look the way they really do in South Korea today (Korean "
-              "products, Korean homes, Korean convenience stores). If the scene or its Real-world context describes another "
-              "country or setting, follow that instead. Never show brand names, logos or trademarks.")
+# 한국 맥락(이슈 #94 [메인]: 그림이 실제 한국 물건 느낌이 안 났다). 장면이 다른 나라를 말하면 그쪽을 따른다.
+# 이슈 #105: 예시 소품(부엌·편의점)을 매 장면에 부르지 않게, 그 장면이 일상 물건·음식·장소를 보여 줄 때만 적용한다
+KOREA_RULE = ("Context: this video is for a Korean audience. Only when this scene itself shows everyday products, food, "
+              "packaging, homes, shops or streets, make them look the way they really do in South Korea today. Do not add "
+              "Korean props, kitchens or shops to a scene whose Shot and Setting do not call for them. If the scene or its "
+              "Real-world context describes another country or setting, follow that instead. Never show brand names, logos "
+              "or trademarks.")
+# 기준 그림은 색감만(이슈 #105: "same style, same colors"로 붙이자 장소·소품·구도까지 따라 그려 장면이 다 같아 보였다)
+REFERENCE_RULE = ("The attached image is a color reference for this video only. Match ONLY its color palette, lighting, "
+                  "texture and photographic tone. Do NOT copy its objects, props, background, place, composition or camera "
+                  "angle - the place, props, composition and viewpoint come from the Shot, Setting and Scene above.")
 
 
-def build_image_prompt(prompt: str, style: str = "", with_reference: bool = False) -> str:
-    """Codex에 넘길 그림 지시문: 장면 지시문 + 화풍 + 고정 문구(세로 9:16, 글자 없음, 얼굴보다 대상, 실제 모양 그대로·한국 맥락).
-    파일 저장은 시키지 않는다(셸이 꺼져 있다. 그림 도구가 기본 자리에 둔 것을 받는다)."""
-    lines = [
-        "Use your built-in image generation tool to create exactly ONE new image.",
-        "Format: vertical 9:16 portrait (tall), full-bleed, no borders.",
-        f"Scene: {' '.join(str(prompt or '').split())}",
-        f"Style: {' '.join(str(style or '').split()) or DEFAULT_STYLE}",
-    ]
+def build_image_prompt(prompt: str, style: str = "", with_reference: bool = False, shot: str = "",
+                       setting: str = "") -> str:
+    """Codex에 넘길 그림 지시문: 샷·장소(맨 앞) + 장면 지시문 + 화풍 + 고정 문구(세로 9:16, 글자 없음, 얼굴보다 대상,
+    실제 모양 그대로·한국 맥락). 파일 저장은 시키지 않는다(셸이 꺼져 있다. 그림 도구가 기본 자리에 둔 것을 받는다)."""
+    from app.ai.shortform import shot_lead
+
+    lead = shot_lead(shot, setting)
+    scene = " ".join(str(prompt or "").split())
+    if lead and scene.startswith(lead):  # 장면 지시문(visual.prompt)도 샷·장소로 시작한다: 두 번 쓰지 않는다
+        scene = scene[len(lead):].strip()
+    lines = [lead,
+             "Use your built-in image generation tool to create exactly ONE new image.",
+             "Format: vertical 9:16 portrait (tall), full-bleed, no borders.",
+             f"Scene: {scene}",
+             f"Style: {' '.join(str(style or '').split()) or DEFAULT_STYLE}"]
+    lines = [line for line in lines if line]
     if with_reference:
-        lines.append("The attached image is the reference picture of this video. Keep the same art style, the same "
-                     "color palette and the same lighting (same style, same colors), but draw the new scene above; do not "
-                     "copy its composition.")
+        lines.append(REFERENCE_RULE)
     lines += [
         REALISM_RULE,
         KOREA_RULE,
@@ -350,7 +365,8 @@ def to_vertical(path: Path) -> bytes:
     return out.getvalue()
 
 
-def codex_image(prompt: str, *, style: str = "", reference: Path | None = None) -> ImageResult:
+def codex_image(prompt: str, *, style: str = "", reference: Path | None = None, shot: str = "",
+                setting: str = "") -> ImageResult:
     """로그인한 Codex CLI로 장면 그림 한 장(ChatGPT 구독, 0원). 오류 문구에는 Codex 출력 원문·비밀값을 넣지 않는다.
     로그인 풀림은 AIAuthError, 한도는 AIQuotaError(워커가 대기열을 쉬고 다시 한다), 그 밖은 AIError.
     기준 그림을 넣은 호출이 그 밖의 오류(코드·파일 없음·못 여는 파일)로 실패하면 기준 그림 없이 고정 문구만으로 한 번 더 한다
@@ -361,16 +377,17 @@ def codex_image(prompt: str, *, style: str = "", reference: Path | None = None) 
         raise AIError(CODEX_MISSING)
     if reference is not None and not reference.is_file():
         reference = None
+    plan = (shot, setting)
     if reference is not None:
         try:
-            data = _codex_image_once(exe, prompt, style, reference)
+            data = _codex_image_once(exe, prompt, style, reference, plan)
         except (AIAuthError, AIQuotaError, CodexImageTimeout):
             raise
         except AIError:
             logger.warning("codex image with reference failed, retrying without it", extra={"stage": "shortform_image"})
-            data = _codex_image_once(exe, prompt, style, None)
+            data = _codex_image_once(exe, prompt, style, None, plan)
     else:
-        data = _codex_image_once(exe, prompt, style, None)
+        data = _codex_image_once(exe, prompt, style, None, plan)
     model = settings.shortform_image_model or settings.codex_model or "codex"
     return ImageResult(data, "png", "codex", model, 0.0)
 
@@ -398,7 +415,8 @@ def _run_group(cmd: list[str], prompt: str, cwd: Path, timeout: int) -> tuple[in
     return proc.returncode, stdout or "", stderr or ""
 
 
-def _codex_image_once(exe: str, prompt: str, style: str, reference: Path | None) -> bytes:
+def _codex_image_once(exe: str, prompt: str, style: str, reference: Path | None,
+                      plan: tuple[str, str] = ("", "")) -> bytes:
     from app.ai.codex import classify_failure, report_login
 
     settings = get_settings()
@@ -415,7 +433,8 @@ def _codex_image_once(exe: str, prompt: str, style: str, reference: Path | None)
             cmd += ["-c", setting]
         cmd.append("-")
         before = generated_images()  # 워커는 하나지만 호출 전 목록과 비교해 이번에 생긴 것만 받는다
-        code, stdout, stderr = _run_group(cmd, build_image_prompt(prompt, style, reference is not None), Path(tmp), timeout)
+        code, stdout, stderr = _run_group(cmd, build_image_prompt(prompt, style, reference is not None, *plan), Path(tmp),
+                                     timeout)
         found, new = find_image(stdout, before)
         try:
             if code != 0:

@@ -132,6 +132,6 @@ def test_visual_context_goes_into_every_scene_prompt():
     for scene in scenes:
         assert scene["visual"]["context"] == context
         assert f"Real-world context: {context}" in scene["visual"]["prompt"]
-        assert scene["visual"]["prompt"].index("Real-world context") < scene["visual"]["prompt"].index("Shot")
+        assert scene["visual"]["prompt"].index("Real-world context") < scene["visual"]["prompt"].index(scene["visual"]["action"])
     plain = writer.fit_scenes({**data, "visual_context": ""}, set(), 16, image_on=True)
     assert "context" not in plain[0]["visual"] and "Real-world context" not in plain[0]["visual"]["prompt"]

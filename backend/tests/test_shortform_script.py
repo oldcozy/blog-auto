@@ -414,7 +414,10 @@ def test_fit_splits_long_scene_without_cutting():
     joined = " ".join(s["text"] for s in scenes[1:-1]).replace(" / ", " ")
     assert len(scenes) > 3 and joined.replace(" ", "") == long.replace(" / ", " ").replace(" ", "")
     assert all(len(s["text"].replace("==", "")) <= writer.SCENE_TEXT_MAX for s in scenes)
-    assert scenes[1]["visual"] == scenes[2]["visual"] and scenes[1]["claim_ids"] == ["c1"]  # 없는 사실 번호는 버림
+    assert scenes[1]["claim_ids"] == ["c1"]  # 없는 사실 번호는 버림
+    # 나눈 조각은 같은 화면(종류·동작)이지만 샷은 이웃끼리 다르게(이슈 #105)
+    assert scenes[1]["visual"]["kind"] == scenes[2]["visual"]["kind"] and scenes[1]["visual"]["action"] == scenes[2]["visual"]["action"]
+    assert scenes[1]["visual"]["shot"] != scenes[2]["visual"]["shot"]
 
 
 def test_fit_merges_then_refuses_too_many():
@@ -437,7 +440,8 @@ def test_fit_opening_closing_keywords_and_kinds():
     assert {s["visual"]["kind"] for s in scenes} == {"upload_video"}  # 그림 제공자 꺼짐
     assert writer.fit_scenes(data, {"c1"}, 16, {}, image_on=True)[0]["visual"]["kind"] == "gen_image"
     styled = writer.fit_scenes(data, set(), 16, {"visual_style": "My fixed style."})
-    assert all(s["visual"]["prompt"].startswith("My fixed style.") for s in styled)
+    # 장면 지시문은 샷 계획(맨 앞) 다음에 고정 화풍
+    assert all(s["visual"]["prompt"].startswith("Shot: ") and "My fixed style." in s["visual"]["prompt"] for s in styled)
 
 
 def test_write_script_asks_again_once_then_fails():

@@ -18,6 +18,7 @@ from PIL import Image
 from sqlalchemy import delete, select
 
 from app import logins, models, worker
+from app.ai import shortform as writer
 from app.ai.base import AIAuthError, AIError, AIQuotaError
 from app.config import get_settings
 from app.db import SessionLocal
@@ -132,7 +133,7 @@ def test_codex_image_makes_vertical_png_and_zero_cost(fake_codex, tmp_path):
     assert "육교 위에서 내려다본 도시" in prompt and providers.DEFAULT_STYLE in prompt
     assert "no text" in prompt and "9:16" in prompt and "Do not run any commands." in prompt
     assert "save" not in prompt.lower()  # 파일 저장은 시키지 않는다
-    assert "same style" not in prompt  # 기준 그림이 없으면 화풍 맞추기 문구도 없다
+    assert providers.REFERENCE_RULE not in prompt  # 기준 그림이 없으면 색감 맞추기 문구도 없다
     # 받은 원본과 빈 하위 폴더는 지우고 기본 자리 폴더는 둔다
     assert _generated(tmp_path).is_dir() and list(_generated(tmp_path).iterdir()) == []
 
@@ -147,7 +148,10 @@ def test_codex_image_crops_other_ratio_and_uses_reference(fake_codex, tmp_path):
     at = args.index("-i")
     assert args[at + 1] == str(reference.resolve()) and args[at + 2].startswith("--") and args[-1] == "-"
     assert "Style: 수채 삽화" in prompt and providers.DEFAULT_STYLE not in prompt
-    assert "same style, same colors" in prompt
+    assert providers.REFERENCE_RULE in prompt
+    # 기준 그림은 색감만(이슈 #105): 예전 "같은 화풍·같은 색" 문구는 없고, 물건·배경·구도는 따라 그리지 말라고 한다
+    assert "same style, same colors" not in prompt and "ONLY its color palette" in prompt
+    assert "Do NOT copy its objects, props, background, place, composition or camera angle" in prompt
 
 
 def test_reference_failure_retries_without_reference(fake_codex, tmp_path):
@@ -156,8 +160,8 @@ def test_reference_failure_retries_without_reference(fake_codex, tmp_path):
     result = providers.make_image("다리", reference=_png(tmp_path / "ref.png"))
     assert _size(result.data) == (1080, 1920)
     (first, first_prompt), (second, second_prompt) = fake.calls()
-    assert "-i" in first and "same style" in first_prompt
-    assert "-i" not in second and "same style" not in second_prompt
+    assert "-i" in first and providers.REFERENCE_RULE in first_prompt
+    assert "-i" not in second and providers.REFERENCE_RULE not in second_prompt
 
 
 def test_reference_auth_failure_does_not_retry(fake_codex, tmp_path):
@@ -296,8 +300,8 @@ def _act(client: TestClient, sf: dict, action: str, expect: int = 200, **data) -
     return response.json()
 
 
-def _script_review(client: TestClient, kinds: dict[int, str]) -> dict:
-    """대본 확인까지 가서 장면 종류를 바꾼다(적지 않은 장면은 글자 카드)."""
+def _script_review(client: TestClient, kinds: dict[int, str], shots: dict[int, tuple[str, str]] | None = None) -> dict:
+    """대본 확인까지 가서 장면 종류를 바꾼다(적지 않은 장면은 글자 카드). shots를 주면 그 장면에 샷 계획(shot, setting)을 단다."""
     response = client.post("/api/shortforms", json={"seed": "육교"})
     assert response.status_code == 201, response.text
     sf = response.json()
@@ -307,6 +311,8 @@ def _script_review(client: TestClient, kinds: dict[int, str]) -> dict:
     for index, scene in enumerate(scenes, start=1):
         kind = kinds.get(index, models.SF_ASSET_CARD)
         scene["visual"] = {"kind": kind, "prompt": f"장면 {index} 지시문: 육교 항공 시점" if kind != "card" else ""}
+        if shots and index in shots:
+            scene["visual"]["shot"], scene["visual"]["setting"] = shots[index]
     _set(sf["id"], scenes=scenes)
     return _get(client, sf["id"])
 
@@ -346,7 +352,7 @@ def test_approval_fills_empty_scenes_with_codex_and_matches_style(client, fake_c
     assert "-i" not in first_args and "장면 1 지시문" in first_prompt
     reference = str(_asset_path(live[1]["id"]).resolve())
     for args, prompt in calls[1:]:
-        assert args[args.index("-i") + 1] == reference and "same style" in prompt  # 첫 장면 그림이 기준
+        assert args[args.index("-i") + 1] == reference and providers.REFERENCE_RULE in prompt  # 첫 장면 그림이 기준(색감만)
 
     with SessionLocal() as session:
         usage = session.scalars(select(models.AiUsage).where(models.AiUsage.ref_id == sf["id"])).all()
@@ -498,3 +504,19 @@ def test_wanted_images_and_estimate(client, fake_codex, monkeypatch):
         assert jobs.wanted_gen_images(row) == [1, 2]
         monkeypatch.setattr(get_settings(), "shortform_image_provider", "fake")
         assert jobs.wanted_gen_images(row) == [2]  # 돈 드는·시험용 제공자는 gen_image 장면만
+
+
+def test_image_prompt_puts_scene_shot_first(client, fake_codex):
+    """장면별 샷 계획(이슈 #105): 워커가 장면의 shot·setting을 그림 지시문 맨 앞에 넣고, 예전 대본(샷 없음)은 그대로."""
+    fake = fake_codex()
+    sf = _script_review(client, {1: models.SF_ASSET_GEN_IMAGE, 2: models.SF_ASSET_GEN_IMAGE},
+                        shots={1: ("aerial", "a pedestrian overpass over a busy eight-lane road")})
+    sf = _act(client, sf, "approve-script")
+    assert _run(sf["id"]) == models.SF_VOICE_WAIT
+    first, second = [prompt for _, prompt in fake.calls()]
+    lines = first.splitlines()
+    assert lines[0].startswith("Shot: " + writer.SHOT_PHRASES["aerial"])
+    assert "Setting: a pedestrian overpass over a busy eight-lane road" in lines[0]
+    assert lines[1].startswith("Use your built-in image generation tool")
+    assert "Shot:" not in second and "Setting:" not in second  # 샷 계획이 없는 장면은 예전 지시문 그대로
+    assert providers.REFERENCE_RULE in second  # 둘째 장면은 첫 그림을 색감 기준으로
