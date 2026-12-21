@@ -124,7 +124,8 @@ export type ShortformScene = {
   seconds?: number;
   claim_ids?: string[];
   names?: string[];
-  visual?: { kind?: string; action?: string; style?: string; prompt?: string };
+  /** shot·setting: 장면별 샷 계획(이슈 #105, 예전 대본은 없음) */
+  visual?: { kind?: string; action?: string; style?: string; prompt?: string; shot?: string; setting?: string };
 };
 
 export type ShortformAsset = {
