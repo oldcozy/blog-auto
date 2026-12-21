@@ -1,4 +1,5 @@
-"""숏폼 영상 만들기(이슈 #5): 장면 → SceneInput → clips.render.render(), 새 스타일 explain, 한두 낱말 자막, 영상 조각 소리 끄기."""
+"""숏폼 영상 만들기(이슈 #5): 장면 → SceneInput → clips.render.render(), 새 스타일 explain, 한 줄(반 문장) 자막(이슈 #94),
+영상 조각 소리 끄기."""
 
 import json
 import shutil
@@ -8,10 +9,11 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from app import models
+from app import models, muse_spec
 from app.ai.base import AIError
 from app.clips import media
 from app.clips import render as clip_render
+from app.clips import scenes as clip_scenes
 from app.clips import style_explain
 from app.clips.scenes import word_groups
 from app.config import get_settings
@@ -34,37 +36,57 @@ def _words(chunk_text: str) -> int:
     return sum(len(group) for group in word_groups(chunk_text))
 
 
-# ---------- 한두 낱말 자막 ----------
+# ---------- 한 줄(반 문장) 자막(이슈 #94) ----------
 
-def test_pair_text_makes_one_or_two_word_chunks():
-    paired = style_explain.pair_text("이 다리는 사실 ==백 년== 전에 만들어졌어요")
-    pieces = paired.split(" / ")
-    assert all(1 <= _words(piece) <= 2 for piece in pieces)
-    assert "==백== ==년==" in paired  # 강조는 낱말마다 다시 감싼다
-    assert "만들어졌어요" in pieces  # 긴 낱말은 혼자
-
-
-def test_pair_text_keeps_existing_breaks():
-    paired = style_explain.pair_text("왜 그럴까요 / 답은 간단해요")
-    # 끊는 표시를 넘어 짝짓지 않는다('그럴까요'와 '답은'이 한 덩어리가 되지 않음)
-    assert "그럴까요 답은" not in paired
-    assert all(_words(piece) <= 2 for piece in paired.split(" / "))
+def test_line_text_makes_half_sentence_lines():
+    """한두 낱말씩 바꾸지 않고 한 줄(반 문장)씩: 문장부호에서 끊고, 긴 것은 LINE_SYLLABLES 안팎으로 고르게."""
+    text = "라면 봉지는 왜 은색일까요? 빛과 산소를 막으려고 ==알루미늄==을 입혔거든요."
+    pieces = style_explain.line_text(text).split(" / ")
+    assert pieces[0] == "라면 봉지는 왜 은색일까요?"  # 문장 끝에서 끊는다
+    assert all(_words(piece) >= 2 for piece in pieces)  # 한두 낱말 조각이 아니다
+    assert all(style_explain.limits.syllables(piece) <= style_explain.LINE_SYLLABLES for piece in pieces)
+    assert "==알루미늄==을" in style_explain.line_text(text)
+    assert "==백== ==년==" in style_explain.line_text("이 다리는 사실 ==백 년== 전에 만들어졌어요")  # 두 낱말 핵심어는 붙여 둔다
 
 
-def test_timing_without_voice_uses_scene_seconds_and_short_chunks():
-    data = jobs.RenderJob(1, [{"n": 1, "text": "물은 왜 아래로 흐를까요 궁금하지 않나요", "seconds": 3.0},
+def test_line_text_keeps_existing_breaks_but_joins_tiny_ones():
+    assert style_explain.line_text("왜 그럴까요 / 답은 간단해요") == "왜 그럴까요 / 답은 간단해요"
+    assert style_explain.line_text("자 / 이제 / 볼까요") == "자 이제 볼까요"  # 짧은 조각은 한 줄로 합친다
+    assert style_explain.line_text("왜 그럴까요 / 답은 간단해요", pieces_max=1) == "왜 그럴까요 답은 간단해요"
+
+
+def test_hold_keeps_each_caption_at_least_least_seconds():
+    chunks = [(0.1, 0.6, "가"), (0.6, 2.0, "나다"), (2.0, 2.5, "라"), (2.5, 4.0, "마바")]
+    held = style_explain.hold(chunks)
+    assert all(end - start >= style_explain.CAPTION_LEAST - 1e-6 for start, end, _ in held)
+    assert held[0] == (0.1, 2.0, "가 나다") and held[0][0] == 0.1 and held[-1][1] == 4.0
+    assert style_explain.hold([(0.1, 0.5, "가")]) == [(0.1, 0.5, "가")]  # 하나뿐이면 그대로
+
+
+def test_regroup_joins_voice_chunks_back_into_lines():
+    chunks = [(0.2, 0.5, "물은"), (0.6, 0.8, "왜"), (0.9, 2.2, "아래로 흐를까요")]
+    assert style_explain.regroup(chunks, "물은 왜 아래로 흐를까요") == [(0.2, 2.2, "물은 왜 아래로 흐를까요")]
+    assert style_explain.regroup(chunks, "물은 왜 / 아래로 흐를까요") == [(0.2, 0.8, "물은 왜"), (0.9, 2.2, "아래로 흐를까요")]
+    assert style_explain.regroup(chunks, "다른 글") == chunks  # 낱말 수가 안 맞으면 그대로
+
+
+def test_timing_without_voice_is_slower_with_line_chunks():
+    """목소리 없이: 저장된 seconds(목소리 걸음이 이미 SLOW배로 적음)는 그대로, 저장값이 없을 때만 읽는 속도 × SLOW.
+    자막은 한 줄씩이고 한 조각 CAPTION_LEAST초 이상(이슈 #94, PR #97 검토 1: 두 번 곱하지 않는다)."""
+    data = jobs.RenderJob(1, [{"n": 1, "text": "물은 왜 아래로 흐를까요? 궁금하지 않나요", "seconds": 3.6},
                               {"n": 2, "text": "==중력== 때문이에요"}], {}, "", None)
     seconds, chunks = sf_render.timing(data, 0.0)
-    assert seconds[0] == 3.0 and seconds[1] > 0  # 두 번째는 읽는 속도
+    paced = clip_scenes.pace_seconds("==중력== 때문이에요", 1, 2)
+    assert seconds[0] == 3.6 and seconds[1] == pytest.approx(paced * style_explain.SLOW, abs=0.01)
+    assert [text for _, _, text in chunks[0]] == ["물은 왜 아래로 흐를까요?", "궁금하지 않나요"]
     for scene_chunks, length in zip(chunks, seconds):
-        assert scene_chunks
-        assert all(_words(text) <= 2 for _, _, text in scene_chunks)
-        assert scene_chunks[-1][1] <= length
+        assert scene_chunks and scene_chunks[-1][1] <= length
+        assert all(end - start >= style_explain.CAPTION_LEAST - 1e-6 for start, end, _ in scene_chunks)
 
 
 def test_timing_without_voice_keeps_video_clip_length():
     """목소리 없이(voice_mode none): 목소리 걸음이 읽는 속도로 seconds를 채워도 영상 조각 장면은 조각 제 길이([메인] 5),
-    그림 장면은 seconds 그대로. 조각 길이는 60초 상한."""
+    그림 장면은 저장된 seconds 그대로(SLOW는 목소리 걸음이 이미 곱했다). 조각 길이는 60초 상한."""
     data = jobs.RenderJob(1, [{"n": 1, "text": "짧은 말", "seconds": 1.5}, {"n": 2, "text": "짧은 말", "seconds": 1.5},
                               {"n": 3, "text": "짧은 말", "seconds": 1.5}],
                           {1: jobs.Visual(models.SF_ASSET_UPLOAD_VIDEO, "x.mp4", 8.0),
@@ -85,11 +107,21 @@ def test_timing_with_voice_follows_word_times():
     assert seconds == sf_voice.timing(scenes, words, 4.2).seconds
     assert abs(seconds[0] - (2.6 - 0.08)) < 0.05  # 두 번째 장면은 '중력' 바로 앞에서 바뀐다
     first = chunks[0]
-    assert all(_words(text) <= 2 for _, _, text in first)
+    assert [text for _, _, text in first] == ["물은 왜 아래로 흐를까요"]  # 한 줄로(한두 낱말씩 바꾸지 않는다)
     assert first[0][0] == pytest.approx(0.2, abs=0.01)
-    assert first[-1][0] == pytest.approx(1.5, abs=0.05) or first[-1][0] == pytest.approx(0.9, abs=0.05)
     for scene_chunks, length in zip(chunks, seconds):
         assert all(end <= length for _, end, _ in scene_chunks)
+
+
+def test_timing_with_voice_keeps_least_seconds():
+    """목소리가 있어도 자막 조각은 CAPTION_LEAST초 이상(짧은 조각은 이웃과 합친다)."""
+    scenes = [{"n": 1, "text": "자, 보세요. 물은 왜 아래로 흐를까요"}]
+    words = [["자,", 0.1, 0.2], ["보세요.", 0.25, 0.6], ["물은", 0.7, 0.9], ["왜", 0.95, 1.1], ["아래로", 1.2, 1.6],
+             ["흐를까요", 1.7, 2.6]]
+    seconds, chunks = sf_render.timing(jobs.RenderJob(1, scenes, {}, "v.m4a", words), 2.8)
+    # "자, 보세요."는 0.5초뿐이라 다음 줄과 합친다
+    assert [(start, text) for start, _, text in chunks[0]] == [(0.1, "자, 보세요. 물은 왜 아래로 흐를까요")]
+    assert all(end - start >= style_explain.CAPTION_LEAST - 1e-6 for start, end, _ in chunks[0])
 
 
 def test_timing_with_voice_keeps_chunks_inside_scene():
@@ -138,7 +170,7 @@ def test_explain_has_no_store_title_or_blog_card_and_uses_outline_caption():
     assert 0.55 * 1920 <= style_explain.CAPTION_CENTER <= 0.60 * 1920
     band_bottom = style_explain.CAPTION_CENTER + style_explain.CAPTION_BAND / 2
     assert band_bottom <= 1920 - clip_render.SAFE_BOTTOM
-    assert style_explain.NOTICE_TOP + style_explain.NOTICE_BAND <= 1920 - clip_render.SAFE_BOTTOM
+    assert not hasattr(style_explain, "NOTICE_TEXT")  # 끝 안내 문구는 영상에 넣지 않는다(이슈 #94 [메인], 설명란에만)
 
 
 def _job(tmp_path, scene, index, count):
@@ -146,7 +178,7 @@ def _job(tmp_path, scene, index, count):
                                 workdir=tmp_path)
 
 
-def test_explain_segment_places_captions_and_notice_only_on_last_scene(tmp_path):
+def test_explain_segment_places_captions_without_notice_or_overlap(tmp_path):
     _font_or_skip()
     style = style_explain.ExplainStyle(sf_render.look())
     photo = tmp_path / "p.jpg"
@@ -157,8 +189,9 @@ def test_explain_segment_places_captions_and_notice_only_on_last_scene(tmp_path)
     last = " ".join(style.segment("ffmpeg", _job(tmp_path, scene, 2, 3)))
     top = round(style_explain.CAPTION_CENTER - style_explain.CAPTION_BAND / 2)
     assert f"overlay=0:{top}" in first
-    assert "notice" not in first and f"overlay=0:{style_explain.NOTICE_TOP}" not in first
-    assert "notice-2.png" in last and f"overlay=0:{style_explain.NOTICE_TOP}" in last
+    assert "notice" not in first and "notice" not in last  # 끝 안내 문구 없음(이슈 #94 [메인])
+    # 앞 조각 끝 = 다음 조각 시작인 프레임에 두 조각이 겹쳐 그려지지 않는다(between은 양 끝을 다 넣었다)
+    assert "between(" not in first and "lt(t,0.800)" in first and "gte(t,0.800)" in first
     assert not list(tmp_path.glob("top-*.png")) and not list(tmp_path.glob("outro-*.png"))
 
 
@@ -350,7 +383,8 @@ def _case(shortform_id: int, kinds: list[str]) -> jobs.RenderJob:
 def test_real_shortform_render_is_vertical_30fps_with_sound(shortform_id, kinds, caplog):
     _font_or_skip()
     data = _case(shortform_id, kinds)
-    expected = sum(CLIP_SECONDS[i] if kind == models.SF_ASSET_UPLOAD_VIDEO else 2.5 for i, kind in enumerate(kinds))
+    expected = sum(CLIP_SECONDS[i] if kind == models.SF_ASSET_UPLOAD_VIDEO else 2.5
+                   for i, kind in enumerate(kinds))  # 그림·카드는 저장된 seconds 그대로
     with caplog.at_level("INFO", logger="worker"):
         path, seconds = jobs.render_video(data)
     out = Path(get_settings().upload_dir) / path
@@ -366,6 +400,65 @@ def test_real_shortform_render_is_vertical_30fps_with_sound(shortform_id, kinds,
     finished = [r.getMessage() for r in caplog.records if "shortform render finished" in r.getMessage()]
     assert finished and "ffmpeg peak" in finished[0] and "children max" in finished[0]
     assert any("shortform render started" in r.getMessage() for r in caplog.records)
+
+
+def _unvoiced_case(shortform_id: int, kinds: list[str]) -> tuple[list[dict], dict, list[float]]:
+    """목소리 걸음(VOICE_NONE)처럼 장면 길이를 세어 저장한 장면, 그림·조각, 센 길이."""
+    case = _case(shortform_id, kinds)
+    bare = [{key: value for key, value in scene.items() if key != "seconds"} for scene in case.scenes]
+    clips = {n: visual.seconds for n, visual in case.visuals.items() if visual.kind == models.SF_ASSET_UPLOAD_VIDEO}
+    counted = jobs.unvoiced_seconds(bare, clips)
+    return sf_voice.with_seconds(bare, counted), case.visuals, counted
+
+
+def test_unvoiced_seconds_are_slow_only_for_picture_and_card_scenes():
+    """PR #97 검토 1: 1.2배는 저장값(jobs.unvoiced_seconds)에서 한 번, 그림·카드 장면만. 영상 조각은 제 길이."""
+    scenes = [{"n": 1, "text": SCENE_TEXTS[0]}, {"n": 2, "text": SCENE_TEXTS[1]}]
+    paced = sf_voice.paced_seconds(scenes)
+    assert jobs.unvoiced_seconds(scenes, {}) == [round(p * style_explain.SLOW, 2) for p in paced]
+    assert jobs.unvoiced_seconds(scenes, {2: 4.0}) == [round(paced[0] * style_explain.SLOW, 2), 4.0]
+
+
+def test_unvoiced_note_counts_the_same_slow_total():
+    """60초 알림은 저장되는 장면 길이 합(1.2배 뒤)을 말한다: 읽는 속도로는 60초 안이어도 1.2배로 넘으면 알린다."""
+    text = "가나다라마바사아자차카타파하 " * 3
+    scenes = [{"n": n, "text": text} for n in range(1, 9)]
+    paced = sum(sf_voice.paced_seconds(scenes))
+    counted = jobs.unvoiced_seconds(scenes, {})
+    total = sum(counted)
+    assert total == pytest.approx(paced * style_explain.SLOW, abs=0.1)
+    if total > 60.0:
+        assert f"{total:.0f}초" in jobs.unvoiced_note(counted)
+    assert jobs.unvoiced_note([30.0, 31.0]) and "61초" in jobs.unvoiced_note([30.0, 31.0])
+
+
+def test_unvoiced_stored_seconds_are_not_multiplied_again():
+    """렌더는 저장값을 그대로 쓴다(두 번 곱하지 않음). 뮤즈 요청서 장면 길이도 같은 값."""
+    scenes = [{"n": 1, "text": SCENE_TEXTS[0]}, {"n": 2, "text": SCENE_TEXTS[1]}]
+    counted = jobs.unvoiced_seconds(scenes, {})
+    stored = sf_voice.with_seconds(scenes, counted)
+    seconds, _ = sf_render.timing(jobs.RenderJob(1, stored, {}, "", None), 0.0)
+    assert seconds == pytest.approx(counted)
+    _, asked = muse_spec._voice_scenes(stored, "없음")
+    assert [scene["seconds"] for scene in asked] == pytest.approx(counted)
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("shortform_id, kinds", [
+    (9111, [models.SF_ASSET_UPLOAD, models.SF_ASSET_GEN_IMAGE, models.SF_ASSET_CARD]),
+    (9112, [models.SF_ASSET_UPLOAD_VIDEO, models.SF_ASSET_UPLOAD, models.SF_ASSET_CARD]),
+], ids=["pictures", "mixed"])
+def test_real_unvoiced_muse_request_length_matches_video(shortform_id, kinds):
+    """PR #97 검토 1: 목소리 없이 만든 편은 뮤즈 요청서 장면 길이 합 = 실제 영상 길이(±0.1초) = 화면 장면 초 합."""
+    _font_or_skip()
+    stored, visuals, counted = _unvoiced_case(shortform_id, kinds)
+    _, asked = muse_spec._voice_scenes(stored, "없음")
+    asked_total = sum(scene["seconds"] for scene in asked)
+    path, seconds = jobs.render_video(jobs.RenderJob(shortform_id, stored, visuals, "", None))
+    info = _probe(Path(get_settings().upload_dir) / path)
+    assert asked_total == pytest.approx(sum(counted), abs=0.05)  # 화면 장면 초 = 저장값
+    assert seconds == pytest.approx(asked_total, abs=0.1)
+    assert info["seconds"] == pytest.approx(asked_total, abs=0.1)
 
 
 @needs_ffmpeg

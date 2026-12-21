@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import delete, select
 
 from app import models, worker
+from app.clips import style_explain
 from app.clips import voice as clip_voice
 from app.config import get_settings
 from app.db import SessionLocal
@@ -338,7 +339,8 @@ def test_no_voice_paces_scenes_by_text(client):
     assert worker.process_shortform() is True
     row = _row(sf["id"])
     assert row.status == models.SF_RENDER_QUEUED and not row.voice_path and row.voice_words is None
-    assert [scene["seconds"] for scene in row.scenes] == voice.paced_seconds(row.scenes)
+    slow = [round(p * style_explain.SLOW, 2) for p in voice.paced_seconds(row.scenes)]  # 읽는 속도 × 1.2(이슈 #94)
+    assert [scene["seconds"] for scene in row.scenes] == slow
     assert all(scene["seconds"] >= 1.5 for scene in row.scenes)
 
 

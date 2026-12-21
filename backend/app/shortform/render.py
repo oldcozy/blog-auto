@@ -6,17 +6,23 @@
   바꿔 쓴다(원본은 그대로). 올린 그림(upload)·AI 그림(gen_image)은 확대·이동. 글자 카드(card)는 #82가 그린 카드 그림
   (visual.path)을 작업 폴더에 복사해 쓰고(사용자가 고친 문구), 그림이 없을 때만 여기서 그린다. 카드는 확대·컷 없이
 - 장면 길이·자막 시간(기준 하나, 이슈 #77 [메인] 6): 목소리가 있으면 장면 경계는 shortform.voice.timing(sf.scenes, voice_words,
-  voice_seconds) 그대로(목소리 걸음이 화면에 적은 장면 길이와 같다). 자막은 한 번에 한두 낱말: 같은 timing을 한두 낱말로 끊은
-  글(style_explain.pair_text)로 한 번 더 불러 낱말 시각을 얻고 장면 길이 안으로 자른다.
-  목소리가 없으면(voice_mode none) 영상 조각 장면은 조각 제 길이(60초 상한), 그림·카드 장면은 장면 seconds(목소리 걸음이 읽는
-  속도로 채운 값)
+  voice_seconds) 그대로(목소리 걸음이 화면에 적은 장면 길이와 같다). 자막은 한 번에 한 줄(반 문장, 이슈 #94): 같은 timing을 한 줄씩
+  끊은 글(style_explain.line_text)로 한 번 더 불러 낱말 시각을 얻고(style_explain.regroup으로 한 줄씩 다시 묶음) 장면 길이 안으로
+  자른 뒤, CAPTION_LEAST초보다 짧은 조각은 이웃과 합친다(style_explain.hold).
+  목소리가 없으면(voice_mode none) 영상 조각 장면은 조각 제 길이(60초 상한), 그림·카드 장면은 장면 seconds 그대로(목소리 걸음
+  jobs.unvoiced_seconds가 읽는 속도 × style_explain.SLOW(1.2, 이슈 #94)로 채운 값. 화면·뮤즈 요청서와 같은 값, PR #97 검토 1).
+  저장값이 없을 때만 읽는 속도 × SLOW로 센다. 자막 조각 수는 조각마다 CAPTION_LEAST초 넘게 보이도록 장면 길이로 정한다
+  (style_explain.pieces_for)
 - 소리: 목소리만(음악 없음, 1단계). 영상 조각의 원래 소리는 쓰지 않는다(sound=music + audio=False → 현장 소리 트랙을 안 만든다).
   목소리도 없으면 render가 무음 트랙을 넣는다
 - 렌더 시작·끝·시간·ffmpeg 최대 메모리를 로그 한 줄씩 남긴다(노트북 실측용)
 - 주석(이슈 #91): 그림·카드 장면마다 Claude가 그림을 보고 정한 주석 계획(ai.shortform.plan_annotations: focus + 빨간 표시
   0~2개)을 작업 폴더에 장면 순번별로 두면 explain 스타일이 그린다. 계획은 장면 데이터(scenes[i]["annotations"], 그림 내용 +
   장면 글로 만든 key)에 저장해 다시 만들 때 재사용하고, 그림이나 글이 바뀌면 다시 계획한다. Claude가 실패하거나 답이 이상하면
-  그 장면은 표시 없이 지금처럼(렌더를 막지 않는다). 영상 조각 장면에는 넣지 않는다
+  그 장면은 표시 없이 지금처럼(렌더를 막지 않는다). 영상 조각 장면과 글자 카드 장면에는 넣지 않는다(카드는 이슈 #94: 카드가 곧
+  강조). 계획 규칙이 바뀌면 ANNOTATION_VERSION을 올려 저장한 예전 계획을 다시 계획한다
+- 글자(이슈 #94): 렌더 전에 장면 글에 글꼴에 없는 글자가 있는지 보고 로그를 남긴다(check_glyphs). 그리기는 shortform.glyphs가
+  비슷한 글자로 바꾸거나 뺀 글자로 한다(자막·카드·라벨)
 - 파일: shortforms/<id>/video-<stamp>.mp4(.part로 쓰고 다 되면 이름 바꿈), 작업 폴더 work-<stamp>. 실패하면 둘 다 지운다.
   예전 영상은 jobs.RenderStep.save가 커밋 뒤에, 버린 결과는 RenderStep.discard가, 워커가 죽어 남은 것은 jobs.recover가 지운다(#84)
 """
@@ -43,7 +49,7 @@ from app.clips import scenes as limits
 from app.clips import style_explain
 from app.clips import voice as clip_voice
 from app.config import get_settings
-from app.shortform import jobs
+from app.shortform import glyphs, jobs
 from app.shortform import limits as sf_limits
 from app.shortform import voice as sf_voice
 
@@ -93,6 +99,7 @@ def draw_card(text: str, out: Path) -> None:
     canvas = column.resize((w, h)).convert("RGBA")
     if text.strip():
         ink = style_explain.caption_look(look()).caption.sized(CARD_SIZE, CARD_LEAST)
+        text = glyphs.safe_ink(text, ink)
         lines, face = richtext.fit_ink(text, ink, clip_render.TEXT_WIDTH, CARD_LINES)
         height = richtext.ink_height(lines, face, ink)
         richtext.paint_block(canvas, lines, face, clip_render.SAFE_LEFT + clip_render.TEXT_WIDTH / 2,
@@ -120,13 +127,15 @@ def _clip_chunks(chunks: list, length: float) -> list[tuple[float, float, str]]:
 
 
 def timing(data: jobs.RenderJob, voice_seconds: float) -> tuple[list[float], list[list[tuple[float, float, str]]]]:
-    """장면마다 (길이, 자막 덩어리(장면 안 시각)). 자막 덩어리는 한두 낱말."""
-    paired = [{**scene, "text": style_explain.pair_text(str(scene.get("text") or ""))} for scene in data.scenes]
+    """장면마다 (길이, 자막 덩어리(장면 안 시각)). 자막 덩어리는 한 줄(반 문장), 한 조각은 CAPTION_LEAST초 이상."""
     if data.voice_path:
         seconds = list(sf_voice.timing(data.scenes, data.voice_words, voice_seconds).seconds)
-        words = sf_voice.timing(paired, data.voice_words, voice_seconds).chunks
-        return seconds, [_clip_chunks(chunk, length) for chunk, length in zip(words, seconds)]
-    count = len(paired)
+        lined = [{**scene, "text": style_explain.line_text(str(scene.get("text") or ""), style_explain.pieces_for(length))}
+                 for scene, length in zip(data.scenes, seconds)]
+        words = sf_voice.timing(lined, data.voice_words, voice_seconds).chunks
+        return seconds, [style_explain.hold(_clip_chunks(style_explain.regroup(list(chunk), scene["text"]), length))
+                         for chunk, scene, length in zip(words, lined, seconds)]
+    count = len(data.scenes)
     seconds = []
     for index, scene in enumerate(data.scenes):
         clip = _clip_seconds(data.visuals.get(_scene_no(scene, index + 1)))
@@ -136,9 +145,30 @@ def timing(data: jobs.RenderJob, voice_seconds: float) -> tuple[list[float], lis
             given = 0.0
         if clip > 0:  # 목소리 없이: 영상 조각은 제 길이(읽는 속도로 채운 seconds로 자르지 않는다, [메인] 5)
             seconds.append(clip)
-        else:
-            seconds.append(given if given > 0 else limits.pace_seconds(paired[index]["text"], index, count))
-    return seconds, [limits.caption_chunks(scene["text"], sec) for scene, sec in zip(paired, seconds)]
+        elif given > 0:  # 그림·카드: 저장값 그대로(목소리 걸음이 이미 SLOW배로 적었다, 두 번 곱하지 않는다)
+            seconds.append(given)
+        else:  # 저장값이 없을 때만 읽는 속도보다 SLOW배 천천히(이슈 #94)
+            seconds.append(round(limits.pace_seconds(str(scene.get("text") or ""), index, count) * style_explain.SLOW, 2))
+    chunks = []
+    for scene, sec in zip(data.scenes, seconds):
+        lines = style_explain.line_text(str(scene.get("text") or ""), style_explain.pieces_for(sec))
+        chunks.append(style_explain.hold(style_explain.timed_lines(lines, sec)))
+    return seconds, chunks
+
+
+def check_glyphs(data: jobs.RenderJob) -> dict[int, list[str]]:
+    """렌더 전 글자 검사: 장면 번호 → 비슷한 글자로 바꿔도 자막 글꼴(주·대체)에 없어 빼고 그릴 글자들. 로그에도 남긴다."""
+    fonts = glyphs.ink_fonts(style_explain.caption_look(look()).caption)
+    found = {}
+    for index, scene in enumerate(data.scenes, start=1):
+        text = str(scene.get("text") or "") + " " + str((scene.get("visual") or {}).get("text") or "")
+        gone = glyphs.missing(glyphs.substitute(text), fonts)
+        if gone:
+            found[_scene_no(scene, index)] = gone
+    if found:
+        logger.warning(f"shortform glyphs missing (drawn without them): {found}",
+                       extra={"job_id": f"shortform-{data.shortform_id}", "stage": "shortform_render"})
+    return found
 
 
 def _scene_no(scene: dict, index: int) -> int:
@@ -251,9 +281,12 @@ PLAN_LEAST_SECONDS = 10  # 남은 예산이 이보다 적으면 더 묻지 않�
 MARK_RETRIES = 2  # 표시 때문에 렌더가 실패했을 때 그 장면 표시를 빼고 다시 만드는 횟수 상한
 _NOT_MARKS = re.compile(r"memory|killed|allocate", re.IGNORECASE)  # 표시와 상관없는 실패(메모리 등)
 
+ANNOTATION_VERSION = "2"  # 주석 계획 규칙(지시문·검사)이 바뀌면 올린다: 저장한 예전 계획을 쓰지 않고 다시 계획(이슈 #94)
+
+
 def annotation_key(path: Path, text: str) -> str:
-    """주석 계획을 다시 쓸 수 있는지 가리는 열쇠: 그림 내용 + 장면 글(둘 중 하나라도 바뀌면 다시 계획)."""
-    digest = hashlib.sha1()
+    """주석 계획을 다시 쓸 수 있는지 가리는 열쇠: 계획 규칙 판 + 그림 내용 + 장면 글(하나라도 바뀌면 다시 계획)."""
+    digest = hashlib.sha1(f"v{ANNOTATION_VERSION}\0".encode())
     with open(path, "rb") as handle:
         for block in iter(lambda: handle.read(1 << 20), b""):
             digest.update(block)
@@ -295,7 +328,9 @@ def plan_marks(data: jobs.RenderJob, inputs: list[clip_render.SceneInput], workd
             continue
         n = _scene_no(scene, index + 1)
         visual = data.visuals.get(n)
-        kind = "card" if visual is not None and visual.kind == models.SF_ASSET_CARD else ""
+        if visual is not None and visual.kind == models.SF_ASSET_CARD:
+            continue  # 글자 카드에는 표시를 넣지 않는다(이슈 #94: 카드의 큰 숫자 위에 겹쳤다)
+        kind = ""
         text = str(scene.get("text") or "")
         try:
             key = annotation_key(item.photo, text)
@@ -366,6 +401,7 @@ def render_job(data: jobs.RenderJob) -> Rendered:
                 f"voice {'yes' if data.voice_path else 'no'})", extra=log)
     try:
         voice, voice_seconds = _voice(data)
+        check_glyphs(data)
         inputs = scene_inputs(data, workdir, voice_seconds)
         annotations: dict = {}
         written: dict = {}

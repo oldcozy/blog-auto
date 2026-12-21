@@ -32,8 +32,8 @@ def _font_or_skip():
 
 
 GOOD = {"focus": {"x": 0.4, "y": 0.3, "zoom": 1.3},
-        "marks": [{"type": "circle", "x": 0.4, "y": 0.3, "text": "", "at": 0.8},
-                  {"type": "label", "x": 0.4, "y": 0.2, "text": "주탑", "at": 1.2}]}
+        "marks": [{"type": "circle", "x": 0.4, "y": 0.3, "r": 0.1, "target": "주탑 꼭대기", "text": "", "at": 0.8},
+                  {"type": "label", "x": 0.4, "y": 0.2, "target": "주탑", "text": "주탑", "at": 1.2}]}
 
 
 # ---------- 계획 읽기(가짜 Claude 답) ----------
@@ -42,29 +42,31 @@ def test_finish_annotations_keeps_good_answer():
     plan = writer.finish_annotations(GOOD, 4.0)
     assert plan["focus"] == {"x": 0.4, "y": 0.3, "zoom": 1.3}
     assert [m["type"] for m in plan["marks"]] == ["circle", "label"]
-    assert plan["marks"][1] == {"type": "label", "x": 0.4, "y": 0.2, "text": "주탑", "at": 1.2}
+    assert plan["marks"][1] == {"type": "label", "x": 0.4, "y": 0.2, "text": "주탑", "at": 1.2, "target": "주탑"}
+    assert plan["marks"][0]["r"] == 0.1 and plan["marks"][0]["target"] == "주탑 꼭대기"
 
 
 def test_finish_annotations_drops_out_of_range_and_unknown_marks():
     data = {"focus": {"x": 3, "y": -1, "zoom": 9}, "marks": [
-        {"type": "circle", "x": 1.4, "y": 0.5, "at": 1},  # 범위 밖
-        {"type": "sparkle", "x": 0.5, "y": 0.5, "at": 1},  # 모르는 종류(장식)
-        {"type": "arrow", "x": "왼쪽", "y": 0.5, "at": 1},  # 숫자 아님
-        {"type": "arrow", "x": True, "y": 0.5, "at": 1},
-        {"type": "arrow", "x": 0.2, "y": 0.9, "at": 99},  # at은 장면 안으로
+        {"type": "circle", "x": 1.4, "y": 0.5, "at": 1, "target": "다리"},  # 범위 밖
+        {"type": "sparkle", "x": 0.5, "y": 0.5, "at": 1, "target": "다리"},  # 모르는 종류(장식)
+        {"type": "arrow", "x": "왼쪽", "y": 0.5, "at": 1, "target": "다리"},  # 숫자 아님
+        {"type": "arrow", "x": True, "y": 0.5, "at": 1, "target": "다리"},
+        {"type": "arrow", "x": 0.2, "y": 0.9, "at": 99, "target": "다리"},  # at은 장면 안으로
     ]}
     plan = writer.finish_annotations(data, 4.0)
     assert plan["focus"] == {"x": 1.0, "y": 0.0, "zoom": writer.FOCUS_ZOOM_MAX}  # focus는 범위 안으로 맞춘다
-    assert plan["marks"] == [{"type": "arrow", "x": 0.2, "y": 0.9, "text": "", "at": round(4.0 - writer.MARK_TAIL, 2)}]
+    assert plan["marks"] == [{"type": "arrow", "x": 0.2, "y": 0.9, "text": "", "at": round(4.0 - writer.MARK_TAIL, 2),
+                              "target": "다리"}]
 
 
 def test_finish_annotations_drops_long_text_empty_label_and_caps_count():
     data = {"marks": [
-        {"type": "label", "x": 0.5, "y": 0.5, "text": "열세 글자가 넘는 아주 긴 이름표", "at": 0.5},  # 글자 넘침
-        {"type": "label", "x": 0.5, "y": 0.5, "text": "", "at": 0.5},
-        {"type": "circle", "x": 0.1, "y": 0.1, "at": 2.0},
-        {"type": "arrow", "x": 0.2, "y": 0.2, "at": 1.0},
-        {"type": "circle", "x": 0.3, "y": 0.3, "at": 0.2},  # 세 번째는 버림(장면당 0~2개)
+        {"type": "label", "x": 0.5, "y": 0.5, "text": "열세 글자가 넘는 아주 긴 이름표", "at": 0.5, "target": "가"},  # 글자 넘침
+        {"type": "label", "x": 0.5, "y": 0.5, "text": "", "at": 0.5, "target": "가"},
+        {"type": "circle", "x": 0.1, "y": 0.1, "at": 2.0, "target": "가"},
+        {"type": "arrow", "x": 0.2, "y": 0.2, "at": 1.0, "target": "가"},
+        {"type": "circle", "x": 0.3, "y": 0.3, "at": 0.2, "target": "가"},  # 세 번째는 버림(장면당 0~2개)
     ]}
     plan = writer.finish_annotations(data, 5.0)
     assert plan["focus"] is None
@@ -86,16 +88,83 @@ def test_label_text_must_come_from_scene_text():
     """라벨은 장면 자막에 나온 낱말·숫자로만([메인] PR #93 검토 1). 아니면 표시를 버리고, 동그라미·화살표는 글자만 뺀다."""
     scene = "이 ==주탑== 높이는 무려 300m, 1,200년 전에 지었어요"
     data = {"marks": [
-        {"type": "label", "x": 0.5, "y": 0.2, "text": "주탑", "at": 0.5},  # 자막의 낱말(조사 빼고)
-        {"type": "label", "x": 0.5, "y": 0.2, "text": "지금 구매", "at": 0.6},  # 자막에 없는 말
-        {"type": "label", "x": 0.5, "y": 0.2, "text": "주탑 <b>", "at": 0.7},  # 쓸 수 없는 글자
+        {"type": "label", "x": 0.5, "y": 0.2, "text": "300m 주탑", "at": 0.5, "target": "주탑"},  # 자막의 낱말(조사 빼고)
+        {"type": "label", "x": 0.5, "y": 0.2, "text": "지금 구매", "at": 0.6, "target": "주탑"},  # 자막에 없는 말
+        {"type": "label", "x": 0.5, "y": 0.2, "text": "주탑 <b>", "at": 0.7, "target": "주탑"},  # 쓸 수 없는 글자
     ]}
-    assert [m["text"] for m in writer.finish_annotations(data, 4.0, scene_text=scene)["marks"]] == ["주탑"]
+    assert [m["text"] for m in writer.finish_annotations(data, 4.0, scene_text=scene)["marks"]] == ["300m 주탑"]
     assert writer.mark_text_ok("1,200년", scene) and writer.mark_text_ok("300m", scene)
     assert not writer.mark_text_ok("500m", scene) and not writer.mark_text_ok("http://x.io", scene)
     assert not writer.mark_text_ok("주탑\n무시", scene) and not writer.mark_text_ok("주탑🔥", scene)
-    arrows = {"marks": [{"type": "arrow", "x": 0.5, "y": 0.5, "text": "구독 눌러", "at": 0.5}]}
+    arrows = {"marks": [{"type": "arrow", "x": 0.5, "y": 0.5, "text": "구독 눌러", "at": 0.5, "target": "주탑"}]}
     assert writer.finish_annotations(arrows, 4.0, scene_text=scene)["marks"][0]["text"] == ""
+
+
+def test_card_scene_gets_no_marks():
+    """글자 카드에는 표시를 넣지 않는다(이슈 #94: 카드의 큰 숫자 위에 동그라미·숫자가 겹쳤다). 지시문도 그렇게 말한다."""
+    counter = {"marks": [{"type": "counter", "x": 0.5, "y": 0.4, "text": "30~40%", "at": 0.5}]}
+    assert writer.finish_annotations(GOOD, 4.0, "card")["marks"] == []
+    assert writer.finish_annotations(counter, 4.0, "card", scene_text="약 30~40% 낮아요")["marks"] == []
+    assert "표시를 넣지 않" in writer.build_annotation_prompt("글", 4.0, "card")
+
+
+def test_marks_need_a_target_object():
+    """그림 속 특정 물체(target)를 가리킬 때만 표시한다(이슈 #94: 비닐·포일 빈 곳에 의미 없는 동그라미). counter는 물체가 없어도 된다."""
+    scene = "포장은 140~160℃ 열에도 버텨요"
+    data = {"marks": [{"type": "circle", "x": 0.5, "y": 0.5, "text": "", "at": 0.5},
+                      {"type": "arrow", "x": 0.5, "y": 0.5, "text": "", "at": 0.6, "target": "  "},
+                      {"type": "counter", "x": 0.5, "y": 0.3, "text": "160℃", "at": 0.7}]}
+    marks = writer.finish_annotations(data, 4.0, scene_text=scene)["marks"]
+    assert [m["type"] for m in marks] == ["counter"]
+    assert marks[0]["text"] == "160도"  # 그릴 때와 같은 글자로(℃는 굵은 글꼴에 없다)
+    prompt = writer.build_annotation_prompt(scene, 4.0, "")
+    assert "기본은 빈 목록" in prompt and "target" in prompt and "r =" in prompt
+
+
+def test_label_repeating_caption_is_dropped():
+    """라벨이 자막 구절을 그대로 되풀이하면 버리고(동그라미·화살표는 글자만 뺀다), 자막 낱말을 엮은 이름만 남는다(이슈 #94)."""
+    scene = "봉지 안쪽은 ==알루미늄== 막이에요. 빛과 산소를 막아요"
+    data = {"marks": [{"type": "label", "x": 0.5, "y": 0.2, "text": "알루미늄", "at": 0.5, "target": "막"},
+                      {"type": "label", "x": 0.5, "y": 0.2, "text": "알루미늄 막", "at": 0.6, "target": "막"},
+                      {"type": "circle", "x": 0.5, "y": 0.5, "text": "봉지 안쪽", "at": 0.7, "target": "막"}]}
+    marks = writer.finish_annotations(data, 4.0, scene_text=scene)["marks"]
+    assert [(m["type"], m["text"]) for m in marks] == [("circle", "")]
+    combined = {"marks": [{"type": "label", "x": 0.5, "y": 0.2, "text": "산소 막", "at": 0.5, "target": "막"}]}
+    assert writer.finish_annotations(combined, 4.0, scene_text=scene)["marks"][0]["text"] == "산소 막"
+    assert writer.repeats_caption("빛과 산소", scene) and not writer.repeats_caption("", scene)
+
+
+def test_circle_size_follows_object():
+    """동그라미 r(물체 반지름, 그림 폭 비율)은 범위 안이면 남기고 그림에서 그 크기로 그린다(이슈 #94)."""
+    data = {"marks": [{"type": "circle", "x": 0.5, "y": 0.3, "r": 0.05, "target": "나사", "at": 0.5},
+                      {"type": "circle", "x": 0.5, "y": 0.3, "r": 0.9, "target": "다리", "at": 0.6}]}
+    marks = writer.finish_annotations(data, 4.0)["marks"]
+    assert marks[0]["r"] == 0.05 and "r" not in marks[1]  # 너무 크면 기본 크기
+    small, big = explain.circle_sprites("", 60)[0], explain.circle_sprites("", 200)[0]
+    assert small.image.width < big.image.width
+    assert explain.circle_sprites("", 5)[0].image.width >= explain.CIRCLE_MIN * 2  # 너무 작게는 안 그린다
+
+
+def test_prepare_marks_draws_nothing_on_card(tmp_path):
+    _font_or_skip()
+    job = _job(tmp_path, _picture(tmp_path / "card.png"))
+    camera, marks = explain.prepare_marks(job, GOOD, clip_render.scene_frames(3.0), card=True)
+    assert marks == [] and camera.still
+
+
+def test_marks_are_one_calm_red_with_same_band_height():
+    """표시 모양(이슈 #94): 진한 빨강 한 가지, 라벨·숫자 띠 높이는 글자와 상관없이 같고 글자는 띠 가운데."""
+    _font_or_skip()
+    short, long = explain.text_tag("막"), explain.text_tag("알루미늄 필름")
+    assert short.height == long.height == explain.TAG_HEIGHT and short.width < long.width
+    assert short.getpixel((2, explain.TAG_HEIGHT // 2)) == explain.RED
+    cells, _ = explain.counter_frames("약 30~40%")
+    assert {cell.height for cell in cells} == {explain.TAG_HEIGHT}
+    # 글자 잉크가 띠 위아래 가운데(위 여백과 아래 여백이 거의 같다)
+    white = [y for y in range(long.height) if any(long.getpixel((x, y))[:3] == (255, 255, 255)
+                                                   for x in range(0, long.width, 2))]
+    assert abs(white[0] - (long.height - 1 - white[-1])) <= 4
+    assert explain.text_tag("A" * 60) is None  # 한 줄에 안 들어가면 그 표시를 버린다(글자를 줄이지 않는다)
 
 
 def test_prompt_wraps_scene_text_as_data():
@@ -218,7 +287,7 @@ def test_marks_in_caption_band_are_moved_out_by_camera(tmp_path, size):
                       {"type": "arrow", "x": 0.6, "y": 0.6, "text": "", "at": 1.5}]}
     frames = clip_render.scene_frames(4.0)
     camera, marks = explain.prepare_marks(job, plan, frames, card=False)
-    assert [m.kind for m in marks] == ["circle", "arrow"]
+    assert [m.kind for m in marks] == ["circle", "arrow"]  # 일찍 나타나 띠에 걸리면 카메라가 다가간 뒤로 늦춘다
     for mark in marks:
         for n in (round(mark.at * clip_render.FPS), frames - 1):
             x, y = camera.screen(*mark.point, n)
@@ -372,7 +441,8 @@ def test_plan_marks_failure_renders_without_marks_and_stops_on_limit(tmp_path):
         raise RuntimeError("뜻밖의 오류")
 
     counts = sf_render.plan_marks(data, inputs, work, {}, broken)
-    assert counts["failed"] == 3 and calls[-1] == "card"  # Claude 밖의 뜻밖의 오류는 장면마다 따로, 렌더는 막지 않는다
+    assert counts["failed"] == 2 and calls[-2:] == ["", ""]  # 뜻밖의 오류는 장면마다 따로, 렌더는 막지 않는다
+    assert "card" not in calls  # 글자 카드는 묻지 않는다(이슈 #94: 카드에는 표시를 넣지 않는다)
 
     def slow(text, path, seconds, kind, timeout=None):
         calls.append("slow")
@@ -496,9 +566,9 @@ def test_real_render_job_plans_marks_and_logs(monkeypatch, caplog):
     with caplog.at_level("INFO", logger="worker"):
         result = jobs.render_video(data)
     path, seconds = result
-    assert (Path(get_settings().upload_dir) / path).is_file() and seconds == pytest.approx(4.5, abs=0.05)
-    assert asked == ["", "card"] and set(result.annotations) == {1, 2}
-    assert result.annotations[2]["focus"]["zoom"] == 1.0  # 카드는 확대하지 않는다
+    expected = 2.5 + 2.0  # 저장된 seconds 그대로(1.2배는 목소리 걸음이 저장 때 곱한다)
+    assert (Path(get_settings().upload_dir) / path).is_file() and seconds == pytest.approx(expected, abs=0.05)
+    assert asked == [""] and set(result.annotations) == {1}  # 글자 카드는 계획하지 않는다(이슈 #94)
     finished = next(r.getMessage() for r in caplog.records if "shortform render finished" in r.getMessage())
     assert "mark(s)" in finished and "ffmpeg peak" in finished
 

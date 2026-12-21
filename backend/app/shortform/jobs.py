@@ -27,6 +27,7 @@ from sqlalchemy.orm import Session
 from app import models
 from app.ai import shortform as writer
 from app.ai.base import AIError
+from app.clips.style_explain import SLOW
 from app.config import get_settings
 from app.db import SessionLocal
 from app.shortform import budget, factcheck, limits, providers, sources, states, voice
@@ -581,12 +582,14 @@ def clip_lengths(sf: models.Shortform) -> dict[int, float]:
 
 def unvoiced_seconds(scenes: list[dict] | None, clips: dict[int, float]) -> list[float]:
     """목소리 없이 만들 때 장면 길이: 영상 조각 장면은 조각 제 길이(60초 상한, 영상 만들기 render.timing과 같은 값),
-    그림·카드 장면은 글을 읽는 시간(voice.paced_seconds)."""
+    그림·카드 장면은 글을 읽는 시간(voice.paced_seconds) × SLOW(1.2, 이슈 #94: 전체 약 20% 느리게).
+    이 값이 장면 데이터(seconds)에 저장되고 영상 만들기·화면 장면 초·60초 알림·뮤즈 목소리 요청서가 모두 이 값을 쓴다
+    (PR #97 검토 1: 렌더에서만 곱하면 저장값과 영상 길이가 어긋났다). [영상 만들기]마다 글에서 다시 세므로 두 번 곱해지지 않는다."""
     paced = voice.paced_seconds(scenes)
     out = []
     for index, (scene, read) in enumerate(zip(scenes or [], paced), start=1):
         clip = clips.get(int(scene.get("n") or index), 0.0)
-        out.append(min(clip, limits.TOTAL_MAX) if clip > 0 else read)
+        out.append(min(clip, limits.TOTAL_MAX) if clip > 0 else round(read * SLOW, 2))
     return out
 
 
