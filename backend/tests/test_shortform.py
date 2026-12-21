@@ -280,7 +280,7 @@ def test_non_fake_ai_provider_fails_back_with_reason(client, monkeypatch):
     sf = _create(client)
     assert _run(sf["id"]) == models.SF_TOPIC_WAIT
     sf = _get(client, sf["id"])
-    assert "이슈 #2" in sf["error"] and sf["research"] == {} and sf["topic_approved_at"] is None
+    assert "Codex CLI" in sf["error"] and sf["research"] == {} and sf["topic_approved_at"] is None
     sf = _act(client, sf, "approve-topic", topic=sf["topic"], title=sf["title"])  # 주제는 남아 있어 다시 시작할 수 있다
     assert sf["status"] == models.SF_RESEARCH_QUEUED
 
