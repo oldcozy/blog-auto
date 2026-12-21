@@ -11,7 +11,7 @@ save/fail(잠근 행에 쓰기)을 채우고, 순서·로그인/한도 오류 �
 """
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from sqlalchemy import select, update
@@ -82,9 +82,13 @@ def wanted_gen_images(sf: models.Shortform) -> list[int]:
 
 
 def plan_assets(session: Session, sf: models.Shortform) -> None:
-    """장면마다 그림 줄을 만든다(이미 있으면 그대로). 글자 카드는 바로 done(그림은 영상 만들 때 그린다, 이슈 #3·#5),
-    AI 그림은 queued, 사용자가 올리는 것(영상 조각 upload_video·그림 upload)은 올릴 때 줄이 생긴다(이슈 #3)."""
+    """장면마다 그림 줄을 만든다(이미 있으면 그대로). 글자 카드는 바로 done이고 그 자리에서 그린다(실패하면 path가 비고
+    영상 만들 때 다시 그릴 수 있다, app/shortform/assets.py card_file), AI 그림은 queued, 사용자가 올리는 것(영상 조각
+    upload_video·그림 upload)은 올릴 때 줄이 생긴다(app/shortform/assets.py)."""
+    from app.shortform import assets  # assets가 이 파일을 부른다(순환 피하기)
+
     live = live_assets(sf)
+    new_cards: list[models.ShortformAsset] = []
     for index, scene in enumerate(sf.scenes or [], start=1):
         n = int(scene.get("n") or index)
         if n in live:
@@ -94,11 +98,15 @@ def plan_assets(session: Session, sf: models.Shortform) -> None:
         if kind in models.SF_ASSET_USER_KINDS:
             continue
         if kind == models.SF_ASSET_CARD:
-            sf.assets.append(models.ShortformAsset(scene_no=n, kind=kind, status=models.SF_ASSET_DONE, provider="sseobom"))
+            card = models.ShortformAsset(scene_no=n, kind=kind, status=models.SF_ASSET_DONE, provider="sseobom")
+            sf.assets.append(card)
+            new_cards.append(card)
         elif kind == models.SF_ASSET_GEN_IMAGE:
             sf.assets.append(models.ShortformAsset(scene_no=n, kind=kind, status=models.SF_ASSET_QUEUED,
                                                    prompt=str(visual.get("prompt") or "")[:4000], ai_generated=True))
     session.flush()
+    for card in new_cards:
+        assets.card_file(sf, card)
 
 
 def _next_queued_asset(sf: models.Shortform) -> models.ShortformAsset | None:
@@ -400,6 +408,14 @@ class Visual:
     def is_video(self) -> bool:
         return self.kind in models.SF_ASSET_VIDEO_KINDS
 
+    def plan(self, scene_seconds: float):
+        """영상 조각을 실제 장면 길이에 맞추는 계획(assets.VideoPlan: 짧으면 마지막 프레임 멈춤, 길면 앞부분만). 그림이면 None."""
+        if not self.is_video:
+            return None
+        from app.shortform import assets
+
+        return assets.plan_video(self.seconds, scene_seconds)
+
 
 @dataclass
 class RenderJob:
@@ -408,6 +424,7 @@ class RenderJob:
     visuals: dict  # 장면 번호 → Visual
     voice_path: str
     voice_words: list | None
+    plans: dict = field(default_factory=dict)  # 장면 번호 → assets.VideoPlan(영상 조각만, 대본의 장면 길이 기준)
 
 
 def render_video(data: RenderJob) -> tuple[str, float]:
@@ -423,8 +440,11 @@ class RenderStep(Step):
         missing = missing_pictures(sf)
         if missing:
             raise StepRefused(f"그림·영상이 없는 장면이 있어요: {', '.join(map(str, missing))}")
+        from app.shortform import assets
+
         visuals = {n: Visual(asset.kind, asset.path, asset.seconds) for n, asset in live_assets(sf).items()}
-        return RenderJob(sf.id, list(sf.scenes or []), visuals, sf.voice_path, sf.voice_words)
+        return RenderJob(sf.id, list(sf.scenes or []), visuals, sf.voice_path, sf.voice_words,
+                         plans=assets.render_plans(sf))
 
     def call(self, data: RenderJob):
         return render_video(data)

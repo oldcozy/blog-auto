@@ -1,0 +1,127 @@
+"""숏폼 글자·숫자 카드(visual.kind = card, 이슈 #75). 1080×1920 세로 그림 한 장.
+
+- 그림 속 글자는 AI가 만들지 않는다(설계 6-5). 연도·수치·이름·짧은 문구는 써봄이 이 카드로 그린다.
+- 큰 글자(숫자·연도·짧은 문구)는 아주 굵은 제목 글꼴(검은고딕), 작은 글자는 클립 자막과 같은 굵은 본문 글꼴(나눔스퀘어 B).
+  검은고딕에 없는 글자가 있으면 큰 글자도 굵은 본문 글꼴로 그린다.
+- 자막이 화면 가운데 55~60% 높이에 얹히므로(레퍼런스 실측, 이슈 #67 [메인]) 카드 글자는 그보다 위(25~48%)에 둔다.
+- 카드 문구: 사람이 적은 것(asset.prompt, 첫 줄 = 큰 글자, 둘째 줄 = 작은 글자)이 먼저. 없으면 장면에 이어진 사실 중
+  숫자·연도(값 + 단위), 그것도 없으면 장면 글의 ==강조== 낱말, 그것도 없으면 장면 글.
+"""
+
+from dataclasses import dataclass
+from pathlib import Path
+
+from PIL import Image, ImageDraw
+
+from app import drawing
+from app.clips import richtext
+from app.clips.scenes import strip_marks
+
+WIDTH, HEIGHT = 1080, 1920
+BG_TOP = (24, 26, 33)
+BG_BOTTOM = (8, 9, 12)
+INK = (255, 255, 255)
+SUB_INK = (205, 208, 216)
+ACCENT = (255, 205, 64)
+MAIN_MAX = 26  # 큰 글자 글자 수 상한(넘으면 줄임)
+SUB_MAX = 60
+MAIN_TOP, MAIN_BOTTOM = 0.25, 0.44  # 큰 글자를 둘 높이(화면 비율)
+SUB_TOP = 0.45
+SIDE = 90  # 좌우 여백(px)
+NUMBER_KINDS = ("number", "year")
+
+
+@dataclass(frozen=True)
+class CardText:
+    main: str
+    sub: str = ""
+
+    def as_prompt(self) -> str:
+        """asset.prompt에 넣는 꼴(첫 줄 큰 글자, 둘째 줄 작은 글자)."""
+        return self.main + ("\n" + self.sub if self.sub else "")
+
+
+def _plain(text: str) -> str:
+    return " ".join(strip_marks(str(text or "")).replace(" / ", " ").replace("/", " ").split())
+
+
+def from_prompt(prompt: str) -> CardText | None:
+    lines = [line.strip() for line in str(prompt or "").splitlines() if line.strip()]
+    if not lines:
+        return None
+    return CardText(lines[0][:MAIN_MAX], " ".join(lines[1:])[:SUB_MAX])
+
+
+def default_text(scene: dict, research: dict | None) -> CardText:
+    """사람이 적은 문구가 없을 때 장면에서 고른 카드 문구."""
+    text = str(scene.get("text") or "")
+    claim_ids = set(scene.get("claim_ids") or [])
+    for claim in (research or {}).get("claims") or []:
+        if not isinstance(claim, dict) or claim.get("id") not in claim_ids or claim.get("kind") not in NUMBER_KINDS:
+            continue
+        value = str(claim.get("value") or "").strip()
+        if value:
+            unit = str(claim.get("unit") or "").strip()
+            return CardText((value + unit)[:MAIN_MAX], _plain(text)[:SUB_MAX])
+    if "==" in text:
+        parts = text.split("==")
+        marked = [part.strip() for index, part in enumerate(parts) if index % 2 == 1 and part.strip()]
+        if marked and len(parts) % 2 == 1:
+            return CardText(_plain(marked[0])[:MAIN_MAX], _plain(text)[:SUB_MAX])
+    return CardText(_plain(text)[:MAIN_MAX] or "…")
+
+
+def card_text(scene: dict, research: dict | None, prompt: str = "") -> CardText:
+    return from_prompt(prompt) or default_text(scene, research)
+
+
+def _main_font(text: str) -> str:
+    display = richtext.display_font()
+    if all(richtext.has_glyph(display, ch) for ch in text):
+        return display
+    return richtext.strong_font()
+
+
+def _background() -> Image.Image:
+    top = Image.new("RGB", (1, 2))
+    top.putpixel((0, 0), BG_TOP)
+    top.putpixel((0, 1), BG_BOTTOM)
+    return top.resize((WIDTH, HEIGHT), Image.Resampling.BILINEAR)
+
+
+def _draw_lines(draw: ImageDraw.ImageDraw, lines: list[str], font, top: float, fill, gap: float = 0.12) -> float:
+    """가운데 맞춤으로 줄을 쓰고 마지막 줄 아래 y를 돌려준다."""
+    y = top
+    for line in lines:
+        left, upper, right, lower = draw.textbbox((0, 0), line, font=font)
+        draw.text(((WIDTH - (right - left)) / 2 - left, y - upper), line, font=font, fill=fill)
+        y += (lower - upper) + font.size * gap
+    return y
+
+
+def render(text: CardText) -> Image.Image:
+    """카드 한 장(1080×1920 RGB)."""
+    image = _background()
+    draw = ImageDraw.Draw(image)
+    main = drawing.clean_text(text.main) or "…"
+    main_font_path = _main_font(main)
+    max_w = WIDTH - SIDE * 2
+    lines, font = drawing.fit_text(main, main_font_path, max_w, 230, 90, max_lines=2)
+    block_w, block_h = drawing.block_size(lines, font)
+    room = (MAIN_BOTTOM - MAIN_TOP) * HEIGHT
+    top = MAIN_TOP * HEIGHT + max(0.0, (room - block_h) / 2)
+    bottom = _draw_lines(draw, lines, font, top, INK)
+    bar_w = min(block_w, 360)
+    bar_y = bottom + 18
+    draw.rounded_rectangle(((WIDTH - bar_w) / 2, bar_y, (WIDTH + bar_w) / 2, bar_y + 12), radius=6, fill=ACCENT)
+    sub = drawing.clean_text(text.sub)
+    if sub:
+        sub_lines, sub_font = drawing.fit_text(sub, richtext.strong_font(), max_w, 64, 40, max_lines=2)
+        _draw_lines(draw, sub_lines, sub_font, max(SUB_TOP * HEIGHT, bar_y + 60), SUB_INK, gap=0.25)
+    return image
+
+
+def save(text: CardText, path: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    render(text).save(path, "PNG", optimize=True)
+    return path
