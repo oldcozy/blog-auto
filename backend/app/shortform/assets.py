@@ -5,8 +5,9 @@
 
 - 장면 하나에 살아 있는 것은 하나(그림 upload, 영상 조각 upload_video, 글자 카드 card, AI 그림 gen_image). 바꾸면 예전 줄은
   rejected로 남기고(비용 기록과 짝), 사용자가 올린 파일·카드 파일은 지운다(AI 그림 파일은 둔다).
-- 그림·영상을 바꿀 수 있는 때(EDIT_STATES): 승인 ② 뒤 사람 차례인 '그림·목소리 고르기', 그리고 영상 확인·완성.
-  영상 확인·완성에서 바꾸면 '그림·목소리 고르기'로 돌아가 승인 ③만 풀린다(이슈 #75 [메인] 댓글, states.move가 지움).
+- 그림·영상을 바꿀 수 있는 때(EDIT_STATES): 승인 ② 뒤 사람 차례인 '그림·목소리 고르기', 그리고 영상 확인.
+  영상 확인에서 바꾸면 '그림·목소리 고르기'로 돌아가 승인 ③만 풀리고 예전 영상·오류를 비운다(이슈 #75 [메인] 댓글).
+  완성(approved)된 편은 바꿀 수 없다(409, 목소리 #80 _voice_editable과 같은 정책).
 - 올릴 때 검사: 형식(그림 jpg/png/webp, 영상 mp4/mov/webm, 확장자 + 파일 머리), 크기(클립 업로드와 같은 값,
   app/clips/media.py PHOTO_MAX_MB·MEDIA_MAX_MB), 영상은 ffprobe로 길이·해상도(회전 반영)를 읽는다.
   세로가 아니거나 1080×1920보다 작으면 받기는 하되 경고(quality_warnings)를 남긴다.
@@ -42,7 +43,7 @@ META_KEY = "asset_meta"
 STYLE_KEY = "visual_style"
 STYLE_MAX = 500
 CHUNK = clip_media.CHUNK
-EDIT_STATES = (models.SF_VOICE_WAIT, models.SF_FINAL_REVIEW, models.SF_APPROVED)
+EDIT_STATES = (models.SF_VOICE_WAIT, models.SF_FINAL_REVIEW)
 
 SMALL_WARNING = "해상도가 {w}×{h}로 1080×1920보다 작아 흐릴 수 있어요"
 NOT_VERTICAL_WARNING = "세로(9:16) {what}이 아니에요({w}×{h}). 화면에 꽉 차지 않거나 잘릴 수 있어요"
@@ -69,18 +70,22 @@ def edit_refusal(sf: models.Shortform) -> str:
         return ""
     if sf.status == models.SF_CANCELLED:
         return "그만둔 숏폼은 바꿀 수 없어요"
+    if sf.status == models.SF_APPROVED:
+        return "완성된 숏폼은 그림·영상을 바꿀 수 없어요"
     if sf.status not in states.AFTER_SCRIPT:
         return "대본·사실을 승인한 뒤에 그림·영상을 올릴 수 있어요"
     return f"지금 상태({states.label(sf.status)})에서는 그림·영상을 바꿀 수 없어요. 끝나길 기다리거나 되돌린 뒤 바꿔 주세요"
 
 
 def reopen(sf: models.Shortform) -> None:
-    """영상 확인·완성에서 그림을 바꾸면 '그림·목소리 고르기'로(승인 ③만 풀린다)."""
+    """영상 확인에서 그림을 바꾸면 '그림·목소리 고르기'로(승인 ③만 풀린다). 그 영상은 이제 맞지 않으므로 영상·오류를 비운다."""
     if sf.status != models.SF_VOICE_WAIT:
         try:
             states.move(sf, models.SF_VOICE_WAIT)
         except states.StateError as exc:
             raise AssetError(str(exc), 409)
+        sf.video_path, sf.video_seconds = "", 0.0
+        sf.error = ""
 
 
 def scene_of(sf: models.Shortform, n: int) -> dict:

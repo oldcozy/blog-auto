@@ -18,7 +18,6 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app import agent_common, logins, models, worker_state
-from app.shortform import states as shortform_states
 from app.timeutil import as_utc, now
 
 
@@ -26,8 +25,8 @@ def busy_jobs(session: Session) -> dict[str, int]:
     """지금 하고 있어서 중간에 끊기면 다시 해야 하는 일의 수(종류별). 기다리는 일(queued)은 세지 않는다.
 
     - Aside 작업: 연결기가 맡아 실행 중인 것(상태 이름은 각 기능의 claim과 같다).
-    - 숏폼: 워커가 하는 중인 걸음(app/shortform/states.py WORKING: *_working·researching·scripting·checking·rendering).
-      워커가 살아 있을 때만 센다(죽은 워커가 남긴 줄은 워커를 다시 띄워야 풀린다).
+    - 숏폼 걸음은 워커 칸이 덮는다(걸음마다 _Heartbeat로 '작성 중'을 남긴다). 표의 *_working으로 따로 세지 않는다:
+      걸음이 예외로 끝나 하는 중 상태가 남으면 배포가 그것을 기다리다 실패한다(이슈 #75 [메인] PR #82 검토).
     - 워커 작업(글·카드뉴스·맞춤법 검토·후기 첨삭): 워커가 30초 안에 '작성 중'을 남겼으면 1.
       후기 첨삭은 대기와 진행이 같은 상태(polishing)라 표로는 가릴 수 없고, 워커가 쉬는 동안(한도 초과)에도 남는다.
     """
@@ -44,10 +43,6 @@ def busy_jobs(session: Session) -> dict[str, int]:
                        models.ProductReview.claim_token != ""),
     }
     worker = worker_state.read(session)
-    # 숏폼 걸음(주제·조사·대본·검증·그림 한 장·목소리·영상, *_working·rendering). 끊기면 다시 하는데 그림 한 장은
-    # 돈이 들 수 있다(PR #72 5절). 워커가 살아 있을 때만 센다: 워커가 죽어 '하는 중'으로 남은 줄은 워커를 다시 띄워야
-    # recover가 대기로 돌리므로, 그것을 기다리면 배포가 끝나지 않는다. 워커 칸과 겹쳐 셀 수 있다(배포는 합이 0이 되길 기다린다)
-    jobs["숏폼"] = count(models.Shortform, models.Shortform.status.in_(shortform_states.WORKING)) if worker["alive"] else 0
     jobs["워커"] = 1 if worker["alive"] and worker["state"] == models.WORKER_WORKING else 0
     return jobs
 

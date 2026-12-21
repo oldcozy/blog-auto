@@ -87,28 +87,12 @@ def test_cli_prints_total_first(rows, capsys):
     assert any(line.startswith("워커:") for line in lines[1:])
 
 
-def test_shortform_working_steps_are_busy(rows):
-    """숏폼 걸음(하는 중 *_working·researching·scripting·checking·rendering)은 배포가 기다린다. 대기·사람 차례는 세지 않는다(이슈 #75)."""
-    from app.shortform import states
-
+def test_shortform_left_working_does_not_block_deploy(rows):
+    """숏폼 걸음은 워커 칸이 덮는다. 걸음이 예외로 끝나 '하는 중' 상태가 표에 남아도 배포가 기다리지 않는다(이슈 #75)."""
     worker_state.beat(models.WORKER_IDLE)
-    before = _busy()["숏폼"]
-    for status in (*states.QUEUED, *states.HUMAN, models.SF_APPROVED, models.SF_CANCELLED):
-        _add(rows, models.Shortform(status=status, options={}))
-    assert _busy()["숏폼"] == before
-    for status in states.WORKING:
-        _add(rows, models.Shortform(status=status, options={}))
-    assert models.SF_RENDERING in states.WORKING and models.SF_ASSETS_WORKING in states.WORKING
-    assert _busy()["숏폼"] - before == len(states.WORKING)
-
-
-def test_shortform_rows_left_by_dead_worker_do_not_block_deploy(rows, monkeypatch):
-    """워커가 죽어 '하는 중'으로 남은 숏폼은 세지 않는다(워커를 다시 띄워야 recover가 풀므로 기다리면 배포가 끝나지 않는다)."""
-    from app.shortform import states
-
-    worker_state.beat(models.WORKER_IDLE)
-    before = _busy()["숏폼"]
+    before = _busy()
     _add(rows, models.Shortform(status=models.SF_RENDERING, options={}))
-    assert _busy()["숏폼"] == before + 1
-    monkeypatch.setattr(worker_state, "ALIVE_SECONDS", -1)
-    assert _busy()["숏폼"] == 0 and states.WORKING
+    _add(rows, models.Shortform(status=models.SF_ASSETS_WORKING, options={}))
+    assert _busy() == before
+    worker_state.beat(models.WORKER_WORKING, "숏폼 1 영상 만드는 중")
+    assert _busy()["워커"] == 1

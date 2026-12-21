@@ -144,6 +144,12 @@ def _asset_row(asset_id: int) -> models.ShortformAsset:
         return row
 
 
+def _files(shortform_id: int) -> set[str]:
+    """숏폼 폴더의 파일 이름(SQLite는 지운 id를 다시 쓰므로 앞 시험의 파일이 남아 있을 수 있어 전후를 비교한다)."""
+    folder = jobs.shortform_dir(shortform_id)
+    return {p.name for p in folder.iterdir()} if folder.is_dir() else set()
+
+
 def _other_user_id() -> int:
     with SessionLocal() as session:
         user = session.scalar(select(models.User).where(models.User.username == "sfother"))
@@ -201,6 +207,7 @@ def test_upload_image_replace_and_remove(client):
 
 def test_upload_rejects_bad_files(client, monkeypatch):
     sf = _voice_wait(client)
+    files_before = _files(sf["id"])
     assert "jpg·png·webp" in _upload(client, sf, 1, "anim.gif", b"GIF89a....", 415)["detail"]
     assert _upload(client, sf, 1, "noext", b"abc", 415)
     assert _upload(client, sf, 1, "broken.png", b"not an image", 415)
@@ -214,8 +221,7 @@ def test_upload_rejects_bad_files(client, monkeypatch):
     assert _upload(client, sf, 99, "a.png", _image(), 404)
     sf = _get(client, sf["id"])
     assert all(a["kind"] == models.SF_ASSET_CARD for a in sf["assets"])  # 바뀐 것 없음
-    leftovers = [p.name for p in jobs.shortform_dir(sf["id"]).iterdir() if not p.name.endswith(".png")]
-    assert leftovers == []  # 받다 실패한 파일(.part·.jpg)은 남지 않는다
+    assert _files(sf["id"]) == files_before  # 받다 실패한 파일(.part·.jpg)은 남지 않는다
 
 
 def test_upload_rules_owner_stale_and_state(client):
@@ -256,32 +262,48 @@ def test_upload_only_after_script_approval(client):
     assert "그만둔" in _act(client, _get(client, sf["id"]), "visual-style", 409, text="수채")["detail"]
 
 
-def test_changing_picture_after_final_review_unlocks_only_final_approval(client, monkeypatch):
-    """영상 확인·완성에서 그림을 바꾸거나 빼거나 카드로 바꾸면 '그림·목소리 고르기'로 돌아가 승인 ③만 풀린다(이슈 #75 [메인])."""
+def test_changing_picture_in_final_review_goes_back_and_clears_video(client, monkeypatch):
+    """영상 확인에서 그림을 바꾸거나 카드로 바꾸거나 빼면 '그림·목소리 고르기'로 돌아가 승인 ③만 풀리고(①② 그대로),
+    이제 맞지 않는 예전 영상(video_path)과 오류를 비운다(이슈 #75 [메인] PR #82 검토 3번)."""
     sf = _voice_wait(client)
     _set(sf["id"], voice_path="shortforms/x/voice.m4a")
     monkeypatch.setattr(jobs, "render_video", lambda data: ("shortforms/x/video.mp4", 30.0))
     for action in ("upload", "card", "remove"):
         sf = _act(client, _get(client, sf["id"]), "render")
         assert _run(sf["id"]) == models.SF_FINAL_REVIEW
-        sf = _act(client, _get(client, sf["id"]), "approve-final")
-        assert sf["status"] == models.SF_APPROVED and sf["final_approved_at"]
+        _set(sf["id"], error="예전 오류", final_approved_at=None)
+        sf = _get(client, sf["id"])
+        assert sf["has_video"] and sf["video_seconds"] == 30.0
         if action == "upload":
             sf = _upload(client, sf, 1, "a.png", _image())
         elif action == "card":
             sf = _act(client, sf, "scenes/1/card", main="1973년")
         else:
             sf = _act(client, sf, "scenes/2/remove")
-            sf = _act(client, sf, "scenes/2/card")  # 다시 채워 다음 차례로
-        assert sf["status"] == models.SF_VOICE_WAIT
-        assert sf["final_approved_at"] is None
+        assert sf["status"] == models.SF_VOICE_WAIT and sf["final_approved_at"] is None
         assert sf["script_approved_at"] and sf["topic_approved_at"]  # ①②는 그대로
+        assert not sf["has_video"] and sf["video_seconds"] == 0 and sf["error"] == ""
+        if action == "remove":
+            sf = _act(client, sf, "scenes/2/card")  # 다시 채워 다음 차례로
 
-    # 영상 확인(승인 ③ 전)에서 바꿔도 그림·목소리 고르기로
+
+def test_approved_shortform_pictures_are_locked(client, monkeypatch):
+    """완성(approved)된 편은 그림·영상을 바꿀 수 없다(409, 목소리 #80과 같은 정책). 상태·승인 ③·영상은 그대로."""
+    sf = _voice_wait(client)
+    _set(sf["id"], voice_path="shortforms/x/voice.m4a")
+    monkeypatch.setattr(jobs, "render_video", lambda data: ("shortforms/x/video.mp4", 30.0))
     sf = _act(client, _get(client, sf["id"]), "render")
     assert _run(sf["id"]) == models.SF_FINAL_REVIEW
-    sf = _upload(client, _get(client, sf["id"]), 3, "a.png", _image())
-    assert sf["status"] == models.SF_VOICE_WAIT and sf["final_approved_at"] is None
+    sf = _act(client, _get(client, sf["id"]), "approve-final")
+    assert sf["status"] == models.SF_APPROVED
+    files_before = _files(sf["id"])
+    assert "완성된" in _upload(client, sf, 1, "a.png", _image(), 409)["detail"]
+    assert "완성된" in _act(client, sf, "scenes/1/card", 409, main="1973년")["detail"]
+    assert "완성된" in _act(client, sf, "scenes/1/remove", 409)["detail"]
+    after = _get(client, sf["id"])
+    assert after["status"] == models.SF_APPROVED and after["final_approved_at"] and after["has_video"]
+    assert after["updated_at"] == sf["updated_at"] and after["assets"] == sf["assets"]
+    assert _files(sf["id"]) == files_before  # 받은 파일도 남지 않음
 
 
 def test_style_does_not_change_approvals(client, monkeypatch):
