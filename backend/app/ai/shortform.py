@@ -501,6 +501,11 @@ def fake_script(topic: str, research_data: dict) -> str:
 
 # ---------- ④ 검증(다른 모델) ----------
 
+def _data(value, limit: int) -> str:
+    """웹에서 온 글을 지시문에 넣을 때: 자료 감싸기(<< >>)를 깨지 못하게 꺾쇠를 다른 글자로 바꾼다."""
+    return _text(value, limit).replace("<", "‹").replace(">", "›")
+
+
 def build_check_prompt(research_data: dict, scenes: list[dict]) -> str:
     sources = {str(s.get("id")): s for s in (research_data or {}).get("sources") or [] if isinstance(s, dict)}
     claim_blocks = []
@@ -509,11 +514,11 @@ def build_check_prompt(research_data: dict, scenes: list[dict]) -> str:
             continue
         value = f"{claim.get('value') or ''}{claim.get('unit') or ''}".strip()
         lines = [f"{claim.get('id')} [{CLAIM_KIND_LABELS.get(claim.get('kind'), '그 밖')}·{claim.get('basis') or '-'}] "
-                 f"값: {value or '-'} — {_text(claim.get('text'), 200)}"]
+                 f"값: {_data(value, 80) or '-'} — {_data(claim.get('text'), 200)}"]
         for item in claim.get("evidence") or []:
             source = sources.get(str(item.get("source_id"))) or {}
-            lines.append(f"  · 출처 {item.get('source_id')} ({_text(source.get('org'), 60)} / {source.get('kind') or '-'}) "
-                         f"적힌 값: {_text(item.get('value'), 60) or '-'} · 구절: <<{_text(item.get('quote'), 300)}>>")
+            lines.append(f"  · 출처 {item.get('source_id')} ({_data(source.get('org'), 60)} / {source.get('kind') or '-'}) "
+                         f"적힌 값: {_data(item.get('value'), 60) or '-'} · 구절: <<{_data(item.get('quote'), 300)}>>")
         claim_blocks.append("\n".join(lines))
     scene_lines = "\n".join(
         f"{s.get('n')}. {plain_text(str(s.get('text') or ''))} (사실: {', '.join(s.get('claim_ids') or []) or '없음'})"
@@ -535,9 +540,12 @@ def build_check_prompt(research_data: dict, scenes: list[dict]) -> str:
    note에 까닭을 한 문장(60자 안쪽)으로.
 2. 대본 장면 중 사실보다 센 표현(최초·유일·가장·항상·무조건 등), 사실을 바꿔 말한 곳, 사실 목록에 없는 주장을 찾아 scenes에 적습니다.
    문제없는 장면은 적지 않습니다.
+3. 대본 장면마다 그 장면 내용이 기대는 사실 번호를 uses에 적습니다. 장면 옆에 적힌 번호와 상관없이 내용으로 판단합니다.
+   어느 사실에도 기대지 않는 장면은 적지 않습니다.
 
 [답 형식] JSON 하나만:
-{{"claims": [{{"id": "c1", "verdict": "match", "note": "..."}}], "scenes": [{{"n": 3, "problem": "..."}}]}}
+{{"claims": [{{"id": "c1", "verdict": "match", "note": "..."}}], "scenes": [{{"n": 3, "problem": "..."}}],
+ "uses": [{{"n": 2, "claim_ids": ["c1"]}}]}}
 """
 
 
@@ -561,12 +569,26 @@ def finish_check(data: dict, claim_ids: set[str]) -> dict:
             except (TypeError, ValueError):
                 continue
             scenes.append({"n": n, "problem": _text(item.get("problem"), 200)})
-    return {"claims": claims, "scenes": scenes}
+    uses = []
+    for item in data.get("uses") if isinstance(data.get("uses"), list) else []:
+        if not isinstance(item, dict) or not isinstance(item.get("claim_ids"), list):
+            continue
+        try:
+            n = int(item.get("n"))
+        except (TypeError, ValueError):
+            continue
+        ids = list(dict.fromkeys(str(c) for c in item["claim_ids"] if str(c) in claim_ids))
+        if ids:
+            uses.append({"n": n, "claim_ids": ids})
+    return {"claims": claims, "scenes": scenes, "uses": uses}
 
 
 def check(research_data: dict, scenes: list[dict], ask=None) -> dict:
     claim_ids = {str(c.get("id")) for c in (research_data or {}).get("claims") or [] if isinstance(c, dict)}
     if _fake() and ask is None:
-        return {"claims": [{"id": cid, "verdict": "match", "note": "가짜 검증"} for cid in sorted(claim_ids)], "scenes": []}
+        uses = [{"n": int(s.get("n") or i), "claim_ids": [str(c) for c in s.get("claim_ids") or [] if str(c) in claim_ids]}
+                for i, s in enumerate(scenes or [], start=1)]
+        return {"claims": [{"id": cid, "verdict": "match", "note": "가짜 검증"} for cid in sorted(claim_ids)],
+                "scenes": [], "uses": [u for u in uses if u["claim_ids"]]}
     return _ask_twice(build_check_prompt(research_data, scenes), lambda data: finish_check(data, claim_ids), ask,
                       what="검증 결과")

@@ -95,8 +95,38 @@ def resolve(host: str, port: int) -> list[str]:
     try:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except socket.gaierror as exc:
-        raise _Missing(f"주소 이름을 찾을 수 없어요({host})") from exc
+        if exc.errno == socket.EAI_NONAME:  # 없는 이름 → 지어낸 주소일 수 있다(빨강)
+            raise _Missing(f"주소 이름을 찾을 수 없어요({host})") from exc
+        # 일시 실패(EAI_AGAIN 등)는 주소가 있을 수 있다(노랑)
+        raise OSError(f"주소 이름을 지금 확인하지 못했어요({host}, {exc.strerror or exc})") from exc
     return list(dict.fromkeys(info[4][0] for info in infos))
+
+
+def _within(resolver: Resolver, deadline: float) -> Resolver:
+    """이름 풀기도 전체 마감 안에서만 기다린다(getaddrinfo는 시간 제한이 없어 따로 돌린다)."""
+
+    def bounded(host: str, port: int) -> list[str]:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError("시간 초과")
+        box: dict = {}
+
+        def work():
+            try:
+                box["ips"] = resolver(host, port)
+            except BaseException as exc:  # noqa: BLE001 — 부른 쪽 스레드에서 다시 던진다
+                box["error"] = exc
+
+        thread = threading.Thread(target=work, daemon=True, name="shortform-dns")
+        thread.start()
+        thread.join(left)
+        if thread.is_alive():
+            raise TimeoutError("주소 이름 확인 시간 초과")  # 남은 스레드는 데몬이라 결과를 버리고 끝난다
+        if "error" in box:
+            raise box["error"]
+        return box["ips"]
+
+    return bounded
 
 
 def check_url(url: str, resolver: Resolver = resolve, allow_ip: Callable[[str], bool] = is_public_ip):
@@ -260,7 +290,7 @@ def fetch(url: str, *, resolver: Resolver = resolve, allow_ip: Callable[[str], b
     expired = threading.Event()
     try:
         for hop in range(max_redirects + 1):
-            scheme, host, port, target, ip = check_url(current, resolver, allow_ip)
+            scheme, host, port, target, ip = check_url(current, _within(resolver, deadline), allow_ip)
             left = deadline - time.monotonic()
             if left <= 0:
                 raise TimeoutError("시간 초과")
@@ -382,7 +412,8 @@ def open_sources(research: dict, fetcher: Fetcher | None = None) -> dict:
         except Exception as exc:  # 출처 하나 때문에 검증 전체를 버리지 않는다
             page = Page(str(source.get("url") or ""), fail=FAIL_ERROR, error=f"열지 못했어요({type(exc).__name__})")
         source.update(opened=page.opened, fail=page.fail, error=page.error, status=page.status,
-                      read_at=_now().isoformat(), truncated=page.truncated)
+                      read_at=_now().isoformat(), truncated=page.truncated,
+                      final_url=page.final_url)  # redirect 뒤 실제로 읽은 주소(도메인·약한 출처 판단은 이것으로)
         texts[sid] = page.text if page.opened and page.fail != FAIL_NOT_TEXT else None
     claims = []
     for claim in research.get("claims") or []:

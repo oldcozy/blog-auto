@@ -188,7 +188,9 @@ def test_green_needs_two_domains_found_quotes_and_model_match():
     ([("s2", "a", "1973", True), ("s6", "b", "1973", True)], YELLOW, "2차 자료"),
     ([("s1", "a", "1973", True), ("s2", "b", "1973", False)], YELLOW, "구절"),  # 구절을 못 찾음
     ([("s1", "a", "1973", True), ("s5", "b", "1973", None)], YELLOW, "열어 보지 못했어요"),  # 막힘·시간 초과
-    ([("s1", "a", "1973", True), ("s4", "b", "1973", None)], RED, "열리지 않아요"),  # 404: 지어낸 주소일 수 있다
+    ([("s4", "b", "1973", None)], RED, "열리지 않아요"),  # 근거가 전부 404: 지어낸 주소일 수 있다
+    ([("s1", "a", "1973", True), ("s4", "b", "1973", None)], YELLOW, "2개가 안 돼요"),  # 404 하나는 빼고 나머지로
+    ([("s2", "a", "1973", True), ("s4", "b", "1973", None)], YELLOW, "열리지 않아요"),  # 남은 게 2차 자료뿐이면 노랑
     ([("s1", "a", "1973", True), ("s2", "b", "1975년", True)], RED, "값이 달라요"),
     ([("s3", "a", "1973", True)], RED, "인정하는 출처"),  # 나무위키만(종류를 백과로 적어도 도메인으로 내린다)
     ([], RED, "출처가 없어요"),
@@ -506,3 +508,68 @@ def test_open_sources_survives_a_broken_fetcher():
 
     opened = sources.open_sources(research, broken)
     assert opened["sources"][0]["fail"] == sources.FAIL_ERROR and opened["claims"][0]["evidence"][0]["found"] is None
+
+
+# ---------- 12-21 [메인] 검토 ----------
+
+@pytest.mark.parametrize("text", ["만년필로 썼어요", "만년설이 녹아요", "백년초 주스", "천년고도 경주", "백년가게로 뽑혔어요"])
+def test_numberless_words_with_nyeon_are_not_years(text):
+    assert extract(text) == []
+
+
+def test_numberless_thousand_years_with_space_is_still_years():
+    assert (_q("천 년 동안").value, _q("천 년 동안").unit) == (1000, "years")
+
+
+def test_one_missing_source_is_dropped_when_others_confirm():
+    claim = _claim(("s1", "1973년 준공", "1973", True), ("s2", "73년에 준공된", "1973년", True), ("s4", "x", "1973", None))
+    assert _color(claim) == (GREEN, [])
+
+
+def test_domain_and_weak_source_use_final_url():
+    sources_ = {
+        "a": {"id": "a", "url": "https://short.example/1", "final_url": "https://namu.wiki/w/x", "kind": "public",
+              "opened": True, "fail": ""},
+        "b": {"id": "b", "url": "https://go.example/2", "final_url": "https://www.example.go.kr/a", "kind": "public",
+              "opened": True, "fail": ""},
+        "c": {"id": "c", "url": "https://other.example/3", "final_url": "https://www.example.go.kr/b", "kind": "public",
+              "opened": True, "fail": ""},
+    }
+    assert factcheck.weak_source(sources_["a"]) and not factcheck.weak_source(sources_["b"])
+    claim = {"id": "c1", "text": "1973년", "kind": "year", "value": "1973", "unit": "년",
+             "evidence": [{"source_id": "b", "quote": "1973년 준공 기록", "value": "1973", "found": True},
+                          {"source_id": "c", "quote": "73년 준공 다른 기록", "value": "1973", "found": True}]}
+    color, reasons = factcheck.color_claim(claim, sources_, MATCH, [])
+    assert color == YELLOW and any("2개가 안 돼요" in r for r in reasons)  # 둘 다 실제로는 같은 곳(example.go.kr)
+
+
+def test_open_sources_keeps_final_url():
+    research = {"sources": [{"id": "s1", "url": "https://a.example/1"}], "claims": []}
+    page = sources.Page("https://a.example/1", final_url="https://b.example/2", status=200, text="글")
+    assert sources.open_sources(research, lambda url: page)["sources"][0]["final_url"] == "https://b.example/2"
+
+
+def _gai(errno):
+    def raise_(*args, **kwargs):
+        raise sources.socket.gaierror(errno, "dns")
+    return raise_
+
+
+def test_dns_no_name_is_missing_but_temporary_failure_is_error(monkeypatch):
+    monkeypatch.setattr(sources.socket, "getaddrinfo", _gai(sources.socket.EAI_NONAME))
+    page = sources.fetch("https://made-up.example/x")
+    assert page.fail == sources.FAIL_MISSING
+    monkeypatch.setattr(sources.socket, "getaddrinfo", _gai(sources.socket.EAI_AGAIN))
+    page = sources.fetch("https://flaky.example/x")
+    assert page.fail == sources.FAIL_ERROR and "지금 확인하지 못했어요" in page.error
+
+
+def test_dns_lookup_counts_against_the_deadline():
+    def slow(host, port):
+        time.sleep(3)
+        return ["93.184.216.34"]
+
+    started = time.monotonic()
+    page = sources.fetch("https://slow-dns.example/x", resolver=slow, timeout=0.5)
+    assert time.monotonic() - started < 2
+    assert page.fail == sources.FAIL_ERROR

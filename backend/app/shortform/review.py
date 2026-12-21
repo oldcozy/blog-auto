@@ -31,8 +31,11 @@ def script_blockers(sf: models.Shortform) -> list[str]:
     reasons = []
     if not sf.scenes:
         reasons.append("대본이 없어요")
-    items = [c for c in claims(sf) if c.get("used") is not False]  # 대본이 쓰지 않는 사실은 막지 않는다
-    red = sum(1 for c in items if c.get("color") == RED)
+    every = claims(sf)
+    items = [c for c in every if c.get("used") is not False]  # 대본이 쓰지 않는 사실은 막지 않는다
+    # 다른 모델이 '불일치'로 본 빨강은 쓰든 안 쓰든 막는다(12-21 [메인] 검토 3)
+    red = sum(1 for c in every if c.get("color") == RED
+              and (c.get("used") is not False or (c.get("model") or {}).get("verdict") == factcheck.MISMATCH))
     yellow = sum(1 for c in items if c.get("color") == YELLOW and not c.get("confirmed"))
     unchecked = sum(1 for c in items if c.get("color") not in (GREEN, YELLOW, RED))
     if red:

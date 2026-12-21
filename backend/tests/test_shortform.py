@@ -275,8 +275,9 @@ def test_candidates_are_optional_and_can_be_skipped(client):
 
 
 def test_non_fake_ai_provider_fails_back_with_reason(client, monkeypatch):
-    """글 작업 지시문은 이슈 #2. 그 전에는 codex여도 부르지 않고 까닭을 남겨 주제 고르기로 돌아간다."""
+    """codex인데 실행기(Codex CLI)를 못 쓰면 조사 걸음이 까닭을 남기고 주제 고르기로 돌아간다."""
     monkeypatch.setattr(get_settings(), "ai_provider", "codex")
+    monkeypatch.setattr(get_settings(), "codex_bin", "codex-missing-for-test")  # 진짜 Codex를 부르지 않게
     sf = _create(client)
     assert _run(sf["id"]) == models.SF_TOPIC_WAIT
     sf = _get(client, sf["id"])

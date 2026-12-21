@@ -311,6 +311,9 @@ def extract(text: str) -> list[Quantity]:
             continue
         # 연도·햇수: "1973년", "50여 년", "50년 전", "3년 동안"
         if rest.startswith(("년", " 년")):
+            if not has_digit and not over and rest.startswith("년"):
+                taken.append((start, at + 1))
+                continue  # '만년필·만년설·백년초·천년고도·백년가게': 숫자 없이 붙여 쓴 만·천·백+년은 낱말이다
             stop = at + rest.index("년") + 1
             approx = "over" if over else _approx(text, start, stop)
             after = text[stop:]
@@ -566,10 +569,15 @@ def domain(url: str) -> str:
     return ".".join(labels[-2:])
 
 
+def where(source: dict) -> str:
+    """출처가 실제로 있는 주소: 열어 봤으면 redirect 뒤 주소(final_url), 아니면 적힌 주소."""
+    return str(source.get("final_url") or source.get("url") or "")
+
+
 def weak_source(source: dict) -> bool:
-    """단독 근거로 인정하지 않는 출처(종류가 wiki·blog이거나 그런 도메인)."""
-    host = domain(source.get("url") or "")
-    full = (urlsplit(str(source.get("url") or "")).hostname or "").lower()
+    """단독 근거로 인정하지 않는 출처(종류가 wiki·blog이거나 그런 도메인, redirect 뒤 주소 기준)."""
+    host = domain(where(source))
+    full = (urlsplit(where(source)).hostname or "").lower()
     return source.get("kind") in WEAK_KINDS or any(full == d or full.endswith("." + d) or host == d for d in WEAK_DOMAINS)
 
 
@@ -584,11 +592,12 @@ def color_claim(claim: dict, sources: dict[str, dict], verdict: dict | None, ext
         red.append("출처가 없어요")
     good_domains: dict[str, str] = {}  # 도메인 → 구절(같은 구절을 베낀 두 곳은 하나로)
     good_kinds: list[str] = []
+    gone: list[str] = []  # 없는 주소(404·없는 이름)·내부 주소
     for item, source in cited:
         name = source.get("title") or source.get("url")
         fail = source.get("fail") or ""
         if fail in ("missing", "refused"):
-            red.append(f"출처 주소가 열리지 않아요({name}: {source.get('error') or fail})")
+            gone.append(f"출처 주소가 열리지 않아요({name}: {source.get('error') or fail})")
             continue
         if not source.get("opened"):
             yellow.append(f"출처를 열어 보지 못했어요({name}: {source.get('error') or '확인 안 함'})")
@@ -602,11 +611,17 @@ def color_claim(claim: dict, sources: dict[str, dict], verdict: dict | None, ext
             yellow.append(f"출처 글을 읽지 못해 구절을 대조하지 못했어요({name})")
             continue
         quote = norm(item.get("quote") or "")
-        dom = domain(source.get("url") or "")
+        dom = domain(where(source))
         if dom in good_domains or (quote and quote in good_domains.values()):
             continue
         good_domains[dom] = quote
         good_kinds.append(str(source.get("kind") or "other"))
+    # 없는 주소: 근거가 전부 그렇면 빨강(지어낸 주소일 수 있다). 하나만 그렇면 그 출처만 빼고 나머지로 매기되,
+    # 확인된 1차 자료가 없으면 노랑
+    if cited and len(gone) == len(cited):
+        red += gone
+    elif gone and not any(k in PRIMARY_KINDS for k in good_kinds):
+        yellow += gone
     if cited and all(weak_source(s) for _, s in cited):
         red.append("인정하는 출처가 없어요(나무위키·블로그·영상 등은 단서로만 써요)")
     values = [str(e.get("value") or "") for e, _ in cited if str(e.get("value") or "").strip()]
@@ -653,12 +668,21 @@ def apply(research: dict, scenes: list[dict], verdicts: dict | None = None, topi
         n = int(scene.get("n") or index)
         if comparison.links.get(n):
             scene["claim_ids"] = list(dict.fromkeys([*(scene.get("claim_ids") or []), *comparison.links[n]]))
+    texts = {int(s.get("n") or i): str(s.get("text") or "") for i, s in enumerate(scenes, start=1)}
     model_by_id = {}
     if verdicts is not None:
+        uses: dict[str, list[dict]] = {}  # 사실 → 다른 모델이 '이 사실에 기댄다'고 본 장면(그때 글과 함께)
+        for item in verdicts.get("uses") or []:
+            if isinstance(item, dict):
+                n = int(item.get("n") or 0)
+                for cid in item.get("claim_ids") or []:
+                    if n in texts:
+                        uses.setdefault(str(cid), []).append({"n": n, "text": texts[n]})
         for item in verdicts.get("claims") or []:
             if isinstance(item, dict) and item.get("id"):
                 model_by_id[str(item["id"])] = {"verdict": str(item.get("verdict") or UNKNOWN),
-                                                "note": str(item.get("note") or "")[:300]}
+                                                "note": str(item.get("note") or "")[:300],
+                                                "scenes": uses.get(str(item["id"]), [])}
     for claim in claims:
         cid = str(claim.get("id"))
         model = model_by_id.get(cid) if verdicts is not None else claim.get("model")
@@ -666,7 +690,10 @@ def apply(research: dict, scenes: list[dict], verdicts: dict | None = None, topi
         old_color, old_reasons, old_confirmed = claim.get("color"), claim.get("reasons"), claim.get("confirmed")
         color, reasons = color_claim(claim, sources, claim["model"], comparison.claim_yellow.get(cid, []))
         claim["color"], claim["reasons"] = color, reasons
-        claim["used"] = cid in comparison.used
+        # 쓰는 사실: 장면이 가리킨 번호(코드가 이은 것 포함) + 다른 모델이 기댄다고 본 장면(글이 그대로일 때만)
+        claim["used"] = cid in comparison.used or any(
+            texts.get(int(u.get("n") or 0)) == u.get("text") for u in (claim["model"].get("scenes") or [])
+            if isinstance(u, dict))
         claim["confirmed"] = bool(keep_confirmed and old_confirmed and color == YELLOW
                                   and old_color == YELLOW and old_reasons == reasons)
     old_issues = {i.get("key"): i for i in (research.get("script_issues") or []) if isinstance(i, dict)}
@@ -682,7 +709,6 @@ def apply(research: dict, scenes: list[dict], verdicts: dict | None = None, topi
         for old in old_issues.values():
             if old.get("kind") == "model" and old.get("scene_text") == texts.get(int(old.get("scene") or 0)):
                 model_scene_issues.append(Issue(int(old["scene"]), "model", old["text"], YELLOW, old["message"]))
-    texts = {int(s.get("n") or i): str(s.get("text") or "") for i, s in enumerate(scenes, start=1)}
     for number, issue in enumerate(comparison.issues + model_scene_issues, start=1):
         key = issue.key()
         old = old_issues.get(key) or {}
