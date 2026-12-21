@@ -4,6 +4,8 @@
 - 상태 바꾸기는 모두 app/shortform/states.py 규칙을 탄다(할 수 없으면 409). 바꾸는 요청은 base_updated_at이 다르면 409.
 - 승인 ① 주제(기본: 만들 때 주제 한 줄로 바로 [시작], 고르면 AI 후보) → 조사·대본·검증(0원) → 승인 ② 대본·사실 → 그림·목소리(돈이 들 수 있다) → [영상 만들기] → 승인 ③.
 - 새로 만들기는 하루 편 수 상한(앱 전체), 승인 ②·[영상 만들기]는 월 상한(앱 전체)을 본다(app/shortform/budget.py).
+  확인은 budget.lock 안에서 한다(두 요청이 동시에 확인하고 둘 다 넘어가지 않게, #84). 지운 편도 하루 편 수에 센다.
+- 파일을 바꾸는 요청은 DB 커밋 뒤에 예전 파일을 지우고, 커밋이 실패하면 새 파일을 지운다(_commit_files, #82·#84).
 - 클립 표·API(app/clips/)는 건드리지 않는다(설계 3-2).
 """
 
@@ -232,6 +234,29 @@ def _move(sf: models.Shortform, new: str) -> None:
         raise HTTPException(409, str(exc))
 
 
+def _lock_budget(session: Session) -> None:
+    try:
+        budget.lock(session)
+    except budget.LockBusy as exc:
+        raise HTTPException(503, str(exc))
+
+
+def _commit_files(session: Session, sf: models.Shortform, user: models.User, stage: str, old: list[str],
+                  new_files: list[str] = ()) -> ShortformOut:
+    """커밋하고 버린 파일을 지운다(커밋한 뒤에: 실패해 되돌려도 예전 파일은 남게). 커밋이 실패하면 새로 만든 파일을 지운다.
+    파일은 업로드 폴더 기준이고 숏폼 폴더 안 것만 지운다(jobs.unlink_files)."""
+    shortform_id = sf.id
+    try:
+        session.commit()
+    except BaseException:
+        session.rollback()
+        jobs.unlink_files(new_files)
+        raise
+    logger.info("shortform %s", stage, extra=_log(shortform_id, f"shortform_{stage}"))
+    jobs.unlink_files(old)
+    return _fresh(session, shortform_id, user)
+
+
 def _commit(session: Session, sf: models.Shortform, user: models.User, stage: str) -> ShortformOut:
     session.commit()
     logger.info("shortform %s", stage, extra=_log(sf.id, f"shortform_{stage}"))
@@ -266,6 +291,7 @@ def create_shortform(data: ShortformCreate, session: Session = Depends(get_sessi
     seed = data.seed.strip()
     if not data.suggest and not seed:
         raise HTTPException(422, "주제를 한 줄 적어 주세요")
+    _lock_budget(session)  # 확인하고 새 줄을 넣기까지(커밋) 다른 새로 만들기를 기다리게 한다
     reason = budget.start_reason(session)
     if reason:
         raise HTTPException(429, reason)
@@ -295,10 +321,11 @@ def get_shortform(shortform_id: int, session: Session = Depends(get_session),
 def delete_shortform(shortform_id: int, session: Session = Depends(get_session),
                      user: models.User = Depends(current_user)) -> None:
     """숏폼과 파일(업로드 폴더의 shortforms/<id>/)을 지운다. 워커가 하는 중이면 409(먼저 그만두거나 되돌린다).
-    ai_usage(이미 쓴 돈)는 남긴다(월 상한에 계속 센다)."""
+    ai_usage(이미 쓴 돈)는 남긴다(월 상한에 계속 센다). 지운 편도 그날 하루 편 수에 남게 표시 줄을 하나 적는다(#84)."""
     sf = _get(shortform_id, session, user)
     if sf.status in states.WORKING:
         raise HTTPException(409, f"지금 상태({states.label(sf.status)})에서는 지울 수 없어요. 그만둔 뒤 지워 주세요")
+    budget.record_deleted(session, sf)
     session.delete(sf)
     session.commit()
     shutil.rmtree(jobs.shortform_dir(shortform_id), ignore_errors=True)
@@ -369,6 +396,7 @@ def approve_script(shortform_id: int, data: Action, session: Session = Depends(g
     if blockers:
         raise HTTPException(409, " · ".join(blockers))
     usd = review.estimate_usd(sf)
+    _lock_budget(session)
     reason = budget.spend_reason(session, usd)
     if reason:
         raise HTTPException(409, reason)
@@ -450,7 +478,10 @@ def request_render(shortform_id: int, data: RenderRequest, session: Session = De
         raise HTTPException(409, f"그림·영상이 없는 장면이 있어요: {', '.join(map(str, missing))}. "
                                  "영상 조각이나 그림을 올리거나 글자 카드로 바꿔 주세요")
     if data.voice_mode == jobs.VOICE_AI:
-        reason = providers.tts_off_reason() or budget.spend_reason(session, providers.tts_estimate_usd(jobs.narration(sf)))
+        reason = providers.tts_off_reason()
+        if not reason:
+            _lock_budget(session)
+            reason = budget.spend_reason(session, providers.tts_estimate_usd(jobs.narration(sf)))
         if reason:
             raise HTTPException(409, reason)
     elif data.voice_mode == jobs.VOICE_NONE:
@@ -479,22 +510,21 @@ def _voice_editable(sf: models.Shortform) -> None:
         raise HTTPException(409, f"지금 상태({states.label(sf.status)})에서는 목소리를 바꿀 수 없어요")
 
 
-def _drop_voice(sf: models.Shortform) -> dict:
-    """올린 원본·처리한 소리 파일을 지우고 목소리 칸을 비운다. 남길 options["voice"](방식만)를 돌려준다."""
-    root = Path(get_settings().upload_dir)
+def _drop_voice(sf: models.Shortform) -> tuple[list[str], dict]:
+    """목소리 칸을 비운다. (커밋한 뒤 지울 파일: 올린 원본·처리한 소리·뽑다 만 소리, 남길 options["voice"](방식만))."""
     pending = jobs.pending_voice(sf)
     # 뽑다 만 소리(워커 결과를 버린 경우 남을 수 있다)까지 지운다
-    for relative in (sf.voice_path, pending, voice.output_for(pending) if pending else ""):
-        if relative:
-            (root / relative).unlink(missing_ok=True)
+    old = [r for r in (sf.voice_path, pending, voice.output_for(pending) if pending else "") if r]
     sf.voice_path, sf.voice_seconds, sf.voice_words = "", 0.0, None
     mode = jobs.voice_options(sf).get("mode")
-    return {"mode": mode} if mode else {}
+    return old, ({"mode": mode} if mode else {})
 
 
 def _voice_changed(sf: models.Shortform, values: dict) -> None:
+    voice_error = jobs.voice_error(sf)  # 바꾸기 전 경고(options의 warning)로 가른다
     sf.options = {**(sf.options or {}), "voice": values}
-    if sf.status in (models.SF_VOICE_WAIT, models.SF_FINAL_REVIEW):  # 목소리 경고·실패 문구만 지운다(다른 단계 까닭은 둔다)
+    # 목소리 경고·실패 문구만 지운다. 영상 만들기 실패나 다른 단계 까닭은 둔다(#84)
+    if sf.status in (models.SF_VOICE_WAIT, models.SF_FINAL_REVIEW) and voice_error:
         sf.error = ""
     if sf.status == models.SF_FINAL_REVIEW:  # 만든 영상은 예전 목소리 것: 그림·목소리 고르기로(승인 ③ 풀림)
         _move(sf, models.SF_VOICE_WAIT)
@@ -517,9 +547,14 @@ def upload_voice(
                                voice.MAX_MB * 1024 * 1024)
     except voice.VoiceError as exc:
         raise HTTPException(exc.status, str(exc))
-    _drop_voice(sf)
-    _voice_changed(sf, {"mode": jobs.VOICE_UPLOAD, "source": source, "name": original})
-    return _commit(session, sf, user, "voice_uploaded")
+    try:
+        old, _ = _drop_voice(sf)
+        _voice_changed(sf, {"mode": jobs.VOICE_UPLOAD, "source": source, "name": original})
+    except BaseException:
+        session.rollback()
+        jobs.unlink_files([source])
+        raise
+    return _commit_files(session, sf, user, "voice_uploaded", old, [source])
 
 
 @router.delete("/shortforms/{shortform_id}/voice", response_model=ShortformOut)
@@ -529,8 +564,9 @@ def delete_voice(shortform_id: int, base_updated_at: str | None = None, session:
     sf = _get(shortform_id, session, user)
     _check_not_stale(sf, base_updated_at)
     _voice_editable(sf)
-    _voice_changed(sf, _drop_voice(sf))
-    return _commit(session, sf, user, "voice_deleted")
+    old, values = _drop_voice(sf)
+    _voice_changed(sf, values)
+    return _commit_files(session, sf, user, "voice_deleted", old)
 
 
 @router.get("/shortforms/{shortform_id}/voice/file")
@@ -565,7 +601,10 @@ def go_back(shortform_id: int, data: BackRequest, session: Session = Depends(get
     """앞의 사람 단계(주제·대본·그림과 목소리)로 되돌린다. 하는 중이면 워커가 끝낸 결과를 버린다.
     대본으로 돌아가면 승인 ②·③이, 그림·목소리로 돌아가면 승인 ③이 풀린다."""
     sf = _for_action(shortform_id, data, session, user)
-    _move(sf, states.BACK_TARGETS[data.to])
+    try:
+        states.back(sf, data.to)  # 완성·그만둔 편은 409(#84)
+    except states.StateError as exc:
+        raise HTTPException(409, str(exc))
     _drop_pending_assets(sf)
     sf.error = ""
     return _commit(session, sf, user, f"back_{data.to}")
@@ -634,7 +673,7 @@ def _finish_asset_edit(session: Session, sf: models.Shortform, user: models.User
             assets.drop_files(shortform_id, [new_file])
         raise
     logger.info("shortform %s", stage, extra=_log(shortform_id, f"shortform_{stage}"))
-    assets.drop_files(shortform_id, old)
+    assets.drop_files(shortform_id, old)  # 바꾼 장면의 예전 파일과, 영상 확인에서 바꿨으면 예전 영상(assets.reopen)
     return _fresh(session, shortform_id, user)
 
 
