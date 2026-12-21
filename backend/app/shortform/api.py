@@ -7,6 +7,8 @@
   확인은 budget.lock 안에서 한다(두 요청이 동시에 확인하고 둘 다 넘어가지 않게, #84). 지운 편도 하루 편 수에 센다.
 - 파일을 바꾸는 요청은 DB 커밋 뒤에 예전 파일을 지우고, 커밋이 실패하면 새 파일을 지운다(_commit_files, #82·#84).
 - 클립 표·API(app/clips/)는 건드리지 않는다(설계 3-2).
+- 뮤즈 목소리(12-21 #95): 목소리 없이 만든 완성 영상을 뮤즈에게 맡겨 목소리 판(with_voice)을 받는다(app/muse.py, 클립과 같은 요청·결과 표).
+  숏폼 상태는 바꾸지 않는다(뮤즈가 늦어도 목소리 없는 영상으로 승인 ③·내려받기를 그대로 할 수 있다).
 """
 
 import shutil
@@ -20,7 +22,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
-from app import models
+from app import models, muse
 from app.auth import current_user
 from app.config import get_settings
 from app.db import get_session
@@ -79,6 +81,12 @@ class TopicApprove(Action):
 class RenderRequest(Action):
     """[영상 만들기]: 목소리 방식(upload = 올린 파일, ai = AI 음성, none = 목소리 없이 자막만)."""
     voice_mode: Literal["upload", "ai", "none"] = "upload"
+
+
+class MuseVoiceRequest(Action):
+    """[뮤즈에게 목소리 입히기]: voice는 뮤즈 목소리 이름(muse_spec.VOICES, 비우면 지난번 고른 목소리), note는 뮤즈에게 남길 메모."""
+    voice: str = Field(default="", max_length=40)
+    note: str = Field(default="", max_length=muse.NOTE_MAX)
 
 
 class BackRequest(Action):
@@ -156,6 +164,8 @@ class ShortformOut(BaseModel):
     can_edit: bool
     created_at: datetime
     updated_at: datetime
+    # 뮤즈 목소리(12-21 #95, 한 편 보기에만, 목록은 null): {request, result, stale, blocked, last}(muse.shortform_voice_view)
+    muse_voice: dict | None = None
 
 
 class UsageOut(BaseModel):
@@ -181,7 +191,7 @@ def _asset_out(sf: models.Shortform, asset: models.ShortformAsset) -> AssetOut:
     )
 
 
-def shortform_out(sf: models.Shortform, user: models.User) -> ShortformOut:
+def shortform_out(sf: models.Shortform, user: models.User, muse_voice: dict | None = None) -> ShortformOut:
     owner = sf.owner
     mine = sf.owner_id == user.id
     return ShortformOut(
@@ -198,7 +208,7 @@ def shortform_out(sf: models.Shortform, user: models.User) -> ShortformOut:
         script_approved_at=sf.script_approved_at, final_approved_at=sf.final_approved_at,
         cost_estimate_krw=sf.cost_estimate_krw, cost_usd=sf.cost_usd,
         owner=OwnerOut(id=owner.id, display_name=owner.display_name) if owner else None, can_edit=mine,
-        created_at=sf.created_at, updated_at=sf.updated_at,
+        created_at=sf.created_at, updated_at=sf.updated_at, muse_voice=muse_voice,
     )
 
 
@@ -209,7 +219,8 @@ def _query():
 def _fresh(session: Session, shortform_id: int, user: models.User) -> ShortformOut:
     session.expire_all()
     sf = session.scalars(_query().where(models.Shortform.id == shortform_id)).one()
-    return shortform_out(sf, user)
+    # 뮤즈 목소리 칸은 주인에게만(요청·메모는 주인 것: 다른 사람에게는 보이지 않는다)
+    return shortform_out(sf, user, muse.shortform_voice_view(session, sf) if sf.owner_id == user.id else None)
 
 
 def _get(shortform_id: int, session: Session, user: models.User, *, write: bool = True) -> models.Shortform:
@@ -326,9 +337,11 @@ def delete_shortform(shortform_id: int, session: Session = Depends(get_session),
     if sf.status in states.WORKING:
         raise HTTPException(409, f"지금 상태({states.label(sf.status)})에서는 지울 수 없어요. 그만둔 뒤 지워 주세요")
     budget.record_deleted(session, sf)
+    muse_ids = muse.drop_requests(session, muse.shortform_requests(session, sf.id), user.id)  # 뮤즈 목소리 요청·결과도
     session.delete(sf)
     session.commit()
     shutil.rmtree(jobs.shortform_dir(shortform_id), ignore_errors=True)
+    muse.remove_request_disk(muse_ids)
     logger.info("shortform deleted", extra=_log(shortform_id, "shortform_delete"))
 
 
@@ -605,6 +618,20 @@ def approve_final(shortform_id: int, data: Action, session: Session = Depends(ge
         raise HTTPException(409, str(exc))
     sf.error = ""
     return _commit(session, sf, user, "final_approved")
+
+
+# ---------- 뮤즈 목소리(12-21 #95) ----------
+
+@router.post("/shortforms/{shortform_id}/muse-voice", response_model=ShortformOut)
+def entrust_muse_voice(shortform_id: int, data: MuseVoiceRequest, session: Session = Depends(get_session),
+                       user: models.User = Depends(current_user)) -> ShortformOut:
+    """[뮤즈에게 목소리 입히기]: 목소리 없이 만든 완성 영상(영상 확인·완성)에 뮤즈가 목소리만 입혀 같은 길이로 돌려준다.
+    남의 숏폼 403 · 영상이 없거나 목소리가 들어간 영상·열쇠 없음·뮤즈가 이미 가져감 409 · 모르는 목소리 400.
+    숏폼 상태·승인은 바꾸지 않는다(결과는 '목소리 판'으로 따로 보인다)."""
+    sf = _for_action(shortform_id, data, session, user)
+    voice_name = data.voice.strip() or muse.last_voice(session, user.id)
+    muse.entrust_shortform_voice(session, sf, user, voice_name, data.note)
+    return _fresh(session, shortform_id, user)
 
 
 # ---------- 되돌리기·그만두기 ----------

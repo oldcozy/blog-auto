@@ -938,8 +938,9 @@ class MuseRequest(Base):
     __tablename__ = "muse_requests"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    post_id: Mapped[int] = mapped_column(
-        ForeignKey("posts.id", name="fk_muse_requests_post_id", ondelete="CASCADE"), index=True
+    # 숏폼 목소리 요청(12-21 #95)은 글이 없다: post_id가 비고 shortform_id가 찬다. 그 밖의 요청은 post_id가 있다
+    post_id: Mapped[int | None] = mapped_column(
+        ForeignKey("posts.id", name="fk_muse_requests_post_id", ondelete="CASCADE"), nullable=True, index=True
     )
     owner_id: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", name="fk_muse_requests_owner_id", ondelete="CASCADE"), nullable=True, index=True
@@ -951,13 +952,17 @@ class MuseRequest(Base):
     clip_id: Mapped[int | None] = mapped_column(
         ForeignKey("clips.id", name="fk_muse_requests_clip_id", ondelete="SET NULL"), nullable=True, index=True
     )
+    # 숏폼 목소리 입히기(12-21 #95): 숏폼 한 편의 완성 영상에 목소리를 입히는 요청(spec kind=voice). 숏폼을 지우면 함께 지운다
+    shortform_id: Mapped[int | None] = mapped_column(
+        ForeignKey("shortforms.id", name="fk_muse_requests_shortform_id", ondelete="CASCADE"), nullable=True, index=True
+    )
     spec: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     notes: Mapped[str] = mapped_column(Text, default="", server_default="")  # 뮤즈가 결과와 함께 알려 준 바꾼 점(최근 것)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     taken_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
 
-    post: Mapped[Post] = relationship(back_populates="muse_requests")
+    post: Mapped[Post | None] = relationship(back_populates="muse_requests")
     results: Mapped[list["MuseResult"]] = relationship(
         back_populates="request", order_by="MuseResult.variant", cascade="all, delete-orphan"
     )

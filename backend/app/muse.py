@@ -242,7 +242,15 @@ def muse_feed(request: Request, session: Session = Depends(get_session)):
     now = _now()
     items = []
     for item in requests:
-        post = session.get(models.Post, item.post_id)
+        if item.shortform_id is not None:  # 숏폼 목소리 요청(12-21 #95): 글이 없다
+            entry = _shortform_entry(session, item, owner_id, base, row.token_hash)
+            if entry is None:  # 영상이 준비되지 않았으면 이번에는 빼고 waiting 그대로 둔다
+                continue
+            items.append(entry)
+            item.status = models.MUSE_TAKEN
+            item.taken_at = now
+            continue
+        post = session.get(models.Post, item.post_id) if item.post_id is not None else None
         if post is None or post.owner_id != owner_id:  # 글 주인 = 열쇠 주인을 한 번 더 확인
             continue
         if post.status not in SENDABLE:  # 완성 글이 아니면 이번에는 빼고 waiting 그대로 둔다
@@ -279,6 +287,39 @@ def muse_feed(request: Request, session: Session = Depends(get_session)):
     session.commit()
     logger.info(f"muse feed {len(items)} items", extra={"stage": "muse_feed"})
     return JSONResponse({"items": items}, headers=PUBLIC_HEADERS)
+
+
+def _shortform_ready(session: Session, item: models.MuseRequest, owner_id: int) -> models.Shortform | None:
+    """숏폼 목소리 요청의 숏폼: 열쇠 주인 것이고, 완성 영상이 있고(목소리 없이), 요청한 뒤 영상을 다시 만들지 않았을 때만."""
+    if item.shortform_id is None or not muse_spec.is_shortform(item.spec):
+        return None
+    sf = session.get(models.Shortform, item.shortform_id)
+    if sf is None or sf.owner_id != owner_id or muse_spec.shortform_voice_refusal(sf):
+        return None
+    if sf.video_path != (item.spec.get("video_stamp") or ""):
+        return None
+    return sf
+
+
+def _shortform_entry(session: Session, item: models.MuseRequest, owner_id: int, base: str, token_hash: str) -> dict | None:
+    """피드의 숏폼 목소리 항목: 기본 9칸(글 칸은 숏폼 제목·대본으로, 가게 칸은 비움) + 목소리 칸 + source."""
+    sf = _shortform_ready(session, item, owner_id)
+    if sf is None:
+        return None
+    entry = {
+        "id": item.id,
+        "title": sf.title or sf.topic or "",
+        "body_text": str(item.spec.get("script") or ""),
+        "place": "",
+        "store_name": "",
+        "store_address": "",
+        "media": [],
+        "request_note": item.note or "",
+        "created_at": _iso(item.created_at),
+    }
+    entry.update(muse_spec.voice_feed_fields(
+        item.spec, item.id, lambda kind, media_id: base + signed_media_path(token_hash, kind, media_id)))
+    return entry
 
 
 def _media_post(session: Session, kind: str, media_id: int, owner_id: int):
@@ -319,7 +360,10 @@ def _voice_video(session: Session, request_id: int, owner_id: int):
         return _not_found()
     if muse_spec.kind_of(item.spec) != muse_spec.KIND_VOICE:
         return _not_found()
-    post = session.get(models.Post, item.post_id)
+    if item.shortform_id is not None:  # 숏폼 목소리 요청(12-21 #95)
+        sf = _shortform_ready(session, item, owner_id)
+        return _send_video(sf.video_path) if sf is not None else _not_found()
+    post = session.get(models.Post, item.post_id) if item.post_id is not None else None
     clip = session.get(models.Clip, item.clip_id) if item.clip_id else None
     if post is None or post.owner_id != owner_id or post.status not in SENDABLE:
         return _not_found()
@@ -327,9 +371,14 @@ def _voice_video(session: Session, request_id: int, owner_id: int):
         return _not_found()
     if (clip.rendered_at.isoformat() if clip.rendered_at else "") != (item.spec.get("video_stamp") or ""):
         return _not_found()
+    return _send_video(clip.video_path)
+
+
+def _send_video(relative: str):
+    """업로드 폴더 안의 완성 MP4(밖을 가리키거나 없으면 404)."""
     root = Path(get_settings().upload_dir)
-    path = (root / clip.video_path).resolve()
-    if not path.is_relative_to(root.resolve()) or not path.is_file():
+    path = (root / relative).resolve()
+    if not relative or not path.is_relative_to(root.resolve()) or not path.is_file():
         return _not_found()
     return FileResponse(path, media_type="video/mp4", headers=PUBLIC_HEADERS)
 
@@ -488,7 +537,7 @@ def request_view(item: models.MuseRequest | None, *, post_title: str | None = No
     if item is None:
         return None
     view = {"id": item.id, "post_id": item.post_id, "status": item.status, "note": item.note or "",
-            "clip_id": item.clip_id, "has_spec": isinstance(item.spec, dict),
+            "clip_id": item.clip_id, "shortform_id": item.shortform_id, "has_spec": isinstance(item.spec, dict),
             "kind": muse_spec.kind_of(item.spec), "voice": (item.spec or {}).get("voice") or "",
             "subs_only": isinstance(item.spec, dict) and item.spec.get("outputs") == muse_spec.OUTPUTS, "notes": item.notes or "",
             "created_at": _iso(item.created_at), "taken_at": _iso(item.taken_at), "updated_at": _iso(item.updated_at),
@@ -642,6 +691,63 @@ def entrust_voice(session: Session, clip: models.Clip, user: models.User, voice:
     return item
 
 
+# ---------------------------------------------------------------- 숏폼 목소리(12-21 #95)
+
+SHORTFORM_STALE = "영상을 다시 만들었거나 목소리를 넣어 이 요청의 영상을 뮤즈가 받을 수 없어요. 새로 맡겨 주세요"
+
+
+def _open_shortform_request(session: Session, shortform_id: int) -> models.MuseRequest | None:
+    return session.scalar(select(models.MuseRequest).where(
+        models.MuseRequest.shortform_id == shortform_id, models.MuseRequest.status.in_(models.MUSE_OPEN)).limit(1))
+
+
+def entrust_shortform_voice(session: Session, sf: models.Shortform, user: models.User, voice: str,
+                            note: str = "") -> models.MuseRequest:
+    """숏폼 [뮤즈에게 목소리 입히기]: 목소리 없이 만든 완성 영상과 대본·장면 시간을 굳혀 kind=voice 요청을 만든다(커밋까지).
+    클립 entrust_voice와 같은 규칙: 아직 안 가져간 요청은 취소하고 새로 내고, 가져간 요청이 있으면 409. 숏폼 상태는 바꾸지 않는다."""
+    if sf.owner_id != user.id:
+        raise HTTPException(403, "다른 사람 숏폼은 볼 수만 있어요")
+    if not connected(session, user.id):
+        raise HTTPException(409, NOT_CONNECTED)
+    try:
+        spec = muse_spec.build_shortform_voice(sf, voice)
+    except muse_spec.SpecError as error:
+        status = 400 if str(error).startswith("모르는") else 409
+        raise HTTPException(status, str(error)) from None
+    current = _open_shortform_request(session, sf.id)
+    if current is not None:
+        if current.status != models.MUSE_WAITING:
+            raise HTTPException(409, "뮤즈가 이 숏폼으로 만드는 중이에요. 결과가 오거나 취소한 뒤 다시 맡겨 주세요")
+        current.status = models.MUSE_CANCELLED
+    item = models.MuseRequest(post_id=None, shortform_id=sf.id, owner_id=user.id, status=models.MUSE_WAITING,
+                              note=(note or "").strip()[:NOTE_MAX], spec=spec)
+    session.add(item)
+    bump_version(session, user.id)
+    session.commit()
+    logger.info("muse shortform voice entrusted", extra={"job_id": f"shortform-{sf.id}", "stage": "muse"})
+    return item
+
+
+def shortform_voice_view(session: Session, sf: models.Shortform) -> dict:
+    """숏폼 화면의 뮤즈 목소리 칸: {request(가장 최근 요청, 취소 포함), result(결과가 있는 가장 최근 요청), stale(최근 요청의 영상이
+    지금 영상과 다름 → 뮤즈가 받을 수 없다), blocked(맡길 수 없는 까닭), last(지난번 고른 목소리)}."""
+    rows = list(session.scalars(select(models.MuseRequest).where(models.MuseRequest.shortform_id == sf.id)
+                                .order_by(models.MuseRequest.id.desc()).limit(20)))
+    latest = rows[0] if rows else None
+    with_result = next((item for item in rows if item.results), None)
+    stale = bool(latest is not None and latest.status in models.MUSE_OPEN
+                 and _shortform_ready(session, latest, sf.owner_id) is None)
+    return {"request": request_view(latest), "result": request_view(with_result), "stale": stale,
+            "blocked": muse_spec.shortform_voice_refusal(sf),
+            "last": last_voice(session, sf.owner_id) if sf.owner_id is not None else muse_spec.DEFAULT_VOICE}
+
+
+def shortform_requests(session: Session, shortform_id: int) -> list[models.MuseRequest]:
+    """숏폼을 지우기 전에: 그 숏폼의 뮤즈 요청들(drop_requests·remove_request_disk로 결과 파일까지 지운다)."""
+    return list(session.scalars(select(models.MuseRequest).where(models.MuseRequest.shortform_id == shortform_id)
+                                .with_for_update()))
+
+
 def drop_requests(session: Session, items: list[models.MuseRequest], user_id: int) -> list[int]:
     """요청들을 지운다(뮤즈 지우기·클립 지우기 공용, 커밋은 부르는 쪽). 지운 요청 id들.
 
@@ -740,9 +846,12 @@ def resend_request(request_id: int, user: models.User = Depends(current_user),
     item = _own_request(session, request_id, user)
     if item.status not in (models.MUSE_TAKEN, models.MUSE_DONE):
         raise HTTPException(409, "뮤즈가 가져갔거나 완료한 요청만 다시 보낼 수 있어요")
-    other = _open_request(session, item.post_id)
+    other = (_open_shortform_request(session, item.shortform_id) if item.shortform_id is not None
+             else _open_request(session, item.post_id))
     if other is not None and other.id != item.id:
         raise HTTPException(409, "이 글은 이미 뮤즈로 보낸 요청이 있어요")
+    if item.shortform_id is not None and _shortform_ready(session, item, user.id) is None:
+        raise HTTPException(409, SHORTFORM_STALE)
     item.status = models.MUSE_WAITING
     item.taken_at = None
     bump_version(session, user.id)
