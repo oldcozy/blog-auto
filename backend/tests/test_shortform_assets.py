@@ -180,7 +180,8 @@ def test_upload_image_replace_and_remove(client):
     assert any("세로" in w for w in second["quality_warnings"])
     assert any("흐릴 수 있어요" in w for w in second["quality_warnings"])
     assert _visual(sf, 2)["quality_warnings"] == second["quality_warnings"]
-    assert next(a for a in sf["assets"] if a["id"] == first["id"])["status"] == models.SF_ASSET_REJECTED
+    rejected = next(a for a in sf["assets"] if a["id"] == first["id"])
+    assert rejected["status"] == models.SF_ASSET_REJECTED and not rejected["has_file"]  # 파일을 지웠으니 없음으로
     assert not first_path.exists()
 
     # 세로지만 작은 그림: 흐림 경고만
@@ -440,3 +441,75 @@ def test_others_can_read_visuals(client):
     listed = client.get("/api/shortforms", params={"scope": "others"}).json()
     mine = next(item for item in listed if item["id"] == sf["id"])
     assert _visual(mine, 2)["full_prompt"] and not mine["can_edit"]
+
+
+def test_state_change_while_receiving_drops_the_file(client, monkeypatch):
+    """파일을 받는 사이 상태가 바뀌면(영상 만들기 시작 등) 409이고 받은 파일은 남기지 않는다."""
+    sf = _voice_wait(client)
+    real = assets.save_upload
+
+    def save_then_change(*args, **kwargs):
+        saved = real(*args, **kwargs)
+        seen["path"] = saved.path
+        _set(sf["id"], status=models.SF_VOICE_QUEUED)
+        return saved
+
+    seen = {}
+    monkeypatch.setattr(assets, "save_upload", save_then_change)
+    assert "바꿀 수 없어요" in _upload(client, sf, 1, "a.png", _image(), 409, base=None)["detail"]
+    assert not seen["path"].exists()
+    assert all(a["kind"] == models.SF_ASSET_CARD for a in _get(client, sf["id"])["assets"])
+
+
+def test_card_text_rules_via_api(client):
+    sf = _voice_wait(client)
+    # 작은 글자만 적으면 큰 글자는 장면에서 고르고 작은 글자는 적은 것
+    sf = _act(client, sf, "scenes/2/card", sub="처음 생긴 해")
+    assert _visual(sf, 2)["card"] == {"main": "1973년", "sub": "처음 생긴 해"}
+    # 큰 글자 안의 줄바꿈은 한 줄로, 너무 길면 422(말없이 자르지 않는다)
+    sf = _act(client, sf, "scenes/2/card", main="40\nm", sub="")
+    assert _visual(sf, 2)["card"]["main"] == "40 m"
+    _act(client, sf, "scenes/2/card", 422, main="가" * (cards.MAIN_MAX + 1))
+    _act(client, sf, "scenes/2/card", 422, sub="가" * (cards.SUB_MAX + 1))
+
+
+def test_card_draw_failure_is_redrawn_before_render(client, monkeypatch):
+    """승인 ② 때 카드를 못 그리면(글꼴 없음 등) path가 비고, 영상 만들기 걸음이 한 번 더 그린다. 그래도 안 되면 영상을 만들지 않는다."""
+    real = cards.save
+
+    def broken(*args, **kwargs):
+        raise OSError("글꼴 없음")
+
+    monkeypatch.setattr(cards, "save", broken)
+    sf = _voice_wait(client)
+    assert sf["assets"] and not any(a["has_file"] for a in sf["assets"])
+    _set(sf["id"], voice_path="shortforms/x/voice.m4a")
+    seen = {}
+
+    def fake_render(data):
+        seen["data"] = data
+        return "shortforms/x/video.mp4", 30.0
+
+    monkeypatch.setattr(jobs, "render_video", fake_render)
+    _act(client, _get(client, sf["id"]), "render")
+    assert _run(sf["id"]) == models.SF_VOICE_WAIT  # 여전히 못 그림 → 영상 안 만듦, 까닭을 남김
+    assert "글자 카드" in _get(client, sf["id"])["error"] and "data" not in seen
+
+    monkeypatch.setattr(cards, "save", real)
+    _act(client, _get(client, sf["id"]), "render")
+    assert _run(sf["id"]) == models.SF_FINAL_REVIEW
+    assert all(_file(v.path).is_file() for v in seen["data"].visuals.values())
+    assert all(a["has_file"] for a in _get(client, sf["id"])["assets"])
+
+
+@needs_ffmpeg
+def test_rotated_phone_video_counts_as_vertical(tmp_path):
+    """휴대폰 세로 영상(가로로 저장 + 회전 정보)은 세로로 읽는다."""
+    out = tmp_path / "rot.mp4"
+    made = subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-display_rotation", "90", "-f", "lavfi",
+                           "-i", "color=c=plum:size=320x180:rate=10:duration=1", "-c:v", "libx264", "-preset",
+                           "ultrafast", "-pix_fmt", "yuv420p", str(out)], capture_output=True, timeout=120)
+    if made.returncode != 0:
+        pytest.skip("이 ffmpeg는 -display_rotation을 모름")
+    info = assets.probe_video(out)
+    assert (info["width"], info["height"]) == (180, 320)

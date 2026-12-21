@@ -442,7 +442,16 @@ class RenderStep(Step):
             raise StepRefused(f"그림·영상이 없는 장면이 있어요: {', '.join(map(str, missing))}")
         from app.shortform import assets
 
-        visuals = {n: Visual(asset.kind, asset.path, asset.seconds) for n, asset in live_assets(sf).items()}
+        live = live_assets(sf)
+        for asset in live.values():  # 승인 ② 때 그리지 못한 글자 카드는 여기서 한 번 더
+            if asset.kind == models.SF_ASSET_CARD and not asset.path:
+                assets.card_file(sf, asset)
+        blank = sorted(n for n, asset in live.items() if asset.kind == models.SF_ASSET_CARD and not asset.path)
+        if blank:
+            session.commit()
+            raise StepRefused(f"글자 카드를 그리지 못했어요: {', '.join(map(str, blank))}번 장면. 서버 글꼴을 확인해 주세요")
+        session.commit()  # 다시 그린 카드 path를 남긴다
+        visuals = {n: Visual(asset.kind, asset.path, asset.seconds) for n, asset in live.items()}
         return RenderJob(sf.id, list(sf.scenes or []), visuals, sf.voice_path, sf.voice_words,
                          plans=assets.render_plans(sf))
 

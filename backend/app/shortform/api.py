@@ -23,7 +23,7 @@ from app.config import get_settings
 from app.db import get_session
 from app.routes_common import _check_not_stale, _scope_filter, logger
 from app.schemas import OwnerOut
-from app.shortform import assets, budget, jobs, limits, providers, review, states
+from app.shortform import assets, budget, cards, jobs, limits, providers, review, states
 
 router = APIRouter(prefix="/api")
 
@@ -436,9 +436,10 @@ def _drop_pending_assets(sf: models.Shortform) -> None:
 # '그림·목소리 고르기'로 돌아가 승인 ③만 풀린다. 예전 줄은 rejected로 남기고 올린 파일은 지운다.
 
 class CardRequest(Action):
-    """글자 카드로 바꾸기. main(큰 글자: 숫자·연도·짧은 문구)을 비우면 장면에서 고른다(이어진 사실의 숫자·연도, ==강조==)."""
-    main: str = Field(default="", max_length=60)
-    sub: str = Field(default="", max_length=120)
+    """글자 카드로 바꾸기. main(큰 글자: 숫자·연도·짧은 문구)을 비우면 장면에서 고른다(이어진 사실의 숫자·연도, ==강조==).
+    sub(작은 글자)만 적으면 큰 글자는 장면에서 고르고 작은 글자는 적은 것을 쓴다. 너무 길면 422(말없이 자르지 않는다)."""
+    main: str = Field(default="", max_length=cards.MAIN_MAX)
+    sub: str = Field(default="", max_length=cards.SUB_MAX)
 
 
 class StyleRequest(Action):
@@ -464,10 +465,20 @@ def _for_asset_edit(shortform_id: int, scene_no: int, base_updated_at: str | Non
     return sf
 
 
-def _finish_asset_edit(session: Session, sf: models.Shortform, user: models.User, stage: str, old: list) -> ShortformOut:
-    out = _commit(session, sf, user, stage)
-    assets.drop_files(old)  # 커밋한 뒤에 지운다(실패해 되돌려도 파일은 남게)
-    return out
+def _finish_asset_edit(session: Session, sf: models.Shortform, user: models.User, stage: str, old: list[str],
+                       new_file: str = "") -> ShortformOut:
+    """커밋하고 버린 줄의 파일을 지운다(커밋한 뒤에: 실패해 되돌려도 예전 파일은 남게). 커밋이 실패하면 새로 만든 파일을 지운다."""
+    shortform_id = sf.id
+    try:
+        session.commit()
+    except BaseException:
+        session.rollback()
+        if new_file:
+            assets.drop_files(shortform_id, [new_file])
+        raise
+    logger.info("shortform %s", stage, extra=_log(shortform_id, f"shortform_{stage}"))
+    assets.drop_files(shortform_id, old)
+    return _fresh(session, shortform_id, user)
 
 
 @router.post("/shortforms/{shortform_id}/scenes/{scene_no}/upload", response_model=ShortformOut)
@@ -485,13 +496,15 @@ def upload_scene_asset(shortform_id: int, scene_no: int, file: UploadFile = File
     try:
         sf = _for_asset_edit(shortform_id, scene_no, base_updated_at, session, user)  # 받는 사이 바뀌었는지 다시
         asset, old = assets.attach_upload(session, sf, scene_no, saved)
-    except BaseException:
+    except BaseException as exc:
         session.rollback()
         saved.path.unlink(missing_ok=True)
+        if isinstance(exc, assets.AssetError):
+            raise _asset_error(exc)
         raise
     logger.info("shortform scene upload %s %.1fs %dx%d", asset.kind, saved.seconds, saved.width, saved.height,
                 extra=_log(sf.id, "shortform_asset_upload"))
-    return _finish_asset_edit(session, sf, user, "asset_uploaded", old)
+    return _finish_asset_edit(session, sf, user, "asset_uploaded", old, asset.path)
 
 
 @router.post("/shortforms/{shortform_id}/scenes/{scene_no}/remove", response_model=ShortformOut)
@@ -511,8 +524,11 @@ def use_scene_card(shortform_id: int, scene_no: int, data: CardRequest, session:
                    user: models.User = Depends(current_user)) -> ShortformOut:
     """장면을 글자·숫자 카드(1080×1920)로 바꾸거나 카드 문구를 고친다. 카드는 바로 그린다(0원)."""
     sf = _for_asset_edit(shortform_id, scene_no, data.base_updated_at, session, user)
-    _asset, old = assets.use_card(session, sf, scene_no, data.main, data.sub)
-    return _finish_asset_edit(session, sf, user, "asset_card", old)
+    try:
+        asset, old = assets.use_card(session, sf, scene_no, data.main, data.sub)
+    except assets.AssetError as exc:
+        raise _asset_error(exc)
+    return _finish_asset_edit(session, sf, user, "asset_card", old, asset.path)
 
 
 @router.post("/shortforms/{shortform_id}/visual-style", response_model=ShortformOut)

@@ -37,7 +37,7 @@ class CardText:
     sub: str = ""
 
     def as_prompt(self) -> str:
-        """asset.prompt에 넣는 꼴(첫 줄 큰 글자, 둘째 줄 작은 글자)."""
+        """asset.prompt에 넣는 꼴(첫 줄 큰 글자, 둘째 줄 작은 글자). 큰 글자가 비면 첫 줄이 빈다."""
         return self.main + ("\n" + self.sub if self.sub else "")
 
 
@@ -45,11 +45,16 @@ def _plain(text: str) -> str:
     return " ".join(strip_marks(str(text or "")).replace(" / ", " ").replace("/", " ").split())
 
 
-def from_prompt(prompt: str) -> CardText | None:
-    lines = [line.strip() for line in str(prompt or "").splitlines() if line.strip()]
-    if not lines:
-        return None
-    return CardText(lines[0][:MAIN_MAX], " ".join(lines[1:])[:SUB_MAX])
+def to_prompt(main: str, sub: str) -> str:
+    """사람이 적은 문구 → asset.prompt(첫 줄 큰 글자, 둘째 줄 작은 글자). 둘 다 비면 빈 값(장면에서 고른다)."""
+    main, sub = " ".join(str(main or "").split()), " ".join(str(sub or "").split())
+    return CardText(main, sub).as_prompt() if main or sub else ""
+
+
+def from_prompt(prompt: str) -> tuple[str, str]:
+    """asset.prompt → (큰 글자, 작은 글자). 첫 줄이 비어 있으면 큰 글자는 장면에서 고른다."""
+    lines = str(prompt or "").split("\n")
+    return lines[0].strip()[:MAIN_MAX], " ".join(line.strip() for line in lines[1:] if line.strip())[:SUB_MAX]
 
 
 def default_text(scene: dict, research: dict | None) -> CardText:
@@ -72,7 +77,11 @@ def default_text(scene: dict, research: dict | None) -> CardText:
 
 
 def card_text(scene: dict, research: dict | None, prompt: str = "") -> CardText:
-    return from_prompt(prompt) or default_text(scene, research)
+    main, sub = from_prompt(prompt)
+    if main:
+        return CardText(main, sub)
+    picked = default_text(scene, research)
+    return CardText(picked.main, sub or picked.sub)
 
 
 def _main_font(text: str) -> str:

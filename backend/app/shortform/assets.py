@@ -45,7 +45,7 @@ CHUNK = clip_media.CHUNK
 EDIT_STATES = (models.SF_VOICE_WAIT, models.SF_FINAL_REVIEW, models.SF_APPROVED)
 
 SMALL_WARNING = "해상도가 {w}×{h}로 1080×1920보다 작아 흐릴 수 있어요"
-NOT_VERTICAL_WARNING = "세로(9:16) {what}이 아니에요({w}×{h}). 가운데만 잘려 쓰여요"
+NOT_VERTICAL_WARNING = "세로(9:16) {what}이 아니에요({w}×{h}). 화면에 꽉 차지 않거나 잘릴 수 있어요"
 # [지시문 복사]에 붙는 고정 문구(설계 6-5: 그림 속 글자는 만들지 않는다, 기준 그림으로 화풍을 잡는다)
 FIXED_VIDEO = ("세로 9:16(1080×1920) 영상, 약 {seconds}초. 기준 그림과 같은 화풍·색감·등장 인물·물건 모양을 그대로 유지. "
                "화면에 글자·숫자·간판·로고·자막을 넣지 않음. 실제 인물의 얼굴을 닮게 하지 않음.")
@@ -77,7 +77,10 @@ def edit_refusal(sf: models.Shortform) -> str:
 def reopen(sf: models.Shortform) -> None:
     """영상 확인·완성에서 그림을 바꾸면 '그림·목소리 고르기'로(승인 ③만 풀린다)."""
     if sf.status != models.SF_VOICE_WAIT:
-        states.move(sf, models.SF_VOICE_WAIT)
+        try:
+            states.move(sf, models.SF_VOICE_WAIT)
+        except states.StateError as exc:
+            raise AssetError(str(exc), 409)
 
 
 def scene_of(sf: models.Shortform, n: int) -> dict:
@@ -236,14 +239,13 @@ def _absolute(relative: str) -> Path:
     return Path(get_settings().upload_dir) / relative
 
 
-def _drop_file(asset: models.ShortformAsset) -> None:
-    """버린 줄의 파일: 사용자가 올린 것·카드는 지우고(같은 숏폼 폴더 안만), AI 그림은 둔다(돈 든 결과)."""
-    if not asset.path or asset.kind == models.SF_ASSET_GEN_IMAGE:
-        return
-    path = _absolute(asset.path)
-    folder = jobs.shortform_dir(asset.shortform_id).resolve()
-    if path.resolve().parent == folder:
-        path.unlink(missing_ok=True)
+def drop_files(sf_id: int, relatives: list[str]) -> None:
+    """버린 줄의 파일을 지운다(그 숏폼 폴더 바로 안에 있는 것만). 커밋한 뒤에 부른다."""
+    folder = jobs.shortform_dir(sf_id).resolve()
+    for relative in relatives:
+        path = _absolute(relative)
+        if path.resolve().parent == folder:
+            path.unlink(missing_ok=True)
 
 
 def _set_meta(sf: models.Shortform, asset_id: int, meta: dict | None) -> None:
@@ -261,20 +263,18 @@ def meta_of(sf: models.Shortform, asset_id: int) -> dict:
     return dict(((sf.options or {}).get(META_KEY) or {}).get(str(asset_id)) or {})
 
 
-def reject_live(sf: models.Shortform, n: int) -> list[Path]:
-    """그 장면의 살아 있는 줄을 버린다. 지울 파일 목록을 돌려준다(커밋 뒤에 지운다)."""
+def reject_live(sf: models.Shortform, n: int) -> list[str]:
+    """그 장면의 살아 있는 줄을 버린다. 사용자가 올린 것·카드는 path를 비우고 그 파일(업로드 폴더 기준)을 돌려준다
+    (커밋 뒤에 drop_files로 지운다). AI 그림은 돈 든 결과라 파일·path를 둔다."""
     files = []
     for asset in sf.assets:
         if asset.scene_no == n and asset.status != models.SF_ASSET_REJECTED:
             asset.status = models.SF_ASSET_REJECTED
+            _set_meta(sf, asset.id, None)
             if asset.path and asset.kind != models.SF_ASSET_GEN_IMAGE:
-                files.append(asset)
+                files.append(asset.path)
+                asset.path = ""
     return files
-
-
-def drop_files(rejected: list) -> None:
-    for asset in rejected:
-        _drop_file(asset)
 
 
 def _touch(sf: models.Shortform) -> None:
@@ -311,7 +311,8 @@ def remove(sf: models.Shortform, n: int) -> list:
 
 
 def card_file(sf: models.Shortform, asset: models.ShortformAsset) -> None:
-    """글자 카드 그림을 그려 asset.path에 둔다. 글꼴이 없는 등 실패하면 path를 비워 둔다(영상 만들 때 다시 그릴 수 있다)."""
+    """글자 카드 그림을 그려 asset.path에 둔다. 글꼴이 없는 등 실패하면 path를 비워 둔다(영상 만들기 걸음이
+    jobs.RenderStep에서 한 번 더 그리고, 그래도 없으면 영상을 만들지 않는다)."""
     try:
         scene = scene_of(sf, asset.scene_no)
         text = cards.card_text(scene, sf.research, asset.prompt)
@@ -325,11 +326,11 @@ def card_file(sf: models.Shortform, asset: models.ShortformAsset) -> None:
 
 
 def use_card(session, sf: models.Shortform, n: int, main: str, sub: str) -> tuple[models.ShortformAsset, list]:
-    """그 장면을 글자 카드로 바꾼다(문구를 비우면 장면에서 고른다). 카드는 바로 그린다."""
+    """그 장면을 글자 카드로 바꾼다(큰 글자를 비우면 장면에서 고르고, 작은 글자만 적으면 그것은 쓴다). 카드는 바로 그린다."""
     scene_of(sf, n)
     reopen(sf)
     old = reject_live(sf, n)
-    prompt = cards.CardText(main.strip(), sub.strip()).as_prompt() if main.strip() else ""
+    prompt = cards.to_prompt(main, sub)
     asset = models.ShortformAsset(scene_no=n, kind=models.SF_ASSET_CARD, status=models.SF_ASSET_DONE, provider="sseobom",
                                   prompt=prompt)
     sf.assets.append(asset)

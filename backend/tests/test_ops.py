@@ -100,3 +100,15 @@ def test_shortform_working_steps_are_busy(rows):
         _add(rows, models.Shortform(status=status, options={}))
     assert models.SF_RENDERING in states.WORKING and models.SF_ASSETS_WORKING in states.WORKING
     assert _busy()["숏폼"] - before == len(states.WORKING)
+
+
+def test_shortform_rows_left_by_dead_worker_do_not_block_deploy(rows, monkeypatch):
+    """워커가 죽어 '하는 중'으로 남은 숏폼은 세지 않는다(워커를 다시 띄워야 recover가 풀므로 기다리면 배포가 끝나지 않는다)."""
+    from app.shortform import states
+
+    worker_state.beat(models.WORKER_IDLE)
+    before = _busy()["숏폼"]
+    _add(rows, models.Shortform(status=models.SF_RENDERING, options={}))
+    assert _busy()["숏폼"] == before + 1
+    monkeypatch.setattr(worker_state, "ALIVE_SECONDS", -1)
+    assert _busy()["숏폼"] == 0 and states.WORKING
