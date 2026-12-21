@@ -242,6 +242,15 @@ def reference_image(sf: models.Shortform, scene_no: int) -> str:
     return ""
 
 
+def scene_shot(sf: models.Shortform, scene_no: int) -> tuple[str, str]:
+    """장면의 샷 계획(shot, setting)(이슈 #105). 장면이 없거나 예전 대본이면 빈 값."""
+    for index, scene in enumerate(sf.scenes or [], start=1):
+        if int(scene.get("n") or index) == scene_no:
+            visual = scene.get("visual") or {}
+            return str(visual.get("shot") or ""), str(visual.get("setting") or "")
+    return "", ""
+
+
 def _next_queued_asset(sf: models.Shortform) -> models.ShortformAsset | None:
     queued = [a for a in sf.assets if a.status == models.SF_ASSET_QUEUED]
     return min(queued, key=lambda a: a.id) if queued else None
@@ -440,7 +449,9 @@ class AssetJob:
     refused: str  # 비어 있지 않으면 부르지 않는다(제공자 꺼짐·월 상한)
     owner_id: int | None = None
     style: str = ""  # 한 편 공통 화풍(비면 제공자 기본 화풍)
-    reference: str = ""  # 화풍을 맞출 기준 그림(절대 경로, 없으면 빈 값)
+    reference: str = ""  # 색감을 맞출 기준 그림(절대 경로, 없으면 빈 값)
+    shot: str = ""  # 장면별 샷 계획(이슈 #105, 예전 대본은 빈 값)
+    setting: str = ""
 
 
 class AssetsStep(Step):
@@ -462,8 +473,9 @@ class AssetsStep(Step):
         refused = providers.image_off_reason() or _locked_spend_reason(session, providers.image_estimate_usd())
         style = str((sf.options or {}).get("visual_style") or "")  # assets.STYLE_KEY(순환 피하려고 이름만)
         reference = reference_image(sf, asset.scene_no)
+        shot, setting = scene_shot(sf, asset.scene_no)
         session.commit()
-        return AssetJob(asset.id, asset.scene_no, asset.prompt, refused, sf.owner_id, style, reference)
+        return AssetJob(asset.id, asset.scene_no, asset.prompt, refused, sf.owner_id, style, reference, shot, setting)
 
     def call(self, data: AssetJob | None):
         if data is None:
@@ -475,6 +487,10 @@ class AssetsStep(Step):
             extra["style"] = data.style
         if data.reference:
             extra["reference"] = Path(data.reference)
+        if data.shot:
+            extra["shot"] = data.shot
+        if data.setting:
+            extra["setting"] = data.setting
         return providers.make_image(data.prompt, **extra)
 
     def paid(self, data, result):

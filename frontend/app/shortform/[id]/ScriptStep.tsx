@@ -16,7 +16,7 @@ import {
 } from "@/lib/api";
 
 import css from "../shortform.module.css";
-import { COLOR_LABEL, VERDICT_LABEL, colorBadge, colorCounts, plainText, secondsLabel, visibleLength } from "../shortformText";
+import { COLOR_LABEL, VERDICT_LABEL, colorBadge, colorCounts, plainText, secondsLabel, shotLabel, visibleLength } from "../shortformText";
 import type { StepProps } from "./common";
 
 /** 하는 중(워커 차례)이면 대본을 고칠 수 없다(서버 review.edit_scene_text). 그만둔 편·완성도 막는다. */
@@ -262,6 +262,7 @@ export function ScriptStep({ sf, canEdit, busy, run }: StepProps) {
                   <div className={css.sceneHead}>
                     <strong>장면 {scene.n}</strong>
                     {scene.seconds ? <span>{secondsLabel(scene.seconds)}</span> : null}
+                    {shotLabel(scene.visual?.shot) && <span title={scene.visual?.setting || undefined}>{shotLabel(scene.visual?.shot)}</span>}
                   </div>
                   <SceneText key={scene.text} sf={sf} scene={scene} editable={editableText} busy={busy} run={run} />
                 </div>

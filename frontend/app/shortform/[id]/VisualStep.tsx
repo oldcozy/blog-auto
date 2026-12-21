@@ -8,7 +8,7 @@ import { SHORTFORM_LIMITS, SHORTFORM_UPLOAD, shortformApi, type Shortform, type 
 import { copyText } from "@/lib/clipboard";
 
 import css from "../shortform.module.css";
-import { VISUAL_KIND_LABEL, plainText, secondsLabel } from "../shortformText";
+import { VISUAL_KIND_LABEL, plainText, secondsLabel, shotLabel } from "../shortformText";
 import { aiFillable, aiImageApi, pendingImages } from "./aiImages";
 import type { StepProps } from "./common";
 
@@ -93,6 +93,9 @@ function SceneVisual({ sf, visual, text, editable, aiOn, busy, run, onError }: {
   const asset = visual.asset_id === null ? undefined : sf.assets.find((a) => a.id === visual.asset_id);
   const drawing = drawingLabel(asset);
   const failed = asset?.status === "failed";
+  const plan = sf.scenes.find((s) => s.n === visual.n)?.visual;
+  // 글자 카드에는 샷이 없다(지금 붙은 것, 없으면 대본이 바라는 종류로 본다)
+  const shot = (visual.asset_kind || visual.kind) === "card" ? "" : shotLabel(plan?.shot);
 
   async function send(file: File | undefined) {
     if (!file) return;
@@ -118,6 +121,7 @@ function SceneVisual({ sf, visual, text, editable, aiOn, busy, run, onError }: {
         <div className={css.sceneHead}>
           <strong>장면 {visual.n}</strong>
           <span>{secondsLabel(visual.scene_seconds)}</span>
+          {shot && <span title={plan?.setting || undefined}>{shot}</span>}
           {visual.ready ? (
             <span className="badge approved">준비됨 · {current}</span>
           ) : (

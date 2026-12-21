@@ -117,6 +117,23 @@ export function colorCounts(claims: ShortformClaim[]) {
 
 export const VERDICT_LABEL: Record<string, string> = { match: "일치", mismatch: "불일치", unknown: "확인 불가" };
 
+/** 장면별 샷 종류(이슈 #105, backend/app/ai/shortform.py SHOT_PHRASES와 같은 이름) */
+export const SHOT_LABEL: Record<string, string> = {
+  aerial: "하늘에서",
+  wide: "넓은 현장",
+  macro: "접사",
+  cutaway: "단면",
+  process: "공정",
+  archive: "옛날 사진",
+  scale: "크기 비교",
+  diagram: "도식",
+};
+
+/** 장면의 샷 종류 이름(모르는 값·예전 대본은 빈 값) */
+export function shotLabel(shot: string | undefined): string {
+  return (shot && SHOT_LABEL[shot]) || "";
+}
+
 export const VISUAL_KIND_LABEL: Record<string, string> = {
   upload_video: "영상 조각",
   upload: "그림",
