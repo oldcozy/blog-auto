@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
@@ -23,7 +24,7 @@ from app.config import get_settings
 from app.db import get_session
 from app.routes_common import _check_not_stale, _scope_filter, logger
 from app.schemas import OwnerOut
-from app.shortform import assets, budget, cards, jobs, limits, providers, review, states
+from app.shortform import assets, budget, cards, jobs, limits, providers, review, states, voice
 
 router = APIRouter(prefix="/api")
 
@@ -57,8 +58,8 @@ class TopicApprove(Action):
 
 
 class RenderRequest(Action):
-    """[영상 만들기]: 목소리 방식(upload = 올린 파일, ai = AI 음성)."""
-    voice_mode: Literal["upload", "ai"] = "upload"
+    """[영상 만들기]: 목소리 방식(upload = 올린 파일, ai = AI 음성, none = 목소리 없이 자막만)."""
+    voice_mode: Literal["upload", "ai", "none"] = "upload"
 
 
 class BackRequest(Action):
@@ -377,7 +378,10 @@ def request_render(shortform_id: int, data: RenderRequest, session: Session = De
         reason = providers.tts_off_reason() or budget.spend_reason(session, providers.tts_estimate_usd(jobs.narration(sf)))
         if reason:
             raise HTTPException(409, reason)
-    elif not sf.voice_path:
+    elif data.voice_mode == jobs.VOICE_NONE:
+        if sf.voice_path or jobs.pending_voice(sf):
+            raise HTTPException(409, "목소리 없이 만들려면 올린 목소리를 먼저 빼 주세요")
+    elif not (sf.voice_path or jobs.pending_voice(sf)):
         raise HTTPException(409, "목소리 파일을 먼저 올려 주세요")
     options = dict(sf.options or {})
     options["voice"] = {**(options.get("voice") or {}), "mode": data.voice_mode}
@@ -385,6 +389,84 @@ def request_render(shortform_id: int, data: RenderRequest, session: Session = De
     _move(sf, models.SF_VOICE_QUEUED)
     sf.error = ""
     return _commit(session, sf, user, "render_requested")
+
+
+# ---------- 목소리(이슈 #4): 올리기·빼기·듣기. 처리·시간 맞추기는 [영상 만들기] 뒤 워커(jobs.VoiceStep) ----------
+
+VOICE_BUSY = (models.SF_VOICE_QUEUED, models.SF_VOICE_WORKING, models.SF_RENDER_QUEUED, models.SF_RENDERING)
+
+
+def _voice_editable(sf: models.Shortform) -> None:
+    """목소리를 바꿀 수 있는 상태인지. 맞추는 중·영상 만드는 중·끝난 편은 409."""
+    if sf.status in VOICE_BUSY:
+        raise HTTPException(409, f"지금 상태({states.label(sf.status)})에서는 목소리를 바꿀 수 없어요. 끝난 뒤 바꿔 주세요")
+    if sf.status in (models.SF_APPROVED, models.SF_CANCELLED):
+        raise HTTPException(409, f"지금 상태({states.label(sf.status)})에서는 목소리를 바꿀 수 없어요")
+
+
+def _drop_voice(sf: models.Shortform) -> dict:
+    """올린 원본·처리한 소리 파일을 지우고 목소리 칸을 비운다. 남길 options["voice"](방식만)를 돌려준다."""
+    root = Path(get_settings().upload_dir)
+    pending = jobs.pending_voice(sf)
+    # 뽑다 만 소리(워커 결과를 버린 경우 남을 수 있다)까지 지운다
+    for relative in (sf.voice_path, pending, voice.output_for(pending) if pending else ""):
+        if relative:
+            (root / relative).unlink(missing_ok=True)
+    sf.voice_path, sf.voice_seconds, sf.voice_words = "", 0.0, None
+    mode = jobs.voice_options(sf).get("mode")
+    return {"mode": mode} if mode else {}
+
+
+def _voice_changed(sf: models.Shortform, values: dict) -> None:
+    sf.options = {**(sf.options or {}), "voice": values}
+    if sf.status in (models.SF_VOICE_WAIT, models.SF_FINAL_REVIEW):  # 목소리 경고·실패 문구만 지운다(다른 단계 까닭은 둔다)
+        sf.error = ""
+    if sf.status == models.SF_FINAL_REVIEW:  # 만든 영상은 예전 목소리 것: 그림·목소리 고르기로(승인 ③ 풀림)
+        _move(sf, models.SF_VOICE_WAIT)
+
+
+@router.post("/shortforms/{shortform_id}/voice", response_model=ShortformOut)
+def upload_voice(
+    shortform_id: int, file: UploadFile = File(...), base_updated_at: str | None = Form(default=None),
+    session: Session = Depends(get_session), user: models.User = Depends(current_user),
+) -> ShortformOut:
+    """목소리 파일 하나를 올린다(있으면 바꾼다: 예전 소리는 지운다). 직접 녹음·뮤즈 목소리 등 mp4·mov·m4a·mp3·wav.
+    소리 뽑기·낱말 시간 찾기·장면 길이 맞추기는 [영상 만들기] 뒤 워커가 한다."""
+    sf = _get(shortform_id, session, user)
+    _check_not_stale(sf, base_updated_at)
+    _voice_editable(sf)
+    original = Path(file.filename or "").name[:300]
+    root = Path(get_settings().upload_dir)
+    try:
+        source, _ = voice.save(file.file, original, jobs.shortform_dir(sf.id) / voice.FOLDER, root,
+                               voice.MAX_MB * 1024 * 1024)
+    except voice.VoiceError as exc:
+        raise HTTPException(exc.status, str(exc))
+    _drop_voice(sf)
+    _voice_changed(sf, {"mode": jobs.VOICE_UPLOAD, "source": source, "name": original})
+    return _commit(session, sf, user, "voice_uploaded")
+
+
+@router.delete("/shortforms/{shortform_id}/voice", response_model=ShortformOut)
+def delete_voice(shortform_id: int, base_updated_at: str | None = None, session: Session = Depends(get_session),
+                 user: models.User = Depends(current_user)) -> ShortformOut:
+    """목소리를 뺀다(목소리 없이 만들기 전에, 또는 다시 올리기 전에)."""
+    sf = _get(shortform_id, session, user)
+    _check_not_stale(sf, base_updated_at)
+    _voice_editable(sf)
+    _voice_changed(sf, _drop_voice(sf))
+    return _commit(session, sf, user, "voice_deleted")
+
+
+@router.get("/shortforms/{shortform_id}/voice/file")
+def get_voice_file(shortform_id: int, session: Session = Depends(get_session),
+                   user: models.User = Depends(current_user)) -> FileResponse:
+    """처리한 목소리(m4a, AI 음성은 wav). 다른 사람 숏폼도 듣기는 된다."""
+    sf = _get(shortform_id, session, user, write=False)
+    path = Path(get_settings().upload_dir) / sf.voice_path if sf.voice_path else None
+    if path is None or not path.is_file():
+        raise HTTPException(404, "목소리 파일이 없어요")
+    return FileResponse(path, media_type=voice.media_type(sf.voice_path))
 
 
 @router.post("/shortforms/{shortform_id}/approve-final", response_model=ShortformOut)

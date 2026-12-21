@@ -359,7 +359,14 @@ def test_upload_video_reads_seconds_and_resolution(client, tmp_path, monkeypatch
     assert _run(sf["id"]) == models.SF_FINAL_REVIEW
     data = seen["data"]
     assert set(data.plans) == {2, 3}
-    assert data.plans[2].freeze_seconds > 1.5 and data.plans[3].trimmed_seconds > 1.5
+    # 목소리 걸음(#80)이 장면 길이(scenes[].seconds)를 목소리에 맞춰 다시 적는다. 계획은 그 길이를 따른다
+    lengths = {int(scene["n"]): float(scene["seconds"]) for scene in data.scenes}
+    for n, clip in ((2, 2.0), (3, 6.0)):
+        plan = data.plans[n]
+        assert plan.scene_seconds == pytest.approx(lengths[n], abs=0.01)
+        assert plan.take_seconds == pytest.approx(min(lengths[n], clip), abs=0.3)
+        assert plan.freeze_seconds == pytest.approx(max(0.0, lengths[n] - clip), abs=0.3)
+        assert plan.trimmed_seconds == pytest.approx(max(0.0, clip - lengths[n]), abs=0.3)
     assert data.visuals[2].is_video and data.visuals[2].plan(5.0).freeze_seconds > 2.5
     assert data.visuals[1].plan(5.0) is None  # 그림·카드는 계획 없음
     assert _file(data.visuals[2].path).is_file()
