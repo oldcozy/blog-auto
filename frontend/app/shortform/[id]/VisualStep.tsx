@@ -12,6 +12,7 @@ import { VISUAL_KIND_LABEL, plainText, secondsLabel, shotLabel } from "../shortf
 import { aiFillable, aiImageApi, aiRedrawable, needsShotPlan, pendingImages } from "./aiImages";
 import type { StepProps } from "./common";
 import { SceneViewer, thumbButtonClass, type ViewerItem } from "./SceneViewer";
+import { REOPEN_WHAT } from "./VideoStep";
 
 /** 그림·영상을 바꿀 수 있는 상태(서버 assets.EDIT_STATES). 영상 확인에서 바꾸면 그림·목소리 고르기로 돌아간다. */
 const ASSET_EDIT = new Set(["voice_wait", "final_review"]);
@@ -357,7 +358,10 @@ function redrawAllWhat(sf: Shortform, count: number): string {
 
 /** 그림·영상 조각·목소리(승인 ② 뒤): 장면마다 올리기·카드·빼기·지시문 복사, 화풍, 목소리, [영상 만들기]. */
 export function VisualStep(props: StepProps) {
-  const { sf, canEdit, busy, run, onError, usage } = props;
+  const { sf, busy, run, onError, usage, go } = props;
+  // 영상 확인 상태에서는 읽기 전용으로 연다(그림 크게 보기만). 고치려면 [그림·목소리로 돌아가 고치기](이슈 #112)
+  const lookOnly = sf.status === "final_review";
+  const canEdit = props.canEdit && !lookOnly;
   const savedMode = (sf.options.voice?.mode ?? "upload") as VoiceMode;
   const [mode, setMode] = useState<VoiceMode>(savedMode);
   useEffect(() => setMode(savedMode), [savedMode]);
@@ -408,10 +412,27 @@ export function VisualStep(props: StepProps) {
 
   return (
     <>
-      {sf.status === "final_review" && canEdit && (
-        <p className="notice" role="note">
-          영상을 만든 뒤예요. 그림·목소리를 바꾸면 그림·목소리 고르기로 돌아가 영상을 다시 만들어야 해요(승인 ③ 풀림).
-        </p>
+      {lookOnly && props.canEdit && (
+        <div className="notice" role="note">
+          <p style={{ margin: 0 }}>
+            영상을 만든 뒤라 보기만 할 수 있어요. 그림·목소리를 고치려면 그림·목소리 고르기로 돌아가 영상을 다시 만들어야 해요(승인 ③ 풀림).
+          </p>
+          <div className="actions" style={{ marginTop: 8 }}>
+            <Button
+              small
+              onClick={async () => {
+                if (busy) {
+                  onError("지금 작업 중이에요. 끝난 뒤 다시 눌러 주세요.");
+                  return;
+                }
+                if (!window.confirm(REOPEN_WHAT)) return;
+                if (await run(() => shortformApi.reopenVisual(sf))) go("visual");
+              }}
+            >
+              그림·목소리로 돌아가 고치기
+            </Button>
+          </div>
+        </div>
       )}
       <section className="card" aria-labelledby="visuals-heading">
         <h2 id="visuals-heading">장면 그림·영상 조각</h2>
@@ -458,7 +479,7 @@ export function VisualStep(props: StepProps) {
         {viewer}
       </section>
       <StyleCard sf={sf} editable={canEdit && sf.status !== "cancelled"} busy={busy} run={run} />
-      <VoiceCard {...props} mode={mode} setMode={setMode} />
+      <VoiceCard {...props} canEdit={canEdit} mode={mode} setMode={setMode} />
       {canRender && (
         <section className="card" aria-labelledby="render-heading">
           <h2 id="render-heading">영상 만들기</h2>
