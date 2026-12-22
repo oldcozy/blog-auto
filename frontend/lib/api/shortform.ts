@@ -303,6 +303,8 @@ export const shortformApi = {
     request<Shortform>(`/shortforms/${sf.id}/muse-voice`, json("POST", { ...base(sf), voice, note })),
   /** 승인 ③ */
   approveFinal: (sf: Shortform) => request<Shortform>(`/shortforms/${sf.id}/approve-final`, json("POST", base(sf))),
+  /** [그림·목소리로 돌아가기](#110): 영상 확인 → 그림·목소리 고르기. 승인 ③만 풀리고 예전 영상을 비운다. 완성된 편은 409 */
+  reopenVisual: (sf: Shortform) => request<Shortform>(`/shortforms/${sf.id}/reopen-visual`, json("POST", base(sf))),
   back: (sf: Shortform, to: "topic" | "script" | "voice") =>
     request<Shortform>(`/shortforms/${sf.id}/back`, json("POST", { ...base(sf), to })),
   cancel: (sf: Shortform) => request<Shortform>(`/shortforms/${sf.id}/cancel`, json("POST", base(sf))),

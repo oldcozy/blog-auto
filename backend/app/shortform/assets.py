@@ -5,6 +5,8 @@
 
 - AI 그림(이슈 #90): [AI 그림 모두 만들기](빠진 장면만)·장면별 [다시 그리기]는 queue_ai로 대기 줄을 넣고 그림 대기로 보낸다.
   제공자는 app/shortform/providers.py(codex면 0원). 영상 확인에서 하면 승인 ③만 풀린다(다른 바꾸기와 같다).
+  [AI 그림 전체 다시 그리기](이슈 #110)는 AI 그림 장면만 모두(ai_redrawable). 예전 AI 그림이 모두 버려지므로 기준 그림은
+  새로 그린 첫 장면 것이 된다(jobs.reference_image). 예전 편이면 샷 계획부터 채운다(mark_shot_fill).
 - 장면 하나에 살아 있는 것은 하나(그림 upload, 영상 조각 upload_video, 글자 카드 card, AI 그림 gen_image). 바꾸면 예전 줄은
   rejected로 남기고(비용 기록과 짝), 사용자가 올린 파일·카드 파일은 지운다(AI 그림 파일은 둔다).
 - 그림·영상을 바꿀 수 있는 때(EDIT_STATES): 승인 ② 뒤 사람 차례인 '그림·목소리 고르기', 그리고 영상 확인.
@@ -27,6 +29,7 @@ from pathlib import Path
 from typing import BinaryIO
 
 from app import images, models
+from app.ai import shortform as writer
 from app.clips import media as clip_media
 from app.config import get_settings
 from app.shortform import cards, jobs, limits, states
@@ -361,6 +364,23 @@ def missing_for_ai(sf: models.Shortform) -> list[int]:
         if asset is None or (asset.kind == models.SF_ASSET_GEN_IMAGE and asset.status == models.SF_ASSET_FAILED):
             out.append(n)
     return out
+
+
+def ai_redrawable(sf: models.Shortform) -> list[int]:
+    """[AI 그림 전체 다시 그리기](이슈 #110)가 새로 그릴 장면: 지금 붙은 것이 AI 그림(다 됐거나 실패)인 장면 모두.
+    사용자가 올린 그림·영상 조각, 글자 카드, 빈 장면은 넣지 않는다(빈 장면은 [AI 그림 모두 만들기]로 채운다)."""
+    wanted = set(jobs.scene_numbers(sf))
+    return [n for n, asset in sorted(jobs.live_assets(sf).items())
+            if n in wanted and asset.kind == models.SF_ASSET_GEN_IMAGE
+            and asset.status in (models.SF_ASSET_DONE, models.SF_ASSET_FAILED)]
+
+
+def mark_shot_fill(sf: models.Shortform) -> bool:
+    """예전 편(그림 장면에 shot·setting이 없음)이면 다음 그림 걸음이 샷 계획만 먼저 채우게 표시한다(이슈 #110). 표시했으면 True."""
+    if not writer.needs_shot_plan(sf.scenes):
+        return False
+    sf.options = {**(sf.options or {}), jobs.SHOT_FILL_KEY: True}
+    return True
 
 
 def queue_ai(sf: models.Shortform, numbers: list[int]) -> list[str]:

@@ -9,8 +9,9 @@ import { copyText } from "@/lib/clipboard";
 
 import css from "../shortform.module.css";
 import { VISUAL_KIND_LABEL, plainText, secondsLabel, shotLabel } from "../shortformText";
-import { aiFillable, aiImageApi, pendingImages } from "./aiImages";
+import { aiFillable, aiImageApi, aiRedrawable, needsShotPlan, pendingImages } from "./aiImages";
 import type { StepProps } from "./common";
+import { SceneViewer, thumbButtonClass, type ViewerItem } from "./SceneViewer";
 
 /** 그림·영상을 바꿀 수 있는 상태(서버 assets.EDIT_STATES). 영상 확인에서 바꾸면 그림·목소리 고르기로 돌아간다. */
 const ASSET_EDIT = new Set(["voice_wait", "final_review"]);
@@ -26,7 +27,19 @@ function drawingLabel(asset: ShortformAsset | undefined): string {
   return "";
 }
 
-function Media({ sf, visual, asset }: { sf: Shortform; visual: ShortformVisual; asset?: ShortformAsset }) {
+/** 크게 보기로 넘겨 볼 장면들(파일이 있는 것만, 장면 차례대로). */
+function viewerItems(sf: Shortform): ViewerItem[] {
+  return sf.visuals
+    .filter((v) => v.has_file)
+    .map((v) => ({
+      n: v.n,
+      src: shortformApi.scene.fileUrl(sf.id, v.n, v.asset_id),
+      video: v.asset_kind === "upload_video",
+      shot: v.asset_kind === "card" ? "" : shotLabel(sf.scenes.find((s) => s.n === v.n)?.visual?.shot),
+    }));
+}
+
+function Media({ sf, visual, asset, onOpen }: { sf: Shortform; visual: ShortformVisual; asset?: ShortformAsset; onOpen?: (n: number) => void }) {
   if (!visual.has_file) {
     const drawing = drawingLabel(asset);
     return (
@@ -36,15 +49,24 @@ function Media({ sf, visual, asset }: { sf: Shortform; visual: ShortformVisual; 
     );
   }
   const src = shortformApi.scene.fileUrl(sf.id, visual.n, visual.asset_id);
-  if (visual.asset_kind === "upload_video") {
-    return (
-      <a href={src} target="_blank" rel="noopener noreferrer" aria-label={`장면 ${visual.n} 영상 조각 크게 보기`}>
-        <video className={css.visualMedia} src={src} muted playsInline preload="metadata" />
-      </a>
-    );
-  }
-  // eslint-disable-next-line @next/next/no-img-element
-  return <img className={css.visualMedia} src={src} alt={`장면 ${visual.n} 그림`} loading="lazy" />;
+  const video = visual.asset_kind === "upload_video";
+  const media = video ? (
+    <video className={css.visualMedia} src={src} muted playsInline preload="metadata" />
+  ) : (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img className={css.visualMedia} src={src} alt={`장면 ${visual.n} 그림`} loading="lazy" />
+  );
+  if (!onOpen) return media;
+  return (
+    <button
+      type="button"
+      className={thumbButtonClass}
+      aria-label={`장면 ${visual.n} ${video ? "영상 조각" : "그림"} 크게 보기`}
+      onClick={() => onOpen(visual.n)}
+    >
+      {media}
+    </button>
+  );
 }
 
 function CardForm({ visual, busy, onSave, onClose }: { visual: ShortformVisual; busy: boolean; onSave: (main: string, sub: string) => void; onClose: () => void }) {
@@ -72,7 +94,7 @@ function CardForm({ visual, busy, onSave, onClose }: { visual: ShortformVisual; 
   );
 }
 
-function SceneVisual({ sf, visual, text, editable, aiOn, busy, run, onError }: {
+function SceneVisual({ sf, visual, text, editable, aiOn, busy, run, onError, onOpen }: {
   sf: Shortform;
   visual: ShortformVisual;
   text: string;
@@ -82,6 +104,8 @@ function SceneVisual({ sf, visual, text, editable, aiOn, busy, run, onError }: {
   busy: boolean;
   run: StepProps["run"];
   onError: (message: string) => void;
+  /** 그림을 누르면 크게 보기(장면 번호) */
+  onOpen?: (n: number) => void;
 }) {
   const videoInput = useRef<HTMLInputElement>(null);
   const imageInput = useRef<HTMLInputElement>(null);
@@ -116,7 +140,7 @@ function SceneVisual({ sf, visual, text, editable, aiOn, busy, run, onError }: {
 
   return (
     <li className={css.visual}>
-      <Media sf={sf} visual={visual} asset={asset} />
+      <Media sf={sf} visual={visual} asset={asset} onOpen={onOpen} />
       <div style={{ minWidth: 0 }}>
         <div className={css.sceneHead}>
           <strong>장면 {visual.n}</strong>
@@ -319,6 +343,18 @@ function VoiceCard({ sf, canEdit, busy, run, usage, mode, setMode }: StepProps &
   );
 }
 
+/** [AI 그림 전체 다시 그리기] 확인 문구: 몇 장·걸리는 시간·올린 것은 그대로·예전 편이면 샷 계획부터. */
+function redrawAllWhat(sf: Shortform, count: number): string {
+  const parts = [
+    `AI 그림 ${count}장을 모두 버리고 새로 그려요. 한 장에 1분쯤, 모두 약 ${count}분 걸려요.`,
+    "올린 사진·영상 조각·글자 카드는 그대로 둬요.",
+  ];
+  if (needsShotPlan(sf)) parts.push("샷 계획이 없는 예전 편이라 장면마다 찍는 방식을 먼저 정해요(대본 글은 그대로).");
+  if (sf.status === "final_review") parts.push("만든 영상은 지워지고 승인 ③이 풀려요.");
+  parts.push("다 그리면 [영상 만들기]를 다시 눌러 주세요.");
+  return parts.join(" ");
+}
+
 /** 그림·영상 조각·목소리(승인 ② 뒤): 장면마다 올리기·카드·빼기·지시문 복사, 화풍, 목소리, [영상 만들기]. */
 export function VisualStep(props: StepProps) {
   const { sf, canEdit, busy, run, onError, usage } = props;
@@ -329,7 +365,22 @@ export function VisualStep(props: StepProps) {
   const aiOn = usage ? !usage.image_off : false;
   const drawing = pendingImages(sf).length;
   const fillable = aiFillable(sf).length;
+  const redrawable = aiRedrawable(sf).length;
   const texts = new Map(sf.scenes.map((s) => [s.n, s.text]));
+  const items = viewerItems(sf);
+  const [viewing, setViewing] = useState<number | null>(null);
+  const viewIndex = viewing === null ? -1 : items.findIndex((item) => item.n === viewing);
+  const openViewer = (n: number) => setViewing(n);
+  const viewer =
+    viewIndex >= 0 ? (
+      <SceneViewer
+        items={items}
+        index={viewIndex}
+        total={sf.visuals.length}
+        onIndex={(i) => setViewing(items[i]?.n ?? null)}
+        onClose={() => setViewing(null)}
+      />
+    ) : null;
 
   if (!sf.script_approved_at && sf.status !== "cancelled") {
     return (
@@ -343,9 +394,10 @@ export function VisualStep(props: StepProps) {
           {sf.visuals
             .filter((v) => v.full_prompt)
             .map((v) => (
-              <SceneVisual key={v.n} sf={sf} visual={v} text={texts.get(v.n) ?? ""} editable={false} aiOn={false} busy={busy} run={run} onError={onError} />
+              <SceneVisual key={v.n} sf={sf} visual={v} text={texts.get(v.n) ?? ""} editable={false} aiOn={false} busy={busy} run={run} onError={onError} onOpen={openViewer} />
             ))}
         </ol>
+        {viewer}
       </section>
     );
   }
@@ -378,18 +430,32 @@ export function VisualStep(props: StepProps) {
             비어 있는 장면: {sf.missing_pictures.join(", ")}
           </p>
         )}
-        {editable && aiOn && fillable > 0 && (
+        {editable && aiOn && (fillable > 0 || redrawable > 0) && (
           <div className="actions" style={{ marginBottom: 8 }}>
-            <Button small disabled={busy} onClick={() => run(() => aiImageApi.missing(sf))}>
-              AI 그림 모두 만들기
-            </Button>
+            {fillable > 0 && (
+              <Button small disabled={busy || drawing > 0} onClick={() => run(() => aiImageApi.missing(sf))}>
+                AI 그림 모두 만들기
+              </Button>
+            )}
+            {redrawable > 0 && (
+              <ConfirmButton
+                label="AI 그림 전체 다시 그리기"
+                tone="cancel"
+                confirmLabel={`${redrawable}장 다시 그리기`}
+                what={redrawAllWhat(sf, redrawable)}
+                disabled={busy || drawing > 0}
+                onConfirm={() => run(() => aiImageApi.redrawAll(sf))}
+              />
+            )}
           </div>
         )}
+        {items.length > 0 && <p className="hint">그림을 누르면 크게 볼 수 있어요.</p>}
         <ol className={css.sceneList}>
           {sf.visuals.map((v) => (
-            <SceneVisual key={v.n} sf={sf} visual={v} text={texts.get(v.n) ?? ""} editable={editable} aiOn={aiOn} busy={busy} run={run} onError={onError} />
+            <SceneVisual key={v.n} sf={sf} visual={v} text={texts.get(v.n) ?? ""} editable={editable} aiOn={aiOn} busy={busy} run={run} onError={onError} onOpen={openViewer} />
           ))}
         </ol>
+        {viewer}
       </section>
       <StyleCard sf={sf} editable={canEdit && sf.status !== "cancelled"} busy={busy} run={run} />
       <VoiceCard {...props} mode={mode} setMode={setMode} />
