@@ -761,7 +761,7 @@ def use_scene_card(shortform_id: int, scene_no: int, data: CardRequest, session:
 
 
 def _queue_ai_images(session: Session, sf: models.Shortform, user: models.User, numbers: list[int],
-                     stage: str) -> ShortformOut:
+                     stage: str, shot_fill: bool = False) -> ShortformOut:
     """AI 그림 대기 줄을 넣고 그림 대기로(이슈 #90). 제공자가 꺼졌거나 월 상한을 넘으면 409(codex는 0원)."""
     off = providers.image_off_reason()
     if off:
@@ -771,7 +771,7 @@ def _queue_ai_images(session: Session, sf: models.Shortform, user: models.User, 
     if reason:
         raise HTTPException(409, reason)
     try:
-        old = assets.queue_ai(sf, numbers)
+        old = assets.queue_ai(sf, numbers, shot_fill=shot_fill)
     except assets.AssetError as exc:
         raise _asset_error(exc)
     return _finish_asset_edit(session, sf, user, stage, old)
@@ -814,8 +814,7 @@ def redraw_all_images(shortform_id: int, data: Action, session: Session = Depend
     numbers = assets.ai_redrawable(sf)
     if not numbers:
         raise HTTPException(409, "다시 그릴 AI 그림 장면이 없어요")
-    assets.mark_shot_fill(sf)  # 막히면(상한 등) 커밋하지 않으므로 표시도 남지 않는다
-    return _queue_ai_images(session, sf, user, numbers, "asset_redraw_all")
+    return _queue_ai_images(session, sf, user, numbers, "asset_redraw_all", shot_fill=True)  # 막히면 커밋하지 않으므로 표시도 남지 않는다
 
 
 @router.post("/shortforms/{shortform_id}/reopen-visual", response_model=ShortformOut)

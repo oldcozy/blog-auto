@@ -486,3 +486,18 @@ def test_reopen_and_final_approved_policy_unchanged():
     assert assets.reopen(sf) == ["shortforms/1/v.mp4"]
     assert sf.status == models.SF_VOICE_WAIT and sf.final_approved_at is None and sf.script_approved_at
     assert "완성된" in assets.edit_refusal(models.Shortform(status=models.SF_APPROVED))
+
+
+def test_stale_shot_fill_mark_is_cleared_by_single_scene_redraw(client, fake_codex):
+    """전체 다시 그리기가 남긴 표시(그만두기·되돌리기로 결과를 버린 경우)는 장면 하나만 다시 그릴 때 지워진다(이슈 #112)."""
+    fake = fake_codex()
+    sf = _voice_wait(client, {1: models.SF_ASSET_GEN_IMAGE, 2: models.SF_ASSET_GEN_IMAGE}, shots=False)
+    with SessionLocal() as session:
+        row = session.get(models.Shortform, sf["id"])
+        row.options = {**(row.options or {}), jobs.SHOT_FILL_KEY: True}
+        session.commit()
+    calls_before = len(fake.calls())
+    sf = _act(client, _get(client, sf["id"]), "scenes/1/redraw")
+    assert jobs.SHOT_FILL_KEY not in sf["options"]
+    assert _run(sf["id"]) == models.SF_VOICE_WAIT
+    assert len(fake.calls()) - calls_before == 1  # 샷 계획을 다시 묻지 않고 그림 한 장만
