@@ -9,7 +9,7 @@ import { copyText } from "@/lib/clipboard";
 
 import css from "../shortform.module.css";
 import { VISUAL_KIND_LABEL, plainText, secondsLabel, shotLabel } from "../shortformText";
-import { aiFillable, aiImageApi, pendingImages } from "./aiImages";
+import { aiFillable, aiImageApi, aiRedrawable, needsShotPlan, pendingImages } from "./aiImages";
 import type { StepProps } from "./common";
 
 /** 그림·영상을 바꿀 수 있는 상태(서버 assets.EDIT_STATES). 영상 확인에서 바꾸면 그림·목소리 고르기로 돌아간다. */
@@ -319,6 +319,18 @@ function VoiceCard({ sf, canEdit, busy, run, usage, mode, setMode }: StepProps &
   );
 }
 
+/** [AI 그림 전체 다시 그리기] 확인 문구: 몇 장·걸리는 시간·올린 것은 그대로·예전 편이면 샷 계획부터. */
+function redrawAllWhat(sf: Shortform, count: number): string {
+  const parts = [
+    `AI 그림 ${count}장을 모두 버리고 새로 그려요. 한 장에 1분쯤, 모두 약 ${count}분 걸려요.`,
+    "올린 사진·영상 조각·글자 카드는 그대로 둬요.",
+  ];
+  if (needsShotPlan(sf)) parts.push("샷 계획이 없는 예전 편이라 장면마다 찍는 방식을 먼저 정해요(대본 글은 그대로).");
+  if (sf.status === "final_review") parts.push("만든 영상은 지워지고 승인 ③이 풀려요.");
+  parts.push("다 그리면 [영상 만들기]를 다시 눌러 주세요.");
+  return parts.join(" ");
+}
+
 /** 그림·영상 조각·목소리(승인 ② 뒤): 장면마다 올리기·카드·빼기·지시문 복사, 화풍, 목소리, [영상 만들기]. */
 export function VisualStep(props: StepProps) {
   const { sf, canEdit, busy, run, onError, usage } = props;
@@ -329,6 +341,7 @@ export function VisualStep(props: StepProps) {
   const aiOn = usage ? !usage.image_off : false;
   const drawing = pendingImages(sf).length;
   const fillable = aiFillable(sf).length;
+  const redrawable = aiRedrawable(sf).length;
   const texts = new Map(sf.scenes.map((s) => [s.n, s.text]));
 
   if (!sf.script_approved_at && sf.status !== "cancelled") {
@@ -378,11 +391,23 @@ export function VisualStep(props: StepProps) {
             비어 있는 장면: {sf.missing_pictures.join(", ")}
           </p>
         )}
-        {editable && aiOn && fillable > 0 && (
+        {editable && aiOn && (fillable > 0 || redrawable > 0) && (
           <div className="actions" style={{ marginBottom: 8 }}>
-            <Button small disabled={busy} onClick={() => run(() => aiImageApi.missing(sf))}>
-              AI 그림 모두 만들기
-            </Button>
+            {fillable > 0 && (
+              <Button small disabled={busy || drawing > 0} onClick={() => run(() => aiImageApi.missing(sf))}>
+                AI 그림 모두 만들기
+              </Button>
+            )}
+            {redrawable > 0 && (
+              <ConfirmButton
+                label="AI 그림 전체 다시 그리기"
+                tone="cancel"
+                confirmLabel={`${redrawable}장 다시 그리기`}
+                what={redrawAllWhat(sf, redrawable)}
+                disabled={busy || drawing > 0}
+                onConfirm={() => run(() => aiImageApi.redrawAll(sf))}
+              />
+            )}
           </div>
         )}
         <ol className={css.sceneList}>

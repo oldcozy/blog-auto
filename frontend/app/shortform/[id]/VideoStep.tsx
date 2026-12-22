@@ -9,7 +9,11 @@ import { colorCounts, secondsLabel } from "../shortformText";
 import type { StepProps } from "./common";
 import { MuseVoiceCard } from "./MuseVoiceCard";
 
-/** 영상: 미리 보기, 뮤즈 목소리(목소리 없이 만든 영상, #95), 확인 목록(사실 색 요약·AI 표시), [최종 승인](③), [되돌리기]. */
+/** [그림·목소리로 돌아가기] 확인 문구(단계 띠의 그림·목소리 탭도 같은 문구, page.tsx). */
+export const REOPEN_WHAT =
+  "그림·목소리 고르기로 돌아가요. 지금 영상은 지워지고 승인 ③이 풀려요(대본 승인은 그대로). 그림을 바꾼 뒤 [영상 만들기]를 다시 눌러요.";
+
+/** 영상: 미리 보기, 뮤즈 목소리(목소리 없이 만든 영상, #95), 확인 목록(사실 색 요약·AI 표시), [최종 승인](③), [그림·목소리로 돌아가기](#110)·[대본으로 되돌리기]. */
 export function VideoStep(props: StepProps) {
   const { sf, canEdit, busy, run, go } = props;
   const counts = colorCounts(sf.research.claims ?? []);
@@ -60,12 +64,12 @@ export function VideoStep(props: StepProps) {
             <>
               <div className="actions">
                 <ConfirmButton
-                  label="그림·목소리로 되돌리기"
+                  label="그림·목소리로 돌아가기"
                   tone="cancel"
-                  what="그림·목소리 고르기로 돌아가요. 고친 뒤 영상을 다시 만들어요."
+                  what={REOPEN_WHAT}
                   disabled={busy}
                   onConfirm={async () => {
-                    if (await run(() => shortformApi.back(sf, "voice"))) go("visual");
+                    if (await run(() => shortformApi.reopenVisual(sf))) go("visual");
                   }}
                 />
                 <ConfirmButton
