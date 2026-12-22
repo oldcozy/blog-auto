@@ -15,7 +15,7 @@ import type { StepProps } from "./common";
 import { ScriptStep } from "./ScriptStep";
 import { ShareStep } from "./ShareStep";
 import { TopicStep } from "./TopicStep";
-import { REOPEN_WHAT, VideoStep } from "./VideoStep";
+import { VideoStep } from "./VideoStep";
 import { VisualStep } from "./VisualStep";
 
 const REFRESH_MS = 3000;
@@ -137,17 +137,6 @@ export default function ShortformPage() {
   const canEdit = sf.can_edit;
   const stage = stageOf(sf);
 
-  /** 단계 띠 누르기. 영상 확인에서 그림·목소리 탭을 누르면 [그림·목소리로 돌아가기]와 같다(확인 한 번, #110). */
-  function pickTab(next: Step) {
-    if (next === "visual" && sf?.status === "final_review" && canEdit) {
-      if (busy || !window.confirm(REOPEN_WHAT)) return;
-      void run(() => shortformApi.reopenVisual(sf)).then((ok) => {
-        if (ok) go("visual");
-      });
-      return;
-    }
-    go(next);
-  }
   const props: StepProps = { sf, canEdit, busy, run, onError: setError, usage, go, accept };
   const ended = sf.status === "approved" || sf.status === "cancelled";
   const deletable = !sf.working || sf.status.endsWith("_queued");
@@ -174,7 +163,7 @@ export default function ShortformPage() {
             className="tab"
             aria-selected={step === s.id}
             style={stepIndex(s.id) > stepIndex(stage) ? { opacity: 0.5 } : undefined}
-            onClick={() => pickTab(s.id)}
+            onClick={() => go(s.id)}
           >
             {s.label}
             {stepIndex(s.id) < stepIndex(stage) && <span className="count">✓</span>}

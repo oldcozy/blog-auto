@@ -85,6 +85,7 @@ def edit_refusal(sf: models.Shortform) -> str:
 def reopen(sf: models.Shortform) -> list[str]:
     """영상 확인에서 그림을 바꾸면 '그림·목소리 고르기'로(승인 ③만 풀린다). 그 영상은 이제 맞지 않으므로 영상·오류를 비운다.
     커밋한 뒤 지울 예전 영상 파일(업로드 폴더 기준)을 돌려준다(#84)."""
+    jobs.without_shot_fill(sf)  # 이전 [전체 다시 그리기]의 남은 표시를 지운다(장면 하나만 다시 그릴 때 전체 샷 계획을 다시 묻지 않게)
     if sf.status == models.SF_VOICE_WAIT:
         return []
     try:
@@ -383,7 +384,7 @@ def mark_shot_fill(sf: models.Shortform) -> bool:
     return True
 
 
-def queue_ai(sf: models.Shortform, numbers: list[int]) -> list[str]:
+def queue_ai(sf: models.Shortform, numbers: list[int], shot_fill: bool = False) -> list[str]:
     """장면들을 AI 그림 대기 줄로 바꾸고 그림 대기로 보낸다(워커가 한 장씩, 첫 AI 그림을 기준 그림으로 화풍을 맞춘다).
     예전 줄은 버린다(올린 파일·카드 파일은 커밋 뒤 지우고 AI 그림 파일은 둔다, reject_live). 영상 확인에서 하면
     '그림·목소리 고르기'를 거쳐 가므로 승인 ③만 풀리고 예전 영상을 지운다(#82 규칙, reopen).
@@ -391,7 +392,9 @@ def queue_ai(sf: models.Shortform, numbers: list[int]) -> list[str]:
     if not numbers:
         raise AssetError("AI 그림으로 채울 장면이 없어요", 409)
     scenes = {n: scene_of(sf, n) for n in numbers}
-    old = reopen(sf)
+    old = reopen(sf)  # 남은 샷 계획 표시도 여기서 지운다
+    if shot_fill:  # [AI 그림 전체 다시 그리기]만 새로 표시한다(예전 편이면)
+        mark_shot_fill(sf)
     for n, scene in scenes.items():
         old += reject_live(sf, n)
         sf.assets.append(jobs.new_ai_asset(n, scene))

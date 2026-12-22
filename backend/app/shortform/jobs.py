@@ -256,7 +256,7 @@ def scene_shot(sf: models.Shortform, scene_no: int) -> tuple[str, str]:
 SHOT_FILL_KEY = "shot_fill"
 
 
-def _without_shot_fill(sf: models.Shortform) -> None:
+def without_shot_fill(sf: models.Shortform) -> None:
     if (sf.options or {}).get(SHOT_FILL_KEY):
         sf.options = {k: v for k, v in (sf.options or {}).items() if k != SHOT_FILL_KEY}
 
@@ -496,7 +496,7 @@ class AssetsStep(Step):
             if writer.needs_shot_plan(sf.scenes):
                 plan_scenes = copy.deepcopy(list(sf.scenes or []))
             else:
-                _without_shot_fill(sf)  # 이미 샷 계획이 있다(채울 것 없음)
+                without_shot_fill(sf)  # 이미 샷 계획이 있다(채울 것 없음)
         session.commit()
         return AssetJob(asset.id, asset.scene_no, asset.prompt, refused, sf.owner_id, style, reference, shot, setting,
                         plan_scenes=plan_scenes, topic=sf.topic, title=sf.title, shortform_id=sf.id)
@@ -547,7 +547,7 @@ class AssetsStep(Step):
         표시는 한 번 해 봤으면 지운다(실패해도 다시 묻지 않고 샷 없이 그린다)."""
         if data is None or not data.plan_tried:
             return
-        _without_shot_fill(sf)
+        without_shot_fill(sf)
         if not data.planned or script_key(sf.scenes) != script_key(data.plan_scenes) \
                 or len(sf.scenes or []) != len(data.plan_scenes or []):
             return

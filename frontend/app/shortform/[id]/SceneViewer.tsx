@@ -9,6 +9,9 @@ export type ViewerItem = { n: number; src: string; video: boolean; shot: string 
 
 const SWIPE_PX = 50;
 
+/** 정리 함수가 스스로 되돌린 기록(history.back)이 일으킬 popstate 수: 그 popstate는 닫기로 보지 않는다(StrictMode에서 다시 마운트돼도). */
+let selfBacks = 0;
+
 /**
  * 장면 그림·영상 조각 크게 보기(이슈 #110 [메인]). 화면 가득 9:16 원본 비율 그대로, 영상 조각은 크게 재생한다.
  * 위에 "장면 3/12"와 찍는 방식. 좌우로 넘기기(스와이프·화살표 버튼·←→ 키). 닫기: 바깥 누르기·✕·Esc·휴대폰 뒤로가기.
@@ -53,6 +56,10 @@ export function SceneViewer({ items, index, total, onIndex, onClose }: {
       pushed.current = false;
     }
     const onPop = () => {
+      if (selfBacks > 0) {
+        selfBacks -= 1;
+        return;
+      }
       pushed.current = false;
       onCloseRef.current();
     };
@@ -72,6 +79,12 @@ export function SceneViewer({ items, index, total, onIndex, onClose }: {
       window.removeEventListener("keydown", onKey);
       document.body.style.overflow = overflow;
       before?.focus?.();
+      // onClose 없이 사라지면(viewIndex가 -1이 되는 등) 넣어 둔 기록이 남지 않게 되돌린다
+      if (pushed.current) {
+        pushed.current = false;
+        selfBacks += 1;
+        window.history.back();
+      }
     };
   }, []);
 
@@ -88,6 +101,11 @@ export function SceneViewer({ items, index, total, onIndex, onClose }: {
         if (e.target === e.currentTarget) close();
       }}
       onTouchStart={(e) => {
+        // 영상 조각 재생 막대를 끌 때 장면이 넘어가지 않게: video 위에서 시작한 터치는 스와이프로 보지 않는다
+        if (e.target instanceof Element && e.target.closest("video")) {
+          touch.current = null;
+          return;
+        }
         const t = e.touches[0];
         touch.current = t ? { x: t.clientX, y: t.clientY } : null;
       }}
