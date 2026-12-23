@@ -21,6 +21,7 @@ import css from "../shortform.module.css";
 import { COLOR_LABEL, VERDICT_LABEL, colorBadge, colorCounts, plainText, secondsLabel, shotLabel, visibleLength } from "../shortformText";
 import { AccentPicker } from "./AccentPicker";
 import type { StepProps } from "./common";
+import { readingEstimate, retryNote } from "./NarrationCard";
 
 /** 하는 중(워커 차례)이면 대본을 고칠 수 없다(서버 review.edit_scene_text). 그만둔 편·완성도 막는다. */
 const WORKING_STATES = new Set([
@@ -337,8 +338,8 @@ export function ScriptStep({ sf, canEdit, busy, run }: StepProps) {
               <input type="checkbox" checked={withVoice} disabled={busy} onChange={(e) => setVoicePick(e.target.checked)} />
               승인하면 목소리도 바로 맡기기
               <span className="hint">
-                그림을 만드는 동안 뮤즈가 대본을 읽어요. {voicePlan?.label}
-                {voicePlan?.credit ? ` · ${SHORTFORM_VOICE_CREDIT_NOTE}` : ""}
+                {readingEstimate(sf.narration)} {voicePlan?.label}
+                {voicePlan?.credit ? ` · ${SHORTFORM_VOICE_CREDIT_NOTE}` : ""}. {retryNote(sf.narration)}
               </span>
             </label>
           )}

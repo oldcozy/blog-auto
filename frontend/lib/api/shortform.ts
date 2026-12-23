@@ -210,14 +210,19 @@ export type ShortformNarration = {
     /** [이 목소리 쓰기]가 직접 올린 목소리를 바꾸는가 */
     replaces_upload: boolean;
     blocked: string;
+    /** 60초를 넘은 목소리 알림(막지는 않는다) */
+    length_note: string;
     issues: NarrationIssue[];
   } | null;
   voice_outdated: boolean;
   connected: boolean;
   /** 맡길 수 없는 까닭. 비면 맡길 수 있다 */
   can_entrust: string;
-  /** "승인하면 목소리도 바로 맡기기"의 기본값(지난 선택) */
+  /** "승인하면 목소리도 바로 맡기기"의 기본값(지난 선택. 쓸 목소리가 이미 있으면 꺼짐) */
   auto_default: boolean;
+  /** 대본을 자연스럽게 읽으면 걸리는 시간(어림)과 숏폼 목표 길이 */
+  estimate_seconds: number;
+  target_seconds: number;
   /** 승인하면서 맡기다 실패한 까닭 */
   entrust_note: string;
 };

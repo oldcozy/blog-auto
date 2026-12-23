@@ -46,6 +46,15 @@ function progressText(info: ShortformNarration): string {
   }
 }
 
+/** 맡기기 전에 보이는 어림 길이(대본 승인 체크칸과 이 카드). */
+export function readingEstimate(info: ShortformNarration): string {
+  const over = info.estimate_seconds > info.target_seconds;
+  return `자연스럽게 읽으면 약 ${Math.round(info.estimate_seconds)}초예요.${over ? ` ${info.target_seconds}초를 넘어요. 줄이려면 대본을 줄여 주세요.` : ""}`;
+}
+
+export const retryNote = (info: ShortformNarration) =>
+  `문제가 있으면 최대 ${info.max_attempts - 1}번 더 자동으로 부탁하고, 숏폼 목소리 1~3은 그때마다 크레딧을 써요.`;
+
 function Issues({ title, issues }: { title: string; issues: ShortformNarration["issues"] }) {
   if (issues.length === 0) return null;
   return (
@@ -121,6 +130,7 @@ export function NarrationCard({ sf, canEdit, busy, run, onError, accept }: StepP
         <>
           <audio controls preload="none" src={shortformApi.narration.audioUrl(got)} style={{ width: "100%", marginTop: 8 }} />
           {info.state === "accepted" && info.note && <p className="hint">{info.note}</p>}
+          {got.length_note && <p className="hint">{got.length_note}</p>}
           <Issues title={`검사에서 걸린 곳(${got.attempt}번째로 받은 것)`} issues={got.issues} />
           {got.in_use ? (
             <p className="hint">이 목소리에 장면 길이를 맞췄어요. 그림을 보고 [영상 만들기]를 누르면 돼요.</p>
@@ -165,8 +175,8 @@ export function NarrationCard({ sf, canEdit, busy, run, onError, accept }: StepP
             ))}
           </select>
           <p className="hint" style={{ margin: "4px 0 0" }}>
-            {credit ? `${SHORTFORM_VOICE_CREDIT_NOTE}. ` : ""}검사에 걸리면 최대 {info.max_attempts - 1}번 자동으로 다시 부탁해요
-            {credit ? "(그때마다 크레딧을 써요)" : ""}.
+            {readingEstimate(info)} {credit ? `${SHORTFORM_VOICE_CREDIT_NOTE}. ` : ""}
+            {retryNote(info)}
           </p>
           <label htmlFor="narration-note">
             뮤즈에게 남길 메모 <span className="hint">선택, {MUSE_NOTE_MAX}자까지</span>
