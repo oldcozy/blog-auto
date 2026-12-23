@@ -769,6 +769,17 @@ def test_three_bad_previews_use_best_or_camera(client, program, claude, steady):
     assert _rows(shortform_id)[1].attempts == 3
 
 
+def test_scene_with_the_best_of_three_says_so(client, program, claude, steady):
+    """가장 나은 것을 쓴 장면은 완성 뒤 화면에 쉬운 말로 알리고, 통과한 장면에는 아무 말도 없다."""
+    shortform_id = _make(client, 2)
+    claude.reviews[1] = [{"verdict": "fix", "problems": "차 자리에 옅은 자국", "score": 6, "recipe": STEAM}] * 3
+    _start(client, shortform_id)
+    _pump(program, shortform_id)
+    scenes = {s["n"]: s for s in _get(client, shortform_id)["motion"]["scenes"]}
+    assert scenes[1]["state"] == scenes[2]["state"] == "done"
+    assert scenes[1]["note"] == "조금 아쉬운 곳이 있어요" and scenes[2]["note"] == ""
+
+
 @pytest.mark.parametrize("error", [claude_code.ClaudeLimitError("한도에 걸렸어요."), claude_code.ClaudeLoginError("로그인이 풀렸어요.")])
 def test_claude_limit_or_login_uses_zoom_and_keeps_queue(client, program, claude, steady, monkeypatch, error):
     while worker.process_one():  # 다른 테스트가 남긴 대기 글을 process_one()이 먼저 집지 않게

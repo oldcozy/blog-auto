@@ -475,7 +475,7 @@ def accept(session: Session, job_id: int, token: str, relative: str) -> str:
         row.status, row.preview_path, row.preview_seconds, row.error = M.MOTION_REVIEW, relative, took, ""
     else:
         row.status, row.path, row.final_seconds = M.MOTION_DONE, relative, took
-        if row.level == M.MOTION_LEVEL_RECIPE:
+        if row.level == M.MOTION_LEVEL_RECIPE and row.error != SOSO_NOTE:
             row.error = ""
     row.done_token, row.tries = token, 0
     _release(row)
@@ -584,10 +584,13 @@ def _judge(session: Session, row: models.ShortformMotion, result: dict) -> None:
     row.error = result["problems"]
 
 
+SOSO_NOTE = "조금 아쉬운 곳이 있어요"  # 세 번 다 통과하지 못해 가장 나은 것(SCORE_PASS 이상)을 쓴 장면
+
+
 def _use_best(row: models.ShortformMotion, reason: str) -> None:
     if float((row.best or {}).get("score") or 0) >= writer.SCORE_PASS:
         _set_recipe(row, row.best["recipe"], M.MOTION_FINAL_QUEUED)
-        row.error = ""
+        row.error = SOSO_NOTE
     else:
         fall(row, reason)
 
@@ -880,6 +883,7 @@ _STEP_LABELS = {
 
 
 def _scene_view(row: models.ShortformMotion) -> dict:
+    told = row.status == M.MOTION_FAILED or (row.status == M.MOTION_DONE and (row.level == M.MOTION_LEVEL_CAMERA or row.error == SOSO_NOTE))
     if row.status == M.MOTION_DONE:
         effects = writer.labels(row.recipe)
         label = " · ".join(effects) if effects else "입체감·카메라만"
@@ -890,7 +894,7 @@ def _scene_view(row: models.ShortformMotion) -> dict:
     else:
         label = _STEP_LABELS[row.status]
     return {"n": row.scene_no, "state": row.status if row.status in M.MOTION_ENDED else "working", "label": label,
-            "note": row.error if row.status == M.MOTION_FAILED or (row.status == M.MOTION_DONE and row.level == M.MOTION_LEVEL_CAMERA) else ""}
+            "note": row.error if told else ""}
 
 
 def progress(session: Session, sf: models.Shortform) -> dict | None:
