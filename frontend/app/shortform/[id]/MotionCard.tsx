@@ -102,11 +102,16 @@ export function MotionCard({ sf, canEdit, busy, run }: StepProps) {
       </ol>
       {editable && !online && <p className="hint">움직임 프로그램이 꺼져 있어 지금은 빼기만 할 수 있어요.</p>}
       {editable && redo.length + off.length > 0 && (
-        <div className="actions">
-          <Button kind="primary" disabled={busy} onClick={() => run(() => shortformApi.changeMotion(sf, redo, off))}>
-            고른 {redo.length + off.length}장면 바꿔 영상 다시 만들기
-          </Button>
-        </div>
+        <>
+          {sf.muse_voice?.result?.results.some((r) => r.variant === "with_voice") && (
+            <p className="hint">새 영상이 만들어지면 예전 목소리 판은 지워져요.</p>
+          )}
+          <div className="actions">
+            <Button kind="primary" disabled={busy} onClick={() => run(() => shortformApi.changeMotion(sf, redo, off))}>
+              고른 {redo.length + off.length}장면 바꿔 영상 다시 만들기
+            </Button>
+          </div>
+        </>
       )}
     </section>
   );
