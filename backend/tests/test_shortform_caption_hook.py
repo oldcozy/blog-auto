@@ -81,3 +81,19 @@ def test_script_keeps_card_label():
                        for i in range(1, 5)]}
     scenes = writer.fit_scenes(data, set(), 16)
     assert scenes[0]["visual"]["label"] == "영국 LP" and "label" not in scenes[1]["visual"]
+
+
+def test_hold_fixes_other_short_pieces_when_one_cannot_be_fixed():
+    a, b = "그런데 연료가 차올라 이 구멍을 덮으면", "공기가 들어갈 길이 막히거든요."
+    c, d = "감지 구멍으로 공기가 계속 빨려", "들어가면서 기름이 넘치게 돼요."
+    held = style_explain.hold([(0.0, 0.15, a), (0.15, 2.0, b), (2.0, 2.95, c), (2.95, 5.5, d)],
+                              shift=style_explain.VOICE_SHIFT)
+    assert [text for _, _, text in held] == [a, b, c, d]
+    assert all(end - start >= style_explain.CAPTION_LEAST - 1e-6 for start, end, text in held if text != a)
+
+
+def test_many_marked_words_in_a_row_do_not_shrink_captions():
+    text = "==나사라자하라구== ==타으기바아공파면== ==가공으차아공나=="
+    pieces = style_explain.line_text(text).split(" / ")
+    assert len(pieces) >= 2 and all(style_explain.caption_fits(piece) for piece in pieces)
+    assert " ".join(pieces) == text

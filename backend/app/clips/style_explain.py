@@ -176,7 +176,11 @@ def line_text(text: str, pieces_max: int | None = None) -> str:
     강조(==)는 낱말마다 다시 감싼다(scenes.word_groups). voice.align·timed_lines가 이 끊음을 그대로 따른다."""
     parts: list[list[str]] = []
     for clause in _clauses(limits.word_groups(text)):
-        parts += _balanced(clause)
+        for part in _balanced(clause):
+            if len(part) > 1 and not caption_fits(" ".join(part)):  # 강조 낱말이 셋 넘게 이어져 한 덩어리로 묶인 때
+                parts += _grouped([[word] for word in part], 2)
+            else:
+                parts.append(part)
     if pieces_max is not None and len(parts) > max(pieces_max, 1):
         for count in range(max(pieces_max, 1), len(parts) + 1):
             grouped = _grouped(parts, count)
@@ -223,8 +227,8 @@ def regroup(chunks: list[tuple[float, float, str]], text: str) -> list[tuple[flo
     return out if at == len(chunks) else list(chunks)
 
 
-def _retimed(items: list[list], least: float, shift: float | None) -> list[tuple[float, float, str]] | None:
-    """조각 경계만 옮겨 모든 조각이 least초 이상 보이게. 처음·끝은 그대로, 경계는 원래 자리에서 shift초 안(None이면 제한 없음),
+def _retimed(items: list[list], need: list[float], shift: float | None) -> list[tuple[float, float, str]] | None:
+    """조각 경계만 옮겨 k번째 조각이 need[k]초 이상 보이게. 처음·끝은 그대로, 경계는 원래 자리에서 shift초 안(None이면 제한 없음),
     되도록 적게 옮긴다. 할 수 없으면 None."""
     starts = [item[0] for item in items]
     end = items[-1][1]
@@ -232,20 +236,20 @@ def _retimed(items: list[list], least: float, shift: float | None) -> list[tuple
     count = len(items)
     low, high = [starts[0]] * count, [end] * (count + 1)
     for k in range(1, count):
-        low[k] = max(starts[k] - reach, low[k - 1] + least)
+        low[k] = max(starts[k] - reach, low[k - 1] + need[k - 1])
     for k in range(count - 1, 0, -1):
-        high[k] = min(starts[k] + reach, high[k + 1] - least)
-    if any(low[k] > high[k] + 1e-6 for k in range(1, count)) or end - low[count - 1] < least - 1e-6:
+        high[k] = min(starts[k] + reach, high[k + 1] - need[k])
+    if any(low[k] > high[k] + 1e-6 for k in range(1, count)) or end - low[count - 1] < need[-1] - 1e-6:
         return None
     bounds = [starts[0]]
     for k in range(1, count):
-        bounds.append(min(max(starts[k], low[k], bounds[-1] + least), high[k]))
+        bounds.append(min(max(starts[k], low[k], bounds[-1] + need[k - 1]), high[k]))
     result = []
     for k, (start, stop, text) in enumerate(items):
         if k + 1 < count and abs(bounds[k + 1] - starts[k + 1]) > 1e-6:
             stop = bounds[k + 1]  # 옮긴 경계: 앞 조각은 다음 조각이 시작할 때까지
         result.append((bounds[k], stop, text))
-    if any(stop - start < least - 1e-6 for start, stop, _ in result):
+    if any(stop - start < want - 1e-6 for (start, stop, _), want in zip(result, need)):
         return None
     return result
 
@@ -258,7 +262,7 @@ def hold(chunks: list[tuple[float, float, str]], least: float = CAPTION_LEAST,
     items = [list(chunk) for chunk in chunks]
     floor = min(CAPTION_FLOOR, least)
     while len(items) > 1:
-        moved = _retimed(items, least, shift)
+        moved = _retimed(items, [least] * len(items), shift)
         if moved is not None:
             return [(round(a, 3), round(b, 3), text) for a, b, text in moved]
         length = [b - a for a, b, _ in items]
@@ -275,12 +279,26 @@ def hold(chunks: list[tuple[float, float, str]], least: float = CAPTION_LEAST,
             break
         a, b = items[merge], items[merge + 1]
         items[merge:merge + 2] = [[a[0], b[1], f"{a[2]} {b[2]}"]]
-    for limit in (floor, 0.8, 0.5):
-        moved = _retimed(items, limit, shift) if len(items) > 1 else None
-        if moved is not None:
-            items = moved
-            break
+    if len(items) > 1:
+        items = _raised(items, floor, least, shift)
     return [(round(a, 3), round(b, 3), text) for a, b, text in items]
+
+
+def _raised(items: list[list], floor: float, least: float, shift: float | None) -> list:
+    """다 least초가 될 수 없을 때: 짧은 조각부터 하나씩 되는 데까지(0.5 → 0.8 → floor → least) 늘린다. 고칠 수 없는 조각 하나
+    때문에 다른 조각까지 짧게 남지 않게."""
+    need = [max(min(b - a, floor), 0.0) for a, b, _ in items]
+    order = sorted(range(len(items)), key=lambda k: items[k][1] - items[k][0])
+    best = items
+    for level in (0.5, 0.8, floor, least):
+        for k in order:
+            if need[k] >= level:
+                continue
+            trial = [*need[:k], level, *need[k + 1:]]
+            moved = _retimed(items, trial, shift)
+            if moved is not None:
+                need, best = trial, moved
+    return best
 
 
 def caption_look(look: Look) -> captions.CaptionLook:
