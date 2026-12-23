@@ -526,6 +526,9 @@ export function VisualStep(props: StepProps) {
           )}
           {noneBlocked && <p className="hint">목소리 없이 만들려면 올린 목소리를 먼저 빼 주세요.</p>}
           {sf.motion && <MotionChoice sf={sf} checked={moving} onChange={setMoving} disabled={busy} />}
+          {sf.muse_voice?.result?.results.some((r) => r.variant === "with_voice") && (
+            <p className="hint">새 영상이 만들어지면 예전 목소리 판은 지워져요.</p>
+          )}
           <div className="actions" style={{ marginTop: 12 }}>
             <Button
               kind="primary"
