@@ -84,7 +84,7 @@ class RenderRequest(Action):
 
 
 class MuseVoiceRequest(Action):
-    """[뮤즈에게 목소리 입히기]: voice는 뮤즈 목소리 이름(muse_spec.VOICES, 비우면 지난번 고른 목소리), note는 뮤즈에게 남길 메모."""
+    """[뮤즈에게 목소리 입히기]: voice는 뮤즈 목소리 이름(muse_spec.SHORTFORM_VOICES, 비우면 이 편에 맡긴 목소리, 없으면 shortform-3), note는 뮤즈에게 남길 메모."""
     voice: str = Field(default="", max_length=40)
     note: str = Field(default="", max_length=muse.NOTE_MAX)
 
@@ -621,7 +621,7 @@ def entrust_muse_voice(shortform_id: int, data: MuseVoiceRequest, session: Sessi
     남의 숏폼 403 · 영상이 없거나 목소리가 들어간 영상·열쇠 없음·뮤즈가 이미 가져감 409 · 모르는 목소리 400.
     숏폼 상태·승인은 바꾸지 않는다(결과는 '목소리 판'으로 따로 보인다)."""
     sf = _for_action(shortform_id, data, session, user)
-    voice_name = data.voice.strip() or muse.last_voice(session, user.id)
+    voice_name = data.voice.strip() or muse.shortform_default_voice(session, sf)
     muse.entrust_shortform_voice(session, sf, user, voice_name, data.note)
     return _fresh(session, shortform_id, user)
 

@@ -20,8 +20,9 @@ import {
   MUSE_NOTE_MAX,
   MUSE_OPEN_POLL_MS,
   MUSE_VARIANT_LABEL,
-  MUSE_VOICES,
-  MUSE_VOICE_DEFAULT,
+  SHORTFORM_MUSE_VOICES,
+  SHORTFORM_VOICE_CREDIT_NOTE,
+  SHORTFORM_VOICE_DEFAULT,
   museApi,
   museOpen,
   museResultUrl,
@@ -48,7 +49,7 @@ export function MuseVoiceCard({ sf, canEdit, busy, run, onError, accept }: StepP
   const result = shown?.results.find((r) => r.variant === "with_voice") ?? null;
   const working = museOpen(request);
   const stale = Boolean(info?.stale);
-  const last = info?.last || MUSE_VOICE_DEFAULT;
+  const last = info?.last || SHORTFORM_VOICE_DEFAULT;
   const blocked = info?.blocked ?? "";
   const now = useNow();
   const [voice, setVoice] = useState<string>(last);
@@ -103,7 +104,7 @@ export function MuseVoiceCard({ sf, canEdit, busy, run, onError, accept }: StepP
       {request && (
         <p className="hint" style={{ margin: "0 0 8px" }}>
           {stale ? <span className="badge failed">뮤즈 실패</span> : <MuseStatusBadge request={request} />}{" "}
-          {MUSE_VOICES.find((v) => v.key === request.voice)?.label ?? request.voice} · {statusLine(request, now)}
+          {SHORTFORM_MUSE_VOICES.find((v) => v.key === request.voice)?.label ?? request.voice} · {statusLine(request, now)}
           {request.status === "cancelled" ? "취소했어요" : ""}
         </p>
       )}
@@ -131,13 +132,18 @@ export function MuseVoiceCard({ sf, canEdit, busy, run, onError, accept }: StepP
               setTouched(true);
             }}
           >
-            {MUSE_VOICES.map((v) => (
+            {SHORTFORM_MUSE_VOICES.map((v) => (
               <option key={v.key} value={v.key}>
-                {v.label}
-                {v.key === last ? " (지난번)" : ""}
+                {v.label} · {v.credit ? "크레딧 사용" : "무료"}
+                {v.key === last && request ? " (이 편에 맡긴 것)" : ""}
               </option>
             ))}
           </select>
+          {SHORTFORM_MUSE_VOICES.find((v) => v.key === voice)?.credit && (
+            <p className="hint" style={{ margin: "4px 0 0" }}>
+              {SHORTFORM_VOICE_CREDIT_NOTE}
+            </p>
+          )}
           {!(request?.status === "taken" && !stale) && (
             <>
               <label htmlFor="sf-muse-voice-note">
@@ -181,7 +187,7 @@ export function MuseVoiceCard({ sf, canEdit, busy, run, onError, accept }: StepP
       {result && shown && (
         <div>
           <p className="hint" style={{ margin: "12px 0 0" }}>
-            <MuseStatusBadge request={shown} /> {MUSE_VOICES.find((v) => v.key === shown.voice)?.label ?? shown.voice} ·{" "}
+            <MuseStatusBadge request={shown} /> {SHORTFORM_MUSE_VOICES.find((v) => v.key === shown.voice)?.label ?? shown.voice} ·{" "}
             {statusLine(shown, now)}
           </p>
           <figure style={{ margin: "8px 0 0" }}>

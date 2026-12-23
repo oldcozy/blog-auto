@@ -652,9 +652,19 @@ def last_voice(session: Session, user_id: int) -> str:
     """내 가장 최근 목소리 요청의 voice(없으면 기본값). DB 칸 없이 spec JSON에서 읽는다."""
     for spec in session.scalars(select(models.MuseRequest.spec).where(models.MuseRequest.owner_id == user_id)
                                 .order_by(models.MuseRequest.id.desc()).limit(50)):
-        if muse_spec.kind_of(spec) == muse_spec.KIND_VOICE and spec.get("voice") in muse_spec.VOICES:
+        if (muse_spec.kind_of(spec) == muse_spec.KIND_VOICE and not muse_spec.is_shortform(spec)  # 숏폼에서 고른 것은 클립에 새지 않는다
+                and spec.get("voice") in muse_spec.VOICES):
             return spec["voice"]
     return muse_spec.DEFAULT_VOICE
+
+
+def shortform_default_voice(session: Session, sf: models.Shortform) -> str:
+    """숏폼 목소리 기본값: 이 편에 이미 맡긴 요청이 있으면 그 목소리, 없으면 항상 shortform-3(클립·다른 숏폼에서 고른 지난 목소리는 보지 않는다)."""
+    latest = session.scalar(select(models.MuseRequest.spec).where(models.MuseRequest.shortform_id == sf.id)
+                            .order_by(models.MuseRequest.id.desc()).limit(1))
+    if isinstance(latest, dict) and latest.get("voice") in muse_spec.SHORTFORM_VOICES:
+        return latest["voice"]
+    return muse_spec.SHORTFORM_DEFAULT_VOICE
 
 
 def entrust_voice(session: Session, clip: models.Clip, user: models.User, voice: str, note: str = "") -> models.MuseRequest:
@@ -741,7 +751,7 @@ def shortform_voice_view(session: Session, sf: models.Shortform) -> dict:
     result_stale = bool(with_result is not None and (with_result.spec or {}).get("video_stamp") != sf.video_path)
     return {"request": request_view(latest), "result": request_view(with_result), "stale": stale, "result_stale": result_stale,
             "blocked": muse_spec.shortform_voice_refusal(sf),
-            "last": last_voice(session, sf.owner_id) if sf.owner_id is not None else muse_spec.DEFAULT_VOICE}
+            "last": shortform_default_voice(session, sf)}
 
 
 def shortform_requests(session: Session, shortform_id: int) -> list[models.MuseRequest]:
