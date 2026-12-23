@@ -453,6 +453,17 @@ def marks_failure(exc: Exception, workdir: Path, written: dict) -> int | None:
     return index if index in written else None
 
 
+def _whole_failure(exc: Exception) -> bool:
+    """장면 하나의 탓이 아닌 렌더 실패인지: 시간 초과, 메모리 부족(ffmpeg가 말하거나, 죽임을 당해 아무 말도 못 남김)."""
+    message = str(exc)
+    if "안에 끝나지 않았어요" in message:
+        return True
+    if "ffmpeg 오류" not in message:
+        return False
+    tail = message.split("(원문:", 1)[1].strip(" )") if "(원문:" in message else ""
+    return not tail or bool(_NOT_MARKS.search(tail))
+
+
 class Rendered(tuple):
     """(업로드 폴더 기준 경로, 길이 초) 그대로 쓰이는 결과 + .annotations(새로 정한 주석 계획 {장면 번호: {key, focus, marks}},
     RenderStep.save가 장면 데이터에 저장)."""
@@ -502,7 +513,8 @@ def render_job(data: jobs.RenderJob) -> Rendered:
             except clip_render.RenderError as exc:
                 index = marks_failure(exc, workdir, written) if retries < MARK_RETRIES else None
                 if index is None and data.motions and motion_retries < 2:  # 움직임 때문일 수 있다: 빼고 다시(영상은 언제나 완성)
-                    motion_retries += 1
+                    # 시간 초과·메모리 부족은 장면을 가려 봐야 소용없다: 한 번에 모두 빼고 한 번만 다시(워커를 오래 잡지 않게)
+                    motion_retries = 2 if _whole_failure(exc) else motion_retries + 1
                     if motion_retries == 2:
                         gone = sorted(data.motions)
                         data.motions.clear()
