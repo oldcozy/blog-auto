@@ -739,6 +739,9 @@ def entrust_shortform_voice(session: Session, sf: models.Shortform, user: models
     except muse_spec.SpecError as error:
         status = 400 if str(error).startswith("모르는") else 409
         raise HTTPException(status, str(error)) from None
+    from app.shortform import narration
+
+    stale_files = narration.close_stale(session, sf)  # 완성했거나 대본을 고쳐 낡은 목소리 먼저 요청(#122)은 막지 않게 닫는다
     current = _open_shortform_request(session, sf.id)
     if current is not None:
         if muse_spec.is_narration(current.spec):
@@ -751,6 +754,7 @@ def entrust_shortform_voice(session: Session, sf: models.Shortform, user: models
     session.add(item)
     bump_version(session, user.id)
     session.commit()
+    narration.unlink(stale_files)
     logger.info("muse shortform voice entrusted", extra={"job_id": f"shortform-{sf.id}", "stage": "muse"})
     return item
 

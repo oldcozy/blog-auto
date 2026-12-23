@@ -23,7 +23,7 @@ from app.clips import voice as clip_voice
 from app.config import get_settings
 from app.db import SessionLocal
 from app.main import app
-from app.shortform import jobs, limits, narration
+from app.shortform import jobs, limits, narration, providers
 from tests.test_accounts import accounts  # noqa: F401
 from tests.test_muse_feed import bearer, feed, get_media, make_token, media_path, muse_env  # noqa: F401
 from tests.test_muse_results import env, needs_ffmpeg  # noqa: F401
@@ -337,6 +337,85 @@ def test_script_edit_during_check_drops_result(sf_env, heard):
     assert worker.process_narration() is True
     assert not view(a, sf_id)["has_voice"] and row(item["id"]).status == models.MUSE_CANCELLED
     assert files(f"muse/{item['id']}") == [] and files(f"shortforms/{sf_id}") == []
+
+
+def test_stale_request_muse_already_took_does_not_block_new_one(sf_env, monkeypatch):
+    """뮤즈가 가져간 뒤 대본을 고쳐 다시 승인: 낡은 요청을 닫고 새로 맡겨진다(예전엔 409로 영영 막혔다)."""
+    a, _, ids = sf_env
+    monkeypatch.setattr("app.shortform.review.script_blockers", lambda sf: [])
+    token, sf_id, item = start(a, ids)
+    post(a, sf_id, "scenes/1/text", text="바나나도 베리예요")
+    out = post(a, sf_id, "approve-script", muse_narration=True)["narration"]
+    assert out["entrust_note"] == "" and out["state"] == "waiting" and out["request_id"] != item["id"]
+    assert row(item["id"]).status == models.MUSE_CANCELLED
+    assert take(token)["scenes"][0]["narration"] == "바나나도 베리예요"
+    post(a, sf_id, "back", to="script")  # 버튼으로 다시 맡기는 길도 같다
+    post(a, sf_id, "approve-script")
+    assert view(a, sf_id)["narration"]["state"] == "stale"
+    assert post(a, sf_id, "narration")["narration"]["state"] == "waiting"
+
+
+def test_finished_episode_can_still_use_old_voice_request(sf_env):
+    """목소리 먼저를 기다리지 않고 완성한 편: 남은 요청이 예전 [목소리 입히기]를 막지 않는다."""
+    a, _, ids = sf_env
+    token, sf_id, item = start(a, ids)
+    set_sf(sf_id, status=models.SF_FINAL_REVIEW, video_path=video_file(sf_id), video_seconds=9.0)
+    post(a, sf_id, "muse-voice", 409)  # 아직 확인 중이면 쓸 수 있는 요청이라 취소가 먼저다
+    set_sf(sf_id, status=models.SF_APPROVED)
+    post(a, sf_id, "muse-voice")
+    assert row(item["id"]).status == models.MUSE_CANCELLED and take(token)["kind"] == "voice"
+
+
+@needs_ffmpeg
+def test_bad_late_result_is_not_asked_again_after_video(sf_env, heard):
+    a, _, ids = sf_env
+    token, sf_id, item = start(a, ids)
+    audio, heard["words"] = recording([s / 2.5 for s in SPOKEN])
+    assert upload(token, item["id"], audio).status_code == 200
+    set_sf(sf_id, status=models.SF_FINAL_REVIEW, video_path=video_file(sf_id), video_seconds=9.0)
+    assert worker.process_narration() is True
+    shown = view(a, sf_id)["narration"]
+    assert shown["state"] == "needs_human" and "다시 부탁하지 않았어요" in shown["note"] and feed(token).json()["items"] == []
+
+
+@needs_ffmpeg
+def test_check_of_replaced_request_is_dropped(sf_env, heard):
+    """검사 중에 더 새로운 요청이 생겼으면(경합) 앞 요청의 소리는 꽂지 않는다."""
+    a, _, ids = sf_env
+    token, sf_id, item = start(a, ids)
+    audio, heard["words"] = recording()
+    assert upload(token, item["id"], audio).status_code == 200
+
+    def newer():
+        with SessionLocal() as session:
+            old = session.get(models.MuseRequest, item["id"])
+            session.add(models.MuseRequest(post_id=None, shortform_id=sf_id, owner_id=old.owner_id, status=models.MUSE_WAITING,
+                                           note="", spec={**old.spec, "chain": 0}))
+            session.commit()
+
+    heard["before"] = newer
+    assert worker.process_narration() is True
+    assert not view(a, sf_id)["has_voice"] and row(item["id"]).status == models.MUSE_CANCELLED
+    assert files(f"muse/{item['id']}") == [] and files(f"shortforms/{sf_id}") == []
+
+
+@needs_ffmpeg
+def test_ai_voice_after_muse_voice_is_not_overwritten(sf_env, heard):
+    a, _, ids = sf_env
+    token, sf_id, item = start(a, ids)
+    audio, heard["words"] = recording()
+    assert upload(token, item["id"], audio).status_code == 200 and worker.process_narration() is True
+    with SessionLocal() as session:
+        sf = session.get(models.Shortform, sf_id)
+        sf.status = models.SF_VOICE_WORKING
+        jobs.VoiceStep().save(session, sf, jobs.VoiceJob("ai", "x", ""), providers.VoiceResult(
+            data=b"AI", ext="wav", seconds=9.0, provider="fake", model="m", unit="s", cost_usd=0.1))
+        sf.status = models.SF_VOICE_WAIT
+        session.commit()
+        ai = sf.voice_path
+    assert upload(token, item["id"], audio).status_code == 200 and worker.process_narration() is True
+    assert sf_row(sf_id).voice_path == ai and (Path(get_settings().upload_dir) / ai).is_file()
+    assert not view(a, sf_id)["narration"]["candidate"]["in_use"]
 
 
 @pytest.mark.parametrize("status", [models.SF_FINAL_REVIEW, models.SF_APPROVED, models.SF_CANCELLED, models.SF_RENDERING,

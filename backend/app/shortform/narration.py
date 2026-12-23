@@ -18,7 +18,7 @@
 - 꽂는 것은 PLACE_STATES(그림 대기·그림 만드는 중·그림·목소리 고르기)에서만. 영상 만드는 중·영상 확인·완성·그만둔 편의 목소리·
   영상·승인은 늦게 온 결과가 건드리지 않는다(받아 둔 목소리는 [되돌리기] 뒤 [이 목소리 쓰기]로 쓸 수 있다).
 - 사용자가 직접 올린 목소리(또는 AI 음성)가 있으면 덮어쓰지 않는다. 사용자가 [이 목소리 쓰기]로 고른다(adopt).
-- 한 편에 열린 뮤즈 요청은 하나(예전 voice 포함, ACTIVE). 다시 부탁은 앞 요청을 done으로 닫고 새로 낸다.
+- 한 편에 열린 뮤즈 요청은 하나(예전 voice 포함, ACTIVE). 낡은 채 열려 있던 것은 새로 맡길 때 닫는다(close_stale). 다시 부탁은 앞 요청을 done으로 닫고 새로 낸다.
 - 같은 결과가 다시 오면 파일을 바꾸고 다시 검사한다(검사 중이었으면 그 검사 결과는 버린다). 버린 파일은 커밋한 뒤 지운다.
 - 워커가 검사 중에 죽으면 복구 때 checking → received로 되돌려 다시 검사한다(recover).
 """
@@ -229,6 +229,23 @@ def _drop_files(session: Session, item: models.MuseRequest) -> list[str]:
     return files
 
 
+def close_stale(session: Session, sf: models.Shortform) -> list[str]:
+    """낡은 채 열려 있는 목소리 먼저 요청을 닫는다(커밋한 뒤 지울 파일). sf는 잠근 행, 커밋은 부르는 쪽이.
+    뮤즈가 이미 가져간 요청은 피드가 닫아 주지 않아(피드는 대기만 본다) 새로 맡기는 길(entrust, muse.entrust_shortform_voice)이
+    먼저 부른다: 닫지 않으면 결과도 못 받고 새 요청도 막힌 채 남는다."""
+    files = []
+    for item in active_requests(session, sf.id, lock=True):
+        reason = stale_reason(sf, item.spec) if muse_spec.is_narration(item.spec) else ""
+        if not reason:
+            continue
+        item.status = models.MUSE_CANCELLED
+        for other in _chain(session, item):
+            files += _drop_files(session, other)
+        _set_check(item, {"verdict": V_STALE, "note": reason})
+    session.flush()
+    return files
+
+
 # ---------- 맡기기·취소·고르기(API) ----------
 
 def entrust_refusal(sf: models.Shortform) -> str:
@@ -266,6 +283,7 @@ def entrust(session: Session, sf: models.Shortform, user: models.User, voice_nam
         raise HTTPException(409, reason)
     if not muse.connected(session, user.id):
         raise HTTPException(409, NOT_CONNECTED)
+    old_files = close_stale(session, sf)
     for current in active_requests(session, sf.id, lock=True):
         if not muse_spec.is_narration(current.spec):
             raise HTTPException(409, "목소리 입히기 요청이 열려 있어요. 영상 탭에서 취소한 뒤 맡겨 주세요")
@@ -277,7 +295,6 @@ def entrust(session: Session, sf: models.Shortform, user: models.User, voice_nam
                                                    approved=approved_stamp(sf))
     except muse_spec.SpecError as error:
         raise HTTPException(400 if str(error).startswith("모르는") else 409, str(error)) from None
-    old_files = []
     for previous in requests_of(session, sf.id):
         old_files += _drop_files(session, previous)
     item = models.MuseRequest(post_id=None, shortform_id=sf.id, owner_id=user.id, status=models.MUSE_WAITING,
@@ -359,18 +376,22 @@ def place(sf: models.Shortform, item: models.MuseRequest, *, force: bool = False
     source = _root() / str(check.get("audio") or "")
     if not check.get("audio") or not source.is_file():
         return [], [], "받은 소리 파일이 없어요. 다시 맡겨 주세요"
-    folder = jobs.shortform_dir(sf.id) / voice.FOLDER
-    folder.mkdir(parents=True, exist_ok=True)
-    target = folder / f"muse-{item.id}-{jobs.new_stamp()}.m4a"
-    shutil.copyfile(source, target)
-    fresh = target.relative_to(_root()).as_posix()
     pending = jobs.pending_voice(sf)
     stale = [r for r in (sf.voice_path, pending, voice.output_for(pending) if pending else "") if r]
     clear_error = sf.status == models.SF_VOICE_WAIT and jobs.voice_error(sf)
     words = check.get("words")
     seconds = float(check.get("heard_seconds") or check.get("seconds") or 0)
-    sf.voice_path, sf.voice_seconds, sf.voice_words = fresh, seconds, words
     fit = voice.timing(sf.scenes, words, seconds)
+    folder = jobs.shortform_dir(sf.id) / voice.FOLDER
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / f"muse-{item.id}-{jobs.new_stamp()}.m4a"
+    try:
+        shutil.copyfile(source, target)
+    except OSError:
+        target.unlink(missing_ok=True)
+        raise
+    fresh = target.relative_to(_root()).as_posix()
+    sf.voice_path, sf.voice_seconds, sf.voice_words = fresh, seconds, words
     sf.scenes = voice.with_seconds(sf.scenes, fit.seconds)
     notes = (str(check.get("note") or ""), voice.length_note(seconds))
     sf.options = {**(sf.options or {}), "voice": {
@@ -539,7 +560,8 @@ def _leftovers(request_id: int, keep: str) -> None:
 
 
 def _prepare(session: Session, request_id: int) -> CheckJob | None:
-    item = session.get(models.MuseRequest, request_id)
+    # 잠그고 새로 읽는다: 그사이 취소하거나 새 결과가 온 것을 아래에서 덮어쓰지 않게
+    item = session.get(models.MuseRequest, request_id, with_for_update=True, populate_existing=True)
     if item is None or item.status != models.MUSE_CHECKING:
         return None
     row = _result(item)
@@ -726,6 +748,8 @@ def save_check(session: Session, job: CheckJob, finding: Finding) -> tuple[list[
     if old_audio and old_audio != job.output:
         stale_files.append(old_audio)
     reason = stale_reason(sf, item.spec)
+    if not reason and latest(session, sf.id).id != item.id:
+        reason = "새로 맡긴 요청이 있어 이 결과는 쓰지 않아요"
     if reason:  # 늦게 온 결과는 꽂지 않고 버린다
         item.status = models.MUSE_CANCELLED
         stale_files.append(job.output)
@@ -758,12 +782,13 @@ def save_check(session: Session, job: CheckJob, finding: Finding) -> tuple[list[
         _set_check(item, check)
         logger.info("muse narration accepted (attempt %d, placed=%s)", attempt, bool(placed), extra=_log(sf.id))
         return stale_files, fresh
-    if finding.recognized and attempt < MAX_ATTEMPTS and muse.connected(session, item.owner_id):
+    waiting_for_voice = sf.status in PLACE_STATES  # 영상을 만들러 갔으면 다시 부탁하지 않는다(크레딧만 쓰고 꽂을 곳이 없다)
+    if finding.recognized and attempt < MAX_ATTEMPTS and waiting_for_voice and muse.connected(session, item.owner_id):
         _set_check(item, _record(finding, job, V_RETRY, spec))
         _ask_again(session, sf, item, finding.issues)
         logger.info("muse narration asked again (attempt %d → %d)", attempt, attempt + 1, extra=_log(sf.id))
         return stale_files, fresh
-    # 사람 확인: 인식이 안 돼 다시 부탁하지 않거나, 세 번 다 나쁘거나, 뮤즈 연결이 꺼졌다. 묶음에서 가장 나은 것만 남긴다
+    # 사람 확인: 인식이 안 돼 다시 부탁하지 않거나, 세 번 다 나쁘거나, 영상을 만들러 갔거나, 뮤즈 연결이 꺼졌다. 묶음에서 가장 나은 것만 남긴다
     check = _record(finding, job, V_HUMAN, spec)
     _set_check(item, check)
     tried = [row for row in _chain(session, item) if _check(row).get("audio")]
@@ -777,6 +802,8 @@ def save_check(session: Session, job: CheckJob, finding: Finding) -> tuple[list[
         check["note"] = finding.note or "음성 인식을 하지 못해 길이만 봤어요."
     elif attempt >= MAX_ATTEMPTS:
         check["note"] = f"{MAX_ATTEMPTS}번 받아 봤지만 검사를 통과하지 못했어요. 가장 나은 것을 남겼어요. 들어 보고 쓰거나 다시 맡겨 주세요"
+    elif not waiting_for_voice:
+        check["note"] = "검사에서 걸렸지만 영상을 만드는 중이거나 만든 뒤라 다시 부탁하지 않았어요"
     else:
         check["note"] = "뮤즈 연결이 꺼져 다시 부탁하지 못했어요"
     _set_check(item, check)

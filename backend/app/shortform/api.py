@@ -234,7 +234,8 @@ def _fresh(session: Session, shortform_id: int, user: models.User) -> ShortformO
 
 
 def _get(shortform_id: int, session: Session, user: models.User, *, write: bool = True) -> models.Shortform:
-    sf = session.get(models.Shortform, shortform_id, with_for_update=write)
+    # 잠글 때는 새로 읽는다(같은 세션에 이미 읽은 행이 있으면 잠가도 옛 값이 남는다)
+    sf = session.get(models.Shortform, shortform_id, with_for_update=write, populate_existing=write)
     if sf is None:
         raise HTTPException(404, "숏폼을 찾을 수 없어요")
     if write and sf.owner_id != user.id:

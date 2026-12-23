@@ -342,7 +342,12 @@ def _bearer_owner(request: Request) -> tuple[str, int] | None:
 
 
 def _receivable(session: Session, request_id: int, owner_id: int, *, lock: bool = False) -> models.MuseRequest | None:
-    item = session.get(models.MuseRequest, request_id, with_for_update=lock)
+    if lock:
+        # 목소리 먼저(#122)는 [다시 맡기기]·검사와 같은 차례(숏폼 → 요청)로 잠근다: 새로 맡기는 중에 앞 요청 결과가 끼어들지 않게
+        peek = session.get(models.MuseRequest, request_id)
+        if peek is not None and peek.shortform_id is not None and muse_spec.is_narration(peek.spec):
+            session.get(models.Shortform, peek.shortform_id, with_for_update=True, populate_existing=True)
+    item = session.get(models.MuseRequest, request_id, with_for_update=lock, populate_existing=lock)
     if item is None or item.owner_id != owner_id:
         return None
     if item.shortform_id is not None and muse_spec.is_narration(item.spec):  # 숏폼 목소리 먼저(#122)
