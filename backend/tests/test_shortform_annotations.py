@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 from PIL import Image
 
-from app import models
+from app import models, muse
 from app.ai import claude_code
 from app.ai import shortform as writer
 from app.clips import render as clip_render
@@ -495,6 +495,7 @@ def test_claude_wait_is_capped_by_given_timeout(monkeypatch, tmp_path):
 def test_render_step_save_stores_new_plans_in_scenes(monkeypatch):
     step = jobs.RenderStep()
     monkeypatch.setattr(jobs, "files_after_commit", lambda *args, **kwargs: None)
+    monkeypatch.setattr(muse, "expire_shortform_voice", lambda session, sf: [])  # DB 없이 저장만 본다(#126)
     monkeypatch.setattr(step, "done", lambda sf, new: None)
     sf = SimpleNamespace(video_path="", video_seconds=0.0,
                          scenes=[{"n": 1, "text": "가"}, {"n": 2, "text": "나", "annotations": {"key": "old"}}])
