@@ -332,12 +332,13 @@ items가 비어 있으면 아무것도 하지 마. 열쇠와 상태 주소는 �
  "script": "바나나는 베리예요 딸기는 베리가 아니에요",
  "scenes": [{"n": 1, "text": "바나나는 / ==베리==예요", "narration": "바나나는 베리예요", "script_from": 0, "script_until": 9},
             {"n": 2, "…": "…"}],
- "total_seconds": {"min": 14.0, "max": 22.0, "limit": 60},
+ "total_seconds": {"min": 14.0, "max": 17.8, "limit": 120},
  "attempt": 2, "max_attempts": 3,
  "previous_issues": [{"scene": 2, "issue": "너무 빨라요(초당 9.8음절). 서두르지 말고 자연스럽게 읽어 주세요"}]}
 ```
 - 영상 주소(`video`)가 없다. 낡음은 `video_stamp`가 아니라 대본으로 본다.
 - `previous_issues`의 `scene`이 `null`이면 전체에 대한 까닭이다. 첫 부탁이면 빈 배열.
+- `total_seconds`의 `min`~`max`는 이 대본을 자연스럽게 읽은 길이(초당 5.5~7음절 + 장면 사이 쉼)라 60초를 넘을 수 있다. `limit`은 받을 수 있는 가장 긴 길이.
 - 다시 부탁은 **새 `id`**로 온다. 앞 `id`로 보내면 404.
 
 ### 결과 받기 규칙(`POST /api/muse/results`, 인증·크기·한도는 그대로)
