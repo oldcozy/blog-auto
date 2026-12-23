@@ -59,6 +59,13 @@ LENGTH_SLACK = 1.1  # 목표 길이의 10%까지는 받아 준다
 SOURCES_MAX = 12
 CLAIMS_MAX = 16
 OPENING_MAX = 40
+CARD_LABEL_GUIDE = 12  # 지시문에서 바라는 카드 이름표 글자 수(그릴 때 상한은 app/shortform/cards.LABEL_MAX)
+LABEL_KEEP = 40  # 저장하는 visual.label 글자 수(긴 것은 그릴 때 버린다)
+# 첫 장면 그림(이슈 #137): 스크롤하던 사람이 첫 1초에 멈추게. 대본 지시문과 샷 계획 지시문이 같이 쓴다
+FIRST_SCENE_RULE = (
+    "- 첫 장면 그림은 이 편에서 가장 놀랍거나 궁금한 순간을 보여 줍니다(잘린 단면, 극접사, 막 벌어지는 일). 다만 답을 다 알려 주지는\n"
+    "  않습니다. 뒤에 같은 대상이 나오는 장면과는 구도·거리를 다르게 해 되풀이로 보이지 않게 합니다. 평범한 전경이나 제품 사진 같은\n"
+    "  첫 장면은 안 됩니다. 놀라워 보이게 하려고 사실보다 과장해 그리지 않습니다.")
 CLOSING_MAX = 40
 
 VIDEO_KINDS = ("upload_video", "upload", "card", "gen_image")  # app/models.py SF_ASSET_*와 같다
@@ -422,7 +429,7 @@ def build_script_prompt(topic: str, title: str, angle: str, research_data: dict,
 - 합니다체를 바탕으로 "~거든요", "~죠"를 섞어 말하듯 씁니다. 짧은 문장, 한 장면에 한 생각.
 - 전체 길이: 공백 빼고 약 {chars}자(60초, 1초에 약 {CHARS_PER_SECOND}자). {round(chars * LENGTH_SLACK)}자를 넘지 않습니다.
 - 장면 {low}~{scenes_target}개(최대 {scenes_max}개), 장면 하나는 4~5초 분량으로 띄어쓰기 포함 35~40자 안팎({SCENE_TEXT_MAX}자 이하).
-- 첫 장면 첫 문장에서 바로 대상을 보여 주고 궁금증을 겁니다(인사·자기소개 없이). 마지막 장면은 한 문장으로 맺고 문장 끝(다·요·죠)으로 끝냅니다.
+- 첫 장면 첫 문장은 짧은 질문이나 뜻밖의 사실로 바로 시작합니다(인사·자기소개 없이). 마지막 장면은 한 문장으로 맺고 문장 끝(다·요·죠)으로 끝냅니다.
 {('- 첫 장면 글은 정확히 "' + opening + '"로 시작합니다.' + chr(10)) if opening else ''}{('- 마지막 장면 글은 정확히 "' + closing + '"로 끝냅니다.' + chr(10)) if closing else ''}- 자막 끊는 자리는 " / "로 표시할 수 있습니다. 핵심어 2~{KEYWORDS_MAX}개만 ==핵심어==로 감쌉니다(영상 전체에서).
 
 [강조 색] 장면마다 accent를 하나 고릅니다(그 장면의 ==핵심어== 자막 색). 장면 뜻에 맞게 고릅니다.
@@ -437,6 +444,9 @@ def build_script_prompt(topic: str, title: str, angle: str, research_data: dict,
   action은 그 장면의 shot·setting에 맞게 씁니다.
 - card 장면도 shot·setting·action을 정합니다. 그 그림 위에 숫자를 크게 얹으므로, 숫자와 어울리는 실제 장면을 고릅니다
   (예: LP 판매량 → 레코드 가게 진열대, 다리 길이 → 강 위로 길게 뻗은 다리). 그림 속에는 글자·숫자를 넣지 않습니다.
+{FIRST_SCENE_RULE}
+- card 장면에는 visual.label(카드의 큰 숫자 밑에 붙일 이름표, {CARD_LABEL_GUIDE}자 안팎)을 답니다. 예: "영국 LP 판매량". 자막 문장을 되풀이하지
+  않고, 장면 글이나 그 장면 사실 문장에 나온 낱말만 씁니다. 붙일 말이 없으면 비웁니다.
 - visual.shot: 장면마다 그림의 시점·크기를 하나 고릅니다(레퍼런스 해설 채널처럼 장면마다 장소·크기·시점이 크게 바뀌게).
   {shots}.
   규칙: 이웃한 두 장면은 같은 shot을 쓰지 않습니다. 한 편에 {SHOT_MIN_KINDS}종류 이상을 씁니다. 첫 장면은 aerial·macro·cutaway 중 하나로
@@ -605,7 +615,8 @@ def fit_scenes(data: dict, claim_ids: set[str], scenes_max: int, options: dict |
         scenes.append({"text": tidy_breaks(" ".join(scene["text"].split())), "claim_ids": list(dict.fromkeys(ids)),
                        "names": names[:6], "accent": accents.clean(scene.get("accent")), "visual": {"kind": kind, "action": _text(visual.get("action"), 400),
                                                       "shot": shot if shot in SHOT_PHRASES else "",
-                                                      "setting": _text(visual.get("setting"), SETTING_MAX)}})
+                                                      "setting": _text(visual.get("setting"), SETTING_MAX),
+                                                      **({"label": label} if (label := _text(visual.get("label"), LABEL_KEEP)) else {})}})
     planned = [scene["visual"] for scene in scenes]  # 모델이 정한 샷 계획(첫마디·맺음말 장면을 넣기 전)
     opening, closing = fixed_phrases(options)
     if opening and not plain_text(scenes[0]["text"]).replace(" ", "").startswith(plain_text(opening).replace(" ", "")):
@@ -751,6 +762,7 @@ def build_shot_plan_prompt(topic: str, title: str, scenes: list[dict]) -> str:
 - 장면마다 shot 하나: {shots}.
 - 이웃한 두 장면은 같은 shot을 쓰지 않습니다. 한 편에 {SHOT_MIN_KINDS}종류 이상을 씁니다. 첫 장면은 aerial·macro·cutaway 중 하나로
   눈길을 끕니다. 장면 글 내용에 맞는 것만 고릅니다(archive는 옛날·연도 이야기, scale은 크기 이야기, process는 만드는·하는 과정 이야기일 때).
+{FIRST_SCENE_RULE}
 - setting: 그 장면이 어디에서 무엇을 보여 주는지 영어 한 문장(예: "a ramyeon factory line with noodle blocks on a conveyor").
   이웃한 두 장면은 같은 setting을 쓰지 않습니다(같은 부엌·같은 냄비를 장면마다 되풀이하지 않기). 한국 맥락은 그 장면이 한국 물건·음식·장소를
   보여 줄 때만 넣습니다. 특정 상표 이름·로고·실제 인물은 넣지 않습니다.

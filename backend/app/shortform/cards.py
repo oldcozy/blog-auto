@@ -5,8 +5,9 @@
   검은고딕에 없는 글자가 있으면 큰 글자도 굵은 본문 글꼴로 그린다. 그 전에 비슷한 글자로 바꾸고(℃ → 도 등, 이슈 #94:
   ℃ 하나 때문에 큰 숫자가 가는 글꼴로 바뀌었다) 그래도 글꼴에 없는 글자는 뺀다(app/shortform/glyphs.py).
 - 자막이 화면 가운데 55~60% 높이에 얹히므로(레퍼런스 실측, 이슈 #67 [메인]) 카드 글자는 그보다 위(25~48%)에 둔다.
-- 카드 문구: 사람이 적은 것(asset.prompt, 첫 줄 = 큰 글자, 둘째 줄 = 작은 글자)이 먼저. 없으면 장면에 이어진 사실 중
-  숫자·연도(값 + 단위), 그것도 없으면 장면 글의 ==강조== 낱말, 그것도 없으면 장면 글.
+- 카드 문구: 사람이 적은 것(asset.prompt, 첫 줄 = 큰 글자, 둘째 줄 = 작은 글자)이 먼저. 없으면 큰 글자는 장면에 이어진 사실 중
+  숫자·연도(값 + 단위), 그것도 없으면 장면 글의 ==강조== 낱말, 그것도 없으면 이름표·고유 이름, 마지막으로 장면 글. 작은 글자는
+  대본의 짧은 이름표(visual.label)가 자막과 다를 때만(이슈 #137: 자막 문장을 카드에 다시 적지 않는다).
 - 그림 카드(이슈 #114, 12-23 사용자 결정): 카드 장면도 Codex 그림을 그리면, 그 그림을 배경으로(꽉 채워 자르고 살짝 어둡게)
   위에 큰 글자를 흰 글씨 + 검은 테두리(drawing.stroked_text)로, 그 아래 짧은 설명 한 줄. 검은 바탕 카드보다 조금 위
   (PHOTO_MAIN_TOP~PHOTO_SUB_BOTTOM)에 두어 자막 띠(55~60% 높이)와 멀다. 영상에서는 배경(backdrop)만 확대·이동하고 글자 층
@@ -19,6 +20,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageEnhance, ImageOps
 
 from app import drawing
+from app.ai import shortform as writer
 from app.clips import richtext
 from app.clips.scenes import strip_marks
 from app.shortform import accent as accents
@@ -60,25 +62,18 @@ def _plain(text: str) -> str:
     return " ".join(strip_marks(str(text or "")).replace(" / ", " ").replace("/", " ").split())
 
 
-SHORT_SUB = 34  # 설명을 적지 않은 카드의 기본 설명 길이(글자 수). 한두 줄에 들어가게 짧게(이슈 #116)
+LABEL_MAX = 16  # 이름표 글자 수(띄어쓰기 포함, 12자 안팎). 넘으면 그리지 않는다
 
 
-def short_sub(text: str) -> str:
-    """장면 글 → 카드 설명으로 쓸 짧은 말: 첫 문장, 길면 SHORT_SUB자 안쪽 띄어쓰기에서 끊는다.
-    문장 끝 부호(. ? ! 。)는 뒤가 띄어쓰기이거나 글 끝일 때만 끝으로 본다("0.3mm"·"3.14"의 점에서 끊지 않는다).
-    길이로 자를 때도 숫자 바로 뒤의 띄어쓰기(숫자·단위 사이)에서는 끊지 않고, 끊을 곳이 없으면 자르지 않는다(두 줄 맞춤에 맡김)."""
-    plain = _plain(text)
-    for index, ch in enumerate(plain):
-        if ch in ".?!。" and (index + 1 == len(plain) or plain[index + 1] == " "):
-            plain = plain[:index + 1] if ch != "." else plain[:index]
-            break
-    if len(plain) <= SHORT_SUB:
-        return plain
-    best = 0
-    for index, ch in enumerate(plain[:SHORT_SUB + 1]):
-        if ch == " " and index >= SHORT_SUB // 2 and not plain[index - 1].isdigit():
-            best = index
-    return plain[:best].rstrip(" ,") if best else plain
+def label_text(scene: dict, claims: list[dict]) -> str:
+    """대본이 카드에 붙인 짧은 이름표(visual.label). 길거나 장면 글·사실 문장에 없는 말이 있으면 빈 값(화면 글자도 사실 밖의
+    말을 쓰지 않는다)."""
+    label = _plain((scene.get("visual") or {}).get("label"))
+    text = str(scene.get("text") or "")
+    if not label or len(label) > LABEL_MAX:
+        return ""
+    said = " ".join([text, *(f"{c.get('text') or ''} {c.get('value') or ''}{c.get('unit') or ''}" for c in claims)])
+    return label if writer.mark_text_ok(label, said) else ""
 
 
 def to_prompt(main: str, sub: str) -> str:
@@ -94,23 +89,31 @@ def from_prompt(prompt: str) -> tuple[str, str]:
 
 
 def default_text(scene: dict, research: dict | None) -> CardText:
-    """사람이 적은 문구가 없을 때 장면에서 고른 카드 문구."""
+    """사람이 적은 문구가 없을 때 장면에서 고른 카드 문구. 큰 글자(숫자·핵심어)와, 있으면 이름표(label_text). 자막 문장을
+    설명으로 다시 적지 않는다(이슈 #137)."""
     text = str(scene.get("text") or "")
     accent = accents.of_scene(scene)
     claim_ids = set(scene.get("claim_ids") or [])
-    for claim in (research or {}).get("claims") or []:
-        if not isinstance(claim, dict) or claim.get("id") not in claim_ids or claim.get("kind") not in NUMBER_KINDS:
-            continue
+    claims = [c for c in (research or {}).get("claims") or [] if isinstance(c, dict) and c.get("id") in claim_ids]
+    label = label_text(scene, claims)
+
+    def picked(main: str) -> CardText:
+        # 이름표는 자막·큰 글자와 다를 때만(이슈 #137: 같은 말을 두 번 보이지 않는다)
+        sub = "" if writer.repeats_caption(label, text) or writer.repeats_caption(label, main) else label
+        return CardText(main[:MAIN_MAX], sub, accent)
+
+    for claim in claims:
         value = str(claim.get("value") or "").strip()
-        if value:
-            unit = str(claim.get("unit") or "").strip()
-            return CardText((value + unit)[:MAIN_MAX], short_sub(text), accent)
+        if claim.get("kind") in NUMBER_KINDS and value:
+            return picked(value + str(claim.get("unit") or "").strip())
     if "==" in text:
         parts = text.split("==")
         marked = [part.strip() for index, part in enumerate(parts) if index % 2 == 1 and part.strip()]
         if marked and len(parts) % 2 == 1:
-            return CardText(_plain(marked[0])[:MAIN_MAX], short_sub(text), accent)
-    return CardText(_plain(text)[:MAIN_MAX] or "…", accent=accent)
+            return picked(_plain(marked[0]))
+    names = [_plain(name) for name in scene.get("names") or [] if _plain(name)]
+    main = label or (names[0] if names else "") or _plain(text) or "…"
+    return CardText(main[:MAIN_MAX], accent=accent)
 
 
 def card_text(scene: dict, research: dict | None, prompt: str = "") -> CardText:

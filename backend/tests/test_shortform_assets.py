@@ -431,7 +431,7 @@ def test_card_text_defaults():
                            {"id": "c2", "kind": "name", "value": "세종"}]}
     assert cards.card_text({"text": "전국에 / 육교가 많다", "claim_ids": ["c1"]}, research).main == "1,200개"
     marked = cards.card_text({"text": "이건 ==착시== 때문이에요", "claim_ids": ["c2"]}, research)
-    assert marked.main == "착시" and marked.sub == "이건 착시 때문이에요"
+    assert marked.main == "착시" and marked.sub == ""  # 자막 문장을 카드에 다시 적지 않는다(이슈 #137)
     plain = cards.card_text({"text": "육교는 / 왜 사라질까"}, research)
     assert plain.main == "육교는 왜 사라질까" and plain.sub == ""
     assert cards.card_text({"text": "아무거나"}, research, "100년\n오래됨").main == "100년"
