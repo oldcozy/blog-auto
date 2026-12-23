@@ -177,6 +177,7 @@ class UsageOut(BaseModel):
     left_krw: int
     image_off: str  # 비면 AI 그림을 만들 수 있다
     tts_off: str  # 비면 AI 음성을 만들 수 있다
+    paid_on: bool = False  # 돈 드는 제공자를 쓸 수 있거나 이번 달 쓴 돈이 있을 때만 True(화면이 쓴 돈 칸을 보일지)
 
 
 def _asset_out(sf: models.Shortform, asset: models.ShortformAsset) -> AssetOut:
@@ -276,10 +277,12 @@ def _commit(session: Session, sf: models.Shortform, user: models.User, stage: st
 
 @router.get("/shortforms/usage", response_model=UsageOut)
 def shortform_usage(session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> UsageOut:
+    spent = budget.month_spent_krw(session)
     return UsageOut(
-        month_spent_krw=budget.month_spent_krw(session), month_spent_mine_krw=budget.month_spent_krw(session, owner_id=user.id),
+        month_spent_krw=spent, month_spent_mine_krw=budget.month_spent_krw(session, owner_id=user.id),
         budget_krw=budget.budget_krw(), left_krw=budget.budget_left_krw(session),
         image_off=providers.image_off_reason(), tts_off=providers.tts_off_reason(),
+        paid_on=providers.paid_on() or spent > 0,
     )
 
 
