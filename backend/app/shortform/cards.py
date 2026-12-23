@@ -38,6 +38,7 @@ NUMBER_KINDS = ("number", "year")
 # 그림 카드(이슈 #114)
 DIM = 0.62  # 배경 그림 밝기(1 = 그대로). 살짝 어둡게 해 흰 글자가 읽히게
 PHOTO_MAIN_TOP, PHOTO_MAIN_BOTTOM = 0.20, 0.38  # 큰 글자를 둘 높이(화면 비율)
+SUB_GAP = 30  # 큰 글자와 설명 사이(px)
 PHOTO_SUB_BOTTOM = 0.46  # 작은 글자 한 줄이 넘지 않을 높이(자막 띠 55~60%보다 넉넉히 위)
 MAIN_STROKE, SUB_STROKE = 14, 6  # 검은 테두리 굵기(px)
 STROKE = (0, 0, 0, 255)
@@ -56,6 +57,23 @@ class CardText:
 
 def _plain(text: str) -> str:
     return " ".join(strip_marks(str(text or "")).replace(" / ", " ").replace("/", " ").split())
+
+
+SHORT_SUB = 34  # 설명을 적지 않은 카드의 기본 설명 길이(글자 수). 한두 줄에 들어가게 짧게(이슈 #116)
+
+
+def short_sub(text: str) -> str:
+    """장면 글 → 카드 설명으로 쓸 짧은 말: 첫 문장(마침표·물음표·느낌표까지), 길면 SHORT_SUB자 안쪽 띄어쓰기에서 끊는다."""
+    plain = _plain(text)
+    for index, ch in enumerate(plain):
+        if ch in ".?!。" and index >= 4:
+            plain = plain[:index + 1] if ch != "." else plain[:index]
+            break
+    if len(plain) <= SHORT_SUB:
+        return plain
+    cut = plain[:SHORT_SUB]
+    space = cut.rfind(" ")
+    return (cut[:space] if space >= SHORT_SUB // 2 else cut).rstrip(" ,")
 
 
 def to_prompt(main: str, sub: str) -> str:
@@ -80,12 +98,12 @@ def default_text(scene: dict, research: dict | None) -> CardText:
         value = str(claim.get("value") or "").strip()
         if value:
             unit = str(claim.get("unit") or "").strip()
-            return CardText((value + unit)[:MAIN_MAX], _plain(text)[:SUB_MAX])
+            return CardText((value + unit)[:MAIN_MAX], short_sub(text))
     if "==" in text:
         parts = text.split("==")
         marked = [part.strip() for index, part in enumerate(parts) if index % 2 == 1 and part.strip()]
         if marked and len(parts) % 2 == 1:
-            return CardText(_plain(marked[0])[:MAIN_MAX], _plain(text)[:SUB_MAX])
+            return CardText(_plain(marked[0])[:MAIN_MAX], short_sub(text))
     return CardText(_plain(text)[:MAIN_MAX] or "…")
 
 
@@ -173,18 +191,26 @@ def text_layer(text: CardText) -> Image.Image:
     main_font_path = _main_font(main)
     main = glyphs.safe(main, (main_font_path,)) or "..."
     max_w = WIDTH - SIDE * 2 - MAIN_STROKE * 2
+    sub = glyphs.safe(drawing.clean_text(text.sub), (richtext.strong_font(),))
+    sub_lines, sub_font, sub_h = [], None, 0
+    if sub:  # 설명은 두 줄까지(이슈 #116). 항상 나오게 큰 글자를 줄여 맞춘다
+        sub_lines, sub_font = drawing.fit_text(sub, richtext.strong_font(), WIDTH - SIDE * 2 - SUB_STROKE * 2, 60, 36, max_lines=2)
+        _, sub_h = drawing.block_size(sub_lines, sub_font, 0.25)
+    start = PHOTO_MAIN_TOP * HEIGHT
+    limit = PHOTO_SUB_BOTTOM * HEIGHT
+    need = (SUB_GAP + sub_h) if sub_lines else 0
     lines, font = drawing.fit_text(main, main_font_path, max_w, 230, 90, max_lines=2)
     _, block_h = drawing.block_size(lines, font)
+    for size in range(230, 88, -10):  # 두 줄 큰 글자 + 설명이 한계(자막 띠 위)에 닿으면 큰 글자를 한 칸씩 줄인다
+        lines, font = drawing.fit_text(main, main_font_path, max_w, size, 90, max_lines=2)
+        _, block_h = drawing.block_size(lines, font)
+        if start + block_h + need <= limit:
+            break
     room = (PHOTO_MAIN_BOTTOM - PHOTO_MAIN_TOP) * HEIGHT
-    top = PHOTO_MAIN_TOP * HEIGHT + max(0.0, (room - block_h) / 2)
+    top = start + max(0.0, min((room - block_h) / 2, limit - need - start - block_h))
     bottom = _stroked_lines(draw, lines, font, top, MAIN_STROKE)
-    sub = glyphs.safe(drawing.clean_text(text.sub), (richtext.strong_font(),))
-    if sub:
-        sub_lines, sub_font = drawing.fit_text(sub, richtext.strong_font(), WIDTH - SIDE * 2, 60, 36, max_lines=1)
-        sub_top = bottom + 30
-        _, sub_h = drawing.block_size(sub_lines, sub_font)
-        if sub_top + sub_h <= PHOTO_SUB_BOTTOM * HEIGHT:  # 자막 띠 쪽으로 내려가면 작은 글자는 뺀다
-            _stroked_lines(draw, sub_lines[:1], sub_font, sub_top, SUB_STROKE)
+    if sub_lines:
+        _stroked_lines(draw, sub_lines, sub_font, bottom - font.size * 0.12 + SUB_GAP, SUB_STROKE, gap=0.25)
     return layer
 
 
