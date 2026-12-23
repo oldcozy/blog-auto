@@ -299,10 +299,10 @@ def stored_annotations(scene: dict, key: str, seconds: float) -> dict | None:
     saved = scene.get("annotations")
     if not isinstance(saved, dict) or saved.get("key") != key:
         return None
-    try:
-        return writer.finish_annotations({"focus": saved.get("focus"), "marks": saved.get("marks") or []}, seconds,
-                                         "card" if (scene.get("visual") or {}).get("kind") == models.SF_ASSET_CARD else "",
-                                         str(scene.get("text") or ""))
+    try:  # 예전 계획에 표시가 있어도 그리지 않는다(이슈 #114)
+        return writer.focus_only(writer.finish_annotations(
+            {"focus": saved.get("focus"), "marks": []}, seconds,
+            "card" if (scene.get("visual") or {}).get("kind") == models.SF_ASSET_CARD else "", str(scene.get("text") or "")))
     except writer.ShapeError:
         return None
 
@@ -347,9 +347,10 @@ def plan_marks(data: jobs.RenderJob, inputs: list[clip_render.SceneInput], workd
                 stop = isinstance(exc, claude_code.ClaudeError)
                 logger.warning(f"shortform marks not planned for scene {n}: {exc}", extra=log)
                 continue
+            result = writer.focus_only(result)  # 빨간 표시는 그리지도 저장하지도 않는다(이슈 #114)
             counts["planned"] += 1
             fresh[n] = {"key": key, **result}
-        if result and (result.get("focus") or result.get("marks")):
+        if result and result.get("focus"):
             try:
                 style_explain.write_marks(workdir, index, item.photo, result)
             except OSError as exc:
