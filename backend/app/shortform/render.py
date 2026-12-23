@@ -8,7 +8,7 @@
 - 장면 길이·자막 시간(기준 하나, 이슈 #77 [메인] 6): 목소리가 있으면 장면 경계는 shortform.voice.timing(sf.scenes, voice_words,
   voice_seconds) 그대로(목소리 걸음이 화면에 적은 장면 길이와 같다). 자막은 한 번에 한 줄(반 문장, 이슈 #94): 같은 timing을 한 줄씩
   끊은 글(style_explain.line_text)로 한 번 더 불러 낱말 시각을 얻고(style_explain.regroup으로 한 줄씩 다시 묶음) 장면 길이 안으로
-  자른 뒤, CAPTION_LEAST초보다 짧은 조각은 이웃과 합친다(style_explain.hold).
+  자른 뒤, CAPTION_LEAST초보다 짧은 조각은 경계를 옮기거나 이웃과 합친다(style_explain.hold, 이슈 #137).
   목소리가 없으면(voice_mode none) 영상 조각 장면은 조각 제 길이(60초 상한), 그림·카드 장면은 장면 seconds 그대로(목소리 걸음
   jobs.unvoiced_seconds가 읽는 속도 × style_explain.SLOW(1.2, 이슈 #94)로 채운 값. 화면·뮤즈 요청서와 같은 값, PR #97 검토 1).
   저장값이 없을 때만 읽는 속도 × SLOW로 센다. 자막 조각 수는 조각마다 CAPTION_LEAST초 넘게 보이도록 장면 길이로 정한다
@@ -142,7 +142,8 @@ def timing(data: jobs.RenderJob, voice_seconds: float) -> tuple[list[float], lis
         lined = [{**scene, "text": style_explain.line_text(str(scene.get("text") or ""), style_explain.pieces_for(length))}
                  for scene, length in zip(data.scenes, seconds)]
         words = sf_voice.timing(lined, data.voice_words, voice_seconds).chunks
-        return seconds, [style_explain.hold(_clip_chunks(style_explain.regroup(list(chunk), scene["text"]), length))
+        return seconds, [style_explain.hold(_clip_chunks(style_explain.regroup(list(chunk), scene["text"]), length),
+                                            shift=style_explain.VOICE_SHIFT)
                          for chunk, scene, length in zip(words, lined, seconds)]
     count = len(data.scenes)
     seconds = []

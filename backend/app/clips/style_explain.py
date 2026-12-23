@@ -47,9 +47,11 @@ STYLE = "explain"
 CAPTION_KEY = "outline"  # 기본 자막 모양: 흰 굵은 글씨 + 검은 테두리(captions.py)
 CAPTION_CENTER = round(HEIGHT * 0.575)  # 약 1104(화면 높이 55~60% 가운데). 띠 954~1254는 아래 안전 영역(1520) 안
 LINE_SYLLABLES = 11  # 자막 한 조각(한 줄, 반 문장)에 담을 음절(검은고딕 70px 안팎으로 자막 폭 780에 한 줄로 들어가는 만큼)
-ONE_LINE_LEAST = 64  # 자막 조각은 이 크기까지 줄여서라도 한 줄로, 그래도 안 들어가면 원래 크기 두 줄
+SIZE_LEAST_RATIO = 0.85  # 자막 글자는 보통 크기의 이 비율 아래로 줄이지 않는다(이슈 #137). 한 줄, 안 되면 두 줄
 LINE_LEAST = 4  # 이보다 짧은 조각은 이웃 조각과 합쳐도 한 줄에 들어가면 합친다
 CAPTION_LEAST = 1.2  # 자막 한 조각이 보이는 최소 시간(초, 이슈 #94)
+CAPTION_FLOOR = 1.0  # 합치면 글자가 작아져 합칠 수 없을 때 받아 주는 최소 시간(이슈 #137)
+VOICE_SHIFT = 0.3  # 조각 경계를 옮겨도 목소리와 이보다 어긋나지 않게(초, 이슈 #137)
 SLOW = 1.2  # 목소리 없을 때 장면 길이·다가가기를 이만큼 느리게(이슈 #94: 전체 약 20% 느리게)
 _CLAUSE_END = re.compile(r"[,.?!]$")
 END_FADE = 0.4
@@ -130,16 +132,61 @@ def _balanced(words: list[str]) -> list[list[str]]:
     return [words[a:b] for a, b in zip(cuts, cuts[1:])]
 
 
+def least_size(ink: richtext.Ink) -> int:
+    """자막 글자를 줄일 수 있는 가장 작은 크기(보통 크기의 SIZE_LEAST_RATIO 이상, 맞추기가 2px씩 줄이므로 그 걸음으로)."""
+    return max(ink.least, ink.size - 2 * int(ink.size * (1 - SIZE_LEAST_RATIO) / 2))
+
+
+def _fit_lines(text: str, ink: richtext.Ink, max_lines: int) -> tuple[list[str], object, bool]:
+    """least_size까지만 줄여 max_lines줄에 맞춘다. (줄들, 글꼴, 낱말이 다 들어갔는지)."""
+    lines, face = richtext.fit_ink(text, ink.sized(ink.size, least_size(ink)), TEXT_WIDTH, max_lines)
+    return lines, face, " ".join(lines).split() == " ".join(text.split("\n")).split()
+
+
+def caption_fits(text: str, ink: richtext.Ink | None = None) -> bool:
+    """이 글자를 작아지지 않고(least_size 이상) 두 줄 안에 낱말을 버리지 않고 그릴 수 있는지."""
+    ink = ink or captions.LOOKS[CAPTION_KEY].caption
+    return _fit_lines(glyphs.safe_ink(text, ink), ink, 2)[2]
+
+
+def _grouped(parts: list[list[str]], count: int) -> list[list[str]]:
+    """이웃한 조각(parts)을 count개 무리로: 가장 긴 무리의 음절이 가장 적게(한쪽으로 몰아 합치지 않는다)."""
+    best: dict[tuple[int, int], tuple[float, list[int]]] = {}
+
+    def solve(at: int, left: int) -> tuple[float, list[int]]:
+        if (at, left) not in best:
+            if left == 1:
+                best[(at, left)] = (_syl(sum(parts[at:], [])), [])
+            else:
+                options = []
+                for cut in range(at + 1, len(parts) - left + 2):
+                    rest, cuts = solve(cut, left - 1)
+                    options.append((max(_syl(sum(parts[at:cut], [])), rest), [cut, *cuts]))
+                best[(at, left)] = min(options)
+        return best[(at, left)]
+
+    cuts = [0, *solve(0, count)[1], len(parts)]
+    return [sum(parts[a:b], []) for a, b in zip(cuts, cuts[1:])]
+
+
 def line_text(text: str, pieces_max: int | None = None) -> str:
     """장면 글자를 한 줄(반 문장) 덩어리로 끊는다(' / '). 이미 있는 끊는 표시와 문장부호에서 끊고, 긴 것은 고르게 나눈다.
-    pieces_max를 주면(장면 길이로 정한 조각 수 상한) 넘치는 만큼 이웃 두 조각을 합친다(합친 글자가 가장 짧은 쪽부터).
+    pieces_max를 주면(장면 길이로 정한 조각 수 상한) 넘치는 만큼 이웃 조각을 고르게 합친다. 합친 글자가 작아져야 들어가면
+    (caption_fits) 상한을 넘더라도 더 나눠 둔다(이슈 #137).
     강조(==)는 낱말마다 다시 감싼다(scenes.word_groups). voice.align·timed_lines가 이 끊음을 그대로 따른다."""
     parts: list[list[str]] = []
     for clause in _clauses(limits.word_groups(text)):
-        parts += _balanced(clause)
-    while pieces_max is not None and len(parts) > max(pieces_max, 1):
-        k = min(range(len(parts) - 1), key=lambda i: (_syl(parts[i] + parts[i + 1]), i))
-        parts[k:k + 2] = [parts[k] + parts[k + 1]]
+        for part in _balanced(clause):
+            if len(part) > 1 and not caption_fits(" ".join(part)):  # 강조 낱말이 셋 넘게 이어져 한 덩어리로 묶인 때
+                parts += _grouped([[word] for word in part], 2)
+            else:
+                parts.append(part)
+    if pieces_max is not None and len(parts) > max(pieces_max, 1):
+        for count in range(max(pieces_max, 1), len(parts) + 1):
+            grouped = _grouped(parts, count)
+            if count == len(parts) or all(caption_fits(" ".join(group)) for group in grouped):
+                break
+        parts = grouped
     return " / ".join(" ".join(part) for part in parts)
 
 
@@ -180,23 +227,78 @@ def regroup(chunks: list[tuple[float, float, str]], text: str) -> list[tuple[flo
     return out if at == len(chunks) else list(chunks)
 
 
-def hold(chunks: list[tuple[float, float, str]], least: float = CAPTION_LEAST) -> list[tuple[float, float, str]]:
-    """least초보다 짧게 보이는 자막 조각은 이웃 조각(더 짧은 쪽)과 합친다. 조각이 하나 남거나 다 길어질 때까지."""
+def _retimed(items: list[list], need: list[float], shift: float | None) -> list[tuple[float, float, str]] | None:
+    """조각 경계만 옮겨 k번째 조각이 need[k]초 이상 보이게. 처음·끝은 그대로, 경계는 원래 자리에서 shift초 안(None이면 제한 없음),
+    되도록 적게 옮긴다. 할 수 없으면 None."""
+    starts = [item[0] for item in items]
+    end = items[-1][1]
+    reach = math.inf if shift is None else shift
+    count = len(items)
+    low, high = [starts[0]] * count, [end] * (count + 1)
+    for k in range(1, count):
+        low[k] = max(starts[k] - reach, low[k - 1] + need[k - 1])
+    for k in range(count - 1, 0, -1):
+        high[k] = min(starts[k] + reach, high[k + 1] - need[k])
+    if any(low[k] > high[k] + 1e-6 for k in range(1, count)) or end - low[count - 1] < need[-1] - 1e-6:
+        return None
+    bounds = [starts[0]]
+    for k in range(1, count):
+        bounds.append(min(max(starts[k], low[k], bounds[-1] + need[k - 1]), high[k]))
+    result = []
+    for k, (start, stop, text) in enumerate(items):
+        if k + 1 < count and abs(bounds[k + 1] - starts[k + 1]) > 1e-6:
+            stop = bounds[k + 1]  # 옮긴 경계: 앞 조각은 다음 조각이 시작할 때까지
+        result.append((bounds[k], stop, text))
+    if any(stop - start < want - 1e-6 for (start, stop, _), want in zip(result, need)):
+        return None
+    return result
+
+
+def hold(chunks: list[tuple[float, float, str]], least: float = CAPTION_LEAST,
+         shift: float | None = None) -> list[tuple[float, float, str]]:
+    """least초보다 짧게 보이는 자막 조각 손보기(이슈 #137). ① 경계를 옮겨(shift초 안, 목소리가 있으면 VOICE_SHIFT) 모두 least초
+    이상 ② 안 되면 짧은 조각을 이웃(더 짧은 쪽)과 합치되 글자가 작아지지 않을 때만(caption_fits) ③ 그것도 안 되면 CAPTION_FLOOR초까지
+    경계를 옮기고, 그래도 안 되면 짧은 채로 둔다(글자를 줄이거나 낱말을 버리지 않는다)."""
     items = [list(chunk) for chunk in chunks]
+    floor = min(CAPTION_FLOOR, least)
     while len(items) > 1:
-        short = [k for k, item in enumerate(items) if item[1] - item[0] < least - 1e-6]
-        if not short:
+        moved = _retimed(items, [least] * len(items), shift)
+        if moved is not None:
+            return [(round(a, 3), round(b, 3), text) for a, b, text in moved]
+        length = [b - a for a, b, _ in items]
+        pairs = []  # (짧은 조각 길이, 짧은 조각, 이웃 길이, 이웃, 앞 조각 번호)
+        for k in range(len(items)):
+            if length[k] >= least - 1e-6:
+                continue
+            for other in (k - 1, k + 1):
+                if 0 <= other < len(items):
+                    a = min(k, other)
+                    pairs.append((length[k], k, length[other], other, a))
+        merge = next((a for *_, a in sorted(pairs) if caption_fits(f"{items[a][2]} {items[a + 1][2]}")), None)
+        if merge is None:
             break
-        k = min(short, key=lambda i: (items[i][1] - items[i][0], i))
-        if k == 0:
-            other = 1
-        elif k == len(items) - 1:
-            other = k - 1
-        else:
-            other = k - 1 if items[k - 1][1] - items[k - 1][0] <= items[k + 1][1] - items[k + 1][0] else k + 1
-        a, b = sorted((k, other))
-        items[a:b + 1] = [[items[a][0], items[b][1], f"{items[a][2]} {items[b][2]}"]]
+        a, b = items[merge], items[merge + 1]
+        items[merge:merge + 2] = [[a[0], b[1], f"{a[2]} {b[2]}"]]
+    if len(items) > 1:
+        items = _raised(items, floor, least, shift)
     return [(round(a, 3), round(b, 3), text) for a, b, text in items]
+
+
+def _raised(items: list[list], floor: float, least: float, shift: float | None) -> list:
+    """다 least초가 될 수 없을 때: 짧은 조각부터 하나씩 되는 데까지(0.5 → 0.8 → floor → least) 늘린다. 고칠 수 없는 조각 하나
+    때문에 다른 조각까지 짧게 남지 않게."""
+    need = [max(min(b - a, floor), 0.0) for a, b, _ in items]
+    order = sorted(range(len(items)), key=lambda k: items[k][1] - items[k][0])
+    best = items
+    for level in (0.5, 0.8, floor, least):
+        for k in order:
+            if need[k] >= level:
+                continue
+            trial = [*need[:k], level, *need[k + 1:]]
+            moved = _retimed(items, trial, shift)
+            if moved is not None:
+                need, best = trial, moved
+    return best
 
 
 def caption_look(look: Look) -> captions.CaptionLook:
@@ -720,17 +822,19 @@ class ExplainStyle(StoryStyle):
 
     def chunk_png(self, text: str, out: Path, scale: float = 1.0, current: int | None = None) -> None:
         """자막 조각 그림(1080×CAPTION_BAND, 투명). 그리기 전에 글꼴에 없는 글자를 바꾸고(℃ → 도 등), 숫자 사이 ~는 테두리가
-        붙지 않게 ～로. 조각은 반 문장이라 먼저 ONE_LINE_LEAST까지 줄여 한 줄로, 안 되면 원래 크기 두 줄로(해설형과 같다)."""
+        붙지 않게 ～로. 먼저 한 줄, 안 되면 두 줄로, 어느 쪽이든 least_size 아래로 줄이지 않는다(이슈 #137). 두 줄로도 넘치는
+        아주 긴 조각만 더 줄인다(낱말을 버리지 않게)."""
         text = glyphs.safe_ink(text, self.cap.caption)
         if current is not None:  # 낱말 강조(가라오케)는 숏폼에서 끈다. 켜면 해설형 그대로
             return super().chunk_png(text, out, scale, current)
         ink = self.cap.caption.scaled(scale)
         if self.accent is not None:  # 숏폼: 장면마다 강조 색(app/shortform/accent.py)
             ink = replace(ink, accent=self.accent)
-        one = ink.sized(ink.size, max(ink.least, round(ONE_LINE_LEAST * scale)))
         words = " ".join(text.split("\n")).split()
-        lines, face = richtext.fit_ink(text, one, TEXT_WIDTH, 1)
-        if " ".join(lines).split() != words:  # 한 줄로는 잘림
+        lines, face, whole = _fit_lines(text, ink, 1)
+        if not whole:
+            lines, face, whole = _fit_lines(text, ink, 2)
+        if not whole:
             lines, face = richtext.fit_ink(text, ink, TEXT_WIDTH, 2)
             if " ".join(lines).split() != words:  # 두 줄 가장 작은 글자로도 넘쳐 뒷낱말이 버려짐(PR #97 검토 2)
                 logger.warning(f"shortform caption overflow, dropped words: {' '.join(words[len(' '.join(lines).split()):])!r}"

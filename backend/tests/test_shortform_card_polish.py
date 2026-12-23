@@ -63,32 +63,34 @@ def test_long_sub_gets_two_lines_not_ellipsis():
     assert long[-1][1] <= HARD_LIMIT
 
 
-def test_default_sub_is_short_first_sentence():
-    scene = {"text": "1973년 6월에 서울에 육교가 처음 생겼어요. 그 뒤로 도시가 크게 바뀌었죠.", "claim_ids": []}
-    text = cards.default_text({**scene, "text": "==1973년==에 서울에 육교가 처음 생겼어요. 그 뒤로 도시가 바뀌었죠."}, None)
-    assert text.main == "1973년" and text.sub == "1973년에 서울에 육교가 처음 생겼어요"  # 첫 문장
-    long = cards.short_sub("가" * 10 + " " + "나" * 10 + " " + "다" * 10 + " " + "라" * 10)
-    assert len(long) <= cards.SHORT_SUB and not long.endswith("…") and not long.endswith(" ")
-    assert cards.short_sub("짧은 말") == "짧은 말"
+def test_default_card_does_not_repeat_the_caption():
+    """이슈 #137: 큰 글자만 두고 자막 문장을 설명 줄로 다시 그리지 않는다."""
+    text = cards.default_text({"text": "==1973년==에 서울에 육교가 처음 생겼어요.", "claim_ids": []}, None)
+    assert text.main == "1973년" and text.sub == ""
+    research = {"claims": [{"id": "c1", "kind": "number", "value": "18", "unit": "년", "text": "영국 LP 판매량은 18년 연속 늘었다"}]}
+    text = cards.default_text({"text": "영국에서는 LP가 18년째 더 팔려요.", "claim_ids": ["c1"]}, research)
+    assert text.main == "18년" and text.sub == ""
 
 
-@pytest.mark.parametrize("text,expected", [
-    ("두께는 0.3mm입니다. 다음 이야기", "두께는 0.3mm입니다"),
-    ("1.5배 빨라졌어요", "1.5배 빨라졌어요"),
-    ("약 3.14", "약 3.14"),
-    ("이 길이는 진짜 3.14일까? 아니면 아닐까", "이 길이는 진짜 3.14일까?"),
-    ("정말 대단해요! 그다음은요", "정말 대단해요!"),
+@pytest.mark.parametrize("label,expected", [
+    ("영국 LP 판매량", "영국 LP 판매량"),
+    ("LP가 18년째", ""),  # 자막을 그대로 되풀이
+    ("영국 LP 판매량 연속 증가세 그래프", ""),  # 너무 길다
+    ("세계 최초 LP", ""),  # 장면 글·사실에 없는 말
+    ("판매량 30년", ""),  # 사실에 없는 숫자
 ])
-def test_short_sub_never_cuts_inside_numbers(text, expected):
-    assert cards.short_sub(text) == expected
+def test_card_label_only_when_different_short_and_grounded(label, expected):
+    research = {"claims": [{"id": "c1", "kind": "number", "value": "18", "unit": "년", "text": "영국 LP 판매량은 18년 연속 늘었다"}]}
+    scene = {"text": "영국에서는 LP가 18년째 더 팔려요.", "claim_ids": ["c1"], "visual": {"kind": "card", "label": label}}
+    assert cards.default_text(scene, research).sub == expected
 
 
-def test_short_sub_long_text_does_not_cut_number_unit_or_unbroken_text():
-    text = "이 레코드판의 두께는 정확히 1.2 mm 정도로 얇아서 쉽게 휘어져요"
-    out = cards.short_sub(text)
-    assert not out.endswith("1.2") and len(out) <= cards.SHORT_SUB and text.startswith(out)
-    unbroken = "가" * 50
-    assert cards.short_sub(unbroken) == unbroken  # 끊을 곳이 없으면 자르지 않는다
+def test_card_label_is_main_when_no_number_or_keyword_and_user_text_is_kept():
+    scene = {"text": "영국 LP가 다시 팔려요.", "claim_ids": [], "visual": {"kind": "card", "label": "영국 LP"}}
+    text = cards.default_text(scene, None)
+    assert (text.main, text.sub) == ("영국 LP", "")
+    edited = cards.card_text(scene, None, "직접 쓴 큰 글\n영국 LP가 다시 팔려요.")
+    assert edited.main == "직접 쓴 큰 글" and edited.sub == "영국 LP가 다시 팔려요."  # 사용자가 고친 문구는 그대로
 
 
 # ---------- 3: [글자 카드]를 누르면 있던 AI 그림을 배경으로 ----------
