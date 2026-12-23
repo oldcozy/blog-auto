@@ -771,6 +771,8 @@ def test_three_bad_previews_use_best_or_camera(client, program, claude, steady):
 
 @pytest.mark.parametrize("error", [claude_code.ClaudeLimitError("한도에 걸렸어요."), claude_code.ClaudeLoginError("로그인이 풀렸어요.")])
 def test_claude_limit_or_login_uses_zoom_and_keeps_queue(client, program, claude, steady, monkeypatch, error):
+    while worker.process_one():  # 다른 테스트가 남긴 대기 글을 process_one()이 먼저 집지 않게
+        pass
     seen = _fake_render(monkeypatch)
     shortform_id = _make(client, 2)
     _start(client, shortform_id)
