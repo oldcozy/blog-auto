@@ -28,6 +28,7 @@ from sqlalchemy.orm import Session
 from app import models
 from app.ai import shortform as writer
 from app.ai.base import AIError
+from app.clips import scenes as clip_scenes
 from app.clips.style_explain import SLOW
 from app.config import get_settings
 from app.db import SessionLocal
@@ -727,6 +728,7 @@ VOICE_AI = "ai"
 VOICE_UPLOAD = "upload"
 VOICE_NONE = "none"  # 목소리 없이(자막만, 장면 길이는 글자 수 기준)
 VOICE_MODES = (VOICE_UPLOAD, VOICE_AI, VOICE_NONE)
+VOICE_REMOVED_KEY = "muse_removed"  # options["voice"]: 사용자가 뺀(또는 못 쓴) 뮤즈 목소리의 요청 id. 저절로 다시 꽂지 않는다(#136)
 
 
 def voice_mode(sf: models.Shortform) -> str:
@@ -740,14 +742,24 @@ def narration(sf: models.Shortform) -> str:
 
 def voice_options(sf: models.Shortform) -> dict:
     """options["voice"] 사본: mode, 올린 원본 source(처리 대기)·name, 맞춘 결과 matched·approx·note·warning,
-    warned(경고를 본 목소리 경로)·warned_script(그때 장면 글 해시, script_key). 대본을 고치면 해시가 달라져 다시 경고한다(#84)."""
+    warned(경고를 본 목소리 경로)·warned_script(그때 장면 글 해시, script_key). 대본을 고치면 해시가 달라져 다시 경고한다(#84).
+    뮤즈 목소리면 muse_request_id와 script_key(그 목소리가 읽은 대본, #136)."""
     return dict((sf.options or {}).get("voice") or {})
 
 
 def script_key(scenes: list[dict] | None) -> str:
-    """장면 글(읽을 대본)의 짧은 해시. 목소리 경고를 '이 목소리 + 이 대본'으로 기억하는 데 쓴다."""
-    joined = "\n".join(str(scene.get("text") or "") for scene in scenes or [])
-    return hashlib.sha1(joined.encode("utf-8")).hexdigest()[:16]
+    """장면마다 읽는 말의 짧은 해시: 강조(==)·끊는 표시(/)·띄어쓰기 수는 세지 않는다(#136, 읽는 말이 같으면 같은 대본).
+    받은 목소리가 이 대본 것인지, 목소리 경고를 '이 목소리 + 이 대본'으로 기억하는 데 쓴다. 비교는 same_script로."""
+    return _hash(" ".join(clip_scenes.plain_text(scene.get("text")).split()) for scene in scenes or [])
+
+
+def _hash(texts) -> str:
+    return hashlib.sha1("\n".join(texts).encode("utf-8")).hexdigest()[:16]
+
+
+def same_script(stored: str | None, scenes: list[dict] | None) -> bool:
+    """적어 둔 script_key가 지금 대본의 것인가. #136 전에 적은 값(표시까지 넣은 해시)도 알아본다."""
+    return bool(stored) and stored in (script_key(scenes), _hash(str(scene.get("text") or "") for scene in scenes or []))
 
 
 def voice_error(sf: models.Shortform) -> bool:
@@ -885,6 +897,7 @@ class VoiceStep(Step):
             options.pop("source", None)
             options.pop("name", None)
             options.pop("muse_request_id", None)  # 이제 뮤즈 목소리가 아니다(늦은 뮤즈 결과가 덮어쓰지 않게, #122)
+            options.pop("script_key", None)
             sf.voice_path = _relative(path)
             sf.voice_seconds = result.seconds
             sf.voice_words = None  # AI 음성은 대본 그대로라 글자 비율로 나눈다(인식은 2단계)
@@ -905,7 +918,7 @@ class VoiceStep(Step):
         notes = (str(options.get("heard_note") or ""), voice.length_note(sf.voice_seconds))
         options.update(matched=fit.matched, approx=fit.approx, note=" ".join(n for n in notes if n), warning=warning)
         key = script_key(sf.scenes)
-        if warning and (options.get("warned") != sf.voice_path or options.get("warned_script") != key):
+        if warning and (options.get("warned") != sf.voice_path or not same_script(options.get("warned_script"), sf.scenes)):
             # 이 목소리 + 이 대본으로 한 번만 멈춘다. 다시 [영상 만들기]를 누르면 그대로 만든다. 대본을 고치면 다시 경고
             options["warned"], options["warned_script"] = sf.voice_path, key
             _set_voice_options(sf, options)
@@ -936,6 +949,9 @@ class VoiceStep(Step):
                 if options.get("source") == data.source:
                     options.pop("source", None)
                     options.pop("name", None)
+                    muse_id = options.pop("muse_request_id", None)
+                    if muse_id:  # 받은 목소리 판의 소리를 못 썼다: 저절로 다시 꽂지 않는다(narration.reuse)
+                        options[VOICE_REMOVED_KEY] = muse_id
                     _set_voice_options(sf, options)
         super().fail(session, sf, data, failure, message)
 

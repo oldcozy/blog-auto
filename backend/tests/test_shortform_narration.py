@@ -302,7 +302,7 @@ def test_other_account_cannot_touch(sf_env):
 
 # ---------------------------------------------------------------- 겹침·낡음
 
-@pytest.mark.parametrize("change", ["edit", "back", "back_and_approve"])
+@pytest.mark.parametrize("change", ["edit", "edit_and_approve", "topic"])  # 대본 단계에 다녀오기만 한 것은 낡지 않는다(#136)
 @needs_ffmpeg
 def test_script_change_makes_request_stale(sf_env, heard, monkeypatch, change):
     a, _, ids = sf_env
@@ -310,11 +310,11 @@ def test_script_change_makes_request_stale(sf_env, heard, monkeypatch, change):
     token, sf_id = make_token(a), make(ids[0])
     post(a, sf_id, "narration")
     taken = take(token)["id"]
-    if change == "edit":
-        post(a, sf_id, "scenes/1/text", text="바나나도 베리예요")
+    if change == "topic":
+        post(a, sf_id, "back", to="topic")
     else:
-        post(a, sf_id, "back", to="script")
-        if change == "back_and_approve":
+        post(a, sf_id, "scenes/1/text", text="바나나도 베리예요")
+        if change == "edit_and_approve":
             post(a, sf_id, "approve-script")
     audio, heard["words"] = recording()
     assert upload(token, taken, audio).status_code == 404
@@ -348,7 +348,7 @@ def test_stale_request_muse_already_took_does_not_block_new_one(sf_env, monkeypa
     assert out["entrust_note"] == "" and out["state"] == "waiting" and out["request_id"] != item["id"]
     assert row(item["id"]).status == models.MUSE_CANCELLED
     assert take(token)["scenes"][0]["narration"] == "바나나도 베리예요"
-    post(a, sf_id, "back", to="script")  # 버튼으로 다시 맡기는 길도 같다
+    post(a, sf_id, "scenes/1/text", text="바나나는 베리일까요")  # 버튼으로 다시 맡기는 길도 같다
     post(a, sf_id, "approve-script")
     assert view(a, sf_id)["narration"]["state"] == "stale"
     assert post(a, sf_id, "narration")["narration"]["state"] == "waiting"
