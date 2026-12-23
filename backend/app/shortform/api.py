@@ -654,9 +654,21 @@ def cancel_shortform(shortform_id: int, data: Action, session: Session = Depends
 
 
 def _drop_pending_assets(sf: models.Shortform) -> None:
-    """아직 만들지 않은(대기·하는 중) 그림은 버린다(되돌리거나 그만두면 돈 드는 호출을 이어 하지 않게)."""
+    """아직 만들지 않은(대기·하는 중) 그림은 버린다(되돌리거나 그만두면 돈 드는 호출을 이어 하지 않게).
+    다만 사용자가 문구를 적은 글자 카드는 버리지 않고 그 문구 그대로 바로 그린 카드(지켜 둔 예전 그림 카드가 있으면 그 배경)로
+    끝낸다(이슈 #116: 그리는 중 [되돌리기]를 해도 고친 카드 문구는 남긴다. 새 그림은 그리지 않는다)."""
     for asset in sf.assets:
-        if asset.status in (models.SF_ASSET_QUEUED, models.SF_ASSET_WORKING):
+        if asset.status not in (models.SF_ASSET_QUEUED, models.SF_ASSET_WORKING):
+            continue
+        if asset.kind == models.SF_ASSET_CARD and asset.prompt.strip():
+            kept = jobs.take_card_background(sf, asset.scene_no)
+            if kept and not jobs.card_background(sf, asset):
+                jobs.set_card_background(sf, asset.id, kept)
+                asset.ai_generated = True
+            assets.card_file(sf, asset)
+            asset.status = models.SF_ASSET_DONE
+            asset.provider = asset.provider or "sseobom"
+        else:
             asset.status = models.SF_ASSET_REJECTED
 
 
@@ -761,7 +773,7 @@ def use_scene_card(shortform_id: int, scene_no: int, data: CardRequest, session:
 
 
 def _queue_ai_images(session: Session, sf: models.Shortform, user: models.User, numbers: list[int],
-                     stage: str, shot_fill: bool = False) -> ShortformOut:
+                     stage: str, shot_fill: bool = False, picture_only: bool = False) -> ShortformOut:
     """AI 그림 대기 줄을 넣고 그림 대기로(이슈 #90). 제공자가 꺼졌거나 월 상한을 넘으면 409(codex는 0원)."""
     off = providers.image_off_reason()
     if off:
@@ -771,7 +783,7 @@ def _queue_ai_images(session: Session, sf: models.Shortform, user: models.User, 
     if reason:
         raise HTTPException(409, reason)
     try:
-        old = assets.queue_ai(sf, numbers, shot_fill=shot_fill)
+        old = assets.queue_ai(sf, numbers, shot_fill=shot_fill, picture_only=picture_only)
     except assets.AssetError as exc:
         raise _asset_error(exc)
     return _finish_asset_edit(session, sf, user, stage, old)
@@ -780,7 +792,7 @@ def _queue_ai_images(session: Session, sf: models.Shortform, user: models.User, 
 @router.post("/shortforms/{shortform_id}/images", response_model=ShortformOut)
 def make_missing_images(shortform_id: int, data: Action, session: Session = Depends(get_session),
                         user: models.User = Depends(current_user)) -> ShortformOut:
-    """[AI 그림 모두 만들기]: 그림·영상 조각이 빠진 장면(비었거나 만들기 실패)만 AI 그림으로 채운다. 올린 것·카드는 그대로."""
+    """[AI 그림 모두 만들기]: 그림·영상 조각이 빠진 장면(비었거나 만들기 실패)만 AI 그림으로 채운다. 올린 것과 이미 있는 글자 카드는 건드리지 않는다."""
     sf = _get(shortform_id, session, user)
     _check_not_stale(sf, data.base_updated_at)
     refusal = assets.edit_refusal(sf)
@@ -800,10 +812,31 @@ def redraw_scene(shortform_id: int, scene_no: int, data: Action, session: Sessio
     return _queue_ai_images(session, sf, user, [scene_no], "asset_redraw")
 
 
+@router.post("/shortforms/{shortform_id}/scenes/{scene_no}/picture-only", response_model=ShortformOut)
+def picture_only(shortform_id: int, scene_no: int, data: Action, session: Session = Depends(get_session),
+                 user: models.User = Depends(current_user)) -> ShortformOut:
+    """[글자 빼고 그림만](이슈 #116): 글자 카드 장면(대본이 카드로 정한 장면 포함)을 글자 없는 순수 그림으로 바꾼다.
+    이미 배경 그림이 있으면 그대로 쓰고(0원), 없으면 AI 그림을 새로 그린다(제공자가 꺼졌거나 월 상한이면 409)."""
+    sf = _for_asset_edit(shortform_id, scene_no, data.base_updated_at, session, user)
+    try:
+        live = jobs.live_assets(sf).get(scene_no)
+        if live is None:
+            kind = (assets.scene_of(sf, scene_no).get("visual") or {}).get("kind") or models.SF_ASSET_CARD
+            if kind != models.SF_ASSET_CARD:
+                raise assets.AssetError(f"{scene_no}번 장면은 글자 카드가 아니에요", 409)
+        else:
+            old = assets.use_picture_only(session, sf, scene_no)
+            if old is not None:
+                return _finish_asset_edit(session, sf, user, "asset_picture_only", old)
+    except assets.AssetError as exc:
+        raise _asset_error(exc)
+    return _queue_ai_images(session, sf, user, [scene_no], "asset_picture_only", picture_only=True)
+
+
 @router.post("/shortforms/{shortform_id}/images/redraw-all", response_model=ShortformOut)
 def redraw_all_images(shortform_id: int, data: Action, session: Session = Depends(get_session),
                       user: models.User = Depends(current_user)) -> ShortformOut:
-    """[AI 그림 전체 다시 그리기](이슈 #110): AI 그림 장면(실패 포함)을 모두 새로 그린다. 올린 그림·영상 조각·글자 카드는 그대로.
+    """[AI 그림 전체 다시 그리기](이슈 #110): AI 그림 장면(실패 포함)을 모두 새로 그린다. 올린 그림·영상 조각은 그대로, 글자 카드는 카드 문구를 두고 배경 그림만 새로 그린다(그리다 실패하면 예전 그림 카드를 지킨다).
     예전 편(샷 계획 없음)이면 첫 그림 걸음이 샷 계획만 대본 모델로 먼저 채운다(대본 글은 그대로). 기준 그림은 새로 그린 첫 그림.
     월 상한·제공자 꺼짐은 [AI 그림 모두 만들기]와 같다. 그리는 동안(그림 대기·만드는 중) 다른 그림 바꾸기는 409."""
     sf = _get(shortform_id, session, user)
