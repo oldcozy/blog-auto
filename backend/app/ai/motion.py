@@ -222,8 +222,19 @@ def labels(recipe: dict | None) -> list[str]:
     return list(dict.fromkeys(name for name in names if name))
 
 
+def _no_nul(value):
+    """글 속 NUL(\\u0000)을 뺀다: Postgres 글 칸에 넣으면 묶음 전체의 저장이 실패한다."""
+    if isinstance(value, str):
+        return value.replace("\0", "")
+    if isinstance(value, list):
+        return [_no_nul(v) for v in value]
+    if isinstance(value, dict):
+        return {_no_nul(k): _no_nul(v) for k, v in value.items()}
+    return value
+
+
 def _answers(answer: str) -> dict[int, dict]:
-    data = writer.parse_json(answer)
+    data = _no_nul(writer.parse_json(answer))
     scenes = data.get("scenes")
     if not isinstance(scenes, list):
         raise writer.ShapeError("scenes가 목록이 아님")

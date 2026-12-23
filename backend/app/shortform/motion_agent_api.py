@@ -15,11 +15,11 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import Response
 from PIL import Image
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
-from app import drawing, models
+from app import models
 from app.agent_claims import ClaimInput, request_of, token_for
 from app.agent_common import authenticate_agent
 from app.clips import media
@@ -37,9 +37,19 @@ GONE = "이 일은 이제 필요 없어요"
 RECIPE_FAULTS = ("recipe", "glsl", "slow", "blank")
 
 
+def _short(value, limit: int) -> str:
+    """프로그램이 보낸 글(그래픽 드라이버 오류가 그대로 온다): 길면 자르고 NUL은 뺀다(Postgres 글 칸에 못 넣는다)."""
+    return str(value or "").replace("\0", "")[:limit]
+
+
 class Heartbeat(BaseModel):
     protocol_version: int = 1
-    engine: str = Field(default="", max_length=200)
+    engine: str = ""
+
+    @field_validator("engine", mode="before")
+    @classmethod
+    def _engine(cls, value):
+        return _short(value, 40)
 
 
 class Claimed(BaseModel):
@@ -52,13 +62,18 @@ class Progress(Claimed):
 
 
 class Failure(Claimed):
-    code: str = Field(default="engine", max_length=20)
-    detail: str = Field(default="", max_length=8000)
+    code: str = "engine"
+    detail: str = ""
+
+    @field_validator("code", "detail", mode="before")
+    @classmethod
+    def _texts(cls, value):
+        return _short(value, 8000)
 
 
 @router.post("/heartbeat")
 def heartbeat(data: Heartbeat, session: Session = Depends(get_session)) -> dict:
-    motion.touch(session, data.engine[:40])
+    motion.touch(session, data.engine)
     return {"ok": True}
 
 
@@ -78,7 +93,7 @@ def source(job_id: int, x_claim_token: str = Header(default=""), session: Sessio
     row = session.get(models.ShortformMotion, job_id)
     try:
         data = motion.source_jpeg(row.source_path, row.card)
-    except drawing.PHOTO_ERRORS as exc:
+    except motion.PICTURE_ERRORS as exc:
         raise HTTPException(422, f"그림을 열지 못했어요({type(exc).__name__})")
     return Response(data, media_type="image/jpeg")
 
@@ -118,7 +133,7 @@ def _problem(kind: str, path: Path, seconds: float) -> str:
                 if image.format != "JPEG" or image.size != (WIDTH * 2, HEIGHT):
                     return f"시험 그림이 {WIDTH * 2}×{HEIGHT} jpg가 아니에요"
                 image.load()
-        except drawing.PHOTO_ERRORS:
+        except motion.PICTURE_ERRORS:
             return "시험 그림을 열 수 없어요"
         return ""
     try:

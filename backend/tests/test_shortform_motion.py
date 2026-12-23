@@ -9,6 +9,7 @@ import json
 import re
 import shutil
 import subprocess
+import time
 from datetime import timedelta
 from pathlib import Path
 
@@ -409,6 +410,74 @@ def test_program_dies_midway_job_requeued_then_gives_up(client, program, claude,
     program.send(again, token2, 409)
 
 
+@pytest.mark.parametrize("silent, waits", [(60, True), (motion.GIVE_UP_SECONDS + 60, True), (motion.DEPLOY_SILENCE + 60, False)])
+def test_restart_just_before_the_step_waits_for_the_program(client, program, claude, steady, monkeypatch, silent, waits):
+    """배포로 서버가 막 다시 떠 프로그램 연락이 오래돼 보여도 움직임을 버리지 않는다. 원래 꺼져 있던 것이면 바로 확대 방식."""
+    monkeypatch.setattr(motion, "_started", time.monotonic())
+    shortform_id = _make(client, 2)
+    _silence(silent)
+    _start(client, shortform_id)
+    assert set(_states(shortform_id).values()) == {"plan" if waits else "failed"}
+    if waits:
+        program.beat()
+        worker.process_motion()
+        assert set(_states(shortform_id).values()) == {"preview_queued"}
+        monkeypatch.setattr(motion, "_started", -1e9)
+        _silence(motion.GIVE_UP_SECONDS + 5)  # 그래도 안 돌아오면 끝낸다
+        worker.process_motion()
+        assert set(_states(shortform_id).values()) == {"failed"}
+
+
+def test_same_claim_overlapping_gives_one_job(client, program, claude, steady, monkeypatch):
+    """대답을 못 받아 같은 claim을 다시 보낸 것이 앞 요청과 겹쳐도(sweep까지 함께 지나감) 일은 하나만 나간다."""
+    shortform_id = _make(client, 2)
+    _start(client, shortform_id)
+    worker.process_motion()
+    original, inner = motion.sweep, []
+
+    def overlap(session):
+        original(session)
+        monkeypatch.setattr(motion, "sweep", original)
+        with SessionLocal() as other:
+            inner.append(motion.claim(other, "t" * 64))
+
+    monkeypatch.setattr(motion, "sweep", overlap)
+    with SessionLocal() as session:
+        outer = motion.claim(session, "t" * 64)
+    assert outer["id"] == inner[0]["id"]
+    assert sorted(_states(shortform_id).values()) == ["preview_queued", "preview_running"]
+
+
+def test_nul_and_very_long_errors_are_kept(client, program, claude, steady, monkeypatch):
+    """Postgres 글 칸은 NUL을 못 받는다(SQLite는 받아서 여기서는 NUL이 남았는지로 본다)."""
+    ask = claude.ask
+    monkeypatch.setattr(writer, "_ask", lambda parts: ask(parts).replace("도랑 물길 1", "도랑\\u0000 물길"))
+    shortform_id = _make(client, 1)
+    _start(client, shortform_id)
+    worker.process_motion()
+    assert _rows(shortform_id)[1].picture == "도랑 물길"
+    job, token = program.claim()
+    program.post(f"fail/{job['id']}", json={"claim_token": token, "code": "glsl", "detail": "0:1 bad\0 " + "x" * 9000})
+    row = _rows(shortform_id)[1]
+    assert row.status == "review" and "bad" in row.error and "\0" not in row.error
+    program.post("heartbeat", json={"engine": "1\0" + "y" * 300})
+
+
+def test_unreadable_picture_fails_only_that_scene(client, program, claude, steady, monkeypatch):
+    original = motion.source_jpeg
+
+    def broken(relative, card):
+        if "scene-1" in relative:
+            raise SyntaxError("broken PNG file")
+        return original(relative, card)
+
+    monkeypatch.setattr(motion, "source_jpeg", broken)
+    shortform_id = _make(client, 2)
+    _start(client, shortform_id)
+    worker.process_motion()
+    assert _states(shortform_id) == {1: "failed", 2: "preview_queued"}
+
+
 def test_job_dying_three_times_falls_to_camera_then_zoom(client, program, claude, steady):
     shortform_id = _make(client, 1)
     _start(client, shortform_id)
@@ -543,6 +612,32 @@ def test_picture_changed_under_a_finished_scene_is_not_merged(client, program, c
         session.commit()
     worker.process_shortform()
     assert list(seen[0].motions) == [2]
+
+
+@needs_ffmpeg
+def test_same_picture_used_as_card_background_is_drawn_again(client, program, claude, steady, monkeypatch):
+    """그림 장면 → 글자 카드 → 다시 그림: 파일은 같아도 카드는 어둡게 깔아 쓰니 다른 쓰임으로 만든 장면 영상을 넣지 않는다."""
+    seen = _fake_render(monkeypatch)
+    as_card = {"on": False}
+    monkeypatch.setattr(motion, "scene_source", lambda sf, asset: (asset.path, asset.scene_no == 1 and as_card["on"]))
+    shortform_id = _make(client, 2)
+    _start(client, shortform_id)
+    _pump(program, shortform_id)
+    worker.process_shortform()
+    assert set(seen[-1].motions) == {1, 2}
+    for card in (True, False):
+        before = _rows(shortform_id)
+        as_card["on"] = card
+        with SessionLocal() as session:  # 새 걸음 없이도 다른 쓰임의 영상은 고르지 않는다
+            assert set(motion.finished_scenes(session, session.get(models.Shortform, shortform_id))) == {2}
+        _act(client, shortform_id, "reopen-visual")
+        _start(client, shortform_id)
+        rows = _rows(shortform_id)
+        assert rows[1].source_path == before[1].source_path and rows[1].card is card
+        assert rows[1].status == "plan" and not rows[1].path and rows[2].path == before[2].path
+        _pump(program, shortform_id)
+        worker.process_shortform()
+        assert set(seen[-1].motions) == {1, 2} and seen[-1].motions[1][0] != before[1].path
 
 
 # ---------- Claude ----------
@@ -726,6 +821,29 @@ def test_disk_cap_drops_oldest_files_but_not_busy_ones(client, monkeypatch):
         assert motion.clean_disk(session, force=True) == 1
         assert paths[0].exists() and not paths[1].exists()
     assert _rows(ids[1])[1].path == ""
+
+
+@needs_ffmpeg
+def test_disk_cap_leaves_a_file_a_new_run_just_took(client, program, claude, steady, monkeypatch):
+    """지울 파일을 고른 뒤, 지우기 전에 사용자가 다시 만들기를 누름: 새 줄이 이어 쓰는 파일은 두고 간다."""
+    _fake_render(monkeypatch)
+    shortform_id = _make(client, 2)
+    _start(client, shortform_id)
+    _pump(program, shortform_id)
+    worker.process_shortform()
+    monkeypatch.setattr(get_settings(), "shortform_motion_disk_mb", 0)
+    original, pressed = motion._evict, []
+
+    def evict(session, *args):
+        if not pressed:
+            pressed.append(_act(client, shortform_id, "motion", off=[1]))
+        return original(session, *args)
+
+    monkeypatch.setattr(motion, "_evict", evict)
+    with SessionLocal() as session:
+        assert motion.clean_disk(session, force=True) == 0
+    row = _rows(shortform_id)[2]
+    assert pressed and row.status == "done" and (_root() / row.path).is_file()
 
 
 def test_choice_is_remembered_for_the_next_one(client, program, claude, steady):
