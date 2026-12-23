@@ -398,26 +398,28 @@ vec2 splt(vec2 q,out float gp,out float ed,out float ln){{ float G[{n}]=float[{n
     def prepare_sprites(self):
         """move·lift: 물체를 오리고 빈자리를 채운 판을 만든다. 여러 효과의 빈자리는 한 번에 채운다."""
         c = self.canvas
-        self.cutouts = {}
+        self.cutouts, self.paved = {}, {}
         hole = np.zeros((c.h, c.w), np.uint8)
-        plate = c.image
+        plate, beyond = c.image, None
         bodies = []  # 모든 move의 (효과 번호, 물체, 알파)
         for i, e in enumerate(self.recipe["effects"]):
             if e["type"] == "move":
                 self.cutouts[i] = [np.zeros((c.h, c.w), np.uint8), []]
+                path = geom.recipe_path(c, e["path"])
                 for item in e["items"]:
                     box = c.box(item["box"])
                     a, h = geom.cut_object(c.image, box)
                     if not a.any():
                         self.warnings.append(f"effects[{i}](move): 물체를 못 오림")
                         continue
-                    self.cutouts[i][0] = np.maximum(self.cutouts[i][0], a)
-                    hole = np.maximum(hole, h)
                     ys, xs = np.where(a)
-                    it = {"dir": item["dir"], "center": ((box[0] + box[2]) / 2, (box[1] + box[3]) / 2), "halo": None,
-                          "bounds": (xs.min() - 3, ys.min() - 3, xs.max() + 4, ys.max() + 4)}
+                    it = {"dir": item["dir"], "center": ((box[0] + box[2]) / 2, (box[1] + box[3]) / 2), "halo": None}
+                    # 가는 방향으로 본 물체의 반길이·반너비
+                    it["angle"] = path.at(path.project(*it["center"])[0])[3]
+                    it["ahead"], it["across"] = (max(float(np.percentile(np.abs(m), 98)), 2.0) for m in
+                                                 geom.turn(xs - it["center"][0], ys - it["center"][1], it["angle"]))
                     self.cutouts[i][1].append(it)
-                    bodies.append((it, a))
+                    bodies.append((i, it, a, h))
             elif e["type"] == "lift":
                 area = geom.region(c, e, .3)
                 solid = (area > .5).astype(np.uint8)
@@ -426,35 +428,54 @@ vec2 splt(vec2 q,out float gp,out float ed,out float ln){{ float G[{n}]=float[{n
                     self.cutouts[i] = (cv2.GaussianBlur(area, (0, 0), 1.2), None)
         if bodies:
             # 그림자·전조등 빛을 바닥에서 걷어 낸다
-            lit = plate.astype("f4")
-            for group in geom.clusters([it["bounds"] for it, _ in bodies]):
-                found = geom.halo(c.image, [bodies[j][1] for j in group])
-                if found is None:
-                    continue
-                (x0, y0, x1, y1), ratio, deep, ground, shares = found
-                lit[y0:y1, x0:x1] = geom.unlit(lit[y0:y1, x0:x1], ratio, ground)
-                hole[y0:y1, x0:x1] |= deep
-                for j, share in zip(group, shares):
-                    it = bodies[j][0]
-                    u0, v0, u1, v1 = it["bounds"]
-                    pad = int(max(u1 - u0, v1 - v0) * 1.1) + 20
-                    u0, v0, u1, v1 = max(u0 - pad, x0), max(v0 - pad, y0), min(u1 + pad, x1), min(v1 + pad, y1)
-                    part = np.s_[v0 - y0:v1 - y0, u0 - x0:u1 - x0]
-                    it["halo"] = (u0, v0, u1, v1), 1 + (ratio[part] - 1) * share[part][..., None]
+            lit, every, roads = plate.astype("f4"), np.maximum.reduce([a for *_, a, _ in bodies]), {}
+            for i in sorted({i for i, *_ in bodies}):
+                mine = [(it, a, h) for n, it, a, h in bodies if n == i]
+                road = roads[i] = geom.Road(c.image, geom.recipe_path(c, self.recipe["effects"][i]["path"]), [it for it, *_ in mine], every)
+                for j, (it, a, h) in enumerate(mine):
+                    fit = road.trim(c.image, a)
+                    if fit is not a:
+                        h = cv2.dilate((fit > 0).astype(np.uint8), np.ones((7, 7), np.uint8))
+                    ys, xs = np.where(fit)
+                    it["bounds"] = (xs.min() - 3, ys.min() - 3, xs.max() + 4, ys.max() + 4)
+                    mine[j] = it, fit
+                    self.cutouts[i][0] = np.maximum(self.cutouts[i][0], fit)
+                    hole = np.maximum(hole, h)
+                for group in geom.clusters([it["bounds"] for it, _ in mine]):
+                    items = [mine[j][0] for j in group]
+                    found = geom.halo(c.image, items, [mine[j][1] for j in group], road)
+                    if found is None:
+                        continue
+                    (x0, y0, x1, y1), wipe, carry, deep, ground, may, shares = found
+                    part = lit[y0:y1, x0:x1]
+                    part += (geom.unlit(part, wipe, ground) - part) * may[..., None]
+                    hole[y0:y1, x0:x1] |= deep
+                    for it, share in zip(items, shares):
+                        u0, v0, u1, v1 = it["bounds"]
+                        pad = int(max(u1 - u0, v1 - v0) * 1.1) + 20
+                        u0, v0, u1, v1 = max(u0 - pad, x0), max(v0 - pad, y0), min(u1 + pad, x1), min(v1 + pad, y1)
+                        cut = np.s_[v0 - y0:v1 - y0, u0 - x0:u1 - x0]
+                        it["halo"] = (u0, v0, u1, v1), carry[cut] ** share[cut][..., None]  # 나눠 가진 것을 모두 곱하면 원래 배율
             plate = np.clip(lit, 0, 255).astype(np.uint8)
+            self.paved = {i: road.mask(plate, hole) for i, road in roads.items() if road.color is not None}
+            known = [road.beyond() for road in roads.values() if road.color is not None]
+            beyond = np.logical_and.reduce(known) if known else None
             for cut in self.cutouts.values():
                 if cut[1] is not None:
                     cut[0] = cv2.GaussianBlur(cut[0], (0, 0), 1.4).astype("f4") / 255
         if hole.any():
-            self.plate = geom.fill_holes(plate, hole)
+            paved = np.maximum.reduce(list(self.paved.values())) if self.paved else None
+            self.plate = geom.fill_holes(plate, hole, paved, beyond)
             if bodies:
-                geom.join_lines(self.plate, hole)
+                geom.join_lines(self.plate, hole, paved)
 
-    def halos(self, items, index):
-        """물체마다의 그림자·빛 배율을 길 텍스처 한 장에 네 개씩 나눠 담고, 물체를 그리기 전에 바닥에 곱한다."""
+    def halos(self, items, index, paved):
+        """물체마다의 그림자·빛 배율을 길 텍스처 한 장에 네 개씩 나눠 담고, 물체를 그리기 전에 바닥에 곱한다.
+        paved(도로로 확인된 곳) 밖에는 곱하지 않아, 보도·나무·연석은 차가 지나가도 그대로다."""
         c = self.canvas
         rows, cols = -(-c.h // geom.FIELD_STEP), -(-c.w // geom.FIELD_STEP)
         having = [j for j, it in enumerate(items) if it["halo"]]
+        k = self.mask(paved) if having else 0
         grid = 1 if len(having) == 1 else 2
         for start in range(0, len(having), grid * grid):
             layer = np.zeros((rows, cols, 4), "f4")
@@ -467,7 +488,7 @@ vec2 splt(vec2 q,out float gp,out float ed,out float ln){{ float G[{n}]=float[{n
                 tile[:, [0, -1]] = 0
                 layer[ty:ty + th, tx:tx + tw, :3] = tile[..., ::-1]
                 self.color.append(f"""{{ vec4 A=spA{index}[{j}]; vec2 d=q-spB{index}[{j}].xy,l=vec2(A.x*d.x+A.y*d.y,-A.y*d.x+A.x*d.y),z=(spC{index}[{j}].xy+l-{v2((x0, y0))})/{v2((x1 - x0, y1 - y0))};
-  if(z.x>0.&&z.x<1.&&z.y>0.&&z.y<1.) c*=1.+F({len(self.fields)},({v2((tx + .5, ty + .5))}+z*{v2((tw - 1, th - 1))})/{v2((cols, rows))}).rgb; }}""")
+  if(z.x>0.&&z.x<1.&&z.y>0.&&z.y<1.) c*=1.+K({k},s)*F({len(self.fields)},({v2((tx + .5, ty + .5))}+z*{v2((tw - 1, th - 1))})/{v2((cols, rows))}).rgb; }}""")
                 items[j]["halo"] = True  # 배율은 이제 필요 없다(메모리)
             self.fields.append(layer)
 
@@ -514,7 +535,7 @@ vec2 splt(vec2 q,out float gp,out float ed,out float ln){{ float G[{n}]=float[{n
             x, y = it["center"]
             if not (0 <= x <= c.w and 0 <= y <= c.h):
                 self.warnings.append(f"effects[{i}](move): 잘려 나간 자리의 물체가 있음")
-        self.halos(items, len(self.sprites))
+        self.halos(items, len(self.sprites), self.paved.get(i))
         self.sprite(mask, items, place)
 
     def fx_lift(self, i, e):

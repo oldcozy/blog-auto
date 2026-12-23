@@ -220,6 +220,116 @@ def test_lane_survives_rough_ground_and_cars_side_by_side():
     assert np.abs(blur(plate) - blur(clean)).max() < 12
 
 
+STREET = ((300, 420, (40, 45, 200)), (462, 1150, (190, 120, 60)), (800, 800, (60, 160, 210)), (655, 420, (225, 225, 225)))  # 차: 가운데, 색
+
+
+def street(evening):
+    """보도 블록·연석·가로수·노란 중앙선이 있는 길과, 차선·연석·가로수에 바짝 붙은 차 네 대. (차 없는 그림, 차 있는 그림, 도로인 곳)"""
+    w, h = 1080, 1920
+    yy, xx = np.mgrid[0:h, 0:w].astype("f4")
+
+    def noise(seed, sigma):
+        field = cv2.GaussianBlur(np.random.default_rng(seed).normal(0, 1, (h, w)).astype("f4"), (0, 0), sigma)
+        return (field / field.std())[..., None]
+    clean = np.float32([98, 94, 92]) * np.linspace(.85, 1.1, h, dtype="f4")[:, None, None] + noise(1, 1.3) * 5
+    for x, colour in ((380, (215, 222, 225)), (545, (40, 170, 215)), (563, (40, 170, 215))):
+        cv2.line(clean, (x, 0), (x + 30, h), colour, 9, cv2.LINE_AA)
+    paved = (xx > 205) & (xx < 900)
+    blocks = np.float32([176, 178, 182]) + noise(2, 1) * 4
+    blocks[(xx % 60 < 3) | (yy % 60 < 3)] = 128
+    clean[~paved] = blocks[~paved]
+    clean[(xx > 180) & (xx <= 205) | (xx >= 900) & (xx < 925)] = 206
+    rng, leaves = np.random.default_rng(4), np.zeros((h, w), "u1")
+    for cy in range(150, h, 370):
+        for _ in range(60):
+            cv2.circle(leaves, (int(960 + rng.normal(0, 42)), int(cy + rng.normal(0, 60))), int(rng.integers(12, 28)), 1, -1)
+    clean = np.where(leaves[..., None] > 0, np.float32([52, 118, 70]) * (1 + .25 * noise(6, 4)), clean)
+    if evening:
+        clean = clean * np.float32([.62, .48, .42])
+    out = clean
+    for cx, cy, colour in STREET:
+        shadow = np.zeros((h, w), "f4")
+        cv2.ellipse(shadow, ((cx + 14, cy + 92), (234, 110), 0), 1, -1)
+        out = out * (1 - .55 * cv2.GaussianBlur(shadow, (0, 0), 14))[..., None]
+        for side in (-1, 1):
+            beam = np.exp(-(((xx - cx - side * 54) / 36) ** 2 + ((yy - cy - 187) / 66) ** 2))
+            out = out + beam[..., None] * np.float32((40, 105, 150) if evening else (70, 95, 105))
+        cv2.rectangle(out, (cx - 90, cy - 110), (cx + 90, cy + 110), colour, -1)
+        cv2.rectangle(out, (cx - 72, cy - 90), (cx + 72, cy - 20), (60, 50, 45), -1)
+    return *(np.clip(m, 0, 255).astype("u1") for m in (clean, out)), paved & (leaves == 0)
+
+
+STREET_CARS = {"version": 1, "camera": {"push": 0}, "parallax": 0, "effects": [
+    {"type": "move", "path": [[.52, .02, .6], [.52, .98, .6]], "distance": .25,
+     "items": [{"box": [round((x - 92) / 1080, 4), round((y - 112) / 1920, 4), round((x + 92) / 1080, 4), round((y + 112) / 1920, 4)]}
+               for x, y, _ in STREET]}]}
+
+
+@pytest.fixture(scope="module", params=[False, True], ids=["낮", "저녁"])
+def streets(request):
+    clean, shown, paved = street(request.param)
+    return clean, shown, paved, shader.Plan(geom.Canvas(shown, 1080, 1920), recipe.normalize(STREET_CARS), 3, None)
+
+
+def inside(mask, margin=13):
+    return cv2.erode(mask.astype("u1"), np.ones((margin, margin), "u1")) > 0
+
+
+def soft(image):
+    return cv2.GaussianBlur(image.astype("f4"), (0, 0), 3).mean(2)
+
+
+def test_pavement_and_trees_beside_the_cars_stay(streets):
+    """[메인] 길가 차에서 보도 블록·연석·가로수까지 '전조등 빛'으로 알아, 하얗고 초록인 얼룩이 차를 따라 번쩍였다."""
+    clean, shown, paved, plan = streets
+    off = inside(~paved)
+    for cx, cy, _ in STREET:
+        off[cy - 125:cy + 126, cx - 105:cx + 106] = False  # 차가 있던 자리
+    assert np.abs(soft(plan.plate) - soft(shown))[off].max() < 20  # 옛 방식은 보도 무늬를 옮겨 심어 60을 넘었다
+    (where,) = plan.paved.values()
+    assert where[off & inside(~paved, 21)].max() < .05  # 도로 밖에는 빛·그림자를 곱하지 않는다
+    assert where[inside(paved, 21)].mean() > .95
+
+
+def test_car_on_a_slanted_road_leaves_the_kerb(streets):
+    """비스듬한 길에서는 상자에 보도가 함께 들어가, 연석 조각이 차에 딸려 가고 그 자리가 도로색으로 패였다."""
+    _, shown, paved, _ = streets
+    spin = cv2.getRotationMatrix2D((540, 900), 35, .62)
+    turned = cv2.warpAffine(shown, spin, (1080, 1920), borderMode=cv2.BORDER_REFLECT)
+    at = lambda x, y: (spin @ [x, y, 1]) / [1080, 1920]  # noqa: E731
+    boxes = []
+    for x, y, _ in STREET:
+        corners = np.array([at(x + a, y + b) for a in (-92, 92) for b in (-112, 112)])
+        boxes.append({"box": [round(float(v), 4) for v in (*corners.min(0), *corners.max(0))]})
+    move = {**STREET_CARS["effects"][0], "items": boxes, "path": [[*map(float, at(560, y)), .37] for y in (40, 1880)]}
+    plan = shader.Plan(geom.Canvas(turned, 1080, 1920), recipe.normalize({**STREET_CARS, "effects": [move]}), 3, None)
+    # 빨간 차 왼쪽의 보도(차 몸체 밖): 판에서도 그대로이고 차가 들고 가지 않는다
+    beside = np.zeros(paved.shape, "u1")
+    cv2.fillPoly(beside, [np.int32([spin @ [x, y, 1] for x, y in ((120, 290), (196, 290), (196, 560), (120, 560))])], 1)
+    beside = beside > 0
+    assert np.abs(soft(plan.plate) - soft(turned))[beside].max() < 35
+    assert plan.cutouts[0][0][beside].max() < .1
+
+
+def test_street_lights_and_yellow_line_leave_no_mark(streets):
+    """[메인] 주황 전조등이 걸러져 두 줄로 남고, 노란 중앙선은 조각이 떠서 차를 따라갔다."""
+    clean, shown, paved, plan = streets
+    left, before = np.abs(soft(plan.plate) - soft(clean)), np.abs(soft(shown) - soft(clean))
+    lines = np.zeros(paved.shape, "u1")
+    for x in (380, 545, 563):
+        cv2.line(lines, (x, 0), (x + 30, 1920), 1, 30)
+    lamps = np.zeros(paved.shape, bool)
+    for cx, cy, _ in STREET:
+        lamps[cy + 120:cy + 330, cx - 110:cx + 110] = True
+    lamps &= inside(paved, 31) & (lines == 0)
+    assert before[lamps].max() > 60 and left[lamps].max() < 20 and left[lamps].mean() < 4
+    for y in range(0, 1920, 20):  # 노란 두 줄이 노란 채로 이어져 있다
+        for x in (545, 563):
+            blue, green, red = plan.plate[y, int(x + 30 * y / 1920)].astype(float)
+            assert (green + red) / 2 > 1.4 * blue, (x, y)
+    assert all(it["halo"] for it in plan.sprites[0]["items"])  # 넷 다 제 그림자·빛을 데리고 간다
+
+
 def test_shadow_and_light_travel_with_the_car(cars):
     (item, other) = cars[2].sprites[0]["items"]
     assert item["halo"] and other["halo"] and len(cars[2].fields) == 1
@@ -245,6 +355,17 @@ def gl():
     except Exception as exc:
         pytest.skip(f"OpenGL을 열 수 없음: {exc}")
     yield context
+
+
+def test_nothing_flickers_beside_the_road(gl, streets):
+    """[메인] 카메라와 입체감을 끄면 차가 지나가도 도로 밖(보도·연석·가로수)은 시간이 흘러도 그대로여야 한다."""
+    _, _, paved, plan = streets
+    scene = engine.Scene(gl, plan, 1080, 1920)
+    off = inside(~paved)
+    for cx, _, _ in STREET:
+        off[:, cx - 98:cx + 99] = False  # 차 몸체가 지나가는 줄
+    frames = [soft(scene.frame([t], 1)) for t in (.05, .35, .65, .95)]
+    assert max(np.abs(a - frames[0])[off].max() for a in frames[1:]) < 6  # 옛 방식은 100을 넘었다
 
 
 def scene_of(gl, sample):
