@@ -55,6 +55,7 @@ CLEAN_EVERY = 600
 GUESS_PREVIEW, GUESS_FINAL, GUESS_ASK = 15.0, 60.0, 60.0  # 걸린 시간 기록이 없을 때 어림(초)
 
 OFFLINE_NOTE = "움직임 프로그램이 꺼져 있어 확대 방식으로 만들었어요"
+DRAW_NOTE = "노트북이 이 장면을 그리지 못했어요"  # 자세한 오류는 로그에
 TIME_NOTE = "정해 둔 시간이 넘어 남은 장면은 확대 방식으로 만들었어요"
 _started = time.monotonic()  # 서버를 다시 켠 바로 뒤에는 프로그램의 마지막 연락이 오래돼 보인다
 
@@ -435,12 +436,12 @@ def refuse(session: Session, job_id: int, token: str, message: str, program: boo
     logger.warning(f"motion job failed (scene {row.scene_no}, {row.status}, {'program' if program else 'recipe'}): {message}",
                    extra=_log(row, "shortform_motion"))
     if program:
-        _retry(row, message)
+        _retry(row, DRAW_NOTE)
     elif row.status == M.MOTION_PREVIEW_RUNNING:
         _release(row)
         row.status, row.preview_path, row.error = M.MOTION_REVIEW, "", message
     else:
-        fall(row, message)
+        fall(row, DRAW_NOTE)
     _settle(session, session.get(M.ShortformMotionRun, row.run_id))
     session.commit()
     return True
