@@ -62,6 +62,7 @@ if (-not $Root) {
 $Root = [IO.Path]::GetFullPath($Root).TrimEnd('\', '/')   # 끝에 \가 남으면 예약 작업의 따옴표가 깨진다
 if ($Root.Length -le 3) { throw "드라이브 맨 위에는 둘 수 없어요. 폴더를 정해 주세요(예: -Root D:\prod\motion-agent)." }
 $mark = Join-Path $Root "motion-requirements.txt"   # 이 프로그램이 만든 폴더라는 표시이자, 깔아 둔 패키지 목록
+$ours = (Test-Path -LiteralPath $mark) -or -not (Test-Path -LiteralPath (Join-Path $Root "venv"))   # venv를 비워도 되는 폴더인가
 if ((Test-Path -LiteralPath $Root) -and @(Get-ChildItem -LiteralPath $Root -Force).Count -gt 0 -and
     -not (Test-Path -LiteralPath $mark) -and -not (Test-Path -LiteralPath (Join-Path $Root "venv\pyvenv.cfg"))) {
     throw "$Root 에 다른 파일이 있어요. 덮어쓰지 않게 멈췄어요. 빈 폴더나 새 폴더를 정해 주세요."
@@ -70,6 +71,15 @@ $venv = Join-Path $Root "venv"
 $exe = Join-Path $venv "Scripts\$exeName"
 $modelTarget = Join-Path $Root "model\depth.onnx"
 $model = Get-Content -LiteralPath (Join-Path $motion "model.json") -Raw -Encoding UTF8 | ConvertFrom-Json
+
+function Test-Venv {
+    # 만들다 끊기면 pyvenv.cfg만 있고 pip이 없다. pip의 RECORD는 설치가 끝날 때 쓰여, 이것까지 있어야 다 된 것이다
+    if (-not (Test-Path -LiteralPath (Join-Path $venv "pyvenv.cfg"))) { return $false }
+    $site = Join-Path $venv "Lib\site-packages"
+    if (-not (Test-Path -LiteralPath (Join-Path $site "pip"))) { return $false }
+    $info = @(Get-ChildItem -LiteralPath $site -Filter "pip-*.dist-info" -ErrorAction SilentlyContinue)
+    return ($info.Count -gt 0 -and (Test-Path -LiteralPath (Join-Path $info[0].FullName "RECORD")))
+}
 
 # ---- 파이썬 3.12 찾기
 function Test-Python([string[]]$Command) {
@@ -117,17 +127,32 @@ if (-not $Yes) {
 
 $drive = New-Object IO.DriveInfo ([IO.Path]::GetPathRoot($Root))
 if ($drive.AvailableFreeSpace -lt 2GB) { throw "$($drive.Name) 드라이브 여유가 2GB보다 적어요. -Root로 다른 드라이브를 골라 주세요." }
+Write-Host "끝날 때까지 이 창을 닫지 마세요(5~10분). 닫으면 쓰던 프로그램이 꺼진 채 남아요."
+Write-Host "실수로 닫았으면 이 파일을 다시 실행하면 이어서 해요."
 $wasOn = Stop-MotionTask
 try {
     New-Item -ItemType Directory -Force -Path $Root, (Join-Path $Root "model") | Out-Null
     if (-not (Test-Path -LiteralPath $mark)) { New-Item -ItemType File -Path $mark | Out-Null }
 
     # ---- 전용 환경
-    if (-not (Test-Path -LiteralPath (Join-Path $venv "pyvenv.cfg"))) {
-        Write-Host "전용 파이썬 환경을 만드는 중..."
+    if (-not (Test-Venv)) {
         $rest = @($found | Select-Object -Skip 1)
+        if (Test-Path -LiteralPath $venv) {
+            if ((Get-Item -LiteralPath $venv -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                throw "$venv 가 다른 폴더로 이어져 있어요. 그쪽을 건드리지 않게 멈췄어요."
+            }
+            Write-Host "만들다 만 파이썬 환경이 있어 이어서 만드는 중..."
+        } else {
+            Write-Host "전용 파이썬 환경을 만드는 중..."
+        }
         & $found[0] @rest -m venv $venv
-        if ($LASTEXITCODE -ne 0) { throw "파이썬 환경을 만들지 못했어요(코드 $LASTEXITCODE)." }
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Venv)) {
+            if (-not $ours) { throw "$venv 를 이 프로그램이 만들었는지 알 수 없어 비우지 않고 멈췄어요. -Root로 새 폴더를 정해 주세요." }
+            # 이어서 안 되면 비우고 새로. 비우는 곳은 이 설치가 만든 -Root 아래 venv 폴더 하나뿐이다
+            Write-Host "이어서 만들지 못해 이 폴더만 비우고 새로 만드는 중: $venv"
+            & $found[0] @rest -m venv --clear $venv
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Venv)) { throw "파이썬 환경을 만들지 못했어요(코드 $LASTEXITCODE). 백신이 막는지 확인하고 다시 실행해 주세요." }
+        }
     }
     # venv의 python.exe는 원본 파이썬을 다시 띄우는 실행기라, 거기에 그래픽 설정을 해도 원본(PC의 모든 파이썬)이 그린다.
     # 원본 실행 파일과 DLL을 이름을 바꿔 복사하면 그 파일이 직접 돌아, 이 프로그램만 고성능 그래픽으로 정할 수 있다.
@@ -223,11 +248,10 @@ Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Se
 Write-Host ""
 $envFile = Join-Path $repo ".env"
 if (-not ((Test-Path -LiteralPath $envFile) -and (Select-String -LiteralPath $envFile -Pattern '^TRIAL_AGENT_TOKEN=\s*[^\s"'']{8}' -Quiet))) {
-    Write-Host "주의: $envFile 에 TRIAL_AGENT_TOKEN이 없어요. 넣은 뒤 예약 작업을 켜 주세요(체험단 연결기와 같은 값)."
-} else {
-    Start-ScheduledTask -TaskName $taskName
-    Write-Host "켰어요."
+    Write-Host "주의: $envFile 에 TRIAL_AGENT_TOKEN이 없어요(체험단 연결기와 같은 값). 넣으면 5분 안에 저절로 이어져요."
 }
+Start-ScheduledTask -TaskName $taskName
+Write-Host "켰어요."
 Write-Host "등록했어요: $taskName (Windows 로그인 때 자동으로 켜져요)"
 Write-Host "로그: $(Join-Path $Root 'agent.log') (지금 도는 것은 agent.log.<시각>.tmp)"
 if ($test -eq 3) { Write-Host "주의: NVIDIA 그래픽으로 돌지 않아 느려요. 위 안내를 봐 주세요." }

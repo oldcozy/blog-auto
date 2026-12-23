@@ -372,6 +372,10 @@ def local(args):
     return 0
 
 
+REMOTE = ("[원격]     지금 원격 데스크톱으로 접속해 있어요. 그동안은 그래픽카드의 OpenGL이 안 잡힐 수 있어요."
+          "\n           노트북 앞에서 직접 로그인하거나 화면만 보여 주는 방식(크롬 원격 데스크톱 등)으로 접속해 다시 해 주세요.")
+
+
 def selftest(args):
     """되는지 한 줄씩. 돌려주는 값: 0 모두 됨 · 1 안 되는 것이 있음 · 3 되지만 NVIDIA가 아님."""
     folder = Path(args.state_dir) / "selftest"
@@ -391,6 +395,8 @@ def selftest(args):
     except (OSError, ValueError, KeyError, IndexError, subprocess.SubprocessError) as exc:
         tail = (locals().get("done").stderr or "")[-400:] if locals().get("done") else str(exc)
         print(f"[그래픽]   안 됨: {tail}")
+        if system.remote_session():
+            print(REMOTE)
         return 1
     model = Path(args.model) if args.model else None
     if not model or not model.is_file():
@@ -418,6 +424,8 @@ def selftest(args):
         failed = True
     nvidia = re.search(r"nvidia|geforce|quadro|rtx", name, re.I)
     if not nvidia:  # 다른 것이 안 되더라도 꼭 알린다
+        if system.remote_session():
+            print(REMOTE)
         print("\n" + "!" * 64 + f"\n!! NVIDIA 그래픽이 아니라 '{name}'(으)로 그리고 있어요. 몇 배 느립니다."
               "\n!! install_motion_agent.ps1을 다시 실행하거나, Windows 설정 → 디스플레이 → 그래픽에서"
               "\n!! 위 '실제 실행 파일'을 '고성능'으로 바꿔 주세요.\n" + "!" * 64)
@@ -477,7 +485,7 @@ if __name__ == "__main__":
         sys.exit(130)
     except ValueError as exc:
         print(f"오류: {exc}", file=sys.stderr)
-        sys.exit(2)  # 토큰·주소 설정 오류: 다시 켜도 같다(실행기가 멈춘다)
+        sys.exit(2)  # 토큰·주소 설정 오류: 실행기가 5분마다 다시 켜 본다
     except (AuthError, RuntimeError, OSError, sqlite3.Error) as exc:
         # 인증 오류(401·403)도 1로 끝낸다: 앱에 움직임 기능이 아직 없을 때도 401이 올 수 있어, 실행기가 5분마다 다시 켜 본다
         print(f"오류: {exc}", file=sys.stderr)

@@ -1,5 +1,6 @@
 ﻿# 움직임 프로그램 실행기: motion_agent.py를 띄우고, 꺼지면 잠시 뒤 다시 켠다.
-# 종료 코드 0(정상)·2(토큰·주소 설정 오류)·130(Ctrl+C)이면 다시 켜지 않는다. 75(배포로 코드가 바뀜)면 바로 다시 켠다.
+# 종료 코드 0(정상)·130(Ctrl+C)이면 다시 켜지 않는다. 75(배포로 코드가 바뀜)면 바로 다시 켠다.
+# 2(토큰·주소 설정 오류)거나 motion_agent.py가 없으면(되돌리는 배포) 끝내지 않고 5분마다 다시 본다. 고치면 저절로 이어진다.
 # 작업 스케줄러(install_motion_agent.ps1)가 로그인할 때 이 파일을 숨김 창으로 실행한다.
 param(
     [Parameter(Mandatory = $true)][string]$Root
@@ -68,7 +69,15 @@ try { Add-Type -TypeDefinition $jobSource -ErrorAction Stop } catch {
 
 $env:PYTHONDONTWRITEBYTECODE = "1"
 $delay = 10
+$missing = $false
 while ($true) {
+    if (-not (Test-Path -LiteralPath $script)) {
+        if (-not $missing) { Write-RunnerLog "프로그램 파일이 없음(예전 판으로 되돌린 듯): $script · 5분마다 다시 봄" }
+        $missing = $true
+        Start-Sleep -Seconds 300
+        continue
+    }
+    $missing = $false
     # 누적 로그가 커지면 한 벌만 남기고 새로 쓴다
     foreach ($file in @($log, $errLog)) {
         try { if ((Test-Path -LiteralPath $file) -and (Get-Item -LiteralPath $file).Length -gt 5MB) { Move-Item -LiteralPath $file -Destination "$file.old" -Force } } catch { }
@@ -101,7 +110,13 @@ while ($true) {
     }
     $code = $proc.ExitCode
     Write-RunnerLog ("프로그램 종료(코드 {0})" -f $code)
-    if ($code -in 0, 2, 130) { break }
+    if ($code -in 0, 130) { break }
+    if ($code -eq 2) {
+        # 시작한 뒤에 파일이 사라져도 파이썬은 2로 끝난다. 어느 쪽이든 기다렸다 다시 본다
+        Write-RunnerLog "설정(.env의 TRIAL_AGENT_TOKEN·주소)을 고치면 저절로 이어짐 · 5분마다 다시 봄"
+        Start-Sleep -Seconds 300
+        continue
+    }
     if ($code -eq 75) { $delay = 10; Start-Sleep -Seconds 2; continue }
     if (((Get-Date) - $started).TotalMinutes -gt 10) { $delay = 10 } else { $delay = [Math]::Min($delay * 2, 300) }
     Start-Sleep -Seconds $delay

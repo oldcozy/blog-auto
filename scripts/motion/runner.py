@@ -20,6 +20,7 @@ SCRIPTS = Path(__file__).resolve().parents[1]
 MEMORY_GOAL = 1000  # 그릴 때 ffmpeg까지 합쳐 이 안쪽이 목표(MB). 넘으면 기록에 남긴다
 MEMORY_STOP = 1400  # 이만큼 쓰면 노트북을 지키려고 멈춘다
 NEED_FREE = 1100  # 시작 전에 이만큼은 비어 있어야 한다
+LOW_FREE = 400  # 그리는 중 노트북 전체 여유가 이 아래로 떨어지면 멈춘다
 DEPTH_LIMIT = 90
 DEPTH_KEEP = 60  # 남겨 두는 깊이 파일 수(한 편 14장 × 네 편쯤)
 STALL = 60  # 이 시간(초) 동안 한 프레임도 못 그리면 멈춘 것으로 본다
@@ -29,6 +30,10 @@ class JobError(RuntimeError):
     def __init__(self, code, detail):
         self.code = code
         super().__init__(detail)
+
+
+class LowMemory(JobError):
+    """노트북 전체의 여유 메모리가 바닥났다. 입체감을 빼고 이어 그려도 마찬가지라 일을 멈춘다."""
 
 
 class Cancelled(RuntimeError):
@@ -77,6 +82,7 @@ def run(argv, limit, on_line=None, cancelled=None):
         reader.start()
     begun = moved = time.monotonic()
     peak, last, others, drawing = 0, {}, {}, False
+    low = 0
     try:
         while True:
             ended = process.poll() is not None
@@ -104,6 +110,10 @@ def run(argv, limit, on_line=None, cancelled=None):
             peak = max(peak, system.used_mb(process.pid) + sum(system.used_mb(pid) for pid, birth in others.items()
                                                                if pid != process.pid and birth and system.born(pid) == birth))
             now = time.monotonic()
+            free = system.free_mb()
+            low = low + 1 if free is not None and free < LOW_FREE else 0
+            if low >= 5:  # 1초쯤 이어질 때만(잠깐 출렁인 것은 넘긴다)
+                raise LowMemory("memory", f"노트북의 여유 메모리가 {free}MB뿐이라 멈췄어요({peak}MB 쓰는 중)")
             if peak > MEMORY_STOP:
                 raise JobError("memory", f"메모리를 {peak}MB까지 써서 멈췄어요")
             if now - begun > limit:
@@ -130,6 +140,8 @@ def depth_file(image, folder, model, note=None):
         return out, 0
     try:
         code, _, tail, peak = run([sys.executable, "-m", "motion.depth", str(image), str(out), "--model", str(model)], DEPTH_LIMIT)
+    except LowMemory:
+        raise
     except JobError as exc:
         code, tail, peak = 1, str(exc), 0
     if code != 0 or not out.exists():

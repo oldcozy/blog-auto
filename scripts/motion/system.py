@@ -49,6 +49,11 @@ def free_mb():
         return None
 
 
+def remote_session():
+    """원격 데스크톱(mstsc)으로 접속한 창인가. 이때는 Windows가 그래픽카드 대신 원격용 화면을 써서 OpenGL이 안 잡힐 수 있다."""
+    return bool(WINDOWS and ctypes.windll.user32.GetSystemMetrics(0x1000))  # SM_REMOTESESSION
+
+
 def born(pid):
     """그 프로세스가 시작한 때(비교용 숫자). 번호는 다시 쓰이므로 같은 프로세스인지 이것으로 가린다. 없으면 0."""
     try:

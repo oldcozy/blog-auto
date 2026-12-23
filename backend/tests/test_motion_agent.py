@@ -276,11 +276,51 @@ def test_memory_counts_the_real_python_behind_a_launcher(tmp_path):
     assert runner.run(script(tmp_path, outer), 20)[3] > 150
 
 
+HOG = f"""import sys;sys.path.insert(0,{str(SCRIPTS)!r})
+from motion import system
+import json,time
+print(json.dumps({{'watch':system.me()}}),flush=True)
+x=bytearray(120<<20)
+for i in range(0,len(x),4096): x[i]=1
+time.sleep(30)"""  # 스스로 번호를 알린다: Windows venv의 python.exe는 실행기라 그것만 재면 못 잡는다
+
+
 def test_memory_hog_is_stopped(tmp_path, monkeypatch):
     monkeypatch.setattr(runner, "MEMORY_STOP", 60)
     with pytest.raises(runner.JobError) as error:
-        runner.run(script(tmp_path, "import time\nx=bytearray(120<<20)\nfor i in range(0,len(x),4096): x[i]=1\ntime.sleep(30)"), 20)
-    assert error.value.code == "memory"
+        runner.run(script(tmp_path, HOG), 20)
+    assert error.value.code == "memory" and not isinstance(error.value, runner.LowMemory)
+
+
+def test_low_laptop_memory_stops_the_job(tmp_path, monkeypatch):
+    """내가 적게 쓰더라도 노트북 전체가 모자라면 멈춘다. 잠깐 출렁인 것은 넘긴다."""
+    monkeypatch.setattr(runner.system, "free_mb", iter([300, 300, 900, *[900] * 500]).__next__)
+    assert runner.run(script(tmp_path, "import time;time.sleep(1.2)"), 20)[0] == 0
+    monkeypatch.setattr(runner.system, "free_mb", lambda: 350)
+    begun = time.monotonic()
+    with pytest.raises(runner.LowMemory) as error:
+        runner.run(script(tmp_path, "import time;time.sleep(30)"), 20)
+    assert error.value.code == "memory" and "350MB" in str(error.value) and time.monotonic() - begun < 10
+
+
+def test_low_memory_in_depth_does_not_go_on_drawing(tmp_path, monkeypatch):
+    """깊이를 재다 노트북 메모리가 바닥나면 입체감만 빼고 이어 그리지 않고 일을 멈춘다."""
+    def low(*_, **__):
+        raise runner.LowMemory("memory", "여유 없음")
+    (tmp_path / "a.png").write_bytes(b"x")
+    (tmp_path / "m.onnx").write_bytes(b"x")
+    monkeypatch.setattr(runner, "run", low)
+    with pytest.raises(runner.LowMemory):
+        runner.depth_file(tmp_path / "a.png", tmp_path / "depth", tmp_path / "m.onnx")
+
+
+@pytest.mark.parametrize("remote", [True, False])
+def test_selftest_explains_remote_desktop(monkeypatch, tmp_path, capsys, remote):
+    monkeypatch.setattr(motion_agent.system, "remote_session", lambda: remote)
+    monkeypatch.setattr(motion_agent.subprocess, "run", lambda *_, **__: SimpleNamespace(stdout="", stderr="cannot create context"))
+    assert motion_agent.selftest(SimpleNamespace(state_dir=tmp_path, model=None, small=False, limit=None)) == 1
+    out = capsys.readouterr().out
+    assert "cannot create context" in out and ("원격 데스크톱" in out) == remote
 
 
 def test_crash_becomes_a_reason(tmp_path, monkeypatch):
