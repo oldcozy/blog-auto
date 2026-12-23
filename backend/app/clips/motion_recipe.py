@@ -550,7 +550,7 @@ def fallback(push=0.08, parallax=0.5):
     return normalize({"version": VERSION, "camera": {"push": push}, "parallax": parallax, "effects": []})
 
 
-CUSTOM_TEXT = """custom.glsl: 위 효과로 안 될 때만 쓰는 GLSL 3.30 조각. 아래 함수의 { } 안 몸통만 쓴다(6000자까지).
+CUSTOM_TEXT = """custom.glsl: 이 그림만의 움직임을 직접 짜는 GLSL 3.30 조각. 아래 함수의 { } 안 몸통만 쓴다(6000자까지).
   vec3 custom(vec3 c, vec2 s, vec2 q, float T, float t)
   c=지금까지의 색(0~1), s=그림 좌표 0~1, q=s를 1080폭 픽셀로 바꾼 좌표, T=초, t=장면 안 위치 0~1. 고친 c를 return 한다.
   쓸 수 있는 도우미: ns(vec2) 잡음, fbm(vec2) 겹친 잡음, rid(vec2) 능선 잡음, h1(vec2) 난수, ease(float), lum(s,흐림단계) 밝기, pic(s) 그림 색
