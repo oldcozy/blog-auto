@@ -179,7 +179,10 @@ function SceneVisual({ sf, visual, text, editable, aiOn, busy, run, onError, onO
         )}
         {cardFallback && (
           <p className="notice warn" style={{ margin: "6px 0" }}>
-            배경 그림을 못 그려 검은 바탕 카드로 넣었어요. [다시 그리기]로 다시 해 볼 수 있어요. ({cardFallback})
+            {asset?.ai_generated
+              ? "배경 그림을 새로 그리지 못해 예전 그림 카드를 그대로 두었어요."
+              : "배경 그림을 그리지 못해 검은 바탕 카드로 넣었어요."}{" "}
+            [다시 그리기]로 다시 해 볼 수 있어요. ({cardFallback})
           </p>
         )}
         {visual.quality_warnings.map((w) => (
@@ -211,7 +214,7 @@ function SceneVisual({ sf, visual, text, editable, aiOn, busy, run, onError, onO
           ) : (
             <ConfirmButton
               label="다시 그리기"
-              what={`${isCard ? `장면 ${visual.n} 카드의 배경 그림을 새로 그려요. 카드 글자는 그대로예요.` : `장면 ${visual.n}의 ${current || "그림"}을 버리고 AI 그림으로 새로 그려요.`}${sf.status === "final_review" ? " 영상을 다시 만들어야 해요." : ""}`}
+              what={`${isCard ? `장면 ${visual.n} 카드의 배경 그림을 새로 그려요. 카드 글자는 그대로예요. 못 그리면 지금 카드를 그대로 둬요.` : `장면 ${visual.n}의 ${current || "그림"}을 버리고 AI 그림으로 새로 그려요.`}${sf.status === "final_review" ? " 영상을 다시 만들어야 해요." : ""}`}
               disabled={busy}
               onConfirm={() => run(() => aiImageApi.redraw(sf, visual.n))}
             />
@@ -227,6 +230,14 @@ function SceneVisual({ sf, visual, text, editable, aiOn, busy, run, onError, onO
               <Button small grow={false} disabled={busy} onClick={() => setCardOpen(true)}>
                 글자 카드
               </Button>
+              {(isCard || (visual.asset_id === null && visual.kind === "card")) && (
+                <ConfirmButton
+                  label="글자 빼고 그림만"
+                  what={`장면 ${visual.n}의 카드 글자를 빼고 그림만 남겨요. 이미 배경 그림이 있으면 그대로 쓰고, 없으면 AI 그림을 새로 그려요.${sf.status === "final_review" ? " 영상을 다시 만들어야 해요." : ""}`}
+                  disabled={busy}
+                  onConfirm={() => run(() => aiImageApi.pictureOnly(sf, visual.n))}
+                />
+              )}
               {visual.asset_id !== null && (
                 <ConfirmButton
                   label="빼기"

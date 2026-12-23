@@ -203,6 +203,29 @@ def set_card_background(sf: models.Shortform, asset_id: int, relative: str) -> N
     sf.options = options
 
 
+CARD_KEEP = "card_keep"  # shortforms.options[CARD_KEEP][<장면 번호>] = 다시 그리는 동안 지킬 예전 카드 배경(이슈 #116)
+
+
+def keep_card_background(sf: models.Shortform, n: int, relative: str) -> None:
+    """카드 다시 그리기를 시작할 때 예전 배경 그림을 적어 둔다(없으면 지운다). 실패하면 이 그림 카드로 돌아간다."""
+    options = dict(sf.options or {})
+    kept = {k: v for k, v in dict(options.get(CARD_KEEP) or {}).items() if k != str(n)}
+    if relative:
+        kept[str(n)] = relative
+    if kept:
+        options[CARD_KEEP] = kept
+    else:
+        options.pop(CARD_KEEP, None)
+    sf.options = options
+
+
+def take_card_background(sf: models.Shortform, n: int) -> str:
+    """적어 둔 예전 배경을 꺼내며 지운다. 없으면 빈 값."""
+    kept = str(dict((sf.options or {}).get(CARD_KEEP) or {}).get(str(n)) or "")
+    keep_card_background(sf, n, "")
+    return kept
+
+
 def new_card_asset(n: int, prompt: str = "") -> models.ShortformAsset:
     """배경 그림을 기다리는 카드 줄(prompt는 카드 문구: 첫 줄 큰 글자, 둘째 줄 작은 글자). 워커가 그림 지시문을 장면에서 만든다."""
     return models.ShortformAsset(scene_no=n, kind=models.SF_ASSET_CARD, status=models.SF_ASSET_QUEUED, prompt=prompt)
@@ -653,6 +676,7 @@ class AssetsStep(Step):
         set_card_background(sf, asset.id, _relative(background))
         asset.provider, asset.model, asset.cost_usd = result.provider, result.model, result.cost_usd
         asset.ai_generated = True
+        take_card_background(sf, asset.scene_no)  # 새 배경이 생겼으니 예전 것은 더 지키지 않는다
         assets.card_file(sf, asset)
         asset.status = models.SF_ASSET_DONE
         asset.error = ""
@@ -669,6 +693,10 @@ class AssetsStep(Step):
             # 카드 배경을 못 그리면 검은 바탕 카드로(이슈 #114). 까닭은 남겨 화면이 알린다
             from app.shortform import assets  # 순환 피하기
 
+            kept = take_card_background(sf, asset.scene_no)  # 다시 그리다 실패하면 예전 그림 카드를 지킨다(이슈 #116)
+            if kept and not card_background(sf, asset):
+                set_card_background(sf, asset.id, kept)
+                asset.ai_generated = True
             if not asset.path:
                 assets.card_file(sf, asset)
             asset.provider = asset.provider or "sseobom"

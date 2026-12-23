@@ -341,12 +341,22 @@ def card_file(sf: models.Shortform, asset: models.ShortformAsset) -> None:
         asset.path = ""
 
 
+def backdrop_of(sf: models.Shortform, live: models.ShortformAsset | None) -> str:
+    """글자 카드의 배경으로 이어 쓸 그림(업로드 폴더 기준): 다 된 그림 카드의 배경, 또는 다 된 AI 그림(이슈 #116, 새로 그리지 않는다).
+    사용자가 올린 그림은 쓰지 않는다. 없으면 빈 값(검은 바탕 카드)."""
+    if live is None or live.status != models.SF_ASSET_DONE:
+        return ""
+    if live.kind == models.SF_ASSET_GEN_IMAGE and live.ai_generated and live.path:
+        return live.path
+    return jobs.card_background(sf, live)
+
+
 def use_card(session, sf: models.Shortform, n: int, main: str, sub: str) -> tuple[models.ShortformAsset, list]:
     """그 장면을 글자 카드로 바꾼다(큰 글자를 비우면 장면에서 고르고, 작은 글자만 적으면 그것은 쓴다). 카드는 바로 그린다.
     이미 그림 카드였으면 배경 그림을 이어 쓴다(이슈 #114: 문구만 고친다)."""
     scene_of(sf, n)
     live = jobs.live_assets(sf).get(n)
-    background = jobs.card_background(sf, live) if live is not None and live.status == models.SF_ASSET_DONE else ""
+    background = backdrop_of(sf, live)
     old = reopen(sf) + reject_live(sf, n)
     prompt = cards.to_prompt(main, sub)
     asset = models.ShortformAsset(scene_no=n, kind=models.SF_ASSET_CARD, status=models.SF_ASSET_DONE, provider="sseobom",
@@ -394,7 +404,7 @@ def mark_shot_fill(sf: models.Shortform) -> bool:
     return True
 
 
-def queue_ai(sf: models.Shortform, numbers: list[int], shot_fill: bool = False) -> list[str]:
+def queue_ai(sf: models.Shortform, numbers: list[int], shot_fill: bool = False, picture_only: bool = False) -> list[str]:
     """장면들을 AI 그림 대기 줄로 바꾸고 그림 대기로 보낸다(워커가 한 장씩, 첫 AI 그림을 기준 그림으로 화풍을 맞춘다).
     예전 줄은 버린다(올린 파일·카드 파일은 커밋 뒤 지우고 AI 그림 파일은 둔다, reject_live). 영상 확인에서 하면
     '그림·목소리 고르기'를 거쳐 가므로 승인 ③만 풀리고 예전 영상을 지운다(#82 규칙, reopen).
@@ -409,6 +419,8 @@ def queue_ai(sf: models.Shortform, numbers: list[int], shot_fill: bool = False) 
         live = jobs.live_assets(sf).get(n)
         card = live.kind == models.SF_ASSET_CARD if live is not None else \
             (scene.get("visual") or {}).get("kind") == models.SF_ASSET_CARD
+        card = card and not picture_only  # [글자 빼고 그림만]은 카드 장면도 순수 AI 그림 줄로(이슈 #116)
+        jobs.keep_card_background(sf, n, backdrop_of(sf, live) if card else "")  # 다시 그리다 실패하면 이 그림 카드를 지킨다
         old += reject_live(sf, n)
         # 글자 카드 장면은 카드 그대로 배경 그림만 새로(이슈 #114, 카드 문구는 이어 쓴다), 그 밖은 AI 그림
         sf.assets.append(jobs.new_card_asset(n, live.prompt if live is not None and live.kind == models.SF_ASSET_CARD else "")
@@ -418,6 +430,23 @@ def queue_ai(sf: models.Shortform, numbers: list[int], shot_fill: bool = False) 
     except states.StateError as exc:
         raise AssetError(str(exc), 409)
     sf.error = ""
+    _touch(sf)
+    return old
+
+
+def use_picture_only(session, sf: models.Shortform, n: int) -> list[str] | None:
+    """[글자 빼고 그림만](이슈 #116): 카드 장면을 글자 없는 순수 그림으로. 이미 배경 그림(AI 그림 카드의 배경)이 있으면 새로 그리지
+    않고 그대로 쓴다. 이때 (지울 예전 파일)을 돌려주고, 배경이 없으면 None을 돌려준다(부르는 쪽이 AI 그림을 새로 그리게 한다)."""
+    live = jobs.live_assets(sf).get(n)
+    if live is None or live.kind != models.SF_ASSET_CARD:
+        raise AssetError(f"{n}번 장면은 글자 카드가 아니에요", 409)
+    background = backdrop_of(sf, live)
+    if not background:
+        return None
+    old = reopen(sf) + reject_live(sf, n)
+    sf.assets.append(models.ShortformAsset(
+        scene_no=n, kind=models.SF_ASSET_GEN_IMAGE, status=models.SF_ASSET_DONE, provider=live.provider or "sseobom",
+        model=live.model, cost_usd=0, prompt=jobs.image_prompt(jobs.scene_by_no(sf, n)), path=background, ai_generated=True))
     _touch(sf)
     return old
 
