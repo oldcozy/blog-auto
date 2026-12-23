@@ -17,3 +17,35 @@
 - 409·404·410은 "이 일은 이제 네 것이 아니다"로 보고 조용히 버린다. 401·403이면 프로그램이 멈춘다.
 - `fail.code`: `recipe`(레시피가 틀림, detail에 고칠 점), `glsl`(custom 컴파일 실패), `slow`(시간 넘음), `blank`(검거나 흰 화면), `source`(그림을 못 읽음), `memory`, `engine`(그 밖). `recipe`·`glsl`·`slow`·`blank`는 같은 레시피로 다시 시켜도 같다.
 - `width`·`height`는 한 프레임의 크기다. preview는 540×960 프레임 8장을 가로 4 × 세로 2로 붙인 2160×1920 jpg: 0·25·50·75·100%와, 60% 자리에서 이웃한 3장.
+- 422(앱이 파일을 받지 않음)면 그 일을 버린다. 앱이 다시 맡긴다.
+
+## 파일
+| 파일 | 하는 일 |
+|---|---|
+| `recipe.py` | 레시피 검사·해시·프레임 수·Claude에게 줄 설명. **표준 라이브러리만.** 백엔드 이미지에는 `backend/`만 들어가 `backend/app/clips/motion_recipe.py`로 똑같이 복사해 쓴다. 고치면 복사본도 같이(`test_motion_recipe.py`가 바이트까지 견준다) |
+| `geom.py` | 레시피 좌표(원본 0~1) → 화면, 길 좌표(U·V), 색 마스크, 물체 오리기, 빈자리 메우기 |
+| `camera.py` · `shader.py` | 카메라 식, 레시피 → 셰이더 한 벌(GL 없이 시험할 수 있다) |
+| `engine.py` | `render(image, recipe, seconds, w, h, fps, kind)`: 그리기 → ffmpeg |
+| `depth.py` · `model.json` | 깊이 계산(따로 띄운 프로세스), 모델의 출처·크기·sha256 |
+| `child.py` · `runner.py` | 장면마다 새 프로세스, 시간·메모리 한도, 멈추면 ffmpeg까지 끔 |
+| `probe.py` | `--selftest`의 그래픽·ffmpeg 확인 |
+| `samples/` | 장면 견본(`road_rain` 장면 4 · `asphalt` 5 · `seep` 9 · `drain` 11 · `cars`), 효과별 견본 `effects.json`, 결과 그림 `out/` |
+
+## 정한 것과 까닭
+- **물은 길을 따라 앞으로만**: 무늬를 길 좌표 `U - 시간×빠르기`로만 민다. 시간은 장면 길이가 아니라 초로 흐른다.
+- **깊이는 CPU로**(ONNX Runtime): 그림마다 한 번이면 되고, DirectML은 그래픽 두 개 중 어느 쪽을 쓸지까지 챙겨야 하고 4GB를 나눠 쓴다. 잰 깊이는 60장까지 남겨 시험 그림과 진짜 영상이 같이 쓴다.
+- **메모리**: 프로그램 자체는 표준 라이브러리만 쓴다. 여유 1100MB가 안 되면 일을 받지 않고 기다린다. 그리는 쪽과 ffmpeg를 합쳐 1000MB가 목표(넘으면 로그), 1400MB면 멈춘다. 일마다 최고 사용량을 로그에 남긴다.
+- **시간**: 작은 화면으로 먼저 재서 너무 무거운 셰이더는 시작하지 않는다. 화면을 네 띠로 나눠 그려 Windows가 그래픽을 되돌리는 2초 한도를 피한다. preview 90초, final 60초+프레임당 1.2초(최대 420초).
+- **NVIDIA 고정**: Windows venv의 `python.exe`는 원본 파이썬을 다시 띄우는 실행기라 거기에 그래픽 설정을 해도 듣지 않는다. 원본 실행 파일을 `sseobom-motion.exe`로 복사하고 그것만 `HKCU\Software\Microsoft\DirectX\UserGpuPreferences`에 적는다.
+- **배포**: 배포는 체험단 연결기만 다시 켠다. 이 프로그램은 쉬는 동안 자기 코드가 바뀐 것을 보고 스스로 다시 켠다. `requirements.txt`가 바뀌면 로그로 알리니 설치 파일을 다시 실행한다.
+
+## 쓰는 법
+```
+powershell -ExecutionPolicy Bypass -File scripts\install_motion_agent.ps1 -Root D:\prod\motion-agent    # 설치(다시 실행해도 됨)
+powershell -ExecutionPolicy Bypass -File scripts\install_motion_agent.ps1 -Uninstall                     # 예약 작업·그래픽 설정만 되돌림
+D:\prod\motion-agent\venv\Scripts\sseobom-motion.exe scripts\motion_agent.py --selftest --state-dir D:\prod\motion-agent
+D:\prod\motion-agent\venv\Scripts\sseobom-motion.exe scripts\motion_agent.py --local 그림.png 레시피.json 4 --state-dir D:\prod\motion-agent
+```
+견본 그림은 저장소에 두지 않고 코드로 만든다: `cd scripts && python -m motion.samples.make_pictures <폴더>`, 효과를 한 장으로: `python -m motion.samples.sheet <폴더> <결과.jpg>`.
+
+GL 시험은 CI에서 건너뛴다(moderngl은 이 프로그램만 쓰는 패키지라 백엔드에 없다). 리눅스에서 직접: `apt install libegl1 libegl-mesa0` → `pip install -r scripts/motion/requirements.txt pytest` → `cd backend && pytest --noconftest tests/test_motion_*.py`.

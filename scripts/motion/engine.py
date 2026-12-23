@@ -206,11 +206,21 @@ def samples(index, frames, count):
     return [min((index + k / count * .5) / max(frames, 1), 1.0) for k in range(count)]
 
 
+def look(picture):
+    """화면 가운데의 (평균, 가장 많이 변하는 색의 표준편차, 아주 검거나 아주 흰 점의 비율).
+
+    가운데만 본다: 가장자리 어두워짐 때문에 온통 흰 화면도 전체로는 밝기가 여러 가지로 보인다."""
+    h, w = picture.shape[:2]
+    part = picture[h // 4:h - h // 4:4, w // 4:w - w // 4:4].astype("f4")
+    return float(part.mean()), float(part.std((0, 1)).max()), float(((part < 5) | (part > 250)).all(2).mean())
+
+
 def looks_blank(frame, source):
-    """검거나 흰 화면(또는 한 가지 색). 원본이 원래 그런 그림이면 문제로 보지 않는다."""
-    small = frame[::16, ::16].astype("f4")
-    mean, spread = float(small.mean()), float(small.std())
-    return ((mean < 5 and source[0] > 14) or (mean > 250 and source[0] < 238) or (spread < 2.5 and source[1] > 12))
+    """검거나 흰 화면, 한 가지 색, 깨진 계산(0으로 나누기)으로 하얗고 검게 날아간 화면. source는 원본의 look().
+    원본이 원래 그런 그림이면 문제로 보지 않는다. 표준편차 3은 그린 뒤에 얹는 필름 결(1.4)과 가장자리 어두워짐(2.4)보다 조금 크다."""
+    mean, spread, burnt = look(frame)
+    return ((mean < 5 and source[0] > 14) or (mean > 250 and source[0] < 238) or (spread < 3 and source[1] > 12)
+            or burnt > source[2] + .6)
 
 
 def _depth_map(depth, canvas, image):
@@ -254,8 +264,7 @@ def render(image, recipe, seconds, w, h, fps, kind, out=None, depth=None, limit=
         image = read_image(image)
     out = Path(out or f"scene.{'mp4' if kind == 'final' else 'jpg'}")
     canvas = geom.Canvas(image, w, h)
-    small = canvas.image[::16, ::16].astype("f4")
-    source = float(small.mean()), float(small.std())
+    source = look(canvas.image)
     plan = shader.Plan(canvas, clean, seconds, _depth_map(depth, canvas, image))
     del image
     ctx = ctx or open_context()
