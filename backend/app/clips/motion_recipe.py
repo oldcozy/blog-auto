@@ -21,7 +21,7 @@ import math
 import re
 
 VERSION = 1
-ENGINE = "2"  # 같은 레시피의 그림이 눈에 띄게 달라지는 엔진 변경 때 올린다(해시가 바뀌어 다시 그린다)
+ENGINE = "3"  # 같은 레시피의 그림이 눈에 띄게 달라지는 엔진 변경 때 올린다(해시가 바뀌어 다시 그린다)
 MAX_EFFECTS = 8
 MAX_PATH = 40
 MAX_ITEMS = 16

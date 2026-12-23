@@ -435,7 +435,7 @@ vec2 splt(vec2 q,out float gp,out float ed,out float ln){{ float G[{n}]=float[{n
                 for j, (it, a, h) in enumerate(mine):
                     fit = road.trim(c.image, a)
                     if fit is not a:
-                        h = cv2.dilate((fit > 0).astype(np.uint8), np.ones((7, 7), np.uint8))
+                        h = cv2.dilate((fit > 0).astype(np.uint8), np.ones((7, 7), np.uint8)) | road.scraps
                     ys, xs = np.where(fit)
                     it["bounds"] = (xs.min() - 3, ys.min() - 3, xs.max() + 4, ys.max() + 4)
                     mine[j] = it, fit
@@ -466,8 +466,10 @@ vec2 splt(vec2 q,out float gp,out float ed,out float ln){{ float G[{n}]=float[{n
         if hole.any():
             paved = np.maximum.reduce(list(self.paved.values())) if self.paved else None
             self.plate = geom.fill_holes(plate, hole, paved, beyond)
+            if self.paved:
+                geom.settle(self.plate, c.image, paved, np.logical_or.reduce([roads[i].likely() for i in self.paved]))
             if bodies:
-                geom.join_lines(self.plate, hole, paved)
+                geom.join_lines(self.plate, hole, paved, next((roads[i].way for i in self.paved), None))
 
     def halos(self, items, index, paved):
         """물체마다의 그림자·빛 배율을 길 텍스처 한 장에 네 개씩 나눠 담고, 물체를 그리기 전에 바닥에 곱한다.
