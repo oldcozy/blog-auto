@@ -16,6 +16,7 @@ from app import models, muse, muse_spec
 from app.config import get_settings
 from app.db import SessionLocal
 from app.main import app
+from app.shortform import jobs
 from tests.test_accounts import accounts  # noqa: F401  (픽스처 재사용)
 from tests.test_muse_feed import (  # noqa: F401
     ITEM_KEYS, bearer, feed, get_media, make_post, make_token, media_path, muse_env, send,
@@ -359,3 +360,84 @@ def test_shortform_voice_does_not_leak_into_clip_last_voice(sf_env):
     assert entrust(a, sf2, "deep-narrator").status_code == 200
     with SessionLocal() as session:
         assert muse.last_voice(session, ids[0]) == "bright-female"
+
+
+# ---------------------------------------------------------------- 새 영상이 나오면 예전 목소리 판 지우기(#126)
+
+
+def render_saved(shortform_id: int, *, commit: bool = True) -> str:
+    """워커의 영상 만들기 저장(RenderStep.save)을 실제 코드로 돌린다(영상 파일만 가짜). 새 영상 경로를 돌려준다."""
+    with SessionLocal() as session:
+        sf = session.get(models.Shortform, shortform_id)
+        sf.status = models.SF_RENDERING
+        session.commit()
+        new = video_file(shortform_id)
+        jobs.RenderStep().save(session, sf, None, (new, 7.5))
+        session.commit() if commit else session.rollback()
+    return new
+
+
+def voice_result(a, ids, videos, **kwargs):  # noqa: F811
+    """목소리 판을 받은 숏폼: (열쇠, 숏폼 id, 요청 id, 목소리 판 파일)."""
+    token, sf_id = setup(a, ids, **kwargs)
+    request_id = entrust(a, sf_id, "deep-narrator").json()["muse_voice"]["request"]["id"]
+    only_item(token)
+    assert upload(token, request_id, {"with_voice": videos["good"]}).status_code == 200
+    stored = Path(get_settings().upload_dir) / result_rows(request_id)[0].filename
+    assert stored.is_file()
+    return token, sf_id, request_id, stored
+
+
+@needs_ffmpeg
+def test_new_video_removes_old_voice_version_only(sf_env, videos):  # noqa: F811
+    a, _, ids = sf_env
+    _, sf_id, request_id, stored = voice_result(a, ids, videos, seconds=1.0)
+    token, _, other_request, other_stored = voice_result(a, ids, videos, seconds=1.0)
+    set_sf(sf_id, voice_path="shortforms/x/now.m4a")  # 지금 쓰는 목소리는 그대로여야 한다
+
+    render_saved(sf_id)
+
+    assert result_rows(request_id) == [] and not stored.exists()
+    assert row(request_id).status == models.MUSE_CANCELLED
+    assert result_rows(other_request) and other_stored.is_file() and row(other_request).status == models.MUSE_DONE
+    out = view(a, sf_id)
+    assert out["has_voice"] is True
+    assert out["muse_voice"]["request"] is None and out["muse_voice"]["result"] is None
+    assert out["muse_voice"]["last"] == "deep-narrator"
+    assert upload(token, request_id, {"with_voice": videos["good"]}).status_code == 404  # 늦은 결과
+    assert result_rows(request_id) == [] and not stored.parent.exists()
+
+
+@needs_ffmpeg
+def test_uncommitted_render_keeps_voice_version(sf_env, videos):  # noqa: F811
+    a, _, ids = sf_env
+    _, sf_id, request_id, stored = voice_result(a, ids, videos, seconds=1.0)
+    render_saved(sf_id, commit=False)
+    assert stored.is_file() and result_rows(request_id) and row(request_id).status == models.MUSE_DONE
+
+
+def test_new_video_closes_open_request_and_keeps_current_and_narration(sf_env):
+    a, _, ids = sf_env
+    token, sf_id = setup(a, ids)
+    old_id = entrust(a, sf_id).json()["muse_voice"]["request"]["id"]
+    only_item(token)
+    new_stamp = video_file(sf_id)
+    with SessionLocal() as session:
+        owner = session.get(models.Shortform, sf_id).owner_id
+        keep = models.MuseRequest(shortform_id=sf_id, owner_id=owner, status=models.MUSE_DONE,
+                                  spec={"kind": "voice", "source": "shortform", "video_stamp": new_stamp})
+        narration = models.MuseRequest(shortform_id=sf_id, owner_id=owner, status=models.MUSE_DONE,
+                                       spec={"kind": "narration", "source": "shortform"})
+        for item in (keep, narration):
+            item.results.append(models.MuseResult(owner_id=owner, variant="with_voice" if item is keep else "narration",
+                                                  filename="muse/keep/x"))
+            session.add(item)
+        session.commit()
+        sf = session.get(models.Shortform, sf_id)
+        sf.video_path = new_stamp
+        assert muse.expire_shortform_voice(session, sf) == []
+        session.commit()
+        keep_id, narration_id = keep.id, narration.id
+    assert row(old_id).status == models.MUSE_CANCELLED
+    for request_id in (keep_id, narration_id):
+        assert row(request_id).status == models.MUSE_DONE and len(result_rows(request_id)) == 1

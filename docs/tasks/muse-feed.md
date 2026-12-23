@@ -319,6 +319,10 @@ items가 비어 있으면 아무것도 하지 마. 열쇠와 상태 주소는 �
 - 칸 이름 검사는 영상을 읽기 전에, 길이는 ffprobe 뒤에 한다. 걸리면 이번에 받은 파일을 모두 지우고 요청 상태는 그대로.
 - voice 요청의 결과·`notes`는 클립 화면 "뮤즈 목소리" 카드에 "써봄 영상 / 목소리 입힌 영상"으로 나란히 보인다. 클립 응답의 `muse`·`muse_result`는 이제 자막 요청만, 목소리 요청은 `muse_voice`·`muse_voice_result`(+`muse_voice_last`·`muse_voice_blocked`)로 따로 간다. 지우기는 기존 뮤즈 영상 지우기(`DELETE /api/muse/requests/{id}`)와 같다.
 
+## 12-23: 숏폼은 새 영상이 나오면 예전 목소리 판을 지운다 (이슈 #126)
+- 영상 만들기가 저장되는 커밋에서, 예전 영상(`spec.video_stamp`가 새 `video_path`와 다름)의 `voice` 요청을 `cancelled`로 닫고 `with_voice` 결과 행을 지운다. 파일은 커밋 뒤에 지운다. 늦게 온 결과는 404. 클립·`narration`·지금 목소리는 그대로.
+- 화면: 완성 영상에 목소리가 들어 있으면 "뮤즈 목소리" 카드는 없고, 남은 예전 판(과 열린 요청의 취소)만 접어서 보인다.
+
 ## 12-23: 목소리 먼저(`kind: "narration"`, `narration`) (이슈 #122)
 숏폼 대본을 뮤즈가 자연스러운 속도로 읽어 **소리 파일 하나**로 돌려준다. 써봄이 영상을 그 목소리에 맞춘다. 앱 안의 흐름·검사·겹침 규칙은 `docs/tasks/shortform-design.md` 3-8. 예전 `voice`·`clip` 항목은 한 글자도 바뀌지 않았다. DB 리비전 없음(`muse_requests.status`에 `received`·`checking` 값이 생겼고 이 종류만 쓴다).
 

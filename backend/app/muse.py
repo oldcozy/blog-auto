@@ -759,6 +759,25 @@ def entrust_shortform_voice(session: Session, sf: models.Shortform, user: models
     return item
 
 
+def expire_shortform_voice(session: Session, sf: models.Shortform) -> list[int]:
+    """새 영상(sf.video_path)을 저장하는 트랜잭션에서 부른다(#126, 커밋은 부르는 쪽). 예전 영상으로 만든 목소리 요청은 취소로
+    닫아 늦게 온 결과를 받지 않고, 받아 둔 목소리 판 행을 지운다. 목소리 먼저(#122) 요청은 건드리지 않는다.
+    커밋한 뒤 remove_request_disk로 파일을 지울 요청 id들을 돌려준다."""
+    items = session.scalars(select(models.MuseRequest).where(models.MuseRequest.shortform_id == sf.id)
+                            .with_for_update().execution_options(populate_existing=True)).all()
+    stale = [item for item in items if _is_voice(item) and (item.spec or {}).get("video_stamp") != sf.video_path]
+    removed, changed = [], False
+    for item in stale:
+        if item.status != models.MUSE_CANCELLED:
+            item.status, changed = models.MUSE_CANCELLED, True
+        if item.results:
+            item.results.clear()
+            removed.append(item.id)
+    if (changed or removed) and sf.owner_id is not None:
+        bump_version(session, sf.owner_id)
+    return removed
+
+
 def shortform_voice_view(session: Session, sf: models.Shortform) -> dict:
     """숏폼 화면의 뮤즈 목소리 칸: {request(가장 최근 요청, 취소 포함), result(결과가 있는 가장 최근 요청), stale(최근 요청의 영상이
     지금 영상과 다름 → 뮤즈가 받을 수 없다), result_stale(받은 목소리 판이 지금 영상보다 먼저 만든 영상 기준),
@@ -767,6 +786,9 @@ def shortform_voice_view(session: Session, sf: models.Shortform) -> dict:
                                              .order_by(models.MuseRequest.id.desc()).limit(50))
             if _is_voice(item)]  # 목소리 먼저(#122) 요청은 따로 보인다(narration.view)
     latest = rows[0] if rows else None
+    if (latest is not None and latest.status == models.MUSE_CANCELLED
+            and (latest.spec or {}).get("video_stamp") != sf.video_path):
+        latest = None  # 예전 영상의 닫힌 요청은 "취소했어요"로 남기지 않는다(#126, 고른 목소리는 last가 기억한다)
     with_result = next((item for item in rows if item.results), None)
     stale = bool(latest is not None and latest.status in models.MUSE_OPEN
                  and _shortform_ready(session, latest, sf.owner_id) is None)

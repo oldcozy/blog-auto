@@ -85,15 +85,15 @@ def unlink_files(relatives) -> None:
 _AFTER = "shortform_files_after_commit"
 
 
-def files_after_commit(session: Session, stale=(), fresh=()) -> None:
+def files_after_commit(session: Session, stale=(), fresh=(), then=None) -> None:
     """이 세션의 트랜잭션이 커밋되면 stale(예전 파일)을, 커밋되지 않고 끝나면(되돌림·오류·크래시) fresh(새로 만든 파일)를
-    지운다. 커밋은 부르는 쪽(worker._run_ai_job)이 한다."""
+    지운다. then()은 커밋됐을 때만 부른다(숏폼 폴더 밖 파일 정리). 커밋은 부르는 쪽(worker._run_ai_job)이 한다."""
     queue = session.info.get(_AFTER)
     if queue is None:
         queue = session.info[_AFTER] = {"committed": False, "items": []}
         event.listen(session, "after_commit", _mark_committed)
         event.listen(session, "after_transaction_end", _drain_files)
-    queue["items"].append(([r for r in stale if r], [r for r in fresh if r]))
+    queue["items"].append(([r for r in stale if r], [r for r in fresh if r], then))
 
 
 def _mark_committed(session: Session) -> None:
@@ -108,8 +108,10 @@ def _drain_files(session: Session, transaction) -> None:
         return
     committed, items = queue["committed"], queue["items"]
     queue["committed"], queue["items"] = False, []
-    for stale, fresh in items:
+    for stale, fresh, then in items:
         unlink_files(stale if committed else fresh)
+        if committed and then:
+            then()
 
 
 def sweep_render_leftovers() -> int:
@@ -1013,7 +1015,12 @@ class RenderStep(Step):
                 for index, scene in enumerate(sf.scenes or [], start=1)
             ]
         # 예전 영상은 커밋한 뒤에 지우고(#84), 커밋되지 않으면 새로 만든 영상을 지운다
-        files_after_commit(session, stale=[old] if old and old != sf.video_path else [], fresh=[sf.video_path])
+        # 예전 영상으로 만든 뮤즈 목소리 판도 같은 커밋에서 지우고(#126) 파일은 커밋 뒤에 지운다
+        from app import muse
+
+        expired = muse.expire_shortform_voice(session, sf)
+        files_after_commit(session, stale=[old] if old and old != sf.video_path else [], fresh=[sf.video_path],
+                           then=(lambda: muse.remove_request_disk(expired)) if expired else None)
         self.done(sf, models.SF_FINAL_REVIEW)
 
     def discard(self, data, result) -> None:
