@@ -15,10 +15,13 @@ import {
   type ShortformSource,
 } from "@/lib/api";
 
+import { SHORTFORM_MUSE_VOICES, SHORTFORM_VOICE_CREDIT_NOTE } from "@/lib/api/muse";
+
 import css from "../shortform.module.css";
 import { COLOR_LABEL, VERDICT_LABEL, colorBadge, colorCounts, plainText, secondsLabel, shotLabel, visibleLength } from "../shortformText";
 import { AccentPicker } from "./AccentPicker";
 import type { StepProps } from "./common";
+import { readingEstimate, retryNote } from "./NarrationCard";
 
 /** 하는 중(워커 차례)이면 대본을 고칠 수 없다(서버 review.edit_scene_text). 그만둔 편·완성도 막는다. */
 const WORKING_STATES = new Set([
@@ -222,6 +225,10 @@ export function ScriptStep({ sf, canEdit, busy, run }: StepProps) {
   const sources = new Map((sf.research.sources ?? []).map((s) => [s.id, s]));
   const byId = new Map(claims.map((c) => [c.id, c]));
   const reviewing = sf.status === "script_review";
+  // "승인하면 목소리도 바로 맡기기"(#122): 건드리지 않았으면 지난 선택을 따른다
+  const [voicePick, setVoicePick] = useState<boolean | null>(null);
+  const withVoice = voicePick ?? sf.narration?.auto_default ?? false;
+  const voicePlan = SHORTFORM_MUSE_VOICES.find((v) => v.key === sf.narration?.voice);
   const editableText = canEdit && canEditText(sf);
   const confirmable = canEdit && reviewing;
   const counts = colorCounts(claims);
@@ -326,8 +333,22 @@ export function ScriptStep({ sf, canEdit, busy, run }: StepProps) {
               onConfirm={() => run(() => shortformApi.research(sf))}
             />
           </div>
+          {sf.narration?.connected && (
+            <label className="check-row" style={{ marginTop: 12 }}>
+              <input type="checkbox" checked={withVoice} disabled={busy} onChange={(e) => setVoicePick(e.target.checked)} />
+              승인하면 목소리도 바로 맡기기
+              <span className="hint">
+                {readingEstimate(sf.narration)} {voicePlan?.label}
+                {voicePlan?.credit ? ` · ${SHORTFORM_VOICE_CREDIT_NOTE}` : ""}. {retryNote(sf.narration)}
+              </span>
+            </label>
+          )}
           <div className="actions" style={{ marginTop: 8 }}>
-            <Button kind="primary" disabled={busy || sf.script_blockers.length > 0} onClick={() => run(() => shortformApi.approveScript(sf))}>
+            <Button
+              kind="primary"
+              disabled={busy || sf.script_blockers.length > 0}
+              onClick={() => run(() => shortformApi.approveScript(sf, sf.narration?.connected ? withVoice : undefined))}
+            >
               대본 승인
             </Button>
           </div>

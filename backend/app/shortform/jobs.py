@@ -551,6 +551,9 @@ class AssetsStep(Step):
     name, what = "assets", "그림을 만들지"
 
     def prepare(self, session, sf):
+        # options를 통째로 다시 쓸 수 있어(without_shot_fill) 잠그고 새로 읽는다: 그사이 바꾼 목소리(#122)를 옛 값으로 되돌리지 않게.
+        # 잠그는 차례는 API와 같다(숏폼 → 예산)
+        session.refresh(sf, with_for_update=True)
         if sf.script_approved_at is None:  # 상태 규칙이 먼저 막지만 돈이 드는 걸음이라 한 번 더
             raise StepRefused("대본·사실 승인 전에는 그림을 만들지 않아요.")
         # 대기 줄이 하나도 없으면 승인 ② 뒤 첫 걸음이다: 0원 제공자면 그림이 없는 장면을 AI 그림으로 채운다.
@@ -877,6 +880,7 @@ class VoiceStep(Step):
             stale += [sf.voice_path, pending_voice(sf)]  # AI 음성으로 바꾸면 올린 목소리(처리한 것·대기 원본)는 지운다
             options.pop("source", None)
             options.pop("name", None)
+            options.pop("muse_request_id", None)  # 이제 뮤즈 목소리가 아니다(늦은 뮤즈 결과가 덮어쓰지 않게, #122)
             sf.voice_path = _relative(path)
             sf.voice_seconds = result.seconds
             sf.voice_words = None  # AI 음성은 대본 그대로라 글자 비율로 나눈다(인식은 2단계)

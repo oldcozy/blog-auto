@@ -9,6 +9,7 @@
 - 클립 표·API(app/clips/)는 건드리지 않는다(설계 3-2).
 - 뮤즈 목소리(12-21 #95): 목소리 없이 만든 완성 영상을 뮤즈에게 맡겨 목소리 판(with_voice)을 받는다(app/muse.py, 클립과 같은 요청·결과 표).
   숏폼 상태는 바꾸지 않는다(뮤즈가 늦어도 목소리 없는 영상으로 승인 ③·내려받기를 그대로 할 수 있다).
+- 목소리 먼저(12-23 #122): 승인 ② 뒤 대본만 뮤즈에게 맡겨 소리를 먼저 받고 영상을 목소리에 맞춘다(app/shortform/narration.py).
 """
 
 import shutil
@@ -28,7 +29,7 @@ from app.config import get_settings
 from app.db import get_session
 from app.routes_common import _check_not_stale, _scope_filter, logger
 from app.schemas import OwnerOut
-from app.shortform import accent, assets, budget, cards, description, jobs, limits, providers, review, states, voice
+from app.shortform import accent, assets, budget, cards, description, jobs, limits, narration, providers, review, states, voice
 
 router = APIRouter(prefix="/api")
 
@@ -87,6 +88,11 @@ class MuseVoiceRequest(Action):
     """[뮤즈에게 목소리 입히기]: voice는 뮤즈 목소리 이름(muse_spec.SHORTFORM_VOICES, 비우면 이 편에 맡긴 목소리, 없으면 shortform-3), note는 뮤즈에게 남길 메모."""
     voice: str = Field(default="", max_length=40)
     note: str = Field(default="", max_length=muse.NOTE_MAX)
+
+
+class ScriptApprove(Action):
+    """[대본 승인]: muse_narration은 "승인하면 목소리도 바로 맡기기" 체크(#122). 안 보내면(체크가 숨겨짐) 고른 것으로 세지 않는다."""
+    muse_narration: bool | None = None
 
 
 class BackRequest(Action):
@@ -167,6 +173,8 @@ class ShortformOut(BaseModel):
     updated_at: datetime
     # 뮤즈 목소리(12-21 #95, 한 편 보기에만, 목록은 null): {request, result, stale, blocked, last}(muse.shortform_voice_view)
     muse_voice: dict | None = None
+    # 목소리 먼저(12-23 #122, 한 편 보기에서 주인에게만): narration.view
+    narration: dict | None = None
 
 
 class UsageOut(BaseModel):
@@ -190,7 +198,8 @@ def _asset_out(sf: models.Shortform, asset: models.ShortformAsset) -> AssetOut:
     )
 
 
-def shortform_out(sf: models.Shortform, user: models.User, muse_voice: dict | None = None) -> ShortformOut:
+def shortform_out(sf: models.Shortform, user: models.User, muse_voice: dict | None = None,
+                  narration_view: dict | None = None) -> ShortformOut:
     owner = sf.owner
     mine = sf.owner_id == user.id
     return ShortformOut(
@@ -207,7 +216,7 @@ def shortform_out(sf: models.Shortform, user: models.User, muse_voice: dict | No
         script_approved_at=sf.script_approved_at, final_approved_at=sf.final_approved_at,
         cost_estimate_krw=sf.cost_estimate_krw, cost_usd=sf.cost_usd,
         owner=OwnerOut(id=owner.id, display_name=owner.display_name) if owner else None, can_edit=mine,
-        created_at=sf.created_at, updated_at=sf.updated_at, muse_voice=muse_voice,
+        created_at=sf.created_at, updated_at=sf.updated_at, muse_voice=muse_voice, narration=narration_view,
     )
 
 
@@ -219,11 +228,14 @@ def _fresh(session: Session, shortform_id: int, user: models.User) -> ShortformO
     session.expire_all()
     sf = session.scalars(_query().where(models.Shortform.id == shortform_id)).one()
     # 뮤즈 목소리 칸은 주인에게만(요청·메모는 주인 것: 다른 사람에게는 보이지 않는다)
-    return shortform_out(sf, user, muse.shortform_voice_view(session, sf) if sf.owner_id == user.id else None)
+    if sf.owner_id != user.id:
+        return shortform_out(sf, user)
+    return shortform_out(sf, user, muse.shortform_voice_view(session, sf), narration.view(session, sf))
 
 
 def _get(shortform_id: int, session: Session, user: models.User, *, write: bool = True) -> models.Shortform:
-    sf = session.get(models.Shortform, shortform_id, with_for_update=write)
+    # 잠글 때는 새로 읽는다(같은 세션에 이미 읽은 행이 있으면 잠가도 옛 값이 남는다)
+    sf = session.get(models.Shortform, shortform_id, with_for_update=write, populate_existing=write)
     if sf is None:
         raise HTTPException(404, "숏폼을 찾을 수 없어요")
     if write and sf.owner_id != user.id:
@@ -394,7 +406,7 @@ def request_research(shortform_id: int, data: Action, session: Session = Depends
 
 
 @router.post("/shortforms/{shortform_id}/approve-script", response_model=ShortformOut)
-def approve_script(shortform_id: int, data: Action, session: Session = Depends(get_session),
+def approve_script(shortform_id: int, data: ScriptApprove, session: Session = Depends(get_session),
                    user: models.User = Depends(current_user)) -> ShortformOut:
     """승인 ②: 빨강·확인 안 한 노랑·검증 안 한 사실이 있거나, AI 그림 장면이 있는데 그림 제공자가 꺼져 있거나,
     예상 값이 월 상한을 넘으면 409. 승인하면 그림 단계로(올린 그림·글자 카드뿐이면 0원으로 바로 그림·목소리 고르기)."""
@@ -415,7 +427,27 @@ def approve_script(shortform_id: int, data: Action, session: Session = Depends(g
     except states.StateError as exc:
         raise HTTPException(409, str(exc))
     sf.error = ""
-    return _commit(session, sf, user, "script_approved")
+    # 고른 것을 남긴다(다음 편의 기본값). 이미 목소리가 있어 저절로 꺼 둔 체크를 그대로 둔 것은 고른 것으로 세지 않는다
+    if data.muse_narration is not None and (data.muse_narration or not narration.voice_in_place(session, sf)):
+        sf.options = {**(sf.options or {}), narration.AUTO_KEY: data.muse_narration}
+    out = _commit(session, sf, user, "script_approved")
+    return _narration_after_approve(shortform_id, session, user) if data.muse_narration else out
+
+
+def _narration_after_approve(shortform_id: int, session: Session, user: models.User) -> ShortformOut:
+    """승인이 커밋된 뒤 목소리도 맡긴다(#122). 실패해도 승인은 그대로 두고 까닭만 options에 적어 보인다."""
+    try:
+        sf = _get(shortform_id, session, user)
+        narration.entrust(session, sf, user, muse.shortform_default_voice(session, sf))
+    except Exception as exc:
+        session.rollback()
+        if not isinstance(exc, HTTPException):
+            logger.exception("muse narration not entrusted on approval", extra=_log(shortform_id, "shortform_narration"))
+        reason = str(exc.detail) if isinstance(exc, HTTPException) else "서버 오류가 났어요"
+        sf = _get(shortform_id, session, user)
+        sf.options = {**(sf.options or {}), narration.NOTE_KEY: f"대본은 승인했지만 목소리는 맡기지 못했어요. {reason}"}
+        session.commit()
+    return _fresh(session, shortform_id, user)
 
 
 class SceneTextRequest(Action):
@@ -628,6 +660,35 @@ def entrust_muse_voice(shortform_id: int, data: MuseVoiceRequest, session: Sessi
     voice_name = data.voice.strip() or muse.shortform_default_voice(session, sf)
     muse.entrust_shortform_voice(session, sf, user, voice_name, data.note)
     return _fresh(session, shortform_id, user)
+
+
+# ---------- 목소리 먼저(12-23 #122) ----------
+
+@router.post("/shortforms/{shortform_id}/narration", response_model=ShortformOut)
+def entrust_narration(shortform_id: int, data: MuseVoiceRequest, session: Session = Depends(get_session),
+                      user: models.User = Depends(current_user)) -> ShortformOut:
+    """[뮤즈에게 목소리 먼저 맡기기]·[다시 맡기기]: 승인한 대본만 주고 소리를 받는다. 그림을 만드는 동안에도 된다.
+    대본 승인 전·영상 만든 뒤·열쇠 없음·뮤즈가 이미 가져감·예전 목소리 입히기 요청이 열려 있으면 409, 모르는 목소리 400."""
+    sf = _for_action(shortform_id, data, session, user)
+    narration.entrust(session, sf, user, data.voice.strip() or muse.shortform_default_voice(session, sf), data.note)
+    return _fresh(session, shortform_id, user)
+
+
+@router.post("/shortforms/{shortform_id}/narration/cancel", response_model=ShortformOut)
+def cancel_narration(shortform_id: int, session: Session = Depends(get_session),
+                     user: models.User = Depends(current_user)) -> ShortformOut:
+    """[취소]: 열린 목소리 먼저 요청을 거둔다(검사 중이어도). 그림을 만드는 동안 시각이 계속 바뀌므로 base_updated_at은 보지 않는다."""
+    narration.cancel(session, _get(shortform_id, session, user), user)
+    return _fresh(session, shortform_id, user)
+
+
+@router.post("/shortforms/{shortform_id}/narration/use", response_model=ShortformOut)
+def use_narration(shortform_id: int, data: Action, session: Session = Depends(get_session),
+                  user: models.User = Depends(current_user)) -> ShortformOut:
+    """[이 목소리 쓰기]: 받아 둔 뮤즈 목소리를 꽂는다(직접 올린 목소리가 있으면 바꾼다). 영상 만드는 중·만든 뒤면 409."""
+    sf = _for_action(shortform_id, data, session, user)
+    stale, fresh = narration.adopt(session, sf, user)
+    return _commit_files(session, sf, user, "narration_used", stale, fresh)
 
 
 # ---------- 되돌리기·그만두기 ----------

@@ -16,6 +16,7 @@ import hashlib
 import io
 import logging
 import os
+import re
 import threading
 import time
 import uuid
@@ -67,6 +68,7 @@ SHORTFORM_ONLY_VOICES = {
 SHORTFORM_VOICES = {**SHORTFORM_ONLY_VOICES, **VOICES}  # 숏폼 목록(디자인 목소리 먼저, 나머지 8개는 무료)
 SHORTFORM_DEFAULT_VOICE = "shortform-3"
 KIND_CLIP, KIND_VOICE = "clip", "voice"
+KIND_NARRATION = "narration"  # 12-23 #122: 숏폼 목소리 먼저(영상 없이 대본만 주고 소리 파일 하나를 받는다)
 VOICE_OUTPUTS = ["with_voice"]
 VOICE_LENGTH_TOLERANCE = 0.5  # 결과 길이가 원본과 이만큼(초) 넘게 다르면 422
 VIDEO_KIND = "w"  # 서명 주소 종류: 써봄이 만든 완성 MP4(id = 요청 id, kind가 voice인 요청만)
@@ -320,13 +322,19 @@ def build(clip: models.Clip, post: models.Post, music_title: str = "") -> dict:
 
 
 def kind_of(spec: dict | None) -> str:
-    """요청 spec의 종류: 'voice'(목소리 입히기) 아니면 'clip'(예전 방식·글에서 바로 보낸 것 포함)."""
-    return KIND_VOICE if isinstance(spec, dict) and spec.get("kind") == KIND_VOICE else KIND_CLIP
+    """요청 spec의 종류: 'voice'(목소리 입히기), 'narration'(숏폼 목소리 먼저, #122) 아니면 'clip'(예전 방식·글에서 바로 보낸 것 포함)."""
+    kind = spec.get("kind") if isinstance(spec, dict) else None
+    return kind if kind in (KIND_VOICE, KIND_NARRATION) else KIND_CLIP
 
 
 def expected_variants(spec: dict | None) -> tuple[str, ...]:
-    """이 요청에 올릴 수 있는 결과 칸. 목소리 요청은 with_voice만, 나머지는 예전 그대로(with_subs, 옛 no_subs)."""
-    return ("with_voice",) if kind_of(spec) == KIND_VOICE else ("with_subs", "no_subs")
+    """이 요청에 올릴 수 있는 결과 칸. 목소리 요청은 with_voice만, 목소리 먼저는 narration만, 나머지는 예전 그대로(with_subs, 옛 no_subs)."""
+    kind = kind_of(spec)
+    if kind == KIND_VOICE:
+        return ("with_voice",)
+    if kind == KIND_NARRATION:
+        return tuple(NARRATION_OUTPUTS)
+    return ("with_subs", "no_subs")
 
 
 def build_voice(clip: models.Clip, voice: str) -> dict:
@@ -432,6 +440,149 @@ def voice_feed_fields(spec: dict, request_id: int, sign) -> dict:
         fields["source"] = SOURCE_SHORTFORM
         fields["instructions"] = f"{VOICE_INSTRUCTIONS}. {SHORTFORM_VOICE_NOTE}"
     return fields
+
+
+# ---------------------------------------------------------------- 숏폼 목소리 먼저(12-23 #122)
+# 영상이 아직 없다: 대본 승인 뒤 뮤즈가 자연스러운 속도로 편 전체를 한 번에 이어 읽은 소리 파일 하나를 돌려주고, 써봄이 그 목소리에
+# 장면 길이·자막을 맞춘다(올린 목소리와 같은 자리). 영상 주소·video_stamp 대신 대본 해시(script_key)와 승인 ② 시각으로 낡음을 가른다.
+
+NARRATION_OUTPUTS = ["narration"]
+NARRATION_FORMATS = ["m4a", "mp3", "wav", "mp4"]  # mp4는 소리 트랙이 든 것(뮤즈가 소리만 내보내지 못할 때)
+NARRATION_MAX_ATTEMPTS = 3  # 첫 부탁 + 자동 다시 부탁 2번
+# 받을 수 있는 가장 긴 소리(app/muse_results.MAX_SECONDS와 같은 값, 시험으로 고정). 숏폼 목표 60초는 넣지 않는다: 대본이 길면
+# 자연스럽게 읽어도 60초를 넘는데, 60초를 적으면 뮤즈가 서두르거나 못 지킬 부탁이 된다(12-23 [메인])
+NARRATION_LIMIT_SECONDS = 120.0
+NARRATION_FAST = 7.0  # 자연스러운 빠르기 범위(초당 음절): 이보다 빨리 읽으면 최소 길이
+NARRATION_SLOW = 5.5  # 이보다 천천히 읽으면 최대 길이(장면 사이 쉼 NARRATION_SCENE_PAUSE를 더한다)
+NARRATION_PACE = 6.0  # 맡기기 전 화면의 "자연스럽게 읽으면 약 N초"
+NARRATION_SCENE_PAUSE = 0.4
+NARRATION_INSTRUCTIONS = (
+    "영상은 없어요. script를 한 사람이 한 번에 이어 읽은 소리 파일 하나만 narration 칸으로 올려 주세요. "
+    "낱말 그대로 읽고(문장을 고치거나 줄이거나 더하지 마세요), 써봄이 이 목소리 길이에 맞춰 영상을 만듭니다. "
+    "attempt가 2 이상이면 previous_issues(장면 번호와 까닭)를 고쳐 다시 읽어 주세요")
+NARRATION_READING = [
+    "자연스러운 말 속도로 읽어 주세요. 영상 길이에 맞추려고 빨리 읽지 마세요(영상이 목소리에 맞춰집니다).",
+    "장면(scenes) 사이에는 짧게 쉬어 주세요(0.3~0.6초쯤). 문장 중간에서는 길게 쉬지 마세요.",
+    "배경 음악·효과음 없이 목소리만 넣어 주세요.",
+    "숫자·연도·단위는 읽는 방식대로 풀어 읽되 낱말은 바꾸지 마세요.",
+    "total_seconds의 min~max는 이 대본을 자연스럽게 읽었을 때의 길이예요. 조금 벗어나도 괜찮으니 맞추려고 서두르지 마세요.",
+]
+
+
+_NUMBER = re.compile(r"\d[\d,]*(?:\.\d+)?")
+_LATIN = re.compile(r"[A-Za-z]+")
+_VOWELS = re.compile(r"[aeiouy]+")
+
+
+def _number_syllables(raw: str) -> int:
+    """숫자를 한국어로 읽는 음절 수: 1889 → 천팔백팔십구 6, 1,000 → 천 1, 3.5 → 삼점오 3."""
+    whole, _, decimals = raw.replace(",", "").partition(".")
+    digits = whole.lstrip("0")
+    count = 1 if not digits else 0  # 0 → 영
+    for start in range(len(digits) % 4 - 4 if len(digits) % 4 else 0, len(digits), 4):  # 네 자리씩(만·억 …)
+        group = digits[max(start, 0):start + 4]
+        for place, digit in enumerate(reversed(group)):
+            if digit != "0":
+                count += 1 + (place > 0) - (place > 0 and digit == "1")
+        if start + 4 < len(digits) and group.strip("0"):
+            count += 1
+    return count + (1 + len(decimals) if decimals else 0)
+
+
+def _latin_syllables(word: str) -> int:
+    """영문 낱말을 읽는 음절 수(대략): 대문자 약자(USB)는 글자마다, 그 밖은 모음 묶음 수와 글자 수/2.5 가운데 큰 것."""
+    if len(word) > 1 and word.isupper():
+        return len(word)
+    return max(len(_VOWELS.findall(word.lower())), round(len(word) / 2.5), 1)
+
+
+def reading_syllables(text: str) -> float:
+    """소리 내어 읽는 음절 수(목소리 빠르기·바라는 길이용). 자막용 limits.syllables는 숫자를 0.5로 세어, 숫자가 많은 장면이
+    실제보다 느리게 읽은 것처럼 보인다."""
+    plain = limits.plain_text(str(text or ""))
+    count = sum(_number_syllables(match.group()) for match in _NUMBER.finditer(plain))
+    count += sum(_latin_syllables(match.group()) for match in _LATIN.finditer(plain))
+    return float(count + sum(1 for char in _LATIN.sub(" ", _NUMBER.sub(" ", plain)) if char.isalpha()))
+
+
+def _read_seconds(narrations: list[str], pace: float) -> float:
+    pauses = NARRATION_SCENE_PAUSE * max(len(narrations) - 1, 0)
+    return sum(reading_syllables(text) for text in narrations) / pace + pauses
+
+
+def narration_estimate(narrations: list[str]) -> float:
+    """대본을 자연스럽게 읽으면 걸리는 시간(초, 맡기기 전 화면용)."""
+    return round(_read_seconds(narrations, NARRATION_PACE), 1)
+
+
+def narration_range(narrations: list[str]) -> dict:
+    """바라는 전체 길이(초): 대본을 자연스러운 빠르기(초당 5.5~7음절 + 장면 사이 쉼)로 읽은 길이. 60초로 누르지 않는다."""
+    low = _read_seconds(narrations, NARRATION_FAST)
+    high = min(_read_seconds(narrations, NARRATION_SLOW), NARRATION_LIMIT_SECONDS)
+    return {"min": round(min(low, high), 1), "max": round(high, 1), "limit": NARRATION_LIMIT_SECONDS}
+
+
+def build_shortform_narration(sf: models.Shortform, voice: str, *, script_key: str, approved: str, attempt: int = 1,
+                              previous_issues: list[dict] | None = None, chain: int | None = None) -> dict:
+    """[뮤즈에게 목소리 먼저 맡기기]의 spec. 장면마다 {n, text, narration, script_from, script_until}(시각 없음: 목소리가 정한다).
+    script_key(대본 해시)와 approved(승인 ② 시각 표식)가 지금 숏폼과 다르면 그 요청은 낡았다(app/shortform/narration.stale_reason).
+    chain은 같은 부탁의 첫 요청 id(자동 다시 부탁끼리 묶는다, 첫 요청은 만든 뒤 채운다). 맡길 수 없으면 SpecError."""
+    if voice not in SHORTFORM_VOICES:
+        raise SpecError("모르는 목소리예요. 목록에서 골라 주세요")
+    raw = [scene for scene in sf.scenes or [] if isinstance(scene, dict)]
+    if not raw:
+        raise SpecError("장면이 없어요. 대본을 먼저 만들어 주세요")
+    scenes = []
+    for index, scene in enumerate(raw, start=1):
+        text = str(scene.get("text") or "")
+        scenes.append({"n": int(scene.get("n") or index), "text": text, "narration": " ".join(limits.plain_text(text).split())})
+    script, spans = build_script([scene["narration"] for scene in scenes])
+    for scene, (begin, end) in zip(scenes, spans):
+        scene["script_from"], scene["script_until"] = begin, end
+    issues = [{"scene": item.get("scene"), "issue": str(item.get("issue") or "")[:200]}
+              for item in previous_issues or [] if isinstance(item, dict)]
+    return {
+        "version": SPEC_VERSION,
+        "kind": KIND_NARRATION,
+        "source": SOURCE_SHORTFORM,
+        "outputs": list(NARRATION_OUTPUTS),
+        "shortform_id": sf.id,
+        "voice": voice,
+        "script": script,
+        "scenes": scenes,
+        "total_seconds": narration_range([scene["narration"] for scene in scenes]),
+        "script_key": script_key,
+        "script_approved_at": approved,  # 승인 ② 시각 표식(app/shortform/narration.approved_stamp)
+        "attempt": int(attempt),
+        "previous_issues": issues if attempt > 1 else [],
+        "chain": chain,
+    }
+
+
+def narration_feed_fields(spec: dict) -> dict:
+    """목소리 먼저 요청의 피드 항목에 더할 칸(영상 주소 없음)."""
+    scenes = [{key: scene[key] for key in ("n", "text", "narration", "script_from", "script_until") if key in scene}
+              for scene in spec.get("scenes") or []]
+    return {
+        "kind": KIND_NARRATION,
+        "source": SOURCE_SHORTFORM,
+        "follow": "strict",
+        "instructions": f"{NARRATION_INSTRUCTIONS}. {SHORTFORM_VOICE_NOTE}",
+        "reading": list(NARRATION_READING),
+        "outputs": list(NARRATION_OUTPUTS),
+        "formats": list(NARRATION_FORMATS),
+        "voice": spec.get("voice") or SHORTFORM_DEFAULT_VOICE,
+        "script": spec.get("script") or "",
+        "scenes": scenes,
+        "total_seconds": dict(spec.get("total_seconds") or {}),
+        "attempt": int(spec.get("attempt") or 1),
+        "max_attempts": NARRATION_MAX_ATTEMPTS,
+        "previous_issues": list(spec.get("previous_issues") or []),
+    }
+
+
+def is_narration(spec: dict | None) -> bool:
+    return kind_of(spec) == KIND_NARRATION
 
 
 def media_refs(spec: dict | None) -> set[int]:

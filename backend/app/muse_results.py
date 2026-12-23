@@ -12,6 +12,10 @@
 - 로그에는 request_id·variant·크기만 남긴다(열쇠·파일 이름·내용은 남기지 않는다).
 - 3단계: 선택 칸 `notes`(뮤즈가 바꾼 점, 500자까지, 넘으면 400). 요청에 최근 것만 저장하고 로그에는 남기지 않는다.
 - 12-21 #95: 숏폼 목소리 요청(글 없음, shortform_id)도 같은 길로 받는다(with_voice만, 길이는 원본과 ±0.5초).
+- 12-23 #122: 숏폼 목소리 먼저(kind=narration)는 narration 칸 하나만 받는다. 영상이 아니라 소리 파일(m4a·mp3·wav, 소리가 든 mp4)이고
+  ffprobe로 실제 내용을 본다(소리 스트림이 없으면 422). 길이 ±0.5초 규칙은 쓰지 않는다(영상이 목소리에 맞춰진다).
+  받으면 요청은 done이 아니라 received(워커가 검사, app/shortform/narration.py). 같은 편의 가장 최근 목소리 먼저 요청이고
+  낡지 않았을 때만 받는다(대본을 고쳤거나 대본 단계로 돌아갔으면 404, 취소된 요청과 같다).
 """
 
 import json
@@ -53,7 +57,13 @@ REQUEST_ID_MAX = 2 ** 31 - 1  # 이보다 큰 id는 없다(Postgres integer). �
 RECEIVABLE = (models.MUSE_TAKEN, models.MUSE_DONE)
 TOO_LARGE = "파일을 하나씩 올려 주세요(요청 한 번에 95MB까지)"
 VIDEO_FORMATS = {"mov", "mp4", "m4a", "3gp", "3g2", "mj2"}  # ffprobe format_name "mov,mp4,m4a,3gp,3g2,mj2"
-VARIANT_LABELS = {"with_subs": "뮤즈 영상", "no_subs": "예전 자막 없는 판", "with_voice": "목소리 입힌 영상"}
+VARIANT_LABELS = {"with_subs": "뮤즈 영상", "no_subs": "예전 자막 없는 판", "with_voice": "목소리 입힌 영상",
+                  "narration": "목소리 먼저 받은 소리"}
+AUDIO_VARIANTS = ("narration",)  # 영상이 아니라 소리 파일을 받는 칸(#122)
+# ffprobe format_name → 저장할 확장자. mov 계열(m4a·mp4)은 영상 트랙이 있으면 mp4, 없으면 m4a로 둔다
+AUDIO_FORMATS = {"mp3": "mp3", "wav": "wav"}
+AUDIO_CODECS = ("aac", "mp3")  # 그 밖에 pcm_*(wav)
+AUDIO_TYPES = {".m4a": "audio/mp4", ".mp3": "audio/mpeg", ".wav": "audio/wav"}
 
 
 class UploadRejected(Exception):
@@ -217,6 +227,7 @@ class _Checked:
     seconds: float
     width: int
     height: int
+    ext: str = "mp4"  # 저장할 확장자(소리 칸은 m4a·mp3·wav·mp4)
 
 
 def _check_video(path: Path, ffprobe: str) -> _Checked:
@@ -259,6 +270,51 @@ def _check_video(path: Path, ffprobe: str) -> _Checked:
     return _Checked(round(seconds, 2), int(videos[0].get("width") or 0), int(videos[0].get("height") or 0))
 
 
+def _check_audio(path: Path, ffprobe: str) -> _Checked:
+    """소리 파일(#122 narration): m4a·mp4(mov 계열)·mp3·wav, 소리 스트림이 aac·mp3·pcm, 120초 이하. 확장자가 아니라 ffprobe가 본
+    실제 내용으로 가른다. mp4에 영상 트랙이 있어도 받는다(소리만 쓴다). 아니면 UploadRejected(422, 짧은 까닭)."""
+    try:
+        proc = subprocess.run(
+            [ffprobe, "-v", "error", "-protocol_whitelist", "file", "-format_whitelist", "mov,mp3,wav", "-show_entries",
+             "stream=codec_type,codec_name:stream_disposition=attached_pic:format=format_name,duration",
+             "-of", "json", str(path)],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
+        )
+    except (OSError, subprocess.SubprocessError, ValueError):
+        raise UploadRejected(422, "소리 파일을 읽지 못했어요")
+    if proc.returncode != 0:
+        raise UploadRejected(422, "소리 파일을 읽지 못했어요")
+    try:
+        data = json.loads(proc.stdout or "{}")
+    except ValueError:
+        raise UploadRejected(422, "소리 파일을 읽지 못했어요")
+    fmt = data.get("format") or {}
+    names = set(str(fmt.get("format_name") or "").split(","))
+    streams = data.get("streams") or []
+    audios = [s for s in streams if s.get("codec_type") == "audio"]
+    videos = [s for s in streams if s.get("codec_type") == "video" and not (s.get("disposition") or {}).get("attached_pic")]
+    if names & VIDEO_FORMATS:
+        ext = "mp4" if videos else "m4a"
+    else:
+        ext = next((AUDIO_FORMATS[name] for name in names if name in AUDIO_FORMATS), "")
+    if not ext:
+        raise UploadRejected(422, "m4a·mp3·wav(또는 소리가 든 mp4) 파일이 아니에요")
+    if not audios:
+        raise UploadRejected(422, "소리 트랙이 없어요")
+    codec = str(audios[0].get("codec_name") or "")
+    if codec not in AUDIO_CODECS and not codec.startswith("pcm_"):
+        raise UploadRejected(422, "소리가 aac·mp3·wav(pcm)가 아니에요")
+    try:
+        seconds = float(fmt.get("duration") or 0)
+    except ValueError:
+        seconds = 0.0
+    if seconds <= 0:
+        raise UploadRejected(422, "소리 길이를 읽지 못했어요")
+    if seconds > MAX_SECONDS:
+        raise UploadRejected(422, f"소리가 {MAX_SECONDS:.0f}초보다 길어요")
+    return _Checked(round(seconds, 2), 0, 0, ext)
+
+
 def _check_all(body: _Body) -> dict[str, _Checked]:
     ffprobe = ffprobe_bin()
     if ffprobe is None:
@@ -268,7 +324,8 @@ def _check_all(body: _Body) -> dict[str, _Checked]:
         if variant not in body.files:
             continue
         try:
-            checked[variant] = _check_video(body.files[variant].path, ffprobe)
+            check = _check_audio if variant in AUDIO_VARIANTS else _check_video
+            checked[variant] = check(body.files[variant].path, ffprobe)
         except UploadRejected as error:
             problems.append(f"{variant}: {error.detail}")
     if problems:
@@ -285,8 +342,19 @@ def _bearer_owner(request: Request) -> tuple[str, int] | None:
 
 
 def _receivable(session: Session, request_id: int, owner_id: int, *, lock: bool = False) -> models.MuseRequest | None:
-    item = session.get(models.MuseRequest, request_id, with_for_update=lock)
-    if item is None or item.owner_id != owner_id or item.status not in RECEIVABLE:
+    if lock:
+        # 목소리 먼저(#122)는 [다시 맡기기]·검사와 같은 차례(숏폼 → 요청)로 잠근다: 새로 맡기는 중에 앞 요청 결과가 끼어들지 않게
+        peek = session.get(models.MuseRequest, request_id)
+        if peek is not None and peek.shortform_id is not None and muse_spec.is_narration(peek.spec):
+            session.get(models.Shortform, peek.shortform_id, with_for_update=True, populate_existing=True)
+    item = session.get(models.MuseRequest, request_id, with_for_update=lock, populate_existing=lock)
+    if item is None or item.owner_id != owner_id:
+        return None
+    if item.shortform_id is not None and muse_spec.is_narration(item.spec):  # 숏폼 목소리 먼저(#122)
+        from app.shortform import narration
+
+        return item if narration.receivable(session, item, owner_id) else None
+    if item.status not in RECEIVABLE:
         return None
     if item.shortform_id is not None:  # 숏폼 목소리 요청(12-21 #95): 숏폼 주인 = 열쇠 주인. 영상을 다시 만들었어도 받는다(화면이 result_stale로 알린다)
         sf = session.get(models.Shortform, item.shortform_id)
@@ -309,6 +377,8 @@ def _check_kind(spec: dict | None, body: _Body, checked: dict[str, _Checked]) ->
     allowed = muse_spec.expected_variants(spec)
     wrong = [name for name in body.files if name not in allowed]
     if wrong:
+        if muse_spec.is_narration(spec) or set(wrong) & set(AUDIO_VARIANTS):  # 목소리 먼저(#122) 칸이 섞이면 422
+            raise UploadRejected(422, f"이 요청에는 {' 또는 '.join(allowed)} 칸만 올릴 수 있어요")
         raise UploadRejected(400, f"이 요청에는 {' 또는 '.join(allowed)} 영상만 올릴 수 있어요")
     if checked and muse_spec.kind_of(spec) == muse_spec.KIND_VOICE:
         expected = float(spec.get("video_seconds") or 0)
@@ -349,7 +419,7 @@ def _store(request_id: int, owner_id: int, body: _Body, checked: dict[str, _Chec
                 if variant not in checked:
                     continue
                 received, info = body.files[variant], checked[variant]
-                relative = f"{request_dir(request_id)}/{variant}-{uuid.uuid4().hex}.mp4"
+                relative = f"{request_dir(request_id)}/{variant}-{uuid.uuid4().hex}.{info.ext}"
                 received.path.replace(root / relative)
                 moved.append(root / relative)
                 row = existing.get(variant)
@@ -363,7 +433,8 @@ def _store(request_id: int, owner_id: int, body: _Body, checked: dict[str, _Chec
                 row.filename, row.size_bytes = relative, received.size
                 row.seconds, row.width, row.height = info.seconds, info.width, info.height
                 rows.append(row)
-            item.status = models.MUSE_DONE
+            # 목소리 먼저(#122)는 워커가 검사한다(received → checking → done). 검사 중에 같은 칸이 다시 오면 다시 검사한다
+            item.status = models.MUSE_RECEIVED if muse_spec.is_narration(item.spec) else models.MUSE_DONE
             # 같은 칸을 다시 받아도(이미 done) 요청 시각을 새로 한다: 화면 "받은 시각"이 교체를 따라가게(목록 순서는 id 기준이라 바뀌지 않음)
             item.updated_at = muse._now()
             if notes is not None:  # 최근 것만 남긴다
@@ -442,7 +513,7 @@ async def receive_results(request: Request):
             raise UploadRejected(400, "request_id(피드 항목 id)가 필요해요")
         notes = _notes(body)
         if not any(item.size > 0 for item in body.files.values()):
-            raise UploadRejected(400, "with_subs(목소리 요청은 with_voice) 영상을 하나 이상 올려 주세요")
+            raise UploadRejected(400, "with_subs(목소리 요청은 with_voice, 목소리 먼저 요청은 narration) 파일을 하나 이상 올려 주세요")
         for variant in [name for name, item in body.files.items() if item.size == 0]:  # 빈 칸은 안 보낸 것으로
             body.files.pop(variant).path.unlink(missing_ok=True)
         # 숫자 10자리 이하·2^31-1 이하만(문자·음수·너무 큰 수는 없는 요청과 같은 404)
@@ -478,8 +549,9 @@ def result_file(result_id: int, download: int = 0, user: models.User = Depends(c
     if not row.filename or not _inside(root, path) or not path.is_file():
         return JSONResponse({"detail": muse.NOT_FOUND}, status_code=404)
     headers = {"Cache-Control": "private, no-store"}
+    media_type = AUDIO_TYPES.get(path.suffix.lower(), "video/mp4")  # 소리 칸(#122)만 소리 형식, 영상은 예전 그대로
     if download:
-        return FileResponse(path, media_type="video/mp4", headers=headers,
-                            filename=f"muse-{row.request_id}-{row.variant}.mp4")
-    return FileResponse(path, media_type="video/mp4", headers=headers)
+        return FileResponse(path, media_type=media_type, headers=headers,
+                            filename=f"muse-{row.request_id}-{row.variant}{path.suffix.lower() or '.mp4'}")
+    return FileResponse(path, media_type=media_type, headers=headers)
 

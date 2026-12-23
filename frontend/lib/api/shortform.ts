@@ -182,6 +182,51 @@ export type ShortformVoiceOptions = {
   warning?: string;
 };
 
+type NarrationIssue = { scene: number | null; issue: string };
+
+/** 목소리 먼저(12-23 #122, 한 편 보기에서 주인에게만). 서버 app/shortform/narration.view */
+export type ShortformNarration = {
+  state: "none" | "waiting" | "making" | "checking" | "retrying" | "accepted" | "needs_human" | "stale" | "cancelled";
+  label: string;
+  /** 진행 중(화면이 다시 읽는다) */
+  busy: boolean;
+  request_id: number | null;
+  /** 뮤즈 요청 상태(waiting·taken …) */
+  status: string;
+  attempt: number;
+  max_attempts: number;
+  /** 다시 부탁한 까닭 또는 검사에서 걸린 곳 */
+  issues: NarrationIssue[];
+  note: string;
+  voice: string;
+  /** 받아 둔 목소리(통과한 것, 사람 확인이면 가장 나은 것) */
+  candidate: {
+    request_id: number;
+    result_id: number | null;
+    attempt: number;
+    seconds: number;
+    in_use: boolean;
+    can_use: boolean;
+    /** [이 목소리 쓰기]가 직접 올린 목소리를 바꾸는가 */
+    replaces_upload: boolean;
+    blocked: string;
+    /** 60초를 넘은 목소리 알림(막지는 않는다) */
+    length_note: string;
+    issues: NarrationIssue[];
+  } | null;
+  voice_outdated: boolean;
+  connected: boolean;
+  /** 맡길 수 없는 까닭. 비면 맡길 수 있다 */
+  can_entrust: string;
+  /** "승인하면 목소리도 바로 맡기기"의 기본값(지난 선택. 쓸 목소리가 이미 있으면 꺼짐) */
+  auto_default: boolean;
+  /** 대본을 자연스럽게 읽으면 걸리는 시간(어림)과 숏폼 목표 길이 */
+  estimate_seconds: number;
+  target_seconds: number;
+  /** 승인하면서 맡기다 실패한 까닭 */
+  entrust_note: string;
+};
+
 /** 뮤즈 목소리(12-21 #95, 한 편 보기에서 주인에게만. 목록·다른 사람 것은 null). 클립과 같은 뮤즈 요청·결과다. */
 export type ShortformMuseVoice = {
   /** 가장 최근 요청(취소 포함) */
@@ -238,6 +283,7 @@ export type Shortform = {
   created_at: string;
   updated_at: string;
   muse_voice?: ShortformMuseVoice | null;
+  narration?: ShortformNarration | null;
 };
 
 export type ShortformUsage = {
@@ -294,7 +340,9 @@ export const shortformApi = {
   /** [다시 조사](대본 확인에서 조사부터, 0원) */
   research: (sf: Shortform) => request<Shortform>(`/shortforms/${sf.id}/research`, json("POST", base(sf))),
   /** 승인 ② */
-  approveScript: (sf: Shortform) => request<Shortform>(`/shortforms/${sf.id}/approve-script`, json("POST", base(sf))),
+  /** 승인 ②. museNarration은 "승인하면 목소리도 바로 맡기기"(체크가 숨겨졌으면 보내지 않는다) */
+  approveScript: (sf: Shortform, museNarration?: boolean) =>
+    request<Shortform>(`/shortforms/${sf.id}/approve-script`, json("POST", { ...base(sf), muse_narration: museNarration })),
   /** [문장 고치기]: 코드 대조만 다시(AI 호출 없음). 승인 ② 뒤면 대본 확인으로 돌아간다 */
   editSceneText: (sf: Shortform, n: number, text: string) =>
     request<Shortform>(`/shortforms/${sf.id}/scenes/${n}/text`, json("POST", { ...base(sf), text })),
@@ -309,6 +357,14 @@ export const shortformApi = {
   /** [뮤즈에게 목소리 입히기](voice를 비우면 지난번 목소리). 숏폼 상태는 바뀌지 않는다 */
   museVoice: (sf: Shortform, voice: string, note = "") =>
     request<Shortform>(`/shortforms/${sf.id}/muse-voice`, json("POST", { ...base(sf), voice, note })),
+  /** 목소리 먼저(#122): 맡기기·취소·받은 목소리 쓰기 */
+  narration: {
+    entrust: (sf: Shortform, voice: string, note = "") =>
+      request<Shortform>(`/shortforms/${sf.id}/narration`, json("POST", { ...base(sf), voice, note })),
+    cancel: (sf: Shortform) => request<Shortform>(`/shortforms/${sf.id}/narration/cancel`, json("POST")),
+    use: (sf: Shortform) => request<Shortform>(`/shortforms/${sf.id}/narration/use`, json("POST", base(sf))),
+    audioUrl: (got: { result_id: number | null; seconds: number }) => `/api/muse/results/${got.result_id}/file?v=${got.seconds}`,
+  },
   /** 승인 ③ */
   approveFinal: (sf: Shortform) => request<Shortform>(`/shortforms/${sf.id}/approve-final`, json("POST", base(sf))),
   /** [그림·목소리로 돌아가기](#110): 영상 확인 → 그림·목소리 고르기. 승인 ③만 풀리고 예전 영상을 비운다. 완성된 편은 409 */
