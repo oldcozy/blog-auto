@@ -338,7 +338,11 @@ function VoiceCard({ sf, canEdit, busy, run, usage, mode, setMode }: StepProps &
           </p>
         </>
       )}
-      {pending && <p className="hint">올린 목소리: {voice.name || "파일"} · [영상 만들기]를 누르면 대본에 맞춰요.</p>}
+      {pending && (
+        <p className="hint">
+          {voice.muse_request_id ? "받은 목소리" : "올린 목소리"}: {voice.name || "파일"} · [영상 만들기]를 누르면 대본에 맞춰요.
+        </p>
+      )}
       {voice.note && <p className="hint">{voice.note}</p>}
       {voice.warning && sf.status === "voice_wait" && voice.warning !== sf.error && (
         <p className="notice warn" role="alert">
@@ -363,7 +367,7 @@ function VoiceCard({ sf, canEdit, busy, run, usage, mode, setMode }: StepProps &
             </Button>
           )}
           {(sf.has_voice || pending) && (
-            <ConfirmButton label="목소리 빼기" what="올린 목소리 파일이 지워져요." disabled={busy} onConfirm={() => run(() => shortformApi.voice.remove(sf))} />
+            <ConfirmButton label="목소리 빼기" what={voice.muse_request_id ? "뮤즈에게 받은 목소리를 빼요." : "올린 목소리 파일이 지워져요."} disabled={busy} onConfirm={() => run(() => shortformApi.voice.remove(sf))} />
           )}
         </div>
       )}
@@ -391,7 +395,8 @@ export function VisualStep(props: StepProps) {
   // 영상 확인 상태에서는 읽기 전용으로 연다(그림 크게 보기만). 고치려면 [그림·목소리로 돌아가 고치기](이슈 #112)
   const lookOnly = sf.status === "final_review";
   const canEdit = props.canEdit && !lookOnly;
-  const savedMode = (sf.options.voice?.mode ?? "upload") as VoiceMode;
+  const received = sf.narration?.reuse === "received"; // 받아 두기만 한 목소리: [영상 만들기]를 누르면 서버가 꽂는다(#136)
+  const savedMode: VoiceMode = received ? "upload" : (sf.options.voice?.mode ?? "upload");
   const [mode, setMode] = useState<VoiceMode>(savedMode);
   useEffect(() => setMode(savedMode), [savedMode]);
   const savedMotion = sf.motion?.on ?? true;
@@ -440,7 +445,7 @@ export function VisualStep(props: StepProps) {
     );
   }
 
-  const voiceReady = mode !== "upload" || sf.has_voice || Boolean(sf.options.voice?.source);
+  const voiceReady = mode !== "upload" || sf.has_voice || Boolean(sf.options.voice?.source) || received;
   const noneBlocked = mode === "none" && (sf.has_voice || Boolean(sf.options.voice?.source));
   const canRender = sf.status === "voice_wait" && canEdit;
 

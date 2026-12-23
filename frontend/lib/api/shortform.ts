@@ -180,6 +180,8 @@ export type ShortformVoiceOptions = {
   note?: string;
   /** 녹음이 대본과 많이 다를 때 경고 문구 */
   warning?: string;
+  /** 뮤즈에게 받은 목소리면 그 요청 */
+  muse_request_id?: number;
 };
 
 type NarrationIssue = { scene: number | null; issue: string };
@@ -199,7 +201,9 @@ export type ShortformNarration = {
   issues: NarrationIssue[];
   note: string;
   voice: string;
-  /** 받아 둔 목소리(통과한 것, 사람 확인이면 가장 나은 것) */
+  /** 다시 맡기지 않아도 되는 목소리(#136): 직접 올린 것 · 꽂혀 있는 뮤즈 목소리 · 뮤즈가 만드는 중 · 받아 둔 것. 비면 없음 */
+  reuse: "" | "uploaded" | "in_use" | "coming" | "received";
+  /** 받아 둔 목소리(통과한 것, 사람 확인이면 가장 나은 것, 없으면 예전 방식 목소리 판) */
   candidate: {
     request_id: number;
     result_id: number | null;
