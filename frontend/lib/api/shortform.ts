@@ -243,6 +243,24 @@ export type ShortformMuseVoice = {
   last: string;
 };
 
+/** 그림 움직임(이슈 #128, 한 편 보기에만). 서버 app/shortform/motion.view */
+export type ShortformMotion = {
+  /** [그림에 움직임 넣기]: 이 편에서 고른 값, 없으면 지난 선택(처음은 켬) */
+  on: boolean;
+  /** 노트북 움직임 프로그램이 켜져 있는가 */
+  agent_online: boolean;
+  /** memory: 켜져 있지만 노트북 메모리가 모자라 기다림 */
+  agent_state: "on" | "memory" | "off";
+  /** 지금 장면을 움직이게 만드는 중 */
+  working: boolean;
+  done: number;
+  total: number;
+  eta_seconds: number;
+  /** 확대 방식으로 만든 까닭(프로그램 꺼짐·시간 넘음 등). 없으면 빈 값 */
+  note: string;
+  scenes: { n: number; state: "working" | "done" | "failed" | "off"; label: string; note: string }[];
+};
+
 export type Shortform = {
   id: number;
   status: ShortformStatus;
@@ -284,6 +302,7 @@ export type Shortform = {
   updated_at: string;
   muse_voice?: ShortformMuseVoice | null;
   narration?: ShortformNarration | null;
+  motion?: ShortformMotion | null;
 };
 
 export type ShortformUsage = {
@@ -351,9 +370,12 @@ export const shortformApi = {
     request<Shortform>(`/shortforms/${sf.id}/confirm`, json("POST", { ...base(sf), item_id: itemId, checked, url })),
   /** [다시 확인]: 코드 대조·색만 다시(0원) */
   recheck: (sf: Shortform) => request<Shortform>(`/shortforms/${sf.id}/recheck`, json("POST", base(sf))),
-  /** [영상 만들기] */
-  render: (sf: Shortform, voiceMode: "upload" | "ai" | "none") =>
-    request<Shortform>(`/shortforms/${sf.id}/render`, json("POST", { ...base(sf), voice_mode: voiceMode })),
+  /** [영상 만들기]. motion은 "그림에 움직임 넣기"(이슈 #128) */
+  render: (sf: Shortform, voiceMode: "upload" | "ai" | "none", motion?: boolean) =>
+    request<Shortform>(`/shortforms/${sf.id}/render`, json("POST", { ...base(sf), voice_mode: voiceMode, motion })),
+  /** 영상 확인에서 고른 장면의 [움직임 다시](redo)·[움직임 빼기](off). 영상을 한 번 다시 만든다 */
+  changeMotion: (sf: Shortform, redo: number[], off: number[]) =>
+    request<Shortform>(`/shortforms/${sf.id}/motion`, json("POST", { ...base(sf), redo, off })),
   /** [뮤즈에게 목소리 입히기](voice를 비우면 지난번 목소리). 숏폼 상태는 바뀌지 않는다 */
   museVoice: (sf: Shortform, voice: string, note = "") =>
     request<Shortform>(`/shortforms/${sf.id}/muse-voice`, json("POST", { ...base(sf), voice, note })),

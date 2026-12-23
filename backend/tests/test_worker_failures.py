@@ -318,7 +318,7 @@ def test_pause_keeps_sending_login_reminders(monkeypatch):
     monkeypatch.setattr(worker, "BEAT_SECONDS", 0.01)
     monkeypatch.setattr(worker, "REMINDER_SECONDS", 0.02)
     monkeypatch.setattr(worker, "_last_reminder", float("-inf"))
-    worker._pause(0.2, "한도 초과로 쉬는 중")
+    worker._pause(1.0, "한도 초과로 쉬는 중")  # CI가 잠깐 느려도 여러 번 돌 만큼
     assert len(calls) >= 2  # 쉬기 시작할 때 한 번으로 끝나지 않고 간격마다 다시 본다
 
 
@@ -336,6 +336,6 @@ def test_reminder_error_does_not_end_pause(monkeypatch, beats):
     monkeypatch.setattr(worker, "BEAT_SECONDS", 0.01)
     monkeypatch.setattr(worker, "REMINDER_SECONDS", 0)
     started = time.monotonic()
-    worker._pause(0.05, "쉬는 중")
+    worker._pause(1.0, "쉬는 중")  # CI가 잠깐 느려도 여러 번 돌 만큼
     # 재알림이 실패해도 쉬는 시간을 다 채운다(일찍 깨면 한도가 안 풀린 Codex를 다시 부른다)
-    assert time.monotonic() - started >= 0.05 and len(beats) >= 3
+    assert time.monotonic() - started >= 1.0 and len(beats) >= 3

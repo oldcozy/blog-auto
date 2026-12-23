@@ -20,7 +20,7 @@ from app.config import get_settings
 from app.timeutil import as_utc, now
 
 # 로그인 잠금을 거치지 않는 PC 실행기 경로(연결기는 계정 쿠키가 없다). 대신 authenticate_agent가 지킨다
-AGENT_PATHS = ("/api/trials/agent/", "/api/reviews/agent/")
+AGENT_PATHS = ("/api/trials/agent/", "/api/reviews/agent/", "/api/motion/agent/")
 NO_PROFILE = "Aside 프로필이 연결되지 않았어요. 관리자에게 요청하세요"
 # 연결기 heartbeat가 이 시간 안에 왔으면 '연결됨'. 연결기는 쉴 때 6초마다(작업 중 10초마다) 보내고 일시 오류면 최대 10초 뒤 다시 보낸다.
 # 예전 30초는 요청 1~2번 실패(시간 초과 15초 포함)로도 '연결 안 됨'이 깜박였다(2026-11-19 서버)
