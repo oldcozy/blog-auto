@@ -1127,8 +1127,13 @@ def plan_image_bytes(path) -> bytes:
 
 
 def _claude_with_image(prompt: str, image: bytes, timeout: float | None = None) -> str:
-    """그림 한 장 + 지시문을 Claude Code CLI로 보낸다. 도구는 그대로 끈 채(파일을 읽게 하지 않고) 그림을 메시지 안에
-    base64로 넣는다(--input-format stream-json). 실패는 claude_code.ClaudeError 계열(로그인·한도는 그대로 올린다)."""
+    """그림 한 장 + 지시문을 Claude Code CLI로 보낸다(claude_parts). 실패는 claude_code.ClaudeError 계열(로그인·한도는 그대로 올린다)."""
+    return claude_parts([image, prompt], ANNOTATION_SYSTEM_PROMPT, min(ANNOTATION_TIMEOUT, timeout or ANNOTATION_TIMEOUT))
+
+
+def claude_parts(parts: list, system_prompt: str, timeout: float) -> str:
+    """글(str)과 그림(JPEG bytes)을 적힌 차례대로 한 메시지에 담아 Claude Code CLI로 보낸다. 도구는 그대로 끈 채(파일을 읽게 하지
+    않고) 그림을 base64로 넣는다(--input-format stream-json). 답 글자만 돌려준다. 실패는 claude_code.ClaudeError 계열."""
     import base64
     import shutil
     import subprocess
@@ -1143,16 +1148,17 @@ def _claude_with_image(prompt: str, image: bytes, timeout: float | None = None) 
     exe = shutil.which(settings.claude_bin)
     if exe is None:
         raise claude_code.ClaudeError("서버에 Claude Code가 설치되어 있지 않아요. 서버 이미지를 새로 만들어야 해요.")
-    cmd = claude_code.command(exe, settings.clip_claude_model, ANNOTATION_SYSTEM_PROMPT)
+    cmd = claude_code.command(exe, settings.clip_claude_model, system_prompt)
     at = cmd.index("--output-format")
     cmd[at + 1] = "stream-json"
     cmd += ["--input-format", "stream-json", "--verbose"]
-    message = {"type": "user", "message": {"role": "user", "content": [
-        {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
-                                     "data": base64.b64encode(image).decode("ascii")}},
-        {"type": "text", "text": prompt},
-    ]}}
-    timeout = max(1, round(min(settings.clip_claude_timeout_seconds, ANNOTATION_TIMEOUT, timeout or ANNOTATION_TIMEOUT)))
+    content = [
+        {"type": "text", "text": part} if isinstance(part, str) else
+        {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": base64.b64encode(part).decode("ascii")}}
+        for part in parts
+    ]
+    message = {"type": "user", "message": {"role": "user", "content": content}}
+    timeout = max(1, round(min(settings.clip_claude_timeout_seconds, timeout)))
     with tempfile.TemporaryDirectory(prefix="claude-") as tmp:
         try:
             proc = subprocess.run(cmd, input=json.dumps(message, ensure_ascii=False) + "\n", capture_output=True,
