@@ -21,7 +21,7 @@ import math
 import re
 
 VERSION = 1
-ENGINE = "1"  # 같은 레시피의 그림이 눈에 띄게 달라지는 엔진 변경 때 올린다(해시가 바뀌어 다시 그린다)
+ENGINE = "2"  # 같은 레시피의 그림이 눈에 띄게 달라지는 엔진 변경 때 올린다(해시가 바뀌어 다시 그린다)
 MAX_EFFECTS = 8
 MAX_PATH = 40
 MAX_ITEMS = 16
@@ -118,7 +118,9 @@ EFFECTS = {
         "count": num(4, 60, 36, "개수"),
         "size": num(0.003, 0.05, 0.012, "알갱이 반지름(그림 폭 비율)"),
         "hop": num(0, 1, 0.4, "통통 튀는 정도")}},
-    "move": {"text": "차·배 같은 물체를 오려 path를 따라 옮김. path의 너비가 원근(가까우면 넓게)이 되어 크기·빠르기가 따라간다",
+    "move": {"text": "차·배 같은 물체를 오려 path를 따라 옮김. path의 너비가 원근(가까우면 넓게)이 되어 크기·빠르기가 따라간다. "
+                     "한 길의 물체는 모두 move 하나의 items에 담는다(차마다·차선마다 move를 만들지 말 것. 반대로 가는 차는 dir:-1). "
+                     "바닥의 그림자와 전조등 빛은 알아서 따라가고 지워지니 box는 물체에 맞춘다",
              "need": ("path",), "area": ("path",), "params": {
                  "items": other("items", "물체 1~16개(꼭). {\"box\":[x0,y0,x1,y1], \"dir\":1 또는 -1(path 거꾸로)}"),
                  "distance": num(0.05, 6, 1.0, "장면 동안 가는 거리(그 자리 path 너비의 배수)"),
@@ -137,7 +139,10 @@ CAMERA = {
 
 
 def _is_num(value):
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    try:
+        return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    except OverflowError:  # 실수로 바꿀 수 없을 만큼 큰 정수
+        return False
 
 
 def _clamp(value, lo, hi):
@@ -401,8 +406,9 @@ def glsl_problems(code):
     if len(code) > GLSL_MAX:
         return [f"custom.glsl: {len(code)}자예요. {GLSL_MAX}자까지예요"]
     out = []
-    bare = re.sub(r"/\*.*?\*/", " ", code, flags=re.S)
-    bare = re.sub(r"//[^\n]*", " ", bare)
+    bare = strip_comments(code)
+    if "/*" in bare or "\\\n" in code:  # 닫히지 않은 주석, 줄 잇기(\)는 드라이버마다 다르게 읽는다
+        out.append("custom.glsl: 닫히지 않은 /* 와 줄 끝의 \\는 쓸 수 없어요")
     strange = sorted({c for c in bare if not (c in "\n\t " or "!" <= c <= "~") or c in "#\\\"'`@$"})
     if strange:
         out.append("custom.glsl: 쓸 수 없는 글자 " + " ".join(repr(c) for c in strange[:5]))
@@ -457,6 +463,23 @@ def glsl_problems(code):
     return out
 
 
+def _spread(effect):
+    """move·lift가 옮기는 가장 큰 물체의 넓이(그림 비율)."""
+    if effect["type"] == "move":
+        boxes = [item["box"] for item in effect["items"]]
+    elif effect.get("box"):
+        boxes = [effect["box"]]
+    else:
+        xs, ys = zip(*effect["polygon"])
+        boxes = [[min(xs), min(ys), max(xs), max(ys)]]
+    return max((b[2] - b[0]) * (b[3] - b[1]) for b in boxes)
+
+
+def strip_comments(code):
+    """주석을 앞에서부터 한 번에 지운다(줄 번호는 그대로). GLSL이 읽는 순서와 같아야, 주석처럼 보이게 숨긴 코드가 드러난다."""
+    return re.sub(r"//[^\n]*|/\*.*?\*/", lambda m: " " + "\n" * m.group().count("\n"), code, flags=re.S)
+
+
 def check(recipe):
     """(고친 레시피 또는 None, 고칠 점, 알림). 범위를 조금 벗어난 숫자는 맞추고 알림에 적는다."""
     c = _Check()
@@ -480,8 +503,13 @@ def check(recipe):
     for kind in ONCE:
         if kinds.count(kind) > 1:
             c.bad("effects", f"{kind}는 한 장면에 하나만 돼요")
-    if kinds.count("move") + kinds.count("lift") > SPRITE_MAX:
-        c.bad("effects", f"move와 lift는 합쳐서 {SPRITE_MAX}개까지예요")
+    lifted = [e for e in out["effects"] if e["type"] in ("move", "lift")]
+    if len(lifted) > SPRITE_MAX:
+        # 버리지 않고 큰 물체부터 남긴다. 한 효과 때문에 레시피를 통째로 다시 쓰게 하지 않는다
+        small = sorted(lifted, key=_spread)[:-SPRITE_MAX]
+        out["effects"] = [e for e in out["effects"] if not any(e is s for s in small)]
+        c.warnings.append(f"move와 lift는 합쳐서 {SPRITE_MAX}개까지라 작은 것 {len(small)}개를 뺐어요. "
+                          "같은 길의 물체는 move 하나의 items에 모두 담을 수 있어요")
     custom = recipe.get("custom")
     if custom is not None:
         code = custom.get("glsl") if isinstance(custom, dict) else None
@@ -554,7 +582,7 @@ def describe():
             "color={\"light\":[낮음,높음],\"sat\":[..],\"hue\":[도,도],\"soft\":0.06}. 여러 개를 같이 쓰면 겹치는 곳만.",
             "behind: 효과를 가리는 앞쪽 물체의 자리 하나 또는 목록(예: 물 위로 나온 밝은 돌 {\"color\":{\"light\":[0.35,1]}}).",
             "모든 효과 공통: " + ", ".join(line(k, r) for k, r in COMMON.items()),
-            f"effects(최대 {MAX_EFFECTS}개):"]
+            f"effects(최대 {MAX_EFFECTS}개. move와 lift는 합쳐서 {SPRITE_MAX}개까지이고 넘으면 작은 것부터 빠진다):"]
     for name, spec in EFFECTS.items():
         area = "/".join(spec["area"])
         rows.append(f"- {name}: {spec['text']}." + (f" 자리: {area}{'' if spec['need'] else '(없어도 됨)'}." if area else "")
