@@ -463,6 +463,18 @@ def test_nul_and_very_long_errors_are_kept(client, program, claude, steady, monk
     program.post("heartbeat", json={"engine": "1\0" + "y" * 300})
 
 
+def test_program_waiting_for_memory_counts_as_off(client, program, claude, steady):
+    """프로그램은 켜져 있지만 메모리가 모자라 일을 받지 않음: 영상이 시간 상한(45분)까지 기다리지 않는다."""
+    shortform_id = _make(client, 1)
+    _start(client, shortform_id)
+    _silence(motion.GIVE_UP_SECONDS + 5)
+    program.post("heartbeat", json={"engine": "1", "state": "waiting_memory", "free_mb": 300})
+    worker.process_motion()
+    assert _states(shortform_id) == {1: "failed"}
+    program.beat()
+    assert _get(client, shortform_id)["motion"]["agent_online"] is True
+
+
 def test_unreadable_picture_fails_only_that_scene(client, program, claude, steady, monkeypatch):
     original = motion.source_jpeg
 

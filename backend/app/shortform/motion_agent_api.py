@@ -45,8 +45,9 @@ def _short(value, limit: int) -> str:
 class Heartbeat(BaseModel):
     protocol_version: int = 1
     engine: str = ""
+    state: str = ""  # idle | working | waiting_memory
 
-    @field_validator("engine", mode="before")
+    @field_validator("engine", "state", mode="before")
     @classmethod
     def _engine(cls, value):
         return _short(value, 40)
@@ -73,7 +74,10 @@ class Failure(Claimed):
 
 @router.post("/heartbeat")
 def heartbeat(data: Heartbeat, session: Session = Depends(get_session)) -> dict:
-    motion.touch(session, data.engine)
+    """노트북 메모리가 모자라 일을 받지 않고 있으면 연락으로 세지 않는다: 켜져 있다고 믿고 영상이 시간 상한까지 기다리지 않게(꺼진 것과
+    같이 4분 뒤 확대 방식)."""
+    if data.state != "waiting_memory":
+        motion.touch(session, data.engine)
     return {"ok": True}
 
 
