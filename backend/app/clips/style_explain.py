@@ -26,7 +26,7 @@ import json
 import logging
 import math
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFilter
@@ -710,6 +710,7 @@ class ExplainStyle(StoryStyle):
         self.look = look
         self.cap = caption_look(look)
         self.small_title, self.big_title = "", []  # 위 고정 제목 없음
+        self.accent: tuple | None = None  # 지금 그리는 장면의 강조 색(segment가 장면마다 정한다)
 
     def extra_seconds(self, index: int, count: int) -> float:
         return 0.0  # 끝 카드 없음(안내는 마지막 장면 위에 겹친다)
@@ -724,6 +725,8 @@ class ExplainStyle(StoryStyle):
         if current is not None:  # 낱말 강조(가라오케)는 숏폼에서 끈다. 켜면 해설형 그대로
             return super().chunk_png(text, out, scale, current)
         ink = self.cap.caption.scaled(scale)
+        if self.accent is not None:  # 숏폼: 장면마다 강조 색(app/shortform/accent.py)
+            ink = replace(ink, accent=self.accent)
         one = ink.sized(ink.size, max(ink.least, round(ONE_LINE_LEAST * scale)))
         words = " ".join(text.split("\n")).split()
         lines, face = richtext.fit_ink(text, one, TEXT_WIDTH, 1)
@@ -757,6 +760,7 @@ class ExplainStyle(StoryStyle):
     def segment(self, ffmpeg: str, job: SceneJob) -> list[str]:
         frames = scene_frames(job.scene.seconds)
         seconds = frames / FPS
+        self.accent = job.scene.accent
         loop = f"loop=loop={frames - 1}:size=1:start=0,setpts=N/{FPS}/TB"
         last_scene = job.index == job.count - 1
         captions_list = []  # (그림, 시작, 끝, 마지막까지)

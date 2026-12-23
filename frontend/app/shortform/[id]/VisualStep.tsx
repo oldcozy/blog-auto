@@ -4,12 +4,13 @@ import { useEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/Button";
 import { ConfirmButton } from "@/components/ui/ConfirmButton";
-import { SHORTFORM_LIMITS, SHORTFORM_UPLOAD, shortformApi, type Shortform, type ShortformAsset, type ShortformVisual } from "@/lib/api";
+import { SHORTFORM_LIMITS, SHORTFORM_UPLOAD, shortformApi, type Shortform, type ShortformAsset, type ShortformScene, type ShortformVisual } from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
 
 import css from "../shortform.module.css";
 import { VISUAL_KIND_LABEL, plainText, secondsLabel, shotLabel } from "../shortformText";
 import { aiFillable, aiImageApi, aiRedrawable, needsShotPlan, pendingImages } from "./aiImages";
+import { AccentPicker } from "./AccentPicker";
 import type { StepProps } from "./common";
 import { SceneViewer, thumbButtonClass, type ViewerItem } from "./SceneViewer";
 import { REOPEN_WHAT } from "./VideoStep";
@@ -95,10 +96,13 @@ function CardForm({ visual, busy, onSave, onClose }: { visual: ShortformVisual; 
   );
 }
 
-function SceneVisual({ sf, visual, text, editable, aiOn, busy, run, onError, onOpen }: {
+function SceneVisual({ sf, visual, text, scene, accentEditable, editable, aiOn, busy, run, onError, onOpen }: {
   sf: Shortform;
   visual: ShortformVisual;
   text: string;
+  scene?: ShortformScene;
+  /** 강조 색은 영상 확인에서도 바꿀 수 있다(바꾸면 영상을 다시 만든다) */
+  accentEditable: boolean;
   editable: boolean;
   /** AI 그림을 만들 수 있으면 true(서버 usage.image_off가 빔) */
   aiOn: boolean;
@@ -160,6 +164,7 @@ function SceneVisual({ sf, visual, text, editable, aiOn, busy, run, onError, onO
         <p className={css.sceneText} style={{ fontSize: 15 }}>
           {plainText(text)}
         </p>
+        {scene && <AccentPicker sf={sf} scene={scene} editable={accentEditable} busy={busy} run={run} />}
         {visual.card && (
           <p className="muted small" style={{ margin: "4px 0" }}>
             카드: {visual.card.main}
@@ -390,6 +395,8 @@ export function VisualStep(props: StepProps) {
   const fillable = aiFillable(sf).length;
   const redrawable = aiRedrawable(sf).length;
   const texts = new Map(sf.scenes.map((s) => [s.n, s.text]));
+  const scenesByN = new Map(sf.scenes.map((s) => [s.n, s]));
+  const accentEditable = props.canEdit && ASSET_EDIT.has(sf.status);
   const items = viewerItems(sf);
   const [viewing, setViewing] = useState<number | null>(null);
   const viewIndex = viewing === null ? -1 : items.findIndex((item) => item.n === viewing);
@@ -417,7 +424,7 @@ export function VisualStep(props: StepProps) {
           {sf.visuals
             .filter((v) => v.full_prompt)
             .map((v) => (
-              <SceneVisual key={v.n} sf={sf} visual={v} text={texts.get(v.n) ?? ""} editable={false} aiOn={false} busy={busy} run={run} onError={onError} onOpen={openViewer} />
+              <SceneVisual key={v.n} sf={sf} visual={v} text={texts.get(v.n) ?? ""} scene={scenesByN.get(v.n)} accentEditable={accentEditable} editable={false} aiOn={false} busy={busy} run={run} onError={onError} onOpen={openViewer} />
             ))}
         </ol>
         {viewer}
@@ -492,7 +499,7 @@ export function VisualStep(props: StepProps) {
         {items.length > 0 && <p className="hint">그림을 누르면 크게 볼 수 있어요.</p>}
         <ol className={css.sceneList}>
           {sf.visuals.map((v) => (
-            <SceneVisual key={v.n} sf={sf} visual={v} text={texts.get(v.n) ?? ""} editable={editable} aiOn={aiOn} busy={busy} run={run} onError={onError} onOpen={openViewer} />
+            <SceneVisual key={v.n} sf={sf} visual={v} text={texts.get(v.n) ?? ""} scene={scenesByN.get(v.n)} accentEditable={accentEditable} editable={editable} aiOn={aiOn} busy={busy} run={run} onError={onError} onOpen={openViewer} />
           ))}
         </ol>
         {viewer}

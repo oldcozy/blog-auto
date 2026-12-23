@@ -300,3 +300,45 @@
   padding-top: 12px;
   border-top: 1px solid var(--border);
 }
+
+/* 장면 강조 글자 색 고르기(이슈 #120): 작은 색 동그라미 6개 */
+.accentRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  margin: 4px 0;
+}
+
+.accentDots {
+  display: inline-flex;
+  gap: 10px;
+}
+
+.accentDot {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  box-shadow: 0 0 0 1px var(--border);
+  cursor: pointer;
+  position: relative;
+}
+
+/* 손가락으로 누르기 쉽게 눈에 보이는 동그라미보다 넓은 누름 자리 */
+.accentDot::after {
+  content: "";
+  position: absolute;
+  inset: -8px -4px;
+}
+
+.accentDot:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.accentOn {
+  border-color: var(--text);
+  box-shadow: 0 0 0 2px var(--surface, #fff), 0 0 0 4px var(--text);
+}

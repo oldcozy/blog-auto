@@ -32,6 +32,7 @@ from app.clips.scenes import (
     TOO_LONG_HEAD, SceneFitError, ends_sentence, limit_keywords, merge_pieces, plain_text, split_scene_text, tidy_breaks,
 )
 from app.config import get_settings
+from app.shortform import accent as accents
 
 # 주제는 분야를 정하지 않는다(12-21 사용자 결정). 제목 유형·사실 종류는 분야와 상관없는 일반 값이다
 ANGLES = ("myth", "fact", "why", "how")  # 오해 뒤집기 · 뜻밖의 사실 · ~한 이유 · 방법(설계 3-3)
@@ -424,6 +425,10 @@ def build_script_prompt(topic: str, title: str, angle: str, research_data: dict,
 - 첫 장면 첫 문장에서 바로 대상을 보여 주고 궁금증을 겁니다(인사·자기소개 없이). 마지막 장면은 한 문장으로 맺고 문장 끝(다·요·죠)으로 끝냅니다.
 {('- 첫 장면 글은 정확히 "' + opening + '"로 시작합니다.' + chr(10)) if opening else ''}{('- 마지막 장면 글은 정확히 "' + closing + '"로 끝냅니다.' + chr(10)) if closing else ''}- 자막 끊는 자리는 " / "로 표시할 수 있습니다. 핵심어 2~{KEYWORDS_MAX}개만 ==핵심어==로 감쌉니다(영상 전체에서).
 
+[강조 색] 장면마다 accent를 하나 고릅니다(그 장면의 ==핵심어== 자막 색). 장면 뜻에 맞게 고릅니다.
+{ACCENT_RULE}
+- 한 편에 2~4가지 색을 쓰고, 같은 색이 세 장면 넘게 이어지지 않게 합니다. 모르겠으면 key.
+
 [화면] 장면마다 visual을 정합니다. 화면 속 글자는 AI가 깨뜨리므로 숫자·연도·이름은 자막과 글자 카드로만 보여 줍니다.
 - visual.kind: {kinds}.
 - visual.action: Flow(Omni Flash) 영상 지시문 중 장면 부분을 영어로 1~2문장(무엇이 보이고 어떻게 움직이는지, 카메라 움직임). 대본에 없는
@@ -448,12 +453,13 @@ def build_script_prompt(topic: str, title: str, angle: str, research_data: dict,
   soup powder and vegetable flakes sachets"). 특정 상표 이름·로고·실제 회사 이름은 넣지 않습니다.
 
 [답 형식] JSON 하나만:
-{{"visual_style": "...", "visual_context": "...", "scenes": [{{"text": "장면 글", "claim_ids": ["c1"], "names": ["장면에 나온 고유 이름(없으면 빈 목록)"],
+{{"visual_style": "...", "visual_context": "...", "scenes": [{{"text": "장면 글", "claim_ids": ["c1"], "names": ["장면에 나온 고유 이름(없으면 빈 목록)"], "accent": "key",
  "visual": {{"kind": "upload_video", "shot": "aerial", "setting": "...", "action": "..."}}}}]}}
 """
 
 
 CONTEXT_MAX = 500  # visual_context 글자 수
+ACCENT_RULE = "\n".join(f"- {name}: {label} — {use}" for name, (_, label, use) in accents.PALETTE.items())
 
 
 # 코드가 shot을 바꾼 장면(plan_shots, shot_auto)은 모델이 쓴 동작·장소 글이 예전 시점을 말할 수 있다: 샷이 우선이라고 적는다
@@ -597,7 +603,7 @@ def fit_scenes(data: dict, claim_ids: set[str], scenes_max: int, options: dict |
         names = [_text(x, 60) for x in (scene.get("names") or []) if _text(x, 60)] if isinstance(scene.get("names"), list) else []
         shot = str(visual.get("shot") or "").strip().lower()
         scenes.append({"text": tidy_breaks(" ".join(scene["text"].split())), "claim_ids": list(dict.fromkeys(ids)),
-                       "names": names[:6], "visual": {"kind": kind, "action": _text(visual.get("action"), 400),
+                       "names": names[:6], "accent": accents.clean(scene.get("accent")), "visual": {"kind": kind, "action": _text(visual.get("action"), 400),
                                                       "shot": shot if shot in SHOT_PHRASES else "",
                                                       "setting": _text(visual.get("setting"), SETTING_MAX)}})
     planned = [scene["visual"] for scene in scenes]  # 모델이 정한 샷 계획(첫마디·맺음말 장면을 넣기 전)
@@ -640,7 +646,7 @@ def fit_scenes(data: dict, claim_ids: set[str], scenes_max: int, options: dict |
         visual["prompt"] = video_prompt(style, visual.get("action") or "", context, visual.get("shot") or "",
                                         visual.get("setting") or "", bool(visual.get("shot_auto")))
         result.append({"n": n, "text": text, "claim_ids": scene["claim_ids"], "names": scene["names"], "visual": visual,
-                       "seconds": scene_seconds(text)})
+                       "seconds": scene_seconds(text), "accent": accents.resolve(scene.get("accent"), text)})
     return result
 
 

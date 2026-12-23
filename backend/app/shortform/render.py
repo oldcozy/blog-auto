@@ -55,7 +55,7 @@ from app.clips import style_explain
 from app.clips import voice as clip_voice
 from app.config import get_settings
 from app import drawing
-from app.shortform import cards, glyphs, jobs
+from app.shortform import accent, cards, glyphs, jobs
 from app.shortform import limits as sf_limits
 from app.shortform import voice as sf_voice
 
@@ -190,7 +190,8 @@ def scene_inputs(data: jobs.RenderJob, workdir: Path, voice_seconds: float) -> l
         visual = data.visuals.get(n)
         if visual is None:
             raise AIError(f"장면 {n}에 그림·영상이 없어요.")
-        common = dict(text=str(scene.get("text") or ""), seconds=seconds[index - 1], chunks=tuple(chunks[index - 1]))
+        common = dict(text=str(scene.get("text") or ""), seconds=seconds[index - 1], chunks=tuple(chunks[index - 1]),
+                      accent=accent.rgba(accent.of_scene(scene)))  # 강조 글자 색(장면마다 한 색, 이슈 #120)
         if visual.kind == models.SF_ASSET_CARD:
             photo = (picture_card_input(visual, workdir, n, index - 1, data.shortform_id)
                      or card_input(scene, visual, workdir, n))
