@@ -6,8 +6,9 @@ Create Date: 2026-12-23 12:16:00
 
 숏폼 움직임(이슈 #128, docs/tasks/shortform-motion.md): 걸음 한 번(shortform_motion_runs), 장면마다 한 줄(shortform_motions),
 레시피 견본(shortform_motion_samples), 노트북 프로그램 연결 기록(motion_agent_connection). 새 표뿐이라 예전 표는 그대로다.
-되돌리기: `alembic downgrade 0048`이 네 표를 지운다. 장면 영상 파일(shortforms/<id>/motion/)은 디스크에 남고, 움직임을 준비하던
-편(render_queued)은 예전 코드가 그대로 집어 지금의 확대 방식으로 만든다.
+되돌리기: 코드를 되돌리기 **전에** 이 코드에서 `alembic downgrade 0048`(네 표를 지운다). 순서를 바꾸면 예전 코드가 0049를 몰라 시작할 때
+멈춘다. 장면 영상 파일(shortforms/<id>/motion/)은 디스크에 남고, 움직임을 준비하던 편(render_queued)은 예전 코드가 그대로 집어 지금의
+확대 방식으로 만든다.
 """
 from typing import Sequence, Union
 
@@ -27,6 +28,7 @@ def upgrade() -> None:
     op.create_table('motion_agent_connection',
     sa.Column('id', sa.Integer(), nullable=False),
     sa.Column('last_seen_at', sa.DateTime(timezone=True), nullable=False),
+    sa.Column('waiting_at', sa.DateTime(timezone=True), nullable=True),
     sa.Column('version', sa.String(length=40), nullable=False),
     sa.PrimaryKeyConstraint('id')
     )
@@ -47,6 +49,7 @@ def upgrade() -> None:
     sa.Column('id', sa.Integer(), nullable=False),
     sa.Column('shortform_id', sa.Integer(), nullable=False),
     sa.Column('note', sa.Text(), nullable=False),
+    sa.Column('faults', sa.Integer(), nullable=False),
     sa.Column('started_at', sa.DateTime(timezone=True), nullable=False),
     sa.Column('finished_at', sa.DateTime(timezone=True), nullable=True),
     sa.ForeignKeyConstraint(['shortform_id'], ['shortforms.id'], name='fk_shortform_motion_runs_shortform_id', ondelete='CASCADE'),

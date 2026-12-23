@@ -35,6 +35,7 @@ MAX_BYTES = {"preview": 20 * 1024 * 1024, "final": 250 * 1024 * 1024}
 GONE = "이 일은 이제 필요 없어요"
 # 같은 레시피로 다시 시켜도 같은 실패(Claude가 고칠 것). 나머지(source·memory·engine)는 프로그램 쪽이라 다시 준다
 RECIPE_FAULTS = ("recipe", "glsl", "slow", "blank")
+NOT_MACHINE = ("recipe", "glsl", "blank", "source")  # 그래픽·메모리 고장과 상관없는 실패(slow는 고장일 수 있다)
 
 
 def _short(value, limit: int) -> str:
@@ -74,10 +75,9 @@ class Failure(Claimed):
 
 @router.post("/heartbeat")
 def heartbeat(data: Heartbeat, session: Session = Depends(get_session)) -> dict:
-    """노트북 메모리가 모자라 일을 받지 않고 있으면 연락으로 세지 않는다: 켜져 있다고 믿고 영상이 시간 상한까지 기다리지 않게(꺼진 것과
-    같이 4분 뒤 확대 방식)."""
-    if data.state != "waiting_memory":
-        motion.touch(session, data.engine)
+    """노트북 메모리가 모자라 일을 받지 않고 있으면 따로 적는다: 켜져 있다고 믿고 영상이 시간 상한까지 기다리지 않게(꺼진 것과 같이 4분 뒤
+    확대 방식), 화면에는 메모리 때문이라고 보인다."""
+    motion.touch(session, data.engine, waiting=data.state == "waiting_memory")
     return {"ok": True}
 
 
@@ -111,7 +111,8 @@ def progress(job_id: int, data: Progress, session: Session = Depends(get_session
 @router.post("/fail/{job_id}")
 def fail(job_id: int, data: Failure, session: Session = Depends(get_session)) -> dict:
     motion.touch(session)
-    if not motion.refuse(session, job_id, data.claim_token, f"{data.code}: {data.detail}", data.code not in RECIPE_FAULTS):
+    if not motion.refuse(session, job_id, data.claim_token, f"{data.code}: {data.detail}",
+                         program=data.code not in RECIPE_FAULTS, machine=data.code not in NOT_MACHINE):
         raise HTTPException(409, GONE)
     return {"ok": True}
 
@@ -158,7 +159,7 @@ def _keep(job_id: int, token: str, kind: str, part: Path, seconds: float) -> str
     if problem:
         part.unlink(missing_ok=True)
         with SessionLocal() as session:
-            motion.refuse(session, job_id, token, problem, program=True)
+            motion.refuse(session, job_id, token, problem, program=True, machine=True)
         return problem
     path = part.with_suffix("")
     part.replace(path)

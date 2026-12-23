@@ -56,7 +56,10 @@ ORPHAN_SECONDS = 3600
 CLEAN_EVERY = 600
 GUESS_PREVIEW, GUESS_FINAL, GUESS_ASK = 15.0, 60.0, 60.0  # 걸린 시간 기록이 없을 때 어림(초)
 
+FAULTS_MAX = 5  # 한 걸음에서 받은 결과가 하나도 없이 프로그램 탓 실패가 이만큼이면 그래픽 고장으로 보고 그만둔다
 OFFLINE_NOTE = "움직임 프로그램이 꺼져 있어 확대 방식으로 만들었어요"
+MEMORY_NOTE = "노트북 메모리가 모자라 확대 방식으로 만들었어요"
+BROKEN_NOTE = "노트북 그래픽에 문제가 있어 확대 방식으로 만들었어요"
 DRAW_NOTE = "노트북이 이 장면을 그리지 못했어요"  # 자세한 오류는 로그에
 TIME_NOTE = "정해 둔 시간이 넘어 남은 장면은 확대 방식으로 만들었어요"
 _started = time.monotonic()  # 서버를 다시 켠 바로 뒤에는 프로그램의 마지막 연락이 오래돼 보인다
@@ -77,18 +80,23 @@ def absolute(relative: str) -> Path:
 
 # ---------- 프로그램 연결 ----------
 
-def touch(session: Session, version: str = "") -> None:
-    """프로그램의 연락을 적는다(커밋까지). 처음 두 요청이 겹쳐도 하나만 남는다."""
+def touch(session: Session, version: str = "", waiting: bool = False) -> None:
+    """프로그램의 연락을 적는다(커밋까지). 처음 두 요청이 겹쳐도 하나만 남는다. waiting(메모리가 모자라 일을 받지 않음)은 따로 적는다:
+    last_seen_at을 그대로 둬 꺼진 것과 똑같이 오래 기다리지 않고, 화면에는 까닭을 다르게 보여 준다."""
     row = session.get(M.MotionAgentConnection, 1)
     if row is None:
-        session.add(M.MotionAgentConnection(id=1, last_seen_at=now(), version=version))
+        seen = now() - timedelta(days=1) if waiting else now()
+        session.add(M.MotionAgentConnection(id=1, last_seen_at=seen, waiting_at=now() if waiting else None, version=version))
         try:
             session.commit()
             return
         except IntegrityError:
             session.rollback()
             row = session.get(M.MotionAgentConnection, 1)
-    row.last_seen_at = now()
+    if waiting:
+        row.waiting_at = now()
+    else:
+        row.last_seen_at, row.waiting_at = now(), None
     if version:
         row.version = version
     session.commit()
@@ -99,8 +107,23 @@ def _silent_seconds(session: Session) -> float:
     return (now() - as_utc(row.last_seen_at)).total_seconds() if row else float("inf")
 
 
+def agent_state(session: Session) -> str:
+    """화면에 보일 프로그램 상태: "on" | "memory"(켜져 있지만 메모리가 모자라 기다림) | "off"."""
+    if not enabled():
+        return "off"
+    silent = _silent_seconds(session)
+    row = session.get(M.MotionAgentConnection, 1)
+    if row is not None and row.waiting_at is not None and (now() - as_utc(row.waiting_at)).total_seconds() < ONLINE_SECONDS:
+        return "memory"
+    return "on" if silent < ONLINE_SECONDS else "off"
+
+
 def online(session: Session) -> bool:
-    return enabled() and _silent_seconds(session) < ONLINE_SECONDS
+    return agent_state(session) == "on"
+
+
+def _off_note(session: Session) -> str:
+    return MEMORY_NOTE if agent_state(session) == "memory" else OFFLINE_NOTE
 
 
 def _expected(session: Session) -> bool:
@@ -289,8 +312,8 @@ def begin(session: Session, sf: models.Shortform, only: set[int] | None = None) 
             if only is not None and n not in only:
                 _fail(row, last[source, card].error)
         if not alive and row.status not in M.MOTION_ENDED:
-            _fail(row, OFFLINE_NOTE)
-            run.note = OFFLINE_NOTE
+            run.note = _off_note(session)
+            _fail(row, run.note)
         session.add(row)
     _settle(session, run)
     return run
@@ -312,6 +335,21 @@ def _retry(row: models.ShortformMotion, reason: str) -> None:
         return
     _release(row)
     row.status = M.MOTION_PREVIEW_QUEUED if row.status == M.MOTION_PREVIEW_RUNNING else M.MOTION_FINAL_QUEUED
+
+
+def _machine_fault(session: Session, run: models.ShortformMotionRun) -> bool:
+    """프로그램 탓 실패를 하나 센다. 받은 결과가 하나도 없이 FAULTS_MAX번이면 그래픽 고장으로 보고 남은 장면을 바로 확대 방식으로(True).
+    하나라도 그렸으면 장면마다의 횟수 제한에 맡긴다."""
+    run.faults += 1
+    rows = rows_of(session, run.id)
+    if run.faults < FAULTS_MAX or any(row.done_token for row in rows):
+        return False
+    for row in rows:
+        if row.status not in M.MOTION_ENDED:
+            _fail(row, "노트북 그래픽에 문제가 있었어요")
+    run.note = BROKEN_NOTE
+    logger.warning(f"motion given up: {run.faults} program failures and no result", extra=_log(run, "shortform_motion"))
+    return True
 
 
 def sweep(session: Session) -> None:
@@ -336,8 +374,9 @@ def sweep(session: Session) -> None:
             if row.status in M.MOTION_ENDED:
                 continue
             if silent > GIVE_UP_SECONDS:
-                _fail(row, OFFLINE_NOTE)
-                run.note = "움직임 프로그램이 도중에 꺼져 남은 장면은 확대 방식으로 만들었어요"
+                _fail(row, _off_note(session))
+                run.note = ("노트북 메모리가 모자라 남은 장면은 확대 방식으로 만들었어요" if agent_state(session) == "memory"
+                            else "움직임 프로그램이 도중에 꺼져 남은 장면은 확대 방식으로 만들었어요")
             elif elapsed > budget + HARD_EXTRA_SECONDS:
                 _fail(row, "시간이 넘었어요")
                 run.note = TIME_NOTE
@@ -446,8 +485,9 @@ def accept(session: Session, job_id: int, token: str, relative: str) -> str:
     return "accepted"
 
 
-def refuse(session: Session, job_id: int, token: str, message: str, program: bool) -> bool:
-    """그리지 못함. program이면 같은 일을 다시, 아니면(레시피 탓) 시험 그림은 Claude가 고치게, 최종은 한 단계 내려간다."""
+def refuse(session: Session, job_id: int, token: str, message: str, program: bool, machine: bool = False) -> bool:
+    """그리지 못함. program이면 같은 일을 다시, 아니면(레시피 탓) 시험 그림은 Claude가 고치게, 최종은 한 단계 내려간다.
+    machine은 그래픽·메모리 고장일 수 있는 실패(느려서 못 그린 것 포함): 거듭되면 걸음을 그만둔다."""
     row = _live_job(session, job_id, token)
     if row is None:
         session.commit()
@@ -455,14 +495,17 @@ def refuse(session: Session, job_id: int, token: str, message: str, program: boo
     message = " ".join(str(message or "").replace("\0", " ").split())[:600] or "까닭을 모르는 오류"
     logger.warning(f"motion job failed (scene {row.scene_no}, {row.status}, {'program' if program else 'recipe'}): {message}",
                    extra=_log(row, "shortform_motion"))
-    if program:
+    run = session.get(M.ShortformMotionRun, row.run_id)
+    if machine and _machine_fault(session, run):
+        pass
+    elif program:
         _retry(row, DRAW_NOTE)
     elif row.status == M.MOTION_PREVIEW_RUNNING:
         _release(row)
         row.status, row.preview_path, row.error = M.MOTION_REVIEW, "", message
     else:
         fall(row, DRAW_NOTE)
-    _settle(session, session.get(M.ShortformMotionRun, row.run_id))
+    _settle(session, run)
     session.commit()
     return True
 
@@ -568,13 +611,15 @@ def process_next(ask=None, beat=None) -> bool:
             return True
         shots = {int(s.get("n") or i): (s.get("visual") or {}) for i, s in enumerate(sf.scenes or [], start=1)}
         items = []
+        cameras = {row.scene_no: row.recipe["camera"] for row in rows_of(session, run_id)
+                   if (row.recipe or {}).get("camera") and row.status not in (M.MOTION_FAILED, M.MOTION_OFF)}
         for row in rows:
             row.asks += 1  # 부르기 전에 센다: 부르다 워커가 죽어도 끝없이 되풀이하지 않게
             if row.asks > ASKS_MAX:
                 _give_up_asking(row)
                 continue
             try:
-                items.append(_item(kind, row, shots.get(row.scene_no) or {}))
+                items.append(_item(kind, row, shots.get(row.scene_no) or {}, cameras))
             except Exception as exc:  # 어떤 까닭이든 이 장면만 내려간다(여기서 던지면 센 횟수가 되돌려져 끝없이 되풀이한다)
                 logger.warning(f"motion source unreadable (scene {row.scene_no}): {type(exc).__name__}: {exc}", extra=_log(row, "shortform_motion"))
                 _fail(row, "그림을 열지 못했어요")
@@ -605,11 +650,13 @@ class _nothing:
         return False
 
 
-def _item(kind: str, row: models.ShortformMotion, visual: dict):
+def _item(kind: str, row: models.ShortformMotion, visual: dict, cameras: dict[int, dict]):
+    """cameras: 정해진 장면들의 카메라. 이웃 장면과 같은 쪽으로 움직이지 않게 앞뒤 것을 알려 준다."""
+    near = {side: cameras[n] for side, n in (("앞", row.scene_no - 1), ("뒤", row.scene_no + 1)) if n in cameras}
     image = source_jpeg(row.source_path, row.card)
     if kind == "plan":
         return writer.PlanItem(row.scene_no, row.text, row.seconds, image, str(visual.get("shot") or ""), row.card,
-                               list(row.history or []), row.error)
+                               list(row.history or []), row.error, near)
     preview = None
     if row.preview_path:
         try:
@@ -617,7 +664,7 @@ def _item(kind: str, row: models.ShortformMotion, visual: dict):
         except OSError:
             row.error = "시험 그림 파일이 없어요"
     return writer.ReviewItem(row.scene_no, row.text, row.seconds, image, row.recipe or {}, preview, row.error, row.card,
-                             list(row.history or []))
+                             list(row.history or []), near)
 
 
 def _give_up_asking(row: models.ShortformMotion) -> None:
@@ -732,7 +779,10 @@ def change(session: Session, sf: models.Shortform, redo: list[int], off: list[in
     missing = [n for n in (*redo, *off) if n not in rows]
     if missing:
         return f"움직임을 넣을 수 없는 장면이에요: {', '.join(map(str, sorted(missing)))}"
-    if redo and not online(session):
+    state = agent_state(session)
+    if redo and state == "memory":
+        return "노트북 메모리가 모자라 기다리는 중이에요. 잠시 뒤에 다시 눌러 주세요"
+    if redo and state != "on":
         return "움직임 프로그램이 꺼져 있어 다시 만들 수 없어요. 노트북에서 켠 뒤 눌러 주세요"
     for n in redo:
         row = rows[n]
@@ -859,8 +909,9 @@ def view(session: Session, sf: models.Shortform) -> dict:
     run = latest_run(session, sf.id) if is_on(sf) else None
     rows = rows_of(session, run.id) if run is not None else []
     working = run is not None and run.finished_at is None and sf.status == M.SF_RENDER_QUEUED
+    state = agent_state(session)
     return {
-        "on": default_on(session, sf), "agent_online": online(session), "working": working,
+        "on": default_on(session, sf), "agent_online": state == "on", "agent_state": state, "working": working,
         "done": sum(row.status in M.MOTION_ENDED for row in rows), "total": len(rows),
         "eta_seconds": _eta(session, rows) if working else 0, "note": run.note if run is not None else "",
         "scenes": [_scene_view(row) for row in rows],

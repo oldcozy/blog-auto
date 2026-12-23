@@ -249,6 +249,8 @@ export type ShortformMotion = {
   on: boolean;
   /** 노트북 움직임 프로그램이 켜져 있는가 */
   agent_online: boolean;
+  /** memory: 켜져 있지만 노트북 메모리가 모자라 기다림 */
+  agent_state: "on" | "memory" | "off";
   /** 지금 장면을 움직이게 만드는 중 */
   working: boolean;
   done: number;

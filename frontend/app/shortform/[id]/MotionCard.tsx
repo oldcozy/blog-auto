@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 
 import { Button } from "@/components/ui/Button";
-import { shortformApi, type Shortform } from "@/lib/api";
+import { shortformApi, type Shortform, type ShortformMotion } from "@/lib/api";
 import { usePolling } from "@/lib/poll";
 
 import css from "../shortform.module.css";
@@ -13,24 +13,25 @@ import type { StepProps } from "./common";
 const ONLINE_CHECK_MS = 15000;
 
 /** 노트북 움직임 프로그램이 켜져 있는지. 화면을 열어 둔 사이 켜고 끌 수 있어 사람 차례에도 가끔 다시 본다(편 내용은 바꾸지 않는다). */
-function useAgentOnline(sf: Shortform, enabled: boolean): boolean {
-  const [online, setOnline] = useState(Boolean(sf.motion?.agent_online));
-  useEffect(() => setOnline(Boolean(sf.motion?.agent_online)), [sf.motion?.agent_online]);
+function useAgentState(sf: Shortform, enabled: boolean): ShortformMotion["agent_state"] {
+  const now = sf.motion?.agent_state ?? "off";
+  const [state, setState] = useState(now);
+  useEffect(() => setState(now), [now]);
   usePolling(
     async (live) => {
       const next = await shortformApi.get(sf.id);
-      if (live()) setOnline(Boolean(next.motion?.agent_online));
+      if (live()) setState(next.motion?.agent_state ?? "off");
       return live();
     },
     ONLINE_CHECK_MS,
     { enabled, key: `motion-${sf.id}` },
   );
-  return online;
+  return state;
 }
 
 /** [영상 만들기] 옆 "그림에 움직임 넣기". 프로그램이 꺼져 있으면 누르기 전에 알린다. */
 export function MotionChoice({ sf, checked, onChange, disabled }: { sf: Shortform; checked: boolean; onChange: (on: boolean) => void; disabled: boolean }) {
-  const online = useAgentOnline(sf, checked);
+  const state = useAgentState(sf, checked);
   return (
     <>
       <label className="check-row">
@@ -38,7 +39,12 @@ export function MotionChoice({ sf, checked, onChange, disabled }: { sf: Shortfor
         그림에 움직임 넣기
         <span className="hint">물·김·빛처럼 그림에 있는 것이 움직여요. 영상이 나오기까지 더 오래 걸려요.</span>
       </label>
-      {checked && !online && (
+      {checked && state === "memory" && (
+        <p className="notice warn" role="status">
+          노트북 메모리가 모자라 기다리는 중이에요. 지금 누르면 확대 방식으로 만들어질 수 있어요.
+        </p>
+      )}
+      {checked && state === "off" && (
         <p className="notice warn" role="status">
           움직임 프로그램이 꺼져 있어 확대 방식으로 만들어요. 움직임을 넣으려면 서버 노트북에서 프로그램을 켠 뒤 눌러 주세요.
         </p>
@@ -53,7 +59,8 @@ type Pick = "redo" | "off";
 export function MotionCard({ sf, canEdit, busy, run }: StepProps) {
   const info = sf.motion;
   const editable = canEdit && sf.status === "final_review";
-  const online = useAgentOnline(sf, editable && Boolean(info?.scenes.length));
+  const state = useAgentState(sf, editable && Boolean(info?.scenes.length));
+  const online = state === "on";
   const [picks, setPicks] = useState<Record<number, Pick>>({});
   useEffect(() => setPicks({}), [sf.updated_at]);
   if (!info || info.scenes.length === 0) return null;
@@ -100,7 +107,11 @@ export function MotionCard({ sf, canEdit, busy, run }: StepProps) {
           </li>
         ))}
       </ol>
-      {editable && !online && <p className="hint">움직임 프로그램이 꺼져 있어 지금은 빼기만 할 수 있어요.</p>}
+      {editable && !online && (
+        <p className="hint">
+          {state === "memory" ? "노트북 메모리가 모자라 기다리는 중이에요." : "움직임 프로그램이 꺼져 있어요."} 지금은 빼기만 할 수 있어요.
+        </p>
+      )}
       {editable && redo.length + off.length > 0 && (
         <>
           {sf.muse_voice?.result?.results.some((r) => r.variant === "with_voice") && (

@@ -464,15 +464,59 @@ def test_nul_and_very_long_errors_are_kept(client, program, claude, steady, monk
 
 
 def test_program_waiting_for_memory_counts_as_off(client, program, claude, steady):
-    """프로그램은 켜져 있지만 메모리가 모자라 일을 받지 않음: 영상이 시간 상한(45분)까지 기다리지 않는다."""
+    """프로그램은 켜져 있지만 메모리가 모자라 일을 받지 않음: 영상이 시간 상한(45분)까지 기다리지 않고, 화면에는 꺼짐과 다르게 보인다."""
+    def low():
+        program.post("heartbeat", json={"engine": "1", "state": "waiting_memory", "free_mb": 300})
+
+    def state():
+        view = _get(client, shortform_id)["motion"]
+        return view["agent_state"], view["agent_online"]
+
     shortform_id = _make(client, 1)
+    assert state() == ("on", True)
     _start(client, shortform_id)
+    low()
+    assert state() == ("memory", False)
+    worker.process_motion()
+    assert _states(shortform_id) == {1: "preview_queued"}  # 잠깐은 기다린다
     _silence(motion.GIVE_UP_SECONDS + 5)
-    program.post("heartbeat", json={"engine": "1", "state": "waiting_memory", "free_mb": 300})
+    low()
     worker.process_motion()
     assert _states(shortform_id) == {1: "failed"}
-    program.beat()
-    assert _get(client, shortform_id)["motion"]["agent_online"] is True
+    assert _get(client, shortform_id)["motion"]["note"].startswith("노트북 메모리가 모자라")
+    with SessionLocal() as session:
+        session.get(models.MotionAgentConnection, 1).waiting_at = now() - timedelta(seconds=motion.ONLINE_SECONDS + 5)
+        session.commit()
+    assert state() == ("off", False)  # 쉰다는 연락도 끊겼으면 꺼진 것
+    program.claim()  # 다시 일을 받으러 오면 켜진 것
+    assert state() == ("on", True)
+
+
+def test_program_first_seen_while_waiting_for_memory(client, claude, steady):
+    """처음 켜자마자 메모리가 모자람: 켜진 것으로 보지 않고 바로 확대 방식."""
+    Program(client).post("heartbeat", json={"engine": "1", "state": "waiting_memory"})
+    shortform_id = _make(client, 1)
+    _start(client, shortform_id)
+    assert _states(shortform_id) == {1: "failed"}
+    assert _get(client, shortform_id)["motion"]["note"] == motion.MEMORY_NOTE
+
+
+def test_neighbour_cameras_are_told(client, program, claude, steady, monkeypatch):
+    """묶음이 나뉘어도(4장씩) 앞뒤 장면의 카메라를 알려 줘 같은 쪽으로 움직이지 않게."""
+    claude.recipes[4] = {**FLOW, "camera": {"push": -0.123}}
+    shortform_id = _make(client, 6)
+    _start(client, shortform_id)
+    worker.process_motion()
+    worker.process_motion()
+    first, second = (text for kind, text in claude.asked if kind == "plan")
+    assert "장면의 카메라(" not in first
+    five, six = second.split("[장면 5]")[1].split("[장면 6]")
+    assert "앞 장면의 카메라" in five and "-0.123" in five and "장면의 카메라(" not in six
+    while program.draw():
+        pass
+    worker.process_motion()
+    review = claude.asked[-1]
+    assert review[0] == "review" and "뒤 장면의 카메라" in review[1]
 
 
 def test_unreadable_picture_fails_only_that_scene(client, program, claude, steady, monkeypatch):
@@ -500,10 +544,58 @@ def test_job_dying_three_times_falls_to_camera_then_zoom(client, program, claude
         if job is None:
             break
         levels.append((job["kind"], bool(job["recipe"]["effects"])))
-        program.fail(job, token, "memory")
+        program.fail(job, token, "source")
     assert levels == [("preview", True)] * 3 + [("final", False)] * 3
     assert _states(shortform_id) == {1: "failed"}
     assert _get(client, shortform_id)["motion"]["working"] is False
+
+
+def _fail_all(program, code: str, limit: int = 40) -> int:
+    """워커와 프로그램을 번갈아 돌리며 그리는 일마다 실패시킨다. 실패시킨 수."""
+    count = 0
+    for _ in range(limit):
+        worker.process_motion()
+        job, token = program.claim()
+        if job is None:
+            break
+        program.fail(job, token, code)
+        count += 1
+    return count
+
+
+@pytest.mark.parametrize("code", ["engine", "memory", "slow"])
+def test_broken_graphics_gives_up_after_five_failures(client, program, claude, steady, monkeypatch, code):
+    """한 장도 못 그리고 프로그램 탓 실패가 5번이면 남은 장면을 기다리지 않는다(예전: 6장면에 36번)."""
+    seen = _fake_render(monkeypatch)
+    shortform_id = _make(client, 6)
+    _start(client, shortform_id)
+    assert _fail_all(program, code) == motion.FAULTS_MAX
+    assert set(_states(shortform_id).values()) == {"failed"}
+    view = _get(client, shortform_id)["motion"]
+    assert view["note"] == "노트북 그래픽에 문제가 있어 확대 방식으로 만들었어요" and view["working"] is False
+    assert worker.process_shortform() is True and seen[0].motions == {}
+    _act(client, shortform_id, "reopen-visual")  # 고친 뒤 다시 누르면 처음부터 센다
+    _start(client, shortform_id)
+    worker.process_motion()
+    assert program.draw() is not None
+
+
+def test_failures_after_a_success_do_not_stop_the_rest(client, program, claude, steady):
+    """하나라도 그렸으면 그래픽 고장이 아니다: 못 그리는 장면만 내려가고 나머지는 계속."""
+    shortform_id = _make(client, 3)
+    _start(client, shortform_id)
+    worker.process_motion()
+    assert program.draw()["scene"] == 1
+    assert _fail_all(program, "engine") > motion.FAULTS_MAX
+    assert "그래픽" not in _get(client, shortform_id)["motion"]["note"]
+
+
+@pytest.mark.parametrize("code", ["glsl", "recipe", "blank", "source"])
+def test_recipe_or_picture_failures_are_not_the_machine(client, program, claude, steady, code):
+    shortform_id = _make(client, 6)
+    _start(client, shortform_id)
+    assert _fail_all(program, code) > motion.FAULTS_MAX
+    assert "그래픽" not in _get(client, shortform_id)["motion"]["note"]
 
 
 def test_same_claim_and_same_result_twice_count_once(client, program, claude, steady):
@@ -902,6 +994,34 @@ def test_render_failure_drops_motion_and_still_finishes(client, monkeypatch, tmp
     monkeypatch.setattr(clip_render, "render", render)
     result = sf_render.render_job(data)
     assert calls == [[True, True], [True, False], [False, False]] and result.dropped == [1, 2]
+
+
+@pytest.mark.parametrize("message", ["영상 만들기가 900초 안에 끝나지 않았어요. 장면을 줄여 다시 해 주세요.",
+                                     "영상을 만들다가 ffmpeg 오류가 났어요. (원문: Cannot allocate memory)",
+                                     "영상을 만들다가 ffmpeg 오류가 났어요. (원문: )"])
+def test_timeout_or_memory_drops_all_motion_and_retries_once(client, monkeypatch, tmp_path, message):
+    """장면 탓이 아닌 렌더 실패는 하나씩 빼 보지 않는다(최대 30분 워커를 잡던 것)."""
+    from app.clips import render as clip_render
+    from app.clips import style_explain
+
+    shortform_id = _make(client, 3)
+    with SessionLocal() as session:
+        data = jobs.RenderStep().prepare(session, session.get(models.Shortform, shortform_id))
+        session.commit()
+    data.motions = {n: ("a.mp4", 1.0) for n in (1, 2, 3)}
+    monkeypatch.setattr(sf_render, "motion_input", lambda d, v, w, n, i, s: tmp_path / "x.mp4" if n in d.motions else None)
+    monkeypatch.setattr(sf_render, "plan_marks", lambda *a, **k: {"planned": 0, "reused": 0, "failed": 0, "marks": 0})
+    calls = []
+
+    def render(inputs, title, out, workdir, look, **kwargs):
+        calls.append([item.video for item in inputs])
+        (workdir / style_explain.LAST_SEGMENT).write_text(json.dumps({"index": 1, "marks": 0}))
+        raise clip_render.RenderError(message)
+
+    monkeypatch.setattr(clip_render, "render", render)
+    with pytest.raises(Exception, match="ffmpeg|끝나지 않았어요"):
+        sf_render.render_job(data)
+    assert calls == [[True] * 3, [False] * 3]
 
 
 # ---------- 지시문·검사기 ----------

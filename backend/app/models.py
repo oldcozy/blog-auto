@@ -1214,6 +1214,7 @@ class ShortformMotionRun(Base):
         ForeignKey("shortforms.id", name="fk_shortform_motion_runs_shortform_id", ondelete="CASCADE"), index=True
     )
     note: Mapped[str] = mapped_column(Text, default="")  # 움직임을 넣지 못한 까닭(프로그램 꺼짐 등, 사람이 읽는 말)
+    faults: Mapped[int] = mapped_column(default=0)  # 프로그램 탓 실패 수(그래픽 고장이면 빨리 포기)
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
 
@@ -1278,7 +1279,8 @@ class MotionAgentConnection(Base):
     __tablename__ = "motion_agent_connection"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)  # 일을 받을 수 있는 상태의 마지막 연락
+    waiting_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)  # 메모리가 모자라 쉰다는 마지막 연락
     version: Mapped[str] = mapped_column(String(40), default="")
 
 
