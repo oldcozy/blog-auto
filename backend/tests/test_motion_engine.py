@@ -347,6 +347,160 @@ def test_grass_beside_the_road_is_not_a_shadow():
 
 
 # ---- 실제로 그리기
+# ---- 원근이 있는 낮 도로. 차의 크기가 거리마다 다르고, 어두운 차·차선에 걸친 차·뒷모습이 섞여 있다
+def beside(q, y):
+    """길 옆자리 q(-1~1)의 가로 자리(화면 높이 y에서)."""
+    return 560 + q * (60 + 470 * (y - 250) / 1670)
+
+
+# 옆자리, 바퀴가 닿는 높이, 색(파랑·초록·빨강)
+HIGHWAY = {"은색": (-.5, 620, (188, 186, 182)), "진회색": (.55, 900, (66, 62, 60)), "검은 SUV": (-.48, 1150, (26, 25, 24)),
+           "차선에 걸침": (.02, 1420, (150, 70, 40)), "흰색": (.62, 1560, (226, 228, 228))}
+
+
+def seat(name):
+    q, y, _ = HIGHWAY[name]
+    size = .12 + .88 * (y - 250) / 1670
+    return beside(q, y), y, 330 * size, 270 * size
+
+
+def highway(level, sun):
+    """차 없는 그림, 차가 있는 그림, 길(연석 안쪽), 차선 둘레를 뺀 길. level: 아스팔트의 밝기, sun: 옆으로 진 햇빛 그림자의 세기."""
+    rng = np.random.default_rng(1)
+    yy, xx = np.mgrid[0:1920, 0:1080].astype("f4")
+    half = 60 + 470 * (yy - 250).clip(0) / 1670
+    q = (xx - 560) / half
+    blur = lambda a, s: cv2.GaussianBlur(a, (0, 0), s)  # noqa: E731
+    grit = blur(rng.normal(0, 1, (1920, 1080)).astype("f4"), 1.2)
+    clean = np.float32([1.04, 1, .97]) * level * np.linspace(1.12, .94, 1920, dtype="f4")[:, None, None] + (grit / grit.std())[..., None] * 4
+    paved = (np.abs(q) < 1.12) & (yy > 250)
+    clean[~paved] = (84, 128, 112)
+    clean[(np.abs(q) >= 1.12) & (np.abs(q) < 1.2) & (yy > 250)] = 176
+    clean[yy < 250] = (214, 200, 184)
+    dash = (np.log((yy - 150).clip(1)) * 7) % 1 < .5
+    clean[paved & ((np.abs(np.abs(q) - 1.02) < .014) | ((np.abs(q) < .013) & dash))] = (214, 218, 220)
+    clean = blur(clean, .7)
+    shade, cars = np.ones((1920, 1080, 3), "f4"), np.zeros((1920, 1080), "u1")
+    for name in HIGHWAY:
+        x, y, w, h = seat(name)
+        for (cx, cy), wide, tall, dark, soft_ in (((x + w * .06, y - h * .02), 1.22, .34, .62, .06), ((x, y - h * .03), .98, .17, .7, .02)):
+            spot = np.zeros((1920, 1080), "f4")  # 차 밑에 닿은 그림자: 가운데는 거의 검고 가장자리는 번진다
+            cv2.ellipse(spot, ((cx, cy), (w * wide, h * tall), 0), 1, -1)
+            shade *= 1 - dark * blur(spot, max(w * soft_, 1))[..., None]
+        if sun:
+            spot = np.zeros((1920, 1080), "f4")
+            cv2.fillPoly(spot, [np.int32([(x - w * .4, y), (x + w * .45, y), (x + w * 1.15, y - h * .22), (x + w, y - h * .5), (x + w * .3, y - h * .45)])], 1)
+            shade *= 1 - blur(spot, max(w * .02, 1))[..., None] * sun * np.float32([.8, .95, 1])
+    shown = np.where(paved[..., None], clean * shade, clean)
+    for name, (_, _, colour) in HIGHWAY.items():
+        x, y, w, h = seat(name)
+        for part, tone in ((((-.43, -.12), (-.43, 0), (-.27, 0), (-.27, -.12)), (18, 18, 18)), (((.43, -.12), (.43, 0), (.27, 0), (.27, -.12)), (18, 18, 18)),
+                           (((-.5, -.55), (-.47, -.1), (.47, -.1), (.5, -.55), (.36, -.98), (-.36, -.98)), colour),
+                           (((-.4, -.58), (.4, -.58), (.31, -.92), (-.31, -.92)), (62, 54, 48)),
+                           (((-.47, -.48), (-.33, -.48), (-.33, -.36), (-.47, -.36)), (50, 50, 190)), (((.47, -.48), (.33, -.48), (.33, -.36), (.47, -.36)), (50, 50, 190))):
+            cv2.fillPoly(shown, [np.int32([((x + a * w) * 16, (y + b * h) * 16) for a, b in part])], tone, cv2.LINE_AA, 4)
+    # 가장자리 차선 바깥(연석 옆)에 진 그림자는 아직 남는다: 도로인지 확실하지 않은 곳에는 손대지 않는다
+    plain = inside(paved, 9) & (np.abs(q) < 1) & (np.min([np.abs(q - at) for at in (-1.02, 0, 1.02)], axis=0) * half > 16)
+    return *(np.clip(m, 0, 255).astype("u1") for m in (clean, blur(shown, .7))), paved, plain
+
+
+def highway_cars(pad, camera_=None, distance=.25):
+    """pad: 레시피의 상자가 차보다 큰(음수면 작은) 비율. Claude가 적는 상자는 딱 맞지 않는다."""
+    items = [{"box": [round(v, 4) for v in ((x - w * (.5 + pad)) / 1080, (y - h * (1 + pad)) / 1920, (x + w * (.5 + pad)) / 1080, (y + h * pad) / 1920)]}
+             for x, y, w, h in map(seat, HIGHWAY)]
+    path = [[beside(0, y) / 1080, y / 1920, 2 * (60 + 470 * (y - 250) / 1670) / 1080] for y in (290, 700, 1200, 1900)]
+    return recipe.normalize({"version": 1, "camera": camera_ or {"push": 0}, "parallax": 0,
+                             "effects": [{"type": "move", "path": path, "distance": distance, "items": items}]})
+
+
+@pytest.fixture(scope="module", params=[(92, .5, -.05), (92, .5, .14), (58, .5, .14)], ids=["작은 상자", "큰 상자", "어두운 아스팔트"])
+def highways(request):
+    level, sun, pad = request.param
+    clean, shown, paved, plain = highway(level, sun)
+    return clean, shown, paved, plain, shader.Plan(geom.Canvas(shown, 1080, 1920), highway_cars(pad), 3, None)
+
+
+def left_spot(name, plain):
+    """차와 그림자가 있던 자리(차선 둘레는 빼고)."""
+    x, y, w, h = seat(name)
+    spot = np.zeros(plain.shape, bool)
+    spot[int(y - h * 1.1):int(y + h * .4), max(int(x - w * .85), 0):int(x + w * 1.25)] = True
+    return spot & plain
+
+
+def test_cars_on_dark_asphalt_leave_no_patch(highways):
+    """[메인] 도로 그림에서 차 밑 그림자가 네모·활 모양의 어두운 자국으로, 진회색 차의 테두리가 옅은 네모로 남았다."""
+    clean, shown, _, plain, plan = highways
+    left, before = np.abs(soft(plan.plate) - soft(clean)), np.abs(soft(shown) - soft(clean))
+    for name in HIGHWAY:
+        spot = left_spot(name, plain)
+        assert before[spot].max() > 40, name
+        assert left[spot].max() < 15 and left[spot].mean() < 2.5, (name, left[spot].max(), left[spot].mean())  # 같은 결을 새로 뿌리기만 해도 8쯤 다르다
+
+
+@pytest.mark.parametrize("light,box,path", [
+    (150, [.4895, .2, .5105, .8], [[.5, .02, .3], [.5, .98, .3]]), (230, [.07, .4895, .93, .5105], [[.02, .5, .3], [.98, .5, .3]])], ids=["세로", "가로"])
+def test_thin_bright_thing_along_the_way_is_not_a_lane(light, box, path):
+    """[메인] 길 방향으로 놓인 가늘고 밝은 물체(파이프·빛줄기)를 통째로 차선으로 보고 떼어 내 오류가 났다."""
+    image = np.full((1920, 1080, 3), 90, "u1")
+    if box[2] - box[0] < .1:
+        image[:, 533:547] = light
+    else:
+        image[953:967, 54:1027] = light  # 상자보다 조금 길다
+    plan = shader.Plan(geom.Canvas(image, 1080, 1920), recipe.normalize({"version": 1, "camera": {"push": 0}, "parallax": 0, "effects": [
+        {"type": "move", "path": path, "distance": .2, "items": [{"box": box}]}]}), 3, None)
+    assert plan.cutouts[0][0][image[..., 0] == light].mean() > .4 and not plan.warnings  # 물체가 오려져 있다
+
+
+def test_thing_with_nothing_left_is_skipped(monkeypatch):
+    """떼어 내고 남은 것이 없는 물체는 그것만 빼고, 나머지는 그대로 움직인다."""
+    _, shown, _, _ = highway(92, 0)
+    real, seen = geom.Road.trim, []
+
+    def trim(self, image, alpha):
+        seen.append(1)
+        return alpha * 0 if len(seen) == 1 else real(self, image, alpha)
+
+    monkeypatch.setattr(geom.Road, "trim", trim)
+    plan = shader.Plan(geom.Canvas(shown, 1080, 1920), highway_cars(.03), 3, None)
+    assert len(plan.sprites[0]["items"]) == len(HIGHWAY) - 1 and any("못 오림" in w for w in plan.warnings)
+    x, y, w, h = map(int, seat("은색"))
+    assert (plan.plate[y - h // 2, x - w // 4:x + w // 4] == shown[y - h // 2, x - w // 4:x + w // 4]).all()  # 뺀 차는 제자리에 그대로
+    monkeypatch.setattr(geom.Road, "trim", lambda self, image, alpha: alpha * 0)
+    assert "못 오림" in " ".join(shader.Plan(geom.Canvas(shown, 1080, 1920), highway_cars(.03), 3, None).warnings)
+
+
+def test_left_place_is_as_bright_as_the_road_around_it(highways):
+    """떠난 자리(차 밑과 옆으로 진 그림자)와 바로 옆 도로의 밝기 차이가 차가 없던 도로와 같아야 한다. 사람 눈에 띄는 것은 이 차이다."""
+    clean, _, paved, plain, plan = highways
+    now, true = soft(plan.plate), soft(clean)
+    for name in HIGHWAY:
+        x, y, w, h = seat(name)
+        around = left_spot(name, plain)
+        around = (cv2.dilate(around.astype("u1"), np.ones((61, 61), "u1")) > 0) & ~around & plain
+        for part, (x0, x1, y0, y1) in {"차 밑": (-.45, .45, -.12, .1), "옆 그림자": (.55, 1.05, -.42, -.2)}.items():
+            spot = np.zeros(plain.shape, bool)
+            spot[int(y + h * y0):int(y + h * y1), max(int(x + w * x0), 0):int(x + w * x1)] = True
+            spot &= plain
+            if spot.sum() < 50:
+                continue
+            gap = (now[spot].mean() - now[around].mean()) - (true[spot].mean() - true[around].mean())
+            assert abs(gap) < 3, (name, part, gap)
+
+
+def test_hidden_lane_is_joined_straight(highways):
+    """[메인] 검은 SUV에 가렸던 차선이 가는 빗금으로 이어졌다. 흰 차에 가린 오른쪽 차선이 제 굵기로 제자리에 있어야 한다."""
+    clean, _, _, _, plan = highways
+    x, y, w, h = seat("흰색")
+    for row in range(int(y - h * .9), int(y), 12):
+        at, half = beside(1.02, row), 60 + 470 * (row - 250) / 1670
+        a, b = int(at - half * .06), int(at + half * .06)
+        now, true = (m[row, a:b].astype("f4").mean(1) for m in (plan.plate, clean))
+        middle = (true.max() + true.min()) / 2
+        assert abs((now > middle).sum() - (true > middle).sum()) <= 5, (row, (now > middle).sum(), (true > middle).sum())
+        assert abs(np.where(now > middle)[0].mean() - np.where(true > middle)[0].mean()) < 3.5, row
+
+
 @pytest.fixture(scope="module")
 def gl():
     pytest.importorskip("moderngl", reason="moderngl은 노트북 프로그램 전용 패키지(백엔드·CI에는 없음)")
@@ -366,6 +520,21 @@ def test_nothing_flickers_beside_the_road(gl, streets):
         off[:, cx - 98:cx + 99] = False  # 차 몸체가 지나가는 줄
     frames = [soft(scene.frame([t], 1)) for t in (.05, .35, .65, .95)]
     assert max(np.abs(a - frames[0])[off].max() for a in frames[1:]) < 6  # 옛 방식은 100을 넘었다
+
+
+def test_big_camera_shows_no_mark_where_the_car_was(gl):
+    """새 지시문은 큰 카메라(확대 1.3배, 세로로 0.15)를 자주 쓴다. 크게 다가가도 차가 떠난 자리가 깨끗해야 한다."""
+    clean, shown, _, plain = highway(92, 0)
+    move = {"push": 0, "zoom": [1, 1.3], "pan": [0, .15]}
+    still = recipe.normalize({"version": 1, "camera": move, "parallax": 0, "effects": []})
+    spot = np.repeat(left_spot("은색", plain)[..., None].astype("u1") * 255, 3, 2)
+    late = []
+    for image, what in ((shown, highway_cars(.03, move, .6)), (clean, still), (spot, still)):
+        scene = engine.Scene(gl, shader.Plan(geom.Canvas(image, 1080, 1920), what, 3, None), 1080, 1920)
+        late.append(soft(scene.frame([.97], 1)))
+    where = inside(late[2] > 250, 9)  # 가장 위의 차가 있던 자리: 뒤따라오는 차가 없다
+    off = np.abs(late[0] - late[1])[where]
+    assert where.sum() > 3000 and np.percentile(off, 99) < 13 and off.mean() < 3
 
 
 def scene_of(gl, sample):

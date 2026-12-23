@@ -304,6 +304,8 @@ class Road:
         field = path.field(W, H, self.STEP)
         self.small = field.shape[1], field.shape[0]
         u, v = field[..., 0], field[..., 1]
+        side = cv2.GaussianBlur(v, (0, 0), 3)
+        self.lean = np.degrees(np.arctan2(np.gradient(side, axis=1), -np.gradient(side, axis=0)))
         calm = self._calm(image)
         free = cv2.resize(cv2.dilate((body > 0).astype(np.uint8), np.ones((9, 9), np.uint8)), self.small, interpolation=cv2.INTER_NEAREST) == 0
         band = np.zeros(u.shape, bool)
@@ -334,7 +336,11 @@ class Road:
             dx, dy = xx - it["center"][0], yy - it["center"][1]
             along, side = turn(dx, dy, it["angle"])
             clear &= ~((np.abs(along) < it["ahead"] + 3 * it["across"]) & (np.abs(side) < 1.6 * it["across"]))
-        same = self._with_lines(self.alike(calm, self.color) | ~free, calm) & free
+        # 그늘진 도로도 도로다(색조는 같고 어둡기만 하다)
+        ratio = calm / self.color
+        level = ratio.mean(2)
+        shaded = (level > .4) & (level < 1) & (np.abs(ratio - level[..., None]).max(2) < .1 * level)
+        same = self._with_lines(self.alike(calm, self.color) | shaded | ~free, calm) & free
         rows = np.clip(((u - u.min()) * 4).astype(int), 0, 799)
         cols = np.clip(((v + 3) * 25).astype(int), 0, 149)
         size = (int(rows.max()) + 1, 150)
@@ -342,7 +348,14 @@ class Road:
         reach = 4 * 2.5 * float(np.median([2 * it["ahead"] / path.at(path.project(*it["center"])[0])[2] for it in items]))
         blur = lambda a: cv2.GaussianBlur(a, (0, 0), sigmaX=.8, sigmaY=max(reach, 1))  # noqa: E731
         chance = (blur(good) + 1e-4) / (blur(total) + 2e-4)
+        # 양옆이 도로인 좁은 줄은 차선이다. 도로 밖으로 두면 차에 가렸던 자리가 연석·잔디 색으로 메워진다
+        chance = cv2.morphologyEx(chance.astype("f4"), cv2.MORPH_CLOSE, np.ones((1, 7), np.uint8))
         self.chance = cv2.GaussianBlur(chance[rows, cols].astype("f4"), (0, 0), 1)
+
+    def way(self, x, y):
+        """그 자리에서 길이 뻗은 방향(도): 같은 옆자리(V)를 따라가는 쪽. 멀리서 모이는 차선은 자리마다 방향이 다르다."""
+        i, j = (int(np.clip(v / self.STEP, 1, n - 2)) for v, n in ((y, self.small[1]), (x, self.small[0])))
+        return float(self.lean[i, j])
 
     def _calm(self, image):
         return cv2.GaussianBlur(cv2.resize(image, self.small, interpolation=cv2.INTER_AREA).astype("f4"), (0, 0), 1)
@@ -364,10 +377,44 @@ class Road:
         """앞뒤로 보아 도로가 아닌 곳(원래 크기). 물체에 가려진 자리까지 짐작한다."""
         return cv2.resize(self.chance, self.shape, interpolation=cv2.INTER_LINEAR) < .35
 
+    def likely(self):
+        """앞뒤로 보아 도로인 곳(원래 크기)."""
+        return cv2.resize(self.chance, self.shape, interpolation=cv2.INTER_LINEAR) > .75
+
+    def _unpaint(self, image, alpha):
+        """물체에 붙어 함께 오려진 차선 조각을 떼어 낸다: 도로 위에서 길 방향으로 뻗은, 도로보다 밝고 가는 조각."""
+        ys, xs = np.where(alpha)
+        if not len(xs):
+            return alpha
+        cut = np.s_[ys.min():ys.max() + 1, xs.min():xs.max() + 1]
+        solid = np.pad((alpha[cut] > 0).astype(np.uint8), 1)
+        size = math.sqrt(solid.sum())
+        core = cv2.morphologyEx(solid, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (_odd(.16 * size),) * 2))
+        count, labels, stats, _ = cv2.connectedComponentsWithStats(((solid > 0) & (core == 0)).astype(np.uint8)[1:-1, 1:-1])
+        out = alpha
+        for n in range(1, count):
+            if stats[n, 4] < 20 or math.hypot(stats[n, 2], stats[n, 3]) < .22 * size:
+                continue
+            py, px = np.where(labels == n)
+            values, vectors = np.linalg.eigh(np.cov(np.stack([px, py]).astype("f8")))
+            if values[1] < 9 * max(values[0], .3):
+                continue
+            x, y = xs.min() + px, ys.min() + py
+            lean = abs(math.degrees(math.atan2(vectors[1, 1], vectors[0, 1])) - self.way(x.mean(), y.mean())) % 180
+            i, j = (np.clip(v / self.STEP, 0, m - 1).astype(int) for v, m in ((y, self.small[1]), (x, self.small[0])))
+            tone = np.median(image[y, x] / np.maximum(self.color[i, j], 1), axis=0)
+            if min(lean, 180 - lean) < WAY and np.median(self.chance[i, j]) > .55 and tone.max() > 1.25:
+                out = alpha.copy() if out is alpha else out
+                out[y, x] = 0
+        # 많이 떼어졌으면 차선이 아니라 물체다(길 방향으로 놓인 파이프·막대·빛줄기)
+        return out if (out > 0).sum() >= .5 * len(xs) else alpha
+
     def trim(self, image, alpha):
-        """물체에 딸려 온 보도·연석·잔디를 떼어 낸다: 길 밖이면서 바로 옆의 길 밖 바닥과 색이 같은 곳."""
+        """물체에 딸려 온 차선 조각과 보도·연석·잔디(길 밖이면서 바로 옆의 길 밖 바닥과 색이 같은 곳)를 떼어 낸다."""
+        self.scraps = np.zeros(alpha.shape, np.uint8)
         if self.color is None:
             return alpha
+        alpha = self._unpaint(image, alpha)
         calm = self._calm(image)
         mine = cv2.resize(alpha, self.small, interpolation=cv2.INTER_AREA) > 100
         off = self.chance < .35
@@ -382,7 +429,13 @@ class Road:
         kept = ((alpha > 0) & (cv2.resize(same.astype("f4"), self.shape, interpolation=cv2.INTER_LINEAR) < .5)).astype(np.uint8)
         kept = cv2.morphologyEx(kept, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (_odd(size * 2),) * 2))
         count, labels, stats, _ = cv2.connectedComponentsWithStats(kept)
-        return alpha * (labels == 1 + stats[1:, 4].argmax()) if count > 1 else alpha
+        if count < 2:
+            return alpha
+        fit = alpha * (labels == 1 + stats[1:, 4].argmax())
+        # 떼어 내다 떨어진 바퀴 같은 조각은 떠난 자리에 남지 않게 메운다
+        rest = (alpha > 0) & (fit == 0) & (cv2.resize(same.astype("f4"), self.shape, interpolation=cv2.INTER_LINEAR) < .5)
+        self.scraps = cv2.dilate(rest.astype(np.uint8), np.ones((7, 7), np.uint8))
+        return fit
 
     def mask(self, plate, hole):
         """빛·그림자를 걷어 낸 그림에서 바닥으로 확인된 곳 0~1(원래 크기). 차선은 안에 넣고 가장자리는 안쪽으로 흐린다."""
@@ -403,6 +456,21 @@ class Road:
         edge = np.pad(solid, 1, mode="edge")  # 화면 끝은 가장자리로 치지 않는다
         inner = cv2.erode(edge, kernel(5))[1:-1, 1:-1].astype("f4")
         return np.clip(cv2.resize(cv2.GaussianBlur(inner, (0, 0), .8), self.shape, interpolation=cv2.INTER_LINEAR), 0, 1)
+
+
+def _stripe(bright, angle, long_, thick):
+    """angle(도) 방향으로 long_ 넘게 곧게 이어지고 thick(차선)보다 굵은 밝은 곳."""
+    size, step = bright.shape[::-1], 4
+    small = cv2.resize(bright.astype(np.uint8) * 255, (max(size[0] // step, 1), max(size[1] // step, 1)), interpolation=cv2.INTER_AREA)
+    small = cv2.morphologyEx((small > 127).astype(np.uint8), cv2.MORPH_OPEN, np.ones((max(round(thick / step), 1),) * 2, np.uint8))
+    n = _odd(long_ / step, 9)
+    out, mid = np.zeros_like(small), n // 2
+    for a in np.radians(angle + np.arange(-9, 10, 3)):  # 레시피의 길 너비가 원근과 조금 달라도 찾게
+        line = np.zeros((n, n), np.uint8)
+        dx, dy = mid * math.cos(a), mid * math.sin(a)
+        cv2.line(line, (round(mid - dx), round(mid - dy)), (round(mid + dx), round(mid + dy)), 1)
+        out |= cv2.morphologyEx(small, cv2.MORPH_OPEN, line)
+    return cv2.resize(out, size, interpolation=cv2.INTER_NEAREST) > 0
 
 
 def halo(image, items, bodies, road):
@@ -469,6 +537,7 @@ def halo(image, items, bodies, road):
     shades = cv2.connectedComponentsWithStats(dark.astype(np.uint8))
     border = lambda t: set(np.unique(np.r_[t[0], t[-1], t[:, 0], t[:, -1]]))  # noqa: E731
     ends = border(shades[1])
+    bright = (light > 1 + max(least, .25)) & ~b
     clean = ~b & ~(cv2.dilate(lines.astype(np.uint8), around) > 0) & (far > .08 * s)
     for it in items:
         dx, dy = px - it["center"][0], py - it["center"][1]
@@ -480,9 +549,11 @@ def halo(image, items, bodies, road):
         hug = cv2.distanceTransform((~((along < A * 1.05) & (side < B * 1.05) & b)).astype(np.uint8), cv2.DIST_L2, 5)
         for n in set(np.unique(shades[1][(hug < .15 * s) & dark])) - {0}:
             part = shades[1] == n
-            if n in ends or shades[2][n, 4] > 1.3 * area:
-                part = part & (hug < .2 * s)
-            move, wipe, mine = (np.maximum(m, part * close) for m in (move, wipe, mine))
+            # 옆으로 길게 진 그림자도 이 물체의 것이면 통째로 옮긴다. 폭을 정해 자르면 떠난 자리에 네모난 조각이 남는다
+            long_ = np.percentile(along[part], 95) > 2 * A + 1.5 * B
+            if n in ends or long_ or shades[2][n, 4] > 1.6 * area:  # 가로수 그늘처럼 제 것이 아닌 어둠과 이어짐: 닿은 곳만 옅어지며
+                part = part * close * (1 - smooth(.3 * s, .6 * s, hug))
+            move, wipe, mine = (np.maximum(m, part) for m in (move, wipe, mine))
         # 빛은 물체의 앞이나 뒤, 물체의 너비 안에만
         lane = (1 - smooth(1.15 * B, 1.5 * B, side)) * smooth(.75 * A, .95 * A, along) * (1 - smooth(A + 2.4 * B, A + 3 * B, along))
         count, marks, stats, _ = cv2.connectedComponentsWithStats((glow & (lane > .02)).astype(np.uint8))
@@ -492,6 +563,10 @@ def halo(image, items, bodies, road):
                 continue
             rim = (cv2.dilate(part.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0) & ~part & clean & (lane > .1)
             if rim.any() and sharp[rim].mean() > .4:
+                continue
+            cy, cx = (float(v.mean()) for v in np.where(part))
+            stripe = _stripe(bright, road.way(X0 + cx / k, Y0 + cy / k), 4.4 * B * k, max(.07 * s, 3))
+            if stripe[part].mean() > .55:  # 길을 따라 빛보다 길게 이어지는 밝은 띠(연석·보도)
                 continue
             blue, green, red = np.median(ratio[part & (light > np.median(light[part]))], axis=0) if count > 20 else np.median(ratio[part], axis=0)
             lamp = green < red + .08 * light[part].mean() and (blue < green + .08 * light[part].mean() or np.median(tint[part]) < .2)
@@ -514,6 +589,13 @@ def halo(image, items, bodies, road):
         ground = _smear(img, apart.astype("f4"), (.35 * s, .8 * s, 2 * s)) + 1
     near = max(1.5, .03 * s)
     exact = (_smear(img, known.astype("f4"), (near, 3 * near, .5 * s)) + 1) / ground
+    # 그림자의 또렷한 테두리를 흐리면 떠난 자리에 테두리를 따라 가는 선이 남는다. 계단은 두고 바닥의 결만 고른다
+    crisp = np.where(known[..., None], (img + 1) / ground, exact).astype("f4")
+    for _ in range(2):
+        crisp = cv2.bilateralFilter(crisp, _odd(4 * near), .3, max(1.6 * near, 2))
+    # 결이 거친 바닥까지 다듬으면 결이 뭉개지니, 흐린 값과 크게 다른 테두리에서만 쓴다
+    edge = smooth(.01 + .3 * noise, .03 + .7 * noise, np.abs(cv2.GaussianBlur(crisp - exact, (0, 0), 1)).max(2)) * (known & (wipe > .3))
+    exact += (crisp - exact) * edge[..., None]
     ratios = []
     for part, most in ((wipe, 12), (move, 5)):
         soft = cv2.dilate(np.maximum(part, b), ball(s * .1))
@@ -523,7 +605,8 @@ def halo(image, items, bodies, road):
         part = 1 + (exact - 1) * soft[..., None]
         ratios.append(np.maximum(1 + (part - 1) * np.minimum(1, most / np.maximum(part.max(2, keepdims=True) - 1, 1e-3)), .3))  # 색은 그대로 두고 세기만 줄인다
     deep = (wipe > .5) & ((light < .42) | (light > 6)) | tiny  # 너무 어둡거나 하얗게 날아가 결이 남지 않은 곳
-    deep = cv2.morphologyEx(deep.astype(np.uint8), cv2.MORPH_OPEN, grow)  # 바닥의 결에서 생긴 티끌은 뺀다
+    # 바닥의 결에서 생긴 티끌은 뺀다. 물체에 붙은 가는 띠(바퀴 밑의 가장 검은 그림자)는 티끌이 아니다
+    deep = cv2.morphologyEx((deep | b).astype(np.uint8), cv2.MORPH_OPEN, grow) & ~b
     may = 1 - cv2.GaussianBlur(cv2.dilate(other.astype(np.uint8), grow).astype("f4"), (0, 0), 1)
     full = X1 - X0, Y1 - Y0
     big = lambda m, how=cv2.INTER_LINEAR: cv2.resize(m, full, interpolation=how)  # noqa: E731
@@ -551,8 +634,59 @@ def unlit(part, ratio, ground):
     return np.where(ratio.mean(2, keepdims=True) > 1, even + (np.maximum(even, part - less) - even) * bright, even)
 
 
-def join_lines(plate, hole, road=None):
-    """빈자리로 끊긴 차선 같은 선을 잇는다: 빈자리 양쪽에 같은 방향의 선이 있을 때만 그 사이를 양쪽 색으로 채운다."""
+def settle(plate, image, road, likely=None):
+    """고친 자리(메운 곳·그림자를 걷은 곳)의 밝기를 바로 바깥 도로에 맞춘다: 경계에서 어긋난 만큼을 안쪽으로 부드럽게 퍼뜨려 더한다.
+    바깥이 가로수 그늘처럼 고르지 않아도 네모난 가장자리가 생기지 않는다. road(0~1): 바닥으로 확인된 곳.
+    likely: 그늘져서 색으로는 모르지만 앞뒤로 보아 도로인 곳."""
+    changed = cv2.GaussianBlur(np.abs(plate.astype("f4") - image).max(2), (0, 0), 1.5) > 1.5
+    changed = cv2.morphologyEx(changed.astype(np.uint8), cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+    changed = cv2.morphologyEx(changed, cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8))
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(changed)
+    for n in range(1, count):
+        x, y, w, h, area = stats[n]
+        if area < 200:
+            continue
+        near = min(max(.04 * max(w, h), 6.), 16.)
+        pad = int(near * 4)
+        cut = np.s_[max(y - pad, 0):y + h + pad, max(x - pad, 0):x + w + pad]
+        mine, old, new = labels[cut] == n, image[cut].astype("f4"), plate[cut].astype("f4")
+        within, beyond_ = (cv2.distanceTransform(m.astype(np.uint8), cv2.DIST_L2, 5) for m in (mine, ~mine))
+        floor = road[cut] > .9 if likely is None else (road[cut] > .9) | likely[cut]
+        out = floor & (changed[cut] == 0) & (beyond_ > 1.5) & (beyond_ < 2.5 * near)
+        into = floor & mine & (within > 1.5) & (within < 2.5 * near)
+        if out.sum() < 40 or into.sum() < 40:
+            continue
+        # 가는 조각은 앞에서 둘레에 맞춰 놓았고, 거의 안 바뀐 곳은 맞출 것이 없다
+        if within.max() < near or np.percentile(np.abs(new - old).max(2)[mine], 95) < 8:
+            continue
+        for part, value in ((out, old), (into, new)):  # 차선은 번진 가장자리까지 빼고 잰다
+            light = cv2.GaussianBlur(value, (0, 0), 1.5).mean(2)
+            usual = float(np.median(light[part]))
+            top = light - cv2.morphologyEx(light, cv2.MORPH_OPEN, np.ones((31, 31), np.uint8))
+            rough = min(2.4 * float(np.percentile(top[part], 75)), .35 * usual)  # 거친 결은 선이 아니다
+            lines = top > max(.16 * usual, 10, rough)
+            part &= cv2.dilate(lines.astype(np.uint8), np.ones((9, 9), np.uint8)) == 0
+            part &= (light > .45 * usual) & (light < 1.3 * usual)
+            if part.any():  # 어두운 저녁에는 노란 선이 밝기로는 드러나지 않는다
+                tone = cv2.GaussianBlur(value, (0, 0), 1.5) / (light[..., None] + 1)
+                part &= np.abs(tone - np.median(tone[part], axis=0)).max(2) < .1
+        gap, weight = 0, 1
+        for part, value, sign in ((out, old, 1), (into, new, -1)):
+            total, size = _spread(value, part.astype("f4"), near)
+            gap, weight = gap + sign * total / (size + 1e-6), weight * np.minimum(size[..., 0] * 8, 1)
+        weight = weight * (within < near) * (beyond_ < near)
+        if weight.sum() < 20:
+            continue
+        shift = _smear(np.clip(gap, -45, 45), weight, (near, .2 * max(w, h), .6 * max(w, h)))
+        level = shift.mean(2, keepdims=True)
+        shift = level + np.clip(shift - level, -4, 4)  # 밝기를 맞추는 것이지 물들이는 것이 아니다
+        soft = cv2.GaussianBlur(mine.astype("f4"), (0, 0), 1.2) * (road[cut] if likely is None else np.maximum(road[cut], likely[cut]))
+        plate[cut] = np.clip(new + shift * soft[..., None] + .5, 0, 255).astype(np.uint8)
+
+
+def join_lines(plate, hole, road=None, way=None):
+    """빈자리로 끊긴 차선 같은 선을 잇는다: 빈자리 양쪽에 같은 방향·비슷한 굵기의 선이 있을 때만 그 사이를 양쪽 색으로 채운다.
+    way(x, y): 그 자리에서 길이 뻗은 방향(도). 길과 어긋난 방향으로는 잇지 않고 도로색으로 둔다."""
     count, labels, stats, _ = cv2.connectedComponentsWithStats((hole > 0).astype(np.uint8))
     for n in range(1, count):
         x, y, w, h = stats[n, :4]
@@ -592,7 +726,7 @@ def join_lines(plate, hole, road=None):
         grain = (roi - cv2.GaussianBlur(roi, (0, 0), 2)) * .6
         done = np.zeros(gap.shape, "f4")  # 먼저 이은(더 잘 맞는) 선 위에 다른 방향이 덧그리지 않게
         for turn in angles[:14]:
-            _join(roi, gap, closed, line, turn, grain, done)
+            _join(roi, gap, closed, line, turn, grain, done, way and (lambda x, y, x0=x0, y0=y0: way(x + x0, y + y0)))
         plate[y0:y1, x0:x1] = np.clip(roi, 0, 255).astype(np.uint8)
 
 
@@ -611,42 +745,113 @@ def _line_end(pic, line, closed, x, at, way, reach):
     return False, first
 
 
-def _join(roi, gap, closed, line, turn, grain, done):
-    """turn 방향의 선이 세로가 되게 돌려 놓고, 기둥마다 빈자리 위아래에 모두 선이 있으면 잇는다."""
+WAY = 25  # 이은 선이 길 방향과 이만큼(도)까지 달라도 된다. 레시피의 길 너비가 원근과 다르면 가장자리 차선이 이만큼 기운다
+
+
+def _runs(on):
+    """켜진 기둥이 이어진 구간 [(처음, 끝)]. 두 칸까지 끊긴 것은 이어진 것으로 본다."""
+    out = []
+    for x in sorted(on):
+        if out and x - out[-1][1] <= 3:
+            out[-1][1] = x
+        else:
+            out.append([x, x])
+    return out
+
+
+def _measure(pic, ln, run, edges, low):
+    """빈자리 끝의 선 (왼쪽, 오른쪽, 잰 줄, 빈자리 끝줄, 색). 빈자리가 선을 비스듬히 자르면 끝에서는 가늘어 보이니, 온전해지는 데까지 나가서 잰다."""
+    way = 1 if low else -1
+    edge = max(edges) if low else min(edges)
+    wide = run[1] - run[0] + 1
+    lo, hi = max(run[0] - 2 * wide - 6, 0), run[1] + 2 * wide + 7
+    start = edge + way * 5
+    rows = [y for y in range(start, start + way * 90, way) if 0 <= y < len(ln)]
+    part = ln[rows, lo:hi] if rows else np.zeros((0, 1), bool)
+    good = part.any(1)
+    if good.sum() < 8:
+        return None
+    count, labels = cv2.connectedComponents(part.astype(np.uint8))
+    under = labels[:, max(run[0] - lo, 0):run[1] - lo + 1]
+    mine = labels == np.bincount(under[under > 0]).argmax() if (under > 0).any() else part
+    size = mine.sum(1)
+    good = size >= max(.8 * np.percentile(size[size > 0], 90), 1)
+    good &= np.cumsum(good) <= 30  # 온전한 줄 가운데 가까운 것만
+    left, right = mine.argmax(1)[good], mine.shape[1] - 1 - mine[:, ::-1].argmax(1)[good]
+    x0, x1 = lo + float(np.median(left)), lo + float(np.median(right))
+    thin = min(2, .2 * (x1 - x0))  # 선은 흐린 그림에서 찾아 조금 굵게 잡혔다
+    x0, x1 = x0 + thin, x1 - thin
+    core = mine & good[:, None]
+    inner = core & (cv2.erode(core.astype(np.uint8), np.ones((1, _odd(.4 * (x1 - x0), 1)), np.uint8)) > 0)  # 번진 가장자리는 빼고
+    colour = np.median(pic[rows, lo:hi][inner if inner.sum() >= 8 else core], axis=0)
+    # 선은 흐린 그림에서 찾아 가장자리가 밀려 있다. 원래 그림에서 바닥과 선의 가운데 밝기가 되는 곳을 다시 잰다
+    near = pic[rows, lo:hi]
+    aside = good[:, None] & ~(cv2.dilate(part.astype(np.uint8), np.ones((1, 5), np.uint8)) > 0) & (near.max(2) > 0)
+    if aside.sum() >= 20:
+        ground = np.median(near[aside], axis=0)
+        rise = colour - ground
+        full = (near - ground) @ rise / max(float(rise @ rise), 1) > .5
+        full &= cv2.dilate(mine.astype(np.uint8), np.ones((1, 3), np.uint8)) > 0
+        rows_ = good & full.any(1)
+        if rows_.sum() >= 8:
+            x0 = lo + float(np.median(full.argmax(1)[rows_]))
+            x1 = lo + float(np.median(full.shape[1] - 1 - full[:, ::-1].argmax(1)[rows_]))
+    return x0, x1, float(np.median(np.array(rows)[good])), edge, colour
+
+
+def _join(roi, gap, closed, line, turn, grain, done, way=None):
+    """turn 방향의 선이 세로가 되게 돌려 놓고, 빈자리 위의 선과 아래의 선을 짝지어 위 굵기에서 아래 굵기로 이어 그린다."""
     h, w = gap.shape
     side = int(math.hypot(h, w)) + 4
     matrix = cv2.getRotationMatrix2D((w / 2, h / 2), turn - 90, 1)
     matrix[:, 2] += side / 2 - w / 2, side / 2 - h / 2
+    back = cv2.invertAffineTransform(matrix)
     spin = lambda a, how: cv2.warpAffine(a, matrix, (side, side), flags=how)  # noqa: E731
     g, c, ln = (spin(a.astype(np.uint8), cv2.INTER_NEAREST) > 0 for a in (gap, closed, line))
     columns = np.where(g.any(0))[0]
     if not len(columns):
         return
     pic, reach = spin(roi, cv2.INTER_LINEAR), 22
-    paint, mask = np.zeros_like(pic), np.zeros((side, side), "f4")
     ends = {}
     for x in columns:
         rows = np.where(g[:, x])[0]
         a, b = rows[0], rows[-1]
-        ends[x] = a, b, *zip(*(_line_end(pic, ln, c, x, at, way, reach) for at, way in ((a - 3, -1), (b + 3, 1))))
-    # 위아래에 모두 선이 있는 기둥이 씨앗. 그 옆 기둥(선의 흐린 가장자리)도 양 끝의 색 그대로 옮긴다
-    seeds = [x for x, (_, _, on, _) in ends.items() if all(on)]
-    for x in {x + d for x in seeds for d in range(-3, 4)}:
-        if x not in ends:
+        ends[x] = a, b, *zip(*(_line_end(pic, ln, c, x, at, way_, reach) for at, way_ in ((a - 3, -1), (b + 3, 1))))
+    tops, lows = (_runs([x for x, e in ends.items() if e[2][k]]) for k in (0, 1))
+    paint, mask = np.zeros_like(pic), np.zeros((side, side), "f4")
+    tops, lows = ([m for m in (_measure(pic, ln, run, [ends[x][k] for x in range(run[0], run[1] + 1) if x in ends], k) for run in runs) if m] for k, runs in ((0, tops), (1, lows)))
+    taken = spin((done > .3).astype(np.uint8), cv2.INTER_NEAREST) > 0
+    for x0, x1, a, top, upper in tops:
+        wide = x1 - x0 + 1
+        pairs = [(abs(low[0] + low[1] - x0 - x1) / 2, n) for n, low in enumerate(lows)]
+        off, n = min(pairs, default=(1e9, 0))
+        if off > max(.6 * wide, 4) or not .4 < (lows[n][1] - lows[n][0] + 1) / wide < 2.5:
             continue
-        a, b, _, (top, low) = ends[x]
-        if top is None or low is None or np.abs(top - low).max() > 90:
+        z0, z1, b, low, lower = lows[n]
+        if np.abs(upper - lower).max() > 90 or low - top < 2:
             continue
-        mix = np.linspace(0, 1, b - a + 1, dtype="f4")[:, None]
-        paint[a:b + 1, x] = top * (1 - mix) + low * mix
-        mask[a:b + 1, x] = 1
+        if way is not None:
+            (ax, ay), (bx, by) = (back @ [x, y, 1] for x, y in (((x0 + x1) / 2, a), ((z0 + z1) / 2, b)))
+            lean = abs(math.degrees(math.atan2(by - ay, bx - ax)) - way((ax + bx) / 2, (ay + by) / 2)) % 180
+            if min(lean, 180 - lean) > WAY:
+                continue
+        one = np.zeros((side, side), np.uint8)
+        cv2.fillPoly(one, [np.round(np.float32([[x0 - .5, a], [x1 + .5, a], [z1 + .5, b], [z0 - .5, b]]) * 16).astype(np.int32)], 255, cv2.LINE_AA, 4)
+        inside = (one > 128) & g
+        if not inside.any() or taken[inside].mean() > .2:  # 더 잘 맞는 방향으로 이미 이은 선
+            continue
+        taken |= cv2.dilate(one, np.ones((9, 9), np.uint8)) > 0
+        y0, y1 = max(int(a), 0), min(int(b) + 1, side)
+        mix = np.clip((np.arange(y0, y1, dtype="f4") - top) / (low - top), 0, 1)[:, None, None]
+        part = one[y0:y1].astype("f4") / 255
+        paint[y0:y1] = np.where((cv2.dilate(part, np.ones((3, 3), np.uint8)) > 0)[..., None], upper * (1 - mix) + lower * mix, paint[y0:y1])
+        mask[y0:y1] = np.maximum(mask[y0:y1], cv2.GaussianBlur(part, (0, 0), .7))
     if not mask.any():
         return
-    back = cv2.invertAffineTransform(matrix)
     away = lambda a: cv2.warpAffine(a, back, (w, h), flags=cv2.INTER_LINEAR)  # noqa: E731
-    solid = away(mask)
-    colour = away(paint) / np.maximum(solid, 1e-3)[..., None]
-    alpha = (np.clip(solid * 1.5, 0, 1) * cv2.dilate(gap.astype(np.uint8), np.ones((3, 3), np.uint8)) * (1 - done))[..., None]
+    solid, known = away(mask), away((paint.max(2) > 0).astype("f4"))
+    colour = away(paint) / np.maximum(known, 1e-3)[..., None]
+    alpha = (solid * (known > .05) * cv2.dilate(gap.astype(np.uint8), np.ones((9, 9), np.uint8)) * (1 - done))[..., None]
     done[:] = np.maximum(done, cv2.dilate(alpha[..., 0], np.ones((7, 7), np.uint8)))
     roi[:] = roi * (1 - alpha) + (colour + grain) * alpha
 
@@ -700,6 +905,59 @@ def cut_object(image, box):
     return tuple(out)
 
 
+def _tones(colours, count=6):
+    """많이 쓰인 색 몇 가지(열은 파랑·초록·빨강)."""
+    some = colours[::max(len(colours) // 4000, 1)]
+    if len(some) < 10 * count:
+        return some[:0]
+    _, tag, tones = cv2.kmeans(some, count, None, (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 12, 1.0), 1, cv2.KMEANS_PP_CENTERS)
+    return tones[np.bincount(tag.ravel(), minlength=count) > .03 * len(some)]
+
+
+def _outgrow(roi, m, rect):
+    """상자가 물체보다 작으면 테두리가 바닥에 남아 네모난 윤곽이 보인다. 오린 물체가 상자 변에 길게 닿으면 그쪽으로 조금씩 넓히며 더 오린다."""
+    x0, y0, x1, y1 = rect[0], rect[1], rect[0] + rect[2], rect[1] + rect[3]
+    H, W = m.shape
+    step = max(3, round(.05 * max(rect[2:])))
+    first = solid = (m == 1) | (m == 3)
+    if solid.sum() < 60:
+        return solid.astype(np.uint8)
+    # 물체에 있는 색으로만 넓힌다. 차창처럼 둘레 바닥과 색이 같은 것은 빼야 옆의 도로·연석까지 물체로 삼지 않는다
+    calm = cv2.GaussianBlur(roi, (0, 0), 1).astype("f4")
+    core = cv2.erode(solid.astype(np.uint8), np.ones((2 * step + 1, 2 * step + 1), np.uint8)) > 0
+    outside = np.ones(m.shape, bool)
+    outside[max(y0 - step, 0):y1 + step, max(x0 - step, 0):x1 + step] = False
+    floor = _tones(calm[outside])
+    tones = [c for c in _tones(calm[core if core.sum() > .2 * solid.sum() else solid])
+             if not len(floor) or np.abs(floor - c).max(1).min() > 9]
+    if not tones:
+        return solid.astype(np.uint8)
+    akin = np.min([np.abs(calm - c).max(2) for c in tones], axis=0) < 40
+    for _ in range(4):
+        wide, tall = .3 * solid.any(0).sum(), .3 * solid.any(1).sum()
+        cut = (solid[:, x0:x0 + step].any(1).sum() > tall, solid[y0:y0 + step].any(0).sum() > wide,
+               solid[:, x1 - step:x1].any(1).sum() > tall, solid[y1 - step:y1].any(0).sum() > wide)
+        more = max(x0 - step * cut[0], 1), max(y0 - step * cut[1], 1), min(x1 + step * cut[2], W - 1), min(y1 + step * cut[3], H - 1)
+        if not solid.any() or more == (x0, y0, x1, y1):
+            break
+        new = np.zeros(m.shape, bool)
+        new[more[1]:more[3], more[0]:more[2]] = True
+        new[y0 + step * cut[1]:y1 - step * cut[3], x0 + step * cut[0]:x1 - step * cut[2]] = False
+        # 바닥의 색을 다시 배운다: 처음에는 상자 밖으로 삐져나온 지붕까지 바닥으로 배웠다
+        guess = np.full(m.shape, cv2.GC_BGD, np.uint8)
+        guess[more[1]:more[3], more[0]:more[2]] = cv2.GC_PR_BGD
+        guess[new | solid] = cv2.GC_PR_FGD
+        cv2.grabCut(roi, guess, None, np.zeros((1, 65)), np.zeros((1, 65)), 2, cv2.GC_INIT_WITH_MASK)
+        grown = solid | (((guess == 1) | (guess == 3)) & akin)
+        done = grown.sum() < 1.01 * solid.sum()
+        if grown.sum() > 1.6 * first.sum():  # 옆 물체나 바닥까지 번졌으면 앞의 것을 쓴다
+            break
+        solid, (x0, y0, x1, y1) = grown, more
+        if done:
+            break
+    return solid.astype(np.uint8)
+
+
 def _cut(image, box):
     H, W = image.shape[:2]
     x0, y0, x1, y1 = box
@@ -716,8 +974,9 @@ def _cut(image, box):
     try:
         # 난수 씨를 고정한다: 같은 그림·레시피면 시험 그림과 최종 영상의 오린 모양이 같아야 한다
         cv2.setRNGSeed(7)
-        cv2.grabCut(roi, m, rect, np.zeros((1, 65)), np.zeros((1, 65)), 4, cv2.GC_INIT_WITH_RECT)
-        m = ((m == 1) | (m == 3)).astype(np.uint8)
+        models = np.zeros((1, 65)), np.zeros((1, 65))
+        cv2.grabCut(roi, m, rect, *models, 4, cv2.GC_INIT_WITH_RECT)
+        m = _outgrow(roi, m, rect)
     except cv2.error:
         m[:] = 0
     if m.sum() < rect[2] * rect[3] * .12:  # 바닥과 색이 비슷해 못 가르면 상자 안쪽 타원으로

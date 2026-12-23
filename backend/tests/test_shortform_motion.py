@@ -703,6 +703,56 @@ def test_unchanged_scenes_are_reused_changed_picture_and_length_are_not(client, 
     assert _motion_files(shortform_id) == {row.path for row in rows.values()}  # 바뀐 장면의 예전 영상은 지웠다
 
 
+@needs_ffmpeg
+def test_old_engine_and_given_up_scenes_start_over_when_made_again(client, program, claude, steady, monkeypatch):
+    """[메인] 예전 엔진으로 그린 장면과 세 번 고치고도 카메라만으로 끝난 장면은 [영상 만들기]에서 처음부터 다시 정한다. 뺀 장면은 뺀 채로."""
+    _fake_render(monkeypatch)
+    shortform_id = _make(client, 4)
+    claude.reviews[2] = [{"verdict": "fix", "problems": "너무 셈", "score": 2, "recipe": STEAM}] * 3
+    _start(client, shortform_id)
+    _pump(program, shortform_id)
+    worker.process_shortform()
+    first = _rows(shortform_id)
+    assert first[2].error == motion.GAVE_UP_NOTE and first[2].history
+    with SessionLocal() as session:
+        rows = {row.scene_no: row for row in session.scalars(select(models.ShortformMotion).where(models.ShortformMotion.shortform_id == shortform_id))}
+        rows[4].status = "off"
+        session.commit()
+    _act(client, shortform_id, "reopen-visual")
+    _start(client, shortform_id)  # 엔진이 같으면 카메라만으로 끝난 장면만
+    rows = _rows(shortform_id)
+    assert _states(shortform_id) == {1: "done", 2: "plan", 3: "done", 4: "off"}
+    assert rows[2].history == first[2].history and rows[2].recipe != first[2].recipe and not rows[2].error
+    _act(client, shortform_id, "back", to="voice")
+    worker.process_motion()  # 되돌린 걸음을 닫는다
+    monkeypatch.setattr(recipes, "ENGINE", "next")
+    steady[3] = 1.5  # 길이까지 바뀌어도 예전 레시피로 최종만 그리지 않는다
+    _start(client, shortform_id)
+    rows = _rows(shortform_id)
+    assert _states(shortform_id) == {1: "plan", 2: "plan", 3: "plan", 4: "off"}
+    assert not rows[1].history and not rows[2].history
+    _pump(program, shortform_id)
+    worker.process_shortform()
+    _act(client, shortform_id, "reopen-visual")
+    _start(client, shortform_id)  # 새 엔진으로 그린 것은 다시 이어 쓴다
+    assert _states(shortform_id) == {1: "done", 2: "done", 3: "done", 4: "off"}
+
+
+@needs_ffmpeg
+def test_old_engine_scene_is_kept_when_the_program_is_off(client, program, claude, steady, monkeypatch):
+    """프로그램이 꺼져 있으면 다시 그릴 수 없으니, 예전 엔진의 장면 영상이라도 확대 방식 대신 쓴다."""
+    _fake_render(monkeypatch)
+    shortform_id = _make(client, 1)
+    _start(client, shortform_id)
+    _pump(program, shortform_id)
+    worker.process_shortform()
+    _act(client, shortform_id, "reopen-visual")
+    monkeypatch.setattr(recipes, "ENGINE", "next")
+    monkeypatch.setattr(motion, "_expected", lambda session: False)
+    _start(client, shortform_id)
+    assert _states(shortform_id) == {1: "done"}
+
+
 def test_picture_changed_under_a_finished_scene_is_not_merged(client, program, claude, steady, monkeypatch):
     """만든 뒤 렌더 전에 그림이 바뀌었으면(손으로 DB를 고친 경우 등) 그 장면 영상은 쓰지 않는다."""
     if shutil.which("ffmpeg") is None:
@@ -767,6 +817,17 @@ def test_three_bad_previews_use_best_or_camera(client, program, claude, steady):
     assert finals[1] == recipes.normalize(STEAM)  # 7점짜리(두 번째 시험 그림)
     assert finals[2]["effects"] == [] and "자연스럽지 않아" in _rows(shortform_id)[2].error
     assert _rows(shortform_id)[1].attempts == 3
+
+
+def test_scene_with_the_best_of_three_says_so(client, program, claude, steady):
+    """가장 나은 것을 쓴 장면은 완성 뒤 화면에 쉬운 말로 알리고, 통과한 장면에는 아무 말도 없다."""
+    shortform_id = _make(client, 2)
+    claude.reviews[1] = [{"verdict": "fix", "problems": "차 자리에 옅은 자국", "score": 6, "recipe": STEAM}] * 3
+    _start(client, shortform_id)
+    _pump(program, shortform_id)
+    scenes = {s["n"]: s for s in _get(client, shortform_id)["motion"]["scenes"]}
+    assert scenes[1]["state"] == scenes[2]["state"] == "done"
+    assert scenes[1]["note"] == "조금 아쉬운 곳이 있어요" and scenes[2]["note"] == ""
 
 
 @pytest.mark.parametrize("error", [claude_code.ClaudeLimitError("한도에 걸렸어요."), claude_code.ClaudeLoginError("로그인이 풀렸어요.")])
