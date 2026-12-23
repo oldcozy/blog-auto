@@ -28,7 +28,7 @@ from app.config import get_settings
 from app.db import get_session
 from app.routes_common import _check_not_stale, _scope_filter, logger
 from app.schemas import OwnerOut
-from app.shortform import assets, budget, cards, description, jobs, limits, providers, review, states, voice
+from app.shortform import accent, assets, budget, cards, description, jobs, limits, providers, review, states, voice
 
 router = APIRouter(prefix="/api")
 
@@ -143,7 +143,8 @@ class ShortformOut(BaseModel):
     angle: str
     target_seconds: int
     research: dict
-    scenes: list[dict]
+    scenes: list[dict]  # 각 장면의 accent는 예전 편도 채워 보낸다(저장값이 없으면 낱말 규칙, accent.with_accents)
+    accents: list[dict]  # 강조 색 여섯 가지(name·rgb·label·use)
     options: dict
     assets: list[AssetOut]
     visual_style: str  # 한 편 공통 화풍 문구([지시문 복사]에 붙는다)
@@ -195,7 +196,7 @@ def shortform_out(sf: models.Shortform, user: models.User, muse_voice: dict | No
         id=sf.id, status=sf.status, status_label=states.label(sf.status), next_action=states.NEXT_ACTION.get(sf.status, ""),
         working=sf.status in states.QUEUED or sf.status in states.WORKING, error=sf.error, seed=sf.seed,
         candidates=list(sf.candidates or []), topic=sf.topic, title=sf.title, angle=sf.angle,
-        target_seconds=sf.target_seconds, research=dict(sf.research or {}), scenes=list(sf.scenes or []),
+        target_seconds=sf.target_seconds, research=dict(sf.research or {}), scenes=accent.with_accents(sf.scenes), accents=accent.palette_out(),
         options=dict(sf.options or {}), assets=[_asset_out(sf, a) for a in sf.assets],
         visual_style=assets.style_of(sf), visuals=[SceneVisualOut(**v) for v in assets.scene_visuals(sf)],
         missing_pictures=jobs.missing_pictures(sf) if sf.scenes else [],
@@ -758,6 +759,27 @@ def remove_scene_asset(shortform_id: int, scene_no: int, data: Action, session: 
     except assets.AssetError as exc:
         raise _asset_error(exc)
     return _finish_asset_edit(session, sf, user, "asset_removed", old)
+
+
+class AccentRequest(Action):
+    """장면 강조 색 바꾸기(이슈 #120). accent는 accent.NAMES 중 하나(아니면 422)."""
+    accent: str = Field(max_length=20)
+
+
+@router.post("/shortforms/{shortform_id}/scenes/{scene_no}/accent", response_model=ShortformOut)
+def set_scene_accent(shortform_id: int, scene_no: int, data: AccentRequest, session: Session = Depends(get_session),
+                     user: models.User = Depends(current_user)) -> ShortformOut:
+    """장면의 ==강조== 글자 색을 바꾼다(AI 호출·돈 없음). 영상 확인에서 바꾸면 '그림·목소리 고르기'로 돌아가 영상을 다시 만들어야 한다
+    (그림·목소리는 그대로). 글자 카드는 막대 색이 달라져 다시 그린다. 모르는 색 422, 바꿀 수 없는 때 409."""
+    sf = _get(shortform_id, session, user)
+    _check_not_stale(sf, data.base_updated_at)
+    try:
+        old = accent.set_scene_accent(sf, scene_no, data.accent)
+    except assets.AssetError as exc:
+        raise _asset_error(exc)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+    return _finish_asset_edit(session, sf, user, "scene_accent", old)
 
 
 @router.post("/shortforms/{shortform_id}/scenes/{scene_no}/card", response_model=ShortformOut)

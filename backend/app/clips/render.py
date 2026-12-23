@@ -80,6 +80,7 @@ class SceneInput:
     tall: bool = True  # 세로 영상(꽉 채움). 가로 영상은 흐린 배경 위에 통째로
     chunks: tuple | None = None  # 목소리에 맞춘 자막 덩어리 ((시작, 끝, 글자), ...). 없으면 읽는 속도로
     ramp: bool = False  # 속도 변화(느리게 → 빠르게, 편집 효과). 영상 장면이고 현장 소리를 쓰지 않을 때만
+    accent: tuple | None = None  # 강조 글자(==낱말==) 색 RGBA. 숏폼만 장면마다 정한다(없으면 자막 모양의 색)
 
     @property
     def video_start(self) -> float:

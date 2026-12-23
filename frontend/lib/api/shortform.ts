@@ -124,9 +124,14 @@ export type ShortformScene = {
   seconds?: number;
   claim_ids?: string[];
   names?: string[];
+  /** 강조 글자(==낱말==) 색 이름(accents의 name). 예전 편도 서버가 채워 보낸다(이슈 #120) */
+  accent?: string;
   /** shot·setting: 장면별 샷 계획(이슈 #105, 예전 대본은 없음) */
   visual?: { kind?: string; action?: string; style?: string; prompt?: string; shot?: string; setting?: string };
 };
+
+/** 강조 색 한 가지(서버 app/shortform/accent.py PALETTE) */
+export type ShortformAccent = { name: string; rgb: [number, number, number]; label: string; use: string };
 
 export type ShortformAsset = {
   id: number;
@@ -210,6 +215,7 @@ export type Shortform = {
   target_seconds: number;
   research: ShortformResearch;
   scenes: ShortformScene[];
+  accents: ShortformAccent[];
   options: { voice?: ShortformVoiceOptions; interests?: string[]; [key: string]: unknown };
   assets: ShortformAsset[];
   visual_style: string;
@@ -312,6 +318,9 @@ export const shortformApi = {
     upload: (sf: Shortform, n: number, file: File, onProgress?: (ratio: number) => void) =>
       upload<Shortform>(`/shortforms/${sf.id}/scenes/${n}/upload`, uploadForm(file, sf.updated_at), onProgress),
     remove: (sf: Shortform, n: number) => request<Shortform>(`/shortforms/${sf.id}/scenes/${n}/remove`, json("POST", base(sf))),
+    /** 장면 강조 색 바꾸기(AI 호출·돈 없음). 영상 확인에서 바꾸면 그림·목소리 고르기로 돌아가 영상을 다시 만들어야 한다 */
+    accent: (sf: Shortform, n: number, accent: string) =>
+      request<Shortform>(`/shortforms/${sf.id}/scenes/${n}/accent`, json("POST", { ...base(sf), accent })),
     card: (sf: Shortform, n: number, main = "", sub = "") =>
       request<Shortform>(`/shortforms/${sf.id}/scenes/${n}/card`, json("POST", { ...base(sf), main, sub })),
     /** 장면에 지금 붙은 그림·영상·카드. 바뀐 뒤 새로 받게 asset id를 붙인다 */

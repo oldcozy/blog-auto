@@ -21,6 +21,7 @@ from PIL import Image, ImageDraw, ImageEnhance, ImageOps
 from app import drawing
 from app.clips import richtext
 from app.clips.scenes import strip_marks
+from app.shortform import accent as accents
 from app.shortform import glyphs
 
 WIDTH, HEIGHT = 1080, 1920
@@ -28,7 +29,6 @@ BG_TOP = (24, 26, 33)
 BG_BOTTOM = (8, 9, 12)
 INK = (255, 255, 255)
 SUB_INK = (205, 208, 216)
-ACCENT = (255, 205, 64)
 MAIN_MAX = 26  # 큰 글자 글자 수 상한(넘으면 줄임)
 SUB_MAX = 60
 MAIN_TOP, MAIN_BOTTOM = 0.25, 0.44  # 큰 글자를 둘 높이(화면 비율)
@@ -49,6 +49,7 @@ PHOTO_LIMIT = 2560  # 배경 그림을 열 때 긴 변 상한
 class CardText:
     main: str
     sub: str = ""
+    accent: str = ""  # 장면 강조 색 이름(accent.py). 막대 색. 비면 key. 문구(asset.prompt)에는 들어가지 않는다
 
     def as_prompt(self) -> str:
         """asset.prompt에 넣는 꼴(첫 줄 큰 글자, 둘째 줄 작은 글자). 큰 글자가 비면 첫 줄이 빈다."""
@@ -95,6 +96,7 @@ def from_prompt(prompt: str) -> tuple[str, str]:
 def default_text(scene: dict, research: dict | None) -> CardText:
     """사람이 적은 문구가 없을 때 장면에서 고른 카드 문구."""
     text = str(scene.get("text") or "")
+    accent = accents.of_scene(scene)
     claim_ids = set(scene.get("claim_ids") or [])
     for claim in (research or {}).get("claims") or []:
         if not isinstance(claim, dict) or claim.get("id") not in claim_ids or claim.get("kind") not in NUMBER_KINDS:
@@ -102,21 +104,21 @@ def default_text(scene: dict, research: dict | None) -> CardText:
         value = str(claim.get("value") or "").strip()
         if value:
             unit = str(claim.get("unit") or "").strip()
-            return CardText((value + unit)[:MAIN_MAX], short_sub(text))
+            return CardText((value + unit)[:MAIN_MAX], short_sub(text), accent)
     if "==" in text:
         parts = text.split("==")
         marked = [part.strip() for index, part in enumerate(parts) if index % 2 == 1 and part.strip()]
         if marked and len(parts) % 2 == 1:
-            return CardText(_plain(marked[0])[:MAIN_MAX], short_sub(text))
-    return CardText(_plain(text)[:MAIN_MAX] or "…")
+            return CardText(_plain(marked[0])[:MAIN_MAX], short_sub(text), accent)
+    return CardText(_plain(text)[:MAIN_MAX] or "…", accent=accent)
 
 
 def card_text(scene: dict, research: dict | None, prompt: str = "") -> CardText:
     main, sub = from_prompt(prompt)
-    if main:
-        return CardText(main, sub)
     picked = default_text(scene, research)
-    return CardText(picked.main, sub or picked.sub)
+    if main:
+        return CardText(main, sub, picked.accent)
+    return CardText(picked.main, sub or picked.sub, picked.accent)
 
 
 def _main_font(text: str) -> str:
@@ -158,7 +160,7 @@ def render(text: CardText) -> Image.Image:
     bottom = _draw_lines(draw, lines, font, top, INK)
     bar_w = min(block_w, 360)
     bar_y = bottom + 18
-    draw.rounded_rectangle(((WIDTH - bar_w) / 2, bar_y, (WIDTH + bar_w) / 2, bar_y + 12), radius=6, fill=ACCENT)
+    draw.rounded_rectangle(((WIDTH - bar_w) / 2, bar_y, (WIDTH + bar_w) / 2, bar_y + 12), radius=6, fill=accents.rgb(text.accent))
     sub = glyphs.safe(drawing.clean_text(text.sub), (richtext.strong_font(),))
     if sub:
         sub_lines, sub_font = drawing.fit_text(sub, richtext.strong_font(), max_w, 64, 40, max_lines=2)
