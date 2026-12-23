@@ -1,0 +1,9 @@
+{
+ "name": "Depth Anything V2 Small (ONNX)",
+ "license": "Apache-2.0",
+ "source": "onnx-community/depth-anything-v2-small (Hugging Face), onnx/model.onnx",
+ "url": "https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/4472b7362082ad9968fee890ca0f1e5aca36b93d/onnx/model.onnx",
+ "size": 99060839,
+ "sha256": "afb6a5c28f3b6bf1618c6e43f02073ef9dfdc70e937502d51603e57b0a1df10c",
+ "note": "커밋을 고정한 주소. 크기와 sha256이 다르면 설치를 멈춘다(메인이 받은 파일로 확인, 이슈 #127)."
+}

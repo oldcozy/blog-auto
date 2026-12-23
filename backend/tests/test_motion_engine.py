@@ -1,0 +1,454 @@
+"""숏폼 움직임 엔진(scripts/motion).
+
+앞쪽은 GL 없이 돈다(좌표·빈자리·셰이더 글자·카메라). 뒤쪽 '실제로 그리기'는 moderngl과 OpenGL(소프트웨어 Mesa도 됨)이
+있어야 해서 없으면 건너뛴다. CI에는 둘 다 없다: 노트북 프로그램만 쓰는 패키지라 백엔드 이미지에 넣지 않았다.
+직접 돌리기: apt install libegl1 libegl-mesa0 → pip install -r scripts/motion/requirements.txt -r backend/requirements-dev.txt
+"""
+
+import json
+from pathlib import Path
+import shutil
+import sys
+
+import cv2
+import numpy as np
+import pytest
+
+SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+from motion import camera, depth as depths, engine, geom, recipe, shader  # noqa: E402
+from motion.samples import make_pictures  # noqa: E402,F401  (견본 그림을 만드는 코드가 깨지지 않았는지)
+
+SAMPLES = SCRIPTS / "motion" / "samples"
+EFFECTS = json.loads((SAMPLES / "effects.json").read_text(encoding="utf-8"))
+SCENES = {p.stem: json.loads(p.read_text(encoding="utf-8")) for p in SAMPLES.glob("*.json") if p.stem != "effects"}
+W, H = 180, 320
+
+
+def picture(w=360, h=640):
+    """얼룩 바닥 위에 알갱이·초록·밝은 상자가 있는 그림(효과마다 붙잡을 것이 있게)."""
+    out = np.dstack([geom.blobs(w, h, size, size) for size in (18, 24, 30)]).astype("f4") * 150 + 40
+    out[: h // 5, :, 1] += 60
+    cv2.rectangle(out, (int(w * .4), int(h * .45)), (int(w * .6), int(h * .55)), (40, 190, 235), -1)
+    cv2.rectangle(out, (int(w * .62), int(h * .6)), (int(w * .74), int(h * .68)), (225, 230, 232), -1)
+    return np.clip(out, 0, 255).astype(np.uint8)
+
+
+def ramp(w=360, h=640):
+    return np.repeat(np.linspace(0, 1, h, dtype="f4")[:, None], w, 1)
+
+
+def plan_of(sample, seconds=None):
+    canvas = geom.Canvas(picture(), W, H)
+    return shader.Plan(canvas, recipe.normalize(sample["recipe"]), seconds or sample["seconds"],
+                       engine._depth_map(ramp(), canvas, picture()))
+
+
+# ---- GL 없이
+@pytest.mark.parametrize("name", [*EFFECTS, *SCENES])
+def test_shader_text(name):
+    plan = plan_of(EFFECTS.get(name) or SCENES[name])
+    text = plan.fragment
+    assert text.count("{") == text.count("}") and text.count("(") == text.count(")")
+    assert "nan" not in text.lower() and "None" not in text and " inf" not in text
+    for t in (0., .5, 1.):
+        for value in plan.frame_values(t).values():
+            assert np.all(np.isfinite(value))
+
+
+def test_canvas_keeps_recipe_places():
+    """가로로 넓은 그림을 세로로 잘라도 레시피의 가운데는 가운데, 크기는 같은 비율."""
+    canvas = geom.Canvas(np.zeros((400, 1200, 3), np.uint8), 1080, 1920)
+    x, y = canvas.pt((.5, .5))
+    assert abs(x - canvas.w / 2) < 1.5 and abs(y - canvas.h / 2) < 1.5
+
+
+@pytest.mark.parametrize("setting", [{"push": .3}, {"push": -.2}, {"pan": [.1, .05]}, {"push": .2, "focus": [.1, .9]}, {"zoom": [1, 1.6]}])
+def test_camera_never_shows_the_edge(setting):
+    clean = recipe.normalize({"version": 1, "camera": setting, "effects": []})["camera"]
+    assert camera.reach(clean, camera.base_zoom(clean)) <= 0
+
+
+def test_big_hole_fills_quickly_with_nearby_colour():
+    """기계처럼 큰 물체를 들어낸 자리. 흐림 폭을 빈자리 크기만큼 키웠을 때 몇 분이 걸렸다."""
+    import time
+    image = np.full((960, 540, 3), (60, 90, 120), np.uint8)
+    hole = np.zeros((960, 540), np.uint8)
+    hole[200:700, 60:480] = 255
+    image[hole > 0] = (0, 0, 255)
+    begun = time.monotonic()
+    filled = geom.fill_holes(image, hole)
+    assert time.monotonic() - begun < 10
+    assert np.abs(filled[450, 270].astype(int) - (60, 90, 120)).max() < 40
+
+
+def test_big_object_is_cut_quickly():
+    """큰 물체 오리기가 하나에 6초라, 여럿이면 그리기도 전에 '너무 느림'이 됐다."""
+    import time
+    image = np.full((1920, 1080, 3), (90, 95, 100), np.uint8)
+    cv2.rectangle(image, (300, 700), (750, 1300), (40, 60, 210), -1)
+    begun = time.monotonic()
+    alpha, hole = geom.cut_object(image, (260, 660, 790, 1340))
+    assert time.monotonic() - begun < 5
+    want = np.zeros(alpha.shape, bool)
+    want[700:1300, 300:750] = True
+    assert ((alpha > 0) & want).sum() / ((alpha > 0) | want).sum() > .93
+    assert hole[1000, 500] and not hole[200, 200]
+
+
+HIDDEN = "// /*\nwhile(true){c.r+=.1;}\n// */\nc=c;"
+
+
+def test_code_hidden_in_comments_never_reaches_the_driver(tmp_path):
+    """'// /*'로 주석처럼 보이게 숨긴 끝없는 반복은 그리기 전에 막아야 한다(그래픽이 멈춘다)."""
+    spec = {"version": 1, "camera": {}, "effects": [], "custom": {"glsl": HIDDEN}}
+    with pytest.raises(engine.RenderError) as error:  # GL을 열기 전이라 moderngl 없이도 돈다
+        engine.render(picture(), spec, 1, W, H, 30, "preview", out=tmp_path / "x.jpg")
+    assert error.value.code == "recipe" and "while" in str(error.value)
+    assert recipe.strip_comments("a; // 한글\nb; /* 여러\n줄 */ c;").count("\n") == 2
+    assert "한글" not in plan_of({"seconds": 1, "recipe": {**spec, "custom": {"glsl": "c *= 1.1; // 한글"}}}).fragment
+
+
+def test_no_square_by_pow():
+    """음수의 pow(x,2.)는 GLSL에서 정해지지 않은 값이라 드라이버에 따라 검은 점이 된다."""
+    source = (SCRIPTS / "motion" / "shader.py").read_text(encoding="utf-8")
+    body = source.split('"""', 2)[2]
+    for start in [i for i in range(len(body)) if body.startswith("pow(", i)]:
+        depth, end = 1, start + 4
+        while depth:
+            depth += {"(": 1, ")": -1}.get(body[end], 0)
+            end += 1
+        assert not body[start:end].replace(" ", "").endswith(",2.)"), body[start:end]
+
+
+def test_samples_stay_inside_the_scene():
+    for frames in (1, 45, 270):
+        times = [t for n in range(frames) for t in engine.samples(n, frames, 3)]
+        assert times == sorted(times) and 0 <= times[0] and times[-1] <= 1
+
+
+def test_blank_check():
+    black, noisy = np.zeros((H, W, 3), np.uint8), picture(W, H)
+    assert engine.looks_blank(black, (100., 40., 0.))
+    assert not engine.looks_blank(noisy, (100., 40., 0.))
+    assert not engine.looks_blank(black, (3., 1., 1.))  # 원래 깜깜한 그림
+
+
+def test_nvidia_name():
+    assert engine.is_nvidia("NVIDIA GeForce GTX 1050/PCIe/SSE2")
+    assert not engine.is_nvidia("Intel(R) UHD Graphics 630")
+
+
+def test_depth_input_size():
+    for w, h in ((1024, 1536), (1080, 1920), (1920, 1080), (300, 300)):
+        a, b = depths.input_size(w, h)
+        assert a % 14 == b % 14 == 0 and min(a, b) >= 14 and a * b < 518 * 518 * 2
+
+
+def road(w=1080, h=1920):
+    """결이 있는 단색 도로와 차선·잔디."""
+    noise = cv2.GaussianBlur(np.random.default_rng(1).normal(0, 1, (h, w)).astype("f4"), (0, 0), 1.3)
+    noise /= noise.std()
+    out = np.float32([98, 94, 92]) * np.linspace(.85, 1.1, h, dtype="f4")[:, None, None] + noise[..., None] * 5
+    for x in (380, 700):
+        cv2.line(out, (x, 0), (int(x + (x - 540) * .6), h), (215, 222, 225), 12, cv2.LINE_AA)
+    out[:, :150] = np.float32([60, 120, 80]) + noise[:, :150, None] * 14
+    return out
+
+
+def with_car(clean, cx, cy, w=190, h=230):
+    """차 한 대: 번진 그림자(6할 어두움)와 앞 도로에 비친 전조등 빛까지."""
+    out = clean.copy()
+    yy, xx = np.mgrid[0:clean.shape[0], 0:clean.shape[1]].astype("f4")
+    shadow = np.zeros(clean.shape[:2], "f4")
+    cv2.ellipse(shadow, ((cx + 18, cy + h * .42), (w * 1.35, h * .55), 0), 1, -1)
+    out *= (1 - .6 * cv2.GaussianBlur(shadow, (0, 0), 16))[..., None]
+    for side in (-1, 1):
+        beam = np.exp(-(((xx - cx - side * w * .3) / (w * .22)) ** 2 + ((yy - cy - h * .85) / (h * .3)) ** 2))
+        out += beam[..., None] * np.float32([70, 95, 105])
+    cv2.rectangle(out, (cx - w // 2, cy - h // 2), (cx + w // 2, cy + h // 2), (40, 45, 200), -1)
+    cv2.rectangle(out, (cx - w // 2 + 18, cy - h // 2 + 20), (cx + w // 2 - 18, cy - 20), (60, 50, 45), -1)
+    return out
+
+
+CARS = {"version": 1, "camera": {"push": 0}, "parallax": 0, "effects": [
+    {"type": "move", "path": [[.5, .05, .5], [.5, .95, .5]], "distance": .15,
+     "items": [{"box": [.27, .40, .46, .54]}, {"box": [.57, .61, .76, .75]}]}]}
+
+
+@pytest.fixture(scope="module")
+def cars():
+    clean = road()
+    shown = np.clip(with_car(with_car(clean, 395, 900), 720, 1300), 0, 255).astype("u1")
+    return clean, shown, shader.Plan(geom.Canvas(shown, 1080, 1920), recipe.normalize(CARS), 3, None)
+
+
+def test_moved_car_leaves_no_mark(cars):
+    """[메인] 실제 도로 그림에서 차가 떠난 자리에 그림자 얼룩, 전조등 빛, 끊긴 차선이 남았다."""
+    clean, shown, plan = cars
+    blur = lambda a: cv2.GaussianBlur(np.clip(a, 0, 255).astype("f4"), (0, 0), 4).mean(2)  # noqa: E731
+    left, before = np.abs(blur(plan.plate) - blur(clean)), np.abs(blur(shown) - blur(clean))
+    for cx, cy, line in ((395, 900, 380), (720, 1300, 700)):
+        lane = np.zeros(left.shape, "u1")  # 차선 둘레는 아래에서 따로 본다
+        cv2.line(lane, (line, 0), (int(line + (line - 540) * .6), 1920), 1, 40)
+        spot = np.zeros(left.shape, bool)
+        spot[cy - 280:cy + 400, max(cx - 220, 160):cx + 240] = True
+        assert before[spot & (lane == 0)].max() > 60
+        assert left[spot & (lane == 0)].max() < 12  # 같은 결을 새로 뿌리기만 해도 11쯤 다르다
+        # 차에 가렸던 차선이 이어져 있다
+        for y in range(cy - 80, cy + 90, 20):
+            x = int(line + (line - 540) * .6 * y / 1920)
+            assert plan.plate[y, x].mean() > 150, (cx, y)
+
+
+def test_lane_survives_rough_ground_and_cars_side_by_side():
+    """거친 바닥에서는 결을 자국으로 알아 차선을 못 이었고, 나란히 붙은 차 사이에는 얼룩이 남았다."""
+    noise = cv2.GaussianBlur(np.random.default_rng(7).normal(0, 1, (1920, 1080)).astype("f4"), (0, 0), 2.2)
+    rough = road() + (noise / noise.std())[..., None] * 13
+    shown = np.clip(with_car(with_car(rough, 395, 900), 720, 1300), 0, 255).astype("u1")
+    plate = shader.Plan(geom.Canvas(shown, 1080, 1920), recipe.normalize(CARS), 3, None).plate
+    for cy, line in ((900, 380), (1300, 700)):
+        for y in range(cy - 80, cy + 90, 20):
+            x = int(line + (line - 540) * .6 * y / 1920)
+            assert plate[y, x - 2:x + 3].mean() > 150, (line, y)
+    clean = road()
+    shown = np.clip(with_car(with_car(clean, 440, 1000), 670, 1040), 0, 255).astype("u1")
+    spec = {**CARS, "effects": [{**CARS["effects"][0], "items": [{"box": [.31, .455, .50, .585]}, {"box": [.525, .475, .715, .605]}]}]}
+    plate = shader.Plan(geom.Canvas(shown, 1080, 1920), recipe.normalize(spec), 3, None).plate
+    between = np.s_[850:1350, 440:680]
+    blur = lambda a: cv2.GaussianBlur(np.clip(a, 0, 255).astype("f4"), (0, 0), 4).mean(2)[between]  # noqa: E731
+    assert np.abs(blur(plate) - blur(clean)).max() < 12
+
+
+STREET = ((300, 420, (40, 45, 200)), (462, 1150, (190, 120, 60)), (800, 800, (60, 160, 210)), (655, 420, (225, 225, 225)))  # 차: 가운데, 색
+
+
+def street(evening):
+    """보도 블록·연석·가로수·노란 중앙선이 있는 길과, 차선·연석·가로수에 바짝 붙은 차 네 대. (차 없는 그림, 차 있는 그림, 도로인 곳)"""
+    w, h = 1080, 1920
+    yy, xx = np.mgrid[0:h, 0:w].astype("f4")
+
+    def noise(seed, sigma):
+        field = cv2.GaussianBlur(np.random.default_rng(seed).normal(0, 1, (h, w)).astype("f4"), (0, 0), sigma)
+        return (field / field.std())[..., None]
+    clean = np.float32([98, 94, 92]) * np.linspace(.85, 1.1, h, dtype="f4")[:, None, None] + noise(1, 1.3) * 5
+    for x, colour in ((380, (215, 222, 225)), (545, (40, 170, 215)), (563, (40, 170, 215))):
+        cv2.line(clean, (x, 0), (x + 30, h), colour, 9, cv2.LINE_AA)
+    paved = (xx > 205) & (xx < 900)
+    blocks = np.float32([176, 178, 182]) + noise(2, 1) * 4
+    blocks[(xx % 60 < 3) | (yy % 60 < 3)] = 128
+    clean[~paved] = blocks[~paved]
+    clean[(xx > 180) & (xx <= 205) | (xx >= 900) & (xx < 925)] = 206
+    rng, leaves = np.random.default_rng(4), np.zeros((h, w), "u1")
+    for cy in range(150, h, 370):
+        for _ in range(60):
+            cv2.circle(leaves, (int(960 + rng.normal(0, 42)), int(cy + rng.normal(0, 60))), int(rng.integers(12, 28)), 1, -1)
+    clean = np.where(leaves[..., None] > 0, np.float32([52, 118, 70]) * (1 + .25 * noise(6, 4)), clean)
+    if evening:
+        clean = clean * np.float32([.62, .48, .42])
+    out = clean
+    for cx, cy, colour in STREET:
+        shadow = np.zeros((h, w), "f4")
+        cv2.ellipse(shadow, ((cx + 14, cy + 92), (234, 110), 0), 1, -1)
+        out = out * (1 - .55 * cv2.GaussianBlur(shadow, (0, 0), 14))[..., None]
+        for side in (-1, 1):
+            beam = np.exp(-(((xx - cx - side * 54) / 36) ** 2 + ((yy - cy - 187) / 66) ** 2))
+            out = out + beam[..., None] * np.float32((40, 105, 150) if evening else (70, 95, 105))
+        cv2.rectangle(out, (cx - 90, cy - 110), (cx + 90, cy + 110), colour, -1)
+        cv2.rectangle(out, (cx - 72, cy - 90), (cx + 72, cy - 20), (60, 50, 45), -1)
+    return *(np.clip(m, 0, 255).astype("u1") for m in (clean, out)), paved & (leaves == 0)
+
+
+STREET_CARS = {"version": 1, "camera": {"push": 0}, "parallax": 0, "effects": [
+    {"type": "move", "path": [[.52, .02, .6], [.52, .98, .6]], "distance": .25,
+     "items": [{"box": [round((x - 92) / 1080, 4), round((y - 112) / 1920, 4), round((x + 92) / 1080, 4), round((y + 112) / 1920, 4)]}
+               for x, y, _ in STREET]}]}
+
+
+@pytest.fixture(scope="module", params=[False, True], ids=["낮", "저녁"])
+def streets(request):
+    clean, shown, paved = street(request.param)
+    return clean, shown, paved, shader.Plan(geom.Canvas(shown, 1080, 1920), recipe.normalize(STREET_CARS), 3, None)
+
+
+def inside(mask, margin=13):
+    return cv2.erode(mask.astype("u1"), np.ones((margin, margin), "u1")) > 0
+
+
+def soft(image):
+    return cv2.GaussianBlur(image.astype("f4"), (0, 0), 3).mean(2)
+
+
+def test_pavement_and_trees_beside_the_cars_stay(streets):
+    """[메인] 길가 차에서 보도 블록·연석·가로수까지 '전조등 빛'으로 알아, 하얗고 초록인 얼룩이 차를 따라 번쩍였다."""
+    clean, shown, paved, plan = streets
+    off = inside(~paved)
+    for cx, cy, _ in STREET:
+        off[cy - 125:cy + 126, cx - 105:cx + 106] = False  # 차가 있던 자리
+    assert np.abs(soft(plan.plate) - soft(shown))[off].max() < 20  # 옛 방식은 보도 무늬를 옮겨 심어 60을 넘었다
+    (where,) = plan.paved.values()
+    assert where[off & inside(~paved, 21)].max() < .05  # 도로 밖에는 빛·그림자를 곱하지 않는다
+    assert where[inside(paved, 21)].mean() > .95
+
+
+def test_car_on_a_slanted_road_leaves_the_kerb(streets):
+    """비스듬한 길에서는 상자에 보도가 함께 들어가, 연석 조각이 차에 딸려 가고 그 자리가 도로색으로 패였다."""
+    _, shown, paved, _ = streets
+    spin = cv2.getRotationMatrix2D((540, 900), 35, .62)
+    turned = cv2.warpAffine(shown, spin, (1080, 1920), borderMode=cv2.BORDER_REFLECT)
+    at = lambda x, y: (spin @ [x, y, 1]) / [1080, 1920]  # noqa: E731
+    boxes = []
+    for x, y, _ in STREET:
+        corners = np.array([at(x + a, y + b) for a in (-92, 92) for b in (-112, 112)])
+        boxes.append({"box": [round(float(v), 4) for v in (*corners.min(0), *corners.max(0))]})
+    move = {**STREET_CARS["effects"][0], "items": boxes, "path": [[*map(float, at(560, y)), .37] for y in (40, 1880)]}
+    plan = shader.Plan(geom.Canvas(turned, 1080, 1920), recipe.normalize({**STREET_CARS, "effects": [move]}), 3, None)
+    # 빨간 차 왼쪽의 보도(차 몸체 밖): 판에서도 그대로이고 차가 들고 가지 않는다
+    beside = np.zeros(paved.shape, "u1")
+    cv2.fillPoly(beside, [np.int32([spin @ [x, y, 1] for x, y in ((120, 290), (196, 290), (196, 560), (120, 560))])], 1)
+    beside = beside > 0
+    assert np.abs(soft(plan.plate) - soft(turned))[beside].max() < 35
+    assert plan.cutouts[0][0][beside].max() < .1
+
+
+def test_street_lights_and_yellow_line_leave_no_mark(streets):
+    """[메인] 주황 전조등이 걸러져 두 줄로 남고, 노란 중앙선은 조각이 떠서 차를 따라갔다."""
+    clean, shown, paved, plan = streets
+    left, before = np.abs(soft(plan.plate) - soft(clean)), np.abs(soft(shown) - soft(clean))
+    lines = np.zeros(paved.shape, "u1")
+    for x in (380, 545, 563):
+        cv2.line(lines, (x, 0), (x + 30, 1920), 1, 30)
+    lamps = np.zeros(paved.shape, bool)
+    for cx, cy, _ in STREET:
+        lamps[cy + 120:cy + 330, cx - 110:cx + 110] = True
+    lamps &= inside(paved, 31) & (lines == 0)
+    assert before[lamps].max() > 60 and left[lamps].max() < 20 and left[lamps].mean() < 4
+    for y in range(0, 1920, 20):  # 노란 두 줄이 노란 채로 이어져 있다
+        for x in (545, 563):
+            blue, green, red = plan.plate[y, int(x + 30 * y / 1920)].astype(float)
+            assert (green + red) / 2 > 1.4 * blue, (x, y)
+    assert all(it["halo"] for it in plan.sprites[0]["items"])  # 넷 다 제 그림자·빛을 데리고 간다
+
+
+def test_shadow_and_light_travel_with_the_car(cars):
+    (item, other) = cars[2].sprites[0]["items"]
+    assert item["halo"] and other["halo"] and len(cars[2].fields) == 1
+    assert cars[2].fields[0][..., :3].min() < -.35 and cars[2].fields[0][..., :3].max() > .5  # 그림자와 빛이 모두 담겼다
+
+
+def test_grass_beside_the_road_is_not_a_shadow():
+    """물체 옆의 다른 바닥(잔디)을 그림자로 알고 도로 색으로 바꾸지 않는다."""
+    clean = road()
+    shown = np.clip(with_car(clean, 290, 900), 0, 255).astype("u1")
+    spec = {**CARS, "effects": [{**CARS["effects"][0], "items": [{"box": [.17, .40, .37, .54]}]}]}
+    plate = shader.Plan(geom.Canvas(shown, 1080, 1920), recipe.normalize(spec), 3, None).plate
+    grass = np.s_[700:1200, :110]
+    assert np.abs(plate[grass].astype("f4").mean((0, 1)) - clean[grass].mean((0, 1))).max() < 6
+
+
+# ---- 실제로 그리기
+@pytest.fixture(scope="module")
+def gl():
+    pytest.importorskip("moderngl", reason="moderngl은 노트북 프로그램 전용 패키지(백엔드·CI에는 없음)")
+    try:
+        context = engine.open_context()
+    except Exception as exc:
+        pytest.skip(f"OpenGL을 열 수 없음: {exc}")
+    yield context
+
+
+def test_nothing_flickers_beside_the_road(gl, streets):
+    """[메인] 카메라와 입체감을 끄면 차가 지나가도 도로 밖(보도·연석·가로수)은 시간이 흘러도 그대로여야 한다."""
+    _, _, paved, plan = streets
+    scene = engine.Scene(gl, plan, 1080, 1920)
+    off = inside(~paved)
+    for cx, _, _ in STREET:
+        off[:, cx - 98:cx + 99] = False  # 차 몸체가 지나가는 줄
+    frames = [soft(scene.frame([t], 1)) for t in (.05, .35, .65, .95)]
+    assert max(np.abs(a - frames[0])[off].max() for a in frames[1:]) < 6  # 옛 방식은 100을 넘었다
+
+
+def scene_of(gl, sample):
+    return engine.Scene(gl, plan_of(sample), W, H)
+
+
+@pytest.mark.parametrize("name", [*EFFECTS, *SCENES])
+def test_draws_and_moves(gl, name):
+    """효과가 카메라만 있는 그림과 다르고, 시간에 따라 바뀐다."""
+    sample = EFFECTS.get(name) or SCENES[name]
+    plain = {"seconds": sample["seconds"], "recipe": {**sample["recipe"], "effects": []}}
+    plain["recipe"].pop("custom", None)
+    a, b = scene_of(gl, sample), scene_of(gl, plain)
+    times = (.3, .5, .7, .95)
+    drawn = [a.frame([t], 1).astype(int) for t in times]
+    added = [x - b.frame([t], 1) for x, t in zip(drawn, times)]
+    assert not any(engine.looks_blank(x.astype("u1"), (100., 40., 0.)) for x in drawn)
+    # 물방울·먼지처럼 작은 효과도 있어 화면 평균이 아니라 가장 크게 달라진 곳을 본다
+    assert max(np.abs(x).max() for x in added) > 12
+    assert max(np.abs(x - y).max() for x, y in zip(added, added[1:])) > 8
+
+
+def test_water_only_moves_forward(gl):
+    """사용자 지적(물이 되돌아온다): 이웃한 프레임을 맞춰 보면 언제나 길을 따라 앞으로 밀려 있어야 한다."""
+    flow = {"type": "flow", "path": [[.5, .02, .6], [.5, .5, .6], [.5, .98, .6]], "strength": 1, "foam": 1}
+    scene = scene_of(gl, {"seconds": 4, "recipe": {"version": 1, "camera": {"push": 0}, "parallax": 0, "effects": [flow]}})
+    shifts = []
+    for t in np.linspace(.3, .9, 13):
+        a, b = (scene.frame([t + d], 1)[60:-60, 60:120].mean(2) for d in (0, 1 / 60))
+        a, b = a - cv2.GaussianBlur(a, (0, 0), 12), b - cv2.GaussianBlur(b, (0, 0), 12)
+        size = 16
+        score = [float((a[size:-size] * b[size + k:len(b) - size + k]).mean()) for k in range(-size, size + 1)]
+        shifts.append(int(np.argmax(score)) - size)
+    assert min(shifts) >= 0 and np.mean(shifts) > .5, shifts
+
+
+def test_pace_does_not_depend_on_scene_length(gl):
+    """같은 0.5초 동안 물이 움직인 양은 장면이 2초든 8초든 같다(시간 식을 한 길이에 묶지 않기)."""
+    moved = []
+    for seconds in (2, 8):
+        sample = {"seconds": seconds, "recipe": {**EFFECTS["flow"]["recipe"], "camera": {"push": 0}}}
+        scene = engine.Scene(gl, plan_of(sample), W, H)
+        a, b = (scene.frame([at / seconds], 1).astype(int) for at in (1., 1.5))
+        moved.append(np.abs(a - b).mean())
+    assert moved[0] == pytest.approx(moved[1], rel=.35)
+
+
+@pytest.mark.skipif(not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="ffmpeg가 없음")
+@pytest.mark.parametrize("seconds, frames", [(.5, 15), (2.37, 71)])
+def test_final_has_exact_frames(gl, tmp_path, seconds, frames):
+    import subprocess
+    out = tmp_path / "scene.mp4"
+    done = engine.render(picture(), SCENES["road_rain"]["recipe"], seconds, W, H, 30, "final", out=out, depth=ramp(), ctx=gl, sub=1)
+    seen = subprocess.run(["ffprobe", "-v", "error", "-count_frames", "-show_entries", "stream=codec_name,pix_fmt,width,height,nb_read_frames",
+                           "-of", "csv=p=0", str(out)], capture_output=True, text=True).stdout.strip()
+    assert seen == f"h264,{W},{H},yuv420p,{frames}" and done.frames == frames
+    assert done.recipe_hash == recipe.recipe_hash(SCENES["road_rain"]["recipe"])
+    assert [p.name for p in tmp_path.iterdir()] == ["scene.mp4"]
+
+
+def test_preview_is_one_sheet(gl, tmp_path):
+    out = tmp_path / "sheet.jpg"
+    engine.render(picture(), SCENES["drain"]["recipe"], 4, W, H, 30, "preview", out=out, depth=ramp(), ctx=gl)
+    assert cv2.imread(str(out)).shape == (H * 2, W * 4, 3)
+
+
+@pytest.mark.parametrize("glsl, code", [
+    ("c = nothing(c);", "glsl"),
+    ("c = vec3(0.0);", "blank"),
+    ("c = vec3(1.0);", "blank"),
+    ("c = vec3(0.2, 0.5, 0.3);", "blank"),
+    ("c = c / 0.0;", "blank"),
+])
+def test_bad_custom_code_is_refused(gl, tmp_path, glsl, code):
+    spec = {"version": 1, "camera": {}, "effects": [], "custom": {"glsl": glsl}}
+    with pytest.raises(engine.RenderError) as error:
+        engine.render(picture(), spec, 1, W, H, 30, "preview", out=tmp_path / "x.jpg", ctx=gl)
+    assert error.value.code == code
+    assert not list(tmp_path.iterdir())
+
+
+def test_too_slow_is_refused(gl, tmp_path):
+    with pytest.raises(engine.RenderError) as error:
+        engine.render(picture(), SCENES["drain"]["recipe"], 9, 1080, 1920, 30, "final", out=tmp_path / "x.mp4", ctx=gl, limit=2)
+    assert error.value.code == "slow"
+    assert not list(tmp_path.iterdir())

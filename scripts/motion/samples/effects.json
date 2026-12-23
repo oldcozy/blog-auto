@@ -1,0 +1,609 @@
+{
+ "flow": {
+  "picture": "road_rain.jpg",
+  "seconds": 3,
+  "recipe": {
+   "version": 1,
+   "camera": {
+    "push": 0.04
+   },
+   "parallax": 0.4,
+   "effects": [
+    {
+     "type": "flow",
+     "path": [
+      [
+       0.055,
+       0.355,
+       0.03
+      ],
+      [
+       0.13,
+       0.405,
+       0.036
+      ],
+      [
+       0.21,
+       0.455,
+       0.046
+      ],
+      [
+       0.29,
+       0.51,
+       0.06
+      ],
+      [
+       0.37,
+       0.565,
+       0.078
+      ],
+      [
+       0.45,
+       0.62,
+       0.098
+      ],
+      [
+       0.53,
+       0.668,
+       0.115
+      ]
+     ],
+     "speed": 1,
+     "strength": 0.9,
+     "foam": 0.5
+    }
+   ]
+  }
+ },
+ "fall": {
+  "picture": "drain.jpg",
+  "seconds": 3,
+  "recipe": {
+   "version": 1,
+   "camera": {
+    "push": 0.04
+   },
+   "parallax": 0.4,
+   "effects": [
+    {
+     "type": "fall",
+     "path": [
+      [
+       0.8,
+       0.548,
+       0.04
+      ],
+      [
+       0.845,
+       0.558,
+       0.045
+      ],
+      [
+       0.875,
+       0.585,
+       0.05
+      ],
+      [
+       0.892,
+       0.64,
+       0.055
+      ],
+      [
+       0.898,
+       0.725,
+       0.06
+      ]
+     ],
+     "start": 0,
+     "splash": 0.8,
+     "strength": 0.9
+    }
+   ]
+  }
+ },
+ "rain": {
+  "picture": "road_rain.jpg",
+  "seconds": 3,
+  "recipe": {
+   "version": 1,
+   "camera": {
+    "push": 0.04
+   },
+   "parallax": 0.4,
+   "effects": [
+    {
+     "type": "rain",
+     "polygon": [
+      [
+       0,
+       0.33
+      ],
+      [
+       1,
+       0.33
+      ],
+      [
+       1,
+       0.73
+      ],
+      [
+       0.8,
+       0.73
+      ],
+      [
+       0.78,
+       0.655
+      ],
+      [
+       0.5,
+       0.65
+      ]
+     ],
+     "strength": 0.6,
+     "angle": 6
+    }
+   ]
+  }
+ },
+ "ripple": {
+  "picture": "drain.jpg",
+  "seconds": 3,
+  "recipe": {
+   "version": 1,
+   "camera": {
+    "push": 0.04
+   },
+   "parallax": 0.4,
+   "effects": [
+    {
+     "type": "ripple",
+     "box": [
+      0.82,
+      0.72,
+      1,
+      0.78
+     ],
+     "strength": 0.9
+    }
+   ]
+  }
+ },
+ "drip": {
+  "picture": "seep.jpg",
+  "seconds": 3,
+  "recipe": {
+   "version": 1,
+   "camera": {
+    "push": 0.04
+   },
+   "parallax": 0.4,
+   "effects": [
+    {
+     "type": "drip",
+     "points": [
+      [
+       0.505,
+       0.55
+      ],
+      [
+       0.45,
+       0.565
+      ],
+      [
+       0.57,
+       0.562
+      ]
+     ],
+     "fall": 0.1,
+     "every": 0.9,
+     "start": 0,
+     "strength": 0.8,
+     "size": 0.014
+    }
+   ]
+  }
+ },
+ "steam": {
+  "picture": "asphalt.jpg",
+  "seconds": 3,
+  "recipe": {
+   "version": 1,
+   "camera": {
+    "push": 0.04
+   },
+   "parallax": 0.4,
+   "effects": [
+    {
+     "type": "steam",
+     "box": [
+      0.08,
+      0.2,
+      0.95,
+      0.52
+     ],
+     "strength": 0.8
+    }
+   ]
+  }
+ },
+ "dust": {
+  "picture": "seep.jpg",
+  "seconds": 3,
+  "recipe": {
+   "version": 1,
+   "camera": {
+    "push": 0.04
+   },
+   "parallax": 0.4,
+   "effects": [
+    {
+     "type": "dust",
+     "strength": 1
+    }
+   ]
+  }
+ },
+ "glow": {
+  "picture": "cars.jpg",
+  "seconds": 3,
+  "recipe": {
+   "version": 1,
+   "camera": {
+    "push": 0.04
+   },
+   "parallax": 0.4,
+   "effects": [
+    {
+     "type": "glow",
+     "color": {
+      "light": [
+       0.8,
+       1
+      ],
+      "sat": [
+       0,
+       0.35
+      ]
+     },
+     "box": [
+      0.55,
+      0.45,
+      0.85,
+      0.9
+     ],
+     "strength": 0.9,
+     "pulse": 0.8
+    }
+   ]
+  }
+ },
+ "sweep": {
+  "picture": "asphalt.jpg",
+  "seconds": 3,
+  "recipe": {
+   "version": 1,
+   "camera": {
+    "push": 0.04
+   },
+   "parallax": 0.4,
+   "effects": [
+    {
+     "type": "sweep",
+     "box": [
+      0.12,
+      0.1,
+      0.92,
+      0.29
+     ],
+     "strength": 0.9,
+     "angle": 10
+    }
+   ]
+  }
+ },
+ "heat": {
+  "picture": "asphalt.jpg",
+  "seconds": 3,
+  "recipe": {
+   "version": 1,
+   "camera": {
+    "push": 0.04
+   },
+   "parallax": 0.4,
+   "effects": [
+    {
+     "type": "heat",
+     "box": [
+      0.1,
+      0.33,
+      0.95,
+      0.55
+     ],
+     "strength": 1
+    }
+   ]
+  }
+ },
+ "frost": {
+  "picture": "drain.jpg",
+  "seconds": 3,
+  "recipe": {
+   "version": 1,
+   "camera": {
+    "push": 0.04
+   },
+   "parallax": 0.4,
+   "effects": [
+    {
+     "type": "frost",
+     "box": [
+      0,
+      0.36,
+      0.78,
+      0.62
+     ],
+     "strength": 0.8,
+     "end": 0.8
+    }
+   ]
+  }
+ },
+ "leaves": {
+  "picture": "drain.jpg",
+  "seconds": 3,
+  "recipe": {
+   "version": 1,
+   "camera": {
+    "push": 0.04
+   },
+   "parallax": 0.4,
+   "effects": [
+    {
+     "type": "leaves",
+     "strength": 1
+    }
+   ]
+  }
+ },
+ "split": {
+  "picture": "drain.jpg",
+  "seconds": 3,
+  "recipe": {
+   "version": 1,
+   "camera": {
+    "push": 0.04
+   },
+   "parallax": 0.4,
+   "effects": [
+    {
+     "type": "split",
+     "cuts": [
+      0.365,
+      0.48,
+      [
+       [
+        0,
+        0.615
+       ],
+       [
+        1,
+        0.62
+       ]
+      ]
+     ],
+     "gap": 0.045,
+     "start": 0.1,
+     "end": 0.8
+    }
+   ]
+  }
+ },
+ "lift": {
+  "picture": "asphalt.jpg",
+  "seconds": 3,
+  "recipe": {
+   "version": 1,
+   "camera": {
+    "push": 0.04
+   },
+   "parallax": 0.4,
+   "effects": [
+    {
+     "type": "lift",
+     "polygon": [
+      [
+       0.115,
+       0.095
+      ],
+      [
+       0.895,
+       0.095
+      ],
+      [
+       0.93,
+       0.293
+      ],
+      [
+       0.08,
+       0.293
+      ]
+     ],
+     "by": [
+      0,
+      -0.04
+     ],
+     "scale": 1.05,
+     "start": 0.1,
+     "end": 0.7
+    }
+   ]
+  }
+ },
+ "grains": {
+  "picture": "asphalt.jpg",
+  "seconds": 3,
+  "recipe": {
+   "version": 1,
+   "camera": {
+    "push": 0.04
+   },
+   "parallax": 0.4,
+   "effects": [
+    {
+     "type": "grains",
+     "path": [
+      [
+       0.5,
+       0.36,
+       0.62
+      ],
+      [
+       0.49,
+       0.44,
+       0.66
+      ],
+      [
+       0.47,
+       0.53,
+       0.6
+      ],
+      [
+       0.45,
+       0.6,
+       0.5
+      ]
+     ],
+     "pick": [
+      0.2,
+      0.37,
+      0.8,
+      0.5
+     ],
+     "count": 48,
+     "size": 0.013,
+     "strength": 0.7
+    }
+   ]
+  }
+ },
+ "move": {
+  "picture": "cars.jpg",
+  "seconds": 3.0,
+  "recipe": {
+   "version": 1,
+   "camera": {
+    "push": 0.05,
+    "focus": [
+     0.5,
+     0.15
+    ]
+   },
+   "parallax": 0.4,
+   "effects": [
+    {
+     "type": "move",
+     "path": [
+      [
+       0.5,
+       0.12,
+       0.07
+      ],
+      [
+       0.5,
+       0.3,
+       0.27
+      ],
+      [
+       0.5,
+       0.6,
+       0.6
+      ],
+      [
+       0.5,
+       0.95,
+       0.8
+      ]
+     ],
+     "items": [
+      {
+       "box": [
+        0.3775,
+        0.25,
+        0.4559,
+        0.294
+       ],
+       "dir": -1
+      },
+      {
+       "box": [
+        0.5738,
+        0.477,
+        0.6994,
+        0.5475
+       ]
+      },
+      {
+       "box": [
+        0.2672,
+        0.5758,
+        0.4133,
+        0.6577
+       ],
+       "dir": -1
+      },
+      {
+       "box": [
+        0.6112,
+        0.7633,
+        0.7962,
+        0.8671
+       ]
+      }
+     ],
+     "distance": 0.35
+    }
+   ],
+   "note": "차가 원근에 맞춰 달림"
+  }
+ },
+ "focus": {
+  "picture": "road_rain.jpg",
+  "seconds": 3,
+  "recipe": {
+   "version": 1,
+   "camera": {
+    "push": 0.04
+   },
+   "parallax": 0.4,
+   "effects": [
+    {
+     "type": "focus",
+     "from": [
+      0.6,
+      0.7
+     ],
+     "to": [
+      0.5,
+      0.25
+     ],
+     "strength": 0.8
+    }
+   ]
+  }
+ },
+ "custom": {
+  "picture": "seep.jpg",
+  "seconds": 3,
+  "recipe": {
+   "version": 1,
+   "camera": {
+    "push": 0.04
+   },
+   "parallax": 0.4,
+   "effects": [],
+   "custom": {
+    "glsl": "// 가운데 빈 곳에서 퍼지는 파동 고리\nvec2 p=q-vec2(548.,1165.); float r=length(p*vec2(.8,1.));\nfor(int i=0;i<3;i++){ float R=fract(T*.5+float(i)/3.)*520.; c+=vec3(.35,.6,1.)*exp(-pow((r-R)/14.,2.))*(1.-R/520.)*.6; }"
+   }
+  }
+ }
+}

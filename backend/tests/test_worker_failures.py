@@ -2,6 +2,7 @@
 
 import io
 import subprocess
+import threading
 import time
 
 import pytest
@@ -183,9 +184,21 @@ def test_auth_and_quota_errors_requeue_and_pause(client, monkeypatch, beats, err
     assert done["status"] == "draft" and done["error"] == "" and "(전체 수정: 더 짧게)" in done["body"]
 
 
+def _wait_for(ready, limit=5.0):
+    """ready()가 참이 될 때까지 기다린다. CI가 느린 순간에도 정한 시간에 매이지 않게."""
+    deadline = time.monotonic() + limit
+    while not ready() and time.monotonic() < deadline:
+        time.sleep(0.005)
+
+
 def test_pause_keeps_beating(monkeypatch, beats):
     monkeypatch.setattr(worker, "BEAT_SECONDS", 0.01)
-    worker._pause(0.05, "쉬는 중")
+    pause = threading.Thread(target=worker._pause, args=(30, "쉬는 중"), daemon=True)
+    pause.start()
+    _wait_for(lambda: len(beats) >= 3)
+    worker.codex_login.LOGIN_DONE.set()  # 신호를 봤으니 30초를 다 채우지 않고 깨운다
+    pause.join(5)
+    assert not pause.is_alive()
     assert len(beats) >= 3 and all(call == ("paused", "쉬는 중", None) for call in beats)
     with SessionLocal() as session:
         state = worker_state.read(session)
@@ -195,10 +208,10 @@ def test_pause_keeps_beating(monkeypatch, beats):
 def test_heartbeat_during_long_call(client, monkeypatch, beats):
     monkeypatch.setattr(worker, "BEAT_SECONDS", 0.01)
     post_id = _create(client)
-    _use(monkeypatch, lambda: time.sleep(0.1))
+    working = lambda: [call for call in beats if call == ("working", "", post_id)]  # noqa: E731
+    _use(monkeypatch, lambda: _wait_for(lambda: len(working()) >= 3))
     worker.process_one()
-    working = [call for call in beats if call == ("working", "", post_id)]
-    assert len(working) >= 3  # 시작할 때 한 번 + 호출 중 스레드가 여러 번
+    assert len(working()) >= 3  # 시작할 때 한 번 + 호출 중 스레드가 여러 번
 
 
 # --- Codex 오류 문구 분류 ---
