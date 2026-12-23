@@ -318,3 +318,34 @@ items가 비어 있으면 아무것도 하지 마. 열쇠와 상태 주소는 �
 | clip(예전 포함) | `with_subs`(+예전 `no_subs`) | `with_voice`면 400 | 지금처럼 |
 - 칸 이름 검사는 영상을 읽기 전에, 길이는 ffprobe 뒤에 한다. 걸리면 이번에 받은 파일을 모두 지우고 요청 상태는 그대로.
 - voice 요청의 결과·`notes`는 클립 화면 "뮤즈 목소리" 카드에 "써봄 영상 / 목소리 입힌 영상"으로 나란히 보인다. 클립 응답의 `muse`·`muse_result`는 이제 자막 요청만, 목소리 요청은 `muse_voice`·`muse_voice_result`(+`muse_voice_last`·`muse_voice_blocked`)로 따로 간다. 지우기는 기존 뮤즈 영상 지우기(`DELETE /api/muse/requests/{id}`)와 같다.
+
+## 12-23: 목소리 먼저(`kind: "narration"`, `narration`) (이슈 #122)
+숏폼 대본을 뮤즈가 자연스러운 속도로 읽어 **소리 파일 하나**로 돌려준다. 써봄이 영상을 그 목소리에 맞춘다. 앱 안의 흐름·검사·겹침 규칙은 `docs/tasks/shortform-design.md` 3-8. 예전 `voice`·`clip` 항목은 한 글자도 바뀌지 않았다. DB 리비전 없음(`muse_requests.status`에 `received`·`checking` 값이 생겼고 이 종류만 쓴다).
+
+### 피드 narration 항목(값은 가짜)
+```json
+{"id": 57, "kind": "narration", "source": "shortform", "follow": "strict", "outputs": ["narration"],
+ "formats": ["m4a", "mp3", "wav", "mp4"], "voice": "shortform-3",
+ "title": "바나나가 베리라고?", "body_text": "(script와 같음)", "place": "", "store_name": "", "store_address": "", "media": [],
+ "request_note": "", "created_at": "2026-12-23T09:00:00+00:00",
+ "instructions": "…", "reading": "…",
+ "script": "바나나는 베리예요 딸기는 베리가 아니에요",
+ "scenes": [{"n": 1, "text": "바나나는 / ==베리==예요", "narration": "바나나는 베리예요", "script_from": 0, "script_until": 9},
+            {"n": 2, "…": "…"}],
+ "total_seconds": {"min": 14.0, "max": 22.0, "limit": 60},
+ "attempt": 2, "max_attempts": 3,
+ "previous_issues": [{"scene": 2, "issue": "너무 빨라요(초당 9.8음절). 서두르지 말고 자연스럽게 읽어 주세요"}]}
+```
+- 영상 주소(`video`)가 없다. 낡음은 `video_stamp`가 아니라 대본으로 본다.
+- `previous_issues`의 `scene`이 `null`이면 전체에 대한 까닭이다. 첫 부탁이면 빈 배열.
+- 다시 부탁은 **새 `id`**로 온다. 앞 `id`로 보내면 404.
+
+### 결과 받기 규칙(`POST /api/muse/results`, 인증·크기·한도는 그대로)
+| 경우 | 응답 |
+|---|---|
+| `narration` 칸에 m4a·mp3·wav 또는 소리 든 mp4(내용은 ffprobe로 본다, 확장자는 안 본다), 120초 이하 | 200, 요청은 `received`(곧 자동 검사) |
+| 소리 트랙 없음·모르는 형식·읽을 수 없음·120초 넘음 | 422 |
+| narration 요청에 다른 칸, 또는 다른 요청에 `narration` 칸 | 422 |
+| 취소·낡음·앞 `id`·남의 요청 | 404 |
+- 길이 ±0.5초 규칙은 쓰지 않는다(예전 `voice`에는 그대로).
+- 검사 중·검사 뒤에 같은 `id`로 다시 보내면 파일을 바꾸고 다시 검사한다.
