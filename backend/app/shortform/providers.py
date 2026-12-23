@@ -483,6 +483,14 @@ def tts_off_reason() -> str:
     return TTS_OFF
 
 
+def paid_on() -> bool:
+    """돈이 드는 그림·음성 제공자(gemini·시험용 fake)가 실제로 쓸 수 있는 상태인가. 구독(codex)·꺼짐·준비 안 됨은 False.
+    화면의 "이번 달 쓴 돈" 칸을 보일지 정하는 한 곳(월 상한 계산·막기는 budget.py가 따로 한다)."""
+    if image_provider() in ("gemini", "fake") and not image_off_reason():
+        return True
+    return tts_provider() in ("gemini", "fake") and not tts_off_reason()
+
+
 def speech_seconds(text: str) -> float:
     return max(1.0, round(len(text.replace(" ", "")) / CHARS_PER_SECOND, 1))
 

@@ -288,6 +288,8 @@ export type ShortformUsage = {
   left_krw: number;
   image_off: string;
   tts_off: string;
+  /** 돈 드는 제공자를 쓸 수 있거나 이번 달 쓴 돈이 있을 때만 true. 예전 응답엔 없다 */
+  paid_on?: boolean;
 };
 
 /** 올릴 곳마다 설명란(#7, GET /shortforms/{id}/description). 아직 없으면 404. */

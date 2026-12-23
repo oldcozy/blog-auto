@@ -4,18 +4,10 @@ import { won } from "./shortformText";
 
 import css from "./shortform.module.css";
 
-/** 위 "이번 달 쓴 돈 ○○원 / 상한 ○○원". failed면 이 칸만 "불러오지 못함"(목록은 그대로 보인다). */
-export function UsageCard({ usage, failed = false }: { usage: ShortformUsage | null; failed?: boolean }) {
-  if (!usage && failed) {
-    return (
-      <section className="card" aria-label="이번 달 쓴 돈">
-        <p className="muted small" style={{ margin: 0 }}>
-          이번 달 쓴 돈: 불러오지 못함
-        </p>
-      </section>
-    );
-  }
-  if (!usage) return null;
+/** 위 "이번 달 쓴 돈 ○○원 / 상한 ○○원". 유료 AI를 쓸 수 있거나 쓴 돈이 있을 때(paid_on)만 그린다.
+ *  못 불러왔거나 예전 응답(칸 없음)이면 아무것도 그리지 않는다(빈 여백도 남기지 않음). */
+export function UsageCard({ usage }: { usage: ShortformUsage | null }) {
+  if (!usage || usage.paid_on !== true) return null;
   const ratio = usage.budget_krw > 0 ? Math.min(1, usage.month_spent_krw / usage.budget_krw) : 0;
   return (
     <section className="card" aria-labelledby="usage-heading">
