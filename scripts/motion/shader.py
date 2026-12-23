@@ -2,6 +2,7 @@
 
 효과의 식은 메인이 도로 편·라면 편에서 눈으로 확인한 것(이슈 #127 댓글)을 자리와 초에 묶이지 않게 바꾼 것이다.
 - 시간은 T(초)로만 흐르게 한다. 장면이 1.5초든 9초든 물의 빠르기가 같다. t(0~1)는 카메라와 '언제'에만 쓴다.
+- 제곱은 pow(x,2.)가 아니라 sq(x)로 쓴다. 음수의 pow는 GLSL에서 정해지지 않은 값이라 드라이버에 따라 검은 점이 된다.
 - 물은 길 좌표(U)에서 -T*빠르기로만 민다. 무늬 두 장을 번갈아 섞는 방식은 물이 되돌아오는 것처럼 보여 쓰지 않는다.
 """
 
@@ -12,6 +13,7 @@ import numpy as np
 
 from . import camera as cam
 from . import geom
+from . import recipe as recipes
 
 VERTEX = "#version 330\nin vec2 v; out vec2 uv; void main(){uv=v*.5+.5;gl_Position=vec4(v,0,1);}"
 
@@ -22,6 +24,7 @@ float h1(vec2 p){p=fract(p*vec2(123.34,456.21));p+=dot(p,p+45.32);return fract(p
 float ns(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(h1(i),h1(i+vec2(1,0)),f.x),mix(h1(i+vec2(0,1)),h1(i+vec2(1,1)),f.x),f.y);}
 float fbm(vec2 p){float a=.5,s=0.;for(int i=0;i<5;i++){s+=a*ns(p);p=p*2.03+17.1;a*=.5;}return s;}
 float rid(vec2 p){return 1.-abs(2.*ns(p)-1.);}
+float sq(float x){return x*x;}
 float ease(float x){return x*x*(3.-2.*x);}
 float P(float a,float b){return ease(clamp((t-a)/(b-a),0.,1.));}
 float K(int i,vec2 s){return texture(msk,vec3(s,float(i))).r;}
@@ -158,12 +161,12 @@ class Plan:
         size = max(half, 3.0)
         scale = size / 7  # 시험 코드의 물줄기 반너비 7px 기준
         self.color.append(f"""{{ vec4 f=F({g},s); if(f.w<{f(max(6, 110 / size))}){{ float ww={on}*{reach}*{head}*K({k},s); float U=f.x,sp={f(e['speed'])};
-  float wet=ww*exp(-pow(f.w*{f(.13 * scale)}*(1.+.5*fbm(q*.03)),2.))*{f(e['wet'])}*{tail}; c*=1.-.62*wet; c+=vec3(.55,.62,.70)*wet*pow(ns(q*.40),10.)*.9;
+  float wet=ww*exp(-sq(f.w*{f(.13 * scale)}*(1.+.5*fbm(q*.03))))*{f(e['wet'])}*{tail}; c*=1.-.62*wet; c+=vec3(.55,.62,.70)*wet*pow(ns(q*.40),10.)*.9;
   float V=f.y+.9*(ns(vec2(U*.22,T*.7))-.5), thin=.36+.52*ns(vec2(U*.13-T*3.2*sp,2.)); float body=step(f.w,1.9)*(1.-smoothstep(thin*.7,thin*1.25,abs(V)))*ww*{tail};
   vec2 nn=vec2(-sin(f.z),cos(f.z))*V; vec3 rf=pic(s-nn*{f(9 * min(scale, 2))}/S+vec2(0.,6.*(ns(vec2(U*.5-T*7.*sp,1.))-.5))/S); float sh=smoothstep(-.9,.1,V)*(1.-smoothstep(.1,.6,V));
-  vec3 wc=rf*.92+vec3(.70,.80,.90)*(.10+.42*sh*pow(ns(vec2(U*.30-T*5.5*sp,V*.6)),2.));
+  vec3 wc=rf*.92+vec3(.70,.80,.90)*(.10+.42*sh*sq(ns(vec2(U*.30-T*5.5*sp,V*.6))));
   float ph=U*.085-T*1.25*sp,id=floor(ph),fp=fract(ph)-.5; float bd=length(vec2(fp*11.,V*.75)); float bead=(1.-smoothstep(.55,1.,bd))*step(f.w,1.9)*step(.5,h1(vec2(id,3.)))*ww*{tail};
-  wc=mix(wc,rf*1.05+vec3(.85,.93,1.)*(.10+.7*exp(-pow(length(vec2(fp*11.+.3,V*.75+.3))*3.,2.))),bead); c=mix(c,wc*mix(vec3(1.),{v3(e['tint'])},.6),max(body*.82,bead*.9)*{f(amount)}); }} }}""")
+  wc=mix(wc,rf*1.05+vec3(.85,.93,1.)*(.10+.7*exp(-sq(length(vec2(fp*11.+.3,V*.75+.3))*3.))),bead); c=mix(c,wc*mix(vec3(1.),{v3(e['tint'])},.6),max(body*.82,bead*.9)*{f(amount)}); }} }}""")
 
     def fx_fall(self, i, e):
         on, sp = self.window(e), e["speed"]
@@ -221,7 +224,7 @@ class Plan:
                 y0, y1 = box[1], max(box[3], box[1] + 60)
                 self.warp.append(f"""if({self.inside(box)}){{ float road=K({k},s)*{on}; if(road>.01){{ vec2 off=vec2(0.);
   for(int i=0;i<4;i++){{ float sc=mix(34.,110.,clamp((q.y-{f(y0)})/{f(y1 - y0)},0.,1.))*(1.+float(i)*.37); vec2 g=vec2(q.x,q.y*2.3)/floor(sc/12.+1.)/12.+float(i)*7.3; vec2 id=floor(g),fr=fract(g)-.5; float cyc=T*1.15*{f(e['speed'])}+h1(id)*7.,ph=fract(cyc),ex=step({f(.75 - .5 * e['strength'])},h1(id+floor(cyc)*1.7));
-    vec2 cc=(vec2(h1(id+3.1+floor(cyc)),h1(id+8.3+floor(cyc)))-.5)*.4; float d=length(fr-cc),rr=ph*.28,w=exp(-pow((d-rr)*34.,2.))*(1.-ph)*(1.-ph)*ex; off+=normalize(fr-cc+1e-4)*w*5.; shine+=w*.13*road*{f(gain)}; }} s+=off*road*{f(min(gain, 1.3))}/S; q=s*S; }} }}""")
+    vec2 cc=(vec2(h1(id+3.1+floor(cyc)),h1(id+8.3+floor(cyc)))-.5)*.4; float d=length(fr-cc),rr=ph*.28,w=exp(-sq((d-rr)*34.))*(1.-ph)*(1.-ph)*ex; off+=normalize(fr-cc+1e-4)*w*5.; shine+=w*.13*road*{f(gain)}; }} s+=off*road*{f(min(gain, 1.3))}/S; q=s*S; }} }}""")
         self.air.append(f"""{{ float rn=0.; for(int i=0;i<3;i++){{float z=1.+float(i)*.8; vec2 g=vec2((uv.x+uv.y*{f(slope * 1.78)})*46.*z,uv.y*3.2*z-T*(7.+2.*float(i))*{f(e['speed'])}); float cx=floor(g.x),y=g.y+h1(vec2(cx,float(i)))*9.; float fx=abs(fract(g.x)-.5),fy=1.-fract(y);
   rn+=step({f(.9 - .27 * e['strength'])},h1(vec2(cx,floor(y))+float(i)))*(1.-smoothstep(.02,.10,fx))*smoothstep(0.,.3,fy)*(1.-smoothstep(.5,.75,fy))/z;}} c+=vec3(.8,.87,.95)*rn*{f(.17 * gain)}*{on}; }}""")
 
@@ -252,7 +255,7 @@ class Plan:
             self.color.append(f"""if({self.inside(box)}){{ float cy=T/{f(every)}+{f((j * .37 + i * .19) % 1)},p=fract(cy)*{f(every)}; vec2 a={v2((x, y))}; float gr=clamp(p/{f(swell)},0.,1.),fa=max(p-{f(swell)},0.)/{f(fall)};
   vec2 b=a+vec2(0.,{f(size)}*gr*.9+{f(drop)}*fa*fa); vec2 sz={f(size)}*vec2(mix(.35+.55*gr,.72,step(.001,fa)),mix(.35+.75*gr,1.3,step(.001,fa))); vec2 d=(q-b)/sz; float dl=length(d);
   c=mix(c,pic((q-d*{f(size * 1.7)})/S)*.9+vec3(.8,.9,1.)*exp(-dot(d+vec2(.3,.35),d+vec2(.3,.35))*7.),(1.-smoothstep(.75,1.05,dl))*{on}*{f(min(gain, 1))});
-  float ag=p,d2=length((q-a-vec2(0.,{f(drop)}))*vec2(1.,{f(flat)})); float rg=exp(-pow((d2-ag*120.*{f(min(max(size / 5, .6), 1.3))})/7.,2.))*exp(-ag*3.6); if(rg>.01){{ c=mix(c,pic(s+normalize(q-a-vec2(0.,{f(drop)})+.01)*rg*5./S)+vec3(.72,.76,.78)*rg*{f(.34 * gain)},min(rg*3.,1.)*{on}); }} }}""")
+  float ag=p,d2=length((q-a-vec2(0.,{f(drop)}))*vec2(1.,{f(flat)})); float rg=exp(-sq((d2-ag*120.*{f(min(max(size / 5, .6), 1.3))})/7.))*exp(-ag*3.6); if(rg>.01){{ c=mix(c,pic(s+normalize(q-a-vec2(0.,{f(drop)})+.01)*rg*5./S)+vec3(.72,.76,.78)*rg*{f(.34 * gain)},min(rg*3.,1.)*{on}); }} }}""")
 
     # ---- 김·먼지·빛
     def fx_steam(self, i, e):
@@ -304,7 +307,7 @@ class Plan:
         wide = e["wide"] * self.canvas.w
         lo, hi = min(spots) - wide * 2, max(spots) + wide * 2
         count = round(e["times"])
-        self.color.append(f"""{{ float k={k}; if(k>.01){{ float r=clamp((t-{f(e['start'])})/{f(e['end'] - e['start'])},0.,1.); float x=mix({f(lo)},{f(hi)},r>=1.?1.:fract(r*{f(count)})); float b=exp(-pow((dot(q,{v2((dx, dy))})-x)/{f(wide)},2.)); if(b>.004){{
+        self.color.append(f"""{{ float k={k}; if(k>.01){{ float r=clamp((t-{f(e['start'])})/{f(e['end'] - e['start'])},0.,1.); float x=mix({f(lo)},{f(hi)},r>=1.?1.:fract(r*{f(count)})); float b=exp(-sq((dot(q,{v2((dx, dy))})-x)/{f(wide)})); if(b>.004){{
   vec2 px=11./S; vec2 g=vec2(lum(s+vec2(px.x,0),4.)-lum(s-vec2(px.x,0),4.),lum(s+vec2(0,px.y),4.)-lum(s-vec2(0,px.y),4.)); vec3 N=normalize(vec3(-g*8.,1.)); float sp=pow(max(dot(N,normalize(vec3({f(-dx * .5)},{f(-dy * .5)},1.))),0.),20.);
   float l=dot(c,vec3(.33)); c+={v3(e['tint'])}*b*k*{f(e['strength'])}*(.10+l*.55+sp*(.08+l)*.55); }} }} }}""")
 
@@ -334,7 +337,7 @@ class Plan:
             order = order / max(float(order.max()), 1) * .35 + geom.blobs(self.canvas.w, self.canvas.h, 130)
         top = float(order[solid > 0].max()) if solid.any() else 1.0
         k, d = self.mask(mask), self.mask(np.clip(order / max(top, 1), 0, 1))
-        self.color.append(f"""if({self.inside(box)}){{ float k=K({k},s); if(k>.01){{ float od=K({d},s)*.75+.25*fbm(q*.012); float fr=P({f(e['start'])},{f(e['end'])})*1.25; float g=1.-smoothstep(fr-.22,fr,od); float edge=exp(-pow((od-fr+.10)/.05,2.))*step(.001,fr)*step(fr,1.2);
+        self.color.append(f"""if({self.inside(box)}){{ float k=K({k},s); if(k>.01){{ float od=K({d},s)*.75+.25*fbm(q*.012); float fr=P({f(e['start'])},{f(e['end'])})*1.25; float g=1.-smoothstep(fr-.22,fr,od); float edge=exp(-sq((od-fr+.10)/.05))*step(.001,fr)*step(fr,1.2);
   vec2 w=q*.016+1.6*vec2(ns(q*.011),ns(q*.011+7.)); float cr=pow(rid(w),5.)*.55+pow(rid(w*2.3+3.),6.)*.55+pow(rid(w*5.1+vec2(1.,8.)),7.)*.5; float l=dot(c,vec3(.33)); vec3 ice=mix(c*vec3(.80,.94,1.08),{v3(e['tint'])}*(.42+.62*l),.55)+{v3(e['tint'])}*cr*.42;
   ice+=vec3(1.)*pow(ns(q*.33),22.)*(.5+.5*sin(T*4.*{f(e['speed'])}+ns(q*.05)*40.))*2.2; c=mix(c,ice+{v3(e['tint'])}*edge*.22,g*k*{f(min(1, .35 + e['strength']))}); }} }}""")
 
@@ -397,29 +400,76 @@ vec2 splt(vec2 q,out float gp,out float ed,out float ln){{ float G[{n}]=float[{n
         c = self.canvas
         self.cutouts = {}
         hole = np.zeros((c.h, c.w), np.uint8)
+        plate = c.image
+        bodies = []  # 모든 move의 (효과 번호, 물체, 알파)
         for i, e in enumerate(self.recipe["effects"]):
             if e["type"] == "move":
-                alpha = np.zeros((c.h, c.w), np.uint8)
-                items = []
+                self.cutouts[i] = [np.zeros((c.h, c.w), np.uint8), []]
                 for item in e["items"]:
                     box = c.box(item["box"])
                     a, h = geom.cut_object(c.image, box)
                     if not a.any():
                         self.warnings.append(f"effects[{i}](move): 물체를 못 오림")
                         continue
-                    alpha, hole = np.maximum(alpha, a), np.maximum(hole, h)
+                    self.cutouts[i][0] = np.maximum(self.cutouts[i][0], a)
+                    hole = np.maximum(hole, h)
                     ys, xs = np.where(a)
-                    items.append({"dir": item["dir"], "center": ((box[0] + box[2]) / 2, (box[1] + box[3]) / 2),
-                                  "bounds": (xs.min() - 3, ys.min() - 3, xs.max() + 4, ys.max() + 4)})
-                self.cutouts[i] = (cv2.GaussianBlur(alpha, (0, 0), 1.4).astype("f4") / 255, items)
+                    it = {"dir": item["dir"], "center": ((box[0] + box[2]) / 2, (box[1] + box[3]) / 2), "halo": None,
+                          "bounds": (xs.min() - 3, ys.min() - 3, xs.max() + 4, ys.max() + 4)}
+                    self.cutouts[i][1].append(it)
+                    bodies.append((it, a))
             elif e["type"] == "lift":
                 area = geom.region(c, e, .3)
                 solid = (area > .5).astype(np.uint8)
                 if solid.any():
                     hole = np.maximum(hole, cv2.dilate(solid, np.ones((7, 7), np.uint8)))
                     self.cutouts[i] = (cv2.GaussianBlur(area, (0, 0), 1.2), None)
+        if bodies:
+            # 그림자·전조등 빛을 바닥에서 걷어 낸다
+            lit = plate.astype("f4")
+            for group in geom.clusters([it["bounds"] for it, _ in bodies]):
+                found = geom.halo(c.image, [bodies[j][1] for j in group])
+                if found is None:
+                    continue
+                (x0, y0, x1, y1), ratio, deep, ground, shares = found
+                lit[y0:y1, x0:x1] = geom.unlit(lit[y0:y1, x0:x1], ratio, ground)
+                hole[y0:y1, x0:x1] |= deep
+                for j, share in zip(group, shares):
+                    it = bodies[j][0]
+                    u0, v0, u1, v1 = it["bounds"]
+                    pad = int(max(u1 - u0, v1 - v0) * 1.1) + 20
+                    u0, v0, u1, v1 = max(u0 - pad, x0), max(v0 - pad, y0), min(u1 + pad, x1), min(v1 + pad, y1)
+                    part = np.s_[v0 - y0:v1 - y0, u0 - x0:u1 - x0]
+                    it["halo"] = (u0, v0, u1, v1), 1 + (ratio[part] - 1) * share[part][..., None]
+            plate = np.clip(lit, 0, 255).astype(np.uint8)
+            for cut in self.cutouts.values():
+                if cut[1] is not None:
+                    cut[0] = cv2.GaussianBlur(cut[0], (0, 0), 1.4).astype("f4") / 255
         if hole.any():
-            self.plate = geom.fill_holes(c.image, hole)
+            self.plate = geom.fill_holes(plate, hole)
+            if bodies:
+                geom.join_lines(self.plate, hole)
+
+    def halos(self, items, index):
+        """물체마다의 그림자·빛 배율을 길 텍스처 한 장에 네 개씩 나눠 담고, 물체를 그리기 전에 바닥에 곱한다."""
+        c = self.canvas
+        rows, cols = -(-c.h // geom.FIELD_STEP), -(-c.w // geom.FIELD_STEP)
+        having = [j for j, it in enumerate(items) if it["halo"]]
+        grid = 1 if len(having) == 1 else 2
+        for start in range(0, len(having), grid * grid):
+            layer = np.zeros((rows, cols, 4), "f4")
+            for slot, j in enumerate(having[start:start + grid * grid]):
+                (x0, y0, x1, y1), ratio = items[j]["halo"]
+                th, tw = rows // grid, cols // grid
+                ty, tx = slot // grid * th, slot % grid * tw
+                tile = cv2.resize(ratio - 1, (tw, th), interpolation=cv2.INTER_AREA)
+                tile[[0, -1]] = 0
+                tile[:, [0, -1]] = 0
+                layer[ty:ty + th, tx:tx + tw, :3] = tile[..., ::-1]
+                self.color.append(f"""{{ vec4 A=spA{index}[{j}]; vec2 d=q-spB{index}[{j}].xy,l=vec2(A.x*d.x+A.y*d.y,-A.y*d.x+A.x*d.y),z=(spC{index}[{j}].xy+l-{v2((x0, y0))})/{v2((x1 - x0, y1 - y0))};
+  if(z.x>0.&&z.x<1.&&z.y>0.&&z.y<1.) c*=1.+F({len(self.fields)},({v2((tx + .5, ty + .5))}+z*{v2((tw - 1, th - 1))})/{v2((cols, rows))}).rgb; }}""")
+                items[j]["halo"] = True  # 배율은 이제 필요 없다(메모리)
+            self.fields.append(layer)
 
     def sprite(self, mask, items, place, shadow=0.):
         """place(t) → 물체마다 (가운데 x, y, 배율, 회전). 셰이더에는 거꾸로 돌리는 행렬을 넣는다."""
@@ -464,6 +514,7 @@ vec2 splt(vec2 q,out float gp,out float ed,out float ln){{ float G[{n}]=float[{n
             x, y = it["center"]
             if not (0 <= x <= c.w and 0 <= y <= c.h):
                 self.warnings.append(f"effects[{i}](move): 잘려 나간 자리의 물체가 있음")
+        self.halos(items, len(self.sprites))
         self.sprite(mask, items, place)
 
     def fx_lift(self, i, e):
@@ -545,9 +596,10 @@ vec2 splt(vec2 q,out float gp,out float ed,out float ln){{ float G[{n}]=float[{n
             spread = (abs(camera["push"]) * .6 * self.canvas.h + pan) * self.recipe["parallax"]
             view = CAM_DEEP % {"steps": int(min(max(spread / 1.3, 12), steps_max))}
         custom = self.recipe.get("custom")
+        code = recipes.strip_comments(custom["glsl"]) if custom else ""
         parts = [HEAD, view, *self.helpers, *self.functions]
         if custom:
-            parts.append("vec3 custom(vec3 c,vec2 s,vec2 q,float T,float t){\n#line 1\n" + custom["glsl"] + "\nreturn c;\n}")
+            parts.append("vec3 custom(vec3 c,vec2 s,vec2 q,float T,float t){\n#line 1\n" + code + "\nreturn c;\n}")
         base = self.base
         focus = getattr(self, "focus", "")
         if focus:

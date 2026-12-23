@@ -23,6 +23,7 @@ def main(path):
         say(ok=False, code="engine", detail=f"그리는 도구를 불러오지 못했어요: {type(exc).__name__}: {exc}"[:600])
         return 1
     try:
+        say(watch=system.me())
         system.lower_priority()
         depth = np.load(job["depth"]) if job.get("depth") else None
         last = [0.0]

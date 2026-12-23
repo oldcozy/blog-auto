@@ -13,7 +13,7 @@ import sys
 import time
 
 MODEL_INFO = Path(__file__).with_name("model.json")
-SIDE = 392  # 짧은 변(14의 배수). 518이면 조금 더 곱지만 메모리·시간이 약 3배
+SIDE = 518  # 짧은 변(14의 배수). 메인이 도로 편에서 확인한 크기. 392로 줄이면 메모리 약 580 → 350MB
 THREADS = 3
 
 
@@ -69,6 +69,8 @@ def main():
     image = cv2.imdecode(np.fromfile(args.image, np.uint8), cv2.IMREAD_COLOR)
     if image is None:
         raise SystemExit("그림을 읽지 못했어요")
+    from motion import system
+    print(json.dumps({"watch": system.me()}), flush=True)
     started = time.time()
     result = compute(image, args.model, args.side)
     temp = Path(args.out + ".part.npy")

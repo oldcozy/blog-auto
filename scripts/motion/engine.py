@@ -191,6 +191,7 @@ class Scene:
                 y0, y1 = self.h * i // STRIPS, self.h * (i + 1) // STRIPS
                 self.acc.scissor = (0, y0, self.w, y1 - y0)
                 self.vao.render(gl.TRIANGLE_STRIP)
+                ctx.finish()  # 띠마다 끝낸다. 모아서 보내면 나눈 뜻이 없이 Windows의 2초 한도에 걸릴 수 있다
         self.acc.scissor = None
         ctx.disable(gl.BLEND)
         self.out.use()
@@ -285,7 +286,7 @@ def render(image, recipe, seconds, w, h, fps, kind, out=None, depth=None, limit=
     temp = out.with_name(out.name + ".part")
     encoder = _encoder(temp, w, h, fps) if kind == "final" else None
     if started:
-        started({"renderer": renderer_name(ctx), "ffmpeg": encoder.pid if encoder else 0})
+        started({"renderer": renderer_name(ctx), **({"watch": (encoder.pid, system.born(encoder.pid))} if encoder else {})})
     tiles, blank = [], 0
     drawing = time.monotonic()
     try:

@@ -9,6 +9,7 @@ import re
 import sys
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -258,11 +259,21 @@ def test_run_reads_json_lines_and_peak(tmp_path):
 @pytest.mark.skipif(sys.platform == "win32", reason="sleep 명령을 쓴다")
 def test_stuck_drawing_and_its_ffmpeg_are_killed(tmp_path):
     pids = []
-    code = ("import json,subprocess,time,os\np=subprocess.Popen(['sleep','60'])\n"
-            "print(json.dumps({'started':True,'ffmpeg':p.pid,'me':os.getpid()}),flush=True)\ntime.sleep(60)")
+    code = (f"import sys;sys.path.insert(0,{str(SCRIPTS)!r})\nfrom motion import system\n"
+            "import json,subprocess,time,os\np=subprocess.Popen(['sleep','60'])\n"
+            "print(json.dumps({'started':True,'watch':[p.pid,system.born(p.pid)],'me':os.getpid()}),flush=True)\ntime.sleep(60)")
     with pytest.raises(runner.JobError) as error:
-        runner.run(script(tmp_path, code), 1.5, lambda r: pids.extend((r["me"], r["ffmpeg"])))
+        runner.run(script(tmp_path, code), 1.5, lambda r: pids.extend((r["me"], r["watch"][0])))
     assert error.value.code == "slow" and len(pids) == 2 and all(gone(p) for p in pids)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="실행기를 흉내 낸다")
+def test_memory_counts_the_real_python_behind_a_launcher(tmp_path):
+    """Windows venv의 python.exe는 진짜 파이썬을 띄우는 실행기라, 그것만 재면 깊이 계산이 4MB로 나왔다."""
+    inner = (f"import sys;sys.path.insert(0,{str(SCRIPTS)!r})\nfrom motion import system\nimport json,time\n"
+             "print(json.dumps({'watch':system.me()}),flush=True)\nx=bytearray(150<<20)\nfor i in range(0,len(x),4096): x[i]=1\ntime.sleep(.8)")
+    outer = f"import subprocess,sys\nsys.exit(subprocess.call([sys.executable,'-c',{inner!r}]))"
+    assert runner.run(script(tmp_path, outer), 20)[3] > 150
 
 
 def test_memory_hog_is_stopped(tmp_path, monkeypatch):
@@ -312,3 +323,105 @@ def test_packages_are_pinned_with_hashes():
     names = [line for line in lines if line and not line.startswith(("#", " "))]
     assert all(re.fullmatch(r"[a-z0-9_-]+==[\w.]+ \\", line) for line in names) and len(names) >= 6
     assert "torch" not in " ".join(names)
+
+
+# ---- 검토에서 나온 것
+def test_other_program_with_reused_number_is_left_alone(tmp_path):
+    """ffmpeg가 끝난 뒤 그 번호를 다른 프로그램이 쓰고 있어도 끄지 않는다(시작한 때로 가린다)."""
+    import subprocess
+    other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        said = json.dumps({"ok": True, "watch": [other.pid, 12345]})
+        assert runner.run(script(tmp_path, f"print({said!r})"), 20)[0] == 0
+        assert other.poll() is None
+        system.stop(other.pid, system.born(other.pid))
+        assert other.wait(10) != 0
+    finally:
+        other.kill()
+
+
+def test_locked_leftover_does_not_hide_the_reason(tmp_path, monkeypatch):
+    """Windows에서 끈 ffmpeg가 파일을 아직 잡고 있어도 진짜 까닭(slow)이 앱에 간다."""
+    def slow(*args, **kwargs):
+        raise runner.JobError("slow", "느림")
+
+    def locked(self, missing_ok=False):
+        raise PermissionError(32, "사용 중")
+    monkeypatch.setattr(runner, "run", slow)
+    monkeypatch.setattr(Path, "unlink", locked)
+    with pytest.raises(runner.JobError) as error:
+        runner.draw(make_job(), tmp_path / "a.png", tmp_path / "out.mp4", tmp_path, None)
+    assert error.value.code == "slow"
+
+
+def test_long_silent_setup_is_not_called_stuck(tmp_path, monkeypatch):
+    """물체 오리기·컴파일처럼 그리기 전에 말이 없는 시간은 멈춘 것이 아니다. 그리다가 조용해지면 멈춘 것이다."""
+    monkeypatch.setattr(runner, "STALL", .5)
+    assert runner.run(script(tmp_path, "import time\ntime.sleep(1.2)\nprint('{\"ok\":true}')"), 20)[1] == {"ok": True}
+    with pytest.raises(runner.JobError) as error:
+        runner.run(script(tmp_path, "import time\nprint('{\"done\":1,\"total\":9}',flush=True)\ntime.sleep(20)"), 20)
+    assert error.value.code == "slow"
+
+
+@pytest.mark.parametrize("answer", ["html", 500, 400])
+def test_strange_answers_do_not_end_the_program(app, agent, monkeypatch, answer):
+    """오류 쪽지(HTML)나 500 한 번에 꺼지면 실행기가 다음 로그인까지 다시 켜지 않는 일이 있었다."""
+    if answer == "html":
+        real, first = agent.api.post, [True]
+
+        def post(path, data=None):
+            if first and first.pop():
+                return json.loads("<html>")
+            return real(path, data)
+        monkeypatch.setattr(agent.api, "post", post)
+    else:
+        app.answers["heartbeat"] = [answer]
+    turns = []
+
+    def sleep(seconds):
+        turns.append(seconds)
+        if len(turns) == 2:
+            raise KeyboardInterrupt
+    monkeypatch.setattr(motion_agent.time, "sleep", sleep)
+    with pytest.raises(KeyboardInterrupt):
+        agent.serve()
+    assert turns == [2, motion_agent.IDLE_POLL] and app.paths("claim")
+
+
+@pytest.mark.parametrize("code, told", [(500, True), (404, False), (409, False)])
+def test_source_failure_is_told(app, agent, code, told):
+    app.jobs.append(make_job())
+    app.answers["source/"] = [code]
+    agent.step()
+    assert bool(app.paths("fail/")) is told
+    if told:
+        assert json.loads(app.sent("fail/")[2])["code"] == "source"
+
+
+def test_claim_carries_the_promised_fields(app, agent):
+    agent.step()
+    body = json.loads(app.sent("claim")[2])
+    assert body["protocol_version"] == 1 and re.fullmatch(r"[0-9a-f]{32}", body["request_id"])
+
+
+@pytest.mark.parametrize("name, broken, code", [
+    ("NVIDIA GeForce GTX 1050/PCIe/SSE2", False, 0), ("Intel(R) UHD Graphics 630", False, 3), ("Intel(R) UHD Graphics 630", True, 1)])
+def test_selftest_shouts_when_not_nvidia(monkeypatch, tmp_path, capsys, name, broken, code):
+    """노트북에는 그래픽이 두 개다. 내장 그래픽으로 그리면 다른 것이 안 되더라도 꼭 크게 알린다."""
+    found = json.dumps({"renderer": name, "version": "4.6", "exe": "x.exe", "ffmpeg": "ok", "ffmpeg_ok": True})
+
+    def probe(args, **_):
+        Path(args[-1]).write_bytes(b"png")
+        return SimpleNamespace(stdout=found, stderr="")
+
+    def draw(*_, **__):
+        if broken:
+            raise runner.JobError("engine", "안 그려짐")
+        return {"frames": 30, "fps": 40, "peak_mb": 500}
+    monkeypatch.setattr(motion_agent.subprocess, "run", probe)
+    monkeypatch.setattr(motion_agent.runner, "depth_file", lambda *_: (tmp_path / "d.npy", 300))
+    monkeypatch.setattr(motion_agent.runner, "draw", draw)
+    (tmp_path / "m.onnx").write_bytes(b"x")
+    args = SimpleNamespace(state_dir=tmp_path, model=tmp_path / "m.onnx", small=False, limit=None)
+    assert motion_agent.selftest(args) == code
+    assert ("NVIDIA 그래픽이 아니라 'Intel" in capsys.readouterr().out) == (code != 0)

@@ -70,6 +70,8 @@ class MotionApi(Api):
     """체험단 연결기의 Api에서 주소만 움직임용으로. 토큰·keep-alive·주소 여러 개·오류 규칙은 그대로다."""
 
     def post(self, path, data=None):
+        if path == "claim":  # 공용 claim은 request_id만 싣는다
+            data = {**data, "protocol_version": PROTOCOL}
         return super().post(path if path.startswith("/api/") else BASE + path, data)
 
     def send(self, path, body, headers):
@@ -164,7 +166,11 @@ class Agent:
                 body, _ = self.api.get_file(f"{BASE}source/{job_id}", token, SOURCE_MAX)
                 break
             except Exception as exc:
-                if delay is None or not transient(exc):
+                if isinstance(exc, AuthError) or status_of(exc) in GONE:
+                    raise
+                if not transient(exc):  # 너무 큰 그림, 앱 오류 500 등: 알리지 않으면 같은 일이 끝없이 돌아온다
+                    raise runner.JobError("source", f"그림을 받지 못했어요: {launch_summary(exc, (self.api.token, token))}") from None
+                if delay is None:
                     raise
                 time.sleep(delay)
         if not body:
@@ -216,7 +222,7 @@ class Agent:
 
     def check_packages(self):
         """설치할 때의 패키지 목록과 지금 코드의 목록이 다르면 알린다(프로그램이 스스로 깔지는 않는다)."""
-        installed = self.dir / "requirements.txt"
+        installed = self.dir / "motion-requirements.txt"
         if installed.is_file() and installed.read_bytes().split() != (HERE / "motion" / "requirements.txt").read_bytes().split():
             log("motion", "", "패키지 목록이 바뀜 · install_motion_agent.ps1을 다시 실행해 주세요")
 
@@ -241,10 +247,9 @@ class Agent:
                     missing = True
                     time.sleep(MISSING_WAIT)
                     continue
-                if not transient(exc):
-                    raise
+                # 모르는 오류(500, JSON이 아닌 답 등)로도 끝내지 않는다. 몇 주씩 혼자 도는 프로그램이라 쉬었다 다시 해 본다
                 if not delay:
-                    log("motion", "", "앱 연결 오류 · 다시 연결하는 중", error=launch_summary(exc, (self.api.token,))[:300])
+                    log("motion", "", "앱 연결 오류 · 다시 연결하는 중" if transient(exc) else "뜻밖의 오류 · 쉬었다 다시 함", error=launch_summary(exc, (self.api.token,))[:300])
                 delay = min(RETRY_MAX, delay * 2 or 2)
                 time.sleep(delay)
                 continue
@@ -411,14 +416,12 @@ def selftest(args):
     except runner.JobError as exc:
         print(f"[그리기]   안 됨({exc.code}): {exc}")
         failed = True
-    if failed:
-        return 1
-    if not re.search(r"nvidia|geforce|quadro|rtx", name, re.I):
+    nvidia = re.search(r"nvidia|geforce|quadro|rtx", name, re.I)
+    if not nvidia:  # 다른 것이 안 되더라도 꼭 알린다
         print("\n" + "!" * 64 + f"\n!! NVIDIA 그래픽이 아니라 '{name}'(으)로 그리고 있어요. 몇 배 느립니다."
               "\n!! install_motion_agent.ps1을 다시 실행하거나, Windows 설정 → 디스플레이 → 그래픽에서"
               "\n!! 위 '실제 실행 파일'을 '고성능'으로 바꿔 주세요.\n" + "!" * 64)
-        return 3
-    return 0
+    return 1 if failed else 0 if nvidia else 3
 
 
 def lock(folder):

@@ -2,6 +2,7 @@
 
 import os
 import sys
+import time
 
 WINDOWS = sys.platform == "win32"
 MB = 1024 * 1024
@@ -25,6 +26,14 @@ if WINDOWS:
     _k32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
     _k32.CloseHandle.argtypes = (wintypes.HANDLE,)
     _k32.K32GetProcessMemoryInfo.argtypes = (wintypes.HANDLE, ctypes.POINTER(_Counters), wintypes.DWORD)
+    _k32.GetProcessTimes.argtypes = (wintypes.HANDLE,) + (ctypes.POINTER(wintypes.FILETIME),) * 4
+    _k32.TerminateProcess.argtypes = (wintypes.HANDLE, wintypes.UINT)
+    _k32.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+
+    def _created(handle):
+        made, *rest = (wintypes.FILETIME() for _ in range(4))
+        ok = _k32.GetProcessTimes(handle, ctypes.byref(made), *(ctypes.byref(r) for r in rest))
+        return (made.dwHighDateTime << 32) | made.dwLowDateTime if ok else 0
 
 
 def free_mb():
@@ -38,6 +47,53 @@ def free_mb():
             return next(int(line.split()[1]) // 1024 for line in f if line.startswith("MemAvailable"))
     except (OSError, StopIteration, ValueError):
         return None
+
+
+def born(pid):
+    """그 프로세스가 시작한 때(비교용 숫자). 번호는 다시 쓰이므로 같은 프로세스인지 이것으로 가린다. 없으면 0."""
+    try:
+        if WINDOWS:
+            handle = _k32.OpenProcess(0x1000, False, int(pid))
+            if not handle:
+                return 0
+            try:
+                return _created(handle)
+            finally:
+                _k32.CloseHandle(handle)
+        with open(f"/proc/{int(pid)}/stat", encoding="ascii", errors="replace") as f:
+            return int(f.read().rsplit(")", 1)[1].split()[19])
+    except (OSError, ValueError, IndexError):
+        return 0
+
+
+def me():
+    """이 프로세스의 (번호, 시작한 때). Windows의 venv python.exe는 진짜 파이썬을 따로 띄우는 실행기라 부모가 아는 번호와 다르다."""
+    return os.getpid(), born(os.getpid())
+
+
+def stop(pid, birth, wait=5):
+    """birth에 시작한 그 프로세스가 아직 돌고 있을 때만 끄고, 끝날 때까지 잠깐 기다린다(잡고 있던 파일이 풀리게)."""
+    if not birth:
+        return
+    try:
+        if WINDOWS:
+            handle = _k32.OpenProcess(0x1000 | 0x0001 | 0x00100000, False, int(pid))  # QUERY_LIMITED | TERMINATE | SYNCHRONIZE
+            if not handle:
+                return
+            try:
+                if _created(handle) == birth:
+                    _k32.TerminateProcess(handle, 1)
+                    _k32.WaitForSingleObject(handle, int(wait * 1000))
+            finally:
+                _k32.CloseHandle(handle)
+            return
+        if born(pid) == birth:
+            os.kill(pid, 9)
+            until = time.monotonic() + wait
+            while born(pid) == birth and used_mb(pid) and time.monotonic() < until:
+                time.sleep(.05)
+    except OSError:
+        pass
 
 
 def used_mb(pid):

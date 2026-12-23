@@ -46,19 +46,16 @@ def _env():
     return env
 
 
-def _kill(process, extra=()):
+def _finish(process, others):
+    """남은 것을 끈다. others(진짜 파이썬·ffmpeg)는 시작한 때까지 같은 그 프로세스일 때만: 번호는 다른 프로그램이 다시 쓸 수 있다."""
     if process.poll() is None:
         process.kill()
-    for pid in extra:  # 그리는 프로세스가 띄운 ffmpeg. 보통은 입력이 끊겨 스스로 끝난다
-        if pid and system.used_mb(pid):
-            try:
-                os.kill(pid, 9)
-            except OSError:
-                pass
     try:
         process.wait(10)
     except subprocess.TimeoutExpired:
         pass
+    for pid, birth in others.items():
+        system.stop(pid, birth)
 
 
 def run(argv, limit, on_line=None, cancelled=None):
@@ -79,7 +76,7 @@ def run(argv, limit, on_line=None, cancelled=None):
     for reader in readers:
         reader.start()
     begun = moved = time.monotonic()
-    peak, last, helper = 0, {}, 0
+    peak, last, others, drawing = 0, {}, {}, False
     try:
         while True:
             ended = process.poll() is not None
@@ -93,25 +90,31 @@ def run(argv, limit, on_line=None, cancelled=None):
                 if not isinstance(record, dict):
                     continue
                 last, moved = record, time.monotonic()
-                helper = record.get("ffmpeg") or helper
+                drawing = drawing or "done" in record
+                if "watch" in record:  # 그리는 쪽이 알려 준 (번호, 시작한 때): 자기 자신과 ffmpeg
+                    pid, birth = record["watch"]
+                    others[pid] = birth
+                    if "done" not in record and "ok" not in record and len(record) == 1:
+                        continue
                 if on_line:
                     on_line(record)
             if ended:
                 readers[1].join(2)
                 return process.returncode, last, " ".join(tail)[-500:], peak
-            peak = max(peak, system.used_mb(process.pid) + (system.used_mb(helper) if helper else 0))
+            peak = max(peak, system.used_mb(process.pid) + sum(system.used_mb(pid) for pid, birth in others.items()
+                                                               if pid != process.pid and birth and system.born(pid) == birth))
             now = time.monotonic()
             if peak > MEMORY_STOP:
                 raise JobError("memory", f"메모리를 {peak}MB까지 써서 멈췄어요")
             if now - begun > limit:
                 raise JobError("slow", f"{int(limit)}초 안에 끝내지 못했어요")
-            if now - moved > min(STALL, limit):
+            if drawing and now - moved > STALL:  # 준비(물체 오리기·컴파일)는 말없이 걸릴 수 있어 전체 제한만 본다
                 raise JobError("slow", f"{STALL}초 동안 한 프레임도 그리지 못했어요")
             if cancelled and cancelled():
                 raise Cancelled()
             time.sleep(.2)
     finally:
-        _kill(process, (helper,))
+        _finish(process, others)
 
 
 def depth_file(image, folder, model, note=None):
@@ -164,8 +167,11 @@ def draw(job, image, out, state, model, on_progress=None, cancelled=None, note=N
     try:
         code, last, tail, used = run([sys.executable, "-m", "motion.child", str(spec)], limit + 30, on_line, cancelled)
     finally:
-        spec.unlink(missing_ok=True)
-        Path(str(out) + ".part").unlink(missing_ok=True)
+        for left in (spec, Path(str(out) + ".part")):
+            try:
+                left.unlink(missing_ok=True)
+            except OSError:
+                pass  # 백신 등이 잡고 있으면 둔다(다음에 켤 때 지운다). 여기서 터지면 진짜 까닭을 덮는다
     peak = max(peak, used)
     if last.get("ok") is False:
         raise JobError(last.get("code", "engine"), last.get("detail", "그리지 못했어요"))

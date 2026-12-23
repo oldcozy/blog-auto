@@ -82,7 +82,7 @@ def test_bad_recipes_say_what_to_fix():
 @pytest.mark.parametrize("code", [
     "#define A 1", "while(true){}", "for(int i=0;i<n;i++){}", "for(int i=0;i<257;i++){}",
     "for(int i=0;i<40;i++){for(int j=0;j<40;j++){}}", "} void x(){", "x" * 6001, "uniform float z;",
-    "for(int i=0;i<8;i++){ i--; }",
+    "for(int i=0;i<8;i++){ i--; }", "// /*\nwhile(true){c.r+=.1;}\n// */\nc=c;", "/* // */ while(true){}", "c=c; /* 안 닫힘", "// a \\\nc=c;",
 ])
 def test_custom_glsl_refuses(code):
     assert recipe.glsl_problems(code)
@@ -96,3 +96,19 @@ def test_fallback_and_guide():
     assert recipe.normalize(recipe.fallback())["effects"] == []
     guide = recipe.describe()
     assert all(name in guide for name in recipe.EFFECTS)
+
+
+def test_huge_numbers_are_problems_not_crashes():
+    assert bad({"version": 1, "camera": {"push": 10 ** 400}, "effects": []})
+
+
+def test_too_many_moves_keep_the_big_ones():
+    """차가 많은 도로에서 move 다섯 개를 써도 레시피를 통째로 버리지 않는다."""
+    def move(size):
+        return {"type": "move", "path": [[.5, .1, .1], [.5, .9, .4]], "items": [{"box": [.1, .1, .1 + size, .1 + size]}]}
+    effects = [move(.05), {"type": "rain"}, move(.2), move(.3), {"type": "lift", "box": [.2, .2, .6, .5]}, move(.1)]
+    clean, problems, warnings = recipe.check({"version": 1, "effects": effects})
+    assert not problems and len(warnings) == 1 and "2개" in warnings[0]
+    assert [e["type"] for e in clean["effects"]] == ["rain", "move", "move", "lift"]
+    assert [e["items"][0]["box"][2] for e in clean["effects"] if e["type"] == "move"] == [.3, .4]
+    assert recipe.check(clean) == (clean, [], [])
