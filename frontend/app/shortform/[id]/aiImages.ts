@@ -10,26 +10,29 @@ export const aiImageApi = {
   missing: (sf: Shortform) => request<Shortform>(`/shortforms/${sf.id}/images`, json("POST", base(sf))),
   /** 그 장면을 AI 그림으로 새로 만든다(지금 것은 버림). 영상 확인에서 하면 승인 ③만 풀린다 */
   redraw: (sf: Shortform, n: number) => request<Shortform>(`/shortforms/${sf.id}/scenes/${n}/redraw`, json("POST", base(sf))),
-  /** [AI 그림 전체 다시 그리기](#110): AI 그림 장면(실패 포함)을 모두 새로 그린다. 올린 것·카드는 그대로 */
+  /** [AI 그림 전체 다시 그리기](#110): AI 그림 장면(실패 포함)과 글자 카드 장면(배경 그림, #114)을 모두 새로 그린다. 올린 것은 그대로 */
   redrawAll: (sf: Shortform) => request<Shortform>(`/shortforms/${sf.id}/images/redraw-all`, json("POST", base(sf))),
 };
 
-/** [AI 그림 전체 다시 그리기]가 새로 그릴 장면(서버 assets.ai_redrawable): 지금 붙은 것이 AI 그림(다 됐거나 실패)인 장면. */
+/** AI가 그리는 줄: AI 그림과 글자 카드(배경 그림, #114). */
+const drawnByAi = (asset: ShortformAsset | undefined): boolean => asset?.kind === "gen_image" || asset?.kind === "card";
+
+/** [AI 그림 전체 다시 그리기]가 새로 그릴 장면(서버 assets.ai_redrawable): 지금 붙은 것이 AI 그림이나 글자 카드(다 됐거나 실패)인 장면. */
 export const aiRedrawable = (sf: Shortform): number[] =>
   sf.visuals
     .filter((v) => {
       const asset = v.asset_id === null ? undefined : sf.assets.find((a) => a.id === v.asset_id);
-      return asset?.kind === "gen_image" && (asset.status === "done" || asset.status === "failed");
+      return drawnByAi(asset) && (asset?.status === "done" || asset?.status === "failed");
     })
     .map((v) => v.n);
 
-/** 그림 장면(글자 카드 빼고)에 샷 계획(shot·setting)이 빠졌는지(서버 writer.needs_shot_plan). #107 전에 만든 예전 편. */
+/** 장면(#114부터 글자 카드 포함)에 샷 계획(shot·setting)이 빠졌는지(서버 writer.needs_shot_plan). #107 전에 만든 예전 편. */
 export const needsShotPlan = (sf: Shortform): boolean =>
-  sf.scenes.some((s) => s.visual?.kind !== "card" && (!s.visual?.shot || !s.visual?.setting?.trim()));
+  sf.scenes.some((s) => !s.visual?.shot || !s.visual?.setting?.trim());
 
-/** 만들 차례를 기다리거나 만드는 중인 AI 그림 줄. */
+/** 만들 차례를 기다리거나 만드는 중인 AI 그림 줄(글자 카드 배경 그림 포함). */
 export const pendingImages = (sf: Shortform): ShortformAsset[] =>
-  sf.assets.filter((a) => a.kind === "gen_image" && (a.status === "queued" || a.status === "working"));
+  sf.assets.filter((a) => drawnByAi(a) && (a.status === "queued" || a.status === "working"));
 
 /** [AI 그림 모두 만들기]가 채울 장면(서버 assets.missing_for_ai): 비었거나 AI 그림 만들기가 실패한 장면. 올린 것은 건드리지 않는다. */
 export const aiFillable = (sf: Shortform): number[] =>

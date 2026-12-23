@@ -1,4 +1,7 @@
-"""숏폼 그림 장면의 움직이는 주석(이슈 #91): Claude 주석 계획 읽기, 자막 띠 피하기, 실제 ffmpeg로 그린 표시, 계획 저장·재사용."""
+"""숏폼 그림 장면의 움직이는 주석(이슈 #91): Claude 주석 계획 읽기, 자막 띠 피하기, 실제 ffmpeg로 그린 표시, 계획 저장·재사용.
+
+이슈 #114: 빨간 표시(marks)는 숏폼에서 뺐다. 계획은 focus만 묻고 쓰며(모델이 marks를 줘도 버림), 저장된 예전 계획의 marks도
+그리지 않는다. 표시 검사(finish_annotations)와 그리기(app/clips/style_explain.py) 시험은 그 코드가 남아 있어 그대로 둔다."""
 
 import base64
 import io
@@ -105,7 +108,7 @@ def test_card_scene_gets_no_marks():
     counter = {"marks": [{"type": "counter", "x": 0.5, "y": 0.4, "text": "30~40%", "at": 0.5}]}
     assert writer.finish_annotations(GOOD, 4.0, "card")["marks"] == []
     assert writer.finish_annotations(counter, 4.0, "card", scene_text="약 30~40% 낮아요")["marks"] == []
-    assert "표시를 넣지 않" in writer.build_annotation_prompt("글", 4.0, "card")
+    assert "확대하지 않음" in writer.build_annotation_prompt("글", 4.0, "card")
 
 
 def test_marks_need_a_target_object():
@@ -117,8 +120,8 @@ def test_marks_need_a_target_object():
     marks = writer.finish_annotations(data, 4.0, scene_text=scene)["marks"]
     assert [m["type"] for m in marks] == ["counter"]
     assert marks[0]["text"] == "160도"  # 그릴 때와 같은 글자로(℃는 굵은 글꼴에 없다)
-    prompt = writer.build_annotation_prompt(scene, 4.0, "")
-    assert "기본은 빈 목록" in prompt and "target" in prompt and "r =" in prompt
+    prompt = writer.build_annotation_prompt(scene, 4.0, "")  # 이슈 #114: 표시는 묻지 않는다(focus만)
+    assert "marks" not in prompt and "표시는 넣지 않습니다" in prompt and '"focus"' in prompt
 
 
 def test_label_repeating_caption_is_dropped():
@@ -199,8 +202,8 @@ def test_plan_annotations_sends_picture_and_scene_text(tmp_path):
         return "```json\n" + json.dumps(GOOD, ensure_ascii=False) + "\n```"
 
     plan = writer.plan_annotations("이 ==주탑== 높이가", picture, 4.0, ask=ask)
-    assert plan["marks"] and plan["focus"]["zoom"] == 1.3
-    assert "이 주탑 높이가" in seen["prompt"] and "0~2개" in seen["prompt"]
+    assert plan["marks"] == [] and plan["focus"]["zoom"] == 1.3  # 모델이 표시를 줘도 버린다(이슈 #114)
+    assert "이 주탑 높이가" in seen["prompt"] and "0~2개" not in seen["prompt"]
     with Image.open(io.BytesIO(seen["image"])) as sent:
         assert sent.format == "JPEG" and max(sent.size) == writer.PLAN_IMAGE_SIDE  # 줄여 보낸다
 
@@ -407,9 +410,12 @@ def test_plan_marks_asks_once_and_reuses_saved_plan(tmp_path):
     fresh = {}
     counts = sf_render.plan_marks(data, inputs, work, fresh, plan)
     assert calls == ["장면 1 글"]  # 영상 조각 장면은 묻지 않는다
-    assert counts["planned"] == 1 and counts["marks"] == 2
+    assert counts["planned"] == 1 and counts["marks"] == 0  # 표시는 버리고 focus만(이슈 #114)
     assert explain.marks_path(work, 0).is_file() and not explain.marks_path(work, 1).exists()
+    written = json.loads(explain.marks_path(work, 0).read_text(encoding="utf-8"))
+    assert written["marks"] == [] and written["focus"] == {"x": 0.4, "y": 0.3, "zoom": 1.3}
     assert set(fresh) == {1} and fresh[1]["key"] == sf_render.annotation_key(inputs[0].photo, "장면 1 글")
+    assert fresh[1]["marks"] == []  # 저장하는 계획에도 표시가 없다
 
     data.scenes[0]["annotations"] = fresh[1]  # RenderStep.save가 남긴 것
     again = {}
@@ -571,6 +577,50 @@ def test_real_render_job_plans_marks_and_logs(monkeypatch, caplog):
     assert asked == [""] and set(result.annotations) == {1}  # 글자 카드는 계획하지 않는다(이슈 #94)
     finished = next(r.getMessage() for r in caplog.records if "shortform render finished" in r.getMessage())
     assert "mark(s)" in finished and "ffmpeg peak" in finished
+
+
+def test_stored_old_plan_with_marks_is_used_for_focus_only(tmp_path):
+    """이슈 #114: 예전 편에 저장된 계획(표시 있음)을 다시 쓸 때도 표시는 버리고 focus만 작업 폴더에 둔다."""
+    data, inputs = _data(tmp_path, (models.SF_ASSET_UPLOAD,))
+    key = sf_render.annotation_key(inputs[0].photo, "장면 1 글")
+    data.scenes[0]["annotations"] = {"key": key, **writer.finish_annotations(GOOD, 3.0)}
+    assert data.scenes[0]["annotations"]["marks"]  # 예전 계획에는 표시가 있었다
+    work = tmp_path / "work"
+    work.mkdir()
+    counts = sf_render.plan_marks(data, inputs, work, {}, lambda *a, **k: pytest.fail("저장된 계획은 다시 묻지 않는다"))
+    assert counts["reused"] == 1 and counts["marks"] == 0
+    written = json.loads(explain.marks_path(work, 0).read_text(encoding="utf-8"))
+    assert written["marks"] == [] and written["focus"]["zoom"] == 1.3
+
+
+@needs_ffmpeg
+def test_real_shortform_render_draws_no_red_marks(monkeypatch):
+    """이슈 #114: 모델이 표시를 줘도, 저장된 예전 계획에 표시가 있어도 숏폼 영상에는 빨간 표시가 없다."""
+    _font_or_skip()
+    folder = jobs.shortform_dir(9195)
+    folder.mkdir(parents=True, exist_ok=True)
+    first = _picture(folder / "scene-1.jpg", (900, 1600), (128, 128, 128))
+    second = _picture(folder / "scene-2.jpg", (900, 1600), (110, 120, 130))
+    upload = Path(get_settings().upload_dir)
+    marked = {"focus": {"x": 0.5, "y": 0.4, "zoom": 1.2},
+              "marks": [{"type": "circle", "x": 0.5, "y": 0.35, "r": 0.1, "target": "주탑", "text": "", "at": 0.3},
+                        {"type": "counter", "x": 0.5, "y": 0.2, "text": "300m", "at": 0.3}]}
+    scenes = [{"n": 1, "text": "이 주탑 높이는 300m", "seconds": 2.0, "visual": {"kind": models.SF_ASSET_UPLOAD}},
+              {"n": 2, "text": "다리 높이는 300m", "seconds": 2.0, "visual": {"kind": models.SF_ASSET_UPLOAD}}]
+    old_key = sf_render.annotation_key(second, scenes[1]["text"])
+    scenes[1]["annotations"] = {"key": old_key, **writer.finish_annotations(marked, 2.0, "", scenes[1]["text"])}
+    assert scenes[1]["annotations"]["marks"]
+    data = jobs.RenderJob(9195, scenes, {
+        1: jobs.Visual(models.SF_ASSET_UPLOAD, first.relative_to(upload).as_posix(), 0.0),
+        2: jobs.Visual(models.SF_ASSET_UPLOAD, second.relative_to(upload).as_posix(), 0.0)}, "", None)
+    monkeypatch.setattr(writer, "plan_annotations",
+                        lambda text, path, seconds, kind, timeout=None: writer.finish_annotations(marked, seconds, kind, text))
+    result = jobs.render_video(data)
+    video = upload / result[0]
+    assert result.annotations[1]["marks"] == []  # 새로 정한 계획에도 표시를 저장하지 않는다
+    for at in (1.5, 3.5):  # 두 장면 모두 표시가 나타날 때(0.3초) 뒤
+        frame = _frame(video, at, folder / f"frame-{at}.png")
+        assert _red(frame, 0, 1920) == 0
 
 
 def _fallback_case(shortform_id: int, monkeypatch, plan: dict) -> jobs.RenderJob:

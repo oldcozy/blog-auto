@@ -342,12 +342,14 @@ def test_approval_fills_empty_scenes_with_codex_and_matches_style(client, fake_c
         assert asset["kind"] == models.SF_ASSET_GEN_IMAGE and asset["status"] == models.SF_ASSET_DONE
         assert asset["provider"] == "codex" and asset["ai_generated"] and asset["cost_usd"] == 0.0
         assert Image.open(_asset_path(asset["id"])).size == (1080, 1920)
-    for n in range(4, count + 1):
-        assert live[n]["kind"] == models.SF_ASSET_CARD  # 카드 장면은 건너뜀
+    for n in range(4, count + 1):  # 글자 카드 장면도 카드 그대로 배경 그림을 그린다(이슈 #114)
+        card = live[n]
+        assert card["kind"] == models.SF_ASSET_CARD and card["status"] == models.SF_ASSET_DONE
+        assert card["provider"] == "codex" and card["ai_generated"] and card["has_file"] and not card["error"]
     assert sf["missing_pictures"] == []
 
     calls = fake.calls()
-    assert len(calls) == 3  # 한 장씩 세 번
+    assert len(calls) == count  # 한 장씩(AI 그림 3 + 카드 배경)
     first_args, first_prompt = calls[0]
     assert "-i" not in first_args and "장면 1 지시문" in first_prompt
     reference = str(_asset_path(live[1]["id"]).resolve())
@@ -357,7 +359,7 @@ def test_approval_fills_empty_scenes_with_codex_and_matches_style(client, fake_c
     with SessionLocal() as session:
         usage = session.scalars(select(models.AiUsage).where(models.AiUsage.ref_id == sf["id"])).all()
     images = [u for u in usage if u.unit == "image"]
-    assert len(images) == 3 and all(u.provider == "codex" and u.cost_usd == 0.0 for u in images)
+    assert len(images) == count and all(u.provider == "codex" and u.cost_usd == 0.0 for u in images)
 
     # 설명란 AI 표시(설명란 코드는 그대로, gen_image 장면이 있으면 들어간다)
     with SessionLocal() as session:
@@ -394,6 +396,7 @@ def test_provider_none_keeps_old_behaviour(client, monkeypatch):
 def test_make_missing_and_redraw(client, fake_codex):
     fake = fake_codex()
     sf = _script_review(client, {1: models.SF_ASSET_UPLOAD, 2: models.SF_ASSET_UPLOAD, 3: models.SF_ASSET_UPLOAD})
+    count = len(sf["scenes"])  # 4번부터는 글자 카드(배경 그림도 한 장씩, 이슈 #114)
     sf = _act(client, sf, "approve-script")
     assert _run(sf["id"]) == models.SF_VOICE_WAIT
     sf = _get(client, sf["id"])
@@ -409,7 +412,7 @@ def test_make_missing_and_redraw(client, fake_codex):
     live = _live(sf)
     assert live[2]["id"] != first_ids[2] and live[2]["status"] == models.SF_ASSET_DONE
     assert 3 not in live and sf["missing_pictures"] == [3]
-    assert len(fake.calls()) == 4
+    assert len(fake.calls()) == count + 1
     old = next(a for a in sf["assets"] if a["id"] == first_ids[2])
     assert old["status"] == models.SF_ASSET_REJECTED and _asset_path(old["id"]).is_file()  # AI 그림 파일은 둔다
 
@@ -422,7 +425,7 @@ def test_make_missing_and_redraw(client, fake_codex):
     sf = _get(client, sf["id"])
     assert sf["missing_pictures"] == []
     _act(client, sf, "images", expect=409)  # 빈 장면 없음
-    assert len(fake.calls()) == 5
+    assert len(fake.calls()) == count + 2
 
 
 def test_make_missing_never_drops_user_uploads(client, fake_codex):
@@ -501,9 +504,12 @@ def test_wanted_images_and_estimate(client, fake_codex, monkeypatch):
     sf = _script_review(client, {1: models.SF_ASSET_UPLOAD_VIDEO, 2: models.SF_ASSET_GEN_IMAGE})
     with SessionLocal() as session:
         row = session.get(models.Shortform, sf["id"])
-        assert jobs.wanted_gen_images(row) == [1, 2]
+        cards = list(range(3, len(row.scenes) + 1))  # 3번부터 글자 카드: 배경 그림을 그린다(이슈 #114)
+        assert jobs.wanted_gen_images(row) == [1, 2] + cards
         monkeypatch.setattr(get_settings(), "shortform_image_provider", "fake")
-        assert jobs.wanted_gen_images(row) == [2]  # 돈 드는·시험용 제공자는 gen_image 장면만
+        assert jobs.wanted_gen_images(row) == [2] + cards  # 돈 드는·시험용 제공자는 gen_image·글자 카드 장면만
+        monkeypatch.setattr(get_settings(), "shortform_image_provider", "none")
+        assert jobs.wanted_gen_images(row) == [2]  # 그림 제공자가 꺼지면 카드는 검은 바탕 그대로(gen_image는 막힘 까닭)
 
 
 def test_image_prompt_puts_scene_shot_first(client, fake_codex):
@@ -513,10 +519,70 @@ def test_image_prompt_puts_scene_shot_first(client, fake_codex):
                         shots={1: ("aerial", "a pedestrian overpass over a busy eight-lane road")})
     sf = _act(client, sf, "approve-script")
     assert _run(sf["id"]) == models.SF_VOICE_WAIT
-    first, second = [prompt for _, prompt in fake.calls()]
+    first, second = [prompt for _, prompt in fake.calls()][:2]  # 3번부터는 글자 카드 배경(이슈 #114)
     lines = first.splitlines()
     assert lines[0].startswith("Shot: " + writer.SHOT_PHRASES["aerial"])
     assert "Setting: a pedestrian overpass over a busy eight-lane road" in lines[0]
     assert lines[1].startswith("Use your built-in image generation tool")
     assert "Shot:" not in second and "Setting:" not in second  # 샷 계획이 없는 장면은 예전 지시문 그대로
     assert providers.REFERENCE_RULE in second  # 둘째 장면은 첫 그림을 색감 기준으로
+
+
+# ---------- 그림 카드(이슈 #114) ----------
+
+def _card_meta(shortform_id: int, asset_id: int) -> str:
+    with SessionLocal() as session:
+        row = session.get(models.Shortform, shortform_id)
+        return jobs.card_background(row, session.get(models.ShortformAsset, asset_id))
+
+
+def test_card_background_failure_falls_back_to_plain_card(client, fake_codex):
+    """카드 배경 그림이 실패하면 검은 바탕 카드로 done(영상 만들기를 막지 않는다), 까닭은 남긴다. 다른 장면은 이어 그린다."""
+    fake_codex('if grep -q "오래됐고" "$d/prompt"; then exit 3; fi; ' + GEN)  # 4번 카드 장면 글
+    sf = _script_review(client, {1: models.SF_ASSET_GEN_IMAGE})
+    sf = _act(client, sf, "approve-script")
+    assert _run(sf["id"]) == models.SF_VOICE_WAIT
+    sf = _get(client, sf["id"])
+    live = _live(sf)
+    failed = live[4]
+    assert failed["kind"] == models.SF_ASSET_CARD and failed["status"] == models.SF_ASSET_DONE
+    assert failed["has_file"] and "코드 3" in failed["error"] and not failed["ai_generated"]
+    assert _card_meta(sf["id"], failed["id"]) == ""  # 배경 없음: 검은 바탕 카드
+    drawn = live[5]
+    assert drawn["status"] == models.SF_ASSET_DONE and drawn["ai_generated"] and not drawn["error"]
+    assert _card_meta(sf["id"], drawn["id"])
+    assert sf["missing_pictures"] == []
+
+
+def test_card_text_edit_keeps_background_and_redraw_keeps_card(client, fake_codex):
+    """카드 문구만 고치면 배경 그림을 이어 쓰고(새 그림 0장), 카드 장면 [다시 그리기]는 카드 문구 그대로 배경만 새로."""
+    fake = fake_codex()
+    sf = _script_review(client, {1: models.SF_ASSET_GEN_IMAGE})
+    sf = _act(client, sf, "approve-script")
+    assert _run(sf["id"]) == models.SF_VOICE_WAIT
+    sf = _get(client, sf["id"])
+    first = _live(sf)[2]
+    background = _card_meta(sf["id"], first["id"])
+    assert background and (Path(get_settings().upload_dir) / background).is_file()
+    calls = len(fake.calls())
+
+    sf = _act(client, sf, "scenes/2/card", main="1973년", sub="육교가 처음 생긴 해")
+    edited = _live(sf)[2]
+    assert edited["id"] != first["id"] and edited["status"] == models.SF_ASSET_DONE and edited["ai_generated"]
+    assert _card_meta(sf["id"], edited["id"]) == background and len(fake.calls()) == calls
+    assert (Path(get_settings().upload_dir) / background).is_file()
+    with Image.open(_asset_path(edited["id"])) as card:
+        assert card.size == (1080, 1920)
+
+    sf = _act(client, sf, "scenes/2/redraw")
+    queued = _live(sf)[2]
+    assert queued["kind"] == models.SF_ASSET_CARD and queued["status"] == models.SF_ASSET_QUEUED
+    assert queued["prompt"] == "1973년\n육교가 처음 생긴 해"  # 카드 문구는 이어 쓴다
+    assert _run(sf["id"]) == models.SF_VOICE_WAIT
+    sf = _get(client, sf["id"])
+    redrawn = _live(sf)[2]
+    assert redrawn["status"] == models.SF_ASSET_DONE and len(fake.calls()) == calls + 1
+    assert _card_meta(sf["id"], redrawn["id"]) not in ("", background)
+    visual = next(v for v in sf["visuals"] if v["n"] == 2)
+    assert visual["card"] == {"main": "1973년", "sub": "육교가 처음 생긴 해"}
+    assert (Path(get_settings().upload_dir) / background).is_file()  # 예전 AI 배경 그림 파일은 둔다(돈 든 결과)

@@ -5,8 +5,10 @@
 
 - AI 그림(이슈 #90): [AI 그림 모두 만들기](빠진 장면만)·장면별 [다시 그리기]는 queue_ai로 대기 줄을 넣고 그림 대기로 보낸다.
   제공자는 app/shortform/providers.py(codex면 0원). 영상 확인에서 하면 승인 ③만 풀린다(다른 바꾸기와 같다).
-  [AI 그림 전체 다시 그리기](이슈 #110)는 AI 그림 장면만 모두(ai_redrawable). 예전 AI 그림이 모두 버려지므로 기준 그림은
-  새로 그린 첫 장면 것이 된다(jobs.reference_image). 예전 편이면 샷 계획부터 채운다(mark_shot_fill).
+  [AI 그림 전체 다시 그리기](이슈 #110)는 AI 그림 장면과 글자 카드 장면 모두(ai_redrawable, 카드는 이슈 #114). 예전 AI 그림이
+  모두 버려지므로 기준 그림은 새로 그린 첫 장면 것이 된다(jobs.reference_image). 예전 편이면 샷 계획부터 채운다(mark_shot_fill).
+- 그림 카드(이슈 #114): 글자 카드 장면도 Codex 그림을 배경으로 그린다(jobs.card_pictures_on). 카드 장면의 [다시 그리기]는
+  카드 문구를 그대로 두고 배경 그림만 새로 그린다(카드 줄을 다시 대기열에). 카드 문구만 고치면(use_card) 배경 그림은 이어 쓴다.
 - 장면 하나에 살아 있는 것은 하나(그림 upload, 영상 조각 upload_video, 글자 카드 card, AI 그림 gen_image). 바꾸면 예전 줄은
   rejected로 남기고(비용 기록과 짝), 사용자가 올린 파일·카드 파일은 지운다(AI 그림 파일은 둔다).
 - 그림·영상을 바꿀 수 있는 때(EDIT_STATES): 승인 ② 뒤 사람 차례인 '그림·목소리 고르기', 그리고 영상 확인.
@@ -44,7 +46,7 @@ TARGET_W, TARGET_H = 1080, 1920
 VIDEO_MAX_SECONDS = clip_media.MAX_SECONDS  # 한 장면 조각으로 60초면 넉넉하다(Flow 조각은 8초 안팎)
 FREEZE_WARN_SECONDS = 1.0  # 이보다 오래 멈춰 있으면 알려 준다
 PROBE_TIMEOUT = 60
-META_KEY = "asset_meta"
+META_KEY = jobs.ASSET_META_KEY  # "asset_meta"
 STYLE_KEY = "visual_style"
 STYLE_MAX = 500
 CHUNK = clip_media.CHUNK
@@ -330,7 +332,8 @@ def card_file(sf: models.Shortform, asset: models.ShortformAsset) -> None:
         scene = scene_of(sf, asset.scene_no)
         text = cards.card_text(scene, sf.research, asset.prompt)
         folder = jobs.shortform_dir(sf.id)
-        path = cards.save(text, folder / _new_name(asset.scene_no, ".png"))
+        background = jobs.card_background(sf, asset)  # 그림 카드(이슈 #114): 배경 그림 위에. 없거나 못 열면 검은 바탕
+        path = cards.save(text, folder / _new_name(asset.scene_no, ".png"), _absolute(background) if background else None)
         asset.path = jobs._relative(path)
     except Exception:  # 카드 그림 실패가 승인·워커를 막지 않게
         logger.warning("shortform card draw failed", exc_info=True,
@@ -339,14 +342,20 @@ def card_file(sf: models.Shortform, asset: models.ShortformAsset) -> None:
 
 
 def use_card(session, sf: models.Shortform, n: int, main: str, sub: str) -> tuple[models.ShortformAsset, list]:
-    """그 장면을 글자 카드로 바꾼다(큰 글자를 비우면 장면에서 고르고, 작은 글자만 적으면 그것은 쓴다). 카드는 바로 그린다."""
+    """그 장면을 글자 카드로 바꾼다(큰 글자를 비우면 장면에서 고르고, 작은 글자만 적으면 그것은 쓴다). 카드는 바로 그린다.
+    이미 그림 카드였으면 배경 그림을 이어 쓴다(이슈 #114: 문구만 고친다)."""
     scene_of(sf, n)
+    live = jobs.live_assets(sf).get(n)
+    background = jobs.card_background(sf, live) if live is not None and live.status == models.SF_ASSET_DONE else ""
     old = reopen(sf) + reject_live(sf, n)
     prompt = cards.to_prompt(main, sub)
     asset = models.ShortformAsset(scene_no=n, kind=models.SF_ASSET_CARD, status=models.SF_ASSET_DONE, provider="sseobom",
                                   prompt=prompt)
     sf.assets.append(asset)
     session.flush()
+    if background:
+        jobs.set_card_background(sf, asset.id, background)
+        asset.ai_generated = True  # 배경이 AI 그림(설명란 AI 표시)
     card_file(sf, asset)
     _touch(sf)
     return asset, old
@@ -368,11 +377,12 @@ def missing_for_ai(sf: models.Shortform) -> list[int]:
 
 
 def ai_redrawable(sf: models.Shortform) -> list[int]:
-    """[AI 그림 전체 다시 그리기](이슈 #110)가 새로 그릴 장면: 지금 붙은 것이 AI 그림(다 됐거나 실패)인 장면 모두.
-    사용자가 올린 그림·영상 조각, 글자 카드, 빈 장면은 넣지 않는다(빈 장면은 [AI 그림 모두 만들기]로 채운다)."""
+    """[AI 그림 전체 다시 그리기](이슈 #110)가 새로 그릴 장면: 지금 붙은 것이 AI 그림 또는 글자 카드(다 됐거나 실패)인 장면 모두.
+    카드는 배경 그림을 새로 그린다(이슈 #114, 예전 편의 그림 없는 카드도). 사용자가 올린 그림·영상 조각, 빈 장면은 넣지 않는다
+    (빈 장면은 [AI 그림 모두 만들기]로 채운다)."""
     wanted = set(jobs.scene_numbers(sf))
     return [n for n, asset in sorted(jobs.live_assets(sf).items())
-            if n in wanted and asset.kind == models.SF_ASSET_GEN_IMAGE
+            if n in wanted and asset.kind in (models.SF_ASSET_GEN_IMAGE, models.SF_ASSET_CARD)
             and asset.status in (models.SF_ASSET_DONE, models.SF_ASSET_FAILED)]
 
 
@@ -396,8 +406,13 @@ def queue_ai(sf: models.Shortform, numbers: list[int], shot_fill: bool = False) 
     if shot_fill:  # [AI 그림 전체 다시 그리기]만 새로 표시한다(예전 편이면)
         mark_shot_fill(sf)
     for n, scene in scenes.items():
+        live = jobs.live_assets(sf).get(n)
+        card = live.kind == models.SF_ASSET_CARD if live is not None else \
+            (scene.get("visual") or {}).get("kind") == models.SF_ASSET_CARD
         old += reject_live(sf, n)
-        sf.assets.append(jobs.new_ai_asset(n, scene))
+        # 글자 카드 장면은 카드 그대로 배경 그림만 새로(이슈 #114, 카드 문구는 이어 쓴다), 그 밖은 AI 그림
+        sf.assets.append(jobs.new_card_asset(n, live.prompt if live is not None and live.kind == models.SF_ASSET_CARD else "")
+                         if card else jobs.new_ai_asset(n, scene))
     try:
         states.move(sf, models.SF_ASSETS_QUEUED)
     except states.StateError as exc:

@@ -55,10 +55,17 @@ _CLAUSE_END = re.compile(r"[,.?!]$")
 END_FADE = 0.4
 
 CARD_PREFIX = "sf-card-"  # 숏폼 render가 글자 카드(kind=card)를 작업 폴더에 둘 때 쓰는 이름 앞부분
+# 그림 카드(이슈 #114): 숏폼 render가 카드 장면의 글자 층(1080×1920 투명 PNG)을 장면 순번(0부터)별로 두면, 그 장면 그림(어둡게 한
+# 배경, CARD_PREFIX가 아니라 다른 그림처럼 확대·이동) 위에 제자리로 얹는다(자막 아래 층)
+CARD_TEXT_PREFIX = "sf-cardtext-"
 
 
 def card_path(workdir: Path, n: int) -> Path:
     return Path(workdir) / f"{CARD_PREFIX}{n}.png"
+
+
+def card_text_path(workdir: Path, index: int) -> Path:
+    return Path(workdir) / f"{CARD_TEXT_PREFIX}{index}.png"
 
 
 def is_card(path: Path, workdir: Path) -> bool:
@@ -782,6 +789,12 @@ class ExplainStyle(StoryStyle):
                 json.dumps({"index": job.index, "marks": len(inputs) // 2 + (camera is not None)}), encoding="utf-8")
         except OSError:
             pass
+        card_text = card_text_path(job.workdir, job.index)
+        if not job.scene.video and card_text.is_file():  # 그림 카드 글자 층(이슈 #114): 움직이는 배경 위 제자리
+            inputs += ["-i", str(card_text)]
+            k = len(inputs) // 2
+            mark_parts += [f"[{k}:v]format=rgba,{loop}[t{k}]", f"[{current}][t{k}]overlay=0:0:shortest=1[w{k}]"]
+            current = f"w{k}"
         parts = [self._first(job, frames, camera), *mark_parts]
         number = len(inputs) // 2
         top = round(CAPTION_CENTER - CAPTION_BAND / 2)

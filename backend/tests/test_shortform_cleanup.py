@@ -205,7 +205,8 @@ def _render_none(client: TestClient, sf: dict) -> dict:
 def _gen_image_script(client: TestClient) -> dict:
     get_settings().shortform_image_provider = "fake"
     sf = _to_script_review(client)
-    scenes = [dict(s) for s in sf["scenes"]]
+    # 돈 드는 그림은 한 장만: 나머지는 올릴 차례(글자 카드면 배경 그림을 그린다, 이슈 #114)
+    scenes = [{**s, "visual": {"kind": models.SF_ASSET_UPLOAD, "prompt": "그림"}} for s in sf["scenes"]]
     scenes[0]["visual"] = {"kind": models.SF_ASSET_GEN_IMAGE, "prompt": "그림"}
     _set(sf["id"], scenes=scenes)
     return _act(client, _get(client, sf["id"]), "approve-script")

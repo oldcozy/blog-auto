@@ -7,12 +7,16 @@
 - 자막이 화면 가운데 55~60% 높이에 얹히므로(레퍼런스 실측, 이슈 #67 [메인]) 카드 글자는 그보다 위(25~48%)에 둔다.
 - 카드 문구: 사람이 적은 것(asset.prompt, 첫 줄 = 큰 글자, 둘째 줄 = 작은 글자)이 먼저. 없으면 장면에 이어진 사실 중
   숫자·연도(값 + 단위), 그것도 없으면 장면 글의 ==강조== 낱말, 그것도 없으면 장면 글.
+- 그림 카드(이슈 #114, 12-23 사용자 결정): 카드 장면도 Codex 그림을 그리면, 그 그림을 배경으로(꽉 채워 자르고 살짝 어둡게)
+  위에 큰 글자를 흰 글씨 + 검은 테두리(drawing.stroked_text)로, 그 아래 짧은 설명 한 줄. 검은 바탕 카드보다 조금 위
+  (PHOTO_MAIN_TOP~PHOTO_SUB_BOTTOM)에 두어 자막 띠(55~60% 높이)와 멀다. 영상에서는 배경(backdrop)만 확대·이동하고 글자 층
+  (text_layer)은 제자리에 얹는다(app/shortform/render.py). 그림이 없거나 열리지 않으면 검은 바탕 카드 그대로.
 """
 
 from dataclasses import dataclass
 from pathlib import Path
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageEnhance, ImageOps
 
 from app import drawing
 from app.clips import richtext
@@ -31,6 +35,13 @@ MAIN_TOP, MAIN_BOTTOM = 0.25, 0.44  # 큰 글자를 둘 높이(화면 비율)
 SUB_TOP = 0.45
 SIDE = 90  # 좌우 여백(px)
 NUMBER_KINDS = ("number", "year")
+# 그림 카드(이슈 #114)
+DIM = 0.62  # 배경 그림 밝기(1 = 그대로). 살짝 어둡게 해 흰 글자가 읽히게
+PHOTO_MAIN_TOP, PHOTO_MAIN_BOTTOM = 0.20, 0.38  # 큰 글자를 둘 높이(화면 비율)
+PHOTO_SUB_BOTTOM = 0.46  # 작은 글자 한 줄이 넘지 않을 높이(자막 띠 55~60%보다 넉넉히 위)
+MAIN_STROKE, SUB_STROKE = 14, 6  # 검은 테두리 굵기(px)
+STROKE = (0, 0, 0, 255)
+PHOTO_LIMIT = 2560  # 배경 그림을 열 때 긴 변 상한
 
 
 @dataclass(frozen=True)
@@ -133,7 +144,65 @@ def render(text: CardText) -> Image.Image:
     return image
 
 
-def save(text: CardText, path: Path) -> Path:
+# ---------- 그림 카드(이슈 #114) ----------
+
+def backdrop(path: Path) -> Image.Image:
+    """그림 카드 배경(1080×1920 RGB): 그림을 세로 화면에 꽉 차게 가운데 기준으로 자르고 DIM만큼 어둡게.
+    열 수 없으면 drawing.PHOTO_ERRORS 중 하나."""
+    image = drawing.open_photo(path, PHOTO_LIMIT)
+    image = ImageOps.fit(image, (WIDTH, HEIGHT), Image.Resampling.BICUBIC)
+    return ImageEnhance.Brightness(image).enhance(DIM)
+
+
+def _stroked_lines(draw: ImageDraw.ImageDraw, lines: list[str], font, top: float, stroke: int, gap: float = 0.12) -> float:
+    """가운데 맞춤 흰 글씨 + 검은 테두리로 줄을 쓰고 마지막 줄 아래 y를 돌려준다."""
+    y = top
+    for line in lines:
+        left, upper, right, lower = draw.textbbox((0, 0), line, font=font)
+        drawing.stroked_text(draw, ((WIDTH - (right - left)) / 2 - left, y - upper), line, font,
+                             fill=INK + (255,), stroke_width=stroke, stroke_fill=STROKE)
+        y += (lower - upper) + font.size * gap
+    return y
+
+
+def text_layer(text: CardText) -> Image.Image:
+    """그림 카드의 글자 층(1080×1920 RGBA, 글자 밖은 투명): 큰 글자(검은고딕, 흰 글씨 + 검은 테두리), 그 아래 짧은 설명 한 줄."""
+    layer = Image.new("RGBA", (WIDTH, HEIGHT), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(layer)
+    main = glyphs.substitute(drawing.clean_text(text.main)) or "..."
+    main_font_path = _main_font(main)
+    main = glyphs.safe(main, (main_font_path,)) or "..."
+    max_w = WIDTH - SIDE * 2 - MAIN_STROKE * 2
+    lines, font = drawing.fit_text(main, main_font_path, max_w, 230, 90, max_lines=2)
+    _, block_h = drawing.block_size(lines, font)
+    room = (PHOTO_MAIN_BOTTOM - PHOTO_MAIN_TOP) * HEIGHT
+    top = PHOTO_MAIN_TOP * HEIGHT + max(0.0, (room - block_h) / 2)
+    bottom = _stroked_lines(draw, lines, font, top, MAIN_STROKE)
+    sub = glyphs.safe(drawing.clean_text(text.sub), (richtext.strong_font(),))
+    if sub:
+        sub_lines, sub_font = drawing.fit_text(sub, richtext.strong_font(), WIDTH - SIDE * 2, 60, 36, max_lines=1)
+        sub_top = bottom + 30
+        _, sub_h = drawing.block_size(sub_lines, sub_font)
+        if sub_top + sub_h <= PHOTO_SUB_BOTTOM * HEIGHT:  # 자막 띠 쪽으로 내려가면 작은 글자는 뺀다
+            _stroked_lines(draw, sub_lines[:1], sub_font, sub_top, SUB_STROKE)
+    return layer
+
+
+def render_on(text: CardText, background: Path) -> Image.Image:
+    """그림 카드 한 장(1080×1920 RGB): 어둡게 한 배경 + 글자 층. 미리보기·영상 만들기가 글자 층을 따로 못 쓸 때 쓴다."""
+    image = backdrop(background).convert("RGBA")
+    image.alpha_composite(text_layer(text))
+    return image.convert("RGB")
+
+
+def save(text: CardText, path: Path, background: Path | None = None) -> Path:
+    """카드 PNG를 path에. background(그림 카드 배경)가 있으면 그 위에, 없거나 열 수 없으면 검은 바탕 카드."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    render(text).save(path, "PNG", optimize=True)
+    image = None
+    if background is not None:
+        try:
+            image = render_on(text, background)
+        except drawing.PHOTO_ERRORS:
+            image = None
+    (image or render(text)).save(path, "PNG", optimize=True)
     return path

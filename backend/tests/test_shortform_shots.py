@@ -232,27 +232,30 @@ def test_first_answer_with_length_problem_is_not_used_as_fallback():
         writer.write_script("라면", "라면", {"claims": []}, 14, 16, image_on=True, ask=lambda prompt: answers.pop(0))
 
 
-def test_card_scenes_are_left_out_of_the_plan():
-    """검토 2: 글자 카드 장면은 shot·setting을 보지 않는다. 그림 장면끼리의 차례로 이웃을 본다."""
+def test_card_scenes_join_the_plan():
+    """이슈 #114: 글자 카드도 Codex 그림 위에 숫자를 얹으므로 shot·setting을 받고 이웃 규칙도 같이 본다
+    (#107 검토 2에서는 카드에 그림이 없어 뺐었다)."""
     visuals = [{"kind": "gen_image", "shot": "aerial", "setting": "a city"},
-               {"kind": "card", "shot": "", "setting": ""},
+               {"kind": "card", "shot": "archive", "setting": "an old record shop shelf"},
                {"kind": "gen_image", "shot": "macro", "setting": "a brick"},
                {"kind": "card", "shot": "", "setting": ""},
                {"kind": "upload_video", "shot": "process", "setting": "a kiln"},
                {"kind": "gen_image", "shot": "scale", "setting": "a brick in a hand"}]
-    assert writer.shot_problems(visuals) == []
+    problems = writer.shot_problems(visuals)
+    assert any("장면 4의 shot" in p for p in problems) and any("장면 4의 setting" in p for p in problems)
     neighbors = [dict(v) for v in visuals]
-    neighbors[2]["shot"] = "aerial"  # 카드를 사이에 두어도 그림 장면끼리는 이웃이다
-    assert any("장면 1과 3이 같은 shot(aerial)" in p for p in writer.shot_problems(neighbors))
+    neighbors[1]["shot"] = "aerial"  # 카드와 그림 장면도 이웃이다
+    assert any("장면 1과 2이 같은 shot(aerial)" in p for p in writer.shot_problems(neighbors))
     writer.plan_shots(neighbors)
-    assert neighbors[1]["shot"] == "" and neighbors[3]["shot"] == ""  # 카드에는 샷을 넣지 않는다
+    assert neighbors[1]["shot"] in writer.SHOT_PHRASES and neighbors[1]["shot"] != "aerial"
+    assert neighbors[3]["shot"] in writer.SHOT_PHRASES  # 빠진 카드 샷도 채운다
     assert _rule_problems(neighbors) == []
-    # 카드 장면만 setting이 비어 있으면 다시 묻지 않는다
-    plan = PLAN[:2] + [("", "")] + PLAN[2:]
-    data = _answer(plan)
+    # 카드 장면도 샷 계획이 지시문 앞에 들어간다(배경 그림 지시문)
+    data = _answer(PLAN)
     data["scenes"][2]["visual"]["kind"] = "card"
     scenes = writer.fit_scenes(data, set(), 16, image_on=True, strict_shots=True)
-    assert scenes[2]["visual"]["kind"] == "card" and scenes[2]["visual"]["shot"] == ""
+    card = scenes[2]["visual"]
+    assert card["kind"] == "card" and card["shot"] == "aerial" and card["prompt"].startswith("Shot: ")
 
 
 def test_changed_shot_says_the_shot_wins():

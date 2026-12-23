@@ -1,7 +1,8 @@
 """숏폼 영상 확인에서 그림·목소리로 돌아가기, [AI 그림 전체 다시 그리기](이슈 #110).
 
 - 돌아가기: 영상 확인 → 그림·목소리 고르기(승인 ③만 풀림, 예전 영상 비움). 완성(approved)된 편은 409.
-- 전체 다시 그리기: AI 그림 장면(실패 포함)만 모두. 올린 그림·영상 조각·글자 카드는 건드리지 않는다. 월 상한·그리는 동안 잠금.
+- 전체 다시 그리기: AI 그림 장면(실패 포함)과 글자 카드 장면(배경 그림, 이슈 #114) 모두. 올린 그림·영상 조각은 건드리지 않는다.
+  월 상한·그리는 동안 잠금.
 - 예전 편(샷 계획 없음)은 첫 그림 걸음이 샷 계획만 채운다(대본 글은 그대로). 실패하면 샷 없이 그린다.
 - 기준 그림은 새로 그린 첫 AI 그림(예전 AI 그림이 기준이 되지 않는다).
 
@@ -140,7 +141,7 @@ def _asset_path(asset_id: int) -> Path:
 
 def _voice_wait(client: TestClient, kinds: dict[int, str], shots: bool = True) -> dict:
     """대본 확인까지 가서 장면 종류를 정하고(적지 않은 장면은 글자 카드) 승인 ② → 그림을 다 그린 그림·목소리 고르기.
-    shots=False면 #107 전 예전 편처럼 shot·setting이 없는 장면."""
+    shots=False면 #107 전 예전 편처럼 shot·setting이 없는 장면. 글자 카드도 샷 계획을 받는다(이슈 #114)."""
     response = client.post("/api/shortforms", json={"seed": "육교"})
     assert response.status_code == 201, response.text
     sf = response.json()
@@ -150,7 +151,7 @@ def _voice_wait(client: TestClient, kinds: dict[int, str], shots: bool = True) -
     for index, scene in enumerate(scenes, start=1):
         kind = kinds.get(index, models.SF_ASSET_CARD)
         scene["visual"] = {"kind": kind, "prompt": f"장면 {index} 지시문: 육교" if kind != "card" else ""}
-        if shots and kind != "card":
+        if shots:
             scene["visual"]["shot"] = ("aerial", "macro", "wide", "process", "cutaway", "scale")[(index - 1) % 6]
             scene["visual"]["setting"] = f"old setting {index}"
     _set(sf["id"], scenes=scenes)
@@ -245,7 +246,8 @@ def test_reopen_refuses_approved_and_others(client, fake_codex, monkeypatch):
 
 # ---------- [AI 그림 전체 다시 그리기] ----------
 
-def test_redraw_all_redraws_only_ai_pictures_and_rebases_reference(client, fake_codex, monkeypatch):
+def test_redraw_all_redraws_ai_pictures_and_cards_and_rebases_reference(client, fake_codex, monkeypatch):
+    """AI 그림 장면과 글자 카드 장면(카드는 문구 그대로 배경 그림만, 이슈 #114)을 모두 새로 그린다. 올린 것은 그대로."""
     fake = fake_codex()
     sf = _voice_wait(client, {1: models.SF_ASSET_GEN_IMAGE, 2: models.SF_ASSET_GEN_IMAGE, 3: models.SF_ASSET_GEN_IMAGE,
                               5: models.SF_ASSET_GEN_IMAGE, 6: models.SF_ASSET_GEN_IMAGE})
@@ -254,7 +256,13 @@ def test_redraw_all_redraws_only_ai_pictures_and_rebases_reference(client, fake_
     sf = _get(client, sf["id"])
     live = _live(sf)
     assert live[4]["kind"] == models.SF_ASSET_CARD
+    sf = _act(client, sf, "scenes/4/card", main="18년", sub="LP가 다시 팔린 해")  # 사람이 고친 카드 문구
+    assert _run(sf["id"]) == models.SF_VOICE_WAIT
+    sf = _final_review(client, _get(client, sf["id"]), monkeypatch)
+    live = _live(sf)
     card_id = live[4]["id"]
+    cards = [n for n, a in sorted(live.items()) if a["kind"] == models.SF_ASSET_CARD]
+    assert 4 in cards
     old_ai = {n: live[n]["id"] for n in (1, 5, 6)}
     with SessionLocal() as session:  # 장면 6은 AI 그림 실패(전체 다시 그리기에 들어간다)
         session.get(models.ShortformAsset, old_ai[6]).status = models.SF_ASSET_FAILED
@@ -262,12 +270,15 @@ def test_redraw_all_redraws_only_ai_pictures_and_rebases_reference(client, fake_
     sf = _get(client, sf["id"])
     assert sf["status"] == models.SF_FINAL_REVIEW
     calls_before = len(fake.calls())
+    redrawn = sorted([1, 5, 6] + cards)
 
     sf = _act(client, sf, "images/redraw-all")
     assert sf["status"] == models.SF_ASSETS_QUEUED and not sf["final_approved_at"] and not sf["has_video"]
-    assert sorted(a["scene_no"] for a in sf["assets"] if a["status"] == models.SF_ASSET_QUEUED) == [1, 5, 6]
+    assert sorted(a["scene_no"] for a in sf["assets"] if a["status"] == models.SF_ASSET_QUEUED) == redrawn
     live = _live(sf)
-    assert live[2]["id"] == upload_id and live[3]["id"] == video_id and live[4]["id"] == card_id  # 올린 것·카드 그대로
+    assert live[2]["id"] == upload_id and live[3]["id"] == video_id  # 올린 것 그대로
+    assert live[4]["kind"] == models.SF_ASSET_CARD and live[4]["id"] != card_id  # 카드는 카드로 다시
+    assert live[4]["prompt"] == "18년\nLP가 다시 팔린 해"  # 카드 문구는 이어 쓴다
     assert _asset_path(upload_id).is_file() and _asset_path(video_id).is_file()
 
     # 그리는 동안은 다른 그림 버튼이 잠긴다(409)
@@ -280,13 +291,17 @@ def test_redraw_all_redraws_only_ai_pictures_and_rebases_reference(client, fake_
     for n in (1, 5, 6):
         assert live[n]["kind"] == models.SF_ASSET_GEN_IMAGE and live[n]["status"] == models.SF_ASSET_DONE
         assert live[n]["id"] != old_ai[n]
-    assert live[2]["id"] == upload_id and live[3]["id"] == video_id and live[4]["id"] == card_id
+    for n in cards:
+        assert live[n]["kind"] == models.SF_ASSET_CARD and live[n]["status"] == models.SF_ASSET_DONE and live[n]["has_file"]
+    visual = next(v for v in sf["visuals"] if v["n"] == 4)
+    assert visual["card"] == {"main": "18년", "sub": "LP가 다시 팔린 해"}
+    assert live[2]["id"] == upload_id and live[3]["id"] == video_id
     for n in (1, 5):
         old = next(a for a in sf["assets"] if a["id"] == old_ai[n])
         assert old["status"] == models.SF_ASSET_REJECTED and _asset_path(old["id"]).is_file()  # AI 그림 파일은 둔다
 
     calls = fake.calls()[calls_before:]
-    assert len(calls) == 3
+    assert len(calls) == len(redrawn)
     first_args, _ = calls[0]
     assert "-i" not in first_args  # 첫 장은 예전 그림을 기준으로 끌고 오지 않는다
     reference = str(_asset_path(live[1]["id"]).resolve())
@@ -294,9 +309,19 @@ def test_redraw_all_redraws_only_ai_pictures_and_rebases_reference(client, fake_
         assert args[args.index("-i") + 1] == reference and providers.REFERENCE_RULE in prompt  # 새로 그린 첫 그림이 기준
 
 
-def test_redraw_all_needs_ai_pictures_and_provider(client, fake_codex, monkeypatch):
+def test_redraw_all_needs_ai_pictures_or_cards_and_provider(client, fake_codex, monkeypatch):
     fake_codex()
-    sf = _voice_wait(client, {})  # 모두 글자 카드
+    sf = _voice_wait(client, {})  # 모두 글자 카드: 배경 그림을 다시 그린다(이슈 #114)
+    sf = _act(client, sf, "images/redraw-all")
+    assert sorted(a["scene_no"] for a in sf["assets"] if a["status"] == models.SF_ASSET_QUEUED) == \
+        [s["n"] for s in sf["scenes"]]
+    assert all(a["kind"] == models.SF_ASSET_CARD for a in _live(sf).values())
+    assert _run(sf["id"]) == models.SF_VOICE_WAIT
+    with SessionLocal() as session:  # 올린 그림뿐이면 다시 그릴 것이 없다
+        for asset in session.get(models.Shortform, sf["id"]).assets:
+            asset.kind = models.SF_ASSET_UPLOAD
+        session.commit()
+    sf = _get(client, sf["id"])
     assert "다시 그릴 AI 그림" in _act(client, sf, "images/redraw-all", expect=409)["detail"]
     sf = _voice_wait(client, {1: models.SF_ASSET_GEN_IMAGE})
     monkeypatch.setattr(get_settings(), "shortform_image_provider", "none")
@@ -317,7 +342,7 @@ def test_redraw_all_checks_monthly_budget(client, fake_codex, monkeypatch):
     monkeypatch.setattr(budget, "spend_reason", over)
     monkeypatch.setattr(providers, "image_estimate_usd", lambda: 0.05)
     detail = _act(client, sf, "images/redraw-all", expect=409)["detail"]
-    assert "상한" in detail and seen == [pytest.approx(0.1)]  # 두 장 값
+    assert "상한" in detail and seen == [pytest.approx(0.05 * len(sf["scenes"]))]  # AI 그림 2 + 글자 카드 배경 그림 값
     after = _get(client, sf["id"])
     assert after["status"] == models.SF_VOICE_WAIT and after["assets"] == sf["assets"]
     assert jobs.SHOT_FILL_KEY not in after["options"]
@@ -339,22 +364,20 @@ def test_old_shortform_gets_shot_plan_before_redraw(client, fake_codex):
     sf = _get(client, sf["id"])
     assert jobs.SHOT_FILL_KEY not in sf["options"]
     assert [s["text"] for s in sf["scenes"]] == texts_before  # 대본 글은 그대로
-    pictured = [s for s in sf["scenes"] if s["visual"]["kind"] != "card"]
+    pictured = sf["scenes"]  # 글자 카드도 샷 계획을 받고 배경 그림을 다시 그린다(이슈 #114)
+    assert any(s["visual"]["kind"] == "card" for s in pictured)
     shots = [s["visual"]["shot"] for s in pictured]
     assert all(shot in writer.SHOT_PHRASES for shot in shots) and all(s["visual"]["setting"] for s in pictured)
     assert writer.shot_problems([s["visual"] for s in sf["scenes"]]) == []  # 이웃 같은 샷·종류 수·첫 장면 규칙
-    for scene in sf["scenes"]:
-        if scene["visual"]["kind"] == "card":
-            assert not scene["visual"].get("shot")  # 카드 제외
     calls = fake.calls()[calls_before:]
-    assert len(calls) == 3
+    assert len(calls) == len(pictured)
     for (_, prompt), scene in zip(calls, pictured):
         assert prompt.splitlines()[0].startswith("Shot: " + writer.SHOT_PHRASES[scene["visual"]["shot"]])
         assert f"Setting: {scene['visual']['setting']}" in prompt.splitlines()[0]
-    for scene in pictured:  # 지시문(그림 줄·[지시문 복사])도 새 계획으로
+    for scene in pictured:  # 지시문(그림 줄·[지시문 복사])도 새 계획으로(카드 줄의 prompt는 카드 문구라 장면 지시문만)
         assert scene["visual"]["prompt"].startswith("Shot: ")
         live = _live(sf)[scene["n"]]
-        assert live["prompt"].startswith("Shot: ")
+        assert live["prompt"].startswith("Shot: ") or live["kind"] == models.SF_ASSET_CARD
 
 
 def test_shot_plan_failure_draws_without_shots(client, fake_codex, monkeypatch):
@@ -376,7 +399,7 @@ def test_shot_plan_failure_draws_without_shots(client, fake_codex, monkeypatch):
     assert sf["scenes"] == scenes_before and jobs.SHOT_FILL_KEY not in sf["options"]
     assert all(_live(sf)[n]["status"] == models.SF_ASSET_DONE for n in (1, 2))
     calls = fake.calls()[calls_before:]
-    assert len(calls) == 2 and all("Shot:" not in prompt for _, prompt in calls)
+    assert len(calls) == len(sf["scenes"]) and all("Shot:" not in prompt for _, prompt in calls)
 
 
 def test_shot_plan_not_asked_for_new_shortform(client, fake_codex, monkeypatch):
@@ -421,16 +444,17 @@ def test_plan_scene_shots_parses_and_fixes_rules():
 
     def ask(prompt):
         prompts.append(prompt)
-        return ('{"scenes": [{"n": 1, "shot": "wide", "setting": "a busy road"}, {"n": 3, "shot": "wide", "setting": "under it"},'
+        return ('{"scenes": [{"n": 1, "shot": "wide", "setting": "a busy road"}, {"n": 2, "shot": "archive", "setting": "an old photo"},'
+                ' {"n": 3, "shot": "wide", "setting": "under it"},'
                 ' {"n": 4, "shot": "macro", "setting": "worn stairs"}, {"n": 5, "shot": "macro", "setting": "the deck"}]}')
 
     out = writer.plan_scene_shots("육교", "육교가 높은 이유", scenes, ask=ask)
-    assert len(prompts) == 1 and "1973년" not in prompts[0]  # 카드 장면은 묻지 않는다
+    assert len(prompts) == 1 and "2. 1973년에 생겼어요." in prompts[0]  # 카드 장면도 묻는다(이슈 #114: 배경 그림)
     assert "1. 육교는 왜 높을까요?" in prompts[0] and "Camera rises." in prompts[0]
     assert [s["text"] for s in out] == [s["text"] for s in scenes]  # 글은 그대로
     assert scenes[0]["visual"].get("shot") is None  # 넘긴 목록은 바꾸지 않는다
     assert writer.shot_problems([s["visual"] for s in out]) == []  # 첫 장면 wide·이웃 같은 샷을 코드가 고침
-    assert not out[1]["visual"].get("shot")  # 카드 제외
+    assert out[1]["visual"]["shot"] == "archive" and out[1]["visual"]["prompt"].startswith("Shot: ")  # 카드도 샷 계획
     first = out[0]["visual"]
     assert first["prompt"].startswith("Shot: ") and "Camera rises." in first["prompt"] and "Korean overpass." in first["prompt"]
     assert "Soft light." in first["prompt"] and first.get("shot_auto")  # 코드가 바꾼 샷은 우선 문장
@@ -446,7 +470,8 @@ def test_plan_scene_shots_asks_again_when_scene_missing_then_errors():
     with pytest.raises(AIError):
         writer.plan_scene_shots("육교", "", scenes, ask=lambda prompt: next(answers))
     answers = iter(['{"scenes": [{"n": 1, "shot": "aerial", "setting": "x"}]}',
-                    '{"scenes": [{"n": 1, "shot": "aerial", "setting": "a"}, {"n": 3, "shot": "wide", "setting": "b"},'
+                    '{"scenes": [{"n": 1, "shot": "aerial", "setting": "a"}, {"n": 2, "shot": "archive", "setting": "e"},'
+                    ' {"n": 3, "shot": "wide", "setting": "b"},'
                     ' {"n": 4, "shot": "macro", "setting": "c"}, {"n": 5, "shot": "process", "setting": "d"}]}'])
     seen = []
 
@@ -455,13 +480,14 @@ def test_plan_scene_shots_asks_again_when_scene_missing_then_errors():
         return next(answers)
 
     out = writer.plan_scene_shots("육교", "", scenes, ask=ask)
-    assert "[다시 요청]" in seen[1] and "장면 3" in seen[1]
-    assert [s["visual"].get("setting") for s in out] == ["a", None, "b", "c", "d"]
+    assert "[다시 요청]" in seen[1] and "장면 2, 3" in seen[1]
+    assert [s["visual"].get("setting") for s in out] == ["a", "e", "b", "c", "d"]
 
 
 def test_needs_shot_plan_and_redrawable_rules():
     assert writer.needs_shot_plan(_old_scenes())
-    assert not writer.needs_shot_plan([{"n": 1, "visual": {"kind": "card"}}])
+    assert writer.needs_shot_plan([{"n": 1, "visual": {"kind": "card"}}])  # 이슈 #114: 카드도 배경 그림의 샷이 필요
+    assert not writer.needs_shot_plan([{"n": 1, "visual": {"kind": "card", "shot": "archive", "setting": "x"}}])
     assert not writer.needs_shot_plan([{"n": 1, "visual": {"kind": "gen_image", "shot": "aerial", "setting": "x"}}])
     assert writer.needs_shot_plan([{"n": 1, "visual": {"kind": "gen_image", "shot": "aerial", "setting": " "}}])
 
@@ -474,7 +500,7 @@ def test_needs_shot_plan_and_redrawable_rules():
         models.ShortformAsset(id=5, scene_no=5, kind=models.SF_ASSET_GEN_IMAGE, status=models.SF_ASSET_REJECTED),
         models.ShortformAsset(id=6, scene_no=5, kind=models.SF_ASSET_UPLOAD_VIDEO, status=models.SF_ASSET_DONE),
     ]
-    assert assets.ai_redrawable(sf) == [1, 2]
+    assert assets.ai_redrawable(sf) == [1, 2, 4]  # 글자 카드도(이슈 #114), 올린 것은 빼고
     sf.scenes = [{"n": 1, "text": "", "visual": {"kind": "gen_image"}}]
     assert assets.mark_shot_fill(sf) and sf.options[jobs.SHOT_FILL_KEY] is True
 
