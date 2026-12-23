@@ -393,7 +393,8 @@ def build_script_prompt(topic: str, title: str, angle: str, research_data: dict,
     opening = _text(options.get("opening"), OPENING_MAX)
     closing = _text(options.get("closing"), CLOSING_MAX)
     low = min(SCENES_LOW, scenes_target)
-    kinds = "upload_video(기본: 사용자가 Flow에서 만든 영상 조각), card(글자·숫자 카드: 숫자·연도·이름을 크게 보여 줄 때), upload(사용자가 올릴 사진·그림)"
+    kinds = ("upload_video(기본: 사용자가 Flow에서 만든 영상 조각), card(글자·숫자 카드: 숫자·연도·이름을 크게 보여 줄 때. "
+             "그 장면 그림 위에 숫자를 크게 얹습니다), upload(사용자가 올릴 사진·그림)")
     if image_on:
         kinds += ", gen_image(AI 그림 한 장)"
     shots = ", ".join(f"{name}({label})" for name, label in SHOT_GUIDE.items())
@@ -429,6 +430,8 @@ def build_script_prompt(topic: str, title: str, angle: str, research_data: dict,
   사실 디테일(연도가 적힌 간판, 실제 회사 로고, 실제 인물 얼굴)을 넣지 않고, 화면 속 글자·숫자·간판이 생기지 않는 장면으로 고릅니다.
   물건·음식·포장은 실제로 생긴 그대로(모양·비율·재질·색) 구체적으로 적습니다. 음식·제품은 실제 제품 사진처럼(real product photography).
   action은 그 장면의 shot·setting에 맞게 씁니다.
+- card 장면도 shot·setting·action을 정합니다. 그 그림 위에 숫자를 크게 얹으므로, 숫자와 어울리는 실제 장면을 고릅니다
+  (예: LP 판매량 → 레코드 가게 진열대, 다리 길이 → 강 위로 길게 뻗은 다리). 그림 속에는 글자·숫자를 넣지 않습니다.
 - visual.shot: 장면마다 그림의 시점·크기를 하나 고릅니다(레퍼런스 해설 채널처럼 장면마다 장소·크기·시점이 크게 바뀌게).
   {shots}.
   규칙: 이웃한 두 장면은 같은 shot을 쓰지 않습니다. 한 편에 {SHOT_MIN_KINDS}종류 이상을 씁니다. 첫 장면은 aerial·macro·cutaway 중 하나로
@@ -477,8 +480,9 @@ def video_prompt(style: str, action: str, context: str = "", shot: str = "", set
 
 
 def _pictured(visual: dict) -> bool:
-    """샷 계획을 보는 장면: 글자 카드가 아닌 것(카드는 그림이 없어 shot·setting을 보지 않는다, #107 검토 2)."""
-    return visual.get("kind") != "card"
+    """샷 계획을 보는 장면: 모두. 이슈 #114부터 글자 카드도 Codex 그림 위에 숫자를 얹으므로 shot·setting을 본다
+    (#107 검토 2에서는 카드에 그림이 없어 뺐었다)."""
+    return isinstance(visual, dict)
 
 
 def _same_setting(a: str, b: str) -> bool:
@@ -488,7 +492,7 @@ def _same_setting(a: str, b: str) -> bool:
 def shot_problems(visuals: list[dict]) -> list[str]:
     """샷 계획 검사(이슈 #105): 장면마다 shot·setting이 있고, 이웃한 두 장면이 같은 shot·같은 setting이 아니고,
     한 편에 SHOT_MIN_KINDS종류 이상(장면이 적으면 장면 수), 첫 장면은 SHOT_OPENERS. 문제가 없으면 빈 목록.
-    글자 카드 장면은 빼고 본다(그림 장면끼리의 차례로 이웃을 본다, #107 검토 2)."""
+    글자 카드 장면도 같이 본다(이슈 #114: 카드도 그림을 그린다)."""
     problems = []
     picked = [(n, v) for n, v in enumerate(visuals, start=1) if _pictured(v)]
     numbers = [n for n, _ in picked]
@@ -519,7 +523,7 @@ def plan_shots(visuals: list[dict]) -> None:
     from collections import Counter
 
     all_visuals = visuals
-    visuals = [v for v in all_visuals if _pictured(v)]  # 글자 카드는 그대로 둔다(#107 검토 2)
+    visuals = [v for v in all_visuals if _pictured(v)]  # 이슈 #114부터 글자 카드도 포함
     count = len(visuals)
     given = [str(v.get("shot") or "") for v in visuals]
     shots = [shot if shot in SHOT_PHRASES else "" for shot in given]
@@ -701,7 +705,7 @@ def fake_script(topic: str, research_data: dict) -> str:
 # 다시 그리기 전에 대본 모델에 샷 계획만 한 번 묻는다. 대본 글·사실 번호·장면 종류는 바꾸지 않고 visual의 shot·setting·prompt만.
 
 def needs_shot_plan(scenes: list[dict] | None) -> bool:
-    """그림 장면(글자 카드 빼고) 가운데 shot이 없거나 모르는 값이거나 setting이 빈 것이 있으면 True."""
+    """그림 장면(이슈 #114부터 글자 카드 포함) 가운데 shot이 없거나 모르는 값이거나 setting이 빈 것이 있으면 True."""
     for scene in scenes or []:
         visual = scene.get("visual") if isinstance(scene.get("visual"), dict) else {}
         if _pictured(visual) and (visual.get("shot") not in SHOT_PHRASES or not _text(visual.get("setting"), SETTING_MAX)):

@@ -31,7 +31,7 @@ from app.ai.base import AIError
 from app.clips.style_explain import SLOW
 from app.config import get_settings
 from app.db import SessionLocal
-from app.shortform import budget, factcheck, limits, providers, sources, states, voice
+from app.shortform import budget, cards, factcheck, limits, providers, sources, states, voice
 from app.timeutil import now as _now
 
 logger = logging.getLogger("worker")
@@ -174,6 +174,47 @@ def missing_pictures(sf: models.Shortform) -> list[int]:
     return [n for n in scene_numbers(sf) if n not in live or not asset_ready(live[n])]
 
 
+# 그림 카드(이슈 #114): 글자 카드 장면도 Codex 그림을 배경으로 그린다. 카드 줄(kind card) 하나가 그대로 대기열이 되고(queued →
+# 워커가 그림 한 장 → done), 배경 그림 경로는 표에 칸을 늘리지 않으려고 shortforms.options["asset_meta"][<카드 줄 id>]["background"]에
+# 둔다(업로드 폴더 기준). 카드 PNG(asset.path)는 배경 위에 글자를 얹은 정지 그림(화면 미리보기·영상 만들기 예비용).
+# AI 그림 제공자를 쓸 수 없으면 지금처럼 검은 바탕 카드(바로 done). 그리다 실패해도 검은 바탕 카드로 done(오류 글은 남긴다).
+ASSET_META_KEY = "asset_meta"  # app/shortform/assets.META_KEY
+CARD_BACKGROUND = "background"
+
+
+def card_pictures_on() -> bool:
+    """글자 카드 장면에도 AI 배경 그림을 그릴지: AI 그림 제공자를 쓸 수 있을 때만(이슈 #114)."""
+    return not providers.image_off_reason()
+
+
+def card_background(sf: models.Shortform, asset: models.ShortformAsset) -> str:
+    """카드 줄의 배경 그림(업로드 폴더 기준). 없으면 빈 값."""
+    meta = ((sf.options or {}).get(ASSET_META_KEY) or {}).get(str(asset.id)) or {}
+    return str(meta.get(CARD_BACKGROUND) or "") if asset.kind == models.SF_ASSET_CARD else ""
+
+
+def set_card_background(sf: models.Shortform, asset_id: int, relative: str) -> None:
+    options = dict(sf.options or {})
+    found = dict(options.get(ASSET_META_KEY) or {})
+    meta = dict(found.get(str(asset_id)) or {})
+    meta[CARD_BACKGROUND] = relative
+    found[str(asset_id)] = meta
+    options[ASSET_META_KEY] = found
+    sf.options = options
+
+
+def new_card_asset(n: int, prompt: str = "") -> models.ShortformAsset:
+    """배경 그림을 기다리는 카드 줄(prompt는 카드 문구: 첫 줄 큰 글자, 둘째 줄 작은 글자). 워커가 그림 지시문을 장면에서 만든다."""
+    return models.ShortformAsset(scene_no=n, kind=models.SF_ASSET_CARD, status=models.SF_ASSET_QUEUED, prompt=prompt)
+
+
+def scene_by_no(sf: models.Shortform, n: int) -> dict:
+    for index, scene in enumerate(sf.scenes or [], start=1):
+        if int(scene.get("n") or index) == n:
+            return scene
+    return {}
+
+
 def _wants_ai(kind: str, fill: bool) -> bool:
     """이 종류의 장면을 AI 그림으로 만들지: gen_image는 언제나, 올릴 차례인 장면(upload·upload_video)은 fill일 때만."""
     return kind == models.SF_ASSET_GEN_IMAGE or (fill and kind in models.SF_ASSET_USER_KINDS)
@@ -181,15 +222,17 @@ def _wants_ai(kind: str, fill: bool) -> bool:
 
 def wanted_gen_images(sf: models.Shortform) -> list[int]:
     """승인 ② 뒤 AI 그림으로 만들 장면 번호(아직 살아 있는 그림이 없는 gen_image 장면. 0원 제공자(codex)를 쓸 수 있으면
-    올릴 차례인 장면도, providers.auto_fill)."""
+    올릴 차례인 장면도, providers.auto_fill). 글자 카드 장면도 AI 그림 제공자를 쓸 수 있으면 배경 그림을 그리므로 넣는다
+    (이슈 #114, 예상 값·월 상한에 같이 센다)."""
     live = live_assets(sf)
     wanted = [(int(scene.get("n") or index), (scene.get("visual") or {}).get("kind") or models.SF_ASSET_CARD)
               for index, scene in enumerate(sf.scenes or [], start=1)]
-    wanted = [(n, kind) for n, kind in wanted if n not in live and kind != models.SF_ASSET_CARD]
+    wanted = [(n, kind) for n, kind in wanted if n not in live]
     if not wanted:
         return []
+    cards_on = any(kind == models.SF_ASSET_CARD for _, kind in wanted) and card_pictures_on()
     fill = any(kind in models.SF_ASSET_USER_KINDS for _, kind in wanted) and providers.auto_fill()
-    return [n for n, kind in wanted if _wants_ai(kind, fill)]
+    return [n for n, kind in wanted if _wants_ai(kind, fill) or (cards_on and kind == models.SF_ASSET_CARD)]
 
 
 def image_prompt(scene: dict) -> str:
@@ -207,14 +250,16 @@ def new_ai_asset(n: int, scene: dict) -> models.ShortformAsset:
 
 
 def plan_assets(session: Session, sf: models.Shortform, fill: bool = False) -> None:
-    """장면마다 그림 줄을 만든다(이미 있으면 그대로). 글자 카드는 바로 done이고 그 자리에서 그린다(실패하면 path가 비고
-    영상 만들 때 다시 그릴 수 있다, app/shortform/assets.py card_file), AI 그림은 queued, 사용자가 올리는 것(영상 조각
+    """장면마다 그림 줄을 만든다(이미 있으면 그대로). 글자 카드는 AI 그림 제공자를 쓸 수 있으면 배경 그림 대기 줄(queued,
+    이슈 #114), 아니면 바로 done이고 그 자리에서 그린다(실패하면 path가 비고 영상 만들 때 다시 그릴 수 있다,
+    app/shortform/assets.py card_file), AI 그림은 queued, 사용자가 올리는 것(영상 조각
     upload_video·그림 upload)은 올릴 때 줄이 생긴다(app/shortform/assets.py). fill이면(승인 ② 뒤 첫 걸음, 0원 제공자)
     올릴 차례인 장면도 AI 그림 대기 줄로 채운다(이슈 #90)."""
     from app.shortform import assets  # assets가 이 파일을 부른다(순환 피하기)
 
     live = live_assets(sf)
     new_cards: list[models.ShortformAsset] = []
+    cards_on: bool | None = None  # 카드 장면이 있을 때만 한 번 본다(제공자 상태 확인은 DB를 읽는다)
     for index, scene in enumerate(sf.scenes or [], start=1):
         n = int(scene.get("n") or index)
         if n in live:
@@ -222,6 +267,11 @@ def plan_assets(session: Session, sf: models.Shortform, fill: bool = False) -> N
         visual = scene.get("visual") or {}
         kind = visual.get("kind") or models.SF_ASSET_CARD
         if kind == models.SF_ASSET_CARD:
+            if cards_on is None:
+                cards_on = card_pictures_on()
+            if cards_on:
+                sf.assets.append(new_card_asset(n))
+                continue
             card = models.ShortformAsset(scene_no=n, kind=kind, status=models.SF_ASSET_DONE, provider="sseobom")
             sf.assets.append(card)
             new_cards.append(card)
@@ -469,6 +519,7 @@ class AssetJob:
     planned: list | None = None
     plan_tried: bool = False
     shortform_id: int = 0
+    card: bool = False  # 글자 카드의 배경 그림(이슈 #114): 지시문은 장면에서, 끝나면 카드를 그 위에 다시 그린다
 
 
 class AssetsStep(Step):
@@ -497,9 +548,11 @@ class AssetsStep(Step):
                 plan_scenes = copy.deepcopy(list(sf.scenes or []))
             else:
                 without_shot_fill(sf)  # 이미 샷 계획이 있다(채울 것 없음)
+        card = asset.kind == models.SF_ASSET_CARD
+        prompt = image_prompt(scene_by_no(sf, asset.scene_no)) if card else asset.prompt  # 카드 줄의 prompt는 카드 문구
         session.commit()
-        return AssetJob(asset.id, asset.scene_no, asset.prompt, refused, sf.owner_id, style, reference, shot, setting,
-                        plan_scenes=plan_scenes, topic=sf.topic, title=sf.title, shortform_id=sf.id)
+        return AssetJob(asset.id, asset.scene_no, prompt, refused, sf.owner_id, style, reference, shot, setting,
+                        plan_scenes=plan_scenes, topic=sf.topic, title=sf.title, shortform_id=sf.id, card=card)
 
     def _plan_shots(self, data: AssetJob) -> None:
         """예전 편이면 그리기 전에 샷 계획만 채운다(이슈 #110). 실패하면 샷 없이 그대로 그린다(대본 글은 바꾸지 않는다)."""
@@ -555,7 +608,7 @@ class AssetsStep(Step):
         scenes = []
         for index, scene in enumerate(sf.scenes or [], start=1):
             new = planned.get(int(scene.get("n") or index))
-            if new is not None and new.get("kind") != models.SF_ASSET_CARD:
+            if new is not None:  # 이슈 #114부터 글자 카드 장면도 샷 계획을 받는다(배경 그림)
                 visual = {k: v for k, v in (scene.get("visual") or {}).items() if k != "shot_auto"}
                 visual.update({k: new[k] for k in ("shot", "setting", "prompt", "shot_auto") if k in new})
                 scene = {**scene, "visual": visual}
@@ -571,7 +624,9 @@ class AssetsStep(Step):
         self._keep_shot_plan(sf, data)
         if data is not None:
             asset = session.get(models.ShortformAsset, data.asset_id)
-            if asset is not None and asset.status == models.SF_ASSET_WORKING:
+            if asset is not None and asset.status == models.SF_ASSET_WORKING and asset.kind == models.SF_ASSET_CARD:
+                self._save_card(session, sf, asset, result)
+            elif asset is not None and asset.status == models.SF_ASSET_WORKING:
                 folder = shortform_dir(sf.id)
                 folder.mkdir(parents=True, exist_ok=True)
                 path = folder / f"scene-{asset.scene_no}-{asset.id}.{result.ext}"
@@ -585,13 +640,41 @@ class AssetsStep(Step):
             # 쓴 돈(ai_usage·cost_usd)은 호출이 끝나자마자 워커가 charge로 적었다(사람이 그사이 바꿨어도)
         self._after(sf)
 
+    @staticmethod
+    def _save_card(session, sf: models.Shortform, asset: models.ShortformAsset, result: providers.ImageResult) -> None:
+        """글자 카드의 배경 그림(이슈 #114): 그림을 두고 카드를 그 위에 다시 그린다(예전 카드 PNG는 커밋 뒤 지운다)."""
+        from app.shortform import assets  # 순환 피하기
+
+        folder = shortform_dir(sf.id)
+        folder.mkdir(parents=True, exist_ok=True)
+        background = folder / f"scene-{asset.scene_no}-{asset.id}-bg.{result.ext}"
+        background.write_bytes(result.data)
+        old = asset.path
+        set_card_background(sf, asset.id, _relative(background))
+        asset.provider, asset.model, asset.cost_usd = result.provider, result.model, result.cost_usd
+        asset.ai_generated = True
+        assets.card_file(sf, asset)
+        asset.status = models.SF_ASSET_DONE
+        asset.error = ""
+        files_after_commit(session, stale=[old] if old and old != asset.path else [],
+                           fresh=[_relative(background)] + ([asset.path] if asset.path else []))
+
     def fail(self, session, sf, data: AssetJob | None, failure, message):
         if data is None:  # 그림을 고르기 전에 막힘(승인 없음 등)
             super().fail(session, sf, data, failure, message)
             return
         self._keep_shot_plan(sf, data)
         asset = session.get(models.ShortformAsset, data.asset_id)
-        if asset is not None and asset.status == models.SF_ASSET_WORKING:
+        if asset is not None and asset.status == models.SF_ASSET_WORKING and asset.kind == models.SF_ASSET_CARD:
+            # 카드 배경을 못 그리면 검은 바탕 카드로(이슈 #114). 까닭은 남겨 화면이 알린다
+            from app.shortform import assets  # 순환 피하기
+
+            if not asset.path:
+                assets.card_file(sf, asset)
+            asset.provider = asset.provider or "sseobom"
+            asset.status = models.SF_ASSET_DONE
+            asset.error = message
+        elif asset is not None and asset.status == models.SF_ASSET_WORKING:
             asset.status = models.SF_ASSET_FAILED
             asset.error = message
         self._after(sf)
@@ -820,6 +903,8 @@ class Visual:
     kind: str  # upload_video | upload | card | gen_image
     path: str  # 업로드 폴더 기준. 글자 카드는 비어 있을 수 있다(영상 만들 때 그림)
     seconds: float  # 영상 조각 길이(그림은 0)
+    background: str = ""  # 그림 카드의 배경 그림(업로드 폴더 기준, 이슈 #114). 없으면 검은 바탕 카드
+    card: tuple = ()  # 글자 카드 문구 (큰 글자, 작은 글자). 그림 카드의 글자 층을 영상 만들 때 따로 그린다
 
     @property
     def is_video(self) -> bool:
@@ -871,7 +956,14 @@ class RenderStep(Step):
             session.commit()
             raise StepRefused(f"글자 카드를 그리지 못했어요: {', '.join(map(str, blank))}번 장면. 서버 글꼴을 확인해 주세요")
         session.commit()  # 다시 그린 카드 path를 남긴다
-        visuals = {n: Visual(asset.kind, asset.path, asset.seconds) for n, asset in live.items()}
+        visuals = {}
+        for n, asset in live.items():
+            if asset.kind == models.SF_ASSET_CARD:
+                text = cards.card_text(scene_by_no(sf, n), sf.research, asset.prompt)
+                visuals[n] = Visual(asset.kind, asset.path, asset.seconds, card_background(sf, asset),
+                                    (text.main, text.sub))
+            else:
+                visuals[n] = Visual(asset.kind, asset.path, asset.seconds)
         return RenderJob(sf.id, list(sf.scenes or []), visuals, sf.voice_path, sf.voice_words,
                          plans=assets.render_plans(sf))
 

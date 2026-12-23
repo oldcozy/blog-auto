@@ -318,26 +318,34 @@ def test_gen_image_blocked_when_provider_none(client):
 
 
 def test_fake_image_one_per_step_records_usage(client):
+    """AI 그림 장면과 글자 카드 장면(배경 그림, 이슈 #114) 모두 한 걸음에 한 장씩, 예상 값·쓴 돈에 같이 센다."""
     get_settings().shortform_image_provider = "fake"
     sf = _to_script_review(client)
     scenes = [dict(s) for s in sf["scenes"]]
     for index in (0, 2):
         scenes[index]["visual"] = {"kind": models.SF_ASSET_GEN_IMAGE, "prompt": f"그림 {index}"}
     _set(sf["id"], scenes=scenes)
+    count = len(scenes)  # 나머지는 글자 카드(가짜 대본): 카드도 배경 그림을 그린다
     sf = _act(client, _get(client, sf["id"]), "approve-script")
-    assert sf["cost_estimate_krw"] == budget.usd_to_krw(2 * providers.FAKE_IMAGE_USD)
+    assert sf["cost_estimate_krw"] == budget.usd_to_krw(count * providers.FAKE_IMAGE_USD)
     assert worker.process_shortform() is True
     row = _row(sf["id"])
     assert row.status == models.SF_ASSETS_QUEUED  # 한 장 하고 줄로 돌아감
-    assert sorted(a.status for a in row.assets if a.kind == models.SF_ASSET_GEN_IMAGE) == ["done", "queued"]
+    assert sorted(a.status for a in row.assets) == ["done"] + ["queued"] * (count - 1)
     assert _run(sf["id"]) == models.SF_VOICE_WAIT
     row = _row(sf["id"])
     made = [a for a in row.assets if a.kind == models.SF_ASSET_GEN_IMAGE]
     assert len(made) == 2 and all(a.status == "done" and a.ai_generated and a.path for a in made)
     assert all((Path(get_settings().upload_dir) / a.path).is_file() for a in made)
-    assert _usage_count() == 2 and abs(row.cost_usd - 2 * providers.FAKE_IMAGE_USD) < 1e-9
+    drawn = [a for a in row.assets if a.kind == models.SF_ASSET_CARD]
+    assert len(drawn) == count - 2 and all(a.status == "done" and a.ai_generated and a.path and not a.error for a in drawn)
+    for card in drawn:  # 배경 그림과 그 위에 그린 카드 PNG가 따로 있다
+        background = jobs.card_background(row, card)
+        assert background and (Path(get_settings().upload_dir) / background).is_file()
+        assert (Path(get_settings().upload_dir) / card.path).is_file() and card.path != background
+    assert _usage_count() == count and abs(row.cost_usd - count * providers.FAKE_IMAGE_USD) < 1e-9
     with SessionLocal() as session:
-        assert abs(budget.month_spent_usd(session) - 2 * providers.FAKE_IMAGE_USD) < 1e-9
+        assert abs(budget.month_spent_usd(session) - count * providers.FAKE_IMAGE_USD) < 1e-9
 
 
 def test_monthly_budget_blocks_paid_steps(client, monkeypatch):
@@ -475,7 +483,7 @@ def test_delete_keeps_usage(client):
     assert folder.is_dir()
     assert client.delete(f"/api/shortforms/{sf['id']}").status_code == 204
     assert not folder.exists() and client.get(f"/api/shortforms/{sf['id']}").status_code == 404
-    assert _usage_count() == 1  # 이미 쓴 돈은 남는다
+    assert _usage_count() == len(scenes)  # 이미 쓴 돈은 남는다(AI 그림 1 + 글자 카드 배경 그림들, 이슈 #114)
 
 
 def test_delete_refused_while_working(client):

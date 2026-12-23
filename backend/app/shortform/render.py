@@ -16,11 +16,16 @@
 - 소리: 목소리만(음악 없음, 1단계). 영상 조각의 원래 소리는 쓰지 않는다(sound=music + audio=False → 현장 소리 트랙을 안 만든다).
   목소리도 없으면 render가 무음 트랙을 넣는다
 - 렌더 시작·끝·시간·ffmpeg 최대 메모리를 로그 한 줄씩 남긴다(노트북 실측용)
-- 주석(이슈 #91): 그림·카드 장면마다 Claude가 그림을 보고 정한 주석 계획(ai.shortform.plan_annotations: focus + 빨간 표시
-  0~2개)을 작업 폴더에 장면 순번별로 두면 explain 스타일이 그린다. 계획은 장면 데이터(scenes[i]["annotations"], 그림 내용 +
+- 주석(이슈 #91): 그림 장면마다 Claude가 그림을 보고 정한 주석 계획(ai.shortform.plan_annotations: focus)을 작업 폴더에
+  장면 순번별로 두면 explain 스타일이 그쪽으로 천천히 다가간다. 계획은 장면 데이터(scenes[i]["annotations"], 그림 내용 +
   장면 글로 만든 key)에 저장해 다시 만들 때 재사용하고, 그림이나 글이 바뀌면 다시 계획한다. Claude가 실패하거나 답이 이상하면
-  그 장면은 표시 없이 지금처럼(렌더를 막지 않는다). 영상 조각 장면과 글자 카드 장면에는 넣지 않는다(카드는 이슈 #94: 카드가 곧
-  강조). 계획 규칙이 바뀌면 ANNOTATION_VERSION을 올려 저장한 예전 계획을 다시 계획한다
+  그 장면은 지금처럼(렌더를 막지 않는다). 영상 조각 장면과 글자 카드 장면에는 넣지 않는다. 계획 규칙이 바뀌면
+  ANNOTATION_VERSION을 올려 저장한 예전 계획을 다시 계획한다.
+  이슈 #114: 빨간 표시(marks)는 숏폼에서 그리지 않는다. 새 계획도, 저장된 예전 계획도 focus만 쓴다(writer.focus_only)
+- 그림 카드(이슈 #114): 카드 장면에 Codex 배경 그림(Visual.background)이 있으면 배경을 어둡게 해 작업 폴더에 두고
+  (sf-cardbg-<n>.png, 다른 그림처럼 확대·이동) 글자 층(cards.text_layer)을 style_explain.card_text_path에 두면 explain이
+  배경 위 제자리에 얹는다. 배경 파일이 없거나 열리지 않으면 지금처럼 카드 그림(visual.path, 그림 카드면 배경이 든 정지 그림)을
+  멈춘 그림으로 쓴다
 - 글자(이슈 #94): 렌더 전에 장면 글에 글꼴에 없는 글자가 있는지 보고 로그를 남긴다(check_glyphs). 그리기는 shortform.glyphs가
   비슷한 글자로 바꾸거나 뺀 글자로 한다(자막·카드·라벨)
 - 파일: shortforms/<id>/video-<stamp>.mp4(.part로 쓰고 다 되면 이름 바꿈), 작업 폴더 work-<stamp>. 실패하면 둘 다 지운다.
@@ -49,7 +54,8 @@ from app.clips import scenes as limits
 from app.clips import style_explain
 from app.clips import voice as clip_voice
 from app.config import get_settings
-from app.shortform import glyphs, jobs
+from app import drawing
+from app.shortform import cards, glyphs, jobs
 from app.shortform import limits as sf_limits
 from app.shortform import voice as sf_voice
 
@@ -186,7 +192,9 @@ def scene_inputs(data: jobs.RenderJob, workdir: Path, voice_seconds: float) -> l
             raise AIError(f"장면 {n}에 그림·영상이 없어요.")
         common = dict(text=str(scene.get("text") or ""), seconds=seconds[index - 1], chunks=tuple(chunks[index - 1]))
         if visual.kind == models.SF_ASSET_CARD:
-            result.append(clip_render.SceneInput(photo=card_input(scene, visual, workdir, n), **common))
+            photo = (picture_card_input(visual, workdir, n, index - 1, data.shortform_id)
+                     or card_input(scene, visual, workdir, n))
+            result.append(clip_render.SceneInput(photo=photo, **common))
             continue
         path = _upload_path(visual.path) if visual.path else None
         if path is None or not path.is_file():
@@ -218,6 +226,30 @@ def card_input(scene: dict, visual, workdir: Path, n: int) -> Path:
         shutil.copyfile(source, target)
     else:
         draw_card(card_text(scene), target)
+    return target
+
+
+CARD_BACKDROP = "sf-cardbg-{n}.png"  # 그림 카드 배경(어둡게 한 것). CARD_PREFIX가 아니라 다른 그림처럼 확대·이동한다
+
+
+def picture_card_input(visual, workdir: Path, n: int, index: int, shortform_id: int = 0) -> Path | None:
+    """그림 카드(이슈 #114): 배경 그림이 있으면 어둡게 한 배경을 작업 폴더에 두고 글자 층을 장면 순번(index, 0부터)에 둔 뒤
+    배경 경로를 돌려준다. 배경이 없거나 열리지 않으면 None(지금처럼 카드 그림을 멈춘 그림으로)."""
+    if not getattr(visual, "background", "") or not getattr(visual, "card", None):
+        return None
+    source = _upload_path(visual.background)
+    if not source.is_file():
+        return None
+    try:
+        target = workdir / CARD_BACKDROP.format(n=n)
+        cards.backdrop(source).save(target, "PNG", compress_level=1)
+        cards.text_layer(cards.CardText(*visual.card)).save(style_explain.card_text_path(workdir, index), "PNG",
+                                                            compress_level=1)
+    except drawing.PHOTO_ERRORS as exc:
+        logger.warning(f"shortform picture card {n} fell back to still card: {exc}",
+                       extra={"job_id": f"shortform-{shortform_id}", "stage": "shortform_render"})
+        style_explain.card_text_path(workdir, index).unlink(missing_ok=True)
+        return None
     return target
 
 
