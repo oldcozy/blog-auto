@@ -1090,3 +1090,13 @@ def test_clip_request_rejects_with_voice_and_variants_do_not_overwrite(env, vide
     voice_id = entrust_voice(a, voice_clip).json()["muse_voice"]["id"]
     assert voice_id != request_id
     assert [r.variant for r in __import__("tests.test_muse_results", fromlist=["x"]).result_rows(request_id)] == ["with_subs"]
+
+
+def test_clip_refuses_shortform_only_voices(env):
+    a, _, _ = env
+    _, _, clip = voice_setup(a)
+    for name in ("shortform-1", "shortform-2", "shortform-3"):
+        response = entrust_voice(a, clip, name)
+        assert response.status_code == 400 and "모르는 목소리" in response.json()["detail"]
+    assert a.get("/api/muse/requests").json()["requests"] == []
+    assert clip["muse_voice_last"] == "bright-female"

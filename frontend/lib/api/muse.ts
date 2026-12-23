@@ -78,6 +78,16 @@ export const MUSE_VOICES: { key: string; label: string }[] = [
   { key: "deep-narrator", label: "깊은 내레이터" },
 ];
 export const MUSE_VOICE_DEFAULT = "bright-female";
+
+/** 숏폼 전용 목소리(12-23 #117): 크레딧을 쓰는 디자인 목소리 3개 + 위 8개(무료). 숏폼 화면에서만 쓴다. 기본값은 shortform-3. */
+export const SHORTFORM_VOICE_CREDIT_NOTE = "크레딧 사용(1편 약 300~400)";
+export const SHORTFORM_MUSE_VOICES: { key: string; label: string; credit: boolean }[] = [
+  { key: "shortform-1", label: "숏폼 목소리 1", credit: true },
+  { key: "shortform-2", label: "숏폼 목소리 2", credit: true },
+  { key: "shortform-3", label: "숏폼 목소리 3", credit: true },
+  ...MUSE_VOICES.map((v) => ({ ...v, credit: false })),
+];
+export const SHORTFORM_VOICE_DEFAULT = "shortform-3";
 export const museVoiceLabel = (key: string | undefined) => MUSE_VOICES.find((v) => v.key === key)?.label ?? key ?? "";
 
 type One = { request: MuseRequest | null };

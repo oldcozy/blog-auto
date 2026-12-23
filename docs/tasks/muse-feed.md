@@ -309,7 +309,7 @@ items가 비어 있으면 아무것도 하지 마. 열쇠와 상태 주소는 �
 ```
 - 자막 요청 항목은 그대로다(`kind` 칸 없음 = clip).
 - 새 미디어 종류 `w`: `/api/muse/media/w{요청 id}.{만료}.{서명}` = 그 voice 요청의 써봄 완성 MP4(서명·Bearer·주인·열쇠 바꾸기 규칙은 p·v와 같다). 요청이 열려 있고(waiting·taken) 글이 완성 상태이며, **요청한 뒤 영상을 다시 만들지 않았을 때만**(`video_stamp`) 열린다. 아니면 같은 404. voice가 아닌 요청 id로 만든 `w` 주소도 404.
-- `voice`: `bright-female`(기본), `lively-female`, `warm-female`, `nasal-female`, `comic-male`, `rough-male`, `resonant-male`, `deep-narrator`.
+- `voice`: `bright-female`(기본), `lively-female`, `warm-female`, `nasal-female`, `comic-male`, `rough-male`, `resonant-male`, `deep-narrator`. 숏폼 요청만 `shortform-1`·`shortform-2`·`shortform-3`(ElevenLabs 디자인 목소리, 크레딧 사용 1편 약 300~400, 12-23 #117)도 온다. 숏폼 기본값은 `shortform-3`, 클립은 이 이름을 모르는 목소리로 400.
 
 ### 결과 받기 규칙(`POST /api/muse/results`, 인증·한도·크기·mp4·h264/aac·120초·95MB 검사는 그대로)
 | 요청 종류 | 받는 칸 | 그 밖 칸 | 길이 |
