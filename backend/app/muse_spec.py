@@ -58,6 +58,14 @@ VOICES = {  # 뮤즈 목소리 이름 → 화면에 보이는 한국어 느낌(�
     "deep-narrator": "깊은 내레이터",
 }
 DEFAULT_VOICE = "bright-female"
+# 숏폼 전용(12-23 #117): ElevenLabs에서 디자인한 목소리 3개(크레딧을 쓴다, 1편 약 300~400). 숏폼에서만 고를 수 있고 클립은 모르는 목소리로 막는다.
+SHORTFORM_ONLY_VOICES = {
+    "shortform-1": "숏폼 목소리 1",
+    "shortform-2": "숏폼 목소리 2",
+    "shortform-3": "숏폼 목소리 3",
+}
+SHORTFORM_VOICES = {**SHORTFORM_ONLY_VOICES, **VOICES}  # 숏폼 목록(디자인 목소리 먼저, 나머지 8개는 무료)
+SHORTFORM_DEFAULT_VOICE = "shortform-3"
 KIND_CLIP, KIND_VOICE = "clip", "voice"
 VOICE_OUTPUTS = ["with_voice"]
 VOICE_LENGTH_TOLERANCE = 0.5  # 결과 길이가 원본과 이만큼(초) 넘게 다르면 422
@@ -381,7 +389,7 @@ def shortform_voice_refusal(sf: models.Shortform) -> str:
 def build_shortform_voice(sf: models.Shortform, voice: str) -> dict:
     """[뮤즈에게 목소리 입히기](숏폼): 목소리 없이 만든 완성 영상과 장면 시간·대본을 굳힌 spec(클립 build_voice와 같은 모양에
     source·shortform_id만 더한다). 영상 표식은 영상 파일 경로(영상을 다시 만들면 새 이름이 되어 옛 주소가 막힌다)."""
-    if voice not in VOICES:
+    if voice not in SHORTFORM_VOICES:
         raise SpecError("모르는 목소리예요. 목록에서 골라 주세요")
     reason = shortform_voice_refusal(sf)
     if reason:
