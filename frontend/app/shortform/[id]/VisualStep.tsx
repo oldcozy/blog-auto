@@ -179,7 +179,10 @@ function SceneVisual({ sf, visual, text, editable, aiOn, busy, run, onError, onO
         )}
         {cardFallback && (
           <p className="notice warn" style={{ margin: "6px 0" }}>
-            배경 그림을 새로 그리지 못했어요. 카드는 그대로 두었어요. [다시 그리기]로 다시 해 볼 수 있어요. ({cardFallback})
+            {asset?.ai_generated
+              ? "배경 그림을 새로 그리지 못해 예전 그림 카드를 그대로 두었어요."
+              : "배경 그림을 그리지 못해 검은 바탕 카드로 넣었어요."}{" "}
+            [다시 그리기]로 다시 해 볼 수 있어요. ({cardFallback})
           </p>
         )}
         {visual.quality_warnings.map((w) => (

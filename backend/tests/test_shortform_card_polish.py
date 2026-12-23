@@ -72,6 +72,25 @@ def test_default_sub_is_short_first_sentence():
     assert cards.short_sub("짧은 말") == "짧은 말"
 
 
+@pytest.mark.parametrize("text,expected", [
+    ("두께는 0.3mm입니다. 다음 이야기", "두께는 0.3mm입니다"),
+    ("1.5배 빨라졌어요", "1.5배 빨라졌어요"),
+    ("약 3.14", "약 3.14"),
+    ("이 길이는 진짜 3.14일까? 아니면 아닐까", "이 길이는 진짜 3.14일까?"),
+    ("정말 대단해요! 그다음은요", "정말 대단해요!"),
+])
+def test_short_sub_never_cuts_inside_numbers(text, expected):
+    assert cards.short_sub(text) == expected
+
+
+def test_short_sub_long_text_does_not_cut_number_unit_or_unbroken_text():
+    text = "이 레코드판의 두께는 정확히 1.2 mm 정도로 얇아서 쉽게 휘어져요"
+    out = cards.short_sub(text)
+    assert not out.endswith("1.2") and len(out) <= cards.SHORT_SUB and text.startswith(out)
+    unbroken = "가" * 50
+    assert cards.short_sub(unbroken) == unbroken  # 끊을 곳이 없으면 자르지 않는다
+
+
 # ---------- 3: [글자 카드]를 누르면 있던 AI 그림을 배경으로 ----------
 
 def _approved_with_picture(client, fake_codex):

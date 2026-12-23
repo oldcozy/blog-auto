@@ -63,17 +63,21 @@ SHORT_SUB = 34  # 설명을 적지 않은 카드의 기본 설명 길이(글자 
 
 
 def short_sub(text: str) -> str:
-    """장면 글 → 카드 설명으로 쓸 짧은 말: 첫 문장(마침표·물음표·느낌표까지), 길면 SHORT_SUB자 안쪽 띄어쓰기에서 끊는다."""
+    """장면 글 → 카드 설명으로 쓸 짧은 말: 첫 문장, 길면 SHORT_SUB자 안쪽 띄어쓰기에서 끊는다.
+    문장 끝 부호(. ? ! 。)는 뒤가 띄어쓰기이거나 글 끝일 때만 끝으로 본다("0.3mm"·"3.14"의 점에서 끊지 않는다).
+    길이로 자를 때도 숫자 바로 뒤의 띄어쓰기(숫자·단위 사이)에서는 끊지 않고, 끊을 곳이 없으면 자르지 않는다(두 줄 맞춤에 맡김)."""
     plain = _plain(text)
     for index, ch in enumerate(plain):
-        if ch in ".?!。" and index >= 4:
+        if ch in ".?!。" and (index + 1 == len(plain) or plain[index + 1] == " "):
             plain = plain[:index + 1] if ch != "." else plain[:index]
             break
     if len(plain) <= SHORT_SUB:
         return plain
-    cut = plain[:SHORT_SUB]
-    space = cut.rfind(" ")
-    return (cut[:space] if space >= SHORT_SUB // 2 else cut).rstrip(" ,")
+    best = 0
+    for index, ch in enumerate(plain[:SHORT_SUB + 1]):
+        if ch == " " and index >= SHORT_SUB // 2 and not plain[index - 1].isdigit():
+            best = index
+    return plain[:best].rstrip(" ,") if best else plain
 
 
 def to_prompt(main: str, sub: str) -> str:
