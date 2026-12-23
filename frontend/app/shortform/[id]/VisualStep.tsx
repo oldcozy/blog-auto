@@ -36,7 +36,7 @@ function viewerItems(sf: Shortform): ViewerItem[] {
       n: v.n,
       src: shortformApi.scene.fileUrl(sf.id, v.n, v.asset_id),
       video: v.asset_kind === "upload_video",
-      shot: v.asset_kind === "card" ? "" : shotLabel(sf.scenes.find((s) => s.n === v.n)?.visual?.shot),
+      shot: shotLabel(sf.scenes.find((s) => s.n === v.n)?.visual?.shot),
     }));
 }
 
@@ -119,8 +119,11 @@ function SceneVisual({ sf, visual, text, editable, aiOn, busy, run, onError, onO
   const drawing = drawingLabel(asset);
   const failed = asset?.status === "failed";
   const plan = sf.scenes.find((s) => s.n === visual.n)?.visual;
-  // 글자 카드에는 샷이 없다(지금 붙은 것, 없으면 대본이 바라는 종류로 본다)
-  const shot = (visual.asset_kind || visual.kind) === "card" ? "" : shotLabel(plan?.shot);
+  // #114부터 글자 카드도 배경 그림의 샷이 있다
+  const shot = shotLabel(plan?.shot);
+  const isCard = visual.asset_kind === "card";
+  // 카드 배경 그림을 못 그려 검은 바탕 카드로 넣은 경우(서버는 done + 까닭)
+  const cardFallback = isCard && asset?.status === "done" && asset.error ? asset.error : "";
 
   async function send(file: File | undefined) {
     if (!file) return;
@@ -174,6 +177,11 @@ function SceneVisual({ sf, visual, text, editable, aiOn, busy, run, onError, onO
             {asset.error}
           </p>
         )}
+        {cardFallback && (
+          <p className="notice warn" style={{ margin: "6px 0" }}>
+            배경 그림을 못 그려 검은 바탕 카드로 넣었어요. [다시 그리기]로 다시 해 볼 수 있어요. ({cardFallback})
+          </p>
+        )}
         {visual.quality_warnings.map((w) => (
           <p key={w} className="notice warn" style={{ margin: "6px 0" }}>
             {w}
@@ -203,7 +211,7 @@ function SceneVisual({ sf, visual, text, editable, aiOn, busy, run, onError, onO
           ) : (
             <ConfirmButton
               label="다시 그리기"
-              what={`장면 ${visual.n}의 ${current || "그림"}을 버리고 AI 그림으로 새로 그려요.${sf.status === "final_review" ? " 영상을 다시 만들어야 해요." : ""}`}
+              what={`${isCard ? `장면 ${visual.n} 카드의 배경 그림을 새로 그려요. 카드 글자는 그대로예요.` : `장면 ${visual.n}의 ${current || "그림"}을 버리고 AI 그림으로 새로 그려요.`}${sf.status === "final_review" ? " 영상을 다시 만들어야 해요." : ""}`}
               disabled={busy}
               onConfirm={() => run(() => aiImageApi.redraw(sf, visual.n))}
             />
@@ -348,7 +356,7 @@ function VoiceCard({ sf, canEdit, busy, run, usage, mode, setMode }: StepProps &
 function redrawAllWhat(sf: Shortform, count: number): string {
   const parts = [
     `AI 그림 ${count}장을 모두 버리고 새로 그려요. 한 장에 1분쯤, 모두 약 ${count}분 걸려요.`,
-    "올린 사진·영상 조각·글자 카드는 그대로 둬요.",
+    "글자 카드는 글자 그대로 배경 그림만 새로 그려요. 올린 사진·영상 조각은 그대로 둬요.",
   ];
   if (needsShotPlan(sf)) parts.push("샷 계획이 없는 예전 편이라 장면마다 찍는 방식을 먼저 정해요(대본 글은 그대로).");
   if (sf.status === "final_review") parts.push("만든 영상은 지워지고 승인 ③이 풀려요.");
@@ -438,7 +446,7 @@ export function VisualStep(props: StepProps) {
         <h2 id="visuals-heading">장면 그림·영상 조각</h2>
         <p className="card-sub">
           {aiOn
-            ? "대본을 승인하면 비어 있는 장면을 AI 그림(Codex, 0원)으로 한 장씩 채워요. 첫 AI 그림을 기준으로 화풍을 맞춰요. 마음에 안 들면 [다시 그리기], 직접 만든 영상 조각·그림을 올리거나 글자 카드로 바꿔도 돼요."
+            ? "대본을 승인하면 비어 있는 장면을 AI 그림(Codex, 0원)으로 한 장씩 채워요. 글자 카드도 그 장면 그림 위에 숫자를 크게 얹어요. 첫 AI 그림을 기준으로 화풍을 맞춰요. 마음에 안 들면 [다시 그리기], 직접 만든 영상 조각·그림을 올리거나 글자 카드로 바꿔도 돼요."
             : "장면마다 [지시문 복사]로 Flow에서 영상 조각을 만들어 올려요. 첫 장면에서 만든 그림을 기준 그림으로 넣으면 화풍이 이어져요. 모자란 장면만 그림이나 글자 카드로."}
         </p>
         {drawing > 0 && (
