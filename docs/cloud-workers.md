@@ -27,8 +27,8 @@ infra 표준 "작업자 맡기기" 흐름을 따른다(긴 설명은 복사하�
 ## 등급과 모델
 | 등급 | 써봄에서 | 모델 |
 |---|---|---|
-| 핵심 | 로그인·계정(`auth.py`, `users.py`), DB 스키마(`models.py`, `alembic/`), 워크플로(`.github/`), 연결기(`scripts/trial_agent.py`, `aside_common.py`, `review_jobs.py`)와 Aside 실제 신청·등록 지시문 | `claude-opus-5-5` |
-| 일반 | 화면, 글·카드뉴스·클립·후기·체험단의 보통 기능, 시험 보강, 문서 | `claude-sonnet-5-5` |
+| 핵심 | 로그인·계정(`auth.py`, `users.py`), DB 스키마(`models.py`, `alembic/`), 워크플로(`.github/`), 연결기(`scripts/trial_agent.py`, `aside_common.py`, `review_jobs.py`)와 Aside 실제 신청·등록 지시문 | `claude-opus-5-6` |
+| 일반 | 화면, 글·카드뉴스·클립·후기·체험단의 보통 기능, 시험 보강, 문서 | `claude-sonnet-5-6` |
 | 빠름 | 찾기, 반복 수정 | `claude-haiku-5-5` |
 - 핵심 등급 PR은 합치기 전에 읽기 전용 검토를 한 번 더 받는다.
 - DB 칸이 필요하면 리비전 번호는 메인이 배정서에 적는다.
@@ -39,7 +39,7 @@ infra 표준 "작업자 맡기기" 흐름을 따른다(긴 설명은 복사하�
 ## 배정서 틀 (이슈 본문에 씀)
 ```text
 [써봄 배정 · oldcozy/blog-auto · <배정 키 예: sseobom-20261210-post-blog-url>]
-등급·모델: 일반 · claude-sonnet-5-5
+등급·모델: 일반 · claude-sonnet-5-6
 먼저 읽을 것: CLAUDE.md, docs/cloud-workers.md("작업자 규칙"·"추측하지 않기"·"확인 명령"), .claude/agent-rules.md("커밋·브랜치 규칙"), <관련 docs/tasks/*.md>
 전용 브랜치: claude/<배정 키>
 준비: sudo apt-get install -y fonts-nanum ffmpeg  (백엔드 시험이 있는 일. 프런트만이면 "없음". 아래 "확인 명령")

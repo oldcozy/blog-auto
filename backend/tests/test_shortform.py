@@ -404,6 +404,33 @@ def test_usage_endpoint_shows_off_reasons(client):
     assert usage["image_off"] == providers.IMAGE_OFF and usage["tts_off"] == providers.TTS_OFF
 
 
+def _paid_on(client) -> bool:
+    return client.get("/api/shortforms/usage").json()["paid_on"]
+
+
+def test_usage_paid_on_false_when_off_codex_or_gemini_not_ready(client, monkeypatch):
+    """유료 AI를 안 쓰는 동안(꺼짐·구독 codex·gemini 준비 안 됨)에는 쓴 돈 칸을 숨긴다(paid_on false)."""
+    settings = get_settings()
+    assert _paid_on(client) is False  # 둘 다 none
+    monkeypatch.setattr(settings, "shortform_image_provider", "gemini")
+    monkeypatch.setattr(settings, "shortform_tts_provider", "gemini")
+    assert _paid_on(client) is False  # gemini는 아직 준비 안 됨(off_reason이 비지 않음)
+    monkeypatch.setattr(settings, "shortform_image_provider", "codex")
+    monkeypatch.setattr(settings, "shortform_tts_provider", "none")
+    monkeypatch.setattr(providers, "image_off_reason", lambda: "")  # 구독이 켜져 있어도 돈은 안 든다
+    assert _paid_on(client) is False
+
+
+def test_usage_paid_on_true_when_paid_provider_ready_or_money_spent(client, monkeypatch):
+    settings = get_settings()
+    monkeypatch.setattr(settings, "shortform_tts_provider", "fake")
+    assert _paid_on(client) is True  # 돈 드는 제공자가 쓸 수 있는 상태
+    monkeypatch.setattr(settings, "shortform_tts_provider", "none")
+    assert _paid_on(client) is False
+    monkeypatch.setattr(budget, "month_spent_krw", lambda session, owner_id=None: 5)
+    assert _paid_on(client) is True  # 이번 달 쓴 돈이 있으면 계속 보인다
+
+
 def test_ai_voice_with_fake_tts(client, monkeypatch):
     get_settings().shortform_tts_provider = "fake"
     sf = _to_script_review(client)
