@@ -1040,6 +1040,31 @@ def test_prompts_show_picture_and_grid_and_wrap_text():
     assert set(writer.LABELS) == set(recipes.EFFECTS)
 
 
+def test_examples_reach_the_prompt_whole():
+    """예시는 검사기를 통과하고, 긴 custom 코드까지 잘리지 않은 채 지시문에 들어간다."""
+    buffer = io.BytesIO()
+    Image.new("RGB", (900, 1600), "gray").save(buffer, "JPEG")
+    guide = writer.plan_parts([writer.PlanItem(1, "자막", 4.0, buffer.getvalue())])[0]
+    for sample in writer.EXAMPLES:
+        cleaned = writer.clean(sample["recipe"])
+        assert cleaned.get("custom", {}).get("glsl") == sample["recipe"].get("custom", {}).get("glsl")
+        whole = json.dumps(sample["recipe"], ensure_ascii=False, separators=(",", ":"))
+        assert writer._short(sample["recipe"]) == whole and whole in guide, sample["picture"]
+    custom = [writer.clean(s["recipe"]) for s in writer.EXAMPLES if "custom" in s["recipe"]]
+    assert len(custom) == 4 and all(writer.moves(recipe) for recipe in custom)
+    assert writer.moves({"effects": [], "custom": custom[0]["custom"]})  # 효과 없이 custom만 있어도 시험 그림을 본다
+
+
+def test_direction_rules_are_in_both_prompts():
+    buffer = io.BytesIO()
+    Image.new("RGB", (900, 1600), "gray").save(buffer, "JPEG")
+    image = buffer.getvalue()
+    plan = writer.plan_parts([writer.PlanItem(1, "자막", 4.0, image)])[0]
+    review = writer.review_parts([writer.ReviewItem(1, "자막", 4.0, image, FLOW, image)])[0]
+    assert "[연출: 레시피를 쓰기 전에 먼저 정합니다]" in plan and "이 그림만의 움직임을 직접 짜는" in plan
+    assert "[연출: 레시피를 쓰기 전에 먼저 정합니다]" in review and "[연출 보기]" in review
+
+
 def test_recipe_checker_is_the_engines_file():
     """그리는 프로그램(scripts/motion/recipe.py, #127)과 한 글자도 다르지 않은 사본인지. 이미지에는 scripts/가 없어 저장소에서만."""
     original = Path(__file__).resolve().parents[2] / "scripts" / "motion" / "recipe.py"
