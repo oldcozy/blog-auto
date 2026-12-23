@@ -59,7 +59,8 @@ def test_hold_keeps_each_caption_at_least_least_seconds():
     chunks = [(0.1, 0.6, "가"), (0.6, 2.0, "나다"), (2.0, 2.5, "라"), (2.5, 4.0, "마바")]
     held = style_explain.hold(chunks)
     assert all(end - start >= style_explain.CAPTION_LEAST - 1e-6 for start, end, _ in held)
-    assert held[0] == (0.1, 2.0, "가 나다") and held[0][0] == 0.1 and held[-1][1] == 4.0
+    # 한 번 합친 뒤에는 더 합치지 않고 경계를 옮긴다(이슈 #137)
+    assert held == [(0.1, 1.6, "가 나다"), (1.6, 2.8, "라"), (2.8, 4.0, "마바")]
     assert style_explain.hold([(0.1, 0.5, "가")]) == [(0.1, 0.5, "가")]  # 하나뿐이면 그대로
 
 

@@ -65,7 +65,7 @@ def test_caption_half_sentence_stays_on_one_line(tmp_path):
             box = image.getchannel("A").getbbox()
         return box[3] - box[1]
 
-    one = height("라면 봉지는 왜 은색일까요?")
+    one = height("라면 봉지는 왜 은색일까?")  # 85%까지만 줄인다(이슈 #137): 글꼴이 없는 CI의 대체 글꼴로도 한 줄
     assert one < ink.size * 1.6
     assert height("라면 봉지는 왜 은색일까요? 빛과 산소를 막으려고 알루미늄을") > one * 1.4  # 너무 길면 두 줄
 
