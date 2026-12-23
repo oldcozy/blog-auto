@@ -252,7 +252,7 @@ class Plan:
             self.color.append(f"""if({self.inside(box)}){{ float cy=T/{f(every)}+{f((j * .37 + i * .19) % 1)},p=fract(cy)*{f(every)}; vec2 a={v2((x, y))}; float gr=clamp(p/{f(swell)},0.,1.),fa=max(p-{f(swell)},0.)/{f(fall)};
   vec2 b=a+vec2(0.,{f(size)}*gr*.9+{f(drop)}*fa*fa); vec2 sz={f(size)}*vec2(mix(.35+.55*gr,.72,step(.001,fa)),mix(.35+.75*gr,1.3,step(.001,fa))); vec2 d=(q-b)/sz; float dl=length(d);
   c=mix(c,pic((q-d*{f(size * 1.7)})/S)*.9+vec3(.8,.9,1.)*exp(-dot(d+vec2(.3,.35),d+vec2(.3,.35))*7.),(1.-smoothstep(.75,1.05,dl))*{on}*{f(min(gain, 1))});
-  float ag=p,d2=length((q-a-vec2(0.,{f(drop)}))*vec2(1.,{f(flat)})); float rg=exp(-pow((d2-ag*120.*{f(min(max(size / 5, .6), 1.3))})/7.,2.))*exp(-ag*2.6); if(rg>.01){{ c=mix(c,pic(s+normalize(q-a-vec2(0.,{f(drop)})+.01)*rg*5./S)+vec3(.72,.76,.78)*rg*{f(.34 * gain)},min(rg*3.,1.)*{on}); }} }}""")
+  float ag=p,d2=length((q-a-vec2(0.,{f(drop)}))*vec2(1.,{f(flat)})); float rg=exp(-pow((d2-ag*120.*{f(min(max(size / 5, .6), 1.3))})/7.,2.))*exp(-ag*3.6); if(rg>.01){{ c=mix(c,pic(s+normalize(q-a-vec2(0.,{f(drop)})+.01)*rg*5./S)+vec3(.72,.76,.78)*rg*{f(.34 * gain)},min(rg*3.,1.)*{on}); }} }}""")
 
     # ---- 김·먼지·빛
     def fx_steam(self, i, e):
@@ -268,8 +268,8 @@ class Plan:
         k = "1."
         if any(key in e for key in ("polygon", "box", "color")):
             k = f"K({self.mask(geom.region(self.canvas, e, 30))},s)"
-        self.air.append(f"""{{ float k={k}*{self.window(e)}; if(k>.01) for(int i=0;i<{int(e['count'])};i++){{float n=float(i)+{f(i * 40)}; vec2 b=vec2(h1(vec2(n,1.3)),h1(vec2(n,7.7))); b+=vec2(.02*sin(T*.7+n),-.025*T*(.4+b.x))*{f(e['speed'])}; b=fract(b); float r=mix(1.5,7.,h1(vec2(n,3.1)));
-  float d=length((uv-b)*S); c+={v3(e['tint'])}*{f(.33 * e['strength'])}*k*(1.-smoothstep(r*.5,r,d))*(.5+.5*sin(T*1.7+n*2.))*mix(1.,.35,r/7.);}} }}""")
+        self.air.append(f"""{{ float k={k}*{self.window(e)}; if(k>.01) for(int i=0;i<{int(e['count'])};i++){{float n=float(i)+{f(i * 40)}; vec2 b=vec2(h1(vec2(n,1.3)),h1(vec2(n,7.7))); b+=vec2(.02*sin(T*.7+n),-.025*T*(.4+b.x))*{f(e['speed'])}; b=fract(b); float r=mix(2.5,13.,pow(h1(vec2(n,3.1)),1.6));
+  float d=length((uv-b)*S); c+={v3(e['tint'])}*{f(.7 * e['strength'])}*k*(1.-smoothstep(r*.35,r,d))*(.65+.35*sin(T*1.7+n*2.))*mix(1.,.4,r/13.);}} }}""")
 
     def light_mask(self, e, feather=6):
         path = geom.recipe_path(self.canvas, e["path"]) if "path" in e else None

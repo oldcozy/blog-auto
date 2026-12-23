@@ -41,7 +41,7 @@ def free_mb():
 
 
 def used_mb(pid):
-    """그 프로세스가 지금 쓰는 메모리(MB). 끝났거나 모르면 0."""
+    """그 프로세스가 지금까지 가장 많이 쓴 물리 메모리(MB, 운영체제가 적어 둔 값이라 순간도 놓치지 않는다). 끝났거나 모르면 0."""
     try:
         if WINDOWS:
             handle = _k32.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION
@@ -51,11 +51,11 @@ def used_mb(pid):
                 info = _Counters()
                 info.cb = ctypes.sizeof(info)
                 ok = _k32.K32GetProcessMemoryInfo(handle, ctypes.byref(info), info.cb)
-                return int(info.WorkingSetSize // MB) if ok else 0
+                return int(info.PeakWorkingSetSize // MB) if ok else 0
             finally:
                 _k32.CloseHandle(handle)
         with open(f"/proc/{int(pid)}/status", encoding="ascii", errors="replace") as f:
-            return next((int(line.split()[1]) // 1024 for line in f if line.startswith("VmRSS")), 0)
+            return next((int(line.split()[1]) // 1024 for line in f if line.startswith("VmHWM")), 0)
     except (OSError, ValueError):
         return 0
 

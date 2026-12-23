@@ -1,0 +1,9 @@
+{
+ "name": "Depth Anything V2 Small (ONNX)",
+ "license": "Apache-2.0",
+ "source": "onnx-community/depth-anything-v2-small (Hugging Face), onnx/model.onnx",
+ "url": "https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/main/onnx/model.onnx",
+ "size": 0,
+ "sha256": "",
+ "note": "size와 sha256이 비어 있으면 설치 파일이 받은 파일의 값을 보여 주고 사람에게 확인받는다. 값을 적으면 다를 때 설치를 멈춘다."
+}
