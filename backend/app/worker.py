@@ -549,10 +549,10 @@ def process_post() -> bool:
 
 
 def process_one() -> bool:
-    """대기 글을 먼저, 없으면 맞춤법·표현 검토, 첨삭 대기 후기, 대기 모음, 대기 클립, 맨 끝에 숏폼 한 걸음을 처리한다.
+    """대기 글을 먼저, 없으면 맞춤법·표현 검토, 첨삭 대기 후기, 대기 모음, 대기 클립, 뮤즈가 준 숏폼 목소리 검사, 맨 끝에 숏폼 한 걸음을 처리한다.
     처리할 것이 없으면 False."""
     return (process_post() or process_proofread() or process_store_lookup() or process_review() or process_collection()
-            or process_clip() or process_shortform())
+            or process_clip() or process_narration() or process_shortform())
 
 
 # ---------- 블로그 초안 맞춤법·표현 검토(docs/tasks/proofread.md) ----------
@@ -1405,9 +1405,10 @@ def process_clip() -> bool:
 # 걸음별 읽기·호출·쓰기는 app/shortform/jobs.py의 Step이 맡고, 순서·쉬기·결과 버리기는 _run_ai_job 그대로.
 
 def _recover_shortforms(session) -> None:
-    from app.shortform import jobs as shortform_jobs
+    from app.shortform import jobs as shortform_jobs, narration
 
     shortform_jobs.recover(session)
+    narration.recover(session)
 
 
 class _ShortformJob(_AIJob):
@@ -1484,6 +1485,19 @@ class _ShortformJob(_AIJob):
                                     unit=paid.unit, quantity=paid.quantity, cost_usd=paid.cost_usd)
             sf.cost_usd = round((sf.cost_usd or 0.0) + paid.cost_usd, 6)
         self.step.save(session, sf, self.data, result)
+
+
+def process_narration() -> bool:
+    """뮤즈가 돌려준 숏폼 목소리(목소리 먼저, #122) 하나를 검사한다. 없으면 False. 숏폼 상태와 상관없이 돈다
+    (숏폼 걸음보다 먼저라 그림을 여러 장 그리는 동안에도 밀리지 않는다)."""
+    from app.shortform import narration
+
+    request_id = narration.claim_next()
+    if request_id is None:
+        return False
+    with _Heartbeat(None, "숏폼 뮤즈 목소리 검사 중"):
+        narration.check_request(request_id)
+    return True
 
 
 def process_shortform() -> bool:

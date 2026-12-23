@@ -242,8 +242,11 @@ def muse_feed(request: Request, session: Session = Depends(get_session)):
     now = _now()
     items = []
     for item in requests:
-        if item.shortform_id is not None:  # 숏폼 목소리 요청(12-21 #95): 글이 없다
-            entry = _shortform_entry(session, item, owner_id, base, row.token_hash)
+        if item.shortform_id is not None:  # 숏폼 목소리 요청(12-21 #95)·목소리 먼저(12-23 #122): 글이 없다
+            if muse_spec.is_narration(item.spec):
+                entry = _narration().feed_entry(session, item, owner_id)  # 낡았으면 취소로 바꾸고 None
+            else:
+                entry = _shortform_entry(session, item, owner_id, base, row.token_hash)
             if entry is None:  # 영상이 준비되지 않았으면 이번에는 빼고 waiting 그대로 둔다
                 continue
             items.append(entry)
@@ -289,9 +292,16 @@ def muse_feed(request: Request, session: Session = Depends(get_session)):
     return JSONResponse({"items": items}, headers=PUBLIC_HEADERS)
 
 
+def _narration():
+    """숏폼 목소리 먼저 모듈(app/shortform/narration.py가 이 모듈을 불러오므로 쓸 때 부른다)."""
+    from app.shortform import narration
+
+    return narration
+
+
 def _shortform_ready(session: Session, item: models.MuseRequest, owner_id: int) -> models.Shortform | None:
     """숏폼 목소리 요청의 숏폼: 열쇠 주인 것이고, 완성 영상이 있고(목소리 없이), 요청한 뒤 영상을 다시 만들지 않았을 때만."""
-    if item.shortform_id is None or not muse_spec.is_shortform(item.spec):
+    if item.shortform_id is None or not muse_spec.is_shortform(item.spec) or muse_spec.is_narration(item.spec):
         return None
     sf = session.get(models.Shortform, item.shortform_id)
     if sf is None or sf.owner_id != owner_id or muse_spec.shortform_voice_refusal(sf):
@@ -390,7 +400,7 @@ def _spec_media(session: Session, kind: str, request_id: int, owner_id: int):
         return _not_found()
     if not isinstance(item.spec, dict) or not item.spec.get("scenes"):
         return _not_found()
-    if muse_spec.kind_of(item.spec) == muse_spec.KIND_VOICE:  # 목소리 요청에는 견본·글꼴이 없다
+    if muse_spec.kind_of(item.spec) != muse_spec.KIND_CLIP:  # 목소리 요청(voice·narration)에는 견본·글꼴이 없다
         return _not_found()
     post = session.get(models.Post, item.post_id)
     if post is None or post.owner_id != owner_id or post.status not in SENDABLE:
@@ -706,9 +716,14 @@ def entrust_voice(session: Session, clip: models.Clip, user: models.User, voice:
 SHORTFORM_STALE = "영상을 다시 만들었거나 목소리를 넣어 이 요청의 영상을 뮤즈가 받을 수 없어요. 새로 맡겨 주세요"
 
 
+NARRATION_OPEN = "목소리 먼저 요청이 열려 있어요. 그림·목소리 탭에서 취소한 뒤 맡겨 주세요"
+
+
 def _open_shortform_request(session: Session, shortform_id: int) -> models.MuseRequest | None:
+    """이 편의 열린 요청(한 편에 하나). 목소리 먼저(#122)는 받아서 검사하는 동안(received·checking)도 열린 것으로 본다."""
     return session.scalar(select(models.MuseRequest).where(
-        models.MuseRequest.shortform_id == shortform_id, models.MuseRequest.status.in_(models.MUSE_OPEN)).limit(1))
+        models.MuseRequest.shortform_id == shortform_id,
+        models.MuseRequest.status.in_((*models.MUSE_OPEN, models.MUSE_RECEIVED, models.MUSE_CHECKING))).limit(1))
 
 
 def entrust_shortform_voice(session: Session, sf: models.Shortform, user: models.User, voice: str,
@@ -726,6 +741,8 @@ def entrust_shortform_voice(session: Session, sf: models.Shortform, user: models
         raise HTTPException(status, str(error)) from None
     current = _open_shortform_request(session, sf.id)
     if current is not None:
+        if muse_spec.is_narration(current.spec):
+            raise HTTPException(409, NARRATION_OPEN)
         if current.status != models.MUSE_WAITING:
             raise HTTPException(409, "뮤즈가 이 숏폼으로 만드는 중이에요. 결과가 오거나 취소한 뒤 다시 맡겨 주세요")
         current.status = models.MUSE_CANCELLED
@@ -742,8 +759,9 @@ def shortform_voice_view(session: Session, sf: models.Shortform) -> dict:
     """숏폼 화면의 뮤즈 목소리 칸: {request(가장 최근 요청, 취소 포함), result(결과가 있는 가장 최근 요청), stale(최근 요청의 영상이
     지금 영상과 다름 → 뮤즈가 받을 수 없다), result_stale(받은 목소리 판이 지금 영상보다 먼저 만든 영상 기준),
     blocked(맡길 수 없는 까닭), last(지난번 고른 목소리)}."""
-    rows = list(session.scalars(select(models.MuseRequest).where(models.MuseRequest.shortform_id == sf.id)
-                                .order_by(models.MuseRequest.id.desc()).limit(20)))
+    rows = [item for item in session.scalars(select(models.MuseRequest).where(models.MuseRequest.shortform_id == sf.id)
+                                             .order_by(models.MuseRequest.id.desc()).limit(50))
+            if _is_voice(item)]  # 목소리 먼저(#122) 요청은 따로 보인다(narration.view)
     latest = rows[0] if rows else None
     with_result = next((item for item in rows if item.results), None)
     stale = bool(latest is not None and latest.status in models.MUSE_OPEN
@@ -856,6 +874,8 @@ def resend_request(request_id: int, user: models.User = Depends(current_user),
                    session: Session = Depends(get_session)) -> dict:
     """뮤즈가 가져갔거나(taken) 결과를 돌려준(done) 요청을 다시 대기(waiting)로 돌린다. 받은 결과는 그대로 둔다."""
     item = _own_request(session, request_id, user)
+    if muse_spec.is_narration(item.spec):  # 굳힌 대본이 낡았을 수 있고 검사 차례도 있어 새로 맡긴다
+        raise HTTPException(409, "목소리 먼저 요청은 숏폼 화면의 [다시 맡기기]를 써 주세요")
     if item.status not in (models.MUSE_TAKEN, models.MUSE_DONE):
         raise HTTPException(409, "뮤즈가 가져갔거나 완료한 요청만 다시 보낼 수 있어요")
     other = (_open_shortform_request(session, item.shortform_id) if item.shortform_id is not None

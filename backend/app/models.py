@@ -930,6 +930,10 @@ MUSE_TAKEN = "taken"  # 피드로 내보냄
 MUSE_DONE = "done"  # 뮤즈가 만든 영상을 받음(2단계, POST /api/muse/results)
 MUSE_CANCELLED = "cancelled"
 MUSE_OPEN = (MUSE_WAITING, MUSE_TAKEN)
+# 숏폼 목소리 먼저(12-23 #122, spec kind=narration)만 쓰는 두 상태: 결과를 받아 검사를 기다림 / 워커가 검사하는 중.
+# 검사가 끝나면 done(받아들임·사람 확인)이나 cancelled(낡음). 다른 요청 종류는 예전처럼 taken → done이다
+MUSE_RECEIVED = "received"
+MUSE_CHECKING = "checking"
 
 
 class MuseRequest(Base):
@@ -968,7 +972,8 @@ class MuseRequest(Base):
     )
 
 
-MUSE_VARIANTS = ("with_subs", "no_subs", "with_voice")  # 뮤즈 결과 영상: 자막 있음 / 없음(예전) / 목소리 입힌 판(kind=voice 요청)
+# 뮤즈 결과: 자막 있음 / 없음(예전) / 목소리 입힌 판(kind=voice 요청) / 숏폼 목소리 먼저의 소리 파일(kind=narration, #122)
+MUSE_VARIANTS = ("with_subs", "no_subs", "with_voice", "narration")
 
 
 class MuseResult(Base):
