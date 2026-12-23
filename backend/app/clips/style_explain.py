@@ -254,8 +254,8 @@ def write_marks(workdir: Path, index: int, photo: Path, plan: dict) -> None:
 LAST_SEGMENT = "sf-last-segment.json"  # 마지막으로 만든(만들던) 장면 조각과 표시 수
 
 
-def last_segment(workdir: Path) -> int | None:
-    """장면 조각을 만들다 렌더가 실패했을 때 그 장면 순번(표시를 그린 장면일 때만). 조각을 다 만든 뒤(이어 붙이기,
+def last_segment(workdir: Path, marked: bool = True) -> int | None:
+    """장면 조각을 만들다 렌더가 실패했을 때 그 장면 순번(표시를 그린 장면일 때만, marked=False면 어느 장면이든). 조각을 다 만든 뒤(이어 붙이기,
     scenes.txt가 있음)의 실패나 표시 없는 장면이면 None. render는 장면마다 segment → ffmpeg 차례로 부른다."""
     workdir = Path(workdir)
     if (workdir / "scenes.txt").exists():
@@ -264,7 +264,7 @@ def last_segment(workdir: Path) -> int | None:
         data = json.loads((workdir / LAST_SEGMENT).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    if not isinstance(data, dict) or not data.get("marks"):
+    if not isinstance(data, dict) or (marked and not data.get("marks")):
         return None
     index = data.get("index")
     return index if isinstance(index, int) else None
@@ -794,7 +794,7 @@ class ExplainStyle(StoryStyle):
         except OSError:
             pass
         card_text = card_text_path(job.workdir, job.index)
-        if not job.scene.video and card_text.is_file():  # 그림 카드 글자 층(이슈 #114): 움직이는 배경 위 제자리
+        if card_text.is_file():  # 그림 카드 글자 층(이슈 #114): 움직이는 배경 위 제자리(움직임을 넣은 배경 영상도, #128)
             inputs += ["-i", str(card_text)]
             k = len(inputs) // 2
             mark_parts += [f"[{k}:v]format=rgba,{loop}[t{k}]", f"[{current}][t{k}]overlay=0:0:shortest=1[w{k}]"]

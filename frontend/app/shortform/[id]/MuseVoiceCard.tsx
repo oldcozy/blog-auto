@@ -41,6 +41,7 @@ const sizeLabel = (bytes: number) => `${(bytes / 1024 / 1024).toFixed(1)}MB`;
  * 숏폼 [뮤즈에게 목소리 입히기](12-21 #95): 목소리 없이 만든 완성 영상에 뮤즈가 목소리만 입혀 같은 길이 MP4로 돌려준다.
  * 클립 목소리 카드(components/MusePanel.tsx MuseVoiceCard)와 같은 요청·결과·말을 쓴다. 숏폼 상태는 바꾸지 않으므로
  * 뮤즈가 늦어도 목소리 없는 영상으로 최종 승인·내려받기를 그대로 할 수 있다. 진행 중이면 30초마다 다시 읽는다.
+ * 완성 영상에 목소리가 이미 들어 있으면 맡기기는 보이지 않고, 남은 예전 목소리 판만 접어서 보인다(#126).
  */
 export function MuseVoiceCard({ sf, canEdit, busy, run, onError, accept }: StepProps) {
   const info = sf.muse_voice ?? null;
@@ -86,6 +87,42 @@ export function MuseVoiceCard({ sf, canEdit, busy, run, onError, accept }: StepP
   const remove = async (id: number) => {
     await run(() => museApi.remove(id).then(() => shortformApi.get(sf.id)));
   };
+
+  const resultView = result && shown && (
+    <figure style={{ margin: "8px 0 0" }}>
+      <figcaption className="muted small" style={{ marginBottom: 6, textAlign: "center" }}>
+        {MUSE_VARIANT_LABEL[result.variant]} · {secondsLabel(result.seconds)} · {sizeLabel(result.size_bytes)}
+      </figcaption>
+      <video className={css.video} src={museResultUrl(result)} controls playsInline preload="metadata" />
+    </figure>
+  );
+  const removeButton = shown && (
+    <ConfirmButton
+      label="목소리 판 지우기"
+      what={museDeleteWhat(shown, request)}
+      key={museDeleteKey(shown, request)}
+      disabled={busy}
+      onConfirm={() => remove(shown.id)}
+      onError={onError}
+    />
+  );
+
+  // 열린 요청이 남아 있으면 취소할 수 있어야 한다(열려 있으면 목소리 먼저 맡기기가 막힌다)
+  if (sf.has_video && sf.has_voice) {
+    if (!result && !working) return null;
+    return (
+      <details className="card">
+        <summary>{result ? "예전 뮤즈 목소리 판" : "예전 뮤즈 목소리 요청"}</summary>
+        {resultView}
+        <div className="actions">
+          {result && removeButton}
+          {working && (
+            <ConfirmButton tone="cancel" label={MUSE_CANCEL_LABEL} what={MUSE_CANCEL_WHAT} disabled={busy} onConfirm={cancel} onError={onError} />
+          )}
+        </div>
+      </details>
+    );
+  }
 
   const canSend = !blocked && sf.has_video;
   const disabled = busy || !canSend || (request?.status === "taken" && !stale);
@@ -186,29 +223,20 @@ export function MuseVoiceCard({ sf, canEdit, busy, run, onError, accept }: StepP
       </div>
       {result && shown && (
         <div>
-          <p className="hint" style={{ margin: "12px 0 0" }}>
-            <MuseStatusBadge request={shown} /> {SHORTFORM_MUSE_VOICES.find((v) => v.key === shown.voice)?.label ?? shown.voice} ·{" "}
-            {statusLine(shown, now)}
-          </p>
-          <figure style={{ margin: "8px 0 0" }}>
-            <figcaption className="muted small" style={{ marginBottom: 6, textAlign: "center" }}>
-              {MUSE_VARIANT_LABEL[result.variant]} · {secondsLabel(result.seconds)} · {sizeLabel(result.size_bytes)}
-            </figcaption>
-            <video className={css.video} src={museResultUrl(result)} controls playsInline preload="metadata" />
-          </figure>
+          {/* 위의 요청 줄과 같은 요청이면 상태 줄을 한 번만 보인다(#126) */}
+          {shown.id !== request?.id && (
+            <p className="hint" style={{ margin: "12px 0 0" }}>
+              <MuseStatusBadge request={shown} /> {SHORTFORM_MUSE_VOICES.find((v) => v.key === shown.voice)?.label ?? shown.voice} ·{" "}
+              {statusLine(shown, now)}
+            </p>
+          )}
+          {resultView}
           {/* 두 버튼은 같은 작은 크기·한 줄(이슈 #104: 휴대폰 폭에서 내려받기만 두 줄로 꺾이고 왼쪽 정렬이라 어긋나 보였다) */}
           <div className="actions">
             <a className={buttonClass("secondary", { small: true })} href={museResultUrl(result, true)} download>
               목소리 판 내려받기
             </a>
-            <ConfirmButton
-              label="목소리 판 지우기"
-              what={museDeleteWhat(shown, request)}
-              key={museDeleteKey(shown, request)}
-              disabled={busy}
-              onConfirm={() => remove(shown.id)}
-              onError={onError}
-            />
+            {removeButton}
           </div>
           {info.result_stale && (
             <p className="notice warn" role="note">

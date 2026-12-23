@@ -26,6 +26,9 @@
   (sf-cardbg-<n>.png, 다른 그림처럼 확대·이동) 글자 층(cards.text_layer)을 style_explain.card_text_path에 두면 explain이
   배경 위 제자리에 얹는다. 배경 파일이 없거나 열리지 않으면 지금처럼 카드 그림(visual.path, 그림 카드면 배경이 든 정지 그림)을
   멈춘 그림으로 쓴다
+- 움직임(이슈 #128): 노트북이 그린 장면 영상(jobs.RenderJob.motions)이 있으면 그 장면은 그림 대신 영상 조각으로 넣는다(자막·강조 색·
+  목소리는 그대로, 카드 글자 층은 움직이는 배경 위에). 읽을 수 없거나 길이가 다르면 지금처럼 그림으로, 렌더가 실패하면 그 장면(어느
+  장면인지 모르면 전부)의 움직임을 빼고 다시 만든다(뺀 장면은 결과 .dropped)
 - 글자(이슈 #94): 렌더 전에 장면 글에 글꼴에 없는 글자가 있는지 보고 로그를 남긴다(check_glyphs). 그리기는 shortform.glyphs가
   비슷한 글자로 바꾸거나 뺀 글자로 한다(자막·카드·라벨)
 - 파일: shortforms/<id>/video-<stamp>.mp4(.part로 쓰고 다 되면 이름 바꿈), 작업 폴더 work-<stamp>. 실패하면 둘 다 지운다.
@@ -192,6 +195,11 @@ def scene_inputs(data: jobs.RenderJob, workdir: Path, voice_seconds: float) -> l
             raise AIError(f"장면 {n}에 그림·영상이 없어요.")
         common = dict(text=str(scene.get("text") or ""), seconds=seconds[index - 1], chunks=tuple(chunks[index - 1]),
                       accent=accent.rgba(accent.of_scene(scene)))  # 강조 글자 색(장면마다 한 색, 이슈 #120)
+        moving = motion_input(data, visual, workdir, n, index - 1, seconds[index - 1])
+        if moving is not None:
+            result.append(clip_render.SceneInput(photo=moving, video=True, duration=seconds[index - 1], audio=False, tall=True,
+                                                 **common))
+            continue
         if visual.kind == models.SF_ASSET_CARD:
             photo = (picture_card_input(visual, workdir, n, index - 1, data.shortform_id)
                      or card_input(scene, visual, workdir, n))
@@ -216,6 +224,46 @@ def scene_inputs(data: jobs.RenderJob, workdir: Path, voice_seconds: float) -> l
         else:
             result.append(clip_render.SceneInput(photo=path, **common))
     return result
+
+
+MOTION_SLACK = 0.1  # 장면 영상과 장면 길이가 이만큼까지 달라도 쓴다(모자라면 마지막 프레임 멈춤)
+
+
+def motion_input(data: jobs.RenderJob, visual, workdir: Path, n: int, index: int, seconds: float) -> Path | None:
+    """움직임을 넣은 장면 영상(이슈 #128). 카드면 글자 층도 작업 폴더에 둔다. 쓸 수 없으면 None(그림으로 만든다)."""
+    if n not in data.motions or visual.is_video:
+        return None
+    path = _upload_path(data.motions[n][0])
+    problem = ""
+    try:
+        info = media.probe(path) if path.is_file() else None
+        if info is None or not info.has_video:
+            problem = "no file"
+        elif abs(info.seconds - seconds) > MOTION_SLACK:
+            problem = f"{info.seconds:.2f}s for a {seconds:.2f}s scene"
+        elif visual.kind == models.SF_ASSET_CARD:
+            cards.text_layer(cards.CardText(*visual.card)).save(style_explain.card_text_path(workdir, index), "PNG", compress_level=1)
+    except (media.ConvertError, ValueError, subprocess.TimeoutExpired, *drawing.PHOTO_ERRORS) as exc:
+        problem = str(exc)
+    if not problem:
+        return path
+    logger.warning(f"shortform motion of scene {n} not used: {problem}",
+                   extra={"job_id": f"shortform-{data.shortform_id}", "stage": "shortform_render"})
+    data.motions.pop(n)
+    return None
+
+
+def drop_motion(data: jobs.RenderJob, workdir: Path) -> list[int]:
+    """렌더가 실패했을 때 뺄 움직임: 실패한 장면이 움직이는 장면이면 그것만, 모르면 전부. 넣은 것이 없으면 빈 목록."""
+    index = style_explain.last_segment(workdir, marked=False)
+    failed = _scene_no(data.scenes[index], index + 1) if index is not None and 0 <= index < len(data.scenes) else None
+    gone = [failed] if failed in data.motions else sorted(data.motions)
+    for n in gone:
+        data.motions.pop(n)
+    for file in workdir.glob(f"{style_explain.CARD_TEXT_PREFIX}*"):
+        file.unlink(missing_ok=True)  # scene_inputs가 다시 그린다
+    (workdir / "scenes.txt").unlink(missing_ok=True)  # 다음 실패의 장면 순번을 다시 가릴 수 있게(last_segment)
+    return gone
 
 
 def card_input(scene: dict, visual, workdir: Path, n: int) -> Path:
@@ -405,15 +453,28 @@ def marks_failure(exc: Exception, workdir: Path, written: dict) -> int | None:
     return index if index in written else None
 
 
+def _whole_failure(exc: Exception) -> bool:
+    """장면 하나의 탓이 아닌 렌더 실패인지: 시간 초과, 메모리 부족(ffmpeg가 말하거나, 죽임을 당해 아무 말도 못 남김)."""
+    message = str(exc)
+    if "안에 끝나지 않았어요" in message:
+        return True
+    if "ffmpeg 오류" not in message:
+        return False
+    tail = message.split("(원문:", 1)[1].strip(" )") if "(원문:" in message else ""
+    return not tail or bool(_NOT_MARKS.search(tail))
+
+
 class Rendered(tuple):
     """(업로드 폴더 기준 경로, 길이 초) 그대로 쓰이는 결과 + .annotations(새로 정한 주석 계획 {장면 번호: {key, focus, marks}},
     RenderStep.save가 장면 데이터에 저장)."""
 
     annotations: dict
+    dropped: list  # 움직임을 준비했지만 영상에 넣지 못한 장면 번호(이슈 #128)
 
-    def __new__(cls, path: str, seconds: float, annotations: dict | None = None):
+    def __new__(cls, path: str, seconds: float, annotations: dict | None = None, dropped: list | None = None):
         made = super().__new__(cls, (path, seconds))
         made.annotations = dict(annotations or {})
+        made.dropped = list(dropped or [])
         return made
 
 
@@ -433,6 +494,8 @@ def render_job(data: jobs.RenderJob) -> Rendered:
     videos = sum(1 for visual in data.visuals.values() if visual.is_video)
     logger.info(f"shortform render started ({len(data.scenes)} scene(s), {videos} video, "
                 f"voice {'yes' if data.voice_path else 'no'})", extra=log)
+    planned = set(data.motions)
+    motion_retries = 0
     try:
         voice, voice_seconds = _voice(data)
         check_glyphs(data)
@@ -449,6 +512,19 @@ def render_job(data: jobs.RenderJob) -> Rendered:
                 break
             except clip_render.RenderError as exc:
                 index = marks_failure(exc, workdir, written) if retries < MARK_RETRIES else None
+                if index is None and data.motions and motion_retries < 2:  # 움직임 때문일 수 있다: 빼고 다시(영상은 언제나 완성)
+                    # 시간 초과·메모리 부족은 장면을 가려 봐야 소용없다: 한 번에 모두 빼고 한 번만 다시(워커를 오래 잡지 않게)
+                    motion_retries = 2 if _whole_failure(exc) else motion_retries + 1
+                    if motion_retries == 2:
+                        gone = sorted(data.motions)
+                        data.motions.clear()
+                        drop_motion(data, workdir)
+                    else:
+                        gone = drop_motion(data, workdir)
+                    part.unlink(missing_ok=True)
+                    logger.warning(f"shortform render failed, retrying without motion on scene(s) {gone}: {exc}", extra=log)
+                    inputs = scene_inputs(data, workdir, voice_seconds)
+                    continue
                 if index is None:  # 표시와 상관없는 실패(메모리·시간·이어 붙이기 등)는 그대로 실패
                     raise AIError(str(exc)) from exc
                 # 표시 때문에 실패: 그 장면 표시를 빼고 다시 만들고, 계획도 '표시 없음'으로 저장해 다음엔 두 번 돌지 않게
@@ -467,6 +543,7 @@ def render_job(data: jobs.RenderJob) -> Rendered:
         shutil.rmtree(workdir, ignore_errors=True)
     logger.info(f"shortform render finished in {time.monotonic() - started:.1f}s ({len(inputs)} scene(s), "
                 f"{result.seconds:.1f}s video, {result.bytes // 1024}KB, ffmpeg peak {result.peak_mb:.0f}MB, "
-                f"convert peak {_CONVERT_PEAK[0]:.0f}MB, {marks['marks']} mark(s), "
+                f"convert peak {_CONVERT_PEAK[0]:.0f}MB, {marks['marks']} mark(s), {len(data.motions)} motion(s), "
                 f"children max {_children_peak_mb():.0f}MB)", extra=log)
-    return Rendered(final.relative_to(Path(get_settings().upload_dir)).as_posix(), result.seconds, annotations)
+    return Rendered(final.relative_to(Path(get_settings().upload_dir)).as_posix(), result.seconds, annotations,
+                    sorted(planned - set(data.motions)))

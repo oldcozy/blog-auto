@@ -1185,6 +1185,105 @@ class AiUsage(Base):
     cost_usd: Mapped[float] = mapped_column(default=0.0)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, index=True)
 
+# ---------- 숏폼 움직임(이슈 #128, docs/tasks/shortform-motion.md) ----------
+# 장면 한 줄의 차례: plan(워커: Claude가 레시피) → preview_queued → preview_running(노트북 프로그램) → review(워커: Claude가 시험
+# 그림을 봄) → (고치면 다시 preview_queued) → final_queued → final_running(노트북) → done. 안 되면 failed(지금의 확대 방식)
+MOTION_PLAN = "plan"
+MOTION_PREVIEW_QUEUED = "preview_queued"
+MOTION_PREVIEW_RUNNING = "preview_running"
+MOTION_REVIEW = "review"
+MOTION_FINAL_QUEUED = "final_queued"
+MOTION_FINAL_RUNNING = "final_running"
+MOTION_DONE = "done"
+MOTION_FAILED = "failed"
+MOTION_OFF = "off"  # 사용자가 [움직임 빼기]
+MOTION_QUEUED = (MOTION_PREVIEW_QUEUED, MOTION_FINAL_QUEUED)
+MOTION_RUNNING = (MOTION_PREVIEW_RUNNING, MOTION_FINAL_RUNNING)
+MOTION_ENDED = (MOTION_DONE, MOTION_FAILED, MOTION_OFF)
+MOTION_LEVEL_RECIPE = "recipe"  # Claude가 쓴 레시피 그대로
+MOTION_LEVEL_CAMERA = "camera"  # 효과 없이 입체감·카메라만
+
+
+class ShortformMotionRun(Base):
+    """[영상 만들기] 한 번의 움직임 걸음. 열려 있는(finished_at이 빈) 동안 그 숏폼은 render_queued에 머물고 워커가 렌더를 집지 않는다."""
+
+    __tablename__ = "shortform_motion_runs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    shortform_id: Mapped[int] = mapped_column(
+        ForeignKey("shortforms.id", name="fk_shortform_motion_runs_shortform_id", ondelete="CASCADE"), index=True
+    )
+    note: Mapped[str] = mapped_column(Text, default="")  # 움직임을 넣지 못한 까닭(프로그램 꺼짐 등, 사람이 읽는 말)
+    faults: Mapped[int] = mapped_column(default=0)  # 프로그램 탓 실패 수(그래픽 고장이면 빨리 포기)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
+
+
+class ShortformMotion(Base):
+    """장면 하나의 움직임(한 줄이 곧 대기열이고 노트북 프로그램에 주는 일). 그림이 같으면(source_path) 다음 번에 이어 쓴다."""
+
+    __tablename__ = "shortform_motions"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    run_id: Mapped[int] = mapped_column(
+        ForeignKey("shortform_motion_runs.id", name="fk_shortform_motions_run_id", ondelete="CASCADE"), index=True
+    )
+    shortform_id: Mapped[int] = mapped_column(
+        ForeignKey("shortforms.id", name="fk_shortform_motions_shortform_id", ondelete="CASCADE"), index=True
+    )
+    scene_no: Mapped[int] = mapped_column()
+    status: Mapped[str] = mapped_column(String(20), default=MOTION_PLAN, index=True)
+    level: Mapped[str] = mapped_column(String(10), default=MOTION_LEVEL_RECIPE)
+    source_path: Mapped[str] = mapped_column(String(300), default="")  # 움직일 그림(업로드 폴더 기준, 카드면 배경 그림)
+    card: Mapped[bool] = mapped_column(Boolean, default=False, server_default=sa_false())  # 글자 카드의 배경(어둡게 해서 준다)
+    seconds: Mapped[float] = mapped_column(default=0.0)
+    text: Mapped[str] = mapped_column(Text, default="")  # 장면 글(프롬프트용 사본)
+    picture: Mapped[str] = mapped_column(Text, default="")  # Claude가 적은 그림 설명(견본을 고를 때 쓴다)
+    recipe: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    recipe_hash: Mapped[str] = mapped_column(String(40), default="")
+    best: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # {recipe, score} 지금까지 가장 나은 것
+    history: Mapped[list | None] = mapped_column(JSON, nullable=True)  # [{recipe, problems}] 나빴던 레시피와 까닭
+    attempts: Mapped[int] = mapped_column(default=0)  # Claude가 본 시험 그림 수(최대 3)
+    asks: Mapped[int] = mapped_column(default=0)  # 이번 차례에 Claude를 부른 횟수(부르기 전에 센다)
+    tries: Mapped[int] = mapped_column(default=0)  # 이번 그리기를 프로그램에 준 횟수
+    preview_path: Mapped[str] = mapped_column(String(300), default="")
+    path: Mapped[str] = mapped_column(String(300), default="")  # 최종 장면 영상
+    error: Mapped[str] = mapped_column(Text, default="")
+    claim_token: Mapped[str] = mapped_column(String(64), default="", index=True)
+    done_token: Mapped[str] = mapped_column(String(64), default="")  # 마지막으로 받은 결과의 표시(같은 결과 두 번은 한 번만)
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    lease_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)  # 맡은 프로그램의 마지막 연락
+    preview_seconds: Mapped[float] = mapped_column(default=0.0)  # 시험 그림·최종을 그리는 데 걸린 시간(남은 시간 어림)
+    final_seconds: Mapped[float] = mapped_column(default=0.0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+
+class ShortformMotionSample(Base):
+    """통과한 레시피(good)와 사용자가 뺀 레시피(good=False)의 견본. 다음 편 프롬프트에 비슷한 것 몇 개를 넣는다. 숏폼을 지워도 남는다."""
+
+    __tablename__ = "shortform_motion_samples"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    recipe_hash: Mapped[str] = mapped_column(String(40), index=True)
+    picture: Mapped[str] = mapped_column(Text, default="")  # Claude가 적은 그림 설명
+    effects: Mapped[str] = mapped_column(String(200), default="")
+    recipe: Mapped[dict] = mapped_column(JSON)
+    good: Mapped[bool] = mapped_column(Boolean, default=True, server_default=sa_true())
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class MotionAgentConnection(Base):
+    """노트북 움직임 프로그램(scripts/motion_agent.py)의 연결 기록 한 줄(id=1). 체험단 연결기와 따로."""
+
+    __tablename__ = "motion_agent_connection"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)  # 일을 받을 수 있는 상태의 마지막 연락
+    waiting_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)  # 메모리가 모자라 쉰다는 마지막 연락
+    version: Mapped[str] = mapped_column(String(40), default="")
+
+
 OWNED_MODELS = (
     Post, StyleSample, ReferenceStyle, Collection, InstaBrand, Trial, TrialSettings, TrialPick, TrialExecution,
     TrialCheck, TrialSeen, ProductReview, ReviewSettings, ReviewSync, ClipMusic, Clip, MuseRequest,

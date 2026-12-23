@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, event
 from sqlalchemy.orm import Session
 
 from app import models, worker
@@ -58,18 +58,28 @@ def client():
 
 @pytest.fixture
 def fail_commit(monkeypatch):
-    """armed이면 숏폼을 바꾸는 다음 커밋 한 번을 실패시킨다(저장 순간 DB가 끊긴 셈)."""
+    """armed이면 숏폼을 바꾸는 다음 커밋 한 번을 실패시킨다(저장 순간 DB가 끊긴 셈). 커밋 전에 이미 flush한 변경도 센다."""
     state = {"armed": False}
     real = Session.commit
 
+    def touches(session):
+        return any(isinstance(obj, models.Shortform) for obj in list(session.dirty) + list(session.new))
+
+    def flushed(session, context, instances):
+        if touches(session):
+            session.info["shortform_flushed"] = True
+
     def commit(self):
-        if state["armed"] and any(isinstance(obj, models.Shortform) for obj in list(self.dirty) + list(self.new)):
+        if state["armed"] and (touches(self) or self.info.get("shortform_flushed")):
             state["armed"] = False
             raise RuntimeError("DB 끊김(시험)")
+        self.info.pop("shortform_flushed", None)
         return real(self)
 
+    event.listen(Session, "before_flush", flushed)
     monkeypatch.setattr(Session, "commit", commit)
-    return state
+    yield state
+    event.remove(Session, "before_flush", flushed)
 
 
 def _root() -> Path:

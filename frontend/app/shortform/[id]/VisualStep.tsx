@@ -12,6 +12,7 @@ import { VISUAL_KIND_LABEL, plainText, secondsLabel, shotLabel } from "../shortf
 import { aiFillable, aiImageApi, aiRedrawable, needsShotPlan, pendingImages } from "./aiImages";
 import { AccentPicker } from "./AccentPicker";
 import type { StepProps } from "./common";
+import { MotionChoice } from "./MotionCard";
 import { NarrationCard } from "./NarrationCard";
 import { SceneViewer, thumbButtonClass, type ViewerItem } from "./SceneViewer";
 import { REOPEN_WHAT } from "./VideoStep";
@@ -393,6 +394,9 @@ export function VisualStep(props: StepProps) {
   const savedMode = (sf.options.voice?.mode ?? "upload") as VoiceMode;
   const [mode, setMode] = useState<VoiceMode>(savedMode);
   useEffect(() => setMode(savedMode), [savedMode]);
+  const savedMotion = sf.motion?.on ?? true;
+  const [moving, setMoving] = useState(savedMotion);
+  useEffect(() => setMoving(savedMotion), [savedMotion]);
   const editable = canEdit && ASSET_EDIT.has(sf.status);
   const aiOn = usage ? !usage.image_off : false;
   const drawing = pendingImages(sf).length;
@@ -521,12 +525,16 @@ export function VisualStep(props: StepProps) {
             </p>
           )}
           {noneBlocked && <p className="hint">목소리 없이 만들려면 올린 목소리를 먼저 빼 주세요.</p>}
-          <div className="actions">
+          {sf.motion && <MotionChoice sf={sf} checked={moving} onChange={setMoving} disabled={busy} />}
+          {sf.muse_voice?.result?.results.some((r) => r.variant === "with_voice") && (
+            <p className="hint">새 영상이 만들어지면 예전 목소리 판은 지워져요.</p>
+          )}
+          <div className="actions" style={{ marginTop: 12 }}>
             <Button
               kind="primary"
               disabled={busy || sf.missing_pictures.length > 0 || !voiceReady || noneBlocked}
               onClick={async () => {
-                await run(() => shortformApi.render(sf, mode)); // 영상 차례가 되면 화면이 영상 탭으로 따라간다
+                await run(() => shortformApi.render(sf, mode, sf.motion ? moving : undefined)); // 영상 차례가 되면 화면이 영상 탭으로 따라간다
               }}
             >
               영상 만들기

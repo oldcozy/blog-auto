@@ -85,15 +85,15 @@ def unlink_files(relatives) -> None:
 _AFTER = "shortform_files_after_commit"
 
 
-def files_after_commit(session: Session, stale=(), fresh=()) -> None:
+def files_after_commit(session: Session, stale=(), fresh=(), then=None) -> None:
     """이 세션의 트랜잭션이 커밋되면 stale(예전 파일)을, 커밋되지 않고 끝나면(되돌림·오류·크래시) fresh(새로 만든 파일)를
-    지운다. 커밋은 부르는 쪽(worker._run_ai_job)이 한다."""
+    지운다. then()은 커밋됐을 때만 부른다(숏폼 폴더 밖 파일 정리). 커밋은 부르는 쪽(worker._run_ai_job)이 한다."""
     queue = session.info.get(_AFTER)
     if queue is None:
         queue = session.info[_AFTER] = {"committed": False, "items": []}
         event.listen(session, "after_commit", _mark_committed)
         event.listen(session, "after_transaction_end", _drain_files)
-    queue["items"].append(([r for r in stale if r], [r for r in fresh if r]))
+    queue["items"].append(([r for r in stale if r], [r for r in fresh if r], then))
 
 
 def _mark_committed(session: Session) -> None:
@@ -108,8 +108,10 @@ def _drain_files(session: Session, transaction) -> None:
         return
     committed, items = queue["committed"], queue["items"]
     queue["committed"], queue["items"] = False, []
-    for stale, fresh in items:
+    for stale, fresh, then in items:
         unlink_files(stale if committed else fresh)
+        if committed and then:
+            then()
 
 
 def sweep_render_leftovers() -> int:
@@ -354,11 +356,13 @@ def claim_next() -> tuple[int, str] | None:
     """가장 오래된 대기 숏폼을 '하는 중'으로 바꾸고 (id, 새 상태)를 돌려준다. 없으면 None.
 
     승인이 모자란 채 대기에 있으면(손으로 DB를 고친 경우 등) 하지 않고 사람 단계로 돌려놓는다."""
+    from app.shortform import motion
+
     while True:
         with SessionLocal() as session:
             sf = session.scalars(
                 select(models.Shortform)
-                .where(models.Shortform.status.in_(list(states.QUEUED)))
+                .where(models.Shortform.status.in_(list(states.QUEUED)), ~motion.waiting())  # 움직임을 만드는 편은 아직(#128)
                 .order_by(models.Shortform.id)
                 .limit(1)
                 .with_for_update(skip_locked=True)
@@ -867,7 +871,7 @@ class VoiceStep(Step):
             sf.scenes = voice.with_seconds(sf.scenes, seconds)
             options["note"] = unvoiced_note(seconds)  # 60초를 넘으면 알림만(막지는 않는다)
             _set_voice_options(sf, options)
-            self.done(sf, models.SF_RENDER_QUEUED)
+            self._to_render(session, sf)
             return
         # 예전 파일은 커밋한 뒤에 지우고, 커밋되지 않으면 새 파일을 지운다(files_after_commit)
         stale, fresh = [], []
@@ -909,7 +913,14 @@ class VoiceStep(Step):
             sf.error = warning
         else:
             _set_voice_options(sf, options)
-            self.done(sf, models.SF_RENDER_QUEUED)
+            self._to_render(session, sf)
+
+    def _to_render(self, session, sf) -> None:
+        """장면 길이가 정해졌다: 영상 대기로 보내고, 켜져 있으면 움직임 걸음을 연다(같은 커밋, 이슈 #128)."""
+        from app.shortform import motion
+
+        self.done(sf, models.SF_RENDER_QUEUED)
+        motion.begin(session, sf)
 
     def fail(self, session, sf, data: VoiceJob | None, failure, message):
         """올린 원본이 파일 탓으로 처리되지 않았으면(소리 없음·읽을 수 없음, VoiceFileError) 원본을 지우고 다시 올리게 한다.
@@ -959,6 +970,7 @@ class RenderJob:
     voice_path: str
     voice_words: list | None
     plans: dict = field(default_factory=dict)  # 장면 번호 → assets.VideoPlan(영상 조각만, 대본의 장면 길이 기준)
+    motions: dict = field(default_factory=dict)  # 장면 번호 → (움직임을 넣은 장면 영상, 길이). 이슈 #128
 
 
 def render_video(data: RenderJob) -> tuple[str, float]:
@@ -977,7 +989,7 @@ class RenderStep(Step):
         missing = missing_pictures(sf)
         if missing:
             raise StepRefused(f"그림·영상이 없는 장면이 있어요: {', '.join(map(str, missing))}")
-        from app.shortform import assets
+        from app.shortform import assets, motion
 
         live = live_assets(sf)
         for asset in live.values():  # 승인 ② 때 그리지 못한 글자 카드는 여기서 한 번 더
@@ -997,7 +1009,7 @@ class RenderStep(Step):
             else:
                 visuals[n] = Visual(asset.kind, asset.path, asset.seconds)
         return RenderJob(sf.id, list(sf.scenes or []), visuals, sf.voice_path, sf.voice_words,
-                         plans=assets.render_plans(sf))
+                         plans=assets.render_plans(sf), motions=motion.finished_scenes(session, sf))
 
     def call(self, data: RenderJob):
         return render_video(data)
@@ -1013,7 +1025,14 @@ class RenderStep(Step):
                 for index, scene in enumerate(sf.scenes or [], start=1)
             ]
         # 예전 영상은 커밋한 뒤에 지우고(#84), 커밋되지 않으면 새로 만든 영상을 지운다
-        files_after_commit(session, stale=[old] if old and old != sf.video_path else [], fresh=[sf.video_path])
+        # 예전 영상으로 만든 뮤즈 목소리 판도 같은 커밋에서 지우고(#126) 파일은 커밋 뒤에 지운다
+        from app import muse
+        from app.shortform import motion
+
+        expired = muse.expire_shortform_voice(session, sf)
+        files_after_commit(session, stale=[old] if old and old != sf.video_path else [], fresh=[sf.video_path],
+                           then=(lambda: muse.remove_request_disk(expired)) if expired else None)
+        motion.rendered(session, sf, list(getattr(result, "dropped", None) or []))
         self.done(sf, models.SF_FINAL_REVIEW)
 
     def discard(self, data, result) -> None:
