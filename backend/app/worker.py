@@ -549,10 +549,10 @@ def process_post() -> bool:
 
 
 def process_one() -> bool:
-    """대기 글을 먼저, 없으면 맞춤법·표현 검토, 첨삭 대기 후기, 대기 모음, 대기 클립, 뮤즈가 준 숏폼 목소리 검사, 맨 끝에 숏폼 한 걸음을 처리한다.
+    """대기 글을 먼저, 없으면 맞춤법·표현 검토, 첨삭 대기 후기, 대기 모음, 대기 클립, 뮤즈가 준 숏폼 목소리 검사, 숏폼 움직임, 맨 끝에 숏폼 한 걸음을 처리한다.
     처리할 것이 없으면 False."""
     return (process_post() or process_proofread() or process_store_lookup() or process_review() or process_collection()
-            or process_clip() or process_narration() or process_shortform())
+            or process_clip() or process_narration() or process_motion() or process_shortform())
 
 
 # ---------- 블로그 초안 맞춤법·표현 검토(docs/tasks/proofread.md) ----------
@@ -1498,6 +1498,18 @@ def process_narration() -> bool:
     with _Heartbeat(None, "숏폼 뮤즈 목소리 검사 중"):
         narration.check_request(request_id)
     return True
+
+
+def process_motion() -> bool:
+    """숏폼 움직임(이슈 #128): 걸음 정리 + Claude에게 한 묶음(레시피 쓰기·시험 그림 보기). 물은 것이 없으면 False.
+    그리기는 노트북 프로그램이 하므로 여기서 기다리지 않는다. 여기서 난 오류로 다른 줄을 멈추지 않는다."""
+    from app.shortform import motion
+
+    try:
+        return motion.process_next(beat=lambda message: _Heartbeat(None, message))
+    except Exception:
+        logger.exception("shortform motion step failed", extra={"stage": "shortform_motion"})
+        return False
 
 
 def process_shortform() -> bool:

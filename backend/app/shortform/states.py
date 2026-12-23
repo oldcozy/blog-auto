@@ -69,7 +69,7 @@ FORWARD: dict[str, tuple[str, ...]] = {
     S.SF_VOICE_WORKING: (S.SF_RENDER_QUEUED, S.SF_VOICE_QUEUED),
     S.SF_RENDER_QUEUED: (S.SF_RENDERING,),
     S.SF_RENDERING: (S.SF_FINAL_REVIEW, S.SF_RENDER_QUEUED),
-    S.SF_FINAL_REVIEW: (S.SF_APPROVED,),  # 승인 ③
+    S.SF_FINAL_REVIEW: (S.SF_APPROVED, S.SF_RENDER_QUEUED),  # 승인 ③ / [움직임 다시]·[움직임 빼기](목소리는 그대로, 이슈 #128)
     S.SF_APPROVED: (),
     S.SF_CANCELLED: (),
 }

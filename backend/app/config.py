@@ -105,6 +105,10 @@ class Settings(BaseSettings):
     shortform_monthly_budget_krw: int = Field(default=30000, ge=0)
     shortform_usd_krw: float = Field(default=1450.0, gt=0)  # 비용 계산 환율(설계 0절 가정)
     shortform_research_timeout_seconds: int = Field(default=600, ge=60, le=1800)  # 조사(웹 검색 여러 번, 이슈 #2)
+    # 숏폼 움직임(이슈 #128, docs/tasks/shortform-motion.md): 한 편에 쓸 시간(분). 넘으면 남은 장면은 입체감·카메라만, 15분 더 넘으면
+    # 지금의 확대 방식. 장면 영상 파일은 모두 합쳐 이 크기(MB)까지만 남긴다(넘으면 오래된 것부터 지움, 레시피는 남아 다시 그릴 수 있다)
+    shortform_motion_budget_minutes: int = Field(default=45, ge=5, le=240)
+    shortform_motion_disk_mb: int = Field(default=3000, ge=100)
 
 
 @lru_cache

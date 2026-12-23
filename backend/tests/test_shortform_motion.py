@@ -1,0 +1,796 @@
+"""숏폼 움직임(이슈 #128, app/shortform/motion.py·motion_agent_api.py·app/ai/motion.py): 목소리 뒤·렌더 앞의 움직임 걸음.
+
+노트북 프로그램은 여기 있는 가짜(Program: 진짜 HTTP API로 맡고 파일을 올린다)로, Claude는 ask를 바꿔 끼운 가짜로 한다.
+"""
+
+import hashlib
+import io
+import json
+import re
+import shutil
+import subprocess
+from datetime import timedelta
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image
+from sqlalchemy import delete, select
+
+from app import models, users, worker
+from app.ai import claude_code
+from app.ai import motion as writer
+from app.clips import motion_recipe as recipes
+from app.config import get_settings
+from app.db import SessionLocal
+from app.main import app
+from app.shortform import jobs, motion
+from app.shortform import render as sf_render
+from app.timeutil import now
+
+TOKEN = "m" * 40
+AUTH = {"Authorization": f"Bearer {TOKEN}"}
+needs_ffmpeg = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg 없음")
+FLOW = {"version": 1, "camera": {"push": 0.08}, "parallax": 0.4,
+        "effects": [{"type": "flow", "path": [[0.5, 0.2, 0.1], [0.5, 0.9, 0.2]], "strength": 0.8}]}
+STEAM = {"version": 1, "camera": {"push": 0.05}, "parallax": 0.3,
+         "effects": [{"type": "steam", "box": [0.2, 0.1, 0.8, 0.5]}]}
+
+
+@pytest.fixture(autouse=True)
+def _env(monkeypatch):
+    settings = get_settings()
+    monkeypatch.setattr(settings, "trial_agent_token", TOKEN)
+    monkeypatch.setattr(settings, "shortform_image_provider", "none")
+    monkeypatch.setattr(settings, "shortform_tts_provider", "none")
+    monkeypatch.setattr(motion, "_started", -1e9)  # 서버를 켠 지 오래된 셈
+    monkeypatch.setattr(motion, "_last_clean", float("-inf"))
+    _wipe()
+    yield
+    _wipe()
+
+
+def _wipe() -> None:
+    with SessionLocal() as session:
+        for table in (models.ShortformMotion, models.ShortformMotionRun, models.ShortformMotionSample, models.MotionAgentConnection,
+                      models.ShortformAsset, models.Shortform, models.AiUsage):
+            session.execute(delete(table))
+        session.commit()
+    shutil.rmtree(Path(get_settings().upload_dir) / "shortforms", ignore_errors=True)
+
+
+@pytest.fixture
+def client():
+    with TestClient(app) as c:
+        yield c
+
+
+class Claude:
+    """가짜 Claude: 장면 번호마다 레시피와 판정을 정해 둔다. 부른 지시문은 asked에 남는다."""
+
+    def __init__(self, monkeypatch):
+        self.asked: list[tuple[str, str]] = []
+        self.recipes: dict[int, object] = {}  # 장면 → 레시피(또는 차례로 줄 목록)
+        self.reviews: dict[int, list] = {}  # 장면 → 차례로 줄 판정
+        self.error: Exception | None = None
+        monkeypatch.setattr(writer.writer, "_fake", lambda: False)
+        monkeypatch.setattr(writer, "_ask", self.ask)
+
+    def ask(self, parts) -> str:
+        text = "\n".join(p for p in parts if isinstance(p, str))
+        kind = "review" if "시험 그림입니다" in text else "plan"
+        self.asked.append((kind, text))
+        if self.error:
+            raise self.error
+        scenes = []
+        for n in map(int, re.findall(r"\[장면 (\d+)\]", text)):
+            if kind == "plan":
+                recipe = self.recipes.get(n, FLOW)
+                scenes.append({"n": n, "picture": f"도랑 물길 {n}", "recipe": recipe.pop(0) if isinstance(recipe, list) else recipe})
+            else:
+                left = self.reviews.get(n) or []
+                scenes.append({"n": n, **(left.pop(0) if left else {"verdict": "ok", "score": 9})})
+        return json.dumps({"scenes": scenes}, ensure_ascii=False)
+
+    def count(self, kind: str) -> int:
+        return sum(k == kind for k, _ in self.asked)
+
+
+@pytest.fixture
+def claude(monkeypatch):
+    return Claude(monkeypatch)
+
+
+_videos: dict[int, bytes] = {}
+
+
+def _mp4(frames: int) -> bytes:
+    """약속한 꼴의 장면 영상(1080×1920 h264 30fps, 소리 없음). 밝은 초록이라 완성 영상에서 알아볼 수 있다."""
+    if frames not in _videos:
+        out = Path(get_settings().upload_dir) / f"fake-{frames}.mp4"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=0x00ff00:s=1080x1920:r=30",
+                        "-frames:v", str(frames), "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", str(out)], check=True)
+        _videos[frames] = out.read_bytes()
+        out.unlink()
+    return _videos[frames]
+
+
+def _sheet() -> bytes:
+    buffer = io.BytesIO()
+    Image.new("RGB", (2160, 1920), "navy").save(buffer, "JPEG")
+    return buffer.getvalue()
+
+
+class Program:
+    """가짜 노트북 프로그램: scripts/motion/README.md(#127)의 약속대로만 말한다."""
+
+    def __init__(self, client):
+        self.client, self.number, self.done = client, 0, []
+
+    def post(self, path: str, expect: int | None = 200, **kwargs):
+        response = self.client.post(f"/api/motion/agent/{path}", headers={**AUTH, **kwargs.pop("headers", {})}, **kwargs)
+        assert expect is None or response.status_code == expect, response.text
+        return response
+
+    def beat(self) -> None:
+        self.post("heartbeat", json={"protocol_version": 1, "state": "idle", "engine": "1", "renderer": "fake", "free_mb": 1, "job": None})
+
+    def claim(self, request_id: str = "") -> tuple[dict | None, str]:
+        self.number += 1
+        data = self.post("claim", json={"request_id": request_id or f"{self.number:032x}", "protocol_version": 1}).json()
+        return data["job"], data.get("claim_token", "")
+
+    def source(self, job, token, expect=200):
+        response = self.client.get(f"/api/motion/agent/source/{job['id']}", headers={**AUTH, "X-Claim-Token": token})
+        assert response.status_code == expect, response.text
+        return response
+
+    def send(self, job, token, expect: int = 200, body: bytes | None = None):
+        if body is None:
+            body = _sheet() if job["kind"] == "preview" else _mp4(recipes.frame_count(job["seconds"], job["fps"]))
+        kind = "image/jpeg" if job["kind"] == "preview" else "video/mp4"
+        return self.post(f"result/{job['id']}", expect, content=body, headers={
+            "X-Claim-Token": token, "Content-Type": kind, "X-Content-Sha256": hashlib.sha256(body).hexdigest(),
+            "X-Recipe-Hash": recipes.recipe_hash(job["recipe"])})
+
+    def fail(self, job, token, code: str, expect: int = 200):
+        return self.post(f"fail/{job['id']}", expect, json={"claim_token": token, "code": code, "detail": "시험"})
+
+    def draw(self) -> dict | None:
+        """일 하나를 처음부터 끝까지."""
+        job, token = self.claim()
+        if job is None:
+            return None
+        self.source(job, token)
+        assert self.post(f"progress/{job['id']}", json={"claim_token": token, "done": 1, "total": 2}).json() == {"cancel": False}
+        assert self.send(job, token).json() == {"accepted": True}
+        self.done.append((job["kind"], job["scene"]))
+        return job
+
+
+@pytest.fixture
+def program(client):
+    made = Program(client)
+    made.beat()
+    return made
+
+
+def _root() -> Path:
+    return Path(get_settings().upload_dir)
+
+
+def _make(client, count: int = 2, seconds: float = 1.0, card: bool = False, video: bool = False, **options) -> int:
+    """그림이 다 준비된 '그림·목소리 고르기' 편."""
+    with SessionLocal() as session:
+        owner = users.local_user(session)
+        texts = ["도랑을 따라\n빗물이 흘러요", "라면에서\n김이 올라와요", "아스팔트는\n층층이 쌓여요", "차들이\n달려요", "빛이 번져요", "잎이 흔들려요"]
+        kinds = [models.SF_ASSET_GEN_IMAGE] * count
+        if card:
+            kinds[1] = models.SF_ASSET_CARD
+        if video:
+            kinds[-1] = models.SF_ASSET_UPLOAD_VIDEO
+        sf = models.Shortform(owner_id=owner.id, seed="길", topic="길", title="길", status=models.SF_VOICE_WAIT, options=dict(options),
+                              topic_approved_at=now(), script_approved_at=now(), scenes=[
+                                  {"n": n, "text": texts[n - 1], "seconds": seconds, "visual": {"kind": kind, "text": "18년", "shot": "접사"}}
+                                  for n, kind in enumerate(kinds, start=1)])
+        session.add(sf)
+        session.flush()
+        folder = jobs.shortform_dir(sf.id)
+        folder.mkdir(parents=True, exist_ok=True)
+        for n, kind in enumerate(kinds, start=1):
+            path = folder / f"scene-{n}.png"
+            Image.new("RGB", (900, 1600), ("red", "orange", "purple", "blue", "white", "gray")[n - 1]).save(path)
+            if kind == models.SF_ASSET_UPLOAD_VIDEO:
+                path = folder / f"scene-{n}.mp4"
+                path.write_bytes(_mp4(30))
+            asset = models.ShortformAsset(scene_no=n, kind=kind, status=models.SF_ASSET_DONE, path=path.relative_to(_root()).as_posix(),
+                                          seconds=1.0 if kind == models.SF_ASSET_UPLOAD_VIDEO else 0.0)
+            sf.assets.append(asset)
+            session.flush()
+            if kind == models.SF_ASSET_CARD:
+                background = folder / f"bg-{n}.png"
+                Image.new("RGB", (900, 1600), "teal").save(background)
+                jobs.set_card_background(sf, asset.id, background.relative_to(_root()).as_posix())
+        session.commit()
+        return sf.id
+
+
+@pytest.fixture
+def steady(monkeypatch):
+    """장면 길이를 그대로 두는 목소리 걸음(목소리 없음). 길이는 시험이 정한다."""
+    lengths: dict[int, float] = {}
+    monkeypatch.setattr(jobs, "unvoiced_seconds", lambda scenes, clips: [lengths.get(int(s["n"]), s["seconds"]) for s in scenes])
+    return lengths
+
+
+def _get(client, shortform_id: int) -> dict:
+    response = client.get(f"/api/shortforms/{shortform_id}")
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _act(client, shortform_id: int, action: str, expect: int = 200, **data) -> dict:
+    sf = _get(client, shortform_id)
+    response = client.post(f"/api/shortforms/{shortform_id}/{action}", json={"base_updated_at": sf["updated_at"], **data})
+    assert response.status_code == expect, response.text
+    return response.json()
+
+
+def _start(client, shortform_id: int, **data) -> None:
+    """[영상 만들기] → 목소리 걸음까지."""
+    _act(client, shortform_id, "render", voice_mode="none", **data)
+    assert worker.process_shortform() is True
+
+
+def _rows(shortform_id: int) -> dict[int, models.ShortformMotion]:
+    with SessionLocal() as session:
+        run = motion.latest_run(session, shortform_id)
+        rows = {row.scene_no: row for row in motion.rows_of(session, run.id)} if run else {}
+        session.expunge_all()
+        return rows
+
+
+def _states(shortform_id: int) -> dict[int, str]:
+    return {n: row.status for n, row in _rows(shortform_id).items()}
+
+
+def _set_row(shortform_id: int, n: int, **fields) -> None:
+    with SessionLocal() as session:
+        row = session.get(models.ShortformMotion, _rows(shortform_id)[n].id)
+        for key, value in fields.items():
+            setattr(row, key, value)
+        session.commit()
+
+
+def _silence(seconds: float) -> None:
+    with SessionLocal() as session:
+        session.get(models.MotionAgentConnection, 1).last_seen_at = now() - timedelta(seconds=seconds)
+        session.commit()
+
+
+def _pump(program, shortform_id: int, limit: int = 60) -> None:
+    """프로그램과 워커를 번갈아 돌려 움직임 걸음을 끝낸다."""
+    for _ in range(limit):
+        with SessionLocal() as session:
+            if motion.open_run(session, shortform_id) is None:
+                return
+        while program.draw():
+            pass
+        worker.process_motion()
+    raise AssertionError(f"움직임이 끝나지 않음: {_states(shortform_id)}")
+
+
+def _fake_render(monkeypatch, dropped=()):
+    """ffmpeg 없이 렌더 걸음만(받은 RenderJob을 seen에)."""
+    seen = []
+
+    def render(data):
+        seen.append(data)
+        path = jobs.shortform_dir(data.shortform_id) / f"video-{len(seen)}.mp4"
+        path.write_bytes(b"x")
+        return sf_render.Rendered(path.relative_to(_root()).as_posix(), 2.0, None, list(dropped))
+
+    monkeypatch.setattr(jobs, "render_video", render)
+    return seen
+
+
+def _motion_files(shortform_id: int) -> set[str]:
+    return {p.relative_to(_root()).as_posix() for p in motion.folder(shortform_id).glob("*")}
+
+
+# ---------- 끝까지 ----------
+
+@needs_ffmpeg
+def test_whole_way_bad_preview_fixed_then_final_and_merged(client, program, claude, steady):
+    """레시피 → 나쁜 시험 그림 → 고침 → 최종 → 합치기(진짜 ffmpeg): 자막·카드 글자는 그대로, 그림 자리에 장면 영상."""
+    shortform_id = _make(client, 3, card=True, video=True)
+    claude.reviews[1] = [{"verdict": "fix", "score": 3, "problems": "물길이 도랑을 벗어남", "recipe": STEAM}]
+    _start(client, shortform_id)
+    assert _states(shortform_id) == {1: "plan", 2: "plan"}  # 올린 영상 조각(3)은 건너뜀
+    assert worker.process_shortform() is False  # 움직임이 끝날 때까지 렌더를 집지 않는다
+    sf = _get(client, shortform_id)
+    assert sf["status"] == "render_queued" and sf["status_label"] == "움직임 만드는 중 0/2" and sf["motion"]["eta_seconds"] > 0
+    assert client.get("/api/shortforms").json()[0]["status_label"] == "움직임 만드는 중 0/2"
+
+    assert worker.process_motion() is True  # 레시피
+    job, token = program.claim()
+    assert (job["kind"], job["width"], job["height"], job["fps"], job["seconds"]) == ("preview", 540, 960, 30, 1.0)
+    source = Image.open(io.BytesIO(program.source(job, token).content))
+    assert source.format == "JPEG" and source.width / source.height == pytest.approx(9 / 16, abs=0.002)
+    program.send(job, token)
+    _pump(program, shortform_id)
+    rows = _rows(shortform_id)
+    assert {n: row.status for n, row in rows.items()} == {1: "done", 2: "done"}
+    assert rows[1].recipe == recipes.normalize(STEAM) and rows[1].attempts == 2 and rows[2].attempts == 1
+    assert rows[1].history[0]["problems"] == "물길이 도랑을 벗어남"
+    assert "벗어남" in claude.asked[-1][1]  # 고친 뒤 다시 볼 때 앞의 까닭을 보여 준다
+    assert claude.count("plan") == 1  # 두 장면을 한 번에
+
+    assert worker.process_shortform() is True
+    sf = _get(client, shortform_id)
+    assert sf["status"] == "final_review" and not sf["error"], sf["error"]
+    assert [(s["n"], s["state"], s["label"]) for s in sf["motion"]["scenes"]] == [(1, "done", "김"), (2, "done", "흐르는 물")]
+    with SessionLocal() as session:
+        video = _root() / session.get(models.Shortform, shortform_id).video_path
+    for at, white in ((0.5, False), (1.5, True)):  # 두 장면 모두 초록 장면 영상이 보이고, 카드 장면엔 글자 층이 얹혀 있다
+        frame = _frame(video, at)
+        r, g, b = frame.getpixel((20, 1800))
+        assert g > 180 and r < 90 and b < 90
+        top = frame.crop((100, 300, 980, 900))
+        assert (top.convert("L").getextrema()[1] > 235) is white  # 초록은 150쯤
+    assert _motion_files(shortform_id) == {row.path for row in rows.values()}  # 시험 그림은 지웠다
+
+
+def _frame(video: Path, at: float) -> Image.Image:
+    data = subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-ss", str(at), "-i", str(video), "-frames:v", "1", "-f",
+                           "image2pipe", "-c:v", "png", "-"], capture_output=True, check=True).stdout
+    return Image.open(io.BytesIO(data)).convert("RGB")
+
+
+@needs_ffmpeg
+def test_motion_off_renders_exactly_like_before(client, program, claude, steady):
+    """움직임을 끄면 걸음 자체가 없고, 렌더에 주는 것도 만든 영상도 지금과 같다."""
+    shortform_id = _make(client, 2, card=True)
+    with SessionLocal() as session:
+        sf = session.get(models.Shortform, shortform_id)
+        before = jobs.RenderStep().prepare(session, sf)
+        session.commit()
+    path, _ = sf_render.render_job(before)
+    old = hashlib.md5(_raw(_root() / path)).hexdigest()
+    _start(client, shortform_id, motion=False)
+    assert _rows(shortform_id) == {} and claude.asked == []
+    assert worker.process_shortform() is True
+    with SessionLocal() as session:
+        sf = session.get(models.Shortform, shortform_id)
+        assert sf.status == "final_review" and sf.options["motion"] is False
+        assert hashlib.md5(_raw(_root() / sf.video_path)).hexdigest() == old
+    view = _get(client, shortform_id)["motion"]
+    assert view["on"] is False and view["scenes"] == []
+
+
+def _raw(video: Path) -> bytes:
+    return subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-i", str(video), "-map", "0:v", "-vf", "scale=270:480", "-f",
+                           "rawvideo", "-"], capture_output=True, check=True).stdout
+
+
+# ---------- 프로그램이 꺼짐·죽음·늦음 ----------
+
+def test_program_off_goes_straight_to_zoom(client, claude, steady, monkeypatch):
+    seen = _fake_render(monkeypatch)
+    shortform_id = _make(client, 2)
+    assert _get(client, shortform_id)["motion"] | {"on": True, "agent_online": False} == _get(client, shortform_id)["motion"]
+    _start(client, shortform_id)
+    assert _states(shortform_id) == {1: "failed", 2: "failed"} and claude.asked == []
+    assert worker.process_shortform() is True
+    assert seen[0].motions == {}
+    view = _get(client, shortform_id)["motion"]
+    assert "꺼져 있어 확대 방식" in view["note"] and {s["label"] for s in view["scenes"]} == {"확대 방식"}
+
+
+def test_program_dies_midway_job_requeued_then_gives_up(client, program, claude, steady, monkeypatch):
+    seen = _fake_render(monkeypatch)
+    shortform_id = _make(client, 2)
+    _start(client, shortform_id)
+    worker.process_motion()
+    job, token = program.claim()
+    _set_row(shortform_id, job["scene"], lease_at=now() - timedelta(seconds=motion.LEASE_SECONDS + 5))
+    worker.process_motion()
+    assert _states(shortform_id)[job["scene"]] == "preview_queued"  # 다시 대기로
+    program.send(job, token, 409)  # 늦게 살아난 프로그램의 결과는 버린다
+    assert _motion_files(shortform_id) == set()
+    again, token2 = program.claim()
+    assert again["id"] == job["id"] and token2 != token
+    _silence(motion.GIVE_UP_SECONDS + 5)  # 프로그램이 아예 꺼짐
+    worker.process_motion()
+    assert set(_states(shortform_id).values()) == {"failed"}
+    assert worker.process_shortform() is True and seen[0].motions == {}
+    assert "도중에 꺼져" in _get(client, shortform_id)["motion"]["note"]
+    program.send(again, token2, 409)
+
+
+def test_job_dying_three_times_falls_to_camera_then_zoom(client, program, claude, steady):
+    shortform_id = _make(client, 1)
+    _start(client, shortform_id)
+    worker.process_motion()
+    levels = []
+    for _ in range(20):
+        job, token = program.claim()
+        if job is None:
+            break
+        levels.append((job["kind"], bool(job["recipe"]["effects"])))
+        program.fail(job, token, "memory")
+    assert levels == [("preview", True)] * 3 + [("final", False)] * 3
+    assert _states(shortform_id) == {1: "failed"}
+    assert _get(client, shortform_id)["motion"]["working"] is False
+
+
+def test_same_claim_and_same_result_twice_count_once(client, program, claude, steady):
+    shortform_id = _make(client, 2)
+    _start(client, shortform_id)
+    worker.process_motion()
+    first, token = program.claim("a" * 32)
+    assert program.claim("a" * 32) == (first, token)  # 대답을 잃고 다시 보낸 claim
+    program.send(first, token)
+    files = _motion_files(shortform_id)
+    assert program.send(first, token).json() == {"accepted": True}  # 대답을 잃고 다시 보낸 결과
+    assert _motion_files(shortform_id) == files and _states(shortform_id)[first["scene"]] == "review"
+
+
+def test_wrong_files_are_refused_and_retried(client, program, claude, steady):
+    shortform_id = _make(client, 1)
+    _start(client, shortform_id)
+    worker.process_motion()
+    job, token = program.claim()
+    program.send(job, token, 422, body=b"not a picture")
+    assert _states(shortform_id) == {1: "preview_queued"} and _motion_files(shortform_id) == set()
+    program.draw()
+    worker.process_motion()
+    job, token = program.claim()
+    assert job["kind"] == "final"
+    if shutil.which("ffmpeg"):
+        program.send(job, token, 422, body=_mp4(12))  # 30프레임이어야 하는데 짧다
+        assert _states(shortform_id) == {1: "final_queued"}
+    response = program.post(f"result/{job['id']}", 409, content=b"x", headers={"X-Claim-Token": "b" * 64})
+    assert "필요 없어요" in response.json()["detail"]
+
+
+# ---------- 겹침: 되돌리기·그만두기·지우기·그림 바뀜 ----------
+
+@pytest.mark.parametrize("how", ["back", "cancel", "delete"])
+def test_leaving_drops_late_results_and_never_renders(client, program, claude, steady, how):
+    shortform_id = _make(client, 2)
+    _start(client, shortform_id)
+    worker.process_motion()
+    job, token = program.claim()
+    if how == "delete":
+        sf = _get(client, shortform_id)
+        assert client.delete(f"/api/shortforms/{shortform_id}").status_code == 204, sf
+    else:
+        _act(client, shortform_id, how, **({"to": "voice"} if how == "back" else {}))
+    if how != "delete":
+        assert program.post(f"progress/{job['id']}", json={"claim_token": token, "done": 1, "total": 9}).json() == {"cancel": True}
+    program.send(job, token, 409)
+    program.source(job, token, 409)
+    assert not motion.folder(shortform_id).exists() or _motion_files(shortform_id) == set()
+    asked = len(claude.asked)
+    worker.process_motion()
+    assert len(claude.asked) == asked and program.claim()[0] is None
+    assert worker.process_shortform() is False
+    with SessionLocal() as session:
+        assert motion.open_run(session, shortform_id) is None
+        if how == "delete":
+            assert session.scalar(select(models.ShortformMotion.id)) is None
+
+
+def test_going_back_while_claude_thinks_drops_the_answer(client, program, claude, steady):
+    shortform_id = _make(client, 1)
+    _start(client, shortform_id)
+    real = claude.ask
+
+    def ask(parts):
+        _act(client, shortform_id, "back", to="voice")
+        return real(parts)
+
+    writer._ask = ask  # claude fixture의 monkeypatch가 되돌린다
+    worker.process_motion()
+    assert _states(shortform_id) == {1: "plan"} and _get(client, shortform_id)["status"] == "voice_wait"
+    worker.process_motion()
+    assert _states(shortform_id) == {1: "failed"} and _get(client, shortform_id)["status"] == "voice_wait"
+
+
+@needs_ffmpeg
+def test_unchanged_scenes_are_reused_changed_picture_and_length_are_not(client, program, claude, steady, monkeypatch):
+    """그림·길이가 같으면 그대로, 길이만 바뀌면 통과한 레시피로 최종만, 그림이 바뀌면 처음부터."""
+    seen = _fake_render(monkeypatch)
+    shortform_id = _make(client, 3)
+    _start(client, shortform_id)
+    _pump(program, shortform_id)
+    worker.process_shortform()
+    first = _rows(shortform_id)
+    assert seen[0].motions == {n: (row.path, 1.0) for n, row in first.items()}
+    _act(client, shortform_id, "reopen-visual")
+    with SessionLocal() as session:  # 장면 3의 그림을 바꾼다
+        asset = jobs.live_assets(session.get(models.Shortform, shortform_id))[3]
+        new = jobs.shortform_dir(shortform_id) / "scene-3-new.png"
+        Image.new("RGB", (900, 1600), "pink").save(new)
+        asset.path = new.relative_to(_root()).as_posix()
+        session.commit()
+    steady[2] = 1.5
+    program.done.clear()
+    asked = len(claude.asked)
+    _start(client, shortform_id)
+    assert _states(shortform_id) == {1: "done", 2: "final_queued", 3: "plan"}
+    _pump(program, shortform_id)
+    assert sorted(program.done) == [("final", 2), ("final", 3), ("preview", 3)]
+    assert all("[장면 3]" in text and "[장면 1]" not in text for _, text in claude.asked[asked:])
+    worker.process_shortform()
+    rows = _rows(shortform_id)
+    assert rows[1].path == first[1].path and rows[2].recipe == first[2].recipe
+    assert _motion_files(shortform_id) == {row.path for row in rows.values()}  # 바뀐 장면의 예전 영상은 지웠다
+
+
+def test_picture_changed_under_a_finished_scene_is_not_merged(client, program, claude, steady, monkeypatch):
+    """만든 뒤 렌더 전에 그림이 바뀌었으면(손으로 DB를 고친 경우 등) 그 장면 영상은 쓰지 않는다."""
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("ffmpeg 없음")
+    seen = _fake_render(monkeypatch)
+    shortform_id = _make(client, 2)
+    _start(client, shortform_id)
+    _pump(program, shortform_id)
+    with SessionLocal() as session:
+        jobs.live_assets(session.get(models.Shortform, shortform_id))[1].path = "shortforms/other.png"
+        session.commit()
+    worker.process_shortform()
+    assert list(seen[0].motions) == [2]
+
+
+# ---------- Claude ----------
+
+def test_three_bad_previews_use_best_or_camera(client, program, claude, steady):
+    shortform_id = _make(client, 2)
+    fix = {"verdict": "fix", "problems": "너무 셈"}
+    claude.reviews[1] = [{**fix, "score": 4, "recipe": STEAM}, {**fix, "score": 7, "recipe": FLOW}, {**fix, "score": 5, "recipe": FLOW}]
+    claude.reviews[2] = [{**fix, "score": 2, "recipe": STEAM}] * 3
+    _start(client, shortform_id)
+    finals = {}
+    for _ in range(30):
+        worker.process_motion()
+        job, token = program.claim()
+        if job is None:
+            continue
+        if job["kind"] == "final":
+            finals[job["scene"]] = job["recipe"]
+            if len(finals) == 2:
+                break
+        else:
+            program.send(job, token)
+    assert finals[1] == recipes.normalize(STEAM)  # 7점짜리(두 번째 시험 그림)
+    assert finals[2]["effects"] == [] and "자연스럽지 않아" in _rows(shortform_id)[2].error
+    assert _rows(shortform_id)[1].attempts == 3
+
+
+@pytest.mark.parametrize("error", [claude_code.ClaudeLimitError("한도에 걸렸어요."), claude_code.ClaudeLoginError("로그인이 풀렸어요.")])
+def test_claude_limit_or_login_uses_zoom_and_keeps_queue(client, program, claude, steady, monkeypatch, error):
+    seen = _fake_render(monkeypatch)
+    shortform_id = _make(client, 2)
+    _start(client, shortform_id)
+    claude.error = error
+    worker.process_motion()
+    assert set(_states(shortform_id).values()) == {"failed"} and len(claude.asked) == 1
+    assert worker.process_one() is True  # 멈추지 않고 바로 렌더
+    sf = _get(client, shortform_id)
+    assert sf["status"] == "final_review" and str(error) in sf["motion"]["note"] and seen[0].motions == {}
+
+
+def test_claude_crash_twice_uses_camera_only(client, program, claude, steady):
+    shortform_id = _make(client, 1)
+    _start(client, shortform_id)
+    claude.error = RuntimeError("끊김")
+    worker.process_motion()
+    assert _states(shortform_id) == {1: "plan"}
+    worker.process_motion()
+    row = _rows(shortform_id)[1]
+    assert (row.status, row.level) == ("final_queued", "camera") and len(claude.asked) == 2
+
+
+def test_broken_recipe_is_asked_again_with_reason_then_salvaged(client, program, claude, steady):
+    broken = {**FLOW, "effects": [*FLOW["effects"], {"type": "tornado"}]}
+    claude.recipes[1] = [broken, broken]
+    shortform_id = _make(client, 1)
+    _start(client, shortform_id)
+    worker.process_motion()
+    assert _states(shortform_id) == {1: "plan"}
+    worker.process_motion()
+    assert "tornado" in claude.asked[-1][1]
+    assert _rows(shortform_id)[1].recipe == recipes.normalize(FLOW)  # 틀린 효과만 뺐다
+
+
+def test_glsl_failure_goes_back_to_claude(client, program, claude, steady):
+    shortform_id = _make(client, 1)
+    claude.reviews[1] = [{"verdict": "drop", "drop": ["flow"], "score": 0}]
+    _start(client, shortform_id)
+    worker.process_motion()
+    job, token = program.claim()
+    program.fail(job, token, "glsl")
+    assert _states(shortform_id) == {1: "review"}
+    worker.process_motion()
+    assert "시험 그림을 그리지 못했습니다" in claude.asked[-1][1] and "glsl" in claude.asked[-1][1]
+    row = _rows(shortform_id)[1]
+    assert (row.status, row.level) == ("final_queued", "camera")
+
+
+def test_time_limit_finishes_with_camera_then_zoom(client, program, claude, steady):
+    shortform_id = _make(client, 2)
+    _start(client, shortform_id)
+
+    def older(minutes):
+        with SessionLocal() as session:
+            motion.open_run(session, shortform_id).started_at = now() - timedelta(minutes=minutes)
+            session.commit()
+
+    older(get_settings().shortform_motion_budget_minutes + 1)
+    worker.process_motion()
+    assert {row.level for row in _rows(shortform_id).values()} == {"camera"} and claude.asked == []
+    older(get_settings().shortform_motion_budget_minutes + motion.HARD_EXTRA_SECONDS // 60 + 1)
+    worker.process_motion()
+    assert set(_states(shortform_id).values()) == {"failed"}
+
+
+def test_render_is_not_blocked_forever_if_sweep_breaks(client, program, claude, steady, monkeypatch):
+    seen = _fake_render(monkeypatch)
+    shortform_id = _make(client, 1)
+    _start(client, shortform_id)
+    monkeypatch.setattr(motion, "sweep", lambda session: 1 / 0)
+    assert worker.process_motion() is False and worker.process_shortform() is False
+    with SessionLocal() as session:
+        motion.open_run(session, shortform_id).started_at = now() - timedelta(hours=9)
+        session.commit()
+    assert worker.process_shortform() is True and seen[0].motions == {}
+    with SessionLocal() as session:
+        assert motion.open_run(session, shortform_id) is None
+
+
+# ---------- 영상 확인: 다시·빼기, 견본, 정리 ----------
+
+@needs_ffmpeg
+def test_redo_and_off_from_final_review(client, program, claude, steady, monkeypatch):
+    seen = _fake_render(monkeypatch)
+    shortform_id = _make(client, 3)
+    _start(client, shortform_id)
+    _pump(program, shortform_id)
+    worker.process_shortform()
+    before = _rows(shortform_id)
+    _act(client, shortform_id, "motion", 409)  # 고른 장면 없음
+    _act(client, shortform_id, "motion", 409, redo=[9])
+    program.done.clear()
+    asked = len(claude.asked)
+    claude.recipes[1] = STEAM
+    sf = _act(client, shortform_id, "motion", redo=[1], off=[2])
+    assert sf["status"] == "render_queued" and _states(shortform_id) == {1: "plan", 2: "off", 3: "done"}
+    _pump(program, shortform_id)
+    assert set(program.done) == {("preview", 1), ("final", 1)}
+    assert "사용자가 완성 영상에서 보고" in claude.asked[asked][1] and "[나쁜 예" in claude.asked[asked][1]
+    worker.process_shortform()
+    assert set(seen[-1].motions) == {1, 3} and seen[-1].motions[3][0] == before[3].path
+    assert _get(client, shortform_id)["status"] == "final_review"
+    assert _motion_files(shortform_id) == {row.path for row in _rows(shortform_id).values() if row.path}
+
+    # 다음 [영상 만들기]에서도 뺀 장면은 뺀 채로
+    _act(client, shortform_id, "reopen-visual")
+    _start(client, shortform_id)
+    assert _states(shortform_id) == {1: "done", 2: "off", 3: "done"}
+    worker.process_shortform()
+
+    _silence(motion.ONLINE_SECONDS + 5)
+    assert "꺼져 있어" in _act(client, shortform_id, "motion", 409, redo=[1])["detail"]
+    _act(client, shortform_id, "motion", off=[1])  # 빼기는 꺼져 있어도 된다
+    worker.process_shortform()
+    assert set(seen[-1].motions) == {3}
+
+    _act(client, shortform_id, "approve-final")  # 완성하면 장면 영상은 지우고 기록만 남긴다
+    assert _motion_files(shortform_id) == set()
+    assert [s["label"] for s in _get(client, shortform_id)["motion"]["scenes"]] == ["움직임 뺌", "움직임 뺌", "흐르는 물"]
+    _act(client, shortform_id, "motion", 409, off=[3])
+
+
+def test_samples_are_picked_by_picture_words(client):
+    with SessionLocal() as session:
+        for words, recipe, good in (("도랑 빗물", FLOW, True), ("라면 그릇", STEAM, True), ("도랑 하수구", {**FLOW, "parallax": 0.9}, False)):
+            clean = recipes.normalize(recipe)
+            motion.remember(session, models.ShortformMotion(level="recipe", recipe=clean, recipe_hash=recipes.recipe_hash(clean),
+                                                            picture=words, text=""), good)
+        session.commit()
+        found = motion.samples_for(session, ["도랑을 따라 흐르는 물"])
+        assert found["good"][0]["picture"] == "도랑 빗물" and [s["picture"] for s in found["bad"]] == ["도랑 하수구"]
+        assert motion.samples_for(session, ["라면 가게"])["bad"] == []
+
+
+def test_disk_cap_drops_oldest_files_but_not_busy_ones(client, monkeypatch):
+    ids = [_make(client, 1), _make(client, 1)]
+    paths = []
+    with SessionLocal() as session:
+        for index, shortform_id in enumerate(ids):
+            run = models.ShortformMotionRun(shortform_id=shortform_id, started_at=now(), finished_at=now())
+            session.add(run)
+            session.flush()
+            path = motion.folder(shortform_id) / "final-1.mp4"
+            path.parent.mkdir(parents=True)
+            path.write_bytes(b"0" * 800_000)
+            paths.append(path)
+            session.add(models.ShortformMotion(run_id=run.id, shortform_id=shortform_id, scene_no=1, status="done", source_path="x",
+                                               path=path.relative_to(_root()).as_posix()))
+        session.get(models.Shortform, ids[0]).status = models.SF_RENDER_QUEUED
+        session.commit()
+        monkeypatch.setattr(get_settings(), "shortform_motion_disk_mb", 1)
+        assert motion.clean_disk(session, force=True) == 1
+        assert paths[0].exists() and not paths[1].exists()
+    assert _rows(ids[1])[1].path == ""
+
+
+def test_choice_is_remembered_for_the_next_one(client, program, claude, steady):
+    first = _make(client, 1)
+    assert _get(client, first)["motion"]["on"] is True
+    _start(client, first, motion=False)
+    second = _make(client, 1)
+    assert _get(client, second)["motion"]["on"] is False
+    _start(client, second)  # 고르지 않으면 지난 선택
+    assert _rows(second) == {}
+
+
+def test_wide_picture_is_skipped(client, program, claude, steady):
+    shortform_id = _make(client, 2)
+    Image.new("RGB", (1600, 900), "red").save(jobs.shortform_dir(shortform_id) / "scene-1.png")
+    _start(client, shortform_id)
+    assert list(_states(shortform_id)) == [2]
+
+
+# ---------- 렌더 실패 ----------
+
+def test_render_failure_drops_motion_and_still_finishes(client, monkeypatch, tmp_path):
+    from app.clips import render as clip_render
+    from app.clips import style_explain
+
+    shortform_id = _make(client, 2)
+    with SessionLocal() as session:
+        data = jobs.RenderStep().prepare(session, session.get(models.Shortform, shortform_id))
+        session.commit()
+    data.motions = {1: ("a.mp4", 1.0), 2: ("b.mp4", 1.0)}
+    monkeypatch.setattr(sf_render, "motion_input", lambda d, v, w, n, i, s: tmp_path / "x.mp4" if n in d.motions else None)
+    monkeypatch.setattr(sf_render, "plan_marks", lambda *a, **k: {"planned": 0, "reused": 0, "failed": 0, "marks": 0})
+    calls = []
+
+    def render(inputs, title, out, workdir, look, **kwargs):
+        calls.append([item.video for item in inputs])
+        if len(calls) == 1:
+            (workdir / style_explain.LAST_SEGMENT).write_text(json.dumps({"index": 1, "marks": 0}))
+        if len(calls) < 3:
+            raise clip_render.RenderError("ffmpeg 오류 (원문: bad)")
+        Path(out).write_bytes(b"x")
+        return clip_render.RenderResult(path=Path(out), seconds=2.0, bytes=1, elapsed=0.1, peak_mb=0.0)
+
+    monkeypatch.setattr(clip_render, "render", render)
+    result = sf_render.render_job(data)
+    assert calls == [[True, True], [True, False], [False, False]] and result.dropped == [1, 2]
+
+
+# ---------- 지시문·검사기 ----------
+
+def test_prompts_show_picture_and_grid_and_wrap_text():
+    buffer = io.BytesIO()
+    Image.new("RGB", (900, 1600), "gray").save(buffer, "JPEG")
+    parts = writer.plan_parts([writer.PlanItem(3, "빗물이 >> 흘러요", 4.0, buffer.getvalue(), "접사")])
+    assert [type(p) for p in parts] == [str, str, bytes, bytes, str] and parts[2] != parts[3]
+    assert "흘러요" in parts[1] and parts[1].count(">>") == 1 and "접사" in parts[1]
+    assert "flow" in parts[0] and "좋은 예" in parts[0]
+    for sample in writer.EXAMPLES:
+        assert recipes.check(sample["recipe"])[0] is not None, sample["picture"]
+    assert set(writer.LABELS) == set(recipes.EFFECTS)
+
+
+def test_recipe_checker_is_the_engines_file():
+    """그리는 프로그램(scripts/motion/recipe.py, #127)과 한 글자도 다르지 않은 사본인지. 이미지에는 scripts/가 없어 저장소에서만."""
+    original = Path(__file__).resolve().parents[2] / "scripts" / "motion" / "recipe.py"
+    if not original.is_file():
+        pytest.skip("scripts/motion/recipe.py가 아직 없음(#127)")
+    assert Path(recipes.__file__).read_bytes() == original.read_bytes()

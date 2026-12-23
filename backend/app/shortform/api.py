@@ -29,7 +29,7 @@ from app.config import get_settings
 from app.db import get_session
 from app.routes_common import _check_not_stale, _scope_filter, logger
 from app.schemas import OwnerOut
-from app.shortform import accent, assets, budget, cards, description, jobs, limits, narration, providers, review, states, voice
+from app.shortform import accent, assets, budget, cards, description, jobs, limits, motion, narration, providers, review, states, voice
 
 router = APIRouter(prefix="/api")
 
@@ -82,6 +82,13 @@ class TopicApprove(Action):
 class RenderRequest(Action):
     """[영상 만들기]: 목소리 방식(upload = 올린 파일, ai = AI 음성, none = 목소리 없이 자막만)."""
     voice_mode: Literal["upload", "ai", "none"] = "upload"
+    motion: bool | None = None  # [그림에 움직임 넣기](이슈 #128). 안 보내면 지난 선택(처음은 켬)
+
+
+class MotionRequest(Action):
+    """영상 확인에서 장면마다 [움직임 다시](redo)·[움직임 빼기](off). 여러 장면을 한 번에 골라 영상을 한 번만 다시 만든다."""
+    redo: list[int] = Field(default_factory=list, max_length=60)
+    off: list[int] = Field(default_factory=list, max_length=60)
 
 
 class MuseVoiceRequest(Action):
@@ -175,6 +182,7 @@ class ShortformOut(BaseModel):
     muse_voice: dict | None = None
     # 목소리 먼저(12-23 #122, 한 편 보기에서 주인에게만): narration.view
     narration: dict | None = None
+    motion: dict | None = None  # 그림 움직임(이슈 #128, 한 편 보기에만): motion.view
 
 
 class UsageOut(BaseModel):
@@ -199,11 +207,13 @@ def _asset_out(sf: models.Shortform, asset: models.ShortformAsset) -> AssetOut:
 
 
 def shortform_out(sf: models.Shortform, user: models.User, muse_voice: dict | None = None,
-                  narration_view: dict | None = None) -> ShortformOut:
+                  narration_view: dict | None = None, motion_view: dict | None = None,
+                  moving: dict | None = None) -> ShortformOut:
     owner = sf.owner
+    label = f"움직임 만드는 중 {moving['done']}/{moving['total']}" if moving else states.label(sf.status)
     mine = sf.owner_id == user.id
     return ShortformOut(
-        id=sf.id, status=sf.status, status_label=states.label(sf.status), next_action=states.NEXT_ACTION.get(sf.status, ""),
+        id=sf.id, status=sf.status, status_label=label, next_action=states.NEXT_ACTION.get(sf.status, ""),
         working=sf.status in states.QUEUED or sf.status in states.WORKING, error=sf.error, seed=sf.seed,
         candidates=list(sf.candidates or []), topic=sf.topic, title=sf.title, angle=sf.angle,
         target_seconds=sf.target_seconds, research=dict(sf.research or {}), scenes=accent.with_accents(sf.scenes), accents=accent.palette_out(),
@@ -217,6 +227,7 @@ def shortform_out(sf: models.Shortform, user: models.User, muse_voice: dict | No
         cost_estimate_krw=sf.cost_estimate_krw, cost_usd=sf.cost_usd,
         owner=OwnerOut(id=owner.id, display_name=owner.display_name) if owner else None, can_edit=mine,
         created_at=sf.created_at, updated_at=sf.updated_at, muse_voice=muse_voice, narration=narration_view,
+        motion=motion_view,
     )
 
 
@@ -228,9 +239,10 @@ def _fresh(session: Session, shortform_id: int, user: models.User) -> ShortformO
     session.expire_all()
     sf = session.scalars(_query().where(models.Shortform.id == shortform_id)).one()
     # 뮤즈 목소리 칸은 주인에게만(요청·메모는 주인 것: 다른 사람에게는 보이지 않는다)
+    moving = dict(motion_view=motion.view(session, sf), moving=motion.progress(session, sf))
     if sf.owner_id != user.id:
-        return shortform_out(sf, user)
-    return shortform_out(sf, user, muse.shortform_voice_view(session, sf), narration.view(session, sf))
+        return shortform_out(sf, user, **moving)
+    return shortform_out(sf, user, muse.shortform_voice_view(session, sf), narration.view(session, sf), **moving)
 
 
 def _get(shortform_id: int, session: Session, user: models.User, *, write: bool = True) -> models.Shortform:
@@ -304,7 +316,7 @@ def list_shortforms(
     session: Session = Depends(get_session), user: models.User = Depends(current_user),
 ) -> list[ShortformOut]:
     query = _query().where(_scope_filter(models.Shortform, scope, user)).order_by(models.Shortform.id.desc())
-    return [shortform_out(sf, user) for sf in session.scalars(query)]
+    return [shortform_out(sf, user, moving=motion.progress(session, sf)) for sf in session.scalars(query)]
 
 
 @router.post("/shortforms", status_code=201, response_model=ShortformOut)
@@ -345,6 +357,7 @@ def delete_shortform(shortform_id: int, session: Session = Depends(get_session),
     if sf.status in states.WORKING:
         raise HTTPException(409, f"지금 상태({states.label(sf.status)})에서는 지울 수 없어요. 그만둔 뒤 지워 주세요")
     budget.record_deleted(session, sf)
+    motion.forget_shortform(session, sf.id)
     muse_ids = muse.drop_requests(session, muse.shortform_requests(session, sf.id), user.id)  # 뮤즈 목소리 요청·결과도
     session.delete(sf)
     session.commit()
@@ -546,6 +559,7 @@ def request_render(shortform_id: int, data: RenderRequest, session: Session = De
         raise HTTPException(409, "목소리 파일을 먼저 올려 주세요")
     options = dict(sf.options or {})
     options["voice"] = {**(options.get("voice") or {}), "mode": data.voice_mode}
+    options[motion.OPTION_KEY] = motion.default_on(session, sf) if data.motion is None else data.motion
     sf.options = options
     _move(sf, models.SF_VOICE_QUEUED)
     sf.error = ""
@@ -645,7 +659,24 @@ def approve_final(shortform_id: int, data: Action, session: Session = Depends(ge
     except states.StateError as exc:
         raise HTTPException(409, str(exc))
     sf.error = ""
-    return _commit(session, sf, user, "final_approved")
+    return _commit_files(session, sf, user, "final_approved", motion.drop_files(session, sf))  # 완성본은 다시 만들지 않는다
+
+
+@router.post("/shortforms/{shortform_id}/motion", response_model=ShortformOut)
+def change_motion(shortform_id: int, data: MotionRequest, session: Session = Depends(get_session),
+                  user: models.User = Depends(current_user)) -> ShortformOut:
+    """영상 확인에서 고른 장면의 움직임을 다시 만들거나 빼고 영상을 다시 만든다(이슈 #128). 목소리·자막 시간은 그대로라 목소리 걸음을
+    거치지 않는다(돈 드는 호출 없음). 영상 확인이 아니거나, 움직임을 넣을 수 없는 장면이거나, 다시 만들 프로그램이 꺼져 있으면 409."""
+    sf = _for_action(shortform_id, data, session, user)
+    if sf.status != models.SF_FINAL_REVIEW:
+        raise HTTPException(409, assets.edit_refusal(sf) or "영상 확인에서만 움직임을 바꿀 수 있어요")
+    reason = motion.change(session, sf, sorted(set(data.redo)), sorted(set(data.off)))
+    if reason:
+        raise HTTPException(409, reason)
+    _move(sf, models.SF_RENDER_QUEUED)
+    sf.error = ""
+    motion.begin(session, sf, only=set(data.redo))
+    return _commit(session, sf, user, "motion_changed")
 
 
 # ---------- 뮤즈 목소리(12-21 #95) ----------
@@ -715,7 +746,7 @@ def cancel_shortform(shortform_id: int, data: Action, session: Session = Depends
     sf = _for_action(shortform_id, data, session, user)
     _move(sf, models.SF_CANCELLED)
     _drop_pending_assets(sf)
-    return _commit(session, sf, user, "cancelled")
+    return _commit_files(session, sf, user, "cancelled", motion.drop_files(session, sf))
 
 
 def _drop_pending_assets(sf: models.Shortform) -> None:

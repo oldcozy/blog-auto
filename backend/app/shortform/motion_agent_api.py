@@ -1,0 +1,191 @@
+"""움직임 프로그램(서버 노트북 scripts/motion_agent.py, 이슈 #127)용 API: /api/motion/agent/*. 화면은 부르지 않는다.
+
+- 인증은 체험단 연결기와 같은 토큰(agent_common.authenticate_agent, 라우터에서 한 번에). 맡은 뒤의 요청은 맡김 표시(claim_token,
+  본문 또는 X-Claim-Token)가 맞아야 하고, 그 일이 이제 필요 없으면(숏폼이 바뀜·그만둠·다시 맡김) 409로 답한다: 프로그램은 버리면 된다.
+- 모양은 scripts/motion/README.md(#127)와 같다. 두 쪽이 함께 바뀌어야 한다.
+- 결과 파일은 shortforms/<id>/motion/에 .part로 받아 검사한 뒤 이름을 바꾸고, 붙이지 못하면(낡은 결과) 바로 지운다.
+"""
+
+import hashlib
+import logging
+import subprocess
+import uuid
+from pathlib import Path
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from fastapi.responses import Response
+from PIL import Image
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
+
+from app import drawing, models
+from app.agent_claims import ClaimInput, request_of, token_for
+from app.agent_common import authenticate_agent
+from app.clips import media
+from app.clips import motion_recipe as recipes
+from app.clips.render import FPS, HEIGHT, WIDTH
+from app.db import SessionLocal, get_session
+from app.shortform import motion
+
+logger = logging.getLogger("app")
+router = APIRouter(prefix="/api/motion/agent", dependencies=[Depends(authenticate_agent)])
+
+MAX_BYTES = {"preview": 20 * 1024 * 1024, "final": 250 * 1024 * 1024}
+GONE = "이 일은 이제 필요 없어요"
+# 같은 레시피로 다시 시켜도 같은 실패(Claude가 고칠 것). 나머지(source·memory·engine)는 프로그램 쪽이라 다시 준다
+RECIPE_FAULTS = ("recipe", "glsl", "slow", "blank")
+
+
+class Heartbeat(BaseModel):
+    protocol_version: int = 1
+    engine: str = Field(default="", max_length=200)
+
+
+class Claimed(BaseModel):
+    claim_token: str = Field(max_length=64)
+
+
+class Progress(Claimed):
+    done: int = 0
+    total: int = 0
+
+
+class Failure(Claimed):
+    code: str = Field(default="engine", max_length=20)
+    detail: str = Field(default="", max_length=8000)
+
+
+@router.post("/heartbeat")
+def heartbeat(data: Heartbeat, session: Session = Depends(get_session)) -> dict:
+    motion.touch(session, data.engine[:40])
+    return {"ok": True}
+
+
+@router.post("/claim")
+def claim(data: ClaimInput, session: Session = Depends(get_session)) -> dict:
+    motion.touch(session)
+    token = token_for("motion", request_of(data))
+    job = motion.claim(session, token)
+    return {"job": job, "claim_token": token if job else ""}
+
+
+@router.get("/source/{job_id}")
+def source(job_id: int, x_claim_token: str = Header(default=""), session: Session = Depends(get_session)) -> Response:
+    """움직일 그림(9:16 JPEG). 레시피 좌표는 이 그림 기준이고 Claude도 같은 그림을 봤다."""
+    if not motion.renew(session, job_id, x_claim_token):
+        raise HTTPException(409, GONE)
+    row = session.get(models.ShortformMotion, job_id)
+    try:
+        data = motion.source_jpeg(row.source_path, row.card)
+    except drawing.PHOTO_ERRORS as exc:
+        raise HTTPException(422, f"그림을 열지 못했어요({type(exc).__name__})")
+    return Response(data, media_type="image/jpeg")
+
+
+@router.post("/progress/{job_id}")
+def progress(job_id: int, data: Progress, session: Session = Depends(get_session)) -> dict:
+    motion.touch(session)
+    return {"cancel": not motion.renew(session, job_id, data.claim_token)}
+
+
+@router.post("/fail/{job_id}")
+def fail(job_id: int, data: Failure, session: Session = Depends(get_session)) -> dict:
+    motion.touch(session)
+    if not motion.refuse(session, job_id, data.claim_token, f"{data.code}: {data.detail}", data.code not in RECIPE_FAULTS):
+        raise HTTPException(409, GONE)
+    return {"ok": True}
+
+
+def _expected(job_id: int, token: str) -> tuple[str, Path, float] | str:
+    """받기 전에: ("preview"|"final", 받을 폴더, 장면 길이) 또는 "again"·"stale"."""
+    with SessionLocal() as session:
+        motion.touch(session)
+        row = session.get(models.ShortformMotion, job_id)
+        if row is not None and token and row.done_token == token:
+            return "again"
+        if not motion.renew(session, job_id, token):
+            return "stale"
+        row = session.get(models.ShortformMotion, job_id)
+        return "preview" if row.status == models.MOTION_PREVIEW_RUNNING else "final", motion.folder(row.shortform_id), row.seconds
+
+
+def _problem(kind: str, path: Path, seconds: float) -> str:
+    """받은 파일이 약속과 다르면 까닭."""
+    if kind == "preview":
+        try:
+            with Image.open(path) as image:
+                if image.format != "JPEG" or image.size != (WIDTH * 2, HEIGHT):
+                    return f"시험 그림이 {WIDTH * 2}×{HEIGHT} jpg가 아니에요"
+                image.load()
+        except drawing.PHOTO_ERRORS:
+            return "시험 그림을 열 수 없어요"
+        return ""
+    try:
+        info = media.probe(path)
+    except (media.ConvertError, OSError, ValueError, subprocess.TimeoutExpired):
+        return "장면 영상을 읽을 수 없어요"
+    if info.codec != "h264" or (info.width, info.height) != (WIDTH, HEIGHT) or abs(info.fps - FPS) > 0.01:
+        return f"장면 영상이 h264 {WIDTH}×{HEIGHT} {FPS}fps가 아니에요({info.codec} {info.width}×{info.height} {info.fps}fps)"
+    frames = recipes.frame_count(seconds, FPS)
+    if abs(info.seconds * FPS - frames) > 1.0:
+        return f"장면 영상 길이가 달라요({info.seconds:.2f}초, {frames}프레임이어야 함)"
+    return ""
+
+
+def _keep(job_id: int, token: str, kind: str, part: Path, seconds: float) -> str:
+    """검사한 뒤 제 이름으로 바꿔 장면에 붙인다. 붙지 않으면 파일을 지운다."""
+    problem = _problem(kind, part, seconds)
+    if problem:
+        part.unlink(missing_ok=True)
+        with SessionLocal() as session:
+            motion.refuse(session, job_id, token, problem, program=True)
+        return problem
+    path = part.with_suffix("")
+    part.replace(path)
+    relative = path.relative_to(motion.absolute("")).as_posix()
+    try:
+        with SessionLocal() as session:
+            outcome = motion.accept(session, job_id, token, relative)
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+    if outcome != "accepted":
+        path.unlink(missing_ok=True)
+    return outcome
+
+
+@router.post("/result/{job_id}")
+async def result(job_id: int, request: Request, x_claim_token: str = Header(default=""),
+                 x_content_sha256: str = Header(default="")) -> dict:
+    """결과 파일 그대로(preview jpg, final mp4). 같은 결과를 두 번 보내도 한 번만 붙인다."""
+    expected = await run_in_threadpool(_expected, job_id, x_claim_token)
+    if expected == "again":
+        return {"accepted": True}
+    if expected == "stale":
+        raise HTTPException(409, GONE)
+    kind, folder, seconds = expected
+    folder.mkdir(parents=True, exist_ok=True)
+    suffix = "jpg" if kind == "preview" else "mp4"
+    part = folder / f"{kind}-{job_id}-{uuid.uuid4().hex[:12]}.{suffix}.part"
+    size, digest = 0, hashlib.sha256()
+    try:
+        with open(part, "wb") as out:
+            async for chunk in request.stream():
+                size += len(chunk)
+                if size > MAX_BYTES[kind]:
+                    raise HTTPException(413, "결과 파일이 너무 커요")
+                digest.update(chunk)
+                await run_in_threadpool(out.write, chunk)
+        if not size or (x_content_sha256 and digest.hexdigest() != x_content_sha256.strip().lower()):
+            raise HTTPException(400, "결과 파일이 덜 왔어요. 다시 보내 주세요")
+    except BaseException:
+        part.unlink(missing_ok=True)
+        raise
+    outcome = await run_in_threadpool(_keep, job_id, x_claim_token, kind, part, seconds)
+    if outcome in ("accepted", "again"):
+        return {"accepted": True}
+    if outcome == "stale":
+        raise HTTPException(409, GONE)
+    logger.warning(f"motion result refused: {outcome}", extra={"job_id": f"motion-{job_id}", "stage": "shortform_motion"})
+    raise HTTPException(422, outcome)
