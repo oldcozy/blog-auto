@@ -32,6 +32,8 @@ SCENES = [
 
 @pytest.fixture
 def sf_env(env):  # noqa: F811
+    # 다른 테스트가 남긴 그림까지 세지 않게(파일이 남지 않았는지 보는 테스트가 있다)
+    shutil.rmtree(Path(get_settings().upload_dir) / "shortforms", ignore_errors=True)
     yield env
     with SessionLocal() as session:
         session.execute(delete(models.MuseRequest))
