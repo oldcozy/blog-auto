@@ -427,7 +427,8 @@ def approve_script(shortform_id: int, data: ScriptApprove, session: Session = De
     except states.StateError as exc:
         raise HTTPException(409, str(exc))
     sf.error = ""
-    if data.muse_narration is not None:  # 고른 것을 남긴다(다음 편의 기본값)
+    # 고른 것을 남긴다(다음 편의 기본값). 이미 목소리가 있어 저절로 꺼 둔 체크를 그대로 둔 것은 고른 것으로 세지 않는다
+    if data.muse_narration is not None and (data.muse_narration or not narration.voice_in_place(session, sf)):
         sf.options = {**(sf.options or {}), narration.AUTO_KEY: data.muse_narration}
     out = _commit(session, sf, user, "script_approved")
     return _narration_after_approve(shortform_id, session, user) if data.muse_narration else out

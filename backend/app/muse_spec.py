@@ -449,9 +449,12 @@ def voice_feed_fields(spec: dict, request_id: int, sign) -> dict:
 NARRATION_OUTPUTS = ["narration"]
 NARRATION_FORMATS = ["m4a", "mp3", "wav", "mp4"]  # mp4는 소리 트랙이 든 것(뮤즈가 소리만 내보내지 못할 때)
 NARRATION_MAX_ATTEMPTS = 3  # 첫 부탁 + 자동 다시 부탁 2번
-NARRATION_LIMIT_SECONDS = 60.0  # 숏폼 전체 상한(app/shortform/limits.TOTAL_MAX와 같은 값, 시험으로 고정)
-NARRATION_FAST = 7.0  # 바라는 길이 범위: 이보다 빨리(초당 음절) 읽으면 최소 길이
-NARRATION_SLOW = 4.5  # 이보다 천천히 읽으면 최대 길이(장면 사이 쉼 NARRATION_SCENE_PAUSE를 더한다)
+# 받을 수 있는 가장 긴 소리(app/muse_results.MAX_SECONDS와 같은 값, 시험으로 고정). 숏폼 목표 60초는 넣지 않는다: 대본이 길면
+# 자연스럽게 읽어도 60초를 넘는데, 60초를 적으면 뮤즈가 서두르거나 못 지킬 부탁이 된다(12-23 [메인])
+NARRATION_LIMIT_SECONDS = 120.0
+NARRATION_FAST = 7.0  # 자연스러운 빠르기 범위(초당 음절): 이보다 빨리 읽으면 최소 길이
+NARRATION_SLOW = 5.5  # 이보다 천천히 읽으면 최대 길이(장면 사이 쉼 NARRATION_SCENE_PAUSE를 더한다)
+NARRATION_PACE = 6.0  # 맡기기 전 화면의 "자연스럽게 읽으면 약 N초"
 NARRATION_SCENE_PAUSE = 0.4
 NARRATION_INSTRUCTIONS = (
     "영상은 없어요. script를 한 사람이 한 번에 이어 읽은 소리 파일 하나만 narration 칸으로 올려 주세요. "
@@ -462,11 +465,13 @@ NARRATION_READING = [
     "장면(scenes) 사이에는 짧게 쉬어 주세요(0.3~0.6초쯤). 문장 중간에서는 길게 쉬지 마세요.",
     "배경 음악·효과음 없이 목소리만 넣어 주세요.",
     "숫자·연도·단위는 읽는 방식대로 풀어 읽되 낱말은 바꾸지 마세요.",
-    "전체 길이는 total_seconds의 min~max 안이 좋고, limit(60초)를 넘지 않게 해 주세요.",
+    "total_seconds의 min~max는 이 대본을 자연스럽게 읽었을 때의 길이예요. 조금 벗어나도 괜찮으니 맞추려고 서두르지 마세요.",
 ]
 
 
 _NUMBER = re.compile(r"\d[\d,]*(?:\.\d+)?")
+_LATIN = re.compile(r"[A-Za-z]+")
+_VOWELS = re.compile(r"[aeiouy]+")
 
 
 def _number_syllables(raw: str) -> int:
@@ -484,20 +489,36 @@ def _number_syllables(raw: str) -> int:
     return count + (1 + len(decimals) if decimals else 0)
 
 
+def _latin_syllables(word: str) -> int:
+    """영문 낱말을 읽는 음절 수(대략): 대문자 약자(USB)는 글자마다, 그 밖은 모음 묶음 수와 글자 수/2.5 가운데 큰 것."""
+    if len(word) > 1 and word.isupper():
+        return len(word)
+    return max(len(_VOWELS.findall(word.lower())), round(len(word) / 2.5), 1)
+
+
 def reading_syllables(text: str) -> float:
     """소리 내어 읽는 음절 수(목소리 빠르기·바라는 길이용). 자막용 limits.syllables는 숫자를 0.5로 세어, 숫자가 많은 장면이
-    실제보다 느리게 읽은 것처럼 보인다. 영문은 글자마다 1."""
+    실제보다 느리게 읽은 것처럼 보인다."""
     plain = limits.plain_text(str(text or ""))
     count = sum(_number_syllables(match.group()) for match in _NUMBER.finditer(plain))
-    return float(count + sum(1 for char in _NUMBER.sub(" ", plain) if char.isalpha()))
+    count += sum(_latin_syllables(match.group()) for match in _LATIN.finditer(plain))
+    return float(count + sum(1 for char in _LATIN.sub(" ", _NUMBER.sub(" ", plain)) if char.isalpha()))
+
+
+def _read_seconds(narrations: list[str], pace: float) -> float:
+    pauses = NARRATION_SCENE_PAUSE * max(len(narrations) - 1, 0)
+    return sum(reading_syllables(text) for text in narrations) / pace + pauses
+
+
+def narration_estimate(narrations: list[str]) -> float:
+    """대본을 자연스럽게 읽으면 걸리는 시간(초, 맡기기 전 화면용)."""
+    return round(_read_seconds(narrations, NARRATION_PACE), 1)
 
 
 def narration_range(narrations: list[str]) -> dict:
-    """바라는 전체 길이(초): 대본 음절 수를 자연스러운 빠르기 범위로 읽은 길이. 최대는 60초 상한을 넘지 않는다."""
-    syllables = sum(reading_syllables(text) for text in narrations)
-    pauses = NARRATION_SCENE_PAUSE * max(len(narrations) - 1, 0)
-    low = syllables / NARRATION_FAST + pauses
-    high = min(syllables / NARRATION_SLOW + pauses, NARRATION_LIMIT_SECONDS)
+    """바라는 전체 길이(초): 대본을 자연스러운 빠르기(초당 5.5~7음절 + 장면 사이 쉼)로 읽은 길이. 60초로 누르지 않는다."""
+    low = _read_seconds(narrations, NARRATION_FAST)
+    high = min(_read_seconds(narrations, NARRATION_SLOW), NARRATION_LIMIT_SECONDS)
     return {"min": round(min(low, high), 1), "max": round(high, 1), "limit": NARRATION_LIMIT_SECONDS}
 
 

@@ -30,6 +30,9 @@ FOLDER = "voice"  # shortforms/<id>/voice/
 # 맞춘 대본 글자 비율이 이보다 낮으면 경고(인식이 된 경우만). 클립은 0.4 밑이면 대략 맞춤으로 바꾸기만 한다(clip_voice.MATCH_MIN).
 # 대본대로 또박또박 읽은 녹음은 거의 다 맞는다(클립 시험 기준 0.95 넘음). 0.4~0.6은 맞추기는 하지만 빠진 낱말 사이를 짐작으로 채운다
 WARN_BELOW = 0.6
+# 소리를 뽑는 길이 상한(초). 뮤즈 결과 받기(muse_results.MAX_SECONDS)와 같은 값: 클립 값(90초)을 쓰면 받아 준 목소리의 끝이
+# 말없이 잘린다(#122). 60초를 넘으면 알림만 남긴다(length_note)
+MAX_SECONDS = 120.0
 LENGTH_SLACK = 1.0  # 목소리가 TOTAL_MAX + 이만큼 넘으면 알림(멈추지는 않는다)
 MEDIA_TYPES = {".m4a": "audio/mp4", ".mp4": "audio/mp4", ".wav": "audio/wav", ".mp3": "audio/mpeg"}
 
@@ -80,7 +83,7 @@ def output_for(source: str) -> str:
 
 def process(src: Path, m4a: Path) -> VoiceResult:
     """소리 뽑기(ffmpeg) → 인식(별도 프로세스). 클립 함수 그대로, 시간 한도도 클립 설정(clip_voice_timeout_seconds)."""
-    return clip_voice.process(src, m4a, get_settings().clip_voice_timeout_seconds)
+    return clip_voice.process(src, m4a, get_settings().clip_voice_timeout_seconds, MAX_SECONDS)
 
 
 def texts(scenes: list[dict] | None) -> list[str]:

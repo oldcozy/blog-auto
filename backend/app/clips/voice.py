@@ -96,9 +96,9 @@ class VoiceResult:
     model: str
 
 
-def extract_commands(ffmpeg: str, src: Path, m4a: Path, wav: Path) -> list[list[str]]:
-    """(섞을 소리 m4a 48kHz 스테레오, 인식용 wav 16kHz 모노). 앞 MAX_SECONDS까지, 메타데이터는 지운다."""
-    head = [ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", str(src), "-t", f"{MAX_SECONDS:g}",
+def extract_commands(ffmpeg: str, src: Path, m4a: Path, wav: Path, max_seconds: float = MAX_SECONDS) -> list[list[str]]:
+    """(섞을 소리 m4a 48kHz 스테레오, 인식용 wav 16kHz 모노). 앞 max_seconds까지, 메타데이터는 지운다."""
+    head = [ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", str(src), "-t", f"{max_seconds:g}",
             "-vn", "-map", "0:a:0", "-map_metadata", "-1"]
     return [
         [*head, "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", "-f", "mp4", str(m4a)],
@@ -151,8 +151,8 @@ def recognize(wav: Path, timeout: float) -> tuple[list | None, str, float]:
     return words, "", float(data.get("peak_mb") or 0)
 
 
-def process(src: Path, m4a: Path, timeout: float) -> VoiceResult:
-    """소리를 뽑고 인식한다. 원본은 부르는 쪽이 지운다. 뽑기에 실패하면 VoiceError."""
+def process(src: Path, m4a: Path, timeout: float, max_seconds: float = MAX_SECONDS) -> VoiceResult:
+    """소리를 뽑고 인식한다. 원본은 부르는 쪽이 지운다. 뽑기에 실패하면 VoiceError. max_seconds는 숏폼만 더 길게 준다."""
     ffmpeg = shutil.which(get_settings().ffmpeg_bin)
     if ffmpeg is None:
         raise VoiceError("서버에 ffmpeg가 없어 목소리를 쓸 수 없어요.")
@@ -160,7 +160,7 @@ def process(src: Path, m4a: Path, timeout: float) -> VoiceResult:
     m4a.parent.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
     try:
-        for cmd in extract_commands(ffmpeg, src, m4a, wav):
+        for cmd in extract_commands(ffmpeg, src, m4a, wav, max_seconds):
             proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
             if proc.returncode != 0:
                 tail = " ".join((proc.stderr or "").split())[-200:]
@@ -172,7 +172,7 @@ def process(src: Path, m4a: Path, timeout: float) -> VoiceResult:
         raise VoiceError("목소리 처리가 너무 오래 걸렸어요. 더 짧게 올려 주세요.")
     finally:
         wav.unlink(missing_ok=True)
-    return VoiceResult(seconds=round(min(seconds, MAX_SECONDS), 2), words=words, note=note,
+    return VoiceResult(seconds=round(min(seconds, max_seconds), 2), words=words, note=note,
                        elapsed_extract=extracted - started, elapsed_recognize=time.monotonic() - extracted,
                        peak_mb=peak, model=model_name())
 

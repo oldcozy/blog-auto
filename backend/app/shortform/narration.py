@@ -48,13 +48,13 @@ logger = logging.getLogger("worker")
 # ---------- 자동 검사 기준값(한 곳에 모은다) ----------
 # 대본과 맞는 정도: 올린 목소리 경고(voice.mismatch)와 같은 기준. 이보다 적게 맞으면 대본과 다르게 읽은 것이다
 MATCH_MIN = voice.WARN_BELOW
-# 전체 길이: 숏폼 상한 60초 + 올린 목소리 알림과 같은 여유 1초(voice.length_note)
-LENGTH_LIMIT = limits.TOTAL_MAX + voice.LENGTH_SLACK
+# 전체 길이는 검사하지 않는다(12-23 [메인]): 대본이 길면 자연스럽게 읽어도 60초를 넘어, 다시 부탁해도 크레딧만 쓴다.
+# 60초를 넘으면 알림만(length_note). 120초 상한은 결과 받기(muse_results)가 본다
 # 장면별 말 빠르기(초당 음절, 첫 낱말 시작~마지막 낱말 끝). 클립 해설형 기준이 7.5(clips/scenes.SYLLABLES_PER_SECOND)이고
 # 숏폼은 그보다 1.2배 느리게 잡는다(jobs.SLOW). 8.5를 넘으면 영상에 맞추려 서두른 것, 3.0보다 느리면 늘어진 것으로 본다
 FAST = 8.5
 SLOW = 3.0
-RATE_MIN_SYLLABLES = 8  # 이보다 짧은 장면은 몇 음절뿐이라 빠르기를 재지 않는다(한 낱말 장면의 숨 고르기를 잘못 잡지 않게)
+RATE_MIN_SYLLABLES = 14  # 이보다 짧은 장면은 빠르기를 재지 않는다(인식 시각이 0.1~0.2초만 어긋나도 8.5를 넘는다)
 LONG_PAUSE = 1.2  # 문장 끝(마침표·물음표·쉼표·'다'·'요' 등)이 아닌 곳에서 이보다 길게 쉬면 '문장 중간의 긴 침묵'
 SCENE_PAUSE_MAX = 2.5  # 장면 사이 쉼(짧게 쉬라고 부탁한다: 0.3~0.6초)이 이보다 길면 알린다
 BOUNDARY_SLACK = 0.4  # 인식 낱말 시각이 실제와 어긋나는 정도(초)
@@ -354,6 +354,19 @@ def user_voice(sf: models.Shortform) -> bool:
     return bool(sf.voice_path) and not jobs.voice_options(sf).get("muse_request_id")
 
 
+def muse_voice_outdated(session: Session, sf: models.Shortform) -> bool:
+    """꽂혀 있는 뮤즈 목소리가 고치기 전 대본을 읽은 것인가."""
+    used = jobs.voice_options(sf).get("muse_request_id") if sf.voice_path else None
+    source = session.get(models.MuseRequest, int(used)) if used else None
+    return source is not None and (source.spec or {}).get("script_key") != jobs.script_key(sf.scenes)
+
+
+def voice_in_place(session: Session, sf: models.Shortform) -> bool:
+    """새로 맡길 까닭이 없는 목소리가 이미 있는가: 직접 올린 것(AI 음성 포함)이거나 지금 대본을 읽은 뮤즈 목소리.
+    다시 승인할 때 "목소리도 바로 맡기기"를 저절로 켜 두지 않는다(크레딧을 또 쓰지 않게)."""
+    return user_voice(sf) or (bool(sf.voice_path) and not muse_voice_outdated(session, sf))
+
+
 def place_refusal(sf: models.Shortform) -> str:
     if sf.status == models.SF_FINAL_REVIEW:
         return "영상을 만든 뒤라 꽂지 않았어요. [그림·목소리로 돌아가 고치기] 뒤 [이 목소리 쓰기]를 눌러 주세요"
@@ -479,10 +492,9 @@ def view(session: Session, sf: models.Shortform) -> dict:
                  "scene_seconds": list(best_check.get("scene_seconds") or []), "in_use": in_use,
                  "can_use": not place_refusal(sf), "replaces_upload": user_voice(sf),
                  "blocked": "" if in_use else place_refusal(sf) or ("직접 올린 목소리가 있어 꽂지 않았어요" if user_voice(sf) else ""),
+                 "length_note": length_note(float(best_check.get("seconds") or 0)),
                  "issues": list(best_check.get("issues") or [])}
-    used = jobs.voice_options(sf).get("muse_request_id") if sf.voice_path else None
-    source = session.get(models.MuseRequest, int(used)) if used else None
-    outdated = source is not None and (source.spec or {}).get("script_key") != jobs.script_key(sf.scenes)
+    outdated = muse_voice_outdated(session, sf)
     refusal = entrust_refusal(sf)
     connected = muse.connected(session, sf.owner_id)
     return {
@@ -494,7 +506,10 @@ def view(session: Session, sf: models.Shortform) -> dict:
         "muse_notes": item.notes if item is not None else "",
         "voice_outdated": outdated,  # 꽂혀 있는 뮤즈 목소리가 고치기 전 대본을 읽은 것
         "candidate": shown, "connected": connected, "can_entrust": refusal or ("" if connected else NOT_CONNECTED),
-        "auto_default": last_auto(session, sf.owner_id), "entrust_note": str((sf.options or {}).get(NOTE_KEY) or ""),
+        "auto_default": last_auto(session, sf.owner_id) and not voice_in_place(session, sf),
+        # 맡기기 전에 보이는 어림 길이(대본 글자 기준)와 60초를 넘는지
+        "estimate_seconds": muse_spec.narration_estimate(voice.texts(sf.scenes)), "target_seconds": limits.TOTAL_MAX,
+        "entrust_note": str((sf.options or {}).get(NOTE_KEY) or ""),
     }
 
 
@@ -506,7 +521,6 @@ class CheckJob:
     shortform_id: int
     source: str  # 받은 소리(업로드 폴더 기준)
     result_file: str  # 그 결과 행의 파일(저장할 때 바뀌었으면 그사이 새 결과가 온 것)
-    total_seconds: float  # ffprobe로 잰 받은 파일 길이(인식용으로 뽑을 때는 90초에서 끊긴다)
     texts: list[str]
     numbers: list[int]
     output: str  # 검사하며 뽑을 소리(muse/<id>/heard-*.m4a)
@@ -521,6 +535,7 @@ class Finding:
     matched: float = 0.0
     scene_seconds: list[float] = field(default_factory=list)
     note: str = ""
+    audio: bool = True  # 뽑은 소리 파일이 있는가(파일 탓으로 못 뽑았으면 False: 가장 나은 것에서 뺀다)
     error: str = ""  # 서버 탓으로 검사하지 못함(ffmpeg 없음·시간 초과 등)
 
     @property
@@ -573,7 +588,7 @@ def _prepare(session: Session, request_id: int) -> CheckJob | None:
     scenes = [scene for scene in (item.spec or {}).get("scenes") or [] if isinstance(scene, dict)]
     return CheckJob(
         request_id=item.id, shortform_id=item.shortform_id, source=row.filename, result_file=row.filename,
-        total_seconds=float(row.seconds or 0), texts=[str(scene.get("text") or "") for scene in scenes],
+        texts=[str(scene.get("text") or "") for scene in scenes],
         numbers=[int(scene.get("n") or index) for index, scene in enumerate(scenes, start=1)],
         output=f"{muse_results.request_dir(item.id)}/{HEARD_PREFIX}{uuid.uuid4().hex}.m4a")
 
@@ -620,9 +635,16 @@ def _ends_sentence(token: str) -> bool:
     return clip_scenes.strip_marks(token).rstrip("\"'”’」』)").endswith(SENTENCE_ENDS)
 
 
-def evaluate(texts: list[str], numbers: list[int], words: list | None, seconds: float, total_seconds: float,
-             sound: Sound | None, note: str = "") -> Finding:
-    """받은 목소리 검사: 거의 무음, 전체 길이, (인식이 되면) 대본과 맞는 정도, 장면별 말 빠르기, 있으면 안 될 곳의 긴 침묵."""
+def length_note(seconds: float) -> str:
+    """60초를 넘은 목소리 알림(막지 않는다). 올린 목소리 알림과 같은 여유(voice.length_note)."""
+    if seconds <= limits.TOTAL_MAX + voice.LENGTH_SLACK:
+        return ""
+    return f"목소리가 {seconds:.0f}초예요. {limits.TOTAL_MAX:.0f}초 안으로 하려면 대본을 줄여 주세요."
+
+
+def evaluate(texts: list[str], numbers: list[int], words: list | None, seconds: float, sound: Sound | None,
+             note: str = "") -> Finding:
+    """받은 목소리 검사: 거의 무음, (인식이 되면) 대본과 맞는 정도, 장면별 말 빠르기, 있으면 안 될 곳의 긴 침묵."""
     found = Finding(seconds=round(seconds, 2), words=words, note=note)
 
     def add(scene: int | None, issue: str) -> None:
@@ -630,13 +652,10 @@ def evaluate(texts: list[str], numbers: list[int], words: list | None, seconds: 
 
     if sound is not None and (sound.peak < SILENT_MAX_DB or sound.mean < SILENT_MEAN_DB):
         add(None, "거의 무음이에요. 목소리가 또렷이 들리게 다시 읽어 주세요")
-    total = max(total_seconds, seconds)
-    if total > LENGTH_LIMIT:
-        add(None, f"전체가 {total:.0f}초로 {limits.TOTAL_MAX:.0f}초를 넘어요. 장면 사이 쉼을 줄여 주세요(빨리 읽지는 마세요)")
     fit = voice.timing([{"text": text} for text in texts], words, seconds)
     found.scene_seconds = [round(s, 2) for s in fit.seconds]
-    if words is None:  # 인식기가 없거나 실패: 뮤즈 탓이 아니므로 길이·무음만 보고 알림을 남긴다
-        found.note = note or "음성 인식을 하지 못해 길이만 보고 받았어요."
+    if words is None:  # 인식기가 없거나 실패: 뮤즈 탓이 아니므로 무음만 보고 알림을 남긴다
+        found.note = note or "음성 인식을 하지 못해 대본대로 읽었는지 확인하지 못했어요. 들어 봐 주세요."
         return found
     found.recognized, found.matched = True, fit.matched
     if not words:
@@ -697,17 +716,16 @@ def analyze(job: CheckJob) -> Finding:
         unlink([job.output])
         if voice.user_file_fault(exc):
             return Finding(issues=[{"scene": None, "issue": "소리를 뽑지 못했어요. 소리가 든 파일인지 확인해 주세요"}],
-                           recognized=True)
+                           recognized=True, audio=False)
         return Finding(error=str(exc))
-    return evaluate(job.texts, job.numbers, result.words, result.seconds, job.total_seconds,
-                    measure(root / job.output, result.seconds), result.note)
+    return evaluate(job.texts, job.numbers, result.words, result.seconds, measure(root / job.output, result.seconds), result.note)
 
 
 def _record(finding: Finding, job: CheckJob, verdict: str, spec: dict) -> dict:
     voice_name = str(spec.get("voice") or "")
     return {"verdict": verdict, "issues": finding.issues, "note": finding.note or finding.error, "seconds": finding.seconds,
             "heard_seconds": finding.seconds, "matched": finding.matched, "recognized": finding.recognized,
-            "score": finding.score, "audio": job.output if not finding.error else "", "words": finding.words,
+            "score": finding.score, "audio": job.output if finding.audio and not finding.error else "", "words": finding.words,
             "scene_seconds": finding.scene_seconds, "placed": False, "blocked": "",
             "voice_label": muse_spec.SHORTFORM_VOICES.get(voice_name, voice_name)}
 
@@ -783,12 +801,15 @@ def save_check(session: Session, job: CheckJob, finding: Finding) -> tuple[list[
         logger.info("muse narration accepted (attempt %d, placed=%s)", attempt, bool(placed), extra=_log(sf.id))
         return stale_files, fresh
     waiting_for_voice = sf.status in PLACE_STATES  # 영상을 만들러 갔으면 다시 부탁하지 않는다(크레딧만 쓰고 꽂을 곳이 없다)
-    if finding.recognized and attempt < MAX_ATTEMPTS and waiting_for_voice and muse.connected(session, item.owner_id):
+    mine = user_voice(sf)  # 직접 올린 목소리가 있으면 다시 받아도 꽂지 않으니 크레딧을 쓰지 않는다
+    if (finding.recognized and attempt < MAX_ATTEMPTS and waiting_for_voice and not mine
+            and muse.connected(session, item.owner_id)):
         _set_check(item, _record(finding, job, V_RETRY, spec))
         _ask_again(session, sf, item, finding.issues)
         logger.info("muse narration asked again (attempt %d → %d)", attempt, attempt + 1, extra=_log(sf.id))
         return stale_files, fresh
-    # 사람 확인: 인식이 안 돼 다시 부탁하지 않거나, 세 번 다 나쁘거나, 영상을 만들러 갔거나, 뮤즈 연결이 꺼졌다. 묶음에서 가장 나은 것만 남긴다
+    # 사람 확인: 인식이 안 돼 다시 부탁하지 않거나, 세 번 다 나쁘거나, 영상을 만들러 갔거나, 직접 올린
+    # 목소리가 있거나, 뮤즈 연결이 꺼졌다. 묶음에서 가장 나은 것만 남긴다
     check = _record(finding, job, V_HUMAN, spec)
     _set_check(item, check)
     tried = [row for row in _chain(session, item) if _check(row).get("audio")]
@@ -799,11 +820,14 @@ def save_check(session: Session, job: CheckJob, finding: Finding) -> tuple[list[
     check = _check(item)
     check["best"] = best.id
     if not finding.recognized:
-        check["note"] = finding.note or "음성 인식을 하지 못해 길이만 봤어요."
+        check["note"] = finding.note
     elif attempt >= MAX_ATTEMPTS:
-        check["note"] = f"{MAX_ATTEMPTS}번 받아 봤지만 검사를 통과하지 못했어요. 가장 나은 것을 남겼어요. 들어 보고 쓰거나 다시 맡겨 주세요"
+        kept = "가장 나은 것을 남겼어요. 들어 보고 쓰거나 다시 맡겨 주세요" if tried else "쓸 수 있는 소리가 없어요. 다시 맡겨 주세요"
+        check["note"] = f"{MAX_ATTEMPTS}번 받아 봤지만 검사를 통과하지 못했어요. {kept}"
     elif not waiting_for_voice:
         check["note"] = "검사에서 걸렸지만 영상을 만드는 중이거나 만든 뒤라 다시 부탁하지 않았어요"
+    elif mine:
+        check["note"] = "검사에서 걸렸지만 직접 올린 목소리가 있어 다시 부탁하지 않았어요"
     else:
         check["note"] = "뮤즈 연결이 꺼져 다시 부탁하지 못했어요"
     _set_check(item, check)

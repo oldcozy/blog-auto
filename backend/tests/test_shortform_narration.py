@@ -23,7 +23,7 @@ from app.clips import voice as clip_voice
 from app.config import get_settings
 from app.db import SessionLocal
 from app.main import app
-from app.shortform import jobs, limits, narration, providers
+from app.shortform import jobs, limits, narration, providers, voice
 from tests.test_accounts import accounts  # noqa: F401
 from tests.test_muse_feed import bearer, feed, get_media, make_token, media_path, muse_env  # noqa: F401
 from tests.test_muse_results import env, needs_ffmpeg  # noqa: F401
@@ -202,8 +202,7 @@ def test_approve_entrust_bad_retry_good_then_video_follows_voice(sf_env, heard, 
     assert {s["codec_type"] for s in probe["streams"]} == {"video", "audio"}
     assert float(probe["format"]["duration"]) == pytest.approx(sum(s["seconds"] for s in done.scenes), abs=0.2)
     assert float(probe["format"]["duration"]) == pytest.approx(done.voice_seconds + 0.5, abs=0.3)
-    make(ids[0], status=models.SF_SCRIPT_REVIEW)
-    assert a.get(f"/api/shortforms/{sf_id}").json()["narration"]["auto_default"] is True  # 지난 선택을 따른다
+    assert view(a, make(ids[0], status=models.SF_SCRIPT_REVIEW))["narration"]["auto_default"] is True  # 지난 선택을 따른다
 
 
 @needs_ffmpeg
@@ -238,8 +237,8 @@ def test_feed_item_has_script_and_no_video(sf_env):
     assert [s["n"] for s in item["scenes"]] == [1, 2, 3, 4]
     assert all(item["script"][s["script_from"]:s["script_until"]] == s["narration"] for s in item["scenes"])
     total = item["total_seconds"]
-    assert 0 < total["min"] < total["max"] <= total["limit"] == 60
-    assert muse_spec.NARRATION_LIMIT_SECONDS == limits.TOTAL_MAX
+    assert 0 < total["min"] < total["max"] < total["limit"] == muse_results.MAX_SECONDS == voice.MAX_SECONDS
+    assert not any("60초" in line for line in [item["instructions"], *item["reading"]])
     assert view(a, sf_id)["muse_voice"]["request"] is None  # 예전 목소리 입히기 칸에는 안 섞인다
 
 
@@ -574,14 +573,15 @@ def test_no_recognizer_accepts_on_length_without_retry(sf_env, heard):
     assert worker.process_narration() is True
     shown = view(a, sf_id)
     assert shown["narration"]["state"] == "accepted" and "인식에 실패" in shown["narration"]["note"] and shown["has_voice"]
-    long, _ = recording([s * 5 for s in SPOKEN])
+    long, _ = recording([s * 5 for s in SPOKEN])  # 60초를 넘어도 받는다(알림만)
     assert upload(token, item["id"], long).status_code == 200
     assert worker.process_narration() is True
-    assert view(a, sf_id)["narration"]["state"] == "needs_human" and feed(token).json()["items"] == []
+    shown = view(a, sf_id)["narration"]
+    assert shown["state"] == "accepted" and "76초예요" in shown["candidate"]["length_note"] and feed(token).json()["items"] == []
 
 
-def check(words, seconds, sound=None, texts=TEXTS, total=None):
-    return narration.evaluate(texts, list(range(1, len(texts) + 1)), words, seconds, total or seconds, sound)
+def check(words, seconds, sound=None, texts=TEXTS):
+    return narration.evaluate(texts, list(range(1, len(texts) + 1)), words, seconds, sound)
 
 
 def test_evaluate_finds_each_problem():
@@ -590,8 +590,6 @@ def test_evaluate_finds_each_problem():
     fine = narration.Sound(-20, -5)
     assert check(words, seconds, fine).issues == []
     assert "무음" in check(words, seconds, narration.Sound(-80, -70)).issues[0]["issue"]
-    assert "60초를 넘어요" in check(words, seconds, fine, total=61.5).issues[0]["issue"]
-    assert check(words, seconds, fine, total=60.9).issues == []
     wrong = check([["전혀", 0, 1], ["다른", 1, 2], ["말", 2, 3]], seconds, fine)
     assert wrong.issues[0]["scene"] is None and "맞아요" in wrong.issues[0]["issue"]
     _, slow = recording([s * 2.5 for s in SPOKEN])
@@ -625,3 +623,163 @@ def test_result_of_ordinary_requests_still_becomes_done():
     assert muse_spec.kind_of(None) == muse_spec.kind_of({"kind": "etc"}) == "clip"
     assert muse_spec.expected_variants(None) == ("with_subs", "no_subs")
     assert muse_results.RECEIVABLE == (models.MUSE_TAKEN, models.MUSE_DONE)
+
+
+# ---------------------------------------------------------------- 크레딧 아끼기(12-23 [메인] 검토)
+
+LONG_TEXTS = [f"{n}번째 이야기예요. 도로는 가운데가 살짝 높아서 빗물이 양쪽으로 흘러가요" for n in "하나 둘 셋 넷 다섯 여섯 일곱 여덟 아홉 열".split()]
+
+
+@pytest.mark.slow  # 94초 영상을 실제로 만든다
+@needs_ffmpeg
+def test_long_natural_voice_passes_and_video_keeps_all_of_it(sf_env, heard, monkeypatch):
+    """자연스럽게 읽어 60초(와 예전 뽑기 상한 90초)를 넘은 목소리: 다시 부탁하지 않고 꽂히며, 영상·자막이 끝까지 간다."""
+    try:
+        clip_render.drawing.find_font()
+    except clip_render.drawing.CoverFontError:
+        pytest.skip("한글 글꼴이 없는 PC")
+    a, _, ids = sf_env
+    token, sf_id = make_token(a), make(ids[0], status=models.SF_ASSETS_QUEUED)
+    set_sf(sf_id, scenes=scenes(LONG_TEXTS))
+    while sf_row(sf_id).status != models.SF_VOICE_WAIT:
+        assert worker.process_shortform() is True
+    post(a, sf_id, "narration")
+    item = take(token)
+    spoken = [9.0] * len(LONG_TEXTS)
+    audio, heard["words"] = recording(spoken, texts=LONG_TEXTS)
+    total = sum(spoken) + PAUSE * len(spoken)
+    assert total > 90
+    assert upload(token, item["id"], audio).status_code == 200 and worker.process_narration() is True
+    shown = view(a, sf_id)
+    assert shown["narration"]["state"] == "accepted" and shown["narration"]["candidate"]["in_use"]
+    assert shown["narration"]["issues"] == [] and feed(token).json()["items"] == []
+    assert shown["narration"]["candidate"]["length_note"] == "목소리가 94초예요. 60초 안으로 하려면 대본을 줄여 주세요."
+    assert shown["voice_seconds"] == pytest.approx(total, abs=0.1)
+
+    inputs = []
+    real = clip_render.render
+    monkeypatch.setattr("app.shortform.render.clip_render.render", lambda scenes, *args, **kwargs: (inputs.extend(scenes), real(scenes, *args, **kwargs))[1])
+    post(a, sf_id, "render", voice_mode="upload")
+    while sf_row(sf_id).status != models.SF_FINAL_REVIEW:
+        assert worker.process_shortform() is True
+    done = sf_row(sf_id)
+    assert done.error == "" and done.video_seconds == pytest.approx(total + 0.5, abs=0.3)
+    probe = json.loads(subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,duration", "-of", "json",
+         str(Path(get_settings().upload_dir) / done.video_path)], capture_output=True, text=True, check=True).stdout)
+    assert all(float(s["duration"]) == pytest.approx(total + 0.5, abs=0.3) for s in probe["streams"]) and len(probe["streams"]) == 2
+    assert len(inputs) == len(LONG_TEXTS)
+    for scene, source in zip(LONG_TEXTS, inputs):  # 자막 글자가 빠지지 않고 장면 안에서 끝까지 보인다
+        assert "".join(text for _, _, text in source.chunks).replace(" ", "") == scene.replace(" ", "")
+        assert source.chunks[-1][1] == pytest.approx(source.seconds, abs=0.1)
+
+
+@needs_ffmpeg
+def test_retry_reasons_never_mention_length(sf_env, heard):
+    a, _, ids = sf_env
+    token, sf_id, item = start(a, ids)
+    audio, heard["words"] = recording([s * 4.5 for s in SPOKEN])  # 67초를 넘고 너무 느리기도 하다
+    assert upload(token, item["id"], audio).status_code == 200 and worker.process_narration() is True
+    issues = take(token)["previous_issues"]
+    assert issues and all("너무 느려요" in i["issue"] and "길이" not in i["issue"] and "넘어요" not in i["issue"] for i in issues)
+
+
+def test_wanted_length_follows_script_and_is_shown_before_entrusting(sf_env):
+    a, _, ids = sf_env
+    long = ["가" * 31] * 14  # 434자
+    wanted = muse_spec.narration_range(long)
+    assert wanted["min"] == pytest.approx(434 / 7 + 5.2, abs=0.1) and wanted["max"] == pytest.approx(434 / 5.5 + 5.2, abs=0.1)
+    sf_id = make(ids[0], status=models.SF_SCRIPT_REVIEW)
+    set_sf(sf_id, scenes=scenes(long))
+    shown = view(a, sf_id)["narration"]
+    assert shown["estimate_seconds"] == pytest.approx(434 / 6 + 5.2, abs=0.1) and shown["target_seconds"] == 60
+
+
+@needs_ffmpeg
+def test_uploaded_voice_stops_automatic_retry(sf_env, heard):
+    a, _, ids = sf_env
+    token, sf_id, item = start(a, ids)
+    set_sf(sf_id, voice_path=f"shortforms/{sf_id}/voice/mine.m4a", voice_seconds=9.0)
+    audio, heard["words"] = recording([s / 2.5 for s in SPOKEN])
+    assert upload(token, item["id"], audio).status_code == 200 and worker.process_narration() is True
+    shown = view(a, sf_id)["narration"]
+    assert shown["state"] == "needs_human" and "직접 올린 목소리가 있어 다시 부탁하지 않았어요" in shown["note"]
+    assert shown["candidate"]["request_id"] == item["id"] and feed(token).json()["items"] == []
+
+
+@needs_ffmpeg
+def test_checkbox_default_is_off_when_a_usable_voice_exists(sf_env, heard, monkeypatch):
+    a, _, ids = sf_env
+    monkeypatch.setattr("app.shortform.review.script_blockers", lambda sf: [])
+    token, sf_id = make_token(a), make(ids[0], status=models.SF_SCRIPT_REVIEW)
+    post(a, sf_id, "approve-script", muse_narration=True)
+    audio, heard["words"] = recording()
+    assert upload(token, take(token)["id"], audio).status_code == 200 and worker.process_narration() is True
+    set_sf(sf_id, status=models.SF_VOICE_WAIT)
+
+    def default():
+        return view(a, sf_id)["narration"]["auto_default"]
+
+    post(a, sf_id, "back", to="script")
+    assert default() is False  # 지금 대본을 읽은 목소리가 꽂혀 있다
+    post(a, sf_id, "approve-script", muse_narration=False)  # 저절로 꺼진 체크를 그대로 둔 것은 '지난 선택'이 아니다
+    other = make(ids[0], status=models.SF_SCRIPT_REVIEW)
+    assert view(a, other)["narration"]["auto_default"] is True
+    set_sf(sf_id, status=models.SF_SCRIPT_REVIEW)
+    post(a, sf_id, "scenes/1/text", text="바나나도 베리예요")
+    assert default() is True  # 고친 대본에는 맞지 않는 목소리
+    set_sf(sf_id, options={**sf_row(sf_id).options, "voice": {"mode": "upload"}})
+    assert default() is False  # 직접 올린 목소리
+    post(a, other, "approve-script", muse_narration=False)  # 목소리가 없는 편에서 끈 것은 고른 것이다
+    assert view(a, make(ids[0], status=models.SF_SCRIPT_REVIEW))["narration"]["auto_default"] is False
+
+
+def test_short_scene_rate_is_not_measured():
+    text = "오늘도 하나를 더 배웠어요"  # 11음절을 1초에: 짧은 장면은 재지 않는다
+    assert 8 <= muse_spec.reading_syllables(text) < 14
+    assert check([[w, i * 0.25, i * 0.25 + 0.25] for i, w in enumerate(text.split())], 1.2, texts=[text]).issues == []
+
+
+def test_latin_words_are_counted_by_sound():
+    count = muse_spec.reading_syllables
+    assert [count(w) for w in ("Google", "YouTube", "asphalt", "USB")] == [2, 3, 3, 3]
+    text = "Netherlands Amsterdam 도로예요"  # 글자마다 세면 24음절이라 너무 빠르다고 잘못 잡는다
+    assert count(text) < 14
+
+
+@needs_ffmpeg
+def test_unreadable_attempt_leaves_no_path_and_is_never_best(sf_env, heard, monkeypatch):
+    a, _, ids = sf_env
+    token, sf_id, item = start(a, ids)
+    asked, real = [item["id"]], narration.process_audio
+    audio, heard["words"] = recording([s / 2.5 for s in SPOKEN])
+
+    def broken(source, output):
+        raise voice.VoiceError("목소리 파일에서 소리를 뽑지 못했어요.")
+
+    for process in (broken, real, broken):
+        monkeypatch.setattr(narration, "process_audio", process)
+        assert upload(token, asked[-1], audio).status_code == 200 and worker.process_narration() is True
+        if process is broken:
+            assert row(asked[-1]).spec["check"]["audio"] == ""
+        if len(asked) < 3:
+            asked.append(take(token)["id"])
+    shown = view(a, sf_id)["narration"]
+    assert shown["state"] == "needs_human" and shown["candidate"]["request_id"] == asked[1]
+
+
+@needs_ffmpeg
+def test_three_unreadable_attempts_say_nothing_is_left(sf_env, monkeypatch):
+    a, _, ids = sf_env
+    token, sf_id, item = start(a, ids)
+    request_id = item["id"]
+
+    def broken(source, output):
+        raise voice.VoiceError("목소리 파일에서 소리를 뽑지 못했어요.")
+
+    monkeypatch.setattr(narration, "process_audio", broken)
+    for attempt in (1, 2, 3):
+        assert upload(token, request_id, recording()[0]).status_code == 200 and worker.process_narration() is True
+        request_id = take(token)["id"] if attempt < 3 else request_id
+    shown = view(a, sf_id)["narration"]
+    assert shown["candidate"] is None and "쓸 수 있는 소리가 없어요" in shown["note"]
