@@ -13,6 +13,8 @@ import { secondsLabel } from "../shortformText";
 import type { StepProps } from "./common";
 
 const CHECK_POLL_MS = 5_000;
+/** 받은 목소리를 꽂을 수 있는 단계(서버 narration.PLACE_STATES와 같다). */
+const PLACING: string[] = ["assets_queued", "assets_working", "voice_wait"];
 
 const STATE_BADGE: Record<ShortformNarration["state"], string> = {
   none: "draft",
@@ -94,9 +96,20 @@ export function NarrationCard({ sf, canEdit, busy, run, onError, accept }: StepP
   );
 
   if (!canEdit || !info) return null;
-  if (info.state === "none" && info.can_entrust && info.connected) return null;
-
   const got = info.candidate;
+  const have = info.reuse === "in_use" || info.reuse === "received"; // 지금 대본을 읽은 목소리가 이미 있다(#136)
+  const placing = PLACING.includes(sf.status);
+  if (info.state === "none" && info.can_entrust && info.connected && !(placing && (got || have))) return null;
+
+  const haveNote = !have
+    ? ""
+    : placing
+      ? `이미 받은 목소리를 그대로 써요. ${sf.status === "voice_wait" ? "그림을 보고" : "그림이 다 되면"} [영상 만들기]를 누르면 돼요.`
+      : info.reuse === "received" && sf.status === "final_review"
+        ? "받아 둔 목소리가 있어요. [그림·목소리로 돌아가 고치기]를 누르면 그대로 넣어요."
+        : "";
+  const settled = info.reuse === "in_use" && (info.state === "stale" || info.state === "cancelled"); // 꽂힌 목소리와 상관없는 지난 요청
+  const first = info.state === "none" && !info.reuse;
   const canSend = !info.can_entrust && (!info.busy || info.status === "waiting");
   const send = async () => {
     if (await run(() => shortformApi.narration.entrust(sf, voice, note.trim()))) {
@@ -110,7 +123,12 @@ export function NarrationCard({ sf, canEdit, busy, run, onError, accept }: StepP
     <section className="card" aria-labelledby="narration-heading">
       <h2 id="narration-heading">뮤즈 목소리 먼저 받기</h2>
       <p className="card-sub">뮤즈가 대본을 자연스러운 속도로 읽어 주면 장면 길이와 자막을 그 목소리에 맞춰요. 그림을 만드는 동안에도 맡길 수 있어요.</p>
-      {info.state !== "none" && (
+      {haveNote && (
+        <p className="notice" role="status">
+          {haveNote}
+        </p>
+      )}
+      {info.state !== "none" && !settled && (
         <p style={{ margin: 0 }} role="status">
           <span className={`badge ${STATE_BADGE[info.state]}`}>{info.label}</span> <span className="hint">{progressText(info)}</span>
         </p>
@@ -132,11 +150,7 @@ export function NarrationCard({ sf, canEdit, busy, run, onError, accept }: StepP
           {info.state === "accepted" && info.note && <p className="hint">{info.note}</p>}
           {got.length_note && <p className="hint">{got.length_note}</p>}
           <Issues title={`검사에서 걸린 곳(${got.attempt}번째로 받은 것)`} issues={got.issues} />
-          {got.in_use ? (
-            <p className="hint">이 목소리에 장면 길이를 맞췄어요. 그림을 보고 [영상 만들기]를 누르면 돼요.</p>
-          ) : (
-            got.blocked && <p className="hint">{got.blocked}</p>
-          )}
+          {!got.in_use && got.blocked && !haveNote && <p className="hint">{got.blocked}</p>}
         </>
       )}
       {info.voice_outdated && (
@@ -144,7 +158,7 @@ export function NarrationCard({ sf, canEdit, busy, run, onError, accept }: StepP
           지금 들어 있는 뮤즈 목소리는 고치기 전 대본을 읽은 것이에요. 다시 맡겨 주세요.
         </p>
       )}
-      {got && !got.in_use && got.can_use && (
+      {got && !got.in_use && got.can_use && (info.reuse !== "received" || info.state === "needs_human") && (
         <div className="actions" style={{ marginTop: 8 }}>
           {got.replaces_upload ? (
             <ConfirmButton
@@ -164,8 +178,8 @@ export function NarrationCard({ sf, canEdit, busy, run, onError, accept }: StepP
         </div>
       )}
       {canSend && (
-        <details open={info.state === "none"} style={{ marginTop: 8 }}>
-          <summary>{info.state === "none" ? "목소리 고르기" : "목소리를 골라 다시 맡기기"}</summary>
+        <details key={first ? "first" : "again"} open={first} style={{ marginTop: 8 }}>
+          <summary>{first ? "목소리 고르기" : have || info.reuse === "uploaded" ? "목소리를 새로 받고 싶을 때" : "목소리를 골라 다시 맡기기"}</summary>
           <label htmlFor="narration-voice">목소리</label>
           <select id="narration-voice" value={voice} disabled={busy} onChange={(e) => setPicked(e.target.value)}>
             {SHORTFORM_MUSE_VOICES.map((v) => (
@@ -183,7 +197,7 @@ export function NarrationCard({ sf, canEdit, busy, run, onError, accept }: StepP
           </label>
           <textarea id="narration-note" rows={2} maxLength={MUSE_NOTE_MAX} value={note} disabled={busy} onChange={(e) => setNote(e.target.value)} />
           <div className="actions" style={{ marginTop: 8 }}>
-            <Button kind={info.state === "none" ? "primary" : "secondary"} disabled={busy} onClick={send}>
+            <Button kind={first ? "primary" : "secondary"} disabled={busy} onClick={send}>
               {info.state === "none" ? "뮤즈에게 목소리 먼저 맡기기" : "다시 맡기기"}
             </Button>
           </div>

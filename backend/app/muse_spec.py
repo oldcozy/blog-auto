@@ -444,7 +444,7 @@ def voice_feed_fields(spec: dict, request_id: int, sign) -> dict:
 
 # ---------------------------------------------------------------- 숏폼 목소리 먼저(12-23 #122)
 # 영상이 아직 없다: 대본 승인 뒤 뮤즈가 자연스러운 속도로 편 전체를 한 번에 이어 읽은 소리 파일 하나를 돌려주고, 써봄이 그 목소리에
-# 장면 길이·자막을 맞춘다(올린 목소리와 같은 자리). 영상 주소·video_stamp 대신 대본 해시(script_key)와 승인 ② 시각으로 낡음을 가른다.
+# 장면 길이·자막을 맞춘다(올린 목소리와 같은 자리). 영상 주소·video_stamp 대신 굳힌 장면 글(읽는 말)로 낡음을 가른다(#136).
 
 NARRATION_OUTPUTS = ["narration"]
 NARRATION_FORMATS = ["m4a", "mp3", "wav", "mp4"]  # mp4는 소리 트랙이 든 것(뮤즈가 소리만 내보내지 못할 때)
@@ -525,7 +525,8 @@ def narration_range(narrations: list[str]) -> dict:
 def build_shortform_narration(sf: models.Shortform, voice: str, *, script_key: str, approved: str, attempt: int = 1,
                               previous_issues: list[dict] | None = None, chain: int | None = None) -> dict:
     """[뮤즈에게 목소리 먼저 맡기기]의 spec. 장면마다 {n, text, narration, script_from, script_until}(시각 없음: 목소리가 정한다).
-    script_key(대본 해시)와 approved(승인 ② 시각 표식)가 지금 숏폼과 다르면 그 요청은 낡았다(app/shortform/narration.stale_reason).
+    읽는 말(script_key, 대본 해시)이 지금 숏폼과 다르면 그 요청은 낡았다(app/shortform/narration.stale_reason). approved(승인 ② 시각
+    표식)는 기록만 한다(#136).
     chain은 같은 부탁의 첫 요청 id(자동 다시 부탁끼리 묶는다, 첫 요청은 만든 뒤 채운다). 맡길 수 없으면 SpecError."""
     if voice not in SHORTFORM_VOICES:
         raise SpecError("모르는 목소리예요. 목록에서 골라 주세요")

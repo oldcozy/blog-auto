@@ -227,7 +227,10 @@ export function ScriptStep({ sf, canEdit, busy, run }: StepProps) {
   const reviewing = sf.status === "script_review";
   // "승인하면 목소리도 바로 맡기기"(#122): 건드리지 않았으면 지난 선택을 따른다
   const [voicePick, setVoicePick] = useState<boolean | null>(null);
-  const withVoice = voicePick ?? sf.narration?.auto_default ?? false;
+  const reuse = sf.narration?.reuse ?? "";
+  const coming = reuse === "coming"; // 뮤즈가 이미 이 대본을 읽고 있다: 두 번 맡기지 않는다(#136)
+  const haveVoice = reuse === "in_use" || reuse === "received";
+  const withVoice = !coming && (voicePick ?? sf.narration?.auto_default ?? false);
   const voicePlan = SHORTFORM_MUSE_VOICES.find((v) => v.key === sf.narration?.voice);
   const editableText = canEdit && canEditText(sf);
   const confirmable = canEdit && reviewing;
@@ -246,6 +249,17 @@ export function ScriptStep({ sf, canEdit, busy, run }: StepProps) {
       </section>
     );
   }
+
+  const voiceCheck = sf.narration?.connected && !coming && (
+    <label className="check-row" style={{ marginTop: 12 }}>
+      <input type="checkbox" checked={withVoice} disabled={busy} onChange={(e) => setVoicePick(e.target.checked)} />
+      {haveVoice ? "승인하면 목소리를 새로 맡기기" : "승인하면 목소리도 바로 맡기기"}
+      <span className="hint">
+        {readingEstimate(sf.narration)} {voicePlan?.label}
+        {voicePlan?.credit ? ` · ${SHORTFORM_VOICE_CREDIT_NOTE}` : ""}. {retryNote(sf.narration)}
+      </span>
+    </label>
+  );
 
   return (
     <>
@@ -333,21 +347,29 @@ export function ScriptStep({ sf, canEdit, busy, run }: StepProps) {
               onConfirm={() => run(() => shortformApi.research(sf))}
             />
           </div>
-          {sf.narration?.connected && (
-            <label className="check-row" style={{ marginTop: 12 }}>
-              <input type="checkbox" checked={withVoice} disabled={busy} onChange={(e) => setVoicePick(e.target.checked)} />
-              승인하면 목소리도 바로 맡기기
-              <span className="hint">
-                {readingEstimate(sf.narration)} {voicePlan?.label}
-                {voicePlan?.credit ? ` · ${SHORTFORM_VOICE_CREDIT_NOTE}` : ""}. {retryNote(sf.narration)}
-              </span>
-            </label>
+          {haveVoice && (
+            <p className="notice" role="status">
+              이미 받은 목소리를 그대로 써요. 읽는 말을 고치면 새로 받아야 해요.
+            </p>
           )}
+          {coming && (
+            <p className="notice" role="status">
+              뮤즈에게 맡긴 목소리를 그대로 기다려요. 다시 맡기지 않아요.
+            </p>
+          )}
+          {voiceCheck && (haveVoice ? (
+            <details style={{ marginTop: 12 }}>
+              <summary>목소리를 새로 받고 싶을 때</summary>
+              {voiceCheck}
+            </details>
+          ) : (
+            voiceCheck
+          ))}
           <div className="actions" style={{ marginTop: 8 }}>
             <Button
               kind="primary"
               disabled={busy || sf.script_blockers.length > 0}
-              onClick={() => run(() => shortformApi.approveScript(sf, sf.narration?.connected ? withVoice : undefined))}
+              onClick={() => run(() => shortformApi.approveScript(sf, voiceCheck ? withVoice : undefined))}
             >
               대본 승인
             </Button>

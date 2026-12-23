@@ -441,10 +441,13 @@ def approve_script(shortform_id: int, data: ScriptApprove, session: Session = De
         raise HTTPException(409, str(exc))
     sf.error = ""
     # 고른 것을 남긴다(다음 편의 기본값). 이미 목소리가 있어 저절로 꺼 둔 체크를 그대로 둔 것은 고른 것으로 세지 않는다
-    if data.muse_narration is not None and (data.muse_narration or not narration.voice_in_place(session, sf)):
+    if data.muse_narration is not None and (data.muse_narration or not narration.voice_ready(session, sf)):
         sf.options = {**(sf.options or {}), narration.AUTO_KEY: data.muse_narration}
-    out = _commit(session, sf, user, "script_approved")
-    return _narration_after_approve(shortform_id, session, user) if data.muse_narration else out
+    stale, fresh = narration.on_approved(session, sf)  # 대본이 그대로면 받은 목소리를 이어 쓴다(#136)
+    # 뮤즈가 이미 이 대본을 읽고 있으면 두 번 맡기지 않는다. 행을 잠근 지금 정한다(커밋한 뒤에는 그 결과가 막 끝났을 수 있다)
+    entrust = bool(data.muse_narration) and narration.live_request(session, sf) is None
+    out = _commit_files(session, sf, user, "script_approved", stale, fresh)
+    return _narration_after_approve(shortform_id, session, user) if entrust else out
 
 
 def _narration_after_approve(shortform_id: int, session: Session, user: models.User) -> ShortformOut:
@@ -541,6 +544,7 @@ def request_render(shortform_id: int, data: RenderRequest, session: Session = De
     sf = _for_action(shortform_id, data, session, user)
     if sf.status != models.SF_VOICE_WAIT:
         raise HTTPException(409, f"지금 상태({states.label(sf.status)})에서는 영상을 만들 수 없어요")
+    stale, fresh = [], []
     missing = jobs.missing_pictures(sf)
     if missing:
         raise HTTPException(409, f"그림·영상이 없는 장면이 있어요: {', '.join(map(str, missing))}. "
@@ -555,15 +559,17 @@ def request_render(shortform_id: int, data: RenderRequest, session: Session = De
     elif data.voice_mode == jobs.VOICE_NONE:
         if sf.voice_path or jobs.pending_voice(sf):
             raise HTTPException(409, "목소리 없이 만들려면 올린 목소리를 먼저 빼 주세요")
-    elif not (sf.voice_path or jobs.pending_voice(sf)):
-        raise HTTPException(409, "목소리 파일을 먼저 올려 주세요")
+    else:
+        stale, fresh = narration.reuse(session, sf)  # 받아 두기만 한 목소리가 있으면 그대로 쓴다(#136)
+        if not (sf.voice_path or jobs.pending_voice(sf)):
+            raise HTTPException(409, "목소리 파일을 먼저 올려 주세요")
     options = dict(sf.options or {})
     options["voice"] = {**(options.get("voice") or {}), "mode": data.voice_mode}
     options[motion.OPTION_KEY] = motion.default_on(session, sf) if data.motion is None else data.motion
     sf.options = options
     _move(sf, models.SF_VOICE_QUEUED)
     sf.error = ""
-    return _commit(session, sf, user, "render_requested")
+    return _commit_files(session, sf, user, "render_requested", stale, fresh)
 
 
 # ---------- 목소리(이슈 #4): 올리기·빼기·듣기. 처리·시간 맞추기는 [영상 만들기] 뒤 워커(jobs.VoiceStep) ----------
@@ -580,13 +586,17 @@ def _voice_editable(sf: models.Shortform) -> None:
 
 
 def _drop_voice(sf: models.Shortform) -> tuple[list[str], dict]:
-    """목소리 칸을 비운다. (커밋한 뒤 지울 파일: 올린 원본·처리한 소리·뽑다 만 소리, 남길 options["voice"](방식만))."""
+    """목소리 칸을 비운다. (커밋한 뒤 지울 파일: 올린 원본·처리한 소리·뽑다 만 소리, 남길 options["voice"](방식과 뺀 뮤즈 목소리))."""
     pending = jobs.pending_voice(sf)
     # 뽑다 만 소리(워커 결과를 버린 경우 남을 수 있다)까지 지운다
     old = [r for r in (sf.voice_path, pending, voice.output_for(pending) if pending else "") if r]
+    options = jobs.voice_options(sf)
+    values = {"mode": options["mode"]} if options.get("mode") else {}
+    removed = options.get("muse_request_id") or options.get(jobs.VOICE_REMOVED_KEY)
+    if removed:  # 뺀 뮤즈 목소리는 다시 승인하거나 돌아와도 저절로 꽂지 않는다(#136)
+        values[jobs.VOICE_REMOVED_KEY] = removed
     sf.voice_path, sf.voice_seconds, sf.voice_words = "", 0.0, None
-    mode = jobs.voice_options(sf).get("mode")
-    return old, ({"mode": mode} if mode else {})
+    return old, values
 
 
 def _voice_changed(sf: models.Shortform, values: dict) -> None:
@@ -617,8 +627,8 @@ def upload_voice(
     except voice.VoiceError as exc:
         raise HTTPException(exc.status, str(exc))
     try:
-        old, _ = _drop_voice(sf)
-        _voice_changed(sf, {"mode": jobs.VOICE_UPLOAD, "source": source, "name": original})
+        old, kept = _drop_voice(sf)
+        _voice_changed(sf, {**kept, "mode": jobs.VOICE_UPLOAD, "source": source, "name": original})
     except BaseException:
         session.rollback()
         jobs.unlink_files([source])
@@ -666,13 +676,23 @@ def approve_final(shortform_id: int, data: Action, session: Session = Depends(ge
 def change_motion(shortform_id: int, data: MotionRequest, session: Session = Depends(get_session),
                   user: models.User = Depends(current_user)) -> ShortformOut:
     """영상 확인에서 고른 장면의 움직임을 다시 만들거나 빼고 영상을 다시 만든다(이슈 #128). 목소리·자막 시간은 그대로라 목소리 걸음을
-    거치지 않는다(돈 드는 호출 없음). 영상 확인이 아니거나, 움직임을 넣을 수 없는 장면이거나, 다시 만들 프로그램이 꺼져 있으면 409."""
+    거치지 않는다(돈 드는 호출 없음. 예전 방식 목소리 판만 있는 편은 그 소리를 넣으려고 거친다).
+    영상 확인이 아니거나, 움직임을 넣을 수 없는 장면이거나, 다시 만들 프로그램이 꺼져 있으면 409."""
     sf = _for_action(shortform_id, data, session, user)
     if sf.status != models.SF_FINAL_REVIEW:
         raise HTTPException(409, assets.edit_refusal(sf) or "영상 확인에서만 움직임을 바꿀 수 있어요")
     reason = motion.change(session, sf, sorted(set(data.redo)), sorted(set(data.off)))
     if reason:
         raise HTTPException(409, reason)
+    if narration.only_in_video(session, sf):
+        # 예전 방식 목소리 판만 있는 편(#136): 새 영상이 나오면 그 판은 지워지므로 소리를 옮겨 목소리 걸음부터 간다(움직임은 그 끝에서 연다)
+        _move(sf, models.SF_VOICE_WAIT)
+        stale, fresh = narration.reuse(session, sf)
+        if not fresh:  # 옮기지 못한 채 새 영상을 만들면 받은 목소리가 지워진다
+            raise HTTPException(503, "받은 목소리를 옮기지 못했어요. 잠시 뒤 다시 눌러 주세요")
+        _move(sf, models.SF_VOICE_QUEUED)
+        sf.error = ""
+        return _commit_files(session, sf, user, "motion_changed", stale, fresh)
     _move(sf, models.SF_RENDER_QUEUED)
     sf.error = ""
     motion.begin(session, sf, only=set(data.redo))
@@ -736,7 +756,8 @@ def go_back(shortform_id: int, data: BackRequest, session: Session = Depends(get
         raise HTTPException(409, str(exc))
     _drop_pending_assets(sf)
     sf.error = ""
-    return _commit(session, sf, user, f"back_{data.to}")
+    stale, fresh = narration.reuse(session, sf)
+    return _commit_files(session, sf, user, f"back_{data.to}", stale, fresh)
 
 
 @router.post("/shortforms/{shortform_id}/cancel", response_model=ShortformOut)
@@ -804,16 +825,21 @@ def _for_asset_edit(shortform_id: int, scene_no: int, base_updated_at: str | Non
 
 def _finish_asset_edit(session: Session, sf: models.Shortform, user: models.User, stage: str, old: list[str],
                        new_file: str = "") -> ShortformOut:
-    """커밋하고 버린 줄의 파일을 지운다(커밋한 뒤에: 실패해 되돌려도 예전 파일은 남게). 커밋이 실패하면 새로 만든 파일을 지운다."""
+    """커밋하고 버린 줄의 파일을 지운다(커밋한 뒤에: 실패해 되돌려도 예전 파일은 남게). 커밋이 실패하면 새로 만든 파일을 지운다.
+    영상 확인에서 그림을 바꿔 돌아온 것이면 받아 둔 목소리도 이어 쓴다(#136)."""
     shortform_id = sf.id
+    stale, fresh = [], []
     try:
+        stale, fresh = narration.reuse(session, sf)
         session.commit()
     except BaseException:
         session.rollback()
+        jobs.unlink_files(fresh)
         if new_file:
             assets.drop_files(shortform_id, [new_file])
         raise
     logger.info("shortform %s", stage, extra=_log(shortform_id, f"shortform_{stage}"))
+    jobs.unlink_files(stale)
     assets.drop_files(shortform_id, old)  # 바꾼 장면의 예전 파일과, 영상 확인에서 바꿨으면 예전 영상(assets.reopen)
     return _fresh(session, shortform_id, user)
 
@@ -979,7 +1005,8 @@ def reopen_visual(shortform_id: int, data: Action, session: Session = Depends(ge
         old = assets.reopen(sf)
     except assets.AssetError as exc:
         raise _asset_error(exc)
-    return _commit_files(session, sf, user, "reopen_visual", old)
+    stale, fresh = narration.reuse(session, sf)
+    return _commit_files(session, sf, user, "reopen_visual", old + stale, fresh)
 
 
 @router.post("/shortforms/{shortform_id}/visual-style", response_model=ShortformOut)
