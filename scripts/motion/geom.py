@@ -406,7 +406,8 @@ class Road:
             if min(lean, 180 - lean) < WAY and np.median(self.chance[i, j]) > .55 and tone.max() > 1.25:
                 out = alpha.copy() if out is alpha else out
                 out[y, x] = 0
-        return out
+        # 많이 떼어졌으면 차선이 아니라 물체다(길 방향으로 놓인 파이프·막대·빛줄기)
+        return out if (out > 0).sum() >= .5 * len(xs) else alpha
 
     def trim(self, image, alpha):
         """물체에 딸려 온 차선 조각과 보도·연석·잔디(길 밖이면서 바로 옆의 길 밖 바닥과 색이 같은 곳)를 떼어 낸다."""

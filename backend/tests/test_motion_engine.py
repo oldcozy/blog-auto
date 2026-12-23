@@ -438,6 +438,38 @@ def test_cars_on_dark_asphalt_leave_no_patch(highways):
         assert left[spot].max() < 15 and left[spot].mean() < 2.5, (name, left[spot].max(), left[spot].mean())  # 같은 결을 새로 뿌리기만 해도 8쯤 다르다
 
 
+@pytest.mark.parametrize("light,box,path", [
+    (150, [.4895, .2, .5105, .8], [[.5, .02, .3], [.5, .98, .3]]), (230, [.07, .4895, .93, .5105], [[.02, .5, .3], [.98, .5, .3]])], ids=["세로", "가로"])
+def test_thin_bright_thing_along_the_way_is_not_a_lane(light, box, path):
+    """[메인] 길 방향으로 놓인 가늘고 밝은 물체(파이프·빛줄기)를 통째로 차선으로 보고 떼어 내 오류가 났다."""
+    image = np.full((1920, 1080, 3), 90, "u1")
+    if box[2] - box[0] < .1:
+        image[:, 533:547] = light
+    else:
+        image[953:967, 54:1027] = light  # 상자보다 조금 길다
+    plan = shader.Plan(geom.Canvas(image, 1080, 1920), recipe.normalize({"version": 1, "camera": {"push": 0}, "parallax": 0, "effects": [
+        {"type": "move", "path": path, "distance": .2, "items": [{"box": box}]}]}), 3, None)
+    assert plan.cutouts[0][0][image[..., 0] == light].mean() > .4 and not plan.warnings  # 물체가 오려져 있다
+
+
+def test_thing_with_nothing_left_is_skipped(monkeypatch):
+    """떼어 내고 남은 것이 없는 물체는 그것만 빼고, 나머지는 그대로 움직인다."""
+    _, shown, _, _ = highway(92, 0)
+    real, seen = geom.Road.trim, []
+
+    def trim(self, image, alpha):
+        seen.append(1)
+        return alpha * 0 if len(seen) == 1 else real(self, image, alpha)
+
+    monkeypatch.setattr(geom.Road, "trim", trim)
+    plan = shader.Plan(geom.Canvas(shown, 1080, 1920), highway_cars(.03), 3, None)
+    assert len(plan.sprites[0]["items"]) == len(HIGHWAY) - 1 and any("못 오림" in w for w in plan.warnings)
+    x, y, w, h = map(int, seat("은색"))
+    assert (plan.plate[y - h // 2, x - w // 4:x + w // 4] == shown[y - h // 2, x - w // 4:x + w // 4]).all()  # 뺀 차는 제자리에 그대로
+    monkeypatch.setattr(geom.Road, "trim", lambda self, image, alpha: alpha * 0)
+    assert "못 오림" in " ".join(shader.Plan(geom.Canvas(shown, 1080, 1920), highway_cars(.03), 3, None).warnings)
+
+
 def test_left_place_is_as_bright_as_the_road_around_it(highways):
     """떠난 자리(차 밑과 옆으로 진 그림자)와 바로 옆 도로의 밝기 차이가 차가 없던 도로와 같아야 한다. 사람 눈에 띄는 것은 이 차이다."""
     clean, _, paved, plain, plan = highways

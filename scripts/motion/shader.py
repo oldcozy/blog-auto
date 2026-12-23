@@ -430,20 +430,24 @@ vec2 splt(vec2 q,out float gp,out float ed,out float ln){{ float G[{n}]=float[{n
             # 그림자·전조등 빛을 바닥에서 걷어 낸다
             lit, every, roads = plate.astype("f4"), np.maximum.reduce([a for *_, a, _ in bodies]), {}
             for i in sorted({i for i, *_ in bodies}):
-                mine = [(it, a, h) for n, it, a, h in bodies if n == i]
+                mine, kept = [(it, a, h) for n, it, a, h in bodies if n == i], []
                 road = roads[i] = geom.Road(c.image, geom.recipe_path(c, self.recipe["effects"][i]["path"]), [it for it, *_ in mine], every)
-                for j, (it, a, h) in enumerate(mine):
+                for it, a, h in mine:
                     fit = road.trim(c.image, a)
+                    if not fit.any():  # 남은 것이 없으면 그 물체만 그대로 둔다
+                        self.cutouts[i][1].remove(it)
+                        self.warnings.append(f"effects[{i}](move): 물체를 못 오림")
+                        continue
                     if fit is not a:
                         h = cv2.dilate((fit > 0).astype(np.uint8), np.ones((7, 7), np.uint8)) | road.scraps
                     ys, xs = np.where(fit)
                     it["bounds"] = (xs.min() - 3, ys.min() - 3, xs.max() + 4, ys.max() + 4)
-                    mine[j] = it, fit
+                    kept.append((it, fit))
                     self.cutouts[i][0] = np.maximum(self.cutouts[i][0], fit)
                     hole = np.maximum(hole, h)
-                for group in geom.clusters([it["bounds"] for it, _ in mine]):
-                    items = [mine[j][0] for j in group]
-                    found = geom.halo(c.image, items, [mine[j][1] for j in group], road)
+                for group in geom.clusters([it["bounds"] for it, _ in kept]):
+                    items = [kept[j][0] for j in group]
+                    found = geom.halo(c.image, items, [kept[j][1] for j in group], road)
                     if found is None:
                         continue
                     (x0, y0, x1, y1), wipe, carry, deep, ground, may, shares = found
