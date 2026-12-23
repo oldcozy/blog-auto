@@ -265,9 +265,18 @@ def close(session: Session, run: models.ShortformMotionRun, reason: str) -> None
     run.finished_at = now()
 
 
+def _old_engine(row: models.ShortformMotion) -> bool:
+    """예전 엔진으로 그린 장면인가. 해시에 엔진 번호가 들어 있어, 같은 레시피인데 해시가 다르면 엔진이 바뀐 것이다."""
+    try:
+        return recipes.recipe_hash(row.recipe) != row.recipe_hash
+    except recipes.RecipeError:  # 지금 엔진이 받지 않는 레시피
+        return True
+
+
 def begin(session: Session, sf: models.Shortform, only: set[int] | None = None) -> models.ShortformMotionRun | None:
     """장면 길이가 정해진 뒤(목소리 걸음의 끝, 또는 [움직임 다시]) 움직임 걸음을 연다. sf는 잠근 행, 커밋은 부르는 쪽.
     그림과 쓰임(그림 장면인지 글자 카드 배경인지. 카드는 같은 그림을 어둡게 쓴다)이 같은 장면은 이어 쓴다: 길이(프레임 수)도 같으면 만든 영상 그대로, 길이만 바뀌었으면 통과한 레시피로 최종만 다시 그린다.
+    예전 엔진으로 그렸거나 세 번 고치고도 카메라만으로 끝난 장면은 처음부터 다시 정한다. 프로그램이 꺼져 있으면 다시 못 만드니 있는 것을 쓴다.
     only(영상 확인에서 고른 장면)를 주면 그 밖의 장면은 새로 시도하지 않는다(앞에서 안 된 장면은 확대 방식 그대로)."""
     for old in session.scalars(select(M.ShortformMotionRun).where(
             M.ShortformMotionRun.shortform_id == sf.id, M.ShortformMotionRun.finished_at.is_(None))):
@@ -298,7 +307,9 @@ def begin(session: Session, sf: models.Shortform, only: set[int] | None = None) 
         row = M.ShortformMotion(run_id=run.id, shortform_id=sf.id, scene_no=n, source_path=source, card=card, seconds=seconds,
                                 text=str(scene.get("text") or ""), status=M.MOTION_PLAN)
         old = kept.get((source, card))
-        if old is not None:
+        if old is not None and old.status == M.MOTION_DONE and only is None and alive and (_old_engine(old) or old.error == GAVE_UP_NOTE):
+            row.history = [] if _old_engine(old) else old.history  # 예전 엔진에서 나온 문제는 지금 것에 맞지 않는다
+        elif old is not None:
             row.recipe, row.recipe_hash, row.level, row.picture = old.recipe, old.recipe_hash, old.level, old.picture
             row.history, row.error = old.history, old.error
             if old.status == M.MOTION_OFF:
@@ -577,13 +588,14 @@ def _judge(session: Session, row: models.ShortformMotion, result: dict) -> None:
         row.best = {"recipe": row.recipe, "score": result["score"]}
     row.history = [*(row.history or []), {"recipe": row.recipe, "problems": result["problems"] or row.error}][-4:]
     if row.attempts >= ATTEMPTS_MAX:
-        _use_best(row, "세 번 고쳐도 자연스럽지 않아 입체감·카메라만 넣었어요")
+        _use_best(row, GAVE_UP_NOTE)
         return
     recipe = result["recipe"]
     _set_recipe(row, recipe, M.MOTION_PREVIEW_QUEUED if writer.moves(recipe) else M.MOTION_FINAL_QUEUED)
     row.error = result["problems"]
 
 
+GAVE_UP_NOTE = "세 번 고쳐도 자연스럽지 않아 입체감·카메라만 넣었어요"
 SOSO_NOTE = "조금 아쉬운 곳이 있어요"  # 세 번 다 통과하지 못해 가장 나은 것(SCORE_PASS 이상)을 쓴 장면
 
 
