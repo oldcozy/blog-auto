@@ -77,6 +77,11 @@ export function workingLine(sf: Shortform): string {
     case "voice_working":
       return "목소리를 대본에 맞추고 있어요.";
     case "render_queued":
+      if (sf.motion?.working) {
+        const minutes = Math.max(1, Math.round(sf.motion.eta_seconds / 60));
+        return `그림을 한 장면씩 움직이게 만들고 있어요. ${minutes}분쯤 남았어요. 다른 화면에 가도 계속 만들어요.`;
+      }
+    // 움직임이 끝나면 영상 합치기
     case "rendering":
       return "영상을 만들고 있어요. 1~3분쯤 걸려요. 다른 화면에 가도 계속 만들어요.";
     default:

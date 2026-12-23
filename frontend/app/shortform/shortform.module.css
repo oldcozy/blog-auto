@@ -342,3 +342,43 @@
   border-color: var(--text);
   box-shadow: 0 0 0 2px var(--surface, #fff), 0 0 0 4px var(--text);
 }
+
+/* 장면별 그림 움직임(이슈 #128) */
+.motionList {
+  list-style: none;
+  margin: 8px 0 12px;
+  padding: 0;
+}
+
+.motionList > li {
+  padding: 12px 0;
+  border-top: 1px solid var(--border);
+}
+
+.motionList > li:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.motionList p {
+  margin: 0;
+}
+
+.motionText {
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.motionNote {
+  display: block;
+  color: var(--muted);
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+
+.motionPicks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
