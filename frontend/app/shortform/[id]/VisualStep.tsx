@@ -12,6 +12,7 @@ import { VISUAL_KIND_LABEL, plainText, secondsLabel, shotLabel } from "../shortf
 import { aiFillable, aiImageApi, aiRedrawable, needsShotPlan, pendingImages } from "./aiImages";
 import { AccentPicker } from "./AccentPicker";
 import type { StepProps } from "./common";
+import { NarrationCard } from "./NarrationCard";
 import { SceneViewer, thumbButtonClass, type ViewerItem } from "./SceneViewer";
 import { REOPEN_WHAT } from "./VideoStep";
 
@@ -152,7 +153,10 @@ function SceneVisual({ sf, visual, text, scene, accentEditable, editable, aiOn, 
       <div style={{ minWidth: 0 }}>
         <div className={css.sceneHead}>
           <strong>장면 {visual.n}</strong>
-          <span>{secondsLabel(visual.scene_seconds)}</span>
+          <span>
+            {sf.has_voice ? "목소리 " : ""}
+            {secondsLabel(visual.scene_seconds)}
+          </span>
           {shot && <span title={plan?.setting || undefined}>{shot}</span>}
           {visual.ready ? (
             <span className="badge approved">준비됨 · {current}</span>
@@ -313,14 +317,14 @@ function VoiceCard({ sf, canEdit, busy, run, usage, mode, setMode }: StepProps &
           <button type="button" className="chip" role="radio" aria-checked={mode === "upload"} onClick={() => setMode("upload")}>
             파일 올리기
           </button>
-          <button type="button" className="chip" role="radio" aria-checked={mode === "none"} onClick={() => setMode("none")}>
-            목소리 없이
-          </button>
           {ttsOn && (
             <button type="button" className="chip" role="radio" aria-checked={mode === "ai"} onClick={() => setMode("ai")}>
               AI 음성
             </button>
           )}
+          <button type="button" className="chip" role="radio" aria-checked={mode === "none"} onClick={() => setMode("none")}>
+            목소리 없이(나중에 입히기)
+          </button>
         </div>
       )}
       {sf.has_voice && (
@@ -460,6 +464,7 @@ export function VisualStep(props: StepProps) {
           </div>
         </div>
       )}
+      <NarrationCard {...props} />
       <section className="card" aria-labelledby="visuals-heading">
         <h2 id="visuals-heading">장면 그림·영상 조각</h2>
         <p className="card-sub">
@@ -510,7 +515,11 @@ export function VisualStep(props: StepProps) {
         <section className="card" aria-labelledby="render-heading">
           <h2 id="render-heading">영상 만들기</h2>
           {sf.missing_pictures.length > 0 && <p className="hint">모든 장면을 채워야 만들 수 있어요.</p>}
-          {!voiceReady && <p className="hint">목소리 파일을 올리거나 [목소리 없이]를 골라 주세요.</p>}
+          {!voiceReady && (
+            <p className="hint">
+              {sf.narration?.busy ? "뮤즈 목소리를 기다리는 중이에요. 받으면 만들 수 있어요." : "뮤즈에게 목소리를 맡기거나, 파일을 올리거나, [목소리 없이]를 골라 주세요."}
+            </p>
+          )}
           {noneBlocked && <p className="hint">목소리 없이 만들려면 올린 목소리를 먼저 빼 주세요.</p>}
           <div className="actions">
             <Button

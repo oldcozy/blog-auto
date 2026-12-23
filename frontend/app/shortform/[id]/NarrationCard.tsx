@@ -1,0 +1,197 @@
+"use client";
+
+import Link from "next/link";
+import { useState } from "react";
+
+import { Button } from "@/components/ui/Button";
+import { ConfirmButton } from "@/components/ui/ConfirmButton";
+import { shortformApi, type ShortformNarration } from "@/lib/api";
+import { MUSE_NOTE_MAX, MUSE_OPEN_POLL_MS, SHORTFORM_MUSE_VOICES, SHORTFORM_VOICE_CREDIT_NOTE } from "@/lib/api/muse";
+import { usePolling } from "@/lib/poll";
+
+import { secondsLabel } from "../shortformText";
+import type { StepProps } from "./common";
+
+const CHECK_POLL_MS = 5_000;
+
+const STATE_BADGE: Record<ShortformNarration["state"], string> = {
+  none: "draft",
+  waiting: "queued",
+  making: "generating",
+  checking: "generating",
+  retrying: "generating",
+  accepted: "approved",
+  needs_human: "failed",
+  stale: "failed",
+  cancelled: "draft",
+};
+
+/** 배지 옆 한 줄: 맡김 → 만드는 중 → 검사 중 → 받음 / 다시 부탁함(몇 번째) / 사람 확인. */
+function progressText(info: ShortformNarration): string {
+  switch (info.state) {
+    case "waiting":
+      return "뮤즈가 가져가기를 기다려요.";
+    case "making":
+      return "뮤즈가 대본을 읽고 있어요.";
+    case "checking":
+      return "대본대로 읽었는지, 빠르기와 길이를 보고 있어요.";
+    case "retrying":
+      return `${info.attempt}번째 부탁(모두 ${info.max_attempts}번까지) · ${info.status === "taken" ? "뮤즈가 다시 읽고 있어요." : "뮤즈가 가져가기를 기다려요."}`;
+    case "accepted":
+      return info.candidate ? secondsLabel(info.candidate.seconds) : "";
+    case "cancelled":
+      return "다시 맡길 수 있어요.";
+    default:
+      return info.note;
+  }
+}
+
+function Issues({ title, issues }: { title: string; issues: ShortformNarration["issues"] }) {
+  if (issues.length === 0) return null;
+  return (
+    <div className="hint" style={{ margin: "8px 0 0" }}>
+      {title}
+      <ul style={{ margin: "2px 0 0", paddingLeft: 18 }}>
+        {issues.map((item, i) => (
+          <li key={i}>
+            {item.scene ? `장면 ${item.scene}: ` : ""}
+            {item.issue}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/**
+ * 숏폼 목소리 먼저(12-23 #122): 승인한 대본만 뮤즈에게 맡겨 소리를 먼저 받고, 영상을 그 목소리에 맞춘다.
+ * 그림을 만드는 동안에도 맡길 수 있다. 진행 중이면 다시 읽는다(워커 차례면 page.tsx가 이미 읽으므로 쉰다).
+ */
+export function NarrationCard({ sf, canEdit, busy, run, onError, accept }: StepProps) {
+  const info = sf.narration ?? null;
+  const [picked, setPicked] = useState<string | null>(null);
+  const [note, setNote] = useState("");
+  const voice = picked ?? info?.voice ?? "";
+
+  usePolling(
+    async (live) => {
+      const next = await shortformApi.get(sf.id);
+      if (!live()) return false;
+      accept(next);
+      return Boolean(next.narration?.busy);
+    },
+    info?.state === "checking" ? CHECK_POLL_MS : MUSE_OPEN_POLL_MS,
+    { enabled: canEdit && Boolean(info?.busy) && !sf.working && !busy, key: `${sf.id}:${info?.request_id ?? 0}:${info?.state ?? ""}` },
+  );
+
+  if (!canEdit || !info) return null;
+  if (info.state === "none" && info.can_entrust && info.connected) return null;
+
+  const got = info.candidate;
+  const canSend = !info.can_entrust && (!info.busy || info.status === "waiting");
+  const send = async () => {
+    if (await run(() => shortformApi.narration.entrust(sf, voice, note.trim()))) {
+      setNote("");
+      setPicked(null);
+    }
+  };
+  const credit = SHORTFORM_MUSE_VOICES.find((v) => v.key === voice)?.credit;
+
+  return (
+    <section className="card" aria-labelledby="narration-heading">
+      <h2 id="narration-heading">뮤즈 목소리 먼저 받기</h2>
+      <p className="card-sub">뮤즈가 대본을 자연스러운 속도로 읽어 주면 장면 길이와 자막을 그 목소리에 맞춰요. 그림을 만드는 동안에도 맡길 수 있어요.</p>
+      {info.state !== "none" && (
+        <p style={{ margin: 0 }} role="status">
+          <span className={`badge ${STATE_BADGE[info.state]}`}>{info.label}</span> <span className="hint">{progressText(info)}</span>
+        </p>
+      )}
+      {info.entrust_note && (
+        <p className="notice warn" role="alert">
+          {info.entrust_note}
+        </p>
+      )}
+      {!info.connected && (
+        <p className="hint">
+          뮤즈가 연결되지 않았어요. <Link href="/account">계정 화면에서 열쇠 만들기</Link>
+        </p>
+      )}
+      {info.state === "retrying" && <Issues title="다시 부탁한 까닭" issues={info.issues} />}
+      {got && (
+        <>
+          <audio controls preload="none" src={shortformApi.narration.audioUrl(got)} style={{ width: "100%", marginTop: 8 }} />
+          {info.state === "accepted" && info.note && <p className="hint">{info.note}</p>}
+          <Issues title={`검사에서 걸린 곳(${got.attempt}번째로 받은 것)`} issues={got.issues} />
+          {got.in_use ? (
+            <p className="hint">이 목소리에 장면 길이를 맞췄어요. 그림을 보고 [영상 만들기]를 누르면 돼요.</p>
+          ) : (
+            got.blocked && <p className="hint">{got.blocked}</p>
+          )}
+        </>
+      )}
+      {info.voice_outdated && (
+        <p className="notice warn" role="note">
+          지금 들어 있는 뮤즈 목소리는 고치기 전 대본을 읽은 것이에요. 다시 맡겨 주세요.
+        </p>
+      )}
+      {got && !got.in_use && got.can_use && (
+        <div className="actions" style={{ marginTop: 8 }}>
+          {got.replaces_upload ? (
+            <ConfirmButton
+              tone="cancel"
+              label="이 목소리 쓰기"
+              what="직접 올린 목소리 파일을 지우고 뮤즈 목소리로 바꿔요. 되돌릴 수 없어요."
+              confirmLabel="바꾸기"
+              disabled={busy}
+              onConfirm={() => run(() => shortformApi.narration.use(sf))}
+              onError={onError}
+            />
+          ) : (
+            <Button small disabled={busy} onClick={() => run(() => shortformApi.narration.use(sf))}>
+              이 목소리 쓰기
+            </Button>
+          )}
+        </div>
+      )}
+      {canSend && (
+        <details open={info.state === "none"} style={{ marginTop: 8 }}>
+          <summary>{info.state === "none" ? "목소리 고르기" : "목소리를 골라 다시 맡기기"}</summary>
+          <label htmlFor="narration-voice">목소리</label>
+          <select id="narration-voice" value={voice} disabled={busy} onChange={(e) => setPicked(e.target.value)}>
+            {SHORTFORM_MUSE_VOICES.map((v) => (
+              <option key={v.key} value={v.key}>
+                {v.label} · {v.credit ? "크레딧 사용" : "무료"}
+              </option>
+            ))}
+          </select>
+          <p className="hint" style={{ margin: "4px 0 0" }}>
+            {credit ? `${SHORTFORM_VOICE_CREDIT_NOTE}. ` : ""}검사에 걸리면 최대 {info.max_attempts - 1}번 자동으로 다시 부탁해요
+            {credit ? "(그때마다 크레딧을 써요)" : ""}.
+          </p>
+          <label htmlFor="narration-note">
+            뮤즈에게 남길 메모 <span className="hint">선택, {MUSE_NOTE_MAX}자까지</span>
+          </label>
+          <textarea id="narration-note" rows={2} maxLength={MUSE_NOTE_MAX} value={note} disabled={busy} onChange={(e) => setNote(e.target.value)} />
+          <div className="actions" style={{ marginTop: 8 }}>
+            <Button kind={info.state === "none" ? "primary" : "secondary"} disabled={busy} onClick={send}>
+              {info.state === "none" ? "뮤즈에게 목소리 먼저 맡기기" : "다시 맡기기"}
+            </Button>
+          </div>
+        </details>
+      )}
+      {info.busy && (
+        <div className="actions" style={{ marginTop: 8 }}>
+          <ConfirmButton
+            tone="cancel"
+            label="뮤즈 요청 취소"
+            what="맡긴 목소리를 그만 기다려요. 뮤즈가 이미 만들고 있었다면 그 결과는 받지 않아요."
+            confirmLabel="요청 취소"
+            disabled={busy}
+            onConfirm={() => run(() => shortformApi.narration.cancel(sf))}
+            onError={onError}
+          />
+        </div>
+      )}
+    </section>
+  );
+}
