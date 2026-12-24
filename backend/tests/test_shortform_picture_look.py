@@ -183,14 +183,15 @@ def test_script_recommends_a_look_with_a_reason():
 
 def test_at_most_three_reveals_and_only_where_facts_support_them():
     many = _fit([_scene(i, **({"reveal": f"{REVEAL} {i}"} if i % 2 == 0 else {})) for i in range(10)])
-    assert len(_reveals(many)) == picture.REVEAL_MAX == 3 and _reveals(many) == [3, 5, 7]  # 첫 장면에는 달지 않는다
+    assert len(_reveals(many)) == picture.REVEAL_MAX == 3 and _reveals(many) == [1, 3, 5]  # 첫 장면에도 달 수 있다(#147)
     assert all(many[n - 1]["visual"]["shot"] == "front" for n in _reveals(many))
     assert [s["visual"]["shot"] for s in many if not s["visual"].get("reveal")].count("front") == 0
     assert _reveals(_fit([_scene(i) for i in range(4)])) == []  # 억지로 만들지 않는다
     # 이웃한 장면·글자 카드·기대는 사실이 없는 장면은 빼고, 같은 설명은 한 번만
-    scenes = [_scene(0, reveal="Z"), _scene(1, reveal="A"), _scene(2, reveal="B"), _scene(3, reveal="C", kind="card"),
+    scenes = [_scene(0), _scene(1, reveal="A"), _scene(2, reveal="B"), _scene(3, reveal="C", kind="card"),
               {**_scene(4, reveal="D"), "claim_ids": []}, _scene(5, reveal="A"), _scene(6, reveal="E")]
     assert _reveals(_fit(scenes)) == [2, 7]
+    assert _reveals(_fit([_scene(0, reveal="Z"), _scene(1, reveal="A"), _scene(2, reveal="B")])) == [1, 3]  # 첫 장면도 똑같이 센다
 
 
 def test_split_scene_keeps_the_reveal_once():

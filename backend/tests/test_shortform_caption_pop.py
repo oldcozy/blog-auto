@@ -76,3 +76,15 @@ def test_caption_pops_in_the_real_video(tmp_path):
     full = widths[-1]
     assert [round(w / full, 2) for w in widths[2:7]] == pytest.approx([*style_explain.POP, 1.0], abs=0.02)
     assert widths[6:] == pytest.approx([full] * len(widths[6:]), abs=1)
+
+
+def test_first_caption_is_there_from_the_first_frame():
+    """멈춘 첫 화면에도 자막이 있다(이슈 #147): 목소리가 0.2초 뒤에 시작해도 첫 자막은 0초부터."""
+    from app.shortform import jobs
+    from app.shortform import render as sf_render
+
+    scenes = [{"n": 1, "text": "하나가 있어요"}, {"n": 2, "text": "둘이 있어요"}]
+    words = [["하나가", 0.2, 0.8], ["있어요", 0.8, 1.6], ["둘이", 2.4, 3.0], ["있어요", 3.0, 3.8]]
+    data = jobs.RenderJob(1, scenes, {}, "voice.m4a", words)
+    _, chunks = sf_render.timing(data, 4.0)
+    assert chunks[0][0][0] == 0.0 and chunks[0][0][1] > 0.8

@@ -3,6 +3,7 @@
 - look: 그린 그림 한 장을 본다(그 장면의 일이 보이는지, 주인공 물건이 앞 그림과 같은지, 손·물건이 이상한지, 글자, 자막 자리).
 - choose: 고쳐 그린 뒤 둘 가운데 나은 것.
 - weakest: 편 전체를 작은 그림 한 장으로 보고 가장 약한 장면(최대 2).
+- opening: 완성본의 첫 3초에 넘기지 않을 까닭이 있는지.
 - mismatches: 완성본의 1초 간격 그림과 자막 시간표를 보고 글과 화면이 어긋난 장면(최대 3).
 """
 
@@ -148,3 +149,17 @@ def mismatches(sheets: list[bytes], table: list[tuple[float, float, int, str]], 
         if why:
             found[item["n"]] = {"n": item["n"], "at": round(at, 1), "why": why}
     return list(found.values())[:MISMATCH_MAX]
+
+
+def opening(sheet: bytes, line: str, ask=None) -> dict:
+    """{stay, why}: 첫 3초 화면(0·0.5·1·2·3초)을 처음 보는 사람이 넘기지 않을 까닭이 있는가. why는 까닭 또는 모자란 점 한 줄."""
+    data = writer.parse_json((ask or _ask)([sheet, f"""세로 짧은 영상의 첫 3초입니다(왼쪽부터 0·0.5·1·2·3초). 목록을 넘기다 이 영상이 떴다고 생각하세요.
+
+[이때 들리는 말] {writer._data(line, 200)}
+
+이 영상을 **넘기지 않을 까닭**이 있는가? 보는 것: 첫 화면만 봐도 무슨 일인지 궁금한가, 1초 안에 눈에 띄는 일이 일어나는가,
+첫 화면에 자막이 있고 읽히는가, 말과 화면이 같은 것을 가리키는가. 첫마디를 질문으로 바꾸라는 말은 하지 않습니다(정한 방향입니다).
+[답 형식] JSON 하나만. why는 있으면 그 까닭, 없으면 무엇이 모자란지 한 줄: {{"stay": true, "why": "..."}}"""]))
+    if not isinstance(data.get("stay"), bool):
+        raise writer.ShapeError("stay가 없음")
+    return {"stay": data["stay"], "why": writer._text(data.get("why"), 140)}

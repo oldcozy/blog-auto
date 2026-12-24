@@ -66,6 +66,10 @@ REVEAL_RULES = """[뒤 그림이 있는 장면: 속이 드러납니다]
 - 시간의 차례(길이의 비율): 0~25% 겉모습 → 25~45% reveal(at [0.25,0.45]) → 45~65% 차오름(stream의 fill_at [0.45,0.65]) → 끝까지 계속 흐름. 그동안 카메라는 드러난 곳(focus)으로 천천히 끝까지 다가갑니다(zoom [1.04,1.24] 안팎, push 0.08~0.12, parallax 0.3~0.5).
 - 큰 사건은 드러남과 차오름 둘뿐입니다. 겹치지 않게 다른 효과는 dust처럼 약한 것(strength 0.3 아래) 하나까지만 두고 split·move·lift·focus·큰 custom은 쓰지 않습니다. 화면을 어둡게 낮추지도 않습니다.
 - 손·얼굴·글자가 드러나는 자리와 닿으면 behind에 그 자리를 적어 앞 그림 그대로 두고, 그것들은 끝까지 움직이거나 일그러지지 않아야 합니다."""
+# 첫 장면의 드러남(이슈 #147): 넘기려던 손이 멈추게 시작하자마자 열린다
+OPENING_SECONDS = 1.4
+OPENING_RULE = ("영상의 첫 장면입니다. 위 '시간의 차례'와 달리 reveal의 at은 [0, {end}]로 0초부터 열려 1.5초 안에 다 드러나고, "
+                "stream이 있으면 fill_at은 그 뒤입니다. 첫 25%를 겉모습으로 두지 않는 것이 맞습니다.")
 REVEAL_REVIEW = """
 - 채점할 때: 이 장면은 처음 25%까지 겉모습과 카메라뿐인 것이 맞습니다. 아래의 "거의 안 움직임"과 "밋밋함"은 25% 뒤에 속이 드러나고 차올라 흐르는지로만 가리고, 드러남을 앞당기거나 주변을 어둡게 하라고 고치지 마세요."""
 
@@ -232,6 +236,8 @@ def _scene_lines(item) -> list[str]:
     if item.after:
         lines.append("뒤 그림이 있는 장면입니다([뒤 그림이 있는 장면]의 차례를 따르세요)."
                      + (f" 뒤 그림의 설명: <<{writer._data(item.reveal, 300)}>>" if item.reveal else ""))
+        if item.n == 1:
+            lines.append(OPENING_RULE.format(end=_opening_end(item.seconds)))
     if item.skip:
         lines.append(f"이 장면에 쓸 수 없는 효과: {', '.join(sorted(item.skip))}")
     if item.card:
@@ -334,6 +340,27 @@ def clean(raw, salvage: bool = False, skip: frozenset = frozenset()) -> dict:
     return recipes.normalize({**base, "effects": kept})
 
 
+def _opening_end(seconds: float) -> float:
+    return round(min(max(OPENING_SECONDS / max(seconds, 0.1), 0.05), 1.0), 3)
+
+
+def open_at_once(recipe: dict | None, item) -> dict | None:
+    """첫 장면의 드러남은 0초에 시작해 1.5초 안에 끝나게 고친다. 차오름이 그 전에 시작하면 같은 길이로 뒤에 붙인다. 다른 장면은 그대로."""
+    if recipe is None or item.n != 1 or not any(e.get("type") == "reveal" for e in recipe.get("effects") or []):
+        return recipe
+    end, effects = _opening_end(item.seconds), []
+    for effect in recipe["effects"]:
+        if effect.get("type") == "reveal":
+            effect = {**effect, "at": [0.0, end]}
+        elif effect.get("type") == "stream" and effect.get("fill_at") and end + 0.05 <= 1.0:
+            begin, stop = effect["fill_at"]
+            length = min(stop - begin, 1.0 - end)
+            begin = min(max(begin - 0.2, end), 1.0 - length)  # 드러남이 앞당겨진 만큼 함께 앞당긴다
+            effect = {**effect, "fill_at": [round(begin, 3), round(begin + length, 3)]}
+        effects.append(effect)
+    return recipes.normalize({**recipe, "effects": effects})
+
+
 def moves(recipe: dict | None) -> bool:
     """카메라·입체감 말고 움직이는 것이 있는지(없으면 시험 그림을 볼 것이 없다)."""
     return bool((recipe or {}).get("effects") or (recipe or {}).get("custom"))
@@ -398,7 +425,7 @@ def plan_recipes(items: list[PlanItem], samples: dict | None = None, ask=None) -
             out[item.n] = "답에 이 장면이 없어요"
             continue
         try:
-            out[item.n] = {"recipe": clean(answer.get("recipe"), bool(item.problem), item.skip), "picture": writer._text(answer.get("picture"), 200)}
+            out[item.n] = {"recipe": open_at_once(clean(answer.get("recipe"), bool(item.problem), item.skip), item), "picture": writer._text(answer.get("picture"), 200)}
         except recipes.RecipeError as exc:
             out[item.n] = str(exc)
     return out
@@ -432,7 +459,7 @@ def review_previews(items: list[ReviewItem], ask=None) -> dict[int, dict | str]:
                   "problems": writer._text(answer.get("problems"), 400), "recipe": None}
         try:
             if verdict == "fix":
-                result["recipe"] = clean(answer.get("recipe"), salvage=True, skip=item.skip)
+                result["recipe"] = open_at_once(clean(answer.get("recipe"), salvage=True, skip=item.skip), item)
             elif verdict == "drop":
                 drop = {str(t) for t in answer.get("drop") or []} if isinstance(answer.get("drop"), list) else set()
                 kept = [e for e in item.recipe.get("effects") or [] if e.get("type") not in drop]

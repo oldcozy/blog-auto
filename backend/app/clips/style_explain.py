@@ -918,15 +918,17 @@ class ExplainStyle(StoryStyle):
         self.accent = job.scene.accent
         loop = f"loop=loop={frames - 1}:size=1:start=0,setpts=N/{FPS}/TB"
         last_scene = job.index == job.count - 1
-        captions_list = []  # (그림, 시작, 끝, 마지막까지)
+        captions_list = []  # (그림, 시작, 끝, 마지막까지, 톡 나타나는가)
         if self.look.captions:
             for chunk_index, (start, end, text) in enumerate(self.chunks(job, seconds), start=1):
                 last = end >= seconds - 0.1
                 for piece, (png_text, scale, a, b, reading) in enumerate(self._pieces(text, start, end), start=1):
                     png = job.workdir / f"chunk-{job.index}-{chunk_index}-{piece}.png"
                     self.chunk_png(png_text, png, scale, reading)
-                    png = pop_strip(png, job.workdir / f"pop-{job.index}-{chunk_index}-{piece}.png")
-                    captions_list.append((png, a, b, last and b >= end - 1e-6))
+                    pops = not (job.index == 0 and first_frame(a) == 0)  # 영상의 첫 프레임에 있는 자막은 톡 나타나지 않고 처음부터 제 크기
+                    if pops:
+                        png = pop_strip(png, job.workdir / f"pop-{job.index}-{chunk_index}-{piece}.png")
+                    captions_list.append((png, a, b, last and b >= end - 1e-6, pops))
         camera, inputs, mark_parts, current = None, [], [], "p"
         plan = read_marks(job)
         if plan is not None:
@@ -958,13 +960,13 @@ class ExplainStyle(StoryStyle):
         parts = [self._first(job, frames, camera), *mark_parts]
         number = len(inputs) // 2
         top = round(CAPTION_CENTER - CAPTION_BAND / 2)
-        for png, a, b, to_end in captions_list:
+        for png, a, b, to_end, pops in captions_list:
             number += 1
             inputs += ["-i", str(png)]
             # 끝은 열린 구간(lt): between은 양 끝을 다 넣어 b = 다음 조각 a인 프레임에 두 조각이 겹쳐 그려졌다(이슈 #94)
             until = f"gte(t,{a:.3f})" if to_end else f"gte(t,{a:.3f})*lt(t,{b:.3f})"
             pop = f"crop={WIDTH}:{CAPTION_BAND}:0:'{CAPTION_BAND}*min({len(POP)},max(0,n-{first_frame(a)}))'"
-            parts.append(f"[{number}:v]format=rgba,{loop},{pop}[c{number}]")
+            parts.append(f"[{number}:v]format=rgba,{loop}{',' + pop if pops else ''}[c{number}]")
             parts.append(f"[{current}][c{number}]overlay=0:{top}:shortest=1:enable='{until}'[o{number}]")
             current = f"o{number}"
         end = f",fade=t=out:st={max(seconds - END_FADE, 0):.3f}:d={END_FADE}" if last_scene else ""

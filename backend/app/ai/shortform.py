@@ -504,7 +504,7 @@ def build_script_prompt(topic: str, title: str, angle: str, research_data: dict,
 - visual.shot: 장면마다 그림의 시점·크기를 하나 고릅니다(레퍼런스 해설 채널처럼 장면마다 장소·크기·시점이 크게 바뀌게).
   {shots}.
   규칙: 이웃한 두 장면은 같은 shot을 쓰지 않습니다. 한 편에 {SHOT_MIN_KINDS}종류 이상을 씁니다. 첫 장면은 {'·'.join(SHOT_OPENERS)} 중 하나로
-  눈길을 끕니다. 장면 글 내용에 맞는 것만 고릅니다(억지로 끼우지 않습니다. archive는 옛날·연도 이야기, scale은 크기 이야기,
+  눈길을 끕니다(첫 장면에 reveal을 달면 {picture.REVEAL_SHOT}). 장면 글 내용에 맞는 것만 고릅니다(억지로 끼우지 않습니다. archive는 옛날·연도 이야기, scale은 크기 이야기,
   process는 만드는·하는 과정 이야기일 때).
 - visual.setting: 그 장면이 어디에서 무엇을 보여 주는지 영어 한 문장(예: "a ramyeon factory line with noodle blocks on a conveyor",
   "inside a single wavy noodle strand"). 이웃한 두 장면은 같은 setting을 쓰지 않습니다(같은 부엌·같은 냄비를 장면마다 되풀이하지 않기).
@@ -597,14 +597,14 @@ def reveal_of(scene: dict | None) -> str:
 
 
 def fit_reveals(scenes: list[dict]) -> None:
-    """속이 드러나는 장면을 규칙에 맞게 추린다(제자리, visual을 고친다): 한 편에 REVEAL_MAX개까지, 첫 장면(FIRST_SCENE_RULE)은 빼고, 기대는 사실이 있는 장면만, 글자 카드·
+    """속이 드러나는 장면을 규칙에 맞게 추린다(제자리, visual을 고친다): 한 편에 REVEAL_MAX개까지(첫 장면도 된다, 이슈 #147), 기대는 사실이 있는 장면만, 글자 카드·
     이웃한 장면·같은 설명(나눈 조각)은 뺀다. 남은 장면의 shot은 자르기 쉬운 구도(front)로."""
     seen: list[str] = []
     before = False  # 바로 앞 장면에 reveal이 있나
-    for index, scene in enumerate(scenes):
+    for scene in scenes:
         visual = scene["visual"]
         text = reveal_of(scene)
-        keep = index > 0 and bool(text) and bool(scene.get("claim_ids")) and not before and text not in seen and len(seen) < picture.REVEAL_MAX
+        keep = bool(text) and bool(scene.get("claim_ids")) and not before and text not in seen and len(seen) < picture.REVEAL_MAX
         before = keep
         if not keep:
             visual.pop("reveal", None)
@@ -1034,7 +1034,7 @@ def build_shot_plan_prompt(topic: str, title: str, scenes: list[dict]) -> str:
 [규칙]
 - 장면마다 shot 하나: {shots}.
 - 이웃한 두 장면은 같은 shot을 쓰지 않습니다. 한 편에 {SHOT_MIN_KINDS}종류 이상을 씁니다. 첫 장면은 {'·'.join(SHOT_OPENERS)} 중 하나로
-  눈길을 끕니다. 장면 글 내용에 맞는 것만 고릅니다(archive는 옛날·연도 이야기, scale은 크기 이야기, process는 만드는·하는 과정 이야기일 때).
+  눈길을 끕니다(첫 장면에 reveal을 달면 {picture.REVEAL_SHOT}). 장면 글 내용에 맞는 것만 고릅니다(archive는 옛날·연도 이야기, scale은 크기 이야기, process는 만드는·하는 과정 이야기일 때).
 {FIRST_SCENE_RULE}
 {WIDE_RULE}
 - setting: 그 장면이 어디에서 무엇을 보여 주는지 영어 한 문장(예: "a ramyeon factory line with noodle blocks on a conveyor").

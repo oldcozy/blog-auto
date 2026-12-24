@@ -143,9 +143,9 @@ def timing(data: jobs.RenderJob, voice_seconds: float) -> tuple[list[float], lis
         lined = [{**scene, "text": style_explain.line_text(str(scene.get("text") or ""), style_explain.pieces_for(length))}
                  for scene, length in zip(data.scenes, seconds)]
         words = sf_voice.timing(lined, data.voice_words, voice_seconds).chunks
-        return seconds, [style_explain.hold(_clip_chunks(style_explain.regroup(list(chunk), scene["text"]), length),
+        return seconds, _from_the_start([style_explain.hold(_clip_chunks(style_explain.regroup(list(chunk), scene["text"]), length),
                                             shift=style_explain.VOICE_SHIFT)
-                         for chunk, scene, length in zip(words, lined, seconds)]
+                         for chunk, scene, length in zip(words, lined, seconds)])
     count = len(data.scenes)
     seconds = []
     for index, scene in enumerate(data.scenes):
@@ -164,7 +164,15 @@ def timing(data: jobs.RenderJob, voice_seconds: float) -> tuple[list[float], lis
     for scene, sec in zip(data.scenes, seconds):
         lines = style_explain.line_text(str(scene.get("text") or ""), style_explain.pieces_for(sec))
         chunks.append(style_explain.hold(style_explain.timed_lines(lines, sec)))
-    return seconds, chunks
+    return seconds, _from_the_start(chunks)
+
+
+def _from_the_start(chunks: list[list[tuple[float, float, str]]]) -> list[list[tuple[float, float, str]]]:
+    """첫 자막은 첫 프레임부터 보인다(이슈 #147): 멈춘 첫 화면(넘기는 목록·대표 그림)에도 글이 있게."""
+    if chunks and chunks[0]:
+        _, end, text = chunks[0][0]
+        chunks[0] = [(0.0, end, text), *chunks[0][1:]]
+    return chunks
 
 
 def check_glyphs(data: jobs.RenderJob) -> dict[int, list[str]]:

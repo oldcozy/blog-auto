@@ -17,7 +17,7 @@ from app.ai import picture_check as critic
 from app.clips import media
 from app.clips import render as clip_render
 from app.config import get_settings
-from app.shortform import picture_review, sound
+from app.shortform import opening, picture_review, sound
 
 logger = logging.getLogger("worker")
 
@@ -68,14 +68,29 @@ def sheets_of(video: Path, starts: list[tuple[float, int]], workdir: Path, timeo
     return made
 
 
+def _opening(data, video: Path, log: dict, ask=None) -> dict:
+    """첫 3초: {still(첫 1초에 화면이 거의 안 바뀜, 못 재면 None), stay(넘기지 않을 까닭이 있는가, 못 물으면 None), why}."""
+    found: dict = {"still": None, "stay": None, "why": ""}
+    try:
+        moved = opening.change(video)
+        found["still"] = moved < opening.STILL_BELOW
+        logger.info(f"shortform opening change {moved:.1f}", extra=log)
+        line = " ".join(str(scene.get("text") or "") for scene in data.scenes[:2]).replace("==", "")
+        found.update(critic.opening(opening.sheet(video), line, ask))
+    except Exception as exc:  # 알림은 덤이다
+        logger.warning(f"shortform opening check skipped: {exc}", extra=log)
+    return found
+
+
 def run(data, relative: str, ask=None) -> dict | None:
-    """{items: [{n, at, why}], checked: bool}. 꺼져 있으면 None. 절대 던지지 않는다."""
+    """{items: [{n, at, why}], checked: bool, opening}. 꺼져 있으면 None. 절대 던지지 않는다."""
     if not picture_review.on():
         return None
     from app.shortform import render
 
     log = {"job_id": f"shortform-{data.shortform_id}", "stage": "shortform_final_check"}
     started = time.monotonic()
+    first = _opening(data, Path(get_settings().upload_dir) / relative, log, ask)
     try:
         _, voice_seconds = render._voice(data)
         seconds, chunks = render.timing(data, voice_seconds)
@@ -88,9 +103,9 @@ def run(data, relative: str, ask=None) -> dict | None:
         items = critic.mismatches(sheets, table_of(data, seconds, chunks), [n for _, n in starts], ask)
     except Exception as exc:  # 알림은 덤이다
         logger.warning(f"shortform final check skipped: {exc}", extra=log)
-        return {"items": [], "checked": False}
+        return {"items": [], "checked": False, "opening": first}
     logger.info(f"shortform final check in {time.monotonic() - started:.1f}s: {[item['n'] for item in items]}", extra=log)
-    return {"items": items, "checked": True}
+    return {"items": items, "checked": True, "opening": first}
 
 
 def view(sf: models.Shortform) -> dict | None:

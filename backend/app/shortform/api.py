@@ -197,7 +197,7 @@ class ShortformOut(BaseModel):
     motion: dict | None = None  # 그림 움직임(이슈 #128, 한 편 보기에만): motion.view
     sound: dict | None = None  # 소리(이슈 #147): soundtrack.view
     voice_pace: dict | None = None  # 목소리 빠르기(이슈 #147): pace.view
-    final_review: dict | None = None  # 완성본 검수(이슈 #147): {items: [{n, at, why}], checked}, 영상 확인에서만
+    final_review: dict | None = None  # 완성본 검수(이슈 #147): {items: [{n, at, why}], checked, opening: {still, stay, why}}, 영상 확인에서만
     rewriting: bool = False  # [대본만 다시 쓰기] 중(#142). scenes·research는 아직 예전 대본
     previous_script: dict | None = None  # 되돌릴 수 있는 이전 대본 {first, scenes, at}(rewrite.previous_view)
 

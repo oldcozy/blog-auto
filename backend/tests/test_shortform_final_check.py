@@ -6,6 +6,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
@@ -17,7 +18,7 @@ from app.ai import picture_check as critic
 from app.config import get_settings
 from app.db import SessionLocal
 from app.main import app
-from app.shortform import final_review, jobs, picture_review
+from app.shortform import final_review, jobs, opening, picture_review
 from app.shortform import render as sf_render
 
 needs_ffmpeg = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg 없음")
@@ -100,19 +101,21 @@ def _render(monkeypatch):
 def test_result_is_shown_and_a_new_video_is_looked_at_again(monkeypatch):
     _render(monkeypatch)
     answers = [{"mismatches": [{"n": 2, "at": 3, "why": "말은 닫힌다는데 열려 있음"}]}, {"mismatches": []}]
-    monkeypatch.setattr(critic, "_ask", lambda parts: json.dumps(answers.pop(0)))
+    monkeypatch.setattr(critic, "_ask", lambda parts: json.dumps(
+        {"stay": False, "why": "첫 화면이 밋밋함"} if '"stay"' in parts[-1] else answers.pop(0)))
+    opening = {"still": False, "stay": False, "why": "첫 화면이 밋밋함"}
     sf_id = _ready()
     assert worker.process_shortform()
     with TestClient(app) as client:
         shown = client.get(f"/api/shortforms/{sf_id}").json()
         assert shown["status"] == models.SF_FINAL_REVIEW  # 저절로 다시 만들지 않는다
-        assert shown["final_review"] == {"items": [{"n": 2, "at": 3.0, "why": "말은 닫힌다는데 열려 있음"}], "checked": True}
+        assert shown["final_review"] == {"items": [{"n": 2, "at": 3.0, "why": "말은 닫힌다는데 열려 있음"}], "checked": True, "opening": opening}
         with SessionLocal() as session:
             session.get(models.Shortform, sf_id).status = models.SF_RENDER_QUEUED
             session.commit()
         assert client.get(f"/api/shortforms/{sf_id}").json()["final_review"] is None  # 다시 만드는 동안 옛 말을 보이지 않는다
         assert worker.process_shortform()
-        assert client.get(f"/api/shortforms/{sf_id}").json()["final_review"] == {"items": [], "checked": True}
+        assert client.get(f"/api/shortforms/{sf_id}").json()["final_review"] == {"items": [], "checked": True, "opening": opening}
 
 
 @needs_ffmpeg
@@ -125,4 +128,30 @@ def test_trouble_keeps_the_video(monkeypatch, error):
     with SessionLocal() as session:
         sf = session.get(models.Shortform, sf_id)
         assert sf.status == models.SF_FINAL_REVIEW and sf.video_path and not sf.error
-        assert sf.options[final_review.KEY] == {"items": [], "checked": False}
+        assert sf.options[final_review.KEY] == {"items": [], "checked": False, "opening": {"still": False, "stay": None, "why": ""}}
+
+
+@needs_ffmpeg
+def test_still_first_second_is_noticed_by_code(tmp_path):
+    """자막만 바뀌는 멈춘 그림은 '안 바뀜', 천천히라도 다가가는 카메라는 '바뀜'(#147)."""
+    rng = np.random.default_rng(3)
+    small = Image.fromarray(rng.integers(0, 255, (24, 14, 3), dtype=np.uint8)).resize((1080, 1920), Image.BICUBIC)
+    small.save(tmp_path / "p.png")
+
+    def film(name, filters):
+        path = tmp_path / name
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-loop", "1", "-i", str(tmp_path / "p.png"), "-t", "3.5", "-vf", filters,
+                        "-r", "30", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", str(path)], check=True)
+        return path
+
+    box = "drawbox=x=100:y=1080:w=800:h=90:color=white:t=fill:enable='gt(t,0.5)'"
+    still = film("still.mp4", box)
+    moving = film("move.mp4", "scale=2160:-1,crop=1080:1920:'(iw-ow)/2+t*60':'(ih-oh)/2'")
+    assert opening.change(still) < opening.STILL_BELOW < opening.change(moving)
+    assert Image.open(io.BytesIO(opening.sheet(moving))).size == (opening.CELL[0] * 5, opening.CELL[1])
+
+
+def test_opening_answer_is_read_strictly():
+    assert critic.opening(b"s", "말", lambda parts: '{"stay": true, "why": "궁금함"}') == {"stay": True, "why": "궁금함"}
+    with pytest.raises(critic.writer.ShapeError):
+        critic.opening(b"s", "말", lambda parts: '{"why": "x"}')
