@@ -2,7 +2,7 @@
 
     python scripts/motion_agent.py                                   앱에서 일을 받아 그린다(작업 스케줄러가 이렇게 띄운다)
     python scripts/motion_agent.py --selftest                        이 PC에서 그래픽·깊이·ffmpeg가 되는지, 1초에 몇 프레임인지
-    python scripts/motion_agent.py --local <그림> <레시피.json> <초>   앱 없이 그려 보기(그림 옆에 시험 그림과 영상)
+    python scripts/motion_agent.py --local <그림> <레시피.json> <초>   앱 없이 그려 보기(그림 옆에 시험 그림과 영상). 뒤 그림은 --after <그림>
 
 체험단 연결기(trial_agent.py)와 같은 토큰·주소를 쓰고, 통신 뼈대는 aside_common을 같이 쓴다.
 한 번에 일 하나만, 장면마다 따로 띄운 프로세스에서 그린다. 이 프로그램 자체는 표준 라이브러리만 쓴다(쉴 때 메모리 수십 MB).
@@ -128,7 +128,10 @@ class Agent:
         try:
             with Heartbeat(Beat(self.api, self.state), WORK_BEAT):
                 try:
-                    self.fetch(job_id, token, source)
+                    self.fetch(f"source/{job_id}", token, source)
+                    if job.get("after"):  # 속이 드러나는 장면: 앞 그림과 같은 구도의 뒤 그림
+                        self.fetch(f"after/{job_id}", token, folder / "after.img")
+                        job = {**job, "after_file": folder / "after.img"}
                     watch = Progress(self.api, job_id, token)
                     with watch:
                         info = runner.draw(job, source, out, self.dir, self.model, watch.update, watch.cancelled,
@@ -160,10 +163,10 @@ class Agent:
             sweep(folder)
         return time.monotonic() - started
 
-    def fetch(self, job_id, token, path):
+    def fetch(self, what, token, path):
         for delay in (2, 5, 10, None):
             try:
-                body, _ = self.api.get_file(f"{BASE}source/{job_id}", token, SOURCE_MAX)
+                body, _ = self.api.get_file(BASE + what, token, SOURCE_MAX)
                 break
             except Exception as exc:
                 if isinstance(exc, AuthError) or status_of(exc) in GONE:
@@ -301,7 +304,7 @@ class Progress:
 
 def sweep(folder):
     """내가 만든 임시 파일만 지운다(다른 파일이 있으면 폴더째 남긴다)."""
-    for name in ("source.img", "scene.mp4", "sheet.jpg", "scene.mp4.part", "sheet.jpg.part", "scene.mp4.job.json", "sheet.jpg.job.json"):
+    for name in ("source.img", "after.img", "scene.mp4", "sheet.jpg", "scene.mp4.part", "sheet.jpg.part", "scene.mp4.job.json", "sheet.jpg.job.json"):
         try:
             (folder / name).unlink(missing_ok=True)
         except OSError:
@@ -353,7 +356,8 @@ def local(args):
     for kind, name, size in (("preview", f"{image.stem}.motion.jpg", (540, 960)), ("final", f"{image.stem}.motion.mp4", (1080, 1920))):
         if args.kind not in ("both", kind):
             continue
-        job = {"recipe": spec, "seconds": seconds, "width": size[0], "height": size[1], "fps": 30, "kind": kind}
+        job = {"recipe": spec, "seconds": seconds, "width": size[0], "height": size[1], "fps": 30, "kind": kind, "closeup": True,
+               "after_file": args.after and Path(args.after).resolve()}
         shown = [0]
 
         def tell(done, total):
@@ -453,6 +457,7 @@ def main(argv=None):
     parser.add_argument("--selftest", action="store_true", help="이 PC에서 되는지 확인")
     parser.add_argument("--small", action="store_true", help="--selftest를 작은 화면으로(그래픽카드 없는 곳)")
     parser.add_argument("--local", nargs=3, metavar=("그림", "레시피.json", "초"), help="앱 없이 그리기")
+    parser.add_argument("--after", metavar="뒤그림", help="--local에서 reveal이 드러낼 뒤 그림(앞 그림과 같은 크기·구도)")
     parser.add_argument("--kind", choices=("both", "preview", "final"), default="both", help="--local에서 만들 것")
     parser.add_argument("--out", help="--local 결과 폴더(기본: 그림 옆)")
     parser.add_argument("--limit", type=float, help="--local·--selftest의 그리기 제한(초)")
