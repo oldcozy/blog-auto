@@ -363,6 +363,8 @@ export type Shortform = {
   next_action: string;
   /** 워커 차례(대기·하는 중) */
   working: boolean;
+  /** 줄에 서 있을 때 앞에 있는 편 수(하는 중 포함). 줄에 서 있지 않으면(하는 중·사람 차례·움직임 만드는 중) null. */
+  queue_ahead: number | null;
   error: string;
   seed: string;
   candidates: ShortformCandidate[];

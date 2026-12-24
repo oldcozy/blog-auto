@@ -23,7 +23,7 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from sqlalchemy import event, select, update
+from sqlalchemy import and_, event, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from app import models
@@ -520,8 +520,29 @@ def fall_back(sf: models.Shortform, running: str) -> None:
     sf.status = models.SF_TOPIC_WAIT  # 여기까지 오지 않는다(topic_wait은 언제나 갈 수 있다)
 
 
+def _queued_since():
+    """워커 줄의 차례를 재는 시각(queued_at이 빈 줄은 만든 시각)."""
+    return func.coalesce(models.Shortform.queued_at, models.Shortform.created_at)
+
+
+def queue_ahead(session: Session, sf: models.Shortform) -> int | None:
+    """줄에서 sf 앞에 있는 편 수(지금 하는 중인 편 포함). 줄에 서 있지 않으면(대기 상태가 아니거나 움직임을 만드는 중) None."""
+    from app.shortform import motion
+
+    mine = select(_queued_since()).where(models.Shortform.id == sf.id, models.Shortform.status.in_(states.QUEUED),
+                                         ~motion.waiting())
+    since = session.scalar(mine)
+    if since is None:
+        return None
+    earlier = or_(_queued_since() < since, and_(_queued_since() == since, models.Shortform.id < sf.id))
+    return session.scalar(select(func.count()).select_from(models.Shortform).where(or_(
+        models.Shortform.status.in_(states.WORKING),
+        and_(models.Shortform.status.in_(states.QUEUED), ~motion.waiting(), earlier),
+    )))
+
+
 def claim_next() -> tuple[int, str] | None:
-    """가장 오래된 대기 숏폼을 '하는 중'으로 바꾸고 (id, 새 상태)를 돌려준다. 없으면 None.
+    """가장 먼저 줄 선(queued_at) 대기 숏폼을 '하는 중'으로 바꾸고 (id, 새 상태)를 돌려준다. 없으면 None.
 
     승인이 모자란 채 대기에 있으면(손으로 DB를 고친 경우 등) 하지 않고 사람 단계로 돌려놓는다."""
     from app.shortform import motion
@@ -531,7 +552,7 @@ def claim_next() -> tuple[int, str] | None:
             sf = session.scalars(
                 select(models.Shortform)
                 .where(models.Shortform.status.in_(list(states.QUEUED)), ~motion.waiting())  # 움직임을 만드는 편은 아직(#128)
-                .order_by(models.Shortform.id)
+                .order_by(_queued_since(), models.Shortform.id)
                 .limit(1)
                 .with_for_update(skip_locked=True)
             ).first()

@@ -57,6 +57,10 @@ export function statusBadge(sf: Shortform): string {
 
 /** 지금 워커가 하는 일을 쉬운 말로(진행 카드). */
 export function workingLine(sf: Shortform): string {
+  // 줄에 서 있기만 하면 일하는 것처럼 말하지 않는다(#154)
+  if (sf.queue_ahead != null) {
+    return sf.queue_ahead > 0 ? `차례를 기다려요(앞에 ${sf.queue_ahead}편).` : "차례를 기다려요. 곧 시작해요.";
+  }
   if (sf.rewriting && sf.status.startsWith("research")) return "출처가 붙은 사실을 새로 모으고 있어요(0원). 몇 분 걸려요.";
   if (sf.rewriting) {
     return sf.status.startsWith("script") ? "찾은 사실로 대본을 다시 쓰고 있어요(0원). 몇 분 걸려요." : "새 대본을 사실과 하나씩 맞춰 보고 있어요(0원).";

@@ -110,3 +110,23 @@ def test_0049_motion_postgres():
         conn.execute(text("DROP SCHEMA public CASCADE"))
         conn.execute(text("CREATE SCHEMA public"))
     _check_0049(engine)
+
+
+# ---------- 0050 대기 줄 차례(이슈 #154) ----------
+
+def test_0050_queued_at_backfilled(tmp_path):
+    engine = create_engine(f"sqlite:///{tmp_path / 'queue.db'}")
+    config = Config(str(ALEMBIC_INI))
+    config.attributes["from_app"] = True
+    with engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.upgrade(config, "0049")
+        columns = {c["name"]: c for c in inspect(conn).get_columns("shortforms")}
+        required = [n for n, c in columns.items() if not c["nullable"] and n != "id"]
+        values = {n: "2026-12-24 05:00:00" if n.endswith("_at") else "0" for n in required}
+        conn.execute(text(f"INSERT INTO shortforms (id, {', '.join(values)}) VALUES (1, {', '.join(':' + n for n in values)})"), values)
+        command.upgrade(config, "0050")
+        assert conn.execute(text("SELECT queued_at = updated_at FROM shortforms WHERE id = 1")).scalar_one()
+        command.downgrade(config, "0049")
+        assert "queued_at" not in {c["name"] for c in inspect(conn).get_columns("shortforms")}
+    engine.dispose()

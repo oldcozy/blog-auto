@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, String, Text, UniqueConstraint
 from sqlalchemy import false as sa_false
 from sqlalchemy import true as sa_true
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
 
 from app.db import Base
 
@@ -1086,6 +1086,11 @@ SF_ASSET_FAILED = "failed"
 SF_ASSET_REJECTED = "rejected"  # 사람이 버림(다른 그림으로 바꿈)
 
 
+# 워커를 기다리는 상태(app/shortform/states.py QUEUED와 같다. states가 이 파일을 불러 여기에 둔다)
+SF_QUEUED_STATUSES = (SF_TOPIC_QUEUED, SF_RESEARCH_QUEUED, SF_SCRIPT_QUEUED, SF_CHECK_QUEUED, SF_ASSETS_QUEUED,
+                      SF_VOICE_QUEUED, SF_RENDER_QUEUED)
+
+
 class Shortform(Base):
     """숏폼 영상 한 편(블로그 글과 상관없음). 블로그 클립(clips)과 표·API를 나눈다(설계 3-2).
 
@@ -1127,6 +1132,16 @@ class Shortform(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, index=True)
     # 덮어쓰기 방지(글·클립과 같은 방식). 워커가 상태만 바꿀 때도 바뀐다
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+    # 지금 대기 상태가 된 시각 = 워커 줄의 차례(이슈 #154). updated_at은 대기 중에 사람이 고쳐도 바뀌어 따로 둔다
+    queued_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=_now, nullable=True)
+
+    @validates("status")
+    def _stamp_queued(self, _key: str, value: str) -> str:
+        """대기 상태에 새로 들어설 때마다 줄 맨 뒤에 선다(같은 상태를 다시 넣으면 그대로)."""
+        if value in SF_QUEUED_STATUSES and value != self.status:
+            self.queued_at = _now()
+        return value
 
     owner: Mapped[User | None] = relationship()
     assets: Mapped[list["ShortformAsset"]] = relationship(
