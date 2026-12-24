@@ -220,13 +220,15 @@ class Plan:
         reach = head = ""
         if "fill_at" in e:
             a, b = e["fill_at"]
-            # 앞머리: 가운데가 조금 앞서고 찰랑거린다. 25px에 걸쳐 부드럽게
-            reach = f"""float H=mix(-45.,{f(length + 45)},clamp((t-{f(a)})/{f(b - a)},0.,1.)),hu=U+13.*V*V+9.*(ns(vec2(V*2.+3.,T*4.))-.5); full=1.-smoothstep(H-12.5,H+12.5,hu);"""
+            # 앞머리: 가운데가 조금 앞서고 찰랑거린다. 25px에 걸쳐 부드럽게. 길 끝의 둥근 자리(반너비만큼 더 나감)까지 비우고 채운다
+            tail, tip = (45 + 1.2 * float(path.o[n, 2]) for n in (0, -1))
+            reach = f"""float H=mix({f(-tail)},{f(length + tip)},clamp((t-{f(a)})/{f(b - a)},0.,1.)),hu=U+13.*V*V+9.*(ns(vec2(V*2.+3.,T*4.))-.5); full=1.-smoothstep(H-12.5,H+12.5,hu);"""
             head = f"w+={v3(e['tint'])}*{f(.9 * light)}*exp(-sq((hu-H+8.)/16.))*step(t,{f(b)});"
         if e["style"] == "liquid":
             # 그림의 결을 길 방향으로 짧게(±40px) 밀고, 반 주기 어긋난 두 장을 삼각파로 섞어 끊김을 없앤다. 관 밖을 읽게 되면 제자리 색으로
+            # (가장자리에서 반만 섞으면 관 밖의 색이 가는 줄로 비친다)
             flow = f"""vec2 d={f(speed * .55)}*G/S; float a=fract(T/.55),b=fract(T/.55+.5); vec2 sa=s-d*(a-.5),sb=s-d*(b-.5); vec3 here=pic(s);
-  vec3 w=mix(mix(here,pic(sb),K({k},sb)),mix(here,pic(sa),K({k},sa)),1.-abs(2.*a-1.)); float go=U-T*{f(speed)}; float n=.65*ns(vec2(go/95.,V*2.6+7.))+.35*ns(vec2((go-T*{f(speed * .3)})/38.,V*5.));
+  vec3 w=mix(mix(here,pic(sb),smoothstep(.8,.99,K({k},sb))),mix(here,pic(sa),smoothstep(.8,.99,K({k},sa))),1.-abs(2.*a-1.)); float go=U-T*{f(speed)}; float n=.65*ns(vec2(go/95.,V*2.6+7.))+.35*ns(vec2((go-T*{f(speed * .3)})/38.,V*5.));
   w*=1.+{f(.2 * gain)}*(n-.5); w+={v3(e['tint'])}*{f(.55 * light * gain)}*pow(ns(vec2(go/60.+31.,V*3.4)),7.);"""
             empty = "vec3(dot(here,vec3(.3,.59,.11)))*(.16+.12*V*V)+here*.05"
         elif e["style"] == "air":

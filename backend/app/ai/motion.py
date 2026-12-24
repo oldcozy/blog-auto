@@ -59,12 +59,14 @@ RULES = """[규칙]
 - 글자 카드 배경이면 글자가 위에 얹힙니다: 카메라는 똑같이 push 0.08 이상, 효과는 strength 0.5~0.7로 하고 글자 뒤에서 어지럽게 반짝이는 것(rain·grains)은 피합니다."""
 
 REVEAL_RULES = """[뒤 그림이 있는 장면: 속이 드러납니다]
-"뒤 그림"이 함께 온 장면은 앞 그림(겉)과 뒤 그림(같은 구도에서 껍데기가 잘려 속이 보임)을 이어 붙입니다. 위 [연출]보다 아래를 먼저 따릅니다.
+"뒤 그림"이 함께 온 장면은 앞 그림(겉)과 뒤 그림(같은 구도에서 껍데기가 잘려 속이 보임)을 이어 붙입니다. 위 [규칙]·[연출]의 "첫 1초 안에 보임", 층 셋, 주변 어둡게보다 아래를 먼저 따릅니다.
 - reveal을 기본으로 씁니다. polygon은 두 눈금 그림을 견줘 달라진 곳(열린 껍데기와 속)을 넉넉히 감싸게 적습니다. 바뀌지 않은 바탕은 엔진이 앞 그림 그대로 둡니다.
 - 뒤 그림의 속에 흐르는 것(물·기름·바람·전기)이 보이면 stream을 더합니다. path는 뒤 그림의 눈금에서 관 한가운데를 따라 상류부터 5~9점, 너비는 관 안쪽 폭, color는 뒤 그림에서 읽은 그 액체의 색입니다. 흐르는 것이 없으면 stream을 쓰지 말고 지어내지도 않습니다.
 - 시간의 차례(길이의 비율): 0~25% 겉모습 → 25~45% reveal(at [0.25,0.45]) → 45~65% 차오름(stream의 fill_at [0.45,0.65]) → 끝까지 계속 흐름. 그동안 카메라는 드러난 곳(focus)으로 천천히 끝까지 다가갑니다(zoom [1.04,1.24] 안팎, push 0.08~0.12, parallax 0.3~0.5).
 - 큰 사건은 드러남과 차오름 둘뿐입니다. 겹치지 않게 다른 효과는 dust처럼 약한 것(strength 0.3 아래) 하나까지만 두고 split·move·lift·focus·큰 custom은 쓰지 않습니다. 화면을 어둡게 낮추지도 않습니다.
 - 손·얼굴·글자가 드러나는 자리와 닿으면 behind에 그 자리를 적어 앞 그림 그대로 두고, 그것들은 끝까지 움직이거나 일그러지지 않아야 합니다."""
+REVEAL_REVIEW = """
+- 채점할 때: 이 장면은 처음 25%까지 겉모습과 카메라뿐인 것이 맞습니다. 아래의 "거의 안 움직임"과 "밋밋함"은 25% 뒤에 속이 드러나고 차올라 흐르는지로만 가리고, 드러남을 앞당기거나 주변을 어둡게 하라고 고치지 마세요."""
 
 LABELS = {
     "flow": "흐르는 물", "fall": "떨어지는 물", "rain": "비", "ripple": "물결", "drip": "물방울", "steam": "김", "dust": "먼지",
@@ -207,12 +209,12 @@ def _short(recipe: dict | None) -> str:
     return json.dumps(recipe or {}, ensure_ascii=False, separators=(",", ":"))[:8000]
 
 
-def _guide(items: list) -> str:
+def _guide(items: list, review: bool = False) -> str:
     """이 묶음에 보일 설명: 어느 장면도 쓸 수 없는 효과는 빼고, 뒤 그림이 있는 장면이 있을 때만 그 지시를 더한다."""
     skip = frozenset.intersection(*(frozenset(item.skip) for item in items)) if items else frozenset()
     parts = ["[레시피 형식]", recipes.describe(skip), RULES]
     if any(item.after for item in items):
-        parts.append(REVEAL_RULES)
+        parts.append(REVEAL_RULES + (REVEAL_REVIEW if review else ""))
     return "\n".join(parts)
 
 
@@ -286,7 +288,7 @@ score는 지금 시험 그림의 점수 0~10(6점 이상이면 영상에 써도 
 def review_parts(items: list[ReviewItem]) -> list:
     parts: list = ["\n".join([
         f"[할 일] 레시피대로 그려 본 장면 {len(items)}개의 시험 그림입니다. 장면마다 시험 그림과 눈금 그림을 보고 판정해 주세요.",
-        _guide(items), REVIEW_RULES])]
+        _guide(items, review=True), REVIEW_RULES])]
     for item in items:
         lines = [f"[장면 {item.n}]", *_scene_lines(item), f"지금 레시피: {_short(item.recipe)}",
                  f"둘째 칸은 {item.seconds / 4:.1f}초 자리입니다."]

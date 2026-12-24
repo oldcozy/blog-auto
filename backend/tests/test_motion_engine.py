@@ -549,6 +549,8 @@ def test_tone_of_the_after_picture_is_matched(pump):
     fixed = geom.match_tone(front, np.clip(after.astype(int) + 7, 0, 255).astype(np.uint8))
     assert np.abs(fixed[:200].astype(int) - front[:200]).mean() < 1.2
     assert geom.match_tone(front, front) is front
+    dark = geom.match_tone(front, np.clip(after.astype(int) - 20, 0, 255).astype(np.uint8))
+    assert geom.changed(front, dark).mean() < 1.15 * geom.changed(front, after).mean()  # 바탕까지 통째로 바뀐 곳으로 보지 않는다
 
 
 def test_same_picture_twice_only_warns(pump):
@@ -716,6 +718,30 @@ def test_stream_fills_then_keeps_flowing(gl, pump):
     assert np.abs(a - b)[low].mean() > 1.5
     gears = (slice(300, 318), slice(180, 192))
     assert np.abs(a - plain.frame([.8], 1))[gears].max() <= 1
+
+
+@pytest.mark.parametrize("width", [.074, .2])
+def test_wide_stream_fills_to_its_round_end(gl, pump, width):
+    """길의 끝은 반너비만큼 둥글게 더 나간다. 넓은 관이면 그 자리가 끝까지 어둡게 남거나 처음부터 차 있던 일이 있었다."""
+    flat = np.full_like(pump[0], (60, 160, 200))
+    stream = {"type": "stream", "path": [[.5, .75, width], [.5, .5, width], [.5, .3, width]], "fill_at": [.2, .6], "light": 0}
+    scene = engine.Scene(gl, pump_plan(pump, [stream], front=flat, use_after=False, camera_={"push": 0}), 270, 480)
+    tip, tail = ((slice(int(480 * y) - 2, int(480 * y) + 2), slice(133, 138)) for y in (.3 - width * .4 * 9 / 16, .75 + width * .4 * 9 / 16))
+    before, done = (scene.frame([t], 1).astype(int) for t in (.18, .65))
+    assert before[tip].max() < 90 and before[tail].max() < 90
+    assert done[tip].mean() > 110 and done[tail].mean() > 110
+
+
+def test_no_line_across_the_liquid(gl, pump):
+    """흐르는 액체에 관 밖의 색이 가는 가로줄로 비치지 않는다(색이 고른 액체로 잰다)."""
+    flat = pump[0].copy()
+    flat[:] = (120, 40, 40)
+    cv2.rectangle(flat, (240, 300), (300, 700), (40, 200, 230), -1)
+    stream = {"type": "stream", "path": [[.5, .76, .16], [.5, .28, .16]], "color": {"hue": [40, 62], "sat": [.4, 1]}, "light": 0, "strength": 0}
+    scene = engine.Scene(gl, pump_plan(pump, [stream], front=flat, use_after=False, camera_={"push": 0}), 1080, 1920)
+    for t in np.linspace(.3, .44, 9):  # 한 주기(0.55초)
+        ends = scene.frame([t], 1, (510, 610, 570, 1390)).astype("f4").mean((1, 2))  # 액체의 위아래 끝 바로 안쪽까지
+        assert np.abs(ends - np.median(ends)).max() < 6, t
 
 
 @pytest.mark.parametrize("style", ["air", "spark"])

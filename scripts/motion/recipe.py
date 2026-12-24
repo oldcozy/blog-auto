@@ -331,7 +331,7 @@ class _Check:
     def span(self, where, value):
         """[시작, 끝] 시각(장면 비율)."""
         out = self.point(where, value)
-        if out is not None and out[1] - out[0] < 0.05:
+        if out is not None and out[1] - out[0] < 0.0499:  # 0.30-0.25는 0.05보다 조금 작게 나온다
             self.bad(where, "[시작, 끝]이고 끝이 0.05 이상 커야 해요")
             return None
         return out

@@ -190,11 +190,11 @@ GROW, FILL = 48, .04  # 레시피의 자리보다 이만큼(px)까지는 바뀐 
 def match_tone(front, after):
     """뒤 그림 전체가 조금 밝거나 어둡게 그려졌으면 앞 그림에 맞춘다: 안 바뀐 곳의 색 차이(가운데값)만큼만, 아주 크면 손대지 않는다."""
     gap = front[::4, ::4].astype("f4") - after[::4, ::4]
-    still = np.abs(gap).max(2) < 24
+    still = np.abs(gap).max(2) < 32
     if still.mean() < .2:
         return after
     shift = np.median(gap[still], axis=0)
-    if np.abs(shift).max() < 1.5 or np.abs(shift).max() > 14:
+    if np.abs(shift).max() < 1.5 or np.abs(shift).max() > 24:
         return after
     return np.clip(after + shift, 0, 255).astype(np.uint8)
 

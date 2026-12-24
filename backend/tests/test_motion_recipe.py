@@ -142,6 +142,7 @@ def test_reveal_keeps_away_big_effects():
     clean = recipe.normalize({"version": 1, "effects": [{k: v for k, v in REVEAL.items() if k != "at"} | {"start": .1, "end": .4}]})
     assert clean["effects"][0]["at"] == [.1, .4]
     assert "at" in bad({"version": 1, "effects": [{**REVEAL, "at": [.4, .2]}]})
+    assert recipe.normalize({"version": 1, "effects": [{**REVEAL, "at": [.25, .3]}]})["effects"][0]["at"] == [.25, .3]
     assert "fill_at" in bad({"version": 1, "effects": [{**STREAM, "fill_at": [.4, .42]}]})
     assert "path" in bad({"version": 1, "effects": [{"type": "stream"}]})
 

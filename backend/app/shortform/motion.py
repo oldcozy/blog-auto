@@ -348,11 +348,13 @@ def begin(session: Session, sf: models.Shortform, only: set[int] | None = None) 
         return None
     kept: dict[tuple[str, bool], models.ShortformMotion] = {}  # (그림, 카드인지) → 가장 최근에 끝난(또는 뺀) 줄
     last: dict[tuple[str, bool], models.ShortformMotion] = {}
+    newest: dict[tuple[str, bool], models.ShortformMotion] = {}  # (앞 그림, 카드인지) → 가장 최근 줄(뒤 그림이 무엇이었든)
     reveals = _engine(session) >= recipes.SINCE["reveal"]
     session.flush()
     for row in session.scalars(select(M.ShortformMotion).where(M.ShortformMotion.shortform_id == sf.id)
                                .order_by(M.ShortformMotion.id.desc())):
         last.setdefault((row.source_path, row.card), row)
+        newest.setdefault((front_of(row), row.card), row)
         if row.status in (M.MOTION_DONE, M.MOTION_OFF):
             kept.setdefault((row.source_path, row.card), row)
     run = M.ShortformMotionRun(shortform_id=sf.id, started_at=now())
@@ -368,11 +370,13 @@ def begin(session: Session, sf: models.Shortform, only: set[int] | None = None) 
         seconds = float(scene.get("seconds") or 0)
         if not recipes.SECONDS[0] <= seconds <= recipes.SECONDS[1]:  # 약속한 장면 길이 밖(보통은 없다)
             continue
-        front, source = source, _pair(source, after_ref(session, sf, n, source) if reveals and not card else "")
-        old = kept.get((source, card))
-        plain = kept.get((front, card)) if source != front and old is None else None
-        if plain is not None and (plain.status == M.MOTION_OFF or not alive or (only is not None and n not in only)):
-            source, old = front, plain  # 뒤 그림이 새로 생겼지만 사용자가 뺐거나 지금 다시 만들 수 없음: 앞 그림만으로 정한 대로 둔다
+        front, pair = source, _pair(source, "" if card else after_ref(session, sf, n, source))
+        source = pair if reveals or (pair, card) in kept else front  # 예전 프로그램이면 뒤 그림을 맡기지 않되, 이미 만든 것은 쓴다
+        old, before = kept.get((source, card)), newest.get((front, card))
+        if old is None and before is not None and before.status == M.MOTION_OFF:
+            old = before  # 뒤 그림이 바뀌거나 없어져도 사용자가 뺀 장면은 뺀 채로
+        elif old is None and (not alive or (only is not None and n not in only)) and (front, card) in kept:
+            source, old = front, kept[front, card]  # 뒤 그림이 새로 생겼지만 지금 다시 만들 수 없음: 앞 그림만으로 만든 것을 쓴다
         row = M.ShortformMotion(run_id=run.id, shortform_id=sf.id, scene_no=n, source_path=source, card=card, seconds=seconds,
                                 text=str(scene.get("text") or ""), status=M.MOTION_PLAN)
         if old is not None and old.status == M.MOTION_DONE and only is None and alive and (_old_engine(old) or old.error == GAVE_UP_NOTE):
@@ -386,10 +390,10 @@ def begin(session: Session, sf: models.Shortform, only: set[int] | None = None) 
                 row.status, row.path = M.MOTION_DONE, old.path
             else:
                 row.status = M.MOTION_FINAL_QUEUED
-        elif (source, card) in last:
-            row.history = last[source, card].history
+        elif before is not None:
+            row.history = last[source, card].history if (source, card) in last else []
             if only is not None and n not in only:
-                _fail(row, last[source, card].error)
+                _fail(row, before.error)
         if not alive and row.status not in M.MOTION_ENDED:
             run.note = _off_note(session)
             _fail(row, run.note)

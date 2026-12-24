@@ -1171,6 +1171,51 @@ def test_new_after_picture_leaves_other_scenes_alone(client, program, claude, st
     assert _states(shortform_id) == {1: "plan", 2: "done", 3: "off"}
 
 
+def test_turned_off_scene_stays_off_when_the_pair_changes(client, program, claude, steady, after, monkeypatch):
+    """뒤 그림이 있던 장면의 움직임을 뺐으면, 뒤 그림이 바뀌거나 없어져도 뺀 채로 둔다."""
+    _fake_render(monkeypatch)
+    program.beat("4")
+    shortform_id = _make(client, 1)
+    after[1] = _after_file(shortform_id)
+    claude.recipes[1] = OPEN
+    _start(client, shortform_id)
+    _pump(program, shortform_id)
+    worker.process_shortform()
+    _set_row(shortform_id, 1, status="off")
+    for change in (lambda: _after_file(shortform_id, color="green"), after.clear):
+        change()
+        _act(client, shortform_id, "reopen-visual")
+        _start(client, shortform_id)
+        assert _states(shortform_id) == {1: "off"}
+        worker.process_motion()
+        worker.process_shortform()
+
+
+def test_redo_leaves_failed_neighbours_and_finished_reveals(client, program, claude, steady, after, monkeypatch):
+    """[움직임 다시]는 고른 장면만. 앞에서 안 된 장면에 뒤 그림이 생겼어도 건드리지 않고, 프로그램이 예전 것으로 돌아가도 만든 영상은 쓴다."""
+    _fake_render(monkeypatch)
+    program.beat("4")
+    shortform_id = _make(client, 3)
+    after[3] = _after_file(shortform_id, "after-3.png")
+    claude.recipes[3] = OPEN
+    _start(client, shortform_id)
+    _pump(program, shortform_id)
+    worker.process_shortform()
+    _set_row(shortform_id, 1, status="failed", error="안 됨", path="")
+    after[1] = _after_file(shortform_id)
+    with SessionLocal() as session:
+        sf = session.get(models.Shortform, shortform_id)
+        assert motion.change(session, sf, [2], []) == ""
+        motion.begin(session, sf, only={2})
+        session.commit()
+    assert _states(shortform_id) == {1: "failed", 2: "plan", 3: "done"} and _rows(shortform_id)[1].error == "안 됨"
+    program.beat("3")
+    with SessionLocal() as session:
+        motion.begin(session, session.get(models.Shortform, shortform_id))
+        session.commit()
+    assert _states(shortform_id)[3] == "done"
+
+
 def test_old_program_never_gets_new_effects(client, program, claude, steady, after):
     """앱이 먼저 새로워져도 예전 프로그램(엔진 3)에는 뒤 그림·새 효과를 맡기지 않는다."""
     shortform_id = _make(client, 1)
@@ -1249,8 +1294,10 @@ def test_after_picture_prompts():
     for sample in writer.REVEAL_EXAMPLES:
         assert recipes.check(sample["recipe"])[1:] == ([], [])
         assert json.dumps(sample["recipe"], ensure_ascii=False, separators=(",", ":")) in parts[0]
+    assert writer.REVEAL_REVIEW not in parts[0]
     review = writer.review_parts([writer.ReviewItem(1, "자막", 4.0, image, OPEN, _picture_bytes("navy", (2160, 3000)), after=inside)])
     assert [type(p) for p in review] == [str, str, *[bytes] * 5, str, bytes, bytes, str]
+    assert writer.REVEAL_REVIEW in review[0]  # 25%까지 겉모습뿐인 것을 '거의 안 움직임'으로 되돌려 보내지 않게
     for word in ("뭉개짐", "겹쳐 보임", "남은 선", "토막", "틈", "손"):
         assert word in review[0]
 
