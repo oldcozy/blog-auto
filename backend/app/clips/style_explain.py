@@ -916,7 +916,8 @@ class ExplainStyle(StoryStyle):
         frames = scene_frames(job.scene.seconds)
         seconds = frames / FPS
         self.accent = job.scene.accent
-        loop = f"loop=loop={frames - 1}:size=1:start=0,setpts=N/{FPS}/TB"
+        # 그림 입력의 시간 단위는 1/25초라 그대로 30fps 시각을 적으면 내림되어, 자막이 한 장 먼저 끝나며 장면 끝도 한 장 잘렸다(이슈 #149)
+        loop = f"loop=loop={frames - 1}:size=1:start=0,settb=1/{FPS},setpts=N/{FPS}/TB"
         last_scene = job.index == job.count - 1
         captions_list = []  # (그림, 시작, 끝, 마지막까지, 톡 나타나는가)
         if self.look.captions:
