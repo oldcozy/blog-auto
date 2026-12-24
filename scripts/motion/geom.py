@@ -78,8 +78,8 @@ class Path:
         w, (tx, ty) = self.o[i, 2], self.t[i]
         return float(self.u[i] + (dx * tx + dy * ty) / w), float((-dx * ty + dy * tx) / w)
 
-    def field(self, width, height, step=FIELD_STEP):
-        """칸마다 [U, V, 방향, 길까지 거리(반너비 배수)]. 멀리서는 V 대신 거리를 넣어 엉뚱한 곳에 물이 생기지 않게 한다."""
+    def _nearest(self, width, height, step):
+        """칸마다 가장 가까운 길 위의 점: (번호, 그 점에서 잰 dx, dy, 거리²)."""
         yy, xx = np.mgrid[0:height:step, 0:width:step].astype("f4")
         yy += (step - 1) / 2
         xx += (step - 1) / 2
@@ -90,7 +90,19 @@ class Path:
             near = d < best
             best[near] = d[near]
             index[near] = i
-        dx, dy = xx - self.o[index, 0], yy - self.o[index, 1]
+        return index, xx - self.o[index, 0], yy - self.o[index, 1], best
+
+    def stream_field(self, width, height, step=FIELD_STEP):
+        """칸마다 [길을 따라 잰 거리(px), V, 접선 x, 접선 y]. 관 속처럼 너비가 바뀌어도 빠르기가 같아야 하는 것에 쓴다."""
+        index, dx, dy, _ = self._nearest(width, height, step)
+        t, w = self.t[index], self.o[index, 2]
+        along = np.r_[0, np.cumsum(np.linalg.norm(np.diff(self.o[:, :2], axis=0), axis=1))]
+        u = along[index] + np.clip(dx * t[..., 0] + dy * t[..., 1], -1.5 * w, 1.5 * w)
+        return np.dstack([u, (-dx * t[..., 1] + dy * t[..., 0]) / w, t]).astype("f4"), float(along[-1])
+
+    def field(self, width, height, step=FIELD_STEP):
+        """칸마다 [U, V, 방향, 길까지 거리(반너비 배수)]. 멀리서는 V 대신 거리를 넣어 엉뚱한 곳에 물이 생기지 않게 한다."""
+        index, dx, dy, best = self._nearest(width, height, step)
         t, w = self.t[index], self.o[index, 2]
         u = self.u[index] + np.clip((dx * t[..., 0] + dy * t[..., 1]) / w, -1.5, 1.5)
         v = (-dx * t[..., 1] + dy * t[..., 0]) / w
@@ -165,6 +177,52 @@ def region(canvas, effect, feather=6.0, path=None):
             cv2.line(line, tuple(int(round(v)) for v in a[:2]), tuple(int(round(v)) for v in b[:2]), 255,
                      max(1, int(round(a[2] + b[2]))), cv2.LINE_AA)
         out *= cv2.GaussianBlur(line, (0, 0), max(1.0, feather)).astype("f4") / 255
+    for item in effect.get("behind", ()):
+        out *= 1 - _part(canvas, item, 2.0)
+    return out
+
+
+# ---- 앞 그림과 뒤 그림
+SAME = 18  # 두 그림의 색이 이보다 다르면(0~255) 바뀐 곳
+GROW, FILL = 48, .04  # 레시피의 자리보다 이만큼(px)까지는 바뀐 곳을 따라 넓힌다 · 이보다 작은(그림 비율) 구멍은 메운다
+
+
+def match_tone(front, after):
+    """뒤 그림 전체가 조금 밝거나 어둡게 그려졌으면 앞 그림에 맞춘다: 안 바뀐 곳의 색 차이(가운데값)만큼만, 아주 크면 손대지 않는다."""
+    gap = front[::4, ::4].astype("f4") - after[::4, ::4]
+    still = np.abs(gap).max(2) < 24
+    if still.mean() < .2:
+        return after
+    shift = np.median(gap[still], axis=0)
+    if np.abs(shift).max() < 1.5 or np.abs(shift).max() > 14:
+        return after
+    return np.clip(after + shift, 0, 255).astype(np.uint8)
+
+
+def changed(front, after):
+    """두 그림이 실제로 다른 곳(0·1). 점 잡음은 버리고 안쪽의 작은 구멍은 메운다."""
+    h, w = front.shape[:2]
+    size = (w // 2, h // 2)
+    a, b = (cv2.GaussianBlur(cv2.resize(m, size, interpolation=cv2.INTER_AREA), (0, 0), 1.5).astype("f4") for m in (front, after))
+    out = (np.abs(a - b).max(2) > SAME).astype(np.uint8)
+    out = cv2.morphologyEx(out, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    out = cv2.morphologyEx(out, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15)))
+    for value, limit in ((1, .0003), (0, FILL)):  # 작은 얼룩은 지우고, 작은 구멍은 메운다
+        count, labels, stats, _ = cv2.connectedComponentsWithStats((out == value).astype(np.uint8), connectivity=4)
+        small = np.r_[False, stats[1:, cv2.CC_STAT_AREA] < limit * out.size]
+        out[small[labels]] = 1 - value
+    return cv2.resize(out, (w, h), interpolation=cv2.INTER_NEAREST)
+
+
+def reveal_mask(canvas, after, effect):
+    """뒤 그림을 보일 자리(0~1). 레시피의 자리는 눈대중이라 가위로 쓰지 않는다: 조금 넓힌 자리 안에서 실제로 바뀐 곳만 골라,
+    물체가 polygon에 잘려 토막 나지 않고 바뀌지 않은 바탕은 앞 그림 그대로 남는다."""
+    disc = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (25, 25))
+    out = cv2.GaussianBlur(cv2.dilate(changed(canvas.image, after), disc).astype("f4"), (0, 0), 4)
+    if "polygon" in effect or "box" in effect:
+        place = (_part(canvas, {k: effect[k] for k in ("polygon", "box") if k in effect}, .3) > .5).astype(np.uint8)
+        wide = cv2.dilate(place, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * GROW + 1,) * 2))
+        out *= cv2.GaussianBlur(wide.astype("f4"), (0, 0), 14)
     for item in effect.get("behind", ()):
         out *= 1 - _part(canvas, item, 2.0)
     return out

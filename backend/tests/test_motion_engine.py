@@ -38,10 +38,18 @@ def ramp(w=360, h=640):
     return np.repeat(np.linspace(0, 1, h, dtype="f4")[:, None], w, 1)
 
 
+def opened():
+    """picture()에서 가운데를 잘라 속(어두운 바탕과 노란 관)이 보이는 뒤 그림."""
+    out = picture()
+    out[150:560, 60:300] = (70, 60, 50)
+    out[150:560, 150:230] = (40, 180, 230)
+    return out
+
+
 def plan_of(sample, seconds=None):
     canvas = geom.Canvas(picture(), W, H)
     return shader.Plan(canvas, recipe.normalize(sample["recipe"]), seconds or sample["seconds"],
-                       engine._depth_map(ramp(), canvas, picture()))
+                       engine._depth_map(ramp(), canvas, picture()), after=geom.Canvas(opened(), W, H).image if "after" in sample else None)
 
 
 # ---- GL 없이
@@ -501,6 +509,72 @@ def test_hidden_lane_is_joined_straight(highways):
         assert abs(np.where(now > middle)[0].mean() - np.where(true > middle)[0].mean()) < 3.5, row
 
 
+# ---- 속이 드러남(뒤 그림)
+PUMP = SCENES["pump"]
+
+
+@pytest.fixture(scope="module")
+def pump():
+    """견본 펌프의 앞 그림·뒤 그림·깊이(540×960). 두 그림은 몸통 앞판의 창 안에서만 다르다."""
+    front, depth, extra = make_pictures.pump()
+    front, after = (np.clip(cv2.resize(m, (540, 960), interpolation=cv2.INTER_AREA), 0, 255).astype(np.uint8) for m in (front, extra["after"]))
+    return front, after, cv2.resize(depth.astype("f4"), (540, 960))
+
+
+def pump_plan(pump, effects, front=None, use_after=True, camera_=None, seconds=4):
+    image = pump[0] if front is None else front
+    canvas = geom.Canvas(image, 270, 480)
+    spec = recipe.normalize({**PUMP["recipe"], "effects": effects, **({"camera": camera_} if camera_ else {})})
+    after = engine._after_picture(pump[1], image, 270, 480) if use_after else None
+    return shader.Plan(canvas, spec, seconds, engine._depth_map(pump[2], canvas, image), after=after)
+
+
+def test_reveal_place_follows_what_really_changed(pump):
+    """눈대중 polygon이 조금 커도 안 바뀐 바탕과 손은 앞 그림 그대로, 달라진 곳은 온전히 뒤 그림이다."""
+    canvas = geom.Canvas(pump[0], 270, 480)
+    after = engine._after_picture(pump[1], pump[0], 270, 480)
+    differs = np.abs(canvas.image.astype(int) - after).max(2)
+    for area in ({}, {"polygon": PUMP["recipe"]["effects"][0]["polygon"]}, {"polygon": [[.1, .3], [.95, .3], [.95, .9], [.1, .9]]}):
+        mask = geom.reveal_mask(canvas, after, area)
+        assert np.quantile(mask[differs > 40], .001) > .98  # 손가락 사이의 점 몇 개는 빼고
+        h, w = mask.shape
+        assert mask[: int(h * .3)].max() < .01 and mask[int(h * .85):].max() < .01 and mask[:, : int(w * .1)].max() < .01
+    behind = geom.reveal_mask(canvas, after, {"behind": [{"box": [.7, .5, 1, .66]}]})
+    assert behind[int(.58 * h), int(.76 * w)] < .01
+
+
+def test_tone_of_the_after_picture_is_matched(pump):
+    """뒤 그림이 통째로 조금 밝게 그려져도 드러난 자리 둘레에서 색이 튀지 않는다. 크게 다르면 손대지 않는다."""
+    front, after = pump[0], pump[1]
+    fixed = geom.match_tone(front, np.clip(after.astype(int) + 7, 0, 255).astype(np.uint8))
+    assert np.abs(fixed[:200].astype(int) - front[:200]).mean() < 1.2
+    assert geom.match_tone(front, front) is front
+
+
+def test_same_picture_twice_only_warns(pump):
+    """뒤 그림이 앞 그림과 같으면 드러낼 것이 없다: 오류 없이 앞 그림만."""
+    plan = pump_plan((pump[0], pump[0], pump[2]), PUMP["recipe"]["effects"][:1])
+    assert plan.after is None and any("reveal" in w for w in plan.warnings)
+    assert "uniform sampler2D aft" not in plan.fragment
+
+
+def test_old_recipes_draw_with_the_same_shader():
+    """뒤 그림이 없는 예전 레시피의 셰이더에는 새 부품이 한 글자도 섞이지 않는다."""
+    assert shader.PIC in plan_of(SCENES["drain"]).fragment and "aft" not in plan_of(SCENES["drain"]).fragment
+
+
+def test_after_picture_must_fit(pump):
+    with pytest.raises(engine.RenderError) as error:
+        engine._after_picture(pump[1][:700], pump[0], 270, 480)
+    assert error.value.code == "source"
+
+
+def test_camera_place_and_spot_are_opposite():
+    v = camera.view(recipe.normalize({"version": 1, "camera": {"zoom": [1, 1.3], "pan": [.02, .05], "focus": [.4, .7]}, "effects": []})["camera"], .7, 1.1)
+    x, y = camera.place(v, camera.spot(v, (.3, .8)))
+    assert abs(x - .3) < 1e-6 and abs(y - .8) < 1e-6
+
+
 @pytest.fixture(scope="module")
 def gl():
     pytest.importorskip("moderngl", reason="moderngl은 노트북 프로그램 전용 패키지(백엔드·CI에는 없음)")
@@ -593,6 +667,82 @@ def test_final_has_exact_frames(gl, tmp_path, seconds, frames):
     assert seen == f"h264,{W},{H},yuv420p,{frames}" and done.frames == frames
     assert done.recipe_hash == recipe.recipe_hash(SCENES["road_rain"]["recipe"])
     assert [p.name for p in tmp_path.iterdir()] == ["scene.mp4"]
+
+
+def sides(mask):
+    """화면에 그린 마스크 → 확실히 밖, 확실히 안(부드러운 가장자리는 뺌)."""
+    inner, grid = (mask > 127).astype(np.uint8), np.ones((13, 13), np.uint8)
+    return cv2.dilate(inner, grid) == 0, cv2.erode(inner, grid) == 1
+
+
+@pytest.mark.parametrize("moving", [False, True])
+def test_outside_is_the_front_and_inside_is_the_after_picture(gl, pump, moving):
+    """[이슈 #141] 바뀐 자리 밖은 끝까지 앞 그림 그대로, 드러난 자리는 뒤 그림 그대로. 카메라·입체감이 있어도 두 그림이 어긋나지 않는다."""
+    view = PUMP["recipe"]["camera"] if moving else {"push": 0}
+    reveal = PUMP["recipe"]["effects"][:1]
+    plan = pump_plan(pump, reveal, camera_=view)
+    mask = plan.revealed.copy()
+    both = engine.Scene(gl, plan, 270, 480)
+    front = engine.Scene(gl, pump_plan(pump, [], use_after=False, camera_=view), 270, 480)
+    after = engine.Scene(gl, pump_plan(pump, [], front=pump[1], use_after=False, camera_=view), 270, 480)
+    # 마스크도 같은 카메라로 그려 화면의 어디가 안팎인지 안다
+    spot = np.repeat((cv2.resize(mask, (540, 960), interpolation=cv2.INTER_AREA) * 255).astype("u1")[..., None], 3, 2)
+    where = engine.Scene(gl, pump_plan(pump, [], front=spot, use_after=False, camera_=view), 270, 480)
+    for t in (0., .2, .5, .75, 1.):
+        now, a, b = (s.frame([t], 1).astype(int) for s in (both, front, after))
+        out, inside_ = sides(where.frame([t], 1)[..., 0])
+        assert out.sum() > 20000 and inside_.sum() > 15000
+        assert np.abs(now - a)[out].max() <= 1, t
+        if t <= .25:
+            assert np.abs(now - a).max() <= 1, t
+        elif t >= .45:
+            assert np.abs(now - b)[inside_].max() <= 1, t
+
+
+def test_stream_fills_then_keeps_flowing(gl, pump):
+    """차오르기 전에는 관이 어둡게 비고, 가운데쯤에는 상류만 차 있고, 다 찬 뒤에도 계속 흐른다. 관 밖은 뒤 그림 그대로."""
+    reveal, stream = PUMP["recipe"]["effects"][:2]
+    still = {"push": 0}
+    scene = engine.Scene(gl, pump_plan(pump, [reveal, stream], camera_=still), 270, 480)
+    plain = engine.Scene(gl, pump_plan(pump, [reveal], camera_=still), 270, 480)
+    low, high = (slice(350, 366), slice(150, 168)), (slice(208, 220), slice(120, 130))  # 관의 상류(아래)와 하류
+    def light(t, at):
+        return scene.frame([t], 1)[at].mean()
+    assert np.abs(scene.frame([.2], 1).astype(int) - plain.frame([.2], 1)).max() <= 1  # 드러나기 전에는 아무것도
+    empty, half, full = (light(t, low) for t in (.45, .55, .8)), (light(t, high) for t in (.45, .5, .8)), None
+    (e1, h1, f1), (e2, h2, f2) = empty, half
+    assert e1 < 45 and e2 < 45 and h1 > 80 and h2 < 45 and f1 > 80 and f2 > 80
+    a, b = (scene.frame([t], 1).astype(int) for t in (.8, .83))
+    assert np.abs(a - b)[low].mean() > 1.5
+    gears = (slice(300, 318), slice(180, 192))
+    assert np.abs(a - plain.frame([.8], 1))[gears].max() <= 1
+
+
+@pytest.mark.parametrize("style", ["air", "spark"])
+def test_stream_has_other_looks(gl, pump, style):
+    stream = {**PUMP["recipe"]["effects"][1], "style": style, "tint": [.4, .8, 1]}
+    stream.pop("color")
+    a, b = (engine.Scene(gl, pump_plan(pump, e, use_after=False, camera_={"push": 0}), 270, 480) for e in ([stream], []))
+    early, late = (a.frame([t], 1).astype(int) for t in (.8, .84))
+    assert np.abs(late - b.frame([.84], 1)).max() > 12 and np.abs(late - early).max() > 12
+
+
+def test_closeups_find_the_reveal(gl, pump, tmp_path):
+    """시험 그림에 확대한 두 줄이 붙고, 가장 크게 바뀌는 때(드러나는 때)와 자리를 스스로 찾는다."""
+    out = tmp_path / "sheet.jpg"
+    engine.render(pump[0], PUMP["recipe"], 4, W, H, 30, "preview", out=out, depth=pump[2], ctx=gl, after=pump[1], closeup=True)
+    assert cv2.imread(str(out)).shape == (H * 2 + W * 2, W * 4, 3)
+    scene = engine.Scene(gl, pump_plan(pump, PUMP["recipe"]["effects"]), 270, 480)
+    begin, step, x, y, wide = engine.busiest(scene, 4)
+    assert (scene.w, scene.h) == (270, 480)
+    assert .7 < begin < 1.3 and 1.7 < begin + step * 7 < 2.8 and .1 <= step <= .2
+    assert .3 < x < .7 and .4 < y < .75 and .5 <= wide <= 1
+
+
+def test_reveal_without_after_picture_is_a_recipe_error(tmp_path):
+    with pytest.raises(engine.RenderError) as error:
+        engine.render(picture(), PUMP["recipe"], 4, W, H, 30, "preview", out=tmp_path / "x.jpg")
+    assert error.value.code == "recipe"
 
 
 def test_preview_is_one_sheet(gl, tmp_path):

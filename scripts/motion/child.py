@@ -35,6 +35,7 @@ def main(path):
                 say(done=done, total=total)
         info = engine.render(job["image"], job["recipe"], job["seconds"], job["width"], job["height"], job["fps"], job["kind"],
                              out=job["out"], depth=depth, limit=job.get("limit"), progress=progress,
+                             after=job.get("after"), closeup=bool(job.get("closeup")),
                              started=lambda extra: say(started=True, **extra))
     except engine.RenderError as exc:
         say(ok=False, code=exc.code, detail=str(exc))

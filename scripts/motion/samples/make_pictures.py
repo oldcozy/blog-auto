@@ -1,6 +1,7 @@
-"""견본 레시피를 그려 볼 연습 그림 4장을 코드로 만든다(저작권 걱정 없는 그림. 실제 숏폼 그림은 저장소에 없다).
+"""견본 레시피를 그려 볼 연습 그림을 코드로 만든다(저작권 걱정 없는 그림. 실제 숏폼 그림은 저장소에 없다).
 
     python make_pictures.py <폴더>    → road_rain.jpg · asphalt.jpg · seep.jpg · drain.jpg (1080×1920)와 같은 이름의 .depth.npy
+                                   pump.jpg · pump.after.jpg (겉이 닫힌 펌프와 속이 보이는 펌프: 앞 그림과 뒤 그림)
 깊이도 그릴 때 아는 값이라 같이 만든다(깊이 모델 없이 시험하려고).
 """
 
@@ -276,7 +277,49 @@ def cars():
     return img, np.clip(k * .9 + .05, 0, 1), spots
 
 
-PICTURES = {"road_rain": road_rain, "asphalt": paver, "seep": seep, "drain": drain, "cars": cars}
+HOSE = ((640, 1960), (640, 1560), (610, 1330), (470, 1190), (420, 1010), (500, 850), (640, 740), (650, 560), (650, 330))  # 관: 아래(상류) → 위
+
+
+def _tube(points, width, blur=1.0):
+    from motion import geom  # 엔진과 같은 곡선(관의 가운데 줄이 레시피의 path와 맞게)
+    line = np.zeros((H, W), np.uint8)
+    cv2.polylines(line, [np.int32(geom.Path([(*p, 10) for p in points]).o[:, :2])], False, 255, int(width), cv2.LINE_AA)
+    return cv2.GaussianBlur(line, (0, 0), blur).astype("f4") / 255
+
+
+def pump():
+    """벽 앞의 회색 펌프 몸통과 옆에서 잡은 손. 뒤 그림은 몸통 앞판만 잘려 관과 노란 기름, 톱니가 보인다."""
+    img = rgb(176, 184, 188) * (.86 + .2 * noise(420))[..., None] + ((noise(5, octaves=2) - .5) * 14)[..., None]
+    paint(img, (YY > 1660).astype("f4"), rgb(120, 112, 104) * (.8 + .4 * noise(60))[..., None])
+    for k, width, tone in ((0, 150, 70), (1, 118, 120), (2, 60, 150)):  # 몸통 위아래로 나온 바깥 관
+        paint(img, _tube(((640, 1960), (640, 1500)), width) + _tube(((650, 520), (650, 330), (650, -40)), width), rgb(tone, tone + 4, tone + 8))
+    body = poly([(210, 480), (870, 480), (900, 520), (900, 1560), (870, 1600), (210, 1600), (180, 1560), (180, 520)], 2)
+    paint(img, cv2.GaussianBlur(np.roll(body, (26, 20), (0, 1)), (0, 0), 24) * .45, rgb(40, 40, 44))
+    shell = (rgb(150, 40, 34) * (1.12 - .38 * np.abs(XX - 480) / 420)[..., None]) * (.94 + .12 * noise(200))[..., None]
+    paint(img, body, shell)
+    paint(img, poly([(300, 560), (780, 560), (780, 660), (300, 660)], 1.5), rgb(222, 224, 220))
+    front = img.copy()
+    # 속: 잘린 두께가 보이는 테두리, 어두운 안쪽, 톱니, 투명한 관과 노란 기름
+    window = poly([(270, 700), (810, 700), (830, 720), (830, 1500), (810, 1520), (270, 1520), (250, 1500), (250, 720)], 1.5)
+    inner = cv2.erode(window, np.ones((29, 29), np.uint8))
+    paint(img, window, rgb(206, 120, 104))
+    paint(img, inner, rgb(58, 62, 70) * (.7 + .5 * noise(260))[..., None])
+    for cx, cy, r in ((690, 1240, 96), (660, 1010, 70)):
+        turn, far = np.arctan2(YY - cy, XX - cx), np.hypot(XX - cx, YY - cy)
+        paint(img, np.clip((r + 9 * np.sign(np.sin(turn * 14)) - far) / 2, 0, 1) * inner, rgb(150, 156, 164) * (1.1 - .5 * far / r)[..., None])
+        paint(img, np.clip((r * .3 - far) / 2, 0, 1) * inner, rgb(70, 74, 80))
+    paint(img, _tube(HOSE, 104) * inner, rgb(188, 200, 206))
+    oil = _tube(HOSE, 80) * inner
+    paint(img, oil, rgb(232, 172, 30) * (.72 + .5 * noise(46, 90))[..., None])
+    paint(img, _tube([(x - 22, y) for x, y in HOSE], 9, 3) * oil * .55, rgb(255, 238, 180))
+    for one in (front, img):  # 옆에서 잡은 손(두 그림에서 같다)
+        paint(one, _tube(((1120, 1180), (980, 1150), (880, 1120)), 120, 2), rgb(214, 160, 130))
+        for y in (1070, 1120, 1170, 1215):
+            paint(one, _tube(((930, y), (850, y - 6), (800, y + 4)), 42, 2), rgb(224, 172, 142))
+    return front, np.clip(.35 + .4 * body, 0, 1), {"after": img}
+
+
+PICTURES = {"pump": pump, "road_rain": road_rain, "asphalt": paver, "seep": seep, "drain": drain, "cars": cars}
 
 
 def make(folder, names=PICTURES):
@@ -288,7 +331,10 @@ def make(folder, names=PICTURES):
         img, depth, *extra = PICTURES[name]()
         cv2.imwrite(str(folder / f"{name}.jpg"), np.clip(cv2.GaussianBlur(img, (0, 0), .7), 0, 255).astype(np.uint8), [cv2.IMWRITE_JPEG_QUALITY, 90])
         np.save(folder / f"{name}.depth.npy", cv2.resize(depth.astype("f4"), (W // 4, H // 4), interpolation=cv2.INTER_AREA).astype("f2"))
-        if extra:
+        if extra and isinstance(extra[0], dict):
+            cv2.imwrite(str(folder / f"{name}.after.jpg"), np.clip(cv2.GaussianBlur(extra[0]["after"], (0, 0), .7), 0, 255).astype(np.uint8),
+                        [cv2.IMWRITE_JPEG_QUALITY, 90])
+        elif extra:
             print(name, extra[0])
 
 
