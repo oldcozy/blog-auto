@@ -21,6 +21,7 @@ export function VideoStep(props: StepProps) {
   const counts = colorCounts(sf.research.claims ?? []);
   const confirmed = (sf.research.claims ?? []).filter((c) => c.color === "yellow" && c.confirmed).length;
   const aiImages = sf.assets.filter((a) => a.ai_generated && a.status !== "rejected").length;
+  const clipNotes = sf.has_video ? sf.visuals.flatMap((v) => v.video_plan?.notes ?? []) : [];
   const reviewing = sf.status === "final_review";
 
   return (
@@ -46,6 +47,15 @@ export function VideoStep(props: StepProps) {
         )}
       </section>
 
+      {clipNotes.length > 0 && (
+        <div className="notice warn" role="note">
+          {clipNotes.map((note) => (
+            <p key={note} style={{ margin: 0 }}>
+              {note}
+            </p>
+          ))}
+        </div>
+      )}
       <FinalCheckCard {...props} />
       {sf.has_video && <SoundCard {...props} />}
       <MotionCard {...props} />

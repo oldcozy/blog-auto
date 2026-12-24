@@ -262,6 +262,7 @@ def missing_pictures(sf: models.Shortform) -> list[int]:
 # 워커가 그림 한 장 → done), 배경 그림 경로는 표에 칸을 늘리지 않으려고 shortforms.options["asset_meta"][<카드 줄 id>]["background"]에
 # 둔다(업로드 폴더 기준). 카드 PNG(asset.path)는 배경 위에 글자를 얹은 정지 그림(화면 미리보기·영상 만들기 예비용).
 # AI 그림 제공자를 쓸 수 없으면 지금처럼 검은 바탕 카드(바로 done). 그리다 실패해도 검은 바탕 카드로 done(오류 글은 남긴다).
+CLIP_FIT_KEY = "clip_fit"  # 지금 영상에서 올린 조각을 장면에 맞춘 결과 {장면 번호: clip_fit.Fit.as_dict()}(이슈 #149)
 ASSET_META_KEY = "asset_meta"  # app/shortform/assets.META_KEY
 CARD_BACKGROUND = "background"
 
@@ -1226,7 +1227,7 @@ class Visual:
         return self.kind in models.SF_ASSET_VIDEO_KINDS
 
     def plan(self, scene_seconds: float):
-        """영상 조각을 실제 장면 길이에 맞추는 계획(assets.VideoPlan: 짧으면 마지막 프레임 멈춤, 길면 앞부분만). 그림이면 None."""
+        """영상 조각을 실제 장면 길이에 맞추는 계획(assets.VideoPlan: 속도를 바꿔 맞추고 남는 것만 멈추거나 자름). 그림이면 None."""
         if not self.is_video:
             return None
         from app.shortform import assets
@@ -1246,6 +1247,7 @@ class RenderJob:
     topic: str = ""
     recipes: dict = field(default_factory=dict)  # 장면 번호 → 움직임 레시피(화면의 순간에 소리를 맞춘다). 이슈 #147
     sound: dict = field(default_factory=dict)  # options["sound"]: 켜기·배경음·크기, 저장한 소리 자리
+    fits: dict = field(default_factory=dict)  # 장면 번호 → clip_fit.Fit(렌더가 적는다: 올린 조각을 장면에 맞춘 결과). 이슈 #149
     remix: str = ""  # 있으면 이 영상의 화면은 그대로 두고 소리만 다시 섞는다(업로드 폴더 기준)
 
 
@@ -1332,9 +1334,10 @@ class RenderStep(Step):
         if sounds:
             put_sound(sf, remix=None, **sounds)
         if not getattr(data, "remix", ""):
-            others = {k: v for k, v in (getattr(sf, "options", None) or {}).items() if k != "final_review"}
+            others = {k: v for k, v in (getattr(sf, "options", None) or {}).items() if k not in ("final_review", CLIP_FIT_KEY)}
             checked = getattr(result, "checked", None)
-            sf.options = {**others, "final_review": checked} if checked else others
+            fits = {str(n): fit.as_dict() for n, fit in getattr(data, "fits", {}).items()}
+            sf.options = {**others, **({"final_review": checked} if checked else {}), **({CLIP_FIT_KEY: fits} if fits else {})}
         annotations = getattr(result, "annotations", None) or {}
         if annotations:  # 새로 정한 주석 계획을 장면 데이터에 남겨 다시 만들 때 쓴다(이슈 #91)
             sf.scenes = [

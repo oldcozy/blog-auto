@@ -18,8 +18,8 @@
   app/clips/media.py PHOTO_MAX_MB·MEDIA_MAX_MB), 영상은 ffprobe로 길이·해상도(회전 반영)를 읽는다.
   세로가 아니거나 1080×1920보다 작으면 받기는 하되 경고(quality_warnings)를 남긴다.
 - 경고·해상도는 표에 칸을 늘리지 않으려고 shortforms.options["asset_meta"][<그림 id>]에 둔다.
-- 영상 조각이 장면보다 짧으면 마지막 프레임을 멈춰 채우고, 길면 앞부분만 쓴다(plan_video). 렌더(이슈 #5)는
-  jobs.RenderJob.plans와 Visual.plan(실제 장면 길이)을 쓴다. clips/render.py video_chain이 이미 그렇게 자르고 채운다.
+- 영상 조각이 장면과 길이가 다르면 속도를 바꿔 맞추고, 남는 것만 마지막 화면에서 멈추거나 끝을 자른다(plan_video, clip_fit.py). 렌더(이슈 #5)는
+  jobs.RenderJob.plans와 Visual.plan(실제 장면 길이)을 쓴다. 실제로 돌리는 매듭은 clips/render.py retime_filter가 필터로 바꾼다.
 """
 
 import json
@@ -37,7 +37,7 @@ from app.ai import shortform as writer
 from app.clips import media as clip_media
 from app.config import get_settings
 from app.ai import shortform_picture as picture
-from app.shortform import cards, jobs, limits, look, states
+from app.shortform import cards, clip_fit, jobs, limits, look, states
 from app.timeutil import now as _now
 
 logger = logging.getLogger("app")
@@ -47,7 +47,6 @@ VIDEO_EXTENSIONS = {".mp4", ".mov", ".webm"}
 IMAGE_MAX_PX = clip_media.PHOTO_MAX_PX  # 긴 변 2560(9:16을 꽉 채우기에 넉넉하다)
 TARGET_W, TARGET_H = 1080, 1920
 VIDEO_MAX_SECONDS = clip_media.MAX_SECONDS  # 한 장면 조각으로 60초면 넉넉하다(Flow 조각은 8초 안팎)
-FREEZE_WARN_SECONDS = 1.0  # 이보다 오래 멈춰 있으면 알려 준다
 PROBE_TIMEOUT = 60
 META_KEY = jobs.ASSET_META_KEY  # "asset_meta"
 STYLE_KEY = look.STYLE_KEY  # "visual_style"
@@ -563,28 +562,48 @@ def full_prompt(sf: models.Shortform, scene: dict) -> str:
 
 @dataclass(frozen=True)
 class VideoPlan:
-    """영상 조각을 장면 길이에 맞추는 계획. take초를 쓰고, 모자라면 마지막 프레임을 freeze초 멈추고, 남으면 trimmed초를 버린다."""
+    """영상 조각을 장면 길이에 맞추는 계획(이슈 #149). 원본 take초를 speed배로 쓰고, 그래도 모자라면 마지막 화면을 freeze초 멈추고,
+    남으면 trimmed초를 버린다. made면 영상을 만든 결과, 아니면 만들기 전 어림(멈춘 구간을 덜면 trimmed가 줄 수 있다)."""
     scene_seconds: float
     take_seconds: float
     freeze_seconds: float
     trimmed_seconds: float
+    speed: float = 1.0
+    made: bool = False
 
     def as_dict(self) -> dict:
         return {"scene_seconds": self.scene_seconds, "take_seconds": self.take_seconds,
-                "freeze_seconds": self.freeze_seconds, "trimmed_seconds": self.trimmed_seconds}
+                "freeze_seconds": self.freeze_seconds, "trimmed_seconds": self.trimmed_seconds,
+                "speed": self.speed, "made": self.made}
 
 
 def plan_video(clip_seconds: float, scene_secs: float) -> VideoPlan:
     clip_seconds, scene_secs = max(0.0, float(clip_seconds or 0)), max(0.0, float(scene_secs or 0))
-    take = min(clip_seconds, scene_secs)
-    return VideoPlan(round(scene_secs, 3), round(take, 3), round(max(0.0, scene_secs - clip_seconds), 3),
-                     round(max(0.0, clip_seconds - scene_secs), 3))
+    speed = 1.0 if abs(clip_seconds - scene_secs) <= clip_fit.SAME else clip_fit.speed_for(clip_seconds, scene_secs)
+    take = min(clip_seconds, speed * scene_secs)
+    return VideoPlan(round(scene_secs, 3), round(take, 3), round(max(0.0, scene_secs - take / speed), 3),
+                     round(max(0.0, clip_seconds - take), 3), round(speed, 3))
 
 
-def plan_warnings(plan: VideoPlan) -> list[str]:
-    if plan.freeze_seconds >= FREEZE_WARN_SECONDS:
-        return [f"영상 조각이 장면보다 {plan.freeze_seconds:.1f}초 짧아 마지막 화면이 멈춰 있어요. 더 긴 조각을 올리면 자연스러워요"]
-    return []
+def plan_of(sf: models.Shortform, n: int, clip_seconds: float, scene_secs: float) -> VideoPlan:
+    """만든 영상이 있으면 그때 맞춘 결과, 없으면 어림."""
+    plan = plan_video(clip_seconds, scene_secs)
+    made = ((sf.options or {}).get(jobs.CLIP_FIT_KEY) or {}).get(str(n)) if sf.video_path else None
+    if not isinstance(made, dict):
+        return plan
+    trimmed = float(made.get("trimmed") or 0)
+    return VideoPlan(plan.scene_seconds, round(max(0.0, clip_seconds - trimmed - float(made.get("cut") or 0)), 3),
+                     float(made.get("freeze") or 0), trimmed, float(made.get("speed") or 1), True)
+
+
+def plan_warnings(plan: VideoPlan, n: int) -> list[str]:
+    """속도로 다 맞추지 못해 끝이 잘리거나 멈추는 장면만 알린다."""
+    if plan.speed == 1.0:
+        return []
+    if not plan.made and plan.trimmed_seconds >= clip_fit.NOTE_LEAST:
+        return [f"장면 {n}: 영상 조각이 {clip_fit.FAST:g}배로 돌려도 {plan.trimmed_seconds:.1f}초 길어요. 멈춘 곳을 먼저 덜고, 그래도 남으면 끝이 잘려요"]
+    found = clip_fit.note(n, plan.trimmed_seconds, plan.freeze_seconds)
+    return [found] if found else []
 
 
 def render_plans(sf: models.Shortform) -> dict[int, VideoPlan]:
@@ -615,8 +634,8 @@ def scene_visuals(sf: models.Shortform) -> list[dict]:
         if asset is not None:
             warnings += list(meta_of(sf, asset.id).get("warnings") or [])
             if asset.kind in models.SF_ASSET_VIDEO_KINDS and asset.seconds > 0:
-                plan = plan_video(asset.seconds, scene_seconds(sf, scene))
-                warnings += plan_warnings(plan)
+                plan = plan_of(sf, n, asset.seconds, scene_seconds(sf, scene))
+                warnings += plan_warnings(plan, n)
             if asset.kind == models.SF_ASSET_CARD:
                 text = cards.card_text(scene, sf.research, asset.prompt)
                 card = {"main": text.main, "sub": text.sub}
@@ -625,7 +644,7 @@ def scene_visuals(sf: models.Shortform) -> list[dict]:
             "full_prompt": full_prompt(sf, scene), "scene_seconds": scene_seconds(sf, scene),
             "asset_id": asset.id if asset else None, "asset_kind": asset.kind if asset else "",
             "has_file": bool(asset and asset.path), "ready": bool(asset and jobs.asset_ready(asset)),
-            "clip_seconds": asset.seconds if asset else 0.0, "video_plan": plan.as_dict() if plan else None,
+            "clip_seconds": asset.seconds if asset else 0.0, "video_plan": {**plan.as_dict(), "notes": plan_warnings(plan, n)} if plan else None,
             "quality_warnings": warnings, "card": card, "reveal": writer.reveal_of(scene), "after": after_view(sf, n),
         })
     return out
