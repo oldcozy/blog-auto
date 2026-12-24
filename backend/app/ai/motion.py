@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 
 from PIL import Image, ImageDraw, ImageFont
 
+from app.ai import examples
 from app.ai import shortform as writer
 from app.clips import motion_recipe as recipes
 
@@ -253,7 +254,8 @@ def _sample_lines(samples: dict | None, items: list = ()) -> list[str]:
     if samples.get("bad"):
         lines.append("[나쁜 예: 사용자가 뺀 움직임. 비슷한 그림이면 피하세요]")
         lines += [f"- 그림: {writer._data(s.get('picture'), 200)} → {_short(s.get('recipe'))}" for s in samples["bad"]]
-    return lines
+    shown = examples.motion_block(" ".join(str(item.text or "") for item in items), skip)  # 본보기(이슈 #147)
+    return [*lines, shown] if shown else lines
 
 
 def plan_parts(items: list[PlanItem], samples: dict | None = None) -> list:

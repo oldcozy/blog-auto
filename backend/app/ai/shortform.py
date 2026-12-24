@@ -30,6 +30,7 @@
 import json
 import re
 
+from app.ai import examples
 from app.ai import shortform_picture as picture
 from app.ai.base import AIError
 from app.clips.scenes import (
@@ -795,7 +796,8 @@ def write_script(topic: str, title: str, research_data: dict, scenes_target: int
         return Script([{**scene, "seconds": FAKE_SCENE_SECONDS} for scene in made], made.look)
     prompt = build_script_prompt(topic, title, angle, research_data, scenes_target, scenes_max, options, image_on,
                                  target_seconds)
-    return _ask_twice(prompt, finish, ask, what="대본", fallback=fallback)
+    prompt, checked, fallback = examples.for_script(prompt, finish, fallback, topic, title, research_data)  # 본보기(이슈 #147)
+    return _ask_twice(prompt, checked, ask, what="대본", fallback=fallback)
 
 
 FAKE_SCENE_SECONDS = 4.0

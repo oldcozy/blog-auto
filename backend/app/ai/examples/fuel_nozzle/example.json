@@ -1,0 +1,1052 @@
+{
+ "title": "주유기는 기름이 가득 찼는지 모릅니다",
+ "topic": "주유기는 어떻게 알아서 멈출까",
+ "kind": "물건 속 숨은 원리",
+ "words": [
+  "주유",
+  "노즐",
+  "기름",
+  "연료",
+  "주유소",
+  "구멍",
+  "압력",
+  "걸쇠",
+  "자동차",
+  "멈춤",
+  "원리",
+  "기계",
+  "부품",
+  "밸브"
+ ],
+ "own": [
+  "주유",
+  "노즐",
+  "기름통",
+  "fuel nozzle",
+  "petrol station",
+  "petrol pump",
+  "벤투리"
+ ],
+ "look": "render3d",
+ "hero": "a dark-green fuel nozzle with a black trigger lever and a steel spout, plugged into a white car",
+ "flow": [
+  "믿고 있던 것을 뒤집는 한 문장",
+  "그런데도 되는 신기한 결과",
+  "비밀이 있는 자리 한 곳",
+  "평소에 거기서 벌어지는 일",
+  "속을 열어 보여 주는 까닭",
+  "달라지는 순간",
+  "그래서 생기는 힘",
+  "결과: 소리까지 나는 한 동작",
+  "한 문장으로 다시 정리",
+  "덤으로 풀리는 궁금증",
+  "보는 사람의 경험 묻기",
+  "그러면 안 되는 까닭",
+  "오늘부터 할 한 가지"
+ ],
+ "craft": [
+  "첫 장면과 마무리는 멀리서 본 넓고 깊은 구도, 가운데 장면들은 바짝 다가간 구도로 오간다",
+  "속이 중요한 장면은 겉을 깨끗이 잘라 낸 단면으로, 중요한 것은 화면 위쪽 절반에 둔다",
+  "주인공 물건은 첫 그림과 같은 모양·색·재질로 끝까지 이어 간다"
+ ],
+ "scenes": [
+  {
+   "n": 1,
+   "seconds": 3.2,
+   "text": "주유기는 기름이 가득 찼는지 모릅니다.",
+   "picture": "a spectacular high aerial three-quarter view of the whole petrol station at golden hour, with the ground sliced open like an architectural section model in the lower half: huge buried fuel tanks glowing with amber fuel, pipes rising through the soil layers up to the pumps, and a small white car being refuelled at a pump on the surface. Deep sense of scale, strong depth, dramatic wide-angle composition that stops a scrolling viewer."
+  },
+  {
+   "n": 2,
+   "seconds": 2.8,
+   "text": "그런데도 알아서 딱 멈추죠.",
+   "picture": "Real-world context: white car paint softly blurred around the opening Amber fuel glistens just below the rim around the steel spout of a dark-green fuel nozzle with a black trigger lever and a steel spout, plugged into a white car. The fuel surface is still and not a drop has spilled over the edge."
+  },
+  {
+   "n": 3,
+   "seconds": 3.8,
+   "text": "비밀은 노즐 끝에 뚫린 아주 작은 구멍입니다.",
+   "picture": "Real-world context: dim metal walls of the filler neck falling into shadow One small round hole near the tip of the steel spout stands out in a bright rim of light. The spout belongs to a dark-green fuel nozzle with a black trigger lever and a steel spout, plugged into a white car."
+  },
+  {
+   "n": 4,
+   "seconds": 4.6,
+   "text": "기름이 나오는 동안, 이 구멍은 계속 공기를 빨아들이고 있어요.",
+   "picture": "Real-world context: clean dark neutral backdrop with soft studio light Pale blue air streams enter the small hole and travel up the thin passage, while amber fuel flows out separately through the main opening. The sliced spout is part of a dark-green fuel nozzle with a black trigger lever and a steel spout, plugged into a white car."
+  },
+  {
+   "n": 5,
+   "seconds": 5.0,
+   "text": "기름이 노즐 속 좁은 길을 지나면서 옆에 있는 공기까지 끌어당기거든요.",
+   "picture": "a hand in a navy sleeve pulling the black trigger lever of the same closed dark-green nozzle, seen from the side, the whole nozzle body large in the frame",
+   "after": "the same nozzle with its shell cut away: amber fuel runs through a narrow throat, and a thin side passage of pale blue air joins it"
+  },
+  {
+   "n": 6,
+   "seconds": 4.8,
+   "text": "그러다 기름이 차올라 구멍을 덮으면, 공기가 들어올 길이 막힙니다.",
+   "picture": "Real-world context: wet metal walls with amber reflections Amber fuel climbs up and swallows the small hole at the spout tip, with a curved film of liquid closing over it. The spout belongs to a dark-green fuel nozzle with a black trigger lever and a steel spout, plugged into a white car."
+  },
+  {
+   "n": 7,
+   "seconds": 3.2,
+   "text": "그러면 노즐 안쪽 압력이 뚝 떨어지고,",
+   "picture": "extreme close-up of the inside of the same nozzle, shell cut away with a clean pale cut edge: a small round sealed air chamber above the fuel passage, its inside glowing deep blue like a vacuum, and its thin rubber membrane being sucked upward into a dome by the low pressure. Below it amber fuel runs through the passage past a small coil spring. Keep the important part in the upper half of the frame."
+  },
+  {
+   "n": 8,
+   "seconds": 4.4,
+   "text": "얇은 막이 움직이면서 손잡이 걸쇠를 풀어 버립니다. 탁.",
+   "picture": "extreme close-up of the inside of the same nozzle, shell cut away with a clean pale cut edge: the thin rubber membrane is domed upward and has pulled a small steel latch pin out of its notch, so the black trigger lever below has dropped free. The spring valve is closed and the amber fuel stops sharply at the valve; the passage to the spout beyond it is empty. Keep the important part in the upper half of the frame."
+  },
+  {
+   "n": 9,
+   "seconds": 5.0,
+   "text": "그러니까 주유기는 기름통이 아니라, 구멍 하나가 막혔는지만 보는 겁니다.",
+   "picture": "a full side view of the entire white car standing at the pump under the green canopy, the car body semi-transparent like glass so the whole amber fuel tank under the rear seat, the filler pipe and the green nozzle plugged into it are clearly visible at once; the whole car fits in the frame with the station and sky around it. Deep sense of scale, strong depth, dramatic wide-angle composition that stops a scrolling viewer."
+  },
+  {
+   "n": 10,
+   "seconds": 4.6,
+   "text": "그래서 덜 찼는데도 기름이 거꾸로 밀려 올라오면 멈출 수 있죠.",
+   "picture": "side cutaway of the white car's fuel filler pipe and tank: the plastic tank at the bottom is only half full of amber fuel, but in the narrow slanted filler pipe a surge of amber fuel has splashed back up and just touches the tip of the steel spout of the nozzle inserted at the top. The air space above the fuel in the tank is clearly visible. Keep the important part in the upper half of the frame."
+  },
+  {
+   "n": 11,
+   "seconds": 4.6,
+   "text": "그런데 가득 차서 멈췄을 때, 꾹꾹 더 넣으신 적 있나요?",
+   "picture": "close view: the hand with navy sleeve squeezes the black trigger lever hard while the spout sits in the filler neck of the white car, and amber fuel is already brimming right at the edge of the filler opening, a few drops running down the white paint. Keep the important part in the upper half of the frame."
+  },
+  {
+   "n": 12,
+   "seconds": 4.8,
+   "text": "넘친 기름이 차 안의 증기 거르는 장치를 망가뜨릴 수 있습니다.",
+   "picture": "side cutaway of the rear of the white car: from the top of a completely full amber fuel tank a thin hose leads to a black box-shaped canister filled with small charcoal granules, its side cut open; liquid amber fuel is running through the hose and soaking the charcoal granules, which look wet and clumped. The canister is large in the centre. Keep the important part in the upper half of the frame."
+  },
+  {
+   "n": 13,
+   "seconds": 4.4,
+   "text": "다음에 '탁' 소리가 나면, 거기서 멈추세요.",
+   "picture": "a wide low-angle view of the whole petrol station at blue-hour dusk with the canopy lights glowing, the refuelled white car driving away on the road in the foreground with its tail lights on, city lights and hills far behind. Deep sense of scale, strong depth, dramatic wide-angle composition that stops a scrolling viewer."
+  }
+ ],
+ "motions": [
+  {
+   "n": 1,
+   "note": "탱크 속 기름이 출렁이고, 따뜻한 빛이 두 관을 차례로 타고 올라가 주유기에 닿음. 탱크와 관의 모양은 그대로 둠",
+   "recipe": {
+    "version": 1,
+    "camera": {
+     "push": 0.06,
+     "start": 0.0,
+     "end": 1.0,
+     "pan": [
+      0.02,
+      -0.12
+     ],
+     "focus": [
+      0.5,
+      0.6
+     ],
+     "zoom": [
+      1.22,
+      1.26
+     ],
+     "ease": "soft"
+    },
+    "parallax": 0.5,
+    "effects": [
+     {
+      "type": "leaves",
+      "strength": 0.3,
+      "speed": 1.0,
+      "start": 0.0,
+      "end": 1.0,
+      "box": [
+       0.0,
+       0.09,
+       0.72,
+       0.15
+      ],
+      "color": {
+       "light": [
+        0.03,
+        0.5
+       ],
+       "sat": [
+        0.2,
+        1.0
+       ],
+       "hue": [
+        50.0,
+        140.0
+       ],
+       "soft": 0.06
+      }
+     }
+    ],
+    "custom": {
+     "glsl": "float yt=.70-.243*(s.x-.25); float yb=.905-.42*(s.x-.30); float inL=smoothstep(.215,.31,s.x)*(1.-smoothstep(.60,.68,s.x))*smoothstep(yt+.025,yt+.06,s.y)*(1.-smoothstep(yb-.07,yb-.02,s.y)); float wv=.0042*sin(q.x*.014-T*4.2)+.0018*sin(q.x*.029-T*6.0); c+=pic(s+vec2(0.,wv*inL))-pic(s); float r1=smoothstep(.17,.20,s.x)*(1.-smoothstep(.68,.70,s.x))*smoothstep(yt,yt+.02,s.y)*(1.-smoothstep(yb,yb+.02,s.y)); float yb2=.735-.41*(s.x-.72); float r2=smoothstep(.70,.72,s.x)*(1.-smoothstep(.95,.97,s.x))*smoothstep(.575,.595,s.y)*(1.-smoothstep(yb2,yb2+.015,s.y)); float oil=max(r1,r2)*smoothstep(.22,.45,c.r-c.b); float ca=rid(vec2(q.x*.008-T*.55,q.y*.016+q.x*.004-T*.2)); float ca2=fbm(vec2(q.x*.006-T*.8,q.y*.012)); float metal=smoothstep(.16,.42,dot(c,vec3(.333))); float pw=0.; float pm=0.; for(int i=0;i<6;i++){ vec2 a=i==0?vec2(302.,1220.):i==1?vec2(302.,900.):i==2?vec2(665.,845.):i==3?vec2(730.,1060.):i==4?vec2(730.,870.):vec2(880.,820.); vec2 b=i==0?vec2(302.,900.):i==1?vec2(665.,845.):i==2?vec2(675.,735.):i==3?vec2(730.,870.):i==4?vec2(880.,820.):vec2(888.,705.); float base=i==0?0.:i==1?320.:i==2?687.:i==3?0.:i==4?190.:348.; float fr=i<3?860.*smoothstep(.06,.50,t):520.*smoothstep(.22,.62,t); vec2 ab=b-a; float h=clamp(dot(q-a,ab)/dot(ab,ab),0.,1.); float d=length(q-a-ab*h); float al=base+h*length(ab); float m=1.-smoothstep(24.,40.,d); float e=(al-fr)/48.; float head=exp(-e*e)*smoothstep(.04,.10,t); float w=.5+.5*sin(al*.042-T*9.); float body=(1.-smoothstep(fr-50.,fr,al))*(.18+.62*w*w*w); pw=max(pw,m*(1.1*head+body)); pm=max(pm,m); } float foc=smoothstep(.10,.22,t)*(1.-smoothstep(.45,.58,t)); c*=1.-.32*foc*(1.-oil)*(1.-pm); c*=1.+oil*(.50*ca*ca+.35*(ca2-.4)+.18*foc); c*=1.+metal*pw*vec3(1.15,.72,.18); float pu=smoothstep(.58,.74,t); vec2 g=(q-vec2(858.,640.))/vec2(75.,110.); vec2 f=(q-vec2(510.,585.))/vec2(75.,100.); c*=1.+.25*pu*(exp(-dot(g,g))+exp(-dot(f,f))); return c;"
+    }
+   }
+  },
+  {
+   "n": 4,
+   "note": "금빛 기름은 아래로 쏟아지고, 푸른 공기는 구멍으로 빨려 들어가 가는 관을 타고 위로 올라감",
+   "recipe": {
+    "version": 1,
+    "camera": {
+     "push": -0.12,
+     "start": 0.0,
+     "end": 1.0,
+     "pan": [
+      0.0,
+      0.0
+     ],
+     "focus": [
+      0.6,
+      0.66
+     ],
+     "zoom": [
+      1.32,
+      1.08
+     ],
+     "ease": "soft"
+    },
+    "parallax": 0.5,
+    "effects": [
+     {
+      "type": "stream",
+      "strength": 0.85,
+      "speed": 1.2,
+      "start": 0.0,
+      "end": 1.0,
+      "style": "liquid",
+      "tint": [
+       1.0,
+       0.85,
+       0.45
+      ],
+      "light": 0.45,
+      "path": [
+       [
+        0.26,
+        0.33,
+        0.1
+       ],
+       [
+        0.34,
+        0.4,
+        0.17
+       ],
+       [
+        0.46,
+        0.46,
+        0.18
+       ],
+       [
+        0.57,
+        0.55,
+        0.18
+       ],
+       [
+        0.65,
+        0.61,
+        0.16
+       ],
+       [
+        0.695,
+        0.648,
+        0.14
+       ]
+      ],
+      "color": {
+       "sat": [
+        0.45,
+        1.0
+       ],
+       "hue": [
+        22.0,
+        58.0
+       ],
+       "soft": 0.08
+      }
+     },
+     {
+      "type": "fall",
+      "strength": 0.7,
+      "speed": 1.0,
+      "start": 0.0,
+      "end": 1.0,
+      "foam": 0.1,
+      "tint": [
+       1.0,
+       0.95,
+       0.62
+      ],
+      "splash": 0.3,
+      "path": [
+       [
+        0.755,
+        0.728,
+        0.1
+       ],
+       [
+        0.78,
+        0.76,
+        0.095
+       ],
+       [
+        0.805,
+        0.805,
+        0.08
+       ],
+       [
+        0.825,
+        0.865,
+        0.075
+       ]
+      ],
+      "color": {
+       "sat": [
+        0.4,
+        1.0
+       ],
+       "hue": [
+        22.0,
+        58.0
+       ],
+       "soft": 0.08
+      }
+     },
+     {
+      "type": "ripple",
+      "strength": 0.7,
+      "speed": 1.0,
+      "start": 0.0,
+      "end": 1.0,
+      "from": [
+       0.825,
+       0.872
+      ],
+      "flat": 2.6,
+      "polygon": [
+       [
+        0.61,
+        0.865
+       ],
+       [
+        0.67,
+        0.845
+       ],
+       [
+        0.77,
+        0.84
+       ],
+       [
+        0.92,
+        0.845
+       ],
+       [
+        0.92,
+        0.885
+       ],
+       [
+        0.84,
+        0.9
+       ],
+       [
+        0.72,
+        0.897
+       ],
+       [
+        0.63,
+        0.885
+       ]
+      ]
+     },
+     {
+      "type": "stream",
+      "strength": 1.0,
+      "speed": 1.5,
+      "start": 0.0,
+      "end": 1.0,
+      "style": "air",
+      "tint": [
+       0.55,
+       0.82,
+       1.0
+      ],
+      "light": 0.85,
+      "path": [
+       [
+        0.632,
+        0.69,
+        0.03
+       ],
+       [
+        0.59,
+        0.643,
+        0.03
+       ],
+       [
+        0.545,
+        0.6,
+        0.03
+       ],
+       [
+        0.485,
+        0.54,
+        0.03
+       ],
+       [
+        0.425,
+        0.495,
+        0.03
+       ],
+       [
+        0.335,
+        0.445,
+        0.03
+       ],
+       [
+        0.235,
+        0.4,
+        0.03
+       ],
+       [
+        0.203,
+        0.365,
+        0.03
+       ],
+       [
+        0.195,
+        0.31,
+        0.03
+       ]
+      ],
+      "color": {
+       "sat": [
+        0.3,
+        1.0
+       ],
+       "hue": [
+        190.0,
+        230.0
+       ],
+       "soft": 0.1
+      }
+     }
+    ],
+    "custom": {
+     "glsl": "vec2 H=vec2(683.,1334.),p=q-H; float r=length(p)+.01; float bl=smoothstep(.10,.28,c.b-c.r),am=smoothstep(.12,.28,c.r-c.b); float on=smoothstep(.25,.37,t),bk=1.-smoothstep(.52,.66,t); float zone=(1.-smoothstep(180.,250.,r))*smoothstep(-20.,10.,p.y+35.); c*=1.-.32*on*bk*(1.-max(bl,am*.8))*smoothstep(120.,300.,r); float f=fract(r/95.+T*1.9); float band=smoothstep(.35,.6,f)*(1.-smoothstep(.75,1.,f)); c*=1.+bl*zone*(.15+1.1*band)*(.6+.4*on); c*=1.+.35*bl*(1.-zone)*on; for(int i=0;i<18;i++){float k=float(i),pe=.7+.5*h1(vec2(k,3.)),cy=T/pe+h1(vec2(k,2.)),u=fract(cy),sd=floor(cy); float an=1.2+2.1*h1(vec2(k,sd+5.)); float R=mix(118.,6.,u*u); an+=.35*(1.-u); vec2 b=H+vec2(cos(an),sin(an))*R; float sz=mix(5.,2.5,u); c+=vec3(.40,.72,1.)*(1.-smoothstep(sz*.3,sz,length(q-b)))*smoothstep(0.,.2,u)*(1.-smoothstep(.9,1.,u))*(.35+.4*on);} c+=vec3(.25,.55,.95)*exp(-r*r/1500.)*on*(.18+.08*sin(T*6.)); return clamp(c,0.,1.);"
+    }
+   }
+  },
+  {
+   "n": 6,
+   "note": "기름 수면이 구멍 쪽에서 볼록하게 차올라 구멍을 완전히 덮고, 잠긴 구멍은 기름 속에 온전한 하나로 비치며 덮인 막 위로 빛이 한 번 지나감",
+   "recipe": {
+    "version": 1,
+    "camera": {
+     "push": 0.14,
+     "start": 0.0,
+     "end": 1.0,
+     "pan": [
+      0.0,
+      0.0
+     ],
+     "focus": [
+      0.53,
+      0.48
+     ],
+     "zoom": [
+      1.06,
+      1.32
+     ],
+     "ease": "soft"
+    },
+    "parallax": 0.5,
+    "effects": [
+     {
+      "type": "ripple",
+      "strength": 0.32,
+      "speed": 0.8,
+      "start": 0.0,
+      "end": 1.0,
+      "from": [
+       0.52,
+       0.57
+      ],
+      "flat": 2.6,
+      "polygon": [
+       [
+        0.0,
+        0.6
+       ],
+       [
+        1.0,
+        0.6
+       ],
+       [
+        1.0,
+        0.86
+       ],
+       [
+        0.6,
+        0.88
+       ],
+       [
+        0.35,
+        0.85
+       ],
+       [
+        0.15,
+        0.79
+       ],
+       [
+        0.0,
+        0.73
+       ]
+      ]
+     }
+    ],
+    "custom": {
+     "glsl": "float er=smoothstep(.05,.55,t); float g=q.x-525.; float gw=g<0.?130.:117.; float Y0=1050.-102.*exp(-g*g/(gw*gw))-45.*smoothstep(800.,940.,q.x); float shp=smoothstep(270.,505.,q.x)*(1.-smoothstep(640.,940.,q.x)); float wv=sin(q.x*.018-T*3.)*4.+sin(q.x*.041-T*4.6)*2.; float Y=mix(Y0,878.,er*shp)+wv*er*shp; float L=337.-.57*(q.y-1021.); float R=937.-.477*(q.y-994.); float pm=smoothstep(-6.,6.,q.x-L)*(1.-smoothstep(-6.,6.,q.x-R)); float on=smoothstep(.02,.18,er); float d0=q.y-Y0; float d1=q.y-Y; float hx=(q.x-560.)/90.; float lim=12.+82.*exp(-hx*hx); float wet=smoothstep(-2.,3.,d1)*(1.-smoothstep(lim,lim+40.,d0))*pm*on; float v=clamp((q.x-L)/(R-L),0.,1.); float y2=q.y-200.; float L2=337.-.57*(y2-1021.); float R2=937.-.477*(y2-994.); vec3 p0=pic(vec2(min(mix(L2,R2,v)/1080.,.995),y2/1920.)); float l=dot(p0,vec3(.333)); vec3 a=mix(l*vec3(1.04,.75,.28),vec3(.5,.34,.1),.3); float gl=(q.x-mix(250.,1050.,smoothstep(.5,.92,t))+.5*(q.y-960.))/80.; a*=1.+.28*exp(-gl*gl); float e=length((q-vec2(570.,966.))/vec2(49.,54.)); vec3 ho=mix(vec3(.13,.085,.03),vec3(.33,.23,.085),smoothstep(-30.,60.,q.y-966.)); float rim=(e-1.04)/.06; a*=1.+.18*exp(-rim*rim)*smoothstep(-10.,40.,q.y-966.); a=mix(a,ho,1.-smoothstep(.93,1.05,e)); c=mix(c,a,wet); float sh=(d1-13.)/11.; float ln=pm*on*smoothstep(.02,.2,shp); c*=1.-.18*exp(-sh*sh)*ln; c=mix(c,vec3(1.,.9,.66),exp(-d1*d1/12.)*ln*.6); float dim=smoothstep(.12,.22,t)*(1.-smoothstep(.4,.5,t)); c*=1.-.32*dim*smoothstep(240.,560.,length(q-vec2(570.,945.))); return c;"
+    }
+   }
+  },
+  {
+   "n": 7,
+   "note": "파란 방의 공기가 왼쪽 관으로 빨려 나가며 어두워지고, 검은 막이 위로 확 끌려 올라감",
+   "recipe": {
+    "version": 1,
+    "camera": {
+     "push": -0.12,
+     "start": 0.0,
+     "end": 1.0,
+     "pan": [
+      0.0,
+      0.0
+     ],
+     "focus": [
+      0.52,
+      0.28
+     ],
+     "zoom": [
+      1.32,
+      1.1
+     ],
+     "ease": "soft"
+    },
+    "parallax": 0.5,
+    "effects": [
+     {
+      "type": "stream",
+      "strength": 0.7,
+      "speed": 1.0,
+      "start": 0.0,
+      "end": 1.0,
+      "style": "liquid",
+      "tint": [
+       1.0,
+       0.95,
+       0.85
+      ],
+      "light": 0.4,
+      "path": [
+       [
+        1.0,
+        0.525,
+        0.12
+       ],
+       [
+        0.85,
+        0.515,
+        0.12
+       ],
+       [
+        0.72,
+        0.535,
+        0.12
+       ],
+       [
+        0.6,
+        0.585,
+        0.11
+       ],
+       [
+        0.5,
+        0.61,
+        0.08
+       ],
+       [
+        0.35,
+        0.615,
+        0.08
+       ],
+       [
+        0.2,
+        0.605,
+        0.09
+       ],
+       [
+        0.1,
+        0.59,
+        0.1
+       ],
+       [
+        0.0,
+        0.585,
+        0.1
+       ]
+      ],
+      "color": {
+       "light": [
+        0.2,
+        1.0
+       ],
+       "sat": [
+        0.55,
+        1.0
+       ],
+       "hue": [
+        28.0,
+        60.0
+       ],
+       "soft": 0.08
+      }
+     }
+    ],
+    "custom": {
+     "glsl": "float er=smoothstep(.14,.4,t); float u=clamp((q.x-594.)/215.,-1.,1.); float pr=(1.-u*u)*(1.-u*u); float ta=max(t-.4,0.); float D=mix(68.,-14.,er)+9.*sin(ta*60.)*exp(-ta*11.); float m=595.-87.*pr; float md=m+D*pr; float ins=step(379.,q.x)*step(q.x,809.)*step(400.,q.y)*step(q.y,620.); float sy=q.y<md?400.+(q.y-400.)*(m-400.)/(md-400.):620.-(620.-q.y)*(620.-m)/(620.-md); if(ins>.5){c=pic(vec2(q.x,sy)/vec2(1080.,1920.));} float box=smoothstep(360.,374.,q.x)*(1.-smoothstep(816.,828.,q.x))*smoothstep(380.,394.,q.y)*(1.-smoothstep(606.,622.,q.y)); float bl=smoothstep(.12,.32,c.b-c.r)*box; c*=1.+bl*mix(.3,-.42,er); float go=smoothstep(.1,.18,t)*(1.-smoothstep(.75,.98,t)*.6); float st=0.; for(int i=0;i<16;i++){float f=float(i); float cy=T*(.9+.6*h1(vec2(f,3.)))+h1(vec2(f,7.)); float k=fract(cy); vec2 a=vec2(480.+310.*h1(vec2(f,floor(cy))),425.+110.*h1(vec2(f,floor(cy)+5.))); vec2 p=mix(a,vec2(374.,515.),k*k); vec2 e=(q-p)/vec2(20.+26.*k,3.5); st+=exp(-dot(e,e))*smoothstep(0.,.15,k)*(1.-smoothstep(.85,1.,k));} c+=vec3(.55,.8,1.)*st*bl*go*.6; float px=max(190.-q.x,0.)/190.; float py=(q.y-528.-80.*px*px)/34.; float pipe=exp(-py*py*py*py)*(1.-smoothstep(355.,372.,q.x)); float ph=fract((q.x+T*420.)/330.); c*=1.+.55*pipe*go*smoothstep(.35,.6,ph)*(1.-smoothstep(.6,.95,ph)); float dim=smoothstep(.06,.14,t)*(1.-smoothstep(.42,.52,t)); vec2 cd=(q-vec2(560.,505.))/vec2(1.25,1.); c*=1.-.4*dim*smoothstep(190.,330.,length(cd))*(1.-pipe); return c;"
+    }
+   }
+  },
+  {
+   "n": 10,
+   "note": "통은 덜 찼는데 관 아래부터 기름이 차올라 주유건 끝에 닿음. 밝게 남기는 자리는 관 안쪽만. 손과 주유건은 그대로",
+   "recipe": {
+    "version": 1,
+    "camera": {
+     "push": 0.05,
+     "start": 0.0,
+     "end": 1.0,
+     "pan": [
+      0.0,
+      -0.12
+     ],
+     "focus": [
+      0.36,
+      0.53
+     ],
+     "zoom": [
+      1.22,
+      1.28
+     ],
+     "ease": "soft"
+    },
+    "parallax": 0.5,
+    "effects": [
+     {
+      "type": "stream",
+      "strength": 0.95,
+      "speed": 1.3,
+      "start": 0.0,
+      "end": 0.6,
+      "style": "liquid",
+      "tint": [
+       1.0,
+       0.82,
+       0.4
+      ],
+      "light": 0.5,
+      "path": [
+       [
+        0.16,
+        0.348,
+        0.05
+       ],
+       [
+        0.18,
+        0.385,
+        0.07
+       ],
+       [
+        0.226,
+        0.445,
+        0.07
+       ],
+       [
+        0.258,
+        0.488,
+        0.07
+       ],
+       [
+        0.285,
+        0.515,
+        0.07
+       ],
+       [
+        0.329,
+        0.578,
+        0.06
+       ],
+       [
+        0.339,
+        0.635,
+        0.055
+       ]
+      ],
+      "color": {
+       "sat": [
+        0.3,
+        1.0
+       ],
+       "hue": [
+        20.0,
+        60.0
+       ],
+       "soft": 0.08
+      }
+     },
+     {
+      "type": "drip",
+      "strength": 0.8,
+      "speed": 1.0,
+      "start": 0.0,
+      "end": 0.5,
+      "points": [
+       [
+        0.336,
+        0.678
+       ]
+      ],
+      "fall": 0.1,
+      "every": 0.5,
+      "size": 0.007
+     }
+    ],
+    "custom": {
+     "glsl": "float W=smoothstep(150.,190.,q.x)*(1.-smoothstep(925.,962.,q.x)); float dy=(q.y-1498.)/40.; float of=(sin(q.x*.011-T*3.)*8.+sin(q.x*.025-T*4.6)*3.5)*exp(-dy*dy); float wy=smoothstep(1385.,1420.,q.y)*(1.-smoothstep(1580.,1620.,q.y)); c=mix(c,pic(s+vec2(0.,of*W/1920.)),W*wy); float tank=smoothstep(130.,175.,q.x)*(1.-smoothstep(940.,980.,q.x))*smoothstep(1265.,1310.,q.y)*(1.-smoothstep(1700.,1740.,q.y)); float oil=smoothstep(.2,.4,c.r-c.b)*tank; c*=1.+oil*.3*smoothstep(.45,.8,fbm(vec2(q.x*.01-T*.8,q.y*.025))); vec3 P[7]=vec3[7](vec3(675.,140.,250.),vec3(735.,150.,260.),vec3(855.,197.,288.),vec3(938.,233.,322.),vec3(990.,263.,348.),vec3(1110.,315.,386.),vec3(1222.,335.,395.)); vec2 lr=P[0].yz; for(int i=0;i<6;i++){lr=mix(lr,P[i+1].yz,clamp((q.y-P[i].x)/(P[i+1].x-P[i].x),0.,1.));} float side=smoothstep(lr.x,lr.x+10.,q.x)*(1.-smoothstep(lr.y-10.,lr.y,q.x)); float ins=side*smoothstep(664.,674.,q.y)*(1.-smoothstep(1218.,1226.,q.y)); float mid=(lr.x+lr.y)*.5,u=(q.x-mid)/(lr.y-lr.x)*2.; float up=smoothstep(.34,.78,t); float on=smoothstep(.32,.36,t); float lev=mix(1240.,676.,up)+sin(q.x*.07-T*7.)*5.+sin(q.x*.13-T*11.)*3.; float fill=smoothstep(lev-4.,lev+5.,q.y)*ins*on; vec3 tx=pic(vec2(mid+(q.x-mid)*.55,q.y)/vec2(1080.,1920.)); float fl=fbm(vec2(u*1.8,q.y*.014+T*1.8)); vec3 og=vec3(.78,.48,.08)*(.6+.75*fl)*(1.-.28*u*u); og=mix(og,tx,.3); float le=(q.y-lev-5.)/7.; og+=vec3(1.,.8,.4)*.4*exp(-le*le); for(int i=0;i<14;i++){float f=float(i); float cy=T*(.5+.4*h1(vec2(f,1.)))+h1(vec2(f,2.)); float y=mix(1215.,680.,fract(cy)); float x=mid+(h1(vec2(f,floor(cy)))-.5)*(lr.y-lr.x)*.65; float R=3.+4.*h1(vec2(f,5.)); float d=length(q-vec2(x,y)); og+=vec3(1.,.85,.5)*.35*(1.-smoothstep(R*.5,R,d));} c=mix(c,og,fill*.97); float keep=side*smoothstep(600.,720.,q.y)*(1.-smoothstep(1200.,1226.,q.y)); float a=smoothstep(.05,.13,t)*(1.-smoothstep(.26,.36,t)); c*=1.+.16*a*tank; float dm=smoothstep(.32,.42,t)*(1.-smoothstep(.62,.8,t)); c*=1.-.18*dm*(1.-max(keep,tank*.45)); vec2 m=q-vec2(178.,672.); float hit=smoothstep(.74,.8,t); c*=1.+hit*.45*exp(-dot(m,m)/4900.)*(.7+.3*sin(T*6.)); return c;"
+    }
+   }
+  },
+  {
+   "n": 12,
+   "note": "금빛 기름이 관을 따라 넘어와 숯 위로 튀고, 결이 살아 있는 마른 숯 사이로 차례로 번지며 젖은 숯이 어두워지고 내려앉음",
+   "recipe": {
+    "version": 1,
+    "camera": {
+     "push": 0.13,
+     "start": 0.0,
+     "end": 1.0,
+     "pan": [
+      0.02,
+      0.02
+     ],
+     "focus": [
+      0.57,
+      0.36
+     ],
+     "zoom": [
+      1.06,
+      1.32
+     ],
+     "ease": "soft"
+    },
+    "parallax": 0.5,
+    "effects": [
+     {
+      "type": "stream",
+      "strength": 0.95,
+      "speed": 1.3,
+      "start": 0.0,
+      "end": 1.0,
+      "style": "liquid",
+      "tint": [
+       1.0,
+       0.85,
+       0.45
+      ],
+      "light": 0.6,
+      "path": [
+       [
+        0.25,
+        0.163,
+        0.04
+       ],
+       [
+        0.28,
+        0.146,
+        0.045
+       ],
+       [
+        0.33,
+        0.143,
+        0.045
+       ],
+       [
+        0.4,
+        0.158,
+        0.045
+       ],
+       [
+        0.48,
+        0.185,
+        0.05
+       ],
+       [
+        0.55,
+        0.222,
+        0.055
+       ],
+       [
+        0.59,
+        0.255,
+        0.055
+       ],
+       [
+        0.605,
+        0.29,
+        0.05
+       ],
+       [
+        0.605,
+        0.342,
+        0.05
+       ]
+      ],
+      "color": {
+       "sat": [
+        0.35,
+        1.0
+       ],
+       "hue": [
+        20.0,
+        60.0
+       ],
+       "soft": 0.08
+      }
+     },
+     {
+      "type": "ripple",
+      "strength": 0.55,
+      "speed": 1.0,
+      "start": 0.0,
+      "end": 1.0,
+      "flat": 1.6,
+      "polygon": [
+       [
+        0.0,
+        0.205
+       ],
+       [
+        0.35,
+        0.205
+       ],
+       [
+        0.37,
+        0.265
+       ],
+       [
+        0.29,
+        0.305
+       ],
+       [
+        0.19,
+        0.335
+       ],
+       [
+        0.12,
+        0.38
+       ],
+       [
+        0.0,
+        0.385
+       ]
+      ],
+      "color": {
+       "sat": [
+        0.4,
+        1.0
+       ],
+       "hue": [
+        20.0,
+        60.0
+       ],
+       "soft": 0.08
+      }
+     }
+    ],
+    "custom": {
+     "glsl": "vec2 C=vec2(653.,655.),p=q-C; float d=length(p*vec2(.85,1.)); float bx=smoothstep(275.,315.,q.x)*(1.-smoothstep(835.,870.,q.x))*smoothstep(640.,680.,q.y)*(1.-smoothstep(885.,918.,q.y)); float F=mix(70.,430.,smoothstep(.02,.62,t)); float w=1.-smoothstep(F-50.,F+10.,d+50.*(ns(q/45.)-.5)); float sink=14.*w*smoothstep(.3,.9,t)*exp(-d*d/52000.)*bx; vec3 k=pic((q-vec2(0.,sink))/vec2(1080.,1920.)); c=mix(c,k,bx); float a=smoothstep(.08,.22,k.r-k.b)*bx; float g=dot(k,vec3(.333)); vec3 dry=mix(k,vec3(g),max(a,.5))*(.2/(.2+g))*(1.-.4*a); c=mix(c,dry,bx*(1.-w)); c*=1.-.32*w*bx*(1.-a); float run=smoothstep(.35,.5,fract(d/150.-T*1.1))*(1.-smoothstep(.6,.95,fract(d/150.-T*1.1))); c*=1.+a*w*(.1+.6*run); c*=1.+a*w*.55*exp(-pow((d-F+40.)/45.,2.)); float on=smoothstep(.04,.12,t); for(int i=0;i<16;i++){float f=float(i),cy=T/(.5+.3*h1(vec2(f,3.)))+h1(vec2(f,7.)),u=fract(cy),sd=floor(cy); float vx=(h1(vec2(f,sd))-.5)*300.; vec2 b=C+vec2(vx*u,-(50.+70.*h1(vec2(sd,f+5.)))*u*2.+190.*u*u); float R=3.+4.*h1(vec2(f,9.)); c=mix(c,vec3(.95,.62,.14)*(.8+.4*h1(vec2(f,4.))),(1.-smoothstep(R*.5,R,length(q-b)))*on*smoothstep(0.,.1,u)*(1.-smoothstep(.75,1.,u)));} float dim=smoothstep(.08,.16,t)*(1.-smoothstep(.34,.44,t)); float fo=1.-smoothstep(.75,1.15,length((q-vec2(480.,570.))/vec2(560.,430.))); c*=1.-.35*dim*(1.-fo); return c;"
+    }
+   }
+  }
+ ],
+ "lessons": [
+  {
+   "wrong": "아직 비어 있어야 할 관·틈에 원래 그림의 액체 무늬와 흰 줄이 그대로 남음",
+   "fix": "시작 전에는 그 자리를 주변과 같은 밝기로 부드럽게 눌러 감추고, 차오를 때 드러냄"
+  },
+  {
+   "wrong": "물체를 위아래로만 밀어 비스듬한 물체의 옆선이 꺾이고 물결침",
+   "fix": "물체가 기운 방향을 따라 밀고, 미는 양을 줄이고, 자리는 물체 안쪽으로만"
+  },
+  {
+   "wrong": "빛 고리·훑는 빛이 표면과 따로 떠다니는 무늬로 보임",
+   "fix": "고리를 빼고, 그 물체 표면에만 원래 색에 곱하는 빛으로"
+  },
+  {
+   "wrong": "밝은 곳이 하얗게 타서 결이 사라짐",
+   "fix": "덧칠하지 말고 둘레를 살짝 낮춰 상대적으로 밝게"
+  },
+  {
+   "wrong": "흐르는 것의 색이 원래와 다른 색으로 바뀜(물체가 제 색을 잃음)",
+   "fix": "원래 그림에서 읽은 색을 그대로 쓰고 세기만 바꿈"
+  },
+  {
+   "wrong": "떨어지는 방울이 원래 방울 위에 겹쳐 두 개로 보임",
+   "fix": "맺힌 방울의 아래 끝에서 같은 색으로 빠져나오게"
+  },
+  {
+   "wrong": "설명하려고 둘레를 어둡게 한 시간이 2초를 넘음",
+   "fix": "어둡게 하는 정도와 시간을 줄이고 사건이 끝나면 바로 되돌림"
+  },
+  {
+   "wrong": "가려져야 할 테두리가 잘리거나 두 겹으로 보임",
+   "fix": "흐름은 테두리 바로 앞에서 끝내고, 움직이는 자리를 벽 안쪽으로 좁힘"
+  },
+  {
+   "wrong": "'탁' 하고 걸리는 순간이 거의 안 보임",
+   "fix": "그 순간만 짧고 크게 튕기고 빠르게 잦아들게"
+  }
+ ],
+ "sounds": {
+  "bed": "calm",
+  "sounds": [
+   {
+    "scene": 1,
+    "at": 0.2,
+    "name": "flow",
+    "level": "soft",
+    "seconds": 2.8,
+    "why": "땅속 탱크의 기름이 출렁임"
+   },
+   {
+    "scene": 2,
+    "at": 0,
+    "name": "flow",
+    "level": "normal",
+    "seconds": 1.7,
+    "why": "기름이 차오름"
+   },
+   {
+    "scene": 2,
+    "at": 1.75,
+    "name": "click",
+    "level": "normal",
+    "why": "'딱' 멈추는 순간"
+   },
+   {
+    "scene": 4,
+    "at": 0,
+    "name": "flow",
+    "level": "soft",
+    "seconds": 4.6,
+    "why": "기름이 나오는 동안"
+   },
+   {
+    "scene": 4,
+    "at": 1.2,
+    "name": "suck",
+    "level": "normal",
+    "seconds": 3.4,
+    "why": "작은 구멍으로 공기가 들어감"
+   },
+   {
+    "scene": 5,
+    "at": 0.3,
+    "name": "click",
+    "level": "soft",
+    "why": "손이 레버를 당김"
+   },
+   {
+    "scene": 5,
+    "at": 1.7,
+    "name": "whoosh",
+    "level": "normal",
+    "why": "겉이 걷히고 속이 드러남"
+   },
+   {
+    "scene": 5,
+    "at": 2.2,
+    "name": "flow",
+    "level": "normal",
+    "seconds": 2.8,
+    "why": "드러난 길로 기름이 차오름"
+   },
+   {
+    "scene": 6,
+    "at": 0,
+    "name": "suck",
+    "level": "soft",
+    "seconds": 1.9,
+    "why": "공기가 들어오다가"
+   },
+   {
+    "scene": 6,
+    "at": 0,
+    "name": "flow",
+    "level": "normal",
+    "seconds": 3.2,
+    "why": "기름이 올라와 구멍을 덮음"
+   },
+   {
+    "scene": 7,
+    "at": 0.4,
+    "name": "drop",
+    "level": "normal",
+    "why": "압력이 떨어짐"
+   },
+   {
+    "scene": 8,
+    "at": 3.3,
+    "name": "click",
+    "level": "strong",
+    "why": "걸쇠가 풀리는 '탁' (이 편의 정답)"
+   },
+   {
+    "scene": 10,
+    "at": 0.5,
+    "name": "flow",
+    "level": "normal",
+    "seconds": 2.6,
+    "why": "거꾸로 밀려 올라옴"
+   },
+   {
+    "scene": 10,
+    "at": 3.3,
+    "name": "click",
+    "level": "soft",
+    "why": "멈춤"
+   },
+   {
+    "scene": 12,
+    "at": 0.6,
+    "name": "flow",
+    "level": "soft",
+    "seconds": 3.4,
+    "why": "호스를 타고 넘어감"
+   },
+   {
+    "scene": 13,
+    "at": 1.5,
+    "name": "click",
+    "level": "normal",
+    "why": "마무리에서 한 번 더 '탁'"
+   }
+  ]
+ }
+}

@@ -24,12 +24,13 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from app import models, muse
+from app.ai import examples
 from app.auth import current_user
 from app.config import get_settings
 from app.db import get_session
 from app.routes_common import _check_not_stale, _scope_filter, logger
 from app.schemas import OwnerOut
-from app.shortform import accent, assets, budget, cards, description, jobs, limits, look, motion, narration, providers, review, states, voice
+from app.shortform import accent, assets, budget, cards, description, example_book, jobs, limits, look, motion, narration, providers, review, states, voice
 
 router = APIRouter(prefix="/api")
 
@@ -1131,3 +1132,50 @@ def get_video(shortform_id: int, download: bool = False, session: Session = Depe
         raise HTTPException(404, "아직 만든 영상이 없어요")
     return FileResponse(path, media_type="video/mp4", filename=f"shortform-{sf.id}.mp4" if download else None,
                         content_disposition_type="attachment" if download else "inline")
+
+
+# ---------- 본보기(이슈 #147) ----------
+
+class ExamplesOut(BaseModel):
+    """지시문에 짧게 보여 주는 좋았던 편들(app/ai/examples)."""
+    items: list[dict]  # {key, title, scenes, built_in, recorded_at, can_remove}
+    recorded: int
+    max: int
+
+
+def _examples_out(user: models.User) -> ExamplesOut:
+    items = example_book.listing(user.id)
+    return ExamplesOut(items=items, recorded=sum(not item["built_in"] for item in items), max=examples.RECORD_MAX)
+
+
+@router.get("/shortform-examples", response_model=ExamplesOut)
+def list_examples(user: models.User = Depends(current_user)) -> ExamplesOut:
+    return _examples_out(user)
+
+
+@router.post("/shortforms/{shortform_id}/example", response_model=ExamplesOut)
+def record_example(shortform_id: int, session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> ExamplesOut:
+    """[본보기로 기록]: 완성한 내 숏폼의 대본·그림 지시문·움직임·소리를 적어 다음 편들이 흐름과 솜씨를 따르게 한다. 다시 누르면 새로 적는다.
+    완성 전이거나 이미 가득 찼으면 409."""
+    sf = _get(shortform_id, session, user)
+    reason = example_book.refusal(sf)
+    if reason:
+        raise HTTPException(409, reason)
+    try:
+        examples.save(sf.id, example_book.of(session, sf))
+    except ValueError as exc:
+        raise HTTPException(409, str(exc))
+    logger.info("shortform example recorded", extra=_log(sf.id, "example_recorded"))
+    return _examples_out(user)
+
+
+@router.delete("/shortform-examples/{key}", response_model=ExamplesOut)
+def remove_example(key: str, user: models.User = Depends(current_user)) -> ExamplesOut:
+    """기록한 본보기를 뺀다(숏폼은 그대로). 처음부터 든 것과 다른 사람이 기록한 것은 뺄 수 없다."""
+    found = next((item for item in example_book.listing(user.id) if item["key"] == key), None)
+    if found is None:
+        raise HTTPException(404, "본보기를 찾을 수 없어요")
+    if not found["can_remove"]:
+        raise HTTPException(403, "내가 기록한 본보기만 뺄 수 있어요")
+    examples.remove(key)
+    return _examples_out(user)
