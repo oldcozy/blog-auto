@@ -98,5 +98,5 @@ def finish(answer: dict, scenes: list[sound.SceneTime]) -> dict:
 
 def plan_sounds(topic: str, scenes: list[sound.SceneTime], examples: str = "", ask=None) -> dict:
     """{bed, sounds:[{scene, at, name, level, seconds?, why}]}. 실패는 AIError·ShapeError 계열로 올린다."""
-    ask = ask or (lambda prompt: claude_code.run_text(prompt, system_prompt=SYSTEM_PROMPT))
+    ask = ask or (lambda prompt: claude_code.run_text(prompt, system_prompt=SYSTEM_PROMPT, timeout=TIMEOUT))
     return writer._ask_twice(build_prompt(topic, scenes, examples), lambda answer: finish(answer, scenes), ask, "소리 계획")
