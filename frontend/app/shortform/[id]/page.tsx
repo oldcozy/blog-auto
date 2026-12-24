@@ -14,6 +14,7 @@ import { STEPS, isStep, secondsLabel, shortformName, stageOf, statusBadge, stepI
 import type { StepProps } from "./common";
 import { ScriptStep } from "./ScriptStep";
 import { ShareStep } from "./ShareStep";
+import { StepBack, UndoBar } from "./StepBack";
 import { TopicStep } from "./TopicStep";
 import { VideoStep } from "./VideoStep";
 import { VisualStep } from "./VisualStep";
@@ -58,7 +59,7 @@ export default function ShortformPage() {
     lastStage.current = stage;
   }
 
-  const working = sf ? sf.working : true;
+  const working = sf ? sf.working || Boolean(sf.final_review?.checking) : true; // 완성본 검수는 영상을 보인 뒤에 온다(#145)
   usePolling(
     async (live) => {
       let data: Shortform;
@@ -78,7 +79,7 @@ export default function ShortformPage() {
       setLoadError("");
       setWorker(workerStatus);
       accept(data);
-      return data.working;
+      return data.working || Boolean(data.final_review?.checking);
     },
     REFRESH_MS,
     { enabled: working && !busy, key: id },
@@ -202,6 +203,8 @@ export default function ShortformPage() {
         </section>
       )}
 
+      <UndoBar {...props} />
+      <StepBack {...props} step={step} />
       {step === "topic" && <TopicStep {...props} />}
       {step === "script" && <ScriptStep {...props} />}
       {step === "visual" && <VisualStep {...props} />}

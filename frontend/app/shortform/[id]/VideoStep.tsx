@@ -1,7 +1,6 @@
 "use client";
 
 import { Button } from "@/components/ui/Button";
-import { ConfirmButton } from "@/components/ui/ConfirmButton";
 import { shortformApi } from "@/lib/api";
 
 import css from "../shortform.module.css";
@@ -11,23 +10,20 @@ import { FinalCheckCard, SoundCard } from "./FinishCards";
 import { MotionCard } from "./MotionCard";
 import { MuseVoiceCard } from "./MuseVoiceCard";
 
-/** [그림·목소리로 돌아가기] 확인 문구(단계 띠의 그림·목소리 탭도 같은 문구, page.tsx). */
-export const REOPEN_WHAT =
-  "그림·목소리 고르기로 돌아가요. 지금 영상은 지워지고 승인 ③이 풀려요(대본 승인과 받은 목소리는 그대로). 그림을 바꾼 뒤 [영상 만들기]를 다시 눌러요.";
-
-/** 영상: 미리 보기, 장면별 그림 움직임(#128), 뮤즈 목소리(목소리 없이 만든 영상, #95), 확인 목록(사실 색 요약·AI 표시), [최종 승인](③), [그림·목소리로 돌아가기](#110)·[대본으로 되돌리기]. */
+/** 영상: 미리 보기, 장면별 그림 움직임(#128), 뮤즈 목소리(목소리 없이 만든 영상, #95), 확인 목록(사실 색 요약·AI 표시), [최종 승인](③). 고치러 갈 때는 지난 단계 화면을 열고 거기서 돌아간다(StepBack, #145). */
 export function VideoStep(props: StepProps) {
   const { sf, canEdit, busy, run, go } = props;
   const counts = colorCounts(sf.research.claims ?? []);
   const confirmed = (sf.research.claims ?? []).filter((c) => c.color === "yellow" && c.confirmed).length;
   const aiImages = sf.assets.filter((a) => a.ai_generated && a.status !== "rejected").length;
-  const clipNotes = sf.has_video ? sf.visuals.flatMap((v) => v.video_plan?.notes ?? []) : [];
+  const clipNotes = sf.has_video && !sf.old_video ? sf.visuals.flatMap((v) => v.video_plan?.notes ?? []) : [];
   const reviewing = sf.status === "final_review";
 
   return (
     <>
       <section className="card" aria-labelledby="video-heading">
-        <h2 id="video-heading">완성 영상</h2>
+        <h2 id="video-heading">{sf.old_video ? "예전 영상" : "완성 영상"}</h2>
+        {sf.old_video && <p className="card-sub">고치기 전에 만든 영상이에요. 새 영상이 다 만들어지면 바뀌어요.</p>}
         {sf.has_video ? (
           <>
             <video className={css.video} src={shortformApi.videoUrl(sf)} controls playsInline preload="metadata" />
@@ -61,7 +57,7 @@ export function VideoStep(props: StepProps) {
       <MotionCard {...props} />
       <MuseVoiceCard {...props} />
 
-      {sf.has_video && (
+      {sf.has_video && !sf.old_video && (
         <section className="card" aria-labelledby="check-heading">
           <h2 id="check-heading">확인 목록</h2>
           <ul className={css.checklist}>
@@ -78,24 +74,12 @@ export function VideoStep(props: StepProps) {
           {reviewing && canEdit && (
             <>
               <div className="actions">
-                <ConfirmButton
-                  label="그림·목소리로 돌아가기"
-                  tone="cancel"
-                  what={REOPEN_WHAT}
-                  disabled={busy}
-                  onConfirm={async () => {
-                    if (await run(() => shortformApi.reopenVisual(sf))) go("visual");
-                  }}
-                />
-                <ConfirmButton
-                  label="대본으로 되돌리기"
-                  tone="cancel"
-                  what="대본 확인으로 돌아가요. 승인 ②·③을 다시 해야 해요."
-                  disabled={busy}
-                  onConfirm={async () => {
-                    if (await run(() => shortformApi.back(sf, "script"))) go("script");
-                  }}
-                />
+                <Button disabled={busy} onClick={() => go("visual")}>
+                  그림·목소리 고치러 가기
+                </Button>
+                <Button disabled={busy} onClick={() => go("script")}>
+                  대본 고치러 가기
+                </Button>
               </div>
               <div className="actions" style={{ marginTop: 8 }}>
                 <Button

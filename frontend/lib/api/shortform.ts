@@ -193,6 +193,10 @@ export type ShortformVisual = {
     trimmed_seconds: number;
     speed: number;
     made: boolean;
+    /** 지금 영상은 이 조각을 맞추지 않고 만들었다(맞추기 전의 영상이거나 그 뒤 조각을 바꿈, #145) */
+    unfitted?: boolean;
+    /** 맞추지 못해 원래 속도로 넣었다 */
+    failed?: boolean;
     notes: string[];
   } | null;
   quality_warnings: string[];
@@ -336,6 +340,8 @@ export type ShortformVoicePace = {
 
 /** 완성본 검수(#147): 알리기만 한다. 서버 app/shortform/final_review */
 export type ShortformFinalReview = {
+  /** 영상은 먼저 보여 주고 검수는 뒤에서 하는 중(#145) */
+  checking?: boolean;
   items: { n: number; at: number; why: string }[];
   /** 글과 화면을 실제로 보았는가(false면 이번에는 못 봤다) */
   checked: boolean;
@@ -399,7 +405,24 @@ export type Shortform = {
   rewriting?: boolean;
   /** 되돌릴 수 있는 이전 대본(첫 장면 글·장면 수·바뀐 때). 없으면 null */
   previous_script?: { first: string; scenes: number; at: string } | null;
+  /** 다시 쓰는 까닭: script | research | topic(rewriting일 때만) */
+  rewriting_change?: string;
+  /** 올린 그림·조각이나 목소리가 들어 있어 남겨 둔 더 예전 대본들. 지우기는 사람만(#145) */
+  older_scripts?: ShortformOlderScript[];
+  /** 지금 대본이 정한 주제와 다른 주제의 것이면 그 주제 */
+  script_topic?: { topic: string; title: string; angle: ShortformAngle } | null;
+  /** 지금 보이는 영상이 예전 것이다: 돌아가 고치는 중이고 새 영상이 다 만들어지면 바뀐다 */
+  old_video?: boolean;
+  /** [돌아가기 취소]를 할 수 있으면. unchanged는 돌아간 뒤 바꾼 것이 없음 */
+  undo?: { at: string; unchanged: boolean } | null;
+  /** 바꾸면 다시 만들 것·그대로 둘 것(서버 shortform/depends.py 표) */
+  changes?: Partial<Record<ShortformChange, { remake: string[]; keep: string[] }>>;
 };
+
+/** 서버 depends.CHANGES의 이름 */
+export type ShortformChange = "none" | "text" | "script" | "research" | "topic" | "picture" | "look" | "voice" | "accent";
+
+export type ShortformOlderScript = { key: string; first: string; scenes: number; at: string; topic: string; uploads: number; voice: boolean };
 
 export type ShortformUsage = {
   month_spent_krw: number;
@@ -459,7 +482,10 @@ export const shortformApi = {
   /** [다시 쓰기 그만두기]: 시작하기 전으로 그대로 돌아간다 */
   stopRewrite: (sf: Shortform) => request<Shortform>(`/shortforms/${sf.id}/rewrite/stop`, json("POST")),
   /** [이전 대본으로 되돌리기]: 지금 대본과 맞바꾼다(함께 치워 둔 그림·목소리도) */
-  previousScript: (sf: Shortform) => request<Shortform>(`/shortforms/${sf.id}/previous-script`, json("POST", base(sf))),
+  previousScript: (sf: Shortform, key = "") => request<Shortform>(`/shortforms/${sf.id}/previous-script`, json("POST", { ...base(sf), key })),
+  /** 남겨 둔 더 예전 대본 하나와 거기 올린 파일을 지운다 */
+  removeOlderScript: (sf: Shortform, key: string) =>
+    request<Shortform>(`/shortforms/${sf.id}/older-scripts/${encodeURIComponent(key)}`, { method: "DELETE" }),
   /** 승인 ②. museNarration은 "승인하면 목소리도 바로 맡기기"(체크가 숨겨졌으면 보내지 않는다) */
   approveScript: (sf: Shortform, museNarration?: boolean) =>
     request<Shortform>(`/shortforms/${sf.id}/approve-script`, json("POST", { ...base(sf), muse_narration: museNarration })),
@@ -472,8 +498,9 @@ export const shortformApi = {
   /** [다시 확인]: 코드 대조·색만 다시(0원) */
   recheck: (sf: Shortform) => request<Shortform>(`/shortforms/${sf.id}/recheck`, json("POST", base(sf))),
   /** [영상 만들기]. motion은 "그림에 움직임 넣기"(이슈 #128) */
-  render: (sf: Shortform, voiceMode: "upload" | "ai" | "none", motion?: boolean) =>
-    request<Shortform>(`/shortforms/${sf.id}/render`, json("POST", { ...base(sf), voice_mode: voiceMode, motion })),
+  /** again: 돌아가서 바꾼 것이 없어도 다시 만든다(안 주면 예전 영상 그대로 영상 확인으로) */
+  render: (sf: Shortform, voiceMode: "upload" | "ai" | "none", motion?: boolean, again?: boolean) =>
+    request<Shortform>(`/shortforms/${sf.id}/render`, json("POST", { ...base(sf), voice_mode: voiceMode, motion, again })),
   /** 영상 확인에서 고른 장면의 [움직임 다시](redo)·[움직임 빼기](off). 영상을 한 번 다시 만든다 */
   changeMotion: (sf: Shortform, redo: number[], off: number[]) =>
     request<Shortform>(`/shortforms/${sf.id}/motion`, json("POST", { ...base(sf), redo, off })),
@@ -490,8 +517,8 @@ export const shortformApi = {
   },
   /** 승인 ③ */
   approveFinal: (sf: Shortform) => request<Shortform>(`/shortforms/${sf.id}/approve-final`, json("POST", base(sf))),
-  /** [그림·목소리로 돌아가기](#110): 영상 확인 → 그림·목소리 고르기. 승인 ③만 풀리고 예전 영상을 비운다. 완성된 편은 409 */
-  reopenVisual: (sf: Shortform) => request<Shortform>(`/shortforms/${sf.id}/reopen-visual`, json("POST", base(sf))),
+  /** [돌아가기 취소]: 영상 확인에서 떠나기 직전 그대로. 만드는 동안 시각이 계속 바뀌어 견주지 않는다 */
+  cancelBack: (sf: Shortform) => request<Shortform>(`/shortforms/${sf.id}/back/cancel`, json("POST")),
   back: (sf: Shortform, to: "topic" | "script" | "voice") =>
     request<Shortform>(`/shortforms/${sf.id}/back`, json("POST", { ...base(sf), to })),
   cancel: (sf: Shortform) => request<Shortform>(`/shortforms/${sf.id}/cancel`, json("POST", base(sf))),

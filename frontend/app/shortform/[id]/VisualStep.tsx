@@ -17,7 +17,7 @@ import { LookCard } from "./LookCard";
 import { MotionChoice } from "./MotionCard";
 import { NarrationCard } from "./NarrationCard";
 import { SceneViewer, thumbButtonClass, type ViewerItem } from "./SceneViewer";
-import { REOPEN_WHAT } from "./VideoStep";
+import { changeLine } from "./StepBack";
 
 /** 그림·영상을 바꿀 수 있는 상태(서버 assets.EDIT_STATES). 영상 확인에서 바꾸면 그림·목소리 고르기로 돌아간다. */
 const ASSET_EDIT = new Set(["voice_wait", "final_review"]);
@@ -65,14 +65,15 @@ function AfterPicture({ sf, visual, editable, aiOn, busy, run, onOpen }: {
   const src = after?.has_file ? afterSrc(sf, visual) : "";
   const state =
     after?.status === "done"
-      ? "겉이 걷히며 보일 속 그림이에요."
+      ? after.error || "겉이 걷히며 보일 속 그림이에요."
       : after?.status === "failed"
         ? `속 그림을 만들지 못해 앞 그림만 써요. (${after.error})`
         : after?.status === "working"
           ? "속 그림 그리는 중"
           : after || !visual.ready
             ? "앞 그림을 다 그리면 속 그림도 만들어요."
-            : "속 그림이 없어요. [다시 그리기]를 하면 함께 만들어요.";
+            : "속 그림이 아직 없어요. 앞 그림은 그대로 두고 속 그림만 만들 수 있어요.";
+  const canMake = aiOn && visual.ready;
   return (
     <div className={css.after}>
       {src && (
@@ -85,11 +86,11 @@ function AfterPicture({ sf, visual, editable, aiOn, busy, run, onOpen }: {
         <p className="muted small" style={{ margin: 0 }} role={after?.status === "working" ? "status" : undefined}>
           {state}
         </p>
-        {editable && after && (
+        {editable && (after || canMake) && (
           <div className="actions" style={{ marginTop: 6 }}>
-            {aiOn && (
+            {(after ? aiOn : canMake) && (
               <Button small grow={false} disabled={busy} onClick={() => run(() => shortformApi.scene.redrawAfter(sf, visual.n))}>
-                속 그림 다시
+                {after ? "속 그림 다시" : "속 그림 만들기"}
               </Button>
             )}
             <ConfirmButton
@@ -133,6 +134,14 @@ function Media({ sf, visual, asset, onOpen }: { sf: Shortform; visual: Shortform
       {media}
     </button>
   );
+}
+
+/** 올린 조각을 장면 길이에 맞춘 것을 사실대로: 만든 영상에 들어간 배속인지, 다시 만들어야 맞춰지는지(#145). */
+function fitText(plan: NonNullable<ShortformVisual["video_plan"]>): string {
+  if (plan.failed) return " · 맞추지 못해 원래 속도로 넣음";
+  if (plan.unfitted) return " · 다시 만들면 맞춰져요";
+  if (plan.speed === 1) return "";
+  return plan.made ? ` · ${plan.speed.toFixed(2)}배로 맞춤` : ` · 만들 때 ${plan.speed.toFixed(2)}배로 맞춰요`;
 }
 
 function CardForm({ visual, busy, onSave, onClose }: { visual: ShortformVisual; busy: boolean; onSave: (main: string, sub: string) => void; onClose: () => void }) {
@@ -241,7 +250,7 @@ function SceneVisual({ sf, visual, text, scene, accentEditable, editable, aiOn, 
         {visual.video_plan && (
           <p className="muted small" style={{ margin: "4px 0" }}>
             조각 {secondsLabel(visual.clip_seconds)} → 장면 {secondsLabel(visual.video_plan.scene_seconds)}
-            {visual.video_plan.speed !== 1 ? ` · ${visual.video_plan.speed.toFixed(2)}배로 맞춤` : ""}
+            {fitText(visual.video_plan)}
           </p>
         )}
         <AfterPicture sf={sf} visual={visual} editable={editable} aiOn={aiOn} busy={busy} run={run} onOpen={onOpen} />
@@ -413,7 +422,6 @@ function VoiceCard({ sf, canEdit, busy, run, usage, mode, setMode }: StepProps &
           {voice.warning} 그대로 쓰려면 [영상 만들기]를 한 번 더 누르고, 아니면 다시 녹음해 올려 주세요.
         </p>
       )}
-      {mode === "none" && editable && (sf.has_voice || pending) && <p className="hint">목소리 없이 만들려면 올린 목소리를 먼저 빼 주세요.</p>}
       {mode === "none" && editable && !sf.has_voice && !pending && (
         <p className="hint">목소리 없이 영상을 만든 뒤 영상 탭에서 [뮤즈에게 목소리 입히기]로 뮤즈 목소리를 입힐 수 있어요.</p>
       )}
@@ -431,7 +439,7 @@ function VoiceCard({ sf, canEdit, busy, run, usage, mode, setMode }: StepProps &
             </Button>
           )}
           {(sf.has_voice || pending) && (
-            <ConfirmButton label="목소리 빼기" what={voice.muse_request_id ? "뮤즈에게 받은 목소리를 빼요." : "올린 목소리 파일이 지워져요."} disabled={busy} onConfirm={() => run(() => shortformApi.voice.remove(sf))} />
+            <ConfirmButton label="목소리 빼기" tone={sf.undo ? "cancel" : "danger"} what={`${voice.muse_request_id ? "뮤즈에게 받은 목소리를 빼요." : "올린 목소리 파일을 빼요."}${sf.undo ? " 새 영상이 나오기 전에 [돌아가기 취소]를 하면 돌아와요." : ""}`} disabled={busy} onConfirm={() => run(() => shortformApi.voice.remove(sf))} />
           )}
         </div>
       )}
@@ -448,15 +456,15 @@ function redrawAllWhat(sf: Shortform, count: number, inside: number): string {
     "글자 카드는 글자 그대로 배경 그림만 새로 그려요. 올린 사진·영상 조각은 그대로 둬요.",
   ];
   if (needsShotPlan(sf)) parts.push("샷 계획이 없는 예전 편이라 장면마다 찍는 방식을 먼저 정해요(대본 글은 그대로).");
-  if (sf.status === "final_review") parts.push("만든 영상은 지워지고 승인 ③이 풀려요.");
+  if (sf.old_video) parts.push("예전 영상은 새 영상이 나올 때까지 있어요.");
   parts.push("다 그리면 [영상 만들기]를 다시 눌러 주세요.");
   return parts.join(" ");
 }
 
 /** 그림·영상 조각·목소리(승인 ② 뒤): 장면마다 올리기·카드·빼기·지시문 복사, 화풍, 목소리, [영상 만들기]. */
 export function VisualStep(props: StepProps) {
-  const { sf, busy, run, onError, usage, go } = props;
-  // 영상 확인 상태에서는 읽기 전용으로 연다(그림 크게 보기만). 고치려면 [그림·목소리로 돌아가 고치기](이슈 #112)
+  const { sf, busy, run, onError, usage } = props;
+  // 영상 확인 상태에서는 읽기 전용으로 연다(그림 크게 보기만). 고치려면 위의 [여기로 돌아가서 고치기](StepBack, #145)
   const lookOnly = sf.status === "final_review";
   const canEdit = props.canEdit && !lookOnly;
   const received = sf.narration?.reuse === "received"; // 받아 두기만 한 목소리: [영상 만들기]를 누르면 서버가 꽂는다(#136)
@@ -496,13 +504,17 @@ export function VisualStep(props: StepProps) {
         {sf.scenes.length > 0 && <LookCard sf={sf} editable={canEdit && !sf.working} busy={busy} run={run} />}
         <section className="card">
           <h2>그림·영상 조각·목소리</h2>
-          <p className="card-sub">대본·사실을 승인하면 열려요. 그 전에는 돈이 드는 일을 하지 않아요.</p>
-          {sf.visuals.some((v) => v.full_prompt) && (
+          <p className="card-sub">
+            {sf.visuals.some((v) => v.has_file)
+              ? "대본·사실을 승인하면 다시 고칠 수 있어요. 화면 설명이 그대로인 장면은 지금 그림을 이어 써요."
+              : "대본·사실을 승인하면 열려요. 그 전에는 돈이 드는 일을 하지 않아요."}
+          </p>
+          {sf.visuals.some((v) => v.full_prompt && !v.has_file) && (
             <p className="hint">미리 Flow에서 만들어 두려면 아래 장면 지시문을 복사해 쓰세요(승인 뒤 올릴 수 있어요).</p>
           )}
           <ol className={css.sceneList}>
             {sf.visuals
-              .filter((v) => v.full_prompt)
+              .filter((v) => v.full_prompt || v.has_file)
               .map((v) => (
                 <SceneVisual key={v.n} sf={sf} visual={v} text={texts.get(v.n) ?? ""} scene={scenesByN.get(v.n)} accentEditable={accentEditable} editable={false} aiOn={false} busy={busy} run={run} onError={onError} onOpen={openViewer} />
               ))}
@@ -514,33 +526,16 @@ export function VisualStep(props: StepProps) {
   }
 
   const voiceReady = mode !== "upload" || sf.has_voice || Boolean(sf.options.voice?.source) || received;
-  const noneBlocked = mode === "none" && (sf.has_voice || Boolean(sf.options.voice?.source));
+  const uploaded = Boolean(sf.options.voice?.source) || (sf.has_voice && (sf.options.voice?.mode !== "ai" || Boolean(sf.options.voice?.name)));
+  // 올리거나 받은 목소리는 사람이 뺀 뒤에만 다른 방식으로(서버 api.request_render와 같다)
+  const blocked = (mode === "none" && sf.has_voice) || (mode !== "upload" && uploaded);
+  // 돌아와서 바꾼 것이 없으면 다시 만들 까닭이 없다: 예전 영상을 그대로 쓰거나, 그래도 만들지 고른다
+  const same = Boolean(sf.undo?.unchanged) && mode === savedMode && (!sf.motion || moving === savedMotion);
+  const render = (again?: boolean) => run(() => shortformApi.render(sf, mode, sf.motion ? moving : undefined, again)); // 영상 차례가 되면 화면이 영상 탭으로 따라간다
   const canRender = sf.status === "voice_wait" && canEdit;
 
   return (
     <>
-      {lookOnly && props.canEdit && (
-        <div className="notice" role="note">
-          <p style={{ margin: 0 }}>
-            영상을 만든 뒤라 보기만 할 수 있어요. 그림·목소리를 고치려면 그림·목소리 고르기로 돌아가 영상을 다시 만들어야 해요(승인 ③ 풀림).
-          </p>
-          <div className="actions" style={{ marginTop: 8 }}>
-            <Button
-              small
-              onClick={async () => {
-                if (busy) {
-                  onError("지금 작업 중이에요. 끝난 뒤 다시 눌러 주세요.");
-                  return;
-                }
-                if (!window.confirm(REOPEN_WHAT)) return;
-                if (await run(() => shortformApi.reopenVisual(sf))) go("visual");
-              }}
-            >
-              그림·목소리로 돌아가 고치기
-            </Button>
-          </div>
-        </div>
-      )}
       <NarrationCard {...props} />
       <section className="card" aria-labelledby="visuals-heading">
         <h2 id="visuals-heading">장면 그림·영상 조각</h2>
@@ -598,20 +593,24 @@ export function VisualStep(props: StepProps) {
               {sf.narration?.busy ? "뮤즈 목소리를 기다리는 중이에요. 받으면 만들 수 있어요." : "뮤즈에게 목소리를 맡기거나, 파일을 올리거나, [목소리 없이]를 골라 주세요."}
             </p>
           )}
-          {noneBlocked && <p className="hint">목소리 없이 만들려면 올린 목소리를 먼저 빼 주세요.</p>}
+          {blocked && <p className="hint">{mode === "ai" ? "AI 음성으로" : "목소리 없이"} 만들려면 올린 목소리를 먼저 빼 주세요.</p>}
           {sf.motion && <MotionChoice sf={sf} checked={moving} onChange={setMoving} disabled={busy} />}
           {sf.muse_voice?.result?.results.some((r) => r.variant === "with_voice") && (
             <p className="hint">새 영상이 만들어지면 예전 목소리 판은 지워져요.</p>
           )}
+          {same && <p className="card-sub" style={{ marginTop: 12 }}>돌아와서 바꾼 것이 없어요. 다시 만들지 않고 예전 영상을 그대로 쓸 수 있어요.</p>}
           <div className="actions" style={{ marginTop: 12 }}>
+            {same && (
+              <Button kind="primary" disabled={busy} onClick={() => run(() => shortformApi.cancelBack(sf))}>
+                예전 영상 그대로 쓰기
+              </Button>
+            )}
             <Button
-              kind="primary"
-              disabled={busy || sf.missing_pictures.length > 0 || !voiceReady || noneBlocked}
-              onClick={async () => {
-                await run(() => shortformApi.render(sf, mode, sf.motion ? moving : undefined)); // 영상 차례가 되면 화면이 영상 탭으로 따라간다
-              }}
+              kind={same ? "secondary" : "primary"}
+              disabled={busy || sf.missing_pictures.length > 0 || !voiceReady || blocked}
+              onClick={() => render(same || undefined)}
             >
-              영상 만들기
+              {same ? "그래도 다시 만들기" : "영상 만들기"}
             </Button>
           </div>
         </section>
