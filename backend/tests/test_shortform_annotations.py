@@ -497,7 +497,7 @@ def test_render_step_save_stores_new_plans_in_scenes(monkeypatch):
     monkeypatch.setattr(jobs, "files_after_commit", lambda *args, **kwargs: None)
     monkeypatch.setattr(muse, "expire_shortform_voice", lambda session, sf: [])  # DB 없이 저장만 본다(#126)
     monkeypatch.setattr(step, "done", lambda sf, new: None)
-    sf = SimpleNamespace(video_path="", video_seconds=0.0,
+    sf = SimpleNamespace(video_path="", video_seconds=0.0, voice_path="", options={}, assets=[],
                          scenes=[{"n": 1, "text": "가"}, {"n": 2, "text": "나", "annotations": {"key": "old"}}])
     plan = {"key": "k1", "focus": None, "marks": []}
     step.save(None, sf, None, sf_render.Rendered("shortforms/1/video.mp4", 8.0, {1: plan}))

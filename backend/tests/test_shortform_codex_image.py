@@ -463,10 +463,11 @@ def test_redraw_from_final_review_only_releases_final_approval(client, fake_code
     sf = _act(client, sf, "approve-script")
     assert _run(sf["id"]) == models.SF_VOICE_WAIT
     sf = _get(client, sf["id"])
-    _set(sf["id"], status=models.SF_FINAL_REVIEW, video_path="", video_seconds=12.0, final_approved_at=_now())
+    _set(sf["id"], status=models.SF_FINAL_REVIEW, video_path=f"shortforms/{sf['id']}/video-old.mp4", video_seconds=12.0, final_approved_at=_now())
     sf = _get(client, sf["id"])
     sf = _act(client, sf, "scenes/1/redraw")
-    assert sf["status"] == models.SF_ASSETS_QUEUED and sf["video_seconds"] == 0
+    # 만든 영상은 새 영상이 나올 때까지 예전 영상으로 남는다(#145)
+    assert sf["status"] == models.SF_ASSETS_QUEUED and sf["has_video"] and sf["old_video"] and sf["video_seconds"] == 12.0
     assert sf["topic_approved_at"] and sf["script_approved_at"] and not sf["final_approved_at"]
 
     # 완성된 편은 409
