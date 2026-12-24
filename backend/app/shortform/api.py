@@ -756,7 +756,8 @@ def set_voice_pace(shortform_id: int, data: PaceRequest, session: Session = Depe
         session.rollback()
         jobs.unlink_files([path])
         raise
-    return _commit_files(session, sf, user, "voice_pace", [before] if before != source.path else [], [path])
+    return _commit_files(session, sf, user, "voice_pace",
+                         rewrite.unused(sf, [before]), [path])  # 원본과, 이전 대본(#142)이 같이 쓰는 소리는 남긴다
 
 
 @router.get("/shortforms/{shortform_id}/voice/file")

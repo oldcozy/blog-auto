@@ -145,7 +145,7 @@ def finish(session, sf: models.Shortform, scenes: list[dict], research: dict) ->
     stale += _swap(sf, scenes, research, back)
     states.move(sf, models.SF_SCRIPT_REVIEW)  # 승인 ②·③을 지운다
     sf.error = ""
-    jobs.files_after_commit(session, stale=_unused(sf, stale), fresh=fresh)
+    jobs.files_after_commit(session, stale=unused(sf, stale), fresh=fresh)
 
 
 # ---------- 이전 대본 ----------
@@ -165,7 +165,7 @@ def revert(session, sf: models.Shortform) -> None:
     if sf.status != models.SF_SCRIPT_REVIEW:
         states.move(sf, models.SF_SCRIPT_REVIEW)
     sf.error = ""
-    jobs.files_after_commit(session, stale=_unused(sf, stale), fresh=fresh)
+    jobs.files_after_commit(session, stale=unused(sf, stale), fresh=fresh)
 
 
 def drop_previous(sf: models.Shortform) -> list[str]:
@@ -173,7 +173,7 @@ def drop_previous(sf: models.Shortform) -> list[str]:
     found = previous(sf)
     _set(sf, PREVIOUS_KEY, None)
     theirs = {str(key) for key in found.get("assets") or {}}
-    return _unused(sf, _drop_assets(sf, [a for a in sf.assets if str(a.id) in theirs]) + _voice_files(found.get("voice")))
+    return unused(sf, _drop_assets(sf, [a for a in sf.assets if str(a.id) in theirs]) + _voice_files(found.get("voice")))
 
 
 def _drop_assets(sf: models.Shortform, items: list[models.ShortformAsset]) -> list[str]:
@@ -268,15 +268,17 @@ def _put_voice(sf: models.Shortform, found: dict) -> None:
 def _voice_files(found: dict | None) -> list[str]:
     if not found:
         return []
-    source = str((found.get("options") or {}).get("source") or "")
-    return [name for name in (str(found.get("path") or ""), source) if name]
+    options = found.get("options") or {}
+    source = str(options.get("source") or "")
+    raw = str((options.get("raw") or {}).get("path") or "")  # 빠르기를 맞추기 전 받은 그대로의 소리(pace.RAW, 이슈 #147)
+    return [name for name in (str(found.get("path") or ""), source, raw) if name]
 
 
 def _exists(relative: str) -> bool:
     return (Path(get_settings().upload_dir) / relative).is_file()
 
 
-def _unused(sf: models.Shortform, files: list[str]) -> list[str]:
+def unused(sf: models.Shortform, files: list[str]) -> list[str]:
     """지울 파일 가운데 지금 대본이나 이전 대본의 목소리가 쓰는 것은 뺀다(두 대본이 한 목소리를 같이 쓸 수 있다)."""
     used = {*_voice_files(_voice_now(sf)), *_voice_files(previous(sf).get("voice"))}
     return [name for name in files if name not in used]

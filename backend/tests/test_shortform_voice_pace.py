@@ -233,6 +233,29 @@ def test_finished_video_has_to_be_made_again(episode):
             assert client.post(f"/api/shortforms/{episode}/voice/pace", json={"speed": "slow"}).status_code == 409
 
 
+def test_previous_script_keeps_its_voice_files(episode):
+    """이전 대본(#142)이 같은 목소리를 쓰면 빠르기를 바꿔도 그 소리를 지우지 않고, 이전 대본을 버릴 때 원본까지 함께 지운다."""
+    from app.shortform import rewrite
+
+    with TestClient(app) as client:
+        client.post(f"/api/shortforms/{episode}/voice/pace", json={"speed": "normal"})
+        with SessionLocal() as session:
+            sf = session.get(models.Shortform, episode)
+            shared, raw = sf.voice_path, sf.options["voice"]["raw"]["path"]
+            sf.options = {**sf.options, rewrite.PREVIOUS_KEY: {"scenes": sf.scenes, "voice": rewrite._voice_now(sf)}}
+            session.commit()
+        client.post(f"/api/shortforms/{episode}/voice/pace", json={"speed": "fast"})
+    root = Path(get_settings().upload_dir)
+    assert (root / shared).is_file() and (root / raw).is_file()
+    with SessionLocal() as session:
+        sf = session.get(models.Shortform, episode)
+        assert rewrite.drop_previous(sf) == [shared]  # 원본은 지금 목소리가 아직 쓴다
+        sf.options = {**sf.options, rewrite.PREVIOUS_KEY: {"scenes": sf.scenes, "voice": rewrite._voice_now(sf)}}
+        rewrite._clear_voice(sf)
+        assert raw in rewrite.drop_previous(sf)
+        session.rollback()
+
+
 def test_failure_keeps_the_voice(episode, monkeypatch):
     before = _row(episode)
 
