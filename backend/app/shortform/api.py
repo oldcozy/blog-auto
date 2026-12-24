@@ -160,6 +160,7 @@ class ShortformOut(BaseModel):
     status_label: str
     next_action: str  # 사람 차례면 "주제 고르기"·"대본 확인"·"목소리 고르기"·"영상 확인", 아니면 빈 값
     working: bool  # 워커 차례(대기·하는 중)
+    queue_ahead: int | None = None  # 줄에 서 있을 때 앞에 있는 편 수(하는 중 포함, 이슈 #154)
     error: str
     seed: str
     candidates: list[dict]
@@ -232,13 +233,13 @@ def _asset_out(sf: models.Shortform, asset: models.ShortformAsset) -> AssetOut:
 
 def shortform_out(sf: models.Shortform, user: models.User, muse_voice: dict | None = None,
                   narration_view: dict | None = None, motion_view: dict | None = None,
-                  moving: dict | None = None) -> ShortformOut:
+                  moving: dict | None = None, queue_ahead: int | None = None) -> ShortformOut:
     owner = sf.owner
     label = f"움직임 만드는 중 {moving['done']}/{moving['total']}" if moving else states.label(sf.status)
     mine = sf.owner_id == user.id
     return ShortformOut(
         id=sf.id, status=sf.status, status_label=label, next_action=states.NEXT_ACTION.get(sf.status, ""),
-        working=sf.status in states.QUEUED or sf.status in states.WORKING, error=sf.error, seed=sf.seed,
+        working=sf.status in states.QUEUED or sf.status in states.WORKING, queue_ahead=queue_ahead, error=sf.error, seed=sf.seed,
         candidates=list(sf.candidates or []), topic=sf.topic, title=sf.title, angle=sf.angle,
         target_seconds=sf.target_seconds, research=dict(sf.research or {}), scenes=accent.with_accents(sf.scenes), accents=accent.palette_out(),
         options=_shown_options(sf), assets=[_asset_out(sf, a) for a in sf.assets],
@@ -268,7 +269,8 @@ def _fresh(session: Session, shortform_id: int, user: models.User) -> ShortformO
     session.expire_all()
     sf = session.scalars(_query().where(models.Shortform.id == shortform_id)).one()
     # 뮤즈 목소리 칸은 주인에게만(요청·메모는 주인 것: 다른 사람에게는 보이지 않는다)
-    moving = dict(motion_view=motion.view(session, sf), moving=motion.progress(session, sf))
+    moving = dict(motion_view=motion.view(session, sf), moving=motion.progress(session, sf),
+                  queue_ahead=jobs.queue_ahead(session, sf))
     if sf.owner_id != user.id:
         return shortform_out(sf, user, **moving)
     return shortform_out(sf, user, muse.shortform_voice_view(session, sf), narration.view(session, sf), **moving)
@@ -353,7 +355,8 @@ def list_shortforms(
     session: Session = Depends(get_session), user: models.User = Depends(current_user),
 ) -> list[ShortformOut]:
     query = _query().where(_scope_filter(models.Shortform, scope, user)).order_by(models.Shortform.id.desc())
-    return [shortform_out(sf, user, moving=motion.progress(session, sf)) for sf in session.scalars(query)]
+    return [shortform_out(sf, user, moving=motion.progress(session, sf), queue_ahead=jobs.queue_ahead(session, sf))
+            for sf in session.scalars(query)]
 
 
 @router.post("/shortforms", status_code=201, response_model=ShortformOut)
