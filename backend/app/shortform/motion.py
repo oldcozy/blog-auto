@@ -845,7 +845,7 @@ def finished_scenes(session: Session, sf: models.Shortform) -> dict[int, tuple[s
 
 def finished_recipes(session: Session, sf: models.Shortform) -> dict[int, dict]:
     """장면 번호 → 다 그린 움직임의 레시피(소리를 화면의 순간에 맞추고, 본보기로 남길 때 쓴다. 이슈 #147)."""
-    run = latest_run(session, sf.id)
+    run = latest_run(session, sf.id) if is_on(sf) else None
     return {row.scene_no: row.recipe for row in (rows_of(session, run.id) if run else [])
             if row.status == M.MOTION_DONE and isinstance(row.recipe, dict)}
 

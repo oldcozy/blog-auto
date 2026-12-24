@@ -425,6 +425,11 @@ def _next_queued_asset(sf: models.Shortform) -> models.ShortformAsset | None:
     return min(queued, key=lambda a: a.id) if queued else None
 
 
+def _next_queued_front(sf: models.Shortform) -> models.ShortformAsset | None:
+    """앞 그림(뒤 그림 말고) 대기 줄."""
+    return next((a for a in sf.assets if a.status == models.SF_ASSET_QUEUED and a.kind != models.SF_ASSET_GEN_AFTER), None)
+
+
 # ---------- 상태 ----------
 
 def fall_back(sf: models.Shortform, running: str) -> None:
@@ -638,6 +643,18 @@ class AssetJob:
     card: bool = False  # 글자 카드의 배경 그림(이슈 #114): 지시문은 장면에서, 끝나면 카드를 그 위에 다시 그린다
 
 
+def draw_job(sf: models.Shortform, asset: models.ShortformAsset, refused: str = "") -> AssetJob:
+    """앞 그림·카드 배경 한 장을 그릴 때 넘기는 것(지시문·화풍·기준 그림·샷·느낌). 처음 그릴 때와 검수 뒤 고쳐 그릴 때 같다."""
+    style, picture_look = look.custom_style(sf), look.for_drawing(sf)
+    shot, setting = scene_shot(sf, asset.scene_no)
+    card = asset.kind == models.SF_ASSET_CARD
+    scene = scene_by_no(sf, asset.scene_no)
+    after_on = not card and providers.after_on()
+    return AssetJob(asset.id, asset.scene_no, image_prompt(scene, picture_look, style), refused, sf.owner_id, style,
+                    reference_image(sf, asset.scene_no), shot, setting, topic=sf.topic, title=sf.title, shortform_id=sf.id, card=card,
+                    look=picture_look, reveal=writer.reveal_of(scene) if after_on else "", after_on=after_on)
+
+
 class AssetsStep(Step):
     """그림 한 장. 남은 대기 그림이 있으면 assets_queued로 돌아가 다음 차례에 또 한 장."""
 
@@ -649,6 +666,12 @@ class AssetsStep(Step):
         session.refresh(sf, with_for_update=True)
         if sf.script_approved_at is None:  # 상태 규칙이 먼저 막지만 돈이 드는 걸음이라 한 번 더
             raise StepRefused("대본·사실 승인 전에는 그림을 만들지 않아요.")
+        from app.shortform import picture_review  # 순환 피하기
+
+        check = picture_review.prepare(session, sf)  # 방금 그린 그림을 먼저 본다(이슈 #147)
+        if check is not None:
+            session.commit()
+            return check
         # 대기 줄이 하나도 없으면 승인 ② 뒤 첫 걸음이다: 0원 제공자면 그림이 없는 장면을 AI 그림으로 채운다.
         # [다시 그리기]·[AI 그림 모두 만들기]는 줄을 넣고 오므로 채우지 않는다(사용자가 뺀 장면을 다시 채우지 않게)
         plan_assets(session, sf, fill=_next_queued_asset(sf) is None and providers.auto_fill())
@@ -659,31 +682,25 @@ class AssetsStep(Step):
             return None
         asset.status = models.SF_ASSET_WORKING
         refused = providers.image_off_reason() or _locked_spend_reason(session, providers.image_estimate_usd())
-        style, picture_look = look.custom_style(sf), look.for_drawing(sf)
+        picture_look = look.for_drawing(sf)
         if asset.kind == models.SF_ASSET_GEN_AFTER:  # plan_afters가 맞는 것만 남겼다
             front = Path(get_settings().upload_dir) / after_front(sf, asset.scene_no).path
             session.commit()
             return AssetJob(asset.id, asset.scene_no, asset.prompt, refused, sf.owner_id, shortform_id=sf.id,
                             look=picture_look, reveal=asset.prompt, front=str(front))
         look.start_drawing(sf, picture_look)
-        reference = reference_image(sf, asset.scene_no)
-        shot, setting = scene_shot(sf, asset.scene_no)
         plan_scenes = None
         if (sf.options or {}).get(SHOT_FILL_KEY):
             if writer.needs_shot_plan(sf.scenes):
                 plan_scenes = copy.deepcopy(list(sf.scenes or []))
             else:
                 without_shot_fill(sf)  # 이미 샷 계획이 있다(채울 것 없음)
-        card = asset.kind == models.SF_ASSET_CARD
-        scene = scene_by_no(sf, asset.scene_no)
-        prompt = image_prompt(scene, picture_look, style)
-        after_on = not card and providers.after_on()
-        if not card:  # 카드 줄의 prompt는 카드 문구
-            asset.prompt = prompt
+        made = draw_job(sf, asset, refused)
+        made.plan_scenes = plan_scenes
+        if not made.card:  # 카드 줄의 prompt는 카드 문구
+            asset.prompt = made.prompt
         session.commit()
-        return AssetJob(asset.id, asset.scene_no, prompt, refused, sf.owner_id, style, reference, shot, setting,
-                        plan_scenes=plan_scenes, topic=sf.topic, title=sf.title, shortform_id=sf.id, card=card,
-                        look=picture_look, reveal=writer.reveal_of(scene) if after_on else "", after_on=after_on)
+        return made
 
     def _plan_shots(self, data: AssetJob) -> None:
         """예전 편이면 그리기 전에 샷 계획만 채운다(이슈 #110). 실패하면 샷 없이 그대로 그린다(대본 글은 바꾸지 않는다)."""
@@ -705,12 +722,21 @@ class AssetsStep(Step):
     def call(self, data: AssetJob | None):
         if data is None:
             return None
+        if not isinstance(data, AssetJob):  # 그림 검수(이슈 #147)
+            from app.shortform import picture_review
+
+            return picture_review.run(data, self._draw)
         if data.refused:
             raise StepRefused(data.refused)
         if data.front:
             return after.make(Path(data.front), data.reveal, data.look, _log(data.shortform_id, "shortform_after"))
         if data.plan_scenes is not None:
             self._plan_shots(data)
+        return self._draw(data)
+
+    @staticmethod
+    def _draw(data: AssetJob, fix: str = "") -> providers.ImageResult:
+        """fix: 검수에서 걸린 점을 고치라는 말(영어, 이슈 #147)."""
         extra = {}  # 화풍·기준 그림이 있을 때만 넘긴다(make_image(prompt) 한 인자로 부르던 곳과 같은 꼴을 지킨다)
         if data.style:
             extra["style"] = data.style
@@ -724,13 +750,19 @@ class AssetsStep(Step):
             extra["look"] = data.look
         if data.reveal:
             extra["before"] = True
-        return providers.make_image(data.prompt, **extra)
+        return providers.make_image(f"{data.prompt}\nCorrections to the previous attempt, follow them strictly: {fix}" if fix else data.prompt,
+                                    **extra)
 
     def paid(self, data, result):
+        if data is not None and not isinstance(data, AssetJob):
+            return result.redraw
         return result.spent if isinstance(result, after.AfterResult) else result
 
     def _after(self, sf: models.Shortform) -> None:
-        self.done(sf, models.SF_ASSETS_QUEUED if _next_queued_asset(sf) else models.SF_VOICE_WAIT)
+        from app.shortform import picture_review
+
+        more = _next_queued_asset(sf) or picture_review.pending(sf)
+        self.done(sf, models.SF_ASSETS_QUEUED if more else models.SF_VOICE_WAIT)
 
     @staticmethod
     def _keep_shot_plan(sf: models.Shortform, data: AssetJob | None) -> None:
@@ -759,6 +791,12 @@ class AssetsStep(Step):
                 asset.prompt = image_prompt(by_no[asset.scene_no], data.look, data.style)
 
     def save(self, session, sf, data: AssetJob | None, result: providers.ImageResult | after.AfterResult | None):
+        from app.shortform import picture_review
+
+        if data is not None and not isinstance(data, AssetJob):  # 그림 검수(이슈 #147)
+            picture_review.save(session, sf, data, result)
+            self._after(sf)
+            return
         self._keep_shot_plan(sf, data)
         if data is not None:
             asset = session.get(models.ShortformAsset, data.asset_id)
@@ -768,6 +806,7 @@ class AssetsStep(Step):
             elif asset is not None and asset.status == models.SF_ASSET_WORKING and asset.kind == models.SF_ASSET_CARD:
                 self._save_card(session, sf, asset, result)
                 look.drew(sf, card_background(sf, asset), data.look, bool(data.style))
+                picture_review.mark(sf, asset)
             elif asset is not None and asset.status == models.SF_ASSET_WORKING:
                 folder = shortform_dir(sf.id)
                 folder.mkdir(parents=True, exist_ok=True)
@@ -783,6 +822,7 @@ class AssetsStep(Step):
                 if data.reveal:  # 닫힌 겉모습으로 그렸다: 다음 차례에 뒤 그림을 만든다
                     put_asset_meta(sf, asset.id, **{AFTER_REVEAL: data.reveal})
                     plan_afters(session, sf)
+                picture_review.mark(sf, asset)
             # 쓴 돈(ai_usage·cost_usd)은 호출이 끝나자마자 워커가 charge로 적었다(사람이 그사이 바꿨어도)
         self._after(sf)
 
@@ -804,13 +844,13 @@ class AssetsStep(Step):
         put_asset_meta(sf, asset.id, width=width, height=height, fit=result.fit.measured)
 
     @staticmethod
-    def _save_card(session, sf: models.Shortform, asset: models.ShortformAsset, result: providers.ImageResult) -> None:
+    def _save_card(session, sf: models.Shortform, asset: models.ShortformAsset, result: providers.ImageResult, tag: str = "") -> None:
         """글자 카드의 배경 그림(이슈 #114): 그림을 두고 카드를 그 위에 다시 그린다(예전 카드 PNG는 커밋 뒤 지운다)."""
         from app.shortform import assets  # 순환 피하기
 
         folder = shortform_dir(sf.id)
         folder.mkdir(parents=True, exist_ok=True)
-        background = folder / f"scene-{asset.scene_no}-{asset.id}-bg.{result.ext}"
+        background = folder / f"scene-{asset.scene_no}-{asset.id}-bg{tag}.{result.ext}"
         background.write_bytes(result.data)
         old = asset.path
         set_card_background(sf, asset.id, _relative(background))
@@ -824,6 +864,12 @@ class AssetsStep(Step):
                            fresh=[_relative(background)] + ([asset.path] if asset.path else []))
 
     def fail(self, session, sf, data: AssetJob | None, failure, message):
+        if data is not None and not isinstance(data, AssetJob):  # 검수가 뜻밖에 터짐: 처음 그림으로 간다
+            from app.shortform import picture_review
+
+            picture_review.save(session, sf, data, picture_review.CheckResult(picture_review.SKIPPED, failed=True))
+            self._after(sf)
+            return
         if data is None:  # 그림을 고르기 전에 막힘(승인 없음 등)
             super().fail(session, sf, data, failure, message)
             return
@@ -848,6 +894,9 @@ class AssetsStep(Step):
         self._after(sf)
 
     def requeue(self, session, sf, data, failure):
+        if data is not None and not isinstance(data, AssetJob):
+            super().requeue(session, sf, data, failure)
+            return
         self._keep_shot_plan(sf, data)
         if data is not None:
             asset = session.get(models.ShortformAsset, data.asset_id)
