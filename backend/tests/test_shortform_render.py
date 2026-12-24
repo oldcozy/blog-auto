@@ -2,6 +2,7 @@
 영상 조각 소리 끄기."""
 
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -109,7 +110,8 @@ def test_timing_with_voice_follows_word_times():
     assert abs(seconds[0] - (2.6 - 0.08)) < 0.05  # 두 번째 장면은 '중력' 바로 앞에서 바뀐다
     first = chunks[0]
     assert [text for _, _, text in first] == ["물은 왜 아래로 흐를까요"]  # 한 줄로(한두 낱말씩 바꾸지 않는다)
-    assert first[0][0] == pytest.approx(0.2, abs=0.01)
+    assert first[0][0] == 0.0  # 영상의 첫 자막만 첫 프레임부터(이슈 #147), 다음 장면부터는 낱말 시각을 따른다
+    assert seconds[0] + chunks[1][0][0] == pytest.approx(2.6, abs=0.05)
     for scene_chunks, length in zip(chunks, seconds):
         assert all(end <= length for _, end, _ in scene_chunks)
 
@@ -121,7 +123,7 @@ def test_timing_with_voice_keeps_least_seconds():
              ["흐를까요", 1.7, 2.6]]
     seconds, chunks = sf_render.timing(jobs.RenderJob(1, scenes, {}, "v.m4a", words), 2.8)
     # "자, 보세요."는 0.5초뿐이라 다음 줄과 합친다
-    assert [(start, text) for start, _, text in chunks[0]] == [(0.1, "자, 보세요. 물은 왜 아래로 흐를까요")]
+    assert [(start, text) for start, _, text in chunks[0]] == [(0.0, "자, 보세요. 물은 왜 아래로 흐를까요")]
     assert all(end - start >= style_explain.CAPTION_LEAST - 1e-6 for start, end, _ in chunks[0])
 
 
@@ -203,7 +205,8 @@ def test_explain_card_scene_is_one_framing_and_video_is_not_cut(tmp_path):
     Image.new("RGB", (1080, 1920), "navy").save(card)
     scene = clip_render.SceneInput(photo=card, text="카드", seconds=3.5, chunks=((0.1, 3.4, "카드"),))
     graph = " ".join(style.segment("ffmpeg", _job(tmp_path, scene, 0, 2)))
-    assert "zoompan" not in graph and "crop=" not in graph  # 카드는 확대·컷 없이 그대로
+    picture = re.sub(r"crop=1080:\d+:0:'\d+\*min\([^']*'", "", graph)  # 자막이 톡 나타나는 띠(#147)는 그림이 아니다
+    assert "zoompan" not in graph and "crop=" not in picture  # 카드는 확대·컷 없이 그대로
     # 작업 폴더 밖의 올린 그림은 이름이 sf-card-여도 카드가 아니다(kind=card일 때만 render가 작업 폴더에 둔다)
     other = tmp_path / "uploads"
     other.mkdir()
