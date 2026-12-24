@@ -1,0 +1,113 @@
+"""사실 목록 파일로 숏폼 대본만 뽑아 본다(이슈 #142). DB·워커를 쓰지 않고 Claude만 부른다(대본 1~2번, --check면 1~2번 더).
+
+    python -m app.shortform.try_script facts.json --topic "주유기는 어떻게 알아서 멈출까"
+    python -m app.shortform.try_script facts.txt --topic "..." --hook "직접 정한 첫마디" --check
+
+사실 파일:
+- .json: 앱의 research 그대로({"claims": [{id, text, kind, value, unit, basis}]}, topic·title·angle이 있으면 같이 읽음), 또는 문장 목록.
+- 그 밖: 한 줄에 사실 하나. "c1: …"처럼 번호를 적어도 되고, 없으면 차례대로 붙인다. 빈 줄과 #으로 시작하는 줄은 건너뛴다.
+"-"를 주면 표준 입력에서 읽는다(컨테이너에 파일을 넣지 않아도 되게).
+"""
+
+import argparse
+import json
+import re
+import sys
+from pathlib import Path
+
+from app.ai import shortform as writer
+from app.ai import story as stories
+from app.ai.base import AIError
+from app.clips.scenes import plain_text
+from app.shortform import limits
+
+_NUMBERED = re.compile(r"^(c\d+)\s*[:.)\]]?\s+(.+)$")
+
+
+def read_facts(raw: str) -> dict:
+    """파일 글 → {"claims": [...], topic?, title?, angle?}. 사실이 없으면 ValueError."""
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        data = [line.strip() for line in raw.splitlines() if line.strip() and not line.strip().startswith("#")]
+    if isinstance(data, dict):
+        data = {**(data["research"] if isinstance(data.get("research"), dict) else {}), **data}
+    else:
+        data = {"claims": data}
+    claims = []
+    for n, item in enumerate(data.get("claims") if isinstance(data.get("claims"), list) else [], start=1):
+        if isinstance(item, str):
+            found = _NUMBERED.match(item)
+            item = {"id": found.group(1), "text": found.group(2)} if found else {"text": item}
+        if isinstance(item, dict) and str(item.get("text") or "").strip():
+            claims.append({**item, "id": str(item.get("id") or f"c{n}")})
+    if not claims:
+        raise ValueError("사실이 하나도 없어요")
+    if len({claim["id"] for claim in claims}) != len(claims):
+        raise ValueError("사실 번호가 겹쳐요")
+    return {**data, "claims": claims}
+
+
+def report(scenes: list[dict], story: dict, claims: list[dict]) -> str:
+    texts = {claim["id"]: claim["text"] for claim in claims}
+    lines = ["[첫마디 후보]", *(f"{'*' if hook == story['hook'] else ' '} {hook}" for hook in story["hooks"] or [story["hook"]]), ""]
+    lines += [f"{name}: {story[key] or '-'}" for name, key in (("질문", "question"), ("답", "answer"), ("끌고 갈 것", "thread"), ("뒤집기", "turn"))]
+    lines += ["", "[대본]"]
+    for scene in scenes:
+        ids = ",".join(scene["claim_ids"])
+        lines.append(f"{scene['n']:>2} [{scene.get('part') or '?'}] {plain_text(scene['text'])}" + (f"  ({ids})" if ids else ""))
+    chars = sum(len("".join(plain_text(scene["text"]).split())) for scene in scenes)
+    lines += ["", f"장면 {len(scenes)}개 · 공백 빼고 {chars}자 · 약 {sum(scene['seconds'] for scene in scenes):.0f}초", "", "[버린 사실]"]
+    lines += [f"- {item['id']} {texts.get(item['id'], '')} — {item['why']}" for item in story["drop"]] or ["- 없음"]
+    lines += ["", "[경고]", *([f"- {warning}" for warning in story["warnings"]] or ["- 없음"])]
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None, ask=None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m app.shortform.try_script", description="사실 목록으로 숏폼 대본만 뽑아 봅니다.")
+    parser.add_argument("facts", help="사실 목록 파일(.json 또는 한 줄에 하나). -는 표준 입력")
+    parser.add_argument("--topic", default="", help="주제(파일에 topic이 있으면 생략)")
+    parser.add_argument("--title", default="")
+    parser.add_argument("--angle", default="", choices=["", *writer.ANGLES])
+    parser.add_argument("--hook", default="", help="이 첫마디로 쓰기(화면에서 첫마디를 고른 것과 같다)")
+    parser.add_argument("--check", action="store_true", help="사실 확인(check)도 부른다")
+    parser.add_argument("--prompt", action="store_true", help="지시문만 찍고 Claude는 부르지 않는다")
+    parser.add_argument("--json", action="store_true", help="장면·이야기를 JSON으로")
+    args = parser.parse_args(argv)
+    try:
+        facts = read_facts(sys.stdin.read() if args.facts == "-" else Path(args.facts).read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as exc:
+        print(f"사실 파일을 읽지 못했어요: {exc}", file=sys.stderr)
+        return 2
+    topic = args.topic or str(facts.get("topic") or "")
+    if not topic:
+        print("주제가 없어요. --topic으로 적어 주세요", file=sys.stderr)
+        return 2
+    if len(stories.clean_hook(args.hook)) > stories.HOOK_MAX:
+        print(f"첫마디는 {stories.HOOK_MAX}자까지예요", file=sys.stderr)
+        return 2
+    title, angle = args.title or str(facts.get("title") or "") or topic, args.angle or str(facts.get("angle") or "")
+    options = {stories.HOOK_KEY: args.hook} if args.hook else {}
+    if args.prompt:
+        print(writer.build_script_prompt(topic, title, angle, facts, limits.SCENES_TARGET, limits.SCENES_MAX, options, True))
+        return 0
+    ask = ask or writer._claude  # AI_PROVIDER=fake여도 실제로 부른다(그러려고 만든 명령이다)
+    try:
+        scenes, story = writer.write_story(topic, title, facts, limits.SCENES_TARGET, limits.SCENES_MAX, options=options,
+                                           image_on=True, angle=angle, ask=ask)
+        verdict = writer.check(facts, scenes, ask=ask) if args.check else None
+    except AIError as exc:
+        print(f"대본을 받지 못했어요: {exc}", file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps({"story": story, "scenes": scenes, "check": verdict}, ensure_ascii=False, indent=1))
+        return 0
+    print(report(scenes, story, facts["claims"]))
+    if verdict is not None:
+        print("\n[사실 확인이 짚은 장면]")
+        print("\n".join(f"- 장면 {item['n']}: {item['problem']}" for item in verdict["scenes"]) or "- 없음")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

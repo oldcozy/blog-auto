@@ -71,9 +71,9 @@ def test_first_scene_rule_is_in_both_prompts():
         assert writer.FIRST_SCENE_RULE in prompt
         for word in ("잘린 단면", "극접사", "답을 다 알려 주지는", "구도·거리", "전경이나 제품 사진", "과장"):
             assert word in prompt
-    assert "짧은 질문이나 뜻밖의 사실" in script and "visual.label" in script
+    assert "짧은 질문이나 뜻밖의 사실" not in script and "visual.label" in script  # 첫마디 규칙은 이야기 규칙으로(#142)
     opening = writer.build_script_prompt("주유기", "제목", "why", research, 14, 16, {"opening": "알고 계셨나요"})
-    assert '첫 장면 글은 정확히 "알고 계셨나요"로 시작합니다' in opening
+    assert '첫마디는 이미 정해졌습니다. 정확히 "알고 계셨나요"입니다' in opening
 
 
 def test_script_keeps_card_label():

@@ -21,6 +21,7 @@ import css from "../shortform.module.css";
 import { COLOR_LABEL, VERDICT_LABEL, colorBadge, colorCounts, plainText, secondsLabel, shotLabel, visibleLength } from "../shortformText";
 import { AccentPicker } from "./AccentPicker";
 import type { StepProps } from "./common";
+import { RewriteCard } from "./RewriteCard";
 import { readingEstimate, retryNote } from "./NarrationCard";
 
 /** 하는 중(워커 차례)이면 대본을 고칠 수 없다(서버 review.edit_scene_text). 그만둔 편·완성도 막는다. */
@@ -239,6 +240,8 @@ export function ScriptStep({ sf, canEdit, busy, run }: StepProps) {
   const linked = new Set(sf.scenes.flatMap((s) => s.claim_ids ?? []));
   const loose = claims.filter((c) => !linked.has(c.id) && (c.used !== false || c.color === "red"));
   const looseIssues = issues.filter((i) => !sf.scenes.some((s) => s.n === i.scene));
+  const story = sf.research.story ?? {};
+  const dropped = (story.drop ?? []).filter((d) => byId.has(d.id) && !linked.has(d.id));
   const confirm = (id: string, checked: boolean, url: string) => run(() => shortformApi.confirm(sf, id, checked, url));
 
   if (!sf.scenes.length) {
@@ -263,6 +266,7 @@ export function ScriptStep({ sf, canEdit, busy, run }: StepProps) {
 
   return (
     <>
+      <RewriteCard sf={sf} canEdit={canEdit} busy={busy} run={run} />
       <section className="card" aria-labelledby="script-heading">
         <h2 id="script-heading">대본 · 사실 확인</h2>
         <p className="card-sub">
@@ -274,6 +278,16 @@ export function ScriptStep({ sf, canEdit, busy, run }: StepProps) {
             대본을 승인한 뒤예요. 문장을 고치면 대본 확인으로 돌아가고, 승인 ②·③을 다시 해야 해요.
           </p>
         )}
+        {story.warnings && story.warnings.length > 0 && (
+          <div className="notice warn" role="note">
+            <p style={{ margin: "0 0 4px", fontWeight: 800 }}>읽어 보고 고치면 좋은 곳(승인은 할 수 있어요)</p>
+            <ul style={{ margin: 0, paddingLeft: 18 }}>
+              {story.warnings.map((warning) => (
+                <li key={warning}>{warning}</li>
+              ))}
+            </ul>
+          </div>
+        )}
         <ol className={css.sceneList}>
           {sf.scenes.map((scene) => {
             const facts = (scene.claim_ids ?? []).map((id) => byId.get(id)).filter((c): c is ShortformClaim => Boolean(c));
@@ -283,6 +297,7 @@ export function ScriptStep({ sf, canEdit, busy, run }: StepProps) {
                 <div>
                   <div className={css.sceneHead}>
                     <strong>장면 {scene.n}</strong>
+                    {scene.part && <span>{scene.part}</span>}
                     {scene.seconds ? <span>{secondsLabel(scene.seconds)}</span> : null}
                     {shotLabel(scene.visual?.shot) && <span title={scene.visual?.setting || undefined}>{shotLabel(scene.visual?.shot)}</span>}
                   </div>
@@ -302,6 +317,20 @@ export function ScriptStep({ sf, canEdit, busy, run }: StepProps) {
             );
           })}
         </ol>
+        {dropped.length > 0 && (
+          <details className="fold">
+            <summary>버린 사실 {dropped.length}개</summary>
+            <p className="card-sub">찾았지만 이야기에 필요 없어 대본에 쓰지 않은 사실이에요.</p>
+            <ul className={css.sources}>
+              {dropped.map((d) => (
+                <li key={d.id}>
+                  {byId.get(d.id)?.text}
+                  {d.why && <span className="muted"> — {d.why}</span>}
+                </li>
+              ))}
+            </ul>
+          </details>
+        )}
       </section>
 
       {(loose.length > 0 || looseIssues.length > 0) && (

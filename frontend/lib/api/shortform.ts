@@ -111,7 +111,23 @@ export type ShortformScriptIssue = {
   confirmed?: boolean;
 };
 
+/** 대본의 이야기 뼈대(이슈 #142, 서버 app/ai/story.py). 예전 편은 없다 */
+export type ShortformStory = {
+  /** 첫마디 후보(다섯 개, 고정 첫마디를 정한 편은 빈 목록) */
+  hooks?: string[];
+  hook?: string;
+  question?: string;
+  answer?: string;
+  thread?: string;
+  turn?: string;
+  /** 대본에 쓰지 않기로 한 사실과 까닭 */
+  drop?: { id: string; why: string }[];
+  /** 두 번 물어도 이야기 규칙을 어긴 곳(승인을 막지 않는다) */
+  warnings?: string[];
+};
+
 export type ShortformResearch = {
+  story?: ShortformStory;
   sources?: ShortformSource[];
   claims?: ShortformClaim[];
   script_issues?: ShortformScriptIssue[];
@@ -124,6 +140,8 @@ export type ShortformScene = {
   seconds?: number;
   claim_ids?: string[];
   names?: string[];
+  /** 이야기 자리: 시작·단서·풀림·뒤집기·맺음(이슈 #142, 예전 대본은 없음) */
+  part?: string;
   /** 강조 글자(==낱말==) 색 이름(accents의 name). 예전 편도 서버가 채워 보낸다(이슈 #120) */
   accent?: string;
   /** shot·setting: 장면별 샷 계획(이슈 #105, 예전 대본은 없음) */
@@ -307,6 +325,10 @@ export type Shortform = {
   muse_voice?: ShortformMuseVoice | null;
   narration?: ShortformNarration | null;
   motion?: ShortformMotion | null;
+  /** [대본만 다시 쓰기] 중(#142). scenes·research는 아직 예전 대본이다 */
+  rewriting?: boolean;
+  /** 되돌릴 수 있는 이전 대본(첫 장면 글·장면 수·바뀐 때). 없으면 null */
+  previous_script?: { first: string; scenes: number; at: string } | null;
 };
 
 export type ShortformUsage = {
@@ -362,7 +384,12 @@ export const shortformApi = {
     request<Shortform>(`/shortforms/${sf.id}/approve-topic`, json("POST", { ...base(sf), ...choice })),
   /** [다시 조사](대본 확인에서 조사부터, 0원) */
   research: (sf: Shortform) => request<Shortform>(`/shortforms/${sf.id}/research`, json("POST", base(sf))),
-  /** 승인 ② */
+  /** [대본만 다시 쓰기](#142): 사실은 그대로 두고 대본만 다시(0원). hook을 비우면 첫마디 후보부터 새로 */
+  rewrite: (sf: Shortform, hook: string) => request<Shortform>(`/shortforms/${sf.id}/rewrite`, json("POST", { ...base(sf), hook })),
+  /** [다시 쓰기 그만두기]: 시작하기 전으로 그대로 돌아간다 */
+  stopRewrite: (sf: Shortform) => request<Shortform>(`/shortforms/${sf.id}/rewrite/stop`, json("POST")),
+  /** [이전 대본으로 되돌리기]: 지금 대본과 맞바꾼다(함께 치워 둔 그림·목소리도) */
+  previousScript: (sf: Shortform) => request<Shortform>(`/shortforms/${sf.id}/previous-script`, json("POST", base(sf))),
   /** 승인 ②. museNarration은 "승인하면 목소리도 바로 맡기기"(체크가 숨겨졌으면 보내지 않는다) */
   approveScript: (sf: Shortform, museNarration?: boolean) =>
     request<Shortform>(`/shortforms/${sf.id}/approve-script`, json("POST", { ...base(sf), muse_narration: museNarration })),

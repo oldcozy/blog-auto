@@ -471,7 +471,10 @@ def test_script_prompt_rules():
     prompt = writer.build_script_prompt("주제", "제목", "why", research, 14, 16, {"opening": "안녕 첫마디"})
     assert "c1 [연도·준공] 1973년 — 1973년에 준공" in prompt
     assert "웹 구절" not in prompt and "x.example" not in prompt
-    assert "약 432자" in prompt and "\"안녕 첫마디\"로 시작" in prompt and "맺음말" not in prompt.split("[말투·꼴]")[0]
+    assert "45~60초(공백 빼고 300~420자)" in prompt and "정확히 \"안녕 첫마디\"입니다" in prompt
+    assert "마지막 장면 글은 정확히" not in prompt
+    assert "마지막 장면 글은 정확히 \"또 봐요.\"로 끝냅니다" in writer.build_script_prompt(
+        "주제", "제목", "why", research, 14, 16, {"closing": "또 봐요."})
 
 
 # ---------- 주제 후보·조사·검증 답 모양 ----------

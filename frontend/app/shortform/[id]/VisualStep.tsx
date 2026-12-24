@@ -300,7 +300,7 @@ function VoiceCard({ sf, canEdit, busy, run, usage, mode, setMode }: StepProps &
   const [progress, setProgress] = useState<number | null>(null);
   const voice = sf.options.voice ?? {};
   const pending = Boolean(voice.source);
-  const editable = canEdit && !VOICE_LOCKED.has(sf.status);
+  const editable = canEdit && !sf.rewriting && !VOICE_LOCKED.has(sf.status);
   const ttsOn = usage ? !usage.tts_off : false;
 
   async function send(file: File | undefined) {

@@ -480,24 +480,46 @@ def tidy_scenes(raw: list) -> list[dict]:
     return scenes
 
 
+def _keep_old_script(session, sf, message: str) -> bool:
+    """[대본만 다시 쓰기](#142)의 걸음이 실패함: 예전 대본·그림·목소리·영상을 그대로 두고 시작한 단계로. 처음 쓰는 대본이면 False."""
+    from app.shortform import rewrite
+
+    if not rewrite.marker(sf):
+        return False
+    rewrite.stop(session, sf, f"대본을 다시 쓰지 못해 예전 것을 그대로 뒀어요. {message}")
+    return True
+
+
 class ScriptStep(Step):
     name, what = "script", "대본을 쓰지"
 
     def prepare(self, session, sf):
+        from app.shortform import rewrite
+
         # 대본 모델에는 사실 목록만 준다(웹 근거 구절·주소는 writer.fact_lines가 빼고 넘긴다)
         return {"topic": sf.topic, "title": sf.title, "angle": sf.angle, "research": sf.research or {},
-                "options": dict(sf.options or {}), "image_on": not providers.image_off_reason(),
+                "options": rewrite.writer_options(sf), "image_on": not providers.image_off_reason(),
                 "target_seconds": sf.target_seconds or limits.TARGET_SECONDS}
 
     def call(self, data):
-        raw = writer.write_script(data["topic"], data["title"], data["research"], limits.SCENES_TARGET, limits.SCENES_MAX,
-                                  options=data["options"], image_on=data["image_on"], angle=data["angle"],
-                                  target_seconds=min(data["target_seconds"], int(limits.TOTAL_MAX)))
-        return tidy_scenes(raw)
+        raw, story = writer.write_story(data["topic"], data["title"], data["research"], limits.SCENES_TARGET, limits.SCENES_MAX,
+                                        options=data["options"], image_on=data["image_on"], angle=data["angle"],
+                                        target_seconds=min(data["target_seconds"], int(limits.TOTAL_MAX)))
+        return tidy_scenes(raw), story
 
     def save(self, session, sf, data, result):
-        sf.scenes = result
+        from app.shortform import rewrite
+
+        scenes, story = result
+        if rewrite.marker(sf):
+            rewrite.keep_draft(sf, scenes, story)  # 사실 확인까지 끝나야 예전 대본과 바꾼다(CheckStep)
+        else:
+            sf.scenes, sf.research = scenes, {**(sf.research or {}), "story": story}
         self.done(sf, models.SF_CHECK_QUEUED)
+
+    def fail(self, session, sf, data, failure, message):
+        if not _keep_old_script(session, sf, message):
+            super().fail(session, sf, data, failure, message)
 
 
 class CheckStep(Step):
@@ -506,7 +528,12 @@ class CheckStep(Step):
     name, what = "check", "검증을"
 
     def prepare(self, session, sf):
-        return {"research": sf.research or {}, "scenes": sf.scenes or [], "topic": sf.topic, "title": sf.title,
+        from app.shortform import rewrite
+
+        scenes, research = rewrite.draft(sf)
+        if not scenes:
+            raise StepRefused("확인할 대본이 없어요.")
+        return {"research": research, "scenes": scenes, "topic": sf.topic, "title": sf.title,
                 "fixed": writer.fixed_phrases(sf.options)}
 
     def call(self, data):
@@ -516,8 +543,18 @@ class CheckStep(Step):
                                keep_confirmed=False, fixed=data["fixed"])
 
     def save(self, session, sf, data, result):
-        sf.research, sf.scenes = result  # 장면에는 코드가 이어 준 사실 번호가 더해질 수 있다
+        from app.shortform import rewrite
+
+        research, scenes = result  # 장면에는 코드가 이어 준 사실 번호가 더해질 수 있다
+        if rewrite.marker(sf):
+            rewrite.finish(session, sf, scenes, research)
+            return
+        sf.research, sf.scenes = research, scenes
         self.done(sf, models.SF_SCRIPT_REVIEW)
+
+    def fail(self, session, sf, data, failure, message):
+        if not _keep_old_script(session, sf, message):
+            super().fail(session, sf, data, failure, message)
 
 
 def _locked_spend_reason(session: Session, usd: float) -> str:
