@@ -60,6 +60,29 @@ PEOPLE_RULE = ("People: never show a face or a full-body person acting in the sc
                "small distant figure, or a back view. This overrides any person described in the scene.")
 PEOPLE_COPY = "사람은 얼굴·온몸으로 보여 주지 않고, 꼭 필요하면 손·팔뚝만 가장자리에서 들어오거나 멀리 작게·뒷모습으로만."
 
+# ---------- 주인공 물건(hero, 이슈 #142) ----------
+# 같은 노즐이 장면마다 다른 노즐로 나왔다. 모습을 한 번 정해 나오는 장면마다 같은 글을 넣고, 처음 그린 그림을 뒤 장면의 참고 그림으로 붙인다.
+
+HERO_MAX = 400
+HERO_GUIDE = """- hero: 이 편의 주인공 물건(두 장면 넘게 나오는 물건·시설 하나)의 모습을 한 번만 정해 영어 한 줄로 적습니다: 모양·색·재질, 그리고 속
+  구조(어느 부품이 어디에 있는지). 예: "a black fuel nozzle with a curved silver metal spout, a small round hole near the spout tip,
+  a thin air tube running inside the spout to a round rubber diaphragm behind the red lever". 속 구조는 확인된 사실이 말하는 것만 적습니다.
+  그 물건이 나오는 장면마다 visual.hero를 true로 합니다(그 장면의 action에는 모습을 다시 적지 않고, 무엇이 일어나는지만 적습니다).
+  reveal의 속 구조도 hero에 적은 것과 같게 합니다. 그런 물건이 없는 이야기면 hero는 빈 글자로 둡니다.
+- 비유나 압력·공기 흐름처럼 눈에 안 보이는 것도 따로 노는 도형·소품(빨대 두 개, 유리병)으로 그리지 않고 **그 물건 안에서** 보여 줍니다
+  (예: the same nozzle cut open, with pale blue air streaming through its inner tube)."""
+HERO_RULE = "Main object, exactly the same design in every picture of this video: {hero}. Show its inside only if this scene calls for it."
+
+
+def hero_text(value) -> str:
+    return " ".join(value.split())[:HERO_MAX].rstrip(" .") if isinstance(value, str) else ""
+
+
+def hero_line(hero: str) -> str:
+    hero = hero_text(hero)
+    return HERO_RULE.format(hero=hero) if hero else ""
+
+
 # ---------- 속이 드러나는 장면(visual.reveal) ----------
 # 겉이 걷히며 속이 드러나는 장면을 만들 재료: 앞 그림(닫힌 겉모습)과, 같은 구도에서 앞쪽 껍데기만 자른 뒤 그림.
 # 움직임(겉이 걷히는 것·흐르는 것)은 app/shortform/motion.py 쪽이 맡고, 뒤 그림은 assets.after_picture로 받는다.

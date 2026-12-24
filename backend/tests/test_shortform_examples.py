@@ -54,7 +54,9 @@ def test_built_in_example_is_complete():
         assert 0 <= item["at"] < one.data["scenes"][item["scene"] - 1]["seconds"]
 
 
-def test_blocks_are_short_and_say_not_to_copy():
+def test_blocks_are_short_and_say_not_to_copy(monkeypatch):
+    assert examples.script_block(TOPIC) == ""  # 주유기 대본은 #142가 대본 지시문에 이미 넣었다
+    monkeypatch.setattr(examples, "recorded", lambda: [examples.Example("x", {**examples.built_in()[0].data, "topic": TOPIC}, False)])
     blocks = [examples.script_block(TOPIC), examples.motion_block(TOPIC), examples.sound_block(TOPIC)]
     for block in blocks:
         assert "베끼지 않습니다" in block and len(block) < 2600
@@ -85,7 +87,7 @@ def _write(answers: list[str], topic: str = TOPIC):
 
 def test_example_things_do_not_leak_into_another_topic():
     made, asked = _write([_script("노즐"), _script("안전장치")])
-    assert "본보기" in asked[0] and "주유기는 기름이 가득" in asked[0]
+    assert asked[0].count("주유기는 기름이 가득") == 1  # 주유기 대본은 #142가 넣은 한 번만(두 번 끼우지 않는다)
     assert "옮겨 왔어요: 노즐" in asked[1]
     assert not examples.leaked(TOPIC, " ".join(scene["text"] for scene in made))
     assert any("안전장치" in scene["text"] for scene in made)
@@ -119,7 +121,10 @@ def test_switch(monkeypatch, value, shown):
     monkeypatch.setattr(get_settings(), "shortform_examples", value)
     assert {kind for kind in examples.KINDS if examples.on(kind)} == shown
     _, asked = _write([_script("안전장치")])
-    assert ("본보기" in asked[0]) == ("script" in shown)
+    monkeypatch.setattr(examples, "recorded", lambda: [examples.Example("x", {"title": "문은 왜 저절로 닫힐까", "scenes": [{"text": "문은 저절로 닫힙니다"}]}, False)])
+    _, asked = _write([_script("안전장치")], topic="문은 왜 저절로 닫힐까")
+    assert ("문은 저절로 닫힙니다" in asked[0]) == ("script" in shown)
+    monkeypatch.setattr(examples, "recorded", lambda: [])
     assert ("[본보기" in _motion_prompt()) == ("motion" in shown)
     assert bool(examples.sound_block(TOPIC)) == ("sound" in shown)
     assert bool(examples.picture_block(TOPIC)) == ("picture" in shown)
@@ -185,4 +190,4 @@ def test_broken_record_file_is_skipped():
     folder = examples.user_root() / "sf-5"
     folder.mkdir(parents=True)
     (folder / examples.FILE).write_text("{깨짐", encoding="utf-8")
-    assert examples.recorded() == [] and examples.script_block(TOPIC)
+    assert examples.recorded() == [] and examples.sound_block(TOPIC)

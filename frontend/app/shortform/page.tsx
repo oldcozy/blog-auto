@@ -115,7 +115,7 @@ export default function ShortformListPage() {
         <p className="page-lead">
           {scope === "all"
             ? "모든 사람의 숏폼이에요. 다른 사람 것은 이름이 붙고, 열어서 보거나 내려받기만 할 수 있어요."
-            : "주제 한 줄로 시작해요. AI가 출처 있는 사실로 60초 대본을 쓰고, 세 번 확인해서 질 좋은 한 편을 만들어요."}
+            : "주제 한 줄로 시작해요. AI가 출처 있는 사실로 1분 안쪽 대본을 쓰고, 세 번 확인해서 질 좋은 한 편을 만들어요."}
         </p>
       </div>
       {!unsupported && <UsageCard usage={usage} />}

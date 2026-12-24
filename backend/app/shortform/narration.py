@@ -15,6 +15,7 @@
 겹침·낡음 규칙:
 - 맡긴 뒤 읽는 말이 바뀌거나(jobs.script_key, 강조·끊는 표시는 세지 않는다) 주제·조사로 돌아가 대본을 새로 쓰면 그 요청은 낡았다:
   피드는 그 요청을 취소로 바꿔 빼고, 결과 받기는 404(취소된 요청과 같다), 검사 중이었으면 결과를 버린다.
+- [대본만 다시 쓰기](#142) 중에도 대본 단계와 같이 붙들고, 받은 결과는 검사까지만 한다. 새 대본으로 바뀌면 낡고, 실패·그만두기면 이어 쓴다(rewrite.py).
 - 대본 단계로 돌아가기만 한 것은 낡은 것이 아니다(#136, 승인 ② 시각은 보지 않는다). 그동안 피드는 아직 안 가져간 요청을 내보내지 않고
   붙들고, 이미 가져간 요청의 결과는 받아 검사까지 해 둔다. 다시 승인하면 받은 목소리를 저절로 꽂는다(reuse).
 - 옛 방식(kind=voice)으로 받은 '목소리 판'도 읽은 말이 같으면 돌아갈 때 그 소리를 올린 목소리 자리에 옮겨 둔다(reuse). 새 영상을
@@ -45,7 +46,7 @@ from app.clips import scenes as clip_scenes
 from app.clips import voice as clip_voice
 from app.config import get_settings
 from app.db import SessionLocal
-from app.shortform import jobs, limits, pace, states, voice
+from app.shortform import jobs, limits, pace, rewrite, states, voice
 
 logger = logging.getLogger("worker")
 
@@ -115,7 +116,8 @@ def stale_reason(sf: models.Shortform | None, spec: dict | None) -> str:
         return "숏폼이 없어요"
     if sf.status in (models.SF_APPROVED, models.SF_CANCELLED):
         return "완성했거나 그만둔 편이에요"
-    if sf.status != models.SF_SCRIPT_REVIEW and sf.status not in states.AFTER_SCRIPT:
+    # [대본만 다시 쓰기] 중에는 아직 예전 대본이다(#142): 실패하거나 그만두면 그대로 쓰므로 새 대본으로 바뀔 때까지 낡지 않았다
+    if sf.status != models.SF_SCRIPT_REVIEW and sf.status not in states.AFTER_SCRIPT and not rewrite.marker(sf):
         return "대본을 새로 쓰고 있어 이 요청은 낡았어요"
     if not same_script(sf, spec):
         return "대본을 고쳐 이 요청은 낡았어요"
@@ -166,7 +168,7 @@ def feed_entry(session: Session, item: models.MuseRequest, owner_id: int) -> dic
         _set_check(item, {"verdict": V_STALE, "note": reason})
         logger.info("muse narration stale, dropped from feed", extra=_log(sf.id))
         return None
-    if sf.status == models.SF_SCRIPT_REVIEW:
+    if sf.status == models.SF_SCRIPT_REVIEW or rewrite.marker(sf):
         return None
     spec = item.spec or {}
     entry = {
@@ -474,6 +476,8 @@ def voice_ready(session: Session, sf: models.Shortform) -> bool:
 def place_refusal(sf: models.Shortform) -> str:
     if sf.status == models.SF_SCRIPT_REVIEW:
         return "대본을 승인하면 그대로 써요"
+    if rewrite.marker(sf):
+        return "대본을 다시 쓰는 중이라 꽂지 않았어요"
     if sf.status == models.SF_FINAL_REVIEW:
         return "영상을 만든 뒤라 꽂지 않았어요. [그림·목소리로 돌아가 고치기]를 누르면 쓸 수 있어요"
     if sf.status in (models.SF_APPROVED, models.SF_CANCELLED):
@@ -483,10 +487,11 @@ def place_refusal(sf: models.Shortform) -> str:
     return ""
 
 
-def place(sf: models.Shortform, item: models.MuseRequest, *, force: bool = False) -> tuple[list[str], list[str], str]:
+def place(sf: models.Shortform, item: models.MuseRequest, *, force: bool = False, parking: bool = False) -> tuple[list[str], list[str], str]:
     """받은 목소리를 올린 목소리 자리에 꽂고 장면 길이를 목소리에 맞춘다. (커밋한 뒤 지울 파일, 새로 만든 파일, 꽂지 않은 까닭).
-    force면 사용자가 고른 것이라 직접 올린 목소리도 바꾼다(올린 목소리 파일은 지운다)."""
-    reason = place_refusal(sf) or stale_reason(sf, item.spec)
+    force면 사용자가 고른 것이라 직접 올린 목소리도 바꾼다(올린 목소리 파일은 지운다). parking이면 곧 치워 둘 대본에 붙이는 것이라
+    상태를 보지 않는다(gather)."""
+    reason = ("" if parking else place_refusal(sf)) or stale_reason(sf, item.spec)
     if reason:
         return [], [], reason
     if user_voice(sf) and not force:
@@ -578,12 +583,26 @@ def reuse(session: Session, sf: models.Shortform) -> tuple[list[str], list[str]]
     """이미 받은 목소리를 그대로 쓴다(#136): 그림·목소리 단계로 돌아올 때마다(다시 승인, 되돌리기, 그림 바꾸기) 부른다. 직접 올린 목소리와
     지금 대본을 읽은 뮤즈 목소리는 그대로 두고, 받아 두기만 한 것이 있으면 꽂는다. 사용자가 [목소리 빼기]로 뺀 것은 다시 꽂지 않는다.
     (커밋한 뒤 지울 파일, 새 파일). sf는 잠근 행, 커밋은 부르는 쪽이."""
-    if place_refusal(sf) or reuse_state(session, sf) != R_RECEIVED:
+    if place_refusal(sf):
+        return [], []
+    return _place_received(session, sf)
+
+
+def gather(session: Session, sf: models.Shortform, scenes: list[dict]) -> tuple[list[str], list[str]]:
+    """대본을 scenes로 바꾸기 직전(#142 rewrite, 커밋 전): 지금 대본으로 받아 두기만 한 목소리(예전 방식 목소리 판 포함)를 목소리 자리에 붙인다.
+    그래야 이전 대본과 함께 치워 두었다가 되돌릴 때 다시 쓴다. 두면 새로 맡기거나(entrust) 새 영상을 만들 때 지워진다."""
+    if jobs.script_key(scenes) == jobs.script_key(sf.scenes):
+        return [], []
+    return _place_received(session, sf, parking=True)
+
+
+def _place_received(session: Session, sf: models.Shortform, parking: bool = False) -> tuple[list[str], list[str]]:
+    if reuse_state(session, sf) != R_RECEIVED:
         return [], []
     item = _received(session, sf)
     try:
         if muse_spec.is_narration(item.spec):
-            stale, fresh, blocked = place(sf, item)
+            stale, fresh, blocked = place(sf, item, parking=parking)
             if blocked:
                 return [], []
             _mark_placed(item)
@@ -601,10 +620,22 @@ def on_approved(session: Session, sf: models.Shortform) -> tuple[list[str], list
     found = reuse(session, sf)
     if not found[1] and reuse_state(session, sf) == R_IN_USE:
         refit(sf)
+    _wake(session, sf)
+    return found
+
+
+def on_resumed(session: Session, sf: models.Shortform) -> tuple[list[str], list[str]]:
+    """[대본만 다시 쓰기]가 실패하거나 그만둬 예전 대본으로 돌아옴(#142, 커밋 전): 그동안 받아 둔 목소리를 꽂고 붙들어 둔 요청을 다시 알린다."""
+    found = reuse(session, sf)
+    _wake(session, sf)
+    return found
+
+
+def _wake(session: Session, sf: models.Shortform) -> None:
+    """붙들어 둔 대기 요청이 있으면 뮤즈가 피드를 다시 읽게 한다."""
     live = live_request(session, sf)
     if live is not None and live.status == models.MUSE_WAITING:
         muse.bump_version(session, live.owner_id)
-    return found
 
 
 def _mark_placed(item: models.MuseRequest) -> None:
@@ -1014,7 +1045,7 @@ def save_check(session: Session, job: CheckJob, finding: Finding) -> tuple[list[
         logger.info("muse narration accepted (attempt %d, placed=%s)", attempt, bool(placed), extra=_log(sf.id))
         return stale_files, fresh
     # 영상을 만들러 갔으면 다시 부탁하지 않는다(크레딧만 쓰고 꽂을 곳이 없다). 대본 단계면 새 부탁은 다시 승인할 때 나간다(feed_entry)
-    waiting_for_voice = sf.status in PLACE_STATES or sf.status == models.SF_SCRIPT_REVIEW
+    waiting_for_voice = sf.status in PLACE_STATES or sf.status == models.SF_SCRIPT_REVIEW or bool(rewrite.marker(sf))
     mine = user_voice(sf)  # 직접 올린 목소리가 있으면 다시 받아도 꽂지 않으니 크레딧을 쓰지 않는다
     if (finding.recognized and attempt < MAX_ATTEMPTS and waiting_for_voice and not mine
             and muse.connected(session, item.owner_id)):

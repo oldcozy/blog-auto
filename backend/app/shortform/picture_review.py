@@ -139,10 +139,9 @@ def prepare(session: Session, sf: models.Shortform) -> CheckJob | None:
     refused = providers.image_off_reason() or jobs._locked_spend_reason(session, providers.image_estimate_usd() * (1 + waiting))
     before = [(m, a.path) for m, a in sorted(jobs.live_assets(sf).items())
               if m != n and a.kind == models.SF_ASSET_GEN_IMAGE and a.status == models.SF_ASSET_DONE and a.path]
-    named = (scene.get("visual") or {}).get("hero")
     meta = check_of(sf, asset.id)
     return CheckJob(kind, sf.id, sf.owner_id, asset.id, _picture_of(sf, asset), jobs.draw_job(sf, asset, refused), refused, n,
-                    str(scene.get("text") or ""), before[:1] + before[1:][-1:], named if isinstance(named, str) else "",
+                    str(scene.get("text") or ""), before[:1] + before[1:][-1:], writer.hero_of(scene.get("visual")),
                     str(meta.get("fix") or ""), str(meta.get("why") or ""), topic=sf.topic)
 
 

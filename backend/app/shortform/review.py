@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 
 from app import models
 from app.ai import shortform as writer
+from app.ai import story as stories
 from app.clips.scenes import text_len, tidy_breaks
 from app.shortform import budget, factcheck, jobs, providers, states
 
@@ -107,8 +108,10 @@ def edit_scene_text(sf: models.Shortform, n: int, text: str) -> None:
         states.move(sf, models.SF_SCRIPT_REVIEW)  # 되돌리기: 승인 ②·③을 지운다
     sf.script_approved_at = None
     sf.final_approved_at = None
-    sf.scenes = scenes
+    before, sf.scenes = sf.scenes or [], scenes
     recheck(sf)
+    if stories.of(sf.research):
+        sf.research = {**sf.research, "story": stories.refresh_warnings(stories.of(sf.research), before, scenes)}
 
 
 def confirm(sf: models.Shortform, item_id: str, checked: bool = True, url: str = "") -> None:

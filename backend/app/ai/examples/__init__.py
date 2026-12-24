@@ -94,7 +94,8 @@ def script_block(topic: str) -> str:
     if not on("script"):
         return ""
     parts = []
-    for one in pick(topic, 2):
+    # 처음부터 든 주유기 편의 대본은 #142가 대본 지시문에 이미 넣었다(app/ai/story.py). 여기서는 기록한 편만 더한다
+    for one in [one for one in pick(topic, 2) if not one.built_in]:
         scenes = one.data.get("scenes") or []
         flow = one.data.get("flow") or []
         lines = [f"[본보기] 사용자가 좋다고 한 편 \"{_line(one.title, 60)}\"의 짜임. {RULE}"]
@@ -109,33 +110,51 @@ def script_block(topic: str) -> str:
 def leaked(topic: str, text: str, *known: str) -> list[str]:
     """이번 주제·조사에는 없는데 결과에 섞여 나온 본보기의 물건 낱말."""
     allowed, text = " ".join([topic, *known]).lower(), text.lower()
-    own = {str(word).lower() for one in pick(topic, 2) for word in one.data.get("own") or [] if len(str(word)) >= 2}
+    own = set()
+    for one in {item.key: item for item in [*pick(topic, 2), *built_in()]}.values():
+        words = {str(word).lower() for word in one.data.get("own") or [] if len(str(word)) >= 2}
+        if not any(word in topic.lower() for word in words):  # 본보기와 같은 물건 이야기면 옮겨 온 것이 아니다
+            own |= words
     return sorted(word for word in own if word in text and word not in allowed)
+
+
+LEAKED = "본보기의 물건이 옮겨 왔어요: {words}. 이번 주제의 물건으로만 쓰세요"
 
 
 def for_script(prompt: str, finish, fallback, topic: str, title: str, research: dict | None):
     """대본 지시문에 본보기를 붙이고, 본보기의 물건이 옮겨 온 첫 답은 한 번 다시 묻게 한다. (지시문, finish, fallback).
     다시 물은 답도 쓸 수 없으면 옮겨 온 첫 답이라도 쓴다(본보기 때문에 대본이 실패하지 않게)."""
-    block = script_block(topic)
-    if not block:
+    if not on("script"):
         return prompt, finish, fallback
-    first = []
+    block = script_block(topic)
+    known = (title, json.dumps(research or {}, ensure_ascii=False))
+    tries, first = [], []
 
     def checked(data):
-        made = finish(data)
-        words = [] if first else leaked(topic, _texts(made), title, json.dumps(research or {}, ensure_ascii=False))
-        if words:
-            from app.ai.shortform import ShapeError
+        """첫 답만 본다. 다른 까닭으로 다시 묻게 됐으면 그 까닭 뒤에 이 말도 붙인다(다시 묻기는 한 번뿐이다)."""
+        from app.ai.shortform import SceneFitError, ShapeError
 
+        tries.append(1)
+        if len(tries) > 1:
+            return finish(data)
+        try:
+            made = finish(data)
+        except (ShapeError, SceneFitError) as exc:
+            words = leaked(topic, json.dumps(data, ensure_ascii=False), *known)
+            if words:
+                raise type(exc)(f"{exc}; {LEAKED.format(words=', '.join(words))}") from exc
+            raise
+        words = leaked(topic, _texts(made), *known)
+        if words:
             first.append(made)
-            raise ShapeError(f"본보기의 물건이 옮겨 왔어요: {', '.join(words)}. 이번 주제의 물건으로만 쓰세요")
+            raise ShapeError(LEAKED.format(words=", ".join(words)))
         return made
 
     def either():
         found = fallback() if fallback is not None else None
         return found if found is not None else (first[0] if first else None)
 
-    return f"{prompt}\n\n{block}\n\n답은 위 [답 형식]의 JSON 하나만 합니다.", checked, either
+    return f"{prompt}\n\n{block}\n\n답은 위 [답 형식]의 JSON 하나만 합니다." if block else prompt, checked, either
 
 
 def _texts(made) -> str:
