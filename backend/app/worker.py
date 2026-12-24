@@ -552,7 +552,7 @@ def process_one() -> bool:
     """대기 글을 먼저, 없으면 맞춤법·표현 검토, 첨삭 대기 후기, 대기 모음, 대기 클립, 뮤즈가 준 숏폼 목소리 검사, 숏폼 움직임, 맨 끝에 숏폼 한 걸음을 처리한다.
     처리할 것이 없으면 False."""
     return (process_post() or process_proofread() or process_store_lookup() or process_review() or process_collection()
-            or process_clip() or process_narration() or process_motion() or process_shortform())
+            or process_clip() or process_narration() or process_motion() or process_shortform() or process_final_check())
 
 
 # ---------- 블로그 초안 맞춤법·표현 검토(docs/tasks/proofread.md) ----------
@@ -1520,6 +1520,17 @@ def process_shortform() -> bool:
     if claimed is None:
         return False
     return _run_guarded(_ShortformJob(*claimed))
+
+
+def process_final_check() -> bool:
+    """이미 저장한 숏폼 영상의 완성본 검수(이슈 #145). 다른 일이 없을 때만 하고, 여기서 난 오류로 다른 줄을 멈추지 않는다."""
+    from app.shortform import final_review
+
+    try:
+        return final_review.process_next(beat=lambda message: _Heartbeat(None, message))
+    except Exception:
+        logger.exception("shortform final check failed", extra={"stage": "shortform_final_check"})
+        return False
 
 
 def finish_collection_draft(draft: CollectionDraft, request: CollectionRequest) -> CollectionDraft:

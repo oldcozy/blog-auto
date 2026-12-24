@@ -18,6 +18,7 @@ import copy
 import hashlib
 import logging
 import shutil
+import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -33,7 +34,7 @@ from app.clips import scenes as clip_scenes
 from app.clips.style_explain import SLOW
 from app.config import get_settings
 from app.db import SessionLocal
-from app.shortform import after, budget, cards, factcheck, limits, look, pace, providers, sources, states, voice
+from app.shortform import after, budget, cards, factcheck, kept, limits, look, pace, providers, sources, states, voice
 from app.timeutil import now as _now
 
 logger = logging.getLogger("worker")
@@ -116,6 +117,34 @@ def _drain_files(session: Session, transaction) -> None:
             then()
 
 
+ORPHAN_SECONDS = 6 * 3600  # 이보다 오래된 것만 주인이 없는지 본다(지금 쓰는 중인 파일을 건드리지 않게)
+ORPHAN_EVERY = 3600.0  # 워커가 쉴 때마다가 아니라 이만큼에 한 번
+_last_orphans = float("-inf")
+
+
+def sweep_orphans(session: Session) -> int:
+    """처리 중 되돌리거나 워커가 죽어 아무도 가리키지 않는 완성 영상(video-*.mp4)과 빠르기를 맞춘 소리(voice/paced-*.m4a)를 지운다(#145).
+    지금 것·이전 대본들·[돌아가기 취소]가 쓰는 것(kept.in_use), 오래되지 않은 것, 숏폼 줄이 없는 폴더, 올린 원본과 그림은 건드리지 않는다."""
+    root = Path(get_settings().upload_dir)
+    old: dict[int, list[Path]] = {}
+    for path in [*(root / SHORTFORMS_DIR).glob("*/video-*.mp4"), *(root / SHORTFORMS_DIR).glob(f"*/{voice.FOLDER}/paced-*.m4a")]:
+        folder = path.relative_to(root / SHORTFORMS_DIR).parts[0]
+        try:
+            if folder.isdecimal() and _now().timestamp() - path.stat().st_mtime > ORPHAN_SECONDS:
+                old.setdefault(int(folder), []).append(path)
+        except OSError:
+            continue
+    removed = 0
+    for shortform_id, paths in old.items():
+        sf = session.get(models.Shortform, shortform_id, with_for_update=True, populate_existing=True)  # 보는 동안 바뀌지 않게
+        if sf is not None:
+            names = kept.unused(sf, [_relative(path) for path in paths])
+            unlink_files(names)
+            removed += len(names)
+        session.commit()
+    return removed
+
+
 def sweep_render_leftovers() -> int:
     """워커가 렌더 도중 죽어 남은 작업 폴더(work-*)와 덜 쓴 영상(video-*.mp4.part)을 지운다. 워커가 쉬는 때(복구)만 부른다.
     사용자가 올리는 중인 장면 조각(scene-*.part, API가 쓴다)은 건드리지 않는다."""
@@ -168,6 +197,7 @@ def live_assets(sf: models.Shortform) -> dict[int, models.ShortformAsset]:
 
 AFTER_REVEAL = "reveal"
 AFTER_FRONT = "front"
+AFTER_INSTEAD = "instead"  # [속 그림 다시]로 새로 만드는 줄: 새것이 될 때까지 옆에 둔 예전 뒤 그림의 id(#145)
 
 
 def live_afters(sf: models.Shortform) -> dict[int, models.ShortformAsset]:
@@ -183,6 +213,16 @@ def asset_meta(sf: models.Shortform, asset_id: int) -> dict:
 def put_asset_meta(sf: models.Shortform, asset_id: int, **values) -> None:
     options = dict(sf.options or {})
     options[ASSET_META_KEY] = {**dict(options.get(ASSET_META_KEY) or {}), str(asset_id): {**asset_meta(sf, asset_id), **values}}
+    sf.options = options
+
+
+def set_asset_meta(sf: models.Shortform, asset_id: int, meta: dict | None) -> None:
+    """그림 줄의 asset_meta를 통째로 바꾼다(None이면 지운다)."""
+    options = dict(sf.options or {})
+    found = {k: v for k, v in dict(options.get(ASSET_META_KEY) or {}).items() if k != str(asset_id)}
+    if meta is not None:
+        found[str(asset_id)] = meta
+    options[ASSET_META_KEY] = found
     sf.options = options
 
 
@@ -208,13 +248,44 @@ def drop_after(sf: models.Shortform, n: int) -> list[str]:
     for asset in sf.assets:
         if asset.scene_no == n and asset.kind == models.SF_ASSET_GEN_AFTER and asset.status != models.SF_ASSET_REJECTED:
             asset.status = models.SF_ASSET_REJECTED
-            if asset.path:
-                files.append(asset.path)
-                asset.path = ""
-            options = dict(sf.options or {})
-            options[ASSET_META_KEY] = {k: v for k, v in dict(options.get(ASSET_META_KEY) or {}).items() if k != str(asset.id)}
-            sf.options = options
+            files += _drop_file(sf, _set_aside(sf, asset)) + _drop_file(sf, asset)
     return files
+
+
+def _drop_file(sf: models.Shortform, asset: models.ShortformAsset | None) -> list[str]:
+    """버린 줄의 표시와 파일을 버린다(커밋 뒤 지울 파일). 이전 대본이나 [돌아가기 취소]가 쥐고 있으면 그대로 둔다."""
+    if asset is None or kept.holds(sf, asset.id):
+        return []
+    set_asset_meta(sf, asset.id, None)
+    path, asset.path = asset.path, ""
+    return [path] if path else []
+
+
+def _set_aside(sf: models.Shortform, row: models.ShortformAsset) -> models.ShortformAsset | None:
+    """새로 만드는 뒤 그림 줄 옆에 둔 예전 뒤 그림."""
+    before = asset_meta(sf, row.id).get(AFTER_INSTEAD)
+    return next((a for a in sf.assets if a.id == before and a.status == models.SF_ASSET_REJECTED and a.path), None) if before else None
+
+
+def set_aside_after(sf: models.Shortform, n: int) -> models.ShortformAsset | None:
+    """[속 그림 다시]: 다 된 뒤 그림을 새것이 될 때까지 옆에 둔다(줄만 버림, 파일·표시는 그대로). 없으면 None."""
+    row = live_afters(sf).get(n)
+    if row is None or row.status != models.SF_ASSET_DONE or not row.path or not after_fits(sf, row):
+        return None
+    row.status, row.error = models.SF_ASSET_REJECTED, ""
+    return row
+
+
+def put_back_after(sf: models.Shortform, row: models.ShortformAsset, reason: str = "") -> bool:
+    """새 뒤 그림을 만들지 못했거나 그만뒀다: 옆에 둔 예전 것이 있으면 그것으로 돌아간다(없으면 False)."""
+    before = _set_aside(sf, row)
+    if before is None:
+        return False
+    row.status = models.SF_ASSET_REJECTED
+    set_asset_meta(sf, row.id, None)
+    before.status = models.SF_ASSET_DONE
+    before.error = f"새로 만들지 못해 예전 속 그림을 그대로 뒀어요. {reason}" if reason else ""
+    return True
 
 
 def wanted_afters(sf: models.Shortform, drawing=()) -> list[int]:
@@ -480,6 +551,7 @@ def claim_next() -> tuple[int, str] | None:
 
 def recover(session: Session) -> None:
     """워커가 하다가 죽은 것을 대기로 되돌린다(app/worker.py recover_interrupted가 부른다)."""
+    global _last_orphans
     for working, queued in states.WORKING_TO_QUEUED.items():
         result = session.execute(update(models.Shortform).where(models.Shortform.status == working).values(status=queued))
         if result.rowcount:
@@ -488,7 +560,11 @@ def recover(session: Session) -> None:
                              .values(status=models.SF_ASSET_QUEUED))
     if result.rowcount:
         logger.info("requeued %d interrupted shortform asset(s)", result.rowcount)
+    session.commit()
     removed = sweep_render_leftovers()
+    if time.monotonic() - _last_orphans >= ORPHAN_EVERY:
+        _last_orphans = time.monotonic()
+        removed += sweep_orphans(session)
     if removed:
         logger.info("removed %d leftover shortform render file(s)", removed)
 
@@ -555,8 +631,17 @@ class ResearchStep(Step):
         return writer.research(data["topic"], data["title"], data["angle"])
 
     def save(self, session, sf, data, result):
-        sf.research = result
+        from app.shortform import rewrite
+
+        if rewrite.marker(sf):
+            rewrite.keep_research(sf, result)  # 새 대본이 다 될 때까지 지금 대본의 사실은 그대로(#145)
+        else:
+            sf.research = result
         self.done(sf, models.SF_SCRIPT_QUEUED)
+
+    def fail(self, session, sf, data, failure, message):
+        if not _keep_old_script(session, sf, message):
+            super().fail(session, sf, data, failure, message)
 
 
 def tidy_scenes(raw: list) -> list[dict]:
@@ -592,7 +677,7 @@ class ScriptStep(Step):
         from app.shortform import rewrite
 
         # 대본 모델에는 사실 목록만 준다(웹 근거 구절·주소는 writer.fact_lines가 빼고 넘긴다)
-        return {"topic": sf.topic, "title": sf.title, "angle": sf.angle, "research": sf.research or {},
+        return {"topic": sf.topic, "title": sf.title, "angle": sf.angle, "research": rewrite.research_of(sf),
                 "options": rewrite.writer_options(sf), "image_on": not providers.image_off_reason(),
                 "target_seconds": min(sf.target_seconds or limits.TARGET_SECONDS, limits.TARGET_SECONDS)}
 
@@ -886,14 +971,17 @@ class AssetsStep(Step):
         if not result.fit.ok:
             waiting = [a for a in live_afters(sf).values() if a.status == models.SF_ASSET_QUEUED] if result.blocked else []
             for row in [asset, *waiting]:  # 로그인·한도면 남은 뒤 그림도 부르지 않는다
-                row.status, row.error = models.SF_ASSET_FAILED, result.fit.reason
+                if not put_back_after(sf, row, result.fit.reason):
+                    row.status, row.error = models.SF_ASSET_FAILED, result.fit.reason
             return
         path = shortform_dir(sf.id) / f"scene-{asset.scene_no}-{asset.id}-after.png"
         path.write_bytes(result.fit.data)
-        files_after_commit(session, fresh=[_relative(path)])
+        # 새것이 됐다: [속 그림 다시]를 눌러 옆에 둔 예전 것은 이제 버린다
+        files_after_commit(session, stale=kept.unused(sf, _drop_file(sf, _set_aside(sf, asset))), fresh=[_relative(path)])
         asset.path, asset.status, asset.error = _relative(path), models.SF_ASSET_DONE, ""
         width, height = result.fit.size
-        put_asset_meta(sf, asset.id, width=width, height=height, fit=result.fit.measured)
+        meta = {k: v for k, v in asset_meta(sf, asset.id).items() if k != AFTER_INSTEAD}
+        set_asset_meta(sf, asset.id, {**meta, "width": width, "height": height, "fit": result.fit.measured})
 
     @staticmethod
     def _save_card(session, sf: models.Shortform, asset: models.ShortformAsset, result: providers.ImageResult, tag: str = "") -> None:
@@ -912,7 +1000,7 @@ class AssetsStep(Step):
         assets.card_file(sf, asset)
         asset.status = models.SF_ASSET_DONE
         asset.error = ""
-        files_after_commit(session, stale=[old] if old and old != asset.path else [],
+        files_after_commit(session, stale=kept.unused(sf, [old]) if old != asset.path else [],
                            fresh=[_relative(background)] + ([asset.path] if asset.path else []))
 
     def fail(self, session, sf, data: AssetJob | None, failure, message):
@@ -940,7 +1028,7 @@ class AssetsStep(Step):
             asset.provider = asset.provider or "sseobom"
             asset.status = models.SF_ASSET_DONE
             asset.error = message
-        elif asset is not None and asset.status == models.SF_ASSET_WORKING:
+        elif asset is not None and asset.status == models.SF_ASSET_WORKING and not put_back_after(sf, asset, message):
             asset.status = models.SF_ASSET_FAILED
             asset.error = message
         self._after(sf)
@@ -1022,6 +1110,7 @@ class VoiceJob:
     output: str = ""  # 뽑은 소리를 둘 곳(업로드 폴더 기준)
     owner_id: int | None = None
     clips: dict = field(default_factory=dict)  # 장면 번호 → 영상 조각 길이(목소리 없이 만들 때 장면 길이)
+    unpaced: pace.Source | None = None  # 빠르기를 맞춘 적이 없는, 이미 꽂은 목소리(이 기능 전에 받은 것, #145)
     texts: list = field(default_factory=list)  # 장면 대본과 고른 빠르기(올린 목소리 빠르기 맞추기, 이슈 #147)
     speed: str = "normal"
     steady: bool = False
@@ -1091,13 +1180,17 @@ class VoiceStep(Step):
             return VoiceJob(mode, text, "올린 목소리 파일이 없어요. 다시 올려 주세요." if missing else "",
                             source, voice.output_for(source), owner_id=owner, texts=voice.texts(sf.scenes), speed=pace.speed_of(sf),
                             steady=bool(voice_options(sf).get("with_sound")))
-        return VoiceJob(mode, text, "" if sf.voice_path else "목소리 파일을 먼저 올려 주세요.", owner_id=owner)
+        tuned = voice_options(sf).get(pace.RAW) or voice_options(sf).get(pace.INFO)
+        return VoiceJob(mode, text, "" if sf.voice_path else "목소리 파일을 먼저 올려 주세요.", owner_id=owner,
+                        unpaced=None if tuned else pace.source_of(sf, pace.speed_of(sf)))
 
     def call(self, data: VoiceJob):
         if data.refused:
             raise StepRefused(data.refused)
         if data.mode == VOICE_AI:
             return providers.make_voice(data.text)
+        if data.unpaced is not None:
+            return self._pace_once(data.unpaced)
         if not data.source:
             return None  # 목소리 없음, 또는 이미 처리한 목소리(맞추기만)
         root = Path(get_settings().upload_dir)
@@ -1116,6 +1209,22 @@ class VoiceStep(Step):
                            extra={"stage": "shortform_voice"})
             return VoiceFile(data.output, result.seconds, result.words, result.note)
         return VoiceFile(path, made.seconds, made.words, result.note, raw, made.info)
+
+    @staticmethod
+    def _pace_once(source: pace.Source) -> VoiceFile | None:
+        """이 기능 전에 꽂은 목소리도 처음 한 번은 고른 빠르기(안 골랐으면 보통)로 맞춘다(#145). 못 맞추면 지금 소리 그대로."""
+        try:
+            path, made = pace.make(source, {"stage": "shortform_voice"})
+        except Exception as exc:
+            logger.warning(f"shortform voice pace skipped: {exc}", exc_info=not isinstance(exc, pace.PaceError),
+                           extra={"stage": "shortform_voice"})
+            return None
+        return VoiceFile(path, made.seconds, made.words, "", {"path": source.path, "seconds": source.seconds, "words": source.words}, made.info)
+
+    def discard(self, data, result) -> None:
+        """그사이 되돌리거나 그만둬 결과를 버린다: 새로 만든 소리를 지운다(올린 원본과 쓰던 목소리는 그대로, #145)."""
+        if isinstance(result, VoiceFile):
+            unlink_files([name for name in (result.path, data.output) if name])
 
     def paid(self, data, result):
         return result if isinstance(result, providers.VoiceResult) else None
@@ -1154,19 +1263,27 @@ class VoiceStep(Step):
             # 쓴 돈(ai_usage·cost_usd)은 호출이 끝나자마자 워커가 charge로 적었다
         elif isinstance(result, VoiceFile):
             fresh.append(result.path)
-            stale += [sf.voice_path, data.source, pace.raw_path(options)]  # 예전 소리와 올린 원본(소리만 남김)
+            first = data.unpaced is not None  # 꽂아 둔 소리를 맞춘 것: 그 소리가 원본이 되어 남는다
+            if not first:
+                stale += [sf.voice_path, data.source, pace.raw_path(options)]  # 예전 소리와 올린 원본(소리만 남김)
             for key, value in ((pace.RAW, result.raw), (pace.INFO, result.pace)):
                 options.pop(key, None)
                 if value:
                     options[key] = value
-            if result.raw:
+            if result.raw and not first:
                 fresh.append(result.raw["path"])
+            warned = first and options.get("warned") == sf.voice_path  # 이미 본 '대본과 달라요' 경고를 빠르기 때문에 또 띄우지 않는다
             sf.voice_path, sf.voice_seconds, sf.voice_words = result.path, result.seconds, result.words
             options.pop("source", None)
-            options.pop("warned", None)
-            options.pop("warned_script", None)
-            options["heard_note"] = result.note  # 처리 때 알림(인식기 없음 등). 다시 맞출 때도 그대로 보인다
-        files_after_commit(session, stale=[r for r in stale if r and r != sf.voice_path], fresh=fresh)
+            if warned:
+                options["warned"] = result.path
+            else:
+                options.pop("warned", None)
+                options.pop("warned_script", None)
+            if not first:
+                options["heard_note"] = result.note  # 처리 때 알림(인식기 없음 등). 다시 맞출 때도 그대로 보인다
+        _set_voice_options(sf, dict(options))  # 새 원본(raw)까지 적은 뒤에 거른다. 아래에서 options를 더 고치므로 사본을 넣는다
+        files_after_commit(session, stale=kept.unused(sf, stale), fresh=fresh)
         fit = voice.timing(sf.scenes, sf.voice_words, sf.voice_seconds)
         sf.scenes = voice.with_seconds(sf.scenes, fit.seconds)
         warning = voice.mismatch(fit, sf.voice_words)
@@ -1200,7 +1317,6 @@ class VoiceStep(Step):
             if data.output:
                 unlink_files([data.output])
             if isinstance(failure, VoiceFileError) or not (root / data.source).is_file():
-                unlink_files([data.source])
                 options = voice_options(sf)
                 if options.get("source") == data.source:
                     options.pop("source", None)
@@ -1209,6 +1325,7 @@ class VoiceStep(Step):
                     if muse_id:  # 받은 목소리 판의 소리를 못 썼다: 저절로 다시 꽂지 않는다(narration.reuse)
                         options[VOICE_REMOVED_KEY] = muse_id
                     _set_voice_options(sf, options)
+                unlink_files(kept.unused(sf, [data.source]))
         super().fail(session, sf, data, failure, message)
 
 
@@ -1292,7 +1409,7 @@ class RenderStep(Step):
         missing = missing_pictures(sf)
         if missing:
             raise StepRefused(f"그림·영상이 없는 장면이 있어요: {', '.join(map(str, missing))}")
-        from app.shortform import assets, motion
+        from app.shortform import assets
 
         live = live_assets(sf)
         for asset in live.values():  # 승인 ② 때 그리지 못한 글자 카드는 여기서 한 번 더
@@ -1303,6 +1420,14 @@ class RenderStep(Step):
             session.commit()
             raise StepRefused(f"글자 카드를 그리지 못했어요: {', '.join(map(str, blank))}번 장면. 서버 글꼴을 확인해 주세요")
         session.commit()  # 다시 그린 카드 path를 남긴다
+        return self.job_of(session, sf)
+
+    @staticmethod
+    def job_of(session: Session, sf: models.Shortform) -> RenderJob:
+        """지금 대본·그림·목소리로 만들 영상의 입력(완성본 검수도 같은 것을 본다)."""
+        from app.shortform import assets, motion
+
+        live = live_assets(sf)
         visuals = {}
         for n, asset in live.items():
             if asset.kind == models.SF_ASSET_CARD:
@@ -1316,25 +1441,17 @@ class RenderStep(Step):
                          recipes=motion.finished_recipes(session, sf), sound=sound_options(sf), remix=remix_of(sf))
 
     def call(self, data: RenderJob):
-        made = render_video(data)
-        if not data.remix:
-            from app.shortform import final_review
-
-            checked = final_review.run(data, made[0])  # 완성본 검수(이슈 #147). 소리만 바꾼 영상은 화면이 같아 다시 보지 않는다
-            if checked is not None:
-                made.checked = checked
-        return made
+        return render_video(data)  # 완성본 검수는 영상을 저장해 보인 뒤에 따로 한다(final_review.process_next, #145)
 
     def save(self, session, sf, data, result):
+        from app.shortform import final_review, undo
+
         old = sf.video_path
         sf.video_path, sf.video_seconds = result
         sounds = getattr(result, "sound", None) or {}
         if sounds:
             put_sound(sf, remix=None, **sounds)
-        if not getattr(data, "remix", ""):
-            others = {k: v for k, v in (getattr(sf, "options", None) or {}).items() if k != "final_review"}
-            checked = getattr(result, "checked", None)
-            sf.options = {**others, "final_review": checked} if checked else others
+        final_review.mark(sf, remix=bool(getattr(data, "remix", "")))
         annotations = getattr(result, "annotations", None) or {}
         if annotations:  # 새로 정한 주석 계획을 장면 데이터에 남겨 다시 만들 때 쓴다(이슈 #91)
             sf.scenes = [
@@ -1348,7 +1465,9 @@ class RenderStep(Step):
         from app.shortform import motion
 
         expired = muse.expire_shortform_voice(session, sf)
-        files_after_commit(session, stale=[old] if old and old != sf.video_path else [], fresh=[sf.video_path],
+        # 새 영상이 저장되는 이때 예전 영상과 [돌아가기 취소]가 쥐고 있던 예전 그림·목소리를 놓는다(#145)
+        stale = [*undo.release(sf), *([old] if old != sf.video_path else [])]
+        files_after_commit(session, stale=kept.unused(sf, stale), fresh=[sf.video_path],
                            then=(lambda: muse.remove_request_disk(expired)) if expired else None)
         if not getattr(data, "remix", ""):
             motion.rendered(session, sf, list(getattr(result, "dropped", None) or []))
@@ -1356,7 +1475,10 @@ class RenderStep(Step):
 
     def fail(self, session, sf, data, failure, message):
         if remix_of(sf) and (Path(get_settings().upload_dir) / sf.video_path).is_file():
+            from app.shortform import undo
+
             put_sound(sf, remix=None)  # 소리만 바꾸다 실패: 예전 영상은 멀쩡하니 영상 확인으로 돌아간다
+            files_after_commit(session, stale=undo.release(sf))
             states.move(sf, models.SF_FINAL_REVIEW)
             sf.error = f"소리를 바꾸지 못해 예전 영상 그대로예요. {message}"
             return

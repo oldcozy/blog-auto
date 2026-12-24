@@ -1,8 +1,13 @@
 """완성본 검수(이슈 #147): 영상이 다 되면 1초 간격 그림과 자막 시간표를 Claude가 보고 글과 화면이 어긋난 장면을 최대 3개 알린다.
 
 알리기만 한다(저절로 다시 만들지 않는다). 화면의 [이 장면 다시]가 기존 다시 그리기로 이어진다. 결과는 options["final_review"]에 두고, 새 영상이
-나오면 새로 본다. 소리만 다시 섞은 영상은 화면이 같으니 앞의 결과를 그대로 둔다. 보지 못해도 영상은 그대로 완성이다."""
+나오면 새로 본다. 소리만 다시 섞은 영상은 화면이 같으니 앞의 결과를 그대로 둔다. 보지 못해도 영상은 그대로 완성이다.
 
+영상을 늦추지 않는다(#145): 영상 걸음(jobs.RenderStep)은 영상을 먼저 저장해 보이고 볼 것만 적어 둔다(mark, options["final_check"]). 검수는 그 뒤
+워커의 따로 된 일(process_next)이다. 보다가 워커가 죽어도 영상은 남고, 다시 켜지면 한 번 더 본다(TRIES_MAX번까지). 보는 사이 돌아가거나
+새 영상이 나오면 결과를 버린다."""
+
+import contextlib
 import io
 import logging
 import shutil
@@ -11,17 +16,22 @@ import time
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
+from sqlalchemy import select, update
+from sqlalchemy.orm import Session
 
 from app import models
 from app.ai import picture_check as critic
 from app.clips import media
 from app.clips import render as clip_render
 from app.config import get_settings
+from app.db import SessionLocal
 from app.shortform import opening, picture_review, sound
 
 logger = logging.getLogger("worker")
 
 KEY = "final_review"
+TODO_KEY = "final_check"  # options: 아직 보지 않은 영상 {video, tries}
+TRIES_MAX = 2
 CELL = (216, 384)
 COLUMNS, ROWS = 5, 4  # 한 장에 20초. 60초면 세 장
 
@@ -108,7 +118,69 @@ def run(data, relative: str, ask=None) -> dict | None:
     return {"items": items, "checked": True, "opening": first}
 
 
+def mark(sf: models.Shortform, remix: bool = False) -> None:
+    """새 영상(sf.video_path)을 저장하는 커밋에서 부른다: 예전 결과를 지우고 볼 것으로 적는다. 소리만 다시 섞었으면 화면이 같아 결과를 두고,
+    아직 못 본 것이었으면 새 파일을 보게 한다."""
+    options = dict(sf.options or {})
+    waiting = options.pop(TODO_KEY, None)
+    if not remix:
+        options.pop(KEY, None)
+    if waiting if remix else picture_review.on():
+        options[TODO_KEY] = {"video": sf.video_path, "tries": 0}
+    sf.options = options
+
+
+def _pending(sf: models.Shortform) -> dict:
+    found = (sf.options or {}).get(TODO_KEY)
+    return found if isinstance(found, dict) and found.get("video") and found["video"] == sf.video_path else {}
+
+
+def _write(session: Session, sf: models.Shortform, **values) -> None:
+    """options만 고친다(None이면 지운다). 덮어쓰기 방지 시각은 그대로: 검수 때문에 사람이 누른 것이 409가 되지 않게."""
+    options = {k: v for k, v in {**(sf.options or {}), **values}.items() if v is not None}
+    session.execute(update(models.Shortform).where(models.Shortform.id == sf.id)
+                    .values(options=options, updated_at=models.Shortform.updated_at).execution_options(synchronize_session=False))
+    session.commit()
+
+
+def process_next(beat=None, ask=None) -> bool:
+    """아직 보지 않은 완성 영상 하나를 본다. 볼 것이 없으면 False. beat(문구)는 부르는 동안 켜 둘 심장박동, ask는 시험용."""
+    from app.shortform import jobs
+
+    with SessionLocal() as session:
+        found = session.scalars(select(models.Shortform.id).where(
+            models.Shortform.status == models.SF_FINAL_REVIEW, models.Shortform.options[(TODO_KEY, "video")].as_string().is_not(None))
+            .order_by(models.Shortform.id).limit(1)).first()
+        sf = session.get(models.Shortform, found, with_for_update=True, populate_existing=True) if found else None
+        if sf is None or sf.status != models.SF_FINAL_REVIEW:
+            session.commit()
+            return False
+        todo = _pending(sf)
+        if not todo or int(todo.get("tries") or 0) >= TRIES_MAX or not picture_review.on():
+            _write(session, sf, **{TODO_KEY: None})
+            return True
+        relative = todo["video"]
+        data = jobs.RenderStep.job_of(session, sf)
+        _write(session, sf, **{TODO_KEY: {**todo, "tries": int(todo.get("tries") or 0) + 1}})  # 보다가 죽어도 끝없이 되풀이하지 않게
+    with beat(f"숏폼 {data.shortform_id} 완성 영상 검수 중") if beat else contextlib.nullcontext():
+        checked = run(data, relative, ask)
+    with SessionLocal() as session:
+        sf = session.get(models.Shortform, data.shortform_id, with_for_update=True, populate_existing=True)
+        if sf is not None and _pending(sf):
+            keep = checked if sf.status == models.SF_FINAL_REVIEW else None
+            _write(session, sf, **{TODO_KEY: None if keep else (sf.options or {}).get(TODO_KEY), **({KEY: keep} if keep else {})})
+        else:
+            session.commit()
+            logger.info("shortform changed while checking the final video, result dropped",
+                        extra={"job_id": f"shortform-{data.shortform_id}", "stage": "shortform_final_check"})
+    return True
+
+
 def view(sf: models.Shortform) -> dict | None:
-    """영상 확인에서 보일 것. 지금 영상의 결과가 아니면 None."""
+    """영상 확인에서 보일 것. 지금 영상의 결과가 아니면 None. 아직 보는 중이면 checking."""
+    if not sf.video_path or sf.status != models.SF_FINAL_REVIEW:
+        return None
     found = (sf.options or {}).get(KEY)
-    return dict(found) if isinstance(found, dict) and sf.video_path and sf.status == models.SF_FINAL_REVIEW else None
+    if _pending(sf):
+        return {"items": [], "checked": False, "opening": None, "checking": True}
+    return dict(found) if isinstance(found, dict) else None

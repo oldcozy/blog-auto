@@ -242,7 +242,7 @@ def test_previous_script_keeps_its_voice_files(episode):
         with SessionLocal() as session:
             sf = session.get(models.Shortform, episode)
             shared, raw = sf.voice_path, sf.options["voice"]["raw"]["path"]
-            sf.options = {**sf.options, rewrite.PREVIOUS_KEY: {"scenes": sf.scenes, "voice": rewrite._voice_now(sf)}}
+            sf.options = {**sf.options, rewrite.PREVIOUS_KEY: {"scenes": sf.scenes, "voice": rewrite.voice_now(sf)}}
             session.commit()
         client.post(f"/api/shortforms/{episode}/voice/pace", json={"speed": "fast"})
     root = Path(get_settings().upload_dir)
@@ -250,8 +250,8 @@ def test_previous_script_keeps_its_voice_files(episode):
     with SessionLocal() as session:
         sf = session.get(models.Shortform, episode)
         assert rewrite.drop_previous(sf) == [shared]  # 원본은 지금 목소리가 아직 쓴다
-        sf.options = {**sf.options, rewrite.PREVIOUS_KEY: {"scenes": sf.scenes, "voice": rewrite._voice_now(sf)}}
-        rewrite._clear_voice(sf)
+        sf.options = {**sf.options, rewrite.PREVIOUS_KEY: {"scenes": sf.scenes, "voice": rewrite.voice_now(sf)}}
+        rewrite.clear_voice(sf)
         assert raw in rewrite.drop_previous(sf)
         session.rollback()
 

@@ -204,9 +204,9 @@ def _fake_render(monkeypatch, before=None):
     return made
 
 
-def _render_none(client: TestClient, sf: dict) -> dict:
+def _render_none(client: TestClient, sf: dict, **body) -> dict:
     """목소리 없이 [영상 만들기] → 목소리 걸음 → 영상 걸음까지."""
-    sf = _act(client, sf, "render", voice_mode="none")
+    sf = _act(client, sf, "render", voice_mode="none", **body)
     return sf
 
 
@@ -456,7 +456,8 @@ def test_rerender_removes_old_video_after_commit_and_keeps_it_on_failure(client,
     assert _row(sf["id"]).video_path == first
 
     sf = _act(client, _get(client, sf["id"]), "back", to="voice")
-    sf = _render_none(client, sf)
+    assert sf["has_video"] and sf["old_video"] and (_root() / first).is_file()  # 새 영상이 나올 때까지 예전 영상으로 둔다(#145)
+    sf = _render_none(client, sf, again=True)
     assert _run(sf["id"]) == models.SF_FINAL_REVIEW
     second = made[-1]
     assert _row(sf["id"]).video_path == second and (_root() / second).is_file()
@@ -464,14 +465,14 @@ def test_rerender_removes_old_video_after_commit_and_keeps_it_on_failure(client,
 
     _fake_render(monkeypatch, before=lambda: fail_commit.update(armed=True))
     sf = _act(client, _get(client, sf["id"]), "back", to="voice")
-    _render_none(client, sf)
+    _render_none(client, sf, again=True)
     assert _run(sf["id"]) == models.SF_VOICE_WAIT
     row = _row(sf["id"])
     assert row.video_path == second and (_root() / second).is_file()  # 커밋이 실패하면 예전 영상은 그대로
     assert [p.name for p in jobs.shortform_dir(sf["id"]).glob("video-*")] == [Path(second).name]  # 새 영상은 지웠다
 
 
-def test_changing_picture_in_final_review_removes_old_video_after_commit(client, monkeypatch):
+def test_changing_picture_in_final_review_keeps_old_video_until_the_new_one(client, monkeypatch):
     made = _fake_render(monkeypatch)
     sf = _render_none(client, _to_voice_wait(client))
     assert _run(sf["id"]) == models.SF_FINAL_REVIEW
@@ -479,8 +480,11 @@ def test_changing_picture_in_final_review_removes_old_video_after_commit(client,
     sf = _get(client, sf["id"])
     response = client.post(f"/api/shortforms/{sf['id']}/scenes/1/card", json={"base_updated_at": sf["updated_at"]})
     assert response.status_code == 200, response.text
-    assert response.json()["status"] == models.SF_VOICE_WAIT
-    assert not (_root() / made[-1]).exists()
+    assert response.json()["status"] == models.SF_VOICE_WAIT and response.json()["old_video"]
+    assert (_root() / made[-1]).is_file()
+    _render_none(client, _get(client, sf["id"]))
+    assert _run(sf["id"]) == models.SF_FINAL_REVIEW
+    assert (_root() / made[-1]).is_file() and not (_root() / made[-2]).exists()
 
 
 # ---------- ④ 실패 때 원본 ----------

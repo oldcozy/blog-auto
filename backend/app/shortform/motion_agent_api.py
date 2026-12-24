@@ -166,7 +166,7 @@ def _problem(kind: str, path: Path, seconds: float) -> str:
     return ""
 
 
-def _keep(job_id: int, token: str, kind: str, part: Path, seconds: float) -> str:
+def _keep(job_id: int, token: str, kind: str, part: Path, seconds: float, skipped: tuple[str, ...] = ()) -> str:
     """검사한 뒤 제 이름으로 바꿔 장면에 붙인다. 붙지 않으면 파일을 지운다."""
     problem = _problem(kind, part, seconds)
     if problem:
@@ -179,7 +179,7 @@ def _keep(job_id: int, token: str, kind: str, part: Path, seconds: float) -> str
     relative = path.relative_to(motion.absolute("")).as_posix()
     try:
         with SessionLocal() as session:
-            outcome = motion.accept(session, job_id, token, relative)
+            outcome = motion.accept(session, job_id, token, relative, skipped)
     except BaseException:
         path.unlink(missing_ok=True)
         raise
@@ -190,8 +190,9 @@ def _keep(job_id: int, token: str, kind: str, part: Path, seconds: float) -> str
 
 @router.post("/result/{job_id}")
 async def result(job_id: int, request: Request, x_claim_token: str = Header(default=""),
-                 x_content_sha256: str = Header(default="")) -> dict:
-    """결과 파일 그대로(preview jpg, final mp4). 같은 결과를 두 번 보내도 한 번만 붙인다."""
+                 x_content_sha256: str = Header(default=""), x_skipped_effects: str = Header(default="")) -> dict:
+    """결과 파일 그대로(preview jpg, final mp4). 같은 결과를 두 번 보내도 한 번만 붙인다. x-skipped-effects는 그 그림에서 할 수 없어
+    건너뛴 효과 이름들(쉼표, 예전 프로그램은 보내지 않는다)."""
     expected = await run_in_threadpool(_expected, job_id, x_claim_token)
     if expected == "again":
         return {"accepted": True}
@@ -215,7 +216,8 @@ async def result(job_id: int, request: Request, x_claim_token: str = Header(defa
     except BaseException:
         part.unlink(missing_ok=True)
         raise
-    outcome = await run_in_threadpool(_keep, job_id, x_claim_token, kind, part, seconds)
+    outcome = await run_in_threadpool(_keep, job_id, x_claim_token, kind, part, seconds,
+                                      tuple(name.strip() for name in x_skipped_effects[:200].split(",") if name.strip()))
     if outcome in ("accepted", "again"):
         return {"accepted": True}
     if outcome == "stale":

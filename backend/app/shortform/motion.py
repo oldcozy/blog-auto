@@ -349,6 +349,7 @@ def begin(session: Session, sf: models.Shortform, only: set[int] | None = None) 
     kept: dict[tuple[str, bool], models.ShortformMotion] = {}  # (그림, 카드인지) → 가장 최근에 끝난(또는 뺀) 줄
     last: dict[tuple[str, bool], models.ShortformMotion] = {}
     newest: dict[tuple[str, bool], models.ShortformMotion] = {}  # (앞 그림, 카드인지) → 가장 최근 줄(뒤 그림이 무엇이었든)
+    shut: dict[tuple[str, bool], models.ShortformMotion] = {}  # (앞 그림, 카드인지) → 뒤 그림이 있었지만 드러내지 않은 가장 최근의 끝난 줄
     reveals = _engine(session) >= recipes.SINCE["reveal"]
     session.flush()
     for row in session.scalars(select(M.ShortformMotion).where(M.ShortformMotion.shortform_id == sf.id)
@@ -357,6 +358,8 @@ def begin(session: Session, sf: models.Shortform, only: set[int] | None = None) 
         newest.setdefault((front_of(row), row.card), row)
         if row.status in (M.MOTION_DONE, M.MOTION_OFF):
             kept.setdefault((row.source_path, row.card), row)
+        if row.status == M.MOTION_DONE and "|" in row.source_path and not _opens(row.recipe):
+            shut.setdefault((front_of(row), row.card), row)
     run = M.ShortformMotionRun(shortform_id=sf.id, started_at=now())
     session.add(run)
     session.flush()
@@ -375,6 +378,8 @@ def begin(session: Session, sf: models.Shortform, only: set[int] | None = None) 
         old, before = kept.get((source, card)), newest.get((front, card))
         if old is None and before is not None and before.status == M.MOTION_OFF:
             old = before  # 뒤 그림이 바뀌거나 없어져도 사용자가 뺀 장면은 뺀 채로
+        elif old is None and (front, card) in shut:
+            old = shut[front, card]  # 뒤 그림을 두고도 쓰지 않은 움직임: 뒤 그림이 바뀌거나 빠져도 화면은 같다(finished_scenes의 same과 같은 기준, #145)
         elif old is None and (not alive or (only is not None and n not in only)) and (front, card) in kept:
             source, old = front, kept[front, card]  # 뒤 그림이 새로 생겼지만 지금 다시 만들 수 없음: 앞 그림만으로 만든 것을 쓴다
         row = M.ShortformMotion(run_id=run.id, shortform_id=sf.id, scene_no=n, source_path=source, card=card, seconds=seconds,
@@ -553,8 +558,10 @@ def renew(session: Session, job_id: int, token: str) -> bool:
     return row is not None
 
 
-def accept(session: Session, job_id: int, token: str, relative: str) -> str:
-    """받은 파일(업로드 폴더 기준)을 장면에 붙인다: "accepted" | "again"(이미 받은 결과) | "stale"(버림). 파일 지우기는 부르는 쪽이."""
+def accept(session: Session, job_id: int, token: str, relative: str, skipped: tuple[str, ...] = ()) -> str:
+    """받은 파일(업로드 폴더 기준)을 장면에 붙인다: "accepted" | "again"(이미 받은 결과) | "stale"(버림). 파일 지우기는 부르는 쪽이.
+    skipped는 프로그램이 그 그림에서는 할 수 없어 건너뛴 효과. 최종 장면이면 레시피에서도 빼서 화면이 "속이 드러남"이라고 하지 않고,
+    소리도 그 순간에 맞추지 않는다(#145)."""
     done = session.scalar(select(M.ShortformMotion.done_token).where(M.ShortformMotion.id == job_id))
     if token and done == token:
         session.commit()
@@ -570,6 +577,9 @@ def accept(session: Session, job_id: int, token: str, relative: str) -> str:
         row.status, row.path, row.final_seconds = M.MOTION_DONE, relative, took
         if row.level != M.MOTION_LEVEL_CAMERA and row.error != SOSO_NOTE:
             row.error = FRONT_NOTE if row.level == M.MOTION_LEVEL_FRONT else ""
+        if "reveal" in skipped and _opens(row.recipe):
+            recipe = {**row.recipe, "effects": [e for e in row.recipe["effects"] if e.get("type") != "reveal"]}
+            row.recipe, row.recipe_hash, row.error = recipe, recipes.recipe_hash(recipe), SKIPPED_NOTE
     row.done_token, row.tries = token, 0
     _release(row)
     _settle(session, session.get(M.ShortformMotionRun, row.run_id))
@@ -617,8 +627,26 @@ def _pick(session: Session) -> tuple[str, int, list[int]] | None:
         if reviews and (len(reviews) >= writer.BATCH
                         or not any(row.status in (M.MOTION_PREVIEW_QUEUED, M.MOTION_PREVIEW_RUNNING) for row in rows)
                         or max((now() - as_utc(row.updated_at)).total_seconds() for row in reviews) > REVIEW_WAIT_SECONDS):
-            return "review", run.id, [row.id for row in reviews[: writer.BATCH]]
+            return "review", run.id, [row.id for row in _review_batch(reviews)]
     return None
+
+
+AFTER_BATCH = 2
+_after_slow = False  # 뒤 그림이 든 묶음의 채점이 제한 시간에 가까웠는가(워커를 다시 켜면 다시 잰다)
+
+
+def _review_batch(reviews: list[models.ShortformMotion]) -> list[models.ShortformMotion]:
+    """한 번에 채점할 장면들. 뒤 그림이 있는 장면은 그림이 일곱 장이라, 그런 묶음이 제한 시간에 가까웠던 뒤로는 둘씩 나눠 묻는다(#145)."""
+    batch = reviews[: writer.BATCH]
+    return batch[:AFTER_BATCH] if _after_slow and any(after_of(row) for row in batch) else batch
+
+
+def _time_review(items: list, took: float) -> None:
+    global _after_slow
+    if any(item.after is not None for item in items) and len(items) > AFTER_BATCH and took >= writer.TIMEOUT * 0.7:
+        _after_slow = True
+        logger.warning(f"motion review with after pictures took {took:.0f}s, asking {AFTER_BATCH} scenes at a time from now on",
+                       extra={"stage": "shortform_motion"})
 
 
 def _words(text: str) -> set[str]:
@@ -681,6 +709,7 @@ def _judge(session: Session, row: models.ShortformMotion, result: dict) -> None:
 
 
 GAVE_UP_NOTE = "세 번 고쳐도 자연스럽지 않아 입체감·카메라만 넣었어요"
+SKIPPED_NOTE = "앞뒤 그림이 다른 곳을 찾지 못해 속은 드러나지 않았어요"
 SOSO_NOTE = "조금 아쉬운 곳이 있어요"  # 세 번 다 통과하지 못해 가장 나은 것(SCORE_PASS 이상)을 쓴 장면
 
 
@@ -737,6 +766,8 @@ def process_next(ask=None, beat=None) -> bool:
     except Exception as exc:  # 어떤 오류든 대기열을 멈추지 않는다
         failure = exc
         logger.warning(f"motion {kind} call failed: {type(exc).__name__}: {exc}", extra=log)
+    if kind == "review":
+        _time_review(items, time.monotonic() - started)
     _save(kind, run_id, shortform_id, [item.n for item in items], results, failure)
     logger.info(f"motion {kind} for scenes {[item.n for item in items]} in {time.monotonic() - started:.0f}s", extra=log)
     return True
@@ -883,6 +914,33 @@ def drop_files(session: Session, sf: models.Shortform) -> list[str]:
     return sorted(old - {""})
 
 
+def mark(session: Session, sf: models.Shortform) -> dict:
+    """[돌아가기 취소]가 되살릴 움직임: 마지막 걸음과 그 장면들의 상태(다시 만들기·빼기를 누르기 전, undo.keep). 장면 영상은 새 영상이
+    저장될 때까지 남아 있다(rendered)."""
+    run = latest_run(session, sf.id)
+    if run is None:
+        return {}
+    return {"run": run.id, "rows": {str(row.id): [row.status, row.error] for row in rows_of(session, run.id)}}
+
+
+def unmark(session: Session, sf: models.Shortform, found: dict) -> list[str]:
+    """mark 때로: 그 뒤에 연 걸음을 지우고(늦은 결과는 버려진다) 바꾼 장면 상태를 되돌린다. 커밋한 뒤 지울 파일을 돌려준다."""
+    since = int(found.get("run") or 0)
+    states_then, keep, stale = found.get("rows") or {}, set(), set()
+    for row in session.scalars(select(M.ShortformMotion).where(M.ShortformMotion.shortform_id == sf.id)
+                               .execution_options(populate_existing=True)):
+        if row.run_id > since:
+            stale |= {row.path, row.preview_path}
+            continue
+        if str(row.id) in states_then:
+            row.status, row.error = states_then[str(row.id)]
+        keep |= {row.path, row.preview_path}
+    session.flush()
+    session.execute(delete(M.ShortformMotion).where(M.ShortformMotion.shortform_id == sf.id, M.ShortformMotion.run_id > since))
+    session.execute(delete(M.ShortformMotionRun).where(M.ShortformMotionRun.shortform_id == sf.id, M.ShortformMotionRun.id > since))
+    return sorted(stale - keep - {""})
+
+
 def forget_shortform(session: Session, shortform_id: int) -> None:
     """숏폼을 지울 때 움직임 줄도 지운다(Postgres는 외래 키가 지우지만 SQLite는 아니다). 파일은 숏폼 폴더째 지워진다."""
     session.execute(delete(M.ShortformMotion).where(M.ShortformMotion.shortform_id == shortform_id))
@@ -1001,7 +1059,7 @@ _STEP_LABELS = {
 
 
 def _scene_view(row: models.ShortformMotion) -> dict:
-    told = row.status == M.MOTION_FAILED or (row.status == M.MOTION_DONE and (row.level == M.MOTION_LEVEL_CAMERA or row.error in (SOSO_NOTE, FRONT_NOTE)))
+    told = row.status == M.MOTION_FAILED or (row.status == M.MOTION_DONE and (row.level == M.MOTION_LEVEL_CAMERA or row.error in (SOSO_NOTE, FRONT_NOTE, SKIPPED_NOTE)))
     if row.status == M.MOTION_DONE:
         effects = writer.labels(row.recipe)
         label = " · ".join(effects) if effects else "입체감·카메라만"

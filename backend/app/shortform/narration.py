@@ -46,7 +46,7 @@ from app.clips import scenes as clip_scenes
 from app.clips import voice as clip_voice
 from app.config import get_settings
 from app.db import SessionLocal
-from app.shortform import jobs, limits, pace, rewrite, states, voice
+from app.shortform import jobs, kept, limits, pace, rewrite, states, voice
 
 logger = logging.getLogger("worker")
 
@@ -536,9 +536,11 @@ def place(sf: models.Shortform, item: models.MuseRequest, *, force: bool = False
 
 
 def _voice_files(sf: models.Shortform) -> list[str]:
-    """지금 목소리 자리의 파일들(처리한 소리, 처리 대기 원본, 뽑다 만 소리)."""
+    """지금 목소리 자리의 파일들(처리한 소리, 처리 대기 원본, 뽑다 만 소리) 가운데 이전 대본들이나 [돌아가기 취소]가 쓰지 않는 것(#145)."""
     pending = jobs.pending_voice(sf)
-    return [r for r in (sf.voice_path, pending, voice.output_for(pending) if pending else "", pace.raw_path(jobs.voice_options(sf))) if r]
+    names = (sf.voice_path, pending, voice.output_for(pending) if pending else "", pace.raw_path(jobs.voice_options(sf)))
+    held = kept.files(sf)
+    return [name for name in names if name and name not in held]
 
 
 def _place_video_voice(sf: models.Shortform, item: models.MuseRequest) -> tuple[list[str], list[str]]:

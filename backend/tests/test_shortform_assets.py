@@ -261,9 +261,9 @@ def test_upload_only_after_script_approval(client):
     assert "그만둔" in _act(client, _get(client, sf["id"]), "visual-style", 409, text="수채")["detail"]
 
 
-def test_changing_picture_in_final_review_goes_back_and_clears_video(client, monkeypatch):
+def test_changing_picture_in_final_review_goes_back_and_keeps_old_video(client, monkeypatch):
     """영상 확인에서 그림을 바꾸거나 카드로 바꾸거나 빼면 '그림·목소리 고르기'로 돌아가 승인 ③만 풀리고(①② 그대로),
-    이제 맞지 않는 예전 영상(video_path)과 오류를 비운다(이슈 #75 [메인] PR #82 검토 3번)."""
+    오류를 비운다. 만든 영상은 새 영상이 나올 때까지 예전 영상으로 둔다(이슈 #75 [메인] PR #82 검토 3번, #145)."""
     sf = _voice_wait(client)
     _set(sf["id"], voice_path="shortforms/x/voice.m4a")
     monkeypatch.setattr(jobs, "render_video", lambda data: ("shortforms/x/video.mp4", 30.0))
@@ -281,7 +281,7 @@ def test_changing_picture_in_final_review_goes_back_and_clears_video(client, mon
             sf = _act(client, sf, "scenes/2/remove")
         assert sf["status"] == models.SF_VOICE_WAIT and sf["final_approved_at"] is None
         assert sf["script_approved_at"] and sf["topic_approved_at"]  # ①②는 그대로
-        assert not sf["has_video"] and sf["video_seconds"] == 0 and sf["error"] == ""
+        assert sf["has_video"] and sf["old_video"] and sf["undo"] and sf["error"] == ""
         if action == "remove":
             sf = _act(client, sf, "scenes/2/card")  # 다시 채워 다음 차례로
 

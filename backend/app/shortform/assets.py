@@ -37,7 +37,7 @@ from app.ai import shortform as writer
 from app.clips import media as clip_media
 from app.config import get_settings
 from app.ai import shortform_picture as picture
-from app.shortform import cards, jobs, limits, look, states
+from app.shortform import cards, depends, jobs, kept, limits, look, states
 from app.timeutil import now as _now
 
 logger = logging.getLogger("app")
@@ -88,19 +88,17 @@ def edit_refusal(sf: models.Shortform) -> str:
 
 
 def reopen(sf: models.Shortform) -> list[str]:
-    """영상 확인에서 그림을 바꾸면 '그림·목소리 고르기'로(승인 ③만 풀린다). 그 영상은 이제 맞지 않으므로 영상·오류를 비운다.
-    커밋한 뒤 지울 예전 영상 파일(업로드 폴더 기준)을 돌려준다(#84)."""
+    """영상 확인에서 그림을 바꾸면 '그림·목소리 고르기'로(승인 ③만 풀린다). 만든 영상은 새 영상이 나올 때까지 예전 영상으로 두고, 지금
+    모습을 남겨 [돌아가기 취소]할 수 있게 한다(depends.leave, #145). 커밋한 뒤 지울 파일은 없다(부르는 쪽이 목록에 이어 붙이게 빈 목록)."""
     jobs.without_shot_fill(sf)  # 이전 [전체 다시 그리기]의 남은 표시를 지운다(장면 하나만 다시 그릴 때 전체 샷 계획을 다시 묻지 않게)
     if sf.status == models.SF_VOICE_WAIT:
         return []
     try:
-        states.move(sf, models.SF_VOICE_WAIT)
+        depends.leave(sf, "picture")
     except states.StateError as exc:
         raise AssetError(str(exc), 409)
-    old = [sf.video_path] if sf.video_path else []
-    sf.video_path, sf.video_seconds = "", 0.0
     sf.error = ""
-    return old
+    return []
 
 
 def scene_of(sf: models.Shortform, n: int) -> dict:
@@ -268,15 +266,7 @@ def drop_files(sf_id: int, relatives: list[str]) -> None:
             path.unlink(missing_ok=True)
 
 
-def _set_meta(sf: models.Shortform, asset_id: int, meta: dict | None) -> None:
-    options = dict(sf.options or {})
-    found = dict(options.get(META_KEY) or {})
-    if meta is None:
-        found.pop(str(asset_id), None)
-    else:
-        found[str(asset_id)] = meta
-    options[META_KEY] = found
-    sf.options = options
+_set_meta = jobs.set_asset_meta
 
 
 def meta_of(sf: models.Shortform, asset_id: int) -> dict:
@@ -286,11 +276,13 @@ def meta_of(sf: models.Shortform, asset_id: int) -> dict:
 def reject_live(sf: models.Shortform, n: int) -> list[str]:
     """그 장면의 살아 있는 줄을 버린다. 사용자가 올린 것·카드는 path를 비우고 그 파일(업로드 폴더 기준)을 돌려준다
     (커밋 뒤에 drop_files로 지운다). AI 그림은 돈 든 결과라 파일·path를 둔다. 속이 드러난 뒤 그림은 앞 그림에 딸린 것이라 파일까지
-    함께 버린다(이슈 #140)."""
+    함께 버린다(이슈 #140). 이전 대본이나 [돌아가기 취소]가 쥐고 있는 것은 어느 것이든 줄만 버리고 파일·표시를 둔다(kept.holds, #145)."""
     files = jobs.drop_after(sf, n)
     for asset in sf.assets:
         if asset.scene_no == n and asset.status != models.SF_ASSET_REJECTED:
             asset.status = models.SF_ASSET_REJECTED
+            if kept.holds(sf, asset.id):
+                continue
             _set_meta(sf, asset.id, None)
             if asset.path and asset.kind != models.SF_ASSET_GEN_IMAGE:
                 files.append(asset.path)
@@ -497,12 +489,17 @@ def remove_after(sf: models.Shortform, n: int) -> list[str]:
 
 
 def redo_after(session, sf: models.Shortform, n: int) -> list[str]:
-    """[속 그림 다시]: 앞 그림은 그대로 두고 뒤 그림만 새로 만든다(실패했거나 마음에 안 들 때). 커밋한 뒤 지울 파일을 돌려준다."""
+    """[속 그림 다시]: 앞 그림은 그대로 두고 뒤 그림만 새로 만든다(실패했거나 마음에 안 들 때). 지금 뒤 그림은 새것이 될 때까지 옆에
+    두고(jobs.set_aside_after), 새로 만들지 못하면 그것으로 돌아간다(#145). 커밋한 뒤 지울 파일을 돌려준다."""
     scene_of(sf, n)
     if jobs.after_front(sf, n) is None:
         raise AssetError(f"{n}번 장면은 속 그림만 다시 만들 수 없어요. [다시 그리기]를 해 주세요", 409)
-    old = reopen(sf) + jobs.drop_after(sf, n)
+    old = reopen(sf)
+    before = jobs.set_aside_after(sf, n)
+    old += jobs.drop_after(sf, n)
     jobs.plan_afters(session, sf)
+    if before is not None and (row := jobs.live_afters(sf).get(n)) is not None:
+        jobs.put_asset_meta(sf, row.id, **{jobs.AFTER_INSTEAD: before.id})
     states.move(sf, models.SF_ASSETS_QUEUED)
     sf.error = ""
     _touch(sf)
