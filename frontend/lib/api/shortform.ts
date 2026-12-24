@@ -329,13 +329,9 @@ export type ShortformSound = {
   volumes: { key: string; text: string }[];
 };
 
-export type ShortformPaceSpeed = "slow" | "normal" | "fast";
-/** 목소리 빠르기(#147). 올린 목소리·뮤즈 목소리일 때만. 서버 app/shortform/pace.view */
+/** 목소리 빠르기 맞춘 결과(#147, 늘 보통 #153). 올린 목소리·뮤즈 목소리일 때만. 서버 app/shortform/pace.view */
 export type ShortformVoicePace = {
-  /** 고른 빠르기. 이 기능 전에 꽂은 목소리는 누르기 전까지 빈 값 */
-  speed: ShortformPaceSpeed | "";
   made: { speed: string; tempo?: number; rate?: number; raw_rate?: number; raw_seconds: number; limited?: "fast" | "slow"; note?: string } | null;
-  speeds: { key: ShortformPaceSpeed; text: string }[];
 };
 
 /** 완성본 검수(#147): 알리기만 한다. 서버 app/shortform/final_review */
@@ -452,7 +448,6 @@ export const SHORTFORM_UPLOAD = {
   visualAccept: ".jpg,.jpeg,.png,.webp,.mp4,.mov,.webm,image/jpeg,image/png,image/webp,video/mp4,video/quicktime,video/webm",
   videoAccept: ".mp4,.mov,.webm,video/mp4,video/quicktime,video/webm",
   imageAccept: ".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp",
-  voiceAccept: ".mp4,.mov,.m4a,.mp3,.wav,audio/*,video/mp4,video/quicktime",
 } as const;
 
 const base = (sf: Pick<Shortform, "updated_at">) => ({ base_updated_at: sf.updated_at });
@@ -547,13 +542,8 @@ export const shortformApi = {
   visualStyle: (sf: Shortform, text: string) =>
     request<Shortform>(`/shortforms/${sf.id}/visual-style`, json("POST", { ...base(sf), text })),
   voice: {
-    upload: (sf: Shortform, file: File, onProgress?: (ratio: number) => void) =>
-      upload<Shortform>(`/shortforms/${sf.id}/voice`, uploadForm(file, sf.updated_at), onProgress),
     remove: (sf: Shortform) =>
       request<Shortform>(`/shortforms/${sf.id}/voice?base_updated_at=${encodeURIComponent(sf.updated_at)}`, json("DELETE")),
-    /** 빠르기 바꾸기(#147): 받은 소리에서 바로 다시 맞춘다. 영상이 있으면 그림·목소리 고르기로 돌아간다 */
-    pace: (sf: Shortform, speed: ShortformPaceSpeed) =>
-      request<Shortform>(`/shortforms/${sf.id}/voice/pace`, json("POST", { ...base(sf), speed })),
     fileUrl: (sf: Shortform) => `/api/shortforms/${sf.id}/voice/file?v=${encodeURIComponent(sf.updated_at)}`,
   },
   /** 소리(#147). 영상이 있으면 소리만 다시 섞는다 */

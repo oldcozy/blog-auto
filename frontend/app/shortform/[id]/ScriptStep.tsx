@@ -361,7 +361,7 @@ export function ScriptStep({ sf, canEdit, busy, run }: StepProps) {
             </div>
           ) : (
             <p className="card-sub">
-              승인하면 그림·영상 조각·목소리 단계로 가요. 올린 영상 조각·그림·글자 카드와 목소리 파일만 쓰면 돈이 들지 않아요.
+              승인하면 그림·영상 조각·목소리 단계로 가요. 올린 영상 조각·그림·글자 카드만 쓰면 돈이 들지 않아요.
             </p>
           )}
           <div className="actions">

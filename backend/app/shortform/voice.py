@@ -111,7 +111,7 @@ def mismatch(result: Timing, words: list | None) -> str:
     if words is None or result.matched >= WARN_BELOW:
         return ""
     return (f"녹음이 대본과 많이 달라요(대본 글자 {result.matched * 100:.0f}%만 맞았어요). 자막이 목소리와 어긋날 수 있어요. "
-            "대본대로 다시 녹음해 올리거나, 이대로 만들려면 [영상 만들기]를 한 번 더 눌러 주세요.")
+            "[목소리 빼기]를 누르고 뮤즈에게 다시 맡기거나, 이대로 만들려면 [영상 만들기]를 한 번 더 눌러 주세요.")
 
 
 def length_note(voice_seconds: float) -> str:

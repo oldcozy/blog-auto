@@ -12,10 +12,9 @@ import { VISUAL_KIND_LABEL, plainText, secondsLabel, shotLabel } from "../shortf
 import { aiFillable, aiImageApi, aiRedrawable, needsShotPlan, pendingImages, withReveal } from "./aiImages";
 import { AccentPicker } from "./AccentPicker";
 import type { StepProps } from "./common";
-import { VoicePace } from "./FinishCards";
 import { LookCard } from "./LookCard";
 import { MotionChoice } from "./MotionCard";
-import { NarrationCard } from "./NarrationCard";
+import { MuseNarration } from "./NarrationCard";
 import { SceneViewer, thumbButtonClass, type ViewerItem } from "./SceneViewer";
 import { changeLine } from "./StepBack";
 
@@ -367,28 +366,61 @@ function StyleCard({ sf, editable, busy, run }: { sf: Shortform; editable: boole
   );
 }
 
-function VoiceCard({ sf, canEdit, busy, run, usage, mode, setMode }: StepProps & { mode: VoiceMode; setMode: (m: VoiceMode) => void }) {
-  const input = useRef<HTMLInputElement>(null);
-  const [progress, setProgress] = useState<number | null>(null);
+/** 목소리 재생기 아래 빠르기 결과 한 줄(#147). 빠르기는 고르지 않고 늘 보통이다(#153). */
+function paceLine(sf: Shortform): string {
+  const made = sf.voice_pace?.made;
+  if (!made || made.speed !== "normal") return "[영상 만들기]를 누르면 보통 빠르기로 맞춰요.";
+  const raw = `받은 소리 ${secondsLabel(made.raw_seconds)}`;
+  if (made.note) return `${raw} · ${made.note}`;
+  const limited = made.limited ? ` · 더 ${made.limited === "fast" ? "빠르게" : "느리게"} 하면 어색해 여기까지만 맞췄어요` : "";
+  return `보통 빠르기로 맞췄어요 · ${raw}${limited}`;
+}
+
+/** 목소리 한 칸(#153): 지금 들어간 목소리 → 넣는 방법 → 뮤즈에게 맡기기. 파일 올리기는 없고, 예전에 올린 파일은 듣기·빼기만. */
+function VoiceCard(props: StepProps & { editable: boolean; received: boolean; mode: VoiceMode; setMode: (m: VoiceMode) => void }) {
+  const { sf, busy, run, usage, editable, received, mode, setMode } = props;
   const voice = sf.options.voice ?? {};
   const pending = Boolean(voice.source);
-  const editable = canEdit && !sf.rewriting && !VOICE_LOCKED.has(sf.status);
+  const present = sf.has_voice || pending;
   const ttsOn = usage ? !usage.tts_off : false;
-
-  async function send(file: File | undefined) {
-    if (!file) return;
-    setProgress(0);
-    if (await run(() => shortformApi.voice.upload(sf, file, setProgress))) setMode("upload");
-    setProgress(null);
-  }
+  const muse = mode === "upload" || Boolean(sf.narration?.busy); // 서버의 방식 값 upload = 파일 목소리(뮤즈). 맡긴 것이 있으면 취소할 수 있게 보인다
 
   return (
     <section className="card" aria-labelledby="voice-heading">
       <h2 id="voice-heading">목소리</h2>
+      <p className="card-sub">뮤즈가 대본을 읽어 주면 장면 길이와 자막을 그 목소리에 맞춰요. 그림을 그리는 동안 맡겨도 돼요.</p>
+      {sf.has_voice && (
+        <>
+          <audio controls preload="none" src={shortformApi.voice.fileUrl(sf)} style={{ width: "100%" }} />
+          <p className="hint" style={{ margin: "4px 0 0" }}>
+            {voice.name ? `${voice.name} · ` : ""}
+            {secondsLabel(sf.voice_seconds)}
+            {voice.approx ? " · 낱말 시간을 못 찾아 글자 수로 나눴어요" : ""}
+          </p>
+        </>
+      )}
+      {pending && (
+        <p className="hint">
+          {voice.muse_request_id ? "받은 목소리" : "올린 목소리"}: {voice.name || "파일"} · [영상 만들기]를 누르면 대본에 맞춰요.
+        </p>
+      )}
+      {present && sf.voice_pace && <p className="hint">{paceLine(sf)}</p>}
+      {voice.note && <p className="hint">{voice.note}</p>}
+      {voice.warning && sf.status === "voice_wait" && voice.warning !== sf.error && (
+        <p className="notice warn" role="alert">
+          {voice.warning} 그대로 쓰려면 [영상 만들기]를 한 번 더 누르고, 아니면 [목소리 빼기] 뒤에 다시 맡겨 주세요.
+        </p>
+      )}
+      {editable && present && (
+        <div className="actions" style={{ marginTop: 8 }}>
+          <ConfirmButton label="목소리 빼기" tone={sf.undo ? "cancel" : "danger"} what={`${voice.muse_request_id ? "뮤즈에게 받은 목소리를 빼요." : "올린 목소리 파일을 빼요."}${sf.undo ? " 새 영상이 나오기 전에 [돌아가기 취소]를 하면 돌아와요." : ""}`} disabled={busy} onConfirm={() => run(() => shortformApi.voice.remove(sf))} />
+        </div>
+      )}
+      {!present && !received && !editable && <p className="card-sub">목소리가 없어요.</p>}
       {editable && (
-        <div className={css.chips} role="radiogroup" aria-label="목소리 방식">
+        <div className={css.chips} role="radiogroup" aria-label="목소리 넣는 방법" style={{ marginTop: 12 }}>
           <button type="button" className="chip" role="radio" aria-checked={mode === "upload"} onClick={() => setMode("upload")}>
-            파일 올리기
+            뮤즈에게 맡기기
           </button>
           {ttsOn && (
             <button type="button" className="chip" role="radio" aria-checked={mode === "ai"} onClick={() => setMode("ai")}>
@@ -400,51 +432,12 @@ function VoiceCard({ sf, canEdit, busy, run, usage, mode, setMode }: StepProps &
           </button>
         </div>
       )}
-      {sf.has_voice && (
-        <>
-          <audio controls preload="none" src={shortformApi.voice.fileUrl(sf)} style={{ width: "100%" }} />
-          <p className="hint" style={{ margin: "4px 0 0" }}>
-            {voice.name ? `${voice.name} · ` : ""}
-            {secondsLabel(sf.voice_seconds)}
-            {voice.approx ? " · 낱말 시간을 못 찾아 글자 수로 나눴어요" : ""}
-          </p>
-        </>
-      )}
-      {(sf.has_voice || pending) && <VoicePace sf={sf} editable={editable} busy={busy} run={run} />}
-      {pending && (
-        <p className="hint">
-          {voice.muse_request_id ? "받은 목소리" : "올린 목소리"}: {voice.name || "파일"} · [영상 만들기]를 누르면 대본에 맞춰요.
-        </p>
-      )}
-      {voice.note && <p className="hint">{voice.note}</p>}
-      {voice.warning && sf.status === "voice_wait" && voice.warning !== sf.error && (
-        <p className="notice warn" role="alert">
-          {voice.warning} 그대로 쓰려면 [영상 만들기]를 한 번 더 누르고, 아니면 다시 녹음해 올려 주세요.
-        </p>
-      )}
-      {mode === "none" && editable && !sf.has_voice && !pending && (
+      {mode === "none" && editable && !present && (
         <p className="hint">목소리 없이 영상을 만든 뒤 영상 탭에서 [뮤즈에게 목소리 입히기]로 뮤즈 목소리를 입힐 수 있어요.</p>
       )}
       {mode === "ai" && editable && <p className="hint">AI 음성은 돈이 들어요. 이번 달 남은 돈 안에서만 만들어요.</p>}
-      {progress !== null && (
-        <p className="hint" role="status">
-          올리는 중 {Math.round(progress * 100)}%
-        </p>
-      )}
-      {editable && (
-        <div className="actions" style={{ marginTop: 8 }}>
-          {mode === "upload" && (
-            <Button small disabled={busy} onClick={() => input.current?.click()}>
-              {sf.has_voice || pending ? "목소리 바꾸기" : "목소리 파일 올리기"}
-            </Button>
-          )}
-          {(sf.has_voice || pending) && (
-            <ConfirmButton label="목소리 빼기" tone={sf.undo ? "cancel" : "danger"} what={`${voice.muse_request_id ? "뮤즈에게 받은 목소리를 빼요." : "올린 목소리 파일을 빼요."}${sf.undo ? " 새 영상이 나오기 전에 [돌아가기 취소]를 하면 돌아와요." : ""}`} disabled={busy} onConfirm={() => run(() => shortformApi.voice.remove(sf))} />
-          )}
-        </div>
-      )}
-      <input ref={input} type="file" hidden accept={SHORTFORM_UPLOAD.voiceAccept} onChange={(e) => { send(e.target.files?.[0]); e.target.value = ""; }} />
-      {!sf.has_voice && !pending && !editable && <p className="card-sub">목소리가 없어요.</p>}
+      {/* 영상 확인(읽기 전용)에서도 받아 둔 목소리 안내를 보이려고 원래 canEdit을 넘긴다 */}
+      {muse && <MuseNarration {...props} />}
     </section>
   );
 }
@@ -536,7 +529,7 @@ export function VisualStep(props: StepProps) {
 
   return (
     <>
-      <NarrationCard {...props} />
+      <VoiceCard {...props} editable={canEdit && !sf.rewriting && !VOICE_LOCKED.has(sf.status)} received={received} mode={mode} setMode={setMode} />
       <section className="card" aria-labelledby="visuals-heading">
         <h2 id="visuals-heading">장면 그림·영상 조각</h2>
         <p className="card-sub">
@@ -583,17 +576,16 @@ export function VisualStep(props: StepProps) {
       </section>
       <LookCard sf={sf} editable={canEdit && sf.status !== "cancelled"} busy={busy} run={run} />
       <StyleCard sf={sf} editable={canEdit && sf.status !== "cancelled"} busy={busy} run={run} />
-      <VoiceCard {...props} canEdit={canEdit} mode={mode} setMode={setMode} />
       {canRender && (
         <section className="card" aria-labelledby="render-heading">
           <h2 id="render-heading">영상 만들기</h2>
           {sf.missing_pictures.length > 0 && <p className="hint">모든 장면을 채워야 만들 수 있어요.</p>}
           {!voiceReady && (
             <p className="hint">
-              {sf.narration?.busy ? "뮤즈 목소리를 기다리는 중이에요. 받으면 만들 수 있어요." : "뮤즈에게 목소리를 맡기거나, 파일을 올리거나, [목소리 없이]를 골라 주세요."}
+              {sf.narration?.busy ? "뮤즈 목소리를 기다리는 중이에요. 받으면 만들 수 있어요." : "뮤즈에게 목소리를 맡기거나 [목소리 없이]를 골라 주세요."}
             </p>
           )}
-          {blocked && <p className="hint">{mode === "ai" ? "AI 음성으로" : "목소리 없이"} 만들려면 올린 목소리를 먼저 빼 주세요.</p>}
+          {blocked && <p className="hint">{mode === "ai" ? "AI 음성으로" : "목소리 없이"} 만들려면 지금 들어 있는 목소리를 먼저 빼 주세요.</p>}
           {sf.motion && <MotionChoice sf={sf} checked={moving} onChange={setMoving} disabled={busy} />}
           {sf.muse_voice?.result?.results.some((r) => r.variant === "with_voice") && (
             <p className="hint">새 영상이 만들어지면 예전 목소리 판은 지워져요.</p>

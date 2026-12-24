@@ -716,7 +716,7 @@ def entrust_voice(session: Session, clip: models.Clip, user: models.User, voice:
 SHORTFORM_STALE = "영상을 다시 만들었거나 목소리를 넣어 이 요청의 영상을 뮤즈가 받을 수 없어요. 새로 맡겨 주세요"
 
 
-NARRATION_OPEN = "목소리 먼저 요청이 열려 있어요. 그림·목소리 탭에서 취소한 뒤 맡겨 주세요"
+NARRATION_OPEN = "뮤즈에게 맡긴 목소리 요청이 열려 있어요. 그림·목소리 탭에서 취소한 뒤 맡겨 주세요"
 
 
 def _open_shortform_request(session: Session, shortform_id: int) -> models.MuseRequest | None:
@@ -901,7 +901,7 @@ def resend_request(request_id: int, user: models.User = Depends(current_user),
     """뮤즈가 가져갔거나(taken) 결과를 돌려준(done) 요청을 다시 대기(waiting)로 돌린다. 받은 결과는 그대로 둔다."""
     item = _own_request(session, request_id, user)
     if muse_spec.is_narration(item.spec):  # 굳힌 대본이 낡았을 수 있고 검사 차례도 있어 새로 맡긴다
-        raise HTTPException(409, "목소리 먼저 요청은 숏폼 화면의 [다시 맡기기]를 써 주세요")
+        raise HTTPException(409, "이 목소리 요청은 숏폼 화면의 [다시 맡기기]를 써 주세요")
     if item.status not in (models.MUSE_TAKEN, models.MUSE_DONE):
         raise HTTPException(409, "뮤즈가 가져갔거나 완료한 요청만 다시 보낼 수 있어요")
     other = (_open_shortform_request(session, item.shortform_id) if item.shortform_id is not None

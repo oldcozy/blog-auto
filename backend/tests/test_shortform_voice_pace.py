@@ -10,7 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import delete
 
-from app import models, muse_spec, users
+from app import worker, models, muse_spec, users
 from app.config import get_settings
 from app.db import SessionLocal
 from app.main import app
@@ -202,13 +202,13 @@ def test_buttons_always_start_from_the_original(episode):
     raw = _row(episode)
     with TestClient(app) as client:
         shown = client.get(f"/api/shortforms/{episode}").json()["voice_pace"]
-        assert shown["speed"] == "" and shown["made"] is None  # 예전에 꽂은 목소리는 누르기 전에는 바꾸지 않는다
+        assert shown == {"made": None}  # 예전에 꽂은 목소리는 [영상 만들기] 전에는 바꾸지 않는다. 고르는 값도 없다(#153)
         seen = {}
         for speed in ("fast", "slow", "normal", "fast"):
             out = client.post(f"/api/shortforms/{episode}/voice/pace", json={"speed": speed})
             assert out.status_code == 200, out.text
             body = out.json()
-            assert body["voice_pace"]["speed"] == speed and "raw" not in body["options"]["voice"]
+            assert body["voice_pace"]["made"]["speed"] == speed and "raw" not in body["options"]["voice"]
             assert client.get(f"/api/shortforms/{episode}/voice/file").status_code == 200  # 바로 들어 볼 수 있다
             assert seen.setdefault(speed, body["voice_seconds"]) == body["voice_seconds"]  # 되풀이해도 같은 결과
             now = _row(episode)
@@ -216,6 +216,33 @@ def test_buttons_always_start_from_the_original(episode):
             assert len(list(folder.iterdir())) == 2  # 원본과 지금 것만
             assert sum(s["seconds"] for s in now.scenes) == pytest.approx(now.voice_seconds, abs=0.8)
         assert seen["fast"] < seen["normal"] < seen["slow"]
+        assert client.delete(f"/api/shortforms/{episode}/voice").status_code == 200
+    assert list(folder.iterdir()) == []
+
+
+@pytest.mark.parametrize("picked", ["slow", "fast"])
+def test_next_render_brings_an_old_slow_or_fast_voice_to_normal(episode, picked):
+    """#153: 빠르기 고르기를 없앴다. 예전에 느리게·빠르게 맞춘 편도 다음 [영상 만들기]는 원본에서 보통으로 다시 맞춘다."""
+    folder = jobs.shortform_dir(episode) / voice.FOLDER
+    original = _row(episode).voice_path
+    with TestClient(app) as client:
+        old = client.post(f"/api/shortforms/{episode}/voice/pace", json={"speed": picked}).json()
+        old_path = _row(episode).voice_path
+        with SessionLocal() as session:
+            session.get(models.Shortform, episode).status = models.SF_VOICE_QUEUED
+            session.commit()
+        assert worker.process_shortform() is True
+        now = _row(episode)
+        options = now.options["voice"]
+        assert options["pace"]["speed"] == "normal" and options["raw"]["path"] == original
+        assert now.voice_path != old_path and now.voice_seconds != old["voice_seconds"]
+        root = Path(get_settings().upload_dir)
+        assert not (root / old_path).exists() and len(list(folder.iterdir())) == 2  # 원본과 지금 것만
+        # 예전에 올린 파일이 있는 편: 듣기와 빼기는 그대로 된다
+        assert client.get(f"/api/shortforms/{episode}/voice/file").status_code == 200
+        with SessionLocal() as session:
+            session.get(models.Shortform, episode).status = models.SF_VOICE_WAIT
+            session.commit()
         assert client.delete(f"/api/shortforms/{episode}/voice").status_code == 200
     assert list(folder.iterdir()) == []
 

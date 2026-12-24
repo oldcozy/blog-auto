@@ -221,7 +221,7 @@ def test_fake_flow_upload_and_card_costs_nothing(client, monkeypatch):
     sf = _get(client, sf["id"])
     assert sf["missing_pictures"] == []
     response = _act(client, sf, "render", 409)  # 목소리 파일 없음
-    assert "목소리 파일" in response["detail"]
+    assert "목소리를 맡기거나" in response["detail"]
     assert "AI 음성" in _act(client, sf, "render", 409, voice_mode="ai")["detail"]  # tts none
     _set(sf["id"], voice_path="shortforms/x/voice.m4a", voice_seconds=55.0)
     sf = _act(client, _get(client, sf["id"]), "render")

@@ -308,7 +308,7 @@ def test_processing_failure_goes_back_and_asks_again(client, monkeypatch):
     assert row.status == models.SF_VOICE_WAIT and "소리를 뽑지 못했어요" in row.error
     assert "source" not in row.options["voice"] and not (_root() / source).exists()
     response = _act(client, _get(client, sf["id"]), "render", 409)
-    assert "목소리 파일" in response["detail"]
+    assert "목소리를 맡기거나" in response["detail"]
 
 
 def test_missing_source_file_is_reported(client, monkeypatch):
@@ -318,7 +318,7 @@ def test_missing_source_file_is_reported(client, monkeypatch):
     _act(client, sf, "render")
     assert worker.process_shortform() is True
     row = _row(sf["id"])
-    assert row.status == models.SF_VOICE_WAIT and "다시 올려" in row.error
+    assert row.status == models.SF_VOICE_WAIT and "다시 맡겨" in row.error
 
 
 # ---------- 목소리 없이·AI 음성 ----------

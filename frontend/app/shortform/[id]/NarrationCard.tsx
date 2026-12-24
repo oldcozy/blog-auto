@@ -75,10 +75,10 @@ function Issues({ title, issues }: { title: string; issues: ShortformNarration["
 }
 
 /**
- * 숏폼 목소리 먼저(12-23 #122): 승인한 대본만 뮤즈에게 맡겨 소리를 먼저 받고, 영상을 그 목소리에 맞춘다.
+ * 숏폼 목소리 먼저(12-23 #122): 승인한 대본만 뮤즈에게 맡겨 소리를 먼저 받고, 영상을 그 목소리에 맞춘다. "목소리" 칸 안에 들어간다(#153).
  * 그림을 만드는 동안에도 맡길 수 있다. 진행 중이면 다시 읽는다(워커 차례면 page.tsx가 이미 읽으므로 쉰다).
  */
-export function NarrationCard({ sf, canEdit, busy, run, onError, accept }: StepProps) {
+export function MuseNarration({ sf, canEdit, busy, run, onError, accept }: StepProps) {
   const info = sf.narration ?? null;
   const [picked, setPicked] = useState<string | null>(null);
   const [note, setNote] = useState("");
@@ -99,7 +99,8 @@ export function NarrationCard({ sf, canEdit, busy, run, onError, accept }: StepP
   const got = info.candidate;
   const have = info.reuse === "in_use" || info.reuse === "received"; // 지금 대본을 읽은 목소리가 이미 있다(#136)
   const placing = PLACING.includes(sf.status);
-  if (info.state === "none" && info.can_entrust && info.connected && !(placing && (got || have))) return null;
+  // 아직 맡길 수 없으면 까닭만
+  if (info.state === "none" && info.can_entrust && info.connected && !(placing && (got || have))) return <p className="hint">{info.can_entrust}</p>;
 
   const haveNote = !have
     ? ""
@@ -120,9 +121,7 @@ export function NarrationCard({ sf, canEdit, busy, run, onError, accept }: StepP
   const credit = SHORTFORM_MUSE_VOICES.find((v) => v.key === voice)?.credit;
 
   return (
-    <section className="card" aria-labelledby="narration-heading">
-      <h2 id="narration-heading">뮤즈 목소리 먼저 받기</h2>
-      <p className="card-sub">뮤즈가 대본을 자연스러운 속도로 읽어 주면 장면 길이와 자막을 그 목소리에 맞춰요. 그림을 만드는 동안에도 맡길 수 있어요.</p>
+    <div style={{ marginTop: 12 }}>
       {haveNote && (
         <p className="notice" role="status">
           {haveNote}
@@ -146,7 +145,10 @@ export function NarrationCard({ sf, canEdit, busy, run, onError, accept }: StepP
       {info.state === "retrying" && <Issues title="다시 부탁한 까닭" issues={info.issues} />}
       {got && (
         <>
-          <audio controls preload="none" src={shortformApi.narration.audioUrl(got)} style={{ width: "100%", marginTop: 8 }} />
+          {/* 이미 들어간 목소리는 칸 맨 위 재생기로 듣는다 */}
+          {!(got.in_use && sf.has_voice) && (
+            <audio controls preload="none" src={shortformApi.narration.audioUrl(got)} style={{ width: "100%", marginTop: 8 }} />
+          )}
           {info.state === "accepted" && info.note && <p className="hint">{info.note}</p>}
           {got.length_note && <p className="hint">{got.length_note}</p>}
           <Issues title={`검사에서 걸린 곳(${got.attempt}번째로 받은 것)`} issues={got.issues} />
@@ -198,7 +200,7 @@ export function NarrationCard({ sf, canEdit, busy, run, onError, accept }: StepP
           <textarea id="narration-note" rows={2} maxLength={MUSE_NOTE_MAX} value={note} disabled={busy} onChange={(e) => setNote(e.target.value)} />
           <div className="actions" style={{ marginTop: 8 }}>
             <Button kind={first ? "primary" : "secondary"} disabled={busy} onClick={send}>
-              {info.state === "none" ? "뮤즈에게 목소리 먼저 맡기기" : "다시 맡기기"}
+              {info.state === "none" ? "뮤즈에게 맡기기" : "다시 맡기기"}
             </Button>
           </div>
         </details>
@@ -216,6 +218,6 @@ export function NarrationCard({ sf, canEdit, busy, run, onError, accept }: StepP
           />
         </div>
       )}
-    </section>
+    </div>
   );
 }

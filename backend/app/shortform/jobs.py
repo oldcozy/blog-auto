@@ -1111,9 +1111,9 @@ class VoiceJob:
     output: str = ""  # 뽑은 소리를 둘 곳(업로드 폴더 기준)
     owner_id: int | None = None
     clips: dict = field(default_factory=dict)  # 장면 번호 → 영상 조각 길이(목소리 없이 만들 때 장면 길이)
-    unpaced: pace.Source | None = None  # 빠르기를 맞춘 적이 없는, 이미 꽂은 목소리(이 기능 전에 받은 것, #145)
-    texts: list = field(default_factory=list)  # 장면 대본과 고른 빠르기(올린 목소리 빠르기 맞추기, 이슈 #147)
-    speed: str = "normal"
+    unpaced: pace.Source | None = None  # 보통 빠르기가 아닌, 이미 꽂은 목소리(맞춘 적 없음 #145, 예전에 느리게·빠르게 #153)
+    texts: list = field(default_factory=list)  # 장면 대본(올린 목소리 빠르기 맞추기, 이슈 #147)
+    speed: str = pace.SPEED
     steady: bool = False
 
 
@@ -1178,12 +1178,13 @@ class VoiceStep(Step):
             return VoiceJob(mode, text, refused, owner_id=owner, clips=clip_lengths(sf))
         if source:
             missing = not (Path(get_settings().upload_dir) / source).is_file()
-            return VoiceJob(mode, text, "올린 목소리 파일이 없어요. 다시 올려 주세요." if missing else "",
-                            source, voice.output_for(source), owner_id=owner, texts=voice.texts(sf.scenes), speed=pace.speed_of(sf),
+            return VoiceJob(mode, text, "목소리 파일이 없어요. [목소리 빼기]를 누르고 뮤즈에게 다시 맡겨 주세요." if missing else "",
+                            source, voice.output_for(source), owner_id=owner, texts=voice.texts(sf.scenes),
                             steady=bool(voice_options(sf).get("with_sound")))
-        tuned = voice_options(sf).get(pace.RAW) or voice_options(sf).get(pace.INFO)
-        return VoiceJob(mode, text, "" if sf.voice_path else "목소리 파일을 먼저 올려 주세요.", owner_id=owner,
-                        unpaced=None if tuned else pace.source_of(sf, pace.speed_of(sf)))
+        info = voice_options(sf).get(pace.INFO)
+        tuned = info.get("speed") == pace.SPEED if info else bool(voice_options(sf).get(pace.RAW))
+        return VoiceJob(mode, text, "" if sf.voice_path else "뮤즈에게 목소리를 맡기거나 [목소리 없이]를 골라 주세요.", owner_id=owner,
+                        unpaced=None if tuned else pace.source_of(sf, pace.SPEED))
 
     def call(self, data: VoiceJob):
         if data.refused:
@@ -1213,7 +1214,7 @@ class VoiceStep(Step):
 
     @staticmethod
     def _pace_once(source: pace.Source) -> VoiceFile | None:
-        """이 기능 전에 꽂은 목소리도 처음 한 번은 고른 빠르기(안 골랐으면 보통)로 맞춘다(#145). 못 맞추면 지금 소리 그대로."""
+        """이미 꽂은 목소리가 보통 빠르기가 아니면 원본에서 맞춘다(#145, #153). 못 맞추면 지금 소리 그대로."""
         try:
             path, made = pace.make(source, {"stage": "shortform_voice"})
         except Exception as exc:
@@ -1264,9 +1265,11 @@ class VoiceStep(Step):
             # 쓴 돈(ai_usage·cost_usd)은 호출이 끝나자마자 워커가 charge로 적었다
         elif isinstance(result, VoiceFile):
             fresh.append(result.path)
-            first = data.unpaced is not None  # 꽂아 둔 소리를 맞춘 것: 그 소리가 원본이 되어 남는다
+            first = data.unpaced is not None  # 꽂아 둔 목소리를 다시 맞춘 것: 그 원본은 남는다
             if not first:
                 stale += [sf.voice_path, data.source, pace.raw_path(options)]  # 예전 소리와 올린 원본(소리만 남김)
+            elif result.raw and sf.voice_path != result.raw["path"]:
+                stale.append(sf.voice_path)  # 예전에 느리게·빠르게 맞춘 소리(#153)
             for key, value in ((pace.RAW, result.raw), (pace.INFO, result.pace)):
                 options.pop(key, None)
                 if value:
