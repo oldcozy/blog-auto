@@ -144,6 +144,16 @@ def test_after_picture_is_fetched_only_when_asked(app, agent, monkeypatch):
     assert not list((agent.dir / "work").iterdir())
 
 
+def test_effect_the_picture_could_not_take_is_told(app, agent, monkeypatch):
+    """그림에 맞는 자리가 없어 건너뛴 효과의 이름을 결과와 함께 알린다(#145). 다른 경고는 싣지 않는다."""
+    warnings = ["effects[1](reveal): 그 자리에서 앞뒤 그림이 다른 곳이 없어 건너뜀", "그림이 작아요"]
+    monkeypatch.setitem(INFO, "warnings", warnings)
+    app.jobs.append(make_job())
+    drawing(monkeypatch)
+    agent.step()
+    assert app.sent("result/")[1]["X-Skipped-Effects"] == "reveal"
+
+
 def test_missing_after_picture_is_told(app, agent, monkeypatch):
     drawing(monkeypatch)
     app.jobs.append(make_job(after=True))

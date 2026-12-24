@@ -296,7 +296,7 @@ def test_second_rewrite_keeps_the_script_with_uploads(done):
     assert exists(uploaded) and exists(before["voice"]) and exists(picture)
     assert out["previous_script"]["first"] != before["scenes"][0]["text"] and len(out["older_scripts"]) == 1
     older = out["older_scripts"][0]
-    assert older["first"] == before["scenes"][0]["text"] and older["uploads"] == 1 and older["voice"]
+    assert older["first"] == "바나나는 베리예요" and older["uploads"] == 1 and older["voice"]
     assert client.delete(f"/api/shortforms/{sf_id}/older-scripts/none").status_code == 409
     response = client.delete(f"/api/shortforms/{sf_id}/older-scripts/{older['key']}")
     assert response.status_code == 200 and response.json()["older_scripts"] == []

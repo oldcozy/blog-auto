@@ -374,8 +374,9 @@ def test_voice_locked_while_busy_and_final_review_goes_back(client, monkeypatch)
     old_voice = _row(sf["id"]).voice_path
     sf = _upload(client, sf)  # 영상 확인 중에 바꾸면 그림·목소리 고르기로(만든 영상은 예전 목소리 것)
     assert sf["status"] == models.SF_VOICE_WAIT and sf["final_approved_at"] is None and sf["script_approved_at"]
-    assert not (_root() / old_voice).exists()
+    assert (_root() / old_voice).exists()  # [돌아가기 취소]로 돌아올 수 있게 새 영상이 나올 때까지 둔다(#145)
     _act(client, _get(client, sf["id"]), "cancel")
+    assert not (_root() / old_voice).exists()
     _upload(client, _get(client, sf["id"]), expect=409)
 
 
@@ -415,7 +416,7 @@ def test_long_voice_note_not_repeated_after_warning(client, monkeypatch):
 
 
 def test_dropped_result_keeps_source_and_cleans_up(client, monkeypatch):
-    """목소리를 맞추는 사이 되돌리면 워커 결과를 버린다: 올린 원본은 남아 다시 처리할 수 있고, 뽑다 만 소리는 빼기·바꾸기 때 지운다."""
+    """목소리를 맞추는 사이 되돌리면 워커 결과를 버린다: 올린 원본은 남아 다시 처리할 수 있고, 뽑아 둔 소리는 바로 지운다(#145)."""
     sf = _to_voice_wait(client)
     words, end = _heard(sf["scenes"])
     inner = _fake_process(monkeypatch, words, end)
@@ -433,7 +434,7 @@ def test_dropped_result_keeps_source_and_cleans_up(client, monkeypatch):
     assert worker.process_shortform() is True
     row = _row(sf["id"])
     assert row.status == models.SF_VOICE_WAIT and not row.voice_path and row.options["voice"]["source"] == source
-    assert (_root() / source).is_file() and (_root() / voice.output_for(source)).is_file()
+    assert (_root() / source).is_file() and not (_root() / voice.output_for(source)).exists()
     assert inner["src"] == _root() / source
 
     response = client.delete(f"/api/shortforms/{sf['id']}/voice")
@@ -451,7 +452,8 @@ def test_upload_before_voice_stage_keeps_status_and_error(client):
     assert sf["options"]["voice"]["source"]
 
 
-def test_ai_voice_replaces_uploaded_voice_files(client, monkeypatch):
+def test_ai_voice_never_throws_away_an_uploaded_voice(client, monkeypatch):
+    """올린 목소리는 사람이 뺀 뒤에만 AI 음성으로 바꿀 수 있다(#145)."""
     sf = _to_voice_wait(client)
     words, end = _heard(sf["scenes"])
     _fake_process(monkeypatch, words, end)
@@ -462,7 +464,10 @@ def test_ai_voice_replaces_uploaded_voice_files(client, monkeypatch):
     sf = _upload(client, _get(client, sf["id"]))  # 처리 전 원본도 하나 남긴 채
     pending = sf["options"]["voice"]["source"]
     get_settings().shortform_tts_provider = "fake"
-    _act(client, sf, "render", voice_mode="ai")
+    _act(client, sf, "render", 409, voice_mode="ai")
+    assert (_root() / pending).exists()
+    assert client.delete(f"/api/shortforms/{sf['id']}/voice").status_code == 200
+    _act(client, _get(client, sf["id"]), "render", voice_mode="ai")
     assert worker.process_shortform() is True
     row = _row(sf["id"])
     assert row.status == models.SF_RENDER_QUEUED and row.voice_path.endswith(".wav")

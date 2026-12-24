@@ -262,9 +262,11 @@ def _final(**values) -> int:
         session.flush()
         path = _video(jobs.shortform_dir(sf.id) / "video-old.mp4")
         sf.video_path = jobs._relative(path)
+        picture = path.with_name("scene.png")
+        picture.write_bytes(b"png")
         for n in (1, 2, 3):
             session.add(models.ShortformAsset(shortform_id=sf.id, scene_no=n, kind=models.SF_ASSET_UPLOAD, status=models.SF_ASSET_DONE,
-                                              path=sf.video_path))
+                                              path=jobs._relative(picture)))
         session.commit()
         return sf.id
 

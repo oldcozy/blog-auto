@@ -170,16 +170,17 @@ def test_every_way_back_keeps_the_voice(studio, tmp_path, way, old_way):
     asked = len(requests(sf_id))
     way(client, sf_id)
     if way is back_script:  # 대본에 다녀오기만 했다: 만들어 둔 영상 그대로(#145)
-        assert sf_row(sf_id).status == models.SF_FINAL_REVIEW and len(rendered) == 1
-    elif way is not motion_off:
+        assert sf_row(sf_id).status == models.SF_FINAL_REVIEW and len(rendered) == 1 and view(client, sf_id)["has_video"]
+        assert len(requests(sf_id)) == asked
+        return
+    if way is not motion_off:
         run_until(sf_id, models.SF_VOICE_WAIT)
         shown = view(client, sf_id)
         assert shown["narration"]["reuse"] == "in_use" and shown["narration"]["auto_default"] is False
         assert shown["narration"]["state"] in ("accepted", "none") and not shown["narration"]["voice_outdated"]
         assert shown["options"]["voice"]["mode"] == "upload"
         post(client, sf_id, "render", voice_mode="upload", again=True)
-    if way is not back_script:
-        run_until(sf_id, models.SF_FINAL_REVIEW)
+    run_until(sf_id, models.SF_FINAL_REVIEW)
     done = sf_row(sf_id)
     assert done.error == "" and done.voice_path and rendered[-1].voice_path == done.voice_path
     assert (Path(get_settings().upload_dir) / done.voice_path).is_file()
