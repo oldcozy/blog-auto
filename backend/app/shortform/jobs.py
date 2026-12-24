@@ -1200,7 +1200,8 @@ class RenderStep(Step):
         old = sf.video_path
         sf.video_path, sf.video_seconds = result
         sounds = getattr(result, "sound", None) or {}
-        put_sound(sf, remix=None, **sounds)
+        if sounds:
+            put_sound(sf, remix=None, **sounds)
         annotations = getattr(result, "annotations", None) or {}
         if annotations:  # 새로 정한 주석 계획을 장면 데이터에 남겨 다시 만들 때 쓴다(이슈 #91)
             sf.scenes = [
