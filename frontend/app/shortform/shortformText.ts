@@ -138,6 +138,7 @@ export const SHOT_LABEL: Record<string, string> = {
   archive: "옛날 사진",
   scale: "크기 비교",
   diagram: "도식",
+  front: "정면",
 };
 
 /** 장면의 샷 종류 이름(모르는 값·예전 대본은 빈 값) */

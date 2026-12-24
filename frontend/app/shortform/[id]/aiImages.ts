@@ -33,9 +33,16 @@ export const aiRedrawable = (sf: Shortform): number[] =>
 export const needsShotPlan = (sf: Shortform): boolean =>
   sf.scenes.some((s) => !s.visual?.shot || !s.visual?.setting?.trim());
 
-/** 만들 차례를 기다리거나 만드는 중인 AI 그림 줄(글자 카드 배경 그림 포함). */
-export const pendingImages = (sf: Shortform): ShortformAsset[] =>
-  sf.assets.filter((a) => drawnByAi(a) && (a.status === "queued" || a.status === "working"));
+const waiting = (asset: ShortformAsset): boolean => asset.status === "queued" || asset.status === "working";
+
+/** 앞으로 만들 AI 그림 장수: 대기·만드는 중인 줄(글자 카드 배경, 속 그림 포함) + 앞 그림이 다 되면 이어서 만들 속 그림(#140). */
+export const pendingImages = (sf: Shortform): number =>
+  sf.assets.filter((a) => (drawnByAi(a) || a.kind === "gen_after") && waiting(a)).length +
+  withReveal(sf, sf.assets.filter((a) => a.kind === "gen_image" && waiting(a)).map((a) => a.scene_no));
+
+/** 이 장면들을 새로 그릴 때 함께 만들 속 그림 수(카드로 바꾼 장면에는 만들지 않는다). */
+export const withReveal = (sf: Shortform, numbers: number[]): number =>
+  sf.visuals.filter((v) => numbers.includes(v.n) && v.reveal && v.asset_kind !== "card").length;
 
 /** [AI 그림 모두 만들기]가 채울 장면(서버 assets.missing_for_ai): 비었거나 AI 그림 만들기가 실패한 장면. 올린 것은 건드리지 않는다. */
 export const aiFillable = (sf: Shortform): number[] =>

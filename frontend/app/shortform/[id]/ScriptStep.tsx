@@ -21,6 +21,7 @@ import css from "../shortform.module.css";
 import { COLOR_LABEL, VERDICT_LABEL, colorBadge, colorCounts, plainText, secondsLabel, shotLabel, visibleLength } from "../shortformText";
 import { AccentPicker } from "./AccentPicker";
 import type { StepProps } from "./common";
+import { LookCard } from "./LookCard";
 import { RewriteCard } from "./RewriteCard";
 import { readingEstimate, retryNote } from "./NarrationCard";
 
@@ -346,6 +347,8 @@ export function ScriptStep({ sf, canEdit, busy, run }: StepProps) {
           </div>
         </section>
       )}
+
+      {reviewing && canEdit && <LookCard sf={sf} editable busy={busy} run={run} />}
 
       {reviewing && canEdit && (
         <section className="card" aria-labelledby="approve-script-heading">

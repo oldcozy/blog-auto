@@ -402,3 +402,9 @@ def test_try_script_reads_files_and_prints(tmp_path, capsys):
     assert len(prompts) == 2
     assert try_script.main([str(facts), "--prompt"]) == 0 and "[1단계" in capsys.readouterr().out
     assert try_script.main([str(plain)]) == 2 and try_script.main([str(tmp_path / "none"), "--topic", "x"]) == 2
+
+
+def test_reveal_goes_to_the_answer_scene_first():
+    """속이 드러나는 그림(#140)은 풀림 장면을 먼저 고르게 한다."""
+    prompt = writer.build_script_prompt("주유기", "제목", "", RESEARCH, 14, 16)
+    assert prompt.count(stories.REVEAL_FIRST) == 1 and prompt.index("visual.reveal(선택)") < prompt.index(stories.REVEAL_FIRST)

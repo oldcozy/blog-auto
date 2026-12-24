@@ -61,7 +61,8 @@ def script_blockers(sf: models.Shortform) -> list[str]:
 
 def estimate_usd(sf: models.Shortform) -> float:
     """승인 ② 뒤에 들 값(달러): 만들 AI 그림 + AI 음성(고른 경우). 올린 그림·글자 카드·목소리 파일은 0원."""
-    usd = len(jobs.wanted_gen_images(sf)) * providers.image_estimate_usd()
+    drawing = jobs.wanted_gen_images(sf)
+    usd = (len(drawing) + len(jobs.wanted_afters(sf, drawing))) * providers.image_estimate_usd()  # 속이 드러난 뒤 그림도 센다(이슈 #140)
     if jobs.voice_mode(sf) == jobs.VOICE_AI:
         usd += providers.tts_estimate_usd(jobs.narration(sf))
     return round(usd, 6)

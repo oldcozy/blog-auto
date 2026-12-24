@@ -15,6 +15,7 @@ import re
 from app.clips.scenes import plain_text
 
 PARTS = ("시작", "단서", "풀림", "뒤집기", "맺음")
+REVEAL_FIRST = '  reveal을 달 장면은 part가 "풀림"인 장면에서 먼저 고릅니다(답이 눈으로 드러나는 자리입니다).'  # 대본 지시문의 REVEAL_GUIDE 바로 뒤
 HOOKS = 5
 HOOK_MAX = 48  # 첫마디 = 장면 하나. shortform.SCENE_TEXT_MAX와 같은 값(시험으로 고정)
 GEODEUNYO_MAX = 2  # "~거든요"는 한 편에 두 번까지

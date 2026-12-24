@@ -605,5 +605,125 @@
     "glsl": "// 가운데 빈 곳에서 퍼지는 파동 고리\nvec2 p=q-vec2(548.,1165.); float r=length(p*vec2(.8,1.));\nfor(int i=0;i<3;i++){ float R=fract(T*.5+float(i)/3.)*520.; c+=vec3(.35,.6,1.)*exp(-pow((r-R)/14.,2.))*(1.-R/520.)*.6; }"
    }
   }
+ },
+ "reveal": {
+  "picture": "pump.jpg",
+  "after": "pump.after.jpg",
+  "seconds": 3,
+  "recipe": {
+   "version": 1,
+   "camera": {
+    "push": 0.04
+   },
+   "parallax": 0.4,
+   "effects": [
+    {
+     "type": "reveal",
+     "at": [
+      0.1,
+      0.7
+     ],
+     "angle": 25,
+     "polygon": [
+      [
+       0.2,
+       0.35
+      ],
+      [
+       0.8,
+       0.35
+      ],
+      [
+       0.8,
+       0.81
+      ],
+      [
+       0.2,
+       0.81
+      ]
+     ],
+     "strength": 0.8,
+     "shape": "spread",
+     "from": [
+      0.5,
+      0.6
+     ]
+    }
+   ]
+  }
+ },
+ "stream": {
+  "picture": "pump.after.jpg",
+  "seconds": 3,
+  "recipe": {
+   "version": 1,
+   "camera": {
+    "push": 0.04
+   },
+   "parallax": 0.4,
+   "effects": [
+    {
+     "type": "stream",
+     "path": [
+      [
+       0.592,
+       0.99,
+       0.074
+      ],
+      [
+       0.592,
+       0.8125,
+       0.074
+      ],
+      [
+       0.565,
+       0.6927,
+       0.074
+      ],
+      [
+       0.435,
+       0.6198,
+       0.074
+      ],
+      [
+       0.389,
+       0.526,
+       0.074
+      ],
+      [
+       0.463,
+       0.4427,
+       0.074
+      ],
+      [
+       0.5926,
+       0.3854,
+       0.074
+      ],
+      [
+       0.602,
+       0.3,
+       0.074
+      ]
+     ],
+     "color": {
+      "hue": [
+       25,
+       62
+      ],
+      "sat": [
+       0.35,
+       1
+      ]
+     },
+     "fill_at": [
+      0.05,
+      0.6
+     ],
+     "strength": 0.8,
+     "light": 0.5
+    }
+   ]
+  }
  }
 }

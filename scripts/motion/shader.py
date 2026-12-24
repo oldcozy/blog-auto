@@ -3,9 +3,12 @@
 효과의 식은 메인이 도로 편·라면 편에서 눈으로 확인한 것(이슈 #127 댓글)을 자리와 초에 묶이지 않게 바꾼 것이다.
 - 시간은 T(초)로만 흐르게 한다. 장면이 1.5초든 9초든 물의 빠르기가 같다. t(0~1)는 카메라와 '언제'에만 쓴다.
 - 제곱은 pow(x,2.)가 아니라 sq(x)로 쓴다. 음수의 pow는 GLSL에서 정해지지 않은 값이라 드라이버에 따라 검은 점이 된다.
-- 물은 길 좌표(U)에서 -T*빠르기로만 민다. 무늬 두 장을 번갈아 섞는 방식은 물이 되돌아오는 것처럼 보여 쓰지 않는다.
+- 물은 길 좌표(U)에서 -T*빠르기로만 민다. 무늬 두 장을 번갈아 섞는 방식은 물이 되돌아오는 것처럼 보여 쓰지 않는다
+  (stream의 액체만 예외: 그림의 결을 짧게 밀어 섞고, 그 위에 앞으로만 가는 결을 얹어 되돌아오는 느낌을 덮는다).
+- 뒤 그림(reveal)은 pic·soft를 '지금 그 자리에 보이는 그림'으로 바꿔 넣는다. 그래서 어느 효과·custom이 그림을 다시 읽어도 앞뒤가 섞이지 않는다.
 """
 
+import copy
 import math
 
 import cv2
@@ -33,6 +36,21 @@ vec3 pic(vec2 s){return textureLod(plt,s,lod0).rgb;}
 vec3 soft(vec2 s,float l){return textureLod(plt,s,max(l,lod0)).rgb;}
 float lum(vec2 s,float l){return dot(soft(s,l),vec3(.3,.59,.11));}
 float hd;
+"""
+
+PIC = """vec3 pic(vec2 s){return textureLod(plt,s,lod0).rgb;}
+vec3 soft(vec2 s,float l){return textureLod(plt,s,max(l,lod0)).rgb;}
+"""
+assert PIC in HEAD
+# rx: 드러난 정도(0~1), rf: 경계의 자리(px), rd: 그 자리까지의 거리(px), rv: 그 자리에서 뒤 그림이 보이는 정도
+PIC_TWO = """uniform sampler2D aft;
+float rx(){float x=clamp((t-%(a)s)/%(span)s,0.,1.);return .5*(x+ease(x));}
+float rf(){return mix(%(lo)s,%(hi)s,rx());}
+float rd(vec2 q){return %(far)s;}
+float rv(vec2 s){if(t<=%(a)s)return 0.;float k=K(%(k)d,s);if(k<.004||t>=%(b)s)return k;float e=rf();return k*(1.-smoothstep(e-9.,e+9.,rd(s*S)));}
+vec3 two(vec2 s,float l){float r=rv(s);if(r<=0.)return textureLod(plt,s,l).rgb;vec3 b=textureLod(aft,s,l).rgb;return r>=1.?b:mix(textureLod(plt,s,l).rgb,b,r);}
+vec3 pic(vec2 s){return two(s,lod0);}
+vec3 soft(vec2 s,float l){return two(s,max(l,lod0));}
 """
 
 CAM_FLAT = """vec2 cam(){ hd=texture(dep,(uv-.5)/cB+cC).g; return ((uv-.5-cf)/(1.+cz*.5)+cf)/cB+cC; }
@@ -71,12 +89,16 @@ def v3(p):
 class Plan:
     """셰이더 글자와 그 재료. engine이 GL에 올린다."""
 
-    def __init__(self, canvas, recipe, seconds, depth=None, steps_max=96):
+    def __init__(self, canvas, recipe, seconds, depth=None, steps_max=96, after=None):
+        """after: 뒤 그림(canvas.image와 같은 크기의 BGR). reveal이 없으면 쓰지 않는다."""
         self.canvas, self.recipe, self.seconds = canvas, recipe, float(seconds)
         self.masks, self.fields = [], []
         self.sprites, self.grains = [], []  # 프레임마다 CPU에서 자리를 계산해 넣는 것
         self.plate = None  # 물체를 오려 낸 뒤의 그림(없으면 원본 그대로)
         self.helpers, self.functions, self.warp, self.color, self.air = [], [], [], [], []
+        self.late = []  # 다른 효과 위에 얹는 것(드러나는 경계의 빛줄기)
+        self.after, self.revealed = after, None  # 뒤 그림, 뒤 그림이 보일 자리(0~1)
+        self.pic_text = PIC
         self.pic_needed = set()
         self.base = "pic(s)"
         self.warnings = []
@@ -91,6 +113,7 @@ class Plan:
         camera["pan"] = [camera["pan"][0] * canvas.scale_x / W, camera["pan"][1] * canvas.scale_y / H]
         self.camera, self.zoom = camera, cam.base_zoom(camera)
         self.prepare_sprites()
+        self.prepare_reveal()
         for i, effect in enumerate(recipe["effects"]):
             getattr(self, "fx_" + effect["type"])(i, effect)
         self.fragment = self.assemble(steps_max)
@@ -128,6 +151,96 @@ class Plan:
     def inside(self, box, pad=0):
         x0, y0, x1, y1 = box
         return f"q.x>{f(x0 - pad)}&&q.x<{f(x1 + pad)}&&q.y>{f(y0 - pad)}&&q.y<{f(y1 + pad)}"
+
+    # ---- 속이 드러남
+    def prepare_reveal(self):
+        """뒤 그림이 보일 자리를 다른 효과보다 먼저 정한다(stream이 어느 그림 위인지 알아야 한다)."""
+        i, e = next(((i, e) for i, e in enumerate(self.recipe["effects"]) if e["type"] == "reveal"), (0, None))
+        if e is None or self.after is None:
+            self.after = None
+            return
+        c = self.canvas
+        self.after = geom.match_tone(c.image, self.after)
+        mask = geom.reveal_mask(c, self.after, e)
+        ys, xs = np.where(mask[::2, ::2] > .5)
+        if len(xs) < 50:
+            self.warnings.append(f"effects[{i}](reveal): 그 자리에서 앞뒤 그림이 다른 곳이 없어 건너뜀")
+            self.after = None
+            return
+        xs, ys = xs * 2., ys * 2.
+        if e["shape"] == "spread":
+            x, y = c.pt(e["from"]) if "from" in e else ((xs.min() + xs.max()) / 2, (ys.min() + ys.max()) / 2)
+            far, spots = f"length(q-{v2((x, y))})", np.hypot(xs - x, ys - y)
+        else:
+            a = math.radians(e["angle"])
+            far, spots = f"dot(q,{v2((math.cos(a), math.sin(a)))})", xs * math.cos(a) + ys * math.sin(a)
+        a, b = e["at"]
+        self.revealed = mask
+        self.pic_text = PIC_TWO % {"a": f(a), "b": f(b), "span": f(b - a), "lo": f(spots.min() - 30), "hi": f(spots.max() + 30), "far": far,
+                                   "k": self.mask(mask)}
+        gain = e["strength"] / .6
+        # 빠르게 지나가면 겹쳐 그린 표본이 두세 줄로 갈라져 보이므로, 한 프레임에 가는 거리만큼 굵게
+        core = min(max(4.0, .17 * (spots.max() - spots.min() + 60) / max((b - a) * self.seconds * 30, 1)), 14.0)
+        # 빛은 넓게 드러나는 곳에만: 손가락 사이 같은 좁은 틈까지 번쩍이면 손이 달라진 것처럼 보인다
+        lit = cv2.morphologyEx((mask > .5).astype(np.uint8), cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (81, 81)))
+        lit = self.mask(cv2.GaussianBlur(cv2.erode(lit, np.ones((13, 13), np.uint8)).astype("f4"), (0, 0), 5))
+        # 가는 빛줄기와 그 둘레의 번짐, 걷힌 껍데기 바로 뒤에 지는 그늘
+        self.late.append(f"""if(t>{f(a)}&&t<{f(b)}){{ float k=K({lit},s); if(k>.004){{ float u=rd(q)-rf(),x=rx(); k*=smoothstep(0.,.08,x)*(1.-smoothstep(.92,1.,x));
+  c*=1.-.32*k*exp(-sq((u+20.)/13.)); c+={v3(e['tint'])}*k*{f(gain)}*({f(3 / core)}*exp(-sq(u/{f(core)}))+.22*exp(-sq(u/26.))); }} }}""")
+
+    def fx_reveal(self, i, e):
+        pass  # prepare_reveal에서 끝났다
+
+    # ---- 관 속의 흐름
+    def fx_stream(self, i, e):
+        c = self.canvas
+        path = geom.recipe_path(c, e["path"])
+        inside = [self.revealed[int(y), int(x)] for x, y, _ in path.o[::8] if 0 <= x < c.w and 0 <= y < c.h] if self.revealed is not None else []
+        deep = bool(inside) and float(np.mean(inside)) > .5  # 드러난 속에서 흐른다: 색도 뒤 그림에서 고르고, 드러나기 전에는 안 보인다
+        place = c
+        if deep:
+            place = copy.copy(c)
+            place.image = self.after
+        mask = geom.region(place, {k: v for k, v in e.items() if k != "color"}, 2.0, path)
+        if mask.max() < .05:
+            return self.empty(i, e)
+        if "color" in e:
+            only = geom.color_mask(place.image, e["color"])
+            # 액체에 비친 빛이 구멍으로 남지 않게 메운다
+            only = cv2.GaussianBlur(cv2.morphologyEx(only, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11))), (0, 0), 1.2)
+            if (only * mask).sum() > .06 * mask.sum():
+                mask = mask * only
+            else:
+                self.warnings.append(f"effects[{i}](stream): 길 위에 그 색이 거의 없어 색 조건을 빼고 그림")
+        k = self.mask(mask)
+        field, length = path.stream_field(c.w, c.h)
+        self.fields.append(field)
+        g = len(self.fields) - 1
+        speed, gain, light = 150 * e["speed"], e["strength"] / .6, e["light"]
+        reach = head = ""
+        if "fill_at" in e:
+            a, b = e["fill_at"]
+            # 앞머리: 가운데가 조금 앞서고 찰랑거린다. 25px에 걸쳐 부드럽게. 길 끝의 둥근 자리(반너비만큼 더 나감)까지 비우고 채운다
+            tail, tip = (45 + 1.2 * float(path.o[n, 2]) for n in (0, -1))
+            reach = f"""float H=mix({f(-tail)},{f(length + tip)},clamp((t-{f(a)})/{f(b - a)},0.,1.)),hu=U+13.*V*V+9.*(ns(vec2(V*2.+3.,T*4.))-.5); full=1.-smoothstep(H-12.5,H+12.5,hu);"""
+            head = f"w+={v3(e['tint'])}*{f(.9 * light)}*exp(-sq((hu-H+8.)/16.))*step(t,{f(b)});"
+        if e["style"] == "liquid":
+            # 그림의 결을 길 방향으로 짧게(±40px) 밀고, 반 주기 어긋난 두 장을 삼각파로 섞어 끊김을 없앤다. 관 밖을 읽게 되면 제자리 색으로
+            # (가장자리에서 반만 섞으면 관 밖의 색이 가는 줄로 비친다)
+            flow = f"""vec2 d={f(speed * .55)}*G/S; float a=fract(T/.55),b=fract(T/.55+.5); vec2 sa=s-d*(a-.5),sb=s-d*(b-.5); vec3 here=pic(s);
+  vec3 w=mix(mix(here,pic(sb),smoothstep(.8,.99,K({k},sb))),mix(here,pic(sa),smoothstep(.8,.99,K({k},sa))),1.-abs(2.*a-1.)); float go=U-T*{f(speed)}; float n=.65*ns(vec2(go/95.,V*2.6+7.))+.35*ns(vec2((go-T*{f(speed * .3)})/38.,V*5.));
+  w*=1.+{f(.2 * gain)}*(n-.5); w+={v3(e['tint'])}*{f(.55 * light * gain)}*pow(ns(vec2(go/60.+31.,V*3.4)),7.);"""
+            empty = "vec3(dot(here,vec3(.3,.59,.11)))*(.16+.12*V*V)+here*.05"
+        elif e["style"] == "air":
+            flow = f"""vec3 w=c; float go=U-T*{f(speed * 1.6)}; float n=ns(vec2(go/150.,V*3.+7.))*.6+ns(vec2(go/70.+9.,V*6.))*.4; w*=1.+{f(.3 * gain * light)}*(n-.5); w+={v3(e['tint'])}*{f(.8 * light * gain)}*pow(n,5.);"""
+            empty = "c"
+        else:
+            flow = f"""vec3 w=c; float go=(U-T*{f(speed * 2.2)})/150.,id=floor(go),x=(fract(go)-.5+.3*(h1(vec2(id,2.))-.5))*150.,z=V-.5*(h1(vec2(id,5.))-.5);
+  w+={v3(e['tint'])}*{f(light * gain)}*(.12+1.7*exp(-sq(x/9.)-sq(z/.4))+.5*exp(-sq(x/38.)-sq(z/.9)));"""
+            empty = "c*.62"
+        gate = "*rv(s)" if deep else ""
+        self.color.append(f"""{{ float k=K({k},s)*{self.window(e)}{gate}; if(k>.004){{ vec4 f=F({g},s); float U=f.x,V=f.y,full=1.; vec2 G=normalize(f.zw+1e-5); {reach}
+  {flow} w=mix({empty},w,full); {head} c=mix(c,w,k); }} }}""")
 
     # ---- 흐르는 물
     def fx_flow(self, i, e):
@@ -624,7 +737,7 @@ vec2 splt(vec2 q,out float gp,out float ed,out float ln){{ float G[{n}]=float[{n
             view = CAM_DEEP % {"steps": int(min(max(spread / 1.3, 12), steps_max))}
         custom = self.recipe.get("custom")
         code = recipes.strip_comments(custom["glsl"]) if custom else ""
-        parts = [HEAD, view, *self.helpers, *self.functions]
+        parts = [HEAD.replace(PIC, self.pic_text), view, *self.helpers, *self.functions]
         if custom:
             parts.append("vec3 custom(vec3 c,vec2 s,vec2 q,float T,float t){\n#line 1\n" + code + "\nreturn c;\n}")
         base = self.base
@@ -632,13 +745,13 @@ vec2 splt(vec2 q,out float gp,out float ed,out float ln){{ float G[{n}]=float[{n
         if focus:
             base = f"br>.6?blurred(s,br):({base})"
         body = "\n".join(["void main(){ float T=t*D,gp=0.,ed=0.,ln=0.,shine=0.; vec2 s=cam(),q=s*S; vec3 c;", *self.warp, focus,
-                          f"c={base}; c+=vec3(.75,.85,.95)*shine;", *self.color,
+                          f"c={base}; c+=vec3(.75,.85,.95)*shine;", *self.color, *self.late,
                           "c=custom(c,s,q,T,t);" if custom else "", *self.air, "o=vec4(clamp(c,0.,4.),1.);}"])
         return "\n".join([*parts, body])
 
-    def frame_values(self, t):
-        """장면 안 위치 t에서 셰이더에 넣을 값(이름 → 숫자·배열)."""
-        v = cam.view(self.camera, t, self.zoom)
+    def frame_values(self, t, hold=None):
+        """장면 안 위치 t에서 셰이더에 넣을 값(이름 → 숫자·배열). hold를 주면 카메라만 그 위치에 세워 둔다(효과가 바꾼 것만 재려고)."""
+        v = cam.view(self.camera, t if hold is None else hold, self.zoom)
         out = {"t": t, "cz": v["z"], "cB": v["B"], "cf": v["f"], "cC": v["C"], "cmv": v["mv"]}
         for sp in self.sprites:
             A, B, C = [], [], []

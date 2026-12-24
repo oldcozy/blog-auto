@@ -243,6 +243,23 @@
   background: var(--canvas);
 }
 
+/* 속이 드러나는 장면의 두 번째 그림(이슈 #140): 앞 그림보다 작게 */
+.after {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 8px 0;
+}
+
+.afterMedia {
+  display: block;
+  width: 54px;
+  height: 96px;
+  object-fit: cover;
+  border-radius: var(--radius-sm);
+  background: var(--canvas);
+}
+
 .visualEmpty {
   display: grid;
   place-items: center;

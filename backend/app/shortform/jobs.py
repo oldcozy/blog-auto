@@ -27,12 +27,13 @@ from sqlalchemy.orm import Session
 
 from app import models
 from app.ai import shortform as writer
+from app.ai import shortform_picture as picture
 from app.ai.base import AIError
 from app.clips import scenes as clip_scenes
 from app.clips.style_explain import SLOW
 from app.config import get_settings
 from app.db import SessionLocal
-from app.shortform import budget, cards, factcheck, limits, providers, sources, states, voice
+from app.shortform import after, budget, cards, factcheck, limits, look, providers, sources, states, voice
 from app.timeutil import now as _now
 
 logger = logging.getLogger("worker")
@@ -152,12 +153,92 @@ def charge(shortform_id: int, owner_id: int | None, result) -> None:
 # ---------- 장면 그림 ----------
 
 def live_assets(sf: models.Shortform) -> dict[int, models.ShortformAsset]:
-    """장면 번호 → 살아 있는(버리지 않은) 마지막 그림."""
+    """장면 번호 → 살아 있는(버리지 않은) 마지막 그림. 속이 드러난 뒤 그림(gen_after)은 세지 않는다(live_afters)."""
     found: dict[int, models.ShortformAsset] = {}
     for asset in sf.assets:
-        if asset.status != models.SF_ASSET_REJECTED:
+        if asset.status != models.SF_ASSET_REJECTED and asset.kind != models.SF_ASSET_GEN_AFTER:
             found[asset.scene_no] = asset
     return found
+
+
+# ---------- 속이 드러난 뒤 그림(이슈 #140) ----------
+# 장면에 visual.reveal이 있으면 앞 그림은 '닫힌 겉모습'으로 그리고, 다 되면 그 그림을 고친 뒤 그림 줄(gen_after)을 대기열 끝에 하나 넣는다.
+# 앞 그림의 asset_meta에 적은 reveal이 지금 장면의 것과 같을 때만 만든다(올린 그림·카드 배경·예전 대본 그림에는 만들지 않는다).
+# 뒤 그림의 asset_meta에는 앞 그림 id(front)를 적는다. 앞 그림을 바꾸면 assets.reject_live가 뒤 그림 줄·파일도 함께 버린다.
+
+AFTER_REVEAL = "reveal"
+AFTER_FRONT = "front"
+
+
+def live_afters(sf: models.Shortform) -> dict[int, models.ShortformAsset]:
+    """장면 번호 → 살아 있는 뒤 그림 줄(대기·하는 중·다 됨·실패)."""
+    return {a.scene_no: a for a in sf.assets
+            if a.kind == models.SF_ASSET_GEN_AFTER and a.status != models.SF_ASSET_REJECTED}
+
+
+def asset_meta(sf: models.Shortform, asset_id: int) -> dict:
+    return dict(((sf.options or {}).get(ASSET_META_KEY) or {}).get(str(asset_id)) or {})
+
+
+def put_asset_meta(sf: models.Shortform, asset_id: int, **values) -> None:
+    options = dict(sf.options or {})
+    options[ASSET_META_KEY] = {**dict(options.get(ASSET_META_KEY) or {}), str(asset_id): {**asset_meta(sf, asset_id), **values}}
+    sf.options = options
+
+
+def after_front(sf: models.Shortform, n: int) -> models.ShortformAsset | None:
+    """뒤 그림을 만들 수 있는 앞 그림: 지금 장면의 reveal에 맞춰 닫힌 겉모습으로 그린 다 된 AI 그림. 없으면 None."""
+    reveal = writer.reveal_of(scene_by_no(sf, n))
+    front = live_assets(sf).get(n)
+    if (not reveal or front is None or front.kind != models.SF_ASSET_GEN_IMAGE or front.status != models.SF_ASSET_DONE
+            or not front.path or asset_meta(sf, front.id).get(AFTER_REVEAL) != reveal):
+        return None
+    return front
+
+
+def after_fits(sf: models.Shortform, row: models.ShortformAsset) -> bool:
+    """뒤 그림 줄이 지금 앞 그림·지금 reveal의 것인가."""
+    front = after_front(sf, row.scene_no)
+    return front is not None and asset_meta(sf, row.id).get(AFTER_FRONT) == front.id
+
+
+def drop_after(sf: models.Shortform, n: int) -> list[str]:
+    """그 장면의 뒤 그림 줄을 버리고 커밋 뒤 지울 파일(업로드 폴더 기준)을 돌려준다."""
+    files = []
+    for asset in sf.assets:
+        if asset.scene_no == n and asset.kind == models.SF_ASSET_GEN_AFTER and asset.status != models.SF_ASSET_REJECTED:
+            asset.status = models.SF_ASSET_REJECTED
+            if asset.path:
+                files.append(asset.path)
+                asset.path = ""
+            options = dict(sf.options or {})
+            options[ASSET_META_KEY] = {k: v for k, v in dict(options.get(ASSET_META_KEY) or {}).items() if k != str(asset.id)}
+            sf.options = options
+    return files
+
+
+def wanted_afters(sf: models.Shortform, drawing=()) -> list[int]:
+    """앞으로 만들 뒤 그림의 장면 번호: 곧 그릴 앞 그림(drawing, AI 그림으로 그릴 장면)에 딸린 것 + 앞 그림은 있는데 아직 없는 것."""
+    revealing = [n for n in scene_numbers(sf) if writer.reveal_of(scene_by_no(sf, n))]
+    if not revealing or not providers.after_on():
+        return []
+    afters = live_afters(sf)
+    return [n for n in revealing
+            if n in drawing or (after_front(sf, n) and not (n in afters and after_fits(sf, afters[n])))]
+
+
+def plan_afters(session: Session, sf: models.Shortform) -> None:
+    """앞 그림이 준비된 장면에 뒤 그림 대기 줄을 넣는다(줄 번호가 뒤라 앞 그림들을 다 그린 다음 차례). 지금 앞 그림·reveal과 맞지 않는
+    예전 뒤 그림은 버린다. 만들다 실패한 줄은 그대로 둔다([속 그림 다시]나 앞 그림 다시 그리기로 다시 만든다)."""
+    for n, row in live_afters(sf).items():
+        if not after_fits(sf, row):
+            files_after_commit(session, stale=drop_after(sf, n))
+    for n in wanted_afters(sf):
+        row = models.ShortformAsset(scene_no=n, kind=models.SF_ASSET_GEN_AFTER, status=models.SF_ASSET_QUEUED,
+                                    prompt=writer.reveal_of(scene_by_no(sf, n)), ai_generated=True)
+        sf.assets.append(row)
+        session.flush()
+        put_asset_meta(sf, row.id, **{AFTER_FRONT: after_front(sf, n).id})
 
 
 def scene_numbers(sf: models.Shortform) -> list[int]:
@@ -261,9 +342,11 @@ def wanted_gen_images(sf: models.Shortform) -> list[int]:
     return [n for n, kind in wanted if _wants_ai(kind, fill) or (cards_on and kind == models.SF_ASSET_CARD)]
 
 
-def image_prompt(scene: dict) -> str:
-    """장면의 그림 지시문(visual.prompt). 비어 있으면(글자 카드 장면 등) 장면 글에서 강조 표시를 뺀 것."""
-    prompt = str((scene.get("visual") or {}).get("prompt") or "").strip()
+def image_prompt(scene: dict, picture_look: str = "", style: str = "") -> str:
+    """장면의 그림 지시문. 그릴 때는 그림 느낌(picture_look)과 직접 적은 화풍(style)에 맞춰 다시 짠 것(writer.scene_prompt), 안 주면
+    대본이 적은 것(visual.prompt). 비어 있으면(글자 카드 장면 등) 장면 글에서 강조 표시를 뺀 것."""
+    visual = scene.get("visual") or {}
+    prompt = writer.scene_prompt(visual, picture_look, style) if picture_look else str(visual.get("prompt") or "").strip()
     if not prompt:
         prompt = " ".join(str(scene.get("text") or "").replace("==", "").replace(" / ", " ").split())
     return prompt[:4000]
@@ -505,16 +588,16 @@ class ScriptStep(Step):
         raw, story = writer.write_story(data["topic"], data["title"], data["research"], limits.SCENES_TARGET, limits.SCENES_MAX,
                                         options=data["options"], image_on=data["image_on"], angle=data["angle"],
                                         target_seconds=min(data["target_seconds"], int(limits.TOTAL_MAX)))
-        return tidy_scenes(raw), story
+        return {"scenes": tidy_scenes(raw), "look": raw.look, "story": story}
 
     def save(self, session, sf, data, result):
         from app.shortform import rewrite
 
-        scenes, story = result
         if rewrite.marker(sf):
-            rewrite.keep_draft(sf, scenes, story)  # 사실 확인까지 끝나야 예전 대본과 바꾼다(CheckStep)
+            rewrite.keep_draft(sf, **result)  # 사실 확인까지 끝나야 예전 대본과 바꾼다(CheckStep)
         else:
-            sf.scenes, sf.research = scenes, {**(sf.research or {}), "story": story}
+            sf.scenes, sf.research = result["scenes"], {**(sf.research or {}), "story": result["story"]}
+            look.suggest(sf, result["look"])
         self.done(sf, models.SF_CHECK_QUEUED)
 
     def fail(self, session, sf, data, failure, message):
@@ -584,6 +667,10 @@ class AssetJob:
     planned: list | None = None
     plan_tried: bool = False
     shortform_id: int = 0
+    look: str = ""  # 그림 느낌(이슈 #140, app/shortform/look.py)
+    reveal: str = ""  # 속이 드러나는 장면에서 드러날 것. front가 비면 앞 그림(닫힌 겉모습)을, 있으면 뒤 그림을 그린다
+    front: str = ""  # 뒤 그림이면 고칠 앞 그림(절대 경로)
+    after_on: bool = False  # 뒤 그림을 만들 수 있는 제공자인가
     card: bool = False  # 글자 카드의 배경 그림(이슈 #114): 지시문은 장면에서, 끝나면 카드를 그 위에 다시 그린다
 
 
@@ -601,13 +688,20 @@ class AssetsStep(Step):
         # 대기 줄이 하나도 없으면 승인 ② 뒤 첫 걸음이다: 0원 제공자면 그림이 없는 장면을 AI 그림으로 채운다.
         # [다시 그리기]·[AI 그림 모두 만들기]는 줄을 넣고 오므로 채우지 않는다(사용자가 뺀 장면을 다시 채우지 않게)
         plan_assets(session, sf, fill=_next_queued_asset(sf) is None and providers.auto_fill())
+        plan_afters(session, sf)
         asset = _next_queued_asset(sf)
         if asset is None:
             session.commit()
             return None
         asset.status = models.SF_ASSET_WORKING
         refused = providers.image_off_reason() or _locked_spend_reason(session, providers.image_estimate_usd())
-        style = str((sf.options or {}).get("visual_style") or "")  # assets.STYLE_KEY(순환 피하려고 이름만)
+        style, picture_look = look.custom_style(sf), look.for_drawing(sf)
+        if asset.kind == models.SF_ASSET_GEN_AFTER:  # plan_afters가 맞는 것만 남겼다
+            front = Path(get_settings().upload_dir) / after_front(sf, asset.scene_no).path
+            session.commit()
+            return AssetJob(asset.id, asset.scene_no, asset.prompt, refused, sf.owner_id, shortform_id=sf.id,
+                            look=picture_look, reveal=asset.prompt, front=str(front))
+        look.start_drawing(sf, picture_look)
         reference = reference_image(sf, asset.scene_no)
         shot, setting = scene_shot(sf, asset.scene_no)
         plan_scenes = None
@@ -617,10 +711,15 @@ class AssetsStep(Step):
             else:
                 without_shot_fill(sf)  # 이미 샷 계획이 있다(채울 것 없음)
         card = asset.kind == models.SF_ASSET_CARD
-        prompt = image_prompt(scene_by_no(sf, asset.scene_no)) if card else asset.prompt  # 카드 줄의 prompt는 카드 문구
+        scene = scene_by_no(sf, asset.scene_no)
+        prompt = image_prompt(scene, picture_look, style)
+        after_on = not card and providers.after_on()
+        if not card:  # 카드 줄의 prompt는 카드 문구
+            asset.prompt = prompt
         session.commit()
         return AssetJob(asset.id, asset.scene_no, prompt, refused, sf.owner_id, style, reference, shot, setting,
-                        plan_scenes=plan_scenes, topic=sf.topic, title=sf.title, shortform_id=sf.id, card=card)
+                        plan_scenes=plan_scenes, topic=sf.topic, title=sf.title, shortform_id=sf.id, card=card,
+                        look=picture_look, reveal=writer.reveal_of(scene) if after_on else "", after_on=after_on)
 
     def _plan_shots(self, data: AssetJob) -> None:
         """예전 편이면 그리기 전에 샷 계획만 채운다(이슈 #110). 실패하면 샷 없이 그대로 그린다(대본 글은 바꾸지 않는다)."""
@@ -636,13 +735,16 @@ class AssetsStep(Step):
             if int(scene.get("n") or index) == data.scene_no:
                 visual = scene.get("visual") or {}
                 data.shot, data.setting = str(visual.get("shot") or ""), str(visual.get("setting") or "")
-                data.prompt = image_prompt(scene)
+                data.prompt = image_prompt(scene, data.look, data.style)
+                data.reveal = writer.reveal_of(scene) if data.after_on else ""
 
     def call(self, data: AssetJob | None):
         if data is None:
             return None
         if data.refused:
             raise StepRefused(data.refused)
+        if data.front:
+            return after.make(Path(data.front), data.reveal, data.look, _log(data.shortform_id, "shortform_after"))
         if data.plan_scenes is not None:
             self._plan_shots(data)
         extra = {}  # 화풍·기준 그림이 있을 때만 넘긴다(make_image(prompt) 한 인자로 부르던 곳과 같은 꼴을 지킨다)
@@ -654,10 +756,14 @@ class AssetsStep(Step):
             extra["shot"] = data.shot
         if data.setting:
             extra["setting"] = data.setting
+        if data.look == picture.RENDER3D:
+            extra["look"] = data.look
+        if data.reveal:
+            extra["before"] = True
         return providers.make_image(data.prompt, **extra)
 
     def paid(self, data, result):
-        return result
+        return result.spent if isinstance(result, after.AfterResult) else result
 
     def _after(self, sf: models.Shortform) -> None:
         self.done(sf, models.SF_ASSETS_QUEUED if _next_queued_asset(sf) else models.SF_VOICE_WAIT)
@@ -677,8 +783,8 @@ class AssetsStep(Step):
         for index, scene in enumerate(sf.scenes or [], start=1):
             new = planned.get(int(scene.get("n") or index))
             if new is not None:  # 이슈 #114부터 글자 카드 장면도 샷 계획을 받는다(배경 그림)
-                visual = {k: v for k, v in (scene.get("visual") or {}).items() if k != "shot_auto"}
-                visual.update({k: new[k] for k in ("shot", "setting", "prompt", "shot_auto") if k in new})
+                visual = {k: v for k, v in (scene.get("visual") or {}).items() if k not in ("shot_auto", "reveal")}
+                visual.update({k: new[k] for k in ("shot", "setting", "prompt", "shot_auto", "reveal") if k in new})
                 scene = {**scene, "visual": visual}
             scenes.append(scene)
         sf.scenes = scenes
@@ -686,14 +792,18 @@ class AssetsStep(Step):
         for asset in sf.assets:  # 아직 그리지 않은 AI 그림 줄의 지시문도 새 계획으로
             if (asset.kind == models.SF_ASSET_GEN_IMAGE and asset.scene_no in by_no
                     and (asset.status in (models.SF_ASSET_QUEUED, models.SF_ASSET_WORKING) or asset.id == data.asset_id)):
-                asset.prompt = image_prompt(by_no[asset.scene_no])
+                asset.prompt = image_prompt(by_no[asset.scene_no], data.look, data.style)
 
-    def save(self, session, sf, data: AssetJob | None, result: providers.ImageResult | None):
+    def save(self, session, sf, data: AssetJob | None, result: providers.ImageResult | after.AfterResult | None):
         self._keep_shot_plan(sf, data)
         if data is not None:
             asset = session.get(models.ShortformAsset, data.asset_id)
-            if asset is not None and asset.status == models.SF_ASSET_WORKING and asset.kind == models.SF_ASSET_CARD:
+            if isinstance(result, after.AfterResult):
+                if asset is not None and asset.status == models.SF_ASSET_WORKING:
+                    self._save_after(session, sf, asset, result)
+            elif asset is not None and asset.status == models.SF_ASSET_WORKING and asset.kind == models.SF_ASSET_CARD:
                 self._save_card(session, sf, asset, result)
+                look.drew(sf, card_background(sf, asset), data.look, bool(data.style))
             elif asset is not None and asset.status == models.SF_ASSET_WORKING:
                 folder = shortform_dir(sf.id)
                 folder.mkdir(parents=True, exist_ok=True)
@@ -705,8 +815,29 @@ class AssetsStep(Step):
                 asset.error = ""
                 asset.provider, asset.model, asset.cost_usd = result.provider, result.model, result.cost_usd
                 asset.ai_generated = True
+                look.drew(sf, asset.path, data.look, bool(data.style))
+                if data.reveal:  # 닫힌 겉모습으로 그렸다: 다음 차례에 뒤 그림을 만든다
+                    put_asset_meta(sf, asset.id, **{AFTER_REVEAL: data.reveal})
+                    plan_afters(session, sf)
             # 쓴 돈(ai_usage·cost_usd)은 호출이 끝나자마자 워커가 charge로 적었다(사람이 그사이 바꿨어도)
         self._after(sf)
+
+    @staticmethod
+    def _save_after(session, sf: models.Shortform, asset: models.ShortformAsset, result: after.AfterResult) -> None:
+        """뒤 그림(이슈 #140): 자리가 맞으면 저장, 아니면 까닭을 남기고 뒤 그림 없이 간다(장면은 앞 그림만으로 준비된 것)."""
+        if result.spent is not None:
+            asset.provider, asset.model, asset.cost_usd = result.spent.provider, result.spent.model, result.spent.cost_usd
+        if not result.fit.ok:
+            waiting = [a for a in live_afters(sf).values() if a.status == models.SF_ASSET_QUEUED] if result.blocked else []
+            for row in [asset, *waiting]:  # 로그인·한도면 남은 뒤 그림도 부르지 않는다
+                row.status, row.error = models.SF_ASSET_FAILED, result.fit.reason
+            return
+        path = shortform_dir(sf.id) / f"scene-{asset.scene_no}-{asset.id}-after.png"
+        path.write_bytes(result.fit.data)
+        files_after_commit(session, fresh=[_relative(path)])
+        asset.path, asset.status, asset.error = _relative(path), models.SF_ASSET_DONE, ""
+        width, height = result.fit.size
+        put_asset_meta(sf, asset.id, width=width, height=height, fit=result.fit.measured)
 
     @staticmethod
     def _save_card(session, sf: models.Shortform, asset: models.ShortformAsset, result: providers.ImageResult) -> None:

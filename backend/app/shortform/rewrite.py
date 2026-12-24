@@ -21,11 +21,11 @@ from app.ai import shortform as writer
 from app.ai import story as stories
 from app.clips.scenes import plain_text
 from app.config import get_settings
-from app.shortform import jobs, states
+from app.shortform import jobs, look, states
 from app.timeutil import now as _now
 
-REWRITE_KEY = "rewrite"  # options: {"hook", "from"(돌아갈 상태), "error", "draft": {"scenes", "story"}}
-PREVIOUS_KEY = "previous_script"  # options: {"scenes", "research", "assets": {그 대본이 쓰던 그림 id: 상태}, "voice", "at"}
+REWRITE_KEY = "rewrite"  # options: {"hook", "from"(돌아갈 상태), "error", "draft": {"scenes", "story", "look"}}
+PREVIOUS_KEY = "previous_script"  # options: {"scenes", "research", "assets": {그 대본이 쓰던 그림 id: 상태}, "meta", "look", "voice", "at"}
 PRIVATE_KEYS = (REWRITE_KEY, PREVIOUS_KEY)  # API의 options에는 싣지 않는다(크다). 화면은 rewriting·previous_script를 본다
 STAGES = (models.SF_SCRIPT_REVIEW, models.SF_VOICE_WAIT, models.SF_FINAL_REVIEW)
 RUNNING = (models.SF_SCRIPT_QUEUED, models.SF_SCRIPTING, models.SF_CHECK_QUEUED, models.SF_CHECKING)
@@ -118,11 +118,11 @@ def writer_options(sf: models.Shortform) -> dict:
     return {**options, stories.HOOK_KEY: hook} if hook else options
 
 
-def keep_draft(sf: models.Shortform, scenes: list[dict], story: dict) -> None:
+def keep_draft(sf: models.Shortform, scenes: list[dict], story: dict, look: dict | None) -> None:
     found = marker(sf)
     if found.get("hook"):  # 고른 첫마디로 쓰면 새 후보가 없다: 다른 후보로 또 바꿔 볼 수 있게 예전 후보를 이어 준다
         story = stories.keep_hooks(story, stories.of(sf.research))
-    _set(sf, REWRITE_KEY, {**found, "draft": {"scenes": scenes, "story": story}})
+    _set(sf, REWRITE_KEY, {**found, "draft": {"scenes": scenes, "story": story, "look": look}})
 
 
 def draft(sf: models.Shortform) -> tuple[list[dict], dict]:
@@ -138,10 +138,11 @@ def finish(session, sf: models.Shortform, scenes: list[dict], research: dict) ->
     """사실 확인까지 끝난 새 대본으로 바꾼다. 예전 대본은 하나만 남기므로 그 전에 남겨 둔 것은 지운다(파일은 커밋 뒤)."""
     from app.shortform import narration
 
+    back = {"look": (marker(sf).get("draft") or {}).get("look")}
     stale, fresh = narration.gather(session, sf, scenes)
     stale += drop_previous(sf)
     _set(sf, REWRITE_KEY, None)
-    stale += _swap(sf, scenes, research, {})
+    stale += _swap(sf, scenes, research, back)
     states.move(sf, models.SF_SCRIPT_REVIEW)  # 승인 ②·③을 지운다
     sf.error = ""
     jobs.files_after_commit(session, stale=_unused(sf, stale), fresh=fresh)
@@ -195,23 +196,39 @@ def _spoken(scenes: list[dict] | None) -> dict[int, str]:
     return {int(scene.get("n") or i): " ".join(plain_text(scene.get("text")).split()) for i, scene in enumerate(scenes or [], start=1)}
 
 
+def _inside(asset: models.ShortformAsset) -> bool:
+    return asset.kind == models.SF_ASSET_GEN_AFTER
+
+
+def _slot(asset: models.ShortformAsset) -> tuple[int, bool]:
+    """장면마다 그림 자리는 둘: 장면 그림과 거기 딸린 속 그림(gen_after, 이슈 #140)."""
+    return asset.scene_no, _inside(asset)
+
+
 def _swap(sf: models.Shortform, scenes: list[dict], research: dict, back: dict) -> list[str]:
-    """지금 대본을 이전 대본 자리로 치우고 scenes·research로 바꾼다. back은 그 대본이 쓰던 그림·목소리(되돌릴 때, 새 대본이면 빈 값).
+    """지금 대본을 이전 대본 자리로 치우고 scenes·research로 바꾼다. back은 그 대본이 쓰던 그림·목소리와 그림 느낌 추천(새 대본이면 추천만).
 
     장면마다 그 대본이 쓰던 그림이 먼저다. 없으면 글이 같은 장면은 지금 그림을 이어 쓰고, 글이 달라진 장면은 비운다. 치우는 대본에는 지금
     붙은 것을 모두 적어 둔다(이어 쓰는 것도: 그 뒤 새 대본의 글을 고쳐도 되돌리면 돌아오게). 여기서 그림·목소리 파일은 지우지 않는다."""
     before, after = _spoken(sf.scenes), _spoken(scenes)
     now = [asset for asset in sf.assets if asset.status != models.SF_ASSET_REJECTED]
+    seen = look.view(sf)
     aside = {"scenes": sf.scenes, "research": sf.research or {}, "assets": {str(a.id): a.status for a in now},
-             "voice": _voice_now(sf), "at": _now().isoformat()}
+             "meta": {str(a.id): meta for a in now if (meta := jobs.asset_meta(sf, a.id))},
+             "look": {key: seen[key] for key in ("suggested", "why")}, "voice": _voice_now(sf), "at": _now().isoformat()}
     wanted = {str(key): status for key, status in (back.get("assets") or {}).items()}
-    # path가 비었으면 그사이 바꾸거나 빼서 파일이 없는 것
-    own = {asset.scene_no: asset for asset in sf.assets if str(asset.id) in wanted and asset.path}
+    # path가 비었으면 그사이 바꾸거나 빼서 파일이 없는 것(만들다 실패한 속 그림은 원래 없다: 돈을 또 쓰지 않게 실패한 채로 둔다)
+    own = {_slot(asset): asset for asset in sf.assets if str(asset.id) in wanted and (
+        asset.path or (_inside(asset) and wanted[str(asset.id)] == models.SF_ASSET_FAILED))}
     for asset in now:
-        if own.get(asset.scene_no, asset) is not asset or (asset.scene_no not in own and before.get(asset.scene_no) != after.get(asset.scene_no)):
+        if own.get(_slot(asset), asset) is not asset or (_slot(asset) not in own and before.get(asset.scene_no) != after.get(asset.scene_no)):
             asset.status = models.SF_ASSET_REJECTED
     for asset in own.values():
         asset.status = wanted[str(asset.id)]
+        if meta := (back.get("meta") or {}).get(str(asset.id)):  # 새 대본에서 그림을 바꿨으면 지워져 있다(assets.reject_live)
+            jobs.put_asset_meta(sf, asset.id, **meta)
+    if "look" in back:
+        look.suggest(sf, back["look"])
     voice = back.get("voice")
     if voice and all(_exists(name) for name in _voice_files(voice)):
         _put_voice(sf, voice)
@@ -220,6 +237,9 @@ def _swap(sf: models.Shortform, scenes: list[dict], research: dict, back: dict) 
     stale = [sf.video_path] if sf.video_path else []  # 만든 영상은 치운 대본 것(문장을 고쳤을 때와 같다)
     sf.video_path, sf.video_seconds = "", 0.0
     sf.scenes, sf.research = scenes, research
+    for asset in jobs.live_afters(sf).values():  # 속 그림은 앞 그림과 장면의 reveal이 그대로일 때만 이어 쓴다. 아니면 함께 치워 둔다
+        if not jobs.after_fits(sf, asset):
+            asset.status = models.SF_ASSET_REJECTED
     _set(sf, PREVIOUS_KEY, aside)
     return stale
 

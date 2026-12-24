@@ -147,26 +147,26 @@ def test_old_way_voice_survives_a_new_video(studio, tmp_path):  # noqa: F811
     assert exists(sf_row(sf_id).voice_path)
 
 
+def _new_script(monkeypatch, scenes) -> None:
+    story = {"hooks": ["가"], "hook": "가", "drop": [], "warnings": [], "chosen": False}
+    look = {"suggested": "render3d", "why": "새 대본 까닭"}
+    monkeypatch.setattr(writer, "write_story", lambda *a, **k: (writer.Script([dict(scene) for scene in scenes], look), story))
+
+
 def test_same_scene_keeps_its_picture_and_same_words_keep_the_voice(done, monkeypatch):
     client, _, sf_id, _ = done
     before, pictures = snap(sf_id), live(sf_id)
-    story = {"hooks": ["가"], "hook": "가", "drop": [], "warnings": [], "chosen": False}
     changed = [dict(scene) for scene in before["scenes"]]
     changed[1]["text"] = "두 번째 장면만 달라졌어요."
-    monkeypatch.setattr(writer, "write_story", lambda *a, **k: (changed, story))
+    _new_script(monkeypatch, changed)
     post(client, sf_id, "rewrite")
     script_done(sf_id)
     assert live(sf_id) == {n: i for n, i in pictures.items() if n != 2} and not sf_row(sf_id).voice_path
     post(client, sf_id, "previous-script")
-    monkeypatch.setattr(writer, "write_story", lambda *a, **k: ([{**s} for s in before["scenes"]], story))
+    _new_script(monkeypatch, before["scenes"])
     post(client, sf_id, "rewrite")
     script_done(sf_id)
     assert live(sf_id) == pictures and sf_row(sf_id).voice_path == before["voice"]
-
-
-def _new_script(monkeypatch, scenes) -> None:
-    story = {"hooks": ["가"], "hook": "가", "drop": [], "warnings": [], "chosen": False}
-    monkeypatch.setattr(writer, "write_story", lambda *a, **k: ([dict(scene) for scene in scenes], story))
 
 
 def _uploaded(sf_id: int, n: int) -> str:
@@ -202,6 +202,72 @@ def test_shared_picture_and_voice_come_back_after_the_new_script_was_edited(done
     post(client, sf_id, "rewrite")
     script_done(sf_id)
     assert live(sf_id) == pictures and exists(path) and exists(before["voice"]) and sf_row(sf_id).voice_path == before["voice"]
+
+
+def _inside_picture(sf_id: int, n: int) -> tuple[int, str]:
+    """n번 장면이 속이 드러나는 장면(#140)이라고: 앞 그림과 거기 딸린 속 그림 줄·파일. (속 그림 id, 파일)."""
+    with SessionLocal() as session:
+        sf = session.get(models.Shortform, sf_id)
+        front = jobs.live_assets(sf)[n]
+        front.kind, front.ai_generated = models.SF_ASSET_GEN_IMAGE, True
+        sf.scenes = [{**s, "visual": {**s["visual"], "kind": "gen_image", "reveal": "a pump inside"}} if s["n"] == n else s for s in sf.scenes]
+        jobs.put_asset_meta(sf, front.id, **{jobs.AFTER_REVEAL: "a pump inside"})
+        path = f"{Path(front.path).parent}/after-{n}.png"
+        (Path(get_settings().upload_dir) / path).write_bytes(b"png")
+        after = models.ShortformAsset(scene_no=n, kind=models.SF_ASSET_GEN_AFTER, status=models.SF_ASSET_DONE, path=path, ai_generated=True)
+        sf.assets.append(after)
+        session.flush()
+        jobs.put_asset_meta(sf, after.id, **{jobs.AFTER_FRONT: front.id})
+        session.commit()
+        return after.id, path
+
+
+def afters(sf_id: int) -> dict[int, int]:
+    with SessionLocal() as session:
+        sf = session.get(models.Shortform, sf_id)
+        return {n: a.id for n, a in jobs.live_afters(sf).items() if jobs.after_fits(sf, a)}
+
+
+def test_inside_picture_and_look_follow_their_script(done, monkeypatch):
+    """속 그림(#140)은 앞 그림에 딸려 치워지고 돌아온다. 추천 느낌도 그 대본의 것."""
+    client, _, sf_id, _ = done
+    after, path = _inside_picture(sf_id, 2)
+    before, pictures = snap(sf_id), live(sf_id)
+    assert afters(sf_id) == {2: after} and pictures[2] != after
+    changed = [{**s, "text": "완전히 다른 글이에요."} if s["n"] == 2 else s for s in before["scenes"]]
+    _new_script(monkeypatch, changed)
+    post(client, sf_id, "rewrite")
+    script_done(sf_id)
+    assert afters(sf_id) == {} and exists(path) and live(sf_id) == {n: i for n, i in pictures.items() if n != 2}
+    assert view(client, sf_id)["picture_look"]["suggested"] == "render3d"
+    post(client, sf_id, "previous-script")
+    assert afters(sf_id) == {2: after} and exists(path) and live(sf_id) == pictures
+    assert view(client, sf_id)["picture_look"]["suggested"] == before["options"]["picture_look"].get("suggested", "")
+    post(client, sf_id, "rewrite")  # 또 다시 쓰면 그 전에 치워 둔 새 대본만 버리고, 이 대본의 속 그림은 치워 둔다
+    script_done(sf_id)
+    assert afters(sf_id) == {} and exists(path)
+
+
+def test_inside_picture_of_a_shared_front(done, monkeypatch):
+    """앞 그림은 이어 쓰지만 새 대본의 reveal이 다르면 속 그림만 치워 둔다. 새 대본에서 앞 그림을 바꿔도 되돌리면 앞 그림의 표시가 돌아온다."""
+    client, _, sf_id, _ = done
+    after, path = _inside_picture(sf_id, 2)
+    before, pictures = snap(sf_id), live(sf_id)
+    _new_script(monkeypatch, before["scenes"])  # 글도 reveal도 같다: 그대로 이어 쓴다
+    post(client, sf_id, "rewrite")
+    script_done(sf_id)
+    assert afters(sf_id) == {2: after} and live(sf_id) == pictures
+    _new_script(monkeypatch, [{**s, "visual": {k: v for k, v in s["visual"].items() if k != "reveal"}} for s in before["scenes"]])
+    post(client, sf_id, "rewrite")
+    script_done(sf_id)
+    assert afters(sf_id) == {} and live(sf_id) == pictures and exists(path)
+    with SessionLocal() as session:  # 새 대본에서 2번 그림을 버렸다(표시도 지워진다)
+        from app.shortform import assets
+        sf = session.get(models.Shortform, sf_id)
+        assert assets.reject_live(sf, 2) == [] and not jobs.asset_meta(sf, pictures[2])
+        session.commit()
+    post(client, sf_id, "previous-script")
+    assert live(sf_id) == pictures and afters(sf_id) == {2: after} and exists(path)
 
 
 def test_voice_is_locked_while_rewriting(done):

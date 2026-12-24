@@ -156,7 +156,7 @@ def depth_file(image, folder, model, note=None):
 
 
 def draw(job, image, out, state, model, on_progress=None, cancelled=None, note=None, limit=None):
-    """일 하나를 끝까지: 깊이 → 그리기. 결과 dict(renderer·frames·fps·recipe_hash·warnings·peak_mb)."""
+    """일 하나를 끝까지: 깊이(앞 그림 것 하나로 뒤 그림까지) → 그리기. job["after_file"]은 받아 둔 뒤 그림. 결과 dict(renderer·frames·fps·recipe_hash·warnings·peak_mb)."""
     from . import recipe
     try:
         clean = recipe.normalize(job["recipe"])
@@ -171,7 +171,8 @@ def draw(job, image, out, state, model, on_progress=None, cancelled=None, note=N
     limit = limit or time_limit(job["kind"], frames)
     spec = Path(str(out) + ".job.json")
     spec.write_text(json.dumps({**{k: job[k] for k in ("seconds", "width", "height", "fps", "kind")}, "recipe": clean, "limit": limit,
-                                "image": str(image), "out": str(out), "depth": str(depth) if depth else None}), encoding="utf-8")
+                                "image": str(image), "after": str(job["after_file"]) if job.get("after_file") else None,
+                                "closeup": bool(job.get("closeup")), "out": str(out), "depth": str(depth) if depth else None}), encoding="utf-8")
 
     def on_line(record):
         if on_progress and "done" in record:
