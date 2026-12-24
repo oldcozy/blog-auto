@@ -3,8 +3,8 @@
 1. 말 사이의 긴 쉼을 줄인다(문장 사이 0.3초, 장면이 바뀌는 자리·물음표 뒤는 조금 길게). 짧은 쉼은 늘리지 않는다. 쉬는 자리는 인식 시각이
    아니라 실제 소리 크기로 찾고, 말 앞뒤에 여유를 남겨 낱말이 잘리지 않게 한다.
 2. 혼자 빠르거나 느린 장면만 0.85~1.2배로 나머지에 맞춘다.
-3. 전체를 쉼까지 넣어 초당 5.5음절(보통)이 되게 0.9~1.3배로 맞춘다(ffmpeg atempo).
-원본은 지우지 않고 options["voice"]["raw"]{path, seconds, words}에 둔다: 빠르기를 바꾸면 늘 원본에서 다시 만든다(되풀이해 나빠지지 않게).
+3. 전체를 쉼까지 넣어 초당 5.5음절(보통. 늘 이 빠르기, #153)이 되게 0.9~1.3배로 맞춘다(ffmpeg atempo).
+원본은 지우지 않고 options["voice"]["raw"]{path, seconds, words}에 둔다: 빠르기를 다시 맞출 때는 늘 원본에서 만든다(되풀이해 나빠지지 않게).
 맞춘 소리는 voice_path·voice_seconds·voice_words에 두므로 장면 길이·자막·소리 넣기는 모두 맞춘 뒤의 시각을 쓴다.
 """
 
@@ -26,10 +26,10 @@ from app.shortform import voice
 
 logger = logging.getLogger("worker")
 
-KEY = "voice_pace"  # shortforms.options: 고른 빠르기(목소리를 바꿔도 남는다)
+KEY = "voice_pace"  # shortforms.options: 예전에 고른 빠르기. 읽지 않는다(#153)
+SPEED = "normal"  # 화면에서 고르지 않는다: 영상은 늘 이 빠르기로 맞춘다(#153)
 RAW = "raw"  # options["voice"]의 자리: 받은 그대로의 소리
 INFO = "pace"  # options["voice"]의 자리: 맞춘 결과 {speed, tempo, rate, raw_rate, raw_seconds, scenes, note}
-SPEEDS = {"slow": "느리게", "normal": "보통", "fast": "빠르게"}
 RATES = {"slow": 4.8, "normal": 5.5, "fast": 6.2}  # 쉼을 포함한 초당 음절
 TEMPO = (0.9, 1.3)
 SCENE_TEMPO = (0.85, 1.2)
@@ -290,11 +290,6 @@ def fit(source: Path, target: Path, texts: list[str], words: list | None, speed:
 
 # ---------- 숏폼에 ----------
 
-def speed_of(sf: models.Shortform) -> str:
-    found = (sf.options or {}).get(KEY)
-    return found if found in SPEEDS else "normal"
-
-
 def raw_path(options: dict) -> str:
     return str((options.get(RAW) or {}).get("path") or "")
 
@@ -331,10 +326,9 @@ def make(source: Source, log: dict) -> tuple[str, Paced]:
 
 
 def view(sf: models.Shortform) -> dict | None:
-    """목소리 재생기 아래 단추에 쓸 것. 목소리 파일을 올렸거나 뮤즈 목소리일 때만."""
+    """목소리 재생기 아래 빠르기 결과 한 줄에 쓸 것. 목소리 파일을 올렸거나 뮤즈 목소리일 때만."""
     options = dict((sf.options or {}).get("voice") or {})
     if options.get("mode") != "upload" or not (sf.voice_path or options.get("source")):
         return None
-    info = options.get(INFO) or None
-    # 이 기능 전에 꽂은 목소리(info 없음)는 아직 아무 빠르기도 아니다: 누르면 그때 맞춘다
-    return {"speed": speed_of(sf) if info or not sf.voice_path else "", "made": info, "speeds": [{"key": k, "text": t} for k, t in SPEEDS.items()]}
+    # made가 없으면 아직 맞추지 않은 목소리: [영상 만들기]가 맞춘다
+    return {"made": options.get(INFO) or None}

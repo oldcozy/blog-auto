@@ -646,7 +646,7 @@ def request_render(shortform_id: int, data: RenderRequest, session: Session = De
     else:
         stale, fresh = narration.reuse(session, sf)  # 받아 두기만 한 목소리가 있으면 그대로 쓴다(#136)
         if not (sf.voice_path or jobs.pending_voice(sf)):
-            raise HTTPException(409, "목소리 파일을 먼저 올려 주세요")
+            raise HTTPException(409, "뮤즈에게 목소리를 맡기거나 [목소리 없이]를 골라 주세요")
     options = dict(sf.options or {})
     options["voice"] = {**(options.get("voice") or {}), "mode": data.voice_mode}
     options[motion.OPTION_KEY] = motion.default_on(session, sf) if data.motion is None else data.motion
@@ -748,7 +748,7 @@ class PaceRequest(Action):
 @router.post("/shortforms/{shortform_id}/voice/pace", response_model=ShortformOut)
 def set_voice_pace(shortform_id: int, data: PaceRequest, session: Session = Depends(get_session),
                    user: models.User = Depends(current_user)) -> ShortformOut:
-    """목소리 빠르기(이슈 #147): 받은 원본에서 바로 다시 맞춘다(뮤즈에 다시 맡기지 않는다). 아직 처리 전인 올린 목소리는 고른 값만 적어 두고
+    """목소리 빠르기(이슈 #147). 화면에서는 부르지 않는다(#153: 다음 [영상 만들기]는 늘 보통). 받은 원본에서 바로 다시 맞춘다(뮤즈에 다시 맡기지 않는다). 아직 처리 전인 올린 목소리는 고른 값만 적어 두고
     [영상 만들기]가 그 빠르기로 맞춘다. 만든 영상이 있으면 다시 만들어야 해서 그림·목소리 단계로 돌아간다."""
     sf = _get(shortform_id, session, user)
     _check_not_stale(sf, data.base_updated_at)

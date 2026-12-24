@@ -269,7 +269,7 @@ def test_old_voice_request_is_unchanged_and_shares_one_open_slot(sf_env):
     assert a.post(f"/api/muse/requests/{item['id']}/cancel").status_code == 200
     post(a, sf_id, "narration")
     set_sf(sf_id, status=models.SF_FINAL_REVIEW, video_path=video_file(sf_id))
-    assert "목소리 먼저" in post(a, sf_id, "muse-voice", 409)["detail"]
+    assert "맡긴 목소리 요청" in post(a, sf_id, "muse-voice", 409)["detail"]
 
 
 # ---------------------------------------------------------------- 결과 받기

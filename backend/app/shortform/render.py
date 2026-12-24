@@ -374,12 +374,12 @@ def _voice(data: jobs.RenderJob) -> tuple[Path | None, float]:
         return None, 0.0
     path = _upload_path(data.voice_path)
     if not path.is_file():
-        raise AIError("목소리 파일이 없어요. 다시 올려 주세요.")
+        raise AIError("목소리 파일이 없어요. [목소리 빼기]를 누르고 뮤즈에게 다시 맡겨 주세요.")
     try:
         # 목소리 걸음이 적은 voice_seconds와 같은 값(voice.process: 뽑은 소리 길이를 0.01초로, voice.MAX_SECONDS 상한)
         seconds = round(min(media.probe(path).seconds, sf_voice.MAX_SECONDS), 2)
     except (media.ConvertError, OSError, ValueError, subprocess.TimeoutExpired) as exc:
-        raise AIError("목소리 파일을 읽지 못했어요. 다시 올려 주세요.") from exc
+        raise AIError("목소리 파일을 읽지 못했어요. [목소리 빼기]를 누르고 뮤즈에게 다시 맡겨 주세요.") from exc
     if seconds <= 0:
         words = data.voice_words or []
         seconds = max((float(word[2]) for word in words), default=0.0)

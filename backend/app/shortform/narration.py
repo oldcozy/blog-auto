@@ -534,7 +534,7 @@ def place(sf: models.Shortform, item: models.MuseRequest, *, force: bool = False
     raw = {"path": fresh[0], "seconds": seconds, "words": words}
     paced: dict = {}
     try:  # 빠르기 맞추기(이슈 #147). 못 하면 받은 그대로
-        path, made = pace.make(pace.Source(fresh[0], seconds, words, voice.texts(sf.scenes), pace.speed_of(sf)), _log(sf.id))
+        path, made = pace.make(pace.Source(fresh[0], seconds, words, voice.texts(sf.scenes), pace.SPEED), _log(sf.id))
         fresh.append(path)
         seconds, words, paced = made.seconds, made.words, {pace.RAW: raw, pace.INFO: made.info}
     except Exception as exc:

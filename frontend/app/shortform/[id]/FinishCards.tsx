@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 
 import { Button } from "@/components/ui/Button";
 import { ConfirmButton } from "@/components/ui/ConfirmButton";
-import { shortformApi, type Shortform, type ShortformExamples, type ShortformPaceSpeed } from "@/lib/api";
+import { shortformApi, type Shortform, type ShortformExamples } from "@/lib/api";
 
 import css from "../shortform.module.css";
 import { plainText, secondsLabel } from "../shortformText";
@@ -31,47 +31,6 @@ function Choices({ label, items, value, disabled, onPick }: {
           </button>
         ))}
       </div>
-    </div>
-  );
-}
-
-/** 목소리 재생기 아래 빠르기(#147): 받은 목소리에서 바로 다시 맞춘다(뮤즈에 다시 맡기지 않는다). */
-export function VoicePace({ sf, editable, busy, run }: { sf: Shortform; editable: boolean; busy: boolean; run: StepProps["run"] }) {
-  const pace = sf.voice_pace;
-  if (!pace || (!editable && !pace.made)) return null;
-  const made = pace.made;
-  return (
-    <div style={{ marginTop: 8 }}>
-      {editable && (
-        <div className={css.chips} role="radiogroup" aria-label="목소리 빠르기">
-          {pace.speeds.map((item) => (
-            <button
-              key={item.key}
-              type="button"
-              className="chip"
-              role="radio"
-              aria-checked={pace.speed === item.key}
-              disabled={busy}
-              onClick={() => run(() => shortformApi.voice.pace(sf, item.key))}
-            >
-              {item.text}
-            </button>
-          ))}
-        </div>
-      )}
-      <p className="hint" style={{ margin: "6px 0 0" }}>
-        {made
-          ? `초당 ${(made.rate ?? 0) > 0 ? `${made.rate?.toFixed(1)}음절` : "빠르기 모름"} · 받은 소리는 ${secondsLabel(made.raw_seconds)}였어요`
-          : sf.has_voice
-            ? "아직 빠르기를 맞추지 않은 목소리예요. 누르면 바로 맞춰 들어 볼 수 있어요."
-            : "[영상 만들기]를 누르면 이 빠르기로 맞춰요."}
-        {made?.limited === "fast" && " · 더 빠르게 하면 어색해 여기까지만 맞췄어요"}
-        {made?.limited === "slow" && " · 더 느리게 하면 어색해 여기까지만 맞췄어요"}
-        {made?.note ? ` · ${made.note}` : ""}
-      </p>
-      {editable && sf.status === "final_review" && (
-        <p className="notice warn">빠르기를 바꾸면 [영상 만들기]를 다시 눌러야 해요. 지금 영상은 새 영상이 나올 때까지 있어요.</p>
-      )}
     </div>
   );
 }

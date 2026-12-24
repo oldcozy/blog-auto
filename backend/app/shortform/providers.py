@@ -48,7 +48,7 @@ CODEX_NOT_SET = "AI 그림을 만들 Codex가 설정돼 있지 않아요(AI_PROV
 CODEX_MISSING = "서버에 Codex CLI가 없어 AI 그림을 만들 수 없어요. " + INSTEAD
 CODEX_LOGIN_LOST = ("Codex 로그인이 풀려 AI 그림을 만들 수 없어요. 관리자가 블로그 화면의 [Codex 다시 로그인]으로 다시 로그인한 뒤 "
                     "[다시 그리기]를 눌러 주세요. 또는 " + INSTEAD)
-TTS_OFF = "AI 음성 제공자가 꺼져 있어요(SHORTFORM_TTS_PROVIDER=none). 목소리 파일을 올려 주세요."
+TTS_OFF = "AI 음성 제공자가 꺼져 있어요(SHORTFORM_TTS_PROVIDER=none). 뮤즈에게 목소리를 맡겨 주세요."
 GEMINI_NOT_READY = "Gemini {what}은(는) 아직 만들지 않았어요(새 유료 키 없이 시작, 12-21 결정). {instead}"
 
 
@@ -533,7 +533,7 @@ def tts_off_reason() -> str:
     if name == "fake":
         return ""
     if name == "gemini":
-        return GEMINI_NOT_READY.format(what="음성", instead="목소리 파일을 올려 주세요.")
+        return GEMINI_NOT_READY.format(what="음성", instead="뮤즈에게 목소리를 맡겨 주세요.")
     return TTS_OFF
 
 
