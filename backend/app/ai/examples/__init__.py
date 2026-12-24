@@ -4,6 +4,7 @@
   (Docker 볼륨이라 새로 배포해도 남는다). 모양은 같다: title·topic·kind·words(글감 맞추기)·own(옮겨 가면 안 되는 낱말)·look·hero·
   flow·craft·scenes(n·seconds·text·picture)·motions(n·note·recipe)·lessons(wrong·fix)·sounds(bed·sounds).
 - 끼우는 자리는 단계마다 작은 함수 하나다: 대본 for_script, 그림 picture_block, 움직임 motion_block, 소리 sound_block.
+- 기록한 것은 기록한 사람의 편에만 쓴다(owner, #145): 다른 사람 것은 목록에도 지시문에도 나오지 않는다. owner를 안 주면 처음부터 든 것만.
 - 흐름과 솜씨만 배우게 하고 물건·문장은 베끼지 않게 한다. 대본은 본보기의 물건 낱말(own)이 섞여 나오면 한 번 다시 묻는다.
 - 끄는 스위치: SHORTFORM_EXAMPLES=off(모두), 또는 켤 단계만 script,picture,motion,sound. 끄면 지시문이 이 기능 전과 똑같다.
 """
@@ -63,8 +64,10 @@ def built_in() -> list[Example]:
     return [one for one in (_read(folder, True) for folder in _folders(HERE)) if one]
 
 
-def recorded() -> list[Example]:
-    return [one for one in (_read(folder, False) for folder in _folders(user_root())) if one]
+def recorded(owner: int | None) -> list[Example]:
+    """owner가 기록한 것."""
+    found = [one for one in (_read(folder, False) for folder in _folders(user_root())) if one]
+    return [one for one in found if owner is not None and one.data.get("owner_id") == owner]
 
 
 def _stems(text: str) -> set[str]:
@@ -72,11 +75,11 @@ def _stems(text: str) -> set[str]:
     return {word[:2].lower() if re.match(r"[가-힣]", word) else word.lower() for word in _WORD.findall(str(text or ""))}
 
 
-def pick(topic: str, limit: int = 1) -> list[Example]:
+def pick(topic: str, limit: int = 1, owner: int | None = None) -> list[Example]:
     """글감과 낱말이 많이 겹치는 차례로. 겹치는 것이 없으면 처음부터 든 것 하나(흐름·솜씨는 어느 글감에나 쓸모가 있다)."""
     wanted = _stems(topic)
     ranked = []
-    for order, one in enumerate([*recorded()[::-1], *built_in()]):
+    for order, one in enumerate([*recorded(owner)[::-1], *built_in()]):
         mine = _stems(" ".join([one.title, str(one.data.get("topic") or ""), *map(str, one.data.get("words") or [])]))
         ranked.append((-len(wanted & mine), order, one))
     ranked.sort(key=lambda item: item[:2])
@@ -90,12 +93,12 @@ def _line(value, limit: int) -> str:
 
 # ---------- 대본 ----------
 
-def script_block(topic: str) -> str:
+def script_block(topic: str, owner: int | None = None) -> str:
     if not on("script"):
         return ""
     parts = []
     # 처음부터 든 주유기 편의 대본은 #142가 대본 지시문에 이미 넣었다(app/ai/story.py). 여기서는 기록한 편만 더한다
-    for one in [one for one in pick(topic, 2) if not one.built_in]:
+    for one in [one for one in pick(topic, 2, owner) if not one.built_in]:
         scenes = one.data.get("scenes") or []
         flow = one.data.get("flow") or []
         lines = [f"[본보기] 사용자가 좋다고 한 편 \"{_line(one.title, 60)}\"의 짜임. {RULE}"]
@@ -107,11 +110,11 @@ def script_block(topic: str) -> str:
     return "\n\n".join(parts[:2])
 
 
-def leaked(topic: str, text: str, *known: str) -> list[str]:
+def leaked(topic: str, text: str, *known: str, owner: int | None = None) -> list[str]:
     """이번 주제·조사에는 없는데 결과에 섞여 나온 본보기의 물건 낱말."""
     allowed, text = " ".join([topic, *known]).lower(), text.lower()
     own = set()
-    for one in {item.key: item for item in [*pick(topic, 2), *built_in()]}.values():
+    for one in {item.key: item for item in [*pick(topic, 2, owner), *built_in()]}.values():
         words = {str(word).lower() for word in one.data.get("own") or [] if len(str(word)) >= 2}
         if not any(word in topic.lower() for word in words):  # 본보기와 같은 물건 이야기면 옮겨 온 것이 아니다
             own |= words
@@ -121,12 +124,12 @@ def leaked(topic: str, text: str, *known: str) -> list[str]:
 LEAKED = "본보기의 물건이 옮겨 왔어요: {words}. 이번 주제의 물건으로만 쓰세요"
 
 
-def for_script(prompt: str, finish, fallback, topic: str, title: str, research: dict | None):
+def for_script(prompt: str, finish, fallback, topic: str, title: str, research: dict | None, owner: int | None = None):
     """대본 지시문에 본보기를 붙이고, 본보기의 물건이 옮겨 온 첫 답은 한 번 다시 묻게 한다. (지시문, finish, fallback).
     다시 물은 답도 쓸 수 없으면 옮겨 온 첫 답이라도 쓴다(본보기 때문에 대본이 실패하지 않게)."""
     if not on("script"):
         return prompt, finish, fallback
-    block = script_block(topic)
+    block = script_block(topic, owner)
     known = (title, json.dumps(research or {}, ensure_ascii=False))
     tries, first = [], []
 
@@ -140,11 +143,11 @@ def for_script(prompt: str, finish, fallback, topic: str, title: str, research: 
         try:
             made = finish(data)
         except (ShapeError, SceneFitError) as exc:
-            words = leaked(topic, json.dumps(data, ensure_ascii=False), *known)
+            words = leaked(topic, json.dumps(data, ensure_ascii=False), *known, owner=owner)
             if words:
                 raise type(exc)(f"{exc}; {LEAKED.format(words=', '.join(words))}") from exc
             raise
-        words = leaked(topic, _texts(made), *known)
+        words = leaked(topic, _texts(made), *known, owner=owner)
         if words:
             first.append(made)
             raise ShapeError(LEAKED.format(words=", ".join(words)))
@@ -166,11 +169,11 @@ def _texts(made) -> str:
 
 # ---------- 그림 ----------
 
-def picture_block(topic: str) -> str:
+def picture_block(topic: str, owner: int | None = None) -> str:
     """그림 검수가 다시 그릴 때 참고할 솜씨(물건 이름 없이). 그림 모델에는 본보기의 물건이 옮겨 가기 쉬워 지시문째 보이지 않는다."""
     if not on("picture"):
         return ""
-    tips = [_line(tip, 120) for one in pick(topic, 1) for tip in (one.data.get("craft") or [])[:4]]
+    tips = [_line(tip, 120) for one in pick(topic, 1, owner) for tip in (one.data.get("craft") or [])[:4]]
     return "\n".join(["[좋았던 편의 그림 솜씨]", *(f"- {tip}" for tip in tips)]) if tips else ""
 
 
@@ -189,12 +192,12 @@ def _outline(recipe: dict) -> str:
     return f"카메라 {moves} / 효과 {', '.join(effects) or '없음'}"
 
 
-def motion_block(text: str, skip=()) -> str:
+def motion_block(text: str, skip=(), owner: int | None = None) -> str:
     """통과한 움직임의 구성 두 개와 '잘못 → 고친 것'. 좌표·코드는 그 그림에서만 맞아 보이지 않는다."""
     if not on("motion"):
         return ""
     lines = []
-    for one in pick(text, 1):
+    for one in pick(text, 1, owner):
         wanted = _stems(text)
         usable = [m for m in one.data.get("motions") or []
                   if not any(e.get("type") in skip for e in (m.get("recipe") or {}).get("effects") or [])]
@@ -206,10 +209,10 @@ def motion_block(text: str, skip=()) -> str:
 
 # ---------- 소리 ----------
 
-def sound_block(topic: str) -> str:
+def sound_block(topic: str, owner: int | None = None) -> str:
     if not on("sound"):
         return ""
-    for one in pick(topic, 1):
+    for one in pick(topic, 1, owner):
         plan = one.data.get("sounds") or {}
         rows = [f"- 장면 {s.get('scene')} {float(s.get('at') or 0):g}초 {s.get('name')}({s.get('level', 'normal')}): {_line(s.get('why'), 50)}"
                 for s in (plan.get("sounds") or [])[:18]]
@@ -239,9 +242,9 @@ def own_words(topic: str, title: str) -> list[str]:
 
 
 def save(shortform_id: int, data: dict) -> str:
-    """기록 하나를 쓴다(같은 편이면 덮어쓴다). RECORD_MAX개가 차 있으면 ValueError(쉬운 말)."""
+    """기록 하나를 쓴다(같은 편이면 덮어쓴다). 그 사람 것이 RECORD_MAX개 차 있으면 ValueError(쉬운 말)."""
     key = key_of(shortform_id)
-    if len([one for one in recorded() if one.key != key]) >= RECORD_MAX:
+    if len([one for one in recorded(data.get("owner_id")) if one.key != key]) >= RECORD_MAX:
         raise ValueError(f"본보기는 {RECORD_MAX}개까지예요. 하나를 지운 뒤 다시 눌러 주세요")
     folder = user_root() / key
     folder.mkdir(parents=True, exist_ok=True)

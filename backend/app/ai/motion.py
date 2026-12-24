@@ -250,6 +250,8 @@ def _scene_lines(item) -> list[str]:
 
 
 def _sample_lines(samples: dict | None, items: list = ()) -> list[str]:
+    owner = (samples or {}).get("owner")  # 이 편의 주인: 본보기는 그 사람이 기록한 것만
+    samples = {side: found for side, found in (samples or {}).items() if side != "owner"}
     """견본. 이 묶음에서 쓸 수 없는 효과가 든 것은 따라 쓰지 않게 뺀다."""
     skip = frozenset.intersection(*(frozenset(item.skip) for item in items)) if items else frozenset()
     samples = {side: [s for s in found if not _uses(s.get("recipe"), skip)] for side, found in (samples or {}).items()}
@@ -260,7 +262,7 @@ def _sample_lines(samples: dict | None, items: list = ()) -> list[str]:
     if samples.get("bad"):
         lines.append("[나쁜 예: 사용자가 뺀 움직임. 비슷한 그림이면 피하세요]")
         lines += [f"- 그림: {writer._data(s.get('picture'), 200)} → {_short(s.get('recipe'))}" for s in samples["bad"]]
-    shown = examples.motion_block(" ".join(str(item.text or "") for item in items), skip)  # 본보기(이슈 #147)
+    shown = examples.motion_block(" ".join(str(item.text or "") for item in items), skip, owner)  # 본보기(이슈 #147)
     return [*lines, shown] if shown else lines
 
 

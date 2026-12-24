@@ -56,7 +56,7 @@ def of(session: Session, sf: models.Shortform) -> dict:
 
 
 def listing(user_id: int) -> list[dict]:
-    """화면의 본보기 목록. 지울 수 있는 것은 내가 기록한 것뿐."""
+    """화면의 본보기 목록: 내가 기록한 것과 처음부터 든 것(다른 사람 것은 제목도 보이지 않는다, #145). 지울 수 있는 것은 내가 기록한 것뿐."""
     return [{"key": one.key, "title": one.title, "scenes": len(one.data.get("scenes") or []), "built_in": one.built_in,
-             "recorded_at": one.data.get("recorded_at") or "", "can_remove": not one.built_in and one.data.get("owner_id") == user_id}
-            for one in [*examples.recorded(), *examples.built_in()]]
+             "recorded_at": one.data.get("recorded_at") or "", "can_remove": not one.built_in}
+            for one in [*examples.recorded(user_id), *examples.built_in()]]

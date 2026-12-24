@@ -51,7 +51,7 @@ def choose(data, scenes: list[sound.SceneTime], plan=None) -> tuple[dict, str]:
     from app.ai import examples
 
     log = {"job_id": f"shortform-{data.shortform_id}", "stage": "shortform_sound"}
-    shown = examples.sound_block(data.topic)
+    shown = examples.sound_block(data.topic, data.owner_id)
     key = planner.plan_key(scenes, shown)
     saved = data.sound.get("plan") or {}
     if saved.get("key") == key and isinstance(saved.get("sounds"), list):
