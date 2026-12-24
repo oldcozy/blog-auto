@@ -529,6 +529,8 @@ def queue_ahead(session: Session, sf: models.Shortform) -> int | None:
     """줄에서 sf 앞에 있는 편 수(지금 하는 중인 편 포함). 줄에 서 있지 않으면(대기 상태가 아니거나 움직임을 만드는 중) None."""
     from app.shortform import motion
 
+    if sf.status not in states.QUEUED:  # 목록에서 편마다 부르므로 줄에 없는 편은 읽지 않는다
+        return None
     mine = select(_queued_since()).where(models.Shortform.id == sf.id, models.Shortform.status.in_(states.QUEUED),
                                          ~motion.waiting())
     since = session.scalar(mine)

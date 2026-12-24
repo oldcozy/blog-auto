@@ -580,62 +580,6 @@ def test_queue_first_waiting_goes_first_and_reports_ahead(client):
 
 
 def test_queue_step_done_goes_to_the_back(client):
-    """그림처럼 한 걸음씩 다시 줄 서는 편은 한 걸음 뒤 맨 뒤로: 번갈아 나아간다. 대기 중에 고쳐도(updated_at) 차례는 그대로."""
-    low, high = _queued(client, "가"), _queued(client, "나")
-    for shortform_id in (low, high):
-        _set(shortform_id, status=models.SF_ASSETS_QUEUED, script_approved_at=utc_now())
-    _set(low, title="대기 중에 고침", status=models.SF_ASSETS_QUEUED)
-    order = []
-    for _ in range(4):
-        claimed = _claim()
-        order.append(claimed)
-        with SessionLocal() as session:
-            states.move(session.get(models.Shortform, claimed), models.SF_ASSETS_QUEUED)
-            session.commit()
-    assert order == [low, high, low, high]
-
-
-def test_queue_interrupted_keeps_its_turn_and_resent_goes_back(client):
-    first, second = _queued(client, "가"), _queued(client, "나")
-    assert _claim() == first
-    with SessionLocal() as session:
-        jobs.recover(session)  # 워커가 죽었다: 차례를 잃지 않는다
-    assert _claim() == first
-    with SessionLocal() as session:
-        sf = session.get(models.Shortform, first)
-        jobs.TopicStep().requeue(session, sf, None, RuntimeError("한도"))
-        session.commit()
-    assert _row(first).status == models.SF_RESEARCH_QUEUED
-    assert _claim() == second
-
-
-# ---------- 대기 줄 순서(이슈 #154) ----------
-
-def _queued(client, seed: str) -> int:
-    return _create(client, seed=seed)["id"]
-
-
-def _claim() -> int:
-    claimed = jobs.claim_next()
-    assert claimed is not None
-    return claimed[0]
-
-
-def test_queue_first_waiting_goes_first_and_reports_ahead(client):
-    low, high = _queued(client, "가"), _queued(client, "나")
-    _set(low, status=models.SF_TOPIC_WAIT)
-    _set(low, status=models.SF_RESEARCH_QUEUED)  # 번호가 작아도 나중에 줄 섰다
-    assert _get(client, high)["queue_ahead"] == 0
-    assert _get(client, low)["queue_ahead"] == 1
-    listed = {sf["id"]: sf["queue_ahead"] for sf in client.get("/api/shortforms").json()}
-    assert listed == {low: 1, high: 0}
-
-    assert _claim() == high
-    assert _get(client, high)["queue_ahead"] is None
-    assert _get(client, low)["queue_ahead"] == 1  # 하는 중인 편도 앞에 있다
-
-
-def test_queue_step_done_goes_to_the_back(client):
     """그림처럼 한 걸음씩 다시 줄 서는 편은 한 걸음 뒤 맨 뒤로: 번갈아 나아간다. 대기 중에 고쳐도 차례는 그대로."""
     low, high = _queued(client, "가"), _queued(client, "나")
     for shortform_id in (low, high):
@@ -662,3 +606,8 @@ def test_queue_interrupted_keeps_its_turn_and_resent_goes_back(client):
         session.commit()
     assert _row(first).status == models.SF_RESEARCH_QUEUED
     assert _claim() == second
+
+
+def test_queue_statuses_match_states():
+    """models의 목록은 states.QUEUED를 옮겨 적은 것: 대기 상태가 늘면 같이 늘려야 queued_at이 찍힌다."""
+    assert set(models.SF_QUEUED_STATUSES) == set(states.QUEUED)
