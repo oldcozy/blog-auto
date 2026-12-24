@@ -185,7 +185,16 @@ export type ShortformVisual = {
   has_file: boolean;
   ready: boolean;
   clip_seconds: number;
-  video_plan: { scene_seconds: number; take_seconds: number; freeze_seconds: number; trimmed_seconds: number } | null;
+  /** 올린 조각을 장면 길이에 맞춘 결과(#149). made=false면 영상을 만들기 전 어림. notes는 끝이 잘리거나 멈출 때만 */
+  video_plan: {
+    scene_seconds: number;
+    take_seconds: number;
+    freeze_seconds: number;
+    trimmed_seconds: number;
+    speed: number;
+    made: boolean;
+    notes: string[];
+  } | null;
   quality_warnings: string[];
   card: { main: string; sub: string } | null;
   /** 속이 드러나는 장면(이슈 #140): 두 번째 그림에서 보일 것(없으면 빈 값)과 그 그림의 상태 */

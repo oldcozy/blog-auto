@@ -240,8 +240,8 @@ function SceneVisual({ sf, visual, text, scene, accentEditable, editable, aiOn, 
         )}
         {visual.video_plan && (
           <p className="muted small" style={{ margin: "4px 0" }}>
-            조각 {secondsLabel(visual.clip_seconds)} 중 {secondsLabel(visual.video_plan.take_seconds)} 씀
-            {visual.video_plan.trimmed_seconds > 0 ? ` · 뒤 ${secondsLabel(visual.video_plan.trimmed_seconds)} 버림` : ""}
+            조각 {secondsLabel(visual.clip_seconds)} → 장면 {secondsLabel(visual.video_plan.scene_seconds)}
+            {visual.video_plan.speed !== 1 ? ` · ${visual.video_plan.speed.toFixed(2)}배로 맞춤` : ""}
           </p>
         )}
         <AfterPicture sf={sf} visual={visual} editable={editable} aiOn={aiOn} busy={busy} run={run} onOpen={onOpen} />
