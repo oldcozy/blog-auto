@@ -472,6 +472,7 @@ class Rendered(tuple):
 
     annotations: dict
     dropped: list  # 움직임을 준비했지만 영상에 넣지 못한 장면 번호(이슈 #128)
+    checked: dict | None = None  # 완성본 검수 결과(final_review.run, 이슈 #147)
     sound: dict  # 입힌 소리 기록 {plan?, made}(이슈 #147)
 
     def __new__(cls, path: str, seconds: float, annotations: dict | None = None, dropped: list | None = None):

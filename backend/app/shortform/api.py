@@ -30,7 +30,7 @@ from app.config import get_settings
 from app.db import get_session
 from app.routes_common import _check_not_stale, _scope_filter, logger
 from app.schemas import OwnerOut
-from app.shortform import accent, assets, budget, cards, description, example_book, jobs, limits, look, motion, narration, providers, review, soundtrack, states, voice
+from app.shortform import accent, assets, budget, cards, description, example_book, final_review, jobs, limits, look, motion, narration, providers, review, soundtrack, states, voice
 
 router = APIRouter(prefix="/api")
 
@@ -196,6 +196,7 @@ class ShortformOut(BaseModel):
     narration: dict | None = None
     motion: dict | None = None  # 그림 움직임(이슈 #128, 한 편 보기에만): motion.view
     sound: dict | None = None  # 소리(이슈 #147): soundtrack.view
+    final_review: dict | None = None  # 완성본 검수(이슈 #147): {items: [{n, at, why}], checked}, 영상 확인에서만
 
 
 class UsageOut(BaseModel):
@@ -240,7 +241,7 @@ def shortform_out(sf: models.Shortform, user: models.User, muse_voice: dict | No
         cost_estimate_krw=sf.cost_estimate_krw, cost_usd=sf.cost_usd,
         owner=OwnerOut(id=owner.id, display_name=owner.display_name) if owner else None, can_edit=mine,
         created_at=sf.created_at, updated_at=sf.updated_at, muse_voice=muse_voice, narration=narration_view,
-        motion=motion_view, sound=soundtrack.view(sf),
+        motion=motion_view, sound=soundtrack.view(sf), final_review=final_review.view(sf),
     )
 
 

@@ -1243,7 +1243,14 @@ class RenderStep(Step):
                          recipes=motion.finished_recipes(session, sf), sound=sound_options(sf), remix=remix_of(sf))
 
     def call(self, data: RenderJob):
-        return render_video(data)
+        made = render_video(data)
+        if not data.remix:
+            from app.shortform import final_review
+
+            checked = final_review.run(data, made[0])  # 완성본 검수(이슈 #147). 소리만 바꾼 영상은 화면이 같아 다시 보지 않는다
+            if checked is not None:
+                made.checked = checked
+        return made
 
     def save(self, session, sf, data, result):
         old = sf.video_path
@@ -1251,6 +1258,10 @@ class RenderStep(Step):
         sounds = getattr(result, "sound", None) or {}
         if sounds:
             put_sound(sf, remix=None, **sounds)
+        if not getattr(data, "remix", ""):
+            others = {k: v for k, v in (getattr(sf, "options", None) or {}).items() if k != "final_review"}
+            checked = getattr(result, "checked", None)
+            sf.options = {**others, "final_review": checked} if checked else others
         annotations = getattr(result, "annotations", None) or {}
         if annotations:  # 새로 정한 주석 계획을 장면 데이터에 남겨 다시 만들 때 쓴다(이슈 #91)
             sf.scenes = [
