@@ -753,6 +753,7 @@ def process_next(ask=None, beat=None) -> bool:
                 logger.warning(f"motion source unreadable (scene {row.scene_no}): {type(exc).__name__}: {exc}", extra=_log(row, "shortform_motion"))
                 _fail(row, "그림을 열지 못했어요")
         samples = samples_for(session, [row.text + " " + str((shots.get(row.scene_no) or {}).get("prompt") or "") for row in rows])
+        samples["owner"] = sf.owner_id  # 본보기는 이 편 주인이 기록한 것만(#145)
         _settle(session, session.get(M.ShortformMotionRun, run_id))
         session.commit()
     if not items:

@@ -498,7 +498,7 @@ def restore_previous_script(shortform_id: int, data: PreviousScript, session: Se
     """[이전 대본으로 되돌리기](#142, key를 주면 더 예전 대본 하나로 #145): 다시 쓰기 전 대본과 지금 대본을 맞바꾸고 대본 확인으로(승인 ②·③ 풀림). 함께 치워 둔 그림·목소리도
     돌아온다. 이전 대본이 없거나 완성·그만둔 편, 하는 중이면 409."""
     sf = _for_action(shortform_id, data, session, user)
-    _review_call(lambda: rewrite.revert(session, sf))
+    _review_call(lambda: rewrite.revert(session, sf, data.key))
     return _commit(session, sf, user, "script_reverted")
 
 
@@ -638,6 +638,8 @@ def request_render(shortform_id: int, data: RenderRequest, session: Session = De
             reason = budget.spend_reason(session, providers.tts_estimate_usd(jobs.narration(sf)))
         if reason:
             raise HTTPException(409, reason)
+        if jobs.pending_voice(sf) or (sf.voice_path and (jobs.voice_mode(sf) != jobs.VOICE_AI or jobs.voice_options(sf).get("name"))):  # 올리거나 받은 목소리는 사람만 뺀다(#145)
+            raise HTTPException(409, "AI 음성으로 만들려면 올린 목소리를 먼저 빼 주세요")
     elif data.voice_mode == jobs.VOICE_NONE:
         if sf.voice_path or jobs.pending_voice(sf):
             raise HTTPException(409, "목소리 없이 만들려면 올린 목소리를 먼저 빼 주세요")
@@ -1354,7 +1356,7 @@ def record_example(shortform_id: int, session: Session = Depends(get_session), u
 
 @router.delete("/shortform-examples/{key}", response_model=ExamplesOut)
 def remove_example(key: str, user: models.User = Depends(current_user)) -> ExamplesOut:
-    """기록한 본보기를 뺀다(숏폼은 그대로). 처음부터 든 것과 다른 사람이 기록한 것은 뺄 수 없다."""
+    """기록한 본보기를 뺀다(숏폼은 그대로). 처음부터 든 것은 뺄 수 없고, 다른 사람이 기록한 것은 없는 것이다(404)."""
     found = next((item for item in example_book.listing(user.id) if item["key"] == key), None)
     if found is None:
         raise HTTPException(404, "본보기를 찾을 수 없어요")

@@ -68,8 +68,13 @@ def refusal(sf: models.Shortform) -> str:
 
 
 def unchanged(sf: models.Shortform) -> bool:
-    """뒤로 갔지만 영상에 들어가는 것은 하나도 바뀌지 않았는가."""
-    return not refusal(sf) and kept.undo(sf).get("key") == video_key(sf)
+    """뒤로 갔지만 영상에 들어가는 것은 하나도 바뀌지 않았는가(움직임을 다시 만들라고 했다가 돌아온 것도 바뀐 것이다)."""
+    from app.shortform import motion
+
+    found, session = kept.undo(sf), object_session(sf)
+    if refusal(sf) or found.get("key") != video_key(sf):
+        return False
+    return session is None or (found.get("motion") or {}) == motion.mark(session, sf)
 
 
 def view(sf: models.Shortform) -> dict | None:
