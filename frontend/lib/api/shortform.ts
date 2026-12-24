@@ -127,7 +127,7 @@ export type ShortformScene = {
   /** 강조 글자(==낱말==) 색 이름(accents의 name). 예전 편도 서버가 채워 보낸다(이슈 #120) */
   accent?: string;
   /** shot·setting: 장면별 샷 계획(이슈 #105, 예전 대본은 없음) */
-  visual?: { kind?: string; action?: string; style?: string; prompt?: string; shot?: string; setting?: string };
+  visual?: { kind?: string; action?: string; style?: string; prompt?: string; shot?: string; setting?: string; reveal?: string };
 };
 
 /** 강조 색 한 가지(서버 app/shortform/accent.py PALETTE) */
@@ -169,6 +169,25 @@ export type ShortformVisual = {
   video_plan: { scene_seconds: number; take_seconds: number; freeze_seconds: number; trimmed_seconds: number } | null;
   quality_warnings: string[];
   card: { main: string; sub: string } | null;
+  /** 속이 드러나는 장면(이슈 #140): 두 번째 그림에서 보일 것(없으면 빈 값)과 그 그림의 상태 */
+  reveal: string;
+  after: { asset_id: number; status: string; error: string; has_file: boolean } | null;
+};
+
+/** 그림 느낌(이슈 #140, 편마다 하나). 서버 app/shortform/look.view */
+export type ShortformLook = "photo" | "render3d";
+export type ShortformPictureLook = {
+  /** 이 편에 쓰기로 한 느낌(고른 것 → 추천 → 사진 느낌) */
+  look: ShortformLook;
+  /** AI가 추천한 느낌과 까닭. 예전 편은 빈 값 */
+  suggested: ShortformLook | "";
+  why: string;
+  /** 지금 붙어 있는 AI 그림의 느낌(없으면 빈 값, 직접 적은 화풍이면 custom) */
+  drawn: string;
+  /** 고른 느낌과 지금 그림이 달라 다시 그려야 바뀜 */
+  stale: boolean;
+  /** 직접 적은 화풍이 있어 그것이 먼저 */
+  custom: boolean;
 };
 
 export type ShortformVoiceOptions = {
@@ -285,6 +304,7 @@ export type Shortform = {
   accents: ShortformAccent[];
   options: { voice?: ShortformVoiceOptions; interests?: string[]; [key: string]: unknown };
   assets: ShortformAsset[];
+  picture_look: ShortformPictureLook;
   visual_style: string;
   visuals: ShortformVisual[];
   missing_pictures: number[];
@@ -409,7 +429,14 @@ export const shortformApi = {
       request<Shortform>(`/shortforms/${sf.id}/scenes/${n}/card`, json("POST", { ...base(sf), main, sub })),
     /** 장면에 지금 붙은 그림·영상·카드. 바뀐 뒤 새로 받게 asset id를 붙인다 */
     fileUrl: (id: number, n: number, assetId: number | null) => `/api/shortforms/${id}/scenes/${n}/file?v=${assetId ?? 0}`,
+    /** [속 그림 빼기](#140): 속이 드러난 두 번째 그림만 버린다. 앞 그림은 그대로 */
+    removeAfter: (sf: Shortform, n: number) =>
+      request<Shortform>(`/shortforms/${sf.id}/scenes/${n}/after/remove`, json("POST", base(sf))),
+    afterUrl: (id: number, n: number, assetId: number) => `/api/shortforms/${id}/scenes/${n}/after-file?v=${assetId}`,
   },
+  /** 그림 느낌 바꾸기(#140). 이미 그린 그림은 저절로 다시 그리지 않는다 */
+  pictureLook: (sf: Shortform, look: ShortformLook) =>
+    request<Shortform>(`/shortforms/${sf.id}/picture-look`, json("POST", { ...base(sf), look })),
   visualStyle: (sf: Shortform, text: string) =>
     request<Shortform>(`/shortforms/${sf.id}/visual-style`, json("POST", { ...base(sf), text })),
   voice: {
