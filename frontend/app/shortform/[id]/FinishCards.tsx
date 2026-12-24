@@ -123,7 +123,12 @@ export function SoundCard({ sf, canEdit, busy, run }: StepProps) {
               </Button>
             </div>
           )}
-          {changed && sf.has_video && <p className="hint">그림과 움직임은 그대로 두고 소리만 다시 섞어요.</p>}
+          {(changed || made?.failed) && sf.has_video && (
+            <p className="hint">
+              그림과 움직임은 그대로 두고 소리만 다시 섞어요.
+              {sf.muse_voice?.result?.results.some((r) => r.variant === "with_voice") ? " 새 영상이 만들어지면 예전 목소리 판은 지워져요." : ""}
+            </p>
+          )}
         </>
       )}
     </section>
