@@ -8,10 +8,13 @@
 - 워커(process_next): Claude 호출(레시피 쓰기·시험 그림 보기) 한 묶음씩. 그리기를 기다리며 멈추지 않는다.
 - 노트북 프로그램(motion_agent_api.py): 시험 그림·최종 장면 영상 하나씩 가져가 그린다.
 - 낡은 결과: 숏폼이 render_queued가 아니거나 걸음이 닫혔거나 맡김 표시(claim_token)가 다르면 버린다. 새 걸음을 열면 앞의 걸음은 닫힌다.
-- 안 될 때: 레시피 → 입체감·카메라만(level camera) → 지금의 확대 방식(failed). 걸음은 언제나 끝나고 영상은 언제나 완성된다.
+- 속이 드러나는 장면(이슈 #141): assets.after_picture가 주는 뒤 그림이 있으면 앞·뒤를 함께 Claude와 프로그램에 준다. 어느 짝으로 만들었는지는
+  source_path에 "앞|뒤@내용 표시"로 적는다(DB 칸을 늘리지 않는다. 짝이 바뀌면 다른 그림으로 본다).
+- 안 될 때: (뒤 그림이 있으면 앞 그림만으로 다시 → ) 레시피 → 입체감·카메라만(level camera) → 지금의 확대 방식(failed). 걸음은 언제나 끝나고 영상은 언제나 완성된다.
 - 잠그는 차례는 언제나 숏폼 → 걸음·장면 줄(API·워커 같음).
 """
 
+import hashlib
 import io
 import logging
 import re
@@ -51,6 +54,7 @@ TRIES_MAX = 3  # 같은 그림을 프로그램에 다시 주는 횟수
 REVIEW_WAIT_SECONDS = 90  # 시험 그림이 묶음(writer.BATCH)만큼 모이길 기다리는 시간
 SOURCE_SIDE = 2880  # 프로그램에 주는 그림의 긴 변(렌더의 준비 크기와 같다)
 PICTURE_ERRORS = (*drawing.PHOTO_ERRORS, SyntaxError, ValueError)  # 깨진 PNG는 Pillow가 SyntaxError를 내기도 한다
+SHEETS = ((WIDTH * 2, HEIGHT), (WIDTH * 2, HEIGHT + WIDTH))  # 시험 그림의 크기: 여덟 칸, 또는 그 아래에 확대한 여덟 칸(엔진 4부터)
 SAMPLES_GOOD, SAMPLES_BAD, SAMPLES_KEEP = 3, 2, 300
 ORPHAN_SECONDS = 3600
 CLEAN_EVERY = 600
@@ -61,6 +65,7 @@ OFFLINE_NOTE = "움직임 프로그램이 꺼져 있어 확대 방식으로 만�
 MEMORY_NOTE = "노트북 메모리가 모자라 확대 방식으로 만들었어요"
 BROKEN_NOTE = "노트북 그래픽에 문제가 있어 확대 방식으로 만들었어요"
 DRAW_NOTE = "노트북이 이 장면을 그리지 못했어요"  # 자세한 오류는 로그에
+FRONT_NOTE = "속이 드러나는 움직임이 어색해 앞 그림만 움직였어요"
 TIME_NOTE = "정해 둔 시간이 넘어 남은 장면은 확대 방식으로 만들었어요"
 _started = time.monotonic()  # 서버를 다시 켠 바로 뒤에는 프로그램의 마지막 연락이 오래돼 보인다
 
@@ -118,6 +123,18 @@ def agent_state(session: Session) -> str:
     return "on" if silent < ONLINE_SECONDS else "off"
 
 
+def _engine(session: Session) -> int:
+    """지금 프로그램의 엔진 번호(모르면 0). 앱과 프로그램이 따로 다시 켜지므로 새 효과는 이것을 보고 맡긴다."""
+    row = session.get(M.MotionAgentConnection, 1)
+    return int(row.version) if row is not None and row.version.isascii() and row.version.isdigit() else 0
+
+
+def _unknown_effects(session: Session, row: models.ShortformMotion) -> frozenset:
+    """이 장면에 쓸 수 없는 효과: 프로그램이 아직 모르는 것, 뒤 그림이 없을 때의 reveal."""
+    engine = _engine(session)
+    return frozenset(kind for kind, since in recipes.SINCE.items() if engine < since or (kind == "reveal" and not after_of(row)))
+
+
 def online(session: Session) -> bool:
     return agent_state(session) == "on"
 
@@ -161,6 +178,44 @@ def scene_source(sf: models.Shortform, asset: models.ShortformAsset | None) -> t
     if asset.kind == M.SF_ASSET_CARD:
         return jobs.card_background(sf, asset), True
     return asset.path, False
+
+
+def after_ref(session: Session, sf: models.Shortform, n: int, source: str) -> str:
+    """장면의 뒤 그림 "경로@내용 표시"(업로드 폴더 기준). 없거나 앞 그림과 크기가 다르면 "". 무슨 일이 있어도 편을 막지 않는다."""
+    from app.shortform import assets  # assets → jobs → motion 순환 피하기
+
+    find = getattr(assets, "after_picture", None)  # 짝 이슈(#140)가 만든다
+    if find is None or not source:
+        return ""
+    try:
+        path = find(session, sf, n)
+        if path is None:
+            return ""
+        root = Path(get_settings().upload_dir).resolve()
+        path = (root / path).resolve()
+        relative = path.relative_to(root).as_posix()
+        with Image.open(path) as after, Image.open(absolute(source)) as front:
+            if after.size != front.size:
+                logger.warning(f"after picture size differs (scene {n})", extra=_log(sf.id, "shortform_motion"))
+                return ""
+        ref = f"{relative}@{hashlib.sha256(path.read_bytes()).hexdigest()[:8]}"
+        return ref if "|" not in ref and len(source) + 1 + len(ref) <= 300 else ""
+    except Exception as exc:  # 약속한 함수의 어떤 오류든 뒤 그림이 없는 것으로
+        logger.warning(f"after picture unusable (scene {n}): {type(exc).__name__}: {exc}", extra=_log(sf.id, "shortform_motion"))
+        return ""
+
+
+def _pair(source: str, after: str) -> str:
+    return f"{source}|{after}" if after else source
+
+
+def front_of(row: models.ShortformMotion) -> str:
+    return row.source_path.partition("|")[0]
+
+
+def after_of(row: models.ShortformMotion) -> str:
+    """이 장면이 쓰는 뒤 그림(업로드 폴더 기준). 없거나 앞 그림만으로 물러났으면 ""."""
+    return "" if row.level == M.MOTION_LEVEL_FRONT else row.source_path.partition("|")[2].rpartition("@")[0]
 
 
 def _usable(relative: str, card: bool) -> bool:
@@ -233,13 +288,21 @@ def _fail(row: models.ShortformMotion, reason: str) -> None:
 
 def _set_recipe(row: models.ShortformMotion, recipe: dict, status: str) -> None:
     row.recipe, row.recipe_hash = recipe, recipes.recipe_hash(recipe)
-    row.level = M.MOTION_LEVEL_RECIPE if writer.moves(recipe) else M.MOTION_LEVEL_CAMERA
+    if not writer.moves(recipe):
+        row.level = M.MOTION_LEVEL_CAMERA
+    elif row.level != M.MOTION_LEVEL_FRONT:
+        row.level = M.MOTION_LEVEL_RECIPE
     row.status, row.tries, row.asks = status, 0, 0
 
 
-def fall(row: models.ShortformMotion, reason: str) -> None:
-    """한 단계 내려간다: 레시피 → 입체감·카메라만 → 확대 방식."""
+def fall(row: models.ShortformMotion, reason: str, hurry: bool = False) -> None:
+    """한 단계 내려간다: 속이 드러나는 레시피 → 앞 그림만으로 다시 → 입체감·카메라만 → 확대 방식. hurry(시간이 넘음)면 다시 묻지 않는다."""
     _release(row)
+    if not hurry and row.level == M.MOTION_LEVEL_RECIPE and after_of(row):
+        # 뒤 그림을 놓고 다시 정한다. 앞의 까닭·점수는 뒤 그림 것이라 비우고, 시간이 크게 늘지 않게 시험은 두 번까지만
+        row.level, row.status, row.tries, row.asks = M.MOTION_LEVEL_FRONT, M.MOTION_PLAN, 0, 0
+        row.attempts, row.best, row.history, row.recipe, row.recipe_hash, row.error = 1, None, [], None, "", ""
+        return
     if row.level == M.MOTION_LEVEL_CAMERA:
         _fail(row, reason)
         return
@@ -276,7 +339,7 @@ def _old_engine(row: models.ShortformMotion) -> bool:
 def begin(session: Session, sf: models.Shortform, only: set[int] | None = None) -> models.ShortformMotionRun | None:
     """장면 길이가 정해진 뒤(목소리 걸음의 끝, 또는 [움직임 다시]) 움직임 걸음을 연다. sf는 잠근 행, 커밋은 부르는 쪽.
     그림과 쓰임(그림 장면인지 글자 카드 배경인지. 카드는 같은 그림을 어둡게 쓴다)이 같은 장면은 이어 쓴다: 길이(프레임 수)도 같으면 만든 영상 그대로, 길이만 바뀌었으면 통과한 레시피로 최종만 다시 그린다.
-    예전 엔진으로 그렸거나 세 번 고치고도 카메라만으로 끝난 장면은 처음부터 다시 정한다. 프로그램이 꺼져 있으면 다시 못 만드니 있는 것을 쓴다.
+    예전 모양(LOOK)으로 그렸거나 세 번 고치고도 카메라만으로 끝난 장면은 처음부터 다시 정한다. 프로그램이 꺼져 있으면 다시 못 만드니 있는 것을 쓴다.
     only(영상 확인에서 고른 장면)를 주면 그 밖의 장면은 새로 시도하지 않는다(앞에서 안 된 장면은 확대 방식 그대로)."""
     for old in session.scalars(select(M.ShortformMotionRun).where(
             M.ShortformMotionRun.shortform_id == sf.id, M.ShortformMotionRun.finished_at.is_(None))):
@@ -285,6 +348,7 @@ def begin(session: Session, sf: models.Shortform, only: set[int] | None = None) 
         return None
     kept: dict[tuple[str, bool], models.ShortformMotion] = {}  # (그림, 카드인지) → 가장 최근에 끝난(또는 뺀) 줄
     last: dict[tuple[str, bool], models.ShortformMotion] = {}
+    reveals = _engine(session) >= recipes.SINCE["reveal"]
     session.flush()
     for row in session.scalars(select(M.ShortformMotion).where(M.ShortformMotion.shortform_id == sf.id)
                                .order_by(M.ShortformMotion.id.desc())):
@@ -304,9 +368,13 @@ def begin(session: Session, sf: models.Shortform, only: set[int] | None = None) 
         seconds = float(scene.get("seconds") or 0)
         if not recipes.SECONDS[0] <= seconds <= recipes.SECONDS[1]:  # 약속한 장면 길이 밖(보통은 없다)
             continue
+        front, source = source, _pair(source, after_ref(session, sf, n, source) if reveals and not card else "")
+        old = kept.get((source, card))
+        plain = kept.get((front, card)) if source != front and old is None else None
+        if plain is not None and (plain.status == M.MOTION_OFF or not alive or (only is not None and n not in only)):
+            source, old = front, plain  # 뒤 그림이 새로 생겼지만 사용자가 뺐거나 지금 다시 만들 수 없음: 앞 그림만으로 정한 대로 둔다
         row = M.ShortformMotion(run_id=run.id, shortform_id=sf.id, scene_no=n, source_path=source, card=card, seconds=seconds,
                                 text=str(scene.get("text") or ""), status=M.MOTION_PLAN)
-        old = kept.get((source, card))
         if old is not None and old.status == M.MOTION_DONE and only is None and alive and (_old_engine(old) or old.error == GAVE_UP_NOTE):
             row.history = [] if _old_engine(old) else old.history  # 예전 엔진에서 나온 문제는 지금 것에 맞지 않는다
         elif old is not None:
@@ -391,9 +459,9 @@ def sweep(session: Session) -> None:
             elif elapsed > budget + HARD_EXTRA_SECONDS:
                 _fail(row, "시간이 넘었어요")
                 run.note = TIME_NOTE
-            elif elapsed > budget and row.level == M.MOTION_LEVEL_RECIPE \
+            elif elapsed > budget and row.level != M.MOTION_LEVEL_CAMERA \
                     and row.status not in (M.MOTION_FINAL_QUEUED, M.MOTION_FINAL_RUNNING):
-                fall(row, "시간이 넘어 입체감·카메라만 넣었어요")
+                fall(row, "시간이 넘어 입체감·카메라만 넣었어요", hurry=True)
             elif row.status in M.MOTION_RUNNING and _age(row.claimed_at) > JOB_MAX_SECONDS:
                 fall(row, "그리는 데 너무 오래 걸렸어요")
             elif row.status in M.MOTION_RUNNING and _age(row.lease_at) > LEASE_SECONDS:
@@ -418,12 +486,17 @@ def _live_job(session: Session, job_id: int, token: str) -> models.ShortformMoti
     return row if run is not None and run.finished_at is None else None
 
 
+def _opens(recipe: dict | None) -> bool:
+    return any(effect.get("type") == "reveal" for effect in (recipe or {}).get("effects") or [])
+
+
 def job_out(row: models.ShortformMotion) -> dict:
-    """프로그램에 주는 일. width·height는 한 프레임의 크기(시험 그림은 540×960 여덟 칸을 붙인 한 장)."""
+    """프로그램에 주는 일. width·height는 한 프레임의 크기(시험 그림은 540×960 여덟 칸을 붙인 한 장). after(뒤 그림도 받아 갈 것)와
+    closeup(확대한 칸도 그릴 것)은 엔진 4부터 읽고, 예전 프로그램은 모르는 값이라 지나친다."""
     preview = row.status == M.MOTION_PREVIEW_RUNNING
     return {"id": row.id, "kind": "preview" if preview else "final", "scene": row.scene_no,
             "width": WIDTH // 2 if preview else WIDTH, "height": HEIGHT // 2 if preview else HEIGHT, "fps": FPS,
-            "seconds": row.seconds, "recipe": row.recipe}
+            "seconds": row.seconds, "recipe": row.recipe, "after": _opens(row.recipe) and bool(after_of(row)), "closeup": preview}
 
 
 def claim(session: Session, token: str) -> dict | None:
@@ -451,6 +524,11 @@ def claim(session: Session, token: str) -> dict | None:
         sf = session.get(M.Shortform, shortform_id, with_for_update=True, populate_existing=True)
         row = session.get(M.ShortformMotion, row_id, populate_existing=True)
         if sf is None or sf.status != M.SF_RENDER_QUEUED or row is None or row.status not in M.MOTION_QUEUED:
+            session.commit()
+            continue
+        if recipes.needs_engine(row.recipe) > _engine(session):  # 그사이 프로그램이 예전 것으로 돌아감: 새 효과를 그릴 수 없다
+            fall(row, DRAW_NOTE)
+            _settle(session, session.get(M.ShortformMotionRun, row.run_id))
             session.commit()
             continue
         row.status = M.MOTION_PREVIEW_RUNNING if row.status == M.MOTION_PREVIEW_QUEUED else M.MOTION_FINAL_RUNNING
@@ -486,8 +564,8 @@ def accept(session: Session, job_id: int, token: str, relative: str) -> str:
         row.status, row.preview_path, row.preview_seconds, row.error = M.MOTION_REVIEW, relative, took, ""
     else:
         row.status, row.path, row.final_seconds = M.MOTION_DONE, relative, took
-        if row.level == M.MOTION_LEVEL_RECIPE and row.error != SOSO_NOTE:
-            row.error = ""
+        if row.level != M.MOTION_LEVEL_CAMERA and row.error != SOSO_NOTE:
+            row.error = FRONT_NOTE if row.level == M.MOTION_LEVEL_FRONT else ""
     row.done_token, row.tries = token, 0
     _release(row)
     _settle(session, session.get(M.ShortformMotionRun, row.run_id))
@@ -557,7 +635,7 @@ def samples_for(session: Session, texts: list[str]) -> dict:
 
 def remember(session: Session, row: models.ShortformMotion, good: bool) -> None:
     """레시피를 견본으로 남긴다(같은 레시피는 한 줄, 뺀 것이 이긴다). 카메라만인 것은 배울 것이 없어 남기지 않는다."""
-    if row.level != M.MOTION_LEVEL_RECIPE or not row.recipe:
+    if row.level == M.MOTION_LEVEL_CAMERA or not row.recipe:
         return
     same = session.scalars(select(M.ShortformMotionSample).where(M.ShortformMotionSample.recipe_hash == row.recipe_hash)).first()
     if same is not None:
@@ -591,6 +669,9 @@ def _judge(session: Session, row: models.ShortformMotion, result: dict) -> None:
         _use_best(row, GAVE_UP_NOTE)
         return
     recipe = result["recipe"]
+    if result["verdict"] == "drop" and _opens(row.recipe) and not _opens(recipe):  # 드러남이 안 어울림: 남은 조각 말고 앞 그림에 맞춰 다시
+        fall(row, result["problems"])
+        return
     _set_recipe(row, recipe, M.MOTION_PREVIEW_QUEUED if writer.moves(recipe) else M.MOTION_FINAL_QUEUED)
     row.error = result["problems"]
 
@@ -634,7 +715,7 @@ def process_next(ask=None, beat=None) -> bool:
                 _give_up_asking(row)
                 continue
             try:
-                items.append(_item(kind, row, shots.get(row.scene_no) or {}, cameras))
+                items.append(_item(kind, row, shots.get(row.scene_no) or {}, cameras, _unknown_effects(session, row)))
             except Exception as exc:  # 어떤 까닭이든 이 장면만 내려간다(여기서 던지면 센 횟수가 되돌려져 끝없이 되풀이한다)
                 logger.warning(f"motion source unreadable (scene {row.scene_no}): {type(exc).__name__}: {exc}", extra=_log(row, "shortform_motion"))
                 _fail(row, "그림을 열지 못했어요")
@@ -665,13 +746,20 @@ class _nothing:
         return False
 
 
-def _item(kind: str, row: models.ShortformMotion, visual: dict, cameras: dict[int, dict]):
+def _item(kind: str, row: models.ShortformMotion, visual: dict, cameras: dict[int, dict], skip: frozenset = frozenset()):
     """cameras: 정해진 장면들의 카메라. 이웃 장면과 같은 쪽으로 움직이지 않게 앞뒤 것을 알려 준다."""
     near = {side: cameras[n] for side, n in (("앞", row.scene_no - 1), ("뒤", row.scene_no + 1)) if n in cameras}
-    image = source_jpeg(row.source_path, row.card)
+    image, after = source_jpeg(front_of(row), row.card), None
+    if after_of(row):
+        try:
+            after = source_jpeg(after_of(row), row.card)
+        except PICTURE_ERRORS as exc:  # 뒤 그림이 그사이 없어짐: 앞 그림만으로
+            logger.warning(f"after picture unreadable (scene {row.scene_no}): {type(exc).__name__}: {exc}", extra=_log(row, "shortform_motion"))
+            skip = skip | {"reveal"}
+    more = {"after": after, "reveal": str(visual.get("reveal") or "") if after else "", "skip": skip}
     if kind == "plan":
         return writer.PlanItem(row.scene_no, row.text, row.seconds, image, str(visual.get("shot") or ""), row.card,
-                               list(row.history or []), row.error, near)
+                               list(row.history or []), row.error, near, **more)
     preview = None
     if row.preview_path:
         try:
@@ -679,7 +767,7 @@ def _item(kind: str, row: models.ShortformMotion, visual: dict, cameras: dict[in
         except OSError:
             row.error = "시험 그림 파일이 없어요"
     return writer.ReviewItem(row.scene_no, row.text, row.seconds, image, row.recipe or {}, preview, row.error, row.card,
-                             list(row.history or []), near)
+                             list(row.history or []), near, **more)
 
 
 def _give_up_asking(row: models.ShortformMotion) -> None:
@@ -740,8 +828,15 @@ def finished_scenes(session: Session, sf: models.Shortform) -> dict[int, tuple[s
     if run is None:
         return {}
     live = jobs.live_assets(sf)
+
+    def same(row: models.ShortformMotion) -> bool:
+        source, card = scene_source(sf, live.get(row.scene_no))
+        if (source, card) != (front_of(row), row.card):
+            return False
+        return not _opens(row.recipe) or _pair(source, after_ref(session, sf, row.scene_no, source)) == row.source_path  # 뒤 그림을 뺐거나 바꿨으면 안 쓴다
+
     return {row.scene_no: (row.path, row.seconds) for row in rows_of(session, run.id)
-            if row.status == M.MOTION_DONE and row.path and scene_source(sf, live.get(row.scene_no)) == (row.source_path, row.card)}
+            if row.status == M.MOTION_DONE and row.path and same(row)}
 
 
 def rendered(session: Session, sf: models.Shortform, dropped: list[int]) -> None:
@@ -895,7 +990,7 @@ _STEP_LABELS = {
 
 
 def _scene_view(row: models.ShortformMotion) -> dict:
-    told = row.status == M.MOTION_FAILED or (row.status == M.MOTION_DONE and (row.level == M.MOTION_LEVEL_CAMERA or row.error == SOSO_NOTE))
+    told = row.status == M.MOTION_FAILED or (row.status == M.MOTION_DONE and (row.level == M.MOTION_LEVEL_CAMERA or row.error in (SOSO_NOTE, FRONT_NOTE)))
     if row.status == M.MOTION_DONE:
         effects = writer.labels(row.recipe)
         label = " · ".join(effects) if effects else "입체감·카메라만"

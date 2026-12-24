@@ -96,9 +96,22 @@ def source(job_id: int, x_claim_token: str = Header(default=""), session: Sessio
         raise HTTPException(409, GONE)
     row = session.get(models.ShortformMotion, job_id)
     try:
-        data = motion.source_jpeg(row.source_path, row.card)
+        data = motion.source_jpeg(motion.front_of(row), row.card)
     except motion.PICTURE_ERRORS as exc:
         raise HTTPException(422, f"그림을 열지 못했어요({type(exc).__name__})")
+    return Response(data, media_type="image/jpeg")
+
+
+@router.get("/after/{job_id}")
+def after(job_id: int, x_claim_token: str = Header(default=""), session: Session = Depends(get_session)) -> Response:
+    """속이 드러나는 장면의 뒤 그림(앞 그림과 같은 자리를 자른 JPEG). 일에 after가 있을 때만 부른다."""
+    if not motion.renew(session, job_id, x_claim_token):
+        raise HTTPException(409, GONE)
+    row = session.get(models.ShortformMotion, job_id)
+    try:
+        data = motion.source_jpeg(motion.after_of(row), row.card)
+    except motion.PICTURE_ERRORS as exc:  # 뒤 그림이 없어졌을 때도(빈 경로는 폴더라 열리지 않는다)
+        raise HTTPException(422, f"뒤 그림을 열지 못했어요({type(exc).__name__})")
     return Response(data, media_type="image/jpeg")
 
 
@@ -135,7 +148,7 @@ def _problem(kind: str, path: Path, seconds: float) -> str:
     if kind == "preview":
         try:
             with Image.open(path) as image:
-                if image.format != "JPEG" or image.size != (WIDTH * 2, HEIGHT):
+                if image.format != "JPEG" or image.size not in motion.SHEETS:
                     return f"시험 그림이 {WIDTH * 2}×{HEIGHT} jpg가 아니에요"
                 image.load()
         except motion.PICTURE_ERRORS:
