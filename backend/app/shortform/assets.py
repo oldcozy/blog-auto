@@ -496,9 +496,23 @@ def remove_after(sf: models.Shortform, n: int) -> list[str]:
     return old
 
 
+def redo_after(session, sf: models.Shortform, n: int) -> list[str]:
+    """[속 그림 다시]: 앞 그림은 그대로 두고 뒤 그림만 새로 만든다(실패했거나 마음에 안 들 때). 커밋한 뒤 지울 파일을 돌려준다."""
+    scene_of(sf, n)
+    if jobs.after_front(sf, n) is None:
+        raise AssetError(f"{n}번 장면은 속 그림만 다시 만들 수 없어요. [다시 그리기]를 해 주세요", 409)
+    old = reopen(sf) + jobs.drop_after(sf, n)
+    jobs.plan_afters(session, sf)
+    states.move(sf, models.SF_ASSETS_QUEUED)
+    sf.error = ""
+    _touch(sf)
+    return old
+
+
 def after_view(sf: models.Shortform, n: int) -> dict | None:
-    """화면용: 뒤 그림 줄의 상태(queued·working·done·failed)와 까닭. 줄이 없으면 None."""
+    """화면용: 뒤 그림 줄의 상태(queued·working·done·failed)와 까닭. 지금 앞 그림의 것이 없으면 None."""
     after = jobs.live_afters(sf).get(n)
+    after = after if after and jobs.after_fits(sf, after) else None
     return {"asset_id": after.id, "status": after.status, "error": after.error, "has_file": bool(after.path)} if after else None
 
 

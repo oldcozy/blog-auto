@@ -58,7 +58,7 @@ export function LookCard({ sf, editable, busy, run }: { sf: Shortform; editable:
       )}
       {stale && (
         <p className="notice warn" role="status" style={{ marginTop: 8 }}>
-          지금 그림은 {labelOf(drawn) || "직접 적은 화풍"}으로 그린 것이에요. [AI 그림 전체 다시 그리기]를 해야 {labelOf(look)}으로 바뀌어요.
+          {drawn === "mixed" ? "지금 그림은 두 가지 느낌이 섞여 있어요." : `지금 그림은 ${labelOf(drawn) || "직접 적은 화풍"}으로 그린 것이에요.`} [AI 그림 전체 다시 그리기]를 해야 {labelOf(look)}으로 바뀌어요.
         </p>
       )}
     </section>

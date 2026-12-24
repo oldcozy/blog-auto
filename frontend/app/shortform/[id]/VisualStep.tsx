@@ -49,11 +49,12 @@ function viewerItems(sf: Shortform): ViewerItem[] {
 
 const afterSrc = (sf: Shortform, v: ShortformVisual) => shortformApi.scene.afterUrl(sf.id, v.n, v.after?.asset_id ?? 0);
 
-/** 속이 드러나는 장면의 두 번째 그림(#140): 작게 보여 주고 뺄 수 있다. */
-function AfterPicture({ sf, visual, editable, busy, run, onOpen }: {
+/** 속이 드러나는 장면의 두 번째 그림(#140): 작게 보여 주고, 그것만 다시 만들거나 뺄 수 있다. */
+function AfterPicture({ sf, visual, editable, aiOn, busy, run, onOpen }: {
   sf: Shortform;
   visual: ShortformVisual;
   editable: boolean;
+  aiOn: boolean;
   busy: boolean;
   run: StepProps["run"];
   onOpen?: (src: string) => void;
@@ -83,8 +84,13 @@ function AfterPicture({ sf, visual, editable, busy, run, onOpen }: {
         <p className="muted small" style={{ margin: 0 }} role={after?.status === "working" ? "status" : undefined}>
           {state}
         </p>
-        {editable && src && (
+        {editable && after && (
           <div className="actions" style={{ marginTop: 6 }}>
+            {aiOn && (
+              <Button small grow={false} disabled={busy} onClick={() => run(() => shortformApi.scene.redrawAfter(sf, visual.n))}>
+                속 그림 다시
+              </Button>
+            )}
             <ConfirmButton
               label="속 그림 빼기"
               what={`장면 ${visual.n}의 속 그림을 버려요. 앞 그림은 그대로 두고, 다시 그려도 속 그림은 만들지 않아요.`}
@@ -237,7 +243,7 @@ function SceneVisual({ sf, visual, text, scene, accentEditable, editable, aiOn, 
             {visual.video_plan.trimmed_seconds > 0 ? ` · 뒤 ${secondsLabel(visual.video_plan.trimmed_seconds)} 버림` : ""}
           </p>
         )}
-        <AfterPicture sf={sf} visual={visual} editable={editable} busy={busy} run={run} onOpen={onOpen} />
+        <AfterPicture sf={sf} visual={visual} editable={editable} aiOn={aiOn} busy={busy} run={run} onOpen={onOpen} />
         {failed && asset?.error && (
           <p className="notice warn" style={{ margin: "6px 0" }}>
             {asset.error}

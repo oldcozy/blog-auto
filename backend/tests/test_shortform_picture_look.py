@@ -23,6 +23,7 @@ from sqlalchemy import delete
 from app import models, worker
 from app.ai import shortform as writer
 from app.ai import shortform_picture as picture
+from app.ai.base import AIError, AIQuotaError
 from app.config import get_settings
 from app.db import SessionLocal
 from app.main import app
@@ -110,6 +111,43 @@ def test_fit_rejects_pictures_that_cannot_be_aligned(front_file, make, reason):
     assert result.reason in (reason, after.NOT_ALIGNED)
 
 
+def _tank(opened: bool = False) -> Image.Image:
+    """매끈한 물체 하나와 빈 배경(3D 그림 느낌에서 흔하다): 윤곽선 말고는 잴 것이 없다."""
+    image = Image.new("RGB", (1080, 1920), (226, 230, 234))
+    draw = ImageDraw.Draw(image)
+    draw.rounded_rectangle((280, 500, 800, 1500), 90, fill=(205, 212, 218))
+    if opened:
+        draw.rounded_rectangle((350, 800, 730, 1420), 30, fill=(70, 74, 80))
+    return image
+
+
+def _slide(image: Image.Image, dx: int) -> Image.Image:
+    out = Image.new("RGB", image.size, image.getpixel((0, 0)))
+    out.paste(image, (dx, 0))
+    return out
+
+
+@pytest.mark.parametrize("dx, ok", [(4, True), (20, True), (80, False), (120, False)])
+def test_fit_measures_a_plain_object_by_its_outline(tmp_path, dx, ok):
+    path = tmp_path / "tank.png"
+    _tank().save(path)
+    result = after.fit(path, _png(_slide(_tank(True), dx)))
+    assert result.ok is ok and abs(result.measured["dx"] - dx) <= 1
+    if ok:
+        assert _difference(result.data, _tank(True)) < 0.5
+
+
+def test_fit_accepts_a_cut_that_reaches_the_frame_and_rejects_a_blank_front(tmp_path, front_file):
+    road = _front()
+    draw = ImageDraw.Draw(road)
+    draw.rectangle((0, 1100, 1080, 1920), fill=(120, 90, 60))
+    draw.rectangle((0, 1300, 1080, 1350), fill=(40, 40, 40))
+    assert after.fit(front_file, _png(road)).ok  # 도로 단면: 화면 아래쪽이 통째로 바뀐다
+    blank = tmp_path / "blank.png"
+    Image.new("RGB", (1080, 1920), "white").save(blank)
+    assert after.fit(blank, _png(_tank(True))).reason == after.NOT_ALIGNED  # 잴 윤곽선이 없으면 쓰지 않는다
+
+
 def test_fit_rejects_a_changed_background_and_broken_files(front_file):
     image = _opened(_front())
     ImageDraw.Draw(image).ellipse((40, 1500, 260, 1800), fill=(20, 200, 60))
@@ -139,20 +177,20 @@ def test_script_recommends_a_look_with_a_reason():
     assert script.look == {"suggested": "render3d", "why": "주유기 속을 보여 줘서"}
     # 추천이 빠졌으면 속을 보여 주는 장면 수로
     assert _fit([_scene(i) for i in range(4)]).look["suggested"] == "photo"
-    inside = _fit([_scene(i, **({"reveal": f"{REVEAL} {i}"} if i in (0, 2) else {})) for i in range(6)], picture_look="??")
+    inside = _fit([_scene(i, **({"reveal": f"{REVEAL} {i}"} if i in (1, 3) else {})) for i in range(6)], picture_look="??")
     assert inside.look["suggested"] == "render3d" and "2개" in inside.look["why"]
 
 
 def test_at_most_three_reveals_and_only_where_facts_support_them():
     many = _fit([_scene(i, **({"reveal": f"{REVEAL} {i}"} if i % 2 == 0 else {})) for i in range(10)])
-    assert len(_reveals(many)) == picture.REVEAL_MAX == 3 and _reveals(many) == [1, 3, 5]
+    assert len(_reveals(many)) == picture.REVEAL_MAX == 3 and _reveals(many) == [3, 5, 7]  # 첫 장면에는 달지 않는다
     assert all(many[n - 1]["visual"]["shot"] == "front" for n in _reveals(many))
     assert [s["visual"]["shot"] for s in many if not s["visual"].get("reveal")].count("front") == 0
     assert _reveals(_fit([_scene(i) for i in range(4)])) == []  # 억지로 만들지 않는다
     # 이웃한 장면·글자 카드·기대는 사실이 없는 장면은 빼고, 같은 설명은 한 번만
-    scenes = [_scene(0, reveal="A"), _scene(1, reveal="B"), _scene(2, reveal="C", kind="card"),
-              {**_scene(3, reveal="D"), "claim_ids": []}, _scene(4, reveal="A"), _scene(5, reveal="E")]
-    assert _reveals(_fit(scenes)) == [1, 6]
+    scenes = [_scene(0, reveal="Z"), _scene(1, reveal="A"), _scene(2, reveal="B"), _scene(3, reveal="C", kind="card"),
+              {**_scene(4, reveal="D"), "claim_ids": []}, _scene(5, reveal="A"), _scene(6, reveal="E")]
+    assert _reveals(_fit(scenes)) == [2, 7]
 
 
 def test_split_scene_keeps_the_reveal_once():
@@ -193,6 +231,9 @@ def test_render3d_prompt_has_no_photo_words():
 
 def test_photo_words_filter_keeps_photos_as_objects():
     assert picture.without_photo_words("An old photograph on a desk, film grain") == "An old photograph on a desk"
+    for text in ("A real photo booth in a station", "Real photographs pinned on a corkboard", "a macro photography lens"):
+        assert picture.without_photo_words(text) == text
+    assert picture.without_photo_words("A photo of a bridge, DSLR, photographic tone") == "a bridge"
     assert "semi-realistic" in picture.without_photo_words("a semi-realistic model")
 
 
@@ -382,6 +423,31 @@ def test_user_choice_wins_and_drawn_pictures_stay(client, codex):
     assert not _get(client, sf["id"])["picture_look"]["stale"]
 
 
+def test_kept_card_background_of_the_other_look_is_reported(client, codex, monkeypatch):
+    """전체를 새 느낌으로 다시 그리다 카드 하나가 실패해 예전 배경이 돌아오면, 섞였다고 알린다."""
+    codex()
+    sf = _with_reveal(client, numbers=())
+    sf = _act(client, sf, "approve-script")
+    _run(sf["id"])
+    sf = _act(client, _get(client, sf["id"]), "picture-look", look="render3d")
+    sf = _act(client, sf, "images/redraw-all")
+    real = providers.make_image
+
+    def one_fails(prompt, **kwargs):
+        if kwargs.get("setting") == "place 3":
+            raise AIError("그리지 못했어요")
+        return real(prompt, **kwargs)
+
+    monkeypatch.setattr(providers, "make_image", one_fails)
+    _run(sf["id"])
+    sf = _get(client, sf["id"])
+    assert sf["picture_look"]["drawn"] == look.MIXED and sf["picture_look"]["stale"]
+    monkeypatch.setattr(providers, "make_image", real)
+    sf = _act(client, sf, "scenes/3/redraw")
+    _run(sf["id"])
+    assert _get(client, sf["id"])["picture_look"]["drawn"] == "render3d"
+
+
 def test_old_episode_is_photo_and_custom_style_comes_first(client, codex):
     fake = codex()
     sf = _with_reveal(client, numbers=())
@@ -453,6 +519,33 @@ def test_codex_failure_does_not_stop_the_episode(client, codex):
     assert sf["status"] == models.SF_VOICE_WAIT and sf["error"] == ""
 
 
+def test_limit_error_stops_asking_and_only_the_after_can_be_made_again(client, codex, monkeypatch):
+    fake = codex()
+    asked = []
+
+    def limited(*args):
+        asked.append(args)
+        raise AIQuotaError("Codex 한도에 닿았어요")
+
+    real = providers.make_after
+    monkeypatch.setattr(providers, "make_after", limited)
+    sf = _drawn(client, numbers=(1, 3), pictures=(1, 2, 3))
+    assert len(asked) == 1 and sf["status"] == models.SF_VOICE_WAIT  # 남은 뒤 그림은 부르지 않고, 편은 멈추지 않는다
+    assert all(_visual(sf, n)["after"] == {**_visual(sf, n)["after"], "status": "failed", "error": "Codex 한도에 닿았어요"} for n in (1, 3))
+    monkeypatch.setattr(providers, "make_after", real)
+    fronts, front = len(fake.calls()), _visual(sf, 3)["asset_id"]
+    sf = _act(client, sf, "scenes/3/after/redraw")
+    assert _run(sf["id"]) == models.SF_VOICE_WAIT
+    sf = _get(client, sf["id"])
+    assert _after(sf["id"], 3) and _after(sf["id"], 1) is None and _visual(sf, 3)["asset_id"] == front
+    assert len(fake.calls()) == fronts + 1  # 앞 그림은 다시 그리지 않는다
+    old = _files(sf["id"])
+    sf = _act(client, sf, "scenes/3/after/redraw")  # 다 된 것도 새로 만들 수 있다
+    _run(sf["id"])
+    assert len(_files(sf["id"])) == 1 and _files(sf["id"]) != old
+    _act(client, _get(client, sf["id"]), "scenes/2/after/redraw", expect=409)
+
+
 @pytest.mark.parametrize("how", ["redraw", "upload", "card", "remove"])
 def test_changing_the_front_drops_the_after(client, codex, how):
     codex()
@@ -504,7 +597,7 @@ def test_new_script_does_not_reuse_the_old_after(client, codex):
     scenes = [dict(s) for s in sf["scenes"]]
     scenes[0]["visual"] = {**scenes[0]["visual"], "reveal": "Something else is visible."}
     _set(sf["id"], scenes=scenes)
-    assert _after(sf["id"]) is None
+    assert _after(sf["id"]) is None and _visual(_get(client, sf["id"]), 1)["after"] is None
     _act(client, _get(client, sf["id"]), "scenes/2/redraw")
     _run(sf["id"])
     assert _files(sf["id"]) == []  # 다음 그림 걸음에서 줄·파일을 치운다

@@ -182,7 +182,7 @@ export type ShortformPictureLook = {
   /** AI가 추천한 느낌과 까닭. 예전 편은 빈 값 */
   suggested: ShortformLook | "";
   why: string;
-  /** 지금 붙어 있는 AI 그림의 느낌(없으면 빈 값, 직접 적은 화풍이면 custom) */
+  /** 지금 붙어 있는 AI 그림의 느낌(없으면 빈 값, 직접 적은 화풍이면 custom, 섞였으면 mixed) */
   drawn: string;
   /** 고른 느낌과 지금 그림이 달라 다시 그려야 바뀜 */
   stale: boolean;
@@ -432,6 +432,9 @@ export const shortformApi = {
     /** [속 그림 빼기](#140): 속이 드러난 두 번째 그림만 버린다. 앞 그림은 그대로 */
     removeAfter: (sf: Shortform, n: number) =>
       request<Shortform>(`/shortforms/${sf.id}/scenes/${n}/after/remove`, json("POST", base(sf))),
+    /** [속 그림 다시](#140): 앞 그림은 두고 속 그림만 새로 만든다 */
+    redrawAfter: (sf: Shortform, n: number) =>
+      request<Shortform>(`/shortforms/${sf.id}/scenes/${n}/after/redraw`, json("POST", base(sf))),
     afterUrl: (id: number, n: number, assetId: number) => `/api/shortforms/${id}/scenes/${n}/after-file?v=${assetId}`,
   },
   /** 그림 느낌 바꾸기(#140). 이미 그린 그림은 저절로 다시 그리지 않는다 */

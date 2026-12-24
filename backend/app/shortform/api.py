@@ -1054,6 +1054,24 @@ def remove_after_picture(shortform_id: int, scene_no: int, data: Action, session
     return _finish_asset_edit(session, sf, user, "asset_after_remove", old)
 
 
+@router.post("/shortforms/{shortform_id}/scenes/{scene_no}/after/redraw", response_model=ShortformOut)
+def redraw_after_picture(shortform_id: int, scene_no: int, data: Action, session: Session = Depends(get_session),
+                         user: models.User = Depends(current_user)) -> ShortformOut:
+    """[속 그림 다시](이슈 #140): 앞 그림은 두고 속이 드러난 두 번째 그림만 새로 만든다. 제공자 꺼짐·월 상한이면 409."""
+    sf = _for_asset_edit(shortform_id, scene_no, data.base_updated_at, session, user)
+    if not providers.after_on():
+        raise HTTPException(409, providers.image_off_reason() or "이 그림 제공자로는 속 그림을 만들 수 없어요")
+    _lock_budget(session)
+    reason = budget.spend_reason(session, providers.image_estimate_usd())
+    if reason:
+        raise HTTPException(409, reason)
+    try:
+        old = assets.redo_after(session, sf, scene_no)
+    except assets.AssetError as exc:
+        raise _asset_error(exc)
+    return _finish_asset_edit(session, sf, user, "asset_after_redraw", old)
+
+
 @router.get("/shortforms/{shortform_id}/description")
 def get_description(shortform_id: int, session: Session = Depends(get_session),
                     user: models.User = Depends(current_user)) -> dict:

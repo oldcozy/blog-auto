@@ -22,12 +22,16 @@ LOOK_GUIDE = """- picture_look: 한 편 전체에 쓸 그림 느낌을 하나 �
   애매하면 속(단면·부품·흐름)을 보여 줄 장면이 많을 때 render3d, 아니면 photo.
   picture_look_why: 그렇게 고른 까닭을 쉬운 한국어 한 줄로(40자 안쪽)."""
 
-# render3d일 때 장면 글에서 빼는 사진 화풍 말. 물건으로서의 사진("an old photograph on a desk")은 건드리지 않는다
+# render3d일 때 장면 글에서 빼는 사진 화풍 말. 뒤에 다른 낱말이 이어지는 것(a real photo booth, a macro photography lens)과
+# 물건으로서의 사진(an old photograph on a desk)은 건드리지 않는다
+_STYLE_ENDS = r"(?=\s*(?:[,.;:()]|$|of\b|look\b|style\b|quality\b))"
 _PHOTO_WORDS = re.compile(
-    r"\b(?:in the style of |like |as )?(?:an? )?(?:"
+    r"\b(?:in the style of |like |as )?(?:not )?(?:an? )?(?:"
     r"(?:real(?:istic)?|product|food|documentary|macro|cinematic|professional|studio)(?:[ /,]+(?:real(?:istic)?|product|food|"
-    r"documentary|macro|cinematic))* photography"
-    r"|(?:unedited )?real photo(?:graph)?s?|photo-?real(?:istic(?:ally)?|ism)|hyper-?realistic|(?<!semi-)realistic(?: detail)?"
+    r"documentary|macro|cinematic))* photography" + _STYLE_ENDS +
+    r"|(?:unedited )?real photo(?:graph)?s?" + _STYLE_ENDS +
+    r"|photographic (?:tone|look|style)|film look|DSLR(?: shot| photo)?|photo-?real(?:istic(?:ally)?|ism)|hyper-?realistic"
+    r"|(?<!semi-)realistic(?: detail)?"
     r"|(?:subtle )?film grain|cinematic colou?r grading|documentary look)\b", re.IGNORECASE)
 
 
@@ -39,6 +43,7 @@ def clean_look(value) -> str:
 def without_photo_words(text: str) -> str:
     """3D 그림 느낌 지시문에 사진 화풍 말이 섞이지 않게 뺀다."""
     text = _PHOTO_WORDS.sub("", str(text or ""))
+    text = re.sub(r"(^|[.,;:]\s*)(?:an? )?(?:photo|photograph) of (?=\w)", r"\1", text, flags=re.IGNORECASE)
     text = re.sub(r"\(\s*[,;]*\s*\)", "", text)
     text = re.sub(r"\s+([,.;)])", r"\1", " ".join(text.split()))
     text = re.sub(r"(?:,\s*)+([,.;])", r"\1", text.replace(":,", ":"))
@@ -67,12 +72,13 @@ REVEAL_GUIDE = f"""- visual.reveal(선택): 물건·시설의 속 원리를 설�
   예: "The front metal panel is cleanly cut away; inside, a pump, a round meter and one pipe are visible, with amber fuel rising
   through the pipe." 한 편에 최대 {REVEAL_MAX}개이고 억지로 만들지 않습니다(0개도 됩니다).
   확인된 사실이 말하는 구조만 적고, 모르는 부품이나 구조를 지어내지 않습니다. 기대는 사실이 없는 장면에는 달지 않습니다.
-  reveal을 단 장면은 shot을 {REVEAL_SHOT}로 하고, setting에는 닫힌 겉모습만 적습니다(속은 reveal에만 적습니다).
-  이웃한 두 장면과 card 장면에는 달지 않습니다."""
+  reveal을 단 장면은 shot을 {REVEAL_SHOT}로 하고, setting과 action에는 닫힌 겉모습만 적습니다(속은 reveal에만 적습니다).
+  첫 장면, 이웃한 두 장면, card 장면에는 달지 않습니다."""
 # 앞 그림: 아직 속을 보이지 않아야 뒤 그림과 바뀌는 것이 보인다
 FRONT_RULE = ("This is the BEFORE picture of a two-picture reveal: the main object is closed and intact, its outer shell complete. "
               "Do NOT show its inside, no cutaway and no open covers. Show it straight from the front or the side, whole, "
-              "large and centered, with a plain outer surface that could later be cut open.")
+              "large and centered, with a plain outer surface that could later be cut open. This overrides any cutaway, open part or "
+              "inside view described in the scene.")
 
 
 def reveal_text(value) -> str:

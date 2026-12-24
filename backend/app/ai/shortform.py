@@ -533,6 +533,8 @@ def scene_prompt(visual: dict, look: str = picture.PHOTO, style: str = "") -> st
         prompt = str(visual.get("prompt") or "").strip()
         if look != picture.RENDER3D or not prompt:
             return prompt
+        for shot, phrase in SHOT_PHRASES.items():
+            prompt = prompt.replace(phrase, SHOT_PHRASES_3D[shot])
         old_style = _text(visual.get("style"), 300)
         return picture.without_photo_words(prompt.replace(old_style, "") if old_style else prompt)
     return video_prompt(style or _text(visual.get("style"), 300), visual["action"], visual.get("context") or "",
@@ -548,14 +550,14 @@ def reveal_of(scene: dict | None) -> str:
 
 
 def fit_reveals(scenes: list[dict]) -> None:
-    """속이 드러나는 장면을 규칙에 맞게 추린다(제자리, visual을 고친다): 한 편에 REVEAL_MAX개까지, 기대는 사실이 있는 장면만, 글자 카드·
+    """속이 드러나는 장면을 규칙에 맞게 추린다(제자리, visual을 고친다): 한 편에 REVEAL_MAX개까지, 첫 장면(FIRST_SCENE_RULE)은 빼고, 기대는 사실이 있는 장면만, 글자 카드·
     이웃한 장면·같은 설명(나눈 조각)은 뺀다. 남은 장면의 shot은 자르기 쉬운 구도(front)로."""
     seen: list[str] = []
     before = False  # 바로 앞 장면에 reveal이 있나
-    for scene in scenes:
+    for index, scene in enumerate(scenes):
         visual = scene["visual"]
         text = reveal_of(scene)
-        keep = bool(text) and bool(scene.get("claim_ids")) and not before and text not in seen and len(seen) < picture.REVEAL_MAX
+        keep = index > 0 and bool(text) and bool(scene.get("claim_ids")) and not before and text not in seen and len(seen) < picture.REVEAL_MAX
         before = keep
         if not keep:
             visual.pop("reveal", None)
