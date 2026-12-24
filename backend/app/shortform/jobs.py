@@ -1030,6 +1030,7 @@ class VoiceStep(Step):
             options.pop("name", None)
             options.pop("muse_request_id", None)  # 이제 뮤즈 목소리가 아니다(늦은 뮤즈 결과가 덮어쓰지 않게, #122)
             options.pop("script_key", None)
+            options.pop("with_sound", None)
             sf.voice_path = _relative(path)
             sf.voice_seconds = result.seconds
             sf.voice_words = None  # AI 음성은 대본 그대로라 글자 비율로 나눈다(인식은 2단계)
@@ -1065,6 +1066,7 @@ class VoiceStep(Step):
         from app.shortform import motion
 
         self.done(sf, models.SF_RENDER_QUEUED)
+        put_sound(sf, remix=None)
         motion.begin(session, sf)
 
     def fail(self, session, sf, data: VoiceJob | None, failure, message):
@@ -1119,6 +1121,37 @@ class RenderJob:
     voice_words: list | None
     plans: dict = field(default_factory=dict)  # 장면 번호 → assets.VideoPlan(영상 조각만, 대본의 장면 길이 기준)
     motions: dict = field(default_factory=dict)  # 장면 번호 → (움직임을 넣은 장면 영상, 길이). 이슈 #128
+    topic: str = ""
+    recipes: dict = field(default_factory=dict)  # 장면 번호 → 움직임 레시피(화면의 순간에 소리를 맞춘다). 이슈 #147
+    sound: dict = field(default_factory=dict)  # options["sound"]: 켜기·배경음·크기, 저장한 소리 자리
+    remix: str = ""  # 있으면 이 영상의 화면은 그대로 두고 소리만 다시 섞는다(업로드 폴더 기준)
+
+
+SOUND_KEY = "sound"  # options 안의 자리(app/shortform/sound.py OPTION_KEY와 같다)
+
+
+def sound_options(sf: models.Shortform) -> dict:
+    """소리 설정과 저장한 소리 자리. 목소리에 이미 배경음이 섞여 있으면(소리 입힌 영상으로 만든 목소리 판) 두 번 깔지 않는다."""
+    saved = dict((sf.options or {}).get(SOUND_KEY) or {})
+    if sound_in_voice(sf):
+        saved["on"] = False
+    return saved
+
+
+def sound_in_voice(sf: models.Shortform) -> bool:
+    return bool(sf.voice_path and voice_options(sf).get("with_sound"))
+
+
+def put_sound(sf: models.Shortform, **values) -> None:
+    """options["sound"]를 고친다(None이면 그 값을 지운다)."""
+    saved = {**((sf.options or {}).get(SOUND_KEY) or {}), **values}
+    sf.options = {**(sf.options or {}), SOUND_KEY: {k: v for k, v in saved.items() if v is not None}}
+
+
+def remix_of(sf: models.Shortform) -> str:
+    """소리만 다시 섞을 영상(업로드 폴더 기준). 아니면 빈 값. 그사이 영상이 바뀌었으면 처음부터 만든다."""
+    wanted = ((sf.options or {}).get(SOUND_KEY) or {}).get("remix") or ""
+    return wanted if wanted and wanted == sf.video_path else ""
 
 
 def render_video(data: RenderJob) -> tuple[str, float]:
@@ -1157,7 +1190,8 @@ class RenderStep(Step):
             else:
                 visuals[n] = Visual(asset.kind, asset.path, asset.seconds)
         return RenderJob(sf.id, list(sf.scenes or []), visuals, sf.voice_path, sf.voice_words,
-                         plans=assets.render_plans(sf), motions=motion.finished_scenes(session, sf))
+                         plans=assets.render_plans(sf), motions=motion.finished_scenes(session, sf), topic=sf.topic,
+                         recipes=motion.finished_recipes(session, sf), sound=sound_options(sf), remix=remix_of(sf))
 
     def call(self, data: RenderJob):
         return render_video(data)
@@ -1165,6 +1199,8 @@ class RenderStep(Step):
     def save(self, session, sf, data, result):
         old = sf.video_path
         sf.video_path, sf.video_seconds = result
+        sounds = getattr(result, "sound", None) or {}
+        put_sound(sf, remix=None, **sounds)
         annotations = getattr(result, "annotations", None) or {}
         if annotations:  # 새로 정한 주석 계획을 장면 데이터에 남겨 다시 만들 때 쓴다(이슈 #91)
             sf.scenes = [
@@ -1180,8 +1216,18 @@ class RenderStep(Step):
         expired = muse.expire_shortform_voice(session, sf)
         files_after_commit(session, stale=[old] if old and old != sf.video_path else [], fresh=[sf.video_path],
                            then=(lambda: muse.remove_request_disk(expired)) if expired else None)
-        motion.rendered(session, sf, list(getattr(result, "dropped", None) or []))
+        if not getattr(data, "remix", ""):
+            motion.rendered(session, sf, list(getattr(result, "dropped", None) or []))
         self.done(sf, models.SF_FINAL_REVIEW)
+
+    def fail(self, session, sf, data, failure, message):
+        if remix_of(sf) and (Path(get_settings().upload_dir) / sf.video_path).is_file():
+            put_sound(sf, remix=None)  # 소리만 바꾸다 실패: 예전 영상은 멀쩡하니 영상 확인으로 돌아간다
+            states.move(sf, models.SF_FINAL_REVIEW)
+            sf.error = f"소리를 바꾸지 못해 예전 영상 그대로예요. {message}"
+            return
+        put_sound(sf, remix=None)
+        super().fail(session, sf, data, failure, message)
 
     def discard(self, data, result) -> None:
         """그사이 되돌리거나 그만둬 결과를 버리면 만든 영상 파일을 지운다(아무 데서도 가리키지 않는다)."""

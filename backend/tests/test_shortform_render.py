@@ -466,6 +466,7 @@ def test_real_unvoiced_muse_request_length_matches_video(shortform_id, kinds):
 def test_real_render_drops_video_sound_and_keeps_voice():
     _font_or_skip()
     data = _case(9201, [models.SF_ASSET_UPLOAD_VIDEO] * 3)
+    data.sound = {"on": False}  # 배경음·효과음(이슈 #147)을 끄면 조각의 소리가 새는지만 잴 수 있다
     path, _ = jobs.render_video(data)
     assert _max_volume(Path(get_settings().upload_dir) / path) < -60  # 영상 조각의 큰 소리는 들어가지 않는다
 

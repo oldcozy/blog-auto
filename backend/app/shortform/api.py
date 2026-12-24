@@ -30,7 +30,7 @@ from app.config import get_settings
 from app.db import get_session
 from app.routes_common import _check_not_stale, _scope_filter, logger
 from app.schemas import OwnerOut
-from app.shortform import accent, assets, budget, cards, description, example_book, jobs, limits, look, motion, narration, providers, review, states, voice
+from app.shortform import accent, assets, budget, cards, description, example_book, jobs, limits, look, motion, narration, providers, review, soundtrack, states, voice
 
 router = APIRouter(prefix="/api")
 
@@ -90,6 +90,13 @@ class MotionRequest(Action):
     """영상 확인에서 장면마다 [움직임 다시](redo)·[움직임 빼기](off). 여러 장면을 한 번에 골라 영상을 한 번만 다시 만든다."""
     redo: list[int] = Field(default_factory=list, max_length=60)
     off: list[int] = Field(default_factory=list, max_length=60)
+
+
+class SoundRequest(Action):
+    """[소리](이슈 #147): 켜기/끄기, 배경음, 크기."""
+    on: bool = True
+    bed: Literal["auto", "bright", "calm", "tense", "none"] = "auto"
+    volume: Literal["small", "normal", "big"] = "normal"
 
 
 class MuseVoiceRequest(Action):
@@ -188,6 +195,7 @@ class ShortformOut(BaseModel):
     # 목소리 먼저(12-23 #122, 한 편 보기에서 주인에게만): narration.view
     narration: dict | None = None
     motion: dict | None = None  # 그림 움직임(이슈 #128, 한 편 보기에만): motion.view
+    sound: dict | None = None  # 소리(이슈 #147): soundtrack.view
 
 
 class UsageOut(BaseModel):
@@ -232,7 +240,7 @@ def shortform_out(sf: models.Shortform, user: models.User, muse_voice: dict | No
         cost_estimate_krw=sf.cost_estimate_krw, cost_usd=sf.cost_usd,
         owner=OwnerOut(id=owner.id, display_name=owner.display_name) if owner else None, can_edit=mine,
         created_at=sf.created_at, updated_at=sf.updated_at, muse_voice=muse_voice, narration=narration_view,
-        motion=motion_view,
+        motion=motion_view, sound=soundtrack.view(sf),
     )
 
 
@@ -679,6 +687,17 @@ def approve_final(shortform_id: int, data: Action, session: Session = Depends(ge
     return _commit_files(session, sf, user, "final_approved", motion.drop_files(session, sf))  # 완성본은 다시 만들지 않는다
 
 
+def _voice_from_video(session: Session, sf: models.Shortform, user: models.User, stage: str) -> ShortformOut:
+    """예전 방식 목소리 판만 있는 편(#136): 새 영상이 나오면 그 판은 지워지므로 소리를 옮겨 목소리 걸음부터 간다(움직임은 그 끝에서 연다)."""
+    _move(sf, models.SF_VOICE_WAIT)
+    stale, fresh = narration.reuse(session, sf)
+    if not fresh:  # 옮기지 못한 채 새 영상을 만들면 받은 목소리가 지워진다
+        raise HTTPException(503, "받은 목소리를 옮기지 못했어요. 잠시 뒤 다시 눌러 주세요")
+    _move(sf, models.SF_VOICE_QUEUED)
+    sf.error = ""
+    return _commit_files(session, sf, user, stage, stale, fresh)
+
+
 @router.post("/shortforms/{shortform_id}/motion", response_model=ShortformOut)
 def change_motion(shortform_id: int, data: MotionRequest, session: Session = Depends(get_session),
                   user: models.User = Depends(current_user)) -> ShortformOut:
@@ -692,18 +711,31 @@ def change_motion(shortform_id: int, data: MotionRequest, session: Session = Dep
     if reason:
         raise HTTPException(409, reason)
     if narration.only_in_video(session, sf):
-        # 예전 방식 목소리 판만 있는 편(#136): 새 영상이 나오면 그 판은 지워지므로 소리를 옮겨 목소리 걸음부터 간다(움직임은 그 끝에서 연다)
-        _move(sf, models.SF_VOICE_WAIT)
-        stale, fresh = narration.reuse(session, sf)
-        if not fresh:  # 옮기지 못한 채 새 영상을 만들면 받은 목소리가 지워진다
-            raise HTTPException(503, "받은 목소리를 옮기지 못했어요. 잠시 뒤 다시 눌러 주세요")
-        _move(sf, models.SF_VOICE_QUEUED)
-        sf.error = ""
-        return _commit_files(session, sf, user, "motion_changed", stale, fresh)
+        return _voice_from_video(session, sf, user, "motion_changed")
     _move(sf, models.SF_RENDER_QUEUED)
     sf.error = ""
     motion.begin(session, sf, only=set(data.redo))
     return _commit(session, sf, user, "motion_changed")
+
+
+@router.post("/shortforms/{shortform_id}/sound", response_model=ShortformOut)
+def change_sound(shortform_id: int, data: SoundRequest, session: Session = Depends(get_session),
+                 user: models.User = Depends(current_user)) -> ShortformOut:
+    """소리 켜기·배경음·크기(이슈 #147). 영상 확인이면 화면은 그대로 두고 소리만 다시 섞는다(장면·움직임·목소리는 다시 만들지 않는다).
+    영상을 만들기 전이면 고른 값만 남긴다. 만드는 중·완성·그만둠이면 409."""
+    sf = _for_action(shortform_id, data, session, user)
+    reason = soundtrack.locked_reason(sf)
+    if reason:
+        raise HTTPException(409, reason)
+    jobs.put_sound(sf, on=data.on, bed=data.bed, volume=data.volume)
+    if sf.status != models.SF_FINAL_REVIEW:
+        return _commit(session, sf, user, "sound_changed")
+    if narration.only_in_video(session, sf):
+        return _voice_from_video(session, sf, user, "sound_changed")
+    _move(sf, models.SF_RENDER_QUEUED)
+    sf.error = ""
+    jobs.put_sound(sf, remix=sf.video_path)
+    return _commit(session, sf, user, "sound_changed")
 
 
 # ---------- 뮤즈 목소리(12-21 #95) ----------

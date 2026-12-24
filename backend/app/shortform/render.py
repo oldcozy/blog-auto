@@ -13,7 +13,8 @@
   jobs.unvoiced_seconds가 읽는 속도 × style_explain.SLOW(1.2, 이슈 #94)로 채운 값. 화면·뮤즈 요청서와 같은 값, PR #97 검토 1).
   저장값이 없을 때만 읽는 속도 × SLOW로 센다. 자막 조각 수는 조각마다 CAPTION_LEAST초 넘게 보이도록 장면 길이로 정한다
   (style_explain.pieces_for)
-- 소리: 목소리만(음악 없음, 1단계). 영상 조각의 원래 소리는 쓰지 않는다(sound=music + audio=False → 현장 소리 트랙을 안 만든다).
+- 소리: 장면을 이어 붙인 뒤 배경음·효과음을 목소리와 섞어 소리만 갈아 끼운다(soundtrack.py, 이슈 #147). 안 되면 목소리만.
+  소리 설정만 바뀐 편(RenderJob.remix)은 지금 영상의 화면을 그대로 쓰고 그 일만 한다(remix_job). 영상 조각의 원래 소리는 쓰지 않는다(sound=music + audio=False → 현장 소리 트랙을 안 만든다).
   목소리도 없으면 render가 무음 트랙을 넣는다
 - 렌더 시작·끝·시간·ffmpeg 최대 메모리를 로그 한 줄씩 남긴다(노트북 실측용)
 - 주석(이슈 #91): 그림 장면마다 Claude가 그림을 보고 정한 주석 계획(ai.shortform.plan_annotations: focus)을 작업 폴더에
@@ -58,7 +59,7 @@ from app.clips import style_explain
 from app.clips import voice as clip_voice
 from app.config import get_settings
 from app import drawing
-from app.shortform import accent, cards, glyphs, jobs
+from app.shortform import accent, cards, glyphs, jobs, sound, soundtrack
 from app.shortform import limits as sf_limits
 from app.shortform import voice as sf_voice
 
@@ -471,11 +472,13 @@ class Rendered(tuple):
 
     annotations: dict
     dropped: list  # 움직임을 준비했지만 영상에 넣지 못한 장면 번호(이슈 #128)
+    sound: dict  # 입힌 소리 기록 {plan?, made}(이슈 #147)
 
     def __new__(cls, path: str, seconds: float, annotations: dict | None = None, dropped: list | None = None):
         made = super().__new__(cls, (path, seconds))
         made.annotations = dict(annotations or {})
         made.dropped = list(dropped or [])
+        made.sound = {}
         return made
 
 
@@ -483,6 +486,8 @@ def render_job(data: jobs.RenderJob) -> Rendered:
     """영상 한 편을 만들고 (업로드 폴더 기준 경로, 길이 초)를 돌려준다(.annotations에 새 주석 계획). 실패는 AIError(쉬운 말)."""
     if not data.scenes:
         raise AIError("장면이 없어 영상을 만들 수 없어요.")
+    if data.remix:
+        return remix_job(data)
     log = {"job_id": f"shortform-{data.shortform_id}", "stage": "shortform_render"}
     folder = jobs.shortform_dir(data.shortform_id)
     folder.mkdir(parents=True, exist_ok=True)
@@ -535,6 +540,7 @@ def render_job(data: jobs.RenderJob) -> Rendered:
                 annotations[n] = {"key": key, **writer.empty_annotations()}
                 part.unlink(missing_ok=True)
                 logger.warning(f"shortform render failed with marks on scene {n}, retrying without them: {exc}", extra=log)
+        sounds = soundtrack.add_to_new(data, part, workdir, voice, *timing(data, voice_seconds))
         os.replace(part, final)
     except Exception:
         part.unlink(missing_ok=True)
@@ -546,5 +552,37 @@ def render_job(data: jobs.RenderJob) -> Rendered:
                 f"{result.seconds:.1f}s video, {result.bytes // 1024}KB, ffmpeg peak {result.peak_mb:.0f}MB, "
                 f"convert peak {_CONVERT_PEAK[0]:.0f}MB, {marks['marks']} mark(s), {len(data.motions)} motion(s), "
                 f"children max {_children_peak_mb():.0f}MB)", extra=log)
-    return Rendered(final.relative_to(Path(get_settings().upload_dir)).as_posix(), result.seconds, annotations,
+    made = Rendered(final.relative_to(Path(get_settings().upload_dir)).as_posix(), result.seconds, annotations,
                     sorted(planned - set(data.motions)))
+    made.sound = sounds
+    return made
+
+
+def remix_job(data: jobs.RenderJob) -> Rendered:
+    """소리만 다시(이슈 #147): 지금 영상의 화면은 그대로 복사하고 소리만 새로 섞은 영상을 만든다. 실패는 AIError(예전 영상은 그대로)."""
+    source = _upload_path(data.remix)
+    if not source.is_file():
+        raise AIError("소리를 바꿀 영상 파일이 없어요. 영상을 다시 만들어 주세요.")
+    folder = jobs.shortform_dir(data.shortform_id)
+    stamp = jobs.new_stamp()
+    part = folder / f"video-{stamp}.mp4.part"
+    final = part.with_suffix("")
+    workdir = folder / f"work-{stamp}"
+    try:
+        voice, voice_seconds = _voice(data)
+        sounds = soundtrack.add(data, source, part, workdir, voice, *timing(data, voice_seconds))
+        seconds = media.probe(part).seconds
+        os.replace(part, final)
+    except (sound.SoundError, media.ConvertError, OSError, ValueError, subprocess.TimeoutExpired) as exc:
+        part.unlink(missing_ok=True)
+        logger.warning(f"shortform sound remix failed: {exc}",
+                       extra={"job_id": f"shortform-{data.shortform_id}", "stage": "shortform_sound"})
+        raise AIError("소리를 섞지 못했어요. 잠시 뒤 다시 눌러 주세요.") from exc
+    except Exception:
+        part.unlink(missing_ok=True)
+        raise
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
+    made = Rendered(final.relative_to(Path(get_settings().upload_dir)).as_posix(), seconds)
+    made.sound = sounds
+    return made

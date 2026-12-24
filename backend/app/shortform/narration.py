@@ -545,10 +545,12 @@ def _place_video_voice(sf: models.Shortform, item: models.MuseRequest) -> tuple[
         raise
     fresh = target.relative_to(_root()).as_posix()
     voice_name = str((item.spec or {}).get("voice") or "")
+    made = ((sf.options or {}).get(jobs.SOUND_KEY) or {}).get("made") or {}
+    sounded = bool(made.get("on"))  # 배경음·효과음이 든 영상에 목소리를 입힌 판: 소리를 뽑으면 배경음도 따라온다(#147)
     sf.voice_path, sf.voice_seconds, sf.voice_words = "", 0.0, None
     sf.options = {**(sf.options or {}), "voice": {
         "mode": jobs.VOICE_UPLOAD, "source": fresh, "muse_request_id": item.id, "script_key": jobs.script_key(sf.scenes),
-        "name": f"뮤즈 목소리 · {muse_spec.SHORTFORM_VOICES.get(voice_name, voice_name)}".rstrip(" ·")}}
+        "name": f"뮤즈 목소리 · {muse_spec.SHORTFORM_VOICES.get(voice_name, voice_name)}".rstrip(" ·"), **({"with_sound": True} if sounded else {})}}
     if clear_error:
         sf.error = ""
     return stale, [fresh]
