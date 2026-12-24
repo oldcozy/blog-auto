@@ -30,7 +30,7 @@ from app.config import get_settings
 from app.db import get_session
 from app.routes_common import _check_not_stale, _scope_filter, logger
 from app.schemas import OwnerOut
-from app.shortform import accent, assets, budget, cards, description, example_book, final_review, jobs, limits, look, motion, narration, providers, review, soundtrack, states, voice
+from app.shortform import accent, assets, budget, cards, description, example_book, final_review, jobs, limits, look, motion, narration, pace, providers, review, soundtrack, states, voice
 
 router = APIRouter(prefix="/api")
 
@@ -196,6 +196,7 @@ class ShortformOut(BaseModel):
     narration: dict | None = None
     motion: dict | None = None  # 그림 움직임(이슈 #128, 한 편 보기에만): motion.view
     sound: dict | None = None  # 소리(이슈 #147): soundtrack.view
+    voice_pace: dict | None = None  # 목소리 빠르기(이슈 #147): pace.view
     final_review: dict | None = None  # 완성본 검수(이슈 #147): {items: [{n, at, why}], checked}, 영상 확인에서만
 
 
@@ -231,7 +232,7 @@ def shortform_out(sf: models.Shortform, user: models.User, muse_voice: dict | No
         working=sf.status in states.QUEUED or sf.status in states.WORKING, error=sf.error, seed=sf.seed,
         candidates=list(sf.candidates or []), topic=sf.topic, title=sf.title, angle=sf.angle,
         target_seconds=sf.target_seconds, research=dict(sf.research or {}), scenes=accent.with_accents(sf.scenes), accents=accent.palette_out(),
-        options=dict(sf.options or {}), assets=[_asset_out(sf, a) for a in sf.assets],
+        options=_shown_options(sf), assets=[_asset_out(sf, a) for a in sf.assets],
         picture_look=look.view(sf), visual_style=assets.style_of(sf), visuals=[SceneVisualOut(**v) for v in assets.scene_visuals(sf)],
         missing_pictures=jobs.missing_pictures(sf) if sf.scenes else [],
         script_blockers=review.script_blockers(sf) if sf.status == models.SF_SCRIPT_REVIEW else [],
@@ -241,7 +242,7 @@ def shortform_out(sf: models.Shortform, user: models.User, muse_voice: dict | No
         cost_estimate_krw=sf.cost_estimate_krw, cost_usd=sf.cost_usd,
         owner=OwnerOut(id=owner.id, display_name=owner.display_name) if owner else None, can_edit=mine,
         created_at=sf.created_at, updated_at=sf.updated_at, muse_voice=muse_voice, narration=narration_view,
-        motion=motion_view, sound=soundtrack.view(sf), final_review=final_review.view(sf),
+        motion=motion_view, sound=soundtrack.view(sf), final_review=final_review.view(sf), voice_pace=pace.view(sf),
     )
 
 
@@ -287,6 +288,14 @@ def _lock_budget(session: Session) -> None:
         budget.lock(session)
     except budget.LockBusy as exc:
         raise HTTPException(503, str(exc))
+
+
+def _shown_options(sf: models.Shortform) -> dict:
+    """화면에 줄 options. 원본 목소리의 낱말 시간(수백 줄)은 뺀다."""
+    options = dict(sf.options or {})
+    if isinstance(options.get("voice"), dict):
+        options["voice"] = {k: v for k, v in options["voice"].items() if k != pace.RAW}
+    return options
 
 
 def _commit_files(session: Session, sf: models.Shortform, user: models.User, stage: str, old: list[str],
@@ -605,8 +614,8 @@ def _drop_voice(sf: models.Shortform) -> tuple[list[str], dict]:
     """목소리 칸을 비운다. (커밋한 뒤 지울 파일: 올린 원본·처리한 소리·뽑다 만 소리, 남길 options["voice"](방식과 뺀 뮤즈 목소리))."""
     pending = jobs.pending_voice(sf)
     # 뽑다 만 소리(워커 결과를 버린 경우 남을 수 있다)까지 지운다
-    old = [r for r in (sf.voice_path, pending, voice.output_for(pending) if pending else "") if r]
     options = jobs.voice_options(sf)
+    old = [r for r in (sf.voice_path, pending, voice.output_for(pending) if pending else "", pace.raw_path(options)) if r]
     values = {"mode": options["mode"]} if options.get("mode") else {}
     removed = options.get("muse_request_id") or options.get(jobs.VOICE_REMOVED_KEY)
     if removed:  # 뺀 뮤즈 목소리는 다시 승인하거나 돌아와도 저절로 꽂지 않는다(#136)
@@ -662,6 +671,51 @@ def delete_voice(shortform_id: int, base_updated_at: str | None = None, session:
     old, values = _drop_voice(sf)
     _voice_changed(sf, values)
     return _commit_files(session, sf, user, "voice_deleted", old)
+
+
+class PaceRequest(Action):
+    speed: Literal["slow", "normal", "fast"]
+
+
+@router.post("/shortforms/{shortform_id}/voice/pace", response_model=ShortformOut)
+def set_voice_pace(shortform_id: int, data: PaceRequest, session: Session = Depends(get_session),
+                   user: models.User = Depends(current_user)) -> ShortformOut:
+    """목소리 빠르기(이슈 #147): 받은 원본에서 바로 다시 맞춘다(뮤즈에 다시 맡기지 않는다). 아직 처리 전인 올린 목소리는 고른 값만 적어 두고
+    [영상 만들기]가 그 빠르기로 맞춘다. 만든 영상이 있으면 다시 만들어야 해서 그림·목소리 단계로 돌아간다."""
+    sf = _get(shortform_id, session, user)
+    _check_not_stale(sf, data.base_updated_at)
+    _voice_editable(sf)
+    if pace.view(sf) is None:
+        raise HTTPException(409, "빠르기를 맞출 목소리가 없어요")
+    source = pace.source_of(sf, data.speed)
+    if source is None:
+        sf.options = {**(sf.options or {}), pace.KEY: data.speed}
+        return _commit_files(session, sf, user, "voice_pace", [])
+    try:
+        path, made = pace.make(source, {"job_id": f"shortform-{sf.id}", "stage": "shortform_voice"})
+    except (pace.PaceError, OSError, ValueError):
+        logger.warning("shortform voice pace failed", exc_info=True, extra={"job_id": f"shortform-{sf.id}", "stage": "shortform_voice"})
+        raise HTTPException(502, "빠르기를 맞추지 못했어요. 지금 목소리는 그대로예요")
+    try:
+        before, options = sf.voice_path, jobs.voice_options(sf)
+        sf.voice_path, sf.voice_seconds, sf.voice_words = path, made.seconds, made.words
+        fit = voice.timing(sf.scenes, made.words, made.seconds)
+        sf.scenes = voice.with_seconds(sf.scenes, fit.seconds)
+        notes = (str(options.get("heard_note") or ""), voice.length_note(made.seconds))
+        options.update({pace.RAW: {"path": source.path, "seconds": source.seconds, "words": source.words}, pace.INFO: made.info,
+                        "note": " ".join(n for n in notes if n), "matched": fit.matched, "approx": fit.approx})
+        if options.get("warned") == before:  # 이미 본 '대본과 달라요' 경고를 빠르기 때문에 또 띄우지 않는다
+            options["warned"] = path
+        sf.options = {**(sf.options or {}), pace.KEY: data.speed}
+        warning = jobs.voice_error(sf) and sf.error
+        _voice_changed(sf, options)
+        if warning and options.get("warning"):
+            sf.error = warning
+    except BaseException:
+        session.rollback()
+        jobs.unlink_files([path])
+        raise
+    return _commit_files(session, sf, user, "voice_pace", [before] if before != source.path else [], [path])
 
 
 @router.get("/shortforms/{shortform_id}/voice/file")

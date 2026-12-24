@@ -74,6 +74,12 @@ def recording(spoken=SPOKEN, pause=PAUSE, texts=TEXTS, hole=None):
     return out.getvalue(), words
 
 
+def misread(**extra):
+    """대본과 다른 말을 읽은 목소리: 다시 맡기는 까닭(빠르기·긴 쉼은 우리가 맞추므로 다시 맡기지 않는다, #147)."""
+    audio, words = recording(**extra)
+    return audio, [["전혀", *words[0][1:]], ["다른말", *words[1][1:]]]
+
+
 def convert(data: bytes, tmp_path: Path, ext: str, *args: str) -> bytes:
     source, target = tmp_path / "in.wav", tmp_path / f"out.{ext}"
     source.write_bytes(data)
@@ -161,8 +167,7 @@ def test_approve_entrust_bad_retry_good_then_video_follows_voice(sf_env, heard, 
 
     first = take(token)
     assert view(a, sf_id)["narration"]["state"] == "making"
-    fast, words = recording([s / 2.5 for s in SPOKEN])
-    heard["words"] = words
+    fast, heard["words"] = misread()
     assert upload(token, first["id"], fast).status_code == 200
     assert view(a, sf_id)["narration"]["state"] == "checking"
     assert worker.process_narration() is True
@@ -171,8 +176,7 @@ def test_approve_entrust_bad_retry_good_then_video_follows_voice(sf_env, heard, 
     assert shown["narration"]["state"] == "retrying" and shown["narration"]["attempt"] == 2
     second = take(token)
     assert second["id"] != first["id"] and second["attempt"] == 2 and second["voice"] == first["voice"]
-    assert {i["scene"] for i in second["previous_issues"]} >= {2, 3}
-    assert "너무 빨라요" in second["previous_issues"][0]["issue"]
+    assert "대본 낱말 그대로" in second["previous_issues"][0]["issue"]
     assert upload(token, first["id"], fast).status_code == 404  # 닫힌 앞 요청
 
     good, words = recording()
@@ -184,7 +188,9 @@ def test_approve_entrust_bad_retry_good_then_video_follows_voice(sf_env, heard, 
     assert shown["status"] == models.SF_ASSETS_WORKING  # 그림 단계는 그대로
     assert shown["narration"]["state"] == "accepted" and shown["narration"]["candidate"]["in_use"]
     lengths = [v["scene_seconds"] for v in shown["visuals"]]
-    assert lengths[0] == pytest.approx(1.82, abs=0.1) and lengths[1] == pytest.approx(8.4, abs=0.1)
+    tempo = sf_row(sf_id).options["voice"]["pace"]["tempo"]
+    assert 1.1 < tempo < 1.3  # 쉼을 넣어 초당 4.7음절로 읽어 5.5에 맞췄다(#147)
+    assert lengths[0] == pytest.approx(1.82 / tempo, abs=0.1) and lengths[1] == pytest.approx(8.4 / tempo, abs=0.1)
     assert files(f"muse/{first['id']}") == []  # 나쁜 소리는 버렸다
 
     set_sf(sf_id, status=models.SF_ASSETS_QUEUED)
@@ -210,8 +216,9 @@ def test_three_bad_attempts_keep_best_and_ask_human(sf_env, heard):
     a, _, ids = sf_env
     token, sf_id, item = start(a, ids)
     asked = [item["id"]]
-    for attempt, speed in enumerate((3.0, 1.0, 3.0), start=1):
-        audio, heard["words"] = recording([s / speed for s in SPOKEN], hole=(2, 1.8) if speed == 1.0 else None)
+    for attempt, right in enumerate((0, 3, 0), start=1):  # 두 번째가 조금 낫다(대본 낱말 몇 개는 맞다)
+        audio, said = recording()
+        heard["words"] = said[:right] + misread()[1]
         assert upload(token, asked[-1], audio).status_code == 200
         assert worker.process_narration() is True
         if attempt < 3:
@@ -219,7 +226,7 @@ def test_three_bad_attempts_keep_best_and_ask_human(sf_env, heard):
     assert feed(token).json()["items"] == []  # 네 번째 부탁은 없다
     shown = view(a, sf_id)["narration"]
     assert shown["state"] == "needs_human" and shown["candidate"]["request_id"] == asked[1]
-    assert shown["candidate"]["issues"] == [{"scene": 3, "issue": "문장 중간에 1.8초 쉬어요"}]
+    assert len(shown["candidate"]["issues"]) == 1 and "대본 낱말 그대로" in shown["candidate"]["issues"][0]["issue"]
     assert not view(a, sf_id)["has_voice"]
     assert files(f"muse/{asked[0]}") == files(f"muse/{asked[2]}") == [] and len(files(f"muse/{asked[1]}")) == 2
     used = post(a, sf_id, "narration/use")
@@ -369,7 +376,7 @@ def test_finished_episode_can_still_use_old_voice_request(sf_env):
 def test_bad_late_result_is_not_asked_again_after_video(sf_env, heard):
     a, _, ids = sf_env
     token, sf_id, item = start(a, ids)
-    audio, heard["words"] = recording([s / 2.5 for s in SPOKEN])
+    audio, heard["words"] = misread()
     assert upload(token, item["id"], audio).status_code == 200
     set_sf(sf_id, status=models.SF_FINAL_REVIEW, video_path=video_file(sf_id), video_seconds=9.0)
     assert worker.process_narration() is True
@@ -475,7 +482,8 @@ def test_duplicate_results_leave_one_voice(sf_env, heard):
     assert upload(token, item["id"], audio).status_code == 200  # 꽂은 뒤 또 와도 하나
     assert worker.process_narration() is True
     assert view(a, sf_id)["narration"]["candidate"]["in_use"]
-    assert files(f"shortforms/{sf_id}") == [sf_row(sf_id).voice_path]
+    now = sf_row(sf_id)
+    assert sorted(files(f"shortforms/{sf_id}")) == sorted([now.voice_path, now.options["voice"]["raw"]["path"]])  # 맞춘 소리와 받은 원본(#147)
     assert len(files(f"muse/{item['id']}")) == 2  # 받은 원본과 검사 소리 하나씩
 
 
@@ -593,9 +601,10 @@ def test_evaluate_finds_each_problem():
     wrong = check([["전혀", 0, 1], ["다른", 1, 2], ["말", 2, 3]], seconds, fine)
     assert wrong.issues[0]["scene"] is None and "맞아요" in wrong.issues[0]["issue"]
     _, slow = recording([s * 2.5 for s in SPOKEN])
-    assert {i["scene"] for i in check(slow, slow[-1][2] + 0.4, fine).issues} >= {2, 3}
+    late = check(slow, slow[-1][2] + 0.4, fine)
+    assert late.issues == [] and {i["scene"] for i in late.fixed} >= {2, 3} and "들어 봐 주세요" in late.note  # 우리가 맞춘다(#147)
     edge = check(words, seconds + 4, narration.Sound(-20, -5, [(words[-1][2], seconds + 4)]))
-    assert edge.issues == [{"scene": 4, "issue": "끝 부분이 4.4초 동안 조용해요"}]
+    assert edge.issues == [] and edge.fixed == [{"scene": 4, "issue": "끝 부분이 4.4초 동안 조용해요"}]
 
 
 def test_evaluate_silence_is_fine_only_between_sentences_or_scenes():
@@ -606,7 +615,9 @@ def test_evaluate_silence_is_fine_only_between_sentences_or_scenes():
     sentence = next(w for w in words if w[0] == "불러요.")[2]
     for at, ok in ((between, True), (sentence, True), (middle, False)):
         moved = [[t, s + (1.5 if s >= at else 0), e + (1.5 if s >= at else 0)] for t, s, e in words]
-        issues = check(moved, seconds + 1.5, narration.Sound(-20, -5, [(at, at + 1.5)])).issues
+        found = check(moved, seconds + 1.5, narration.Sound(-20, -5, [(at, at + 1.5)]))
+        issues = found.fixed
+        assert found.issues == []  # 긴 쉼은 우리가 줄이니 다시 맡기지 않는다(#147)
         assert (issues == []) is ok, (at, issues)
 
 
@@ -645,16 +656,16 @@ def test_long_natural_voice_passes_and_video_keeps_all_of_it(sf_env, heard, monk
         assert worker.process_shortform() is True
     post(a, sf_id, "narration")
     item = take(token)
-    spoken = [9.0] * len(LONG_TEXTS)
+    spoken = [11.0] * len(LONG_TEXTS)
     audio, heard["words"] = recording(spoken, texts=LONG_TEXTS)
-    total = sum(spoken) + PAUSE * len(spoken)
-    assert total > 90
+    assert sum(spoken) > 90
     assert upload(token, item["id"], audio).status_code == 200 and worker.process_narration() is True
     shown = view(a, sf_id)
     assert shown["narration"]["state"] == "accepted" and shown["narration"]["candidate"]["in_use"]
     assert shown["narration"]["issues"] == [] and feed(token).json()["items"] == []
-    assert shown["narration"]["candidate"]["length_note"] == "목소리가 94초예요. 60초 안으로 하려면 대본을 줄여 주세요."
-    assert shown["voice_seconds"] == pytest.approx(total, abs=0.1)
+    total = shown["voice_seconds"]  # 너무 느려 1.3배까지 당겼다(#147). 자막·영상은 그 길이를 끝까지 따른다
+    assert total == pytest.approx(sum(spoken) / 1.3 + PAUSE * len(spoken), abs=4) and shown["voice_pace"]["made"]["limited"] == "fast"
+    assert "초예요. 60초 안으로 하려면 대본을 줄여 주세요." in shown["narration"]["candidate"]["length_note"]
 
     inputs = []
     real = clip_render.render
@@ -675,13 +686,29 @@ def test_long_natural_voice_passes_and_video_keeps_all_of_it(sf_env, heard, monk
 
 
 @needs_ffmpeg
+def test_slow_or_paused_voice_is_fixed_here_not_asked_again(sf_env, heard):
+    """느리거나 빠르거나 길게 쉰 목소리는 크레딧을 쓰지 않고 우리가 맞춰 꽂는다(#147)."""
+    a, _, ids = sf_env
+    token, sf_id, item = start(a, ids)
+    for spoken, hole in (([s * 1.8 for s in SPOKEN], None), ([s / 2.5 for s in SPOKEN], None), (SPOKEN, (2, 1.8))):
+        audio, heard["words"] = recording(spoken, hole=hole)
+        assert upload(token, item["id"], audio).status_code == 200 and worker.process_narration() is True
+        shown = view(a, sf_id)
+        assert shown["narration"]["state"] == "accepted" and shown["narration"]["candidate"]["in_use"]
+        assert feed(token).json()["items"] == []
+        made = shown["voice_pace"]["made"]
+        assert made["raw_seconds"] == pytest.approx(heard["words"][-1][2] + PAUSE, abs=0.1) and made["tempo"] != 1.0
+        assert abs(made["rate"] - 5.5) < abs(made["raw_rate"] - 5.5)
+
+
+@needs_ffmpeg
 def test_retry_reasons_never_mention_length(sf_env, heard):
     a, _, ids = sf_env
     token, sf_id, item = start(a, ids)
-    audio, heard["words"] = recording([s * 4.5 for s in SPOKEN])  # 67초를 넘고 너무 느리기도 하다
+    audio, heard["words"] = misread(spoken=[s * 4.5 for s in SPOKEN])  # 67초를 넘고 대본과도 다르다
     assert upload(token, item["id"], audio).status_code == 200 and worker.process_narration() is True
     issues = take(token)["previous_issues"]
-    assert issues and all("너무 느려요" in i["issue"] and "길이" not in i["issue"] and "넘어요" not in i["issue"] for i in issues)
+    assert issues and all("대본 낱말 그대로" in i["issue"] and "길이" not in i["issue"] and "넘어요" not in i["issue"] for i in issues)
 
 
 def test_wanted_length_follows_script_and_is_shown_before_entrusting(sf_env):
@@ -700,7 +727,7 @@ def test_uploaded_voice_stops_automatic_retry(sf_env, heard):
     a, _, ids = sf_env
     token, sf_id, item = start(a, ids)
     set_sf(sf_id, voice_path=f"shortforms/{sf_id}/voice/mine.m4a", voice_seconds=9.0)
-    audio, heard["words"] = recording([s / 2.5 for s in SPOKEN])
+    audio, heard["words"] = misread()
     assert upload(token, item["id"], audio).status_code == 200 and worker.process_narration() is True
     shown = view(a, sf_id)["narration"]
     assert shown["state"] == "needs_human" and "직접 올린 목소리가 있어 다시 부탁하지 않았어요" in shown["note"]
@@ -752,7 +779,7 @@ def test_unreadable_attempt_leaves_no_path_and_is_never_best(sf_env, heard, monk
     a, _, ids = sf_env
     token, sf_id, item = start(a, ids)
     asked, real = [item["id"]], narration.process_audio
-    audio, heard["words"] = recording([s / 2.5 for s in SPOKEN])
+    audio, heard["words"] = misread()
 
     def broken(source, output):
         raise voice.VoiceError("목소리 파일에서 소리를 뽑지 못했어요.")

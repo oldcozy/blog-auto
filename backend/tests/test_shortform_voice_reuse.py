@@ -17,7 +17,7 @@ from tests.test_accounts import accounts  # noqa: F401
 from tests.test_muse_feed import feed, make_token, muse_env  # noqa: F401
 from tests.test_muse_results import env, needs_ffmpeg  # noqa: F401
 from tests.test_muse_shortform import row, set_sf, sf_env, view  # noqa: F401
-from tests.test_shortform_narration import SPOKEN, TEXTS, files, heard, make, post, recording, sf_row, take, upload  # noqa: F401
+from tests.test_shortform_narration import SPOKEN, TEXTS, files, heard, make, post, misread, recording, sf_row, take, upload  # noqa: F401
 
 pytestmark = needs_ffmpeg
 MARKED = "바나나는 ==베리예요=="  # TEXTS[0]에서 강조·끊는 자리만 바꾼 것(읽는 말은 같다)
@@ -180,7 +180,8 @@ def test_every_way_back_keeps_the_voice(studio, tmp_path, way, old_way):
     done = sf_row(sf_id)
     assert done.error == "" and done.voice_path and rendered[-1].voice_path == done.voice_path
     assert (Path(get_settings().upload_dir) / done.voice_path).is_file()
-    assert done.scenes[1]["seconds"] == pytest.approx(SPOKEN[1] + 0.4, abs=0.15)  # 장면 길이가 목소리를 따른다
+    tempo = done.options["voice"]["pace"]["tempo"]  # 받은 목소리는 꽂을 때 빠르기를 맞춘다(#147)
+    assert done.scenes[1]["seconds"] == pytest.approx((SPOKEN[1] + 0.4) / tempo, abs=0.15)  # 장면 길이가 맞춘 목소리를 따른다
     assert len(requests(sf_id)) == asked and feed(token).json()["items"] == []
 
 
@@ -273,7 +274,7 @@ def test_bad_result_in_script_stage_is_asked_again_after_approval(studio):
     post(client, sf_id, "narration")
     item = take(token)
     post(client, sf_id, "back", to="script")
-    audio, state["words"] = recording([s / 2.5 for s in SPOKEN])
+    audio, state["words"] = misread()
     assert upload(token, item["id"], audio).status_code == 200 and worker.process_narration() is True
     assert view(client, sf_id)["narration"]["state"] == "retrying" and feed(token).json()["items"] == []
     post(client, sf_id, "approve-script")

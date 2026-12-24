@@ -33,7 +33,7 @@ from app.clips import scenes as clip_scenes
 from app.clips.style_explain import SLOW
 from app.config import get_settings
 from app.db import SessionLocal
-from app.shortform import after, budget, cards, factcheck, limits, look, providers, sources, states, voice
+from app.shortform import after, budget, cards, factcheck, limits, look, pace, providers, sources, states, voice
 from app.timeutil import now as _now
 
 logger = logging.getLogger("worker")
@@ -970,6 +970,9 @@ class VoiceJob:
     output: str = ""  # 뽑은 소리를 둘 곳(업로드 폴더 기준)
     owner_id: int | None = None
     clips: dict = field(default_factory=dict)  # 장면 번호 → 영상 조각 길이(목소리 없이 만들 때 장면 길이)
+    texts: list = field(default_factory=list)  # 장면 대본과 고른 빠르기(올린 목소리 빠르기 맞추기, 이슈 #147)
+    speed: str = "normal"
+    steady: bool = False
 
 
 def clip_lengths(sf: models.Shortform) -> dict[int, float]:
@@ -1006,6 +1009,8 @@ class VoiceFile:
     seconds: float
     words: list | None
     note: str
+    raw: dict | None = None  # 빠르기를 맞췄으면 받은 그대로의 소리 {path, seconds, words}(이슈 #147)
+    pace: dict | None = None
 
 
 class VoiceStep(Step):
@@ -1032,7 +1037,8 @@ class VoiceStep(Step):
         if source:
             missing = not (Path(get_settings().upload_dir) / source).is_file()
             return VoiceJob(mode, text, "올린 목소리 파일이 없어요. 다시 올려 주세요." if missing else "",
-                            source, voice.output_for(source), owner_id=owner)
+                            source, voice.output_for(source), owner_id=owner, texts=voice.texts(sf.scenes), speed=pace.speed_of(sf),
+                            steady=bool(voice_options(sf).get("with_sound")))
         return VoiceJob(mode, text, "" if sf.voice_path else "목소리 파일을 먼저 올려 주세요.", owner_id=owner)
 
     def call(self, data: VoiceJob):
@@ -1049,7 +1055,15 @@ class VoiceStep(Step):
             if voice.user_file_fault(exc):
                 raise VoiceFileError(str(exc)) from exc
             raise AIError(str(exc)) from exc
-        return VoiceFile(data.output, result.seconds, result.words, result.note)
+        raw = {"path": data.output, "seconds": result.seconds, "words": result.words}
+        try:
+            path, made = pace.make(pace.Source(data.output, result.seconds, result.words, data.texts, data.speed, data.steady),
+                                   {"stage": "shortform_voice"})
+        except Exception as exc:  # 맞추지 못하면 올린 그대로 쓴다(목소리를 못 쓰게 되지는 않게)
+            logger.warning(f"shortform voice pace skipped: {exc}", exc_info=not isinstance(exc, pace.PaceError),
+                           extra={"stage": "shortform_voice"})
+            return VoiceFile(data.output, result.seconds, result.words, result.note)
+        return VoiceFile(path, made.seconds, made.words, result.note, raw, made.info)
 
     def paid(self, data, result):
         return result if isinstance(result, providers.VoiceResult) else None
@@ -1074,8 +1088,9 @@ class VoiceStep(Step):
             path = folder / f"voice-{new_stamp()}.{result.ext}"
             path.write_bytes(result.data)
             fresh.append(_relative(path))
-            stale += [sf.voice_path, pending_voice(sf)]  # AI 음성으로 바꾸면 올린 목소리(처리한 것·대기 원본)는 지운다
-            options.pop("source", None)
+            stale += [sf.voice_path, pending_voice(sf), pace.raw_path(options)]  # AI 음성으로 바꾸면 올린 목소리(처리한 것·대기 원본)는 지운다
+            for key in ("source", pace.RAW, pace.INFO):
+                options.pop(key, None)
             options.pop("name", None)
             options.pop("muse_request_id", None)  # 이제 뮤즈 목소리가 아니다(늦은 뮤즈 결과가 덮어쓰지 않게, #122)
             options.pop("script_key", None)
@@ -1087,7 +1102,13 @@ class VoiceStep(Step):
             # 쓴 돈(ai_usage·cost_usd)은 호출이 끝나자마자 워커가 charge로 적었다
         elif isinstance(result, VoiceFile):
             fresh.append(result.path)
-            stale += [sf.voice_path, data.source]  # 예전 소리와 올린 원본(소리만 남김)
+            stale += [sf.voice_path, data.source, pace.raw_path(options)]  # 예전 소리와 올린 원본(소리만 남김)
+            for key, value in ((pace.RAW, result.raw), (pace.INFO, result.pace)):
+                options.pop(key, None)
+                if value:
+                    options[key] = value
+            if result.raw:
+                fresh.append(result.raw["path"])
             sf.voice_path, sf.voice_seconds, sf.voice_words = result.path, result.seconds, result.words
             options.pop("source", None)
             options.pop("warned", None)
