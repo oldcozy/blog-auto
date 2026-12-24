@@ -547,6 +547,27 @@ def test_limit_error_stops_asking_and_only_the_after_can_be_made_again(client, c
     _act(client, _get(client, sf["id"]), "scenes/2/after/redraw", expect=409)
 
 
+@pytest.mark.parametrize("trouble", ["fail", "limit", "back"])
+def test_redo_keeps_the_old_after_until_the_new_one_is_done(client, codex, monkeypatch, trouble):
+    """[속 그림 다시]를 눌렀는데 새것을 못 만들거나(실패·한도) 그만두면, 멀쩡하던 예전 속 그림이 그대로 있다(#145)."""
+    codex()
+    sf = _drawn(client)
+    old, picture = _files(sf["id"]), _after(sf["id"])
+    if trouble == "limit":
+        monkeypatch.setattr(providers, "make_after", lambda *args: (_ for _ in ()).throw(AIQuotaError("Codex 한도에 닿았어요")))
+    codex(None)
+    sf = _act(client, sf, "scenes/1/after/redraw")
+    assert _files(sf["id"]) == old and _visual(sf, 1)["after"]["status"] == "queued"
+    if trouble == "back":
+        sf = _act(client, sf, "back", to="script")
+    else:
+        assert _run(sf["id"]) == models.SF_VOICE_WAIT
+        sf = _get(client, sf["id"])
+    shown = _visual(sf, 1)["after"]
+    assert _files(sf["id"]) == old and _after(sf["id"]) == picture and shown["status"] == "done"
+    assert (shown["error"] == "") == (trouble == "back") and ("예전 속 그림" in shown["error"]) == (trouble != "back")
+
+
 @pytest.mark.parametrize("how", ["redraw", "upload", "card", "remove"])
 def test_changing_the_front_drops_the_after(client, codex, how):
     codex()

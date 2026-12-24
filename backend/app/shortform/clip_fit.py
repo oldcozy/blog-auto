@@ -29,6 +29,7 @@ RATE, SMALL = 10, (54, 96)  # 화면 변화를 재는 간격(초당 장)과 크�
 CELLS = (6, 8)  # 작은 물건만 움직여도 알게 나눠 보는 칸(가로, 세로 점)
 STILL, STILL_CELL = 0.6, 3.0  # 이웃 화면 차이(밝기 0~255, 전체 평균·가장 큰 칸)가 이보다 작으면 멈춘 것
 JUMP, JUMP_CELL = 1.5, 6.0  # 이어 붙인 앞뒤 화면 차이가 이보다 크면 튄다
+MAX_CUTS = 40  # 덜어 내는 구간은 이만큼까지: 아주 많으면(97개쯤부터) ffmpeg가 필터의 식을 거부한다(#145)
 KEEP = 0.3  # 멈춘 구간도 이만큼은 남긴다(초)
 MOMENT_LEAST = 2.0  # 순간으로 볼 가장 작은 변화(0.3초 평균)
 MOMENT_TIMES, MOMENT_RIVAL = 2.5, 0.75  # 보통 때의 몇 배여야 하는가, 떨어진 다른 변화가 이 비율을 넘으면 뚜렷하지 않다
@@ -45,10 +46,11 @@ class Fit:
     trimmed: float = 0.0  # 잘린 끝(원본 초)
     freeze: float = 0.0  # 마지막 화면에서 멈춘 시간(화면 초)
     moment: tuple = ()  # 당겼으면 (낱말 때, 고르게 맞췄을 때의 순간, 당긴 뒤의 순간), 장면 안 초
+    failed: bool = False  # 맞추려다 영상 만들기가 실패해 원래 속도로 넣었다
 
     def as_dict(self) -> dict:
         return {"speed": round(self.speed, 3), "cut": round(self.cut, 2), "trimmed": round(self.trimmed, 2),
-                "freeze": round(self.freeze, 2), "moment": [round(at, 2) for at in self.moment]}
+                "freeze": round(self.freeze, 2), "moment": [round(at, 2) for at in self.moment], **({"failed": True} if self.failed else {})}
 
 
 def speed_for(length: float, wanted: float) -> float:
@@ -139,7 +141,7 @@ def still_cuts(seen: np.ndarray, moved: list[tuple[float, float]], need: float) 
             continue
         cuts.append((begin, end))
         need -= size
-        if need < 1e-6:
+        if need < 1e-6 or len(cuts) >= MAX_CUTS:
             break
     return sorted(cuts)
 
@@ -245,6 +247,13 @@ def of_clip(path: Path, duration: float, seconds: float, cue: float | None, log:
         except OSError as exc:
             logger.warning(f"shortform clip not measured, fitting evenly: {exc}", extra=log)
     return fit(span, frame, frames, seen, cue)
+
+
+def plain(path: Path, duration: float, seconds: float) -> Fit:
+    """맞추지 않고 원래 속도로 넣는다(맞춘 필터가 실패했을 때): 길면 끝이 잘리고 짧으면 마지막 화면에서 멈춘다."""
+    span, frame = frame_span(path, duration)
+    gap = span + frame - clip_render.scene_frames(seconds) / clip_render.FPS
+    return Fit(trimmed=max(0.0, gap), freeze=max(0.0, -gap), failed=True)
 
 
 def note(n: int, trimmed: float, freeze: float) -> str:

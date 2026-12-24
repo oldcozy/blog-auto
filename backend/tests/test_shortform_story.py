@@ -205,6 +205,28 @@ def test_first_answer_is_kept_when_the_retry_call_fails():
         writer.write_story("주유기", "제목", RESEARCH, 13, 16, target_seconds=55, ask=asker(AIQuotaError("한도")))
 
 
+def test_retry_shows_the_first_answer_and_keeps_the_better_one():
+    """다시 물을 때 앞 답을 보여 주어 걸린 곳만 고치게 하고, 다시 물은 답이 규칙을 더 많이 어기면 첫 답을 쓴다(#145)."""
+    one = _swap(PUMP, 10, "참고로 넘친 기름은 증기 거르는 장치를 망가뜨릴 수 있어요.")
+    worse = _swap(_swap(one, 9, "참고로 이것도 알아 두세요."), 3, "참고로 그 구멍은 작아요.")
+    scenes, _, prompts = _write(_answer(one), _answer(worse))
+    assert len(prompts) == 2 and "[앞의 답]" in prompts[1] and one[10][1] in prompts[1] and "걸린 곳만 고치고" in prompts[1]
+    assert [s["text"] for s in scenes] == [text for _, text, _ in one]
+    scenes, _, _ = _write(_answer(worse), _answer(one))
+    assert [s["text"] for s in scenes] == [text for _, text, _ in one]
+
+
+def test_put_in_hook_does_not_leave_the_models_first_line():
+    """고른 첫마디를 코드가 끼워 넣으면 모델이 쓴 첫 문장이 장면 2에 남지 않는다(첫마디가 두 번 들리지 않게, #145)."""
+    hook = "주유기는 공기를 마십니다."
+    scenes, _, _ = _write(_answer(), _answer(), **{stories.HOOK_KEY: hook})
+    texts = [s["text"] for s in scenes]
+    assert texts[0] == hook and PUMP[0][1] not in texts and texts[1] == PUMP[1][1]
+    longer = _swap(PUMP, 0, PUMP[0][1] + " 귀가 없거든요.")  # 첫 문장 뒤에 이어진 말은 남는다
+    scenes, _, _ = _write(_answer(longer), _answer(longer), **{stories.HOOK_KEY: hook})
+    assert [s["text"] for s in scenes][:2] == [hook, "귀가 없거든요."]
+
+
 def test_used_fact_is_not_listed_as_dropped():
     rows = _swap(PUMP, 10, ids=["c6"])
     _, story, _ = _write(_answer(rows), _answer(rows))

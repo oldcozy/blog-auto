@@ -73,7 +73,7 @@ def test_finished_old_piece_can_be_rewritten(done):
     assert not now["rewriting"] and now["script_approved_at"] is None and now["final_approved_at"] is None
     assert len(now["research"]["story"]["hooks"]) == 5 and now["scenes"][0]["part"] == "시작"
     assert [c["text"] for c in now["research"]["claims"]] == [c["text"] for c in CLAIMS["claims"]]
-    assert not now["has_video"] and not exists(before["video"]) and not now["has_voice"] and live(sf_id) == {}
+    assert now["old_video"] and exists(before["video"]) and not now["has_voice"] and live(sf_id) == {}  # 영상은 새것이 나올 때까지(#145)
     assert exists(before["voice"]) and all(exists(path) for *_, path in before["assets"])  # 되돌릴 수 있게 남긴다
     assert now["previous_script"] == {"first": "바나나는 베리예요", "scenes": len(before["scenes"]),
                                       "at": now["previous_script"]["at"]}
@@ -104,13 +104,10 @@ def test_revert_brings_pictures_and_voice_back_and_swaps(done):
     assert out["status"] == REVIEW and out["script_approved_at"] is None and out["scenes"][0]["text"] == before["scenes"][0]["text"]
     assert live(sf_id) == pictures and sf_row(sf_id).voice_path == before["voice"] and exists(before["voice"])
     assert out["narration"]["reuse"] == "in_use" and out["research"] == CLAIMS  # 뮤즈에게 다시 맡기지 않는다
-    post(client, sf_id, "approve-script")
-    run_until(sf_id, VOICE)
-    assert live(sf_id) == pictures  # 새로 그리지 않는다
-    post(client, sf_id, "render", voice_mode="upload", motion=False)
-    run_until(sf_id, FINAL)
+    post(client, sf_id, "approve-script")  # 처음 그대로로 돌아왔다: 그림도 영상도 새로 만들지 않는다(#145)
+    assert snap(sf_id)["status"] == FINAL and snap(sf_id)["video"] == before["video"] and live(sf_id) == pictures
     out = post(client, sf_id, "previous-script")  # 맞바꾼 것이라 새 대본으로도 돌아온다
-    assert [s["text"] for s in out["scenes"]] == [s["text"] for s in new] and live(sf_id) == new_pictures and not out["has_video"]
+    assert [s["text"] for s in out["scenes"]] == [s["text"] for s in new] and live(sf_id) == new_pictures and out["old_video"]
 
 
 def test_voice_for_new_script_does_not_lose_the_old_one(done):
@@ -261,10 +258,10 @@ def test_inside_picture_of_a_shared_front(done, monkeypatch):
     post(client, sf_id, "rewrite")
     script_done(sf_id)
     assert afters(sf_id) == {} and live(sf_id) == pictures and exists(path)
-    with SessionLocal() as session:  # 새 대본에서 2번 그림을 버렸다(표시도 지워진다)
+    with SessionLocal() as session:  # 새 대본에서 2번 그림을 버렸다(이전 대본이 쓰므로 파일과 표시는 남는다, #145)
         from app.shortform import assets
         sf = session.get(models.Shortform, sf_id)
-        assert assets.reject_live(sf, 2) == [] and not jobs.asset_meta(sf, pictures[2])
+        assert assets.reject_live(sf, 2) == [] and jobs.asset_meta(sf, pictures[2])
         session.commit()
     post(client, sf_id, "previous-script")
     assert live(sf_id) == pictures and afters(sf_id) == {2: after} and exists(path)
@@ -280,8 +277,8 @@ def test_voice_is_locked_while_rewriting(done):
     assert snap(sf_id) == before
 
 
-def test_second_rewrite_drops_the_older_script_files(done):
-    """이전 대본은 하나만: 그 전 것의 목소리·올린 그림 파일은 지우고, AI 그림 파일은 둔다."""
+def test_second_rewrite_keeps_the_script_with_uploads(done):
+    """[대본만 다시 쓰기]를 연달아 눌러도 올린 그림·목소리가 든 처음 대본은 남고(#145), 사람이 지울 때만 그 파일을 지운다. AI 그림 파일은 둔다."""
     client, _, sf_id, _ = done
     before = snap(sf_id)
     with SessionLocal() as session:  # 1번 장면은 사용자가 올린 그림이라고 치고
@@ -295,9 +292,17 @@ def test_second_rewrite_drops_the_older_script_files(done):
     assert exists(uploaded) and exists(before["voice"])
     post(client, sf_id, "rewrite", hook="바나나는 나무에서 열리지 않습니다.")
     script_done(sf_id)
-    assert not exists(uploaded) and not exists(before["voice"])
-    assert exists(picture)
-    assert view(client, sf_id)["previous_script"]["first"] != before["scenes"][0]["text"]
+    out = view(client, sf_id)
+    assert exists(uploaded) and exists(before["voice"]) and exists(picture)
+    assert out["previous_script"]["first"] != before["scenes"][0]["text"] and len(out["older_scripts"]) == 1
+    older = out["older_scripts"][0]
+    assert older["first"] == "바나나는 베리예요" and older["uploads"] == 1 and older["voice"]
+    assert client.delete(f"/api/shortforms/{sf_id}/older-scripts/none").status_code == 409
+    response = client.delete(f"/api/shortforms/{sf_id}/older-scripts/{older['key']}")
+    assert response.status_code == 200 and response.json()["older_scripts"] == []
+    assert exists(uploaded) and exists(before["voice"])  # [돌아가기 취소]가 아직 쥐고 있다
+    post(client, sf_id, "cancel")
+    assert not exists(uploaded) and not exists(before["voice"]) and exists(picture)
 
 
 # ---------- 실패·그만두기: 예전 그대로 ----------
@@ -390,7 +395,7 @@ def test_other_user_cannot_rewrite(done):
         assert client.post(f"/api/shortforms/{sf_id}/{action}", json={}).status_code == 403
 
 
-def test_new_topic_forgets_the_previous_script(done):
+def test_new_topic_keeps_the_old_script_and_its_voice(done):
     client, _, sf_id, _ = done
     voice = snap(sf_id)["voice"]
     post(client, sf_id, "rewrite")
@@ -399,7 +404,8 @@ def test_new_topic_forgets_the_previous_script(done):
     post(client, sf_id, "back", to="topic")
     assert rewrite.REWRITE_KEY not in sf_row(sf_id).options and view(client, sf_id)["previous_script"]
     post(client, sf_id, "approve-topic", topic="신호등", title="신호등")
-    assert view(client, sf_id)["previous_script"] is None and not exists(voice)
+    out = view(client, sf_id)
+    assert out["rewriting"] and out["rewriting_change"] == "topic" and out["previous_script"] and exists(voice)
 
 
 def test_restore_needs_a_human_stage_with_its_approvals():

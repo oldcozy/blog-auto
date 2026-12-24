@@ -70,7 +70,7 @@ export function VoicePace({ sf, editable, busy, run }: { sf: Shortform; editable
         {made?.note ? ` · ${made.note}` : ""}
       </p>
       {editable && sf.status === "final_review" && (
-        <p className="notice warn">빠르기를 바꾸면 지금 영상은 지워지고 [영상 만들기]를 다시 눌러야 해요.</p>
+        <p className="notice warn">빠르기를 바꾸면 [영상 만들기]를 다시 눌러야 해요. 지금 영상은 새 영상이 나올 때까지 있어요.</p>
       )}
     </div>
   );
@@ -90,6 +90,7 @@ export function SoundCard({ sf, canEdit, busy, run }: StepProps) {
   if (!info) return null;
   const made = info.made;
   const editable = canEdit && !info.locked;
+  const remix = sf.has_video && !sf.old_video; // 돌아가 고치는 중이면 고른 값만 남고 다음 영상에 들어간다
   const changed = on !== info.on || (on && (bed !== info.bed || volume !== info.volume));
 
   return (
@@ -119,11 +120,11 @@ export function SoundCard({ sf, canEdit, busy, run }: StepProps) {
           {(changed || made?.failed) && (
             <div className="actions" style={{ marginTop: 10 }}>
               <Button kind="primary" disabled={busy} onClick={() => run(() => shortformApi.sound(sf, { on, bed, volume }))}>
-                {sf.has_video ? "소리만 바꾸기" : "이렇게 넣기"}
+                {remix ? "소리만 바꾸기" : "이렇게 넣기"}
               </Button>
             </div>
           )}
-          {(changed || made?.failed) && sf.has_video && (
+          {(changed || made?.failed) && remix && (
             <p className="hint">
               그림과 움직임은 그대로 두고 소리만 다시 섞어요.
               {sf.muse_voice?.result?.results.some((r) => r.variant === "with_voice") ? " 새 영상이 만들어지면 예전 목소리 판은 지워져요." : ""}
@@ -143,6 +144,16 @@ export function FinalCheckCard({ sf, canEdit, busy, run, usage, go }: StepProps)
   const texts = new Map(sf.scenes.map((s) => [s.n, plainText(s.text).replace(/\n/g, " ")]));
   const kinds = new Map(sf.visuals.map((v) => [v.n, v.kind]));
   const drawn = (n: number) => usage?.image_off === "" && (kinds.get(n) === "gen_image" || kinds.get(n) === "card");
+  if (review.checking) {
+    return (
+      <section className="card" aria-labelledby="final-check-heading">
+        <h2 id="final-check-heading">AI가 본 완성본</h2>
+        <p className="card-sub" role="status">
+          <span className="badge generating">보는 중</span> 글과 화면이 맞는지 보고 있어요. 기다리지 않고 승인해도 돼요.
+        </p>
+      </section>
+    );
+  }
   if (!review.items.length && !first?.still && first?.stay !== false && first?.stay !== true && !review.checked) {
     return (
       <section className="card" aria-labelledby="final-check-heading">
@@ -180,7 +191,7 @@ export function FinalCheckCard({ sf, canEdit, busy, run, usage, go }: StepProps)
                       <ConfirmButton
                         label="이 장면 다시"
                         tone="cancel"
-                        what={`장면 ${item.n}의 그림을 새로 그려요. 지금 영상은 지워지고, 그린 뒤 [영상 만들기]를 다시 눌러야 해요.`}
+                        what={`장면 ${item.n}의 그림을 새로 그려요. 그린 뒤 [영상 만들기]를 다시 눌러야 해요. 지금 영상은 새 영상이 나올 때까지 있어요.`}
                         disabled={busy}
                         onConfirm={async () => {
                           if (await run(() => aiImageApi.redraw(sf, item.n))) go("visual");

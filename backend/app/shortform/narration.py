@@ -46,7 +46,7 @@ from app.clips import scenes as clip_scenes
 from app.clips import voice as clip_voice
 from app.config import get_settings
 from app.db import SessionLocal
-from app.shortform import jobs, limits, pace, rewrite, states, voice
+from app.shortform import jobs, kept, limits, pace, rewrite, states, voice
 
 logger = logging.getLogger("worker")
 
@@ -430,6 +430,24 @@ def _choices(session: Session, sf: models.Shortform) -> list[models.MuseRequest]
     return [item for item in (candidate(session, sf), video_candidate(session, sf)) if item is not None]
 
 
+def received_ids(session: Session, sf: models.Shortform) -> list[int]:
+    """지금 받아 둔 목소리들의 요청 id([돌아가기 취소]가 그 뒤에 받은 것과 가른다, undo.keep)."""
+    return [item.id for item in _choices(session, sf)]
+
+
+def still_received(session: Session, request_id: int) -> bool:
+    """받은 것이 파일까지 그대로 남아 있는가(목소리 먼저의 소리나 목소리 판). 있으면 [이 목소리 쓰기]로 언제든 다시 꽂는다."""
+    item = session.get(models.MuseRequest, request_id)
+    if item is None:
+        return False
+    if muse_spec.is_narration(item.spec):
+        name = str(_check(item).get("audio") or "")
+    else:
+        result = _video_result(item)
+        name = result.filename if result is not None else ""
+    return bool(name) and (_root() / name).is_file()
+
+
 def _offered(session: Session, sf: models.Shortform) -> models.MuseRequest | None:
     """화면에 보이고 [이 목소리 쓰기]로 꽂을 것 하나: 나중에 맡긴 것. 뺀 것은 다른 것이 없을 때만."""
     removed = _removed(sf)
@@ -536,9 +554,11 @@ def place(sf: models.Shortform, item: models.MuseRequest, *, force: bool = False
 
 
 def _voice_files(sf: models.Shortform) -> list[str]:
-    """지금 목소리 자리의 파일들(처리한 소리, 처리 대기 원본, 뽑다 만 소리)."""
+    """지금 목소리 자리의 파일들(처리한 소리, 처리 대기 원본, 뽑다 만 소리) 가운데 이전 대본들이나 [돌아가기 취소]가 쓰지 않는 것(#145)."""
     pending = jobs.pending_voice(sf)
-    return [r for r in (sf.voice_path, pending, voice.output_for(pending) if pending else "", pace.raw_path(jobs.voice_options(sf))) if r]
+    names = (sf.voice_path, pending, voice.output_for(pending) if pending else "", pace.raw_path(jobs.voice_options(sf)))
+    held = kept.files(sf)
+    return [name for name in names if name and name not in held]
 
 
 def _place_video_voice(sf: models.Shortform, item: models.MuseRequest) -> tuple[list[str], list[str]]:

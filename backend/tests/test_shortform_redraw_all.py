@@ -191,7 +191,7 @@ def _with_upload_and_card(sf_id: int) -> tuple[int, int]:
 
 # ---------- 그림·목소리로 돌아가기 ----------
 
-def test_reopen_from_final_review_releases_only_final_and_clears_video(client, fake_codex, monkeypatch):
+def test_reopen_from_final_review_releases_only_final_and_keeps_the_old_video(client, fake_codex, monkeypatch):
     fake_codex()
     sf = _voice_wait(client, {1: models.SF_ASSET_GEN_IMAGE})
     sf = _final_review(client, sf, monkeypatch)
@@ -206,10 +206,10 @@ def test_reopen_from_final_review_releases_only_final_and_clears_video(client, f
     sf = _act(client, sf, "reopen-visual")
     assert sf["status"] == models.SF_VOICE_WAIT and sf["final_approved_at"] is None
     assert sf["topic_approved_at"] and sf["script_approved_at"]  # ①②는 그대로
-    assert not sf["has_video"] and sf["video_seconds"] == 0 and sf["error"] == ""
+    assert sf["has_video"] and sf["old_video"] and sf["error"] == ""  # 예전 영상은 새것이 나올 때까지 둔다(#145)
     assert sf["has_voice"]  # 목소리는 그대로
     assert sf["assets"] == assets_before  # 그림은 그대로
-    assert not video.exists()  # 맞지 않는 예전 영상 파일은 커밋 뒤 지운다
+    assert video.exists()
 
     detail = _act(client, sf, "reopen-visual", expect=409)["detail"]  # 이미 그림·목소리 고르기
     assert "영상 확인" in detail
@@ -273,7 +273,7 @@ def test_redraw_all_redraws_ai_pictures_and_cards_and_rebases_reference(client, 
     redrawn = sorted([1, 5, 6] + cards)
 
     sf = _act(client, sf, "images/redraw-all")
-    assert sf["status"] == models.SF_ASSETS_QUEUED and not sf["final_approved_at"] and not sf["has_video"]
+    assert sf["status"] == models.SF_ASSETS_QUEUED and not sf["final_approved_at"] and sf["old_video"]
     assert sorted(a["scene_no"] for a in sf["assets"] if a["status"] == models.SF_ASSET_QUEUED) == redrawn
     live = _live(sf)
     assert live[2]["id"] == upload_id and live[3]["id"] == video_id  # 올린 것 그대로
@@ -509,7 +509,7 @@ def test_reopen_and_final_approved_policy_unchanged():
     """돌아가기는 states 규칙 그대로: 영상 확인 → 그림·목소리 고르기에서 ③만 풀리고, 완성 편은 assets.edit_refusal이 막는다."""
     sf = models.Shortform(status=models.SF_FINAL_REVIEW, topic_approved_at=_now(), script_approved_at=_now(),
                           final_approved_at=_now(), video_path="shortforms/1/v.mp4", video_seconds=3.0)
-    assert assets.reopen(sf) == ["shortforms/1/v.mp4"]
+    assert assets.reopen(sf) == [] and sf.video_path == "shortforms/1/v.mp4"  # 영상은 지우지 않는다(#145)
     assert sf.status == models.SF_VOICE_WAIT and sf.final_approved_at is None and sf.script_approved_at
     assert "완성된" in assets.edit_refusal(models.Shortform(status=models.SF_APPROVED))
 

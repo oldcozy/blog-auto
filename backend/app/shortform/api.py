@@ -30,7 +30,7 @@ from app.config import get_settings
 from app.db import get_session
 from app.routes_common import _check_not_stale, _scope_filter, logger
 from app.schemas import OwnerOut
-from app.shortform import accent, assets, budget, cards, description, example_book, final_review, jobs, limits, look, motion, narration, pace, providers, review, rewrite, soundtrack, states, voice
+from app.shortform import accent, assets, budget, cards, depends, description, example_book, final_review, jobs, kept, limits, look, motion, narration, pace, providers, review, rewrite, soundtrack, states, undo, voice
 
 router = APIRouter(prefix="/api")
 
@@ -83,6 +83,7 @@ class TopicApprove(Action):
 class RenderRequest(Action):
     """[영상 만들기]: 목소리 방식(upload = 올린 파일, ai = AI 음성, none = 목소리 없이 자막만)."""
     voice_mode: Literal["upload", "ai", "none"] = "upload"
+    again: bool = False  # 영상 확인에서 돌아온 뒤 바뀐 것이 없어도 다시 만든다(안 주면 예전 영상 그대로 영상 확인으로, #145)
     motion: bool | None = None  # [그림에 움직임 넣기](이슈 #128). 안 보내면 지난 선택(처음은 켬)
 
 
@@ -199,7 +200,13 @@ class ShortformOut(BaseModel):
     voice_pace: dict | None = None  # 목소리 빠르기(이슈 #147): pace.view
     final_review: dict | None = None  # 완성본 검수(이슈 #147): {items: [{n, at, why}], checked, opening: {still, stay, why}}, 영상 확인에서만
     rewriting: bool = False  # [대본만 다시 쓰기] 중(#142). scenes·research는 아직 예전 대본
+    rewriting_change: str = ""  # 다시 쓰는 까닭: script | research | topic(depends.CHANGES)
     previous_script: dict | None = None  # 되돌릴 수 있는 이전 대본 {first, scenes, at}(rewrite.previous_view)
+    older_scripts: list[dict] = []  # 올린 파일·목소리가 들어 남겨 둔 더 예전 대본 [{key, first, scenes, at, topic, uploads, voice}](rewrite.older_view)
+    script_topic: dict | None = None  # 지금 대본이 다른 주제의 것이면 그 {topic, title, angle}(새 주제로 조사하는 중이거나 실패함)
+    old_video: bool = False  # has_video의 영상이 예전 것이다: 돌아가 고치는 중이고 새 영상이 나오면 바뀐다(#145)
+    undo: dict | None = None  # [돌아가기 취소]를 할 수 있으면 {at, unchanged}(undo.view)
+    changes: dict[str, dict] = {}  # 바꿀 것마다 {remake, keep}(depends.preview): 누르기 전에 보여 준다
 
 
 class UsageOut(BaseModel):
@@ -246,6 +253,10 @@ def shortform_out(sf: models.Shortform, user: models.User, muse_voice: dict | No
         created_at=sf.created_at, updated_at=sf.updated_at, muse_voice=muse_voice, narration=narration_view,
         motion=motion_view, sound=soundtrack.view(sf), final_review=final_review.view(sf), voice_pace=pace.view(sf),
         rewriting=bool(rewrite.marker(sf)), previous_script=rewrite.previous_view(sf),
+        rewriting_change=str(rewrite.marker(sf).get("change") or "") if rewrite.marker(sf) else "", older_scripts=rewrite.older_view(sf),
+        script_topic=rewrite.topic_of(sf) if (sf.options or {}).get(rewrite.TOPIC_KEY) else None,
+        old_video=bool(sf.video_path) and sf.status not in (models.SF_FINAL_REVIEW, models.SF_APPROVED, models.SF_CANCELLED),
+        undo=undo.view(sf), changes=depends.preview(sf) if sf.scenes else {},
     )
 
 
@@ -304,8 +315,8 @@ def _shown_options(sf: models.Shortform) -> dict:
 def _commit_files(session: Session, sf: models.Shortform, user: models.User, stage: str, old: list[str],
                   new_files: list[str] = ()) -> ShortformOut:
     """커밋하고 버린 파일을 지운다(커밋한 뒤에: 실패해 되돌려도 예전 파일은 남게). 커밋이 실패하면 새로 만든 파일을 지운다.
-    파일은 업로드 폴더 기준이고 숏폼 폴더 안 것만 지운다(jobs.unlink_files)."""
-    shortform_id = sf.id
+    파일은 업로드 폴더 기준이고 숏폼 폴더 안 것만 지운다(jobs.unlink_files). 아직 쓰는 것과 치워 둔 것이 쥔 것은 빼고(kept.unused, #145)."""
+    shortform_id, old = sf.id, kept.unused(sf, old)
     try:
         session.commit()
     except BaseException:
@@ -421,16 +432,22 @@ def approve_topic(shortform_id: int, data: TopicApprove, session: Session = Depe
     angle = data.angle or str(picked.get("angle") or "")
     if not topic or not title:
         raise HTTPException(422, "주제와 제목을 적어 주세요")
-    stale = rewrite.drop_previous(sf) if topic != sf.topic else []  # 다른 주제의 이전 대본으로는 되돌리지 않는다(#142)
-    if topic != sf.topic:
-        look.forget_choice(sf)
+    written = rewrite.topic_of(sf) if sf.scenes else {}
+    if written and (topic, title) == (written["topic"], written["title"]) and (sf.research or {}).get("claims"):
+        # 지금 대본의 주제 그대로: 다시 만들 것이 없다. 조사부터 다시 하려면 대본 단계의 [다시 조사]
+        _review_call(lambda: states.approve(sf, "topic"))
+        rewrite.put_topic(sf, {"topic": written})
+        states.restore(sf, models.SF_SCRIPT_REVIEW)
+        sf.error = ""
+        return _commit(session, sf, user, "topic_kept")
+    if written:  # 지금 대본은 새 대본이 될 때까지 남고, 그 뒤 이전 대본 자리로 간다(#145)
+        kept.put(sf, rewrite.TOPIC_KEY, written)
     sf.topic, sf.title, sf.angle = topic, title, angle if angle in ("myth", "fact", "why", "how") else ""
-    try:
-        states.approve(sf, "topic")
-    except states.StateError as exc:
-        raise HTTPException(409, str(exc))
+    _review_call(lambda: states.approve(sf, "topic"))
+    if written:
+        _review_call(lambda: rewrite.start_research(sf, "topic"))
     sf.error = ""
-    return _commit_files(session, sf, user, "topic_approved", stale)
+    return _commit(session, sf, user, "topic_approved")
 
 
 # ---------- 대본·사실(승인 ②) ----------
@@ -438,12 +455,11 @@ def approve_topic(shortform_id: int, data: TopicApprove, session: Session = Depe
 @router.post("/shortforms/{shortform_id}/research", response_model=ShortformOut)
 def request_research(shortform_id: int, data: Action, session: Session = Depends(get_session),
                      user: models.User = Depends(current_user)) -> ShortformOut:
-    """[다시 조사]: 대본 확인에서 조사부터 다시(0원)."""
+    """[다시 조사]: 대본 확인에서 조사부터 다시(0원). 새 대본이 다 될 때까지 지금 대본·그림은 그대로 두고, 바뀐 뒤에도 이전 대본으로 남긴다."""
     sf = _for_action(shortform_id, data, session, user)
     if sf.status != models.SF_SCRIPT_REVIEW:
         raise HTTPException(409, f"지금 상태({states.label(sf.status)})에서는 다시 조사할 수 없어요")
-    _move(sf, models.SF_RESEARCH_QUEUED)
-    sf.error = ""
+    _review_call(lambda: rewrite.start_research(sf))
     return _commit(session, sf, user, "research_again")
 
 
@@ -472,13 +488,17 @@ def stop_rewrite(shortform_id: int, session: Session = Depends(get_session),
     return _commit(session, sf, user, "script_rewrite_stopped")
 
 
+class PreviousScript(Action):
+    key: str = Field(default="", max_length=40)
+
+
 @router.post("/shortforms/{shortform_id}/previous-script", response_model=ShortformOut)
-def restore_previous_script(shortform_id: int, data: Action, session: Session = Depends(get_session),
+def restore_previous_script(shortform_id: int, data: PreviousScript, session: Session = Depends(get_session),
                             user: models.User = Depends(current_user)) -> ShortformOut:
-    """[이전 대본으로 되돌리기](#142): 다시 쓰기 전 대본과 지금 대본을 맞바꾸고 대본 확인으로(승인 ②·③ 풀림). 함께 치워 둔 그림·목소리도
+    """[이전 대본으로 되돌리기](#142, key를 주면 더 예전 대본 하나로 #145): 다시 쓰기 전 대본과 지금 대본을 맞바꾸고 대본 확인으로(승인 ②·③ 풀림). 함께 치워 둔 그림·목소리도
     돌아온다. 이전 대본이 없거나 완성·그만둔 편, 하는 중이면 409."""
     sf = _for_action(shortform_id, data, session, user)
-    _review_call(lambda: rewrite.revert(session, sf))
+    _review_call(lambda: rewrite.revert(session, sf, data.key))
     return _commit(session, sf, user, "script_reverted")
 
 
@@ -493,6 +513,8 @@ def approve_script(shortform_id: int, data: ScriptApprove, session: Session = De
     blockers = review.script_blockers(sf)
     if blockers:
         raise HTTPException(409, " · ".join(blockers))
+    if undo.unchanged(sf):  # 영상 확인에서 돌아와 아무것도 바꾸지 않았다: 영상까지 그대로(#145)
+        return _commit_files(session, sf, user, "video_kept", undo.resume(session, sf))
     usd = review.estimate_usd(sf)
     _lock_budget(session)
     reason = budget.spend_reason(session, usd)
@@ -563,18 +585,14 @@ def _review_call(action) -> None:
 def edit_scene_text(shortform_id: int, scene_no: int, data: SceneTextRequest, session: Session = Depends(get_session),
                     user: models.User = Depends(current_user)) -> ShortformOut:
     """[문장 고치기]: 장면 글을 고치고 코드 대조만 다시 한다(AI 호출 없음). 승인 ② 뒤에 고치면 대본 확인으로 돌아가
-    승인 ②·③이 풀린다. 그때 예전 영상은 비우고 파일은 커밋한 뒤 지운다. 완성·그만둔 편·하는 중이면 409, 비었거나 길면 422."""
+    승인 ②·③이 풀린다. 만든 영상은 새 영상이 나올 때까지 예전 영상으로 둔다(#145). 완성·그만둔 편·하는 중이면 409, 비었거나 길면 422."""
     sf = _for_action(shortform_id, data, session, user)
     _refuse_closed(sf)
     before = sf.status
     _review_call(lambda: review.edit_scene_text(sf, scene_no, data.text))
-    old: list[str] = []
     if sf.status != before:  # 대본 확인으로 되돌아갔으면 아직 만들지 않은 AI 그림은 버린다(/back과 같다)
         _drop_pending_assets(sf)
-        if sf.video_path:  # 만든 영상은 예전 대본 것(assets.reopen과 같다)
-            old = [sf.video_path]
-            sf.video_path, sf.video_seconds = "", 0.0
-    return _commit_files(session, sf, user, "scene_text", old)
+    return _commit(session, sf, user, "scene_text")
 
 
 @router.post("/shortforms/{shortform_id}/confirm", response_model=ShortformOut)
@@ -620,6 +638,8 @@ def request_render(shortform_id: int, data: RenderRequest, session: Session = De
             reason = budget.spend_reason(session, providers.tts_estimate_usd(jobs.narration(sf)))
         if reason:
             raise HTTPException(409, reason)
+        if jobs.pending_voice(sf) or (sf.voice_path and (jobs.voice_mode(sf) != jobs.VOICE_AI or jobs.voice_options(sf).get("name"))):  # 올리거나 받은 목소리는 사람만 뺀다(#145)
+            raise HTTPException(409, "AI 음성으로 만들려면 올린 목소리를 먼저 빼 주세요")
     elif data.voice_mode == jobs.VOICE_NONE:
         if sf.voice_path or jobs.pending_voice(sf):
             raise HTTPException(409, "목소리 없이 만들려면 올린 목소리를 먼저 빼 주세요")
@@ -631,6 +651,8 @@ def request_render(shortform_id: int, data: RenderRequest, session: Session = De
     options["voice"] = {**(options.get("voice") or {}), "mode": data.voice_mode}
     options[motion.OPTION_KEY] = motion.default_on(session, sf) if data.motion is None else data.motion
     sf.options = options
+    if not data.again and undo.unchanged(sf):  # 돌아가서 바꾼 것이 없다: 목소리·움직임·영상 어느 것도 다시 만들지 않는다(#145)
+        return _commit_files(session, sf, user, "video_kept", [*stale, *undo.resume(session, sf)], fresh)
     _move(sf, models.SF_VOICE_QUEUED)
     sf.error = ""
     return _commit_files(session, sf, user, "render_requested", stale, fresh)
@@ -672,7 +694,10 @@ def _voice_changed(sf: models.Shortform, values: dict) -> None:
     if sf.status in (models.SF_VOICE_WAIT, models.SF_FINAL_REVIEW) and voice_error:
         sf.error = ""
     if sf.status == models.SF_FINAL_REVIEW:  # 만든 영상은 예전 목소리 것: 그림·목소리 고르기로(승인 ③ 풀림)
-        _move(sf, models.SF_VOICE_WAIT)
+        try:
+            depends.leave(sf, "voice")
+        except states.StateError as exc:
+            raise HTTPException(409, str(exc))
 
 
 @router.post("/shortforms/{shortform_id}/voice", response_model=ShortformOut)
@@ -693,8 +718,9 @@ def upload_voice(
     except voice.VoiceError as exc:
         raise HTTPException(exc.status, str(exc))
     try:
-        old, kept = _drop_voice(sf)
-        _voice_changed(sf, {**kept, "mode": jobs.VOICE_UPLOAD, "source": source, "name": original})
+        undo.keep(sf)
+        old, values = _drop_voice(sf)
+        _voice_changed(sf, {**values, "mode": jobs.VOICE_UPLOAD, "source": source, "name": original})
     except BaseException:
         session.rollback()
         jobs.unlink_files([source])
@@ -709,6 +735,7 @@ def delete_voice(shortform_id: int, base_updated_at: str | None = None, session:
     sf = _get(shortform_id, session, user)
     _check_not_stale(sf, base_updated_at)
     _voice_editable(sf)
+    undo.keep(sf)
     old, values = _drop_voice(sf)
     _voice_changed(sf, values)
     return _commit_files(session, sf, user, "voice_deleted", old)
@@ -738,6 +765,7 @@ def set_voice_pace(shortform_id: int, data: PaceRequest, session: Session = Depe
         logger.warning("shortform voice pace failed", exc_info=True, extra={"job_id": f"shortform-{sf.id}", "stage": "shortform_voice"})
         raise HTTPException(502, "빠르기를 맞추지 못했어요. 지금 목소리는 그대로예요")
     try:
+        undo.keep(sf)
         before, options = sf.voice_path, jobs.voice_options(sf)
         sf.voice_path, sf.voice_seconds, sf.voice_words = path, made.seconds, made.words
         fit = voice.timing(sf.scenes, made.words, made.seconds)
@@ -756,8 +784,7 @@ def set_voice_pace(shortform_id: int, data: PaceRequest, session: Session = Depe
         session.rollback()
         jobs.unlink_files([path])
         raise
-    return _commit_files(session, sf, user, "voice_pace",
-                         rewrite.unused(sf, [before]), [path])  # 원본과, 이전 대본(#142)이 같이 쓰는 소리는 남긴다
+    return _commit_files(session, sf, user, "voice_pace", [before], [path])  # 원본과, 이전 대본(#142)이 같이 쓰는 소리는 남긴다
 
 
 @router.get("/shortforms/{shortform_id}/voice/file")
@@ -804,6 +831,7 @@ def change_motion(shortform_id: int, data: MotionRequest, session: Session = Dep
     sf = _for_action(shortform_id, data, session, user)
     if sf.status != models.SF_FINAL_REVIEW:
         raise HTTPException(409, assets.edit_refusal(sf) or "영상 확인에서만 움직임을 바꿀 수 있어요")
+    undo.keep(sf)
     reason = motion.change(session, sf, sorted(set(data.redo)), sorted(set(data.off)))
     if reason:
         raise HTTPException(409, reason)
@@ -824,6 +852,7 @@ def change_sound(shortform_id: int, data: SoundRequest, session: Session = Depen
     reason = soundtrack.locked_reason(sf)
     if reason:
         raise HTTPException(409, reason)
+    undo.keep(sf)
     jobs.put_sound(sf, on=data.on, bed=data.bed, volume=data.volume)
     if sf.status != models.SF_FINAL_REVIEW:
         return _commit(session, sf, user, "sound_changed")
@@ -884,8 +913,10 @@ def use_narration(shortform_id: int, data: Action, session: Session = Depends(ge
 def go_back(shortform_id: int, data: BackRequest, session: Session = Depends(get_session),
             user: models.User = Depends(current_user)) -> ShortformOut:
     """앞의 사람 단계(주제·대본·그림과 목소리)로 되돌린다. 하는 중이면 워커가 끝낸 결과를 버린다.
-    대본으로 돌아가면 승인 ②·③이, 그림·목소리로 돌아가면 승인 ③이 풀린다."""
+    대본으로 돌아가면 승인 ②·③이, 그림·목소리로 돌아가면 승인 ③이 풀린다. 돌아가기만 해서는 아무것도 지우지 않는다: 만든 영상은 새
+    영상이 나올 때까지 두고, 영상 확인에서 떠난 것이면 [돌아가기 취소]로 그대로 돌아올 수 있다(#145)."""
     sf = _for_action(shortform_id, data, session, user)
+    undo.keep(sf)
     try:
         states.back(sf, data.to)  # 완성·그만둔 편은 409(#84)
     except states.StateError as exc:
@@ -897,6 +928,29 @@ def go_back(shortform_id: int, data: BackRequest, session: Session = Depends(get
     return _commit_files(session, sf, user, f"back_{data.to}", stale, fresh)
 
 
+@router.post("/shortforms/{shortform_id}/back/cancel", response_model=ShortformOut)
+def cancel_back(shortform_id: int, session: Session = Depends(get_session),
+                user: models.User = Depends(current_user)) -> ShortformOut:
+    """[돌아가기 취소](#145): 영상 확인에서 돌아가기 직전 그대로(대본·그림·목소리·영상·승인). 하는 중이면 워커가 끝낸 결과를 버린다.
+    그사이 새로 쓴 대본이나 새로 올린 파일이 있으면 이전 대본으로 남긴다. 취소할 것이 없으면 409. 만드는 동안 시각이 계속 바뀌므로
+    base_updated_at은 보지 않는다."""
+    sf = _get(shortform_id, session, user)
+    stale: list[str] = []
+    _review_call(lambda: stale.extend(undo.cancel(session, sf)))
+    return _commit_files(session, sf, user, "back_cancelled", stale)
+
+
+@router.delete("/shortforms/{shortform_id}/older-scripts/{key}", response_model=ShortformOut)
+def delete_older_script(shortform_id: int, key: str, session: Session = Depends(get_session),
+                        user: models.User = Depends(current_user)) -> ShortformOut:
+    """[더 예전 대본] 하나와 거기 올린 그림·조각·목소리를 지운다(#145, 사람이 누를 때만 지운다). 지금 대본이 같이 쓰는 파일은 남는다."""
+    sf = _get(shortform_id, session, user)
+    _refuse_closed(sf)
+    stale: list[str] = []
+    _review_call(lambda: stale.extend(rewrite.remove_older(sf, key)))
+    return _commit_files(session, sf, user, "older_script_deleted", stale)
+
+
 @router.post("/shortforms/{shortform_id}/cancel", response_model=ShortformOut)
 def cancel_shortform(shortform_id: int, data: Action, session: Session = Depends(get_session),
                      user: models.User = Depends(current_user)) -> ShortformOut:
@@ -904,7 +958,7 @@ def cancel_shortform(shortform_id: int, data: Action, session: Session = Depends
     sf = _for_action(shortform_id, data, session, user)
     _move(sf, models.SF_CANCELLED)
     _drop_pending_assets(sf)
-    return _commit_files(session, sf, user, "cancelled", motion.drop_files(session, sf))
+    return _commit_files(session, sf, user, "cancelled", motion.drop_files(session, sf) + undo.release(sf))
 
 
 def _drop_pending_assets(sf: models.Shortform) -> None:
@@ -922,7 +976,7 @@ def _drop_pending_assets(sf: models.Shortform) -> None:
             assets.card_file(sf, asset)
             asset.status = models.SF_ASSET_DONE
             asset.provider = asset.provider or "sseobom"
-        else:
+        elif not jobs.put_back_after(sf, asset):  # [속 그림 다시]를 그만뒀으면 옆에 둔 예전 속 그림으로
             asset.status = models.SF_ASSET_REJECTED
 
 
@@ -973,6 +1027,7 @@ def _finish_asset_edit(session: Session, sf: models.Shortform, user: models.User
     stale, fresh = [], []
     try:
         stale, fresh = narration.reuse(session, sf)
+        stale, old = kept.unused(sf, stale), kept.unused(sf, old)
         session.commit()
     except BaseException:
         session.rollback()
@@ -1138,8 +1193,8 @@ def redraw_all_images(shortform_id: int, data: Action, session: Session = Depend
 @router.post("/shortforms/{shortform_id}/reopen-visual", response_model=ShortformOut)
 def reopen_visual(shortform_id: int, data: Action, session: Session = Depends(get_session),
                   user: models.User = Depends(current_user)) -> ShortformOut:
-    """[그림·목소리로 돌아가기](이슈 #110): 영상 확인 → 그림·목소리 고르기. 승인 ③만 풀리고(①② 그대로) 이제 맞지 않는 예전 영상·오류를
-    비운다(assets.reopen, 그림을 바꿀 때와 같은 길). 완성(approved)된 편은 다시 열지 않는다(409, 12-21 정책)."""
+    """[그림·목소리로 돌아가기](이슈 #110): 영상 확인 → 그림·목소리 고르기. 승인 ③만 풀린다(①② 그대로). 예전 영상은 새 영상이 나올 때까지
+    둔다(assets.reopen, 그림을 바꿀 때와 같은 길). 완성(approved)된 편은 다시 열지 않는다(409, 12-21 정책)."""
     sf = _for_action(shortform_id, data, session, user)
     if sf.status != models.SF_FINAL_REVIEW:
         raise HTTPException(409, assets.edit_refusal(sf) or "영상 확인에서만 그림·목소리로 돌아갈 수 있어요")
@@ -1301,7 +1356,7 @@ def record_example(shortform_id: int, session: Session = Depends(get_session), u
 
 @router.delete("/shortform-examples/{key}", response_model=ExamplesOut)
 def remove_example(key: str, user: models.User = Depends(current_user)) -> ExamplesOut:
-    """기록한 본보기를 뺀다(숏폼은 그대로). 처음부터 든 것과 다른 사람이 기록한 것은 뺄 수 없다."""
+    """기록한 본보기를 뺀다(숏폼은 그대로). 처음부터 든 것은 뺄 수 없고, 다른 사람이 기록한 것은 없는 것이다(404)."""
     found = next((item for item in example_book.listing(user.id) if item["key"] == key), None)
     if found is None:
         raise HTTPException(404, "본보기를 찾을 수 없어요")

@@ -223,8 +223,46 @@ def test_after_the_video_is_made_the_real_result_is_shown():
                           video_path="shortforms/1/v.mp4")
     plan = assets.plan_of(sf, 1, 6.5, 4.0)
     assert plan.made and plan.take_seconds == 5.0 and assets.plan_warnings(plan, 1) == []
-    sf.video_path = ""  # 그림을 바꾸러 돌아가면 다시 어림
-    assert not assets.plan_of(sf, 1, 6.5, 4.0).made
+    sf.video_path = ""  # 아직 영상이 없으면 어림
+    plan = assets.plan_of(sf, 1, 6.5, 4.0)
+    assert not plan.made and not plan.unfitted
+
+
+def test_video_made_before_fitting_says_so():
+    """맞춘 기록이 없는 예전 영상이나, 만든 뒤 바꾼 조각에 '몇 배로 맞춤'이라고 하지 않는다(#145)."""
+    sf = models.Shortform(options={}, video_path="shortforms/1/v.mp4")
+    plan = assets.plan_of(sf, 1, 4.9, 4.0, "new.mp4")
+    assert plan.unfitted and not plan.made and "다시 만들면 맞춰져요" in assets.plan_warnings(plan, 1)[0]
+    assert assets.plan_warnings(assets.plan_of(sf, 1, 4.0, 4.0, "new.mp4"), 1) == []  # 맞출 것이 없던 조각
+    sf.options = {jobs.CLIP_FIT_KEY: {"1": {"speed": 1.2, "trimmed": 0.0, "freeze": 0.0, "path": "old.mp4"}}}
+    assert assets.plan_of(sf, 1, 4.9, 4.0, "new.mp4").unfitted and assets.plan_of(sf, 1, 4.9, 4.0, "old.mp4").made
+
+
+def test_never_more_cuts_than_ffmpeg_can_take():
+    """잠깐씩 멈추는 곳이 아주 많은 조각: 덜어 내는 개수에 상한이 있다(#145)."""
+    seen = np.zeros((1000, 96, 54), np.uint8)
+    moved = [(0.0, 0.0) if k % 10 < 5 else (5.0, 9.0) for k in range(999)]
+    assert len(clip_fit.still_cuts(seen, moved, 90.0)) == clip_fit.MAX_CUTS
+
+
+@needs_ffmpeg
+def test_failed_fit_still_makes_the_video(monkeypatch):
+    """맞춘 필터를 ffmpeg가 거부해도 영상은 원래 속도로 나오고, 그 장면을 알린다(#145)."""
+    folder = jobs.shortform_dir(9492)
+    folder.mkdir(parents=True, exist_ok=True)
+    _clip(folder / "scene-1.mp4", _flow(1.6))
+    _clip(folder / "scene-2.mp4", _flow(1.6))
+    scenes = [{"n": n, "text": f"{n}번 이야기예요", "seconds": 2.0} for n in (1, 2)]
+    visuals = {n: jobs.Visual(models.SF_ASSET_UPLOAD_VIDEO, jobs._relative(folder / f"scene-{n}.mp4"), 1.6) for n in (1, 2)}
+    real = sf_render.timing
+    monkeypatch.setattr(sf_render, "timing", lambda data, voice: ([2.2, 2.2], real(data, voice)[1]))  # 조각(1.6초)보다 긴 장면
+    monkeypatch.setattr(clip_render, "retime_filter", lambda knots: "setpts='nonsense('")
+    data = jobs.RenderJob(9492, scenes, visuals, "", None)
+    path, _ = jobs.render_video(data)
+    assert (Path(get_settings().upload_dir) / path).is_file() and data.unfitted == {1, 2}
+    assert data.fits[1].failed and data.fits[1].freeze > 0.3
+    sf = models.Shortform(options={jobs.CLIP_FIT_KEY: {"1": data.fits[1].as_dict()}}, video_path=path)
+    assert "원래 속도로" in assets.plan_warnings(assets.plan_of(sf, 1, 1.6, 2.0), 1)[0]
 
 
 @needs_ffmpeg

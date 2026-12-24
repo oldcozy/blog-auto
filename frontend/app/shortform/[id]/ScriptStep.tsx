@@ -23,6 +23,7 @@ import { AccentPicker } from "./AccentPicker";
 import type { StepProps } from "./common";
 import { LookCard } from "./LookCard";
 import { RewriteCard } from "./RewriteCard";
+import { ChangeLines, changeLine } from "./StepBack";
 import { readingEstimate, retryNote } from "./NarrationCard";
 
 /** 하는 중(워커 차례)이면 대본을 고칠 수 없다(서버 review.edit_scene_text). 그만둔 편·완성도 막는다. */
@@ -199,8 +200,9 @@ function SceneText({ sf, scene, editable, busy, run }: { sf: Shortform; scene: S
           {length}/{SHORTFORM_LIMITS.textMax}자
         </span>{" "}
         · 고치면 코드가 숫자·이름을 다시 대조해요(AI 호출 없음). 사실 목록에 없는 숫자를 넣으면 빨강이 돼요.
-        {sf.script_approved_at ? " 승인 ②·③이 풀리고 대본 확인으로 돌아가요." : ""}
+        {sf.script_approved_at ? " 저장하면 대본 확인으로 돌아가고 승인을 다시 해야 해요." : ""}
       </p>
+      {(sf.has_video || sf.has_voice) && <ChangeLines sf={sf} change="text" />}
       <div className="actions" style={{ marginTop: 8 }}>
         <Button
           kind="primary"
@@ -274,11 +276,6 @@ export function ScriptStep({ sf, canEdit, busy, run }: StepProps) {
           사실 {counts.total}개: 초록 {counts.green} · 노랑 {counts.yellow} · 빨강 {counts.red}
           {counts.unchecked ? ` · 검증 전 ${counts.unchecked}` : ""} · 예상 길이 {secondsLabel(total)}
         </p>
-        {!reviewing && editableText && (
-          <p className="notice warn" role="note">
-            대본을 승인한 뒤예요. 문장을 고치면 대본 확인으로 돌아가고, 승인 ②·③을 다시 해야 해요.
-          </p>
-        )}
         {story.warnings && story.warnings.length > 0 && (
           <div className="notice warn" role="note">
             <p style={{ margin: "0 0 4px", fontWeight: 800 }}>읽어 보고 고치면 좋은 곳(승인은 할 수 있어요)</p>
@@ -374,7 +371,7 @@ export function ScriptStep({ sf, canEdit, busy, run }: StepProps) {
             <ConfirmButton
               label="다시 조사"
               tone="cancel"
-              what="지금 대본과 사실을 버리고 조사부터 다시 해요(0원, 몇 분 걸려요)."
+              what={`조사부터 다시 해서 대본을 새로 써요(0원, 몇 분 걸려요). ${changeLine(sf, "research")} 지금 대본은 이전 대본으로 남아서 되돌릴 수 있어요.`}
               disabled={busy}
               onConfirm={() => run(() => shortformApi.research(sf))}
             />

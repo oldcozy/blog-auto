@@ -1,19 +1,21 @@
-"""[대본만 다시 쓰기]·[이전 대본으로 되돌리기](이슈 #142): 찾아 둔 사실(research)은 그대로 두고 대본 쓰기 → 사실 확인만 다시 한다.
+"""[대본만 다시 쓰기]·[다시 조사]·주제 바꾸기와 [이전 대본으로 되돌리기](이슈 #142·#145). 새 대본이 다 될 때까지 예전 것을 남긴다.
 
-- 시작(start): 사람 차례(대본 확인·그림·목소리 고르기·영상 확인)에서만. 아무것도 지우지 않고 options["rewrite"]에 고른 첫마디와 돌아갈
-  단계만 적고 script_queued로 간다. 승인 시각도 그대로 둔다(실패하면 그 단계로 그대로 돌아가려고).
-- 쓰는 동안: 새 대본은 options["rewrite"]["draft"]에만 있고 sf.scenes·research는 예전 것이다. 그래서 대본 쓰기나 사실 확인이 실패하거나
+- 시작(start·start_research): 사람 차례에서만. 아무것도 지우지 않고 options["rewrite"]에 고른 첫마디와 돌아갈 단계만 적고 대본 쓰기(또는 조사)로
+  간다. 승인 시각도 그대로 둔다(실패하면 그 단계로 그대로 돌아가려고).
+- 쓰는 동안: 새 조사 결과와 새 대본은 options["rewrite"]에만 있고 sf.scenes·research는 예전 것이다. 그래서 어느 걸음이 실패하거나
   사용자가 [다시 쓰기 그만두기]를 누르면(stop) 예전 대본·그림·목소리·영상·승인이 시작하기 전 그대로 있다.
-- 끝(finish): 사실 확인까지 끝나야 한 번에 바꾼다(_swap). 문장을 고쳤을 때처럼 승인 ②·③이 풀리고 만든 영상은 비운다.
-  글이 그대로인 장면(번호와 읽는 말이 같음)의 그림은 이어 쓰고, 나머지 그림과 목소리는 예전 대본과 함께 치워 둔다. 읽는 말이 한 편 모두
+- 끝(finish): 사실 확인까지 끝나야 한 번에 바꾼다(_swap). 문장을 고쳤을 때처럼 승인 ②·③이 풀린다. 만든 영상은 새 영상이 나올 때까지 둔다.
+  어느 그림을 이어 쓰는지는 depends.keeps_picture가 정한다. 나머지 그림과 목소리는 예전 대본과 함께 치워 둔다. 읽는 말이 한 편 모두
   같으면 목소리도 그대로다(#136).
-- 예전 대본은 하나(options["previous_script"]): 장면·research(확인 표시·이야기까지)·치워 둔 그림과 목소리. 되돌리기(revert)는 지금 대본과
-  맞바꾸는 것이라 다시 누르면 새 대본으로 온다. 또 다시 쓰면 그 전 것은 파일까지 지운다(AI 그림 파일은 둔다, assets.reject_live와 같다).
+- 치워 둔 대본(kept.py): 바로 앞 것 하나(previous_script)와, 그보다 앞의 것 가운데 사람이 올린 파일이나 목소리가 든 것(older_scripts, 상한
+  kept.OLDER_MAX). 올린 파일이 없는 것만 밀려날 때 저절로 지운다(AI 그림 파일은 둔다). 상한이 차면 새로 쓰기 전에 하나를 지워 달라고 한다.
+  되돌리기(revert)는 지금 대본과 맞바꾸는 것이라 다시 누르면 새 대본으로 온다.
 - 뮤즈 목소리 요청: 쓰는 동안은 대본 확인 단계로 돌아간 것과 같다(narration.stale_reason·feed_entry). 아직 안 가져간 요청은 내보내지 않고
   붙들고, 가져간 요청의 결과는 받아 검사까지 하되 꽂지 않는다. 새 대본으로 바뀌면 읽은 말이 달라 낡은 요청이 되어 붙지 않고, 실패·그만두기면
   이어 쓴다.
 """
 
+import uuid
 from pathlib import Path
 
 from app import models
@@ -21,21 +23,21 @@ from app.ai import shortform as writer
 from app.ai import story as stories
 from app.clips.scenes import plain_text
 from app.config import get_settings
-from app.shortform import jobs, look, states
+from app.shortform import depends, jobs, kept, look, states, undo
 from app.timeutil import now as _now
 
-REWRITE_KEY = "rewrite"  # options: {"hook", "from"(돌아갈 상태), "error", "draft": {"scenes", "story", "look"}}
-PREVIOUS_KEY = "previous_script"  # options: {"scenes", "research", "assets": {그 대본이 쓰던 그림 id: 상태}, "meta", "look", "voice", "at"}
-PRIVATE_KEYS = (REWRITE_KEY, PREVIOUS_KEY)  # API의 options에는 싣지 않는다(크다). 화면은 rewriting·previous_script를 본다
+REWRITE_KEY = "rewrite"  # options: {"hook", "from"(돌아갈 상태), "error", "change"(depends.CHANGES), "research"(새로 조사한 것), "draft": {"scenes", "story", "look"}}
+PREVIOUS_KEY = kept.PREVIOUS_KEY
+ID_KEY = "script_id"  # 지금 대본의 이름표(다시 쓴 것인지, 고치기만 한 것인지 가른다). 없으면 처음 쓴 대본
+TOPIC_KEY = "script_topic"  # 지금 대본의 주제가 sf의 주제와 다를 때(새 주제로 조사하는 동안, 실패한 뒤) 그 대본의 주제
+TOPIC_FIELDS = ("topic", "title", "angle")
+PRIVATE_KEYS = (REWRITE_KEY, *kept.KEYS, ID_KEY, TOPIC_KEY)  # API의 options에는 싣지 않는다(크다). 화면은 rewriting·previous_script 등을 본다
 STAGES = (models.SF_SCRIPT_REVIEW, models.SF_VOICE_WAIT, models.SF_FINAL_REVIEW)
-RUNNING = (models.SF_SCRIPT_QUEUED, models.SF_SCRIPTING, models.SF_CHECK_QUEUED, models.SF_CHECKING)
+RUNNING = (models.SF_RESEARCH_QUEUED, models.SF_RESEARCHING, models.SF_SCRIPT_QUEUED, models.SF_SCRIPTING, models.SF_CHECK_QUEUED,
+           models.SF_CHECKING)
 
 
-def _set(sf: models.Shortform, key: str, value) -> None:
-    options = {k: v for k, v in (sf.options or {}).items() if k != key}
-    if value is not None:
-        options[key] = value
-    sf.options = options
+_set = kept.put
 
 
 def marker(sf: models.Shortform) -> dict:
@@ -44,17 +46,44 @@ def marker(sf: models.Shortform) -> dict:
     return found if isinstance(found, dict) and sf.status in RUNNING else {}
 
 
-def previous(sf: models.Shortform) -> dict:
-    found = (sf.options or {}).get(PREVIOUS_KEY)
-    return found if isinstance(found, dict) and found.get("scenes") else {}
+previous = kept.previous
+
+
+def script_id(sf: models.Shortform) -> str:
+    return str((sf.options or {}).get(ID_KEY) or "")
+
+
+def _view(found: dict) -> dict:
+    return {"first": plain_text(found["scenes"][0].get("text")), "scenes": len(found["scenes"]), "at": str(found.get("at") or "")}
 
 
 def previous_view(sf: models.Shortform) -> dict | None:
     """화면에 보일 이전 대본: 첫 장면 글, 장면 수, 바뀐 때."""
-    found = previous(sf)
-    if not found:
-        return None
-    return {"first": plain_text(found["scenes"][0].get("text")), "scenes": len(found["scenes"]), "at": str(found.get("at") or "")}
+    return _view(previous(sf)) if previous(sf) else None
+
+
+def older_view(sf: models.Shortform) -> list[dict]:
+    """화면에 보일 더 예전 대본들: 이전 대본 칸에 key(되돌리기·지우기에 쓴다)·주제·올린 파일 수·목소리가 있는지."""
+    return [{**_view(one), "key": str(one.get("key") or ""), "topic": str((one.get("topic") or {}).get("title") or ""),
+             "uploads": len(uploads(sf, one)), "voice": bool(kept.voice_files(one.get("voice")))} for one in kept.older(sf)]
+
+
+def uploads(sf: models.Shortform, found: dict) -> list[models.ShortformAsset]:
+    return [a for a in sf.assets if str(a.id) in (found.get("assets") or {}) and a.kind in models.SF_ASSET_USER_KINDS and a.path]
+
+
+def precious(sf: models.Shortform, found: dict) -> bool:
+    """사람이 올린 조각·그림이나 목소리가 든 대본인가: 저절로 지우지 않는다."""
+    return bool(uploads(sf, found) or kept.voice_files(found.get("voice")))
+
+
+def full(sf: models.Shortform) -> str:
+    """대본을 새로 쓰면 올린 파일이 든 대본을 남길 자리가 없는가. 그 까닭(비면 자리가 있다)."""
+    if len(kept.older(sf)) < kept.OLDER_MAX or not previous(sf) or not precious(sf, previous(sf)):
+        return ""
+    extra = len(kept.older(sf)) - kept.OLDER_MAX + 1  # [돌아가기 취소]는 막지 않으므로 넘쳐 있을 수 있다(undo.cancel)
+    return (f"올린 그림·목소리가 든 예전 대본을 {kept.OLDER_MAX}개까지 남겨요. 대본 단계의 [더 예전 대본]에서 안 쓰는 것을 "
+            f"{'하나' if extra == 1 else f'{extra}개'} 지운 뒤 다시 눌러 주세요")
 
 
 def refusal(sf: models.Shortform) -> str:
@@ -73,7 +102,7 @@ def refusal(sf: models.Shortform) -> str:
 def start(sf: models.Shortform, hook: str = "") -> None:
     """[대본만 다시 쓰기]. hook을 주면(후보 가운데 하나나 직접 적은 말) 그 첫마디로, 비우면 첫마디 후보부터 다시.
     할 수 없는 상태·사실 없음·고정 첫마디(options.opening)와 부딪힘은 StateError, 첫마디가 길면 ValueError."""
-    reason = refusal(sf)
+    reason = refusal(sf) or full(sf)
     if not reason and not (sf.research or {}).get("claims"):
         reason = "찾아 둔 사실이 없어요. [다시 조사]를 눌러 주세요"
     hook = stories.clean_hook(hook)
@@ -83,8 +112,23 @@ def start(sf: models.Shortform, hook: str = "") -> None:
         raise states.StateError(reason)
     if len(hook) > stories.HOOK_MAX:
         raise ValueError(f"첫마디는 {stories.HOOK_MAX}자까지예요(지금 {len(hook)}자)")
-    found = {"hook": hook, "from": sf.status, "error": sf.error or ""}
+    undo.keep(sf)  # 쓰는 중에 주제로 돌아가도 마지막 영상으로 돌아올 수 있게 지금 남긴다(그만두면 stop이 놓는다)
+    found = {"hook": hook, "from": sf.status, "error": sf.error or "", "change": "script"}
     states.move(sf, models.SF_SCRIPT_QUEUED)
+    _set(sf, REWRITE_KEY, found)
+    sf.error = ""
+
+
+def start_research(sf: models.Shortform, change: str = "research") -> None:
+    """[다시 조사](대본 확인에서)와 다른 주제로 시작(change="topic", 승인 ①을 막 받아 조사 대기인 편). 대본이 이미 있을 때만 부른다:
+    새 대본이 사실 확인까지 끝날 때까지 지금 대본·그림·목소리를 그대로 둔다. 할 수 없으면 StateError."""
+    topic = change == "topic"
+    reason = full(sf)
+    if reason:
+        raise states.StateError(reason)
+    found = {"hook": "", "from": models.SF_TOPIC_WAIT if topic else sf.status, "error": "" if topic else sf.error or "", "change": change}
+    if not topic:
+        states.move(sf, models.SF_RESEARCH_QUEUED)
     _set(sf, REWRITE_KEY, found)
     sf.error = ""
 
@@ -97,10 +141,15 @@ def stop(session, sf: models.Shortform, error: str | None = None) -> None:
     found = marker(sf)
     if not found:
         raise states.StateError("대본을 다시 쓰고 있지 않아요")
-    states.restore(sf, str(found.get("from") or ""))
+    if found.get("from") == models.SF_TOPIC_WAIT:  # 다른 주제로 조사하다가: 주제는 적은 그대로, 대본은 예전 주제의 것 그대로(TOPIC_KEY)
+        states.move(sf, models.SF_TOPIC_WAIT)
+    else:
+        states.restore(sf, str(found.get("from") or ""))
     _set(sf, REWRITE_KEY, None)
     sf.error = str(found.get("error") or "") if error is None else error
     stale, fresh = narration.on_resumed(session, sf)
+    if sf.status == models.SF_FINAL_REVIEW:  # 떠나지 않은 셈이다
+        stale = [*stale, *undo.release(sf)]
     jobs.files_after_commit(session, stale=stale, fresh=fresh)
 
 
@@ -125,75 +174,156 @@ def keep_draft(sf: models.Shortform, scenes: list[dict], story: dict, look: dict
     _set(sf, REWRITE_KEY, {**found, "draft": {"scenes": scenes, "story": story, "look": look}})
 
 
+def keep_research(sf: models.Shortform, research: dict) -> None:
+    _set(sf, REWRITE_KEY, {**marker(sf), "research": research})
+
+
+def research_of(sf: models.Shortform) -> dict:
+    """대본을 쓸 때 볼 사실: 다시 조사하는 중이면 새로 찾은 것, 아니면 지금 것."""
+    return marker(sf).get("research") or sf.research or {}
+
+
 def draft(sf: models.Shortform) -> tuple[list[dict], dict]:
     """사실 확인할 (장면, research). 다시 쓰는 중이 아니면 지금 것."""
     found = marker(sf)
     if not found:
         return sf.scenes or [], sf.research or {}
     new = found.get("draft") or {}
-    return new.get("scenes") or [], {**(sf.research or {}), "story": new.get("story") or {}}
+    return new.get("scenes") or [], {**research_of(sf), "story": new.get("story") or {}}
 
 
 def finish(session, sf: models.Shortform, scenes: list[dict], research: dict) -> None:
-    """사실 확인까지 끝난 새 대본으로 바꾼다. 예전 대본은 하나만 남기므로 그 전에 남겨 둔 것은 지운다(파일은 커밋 뒤)."""
+    """사실 확인까지 끝난 새 대본으로 바꾼다. 지금 대본은 이전 대본 자리로, 거기 있던 것은 push_out이(파일은 커밋 뒤)."""
     from app.shortform import narration
 
-    back = {"look": (marker(sf).get("draft") or {}).get("look")}
+    found = marker(sf)
+    change = str(found.get("change") or "script")
+    undo.keep(sf, str(found.get("from") or ""))
     stale, fresh = narration.gather(session, sf, scenes)
-    stale += drop_previous(sf)
+    pushed = previous(sf)
     _set(sf, REWRITE_KEY, None)
-    stale += _swap(sf, scenes, research, back)
+    _swap(sf, scenes, research, {"look": (found.get("draft") or {}).get("look"), "id": uuid.uuid4().hex[:12]}, change)
+    if change == "topic":
+        look.forget_choice(sf)  # 예전 주제에 고른 그림 느낌은 새 추천을 가리지 않는다
+    stale += push_out(sf, pushed)
     states.move(sf, models.SF_SCRIPT_REVIEW)  # 승인 ②·③을 지운다
     sf.error = ""
-    jobs.files_after_commit(session, stale=unused(sf, stale), fresh=fresh)
+    jobs.files_after_commit(session, stale=kept.unused(sf, stale), fresh=fresh)
 
 
 # ---------- 이전 대본 ----------
 
-def revert(session, sf: models.Shortform) -> None:
-    """[이전 대본으로 되돌리기]: 지금 대본과 이전 대본을 맞바꾸고 대본 확인으로. 커밋은 부르는 쪽이(파일은 그 뒤에 지운다)."""
+def revert(session, sf: models.Shortform, key: str = "") -> None:
+    """[이전 대본으로 되돌리기]: 지금 대본과 이전 대본(key를 주면 더 예전 대본 하나)을 맞바꾸고 대본 확인으로. 커밋은 부르는 쪽이."""
     from app.shortform import narration
 
     reason = refusal(sf)
-    found = previous(sf)
+    found = next((one for one in kept.older(sf) if one.get("key") == key), {}) if key else previous(sf)
     if not reason and not found:
         reason = "되돌릴 이전 대본이 없어요"
     if reason:
         raise states.StateError(reason)
+    undo.keep(sf)
     stale, fresh = narration.gather(session, sf, found["scenes"])
-    stale += _swap(sf, found["scenes"], found.get("research") or {}, found)
+    if key:  # 이전 대본 자리에 있던 것은 뺀 자리로 옮긴다(수가 늘지 않으니 올린 파일이 없어도 남긴다)
+        _set(sf, kept.OLDER_KEY, [one for one in ([_keyed(previous(sf))] if previous(sf) else []) + kept.older(sf) if one.get("key") != key])
+    _swap(sf, found["scenes"], found.get("research") or {}, found)
     if sf.status != models.SF_SCRIPT_REVIEW:
         states.move(sf, models.SF_SCRIPT_REVIEW)
     sf.error = ""
-    jobs.files_after_commit(session, stale=unused(sf, stale), fresh=fresh)
+    jobs.files_after_commit(session, stale=kept.unused(sf, stale), fresh=fresh)
 
 
-def drop_previous(sf: models.Shortform) -> list[str]:
-    """남겨 둔 이전 대본을 버린다(또 다시 쓸 때, 주제를 바꿀 때). 커밋한 뒤 지울 파일(치워 둔 그림·목소리)을 돌려준다."""
-    found = previous(sf)
-    _set(sf, PREVIOUS_KEY, None)
-    theirs = {str(key) for key in found.get("assets") or {}}
-    return unused(sf, _drop_assets(sf, [a for a in sf.assets if str(a.id) in theirs]) + _voice_files(found.get("voice")))
+def remove_older(sf: models.Shortform, key: str) -> list[str]:
+    """[더 예전 대본]에서 하나 지우기(사람만). 커밋한 뒤 지울 파일. 없는 key면 StateError."""
+    found = next((one for one in kept.older(sf) if one.get("key") == key), None)
+    if not key or found is None:
+        raise states.StateError("이미 지웠거나 없는 대본이에요")
+    _set(sf, kept.OLDER_KEY, [one for one in kept.older(sf) if one is not found])
+    return kept.unused(sf, drop_parked(sf, found))
 
 
-def _drop_assets(sf: models.Shortform, items: list[models.ShortformAsset]) -> list[str]:
-    """그림을 아주 버린다(지금 대본이 이어 쓰는 것은 빼고). 올린 것·카드는 파일도, AI 그림은 돈 든 결과일 수 있어 파일을 둔다(assets.reject_live와 같다)."""
-    from app.shortform import assets
+def _keyed(found: dict) -> dict:
+    return found if found.get("key") else {**found, "key": uuid.uuid4().hex[:12]}
 
+
+def push_out(sf: models.Shortform, found: dict) -> list[str]:
+    """이전 대본 자리에서 밀려난 대본: 올린 파일이나 목소리가 들었으면 남기고, 아니면 버린다(커밋한 뒤 지울 파일)."""
+    if not found:
+        return []
+    if precious(sf, found):
+        _set(sf, kept.OLDER_KEY, [_keyed(found), *kept.older(sf)])
+        return []
+    return drop_parked(sf, found)
+
+
+def park(sf: models.Shortform) -> list[str]:
+    """지금 대본을 이전 대본 자리에 적어 둔다([돌아가기 취소]가 새로 쓴 대본을 버리지 않게). 커밋한 뒤 지울 파일."""
+    if not sf.scenes:
+        return []
+    pushed = previous(sf)
+    _set(sf, PREVIOUS_KEY, aside(sf))
+    return push_out(sf, pushed)
+
+
+def park_files(sf: models.Shortform) -> list[str]:
+    """대본은 같고 새로 올린 파일만 다른 것을 남긴다: 이전 대본 자리에 다른 대본이 있으면 밀어내지 않고 그 뒤에. 커밋한 뒤 지울 파일."""
+    if not previous(sf):
+        return park(sf)
+    _set(sf, kept.OLDER_KEY, [_keyed(aside(sf)), *kept.older(sf)])
+    return []
+
+
+def take_out(sf: models.Shortform, found: dict, extra) -> list[str]:
+    """곧 지금 대본이 될 것(found와 이름표도 글도 같은 것)을 이전 대본 자리들에서 뺀다. extra(one)이 참이면(found에 없는 올린 파일·목소리가
+    들었으면) 남긴다. 커밋한 뒤 지울 파일."""
+    def same(one: dict) -> bool:
+        return (str(one.get("id") or ""), jobs.script_key(one["scenes"])) == (
+            str(found.get("id") or ""), jobs.script_key(found["scenes"])) and not extra(one)
+
+    gone = [one for one in (previous(sf), *kept.older(sf)) if one and same(one)]
+    if previous(sf) in gone:
+        _set(sf, PREVIOUS_KEY, None)
+    _set(sf, kept.OLDER_KEY, [one for one in kept.older(sf) if one not in gone])
+    return [name for one in gone for name in drop_parked(sf, one)]
+
+
+def drop_parked(sf: models.Shortform, found: dict) -> list[str]:
+    """치워 둔 것 하나(이미 options에서 뺐다)를 아주 버린다. 커밋한 뒤 지울 파일(kept.unused로 거르는 것은 부르는 쪽)."""
+    theirs, paths = found.get("assets") or {}, found.get("paths") or {}
+    items = [asset for asset in sf.assets if str(asset.id) in theirs]
+    moved = [paths[str(a.id)] for a in items if paths.get(str(a.id)) and paths[str(a.id)] != a.path]  # 같은 줄에서 다시 그리기 전의 파일
+    return moved + drop_rejected(sf, items) + kept.voice_files(found.get("voice"))
+
+
+def drop_rejected(sf: models.Shortform, items: list[models.ShortformAsset]) -> list[str]:
+    """버린 그림 줄의 파일까지 버린다(지금 쓰는 것과 치워 둔 것이 쥔 것은 빼고). 올린 것·카드는 파일도, AI 그림은 돈 든 결과일 수 있어
+    파일을 둔다(assets.reject_live와 같다)."""
     files = []
     for asset in items:
-        if asset.status != models.SF_ASSET_REJECTED:
+        if asset.status != models.SF_ASSET_REJECTED or kept.holds(sf, asset.id):
             continue
-        assets._set_meta(sf, asset.id, None)
+        jobs.set_asset_meta(sf, asset.id, None)
         if asset.path and asset.kind != models.SF_ASSET_GEN_IMAGE:
             files.append(asset.path)
             asset.path = ""
     return files
 
 
-def _spoken(scenes: list[dict] | None) -> dict[int, str]:
-    """장면 번호 → 읽는 말(강조·끊는 표시·띄어쓰기 수는 세지 않는다, jobs.script_key와 같은 기준)."""
-    return {int(scene.get("n") or i): " ".join(plain_text(scene.get("text")).split()) for i, scene in enumerate(scenes or [], start=1)}
+def _by_no(scenes: list[dict] | None) -> dict[int, dict]:
+    return {int(scene.get("n") or i): scene for i, scene in enumerate(scenes or [], start=1)}
+
+
+def topic_of(sf: models.Shortform) -> dict:
+    """지금 대본의 주제·제목·갈래."""
+    return dict((sf.options or {}).get(TOPIC_KEY) or {key: getattr(sf, key) or "" for key in TOPIC_FIELDS})
+
+
+def put_topic(sf: models.Shortform, found: dict) -> None:
+    """치워 둔 대본의 주제도 함께 돌아온다(적어 두지 않은 예전 것이면 지금 대본의 주제 그대로)."""
+    for key, value in (found.get("topic") or topic_of(sf)).items():
+        setattr(sf, key, value)
+    _set(sf, TOPIC_KEY, None)
 
 
 def _inside(asset: models.ShortformAsset) -> bool:
@@ -205,80 +335,84 @@ def _slot(asset: models.ShortformAsset) -> tuple[int, bool]:
     return asset.scene_no, _inside(asset)
 
 
-def _swap(sf: models.Shortform, scenes: list[dict], research: dict, back: dict) -> list[str]:
-    """지금 대본을 이전 대본 자리로 치우고 scenes·research로 바꾼다. back은 그 대본이 쓰던 그림·목소리와 그림 느낌 추천(새 대본이면 추천만).
-
-    장면마다 그 대본이 쓰던 그림이 먼저다. 없으면 글이 같은 장면은 지금 그림을 이어 쓰고, 글이 달라진 장면은 비운다. 치우는 대본에는 지금
-    붙은 것을 모두 적어 둔다(이어 쓰는 것도: 그 뒤 새 대본의 글을 고쳐도 되돌리면 돌아오게). 여기서 그림·목소리 파일은 지우지 않는다."""
-    before, after = _spoken(sf.scenes), _spoken(scenes)
+def aside(sf: models.Shortform) -> dict:
+    """지금 대본과 거기 딸린 것(붙은 그림의 상태·파일·표시, 그림 느낌 추천, 목소리, 주제)의 사본: 치워 둘 때와 [돌아가기 취소]가 같이 쓴다."""
     now = [asset for asset in sf.assets if asset.status != models.SF_ASSET_REJECTED]
     seen = look.view(sf)
-    aside = {"scenes": sf.scenes, "research": sf.research or {}, "assets": {str(a.id): a.status for a in now},
-             "meta": {str(a.id): meta for a in now if (meta := jobs.asset_meta(sf, a.id))},
-             "look": {key: seen[key] for key in ("suggested", "why")}, "voice": _voice_now(sf), "at": _now().isoformat()}
+    return {"id": script_id(sf), "topic": topic_of(sf), "scenes": sf.scenes, "research": sf.research or {},
+            "assets": {str(a.id): a.status for a in now}, "paths": {str(a.id): a.path for a in now if a.path},
+            "meta": {str(a.id): meta for a in now if (meta := jobs.asset_meta(sf, a.id))},
+            "look": {key: seen[key] for key in ("suggested", "why")}, "voice": voice_now(sf), "at": _now().isoformat()}
+
+
+def _swap(sf: models.Shortform, scenes: list[dict], research: dict, back: dict, change: str = "script") -> None:
+    """지금 대본을 이전 대본 자리로 치우고 scenes·research로 바꾼다. back은 그 대본이 쓰던 그림·목소리·주제와 그림 느낌 추천(새 대본이면
+    추천과 새 이름표만).
+
+    장면마다 그 대본이 쓰던 그림이 먼저다. 없으면 depends.keeps_picture가 허락하는 지금 그림을 이어 쓰고, 나머지는 비운다. 치우는 대본에는
+    지금 붙은 것을 모두 적어 둔다(이어 쓰는 것도: 그 뒤 새 대본에서 바꿔도 되돌리면 돌아오게). 여기서 파일은 지우지 않는다. 만든 영상도
+    새 영상이 나올 때까지 둔다."""
+    before, after = _by_no(sf.scenes), _by_no(scenes)
+    now = [asset for asset in sf.assets if asset.status != models.SF_ASSET_REJECTED]
+    fronts = jobs.live_assets(sf)
+    parked = aside(sf)
     wanted = {str(key): status for key, status in (back.get("assets") or {}).items()}
-    # path가 비었으면 그사이 바꾸거나 빼서 파일이 없는 것(만들다 실패한 속 그림은 원래 없다: 돈을 또 쓰지 않게 실패한 채로 둔다)
+    paths = back.get("paths") or {}
+    # 파일이 비었으면 그사이 바꾸거나 빼서 없는 것(만들다 실패한 속 그림은 원래 없다: 돈을 또 쓰지 않게 실패한 채로 둔다)
     own = {_slot(asset): asset for asset in sf.assets if str(asset.id) in wanted and (
-        asset.path or (_inside(asset) and wanted[str(asset.id)] == models.SF_ASSET_FAILED))}
+        asset.path or paths.get(str(asset.id)) or (_inside(asset) and wanted[str(asset.id)] == models.SF_ASSET_FAILED))}
+
+    def stays(asset: models.ShortformAsset) -> bool:
+        front = fronts.get(asset.scene_no) if _inside(asset) else asset  # 속 그림은 앞 그림을 따라간다
+        return front is not None and depends.keeps_picture(change, front, before.get(asset.scene_no), after.get(asset.scene_no))
+
     for asset in now:
-        if own.get(_slot(asset), asset) is not asset or (_slot(asset) not in own and before.get(asset.scene_no) != after.get(asset.scene_no)):
+        if own.get(_slot(asset), asset) is not asset or (_slot(asset) not in own and not stays(asset)):
             asset.status = models.SF_ASSET_REJECTED
     for asset in own.values():
         asset.status = wanted[str(asset.id)]
-        if meta := (back.get("meta") or {}).get(str(asset.id)):  # 새 대본에서 그림을 바꿨으면 지워져 있다(assets.reject_live)
+        asset.path = paths.get(str(asset.id)) or asset.path
+        if meta := (back.get("meta") or {}).get(str(asset.id)):
             jobs.put_asset_meta(sf, asset.id, **meta)
     if "look" in back:
         look.suggest(sf, back["look"])
     voice = back.get("voice")
-    if voice and all(_exists(name) for name in _voice_files(voice)):
-        _put_voice(sf, voice)
+    if voice and all(_exists(name) for name in kept.voice_files(voice)):
+        put_voice(sf, voice)
     elif jobs.script_key(sf.scenes) != jobs.script_key(scenes):  # 읽는 말이 같으면 지금 목소리를 그대로(#136)
-        _clear_voice(sf)
-    stale = [sf.video_path] if sf.video_path else []  # 만든 영상은 치운 대본 것(문장을 고쳤을 때와 같다)
-    sf.video_path, sf.video_seconds = "", 0.0
+        clear_voice(sf)
     sf.scenes, sf.research = scenes, research
+    if back.get("scenes"):
+        put_topic(sf, back)
+    else:
+        _set(sf, TOPIC_KEY, None)  # 새 대본은 지금 주제의 것
+    _set(sf, ID_KEY, str(back.get("id") or ""))
     for asset in jobs.live_afters(sf).values():  # 속 그림은 앞 그림과 장면의 reveal이 그대로일 때만 이어 쓴다. 아니면 함께 치워 둔다
         if not jobs.after_fits(sf, asset):
             asset.status = models.SF_ASSET_REJECTED
-    _set(sf, PREVIOUS_KEY, aside)
-    return stale
+    _set(sf, PREVIOUS_KEY, parked)
 
 
 # ---------- 목소리 치워 두기 ----------
 
-def _voice_now(sf: models.Shortform) -> dict | None:
+def voice_now(sf: models.Shortform) -> dict | None:
     """지금 목소리 자리의 내용(없으면 None)."""
     if not (sf.voice_path or jobs.pending_voice(sf)):
         return None
     return {"path": sf.voice_path, "seconds": sf.voice_seconds, "words": sf.voice_words, "options": jobs.voice_options(sf)}
 
 
-def _clear_voice(sf: models.Shortform) -> None:
+def clear_voice(sf: models.Shortform) -> None:
     """목소리 자리를 비운다(파일은 그대로). 방식과 사용자가 뺀 뮤즈 목소리 표시는 남긴다."""
     options = jobs.voice_options(sf)
     sf.voice_path, sf.voice_seconds, sf.voice_words = "", 0.0, None
     _set(sf, "voice", {key: options[key] for key in ("mode", jobs.VOICE_REMOVED_KEY) if options.get(key)} or None)
 
 
-def _put_voice(sf: models.Shortform, found: dict) -> None:
+def put_voice(sf: models.Shortform, found: dict) -> None:
     sf.voice_path, sf.voice_seconds, sf.voice_words = str(found.get("path") or ""), float(found.get("seconds") or 0), found.get("words")
     _set(sf, "voice", dict(found.get("options") or {}))
 
 
-def _voice_files(found: dict | None) -> list[str]:
-    if not found:
-        return []
-    options = found.get("options") or {}
-    source = str(options.get("source") or "")
-    raw = str((options.get("raw") or {}).get("path") or "")  # 빠르기를 맞추기 전 받은 그대로의 소리(pace.RAW, 이슈 #147)
-    return [name for name in (str(found.get("path") or ""), source, raw) if name]
-
-
 def _exists(relative: str) -> bool:
     return (Path(get_settings().upload_dir) / relative).is_file()
-
-
-def unused(sf: models.Shortform, files: list[str]) -> list[str]:
-    """지울 파일 가운데 지금 대본이나 이전 대본의 목소리가 쓰는 것은 뺀다(두 대본이 한 목소리를 같이 쓸 수 있다)."""
-    used = {*_voice_files(_voice_now(sf)), *_voice_files(previous(sf).get("voice"))}
-    return [name for name in files if name not in used]

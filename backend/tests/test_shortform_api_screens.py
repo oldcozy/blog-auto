@@ -265,8 +265,8 @@ def test_closed_shortform_refuses_edit_confirm_recheck(client):
         assert after["status"] == status and after["scenes"] == sf["scenes"]
 
 
-def test_edit_in_final_review_clears_old_video(client):
-    """영상 확인에서 문장을 고쳐 대본 확인으로 돌아가면 예전 영상 칸을 비우고 파일은 커밋한 뒤 지운다."""
+def test_edit_in_final_review_keeps_the_old_video(client):
+    """영상 확인에서 문장을 고쳐 대본 확인으로 돌아가면 예전 영상은 새것이 나올 때까지 둔다(#145)."""
     sf = _to_script_review(client)
     sf = _act(client, sf, "approve-script")
     video = _write(sf["id"], "video.mp4", b"old mp4")
@@ -275,9 +275,8 @@ def test_edit_in_final_review_clears_old_video(client):
     assert sf["has_video"]
     n = sf["scenes"][0]["n"]
     sf = _post(client, sf, f"scenes/{n}/text", text="영상 확인에서 고친 문장")
-    assert sf["status"] == models.SF_SCRIPT_REVIEW and sf["has_video"] is False
-    assert not (Path(get_settings().upload_dir) / video).exists()
-    assert client.get(f"/api/shortforms/{sf['id']}/video").status_code == 404
+    assert sf["status"] == models.SF_SCRIPT_REVIEW and sf["has_video"] and sf["old_video"]
+    assert client.get(f"/api/shortforms/{sf['id']}/video").content == b"old mp4"
     with SessionLocal() as session:
         row = session.get(models.Shortform, sf["id"])
-        assert row.video_path == "" and row.video_seconds == 0.0
+        assert row.video_path == video and row.video_seconds == 42.0

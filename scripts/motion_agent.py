@@ -60,6 +60,12 @@ def code_stamp():
     return tuple(out)
 
 
+def skipped_effects(warnings):
+    """이 그림에서는 할 수 없어 건너뛴 효과의 이름들(shader의 "effects[0](reveal): … 건너뜀"). 앱이 화면 문구를 맞춘다."""
+    found = (re.match(r"effects\[\d+\]\((\w+)\): .*건너뜀$", str(text)) for text in warnings or [])
+    return sorted({match.group(1) for match in found if match})
+
+
 def status_of(exc):
     """aside_common이 'API 409: ...'로 올린 오류의 HTTP 번호. 없으면 0."""
     found = re.match(r"API (\d{3})\b", str(exc))
@@ -184,7 +190,7 @@ class Agent:
         body = path.read_bytes()
         headers = {"X-Claim-Token": token, "Content-Type": "video/mp4" if kind == "final" else "image/jpeg",
                    "X-Content-Sha256": hashlib.sha256(body).hexdigest(), "X-Recipe-Hash": info["recipe_hash"],
-                   "X-Frames": str(info["frames"])}
+                   "X-Frames": str(info["frames"]), "X-Skipped-Effects": ",".join(skipped_effects(info.get("warnings")))}
         for attempt, delay in enumerate((*SEND_DELAYS, None), 1):
             try:
                 return self.api.send(f"result/{job_id}", body, headers)

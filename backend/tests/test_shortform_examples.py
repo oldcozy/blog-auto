@@ -16,7 +16,7 @@ from app.clips import motion_recipe
 from app.config import get_settings
 from app.db import SessionLocal
 from app.main import app
-from app.shortform import sound
+from app.shortform import example_book, sound
 
 RESEARCH = {"claims": [{"id": "c1", "text": "줄이 끊어져도 안전장치가 잡는다"}, {"id": "c2", "text": "조속기가 속도를 잰다"}]}
 TOPIC = "엘리베이터는 왜 안 떨어질까"
@@ -56,7 +56,7 @@ def test_built_in_example_is_complete():
 
 def test_blocks_are_short_and_say_not_to_copy(monkeypatch):
     assert examples.script_block(TOPIC) == ""  # 주유기 대본은 #142가 대본 지시문에 이미 넣었다
-    monkeypatch.setattr(examples, "recorded", lambda: [examples.Example("x", {**examples.built_in()[0].data, "topic": TOPIC}, False)])
+    monkeypatch.setattr(examples, "recorded", lambda owner: [examples.Example("x", {**examples.built_in()[0].data, "topic": TOPIC}, False)])
     blocks = [examples.script_block(TOPIC), examples.motion_block(TOPIC), examples.sound_block(TOPIC)]
     for block in blocks:
         assert "베끼지 않습니다" in block and len(block) < 2600
@@ -121,10 +121,10 @@ def test_switch(monkeypatch, value, shown):
     monkeypatch.setattr(get_settings(), "shortform_examples", value)
     assert {kind for kind in examples.KINDS if examples.on(kind)} == shown
     _, asked = _write([_script("안전장치")])
-    monkeypatch.setattr(examples, "recorded", lambda: [examples.Example("x", {"title": "문은 왜 저절로 닫힐까", "scenes": [{"text": "문은 저절로 닫힙니다"}]}, False)])
+    monkeypatch.setattr(examples, "recorded", lambda owner: [examples.Example("x", {"title": "문은 왜 저절로 닫힐까", "scenes": [{"text": "문은 저절로 닫힙니다"}]}, False)])
     _, asked = _write([_script("안전장치")], topic="문은 왜 저절로 닫힐까")
     assert ("문은 저절로 닫힙니다" in asked[0]) == ("script" in shown)
-    monkeypatch.setattr(examples, "recorded", lambda: [])
+    monkeypatch.setattr(examples, "recorded", lambda owner: [])
     assert ("[본보기" in _motion_prompt()) == ("motion" in shown)
     assert bool(examples.sound_block(TOPIC)) == ("sound" in shown)
     assert bool(examples.picture_block(TOPIC)) == ("picture" in shown)
@@ -157,16 +157,38 @@ def test_record_a_finished_episode_and_use_it(client):
     assert made.status_code == 200 and made.json()["recorded"] == 1
     item = made.json()["items"][0]
     assert item["key"] == f"sf-{sf_id}" and item["can_remove"] and not item["built_in"]
-    data = examples.recorded()[0].data
+    owner = _owner(sf_id)
+    data = examples.recorded(owner)[0].data
     assert data["hero"] == "a steel lift car" and data["own"] == ["엘리베이터"]
     assert data["scenes"][0] == {"n": 1, "seconds": 3.4, "text": "줄이 끊어져도 안 떨어집니다", "picture": "a lift shaft"}
     assert data["scenes"][1]["after"] == "inside of the brake"
     assert data["motions"][0]["note"] == "쐐기가 물리며 빛이 지나감" and data["sounds"]["bed"] == "tense"
     assert data["lessons"] == [{"wrong": "쐐기가 두 개로 보임", "fix": "쐐기가 물리며 빛이 지나감"}]
-    assert examples.pick("엘리베이터 문은 왜 다시 열릴까")[0].key == f"sf-{sf_id}"  # 글감이 맞으면 기록한 것을
+    assert examples.pick("엘리베이터 문은 왜 다시 열릴까", owner=owner)[0].key == f"sf-{sf_id}"  # 글감이 맞으면 기록한 것을
     assert examples.pick("참치 캔")[0].built_in
-    assert "쐐기가 레일을" in examples.script_block("엘리베이터 문")
+    assert "쐐기가 레일을" in examples.script_block("엘리베이터 문", owner)
     assert client.post(f"/api/shortforms/{sf_id}/example").json()["recorded"] == 1  # 다시 눌러도 하나
+
+
+def _owner(sf_id):
+    with SessionLocal() as session:
+        return session.get(models.Shortform, sf_id).owner_id
+
+
+def test_other_peoples_records_are_never_shown_or_used(client):
+    """다른 사람이 기록한 편은 목록에도, 내 지시문 어디에도 나오지 않는다(#145). 상한도 사람마다 센다."""
+    sf_id = _done()
+    client.post(f"/api/shortforms/{sf_id}/example")
+    mine, other = _owner(sf_id), (_owner(sf_id) or 0) + 100
+    assert [item["built_in"] for item in example_book.listing(other)] == [True] * len(examples.built_in())
+    about = "엘리베이터 문은 왜 다시 열릴까"
+    for block in (examples.script_block, examples.motion_block, examples.sound_block, examples.picture_block):
+        assert block(about, owner=other) == block(about)  # 처음부터 든 것만 쓴 것과 같다
+    assert "쐐기" in examples.motion_block(about, owner=mine) and "쐐기" not in examples.motion_block(about, owner=other)
+    for n in range(100, 100 + examples.RECORD_MAX):
+        examples.save(n, {"title": str(n), "owner_id": other})
+    assert client.post(f"/api/shortforms/{sf_id}/example").status_code == 200
+    assert client.delete("/api/shortform-examples/sf-100").status_code == 404 and len(examples.recorded(other)) == examples.RECORD_MAX
 
 
 def test_only_finished_episodes_can_be_recorded(client):
@@ -190,4 +212,4 @@ def test_broken_record_file_is_skipped():
     folder = examples.user_root() / "sf-5"
     folder.mkdir(parents=True)
     (folder / examples.FILE).write_text("{깨짐", encoding="utf-8")
-    assert examples.recorded() == [] and examples.sound_block(TOPIC)
+    assert examples.recorded(1) == [] and examples.sound_block(TOPIC)

@@ -22,7 +22,7 @@ from app.ai import claude_code, examples
 from app.ai import picture_check as critic
 from app.ai import shortform as writer
 from app.config import get_settings
-from app.shortform import jobs, look, providers
+from app.shortform import jobs, kept, look, providers
 
 logger = logging.getLogger("worker")
 
@@ -192,7 +192,7 @@ def run(data: CheckJob, draw, ask=None) -> CheckResult:
             logger.info(f"shortform picture sheet checked: {[item['n'] for item in weak]} weak", extra=log)
             return CheckResult(weak=weak)
         item = critic.Picture(data.scene_no, data.text, writer.plan_image_bytes(_file(data.path)), [(n, _small(_file(p))) for n, p in data.before],
-                              data.hero, data.draw.reveal, data.draw.card, examples.picture_block(data.topic))
+                              data.hero, data.draw.reveal, data.draw.card, examples.picture_block(data.topic, data.owner_id))
         verdict = {"ok": False, "problems": [data.why] if data.why else [], "fix": data.fix} if data.kind == REDO else critic.look(item, ask)
     except Exception as exc:
         logger.warning(f"shortform picture check skipped (scene {data.scene_no or 'all'}): {exc}", extra=log)
@@ -253,12 +253,12 @@ def _use(session: Session, sf: models.Shortform, asset: models.ShortformAsset, d
     spent = asset.cost_usd
     if asset.kind == models.SF_ASSET_CARD:
         jobs.AssetsStep._save_card(session, sf, asset, made, tag="-again")
-        jobs.files_after_commit(session, stale=[data.path])
+        jobs.files_after_commit(session, stale=kept.unused(sf, [data.path]))
     else:
         path = jobs.shortform_dir(sf.id) / f"scene-{asset.scene_no}-{asset.id}-{jobs.new_stamp()}.{made.ext}"
         path.write_bytes(made.data)
-        jobs.files_after_commit(session, stale=[data.path], fresh=[jobs._relative(path)])
         asset.path = jobs._relative(path)
+        jobs.files_after_commit(session, stale=kept.unused(sf, [data.path]), fresh=[asset.path])
         asset.provider, asset.model = made.provider, made.model
         if data.draw.reveal:  # 뒤 그림은 앞 그림을 고쳐 만든다: 이미 만들었으면 새 앞 그림으로 다시
             after = jobs.live_afters(sf).get(asset.scene_no)

@@ -9,9 +9,11 @@ import json
 import re
 import shutil
 import subprocess
+import sys
 import time
 from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -239,8 +241,8 @@ def _act(client, shortform_id: int, action: str, expect: int = 200, **data) -> d
 
 
 def _start(client, shortform_id: int, **data) -> None:
-    """[영상 만들기] → 목소리 걸음까지."""
-    _act(client, shortform_id, "render", voice_mode="none", **data)
+    """[영상 만들기] → 목소리 걸음까지. 바뀐 것이 없어도 다시 만든다(again: 화면의 [그래도 다시 만들기], #145)."""
+    _act(client, shortform_id, "render", voice_mode="none", **{"again": True, **data})
     assert worker.process_shortform() is True
 
 
@@ -1150,6 +1152,59 @@ def test_after_picture_goes_to_claude_and_the_program(client, program, claude, s
         assert set(motion.finished_scenes(session, session.get(models.Shortform, shortform_id))) <= {2}
     _start(client, shortform_id)
     assert _states(shortform_id) == {1: "plan", 2: "done"}
+
+
+def test_new_after_picture_does_not_matter_when_it_was_not_used(client, program, claude, steady, after, monkeypatch):
+    """뒤 그림을 두고도 쓰지 않은 움직임(물길만)은 뒤 그림이 바뀌어도 이어 쓴다(#145): Claude도 프로그램도 다시 부르지 않는다."""
+    _fake_render(monkeypatch)
+    program.beat("4")
+    shortform_id = _make(client, 1)
+    after[1] = _after_file(shortform_id)
+    _start(client, shortform_id)
+    _pump(program, shortform_id)
+    worker.process_shortform()
+    asked, drawn = len(claude.asked), len(program.done)
+    after[1] = _after_file(shortform_id, "after-new.png", color="green")
+    _act(client, shortform_id, "back", to="voice")
+    _start(client, shortform_id)
+    assert _states(shortform_id) == {1: "done"} and (len(claude.asked), len(program.done)) == (asked, drawn)
+
+
+def test_skipped_reveal_is_told_on_the_screen(client, program, claude, steady, after, monkeypatch):
+    """프로그램이 속 드러내기를 건너뛰면 '속이 드러남'이라 하지 않고 까닭을 적는다(#145)."""
+    _fake_render(monkeypatch)
+    program.beat("4")
+    shortform_id = _make(client, 1)
+    after[1] = _after_file(shortform_id)
+    claude.recipes[1] = OPEN
+    _start(client, shortform_id)
+    real = program.post
+    monkeypatch.setattr(program, "post", lambda path, *args, **kwargs: real(path, *args, **(
+        {**kwargs, "headers": {**kwargs["headers"], "X-Skipped-Effects": "reveal"}} if path.startswith("result/") else kwargs)))
+    monkeypatch.setattr(sys.modules[__name__], "_sheet", _tall_sheet)
+    _pump(program, shortform_id)
+    scene = _get(client, shortform_id)["motion"]["scenes"][0]
+    assert scene["state"] == "done" and scene["note"] == motion.SKIPPED_NOTE and "드러" not in scene["label"]
+
+
+def _tall_sheet() -> bytes:
+    buffer = io.BytesIO()
+    Image.new("RGB", (2160, 3000), "navy").save(buffer, "JPEG")  # 속이 드러나는 장면은 확대한 칸까지
+    return buffer.getvalue()
+
+
+def test_slow_review_with_after_pictures_asks_two_at_a_time(monkeypatch):
+    """뒤 그림이 든 묶음의 채점이 제한 시간에 가까웠을 때만 그런 묶음을 2장면으로 나눈다(#145)."""
+    row = lambda pair: models.ShortformMotion(source_path="a.png|b.png" if pair else "a.png")
+    item = lambda pair: SimpleNamespace(after=Path("b.png") if pair else None)
+    monkeypatch.setattr(motion, "_after_slow", False)
+    monkeypatch.setattr(motion, "after_of", lambda row: "|" in row.source_path)
+    plain, mixed = [row(False)] * 4, [row(True), *[row(False)] * 3]
+    motion._time_review([item(False)] * 4, writer.TIMEOUT)  # 뒤 그림이 없는 묶음은 느려도 그대로
+    motion._time_review([item(True)] * 4, writer.TIMEOUT * 0.3)
+    assert len(motion._review_batch(mixed)) == min(4, writer.BATCH)
+    motion._time_review([item(True)] * 4, writer.TIMEOUT * 0.9)
+    assert len(motion._review_batch(mixed)) == 2 and len(motion._review_batch(plain)) == min(4, writer.BATCH)
 
 
 def test_new_after_picture_leaves_other_scenes_alone(client, program, claude, steady, after, monkeypatch):

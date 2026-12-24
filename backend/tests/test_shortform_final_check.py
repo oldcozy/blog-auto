@@ -107,6 +107,11 @@ def test_result_is_shown_and_a_new_video_is_looked_at_again(monkeypatch):
     sf_id = _ready()
     assert worker.process_shortform()
     with TestClient(app) as client:
+        early = client.get(f"/api/shortforms/{sf_id}").json()  # 영상이 먼저 보이고 검수는 그 뒤에 한다(#145)
+        assert early["status"] == models.SF_FINAL_REVIEW and early["has_video"] and early["final_review"]["checking"]
+        assert worker.process_final_check()
+        assert client.get(f"/api/shortforms/{sf_id}").json()["updated_at"] == early["updated_at"]  # 사람이 누른 것이 409가 되지 않게
+        assert not worker.process_final_check()  # 한 번만 본다
         shown = client.get(f"/api/shortforms/{sf_id}").json()
         assert shown["status"] == models.SF_FINAL_REVIEW  # 저절로 다시 만들지 않는다
         assert shown["final_review"] == {"items": [{"n": 2, "at": 3.0, "why": "말은 닫힌다는데 열려 있음"}], "checked": True, "opening": opening}
@@ -114,7 +119,7 @@ def test_result_is_shown_and_a_new_video_is_looked_at_again(monkeypatch):
             session.get(models.Shortform, sf_id).status = models.SF_RENDER_QUEUED
             session.commit()
         assert client.get(f"/api/shortforms/{sf_id}").json()["final_review"] is None  # 다시 만드는 동안 옛 말을 보이지 않는다
-        assert worker.process_shortform()
+        assert worker.process_shortform() and worker.process_final_check()
         assert client.get(f"/api/shortforms/{sf_id}").json()["final_review"] == {"items": [], "checked": True, "opening": opening}
 
 
@@ -124,7 +129,7 @@ def test_trouble_keeps_the_video(monkeypatch, error):
     _render(monkeypatch)
     monkeypatch.setattr(critic, "_ask", lambda parts: (_ for _ in ()).throw(error))
     sf_id = _ready()
-    assert worker.process_shortform()
+    assert worker.process_shortform() and worker.process_final_check()
     with SessionLocal() as session:
         sf = session.get(models.Shortform, sf_id)
         assert sf.status == models.SF_FINAL_REVIEW and sf.video_path and not sf.error

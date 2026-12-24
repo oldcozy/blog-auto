@@ -242,7 +242,10 @@ def scene_inputs(data: jobs.RenderJob, workdir: Path, voice_seconds: float) -> l
                 path, info = convert_clip(path, workdir, n, data.shortform_id)
             duration = float(visual.seconds or 0) or info.seconds
             log = {"job_id": f"shortform-{data.shortform_id}", "stage": "shortform_render"}
-            fitted = clip_fit.of_clip(path, duration, seconds[index - 1], cues[index - 1], log)  # 늘 올린 원본에서 새로(이슈 #149)
+            if n in data.unfitted:
+                fitted = clip_fit.plain(path, duration, seconds[index - 1])
+            else:
+                fitted = clip_fit.of_clip(path, duration, seconds[index - 1], cues[index - 1], log)  # 늘 올린 원본에서 새로(이슈 #149)
             data.fits[n] = fitted
             if fitted.knots:
                 logger.info(f"shortform clip {n} fitted {duration:.2f}s to {seconds[index - 1]:.2f}s: {fitted.as_dict()}", extra=log)
@@ -292,6 +295,17 @@ def drop_motion(data: jobs.RenderJob, workdir: Path) -> list[int]:
         file.unlink(missing_ok=True)  # scene_inputs가 다시 그린다
     (workdir / "scenes.txt").unlink(missing_ok=True)  # 다음 실패의 장면 순번을 다시 가릴 수 있게(last_segment)
     return gone
+
+
+def drop_fit(exc: Exception, data: jobs.RenderJob, workdir: Path) -> int | None:
+    """장면에 맞춘 영상 조각을 만들다 실패했으면 그 장면 번호: 다음엔 맞추지 않고 넣는다(영상은 언제나 완성, #145). 다른 까닭이면 None.
+    ffmpeg는 식이 너무 길 때도 메모리 부족이라고 말하므로 시간 초과만 가린다."""
+    index = style_explain.last_segment(workdir, marked=False)
+    n = _scene_no(data.scenes[index], index + 1) if index is not None and 0 <= index < len(data.scenes) else None
+    if "ffmpeg 오류" not in str(exc) or n not in data.fits or not data.fits[n].knots:
+        return None
+    data.unfitted.add(n)
+    return n
 
 
 def card_input(scene: dict, visual, workdir: Path, n: int) -> Path:
@@ -498,7 +512,6 @@ class Rendered(tuple):
 
     annotations: dict
     dropped: list  # 움직임을 준비했지만 영상에 넣지 못한 장면 번호(이슈 #128)
-    checked: dict | None = None  # 완성본 검수 결과(final_review.run, 이슈 #147)
     sound: dict  # 입힌 소리 기록 {plan?, made}(이슈 #147)
 
     def __new__(cls, path: str, seconds: float, annotations: dict | None = None, dropped: list | None = None):
@@ -544,6 +557,12 @@ def render_job(data: jobs.RenderJob) -> Rendered:
                 result = clip_render.render(inputs, None, part, workdir, look(), sound="music", voice=voice)
                 break
             except clip_render.RenderError as exc:
+                unfit = drop_fit(exc, data, workdir)
+                if unfit is not None:
+                    part.unlink(missing_ok=True)
+                    logger.warning(f"shortform render failed with the fitted clip of scene {unfit}, retrying as it was: {exc}", extra=log)
+                    inputs = scene_inputs(data, workdir, voice_seconds)
+                    continue
                 index = marks_failure(exc, workdir, written) if retries < MARK_RETRIES else None
                 if index is None and data.motions and motion_retries < 2:  # 움직임 때문일 수 있다: 빼고 다시(영상은 언제나 완성)
                     # 시간 초과·메모리 부족은 장면을 가려 봐야 소용없다: 한 번에 모두 빼고 한 번만 다시(워커를 오래 잡지 않게)

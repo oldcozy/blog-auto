@@ -192,15 +192,25 @@ def _text(value, limit: int) -> str:
     return " ".join(str(value or "").split())[:limit]
 
 
-def _ask_twice(prompt: str, finish, ask=None, what: str = "답", fallback=None):
+ANSWER_SHOWN = 20000  # 다시 물을 때 붙이는 앞 답의 글자 상한
+
+
+def _ask_twice(prompt: str, finish, ask=None, what: str = "답", fallback=None, show_first: bool = False):
     """Claude에 묻고 finish로 모양을 맞춘다. 틀리면 까닭을 붙여 한 번 다시 묻는다(클립 #61 script.write_script와 같은 방식).
     다시 물은 답도 쓸 수 없거나 다시 묻기가 실패하면(시간 초과 등) fallback()(첫 답을 덜 엄격하게 받기 등)을 해 보고, 결과가 있으면
-    그것을 쓴다. 로그인·한도 오류는 그대로 올린다(워커가 쉬었다 처음부터 다시 한다)."""
+    그것을 쓴다. 로그인·한도 오류는 그대로 올린다(워커가 쉬었다 처음부터 다시 한다).
+    show_first면 다시 물을 때 앞 답을 붙여 걸린 곳만 고치게 한다(#145: 안 보여 주면 멀쩡하던 곳까지 새로 써서 다른 규칙을 어긴다)."""
     ask = ask or _claude
+    given = ask(prompt)
     try:
-        return finish(parse_json(ask(prompt)))
+        return finish(parse_json(given))
     except (ShapeError, SceneFitError) as first:
-        retry = (prompt + f"\n\n[다시 요청] 앞의 답은 쓸 수 없었어요({first}). 위 규칙과 [답 형식]의 JSON 하나만 다시 답해 주세요.")
+        how = "위 규칙과 [답 형식]의 JSON 하나만 다시 답해 주세요."
+        shown = str(given or "").strip() if show_first else ""
+        if shown and len(shown) <= ANSWER_SHOWN:
+            how = ("아래 [앞의 답]에서 **걸린 곳만 고치고 나머지는 그대로 두어**, [답 형식]의 JSON 하나만 처음부터 끝까지 다시 답해 주세요."
+                   f"\n\n[앞의 답]\n{shown}")
+        retry = prompt + f"\n\n[다시 요청] 앞의 답은 쓸 수 없었어요({first}). {how}"
         try:
             answer = ask(retry)
         except (AIAuthError, AIQuotaError):
@@ -802,6 +812,18 @@ def _join_first(scenes: list[dict], opening: str, hook: str) -> None:
         del scenes[1]
 
 
+_SENTENCE_END = re.compile(r"(?<=[.!?…])\s+")
+
+
+def _put_first(scenes: list[dict], opening: str, hook) -> None:
+    """화면에서 고른 첫마디를 장면 1로 끼워 넣는다. 모델이 쓴 첫 문장은 뺀다(#145): 남기면 첫마디가 장면 2에서 한 번 더 들린다.
+    모델의 첫마디(hook)를 장면 1·2에 나눠 썼으면 둘 다 빼고, 첫 문장 뒤에 이어진 말은 장면 2로 남긴다."""
+    whole = stories.first_words(scenes, hook) != scenes[0]["text"]
+    parts = _SENTENCE_END.split(scenes[0]["text"], maxsplit=1)
+    rest = [] if whole else [{**scenes[0], "text": parts[1]}] if len(parts) > 1 else []
+    scenes[:2 if whole else 1] = [{**scenes[0], "text": opening, "claim_ids": [], "names": []}, *rest]
+
+
 def _starts_with(text: str, head: str) -> bool:
     """text가 head로 시작하는지(표시·띄어쓰기와 head 끝의 마침표는 무시)."""
     return "".join(plain_text(text).split()).startswith("".join(plain_text(head).split()).rstrip("."))
@@ -856,7 +878,10 @@ def fit_scenes(data: dict, claim_ids: set[str], scenes_max: int, options: dict |
     opening, closing = fixed_phrases(options)
     opening = opening or picked_hook(options)  # 화면에서 고른 첫마디도 빠졌으면 넣는다(고른 말로 다시 쓴다고 약속했다, #142)
     if opening and not _starts_with(stories.first_words(scenes, opening), opening):
-        scenes.insert(0, {**scenes[0], "text": opening, "claim_ids": [], "names": []})
+        if fixed_phrases(options)[0]:  # 고정 여는 말("오늘의 왜!")은 인사라 모델의 첫마디가 그 뒤에 온다
+            scenes.insert(0, {**scenes[0], "text": opening, "claim_ids": [], "names": []})
+        else:
+            _put_first(scenes, opening, data.get("hook"))
     if closing and not plain_text(scenes[-1]["text"]).replace(" ", "").endswith(plain_text(closing).replace(" ", "")):
         scenes.append({**scenes[-1], "text": closing, "claim_ids": [], "names": []})
 
@@ -908,18 +933,19 @@ def write_script(*args, **kwargs) -> "Script":
 
 def write_story(topic: str, title: str, research_data: dict, scenes_target: int, scenes_max: int,
                 options: dict | None = None, image_on: bool = False, angle: str = "", target_seconds: int = 60,
-                ask=None) -> tuple["Script", dict]:
-    """대본을 쓴다 → (장면(.look은 그림 느낌 추천), 이야기). 이야기(app/ai/story.read)는 첫마디 후보·버린 사실·경고 등으로 research["story"]에 저장한다."""
+                ask=None, owner: int | None = None) -> tuple["Script", dict]:
+    """대본을 쓴다 → (장면(.look은 그림 느낌 추천), 이야기). 이야기(app/ai/story.read)는 첫마디 후보·버린 사실·경고 등으로 research["story"]에 저장한다.
+    owner는 이 편의 주인(본보기는 그 사람이 기록한 것만 보인다)."""
     claim_ids = {str(c.get("id")) for c in (research_data or {}).get("claims") or [] if isinstance(c, dict)}
     opening = fixed_phrases(options)[0]
     fixed = opening or picked_hook(options)  # 정해진 첫마디(고정 문구가 먼저)
     tries: list[int] = []
     rules_only: list[dict] = []  # 샷 계획·이야기 규칙만 어긴 첫 답(길이·형식은 맞음)
 
-    def build(data: dict, strict: bool = False, sized: bool = True) -> tuple["Script", dict]:
+    def build(data: dict, strict: bool = False, sized: bool = True, count: list | None = None) -> tuple["Script", dict]:
         asks = []
         try:
-            scenes = fit_scenes(data, claim_ids, scenes_max, options, image_on, target_seconds, strict_shots=strict)
+            scenes = fit_scenes(data, claim_ids, scenes_max, options, image_on, target_seconds, strict_shots=strict or count is not None)
         except ShotPlanError as exc:
             asks.append(str(exc))
             scenes = fit_scenes(data, claim_ids, scenes_max, options, image_on, target_seconds)
@@ -931,18 +957,28 @@ def write_story(topic: str, title: str, research_data: dict, scenes_target: int,
         warnings = stories.problems(scenes, story, first, fixed)
         if sized:
             warnings += stories.size_problems(scenes, (round(target_seconds * SECONDS_LOW), target_seconds))
-        if strict:
+        if strict or count is not None:
             asks += [*warnings, *stories.asks(scenes, story, claim_ids, fixed)]
-            if asks:
-                rules_only.append(data)
-                raise StoryError("; ".join(asks))
+        if count is not None:
+            count.append(len(asks))
+        if strict and asks:
+            rules_only.append(data)
+            raise StoryError("; ".join(asks))
         return scenes, stories.finish(story, scenes, warnings)
 
     def finish(data: dict) -> tuple["Script", dict]:
         # 첫 답만 샷 계획·이야기 규칙을 엄격히 본다(어기면 한 번 다시 묻는다). 다시 물은 답은 샷은 plan_shots가 고쳐 맞추고
-        # 이야기는 경고만 남긴다(규칙 때문에 대본을 버리지 않게)
+        # 이야기는 경고만 남긴다(규칙 때문에 대본을 버리지 않게). 다시 물은 답이 규칙을 더 많이 어기면 첫 답을 쓴다(#145)
         tries.append(1)
-        return build(data, strict=len(tries) == 1)
+        if len(tries) == 1:
+            return build(data, strict=True)
+        found: list[int] = []
+        second = build(data, count=found)
+        if not rules_only or examples.leaked(topic, json.dumps(rules_only[0], ensure_ascii=False), title,
+                                             json.dumps(research_data or {}, ensure_ascii=False), owner=owner):
+            return second
+        first = build(rules_only[0], count=found)
+        return first if found[0] > found[1] else second
 
     def fallback() -> tuple["Script", dict] | None:
         # 규칙만 어긴 첫 답을 다시 물었는데 두 번째 답이 길이·형식으로 실패하면, 첫 답을 샷만 고쳐 쓴다(#107 검토 1:
@@ -955,8 +991,8 @@ def write_story(topic: str, title: str, research_data: dict, scenes_target: int,
         return Script([{**scene, "seconds": FAKE_SCENE_SECONDS} for scene in scenes], scenes.look), story
     prompt = build_script_prompt(topic, title, angle, research_data, scenes_target, scenes_max, options, image_on,
                                  target_seconds)
-    prompt, checked, fallback = examples.for_script(prompt, finish, fallback, topic, title, research_data)  # 본보기(이슈 #147)
-    return _ask_twice(prompt, checked, ask, what="대본", fallback=fallback)
+    prompt, checked, fallback = examples.for_script(prompt, finish, fallback, topic, title, research_data, owner)  # 본보기(이슈 #147)
+    return _ask_twice(prompt, checked, ask, what="대본", fallback=fallback, show_first=True)
 
 
 FAKE_SCENE_SECONDS = 4.0

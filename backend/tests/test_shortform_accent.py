@@ -229,7 +229,7 @@ def test_change_in_final_review_goes_back_and_keeps_voice(client, monkeypatch):
     assert sf["has_video"]
     sf = _act(client, sf, "scenes/1/accent", accent="nature")
     assert sf["status"] == models.SF_VOICE_WAIT and sf["final_approved_at"] is None  # 영상을 다시 만들어야 한다
-    assert sf["script_approved_at"] and not sf["has_video"] and sf["error"] == ""
+    assert sf["script_approved_at"] and sf["old_video"] and sf["error"] == ""  # 예전 영상은 새것이 나올 때까지 둔다(#145)
     from app.db import SessionLocal
 
     with SessionLocal() as session:
