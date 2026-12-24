@@ -90,6 +90,7 @@ export function SoundCard({ sf, canEdit, busy, run }: StepProps) {
   if (!info) return null;
   const made = info.made;
   const editable = canEdit && !info.locked;
+  const remix = sf.has_video && !sf.old_video; // 돌아가 고치는 중이면 고른 값만 남고 다음 영상에 들어간다
   const changed = on !== info.on || (on && (bed !== info.bed || volume !== info.volume));
 
   return (
@@ -119,11 +120,11 @@ export function SoundCard({ sf, canEdit, busy, run }: StepProps) {
           {(changed || made?.failed) && (
             <div className="actions" style={{ marginTop: 10 }}>
               <Button kind="primary" disabled={busy} onClick={() => run(() => shortformApi.sound(sf, { on, bed, volume }))}>
-                {sf.has_video ? "소리만 바꾸기" : "이렇게 넣기"}
+                {remix ? "소리만 바꾸기" : "이렇게 넣기"}
               </Button>
             </div>
           )}
-          {(changed || made?.failed) && sf.has_video && (
+          {(changed || made?.failed) && remix && (
             <p className="hint">
               그림과 움직임은 그대로 두고 소리만 다시 섞어요.
               {sf.muse_voice?.result?.results.some((r) => r.variant === "with_voice") ? " 새 영상이 만들어지면 예전 목소리 판은 지워져요." : ""}

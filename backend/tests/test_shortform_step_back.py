@@ -20,7 +20,7 @@ from tests.test_muse_results import env, needs_ffmpeg  # noqa: F401
 from tests.test_muse_shortform import row, set_sf, sf_env, view  # noqa: F401
 from tests.test_shortform_narration import heard, make, post, recording, sf_row, take, upload  # noqa: F401
 from tests.test_shortform_rewrite import CLAIMS, FINAL, REVIEW, VOICE, _new_script, exists, live, script_done, snap
-from tests.test_shortform_voice_reuse import PNG, finished, requests, run_until, studio, with_motion  # noqa: F401
+from tests.test_shortform_voice_reuse import PNG, finished, finished_old_way, requests, run_until, studio, with_motion  # noqa: F401
 
 pytestmark = needs_ffmpeg
 
@@ -89,7 +89,7 @@ def png(client, sf_id, n) -> dict:
 
 def bare(state: dict) -> dict:
     """견줄 때 뺄 것: 이전 대본으로 남긴 것과 거기 딸린 그림의 표시. 그림 줄은 따로 본다."""
-    return {**state, "assets": [], "options": {k: v for k, v in state["options"].items() if k not in (*kept.KEYS, rewrite.ID_KEY, "asset_meta")}}
+    return {**state, "assets": [], "options": {k: v for k, v in state["options"].items() if k not in (*kept.KEYS, "asset_meta")}}
 
 
 # ---------- 표 ----------
@@ -510,3 +510,123 @@ def test_undo_module_holds_only_final_review(done):
         sf = session.get(models.Shortform, sf_id)
         undo.keep(sf)
         assert kept.undo(sf) == first
+
+
+# ---------- 돌아가기 취소와 대본 다시 쓰기가 겹칠 때(올리기 전 검토에서 나온 것) ----------
+
+def parked(client, sf_id) -> list[str]:
+    """남아 있는 이전 대본들의 첫 장면 글."""
+    out = view(client, sf_id)
+    return [one["first"] for one in ([out["previous_script"]] if out["previous_script"] else []) + out["older_scripts"]]
+
+
+def first_text(client, sf_id) -> str:
+    return rewrite.plain_text(view(client, sf_id)["scenes"][0]["text"])
+
+
+def held(sf_id, name) -> bool:
+    with SessionLocal() as session:
+        return name in kept.in_use(session.get(models.Shortform, sf_id))
+
+
+def test_undo_keeps_an_upload_made_before_a_rewrite(done):
+    """돌아가 그림을 올리고 대본까지 다시 쓴 뒤 취소: 새 대본도, 예전 대본에 올린 그림도 남는다."""
+    client, _, sf_id, _ = done
+    first = first_text(client, sf_id)
+    post(client, sf_id, "back", to="voice")
+    png(client, sf_id, 3)
+    path = {a.scene_no: a.path for a in sf_row_assets(sf_id)}[3]
+    post(client, sf_id, "rewrite")
+    script_done(sf_id)
+    new = first_text(client, sf_id)
+    cancel_back(client, sf_id)
+    assert exists(path) and held(sf_id, path) and parked(client, sf_id) == [new, first]
+    post(client, sf_id, "previous-script", key=view(client, sf_id)["older_scripts"][0]["key"])
+    assert {a.scene_no: a.path for a in sf_row_assets(sf_id)}[3] == path
+
+
+def test_undo_leaves_no_copy_when_nothing_was_uploaded(done):
+    """대본만 다시 쓰고 취소하면 새 대본 하나만 남는다(지금 대본의 사본은 남기지 않는다)."""
+    client, _, sf_id, _ = done
+    post(client, sf_id, "rewrite")
+    script_done(sf_id)
+    new = first_text(client, sf_id)
+    cancel_back(client, sf_id)
+    assert parked(client, sf_id) == [new]
+
+
+def test_undo_twice_keeps_the_rewritten_script(done):
+    client, _, sf_id, _ = done
+    old = first_text(client, sf_id)
+    post(client, sf_id, "rewrite")
+    script_done(sf_id)
+    new = first_text(client, sf_id)
+    cancel_back(client, sf_id)
+    post(client, sf_id, "previous-script")
+    assert first_text(client, sf_id) == new
+    cancel_back(client, sf_id)
+    assert first_text(client, sf_id) == old and parked(client, sf_id) == [new]
+
+
+def test_going_to_the_topic_while_rewriting_can_be_undone(done):
+    """영상 확인에서 [대본만 다시 쓰기]를 누르고 쓰는 중에 주제로 돌아가도 마지막 영상과 목소리로 돌아온다."""
+    client, _, sf_id, _ = done
+    before = snap(sf_id)
+    assert post(client, sf_id, "rewrite")["undo"] is None  # [다시 쓰기 그만두기]가 같은 일을 한다
+    out = post(client, sf_id, "back", to="topic")
+    assert out["undo"] and out["old_video"]
+    post(client, sf_id, "approve-topic", topic=out["topic"], title=out["title"])
+    post(client, sf_id, "approve-script", muse_narration=False)
+    if view(client, sf_id)["status"] == FINAL:  # 바뀐 것이 없어 그대로 돌아왔다
+        post(client, sf_id, "back", to="voice")
+    client.delete(f"/api/shortforms/{sf_id}/voice")
+    assert exists(before["voice"])
+    cancel_back(client, sf_id)
+    assert bare(snap(sf_id)) == bare(before)
+
+
+def test_stopping_a_rewrite_leaves_no_way_back(done):
+    """그만두면 떠나지 않은 셈이다: 남긴 모습도 놓는다(다음에 돌아갈 때 그때 모습을 새로 남기게)."""
+    client, _, sf_id, _ = done
+    before = snap(sf_id)
+    post(client, sf_id, "rewrite")
+    assert kept.undo(sf_row(sf_id))
+    assert client.post(f"/api/shortforms/{sf_id}/rewrite/stop", json={}).status_code == 200
+    assert not kept.undo(sf_row(sf_id)) and snap(sf_id) == before
+
+
+def test_uploads_after_undo_do_not_push_out_another_script(done):
+    """취소할 때 남기는 '올린 파일만 다른 대본'이 이전 대본 자리의 다른 대본을 밀어내지 않는다. 자리가 넘쳐도 취소는 되고 잃는 것이 없다."""
+    client, _, sf_id, _ = done
+    post(client, sf_id, "rewrite")
+    script_done(sf_id)
+    new = first_text(client, sf_id)
+    cancel_back(client, sf_id)
+    paths = []
+    for _ in range(kept.OLDER_MAX + 1):
+        png(client, sf_id, 3)
+        paths.append({a.scene_no: a.path for a in sf_row_assets(sf_id)}[3])
+        cancel_back(client, sf_id)
+    assert parked(client, sf_id)[0] == new and all(exists(path) and held(sf_id, path) for path in paths)
+    png(client, sf_id, 3)
+    post(client, sf_id, "previous-script")  # 올린 그림이 든 지금 대본이 이전 대본 자리로
+    assert "2개 지운 뒤" in post(client, sf_id, "rewrite", 409)["detail"]
+
+
+def test_undo_does_not_pile_up_copies_of_a_voice_it_plugged_in_itself(studio, tmp_path):  # noqa: F811
+    """목소리 판만 받아 둔 편: 돌아갈 때마다 그 목소리를 저절로 꽂지만, 취소할 때마다 사본을 남기지는 않는다."""
+    client, ids, state, _ = studio
+    _, sf_id = finished_old_way(client, ids, state, tmp_path)
+    for _ in range(3):
+        post(client, sf_id, "back", to="voice")
+        plugged = jobs.pending_voice(sf_row(sf_id))
+        assert plugged and exists(plugged)
+        cancel_back(client, sf_id)
+        assert parked(client, sf_id) == [] and not exists(plugged)
+
+
+def test_sound_is_locked_while_the_script_is_rewritten(done):
+    """쓰는 중에 소리를 바꾸면 영상에 든 소리와 고른 값이 어긋난다."""
+    client, _, sf_id, _ = done
+    post(client, sf_id, "rewrite")
+    assert "다시 쓰는 중" in post(client, sf_id, "sound", 409, on=False, bed="auto", volume="normal")["detail"]

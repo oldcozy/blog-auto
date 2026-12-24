@@ -65,24 +65,25 @@ def previous_view(sf: models.Shortform) -> dict | None:
 def older_view(sf: models.Shortform) -> list[dict]:
     """화면에 보일 더 예전 대본들: 이전 대본 칸에 key(되돌리기·지우기에 쓴다)·주제·올린 파일 수·목소리가 있는지."""
     return [{**_view(one), "key": str(one.get("key") or ""), "topic": str((one.get("topic") or {}).get("title") or ""),
-             "uploads": len(_uploads(sf, one)), "voice": bool(kept.voice_files(one.get("voice")))} for one in kept.older(sf)]
+             "uploads": len(uploads(sf, one)), "voice": bool(kept.voice_files(one.get("voice")))} for one in kept.older(sf)]
 
 
-def _uploads(sf: models.Shortform, found: dict) -> list[models.ShortformAsset]:
+def uploads(sf: models.Shortform, found: dict) -> list[models.ShortformAsset]:
     return [a for a in sf.assets if str(a.id) in (found.get("assets") or {}) and a.kind in models.SF_ASSET_USER_KINDS and a.path]
 
 
 def precious(sf: models.Shortform, found: dict) -> bool:
     """사람이 올린 조각·그림이나 목소리가 든 대본인가: 저절로 지우지 않는다."""
-    return bool(_uploads(sf, found) or kept.voice_files(found.get("voice")))
+    return bool(uploads(sf, found) or kept.voice_files(found.get("voice")))
 
 
 def full(sf: models.Shortform) -> str:
     """대본을 새로 쓰면 올린 파일이 든 대본을 남길 자리가 없는가. 그 까닭(비면 자리가 있다)."""
     if len(kept.older(sf)) < kept.OLDER_MAX or not previous(sf) or not precious(sf, previous(sf)):
         return ""
-    return (f"올린 그림·목소리가 든 예전 대본을 {kept.OLDER_MAX}개까지 남겨요. 대본 단계의 [더 예전 대본]에서 안 쓰는 것을 하나 지운 뒤 "
-            "다시 눌러 주세요")
+    extra = len(kept.older(sf)) - kept.OLDER_MAX + 1  # [돌아가기 취소]는 막지 않으므로 넘쳐 있을 수 있다(undo.cancel)
+    return (f"올린 그림·목소리가 든 예전 대본을 {kept.OLDER_MAX}개까지 남겨요. 대본 단계의 [더 예전 대본]에서 안 쓰는 것을 "
+            f"{'하나' if extra == 1 else f'{extra}개'} 지운 뒤 다시 눌러 주세요")
 
 
 def refusal(sf: models.Shortform) -> str:
@@ -111,6 +112,7 @@ def start(sf: models.Shortform, hook: str = "") -> None:
         raise states.StateError(reason)
     if len(hook) > stories.HOOK_MAX:
         raise ValueError(f"첫마디는 {stories.HOOK_MAX}자까지예요(지금 {len(hook)}자)")
+    undo.keep(sf)  # 쓰는 중에 주제로 돌아가도 마지막 영상으로 돌아올 수 있게 지금 남긴다(그만두면 stop이 놓는다)
     found = {"hook": hook, "from": sf.status, "error": sf.error or "", "change": "script"}
     states.move(sf, models.SF_SCRIPT_QUEUED)
     _set(sf, REWRITE_KEY, found)
@@ -146,6 +148,8 @@ def stop(session, sf: models.Shortform, error: str | None = None) -> None:
     _set(sf, REWRITE_KEY, None)
     sf.error = str(found.get("error") or "") if error is None else error
     stale, fresh = narration.on_resumed(session, sf)
+    if sf.status == models.SF_FINAL_REVIEW:  # 떠나지 않은 셈이다
+        stale = [*stale, *undo.release(sf)]
     jobs.files_after_commit(session, stale=stale, fresh=fresh)
 
 
@@ -254,7 +258,7 @@ def push_out(sf: models.Shortform, found: dict) -> list[str]:
 
 
 def park(sf: models.Shortform) -> list[str]:
-    """지금 대본을 이전 대본 자리에 적어 둔다([돌아가기 취소]가 새로 쓴 대본·새로 올린 파일을 버리지 않게). 커밋한 뒤 지울 파일."""
+    """지금 대본을 이전 대본 자리에 적어 둔다([돌아가기 취소]가 새로 쓴 대본을 버리지 않게). 커밋한 뒤 지울 파일."""
     if not sf.scenes:
         return []
     pushed = previous(sf)
@@ -262,14 +266,26 @@ def park(sf: models.Shortform) -> list[str]:
     return push_out(sf, pushed)
 
 
-def take_out(sf: models.Shortform, found: dict) -> None:
-    """곧 지금 대본이 될 것(found와 이름표도 글도 같은 것)을 이전 대본 자리들에서 뺀다."""
-    def same(one: dict) -> bool:
-        return (str(one.get("id") or ""), jobs.script_key(one["scenes"])) == (str(found.get("id") or ""), jobs.script_key(found["scenes"]))
+def park_files(sf: models.Shortform) -> list[str]:
+    """대본은 같고 새로 올린 파일만 다른 것을 남긴다: 이전 대본 자리에 다른 대본이 있으면 밀어내지 않고 그 뒤에. 커밋한 뒤 지울 파일."""
+    if not previous(sf):
+        return park(sf)
+    _set(sf, kept.OLDER_KEY, [_keyed(aside(sf)), *kept.older(sf)])
+    return []
 
-    if previous(sf) and same(previous(sf)):
+
+def take_out(sf: models.Shortform, found: dict, extra) -> list[str]:
+    """곧 지금 대본이 될 것(found와 이름표도 글도 같은 것)을 이전 대본 자리들에서 뺀다. extra(one)이 참이면(found에 없는 올린 파일·목소리가
+    들었으면) 남긴다. 커밋한 뒤 지울 파일."""
+    def same(one: dict) -> bool:
+        return (str(one.get("id") or ""), jobs.script_key(one["scenes"])) == (
+            str(found.get("id") or ""), jobs.script_key(found["scenes"])) and not extra(one)
+
+    gone = [one for one in (previous(sf), *kept.older(sf)) if one and same(one)]
+    if previous(sf) in gone:
         _set(sf, PREVIOUS_KEY, None)
-    _set(sf, kept.OLDER_KEY, [one for one in kept.older(sf) if not same(one)])
+    _set(sf, kept.OLDER_KEY, [one for one in kept.older(sf) if one not in gone])
+    return [name for one in gone for name in drop_parked(sf, one)]
 
 
 def drop_parked(sf: models.Shortform, found: dict) -> list[str]:

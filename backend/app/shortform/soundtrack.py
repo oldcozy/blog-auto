@@ -110,6 +110,8 @@ def locked_reason(sf: models.Shortform) -> str:
         return "완성했거나 그만둔 숏폼은 소리를 바꿀 수 없어요"
     if sf.status in (models.SF_VOICE_QUEUED, models.SF_VOICE_WORKING, models.SF_RENDER_QUEUED, models.SF_RENDERING):
         return "영상을 만드는 중이에요. 끝난 뒤 바꿔 주세요"
+    if (sf.options or {}).get("rewrite"):  # 새 대본이 되거나 그만둔 뒤 영상에 든 소리와 고른 값이 어긋난다(#145)
+        return "대본을 다시 쓰는 중이에요. 끝난 뒤 바꿔 주세요"
     if jobs.sound_in_voice(sf):
         return "이 목소리에는 배경음이 이미 섞여 있어 소리를 더 넣지 않아요"
     return ""
