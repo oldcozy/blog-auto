@@ -1201,6 +1201,7 @@ MOTION_QUEUED = (MOTION_PREVIEW_QUEUED, MOTION_FINAL_QUEUED)
 MOTION_RUNNING = (MOTION_PREVIEW_RUNNING, MOTION_FINAL_RUNNING)
 MOTION_ENDED = (MOTION_DONE, MOTION_FAILED, MOTION_OFF)
 MOTION_LEVEL_RECIPE = "recipe"  # Claude가 쓴 레시피 그대로
+MOTION_LEVEL_FRONT = "front"  # 뒤 그림(속)이 안 어울려 앞 그림만으로 다시 쓴 레시피
 MOTION_LEVEL_CAMERA = "camera"  # 효과 없이 입체감·카메라만
 
 
@@ -1234,7 +1235,7 @@ class ShortformMotion(Base):
     scene_no: Mapped[int] = mapped_column()
     status: Mapped[str] = mapped_column(String(20), default=MOTION_PLAN, index=True)
     level: Mapped[str] = mapped_column(String(10), default=MOTION_LEVEL_RECIPE)
-    source_path: Mapped[str] = mapped_column(String(300), default="")  # 움직일 그림(업로드 폴더 기준, 카드면 배경 그림)
+    source_path: Mapped[str] = mapped_column(String(300), default="")  # 움직일 그림(업로드 폴더 기준, 카드면 배경 그림). 뒤 그림이 있으면 "앞|뒤@내용 표시"
     card: Mapped[bool] = mapped_column(Boolean, default=False, server_default=sa_false())  # 글자 카드의 배경(어둡게 해서 준다)
     seconds: Mapped[float] = mapped_column(default=0.0)
     text: Mapped[str] = mapped_column(Text, default="")  # 장면 글(프롬프트용 사본)

@@ -25,6 +25,16 @@ def view(camera, t, base):
             "mv": (-px * .8, -py * .8)}
 
 
+def place(v, s, q=.5):
+    """그림 좌표 s(0~1) → 화면 좌표(0~1). v는 view의 값, q는 그 자리의 깊이. 셰이더 cam()의 거꾸로."""
+    return tuple(((s[i] - v["C"][i]) * v["B"] - v["f"][i]) * (1 + v["z"] * q) + v["f"][i] + v["mv"][i] * (q - .4) + .5 for i in (0, 1))
+
+
+def spot(v, p, q=.5):
+    """화면 좌표 p(0~1) → 그림 좌표(0~1)."""
+    return tuple(((p[i] - .5 - v["f"][i] - v["mv"][i] * (q - .4)) / (1 + v["z"] * q) + v["f"][i]) / v["B"] + v["C"][i] for i in (0, 1))
+
+
 def reach(camera, base, depths=(0., .5, 1.)):
     """그림 가장자리를 얼마나 넘는지(0 이하면 안전)."""
     worst = -1.

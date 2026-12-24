@@ -134,8 +134,8 @@ class Program:
         assert expect is None or response.status_code == expect, response.text
         return response
 
-    def beat(self) -> None:
-        self.post("heartbeat", json={"protocol_version": 1, "state": "idle", "engine": "1", "renderer": "fake", "free_mb": 1, "job": None})
+    def beat(self, engine: str = "3") -> None:
+        self.post("heartbeat", json={"protocol_version": 1, "state": "idle", "engine": engine, "renderer": "fake", "free_mb": 1, "job": None})
 
     def claim(self, request_id: str = "") -> tuple[dict | None, str]:
         self.number += 1
@@ -725,7 +725,7 @@ def test_old_engine_and_given_up_scenes_start_over_when_made_again(client, progr
     assert rows[2].history == first[2].history and rows[2].recipe != first[2].recipe and not rows[2].error
     _act(client, shortform_id, "back", to="voice")
     worker.process_motion()  # 되돌린 걸음을 닫는다
-    monkeypatch.setattr(recipes, "ENGINE", "next")
+    monkeypatch.setattr(recipes, "LOOK", "99")
     steady[3] = 1.5  # 길이까지 바뀌어도 예전 레시피로 최종만 그리지 않는다
     _start(client, shortform_id)
     rows = _rows(shortform_id)
@@ -747,7 +747,7 @@ def test_old_engine_scene_is_kept_when_the_program_is_off(client, program, claud
     _pump(program, shortform_id)
     worker.process_shortform()
     _act(client, shortform_id, "reopen-visual")
-    monkeypatch.setattr(recipes, "ENGINE", "next")
+    monkeypatch.setattr(recipes, "LOOK", "99")
     monkeypatch.setattr(motion, "_expected", lambda session: False)
     _start(client, shortform_id)
     assert _states(shortform_id) == {1: "done"}
@@ -1087,7 +1087,257 @@ def test_timeout_or_memory_drops_all_motion_and_retries_once(client, monkeypatch
     assert calls == [[True] * 3, [False] * 3]
 
 
+# ---------- 속이 드러나는 장면(뒤 그림, 이슈 #141) ----------
+
+OPEN = {"version": 1, "camera": {"zoom": [1.04, 1.24]}, "parallax": 0.4, "effects": [
+    {"type": "reveal", "at": [0.25, 0.45], "polygon": [[0.2, 0.3], [0.8, 0.3], [0.8, 0.8], [0.2, 0.8]]},
+    {"type": "stream", "path": [[0.5, 0.8, 0.1], [0.5, 0.3, 0.1]], "fill_at": [0.45, 0.65]}]}
+
+
+@pytest.fixture
+def after(monkeypatch):
+    """짝 이슈(#140)가 만들 assets.after_picture의 가짜: 장면 번호 → 파일 이름(shortforms/<id>/ 안)."""
+    from app.shortform import assets
+    names: dict[int, str] = {}
+
+    def after_picture(session, sf, scene_no):
+        name = names.get(scene_no)
+        return jobs.shortform_dir(sf.id) / name if name else None
+    monkeypatch.setattr(assets, "after_picture", after_picture, raising=False)
+    return names
+
+
+def _after_file(shortform_id: int, name: str = "after-1.png", color: str = "yellow", size=(900, 1600)) -> str:
+    with SessionLocal() as session:
+        Image.new("RGB", size, color).save(jobs.shortform_dir(shortform_id) / name)
+        session.commit()
+    return name
+
+
+def test_after_picture_goes_to_claude_and_the_program(client, program, claude, steady, after, monkeypatch):
+    seen = _fake_render(monkeypatch)
+    program.beat("4")
+    shortform_id = _make(client, 2)
+    after[1] = _after_file(shortform_id)
+    claude.recipes[1] = OPEN
+    _start(client, shortform_id)
+    worker.process_motion()
+    plan = claude.asked[0][1]
+    assert "[장면 1의 뒤 그림" in plan and "[장면 2의 뒤 그림" not in plan and "이 장면에 쓸 수 없는 효과: reveal" in plan
+    job, token = program.claim()
+    assert job["after"] is True and job["closeup"] is True and program.source(job, token).status_code == 200
+    got = client.get(f"/api/motion/agent/after/{job['id']}", headers={**AUTH, "X-Claim-Token": token})
+    with Image.open(io.BytesIO(got.content)) as image:
+        red, green, blue = image.convert("RGB").getpixel((400, 800))
+        assert image.size == (900, 1600) and red > 240 and green > 240 and blue < 20
+    assert client.get(f"/api/motion/agent/after/{job['id']}", headers={**AUTH, "X-Claim-Token": "x"}).status_code == 409
+    sheet = io.BytesIO()
+    Image.new("RGB", (2160, 3000), "navy").save(sheet, "JPEG")  # 확대한 칸까지 있는 시험 그림
+    program.send(job, token, body=sheet.getvalue())
+    _pump(program, shortform_id)
+    row = _rows(shortform_id)[1]
+    assert (row.status, row.level) == ("done", "recipe") and "|" in row.source_path and "|" not in _rows(shortform_id)[2].source_path
+    worker.process_shortform()
+    assert set(seen[-1].motions) == {1, 2}
+    # 그대로 다시 만들면 이어 쓰고, 뒤 그림이 바뀌면 그 장면만 다시 정한다
+    _act(client, shortform_id, "reopen-visual")
+    _start(client, shortform_id)
+    assert _states(shortform_id) == {1: "done", 2: "done"}
+    _act(client, shortform_id, "back", to="voice")
+    worker.process_motion()
+    _after_file(shortform_id, color="green")
+    with SessionLocal() as session:  # 새 걸음 없이도 바뀐 짝의 영상은 넣지 않는다
+        assert set(motion.finished_scenes(session, session.get(models.Shortform, shortform_id))) <= {2}
+    _start(client, shortform_id)
+    assert _states(shortform_id) == {1: "plan", 2: "done"}
+
+
+def test_new_after_picture_leaves_other_scenes_alone(client, program, claude, steady, after, monkeypatch):
+    """예전 엔진 때 만든 장면은 프로그램이 새로워져도 그대로 쓰고, 뒤 그림이 생긴 장면만 새로 정한다. 사용자가 뺀 장면은 뺀 채로."""
+    _fake_render(monkeypatch)
+    shortform_id = _make(client, 3)
+    _start(client, shortform_id)
+    _pump(program, shortform_id)
+    worker.process_shortform()
+    with SessionLocal() as session:
+        row = session.scalars(select(models.ShortformMotion).where(models.ShortformMotion.shortform_id == shortform_id,
+                                                                   models.ShortformMotion.scene_no == 3)).one()
+        row.status = "off"
+        session.commit()
+    after.update({1: _after_file(shortform_id), 3: _after_file(shortform_id, "after-3.png")})
+    program.beat("4")
+    _act(client, shortform_id, "reopen-visual")
+    _start(client, shortform_id)
+    assert _states(shortform_id) == {1: "plan", 2: "done", 3: "off"}
+
+
+def test_turned_off_scene_stays_off_when_the_pair_changes(client, program, claude, steady, after, monkeypatch):
+    """뒤 그림이 있던 장면의 움직임을 뺐으면, 뒤 그림이 바뀌거나 없어져도 뺀 채로 둔다."""
+    _fake_render(monkeypatch)
+    program.beat("4")
+    shortform_id = _make(client, 1)
+    after[1] = _after_file(shortform_id)
+    claude.recipes[1] = OPEN
+    _start(client, shortform_id)
+    _pump(program, shortform_id)
+    worker.process_shortform()
+    _set_row(shortform_id, 1, status="off")
+    for change in (lambda: _after_file(shortform_id, color="green"), after.clear):
+        change()
+        _act(client, shortform_id, "reopen-visual")
+        _start(client, shortform_id)
+        assert _states(shortform_id) == {1: "off"}
+        worker.process_motion()
+        worker.process_shortform()
+
+
+def test_redo_leaves_failed_neighbours_and_finished_reveals(client, program, claude, steady, after, monkeypatch):
+    """[움직임 다시]는 고른 장면만. 앞에서 안 된 장면에 뒤 그림이 생겼어도 건드리지 않고, 프로그램이 예전 것으로 돌아가도 만든 영상은 쓴다."""
+    _fake_render(monkeypatch)
+    program.beat("4")
+    shortform_id = _make(client, 3)
+    after[3] = _after_file(shortform_id, "after-3.png")
+    claude.recipes[3] = OPEN
+    _start(client, shortform_id)
+    _pump(program, shortform_id)
+    worker.process_shortform()
+    _set_row(shortform_id, 1, status="failed", error="안 됨", path="")
+    after[1] = _after_file(shortform_id)
+    with SessionLocal() as session:
+        sf = session.get(models.Shortform, shortform_id)
+        assert motion.change(session, sf, [2], []) == ""
+        motion.begin(session, sf, only={2})
+        session.commit()
+    assert _states(shortform_id) == {1: "failed", 2: "plan", 3: "done"} and _rows(shortform_id)[1].error == "안 됨"
+    program.beat("3")
+    with SessionLocal() as session:
+        motion.begin(session, session.get(models.Shortform, shortform_id))
+        session.commit()
+    assert _states(shortform_id)[3] == "done"
+
+
+def test_old_program_never_gets_new_effects(client, program, claude, steady, after):
+    """앱이 먼저 새로워져도 예전 프로그램(엔진 3)에는 뒤 그림·새 효과를 맡기지 않는다."""
+    shortform_id = _make(client, 1)
+    after[1] = _after_file(shortform_id)
+    claude.recipes[1] = [OPEN, FLOW]
+    _start(client, shortform_id)
+    worker.process_motion()
+    assert "뒤 그림" not in claude.asked[0][1].split("[장면 1]")[1] and "- reveal:" not in claude.asked[0][1] and "- stream:" not in claude.asked[0][1]
+    assert _rows(shortform_id)[1].status == "plan" and "쓸 수 없어요" in _rows(shortform_id)[1].error
+    worker.process_motion()
+    job, _ = program.claim()
+    assert job["recipe"]["effects"][0]["type"] == "flow" and job["after"] is False
+
+
+def test_program_that_went_back_falls_to_the_front_picture(client, program, claude, steady, after):
+    program.beat("4")
+    shortform_id = _make(client, 1)
+    after[1] = _after_file(shortform_id)
+    claude.recipes[1] = [OPEN, FLOW]
+    _start(client, shortform_id)
+    worker.process_motion()
+    program.beat("3")
+    assert program.claim()[0] is None
+    assert (_rows(shortform_id)[1].status, _rows(shortform_id)[1].level) == ("plan", "front")
+
+
+def test_bad_reveal_steps_down_to_front_then_camera(client, program, claude, steady, after):
+    """드러남이 안 되면 앞 그림만으로 다시, 그래도 안 되면 카메라만. 편은 언제나 끝난다."""
+    program.beat("4")
+    shortform_id = _make(client, 1)
+    after[1] = _after_file(shortform_id)
+    claude.recipes[1] = [OPEN, FLOW]
+    claude.reviews[1] = [{"verdict": "drop", "score": 2, "problems": "겹쳐 보임", "drop": ["reveal", "stream"]},
+                         {"verdict": "fix", "score": 2, "problems": "샘", "recipe": STEAM}, {"verdict": "fix", "score": 1, "problems": "샘", "recipe": STEAM}]
+    _start(client, shortform_id)
+    worker.process_motion()
+    program.draw()
+    _pump(program, shortform_id)
+    row = _rows(shortform_id)[1]
+    assert (row.status, row.level) == ("done", "camera") and claude.count("plan") == 2
+    again = [text for kind, text in claude.asked if kind == "plan"][1]
+    assert "[장면 1의 뒤 그림" not in again and "- reveal:" not in again
+
+
+@pytest.mark.parametrize("trouble", ["raises", "size", "missing", "outside"])
+def test_unusable_after_picture_is_like_none(client, program, claude, steady, after, monkeypatch, trouble):
+    from app.shortform import assets
+    program.beat("4")
+    shortform_id = _make(client, 1)
+    after[1] = _after_file(shortform_id, size=(800, 1600)) if trouble == "size" else "nothing.png"
+    if trouble in ("raises", "outside"):
+        monkeypatch.setattr(assets, "after_picture", lambda *a: Path("/etc/hostname") if trouble == "outside" else 1 / 0)
+    _start(client, shortform_id)
+    assert _pump(program, shortform_id) is None and _states(shortform_id) == {1: "done"}
+    assert "|" not in _rows(shortform_id)[1].source_path
+
+
 # ---------- 지시문·검사기 ----------
+
+def _picture_bytes(color="gray", size=(900, 1600)) -> bytes:
+    buffer = io.BytesIO()
+    Image.new("RGB", size, color).save(buffer, "JPEG")
+    return buffer.getvalue()
+
+
+def test_after_picture_prompts():
+    """뒤 그림이 있으면 앞·뒤와 눈금까지 넉 장, 드러남의 차례와 본보기. 없으면 그 글이 나오지 않는다."""
+    image, inside = _picture_bytes(), _picture_bytes("yellow")
+    with_after = writer.PlanItem(1, "기름이 올라와요", 4.0, image, after=inside, reveal="cut shell, yellow oil")
+    without = writer.PlanItem(2, "비가 와요", 4.0, image, skip=frozenset({"reveal"}))
+    parts = writer.plan_parts([with_after, without])
+    assert [type(p) for p in parts] == [str, str, bytes, bytes, str, bytes, bytes, str, bytes, bytes, str]
+    assert "[뒤 그림이 있는 장면" in parts[0] and "45~65%" in parts[0] and '"stream"' in parts[0] and "yellow oil" in parts[1]
+    plain = writer.plan_parts([without])[0]
+    assert "[뒤 그림이 있는 장면" not in plain and "- reveal:" not in plain and "- stream:" in plain
+    for sample in writer.REVEAL_EXAMPLES:
+        assert recipes.check(sample["recipe"])[1:] == ([], [])
+        assert json.dumps(sample["recipe"], ensure_ascii=False, separators=(",", ":")) in parts[0]
+    assert writer.REVEAL_REVIEW not in parts[0]
+    review = writer.review_parts([writer.ReviewItem(1, "자막", 4.0, image, OPEN, _picture_bytes("navy", (2160, 3000)), after=inside)])
+    assert [type(p) for p in review] == [str, str, *[bytes] * 5, str, bytes, bytes, str]
+    assert writer.REVEAL_REVIEW in review[0]  # 25%까지 겉모습뿐인 것을 '거의 안 움직임'으로 되돌려 보내지 않게
+    for word in ("뭉개짐", "겹쳐 보임", "남은 선", "토막", "틈", "손"):
+        assert word in review[0]
+
+
+def test_samples_with_unusable_effects_are_left_out():
+    item = writer.PlanItem(1, "자막", 4.0, _picture_bytes(), skip=frozenset({"reveal", "stream"}))
+    guide = writer.plan_parts([item], {"good": [{"picture": "속 보이는 펌프", "recipe": OPEN}, {"picture": "도랑 견본", "recipe": FLOW}]})[0]
+    assert "도랑 견본" in guide and "속 보이는 펌프" not in guide
+
+
+def test_closeups_are_split_into_readable_pictures():
+    """확대한 칸은 줄이지 않고 2×2 두 장으로. 예전 프로그램의 여덟 칸은 지금처럼 한 장."""
+    sheet = Image.new("RGB", (2160, 3000), "navy")
+    for k, color in enumerate(("red", "green", "blue", "white", "black", "yellow", "purple", "orange")):
+        sheet.paste(color, (k % 4 * 540, 1920 + k // 4 * 540, k % 4 * 540 + 540, 2460 + k // 4 * 540))
+    buffer = io.BytesIO()
+    sheet.save(buffer, "JPEG", quality=95)
+    pictures = [Image.open(io.BytesIO(p)) for p in writer.split_sheet(buffer.getvalue())]
+    assert [p.size for p in pictures] == [(1600, 1422), (1080, 1080), (1080, 1080)]
+    assert pictures[1].getpixel((800, 200))[1] > 100 and pictures[1].getpixel((200, 800))[2] > 240  # 초록은 둘째, 파랑은 셋째
+    assert len(writer.split_sheet(_sheet())) == 1
+
+
+def test_asking_claude_by_hand(claude, tmp_path, capsys):
+    """앱 없이 그림 한 짝으로 레시피를 받고, 그린 시험 그림을 채점받는 명령(진짜 Claude로 확인할 때 쓴다)."""
+    for name, data in (("a.jpg", _picture_bytes()), ("b.jpg", _picture_bytes("yellow")), ("sheet.jpg", _sheet())):
+        (tmp_path / name).write_bytes(data)
+    claude.recipes[1] = OPEN
+    common = [str(tmp_path / "a.jpg"), "4", "기름이 올라와요", "--after", str(tmp_path / "b.jpg"), "--recipe", str(tmp_path / "r.json")]
+    assert writer.main(common) == 0
+    assert json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))["effects"][0]["type"] == "reveal" and "뒤 그림" in claude.asked[0][1]
+    assert writer.main([*common, "--sheet", str(tmp_path / "sheet.jpg")]) == 0
+    assert claude.asked[1][0] == "review" and '"ok"' in capsys.readouterr().out
+
+
+def test_unusable_effects_are_refused_then_dropped():
+    skip = frozenset({"reveal"})
+    with pytest.raises(recipes.RecipeError):
+        writer.clean(OPEN, skip=skip)
+    assert [e["type"] for e in writer.clean(OPEN, salvage=True, skip=skip)["effects"]] == ["stream"]
 
 def test_prompts_show_picture_and_grid_and_wrap_text():
     buffer = io.BytesIO()

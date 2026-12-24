@@ -112,3 +112,41 @@ def test_too_many_moves_keep_the_big_ones():
     assert [e["type"] for e in clean["effects"]] == ["rain", "move", "move", "lift"]
     assert [e["items"][0]["box"][2] for e in clean["effects"] if e["type"] == "move"] == [.3, .4]
     assert recipe.check(clean) == (clean, [], [])
+
+
+# ---- 속이 드러남·관 속 흐름(이슈 #141)
+OLD = {"version": 1, "camera": {"push": .1}, "effects": [{"type": "rain", "strength": .5}]}
+REVEAL = {"type": "reveal", "at": [.25, .45], "polygon": [[.2, .3], [.8, .3], [.8, .8]]}
+STREAM = {"type": "stream", "path": [[.5, .9, .1], [.5, .3, .1]], "fill_at": [.45, .65]}
+
+
+def test_raising_the_engine_keeps_old_hashes(monkeypatch):
+    """엔진만 올리면 새 효과가 없는 장면은 다시 만들지 않는다. LOOK을 올리면 모두 바뀐다."""
+    assert recipe.recipe_hash(EFFECTS["flow"]["recipe"]) == "1aa6ee3e20ff45e9"  # 엔진 3이 적어 둔 값
+    before = recipe.recipe_hash(OLD), recipe.recipe_hash({**OLD, "effects": [STREAM]})
+    monkeypatch.setattr(recipe, "ENGINE", "5")
+    assert (recipe.recipe_hash(OLD), recipe.recipe_hash({**OLD, "effects": [STREAM]})) == before
+    monkeypatch.setattr(recipe, "LOOK", "5")
+    assert recipe.recipe_hash(OLD) != before[0] and recipe.recipe_hash({**OLD, "effects": [STREAM]}) != before[1]
+
+
+def test_engine_number_covers_new_effects():
+    assert set(recipe.SINCE) <= set(recipe.EFFECTS) and max(recipe.SINCE.values()) <= int(recipe.ENGINE) and int(recipe.LOOK) <= int(recipe.ENGINE)
+    assert recipe.needs_engine(OLD) == 0 and recipe.needs_engine({**OLD, "effects": [REVEAL]}) == 4 and recipe.needs_engine(None) == 0
+
+
+def test_reveal_keeps_away_big_effects():
+    split = {"type": "split", "cuts": [.5]}
+    clean, problems, warnings = recipe.check({"version": 1, "effects": [split, REVEAL, STREAM]})
+    assert not problems and [e["type"] for e in clean["effects"]] == ["reveal", "stream"] and "split" in warnings[0]
+    clean = recipe.normalize({"version": 1, "effects": [{k: v for k, v in REVEAL.items() if k != "at"} | {"start": .1, "end": .4}]})
+    assert clean["effects"][0]["at"] == [.1, .4]
+    assert "at" in bad({"version": 1, "effects": [{**REVEAL, "at": [.4, .2]}]})
+    assert recipe.normalize({"version": 1, "effects": [{**REVEAL, "at": [.25, .3]}]})["effects"][0]["at"] == [.25, .3]
+    assert "fill_at" in bad({"version": 1, "effects": [{**STREAM, "fill_at": [.4, .42]}]})
+    assert "path" in bad({"version": 1, "effects": [{"type": "stream"}]})
+
+
+def test_guide_can_leave_out_effects():
+    guide = recipe.describe({"reveal"})
+    assert "- reveal:" not in guide and "- stream:" in guide

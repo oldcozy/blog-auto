@@ -63,6 +63,8 @@ class App:
                     return self.reply({"job": app.jobs.pop(0), "claim_token": "claim-1"} if app.jobs else {"job": None})
                 if path.startswith("source/"):
                     return self.reply(b"picture", kind="image/jpeg")
+                if path.startswith("after/"):
+                    return self.reply(b"inside", kind="image/jpeg")
                 return self.reply({"ok": True, "cancel": app.cancel})
             do_GET = do_POST = handle_any
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -123,6 +125,31 @@ def test_one_job_from_claim_to_result(app, agent, monkeypatch):
     assert first["protocol_version"] == 1 and first["state"] == "idle"
     assert not list((agent.dir / "work").iterdir())  # 임시 파일을 남기지 않는다
     assert agent.renderer == INFO["renderer"] and agent.step() is None
+
+
+def test_after_picture_is_fetched_only_when_asked(app, agent, monkeypatch):
+    """속이 드러나는 장면이면 뒤 그림도 받아 그리는 쪽에 넘기고, 끝나면 지운다. 예전 앱의 일에는 after가 없다."""
+    drawing(monkeypatch)
+    fake, seen = runner.draw, []
+
+    def draw(job, *args, **kwargs):
+        seen.append(Path(job["after_file"]).read_bytes() if job.get("after_file") else None)
+        return fake(job, *args, **kwargs)
+    monkeypatch.setattr(runner, "draw", draw)
+    app.jobs += [make_job(after=True, closeup=False), make_job(after=False), make_job()]
+    for _ in range(3):
+        agent.step()
+    assert seen == [b"inside", None, None] and app.paths("after/") == ["after/job-1"]
+    assert app.sent("after/")[1]["X-Claim-Token"] == "claim-1"
+    assert not list((agent.dir / "work").iterdir())
+
+
+def test_missing_after_picture_is_told(app, agent, monkeypatch):
+    drawing(monkeypatch)
+    app.jobs.append(make_job(after=True))
+    app.answers["after/"] = [422]
+    agent.step()
+    assert json.loads(app.sent("fail/")[2])["code"] == "source"
 
 
 def test_result_is_sent_again_when_app_restarts(app, agent, monkeypatch):

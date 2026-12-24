@@ -21,7 +21,9 @@ import math
 import re
 
 VERSION = 1
-ENGINE = "3"  # 같은 레시피의 그림이 눈에 띄게 달라지는 엔진 변경 때 올린다(해시가 바뀌어 다시 그린다)
+ENGINE = "4"  # 엔진 번호. 프로그램이 앱에 알리고, 앱은 이 번호로 새 효과(SINCE)를 맡겨도 되는지 본다
+LOOK = "3"  # 해시에 넣는 번호: 같은 레시피의 그림이 눈에 띄게 달라지는 변경 때만 ENGINE과 같게 올린다(그러면 예전 장면을 모두 다시 그린다)
+SINCE = {"reveal": 4, "stream": 4}  # 나중에 생긴 효과 → 처음 그릴 수 있는 엔진 번호
 MAX_EFFECTS = 8
 MAX_PATH = 40
 MAX_ITEMS = 16
@@ -125,11 +127,31 @@ EFFECTS = {
                  "items": other("items", "물체 1~16개(꼭). {\"box\":[x0,y0,x1,y1], \"dir\":1 또는 -1(path 거꾸로)}"),
                  "distance": num(0.05, 6, 1.0, "장면 동안 가는 거리(그 자리 path 너비의 배수)"),
                  "turn": other("bool", "길이 굽으면 물체도 돌림(위에서 본 그림만 true)", False)}},
+    "reveal": {"text": "**뒤 그림이 있는 장면에서만.** 빛줄기가 지나가며 겉(앞 그림)이 걷히고 속(뒤 그림)이 드러난 채 남는다. 한 장면에 하나. "
+                       "자리는 두 그림이 다른 곳을 넉넉히 감싸는 polygon(둘레는 엔진이 실제로 달라진 곳에 맞춰 다듬는다. 자리를 안 주면 달라진 곳 전부). "
+                       "손·얼굴처럼 바뀌면 안 되는 것은 behind로 뺀다. strength는 빛줄기의 세기",
+               "need": (), "area": ("polygon", "box"), "params": {
+                   "at": other("span", "드러나는 [시작, 끝] 시각(장면 비율, 기본 [0.25,0.45])", [0.25, 0.45]),
+                   "shape": {"kind": "enum", "options": ("wipe", "spread"), "default": "wipe",
+                             "text": "wipe=비스듬한 선으로 훑기, spread=한 점(from)에서 퍼지기"},
+                   "angle": num(-180, 180, 25, "선이 지나가는 방향(도, 0=왼→오, 90=위→아래)"),
+                   "from": other("point", "spread가 퍼지기 시작하는 점(없으면 자리 한가운데)"),
+                   "tint": rgb([1.0, 0.93, 0.8], "빛줄기 색")}},
+    "stream": {"text": "관·호스·전선·틈 속을 정해진 길로 흐르는 것(물·기름·바람·전기). path는 상류→하류, 너비는 관 안쪽 폭. "
+                       "color로 흐르는 것의 색만 고르면 관 벽은 가만히 있다. reveal로 드러난 속이면 뒤 그림에서 자리와 색을 읽는다(드러나기 전에는 안 보임). "
+                       "열린 땅 위의 물은 flow",
+               "need": ("path",), "area": AREA, "params": {
+                   "fill_at": other("span", "비어 있던 길이 차오르는 [시작, 끝] 시각(장면 비율. 없으면 처음부터 차서 흐름)"),
+                   "style": {"kind": "enum", "options": ("liquid", "air", "spark"), "default": "liquid",
+                             "text": "liquid=물·기름, air=바람·가스, spark=전기·신호(빛 알갱이)"},
+                   "tint": rgb([1.0, 0.95, 0.85], "빛나는 결·알갱이의 색(액체의 제 색은 그대로)"),
+                   "light": num(0, 1, 0.4, "빛의 세기(결의 반짝임, 차오르는 앞머리, 알갱이)")}},
     "focus": {"text": "초점이 한 곳에서 다른 곳으로 옮겨 감", "need": (), "area": (), "params": {
         "from": other("point", "처음 또렷한 점(꼭)"), "to": other("point", "나중에 또렷한 점(꼭)")}},
 }
 REQUIRED = {"drip": ("points",), "split": ("cuts",), "move": ("items",), "focus": ("from", "to")}
-ONCE = ("split", "focus")  # 한 장면에 한 번만
+ONCE = ("split", "focus", "reveal")  # 한 장면에 한 번만
+NOT_WITH_REVEAL = ("split", "move", "lift")  # 앞 그림을 오리거나 벌리는 효과: 드러난 속과 어긋나고 사건이 겹친다
 SPRITE_MAX = 3  # move + lift 효과 수
 
 CAMERA = {
@@ -306,6 +328,14 @@ class _Check:
             out.append({"box": box, "dir": -1 if item.get("dir") in (-1, -1.0) else 1})
         return out
 
+    def span(self, where, value):
+        """[시작, 끝] 시각(장면 비율)."""
+        out = self.point(where, value)
+        if out is not None and out[1] - out[0] < 0.0499:  # 0.30-0.25는 0.05보다 조금 작게 나온다
+            self.bad(where, "[시작, 끝]이고 끝이 0.05 이상 커야 해요")
+            return None
+        return out
+
     def param(self, where, spec, value):
         kind = spec["kind"]
         if kind == "num":
@@ -330,7 +360,7 @@ class _Check:
             return self.point(where, value, -0.3, 0.3)
         if kind == "points":
             return self.points(where, value, 1, MAX_POINTS)
-        return getattr(self, kind)(where, value)  # box · cuts · items
+        return getattr(self, kind)(where, value)  # box · cuts · items · span
 
     def effect(self, index, src):
         where = f"effects[{index}]"
@@ -344,6 +374,10 @@ class _Check:
             return None
         where += f"({kind})"
         before = len(self.problems)
+        if kind == "reveal":  # 드러난 뒤에는 끝까지 남는다. start·end로 적었으면 드러나는 때로 읽는다
+            if src.get("at") is None and _is_num(src.get("start")) and _is_num(src.get("end")) and (src["start"], src["end"]) != (0, 1):
+                src = {**src, "at": [src["start"], src["end"]]}
+            src = {k: v for k, v in src.items() if k not in ("start", "end")}
         out = {"type": kind}
         for key, rule in {**COMMON, **spec["params"]}.items():
             value = self.param(f"{where}.{key}", rule, src.get(key))
@@ -503,6 +537,9 @@ def check(recipe):
     for kind in ONCE:
         if kinds.count(kind) > 1:
             c.bad("effects", f"{kind}는 한 장면에 하나만 돼요")
+    if "reveal" in kinds and any(kind in NOT_WITH_REVEAL for kind in kinds):
+        c.warnings.append(f"reveal과 함께 쓸 수 없는 효과를 뺐어요({', '.join(k for k in NOT_WITH_REVEAL if k in kinds)})")
+        out["effects"] = [e for e in out["effects"] if e["type"] not in NOT_WITH_REVEAL]
     lifted = [e for e in out["effects"] if e["type"] in ("move", "lift")]
     if len(lifted) > SPRITE_MAX:
         # 버리지 않고 큰 물체부터 남긴다. 한 효과 때문에 레시피를 통째로 다시 쓰게 하지 않는다
@@ -532,10 +569,16 @@ def normalize(recipe):
     return clean
 
 
+def needs_engine(recipe):
+    """이 레시피를 그릴 수 있는 가장 낮은 엔진 번호. 처음부터 있던 효과뿐이면 0."""
+    effects = (recipe or {}).get("effects") or []
+    return max((SINCE.get(e.get("type"), 0) for e in effects if isinstance(e, dict)), default=0)
+
+
 def recipe_hash(recipe):
-    """정리한 레시피의 해시(16자). note는 그림에 영향이 없어 뺀다."""
+    """정리한 레시피의 해시(16자). note는 그림에 영향이 없어 뺀다. 새 효과가 없는 레시피는 엔진이 올라가도 해시가 그대로다."""
     clean = {k: v for k, v in normalize(recipe).items() if k != "note"}
-    text = json.dumps([ENGINE, clean], sort_keys=True, ensure_ascii=True, separators=(",", ":"))
+    text = json.dumps([str(max(int(LOOK), needs_engine(clean))), clean], sort_keys=True, ensure_ascii=True, separators=(",", ":"))
     return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
@@ -567,8 +610,8 @@ def _hint(rule):
     return ""
 
 
-def describe():
-    """Claude 지시문에 넣을 레시피 설명. 위 표에서 만든다."""
+def describe(skip=()):
+    """Claude 지시문에 넣을 레시피 설명. 위 표에서 만든다. skip은 이번에 쓸 수 없어 알려 주지 않을 효과."""
     def line(name, rule):
         hint = _hint(rule)
         return f"{name}({rule['text']}{'; ' + hint if hint else ''})"
@@ -584,6 +627,8 @@ def describe():
             "모든 효과 공통: " + ", ".join(line(k, r) for k, r in COMMON.items()),
             f"effects(최대 {MAX_EFFECTS}개. move와 lift는 합쳐서 {SPRITE_MAX}개까지이고 넘으면 작은 것부터 빠진다):"]
     for name, spec in EFFECTS.items():
+        if name in skip:
+            continue
         area = "/".join(spec["area"])
         rows.append(f"- {name}: {spec['text']}." + (f" 자리: {area}{'' if spec['need'] else '(없어도 됨)'}." if area else "")
                     + (" 값: " + ", ".join(line(k, r) for k, r in spec["params"].items()) if spec["params"] else ""))
