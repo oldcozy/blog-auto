@@ -80,6 +80,7 @@ class SceneInput:
     tall: bool = True  # 세로 영상(꽉 채움). 가로 영상은 흐린 배경 위에 통째로
     chunks: tuple | None = None  # 목소리에 맞춘 자막 덩어리 ((시작, 끝, 글자), ...). 없으면 읽는 속도로
     ramp: bool = False  # 속도 변화(느리게 → 빠르게, 편집 효과). 영상 장면이고 현장 소리를 쓰지 않을 때만
+    retime: tuple = ()  # 올린 조각을 장면 길이에 맞춘 매듭 ((원본 초, 화면 초), ...). 숏폼만 쓴다(shortform/clip_fit.py). 비면 원래 속도
     accent: tuple | None = None  # 강조 글자(==낱말==) 색 RGBA. 숏폼만 장면마다 정한다(없으면 자막 모양의 색)
 
     @property
@@ -176,7 +177,7 @@ def source_args(job: "SceneJob") -> list[str]:
     """장면 그림 입력(0번). 사진은 한 장, 영상은 시작 위치부터 장면 길이만큼만 읽는다."""
     if not job.scene.video:
         return ["-i", str(job.photo)]
-    need = job.scene.seconds * (RAMP_INPUT if job.scene.ramp else 1.0)
+    need = job.scene.retime[-1][0] if job.scene.retime else job.scene.seconds * (RAMP_INPUT if job.scene.ramp else 1.0)
     return ["-ss", f"{job.scene.video_start:.3f}", "-t", f"{need + 0.5:.3f}", "-i", str(job.photo)]
 
 
@@ -192,12 +193,26 @@ def ramp_filter(seconds: float) -> str:
             f"{a:.3f}/{RAMP_SLOW}+(T-STARTT-{a:.3f})/{RAMP_FAST})/TB',")
 
 
-def video_chain(frames: int, width: int, height: int, fill: bool, ramp: bool = False) -> str:
+def retime_filter(knots: tuple) -> str:
+    """원본 시각 → 화면 시각을 매듭 사이마다 곧게 잇는다. 화면 시각이 같은 두 매듭 사이(덜어 낸 구간)의 화면은 버린다.
+    먼저 30fps로 솎아 빨리 돌리는 조각도 크기 바꾸기는 장면 장수만큼만 한다."""
+    pairs = [(a, b) for a, b in zip(knots, knots[1:]) if b[0] > a[0]]
+    gone = "+".join(f"gt(t,{a[0]:.5f})*lt(t,{b[0]:.5f})" for a, b in pairs if b[1] <= a[1])
+    moving = [(a, b) for a, b in pairs if b[1] > a[1]]
+    lines = [f"{a[1]:.5f}+(T-{a[0]:.5f})*{(b[1] - a[1]) / (b[0] - a[0]):.7f}" for a, b in moving]
+    expr = lines[-1]
+    for (_, b), line in zip(reversed(moving[:-1]), reversed(lines[:-1])):
+        expr = f"if(lte(T,{b[0]:.5f}),{line},{expr})"
+    drop = f"select='not({gone})'," if gone else ""
+    return f"settb=AVTB,setpts=PTS-STARTPTS,{drop}setpts='({expr})/TB',fps={FPS}:eof_action=pass,"  # pass: 끝에 겹친 마지막 화면을 버리지 않게
+
+
+def video_chain(frames: int, width: int, height: int, fill: bool, ramp: bool = False, retime: tuple = ()) -> str:
     """[0:v](영상) 뒤에 붙일 필터: width×height로 맞추고 30fps, 모자라면 마지막 프레임을 멈춰 채운다.
     fill이면 가운데를 잘라 꽉 채우고, 아니면 흐린 배경 위에 통째로(가로 영상)."""
     pad = f"tpad=stop_mode=clone:stop_duration={frames / FPS + 1:.2f}"
     tail = f"fps={FPS},setsar=1,format=yuv420p,{pad},trim=end_frame={frames},setpts=PTS-STARTPTS"
-    head = ramp_filter(frames / FPS) if ramp else ""
+    head = retime_filter(retime) if retime else ramp_filter(frames / FPS) if ramp else ""
     if fill:
         return (f"{head}scale={width}:{height}:force_original_aspect_ratio=increase:flags=bicubic,"
                 f"crop={width}:{height},{tail}")
@@ -216,7 +231,7 @@ def source_filter(job: "SceneJob", frames: int, motion: tuple[str, str, str]) ->
     """[0:v] → [p](1080×1920, frames장). 사진은 photo_filter(확대·훑기), 영상은 video_chain."""
     if not job.scene.video:
         return photo_filter(job.photo, job.index, frames, motion)
-    return f"[0:v]{video_chain(frames, WIDTH, HEIGHT, job.scene.tall, job.scene.ramp)}[p]"
+    return f"[0:v]{video_chain(frames, WIDTH, HEIGHT, job.scene.tall, job.scene.ramp, job.scene.retime)}[p]"
 
 
 # ---------- 자막 ----------

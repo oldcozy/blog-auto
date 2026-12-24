@@ -266,6 +266,9 @@ def test_changing_picture_in_final_review_goes_back_and_keeps_old_video(client, 
     오류를 비운다. 만든 영상은 새 영상이 나올 때까지 예전 영상으로 둔다(이슈 #75 [메인] PR #82 검토 3번, #145)."""
     sf = _voice_wait(client)
     _set(sf["id"], voice_path="shortforms/x/voice.m4a")
+    video = Path(get_settings().upload_dir) / "shortforms/x/video.mp4"
+    video.parent.mkdir(parents=True, exist_ok=True)
+    video.write_bytes(b"mp4")
     monkeypatch.setattr(jobs, "render_video", lambda data: ("shortforms/x/video.mp4", 30.0))
     for action in ("upload", "card", "remove"):
         sf = _act(client, _get(client, sf["id"]), "render")
@@ -330,7 +333,7 @@ def test_upload_video_reads_seconds_and_resolution(client, tmp_path, monkeypatch
     assert asset["kind"] == models.SF_ASSET_UPLOAD_VIDEO and abs(asset["seconds"] - 2.0) < 0.2
     assert (asset["width"], asset["height"]) == (1080, 1920) and asset["quality_warnings"] == []
     plan = _visual(sf, 2)["video_plan"]
-    assert plan["scene_seconds"] == 4.0 and abs(plan["freeze_seconds"] - 2.0) < 0.2 and plan["trimmed_seconds"] == 0
+    assert plan["scene_seconds"] == 4.0 and abs(plan["freeze_seconds"] - (4.0 - 2.0 / 0.85)) < 0.2 and plan["trimmed_seconds"] == 0
     assert any("멈춰" in w for w in _visual(sf, 2)["quality_warnings"])
     assert sf["missing_pictures"] == [3]
 
@@ -341,7 +344,7 @@ def test_upload_video_reads_seconds_and_resolution(client, tmp_path, monkeypatch
     assert (asset["width"], asset["height"]) == (320, 180) and abs(asset["seconds"] - 6.0) < 0.3
     assert any("세로" in w for w in asset["quality_warnings"]) and any("흐릴" in w for w in asset["quality_warnings"])
     plan = _visual(sf, 3)["video_plan"]
-    assert plan["take_seconds"] == 4.0 and plan["freeze_seconds"] == 0 and plan["trimmed_seconds"] > 1.5
+    assert plan["take_seconds"] == 5.0 and plan["freeze_seconds"] == 0 and plan["trimmed_seconds"] > 0.7  # 1.25배까지
     assert not any("멈춰" in w for w in _visual(sf, 3)["quality_warnings"])
     assert sf["missing_pictures"] == []
 
@@ -386,14 +389,14 @@ def test_video_without_frames_or_too_long_is_rejected(client, tmp_path, monkeypa
 
 def test_plan_video_freeze_and_trim():
     short = assets.plan_video(2.5, 4.0)
-    assert (short.take_seconds, short.freeze_seconds, short.trimmed_seconds) == (2.5, 1.5, 0.0)
-    assert assets.plan_warnings(short)
+    assert (short.speed, short.take_seconds, short.freeze_seconds, short.trimmed_seconds) == (0.85, 2.5, pytest.approx(1.059), 0.0)
+    assert "멈춰요" in assets.plan_warnings(short, 2)[0]
     long = assets.plan_video(8.0, 4.0)
-    assert (long.take_seconds, long.freeze_seconds, long.trimmed_seconds) == (4.0, 0.0, 4.0)
-    assert assets.plan_warnings(long) == []
+    assert (long.speed, long.take_seconds, long.freeze_seconds, long.trimmed_seconds) == (1.25, 5.0, 0.0, 3.0)
+    assert "장면 2" in assets.plan_warnings(long, 2)[0] and "잘려요" in assets.plan_warnings(long, 2)[0]
     exact = assets.plan_video(4.0, 4.0)
     assert (exact.freeze_seconds, exact.trimmed_seconds) == (0.0, 0.0)
-    assert assets.plan_warnings(assets.plan_video(3.5, 4.0)) == []  # 0.5초 멈춤은 알리지 않는다
+    assert assets.plan_warnings(assets.plan_video(3.5, 4.0), 2) == []  # 속도로 다 맞으면 알리지 않는다
 
 
 def test_quality_warnings_rules():

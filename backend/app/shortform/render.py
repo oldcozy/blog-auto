@@ -1,8 +1,8 @@
 """숏폼 영상 만들기(이슈 #5, docs/tasks/shortform-design.md 3-2): 숏폼 장면 → clips.render.SceneInput → clips.render.render().
 
 렌더러(app/clips/render.py)는 고치지 않고 함수로 부른다. 스타일은 숏폼 해설형 `explain`(app/clips/style_explain.py).
-- 장면 그림: 올린 영상 조각(upload_video)은 video=True·duration=seconds → 기존 video_chain(처음부터 장면 길이만큼, 모자라면
-  마지막 프레임 멈춤). H.264가 아니거나 HDR이거나 1080 넘는 해상도면 먼저 clips.media.convert(클립과 같은 방식)로 작업 폴더에
+- 장면 그림: 올린 영상 조각(upload_video)은 video=True·duration=seconds → 기존 video_chain. 장면과 길이가 다르면
+  clip_fit.py가 속도를 바꿔 처음부터 끝까지 보이게 맞춘다(이슈 #149, 남는 것만 끝을 자르거나 마지막 화면에서 멈춤). H.264가 아니거나 HDR이거나 1080 넘는 해상도면 먼저 clips.media.convert(클립과 같은 방식)로 작업 폴더에
   바꿔 쓴다(원본은 그대로). 올린 그림(upload)·AI 그림(gen_image)은 확대·이동. 글자 카드(card)는 #82가 그린 카드 그림
   (visual.path)을 작업 폴더에 복사해 쓰고(사용자가 고친 문구), 그림이 없을 때만 여기서 그린다. 카드는 확대·컷 없이
 - 장면 길이·자막 시간(기준 하나, 이슈 #77 [메인] 6): 목소리가 있으면 장면 경계는 shortform.voice.timing(sf.scenes, voice_words,
@@ -59,7 +59,7 @@ from app.clips import style_explain
 from app.clips import voice as clip_voice
 from app.config import get_settings
 from app import drawing
-from app.shortform import accent, cards, glyphs, jobs, sound, soundtrack
+from app.shortform import accent, cards, clip_fit, glyphs, jobs, sound, soundtrack
 from app.shortform import limits as sf_limits
 from app.shortform import voice as sf_voice
 
@@ -194,10 +194,23 @@ def _scene_no(scene: dict, index: int) -> int:
     return int(scene.get("n") or index)
 
 
+def clip_cues(data: jobs.RenderJob, seconds: list[float], voice_seconds: float) -> list[float | None]:
+    """장면마다 강조 낱말이 말해지는 때(장면 안 초). 목소리가 없거나 낱말 시각을 모르면 None."""
+    if not data.voice_path or not any(visual.is_video for visual in data.visuals.values()):
+        return [None] * len(data.scenes)
+    starts, frames = [], 0
+    for length in seconds:
+        starts.append(frames / clip_render.FPS)
+        frames += clip_render.scene_frames(length)
+    return clip_fit.cue_times(data.scenes, data.voice_words, voice_seconds, starts)
+
+
 def scene_inputs(data: jobs.RenderJob, workdir: Path, voice_seconds: float) -> list[clip_render.SceneInput]:
     seconds, chunks = timing(data, voice_seconds)
     workdir.mkdir(parents=True, exist_ok=True)  # 글자 카드를 그릴 곳(render도 만들지만 그 전에 쓴다)
     result = []
+    cues = clip_cues(data, seconds, voice_seconds)
+    data.fits.clear()
     for index, scene in enumerate(data.scenes, start=1):
         n = _scene_no(scene, index)
         visual = data.visuals.get(n)
@@ -228,9 +241,17 @@ def scene_inputs(data: jobs.RenderJob, workdir: Path, voice_seconds: float) -> l
             if needs_convert(info):
                 path, info = convert_clip(path, workdir, n, data.shortform_id)
             duration = float(visual.seconds or 0) or info.seconds
+            log = {"job_id": f"shortform-{data.shortform_id}", "stage": "shortform_render"}
+            if n in data.unfitted:
+                fitted = clip_fit.plain(path, duration, seconds[index - 1])
+            else:
+                fitted = clip_fit.of_clip(path, duration, seconds[index - 1], cues[index - 1], log)  # 늘 올린 원본에서 새로(이슈 #149)
+            data.fits[n] = fitted
+            if fitted.knots:
+                logger.info(f"shortform clip {n} fitted {duration:.2f}s to {seconds[index - 1]:.2f}s: {fitted.as_dict()}", extra=log)
             # 원래 소리는 쓰지 않는다(audio=False): 목소리·음악만
             result.append(clip_render.SceneInput(photo=path, video=True, duration=duration, audio=False,
-                                                 tall=clip_render.is_tall(info.width, info.height), **common))
+                                                 tall=clip_render.is_tall(info.width, info.height), retime=fitted.knots, **common))
         else:
             result.append(clip_render.SceneInput(photo=path, **common))
     return result
@@ -274,6 +295,17 @@ def drop_motion(data: jobs.RenderJob, workdir: Path) -> list[int]:
         file.unlink(missing_ok=True)  # scene_inputs가 다시 그린다
     (workdir / "scenes.txt").unlink(missing_ok=True)  # 다음 실패의 장면 순번을 다시 가릴 수 있게(last_segment)
     return gone
+
+
+def drop_fit(exc: Exception, data: jobs.RenderJob, workdir: Path) -> int | None:
+    """장면에 맞춘 영상 조각을 만들다 실패했으면 그 장면 번호: 다음엔 맞추지 않고 넣는다(영상은 언제나 완성, #145). 다른 까닭이면 None.
+    ffmpeg는 식이 너무 길 때도 메모리 부족이라고 말하므로 시간 초과만 가린다."""
+    index = style_explain.last_segment(workdir, marked=False)
+    n = _scene_no(data.scenes[index], index + 1) if index is not None and 0 <= index < len(data.scenes) else None
+    if "ffmpeg 오류" not in str(exc) or n not in data.fits or not data.fits[n].knots:
+        return None
+    data.unfitted.add(n)
+    return n
 
 
 def card_input(scene: dict, visual, workdir: Path, n: int) -> Path:
@@ -525,6 +557,12 @@ def render_job(data: jobs.RenderJob) -> Rendered:
                 result = clip_render.render(inputs, None, part, workdir, look(), sound="music", voice=voice)
                 break
             except clip_render.RenderError as exc:
+                unfit = drop_fit(exc, data, workdir)
+                if unfit is not None:
+                    part.unlink(missing_ok=True)
+                    logger.warning(f"shortform render failed with the fitted clip of scene {unfit}, retrying as it was: {exc}", extra=log)
+                    inputs = scene_inputs(data, workdir, voice_seconds)
+                    continue
                 index = marks_failure(exc, workdir, written) if retries < MARK_RETRIES else None
                 if index is None and data.motions and motion_retries < 2:  # 움직임 때문일 수 있다: 빼고 다시(영상은 언제나 완성)
                     # 시간 초과·메모리 부족은 장면을 가려 봐야 소용없다: 한 번에 모두 빼고 한 번만 다시(워커를 오래 잡지 않게)
