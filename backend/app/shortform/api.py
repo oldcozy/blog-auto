@@ -29,7 +29,7 @@ from app.config import get_settings
 from app.db import get_session
 from app.routes_common import _check_not_stale, _scope_filter, logger
 from app.schemas import OwnerOut
-from app.shortform import accent, assets, budget, cards, description, jobs, limits, look, motion, narration, providers, review, states, voice
+from app.shortform import accent, assets, budget, cards, description, jobs, limits, look, motion, narration, providers, review, rewrite, states, voice
 
 router = APIRouter(prefix="/api")
 
@@ -187,6 +187,8 @@ class ShortformOut(BaseModel):
     # 목소리 먼저(12-23 #122, 한 편 보기에서 주인에게만): narration.view
     narration: dict | None = None
     motion: dict | None = None  # 그림 움직임(이슈 #128, 한 편 보기에만): motion.view
+    rewriting: bool = False  # [대본만 다시 쓰기] 중(#142). scenes·research는 아직 예전 대본
+    previous_script: dict | None = None  # 되돌릴 수 있는 이전 대본 {first, scenes, at}(rewrite.previous_view)
 
 
 class UsageOut(BaseModel):
@@ -221,7 +223,7 @@ def shortform_out(sf: models.Shortform, user: models.User, muse_voice: dict | No
         working=sf.status in states.QUEUED or sf.status in states.WORKING, error=sf.error, seed=sf.seed,
         candidates=list(sf.candidates or []), topic=sf.topic, title=sf.title, angle=sf.angle,
         target_seconds=sf.target_seconds, research=dict(sf.research or {}), scenes=accent.with_accents(sf.scenes), accents=accent.palette_out(),
-        options=dict(sf.options or {}), assets=[_asset_out(sf, a) for a in sf.assets],
+        options={k: v for k, v in (sf.options or {}).items() if k not in rewrite.PRIVATE_KEYS}, assets=[_asset_out(sf, a) for a in sf.assets],
         picture_look=look.view(sf), visual_style=assets.style_of(sf), visuals=[SceneVisualOut(**v) for v in assets.scene_visuals(sf)],
         missing_pictures=jobs.missing_pictures(sf) if sf.scenes else [],
         script_blockers=review.script_blockers(sf) if sf.status == models.SF_SCRIPT_REVIEW else [],
@@ -231,7 +233,7 @@ def shortform_out(sf: models.Shortform, user: models.User, muse_voice: dict | No
         cost_estimate_krw=sf.cost_estimate_krw, cost_usd=sf.cost_usd,
         owner=OwnerOut(id=owner.id, display_name=owner.display_name) if owner else None, can_edit=mine,
         created_at=sf.created_at, updated_at=sf.updated_at, muse_voice=muse_voice, narration=narration_view,
-        motion=motion_view,
+        motion=motion_view, rewriting=bool(rewrite.marker(sf)), previous_script=rewrite.previous_view(sf),
     )
 
 
@@ -399,6 +401,7 @@ def approve_topic(shortform_id: int, data: TopicApprove, session: Session = Depe
     angle = data.angle or str(picked.get("angle") or "")
     if not topic or not title:
         raise HTTPException(422, "주제와 제목을 적어 주세요")
+    stale = rewrite.drop_previous(sf) if topic != sf.topic else []  # 다른 주제의 이전 대본으로는 되돌리지 않는다(#142)
     if topic != sf.topic:
         look.forget_choice(sf)
     sf.topic, sf.title, sf.angle = topic, title, angle if angle in ("myth", "fact", "why", "how") else ""
@@ -407,7 +410,7 @@ def approve_topic(shortform_id: int, data: TopicApprove, session: Session = Depe
     except states.StateError as exc:
         raise HTTPException(409, str(exc))
     sf.error = ""
-    return _commit(session, sf, user, "topic_approved")
+    return _commit_files(session, sf, user, "topic_approved", stale)
 
 
 # ---------- 대본·사실(승인 ②) ----------
@@ -422,6 +425,41 @@ def request_research(shortform_id: int, data: Action, session: Session = Depends
     _move(sf, models.SF_RESEARCH_QUEUED)
     sf.error = ""
     return _commit(session, sf, user, "research_again")
+
+
+class RewriteRequest(Action):
+    """[대본만 다시 쓰기]. hook은 후보 가운데 하나나 직접 적은 첫마디(비우면 첫마디 후보부터 다시). 길이는 rewrite.start가 본다(넘으면 422)."""
+    hook: str = Field(default="", max_length=limits.TEXT_MAX * 3)
+
+
+@router.post("/shortforms/{shortform_id}/rewrite", response_model=ShortformOut)
+def rewrite_script(shortform_id: int, data: RewriteRequest, session: Session = Depends(get_session),
+                   user: models.User = Depends(current_user)) -> ShortformOut:
+    """[대본만 다시 쓰기](#142, 0원): 찾아 둔 사실은 그대로 두고 대본 쓰기 → 사실 확인만 다시. 대본 확인·그림·목소리 고르기·영상 확인에서.
+    새 대본이 다 될 때까지 아무것도 지우지 않는다. 완성·그만둔 편, 하는 중, 사실이 없는 편은 409."""
+    sf = _for_action(shortform_id, data, session, user)
+    _review_call(lambda: rewrite.start(sf, data.hook))
+    return _commit(session, sf, user, "script_rewrite")
+
+
+@router.post("/shortforms/{shortform_id}/rewrite/stop", response_model=ShortformOut)
+def stop_rewrite(shortform_id: int, session: Session = Depends(get_session),
+                 user: models.User = Depends(current_user)) -> ShortformOut:
+    """[다시 쓰기 그만두기]: 시작한 단계로 그대로 돌아간다(워커가 쓰던 결과는 버린다). 다시 쓰는 중이 아니면 409.
+    워커가 걸음마다 시각을 바꾸므로 base_updated_at은 보지 않는다."""
+    sf = _get(shortform_id, session, user)
+    _review_call(lambda: rewrite.stop(session, sf))
+    return _commit(session, sf, user, "script_rewrite_stopped")
+
+
+@router.post("/shortforms/{shortform_id}/previous-script", response_model=ShortformOut)
+def restore_previous_script(shortform_id: int, data: Action, session: Session = Depends(get_session),
+                            user: models.User = Depends(current_user)) -> ShortformOut:
+    """[이전 대본으로 되돌리기](#142): 다시 쓰기 전 대본과 지금 대본을 맞바꾸고 대본 확인으로(승인 ②·③ 풀림). 함께 치워 둔 그림·목소리도
+    돌아온다. 이전 대본이 없거나 완성·그만둔 편, 하는 중이면 409."""
+    sf = _for_action(shortform_id, data, session, user)
+    _review_call(lambda: rewrite.revert(session, sf))
+    return _commit(session, sf, user, "script_reverted")
 
 
 @router.post("/shortforms/{shortform_id}/approve-script", response_model=ShortformOut)
@@ -584,7 +622,9 @@ VOICE_BUSY = (models.SF_VOICE_QUEUED, models.SF_VOICE_WORKING, models.SF_RENDER_
 
 
 def _voice_editable(sf: models.Shortform) -> None:
-    """목소리를 바꿀 수 있는 상태인지. 맞추는 중·영상 만드는 중·끝난 편은 409."""
+    """목소리를 바꿀 수 있는 상태인지. 맞추는 중·영상 만드는 중·대본을 다시 쓰는 중(#142)·끝난 편은 409."""
+    if rewrite.marker(sf):
+        raise HTTPException(409, "대본을 다시 쓰는 중에는 목소리를 바꿀 수 없어요. 끝나거나 그만둔 뒤 바꿔 주세요")
     if sf.status in VOICE_BUSY:
         raise HTTPException(409, f"지금 상태({states.label(sf.status)})에서는 목소리를 바꿀 수 없어요. 끝난 뒤 바꿔 주세요")
     if sf.status in (models.SF_APPROVED, models.SF_CANCELLED):
@@ -760,6 +800,7 @@ def go_back(shortform_id: int, data: BackRequest, session: Session = Depends(get
         states.back(sf, data.to)  # 완성·그만둔 편은 409(#84)
     except states.StateError as exc:
         raise HTTPException(409, str(exc))
+    rewrite.forget(sf)  # 대본을 다시 쓰다가 주제로 돌아가면 그 결과는 버린다(#142)
     _drop_pending_assets(sf)
     sf.error = ""
     stale, fresh = narration.reuse(session, sf)

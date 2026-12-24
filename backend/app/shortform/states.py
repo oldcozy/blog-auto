@@ -61,15 +61,15 @@ FORWARD: dict[str, tuple[str, ...]] = {
     S.SF_SCRIPTING: (S.SF_CHECK_QUEUED, S.SF_SCRIPT_QUEUED),
     S.SF_CHECK_QUEUED: (S.SF_CHECKING,),
     S.SF_CHECKING: (S.SF_SCRIPT_REVIEW, S.SF_CHECK_QUEUED),
-    S.SF_SCRIPT_REVIEW: (S.SF_ASSETS_QUEUED, S.SF_RESEARCH_QUEUED),  # 승인 ② / 다시 조사
+    S.SF_SCRIPT_REVIEW: (S.SF_ASSETS_QUEUED, S.SF_RESEARCH_QUEUED, S.SF_SCRIPT_QUEUED),  # 승인 ② / 다시 조사 / 대본만 다시 쓰기(#142)
     S.SF_ASSETS_QUEUED: (S.SF_ASSETS_WORKING,),
     S.SF_ASSETS_WORKING: (S.SF_ASSETS_QUEUED, S.SF_VOICE_WAIT),
-    S.SF_VOICE_WAIT: (S.SF_VOICE_QUEUED, S.SF_ASSETS_QUEUED),  # [영상 만들기] / 다시 그리기(이슈 #3)
+    S.SF_VOICE_WAIT: (S.SF_VOICE_QUEUED, S.SF_ASSETS_QUEUED, S.SF_SCRIPT_QUEUED),  # [영상 만들기] / 다시 그리기(이슈 #3) / 대본만 다시 쓰기
     S.SF_VOICE_QUEUED: (S.SF_VOICE_WORKING,),
     S.SF_VOICE_WORKING: (S.SF_RENDER_QUEUED, S.SF_VOICE_QUEUED),
     S.SF_RENDER_QUEUED: (S.SF_RENDERING,),
     S.SF_RENDERING: (S.SF_FINAL_REVIEW, S.SF_RENDER_QUEUED),
-    S.SF_FINAL_REVIEW: (S.SF_APPROVED, S.SF_RENDER_QUEUED),  # 승인 ③ / [움직임 다시]·[움직임 빼기](목소리는 그대로, 이슈 #128)
+    S.SF_FINAL_REVIEW: (S.SF_APPROVED, S.SF_RENDER_QUEUED, S.SF_SCRIPT_QUEUED),  # 승인 ③ / [움직임 다시]·[움직임 빼기](목소리는 그대로, 이슈 #128) / 대본만 다시 쓰기
     S.SF_APPROVED: (),
     S.SF_CANCELLED: (),
 }
@@ -158,6 +158,14 @@ def gate_reason(sf: models.Shortform, new: str) -> str:
     if new == S.SF_APPROVED and sf.final_approved_at is None:
         return "영상을 먼저 확인해 주세요"
     return ""
+
+
+def restore(sf: models.Shortform, to: str) -> None:
+    """[대본만 다시 쓰기](#142)가 실패했거나 그만둠: 시작한 사람 단계로 승인까지 그대로 돌아간다(예전 대본·그림·목소리·영상이 그대로 있다).
+    FAIL_BACK대로 주제로 가면 멀쩡한 것을 두고 조사부터 다시 해야 한다. 보통 앞으로 가는 길이 아니라 FORWARD에 넣지 않는다."""
+    if to not in HUMAN or not sf.scenes or gate_reason(sf, to):
+        to = S.SF_SCRIPT_REVIEW if sf.scenes else S.SF_TOPIC_WAIT  # 여기까지 오지 않는다(시작할 때 승인·대본을 봤다)
+    sf.status = to
 
 
 def _clear_approvals(sf: models.Shortform, human: str) -> None:
