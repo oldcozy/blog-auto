@@ -38,7 +38,7 @@ def test_neighbors_with_same_shot_or_setting_are_problems():
 def test_too_few_kinds_bad_opener_and_missing_fields():
     few = _visuals(("macro", "a"), ("wide", "b"), ("macro", "c"), ("wide", "d"), ("macro", "e"))
     assert any("2가지(최소 4가지)" in p for p in writer.shot_problems(few))
-    opener = _visuals(("wide", "a"), ("macro", "b"), ("aerial", "c"), ("scale", "d"))
+    opener = _visuals(("process", "a"), ("macro", "b"), ("aerial", "c"), ("cutaway", "d"))
     assert any("첫 그림 장면" in p for p in writer.shot_problems(opener))
     missing = _visuals(("aerial", "a"), ("closeup", "b"), ("", ""), ("scale", "d"))
     problems = writer.shot_problems(missing)
@@ -47,7 +47,29 @@ def test_too_few_kinds_bad_opener_and_missing_fields():
     assert writer.shot_problems(_visuals(("aerial", "a"), ("macro", "b"), ("wide", "c"))) == []
 
 
+def test_wide_scenes_and_close_runs():
+    """이슈 #142: 넓은 장면 두 개 이상, 넓은 것끼리 이웃하지 않고, 가까운 장면은 네 번까지."""
+    def problems(*shots):
+        return [p for p in writer.shot_problems(_visuals(*((s, f"s{i}") for i, s in enumerate(shots)))) if "넓은" in p or "가까운" in p]
+    assert problems("aerial", "macro", "cutaway", "process", "macro", "wide", "front", "macro", "cutaway", "aerial") == []
+    close = problems("macro", "cutaway", "macro", "front", "macro", "process", "archive", "macro")
+    assert any("넓은 장면(aerial·wide·scale)이 0개(2개 이상)" in p for p in close) and any("장면 1~5에 가까운 장면이 5번" in p for p in close)
+    assert any("장면 1과 2이 둘 다 넓은" in p for p in problems("aerial", "wide", "macro", "cutaway"))
+    assert "넓은 장면 바로 다음은 가까운 장면" in writer.build_script_prompt("a", "b", "why", {}, 13, 16)
+    assert "넓은 장면 바로 다음은 가까운 장면" in writer.build_shot_plan_prompt("a", "b", [])
+
+
 # ---------- 계획 고치기 ----------
+
+def test_long_close_run_is_broken_without_an_aerial_in_the_middle():
+    """넓은 장면을 권한 자리(처음·정리·끝)에 둔 대본: 원리 한가운데는 하늘 그림이 아니라 process로 끊는다."""
+    visuals = _visuals(*((s, f"s{i}") for i, s in enumerate(("aerial", "macro", "cutaway", "macro", "diagram", "macro", "cutaway", "wide",
+                                                           "macro", "cutaway", "macro", "aerial"))))
+    assert any("장면 2~7에" in p for p in writer.shot_problems(visuals))
+    writer.plan_shots(visuals)
+    changed = [v["shot"] for v in visuals if v.get("shot_auto")]
+    assert changed == ["process"] and writer.shot_problems(visuals) == []
+
 
 def _rule_problems(visuals):
     return [p for p in writer.shot_problems(visuals) if "setting" not in p]  # 고치기는 shot만 바꾼다
@@ -88,7 +110,7 @@ def _answer(plan, texts=None):
 
 
 PLAN = [("macro", "inside one wavy noodle strand"), ("process", "a noodle factory line"),
-        ("aerial", "a large food factory complex"), ("scale", "a noodle block next to a smartphone")]
+        ("aerial", "a large food factory complex"), ("cutaway", "a noodle block cut in half")]
 BAD = [("wide", "a home kitchen"), ("wide", "a home kitchen"), ("wide", "a home kitchen"), ("wide", "a home kitchen")]
 
 
@@ -150,7 +172,7 @@ def test_script_prompt_asks_shot_plan():
         assert f"{name}(" in prompt
     assert "visual.shot" in prompt and "visual.setting" in prompt
     assert "이웃한 두 장면은 같은 shot을 쓰지 않습니다" in prompt and "이웃한 두 장면은 같은 setting을 쓰지 않습니다" in prompt
-    assert f"{writer.SHOT_MIN_KINDS}종류 이상" in prompt and "aerial·macro·cutaway 중 하나" in prompt
+    assert f"{writer.SHOT_MIN_KINDS}종류 이상" in prompt and "aerial·macro·cutaway·wide 중 하나" in prompt
     assert "억지로 끼우지 않습니다" in prompt
     assert '"shot": "aerial", "setting": "..."' in prompt
     # 한 편 공통 맥락에는 장소·소품을 적지 않는다(같은 부엌·같은 냄비가 매 장면에 나오던 까닭)

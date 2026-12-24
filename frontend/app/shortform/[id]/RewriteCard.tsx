@@ -58,7 +58,8 @@ export function RewriteCard({ sf, canEdit, busy, run }: Pick<StepProps, "sf" | "
   }
   if (!editable && !hooks.length) return null;
 
-  const first = sf.scenes[0].text;
+  // 첫 문장을 두 그림으로 나눈 대본은 장면 1·2를 이은 말이 첫마디다
+  const firsts = [sf.scenes[0].text, sf.scenes.slice(0, 2).map((s) => s.text).join(" ")];
   const length = visibleLength(own.trim());
   const over = length > SHORTFORM_LIMITS.textMax;
 
@@ -75,7 +76,7 @@ export function RewriteCard({ sf, canEdit, busy, run }: Pick<StepProps, "sf" | "
       {hooks.length > 0 && (
         <ul className={css.pickList} aria-label="첫마디 후보">
           {hooks.map((hook) => {
-            const now = same(hook, first);
+            const now = firsts.some((first) => same(hook, first));
             const title = (
               <span className={css.pickTitle}>
                 {hook} {now && <span className="badge approved">✓ 지금 첫마디</span>}
@@ -111,7 +112,7 @@ export function RewriteCard({ sf, canEdit, busy, run }: Pick<StepProps, "sf" | "
             · 사실 목록에 없는 숫자·이름을 넣으면 검증에서 빨강이 돼요.
           </p>
           <div className="actions" style={{ marginTop: 8 }}>
-            <Button small disabled={busy || over || !length || same(own, first)} onClick={() => setPicked(own.trim().replace(/\s+/g, " "))}>
+            <Button small disabled={busy || over || !length || firsts.some((first) => same(own, first))} onClick={() => setPicked(own.trim().replace(/\s+/g, " "))}>
               이 문장으로 고르기
             </Button>
           </div>

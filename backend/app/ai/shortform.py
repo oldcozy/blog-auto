@@ -53,15 +53,13 @@ DEFAULT_INTERESTS = (
     "돈·제도의 \"왜\"",
 )
 
-# 대본 꼴(이슈 #67 레퍼런스 실측): 말 속도 약 7.2자/초(공백 제외) → 60초 ≈ 430자, 장면 12~15개(컷 4~5초).
-# 이슈 #142부터 45~60초를 허용한다: 60초를 채우려고 이야기와 상관없는 사실을 넣지 않게
+# 대본 꼴(이슈 #67 레퍼런스 실측): 말 속도 약 7.2자/초(공백 제외) → 60초 ≈ 430자, 장면 12~15개(컷 4~5초)였다.
+# 이슈 #142부터 40~55초(약 300~400자), 장면 11~13개(stories.SECONDS·SCENES): 60초를 채우려고 이야기와 상관없는 사실을 넣지 않게
 CHARS_PER_SECOND = 7.2
 # 장면(컷 하나) 글 상한, 띄어쓰기 포함·강조 표시 빼고. 430자를 장면 14개에 나누면 장면마다 공백 빼고 약 31자(띄어쓰기 넣어 약 38자,
 # 4~5초)라 여유를 둔다. limits.TEXT_MAX(26, 클립 해설형 값)로는 16장면에 약 340자(47초)밖에 못 담는다
 SCENE_TEXT_MAX = 48
-SCENES_LOW = 11  # 지시문에서 바라는 장면 수 범위
-SECONDS_LOW = 0.75  # 목표 길이의 이만큼(60초면 45초)부터 괜찮다
-SCRIPT_CHARS = (5, 7)  # 지시문에서 바라는 글자 수(공백 빼고, 목표 1초마다): 60초면 300~420자
+SECONDS_LOW = stories.SECONDS[0] / stories.SECONDS[1]  # 목표 길이의 이만큼(55초면 40초)부터 괜찮다
 KEYWORDS_MAX = 4  # ==핵심어== 영상 전체에서
 LENGTH_SLACK = 1.1  # 목표 길이의 10%까지는 받아 준다
 SOURCES_MAX = 12
@@ -72,8 +70,9 @@ LABEL_KEEP = 40  # 저장하는 visual.label 글자 수(긴 것은 그릴 때 �
 # 첫 장면 그림(이슈 #137): 스크롤하던 사람이 첫 1초에 멈추게. 대본 지시문과 샷 계획 지시문이 같이 쓴다
 FIRST_SCENE_RULE = (
     "- 첫 장면 그림은 이 편에서 가장 놀랍거나 궁금한 순간을 보여 줍니다(잘린 단면, 극접사, 막 벌어지는 일). 다만 답을 다 알려 주지는\n"
-    "  않습니다. 뒤에 같은 대상이 나오는 장면과는 구도·거리를 다르게 해 되풀이로 보이지 않게 합니다. 평범한 전경이나 제품 사진 같은\n"
-    "  첫 장면은 안 됩니다. 놀라워 보이게 하려고 사실보다 과장해 그리지 않습니다.")
+    "  않습니다. 그 물건이 있는 곳 전체를 압도적으로 보여 주는 것도 좋습니다(하늘에서, 땅을 잘라 속까지, 건물·도로 전체). 뒤에 같은 대상이\n"
+    "  나오는 장면과는 구도·거리를 다르게 해 되풀이로 보이지 않게 합니다. 밋밋한 전경이나 제품 사진 같은 첫 장면은 안 됩니다. 놀라워\n"
+    "  보이게 하려고 사실보다 과장해 그리지 않습니다.")
 CLOSING_MAX = 40
 
 VIDEO_KINDS = ("upload_video", "upload", "card", "gen_image")  # app/models.py SF_ASSET_*와 같다
@@ -113,14 +112,27 @@ SHOT_PHRASES_3D = {
                 "with no text, letters or numbers."),
 }
 SHOT_KINDS = tuple(SHOT_PHRASES)
-SHOT_OPENERS = ("aerial", "macro", "cutaway")  # 첫 장면은 눈길을 끄는 샷
+SPLIT_FIRST_RULE = """  첫 문장을 두 그림(넓게 → 확 가까이)으로 나눠 보여 줘도 됩니다. 그때는 hook을 문장 사이에서 장면 1과 2로 나눠 적습니다(이으면
+  hook 그대로, 둘 다 part는 시작).
+"""
+SHOT_OPENERS = ("aerial", "macro", "cutaway", "wide")  # 첫 장면은 눈길을 끄는 샷(wide는 음식·생활 물건의 방·가게·거리 전체, #142)
+# 장면 크기(이슈 #142 세 번째 [메인] 댓글): 가까운 장면만 이어지면 답답하다. 어느 쪽도 아닌 것(process·archive)은 세지 않는다
+SHOT_WIDE = ("aerial", "wide", "scale")
+SHOT_CLOSE = ("macro", "cutaway", "diagram", "front")
+WIDE_MIN = 2  # 한 편에 넓은 장면(장면이 8개보다 적으면 4개에 하나꼴)
+CLOSE_RUN_MAX = 4  # 가까운 장면이 이어지는 수
+WIDE_RULE = f"""- 넓은 장면(전경, shot은 {'·'.join(SHOT_WIDE)})을 한 편에 {WIDE_MIN}~3개 둡니다. 알맞은 자리: 첫 장면(그 물건이 있는 곳 전체를 압도적으로),
+  가운데 "그러니까"로 정리하는 장면(지금까지 본 부분이 전체의 어디인지), 마지막 장면(물러나며 끝).
+  넓은 장면 바로 다음은 가까운 장면으로 해 크기 차이를 크게 하고, 가까운 장면은 {CLOSE_RUN_MAX}번 넘게 잇지 않습니다.
+  원리 장면이 길면 그 사이에 한 걸음 물러난 장면을 하나 넣습니다(process: 물건이 쓰이며 일이 일어나는 모습, 또는 scale).
+  음식·생활 물건처럼 전경이 어색하면 그 물건이 놓인 방·가게·거리 전체를 넓은 장면으로 봅니다."""
 SHOT_MIN_KINDS = 4  # 한 편에 쓰는 샷 종류 최소 수(장면이 그보다 적으면 장면 수)
 # 고쳐 넣을 때 고르는 차례. archive(옛날·연도 장면)·diagram(도식)은 장면 글에 기대므로 코드가 고쳐 넣지 않는다(억지 금지)
 SHOT_FILL_ORDER = ("wide", "macro", "aerial", "process", "cutaway", "scale")
 SETTING_MAX = 200  # visual.setting 글자 수
 SHOT_GUIDE = {  # 대본 지시문에 보이는 설명
     "aerial": "하늘에서 내려다본 넓은 장면",
-    "wide": "넓은 현장",
+    "wide": "넓은 현장(시설·방·가게·거리 전체)",
     "macro": "아주 가까운 접사",
     "cutaway": "단면·속이 보이게 자른 3D 투시도 느낌",
     "process": "공장·작업 현장의 공정",
@@ -293,7 +305,7 @@ RESEARCH_SCHEMA = _strict({
     "claims": {"type": "array", "items": _strict({
         "id": {"type": "string"}, "text": {"type": "string"},
         "kind": {"type": "string", "enum": list(CLAIM_KINDS)},
-        "value": {"type": "string"}, "unit": {"type": "string"}, "basis": {"type": "string"},
+        "value": {"type": "string"}, "unit": {"type": "string"}, "basis": {"type": "string"}, "useful": {"type": "boolean"},
         "evidence": {"type": "array", "items": _strict({
             "source_id": {"type": "string"}, "quote": {"type": "string"}, "value": {"type": "string"},
         })},
@@ -303,14 +315,17 @@ RESEARCH_SCHEMA = _strict({
 
 
 def build_research_prompt(topic: str, title: str, angle: str) -> str:
-    return f"""60초 세로 해설 영상의 대본 재료가 될 **출처 있는 사실 목록**을 웹 검색으로 만들어 주세요. 대본은 쓰지 않습니다.
+    return f"""1분 안쪽 세로 해설 영상의 대본 재료가 될 **출처 있는 사실 목록**을 웹 검색으로 만들어 주세요. 대본은 쓰지 않습니다.
 
 [주제] {_text(topic, 200)}
 [제목] {_text(title, 100)}
 [유형] {ANGLE_LABELS.get(angle, angle or '~한 이유')}
 
 [할 일]
-1. 이 주제를 60초 안에 설명하는 데 필요한 사실을 6~12개 찾습니다(핵심 답, 그 이유·원리, 눈길을 끄는 숫자·연도, 흔한 오해).
+1. 이 주제를 1분 안에 설명하는 데 필요한 사실을 6~12개 찾습니다(핵심 답, 그 이유·원리, 눈길을 끄는 숫자·연도, 흔한 오해).
+   이와 따로, **보는 사람에게 달라지는 것**에 쓸 사실을 1~3개 찾아 useful을 true로 합니다: 알고 나서 써먹을 행동, 흔한 실수와 그 까닭,
+   하면 안 되는 일. 공식 기관의 안내와 제조사 설명서에서 먼저 찾습니다. 출처가 없거나 주제와 억지로 이어야 하면 넣지 않습니다(0개도
+   됩니다). 출처가 말한 것보다 세게 쓰지 않습니다(출처가 "손상될 수 있다"면 "손상된다"로 쓰지 않음). 나머지 사실의 useful은 false입니다.
 2. 사실마다 출처를 붙입니다. 숫자·연도·이름은 **서로 다른 곳의 출처 2개 이상**을 찾습니다.
 3. 먼저 찾을 곳: 정부·공공기관·지자체·공기업, 학회·논문·대학, 회사·기관의 공식 자료(보도자료·제품 설명·공식 문서), 국어사전·
    한국민족문화대백과사전 같은 공신력 있는 사전, 그다음 주요 언론.
@@ -375,7 +390,7 @@ def finish_research(data: dict) -> dict:
             "id": f"c{len(claims) + 1}", "text": _text(item.get("text"), 200),
             "kind": item.get("kind") if item.get("kind") in CLAIM_KINDS else "other",
             "value": _text(item.get("value"), 60), "unit": _text(item.get("unit"), 20), "basis": _text(item.get("basis"), 80),
-            "evidence": evidence, "source_ids": [e["source_id"] for e in evidence], "quotes": [e["quote"] for e in evidence],
+            "useful": item.get("useful") is True, "evidence": evidence, "source_ids": [e["source_id"] for e in evidence], "quotes": [e["quote"] for e in evidence],
             "color": "", "confirmed": False,
         })
     if not claims:
@@ -425,6 +440,8 @@ def fact_lines(research_data: dict) -> str:
         head = CLAIM_KIND_LABELS.get(claim.get("kind"), "그 밖")
         if claim.get("basis"):
             head += f"·{_text(claim.get('basis'), 80)}"
+        if claim.get("useful") is True:
+            head += "·써먹을 사실"
         lines.append(f"{claim.get('id')} [{head}]{' ' + value if value else ''} — {_text(claim.get('text'), 200)}")
     return "\n".join(lines) or "(사실 없음)"
 
@@ -433,8 +450,7 @@ def build_script_prompt(topic: str, title: str, angle: str, research_data: dict,
                         options: dict | None = None, image_on: bool = False, target_seconds: int = 60) -> str:
     options = options or {}
     opening, closing = fixed_phrases(options)
-    story_rules = stories.rules(min(SCENES_LOW, scenes_target), scenes_target, scenes_max, *(target_seconds * c for c in SCRIPT_CHARS),
-                                SCENE_TEXT_MAX, round(target_seconds * SECONDS_LOW), target_seconds, opening,
+    story_rules = stories.rules(scenes_target, scenes_max, SCENE_TEXT_MAX, round(target_seconds * SECONDS_LOW), target_seconds, opening,
                                 picked_hook(options), closing)
     kinds = ("upload_video(기본: 사용자가 Flow에서 만든 영상 조각), card(글자·숫자 카드: 숫자·연도·이름을 크게 보여 줄 때. "
              "그 장면 그림 위에 숫자를 크게 얹습니다), upload(사용자가 올릴 사진·그림)")
@@ -481,31 +497,35 @@ def build_script_prompt(topic: str, title: str, angle: str, research_data: dict,
 - card 장면도 shot·setting·action을 정합니다. 그 그림 위에 숫자를 크게 얹으므로, 숫자와 어울리는 실제 장면을 고릅니다
   (예: LP 판매량 → 레코드 가게 진열대, 다리 길이 → 강 위로 길게 뻗은 다리). 그림 속에는 글자·숫자를 넣지 않습니다.
 {FIRST_SCENE_RULE}
+{'' if opening else SPLIT_FIRST_RULE}{WIDE_RULE}
 - card 장면에는 visual.label(카드의 큰 숫자 밑에 붙일 이름표, {CARD_LABEL_GUIDE}자 안팎)을 답니다. 예: "영국 LP 판매량". 자막 문장을 되풀이하지
   않고, 장면 글이나 그 장면 사실 문장에 나온 낱말만 씁니다. 붙일 말이 없으면 비웁니다.
 - visual.shot: 장면마다 그림의 시점·크기를 하나 고릅니다(레퍼런스 해설 채널처럼 장면마다 장소·크기·시점이 크게 바뀌게).
   {shots}.
-  규칙: 이웃한 두 장면은 같은 shot을 쓰지 않습니다. 한 편에 {SHOT_MIN_KINDS}종류 이상을 씁니다. 첫 장면은 aerial·macro·cutaway 중 하나로
+  규칙: 이웃한 두 장면은 같은 shot을 쓰지 않습니다. 한 편에 {SHOT_MIN_KINDS}종류 이상을 씁니다. 첫 장면은 {'·'.join(SHOT_OPENERS)} 중 하나로
   눈길을 끕니다. 장면 글 내용에 맞는 것만 고릅니다(억지로 끼우지 않습니다. archive는 옛날·연도 이야기, scale은 크기 이야기,
   process는 만드는·하는 과정 이야기일 때).
 - visual.setting: 그 장면이 어디에서 무엇을 보여 주는지 영어 한 문장(예: "a ramyeon factory line with noodle blocks on a conveyor",
   "inside a single wavy noodle strand"). 이웃한 두 장면은 같은 setting을 쓰지 않습니다(같은 부엌·같은 냄비를 장면마다 되풀이하지 않기).
   한국 맥락은 그 장면이 한국 물건·음식·장소를 보여 줄 때만 넣습니다.
+{picture.HERO_GUIDE}
 {picture.REVEAL_GUIDE}
 {stories.REVEAL_FIRST}
 {picture.LOOK_GUIDE}
 - {style_rule}
 - visual_context: 한 편 모든 장면 그림에 공통으로 붙일 "실제 맥락"을 영어 1~3문장으로. 주제의 대상 자체가 실제로 어떻게
   생겼는지(모양·색·재질·크기)만 구체적으로 적습니다. 장소·배경·곁들이는 소품(부엌·냄비 같은 것)은 적지 않습니다(장면마다 setting이 정합니다).
-  주제가 한국 물건·음식이면 "Korean"·"in South Korea"를 분명히 쓰고 한국에서 실제로 보는 모습으로 적습니다(예: 한국 봉지라면이면
+  hero에 적은 물건의 모양은 여기에 되풀이하지 않습니다. 주제가 한국 물건·음식이면 "Korean"·"in South Korea"를 분명히 쓰고
+  한국에서 실제로 보는 모습으로 적습니다(예: 한국 봉지라면이면
   "Korean instant ramyeon: red and orange plastic packet with a silver inner lining, a square block of wavy dried noodles, separate
   soup powder and vegetable flakes sachets"). 특정 상표 이름·로고·실제 회사 이름은 넣지 않습니다.
 
 [답 형식] JSON 하나만:
 {{{stories.ANSWER_FIELDS},
- "picture_look": "photo", "picture_look_why": "...", "visual_style": "...", "visual_context": "...", "scenes": [{{"part": "시작", "text": "장면 글", "claim_ids": ["c1"], "names": ["장면에 나온 고유 이름(없으면 빈 목록)"], "accent": "key",
+ "picture_look": "photo", "picture_look_why": "...", "visual_style": "...", "visual_context": "...", "hero": "...",
+ "scenes": [{{"part": "시작", "text": "장면 글", "claim_ids": ["c1"], "names": ["장면에 나온 고유 이름(없으면 빈 목록)"], "accent": "key",
  "visual": {{"kind": "upload_video", "shot": "aerial", "setting": "...", "action": "..."}}}}]}}
-(reveal을 단 장면만 visual에 "reveal": "..."을 더합니다.)
+(reveal을 단 장면만 visual에 "reveal": "..."을, 주인공 물건이 나오는 장면만 "hero": true를 더합니다.)
 """
 
 
@@ -528,17 +548,18 @@ def shot_lead(shot: str, setting: str, override: bool = False, look: str = pictu
 
 
 def video_prompt(style: str, action: str, context: str = "", shot: str = "", setting: str = "",
-                 override: bool = False, look: str = picture.PHOTO) -> str:
-    """Flow(Omni Flash)·Gemini 앱에 붙여 넣을 장면 영상 지시문: 샷·장소 + 화풍 고정 문구 + 한 편 공통 실제 맥락 + 장면 동작
-    + 9:16·글자 없음."""
+                 override: bool = False, look: str = picture.PHOTO, hero: str = "") -> str:
+    """Flow(Omni Flash)·Gemini 앱에 붙여 넣을 장면 영상 지시문: 샷·장소 + 화풍 고정 문구 + 한 편 공통 실제 맥락 + 주인공 물건의 모습
+    (나오는 장면만) + 장면 동작 + 9:16·글자 없음."""
     context = _text(context, CONTEXT_MAX)
     action = _text(action, 400)
     if look == picture.RENDER3D:  # 사진 화풍 말이 3D 문구와 섞이지 않게
         style, context, action, setting = (picture.RENDER3D_STYLE, *map(picture.without_photo_words, (context, action, setting)))
+        hero = picture.without_photo_words(hero)
     else:
         style = _text(style, 300) or DEFAULT_VISUAL_STYLE
     parts = [shot_lead(shot, setting, override, look), style,
-             f"Real-world context: {context}" if context else "", action, VIDEO_TAIL]
+             f"Real-world context: {context}" if context else "", picture.hero_line(hero), action, VIDEO_TAIL]
     return " ".join(p for p in parts if p)
 
 
@@ -557,7 +578,13 @@ def scene_prompt(visual: dict, look: str = picture.PHOTO, style: str = "") -> st
         old_style = _text(visual.get("style"), 300)
         return picture.without_photo_words(prompt.replace(old_style, "") if old_style else prompt)
     return video_prompt(style or _text(visual.get("style"), 300), visual["action"], visual.get("context") or "",
-                        visual.get("shot") or "", visual.get("setting") or "", bool(visual.get("shot_auto")), look)
+                        visual.get("shot") or "", visual.get("setting") or "", bool(visual.get("shot_auto")), look,
+                        hero_of(visual))
+
+
+def hero_of(visual: dict | None) -> str:
+    """이 장면에 나오는 주인공 물건의 모습(이슈 #142, 한 편에 하나). 안 나오거나 예전 대본이면 빈 값."""
+    return picture.hero_text((visual or {}).get("hero"))
 
 
 def reveal_of(scene: dict | None) -> str:
@@ -618,7 +645,8 @@ def _same_setting(a: str, b: str) -> bool:
 
 def shot_problems(visuals: list[dict]) -> list[str]:
     """샷 계획 검사(이슈 #105): 장면마다 shot·setting이 있고, 이웃한 두 장면이 같은 shot·같은 setting이 아니고,
-    한 편에 SHOT_MIN_KINDS종류 이상(장면이 적으면 장면 수), 첫 장면은 SHOT_OPENERS. 문제가 없으면 빈 목록.
+    한 편에 SHOT_MIN_KINDS종류 이상(장면이 적으면 장면 수), 첫 장면은 SHOT_OPENERS, 넓은 장면 WIDE_MIN개 이상(이웃하지 않게),
+    가까운 장면은 CLOSE_RUN_MAX번까지 이어진다(#142). 문제가 없으면 빈 목록.
     글자 카드 장면도 같이 본다(이슈 #114: 카드도 그림을 그린다)."""
     problems = []
     picked = [(n, v) for n, v in enumerate(visuals, start=1) if _pictured(v)]
@@ -641,7 +669,30 @@ def shot_problems(visuals: list[dict]) -> list[str]:
         problems.append(f"shot 종류가 {kinds}가지(최소 {need}가지)")
     if picked and shots[0] not in SHOT_OPENERS and not picked[0][1].get("reveal"):
         problems.append(f"첫 그림 장면 shot은 {'·'.join(SHOT_OPENERS)} 중 하나")
+    wide = sum(shot in SHOT_WIDE for shot in shots)
+    if wide < _wide_need(len(picked)):
+        problems.append(f"넓은 장면({'·'.join(SHOT_WIDE)})이 {wide}개({_wide_need(len(picked))}개 이상)")
+    for i in range(1, len(picked)):
+        if shots[i] in SHOT_WIDE and shots[i - 1] in SHOT_WIDE and shots[i] != shots[i - 1]:
+            problems.append(f"장면 {numbers[i - 1]}과 {numbers[i]}이 둘 다 넓은 장면(넓은 장면 다음은 가까이)")
+    for start, end in _close_runs(shots):
+        problems.append(f"장면 {numbers[start]}~{numbers[end - 1]}에 가까운 장면이 {end - start}번 이어짐({CLOSE_RUN_MAX}번까지)")
     return problems
+
+
+def _wide_need(count: int) -> int:
+    return min(WIDE_MIN, count // 4)
+
+
+def _close_runs(shots: list[str]) -> list[tuple[int, int]]:
+    """가까운 장면이 CLOSE_RUN_MAX번 넘게 이어진 구간들 [start, end)."""
+    runs, start = [], 0
+    for i in range(len(shots) + 1):
+        if i == len(shots) or shots[i] not in SHOT_CLOSE:
+            if i - start > CLOSE_RUN_MAX:
+                runs.append((start, i))
+            start = i + 1
+    return runs
 
 
 def plan_shots(visuals: list[dict]) -> None:
@@ -660,7 +711,9 @@ def plan_shots(visuals: list[dict]) -> None:
     def pick(i: int, choices: tuple[str, ...]) -> str:
         banned = {shots[i - 1] if i > 0 else "", shots[i + 1] if i + 1 < count else ""}
         used = Counter(shots)
-        options = [c for c in choices if c not in banned] or list(choices)
+        near_wide = bool(banned & set(SHOT_WIDE))  # 넓은 장면 옆에는 넓은 것을 넣지 않는다
+        options = ([c for c in choices if c not in banned and not (near_wide and c in SHOT_WIDE)]
+                   or [c for c in choices if c not in banned] or list(choices))
         return min(options, key=lambda c: (used[c], choices.index(c)))
 
     if count and shots[0] not in SHOT_OPENERS and not fixed[0]:
@@ -670,14 +723,37 @@ def plan_shots(visuals: list[dict]) -> None:
             shots[i - 1] = pick(i - 1, SHOT_OPENERS if i == 1 else SHOT_FILL_ORDER)
         elif not shots[i] or shots[i] == shots[i - 1]:
             shots[i] = pick(i, SHOT_FILL_ORDER)
+    def is_wide(i: int) -> bool:
+        return 0 <= i < count and shots[i] in SHOT_WIDE
+
+    for i in range(1, count):  # 넓은 장면이 이웃하면 하나를 가까이(크기 비교 장면은 글에 기대므로 되도록 둔다)
+        if is_wide(i) and is_wide(i - 1):
+            spot = i - 1 if shots[i] == "scale" and i > 1 and not fixed[i - 1] else i
+            if not fixed[spot]:
+                shots[spot] = pick(spot, ("macro", "cutaway", "process"))
+    while sum(map(is_wide, range(count))) < _wide_need(count):  # 모자라면 마지막(물러나며 끝), 그다음 가운데
+        spots = [i for i in range(count) if not fixed[i] and not is_wide(i) and not is_wide(i - 1) and not is_wide(i + 1)]
+        if not spots:
+            break
+        spot = count - 1 if count - 1 in spots else min(spots, key=lambda i: abs(i - count / 2))
+        shots[spot] = pick(spot, SHOT_WIDE[:2])
+    while runs := _close_runs(shots):  # 가까운 장면이 길게 이어지면 가운데쯤을 한 걸음 물러난 process로(원리 한가운데 하늘 그림은 뜬금없다)
+        start, end = runs[0]
+        spots = [i for i in range(max(start, 1), end) if not fixed[i]
+                 and "process" not in (shots[i - 1], shots[i + 1] if i + 1 < count else "")]
+        if not spots:
+            break
+        shots[min(spots, key=lambda i: abs(i - (start + end - 1) / 2))] = "process"
     need = min(SHOT_MIN_KINDS, count)
     while len(set(shots)) < need:
         used = Counter(shots)
-        missing = [c for c in SHOT_FILL_ORDER if c not in used]
-        spot = next((i for i in reversed(range(1, count)) if used[shots[i]] > 1 and not fixed[i]), None)
-        if spot is None or not missing:
+        # 크기를 흐트러뜨리지 않게 넓은 것은 넓은 것으로, 나머지는 나머지로 바꾼다
+        swaps = [(i, c) for i in reversed(range(1, count)) if used[shots[i]] > 1 and not fixed[i]
+                 for c in SHOT_FILL_ORDER if c not in used and (c in SHOT_WIDE) == is_wide(i)]
+        if not swaps:
             break
-        shots[spot] = missing[0]  # 아직 안 쓴 종류라 이웃과 겹치지 않는다
+        spot, kind = swaps[0]
+        shots[spot] = kind  # 아직 안 쓴 종류라 이웃과 겹치지 않는다
     for visual, before, shot in zip(visuals, given, shots):
         visual["shot"] = shot
         if shot != before:
@@ -699,6 +775,30 @@ def fixed_phrases(options: dict | None) -> list[str]:
     """[여는 말, 맺는 말](설정에 정한 고정 문구, 없으면 빈 글자). 검증은 이 문구 속 숫자를 대조하지 않는다."""
     options = options or {}
     return [_text(options.get("opening"), OPENING_MAX), _text(options.get("closing"), CLOSING_MAX)]
+
+
+def _join_first(scenes: list[dict], opening: str, hook: str) -> None:
+    """정해진 첫마디가 장면 1·2에 나뉘어 왔으면 장면 1로 모은다(제자리). 고정 첫마디(opening)는 언제나, 고른 첫마디(hook)는 뒤에 다른 말이
+    붙었을 때만(딱 나눈 것은 두 그림으로 보여 주는 대본이라 둔다). 안 모으면 첫마디를 또 끼워 넣어 두 번 들린다."""
+    head = opening or hook
+    if not head or len(scenes) < 2 or _starts_with(scenes[0]["text"], head):
+        return
+    if not opening and stories.first_words(scenes, hook) != scenes[0]["text"]:
+        return
+    joined = " ".join(plain_text(scene["text"]) for scene in scenes[:2])
+    if not _starts_with(joined, head):
+        return
+    left, cut = len("".join(plain_text(head).split()).rstrip(".")), 0
+    while left:
+        left -= not joined[cut].isspace()
+        cut += 1
+    rest = joined[cut:].lstrip(" .")
+    scenes[0]["text"] = head
+    if rest:
+        scenes[1]["text"] = rest
+    else:
+        scenes[0]["claim_ids"] = list(dict.fromkeys([*scenes[0]["claim_ids"], *scenes[1]["claim_ids"]]))
+        del scenes[1]
 
 
 def _starts_with(text: str, head: str) -> bool:
@@ -728,6 +828,7 @@ def fit_scenes(data: dict, claim_ids: set[str], scenes_max: int, options: dict |
     allowed = set(VIDEO_KINDS) - (set() if image_on else {"gen_image"})
     style = _text(options.get("visual_style"), 300) or _text(data.get("visual_style"), 300) or DEFAULT_VISUAL_STYLE
     context = _text(data.get("visual_context"), CONTEXT_MAX)
+    hero = picture.hero_text(data.get("hero"))
     scenes = []
     for index, scene in enumerate(raw, start=1):
         if not isinstance(scene, dict) or not isinstance(scene.get("text"), str) or not scene["text"].strip():
@@ -743,14 +844,17 @@ def fit_scenes(data: dict, claim_ids: set[str], scenes_max: int, options: dict |
             plan["label"] = label
         if reveal := picture.reveal_text(visual.get("reveal")):
             plan["reveal"] = reveal
+        if hero and visual.get("hero") is True:
+            plan["hero"] = hero  # 나오는 장면마다 같은 글(그리는 쪽은 이것이 같은 장면끼리 참고 그림을 쓴다)
         scenes.append({"text": tidy_breaks(" ".join(scene["text"].split())), "claim_ids": list(dict.fromkeys(ids)),
                        "names": names[:6], "accent": accents.clean(scene.get("accent")), "part": stories.part_of(scene), "visual": plan})
+    _join_first(scenes, fixed_phrases(options)[0], picked_hook(options))
     fit_reveals(scenes)
     look = pick_look(data, scenes)
     planned = [scene["visual"] for scene in scenes]  # 모델이 정한 샷 계획(첫마디·맺음말 장면을 넣기 전)
     opening, closing = fixed_phrases(options)
     opening = opening or picked_hook(options)  # 화면에서 고른 첫마디도 빠졌으면 넣는다(고른 말로 다시 쓴다고 약속했다, #142)
-    if opening and not _starts_with(scenes[0]["text"], opening):
+    if opening and not _starts_with(stories.first_words(scenes, opening), opening):
         scenes.insert(0, {**scenes[0], "text": opening, "claim_ids": [], "names": []})
     if closing and not plain_text(scenes[-1]["text"]).replace(" ", "").endswith(plain_text(closing).replace(" ", "")):
         scenes.append({**scenes[-1], "text": closing, "claim_ids": [], "names": []})
@@ -769,13 +873,13 @@ def fit_scenes(data: dict, claim_ids: set[str], scenes_max: int, options: dict |
     total = sum(_nonspace(s["text"]) for s in cut)
     limit = round(target_seconds * CHARS_PER_SECOND * LENGTH_SLACK)
     if total > limit:
-        raise SceneFitError(f"{TOO_LONG_HEAD} 공백 빼고 {total}자(최대 {limit}자, 60초 ≈ {round(target_seconds * CHARS_PER_SECOND)}자)")
+        raise SceneFitError(f"{TOO_LONG_HEAD} 공백 빼고 {total}자(최대 {limit}자, {target_seconds}초 ≈ {round(target_seconds * CHARS_PER_SECOND)}자)")
     if not ends_sentence(cut[-1]["text"]):
         raise SceneFitError("마지막 장면이 문장으로 끝나지 않았어요")
     if strict_shots:  # 길이 문제가 먼저(다시 묻는 말에 더 중요한 까닭이 들어가게)
         problems = shot_problems(planned)
         if problems:
-            raise ShotPlanError("샷 계획이 규칙에 맞지 않음: " + "; ".join(problems[:4]))
+            raise ShotPlanError("샷 계획이 규칙에 맞지 않음: " + "; ".join(problems[:6]))
     for scene in cut:
         scene["visual"] = dict(scene["visual"])
     fit_reveals(cut)  # 긴 글을 나눈 조각·첫마디·맺음말 장면은 같은 화면을 이어받는다: 속 그림은 한 장면에만
@@ -789,7 +893,7 @@ def fit_scenes(data: dict, claim_ids: set[str], scenes_max: int, options: dict |
         if context:
             visual["context"] = context
         visual["prompt"] = video_prompt(style, visual.get("action") or "", context, visual.get("shot") or "",
-                                        visual.get("setting") or "", bool(visual.get("shot_auto")))
+                                        visual.get("setting") or "", bool(visual.get("shot_auto")), hero=hero_of(visual))
         result.append({"n": n, "text": text, "claim_ids": scene["claim_ids"], "names": scene["names"], "visual": visual,
                        "seconds": scene_seconds(text), "accent": accents.resolve(scene.get("accent"), text),
                        **({"part": scene["part"]} if scene["part"] else {})})
@@ -811,7 +915,7 @@ def write_story(topic: str, title: str, research_data: dict, scenes_target: int,
     tries: list[int] = []
     rules_only: list[dict] = []  # 샷 계획·이야기 규칙만 어긴 첫 답(길이·형식은 맞음)
 
-    def build(data: dict, strict: bool = False) -> tuple["Script", dict]:
+    def build(data: dict, strict: bool = False, sized: bool = True) -> tuple["Script", dict]:
         asks = []
         try:
             scenes = fit_scenes(data, claim_ids, scenes_max, options, image_on, target_seconds, strict_shots=strict)
@@ -819,11 +923,13 @@ def write_story(topic: str, title: str, research_data: dict, scenes_target: int,
             asks.append(str(exc))
             scenes = fit_scenes(data, claim_ids, scenes_max, options, image_on, target_seconds)
         # 첫마디는 모델이 쓴 장면 1로 본다. 두 번째 답은 fit_scenes가 정해진 첫마디를 끼워 넣은 장면으로
-        first = str(data["scenes"][0]["text"]) if strict else scenes[0]["text"]
+        first = stories.first_words(data["scenes"] if strict else scenes, fixed or data.get("hook"))
         if opening and _starts_with(first, opening):
             first = opening  # 고정 첫마디는 그 말로 시작하기만 하면 된다
         story = stories.read(data, claim_ids, first, fixed)
         warnings = stories.problems(scenes, story, first, fixed)
+        if sized:
+            warnings += stories.size_problems(scenes, (round(target_seconds * SECONDS_LOW), target_seconds))
         if strict:
             asks += [*warnings, *stories.asks(scenes, story, claim_ids, fixed)]
             if asks:
@@ -844,7 +950,7 @@ def write_story(topic: str, title: str, research_data: dict, scenes_target: int,
 
     if _fake() and ask is None:
         # 가짜 대본은 뼈대(#72) 약속대로 장면마다 4초(그림·목소리 시험이 이 길이에 기댄다). 진짜 대본은 글자 수로 센다
-        scenes, story = build(parse_json(fake_script(topic, research_data, picked_hook(options))))
+        scenes, story = build(parse_json(fake_script(topic, research_data, picked_hook(options))), sized=False)
         return Script([{**scene, "seconds": FAKE_SCENE_SECONDS} for scene in scenes], scenes.look), story
     prompt = build_script_prompt(topic, title, angle, research_data, scenes_target, scenes_max, options, image_on,
                                  target_seconds)
@@ -869,13 +975,13 @@ def fake_script(topic: str, research_data: dict, hook: str = "") -> str:
         ("다음에 보면 떠올려 보세요.", []),
         ("오늘은 여기까지입니다.", []),
     ]
-    shots = ("aerial", "macro", "wide", "process", "cutaway", "scale", "wide", "aerial")  # 샷 계획 규칙을 지키는 가짜 계획
-    parts = ("시작", "시작", "단서", "단서", "풀림", "풀림", "맺음", "맺음")
+    shots = ("aerial", "macro", "wide", "process", "cutaway", "scale", "macro", "aerial")  # 샷 계획 규칙을 지키는 가짜 계획
+    parts = ("시작", "비밀", "원리", "원리", "정리", "쓸모", "쓸모", "맺음")
     unused = ids[2:]
     return json.dumps({"picture_look": "photo", "picture_look_why": "가짜 추천이에요", "visual_style": "Soft pastel illustration look.",
                        "hooks": [] if hook else [first_line, *(f"{head}, {tail}" for tail in ("알고 보면 정반대입니다.", "그 쓰임이 아닙니다.", "사실 필요 없을지도 모릅니다.", "보이는 게 다가 아니죠."))],
                        "hook": hook or first_line, "question": f"{head}은(는) 왜 그럴까?", "answer": "쓰임새 때문이다.",
-                       "thread": head, "turn": "", "drop": [f"{cid}: 답과 상관없음" for cid in unused],
+                       "thread": head, "useful": "다음에 볼 때 떠오른다.", "drop": [f"{cid}: 답과 상관없음" for cid in unused],
                        "scenes": [{"text": t, "part": parts[i - 1], "claim_ids": c, "names": [],
                                    "visual": {"kind": "card", "shot": shot, "setting": f"Setting {i}", "action": f"Scene {i}"}}
                                   for i, ((t, c), shot) in enumerate(zip(scenes, shots), start=1)]}, ensure_ascii=False)
@@ -925,9 +1031,10 @@ def build_shot_plan_prompt(topic: str, title: str, scenes: list[dict]) -> str:
 
 [규칙]
 - 장면마다 shot 하나: {shots}.
-- 이웃한 두 장면은 같은 shot을 쓰지 않습니다. 한 편에 {SHOT_MIN_KINDS}종류 이상을 씁니다. 첫 장면은 aerial·macro·cutaway 중 하나로
+- 이웃한 두 장면은 같은 shot을 쓰지 않습니다. 한 편에 {SHOT_MIN_KINDS}종류 이상을 씁니다. 첫 장면은 {'·'.join(SHOT_OPENERS)} 중 하나로
   눈길을 끕니다. 장면 글 내용에 맞는 것만 고릅니다(archive는 옛날·연도 이야기, scale은 크기 이야기, process는 만드는·하는 과정 이야기일 때).
 {FIRST_SCENE_RULE}
+{WIDE_RULE}
 - setting: 그 장면이 어디에서 무엇을 보여 주는지 영어 한 문장(예: "a ramyeon factory line with noodle blocks on a conveyor").
   이웃한 두 장면은 같은 setting을 쓰지 않습니다(같은 부엌·같은 냄비를 장면마다 되풀이하지 않기). 한국 맥락은 그 장면이 한국 물건·음식·장소를
   보여 줄 때만 넣습니다. 특정 상표 이름·로고·실제 인물은 넣지 않습니다.
@@ -982,7 +1089,7 @@ def apply_shot_plan(scenes: list[dict], answer: dict) -> list[dict]:
         shot, setting, override = visual.get("shot") or "", visual.get("setting") or "", bool(visual.get("shot_auto"))
         if visual.get("action"):
             visual["prompt"] = video_prompt(_text(visual.get("style"), 300), visual["action"], visual.get("context") or "",
-                                            shot, setting, override)
+                                            shot, setting, override, hero=hero_of(visual))
         else:  # 동작 글이 없는 예전 장면: 지금 지시문 앞에 샷·장소만 붙인다
             visual["prompt"] = " ".join(p for p in (shot_lead(shot, setting, override), old) if p)
     return out

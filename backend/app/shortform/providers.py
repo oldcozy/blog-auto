@@ -156,17 +156,18 @@ def after_on() -> bool:
 
 
 def make_image(prompt: str, *, style: str = "", reference: Path | None = None, shot: str = "",
-               setting: str = "", look: str = picture.PHOTO, before: bool = False) -> ImageResult:
+               setting: str = "", look: str = picture.PHOTO, before: bool = False, same_object: bool = False) -> ImageResult:
     """장면 그림 한 장. 꺼져 있으면 ProviderOff. 그림 안에는 글자·숫자를 넣지 않는다(설계 6-5).
 
     style은 한 편 공통 화풍(비면 DEFAULT_STYLE), reference는 색감을 맞출 기준 그림(한 편의 첫 AI 그림, codex만 쓴다),
     shot·setting은 장면별 샷 계획(이슈 #105, 예전 대본은 빈 값), look은 그림 느낌(이슈 #140, style이 있으면 style이 먼저),
-    before면 속이 드러나는 장면의 앞 그림(닫힌 겉모습)."""
+    before면 속이 드러나는 장면의 앞 그림(닫힌 겉모습), same_object면 reference가 같은 주인공 물건이 나온 그림(이슈 #142)."""
     reason = image_off_reason()
     if reason:
         raise ProviderOff(reason)
     if image_provider() == "codex":
-        return codex_image(prompt, style=style, reference=reference, shot=shot, setting=setting, look=look, before=before)
+        return codex_image(prompt, style=style, reference=reference, shot=shot, setting=setting, look=look, before=before,
+                           same_object=same_object)
     model = get_settings().shortform_image_model or "fake-image"
     return ImageResult(_fake_png(prompt), "png", "fake", model, FAKE_IMAGE_USD)
 
@@ -270,11 +271,16 @@ SHOT_RULE = ("Viewpoint: use exactly the camera viewpoint and scale given by Sho
 REFERENCE_RULE = ("The attached image is a color reference for this video only. Match ONLY its color palette, lighting, "
                   "texture and photographic tone. Do NOT copy its objects, props, background, place, composition or camera "
                   "angle - the place, props, composition and viewpoint come from the Shot, Setting and Scene above.")
+# 주인공 물건이 나온 그림을 붙였을 때(이슈 #142): 물건은 똑같이, 시점·구도·장소는 이 장면 것
+SAME_OBJECT_RULE = ("The attached image shows the main object of this video. Draw that SAME object: identical shape, proportions, "
+                    "colors, materials and arrangement of parts, as if it were the very same item. Also match the image's color "
+                    "palette, lighting and rendering style. Do NOT copy its camera angle, distance, composition, background or "
+                    "other props - those come from the Shot, Setting and Scene above.")
 REFERENCE_RULE_3D = REFERENCE_RULE.replace("texture and photographic tone", "material finish and 3D rendering style")
 
 
 def build_image_prompt(prompt: str, style: str = "", with_reference: bool = False, shot: str = "",
-                       setting: str = "", look: str = picture.PHOTO, before: bool = False) -> str:
+                       setting: str = "", look: str = picture.PHOTO, before: bool = False, same_object: bool = False) -> str:
     """Codex에 넘길 그림 지시문: 샷·장소(맨 앞) + 장면 지시문 + 화풍 + 고정 문구(세로 9:16, 글자 없음, 사람 규칙,
     실제 모양 그대로·한국 맥락). 화풍은 사용자가 적은 것 → 3D 그림 느낌(look) → 사진 느낌 기본 화풍. 파일 저장은 시키지 않는다(셸이 꺼져 있다. 그림 도구가 기본 자리에 둔 것을 받는다)."""
     from app.ai.shortform import SHOT_OVERRIDE, SHOT_PHRASES, shot_lead
@@ -303,7 +309,7 @@ def build_image_prompt(prompt: str, style: str = "", with_reference: bool = Fals
     if planned:
         lines.append(SHOT_RULE)
     if with_reference:
-        lines.append(REFERENCE_RULE_3D if render3d else REFERENCE_RULE)
+        lines.append(SAME_OBJECT_RULE if same_object else REFERENCE_RULE_3D if render3d else REFERENCE_RULE)
     lines += [
         REALISM_RULE_3D if render3d else REALISM_RULE,
         KOREA_SCENE_RULE if planned else KOREA_RULE,
@@ -425,7 +431,7 @@ def to_vertical(path: Path) -> bytes:
 
 
 def codex_image(prompt: str, *, style: str = "", reference: Path | None = None, shot: str = "",
-                setting: str = "", look: str = picture.PHOTO, before: bool = False) -> ImageResult:
+                setting: str = "", look: str = picture.PHOTO, before: bool = False, same_object: bool = False) -> ImageResult:
     """로그인한 Codex CLI로 장면 그림 한 장(ChatGPT 구독, 0원). 오류 문구에는 Codex 출력 원문·비밀값을 넣지 않는다.
     로그인 풀림은 AIAuthError, 한도는 AIQuotaError(워커가 대기열을 쉬고 다시 한다), 그 밖은 AIError.
     기준 그림을 넣은 호출이 그 밖의 오류(코드·파일 없음·못 여는 파일)로 실패하면 기준 그림 없이 고정 문구만으로 한 번 더 한다
@@ -438,7 +444,7 @@ def codex_image(prompt: str, *, style: str = "", reference: Path | None = None, 
         reference = None
 
     def draw(image: Path | None) -> bytes:
-        return _codex_call(exe, build_image_prompt(prompt, style, image is not None, shot, setting, look, before), image)
+        return _codex_call(exe, build_image_prompt(prompt, style, image is not None, shot, setting, look, before, same_object), image)
 
     if reference is not None:
         try:

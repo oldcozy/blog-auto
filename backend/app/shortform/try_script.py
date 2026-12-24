@@ -5,7 +5,7 @@
 
 사실 파일:
 - .json: 앱의 research 그대로({"claims": [{id, text, kind, value, unit, basis}]}, topic·title·angle이 있으면 같이 읽음), 또는 문장 목록.
-- 그 밖: 한 줄에 사실 하나. "c1: …"처럼 번호를 적어도 되고, 없으면 차례대로 붙인다. 빈 줄과 #으로 시작하는 줄은 건너뛴다.
+- 그 밖: 한 줄에 사실 하나. 줄 앞에 *를 붙이면 '써먹을 사실'(보는 사람에게 달라지는 것). "c1: …"처럼 번호를 적어도 되고, 없으면 차례대로 붙인다. 빈 줄과 #으로 시작하는 줄은 건너뛴다.
 "-"를 주면 표준 입력에서 읽는다(컨테이너에 파일을 넣지 않아도 되게).
 """
 
@@ -37,8 +37,10 @@ def read_facts(raw: str) -> dict:
     claims = []
     for n, item in enumerate(data.get("claims") if isinstance(data.get("claims"), list) else [], start=1):
         if isinstance(item, str):
+            useful, item = item.startswith("*"), item.lstrip("* ")
             found = _NUMBERED.match(item)
             item = {"id": found.group(1), "text": found.group(2)} if found else {"text": item}
+            item["useful"] = useful
         if isinstance(item, dict) and str(item.get("text") or "").strip():
             claims.append({**item, "id": str(item.get("id") or f"c{n}")})
     if not claims:
@@ -51,7 +53,7 @@ def read_facts(raw: str) -> dict:
 def report(scenes: list[dict], story: dict, claims: list[dict]) -> str:
     texts = {claim["id"]: claim["text"] for claim in claims}
     lines = ["[첫마디 후보]", *(f"{'*' if hook == story['hook'] else ' '} {hook}" for hook in story["hooks"] or [story["hook"]]), ""]
-    lines += [f"{name}: {story[key] or '-'}" for name, key in (("질문", "question"), ("답", "answer"), ("끌고 갈 것", "thread"), ("뒤집기", "turn"))]
+    lines += [f"{name}: {story[key] or '-'}" for name, key in (("질문", "question"), ("답", "answer"), ("끌고 갈 것", "thread"), ("달라지는 것", "useful"))]
     lines += ["", "[대본]"]
     for scene in scenes:
         ids = ",".join(scene["claim_ids"])
@@ -90,12 +92,13 @@ def main(argv: list[str] | None = None, ask=None) -> int:
     title, angle = args.title or str(facts.get("title") or "") or topic, args.angle or str(facts.get("angle") or "")
     options = {stories.HOOK_KEY: args.hook} if args.hook else {}
     if args.prompt:
-        print(writer.build_script_prompt(topic, title, angle, facts, limits.SCENES_TARGET, limits.SCENES_MAX, options, True))
+        print(writer.build_script_prompt(topic, title, angle, facts, limits.SCENES_TARGET, limits.SCENES_MAX, options, True,
+                                         target_seconds=limits.TARGET_SECONDS))
         return 0
     ask = ask or writer._claude  # AI_PROVIDER=fake여도 실제로 부른다(그러려고 만든 명령이다)
     try:
         scenes, story = writer.write_story(topic, title, facts, limits.SCENES_TARGET, limits.SCENES_MAX, options=options,
-                                           image_on=True, angle=angle, ask=ask)
+                                           image_on=True, angle=angle, target_seconds=limits.TARGET_SECONDS, ask=ask)
         verdict = writer.check(facts, scenes, ask=ask) if args.check else None
     except AIError as exc:
         print(f"대본을 받지 못했어요: {exc}", file=sys.stderr)

@@ -391,11 +391,18 @@ def plan_assets(session: Session, sf: models.Shortform, fill: bool = False) -> N
         assets.card_file(sf, card)
 
 
-def reference_image(sf: models.Shortform, scene_no: int) -> str:
-    """화풍을 맞출 기준 그림(절대 경로): 이 편에서 이미 만든 AI 그림 가운데 가장 앞 장면 것(그 장면 자신은 빼고). 없으면 빈 값."""
+ASSET_HERO = "hero"  # 그림의 asset_meta: 그릴 때 넣은 주인공 물건의 모습(이슈 #142)
+
+
+def reference_image(sf: models.Shortform, scene_no: int, hero: str = "") -> str:
+    """화풍을 맞출 기준 그림(절대 경로): 이 편에서 이미 만든 AI 그림 가운데 가장 앞 장면 것(그 장면 자신은 빼고). 없으면 빈 값.
+    hero를 주면 그 모습의 주인공 물건을 그린 그림만 본다(다시 쓰기 전 대본에서 이어 쓴 그림은 물건이 다를 수 있다). 넓은 장면은
+    물건이 작아 본으로 못 쓰니 뺀다."""
     for n, asset in sorted(live_assets(sf).items()):
+        if hero and scene_shot(sf, n)[0] in writer.SHOT_WIDE:
+            continue
         if (n != scene_no and asset.kind == models.SF_ASSET_GEN_IMAGE and asset.status == models.SF_ASSET_DONE
-                and asset.path):
+                and asset.path and (not hero or asset_meta(sf, asset.id).get(ASSET_HERO) == hero)):
             path = Path(get_settings().upload_dir) / asset.path
             if path.is_file():
                 return str(path)
@@ -582,7 +589,7 @@ class ScriptStep(Step):
         # 대본 모델에는 사실 목록만 준다(웹 근거 구절·주소는 writer.fact_lines가 빼고 넘긴다)
         return {"topic": sf.topic, "title": sf.title, "angle": sf.angle, "research": sf.research or {},
                 "options": rewrite.writer_options(sf), "image_on": not providers.image_off_reason(),
-                "target_seconds": sf.target_seconds or limits.TARGET_SECONDS}
+                "target_seconds": min(sf.target_seconds or limits.TARGET_SECONDS, limits.TARGET_SECONDS)}
 
     def call(self, data):
         raw, story = writer.write_story(data["topic"], data["title"], data["research"], limits.SCENES_TARGET, limits.SCENES_MAX,
@@ -671,6 +678,8 @@ class AssetJob:
     reveal: str = ""  # 속이 드러나는 장면에서 드러날 것. front가 비면 앞 그림(닫힌 겉모습)을, 있으면 뒤 그림을 그린다
     front: str = ""  # 뒤 그림이면 고칠 앞 그림(절대 경로)
     after_on: bool = False  # 뒤 그림을 만들 수 있는 제공자인가
+    hero: str = ""  # 이 장면에 나오는 주인공 물건의 모습(이슈 #142)
+    same_object: bool = False  # reference가 그 물건을 그린 그림인가(아니면 색감만 맞춘다)
     card: bool = False  # 글자 카드의 배경 그림(이슈 #114): 지시문은 장면에서, 끝나면 카드를 그 위에 다시 그린다
 
 
@@ -702,7 +711,9 @@ class AssetsStep(Step):
             return AssetJob(asset.id, asset.scene_no, asset.prompt, refused, sf.owner_id, shortform_id=sf.id,
                             look=picture_look, reveal=asset.prompt, front=str(front))
         look.start_drawing(sf, picture_look)
-        reference = reference_image(sf, asset.scene_no)
+        hero = writer.hero_of(scene_by_no(sf, asset.scene_no).get("visual"))
+        same_object = reference_image(sf, asset.scene_no, hero) if hero else ""
+        reference = same_object or reference_image(sf, asset.scene_no)
         shot, setting = scene_shot(sf, asset.scene_no)
         plan_scenes = None
         if (sf.options or {}).get(SHOT_FILL_KEY):
@@ -719,7 +730,8 @@ class AssetsStep(Step):
         session.commit()
         return AssetJob(asset.id, asset.scene_no, prompt, refused, sf.owner_id, style, reference, shot, setting,
                         plan_scenes=plan_scenes, topic=sf.topic, title=sf.title, shortform_id=sf.id, card=card,
-                        look=picture_look, reveal=writer.reveal_of(scene) if after_on else "", after_on=after_on)
+                        look=picture_look, reveal=writer.reveal_of(scene) if after_on else "", after_on=after_on,
+                        hero=hero, same_object=bool(same_object))
 
     def _plan_shots(self, data: AssetJob) -> None:
         """예전 편이면 그리기 전에 샷 계획만 채운다(이슈 #110). 실패하면 샷 없이 그대로 그린다(대본 글은 바꾸지 않는다)."""
@@ -752,6 +764,8 @@ class AssetsStep(Step):
             extra["style"] = data.style
         if data.reference:
             extra["reference"] = Path(data.reference)
+            if data.same_object:
+                extra["same_object"] = True
         if data.shot:
             extra["shot"] = data.shot
         if data.setting:
@@ -816,6 +830,8 @@ class AssetsStep(Step):
                 asset.provider, asset.model, asset.cost_usd = result.provider, result.model, result.cost_usd
                 asset.ai_generated = True
                 look.drew(sf, asset.path, data.look, bool(data.style))
+                if data.hero:
+                    put_asset_meta(sf, asset.id, **{ASSET_HERO: data.hero})
                 if data.reveal:  # 닫힌 겉모습으로 그렸다: 다음 차례에 뒤 그림을 만든다
                     put_asset_meta(sf, asset.id, **{AFTER_REVEAL: data.reveal})
                     plan_afters(session, sf)

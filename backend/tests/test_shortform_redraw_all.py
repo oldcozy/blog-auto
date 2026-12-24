@@ -444,7 +444,7 @@ def test_plan_scene_shots_parses_and_fixes_rules():
 
     def ask(prompt):
         prompts.append(prompt)
-        return ('{"scenes": [{"n": 1, "shot": "wide", "setting": "a busy road"}, {"n": 2, "shot": "archive", "setting": "an old photo"},'
+        return ('{"scenes": [{"n": 1, "shot": "process", "setting": "a busy road"}, {"n": 2, "shot": "archive", "setting": "an old photo"},'
                 ' {"n": 3, "shot": "wide", "setting": "under it"},'
                 ' {"n": 4, "shot": "macro", "setting": "worn stairs"}, {"n": 5, "shot": "macro", "setting": "the deck"}]}')
 
@@ -453,7 +453,7 @@ def test_plan_scene_shots_parses_and_fixes_rules():
     assert "1. 육교는 왜 높을까요?" in prompts[0] and "Camera rises." in prompts[0]
     assert [s["text"] for s in out] == [s["text"] for s in scenes]  # 글은 그대로
     assert scenes[0]["visual"].get("shot") is None  # 넘긴 목록은 바꾸지 않는다
-    assert writer.shot_problems([s["visual"] for s in out]) == []  # 첫 장면 wide·이웃 같은 샷을 코드가 고침
+    assert writer.shot_problems([s["visual"] for s in out]) == []  # 첫 장면 process·이웃 같은 샷을 코드가 고침
     assert out[1]["visual"]["shot"] == "archive" and out[1]["visual"]["prompt"].startswith("Shot: ")  # 카드도 샷 계획
     first = out[0]["visual"]
     assert first["prompt"].startswith("Shot: ") and "Camera rises." in first["prompt"] and "Korean overpass." in first["prompt"]

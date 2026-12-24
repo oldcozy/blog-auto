@@ -119,7 +119,8 @@ export type ShortformStory = {
   question?: string;
   answer?: string;
   thread?: string;
-  turn?: string;
+  /** 보는 사람에게 달라지는 것 */
+  useful?: string;
   /** 대본에 쓰지 않기로 한 사실과 까닭 */
   drop?: { id: string; why: string }[];
   /** 두 번 물어도 이야기 규칙을 어긴 곳(승인을 막지 않는다) */
@@ -140,7 +141,7 @@ export type ShortformScene = {
   seconds?: number;
   claim_ids?: string[];
   names?: string[];
-  /** 이야기 자리: 시작·단서·풀림·뒤집기·맺음(이슈 #142, 예전 대본은 없음) */
+  /** 이야기 자리: 시작·비밀·원리·정리·쓸모·맺음(이슈 #142, 예전 대본은 없음) */
   part?: string;
   /** 강조 글자(==낱말==) 색 이름(accents의 name). 예전 편도 서버가 채워 보낸다(이슈 #120) */
   accent?: string;
