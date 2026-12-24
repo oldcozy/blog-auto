@@ -96,7 +96,9 @@ REVEAL_GUIDE = f"""- visual.reveal(선택): 물건·시설의 속 원리를 설�
   through the pipe." 한 편에 최대 {REVEAL_MAX}개이고 억지로 만들지 않습니다(0개도 됩니다).
   확인된 사실이 말하는 구조만 적고, 모르는 부품이나 구조를 지어내지 않습니다. 기대는 사실이 없는 장면에는 달지 않습니다.
   reveal을 단 장면은 shot을 {REVEAL_SHOT}로 하고, setting과 action에는 닫힌 겉모습만 적습니다(속은 reveal에만 적습니다).
-  첫 장면, 이웃한 두 장면, card 장면에는 달지 않습니다."""
+  이웃한 두 장면, card 장면에는 달지 않습니다.
+  첫 장면에도 달 수 있습니다(영상이 시작하자마자 겉이 열려 눈길을 끕니다). 첫마디가 바로 그 물건의 속·겉 이야기라 이야기에 맞을 때만 고르고,
+  그때 reveal에는 궁금해지는 데까지만 적고 답(열쇠가 되는 부품이나 까닭)은 다 보여 주지 않습니다. 넓은 장면으로 시작하는 편은 그대로 둡니다."""
 # 앞 그림: 아직 속을 보이지 않아야 뒤 그림과 바뀌는 것이 보인다
 FRONT_RULE = ("This is the BEFORE picture of a two-picture reveal: the main object is closed and intact, its outer shell complete. "
               "Do NOT show its inside, no cutaway and no open covers. Show it straight from the front or the side, whole, "

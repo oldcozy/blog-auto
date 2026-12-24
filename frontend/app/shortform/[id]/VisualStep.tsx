@@ -12,6 +12,7 @@ import { VISUAL_KIND_LABEL, plainText, secondsLabel, shotLabel } from "../shortf
 import { aiFillable, aiImageApi, aiRedrawable, needsShotPlan, pendingImages, withReveal } from "./aiImages";
 import { AccentPicker } from "./AccentPicker";
 import type { StepProps } from "./common";
+import { VoicePace } from "./FinishCards";
 import { LookCard } from "./LookCard";
 import { MotionChoice } from "./MotionCard";
 import { NarrationCard } from "./NarrationCard";
@@ -400,6 +401,7 @@ function VoiceCard({ sf, canEdit, busy, run, usage, mode, setMode }: StepProps &
           </p>
         </>
       )}
+      {(sf.has_voice || pending) && <VoicePace sf={sf} editable={editable} busy={busy} run={run} />}
       {pending && (
         <p className="hint">
           {voice.muse_request_id ? "받은 목소리" : "올린 목소리"}: {voice.name || "파일"} · [영상 만들기]를 누르면 대본에 맞춰요.

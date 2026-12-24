@@ -843,6 +843,13 @@ def finished_scenes(session: Session, sf: models.Shortform) -> dict[int, tuple[s
             if row.status == M.MOTION_DONE and row.path and same(row)}
 
 
+def finished_recipes(session: Session, sf: models.Shortform) -> dict[int, dict]:
+    """장면 번호 → 다 그린 움직임의 레시피(소리를 화면의 순간에 맞추고, 본보기로 남길 때 쓴다. 이슈 #147)."""
+    run = latest_run(session, sf.id) if is_on(sf) else None
+    return {row.scene_no: row.recipe for row in (rows_of(session, run.id) if run else [])
+            if row.status == M.MOTION_DONE and isinstance(row.recipe, dict)}
+
+
 def rendered(session: Session, sf: models.Shortform, dropped: list[int]) -> None:
     """영상이 저장된 뒤: 합치다 뺀 장면을 적고, 앞의 걸음과 이제 쓰지 않는 장면 영상·시험 그림을 지운다(파일은 커밋 뒤)."""
     run = latest_run(session, sf.id) if OPTION_KEY in (getattr(sf, "options", None) or {}) else None

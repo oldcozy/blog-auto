@@ -46,7 +46,7 @@ from app.clips import scenes as clip_scenes
 from app.clips import voice as clip_voice
 from app.config import get_settings
 from app.db import SessionLocal
-from app.shortform import jobs, limits, rewrite, states, voice
+from app.shortform import jobs, limits, pace, rewrite, states, voice
 
 logger = logging.getLogger("worker")
 
@@ -504,7 +504,6 @@ def place(sf: models.Shortform, item: models.MuseRequest, *, force: bool = False
     clear_error = sf.status == models.SF_VOICE_WAIT and jobs.voice_error(sf)
     words = check.get("words")
     seconds = float(check.get("heard_seconds") or check.get("seconds") or 0)
-    fit = voice.timing(sf.scenes, words, seconds)
     folder = jobs.shortform_dir(sf.id) / voice.FOLDER
     folder.mkdir(parents=True, exist_ok=True)
     target = folder / f"muse-{item.id}-{jobs.new_stamp()}.m4a"
@@ -513,24 +512,33 @@ def place(sf: models.Shortform, item: models.MuseRequest, *, force: bool = False
     except OSError:
         target.unlink(missing_ok=True)
         raise
-    fresh = target.relative_to(_root()).as_posix()
-    sf.voice_path, sf.voice_seconds, sf.voice_words = fresh, seconds, words
+    fresh = [target.relative_to(_root()).as_posix()]
+    raw = {"path": fresh[0], "seconds": seconds, "words": words}
+    paced: dict = {}
+    try:  # 빠르기 맞추기(이슈 #147). 못 하면 받은 그대로
+        path, made = pace.make(pace.Source(fresh[0], seconds, words, voice.texts(sf.scenes), pace.speed_of(sf)), _log(sf.id))
+        fresh.append(path)
+        seconds, words, paced = made.seconds, made.words, {pace.RAW: raw, pace.INFO: made.info}
+    except Exception as exc:
+        logger.warning(f"muse voice pace skipped: {exc}", exc_info=not isinstance(exc, pace.PaceError), extra=_log(sf.id))
+    fit = voice.timing(sf.scenes, words, seconds)
+    sf.voice_path, sf.voice_seconds, sf.voice_words = fresh[-1], seconds, words
     sf.scenes = voice.with_seconds(sf.scenes, fit.seconds)
     notes = (str(check.get("note") or ""), voice.length_note(seconds))
     sf.options = {**(sf.options or {}), "voice": {
         "mode": jobs.VOICE_UPLOAD, "name": f"뮤즈 목소리 · {check.get('voice_label') or ''}".rstrip(" ·"),
         "muse_request_id": item.id, "script_key": jobs.script_key(sf.scenes),
         "heard_note": str(check.get("note") or ""), "matched": fit.matched, "approx": fit.approx,
-        "note": " ".join(n for n in notes if n), "warning": ""}}
+        "note": " ".join(n for n in notes if n), "warning": "", **paced}}
     if clear_error:
         sf.error = ""
-    return stale, [fresh], ""
+    return stale, fresh, ""
 
 
 def _voice_files(sf: models.Shortform) -> list[str]:
     """지금 목소리 자리의 파일들(처리한 소리, 처리 대기 원본, 뽑다 만 소리)."""
     pending = jobs.pending_voice(sf)
-    return [r for r in (sf.voice_path, pending, voice.output_for(pending) if pending else "") if r]
+    return [r for r in (sf.voice_path, pending, voice.output_for(pending) if pending else "", pace.raw_path(jobs.voice_options(sf))) if r]
 
 
 def _place_video_voice(sf: models.Shortform, item: models.MuseRequest) -> tuple[list[str], list[str]]:
@@ -550,10 +558,12 @@ def _place_video_voice(sf: models.Shortform, item: models.MuseRequest) -> tuple[
         raise
     fresh = target.relative_to(_root()).as_posix()
     voice_name = str((item.spec or {}).get("voice") or "")
+    made = ((sf.options or {}).get(jobs.SOUND_KEY) or {}).get("made") or {}
+    sounded = bool(made.get("on"))  # 배경음·효과음이 든 영상에 목소리를 입힌 판: 소리를 뽑으면 배경음도 따라온다(#147)
     sf.voice_path, sf.voice_seconds, sf.voice_words = "", 0.0, None
     sf.options = {**(sf.options or {}), "voice": {
         "mode": jobs.VOICE_UPLOAD, "source": fresh, "muse_request_id": item.id, "script_key": jobs.script_key(sf.scenes),
-        "name": f"뮤즈 목소리 · {muse_spec.SHORTFORM_VOICES.get(voice_name, voice_name)}".rstrip(" ·")}}
+        "name": f"뮤즈 목소리 · {muse_spec.SHORTFORM_VOICES.get(voice_name, voice_name)}".rstrip(" ·"), **({"with_sound": True} if sounded else {})}}
     if clear_error:
         sf.error = ""
     return stale, [fresh]
@@ -752,6 +762,7 @@ class CheckJob:
 @dataclass
 class Finding:
     issues: list[dict] = field(default_factory=list)  # [{scene: 장면 번호 또는 None, issue: 사람이 읽는 짧은 말}]
+    fixed: list[dict] = field(default_factory=list)  # 꽂을 때 우리가 맞추는 것(빠르기·긴 쉼, pace.py): 다시 부탁하지 않는다
     seconds: float = 0.0  # 뽑은 소리 길이
     words: list | None = None
     recognized: bool = False  # 인식기가 낱말을 돌려줬는가(없거나 실패하면 False: 다시 부탁하지 않는다)
@@ -867,11 +878,16 @@ def length_note(seconds: float) -> str:
 
 def evaluate(texts: list[str], numbers: list[int], words: list | None, seconds: float, sound: Sound | None,
              note: str = "") -> Finding:
-    """받은 목소리 검사: 거의 무음, (인식이 되면) 대본과 맞는 정도, 장면별 말 빠르기, 있으면 안 될 곳의 긴 침묵."""
+    """받은 목소리 검사: 거의 무음, (인식이 되면) 대본과 맞는 정도. 이 둘만 다시 부탁한다(issues).
+    장면별 말 빠르기와 긴 쉼은 꽂을 때 우리가 맞추므로(pace.py, 이슈 #147) 다시 부탁하지 않고 fixed에 적는다. 크게 벗어난 빠르기는
+    맞춰도 어색할 수 있어 들어 보라고 알린다(note)."""
     found = Finding(seconds=round(seconds, 2), words=words, note=note)
 
     def add(scene: int | None, issue: str) -> None:
         found.issues.append({"scene": scene, "issue": issue})
+
+    def fixed(scene: int, issue: str) -> None:
+        found.fixed.append({"scene": scene, "issue": issue})
 
     if sound is not None and (sound.peak < SILENT_MAX_DB or sound.mean < SILENT_MEAN_DB):
         add(None, "거의 무음이에요. 목소리가 또렷이 들리게 다시 읽어 주세요")
@@ -899,7 +915,7 @@ def evaluate(texts: list[str], numbers: list[int], words: list | None, seconds: 
         length = end - start
         if start < 0.1 or end > seconds - 0.1:
             if length > EDGE_SILENCE_MAX:
-                add(numbers[0 if start < 0.1 else -1], f"{'시작' if start < 0.1 else '끝'} 부분이 {length:.1f}초 동안 조용해요")
+                fixed(numbers[0 if start < 0.1 else -1], f"{'시작' if start < 0.1 else '끝'} 부분이 {length:.1f}초 동안 조용해요")
             continue
         inner.append((start, end))
         k = max((i for i, (begin, _) in enumerate(times) if begin < start + 0.1), default=0)
@@ -907,9 +923,10 @@ def evaluate(texts: list[str], numbers: list[int], words: list | None, seconds: 
         near = [i for i in (k - 1, k) if 0 <= i < len(tokens) - 1 and (i == k or times[i][1] > start - BOUNDARY_SLACK)]
         allowed = any(owner[i] != owner[i + 1] or _ends_sentence(tokens[i]) for i in near)
         if not allowed:
-            add(numbers[owner[k]], f"문장 중간에 {length:.1f}초 쉬어요")
+            fixed(numbers[owner[k]], f"문장 중간에 {length:.1f}초 쉬어요")
         elif length > SCENE_PAUSE_MAX:
-            add(numbers[owner[k]], f"뒤에서 {length:.1f}초나 쉬어요. 짧게 쉬어 주세요")
+            fixed(numbers[owner[k]], f"뒤에서 {length:.1f}초나 쉬어요")
+    odd: list[int] = []
     for index, text in enumerate(texts):
         mine = [times[i] for i, scene in enumerate(owner) if scene == index]
         syllables = muse_spec.reading_syllables(text)
@@ -919,9 +936,13 @@ def evaluate(texts: list[str], numbers: list[int], words: list | None, seconds: 
         quiet = sum(max(min(end, stop) - max(begin, start), 0.0) for start, stop in inner)
         rate = syllables / max(end - begin - quiet, 0.1)  # 긴 침묵은 위에서 따로 알렸다
         if rate > FAST:
-            add(numbers[index], f"너무 빨라요(초당 {rate:.1f}음절). 서두르지 말고 자연스럽게 읽어 주세요")
+            fixed(numbers[index], f"너무 빨라요(초당 {rate:.1f}음절)")
+            odd.append(numbers[index])
         elif rate < SLOW:
-            add(numbers[index], f"너무 느려요(초당 {rate:.1f}음절)")
+            fixed(numbers[index], f"너무 느려요(초당 {rate:.1f}음절)")
+            odd.append(numbers[index])
+    if odd:
+        found.note = " ".join(n for n in (found.note, f"장면 {', '.join(map(str, odd))}은 읽는 빠르기가 많이 달라 맞췄어요. 들어 봐 주세요.") if n)
     return found
 
 
@@ -946,7 +967,7 @@ def analyze(job: CheckJob) -> Finding:
 
 def _record(finding: Finding, job: CheckJob, verdict: str, spec: dict) -> dict:
     voice_name = str(spec.get("voice") or "")
-    return {"verdict": verdict, "issues": finding.issues, "note": finding.note or finding.error, "seconds": finding.seconds,
+    return {"verdict": verdict, "issues": finding.issues, "fixed": finding.fixed, "note": finding.note or finding.error, "seconds": finding.seconds,
             "heard_seconds": finding.seconds, "matched": finding.matched, "recognized": finding.recognized,
             "score": finding.score, "audio": job.output if finding.audio and not finding.error else "", "words": finding.words,
             "scene_seconds": finding.scene_seconds, "placed": False, "blocked": "",

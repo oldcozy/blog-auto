@@ -80,10 +80,40 @@ def _syl(words: list[str]) -> float:
     return limits.syllables(" ".join(words))
 
 
+# 말의 마디(이슈 #147): 앞말에 붙어야 뜻이 되는 낱말 앞, 뒷말을 꾸미는 짧은 낱말 뒤에서는 되도록 끊지 않는다("있거든요"만 남지 않게)
+_CLINGS = re.compile(
+    r"^(?:(?:것|거|게|수|때|뿐|줄|채|데|적|중|척|리|터|만큼|때문)"
+    r"(?:은|는|이|가|을|를|도|만|에|의|과|로|까지|부터|처럼|조차|밖에|에는|엔|이다|입니다|이에요|예요|이죠|죠|인데|인지|이라|이라고|이거든요|거든요)?$"
+    r"|있|없|않|싶|못하|못해|못합|버리|버립|버려|버렸|거든요|마세요|말아|말고|드려|드립|보세요|봅니다|볼까요|주세요|줍니다|주죠|됩니다|돼요|되죠"
+    r"|될까요|합니다|하죠|해요|하는|할까요|입니다|이에요|예요)")
+_LEANS = re.compile(r"^(?:이|그|저|한|두|세|네|몇|더|덜|안|못|잘|꼭|딱|또|왜|참|좀|막|갓|새|첫|각|매|온|단|아주|매우|너무|가장|제일|바로|모든|어떤|무슨|이런|그런|저런"
+                    r"|\S*(?:좁|작|넓|많|적|높|낮|깊|얇|굵|짧|같)은|다른|큰|긴|\S*(?:있|없|나오|들어가|흐르|움직이|쓰|하|되)는)$")
+CLING_COST, LEAN_COST = 6.0, 3.0  # 음절로 친 벌점. 이만큼 덜 고르게 나뉘더라도 다른 자리에서 끊는다(한 줄을 넘기면서까지는 아니다)
+
+
+def _bare(word: str) -> str:
+    return limits.strip_marks(word).strip(" \"'“”‘’.,!?…~()")
+
+
+def _cut_cost(before: str, after: str) -> float:
+    """이 두 낱말 사이에서 끊을 때의 벌점(음절)."""
+    if _CLINGS.search(_bare(after)):
+        return CLING_COST
+    before = _bare(before)
+    future = bool(before) and "가" <= before[-1] <= "힣" and (ord(before[-1]) - 0xAC00) % 28 == 8 and before[-1] not in "을를"  # "들어올 길"
+    return LEAN_COST if future or _LEANS.search(before) else 0.0
+
+
 def _clauses(groups: list[list[str]]) -> list[list[str]]:
     """끊는 표시(/) 무리를 문장부호(, . ? !)로 한 번 더 나누고, LINE_LEAST음절보다 짧은 조각은 이웃과 합쳐도 한 줄이면 합친다."""
+    joined: list[list[str]] = []
+    for group in groups:  # 대본의 끊는 표시라도 "빨아들이고 / 있어요"처럼 앞말에 붙어야 하는 자리면 잇고 아래에서 다시 나눈다
+        if joined and group and _CLINGS.search(_bare(group[0])) and not _CLAUSE_END.search(limits.strip_marks(joined[-1][-1])):
+            joined[-1] = joined[-1] + group
+        else:
+            joined.append(list(group))
     parts: list[list[str]] = []
-    for group in groups:
+    for group in joined:
         current: list[str] = []
         for word in group:
             current.append(word)
@@ -103,33 +133,54 @@ def _clauses(groups: list[list[str]]) -> list[list[str]]:
 
 def _balanced(words: list[str]) -> list[list[str]]:
     """낱말들을 한 줄(LINE_SYLLABLES음절)씩 되도록 고르게 나눈다. 조각 수는 가장 적게, 그 안에서 가장 긴 조각이 짧게.
-    두 낱말짜리 핵심어(==백== ==년==) 사이는 되도록 자르지 않는다."""
+    두 낱말짜리 핵심어(==백== ==년==) 사이는 되도록 자르지 않는다. 앞말에 붙는 낱말 앞도 되도록 피한다(_cut_cost)."""
     count = min(len(words), max(1, math.ceil(_syl(words) / LINE_SYLLABLES - 1e-9)))
     if count <= 1:
         return [words]
     marked = [limits.has_marks(word) for word in words]
 
-    best: dict[tuple[int, int], tuple[float, list[int]]] = {}
+    best: dict[tuple[int, int], tuple[float, float, list[int]]] = {}
 
-    def solve(at: int, left: int) -> tuple[float, list[int]]:
-        """words[at:]를 left조각으로: (가장 긴 조각 음절 + 벌점, 자를 자리들)."""
+    def solve(at: int, left: int) -> tuple[float, float, list[int]]:
+        """words[at:]를 left조각으로: (가장 긴 조각 음절 + 벌점, 벌점의 합, 자를 자리들). 앞의 두 값이 작은 것."""
         if (at, left) in best:
             return best[(at, left)]
         if left == 1:
-            result = (_syl(words[at:]), [])
+            result = (_syl(words[at:]), 0.0, [])
         else:
-            result = (math.inf, [])
+            result = (math.inf, math.inf, [])
             for cut in range(at + 1, len(words) - left + 2):
-                penalty = 100.0 if marked[cut - 1] and marked[cut] else 0.0
-                rest, cuts = solve(cut, left - 1)
-                score = max(_syl(words[at:cut]) + penalty, rest)
-                if score < result[0]:
-                    result = (score, [cut, *cuts])
+                penalty = 100.0 if marked[cut - 1] and marked[cut] else _cut_cost(words[cut - 1], words[cut])
+                rest, more, cuts = solve(cut, left - 1)
+                score = (max(_syl(words[at:cut]) + penalty, rest), penalty + more)
+                if score < result[:2]:
+                    result = (*score, [cut, *cuts])
         best[(at, left)] = result
         return result
 
-    cuts = [0, *solve(0, count)[1], len(words)]
+    cuts = [0, *solve(0, count)[2], len(words)]
     return [words[a:b] for a, b in zip(cuts, cuts[1:])]
+
+
+POP = (0.88, 0.91, 0.94, 0.97)  # 자막이 톡 나타나는 첫 네 프레임의 크기(그다음은 100%, 이슈 #147)
+
+
+def first_frame(start: float) -> int:
+    """gte(t,start)가 처음 참인 프레임(글자로 적은 소수 셋째 자리 기준)."""
+    return max(0, math.ceil(float(f"{start:.3f}") * FPS - 1e-6))
+
+
+def pop_strip(png: Path, out: Path) -> Path:
+    """자막 그림을 크기만 바꿔 세로로 이어 붙인 띠(POP 차례 + 제 크기). 렌더는 프레임마다 볼 칸만 옮긴다(크기를 매 프레임 다시 계산하지 않는다)."""
+    with Image.open(png) as opened:
+        full = opened.convert("RGBA")
+    strip = Image.new("RGBA", (full.width, full.height * (len(POP) + 1)), (0, 0, 0, 0))
+    for index, scale in enumerate(POP):
+        small = full.resize((round(full.width * scale), round(full.height * scale)), Image.LANCZOS)
+        strip.paste(small, ((full.width - small.width) // 2, full.height * index + (full.height - small.height) // 2))
+    strip.paste(full, (0, full.height * len(POP)))
+    strip.save(out, "PNG", compress_level=1)
+    return out
 
 
 def least_size(ink: richtext.Ink) -> int:
@@ -867,14 +918,17 @@ class ExplainStyle(StoryStyle):
         self.accent = job.scene.accent
         loop = f"loop=loop={frames - 1}:size=1:start=0,setpts=N/{FPS}/TB"
         last_scene = job.index == job.count - 1
-        captions_list = []  # (그림, 시작, 끝, 마지막까지)
+        captions_list = []  # (그림, 시작, 끝, 마지막까지, 톡 나타나는가)
         if self.look.captions:
             for chunk_index, (start, end, text) in enumerate(self.chunks(job, seconds), start=1):
                 last = end >= seconds - 0.1
                 for piece, (png_text, scale, a, b, reading) in enumerate(self._pieces(text, start, end), start=1):
                     png = job.workdir / f"chunk-{job.index}-{chunk_index}-{piece}.png"
                     self.chunk_png(png_text, png, scale, reading)
-                    captions_list.append((png, a, b, last and b >= end - 1e-6))
+                    pops = not (job.index == 0 and first_frame(a) == 0)  # 영상의 첫 프레임에 있는 자막은 톡 나타나지 않고 처음부터 제 크기
+                    if pops:
+                        png = pop_strip(png, job.workdir / f"pop-{job.index}-{chunk_index}-{piece}.png")
+                    captions_list.append((png, a, b, last and b >= end - 1e-6, pops))
         camera, inputs, mark_parts, current = None, [], [], "p"
         plan = read_marks(job)
         if plan is not None:
@@ -906,12 +960,13 @@ class ExplainStyle(StoryStyle):
         parts = [self._first(job, frames, camera), *mark_parts]
         number = len(inputs) // 2
         top = round(CAPTION_CENTER - CAPTION_BAND / 2)
-        for png, a, b, to_end in captions_list:
+        for png, a, b, to_end, pops in captions_list:
             number += 1
             inputs += ["-i", str(png)]
             # 끝은 열린 구간(lt): between은 양 끝을 다 넣어 b = 다음 조각 a인 프레임에 두 조각이 겹쳐 그려졌다(이슈 #94)
             until = f"gte(t,{a:.3f})" if to_end else f"gte(t,{a:.3f})*lt(t,{b:.3f})"
-            parts.append(f"[{number}:v]format=rgba,{loop}[c{number}]")
+            pop = f"crop={WIDTH}:{CAPTION_BAND}:0:'{CAPTION_BAND}*min({len(POP)},max(0,n-{first_frame(a)}))'"
+            parts.append(f"[{number}:v]format=rgba,{loop}{',' + pop if pops else ''}[c{number}]")
             parts.append(f"[{current}][c{number}]overlay=0:{top}:shortest=1:enable='{until}'[o{number}]")
             current = f"o{number}"
         end = f",fade=t=out:st={max(seconds - END_FADE, 0):.3f}:d={END_FADE}" if last_scene else ""

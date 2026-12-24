@@ -7,6 +7,7 @@ import { shortformApi } from "@/lib/api";
 import css from "../shortform.module.css";
 import { colorCounts, secondsLabel } from "../shortformText";
 import type { StepProps } from "./common";
+import { FinalCheckCard, SoundCard } from "./FinishCards";
 import { MotionCard } from "./MotionCard";
 import { MuseVoiceCard } from "./MuseVoiceCard";
 
@@ -45,6 +46,8 @@ export function VideoStep(props: StepProps) {
         )}
       </section>
 
+      <FinalCheckCard {...props} />
+      {sf.has_video && <SoundCard {...props} />}
       <MotionCard {...props} />
       <MuseVoiceCard {...props} />
 

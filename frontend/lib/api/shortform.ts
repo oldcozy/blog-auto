@@ -303,6 +303,43 @@ export type ShortformMotion = {
   scenes: { n: number; state: "working" | "done" | "failed" | "off"; label: string; note: string }[];
 };
 
+/** 소리(#147). 서버 app/shortform/soundtrack.view */
+export type ShortformSound = {
+  on: boolean;
+  bed: string;
+  volume: string;
+  /** 지금 영상에 든 소리. 영상이 없거나 이 기능 전 영상이면 null */
+  made: { on: boolean; bed?: string; volume?: string; count?: number; used_bed?: string; bed_text?: string; source?: string; failed?: boolean } | null;
+  /** 바꿀 수 없는 까닭(비면 바꿀 수 있다) */
+  locked: string;
+  beds: { key: string; text: string }[];
+  volumes: { key: string; text: string }[];
+};
+
+export type ShortformPaceSpeed = "slow" | "normal" | "fast";
+/** 목소리 빠르기(#147). 올린 목소리·뮤즈 목소리일 때만. 서버 app/shortform/pace.view */
+export type ShortformVoicePace = {
+  /** 고른 빠르기. 이 기능 전에 꽂은 목소리는 누르기 전까지 빈 값 */
+  speed: ShortformPaceSpeed | "";
+  made: { speed: string; tempo?: number; rate?: number; raw_rate?: number; raw_seconds: number; limited?: "fast" | "slow"; note?: string } | null;
+  speeds: { key: ShortformPaceSpeed; text: string }[];
+};
+
+/** 완성본 검수(#147): 알리기만 한다. 서버 app/shortform/final_review */
+export type ShortformFinalReview = {
+  items: { n: number; at: number; why: string }[];
+  /** 글과 화면을 실제로 보았는가(false면 이번에는 못 봤다) */
+  checked: boolean;
+  /** 첫 3초: 첫 1초에 거의 안 바뀜(still), 넘기지 않을 까닭이 있는가(stay). 못 봤으면 null */
+  opening?: { still: boolean | null; stay: boolean | null; why: string };
+};
+
+export type ShortformExamples = {
+  items: { key: string; title: string; scenes: number; built_in: boolean; recorded_at: string; can_remove: boolean }[];
+  recorded: number;
+  max: number;
+};
+
 export type Shortform = {
   id: number;
   status: ShortformStatus;
@@ -346,6 +383,9 @@ export type Shortform = {
   muse_voice?: ShortformMuseVoice | null;
   narration?: ShortformNarration | null;
   motion?: ShortformMotion | null;
+  sound?: ShortformSound | null;
+  voice_pace?: ShortformVoicePace | null;
+  final_review?: ShortformFinalReview | null;
   /** [대본만 다시 쓰기] 중(#142). scenes·research는 아직 예전 대본이다 */
   rewriting?: boolean;
   /** 되돌릴 수 있는 이전 대본(첫 장면 글·장면 수·바뀐 때). 없으면 null */
@@ -475,7 +515,19 @@ export const shortformApi = {
       upload<Shortform>(`/shortforms/${sf.id}/voice`, uploadForm(file, sf.updated_at), onProgress),
     remove: (sf: Shortform) =>
       request<Shortform>(`/shortforms/${sf.id}/voice?base_updated_at=${encodeURIComponent(sf.updated_at)}`, json("DELETE")),
+    /** 빠르기 바꾸기(#147): 받은 소리에서 바로 다시 맞춘다. 영상이 있으면 그림·목소리 고르기로 돌아간다 */
+    pace: (sf: Shortform, speed: ShortformPaceSpeed) =>
+      request<Shortform>(`/shortforms/${sf.id}/voice/pace`, json("POST", { ...base(sf), speed })),
     fileUrl: (sf: Shortform) => `/api/shortforms/${sf.id}/voice/file?v=${encodeURIComponent(sf.updated_at)}`,
+  },
+  /** 소리(#147). 영상이 있으면 소리만 다시 섞는다 */
+  sound: (sf: Shortform, choice: { on: boolean; bed: string; volume: string }) =>
+    request<Shortform>(`/shortforms/${sf.id}/sound`, json("POST", { ...base(sf), ...choice })),
+  /** 본보기(#147): 다음 편들이 흐름과 솜씨를 따를 편 */
+  examples: {
+    list: () => request<ShortformExamples>("/shortform-examples"),
+    record: (id: number) => request<ShortformExamples>(`/shortforms/${id}/example`, json("POST")),
+    remove: (key: string) => request<ShortformExamples>(`/shortform-examples/${encodeURIComponent(key)}`, json("DELETE")),
   },
   videoUrl: (sf: Shortform) => `/api/shortforms/${sf.id}/video?v=${encodeURIComponent(sf.updated_at)}`,
   downloadUrl: (id: number) => `/api/shortforms/${id}/video?download=1`,

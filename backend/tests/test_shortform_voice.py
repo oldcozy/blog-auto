@@ -233,7 +233,9 @@ def test_real_extract_with_small_sample(client, monkeypatch):
     row = _row(sf["id"])
     assert row.status == models.SF_RENDER_QUEUED, row.error
     assert got == {"rate": 16000, "channels": 1}
-    assert row.voice_seconds == pytest.approx(end + 0.2, abs=0.1) and row.voice_words == words
+    raw = row.options["voice"]["raw"]  # 받은 그대로의 소리는 남기고, 쓰는 것은 빠르기를 맞춘 소리(#147)
+    assert raw["seconds"] == pytest.approx(end + 0.2, abs=0.1) and raw["words"] == words and (_root() / raw["path"]).is_file()
+    assert [w[0] for w in row.voice_words] == [w[0] for w in words] and row.voice_words[-1][2] <= row.voice_seconds
     assert (_root() / row.voice_path).read_bytes()[4:8] == b"ftyp"
     assert not list((_root() / row.voice_path).parent.glob("*.wav"))  # 인식용 wav·원본 wav는 남지 않는다
     assert row.options["voice"]["matched"] > 0.95

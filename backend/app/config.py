@@ -109,6 +109,10 @@ class Settings(BaseSettings):
     # 지금의 확대 방식. 장면 영상 파일은 모두 합쳐 이 크기(MB)까지만 남긴다(넘으면 오래된 것부터 지움, 레시피는 남아 다시 그릴 수 있다)
     shortform_motion_budget_minutes: int = Field(default=45, ge=5, le=240)
     shortform_motion_disk_mb: int = Field(default=3000, ge=100)
+    # 본보기(이슈 #147, app/ai/examples): on=대본·그림·움직임·소리 지시문에 짧게 끼움, off=끔, 켤 단계만 적기도 됨(script,motion)
+    shortform_examples: str = "on"
+    # 그림 검수·완성본 검수(이슈 #147): Claude가 그린 그림과 완성본을 보고 고칠 점을 찾는다. off면 보지 않는다
+    shortform_check: Literal["on", "off"] = "on"
 
 
 @lru_cache

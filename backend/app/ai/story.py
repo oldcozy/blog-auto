@@ -17,12 +17,13 @@ import re
 from app.clips.scenes import plain_text
 
 PARTS = ("시작", "비밀", "원리", "정리", "쓸모", "맺음")
-REVEAL_FIRST = '  reveal을 달 장면은 part가 "원리"인 장면 가운데 답이 눈으로 드러나는 곳에서 먼저 고릅니다.'  # 대본 지시문의 REVEAL_GUIDE 바로 뒤
+REVEAL_FIRST = '  reveal을 달 장면은 part가 "원리"인 장면 가운데 답이 눈으로 드러나는 곳에서 먼저 고릅니다. 첫 장면은 그다음입니다.'  # 대본 지시문의 REVEAL_GUIDE 바로 뒤
 HOOKS = 5
 HOOK_MAX = 48  # 첫마디 = 장면 하나. shortform.SCENE_TEXT_MAX와 같은 값(시험으로 고정)
 SCENES = (11, 13)  # 바라는 장면 수. limits.SCENES_TARGET이 위쪽과 같다(시험으로 고정)
 SECONDS = (40, 55)  # 바라는 길이(초). limits.TARGET_SECONDS가 위쪽과 같다(시험으로 고정)
 SECONDS_SLACK = 0.05  # 길이는 어림이라 이만큼은 봐준다
+FIRST_SYLLABLES = 19  # 장면 1은 3.5초 이하(이슈 #147): 목소리를 초당 5.5음절로 맞춘 뒤의 길이
 QUESTIONS_MAX = 2  # 묻는 문장은 한 편에 두 번까지(첫마디 포함)
 GEODEUNYO_MAX = 2  # "~거든요"는 한 편에 두 번까지
 SAME_ENDING = 3  # 같은 말끝이 이만큼 이어지면 문제
@@ -48,7 +49,8 @@ def _hook_rule(opening: str, hook: str) -> str:
 
 # 사용자가 고른 본보기(12-24, 이슈 #142 두 번째 [메인] 댓글). 코드 검사에 하나도 걸리지 않아야 한다(시험으로 고정)
 EXAMPLE = (
-    ("시작", "주유기는 기름이 가득 찼는지 모릅니다. 그런데도 알아서 딱 멈추죠."),
+    ("시작", "주유기는 기름이 가득 찼는지 모릅니다."),
+    ("시작", "그런데도 알아서 딱 멈추죠."),
     ("비밀", "비밀은 노즐 끝에 뚫린 아주 작은 구멍입니다."),
     ("원리", "기름이 나오는 동안, 이 구멍은 계속 공기를 빨아들이고 있어요."),
     ("원리", "기름이 노즐 속 좁은 길을 지나면서 옆에 있는 공기까지 끌어당기거든요."),
@@ -80,6 +82,7 @@ def rules(scenes_target: int, scenes_max: int, scene_max: int, seconds_low: int,
 
 [2단계: 차례] 장면마다 part에 {'·'.join(PARTS)} 중 하나를 적습니다.
 1. 시작({'장면 1' if opening else '장면 1, 그림을 둘로 나누면 장면 1·2'}): hook 그대로만. 앞뒤 설명을 붙이지 않습니다.
+   장면 1은 소리 내어 3초 안팎(띄어쓰기 빼고 {FIRST_SYLLABLES}자 이하)입니다. 첫 문장을 짧게 쓰고{'' if opening else ', hook이 두 문장이면 문장 사이에서 장면 1과 2로 나눕니다'}.
 2. 비밀(바로 다음 장면): 답의 열쇠를 곧바로 말합니다. 뜸을 들이거나 "대체 뭘까요?"라고 묻지 않습니다.
 3. 원리(다섯~여섯 장면): 원인이 결과를 낳는 차례대로. 앞 장면이 있어야 다음 장면이 일어나게 잇습니다.
 4. 정리(한 장면): "그러니까"로 시작해, 첫마디가 왜 맞는지 한 문장으로.
@@ -296,11 +299,24 @@ def asks(scenes: list[dict], story: dict, claim_ids: set[str], fixed: str = "") 
         out.append(f"part({'·'.join(PARTS)})가 없는 장면이 있음")
     elif not any(part_of(scene) == "쓸모" for scene in scenes):
         out.append("보는 사람에게 달라지는 것(part \"쓸모\") 장면이 없음")
+    first = first_too_long(scenes, fixed)
+    if first:
+        out.append(first)
     used = {cid for scene in scenes for cid in scene.get("claim_ids") or []}
     if len(claim_ids) > 1 and claim_ids <= used:
         out.append("사실을 하나도 버리지 않고 다 썼음. 빼도 answer를 이해할 수 있는 사실이 정말 없는지 다시 보고, 있으면 drop에 넣고 "
                    "그 장면을 뺄 것(정말 없으면 그대로 둬도 됨)")
     return out
+
+
+def first_too_long(scenes: list[dict], fixed: str = "") -> str:
+    """첫 장면이 3.5초를 넘을 글이면 되물을 말. 정해진 첫마디가 한 문장이면 줄일 수도 나눌 수도 없어 그대로 둔다."""
+    text = plain_text(str(scenes[0].get("text") or "")) if scenes else ""
+    count = sum(1 for char in text if char.isalnum())
+    if count <= FIRST_SYLLABLES or (fixed and len(sentences(text)) < 2):
+        return ""
+    how = "문장 사이에서 장면 1과 2로 나눌 것" if len(sentences(text)) >= 2 else "첫마디를 짧게 줄일 것"
+    return f"장면 1이 띄어쓰기 빼고 {count}자라 3.5초를 넘음({FIRST_SYLLABLES}자 이하로. {how})"
 
 
 def finish(story: dict, scenes: list[dict], warnings: list[str]) -> dict:

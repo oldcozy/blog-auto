@@ -18,7 +18,7 @@ from app.main import app
 from app.shortform import limits, try_script
 
 # 사용자가 다시 고른 주유기 편(이슈 #142 두 번째 [메인] 댓글, 지시문의 본보기). 이 대본은 검사에 하나도 걸리지 않아야 한다
-IDS = (["c1"], ["c2"], ["c2"], ["c3"], ["c4"], ["c4"], ["c4"], ["c1"], ["c5"], [], ["c5"], [])
+IDS = (["c1"], ["c1"], ["c2"], ["c2"], ["c3"], ["c4"], ["c4"], ["c4"], ["c1"], ["c5"], [], ["c5"], [])
 PUMP = [(part, text, ids) for (part, text), ids in zip(stories.EXAMPLE, IDS)]
 HOOKS = [PUMP[0][1], "주유기에는 기름을 재는 눈이 없습니다.", "기름을 멈추는 건 기름이 아닙니다.", "주유기는 공기를 마십니다.",
          "주유 손잡이는 넘칠 때를 모릅니다."]
@@ -71,7 +71,7 @@ def test_prompt_has_story_rules_and_no_old_ones():
     for words in ("[1단계: 이야기 뼈대부터 정합니다]", "사실을 다 쓰는 것은 잘못입니다", "활주로는 매끈하면 안 됩니다", "첫마디 후보 다섯 개",
                   "40~55초(공백 빼고 280~385자)", "짧다고 사실을 채워 넣지 않습니다", "장면 11~13개(많아도 16개)", "[4단계",
                   "재미보다 먼저", "많아야 2번입니다(첫마디 포함)", "혼자 묻고 바로 답하지 않습니다", "끝까지 제 이름으로",
-                  "한 문장이 두 장면에 걸쳐도", "12 [맺음] 다음에 '탁' 소리가 나면", "베끼지 않습니다"):
+                  "한 문장이 두 장면에 걸쳐도", "13 [맺음] 다음에 '탁' 소리가 나면", "베끼지 않습니다"):
         assert words in prompt, words
     for old in ("를 섞어 말하듯", "짧은 질문이나 뜻밖의 사실", "약 432자", "35~40자", "뒤집기", "시청자가 스스로 묻게", "하나를 골라 끝까지",
                 "아주 짧은 문장을 두세 번"):
@@ -130,7 +130,7 @@ def test_missing_story_fields_do_not_lose_the_script():
 @pytest.mark.parametrize("rows, words", [
     (_swap(PUMP, 0, "주유기는 왜 알아서 멈출까요?"), "질문으로 끝나요"),
     (_swap(_swap(PUMP, 1, "비밀은 노즐 끝에 있는 아주 작은 구멍이거든요."), 5, "그러면 노즐 안쪽 압력이 뚝 떨어지거든요."), "\"~거든요\"가 3번"),
-    (_swap(_swap(PUMP, 5, "그러면 노즐 안쪽 압력이 뚝 떨어집니다."), 6, "얇은 막이 움직이면서 손잡이 걸쇠를 풀어 버립니다."), "장면 5~8의 말끝이 모두 \"~니다\""),
+    (_swap(_swap(PUMP, 6, "그러면 노즐 안쪽 압력이 뚝 떨어집니다."), 7, "얇은 막이 움직이면서 손잡이 걸쇠를 풀어 버립니다."), "장면 6~9의 말끝이 모두 \"~니다\""),
     (_swap(PUMP, 10, "참고로 넘친 기름은 증기 거르는 장치를 망가뜨릴 수 있어요."), "장면 11에 \"참고로\""),
     (_swap(PUMP, 10, "또한 넘친 기름은 증기 거르는 장치를 망가뜨릴 수 있어요."), "장면 11에 \"또한\""),
     (_swap(PUMP, 11, "결국 구멍이 막힌 걸 아는 셈이죠."), "결국 ~인 셈이죠"),
@@ -138,7 +138,7 @@ def test_missing_story_fields_do_not_lose_the_script():
     (_swap(PUMP, 10, ids=["c6"]), "버리기로 한 사실(c6)"),
     (_swap(_swap(PUMP, 1, "대체 뭘 보고 멈추는 걸까요?"), 8, "덜 찼는데도 멈춘 적, 혹시 없으셨나요?"), "묻는 문장이 3번"),
     (_swap(PUMP, 3, "그 힘은 어디서 올까요? 바로 좁은 길을 지나가는 기름입니다."), "장면 4에서 혼자 묻고 바로 답해요"),
-    ([*PUMP[:4], *PUMP[7:]], "장면이 9개예요(11~13개)"),
+    ([*PUMP[:4], *PUMP[8:]], "장면이 9개예요(11~13개)"),
     ([(part, text[:14] + "죠" if n % 2 and n else text[:14] + "다", ids) for n, (part, text, ids) in enumerate(PUMP)], "길이가 약"),
 ])
 def test_broken_rule_is_asked_once_then_only_warned(rows, words):
@@ -154,7 +154,7 @@ def test_scene_one_must_be_the_hook():
     other = _answer(hook=HOOKS[1])
     _, story, prompts = _write(other, other)
     assert stories.HOOK_WARNING in prompts[1] and story["warnings"] == [stories.HOOK_WARNING]
-    marked = _answer(_swap(PUMP, 0, "주유기는 ==기름==이 가득 찼는지 모릅니다. / 그런데도 알아서 딱 멈추죠"), hook=PUMP[0][1])
+    marked = _answer(_swap(PUMP, 0, "주유기는 ==기름==이 / 가득 찼는지 모릅니다"), hook=PUMP[0][1])
     assert len(_write(marked)[2]) == 1  # 강조·끊는 표시와 끝 마침표는 다른 말이 아니다
 
 
@@ -240,7 +240,7 @@ def test_picked_hook_is_always_scene_one():
     pick = HOOKS[3]
     scenes, story, prompts = _write(_answer(_swap(PUMP, 0, pick), hook=pick, hooks=[]), hook=pick)
     assert len(prompts) == 1 and scenes[0]["text"] == pick and story["hook"] == pick
-    scenes, story, prompts = _write(_answer(), _answer(), hook=pick)
+    scenes, story, prompts = _write(_answer(PUMP[1:]), _answer(PUMP[1:]), hook=pick)
     assert len(prompts) == 2 and scenes[0]["text"] == pick and story["warnings"] == []
 
 
@@ -525,11 +525,26 @@ def test_hero_pictures_are_drawn_from_the_first_one(client, monkeypatch):
 def test_first_line_can_be_split_over_two_pictures():
     """첫 문장을 두 그림(넓게 → 가까이)으로 나눠도 첫마디로 본다. 고른 첫마디여도 또 끼워 넣지 않는다."""
     head, tail = "주유기는 기름이 가득 찼는지 모릅니다.", "그런데도 알아서 딱 멈추죠."
-    rows = [("시작", head, ["c1"]), ("시작", tail, ["c1"]), *PUMP[1:]]
-    scenes, story, prompts = _write(_answer(rows, hook=PUMP[0][1]))
+    whole = f"{head} {tail}"
+    rows = [("시작", head, ["c1"]), ("시작", tail, ["c1"]), *PUMP[2:]]
+    scenes, story, prompts = _write(_answer(rows, hook=whole))
     assert len(prompts) == 1 and [s["text"] for s in scenes[:2]] == [head, tail] and story["warnings"] == []
-    scenes, story, prompts = _write(_answer(rows, hook=PUMP[0][1], hooks=[]), hook=PUMP[0][1])
-    assert len(prompts) == 1 and len(scenes) == 13 and story["hook"] == PUMP[0][1]
+    scenes, story, prompts = _write(_answer(rows, hook=whole, hooks=[]), hook=whole)
+    assert len(prompts) == 1 and len(scenes) == 13 and story["hook"] == whole
+
+
+def test_first_scene_is_kept_under_three_and_a_half_seconds():
+    """이슈 #147: 첫 장면은 3.5초 이하(초당 5.5음절). 한 번만 되묻고, 그래도 길면 그대로 받는다."""
+    head, tail = PUMP[0][1], PUMP[1][1]
+    assert stories.first_too_long([{"text": head}]) == "" and stories.FIRST_SYLLABLES / 5.5 <= 3.5
+    long = [("시작", f"{head} {tail}", ["c1"]), *PUMP[2:]]
+    scenes, story, prompts = _write(_answer(long, hook=long[0][1]), _answer())
+    assert "장면 1과 2로 나눌 것" in prompts[1] and scenes[0]["text"] == head
+    scenes, story, prompts = _write(_answer(long, hook=long[0][1]), _answer(long, hook=long[0][1]))
+    assert len(prompts) == 2 and scenes[0]["text"] == long[0][1] and story["warnings"] == []
+    one = "주유기는 기름이 가득 찼는지 하나도 모르고 그냥 멈춥니다."  # 고른 첫마디가 한 문장이면 나눌 수도 줄일 수도 없다
+    assert stories.first_too_long([{"text": one}]) and not stories.first_too_long([{"text": one}], fixed=one)
+    assert "3초 안팎" in prompts[0]
 
 
 def test_fixed_first_line_is_never_split_or_doubled():

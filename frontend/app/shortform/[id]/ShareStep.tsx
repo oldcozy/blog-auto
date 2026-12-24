@@ -9,6 +9,7 @@ import { copyText } from "@/lib/clipboard";
 
 import css from "../shortform.module.css";
 import type { StepProps } from "./common";
+import { ExampleCard } from "./FinishCards";
 
 const PLACES: { key: keyof ShortformDescription; label: string }[] = [
   { key: "youtube", label: "유튜브 쇼츠" },
@@ -17,7 +18,8 @@ const PLACES: { key: keyof ShortformDescription; label: string }[] = [
 ];
 
 /** 올리기(승인 ③ 뒤): [영상 내려받기], 올릴 곳마다 설명란 복사, 유튜브 합성 콘텐츠 안내. 올리기는 사용자가 각 앱에서 직접. */
-export function ShareStep({ sf, onError, go }: StepProps) {
+export function ShareStep(props: StepProps) {
+  const { sf, onError, go } = props;
   const [description, setDescription] = useState<ShortformDescription | null>(null);
   const [state, setState] = useState<"loading" | "ready" | "missing" | "error">("loading");
   const [copied, setCopied] = useState("");
@@ -106,6 +108,7 @@ export function ShareStep({ sf, onError, go }: StepProps) {
             </div>
           ))}
       </section>
+      <ExampleCard {...props} />
     </>
   );
 }

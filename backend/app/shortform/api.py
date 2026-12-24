@@ -24,12 +24,13 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from app import models, muse
+from app.ai import examples
 from app.auth import current_user
 from app.config import get_settings
 from app.db import get_session
 from app.routes_common import _check_not_stale, _scope_filter, logger
 from app.schemas import OwnerOut
-from app.shortform import accent, assets, budget, cards, description, jobs, limits, look, motion, narration, providers, review, rewrite, states, voice
+from app.shortform import accent, assets, budget, cards, description, example_book, final_review, jobs, limits, look, motion, narration, pace, providers, review, rewrite, soundtrack, states, voice
 
 router = APIRouter(prefix="/api")
 
@@ -89,6 +90,13 @@ class MotionRequest(Action):
     """영상 확인에서 장면마다 [움직임 다시](redo)·[움직임 빼기](off). 여러 장면을 한 번에 골라 영상을 한 번만 다시 만든다."""
     redo: list[int] = Field(default_factory=list, max_length=60)
     off: list[int] = Field(default_factory=list, max_length=60)
+
+
+class SoundRequest(Action):
+    """[소리](이슈 #147): 켜기/끄기, 배경음, 크기."""
+    on: bool = True
+    bed: Literal["auto", "bright", "calm", "tense", "none"] = "auto"
+    volume: Literal["small", "normal", "big"] = "normal"
 
 
 class MuseVoiceRequest(Action):
@@ -187,6 +195,9 @@ class ShortformOut(BaseModel):
     # 목소리 먼저(12-23 #122, 한 편 보기에서 주인에게만): narration.view
     narration: dict | None = None
     motion: dict | None = None  # 그림 움직임(이슈 #128, 한 편 보기에만): motion.view
+    sound: dict | None = None  # 소리(이슈 #147): soundtrack.view
+    voice_pace: dict | None = None  # 목소리 빠르기(이슈 #147): pace.view
+    final_review: dict | None = None  # 완성본 검수(이슈 #147): {items: [{n, at, why}], checked, opening: {still, stay, why}}, 영상 확인에서만
     rewriting: bool = False  # [대본만 다시 쓰기] 중(#142). scenes·research는 아직 예전 대본
     previous_script: dict | None = None  # 되돌릴 수 있는 이전 대본 {first, scenes, at}(rewrite.previous_view)
 
@@ -223,7 +234,7 @@ def shortform_out(sf: models.Shortform, user: models.User, muse_voice: dict | No
         working=sf.status in states.QUEUED or sf.status in states.WORKING, error=sf.error, seed=sf.seed,
         candidates=list(sf.candidates or []), topic=sf.topic, title=sf.title, angle=sf.angle,
         target_seconds=sf.target_seconds, research=dict(sf.research or {}), scenes=accent.with_accents(sf.scenes), accents=accent.palette_out(),
-        options={k: v for k, v in (sf.options or {}).items() if k not in rewrite.PRIVATE_KEYS}, assets=[_asset_out(sf, a) for a in sf.assets],
+        options=_shown_options(sf), assets=[_asset_out(sf, a) for a in sf.assets],
         picture_look=look.view(sf), visual_style=assets.style_of(sf), visuals=[SceneVisualOut(**v) for v in assets.scene_visuals(sf)],
         missing_pictures=jobs.missing_pictures(sf) if sf.scenes else [],
         script_blockers=review.script_blockers(sf) if sf.status == models.SF_SCRIPT_REVIEW else [],
@@ -233,7 +244,8 @@ def shortform_out(sf: models.Shortform, user: models.User, muse_voice: dict | No
         cost_estimate_krw=sf.cost_estimate_krw, cost_usd=sf.cost_usd,
         owner=OwnerOut(id=owner.id, display_name=owner.display_name) if owner else None, can_edit=mine,
         created_at=sf.created_at, updated_at=sf.updated_at, muse_voice=muse_voice, narration=narration_view,
-        motion=motion_view, rewriting=bool(rewrite.marker(sf)), previous_script=rewrite.previous_view(sf),
+        motion=motion_view, sound=soundtrack.view(sf), final_review=final_review.view(sf), voice_pace=pace.view(sf),
+        rewriting=bool(rewrite.marker(sf)), previous_script=rewrite.previous_view(sf),
     )
 
 
@@ -279,6 +291,14 @@ def _lock_budget(session: Session) -> None:
         budget.lock(session)
     except budget.LockBusy as exc:
         raise HTTPException(503, str(exc))
+
+
+def _shown_options(sf: models.Shortform) -> dict:
+    """화면에 줄 options. 다시 쓰기용 사본과 원본 목소리의 낱말 시간(수백 줄)은 뺀다."""
+    options = {k: v for k, v in (sf.options or {}).items() if k not in rewrite.PRIVATE_KEYS}
+    if isinstance(options.get("voice"), dict):
+        options["voice"] = {k: v for k, v in options["voice"].items() if k != pace.RAW}
+    return options
 
 
 def _commit_files(session: Session, sf: models.Shortform, user: models.User, stage: str, old: list[str],
@@ -635,8 +655,8 @@ def _drop_voice(sf: models.Shortform) -> tuple[list[str], dict]:
     """목소리 칸을 비운다. (커밋한 뒤 지울 파일: 올린 원본·처리한 소리·뽑다 만 소리, 남길 options["voice"](방식과 뺀 뮤즈 목소리))."""
     pending = jobs.pending_voice(sf)
     # 뽑다 만 소리(워커 결과를 버린 경우 남을 수 있다)까지 지운다
-    old = [r for r in (sf.voice_path, pending, voice.output_for(pending) if pending else "") if r]
     options = jobs.voice_options(sf)
+    old = [r for r in (sf.voice_path, pending, voice.output_for(pending) if pending else "", pace.raw_path(options)) if r]
     values = {"mode": options["mode"]} if options.get("mode") else {}
     removed = options.get("muse_request_id") or options.get(jobs.VOICE_REMOVED_KEY)
     if removed:  # 뺀 뮤즈 목소리는 다시 승인하거나 돌아와도 저절로 꽂지 않는다(#136)
@@ -694,6 +714,52 @@ def delete_voice(shortform_id: int, base_updated_at: str | None = None, session:
     return _commit_files(session, sf, user, "voice_deleted", old)
 
 
+class PaceRequest(Action):
+    speed: Literal["slow", "normal", "fast"]
+
+
+@router.post("/shortforms/{shortform_id}/voice/pace", response_model=ShortformOut)
+def set_voice_pace(shortform_id: int, data: PaceRequest, session: Session = Depends(get_session),
+                   user: models.User = Depends(current_user)) -> ShortformOut:
+    """목소리 빠르기(이슈 #147): 받은 원본에서 바로 다시 맞춘다(뮤즈에 다시 맡기지 않는다). 아직 처리 전인 올린 목소리는 고른 값만 적어 두고
+    [영상 만들기]가 그 빠르기로 맞춘다. 만든 영상이 있으면 다시 만들어야 해서 그림·목소리 단계로 돌아간다."""
+    sf = _get(shortform_id, session, user)
+    _check_not_stale(sf, data.base_updated_at)
+    _voice_editable(sf)
+    if pace.view(sf) is None:
+        raise HTTPException(409, "빠르기를 맞출 목소리가 없어요")
+    source = pace.source_of(sf, data.speed)
+    if source is None:
+        sf.options = {**(sf.options or {}), pace.KEY: data.speed}
+        return _commit_files(session, sf, user, "voice_pace", [])
+    try:
+        path, made = pace.make(source, {"job_id": f"shortform-{sf.id}", "stage": "shortform_voice"})
+    except (pace.PaceError, OSError, ValueError):
+        logger.warning("shortform voice pace failed", exc_info=True, extra={"job_id": f"shortform-{sf.id}", "stage": "shortform_voice"})
+        raise HTTPException(502, "빠르기를 맞추지 못했어요. 지금 목소리는 그대로예요")
+    try:
+        before, options = sf.voice_path, jobs.voice_options(sf)
+        sf.voice_path, sf.voice_seconds, sf.voice_words = path, made.seconds, made.words
+        fit = voice.timing(sf.scenes, made.words, made.seconds)
+        sf.scenes = voice.with_seconds(sf.scenes, fit.seconds)
+        notes = (str(options.get("heard_note") or ""), voice.length_note(made.seconds))
+        options.update({pace.RAW: {"path": source.path, "seconds": source.seconds, "words": source.words}, pace.INFO: made.info,
+                        "note": " ".join(n for n in notes if n), "matched": fit.matched, "approx": fit.approx})
+        if options.get("warned") == before:  # 이미 본 '대본과 달라요' 경고를 빠르기 때문에 또 띄우지 않는다
+            options["warned"] = path
+        sf.options = {**(sf.options or {}), pace.KEY: data.speed}
+        warning = jobs.voice_error(sf) and sf.error
+        _voice_changed(sf, options)
+        if warning and options.get("warning"):
+            sf.error = warning
+    except BaseException:
+        session.rollback()
+        jobs.unlink_files([path])
+        raise
+    return _commit_files(session, sf, user, "voice_pace",
+                         rewrite.unused(sf, [before]), [path])  # 원본과, 이전 대본(#142)이 같이 쓰는 소리는 남긴다
+
+
 @router.get("/shortforms/{shortform_id}/voice/file")
 def get_voice_file(shortform_id: int, session: Session = Depends(get_session),
                    user: models.User = Depends(current_user)) -> FileResponse:
@@ -718,6 +784,17 @@ def approve_final(shortform_id: int, data: Action, session: Session = Depends(ge
     return _commit_files(session, sf, user, "final_approved", motion.drop_files(session, sf))  # 완성본은 다시 만들지 않는다
 
 
+def _voice_from_video(session: Session, sf: models.Shortform, user: models.User, stage: str) -> ShortformOut:
+    """예전 방식 목소리 판만 있는 편(#136): 새 영상이 나오면 그 판은 지워지므로 소리를 옮겨 목소리 걸음부터 간다(움직임은 그 끝에서 연다)."""
+    _move(sf, models.SF_VOICE_WAIT)
+    stale, fresh = narration.reuse(session, sf)
+    if not fresh:  # 옮기지 못한 채 새 영상을 만들면 받은 목소리가 지워진다
+        raise HTTPException(503, "받은 목소리를 옮기지 못했어요. 잠시 뒤 다시 눌러 주세요")
+    _move(sf, models.SF_VOICE_QUEUED)
+    sf.error = ""
+    return _commit_files(session, sf, user, stage, stale, fresh)
+
+
 @router.post("/shortforms/{shortform_id}/motion", response_model=ShortformOut)
 def change_motion(shortform_id: int, data: MotionRequest, session: Session = Depends(get_session),
                   user: models.User = Depends(current_user)) -> ShortformOut:
@@ -731,18 +808,31 @@ def change_motion(shortform_id: int, data: MotionRequest, session: Session = Dep
     if reason:
         raise HTTPException(409, reason)
     if narration.only_in_video(session, sf):
-        # 예전 방식 목소리 판만 있는 편(#136): 새 영상이 나오면 그 판은 지워지므로 소리를 옮겨 목소리 걸음부터 간다(움직임은 그 끝에서 연다)
-        _move(sf, models.SF_VOICE_WAIT)
-        stale, fresh = narration.reuse(session, sf)
-        if not fresh:  # 옮기지 못한 채 새 영상을 만들면 받은 목소리가 지워진다
-            raise HTTPException(503, "받은 목소리를 옮기지 못했어요. 잠시 뒤 다시 눌러 주세요")
-        _move(sf, models.SF_VOICE_QUEUED)
-        sf.error = ""
-        return _commit_files(session, sf, user, "motion_changed", stale, fresh)
+        return _voice_from_video(session, sf, user, "motion_changed")
     _move(sf, models.SF_RENDER_QUEUED)
     sf.error = ""
     motion.begin(session, sf, only=set(data.redo))
     return _commit(session, sf, user, "motion_changed")
+
+
+@router.post("/shortforms/{shortform_id}/sound", response_model=ShortformOut)
+def change_sound(shortform_id: int, data: SoundRequest, session: Session = Depends(get_session),
+                 user: models.User = Depends(current_user)) -> ShortformOut:
+    """소리 켜기·배경음·크기(이슈 #147). 영상 확인이면 화면은 그대로 두고 소리만 다시 섞는다(장면·움직임·목소리는 다시 만들지 않는다).
+    영상을 만들기 전이면 고른 값만 남긴다. 만드는 중·완성·그만둠이면 409."""
+    sf = _for_action(shortform_id, data, session, user)
+    reason = soundtrack.locked_reason(sf)
+    if reason:
+        raise HTTPException(409, reason)
+    jobs.put_sound(sf, on=data.on, bed=data.bed, volume=data.volume)
+    if sf.status != models.SF_FINAL_REVIEW:
+        return _commit(session, sf, user, "sound_changed")
+    if narration.only_in_video(session, sf):
+        return _voice_from_video(session, sf, user, "sound_changed")
+    _move(sf, models.SF_RENDER_QUEUED)
+    sf.error = ""
+    jobs.put_sound(sf, remix=sf.video_path)
+    return _commit(session, sf, user, "sound_changed")
 
 
 # ---------- 뮤즈 목소리(12-21 #95) ----------
@@ -1172,3 +1262,50 @@ def get_video(shortform_id: int, download: bool = False, session: Session = Depe
         raise HTTPException(404, "아직 만든 영상이 없어요")
     return FileResponse(path, media_type="video/mp4", filename=f"shortform-{sf.id}.mp4" if download else None,
                         content_disposition_type="attachment" if download else "inline")
+
+
+# ---------- 본보기(이슈 #147) ----------
+
+class ExamplesOut(BaseModel):
+    """지시문에 짧게 보여 주는 좋았던 편들(app/ai/examples)."""
+    items: list[dict]  # {key, title, scenes, built_in, recorded_at, can_remove}
+    recorded: int
+    max: int
+
+
+def _examples_out(user: models.User) -> ExamplesOut:
+    items = example_book.listing(user.id)
+    return ExamplesOut(items=items, recorded=sum(not item["built_in"] for item in items), max=examples.RECORD_MAX)
+
+
+@router.get("/shortform-examples", response_model=ExamplesOut)
+def list_examples(user: models.User = Depends(current_user)) -> ExamplesOut:
+    return _examples_out(user)
+
+
+@router.post("/shortforms/{shortform_id}/example", response_model=ExamplesOut)
+def record_example(shortform_id: int, session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> ExamplesOut:
+    """[본보기로 기록]: 완성한 내 숏폼의 대본·그림 지시문·움직임·소리를 적어 다음 편들이 흐름과 솜씨를 따르게 한다. 다시 누르면 새로 적는다.
+    완성 전이거나 이미 가득 찼으면 409."""
+    sf = _get(shortform_id, session, user)
+    reason = example_book.refusal(sf)
+    if reason:
+        raise HTTPException(409, reason)
+    try:
+        examples.save(sf.id, example_book.of(session, sf))
+    except ValueError as exc:
+        raise HTTPException(409, str(exc))
+    logger.info("shortform example recorded", extra=_log(sf.id, "example_recorded"))
+    return _examples_out(user)
+
+
+@router.delete("/shortform-examples/{key}", response_model=ExamplesOut)
+def remove_example(key: str, user: models.User = Depends(current_user)) -> ExamplesOut:
+    """기록한 본보기를 뺀다(숏폼은 그대로). 처음부터 든 것과 다른 사람이 기록한 것은 뺄 수 없다."""
+    found = next((item for item in example_book.listing(user.id) if item["key"] == key), None)
+    if found is None:
+        raise HTTPException(404, "본보기를 찾을 수 없어요")
+    if not found["can_remove"]:
+        raise HTTPException(403, "내가 기록한 본보기만 뺄 수 있어요")
+    examples.remove(key)
+    return _examples_out(user)
