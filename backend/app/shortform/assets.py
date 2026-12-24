@@ -30,11 +30,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
 
+from PIL import Image
+
 from app import images, models
 from app.ai import shortform as writer
 from app.clips import media as clip_media
 from app.config import get_settings
-from app.shortform import cards, jobs, limits, states
+from app.ai import shortform_picture as picture
+from app.shortform import cards, jobs, limits, look, states
 from app.timeutil import now as _now
 
 logger = logging.getLogger("app")
@@ -47,7 +50,7 @@ VIDEO_MAX_SECONDS = clip_media.MAX_SECONDS  # 한 장면 조각으로 60초면 �
 FREEZE_WARN_SECONDS = 1.0  # 이보다 오래 멈춰 있으면 알려 준다
 PROBE_TIMEOUT = 60
 META_KEY = jobs.ASSET_META_KEY  # "asset_meta"
-STYLE_KEY = "visual_style"
+STYLE_KEY = look.STYLE_KEY  # "visual_style"
 STYLE_MAX = 500
 CHUNK = clip_media.CHUNK
 EDIT_STATES = (models.SF_VOICE_WAIT, models.SF_FINAL_REVIEW)
@@ -56,9 +59,9 @@ SMALL_WARNING = "해상도가 {w}×{h}로 1080×1920보다 작아 흐릴 수 있
 NOT_VERTICAL_WARNING = "세로(9:16) {what}이 아니에요({w}×{h}). 화면에 꽉 차지 않거나 잘릴 수 있어요"
 # [지시문 복사]에 붙는 고정 문구(설계 6-5: 그림 속 글자는 만들지 않는다, 기준 그림으로 화풍을 잡는다)
 FIXED_VIDEO = ("세로 9:16(1080×1920) 영상, 약 {seconds}초. 기준 그림과 같은 화풍·색감·등장 인물·물건 모양을 그대로 유지. "
-               "화면에 글자·숫자·간판·로고·자막을 넣지 않음. 실제 인물의 얼굴을 닮게 하지 않음.")
+               "화면에 글자·숫자·간판·로고·자막을 넣지 않음. " + picture.PEOPLE_COPY)
 FIXED_IMAGE = ("세로 9:16(1080×1920) 그림. 기준 그림과 같은 화풍·색감·등장 인물·물건 모양을 그대로 유지. "
-               "그림 안에 글자·숫자·간판·로고를 넣지 않음. 실제 인물의 얼굴을 닮게 하지 않음.")
+               "그림 안에 글자·숫자·간판·로고를 넣지 않음. " + picture.PEOPLE_COPY)
 
 
 class AssetError(ValueError):
@@ -282,8 +285,9 @@ def meta_of(sf: models.Shortform, asset_id: int) -> dict:
 
 def reject_live(sf: models.Shortform, n: int) -> list[str]:
     """그 장면의 살아 있는 줄을 버린다. 사용자가 올린 것·카드는 path를 비우고 그 파일(업로드 폴더 기준)을 돌려준다
-    (커밋 뒤에 drop_files로 지운다). AI 그림은 돈 든 결과라 파일·path를 둔다."""
-    files = []
+    (커밋 뒤에 drop_files로 지운다). AI 그림은 돈 든 결과라 파일·path를 둔다. 속이 드러난 뒤 그림은 앞 그림에 딸린 것이라 파일까지
+    함께 버린다(이슈 #140)."""
+    files = jobs.drop_after(sf, n)
     for asset in sf.assets:
         if asset.scene_no == n and asset.status != models.SF_ASSET_REJECTED:
             asset.status = models.SF_ASSET_REJECTED
@@ -404,6 +408,18 @@ def mark_shot_fill(sf: models.Shortform) -> bool:
     return True
 
 
+def _draws_card(sf: models.Shortform, n: int, picture_only: bool) -> bool:
+    """이 장면을 새로 그리면 글자 카드의 배경 그림인가. [글자 빼고 그림만]은 카드 장면도 순수 AI 그림 줄로(이슈 #116)."""
+    live = jobs.live_assets(sf).get(n)
+    kind = live.kind if live is not None else (scene_of(sf, n).get("visual") or {}).get("kind")
+    return kind == models.SF_ASSET_CARD and not picture_only
+
+
+def pictures_to_draw(sf: models.Shortform, numbers: list[int], picture_only: bool = False) -> int:
+    """이 장면들을 새로 그릴 때 만들 그림 장수(예산): 앞 그림 + 속이 드러난 뒤 그림(이슈 #140)."""
+    return len(numbers) + len(jobs.wanted_afters(sf, [n for n in numbers if not _draws_card(sf, n, picture_only)]))
+
+
 def queue_ai(sf: models.Shortform, numbers: list[int], shot_fill: bool = False, picture_only: bool = False) -> list[str]:
     """장면들을 AI 그림 대기 줄로 바꾸고 그림 대기로 보낸다(워커가 한 장씩, 첫 AI 그림을 기준 그림으로 화풍을 맞춘다).
     예전 줄은 버린다(올린 파일·카드 파일은 커밋 뒤 지우고 AI 그림 파일은 둔다, reject_live). 영상 확인에서 하면
@@ -417,9 +433,7 @@ def queue_ai(sf: models.Shortform, numbers: list[int], shot_fill: bool = False, 
         mark_shot_fill(sf)
     for n, scene in scenes.items():
         live = jobs.live_assets(sf).get(n)
-        card = live.kind == models.SF_ASSET_CARD if live is not None else \
-            (scene.get("visual") or {}).get("kind") == models.SF_ASSET_CARD
-        card = card and not picture_only  # [글자 빼고 그림만]은 카드 장면도 순수 AI 그림 줄로(이슈 #116)
+        card = _draws_card(sf, n, picture_only)
         jobs.keep_card_background(sf, n, backdrop_of(sf, live) if card else "")  # 다시 그리다 실패하면 이 그림 카드를 지킨다
         old += reject_live(sf, n)
         # 글자 카드 장면은 카드 그대로 배경 그림만 새로(이슈 #114, 카드 문구는 이어 쓴다), 그 밖은 AI 그림
@@ -449,6 +463,43 @@ def use_picture_only(session, sf: models.Shortform, n: int) -> list[str] | None:
         model=live.model, cost_usd=0, prompt=jobs.image_prompt(jobs.scene_by_no(sf, n)), path=background, ai_generated=True))
     _touch(sf)
     return old
+
+
+# ---------- 속이 드러난 뒤 그림(이슈 #140) ----------
+
+def after_picture(session, sf: models.Shortform, scene_no: int) -> Path | None:
+    """장면의 '속이 드러난' 뒤 그림(절대 경로). 쓸 수 있을 때만: 다 됐고, 지금 앞 그림에서 만든 것이고, 앞 그림과 크기가 같고(자리 맞춤은
+    저장할 때 끝났다), 두 파일이 다 있다. 아니면 None. 그림에 무엇이 보이는지는 장면의 visual.reveal에 있다. 움직임 부품(이슈 #141)이 부른다."""
+    after = jobs.live_afters(sf).get(scene_no)
+    front = jobs.after_front(sf, scene_no)
+    if (after is None or front is None or after.status != models.SF_ASSET_DONE or not after.path
+            or meta_of(sf, after.id).get(jobs.AFTER_FRONT) != front.id):
+        return None
+    path = _absolute(after.path)
+    try:
+        with Image.open(path) as opened, Image.open(_absolute(front.path)) as before:
+            return path if opened.size == before.size else None
+    except (OSError, ValueError):
+        return None
+
+
+def remove_after(sf: models.Shortform, n: int) -> list[str]:
+    """[속 그림 빼기]: 뒤 그림을 버리고 장면의 reveal도 지운다(앞 그림을 다시 그려도 다시 만들지 않는다). 앞 그림은 그대로.
+    커밋한 뒤 지울 파일을 돌려준다. 영상 확인에서 하면 다른 그림 바꾸기처럼 승인 ③이 풀린다."""
+    scene = scene_of(sf, n)
+    if not writer.reveal_of(scene):
+        raise AssetError(f"{n}번 장면에는 속 그림이 없어요", 409)
+    old = reopen(sf) + jobs.drop_after(sf, n)
+    sf.scenes = [{**s, "visual": {k: v for k, v in (s.get("visual") or {}).items() if k != "reveal"}} if s is scene else s
+                 for s in sf.scenes]
+    _touch(sf)
+    return old
+
+
+def after_view(sf: models.Shortform, n: int) -> dict | None:
+    """화면용: 뒤 그림 줄의 상태(queued·working·done·failed)와 까닭. 줄이 없으면 None."""
+    after = jobs.live_afters(sf).get(n)
+    return {"asset_id": after.id, "status": after.status, "error": after.error, "has_file": bool(after.path)} if after else None
 
 
 def set_style(sf: models.Shortform, text: str) -> None:
@@ -482,8 +533,9 @@ def full_prompt(sf: models.Shortform, scene: dict) -> str:
     prompt = str(visual.get("prompt") or "").strip()
     if kind == models.SF_ASSET_CARD or not prompt:
         return ""
-    parts = [prompt]
     style = style_of(sf)
+    picture_look = look.for_drawing(sf)
+    parts = [writer.scene_prompt(visual, picture_look) if picture_look == picture.RENDER3D else prompt]
     if style:
         parts.append(f"화풍: {style}")
     if kind in models.SF_ASSET_VIDEO_KINDS:
@@ -560,6 +612,6 @@ def scene_visuals(sf: models.Shortform) -> list[dict]:
             "asset_id": asset.id if asset else None, "asset_kind": asset.kind if asset else "",
             "has_file": bool(asset and asset.path), "ready": bool(asset and jobs.asset_ready(asset)),
             "clip_seconds": asset.seconds if asset else 0.0, "video_plan": plan.as_dict() if plan else None,
-            "quality_warnings": warnings, "card": card,
+            "quality_warnings": warnings, "card": card, "reveal": writer.reveal_of(scene), "after": after_view(sf, n),
         })
     return out

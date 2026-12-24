@@ -29,7 +29,7 @@ from app.config import get_settings
 from app.db import get_session
 from app.routes_common import _check_not_stale, _scope_filter, logger
 from app.schemas import OwnerOut
-from app.shortform import accent, assets, budget, cards, description, jobs, limits, motion, narration, providers, review, states, voice
+from app.shortform import accent, assets, budget, cards, description, jobs, limits, look, motion, narration, providers, review, states, voice
 
 router = APIRouter(prefix="/api")
 
@@ -140,6 +140,9 @@ class SceneVisualOut(BaseModel):
     video_plan: dict | None  # {scene_seconds, take_seconds, freeze_seconds, trimmed_seconds}
     quality_warnings: list[str]
     card: dict | None  # 글자 카드면 {main, sub}
+    # 속이 드러나는 장면(이슈 #140): 두 번째 그림에서 보일 것(없으면 빈 값), 그 그림의 상태 {asset_id, status, error, has_file}
+    reveal: str = ""
+    after: dict | None = None
 
 
 class ShortformOut(BaseModel):
@@ -160,6 +163,7 @@ class ShortformOut(BaseModel):
     accents: list[dict]  # 강조 색 여섯 가지(name·rgb·label·use)
     options: dict
     assets: list[AssetOut]
+    picture_look: dict  # 그림 느낌(이슈 #140): {look, suggested, why, drawn, stale, custom}(look.view)
     visual_style: str  # 한 편 공통 화풍 문구([지시문 복사]에 붙는다)
     visuals: list[SceneVisualOut]  # 장면마다 그림·영상 칸
     missing_pictures: list[int]  # 그림·영상 조각이 준비되지 않은 장면 번호
@@ -218,7 +222,7 @@ def shortform_out(sf: models.Shortform, user: models.User, muse_voice: dict | No
         candidates=list(sf.candidates or []), topic=sf.topic, title=sf.title, angle=sf.angle,
         target_seconds=sf.target_seconds, research=dict(sf.research or {}), scenes=accent.with_accents(sf.scenes), accents=accent.palette_out(),
         options=dict(sf.options or {}), assets=[_asset_out(sf, a) for a in sf.assets],
-        visual_style=assets.style_of(sf), visuals=[SceneVisualOut(**v) for v in assets.scene_visuals(sf)],
+        picture_look=look.view(sf), visual_style=assets.style_of(sf), visuals=[SceneVisualOut(**v) for v in assets.scene_visuals(sf)],
         missing_pictures=jobs.missing_pictures(sf) if sf.scenes else [],
         script_blockers=review.script_blockers(sf) if sf.status == models.SF_SCRIPT_REVIEW else [],
         voice_seconds=sf.voice_seconds, has_voice=bool(sf.voice_path), video_seconds=sf.video_seconds,
@@ -395,6 +399,8 @@ def approve_topic(shortform_id: int, data: TopicApprove, session: Session = Depe
     angle = data.angle or str(picked.get("angle") or "")
     if not topic or not title:
         raise HTTPException(422, "주제와 제목을 적어 주세요")
+    if topic != sf.topic:
+        look.forget_choice(sf)
     sf.topic, sf.title, sf.angle = topic, title, angle if angle in ("myth", "fact", "why", "how") else ""
     try:
         states.approve(sf, "topic")
@@ -805,6 +811,11 @@ class StyleRequest(Action):
     text: str = Field(default="", max_length=assets.STYLE_MAX)
 
 
+class LookRequest(Action):
+    """그림 느낌(이슈 #140): photo(사진 느낌) | render3d(3D 그림 느낌)."""
+    look: Literal["photo", "render3d"]
+
+
 def _asset_error(exc: assets.AssetError) -> HTTPException:
     return HTTPException(exc.status, str(exc))
 
@@ -922,7 +933,7 @@ def _queue_ai_images(session: Session, sf: models.Shortform, user: models.User, 
     if off:
         raise HTTPException(409, off)
     _lock_budget(session)
-    reason = budget.spend_reason(session, len(numbers) * providers.image_estimate_usd())
+    reason = budget.spend_reason(session, assets.pictures_to_draw(sf, numbers, picture_only) * providers.image_estimate_usd())
     if reason:
         raise HTTPException(409, reason)
     try:
@@ -1020,6 +1031,29 @@ def set_visual_style(shortform_id: int, data: StyleRequest, session: Session = D
     return _commit(session, sf, user, "visual_style")
 
 
+@router.post("/shortforms/{shortform_id}/picture-look", response_model=ShortformOut)
+def set_picture_look(shortform_id: int, data: LookRequest, session: Session = Depends(get_session),
+                     user: models.User = Depends(current_user)) -> ShortformOut:
+    """그림 느낌을 바꾼다(이슈 #140). 이미 그린 그림은 저절로 다시 그리지 않는다(picture_look.stale로 화면이 알린다). 승인은 그대로."""
+    sf = _for_action(shortform_id, data, session, user)
+    if sf.status == models.SF_CANCELLED:
+        raise HTTPException(409, "그만둔 숏폼은 바꿀 수 없어요")
+    look.choose(sf, data.look)
+    return _commit(session, sf, user, "picture_look")
+
+
+@router.post("/shortforms/{shortform_id}/scenes/{scene_no}/after/remove", response_model=ShortformOut)
+def remove_after_picture(shortform_id: int, scene_no: int, data: Action, session: Session = Depends(get_session),
+                         user: models.User = Depends(current_user)) -> ShortformOut:
+    """[속 그림 빼기](이슈 #140): 속이 드러난 두 번째 그림을 버린다. 앞 그림은 그대로. 영상 확인에서 하면 승인 ③만 풀린다."""
+    sf = _for_asset_edit(shortform_id, scene_no, data.base_updated_at, session, user)
+    try:
+        old = assets.remove_after(sf, scene_no)
+    except assets.AssetError as exc:
+        raise _asset_error(exc)
+    return _finish_asset_edit(session, sf, user, "asset_after_remove", old)
+
+
 @router.get("/shortforms/{shortform_id}/description")
 def get_description(shortform_id: int, session: Session = Depends(get_session),
                     user: models.User = Depends(current_user)) -> dict:
@@ -1055,6 +1089,18 @@ def get_scene_file(shortform_id: int, scene_no: int, session: Session = Depends(
     if path is None:
         raise HTTPException(404, "이 장면에는 그림·영상이 없어요")
     return FileResponse(path, media_type=SCENE_MEDIA_TYPES.get(path.suffix.lower(), "application/octet-stream"))
+
+
+@router.get("/shortforms/{shortform_id}/scenes/{scene_no}/after-file")
+def get_after_file(shortform_id: int, scene_no: int, session: Session = Depends(get_session),
+                   user: models.User = Depends(current_user)) -> FileResponse:
+    """속이 드러난 두 번째 그림(이슈 #140). 쓸 수 있는 것만 내준다."""
+    sf = _get(shortform_id, session, user, write=False)
+    path = assets.after_picture(session, sf, scene_no)
+    path = _shortform_file(sf, jobs._relative(path)) if path else None
+    if path is None:
+        raise HTTPException(404, "이 장면에는 속 그림이 없어요")
+    return FileResponse(path, media_type="image/png")
 
 
 @router.get("/shortforms/{shortform_id}/video")

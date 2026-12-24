@@ -1,0 +1,101 @@
+"""숏폼 그림의 공통 규칙 한곳(이슈 #140): 그림 느낌(사진·3D), 사람 규칙, 속이 드러나는 두 번째 그림(reveal).
+
+대본 지시문·샷 계획 지시문(app/ai/shortform.py)과 그림 지시문(app/shortform/providers.py)이 모두 여기 문구를 쓴다.
+서로 어긋나지 않게, 사람·느낌·속 그림에 관한 말은 다른 파일에 따로 적지 않는다.
+"""
+
+import re
+
+# ---------- 그림 느낌(편마다 하나, 12-24 사용자 결정) ----------
+# 비교해 보니 음식은 사진 느낌이 훨씬 낫고(3D는 면이 고무줄 같음), 기계·건물·도로·물건 속 원리는 3D 그림 느낌이 깔끔했다.
+
+PHOTO, RENDER3D = "photo", "render3d"
+LOOKS = (PHOTO, RENDER3D)
+LOOK_LABELS = {PHOTO: "사진 느낌", RENDER3D: "3D 그림 느낌"}
+LOOK_WHY_MAX = 80
+RENDER3D_STYLE = ("Clean semi-realistic 3D render in the style of a high-end Korean educational architecture animation: "
+                  "simple tidy shapes, smooth matte materials, soft global illumination, gentle ambient occlusion, clear "
+                  "readable silhouettes, slightly simplified textures, calm natural colours. NOT a photograph, not a "
+                  "cartoon, no outlines.")
+LOOK_GUIDE = """- picture_look: 한 편 전체에 쓸 그림 느낌을 하나 추천합니다(한 편 안에서 섞지 않습니다).
+  photo(사진 느낌): 음식·천·피부처럼 질감이 중요한 이야기. render3d(3D 그림 느낌): 기계·건물·도로·물건 속 원리, 제도·IT 설명.
+  애매하면 속(단면·부품·흐름)을 보여 줄 장면이 많을 때 render3d, 아니면 photo.
+  picture_look_why: 그렇게 고른 까닭을 쉬운 한국어 한 줄로(40자 안쪽)."""
+
+# render3d일 때 장면 글에서 빼는 사진 화풍 말. 물건으로서의 사진("an old photograph on a desk")은 건드리지 않는다
+_PHOTO_WORDS = re.compile(
+    r"\b(?:in the style of |like |as )?(?:an? )?(?:"
+    r"(?:real(?:istic)?|product|food|documentary|macro|cinematic|professional|studio)(?:[ /,]+(?:real(?:istic)?|product|food|"
+    r"documentary|macro|cinematic))* photography"
+    r"|(?:unedited )?real photo(?:graph)?s?|photo-?real(?:istic(?:ally)?|ism)|hyper-?realistic|(?<!semi-)realistic(?: detail)?"
+    r"|(?:subtle )?film grain|cinematic colou?r grading|documentary look)\b", re.IGNORECASE)
+
+
+def clean_look(value) -> str:
+    value = str(value or "").strip().lower()
+    return value if value in LOOKS else ""
+
+
+def without_photo_words(text: str) -> str:
+    """3D 그림 느낌 지시문에 사진 화풍 말이 섞이지 않게 뺀다."""
+    text = _PHOTO_WORDS.sub("", str(text or ""))
+    text = re.sub(r"\(\s*[,;]*\s*\)", "", text)
+    text = re.sub(r"\s+([,.;)])", r"\1", " ".join(text.split()))
+    text = re.sub(r"(?:,\s*)+([,.;])", r"\1", text.replace(":,", ":"))
+    return re.sub(r"^[\s,.;]+|[\s,;]+$", "", re.sub(r"([.;])(?:\s*[,.;])+", r"\1", text))
+
+
+# ---------- 사람 규칙(두 느낌 모두) ----------
+# 레퍼런스(신비한 건축사전)는 사람을 온몸으로 보여 주지 않는다. 손·팔뚝만 가장자리에서 들어오거나 멀리 작게·뒷모습으로만.
+
+PEOPLE_GUIDE = """- 사람: 얼굴이나 온몸으로 연기하는 사람을 그리지 않습니다. 사람 이야기는 되도록 물건·자리로 보여 줍니다(예: 기다리는 손님 대신
+  빈 의자와 번호표 기계). 꼭 필요하면 손·팔뚝만 화면 가장자리에서 들어오거나, 멀리 작게, 또는 뒷모습으로만 적습니다."""
+PEOPLE_RULE = ("People: never show a face or a full-body person acting in the scene; tell it with objects and places instead. "
+               "Only if a person is truly needed, show just hands and forearms entering from the edge of the frame, or a "
+               "small distant figure, or a back view. This overrides any person described in the scene.")
+PEOPLE_COPY = "사람은 얼굴·온몸으로 보여 주지 않고, 꼭 필요하면 손·팔뚝만 가장자리에서 들어오거나 멀리 작게·뒷모습으로만."
+
+# ---------- 속이 드러나는 장면(visual.reveal) ----------
+# 겉이 걷히며 속이 드러나는 장면을 만들 재료: 앞 그림(닫힌 겉모습)과, 같은 구도에서 앞쪽 껍데기만 자른 뒤 그림.
+# 움직임(겉이 걷히는 것·흐르는 것)은 app/shortform/motion.py 쪽이 맡고, 뒤 그림은 assets.after_picture로 받는다.
+
+REVEAL_MAX = 3  # 한 편에 최대(0개 가능)
+REVEAL_TEXT_MAX = 400
+REVEAL_SHOT = "front"  # 자르기 쉬운 구도(정면·옆면)
+REVEAL_GUIDE = f"""- visual.reveal(선택): 물건·시설의 속 원리를 설명하는 장면에서, 겉이 걷히며 속이 드러나는 두 번째 그림을 만들 때만 답니다.
+  그 그림에서 무엇이 보여야 하는지 영어 한두 문장으로 적습니다(잘린 껍데기, 안쪽 부품, 흐르는 액체의 색과 길).
+  예: "The front metal panel is cleanly cut away; inside, a pump, a round meter and one pipe are visible, with amber fuel rising
+  through the pipe." 한 편에 최대 {REVEAL_MAX}개이고 억지로 만들지 않습니다(0개도 됩니다).
+  확인된 사실이 말하는 구조만 적고, 모르는 부품이나 구조를 지어내지 않습니다. 기대는 사실이 없는 장면에는 달지 않습니다.
+  reveal을 단 장면은 shot을 {REVEAL_SHOT}로 하고, setting에는 닫힌 겉모습만 적습니다(속은 reveal에만 적습니다).
+  이웃한 두 장면과 card 장면에는 달지 않습니다."""
+# 앞 그림: 아직 속을 보이지 않아야 뒤 그림과 바뀌는 것이 보인다
+FRONT_RULE = ("This is the BEFORE picture of a two-picture reveal: the main object is closed and intact, its outer shell complete. "
+              "Do NOT show its inside, no cutaway and no open covers. Show it straight from the front or the side, whole, "
+              "large and centered, with a plain outer surface that could later be cut open.")
+
+
+def reveal_text(value) -> str:
+    return " ".join(value.split())[:REVEAL_TEXT_MAX] if isinstance(value, str) else ""
+
+
+def build_after_prompt(reveal: str, look: str = PHOTO) -> str:
+    """앞 그림을 넣고(-i) 뒤 그림을 만들게 하는 지시문: 구도·배경·손·조명은 그대로, 앞쪽 껍데기만 잘라 속을 보인다."""
+    inside = reveal_text(reveal)
+    if look == RENDER3D:
+        inside = without_photo_words(inside)
+    return "\n".join([
+        "Use your built-in image generation tool to EDIT the attached image and create exactly ONE new image.",
+        "Keep the camera, framing, perspective, crop, object position and size, background, hands, lighting, shadows, colors and "
+        "rendering style pixel-for-pixel identical to the attached image. Do not zoom, shift, rotate or re-compose anything.",
+        "Change only this: cleanly cut away the front outer shell of the main object so its inside becomes visible, like a museum "
+        "cutaway model. The cut edge is flat and tidy, and the rest of the shell stays exactly where it is.",
+        f"Inside, show: {inside}",
+        "Show only what is described; do not invent extra parts. Inner parts fit inside the original outline of the object.",
+        "The new parts use the same materials, texture level and look as the attached image.",
+        "Format: vertical 9:16 portrait with the same framing as the attached image, full-bleed, no borders.",
+        PEOPLE_RULE + " Hands already in the attached image stay exactly as they are.",
+        "Rules: absolutely no text, letters, numbers, arrows, labels, signs, logos or watermarks inside the image.",
+        "Do not run any commands.",
+        "Do not browse the web. When the image is generated, reply with one word: done",
+    ])
