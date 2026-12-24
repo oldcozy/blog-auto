@@ -1076,6 +1076,9 @@ SF_ASSET_KINDS = (SF_ASSET_UPLOAD_VIDEO, SF_ASSET_UPLOAD, SF_ASSET_CARD, SF_ASSE
 SF_ASSET_VIDEO_KINDS = (SF_ASSET_UPLOAD_VIDEO,)
 # 사용자가 올리는 것(승인 ② 때 줄을 만들지 않고, 올릴 때 생긴다)
 SF_ASSET_USER_KINDS = (SF_ASSET_UPLOAD_VIDEO, SF_ASSET_UPLOAD)
+# 속이 드러나는 장면의 두 번째 그림(이슈 #140): 앞 그림(gen_image)과 같은 구도에서 껍데기만 자른 것. 장면에 '붙은 그림'이 아니라 앞 그림에
+# 딸린 줄이라 SF_ASSET_KINDS(장면 그림 종류)에는 넣지 않는다. 앞 그림을 바꾸면 버린다
+SF_ASSET_GEN_AFTER = "gen_after"
 SF_ASSET_QUEUED = "queued"
 SF_ASSET_WORKING = "working"
 SF_ASSET_DONE = "done"
@@ -1135,6 +1138,7 @@ class ShortformAsset(Base):
     """숏폼 장면에 쓰는 그림 또는 영상 조각(한 줄이 곧 대기열). 주인은 숏폼의 주인이다(owner_id를 따로 두지 않는다).
 
     한 장면에 살아 있는 것(rejected가 아닌 것)은 하나다(그림이든 영상 조각이든). 바꾸면 예전 것은 rejected로 남긴다(비용 기록과 짝을 맞추려고).
+    뒤 그림(gen_after)은 앞 그림에 딸린 줄로 따로 하나 더 있을 수 있다(jobs.live_afters).
     """
 
     __tablename__ = "shortform_assets"
@@ -1144,7 +1148,7 @@ class ShortformAsset(Base):
         ForeignKey("shortforms.id", name="fk_shortform_assets_shortform_id", ondelete="CASCADE"), index=True
     )
     scene_no: Mapped[int] = mapped_column()  # 장면 번호(scenes[].n, 1부터)
-    kind: Mapped[str] = mapped_column(String(12))  # upload_video | upload | card | gen_image (SF_ASSET_KINDS)
+    kind: Mapped[str] = mapped_column(String(12))  # upload_video | upload | card | gen_image (SF_ASSET_KINDS) | gen_after
     status: Mapped[str] = mapped_column(String(12), default=SF_ASSET_QUEUED, index=True)
     error: Mapped[str] = mapped_column(Text, default="")
     provider: Mapped[str] = mapped_column(String(20), default="")
