@@ -64,6 +64,11 @@ class PostOut(BaseModel):
     decor_style: str
     reference_title: str
     extra_request: str
+    visit: str
+    downside: str
+    parking: str
+    payment: str  # "" | own(내돈내산) | sponsored(협찬)
+    trial_linked: bool = False  # 체험단과 연결된 글이면 true(결제는 늘 협찬, 화면이 칸을 잠근다). posts_api._get_post가 채운다
     store_name: str
     store_address: str
     store_phone: str
@@ -179,6 +184,10 @@ class MemoFields(BaseModel):
     direction: _text() = ""
     decor_style: str = "plain"  # models.STYLE_PLAIN. 참고 블로그를 고르지 않으면 담백하게(2026-12-14)
     extra_request: _text(MAX_EXTRA_REQUEST_CHARS) = ""
+    visit: _text(200) = ""
+    downside: _text(1000) = ""
+    parking: _text(300) = ""
+    payment: Literal["", "own", "sponsored"] = ""  # models.PAYMENT_*
     store_name: _text(200) = ""
     store_address: _text(300) = ""
     store_phone: _text(50) = ""

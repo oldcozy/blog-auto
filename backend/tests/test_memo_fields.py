@@ -40,8 +40,8 @@ FULL_MEMO = {
     "rating_taste": "5",
 }
 
-PROMPT_AFTER_UPLOAD = "1c78feebaacaeac45c10b4bd09af2d009ae339b666378a730f1fc88ce1ec7621"
-PROMPT_AFTER_REGENERATE = "f528474ba7ed181b5d9042db46afc7c7add86bc378c5253080bb6b5ad579ea15"
+PROMPT_AFTER_UPLOAD = "dca72e63796e7aa7204855fbbafb0ef4bc93de5b4a7eb5e7c4f6e07edc14159e"
+PROMPT_AFTER_REGENERATE = "fb0abfb6fd5cc4048a986483003dda1f2bb24c371ff0db05883299cd752addf1"
 
 
 def _prompt(post_id: int) -> str:

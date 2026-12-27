@@ -83,6 +83,7 @@ def _get_post(post_id: int, session: Session, user: models.User, *, lock: bool =
     if write and post.owner_id != user.id:
         raise HTTPException(403, OTHERS_READ_ONLY)
     post.can_edit = post.owner_id == user.id  # PostOut.can_edit
+    post.trial_linked = trial_post_link.is_trial_post(session, post.id)  # PostOut.trial_linked
     return post
 
 
@@ -166,6 +167,7 @@ def create_post(
     session.add(post)
     session.flush()  # id 확보
     trial_post_link.link_post(trial, post)
+    post.trial_linked = trial is not None  # PostOut.trial_linked
 
     post_dir = _upload_root() / str(post.id)
     try:
@@ -317,6 +319,8 @@ def regenerate(post_id: int, memo: MemoUpdate | None = None, session: Session = 
         for field, value in memo.model_dump(exclude_unset=True, exclude={"base_updated_at"}).items():
             if value is not None:
                 setattr(post, field, value.strip() if isinstance(value, str) else value)
+    if post.trial_linked:
+        post.payment = models.PAYMENT_SPONSORED  # 체험단 글은 늘 협찬(예전 글도 다시 쓸 때 맞춘다)
     _record_version(session, post, VERSION_REGENERATE)
     _snapshot(post)
     post.revision_instruction = ""

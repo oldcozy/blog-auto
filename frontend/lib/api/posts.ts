@@ -2,7 +2,7 @@
 import { LONG_REQUEST_MS, json, request, scopeQuery, upload } from "./core";
 import type { AppStatus, Scope, WorkerStatus } from "./core";
 import type { Session } from "./account";
-import type { MemoText } from "../memo";
+import type { MemoText, Payment } from "../memo";
 
 export type Photo = {
   id: number;
@@ -54,6 +54,11 @@ export type Post = {
   highlights: string;
   direction: string;
   extra_request: string; // 기타 요청(선택). AI에게 함께 전하는 자유 요청
+  visit: string;
+  downside: string;
+  parking: string;
+  payment: Payment;
+  trial_linked?: boolean; // 체험단과 연결된 글(결제는 늘 협찬)
   decor_style: DecorStyle;
   // 가게 정보(선택). 본문의 [가게정보] 자리에 정보 상자로 들어간다
   store_name: string;

@@ -104,6 +104,11 @@ class ServiceLogin(Base):
     notify_count: Mapped[int] = mapped_column(default=0, server_default="0")
 
 
+# 글 메모의 결제 칸(posts.payment). 빈 값은 '선택 안 함'
+PAYMENT_OWN = "own"  # 내돈내산
+PAYMENT_SPONSORED = "sponsored"  # 협찬
+
+
 class Post(Base):
     __tablename__ = "posts"
 
@@ -124,6 +129,12 @@ class Post(Base):
     reference_title: Mapped[str] = mapped_column(String(200), default="")
     # 기타 추가 요청(선택, 1000자까지). 분량·말투·구성·강조 같은 요청을 AI 지시문의 [추가 요청] 칸에 넣는다
     extra_request: Mapped[str] = mapped_column(Text, default="", server_default="")
+    # 직접 겪은 것(선택, 리비전 0051, 이슈 #157). 비우면 지시문에 넣지 않는다
+    visit: Mapped[str] = mapped_column(String(200), default="", server_default="")  # 방문 시간·인원
+    downside: Mapped[str] = mapped_column(Text, default="", server_default="")  # 아쉬운 점
+    # 주차 메모. 가게 정보 상자의 store_parking과 따로 둔다(그 칸을 채우면 상자에 그대로 찍히고 AI가 찾은 값이 안 들어간다)
+    parking: Mapped[str] = mapped_column(String(300), default="", server_default="")
+    payment: Mapped[str] = mapped_column(String(20), default="", server_default="")  # "" | PAYMENT_OWN | PAYMENT_SPONSORED
 
     # 가게 정보(선택). 본문의 [가게정보] 자리에 정보 상자로 들어간다. AI가 지어내지 않도록 사용자가 적은 값만 쓴다
     store_name: Mapped[str] = mapped_column(String(200), default="")

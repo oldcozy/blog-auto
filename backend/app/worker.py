@@ -30,7 +30,7 @@ from app.config import get_settings
 from app.db import SessionLocal, init_db
 from app.insta_brand import BRAND_HASHTAGS_MAX, CAPTION_LIMIT, apply_brand, get_brand  # noqa: F401 (worker.apply_brand 이름 유지)
 from app.logging_config import setup_logging
-from app.trials.post_link import TRIAL_NOTICE_KEY, notice_for_post  # noqa: F401 (worker.TRIAL_NOTICE_KEY 이름 유지)
+from app.trials.post_link import TRIAL_NOTICE_KEY, notice_for_post, payment_for_post  # noqa: F401 (worker.TRIAL_NOTICE_KEY 이름 유지)
 
 POLL_SECONDS = 3
 # 워커 상태 기록 간격. worker_state.ALIVE_SECONDS(30초)보다 충분히 짧아야 한다
@@ -411,6 +411,7 @@ class _PostJob(_AIJob):
         if post is None:
             return False
         self.memo = post_to_memo(post)
+        self.memo.payment = payment_for_post(session, post.id)
         ref = _pick_reference(
             session, post.decor_style, post.reference_title if post.revision_instruction else "", self.log, post.owner_id
         )
@@ -517,11 +518,14 @@ class _PostJob(_AIJob):
                 logger.error("revision target missing", extra=self.log)
             else:
                 body = strip_hashtag_marker(post.body.replace(revision.target, strip_hashtag_marker(replacement), 1))
-                post.body = notice_for_post(session, post.id, _with_all_photo_markers(body, len(post.photos)))
+                post.body = notice_for_post(session, post.id, _with_all_photo_markers(body, len(post.photos)), previous=post.body)
                 _finish_revision(post, models.DRAFT, "")
             return
         post.title = fix_title(draft.title, self.memo)
-        post.body = notice_for_post(session, post.id, _with_all_photo_markers(strip_hashtag_marker(draft.body), len(post.photos)))
+        post.body = notice_for_post(
+            session, post.id, _with_all_photo_markers(strip_hashtag_marker(draft.body), len(post.photos)),
+            previous=post.body if revision else None,
+        )
         post.reference_title = self.ref_title
         post.tags = draft.tags
         if len(draft.captions) == len(post.photos):

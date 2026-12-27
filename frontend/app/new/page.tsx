@@ -16,7 +16,7 @@ import {
   writeDraft,
   type NewDraft,
 } from "@/lib/draftStore";
-import { EMPTY_MEMO, MANY_PHOTOS, SHORT_MEMO_CHARS, type MemoText } from "@/lib/memo";
+import { EMPTY_MEMO, lastPayment, MANY_PHOTOS, rememberPayment, SHORT_MEMO_CHARS, type MemoText } from "@/lib/memo";
 import { shrinkPhotos } from "@/lib/photoPrep";
 import { useLeaveGuard } from "@/lib/useLeaveGuard";
 
@@ -28,7 +28,8 @@ type Progress = { kind: "prep"; done: number; total: number } | { kind: "upload"
 /** 적은 것이 하나라도 있는지(빈 화면은 임시 저장하지 않는다). */
 function hasContent(memo: MemoText, decor: Decor, photoCount: number): boolean {
   if (photoCount > 0) return true;
-  if (Object.values(memo).some((value) => value.trim())) return true;
+  // 결제는 지난번 값으로 미리 골라 두므로 적은 것으로 세지 않는다
+  if (Object.entries(memo).some(([field, value]) => field !== "payment" && value.trim())) return true;
   return (Object.keys(EMPTY_DECOR) as (keyof Decor)[]).some((key) => {
     const value = decor[key];
     return typeof value === "string" ? value.trim() !== String(EMPTY_DECOR[key]).trim() : value !== EMPTY_DECOR[key];
@@ -125,6 +126,7 @@ export default function NewPost() {
       setPhase("offer");
     } else {
       void clearDraft(); // 지난번에 지우다 남은 사진이 있으면 정리
+      setMemo((current) => ({ ...current, payment: lastPayment() }));
       setPhase("editing");
     }
   }, []);
@@ -178,7 +180,7 @@ export default function NewPost() {
     nextKey.current = Math.max(0, ...offer.photos.map((photo) => photo.key)) + 1;
     // 주소로 체험단을 고르지 않았으면 임시 저장에 남은 체험단 연결을 이어 간다
     if (offer.trial_id && !trialIdFromUrl()) setTrialId(offer.trial_id);
-    setMemo({ ...EMPTY_MEMO, ...offer.memo });
+    setMemo({ ...EMPTY_MEMO, ...offer.memo, payment: offer.memo.payment ?? lastPayment() }); // 결제 칸이 없던 예전 임시 저장이면 지난번 값
     const decor = restoredDecor(offer.decor);
     setDecor(decor);
     setPhotos(restored);
@@ -192,6 +194,7 @@ export default function NewPost() {
   async function discardDraft() {
     setRestoring(true);
     await clearDraft();
+    setMemo((current) => ({ ...current, payment: lastPayment() }));
     setOffer(null);
     setRestoring(false);
     setPhase("editing");
@@ -427,7 +430,16 @@ export default function NewPost() {
           <section className="card" aria-labelledby="memo-heading">
             <p className="card-sub" id="memo-heading">짧아도 괜찮아요. 내가 직접 느낀 것을 적으면 AI가 지어내지 않아요.</p>
 
-            <MemoFields value={memo} onChange={setMemo} disabled={submitting} hidePlace />
+            <MemoFields
+              value={memo}
+              onChange={(next) => {
+                if (next.payment !== memo.payment) rememberPayment(next.payment);
+                setMemo(next);
+              }}
+              disabled={submitting}
+              hidePlace
+              trialLinked={trialId !== null}
+            />
 
             {memoTooShort && (
               <p className="notice" role="status">

@@ -72,6 +72,11 @@ class Memo:
     reference_skeleton: str = ""
     # 기타 칸에 적은 추가 요청(분량, 말투, 구성, 강조 등). 지시문의 [추가 요청] 칸으로 들어간다
     extra_request: str = ""
+    # 직접 겪은 것(2026-12-27, 이슈 #157): 방문 시간·인원, 아쉬운 점, 주차, 결제("" | own 내돈내산 | sponsored 협찬)
+    visit: str = ""
+    downside: str = ""
+    parking: str = ""
+    payment: str = ""
     # 초안 때 AI가 웹 검색으로 찾은 메뉴·가격(출처 있는 것만, 가게 정보 칸에는 넣지 않는다). [{name, price}]
     found_menus: list[dict] = field(default_factory=list)
 
@@ -93,6 +98,10 @@ def post_to_memo(post) -> Memo:
             post.store_transit, post.store_parking,
         ),
         extra_request=post.extra_request or "",
+        visit=post.visit or "",
+        downside=post.downside or "",
+        parking=post.parking or "",
+        payment=post.payment or "",
     )
 
 
@@ -158,7 +167,7 @@ SAMPLE_TONE_RULE = (
 FORMAT_RULES = """[본문 서식] body에서 쓸 수 있는 표시. 블록 사이에는 빈 줄을 하나 둬.
 - `## 소제목`
 - `[사진N]`: 사진 자리. 한 줄에 단독으로.
-- `[가게정보]`: 가게 정보 상자 자리. 한 줄에 단독으로. 글 앞부분(첫 소제목 앞이나 첫 사진 바로 뒤)에 딱 한 번 넣어. 앱이 블로그 주인이 적은 정보로 상자를 그리고(정보가 없으면 안 보인다) 나중에 적어도 그 자리에 들어가므로, 주소, 전화번호, 영업시간을 본문에 다시 쓰지 마.
+- `[가게정보]`: 가게 정보 상자 자리. 한 줄에 단독으로. 맨 앞 요약 바로 뒤(첫 사진과 첫 소제목보다 앞)에 딱 한 번 넣어. 앱이 블로그 주인이 적은 정보로 상자를 그리고(정보가 없으면 안 보인다) 나중에 적어도 그 자리에 들어가므로, 주소, 전화번호, 영업시간을 본문에 다시 쓰지 마.
 - `:::center`로 시작하고 `:::`로 끝나는 블록: 안의 줄을 줄바꿈 그대로 가운데 정렬로 보여줘. 한 줄은 25자 안팎으로 짧게.
 - `> 문장`: 가운데 큰 글씨 강조 문장. 한 줄짜리.
 - `---`: 구분선.
@@ -171,7 +180,7 @@ FORMAT_RULES = """[본문 서식] body에서 쓸 수 있는 표시. 블록 사�
 NAVER_STYLE_RULES = """[꾸미기: 네이버 감성]
 - 감상과 분위기를 말하는 부분은 `:::center` 짧은 줄 블록으로 써(글 전체에서 2~4개). 정보나 설명이 많은 부분은 일반 문단으로.
 - 이모지는 내용과 맞는 것만, 블록마다 많아야 1개, 글 전체 4~8개. 'ㅎㅎ' 같은 표현은 1~2번까지.
-- 글 마지막 부분에 `> 문장` 강조 문장을 한 번 넣어. `---` 구분선은 큰 흐름이 바뀔 때만 0~1번.
+- 글 마지막 부분('한눈에 정리' 앞)에 `> 문장` 강조 문장을 한 번 넣어. `---` 구분선은 큰 흐름이 바뀔 때만 0~1번.
 - `**굵게**`와 `==형광펜==`은 합쳐서 3~5번. 색 강조, `:::title`, `[지도]`는 쓰지 마."""
 
 PLAIN_STYLE_RULES = """[꾸미기: 담백하게]
@@ -181,11 +190,12 @@ PLAIN_STYLE_RULES = """[꾸미기: 담백하게]
 REVIEW_STYLE_RULES = """[꾸미기: 맛집 리뷰형] 글 전체가 가운데 정렬로 보인다. 모든 문단을 한 줄 25자 안팎에서 줄바꿈해 짧은 줄로 써.
 - 소제목(##)은 쓰지 마. 흐름은 `{파랑:짧은 강조 줄}`로 나눠(메뉴 이름이나 다음 이야기의 제목처럼).
 - 구성 순서:
-  1. 도입: "오늘 소개할 곳은 ~" 같은 짧은 줄 3~5줄 문단
-  2. `---` → `:::title`(첫 줄은 가게 이름 또는 장소, 다음 2~3줄은 특징 요약) → `---`
-  3. `[가게정보]`, 바로 뒤에 `[지도]`(주소가 있을 때)
+  1. 맨 앞 요약: 짧은 줄 2~3줄 문단
+  2. `[가게정보]`, 바로 뒤에 `[지도]`(주소가 있을 때)
+  3. `---` → `:::title`(첫 줄은 가게 이름 또는 장소, 다음 2~3줄은 특징) → `---`
   4. 사진마다 `[사진N]` 다음에 그 사진 이야기를 짧은 줄 문단 1~4줄로. 사진 순서대로. 메모에 없는 사진은 1줄이면 돼.
-  5. 솔직한 총평 문단(좋았던 점과 아쉬운 점)
+  5. 솔직한 총평 문단(좋았던 점, 메모에 있으면 아쉬운 점도)
+  6. '한눈에 정리'
 - 색 강조: `{파랑:}`은 메뉴 이름과 핵심 정보, `{분홍:}`은 감탄이나 놓치면 안 될 점(1~2번), `{보라:}`는 알게 된 사실(0~2번). 합쳐서 5~10번.
 - 이모지는 0~3개만. `==형광펜==`과 `>` 강조 문장은 쓰지 마.
 - 가격, 메뉴 구성처럼 메모와 사진으로 확인되는 정보는 줄을 나눠 또렷하게 적어."""
@@ -198,9 +208,26 @@ REFERENCE_STYLE_RULES = """[꾸미기: 참고 글 구성 따라 하기]
 - 뼈대 표시를 [본문 서식]으로 옮기는 법: [가운데 …] 줄 → `:::center` 블록(색 줄은 블록 안에서 `{파랑:…}`처럼), [가운데 굵게 크기24] 다음 [가운데 굵게 회색] → `:::title`, [인용구] → `> 문장`, [구분선] → `---`, [지도] → `[지도]`, [사진] → 이번 글의 `[사진N]`, 가게 정보 묶음 → `[가게정보]`.
 - [스티커], [해시태그 줄](태그는 앱이 따로 붙인다), [별점 줄](별점은 쓰지 않는다), [사진 여러 장 묶음]의 묶음 형태, 첫 사진(대표 이미지)은 이번 글에서는 따라 하지 마.
 - 뼈대에 소제목(크기19 이상의 굵은 왼쪽 줄)이 없으면 `##`를 쓰지 마.
+- 맨 앞 요약, 그 바로 뒤의 `[가게정보]`, 끝의 '한눈에 정리'는 뼈대에 없거나 자리가 달라도 [글 구성]을 따라.
 
 [참고 구성]
 {skeleton}"""
+
+# 검색 미리보기·AI 요약에 잘 잡히는 구성(2026-12-27 사용자 결정, 이슈 #157). 구획 제목을 쓰는 방법만 꾸미기마다 다르다
+STRUCTURE_RULES = """[글 구성]
+- 맨 앞 요약: 글은 사진이나 소제목이 아니라 2~3줄짜리 짧은 요약 문단으로 시작해. 지역 + 메뉴(또는 주제) + 핵심 경험(가격, 웨이팅, 추천 메뉴 등 메모에 있는 사실)을 담아. 검색 결과에 이 부분이 먼저 보이니 인사말로 시작하지 마.
+- `[가게정보]`는 그 요약 바로 뒤에 넣어(`[지도]`를 쓰는 꾸미기면 그다음 줄에 `[지도]`).
+- 구획: 정보가 많은 글은 3~4개로 나누고, 짧은 글은 나누지 않아도 돼. 구획 제목은 사람들이 검색할 낱말이 들어간 말이나 질문으로 써(예: '웨이팅·주문 방법', '메뉴와 가격', '시오라멘 vs 소유라멘, 뭐가 나을까?'). 제목에도 메모와 사진에 있는 것만. {section_rule}
+- 비교: 메뉴나 선택지가 둘 이상이면 비교를 한곳에 모아 짧게 써(맛, 양, 가격 등 메모와 사진으로 아는 것만, 메모에 있으면 내 선택도). 사진 설명 사이에 흩어 놓지 마.
+- 끝 '한눈에 정리': 글 끝에 '한눈에 정리' 구획을 두고 `추천 메뉴: …`처럼 한 줄에 하나씩, 빈 줄 없이 이어 적어. 항목은 추천 메뉴, 가격, 웨이팅(방문 시간대), 좌석·혼밥, 주차, 이런 분께 추천 순서로 하고, 음식점이 아니면 맞는 항목만 골라.
+- '한눈에 정리'에는 메모, 가게 정보, 사진에 있는 것만 적어. 근거가 없는 항목은 지어내거나 '정보 없음'으로 적지 말고 줄째 빼. 남는 줄이 2개가 안 되면 이 구획을 넣지 마."""
+
+SECTION_HEADING = "구획 제목은 `## 소제목`으로 써."
+SECTION_REVIEW = "구획 제목은 `##` 대신 `{파랑:짧은 강조 줄}`로 한 줄에 단독으로 써('한눈에 정리'도)."
+SECTION_REFERENCE = (
+    "구획 제목은 [참고 구성]에 소제목이 있으면 `## 소제목`, 없으면 그 구성의 강조 줄(색 줄이나 굵은 줄, 둘 다 없으면 `**굵게**`)로 "
+    "한 줄에 단독으로 써('한눈에 정리'도)."
+)
 
 # 분량(표시를 뺀 본문 글자 수): 메모 양과 사진 수로 정한다. 메모가 짧은데 분량만 크면 같은 말 반복과 사진 묘사로 채우게 된다.
 LENGTH_BASE = 200  # 도입과 마무리
@@ -229,8 +256,11 @@ def _photo_notes_section(photo_notes: list[str]) -> str:
 
 
 def memo_chars(memo: Memo) -> int:
-    """메모에 적힌 글자 수(공백 제외). 장소, 감상, 강조할 점, 글 방향, 사진별 메모."""
-    texts = [memo.place, memo.impression, memo.highlights, memo.direction, *memo.photo_notes]
+    """메모에 적힌 글자 수(공백 제외). 장소, 감상, 강조할 점, 글 방향, 방문 시간·인원, 아쉬운 점, 주차, 사진별 메모."""
+    texts = [
+        memo.place, memo.impression, memo.highlights, memo.direction, memo.visit, memo.downside, memo.parking,
+        *memo.photo_notes,
+    ]
     return sum(len("".join(text.split())) for text in texts)
 
 
@@ -345,6 +375,30 @@ def strip_hashtag_marker(body: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip("\n")
 
 
+# 메모의 결제 칸(models.PAYMENT_*). 고르지 않으면 지시문에 넣지 않는다
+PAYMENT_LABELS = {"own": "내돈내산", "sponsored": "협찬(제공받음)"}
+PAYMENT_RULES = {
+    "own": "- 직접 결제한 글이야. 맨 앞 요약이나 글 끝에 `직접 결제한 후기예요` 한 줄을 딱 한 번 넣어.\n",
+    # 제공 문구는 앱이 글 끝에 붙인다(trials.post_link.notice_for_post). 체험단과 연결된 글도 같다
+    "sponsored": "- 제공받아 쓴 글이야. 제공받았다는 문구는 앱이 글 끝에 붙이니 본문에 새로 쓰지 말고, 직접 샀거나 직접 결제했다는 말도 쓰지 마.\n",
+}
+
+
+# 제목 규칙의 '내돈내산': 고르지 않은 글은 새로 넣지만 않는다(예전 글의 제목에 이미 있는 말은 수정 요청 때 남긴다)
+TITLE_OWN_MONEY_RULES = {
+    "own": "",
+    "sponsored": " '내돈내산'은 쓰지 마.",
+    "": " '내돈내산'을 새로 넣지는 마. 지금 제목에 이미 있으면 그대로 둬.",
+}
+
+# 수정 요청은 새로 쓰기가 아니다: 예전 글이나 사용자가 일부러 뺀 구획·문구를 다시 덧붙이지 않게 한다
+REVISE_KEEP_RULE = (
+    "- [글 구성]은 새로 쓸 때의 규칙이야. 맨 앞 요약, 구획, 비교, '한눈에 정리', `직접 결제한 후기예요` 줄이 [현재 초안]에 없으면 "
+    "[수정 요청]이 바꾸라고 하지 않는 한 새로 덧붙이지 말고, `[가게정보]`도 지금 자리에 둬.\n"
+    "- [현재 초안]에 있는 제공·협찬·원고료 안내 문구는 [수정 요청]이 바꾸라고 하지 않는 한 글자 그대로 남겨.\n"
+)
+
+
 def build_prompt(
     memo: Memo, photo_count: int, style_samples: list[str] | None = None, *, photos_attached: bool = True
 ) -> str:
@@ -360,7 +414,19 @@ def build_prompt(
         lines.append(f"- 강조할 점: {memo.highlights}")
     if memo.direction:
         lines.append(f"- 글 방향: {memo.direction}")
+    if memo.visit:
+        lines.append(f"- 방문 시간·인원: {memo.visit}")
+    if memo.downside:
+        lines.append(f"- 아쉬운 점: {memo.downside}")
+    if memo.parking:
+        lines.append(f"- 주차: {memo.parking}")
     memo_text = "\n".join(lines) or "- (메모 없음. 사진에서 보이는 것만으로 써줘)"
+    if memo.payment in PAYMENT_LABELS:
+        memo_text += f"\n- 결제: {PAYMENT_LABELS[memo.payment]}"
+    downside_rule = (
+        "- [메모]의 아쉬운 점은 본문에 한 줄로 자연스럽게 넣어. 빼거나 부풀리지 마.\n" if memo.downside else ""
+    )
+    payment_rule = PAYMENT_RULES.get(memo.payment, "")
     photo_notes_section = _photo_notes_section(memo.photo_notes)
     photo_notes_rule = (
         "- [사진별 메모]는 그 사진에 대해 블로그 주인이 직접 적은 내용이야. 해당 사진 자리 앞뒤 문단과 사진 설명에 반영해.\n"
@@ -393,12 +459,14 @@ def build_prompt(
         decor_rules = STYLE_RULES.get(memo.decor_style, PLAIN_STYLE_RULES)
     sample_decor_note = SAMPLE_DECOR_NOTE + "\n" if style_section else ""
     if use_reference:
-        concept, heading_rule = "ref", "소제목(##)은 [참고 구성]에 있을 때만 써."
+        concept, heading_rule, section_rule = "ref", "소제목(##)은 [참고 구성]에 있을 때만 써.", SECTION_REFERENCE
     elif memo.decor_style == "review":
-        concept, heading_rule = "review", "소제목(##)은 쓰지 마."
+        concept, heading_rule, section_rule = "review", "소제목(##)은 쓰지 마.", SECTION_REVIEW
     else:
         concept = memo.decor_style if memo.decor_style in STYLE_RULES else "plain"
-        heading_rule = "소제목(##)은 0~3개, 글이 짧으면 쓰지 않아도 돼."
+        heading_rule = "소제목(##)은 정보가 많은 글이면 3~4개('한눈에 정리'는 세지 않음), 글이 짧으면 쓰지 않아도 돼."
+        section_rule = SECTION_HEADING
+    structure_rules = STRUCTURE_RULES.replace("{section_rule}", section_rule)
     low, high = body_length(memo, photo_count, concept)
     markers = ", ".join(f"[사진{i}]" for i in range(1, photo_count + 1))
     extra = memo.extra_request.strip()
@@ -414,6 +482,8 @@ def build_prompt(
         for label, value in (("지역", title_region(memo.store.address)), ("가게 이름", memo.store.name.strip()))
         if value
     )
+    title_example = "크리스마스 대형 카페 내돈내산 솔직후기" if memo.payment == "own" else "크리스마스 대형 카페 솔직후기"
+    own_money_rule = TITLE_OWN_MONEY_RULES.get(memo.payment, "")
     title_hint = f" 장소에 쓸 값: {title_hint}." if title_hint else ""
     source = (
         f"첨부한 사진 {photo_count}장(첨부 순서대로 사진1부터)과"
@@ -430,16 +500,18 @@ def build_prompt(
 
 {decor_rules}
 
+{structure_rules}
+
 [규칙]
 - 명령 실행이나 파일 수정은 하지 말고 결과만 출력해.
 {extra_rule}- 메모에 적힌 내용과 사진에서 실제로 보이는 것만 근거로 써. 가격, 영업시간, 주소, 날짜처럼 메모와 사진으로 알 수 없는 사실은 지어내지 마.
 - 메모의 감상과 강조할 점을 글의 중심으로 삼아. 분량은 메모 양에 맞춘 거라 메모가 짧으면 글도 짧아도 돼. 분량을 채우려고 같은 사실을 되풀이하거나 사진을 묘사하지 마(예: '~에 눈길이 갔어요').
-- 같은 사실(메뉴 이름, 추천 이유, 주문 팁 등)은 강조 블록에서 1번, 본문에서 1번까지만 말해. 도입, 요약, 총평에서 같은 말을 다시 하지 마.
+- 같은 사실(메뉴 이름, 추천 이유, 주문 팁 등)은 강조 블록에서 1번, 본문에서 1번까지만 말해. 총평에서 같은 말을 다시 하지 마. 맨 앞 요약과 '한눈에 정리'만 예외로 핵심을 짧게 다시 적어도 돼.
 - 독자에게 글이나 사진을 해설하는 문장('~적어둡니다', '사진 속 ~', '정리해 보면')은 쓰지 마. 블로그 주인이 겪은 일을 이야기하듯 써.
-{photo_notes_rule}{store_rule}{tone_rule}
+{photo_notes_rule}{downside_rule}{payment_rule}{store_rule}{tone_rule}
 {sample_decor_note}- 별점(점수, ⭐, `:::rating`)은 쓰지 마.
-- body: 표시를 뺀 글자 기준 {low}~{high}자(메모 양과 사진 수로 정한 분량이야. 넘기지 마). [본문 서식]만 써. {heading_rule} 사진이 들어갈 자리에 {markers} 를 각각 한 번씩, 한 줄에 단독으로 넣어.
-- title: `장소 | 문구` 한 줄, `|`는 한 번만. 장소 = 지역(시 이름) + 업종 + 가게 이름, 문구 = 검색에 걸릴 핵심어 + 후기 느낌. 예: `청주 베이커리카페 공간 | 크리스마스 대형 카페 내돈내산 솔직후기`.{title_hint} 메모, 가게 정보, 사진에 없는 사실(지역, 메뉴, 행사)은 넣지 마.
+- body: 표시를 뺀 글자 기준 {low}~{high}자(메모 양과 사진 수로 정한 분량이야. 넘기지 마. '한눈에 정리'는 빼고 세). [본문 서식]만 써. {heading_rule} 사진이 들어갈 자리에 {markers} 를 각각 한 번씩, 한 줄에 단독으로 넣어.
+- title: `장소 | 문구` 한 줄, `|`는 한 번만. 장소 = 지역(시 이름) + 업종 + 가게 이름, 문구 = 검색에 걸릴 핵심어 + 후기 느낌. 예: `청주 베이커리카페 공간 | {title_example}`.{title_hint} 메모, 가게 정보, 사진에 없는 사실(지역, 메뉴, 행사)은 넣지 마.{own_money_rule}
 - tags: 5~8개, '#' 없이
 - photo_captions: 사진 순서대로 한 줄 설명 {photo_count}개
 """
@@ -462,6 +534,7 @@ def build_revise_prompt(
             "[이번 작업: 글 전체 고치기]\n"
             "- 위 규칙으로 새로 쓰는 대신, [현재 초안]을 [수정 요청]에 맞게 고쳐서 글 전체를 다시 내줘.\n"
             "- 요청이 언급하지 않은 부분 중 좋은 문장과 구성은 살려. 요청과 규칙이 부딪히면 요청을 따라.\n"
+            + REVISE_KEEP_RULE +
             "- title(`장소 | 문구` 형식 유지), tags, photo_captions도 바뀐 글에 맞게 내줘."
         )
     else:
@@ -470,6 +543,7 @@ def build_revise_prompt(
             "[고칠 부분]\n<<<\n" + request.target + "\n>>>\n"
             "- [현재 초안]에서 [고칠 부분]만 [수정 요청]에 맞게 고쳐. body에는 [고칠 부분]을 대신할 내용만 담아(나머지 본문은 넣지 마).\n"
             "- [고칠 부분]에 있던 `[사진N]`, `[가게정보]` 같은 자리 표시는 빠짐없이 그대로 남겨.\n"
+            + REVISE_KEEP_RULE +
             "- 앞뒤 문맥과 말투가 자연스럽게 이어지게 써. title, tags, photo_captions는 현재 값을 그대로 내줘."
         )
     return f"{base}\n{draft_section}\n[수정 요청]\n{request.instruction.strip()}\n\n{task}\n"
