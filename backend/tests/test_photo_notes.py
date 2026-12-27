@@ -32,7 +32,9 @@ def test_notes_are_stored_in_photo_order_and_reach_provider(client: TestClient):
     assert [p["note"] for p in again["photos"]] == ["창가 자리, 햇살 좋았음", "", "쑥 라떼"]
 
     # 워커가 메모를 제공자까지 넘긴다 (가짜 제공자는 메모를 사진 설명으로 쓴다)
-    worker.process_one()
+    # 앞선 시험이 남긴 대기 글이 있으면 process_one()이 그것부터 집으므로 모두 처리한다(test_decor._drain과 같은 까닭)
+    while worker.process_one():
+        pass
     draft = client.get(f"/api/posts/{created.json()['id']}").json()
     assert [p["caption"] for p in draft["photos"]] == ["창가 자리, 햇살 좋았음", "사진 2", "쑥 라떼"]
 
