@@ -324,6 +324,10 @@ export default function PostPage() {
       impression: post.impression,
       highlights: post.highlights,
       direction: post.direction,
+      visit: post.visit ?? "",
+      downside: post.downside ?? "",
+      parking: post.parking ?? "",
+      payment: post.payment ?? "",
       extra_request: post.extra_request ?? "",
       ...pickDecor(post),
     });

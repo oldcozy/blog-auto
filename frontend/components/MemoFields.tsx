@@ -2,10 +2,10 @@
 
 import type { ChangeEvent } from "react";
 
-import { MEMO_HINTS, type MemoText } from "@/lib/memo";
+import { MEMO_HINTS, PAYMENTS, type MemoText } from "@/lib/memo";
 
 /**
- * 메모 글자 칸 5개(장소, 한 줄 감상, 강조할 점, 글 방향, 기타 요청).
+ * 메모 칸(장소, 한 줄 감상, 강조할 점, 방문 시간·인원, 아쉬운 점, 주차, 결제, 글 방향, 기타 요청).
  * 새 글 화면과 글 화면의 "메모 고쳐서 다시 쓰기"가 함께 쓴다. 칸을 늘릴 때는 여기와 lib/memo.ts만 고친다.
  * onChange에는 글자 칸만 담아 돌려준다(value에 꾸미기 값이 함께 있어도 된다).
  */
@@ -28,6 +28,10 @@ export function MemoFields({
     place: value.place,
     impression: value.impression,
     highlights: value.highlights,
+    visit: value.visit,
+    downside: value.downside,
+    parking: value.parking,
+    payment: value.payment,
     direction: value.direction,
     extra_request: value.extra_request,
   };
@@ -74,6 +78,71 @@ export function MemoFields({
         onChange={set("highlights")}
         disabled={disabled}
       />
+
+      <label htmlFor={id("visit")}>
+        방문 시간·인원
+        <span className="hint">{MEMO_HINTS.visit.hint}</span>
+      </label>
+      <input
+        id={id("visit")}
+        name="visit"
+        type="text"
+        maxLength={200}
+        placeholder={MEMO_HINTS.visit.placeholder}
+        value={text.visit}
+        onChange={set("visit")}
+        disabled={disabled}
+      />
+
+      <label htmlFor={id("downside")}>
+        아쉬운 점
+        <span className="hint">{MEMO_HINTS.downside.hint}</span>
+      </label>
+      <textarea
+        id={id("downside")}
+        name="downside"
+        rows={2}
+        maxLength={1000}
+        placeholder={MEMO_HINTS.downside.placeholder}
+        value={text.downside}
+        onChange={set("downside")}
+        disabled={disabled}
+      />
+
+      <label htmlFor={id("parking")}>
+        주차
+        <span className="hint">{MEMO_HINTS.parking.hint}</span>
+      </label>
+      <input
+        id={id("parking")}
+        name="parking"
+        type="text"
+        maxLength={300}
+        placeholder={MEMO_HINTS.parking.placeholder}
+        value={text.parking}
+        onChange={set("parking")}
+        disabled={disabled}
+      />
+
+      <span className="label" id={id("payment")}>
+        결제
+        <span className="hint">{MEMO_HINTS.payment.hint}</span>
+      </span>
+      <div className="chips" role="radiogroup" aria-labelledby={id("payment")}>
+        {PAYMENTS.map((item) => (
+          <button
+            key={item.key || "none"}
+            type="button"
+            className="chip"
+            role="radio"
+            aria-checked={text.payment === item.key}
+            disabled={disabled}
+            onClick={() => onChange({ ...text, payment: item.key })}
+          >
+            {item.label}
+          </button>
+        ))}
+      </div>
 
       <label htmlFor={id("direction")}>
         글 방향

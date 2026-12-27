@@ -49,11 +49,30 @@ def on_post_deleted(session: Session, post_id: int) -> None:
     )
 
 
+def _linked_trial(session: Session, post_id: int) -> models.Trial | None:
+    return session.scalars(select(models.Trial).where(models.Trial.post_id == post_id)).first()
+
+
+def payment_for_post(session: Session, post_id: int) -> str:
+    """지시문에 넣을 결제 값. 체험단과 연결된 글은 고른 값과 상관없이 협찬이다('내돈내산'과 제공 문구가 한 글에 나오지 않게)."""
+    if _linked_trial(session, post_id) is not None:
+        return models.PAYMENT_SPONSORED
+    return session.scalar(select(models.Post.payment).where(models.Post.id == post_id)) or ""
+
+
 def notice_for_post(session: Session, post_id: int, body: str) -> str:
-    """체험단과 연결된 글이면 본문 끝에 제품 제공 문구를 붙인다(이미 있으면 그대로). 사용자 결정 2026-11-16."""
-    trial = session.scalars(select(models.Trial).where(models.Trial.post_id == post_id)).first()
-    if trial is None or TRIAL_NOTICE_KEY in body:
+    """체험단과 연결된 글이면 본문 끝에 제품 제공 문구를 붙인다(이미 있으면 그대로). 사용자 결정 2026-11-16.
+
+    체험단 연결은 없지만 메모의 결제를 '협찬'으로 고른 글도 같은 자리·모양으로 붙인다(2026-12-27, 이슈 #157).
+    """
+    if TRIAL_NOTICE_KEY in body:
         return body
-    where = "무신사 체험단" if trial.source == models.TRIAL_SOURCE_MUSINSA else "체험단"
-    notice = f"> 이 글은 {where}으로 {TRIAL_NOTICE_KEY} 직접 사용해 보고 솔직하게 작성한 후기입니다."
+    trial = _linked_trial(session, post_id)
+    if trial is not None:
+        where = "무신사 체험단" if trial.source == models.TRIAL_SOURCE_MUSINSA else "체험단"
+        notice = f"> 이 글은 {where}으로 {TRIAL_NOTICE_KEY} 직접 사용해 보고 솔직하게 작성한 후기입니다."
+    elif payment_for_post(session, post_id) == models.PAYMENT_SPONSORED:
+        notice = f"> 이 글은 업체로부터 {TRIAL_NOTICE_KEY} 솔직하게 작성한 후기입니다."
+    else:
+        return body
     return "\n\n".join([body.rstrip(), "---", notice])
