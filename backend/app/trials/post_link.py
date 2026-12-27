@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from app import models
 
 TRIAL_NOTICE_KEY = "제품을 무상으로 제공받아"  # 이미 들어 있는지 볼 때 쓰는 문구
+SPONSOR_NOTICE_KEY = "업체로부터 무상으로 제공받아"  # 체험단이 아닌 협찬 글의 문구(음식·서비스도 있어 '제품을'을 뺀다)
 
 
 def trial_for_upload(session: Session, trial_id: str | None, owner_id: int) -> models.Trial | None:
@@ -25,9 +26,14 @@ def trial_for_upload(session: Session, trial_id: str | None, owner_id: int) -> m
 
 
 def link_post(trial: models.Trial | None, post: models.Post) -> None:
-    """체험단에 새 글을 연결한다(post.id가 있어야 한다)."""
+    """체험단에 새 글을 연결한다(post.id가 있어야 한다). 체험단 글의 결제는 늘 협찬으로 저장한다(화면도 칸을 잠근다)."""
     if trial is not None:
         trial.post_id = post.id
+        post.payment = models.PAYMENT_SPONSORED
+
+
+def is_trial_post(session: Session, post_id: int) -> bool:
+    return _linked_trial(session, post_id) is not None
 
 
 def on_post_published(session: Session, post: models.Post) -> None:
@@ -60,10 +66,11 @@ def payment_for_post(session: Session, post_id: int) -> str:
     return session.scalar(select(models.Post.payment).where(models.Post.id == post_id)) or ""
 
 
-def notice_for_post(session: Session, post_id: int, body: str) -> str:
+def notice_for_post(session: Session, post_id: int, body: str, previous: str | None = None) -> str:
     """체험단과 연결된 글이면 본문 끝에 제품 제공 문구를 붙인다(이미 있으면 그대로). 사용자 결정 2026-11-16.
 
     체험단 연결은 없지만 메모의 결제를 '협찬'으로 고른 글도 같은 자리·모양으로 붙인다(2026-12-27, 이슈 #157).
+    previous는 수정 요청 전의 본문이다. 협찬 문구를 사용자가 직접 고쳤거나(원고료 등) 뺐으면 다시 붙이지 않는다.
     """
     if TRIAL_NOTICE_KEY in body:
         return body
@@ -72,7 +79,9 @@ def notice_for_post(session: Session, post_id: int, body: str) -> str:
         where = "무신사 체험단" if trial.source == models.TRIAL_SOURCE_MUSINSA else "체험단"
         notice = f"> 이 글은 {where}으로 {TRIAL_NOTICE_KEY} 직접 사용해 보고 솔직하게 작성한 후기입니다."
     elif payment_for_post(session, post_id) == models.PAYMENT_SPONSORED:
-        notice = f"> 이 글은 업체로부터 {TRIAL_NOTICE_KEY} 솔직하게 작성한 후기입니다."
+        if SPONSOR_NOTICE_KEY in body or (previous is not None and SPONSOR_NOTICE_KEY not in previous):
+            return body
+        notice = f"> 이 글은 {SPONSOR_NOTICE_KEY} 솔직하게 작성한 후기입니다."
     else:
         return body
     return "\n\n".join([body.rstrip(), "---", notice])

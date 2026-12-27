@@ -1,3 +1,5 @@
+import { readJson, writeJson } from "@/lib/storage";
+
 /** 메모 글자 칸. 새 글 화면, 임시 저장(draftStore), "메모 고쳐서 다시 쓰기"(api의 Memo = MemoText + 꾸미기)가 함께 쓴다. */
 export type MemoText = {
   place: string;
@@ -32,6 +34,16 @@ export const EMPTY_MEMO: MemoText = {
   extra_request: "",
 };
 
+const PAYMENT_KEY = "blog-auto:new-payment";
+
+/** 새 글 화면에서 마지막으로 고른 결제(이 기기). 없거나 모르는 값이면 선택 안 함. */
+export function lastPayment(): Payment {
+  const saved = readJson<Payment>(PAYMENT_KEY);
+  return PAYMENTS.find((item) => item.key === saved)?.key ?? "";
+}
+
+export const rememberPayment = (payment: Payment) => writeJson(PAYMENT_KEY, payment);
+
 /** 메모 칸 안내. 칸은 components/MemoFields.tsx 한 곳에서 그린다. */
 export const MEMO_HINTS = {
   place: { hint: "어디인지 한 줄로. 예: 양평 한옥 카페" },
@@ -46,7 +58,7 @@ export const MEMO_HINTS = {
   visit: { hint: "선택 · 언제, 몇 명이 갔는지", placeholder: "예: 평일 12시, 2명" },
   downside: { hint: "선택 · 글에 한 줄로 들어가요", placeholder: "예: 자리가 좁고 물이 셀프예요" },
   parking: { hint: "선택 · 직접 겪은 주차", placeholder: "예: 건물 지하 1시간 무료, 점심엔 만차" },
-  payment: { hint: "선택 · 내돈내산은 '직접 결제한 후기예요', 협찬은 제공받았다는 문구가 글에 들어가요" },
+  payment: { hint: "선택 · 내돈내산은 '직접 결제한 후기예요', 협찬은 제공받았다는 문구가 글에 들어가요. 원고료를 받은 글은 끝 문구를 직접 고쳐 주세요" },
   direction: { hint: "길이나 분위기 요청. 예: 분위기 위주로 짧게" },
   extra_request: {
     hint: "선택 · 분량, 강조할 것, 말투처럼 AI에게 따로 부탁할 것",

@@ -380,8 +380,23 @@ PAYMENT_LABELS = {"own": "내돈내산", "sponsored": "협찬(제공받음)"}
 PAYMENT_RULES = {
     "own": "- 직접 결제한 글이야. 맨 앞 요약이나 글 끝에 `직접 결제한 후기예요` 한 줄을 딱 한 번 넣어.\n",
     # 제공 문구는 앱이 글 끝에 붙인다(trials.post_link.notice_for_post). 체험단과 연결된 글도 같다
-    "sponsored": "- 제공받아 쓴 글이야. 제공받았다는 문구는 앱이 글 끝에 붙이니 본문에 쓰지 말고, 직접 샀거나 직접 결제했다는 말도 쓰지 마.\n",
+    "sponsored": "- 제공받아 쓴 글이야. 제공받았다는 문구는 앱이 글 끝에 붙이니 본문에 새로 쓰지 말고, 직접 샀거나 직접 결제했다는 말도 쓰지 마.\n",
 }
+
+
+# 제목 규칙의 '내돈내산': 고르지 않은 글은 새로 넣지만 않는다(예전 글의 제목에 이미 있는 말은 수정 요청 때 남긴다)
+TITLE_OWN_MONEY_RULES = {
+    "own": "",
+    "sponsored": " '내돈내산'은 쓰지 마.",
+    "": " '내돈내산'을 새로 넣지는 마. 지금 제목에 이미 있으면 그대로 둬.",
+}
+
+# 수정 요청은 새로 쓰기가 아니다: 예전 글이나 사용자가 일부러 뺀 구획·문구를 다시 덧붙이지 않게 한다
+REVISE_KEEP_RULE = (
+    "- [글 구성]은 새로 쓸 때의 규칙이야. 맨 앞 요약, 구획, 비교, '한눈에 정리', `직접 결제한 후기예요` 줄이 [현재 초안]에 없으면 "
+    "[수정 요청]이 바꾸라고 하지 않는 한 새로 덧붙이지 말고, `[가게정보]`도 지금 자리에 둬.\n"
+    "- [현재 초안]에 있는 제공·협찬·원고료 안내 문구는 [수정 요청]이 바꾸라고 하지 않는 한 글자 그대로 남겨.\n"
+)
 
 
 def build_prompt(
@@ -467,6 +482,8 @@ def build_prompt(
         for label, value in (("지역", title_region(memo.store.address)), ("가게 이름", memo.store.name.strip()))
         if value
     )
+    title_example = "크리스마스 대형 카페 내돈내산 솔직후기" if memo.payment == "own" else "크리스마스 대형 카페 솔직후기"
+    own_money_rule = TITLE_OWN_MONEY_RULES.get(memo.payment, "")
     title_hint = f" 장소에 쓸 값: {title_hint}." if title_hint else ""
     source = (
         f"첨부한 사진 {photo_count}장(첨부 순서대로 사진1부터)과"
@@ -494,7 +511,7 @@ def build_prompt(
 {photo_notes_rule}{downside_rule}{payment_rule}{store_rule}{tone_rule}
 {sample_decor_note}- 별점(점수, ⭐, `:::rating`)은 쓰지 마.
 - body: 표시를 뺀 글자 기준 {low}~{high}자(메모 양과 사진 수로 정한 분량이야. 넘기지 마. '한눈에 정리'는 빼고 세). [본문 서식]만 써. {heading_rule} 사진이 들어갈 자리에 {markers} 를 각각 한 번씩, 한 줄에 단독으로 넣어.
-- title: `장소 | 문구` 한 줄, `|`는 한 번만. 장소 = 지역(시 이름) + 업종 + 가게 이름, 문구 = 검색에 걸릴 핵심어 + 후기 느낌. 예: `청주 베이커리카페 공간 | 크리스마스 대형 카페 내돈내산 솔직후기`.{title_hint} 메모, 가게 정보, 사진에 없는 사실(지역, 메뉴, 행사)은 넣지 마. '내돈내산'은 [메모]의 결제가 내돈내산일 때만 써.
+- title: `장소 | 문구` 한 줄, `|`는 한 번만. 장소 = 지역(시 이름) + 업종 + 가게 이름, 문구 = 검색에 걸릴 핵심어 + 후기 느낌. 예: `청주 베이커리카페 공간 | {title_example}`.{title_hint} 메모, 가게 정보, 사진에 없는 사실(지역, 메뉴, 행사)은 넣지 마.{own_money_rule}
 - tags: 5~8개, '#' 없이
 - photo_captions: 사진 순서대로 한 줄 설명 {photo_count}개
 """
@@ -517,6 +534,7 @@ def build_revise_prompt(
             "[이번 작업: 글 전체 고치기]\n"
             "- 위 규칙으로 새로 쓰는 대신, [현재 초안]을 [수정 요청]에 맞게 고쳐서 글 전체를 다시 내줘.\n"
             "- 요청이 언급하지 않은 부분 중 좋은 문장과 구성은 살려. 요청과 규칙이 부딪히면 요청을 따라.\n"
+            + REVISE_KEEP_RULE +
             "- title(`장소 | 문구` 형식 유지), tags, photo_captions도 바뀐 글에 맞게 내줘."
         )
     else:
@@ -525,6 +543,7 @@ def build_revise_prompt(
             "[고칠 부분]\n<<<\n" + request.target + "\n>>>\n"
             "- [현재 초안]에서 [고칠 부분]만 [수정 요청]에 맞게 고쳐. body에는 [고칠 부분]을 대신할 내용만 담아(나머지 본문은 넣지 마).\n"
             "- [고칠 부분]에 있던 `[사진N]`, `[가게정보]` 같은 자리 표시는 빠짐없이 그대로 남겨.\n"
+            + REVISE_KEEP_RULE +
             "- 앞뒤 문맥과 말투가 자연스럽게 이어지게 써. title, tags, photo_captions는 현재 값을 그대로 내줘."
         )
     return f"{base}\n{draft_section}\n[수정 요청]\n{request.instruction.strip()}\n\n{task}\n"

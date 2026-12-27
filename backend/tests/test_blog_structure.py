@@ -8,9 +8,9 @@ from PIL import Image
 from sqlalchemy import create_engine, inspect, text
 
 from app import models, worker
-from app.ai.base import Memo, build_prompt
+from app.ai.base import Draft, Memo, Revision, build_prompt, build_revise_prompt
 from app.db import ALEMBIC_INI, SessionLocal
-from app.trials.post_link import TRIAL_NOTICE_KEY
+from app.trials.post_link import SPONSOR_NOTICE_KEY, TRIAL_NOTICE_KEY
 
 SKELETON = "[사진] ← 첫 사진(대표 이미지일 수 있음)\n[가운데] 2줄 (줄당 약 15자)\n[지도]"
 STYLES = {
@@ -78,8 +78,31 @@ def test_payment_alone_keeps_no_memo_guidance():
     assert "메모 없음. 사진에서 보이는 것만으로" in prompt and "- 결제: 내돈내산" in prompt
 
 
-def test_title_claims_own_money_only_when_chosen():
-    assert "'내돈내산'은 [메모]의 결제가 내돈내산일 때만" in build_prompt(Memo("라멘집", "", "", ""), 1)
+def _title_rule(prompt: str) -> str:
+    return next(line for line in prompt.splitlines() if line.startswith("- title: `장소"))
+
+
+def test_title_own_money_rule_follows_payment():
+    rules = {payment: _title_rule(build_prompt(Memo("라멘집", "", "", "", payment=payment), 1)) for payment in ("", "own", "sponsored")}
+    assert "내돈내산 솔직후기" in rules["own"]  # 예시는 내돈내산일 때만
+    assert "내돈내산 솔직후기" not in rules[""] and "내돈내산 솔직후기" not in rules["sponsored"]
+    assert "새로 넣지는 마" in rules[""] and "'내돈내산'은 쓰지 마" not in rules[""]
+    assert "'내돈내산'은 쓰지 마" in rules["sponsored"] and "그대로 둬" not in rules["sponsored"]
+
+
+def test_revise_keeps_own_money_title_when_payment_is_blank():
+    current = Draft("청주 카페 공간 | 내돈내산 솔직후기", "예전 글 문단", [], [])
+    prompt = build_revise_prompt(Memo("카페", "", "", ""), 1, [], Revision("더 짧게", current), True)
+    assert "지금 제목에 이미 있으면 그대로 둬" in _title_rule(prompt) and "title: 청주 카페 공간 | 내돈내산 솔직후기" in prompt
+
+
+@pytest.mark.parametrize("target", ["", "예전 글 문단"])
+def test_revise_does_not_bolt_on_new_sections(target):
+    current = Draft("제목", "예전 글 문단", [], [])
+    prompt = build_revise_prompt(Memo("카페", "", "", "", payment="own"), 1, [], Revision("더 짧게", current, target), True)
+    task = prompt[prompt.index("[이번 작업"):]
+    assert "'한눈에 정리'" in task and "바꾸라고 하지 않는 한 새로 덧붙이지 말고" in task
+    assert "바꾸라고 하지 않는 한 새로 덧붙이지" not in build_prompt(Memo("카페", "", "", ""), 1)
 
 
 def test_upload_and_regenerate_save_new_fields(client):
@@ -104,11 +127,57 @@ def test_sponsored_post_gets_notice_once(client):
     post = client.post("/api/posts", files=_photos(), data={"payment": "sponsored"}).json()
     _drain()
     body = client.get(f"/api/posts/{post['id']}").json()["body"]
-    assert body.count(TRIAL_NOTICE_KEY) == 1 and body.splitlines()[-1].startswith("> 이 글은 업체로부터")
+    assert body.splitlines()[-1] == "> 이 글은 업체로부터 무상으로 제공받아 솔직하게 작성한 후기입니다."
+    assert TRIAL_NOTICE_KEY not in body  # 체험단이 아니면 '제품을'을 쓰지 않는다
     client.post(f"/api/posts/{post['id']}/revise", json={"instruction": "더 짧게"})
     _drain()
-    assert client.get(f"/api/posts/{post['id']}").json()["body"].count(TRIAL_NOTICE_KEY) == 1
+    assert client.get(f"/api/posts/{post['id']}").json()["body"].count(SPONSOR_NOTICE_KEY) == 1
     client.delete(f"/api/posts/{post['id']}")
+
+
+def test_edited_sponsor_notice_is_not_added_back_on_revise(client):
+    """원고료 글처럼 끝 문구를 직접 고쳤으면 수정 요청 뒤에 무상 제공 문구가 다시 붙지 않는다. 처음부터 다시 쓰면 붙는다."""
+    post = client.post("/api/posts", files=_photos(), data={"payment": "sponsored"}).json()
+    url = f"/api/posts/{post['id']}"
+    _drain()
+    body = client.get(url).json()["body"].replace("무상으로 제공받아", "원고료를 받아")
+    client.patch(url, json={"body": body})
+    for target in ("", body.split("\n\n")[0]):
+        client.post(f"{url}/revise", json={"instruction": "더 짧게", "target": target})
+        _drain()
+        revised = client.get(url).json()
+        assert revised["error"] == "" and "원고료를 받아" in revised["body"] and SPONSOR_NOTICE_KEY not in revised["body"]
+    client.post(f"{url}/regenerate", json={})
+    _drain()
+    assert client.get(url).json()["body"].count(SPONSOR_NOTICE_KEY) == 1
+    client.delete(url)
+
+
+def test_trial_upload_is_saved_as_sponsored(client):
+    """체험단에서 만든 글은 결제가 협찬으로 저장되고, 다시 쓰기에서 내돈내산을 보내도 협찬이다(화면은 trial_linked로 칸을 잠근다)."""
+    with SessionLocal() as session:
+        plain = client.post("/api/posts", files=_photos()).json()
+        owner_id = session.get(models.Post, plain["id"]).owner_id
+        trial = models.Trial(owner_id=owner_id, source="musinsa", source_key="seo-157-up", url="https://example.com/up",
+                             title="상품", status=models.TRIAL_SELECTED)
+        session.add(trial)
+        session.commit()
+        trial_id = trial.id
+    assert plain["trial_linked"] is False and plain["payment"] == ""
+    post = client.post("/api/posts", files=_photos(), data={"payment": "own", "trial_id": str(trial_id)}).json()
+    assert post["payment"] == "sponsored" and post["trial_linked"] is True
+    _drain()
+    assert client.get(f"/api/posts/{post['id']}").json()["trial_linked"] is True
+    again = client.post(f"/api/posts/{post['id']}/regenerate", json={"payment": "own"}).json()
+    assert again["payment"] == "sponsored" and again["trial_linked"] is True
+    _drain()
+    body = client.get(f"/api/posts/{post['id']}").json()["body"]
+    assert body.count(TRIAL_NOTICE_KEY) == 1 and SPONSOR_NOTICE_KEY not in body
+    for row in (post, plain):
+        client.delete(f"/api/posts/{row['id']}")
+    with SessionLocal() as session:
+        session.delete(session.get(models.Trial, trial_id))
+        session.commit()
 
 
 def test_trial_post_is_never_written_as_own_money(client):

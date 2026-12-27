@@ -68,6 +68,7 @@ class PostOut(BaseModel):
     downside: str
     parking: str
     payment: str  # "" | own(내돈내산) | sponsored(협찬)
+    trial_linked: bool = False  # 체험단과 연결된 글이면 true(결제는 늘 협찬, 화면이 칸을 잠근다). posts_api._get_post가 채운다
     store_name: str
     store_address: str
     store_phone: str

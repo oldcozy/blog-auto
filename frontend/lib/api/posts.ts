@@ -58,6 +58,7 @@ export type Post = {
   downside: string;
   parking: string;
   payment: Payment;
+  trial_linked?: boolean; // 체험단과 연결된 글(결제는 늘 협찬)
   decor_style: DecorStyle;
   // 가게 정보(선택). 본문의 [가게정보] 자리에 정보 상자로 들어간다
   store_name: string;

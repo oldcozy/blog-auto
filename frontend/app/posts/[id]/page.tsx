@@ -548,7 +548,7 @@ export default function PostPage() {
           {post.status === "draft" && (
             <p className="card-sub">지금 초안 대신 새 초안을 써요. 지금 글은 버전 기록에 남아서 다시 돌아갈 수 있어요.</p>
           )}
-          <MemoFields value={memo} onChange={(text) => setMemo((current) => ({ ...current, ...text }))} idPrefix="memo-" />
+          <MemoFields value={memo} onChange={(text) => setMemo((current) => ({ ...current, ...text }))} idPrefix="memo-" trialLinked={post.trial_linked} />
           <details className="fold">
             <summary>
               꾸미기

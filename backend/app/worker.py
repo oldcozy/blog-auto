@@ -518,11 +518,14 @@ class _PostJob(_AIJob):
                 logger.error("revision target missing", extra=self.log)
             else:
                 body = strip_hashtag_marker(post.body.replace(revision.target, strip_hashtag_marker(replacement), 1))
-                post.body = notice_for_post(session, post.id, _with_all_photo_markers(body, len(post.photos)))
+                post.body = notice_for_post(session, post.id, _with_all_photo_markers(body, len(post.photos)), previous=post.body)
                 _finish_revision(post, models.DRAFT, "")
             return
         post.title = fix_title(draft.title, self.memo)
-        post.body = notice_for_post(session, post.id, _with_all_photo_markers(strip_hashtag_marker(draft.body), len(post.photos)))
+        post.body = notice_for_post(
+            session, post.id, _with_all_photo_markers(strip_hashtag_marker(draft.body), len(post.photos)),
+            previous=post.body if revision else None,
+        )
         post.reference_title = self.ref_title
         post.tags = draft.tags
         if len(draft.captions) == len(post.photos):

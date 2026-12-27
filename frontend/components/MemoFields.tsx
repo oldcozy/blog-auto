@@ -15,6 +15,7 @@ export function MemoFields({
   disabled,
   idPrefix = "",
   hidePlace,
+  trialLinked,
 }: {
   value: MemoText;
   onChange: (next: MemoText) => void;
@@ -23,6 +24,8 @@ export function MemoFields({
   idPrefix?: string;
   /** 새 글 화면은 '장소 / 주제' 칸을 그리지 않는다(가게 이름을 장소로 넘김, 2026-12-14). 값은 그대로 value에 남는다. */
   hidePlace?: boolean;
+  /** 체험단과 연결된 글: 결제를 협찬으로 보여 주고 잠근다(백엔드도 늘 협찬으로 저장한다). */
+  trialLinked?: boolean;
 }) {
   const text: MemoText = {
     place: value.place,
@@ -37,6 +40,7 @@ export function MemoFields({
   };
   const set = (field: keyof MemoText) => (e: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
     onChange({ ...text, [field]: e.target.value });
+  const payment = trialLinked ? "sponsored" : text.payment;
   const id = (field: keyof MemoText) => `${idPrefix}${field}`;
 
   return (
@@ -126,7 +130,7 @@ export function MemoFields({
 
       <span className="label" id={id("payment")}>
         결제
-        <span className="hint">{MEMO_HINTS.payment.hint}</span>
+        <span className="hint">{trialLinked ? "체험단 글은 협찬으로 써요" : MEMO_HINTS.payment.hint}</span>
       </span>
       <div className="chips" role="radiogroup" aria-labelledby={id("payment")}>
         {PAYMENTS.map((item) => (
@@ -135,8 +139,8 @@ export function MemoFields({
             type="button"
             className="chip"
             role="radio"
-            aria-checked={text.payment === item.key}
-            disabled={disabled}
+            aria-checked={payment === item.key}
+            disabled={disabled || trialLinked}
             onClick={() => onChange({ ...text, payment: item.key })}
           >
             {item.label}
