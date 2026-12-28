@@ -182,6 +182,7 @@ class ShortformOut(BaseModel):
     visuals: list[SceneVisualOut]  # 장면마다 그림·영상 칸
     voice_changed_scenes: list[int] = Field(default_factory=list)  # 목소리를 받은 뒤 문장이 바뀐 장면(#152)
     missing_pictures: list[int]  # 그림·영상 조각이 준비되지 않은 장면 번호
+    cut_drop_note: str = ""
     cut_refusals: dict[int, str] = {}  # 대본 확인에서 [이 장면 빼기]를 할 수 없는 장면 → 까닭(#167)
     script_blockers: list[str]  # 승인 ②를 막는 까닭
     voice_seconds: float
@@ -252,7 +253,7 @@ def shortform_out(sf: models.Shortform, user: models.User, muse_voice: dict | No
         picture_look=look.view(sf), visual_style=assets.style_of(sf), visuals=[SceneVisualOut(**v) for v in assets.scene_visuals(sf)],
         missing_pictures=jobs.missing_pictures(sf) if sf.scenes else [],
         voice_changed_scenes=jobs.changed_since_voice(sf),
-        cut_refusals=cut.refusals(sf),
+        cut_refusals=cut.refusals(sf), cut_drop_note=cut.drop_note(sf),
         script_blockers=review.script_blockers(sf) if sf.status == models.SF_SCRIPT_REVIEW else [],
         voice_seconds=sf.voice_seconds, has_voice=bool(sf.voice_path), video_seconds=sf.video_seconds,
         has_video=bool(sf.video_path), description=sf.description, topic_approved_at=sf.topic_approved_at,

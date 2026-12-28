@@ -175,7 +175,14 @@ function IssueCard({ issue, editable, busy, onConfirm }: {
 }
 
 /** [이 장면 빼기](#167): 한 번 묻고, 얼마나 짧아지는지 보여 준다. */
-function CutButton({ sf, scene, label, busy, run }: { sf: Shortform; scene: ShortformScene; label: string; busy: boolean; run: StepProps["run"] }) {
+function CutButton({ sf, scene, label, busy, run, onCut }: {
+  sf: Shortform;
+  scene: ShortformScene;
+  label: string;
+  busy: boolean;
+  run: StepProps["run"];
+  onCut: () => void; // 번호가 당겨지므로 열어 둔 문장 고치기를 닫는다
+}) {
   const total = sf.scenes.reduce((sum, s) => sum + (s.seconds ?? 0), 0);
   const gone = scene.seconds ?? 0;
   return (
@@ -185,20 +192,24 @@ function CutButton({ sf, scene, label, busy, run }: { sf: Shortform; scene: Shor
       confirmLabel="빼기"
       what={`장면 ${scene.n}을 빼면 예상 길이가 ${secondsLabel(gone)} 줄어요(${secondsLabel(total)} → ${secondsLabel(total - gone)}). 뒤 장면 번호는 당겨지고 그림은 장면을 따라가요.${
         sf.has_voice ? " 목소리는 빠진 문장까지 읽은 것이라 빼 두고, 다시 받아야 해요." : ""
-      } 조사·대본은 다시 하지 않아요(0원). 승인하기 전에는 [뺀 장면 되살리기]로 돌아올 수 있어요.`}
+      } 조사·대본은 다시 하지 않아요(0원). 승인하기 전에는 [뺀 장면 되살리기]로 돌아올 수 있어요.${sf.cut_drop_note ? ` ${sf.cut_drop_note}` : ""}`}
       disabled={busy}
-      onConfirm={() => run(() => shortformApi.cutScene(sf, scene.n))}
+      onConfirm={() => {
+        onCut();
+        return run(() => shortformApi.cutScene(sf, scene.n));
+      }}
     />
   );
 }
 
-function SceneText({ sf, scene, editable, cuttable, editing, setEditing, busy, run }: {
+function SceneText({ sf, scene, editable, cuttable, editing, setEditing, onCut, busy, run }: {
   sf: Shortform;
   scene: ShortformScene;
   editable: boolean;
   cuttable: boolean;
   editing: boolean;
   setEditing: (editing: boolean) => void;
+  onCut: () => void;
   busy: boolean;
   run: StepProps["run"];
 }) {
@@ -228,7 +239,7 @@ function SceneText({ sf, scene, editable, cuttable, editing, setEditing, busy, r
                   {sf.cut_refusals[scene.n]}
                 </span>
               ) : (
-                <CutButton sf={sf} scene={scene} label="이 장면 빼기" busy={busy} run={run} />
+                <CutButton sf={sf} scene={scene} label="이 장면 빼기" busy={busy} run={run} onCut={onCut} />
               ))}
           </div>
         )}
@@ -363,7 +374,7 @@ export function ScriptStep({ sf, canEdit, busy, run }: StepProps) {
                               장면 {scene.n} 문장 고치기
                             </Button>
                           ) : (
-                            <CutButton key={scene.text} sf={sf} scene={scene} label={`장면 ${scene.n} 빼기`} busy={busy} run={run} />
+                            <CutButton key={scene.text} sf={sf} scene={scene} label={`장면 ${scene.n} 빼기`} busy={busy} run={run} onCut={() => setEditingScene(null)} />
                           ),
                         )}
                     </div>
@@ -409,6 +420,7 @@ export function ScriptStep({ sf, canEdit, busy, run }: StepProps) {
                     cuttable={confirmable}
                     editing={editingScene === scene.n}
                     setEditing={(on) => setEditingScene(on ? scene.n : null)}
+                    onCut={() => setEditingScene(null)}
                     busy={busy}
                     run={run}
                   />

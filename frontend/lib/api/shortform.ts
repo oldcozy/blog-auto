@@ -436,6 +436,8 @@ export type Shortform = {
   previous_script?: { first: string; scenes: number; at: string; cut?: number } | null;
   /** 대본 확인에서 [이 장면 빼기]를 할 수 없는 장면 번호 → 까닭(#167) */
   cut_refusals?: Record<string, string>;
+  /** 빼면 사라지는 이전 대본이 있을 때 확인 문구에 붙일 한 줄 */
+  cut_drop_note?: string;
   /** 다시 쓰는 까닭: script | research | topic(rewriting일 때만) */
   rewriting_change?: string;
   /** 올린 그림·조각이나 목소리가 들어 있어 남겨 둔 더 예전 대본들. 지우기는 사람만(#145) */

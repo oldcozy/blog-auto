@@ -305,7 +305,7 @@ def plan_afters(session: Session, sf: models.Shortform) -> None:
     예전 뒤 그림은 버린다. 만들다 실패한 줄은 그대로 둔다([속 그림 다시]나 앞 그림 다시 그리기로 다시 만든다)."""
     for n, row in live_afters(sf).items():
         if not after_fits(sf, row):
-            files_after_commit(session, stale=drop_after(sf, n))
+            files_after_commit(session, stale=kept.unused(sf, drop_after(sf, n)))
     for n in wanted_afters(sf):
         row = models.ShortformAsset(scene_no=n, kind=models.SF_ASSET_GEN_AFTER, status=models.SF_ASSET_QUEUED,
                                     prompt=writer.reveal_of(scene_by_no(sf, n)), ai_generated=True)

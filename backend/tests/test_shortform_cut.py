@@ -1,9 +1,13 @@
 """대본 확인의 [이 장면 빼기](이슈 #167, app/shortform/cut.py): 번호에 묶인 것(그림·속 그림·사실·지적·직접 확인·강조 색)이 제 장면을
 따라가는지, 되살리기와 [돌아가기 취소]가 그대로 되돌리는지, 막을 장면은 409인지. 만든 말만 쓴다."""
 
+from pathlib import Path
+
 from app import models
+from app.ai import shortform as writer
+from app.config import get_settings
 from app.db import SessionLocal
-from app.shortform import cut, factcheck, jobs, limits
+from app.shortform import cut, factcheck, jobs, limits, rewrite
 from tests.test_accounts import accounts  # noqa: F401
 from tests.test_muse_feed import make_token, muse_env  # noqa: F401
 from tests.test_muse_results import env, needs_ffmpeg  # noqa: F401
@@ -143,10 +147,84 @@ def test_editing_the_flagged_scene_drops_the_note(done):
     assert SKIP3 not in out["research"]["story"]["warnings"]
 
 
+def picture(session, sf, n, kind=models.SF_ASSET_GEN_IMAGE):
+    """arrange가 늘린 장면 n에 그림 줄 하나(파일 없이)."""
+    row = models.ShortformAsset(scene_no=n, kind=kind, status=models.SF_ASSET_DONE, ai_generated=True,
+                                path=f"shortforms/{sf.id}/scene-{n}-test.png")
+    sf.assets.append(row)
+    session.flush()
+    (Path(get_settings().upload_dir) / row.path).write_bytes(b"front")
+    return row
+
+
+def test_inside_picture_file_survives_redraw_after_a_cut(done):
+    """빼기 전 대본이 쥔 속 그림 파일은 새 대본에서 뒤 그림을 버려도 남는다(행이 복사돼 새 id는 아무도 쥐지 않는다)."""
+    client, _, sf_id, _ = done
+    post(client, sf_id, "back", to="script")
+    arrange(sf_id)
+    after_file = f"shortforms/{sf_id}/scene-5-after.png"
+    path = Path(get_settings().upload_dir) / after_file
+    path.write_bytes(b"after")
+    with SessionLocal() as session:
+        sf = session.get(models.Shortform, sf_id)
+        sf.scenes = [{**s, "visual": {**s["visual"], "reveal": "inside seeds"}} if s["n"] == 5 else s for s in sf.scenes]
+        front = picture(session, sf, 5)
+        jobs.put_asset_meta(sf, front.id, **{jobs.AFTER_REVEAL: writer.reveal_of(jobs.scene_by_no(sf, 5))})
+        row = models.ShortformAsset(scene_no=5, kind=models.SF_ASSET_GEN_AFTER, status=models.SF_ASSET_DONE, path=after_file, ai_generated=True)
+        sf.assets.append(row)
+        session.flush()
+        jobs.put_asset_meta(sf, row.id, **{jobs.AFTER_FRONT: front.id})
+        session.commit()
+    post(client, sf_id, "scenes/3/cut")
+    with SessionLocal() as session:
+        sf = session.get(models.Shortform, sf_id)
+        moved = jobs.live_afters(sf)[4]
+        assert moved.path == after_file and jobs.after_fits(sf, moved)
+        jobs.put_asset_meta(sf, moved.id, **{jobs.AFTER_FRONT: -1})  # 앞 그림이 새로 그려진 셈
+        jobs.plan_afters(session, sf)
+        session.commit()
+    assert path.is_file()
+    assert post(client, sf_id, "previous-script")["status"] == REVIEW and path.is_file()
+
+
+def test_notes_that_mention_the_cut_scene_and_card_keep(done):
+    client, _, sf_id, _ = done
+    post(client, sf_id, "back", to="script")
+    arrange(sf_id)
+    with SessionLocal() as session:
+        sf = session.get(models.Shortform, sf_id)
+        card = picture(session, sf, 5, models.SF_ASSET_CARD)
+        jobs.put_asset_meta(sf, card.id, warnings=["자동 검수: 장면 3과 6장면이 비슷해요"])
+        sf.scenes = [{**s, "visual": {**s["visual"], "kind": "card"}} if s["n"] == 5 else s for s in sf.scenes]
+        sf.options = {**sf.options, jobs.CARD_KEEP: {"5": "keep-5", "3": "keep-3"}}
+        research = dict(sf.research)
+        message = "다른 모델: 장면 5 — 장면 3의 말과 어긋나요"
+        research["script_issues"] = [{"id": "p1", "key": "5|model|장면 3의 말과 어긋나요", "scene": 5, "kind": "model", "text": "장면 3의 말과 어긋나요",
+                                      "color": "yellow", "message": message, "scene_text": sf.scenes[4]["text"], "confirmed": True}]
+        sf.research = research
+        session.commit()
+    with SessionLocal() as session:  # 목소리가 없으면 이전 대본에 사람이 올린 것이 없다
+        sf = session.get(models.Shortform, sf_id)
+        rewrite.clear_voice(sf)
+        session.commit()
+    assert view(client, sf_id)["cut_drop_note"] == ""  # 이전 대본이 아직 없다
+    out = post(client, sf_id, "scenes/3/cut")
+    issue = next(i for i in out["research"]["script_issues"] if i["kind"] == "model")
+    assert issue["message"] == "다른 모델: 장면 4 — 뺀 장면의 말과 어긋나요" and issue["confirmed"]
+    card = next(v for v in out["visuals"] if v["n"] == 4)
+    assert "자동 검수: 뺀 장면과 5장면이 비슷해요" in card["quality_warnings"]
+    assert sf_row(sf_id).options[jobs.CARD_KEEP] == {"4": "keep-5"}
+    assert "사라져요" in out["cut_drop_note"]  # 지금 이전 대본에는 올린 파일이 없다
+
+
 def test_renumber_text():
     assert cut.renumber("장면 3, 5에서 혼자 묻고 바로 답해요", 3) == "장면 4에서 혼자 묻고 바로 답해요"
     assert cut.renumber("장면 3이 버리기로 한 사실을 써요", 3) is None
     assert cut.renumber("장면이 11개예요(12~14개)", 3) == "장면이 11개예요(12~14개)"
+    assert cut.renumber("2장면에서 6장면으로", 3) == "2장면에서 5장면으로"
+    assert cut.renumber("장면 2~7의 말끝", 3) == "장면 2~6의 말끝"
+    assert cut.renumber("넓은 장면 3개", 2) == "넓은 장면 3개"
+    assert cut.shifted("3장면과 장면 4, 5", 3) == "뺀 장면과 장면 3, 4"
 
 
 def test_title_can_be_edited_without_remaking(done):

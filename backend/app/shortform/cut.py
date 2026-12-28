@@ -19,7 +19,9 @@ from app import models
 from app.ai import story as stories
 from app.shortform import jobs, kept, limits, review, rewrite, states
 
-_REF = re.compile(r"장면 (\d+(?:\s*,\s*\d+)*)")
+# "장면 3, 5"·"장면 2~7"과 "3장면"·"3, 5번 장면". "넓은 장면 3개"는 번호가 아니다
+_NUMBERS = r"\d+(?:\s*[,~·]\s*\d+)*"
+_REF = re.compile(rf"장면 ?(?P<after>{_NUMBERS})(?!\d|\s*(?:개|곳|초|%))|(?<![\d.])(?P<before>{_NUMBERS})(?P<gap>\s*(?:번째?\s*)?)장면")
 
 
 def _numbered(scenes: list[dict] | None) -> list[tuple[int, dict]]:
@@ -30,31 +32,54 @@ def _shift(n: int, cut: int) -> int:
     return n - 1 if n > cut else n
 
 
-def renumber(text: str, cut: int) -> str | None:
-    """글 속 "장면 3, 5"의 번호를 당긴다. 뺀 장면만 가리키는 글이면 None."""
+def _moved(numbers: str, cut: int) -> str:
+    """"3, 5" 또는 "2~7"을 당긴 글. 남는 번호가 없으면 빈 글."""
+    tokens = re.split(r"(\s*[,~·]\s*)", numbers)
+    if len(tokens) == 3 and "~" in tokens[1]:  # 범위: 뺀 것이 끝이면 앞 번호까지, 처음이면 그 자리로 온 다음 장면부터
+        low, high = int(tokens[0]), int(tokens[2])
+        low, high = _shift(low, cut), high - 1 if high >= cut else high
+        return "" if high < low else str(low) if high == low else f"{low}{tokens[1]}{high}"
+    out = ""
+    for index in range(0, len(tokens), 2):
+        if int(tokens[index]) != cut:
+            out += (tokens[index - 1] if out else "") + str(_shift(int(tokens[index]), cut))
+    return out
+
+
+def _rewrite_refs(text: str, cut: int) -> tuple[str, bool]:
+    """글 속 장면 번호를 당긴 글과, 뺀 장면만 가리키던 곳이 있었는지(그 자리는 "뺀 장면"으로)."""
     gone = False
 
     def swap(found: re.Match) -> str:
         nonlocal gone
-        numbers = [_shift(int(n), cut) for n in re.split(r"\s*,\s*", found.group(1)) if int(n) != cut]
-        gone = gone or not numbers
-        return "장면 " + ", ".join(map(str, numbers))
+        numbers = _moved(found["after"] or found["before"], cut)
+        if not numbers:
+            gone = True
+            return "뺀 장면"
+        if found["after"]:
+            return found.group(0)[:found.start("after") - found.start()] + numbers
+        return numbers + found["gap"] + "장면"
 
-    out = _REF.sub(swap, str(text))
+    return _REF.sub(swap, str(text)), gone
+
+
+def shifted(text: str, cut: int) -> str:
+    """지우지 않는 글(지적·까닭·검수 경고): 번호를 당기고 뺀 장면은 "뺀 장면"으로."""
+    return _rewrite_refs(text, cut)[0]
+
+
+def renumber(text: str, cut: int) -> str | None:
+    """읽어 보고 고칠 곳: 뺀 장면을 가리키던 글이면 None(지운다)."""
+    out, gone = _rewrite_refs(text, cut)
     return None if gone else out
 
 
-def _covered(sf: models.Shortform, found: dict) -> bool:
-    """found(이전 대본)의 올린 파일·목소리가 지금 대본에도 모두 있는가(있으면 밀어낼 때 따로 남기지 않아도 잃는 것이 없다)."""
-    now = rewrite.aside(sf)
-    mine = {*now["paths"].values(), *kept.voice_files(now["voice"])}
-    theirs = {(found.get("paths") or {}).get(str(a.id)) or a.path for a in rewrite.uploads(sf, found)}
-    return {*theirs, *kept.voice_files(found.get("voice"))} <= mine
-
-
-def _full(sf: models.Shortform) -> str:
+def drop_note(sf: models.Shortform) -> str:
+    """빼면 사라지는 이전 대본이 있을 때 확인 문구에 붙일 한 줄(올린 그림·목소리가 든 것은 더 예전 대본에 남는다)."""
     previous = kept.previous(sf)
-    return "" if previous and _covered(sf, previous) else rewrite.full(sf)
+    if not previous or rewrite.precious(sf, previous):
+        return ""
+    return "되살리기는 마지막에 뺀 장면만 되고, 지금 있는 이전 대본은 사라져요."
 
 
 def refusals(sf: models.Shortform) -> dict[int, str]:
@@ -63,7 +88,7 @@ def refusals(sf: models.Shortform) -> dict[int, str]:
         return {}
     scenes = _numbered(sf.scenes)
     parts = [str(scene.get("part") or "") for _, scene in scenes]
-    full = _full(sf)
+    full = rewrite.full(sf)  # 올린 그림·목소리가 든 이전 대본은 밀려나도 남긴다
     out = {}
     for index, (n, _) in enumerate(scenes):
         part = parts[index]
@@ -96,16 +121,15 @@ def cut(session: Session, sf: models.Shortform, n: int) -> None:
     # 받아 두기만 한 목소리는 지금 대본에 붙여 함께 치워 둔다(rewrite.finish와 같다)
     stale, fresh = narration.gather(session, sf, [scene for m, scene in _numbered(sf.scenes) if m != n])
     previous = kept.previous(sf)
-    covered = bool(previous) and _covered(sf, previous)
     kept.put(sf, kept.PREVIOUS_KEY, {**rewrite.aside(sf), "cut": n})
-    if previous:
-        stale += rewrite.drop_parked(sf, previous) if covered else rewrite.push_out(sf, previous)
+    stale += rewrite.push_out(sf, previous)
 
     old = _numbered(sf.scenes)
     removed = dict(old)[n]
     scenes = [{**scene, "n": _shift(m, n)} for m, scene in old if m != n]
     _move_assets(session, sf, n)
     _move_card_keep(sf, n)
+    _renumber_meta(sf, n)
     rewrite.clear_voice(sf)
     research, before_claims = _renumber_research(sf.research or {}, removed, scenes, n)
     story = stories.of(research)
@@ -142,6 +166,22 @@ def _move_assets(session: Session, sf: models.Shortform, n: int) -> None:
             jobs.set_asset_meta(sf, copy.id, meta)
 
 
+def _renumber_meta(sf: models.Shortform, n: int) -> None:
+    """남은 그림의 검수 경고·까닭 속 장면 번호."""
+    for asset in sf.assets:
+        if asset.status == models.SF_ASSET_REJECTED:
+            continue
+        meta = jobs.asset_meta(sf, asset.id)
+        found = dict(meta)
+        if meta.get("warnings"):
+            found["warnings"] = [shifted(text, n) for text in meta["warnings"]]
+        if isinstance(check := meta.get("check"), dict):
+            found["check"] = {**check, **({"why": shifted(check["why"], n)} if check.get("why") else {}),
+                              **({"problems": [shifted(text, n) for text in check["problems"]]} if check.get("problems") else {})}
+        if found != meta:
+            jobs.set_asset_meta(sf, asset.id, found)
+
+
 def _move_card_keep(sf: models.Shortform, n: int) -> None:
     found = (sf.options or {}).get(jobs.CARD_KEEP) or {}
     kept.put(sf, jobs.CARD_KEEP, {str(_shift(int(m), n)): value for m, value in found.items() if int(m) != n})
@@ -162,8 +202,12 @@ def _renumber_research(research: dict, removed: dict, scenes: list[dict], n: int
             used_there.add(cid)
         others = [{**item, "n": _shift(int(item.get("n") or 0), n)} for item in seen if int(item.get("n") or 0) != n]
         if "scenes" in model:
-            claim["model"] = {**model, "scenes": others}
-        claim["reasons"] = [new for reason in claim.get("reasons") or [] if (new := renumber(reason, n)) is not None]
+            model["scenes"] = others
+        if model.get("note"):  # 까닭 글에 다시 들어간다: 같이 당겨야 [직접 확인함]이 남는다
+            model["note"] = shifted(model["note"], n)
+        if model:
+            claim["model"] = model
+        claim["reasons"] = [shifted(reason, n) for reason in claim.get("reasons") or []]
         if cid in used_there and cid not in linked and not others:
             claim["detached"] = True
         claims.append(claim)
@@ -173,7 +217,8 @@ def _renumber_research(research: dict, removed: dict, scenes: list[dict], n: int
         where = int(issue.get("scene") or 0)
         if where == n:
             continue
-        issue = {**issue, "scene": _shift(where, n), "message": renumber(issue.get("message") or "", n) or ""}
+        issue = {**issue, "scene": _shift(where, n), "text": shifted(issue.get("text") or "", n),
+                 "message": shifted(issue.get("message") or "", n)}
         issue["key"] = f"{issue['scene']}|{issue.get('kind')}|{issue.get('text')}"
         issues.append(issue)
     research["claims"], research["script_issues"] = claims, issues
