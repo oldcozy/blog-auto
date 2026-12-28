@@ -4,10 +4,13 @@
   빼기(cut.py)로 번호가 당겨져도 따라간다. 강조 표시·끊는 표시·띄어쓰기만 다르면 같은 문장이다.
 - 맞추기: 문장이 달라진 장면만 모아 Claude에 한 번 묻는다. 뜻이 같으면 그대로, 달라졌으면 지시를 바꾸고 그 장면의 AI 그림(카드 배경 포함)만
   새로 그린다. 새 그림이 생기면 움직임도 새로 정해진다(motion.begin은 같은 그림만 이어 쓴다). 사람이 올린 그림·조각은 건드리지 않는다.
+- 글자 카드([메인]): 고친 문장에 숫자·연도가 없거나, 카드의 큰·작은 글자가 새 문장과 그 장면의 사실에 없으면 카드를 빼고 그림만 쓴다
+  (코드 대조, AI 없음). 소주병 편: 문장에서 숫자를 뺐더니 카드가 다른 사실의 연도를 크게 보였다.
 - 실패: 예전 지시로 두고 장면에 한 줄(picture_note)을 적는다. 문장을 다시 고치거나 대본을 다시 승인하면 다시 해 본다."""
 
 import copy
 import logging
+import re
 from dataclasses import dataclass
 
 from sqlalchemy.orm import Session
@@ -16,12 +19,13 @@ from app import models
 from app.ai import shortform as writer
 from app.ai import shortform_refit as ai
 from app.clips.scenes import plain_text
-from app.shortform import assets, jobs, kept, providers
+from app.shortform import assets, cards, jobs, kept, providers
 
 logger = logging.getLogger("worker")
 
 TEXT_KEY = "pictured_text"  # 장면: 지금 그림 지시가 쓰인 문장(지금 문장과 맞으면 없어도 된다)
 NOTE_KEY = "picture_note"  # 장면: 맞추지 못했거나 새로 그리지 못한 까닭 한 줄
+CARD_NOTE = "글자 카드의 글자가 새 문장과 맞지 않는데 그림으로 바꾸지 못했어요. 카드 문구를 고치거나 [글자 빼고 그림만]을 눌러 주세요."
 FAILED_NOTE = "그림 지시를 새 문장에 맞추지 못해 예전 지시를 그대로 뒀어요. 그림이 문장과 맞는지 확인해 주세요."
 NOT_DRAWN_NOTE = "새 문장에 맞는 그림을 새로 그리지 못해 예전 그림을 그대로 뒀어요. [다시 그리기]를 눌러 주세요."
 
@@ -56,6 +60,21 @@ def clear_notes(sf: models.Shortform) -> None:
     """대본을 승인할 때: 지난번에 못 맞춘 장면을 다시 해 본다."""
     if any(NOTE_KEY in scene for scene in sf.scenes or []):
         sf.scenes = [{key: value for key, value in scene.items() if key != NOTE_KEY} for scene in sf.scenes]
+
+
+def redrawn(sf: models.Shortform, numbers: list[int]) -> None:
+    """사람이 그 장면의 그림을 새로 만들었다: '못 그렸다'는 알림은 지운다. 지시를 못 맞췄다는 알림은 둔다(지시는 예전 것 그대로)."""
+    scenes = []
+    for index, scene in enumerate(sf.scenes or [], start=1):
+        note = str(scene.get(NOTE_KEY) or "")
+        cut = min((at for text in (NOT_DRAWN_NOTE, CARD_NOTE) if (at := note.find(text)) >= 0), default=-1)
+        if cut >= 0 and int(scene.get("n") or index) in numbers:
+            scene = {key: value for key, value in scene.items() if key != NOTE_KEY}
+            if rest := note[:cut].strip():
+                scene[NOTE_KEY] = rest
+        scenes.append(scene)
+    if scenes != (sf.scenes or []):
+        sf.scenes = scenes
 
 
 def _hero(scenes: list[dict]) -> str:
@@ -96,9 +115,33 @@ def _redrawable(sf: models.Shortform, asset: models.ShortformAsset | None) -> bo
     return asset.kind == models.SF_ASSET_GEN_IMAGE or bool(jobs.card_background(sf, asset))
 
 
+def _squeezed(text) -> str:
+    return re.sub(r"[\s,]", "", plain_text(str(text or "")))
+
+
+def _card_wrong(sf: models.Shortform, scene: dict, prompt: str) -> bool:
+    """고친 장면의 글자 카드를 빼야 하는가: 새 문장에 숫자가 없거나, 카드 글자의 낱말이 새 문장과 그 장면의 사실에 없다."""
+    text = str(scene.get("text") or "")
+    if not re.search(r"\d", text):
+        return True
+    ids = set(scene.get("claim_ids") or [])
+    said = _squeezed(" ".join([text, *(f"{c.get('text') or ''} {c.get('value') or ''}{c.get('unit') or ''}"
+                                     for c in (sf.research or {}).get("claims") or [] if isinstance(c, dict) and c.get("id") in ids)]))
+    card = cards.card_text(scene, sf.research, prompt)
+    return any(_squeezed(word) not in said for word in f"{card.main} {card.sub}".split())
+
+
+def _add_note(sf: models.Shortform, numbers: list[int], note: str) -> None:
+    if numbers:
+        sf.scenes = [{**scene, NOTE_KEY: f"{scene[NOTE_KEY]} {note}" if scene.get(NOTE_KEY) else note}
+                     if int(scene.get("n") or index) in numbers else scene for index, scene in enumerate(sf.scenes, start=1)]
+
+
 def save(session: Session, sf: models.Shortform, job: RefitJob, plans: dict | None) -> None:
     asked = {item["n"]: _words(item["scene"].get("text")) for item in job.items}
-    scenes, changed = [], []
+    live = jobs.live_assets(sf)
+    off = providers.image_off_reason()
+    scenes, changed, drop, stuck = [], [], [], []  # drop: 글자 카드를 빼고 그림만, stuck: 빼야 하는데 그림이 없다
     for index, scene in enumerate(sf.scenes or [], start=1):
         n = int(scene.get("n") or index)
         if n in asked and _words(scene.get("text")) == asked[n]:
@@ -110,24 +153,46 @@ def save(session: Session, sf: models.Shortform, job: RefitJob, plans: dict | No
                 if visual is not None:
                     scene["visual"] = visual
                     changed.append(n)
+            asset, visual = live.get(n), scene.get("visual") or {}
+            card = asset.kind == models.SF_ASSET_CARD if asset else (visual.get("kind") or models.SF_ASSET_CARD) == models.SF_ASSET_CARD
+            if card and _card_wrong(sf, scene, asset.prompt if asset else ""):
+                if off and not (asset and jobs.card_background(sf, asset)):
+                    stuck.append(n)
+                else:
+                    drop.append(n)
+                    if visual.get("kind") == models.SF_ASSET_CARD:
+                        scene = {**scene, "visual": {**visual, "kind": models.SF_ASSET_GEN_IMAGE}}
         scenes.append(scene)
     first = jobs._next_queued_asset(sf) is None  # 승인 ② 뒤 첫 걸음인가(새 줄을 넣기 전에 본다)
     sf.scenes = scenes
+    _add_note(sf, stuck, f"{CARD_NOTE} {off}")
     jobs.plan_assets(session, sf, fill=first and providers.auto_fill())
     live = jobs.live_assets(sf)
-    redraw = [n for n in changed if _redrawable(sf, live.get(n))]
-    if not redraw:
-        return
-    reason = providers.image_off_reason() or jobs._locked_spend_reason(
-        session, assets.pictures_to_draw(sf, redraw) * providers.image_estimate_usd())
-    if reason:  # 그릴 수 없으면 예전 그림을 버리지 않는다
-        sf.scenes = [{**scene, NOTE_KEY: f"{NOT_DRAWN_NOTE} {reason}"} if int(scene.get("n") or index) in redraw else scene
-                     for index, scene in enumerate(sf.scenes, start=1)]
-        return
+    # 새로 그릴 장면: 지시가 달라진 것, 그리고 카드를 빼는데 이어 쓸 배경이 없는 것
+    redraw = [n for n in changed if n not in drop and _redrawable(sf, live.get(n))]
+    for n in drop:
+        asset = live.get(n)
+        if asset is not None and asset.kind == models.SF_ASSET_CARD and (n in changed or not jobs.card_background(sf, asset)):
+            redraw.append(n)
+    reason = (off or jobs._locked_spend_reason(session, assets.pictures_to_draw(sf, redraw) * providers.image_estimate_usd())) if redraw else ""
+    if reason:  # 그릴 수 없으면 예전 그림을 버리지 않는다(카드의 배경이 있으면 아래에서 그것만 쓴다)
+        bare = [n for n in redraw if n in drop and not jobs.card_background(sf, live[n])]
+        _add_note(sf, bare, f"{CARD_NOTE} {reason}")
+        _add_note(sf, [n for n in redraw if n not in bare], f"{NOT_DRAWN_NOTE} {reason}")
+        redraw = []
     stale_files = []
+    for n in drop:
+        asset = live.get(n)
+        if n in redraw or asset is None or asset.kind != models.SF_ASSET_CARD or not (background := jobs.card_background(sf, asset)):
+            continue
+        provider, model = asset.provider, asset.model
+        stale_files += assets.reject_live(sf, n)  # 0원: 카드의 배경 그림만 쓴다(assets.use_picture_only와 같은 줄)
+        sf.assets.append(models.ShortformAsset(
+            scene_no=n, kind=models.SF_ASSET_GEN_IMAGE, status=models.SF_ASSET_DONE, provider=provider or "sseobom", model=model,
+            cost_usd=0, prompt=jobs.image_prompt(jobs.scene_by_no(sf, n)), path=background, ai_generated=True))
     for n in redraw:
         asset = live[n]
-        card = asset.kind == models.SF_ASSET_CARD
+        card = asset.kind == models.SF_ASSET_CARD and n not in drop
         jobs.keep_card_background(sf, n, assets.backdrop_of(sf, asset) if card else "")  # 그리다 실패하면 이 그림 카드로
         prompt = asset.prompt
         stale_files += assets.reject_live(sf, n)

@@ -562,7 +562,8 @@ def approve_script(shortform_id: int, data: ScriptApprove, session: Session = De
     blockers = review.script_blockers(sf)
     if blockers:
         raise HTTPException(409, " · ".join(blockers))
-    if undo.unchanged(sf):  # 영상 확인에서 돌아와 아무것도 바꾸지 않았다: 영상까지 그대로(#145)
+    # 그림 지시를 못 맞춘 채 만든 영상은 '그대로'가 아니다: 다시 맞춘다(이슈 #170)
+    if undo.unchanged(sf) and not any(refit.stale(scene) for scene in sf.scenes or []):  # 영상 확인에서 돌아와 아무것도 바꾸지 않았다: 영상까지 그대로(#145)
         return _commit_files(session, sf, user, "video_kept", undo.resume(session, sf))
     usd = review.estimate_usd(sf)
     _lock_budget(session)

@@ -17,7 +17,7 @@ from app.ai import shortform_refit as ai
 from app.config import get_settings
 from app.db import SessionLocal
 from app.main import app
-from app.shortform import jobs, picture_review, providers, refit
+from app.shortform import jobs, picture_review, providers, refit, review
 
 M = models
 OLD = "통들이 사라집니다"
@@ -260,3 +260,134 @@ def test_reveal_is_only_rewritten_where_it_was():
 def test_missing_scene_in_answer_is_not_accepted():
     with pytest.raises(writer.ShapeError):
         ai.finish({"scenes": [{"n": 1, "keep": True}]}, [1, 2])
+
+
+# ---------- 글자 카드([메인] 댓글: 소주병 편) ----------
+
+SOJU_OLD = "2024년 회수율은 76.3%입니다"
+SOJU_NEW = "대신 회사마다 병이 달라지면, 빈 병을 골라 다시 쓰기가 더 번거롭습니다"
+
+
+@pytest.fixture(autouse=True)
+def _unlocked(monkeypatch):
+    """사실 색 잠금은 여기서 보는 것이 아니다(출처 없는 시험용 사실은 빨강이 된다)."""
+    monkeypatch.setattr(review, "script_blockers", lambda sf: [])
+
+
+def _card_sf(text: str = SOJU_OLD) -> int:
+    sf_id = _sf((OTHERS[0], text, OTHERS[1], OTHERS[2]))
+    with SessionLocal() as session:
+        sf = session.get(M.Shortform, sf_id)
+        sf.scenes = [{**s, "claim_ids": ["c1"], "visual": {**s["visual"], "kind": "card"}} if s["n"] == 2 else s for s in sf.scenes]
+        sf.research = {"claims": [{"id": "c1", "kind": "year", "value": "2022", "unit": "년", "text": "2022년 비표준 소주병 재사용률",
+                                   "color": "green", "used": True}]}
+        session.commit()
+    return sf_id
+
+
+def _live(sf, n: int = 2):
+    return jobs.live_assets(sf)[n]
+
+
+@pytest.mark.parametrize("answer", [PLAN, {"keep": True}, None])
+def test_card_without_numbers_in_the_new_sentence_becomes_a_picture(client, claude, drawn, answer):
+    sf_id = _card_sf()
+    before = _run(sf_id)
+    assert _live(before).kind == M.SF_ASSET_CARD
+    background = jobs.card_background(before, _live(before))
+    assert background
+    if answer is None:
+        claude.broken = claude_code.ClaudeLimitError("한도")
+    else:
+        claude.answer = lambda n: answer
+    _edit(client, sf_id, 2, SOJU_NEW)
+    sf = _approve(client, sf_id)
+    picture = _live(sf)
+    assert picture.kind == M.SF_ASSET_GEN_IMAGE and picture.status == M.SF_ASSET_DONE and sf.scenes[1]["visual"]["kind"] == "gen_image"
+    if answer is PLAN:  # 지시가 달라졌으면 새 그림, 아니면 카드의 배경 그림을 그대로(0원)
+        assert picture.path != background and len(drawn) == 5
+    else:
+        assert picture.path == background and len(drawn) == 4
+    assert (Path(get_settings().upload_dir) / picture.path).is_file()
+
+
+def test_card_words_found_in_sentence_or_facts_stay(client, claude, drawn):
+    sf_id = _card_sf()
+    _run(sf_id)
+    claude.answer = lambda n: {"keep": True}
+    _edit(client, sf_id, 2, "2024년에도 회수율은 70%가 넘습니다")  # 카드의 2022년은 이 장면의 사실에 있다
+    sf = _approve(client, sf_id)
+    assert _live(sf).kind == M.SF_ASSET_CARD
+
+
+def test_typed_card_words_that_are_gone_drop_the_card(client, claude, drawn):
+    sf_id = _card_sf()
+    _run(sf_id)
+    with SessionLocal() as session:
+        sf = session.get(M.Shortform, sf_id)
+        jobs.live_assets(sf)[2].prompt = "76.3%"
+        session.commit()
+    claude.answer = lambda n: {"keep": True}
+    _edit(client, sf_id, 2, "2024년에는 덜 돌아왔습니다")
+    assert _live(_approve(client, sf_id)).kind == M.SF_ASSET_GEN_IMAGE
+
+
+def test_card_not_drawn_yet_is_drawn_as_a_picture(client, claude, drawn):
+    sf_id = _card_sf()
+    with SessionLocal() as session:
+        sf = session.get(M.Shortform, sf_id)
+        sf.status, sf.script_approved_at = M.SF_SCRIPT_REVIEW, None
+        session.commit()
+    claude.answer = lambda n: {"keep": True}
+    _edit(client, sf_id, 2, SOJU_NEW)
+    sf = _approve(client, sf_id)
+    assert _live(sf).kind == M.SF_ASSET_GEN_IMAGE and len(drawn) == 4
+
+
+def test_untouched_card_stays(client, claude, drawn):
+    sf_id = _card_sf("회수율 이야기입니다")
+    _run(sf_id)
+    _edit(client, sf_id, 3, NEW)
+    assert _live(_approve(client, sf_id)).kind == M.SF_ASSET_CARD
+
+
+# ---------- #173 검토 ----------
+
+def test_approving_again_from_the_video_retries_a_failed_scene(client, claude, drawn, monkeypatch):
+    """영상 확인에서 돌아와 아무것도 안 바꾸고 승인: 예전 지시로 남은 장면이 있으면 예전 영상으로 돌아가지 않고 다시 맞춘다."""
+    sf_id = _sf()
+    _run(sf_id)
+    claude.broken = claude_code.ClaudeLimitError("한도")
+    _edit(client, sf_id, 2, NEW)
+    _approve(client, sf_id)
+    video = Path(get_settings().upload_dir) / "shortforms" / str(sf_id) / "video-1.mp4"
+    video.write_bytes(b"video")
+    with SessionLocal() as session:
+        sf = session.get(M.Shortform, sf_id)
+        sf.status, sf.video_path, sf.video_seconds = M.SF_FINAL_REVIEW, f"shortforms/{sf_id}/video-1.mp4", 12.0
+        session.commit()
+    claude.broken = None
+    _post(client, sf_id, "back", to="script")
+    assert client.get(f"/api/shortforms/{sf_id}").json()["undo"]["unchanged"]
+    sf = _approve(client, sf_id)
+    assert len(claude.asked) == 2 and sf.scenes[1]["visual"]["change"] == PLAN["change"] and len(drawn) == 5
+
+
+def test_redrawing_clears_the_not_drawn_note(client, claude, drawn, monkeypatch):
+    sf_id = _sf()
+    _run(sf_id)
+    _edit(client, sf_id, 2, NEW)
+    _post(client, sf_id, "approve-script")
+    with monkeypatch.context() as full:
+        full.setattr(jobs, "_locked_spend_reason", lambda session, usd: "이번 달 한도를 넘었어요")
+        _run(sf_id)
+    _post(client, sf_id, "scenes/2/redraw")
+    sf = _run(sf_id)
+    assert refit.NOTE_KEY not in sf.scenes[1] and len(drawn) == 5
+
+
+def test_redrawing_keeps_the_not_refit_note():
+    sf = M.Shortform(scenes=[{"n": 1, refit.NOTE_KEY: f"{refit.FAILED_NOTE} {refit.NOT_DRAWN_NOTE} 한도"},
+                             {"n": 2, refit.NOTE_KEY: f"{refit.CARD_NOTE} 꺼짐"}])
+    refit.redrawn(sf, [1, 2])
+    assert sf.scenes == [{"n": 1, refit.NOTE_KEY: refit.FAILED_NOTE}, {"n": 2}]
