@@ -577,6 +577,161 @@ def test_camera_place_and_spot_are_opposite():
     assert abs(x - .3) < 1e-6 and abs(y - .8) < 1e-6
 
 
+# ---- 달리는 차: 위에서 본 길과 낮은 시점의 길 (#160)
+ROAD = {"위": [(240, 1350, 120, 250, (40, 40, 190), 1), (440, 620, 120, 250, (225, 225, 225), 1), (640, 1150, 120, 250, (150, 90, 40), -1)],
+        "낮은": [(482, 946, 75, 62, (200, 200, 200), -1), (639, 1073, 127, 104, (50, 50, 190), 1), (814, 1595, 339, 278, (150, 80, 35), 1)]}
+FAR = 540, 760  # 낮은 시점의 길에서 차선이 모이는 점
+
+
+def drive(view):
+    """(차 없는 그림, 차 있는 그림, 차마다 (가운데, 폭, 높이, 방향)). 낮은 시점은 (x, 바퀴 자리 y)로 적혀 있다."""
+    yy, xx = np.mgrid[0:1920, 0:1080].astype("f4")
+    grain = lambda seed, size: cv2.GaussianBlur(np.random.default_rng(seed).normal(0, 9 * size, (1920, 1080)).astype("f4"), (0, 0), size)[..., None]  # noqa: E731
+    image, grass = np.float32([90, 89, 87]) + grain(1, 1.2), np.float32([62, 111, 80]) + grain(3, 3)
+    if view == "위":
+        side = np.abs(xx - 540)
+        image = np.where(side[..., None] > 430, grass, image)
+        image[(np.abs(side - 400) < 6) | (np.abs(side - 200) < 5) & (yy % 180 < 90)] = 225
+        image[side < 5] = 70, 190, 225
+    else:
+        near = np.maximum((yy - FAR[1]) / 1160, 1e-3)
+        side = np.abs(xx - FAR[0]) / (760 * near)
+        image = np.where(side[..., None] > 1, grass, image)
+        image[(np.abs(side - .95) < .012) | (side < .012) & (np.log(near) * 3.2 % 1 < .45)] = 225
+        image[yy < FAR[1]] = 225, 200, 170
+    clean, cars = image.copy(), []
+    for x, y, w, h, color, way in ROAD[view]:
+        shade = np.zeros((1920, 1080), "f4")
+        if view == "위":
+            cv2.rectangle(shade, (x - w // 2 + 22, y - h // 2 + 16), (x + w // 2 + 22, y + h // 2 + 16), 1, -1)
+            corners, glass = [(-.5, -.5), (.5, -.5), (.5, .5), (-.5, .5)], [(-.4, -.25), (.4, -.25), (.4, .25), (-.4, .25)]
+        else:
+            cv2.ellipse(shade, (x, y - 2), (int(w * .55), max(int(h * .1), 4)), 0, 0, 360, 1, -1)
+            y -= h // 2
+            corners, glass = [(-.37, -.5), (.37, -.5), (.5, 0), (.48, .5), (-.48, .5), (-.5, 0)], [(-.32, -.44), (.32, -.44), (.4, -.1), (-.4, -.1)]
+        image = image * (1 - .6 * cv2.GaussianBlur(shade, (0, 0), 5 if view == "위" else max(.02 * w, 1)))[..., None]
+        for part, paint in ((corners, color), (glass, (50, 46, 42))):
+            cv2.fillPoly(image, [np.int32([(x + a * w, y + b * h) for a, b in part])], paint, cv2.LINE_AA)
+        cars.append(((x, y), w, h, way))
+    return (*(np.clip(cv2.GaussianBlur(m, (0, 0), .7), 0, 255).astype("u1") for m in (clean, image)), cars)
+
+
+# Claude가 눈대중으로 적은 길: 너비가 실제 길과도, 서로도 맞지 않는다
+GUESSED = {"위": [[.5, 0, .75], [.5, .5, .75], [.5, 1, .75]], "낮은": [[.5, .44, .15], [.5, .6, .45], [.5, .8, .7], [.5, 1, .8]]}
+
+
+class Drive(shader.Plan):
+    def halos(self, items, index, paved):
+        self.carried = [it["halo"] for it in items]  # 텍스처에 담고 나면 지운다
+        super().halos(items, index, paved)
+
+
+def drive_plan(view, depth=None, path=None, cars=None):
+    clean, shown, found = drive(view)
+    items = [{"box": [(x - .54 * w) / 1080, (y - .54 * h) / 1920, (x + .54 * w) / 1080, (y + .54 * h) / 1920], "dir": way} for (x, y), w, h, way in found]
+    spec = {"version": 1, "camera": {"push": .14}, "parallax": .6, "effects": [{"type": "move", "path": path or GUESSED[view], "items": items}]}
+    return clean, shown, found, Drive(geom.Canvas(shown, 1080, 1920), recipe.normalize(spec), 4, depth)
+
+
+@pytest.fixture(scope="module", params=list(ROAD))
+def drives(request):
+    return (request.param, *drive_plan(request.param))
+
+
+def test_driving_cars_leave_a_clean_road(drives):
+    """낮은 시점에서 앞뒤로 늘어선 차의 자리를 풀밭색·검은 얼룩으로 메웠다(차마다 평균 6~16). 뭉갠 그림의 차이로 잰다."""
+    view, clean, shown, cars, plan = drives
+    left, before = np.abs(soft(plan.plate) - soft(clean)), np.abs(soft(shown) - soft(clean))
+    for (x, y), w, h, _ in cars:
+        spot = np.s_[int(y - .7 * h):int(y + .8 * h), int(x - .7 * w):int(x + .8 * w)]
+        assert left[spot].mean() < min(3.5, .6 * before[spot].mean()), view
+
+
+def test_grass_behind_a_big_car_stays_grass(drives):
+    """큰 차가 가렸던 풀밭 조각을 도로색으로 메워 길이 옆으로 불룩했다."""
+    view, clean, _, _, plan = drives
+    if view == "낮은":
+        yy, xx = np.mgrid[0:1920, 0:1080]
+        grass = (xx - FAR[0] > 1.03 * 760 * (yy - FAR[1]) / 1160) & (yy > 1322) & (yy < 1420) & (xx < 965)
+        tint = lambda m: (m[..., 1].astype("f4") - m[..., 2])[grass].mean()  # noqa: E731
+        assert grass.sum() > 800 and tint(plan.plate) > .7 * tint(clean)
+
+
+def test_driving_cars_follow_the_lane_in_perspective(drives):
+    view, _, _, cars, plan = drives
+    sprite, far = plan.sprites[0], np.array(FAR)
+    for n, it in enumerate(sprite["items"]):
+        (x, y), w, h, way = min(cars, key=lambda c: abs(c[0][0] - it["center"][0]))
+        spots = np.array([sprite["place"](t)[n][:3] for t in np.linspace(0, 1, 9)])
+        assert (np.diff(spots[:, 1]) * way > 0).all()  # 거꾸로 가거나 멈추지 않는다
+        if view == "위":
+            assert np.ptp(spots[:, 0]) < 3 and np.ptp(spots[:, 2]) < .01  # 제 차선 그대로, 크기 그대로
+            assert np.ptp(spots[:, 1]) > 2.5 * h
+        else:
+            # 모이는 점에서 본 방향은 그대로이고, 크기는 거기까지의 거리에 비례한다
+            away, here = spots[:, :2] - far, np.array([x, y]) - far
+            lean = np.degrees(np.arctan2(away[:, 0], away[:, 1]) - np.arctan2(*here))
+            assert np.abs(lean).max() < 1.5
+            assert np.abs(away[:, 1] / here[1] / spots[:, 2] - 1).max() < .05
+            assert spots[:, 2].max() / spots[:, 2].min() > 1.5
+
+
+def test_shadow_travels_with_the_driving_car(drives):
+    """바퀴 자리 그림자가 차에 딸려 간다: 차 바로 밑(위에서 본 길은 오른쪽)이 오린 조각이든 옮길 배율이든 바닥보다 어둡고,
+    그 배율을 곱하는 도로에 구멍이 없다(구멍을 지날 때마다 그림자가 이가 빠졌다)."""
+    view, clean, shown, cars, plan = drives
+    for it, ((x0, y0, _, _), carry) in zip(plan.sprites[0]["items"], plan.carried):
+        (x, y), w, h, _ = min(cars, key=lambda c: abs(c[0][0] - it["center"][0]))
+        px, py = (int(x + w / 2) + 12, int(y)) if view == "위" else (int(x), int(y + h / 2))
+        spot = np.s_[py - 1:py + 4, px - 1:px + 2]
+        there = np.s_[py - 1 - y0:py + 4 - y0, px - 1 - x0:px + 2 - x0]
+        solid = plan.cutouts[0][0][spot]
+        seen = solid * shown[spot].mean(2) + (1 - solid) * carry[there].mean(2) * clean[spot].mean(2)
+        assert seen.mean(1).min() < .75 * clean[spot].mean(), (view, w)
+    (paved,) = plan.paved.values()
+    count, marks = cv2.connectedComponents((paved < .9).astype("u1"))
+    edge = set(np.unique(np.r_[marks[0], marks[-1], marks[:, 0], marks[:, -1]]))
+    assert not set(range(1, count)) - edge  # 도로 밖(화면 끝에 닿은 곳) 말고는 비어 있지 않다
+
+
+def test_cars_do_not_ride_over_their_old_bump():
+    """차가 있던 자리의 깊이가 남아, 다가가는 카메라에서 빈 도로가 볼록하고 그 위를 지나는 차가 휘었다."""
+    depth = np.full((480, 270), .45, "f4")
+    for x, y, w, h, *_ in ROAD["위"]:
+        depth[(y - h // 2) // 4:(y + h // 2) // 4, (x - w // 2) // 4:(x + w // 2) // 4] = .8
+    plan = drive_plan("위", depth)[-1]
+    assert np.ptp(plan.depth[..., 1]) < .02 and depth.max() > .79
+    ground = np.repeat(np.linspace(0, 1, 480, dtype="f4")[:, None], 270, 1)  # 차가 없는 곳의 깊이는 그대로
+    assert np.abs(drive_plan("위", ground)[-1].depth[..., 1] - ground).max() < .03
+
+
+def test_guessed_widths_are_fitted_to_the_picture():
+    """너비를 어떻게 어림해도 차는 그림의 차선이 모이는 점을 보고 간다. 위에서 본 길과 굽은 길은 적은 그대로."""
+    canvas = geom.Canvas(drive("낮은")[1], 1080, 1920)
+    for points in (GUESSED["낮은"], GUESSED["낮은"][::-1], [[.5, .42, .1], [.5, 1, .5]], [[.52, .42, .05], [.65, .65, .25], [.86, 1, .5]]):
+        way = geom.travel_path(canvas, points).o
+        near, far = (way[-1], way[0]) if way[-1, 2] > way[0, 2] else (way[0], way[-1])
+        point = far[:2] - (near[:2] - far[:2]) * far[2] / (near[2] - far[2])  # 너비가 0이 되는 곳
+        assert np.abs(point - FAR).max() < 12
+        assert (way[-1, 1] > way[0, 1]) == (points[-1][1] > points[0][1])  # dir의 뜻이 뒤집히지 않는다
+    for points in (GUESSED["위"], [[.2, 0, .3], [.5, .5, .5], [.2, 1, .7]]):
+        assert np.array_equal(geom.travel_path(canvas, points).o, geom.recipe_path(canvas, points).o)
+
+
+def test_car_cut_by_the_frame_never_shows_the_cut():
+    """화면 끝에 잘린 차가 안으로 더 들어오면 잘린 단면이 보인다. 들어오는 차는 제자리에서 끝나고 나가는 차는 거기서 떠난다."""
+    image = drive("위")[0]
+    for x, color in ((240, (40, 40, 190)), (640, (150, 90, 40))):
+        cv2.rectangle(image, (x - 60, 1780), (x + 60, 1919), color, -1)
+    items = [{"box": [(x - 65) / 1080, 1775 / 1920, (x + 65) / 1080, 1], "dir": way} for x, way in ((240, 1), (640, -1))]
+    spec = {"version": 1, "effects": [{"type": "move", "path": GUESSED["위"], "items": items}]}
+    plan = shader.Plan(geom.Canvas(image, 1080, 1920), recipe.normalize(spec), 4, None)
+    sprite = plan.sprites[0]
+    for n, it in enumerate(sprite["items"]):
+        ys = [sprite["place"](t)[n][1] for t in np.linspace(0, 1, 9)]
+        assert min(ys) > it["center"][1] - 1 and max(ys) > it["center"][1] + 200
+
+
 @pytest.fixture(scope="module")
 def gl():
     pytest.importorskip("moderngl", reason="moderngl은 노트북 프로그램 전용 패키지(백엔드·CI에는 없음)")

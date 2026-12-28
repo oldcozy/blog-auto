@@ -952,6 +952,18 @@ def test_leaving_while_the_picture_is_redrawn_changes_nothing(client, program, c
     assert absolute_exists(source)
 
 
+def test_driving_guide_follows_the_visible_picture(client, program, claude, steady):
+    """항공 그림인데 그림 지시가 "낮은 각도"라던 도로 장면(#160): 보이는 그림을 따르라고 하고, move는 엔진 5부터 맡긴다."""
+    guide = writer.plan_parts([writer.PlanItem(1, "차들이 달려요", 4.0, _picture_bytes())])[0]
+    assert "위에서 본 길(차 지붕이 보임)" in guide and "낮은 시점의 길" in guide
+    for engine, blocked in (("4", True), ("5", False)):
+        program.beat(engine)
+        _start(client, _make(client, 1))
+        worker.process_motion()
+        plan = [text for kind, text in claude.asked if kind == "plan"][-1]
+        assert ("이 장면에 쓸 수 없는 효과" in plan and "move" in plan.split("이 장면에 쓸 수 없는 효과")[1].splitlines()[0]) == blocked
+
+
 def test_a_missed_goal_never_passes(client, program, claude, steady):
     """"부피가 늘어난다"는데 안 늘면, 통과라고 하거나 점수가 높아도 쓰지 않는다. 움직임이 없는 레시피도 그냥 넘기지 않는다."""
     shortform_id = _make(client, 2)
@@ -1276,7 +1288,7 @@ def _after_file(shortform_id: int, name: str = "after-1.png", color: str = "yell
 
 def test_after_picture_goes_to_claude_and_the_program(client, program, claude, steady, after, monkeypatch):
     seen = _fake_render(monkeypatch)
-    program.beat("4")
+    program.beat("5")
     shortform_id = _make(client, 2)
     after[1] = _after_file(shortform_id)
     claude.recipes[1] = OPEN
