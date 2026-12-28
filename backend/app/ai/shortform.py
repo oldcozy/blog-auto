@@ -319,7 +319,7 @@ def _strict(properties: dict) -> dict:
 RESEARCH_SCHEMA = _strict({
     "sources": {"type": "array", "items": _strict({
         "id": {"type": "string"}, "url": {"type": "string"}, "title": {"type": "string"}, "org": {"type": "string"},
-        "kind": {"type": "string", "enum": list(SOURCE_KINDS)},
+        "kind": {"type": "string", "enum": list(SOURCE_KINDS)}, "published": {"type": "string"},
     })},
     "claims": {"type": "array", "items": _strict({
         "id": {"type": "string"}, "text": {"type": "string"},
@@ -377,7 +377,8 @@ def build_research_prompt(topic: str, title: str, angle: str, wish: str = "") ->
 - value: 핵심 값만(숫자는 아라비아 숫자, 예: "1973", "120", "1.2"). 정의·원리는 비워도 됩니다. unit: 단위("년", "m", "%", "명", "원" 등, 없으면 "").
 - basis: 값의 기준(예: "처음 판매한 해", "본선 길이", "2024년 기준", "세금 포함"). 기준이 다른 두 값을 같은 값으로 치지 않습니다.
 - evidence: 출처마다 {{source_id, quote, value}}. **quote는 그 쪽 본문에 실제로 적힌 문장을 고치지 않고 그대로**(20~150자, 그 쪽의
-  언어 그대로) 따옵니다. 서버가 그 주소를 직접 열어 quote가 글자 그대로 있는지 대조합니다. value는 그 출처에 적힌 값.
+  언어 그대로) 따옵니다. 서버가 그 주소를 직접 열어 quote가 글자 그대로 있는지 대조합니다. value는 그 출처에 적힌 값. 출처가 "지난해·올해·지난 9월"처럼 적었으면
+  그 글의 날짜로 연도를 계산해 "2022년 9월"처럼 적습니다(quote는 고치지 않습니다).
 
 [틀리기 쉬운 것]
 - 연도: 발명·특허·첫 판매·널리 퍼진 해·법 시행 같은 종류를 섞지 않습니다. basis에 무슨 연도인지 적습니다.
@@ -388,7 +389,8 @@ def build_research_prompt(topic: str, title: str, angle: str, wish: str = "") ->
 
 [출처]
 - sources: {{id("s1"부터), url(그 쪽의 실제 주소. 지어내거나 추측하지 않음, 검색 결과 쪽이 아닌 글 쪽), title, org(기관·매체 이름),
-  kind(public 공공 · academic 학술 · official 회사·기관 공식 · news 언론 · encyclopedia 사전·백과 · wiki · blog · other)}}.
+  kind(public 공공 · academic 학술 · official 회사·기관 공식 · news 언론 · encyclopedia 사전·백과 · wiki · blog · other),
+  published(그 글을 낸 날짜 "YYYY-MM-DD". 쪽에 없으면 "", 추측하지 않음)}}.
 - 같은 글을 베낀 두 사이트는 출처 2개로 치지 않습니다. 출처는 {SOURCES_MAX}개까지, 사실은 {CLAIMS_MAX}개까지.
 
 [notes] 조사하며 알게 된 주의점(의견이 갈리는 점, 확인하지 못한 것)을 2~4문장으로.
@@ -413,7 +415,7 @@ def finish_research(data: dict) -> dict:
         id_map[str(item.get("id"))] = sid
         sources.append({"id": sid, "url": url[:1000], "title": _text(item.get("title"), 200), "org": _text(item.get("org"), 100),
                         "kind": item.get("kind") if item.get("kind") in SOURCE_KINDS else "other",
-                        "read_at": "", "opened": False})
+                        "published": _text(item.get("published"), 10), "read_at": "", "opened": False})
     claims = []
     for item in data.get("claims") or []:
         if not isinstance(item, dict) or not _text(item.get("text"), 200) or len(claims) >= CLAIMS_MAX:

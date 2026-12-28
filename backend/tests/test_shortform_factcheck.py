@@ -644,3 +644,12 @@ def test_relative_dates_are_compared_by_article_date(values, published, color, w
 ])
 def test_published_date(html, expected):
     assert sources.published_date(html) == expected
+
+
+def test_stored_claim_with_article_date_in_basis_unblocks_on_recheck():
+    """이슈 #152 소주병 편 c9 모양 그대로: 저장된 빨강이 AI 호출 없는 다시 대조(verdicts 없음)로 풀린다."""
+    claim = _claim(("s1", "지난해 9월 새로를 내놨다", "지난해 9월", True), ("s2", "2022년 9월에 출시한 새로", "2022", True))
+    claim.update(value="2022", basis="2023년 3월 기사에서 지난해로 표현", color=RED, model={"verdict": "match"})
+    research, _ = factcheck.apply({"sources": list(SOURCES.values()), "claims": [claim]},
+                                  [_scene(1, "투명한 병 새로가 나왔죠", ["c1"])], None)
+    assert research["claims"][0]["color"] == GREEN, research["claims"][0]["reasons"]

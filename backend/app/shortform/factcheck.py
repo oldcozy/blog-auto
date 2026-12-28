@@ -448,6 +448,18 @@ _RELATIVE = re.compile(r"(?<![가-힣])(지지난해|재작년|지난해|작년|
 _MONTH = re.compile(r"\s?(\d{1,2})\s?월")
 
 
+# 조사가 기준(basis)에 적은 기사 날짜: "2023년 3월 기사에서 지난해로 표현"
+_BASIS_ARTICLE = re.compile(r"((?:19|20)\d\d)년(?:\s?(\d{1,2})월)?(?:\s?\d{1,2}일)?\s?(?:자\s?)?(?:기사|보도)")
+
+
+def basis_published(basis: str) -> str:
+    """기준에 적힌 기사 날짜("YYYY-MM"). 출처에 날짜가 없는 예전 편도 [다시 확인]으로 풀리게 한다(이슈 #152)."""
+    found = _BASIS_ARTICLE.search(str(basis or ""))
+    if not found:
+        return ""
+    return f"{found.group(1)}-{int(found.group(2)):02d}" if found.group(2) else found.group(1)
+
+
 def absolute_dates(text: str, published: str) -> str | None:
     """"지난해 9월"·"지난 9월"을 기사 날짜(published, "YYYY-MM-DD")로 연도를 붙여 바꾼다. 상대 말이 없으면 그대로,
     기사 날짜를 몰라 바꿀 수 없으면 None."""
@@ -676,7 +688,8 @@ def color_claim(claim: dict, sources: dict[str, dict], verdict: dict | None, ext
         yellow += gone
     if cited and all(weak_source(s) for _, s in cited):
         red.append("인정하는 출처가 없어요(나무위키·블로그·영상 등은 단서로만 써요)")
-    values = [(str(e.get("value") or ""), str(s.get("published") or "")) for e, s in cited
+    article = basis_published(claim.get("basis") or "")
+    values = [(str(e.get("value") or ""), str(s.get("published") or article)) for e, s in cited
               if str(e.get("value") or "").strip()]
     shown = ', '.join(dict.fromkeys(v for v, _ in values))
     dated = [(value, absolute_dates(value, published)) for value, published in values]
