@@ -32,6 +32,7 @@
 import json
 import logging
 import re
+import time
 
 from app.ai import examples
 from app.ai import shortform_picture as picture
@@ -969,6 +970,8 @@ def write_story(topic: str, title: str, research_data: dict, scenes_target: int,
     claim_ids = {str(c.get("id")) for c in (research_data or {}).get("claims") or [] if isinstance(c, dict)}
     opening = fixed_phrases(options)[0]
     fixed = opening or picked_hook(options)  # 정해진 첫마디(고정 문구가 먼저)
+    facts = {str(c.get("id")): str(c.get("text") or "") for c in (research_data or {}).get("claims") or [] if isinstance(c, dict)}
+    started = _clock()
     tries: list[int] = []
     drafts: list[tuple[Script, dict]] = []  # 맞춘 장면과 그 답(검토에 걸리면 그 답을 보여 주고 다시 쓰게 한다)
     rules_only: list[dict] = []  # 샷 계획·이야기 규칙만 어긴 첫 답(길이·형식은 맞음)
@@ -984,8 +987,8 @@ def write_story(topic: str, title: str, research_data: dict, scenes_target: int,
         first = stories.first_words(data["scenes"] if strict else scenes, fixed or data.get("hook"))
         if opening and _starts_with(first, opening):
             first = opening  # 고정 첫마디는 그 말로 시작하기만 하면 된다
-        story = stories.read(data, claim_ids, first, fixed)
-        warnings = stories.problems(scenes, story, first, fixed)
+        story = stories.read(data, claim_ids, first, fixed, title)
+        warnings = stories.problems(scenes, story, first, fixed, facts)
         if sized:
             warnings += stories.size_problems(scenes, (round(target_seconds * SECONDS_LOW), target_seconds))
         if strict or count is not None:
@@ -1026,18 +1029,21 @@ def write_story(topic: str, title: str, research_data: dict, scenes_target: int,
     prompt, checked, fallback = examples.for_script(prompt, finish, fallback, topic, title, research_data, owner)  # 본보기(이슈 #147)
     made = _ask_twice(prompt, checked, ask, what="대본", fallback=fallback, show_first=True)
 
-    def look(scenes: Script) -> list[dict] | None:
-        return review_story(topic, title, research_data, scenes, stories.wish_of(options), ask)
+    def look(one: tuple["Script", dict]) -> list[dict] | None:
+        # 나열형 제목을 좁혔으면(new_title) 그 제목으로 본다
+        return review_story(topic, one[1]["new_title"] or title, research_data, one[0], stories.wish_of(options), ask)
 
-    def again(notes: list[str]) -> tuple["Script", dict] | None:
+    def again(items: list[dict]) -> tuple["Script", dict] | None:
         answer = next(data for scenes, data in drafts if scenes is made[0])
-        note = reviews.rewrite_note(notes, json.dumps(answer, ensure_ascii=False))
-        second = _ask_twice(prompt + note, build, ask, what="다시 쓴 대본", show_first=True)
+        notes, touch = reviews.plan(items, made[1]["warnings"])
+        note = reviews.rewrite_note(notes, json.dumps(answer, ensure_ascii=False), touch)
+        second = _ask_twice(prompt + note, lambda data: build(reviews.put_back(answer, data, touch, len(made[0]))), ask, what="다시 쓴 대본",
+                            show_first=True)
         words = json.dumps(second[0], ensure_ascii=False)
         return None if examples.on("script") and examples.leaked(topic, words, title, json.dumps(research_data or {}, ensure_ascii=False),
                                                                   owner=owner) else second
 
-    return _reviewed(made, look, again)
+    return _reviewed(made, look, again, facts, lambda: _clock() - started > REWRITE_UNTIL)
 
 
 def review_story(topic: str, title: str, research_data: dict, scenes: list[dict], wish: str = "", ask=None) -> list[dict] | None:
@@ -1052,6 +1058,10 @@ def review_story(topic: str, title: str, research_data: dict, scenes: list[dict]
     return _never_fails(lambda: _ask_twice(prompt, finish, ask, what="대본 검토"), "review")
 
 
+_clock = time.monotonic
+REWRITE_UNTIL = 12 * 60  # 대본 걸음을 시작하고 이만큼(초) 지났으면 검토 뒤의 다시 쓰기·다시 검토를 하지 않는다(호출 하나가 300초까지 걸린다)
+
+
 def _never_fails(call, what: str):
     """검토와 그 뒤의 다시 쓰기는 덤이다: 어떤 오류(한도·로그인도)가 나도 이미 쓴 대본은 내보낸다. 실패하면 None."""
     try:
@@ -1063,21 +1073,27 @@ def _never_fails(call, what: str):
     return None
 
 
-def _reviewed(made: tuple["Script", dict], look, again) -> tuple["Script", dict]:
-    """검토에 걸리면 지적을 붙여 한 번 다시 쓰게 하고 나은 쪽을 고른다. 고른 쪽에 남은 지적은 경고로 보인다."""
+def _reviewed(made: tuple["Script", dict], look, again, facts: dict[str, str], late) -> tuple["Script", dict]:
+    """검토에 걸리면 지적을 붙여 한 번 다시 쓰게 하고 나은 쪽을 고른다. 고른 쪽에 남은 지적은 경고로 보인다. 다시 쓴 대본이 밋밋해졌으면
+    (센 숫자·이름이 사라짐, 말이 흐려짐) 첫 대본을 쓴다. late()면(시작한 지 오래됨) 다시 쓰기나 다시 검토를 건너뛴다."""
     def keep(chosen: tuple["Script", dict], items: list[dict] | None, rewritten: bool) -> tuple["Script", dict]:
         scenes, story = chosen
         found = [item["text"] for item in items] if items is not None else [reviews.FAILED]
         return scenes, {**story, "warnings": list(dict.fromkeys([*found, *story["warnings"]])),
                         "review": {"items": items or [], "checked": items is not None, "rewritten": rewritten}}
 
-    items = look(made[0])
-    if not items:
+    items = look(made)
+    if not items or late():
         return keep(made, items, False)
-    second = _never_fails(lambda: again([*(item["text"] for item in items), *made[1]["warnings"]]), "rewrite")
+    second = _never_fails(lambda: again(items), "rewrite")
     if second is None:
         return keep(made, items, False)
-    left = look(second[0])
+    left = None if late() else look(second)
+    lost, worst = reviews.blander(made[0], second[0], items, facts)
+    answered = left is not None and any(item["kind"] == "answer" for item in items) and not any(item["kind"] == "answer" for item in left)
+    if worst or (lost and not answered):  # 제목에 답하지 않던 대본이 답하게 됐으면 숫자가 빠져도 그쪽이 낫다
+        logger.info("shortform rewrite is blander, first script kept: %s", "; ".join([*lost, *worst]), extra={"stage": "shortform_story_review"})
+        return keep(made, items, False)
     if left is not None and reviews.weight(left) + len(second[1]["warnings"]) > reviews.weight(items) + len(made[1]["warnings"]):
         return keep(made, items, False)
     return keep(second, left, True)

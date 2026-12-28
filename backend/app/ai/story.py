@@ -6,7 +6,7 @@
 
 - 지시문 조각: rules()(이야기·말투), ANSWER_FIELDS(답 형식). app/ai/shortform.build_script_prompt가 끼워 넣는다. 본보기는 EXAMPLES 둘 가운데
   이번 주제와 다른 물건의 것(example_for): 같은 물건이면 문장을 그대로 베낀다.
-- 답 읽기: read() → 이야기 {hooks, hook, title_question, answer, expect, turns: [{stuck, solved, then}], drop: [{id, why}], chosen(사용자가 정한
+- 답 읽기: read() → 이야기 {hooks, hook, new_title(나열형 제목을 좁힌 것, 사람이 고른다), title_question, answer, expect, turns: [{stuck, solved, then}], drop: [{id, why}], chosen(사용자가 정한
   첫마디), warnings}. research["story"]에 저장한다(다시 조사하면 research와 같이 새로 바뀐다). 장면마다 part(PARTS)와 visual.change도.
   #159 전 이야기는 question·answer·thread·useful이고 part는 OLD_PARTS도 있다. 읽기만 하고 고치지 않는다.
 - 코드 검사: problems()(두 번째 답도 어기면 warnings로 남김), asks()(한 번만 되묻고 남기지 않음). 제목에 답했는지 같은 뜻은 다른 Claude가
@@ -32,11 +32,13 @@ QUESTIONS_MAX = 1  # 묻는 문장은 한 편에 한 번까지(첫마디 포함)
 GEODEUNYO_MAX = 2  # "~거든요"는 한 편에 두 번까지
 EXPLAIN_MAX = 1  # "~때문입니다·~위해서입니다·~라고 합니다" 같은 설명문 말끝
 SAME_ENDING = 3  # 같은 말끝이 이만큼 이어지면 문제
+HEDGE_MAX = 2  # "~수 있습니다·~지도 모릅니다" 같은 누그러뜨린 말은 한 편에 두 번까지(사실이 그렇게 말한 것은 세지 않는다). 답 장면에는 쓰지 않는다
 TURNS = (2, 3)  # 고비 수
 ANSWER_AFTER = 0.6  # 답은 전체(초)의 이만큼을 지나서 끝나야 한다(지시문은 3분의 2)
 TAIL_MAX = 0.25  # 답이 끝난 뒤가 전체에서 차지하는 몫
 LINE_MAX = 200  # title_question·answer 같은 한 줄의 글자 수
 CHANGE_MAX = 200  # visual.change 글자 수
+TITLE_MAX = 60  # 좁힌 제목(new_title) 글자 수
 # 고른 첫마디를 대본 모델에 넘기는 options 이름(shortform/rewrite.writer_options가 다시 쓰는 동안만 넣는다)
 HOOK_KEY = "hook"
 HOOK_WARNING = "첫 장면이 첫마디와 달라요"
@@ -57,7 +59,8 @@ def _hook_rule(opening: str, hook: str) -> str:
   예: "활주로는 매끈하면 안 됩니다." 듣자마자 "어? 왜?"가 나와야 합니다.
   답은 말하지 않습니다. 고른 hook의 첫 문장은 띄어쓰기 빼고 {FIRST_SYLLABLES}자 이하입니다.
   나쁜 첫마디: 누구나 아는 장면 묘사("~해 본 적 있죠?"), 그냥 질문("왜 ~할까요?"), 통계로 시작, 답을 말해 버림.
-  부정은 사실 목록으로 뒷받침되어야 합니다. 목록이 조심스럽게 말한 것은 첫마디도 "~지도 모릅니다"로 씁니다."""
+  부정은 사실 목록으로 뒷받침되어야 합니다. 목록이 조심스럽게 말한 것은 세게 바꾸지 말고, 또렷이 말할 수 있는 다른 사실로 후보를 만듭니다.
+  hook은 단정해서 말할 수 있는 후보를 먼저 고릅니다("아이스크림은 절반이 공기일지도 모릅니다"보다 "같은 크기의 통인데 속에 든 양은 다릅니다")."""
 
 
 @dataclass(frozen=True)
@@ -140,10 +143,13 @@ def rules(scenes_target: int, scenes_max: int, scene_max: int, seconds_low: int,
     turns = "\n".join(f"고비 {n}: {turn}" for n, turn in enumerate(sample.turns, start=1))
     example = "\n".join(f"{n} [{part}] {text} || {change}" for n, (part, text, change) in enumerate(sample.scenes, start=1))
     return f"""[1단계: 이야기 뼈대부터 정합니다] 목표는 궁금증이 끝까지 이어지는 것입니다: 막힘 → 풀림 → 그 때문에 새로 막힘.
-- title_question: [제목]이 던진 질문 하나. 제목을 읽은 사람이 알고 싶어 하는 바로 그것입니다.
+- new_title: [제목]이 "무엇이 있나·어떤 종류가 있나"처럼 늘어놓게 만드는 제목일 때만, 이야기가 끌고 갈 질문 하나로 좁힌 제목을 {TITLE_MAX}자 안으로
+  적습니다("도로 밑에는 뭐가 있을까" → "도로 밑에 뭐가 있길래 땅이 꺼질까?"). 왜·어떻게를 묻는 제목이면 비웁니다. 새 숫자는 넣지 않습니다.
+- title_question: [제목](new_title을 적었으면 그 제목)이 던진 질문 하나. 제목을 읽은 사람이 알고 싶어 하는 바로 그것입니다.
 - answer: title_question에 곧바로 답하는 한 문장. "왜 비싼가"가 질문이면 답에 값 이야기가 들어가야 합니다. 옆길 답은 틀린 답입니다.
-  답의 "그래서·때문에"는 사실 목록이 직접 말한 것이어야 합니다. 두 사실을 이어 스스로 풀이한 것이면 단정하지 말고 누그러뜨립니다("~도 한몫합니다",
-  "~와 맞물려 있습니다"). 목록만으로 다 답할 수 없으면 아는 데까지만 답합니다.
+  답의 "그래서·때문에"는 사실 목록이 직접 말한 것이어야 합니다. 직접 말하지 않은 까닭은 겹겹이 누그러뜨리지 말고, 사실이 말하는 데까지만 또렷하게
+  말해 나란히 놓습니다(예: "같은 한 통에 원료가 더 들어갑니다." + "회사가 값을 올리며 댄 이유도 원료비였죠."). "한몫합니다" 정도는 괜찮습니다.
+  목록만으로 다 답할 수 없으면 아는 데까지만 답합니다.
 - expect: 보는 사람이 당연히 그럴 거라 여기는 답(빗나간 짐작). 이야기는 이 짐작이 깨지는 데서 움직입니다.
 - turns: 고비 {TURNS[0]}~{TURNS[1]}개. 고비 하나 = {{stuck: 막힌 일(누가·무엇이 곤란한가), solved: 풀린 방법, then: 그 때문에 새로 생긴 일}}.
   앞 고비가 풀린 바로 그 까닭으로 다음 고비가 생겨야 합니다(앞의 then이 다음의 stuck). 장면을 서로 바꿔 놓아도 말이 되면 나열입니다. 다시 짭니다.
@@ -162,7 +168,9 @@ def rules(scenes_target: int, scenes_max: int, scene_max: int, seconds_low: int,
 5. 지금(한두 장면): 답을 알고 나면 달리 보이는 요즘 모습이나 예외, 또는 주제와 바로 이어지는 쓸모 하나. 답과 상관없는 생활 정보는 넣지 않습니다.
 6. 맺음(한 장면): 짧게. 첫 장면의 물건으로 돌아옵니다. 요약·훈계·"다음에 볼 때 살펴보세요"는 쓰지 않습니다.
 - 답이 끝난 뒤(지금·맺음)는 전체의 4분의 1을 넘지 않습니다.
-- 크기·양·값은 견줄 것과 나란히 말합니다("20%"라면 보통 것은 몇 %인지). 견줄 사실이 없으면 그 숫자를 쓰지 않습니다. 연도는 괜찮습니다.
+- 듣자마자 크기가 느껴지는 개수·기간(1억 병, 7개월 만에, 350만 병)은 이야기를 세게 만드는 숫자입니다. "많이·잔뜩"으로 바꾸지 말고 그대로 씁니다.
+- 비율이나 낯선 단위처럼 그것만 들어서는 많은지 적은지 알 수 없는 값은 견줄 사실을 나란히 붙입니다("20%"라면 보통 것은 몇 %인지). 견줄 사실이
+  없으면 그 값이 무슨 뜻인지 쉬운 말로 풀어 줍니다.
 - 서로 어긋나 보이는 사실(된다/안 된다)을 까닭 없이 나란히 놓지 않습니다.
 
 [3단계: 문장]
@@ -173,6 +181,8 @@ def rules(scenes_target: int, scenes_max: int, scene_max: int, seconds_low: int,
 - 물건은 끝까지 제 이름으로 부릅니다. 비유는 한 편에 많아야 한 번이고, 그 뒤에는 다시 제 이름을 씁니다(구멍을 계속 "빨대"라고 부르지 않습니다).
   비유와 누구나 아는 일상 장면은 새 사실처럼 말하지 않습니다. 실험은 사실 목록에 나온 것까지만 말합니다.
 - 어려운 말(벤투리 효과, 다이어프램 등)은 쓰지 않고 쉬운 말로 풉니다(좁은 길을 지나며 끌어당긴다, 얇은 막).
+- "~일지도 모릅니다·~로 볼 수 있습니다·~수 있습니다"처럼 누그러뜨린 말은 한 편에 많아야 {HEDGE_MAX}번이고, 답 장면에는 쓰지 않습니다. 사실 자체가
+  "~수 있다"면 그 말투를 지키고, 이 수에 넣지 않습니다.
 - 조사한 사실보다 세게 말하지 않습니다(사실이 "망가질 수 있다"면 "망가집니다" ✕, "망가뜨릴 수 있습니다" ○).
 - "~거든요"는 한 편에 {GEODEUNYO_MAX}번까지, 같은 말끝을 세 장면 잇지 않습니다. "비밀은 바로", "사실은", "놀랍게도", "여러분", "참고로", "또한",
   "결국 ~인 셈이죠"는 쓰지 않습니다.
@@ -185,11 +195,11 @@ def rules(scenes_target: int, scenes_max: int, scene_max: int, seconds_low: int,
 
 [4단계: 처음 듣는 사람 귀로 다시 읽기]
 초안을 소리 내어 읽듯 훑고 (가) 제목의 질문에 answer가 곧바로 답하는지 (나) 장면을 바꿔 놓아도 말이 되는 나열이 있는지 (다) 앞 장면과 말이
-안 이어지거나 혼자 묻고 답한 곳 (라) 사실보다 세게 말한 곳, 견줄 것 없는 숫자를 봅니다. 그리고 장면마다 "여기서 넘기고 싶은가"를 따져 약한 두세
+안 이어지거나 혼자 묻고 답한 곳 (라) 사실보다 세게 말한 곳, 뜻을 알 수 없는 비율·단위, 답을 흐리게 말한 곳을 봅니다. 그리고 장면마다 "여기서 넘기고 싶은가"를 따져 약한 두세
 장면을 새로 씁니다. 고친 것을 scenes에 넣고, 무엇을 고쳤는지 fixed에 짧게 적습니다."""
 
 
-ANSWER_FIELDS = ('"title_question": "", "answer": "", "expect": "", "turns": [{"stuck": "", "solved": "", "then": ""}], '
+ANSWER_FIELDS = ('"new_title": "", "title_question": "", "answer": "", "expect": "", "turns": [{"stuck": "", "solved": "", "then": ""}], '
                  '"hooks": ["", "", "", "", ""], "hook": "", "drop": ["c3: 버린 까닭"], "fixed": ["고친 것"]')
 
 # 사실 확인(shortform.build_check_prompt)에 넣는 줄: 이야기 규칙이 해석·비유를 늘리므로 그 문장도 본다
@@ -268,7 +278,18 @@ def _turns(raw) -> list[dict]:
     return out[:TURNS[1] + 1]
 
 
-def read(data: dict, claim_ids: set[str], first_text: str, fixed: str = "") -> dict:
+_ONE_QUESTION = re.compile(r"왜|어떻게|어째서|이유|까닭|얼마|언제|누가")  # 이미 질문 하나를 던진 제목
+
+
+def new_title(value, title: str) -> str:
+    """나열형 제목을 좁힌 제목. 이미 질문 하나를 던진 제목이면 버린다(답에 맞춰 질문을 바꾸면 "제목에 답했는지"를 볼 수 없다)."""
+    text = line(value, 1000)
+    if not text or len(text) > TITLE_MAX or _same(text, title) or _ONE_QUESTION.search(title) or set(re.findall(r"\d+", text)) - set(re.findall(r"\d+", title)):
+        return ""
+    return text
+
+
+def read(data: dict, claim_ids: set[str], first_text: str, fixed: str = "", title: str = "") -> dict:
     """대본 답에서 이야기 뼈대를 읽는다. 모자란 것은 빈 값(대본 자체를 버리지 않는다). fixed는 정해진 첫마디(고정 또는 고른 것)."""
     hooks: list[str] = []
     for item in data.get("hooks") if isinstance(data.get("hooks"), list) else []:
@@ -278,7 +299,7 @@ def read(data: dict, claim_ids: set[str], first_text: str, fixed: str = "") -> d
     hook = fixed or clean_hook(data.get("hook")) or clean_hook(first_text)
     if not fixed and hook and len(hook) <= HOOK_MAX and not any(_same(hook, other) for other in hooks):
         hooks.insert(0, hook)
-    return {"hooks": hooks[:HOOKS], "hook": hook, **{key: line(data.get(key)) for key in ("title_question", "answer", "expect")},
+    return {"hooks": hooks[:HOOKS], "hook": hook, "new_title": new_title(data.get("new_title"), title), **{key: line(data.get(key)) for key in ("title_question", "answer", "expect")},
             "turns": _turns(data.get("turns")),
             "drop": _drops(data.get("drop"), claim_ids), "chosen": bool(fixed), "warnings": []}
 
@@ -374,6 +395,36 @@ def style_problems(scenes: list[dict], fixed_first: bool = False) -> list[str]:
     return out
 
 
+_HEDGE = re.compile(r"지도? 모[르른릅를]|수(?:도|는)? 있|것 같|듯(?:합|해|하|싶)|로 보입니다|추정")
+_SOFT_FACT = re.compile(r"수(?:도|는)? 있|모[르른릅]|추정|가능성|로 보[인입]|알려[져졌]")  # 사실이 스스로 누그러뜨려 말함
+
+
+def hedges(scenes: list[dict], facts: dict[str, str] | None = None) -> dict[int, int]:
+    """누그러뜨린 말 {장면 번호: 몇 번}. 그 장면이 기대는 사실(facts: 번호 → 글)이 스스로 그렇게 말한 장면은 뺀다."""
+    out = {}
+    for n, scene in enumerate(scenes, start=1):
+        count = len(_HEDGE.findall(plain_text(str(scene.get("text") or ""))))
+        if count and not any(_SOFT_FACT.search((facts or {}).get(cid, "")) for cid in scene.get("claim_ids") or []):
+            out[n] = count
+    return out
+
+
+def _numbers(scenes: list[int]) -> str:
+    return ", ".join(map(str, scenes))
+
+
+def hedge_problems(scenes: list[dict], facts: dict[str, str] | None = None, fixed_first: bool = False) -> list[str]:
+    """답을 흐리게 말하거나 누그러뜨린 말이 많으면. #159 짜임의 대본만 본다."""
+    if not {str(scene.get("part") or "") for scene in scenes} <= set(PARTS):
+        return []
+    found = {n: count for n, count in hedges(scenes, facts).items() if not (n == 1 and fixed_first)}
+    vague = [n for n in found if n in answer_scenes(scenes)]
+    out = [f"장면 {_numbers(vague)}에서 답을 흐리게 말해요(\"~수 있습니다\" 같은 말 없이 사실이 말하는 데까지 또렷하게)"] if vague else []
+    if (count := sum(found.values())) > HEDGE_MAX:
+        out.append(f"장면 {_numbers(list(found))}에 누그러뜨린 말이 모두 {count}번 나와요({HEDGE_MAX}번까지)")
+    return out
+
+
 def timing_problems(scenes: list[dict], answers: list[int]) -> list[str]:
     """답이 놓인 자리(answers는 답하는 장면 번호, 1부터): 너무 일찍 다 나오거나 답 뒤가 길면. 시간은 장면의 seconds."""
     lengths = [float(scene.get("seconds") or 0) for scene in scenes]
@@ -448,10 +499,10 @@ def change_asks(scenes: list[dict]) -> list[str]:
             for why, numbers in found.items()]
 
 
-def problems(scenes: list[dict], story: dict, first_text: str, fixed: str = "") -> list[str]:
+def problems(scenes: list[dict], story: dict, first_text: str, fixed: str = "", facts: dict[str, str] | None = None) -> list[str]:
     """이야기 규칙을 어긴 곳(사람이 읽는 말). scenes는 맞춘 장면, first_text는 모델이 쓴 장면 1(맞추면서 첫마디를 끼워 넣기 전)."""
     out = [] if _same(first_text, story["hook"]) else [HOOK_WARNING]
-    out += style_problems(scenes, fixed_first=bool(fixed)) + flow_problems(scenes)
+    out += style_problems(scenes, fixed_first=bool(fixed)) + hedge_problems(scenes, facts, bool(fixed)) + flow_problems(scenes)
     dropped = {item["id"] for item in story["drop"]}
     for n, scene in enumerate(scenes, start=1):
         used = [cid for cid in scene.get("claim_ids") or [] if cid in dropped]
@@ -467,6 +518,8 @@ def asks(scenes: list[dict], story: dict, claim_ids: set[str], fixed: str = "") 
         out.append(f"hook이 {len(story['hook'])}자임({HOOK_MAX}자 이하로)")
     if not fixed and len(story["hooks"]) < HOOKS:
         out.append(f"{HOOK_MAX}자 이하인 서로 다른 첫마디 후보(hooks)가 {len(story['hooks'])}개뿐임({HOOKS}개 필요)")
+    if not fixed and _HEDGE.search(story["hook"]) and any(not _HEDGE.search(hook) for hook in story["hooks"]):
+        out.append("hook이 누그러뜨린 말임(후보 가운데 단정해서 말할 수 있는 것을 고르고 장면 1도 그것으로)")
     if not all(part_of(scene) for scene in scenes):
         out.append(f"part({'·'.join(PARTS)})가 없는 장면이 있음")
     blank = [key for key in ("title_question", "answer") if not story[key]]
@@ -513,17 +566,20 @@ def keep_hooks(story: dict, before: dict) -> dict:
     return {**story, "hooks": list(before.get("hooks") or []) or story["hooks"]}
 
 
-def refresh_warnings(story: dict, before: list[dict], after: list[dict]) -> dict:
+# 글만 보고 아는 경고(style_problems·hedge_problems)의 꼴. 몇 번·몇까지는 규칙이 바뀌면 달라지므로 숫자는 보지 않는다
+_FROM_TEXT = re.compile(r"첫 장면이 질문으로|묻는 문장이 |\"~거든요\"가 |\"~때문입니다·|장면 [\d, ~]+(?:에서 혼자 묻고|의 말끝이 모두|에 \"[^\"]+\"가 있어요|에서 답을 흐리게|에 누그러뜨린 말이)")
+
+
+def refresh_warnings(story: dict, before: list[dict], after: list[dict], facts: dict[str, str] | None = None) -> dict:
     """사람이 문장을 고친 뒤: 글만 보고 아는 경고를 새로 셈하고, 나머지는 둔다(첫 장면을 고쳤으면 첫마디 경고는, 검토가 짚은 장면을
     고쳤으면 그 지적은 뺀다)."""
     chosen = bool(story.get("chosen"))
     shown = story.get("warnings") or []
-    old = style_problems(before, chosen)
     changed = {n for n, (a, b) in enumerate(zip(before, after), start=1) if a.get("text") != b.get("text")}
     reviewed = {item.get("text") for item in (story.get("review") or {}).get("items") or [] if changed & set(item.get("scenes") or [])}
-    kept = [w for w in shown if w not in old and w not in reviewed and w[:3] not in SIZE_HEADS and not w.startswith(FLOW_HEADS)]  # 길이는 목소리를 꽂으면 숫자가 달라져 머리말로 본다
+    kept = [w for w in shown if not _FROM_TEXT.match(w) and w not in reviewed and w[:3] not in SIZE_HEADS and not w.startswith(FLOW_HEADS)]  # 길이는 목소리를 꽂으면 숫자가 달라져 머리말로 본다
     kinds = {w[:3] for w in size_problems(before)} - {w[:3] for w in shown}  # 처음부터 보이지 않던 길이·장면 수 문제(가짜 대본)는 글을 고쳐도 말하지 않는다
     size = [w for w in size_problems(after) if w[:3] not in kinds]
     if before and after and before[0].get("text") != after[0].get("text"):
         kept = [w for w in kept if w != HOOK_WARNING]
-    return {**story, "warnings": kept + style_problems(after, chosen) + flow_problems(after) + size}
+    return {**story, "warnings": kept + style_problems(after, chosen) + hedge_problems(after, facts, chosen) + flow_problems(after) + size}

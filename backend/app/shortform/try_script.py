@@ -64,6 +64,7 @@ def report(scenes: list[dict], story: dict, claims: list[dict]) -> str:
     chars = sum(len("".join(plain_text(scene["text"]).split())) for scene in scenes)
     lines += ["", f"장면 {len(scenes)}개 · 공백 빼고 {chars}자 · 약 {sum(scene['seconds'] for scene in scenes):.0f}초", "", "[버린 사실]"]
     lines += [f"- {item['id']} {texts.get(item['id'], '')} — {item['why']}" for item in story["drop"]] or ["- 없음"]
+    lines += ["", f"[좁힌 제목 제안] {story['new_title']}"] if story.get("new_title") else []
     lines += ["", "[경고]", *([f"- {warning}" for warning in story["warnings"]] or ["- 없음"])]
     return "\n".join(lines)
 
