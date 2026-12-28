@@ -5,6 +5,7 @@
   차선(옆자리)·크기·빠르기가 진짜 원근을 따른다. 위에서 본 길이나 평평하지 않은 땅은 화면에서 잰 너비 그대로(Flat).
 - steer: 적힌 길로 가도 되는지 보고, 차선을 벗어나면 찾은 길로 바꾼다.
 - leash: 물체마다 장면 내내 바닥에 닿는 자리를 재서, 도로 안에 있는 만큼으로 거리를 줄이거나 세워 둔다.
+벗어날 길이 없는 움직임(이슈 #171: 레시피의 road가 false, 옆모습, 도로를 못 찾았는데 너비가 고른 길)은 적은 거리를 그대로 간다.
 numpy·OpenCV만 쓰고 GL은 모른다.
 """
 
@@ -23,7 +24,9 @@ DRIFT = .12  # 적힌 길을 그대로 쓸 수 있는 옆자리·크기의 어�
 EDGE = .04  # 가장자리를 이만큼(반너비의 배수) 넘는 것은 잰 값의 오차로 본다
 BEND = 40  # 물체 그림은 한 방향뿐이다. 가는 방향이 처음과 이만큼(도) 달라지면 옆으로 미끄러져 보여 그 전까지만 간다
 LEAP = 1.0  # 굽은 길에서 가장자리를 잰 데를 지나 더 갈 수 있는 거리(반너비의 배수)
-UNSURE = .5  # 도로를 못 알아보면 거리를 이만큼으로
+UNSURE = .5  # 비스듬히 본 길에서 멀어지거나 다가오는데 도로를 못 알아보면 거리를 이만큼으로
+AWAY = 1.4  # 적힌 길의 너비가 이만큼 달라지면 멀어지거나 다가오는 움직임이다(geom.travel_path와 같은 값)
+FREE, BROKEN = "free", "broken"  # 찾은 도로 대신: 벗어날 길이 없는 움직임 · 재다가 오류가 남
 STUCK = .12  # 남은 거리가 이보다 짧으면(적은 거리의 비율) 세워 둔다
 
 
@@ -209,6 +212,7 @@ class Strip:
     def __init__(self, path, known, eye, ground):
         self.path, self.known, self.eye, self.ground, self.h, self.w = path, known, eye, ground, eye.h, eye.w
         self.sound = -math.inf, math.inf  # 그림과 견줘 맞는 구간(prove). 이 밖으로는 한 걸음도 가지 않는다
+        self.away = True  # 적힌 길이 멀어지거나 다가오는가(steer)
 
     def prove(self, boxes):
         """찾은 길을 그림에 도로 대어 본다: 길 안쪽은 바닥색이고 가장자리 바깥은 아니어야 한다. 물체들 자리에서 앞뒤로 맞는 데까지가 sound.
@@ -275,6 +279,15 @@ class Strip:
             return None
         seen = [self.eye.floor(p, size * (it["bounds"][2] - it["bounds"][0]), self.ground) for p in spots]
         return False if False in seen else None if None in seen else True
+
+    def strange(self, it):
+        """물체가 선 자리의 바로 양옆부터 바닥색이 아닌가. 얇은 도로 띠 위의 큰 차는 앞쪽 보도·풀밭의 색이 바닥색으로 뽑힌다."""
+        if self.ground is None:
+            return False
+        x0, _, x1, _ = _around(it["bounds"])
+        wide, y = x1 - x0, foot(it["bounds"])[1]
+        seen = [m for m in (self.eye.floor((x, y), wide, self.ground) for x in (x0 - .2 * wide, x1 + .2 * wide)) if m is not None]
+        return bool(seen) and not any(seen)
 
 
 def _floor(eye, box):
@@ -795,9 +808,19 @@ def _winds(strip, items, effect):
     return False
 
 
+def _abreast(path):
+    """화면과 나란히 곧게 가는 길인가(옆에서 본 움직임). 도로 띠를 따라가니 벗어날 길이 없다. 위에서 본 길은 turn이 true라 여기 오지 않는다."""
+    o = path.o
+    dx, dy = np.ptp(o[:, :2], axis=0)
+    return bool(dy < .15 * dx and o[:, 2].max() < AWAY * o[:, 2].min())
+
+
 def steer(canvas, path, effect, items):
-    """적힌 길(travel_path까지 거친 것)과 물체들 → (쓸 길, 찾은 도로, 알릴 말 또는 '')."""
+    """적힌 길(travel_path까지 거친 것)과 물체들 → (쓸 길, 찾은 도로 또는 FREE(찾지 않음), 알릴 말 또는 '')."""
+    if effect.get("road") is False or not effect["turn"] and _abreast(path):
+        return path, FREE, ""
     strip = trace(canvas.image, path, [it["bounds"] for it in items])
+    strip.away = bool(path.o[:, 2].max() >= AWAY * path.o[:, 2].min())
     if strip.path is None:
         return path, strip, ""
     if isinstance(strip.path, Ground):
@@ -817,6 +840,7 @@ def _clear(strip, path, it, effect, whole, limit):
         stiff = not flat and (strip.path.tilt < 60 or not effect["turn"])
         ahead = LEAP if path is strip.path else math.inf  # 적힌 길을 그대로 쓰는 곧은 길은 끝까지 곧다고 본다
     (x0, _, x1, _), (_, y0, _, y1) = it["bounds"], _around(it["bounds"])
+    blind = not found and strip.strange(it)  # 선 자리부터 바닥색이 아니면 바닥색을 잘못 안 것이다
     sure, wrong = 0, 0
     for n in range(1, steps + 1):
         placed = go(n / steps * limit * whole)
@@ -829,7 +853,7 @@ def _clear(strip, path, it, effect, whole, limit):
             if (max(abs(v) for _, v in seats) > room or stiff and abs(strip.path.heading(u) - at0) > BEND
                     or strip.beyond(u) > ahead or not strip.sound[0] <= u <= strip.sound[1]):
                 return (n - 1) / steps * limit
-        paved = strip.paved(it, spots, placed[2])
+        paved = None if blind else strip.paved(it, spots, placed[2])
         wrong = wrong + 1 if paved is False else 0
         if wrong == 2:  # 얼룩 하나는 넘어간다. 가려서 모르던 데부터 이미 벗어났을 수 있어 확실한 데까지 물러난다
             return sure / steps * limit
@@ -841,8 +865,13 @@ def _clear(strip, path, it, effect, whole, limit):
 def leash(strip, path, items, effect):
     """물체마다 장면 처음과 끝에 가 있을 거리(처음, 끝. 0, 0이면 세워 둠)와 알릴 말들. 장면 내내 바닥에 닿는 자리가 도로 안인 데까지만 보낸다.
     앞이 막히면 그만큼 뒤에서 오게(또는 거꾸로) 구간을 옮기고, 그래도 모자라면 거리를 줄인다."""
+    if strip == BROKEN:
+        return [tuple(UNSURE * far for far in reach(it, effect)) for it in items], []
+    if strip == FREE or strip.path is None and not strip.away:  # 벗어날 길이 없거나, 위에서 본 것인데 도로를 못 찾음: 적은 만큼
+        return [reach(it, effect) for it in items], []
     lost = strip.path is None
-    limit = UNSURE if lost or strip.path.oblique and not isinstance(strip.path, Ground) else 1.  # 땅을 못 찾은 비스듬한 길도 믿음이 덜하다
+    # 땅을 못 찾은 비스듬한 길도 믿음이 덜하다
+    limit = UNSURE if strip.away and (lost or strip.path.oblique and not isinstance(strip.path, Ground)) else 1.
     full = [it["dir"] * effect["distance"] * 2 * effect["speed"] for it in items]
     free = [[_clear(strip, path, it, effect, way * far, limit) for way in (-1, 1)] for it, far in zip(items, full)]
     # 도로를 모르면 줄도 모른다: 같은 쪽으로 가는 것은 모두 한 줄로 본다
