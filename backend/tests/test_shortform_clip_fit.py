@@ -8,8 +8,10 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from PIL import Image
 
 from app import models
+from app.clips import effects
 from app.clips import render as clip_render
 from app.config import get_settings
 from app.shortform import assets, clip_fit, jobs
@@ -280,3 +282,21 @@ def test_video_has_exactly_the_frames_of_its_scenes():
     out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-count_packets", "-show_entries", "stream=nb_read_packets",
                           "-of", "csv=p=0", str(Path(get_settings().upload_dir) / path)], capture_output=True, text=True, check=True).stdout
     assert int(out.strip().strip(",")) == sum(clip_render.scene_frames(seconds) for seconds in lengths)
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("style", ["basic", "story", "info", "shorts", "explain"])
+def test_every_style_keeps_the_frames_of_its_scenes(tmp_path, style):
+    """#152: 글자 그림의 시간 단위(1/25초) 때문에 장면 끝 한 장이 빠지던 것(#149는 해설형만 고쳤다)."""
+    work = tmp_path / "work"
+    work.mkdir()
+    scenes = []
+    for n, seconds in enumerate((2.0, 2.2, 1.9)):
+        Image.new("RGB", (900, 1600), "teal").save(tmp_path / f"p{n}.jpg")
+        scenes.append(clip_render.SceneInput(photo=tmp_path / f"p{n}.jpg", text="첫 줄이에요 / 둘째 줄", seconds=seconds))
+    out = tmp_path / "out.mp4"
+    clip_render.render(scenes, None, out, work, clip_render.Look(style=style, effects=effects.resolve(None, style)))
+    extra = 60 if style == "story" else 0  # 해설형은 마지막 장면 뒤 2초 안내
+    packets = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-count_packets", "-show_entries", "stream=nb_read_packets",
+                              "-of", "csv=p=0", str(out)], capture_output=True, text=True, check=True).stdout
+    assert int(packets.strip().strip(",")) == sum(clip_render.scene_frames(s.seconds) for s in scenes) + extra

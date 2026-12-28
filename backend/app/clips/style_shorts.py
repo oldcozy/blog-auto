@@ -146,7 +146,7 @@ class ShortsStyle:
             effects = f",fade=t=out:st={max(frames / FPS - END_FADE, 0):.3f}:d={END_FADE}"
         graph = ";".join([
             source_filter(job, frames, motion),  # 직접 찍은 영상 장면은 영상 그대로
-            f"[1:v]format=rgba,loop=loop={frames - 1}:size=1:start=0,setpts=N/{FPS}/TB[c]",
+            f"[1:v]format=rgba,loop=loop={frames - 1}:size=1:start=0,settb=1/{FPS},setpts=N/{FPS}/TB[c]",
             f"[p][c]overlay=0:0:shortest=1,format=yuv420p,trim=end_frame={frames},setpts=PTS-STARTPTS{effects}[v]",
         ])
         out = job.workdir / f"scene-{job.index}.mp4"

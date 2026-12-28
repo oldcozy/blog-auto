@@ -165,7 +165,7 @@ def photo_filter(prepared: Path, index: int, frames: int, motion: tuple[str, str
         start, end = (PAN_FROM, PAN_TO) if index % 2 == 0 else (PAN_TO, PAN_FROM)
         x = f"(iw-{w})*({start}+({end - start:+.3f})*{p})"
         # 사진은 한 장만 읽고 loop가 요청받을 때 프레임을 내준다(-loop 1로 읽으면 미리 풀어 쌓는다)
-        return (f"[0:v]loop=loop={frames - 1}:size=1:start=0,setpts=N/{FPS}/TB,crop=w={w}:h={h}:x='{x}':y=0,"
+        return (f"[0:v]loop=loop={frames - 1}:size=1:start=0,settb=1/{FPS},setpts=N/{FPS}/TB,crop=w={w}:h={h}:x='{x}':y=0,"
                 f"scale={WIDTH}:{HEIGHT}:flags=bicubic,setsar=1,format=yuv420p[p]")
     z, x, y = motion
     return f"[0:v]zoompan=z='{z}':x='{x}':y='{y}':d={frames}:s={WIDTH}x{HEIGHT}:fps={FPS},setsar=1,format=yuv420p[p]"
@@ -392,7 +392,7 @@ def scene_command(ffmpeg: str, job: "SceneJob", caption: Path, out: Path) -> lis
     graph = ";".join([
         source_filter(job, frames, _motion(index, frames)),
         # 사진·자막은 한 장씩만 읽고 필터(zoompan, loop)가 요청받을 때 프레임을 만든다(-loop 1로 읽으면 미리 풀어 쌓는다)
-        f"[1:v]format=rgba,loop=loop={frames - 1}:size=1:start=0,setpts=N/{FPS}/TB,fade=t=in:st=0.15:d=0.35:alpha=1[c]",
+        f"[1:v]format=rgba,loop=loop={frames - 1}:size=1:start=0,settb=1/{FPS},setpts=N/{FPS}/TB,fade=t=in:st=0.15:d=0.35:alpha=1[c]",
         f"[p][c]overlay=0:0:shortest=1,format=yuv420p,trim=end_frame={frames},setpts=PTS-STARTPTS," + ",".join(fades) + "[v]",
     ])
     return [*ffmpeg_head(ffmpeg), *source_args(job), "-i", str(caption), "-filter_complex", graph, *segment_tail(frames, out)]
