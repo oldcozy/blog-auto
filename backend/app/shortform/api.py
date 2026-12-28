@@ -30,7 +30,7 @@ from app.config import get_settings
 from app.db import get_session
 from app.routes_common import _check_not_stale, _scope_filter, logger
 from app.schemas import OwnerOut
-from app.shortform import accent, assets, budget, cards, depends, description, example_book, final_review, jobs, kept, limits, look, motion, narration, pace, providers, review, rewrite, soundtrack, states, undo, voice
+from app.shortform import accent, assets, budget, cards, depends, description, example_book, final_review, jobs, kept, limits, look, motion, narration, pace, providers, review, rewrite, self_fix, soundtrack, states, undo, voice
 
 router = APIRouter(prefix="/api")
 
@@ -811,6 +811,7 @@ def approve_final(shortform_id: int, data: Action, session: Session = Depends(ge
     except states.StateError as exc:
         raise HTTPException(409, str(exc))
     sf.error = ""
+    self_fix.accept(session, sf)  # AI가 고친 영상을 예전 것과 견주는 중이었으면 보고 승인한 새 영상으로
     return _commit_files(session, sf, user, "final_approved", motion.drop_files(session, sf))  # 완성본은 다시 만들지 않는다
 
 

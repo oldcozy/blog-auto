@@ -1,6 +1,7 @@
 """완성본 검수(이슈 #147): 영상이 다 되면 1초 간격 그림과 자막 시간표를 Claude가 보고 글과 화면이 어긋난 장면을 최대 3개 알린다.
 
-알리기만 한다(저절로 다시 만들지 않는다). 화면의 [이 장면 다시]가 기존 다시 그리기로 이어진다. 결과는 options["final_review"]에 두고, 새 영상이
+심한 것(글과 화면이 반대, 말한 일이 안 보임)은 스스로 한 바퀴만 고친다(이슈 #160, self_fix). 그 밖의 것과 고칠 수 없는 것은 알리기만 하고, 화면의
+[이 장면 다시]가 기존 다시 그리기로 이어진다. 결과는 options["final_review"]에 두고, 새 영상이
 나오면 새로 본다. 소리만 다시 섞은 영상은 화면이 같으니 앞의 결과를 그대로 둔다. 보지 못해도 영상은 그대로 완성이다.
 
 영상을 늦추지 않는다(#145): 영상 걸음(jobs.RenderStep)은 영상을 먼저 저장해 보이고 볼 것만 적어 둔다(mark, options["final_check"]). 검수는 그 뒤
@@ -92,8 +93,9 @@ def _opening(data, video: Path, log: dict, ask=None) -> dict:
     return found
 
 
-def run(data, relative: str, ask=None) -> dict | None:
-    """{items: [{n, at, why}], checked: bool, opening}. 꺼져 있으면 None. 절대 던지지 않는다."""
+def run(data, relative: str, ask=None, judging: dict | None = None) -> dict | None:
+    """{items: [{n, at, why, kind, by, fix}], checked: bool, opening}. 꺼져 있으면 None. 절대 던지지 않는다. judging(self_fix.judging)이 있으면 고치기 전
+    영상과 견준 결과(judged: {new, why}, 못 견줬으면 None)도."""
     if not picture_review.on():
         return None
     from app.shortform import render
@@ -108,14 +110,19 @@ def run(data, relative: str, ask=None) -> dict | None:
         for index, (scene, length) in enumerate(zip(data.scenes, seconds), start=1):
             starts.append((frames / clip_render.FPS, int(scene.get("n") or index)))
             frames += clip_render.scene_frames(length)
-        with tempfile.TemporaryDirectory(prefix="shortform-check-") as tmp:
-            sheets = sheets_of(Path(get_settings().upload_dir) / relative, starts, Path(tmp))
-        items = critic.mismatches(sheets, table_of(data, seconds, chunks), [n for _, n in starts], ask)
+        sheets, table = _sheets(relative, starts), table_of(data, seconds, chunks)
+        judged = critic.better(_sheets(judging["before"], starts), sheets, table, judging["fixed"], ask) if judging else None
+        items = critic.mismatches(sheets, table, [n for _, n in starts], ask)
     except Exception as exc:  # 알림은 덤이다
         logger.warning(f"shortform final check skipped: {exc}", extra=log)
         return {"items": [], "checked": False, "opening": first}
     logger.info(f"shortform final check in {time.monotonic() - started:.1f}s: {[item['n'] for item in items]}", extra=log)
-    return {"items": items, "checked": True, "opening": first}
+    return {"items": items, "checked": True, "opening": first, **({"judged": judged} if judging else {})}
+
+
+def _sheets(relative: str, starts: list[tuple[float, int]]) -> list[bytes]:
+    with tempfile.TemporaryDirectory(prefix="shortform-check-") as tmp:
+        return sheets_of(Path(get_settings().upload_dir) / relative, starts, Path(tmp))
 
 
 def mark(sf: models.Shortform, remix: bool = False) -> None:
@@ -135,6 +142,11 @@ def _pending(sf: models.Shortform) -> dict:
     return found if isinstance(found, dict) and found.get("video") and found["video"] == sf.video_path else {}
 
 
+def waiting(sf: models.Shortform) -> bool:
+    """지금 영상을 볼 차례가 남아 있는가."""
+    return bool(_pending(sf))
+
+
 def _write(session: Session, sf: models.Shortform, **values) -> None:
     """options만 고친다(None이면 지운다). 덮어쓰기 방지 시각은 그대로: 검수 때문에 사람이 누른 것이 409가 되지 않게."""
     options = {k: v for k, v in {**(sf.options or {}), **values}.items() if v is not None}
@@ -144,8 +156,8 @@ def _write(session: Session, sf: models.Shortform, **values) -> None:
 
 
 def process_next(beat=None, ask=None) -> bool:
-    """아직 보지 않은 완성 영상 하나를 본다. 볼 것이 없으면 False. beat(문구)는 부르는 동안 켜 둘 심장박동, ask는 시험용."""
-    from app.shortform import jobs
+    """아직 보지 않은 완성 영상 하나를 본다. 볼 것이 없으면 찾아 둔 심한 어긋남을 고친다(self_fix). 할 일이 없으면 False. beat(문구)는 부르는 동안 켜 둘 심장박동, ask는 시험용."""
+    from app.shortform import jobs, self_fix
 
     with SessionLocal() as session:
         found = session.scalars(select(models.Shortform.id).where(
@@ -154,21 +166,33 @@ def process_next(beat=None, ask=None) -> bool:
         sf = session.get(models.Shortform, found, with_for_update=True, populate_existing=True) if found else None
         if sf is None or sf.status != models.SF_FINAL_REVIEW:
             session.commit()
-            return False
-        todo = _pending(sf)
+            return found is not None or self_fix.process_next(beat, ask)
+        todo, judging = _pending(sf), self_fix.judging(sf)
         if not todo or int(todo.get("tries") or 0) >= TRIES_MAX or not picture_review.on():
+            if judging:  # 끝내 견주지 못했다: 본 적 있는 예전 영상으로
+                self_fix.finish(session, sf, None, [])
             _write(session, sf, **{TODO_KEY: None})
             return True
         relative = todo["video"]
         data = jobs.RenderStep.job_of(session, sf)
         _write(session, sf, **{TODO_KEY: {**todo, "tries": int(todo.get("tries") or 0) + 1}})  # 보다가 죽어도 끝없이 되풀이하지 않게
     with beat(f"숏폼 {data.shortform_id} 완성 영상 검수 중") if beat else contextlib.nullcontext():
-        checked = run(data, relative, ask)
+        checked = run(data, relative, ask, judging)
     with SessionLocal() as session:
         sf = session.get(models.Shortform, data.shortform_id, with_for_update=True, populate_existing=True)
         if sf is not None and _pending(sf):
             keep = checked if sf.status == models.SF_FINAL_REVIEW else None
-            _write(session, sf, **{TODO_KEY: None if keep else (sf.options or {}).get(TODO_KEY), **({KEY: keep} if keep else {})})
+            if keep and judging:
+                judged = keep.pop("judged", None)
+                if judged is None and int(_pending(sf).get("tries") or 0) < TRIES_MAX:
+                    session.commit()  # 한 번 더 견줘 본다
+                    return True
+                if self_fix.finish(session, sf, judged, keep["items"]) == self_fix.OLD:
+                    _write(session, sf, **{TODO_KEY: None})  # 앞의 검수 결과도 함께 돌아왔다
+                    return True
+            fixing = self_fix.plan(sf, keep["items"]) if keep else None
+            _write(session, sf, **{TODO_KEY: None if keep else (sf.options or {}).get(TODO_KEY), **({KEY: keep} if keep else {}),
+                                   **({self_fix.KEY: fixing} if fixing else {})})
         else:
             session.commit()
             logger.info("shortform changed while checking the final video, result dropped",
@@ -177,10 +201,14 @@ def process_next(beat=None, ask=None) -> bool:
 
 
 def view(sf: models.Shortform) -> dict | None:
-    """영상 확인에서 보일 것. 지금 영상의 결과가 아니면 None. 아직 보는 중이면 checking."""
+    """영상 확인에서 보일 것. 지금 영상의 결과가 아니면 None. 아직 보는 중이면 checking. 스스로 고치는 중이거나 고쳤으면 fix(self_fix.view)."""
+    from app.shortform import self_fix
+
+    fix = self_fix.view(sf)
+    more = {"fix": fix} if fix else {}
     if not sf.video_path or sf.status != models.SF_FINAL_REVIEW:
-        return None
+        return {"items": [], "checked": False, "opening": None, **more} if fix and fix["state"] == self_fix.MAKING else None
     found = (sf.options or {}).get(KEY)
     if _pending(sf):
-        return {"items": [], "checked": False, "opening": None, "checking": True}
-    return dict(found) if isinstance(found, dict) else None
+        return {"items": [], "checked": False, "opening": None, "checking": True, **more}
+    return {**found, "items": [{key: item[key] for key in ("n", "at", "why")} for item in found.get("items") or []], **more} if isinstance(found, dict) else None

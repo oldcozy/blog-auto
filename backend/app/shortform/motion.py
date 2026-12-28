@@ -10,7 +10,10 @@
 - 낡은 결과: 숏폼이 render_queued가 아니거나 걸음이 닫혔거나 맡김 표시(claim_token)가 다르면 버린다. 새 걸음을 열면 앞의 걸음은 닫힌다.
 - 속이 드러나는 장면(이슈 #141): assets.after_picture가 주는 뒤 그림이 있으면 앞·뒤를 함께 Claude와 프로그램에 준다. 어느 짝으로 만들었는지는
   source_path에 "앞|뒤@내용 표시"로 적는다(DB 칸을 늘리지 않는다. 짝이 바뀌면 다른 그림으로 본다).
-- 안 될 때: (뒤 그림이 있으면 앞 그림만으로 다시 → ) 레시피 → 입체감·카메라만(level camera) → 지금의 확대 방식(failed). 걸음은 언제나 끝나고 영상은 언제나 완성된다.
+- 안 될 때(이슈 #160): (뒤 그림이 있으면 앞 그림만으로 다시 → ) 레시피 세 번 → 핵심 움직임 하나만 남겨 두 번(level core) → 그 움직임에 맞게 그림을 한 번
+  다시 그려 두 번(level redraw → redrawn) → 입체감·카메라만(level camera) → 지금의 확대 방식(failed). 프로그램·Claude가 멈췄거나 시간이 넘은 것은 핵심만으로
+  나아질 일이 아니라 바로 카메라로 간다. 다시 그리는 장면 수는 한 편 상한(redraws)을, 시간은 걸음의 상한(_budget)을 지킨다. 걸음은 언제나 끝나고 영상은 언제나 완성된다.
+- 장면의 움직임 목표(visual.change)가 있으면 레시피·채점의 첫째 기준이고, 카메라뿐인 답은 실패로 본다.
 - 잠그는 차례는 언제나 숏폼 → 걸음·장면 줄(API·워커 같음).
 """
 
@@ -49,6 +52,8 @@ GIVE_UP_SECONDS = 240  # 프로그램이 이만큼 꺼져 있으면 기다리지
 DEPLOY_SILENCE = 900  # 서버를 다시 켠 바로 뒤라도 이만큼 조용했으면 원래 꺼져 있던 것이다
 HARD_EXTRA_SECONDS = 900  # 시간 상한(config) 뒤 카메라만으로 마무리할 여유
 ATTEMPTS_MAX = 3  # 시험 그림을 보고 고치는 횟수
+AGAIN_FROM = 1  # 한 단계 내려가 다시 정한 장면은 이만큼 본 것으로 세어 시작한다(두 번까지만 더 본다)
+REDRAW_UNTIL = 0.7  # 걸음 시간의 이만큼이 지났으면 그림을 새로 그리지 않는다(그린 뒤 움직임을 정하고 그릴 시간이 남아야 한다)
 ASKS_MAX = 2  # 답이 이상하거나 Claude가 멈췄을 때 같은 차례를 다시 묻는 횟수
 TRIES_MAX = 3  # 같은 그림을 프로그램에 다시 주는 횟수
 REVIEW_WAIT_SECONDS = 90  # 시험 그림이 묶음(writer.BATCH)만큼 모이길 기다리는 시간
@@ -286,22 +291,36 @@ def _fail(row: models.ShortformMotion, reason: str) -> None:
     row.status, row.error = M.MOTION_FAILED, reason
 
 
+_CORE_LEVELS = (M.MOTION_LEVEL_CORE, M.MOTION_LEVEL_REDRAWN)  # 핵심 움직임 하나만 남기는 차례
+
+
 def _set_recipe(row: models.ShortformMotion, recipe: dict, status: str) -> None:
     row.recipe, row.recipe_hash = recipe, recipes.recipe_hash(recipe)
     if not writer.moves(recipe):
         row.level = M.MOTION_LEVEL_CAMERA
-    elif row.level != M.MOTION_LEVEL_FRONT:
+    elif row.level not in (M.MOTION_LEVEL_FRONT, *_CORE_LEVELS):
         row.level = M.MOTION_LEVEL_RECIPE
     row.status, row.tries, row.asks = status, 0, 0
 
 
-def fall(row: models.ShortformMotion, reason: str, hurry: bool = False) -> None:
-    """한 단계 내려간다: 속이 드러나는 레시피 → 앞 그림만으로 다시 → 입체감·카메라만 → 확대 방식. hurry(시간이 넘음)면 다시 묻지 않는다."""
+def _plan_again(row: models.ShortformMotion, level: str, history: list) -> None:
+    """level 차례로 레시피부터 다시 정한다. 시간이 크게 늘지 않게 시험은 두 번까지만."""
+    row.level, row.status, row.tries, row.asks = level, M.MOTION_PLAN, 0, 0
+    row.attempts, row.best, row.history, row.recipe, row.recipe_hash, row.error = AGAIN_FROM, None, history, None, "", ""
+
+
+def fall(row: models.ShortformMotion, reason: str, hurry: bool = False, awkward: bool = False) -> None:
+    """한 단계 내려간다: 속이 드러나는 레시피 → 앞 그림만으로 다시 → (awkward: 움직임이 어색해서면) 핵심 하나만 → 그림을 새로 그려 핵심 하나만 →
+    입체감·카메라만 → 확대 방식. hurry(시간이 넘음)면 다시 묻지 않는다. 그림을 새로 그릴 수 있는지는 _redraw가 본다."""
     _release(row)
     if not hurry and row.level == M.MOTION_LEVEL_RECIPE and after_of(row):
-        # 뒤 그림을 놓고 다시 정한다. 앞의 까닭·점수는 뒤 그림 것이라 비우고, 시간이 크게 늘지 않게 시험은 두 번까지만
-        row.level, row.status, row.tries, row.asks = M.MOTION_LEVEL_FRONT, M.MOTION_PLAN, 0, 0
-        row.attempts, row.best, row.history, row.recipe, row.recipe_hash, row.error = 1, None, [], None, "", ""
+        _plan_again(row, M.MOTION_LEVEL_FRONT, [])  # 뒤 그림을 놓고 다시 정한다. 앞의 까닭·점수는 뒤 그림 것이라 비운다
+        return
+    if not hurry and awkward and row.level in (M.MOTION_LEVEL_RECIPE, M.MOTION_LEVEL_FRONT):
+        _plan_again(row, M.MOTION_LEVEL_CORE, row.history or [])
+        return
+    if not hurry and awkward and row.level == M.MOTION_LEVEL_CORE:
+        _plan_again(row, M.MOTION_LEVEL_REDRAW, row.history or [])
         return
     if row.level == M.MOTION_LEVEL_CAMERA:
         _fail(row, reason)
@@ -339,7 +358,7 @@ def _old_engine(row: models.ShortformMotion) -> bool:
 def begin(session: Session, sf: models.Shortform, only: set[int] | None = None) -> models.ShortformMotionRun | None:
     """장면 길이가 정해진 뒤(목소리 걸음의 끝, 또는 [움직임 다시]) 움직임 걸음을 연다. sf는 잠근 행, 커밋은 부르는 쪽.
     그림과 쓰임(그림 장면인지 글자 카드 배경인지. 카드는 같은 그림을 어둡게 쓴다)이 같은 장면은 이어 쓴다: 길이(프레임 수)도 같으면 만든 영상 그대로, 길이만 바뀌었으면 통과한 레시피로 최종만 다시 그린다.
-    예전 모양(LOOK)으로 그렸거나 세 번 고치고도 카메라만으로 끝난 장면은 처음부터 다시 정한다. 프로그램이 꺼져 있으면 다시 못 만드니 있는 것을 쓴다.
+    예전 모양(LOOK)으로 그렸거나 고치다 못해 카메라만으로 끝난 장면은 처음부터 다시 정한다. 프로그램이 꺼져 있으면 다시 못 만드니 있는 것을 쓴다.
     only(영상 확인에서 고른 장면)를 주면 그 밖의 장면은 새로 시도하지 않는다(앞에서 안 된 장면은 확대 방식 그대로)."""
     for old in session.scalars(select(M.ShortformMotionRun).where(
             M.ShortformMotionRun.shortform_id == sf.id, M.ShortformMotionRun.finished_at.is_(None))):
@@ -384,7 +403,7 @@ def begin(session: Session, sf: models.Shortform, only: set[int] | None = None) 
             source, old = front, kept[front, card]  # 뒤 그림이 새로 생겼지만 지금 다시 만들 수 없음: 앞 그림만으로 만든 것을 쓴다
         row = M.ShortformMotion(run_id=run.id, shortform_id=sf.id, scene_no=n, source_path=source, card=card, seconds=seconds,
                                 text=str(scene.get("text") or ""), status=M.MOTION_PLAN)
-        if old is not None and old.status == M.MOTION_DONE and only is None and alive and (_old_engine(old) or old.error == GAVE_UP_NOTE):
+        if old is not None and old.status == M.MOTION_DONE and only is None and alive and (_old_engine(old) or gave_up(old)):
             row.history = [] if _old_engine(old) else old.history  # 예전 엔진에서 나온 문제는 지금 것에 맞지 않는다
         elif old is not None:
             row.recipe, row.recipe_hash, row.level, row.picture = old.recipe, old.recipe_hash, old.level, old.picture
@@ -607,7 +626,7 @@ def refuse(session: Session, job_id: int, token: str, message: str, program: boo
         _release(row)
         row.status, row.preview_path, row.error = M.MOTION_REVIEW, "", message
     else:
-        fall(row, DRAW_NOTE)
+        fall(row, DRAW_NOTE, awkward=True)  # 레시피 탓: 더 단순한 것이면 그릴 수 있다
     _settle(session, run)
     session.commit()
     return True
@@ -616,11 +635,12 @@ def refuse(session: Session, job_id: int, token: str, message: str, program: boo
 # ---------- Claude 걸음(워커) ----------
 
 def _pick(session: Session) -> tuple[str, int, list[int]] | None:
-    """다음에 Claude에게 물을 것 ("plan" | "review", 걸음, 장면 줄들). 시험 그림은 묶음이 차거나, 더 올 것이 없거나, 오래 기다렸으면."""
+    """다음에 할 것 ("plan" | "review" | "redraw"(그림 새로 그리기), 걸음, 장면 줄들). 시험 그림은 묶음이 차거나, 더 올 것이 없거나, 오래 기다렸으면."""
     for run in session.scalars(select(M.ShortformMotionRun).where(M.ShortformMotionRun.finished_at.is_(None))
                                .order_by(M.ShortformMotionRun.id)):
         rows = rows_of(session, run.id)
-        plans = [row for row in rows if row.status == M.MOTION_PLAN]
+        plans = [row for row in rows if row.status == M.MOTION_PLAN and row.level != M.MOTION_LEVEL_REDRAW]
+        redraw = [row for row in rows if row.status == M.MOTION_PLAN and row.level == M.MOTION_LEVEL_REDRAW]
         reviews = [row for row in rows if row.status == M.MOTION_REVIEW]
         if len(reviews) < writer.BATCH and plans:
             return "plan", run.id, [row.id for row in plans[: writer.BATCH]]
@@ -628,6 +648,8 @@ def _pick(session: Session) -> tuple[str, int, list[int]] | None:
                         or not any(row.status in (M.MOTION_PREVIEW_QUEUED, M.MOTION_PREVIEW_RUNNING) for row in rows)
                         or max((now() - as_utc(row.updated_at)).total_seconds() for row in reviews) > REVIEW_WAIT_SECONDS):
             return "review", run.id, [row.id for row in _review_batch(reviews)]
+        if redraw:  # 다른 장면이 프로그램을 기다리게 하지 않게 맨 뒤에. 한 번에 한 장
+            return "redraw", run.id, [redraw[0].id]
     return None
 
 
@@ -686,8 +708,8 @@ def forget(session: Session, row: models.ShortformMotion) -> None:
                                                           M.ShortformMotionSample.good.is_(True)))
 
 
-def _judge(session: Session, row: models.ShortformMotion, result: dict) -> None:
-    """시험 그림 판정을 적는다: 통과면 최종, 아니면 고친 레시피로 다시(ATTEMPTS_MAX번까지)."""
+def _judge(session: Session, row: models.ShortformMotion, result: dict, goal: str = "") -> None:
+    """시험 그림 판정을 적는다: 통과면 최종, 아니면 고친 레시피로 다시(ATTEMPTS_MAX번까지). goal은 이 장면의 움직임 목표."""
     row.attempts += 1
     if result["verdict"] == "ok":
         remember(session, row, good=True)
@@ -696,7 +718,8 @@ def _judge(session: Session, row: models.ShortformMotion, result: dict) -> None:
         return
     if row.preview_path and result["score"] > float((row.best or {}).get("score") or -1):
         row.best = {"recipe": row.recipe, "score": result["score"]}
-    row.history = [*(row.history or []), {"recipe": row.recipe, "problems": result["problems"] or row.error}][-4:]
+    row.history = [*(row.history or []), {"recipe": row.recipe, "problems": result["problems"] or row.error,
+                                               **({"redraw": result["redraw"]} if result.get("redraw") else {})}][-4:]
     if row.attempts >= ATTEMPTS_MAX:
         _use_best(row, GAVE_UP_NOTE)
         return
@@ -704,13 +727,32 @@ def _judge(session: Session, row: models.ShortformMotion, result: dict) -> None:
     if result["verdict"] == "drop" and _opens(row.recipe) and not _opens(recipe):  # 드러남이 안 어울림: 남은 조각 말고 앞 그림에 맞춰 다시
         fall(row, result["problems"])
         return
+    if _too_little(row, recipe, goal):
+        _use_best(row, GAVE_UP_NOTE)
+        return
     _set_recipe(row, recipe, M.MOTION_PREVIEW_QUEUED if writer.moves(recipe) else M.MOTION_FINAL_QUEUED)
     row.error = result["problems"]
 
 
-GAVE_UP_NOTE = "세 번 고쳐도 자연스럽지 않아 입체감·카메라만 넣었어요"
+def _too_little(row: models.ShortformMotion, recipe: dict, goal: str) -> bool:
+    """카메라뿐인 레시피인데 움직임이 있어야 하는 장면인가: 목표가 있거나, 핵심 하나만 남기는 차례."""
+    return not writer.moves(recipe) and (bool(goal) or row.level in _CORE_LEVELS)
+
+
+GAVE_UP_NOTE = "세 번 고쳐도 자연스럽지 않아 입체감·카메라만 넣었어요"  # 예전 편의 줄에도 적혀 있다
+CORE_GAVE_UP = "핵심 움직임 하나만 남겨도 자연스럽지 않아 카메라만 움직였어요"
+REDRAWN_GAVE_UP = "핵심 움직임만 남기고 그림까지 새로 그려도 자연스럽지 않아 카메라만 움직였어요"
+LEVEL_NOTES = {  # 어느 단계에서 끝났는지(장면 영상이 된 줄에 보인다)
+    M.MOTION_LEVEL_CORE: "여러 움직임이 어색해 핵심 움직임 하나만 넣었어요",
+    M.MOTION_LEVEL_REDRAWN: "움직임이 잘 보이게 그림을 새로 그려 핵심 움직임만 넣었어요",
+}
 SKIPPED_NOTE = "앞뒤 그림이 다른 곳을 찾지 못해 속은 드러나지 않았어요"
 SOSO_NOTE = "조금 아쉬운 곳이 있어요"  # 세 번 다 통과하지 못해 가장 나은 것(SCORE_PASS 이상)을 쓴 장면
+
+
+def gave_up(row: models.ShortformMotion) -> bool:
+    """고치다 못해 카메라만으로 끝난 장면인가(다음 [영상 만들기]에서 처음부터 다시 정한다)."""
+    return row.level == M.MOTION_LEVEL_CAMERA and str(row.error or "").startswith((GAVE_UP_NOTE, CORE_GAVE_UP, REDRAWN_GAVE_UP))
 
 
 def _use_best(row: models.ShortformMotion, reason: str) -> None:
@@ -718,7 +760,7 @@ def _use_best(row: models.ShortformMotion, reason: str) -> None:
         _set_recipe(row, row.best["recipe"], M.MOTION_FINAL_QUEUED)
         row.error = SOSO_NOTE
     else:
-        fall(row, reason)
+        fall(row, REDRAWN_GAVE_UP if row.level == M.MOTION_LEVEL_REDRAWN else reason, awkward=True)
 
 
 def process_next(ask=None, beat=None) -> bool:
@@ -730,6 +772,8 @@ def process_next(ask=None, beat=None) -> bool:
         if picked is None:
             return False
         kind, run_id, ids = picked
+        if kind == "redraw":
+            return _redraw(session, run_id, ids[0], beat)
         shortform_id = session.get(M.ShortformMotionRun, run_id).shortform_id
         sf = session.get(M.Shortform, shortform_id, with_for_update=True, populate_existing=True)
         rows = [session.get(M.ShortformMotion, i, populate_existing=True) for i in ids]
@@ -738,14 +782,14 @@ def process_next(ask=None, beat=None) -> bool:
         if sf is None or sf.status != M.SF_RENDER_QUEUED or not rows:
             session.commit()
             return True
-        shots = {int(s.get("n") or i): (s.get("visual") or {}) for i, s in enumerate(sf.scenes or [], start=1)}
+        shots = _visuals(sf)
         items = []
         cameras = {row.scene_no: row.recipe["camera"] for row in rows_of(session, run_id)
                    if (row.recipe or {}).get("camera") and row.status not in (M.MOTION_FAILED, M.MOTION_OFF)}
         for row in rows:
             row.asks += 1  # 부르기 전에 센다: 부르다 워커가 죽어도 끝없이 되풀이하지 않게
             if row.asks > ASKS_MAX:
-                _give_up_asking(row)
+                _give_up_asking(row, False)
                 continue
             try:
                 items.append(_item(kind, row, shots.get(row.scene_no) or {}, cameras, _unknown_effects(session, row)))
@@ -792,7 +836,8 @@ def _item(kind: str, row: models.ShortformMotion, visual: dict, cameras: dict[in
         except PICTURE_ERRORS as exc:  # 뒤 그림이 그사이 없어짐: 앞 그림만으로
             logger.warning(f"after picture unreadable (scene {row.scene_no}): {type(exc).__name__}: {exc}", extra=_log(row, "shortform_motion"))
             skip = skip | {"reveal"}
-    more = {"after": after, "reveal": str(visual.get("reveal") or "") if after else "", "skip": skip}
+    more = {"after": after, "reveal": str(visual.get("reveal") or "") if after else "", "skip": skip, "goal": goal_of(visual),
+            "action": str(visual.get("action") or ""), "core": row.level in _CORE_LEVELS}
     if kind == "plan":
         return writer.PlanItem(row.scene_no, row.text, row.seconds, image, str(visual.get("shot") or ""), row.card,
                                list(row.history or []), row.error, near, **more)
@@ -806,12 +851,83 @@ def _item(kind: str, row: models.ShortformMotion, visual: dict, cameras: dict[in
                              list(row.history or []), near, **more)
 
 
-def _give_up_asking(row: models.ShortformMotion) -> None:
+def _give_up_asking(row: models.ShortformMotion, answered: bool) -> None:
+    """물어도 쓸 답을 못 받음. answered(답은 왔는데 못 쓸 답)면 더 단순한 것을 물어보고, 부르다 멈춘 것이면 바로 카메라만."""
     reason = "움직임을 정하지 못해 입체감·카메라만 넣었어요"
-    if row.status == M.MOTION_REVIEW:
+    if row.status == M.MOTION_REVIEW and float((row.best or {}).get("score") or 0) >= writer.SCORE_PASS:
         _use_best(row, reason)
     else:
-        fall(row, reason)
+        fall(row, reason, awkward=answered)
+
+
+def _visuals(sf: models.Shortform) -> dict[int, dict]:
+    return {int(s.get("n") or i): (s.get("visual") or {}) for i, s in enumerate(sf.scenes or [], start=1)}
+
+
+def goal_of(visual: dict | None) -> str:
+    """대본이 정한 움직임 목표(visual.change: 이 장면에서 무엇이 어떻게 바뀌는가). 없는 대본이면 ""(자막과 action으로 정한다)."""
+    change = (visual or {}).get("change")
+    return " ".join(change.split())[:300] if isinstance(change, str) else ""
+
+
+# ---------- 그림을 움직임에 맞게 새로 그리기(이슈 #160) ----------
+
+REDRAW_FIX = ("Keep the same subject, place, materials and colors, but recompose the picture so that this one movement can be animated cleanly: {goal}. "
+              "The moving thing must be large, completely visible, not cut by the frame or hidden behind anything, clearly separated from a calm plain "
+              "background, with free space in the direction it moves.")
+
+
+def _redraw_fix(row: models.ShortformMotion, visual: dict) -> str:
+    asked = next((str(old["redraw"]) for old in reversed(row.history or []) if old.get("redraw")), "")
+    goal = goal_of(visual) or str(visual.get("action") or "") or " ".join(str(row.text or "").replace("==", "").split())
+    return " ".join([REDRAW_FIX.format(goal=goal[:200]), asked]).strip()
+
+
+def _redraw(session: Session, run_id: int, row_id: int, beat=None) -> bool:
+    """핵심만 남겨도 어색한 장면의 그림을 그 움직임에 맞게 한 번 새로 그린다(그림 검수의 다시 그리기를 그대로 쓴다: 새것이 못하면 처음 그림을 둔다).
+    그릴 수 없거나 새것을 쓰지 않으면 카메라만으로 내려간다. 언제나 True(할 일을 했다)."""
+    from app.shortform import picture_review, redraws
+
+    run = session.get(M.ShortformMotionRun, run_id)
+    sf = session.get(M.Shortform, run.shortform_id, with_for_update=True, populate_existing=True)
+    row = session.get(M.ShortformMotion, row_id, populate_existing=True)
+    if sf is None or sf.status != M.SF_RENDER_QUEUED or row is None or row.status != M.MOTION_PLAN or row.level != M.MOTION_LEVEL_REDRAW:
+        session.commit()
+        return True
+    n, log = row.scene_no, _log(row, "shortform_motion_redraw")
+    late = (now() - as_utc(run.started_at)).total_seconds() > _budget() * REDRAW_UNTIL
+    refused = "시간이 모자람" if late else "" if row.asks < 1 else "그리다 멈춤"
+    refused = refused or redraws.refusal(session, sf, n, redraws.MOTION)
+    if refused:
+        logger.info(f"motion scene {n} not redrawn: {refused}", extra=log)
+        fall(row, CORE_GAVE_UP)
+        _settle(session, run)
+        session.commit()
+        return True
+    row.asks += 1  # 그리기 전에 센다: 그리다 워커가 죽어도 되풀이하지 않게
+    redraws.count(sf, redraws.MOTION, n)
+    job = picture_review.redo_job(session, sf, jobs.live_assets(sf)[n], _redraw_fix(row, _visuals(sf).get(n) or {}),
+                                  "이 구도에서는 움직임을 자연스럽게 넣지 못함")
+    session.commit()
+    with beat(f"숏폼 {sf.id} 장면 {n} 그림 새로 그리는 중") if beat else _nothing():
+        result = picture_review.redraw(job)
+    sf = session.get(M.Shortform, sf.id, with_for_update=True, populate_existing=True)
+    row = session.get(M.ShortformMotion, row_id, populate_existing=True)
+    run = session.get(M.ShortformMotionRun, run_id, populate_existing=True)
+    if sf is None or sf.status != M.SF_RENDER_QUEUED or run is None or run.finished_at is not None or row is None \
+            or row.status != M.MOTION_PLAN or row.level != M.MOTION_LEVEL_REDRAW:
+        session.commit()
+        logger.info("shortform changed while redrawing for motion, picture dropped", extra=log)
+        return True
+    if result.use_new and picture_review.save(session, sf, job, result):
+        source, card = scene_source(sf, jobs.live_assets(sf)[n])
+        row.source_path, row.card, row.picture = source, card, ""
+        _plan_again(row, M.MOTION_LEVEL_REDRAWN, [])  # 앞의 까닭은 예전 그림 것이다
+    else:
+        fall(row, CORE_GAVE_UP)
+    _settle(session, run)
+    session.commit()
+    return True
 
 
 def _save(kind: str, run_id: int, shortform_id: int, numbers: list[int], results: dict, failure: Exception | None) -> None:
@@ -824,6 +940,7 @@ def _save(kind: str, run_id: int, shortform_id: int, numbers: list[int], results
             logger.info("shortform changed while asking for motion, result dropped", extra=_log(shortform_id, f"shortform_motion_{kind}"))
             return
         rows = [row for row in rows_of(session, run_id) if row.status == status]
+        goals = {n: goal_of(visual) for n, visual in _visuals(sf).items()}
         previews = []
         if isinstance(failure, (claude_code.ClaudeLoginError, claude_code.ClaudeLimitError)):
             # 한도·로그인: 이 편의 아직 통과하지 못한 장면은 기다리지 않고 확대 방식으로(대기열은 멈추지 않는다)
@@ -840,14 +957,17 @@ def _save(kind: str, run_id: int, shortform_id: int, numbers: list[int], results
                     if kind == "plan":
                         row.error = result or ""
                     if row.asks >= ASKS_MAX:
-                        _give_up_asking(row)
+                        _give_up_asking(row, failure is None)
                 elif kind == "plan":
                     row.picture = result["picture"] or row.picture
                     recipe = result["recipe"]
-                    _set_recipe(row, recipe, M.MOTION_PREVIEW_QUEUED if writer.moves(recipe) else M.MOTION_FINAL_QUEUED)
-                    row.error = ""
+                    if _too_little(row, recipe, goals.get(row.scene_no) or ""):
+                        fall(row, REDRAWN_GAVE_UP if row.level == M.MOTION_LEVEL_REDRAWN else GAVE_UP_NOTE, awkward=True)
+                    else:
+                        _set_recipe(row, recipe, M.MOTION_PREVIEW_QUEUED if writer.moves(recipe) else M.MOTION_FINAL_QUEUED)
+                        row.error = ""
                 else:
-                    _judge(session, row, result)
+                    _judge(session, row, result, goals.get(row.scene_no) or "")
                 if row.preview_path and row.status != M.MOTION_REVIEW:
                     previews.append(row.preview_path)
                     row.preview_path = ""
@@ -882,8 +1002,9 @@ def finished_recipes(session: Session, sf: models.Shortform) -> dict[int, dict]:
             if row.status == M.MOTION_DONE and isinstance(row.recipe, dict)}
 
 
-def rendered(session: Session, sf: models.Shortform, dropped: list[int]) -> None:
-    """영상이 저장된 뒤: 합치다 뺀 장면을 적고, 앞의 걸음과 이제 쓰지 않는 장면 영상·시험 그림을 지운다(파일은 커밋 뒤)."""
+def rendered(session: Session, sf: models.Shortform, dropped: list[int], keep_old: bool = False) -> None:
+    """영상이 저장된 뒤: 합치다 뺀 장면을 적고, 앞의 걸음과 이제 쓰지 않는 장면 영상·시험 그림을 지운다(파일은 커밋 뒤).
+    keep_old(고친 영상을 예전 것과 견주는 중, self_fix)면 지우지 않고, 고른 뒤에 다시 부른다."""
     run = latest_run(session, sf.id) if OPTION_KEY in (getattr(sf, "options", None) or {}) else None
     if run is None:
         return
@@ -893,6 +1014,8 @@ def rendered(session: Session, sf: models.Shortform, dropped: list[int]) -> None
     for row in current:
         if row.scene_no in dropped and row.status == M.MOTION_DONE:
             _fail(row, "영상에 합치지 못했어요")
+    if keep_old:
+        return
     keep = {row.path for row in current if row.status == M.MOTION_DONE}
     stale = set()
     for row in session.scalars(select(M.ShortformMotion).where(M.ShortformMotion.shortform_id == sf.id)):
@@ -948,6 +1071,23 @@ def forget_shortform(session: Session, shortform_id: int) -> None:
     session.execute(delete(M.ShortformMotionRun).where(M.ShortformMotionRun.shortform_id == shortform_id))
 
 
+def latest_rows(session: Session, sf: models.Shortform) -> dict[int, models.ShortformMotion]:
+    run = latest_run(session, sf.id)
+    return {row.scene_no: row for row in rows_of(session, run.id)} if run is not None else {}
+
+
+def do_over(session: Session, sf: models.Shortform, problems: dict[int, str]) -> None:
+    """이 장면들의 움직임을 다음 걸음(begin의 only)에서 다시 정하게 한다. problems는 장면 → 지금 것이 나쁜 까닭(다시 정할 때 보여 준다)."""
+    rows = latest_rows(session, sf) if problems else {}
+    for n, why in problems.items():
+        row = rows[n]
+        if row.status == M.MOTION_DONE and row.recipe:
+            forget(session, row)
+            row.history = [*(row.history or []), {"recipe": row.recipe, "problems": why}][-4:]
+        _fail(row, "다시 만들기로 했어요")
+    session.flush()
+
+
 def change(session: Session, sf: models.Shortform, redo: list[int], off: list[int]) -> str:
     """영상 확인에서 [움직임 다시](redo)·[움직임 빼기](off)를 적는다. 할 수 없으면 까닭. 새 걸음은 부르는 쪽이 begin으로 연다."""
     run = latest_run(session, sf.id)
@@ -964,12 +1104,7 @@ def change(session: Session, sf: models.Shortform, redo: list[int], off: list[in
         return "노트북 메모리가 모자라 기다리는 중이에요. 잠시 뒤에 다시 눌러 주세요"
     if redo and state != "on":
         return "움직임 프로그램이 꺼져 있어 다시 만들 수 없어요. 노트북에서 켠 뒤 눌러 주세요"
-    for n in redo:
-        row = rows[n]
-        if row.status == M.MOTION_DONE and row.recipe:
-            forget(session, row)
-            row.history = [*(row.history or []), {"recipe": row.recipe, "problems": "사용자가 완성 영상에서 보고 다시 만들어 달라고 함"}][-4:]
-        _fail(row, "다시 만들기로 했어요")
+    do_over(session, sf, dict.fromkeys(redo, "사용자가 완성 영상에서 보고 다시 만들어 달라고 함"))
     for n in off:
         remember(session, rows[n], good=False)
         rows[n].status = M.MOTION_OFF
@@ -1061,6 +1196,7 @@ _STEP_LABELS = {
 
 def _scene_view(row: models.ShortformMotion) -> dict:
     told = row.status == M.MOTION_FAILED or (row.status == M.MOTION_DONE and (row.level == M.MOTION_LEVEL_CAMERA or row.error in (SOSO_NOTE, FRONT_NOTE, SKIPPED_NOTE)))
+    notes = [LEVEL_NOTES.get(row.level, "") if row.status == M.MOTION_DONE else "", row.error if told else ""]
     if row.status == M.MOTION_DONE:
         effects = writer.labels(row.recipe)
         label = " · ".join(effects) if effects else "입체감·카메라만"
@@ -1068,10 +1204,12 @@ def _scene_view(row: models.ShortformMotion) -> dict:
         label = "움직임 뺌"
     elif row.status == M.MOTION_FAILED:
         label = "확대 방식"
+    elif row.status == M.MOTION_PLAN and row.level == M.MOTION_LEVEL_REDRAW:
+        label = "움직임에 맞게 그림 새로 그리는 중"
     else:
         label = _STEP_LABELS[row.status]
     return {"n": row.scene_no, "state": row.status if row.status in M.MOTION_ENDED else "working", "label": label,
-            "note": row.error if told else ""}
+            "note": ". ".join(note for note in notes if note)}
 
 
 def progress(session: Session, sf: models.Shortform) -> dict | None:
