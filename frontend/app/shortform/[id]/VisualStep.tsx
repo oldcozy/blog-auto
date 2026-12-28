@@ -39,7 +39,7 @@ function viewerItems(sf: Shortform): ViewerItem[] {
     .flatMap((v) => {
       const front = {
         n: v.n,
-        src: shortformApi.scene.fileUrl(sf.id, v.n, v.asset_id),
+        src: shortformApi.scene.fileUrl(sf.id, v.n, v.file_v),
         video: v.asset_kind === "upload_video",
         shot: shotLabel(sf.scenes.find((s) => s.n === v.n)?.visual?.shot),
       };
@@ -47,7 +47,7 @@ function viewerItems(sf: Shortform): ViewerItem[] {
     });
 }
 
-const afterSrc = (sf: Shortform, v: ShortformVisual) => shortformApi.scene.afterUrl(sf.id, v.n, v.after?.asset_id ?? 0);
+const afterSrc = (sf: Shortform, v: ShortformVisual, small = false) => shortformApi.scene.afterUrl(sf.id, v.n, v.after?.file_v ?? "", small);
 
 /** 속이 드러나는 장면의 두 번째 그림(#140): 작게 보여 주고, 그것만 다시 만들거나 뺄 수 있다. */
 function AfterPicture({ sf, visual, editable, aiOn, busy, run, onOpen }: {
@@ -78,7 +78,7 @@ function AfterPicture({ sf, visual, editable, aiOn, busy, run, onOpen }: {
       {src && (
         <button type="button" className={thumbButtonClass} aria-label={`장면 ${visual.n} 속 그림 크게 보기`} onClick={() => onOpen?.(src)}>
           {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img className={css.afterMedia} src={src} alt={`장면 ${visual.n} 속 그림`} loading="lazy" />
+          <img className={css.afterMedia} src={afterSrc(sf, visual, true)} alt={`장면 ${visual.n} 속 그림`} loading="lazy" />
         </button>
       )}
       <div style={{ minWidth: 0 }}>
@@ -114,13 +114,13 @@ function Media({ sf, visual, asset, onOpen }: { sf: Shortform; visual: Shortform
       </span>
     );
   }
-  const src = shortformApi.scene.fileUrl(sf.id, visual.n, visual.asset_id);
+  const src = shortformApi.scene.fileUrl(sf.id, visual.n, visual.file_v); // 크게 보기는 원본
   const video = visual.asset_kind === "upload_video";
   const media = video ? (
     <video className={css.visualMedia} src={src} muted playsInline preload="metadata" />
   ) : (
     // eslint-disable-next-line @next/next/no-img-element
-    <img className={css.visualMedia} src={src} alt={`장면 ${visual.n} 그림`} loading="lazy" />
+    <img className={css.visualMedia} src={shortformApi.scene.fileUrl(sf.id, visual.n, visual.file_v, true)} alt={`장면 ${visual.n} 그림`} loading="lazy" />
   );
   if (!onOpen) return media;
   return (

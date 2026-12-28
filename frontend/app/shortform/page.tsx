@@ -33,7 +33,7 @@ function Thumb({ sf }: { sf: Shortform }) {
   const first = sf.visuals.find((v) => v.has_file && v.asset_kind !== "upload_video");
   if (!first) return <span className={css.thumb} aria-hidden="true" />;
   // eslint-disable-next-line @next/next/no-img-element
-  return <img className={css.thumb} src={shortformApi.scene.fileUrl(sf.id, first.n, first.asset_id)} alt="" loading="lazy" />;
+  return <img className={css.thumb} src={shortformApi.scene.fileUrl(sf.id, first.n, first.file_v, true)} alt="" loading="lazy" />;
 }
 
 function ItemMenu({ sf, onDeleted, onError }: { sf: Shortform; onDeleted: (id: number) => void; onError: (message: string) => void }) {

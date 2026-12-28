@@ -192,6 +192,8 @@ export type ShortformVisual = {
   full_prompt: string;
   scene_seconds: number;
   asset_id: number | null;
+  /** 파일 주소의 v(파일이 바뀌면 달라진다) */
+  file_v: string;
   asset_kind: string;
   has_file: boolean;
   ready: boolean;
@@ -214,7 +216,7 @@ export type ShortformVisual = {
   card: { main: string; sub: string } | null;
   /** 속이 드러나는 장면(이슈 #140): 두 번째 그림에서 보일 것(없으면 빈 값)과 그 그림의 상태 */
   reveal: string;
-  after: { asset_id: number; status: string; error: string; has_file: boolean } | null;
+  after: { asset_id: number; status: string; error: string; has_file: boolean; file_v: string } | null;
 };
 
 /** 그림 느낌(이슈 #140, 편마다 하나). 서버 app/shortform/look.view */
@@ -561,14 +563,16 @@ export const shortformApi = {
     card: (sf: Shortform, n: number, main = "", sub = "") =>
       request<Shortform>(`/shortforms/${sf.id}/scenes/${n}/card`, json("POST", { ...base(sf), main, sub })),
     /** 장면에 지금 붙은 그림·영상·카드. 바뀐 뒤 새로 받게 asset id를 붙인다 */
-    fileUrl: (id: number, n: number, assetId: number | null) => `/api/shortforms/${id}/scenes/${n}/file?v=${assetId ?? 0}`,
+    fileUrl: (id: number, n: number, v: string, small = false) =>
+      `/api/shortforms/${id}/scenes/${n}/file?v=${v}${small ? "&small=1" : ""}`,
     /** [속 그림 빼기](#140): 속이 드러난 두 번째 그림만 버린다. 앞 그림은 그대로 */
     removeAfter: (sf: Shortform, n: number) =>
       request<Shortform>(`/shortforms/${sf.id}/scenes/${n}/after/remove`, json("POST", base(sf))),
     /** [속 그림 다시](#140): 앞 그림은 두고 속 그림만 새로 만든다 */
     redrawAfter: (sf: Shortform, n: number) =>
       request<Shortform>(`/shortforms/${sf.id}/scenes/${n}/after/redraw`, json("POST", base(sf))),
-    afterUrl: (id: number, n: number, assetId: number) => `/api/shortforms/${id}/scenes/${n}/after-file?v=${assetId}`,
+    afterUrl: (id: number, n: number, v: string, small = false) =>
+      `/api/shortforms/${id}/scenes/${n}/after-file?v=${v}${small ? "&small=1" : ""}`,
   },
   /** 그림 느낌 바꾸기(#140). 이미 그린 그림은 저절로 다시 그리지 않는다 */
   pictureLook: (sf: Shortform, look: ShortformLook) =>

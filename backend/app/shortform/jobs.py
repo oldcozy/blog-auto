@@ -35,7 +35,7 @@ from app.clips import scenes as clip_scenes
 from app.clips.style_explain import SLOW
 from app.config import get_settings
 from app.db import SessionLocal
-from app.shortform import after, budget, cards, factcheck, kept, limits, look, pace, providers, sources, states, voice
+from app.shortform import after, budget, cards, factcheck, kept, limits, look, pace, providers, sources, states, thumbs, voice
 from app.timeutil import now as _now
 
 logger = logging.getLogger("worker")
@@ -82,6 +82,7 @@ def unlink_files(relatives) -> None:
             continue
         try:
             path.unlink(missing_ok=True)
+            thumbs.remove(path)
         except OSError:
             logger.warning("shortform file not removed: %s", relative)
 
