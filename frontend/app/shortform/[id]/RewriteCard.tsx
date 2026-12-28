@@ -177,7 +177,7 @@ export function RewriteCard({ sf, canEdit, busy, run }: Pick<StepProps, "sf" | "
             disabled={busy}
             onConfirm={() => run(() => shortformApi.research(sf, wish.trim()))}
           />
-          {editable && sf.previous_script && (
+          {editable && sf.previous_script && !(sf.previous_script.cut && sf.status === "script_review") && (
             <ConfirmButton
               label="이전 대본으로 되돌리기"
               tone="cancel"

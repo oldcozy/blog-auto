@@ -590,7 +590,9 @@ def plan_video(clip_seconds: float, scene_secs: float) -> VideoPlan:
 def plan_of(sf: models.Shortform, n: int, clip_seconds: float, scene_secs: float, path: str = "") -> VideoPlan:
     """만든 영상이 있으면 그때 맞춘 결과, 없으면 어림. path는 지금 조각: 기록이 다른 조각의 것이면 쓰지 않는다(예전 영상을 둔 채 바꿈, #145)."""
     plan = plan_video(clip_seconds, scene_secs)
-    made = ((sf.options or {}).get(jobs.CLIP_FIT_KEY) or {}).get(str(n)) if sf.video_path else None
+    fits = ((sf.options or {}).get(jobs.CLIP_FIT_KEY) or {}) if sf.video_path else {}
+    # 장면을 빼 번호가 당겨졌으면(#167) 같은 조각 파일의 기록을 찾는다
+    made = next((one for one in fits.values() if path and isinstance(one, dict) and one.get("path") == path), fits.get(str(n)))
     if not isinstance(made, dict) or made.get("path", path) != path:
         return replace(plan, unfitted=bool(sf.video_path))
     trimmed = float(made.get("trimmed") or 0)

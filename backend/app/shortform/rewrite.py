@@ -61,7 +61,10 @@ def _view(found: dict) -> dict:
 
 def previous_view(sf: models.Shortform) -> dict | None:
     """화면에 보일 이전 대본: 첫 장면 글, 장면 수, 바뀐 때."""
-    return _view(previous(sf)) if previous(sf) else None
+    if not previous(sf):
+        return None
+    cut = previous(sf).get("cut")  # [이 장면 빼기](#167)로 남긴 것이면 뺀 장면 번호
+    return {**_view(previous(sf)), **({"cut": cut} if cut else {})}
 
 
 def older_view(sf: models.Shortform) -> list[dict]:

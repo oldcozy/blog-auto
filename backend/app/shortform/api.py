@@ -31,7 +31,7 @@ from app.config import get_settings
 from app.db import get_session
 from app.routes_common import _check_not_stale, _scope_filter, logger
 from app.schemas import OwnerOut
-from app.shortform import accent, assets, budget, cards, depends, description, example_book, final_review, jobs, kept, limits, look, motion, narration, pace, providers, review, rewrite, self_fix, soundtrack, states, thumbs, undo, voice
+from app.shortform import accent, assets, budget, cards, cut, depends, description, example_book, final_review, jobs, kept, limits, look, motion, narration, pace, providers, review, rewrite, self_fix, soundtrack, states, thumbs, undo, voice
 
 router = APIRouter(prefix="/api")
 
@@ -181,8 +181,8 @@ class ShortformOut(BaseModel):
     visual_style: str  # 한 편 공통 화풍 문구([지시문 복사]에 붙는다)
     visuals: list[SceneVisualOut]  # 장면마다 그림·영상 칸
     voice_changed_scenes: list[int] = Field(default_factory=list)  # 목소리를 받은 뒤 문장이 바뀐 장면(#152)
-    voice_changed_scenes: list[int] = Field(default_factory=list)  # 목소리를 받은 뒤 문장이 바뀐 장면(#152)
     missing_pictures: list[int]  # 그림·영상 조각이 준비되지 않은 장면 번호
+    cut_refusals: dict[int, str] = {}  # 대본 확인에서 [이 장면 빼기]를 할 수 없는 장면 → 까닭(#167)
     script_blockers: list[str]  # 승인 ②를 막는 까닭
     voice_seconds: float
     has_voice: bool
@@ -252,6 +252,7 @@ def shortform_out(sf: models.Shortform, user: models.User, muse_voice: dict | No
         picture_look=look.view(sf), visual_style=assets.style_of(sf), visuals=[SceneVisualOut(**v) for v in assets.scene_visuals(sf)],
         missing_pictures=jobs.missing_pictures(sf) if sf.scenes else [],
         voice_changed_scenes=jobs.changed_since_voice(sf),
+        cut_refusals=cut.refusals(sf),
         script_blockers=review.script_blockers(sf) if sf.status == models.SF_SCRIPT_REVIEW else [],
         voice_seconds=sf.voice_seconds, has_voice=bool(sf.voice_path), video_seconds=sf.video_seconds,
         has_video=bool(sf.video_path), description=sf.description, topic_approved_at=sf.topic_approved_at,
@@ -623,6 +624,17 @@ def edit_scene_text(shortform_id: int, scene_no: int, data: SceneTextRequest, se
     if sf.status != before:  # 대본 확인으로 되돌아갔으면 아직 만들지 않은 AI 그림은 버린다(/back과 같다)
         _drop_pending_assets(sf)
     return _commit(session, sf, user, "scene_text")
+
+
+@router.post("/shortforms/{shortform_id}/scenes/{scene_no}/cut", response_model=ShortformOut)
+def cut_scene(shortform_id: int, scene_no: int, data: Action, session: Session = Depends(get_session),
+              user: models.User = Depends(current_user)) -> ShortformOut:
+    """[이 장면 빼기](#167, 0원): 대본 확인에서만. 첫·마지막 장면, 그 자리의 하나뿐인 장면, 최소 장면 수면 409와 까닭. 빼기 전 대본은
+    이전 대본으로 남는다([뺀 장면 되살리기] = /previous-script)."""
+    sf = _for_action(shortform_id, data, session, user)
+    _refuse_closed(sf)
+    _review_call(lambda: cut.cut(session, sf, scene_no))
+    return _commit(session, sf, user, "scene_cut")
 
 
 @router.post("/shortforms/{shortform_id}/confirm", response_model=ShortformOut)
