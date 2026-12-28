@@ -208,6 +208,55 @@ class Strip:
 
     def __init__(self, path, known, eye, ground):
         self.path, self.known, self.eye, self.ground, self.h, self.w = path, known, eye, ground, eye.h, eye.w
+        self.sound = -math.inf, math.inf  # 그림과 견줘 맞는 구간(prove). 이 밖으로는 한 걸음도 가지 않는다
+
+    def prove(self, boxes):
+        """찾은 길을 그림에 도로 대어 본다: 길 안쪽은 바닥색이고 가장자리 바깥은 아니어야 한다. 물체들 자리에서 앞뒤로 맞는 데까지가 sound.
+        → 물체들이 선 자리 가운데 맞는 구간에 든 몫."""
+        line = self.path.s if isinstance(self.path, Ground) else self.path.u
+        spots, right = self.path.o, []
+        inside = np.flatnonzero((spots[:, 0] > 0) & (spots[:, 0] < self.w) & (spots[:, 1] > 0) & (spots[:, 1] < self.h))
+        stands = [seat(self.path, foot(b))[0] for b in boxes]
+        if not len(inside):
+            return 0.
+        for u in np.arange(line[inside[0]], line[inside[-1]], .4):
+            seen = []
+            for v in (-1.3, -.8, -.4, 0, .4, .8, 1.3):
+                x, y, size = self._point(u, v)
+                seen.append(self.eye.floor((x, y), .5 * size, self.ground))
+            road, off = [m for m in seen[1:-1] if m is not None], [m for m in (seen[0], seen[-1]) if m is not None]
+            if road and np.mean(road) < .7 or len(off) == 2 and all(off):
+                right.append((u, 1.))
+            elif any(off):
+                right.append((u, .4))  # 한쪽만 이어진 바닥: 갈림길일 수 있어 길게 이어질 때만 어긋난 것이다
+            elif len(road) >= 3:
+                right.append((u, 0.))
+        if not right:
+            return 0.
+        at, wrong = np.array(right).T
+        fine = wrong == 0
+        begin = float(np.median(stands))
+        if not fine.any():
+            return 0.
+        begin = at[fine][np.abs(at[fine] - begin).argmin()]
+        ends = []
+        for way in (-1, 1):
+            much, first, end = 0., None, way * math.inf
+            for k in np.flatnonzero((at - begin) * way >= 0)[::way]:
+                much, first = (0., None) if fine[k] else (much + wrong[k], k if first is None else first)
+                if much >= 1.9:  # 하나쯤은 얼룩이다. 잇달아 어긋나면 어긋나기 시작한 데서 끝
+                    end = float(at[first]) - way * .4
+                    break
+            ends.append(end)
+        self.sound = tuple(ends)
+        return float(np.mean([ends[0] <= u <= ends[1] for u in stands]))
+
+    def _point(self, u, v):
+        if isinstance(self.path, Ground):
+            x, y, down, _ = self.path.spot(u, v)
+            return x, y, down * self.path.half
+        x, y, w, a = self.path.at(u)
+        return x - math.sin(a) * v * w, y + math.cos(a) * v * w, w
 
     def beyond(self, u):
         """가장자리를 잰 데에서 얼마나 벗어난 자리인가."""
@@ -466,8 +515,9 @@ def _stand(center, left, right, ok, size):
     return horizon, depth, math.degrees(math.atan2(h / 2 - horizon, focal)), half, cost
 
 
-def _plant(left, right, ok, stand, size):
-    """가장자리 두 줄에서 같은 거리에 있는 땅 위의 가운데 길 → 화면 자리. 화면에서 잰 가운데는 굽이에서 한쪽으로 쏠린다."""
+def _plant(center, left, right, ok, stand, size):
+    """가장자리 두 줄에서 같은 거리에 있는 땅 위의 가운데 길 → 화면 자리. 화면에서 잰 가운데(center)는 굽이에서 한쪽으로 쏠린다.
+    땅에서 다듬다가 화면에서 터무니없는 자리로 튄 점은 뺀다(번호들도 돌려준다)."""
     horizon, depth, _, half, _ = stand
     a, b = (np.stack([(p[:, 0] - size[1] / 2), np.full(len(p), depth)], 1) / (p[:, 1] - horizon)[:, None] for p in (left, right))
     c, weight = (a + b) / 2, np.where(ok, 1., .05)
@@ -488,8 +538,9 @@ def _plant(left, right, ok, stand, size):
                 shift, much = np.where(lone, np.nan_to_num(m) - way * half, shift), np.where(lone, .5, much)
         weight = much
         c = _soften(c + np.stack([t[:, 1], -t[:, 0]], 1) * shift[:, None], weight, 1. if turn < 4 else 1.6)
-    down = depth / np.maximum(c[:, 1], 1e-9)
-    return np.stack([size[1] / 2 + c[:, 0] * down, horizon + down], 1)
+    down, was = depth / np.maximum(c[:, 1], 1e-9), center[:, 1] - horizon
+    good = np.flatnonzero((c[:, 1] > 0) & (down > .5 * was) & (down < 2 * was))
+    return np.stack([size[1] / 2 + c[good, 0] * down[good], horizon + down[good]], 1), good
 
 
 def _forward(line, step):
@@ -507,13 +558,16 @@ def _forward(line, step):
 
 
 def _build(eye, ground, center, wide, left, right, ok, open_):
-    """잰 가장자리 → (Strip, 땅에서 잰 너비의 고르지 않은 정도)."""
+    """잰 가장자리 → (Strip, 땅에서 잰 너비의 고르지 않은 정도). 말이 안 되는 길이면 Strip이 None."""
     h, w = size = eye.h, eye.w
     stand = _stand(center, left, right, ok, size)
     ends = []  # 화면 밖까지 곧게 잇는 점: (처음 쪽, 끝 쪽)
     if stand:
         horizon, depth, tilt, half, _ = stand
-        middle, center = w / 2, _plant(left, right, ok, stand, size)
+        middle, (center, sane) = w / 2, _plant(center, left, right, ok, stand, size)
+        if len(center) < 8:
+            return None, 0.
+        wide = wide[sane]
         keep = _forward(np.stack([center[:, 0] - middle, np.full(len(center), depth)], 1) / (center[:, 1] - horizon)[:, None], .05 * half)
         center, wide = center[keep], wide[keep]
         to = lambda p: np.array([(p[0] - middle) / (p[1] - horizon), depth / (p[1] - horizon)])  # noqa: E731
@@ -541,6 +595,8 @@ def _build(eye, ground, center, wide, left, right, ok, open_):
     pick = np.unique(np.round(np.linspace(0, len(center) - 1, min(40, len(center)))).astype(int))
     points = [*ends[0][::-1], *((*center[i], wide[i]) for i in pick), *ends[1]]
     where, width = np.array([p[:2] for p in points]), np.array([p[2] for p in points])
+    if len(pick) < 4 or not np.isfinite(where).all() or np.abs(where).max() > 60 * max(w, h):
+        return None, 0.
     if stand:
         path = Ground(where, width, w / 2, horizon, depth, tilt, half)
         line = path.s
@@ -583,13 +639,15 @@ def trace(image, path, boxes):
             if found is None or found[4].mean() < .4:
                 continue
             strip, error = _build(eye, ground, *found)
+            if strip is None:
+                continue
             again = _refine(eye, *_stations(strip.path, (eye.h, eye.w)), ground)  # 찾은 길을 따라 한 번 더 재서 다듬는다
             if again is not None and again[4].mean() >= found[4].mean() - .1:
                 finer, better = _build(eye, ground, *again)
-                if better <= error + .005:
+                if finer is not None and better <= error + .005:
                     strip, error, found = finer, better, again
             # 물체들이 이 길 위에 서 있어야 한다(엉뚱한 바닥을 따라간 것이 아니다)
-            on = sum(abs(seat(strip.path, foot(b))[1]) < 1.05 for b in boxes)
+            on = sum(abs(seat(strip.path, foot(b))[1]) < 1.05 for b in boxes) * strip.prove(boxes)
             score = on + min(found[4].sum() / 200, .4) + .5 * (1 - min(error / .07, 1))
             if on and (best is None or score > best[0]):
                 best = score, strip, on
@@ -769,7 +827,7 @@ def _clear(strip, path, it, effect, whole, limit):
             seats = [seat(strip.path, p) for p in spots]
             u = (seats[0][0] + seats[1][0]) / 2
             if (max(abs(v) for _, v in seats) > room or stiff and abs(strip.path.heading(u) - at0) > BEND
-                    or strip.beyond(u) > ahead):
+                    or strip.beyond(u) > ahead or not strip.sound[0] <= u <= strip.sound[1]):
                 return (n - 1) / steps * limit
         paved = strip.paved(it, spots, placed[2])
         wrong = wrong + 1 if paved is False else 0
@@ -777,44 +835,58 @@ def _clear(strip, path, it, effect, whole, limit):
             return sure / steps * limit
         still = sure == n - 1 and all(x0 - 2 < px < x1 + 2 and y0 < py < y1 for px, py in spots)  # 아직 제자리: 선 자리가 도로면 여기도 도로다
         sure = n if paved or still else sure
-    return limit if found or strip.ground is None else sure / steps * limit
+    return limit  # 가려서 끝내 못 본 곳(앞차가 서 있는 자리)은 막힌 것이 아니다
 
 
 def leash(strip, path, items, effect):
     """물체마다 장면 처음과 끝에 가 있을 거리(처음, 끝. 0, 0이면 세워 둠)와 알릴 말들. 장면 내내 바닥에 닿는 자리가 도로 안인 데까지만 보낸다.
     앞이 막히면 그만큼 뒤에서 오게(또는 거꾸로) 구간을 옮기고, 그래도 모자라면 거리를 줄인다."""
-    limit = UNSURE if strip.path is None else 1.
+    lost = strip.path is None
+    limit = UNSURE if lost or strip.path.oblique and not isinstance(strip.path, Ground) else 1.  # 땅을 못 찾은 비스듬한 길도 믿음이 덜하다
     full = [it["dir"] * effect["distance"] * 2 * effect["speed"] for it in items]
-    room = [[_clear(strip, path, it, effect, way * far, limit) for way in (-1, 1)] for it, far in zip(items, full)]
-    # 굽은 길에서 가장자리를 잰 데 바깥에 선 것은 차선을 알 수 없다: 세워 두고, 다른 것이 거기에 닿지 않게만 한다
-    stuck = [i for i, it in enumerate(items) if path is strip.path and strip.outside(it) > LEAP]
-    for i in stuck:
-        room[i] = [0., 0.]
+    free = [[_clear(strip, path, it, effect, way * far, limit) for way in (-1, 1)] for it, far in zip(items, full)]
+    # 도로를 모르면 줄도 모른다: 같은 쪽으로 가는 것은 모두 한 줄로 본다
+    sides = [(0., 1.) if lost else (float(np.mean(rest)), abs(rest[1] - rest[0]) / 2) for rest in (_seats(strip, it) for it in items)]
+    beside = lambda i, j: abs(sides[i][0] - sides[j][0]) < sides[i][1] + sides[j][1]  # noqa: E731
+    # 굽은 길에서 가장자리를 잰 데 바깥에 선 것은 차선을 알 수 없다: 세워 둔다
+    held = {i for i, it in enumerate(items) if path is strip.path and strip.outside(it) > LEAP}
+    vague = set(held)
+    for _ in items:
+        out, alone = _spans(strip, path, items, full, free, held, vague, beside, limit)
+        more = {i for i, much in enumerate(alone) if much < STUCK} - held
+        if lost or not more:
+            break
+        held |= more  # 갈 곳이 없어 선 것도 다른 것에게는 막힌 자리다
+    notes = ["도로를 알아보지 못해 거리를 줄임"] if lost else []
+    cut, still = sum(0 < a + b < .99 * limit for a, b in out), sum(a + b == 0 for a, b in out)
+    if cut or limit < 1 and not lost:
+        notes.append(f"도로를 벗어나기 전까지만 가게 {cut or len(items) - still}개의 거리를 줄임")
+    if still:
+        notes.append(f"도로 안에서 갈 곳이 없어 {still}개를 세워 둠")
+    return [(-a * far, b * far) for (a, b), far in zip(out, full)], notes
+
+
+def _spans(strip, path, items, full, free, held, vague, beside, limit):
+    """물체마다 (뒤로, 앞으로) 갈 몫과, 저 혼자라면 갈 몫. held는 세워 둔 것, vague는 그 가운데 어느 차선인지 모르는 것."""
+    room = [[0., 0.] if i in held else list(way) for i, way in enumerate(free)]
+    for i in held:
         for j, it in enumerate(items):
-            if j not in stuck and it["dir"] == items[i]["dir"]:
+            if j not in held and (beside(i, j) or i in vague and it["dir"] == items[i]["dir"]):
                 apart = (strip.stand(items[i]) - strip.stand(it)) * it["dir"]
                 far = max(abs(apart) - 1.2, 0) / max(abs(full[j]) * getattr(path, "pace", 1.), 1e-6)
                 room[j][int(apart > 0)] = min(room[j][int(apart > 0)], far)
-    # 같은 줄에서 같은 쪽으로 가는 것끼리는 간격이 그대로여야 앞차를 들이받지 않는다(도로를 모르면 줄도 모르니 같은 쪽은 모두)
-    sides = [(0., 1.) if strip.path is None else (float(np.mean(rest)), abs(rest[1] - rest[0]) / 2) for rest in (_seats(strip, it) for it in items)]
-    line = [[j for j, b in enumerate(items) if i == j or i not in stuck and j not in stuck and a["dir"] == b["dir"] and abs(sides[i][0] - sides[j][0]) < sides[i][1] + sides[j][1]] for i, a in enumerate(items)]
+    # 같은 줄에서 같은 쪽으로 가는 것끼리는 간격이 그대로여야 앞차를 들이받지 않는다
+    line = [[j for j, b in enumerate(items) if i == j or not {i, j} & held and a["dir"] == b["dir"] and beside(i, j)] for i, a in enumerate(items)]
     for _ in items:
         line = [sorted({k for j in some for k in line[j]}) for some in line]
-    out = []
-    for some, it in zip(line, items):
+    def fit(it, some):
         back, front = (min(room[j][k] for j in some) for k in (0, 1))
         here = it["pass"]
         a, b = min(back, here * limit), min(front, (1 - here) * limit)
         if 0 < here < 1:  # 화면 끝에 잘린 물체(0, 1)는 잘린 쪽이 드러나 옮기지 않는다
             a = min(back, limit - b)
             b = min(front, limit - a)
-        out.append((a, b))
+        return a, b
+    out = [fit(it, some) for some, it in zip(line, items)]
     much = [min(sum(out[j]) for j in some) for some in line]
-    out = [(a * k / max(a + b, 1e-9), b * k / max(a + b, 1e-9)) if k >= STUCK else (0., 0.) for (a, b), k in zip(out, much)]
-    notes = [] if strip.path is not None else ["도로를 알아보지 못해 거리를 줄임"]
-    cut, held = sum(0 < a + b < .99 * limit for a, b in out), sum(a + b == 0 for a, b in out)
-    if cut:
-        notes.append(f"도로를 벗어나기 전까지만 가게 {cut}개의 거리를 줄임")
-    if held:
-        notes.append(f"도로 안에서 갈 곳이 없어 {held}개를 세워 둠")
-    return [(-a * far, b * far) for (a, b), far in zip(out, full)], notes
+    return [(a * k / max(a + b, 1e-9), b * k / max(a + b, 1e-9)) if k >= STUCK else (0., 0.) for (a, b), k in zip(out, much)], [sum(fit(it, [i])) for i, it in enumerate(items)]

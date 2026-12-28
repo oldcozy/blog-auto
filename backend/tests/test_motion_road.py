@@ -255,6 +255,42 @@ def test_no_road_to_see_means_a_short_trip(monkeypatch):
         assert short[car["g"]] < .65 * np.ptp(rows[:, 3])
 
 
+def test_a_row_of_cars_still_drives_when_the_road_is_unknown(monkeypatch):
+    """앞차에 가려 바퀴 밑을 못 본 것은 막힌 것이 아니다: 줄지어 선 차도 짧게는 달린다."""
+    monkeypatch.setattr(roadway, "_starts", lambda *args: [])
+    camera, way = Camera(12, 5, back=-6), Way(lambda g: 0 * g, 5.5)
+    _drawn["줄"] = camera, way, *draw(camera, way, [(10, .5, WHITE, 1), (24, .5, RED, 1), (38, .5, DARK, 1)])
+    monkeypatch.setitem(WRITTEN, "줄", {})
+    plan = drive("줄", [[.5, 1, 1.5], [.5, .36, .05]])
+    assert not any("세워" in w for w in plan.warnings) and widest(plan, "줄") < 1
+    assert all(np.ptp(rows[:, 3]) > 5 for _, rows in track(plan, "줄"))
+
+
+# 새 눈 검토에서 엔진이 메모리 오류로 죽거나(13) 틀린 길을 믿고 차선을 가로지르던(22) 그림: 카메라·굽이만 다른 S자
+@pytest.mark.parametrize("tilt,high,focal,back,bend,half,field,seed,cars,path", [
+    pytest.param(22.86, 9.46, 1129.13, -8.25, (-1, 7.46, 36.07, 22.17, 50.51, 5.62, 9.67), 4.75, (70, 170, 200), 13,
+                 [(8.7, 0.5, WHITE, 1), (21.2, 0.5, DARK, 1), (36.2, 0.5, WHITE, 1), (49.7, -0.5, (170, 110, 50), -1)],
+                 [[0.49, 0.75, 0.81], [0.48, 0.52, 0.44], [0.42, 0.44, 0.31], [0.47, 0.39, 0.22], [0.61, 0.37, 0.16], [0.76, 0.35, 0.14]], id="13"),
+    pytest.param(24.57, 16.74, 1206.33, -8.62, (-1, 5.43, 36.73, 23.1, 46.92, 5.24, 9.72), 5.83, (60, 95, 75), 30,
+                 [(7.3, 0.5, RED, 1), (22.5, 0.5, WHITE, 1), (35.1, -0.5, WHITE, -1), (44.2, -0.5, (170, 110, 50), -1)],
+                 [[0.54, 0.95, 0.83], [0.52, 0.68, 0.53], [0.52, 0.56, 0.39], [0.54, 0.49, 0.3], [0.65, 0.44, 0.23], [0.79, 0.41, 0.2]], id="30"),
+    pytest.param(26.4, 8.6, 1361.16, -6.65, (-1, 2.06, 24.01, 17.92, 47.52, 4.56, 8.82), 4.64, (80, 130, 90), 22,
+                 [(9.5, -0.5, (120, 120, 122), -1), (23.4, 0.5, (120, 120, 122), 1), (33.5, -0.5, (120, 120, 122), -1), (44.3, -0.5, WHITE, -1)],
+                 [[0.54, 0.79, 1.1], [0.49, 0.51, 0.62], [0.5, 0.4, 0.43], [0.52, 0.34, 0.33], [0.62, 0.31, 0.25], [0.74, 0.28, 0.21]], id="22"),
+    pytest.param(18.11, 8.44, 1644.43, -4.81, (-1, 4.99, 39.82, 17.49, 60.21, 5.01, 8.39), 4.56, (60, 95, 75), 0,
+                 [(6.3, -0.5, (170, 110, 50), -1), (16.2, 0.5, (120, 120, 122), 1), (30.0, 0.5, RED, 1), (44.7, 0.5, RED, 1)],
+                 [[0.37, 0.62, 0.73], [0.33, 0.47, 0.47], [0.41, 0.41, 0.33], [0.57, 0.37, 0.23], [0.81, 0.34, 0.18]], id="0"),
+])
+def test_other_views_of_an_s_bend(tilt, high, focal, back, bend, half, field, seed, cars, path):
+    side, a, b, g1, g2, w1, w2 = bend
+    camera, way = Camera(tilt, high, focal=focal, back=back), Way(lambda g: side * (a * bump(g, g1, w1) - b * bump(g, g2, w2)), half)
+    _drawn["다른 S자"] = camera, way, *draw(camera, way, cars, field=field, seed=seed)
+    plan = drive("다른 S자", path)
+    assert widest(plan, "다른 S자") < 1.02
+    for car, rows in track(plan, "다른 S자"):
+        assert np.abs(rows[:, :2].mean(1) - car["side"]).max() < .7, car["g"]  # 한 차로의 폭이 1: 옆 차로로 넘어가지 않는다
+
+
 def _road_ahead(known):
     """앞으로 곧게 뻗은 폭 200px 도로와, 거기까지만 가장자리를 잰 Strip."""
     image = np.full((H, W, 3), (60, 130, 80), "u1")
@@ -285,6 +321,31 @@ def test_leash_shifts_then_shortens_then_holds():
     away = _road_ahead((0, 5.))  # 가장자리를 잰 데에서 한참 먼 곳에 서 있다
     spans, notes = roadway.leash(away, away.path, [_thing(900), _thing(1500)], effect)
     assert spans[0] == (0, 0) and spans[1][1] > spans[1][0] and any("세워 둠" in n for n in notes)
+
+
+def test_other_cars_do_not_run_into_a_held_one():
+    """세워 둔 차의 바로 뒤차는 그 앞까지만 온다(같은 줄이면 가는 쪽이 달라도)."""
+    strip = _road_ahead((-math.inf, math.inf))
+    strip.sound = -math.inf, 10.  # 900은 u=10쯤: 앞은 틀린 길이고, 뒤로도 잘려 있어 갈 곳이 없다
+    for way in (1, -1):
+        spans, notes = roadway.leash(strip, strip.path, [_thing(850, here=0.), _thing(1500, way=way)], {"distance": 2., "speed": 1., "turn": True})
+        assert spans[0] == (0, 0) and "1개를 세워 둠" in notes[-1]
+        assert max(spans[1]) < 6.5 - 1  # 두 차 사이는 6.5(반너비의 배수)
+
+
+def test_a_sharp_bend_stops_before_the_car_slides_sideways():
+    """물체 그림은 한 방향뿐이다: 비스듬히 본 길이 40도 넘게 꺾이면 거기까지만 간다."""
+    s = np.linspace(0, 20, 60)
+    turn = np.radians(np.clip(s - 8, 0, None) * 12)
+    x, y = np.cumsum(np.sin(turn)) * 20 / 59, np.cumsum(np.cos(turn)) * 20 / 59 + 4
+    path = roadway.Ground(np.stack([540 + 1400 * x / y * .3, 200 + 6000 / y], 1), 900 / y, 540, 200, 1500., 30., .25 * 4)
+    strip = roadway.Strip(path, (-math.inf, math.inf), roadway._Eye(np.full((H, W, 3), 95, "u1"), []), np.float32([96, 96, 96]))
+    px, py, *_ = path.spot(.3 * path.s[-1], 0)
+    car = {**_thing(py, x=px, here=0.), "bounds": (px - 40, py - 80, px + 40, py + 4)}
+    effect = {"distance": 6., "speed": 1., "turn": False}
+    ((begin, end),), notes = roadway.leash(strip, path, [car], effect)
+    turned = [abs(path.heading(strip.stand(car) + far * path.pace) - path.heading(strip.stand(car))) for far in (end, end + 1)]
+    assert begin == 0 and turned[0] <= roadway.BEND + 1 < turned[1] and "거리를 줄임" in notes[0]
 
 
 def test_wheels_off_the_floor_colour_stop_the_trip():
