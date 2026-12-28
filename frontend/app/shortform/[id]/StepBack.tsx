@@ -75,6 +75,7 @@ export function StepBack({ sf, step, canEdit, busy, run }: Pick<StepProps, "sf" 
     return (
       <p className="notice" role="note">
         최종 승인한 편이라 보기만 할 수 있어요.
+        {step === "script" && " 대본이 마음에 안 들면 아래 [다시 조사하고 대본 쓰기]로 새로 쓸 수 있어요."}
       </p>
     );
   }
