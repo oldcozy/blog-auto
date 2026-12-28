@@ -521,6 +521,9 @@ export const shortformApi = {
   /** 노랑 [직접 확인함] 켜기·끄기(url은 확인한 출처, 선택) */
   confirm: (sf: Shortform, itemId: string, checked: boolean, url = "") =>
     request<Shortform>(`/shortforms/${sf.id}/confirm`, json("POST", { ...base(sf), item_id: itemId, checked, url })),
+  /** 빨강 [이 사실 빼기](0원) */
+  removeClaim: (sf: Shortform, claimId: string) =>
+    request<Shortform>(`/shortforms/${sf.id}/claims/${encodeURIComponent(claimId)}/remove`, json("POST", base(sf))),
   /** [다시 확인]: 코드 대조·색만 다시(0원) */
   recheck: (sf: Shortform) => request<Shortform>(`/shortforms/${sf.id}/recheck`, json("POST", base(sf))),
   /** [영상 만들기]. motion은 "그림에 움직임 넣기"(이슈 #128) */

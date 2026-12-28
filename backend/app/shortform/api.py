@@ -630,6 +630,16 @@ def confirm_item(shortform_id: int, data: ConfirmRequest, session: Session = Dep
     return _commit(session, sf, user, "confirm")
 
 
+@router.post("/shortforms/{shortform_id}/claims/{claim_id}/remove", response_model=ShortformOut)
+def remove_claim(shortform_id: int, claim_id: str, data: Action, session: Session = Depends(get_session),
+                 user: models.User = Depends(current_user)) -> ShortformOut:
+    """[이 사실 빼기]: 빨강 사실을 빼고 코드 대조만 다시(0원). 대본 확인 단계에서만. 빨강이 아니면 409, 없는 번호는 422."""
+    sf = _for_action(shortform_id, data, session, user)
+    _refuse_closed(sf)
+    _review_call(lambda: review.remove_claim(sf, claim_id))
+    return _commit(session, sf, user, "claim_remove")
+
+
 @router.post("/shortforms/{shortform_id}/recheck", response_model=ShortformOut)
 def recheck(shortform_id: int, data: Action, session: Session = Depends(get_session),
             user: models.User = Depends(current_user)) -> ShortformOut:

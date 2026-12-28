@@ -3,6 +3,7 @@
 import { useState } from "react";
 
 import { Button } from "@/components/ui/Button";
+import { ConfirmButton } from "@/components/ui/ConfirmButton";
 import {
   CLAIM_KIND_LABELS,
   SHORTFORM_LIMITS,
@@ -87,12 +88,13 @@ function ConfirmBox({ checked, url, disabled, onChange }: { checked: boolean; ur
   );
 }
 
-function FactCard({ claim, sources, editable, busy, onConfirm }: {
+function FactCard({ claim, sources, editable, busy, onConfirm, onRemove }: {
   claim: ShortformClaim;
   sources: Map<string, ShortformSource>;
   editable: boolean;
   busy: boolean;
   onConfirm: (id: string, checked: boolean, url: string) => void;
+  onRemove: (id: string) => void;
 }) {
   const color = claim.color || "";
   const evidence = claim.evidence?.length
@@ -135,7 +137,18 @@ function FactCard({ claim, sources, editable, busy, onConfirm }: {
           onChange={(checked, url) => onConfirm(claim.id, checked, url)}
         />
       )}
-      {color === "red" && editable && <p className="small" style={{ color: "var(--danger)" }}>문장을 고치거나 다시 조사해 주세요.</p>}
+      {color === "red" && editable && (
+        <>
+          <p className="small" style={{ color: "var(--danger)" }}>문장만 고쳐서는 풀리지 않아요. 이 사실을 빼거나 다시 조사해 주세요.</p>
+          <ConfirmButton
+            label="이 사실 빼기"
+            confirmLabel="빼기"
+            what="사실 목록에서 지워요. 이 사실에 기댄 문장은 고쳐야 승인할 수 있어요. 다시 조사하기 전에는 되살릴 수 없어요."
+            disabled={busy}
+            onConfirm={() => onRemove(claim.id)}
+          />
+        </>
+      )}
     </div>
   );
 }
@@ -246,6 +259,8 @@ export function ScriptStep({ sf, canEdit, busy, run }: StepProps) {
   const dropped = (story.drop ?? []).filter((d) => byId.has(d.id) && !linked.has(d.id));
   const confirm = (id: string, checked: boolean, url: string) => run(() => shortformApi.confirm(sf, id, checked, url));
 
+  const removeClaim = (id: string) => run(() => shortformApi.removeClaim(sf, id));
+
   if (!sf.scenes.length) {
     return (
       <section className="card">
@@ -319,7 +334,7 @@ export function ScriptStep({ sf, canEdit, busy, run }: StepProps) {
                 <div className={css.facts}>
                   {facts.length === 0 && sceneIssues.length === 0 && <p className="muted small" style={{ margin: 0 }}>이 장면에 붙은 사실이 없어요.</p>}
                   {facts.map((claim) => (
-                    <FactCard key={claim.id} claim={claim} sources={sources} editable={confirmable} busy={busy} onConfirm={confirm} />
+                    <FactCard key={claim.id} claim={claim} sources={sources} editable={confirmable} busy={busy} onConfirm={confirm} onRemove={removeClaim} />
                   ))}
                   {sceneIssues.map((issue) => (
                     <IssueCard key={issue.id} issue={issue} editable={confirmable} busy={busy} onConfirm={confirm} />
@@ -350,7 +365,7 @@ export function ScriptStep({ sf, canEdit, busy, run }: StepProps) {
           <h2 id="loose-heading">장면에 안 붙은 사실</h2>
           <div className={css.facts}>
             {loose.map((claim) => (
-              <FactCard key={claim.id} claim={claim} sources={sources} editable={confirmable} busy={busy} onConfirm={confirm} />
+              <FactCard key={claim.id} claim={claim} sources={sources} editable={confirmable} busy={busy} onConfirm={confirm} onRemove={removeClaim} />
             ))}
             {looseIssues.map((issue) => (
               <IssueCard key={issue.id} issue={issue} editable={confirmable} busy={busy} onConfirm={confirm} />

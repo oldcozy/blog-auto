@@ -116,6 +116,34 @@ def test_confirm_refuses_red_and_wrong_stage(client):
     _post(client, _get(client, sf["id"]), "confirm", 409, item_id=claim_id)
 
 
+def test_remove_red_claim_needs_sentence_fix(client):
+    """이슈 #152: 빨강 사실을 빼는 길. 빼도 그 사실에 기댄 문장은 고치기 전까지 빨강이다."""
+    sf = _to_script_review(client)
+    claim_id = next(c for s in sf["scenes"] for c in s.get("claim_ids") or [])
+    research = dict(sf["research"])
+    research["claims"] = [{**c, "color": "red"} if c["id"] == claim_id else c for c in research["claims"]]
+    _set(sf["id"], research=research)
+    sf = _get(client, sf["id"])
+    used = [s["n"] for s in sf["scenes"] if claim_id in (s.get("claim_ids") or [])]
+    _post(client, sf, "claims/c999/remove", 422)
+    sf = _post(client, sf, f"claims/{claim_id}/remove")
+    assert claim_id not in [c["id"] for c in sf["research"]["claims"]]
+    assert not any(claim_id in (s.get("claim_ids") or []) for s in sf["scenes"])
+    issues = [i for i in sf["research"]["script_issues"] if i["kind"] == "removed"]
+    assert sorted(i["scene"] for i in issues) == used and all(i["color"] == "red" for i in issues)
+    _act(client, sf, "approve-script", 409)
+    sf = _post(client, sf, "recheck")  # 다시 확인해도 남는다
+    assert [i for i in sf["research"]["script_issues"] if i["kind"] == "removed"]
+    for n in used:
+        sf = _post(client, sf, f"scenes/{n}/text", text="근거 없는 말을 뺀 문장이에요")
+    assert not [i for i in sf["research"]["script_issues"] if i["kind"] == "removed"]
+
+
+def test_remove_claim_refuses_not_red(client):
+    sf = _with_yellow(client)
+    _post(client, sf, f"claims/{sf['research']['claims'][0]['id']}/remove", 409)
+
+
 def test_recheck_only_in_script_review(client):
     sf = _to_script_review(client)
     before = [c.get("color") for c in sf["research"]["claims"]]
@@ -136,6 +164,7 @@ def test_others_cannot_edit_or_confirm(client):
     _post(client, seen, f"scenes/{n}/text", 403, text="남의 것")
     _post(client, seen, "confirm", 403, item_id=seen["research"]["claims"][0]["id"])
     _post(client, seen, "recheck", 403)
+    _post(client, seen, f"claims/{seen['research']['claims'][0]['id']}/remove", 403)
 
 
 def test_stale_base_updated_at_is_409(client):
