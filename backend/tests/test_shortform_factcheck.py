@@ -604,3 +604,43 @@ def test_refused_internal_source_stays_red():
                           {"source_id": "c", "quote": "내부 쪽 구절", "value": "1973", "found": None}]}
     color, reasons = factcheck.color_claim(claim, sources_, MATCH, [])
     assert color == RED and any("내부 주소라 열지 않음" in r for r in reasons)  # 404와 달리 빼 주지 않는다
+
+
+# ---------- 상대 날짜(이슈 #152) ----------
+
+@pytest.mark.parametrize("text, published, expected", [
+    ("지난해 9월", "2023-03-02", "2022년 9월"),
+    ("작년", "2023-03", "2022년"),
+    ("올해", "2024-01-05", "2024년"),
+    ("지난 9월", "2023-03-02", "2022년 9월"),
+    ("지난 2월", "2023-03-02", "2023년 2월"),
+    ("2021년", "", "2021년"),
+    ("지난해 9월", "", None),
+    ("지난 9월", "2023", None),
+])
+def test_absolute_dates(text, published, expected):
+    assert factcheck.absolute_dates(text, published) == expected
+
+
+@pytest.mark.parametrize("values, published, color, word", [
+    (("지난해 9월", "2022"), "2023-03-02", GREEN, ""),  # 소주병 c9: 같은 때
+    (("지난해 9월", "2022"), "", YELLOW, "기사 날짜를 몰라"),
+    (("지난해 9월", "2021"), "2023-03-02", RED, "값이 달라요"),
+    (("2021", "2022"), "", RED, "값이 달라요"),
+    (("2021년 9월", "2022년 9월"), "", RED, "값이 달라요"),  # 달이 같아도 해가 다르면 다른 값
+])
+def test_relative_dates_are_compared_by_article_date(values, published, color, word):
+    claim = _claim(("s1", "첫 구절이다", values[0], True), ("s2", "둘째 구절이다", values[1], True))
+    sources_ = {**SOURCES, "s1": {**SOURCES["s1"], "published": published}}
+    got, reasons = factcheck.color_claim(claim, sources_, MATCH, [])
+    assert got == color and (not word or any(word in r for r in reasons)), reasons
+
+
+@pytest.mark.parametrize("html, expected", [
+    ('<meta property="article:published_time" content="2023-03-02T10:00:00+09:00">', "2023-03-02"),
+    ('<meta content="2023.3.2" name="pubdate">', "2023-03-02"),
+    ('<script type="application/ld+json">{"datePublished": "2023-03-02"}</script>', "2023-03-02"),
+    ("<p>2023-03-02</p>", ""),
+])
+def test_published_date(html, expected):
+    assert sources.published_date(html) == expected

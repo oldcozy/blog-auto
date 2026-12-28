@@ -67,6 +67,7 @@ class Page:
     error: str = ""
     fail: str = ""
     truncated: bool = False
+    published: str = ""  # 쪽에 적힌 기사 날짜 "YYYY-MM-DD"(없으면 "")
 
     @property
     def opened(self) -> bool:
@@ -281,6 +282,25 @@ def page_text(html: str) -> str:
     return " ".join(unescape(" ".join([*parser.head, *parser.parts])).split())
 
 
+_DATE = r"((?:19|20)\d\d)[-./](\d{1,2})[-./](\d{1,2})"
+_PUBLISHED = (
+    re.compile(r'''<meta[^>]{0,200}?(?:article:published_time|datePublished|pubdate|publish[-_]?date)["'][^>]{0,200}?content\s*=\s*["']''' + _DATE, re.IGNORECASE),
+    re.compile(r'''<meta[^>]{0,200}?content\s*=\s*["']''' + _DATE + r'''[^>]{0,200}?(?:article:published_time|datePublished|pubdate)''', re.IGNORECASE),
+    re.compile(r'''"datePublished"\s{0,5}:\s{0,5}"''' + _DATE),
+)
+
+
+def published_date(html: str) -> str:
+    """쪽이 스스로 적은 기사 날짜(meta·JSON-LD). 못 찾으면 ""."""
+    for pattern in _PUBLISHED:
+        match = pattern.search(html)
+        if match:
+            year, month, day = (int(x) for x in match.groups())
+            if 1 <= month <= 12 and 1 <= day <= 31:
+                return f"{year:04d}-{month:02d}-{day:02d}"
+    return ""
+
+
 def fetch(url: str, *, resolver: Resolver = resolve, allow_ip: Callable[[str], bool] = is_public_ip,
           timeout: float = TIMEOUT_SECONDS, max_bytes: int = MAX_BYTES, max_redirects: int = MAX_REDIRECTS) -> Page:
     """주소 하나를 안전하게 열어 글을 돌려준다. 실패해도 예외 없이 Page.fail에 종류를 적는다."""
@@ -332,6 +352,7 @@ def fetch(url: str, *, resolver: Resolver = resolve, allow_ip: Callable[[str], b
                 page.truncated = cut or cut2
                 text = _decode(data, content_type)
                 page.text = text if "text/plain" in content_type else page_text(text)
+                page.published = published_date(text)
                 return page
             finally:
                 watchdog.cancel()
@@ -413,7 +434,8 @@ def open_sources(research: dict, fetcher: Fetcher | None = None) -> dict:
             page = Page(str(source.get("url") or ""), fail=FAIL_ERROR, error=f"열지 못했어요({type(exc).__name__})")
         source.update(opened=page.opened, fail=page.fail, error=page.error, status=page.status,
                       read_at=_now().isoformat(), truncated=page.truncated,
-                      final_url=page.final_url)  # redirect 뒤 실제로 읽은 주소(도메인·약한 출처 판단은 이것으로)
+                      final_url=page.final_url,  # redirect 뒤 실제로 읽은 주소(도메인·약한 출처 판단은 이것으로)
+                      published=page.published or source.get("published") or "")  # 쪽에 없으면 조사가 적은 날짜
         texts[sid] = page.text if page.opened and page.fail != FAIL_NOT_TEXT else None
     claims = []
     for claim in research.get("claims") or []:

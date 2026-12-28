@@ -434,7 +434,50 @@ def values_agree(a: str, b: str) -> bool:
     qa, qb = extract(a), extract(b)
     if not qa or not qb:
         return True  # 값을 읽을 수 없으면 다르다고 하지 않는다(구절 대조·다른 모델이 본다)
+    # 둘 다 연도가 있으면 연도끼리 견준다("2022년 9월"과 "2021년 9월"을 달(9월)이 같다고 같은 값으로 치지 않게)
+    years_a, years_b = [q for q in qa if q.unit == "year"], [q for q in qb if q.unit == "year"]
+    if years_a and years_b:
+        qa, qb = years_a, years_b
     return any(same(x, y) or same(y, x) for x in qa for y in qb)
+
+
+# ---------- 상대 날짜("지난해 9월") ----------
+
+_RELATIVE_YEARS = {"지지난해": -2, "재작년": -2, "지난해": -1, "작년": -1, "전년": -1, "올해": 0, "금년": 0, "내년": 1}
+_RELATIVE = re.compile(r"(?<![가-힣])(지지난해|재작년|지난해|작년|전년(?!\s?(?:대비|比|보다|동))|올해|금년|내년|(?:지난|오는|올)(?=\s?\d{1,2}\s?월))")
+_MONTH = re.compile(r"\s?(\d{1,2})\s?월")
+
+
+def absolute_dates(text: str, published: str) -> str | None:
+    """"지난해 9월"·"지난 9월"을 기사 날짜(published, "YYYY-MM-DD")로 연도를 붙여 바꾼다. 상대 말이 없으면 그대로,
+    기사 날짜를 몰라 바꿀 수 없으면 None."""
+    text = clean(text)
+    if not _RELATIVE.search(text):
+        return text
+    found = re.match(r"(\d{4})(?:\D(\d{1,2}))?", str(published or ""))
+    if not found:
+        return None
+    year, month = int(found.group(1)), int(found.group(2) or 0)
+    unknown = False
+
+    def swap(match: re.Match) -> str:
+        nonlocal unknown
+        word = match.group(1)
+        if word in _RELATIVE_YEARS:
+            return f"{year + _RELATIVE_YEARS[word]}년"
+        named = _MONTH.match(text, match.end())  # "지난 9월"·"오는 3월"·"올 9월"
+        if word == "올":
+            return f"{year}년"
+        if not month or not named:
+            unknown = True
+            return word
+        target = int(named.group(1))
+        if word == "지난":
+            return f"{year if target < month else year - 1}년"
+        return f"{year if target >= month else year + 1}년"
+
+    swapped = _RELATIVE.sub(swap, text)
+    return None if unknown else swapped
 
 
 # ---------- 이름 ----------
@@ -633,11 +676,18 @@ def color_claim(claim: dict, sources: dict[str, dict], verdict: dict | None, ext
         yellow += gone
     if cited and all(weak_source(s) for _, s in cited):
         red.append("인정하는 출처가 없어요(나무위키·블로그·영상 등은 단서로만 써요)")
-    values = [str(e.get("value") or "") for e, _ in cited if str(e.get("value") or "").strip()]
-    for i, a in enumerate(values):
-        if any(not values_agree(a, b) for b in values[i + 1:]):
-            red.append(f"출처끼리 값이 달라요({', '.join(dict.fromkeys(values))})")
-            break
+    values = [(str(e.get("value") or ""), str(s.get("published") or "")) for e, s in cited
+              if str(e.get("value") or "").strip()]
+    shown = ', '.join(dict.fromkeys(v for v, _ in values))
+    dated = [(value, absolute_dates(value, published)) for value, published in values]
+    for i, (a, abs_a) in enumerate(dated):
+        for b, abs_b in dated[i + 1:]:
+            if norm(a) == norm(b) and abs_a == abs_b:
+                continue
+            if abs_a is None or abs_b is None:
+                yellow.append(f"'지난해' 같은 말은 기사 날짜를 몰라 견주지 못했어요({shown}). 직접 확인해 주세요")
+            elif not values_agree(abs_a, abs_b):
+                red.append(f"출처끼리 값이 달라요({shown})")
     if not red:
         if len(good_domains) < 2:
             yellow.append("서로 다른 곳의 확인된 출처가 2개가 안 돼요")
