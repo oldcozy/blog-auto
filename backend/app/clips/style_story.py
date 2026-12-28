@@ -97,7 +97,7 @@ def photo_cuts(job: SceneJob, frames: int, zoom: float) -> str:
                 lo, hi = hi, lo
             parts.append(f"(iw-{w})*({lo}+({hi - lo:+.3f})*(n-{a})/{max(b - a - 1, 1)})")
         x = _piecewise(starts, parts, "n")
-        return (f"[0:v]loop=loop={frames - 1}:size=1:start=0,setpts=N/{FPS}/TB,crop=w={w}:h={h}:x='{x}':y=0,"
+        return (f"[0:v]loop=loop={frames - 1}:size=1:start=0,settb=1/{FPS},setpts=N/{FPS}/TB,crop=w={w}:h={h}:x='{x}':y=0,"
                 f"scale={WIDTH}:{HEIGHT}:flags=bicubic,setsar=1,format=yuv420p[p]")
     framings = FRAMINGS[: len(starts)] if len(starts) > 1 else ((1.0, 0.5, 0.5),)
     zs, xs, ys = [], [], []
@@ -229,7 +229,7 @@ class StoryStyle:
             need, ranges = plan
             pick = "+".join(f"between(t,{a:.3f},{b - 0.001:.3f})" for a, b in ranges)
             head = ["-ss", f"{job.scene.video_start:.3f}", "-t", f"{need:.3f}", "-i", str(job.photo)]
-            first = (f"[0:v]select='{pick}',setpts=N/{FPS}/TB,"
+            first = (f"[0:v]select='{pick}',settb=1/{FPS},setpts=N/{FPS}/TB,"
                      f"{video_chain(frames, WIDTH, HEIGHT, job.scene.tall)}[p]")
         elif job.scene.video:
             head, first = source_args(job), source_filter(job, frames, ("1", "0", "0"))
@@ -237,7 +237,7 @@ class StoryStyle:
             head, first = source_args(job), photo_cuts(job, frames, zoom)
         parts = [first]
         inputs: list[str] = []
-        loop = f"loop=loop={frames - 1}:size=1:start=0,setpts=N/{FPS}/TB"
+        loop = f"loop=loop={frames - 1}:size=1:start=0,settb=1/{FPS},setpts=N/{FPS}/TB"
         current = "p"
         if self.look.captions:
             top = round(CAPTION_CENTER - CAPTION_BAND / 2)

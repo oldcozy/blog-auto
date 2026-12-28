@@ -247,6 +247,41 @@ def test_next_render_brings_an_old_slow_or_fast_voice_to_normal(episode, picked)
     assert list(folder.iterdir()) == []
 
 
+def _queue_voice(sf_id) -> None:
+    with SessionLocal() as session:
+        session.get(models.Shortform, sf_id).status = models.SF_VOICE_QUEUED
+        session.commit()
+
+
+def test_normal_muse_voice_is_not_adjusted_again(episode, monkeypatch):
+    """#152: 이미 보통으로 맞춘 뮤즈 목소리는 [영상 만들기]가 다시 맞추지 않는다."""
+    with TestClient(app) as client:
+        client.post(f"/api/shortforms/{episode}/voice/pace", json={"speed": "normal"})
+    with SessionLocal() as session:
+        sf = session.get(models.Shortform, episode)
+        sf.options = {**sf.options, "voice": {**sf.options["voice"], "muse_request_id": 1}}
+        session.commit()
+    before = _row(episode).voice_path
+    monkeypatch.setattr(pace, "make", lambda *a, **k: pytest.fail("다시 맞춤"))
+    _queue_voice(episode)
+    assert worker.process_shortform() is True
+    now = _row(episode)
+    assert now.voice_path == before and now.options["voice"]["pace"]["speed"] == "normal"
+
+
+def test_failed_pace_is_said_as_it_is(episode, monkeypatch):
+    """#152: 맞추지 못한 목소리는 영상 뒤에 "맞춰요"라고 하지 않는다."""
+    def broken(*args, **kwargs):
+        raise pace.PaceError("고장")
+
+    monkeypatch.setattr(pace, "make", broken)
+    before = _row(episode).voice_path
+    _queue_voice(episode)
+    assert worker.process_shortform() is True
+    now = _row(episode)
+    assert now.voice_path == before and now.options["voice"]["pace"] == {"failed": True}
+
+
 def test_finished_video_has_to_be_made_again(episode):
     with SessionLocal() as session:
         session.get(models.Shortform, episode).status = models.SF_FINAL_REVIEW

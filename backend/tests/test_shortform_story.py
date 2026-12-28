@@ -12,6 +12,7 @@ from sqlalchemy import delete
 from app import models, worker
 from app.ai import shortform as writer
 from app.ai import story as stories
+from app.ai import story_review as reviews
 from app.ai.base import AIError, AIQuotaError
 from app.db import SessionLocal
 from app.main import app
@@ -927,3 +928,57 @@ def test_old_limits_in_saved_warnings_are_cleared():
     before = [{"text": "하나입니다."}, {"text": "둘일까요?"}, {"text": "셋일까요?"}]
     after = stories.refresh_warnings({"warnings": old}, before, [*before[:2], {"text": "셋이죠."}])
     assert after["warnings"] == ["장면 2이 버리기로 한 사실(c6)을 써요"]
+
+
+# ---------- 첫마디가 제목과 이어지는가, 되돌리기(#152) ----------
+
+def test_detached_first_line_is_written_again_with_the_candidates_in_view():
+    bad = {**PASS, "problems": [{"kind": "hook", "scenes": [1], "why": "후보의 다른 것이 제목과 이어짐"}]}
+    _, story, prompts, reviews = _reviewed(_answer(), _answer(), reviews=[bad, PASS])
+    assert "[첫마디 후보]" in reviews[0] and "- hook:" in reviews[0]
+    assert "첫마디가 제목과 동떨어졌" in prompts[1] and "1번뿐" in prompts[1] and "한국의 보통 사람" in prompts[0]
+    assert story["review"]["rewritten"]
+
+
+def test_first_line_the_user_picked_is_not_judged():
+    bad = {**PASS, "problems": [{"kind": "hook", "scenes": [1], "why": "x"}]}
+    picked = SOJU[0][1]
+    _, story, prompts, reviews = _reviewed(_answer(), _answer(), reviews=[bad], **{stories.HOOK_KEY: picked})
+    assert len(reviews) == 1 and "- hook:" not in reviews[0] and story["review"]["items"] == []
+    assert all("[편집자 검토]" not in prompt for prompt in prompts)
+
+
+def test_skeleton_stays_when_only_some_scenes_are_rewritten():
+    first = {"hook": "처음 첫마디", "hooks": ["처음 첫마디"], "expect": "앞 짐작", "scenes": [{"text": "가"}, {"text": "나"}, {"text": "다"}]}
+    second = {"hook": "딴 첫마디", "hooks": [], "expect": "뒤 짐작", "scenes": [{"text": "라"}, {"text": "마"}, {"text": "바"}]}
+    out = reviews.put_back(first, second, {2}, 3)
+    assert [s["text"] for s in out["scenes"]] == ["가", "마", "다"] and (out["hook"], out["expect"]) == ("처음 첫마디", "앞 짐작")
+    assert reviews.put_back(first, second, {1}, 3)["hook"] == "딴 첫마디"
+
+
+def test_scenes_matched_by_number_that_repeat_or_vanish_are_noticed():
+    first = [{"text": "가"}, {"text": "나"}, {"text": "다"}]
+    assert not reviews.jumbled(first, [{"text": "가"}, {"text": "새"}, {"text": "다"}], {2})
+    assert reviews.jumbled(first, [{"text": "가"}, {"text": "가"}, {"text": "다"}], {2})
+    assert reviews.jumbled(first, [{"text": "새"}, {"text": "나"}], {1})
+    assert not reviews.jumbled(first, [{"text": "x"}], None)
+
+
+def test_object_spinning_counts_as_a_change():
+    assert stories.change_problem("멈춘 바퀴 → 빠르게 회전함") == ""
+    assert stories.change_problem("가게 앞 → 카메라가 천천히 회전함")
+
+
+def test_numbers_only_the_old_title_had_are_checked_again_with_the_new_title(client):
+    sf = _review(client)
+
+    def arrange(row):
+        row.title = "1987년 주유기"
+        row.scenes = [{**row.scenes[0], "text": "1987년 이야기예요", "claim_ids": []}, *row.scenes[1:]]
+        _offer(row)
+
+    _edit(sf["id"], arrange)
+    sf = client.get(f"/api/shortforms/{sf['id']}").json()
+    assert not any("근거 없는" in b for b in sf["script_blockers"])
+    sf = _act(client, sf, "new-title", accept=True)
+    assert any("근거 없는" in b for b in sf["script_blockers"])

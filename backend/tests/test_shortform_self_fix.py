@@ -372,3 +372,83 @@ def test_redraw_basket_is_shared_and_capped():
         assert "다 씀" in redraws.refusal(session, sf, 6, redraws.FINAL)
         sf.script_approved_at = M._now()
         assert redraws.left(sf, redraws.FINAL) == 2
+
+
+# ---------- 검수하는 사이에 일어나는 일(#152) ----------
+
+def _during(monkeypatch, judge, kind: str, happen) -> None:
+    """검수가 kind를 묻는 동안 happen()이 일어난다."""
+    def ask(parts):
+        answer = judge(parts)
+        if judge.asked[-1] == kind:
+            happen()
+        return answer
+
+    monkeypatch.setattr(critic, "_ask", ask)
+
+
+def _change(sf_id: int, **values) -> None:
+    with SessionLocal() as session:
+        sf = session.get(M.Shortform, sf_id)
+        for key, value in values.items():
+            setattr(sf, key, value)
+        session.commit()
+
+
+@pytest.mark.parametrize("change", [{"status": M.SF_VOICE_WAIT}, {"video_path": "shortforms/other.mp4"}])
+def test_result_is_dropped_when_the_person_moves_on_during_the_check(judge, drawn, renders, monkeypatch, change):
+    """보는 사이에 되돌아갔거나 영상이 바뀌었으면 그 결과로 아무것도 고치지 않는다."""
+    judge.found = [[OPPOSITE]]
+    sf_id = _ready()
+    assert worker.process_shortform()
+    _during(monkeypatch, judge, "mismatch", lambda: _change(sf_id, **change))
+    assert worker.process_final_check()
+    last = _load(sf_id)
+    assert not last.options.get(self_fix.KEY) and not (last.options.get(final_review.KEY) or {}).get("items") and drawn == []
+
+
+def test_worker_dying_during_the_check_is_tried_only_so_often(judge, drawn, renders, monkeypatch):
+    """보다가 워커가 죽으면 다시 보되, 정한 횟수 뒤에는 그만두고 영상은 그대로 둔다."""
+    sf_id = _ready()
+    assert worker.process_shortform()
+    video = _load(sf_id).video
+
+    def die():
+        raise SystemExit("워커 죽음")
+
+    _during(monkeypatch, judge, "mismatch", die)
+    for _ in range(final_review.TRIES_MAX):
+        with pytest.raises(SystemExit):
+            worker.process_final_check()
+    assert worker.process_final_check()  # 그만둔다(더 묻지 않는다)
+    last = _load(sf_id)
+    assert not last.options.get(final_review.TODO_KEY) and (last.status, last.video) == (M.SF_FINAL_REVIEW, video)
+    assert judge.asked.count("mismatch") == final_review.TRIES_MAX
+
+
+def test_look_changed_while_comparing_is_not_undone(judge, drawn, renders, monkeypatch):
+    """#152: 고친 영상을 버리고 예전 영상으로 갈 때, 그 사이에 사람이 바꾼 그림 느낌은 둔다."""
+    judge.found = [[OPPOSITE], []]
+    judge.better = "before"
+    sf_id = _ready()
+    assert worker.process_shortform() and worker.process_final_check()
+
+    def change() -> None:
+        with SessionLocal() as session:
+            sf = session.get(M.Shortform, sf_id)
+            kept.put(sf, "picture_look", "render3d")
+            session.commit()
+
+    _during(monkeypatch, judge, "video", change)
+    _work()
+    last = _load(sf_id)
+    assert last.view["fix"]["result"] == "old" and last.options["picture_look"] == "render3d"
+
+
+def test_motion_trouble_without_motion_does_not_redraw_the_picture(judge, drawn, renders):
+    judge.found = [[{**OPPOSITE, "by": "motion"}]]
+    sf_id = _ready()
+    assert worker.process_shortform()
+    _work()
+    last = _load(sf_id)
+    assert drawn == [] and len(renders) == 1 and last.view["fix"]["result"] == "none"

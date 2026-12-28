@@ -564,7 +564,10 @@ def test_warning_remembered_per_voice_and_script(client, monkeypatch):
     scenes = [dict(s) for s in _row(sf["id"]).scenes]
     scenes[0]["text"] = "대본을 고쳤어요"
     _set(sf["id"], status=models.SF_VOICE_WAIT, scenes=scenes, error="")
-    _act(client, _get(client, sf["id"]), "render")  # 대본을 고치면 다시 경고한다
+    _act(client, _get(client, sf["id"]), "render", 409)  # 문장이 바뀌었으니 먼저 묻는다(#152)
+    sf = _get(client, sf["id"])
+    response = client.post(f"/api/shortforms/{sf['id']}/render", json={"base_updated_at": sf["updated_at"], "keep_voice": True})
+    assert response.status_code == 200, response.text  # [그래도 만들기]: 대본을 고치면 다시 경고한다
     assert worker.process_shortform() is True
     row = _row(sf["id"])
     assert row.status == models.SF_VOICE_WAIT and "대본과 많이 달라요" in row.error

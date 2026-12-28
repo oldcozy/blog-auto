@@ -58,7 +58,7 @@ RECEIVABLE = (models.MUSE_TAKEN, models.MUSE_DONE)
 TOO_LARGE = "파일을 하나씩 올려 주세요(요청 한 번에 95MB까지)"
 VIDEO_FORMATS = {"mov", "mp4", "m4a", "3gp", "3g2", "mj2"}  # ffprobe format_name "mov,mp4,m4a,3gp,3g2,mj2"
 VARIANT_LABELS = {"with_subs": "뮤즈 영상", "no_subs": "예전 자막 없는 판", "with_voice": "목소리 입힌 영상",
-                  "narration": "목소리 먼저 받은 소리"}
+                  "narration": "뮤즈에게 맡긴 목소리"}
 AUDIO_VARIANTS = ("narration",)  # 영상이 아니라 소리 파일을 받는 칸(#122)
 # ffprobe format_name → 저장할 확장자. mov 계열(m4a·mp4)은 영상 트랙이 있으면 mp4, 없으면 m4a로 둔다
 AUDIO_FORMATS = {"mp3": "mp3", "wav": "wav"}
@@ -513,7 +513,7 @@ async def receive_results(request: Request):
             raise UploadRejected(400, "request_id(피드 항목 id)가 필요해요")
         notes = _notes(body)
         if not any(item.size > 0 for item in body.files.values()):
-            raise UploadRejected(400, "with_subs(목소리 요청은 with_voice, 목소리 먼저 요청은 narration) 파일을 하나 이상 올려 주세요")
+            raise UploadRejected(400, "with_subs(목소리 요청은 with_voice, 뮤즈에게 맡긴 목소리 요청은 narration) 파일을 하나 이상 올려 주세요")
         for variant in [name for name, item in body.files.items() if item.size == 0]:  # 빈 칸은 안 보낸 것으로
             body.files.pop(variant).path.unlink(missing_ok=True)
         # 숫자 10자리 이하·2^31-1 이하만(문자·음수·너무 큰 수는 없는 요청과 같은 404)

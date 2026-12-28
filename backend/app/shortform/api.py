@@ -86,6 +86,7 @@ class RenderRequest(Action):
     voice_mode: Literal["upload", "ai", "none"] = "upload"
     again: bool = False  # 영상 확인에서 돌아온 뒤 바뀐 것이 없어도 다시 만든다(안 주면 예전 영상 그대로 영상 확인으로, #145)
     motion: bool | None = None  # [그림에 움직임 넣기](이슈 #128). 안 보내면 지난 선택(처음은 켬)
+    keep_voice: bool = False  # 목소리를 받은 뒤 문장이 바뀐 장면이 있어도 [그래도 만들기](#152)
 
 
 class MotionRequest(Action):
@@ -179,6 +180,8 @@ class ShortformOut(BaseModel):
     picture_look: dict  # 그림 느낌(이슈 #140): {look, suggested, why, drawn, stale, custom}(look.view)
     visual_style: str  # 한 편 공통 화풍 문구([지시문 복사]에 붙는다)
     visuals: list[SceneVisualOut]  # 장면마다 그림·영상 칸
+    voice_changed_scenes: list[int] = Field(default_factory=list)  # 목소리를 받은 뒤 문장이 바뀐 장면(#152)
+    voice_changed_scenes: list[int] = Field(default_factory=list)  # 목소리를 받은 뒤 문장이 바뀐 장면(#152)
     missing_pictures: list[int]  # 그림·영상 조각이 준비되지 않은 장면 번호
     script_blockers: list[str]  # 승인 ②를 막는 까닭
     voice_seconds: float
@@ -248,6 +251,7 @@ def shortform_out(sf: models.Shortform, user: models.User, muse_voice: dict | No
         options=_shown_options(sf), assets=[_asset_out(sf, a) for a in sf.assets],
         picture_look=look.view(sf), visual_style=assets.style_of(sf), visuals=[SceneVisualOut(**v) for v in assets.scene_visuals(sf)],
         missing_pictures=jobs.missing_pictures(sf) if sf.scenes else [],
+        voice_changed_scenes=jobs.changed_since_voice(sf),
         script_blockers=review.script_blockers(sf) if sf.status == models.SF_SCRIPT_REVIEW else [],
         voice_seconds=sf.voice_seconds, has_voice=bool(sf.voice_path), video_seconds=sf.video_seconds,
         has_video=bool(sf.video_path), description=sf.description, topic_approved_at=sf.topic_approved_at,
@@ -685,6 +689,13 @@ def request_render(shortform_id: int, data: RenderRequest, session: Session = De
             raise HTTPException(409, "뮤즈에게 목소리를 맡기거나 [목소리 없이]를 골라 주세요")
     options = dict(sf.options or {})
     options["voice"] = {**(options.get("voice") or {}), "mode": data.voice_mode}
+    changed = jobs.changed_since_voice(sf) if data.voice_mode == jobs.VOICE_UPLOAD else []
+    if changed:
+        if not data.keep_voice:  # 한 번 멈춰 묻는다
+            jobs.unlink_files(fresh)
+            raise HTTPException(409, f"목소리를 받은 뒤 문장이 바뀐 장면이 있어요: {', '.join(map(str, changed))}. "
+                                     "그대로 쓰려면 [그래도 만들기]를 눌러 주세요")
+        options["voice"][jobs.VOICE_READ] = jobs.read_texts(sf.scenes)  # 알고 정했다: 다시 묻지 않는다
     options[motion.OPTION_KEY] = motion.default_on(session, sf) if data.motion is None else data.motion
     sf.options = options
     if not data.again and undo.unchanged(sf):  # 돌아가서 바꾼 것이 없다: 목소리·움직임·영상 어느 것도 다시 만들지 않는다(#145)
@@ -756,7 +767,8 @@ def upload_voice(
     try:
         undo.keep(sf)
         old, values = _drop_voice(sf)
-        _voice_changed(sf, {**values, "mode": jobs.VOICE_UPLOAD, "source": source, "name": original})
+        _voice_changed(sf, {**values, "mode": jobs.VOICE_UPLOAD, "source": source, "name": original,
+                            jobs.VOICE_READ: jobs.read_texts(sf.scenes)})
     except BaseException:
         session.rollback()
         jobs.unlink_files([source])

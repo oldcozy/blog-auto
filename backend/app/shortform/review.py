@@ -125,6 +125,8 @@ def choose_title(sf: models.Shortform, accept: bool) -> None:
     if accept:
         sf.title = str(story["new_title"])[:100]
     sf.research = {**sf.research, "story": {**story, "new_title": ""}}
+    if accept:
+        recheck(sf)  # 예전 제목에만 있던 숫자는 이제 사실 목록으로 대조한다(#152)
 
 
 def remove_claim(sf: models.Shortform, claim_id: str) -> None:
