@@ -35,6 +35,7 @@ PRIVATE_KEYS = (REWRITE_KEY, *kept.KEYS, ID_KEY, TOPIC_KEY)  # API의 options에
 STAGES = (models.SF_SCRIPT_REVIEW, models.SF_VOICE_WAIT, models.SF_FINAL_REVIEW)
 RESEARCH_STAGES = (*STAGES, models.SF_APPROVED)  # [다시 조사하고 대본 쓰기]는 완성한 편에서도(#159)
 FINISHED = (models.SF_FINAL_REVIEW, models.SF_APPROVED)  # 완성 영상이 지금 것인 단계
+TITLE_MAX = 100
 RUNNING = (models.SF_RESEARCH_QUEUED, models.SF_RESEARCHING, models.SF_SCRIPT_QUEUED, models.SF_SCRIPTING, models.SF_CHECK_QUEUED,
            models.SF_CHECKING)
 
@@ -61,7 +62,10 @@ def _view(found: dict) -> dict:
 
 def previous_view(sf: models.Shortform) -> dict | None:
     """화면에 보일 이전 대본: 첫 장면 글, 장면 수, 바뀐 때."""
-    return _view(previous(sf)) if previous(sf) else None
+    if not previous(sf):
+        return None
+    cut = previous(sf).get("cut")  # [이 장면 빼기](#167)로 남긴 것이면 뺀 장면 번호
+    return {**_view(previous(sf)), **({"cut": cut} if cut else {})}
 
 
 def older_view(sf: models.Shortform) -> list[dict]:
@@ -97,6 +101,45 @@ def refusal(sf: models.Shortform) -> str:
     if sf.status not in STAGES:
         return f"지금 상태({states.label(sf.status)})에서는 대본을 다시 쓸 수 없어요. 끝난 뒤 눌러 주세요"
     return "" if sf.scenes else "대본이 없어요"
+
+
+# ---------- 제목 고치기(#167) ----------
+
+TITLE_STAGES = STAGES  # 대본 확인·그림과 목소리 고르기·영상 확인
+
+
+def set_title(sf: models.Shortform, title: str) -> bool:
+    """제목만 바꾼다(주제는 그대로). 아무것도 다시 만들지 않는다. 치워 둔 같은 주제의 대본도 새 제목으로: 되살리거나 돌아가기를 취소해도
+    예전 제목으로 돌아가지 않게. 바뀌었으면 True. 할 수 없는 단계면 StateError, 비었거나 길면 ValueError."""
+    if sf.status == models.SF_APPROVED:
+        raise states.StateError("완성한 편은 제목을 고칠 수 없어요")
+    if marker(sf) or sf.status not in TITLE_STAGES:
+        raise states.StateError(f"지금 상태({states.label(sf.status)})에서는 제목을 고칠 수 없어요")
+    if (sf.options or {}).get(TOPIC_KEY):
+        raise states.StateError("새 주제로 바꾸는 중이라 제목을 고칠 수 없어요")
+    title = " ".join(str(title or "").split())
+    if not title:
+        raise ValueError("제목을 적어 주세요")
+    if len(title) > TITLE_MAX:
+        raise ValueError(f"제목은 {TITLE_MAX}자까지예요(지금 {len(title)}자)")
+    old = sf.title
+    if title == old:
+        return False
+
+    def renamed(one: dict) -> dict:
+        topic = one.get("topic") or {}
+        same = topic.get("topic") == sf.topic and topic.get("title") == old
+        return {**one, "topic": {**topic, "title": title}} if same else one
+
+    for key in (PREVIOUS_KEY, kept.UNDO_KEY):
+        if found := (sf.options or {}).get(key):
+            _set(sf, key, renamed(found))
+    _set(sf, kept.OLDER_KEY, [renamed(one) for one in kept.older(sf)])
+    sf.title = title
+    story = stories.of(sf.research)
+    if story.get("new_title"):  # 예전 제목을 좁히자던 제안은 뜻이 없어진다
+        sf.research = {**sf.research, "story": {**story, "new_title": ""}}
+    return True
 
 
 # ---------- 시작·그만두기 ----------

@@ -97,7 +97,8 @@ def _new_files(session: Session, sf: models.Shortform, one: dict, found: dict) -
     뮤즈 목소리를 저절로 꽂은 것(narration.reuse)은 받은 것이 그대로 남아 있으니 세지 않는다."""
     from app.shortform import narration, rewrite
 
-    if any(str(asset.id) not in found["assets"] for asset in rewrite.uploads(sf, one)):
+    theirs = set((found.get("paths") or {}).values())  # 장면을 빼며 번호만 옮긴 줄(cut.py)은 같은 파일이다
+    if any(str(asset.id) not in found["assets"] and asset.path not in theirs for asset in rewrite.uploads(sf, one)):
         return True
     voice = one.get("voice") or {}
     mine = {*kept.voice_files(voice)}

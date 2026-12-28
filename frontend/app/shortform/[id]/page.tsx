@@ -13,6 +13,7 @@ import { usePolling } from "@/lib/poll";
 import { STEPS, isStep, secondsLabel, shortformName, stageOf, statusBadge, stepIndex, won, workingLine, type Step } from "../shortformText";
 import type { StepProps } from "./common";
 import { ScriptStep } from "./ScriptStep";
+import { TitleEdit } from "./TitleEdit";
 import { ShareStep } from "./ShareStep";
 import { StepBack, UndoBar } from "./StepBack";
 import { TopicStep } from "./TopicStep";
@@ -156,6 +157,7 @@ export default function ShortformPage() {
         {sf.cost_estimate_krw > 0 && <span>예상 {won(sf.cost_estimate_krw)}</span>}
       </div>
       <h1 style={{ margin: "0 0 8px", overflowWrap: "anywhere" }}>{shortformName(sf)}</h1>
+      <TitleEdit {...props} />
 
       <div className="tabs" role="tablist" aria-label="숏폼 만들기 단계">
         {STEPS.map((s) => (

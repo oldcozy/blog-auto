@@ -98,6 +98,8 @@ export type ShortformClaim = {
   model?: { verdict?: "match" | "mismatch" | "unknown" | string; note?: string };
   /** 대본이 쓰지 않는 사실이면 false */
   used?: boolean;
+  /** 뺀 장면에만 쓰여 장면에 안 붙은 사실(#167) */
+  detached?: boolean;
   confirmed?: boolean;
   confirmed_url?: string;
 };
@@ -431,7 +433,11 @@ export type Shortform = {
   /** [대본만 다시 쓰기] 중(#142). scenes·research는 아직 예전 대본이다 */
   rewriting?: boolean;
   /** 되돌릴 수 있는 이전 대본(첫 장면 글·장면 수·바뀐 때). 없으면 null */
-  previous_script?: { first: string; scenes: number; at: string } | null;
+  previous_script?: { first: string; scenes: number; at: string; cut?: number } | null;
+  /** 대본 확인에서 [이 장면 빼기]를 할 수 없는 장면 번호 → 까닭(#167) */
+  cut_refusals?: Record<string, string>;
+  /** 빼면 사라지는 이전 대본이 있을 때 확인 문구에 붙일 한 줄 */
+  cut_drop_note?: string;
   /** 다시 쓰는 까닭: script | research | topic(rewriting일 때만) */
   rewriting_change?: string;
   /** 올린 그림·조각이나 목소리가 들어 있어 남겨 둔 더 예전 대본들. 지우기는 사람만(#145) */
@@ -529,6 +535,8 @@ export const shortformApi = {
   removeClaim: (sf: Shortform, claimId: string) =>
     request<Shortform>(`/shortforms/${sf.id}/claims/${encodeURIComponent(claimId)}/remove`, json("POST", base(sf))),
   /** [다시 확인]: 코드 대조·색만 다시(0원) */
+  cutScene: (sf: Shortform, n: number) => request<Shortform>(`/shortforms/${sf.id}/scenes/${n}/cut`, json("POST", base(sf))),
+  editTitle: (sf: Shortform, title: string) => request<Shortform>(`/shortforms/${sf.id}/title`, json("POST", { ...base(sf), title })),
   recheck: (sf: Shortform) => request<Shortform>(`/shortforms/${sf.id}/recheck`, json("POST", base(sf))),
   /** [영상 만들기]. motion은 "그림에 움직임 넣기"(이슈 #128) */
   /** again: 돌아가서 바꾼 것이 없어도 다시 만든다(안 주면 예전 영상 그대로 영상 확인으로) */

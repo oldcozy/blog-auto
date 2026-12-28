@@ -317,7 +317,7 @@ def _use(session: Session, sf: models.Shortform, asset: models.ShortformAsset, d
         if data.draw.reveal:  # 뒤 그림은 앞 그림을 고쳐 만든다: 이미 만들었으면 새 앞 그림으로 다시
             after = jobs.live_afters(sf).get(asset.scene_no)
             if after is not None and after.status != models.SF_ASSET_QUEUED:
-                jobs.files_after_commit(session, stale=jobs.drop_after(sf, asset.scene_no))
+                jobs.files_after_commit(session, stale=kept.unused(sf, jobs.drop_after(sf, asset.scene_no)))
             jobs.plan_afters(session, sf)
     asset.cost_usd = spent
     look.drew(sf, _picture_of(sf, asset), data.draw.look, bool(data.draw.style))

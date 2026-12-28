@@ -174,8 +174,45 @@ function IssueCard({ issue, editable, busy, onConfirm }: {
   );
 }
 
-function SceneText({ sf, scene, editable, busy, run }: { sf: Shortform; scene: ShortformScene; editable: boolean; busy: boolean; run: StepProps["run"] }) {
-  const [editing, setEditing] = useState(false);
+/** [이 장면 빼기](#167): 한 번 묻고, 얼마나 짧아지는지 보여 준다. */
+function CutButton({ sf, scene, label, busy, run, onCut }: {
+  sf: Shortform;
+  scene: ShortformScene;
+  label: string;
+  busy: boolean;
+  run: StepProps["run"];
+  onCut: () => void; // 번호가 당겨지므로 열어 둔 문장 고치기를 닫는다
+}) {
+  const total = sf.scenes.reduce((sum, s) => sum + (s.seconds ?? 0), 0);
+  const gone = scene.seconds ?? 0;
+  return (
+    <ConfirmButton
+      label={label}
+      tone="cancel"
+      confirmLabel="빼기"
+      what={`장면 ${scene.n}을 빼면 예상 길이가 ${secondsLabel(gone)} 줄어요(${secondsLabel(total)} → ${secondsLabel(total - gone)}). 뒤 장면 번호는 당겨지고 그림은 장면을 따라가요.${
+        sf.has_voice ? " 목소리는 빠진 문장까지 읽은 것이라 빼 두고, 다시 받아야 해요." : ""
+      } 조사·대본은 다시 하지 않아요(0원). 승인하기 전에는 [뺀 장면 되살리기]로 돌아올 수 있어요.${sf.cut_drop_note ? ` ${sf.cut_drop_note}` : ""}`}
+      disabled={busy}
+      onConfirm={() => {
+        onCut();
+        return run(() => shortformApi.cutScene(sf, scene.n));
+      }}
+    />
+  );
+}
+
+function SceneText({ sf, scene, editable, cuttable, editing, setEditing, onCut, busy, run }: {
+  sf: Shortform;
+  scene: ShortformScene;
+  editable: boolean;
+  cuttable: boolean;
+  editing: boolean;
+  setEditing: (editing: boolean) => void;
+  onCut: () => void;
+  busy: boolean;
+  run: StepProps["run"];
+}) {
   const [text, setText] = useState(scene.text);
   const length = visibleLength(text);
   const over = length > SHORTFORM_LIMITS.textMax;
@@ -196,6 +233,14 @@ function SceneText({ sf, scene, editable, busy, run }: { sf: Shortform; scene: S
             >
               문장 고치기
             </Button>
+            {cuttable &&
+              (sf.cut_refusals?.[scene.n] ? (
+                <span className="muted small" style={{ alignSelf: "center", flex: "1 1 140px" }}>
+                  {sf.cut_refusals[scene.n]}
+                </span>
+              ) : (
+                <CutButton sf={sf} scene={scene} label="이 장면 빼기" busy={busy} run={run} onCut={onCut} />
+              ))}
           </div>
         )}
       </>
@@ -243,6 +288,7 @@ export function ScriptStep({ sf, canEdit, busy, run }: StepProps) {
   const reviewing = sf.status === "script_review";
   // "승인하면 목소리도 바로 맡기기"(#122): 건드리지 않았으면 지난 선택을 따른다
   const [voicePick, setVoicePick] = useState<boolean | null>(null);
+  const [editingScene, setEditingScene] = useState<number | null>(null);
   const reuse = sf.narration?.reuse ?? "";
   const coming = reuse === "coming"; // 뮤즈가 이미 이 대본을 읽고 있다: 두 번 맡기지 않는다(#136)
   const haveVoice = reuse === "in_use" || reuse === "received";
@@ -253,13 +299,20 @@ export function ScriptStep({ sf, canEdit, busy, run }: StepProps) {
   const counts = colorCounts(claims);
   const total = sf.scenes.reduce((sum, s) => sum + (s.seconds ?? 0), 0);
   const linked = new Set(sf.scenes.flatMap((s) => s.claim_ids ?? []));
-  const loose = claims.filter((c) => !linked.has(c.id) && (c.used !== false || c.color === "red"));
+  const loose = claims.filter((c) => !linked.has(c.id) && (c.used !== false || c.color === "red" || c.detached));
   const looseIssues = issues.filter((i) => !sf.scenes.some((s) => s.n === i.scene));
   const story = sf.research.story ?? {};
   const dropped = (story.drop ?? []).filter((d) => byId.has(d.id) && !linked.has(d.id));
   const confirm = (id: string, checked: boolean, url: string) => run(() => shortformApi.confirm(sf, id, checked, url));
 
   const removeClaim = (id: string) => run(() => shortformApi.removeClaim(sf, id));
+
+  // 검토가 "넘기고 싶은 장면"이라고 한 줄 옆에 바로 빼기(#167). 뺄 수 없는 장면이면 문장 고치기로
+  const skips = new Map((story.review?.items ?? []).filter((i) => i.kind === "skip").map((i) => [i.text, i.scenes]));
+  const openEditor = (n: number) => {
+    setEditingScene(n);
+    document.getElementById(`scene-row-${n}`)?.scrollIntoView({ block: "center" });
+  };
 
   if (!sf.scenes.length) {
     return (
@@ -309,9 +362,41 @@ export function ScriptStep({ sf, canEdit, busy, run }: StepProps) {
             <p style={{ margin: "0 0 4px", fontWeight: 800 }}>읽어 보고 고치면 좋은 곳(승인은 할 수 있어요)</p>
             <ul style={{ margin: 0, paddingLeft: 18 }}>
               {story.warnings.map((warning) => (
-                <li key={warning}>{warning}</li>
+                <li key={warning}>
+                  {warning}
+                  {confirmable && skips.has(warning) && (
+                    <div className="actions" style={{ margin: "6px 0 8px" }}>
+                      {sf.scenes
+                        .filter((scene) => skips.get(warning)?.includes(scene.n))
+                        .map((scene) =>
+                          sf.cut_refusals?.[scene.n] ? (
+                            <Button key={scene.text} small grow={false} disabled={busy} onClick={() => openEditor(scene.n)}>
+                              장면 {scene.n} 문장 고치기
+                            </Button>
+                          ) : (
+                            <CutButton key={scene.text} sf={sf} scene={scene} label={`장면 ${scene.n} 빼기`} busy={busy} run={run} onCut={() => setEditingScene(null)} />
+                          ),
+                        )}
+                    </div>
+                  )}
+                </li>
               ))}
             </ul>
+          </div>
+        )}
+        {confirmable && sf.previous_script?.cut && (
+          <div className="notice" role="status">
+            <p style={{ margin: 0 }}>장면을 하나 뺐어요. 승인하기 전에는 빼기 전 대본으로 되살릴 수 있어요.</p>
+            <div className="actions">
+              <ConfirmButton
+                label="뺀 장면 되살리기"
+                tone="cancel"
+                confirmLabel="되살리기"
+                what="빼기 바로 전 대본·그림·목소리로 돌아가요. 그 뒤에 고친 것은 이전 대본으로 남아요."
+                disabled={busy}
+                onConfirm={() => run(() => shortformApi.previousScript(sf))}
+              />
+            </div>
           </div>
         )}
         <ol className={css.sceneList}>
@@ -319,7 +404,7 @@ export function ScriptStep({ sf, canEdit, busy, run }: StepProps) {
             const facts = (scene.claim_ids ?? []).map((id) => byId.get(id)).filter((c): c is ShortformClaim => Boolean(c));
             const sceneIssues = issues.filter((i) => i.scene === scene.n);
             return (
-              <li key={scene.n} className={css.sceneRow}>
+              <li key={scene.n} id={`scene-row-${scene.n}`} className={css.sceneRow}>
                 <div>
                   <div className={css.sceneHead}>
                     <strong>장면 {scene.n}</strong>
@@ -327,7 +412,18 @@ export function ScriptStep({ sf, canEdit, busy, run }: StepProps) {
                     {scene.seconds ? <span>{secondsLabel(scene.seconds)}</span> : null}
                     {shotLabel(scene.visual?.shot) && <span title={scene.visual?.setting || undefined}>{shotLabel(scene.visual?.shot)}</span>}
                   </div>
-                  <SceneText key={scene.text} sf={sf} scene={scene} editable={editableText} busy={busy} run={run} />
+                  <SceneText
+                    key={scene.text}
+                    sf={sf}
+                    scene={scene}
+                    editable={editableText}
+                    cuttable={confirmable}
+                    editing={editingScene === scene.n}
+                    setEditing={(on) => setEditingScene(on ? scene.n : null)}
+                    onCut={() => setEditingScene(null)}
+                    busy={busy}
+                    run={run}
+                  />
                   {scene.visual?.change && <p className="muted small" style={{ margin: "6px 0 0" }}>화면: {scene.visual.change}</p>}
                   <AccentPicker sf={sf} scene={scene} editable={confirmable} busy={busy} run={run} />
                 </div>
