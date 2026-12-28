@@ -1,0 +1,77 @@
+{
+ "note": "목걸이 인식표가 금속 그릇에 부딪히는 소리에 깜짝 놀란다",
+ "seconds": 4,
+ "scene": {
+  "version": 1,
+  "set": {
+   "kind": "room",
+   "time": "day",
+   "tone": "warm"
+  },
+  "things": [
+   {
+    "id": "bowl",
+    "kind": "bowl",
+    "at": "center",
+    "color": "silver",
+    "fill": "kibble"
+   }
+  ],
+  "cast": [
+   {
+    "id": "dog",
+    "at": {
+     "by": "bowl"
+    },
+    "face": "bowl",
+    "kind": "dog",
+    "color": "orange",
+    "ears": "floppy",
+    "collar": "red"
+   }
+  ],
+  "acts": [
+   {
+    "who": "dog",
+    "do": "eat",
+    "what": "bowl",
+    "start": 0,
+    "end": 0.42
+   },
+   {
+    "who": "dog",
+    "do": "surprise",
+    "start": 0.42,
+    "end": 0.8
+   },
+   {
+    "who": "dog",
+    "do": "look",
+    "to": "bowl",
+    "start": 0.5
+   },
+   {
+    "who": "dog",
+    "do": "look",
+    "to": "camera",
+    "start": 0.72
+   },
+   {
+    "who": "dog",
+    "do": "tilt",
+    "start": 0.76,
+    "end": 1
+   }
+  ],
+  "camera": [
+   {
+    "look": [
+     "dog",
+     "bowl"
+    ],
+    "size": "face",
+    "move": "in"
+   }
+  ]
+ }
+}

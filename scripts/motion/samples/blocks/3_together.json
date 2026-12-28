@@ -1,0 +1,142 @@
+{
+ "note": "가족 곁에서 마음 놓고 밥을 먹는다",
+ "seconds": 5,
+ "scene": {
+  "version": 1,
+  "set": {
+   "kind": "room",
+   "time": "day",
+   "tone": "warm"
+  },
+  "things": [
+   {
+    "id": "bowl",
+    "kind": "bowl",
+    "at": [
+     -0.25,
+     0.2
+    ],
+    "color": "silver",
+    "fill": "kibble"
+   }
+  ],
+  "cast": [
+   {
+    "id": "dog",
+    "at": {
+     "by": "bowl",
+     "side": "left"
+    },
+    "face": "bowl",
+    "kind": "dog",
+    "color": "orange",
+    "ears": "floppy",
+    "collar": "red"
+   },
+   {
+    "id": "mom",
+    "kind": "adult",
+    "at": [
+     0.6,
+     -0.25
+    ],
+    "face": "dog",
+    "pose": "sit",
+    "top": "yellow",
+    "hair": "long"
+   },
+   {
+    "id": "kid",
+    "kind": "child",
+    "at": [
+     -0.05,
+     -0.6
+    ],
+    "face": "dog",
+    "pose": "sit",
+    "top": "mint",
+    "hair": "tails"
+   }
+  ],
+  "acts": [
+   {
+    "who": "dog",
+    "do": "eat",
+    "what": "bowl",
+    "start": 0,
+    "end": 0.72
+   },
+   {
+    "who": "dog",
+    "do": "wag",
+    "start": 0
+   },
+   {
+    "who": "dog",
+    "do": "look",
+    "to": "mom",
+    "start": 0.74
+   },
+   {
+    "who": "dog",
+    "do": "joy",
+    "start": 0.8
+   },
+   {
+    "who": "mom",
+    "do": "look",
+    "to": "dog",
+    "start": 0
+   },
+   {
+    "who": "kid",
+    "do": "look",
+    "to": "dog",
+    "start": 0
+   },
+   {
+    "who": "kid",
+    "do": "joy",
+    "start": 0.2,
+    "end": 0.6
+   },
+   {
+    "who": "mom",
+    "do": "nod",
+    "start": 0.35,
+    "end": 0.6
+   },
+   {
+    "who": "kid",
+    "do": "look",
+    "to": "mom",
+    "start": 0.6,
+    "end": 0.8
+   },
+   {
+    "who": "mom",
+    "do": "joy",
+    "start": 0.78
+   }
+  ],
+  "camera": [
+   {
+    "look": [
+     "dog",
+     "mom",
+     "kid"
+    ],
+    "size": "all",
+    "move": "in"
+   },
+   {
+    "start": 0.62,
+    "look": [
+     "dog",
+     "mom"
+    ],
+    "size": "knee"
+   }
+  ]
+ }
+}

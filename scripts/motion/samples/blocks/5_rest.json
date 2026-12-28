@@ -1,0 +1,120 @@
+{
+ "note": "소파 옆, 가족 바로 곁에 와서 엎드린다",
+ "seconds": 6,
+ "scene": {
+  "version": 1,
+  "set": {
+   "kind": "room",
+   "time": "evening",
+   "tone": "warm"
+  },
+  "things": [
+   {
+    "id": "sofa",
+    "kind": "sofa",
+    "at": [
+     0.5,
+     -1.0
+    ],
+    "face": "front",
+    "color": "teal"
+   }
+  ],
+  "cast": [
+   {
+    "id": "mom",
+    "kind": "adult",
+    "at": [
+     0.45,
+     -0.05
+    ],
+    "face": "front",
+    "pose": "sit",
+    "top": "yellow",
+    "hair": "long"
+   },
+   {
+    "id": "dog",
+    "at": [
+     -1.3,
+     0.5
+    ],
+    "face": "mom",
+    "kind": "dog",
+    "color": "orange",
+    "ears": "floppy",
+    "collar": "red"
+   }
+  ],
+  "acts": [
+   {
+    "who": "dog",
+    "do": "walk",
+    "to": {
+     "by": "mom",
+     "side": "left",
+     "gap": 0.02
+    },
+    "face": "front",
+    "start": 0,
+    "end": 0.36
+   },
+   {
+    "who": "dog",
+    "do": "lie",
+    "start": 0.38,
+    "end": 0.56
+   },
+   {
+    "who": "dog",
+    "do": "look",
+    "to": "mom",
+    "start": 0.4
+   },
+   {
+    "who": "dog",
+    "do": "sleep",
+    "start": 0.78,
+    "end": 0.95
+   },
+   {
+    "who": "mom",
+    "do": "look",
+    "to": "dog",
+    "start": 0
+   },
+   {
+    "who": "mom",
+    "do": "pet",
+    "to": "dog",
+    "start": 0.52,
+    "end": 1
+   },
+   {
+    "who": "dog",
+    "do": "wag",
+    "start": 0,
+    "end": 0.7
+   }
+  ],
+  "camera": [
+   {
+    "look": [
+     "dog",
+     "mom"
+    ],
+    "size": "all",
+    "move": "in"
+   },
+   {
+    "start": 0.5,
+    "look": [
+     "dog",
+     "mom"
+    ],
+    "size": "knee",
+    "move": "in"
+   }
+  ]
+ }
+}

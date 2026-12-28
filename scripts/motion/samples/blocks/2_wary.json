@@ -1,0 +1,129 @@
+{
+ "note": "개 두 마리가 밥그릇 하나를 두고 서로 눈치를 본다",
+ "seconds": 5,
+ "scene": {
+  "version": 1,
+  "set": {
+   "kind": "room",
+   "time": "day",
+   "tone": "warm"
+  },
+  "things": [
+   {
+    "id": "bowl",
+    "kind": "bowl",
+    "at": "center",
+    "color": "silver",
+    "fill": "kibble"
+   }
+  ],
+  "cast": [
+   {
+    "id": "dog",
+    "at": {
+     "by": "bowl",
+     "side": "left",
+     "gap": 0.12
+    },
+    "face": "bowl",
+    "kind": "dog",
+    "color": "orange",
+    "ears": "floppy",
+    "collar": "red"
+   },
+   {
+    "id": "white",
+    "kind": "dog",
+    "at": {
+     "by": "bowl",
+     "side": "right",
+     "gap": 0.12
+    },
+    "face": "bowl",
+    "color": "white",
+    "belly": "white",
+    "pattern": "patch",
+    "ears": "pointed",
+    "collar": "blue",
+    "size": 0.92
+   }
+  ],
+  "acts": [
+   {
+    "who": "dog",
+    "do": "look",
+    "to": "white",
+    "start": 0
+   },
+   {
+    "who": "white",
+    "do": "look",
+    "to": "bowl",
+    "start": 0
+   },
+   {
+    "who": "dog",
+    "do": "wary",
+    "start": 0.05,
+    "end": 1
+   },
+   {
+    "who": "dog",
+    "do": "look",
+    "to": "bowl",
+    "start": 0.24
+   },
+   {
+    "who": "white",
+    "do": "look",
+    "to": "dog",
+    "start": 0.26
+   },
+   {
+    "who": "white",
+    "do": "wary",
+    "start": 0.3,
+    "end": 1
+   },
+   {
+    "who": "dog",
+    "do": "look",
+    "to": "white",
+    "start": 0.56
+   },
+   {
+    "who": "white",
+    "do": "look",
+    "to": "bowl",
+    "start": 0.66
+   },
+   {
+    "who": "white",
+    "do": "look",
+    "to": "dog",
+    "start": 0.82
+   }
+  ],
+  "camera": [
+   {
+    "look": [
+     "dog",
+     "white",
+     "bowl"
+    ],
+    "size": "all",
+    "move": "in"
+   },
+   {
+    "start": 0.5,
+    "look": "dog",
+    "size": "face"
+   },
+   {
+    "start": 0.74,
+    "look": "white",
+    "size": "face"
+   }
+  ]
+ }
+}
