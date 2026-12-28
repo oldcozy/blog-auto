@@ -481,3 +481,17 @@ def test_taken_request_is_refused_once_the_script_changed(waiting):
     audio, _ = recording(SPOKEN)
     assert upload(token, item["id"], audio).status_code == 404
     assert not sf_row(sf_id).voice_path
+
+
+def test_previous_script_saved_before_the_newer_columns_still_comes_back(done):
+    """#152: #142 때 치워 둔 것에는 파일 자리·표시·그림 느낌·주제 칸이 없다."""
+    client, _, sf_id, _ = done
+    before, pictures = snap(sf_id), live(sf_id)
+    post(client, sf_id, "rewrite")
+    script_done(sf_id)
+    options = sf_row(sf_id).options
+    old = {key: value for key, value in options[rewrite.PREVIOUS_KEY].items() if key not in ("paths", "meta", "look", "topic", "id")}
+    set_sf(sf_id, options={**options, rewrite.PREVIOUS_KEY: old})
+    out = post(client, sf_id, "previous-script")
+    assert out["status"] == REVIEW and out["scenes"][0]["text"] == before["scenes"][0]["text"]
+    assert live(sf_id) == pictures and sf_row(sf_id).voice_path == before["voice"] and exists(before["voice"])

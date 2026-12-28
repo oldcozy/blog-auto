@@ -133,8 +133,11 @@ def resume(session: Session, sf: models.Shortform) -> list[str]:
 
 
 def put_back(session: Session, sf: models.Shortform) -> list[str]:
-    """남겨 둔 모습으로(AI가 고친 영상이 나아지지 않았을 때, self_fix). 그사이 사람이 바꾼 것은 없다."""
-    return _restore(session, sf, kept.undo(sf))
+    """남겨 둔 모습으로(AI가 고친 영상이 나아지지 않았을 때, self_fix). 그림 느낌만은 견주는 사이에 사람이 바꿀 수 있어 지금 것을 둔다."""
+    now = (sf.options or {}).get("picture_look")
+    stale = _restore(session, sf, kept.undo(sf))
+    kept.put(sf, "picture_look", now)
+    return stale
 
 
 def _restore(session: Session, sf: models.Shortform, found: dict) -> list[str]:

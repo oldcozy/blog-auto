@@ -82,6 +82,8 @@ def _choose(session: Session, sf: models.Shortform, scenes: list[dict]) -> list[
         row = rows.get(n)
         if (reason and reason != redraws.REVEALED) or (row is not None and row.status == models.MOTION_OFF):
             continue
+        if scene.get("by") == MOTION and not moving:
+            continue  # 그림은 맞고 움직임만 문제인데 움직임을 끈 편이다: 다시 그려도 움직이지 않는다(#152)
         if scene.get("by") == MOTION and row is not None:
             chosen.append({**scene, "how": MOTION})
         elif not redraws.refusal(session, sf, n, redraws.FINAL):
