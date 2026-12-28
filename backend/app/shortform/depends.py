@@ -42,7 +42,7 @@ CHANGES = {
     "none": Change("보기만 하고 돌아오기", STAGE_VISUAL, video=NOTHING),
     "text": Change("문장 고치기", STAGE_SCRIPT, script=SCENE, voice=ALL, motion=SOME),
     "script": Change("대본만 다시 쓰기", STAGE_SCRIPT, script=ALL, voice=ALL, pictures=SOME, motion=SOME),
-    "research": Change("다시 조사", STAGE_SCRIPT, research=ALL, script=ALL, voice=ALL, pictures=SOME, motion=SOME, same_words=True),
+    "research": Change("다시 조사하고 대본 쓰기", STAGE_SCRIPT, research=ALL, script=ALL, voice=ALL, pictures=SOME, motion=SOME, same_words=True),
     "topic": Change("다른 주제로", STAGE_SCRIPT, research=ALL, script=ALL, voice=ALL, pictures=SOME, motion=SOME, same_words=True),
     "picture": Change("그림 바꾸기", STAGE_VISUAL, pictures=SCENE, motion=SCENE),
     "look": Change("그림 느낌 바꾸기", STAGE_VISUAL, pictures=AI, motion=AI),

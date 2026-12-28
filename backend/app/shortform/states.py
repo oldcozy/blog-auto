@@ -6,6 +6,7 @@
 - 사람 단계에 들어가면 그 단계와 그 뒤의 승인을 지운다(대본을 다시 보게 되면 ②가 풀리고, 그림·목소리로 돌아가면 ③이 풀린다).
 - 그만두기(cancelled)는 approved와 cancelled 밖 어디서든. 다시 열지 않는다.
 - [되돌리기](API /back, back())는 완성(approved)·그만둔 편에서 할 수 없다(409, #84). 그림·목소리를 바꾸는 것(#75·#80)과 같은 정책.
+  하나만 다르다(#159): [다시 조사하고 대본 쓰기]는 완성한 편에서도 되고, 새 대본이 될 때까지 완성 그대로다(rewrite.start_research).
 - 주제는 사용자가 떠오른 것마다 한 줄로 넣는 것이 기본 길이다(12-21 사용자 결정): 만들면서 [시작] = 승인 ① → 바로 research_queued.
   AI 주제 후보(topic_queued → topic_working → topic_wait)는 고를 수 있는 길이고, 후보를 기다리는 중에도 직접 쓴 주제로 시작할 수 있다.
 """
@@ -64,13 +65,15 @@ FORWARD: dict[str, tuple[str, ...]] = {
     S.SF_SCRIPT_REVIEW: (S.SF_ASSETS_QUEUED, S.SF_RESEARCH_QUEUED, S.SF_SCRIPT_QUEUED),  # 승인 ② / 다시 조사 / 대본만 다시 쓰기(#142)
     S.SF_ASSETS_QUEUED: (S.SF_ASSETS_WORKING,),
     S.SF_ASSETS_WORKING: (S.SF_ASSETS_QUEUED, S.SF_VOICE_WAIT),
-    S.SF_VOICE_WAIT: (S.SF_VOICE_QUEUED, S.SF_ASSETS_QUEUED, S.SF_SCRIPT_QUEUED),  # [영상 만들기] / 다시 그리기(이슈 #3) / 대본만 다시 쓰기
+    # [영상 만들기] / 다시 그리기(이슈 #3) / 대본만 다시 쓰기 / 다시 조사하고 대본 쓰기(#159)
+    S.SF_VOICE_WAIT: (S.SF_VOICE_QUEUED, S.SF_ASSETS_QUEUED, S.SF_SCRIPT_QUEUED, S.SF_RESEARCH_QUEUED),
     S.SF_VOICE_QUEUED: (S.SF_VOICE_WORKING,),
     S.SF_VOICE_WORKING: (S.SF_RENDER_QUEUED, S.SF_VOICE_QUEUED),
     S.SF_RENDER_QUEUED: (S.SF_RENDERING,),
     S.SF_RENDERING: (S.SF_FINAL_REVIEW, S.SF_RENDER_QUEUED),
-    S.SF_FINAL_REVIEW: (S.SF_APPROVED, S.SF_RENDER_QUEUED, S.SF_SCRIPT_QUEUED),  # 승인 ③ / [움직임 다시]·[움직임 빼기](목소리는 그대로, 이슈 #128) / 대본만 다시 쓰기
-    S.SF_APPROVED: (),
+    # 승인 ③ / [움직임 다시]·[움직임 빼기](목소리는 그대로, 이슈 #128) / 대본만 다시 쓰기 / 다시 조사하고 대본 쓰기
+    S.SF_FINAL_REVIEW: (S.SF_APPROVED, S.SF_RENDER_QUEUED, S.SF_SCRIPT_QUEUED, S.SF_RESEARCH_QUEUED),
+    S.SF_APPROVED: (S.SF_RESEARCH_QUEUED,),  # 완성한 편을 다시 여는 길은 다시 조사하고 대본 쓰기 하나(#159, 새 대본이 될 때까지 승인도 그대로)
     S.SF_CANCELLED: (),
 }
 _ORDER = {status: index for index, status in enumerate(S.SF_STATUSES) if status != S.SF_CANCELLED}
@@ -161,9 +164,9 @@ def gate_reason(sf: models.Shortform, new: str) -> str:
 
 
 def restore(sf: models.Shortform, to: str) -> None:
-    """[대본만 다시 쓰기](#142)가 실패했거나 그만둠: 시작한 사람 단계로 승인까지 그대로 돌아간다(예전 대본·그림·목소리·영상이 그대로 있다).
+    """[대본만 다시 쓰기](#142)·[다시 조사]가 실패했거나 그만둠: 시작한 사람 단계(완성한 편이면 완성, #159)로 승인까지 그대로 돌아간다(예전 대본·그림·목소리·영상이 그대로 있다).
     FAIL_BACK대로 주제로 가면 멀쩡한 것을 두고 조사부터 다시 해야 한다. 보통 앞으로 가는 길이 아니라 FORWARD에 넣지 않는다."""
-    if to not in HUMAN or not sf.scenes or gate_reason(sf, to):
+    if to not in (*HUMAN, S.SF_APPROVED) or not sf.scenes or gate_reason(sf, to):
         to = S.SF_SCRIPT_REVIEW if sf.scenes else S.SF_TOPIC_WAIT  # 여기까지 오지 않는다(시작할 때 승인·대본을 봤다)
     sf.status = to
 

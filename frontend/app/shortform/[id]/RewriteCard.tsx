@@ -9,7 +9,7 @@ import { SHORTFORM_LIMITS, shortformApi, type Shortform } from "@/lib/api";
 import css from "../shortform.module.css";
 import { plainText, visibleLength } from "../shortformText";
 import type { StepProps } from "./common";
-import { ChangeLines } from "./StepBack";
+import { ChangeLines, changeLine } from "./StepBack";
 
 /** 띄어쓰기와 끝의 마침표만 다르면 같은 첫마디(서버 ai/story._same과 같다). */
 const same = (a: string, b: string) => {
@@ -19,16 +19,20 @@ const same = (a: string, b: string) => {
 
 /** 대본을 다시 쓰거나 되돌릴 수 있는 단계(서버 shortform/rewrite.STAGES와 같다). */
 const STAGES: Shortform["status"][] = ["script_review", "voice_wait", "final_review"];
+/** 다시 조사하고 대본을 쓸 수 있는 단계(서버 rewrite.RESEARCH_STAGES): 완성한 편에서도(#159). */
+const RESEARCH_STAGES: Shortform["status"][] = [...STAGES, "approved"];
 
 /**
  * [대본만 다시 쓰기](이슈 #142): 찾아 둔 사실은 그대로 두고 대본과 사실 확인만 다시 한다. 첫마디 후보를 고르거나 직접 적으면 그
  * 첫마디로, 그냥 누르면 새 후보부터. 어느 쪽이든 누르면 무엇이 바뀌는지 먼저 보여 주고 한 번 더 눌러야 시작한다.
+ * [다시 조사하고 대본 쓰기]는 조사부터 한 번에 하고, "꼭 넣을 이야기"는 두 단추에 같이 들어간다(#159).
  * 바꾸기 전 대본은 하나 남아 [이전 대본으로 되돌리기]로 맞바꿀 수 있고, 올린 그림·목소리가 든 더 예전 대본은 사람이 지울 때까지 남는다(#145).
  */
 export function RewriteCard({ sf, canEdit, busy, run }: Pick<StepProps, "sf" | "canEdit" | "busy" | "run">) {
   // null: 닫힘, "": 새 첫마디부터, 그 밖: 고른 첫마디
   const [picked, setPicked] = useState<string | null>(null);
   const [own, setOwn] = useState("");
+  const [wish, setWish] = useState(sf.options.wish ?? "");
   const hooks = sf.research.story?.hooks ?? [];
   const editable = canEdit && STAGES.includes(sf.status) && (sf.research.claims ?? []).length > 0;
   const fixedOpening = Boolean(sf.options.opening);
@@ -47,7 +51,8 @@ export function RewriteCard({ sf, canEdit, busy, run }: Pick<StepProps, "sf" | "
       </section>
     );
   }
-  if (!editable && !hooks.length) return null;
+  const researchable = canEdit && RESEARCH_STAGES.includes(sf.status) && sf.scenes.length > 0;
+  if (!editable && !researchable && !hooks.length) return null;
   const older = sf.older_scripts ?? [];
 
   // 첫 문장을 두 그림으로 나눈 대본은 장면 1·2를 이은 말이 첫마디다
@@ -60,7 +65,9 @@ export function RewriteCard({ sf, canEdit, busy, run }: Pick<StepProps, "sf" | "
       <h2 id="rewrite-heading">{hooks.length ? "첫마디" : "대본 다시 쓰기"}</h2>
       <p className="card-sub">
         {!editable
-          ? "AI가 낸 첫마디 후보예요."
+          ? hooks.length
+            ? "AI가 낸 첫마디 후보예요."
+            : "조사부터 다시 해서 대본을 새로 쓸 수 있어요."
           : hooks.length && !fixedOpening
             ? "다른 첫마디를 고르면 대본을 처음부터 다시 써요. 누르면 먼저 한 번 물어봐요."
             : "찾아 둔 사실은 그대로 두고 대본만 새로 써요."}
@@ -110,6 +117,23 @@ export function RewriteCard({ sf, canEdit, busy, run }: Pick<StepProps, "sf" | "
           </div>
         </details>
       )}
+      {researchable && (
+        <div style={{ marginTop: 12 }}>
+          <label htmlFor="wish">꼭 넣을 이야기(선택)</label>
+          <textarea
+            id="wish"
+            rows={2}
+            maxLength={SHORTFORM_LIMITS.wishMax}
+            value={wish}
+            placeholder="예: 요즘 투명·하늘색 병 이야기를 끝에 넣어 줘"
+            aria-describedby="wish-hint"
+            onChange={(e) => setWish(e.target.value)}
+          />
+          <p className="hint" id="wish-hint" style={{ margin: "4px 0 0" }}>
+            아래 단추를 누를 때 같이 들어가요. 새로 찾아봐야 하는 이야기면 [다시 조사하고 대본 쓰기]를 눌러 주세요.
+          </p>
+        </div>
+      )}
       {editable && picked !== null && (
         <div className="confirm neutral" role="alertdialog" aria-label="대본만 다시 쓰기" style={{ marginTop: 12 }}>
           <p style={{ fontWeight: 800 }}>{picked ? `“${picked}”` : "새 첫마디로 대본을 다시 써요"}</p>
@@ -123,7 +147,7 @@ export function RewriteCard({ sf, canEdit, busy, run }: Pick<StepProps, "sf" | "
               small
               disabled={busy}
               onClick={async () => {
-                if (await run(() => shortformApi.rewrite(sf, picked))) {
+                if (await run(() => shortformApi.rewrite(sf, picked, wish.trim()))) {
                   setPicked(null);
                   setOwn("");
                 }
@@ -137,12 +161,23 @@ export function RewriteCard({ sf, canEdit, busy, run }: Pick<StepProps, "sf" | "
           </div>
         </div>
       )}
-      {editable && picked === null && (
+      {researchable && picked === null && (
         <div className="actions" style={{ marginTop: 12 }}>
-          <Button small disabled={busy} onClick={() => setPicked("")}>
-            대본만 다시 쓰기
-          </Button>
-          {sf.previous_script && (
+          {editable && (
+            <Button small disabled={busy} onClick={() => setPicked("")}>
+              대본만 다시 쓰기
+            </Button>
+          )}
+          <ConfirmButton
+            label="다시 조사하고 대본 쓰기"
+            tone="cancel"
+            what={`조사부터 다시 해서 대본을 새로 써요(0원, 몇 분 걸려요). ${changeLine(sf, "research")} 지금 대본은 이전 대본으로 남아서 되돌릴 수 있어요.${
+              sf.has_video ? " 지금 영상은 새 영상이 다 만들어질 때까지 남아 있어요." : ""
+            }${sf.status === "approved" ? " 새 대본이 나오면 최종 승인을 다시 해야 해요." : ""}`}
+            disabled={busy}
+            onConfirm={() => run(() => shortformApi.research(sf, wish.trim()))}
+          />
+          {editable && sf.previous_script && (
             <ConfirmButton
               label="이전 대본으로 되돌리기"
               tone="cancel"
@@ -153,7 +188,7 @@ export function RewriteCard({ sf, canEdit, busy, run }: Pick<StepProps, "sf" | "
           )}
         </div>
       )}
-      {editable && picked === null && older.length > 0 && (
+      {researchable && picked === null && older.length > 0 && (
         <details className="fold">
           <summary>더 예전 대본 {older.length}개</summary>
           <p className="card-sub">올린 그림이나 목소리가 들어 있어 남겨 뒀어요. 직접 지울 때까지 그대로 있어요.</p>
@@ -165,13 +200,15 @@ export function RewriteCard({ sf, canEdit, busy, run }: Pick<StepProps, "sf" | "
                   {[one.topic, `장면 ${one.scenes}개`, one.uploads ? `올린 그림·조각 ${one.uploads}개` : "", one.voice ? "목소리 있음" : ""].filter(Boolean).join(", ")}
                 </p>
                 <div className={css.motionPicks}>
-                  <ConfirmButton
-                    label="이 대본으로 되돌리기"
-                    tone="cancel"
-                    what="지금 대본과 맞바꿔요. 그때 쓰던 그림과 목소리도 돌아와요. 대본 승인을 다시 해야 해요."
-                    disabled={busy}
-                    onConfirm={() => run(() => shortformApi.previousScript(sf, one.key))}
-                  />
+                  {editable && (
+                    <ConfirmButton
+                      label="이 대본으로 되돌리기"
+                      tone="cancel"
+                      what="지금 대본과 맞바꿔요. 그때 쓰던 그림과 목소리도 돌아와요. 대본 승인을 다시 해야 해요."
+                      disabled={busy}
+                      onConfirm={() => run(() => shortformApi.previousScript(sf, one.key))}
+                    />
+                  )}
                   <ConfirmButton
                     label="지우기"
                     what="이 대본과 여기에만 쓴 그림·영상 조각·목소리를 지워요. 다른 대본이 같이 쓰는 파일은 남아요."

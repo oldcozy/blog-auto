@@ -630,3 +630,119 @@ def test_sound_is_locked_while_the_script_is_rewritten(done):
     client, _, sf_id, _ = done
     post(client, sf_id, "rewrite")
     assert "다시 쓰는 중" in post(client, sf_id, "sound", 409, on=False, bed="auto", volume="normal")["detail"]
+
+
+# ---------- 완성한 편에서도 한 번에 다시 조사하고 대본 쓰기(이슈 #159) ----------
+
+def _finished(client, sf_id, status) -> None:
+    if status == models.SF_APPROVED:
+        assert post(client, sf_id, "approve-final")["status"] == models.SF_APPROVED
+
+
+@pytest.mark.parametrize("status", [VOICE, FINAL, models.SF_APPROVED])
+def test_research_again_from_any_human_stage_keeps_the_old_video(done, status):
+    client, _, sf_id, calls = done
+    if status == VOICE:
+        post(client, sf_id, "back", to="voice")
+    _finished(client, sf_id, status)
+    before = snap(sf_id)
+    out = post(client, sf_id, "research", wish="요즘 이야기")
+    assert out["rewriting_change"] == "research" and out["options"]["wish"] == "요즘 이야기" and out["old_video"]
+    assert snap(sf_id)["scenes"] == before["scenes"] and exists(before["video"])
+    script_done(sf_id)
+    out = view(client, sf_id)
+    assert out["status"] == REVIEW and out["final_approved_at"] is None and out["previous_script"] and out["old_video"]
+    assert snap(sf_id)["scenes"] != before["scenes"] and exists(before["video"])
+    assert cancel_back(client, sf_id)["status"] == FINAL  # 완성했던 편도 영상 확인으로 온다(최종 승인은 다시)
+    assert snap(sf_id)["scenes"] == before["scenes"] and snap(sf_id)["video"] == before["video"]
+
+
+@pytest.mark.parametrize("step", ["research", "write_story", "check", "stop"])
+def test_failed_research_leaves_a_finished_one_finished(done, monkeypatch, step):
+    client, _, sf_id, _ = done
+    _finished(client, sf_id, models.SF_APPROVED)
+    before = snap(sf_id)
+    with SessionLocal() as session:
+        approved_at = session.get(models.Shortform, sf_id).final_approved_at
+    if step != "stop":
+        monkeypatch.setattr(writer, step, lambda *a, **k: (_ for _ in ()).throw(AIError("답이 이상해요")))
+    post(client, sf_id, "research", wish="요즘 이야기")
+    if step == "stop":
+        post(client, sf_id, "rewrite/stop")
+    else:
+        run_until(sf_id, models.SF_APPROVED, REVIEW, models.SF_TOPIC_WAIT)
+    after = snap(sf_id)
+    assert after["options"].pop("wish") == "요즘 이야기"  # 적은 말은 남아 또 적지 않아도 된다
+    assert after == before and after["status"] == models.SF_APPROVED and view(client, sf_id)["undo"] is None
+    with SessionLocal() as session:
+        assert session.get(models.Shortform, sf_id).final_approved_at == approved_at
+
+
+def test_finished_one_opens_only_through_research(done):
+    client, _, sf_id, _ = done
+    _finished(client, sf_id, models.SF_APPROVED)
+    for action, data in (("rewrite", {}), ("back", {"to": "script"}), ("previous-script", {})):
+        post(client, sf_id, action, 409, **data)
+    set_sf(sf_id, status=models.SF_CANCELLED)
+    post(client, sf_id, "research", 409)
+    set_sf(sf_id, status=models.SF_RENDERING)
+    post(client, sf_id, "research", 409)
+
+
+def test_finished_one_is_not_cancelled_for_good_while_researching(done):
+    """완성한 편을 다시 조사하는 동안 [숏폼 그만두기]는 막고, [다시 쓰기 그만두기]로 완성으로 돌아간다."""
+    client, _, sf_id, _ = done
+    _finished(client, sf_id, models.SF_APPROVED)
+    before = snap(sf_id)
+    post(client, sf_id, "research")
+    assert view(client, sf_id)["final_approved_at"] and view(client, sf_id)["rewriting"]
+    post(client, sf_id, "cancel", 409)
+    post(client, sf_id, "rewrite/stop")
+    assert snap(sf_id) == before and sf_row(sf_id).status == models.SF_APPROVED
+
+
+def test_chosen_title_stays_when_nothing_else_changed(done):
+    client, _, sf_id, calls = done
+    post(client, sf_id, "back", to="script")
+    set_sf(sf_id, research={**CLAIMS, "story": {"hooks": [], "warnings": [], "new_title": "새 제목일까?"}})
+    post(client, sf_id, "new-title", accept=True)
+    forward(client, sf_id)
+    assert sf_row(sf_id).title == "새 제목일까?" and sf_row(sf_id).status == FINAL and calls["video"]() == 0
+
+
+def test_finished_one_can_clear_room_for_a_new_script(done):
+    """올린 파일이 든 예전 대본이 가득 차도, 완성한 편에서 지우고 다시 조사할 수 있다."""
+    client, _, sf_id, _ = done
+    _finished(client, sf_id, models.SF_APPROVED)
+    parked = [{"key": f"k{n}", "scenes": [{"n": 1, "text": f"예전 {n}"}], "assets": {}, "voice": {}} for n in range(kept.OLDER_MAX)]
+    with SessionLocal() as session:
+        sf = session.get(models.Shortform, sf_id)
+        sf.options = {**sf.options, kept.OLDER_KEY: parked}
+        session.commit()
+    assert client.delete(f"/api/shortforms/{sf_id}/older-scripts/k0").status_code == 200
+    assert len(view(client, sf_id)["older_scripts"]) == kept.OLDER_MAX - 1 and view(client, sf_id)["status"] == models.SF_APPROVED
+    set_sf(sf_id, status=models.SF_CANCELLED)
+    assert client.delete(f"/api/shortforms/{sf_id}/older-scripts/k1").status_code == 409
+
+
+def test_old_parts_still_open_and_edit(done):
+    """#159 전 대본(비밀·원리·정리·쓸모)은 그대로 열리고 고쳐지고 영상까지 다시 만들어진다."""
+    client, _, sf_id, calls = done
+    old = ("시작", "비밀", "원리", "정리", "쓸모", "맺음")
+    story = {"hooks": ["가"], "hook": "가", "question": "왜?", "answer": "답", "thread": "끈", "useful": "쓸모", "drop": [], "warnings": []}
+    with SessionLocal() as session:
+        sf = session.get(models.Shortform, sf_id)
+        sf.scenes = [{**scene, "part": old[min(i, 5)]} for i, scene in enumerate(sf.scenes)]
+        sf.research = {**sf.research, "story": story}
+        session.commit()
+    out = view(client, sf_id)
+    assert out["scenes"][1]["part"] == "비밀" and out["visuals"][0]["change"] == "" and out["research"]["story"]["question"] == "왜?"
+    scenes = sf_row(sf_id).scenes
+    out = post(client, sf_id, "scenes/2/text", text="바나나는 사실 풀에서 납니다.")
+    assert out["scenes"][1]["part"] == "비밀" and not any("장면 차례" in w for w in out["research"]["story"]["warnings"])
+    set_sf(sf_id, scenes=scenes)  # 읽는 말을 되돌려 목소리를 이어 쓴다
+    forward(client, sf_id)
+    post(client, sf_id, "back", to="voice")
+    post(client, sf_id, "render", voice_mode="upload", again=True, motion=False)
+    run_until(sf_id, FINAL)
+    assert calls["video"]() == 1

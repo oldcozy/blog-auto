@@ -53,15 +53,18 @@ def read_facts(raw: str) -> dict:
 def report(scenes: list[dict], story: dict, claims: list[dict]) -> str:
     texts = {claim["id"]: claim["text"] for claim in claims}
     lines = ["[첫마디 후보]", *(f"{'*' if hook == story['hook'] else ' '} {hook}" for hook in story["hooks"] or [story["hook"]]), ""]
-    lines += [f"{name}: {story[key] or '-'}" for name, key in (("질문", "question"), ("답", "answer"), ("끌고 갈 것", "thread"), ("달라지는 것", "useful"))]
+    lines += [f"{name}: {story[key] or '-'}" for name, key in (("제목의 질문", "title_question"), ("답", "answer"), ("빗나간 짐작", "expect"))]
+    lines += [f"고비 {n}: {turn['stuck']} → {turn['solved']} → {turn['then']}" for n, turn in enumerate(story["turns"], start=1)]
     lines += ["", "[대본]"]
     for scene in scenes:
         ids = ",".join(scene["claim_ids"])
         lines.append(f"{scene['n']:>2} [{scene.get('part') or '?'}] {plain_text(scene['text'])}" + (f"  ({ids})" if ids else "")
                      + ("  [속 그림]" if writer.reveal_of(scene) else ""))
+        lines.append(f"     화면: {scene['visual'].get('change') or '-'}")
     chars = sum(len("".join(plain_text(scene["text"]).split())) for scene in scenes)
     lines += ["", f"장면 {len(scenes)}개 · 공백 빼고 {chars}자 · 약 {sum(scene['seconds'] for scene in scenes):.0f}초", "", "[버린 사실]"]
     lines += [f"- {item['id']} {texts.get(item['id'], '')} — {item['why']}" for item in story["drop"]] or ["- 없음"]
+    lines += ["", f"[좁힌 제목 제안] {story['new_title']}"] if story.get("new_title") else []
     lines += ["", "[경고]", *([f"- {warning}" for warning in story["warnings"]] or ["- 없음"])]
     return "\n".join(lines)
 
@@ -73,6 +76,7 @@ def main(argv: list[str] | None = None, ask=None) -> int:
     parser.add_argument("--title", default="")
     parser.add_argument("--angle", default="", choices=["", *writer.ANGLES])
     parser.add_argument("--hook", default="", help="이 첫마디로 쓰기(화면에서 첫마디를 고른 것과 같다)")
+    parser.add_argument("--wish", default="", help="꼭 넣을 이야기(화면의 칸과 같다)")
     parser.add_argument("--check", action="store_true", help="사실 확인(check)도 부른다")
     parser.add_argument("--prompt", action="store_true", help="지시문만 찍고 Claude는 부르지 않는다")
     parser.add_argument("--json", action="store_true", help="장면·이야기를 JSON으로")
@@ -90,7 +94,7 @@ def main(argv: list[str] | None = None, ask=None) -> int:
         print(f"첫마디는 {stories.HOOK_MAX}자까지예요", file=sys.stderr)
         return 2
     title, angle = args.title or str(facts.get("title") or "") or topic, args.angle or str(facts.get("angle") or "")
-    options = {stories.HOOK_KEY: args.hook} if args.hook else {}
+    options = {key: value for key, value in ((stories.HOOK_KEY, args.hook), (stories.WISH_KEY, args.wish)) if value}
     if args.prompt:
         print(writer.build_script_prompt(topic, title, angle, facts, limits.SCENES_TARGET, limits.SCENES_MAX, options, True,
                                          target_seconds=limits.TARGET_SECONDS))

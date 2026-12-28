@@ -29,6 +29,7 @@ from sqlalchemy.orm import Session
 from app import models
 from app.ai import shortform as writer
 from app.ai import shortform_picture as picture
+from app.ai import story as stories
 from app.ai.base import AIError
 from app.clips import scenes as clip_scenes
 from app.clips.style_explain import SLOW
@@ -649,10 +650,10 @@ class ResearchStep(Step):
     name, what = "research", "조사를"
 
     def prepare(self, session, sf):
-        return {"topic": sf.topic, "title": sf.title, "angle": sf.angle}
+        return {"topic": sf.topic, "title": sf.title, "angle": sf.angle, "wish": stories.wish_of(sf.options)}
 
     def call(self, data):
-        return writer.research(data["topic"], data["title"], data["angle"])
+        return writer.research(data["topic"], data["title"], data["angle"], data["wish"])
 
     def save(self, session, sf, data, result):
         from app.shortform import rewrite

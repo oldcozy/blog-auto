@@ -111,7 +111,20 @@ def edit_scene_text(sf: models.Shortform, n: int, text: str) -> None:
     before, sf.scenes = sf.scenes or [], scenes
     recheck(sf)
     if stories.of(sf.research):
-        sf.research = {**sf.research, "story": stories.refresh_warnings(stories.of(sf.research), before, scenes)}
+        facts = {str(c.get("id")): str(c.get("text") or "") for c in sf.research.get("claims") or []}
+        sf.research = {**sf.research, "story": stories.refresh_warnings(stories.of(sf.research), before, scenes, facts)}
+
+
+def choose_title(sf: models.Shortform, accept: bool) -> None:
+    """나열형 제목을 좁힌 제안(story.new_title, #159)을 받아들이거나 지금 제목으로 둔다. 어느 쪽이든 제안은 사라진다. 대본 확인 단계에서만."""
+    story = stories.of(sf.research)
+    if sf.status != models.SF_SCRIPT_REVIEW:
+        raise states.StateError("대본 확인 단계에서만 제목을 바꿀 수 있어요")
+    if not story.get("new_title"):
+        raise states.StateError("고를 새 제목이 없어요")
+    if accept:
+        sf.title = str(story["new_title"])[:100]
+    sf.research = {**sf.research, "story": {**story, "new_title": ""}}
 
 
 def confirm(sf: models.Shortform, item_id: str, checked: bool = True, url: str = "") -> None:

@@ -100,6 +100,9 @@ REVEAL_GUIDE = f"""- visual.reveal(선택): 물건·시설의 속 원리를 설�
   첫 장면에도 달 수 있습니다(영상이 시작하자마자 겉이 열려 눈길을 끕니다). 첫마디가 바로 그 물건의 속·겉 이야기라 이야기에 맞을 때만 고르고,
   그때 reveal에는 궁금해지는 데까지만 적고 답(열쇠가 되는 부품이나 까닭)은 다 보여 주지 않습니다. 넓은 장면으로 시작하는 편은 그대로 둡니다."""
 # 앞 그림: 아직 속을 보이지 않아야 뒤 그림과 바뀌는 것이 보인다
+# 보통 장면의 정지 그림(이슈 #159): 다 끝난 모습이 아니라 바뀌는 순간이라야 그림만 봐도 뜻이 통하고, 움직임이 이어 받을 수 있다
+MOMENT_RULE = ("If the scene describes something changing, show the single moment just before or in the middle of that change, with both the "
+               "old state and the new state readable at a glance. Do not split the image into panels and do not draw arrows for it.")
 FRONT_RULE = ("This is the BEFORE picture of a two-picture reveal: the main object is closed and intact, its outer shell complete. "
               "Do NOT show its inside, no cutaway and no open covers. Show it straight from the front or the side, whole, "
               "large and centered, with a plain outer surface that could later be cut open. This overrides any cutaway, open part or "

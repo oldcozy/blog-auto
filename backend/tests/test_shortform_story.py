@@ -1,4 +1,4 @@
-"""숏폼 대본의 이야기 규칙(이슈 #142): 지시문·답 읽기·코드 검사·다시 묻기, 첫마디 고르기로 다시 쓰기, 예전 편·고정 첫마디.
+"""숏폼 대본의 이야기 규칙(이슈 #142·#159): 지시문·답 읽기·코드 검사·다시 묻기, 첫마디 고르기로 다시 쓰기, 예전 편·고정 첫마디.
 
 실제 Claude는 부르지 않는다. 지시문을 실제로 돌려 보는 명령은 app/shortform/try_script.py.
 """
@@ -17,39 +17,48 @@ from app.db import SessionLocal
 from app.main import app
 from app.shortform import limits, try_script
 
-# 사용자가 다시 고른 주유기 편(이슈 #142 두 번째 [메인] 댓글, 지시문의 본보기). 이 대본은 검사에 하나도 걸리지 않아야 한다
-IDS = (["c1"], ["c1"], ["c2"], ["c2"], ["c3"], ["c4"], ["c4"], ["c4"], ["c1"], ["c5"], [], ["c5"], [])
-PUMP = [(part, text, ids) for (part, text), ids in zip(stories.EXAMPLE, IDS)]
-HOOKS = [PUMP[0][1], "주유기에는 기름을 재는 눈이 없습니다.", "기름을 멈추는 건 기름이 아닙니다.", "주유기는 공기를 마십니다.",
-         "주유 손잡이는 넘칠 때를 모릅니다."]
+# 이슈 #159의 시험 결과(소주병 편, 지시문의 본보기). 이 대본은 검사에 하나도 걸리지 않아야 한다
+IDS = (["c1"], ["c1"], ["c2"], ["c2"], ["c2"], ["c3"], ["c3"], ["c3"], ["c4"], ["c4"], ["c4"], ["c5"], ["c5"], [])
+SAMPLE = stories.EXAMPLES[0]
+SOJU = [(part, text, ids) for (part, text, _), ids in zip(SAMPLE.scenes, IDS)]
+HOOKS = [SOJU[0][1], "소주병의 초록은 소주와 상관없습니다.", "소주 회사들은 병을 나눠 씁니다.", "소주병은 공장을 떠돌아다닙니다.",
+         "초록병은 한 회사의 고집이었습니다."]
+TURNS = [dict(zip(("stuck", "solved", "then"), turn.split(" → "))) for turn in SAMPLE.turns]
+REVIEWER = "까다로운 편집자"  # 검토 지시문(story_review)의 첫머리
+PASS = {"title_question": "왜 초록색인가", "answers_title": True, "answer_scenes": list(range(1, 17)), "problems": []}
 RESEARCH = {"claims": [{"id": f"c{n}", "text": f"사실 {n}", "kind": "principle"} for n in range(1, 7)]}
 SHOTS = ("macro", "wide", "cutaway", "process")
 
 
-def _answer(rows=PUMP, **extra) -> dict:
+def _answer(rows=SOJU, **extra) -> dict:
     scenes = [{"part": part, "text": text, "claim_ids": ids, "names": [],
-               "visual": {"kind": "upload_video", "shot": SHOTS[i % 4], "setting": f"place {i}", "action": f"move {i}"}}
+               "visual": {"kind": "upload_video", "shot": SHOTS[i % 4], "setting": f"place {i}", "action": f"move {i}",
+                          "change": f"빈 상자 {i} → 상자에 병이 참"}}
               for i, (part, text, ids) in enumerate(rows)]
-    return {"hooks": HOOKS, "hook": rows[0][1], "question": "왜 멈출까?", "answer": "공기 구멍이 막혀서.", "thread": "노즐 구멍",
-            "drop": ["c6: 미국 속도 규정이라 답과 상관없음"], "useful": "더 넣지 않는다", "fixed": ["x"], "visual_style": "Real photo.",
+    return {"hooks": HOOKS, "hook": rows[0][1], "title_question": "왜 다 초록색일까?", "answer": "한 회사의 초록을 따라 쓰고 나눠 써서.",
+            "expect": "초록이 햇빛을 막아 줘서", "turns": TURNS, "drop": ["c6: 도수 이야기라 답과 상관없음"], "fixed": ["x"], "visual_style": "Real photo.",
             "scenes": scenes, **extra}
 
 
-def _asker(*answers):
-    """차례로 답하는 가짜 Claude와 받은 지시문."""
-    left, prompts = list(answers), []
+def _asker(*answers, reviews=()):
+    """차례로 답하는 가짜 Claude와 받은 지시문. 검토는 따로 센다(ask.reviews): 정해 주지 않으면 걸리는 것이 없다고 답한다."""
+    left, prompts, verdicts = list(answers), [], list(reviews)
 
     def ask(prompt):
-        prompts.append(prompt)
-        answer = left.pop(0)
+        looking = REVIEWER in prompt
+        (ask.reviews if looking else prompts).append(prompt)
+        answer = (verdicts.pop(0) if verdicts else PASS) if looking else left.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
         return answer if isinstance(answer, str) else json.dumps(answer, ensure_ascii=False)
 
+    ask.reviews = []
     return ask, prompts
 
 
 def _write(*answers, research=RESEARCH, **options):
     ask, prompts = _asker(*answers)
-    scenes, story = writer.write_story("주유기", "주유기는 왜 멈출까", research, 13, 16, options=options, target_seconds=55, ask=ask)
+    scenes, story = writer.write_story("소주병", "소주병은 왜 다 초록색일까", research, 14, 16, options=options, target_seconds=55, ask=ask)
     return scenes, story, prompts
 
 
@@ -63,20 +72,22 @@ def _swap(rows, index, text=None, ids=None):
 # ---------- 지시문 ----------
 
 def _prompt(**options) -> str:
-    return writer.build_script_prompt("주유기", "제목", "why", RESEARCH, 13, 16, options, target_seconds=55)
+    return writer.build_script_prompt("주유기", "제목", "why", RESEARCH, 14, 16, options, target_seconds=55)
 
 
 def test_prompt_has_story_rules_and_no_old_ones():
     prompt = _prompt()
     for words in ("[1단계: 이야기 뼈대부터 정합니다]", "사실을 다 쓰는 것은 잘못입니다", "활주로는 매끈하면 안 됩니다", "첫마디 후보 다섯 개",
-                  "40~55초(공백 빼고 280~385자)", "짧다고 사실을 채워 넣지 않습니다", "장면 11~13개(많아도 16개)", "[4단계",
-                  "재미보다 먼저", "많아야 2번입니다(첫마디 포함)", "혼자 묻고 바로 답하지 않습니다", "끝까지 제 이름으로",
-                  "한 문장이 두 장면에 걸쳐도", "13 [맺음] 다음에 '탁' 소리가 나면", "베끼지 않습니다"):
+                  "40~55초(공백 빼고 280~385자)", "짧다고 사실을 채워 넣지 않습니다", "장면 12~14개(많아도 16개)", "[4단계",
+                  "막힘 → 풀림 → 그 때문에 새로 막힘", "장면을 서로 바꿔 놓아도 말이 되면 나열", "3분의 2를 지나서", "4분의 1을 넘지 않습니다",
+                  "견줄 사실을 나란히", "그대로 씁니다", "사실이 말하는 데까지만 또렷하게", "단정해서 말할 수 있는 후보", "질문 하나로 좁힌 제목", "사실 목록이 직접 말한 것이어야", "소리를 끄고 그것만 봐도", "카메라가 다가가거나",
+                  "재미보다 먼저", "많아야 1번입니다(첫마디 포함)", "혼자 묻고 바로 답하지 않습니다", "끝까지 제 이름으로",
+                  "한 문장이 두 장면에 걸쳐도", "14 [맺음] 초록병 옆자리에", "베끼지 않습니다"):
         assert words in prompt, words
     for old in ("를 섞어 말하듯", "짧은 질문이나 뜻밖의 사실", "약 432자", "35~40자", "뒤집기", "시청자가 스스로 묻게", "하나를 골라 끝까지",
-                "아주 짧은 문장을 두세 번"):
+                "아주 짧은 문장을 두세 번", "비밀(", "쓸모(", "원리(", "정리("):
         assert old not in prompt, old
-    for field in ("hooks", "hook", "question", "answer", "thread", "drop", "useful", "part", "hero"):
+    for field in ("hooks", "hook", "title_question", "answer", "expect", "turns", "drop", "part", "hero", "change"):
         assert f'"{field}"' in prompt.split("[답 형식]")[1]
 
 
@@ -88,7 +99,7 @@ def test_prompt_with_fixed_or_picked_hook():
 
 
 def test_check_prompt_looks_at_interpretation_and_hook():
-    prompt = writer.build_check_prompt(RESEARCH, [{"n": 1, "text": PUMP[0][1], "claim_ids": ["c1"]}])
+    prompt = writer.build_check_prompt(RESEARCH, [{"n": 1, "text": SOJU[0][1], "claim_ids": ["c1"]}])
     assert "첫마디(장면 1)도 봅니다" in prompt and "없는 원인·결과" in prompt and "일상 비유 자체" in prompt and '"~수 있다"인 사실' in prompt
 
 
@@ -102,10 +113,11 @@ def test_limits_agree():
 def test_chosen_example_passes_every_check():
     scenes, story, prompts = _write(_answer())
     assert len(prompts) == 1 and story["warnings"] == []
-    assert [s["part"] for s in scenes] == [part for part, _, _ in PUMP]
-    assert story["hooks"] == HOOKS and story["hook"] == PUMP[0][1] and story["chosen"] is False
-    assert story["drop"] == [{"id": "c6", "why": "미국 속도 규정이라 답과 상관없음"}]
-    assert (story["question"], story["thread"], story["useful"]) == ("왜 멈출까?", "노즐 구멍", "더 넣지 않는다")
+    assert [s["part"] for s in scenes] == [part for part, _, _ in SOJU]
+    assert story["hooks"] == HOOKS and story["hook"] == SOJU[0][1] and story["chosen"] is False
+    assert story["drop"] == [{"id": "c6", "why": "도수 이야기라 답과 상관없음"}]
+    assert story["title_question"] == "왜 다 초록색일까?" and story["turns"] == TURNS and story["expect"]
+    assert story["review"] == {"items": [], "checked": True, "rewritten": False}
 
 
 def test_drop_shapes():
@@ -122,29 +134,35 @@ def test_missing_story_fields_do_not_lose_the_script():
     bare = {"scenes": _answer()["scenes"], "hooks": "x", "hook": None, "drop": {"a": 1}}
     scenes, story, prompts = _write(bare, bare)
     assert len(prompts) == 2 and "hooks" in prompts[1]
-    assert len(scenes) == len(PUMP) and story["hooks"] == [PUMP[0][1]] and story["drop"] == [] and story["warnings"] == []
+    assert len(scenes) == len(SOJU) and story["hooks"] == [SOJU[0][1]] and story["drop"] == [] and story["warnings"] == []
 
 
 # ---------- 코드 검사: 한 번 다시 묻고, 두 번째도 어기면 경고만 ----------
 
 @pytest.mark.parametrize("rows, words", [
-    (_swap(PUMP, 0, "주유기는 왜 알아서 멈출까요?"), "질문으로 끝나요"),
-    (_swap(_swap(PUMP, 1, "비밀은 노즐 끝에 있는 아주 작은 구멍이거든요."), 5, "그러면 노즐 안쪽 압력이 뚝 떨어지거든요."), "\"~거든요\"가 3번"),
-    (_swap(_swap(PUMP, 6, "그러면 노즐 안쪽 압력이 뚝 떨어집니다."), 7, "얇은 막이 움직이면서 손잡이 걸쇠를 풀어 버립니다."), "장면 6~9의 말끝이 모두 \"~니다\""),
-    (_swap(PUMP, 10, "참고로 넘친 기름은 증기 거르는 장치를 망가뜨릴 수 있어요."), "장면 11에 \"참고로\""),
-    (_swap(PUMP, 10, "또한 넘친 기름은 증기 거르는 장치를 망가뜨릴 수 있어요."), "장면 11에 \"또한\""),
-    (_swap(PUMP, 11, "결국 구멍이 막힌 걸 아는 셈이죠."), "결국 ~인 셈이죠"),
-    (_swap(PUMP, 11, "결국 구멍이 눈인 셈입니다."), "결국 ~인 셈이죠"),
-    (_swap(PUMP, 10, ids=["c6"]), "버리기로 한 사실(c6)"),
-    (_swap(_swap(PUMP, 1, "대체 뭘 보고 멈추는 걸까요?"), 8, "덜 찼는데도 멈춘 적, 혹시 없으셨나요?"), "묻는 문장이 3번"),
-    (_swap(PUMP, 3, "그 힘은 어디서 올까요? 바로 좁은 길을 지나가는 기름입니다."), "장면 4에서 혼자 묻고 바로 답해요"),
-    ([*PUMP[:4], *PUMP[8:]], "장면이 9개예요(11~13개)"),
-    ([(part, text[:14] + "죠" if n % 2 and n else text[:14] + "다", ids) for n, (part, text, ids) in enumerate(PUMP)], "길이가 약"),
+    (_swap(SOJU, 0, "소주병은 왜 다 초록색일까요?"), "질문으로 끝나요"),
+    (_swap(_swap(_swap(SOJU, 3, "새 소주는 깨끗해 보여야 했거든요."), 5, "경쟁 회사들도 따라 썼거든요."), 7, "그래서 초록병을 함께 쓰기로 했거든요."), "\"~거든요\"가 3번"),
+    (_swap(SOJU, 6, "그런데 병 규격이 다르면 빈 병을 골라내느라 돈이 듭니다."), "장면 6~8의 말끝이 모두 \"~니다\""),
+    (_swap(SOJU, 10, "참고로 한 곳에는 350만 병 넘게 쌓였다는 보도도 나왔죠."), "장면 11에 \"참고로\""),
+    (_swap(SOJU, 10, "또한 한 곳에는 350만 병 넘게 쌓였다는 보도도 나왔죠."), "장면 11에 \"또한\""),
+    (_swap(SOJU, 10, "비밀은 바로 공장 마당에 쌓인 350만 병이죠."), "장면 11에 \"비밀은 바로\""),
+    (_swap(SOJU, 11, "결국 서로 따라 쓰다 모두 초록이 된 셈이죠."), "결국 ~인 셈이죠"),
+    (_swap(SOJU, 11, "결국 모두가 같은 병을 나눠 쓴 셈입니다."), "결국 ~인 셈이죠"),
+    (_swap(_swap(SOJU, 3, "새 소주가 맑은 병들 틈에서 안 보였기 때문입니다."), 5, "경쟁 회사들도 잘 팔고 싶었기 때문입니다."), "설명문 말끝이 2번"),
+    (_swap(SOJU, 10, ids=["c6"]), "버리기로 한 사실(c6)"),
+    (_swap(_swap(SOJU, 2, "그 병들은 다 어디로 갔을까요?"), 6, "그런데 병 규격이 서로 다르면 어떻게 될까요?"), "묻는 문장이 2번"),
+    (_swap(SOJU, 4, "무엇을 골랐을까요? 바로 초록색 병입니다."), "장면 5에서 혼자 묻고 바로 답해요"),
+    ([*SOJU[:4], *SOJU[8:]], "장면이 10개예요(12~14개)"),
+    ([(part, text[:14] + "죠" if n % 2 and n else text[:14] + "다", ids) for n, (part, text, ids) in enumerate(SOJU)], "길이가 약"),
+    ([(("답" if n == 5 else "지금" if n in (6, 7, 8, 9, 10, 11) else part), text, ids) for n, (part, text, ids) in enumerate(SOJU)], "답이 너무 일찍 다 나와요(장면 6"),
+    ([(("답" if n == 8 else "지금" if n in (9, 10, 11) else part), text, ids) for n, (part, text, ids) in enumerate(SOJU)], "답이 끝난 뒤가 전체의"),
+    ([*SOJU[:3], ("답", *SOJU[3][1:]), *SOJU[4:]], "장면 차례가 시작→의문→고비→답→지금→맺음가 아니에요"),
+    ([(("맺음" if part == "지금" else part), text, ids) for part, text, ids in SOJU], "빠진 자리가 있어요(지금)"),
 ])
 def test_broken_rule_is_asked_once_then_only_warned(rows, words):
     good, _, prompts = _write(_answer(rows), _answer())
     assert "[다시 요청]" in prompts[1] and words in prompts[1]
-    assert [s["text"] for s in good] == [text for _, text, _ in PUMP]
+    assert [s["text"] for s in good] == [text for _, text, _ in SOJU]
     scenes, story, prompts = _write(_answer(rows), _answer(rows))
     assert len(prompts) == 2 and len(scenes) >= len(rows)
     assert len(story["warnings"]) >= 1 and any(words in w for w in story["warnings"])
@@ -154,14 +172,14 @@ def test_scene_one_must_be_the_hook():
     other = _answer(hook=HOOKS[1])
     _, story, prompts = _write(other, other)
     assert stories.HOOK_WARNING in prompts[1] and story["warnings"] == [stories.HOOK_WARNING]
-    marked = _answer(_swap(PUMP, 0, "주유기는 ==기름==이 / 가득 찼는지 모릅니다"), hook=PUMP[0][1])
+    marked = _answer(_swap(SOJU, 0, "소주병은 원래 / ==초록색==이 아니었습니다"), hook=SOJU[0][1])
     assert len(_write(marked)[2]) == 1  # 강조·끊는 표시와 끝 마침표는 다른 말이 아니다
 
 
 def test_too_long_hook_is_asked_again():
-    long = "주유기는 기름이 가득 찼는지 전혀 모르는데도 신기하게 넘치기 바로 직전에 언제나 알아서 멈춥니다."
+    long = "소주병은 우리가 식당에서 늘 보던 것과 다르게 아주 오래전 처음에는 전혀 초록색이 아니었습니다."
     assert len(long) > stories.HOOK_MAX
-    _, story, prompts = _write(_answer(_swap(PUMP, 0, long)), _answer())
+    _, story, prompts = _write(_answer(_swap(SOJU, 0, long)), _answer())
     assert "hook이" in prompts[1] and story["warnings"] == []
 
 
@@ -170,45 +188,38 @@ def test_using_every_fact_is_asked_once_and_then_accepted():
     every = _answer(drop=[])
     scenes, story, prompts = _write(every, every, research=research)
     assert "하나도 버리지 않고" in prompts[1] and len(prompts) == 2
-    assert story["warnings"] == [] and len(scenes) == len(PUMP)
+    assert story["warnings"] == [] and len(scenes) == len(SOJU)
 
 
 def test_shot_and_story_problems_go_in_one_retry():
-    bad = _answer(_swap(PUMP, 0, "주유기는 왜 알아서 멈출까요?"))
+    bad = _answer(_swap(SOJU, 0, "소주병은 왜 다 초록색일까요?"))
     for scene in bad["scenes"]:
         scene["visual"]["shot"] = "wide"
     _, _, prompts = _write(bad, _answer())
     assert len(prompts) == 2 and "샷 계획" in prompts[1] and "질문으로 끝나요" in prompts[1]
 
 
+SIDE = "참고로 한 곳에는 350만 병 넘게 쌓였다는 보도도 나왔죠."
+
+
 def test_first_answer_is_kept_when_retry_is_unreadable():
-    rows = _swap(PUMP, 10, "참고로 넘친 기름은 증기 거르는 장치를 망가뜨릴 수 있어요.")
+    rows = _swap(SOJU, 10, SIDE)
     scenes, story, _ = _write(_answer(rows), "형식이 아닌 답")
     assert scenes[10]["text"] == rows[10][1] and len(story["warnings"]) == 1
 
 
 def test_first_answer_is_kept_when_the_retry_call_fails():
-    rows = _swap(PUMP, 10, "참고로 넘친 기름은 증기 거르는 장치를 망가뜨릴 수 있어요.")
-
-    def asker(error):
-        answers = [json.dumps(_answer(rows), ensure_ascii=False)]
-
-        def ask(prompt):
-            if answers:
-                return answers.pop()
-            raise error
-        return ask
-
-    scenes, story = writer.write_story("주유기", "제목", RESEARCH, 13, 16, target_seconds=55, ask=asker(AIError("시간 초과")))
+    rows = _swap(SOJU, 10, SIDE)
+    scenes, story, _ = _write(_answer(rows), AIError("시간 초과"))
     assert len(scenes) == len(rows) and len(story["warnings"]) == 1
     with pytest.raises(AIQuotaError):  # 한도 오류는 워커가 쉬었다 다시 한다
-        writer.write_story("주유기", "제목", RESEARCH, 13, 16, target_seconds=55, ask=asker(AIQuotaError("한도")))
+        _write(_answer(rows), AIQuotaError("한도"))
 
 
 def test_retry_shows_the_first_answer_and_keeps_the_better_one():
     """다시 물을 때 앞 답을 보여 주어 걸린 곳만 고치게 하고, 다시 물은 답이 규칙을 더 많이 어기면 첫 답을 쓴다(#145)."""
-    one = _swap(PUMP, 10, "참고로 넘친 기름은 증기 거르는 장치를 망가뜨릴 수 있어요.")
-    worse = _swap(_swap(one, 9, "참고로 이것도 알아 두세요."), 3, "참고로 그 구멍은 작아요.")
+    one = _swap(SOJU, 10, SIDE)
+    worse = _swap(_swap(one, 9, "놀랍게도 빈 병이 경쟁사로 섞여 들었습니다."), 3, "여러분, 새 소주는 깨끗해 보여야 했습니다.")
     scenes, _, prompts = _write(_answer(one), _answer(worse))
     assert len(prompts) == 2 and "[앞의 답]" in prompts[1] and one[10][1] in prompts[1] and "걸린 곳만 고치고" in prompts[1]
     assert [s["text"] for s in scenes] == [text for _, text, _ in one]
@@ -218,17 +229,17 @@ def test_retry_shows_the_first_answer_and_keeps_the_better_one():
 
 def test_put_in_hook_does_not_leave_the_models_first_line():
     """고른 첫마디를 코드가 끼워 넣으면 모델이 쓴 첫 문장이 장면 2에 남지 않는다(첫마디가 두 번 들리지 않게, #145)."""
-    hook = "주유기는 공기를 마십니다."
+    hook = "소주 회사들은 병을 나눠 씁니다."
     scenes, _, _ = _write(_answer(), _answer(), **{stories.HOOK_KEY: hook})
     texts = [s["text"] for s in scenes]
-    assert texts[0] == hook and PUMP[0][1] not in texts and texts[1] == PUMP[1][1]
-    longer = _swap(PUMP, 0, PUMP[0][1] + " 귀가 없거든요.")  # 첫 문장 뒤에 이어진 말은 남는다
+    assert texts[0] == hook and SOJU[0][1] not in texts and texts[1] == SOJU[1][1]
+    longer = _swap(SOJU, 0, SOJU[0][1] + " 귀가 없거든요.")  # 첫 문장 뒤에 이어진 말은 남는다
     scenes, _, _ = _write(_answer(longer), _answer(longer), **{stories.HOOK_KEY: hook})
     assert [s["text"] for s in scenes][:2] == [hook, "귀가 없거든요."]
 
 
 def test_used_fact_is_not_listed_as_dropped():
-    rows = _swap(PUMP, 10, ids=["c6"])
+    rows = _swap(SOJU, 10, ids=["c6"])
     _, story, _ = _write(_answer(rows), _answer(rows))
     assert story["drop"] == []
 
@@ -250,19 +261,19 @@ def test_word_rules_do_not_hit_other_words():
 # ---------- 고정 첫마디·고른 첫마디 ----------
 
 def test_opening_comes_first():
-    rows = [("시작", "알고 계셨나요?", []), *PUMP[1:]]
+    rows = [("시작", "알고 계셨나요?", []), *SOJU[1:]]
     scenes, story, prompts = _write(_answer(rows, hooks=[]), opening="알고 계셨나요?", hook="버려지는 말")
     assert len(prompts) == 1 and scenes[0]["text"] == "알고 계셨나요?"  # 사용자가 정한 말은 질문이어도 둔다
     assert story["hook"] == "알고 계셨나요?" and story["hooks"] == [] and story["warnings"] == [] and story["chosen"]
     scenes, _, prompts = _write(_answer(), _answer(), opening="오늘의 왜!")  # 두 번 다 빠뜨리면 넣는다(예전과 같다)
-    assert len(prompts) == 2 and scenes[0]["text"] == "오늘의 왜!" and scenes[1]["text"] == PUMP[0][1]
+    assert len(prompts) == 2 and scenes[0]["text"] == "오늘의 왜!" and scenes[1]["text"] == SOJU[0][1]
 
 
 def test_picked_hook_is_always_scene_one():
     pick = HOOKS[3]
-    scenes, story, prompts = _write(_answer(_swap(PUMP, 0, pick), hook=pick, hooks=[]), hook=pick)
+    scenes, story, prompts = _write(_answer(_swap(SOJU, 0, pick), hook=pick, hooks=[]), hook=pick)
     assert len(prompts) == 1 and scenes[0]["text"] == pick and story["hook"] == pick
-    scenes, story, prompts = _write(_answer(PUMP[1:]), _answer(PUMP[1:]), hook=pick)
+    scenes, story, prompts = _write(_answer(SOJU[1:]), _answer(SOJU[1:]), hook=pick)
     assert len(prompts) == 2 and scenes[0]["text"] == pick and story["warnings"] == []
 
 
@@ -396,10 +407,10 @@ def test_editing_a_scene_refreshes_warnings():
 
 def test_edit_scene_text_updates_story_warnings(client):
     sf = _review(client)
-    sf = _act(client, sf, "scenes/6/text", text="참고로 매일 쓰지만 몰랐던 거예요.")
+    sf = _act(client, sf, "scenes/6/text", text="참고로 매일 쓰지만 까닭까지는 잘 몰랐던 거예요.")
     assert any("참고로" in w for w in sf["research"]["story"]["warnings"])
-    sf = _act(client, sf, "scenes/6/text", text="매일 쓰지만 몰랐던 거예요.")
-    assert sf["research"]["story"]["warnings"] == []
+    sf = _act(client, sf, "scenes/6/text", text="매일 쓰지만 그 까닭까지는 아무도 잘 몰랐던 거예요.")
+    assert not any("참고로" in w for w in sf["research"]["story"]["warnings"])
 
 
 # ---------- 대본만 뽑아 보는 명령 ----------
@@ -410,11 +421,11 @@ def test_try_script_reads_files_and_prints(tmp_path, capsys):
     assert [c["id"] for c in try_script.read_facts(plain.read_text(encoding="utf-8"))["claims"]] == ["c1", "c2"]
     assert [c["id"] for c in try_script.read_facts('["하나", "둘"]')["claims"]] == ["c1", "c2"]
     facts = tmp_path / "facts.json"
-    facts.write_text(json.dumps({"topic": "주유기", **RESEARCH}, ensure_ascii=False), encoding="utf-8")
+    facts.write_text(json.dumps({"topic": "소주병", **RESEARCH}, ensure_ascii=False), encoding="utf-8")
     ask, prompts = _asker(_answer(), {"claims": [{"id": "c1", "verdict": "match"}], "scenes": [{"n": 3, "problem": "단정"}]})
     assert try_script.main([str(facts), "--check"], ask=ask) == 0
     out = capsys.readouterr().out
-    assert f"* {PUMP[0][1]}" in out and " 1 [시작]" in out and "c6 사실 6 — 미국 속도 규정" in out and "장면 3: 단정" in out
+    assert f"* {SOJU[0][1]}" in out and " 1 [시작]" in out and "c6 사실 6 — 도수 이야기" in out and "제목의 질문: 왜 다 초록색일까?" in out and "화면: 빈 상자 0 → " in out and "장면 3: 단정" in out
     assert len(prompts) == 2
     assert try_script.main([str(facts), "--prompt"]) == 0 and "[1단계" in capsys.readouterr().out
     assert try_script.main([str(plain)]) == 2 and try_script.main([str(tmp_path / "none"), "--topic", "x"]) == 2
@@ -422,14 +433,19 @@ def test_try_script_reads_files_and_prints(tmp_path, capsys):
 
 def test_reveal_goes_to_the_answer_scene_first():
     """속이 드러나는 그림(#140)은 원리 장면을 먼저 고르게 한다."""
-    prompt = writer.build_script_prompt("주유기", "제목", "", RESEARCH, 13, 16)
+    prompt = writer.build_script_prompt("주유기", "제목", "", RESEARCH, 14, 16)
     assert prompt.count(stories.REVEAL_FIRST) == 1 and prompt.index("visual.reveal(선택)") < prompt.index(stories.REVEAL_FIRST)
 
 
-def test_no_useful_scene_is_asked_once():
-    rows = [("원리" if part == "쓸모" else part, text, ids) for part, text, ids in PUMP]
-    _, story, prompts = _write(_answer(rows), _answer(rows))
-    assert "달라지는 것" in prompts[1] and len(prompts) == 2 and story["warnings"] == []
+def test_missing_outline_is_asked_once():
+    """제목의 질문·답·고비를 비워 두거나 예전 자리(비밀·원리)를 쓰면 한 번 되묻는다. 두 번째도 같으면 받는다."""
+    bare = _answer(title_question="", answer="", turns=TURNS[:1])
+    _, story, prompts = _write(bare, bare)
+    assert "title_question·answer가 비었음" in prompts[1] and "고비(turns)가 1개임(2~3개" in prompts[1]
+    assert len(prompts) == 2 and story["warnings"] == []
+    old = _answer([("비밀" if part == "의문" else part, text, ids) for part, text, ids in SOJU])
+    scenes, _, prompts = _write(old, old)
+    assert "part(시작·의문·고비·답·지금·맺음)가 없는 장면" in prompts[1] and "part" not in scenes[1]
 
 
 def test_questions_are_counted_by_sentence():
@@ -460,7 +476,10 @@ def test_editing_a_line_updates_length_warnings():
 
 def test_research_looks_for_useful_facts():
     prompt = writer.build_research_prompt("주유기", "제목", "why")
-    assert "보는 사람에게 달라지는 것" in prompt and "제조사 설명서" in prompt and "0개도" in prompt
+    for words in ("질문에 바로 답하는 사실", "견줄 숫자", "보통 제품은 몇 %", "흔한 짐작과 왜 틀렸는지", "요즘 달라진 모습이나 예외", "0개도",
+                  "서로 다른 곳의 출처 2개 이상", "그대로**(20~150자"):  # 출처 규칙은 그대로다
+        assert words in prompt, words
+    assert "꼭 넣을 이야기" not in prompt
     schema = writer.RESEARCH_SCHEMA["properties"]["claims"]["items"]
     assert schema["properties"]["useful"] == {"type": "boolean"} and "useful" in schema["required"]
     evidence = [{"source_id": "a", "quote": "탁 소리가 나면 멈추십시오", "value": ""}]
@@ -469,12 +488,12 @@ def test_research_looks_for_useful_facts():
         {"text": "구멍이 있다", "kind": "principle", "useful": "yes", "evidence": evidence}]})
     assert [c["useful"] for c in made["claims"]] == [True, False]
     lines = writer.fact_lines(made).splitlines()
-    assert "써먹을 사실" in lines[0] and "써먹을 사실" not in lines[1]
+    assert '"지금"에 쓸 만함' in lines[0] and "쓸 만함" not in lines[1]
 
 
 # ---------- 주인공 물건 ----------
 
-HERO = "a black fuel nozzle with a silver spout and one small hole near the tip"
+HERO = "a slim green glass bottle with a silver cap and a long narrow neck"
 
 
 def _with_hero(*numbers, hero=HERO):
@@ -546,20 +565,21 @@ def test_hero_pictures_are_drawn_from_the_first_one(client, monkeypatch):
 
 def test_first_line_can_be_split_over_two_pictures():
     """첫 문장을 두 그림(넓게 → 가까이)으로 나눠도 첫마디로 본다. 고른 첫마디여도 또 끼워 넣지 않는다."""
-    head, tail = "주유기는 기름이 가득 찼는지 모릅니다.", "그런데도 알아서 딱 멈추죠."
+    head, tail = "소주병은 초록색이 아니었습니다.", "원래는 투명했죠."
     whole = f"{head} {tail}"
-    rows = [("시작", head, ["c1"]), ("시작", tail, ["c1"]), *PUMP[2:]]
+    rows = [("시작", head, ["c1"]), ("시작", tail, ["c1"]), *SOJU[2:]]
     scenes, story, prompts = _write(_answer(rows, hook=whole))
     assert len(prompts) == 1 and [s["text"] for s in scenes[:2]] == [head, tail] and story["warnings"] == []
     scenes, story, prompts = _write(_answer(rows, hook=whole, hooks=[]), hook=whole)
-    assert len(prompts) == 1 and len(scenes) == 13 and story["hook"] == whole
+    assert len(prompts) == 1 and len(scenes) == 14 and story["hook"] == whole
 
 
 def test_first_scene_is_kept_under_three_and_a_half_seconds():
     """이슈 #147: 첫 장면은 3.5초 이하(초당 5.5음절). 한 번만 되묻고, 그래도 길면 그대로 받는다."""
-    head, tail = PUMP[0][1], PUMP[1][1]
+    head = SOJU[0][1]
     assert stories.first_too_long([{"text": head}]) == "" and stories.FIRST_SYLLABLES / 5.5 <= 3.5
-    long = [("시작", f"{head} {tail}", ["c1"]), *PUMP[2:]]
+    tail = "원래는 투명한 병이었죠."
+    long = [("시작", f"{head} {tail}", ["c1"]), *SOJU[1:]]
     scenes, story, prompts = _write(_answer(long, hook=long[0][1]), _answer())
     assert "장면 1과 2로 나눌 것" in prompts[1] and scenes[0]["text"] == head
     scenes, story, prompts = _write(_answer(long, hook=long[0][1]), _answer(long, hook=long[0][1]))
@@ -573,12 +593,337 @@ def test_fixed_first_line_is_never_split_or_doubled():
     """고정 첫마디는 한 장면으로 모은다(사실 대조가 한 장면 안에서만 그 말을 뺀다). 뒤에 말이 붙어도 첫마디가 두 번 나오지 않는다."""
     head, tail = "이 다리는 1973년에 멈췄습니다.", "그런데 아직 서 있죠."
     fixed = {"opening": f"{head} {tail}"}
-    assert "두 그림(넓게" not in writer.build_script_prompt("a", "b", "why", {}, 13, 16, fixed)
-    assert "두 그림(넓게" in writer.build_script_prompt("a", "b", "why", {}, 13, 16)
-    data = _answer([("시작", head, ["c1"]), ("시작", tail, ["c2"]), *PUMP[1:]])
+    assert "두 그림(넓게" not in writer.build_script_prompt("a", "b", "why", {}, 14, 16, fixed)
+    assert "두 그림(넓게" in writer.build_script_prompt("a", "b", "why", {}, 14, 16)
+    data = _answer([("시작", head, ["c1"]), ("시작", tail, ["c2"]), *SOJU[1:]])
     scenes = writer.fit_scenes(data, {"c1", "c2"}, 16, fixed, image_on=True)
-    assert scenes[0]["text"] == fixed["opening"] and scenes[0]["claim_ids"] == ["c1", "c2"] and scenes[1]["text"] == PUMP[1][1]
+    assert scenes[0]["text"] == fixed["opening"] and scenes[0]["claim_ids"] == ["c1", "c2"] and scenes[1]["text"] == SOJU[1][1]
     data["scenes"][1]["text"] = tail + " 신기하죠."
     for options in (fixed, {stories.HOOK_KEY: f"{head} {tail}"}):
         scenes = writer.fit_scenes(data, {"c1", "c2"}, 16, options, image_on=True)
         assert [s["text"] for s in scenes[:2]] == [fixed["opening"], "신기하죠."]
+
+
+# ---------- 새 짜임(이슈 #159) ----------
+
+@pytest.mark.parametrize("sample", stories.EXAMPLES, ids=lambda one: one.title)
+def test_examples_follow_their_own_rules(sample):
+    scenes = [{"text": text, "part": part, "seconds": writer.scene_seconds(text), "visual": {"change": change}} for part, text, change in sample.scenes]
+    assert not (stories.style_problems(scenes) + stories.flow_problems(scenes) + stories.size_problems(scenes) + stories.change_asks(scenes))
+    assert stories.first_too_long(scenes) == "" and all(18 <= len(scene["text"]) <= 40 for scene in scenes)
+    assert stories.TURNS[0] <= len(sample.turns) <= stories.TURNS[1]
+
+
+def test_example_is_about_another_thing():
+    """같은 물건의 본보기를 보이면 문장을 그대로 베낀다."""
+    for topic in ("소주병", "소주병은 왜 다 초록색일까"):
+        assert stories.example_for(topic) is stories.EXAMPLES[1]
+    assert stories.example_for("하겐다즈는 왜 비쌀까") is stories.example_for("도로 밑 땅꺼짐") is stories.EXAMPLES[0]
+    prompt = writer.build_script_prompt("소주병", "소주병은 왜 다 초록색일까", "why", RESEARCH, 14, 16)
+    assert SOJU[0][1] not in prompt and stories.EXAMPLES[1].scenes[0][1] in prompt
+
+
+# 메인이 본 세 편 가운데 제목에 답하지 않은 것(하겐다즈: "왜 비쌀까"에 "그래서 진하다")
+CREAM = [("시작", "이 아이스크림은 나라 이름이 없습니다.", ["c1"]), *SOJU[1:11], ("답", "공기를 덜 섞어서 맛이 이렇게 진한 겁니다.", ["c5"]), *SOJU[12:]]
+MISS = {"title_question": "왜 값이 비싼가", "answers_title": False, "answer_scenes": [12], "problems": [
+    {"kind": "answer", "scenes": [12], "why": "진한 까닭만 말하고 값이 비싼 까닭은 말하지 않음"},
+    {"kind": "list", "scenes": [5, 6, 7], "why": "순서를 바꿔도 말이 됨"}]}
+
+
+def _reviewed(*answers, reviews, **options):
+    ask, prompts = _asker(*answers, reviews=reviews)
+    scenes, story = writer.write_story("소주병", "소주병은 왜 비쌀까", RESEARCH, 14, 16, options=options, target_seconds=55, ask=ask)
+    return scenes, story, prompts, ask.reviews
+
+
+def test_script_that_misses_the_title_is_written_again_once():
+    miss = _answer(CREAM, hook=CREAM[0][1])
+    scenes, story, prompts, reviews = _reviewed(miss, _answer(), reviews=[MISS, PASS])
+    assert len(prompts) == 2 and len(reviews) == 2 and scenes[11]["text"] == SOJU[11][1]
+    assert "왜 비쌀까" in reviews[0] and CREAM[11][1] in reviews[0] and "사실 5" in reviews[0]
+    assert "한 회사의 초록을" not in reviews[0]  # 쓴 쪽의 풀이는 보이지 않는다
+    for words in ("[편집자 검토]", "진한 까닭만 말하고", "순서를 바꿔도 말이 되는 나열", "[앞의 대본]", CREAM[11][1], "turns부터 다시"):
+        assert words in prompts[1], words
+    assert story["review"] == {"items": [], "checked": True, "rewritten": True} and story["warnings"] == []
+
+
+def test_what_is_still_wrong_after_the_rewrite_is_a_warning():
+    miss = _answer(CREAM, hook=CREAM[0][1])
+    _, story, prompts, reviews = _reviewed(miss, miss, reviews=[MISS, MISS])
+    assert len(prompts) == 2 and len(reviews) == 2  # 한 번만 다시 쓴다
+    assert story["warnings"][0] == "장면 12: 제목의 질문에 바로 답하지 않아요 — 진한 까닭만 말하고 값이 비싼 까닭은 말하지 않음"
+    assert story["warnings"][1].startswith("장면 5, 6, 7: 순서를 바꿔도") and story["review"]["rewritten"]
+
+
+def test_the_better_script_is_kept_after_the_rewrite():
+    skip = {**PASS, "problems": [{"kind": "skip", "scenes": [10], "why": "늘어짐"}]}
+    worse = _answer(CREAM, hook=CREAM[0][1])
+    scenes, story, _, _ = _reviewed(_answer(), worse, reviews=[skip, MISS])
+    assert scenes[11]["text"] == SOJU[11][1] and not story["review"]["rewritten"]
+    assert story["warnings"] == ["장면 10: 넘기고 싶은 장면이에요 — 늘어짐"]
+
+
+@pytest.mark.parametrize("broken", [AIError("시간 초과"), AIQuotaError("한도"), RuntimeError("x"), "형식이 아닌 답"])
+def test_script_comes_out_even_if_the_review_fails(broken):
+    scenes, story, prompts, _ = _reviewed(_answer(), reviews=[broken, broken])
+    assert len(prompts) == 1 and len(scenes) == 14
+    assert story["warnings"] == [writer.reviews.FAILED] and not story["review"]["checked"]
+
+
+@pytest.mark.parametrize("broken", [AIError("시간 초과"), AIQuotaError("한도"), "형식이 아닌 답"])
+def test_script_comes_out_even_if_the_rewrite_fails(broken):
+    miss = _answer(CREAM, hook=CREAM[0][1])
+    scenes, story, _, _ = _reviewed(miss, broken, broken, reviews=[MISS])
+    assert scenes[11]["text"] == CREAM[11][1] and "바로 답하지 않아요" in story["warnings"][0] and not story["review"]["rewritten"]
+
+
+def test_answer_place_is_counted_from_the_reviewers_scenes():
+    """검토가 짚은 답 장면으로 셈한다: part에 "답"이라고 적은 곳보다 앞에서 이미 다 답했으면 걸린다."""
+    scenes = writer.fit_scenes(_answer(), set(), 16)
+    early = writer.reviews.finish({**PASS, "answer_scenes": [4, 5]}, scenes)
+    assert [item["kind"] for item in early] == ["timing"] and "너무 일찍 다 나와요(장면 5" in early[0]["text"]
+    late = writer.reviews.finish({**PASS, "answer_scenes": [9]}, scenes)
+    assert "답이 끝난 뒤가 전체의" in late[0]["text"]
+    assert writer.reviews.finish(PASS, scenes) == []
+    none = writer.reviews.finish({**PASS, "answer_scenes": []}, scenes)
+    assert none[0]["kind"] == "answer" and "왜 초록색인가" in none[0]["text"]
+    odd = {**PASS, "problems": [3, {"kind": "모름", "why": "x"}, {"kind": "cause", "scenes": ["11", 99, "x"], "why": 5}]}
+    assert writer.reviews.finish(odd, scenes) == [{"kind": "cause", "scenes": [11], "text": "장면 11: 사실 목록이 직접 말하지 않은 까닭을 단정해요 — 5"}]
+    assert writer.reviews.finish({"problems": []}, scenes) is None
+
+
+def test_editing_a_reviewed_scene_drops_that_note():
+    note = {"kind": "skip", "scenes": [2], "text": "장면 2: 넘기고 싶은 장면이에요"}
+    story = {"warnings": [note["text"], "답이 끝난 뒤가 전체의 40%예요(25%까지)"], "review": {"items": [note]}}
+    before = [{"text": "하나입니다."}, {"text": "둘이죠."}]
+    assert stories.refresh_warnings(story, before, [before[0], {"text": "두 번째죠."}])["warnings"] == []
+    assert stories.refresh_warnings(story, before, [{"text": "첫째입니다."}, before[1]])["warnings"] == [note["text"]]
+
+
+@pytest.mark.parametrize("change, fine", [
+    ("초록 소주병 → 초록빛이 빠지며 투명한 병이 됨", True), ("작은 병 -> 큰 병", True), ("닫힌 문 → 열린 문", True),
+    ("소주병", False), ("", False), (" → 투명한 병", False), ("컵 전체 → 컵이 천천히 확대됨", False),
+    ("카메라가 멀리 있음 → 카메라가 컵에 다가감", False), ("밝은 도로 → 밝은 도로를 위에서 비춤", False), ("병 → 병을 가까이서 봄", False),
+    ("도로 → 도로가 갈라짐", True), ("마른 노면 → 젖은 노면", True),
+])
+def test_change_must_be_a_real_change(change, fine):
+    assert (stories.change_problem(stories.clean_change(change)) == "") is fine
+
+
+def test_change_is_asked_once_and_saved():
+    bad = _answer()
+    bad["scenes"][2]["visual"]["change"] = "병 → 병이 확대됨"
+    del bad["scenes"][4]["visual"]["change"]
+    scenes, story, prompts = _write(bad, _answer())
+    assert "장면 3의 visual.change가 카메라만" in prompts[1] and "장면 5의 visual.change가" in prompts[1]
+    assert scenes[2]["visual"]["change"] == "빈 상자 2 → 상자에 병이 참"
+    scenes, story, _ = _write(bad, bad)
+    assert scenes[4]["visual"]["change"] == "" and story["warnings"] == []
+
+
+def test_change_is_in_the_scene_api_and_empty_for_old_scenes(client):
+    sf = _review(client)
+    assert sf["visuals"][0]["change"] == sf["scenes"][0]["visual"]["change"] != ""
+    _edit(sf["id"], lambda row: setattr(row, "scenes", [{**s, "visual": {k: v for k, v in s["visual"].items() if k != "change"}} for s in row.scenes]))
+    assert client.get(f"/api/shortforms/{sf['id']}").json()["visuals"][0]["change"] == ""
+
+
+def test_still_picture_shows_the_moment_of_change():
+    from app.ai import shortform_picture as picture
+    from app.shortform import providers
+
+    assert picture.MOMENT_RULE in providers.build_image_prompt("x") and picture.MOMENT_RULE not in providers.build_image_prompt("x", before=True)
+
+
+# ---------- 꼭 넣을 이야기(이슈 #159) ----------
+
+WISH = "요즘 투명·하늘색 병 이야기를 끝에 넣어 줘"
+
+
+def test_wish_goes_into_research_script_and_review(client, monkeypatch):
+    seen = {}
+    real_research, real_write = writer.research, writer.write_story
+    monkeypatch.setattr(writer, "research", lambda *a: seen.update(research=a) or real_research(*a))
+    monkeypatch.setattr(writer, "write_story", lambda *a, **k: seen.update(script=k["options"]) or real_write(*a, **k))
+    sf = _review(client)
+    assert seen["research"][3] == "" and "wish" not in sf["options"]
+    sf = _run(client, _act(client, sf, "research", wish=f"  {WISH} ")["id"])
+    assert seen["research"][3] == WISH and seen["script"]["wish"] == WISH and sf["options"]["wish"] == WISH
+    seen.clear()
+    sf = _run(client, _act(client, sf, "rewrite")["id"])  # 안 보내면 적어 둔 그대로
+    assert "research" not in seen and seen["script"]["wish"] == WISH
+    sf = _run(client, _act(client, sf, "rewrite", wish="")["id"])
+    assert "wish" not in seen["script"] and "wish" not in sf["options"]
+    _act(client, sf, "research", 422, wish="가" * (stories.WISH_MAX + 1))
+
+
+def test_wish_is_in_every_prompt():
+    assert WISH in writer.build_research_prompt("소주병", "제목", "why", WISH)
+    prompt = writer.build_script_prompt("소주병", "제목", "why", RESEARCH, 14, 16, {"wish": WISH})
+    assert WISH in prompt and "[꼭 넣을 이야기]" not in writer.build_script_prompt("소주병", "제목", "why", RESEARCH, 14, 16)
+    gone = {**PASS, "problems": [{"kind": "wish", "scenes": [], "why": "찾아 둔 사실에 없음"}]}
+    _, story, prompts, reviews = _reviewed(_answer(), _answer(), reviews=[gone, gone], wish=WISH)
+    assert WISH in reviews[0] and WISH in prompts[1] and story["warnings"] == ["꼭 넣을 이야기가 빠졌어요 — 찾아 둔 사실에 없음"]
+
+
+def test_new_topic_forgets_the_wish(client):
+    sf = _run(client, _act(client, _review(client), "research", wish=WISH)["id"])
+    sf = _act(client, _act(client, sf, "back", to="topic"), "approve-topic", topic="신호등", title="신호등")
+    assert "wish" not in sf["options"]
+
+
+# ---------- 다시 쓴 대본이 밋밋해지지 않게(이슈 #159 두 번째 [메인] 댓글, 실제 Claude 시험에서 나온 문장) ----------
+
+STRONG = "7개월 만에 1억 병 넘게 팔리자 빈 병이 경쟁사로 섞여 들었습니다."
+PILE = "한 곳에는 350만 병 넘게 쌓였다는 보도도 나왔죠."
+STRONG_ROWS = _swap(_swap(SOJU, 9, STRONG), 10, PILE)
+CAUSE = {**PASS, "problems": [{"kind": "cause", "scenes": [10, 11], "why": "목록은 섞였다고만 말함"}]}
+
+
+@pytest.mark.parametrize("flat", [
+    _swap(STRONG_ROWS, 9, "하늘색 병이 돌아와 많이 팔리자 빈 병이 경쟁사로 섞여 들었습니다."),
+    _swap(STRONG_ROWS, 10, "한 곳에는 하늘색 병이 잔뜩 쌓였다는 보도도 나왔죠."),
+])
+def test_first_script_stays_if_the_rewrite_loses_strong_numbers(flat):
+    scenes, story, prompts, reviews = _reviewed(_answer(STRONG_ROWS), _answer(flat), reviews=[CAUSE, PASS])
+    assert len(prompts) == 2 and [scene["text"] for scene in scenes] == [text for _, text, _ in STRONG_ROWS]
+    assert not story["review"]["rewritten"] and story["warnings"][0].startswith("장면 10, 11: 사실 목록이 직접")
+
+
+ICE = "같은 한 통에 원료가 더 들어가는 것이, 비싼 값에 한몫합니다."
+ICE_ROWS = _swap(STRONG_ROWS, 11, ICE)
+
+
+def test_first_script_stays_if_the_rewrite_blurs_the_answer():
+    tail = {**PASS, "problems": [{"kind": "tail", "scenes": [12, 13], "why": "답과 이어 줄 것"}]}
+    blurred = _swap(ICE_ROWS, 11, "원료가 더 들어가는 것이, 비싼 값에 한몫하는 것으로 볼 수 있습니다.")
+    scenes, story, prompts, _ = _reviewed(_answer(ICE_ROWS), _answer(blurred), reviews=[tail, PASS])
+    assert len(prompts) == 2 and scenes[11]["text"] == ICE and not story["review"]["rewritten"]
+
+
+def test_first_script_stays_if_the_rewrite_drops_a_part():
+    """"지금"을 지우라는 뜻으로 읽고 통째로 뺀 대본은 쓰지 않는다."""
+    tail = {**PASS, "problems": [{"kind": "tail", "scenes": [13], "why": "생활 정보"}]}
+    scenes, story, _, _ = _reviewed(_answer(STRONG_ROWS), _answer([*STRONG_ROWS[:12], STRONG_ROWS[13]]), reviews=[tail, PASS])
+    assert scenes[12]["part"] == "지금" and not story["review"]["rewritten"] and not any("빠진 자리" in w for w in story["warnings"])
+
+
+def test_scenes_without_a_note_are_put_back_word_for_word():
+    skip = {**PASS, "problems": [{"kind": "skip", "scenes": [5], "why": "늘어짐"}]}
+    better = "그래서 고른 초록색 병이 새 소주와 함께 크게 떴고,"
+    rows = _swap(_swap(_swap(STRONG_ROWS, 4, better), 9, "하늘색 병이 많이 팔렸습니다."), 1, "예전에는 병 색이 달랐는데,")
+    scenes, story, prompts, reviews = _reviewed(_answer(STRONG_ROWS), _answer(rows), reviews=[skip, PASS])
+    assert "고칠 장면은 5번뿐입니다" in prompts[1] and "글자 하나 바꾸지 말고" in prompts[1]
+    assert [scene["text"] for scene in scenes] == [text for _, text, _ in _swap(STRONG_ROWS, 4, better)]
+    assert story["review"]["rewritten"] and STRONG in reviews[1]
+    # 걸린 장면을 합쳐 장면 수가 줄어도 나머지는 그대로다
+    fewer = _swap(rows, 9, "하늘색 병이 많이 팔렸습니다.")
+    del fewer[4]
+    scenes, _, _, _ = _reviewed(_answer(STRONG_ROWS), _answer(fewer), reviews=[skip, PASS])
+    assert STRONG in [scene["text"] for scene in scenes]
+
+
+def test_a_script_that_now_answers_the_title_wins_even_with_fewer_numbers():
+    miss = _answer(_swap(CREAM, 9, STRONG), hook=CREAM[0][1])
+    scenes, story, _, _ = _reviewed(miss, _answer(_swap(SOJU, 9, "그 병이 날개 돋친 듯 팔리자 빈 병이 경쟁사로 섞여 들었습니다.")), reviews=[MISS, PASS])
+    assert scenes[11]["text"] == SOJU[11][1] and story["review"]["rewritten"]
+
+
+@pytest.mark.parametrize("kind, scene, text, caught", [
+    ("number", 10, STRONG, False), ("number", 11, PILE, False), ("number", 10, "공기를 20%만 섞은 아이스크림입니다.", True),
+    ("number", 10, "그 높이가 85데시벨까지 올라갔습니다.", True), ("cause", 12, ICE, False), ("cause", 12, "원료가 많아서 비쌉니다.", True),
+])
+def test_reviewer_is_not_stricter_than_asked(kind, scene, text, caught):
+    scenes = writer.fit_scenes(_answer(_swap(STRONG_ROWS, scene - 1, text)), set(), 16)
+    found = writer.reviews.finish({**PASS, "problems": [{"kind": kind, "scenes": [scene], "why": "x"}]}, scenes)
+    assert bool(found) is caught
+
+
+def test_review_and_rewrite_do_not_ask_to_delete_numbers():
+    review = writer.reviews.build_prompt("소주병", "제목", "", [{"text": STRONG}])
+    for words in ("숫자를 빼라고 적지 말고", "듣자마자 크기가 느껴지는", "지우라고 적지 말고", "이미 누그러뜨린 말"):
+        assert words in review, words
+    note = writer.reviews.rewrite_note(["장면 3: x"], "{}", {3})
+    assert "빼거나 \"많이·잔뜩\"으로 바꾸지 않습니다" in note and "여섯 자리" in note and "누그러뜨립니다" not in note
+
+
+def test_softened_words_are_counted_without_soft_facts():
+    vague = _swap(SOJU, 11, "모두 초록이 된 까닭은 서로 따라 쓴 탓으로 볼 수 있습니다.")
+    scenes, story, prompts = _write(_answer(vague), _answer(vague))
+    assert "장면 12에서 답을 흐리게 말해요" in prompts[1] and any("답을 흐리게" in w for w in story["warnings"])
+    soft = {"claims": [{**c, "text": "값이 오를 수 있다"} if c["id"] == "c5" else c for c in RESEARCH["claims"]]}
+    assert not any("답을 흐리게" in w for w in _write(_answer(vague), _answer(vague), research=soft)[1]["warnings"])  # 사실이 그렇게 말한다
+    many = [{"text": "그럴 수 있습니다.", "part": "고비"}] * 3
+    assert stories.hedge_problems(many) == ["장면 1, 2, 3에 누그러뜨린 말이 모두 3번 나와요(2번까지)"]
+    assert stories.hedge_problems([{**scene, "part": "비밀"} for scene in many]) == []  # 예전 대본
+
+
+def test_hook_that_can_be_said_plainly_comes_first():
+    soft = "소주병은 투명했을지도 모릅니다."
+    _, story, prompts = _write(_answer(_swap(SOJU, 0, soft), hook=soft), _answer())
+    assert "hook이 누그러뜨린 말임" in prompts[1] and story["hook"] == HOOKS[0]
+
+
+# ---------- 나열형 제목 좁히기 ----------
+
+NARROW = "도로 밑에 뭐가 있길래 땅이 꺼질까?"
+
+
+def test_list_title_is_narrowed_and_reviewed_with_the_new_one():
+    ask, _ = _asker(_answer(new_title=NARROW))
+    _, story = writer.write_story("소주병", "소주병에는 어떤 종류가 있을까", RESEARCH, 14, 16, target_seconds=55, ask=ask)
+    assert story["new_title"] == NARROW and f"[제목] {NARROW}" in ask.reviews[0]
+
+
+@pytest.mark.parametrize("value, title", [
+    ("왜 진할까?", "하겐다즈는 왜 비쌀까"), (NARROW, NARROW), ("", "도로 밑에는 뭐가 있을까"), ("5가지로 보는 도로", "도로 밑에는 뭐가 있을까"),
+    ("가" * (stories.TITLE_MAX + 1), "도로 밑에는 뭐가 있을까"),
+])
+def test_title_that_already_asks_one_thing_is_not_changed(value, title):
+    assert stories.new_title(value, title) == ""
+
+
+def _offer(row):
+    row.research = {**row.research, "story": {**row.research["story"], "new_title": NARROW}}
+
+
+def test_user_takes_or_leaves_the_new_title(client):
+    sf = _review(client)
+    _act(client, sf, "new-title", 409, accept=True)  # 제안이 없다
+    _edit(sf["id"], _offer)
+    sf = client.get(f"/api/shortforms/{sf['id']}").json()
+    before = sf["title"]
+    sf = _act(client, sf, "new-title", accept=False)
+    assert sf["title"] == before and sf["research"]["story"]["new_title"] == "" and sf["status"] == models.SF_SCRIPT_REVIEW
+    _edit(sf["id"], _offer)
+    sf = _act(client, client.get(f"/api/shortforms/{sf['id']}").json(), "new-title", accept=True)
+    assert sf["title"] == NARROW and sf["topic"] == "주유기" and sf["scenes"]
+    _act(client, sf, "new-title", 409, accept=True)
+
+
+# ---------- 오래 걸리면 건너뛰기, 예전 경고 ----------
+
+@pytest.mark.parametrize("asked_before_late, rewrites, looks", [(2, 1, 1), (3, 2, 1), (9, 2, 2)])
+def test_rewrite_and_second_review_are_skipped_when_late(monkeypatch, asked_before_late, rewrites, looks):
+    """시작한 지 12분이 넘었으면: 검토 뒤면 다시 쓰지 않고, 다시 쓴 뒤면 다시 검토하지 않는다."""
+    miss = _answer(CREAM, hook=CREAM[0][1])
+    answers, seen = [miss, _answer()], {"script": 0, "review": 0}
+
+    def ask(prompt):
+        kind = "review" if REVIEWER in prompt else "script"
+        seen[kind] += 1
+        return json.dumps((MISS if seen["review"] == 1 else PASS) if kind == "review" else answers.pop(0), ensure_ascii=False)
+
+    monkeypatch.setattr(writer, "_clock", lambda: 0 if sum(seen.values()) < asked_before_late else writer.REWRITE_UNTIL + 1)
+    scenes, story = writer.write_story("소주병", "소주병은 왜 비쌀까", RESEARCH, 14, 16, target_seconds=55, ask=ask)
+    assert (seen["script"], seen["review"]) == (rewrites, looks) and len(scenes) == 14 and story["warnings"] == ([] if looks == 2 else story["warnings"])
+    if rewrites == 1:
+        assert "바로 답하지 않아요" in story["warnings"][0]
+
+
+def test_old_limits_in_saved_warnings_are_cleared():
+    """묻는 문장 상한이 두 번 → 한 번이 되기 전에 저장된 경고도 글을 고치면 새로 센다."""
+    old = ["묻는 문장이 3번 나와요(2번까지)", "\"~거든요\"가 4번 나와요(3번까지)", "장면 2~5의 말끝이 모두 \"~니다\"예요", "장면 2이 버리기로 한 사실(c6)을 써요"]
+    before = [{"text": "하나입니다."}, {"text": "둘일까요?"}, {"text": "셋일까요?"}]
+    after = stories.refresh_warnings({"warnings": old}, before, [*before[:2], {"text": "셋이죠."}])
+    assert after["warnings"] == ["장면 2이 버리기로 한 사실(c6)을 써요"]

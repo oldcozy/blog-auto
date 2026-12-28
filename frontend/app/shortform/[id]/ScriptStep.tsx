@@ -3,7 +3,6 @@
 import { useState } from "react";
 
 import { Button } from "@/components/ui/Button";
-import { ConfirmButton } from "@/components/ui/ConfirmButton";
 import {
   CLAIM_KIND_LABELS,
   SHORTFORM_LIMITS,
@@ -23,7 +22,7 @@ import { AccentPicker } from "./AccentPicker";
 import type { StepProps } from "./common";
 import { LookCard } from "./LookCard";
 import { RewriteCard } from "./RewriteCard";
-import { ChangeLines, changeLine } from "./StepBack";
+import { ChangeLines } from "./StepBack";
 import { readingEstimate, retryNote } from "./NarrationCard";
 
 /** 하는 중(워커 차례)이면 대본을 고칠 수 없다(서버 review.edit_scene_text). 그만둔 편·완성도 막는다. */
@@ -276,6 +275,20 @@ export function ScriptStep({ sf, canEdit, busy, run }: StepProps) {
           사실 {counts.total}개: 초록 {counts.green} · 노랑 {counts.yellow} · 빨강 {counts.red}
           {counts.unchecked ? ` · 검증 전 ${counts.unchecked}` : ""} · 예상 길이 {secondsLabel(total)}
         </p>
+        {confirmable && story.new_title && (
+          <div className="notice" role="note">
+            <p style={{ margin: "0 0 4px", fontWeight: 800 }}>제목을 “{story.new_title}”로 바꿀까요?</p>
+            <p style={{ margin: 0 }}>지금 제목은 여러 가지를 늘어놓게 만들어서, 이 질문 하나에 답하는 대본을 썼어요. 대본은 바뀌지 않아요.</p>
+            <div className="actions">
+              <Button small kind="primary" disabled={busy} onClick={() => run(() => shortformApi.chooseTitle(sf, true))}>
+                이 제목으로 바꾸기
+              </Button>
+              <Button small disabled={busy} onClick={() => run(() => shortformApi.chooseTitle(sf, false))}>
+                지금 제목 그대로
+              </Button>
+            </div>
+          </div>
+        )}
         {story.warnings && story.warnings.length > 0 && (
           <div className="notice warn" role="note">
             <p style={{ margin: "0 0 4px", fontWeight: 800 }}>읽어 보고 고치면 좋은 곳(승인은 할 수 있어요)</p>
@@ -300,6 +313,7 @@ export function ScriptStep({ sf, canEdit, busy, run }: StepProps) {
                     {shotLabel(scene.visual?.shot) && <span title={scene.visual?.setting || undefined}>{shotLabel(scene.visual?.shot)}</span>}
                   </div>
                   <SceneText key={scene.text} sf={sf} scene={scene} editable={editableText} busy={busy} run={run} />
+                  {scene.visual?.change && <p className="muted small" style={{ margin: "6px 0 0" }}>화면: {scene.visual.change}</p>}
                   <AccentPicker sf={sf} scene={scene} editable={confirmable} busy={busy} run={run} />
                 </div>
                 <div className={css.facts}>
@@ -368,13 +382,6 @@ export function ScriptStep({ sf, canEdit, busy, run }: StepProps) {
             <Button disabled={busy} onClick={() => run(() => shortformApi.recheck(sf))}>
               다시 확인
             </Button>
-            <ConfirmButton
-              label="다시 조사"
-              tone="cancel"
-              what={`조사부터 다시 해서 대본을 새로 써요(0원, 몇 분 걸려요). ${changeLine(sf, "research")} 지금 대본은 이전 대본으로 남아서 되돌릴 수 있어요.`}
-              disabled={busy}
-              onConfirm={() => run(() => shortformApi.research(sf))}
-            />
           </div>
           {haveVoice && (
             <p className="notice" role="status">

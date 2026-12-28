@@ -216,6 +216,44 @@ def test_approved_video_is_never_touched(judge, drawn, renders, monkeypatch):
     assert len(renders) == 2
 
 
+@pytest.mark.parametrize("left", ["found", "unread", "old_found", "old_unread"])
+def test_finished_video_stays_after_research_and_cancel(judge, drawn, renders, left):
+    """어긋남을 찾은 뒤(또는 검수가 보기 전에) 승인 → 완성한 편에서 다시 조사 → 새 대본 → [돌아가기 취소]: 아무것도 안 눌렀는데 그림과 영상이
+    바뀌면 안 된다(#159). old_는 승인할 때 끝내지 않던 때의 편이라 값이 남아 있다."""
+    judge.found = [[OPPOSITE], [OPPOSITE]]
+    sf_id = _ready()
+    assert worker.process_shortform()
+    if left.endswith("found"):
+        assert worker.process_final_check()
+    before = _load(sf_id)
+    keys = {key: before.options.get(key) for key in (self_fix.KEY, final_review.TODO_KEY)}
+    assert keys[self_fix.KEY]["state"] == self_fix.TODO if left.endswith("found") else keys[final_review.TODO_KEY]
+
+    with TestClient(app) as client:
+        def press(action, **data):
+            sf = client.get(f"/api/shortforms/{sf_id}").json()
+            response = client.post(f"/api/shortforms/{sf_id}/{action}", json={"base_updated_at": sf["updated_at"], **data})
+            assert response.status_code == 200, response.text
+
+        press("approve-final")
+        done = _load(sf_id).options
+        assert (done.get(self_fix.KEY) or {}).get("state") != self_fix.TODO and final_review.TODO_KEY not in done
+        if left.startswith("old"):
+            with SessionLocal() as session:
+                sf = session.get(M.Shortform, sf_id)
+                sf.options = {**sf.options, **{key: value for key, value in keys.items() if value}}
+                session.commit()
+        press("research")
+        _work()
+        assert _load(sf_id).status == M.SF_SCRIPT_REVIEW and _load(sf_id).held
+        press("back/cancel")
+    asked = len(judge.asked)
+    _work()
+    after = _load(sf_id)
+    assert (after.status, after.video, after.pictures) == (M.SF_FINAL_REVIEW, before.video, before.pictures) and _exists(before.video)
+    assert len(renders) == 1 and not drawn and len(judge.asked) == asked
+
+
 def test_approving_while_comparing_keeps_the_new_video(judge, drawn, renders):
     judge.found = [[OPPOSITE]]
     sf_id = _ready()

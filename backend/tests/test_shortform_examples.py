@@ -55,7 +55,7 @@ def test_built_in_example_is_complete():
 
 
 def test_blocks_are_short_and_say_not_to_copy(monkeypatch):
-    assert examples.script_block(TOPIC) == ""  # 주유기 대본은 #142가 대본 지시문에 이미 넣었다
+    assert examples.script_block(TOPIC) == ""  # 처음부터 든 편은 예전 짜임이라 대본에는 보이지 않는다(#159)
     monkeypatch.setattr(examples, "recorded", lambda owner: [examples.Example("x", {**examples.built_in()[0].data, "topic": TOPIC}, False)])
     blocks = [examples.script_block(TOPIC), examples.motion_block(TOPIC), examples.sound_block(TOPIC)]
     for block in blocks:
@@ -87,10 +87,25 @@ def _write(answers: list[str], topic: str = TOPIC):
 
 def test_example_things_do_not_leak_into_another_topic():
     made, asked = _write([_script("노즐"), _script("안전장치")])
-    assert asked[0].count("주유기는 기름이 가득") == 1  # 주유기 대본은 #142가 넣은 한 번만(두 번 끼우지 않는다)
+    assert "주유기" not in asked[0] and asked[0].count("소주병은 원래 초록색이") == 1  # 본보기는 story.EXAMPLES 하나만(#159)
     assert "옮겨 왔어요: 노즐" in asked[1]
     assert not examples.leaked(TOPIC, " ".join(scene["text"] for scene in made))
     assert any("안전장치" in scene["text"] for scene in made)
+
+
+def test_prompt_sample_does_not_leak_either():
+    made, asked = _write([_script("소주"), _script("안전장치")])  # 대본 지시문에 든 본보기(소주병)의 물건도 같다
+    assert "옮겨 왔어요: 소주" in asked[1] and any("안전장치" in scene["text"] for scene in made)
+
+
+def test_recorded_old_script_does_not_bring_back_the_old_order(monkeypatch):
+    def block(parts):
+        data = {"title": TOPIC, "scenes": [{"text": f"글 {part}"} for part in parts], "flow": parts}
+        monkeypatch.setattr(examples, "recorded", lambda owner: [examples.Example("x", data, False)])
+        return examples.script_block(TOPIC)
+    old, new = block(["시작", "비밀", "원리", "정리", "쓸모", "맺음"]), block(["시작", "의문", "고비", "답", "지금", "맺음"])
+    assert "비밀: " not in old and "[2단계: 차례]를 따릅니다" in old
+    assert "의문: " in new and "[2단계: 차례]" not in new
 
 
 def test_leak_never_makes_the_script_fail():

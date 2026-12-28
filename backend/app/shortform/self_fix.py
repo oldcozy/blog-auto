@@ -2,7 +2,7 @@
 
 차례(options["self_fix"]["state"]):
 - todo: 검수(final_review)가 찾았다. 워커가 그 장면의 그림을 한 번 고쳐 그리거나 움직임을 다시 정하게 하고 영상을 다시 만든다. 그동안 상태는 영상
-  확인이라 사람이 승인하거나 돌아가면 그만둔다.
+  확인이라 사람이 승인하거나 돌아가면 그만둔다(승인하면 settle이 끝낸다).
 - making: 고친 것으로 영상을 만드는 중(render_queued·rendering). 예전 영상과 그림은 [돌아가기 취소](undo)가 그대로 쥐고 있어, 누르면 예전 것으로 끝난다.
 - judge: 새 영상이 보인다. 검수가 예전 영상과 견준다. 나아졌으면 예전 것을 놓고, 아니면(견주지 못했을 때도) 예전 것으로 되돌린다.
 - done: 끝. result는 new(고친 영상) · old(예전 영상 그대로) · none(고칠 수 없었음).
@@ -201,6 +201,16 @@ def accept(session: Session, sf: models.Shortform) -> None:
     jobs.files_after_commit(session, stale=undo.release(sf))
     motion.rendered(session, sf, [])
     _end(sf, NEW, RESULT_NOTES[NEW])
+
+
+def settle(sf: models.Shortform) -> None:
+    """사람이 승인한 영상은 저절로 바꾸지 않는다: 하려던 고치기를 끝내고, 아직 안 본 검수 표시도 지운다. 두면 완성한 편을 다시 조사했다가
+    [돌아가기 취소]로 영상 확인에 돌아왔을 때 살아나 아무것도 안 눌렀는데 그림과 영상이 바뀐다(#159)."""
+    from app.shortform import final_review
+
+    if of(sf).get("state") == TODO:
+        _end(sf, NONE, "")
+    kept.put(sf, final_review.TODO_KEY, None)
 
 
 def revert(session: Session, sf: models.Shortform, note: str, why: str = "") -> None:

@@ -652,5 +652,6 @@ def scene_visuals(sf: models.Shortform) -> list[dict]:
             "has_file": bool(asset and asset.path), "ready": bool(asset and jobs.asset_ready(asset)),
             "clip_seconds": asset.seconds if asset else 0.0, "video_plan": {**plan.as_dict(), "notes": plan_warnings(plan, n)} if plan else None,
             "quality_warnings": warnings, "card": card, "reveal": writer.reveal_of(scene), "after": after_view(sf, n),
+            "change": str(visual.get("change") or ""),
         })
     return out

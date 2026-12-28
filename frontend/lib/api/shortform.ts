@@ -37,6 +37,8 @@ export const SHORTFORM_LIMITS = {
   cardSubMax: 60,
   interestsMax: 10,
   interestMax: 60,
+  /** 꼭 넣을 이야기(서버 ai/story.WISH_MAX) */
+  wishMax: 300,
   candidates: 5,
 } as const;
 
@@ -123,7 +125,16 @@ export type ShortformStory = {
   useful?: string;
   /** 대본에 쓰지 않기로 한 사실과 까닭 */
   drop?: { id: string; why: string }[];
-  /** 두 번 물어도 이야기 규칙을 어긴 곳(승인을 막지 않는다) */
+  /** 제목이 던진 질문(#159). question·thread·useful은 그 전 대본에만 있다 */
+  title_question?: string;
+  /** 나열형 제목을 질문 하나로 좁힌 제안. 고르면(받아들이거나 그대로 두거나) 빈 값이 된다 */
+  new_title?: string;
+  expect?: string;
+  /** 고비: 막힌 일 → 풀린 방법 → 그 때문에 새로 생긴 일 */
+  turns?: { stuck: string; solved: string; then: string }[];
+  /** 쓴 뒤 따로 한 검토: 남은 지적(warnings에도 들어 있다), 검토했는지, 그래서 다시 썼는지 */
+  review?: { items: { kind: string; scenes: number[]; text: string }[]; checked: boolean; rewritten: boolean };
+  /** 두 번 물어도 이야기 규칙을 어긴 곳과 검토에서 남은 지적(승인을 막지 않는다) */
   warnings?: string[];
 };
 
@@ -141,12 +152,12 @@ export type ShortformScene = {
   seconds?: number;
   claim_ids?: string[];
   names?: string[];
-  /** 이야기 자리: 시작·비밀·원리·정리·쓸모·맺음(이슈 #142, 예전 대본은 없음) */
+  /** 이야기 자리: 시작·의문·고비·답·지금·맺음(#159). 그 전 대본은 비밀·원리·정리·쓸모도 있고, #142 전은 없음 */
   part?: string;
   /** 강조 글자(==낱말==) 색 이름(accents의 name). 예전 편도 서버가 채워 보낸다(이슈 #120) */
   accent?: string;
-  /** shot·setting: 장면별 샷 계획(이슈 #105, 예전 대본은 없음) */
-  visual?: { kind?: string; action?: string; style?: string; prompt?: string; shot?: string; setting?: string; reveal?: string };
+  /** shot·setting: 장면별 샷 계획(이슈 #105, 예전 대본은 없음). change: 그 장면에서 달라지는 것 "A → B"(#159) */
+  visual?: { kind?: string; action?: string; change?: string; style?: string; prompt?: string; shot?: string; setting?: string; reveal?: string };
 };
 
 /** 강조 색 한 가지(서버 app/shortform/accent.py PALETTE) */
@@ -385,7 +396,7 @@ export type Shortform = {
   research: ShortformResearch;
   scenes: ShortformScene[];
   accents: ShortformAccent[];
-  options: { voice?: ShortformVoiceOptions; interests?: string[]; [key: string]: unknown };
+  options: { voice?: ShortformVoiceOptions; interests?: string[]; /** 꼭 넣을 이야기(#159) */ wish?: string; [key: string]: unknown };
   assets: ShortformAsset[];
   picture_look: ShortformPictureLook;
   visual_style: string;
@@ -486,10 +497,14 @@ export const shortformApi = {
   /** 승인 ①: 후보 번호(1부터) 또는 직접 쓴 주제 */
   approveTopic: (sf: Shortform, choice: { candidate: number } | { topic: string; title: string; angle?: ShortformAngle }) =>
     request<Shortform>(`/shortforms/${sf.id}/approve-topic`, json("POST", { ...base(sf), ...choice })),
-  /** [다시 조사](대본 확인에서 조사부터, 0원) */
-  research: (sf: Shortform) => request<Shortform>(`/shortforms/${sf.id}/research`, json("POST", base(sf))),
+  /** [다시 조사하고 대본 쓰기](조사부터, 0원). 대본 확인부터 완성한 편까지. wish는 꼭 넣을 이야기(빈 글이면 지운다) */
+  research: (sf: Shortform, wish: string) => request<Shortform>(`/shortforms/${sf.id}/research`, json("POST", { ...base(sf), wish })),
   /** [대본만 다시 쓰기](#142): 사실은 그대로 두고 대본만 다시(0원). hook을 비우면 첫마디 후보부터 새로 */
-  rewrite: (sf: Shortform, hook: string) => request<Shortform>(`/shortforms/${sf.id}/rewrite`, json("POST", { ...base(sf), hook })),
+  /** 좁힌 제목 제안을 받아들이거나(accept) 지금 제목으로 둔다. 대본 확인에서만 */
+  chooseTitle: (sf: Shortform, accept: boolean) =>
+    request<Shortform>(`/shortforms/${sf.id}/new-title`, json("POST", { ...base(sf), accept })),
+  rewrite: (sf: Shortform, hook: string, wish: string) =>
+    request<Shortform>(`/shortforms/${sf.id}/rewrite`, json("POST", { ...base(sf), hook, wish })),
   /** [다시 쓰기 그만두기]: 시작하기 전으로 그대로 돌아간다 */
   stopRewrite: (sf: Shortform) => request<Shortform>(`/shortforms/${sf.id}/rewrite/stop`, json("POST")),
   /** [이전 대본으로 되돌리기]: 지금 대본과 맞바꾼다(함께 치워 둔 그림·목소리도) */

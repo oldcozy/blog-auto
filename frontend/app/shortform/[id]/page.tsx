@@ -140,6 +140,8 @@ export default function ShortformPage() {
 
   const props: StepProps = { sf, canEdit, busy, run, onError: setError, usage, go, accept };
   const ended = sf.status === "approved" || sf.status === "cancelled";
+  // 완성한 편을 다시 조사하는 중: 그만두면 완성으로 돌아가야 하므로 [숏폼 그만두기]를 보이지 않는다(서버도 막는다)
+  const finishedRewrite = Boolean(sf.rewriting && sf.final_approved_at);
   const deletable = !sf.working || sf.status.endsWith("_queued");
 
   return (
@@ -215,7 +217,7 @@ export default function ShortformPage() {
         <section className="card" aria-labelledby="end-heading">
           <h2 id="end-heading">그만두기·지우기</h2>
           <div className="actions" style={{ marginTop: 8 }}>
-            {!ended && (
+            {!ended && !finishedRewrite && (
               <ConfirmButton
                 label="숏폼 그만두기"
                 tone="cancel"
@@ -235,7 +237,11 @@ export default function ShortformPage() {
               onError={setError}
             />
           </div>
-          {!deletable && <p className="hint">만드는 중이에요. 그만둔 뒤 지울 수 있어요.</p>}
+          {finishedRewrite ? (
+            <p className="hint">완성한 편의 대본을 다시 쓰는 중이에요. 대본 단계의 [다시 쓰기 그만두기]를 누르면 완성한 그대로 돌아가요.</p>
+          ) : (
+            !deletable && <p className="hint">만드는 중이에요. 그만둔 뒤 지울 수 있어요.</p>
+          )}
         </section>
       )}
     </main>
