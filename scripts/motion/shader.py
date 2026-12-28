@@ -17,6 +17,7 @@ import numpy as np
 from . import camera as cam
 from . import geom
 from . import recipe as recipes
+from . import roadway
 
 VERTEX = "#version 330\nin vec2 v; out vec2 uv; void main(){uv=v*.5+.5;gl_Position=vec4(v,0,1);}"
 
@@ -511,14 +512,24 @@ vec2 splt(vec2 q,out float gp,out float ed,out float ln){{ float G[{n}]=float[{n
     def prepare_sprites(self):
         """move·lift: 물체를 오리고 빈자리를 채운 판을 만든다. 여러 효과의 빈자리는 한 번에 채운다."""
         c = self.canvas
-        self.cutouts, self.paved, self.ways = {}, {}, {}
+        self.cutouts, self.paved, self.ways, self.strips = {}, {}, {}, {}
         hole = np.zeros((c.h, c.w), np.uint8)
         plate, beyond = c.image, None
         bodies = []  # 모든 move의 (효과 번호, 물체, 알파)
         for i, e in enumerate(self.recipe["effects"]):
             if e["type"] == "move":
                 self.cutouts[i] = [np.zeros((c.h, c.w), np.uint8), []]
-                path = self.ways[i] = geom.travel_path(c, e["path"])
+                path = geom.travel_path(c, e["path"])
+                seen = [{"dir": item["dir"], "bounds": c.box(item["box"])} for item in e["items"]]
+                for it in seen:  # 오리기 전이라 상자로 어림한다
+                    x0, y0, x1, y1 = it["bounds"]
+                    it.update(center=((x0 + x1) / 2, (y0 + y1) / 2), ahead=(y1 - y0) / 2, across=min(x1 - x0, y1 - y0) / 2)
+                    it["angle"] = path.at(path.project(*it["center"])[0])[3]
+                    self.depart(it, path)
+                path, self.strips[i], note = roadway.steer(c, path, e, seen)
+                self.ways[i] = path
+                if note:
+                    self.warnings.append(f"effects[{i}](move): {note}")
                 for item in e["items"]:
                     box = c.box(item["box"])
                     a, h = geom.cut_object(c.image, box)
@@ -627,43 +638,39 @@ vec2 splt(vec2 q,out float gp,out float ed,out float ln){{ float G[{n}]=float[{n
             self.mask(cv2.GaussianBlur(mask, (0, 0), 14))
         self.color.append(f"""for(int i=0;i<{n};i++){{ vec4 A=spA{index}[i],B=spB{index}[i],C=spC{index}[i]; {shade} vec2 d=q-B.xy; vec2 l=vec2(A.x*d.x+A.y*d.y,-A.y*d.x+A.x*d.y); if(abs(l.x)<B.z&&abs(l.y)<B.w){{ vec2 z=(C.xy+l)/S; float a=K({k},z); if(a>.003) c=mix(c,textureLod(img,z,max(lod0,0.)).rgb,a); }} }}""")
 
+    def depart(self, it, path):
+        """물체가 장면의 어느 때에 원래 자리를 지나는가(0 처음 ~ 1 끝).
+        한가운데 앞에서 지나게 해, 앞뒤로 조금씩만 벗어난다(빈자리·겹침이 덜 보임).
+        화면 끝에 잘린 물체는 잘린 쪽이 보이지 않게: 들어오는 것은 끝에, 나가는 것은 처음에 원래 자리에 있다."""
+        x0, y0, x1, y1 = it["bounds"]
+        a = path.at(path.project(*it["center"])[0])[3]
+        out = it["dir"] * (((x1 >= self.canvas.w) - int(x0 <= 0)) * math.cos(a) + ((y1 >= self.canvas.h) - int(y0 <= 0)) * math.sin(a))
+        it["pass"] = .35 if abs(out) < .2 else 0. if out > 0 else 1.
+
     def fx_move(self, i, e):
         mask, items = self.cutouts.get(i, (None, None))
         if not items:
             return self.empty(i, e)
-        path = self.ways[i]
-        spots = [path.project(*it["center"]) for it in items]
-        c = self.canvas
-        for it, (u, _) in zip(items, spots):
-            # 장면 한가운데에서 원래 자리를 지나게 해, 앞뒤로 조금씩만 벗어난다(빈자리·겹침이 덜 보임).
-            # 화면 끝에 잘린 물체는 잘린 쪽이 보이지 않게: 들어오는 것은 끝에, 나가는 것은 처음에 원래 자리에 있다
-            x0, y0, x1, y1 = it["bounds"]
-            a = path.at(u)[3]
-            out = it["dir"] * (((x1 >= c.w) - int(x0 <= 0)) * math.cos(a) + ((y1 >= c.h) - int(y0 <= 0)) * math.sin(a))
-            it["pass"] = .35 if abs(out) < .2 else 0. if out > 0 else 1.
+        path, c = self.ways[i], self.canvas
+        for it in items:
+            self.depart(it, path)
+        # 멀리 있는(작은) 것부터 그려 가까운 것이 위에 온다
+        items.sort(key=lambda it: roadway.near(path, it))
+        # 장면 내내 바닥에 닿는 자리가 도로 안인 데까지만 간다
+        spans, notes = roadway.leash(self.strips[i], path, items, e)
+        self.warnings += [f"effects[{i}](move): {note}" for note in notes]
+        rides = [(roadway.ride(path, it, e["turn"]), *span) for it, span in zip(items, spans)]
 
         def place(t):
             r = min(max((t - e["start"]) / (e["end"] - e["start"]), 0), 1)
-            out = []
-            for it, (u, v) in zip(items, spots):
-                go = it["dir"] * e["distance"] * 2 * e["speed"] * (r - it["pass"])
-                _, _, w0, a0 = path.at(u)
-                x0, y0, _, _ = path.at(u)
-                x, y, w, a = path.at(u + go)
-                back = (x0 - math.sin(a0) * v * w0, y0 + math.cos(a0) * v * w0)  # 투영 오차만큼 되돌림
-                px, py = x - math.sin(a) * v * w, y + math.cos(a) * v * w
-                out.append((px + it["center"][0] - back[0], py + it["center"][1] - back[1], w / w0, (a - a0) if e["turn"] else 0., 1.))
-            return out
-        # 멀리 있는(작은) 것부터 그려 가까운 것이 위에 온다
-        order = sorted(range(len(items)), key=lambda j: path.at(spots[j][0])[2])
-        items[:] = [items[j] for j in order]
-        spots[:] = [spots[j] for j in order]
+            return [(*go(begin + (end - begin) * r), 1.) for go, begin, end in rides]
         for it in items:
             x, y = it["center"]
             if not (0 <= x <= c.w and 0 <= y <= c.h):
                 self.warnings.append(f"effects[{i}](move): 잘려 나간 자리의 물체가 있음")
         self.halos(items, len(self.sprites), self.paved.get(i))
         self.sprite(mask, items, place)
+        self.sprites[-1]["rides"] = True
 
     def fx_lift(self, i, e):
         if i not in self.cutouts:

@@ -24,6 +24,7 @@ SUB = {"final": 3, "preview": 2}  # 프레임 하나에 겹치는 표본 수(움
 PREVIEW_AT = (0, .25, .5, .75, 1)
 PREVIEW_NEAR = .6  # 이웃한 3프레임을 보는 자리
 CLOSE = 8  # 확대한 칸 수(4개씩 두 줄). 가장 크게 바뀌는 때를 이만큼으로 나눠 본다
+ENDING = (.86, 1.0)  # 달리는 물체(move)가 있으면 확대한 칸의 마지막 둘은 장면 끝 무렵 물체들이 있는 자리(도로를 벗어났는지 보는 칸)
 CLOSE_STEP = (.1, .2)  # 확대한 칸 사이의 초: 짧은 사건은 촘촘히, 긴 사건은 조금 띄워 앞뒤까지
 SCAN = 96  # 언제 어디가 크게 바뀌는지 재는 작은 화면의 폭
 STRIPS = 4  # 한 번에 그리는 넓이를 나눈다: 무거운 셰이더가 Windows의 그래픽 응답 제한(2초)을 넘지 않게
@@ -281,25 +282,55 @@ def busiest(scene, seconds):
     return begin, step, x, y, wide
 
 
+def riders(plan, t):
+    """그때 화면에 있는 달리는 물체들을 감싸는 정사각형: (가운데 x·y, 폭). 화면의 비율. 없으면 None."""
+    canvas, v, seen = plan.canvas, camera.view(plan.camera, t, plan.zoom), []
+    for sprite in plan.sprites:
+        if not sprite.get("rides"):
+            continue
+        for it, (x, y, size, *_) in zip(sprite["items"], sprite["place"](t)):
+            (x0, y0, x1, y1), (cx, cy) = it["bounds"], it["center"]
+            corners = [camera.place(v, ((x + (px - cx) * size) / canvas.w, (y + (py - cy) * size) / canvas.h)) for px, py in ((x0, y0), (x1, y1))]
+            mid = [(corners[0][k] + corners[1][k]) / 2 for k in (0, 1)]
+            if all(0 < m < 1 for m in mid):
+                seen.append((size * (x1 - x0), corners))
+    if not seen:
+        return None
+    tall, seen = canvas.h / canvas.w, sorted(seen, key=lambda s: s[0])
+    while True:  # 다 담기지 않으면 크고 가까운 것부터 뺀다: 멀리 있는 것이 도로를 벗어나기 쉽고 알아보기 어렵다
+        (x0, y0), (x1, y1) = (tuple(pick(c[n][k] for _, c in seen) for k in (0, 1)) for n, pick in ((0, min), (1, max)))
+        wide = 1.5 * max(x1 - x0, (y1 - y0) * tall)
+        if wide <= .7 or len(seen) == 1:
+            return (x0 + x1) / 2, (y0 + y1) / 2, min(max(wide, .35), 1.0)
+        seen.pop()
+
+
 def closeups(scene, seconds, fps, tick=None):
-    """가장 크게 바뀌는 때와 자리를 확대한 정사각형 칸 여덟 개(한 변 = 화면 폭). 그 네모만 그려 값이 싸다."""
+    """가장 크게 바뀌는 때와 자리를 확대한 정사각형 칸 여덟 개(한 변 = 화면 폭). 그 네모만 그려 값이 싸다.
+    달리는 물체가 있으면 마지막 두 칸은 장면 끝 무렵 물체들이 있는 자리다."""
     w, h = scene.w, scene.h
-    begin, step, x, y, wide = busiest(scene, seconds)
-    big = int(round(w / wide / 2)) * 2, int(round(h / wide / 2)) * 2
-    left, top = (int(min(max(round(at * size - w / 2), 0), size - w)) for at, size in ((x, big[0]), (y, big[1])))
+    begin, step, *place = busiest(scene, seconds)
     plan, canvas, frames = scene.plan, scene.plan.canvas, recipes.frame_count(seconds, fps)
-    v = camera.view(plan.camera, (begin + step * (CLOSE - 1) / 2) / seconds, plan.zoom)
-    (x0, y0), (x1, y1) = (camera.spot(v, (px / big[0], py / big[1])) for px, py in ((left, top), (left + w, top + w)))
-    across, down = ([(a * size + off) / full for a in pair] for pair, size, off, full in
-                    (((x0, x1), canvas.w, canvas.x0, canvas.scale_x), ((y0, y1), canvas.h, canvas.y0, canvas.scale_y)))
-    tiles = []
-    scene.target(*big)
+    middle = (begin + step * (CLOSE - 1) / 2) / seconds
+    shots = [(min(int(round((begin + k * step) * fps)), frames - 1), middle, place, "") for k in range(CLOSE)]
+    last = [(int(round(t * (frames - 1))), t, riders(plan, t), " END") for t in ENDING]
+    if all(shot[2] for shot in last):
+        shots[-len(last):] = last
+    tiles, shown = [], None
     try:
-        for k in range(CLOSE):
-            index = min(int(round((begin + k * step) * fps)), frames - 1)
+        for index, at, (x, y, wide), mark in shots:
+            big = int(round(w / wide / 2)) * 2, int(round(h / wide / 2)) * 2
+            left, top = (int(min(max(round(p * size - w / 2), 0), size - w)) for p, size in ((x, big[0]), (y, big[1])))
+            if (scene.w, scene.h) != big:
+                scene.target(*big)
             tile = cv2.cvtColor(scene.frame(samples(index, frames, SUB["preview"]), index, (left, top, left + w, top + w)), cv2.COLOR_RGB2BGR)
-            _label(tile, f"{index / fps:.2f}s")
-            if not k:  # 그림의 어디인지: 레시피와 같은 좌표
+            _label(tile, f"{index / fps:.2f}s{mark}")
+            if (big, left, top) != shown:  # 그림의 어디인지: 레시피와 같은 좌표
+                shown = big, left, top
+                v = camera.view(plan.camera, at, plan.zoom)
+                (x0, y0), (x1, y1) = (camera.spot(v, (px / big[0], py / big[1])) for px, py in ((left, top), (left + w, top + w)))
+                across, down = ([(a * size + off) / full for a in pair] for pair, size, off, full in
+                                (((x0, x1), canvas.w, canvas.x0, canvas.scale_x), ((y0, y1), canvas.h, canvas.y0, canvas.scale_y)))
                 _label(tile, "x{:.2f}-{:.2f} y{:.2f}-{:.2f}".format(*across, *down), 78, .8)
             tiles.append(tile)
             if tick:

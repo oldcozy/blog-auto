@@ -953,10 +953,13 @@ def test_leaving_while_the_picture_is_redrawn_changes_nothing(client, program, c
 
 
 def test_driving_guide_follows_the_visible_picture(client, program, claude, steady):
-    """항공 그림인데 그림 지시가 "낮은 각도"라던 도로 장면(#160): 보이는 그림을 따르라고 하고, move는 엔진 5부터 맡긴다."""
+    """항공 그림인데 그림 지시가 "낮은 각도"라던 도로 장면(#160): 보이는 그림을 따르라고 하고, move는 엔진 6부터 맡긴다.
+    비스듬히 본 굽은 길에서 차가 밭으로 나갔다(#166): 길 찍는 법과, 도로를 벗어났는지 꼭 보라는 말이 있다."""
     guide = writer.plan_parts([writer.PlanItem(1, "차들이 달려요", 4.0, _picture_bytes())])[0]
     assert "위에서 본 길(차 지붕이 보임)" in guide and "낮은 시점의 길" in guide
-    for engine, blocked in (("4", True), ("5", False)):
+    assert "비스듬히 내려다본 굽은 길" in guide and "5~9점" in guide and "도로의 한가운데" in guide
+    assert "바퀴가 도로를 벗어났는가" in writer.REVIEW_RULES and "차선을 넘었는가" in writer.REVIEW_RULES and '"END"' in writer.REVIEW_RULES
+    for engine, blocked in (("5", True), ("6", False)):
         program.beat(engine)
         _start(client, _make(client, 1))
         worker.process_motion()
@@ -1288,7 +1291,7 @@ def _after_file(shortform_id: int, name: str = "after-1.png", color: str = "yell
 
 def test_after_picture_goes_to_claude_and_the_program(client, program, claude, steady, after, monkeypatch):
     seen = _fake_render(monkeypatch)
-    program.beat("5")
+    program.beat("6")
     shortform_id = _make(client, 2)
     after[1] = _after_file(shortform_id)
     claude.recipes[1] = OPEN
