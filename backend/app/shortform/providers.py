@@ -304,8 +304,7 @@ def build_image_prompt(prompt: str, style: str = "", with_reference: bool = Fals
              f"Scene: {scene}",
              f"Style: {style or (picture.RENDER3D_STYLE if render3d else DEFAULT_STYLE)}"]
     lines = [line for line in lines if line]
-    if before:
-        lines.append(picture.FRONT_RULE)
+    lines.append(picture.FRONT_RULE if before else picture.MOMENT_RULE)
     if planned:
         lines.append(SHOT_RULE)
     if with_reference:

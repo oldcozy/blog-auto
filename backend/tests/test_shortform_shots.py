@@ -13,6 +13,9 @@ from app.ai import shortform as writer
 from app.shortform import providers
 
 
+REVIEW_PASS = json.dumps({"answers_title": True, "answer_scenes": list(range(1, 17)), "problems": []})  # 대본 검토(#159)에 걸리지 않음
+
+
 def _visuals(*plan):
     return [{"shot": shot, "setting": setting} for shot, setting in plan]
 
@@ -141,6 +144,8 @@ def test_write_script_asks_again_for_bad_plan_then_repairs():
 
     def ask(answers):
         def inner(prompt):
+            if "까다로운 편집자" in prompt:
+                return REVIEW_PASS
             prompts.append(prompt)
             return json.dumps(answers.pop(0), ensure_ascii=False)
         return inner
@@ -234,6 +239,8 @@ def test_shots_only_first_answer_is_kept_when_retry_fails_on_length():
                    second if isinstance(second, str) else json.dumps(second, ensure_ascii=False)]
 
         def ask(prompt):
+            if "까다로운 편집자" in prompt:
+                return REVIEW_PASS
             prompts.append(prompt)
             return answers.pop(0)
 

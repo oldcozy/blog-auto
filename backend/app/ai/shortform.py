@@ -11,15 +11,17 @@
 
 함수 꼴(app/shortform/jobs.py가 부른다):
 - suggest_topics(seed, avoid, count, interests) → 후보 [{title, angle, summary, facts}]
-- research(topic, title, angle) → {"sources": [{id, url, title, org, kind, read_at, opened}],
+- research(topic, title, angle, wish) → {"sources": [{id, url, title, org, kind, read_at, opened}],
   "claims": [{id, text, kind(CLAIM_KINDS), value, unit, basis, evidence: [{source_id, quote, value}], source_ids, quotes,
   color, confirmed}], "notes"}
-- write_story(topic, title, research, scenes_target, scenes_max, options, image_on) → (장면, 이야기). 이야기 규칙·꼴은 app/ai/story.py(#142).
-  장면(write_script는 이것만) [{n, text, part, claim_ids, names, visual: {kind, action, style, context, prompt}, seconds}]. visual.prompt는 사용자가 Flow(Omni Flash)·
+- write_story(topic, title, research, scenes_target, scenes_max, options, image_on) → (장면, 이야기). 이야기 규칙·꼴은 app/ai/story.py, 쓴 뒤의 검토는
+  app/ai/story_review.py(#142·#159).
+  장면(write_script는 이것만) [{n, text, part, claim_ids, names, visual: {kind, action, change, style, context, prompt}, seconds}]. visual.prompt는 사용자가 Flow(Omni Flash)·
   Gemini 앱에 붙여 넣을 장면 영상 지시문이자 AI 그림 지시문(9:16, 화면 속 글자 없음, 한 편 전체 화풍 고정 문구 + 한 편 공통 실제
   맥락(context) + 장면 동작). context는 대본 모델이 주제·장면 글에서 뽑은 "실제로 어떻게 생겼나"(한국 물건·음식이면 한국 맥락,
   이슈 #94: 첫 편의 라면 그림이 실제 한국 봉지라면과 달랐다). visual.shot·visual.setting은 장면별 샷 계획(이슈 #105:
   장면마다 장소·크기·시점을 크게 바꿔 레퍼런스처럼 풍부하게. 통일감은 화풍·색감으로만 지킨다).
+  visual.change는 그 장면에서 달라지는 것 한 줄 "A → B"(한국어, #159. 예전 장면은 없거나 빈 값).
   돌려주는 목록(Script)의 .look은 그림 느낌 추천 {suggested, why}(이슈 #140), visual.reveal은 속이 드러나는 두 번째 그림에서
   보여야 할 것(없는 장면이 대부분). visual.style·visual.prompt는 사진 느낌 기준이고, 실제로 그릴 지시문은 scene_prompt가 느낌에
   맞춰 다시 짠다. 느낌·사람·속 그림 문구는 app/ai/shortform_picture.py 한곳에 있다.
@@ -28,17 +30,21 @@
 """
 
 import json
+import logging
 import re
 
 from app.ai import examples
 from app.ai import shortform_picture as picture
 from app.ai import story as stories
+from app.ai import story_review as reviews
 from app.ai.base import AIAuthError, AIError, AIQuotaError
 from app.clips.scenes import (
     TOO_LONG_HEAD, SceneFitError, ends_sentence, limit_keywords, merge_pieces, plain_text, split_scene_text, tidy_breaks,
 )
 from app.config import get_settings
 from app.shortform import accent as accents
+
+logger = logging.getLogger("worker")
 
 # 주제는 분야를 정하지 않는다(12-21 사용자 결정). 제목 유형·사실 종류는 분야와 상관없는 일반 값이다
 ANGLES = ("myth", "fact", "why", "how")  # 오해 뒤집기 · 뜻밖의 사실 · ~한 이유 · 방법(설계 3-3)
@@ -55,7 +61,7 @@ DEFAULT_INTERESTS = (
 )
 
 # 대본 꼴(이슈 #67 레퍼런스 실측): 말 속도 약 7.2자/초(공백 제외) → 60초 ≈ 430자, 장면 12~15개(컷 4~5초)였다.
-# 이슈 #142부터 40~55초(약 300~400자), 장면 11~13개(stories.SECONDS·SCENES): 60초를 채우려고 이야기와 상관없는 사실을 넣지 않게
+# 이슈 #142부터 40~55초(약 300~400자), #159부터 장면 12~14개(stories.SECONDS·SCENES): 60초를 채우려고 이야기와 상관없는 사실을 넣지 않게
 CHARS_PER_SECOND = 7.2
 # 장면(컷 하나) 글 상한, 띄어쓰기 포함·강조 표시 빼고. 430자를 장면 14개에 나누면 장면마다 공백 빼고 약 31자(띄어쓰기 넣어 약 38자,
 # 4~5초)라 여유를 둔다. limits.TEXT_MAX(26, 클립 해설형 값)로는 16장면에 약 340자(47초)밖에 못 담는다
@@ -73,7 +79,8 @@ FIRST_SCENE_RULE = (
     "- 첫 장면 그림은 이 편에서 가장 놀랍거나 궁금한 순간을 보여 줍니다(잘린 단면, 극접사, 막 벌어지는 일). 다만 답을 다 알려 주지는\n"
     "  않습니다. 그 물건이 있는 곳 전체를 압도적으로 보여 주는 것도 좋습니다(하늘에서, 땅을 잘라 속까지, 건물·도로 전체). 뒤에 같은 대상이\n"
     "  나오는 장면과는 구도·거리를 다르게 해 되풀이로 보이지 않게 합니다. 밋밋한 전경이나 제품 사진 같은 첫 장면은 안 됩니다. 놀라워\n"
-    "  보이게 하려고 사실보다 과장해 그리지 않습니다.")
+    "  보이게 하려고 사실보다 과장해 그리지 않습니다. 첫마디의 뜻과 어긋나게 보이지도 않게 합니다: 첫마디가 \"원래 초록이 아니었다\"인데\n"
+    "  초록 병만 보이면 안 됩니다. 소리 없이 봐도 첫마디가 떠오르게, 초록이 빠지며 투명해지는 병을 보여 줍니다.")
 CLOSING_MAX = 40
 
 VIDEO_KINDS = ("upload_video", "upload", "card", "gen_image")  # app/models.py SF_ASSET_*와 같다
@@ -123,9 +130,9 @@ SHOT_CLOSE = ("macro", "cutaway", "diagram", "front")
 WIDE_MIN = 2  # 한 편에 넓은 장면(장면이 8개보다 적으면 4개에 하나꼴)
 CLOSE_RUN_MAX = 4  # 가까운 장면이 이어지는 수
 WIDE_RULE = f"""- 넓은 장면(전경, shot은 {'·'.join(SHOT_WIDE)})을 한 편에 {WIDE_MIN}~3개 둡니다. 알맞은 자리: 첫 장면(그 물건이 있는 곳 전체를 압도적으로),
-  가운데 "그러니까"로 정리하는 장면(지금까지 본 부분이 전체의 어디인지), 마지막 장면(물러나며 끝).
+  가운데 새 고비가 시작되는 장면(다음에 막히는 일이 어디서 벌어지는지), 마지막 장면(물러나며 끝).
   넓은 장면 바로 다음은 가까운 장면으로 해 크기 차이를 크게 하고, 가까운 장면은 {CLOSE_RUN_MAX}번 넘게 잇지 않습니다.
-  원리 장면이 길면 그 사이에 한 걸음 물러난 장면을 하나 넣습니다(process: 물건이 쓰이며 일이 일어나는 모습, 또는 scale).
+  속을 들여다보는 장면이 길면 그 사이에 한 걸음 물러난 장면을 하나 넣습니다(process: 물건이 쓰이며 일이 일어나는 모습, 또는 scale).
   음식·생활 물건처럼 전경이 어색하면 그 물건이 놓인 방·가게·거리 전체를 넓은 장면으로 봅니다."""
 SHOT_MIN_KINDS = 4  # 한 편에 쓰는 샷 종류 최소 수(장면이 그보다 적으면 장면 수)
 # 고쳐 넣을 때 고르는 차례. archive(옛날·연도 장면)·diagram(도식)은 장면 글에 기대므로 코드가 고쳐 넣지 않는다(억지 금지)
@@ -325,18 +332,39 @@ RESEARCH_SCHEMA = _strict({
 })
 
 
-def build_research_prompt(topic: str, title: str, angle: str) -> str:
+# 화면에 보일 변화(이슈 #159). 움직임(모션)과 그림이 같이 쓴다: scene["visual"]["change"]
+CHANGE_GUIDE = """- visual.change: 그 장면에서 눈앞의 무엇이 어떤 상태에서 어떤 상태로 바뀌는지 한국어 한 줄 "A → B"(예: "초록 소주병 → 초록빛이 빠지며
+  투명한 병이 됨", "마른 틈 → 물이 타고 내려가 아래 흙이 움푹 파임"). **소리를 끄고 그것만 봐도 장면의 뜻이 통해야 합니다.** 색·모양·양·자리·
+  상태가 바뀌거나 새것이 나타나야 하고, 카메라가 다가가거나 화면이 넓어지는 것만 적으면 안 됩니다. 사실에 없는 일을 꾸미지 않습니다.
+  글자·숫자가 바뀌는 것으로 때우지 않습니다. action은 이 변화가 보이게 씁니다. 정지 그림으로도 그리므로 action의 첫 문장은 바뀌기 바로
+  직전이나 바뀌는 도중의 한 순간(두 상태가 한눈에 보이게)이고, 다음 문장이 어떻게 바뀌는지입니다.
+  이웃한 장면은 장소나 주된 색이 눈에 띄게 달라야 합니다(밝은 낮 → 어두운 창고처럼)."""
+
+
+def _research_wish(wish: str) -> str:
+    return f"""
+[꼭 넣을 이야기] 사용자가 이 편에 꼭 넣어 달라고 한 것입니다: "{wish}"
+이것을 뒷받침하는 사실을 1~4개 **먼저** 찾습니다(언제·무엇이·왜). 출처 규칙은 똑같습니다. 출처를 못 찾으면 지어내지 말고 notes에
+"꼭 넣을 이야기: 출처를 찾지 못함"이라고 적습니다. 사용자의 말이 사실과 다르면 맞는 사실을 올리고 무엇이 다른지 notes에 적습니다.
+""" if wish else ""
+
+
+def build_research_prompt(topic: str, title: str, angle: str, wish: str = "") -> str:
     return f"""1분 안쪽 세로 해설 영상의 대본 재료가 될 **출처 있는 사실 목록**을 웹 검색으로 만들어 주세요. 대본은 쓰지 않습니다.
 
 [주제] {_text(topic, 200)}
 [제목] {_text(title, 100)}
 [유형] {ANGLE_LABELS.get(angle, angle or '~한 이유')}
-
+{_research_wish(wish)}
 [할 일]
-1. 이 주제를 1분 안에 설명하는 데 필요한 사실을 6~12개 찾습니다(핵심 답, 그 이유·원리, 눈길을 끄는 숫자·연도, 흔한 오해).
-   이와 따로, **보는 사람에게 달라지는 것**에 쓸 사실을 1~3개 찾아 useful을 true로 합니다: 알고 나서 써먹을 행동, 흔한 실수와 그 까닭,
-   하면 안 되는 일. 공식 기관의 안내와 제조사 설명서에서 먼저 찾습니다. 출처가 없거나 주제와 억지로 이어야 하면 넣지 않습니다(0개도
-   됩니다). 출처가 말한 것보다 세게 쓰지 않습니다(출처가 "손상될 수 있다"면 "손상된다"로 쓰지 않음). 나머지 사실의 useful은 false입니다.
+1. 먼저 제목을 읽은 사람이 알고 싶어 하는 질문 하나를 정하고, 이야기 한 편이 될 사실을 8~14개 찾습니다. 아래를 꼭 하나씩 찾아봅니다.
+   - **질문에 바로 답하는 사실**: "왜 비싼가"라면 값이 비싼 까닭을 직접 말하는 자료(원료값·만드는 값·파는 방식). 옆길 사실(맛이 진한 까닭)로
+     대신하지 않습니다. 까닭은 출처가 까닭이라고 직접 말한 것만 "~해서"로 적고, 아니면 두 사실로 나눠 적습니다. 못 찾았으면 notes에 적습니다.
+   - **막힌 일과 푼 방법**: 누가 무엇 때문에 곤란했고, 어떻게 풀었고, 그 때문에 새로 무엇이 생겼는지(앞뒤가 이어지는 일의 차례).
+   - **견줄 숫자**: 크기·양·값·비율은 보통 것이 얼마인지도 같은 기준으로 찾습니다(이 제품 14%면 보통 제품은 몇 %).
+   - **흔한 짐작과 왜 틀렸는지**: 사람들이 당연히 그럴 거라 여기는 답과, 그것이 맞지 않는다는 근거.
+   이와 따로, **요즘 달라진 모습이나 예외, 답과 바로 이어지는 쓸모**를 1~3개 찾아 useful을 true로 합니다(언제부터인지 연도와 같이). 답과
+   상관없는 생활 정보는 넣지 않습니다. 출처가 없거나 주제와 억지로 이어야 하면 넣지 않습니다(0개도 됩니다). 출처가 말한 것보다 세게 쓰지 않습니다(출처가 "손상될 수 있다"면 "손상된다"로 쓰지 않음). 나머지 사실의 useful은 false입니다.
 2. 사실마다 출처를 붙입니다. 숫자·연도·이름은 **서로 다른 곳의 출처 2개 이상**을 찾습니다.
 3. 먼저 찾을 곳: 정부·공공기관·지자체·공기업, 학회·논문·대학, 회사·기관의 공식 자료(보도자료·제품 설명·공식 문서), 국어사전·
    한국민족문화대백과사전 같은 공신력 있는 사전, 그다음 주요 언론.
@@ -409,13 +437,14 @@ def finish_research(data: dict) -> dict:
     return {"sources": sources, "claims": claims, "notes": _text(data.get("notes"), 600)}
 
 
-def research(topic: str, title: str, angle: str) -> dict:
+def research(topic: str, title: str, angle: str, wish: str = "") -> dict:
+    """wish는 사용자가 꼭 넣어 달라고 한 이야기(#159)."""
     if _fake():
         return fake_research(topic)
     from app.ai.codex import CodexProvider
 
     settings = get_settings()
-    data = CodexProvider()._run(build_research_prompt(topic, title, angle), [], RESEARCH_SCHEMA, web_search=True,
+    data = CodexProvider()._run(build_research_prompt(topic, title, angle, wish), [], RESEARCH_SCHEMA, web_search=True,
                                 timeout=settings.shortform_research_timeout_seconds)
     return finish_research(data)
 
@@ -452,7 +481,7 @@ def fact_lines(research_data: dict) -> str:
         if claim.get("basis"):
             head += f"·{_text(claim.get('basis'), 80)}"
         if claim.get("useful") is True:
-            head += "·써먹을 사실"
+            head += "·\"지금\"에 쓸 만함"
         lines.append(f"{claim.get('id')} [{head}]{' ' + value if value else ''} — {_text(claim.get('text'), 200)}")
     return "\n".join(lines) or "(사실 없음)"
 
@@ -462,7 +491,7 @@ def build_script_prompt(topic: str, title: str, angle: str, research_data: dict,
     options = options or {}
     opening, closing = fixed_phrases(options)
     story_rules = stories.rules(scenes_target, scenes_max, SCENE_TEXT_MAX, round(target_seconds * SECONDS_LOW), target_seconds, opening,
-                                picked_hook(options), closing)
+                                picked_hook(options), closing, topic=f"{topic} {title}", wish=stories.wish_of(options))
     kinds = ("upload_video(기본: 사용자가 Flow에서 만든 영상 조각), card(글자·숫자 카드: 숫자·연도·이름을 크게 보여 줄 때. "
              "그 장면 그림 위에 숫자를 크게 얹습니다), upload(사용자가 올릴 사진·그림)")
     if image_on:
@@ -504,6 +533,7 @@ def build_script_prompt(topic: str, title: str, angle: str, research_data: dict,
   사실 디테일(연도가 적힌 간판, 실제 회사 로고, 실제 인물 얼굴)을 넣지 않고, 화면 속 글자·숫자·간판이 생기지 않는 장면으로 고릅니다.
   물건·음식·포장은 실제로 생긴 그대로(모양·비율·재질·색) 구체적으로 적습니다. 사진·3D 같은 화풍 말은 적지 않습니다(picture_look이 정합니다).
   action은 그 장면의 shot·setting에 맞게 씁니다.
+{CHANGE_GUIDE}
 {picture.PEOPLE_GUIDE}
 - card 장면도 shot·setting·action을 정합니다. 그 그림 위에 숫자를 크게 얹으므로, 숫자와 어울리는 실제 장면을 고릅니다
   (예: LP 판매량 → 레코드 가게 진열대, 다리 길이 → 강 위로 길게 뻗은 다리). 그림 속에는 글자·숫자를 넣지 않습니다.
@@ -535,7 +565,7 @@ def build_script_prompt(topic: str, title: str, angle: str, research_data: dict,
 {{{stories.ANSWER_FIELDS},
  "picture_look": "photo", "picture_look_why": "...", "visual_style": "...", "visual_context": "...", "hero": "...",
  "scenes": [{{"part": "시작", "text": "장면 글", "claim_ids": ["c1"], "names": ["장면에 나온 고유 이름(없으면 빈 목록)"], "accent": "key",
- "visual": {{"kind": "upload_video", "shot": "aerial", "setting": "...", "action": "..."}}}}]}}
+ "visual": {{"kind": "upload_video", "shot": "aerial", "setting": "...", "change": "A → B", "action": "..."}}}}]}}
 (reveal을 단 장면만 visual에 "reveal": "..."을, 주인공 물건이 나오는 장면만 "hero": true를 더합니다.)
 """
 
@@ -821,7 +851,7 @@ def _put_first(scenes: list[dict], opening: str, hook) -> None:
     whole = stories.first_words(scenes, hook) != scenes[0]["text"]
     parts = _SENTENCE_END.split(scenes[0]["text"], maxsplit=1)
     rest = [] if whole else [{**scenes[0], "text": parts[1]}] if len(parts) > 1 else []
-    scenes[:2 if whole else 1] = [{**scenes[0], "text": opening, "claim_ids": [], "names": []}, *rest]
+    scenes[:2 if whole else 1] = [{**scenes[0], "text": opening, "claim_ids": [], "names": [], "part": stories.PARTS[0]}, *rest]
 
 
 def _starts_with(text: str, head: str) -> bool:
@@ -862,7 +892,7 @@ def fit_scenes(data: dict, claim_ids: set[str], scenes_max: int, options: dict |
         names = [_text(x, 60) for x in (scene.get("names") or []) if _text(x, 60)] if isinstance(scene.get("names"), list) else []
         shot = str(visual.get("shot") or "").strip().lower()
         plan = {"kind": kind, "action": _text(visual.get("action"), 400), "shot": shot if shot in SHOT_PHRASES else "",
-                "setting": _text(visual.get("setting"), SETTING_MAX)}
+                "setting": _text(visual.get("setting"), SETTING_MAX), "change": stories.clean_change(visual.get("change"))}
         if label := _text(visual.get("label"), LABEL_KEEP):
             plan["label"] = label
         if reveal := picture.reveal_text(visual.get("reveal")):
@@ -879,7 +909,7 @@ def fit_scenes(data: dict, claim_ids: set[str], scenes_max: int, options: dict |
     opening = opening or picked_hook(options)  # 화면에서 고른 첫마디도 빠졌으면 넣는다(고른 말로 다시 쓴다고 약속했다, #142)
     if opening and not _starts_with(stories.first_words(scenes, opening), opening):
         if fixed_phrases(options)[0]:  # 고정 여는 말("오늘의 왜!")은 인사라 모델의 첫마디가 그 뒤에 온다
-            scenes.insert(0, {**scenes[0], "text": opening, "claim_ids": [], "names": []})
+            scenes.insert(0, {**scenes[0], "text": opening, "claim_ids": [], "names": [], "part": stories.PARTS[0]})
         else:
             _put_first(scenes, opening, data.get("hook"))
     if closing and not plain_text(scenes[-1]["text"]).replace(" ", "").endswith(plain_text(closing).replace(" ", "")):
@@ -940,6 +970,7 @@ def write_story(topic: str, title: str, research_data: dict, scenes_target: int,
     opening = fixed_phrases(options)[0]
     fixed = opening or picked_hook(options)  # 정해진 첫마디(고정 문구가 먼저)
     tries: list[int] = []
+    drafts: list[tuple[Script, dict]] = []  # 맞춘 장면과 그 답(검토에 걸리면 그 답을 보여 주고 다시 쓰게 한다)
     rules_only: list[dict] = []  # 샷 계획·이야기 규칙만 어긴 첫 답(길이·형식은 맞음)
 
     def build(data: dict, strict: bool = False, sized: bool = True, count: list | None = None) -> tuple["Script", dict]:
@@ -964,6 +995,7 @@ def write_story(topic: str, title: str, research_data: dict, scenes_target: int,
         if strict and asks:
             rules_only.append(data)
             raise StoryError("; ".join(asks))
+        drafts.append((scenes, data))
         return scenes, stories.finish(story, scenes, warnings)
 
     def finish(data: dict) -> tuple["Script", dict]:
@@ -992,7 +1024,63 @@ def write_story(topic: str, title: str, research_data: dict, scenes_target: int,
     prompt = build_script_prompt(topic, title, angle, research_data, scenes_target, scenes_max, options, image_on,
                                  target_seconds)
     prompt, checked, fallback = examples.for_script(prompt, finish, fallback, topic, title, research_data, owner)  # 본보기(이슈 #147)
-    return _ask_twice(prompt, checked, ask, what="대본", fallback=fallback, show_first=True)
+    made = _ask_twice(prompt, checked, ask, what="대본", fallback=fallback, show_first=True)
+
+    def look(scenes: Script) -> list[dict] | None:
+        return review_story(topic, title, research_data, scenes, stories.wish_of(options), ask)
+
+    def again(notes: list[str]) -> tuple["Script", dict] | None:
+        answer = next(data for scenes, data in drafts if scenes is made[0])
+        note = reviews.rewrite_note(notes, json.dumps(answer, ensure_ascii=False))
+        second = _ask_twice(prompt + note, build, ask, what="다시 쓴 대본", show_first=True)
+        words = json.dumps(second[0], ensure_ascii=False)
+        return None if examples.on("script") and examples.leaked(topic, words, title, json.dumps(research_data or {}, ensure_ascii=False),
+                                                                  owner=owner) else second
+
+    return _reviewed(made, look, again)
+
+
+def review_story(topic: str, title: str, research_data: dict, scenes: list[dict], wish: str = "", ask=None) -> list[dict] | None:
+    """제목에 답했는지 같은 것을 Claude에게 따로 묻는다(이슈 #159, app/ai/story_review.py). 지적 목록, 검토하지 못했으면 None."""
+    def finish(data: dict) -> list[dict]:
+        items = reviews.finish(data, scenes)
+        if items is None:
+            raise ShapeError("answers_title·problems가 없음")
+        return items
+
+    prompt = reviews.build_prompt(_text(topic, 200), _text(title, 100), fact_lines(research_data), scenes, wish)
+    return _never_fails(lambda: _ask_twice(prompt, finish, ask, what="대본 검토"), "review")
+
+
+def _never_fails(call, what: str):
+    """검토와 그 뒤의 다시 쓰기는 덤이다: 어떤 오류(한도·로그인도)가 나도 이미 쓴 대본은 내보낸다. 실패하면 None."""
+    try:
+        return call()
+    except AIError as exc:
+        logger.warning("shortform story %s failed: %s", what, exc, extra={"stage": "shortform_story_review"})
+    except Exception:
+        logger.exception("shortform story %s failed", what, extra={"stage": "shortform_story_review"})
+    return None
+
+
+def _reviewed(made: tuple["Script", dict], look, again) -> tuple["Script", dict]:
+    """검토에 걸리면 지적을 붙여 한 번 다시 쓰게 하고 나은 쪽을 고른다. 고른 쪽에 남은 지적은 경고로 보인다."""
+    def keep(chosen: tuple["Script", dict], items: list[dict] | None, rewritten: bool) -> tuple["Script", dict]:
+        scenes, story = chosen
+        found = [item["text"] for item in items] if items is not None else [reviews.FAILED]
+        return scenes, {**story, "warnings": list(dict.fromkeys([*found, *story["warnings"]])),
+                        "review": {"items": items or [], "checked": items is not None, "rewritten": rewritten}}
+
+    items = look(made[0])
+    if not items:
+        return keep(made, items, False)
+    second = _never_fails(lambda: again([*(item["text"] for item in items), *made[1]["warnings"]]), "rewrite")
+    if second is None:
+        return keep(made, items, False)
+    left = look(second[0])
+    if left is not None and reviews.weight(left) + len(second[1]["warnings"]) > reviews.weight(items) + len(made[1]["warnings"]):
+        return keep(made, items, False)
+    return keep(second, left, True)
 
 
 FAKE_SCENE_SECONDS = 4.0
@@ -1014,14 +1102,16 @@ def fake_script(topic: str, research_data: dict, hook: str = "") -> str:
         ("오늘은 여기까지입니다.", []),
     ]
     shots = ("aerial", "macro", "wide", "process", "cutaway", "scale", "macro", "aerial")  # 샷 계획 규칙을 지키는 가짜 계획
-    parts = ("시작", "비밀", "원리", "원리", "정리", "쓸모", "쓸모", "맺음")
+    parts = ("시작", "의문", "고비", "고비", "고비", "답", "지금", "맺음")
     unused = ids[2:]
     return json.dumps({"picture_look": "photo", "picture_look_why": "가짜 추천이에요", "visual_style": "Soft pastel illustration look.",
                        "hooks": [] if hook else [first_line, *(f"{head}, {tail}" for tail in ("알고 보면 정반대입니다.", "그 쓰임이 아닙니다.", "사실 필요 없을지도 모릅니다.", "보이는 게 다가 아니죠."))],
-                       "hook": hook or first_line, "question": f"{head}은(는) 왜 그럴까?", "answer": "쓰임새 때문이다.",
-                       "thread": head, "useful": "다음에 볼 때 떠오른다.", "drop": [f"{cid}: 답과 상관없음" for cid in unused],
+                       "hook": hook or first_line, "title_question": f"{head}은(는) 왜 그럴까?", "answer": "쓰임새 때문이다.",
+                       "expect": "그냥 그런 줄 안다.", "turns": [{"stuck": f"막힌 일 {i}", "solved": f"푼 방법 {i}", "then": f"새로 생긴 일 {i}"} for i in (1, 2)],
+                       "drop": [f"{cid}: 답과 상관없음" for cid in unused],
                        "scenes": [{"text": t, "part": parts[i - 1], "claim_ids": c, "names": [],
-                                   "visual": {"kind": "card", "shot": shot, "setting": f"Setting {i}", "action": f"Scene {i}"}}
+                                   "visual": {"kind": "card", "shot": shot, "setting": f"Setting {i}", "change": f"빈 접시 {i} → 접시에 과일이 놓임",
+                                               "action": f"Scene {i}"}}
                                   for i, ((t, c), shot) in enumerate(zip(scenes, shots), start=1)]}, ensure_ascii=False)
 
 

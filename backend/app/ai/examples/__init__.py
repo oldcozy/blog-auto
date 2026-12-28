@@ -15,6 +15,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from app.ai import story as stories
 from app.config import get_settings
 
 logger = logging.getLogger("worker")
@@ -97,11 +98,15 @@ def script_block(topic: str, owner: int | None = None) -> str:
     if not on("script"):
         return ""
     parts = []
-    # 처음부터 든 주유기 편의 대본은 #142가 대본 지시문에 이미 넣었다(app/ai/story.py). 여기서는 기록한 편만 더한다
+    # 짜임의 본보기는 대본 지시문에 이미 있다(app/ai/story.EXAMPLES). 처음부터 든 주유기 편은 #159 전 짜임(비밀을 먼저 다 말함)이라 대본에는
+    # 보이지 않고, 기록한 편은 예전 짜임이면 말투만 배우게 한다(옛 구조가 되살아나지 않게)
     for one in [one for one in pick(topic, 2, owner) if not one.built_in]:
         scenes = one.data.get("scenes") or []
         flow = one.data.get("flow") or []
-        lines = [f"[본보기] 사용자가 좋다고 한 편 \"{_line(one.title, 60)}\"의 짜임. {RULE}"]
+        old = not set(flow) <= set(stories.PARTS) or not flow
+        flow = [] if old else flow
+        lines = [f"[본보기] 사용자가 좋다고 한 편 \"{_line(one.title, 60)}\"의 {'말투와 그림' if old else '짜임'}. {RULE}"
+                 + (" **차례와 짜임은 이것이 아니라 위 [2단계: 차례]를 따릅니다.**" if old else "")]
         for index, scene in enumerate(scenes[:16]):
             job = f"{_line(flow[index], 40)}: " if index < len(flow) else ""
             lines.append(f"{index + 1}. ({float(scene.get('seconds') or 0):g}초) {job}\"{_line(scene.get('text'), 90)}\"")
@@ -118,6 +123,7 @@ def leaked(topic: str, text: str, *known: str, owner: int | None = None) -> list
         words = {str(word).lower() for word in one.data.get("own") or [] if len(str(word)) >= 2}
         if not any(word in topic.lower() for word in words):  # 본보기와 같은 물건 이야기면 옮겨 온 것이 아니다
             own |= words
+    own |= {word.lower() for word in stories.example_for(" ".join([topic, *known[:1]])).own}  # 대본 지시문의 본보기(story.EXAMPLES)
     return sorted(word for word in own if word in text and word not in allowed)
 
 
