@@ -172,12 +172,7 @@ def _restore(session: Session, sf: models.Shortform, found: dict) -> list[str]:
     states.restore(sf, models.SF_FINAL_REVIEW)
     sf.error = str(found.get("error") or "")
     self_fix.stopped(sf)
-    return kept.unused(sf, [name for name in stale if name not in _backgrounds(sf)])
-
-
-def _backgrounds(sf: models.Shortform) -> set[str]:
-    """지금 붙은 글자 카드의 배경 그림(kept.unused는 그림 줄의 파일만 본다)."""
-    return {jobs.card_background(sf, asset) for asset in sf.assets if asset.status != models.SF_ASSET_REJECTED}
+    return kept.unused(sf, stale)
 
 
 def release(sf: models.Shortform) -> list[str]:
@@ -188,4 +183,8 @@ def release(sf: models.Shortform) -> list[str]:
     if not found:
         return []
     kept.put(sf, kept.UNDO_KEY, None)
-    return kept.unused(sf, [*rewrite.drop_parked(sf, found), str((found.get("video") or {}).get("path") or "")])
+    # 그사이 다시 그린 글자 카드의 예전 배경. 그림 줄의 파일이기도 하면(AI 그림을 배경으로 쓴 것) 돈 든 그림이라 둔다
+    rows = {asset.path for asset in sf.assets}
+    backgrounds = [name for meta in (found.get("meta") or {}).values()
+                   if (name := str((meta or {}).get(jobs.CARD_BACKGROUND) or "")) not in rows]
+    return kept.unused(sf, [*rewrite.drop_parked(sf, found), str((found.get("video") or {}).get("path") or ""), *backgrounds])

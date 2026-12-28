@@ -76,6 +76,9 @@ def in_use(sf: models.Shortform) -> set[str]:
     """지금 것과 치워 둔 것이 쓰는 파일 모두."""
     now = {"path": sf.voice_path, "options": (sf.options or {}).get("voice") or {}}
     live = {asset.path for asset in sf.assets if asset.status != models.SF_ASSET_REJECTED}
+    metas = (sf.options or {}).get("asset_meta") or {}  # 지금 붙은 글자 카드의 배경 그림(jobs.card_background)
+    live |= {str((metas.get(str(asset.id)) or {}).get("background") or "") for asset in sf.assets
+             if asset.status != models.SF_ASSET_REJECTED and asset.kind == models.SF_ASSET_CARD}
     return (files(sf) | {*voice_files(now), sf.video_path or ""} | live) - {""}
 
 
