@@ -180,6 +180,25 @@ def test_upload_checks_owner_and_stale(client):
     assert client.get(f"/api/shortforms/{sf['id']}/voice/file").status_code == 404
 
 
+def test_render_asks_once_when_text_changed_after_voice(client):
+    """이슈 #152: 목소리를 받은 뒤 문장을 고치면 장면 번호를 알리고 멈춘다. [그래도 만들기]면 넘어가고 다시 묻지 않는다."""
+    sf = _upload(client, _to_voice_wait(client))
+    assert sf["voice_changed_scenes"] == []
+    n = sf["scenes"][0]["n"]
+    sf = client.post(f"/api/shortforms/{sf['id']}/scenes/{n}/text",
+                     json={"base_updated_at": sf["updated_at"], "text": "목소리를 받은 뒤 고친 문장이에요"}).json()
+    sf = _act(client, sf, "approve-script")
+    assert _run(sf["id"]) == models.SF_VOICE_WAIT
+    sf = _get(client, sf["id"])
+    assert sf["voice_changed_scenes"] == [n]
+    body = {"base_updated_at": sf["updated_at"], "voice_mode": "upload"}
+    response = client.post(f"/api/shortforms/{sf['id']}/render", json=body)
+    assert response.status_code == 409 and f"{n}." in response.json()["detail"], response.text
+    response = client.post(f"/api/shortforms/{sf['id']}/render", json={**body, "keep_voice": True})
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == models.SF_VOICE_QUEUED and response.json()["voice_changed_scenes"] == []
+
+
 def test_upload_align_and_render_queued(client, monkeypatch):
     """완료 기준: 올리기 → 맞추기 → render_queued. 인식 낱말은 voice_words에, 장면 길이는 목소리에 맞춘다."""
     sf = _to_voice_wait(client)

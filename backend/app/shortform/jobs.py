@@ -1118,6 +1118,23 @@ def voice_error(sf: models.Shortform) -> bool:
     return error.startswith(VoiceStep.what) or (bool(warning) and error == warning)
 
 
+VOICE_READ = "read"  # options["voice"]: 목소리를 받은(올린) 때의 장면 글 {장면 번호: 글}. 그 뒤 바뀐 장면을 알려 준다(#152)
+
+
+def read_texts(scenes: list[dict] | None) -> dict[str, str]:
+    """장면마다 읽는 말(강조·끊는 표시·띄어쓰기·문장 부호는 세지 않는다)."""
+    return {str(scene.get("n") or index): factcheck.norm(clip_scenes.plain_text(str(scene.get("text") or "")))
+            for index, scene in enumerate(scenes or [], start=1)}
+
+
+def changed_since_voice(sf: models.Shortform) -> list[int]:
+    """목소리를 받은 뒤 문장이 바뀐(새로 생긴) 장면 번호. 목소리가 없거나 AI 음성이거나 받은 때의 글을 모르면 빈 목록."""
+    read = voice_options(sf).get(VOICE_READ)
+    if not read or not (sf.voice_path or pending_voice(sf)) or voice_mode(sf) == VOICE_AI:
+        return []
+    return [int(n) for n, text in read_texts(sf.scenes).items() if read.get(n) != text]
+
+
 def pending_voice(sf: models.Shortform) -> str:
     """올렸지만 아직 처리하지 않은 목소리 원본(업로드 폴더 기준). 없으면 빈 값."""
     return str(voice_options(sf).get("source") or "")
@@ -1283,6 +1300,7 @@ class VoiceStep(Step):
             options.pop("muse_request_id", None)  # 이제 뮤즈 목소리가 아니다(늦은 뮤즈 결과가 덮어쓰지 않게, #122)
             options.pop("script_key", None)
             options.pop("with_sound", None)
+            options.pop(VOICE_READ, None)
             sf.voice_path = _relative(path)
             sf.voice_seconds = result.seconds
             sf.voice_words = None  # AI 음성은 대본 그대로라 글자 비율로 나눈다(인식은 2단계)

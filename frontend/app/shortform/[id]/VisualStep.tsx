@@ -524,7 +524,9 @@ export function VisualStep(props: StepProps) {
   const blocked = (mode === "none" && sf.has_voice) || (mode !== "upload" && uploaded);
   // 돌아와서 바꾼 것이 없으면 다시 만들 까닭이 없다: 예전 영상을 그대로 쓰거나, 그래도 만들지 고른다
   const same = Boolean(sf.undo?.unchanged) && mode === savedMode && (!sf.motion || moving === savedMotion);
-  const render = (again?: boolean) => run(() => shortformApi.render(sf, mode, sf.motion ? moving : undefined, again)); // 영상 차례가 되면 화면이 영상 탭으로 따라간다
+  const render = (again?: boolean, keepVoice?: boolean) =>
+    run(() => shortformApi.render(sf, mode, sf.motion ? moving : undefined, again, keepVoice)); // 영상 차례가 되면 화면이 영상 탭으로 따라간다
+  const voiceChanged = mode === "upload" ? sf.voice_changed_scenes ?? [] : []; // 한 번 멈춰 묻는다(#152)
   const canRender = sf.status === "voice_wait" && canEdit;
 
   return (
@@ -597,13 +599,24 @@ export function VisualStep(props: StepProps) {
                 예전 영상 그대로 쓰기
               </Button>
             )}
-            <Button
-              kind={same ? "secondary" : "primary"}
-              disabled={busy || sf.missing_pictures.length > 0 || !voiceReady || blocked}
-              onClick={() => render(same || undefined)}
-            >
-              {same ? "그래도 다시 만들기" : "영상 만들기"}
-            </Button>
+            {voiceChanged.length > 0 ? (
+              <ConfirmButton
+                label="영상 만들기"
+                confirmLabel="그래도 만들기"
+                tone="cancel"
+                what={`목소리를 받은 뒤 장면 ${voiceChanged.join(", ")}의 문장이 바뀌었어요. 목소리는 고치기 전 문장을 읽어요.`}
+                disabled={busy || sf.missing_pictures.length > 0 || !voiceReady || blocked}
+                onConfirm={() => render(same || undefined, true)}
+              />
+            ) : (
+              <Button
+                kind={same ? "secondary" : "primary"}
+                disabled={busy || sf.missing_pictures.length > 0 || !voiceReady || blocked}
+                onClick={() => render(same || undefined)}
+              >
+                {same ? "그래도 다시 만들기" : "영상 만들기"}
+              </Button>
+            )}
           </div>
         </section>
       )}

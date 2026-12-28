@@ -404,6 +404,8 @@ export type Shortform = {
   visual_style: string;
   visuals: ShortformVisual[];
   missing_pictures: number[];
+  /** 목소리를 받은 뒤 문장이 바뀐 장면 */
+  voice_changed_scenes: number[];
   /** 승인 ②를 막는 까닭(대본 확인 단계에서만) */
   script_blockers: string[];
   voice_seconds: number;
@@ -530,8 +532,8 @@ export const shortformApi = {
   recheck: (sf: Shortform) => request<Shortform>(`/shortforms/${sf.id}/recheck`, json("POST", base(sf))),
   /** [영상 만들기]. motion은 "그림에 움직임 넣기"(이슈 #128) */
   /** again: 돌아가서 바꾼 것이 없어도 다시 만든다(안 주면 예전 영상 그대로 영상 확인으로) */
-  render: (sf: Shortform, voiceMode: "upload" | "ai" | "none", motion?: boolean, again?: boolean) =>
-    request<Shortform>(`/shortforms/${sf.id}/render`, json("POST", { ...base(sf), voice_mode: voiceMode, motion, again })),
+  render: (sf: Shortform, voiceMode: "upload" | "ai" | "none", motion?: boolean, again?: boolean, keepVoice?: boolean) =>
+    request<Shortform>(`/shortforms/${sf.id}/render`, json("POST", { ...base(sf), voice_mode: voiceMode, motion, again, keep_voice: keepVoice })),
   /** 영상 확인에서 고른 장면의 [움직임 다시](redo)·[움직임 빼기](off). 영상을 한 번 다시 만든다 */
   changeMotion: (sf: Shortform, redo: number[], off: number[]) =>
     request<Shortform>(`/shortforms/${sf.id}/motion`, json("POST", { ...base(sf), redo, off })),
