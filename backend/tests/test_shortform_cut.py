@@ -147,3 +147,25 @@ def test_renumber_text():
     assert cut.renumber("장면 3, 5에서 혼자 묻고 바로 답해요", 3) == "장면 4에서 혼자 묻고 바로 답해요"
     assert cut.renumber("장면 3이 버리기로 한 사실을 써요", 3) is None
     assert cut.renumber("장면이 11개예요(12~14개)", 3) == "장면이 11개예요(12~14개)"
+
+
+def test_title_can_be_edited_without_remaking(done):
+    client, _, sf_id, calls = done
+    before = snap(sf_id)
+    out = post(client, sf_id, "title", title="  바나나는  왜 베리였을까?  ")  # 영상 확인
+    after = snap(sf_id)
+    assert out["title"] == "바나나는 왜 베리였을까?" and out["status"] == FINAL
+    assert (after["scenes"], after["video"], after["voice"], after["approved"]) == (before["scenes"], before["video"], before["voice"], before["approved"])
+    assert (calls["claude"], calls["codex"], calls["video"]()) == (0, 0, 0)
+    assert out["title"] in client.get(f"/api/shortforms/{sf_id}/description").json()["youtube"]
+    post(client, sf_id, "title", title=" ", expect=422)
+
+    out = post(client, sf_id, "back", to="topic")  # 주제까지 가서 그대로 다시 시작해도 다른 주제가 아니다
+    post(client, sf_id, "title", title="다른 제목", expect=409)
+    out = post(client, sf_id, "approve-topic", topic=out["topic"], title=out["title"])
+    assert out["status"] == REVIEW and calls["claude"] == 0
+
+    post(client, sf_id, "title", title="새 제목")
+    assert cancel_back(client, sf_id)["title"] == "새 제목"
+    post(client, sf_id, "approve-final")
+    post(client, sf_id, "title", title="완성 뒤", expect=409)

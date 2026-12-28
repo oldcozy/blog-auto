@@ -519,6 +519,23 @@ def choose_new_title(shortform_id: int, data: TitleChoice, session: Session = De
     return _commit(session, sf, user, "title_chosen")
 
 
+class TitleRequest(Action):
+    title: str = Field(max_length=rewrite.TITLE_MAX * 2)
+
+
+@router.post("/shortforms/{shortform_id}/title", response_model=ShortformOut)
+def edit_title(shortform_id: int, data: TitleRequest, session: Session = Depends(get_session),
+               user: models.User = Depends(current_user)) -> ShortformOut:
+    """[제목 고치기](#167, 0원): 대본 확인·그림과 목소리 고르기·영상 확인에서. 상태·승인·대본·그림·목소리·영상은 그대로 두고 숫자 대조만
+    다시 한다. 설명란은 볼 때마다 만들어 새 제목을 따른다."""
+    sf = _for_action(shortform_id, data, session, user)
+    changed: list[bool] = []
+    _review_call(lambda: changed.append(rewrite.set_title(sf, data.title)))
+    if changed[0] and sf.scenes:
+        review.recheck(sf)
+    return _commit(session, sf, user, "title_edited")
+
+
 class PreviousScript(Action):
     key: str = Field(default="", max_length=40)
 

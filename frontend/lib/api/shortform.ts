@@ -534,6 +534,7 @@ export const shortformApi = {
     request<Shortform>(`/shortforms/${sf.id}/claims/${encodeURIComponent(claimId)}/remove`, json("POST", base(sf))),
   /** [다시 확인]: 코드 대조·색만 다시(0원) */
   cutScene: (sf: Shortform, n: number) => request<Shortform>(`/shortforms/${sf.id}/scenes/${n}/cut`, json("POST", base(sf))),
+  editTitle: (sf: Shortform, title: string) => request<Shortform>(`/shortforms/${sf.id}/title`, json("POST", { ...base(sf), title })),
   recheck: (sf: Shortform) => request<Shortform>(`/shortforms/${sf.id}/recheck`, json("POST", base(sf))),
   /** [영상 만들기]. motion은 "그림에 움직임 넣기"(이슈 #128) */
   /** again: 돌아가서 바꾼 것이 없어도 다시 만든다(안 주면 예전 영상 그대로 영상 확인으로) */
