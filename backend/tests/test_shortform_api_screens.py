@@ -4,6 +4,7 @@
 바깥 AI는 부르지 않는다(AI_PROVIDER=fake). 워커 걸음과 도우미는 tests/test_shortform.py의 것을 그대로 쓴다.
 """
 
+import os
 from pathlib import Path
 
 from app import models
@@ -232,6 +233,18 @@ def test_scene_file_small_preview_and_cache(client):
     full = client.get(f"{url}?v={v}")
     assert full.content == buf.getvalue() and "immutable" in full.headers["cache-control"]
     assert "no-cache" in client.get(f"{url}?v=1-old").headers["cache-control"]
+    assert len(small.content) < 100_000
+    # 같은 이름으로 다시 그려도 옛 미리보기는 나오지 않는다
+    again = io.BytesIO()
+    Image.new("RGB", (1080, 1920), (250, 0, 0)).save(again, "PNG")
+    _write(sf["id"], "scene-1.png", again.getvalue())
+    later = (Path(get_settings().upload_dir) / f"{path}.small.jpg").stat().st_mtime + 5
+    os.utime(Path(get_settings().upload_dir) / path, (later, later))
+    with Image.open(io.BytesIO(client.get(f"{url}?v={v}&small=1").content)) as image:
+        assert image.getpixel((10, 10))[0] > 200
+    # 보기 권한은 원본과 같다: 남의 것도 보기만, 로그인이 없으면 둘 다 같은 답
+    _set(sf["id"], owner_id=_other_user_id())
+    assert client.get(f"{url}?small=1").status_code == client.get(url).status_code == 200
     jobs.unlink_files([path])
     assert not (Path(get_settings().upload_dir) / f"{path}.small.jpg").exists()
 
