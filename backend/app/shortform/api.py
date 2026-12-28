@@ -31,7 +31,7 @@ from app.config import get_settings
 from app.db import get_session
 from app.routes_common import _check_not_stale, _scope_filter, logger
 from app.schemas import OwnerOut
-from app.shortform import accent, assets, budget, cards, depends, description, example_book, final_review, jobs, kept, limits, look, motion, narration, pace, providers, review, rewrite, self_fix, soundtrack, states, undo, voice
+from app.shortform import accent, assets, budget, cards, depends, description, example_book, final_review, jobs, kept, limits, look, motion, narration, pace, providers, review, rewrite, self_fix, soundtrack, states, thumbs, undo, voice
 
 router = APIRouter(prefix="/api")
 
@@ -144,6 +144,7 @@ class SceneVisualOut(BaseModel):
     scene_seconds: float
     asset_id: int | None
     asset_kind: str  # 지금 붙은 것의 종류(없으면 빈 값)
+    file_v: str = ""  # 파일 주소의 v(파일이 바뀌면 달라진다, thumbs.version)
     has_file: bool
     ready: bool
     clip_seconds: float  # 영상 조각 길이
@@ -1323,28 +1324,37 @@ def _shortform_file(sf: models.Shortform, relative: str) -> Path | None:
     return path
 
 
+def _picture_response(path: Path, current: bool, small: bool, media_type: str) -> FileResponse:
+    """current(주소의 v가 지금 파일의 것)면 브라우저가 오래 기억한다. 아니면 매번 다시 묻는다."""
+    preview = thumbs.small(path) if small else None
+    headers = {"Cache-Control": thumbs.CACHE if current else "private, no-cache"}
+    return FileResponse(preview or path, media_type="image/jpeg" if preview else media_type, headers=headers)
+
+
 @router.get("/shortforms/{shortform_id}/scenes/{scene_no}/file")
-def get_scene_file(shortform_id: int, scene_no: int, session: Session = Depends(get_session),
-                   user: models.User = Depends(current_user)) -> FileResponse:
-    """장면에 지금 붙은 그림·영상 조각·글자 카드 파일(버린 것은 내주지 않는다)."""
+def get_scene_file(shortform_id: int, scene_no: int, v: str = "", small: bool = False,
+                   session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> FileResponse:
+    """장면에 지금 붙은 그림·영상 조각·글자 카드 파일(버린 것은 내주지 않는다). small이면 그림의 작은 미리보기."""
     sf = _get(shortform_id, session, user, write=False)
     asset = jobs.live_assets(sf).get(scene_no)
     path = _shortform_file(sf, asset.path) if asset else None
     if path is None:
         raise HTTPException(404, "이 장면에는 그림·영상이 없어요")
-    return FileResponse(path, media_type=SCENE_MEDIA_TYPES.get(path.suffix.lower(), "application/octet-stream"))
+    return _picture_response(path, v == thumbs.version(asset.id, asset.path), small,
+                             SCENE_MEDIA_TYPES.get(path.suffix.lower(), "application/octet-stream"))
 
 
 @router.get("/shortforms/{shortform_id}/scenes/{scene_no}/after-file")
-def get_after_file(shortform_id: int, scene_no: int, session: Session = Depends(get_session),
-                   user: models.User = Depends(current_user)) -> FileResponse:
+def get_after_file(shortform_id: int, scene_no: int, v: str = "", small: bool = False,
+                   session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> FileResponse:
     """속이 드러난 두 번째 그림(이슈 #140). 쓸 수 있는 것만 내준다."""
     sf = _get(shortform_id, session, user, write=False)
     path = assets.after_picture(session, sf, scene_no)
     path = _shortform_file(sf, jobs._relative(path)) if path else None
     if path is None:
         raise HTTPException(404, "이 장면에는 속 그림이 없어요")
-    return FileResponse(path, media_type="image/png")
+    after = jobs.live_afters(sf)[scene_no]
+    return _picture_response(path, v == thumbs.version(after.id, after.path), small, "image/png")
 
 
 @router.get("/shortforms/{shortform_id}/video")

@@ -37,7 +37,7 @@ from app.ai import shortform as writer
 from app.clips import media as clip_media
 from app.config import get_settings
 from app.ai import shortform_picture as picture
-from app.shortform import cards, clip_fit, depends, jobs, kept, limits, look, states
+from app.shortform import cards, clip_fit, depends, jobs, kept, limits, look, states, thumbs
 from app.timeutil import now as _now
 
 logger = logging.getLogger("app")
@@ -263,6 +263,7 @@ def drop_files(sf_id: int, relatives: list[str]) -> None:
         path = _absolute(relative)
         if path.resolve().parent == folder:
             path.unlink(missing_ok=True)
+            thumbs.remove(path)
 
 
 _set_meta = jobs.set_asset_meta
@@ -509,7 +510,8 @@ def after_view(sf: models.Shortform, n: int) -> dict | None:
     """화면용: 뒤 그림 줄의 상태(queued·working·done·failed)와 까닭. 지금 앞 그림의 것이 없으면 None."""
     after = jobs.live_afters(sf).get(n)
     after = after if after and jobs.after_fits(sf, after) else None
-    return {"asset_id": after.id, "status": after.status, "error": after.error, "has_file": bool(after.path)} if after else None
+    return {"asset_id": after.id, "status": after.status, "error": after.error, "has_file": bool(after.path),
+            "file_v": thumbs.version(after.id, after.path) if after.path else ""} if after else None
 
 
 def set_style(sf: models.Shortform, text: str) -> None:
@@ -649,6 +651,7 @@ def scene_visuals(sf: models.Shortform) -> list[dict]:
             "n": n, "kind": str(visual.get("kind") or models.SF_ASSET_CARD), "prompt": str(visual.get("prompt") or ""),
             "full_prompt": full_prompt(sf, scene), "scene_seconds": scene_seconds(sf, scene),
             "asset_id": asset.id if asset else None, "asset_kind": asset.kind if asset else "",
+            "file_v": thumbs.version(asset.id, asset.path) if asset and asset.path else "",
             "has_file": bool(asset and asset.path), "ready": bool(asset and jobs.asset_ready(asset)),
             "clip_seconds": asset.seconds if asset else 0.0, "video_plan": {**plan.as_dict(), "notes": plan_warnings(plan, n)} if plan else None,
             "quality_warnings": warnings, "card": card, "reveal": writer.reveal_of(scene), "after": after_view(sf, n),

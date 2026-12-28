@@ -209,6 +209,33 @@ def test_scene_file_serves_live_asset_only(client):
     assert client.get(f"/api/shortforms/{sf['id']}/scenes/2/file").headers["content-type"] == "video/mp4"
 
 
+def test_scene_file_small_preview_and_cache(client):
+    """이슈 #152: 목록은 작은 미리보기를 받고, 지금 파일의 주소(v)면 브라우저가 오래 기억한다."""
+    import io
+
+    from PIL import Image
+
+    from app.shortform import thumbs
+
+    sf = _create(client)
+    buf = io.BytesIO()
+    Image.new("RGB", (1080, 1920), (1, 2, 3)).save(buf, "PNG")
+    path = _write(sf["id"], "scene-1.png", buf.getvalue())
+    _add_asset(sf["id"], 1, path)
+    with SessionLocal() as session:
+        v = thumbs.version(session.get(models.Shortform, sf["id"]).assets[0].id, path)
+    url = f"/api/shortforms/{sf['id']}/scenes/1/file"
+    small = client.get(f"{url}?v={v}&small=1")
+    assert small.headers["content-type"] == "image/jpeg" and "immutable" in small.headers["cache-control"]
+    with Image.open(io.BytesIO(small.content)) as image:
+        assert image.width == thumbs.WIDTH
+    full = client.get(f"{url}?v={v}")
+    assert full.content == buf.getvalue() and "immutable" in full.headers["cache-control"]
+    assert "no-cache" in client.get(f"{url}?v=1-old").headers["cache-control"]
+    jobs.unlink_files([path])
+    assert not (Path(get_settings().upload_dir) / f"{path}.small.jpg").exists()
+
+
 def test_scene_file_refuses_path_outside_folder(client):
     sf = _create(client)
     outside = Path(get_settings().upload_dir) / "secret.png"
