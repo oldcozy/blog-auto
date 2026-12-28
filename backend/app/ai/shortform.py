@@ -1044,7 +1044,8 @@ def write_story(topic: str, title: str, research_data: dict, scenes_target: int,
 
     def look(one: tuple["Script", dict]) -> list[dict] | None:
         # 나열형 제목을 좁혔으면(new_title) 그 제목으로 본다
-        return review_story(topic, one[1]["new_title"] or title, research_data, one[0], stories.wish_of(options), ask)
+        return review_story(topic, one[1]["new_title"] or title, research_data, one[0], stories.wish_of(options), ask,
+                            hooks=None if fixed else one[1]["hooks"])
 
     def again(items: list[dict]) -> tuple["Script", dict] | None:
         answer = next(data for scenes, data in drafts if scenes is made[0])
@@ -1053,21 +1054,24 @@ def write_story(topic: str, title: str, research_data: dict, scenes_target: int,
         second = _ask_twice(prompt + note, lambda data: build(reviews.put_back(answer, data, touch, len(made[0]))), ask, what="다시 쓴 대본",
                             show_first=True)
         words = json.dumps(second[0], ensure_ascii=False)
+        if reviews.jumbled(made[0], second[0], touch):
+            return None
         return None if examples.on("script") and examples.leaked(topic, words, title, json.dumps(research_data or {}, ensure_ascii=False),
                                                                   owner=owner) else second
 
     return _reviewed(made, look, again, facts, lambda: _clock() - started > REWRITE_UNTIL)
 
 
-def review_story(topic: str, title: str, research_data: dict, scenes: list[dict], wish: str = "", ask=None) -> list[dict] | None:
+def review_story(topic: str, title: str, research_data: dict, scenes: list[dict], wish: str = "", ask=None,
+                 hooks: list[str] | None = None) -> list[dict] | None:
     """제목에 답했는지 같은 것을 Claude에게 따로 묻는다(이슈 #159, app/ai/story_review.py). 지적 목록, 검토하지 못했으면 None."""
     def finish(data: dict) -> list[dict]:
-        items = reviews.finish(data, scenes)
+        items = reviews.finish(data, scenes, hooks)
         if items is None:
             raise ShapeError("answers_title·problems가 없음")
         return items
 
-    prompt = reviews.build_prompt(_text(topic, 200), _text(title, 100), fact_lines(research_data), scenes, wish)
+    prompt = reviews.build_prompt(_text(topic, 200), _text(title, 100), fact_lines(research_data), scenes, wish, hooks)
     return _never_fails(lambda: _ask_twice(prompt, finish, ask, what="대본 검토"), "review")
 
 

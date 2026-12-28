@@ -19,6 +19,7 @@ from app.clips.scenes import plain_text
 # 종류: (화면에 보이는 말, 무게). 무게는 다시 쓴 대본이 나아졌는지 견줄 때만 쓴다
 KINDS = {
     "answer": ("제목의 질문에 바로 답하지 않아요", 5),
+    "hook": ("첫마디가 제목과 동떨어졌거나 아무도 안 하는 짐작을 깨요", 4),
     "timing": ("", 3),  # 말은 stories.timing_problems가 만든다
     "list": ("순서를 바꿔도 말이 되는 나열이에요", 3),
     "cause": ("사실 목록이 직접 말하지 않은 까닭을 단정해요", 3),
@@ -33,17 +34,22 @@ ITEMS_MAX = 8
 FAILED = "제목에 답했는지 따로 검토하지 못했어요. 한번 읽어 보고 승인해 주세요"
 
 
-def build_prompt(topic: str, title: str, facts: str, scenes: list[dict], wish: str = "") -> str:
+def build_prompt(topic: str, title: str, facts: str, scenes: list[dict], wish: str = "", hooks: list[str] | None = None) -> str:
     """대본을 쓴 쪽이 적은 질문·답(title_question·answer)은 보이지 않는다: 그럴듯한 풀이에 끌려가지 않고 들리는 말만으로 보게."""
     lines = "\n".join(f"{n}. {plain_text(str(scene.get('text') or ''))} (사실: {', '.join(scene.get('claim_ids') or []) or '없음'})"
                       for n, scene in enumerate(scenes, start=1))
     wished = f"\n[꼭 넣을 이야기] 사용자가 넣어 달라고 한 것: \"{wish}\"\n" if wish else ""
     wish_rule = "\n- wish: [꼭 넣을 이야기]가 대본에 없음. 사실 목록에도 없으면 why에 \"찾아 둔 사실에 없음\"이라고 적습니다." if wish else ""
+    # hooks가 None이면 첫마디를 사용자가 정했다: 첫마디는 걸지 않는다
+    candidates = "" if not hooks else f"\n[첫마디 후보] {' / '.join(hooks)}\n"
+    hook_rule = "" if hooks is None else (
+        "\n- hook: 첫 장면이 제목의 질문과 바로 이어지지 않거나, 한국의 보통 사람이 하지도 않는 짐작을 깸(외국어·외국 상식 뒤집기). "
+        "scenes는 [1], why에는 [첫마디 후보] 가운데 더 나은 것을 골라 적습니다(없으면 어떻게 바꿀지).")
     return f"""당신은 이 대본을 처음 보는 까다로운 편집자입니다. 다른 작가가 쓴 세로 해설 영상 대본을 읽고, 아래에 걸리는 곳만 짚어 주세요. 대본은 고치지 않습니다.
 
 [주제] {topic}
 [제목] {title}
-{wished}
+{wished}{candidates}
 [사실 목록]
 {facts}
 
@@ -65,7 +71,7 @@ def build_prompt(topic: str, title: str, facts: str, scenes: list[dict], wish: s
   어떻게 이으면 되는지 적습니다.
 - number: 비율이나 낯선 단위처럼 견줄 것 없이는 많은지 적은지 알 수 없는 값(예: "오버런 20%"). 듣자마자 크기가 느껴지는 개수·기간·돈(1억 병, 7개월 만에,
   350만 병)과 연도는 걸지 않습니다. why에는 숫자를 빼라고 적지 말고, 붙일 만한 견줄 사실이나 쉽게 푼 뜻을 적습니다.
-- skip: 앞 말을 되풀이하거나 늘어져 넘기고 싶은 장면. 정말 넘길 것 같은 것만, 많아야 두 개.{wish_rule}
+- skip: 앞 말을 되풀이하거나 늘어져 넘기고 싶은 장면. 정말 넘길 것 같은 것만, 많아야 두 개.{wish_rule}{hook_rule}
 취향 차이는 적지 않습니다. 첫 장면이 답을 말하지 않는 것, 마지막 장면이 짧은 것은 일부러 그런 것입니다.
 
 [답 형식] JSON 하나만:
@@ -115,7 +121,7 @@ def _item(kind: str, scenes: list[int], why: str) -> dict:
     return {"kind": kind, "scenes": scenes, "text": f"{head}{KINDS[kind][0]}{f' — {why}' if why else ''}"}
 
 
-def finish(data: dict, scenes: list[dict]) -> list[dict] | None:
+def finish(data: dict, scenes: list[dict], hooks: list[str] | None = None) -> list[dict] | None:
     """검토 답 → 지적 목록(없으면 빈 목록). 쓸 수 없는 모양이면 None."""
     if not isinstance(data.get("answers_title"), bool) or not isinstance(data.get("problems"), list):
         return None
@@ -124,6 +130,10 @@ def finish(data: dict, scenes: list[dict]) -> list[dict] | None:
     for raw in data["problems"]:
         kind = str(raw.get("kind") or "") if isinstance(raw, dict) else ""
         where = _numbers(raw.get("scenes") or [], len(scenes)) if isinstance(raw, dict) else []
+        if kind == "hook":
+            if hooks is None:
+                continue
+            where = sorted({1, *(n for n in where if n <= 2)})
         if kind in KINDS and kind not in ("answer", "timing") and not _mild(kind, where, scenes):
             found.append(_item(kind, where, stories.line(raw.get("why"), WHY_MAX)))
     if data["answers_title"] is False or not answers:
@@ -183,6 +193,7 @@ def rewrite_note(notes: list[str], answer: str, touch: set[int] | None = None) -
 지적한 까닭이 사라지게 고치되 앞의 대본보다 밋밋해지면 안 됩니다. {how}
 - 앞의 대본에 있던 개수·기간·이름(1억 병, 7개월 만에)은 빼거나 "많이·잔뜩"으로 바꾸지 않습니다. 알기 어려운 숫자는 견줄 사실을 붙이거나 뜻을 풉니다.
 - 사실 목록에 근거가 없는 까닭은 "~수 있습니다·~로 볼 수 있습니다"를 덧대지 말고, 사실이 말하는 데까지 또렷하게 말해 나란히 놓습니다.
+- 첫마디(장면 1)를 고치라고 했으면 hook도 같이 바꾸고 expect의 짐작도 거기에 맞춥니다.
 - "지금"을 비롯한 여섯 자리(part)는 모두 남깁니다. 답과 멀어 보이는 장면은 지우지 말고 답과 이어지게 고칩니다.
 위 규칙은 모두 그대로 지키고, [답 형식]의 JSON 하나만 처음부터 끝까지 다시 답해 주세요.
 
@@ -209,7 +220,19 @@ def put_back(first: dict, second: dict, touch: set[int] | None, count: int) -> d
     for a, b in pairs:
         if a + 1 not in touch:
             fixed[b] = old[a]
-    return {**second, "scenes": fixed}
+    # 몇 장면만 고칠 때는 뼈대도 앞의 것이다(#152). 첫 장면을 그대로 두면 hook도 그대로여야 서로 맞는다
+    keys = ("new_title", "title_question", "answer", "expect", "turns", *(() if 1 in touch else ("hook", "hooks")))
+    return {**second, **{key: first[key] for key in keys if key in first}, "scenes": fixed}
+
+
+def jumbled(first: list[dict], second: list[dict], touch: set[int] | None) -> bool:
+    """되돌린 뒤 같은 장면이 두 번 나오거나 고치지 말라던 장면이 사라졌으면 True: 번호로 잘못 맞췄으니 첫 대본을 쓴다(#152)."""
+    if touch is None:
+        return False
+    after = ["".join(_spoken(scene).split()) for scene in second]
+    kept = ["".join(_spoken(scene).split()) for n, scene in enumerate(first, start=1) if n not in touch]
+    return any(after.count(text) > [*("".join(_spoken(s).split()) for s in first)].count(text) for text in set(after)
+               if text in kept) or any(text not in after for text in kept)
 
 
 _VAGUE = re.compile(r"(?<![가-힣])(?:많이|많은|잔뜩|수많은|엄청|꽤|상당히|상당한|여러|한참|오랫동안|얼마 안 돼)(?![가-힣])")
