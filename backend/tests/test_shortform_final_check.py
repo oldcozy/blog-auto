@@ -71,7 +71,7 @@ def test_at_most_three_and_only_real_scenes():
     asked = []
     found = critic.mismatches([b"a", b"b"], [(0, 1, 1, "글")], [1, 2, 3, 4, 5],
                               lambda parts: asked.append(parts) or json.dumps({"mismatches": raw}))
-    assert [item["n"] for item in found] == [1, 2, 3] and found[0] == {"n": 1, "at": 1.0, "why": "어긋남 1"}
+    assert [item["n"] for item in found] == [1, 2, 3] and found[0] == {"n": 1, "at": 1.0, "why": "어긋남 1", "kind": "other", "by": "picture", "fix": ""}
     assert asked[0][:2] == [b"a", b"b"] and "0.0~1.0초 장면 1: 글" in asked[0][2]
 
 

@@ -7,7 +7,7 @@ import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { ConfirmButton } from "@/components/ui/ConfirmButton";
 import { WorkerNotice } from "@/components/WorkerNotice";
-import { api, isConflict, isNotFound, shortformApi, type Shortform, type ShortformUsage, type WorkerStatus } from "@/lib/api";
+import { api, finalReviewBusy, isConflict, isNotFound, shortformApi, type Shortform, type ShortformUsage, type WorkerStatus } from "@/lib/api";
 import { usePolling } from "@/lib/poll";
 
 import { STEPS, isStep, secondsLabel, shortformName, stageOf, statusBadge, stepIndex, won, workingLine, type Step } from "../shortformText";
@@ -59,7 +59,7 @@ export default function ShortformPage() {
     lastStage.current = stage;
   }
 
-  const working = sf ? sf.working || Boolean(sf.final_review?.checking) : true; // 완성본 검수는 영상을 보인 뒤에 온다(#145)
+  const working = sf ? sf.working || finalReviewBusy(sf.final_review) : true; // 완성본 검수는 영상을 보인 뒤에 온다(#145)
   usePolling(
     async (live) => {
       let data: Shortform;
@@ -79,7 +79,7 @@ export default function ShortformPage() {
       setLoadError("");
       setWorker(workerStatus);
       accept(data);
-      return data.working || Boolean(data.final_review?.checking);
+      return data.working || finalReviewBusy(data.final_review);
     },
     REFRESH_MS,
     { enabled: working && !busy, key: id },

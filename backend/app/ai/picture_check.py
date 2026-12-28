@@ -2,9 +2,10 @@
 
 - look: 그린 그림 한 장을 본다(그 장면의 일이 보이는지, 주인공 물건이 앞 그림과 같은지, 손·물건이 이상한지, 글자, 자막 자리).
 - choose: 고쳐 그린 뒤 둘 가운데 나은 것.
-- weakest: 편 전체를 작은 그림 한 장으로 보고 가장 약한 장면(최대 2).
+- whole: 편 전체를 작은 그림 한 장으로 보고 가장 약한 장면(최대 2)과, 서로 비슷해 되풀이로 보이는 장면 가운데 다시 그릴 것(최대 2, 이슈 #160).
 - opening: 완성본의 첫 3초에 넘기지 않을 까닭이 있는지.
-- mismatches: 완성본의 1초 간격 그림과 자막 시간표를 보고 글과 화면이 어긋난 장면(최대 3).
+- mismatches: 완성본의 1초 간격 그림과 자막 시간표를 보고 글과 화면이 어긋난 장면(최대 3). 어긋남의 종류(kind)와 고칠 길(by·fix)도 받는다(이슈 #160).
+- better: 스스로 고친 영상과 고치기 전 영상 가운데 나은 것.
 """
 
 from dataclasses import dataclass, field
@@ -14,7 +15,9 @@ from app.ai import shortform as writer
 SYSTEM_PROMPT = "당신은 세로 짧은 해설 영상의 그림 감독입니다. 보이는 것만 근거로 판단하고, 요청한 JSON 하나만 답합니다."
 TIMEOUT = 150
 WEAK_MAX = 2
+SIMILAR_MAX = 2
 MISMATCH_MAX = 3
+SEVERE = ("opposite", "missing")  # 스스로 고치는 심한 어긋남: 글과 화면이 반대, 말한 일이 안 보임
 FIX_MAX = 500
 
 
@@ -99,17 +102,23 @@ def choose(item: Picture, second: bytes, wrong: list[str], ask=None) -> dict:
     return {"better": data["better"], "problems": _problems(data.get("problems"))}
 
 
-def weakest(sheet: bytes, texts: dict[int, str], ask=None) -> list[dict]:
-    """한 편을 한 장으로 본 뒤 가장 약한 장면 [{n, why, fix}], 최대 WEAK_MAX. 모두 괜찮으면 빈 목록."""
+def whole(sheet: bytes, texts: dict[int, str], ask=None, alike: list | None = None, fixed: set[int] | None = None) -> dict:
+    """한 편을 한 장으로 본 뒤 {weak: 가장 약한 장면 [{n, why, fix}](최대 WEAK_MAX), similar: 서로 비슷한 장면들에서 다시 그릴 하나씩
+    [{n, others, why, fix}](최대 SIMILAR_MAX)}. 모두 괜찮으면 빈 목록. alike는 코드로 잰 색이 거의 같은 가까운 장면 짝(귀띔), fixed는 비슷해도
+    다시 그릴 수 없는 장면."""
+    fixed = {min(texts, default=0)} | set(fixed or ())  # 첫 장면은 눈길을 끄는 얼굴이라 두고 다른 쪽을 바꾼다
+    hint = f"\n[재어 본 것] 색이 거의 같은 가까운 장면: {', '.join(f'{a}와 {b}' for a, b in alike)}" if alike else ""
     lines = "\n".join(f"{n}. {writer._data(text, 120)}" for n, text in texts.items())
     parts = [sheet, f"""한 편의 장면 그림을 차례대로 작게 붙인 것입니다(칸 왼쪽 위 숫자가 장면 번호).
 
 [장면 글]
-{lines}
+{lines}{hint}
 
-한 편으로 이어 볼 때 가장 약한 장면을 {WEAK_MAX}개까지 고르세요. 약하다는 것은: 물건 모양·색·느낌이 혼자 다름, 바로 옆 장면과 구도가 똑같아 되풀이로 보임,
-글이 말하는 일이 작은 화면에서 안 보임, 첫 장면인데 눈길을 못 끎. 고칠 까닭이 분명하지 않으면 고르지 않습니다(빈 목록도 좋은 답).
-[답 형식] JSON 하나만. fix는 그림 모델에게 줄 영어 지시: {{"weak": [{{"n": 4, "why": "한 줄", "fix": "..."}}]}}"""]
+1) weak: 한 편으로 이어 볼 때 가장 약한 장면을 {WEAK_MAX}개까지 고르세요. 약하다는 것은: 물건 모양·색·느낌이 혼자 다름, 글이 말하는 일이 작은 화면에서 안 보임, 첫 장면인데 눈길을 못 끎. 고칠 까닭이 분명하지 않으면 고르지 않습니다(빈 목록도 좋은 답).
+2) similar: 이웃하거나 가까이 몰린 장면끼리 같은 물건을 같은 배경색·같은 크기로 보여 줘 넘겨도 바뀐 줄 모르겠는 묶음을 {SIMILAR_MAX}개까지 고르세요.
+묶음마다 이야기에서 덜 중요한 장면 하나를 redraw로 정하고, 그 장면이 글의 일은 그대로 보여 주면서 **다른 장소·다른 배경색·다른 크기(거리)**로 보이게 할 지시를
+fix에 적습니다. 주인공 물건의 모양·색은 그대로 둡니다. 차례로 이어지는 같은 실험처럼 같아야 뜻이 통하는 장면은 고르지 않습니다. redraw로 고를 수 없는 장면: {', '.join(map(str, sorted(fixed)))}.
+[답 형식] JSON 하나만. fix는 그림 모델에게 줄 영어 지시: {{"weak": [{{"n": 4, "why": "한 줄", "fix": "..."}}], "similar": [{{"scenes": [6, 7], "redraw": 7, "why": "한 줄", "fix": "..."}}]}}"""]
     data = writer.parse_json((ask or _ask)(parts))
     if not isinstance(data.get("weak"), list):
         raise writer.ShapeError("weak가 목록이 아님")
@@ -120,11 +129,22 @@ def weakest(sheet: bytes, texts: dict[int, str], ask=None) -> list[dict]:
         n, fix = item.get("n"), " ".join(str(item.get("fix") or "").split())[:FIX_MAX]
         if isinstance(n, int) and n in texts and n not in found and fix:
             found[n] = {"n": n, "why": writer._text(item.get("why"), 120), "fix": fix}
-    return list(found.values())[:WEAK_MAX]
+    weak = list(found.values())[:WEAK_MAX]
+    again: dict[int, dict] = {}
+    for item in data["similar"] if isinstance(data.get("similar"), list) else []:
+        if not isinstance(item, dict):
+            continue
+        n, fix = item.get("redraw"), " ".join(str(item.get("fix") or "").split())[:FIX_MAX]
+        scenes = [m for m in item["scenes"] if isinstance(m, int) and m in texts] if isinstance(item.get("scenes"), list) else []
+        others = sorted({m for m in scenes if m != n})
+        if n in scenes and others and fix and n not in fixed and n not in again and all(n != one["n"] for one in weak):
+            again[n] = {"n": n, "others": others, "why": writer._text(item.get("why"), 120), "fix": fix}
+    return {"weak": weak, "similar": list(again.values())[:SIMILAR_MAX]}
 
 
 def mismatches(sheets: list[bytes], table: list[tuple[float, float, int, str]], numbers: list[int], ask=None) -> list[dict]:
-    """완성본에서 글과 화면이 어긋난 장면 [{n, at, why}], 최대 MISMATCH_MAX. 없으면 빈 목록."""
+    """완성본에서 글과 화면이 어긋난 장면 [{n, at, why, kind, by, fix}], 최대 MISMATCH_MAX. 없으면 빈 목록. kind는 opposite·missing(SEVERE)·other,
+    by는 picture·motion(무엇을 다시 만들어야 하나), fix는 그 지시."""
     rows = "\n".join(f"{start:.1f}~{end:.1f}초 장면 {n}: {writer._data(text, 80)}" for start, end, n, text in table)
     parts: list = [*sheets, f"""완성한 세로 영상을 1초마다 한 칸씩 붙인 것입니다(칸 왼쪽 위: 초와 장면 번호. 왼쪽 위부터 차례대로).
 
@@ -133,7 +153,10 @@ def mismatches(sheets: list[bytes], table: list[tuple[float, float, int, str]], 
 
 말하는 내용과 그때 화면이 **어긋난 장면**을 {MISMATCH_MAX}개까지 찾으세요. 어긋남이란: 말하는 일이 화면에서 반대로 되거나 아직·이미 끝나 있음,
 말하는 물건이 화면에 없음, 자막이 꼭 봐야 할 곳을 가림. 예쁘지 않은 것, 다른 연출이 가능한 것은 적지 않습니다. 없으면 빈 목록이 맞는 답입니다.
-[답 형식] JSON 하나만: {{"mismatches": [{{"n": 5, "at": 17, "why": "말은 막힌다고 하는데 화면은 아직 열려 있음"}}]}}"""]
+- kind: "opposite"(글과 화면이 반대) · "missing"(말하는 일·물건이 화면에 안 보임) · "other"(그 밖의 가벼운 것). 앞의 둘은 다시 만들 만큼 심할 때만 적습니다.
+- by: 그림은 맞는데 움직임이 없거나 거꾸로면 "motion", 그림 자체가 틀렸으면 "picture".
+- fix: by가 picture면 그림 모델에게 줄 영어 지시, motion이면 무엇이 어떻게 움직여야 하는지 한국어 한 줄.
+[답 형식] JSON 하나만: {{"mismatches": [{{"n": 5, "at": 17, "why": "말은 막힌다고 하는데 화면은 아직 열려 있음", "kind": "opposite", "by": "picture", "fix": "..."}}]}}"""]
     data = writer.parse_json((ask or _ask)(parts))
     if not isinstance(data.get("mismatches"), list):
         raise writer.ShapeError("mismatches가 목록이 아님")
@@ -147,8 +170,30 @@ def mismatches(sheets: list[bytes], table: list[tuple[float, float, int, str]], 
         except (TypeError, ValueError):
             at = 0.0
         if why:
-            found[item["n"]] = {"n": item["n"], "at": round(at, 1), "why": why}
-    return list(found.values())[:MISMATCH_MAX]
+            found[item["n"]] = {"n": item["n"], "at": round(at, 1), "why": why, "kind": item.get("kind") if item.get("kind") in SEVERE else "other",
+                                "by": "motion" if item.get("by") == "motion" else "picture", "fix": " ".join(str(item.get("fix") or "").split())[:FIX_MAX]}
+    return sorted(found.values(), key=lambda one: one["kind"] == "other")[:MISMATCH_MAX]  # 심한 것이 밀려나지 않게
+
+
+def better(before: list[bytes], after: list[bytes], table: list[tuple[float, float, int, str]], fixed: dict[int, str], ask=None) -> dict:
+    """{new, why}: 스스로 고친 영상(after)이 고치기 전(before)보다 나은가. fixed는 고친 장면 → 걸렸던 까닭."""
+    rows = "\n".join(f"{start:.1f}~{end:.1f}초 장면 {n}: {writer._data(text, 80)}" for start, end, n, text in table if n in fixed)
+    wrong = "\n".join(f"장면 {n}: {writer._data(why, 140)}" for n, why in fixed.items())
+    parts: list = ["[고치기 전 영상] 1초마다 한 칸(칸 왼쪽 위: 초와 장면 번호)", *before, "[고친 영상] 같은 방식", *after, f"""같은 영상의 고치기 전과 고친 뒤입니다. 아래 장면만 다시 만들었습니다.
+
+[걸렸던 까닭]
+{wrong}
+
+[그 장면의 자막]
+{rows}
+
+고친 장면들을 견줘 어느 영상을 쓸지 고르세요. 걸렸던 것이 나아졌으면 "after", 그대로이거나 새로 더 큰 문제(다른 물건, 일그러짐, 움직이던 것이 멈춤, 옆 장면과 안 어울림)가
+생겼으면 "before"입니다.
+[답 형식] JSON 하나만: {{"better": "after", "why": "한 줄"}}"""]
+    data = writer.parse_json((ask or _ask)(parts))
+    if data.get("better") not in ("before", "after"):
+        raise writer.ShapeError("better가 before나 after가 아님")
+    return {"new": data["better"] == "after", "why": writer._text(data.get("why"), 140)}
 
 
 def opening(sheet: bytes, line: str, ask=None) -> dict:

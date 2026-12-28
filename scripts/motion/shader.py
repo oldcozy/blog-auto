@@ -105,14 +105,14 @@ class Plan:
         H, W = canvas.h, canvas.w
         raw = np.full((H // 4, W // 4), .5, "f4") if depth is None else depth.astype("f4")
         self.flat = depth is None or recipe["parallax"] <= 0
-        march = .5 + (raw - .5) * recipe["parallax"]
-        self.depth = np.dstack([march, raw]).astype("f4")
+        self.raw = raw
         camera = dict(recipe["camera"])
         fx, fy = canvas.pt(camera["focus"])
         camera["focus"] = [min(max(fx / W, 0), 1), min(max(fy / H, 0), 1)]
         camera["pan"] = [camera["pan"][0] * canvas.scale_x / W, camera["pan"][1] * canvas.scale_y / H]
         self.camera, self.zoom = camera, cam.base_zoom(camera)
         self.prepare_sprites()
+        self.depth = np.dstack([.5 + (self.raw - .5) * recipe["parallax"], self.raw]).astype("f4")
         self.prepare_reveal()
         for i, effect in enumerate(recipe["effects"]):
             getattr(self, "fx_" + effect["type"])(i, effect)
@@ -511,14 +511,14 @@ vec2 splt(vec2 q,out float gp,out float ed,out float ln){{ float G[{n}]=float[{n
     def prepare_sprites(self):
         """move·lift: 물체를 오리고 빈자리를 채운 판을 만든다. 여러 효과의 빈자리는 한 번에 채운다."""
         c = self.canvas
-        self.cutouts, self.paved = {}, {}
+        self.cutouts, self.paved, self.ways = {}, {}, {}
         hole = np.zeros((c.h, c.w), np.uint8)
         plate, beyond = c.image, None
         bodies = []  # 모든 move의 (효과 번호, 물체, 알파)
         for i, e in enumerate(self.recipe["effects"]):
             if e["type"] == "move":
                 self.cutouts[i] = [np.zeros((c.h, c.w), np.uint8), []]
-                path = geom.recipe_path(c, e["path"])
+                path = self.ways[i] = geom.travel_path(c, e["path"])
                 for item in e["items"]:
                     box = c.box(item["box"])
                     a, h = geom.cut_object(c.image, box)
@@ -544,7 +544,7 @@ vec2 splt(vec2 q,out float gp,out float ed,out float ln){{ float G[{n}]=float[{n
             lit, every, roads = plate.astype("f4"), np.maximum.reduce([a for *_, a, _ in bodies]), {}
             for i in sorted({i for i, *_ in bodies}):
                 mine, kept = [(it, a, h) for n, it, a, h in bodies if n == i], []
-                road = roads[i] = geom.Road(c.image, geom.recipe_path(c, self.recipe["effects"][i]["path"]), [it for it, *_ in mine], every)
+                road = roads[i] = geom.Road(c.image, self.ways[i], [it for it, *_ in mine], every)
                 for it, a, h in mine:
                     fit = road.trim(c.image, a)
                     if not fit.any():  # 남은 것이 없으면 그 물체만 그대로 둔다
@@ -573,6 +573,8 @@ vec2 splt(vec2 q,out float gp,out float ed,out float ln){{ float G[{n}]=float[{n
                         u0, v0, u1, v1 = max(u0 - pad, x0), max(v0 - pad, y0), min(u1 + pad, x1), min(v1 + pad, y1)
                         cut = np.s_[v0 - y0:v1 - y0, u0 - x0:u1 - x0]
                         it["halo"] = (u0, v0, u1, v1), carry[cut] ** share[cut][..., None]  # 나눠 가진 것을 모두 곱하면 원래 배율
+            if not self.flat:
+                self.raw = geom.level(self.raw, np.maximum.reduce([self.cutouts[i][0] for i in roads]))
             plate = np.clip(lit, 0, 255).astype(np.uint8)
             self.paved = {i: road.mask(plate, hole) for i, road in roads.items() if road.color is not None}
             known = [road.beyond() for road in roads.values() if road.color is not None]
@@ -629,16 +631,22 @@ vec2 splt(vec2 q,out float gp,out float ed,out float ln){{ float G[{n}]=float[{n
         mask, items = self.cutouts.get(i, (None, None))
         if not items:
             return self.empty(i, e)
-        path = geom.recipe_path(self.canvas, e["path"])
+        path = self.ways[i]
         spots = [path.project(*it["center"]) for it in items]
         c = self.canvas
+        for it, (u, _) in zip(items, spots):
+            # 장면 한가운데에서 원래 자리를 지나게 해, 앞뒤로 조금씩만 벗어난다(빈자리·겹침이 덜 보임).
+            # 화면 끝에 잘린 물체는 잘린 쪽이 보이지 않게: 들어오는 것은 끝에, 나가는 것은 처음에 원래 자리에 있다
+            x0, y0, x1, y1 = it["bounds"]
+            a = path.at(u)[3]
+            out = it["dir"] * (((x1 >= c.w) - int(x0 <= 0)) * math.cos(a) + ((y1 >= c.h) - int(y0 <= 0)) * math.sin(a))
+            it["pass"] = .35 if abs(out) < .2 else 0. if out > 0 else 1.
 
         def place(t):
             r = min(max((t - e["start"]) / (e["end"] - e["start"]), 0), 1)
             out = []
             for it, (u, v) in zip(items, spots):
-                # 장면 한가운데에서 원래 자리를 지나게 해, 앞뒤로 조금씩만 벗어난다(빈자리·겹침이 덜 보임)
-                go = it["dir"] * e["distance"] * 2 * e["speed"] * (r - .35)
+                go = it["dir"] * e["distance"] * 2 * e["speed"] * (r - it["pass"])
                 _, _, w0, a0 = path.at(u)
                 x0, y0, _, _ = path.at(u)
                 x, y, w, a = path.at(u + go)

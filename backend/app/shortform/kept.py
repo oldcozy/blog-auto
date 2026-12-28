@@ -68,6 +68,7 @@ def files(sf: models.Shortform) -> set[str]:
         found |= {*voice_files(one.get("voice")), str((one.get("video") or {}).get("path") or "")}
         paths = one.get("paths") or {}
         found |= {str(paths.get(key) or rows.get(key) or "") for key in one.get("assets") or {}}
+        found |= {str((meta or {}).get("background") or "") for meta in (one.get("meta") or {}).values()}  # 글자 카드의 배경 그림(jobs.CARD_BACKGROUND)
     return found - {""}
 
 

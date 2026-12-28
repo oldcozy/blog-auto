@@ -710,12 +710,12 @@ def test_old_engine_and_given_up_scenes_start_over_when_made_again(client, progr
     """[메인] 예전 엔진으로 그린 장면과 세 번 고치고도 카메라만으로 끝난 장면은 [영상 만들기]에서 처음부터 다시 정한다. 뺀 장면은 뺀 채로."""
     _fake_render(monkeypatch)
     shortform_id = _make(client, 4)
-    claude.reviews[2] = [{"verdict": "fix", "problems": "너무 셈", "score": 2, "recipe": STEAM}] * 3
+    claude.reviews[2] = [{"verdict": "fix", "problems": "너무 셈", "score": 2, "recipe": STEAM}] * 5
     _start(client, shortform_id)
     _pump(program, shortform_id)
     worker.process_shortform()
     first = _rows(shortform_id)
-    assert first[2].error == motion.GAVE_UP_NOTE and first[2].history
+    assert first[2].error == motion.CORE_GAVE_UP and motion.gave_up(first[2]) and first[2].history
     with SessionLocal() as session:
         rows = {row.scene_no: row for row in session.scalars(select(models.ShortformMotion).where(models.ShortformMotion.shortform_id == shortform_id))}
         rows[4].status = "off"
@@ -802,10 +802,10 @@ def test_three_bad_previews_use_best_or_camera(client, program, claude, steady):
     shortform_id = _make(client, 2)
     fix = {"verdict": "fix", "problems": "너무 셈"}
     claude.reviews[1] = [{**fix, "score": 4, "recipe": STEAM}, {**fix, "score": 7, "recipe": FLOW}, {**fix, "score": 5, "recipe": FLOW}]
-    claude.reviews[2] = [{**fix, "score": 2, "recipe": STEAM}] * 3
+    claude.reviews[2] = [{**fix, "score": 2, "recipe": STEAM}] * 5  # 세 번 + 핵심만 남겨 두 번. 시험의 그림은 올린 것이라 새로 그리지 않는다
     _start(client, shortform_id)
     finals = {}
-    for _ in range(30):
+    for _ in range(40):
         worker.process_motion()
         job, token = program.claim()
         if job is None:
@@ -819,6 +819,176 @@ def test_three_bad_previews_use_best_or_camera(client, program, claude, steady):
     assert finals[1] == recipes.normalize(STEAM)  # 7점짜리(두 번째 시험 그림)
     assert finals[2]["effects"] == [] and "자연스럽지 않아" in _rows(shortform_id)[2].error
     assert _rows(shortform_id)[1].attempts == 3
+
+
+# ---------- 세 번 실패한 뒤의 단계(이슈 #160) ----------
+
+BAD = {"verdict": "fix", "problems": "차 둘레가 번짐", "score": 3, "recipe": STEAM}
+BUSY = {"version": 1, "camera": {"push": 0.2, "pan": [0.1, 0], "zoom": [1.1, 1.3]}, "parallax": 0.8,
+        "effects": [FLOW["effects"][0], STEAM["effects"][0]], "custom": {"glsl": "return c;"}}
+
+
+def _ladder(shortform_id: int, change: str = "", ai: bool = True) -> None:
+    """장면 1에 움직임 목표를 적고, 그림을 AI가 그린 것으로 한다."""
+    with SessionLocal() as session:
+        sf = session.get(models.Shortform, shortform_id)
+        sf.scenes = [{**s, "visual": {**s["visual"], "shot": "aerial", "action": "Low-angle view of cars on a road",
+                                      **({"change": change} if change and s["n"] == 1 else {})}} for s in sf.scenes]
+        for asset in sf.assets:
+            asset.ai_generated = ai
+        session.commit()
+
+
+@pytest.fixture
+def redrawing(monkeypatch):
+    """그림 새로 그리기: 가짜 제공자, 새 그림(2)이 낫다는 판정이 기본. 그린 지시문이 남는다."""
+    from app.ai import picture_check
+    from app.shortform import providers
+
+    made = SimpleNamespace(prompts=[], better=2)
+    real = providers.make_image
+    monkeypatch.setattr(get_settings(), "shortform_image_provider", "fake")
+    monkeypatch.setattr(providers, "make_image", lambda prompt, **more: made.prompts.append(prompt) or real(prompt, **more))
+    monkeypatch.setattr(picture_check, "_ask", lambda parts: json.dumps({"better": made.better, "problems": []}))
+    return made
+
+
+def test_three_failures_keep_only_the_core_motion(client, program, claude, steady, redrawing):
+    """통째로 버리지 않는다: 핵심 움직임 하나만 남긴 레시피를 새로 받아, 되면 그것으로 끝난다. 그림은 새로 그리지 않는다."""
+    shortform_id = _make(client, 2)
+    _ladder(shortform_id, "차가 앞으로 달린다")
+    claude.reviews[1] = [BAD] * 3 + [{"verdict": "ok", "goal": True, "score": 8}]
+    claude.recipes[1] = [BUSY, BUSY]
+    _start(client, shortform_id)
+    _pump(program, shortform_id)
+    row = _rows(shortform_id)[1]
+    assert (row.status, row.level) == ("done", "core") and not redrawing.prompts
+    assert [e["type"] for e in row.recipe["effects"]] == ["flow"] and "custom" not in row.recipe  # 둘째 효과·custom은 버린다
+    assert row.recipe["camera"]["push"] <= writer.CORE_PUSH and row.recipe["camera"].get("pan", [0, 0]) == [0, 0]
+    plan = [text for kind, text in claude.asked if kind == "plan"][-1]
+    assert "핵심만: 이 장면은" in plan and "차 둘레가 번짐" in plan and "[핵심만 남기는 장면]" in plan
+    scenes = _get(client, shortform_id)["motion"]["scenes"]
+    assert scenes[0]["note"] == "여러 움직임이 어색해 핵심 움직임 하나만 넣었어요" and scenes[1]["note"] == ""
+
+
+def test_core_failing_too_redraws_the_picture_once_then_tries_again(client, program, claude, steady, redrawing):
+    shortform_id = _make(client, 2)
+    _ladder(shortform_id, "차가 앞으로 달린다")
+    claude.reviews[1] = [BAD] * 4 + [{**BAD, "redraw": "Place one large red car on an empty lane"}, {"verdict": "ok", "goal": True, "score": 8}]
+    _start(client, shortform_id)
+    old = _rows(shortform_id)[1].source_path
+    _pump(program, shortform_id)
+    row = _rows(shortform_id)[1]
+    assert (row.status, row.level) == ("done", "redrawn") and row.source_path != old and not absolute_exists(old)
+    assert len(redrawing.prompts) == 1 and "one large red car" in redrawing.prompts[0] and "차가 앞으로 달린다" in redrawing.prompts[0]
+    with SessionLocal() as session:
+        sf = session.get(models.Shortform, shortform_id)
+        assert jobs.live_assets(sf)[1].path == row.source_path  # 영상에도 새 그림이 들어간다
+        assert set(motion.finished_scenes(session, sf)) == {1, 2}
+    assert _get(client, shortform_id)["motion"]["scenes"][0]["note"] == "움직임이 잘 보이게 그림을 새로 그려 핵심 움직임만 넣었어요"
+
+
+def absolute_exists(relative: str) -> bool:
+    return (_root() / relative).exists()
+
+
+def test_everything_failing_ends_with_the_camera_and_draws_once(client, program, claude, steady, redrawing, monkeypatch):
+    """끝까지 안 되면 카메라만. 영상은 나오고, 다시 만들어도 같은 장면을 또 그리지 않는다."""
+    seen = _fake_render(monkeypatch)
+    shortform_id = _make(client, 1)
+    _ladder(shortform_id, "차가 앞으로 달린다")
+    claude.reviews[1] = [BAD] * 40
+    _start(client, shortform_id)
+    _pump(program, shortform_id)
+    row = _rows(shortform_id)[1]
+    assert (row.status, row.level, row.error) == ("done", "camera", motion.REDRAWN_GAVE_UP) and claude.count("review") == 7
+    assert "그림까지 새로 그려도" in _get(client, shortform_id)["motion"]["scenes"][0]["note"]
+    assert worker.process_shortform() and list(seen[0].motions) == [1]
+    _act(client, shortform_id, "reopen-visual")
+    _start(client, shortform_id)
+    _pump(program, shortform_id)
+    assert len(redrawing.prompts) == 1 and _rows(shortform_id)[1].error == motion.CORE_GAVE_UP
+
+
+@pytest.mark.parametrize("why", ["uploaded", "worse", "off", "late", "full"])
+def test_picture_is_kept_when_it_may_not_or_need_not_change(client, program, claude, steady, redrawing, monkeypatch, why):
+    from app.shortform import redraws
+
+    shortform_id = _make(client, 1)
+    _ladder(shortform_id, "차가 앞으로 달린다", ai=why != "uploaded")
+    if why == "worse":
+        redrawing.better = 1
+    elif why == "off":
+        monkeypatch.setattr(get_settings(), "shortform_image_provider", "none")
+    elif why == "late":
+        monkeypatch.setattr(motion, "REDRAW_UNTIL", -1)
+    elif why == "full":
+        monkeypatch.setattr(redraws, "TOTAL_MAX", 0)
+    claude.reviews[1] = [BAD] * 40
+    _start(client, shortform_id)
+    source = _rows(shortform_id)[1].source_path
+    _pump(program, shortform_id)
+    row = _rows(shortform_id)[1]
+    assert (row.status, row.level, row.error) == ("done", "camera", motion.CORE_GAVE_UP) and row.source_path == source and absolute_exists(source)
+    assert len(redrawing.prompts) == (why == "worse") and claude.count("review") == 5
+
+
+def test_leaving_while_the_picture_is_redrawn_changes_nothing(client, program, claude, steady, redrawing, monkeypatch):
+    from app.shortform import picture_review
+
+    shortform_id = _make(client, 1)
+    _ladder(shortform_id, "차가 앞으로 달린다")
+    claude.reviews[1] = [BAD] * 5
+    real = picture_review.redraw
+    monkeypatch.setattr(picture_review, "redraw", lambda job: (_act(client, shortform_id, "back", to="voice"), real(job))[1])
+    _start(client, shortform_id)
+    source = _rows(shortform_id)[1].source_path
+    for _ in range(30):
+        worker.process_motion()
+        program.draw()
+    assert len(redrawing.prompts) == 1 and _get(client, shortform_id)["status"] == "voice_wait"
+    with SessionLocal() as session:
+        assert jobs.live_assets(session.get(models.Shortform, shortform_id))[1].path == source
+    assert absolute_exists(source)
+
+
+def test_driving_guide_follows_the_visible_picture(client, program, claude, steady):
+    """항공 그림인데 그림 지시가 "낮은 각도"라던 도로 장면(#160): 보이는 그림을 따르라고 하고, move는 엔진 5부터 맡긴다."""
+    guide = writer.plan_parts([writer.PlanItem(1, "차들이 달려요", 4.0, _picture_bytes())])[0]
+    assert "위에서 본 길(차 지붕이 보임)" in guide and "낮은 시점의 길" in guide
+    for engine, blocked in (("4", True), ("5", False)):
+        program.beat(engine)
+        _start(client, _make(client, 1))
+        worker.process_motion()
+        plan = [text for kind, text in claude.asked if kind == "plan"][-1]
+        assert ("이 장면에 쓸 수 없는 효과" in plan and "move" in plan.split("이 장면에 쓸 수 없는 효과")[1].splitlines()[0]) == blocked
+
+
+def test_a_missed_goal_never_passes(client, program, claude, steady):
+    """"부피가 늘어난다"는데 안 늘면, 통과라고 하거나 점수가 높아도 쓰지 않는다. 움직임이 없는 레시피도 그냥 넘기지 않는다."""
+    shortform_id = _make(client, 2)
+    _ladder(shortform_id, "크림의 부피가 늘어난다", ai=False)
+    claude.reviews[1] = [{"verdict": "fix", "goal": False, "problems": "선이 안 올라감", "score": 9, "recipe": STEAM}] * 3
+    claude.recipes[1] = [FLOW, {"version": 1, "camera": {"push": 0.1}, "effects": []}]
+    _start(client, shortform_id)
+    _pump(program, shortform_id)
+    row = _rows(shortform_id)[1]
+    assert (row.level, row.error) == ("camera", motion.CORE_GAVE_UP)  # 9점이어도 가장 나은 것으로 쓰지 않는다
+    plan = next(text for kind, text in claude.asked if kind == "plan")
+    review = next(text for kind, text in claude.asked if kind == "review")
+    assert "움직임 목표(첫째 기준): <<크림의 부피가 늘어난다>>" in plan and "[움직임 목표]" in plan
+    assert "[움직임 목표 채점" in review and '"goal":true' in review
+
+
+def test_scenes_without_a_goal_use_the_text_and_action():
+    item = writer.PlanItem(1, "차들이 달려요", 4.0, _picture_bytes(), action="Low-angle view of cars")
+    text = "\n".join(p for p in writer.plan_parts([item]) if isinstance(p, str))
+    assert "Low-angle view of cars" in text and "보이는 그림에서 읽으세요" in text and "움직임 목표(첫째" not in text and "[움직임 목표]" not in text
+    seen = writer.ReviewItem(1, "차들이 달려요", 4.0, _picture_bytes(), FLOW, _sheet())
+    assert writer.review_previews([seen], lambda parts: '{"scenes":[{"n":1,"verdict":"ok","score":8}]}')[1]["verdict"] == "ok"
+    seen.goal = "차가 달린다"
+    assert "움직임 목표" in writer.review_previews([seen], lambda parts: '{"scenes":[{"n":1,"verdict":"ok","score":8}]}')[1]
+    assert "안 보이는데" in writer.review_previews([seen], lambda parts: '{"scenes":[{"n":1,"verdict":"ok","goal":false,"score":8}]}')[1]
 
 
 def test_scene_with_the_best_of_three_says_so(client, program, claude, steady):
@@ -1118,7 +1288,7 @@ def _after_file(shortform_id: int, name: str = "after-1.png", color: str = "yell
 
 def test_after_picture_goes_to_claude_and_the_program(client, program, claude, steady, after, monkeypatch):
     seen = _fake_render(monkeypatch)
-    program.beat("4")
+    program.beat("5")
     shortform_id = _make(client, 2)
     after[1] = _after_file(shortform_id)
     claude.recipes[1] = OPEN
@@ -1302,15 +1472,16 @@ def test_bad_reveal_steps_down_to_front_then_camera(client, program, claude, ste
     program.beat("4")
     shortform_id = _make(client, 1)
     after[1] = _after_file(shortform_id)
-    claude.recipes[1] = [OPEN, FLOW]
+    claude.recipes[1] = [OPEN, FLOW, FLOW]
     claude.reviews[1] = [{"verdict": "drop", "score": 2, "problems": "겹쳐 보임", "drop": ["reveal", "stream"]},
-                         {"verdict": "fix", "score": 2, "problems": "샘", "recipe": STEAM}, {"verdict": "fix", "score": 1, "problems": "샘", "recipe": STEAM}]
+                         {"verdict": "fix", "score": 2, "problems": "샘", "recipe": STEAM}, {"verdict": "fix", "score": 1, "problems": "샘", "recipe": STEAM},
+                         *[{"verdict": "fix", "score": 1, "problems": "샘", "recipe": FLOW}] * 2]
     _start(client, shortform_id)
     worker.process_motion()
     program.draw()
     _pump(program, shortform_id)
     row = _rows(shortform_id)[1]
-    assert (row.status, row.level) == ("done", "camera") and claude.count("plan") == 2
+    assert (row.status, row.level) == ("done", "camera") and claude.count("plan") == 3  # 속까지 → 앞 그림만 → 핵심 하나만
     again = [text for kind, text in claude.asked if kind == "plan"][1]
     assert "[장면 1의 뒤 그림" not in again and "- reveal:" not in again
 
@@ -1417,7 +1588,7 @@ def test_examples_reach_the_prompt_whole():
         whole = json.dumps(sample["recipe"], ensure_ascii=False, separators=(",", ":"))
         assert writer._short(sample["recipe"]) == whole and whole in guide, sample["picture"]
     custom = [writer.clean(s["recipe"]) for s in writer.EXAMPLES if "custom" in s["recipe"]]
-    assert len(custom) == 4 and all(writer.moves(recipe) for recipe in custom)
+    assert len(custom) == 5 and all(writer.moves(recipe) for recipe in custom)
     assert writer.moves({"effects": [], "custom": custom[0]["custom"]})  # 효과 없이 custom만 있어도 시험 그림을 본다
 
 

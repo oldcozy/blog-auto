@@ -17,7 +17,7 @@ from app.ai import shortform as writer
 from app.config import get_settings
 from app.db import SessionLocal
 from app.main import app
-from app.shortform import jobs, picture_review, providers
+from app.shortform import jobs, picture_review, providers, redraws
 
 M = models
 
@@ -29,6 +29,7 @@ class Critic:
         self.bad: dict[int, str] = {}  # 장면 → 고칠 점
         self.better: dict[int, int] = {}
         self.weak: list = []
+        self.similar: list = []
         self.broken: Exception | None = None
         self.asked: list[tuple[str, int]] = []
         self.parts: list = []
@@ -43,7 +44,7 @@ class Critic:
         if self.broken:
             raise self.broken
         if kind == "sheet":
-            return json.dumps({"weak": self.weak})
+            return json.dumps({"weak": self.weak, "similar": self.similar})
         if kind == "choose":
             return json.dumps({"better": self.better.get(n, 2), "problems": [] if self.better.get(n, 2) == 2 else ["아직 이상함"]})
         return json.dumps({"ok": n not in self.bad, "problems": ["손가락이 여섯 개"] if n in self.bad else [], "fix": self.bad.get(n, "")})
@@ -165,6 +166,61 @@ def test_whole_episode_check_redraws_at_most_two(judge, drawn):
     assert sf.status == M.SF_VOICE_WAIT
 
 
+def _similar(n, scenes, fix="show it in a snowy field, deep blue background, seen from far away"):
+    return {"scenes": scenes, "redraw": n, "why": "같은 컵, 같은 크림색", "fix": fix}
+
+
+def test_look_alike_neighbours_get_one_new_picture_each_at_most_two(judge, drawn):
+    """비슷한 이웃 장면(이슈 #160)은 덜 중요한 쪽만 다른 장소·색·크기로. 한 편에 둘까지, 첫 장면은 두고, 색을 맞추는 기준 그림은 빼고 그린다."""
+    judge.similar = [_similar(1, [1, 2]), _similar(3, [2, 3]), _similar(5, [4, 5]), _similar(6, [5, 6])]
+    sf = _run(_sf(6))
+    assert sf.status == M.SF_VOICE_WAIT and len(drawn) == 8 and [re.search(r"picture (\d)", p).group(1) for p in drawn[6:]] == ["3", "5"]
+    assert all("snowy field" in p for p in drawn[6:]) and redraws.left(sf, redraws.SIMILAR) == 0
+    choose = next(parts[-1] for parts, (kind, n) in zip(judge.parts, judge.asked) if (kind, n) == ("choose", 3))
+    assert "장면 2와 비슷해" in choose  # 새 그림을 고를 때도 비슷한 것이 걸린 점이다
+    assert "redraw로 고를 수 없는 장면: 1." in next(parts[-1] for parts, (kind, _) in zip(judge.parts, judge.asked) if kind == "sheet")
+
+
+def test_similar_scene_is_drawn_without_the_colour_reference(judge, monkeypatch):
+    seen, real = [], providers.make_image
+    monkeypatch.setattr(providers, "make_image", lambda prompt, **extra: seen.append(extra.get("reference")) or real(prompt, **extra))
+    judge.similar = [_similar(3, [2, 3])]
+    _run(_sf(4))
+    assert seen[1] is not None and seen[4] is None
+
+
+def test_similar_respects_the_shared_cap_and_reveal_pairs(judge, drawn, monkeypatch):
+    judge.similar = [_similar(3, [2, 3]), _similar(4, [4, 5])]
+    monkeypatch.setattr(redraws, "TOTAL_MAX", 1)
+    sf = _run(_sf(5, reveal=3))  # 3은 속 그림과 짝이라 앞만 바꾸지 않는다
+    assert [re.search(r"picture (\d)", p).group(1) for p in drawn if "snowy field" in p] == ["4"] and sf.status == M.SF_VOICE_WAIT
+
+
+def test_nearly_same_colours_are_measured(tmp_path):
+    from PIL import Image, ImageDraw
+
+    def picture(n, color, spot):
+        image = Image.new("RGB", (360, 640), color)
+        ImageDraw.Draw(image).ellipse((80, 200, 280, 420), fill=spot)
+        path = tmp_path / f"{n}.png"
+        image.save(path)
+        return (n, str(path), "글")
+
+    cream, blue = (240, 225, 200), (30, 60, 140)
+    found = picture_review.alike({1: picture(1, cream, "white"), 2: picture(2, (236, 224, 204), "ivory"), 3: picture(3, blue, "white"),
+                                  4: picture(4, (238, 222, 196), "white"), 9: picture(9, cream, "white")})
+    assert found == [(1, 2), (2, 4)]  # 멀리 떨어진 9와는 견주지 않는다
+
+
+def test_similar_answers_are_read_strictly():
+    texts = {n: "글" for n in range(1, 6)}
+    raw = [{"scenes": [1, 2], "redraw": 1, "fix": "x"}, {"scenes": [2, 3], "redraw": 4, "fix": "x"}, {"scenes": [3], "redraw": 3, "fix": "x"},
+           {"scenes": [3, 4], "redraw": 4, "fix": ""}, "?", {"scenes": 3, "redraw": 3, "fix": "x"}, {"scenes": [4, 5], "redraw": 5, "fix": "blue"},
+           {"scenes": [2, 3], "redraw": 2, "fix": "y"}]
+    found = critic.whole(b"s", texts, lambda parts: json.dumps({"weak": [{"n": 2, "why": "약함", "fix": "z"}], "similar": raw}))
+    assert [(one["n"], one["others"]) for one in found["similar"]] == [(5, [4])]  # 첫 장면·묶음 밖·짝 없음·지시 없음·이미 고칠 장면은 뺀다
+
+
 def test_every_picture_bad_still_has_a_hard_cap(judge, drawn):
     judge.bad = {n: "fix" for n in range(1, 7)}
     judge.weak = [{"n": n, "why": "약함", "fix": "stronger"} for n in range(1, 7)]
@@ -276,5 +332,5 @@ def test_answers_are_read_strictly():
     assert critic.look(item, lambda parts: '{"ok": true, "problems": ["조금 아쉬움"], "fix": "x"}') == {"ok": True, "problems": [], "fix": ""}
     with pytest.raises(writer.ShapeError):
         critic.choose(item, b"y", [], lambda parts: '{"better": 3}')
-    weak = critic.weakest(b"s", {1: "하나", 2: "둘"}, lambda parts: '{"weak": [{"n": 9, "fix": "x"}, {"n": 2, "fix": ""}, {"n": 1, "fix": "y"}, 3]}')
-    assert [one["n"] for one in weak] == [1]
+    found = critic.whole(b"s", {1: "하나", 2: "둘"}, lambda parts: '{"weak": [{"n": 9, "fix": "x"}, {"n": 2, "fix": ""}, {"n": 1, "fix": "y"}, 3]}')
+    assert [one["n"] for one in found["weak"]] == [1] and found["similar"] == []

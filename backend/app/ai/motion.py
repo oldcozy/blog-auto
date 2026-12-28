@@ -3,6 +3,8 @@
 - plan_recipes: 장면 묶음마다 그림(그대로 + 좌표 눈금을 얹은 것)을 보여 주고 장면별 레시피를 받는다.
 - review_previews: 노트북이 그린 시험 그림(여덟 칸 + 가장 크게 바뀌는 때를 확대한 여덟 칸)을 보여 주고 `ok / 고칠 점 + 새 레시피 / 이 효과는 빼기`를 받는다.
 뒤 그림(이슈 #141: 같은 구도에서 속이 드러난 그림)이 있는 장면은 앞·뒤 그림을 눈금까지 넉 장 보여 주고, 드러남(reveal)·흐름(stream) 지시를 더한다.
+장면의 움직임 목표(goal: 대본의 visual.change, 이슈 #160)가 있으면 레시피도 채점도 그것을 첫째 기준으로 삼는다. core(여러 번 실패한 장면)면 그 장면의
+핵심 움직임 하나만 남긴 더 단순한 레시피를 받고(simple이 코드로도 추린다), 그래도 안 될 때 그림을 어떻게 고쳐 그릴지(redraw)를 함께 받는다.
 둘 다 장면별 결과를 돌려주고, 한 장면의 답이 이상하면 그 장면만 글자(까닭)로 돌려준다. Claude 로그인·한도·실행 오류는
 claude_code.ClaudeError 계열을 그대로 올린다(부르는 쪽 app/shortform/motion.py가 정한다).
 """
@@ -22,6 +24,8 @@ TIMEOUT = 300  # config.clip_claude_timeout_seconds보다 길게는 안 됨
 GRID_SIDE = 1280
 SHEET_SIDE = 1600  # 시험 그림(여덟 칸)
 CLOSE_SIDE = 1080  # 확대한 칸(네 칸씩 2×2로 묶은 한 장)
+GOAL_MISSED = 5.0  # 움직임 목표가 보이지 않는 장면의 점수 상한(SCORE_PASS 아래라 "가장 나은 것"으로도 쓰지 않는다)
+CORE_PUSH, CORE_PARALLAX = 0.06, 0.35  # 핵심만 남긴 레시피의 카메라·입체감 상한(물체 둘레가 덜 드러나게)
 SCORE_PASS = 6  # 세 번 다 통과하지 못했을 때 이 점수 이상이면 가장 나은 것을 쓴다
 
 SYSTEM_PROMPT = (
@@ -52,12 +56,33 @@ RULES = """[규칙]
 - frost·glow는 split의 틈(cuts)에 걸치지 않게 0.03 넘게 떨어뜨립니다(걸치면 틈에 줄무늬가 생김).
 - 어느 효과도 맞지 않을 때만 effects를 비우고, 그때는 카메라를 push 0.12~0.16으로 씁니다.
 - 물은 높은 곳에서 낮은 곳으로만. path는 물길 한가운데를 따라 상류부터 4~8점, 점마다 그 자리 물길의 너비를 적습니다(가까울수록 넓게).
-- move는 차·배처럼 원래 움직이는 물체가 배경과 또렷이 나뉠 때만 씁니다. 
+- move는 차·배처럼 원래 움직이는 물체가 배경과 또렷이 나뉠 때만 씁니다. 길의 시점은 "그림 지시"나 샷 이름이 아니라 **보이는 그림**으로 정합니다:
+  위에서 본 길(차 지붕이 보임)은 너비를 고르게, 낮은 시점의 길(차선이 멀리서 모임)은 너비를 멀수록 좁게 적습니다. 달리는 것이 자막의 일이면 distance 1~1.5로 차가 분명히 자리를 옮기게 합니다.
+  move가 있는 장면에는 split·lift·물체를 덮는 큰 custom을 겹치지 않습니다. 카메라는 push 0.08 안팎, parallax 0.5까지로 얌전하게 둡니다.
 - 카메라는 끊기지 않게, 그러나 크게 씁니다. 장면 동안 화면이 눈에 띄게 옮겨 가야 합니다(이동과 확대를 합쳐 화면의 12~20%). 셋 중 하나를 고릅니다:
   훑기 = zoom [1.22,1.28] + pan 세로 0.11~0.15(단면·건물·관·긴 물건: 자막이 말하는 자리에 도착), 다가가기 = zoom [1.06,1.32] + push 0.12~0.2(사건이 한곳에서 일어날 때, focus를 그 자리에),
   물러나기 = zoom [1.32,1.08] + push -0.12~-0.2(작은 것에서 전체로). 층이 벌어지거나 좌우를 비교하는 장면과 글자 카드만 절반으로 줄입니다. parallax 0.5~0.8. 큰 움직임이 물체를 옮기는 것(move)이면 push는 0.08 쪽으로.
 - 이웃한 장면끼리 카메라가 같은 쪽으로 움직이지 않게 합니다: 다가감과 물러남, pan의 왼쪽·오른쪽·위·아래, focus의 자리를 바꿉니다. 앞뒤 장면의 카메라를 알려 드리면 그것과 다르게 하세요.
 - 글자 카드 배경이면 글자가 위에 얹힙니다: 카메라는 똑같이 push 0.08 이상, 효과는 strength 0.5~0.7로 하고 글자 뒤에서 어지럽게 반짝이는 것(rain·grains)은 피합니다."""
+
+# 이슈 #160: 대본이 정한 "이 장면에서 무엇이 어떻게 바뀌는가"(visual.change)
+GOAL_RULES = """[움직임 목표]
+"움직임 목표"가 적힌 장면은 그 변화가 첫째입니다. 위 연출의 층·custom·카메라보다 먼저, 목표가 말하는 바로 그 물체에서 그 변화가 화면에 실제로, 끝까지 일어나게 합니다.
+- 말로 짐작하게 하거나 빛·카메라로 대신하지 않습니다. "부피가 늘어난다"면 윗면이 눈에 띄게(그림 높이의 5% 넘게) 차오르고, "녹는다"면 모양이 내려앉고, "달린다"면 차가 자리를 옮깁니다.
+- 차오름·부풂·줄어듦은 custom으로 그 물체의 윗선만 옮깁니다: 옮긴 윗선 아래를 pic으로 늘려 채우고(그릇·바탕은 그대로), 물체 하나가 통째로 커지면 lift(scale)를 씁니다.
+- 목표를 이루는 데 도움이 안 되는 효과는 넣지 않습니다."""
+GOAL_REVIEW = """[움직임 목표 채점: 다른 것보다 먼저]
+"움직임 목표"가 적힌 장면은 0%와 100% 칸을 견줘 목표가 말하는 변화가 그 물체에서 실제로 일어났는지부터 봅니다. 답의 goal에 true/false로 적습니다(목표가 없는 장면은 null).
+- 안 일어났거나, 반대로 됐거나, 휴대폰 크기에서 알아볼 수 없으면 goal은 false, score는 5 아래, verdict는 "fix"입니다. 다른 움직임이 아무리 예뻐도 통과가 아닙니다.
+- 일어났고 자연스러우면, 효과가 하나뿐이거나 카메라가 얌전하다는 까닭으로 떨어뜨리지 않습니다."""
+CORE_RULES = """[핵심만 남기는 장면]
+"핵심만"이라고 적힌 장면은 여러 효과를 쌓았다가 번번이 어색했던 장면입니다. 이 장면에는 위 [연출]의 층 셋·custom 권장·카메라 12~20%를 따르지 않습니다.
+- 움직임 목표(없으면 자막이 말하는 일)를 이루는 가장 단순한 움직임 **하나만** 씁니다: effects 하나, 또는 custom 하나(둘을 같이 쓰지 않음). 두 번째 효과는 버려집니다.
+- 앞에서 걸린 까닭을 피합니다: 자리는 물체에 꼭 맞게 좁히고, 옮기는 거리·벌어지는 폭을 줄이되 움직임이 보이는 만큼은 남깁니다. 물체가 여럿이면 배경과 가장 또렷이 나뉘는 것 하나만 움직입니다.
+- 카메라는 push 0.06까지로 천천히 다가가기만 합니다(pan·zoom 없음)."""
+CORE_REVIEW = """[핵심만 남긴 장면 채점]
+"핵심만"이라고 적힌 장면은 움직임이 하나뿐이고 카메라가 얌전한 것이 맞습니다. 밋밋하다는 까닭으로 떨어뜨리지 말고, 그 하나가 보이는가와 흠이 없는가만 봅니다.
+"fix"·"drop"이면 redraw에 **이 움직임이 잘 되도록 그림을 어떻게 고쳐 그려야 하는지**를 영어 한두 문장으로 적습니다(움직일 물체를 크게·온전히·배경과 뚜렷이 나뉘게, 움직일 쪽을 비워 두게. 물건과 장소는 그대로)."""
 
 REVEAL_RULES = """[뒤 그림이 있는 장면: 속이 드러납니다]
 "뒤 그림"이 함께 온 장면은 앞 그림(겉)과 뒤 그림(같은 구도에서 껍데기가 잘려 속이 보임)을 이어 붙입니다. 위 [규칙]·[연출]의 "첫 1초 안에 보임", 층 셋, 주변 어둡게보다 아래를 먼저 따릅니다.
@@ -84,6 +109,12 @@ EXAMPLES = [
     {'picture': '물이 스며 흙 속에 빈 구덩이가 생긴 도로 단면, 자막은 흙을 깎아 낸다는 말', 'recipe': {'version': 1, 'camera': {'push': 0.06, 'zoom': [1.12, 1.28], 'pan': [0, 0.06], 'focus': [0.5, 0.58]}, 'parallax': 0.5, 'effects': [{'type': 'drip', 'points': [[0.5, 0.545], [0.59, 0.54]], 'strength': 0.6}], 'custom': {'glsl': 'float er=smoothstep(.2,.95,t); vec2 C=vec2(530.,1080.),p=q-C; float k=.30*er*exp(-dot(p*vec2(.7,1.1),p*vec2(.7,1.1))/(230.*230.)); vec3 w=pic((C+p*(1.-k))/vec2(1080.,1920.)); float m=1.-smoothstep(280.,420.,length(p*vec2(.7,1.1))); c=mix(c,w,m); for(int i=0;i<24;i++){float f=float(i),pe=.9+h1(vec2(f,3.)),cy=T/pe+h1(vec2(f,2.)),u=fract(cy),sd=floor(cy); vec2 b=vec2(400.+280.*h1(vec2(f,sd)),1020.+140.*u*u); float R=3.+5.*h1(vec2(f,9.)); c=mix(c,vec3(.40,.26,.16)*(.7+.7*h1(vec2(f,4.))),(1.-smoothstep(R*.6,R,length(q-b)))*er*smoothstep(0.,.1,u)*(1.-smoothstep(.85,1.,u)));} return c;'}}, 'note': '구덩이가 실제로 넓어지고 흙알이 떨어짐'},
     {'picture': '타이어 고무와 돌이 맞물린 접사, 자막은 마찰', 'recipe': {'version': 1, 'camera': {'push': 0.2, 'pan': [0.04, 0.03], 'focus': [0.5, 0.62]}, 'parallax': 0.7, 'effects': [{'type': 'focus', 'from': [0.5, 0.36], 'to': [0.5, 0.63], 'strength': 0.8}, {'type': 'dust', 'strength': 0.35}], 'custom': {'glsl': 'float L=4.5; vec2 e1=vec2(11./1080.,0.),e2=vec2(0.,11./1920.); vec2 g=vec2(lum(s+e1,L)-lum(s-e1,L),lum(s+e2,L)-lum(s-e2,L)); vec3 N=normalize(vec3(-g*8.,1.)); vec2 lp=vec2(mix(-.2,1.2,t),.42); vec3 Ld=normalize(vec3((lp-s)*vec2(1.,1.78),.4)); float sp=pow(max(dot(N,normalize(Ld+vec3(0.,0.,1.))),0.),20.); c+=vec3(1.,.93,.82)*sp*exp(-dot(lp-s,lp-s)*6.)*(.06+dot(c,vec3(.33)))*1.3; float line=1275.-q.x*.17; c+=vec3(1.,.85,.65)*c.r*exp(-pow((q.y-line)/40.,2.))*.5*smoothstep(.45,.7,t)*(.6+.4*sin(T*6.+q.x*.01)); return c;'}}, 'note': '그림의 밝기로 울퉁불퉁함을 짐작해 조명이 결을 훑고, 맞닿은 선이 나중에 달아오름'},
     {'picture': '큰 바퀴가 도로를 누르고 그 아래 부채꼴로 노란 힘의 물결이 그려진 단면', 'recipe': {'version': 1, 'camera': {'push': 0.07, 'zoom': [1.08, 1.14]}, 'parallax': 0.5, 'effects': [], 'custom': {'glsl': 'vec2 p=q-vec2(540.,903.); float r=length(p)+.01,an=abs(atan(p.x,p.y)); float fan=(1.-smoothstep(.8,.98,an))*step(0.,p.y); float pu=0.; for(int i=0;i<3;i++){float R=T*470.-90.-float(i)*330.; R=R<0.?-999.:mod(R,1150.); pu+=exp(-pow((r-R)/38.,2.));} float fd=exp(-r*.0011); vec2 k=(q-p/r*pu*fan*6.*fd)/vec2(1080.,1920.); c=mix(c,pic(k),fan); c+=vec3(1.,.72,.28)*pu*fan*fd*(.3+.5*c.r); c+=vec3(1.,.8,.4)*exp(-r*r/2600.)*(.35+.25*sin(T*7.)); return c;'}}, 'note': '바퀴 밑에서 힘의 파동이 부채꼴로 퍼지며 지나가는 돌을 살짝 민다'},
+    {"picture": "유리컵에 반쯤 담긴 크림, 움직임 목표는 부피가 늘어난다", "recipe": {
+        "version": 1, "camera": {"push": 0.06, "focus": [0.5, 0.55]}, "parallax": 0.3, "effects": [], "custom": {"glsl": (
+            "float e=smoothstep(.12,.8,t),B=1465.,y0=1072.,y1=y0-200.*e; float y=B-(B-q.y)*(B-y0)/(B-y1); "
+            "float m=smoothstep(338.,346.,q.x)*(1.-smoothstep(734.,742.,q.x))*(1.-step(B,q.y))*smoothstep(y1-5.,y1+5.,q.y); "
+            "c=mix(c,pic(vec2(s.x,y/1920.)),m); return c;")},
+        "note": "컵 바닥(B)은 그대로, 윗선(y0)만 위로 올리고 그 아래 크림을 늘려 채움. 좌우는 컵 안쪽 벽까지"}},
     {"picture": "비 오는 도로 옆 도랑을 따라 빗물이 하수구로 흘러감", "recipe": {
         "version": 1, "camera": {"push": 0.1, "pan": [0, 0.02]}, "parallax": 0.5,
         "effects": [{"type": "flow", "path": [[0.62, 0.30, 0.06], [0.58, 0.45, 0.09], [0.50, 0.62, 0.14], [0.38, 0.80, 0.2],
@@ -135,6 +166,9 @@ class PlanItem:
     after: bytes | None = None  # 뒤 그림(image와 같은 자리를 자른 JPEG)
     reveal: str = ""  # 뒤 그림의 설명(대본의 visual.reveal, 영어)
     skip: frozenset = frozenset()  # 이 장면에 쓸 수 없는 효과(뒤 그림 없는 reveal, 프로그램이 아직 모르는 것)
+    goal: str = ""  # 움직임 목표(대본의 visual.change). 없으면 자막과 action으로
+    action: str = ""  # 그림을 그릴 때 부탁한 내용(visual.action, 영어)
+    core: bool = False  # 여러 번 실패해 핵심 움직임 하나만 남기는 차례
 
 
 @dataclass
@@ -152,6 +186,9 @@ class ReviewItem:
     after: bytes | None = None
     reveal: str = ""
     skip: frozenset = frozenset()
+    goal: str = ""
+    action: str = ""
+    core: bool = False
 
 
 def _jpeg(image: Image.Image, quality: int = 85) -> bytes:
@@ -220,6 +257,10 @@ def _guide(items: list, review: bool = False) -> str:
     parts = ["[레시피 형식]", recipes.describe(skip), RULES]
     if any(item.after for item in items):
         parts.append(REVEAL_RULES + (REVEAL_REVIEW if review else ""))
+    if any(item.goal for item in items):
+        parts.append(GOAL_RULES)
+    if any(item.core for item in items):
+        parts.append(CORE_RULES)
     return "\n".join(parts)
 
 
@@ -233,6 +274,12 @@ def _pictures(item) -> list:
 
 def _scene_lines(item) -> list[str]:
     lines = [f"자막: <<{writer._data(writer.plain_text(item.text), 200)}>>", f"길이: {item.seconds:.1f}초"]
+    if item.goal:
+        lines.append(f"움직임 목표(첫째 기준): <<{writer._data(item.goal, 300)}>>")
+    if item.action:
+        lines.append(f"그림을 그릴 때 부탁한 내용(실제 그림과 시점·거리가 다를 수 있으니 자리와 방향은 보이는 그림에서 읽으세요): <<{writer._data(item.action, 300)}>>")
+    if item.core:
+        lines.append("핵심만: 이 장면은 핵심 움직임 하나만 남깁니다([핵심만 남기는 장면]을 따르세요).")
     if item.after:
         lines.append("뒤 그림이 있는 장면입니다([뒤 그림이 있는 장면]의 차례를 따르세요)."
                      + (f" 뒤 그림의 설명: <<{writer._data(item.reveal, 300)}>>" if item.reveal else ""))
@@ -250,9 +297,9 @@ def _scene_lines(item) -> list[str]:
 
 
 def _sample_lines(samples: dict | None, items: list = ()) -> list[str]:
+    """견본. 이 묶음에서 쓸 수 없는 효과가 든 것은 따라 쓰지 않게 뺀다."""
     owner = (samples or {}).get("owner")  # 이 편의 주인: 본보기는 그 사람이 기록한 것만
     samples = {side: found for side, found in (samples or {}).items() if side != "owner"}
-    """견본. 이 묶음에서 쓸 수 없는 효과가 든 것은 따라 쓰지 않게 뺀다."""
     skip = frozenset.intersection(*(frozenset(item.skip) for item in items)) if items else frozenset()
     samples = {side: [s for s in found if not _uses(s.get("recipe"), skip)] for side, found in (samples or {}).items()}
     special = [s for s in REVEAL_EXAMPLES if not _uses(s["recipe"], skip)] if any(item.after for item in items) else []
@@ -284,7 +331,10 @@ def plan_parts(items: list[PlanItem], samples: dict | None = None) -> list:
 REVIEW_RULES = """[보는 법] 시험 그림은 여덟 칸입니다. 앞 다섯 칸은 장면의 0·25·50·75·100%, 뒤 세 칸은 이웃한 세 프레임입니다(흐름이 이어지는지 보는 칸).
 [확대한 칸] 그 아래 정사각형 여덟 칸(네 칸씩 두 장, 왼쪽 위부터 차례대로)은 화면이 가장 크게 바뀌는 때를 0.1초쯤 간격으로 크게 그린 것입니다. 첫 칸의 x·y는 그림의 어디인지입니다. 한 칸씩 차례로 견주며 아래를 찾습니다:
 뭉개짐 · 두 그림이 겹쳐 보임 · 지나간 뒤에 남은 선이나 테두리 · 물체가 잘려 토막처럼 보임 · 바탕이 비치는 틈 · 드러나기 앞뒤로 손이나 물체의 모양·자리가 달라짐.
-하나라도 보이면 score는 6 아래이고 verdict는 "fix"입니다(고칠 수 없으면 "drop"). problems에 몇 초의 어디인지 적습니다. 일부러 지나가는 가는 빛줄기 한 줄은 흠이 아닙니다.
+확대한 칸은 휴대폰 화면의 서너 배 크기입니다. 그래서 흠의 크기를 가립니다:
+- 큰 흠: 위의 여덟 칸에서도 알아볼 수 있거나, 확대한 칸에서 물체의 모양이 바뀌거나 토막·겹침·빈틈이 뚜렷함 → score는 6 아래, verdict는 "fix"(고칠 수 없으면 "drop"). problems에 몇 초의 어디인지 적습니다.
+- 작은 흠: 확대한 칸을 들여다봐야 겨우 보이는 가장자리의 흐림이나 한두 픽셀의 선 → problems에만 적고 떨어뜨리지 않습니다(움직임이 잘 보이면 "ok", score 6~8).
+일부러 지나가는 가는 빛줄기 한 줄은 흠이 아닙니다.
 [나쁜 것] 물길이 실제 자리를 벗어남 · 물이 되돌아가거나 튀는 흐름 · 늘어나거나 찢어진 물체 · 네모난 테두리나 줄무늬가 보이는 효과 · 사람·동물·글자가 일그러짐 · 허공에 떠 있는 무늬 · 너무 셈 · 거의 안 움직임
 [연출 보기] 시험 그림을 차례로 보며 "자막이 말하는 일이 눈앞에서 일어나는가"를 봅니다. 자연스럽지만 카메라와 은은한 빛뿐이라 밋밋하거나 카메라가 거의 제자리이면 score는 6이고 "fix"입니다: 물질이 실제로 움직이는 사건, 주변 어둡게, 결을 훑는 조명을 더하세요. 물체의 제 색이 바뀌었거나 화면이 오래 어두우면 "fix"입니다. ok는 유튜브에 올릴 만한 설명 영상 수준일 때만 합니다.
 [거의 안 움직임 가리기] 첫 칸(0%)과 둘째 칸(25%)을 견줘 휴대폰 크기에서 1초 안에 무엇이 움직이는지 알 수 없거나, 카메라가 조금 다가간 것 말고 달라진 것이 없으면 "fix"입니다. problems에 "거의 안 움직임"이라 쓰고, 큰 움직임의 strength·gap·by·push를 올리거나 자막의 변화에 맞는 효과로 바꾸세요. 세게 하면 부자연스러워질 그림이면 그대로 두고 ok로 하세요. 움직임이 약할 뿐 자연스러우면 score는 6입니다.
@@ -296,9 +346,10 @@ score는 지금 시험 그림의 점수 0~10(6점 이상이면 영상에 써도 
 
 
 def review_parts(items: list[ReviewItem]) -> list:
+    goals, cores = any(item.goal for item in items), any(item.core for item in items)
     parts: list = ["\n".join([
         f"[할 일] 레시피대로 그려 본 장면 {len(items)}개의 시험 그림입니다. 장면마다 시험 그림과 눈금 그림을 보고 판정해 주세요.",
-        _guide(items, review=True), REVIEW_RULES])]
+        _guide(items, review=True), REVIEW_RULES, *([GOAL_REVIEW] if goals else []), *([CORE_REVIEW] if cores else [])])]
     for item in items:
         lines = [f"[장면 {item.n}]", *_scene_lines(item), f"지금 레시피: {_short(item.recipe)}",
                  f"둘째 칸은 {item.seconds / 4:.1f}초 자리입니다."]
@@ -308,7 +359,8 @@ def review_parts(items: list[ReviewItem]) -> list:
         if item.preview is not None:
             parts += split_sheet(item.preview)
         parts += _pictures(item)[0 if item.after else 1:]  # 앞뒤로 모양이 달라졌는지 보려면 눈금 없는 원본도 있어야 한다
-    parts.append('[답 형식] JSON 하나(장면 번호 그대로, 빠짐없이): {"scenes":[{"n":1,"verdict":"ok|fix|drop","score":8,"problems":"","drop":[],"recipe":null}]}')
+    parts.append('[답 형식] JSON 하나(장면 번호 그대로, 빠짐없이): {"scenes":[{"n":1,"verdict":"ok|fix|drop","score":8,'
+                 + ('"goal":true,' if goals else "") + '"problems":"","drop":[],"recipe":null' + (',"redraw":""' if cores else "") + '}]}')
     return parts
 
 
@@ -375,6 +427,20 @@ def camera_only(recipe: dict | None = None) -> dict:
     return kept or recipes.fallback()
 
 
+def simple(recipe: dict | None) -> dict | None:
+    """핵심 움직임 하나만: 첫 효과(없으면 custom)만 남기고 카메라는 천천히 다가가기만. 움직이는 것이 없으면 그대로."""
+    if not moves(recipe):
+        return recipe
+    camera = recipe.get("camera") or {}
+    push = min(max(float(camera.get("push") or CORE_PUSH), -CORE_PUSH), CORE_PUSH)
+    kept = {"version": recipes.VERSION, "camera": {"push": push, **({"focus": camera["focus"]} if camera.get("focus") else {})},
+            "parallax": min(float(recipe.get("parallax") or 0.0), CORE_PARALLAX), "effects": list(recipe.get("effects") or [])[:1],
+            "note": recipe.get("note") or ""}
+    if not kept["effects"]:
+        kept["custom"] = recipe["custom"]
+    return recipes.normalize(kept)
+
+
 def labels(recipe: dict | None) -> list[str]:
     """화면에 보일 효과 이름(겹치면 한 번)."""
     names = [LABELS.get(e.get("type"), "") for e in (recipe or {}).get("effects") or []]
@@ -412,6 +478,11 @@ def _ask(parts: list) -> str:
     return writer.claude_parts(parts, SYSTEM_PROMPT, TIMEOUT)
 
 
+def _fit(recipe: dict, item) -> dict:
+    """이 장면의 차례에 맞게 고친다: 핵심만 남기는 차례면 하나로, 첫 장면의 드러남은 0초부터."""
+    return open_at_once(simple(recipe) if item.core else recipe, item)
+
+
 def plan_recipes(items: list[PlanItem], samples: dict | None = None, ask=None) -> dict[int, dict | str]:
     """장면 번호 → {"recipe", "picture"}, 그 장면 답을 쓸 수 없으면 까닭(str). ask(parts) → 답 글자(시험용)."""
     if writer._fake() and ask is None:  # 개발·시험: 바깥을 부르지 않고 카메라만
@@ -427,7 +498,7 @@ def plan_recipes(items: list[PlanItem], samples: dict | None = None, ask=None) -
             out[item.n] = "답에 이 장면이 없어요"
             continue
         try:
-            out[item.n] = {"recipe": open_at_once(clean(answer.get("recipe"), bool(item.problem), item.skip), item), "picture": writer._text(answer.get("picture"), 200)}
+            out[item.n] = {"recipe": _fit(clean(answer.get("recipe"), bool(item.problem), item.skip), item), "picture": writer._text(answer.get("picture"), 200)}
         except recipes.RecipeError as exc:
             out[item.n] = str(exc)
     return out
@@ -441,8 +512,8 @@ def _score(value, default: float) -> float:
 
 
 def review_previews(items: list[ReviewItem], ask=None) -> dict[int, dict | str]:
-    """장면 번호 → {"verdict": ok|fix|drop, "score", "problems", "recipe"(fix·drop이면 다음에 그릴 것)}, 답이 이상하면 까닭(str).
-    시험 그림을 그리지 못한 장면은 ok일 수 없다."""
+    """장면 번호 → {"verdict": ok|fix|drop, "score", "problems", "recipe"(fix·drop이면 다음에 그릴 것), "redraw"(핵심만 남긴 장면에서 그림을 어떻게
+    고쳐 그릴지, 영어)}, 답이 이상하면 까닭(str). 시험 그림을 그리지 못했거나 움직임 목표가 보인다고 답하지 않은 장면은 ok일 수 없다."""
     if writer._fake() and ask is None:
         return {item.n: {"verdict": "ok", "score": 8, "problems": "", "recipe": None} if item.preview is not None else
                 {"verdict": "drop", "score": 0, "problems": item.error, "recipe": camera_only(item.recipe)} for item in items}
@@ -457,11 +528,18 @@ def review_previews(items: list[ReviewItem], ask=None) -> dict[int, dict | str]:
         if verdict not in ("ok", "fix", "drop") or (verdict == "ok" and item.preview is None):
             out[item.n] = "판정이 없거나 쓸 수 없어요"
             continue
+        seen = answer.get("goal")
+        if item.goal and verdict == "ok" and seen is not True:
+            out[item.n] = "움직임 목표가 보이는지 답하지 않았어요" if seen is None else "움직임 목표가 안 보이는데 통과라고 했어요"
+            continue
         result = {"verdict": verdict, "score": _score(answer.get("score"), 8.0 if verdict == "ok" else 3.0),
-                  "problems": writer._text(answer.get("problems"), 400), "recipe": None}
+                  "problems": writer._text(answer.get("problems"), 400), "recipe": None,
+                  "redraw": " ".join(str(answer.get("redraw") or "").split())[:400] if item.core else ""}
+        if item.goal and seen is not True:
+            result["score"] = min(result["score"], GOAL_MISSED)
         try:
             if verdict == "fix":
-                result["recipe"] = open_at_once(clean(answer.get("recipe"), salvage=True, skip=item.skip), item)
+                result["recipe"] = _fit(clean(answer.get("recipe"), salvage=True, skip=item.skip), item)
             elif verdict == "drop":
                 drop = {str(t) for t in answer.get("drop") or []} if isinstance(answer.get("drop"), list) else set()
                 kept = [e for e in item.recipe.get("effects") or [] if e.get("type") not in drop]

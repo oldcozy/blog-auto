@@ -124,15 +124,27 @@ def test_raising_the_engine_keeps_old_hashes(monkeypatch):
     """엔진만 올리면 새 효과가 없는 장면은 다시 만들지 않는다. LOOK을 올리면 모두 바뀐다."""
     assert recipe.recipe_hash(EFFECTS["flow"]["recipe"]) == "1aa6ee3e20ff45e9"  # 엔진 3이 적어 둔 값
     before = recipe.recipe_hash(OLD), recipe.recipe_hash({**OLD, "effects": [STREAM]})
-    monkeypatch.setattr(recipe, "ENGINE", "5")
+    monkeypatch.setattr(recipe, "ENGINE", "6")
     assert (recipe.recipe_hash(OLD), recipe.recipe_hash({**OLD, "effects": [STREAM]})) == before
-    monkeypatch.setattr(recipe, "LOOK", "5")
+    monkeypatch.setattr(recipe, "LOOK", "6")
     assert recipe.recipe_hash(OLD) != before[0] and recipe.recipe_hash({**OLD, "effects": [STREAM]}) != before[1]
 
 
 def test_engine_number_covers_new_effects():
     assert set(recipe.SINCE) <= set(recipe.EFFECTS) and max(recipe.SINCE.values()) <= int(recipe.ENGINE) and int(recipe.LOOK) <= int(recipe.ENGINE)
     assert recipe.needs_engine(OLD) == 0 and recipe.needs_engine({**OLD, "effects": [REVEAL]}) == 4 and recipe.needs_engine(None) == 0
+
+
+def test_only_scenes_with_moving_objects_are_drawn_again():
+    """엔진 5는 move의 그림만 달라졌다: move가 있는 장면만 해시가 바뀌고 엔진 5를 기다린다."""
+    move = {**OLD, "effects": [{"type": "move", "path": [[.5, 0, .7], [.5, 1, .7]], "items": [{"box": [.4, .4, .6, .6]}]}]}
+    assert recipe.needs_engine(move) == 5
+    before = recipe.recipe_hash(move), recipe.recipe_hash(OLD)
+    recipe.SINCE.pop("move")
+    try:
+        assert recipe.recipe_hash(move) != before[0] and recipe.recipe_hash(OLD) == before[1]
+    finally:
+        recipe.SINCE["move"] = 5
 
 
 def test_reveal_keeps_away_big_effects():
