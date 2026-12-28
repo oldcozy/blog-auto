@@ -31,7 +31,7 @@ from app.config import get_settings
 from app.db import get_session
 from app.routes_common import _check_not_stale, _scope_filter, logger
 from app.schemas import OwnerOut
-from app.shortform import accent, assets, budget, cards, cut, depends, description, example_book, final_review, jobs, kept, limits, look, motion, narration, pace, providers, review, rewrite, self_fix, soundtrack, states, thumbs, undo, voice
+from app.shortform import accent, assets, budget, cards, cut, depends, description, example_book, final_review, jobs, kept, limits, look, motion, narration, pace, providers, refit, review, rewrite, self_fix, soundtrack, states, thumbs, undo, voice
 
 router = APIRouter(prefix="/api")
 
@@ -248,7 +248,7 @@ def shortform_out(sf: models.Shortform, user: models.User, muse_voice: dict | No
         id=sf.id, status=sf.status, status_label=label, next_action=states.NEXT_ACTION.get(sf.status, ""),
         working=sf.status in states.QUEUED or sf.status in states.WORKING, queue_ahead=queue_ahead, error=sf.error, seed=sf.seed,
         candidates=list(sf.candidates or []), topic=sf.topic, title=sf.title, angle=sf.angle,
-        target_seconds=sf.target_seconds, research=dict(sf.research or {}), scenes=accent.with_accents(sf.scenes), accents=accent.palette_out(),
+        target_seconds=sf.target_seconds, research=dict(sf.research or {}), scenes=refit.with_stale(accent.with_accents(sf.scenes)), accents=accent.palette_out(),
         options=_shown_options(sf), assets=[_asset_out(sf, a) for a in sf.assets],
         picture_look=look.view(sf), visual_style=assets.style_of(sf), visuals=[SceneVisualOut(**v) for v in assets.scene_visuals(sf)],
         missing_pictures=jobs.missing_pictures(sf) if sf.scenes else [],
@@ -570,6 +570,7 @@ def approve_script(shortform_id: int, data: ScriptApprove, session: Session = De
     if reason:
         raise HTTPException(409, reason)
     sf.cost_estimate_krw = budget.usd_to_krw(usd)
+    refit.clear_notes(sf)  # 지난번에 그림 지시를 못 맞춘 장면은 다시 해 본다(이슈 #170)
     try:
         states.approve(sf, "script")
     except states.StateError as exc:

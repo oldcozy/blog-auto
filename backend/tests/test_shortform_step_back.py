@@ -194,7 +194,7 @@ def test_screen_text_comes_from_the_same_table(done):
     changes = view(client, sf_id)["changes"]
     assert set(changes) == set(depends.CHANGES)
     assert changes["none"]["remake"] == [] and "영상" in changes["none"]["keep"]
-    assert changes["text"]["remake"] == ["고친 문장", "목소리", "영상 합치기"] and "그림" in changes["text"]["keep"]
+    assert changes["text"]["remake"] == ["고친 문장", "목소리", "뜻이 달라진 장면의 그림", "영상 합치기"] and "뜻이 같은 장면의 그림" in changes["text"]["keep"]
     assert "찾아 둔 사실" in changes["script"]["keep"] and "조사" in changes["research"]["remake"]
     assert changes["picture"]["remake"] == ["바꾼 장면의 그림", "영상 합치기"] and {"대본", "목소리", "다른 장면의 그림"} <= set(changes["picture"]["keep"])
     assert "목소리" in changes["voice"]["remake"] and {"대본", "그림"} <= set(changes["voice"]["keep"])

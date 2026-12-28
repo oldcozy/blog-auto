@@ -825,8 +825,12 @@ class AssetsStep(Step):
         session.refresh(sf, with_for_update=True)
         if sf.script_approved_at is None:  # 상태 규칙이 먼저 막지만 돈이 드는 걸음이라 한 번 더
             raise StepRefused("대본·사실 승인 전에는 그림을 만들지 않아요.")
-        from app.shortform import picture_review  # 순환 피하기
+        from app.shortform import picture_review, refit  # 순환 피하기
 
+        words = refit.prepare(sf)  # 문장을 고친 장면은 그리기 전에 그림 지시부터 맞춘다(이슈 #170)
+        if words is not None:
+            session.commit()
+            return words
         check = picture_review.prepare(session, sf)  # 방금 그린 그림을 먼저 본다(이슈 #147)
         if check is not None:
             session.commit()
@@ -879,8 +883,12 @@ class AssetsStep(Step):
                 data.reveal = writer.reveal_of(scene) if data.after_on else ""
 
     def call(self, data: AssetJob | None):
+        from app.shortform import refit
+
         if data is None:
             return None
+        if isinstance(data, refit.RefitJob):
+            return refit.run(data)
         if not isinstance(data, AssetJob):  # 그림 검수(이슈 #147)
             from app.shortform import picture_review
 
@@ -915,6 +923,10 @@ class AssetsStep(Step):
                                     **extra)
 
     def paid(self, data, result):
+        from app.shortform import refit
+
+        if isinstance(data, refit.RefitJob):  # 구독으로 묻는 글 작업이라 따로 적을 값이 없다
+            return None
         if data is not None and not isinstance(data, AssetJob):
             return result.redraw
         return result.spent if isinstance(result, after.AfterResult) else result
@@ -952,8 +964,12 @@ class AssetsStep(Step):
                 asset.prompt = image_prompt(by_no[asset.scene_no], data.look, data.style)
 
     def save(self, session, sf, data: AssetJob | None, result: providers.ImageResult | after.AfterResult | None):
-        from app.shortform import picture_review
+        from app.shortform import picture_review, refit
 
+        if isinstance(data, refit.RefitJob):
+            refit.save(session, sf, data, result)
+            self.done(sf, models.SF_ASSETS_QUEUED)  # 그리기(또는 그림·목소리 고르기)는 다음 걸음
+            return
         if data is not None and not isinstance(data, AssetJob):  # 그림 검수(이슈 #147)
             picture_review.save(session, sf, data, result)
             self._after(sf)
@@ -1030,6 +1046,12 @@ class AssetsStep(Step):
                            fresh=[_relative(background)] + ([asset.path] if asset.path else []))
 
     def fail(self, session, sf, data: AssetJob | None, failure, message):
+        from app.shortform import refit
+
+        if isinstance(data, refit.RefitJob):  # 맞추다 뜻밖에 터짐: 예전 지시로 간다
+            refit.save(session, sf, data, None)
+            self.done(sf, models.SF_ASSETS_QUEUED)
+            return
         if data is not None and not isinstance(data, AssetJob):  # 검수가 뜻밖에 터짐: 처음 그림으로 간다
             from app.shortform import picture_review
 
@@ -1060,7 +1082,7 @@ class AssetsStep(Step):
         self._after(sf)
 
     def requeue(self, session, sf, data, failure):
-        if data is not None and not isinstance(data, AssetJob):
+        if data is not None and not isinstance(data, AssetJob):  # 그림 검수·그림 지시 맞추기
             super().requeue(session, sf, data, failure)
             return
         self._keep_shot_plan(sf, data)

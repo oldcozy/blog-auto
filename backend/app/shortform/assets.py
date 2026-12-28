@@ -649,6 +649,8 @@ def scene_visuals(sf: models.Shortform) -> list[dict]:
             if asset.kind == models.SF_ASSET_CARD:
                 text = cards.card_text(scene, sf.research, asset.prompt)
                 card = {"main": text.main, "sub": text.sub}
+        if scene.get("picture_note"):  # 그림 지시를 새 문장에 못 맞춤(refit.NOTE_KEY, 이슈 #170)
+            warnings.append(f"장면 {n}: {scene['picture_note']}")
         out.append({
             "n": n, "kind": str(visual.get("kind") or models.SF_ASSET_CARD), "prompt": str(visual.get("prompt") or ""),
             "full_prompt": full_prompt(sf, scene), "scene_seconds": scene_seconds(sf, scene),

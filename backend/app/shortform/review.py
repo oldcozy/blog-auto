@@ -14,7 +14,7 @@ from app import models
 from app.ai import shortform as writer
 from app.ai import story as stories
 from app.clips.scenes import text_len, tidy_breaks
-from app.shortform import budget, depends, factcheck, jobs, providers, states
+from app.shortform import budget, depends, factcheck, jobs, providers, refit, states
 
 GREEN, YELLOW, RED = "green", "yellow", "red"
 
@@ -103,7 +103,7 @@ def edit_scene_text(sf: models.Shortform, n: int, text: str) -> None:
         return
     # 고친 글에 아직 남은 고유명사는 그대로 둔다(빼 버리면 한글 이름 대조가 사라져 빨강이 없어진다)
     names = [name for name in scene.get("names") or [] if factcheck.norm(str(name)) and factcheck.norm(str(name)) in factcheck.norm(text)]
-    scenes[index - 1] = {**scene, "text": text, "seconds": writer.scene_seconds(text), "names": names}
+    scenes[index - 1] = refit.remember(scene, {**scene, "text": text, "seconds": writer.scene_seconds(text), "names": names})
     if sf.status != models.SF_SCRIPT_REVIEW:
         depends.leave(sf, "text")  # 되돌리기: 승인 ②·③을 지운다. 만든 영상은 새 영상이 나올 때까지 둔다(#145)
     sf.script_approved_at = None
