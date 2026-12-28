@@ -689,6 +689,27 @@ def test_finished_one_opens_only_through_research(done):
     post(client, sf_id, "research", 409)
 
 
+def test_finished_one_is_not_cancelled_for_good_while_researching(done):
+    """완성한 편을 다시 조사하는 동안 [숏폼 그만두기]는 막고, [다시 쓰기 그만두기]로 완성으로 돌아간다."""
+    client, _, sf_id, _ = done
+    _finished(client, sf_id, models.SF_APPROVED)
+    before = snap(sf_id)
+    post(client, sf_id, "research")
+    assert view(client, sf_id)["final_approved_at"] and view(client, sf_id)["rewriting"]
+    post(client, sf_id, "cancel", 409)
+    post(client, sf_id, "rewrite/stop")
+    assert snap(sf_id) == before and sf_row(sf_id).status == models.SF_APPROVED
+
+
+def test_chosen_title_stays_when_nothing_else_changed(done):
+    client, _, sf_id, calls = done
+    post(client, sf_id, "back", to="script")
+    set_sf(sf_id, research={**CLAIMS, "story": {"hooks": [], "warnings": [], "new_title": "새 제목일까?"}})
+    post(client, sf_id, "new-title", accept=True)
+    forward(client, sf_id)
+    assert sf_row(sf_id).title == "새 제목일까?" and sf_row(sf_id).status == FINAL and calls["video"]() == 0
+
+
 def test_finished_one_can_clear_room_for_a_new_script(done):
     """올린 파일이 든 예전 대본이 가득 차도, 완성한 편에서 지우고 다시 조사할 수 있다."""
     client, _, sf_id, _ = done

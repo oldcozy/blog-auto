@@ -500,6 +500,19 @@ def stop_rewrite(shortform_id: int, session: Session = Depends(get_session),
     return _commit(session, sf, user, "script_rewrite_stopped")
 
 
+class TitleChoice(Action):
+    accept: bool
+
+
+@router.post("/shortforms/{shortform_id}/new-title", response_model=ShortformOut)
+def choose_new_title(shortform_id: int, data: TitleChoice, session: Session = Depends(get_session),
+                     user: models.User = Depends(current_user)) -> ShortformOut:
+    """대본이 제안한 좁힌 제목(research.story.new_title, #159)을 받아들이거나(accept) 지금 제목으로 둔다. 대본 확인에서만, 제안이 없으면 409."""
+    sf = _for_action(shortform_id, data, session, user)
+    _review_call(lambda: review.choose_title(sf, data.accept))
+    return _commit(session, sf, user, "title_chosen")
+
+
 class PreviousScript(Action):
     key: str = Field(default="", max_length=40)
 
@@ -969,6 +982,8 @@ def cancel_shortform(shortform_id: int, data: Action, session: Session = Depends
                      user: models.User = Depends(current_user)) -> ShortformOut:
     """그만두기. 다시 열지 않는다(지우기는 따로). 하는 중이면 워커가 끝낸 결과를 버린다."""
     sf = _for_action(shortform_id, data, session, user)
+    if rewrite.marker(sf).get("from") == models.SF_APPROVED:  # 완성한 편이 영영 '그만둠'이 되지 않게(#159)
+        raise HTTPException(409, "완성한 편의 대본을 다시 쓰는 중이에요. [다시 쓰기 그만두기]를 누르면 완성한 그대로 돌아가요")
     _move(sf, models.SF_CANCELLED)
     _drop_pending_assets(sf)
     return _commit_files(session, sf, user, "cancelled", motion.drop_files(session, sf) + undo.release(sf))
