@@ -114,7 +114,7 @@ def whole(sheet: bytes, texts: dict[int, str], ask=None, alike: list | None = No
 [장면 글]
 {lines}{hint}
 
-1) weak: 한 편으로 이어 볼 때 가장 약한 장면을 {WEAK_MAX}개까지 고르세요. 약하다는 것은: 물건 모양·색·느낌이 혼자 다름, 글이 말하는 일이 작은 화면에서 안 보임, 첫 장면인데 눈길을 못 끎. 고칠 까닭이 분명하지 않으면 고르지 않습니다(빈 목록도 좋은 답).
+1) weak: 한 편으로 이어 볼 때 가장 약한 장면을 {WEAK_MAX}개까지 고르세요. 약하다는 것은: 물건 모양·색·느낌이 혼자 다름, 글이 말하는 일이 작은 화면에서 안 보임, 첫 장면인데 눈길을 못 끎. 고칠 이유가 분명하지 않으면 고르지 않습니다(빈 목록도 좋은 답).
 2) similar: 이웃하거나 가까이 몰린 장면끼리 같은 물건을 같은 배경색·같은 크기로 보여 줘 넘겨도 바뀐 줄 모르겠는 묶음을 {SIMILAR_MAX}개까지 고르세요.
 묶음마다 이야기에서 덜 중요한 장면 하나를 redraw로 정하고, 그 장면이 글의 일은 그대로 보여 주면서 **다른 장소·다른 배경색·다른 크기(거리)**로 보이게 할 지시를
 fix에 적습니다. 주인공 물건의 모양·색은 그대로 둡니다. 차례로 이어지는 같은 실험처럼 같아야 뜻이 통하는 장면은 고르지 않습니다. redraw로 고를 수 없는 장면: {', '.join(map(str, sorted(fixed)))}.
@@ -182,7 +182,7 @@ def better(before: list[bytes], after: list[bytes], table: list[tuple[float, flo
     wrong = "\n".join(f"장면 {n}: {writer._data(why, 140)}" for n, why in fixed.items())
     parts: list = ["[고치기 전 영상] 1초마다 한 칸(칸 왼쪽 위: 초와 장면 번호)", *before, "[고친 영상] 같은 방식", *after, f"""같은 영상의 고치기 전과 고친 뒤입니다. 아래 장면만 다시 만들었습니다.
 
-[걸렸던 까닭]
+[걸렸던 이유]
 {wrong}
 
 [그 장면의 자막]
@@ -203,9 +203,9 @@ def opening(sheet: bytes, line: str, ask=None) -> dict:
 
 [이때 들리는 말] {writer._data(line, 200)}
 
-이 영상을 **넘기지 않을 까닭**이 있는가? 보는 것: 첫 화면만 봐도 무슨 일인지 궁금한가, 1초 안에 눈에 띄는 일이 일어나는가,
+이 영상을 **넘기지 않을 이유**가 있는가? 보는 것: 첫 화면만 봐도 무슨 일인지 궁금한가, 1초 안에 눈에 띄는 일이 일어나는가,
 첫 화면에 자막이 있고 읽히는가, 말과 화면이 같은 것을 가리키는가. 첫마디를 질문으로 바꾸라는 말은 하지 않습니다(정한 방향입니다).
-[답 형식] JSON 하나만. why는 있으면 그 까닭, 없으면 무엇이 모자란지 한 줄: {{"stay": true, "why": "..."}}"""]))
+[답 형식] JSON 하나만. why는 있으면 그 이유, 없으면 무엇이 모자란지 한 줄: {{"stay": true, "why": "..."}}"""]))
     if not isinstance(data.get("stay"), bool):
         raise writer.ShapeError("stay가 없음")
     return {"stay": data["stay"], "why": writer._text(data.get("why"), 140)}

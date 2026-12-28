@@ -124,7 +124,10 @@ def choose_title(sf: models.Shortform, accept: bool) -> None:
         raise states.StateError("고를 새 제목이 없어요")
     if accept:
         sf.title = str(story["new_title"])[:100]
-    sf.research = {**sf.research, "story": {**story, "new_title": ""}}
+    warnings = story.get("warnings") or []
+    if not accept:  # 버린 제안의 글말 경고는 함께 지운다
+        warnings = [w for w in warnings if not w.startswith("좁힌 제목에 ")]
+    sf.research = {**sf.research, "story": {**story, "new_title": "", "warnings": warnings}}
     if accept:
         recheck(sf)  # 예전 제목에만 있던 숫자는 이제 사실 목록으로 대조한다(#152)
 

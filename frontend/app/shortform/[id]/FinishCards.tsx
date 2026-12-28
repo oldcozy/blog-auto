@@ -128,7 +128,7 @@ function SelfFix({ sf }: { sf: Shortform }) {
           ))}
         </ul>
       )}
-      {fix.why && <p className="muted small">견준 까닭: {fix.why}</p>}
+      {fix.why && <p className="muted small">견준 이유: {fix.why}</p>}
     </div>
   );
 }
@@ -174,10 +174,10 @@ export function FinalCheckCard({ sf, canEdit, busy, run, usage, go }: StepProps)
       <SelfFix sf={sf} />
       {(first?.still || first?.stay === false) && (
         <p className="notice warn">
-          첫 3초: {first.still ? "첫 1초 동안 화면이 거의 바뀌지 않아요." : ""} {first.stay === false ? first.why || "넘기지 않을 까닭이 약해요." : ""}
+          첫 3초: {first.still ? "첫 1초 동안 화면이 거의 바뀌지 않아요." : ""} {first.stay === false ? first.why || "넘기지 않을 이유가 약해요." : ""}
         </p>
       )}
-      {first?.stay === true && !first.still && <p className="card-sub">첫 3초: {first.why || "넘기지 않을 까닭이 있어요."}</p>}
+      {first?.stay === true && !first.still && <p className="card-sub">첫 3초: {first.why || "넘기지 않을 이유가 있어요."}</p>}
       {review.items.length === 0 ? (
         <p className="card-sub">{review.checked ? "글과 화면이 어긋난 장면을 찾지 못했어요." : "글과 화면이 맞는지는 이번에 보지 못했어요. 직접 봐 주세요."}</p>
       ) : (

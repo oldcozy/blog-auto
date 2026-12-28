@@ -614,7 +614,7 @@ def refuse(session: Session, job_id: int, token: str, message: str, program: boo
     if row is None:
         session.commit()
         return False
-    message = " ".join(str(message or "").replace("\0", " ").split())[:600] or "까닭을 모르는 오류"
+    message = " ".join(str(message or "").replace("\0", " ").split())[:600] or "이유를 모르는 오류"
     logger.warning(f"motion job failed (scene {row.scene_no}, {row.status}, {'program' if program else 'recipe'}): {message}",
                    extra=_log(row, "shortform_motion"))
     run = session.get(M.ShortformMotionRun, row.run_id)

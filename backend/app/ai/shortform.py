@@ -35,6 +35,7 @@ import re
 import time
 
 from app.ai import examples
+from app.ai import plain_words
 from app.ai import shortform_picture as picture
 from app.ai import story as stories
 from app.ai import story_review as reviews
@@ -298,7 +299,19 @@ def suggest_topics(seed: str, avoid: list[str] | None = None, count: int = 5, in
     if _fake():
         return fake_topics(seed, count)
     prompt = build_topics_prompt(seed, list(avoid or []), count, interests)
-    return _ask_twice(prompt, lambda data: finish_topics(data, count), what="주제 후보")
+    first: list[list[dict]] = []
+
+    def checked(data: dict) -> list[dict]:
+        # 제목에 글말이 있으면 한 번만 다시 묻는다(#175). 두 번째 답도 그러면 그대로 받고, 다시 묻기가 실패하면 첫 답을 쓴다
+        out = finish_topics(data, count)
+        words = dict.fromkeys(word for item in out for word in plain_words.found(item["title"]))
+        if words and not first:
+            first.append(out)
+            raise ShapeError("title에 글에서만 쓰는 말이 있음: " + ", ".join(
+                f"\"{word}\"(말할 때는 {plain_words.instead(word)})" for word in words))
+        return out
+
+    return _ask_twice(prompt, checked, what="주제 후보", fallback=lambda: first[0] if first else None)
 
 
 def fake_topics(seed: str, count: int) -> list[dict]:
@@ -371,8 +384,8 @@ def build_research_prompt(topic: str, title: str, angle: str, wish: str = "") ->
 
 [할 일]
 1. 먼저 제목을 읽은 사람이 알고 싶어 하는 질문 하나를 정하고, 이야기 한 편이 될 사실을 8~14개 찾습니다. 아래를 꼭 하나씩 찾아봅니다.
-   - **질문에 바로 답하는 사실**: "왜 비싼가"라면 값이 비싼 까닭을 직접 말하는 자료(원료값·만드는 값·파는 방식). 옆길 사실(맛이 진한 까닭)로
-     대신하지 않습니다. 까닭은 출처가 까닭이라고 직접 말한 것만 "~해서"로 적고, 아니면 두 사실로 나눠 적습니다. 못 찾았으면 notes에 적습니다.
+   - **질문에 바로 답하는 사실**: "왜 비싼가"라면 값이 비싼 이유를 직접 말하는 자료(원료값·만드는 값·파는 방식). 옆길 사실(맛이 진한 이유)로
+     대신하지 않습니다. 이유는 출처가 이유라고 직접 말한 것만 "~해서"로 적고, 아니면 두 사실로 나눠 적습니다. 못 찾았으면 notes에 적습니다.
    - **막힌 일과 푼 방법**: 누가 무엇 때문에 곤란했고, 어떻게 풀었고, 그 때문에 새로 무엇이 생겼는지(앞뒤가 이어지는 일의 차례).
    - **견줄 숫자**: 크기·양·값·비율은 보통 것이 얼마인지도 같은 기준으로 찾습니다(이 제품 14%면 보통 제품은 몇 %).
    - **흔한 짐작과 왜 틀렸는지**: 사람들이 당연히 그럴 거라 여기는 답과, 그것이 맞지 않는다는 근거.
@@ -1307,7 +1320,7 @@ def build_check_prompt(research_data: dict, scenes: list[dict]) -> str:
    - match: 구절이 그 사실(값·단위·기준·연도 종류)을 분명히 뒷받침하고, 당신이 아는 것과도 어긋나지 않음.
    - mismatch: 구절과 사실의 값·단위·기준이 다름, 구절끼리 서로 다름, 또는 당신이 확실히 아는 사실과 어긋남.
    - unknown: 구절만으로는 뒷받침되는지 판단할 수 없음(구절이 다른 이야기, 기준이 불분명 등).
-   note에 까닭을 한 문장(60자 안쪽)으로.
+   note에 이유를 한 문장(60자 안쪽)으로.
 2. 대본 장면 중 사실보다 센 표현(최초·유일·가장·항상·무조건 등), 사실을 바꿔 말한 곳, 사실 목록에 없는 주장을 찾아 scenes에 적습니다.
 {stories.CHECK_RULE}
    문제없는 장면은 적지 않습니다.

@@ -128,7 +128,7 @@ function FactCard({ claim, sources, editable, busy, onConfirm, onRemove }: {
           {claim.model.note ? ` — ${claim.model.note}` : ""}
         </p>
       )}
-      {claim.reasons && claim.reasons.length > 0 && color !== "green" && <p className="small muted">까닭: {claim.reasons.join(" · ")}</p>}
+      {claim.reasons && claim.reasons.length > 0 && color !== "green" && <p className="small muted">이유: {claim.reasons.join(" · ")}</p>}
       {color === "yellow" && (editable || claim.confirmed) && (
         <ConfirmBox
           checked={Boolean(claim.confirmed)}
