@@ -382,13 +382,13 @@ def _grainy(image, seed=3):
     return np.clip(image + cv2.GaussianBlur(noise, (0, 0), 1.2)[..., None], 0, 255).astype("u1")
 
 
-def _street(thick=80):
-    """얇은 도로 띠 위의 큰 차. 바로 아래는 색이 다른 보도라 바닥색이 (111, 140, 150)으로 뽑힌다."""
+def _street(thick=80, cars=((540, 480),)):
+    """얇은 도로 띠 위의 큰 차들 (가운데 x, 너비). 바로 아래는 색이 다른 보도라 바닥색이 (111, 140, 150)으로 뽑힌다."""
     image = np.full((H, W, 3), (225, 200, 170), "f4")
     image[1000:1000 + thick] = (110, 108, 105)
     image[1000 + thick:] = (111, 140, 150)
-    box = _side_car(image, 540, 1000 + .8 * thick, 480)
-    return _grainy(image), [[0, 1.04 * 1000 / H, .28], [1, 1.04 * 1000 / H, .28]], [box]
+    boxes = [_side_car(image, x, 1000 + .8 * thick, wide) for x, wide in cars]
+    return _grainy(image), [[0, 1.04 * 1000 / H, .28], [1, 1.04 * 1000 / H, .28]], boxes
 
 
 def _sea():
@@ -512,6 +512,18 @@ def test_receding_without_a_word_is_still_short(monkeypatch, scene):
     monkeypatch.setattr(roadway, "_starts", lambda *args: [])
     ((went, asked),), plan = _trip(scene())
     assert .3 * asked < went < .7 * asked and any("알아보지 못해" in w for w in plan.warnings)
+
+
+@pytest.mark.parametrize("cars", [
+    ((540, 600),), ((540, 700),), ((300, 480),), ((330, 600),), ((360, 700),),
+    ((150, 260), (430, 260), (710, 260)), ((150, 220), (430, 220), (710, 220)), ((150, 220), (490, 220), (830, 220))],
+    ids=["600px", "700px", "480px 왼쪽", "600px 왼쪽", "700px 왼쪽", "세 대 20px", "세 대 60px", "세 대 120px"])
+def test_a_big_or_crowded_side_view_goes_the_whole_trip(cars):
+    """[메인] road가 true인 옆모습에서 차 양옆이 화면 밖이거나 옆 차에 가리면 다시 서거나 반만 갔다. 모르는 것은 갈리는 것이 아니다."""
+    trips, plan = _trip(_street(cars=cars), road=True)
+    assert len(trips) == len(cars) and not any("세워" in w or "줄임" in w for w in plan.warnings)
+    for went, asked in trips:
+        assert asked > 100 and went == pytest.approx(asked, rel=.01)
 
 
 def test_top_view_without_a_road_goes_all_the_way(monkeypatch):

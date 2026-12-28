@@ -860,8 +860,7 @@ def _clear(strip, path, it, effect, whole, limit):
     if not found and strip.away and strip.strange(it):  # 선 자리부터 바닥색이 아니면 바닥색을 잘못 안 것이다
         ground = None
     elif not found and not strip.away:  # 줄이지 않고 보내니 딛고 선 바닥색부터 바로 안다
-        stood = strip.stands(it)
-        ground = ground if stood is None else stood
+        ground = strip.stands(it)  # 모르면 None: 둘레에서 잘못 뽑힌 색으로 세우지 않는다
     sure, wrong = 0, 0
     for n in range(1, steps + 1):
         placed = go(n / steps * limit * whole)
@@ -893,8 +892,8 @@ def leash(strip, path, items, effect):
     lost = strip.path is None
     # 땅을 못 찾은 비스듬한 길도 믿음이 덜하다
     limit = UNSURE if strip.away and (lost or strip.path.oblique and not isinstance(strip.path, Ground)) else 1.
-    # 너비가 고른데 도로라고 적힌 것은 줄이지 않고 바닥색만 본다(반으로 하면 옆모습이 다시 줄어든다). 양옆의 색이 갈리면 어느 쪽이 도로인지 모른다
-    if lost and any(strip.stands(it) is None for it in items):
+    # 너비가 고른데 도로라고 적힌 것은 줄이지 않고 바닥색만 본다(반으로 하면 옆모습이 다시 줄어든다). 양옆이 다 보이는데 색이 갈리면 어느 쪽이 도로인지 모른다
+    if lost and any(strip.stands(it) is None and len(strip.beside(it)) == 2 for it in items):
         limit = UNSURE
     full = [it["dir"] * effect["distance"] * 2 * effect["speed"] for it in items]
     free = [[_clear(strip, path, it, effect, way * far, limit) for way in (-1, 1)] for it, far in zip(items, full)]
