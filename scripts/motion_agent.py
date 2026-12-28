@@ -20,6 +20,7 @@ import subprocess
 import sys
 import threading
 import time
+from urllib.parse import quote
 
 from aside_common import Api, AuthError, Heartbeat, claim, launch_summary, log, post_retry, read_env, transient
 from motion import recipe, runner, system
@@ -39,6 +40,7 @@ HOT, COOL = 82, 74  # 그래픽 온도(도): 이보다 뜨거우면 식을 때�
 JOB_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 GONE = (404, 409, 410)
 CODE_EVERY = 20
+NOTES_MAX = 400  # 물체가 덜 간 까닭의 글자 수(퍼센트로 적으면 아홉 배)
 RESTART = 75  # 실행기(run_motion_agent.ps1)가 이 코드를 보면 바로 다시 켠다
 HERE = Path(__file__).resolve().parent
 
@@ -64,6 +66,13 @@ def skipped_effects(warnings):
     """이 그림에서는 할 수 없어 건너뛴 효과의 이름들(shader의 "effects[0](reveal): … 건너뜀"). 앱이 화면 문구를 맞춘다."""
     found = (re.match(r"effects\[\d+\]\((\w+)\): .*건너뜀$", str(text)) for text in warnings or [])
     return sorted({match.group(1) for match in found if match})
+
+
+def move_notes(warnings):
+    """물체를 적은 만큼 보내지 못한 까닭들(shader의 "effects[0](move): …": 거리를 줄임·세워 둠·도로에 맞춤·못 오림).
+    시험 그림을 보는 Claude가 까닭을 모르고 거리만 올리지 않게 앱에 알린다. 헤더에 싣게 퍼센트로 적는다."""
+    found = (re.match(r"effects\[\d+\]\(move\): (.+)$", str(text)) for text in warnings or [])
+    return quote("\n".join(dict.fromkeys(match.group(1) for match in found if match))[:NOTES_MAX])
 
 
 def status_of(exc):
@@ -190,7 +199,8 @@ class Agent:
         body = path.read_bytes()
         headers = {"X-Claim-Token": token, "Content-Type": "video/mp4" if kind == "final" else "image/jpeg",
                    "X-Content-Sha256": hashlib.sha256(body).hexdigest(), "X-Recipe-Hash": info["recipe_hash"],
-                   "X-Frames": str(info["frames"]), "X-Skipped-Effects": ",".join(skipped_effects(info.get("warnings")))}
+                   "X-Frames": str(info["frames"]), "X-Skipped-Effects": ",".join(skipped_effects(info.get("warnings"))),
+                   "X-Move-Notes": move_notes(info.get("warnings"))}
         for attempt, delay in enumerate((*SEND_DELAYS, None), 1):
             try:
                 return self.api.send(f"result/{job_id}", body, headers)

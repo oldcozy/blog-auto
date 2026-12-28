@@ -577,10 +577,10 @@ def renew(session: Session, job_id: int, token: str) -> bool:
     return row is not None
 
 
-def accept(session: Session, job_id: int, token: str, relative: str, skipped: tuple[str, ...] = ()) -> str:
+def accept(session: Session, job_id: int, token: str, relative: str, skipped: tuple[str, ...] = (), notes: str = "") -> str:
     """받은 파일(업로드 폴더 기준)을 장면에 붙인다: "accepted" | "again"(이미 받은 결과) | "stale"(버림). 파일 지우기는 부르는 쪽이.
     skipped는 프로그램이 그 그림에서는 할 수 없어 건너뛴 효과. 최종 장면이면 레시피에서도 빼서 화면이 "속이 드러남"이라고 하지 않고,
-    소리도 그 순간에 맞추지 않는다(#145)."""
+    소리도 그 순간에 맞추지 않는다(#145). notes는 물체를 적은 만큼 보내지 못한 까닭(#171): 시험 그림을 볼 때까지 error에 두고 Claude에게 보인다."""
     done = session.scalar(select(M.ShortformMotion.done_token).where(M.ShortformMotion.id == job_id))
     if token and done == token:
         session.commit()
@@ -591,7 +591,7 @@ def accept(session: Session, job_id: int, token: str, relative: str, skipped: tu
         return "stale"
     took = max((now() - as_utc(row.claimed_at)).total_seconds(), 0.0)
     if row.status == M.MOTION_PREVIEW_RUNNING:
-        row.status, row.preview_path, row.preview_seconds, row.error = M.MOTION_REVIEW, relative, took, ""
+        row.status, row.preview_path, row.preview_seconds, row.error = M.MOTION_REVIEW, relative, took, notes
     else:
         row.status, row.path, row.final_seconds = M.MOTION_DONE, relative, took
         if row.level != M.MOTION_LEVEL_CAMERA and row.error != SOSO_NOTE:
@@ -847,8 +847,8 @@ def _item(kind: str, row: models.ShortformMotion, visual: dict, cameras: dict[in
             preview = absolute(row.preview_path).read_bytes()
         except OSError:
             row.error = "시험 그림 파일이 없어요"
-    return writer.ReviewItem(row.scene_no, row.text, row.seconds, image, row.recipe or {}, preview, row.error, row.card,
-                             list(row.history or []), near, **more)
+    return writer.ReviewItem(row.scene_no, row.text, row.seconds, image, row.recipe or {}, preview, row.error if preview is None else "", row.card,
+                             list(row.history or []), near, notes=row.error if preview is not None else "", **more)
 
 
 def _give_up_asking(row: models.ShortformMotion, answered: bool) -> None:

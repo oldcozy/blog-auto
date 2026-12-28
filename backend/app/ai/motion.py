@@ -61,6 +61,7 @@ RULES = """[규칙]
   비스듬히 내려다본 굽은 길(지붕과 뒤가 함께 보이고 도로가 S자로 휘며 멀수록 좁아짐)은 너비를 멀수록 좁게 하면서 굽이를 따라 5~9점을 적습니다. 굽은 길을 점 두세 개로 곧게 이으면 차가 도로 밖으로 나갑니다.
   path의 점은 차의 자리가 아니라 **도로의 한가운데**입니다: 높이마다 도로의 왼쪽 끝과 오른쪽 끝을 눈금에서 읽어 그 가운데를 x로, 둘의 차이를 너비로 적습니다. 굽이가 시작되는 곳·가장 휜 곳·끝나는 곳에는 꼭 점을 둡니다.
   달리는 것이 자막의 일이면 distance 1~1.5로 차가 분명히 자리를 옮기게 합니다.
+  도로를 달리는 차면 road:true, 벗어날 길이 없는 것(물 위의 배, 비행기, 컨베이어의 상자, 주유소·주차장 마당의 차)이면 road:false를 꼭 적습니다. false면 엔진이 도로를 찾지 않고 적은 path 그대로 끝까지 가니, 도로 위의 차에는 쓰지 않습니다.
   move가 있는 장면에는 split·lift·물체를 덮는 큰 custom을 겹치지 않습니다. 카메라는 push 0.08 안팎, parallax 0.5까지로 얌전하게 둡니다.
 - 카메라는 끊기지 않게, 그러나 크게 씁니다. 장면 동안 화면이 눈에 띄게 옮겨 가야 합니다(이동과 확대를 합쳐 화면의 12~20%). 셋 중 하나를 고릅니다:
   훑기 = zoom [1.22,1.28] + pan 세로 0.11~0.15(단면·건물·관·긴 물건: 자막이 말하는 자리에 도착), 다가가기 = zoom [1.06,1.32] + push 0.12~0.2(사건이 한곳에서 일어날 때, focus를 그 자리에),
@@ -86,6 +87,14 @@ CORE_RULES = """[핵심만 남기는 장면]
 CORE_REVIEW = """[핵심만 남긴 장면 채점]
 "핵심만"이라고 적힌 장면은 움직임이 하나뿐이고 카메라가 얌전한 것이 맞습니다. 밋밋하다는 까닭으로 떨어뜨리지 말고, 그 하나가 보이는가와 흠이 없는가만 봅니다.
 "fix"·"drop"이면 redraw에 **이 움직임이 잘 되도록 그림을 어떻게 고쳐 그려야 하는지**를 영어 한두 문장으로 적습니다(움직일 물체를 크게·온전히·배경과 뚜렷이 나뉘게, 움직일 쪽을 비워 두게. 물건과 장소는 그대로)."""
+
+# 이슈 #171: 엔진이 거리를 줄이거나 세운 까닭을 모르면 distance만 두 배로 올린다
+NOTES_REVIEW = """[프로그램이 알린 것]
+"프로그램이 알린 것"이 적힌 장면은 엔진이 도로를 벗어나지 않게 물체를 적은 distance보다 덜 보냈거나 세워 둔 장면입니다. 적게 움직여 보여도 **distance를 올려서 메우지 않습니다.** 까닭을 고칩니다:
+- "도로를 알아보지 못해" · "도로를 재다 오류": 벗어날 길이 없는 움직임(배·비행기·컨베이어·주유소나 주차장 마당)이면 road:false를 적습니다. 도로 위의 차면 path를 도로의 양 끝에서 다시 읽고 distance는 그대로 둡니다.
+- "도로를 벗어나기 전까지만": 거기까지가 갈 수 있는 거리입니다. 움직임이 보이면 그대로 통과시키고, 모자라면 path를 다시 읽습니다.
+- "세워 둠": 그 물체가 선 자리가 path 위인지 다시 읽고, 그래도 갈 곳이 없으면 items에서 뺍니다.
+- "도로에 맞춤": 엔진이 이미 고친 것이니 그것만으로 떨어뜨리지 않습니다. "못 오림": box를 물체에 꼭 맞게 다시 적습니다."""
 
 REVEAL_RULES = """[뒤 그림이 있는 장면: 속이 드러납니다]
 "뒤 그림"이 함께 온 장면은 앞 그림(겉)과 뒤 그림(같은 구도에서 껍데기가 잘려 속이 보임)을 이어 붙입니다. 위 [규칙]·[연출]의 "첫 1초 안에 보임", 층 셋, 주변 어둡게보다 아래를 먼저 따릅니다.
@@ -192,6 +201,7 @@ class ReviewItem:
     goal: str = ""
     action: str = ""
     core: bool = False
+    notes: str = ""  # 프로그램이 물체를 적은 만큼 보내지 못한 까닭(거리를 줄임·세워 둠)
 
 
 def _jpeg(image: Image.Image, quality: int = 85) -> bytes:
@@ -353,12 +363,15 @@ def review_parts(items: list[ReviewItem]) -> list:
     goals, cores = any(item.goal for item in items), any(item.core for item in items)
     parts: list = ["\n".join([
         f"[할 일] 레시피대로 그려 본 장면 {len(items)}개의 시험 그림입니다. 장면마다 시험 그림과 눈금 그림을 보고 판정해 주세요.",
-        _guide(items, review=True), REVIEW_RULES, *([GOAL_REVIEW] if goals else []), *([CORE_REVIEW] if cores else [])])]
+        _guide(items, review=True), REVIEW_RULES, *([GOAL_REVIEW] if goals else []), *([CORE_REVIEW] if cores else []),
+        *([NOTES_REVIEW] if any(item.notes for item in items) else [])])]
     for item in items:
         lines = [f"[장면 {item.n}]", *_scene_lines(item), f"지금 레시피: {_short(item.recipe)}",
                  f"둘째 칸은 {item.seconds / 4:.1f}초 자리입니다."]
         if item.preview is None:
             lines.append(f"시험 그림을 그리지 못했습니다(verdict는 fix 또는 drop): {writer._data(item.error, 400)}")
+        elif item.notes:
+            lines.append(f"프로그램이 알린 것: <<{writer._data(item.notes, 400)}>>")
         parts.append("\n".join(lines))
         if item.preview is not None:
             parts += split_sheet(item.preview)

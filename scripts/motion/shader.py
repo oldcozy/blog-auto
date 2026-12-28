@@ -512,21 +512,24 @@ vec2 splt(vec2 q,out float gp,out float ed,out float ln){{ float G[{n}]=float[{n
     def prepare_sprites(self):
         """move·lift: 물체를 오리고 빈자리를 채운 판을 만든다. 여러 효과의 빈자리는 한 번에 채운다."""
         c = self.canvas
-        self.cutouts, self.paved, self.ways, self.strips = {}, {}, {}, {}
+        self.cutouts, self.paved, self.ways, self.strips, self.written = {}, {}, {}, {}, {}
         hole = np.zeros((c.h, c.w), np.uint8)
         plate, beyond = c.image, None
         bodies = []  # 모든 move의 (효과 번호, 물체, 알파)
         for i, e in enumerate(self.recipe["effects"]):
             if e["type"] == "move":
                 self.cutouts[i] = [np.zeros((c.h, c.w), np.uint8), []]
-                path = geom.travel_path(c, e["path"])
+                path = self.written[i] = geom.travel_path(c, e["path"])
                 seen = [{"dir": item["dir"], "bounds": c.box(item["box"])} for item in e["items"]]
                 for it in seen:  # 오리기 전이라 상자로 어림한다
                     x0, y0, x1, y1 = it["bounds"]
                     it.update(center=((x0 + x1) / 2, (y0 + y1) / 2), ahead=(y1 - y0) / 2, across=min(x1 - x0, y1 - y0) / 2)
                     it["angle"] = path.at(path.project(*it["center"])[0])[3]
                     self.depart(it, path)
-                path, self.strips[i], note = roadway.steer(c, path, e, seen)
+                try:
+                    path, self.strips[i], note = roadway.steer(c, path, e, seen)
+                except Exception as exc:  # 한 번 난 오류는 다시 그려도 난다: 장면을 버리지 않고 적힌 길로 짧게
+                    self.strips[i], note = roadway.BROKEN, _stumble(exc)
                 self.ways[i] = path
                 if note:
                     self.warnings.append(f"effects[{i}](move): {note}")
@@ -651,15 +654,21 @@ vec2 splt(vec2 q,out float gp,out float ed,out float ln){{ float G[{n}]=float[{n
         mask, items = self.cutouts.get(i, (None, None))
         if not items:
             return self.empty(i, e)
-        path, c = self.ways[i], self.canvas
-        for it in items:
-            self.depart(it, path)
-        # 멀리 있는(작은) 것부터 그려 가까운 것이 위에 온다
-        items.sort(key=lambda it: roadway.near(path, it))
-        # 장면 내내 바닥에 닿는 자리가 도로 안인 데까지만 간다
-        spans, notes = roadway.leash(self.strips[i], path, items, e)
+        c = self.canvas
+
+        def trips(path, strip):
+            for it in items:
+                self.depart(it, path)
+            # 멀리 있는(작은) 것부터 그려 가까운 것이 위에 온다
+            items.sort(key=lambda it: roadway.near(path, it))
+            # 장면 내내 바닥에 닿는 자리가 도로 안인 데까지만 간다
+            spans, notes = roadway.leash(strip, path, items, e)
+            return [(roadway.ride(path, it, e["turn"]), *span) for it, span in zip(items, spans)], notes
+        try:
+            rides, notes = trips(self.ways[i], self.strips[i])
+        except Exception as exc:
+            rides, notes = trips(self.written[i], roadway.BROKEN)[0], [_stumble(exc)]
         self.warnings += [f"effects[{i}](move): {note}" for note in notes]
-        rides = [(roadway.ride(path, it, e["turn"]), *span) for it, span in zip(items, spans)]
 
         def place(t):
             r = min(max((t - e["start"]) / (e["end"] - e["start"]), 0), 1)
@@ -781,6 +790,11 @@ vec2 splt(vec2 q,out float gp,out float ed,out float ln){{ float G[{n}]=float[{n
             a, b = g["place"](t)
             out[f"gA{g['name']}"], out[f"gB{g['name']}"] = a, b
         return out
+
+
+def _stumble(exc):
+    """도로를 재다 난 오류를 알리는 말."""
+    return f"도로를 재다 오류가 나 적힌 길로 짧게 보냄({type(exc).__name__}: {' '.join(str(exc).split())[:80]})"
 
 
 def _green(image):

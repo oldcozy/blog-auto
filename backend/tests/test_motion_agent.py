@@ -9,6 +9,7 @@ import re
 import sys
 import threading
 import time
+from urllib.parse import unquote
 from types import SimpleNamespace
 
 import pytest
@@ -152,6 +153,19 @@ def test_effect_the_picture_could_not_take_is_told(app, agent, monkeypatch):
     drawing(monkeypatch)
     agent.step()
     assert app.sent("result/")[1]["X-Skipped-Effects"] == "reveal"
+
+
+def test_why_the_cars_went_less_is_told(app, agent, monkeypatch):
+    """물체의 거리를 줄이거나 세운 까닭도 알린다(#171). 다른 효과의 경고는 싣지 않고, 없으면 비운다."""
+    monkeypatch.setitem(INFO, "warnings", ["effects[0](move): 도로를 알아보지 못해 거리를 줄임", "그림이 작아요",
+                                           "effects[2](reveal): 그 자리에서 앞뒤 그림이 다른 곳이 없어 건너뜀", "effects[0](move): 도로 안에서 갈 곳이 없어 1개를 세워 둠"])
+    drawing(monkeypatch)
+    app.jobs.append(make_job(kind="preview"))
+    agent.step()
+    sent = app.sent("result/")[1]
+    assert sent["X-Move-Notes"].isascii() and sent["X-Skipped-Effects"] == "reveal"
+    assert unquote(sent["X-Move-Notes"]).split("\n") == ["도로를 알아보지 못해 거리를 줄임", "도로 안에서 갈 곳이 없어 1개를 세워 둠"]
+    assert motion_agent.move_notes(None) == "" and len(unquote(motion_agent.move_notes([f"effects[0](move): {i} " + "가" * 90 for i in range(9)]))) <= 400
 
 
 def test_missing_after_picture_is_told(app, agent, monkeypatch):
