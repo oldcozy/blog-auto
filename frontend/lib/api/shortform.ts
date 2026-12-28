@@ -127,6 +127,8 @@ export type ShortformStory = {
   drop?: { id: string; why: string }[];
   /** 제목이 던진 질문(#159). question·thread·useful은 그 전 대본에만 있다 */
   title_question?: string;
+  /** 나열형 제목을 질문 하나로 좁힌 제안. 고르면(받아들이거나 그대로 두거나) 빈 값이 된다 */
+  new_title?: string;
   expect?: string;
   /** 고비: 막힌 일 → 풀린 방법 → 그 때문에 새로 생긴 일 */
   turns?: { stuck: string; solved: string; then: string }[];
@@ -484,6 +486,9 @@ export const shortformApi = {
   /** [다시 조사하고 대본 쓰기](조사부터, 0원). 대본 확인부터 완성한 편까지. wish는 꼭 넣을 이야기(빈 글이면 지운다) */
   research: (sf: Shortform, wish: string) => request<Shortform>(`/shortforms/${sf.id}/research`, json("POST", { ...base(sf), wish })),
   /** [대본만 다시 쓰기](#142): 사실은 그대로 두고 대본만 다시(0원). hook을 비우면 첫마디 후보부터 새로 */
+  /** 좁힌 제목 제안을 받아들이거나(accept) 지금 제목으로 둔다. 대본 확인에서만 */
+  chooseTitle: (sf: Shortform, accept: boolean) =>
+    request<Shortform>(`/shortforms/${sf.id}/new-title`, json("POST", { ...base(sf), accept })),
   rewrite: (sf: Shortform, hook: string, wish: string) =>
     request<Shortform>(`/shortforms/${sf.id}/rewrite`, json("POST", { ...base(sf), hook, wish })),
   /** [다시 쓰기 그만두기]: 시작하기 전으로 그대로 돌아간다 */

@@ -275,6 +275,20 @@ export function ScriptStep({ sf, canEdit, busy, run }: StepProps) {
           사실 {counts.total}개: 초록 {counts.green} · 노랑 {counts.yellow} · 빨강 {counts.red}
           {counts.unchecked ? ` · 검증 전 ${counts.unchecked}` : ""} · 예상 길이 {secondsLabel(total)}
         </p>
+        {confirmable && story.new_title && (
+          <div className="notice" role="note">
+            <p style={{ margin: "0 0 4px", fontWeight: 800 }}>제목을 “{story.new_title}”로 바꿀까요?</p>
+            <p style={{ margin: 0 }}>지금 제목은 여러 가지를 늘어놓게 만들어서, 이 질문 하나에 답하는 대본을 썼어요. 대본은 바뀌지 않아요.</p>
+            <div className="actions">
+              <Button small kind="primary" disabled={busy} onClick={() => run(() => shortformApi.chooseTitle(sf, true))}>
+                이 제목으로 바꾸기
+              </Button>
+              <Button small disabled={busy} onClick={() => run(() => shortformApi.chooseTitle(sf, false))}>
+                지금 제목 그대로
+              </Button>
+            </div>
+          </div>
+        )}
         {story.warnings && story.warnings.length > 0 && (
           <div className="notice warn" role="note">
             <p style={{ margin: "0 0 4px", fontWeight: 800 }}>읽어 보고 고치면 좋은 곳(승인은 할 수 있어요)</p>
