@@ -25,7 +25,6 @@ def main(path):
     try:
         say(watch=system.me())
         system.lower_priority()
-        depth = np.load(job["depth"]) if job.get("depth") else None
         last = [0.0]
 
         def progress(done, total):
@@ -33,10 +32,18 @@ def main(path):
             if done == total or now - last[0] > 1:
                 last[0] = now
                 say(done=done, total=total)
-        info = engine.render(job["image"], job["recipe"], job["seconds"], job["width"], job["height"], job["fps"], job["kind"],
-                             out=job["out"], depth=depth, limit=job.get("limit"), progress=progress,
-                             after=job.get("after"), closeup=bool(job.get("closeup")),
-                             started=lambda extra: say(started=True, **extra))
+
+        def started(extra):
+            say(started=True, **extra)
+        size = job["seconds"], job["width"], job["height"], job["fps"], job["kind"]
+        if job.get("blocks"):  # 그림 없이 장면 설명만으로 그리는 블록 장면
+            from motion.blocks import draw
+            info = draw.render(job["blocks"], *size, out=job["out"], limit=job.get("limit"), progress=progress, started=started,
+                               quality=job.get("quality"))
+        else:
+            depth = np.load(job["depth"]) if job.get("depth") else None
+            info = engine.render(job["image"], job["recipe"], *size, out=job["out"], depth=depth, limit=job.get("limit"), progress=progress,
+                                 after=job.get("after"), closeup=bool(job.get("closeup")), started=started)
     except engine.RenderError as exc:
         say(ok=False, code=exc.code, detail=str(exc))
         return 1

@@ -3,6 +3,7 @@
     python scripts/motion_agent.py                                   앱에서 일을 받아 그린다(작업 스케줄러가 이렇게 띄운다)
     python scripts/motion_agent.py --selftest                        이 PC에서 그래픽·깊이·ffmpeg가 되는지, 1초에 몇 프레임인지
     python scripts/motion_agent.py --local <그림> <레시피.json> <초>   앱 없이 그려 보기(그림 옆에 시험 그림과 영상). 뒤 그림은 --after <그림>
+    python scripts/motion_agent.py --local-block <장면.json> <초>     앱 없이 블록 장면 그려 보기(장면 옆에 그림 한 장과 영상)
 
 체험단 연결기(trial_agent.py)와 같은 토큰·주소를 쓰고, 통신 뼈대는 aside_common을 같이 쓴다.
 한 번에 일 하나만, 장면마다 따로 띄운 프로세스에서 그린다. 이 프로그램 자체는 표준 라이브러리만 쓴다(쉴 때 메모리 수십 MB).
@@ -14,7 +15,6 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import sqlite3
 import subprocess
 import sys
@@ -24,6 +24,7 @@ from urllib.parse import quote
 
 from aside_common import Api, AuthError, Heartbeat, claim, launch_summary, log, post_retry, read_env, transient
 from motion import recipe, runner, system
+from motion.blocks.scene import BLOCKS
 
 PROTOCOL = 1
 BASE = "/api/motion/agent/"
@@ -51,7 +52,7 @@ class CodeChanged(Exception):
 
 def code_stamp():
     """이 프로그램이 쓰는 파일들의 크기·고친 시각. 배포(git)가 바꾸면 달라진다."""
-    files = [HERE / "motion_agent.py", HERE / "aside_common.py", *sorted((HERE / "motion").glob("*.*"))]
+    files = [HERE / "motion_agent.py", HERE / "aside_common.py", *sorted((HERE / "motion").glob("*.*")), *sorted((HERE / "motion" / "blocks").glob("*.*"))]
     out = []
     for path in files:
         try:
@@ -126,7 +127,7 @@ class Agent:
             raise CodeChanged()
 
     def state(self, name=None):
-        return {"protocol_version": PROTOCOL, "engine": recipe.ENGINE, "renderer": self.renderer, "free_mb": system.free_mb(),
+        return {"protocol_version": PROTOCOL, "engine": recipe.ENGINE, "blocks": BLOCKS, "renderer": self.renderer, "free_mb": system.free_mb(),
                 "job": self.job or None, "state": name or ("working" if self.job else "idle")}
 
     # ---- 일 하나
@@ -143,7 +144,8 @@ class Agent:
         try:
             with Heartbeat(Beat(self.api, self.state), WORK_BEAT):
                 try:
-                    self.fetch(f"source/{job_id}", token, source)
+                    if not job.get("blocks"):  # 블록 장면은 설명만으로 그린다
+                        self.fetch(f"source/{job_id}", token, source)
                     if job.get("after"):  # 속이 드러나는 장면: 앞 그림과 같은 구도의 뒤 그림
                         self.fetch(f"after/{job_id}", token, folder / "after.img")
                         job = {**job, "after_file": folder / "after.img"}
@@ -331,33 +333,40 @@ def sweep(folder):
         pass
 
 
-def gpu_heat():
-    """NVIDIA 그래픽 온도(도). 모르면 None."""
-    tool = shutil.which("nvidia-smi")
-    if not tool:
-        return None
-    try:
-        done = subprocess.run([tool, "--query-gpu=temperature.gpu", "--format=csv,noheader,nounits"], capture_output=True, text=True,
-                              timeout=10, stdin=subprocess.DEVNULL, **system.popen_flags())
-        return max(int(v) for v in done.stdout.split())
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return None
-
-
 def rest(took):
     """일 사이 쉼: 걸린 시간의 1/10(2~10초). 뜨거우면 식을 때까지(최대 2분)."""
     time.sleep(min(max(took * .1, 2), 10))
-    heat = gpu_heat()
+    heat = system.gpu_heat()
     if heat is None or heat < HOT:
         return
     log("motion", "", "그래픽이 뜨거워 식히는 중", heat=heat)
     for _ in range(12):
         time.sleep(10)
-        if (gpu_heat() or 0) <= COOL:
+        if (system.gpu_heat() or 0) <= COOL:
             return
 
 
 # ---- 앱 없이
+def show(job, image, out, args):
+    """하나 그리며 진행과 결과를 화면에 적는다. 됐으면 True."""
+    shown = [0]
+
+    def tell(done, total):
+        if done * 10 // total > shown[0]:
+            shown[0] = done * 10 // total
+            print(f"  {done}/{total}", flush=True)
+    try:
+        info = runner.draw(job, image, out, args.state_dir, args.model, tell,
+                           note=lambda text, **extra: print("알림:", text, extra), limit=args.limit)
+    except runner.JobError as exc:
+        print(f"실패({exc.code}): {exc}")
+        return False
+    print(f"{out}  ({info['frames']}프레임, {info['seconds']}초 걸림, 1초에 {info['fps']}프레임, 최고 메모리 {info['peak_mb']}MB, {info['renderer']})")
+    for text in info["warnings"]:
+        print("알림:", text)
+    return True
+
+
 def local(args):
     image, spec, seconds = Path(args.local[0]).resolve(), json.loads(Path(args.local[1]).read_text(encoding="utf-8-sig")), float(args.local[2])
     spec = spec.get("recipe", spec) if isinstance(spec, dict) else spec
@@ -374,26 +383,52 @@ def local(args):
             continue
         job = {"recipe": spec, "seconds": seconds, "width": size[0], "height": size[1], "fps": 30, "kind": kind, "closeup": True,
                "after_file": args.after and Path(args.after).resolve()}
-        shown = [0]
-
-        def tell(done, total):
-            if done * 10 // total > shown[0]:
-                shown[0] = done * 10 // total
-                print(f"  {done}/{total}", flush=True)
-        try:
-            info = runner.draw(job, image, folder / name, args.state_dir, args.model, tell,
-                               note=lambda text, **extra: print("알림:", text, extra), limit=args.limit)
-        except runner.JobError as exc:
-            print(f"실패({exc.code}): {exc}")
+        if not show(job, image, folder / name, args):
             return 1
-        print(f"{folder / name}  ({info['frames']}프레임, 1초에 {info['fps']}프레임, 최고 메모리 {info['peak_mb']}MB, {info['renderer']})")
-        for text in info["warnings"]:
-            print("알림:", text)
+    return 0
+
+
+def local_block(args):
+    """블록 장면을 앱 없이: 그림 한 장(<이름>.block.jpg)과 영상(<이름>.block.mp4). --kind preview면 여덟 때를 붙인 시험 그림."""
+    from motion.blocks import scene
+    path, seconds = Path(args.local_block[0]).resolve(), float(args.local_block[1])
+    spec = json.loads(path.read_text(encoding="utf-8-sig"))
+    spec = spec.get("scene", spec) if isinstance(spec, dict) else spec
+    _, problems, warnings = scene.check(spec)
+    for text in warnings:
+        print("알림:", text)
+    if problems:
+        print("장면 설명을 고쳐 주세요:", *problems, sep="\n- ")
+        return 1
+    folder = Path(args.out).resolve() if args.out else path.parent
+    folder.mkdir(parents=True, exist_ok=True)
+    full = (270, 480) if args.small else (1080, 1920)
+    for kind, name, size in (("still", f"{path.stem}.block.jpg", full), ("final", f"{path.stem}.block.mp4", full), ("preview", f"{path.stem}.block-sheet.jpg", (270, 480))):
+        if kind not in (("still", "final") if args.kind == "both" else (args.kind,)):
+            continue
+        job = {"blocks": spec, "seconds": seconds, "width": size[0], "height": size[1], "fps": 30, "kind": kind, "quality": args.quality}
+        if not show(job, None, folder / name, args):
+            return 1
     return 0
 
 
 REMOTE = ("[원격]     지금 원격 데스크톱으로 접속해 있어요. 그동안은 그래픽카드의 OpenGL이 안 잡힐 수 있어요."
           "\n           노트북 앞에서 직접 로그인하거나 화면만 보여 주는 방식(크롬 원격 데스크톱 등)으로 접속해 다시 해 주세요.")
+
+
+def block_test(args, folder):
+    """블록 장면 5초를 서른 때만 골라 그려, 한 장면에 몇 분이 걸릴지 어림한다."""
+    path = HERE / "motion" / "samples" / "blocks" / "1_carry.json"
+    job = {"blocks": json.loads(path.read_text(encoding="utf-8"))["scene"], "seconds": 5, "width": 1080, "height": 1920, "fps": 6, "kind": "final"}
+    if args.small:
+        job.update(width=270, height=480)
+    try:
+        info = runner.draw(job, None, folder / "block.mp4", args.state_dir, args.model, limit=args.limit or 400)
+    except runner.JobError as exc:
+        print(f"[블록]     안 됨({exc.code}): {exc}")
+        return False
+    print(f"[블록]     {job['width']}x{job['height']} · 5초 장면(150프레임) 하나에 약 {150 / max(info['fps'], 1e-3) / 60:.1f}분 · 최고 메모리 {info['peak_mb']}MB")
+    return True
 
 
 def selftest(args):
@@ -442,6 +477,7 @@ def selftest(args):
     except runner.JobError as exc:
         print(f"[그리기]   안 됨({exc.code}): {exc}")
         failed = True
+    failed |= not block_test(args, folder)
     nvidia = re.search(r"nvidia|geforce|quadro|rtx", name, re.I)
     if not nvidia:  # 다른 것이 안 되더라도 꼭 알린다
         if system.remote_session():
@@ -471,18 +507,22 @@ def main(argv=None):
     parser.add_argument("--model", type=Path, help="깊이 모델 .onnx (기본: <state-dir>/model/depth.onnx)")
     parser.add_argument("--api-base", help="앱 주소(기본: .env의 TRIAL_AGENT_API_BASE)")
     parser.add_argument("--selftest", action="store_true", help="이 PC에서 되는지 확인")
-    parser.add_argument("--small", action="store_true", help="--selftest를 작은 화면으로(그래픽카드 없는 곳)")
+    parser.add_argument("--small", action="store_true", help="--selftest·--local-block을 작은 화면으로(그래픽카드 없는 곳)")
     parser.add_argument("--local", nargs=3, metavar=("그림", "레시피.json", "초"), help="앱 없이 그리기")
     parser.add_argument("--after", metavar="뒤그림", help="--local에서 reveal이 드러낼 뒤 그림(앞 그림과 같은 크기·구도)")
-    parser.add_argument("--kind", choices=("both", "preview", "final"), default="both", help="--local에서 만들 것")
+    parser.add_argument("--kind", choices=("both", "preview", "still", "final"), default="both", help="--local에서 만들 것(still은 --local-block만)")
+    parser.add_argument("--local-block", nargs=2, metavar=("장면.json", "초"), help="앱 없이 블록 장면 그리기(그림 한 장과 영상)")
+    parser.add_argument("--quality", choices=("draft", "normal", "fine"), help="--local-block의 품질(기본: 영상 normal, 그림 한 장 fine)")
     parser.add_argument("--out", help="--local 결과 폴더(기본: 그림 옆)")
-    parser.add_argument("--limit", type=float, help="--local·--selftest의 그리기 제한(초)")
+    parser.add_argument("--limit", type=float, help="--local·--local-block·--selftest의 그리기 제한(초)")
     args = parser.parse_args(argv)
     args.state_dir = args.state_dir.resolve()
     args.state_dir.mkdir(parents=True, exist_ok=True)
     args.model = args.model or args.state_dir / "model" / "depth.onnx"
     if args.local:
         return local(args)
+    if args.local_block:
+        return local_block(args)
     if args.selftest:
         return selftest(args)
     env = {**read_env(args.env_file), **os.environ}

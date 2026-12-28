@@ -1,6 +1,8 @@
 """메모리·우선순위(표준 라이브러리만). Windows와 리눅스에서 같은 이름으로 쓴다."""
 
 import os
+import shutil
+import subprocess
 import sys
 import time
 
@@ -135,3 +137,16 @@ def lower_priority():
             os.nice(10)
         except OSError:
             pass
+
+
+def gpu_heat():
+    """NVIDIA 그래픽 온도(도). 모르면 None."""
+    tool = shutil.which("nvidia-smi")
+    if not tool:
+        return None
+    try:
+        done = subprocess.run([tool, "--query-gpu=temperature.gpu", "--format=csv,noheader,nounits"], capture_output=True, text=True,
+                              timeout=10, stdin=subprocess.DEVNULL, **popen_flags())
+        return max(int(v) for v in done.stdout.split())
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
