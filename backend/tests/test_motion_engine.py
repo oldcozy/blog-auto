@@ -457,7 +457,8 @@ def test_thin_bright_thing_along_the_way_is_not_a_lane(light, box, path):
         image[953:967, 54:1027] = light  # 상자보다 조금 길다
     plan = shader.Plan(geom.Canvas(image, 1080, 1920), recipe.normalize({"version": 1, "camera": {"push": 0}, "parallax": 0, "effects": [
         {"type": "move", "path": path, "distance": .2, "items": [{"box": box}]}]}), 3, None)
-    assert plan.cutouts[0][0][image[..., 0] == light].mean() > .4 and not plan.warnings  # 물체가 오려져 있다
+    assert plan.cutouts[0][0][image[..., 0] == light].mean() > .4  # 물체가 오려져 있다
+    assert all("): 도로" in w for w in plan.warnings)  # 한 가지 색뿐인 그림에는 도로 가장자리가 없어 거리만 줄인다
 
 
 def test_thing_with_nothing_left_is_skipped(monkeypatch):
