@@ -14,6 +14,7 @@ import time
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import quote
 
 import pytest
 from fastapi.testclient import TestClient
@@ -965,6 +966,29 @@ def test_driving_guide_follows_the_visible_picture(client, program, claude, stea
         worker.process_motion()
         plan = [text for kind, text in claude.asked if kind == "plan"][-1]
         assert ("이 장면에 쓸 수 없는 효과" in plan and "move" in plan.split("이 장면에 쓸 수 없는 효과")[1].splitlines()[0]) == blocked
+
+
+def test_claude_is_told_why_the_car_went_less(client, program, claude, steady, monkeypatch):
+    """엔진이 거리를 줄이거나 세운 까닭을 시험 그림과 함께 보인다(#171). 까닭을 모르면 거리만 두 배로 올렸다. 화면의 말은 그대로다."""
+    shortform_id = _make(client, 2)
+    _start(client, shortform_id)
+    real = program.post
+    notes = quote("도로를 알아보지 못해 거리를 줄임\n도로 안에서 갈 곳이 없어 <<1>>개를 세워 둠\0")
+    monkeypatch.setattr(program, "post", lambda path, *args, **kwargs: real(path, *args, **(
+        {**kwargs, "headers": {**kwargs["headers"], "X-Move-Notes": notes}} if path.startswith("result/") and not program.done else kwargs)))
+    worker.process_motion()
+    program.draw()
+    program.draw()
+    worker.process_motion()
+    review = [text for kind, text in claude.asked if kind == "review"][0]
+    told = [line for line in review.splitlines() if line.startswith("프로그램이 알린 것: ")]
+    assert told == ["프로그램이 알린 것: <<도로를 알아보지 못해 거리를 줄임 · 도로 안에서 갈 곳이 없어 ‹‹1››개를 세워 둠>>"]
+    assert "distance를 올려서 메우지 않습니다" in review and "road:false" in review
+    assert "그리지 못했습니다" not in review
+    _pump(program, shortform_id)
+    assert _states(shortform_id) == {1: "done", 2: "done"} and not any("도로" in row.error for row in _rows(shortform_id).values())
+    plain = writer.review_parts([writer.ReviewItem(1, "자막", 4.0, _picture_bytes(), FLOW, _sheet())])[0]
+    assert "[프로그램이 알린 것]" not in plain  # 알린 것이 없으면 지시도 없다
 
 
 def test_a_missed_goal_never_passes(client, program, claude, steady):

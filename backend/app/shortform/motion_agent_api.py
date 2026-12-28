@@ -11,6 +11,7 @@ import logging
 import subprocess
 import uuid
 from pathlib import Path
+from urllib.parse import unquote
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import Response
@@ -31,6 +32,7 @@ from app.shortform import motion
 logger = logging.getLogger("app")
 router = APIRouter(prefix="/api/motion/agent", dependencies=[Depends(authenticate_agent)])
 
+NOTES_MAX = 400  # x-move-notes를 푼 글자 수
 MAX_BYTES = {"preview": 20 * 1024 * 1024, "final": 250 * 1024 * 1024}
 GONE = "이 일은 이제 필요 없어요"
 # 같은 레시피로 다시 시켜도 같은 실패(Claude가 고칠 것). 나머지(source·memory·engine)는 프로그램 쪽이라 다시 준다
@@ -166,7 +168,7 @@ def _problem(kind: str, path: Path, seconds: float) -> str:
     return ""
 
 
-def _keep(job_id: int, token: str, kind: str, part: Path, seconds: float, skipped: tuple[str, ...] = ()) -> str:
+def _keep(job_id: int, token: str, kind: str, part: Path, seconds: float, skipped: tuple[str, ...] = (), notes: str = "") -> str:
     """검사한 뒤 제 이름으로 바꿔 장면에 붙인다. 붙지 않으면 파일을 지운다."""
     problem = _problem(kind, part, seconds)
     if problem:
@@ -179,7 +181,7 @@ def _keep(job_id: int, token: str, kind: str, part: Path, seconds: float, skippe
     relative = path.relative_to(motion.absolute("")).as_posix()
     try:
         with SessionLocal() as session:
-            outcome = motion.accept(session, job_id, token, relative, skipped)
+            outcome = motion.accept(session, job_id, token, relative, skipped, notes)
     except BaseException:
         path.unlink(missing_ok=True)
         raise
@@ -188,11 +190,18 @@ def _keep(job_id: int, token: str, kind: str, part: Path, seconds: float, skippe
     return outcome
 
 
+def _notes(header: str) -> str:
+    """x-move-notes → 한 줄. 줄마다 까닭 하나다."""
+    lines = (" ".join(line.replace("\0", " ").split()) for line in unquote(header[:8000], errors="ignore").splitlines())
+    return " · ".join(line for line in lines if line)[:NOTES_MAX]
+
+
 @router.post("/result/{job_id}")
 async def result(job_id: int, request: Request, x_claim_token: str = Header(default=""),
-                 x_content_sha256: str = Header(default=""), x_skipped_effects: str = Header(default="")) -> dict:
+                 x_content_sha256: str = Header(default=""), x_skipped_effects: str = Header(default=""),
+                 x_move_notes: str = Header(default="")) -> dict:
     """결과 파일 그대로(preview jpg, final mp4). 같은 결과를 두 번 보내도 한 번만 붙인다. x-skipped-effects는 그 그림에서 할 수 없어
-    건너뛴 효과 이름들(쉼표, 예전 프로그램은 보내지 않는다)."""
+    건너뛴 효과 이름들(쉼표), x-move-notes는 물체의 거리를 줄이거나 세운 까닭들(퍼센트로 적은 여러 줄). 예전 프로그램은 보내지 않는다."""
     expected = await run_in_threadpool(_expected, job_id, x_claim_token)
     if expected == "again":
         return {"accepted": True}
@@ -217,7 +226,8 @@ async def result(job_id: int, request: Request, x_claim_token: str = Header(defa
         part.unlink(missing_ok=True)
         raise
     outcome = await run_in_threadpool(_keep, job_id, x_claim_token, kind, part, seconds,
-                                      tuple(name.strip() for name in x_skipped_effects[:200].split(",") if name.strip()))
+                                      tuple(name.strip() for name in x_skipped_effects[:200].split(",") if name.strip()),
+                                      _notes(x_move_notes))
     if outcome in ("accepted", "again"):
         return {"accepted": True}
     if outcome == "stale":
