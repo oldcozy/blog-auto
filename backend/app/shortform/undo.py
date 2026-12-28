@@ -1,5 +1,6 @@
 """[돌아가기 취소](이슈 #145): 영상 확인에서 뒤로 가기 직전의 모습 하나를 options["before_back"]에 남겨 두고 그대로 돌아온다.
 
+- 완성(최종 승인)한 편에서 [다시 조사하고 대본 쓰기]로 떠날 때도 남긴다(#159). 취소하면 영상 확인으로 오고 최종 승인은 다시 누른다.
 - 남기기(keep): 영상 확인을 떠나는 모든 길이 부른다(depends.leave, 목소리 바꾸기, 움직임·소리 다시, 대본 다시 쓰기가 끝날 때). 이미 있으면
   그대로 둔다: 여러 단계를 거슬러 가며 고쳐도 돌아올 곳은 마지막 완성 영상 하나다. 그 영상은 sf.video_path에 그대로 있어(새 영상이 저장될
   때 바뀐다) 한 편에 예전 영상은 하나를 넘지 않는다.
@@ -46,11 +47,11 @@ def keep(sf: models.Shortform, now_at: str = "") -> None:
     """영상 확인을 떠나기 직전에 부른다(승인·상태를 바꾸기 전). now_at은 상태가 이미 다른데 떠난 곳은 영상 확인일 때(대본 다시 쓰기)."""
     from app.shortform import motion, narration, rewrite
 
-    if models.SF_FINAL_REVIEW not in (sf.status, now_at) or not sf.video_path or not sf.scenes or kept.undo(sf):
+    if not {sf.status, now_at} & set(rewrite.FINISHED) or not sf.video_path or not sf.scenes or kept.undo(sf):
         return
     options, session = sf.options or {}, object_session(sf)
     kept.put(sf, kept.UNDO_KEY, {
-        **rewrite.aside(sf), "key": video_key(sf), "error": sf.error or "" if sf.status == models.SF_FINAL_REVIEW else "",
+        **rewrite.aside(sf), "key": video_key(sf), "error": sf.error or "" if sf.status in rewrite.FINISHED else "",
         "voice_options": jobs.voice_options(sf), "video": {"path": sf.video_path, "seconds": sf.video_seconds},
         "approved": {key: at.isoformat() for key in APPROVALS if (at := getattr(sf, key)) is not None},
         "options": {key: options[key] for key in OPTION_KEYS if key in options},
@@ -83,7 +84,7 @@ def view(sf: models.Shortform) -> dict | None:
     그만두기]가 같은 일을 한다) None."""
     from app.shortform import rewrite
 
-    return None if refusal(sf) or rewrite.marker(sf).get("from") == models.SF_FINAL_REVIEW else {"at": str(kept.undo(sf).get("at") or ""), "unchanged": unchanged(sf)}
+    return None if refusal(sf) or rewrite.marker(sf).get("from") in rewrite.FINISHED else {"at": str(kept.undo(sf).get("at") or ""), "unchanged": unchanged(sf)}
 
 
 def _new_files(session: Session, sf: models.Shortform, one: dict, found: dict) -> bool:

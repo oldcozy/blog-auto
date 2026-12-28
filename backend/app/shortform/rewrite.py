@@ -33,6 +33,8 @@ TOPIC_KEY = "script_topic"  # 지금 대본의 주제가 sf의 주제와 다를 
 TOPIC_FIELDS = ("topic", "title", "angle")
 PRIVATE_KEYS = (REWRITE_KEY, *kept.KEYS, ID_KEY, TOPIC_KEY)  # API의 options에는 싣지 않는다(크다). 화면은 rewriting·previous_script 등을 본다
 STAGES = (models.SF_SCRIPT_REVIEW, models.SF_VOICE_WAIT, models.SF_FINAL_REVIEW)
+RESEARCH_STAGES = (*STAGES, models.SF_APPROVED)  # [다시 조사하고 대본 쓰기]는 완성한 편에서도(#159)
+FINISHED = (models.SF_FINAL_REVIEW, models.SF_APPROVED)  # 완성 영상이 지금 것인 단계
 RUNNING = (models.SF_RESEARCH_QUEUED, models.SF_RESEARCHING, models.SF_SCRIPT_QUEUED, models.SF_SCRIPTING, models.SF_CHECK_QUEUED,
            models.SF_CHECKING)
 
@@ -104,7 +106,7 @@ def start(sf: models.Shortform, hook: str = "") -> None:
     할 수 없는 상태·사실 없음·고정 첫마디(options.opening)와 부딪힘은 StateError, 첫마디가 길면 ValueError."""
     reason = refusal(sf) or full(sf)
     if not reason and not (sf.research or {}).get("claims"):
-        reason = "찾아 둔 사실이 없어요. [다시 조사]를 눌러 주세요"
+        reason = "찾아 둔 사실이 없어요. [다시 조사하고 대본 쓰기]를 눌러 주세요"
     hook = stories.clean_hook(hook)
     if not reason and hook and writer.fixed_phrases(sf.options)[0]:
         reason = "고정 첫마디를 정해 둔 편이라 다른 첫마디로 바꿀 수 없어요"
@@ -119,15 +121,31 @@ def start(sf: models.Shortform, hook: str = "") -> None:
     sf.error = ""
 
 
+def set_wish(sf: models.Shortform, wish: str | None) -> None:
+    """"꼭 넣을 이야기"(#159)를 남긴다. None이면 적어 둔 그대로, 빈 글이면 지운다. 다시 쓰기가 실패해도 남아 또 적지 않아도 된다."""
+    if wish is not None:
+        _set(sf, stories.WISH_KEY, stories.wish_of({stories.WISH_KEY: wish}))
+
+
+def research_refusal(sf: models.Shortform) -> str:
+    """[다시 조사하고 대본 쓰기]를 할 수 없는 까닭. 비면 할 수 있다."""
+    if marker(sf):
+        return "이미 대본을 다시 쓰고 있어요"
+    if sf.status not in RESEARCH_STAGES:
+        return f"지금 상태({states.label(sf.status)})에서는 다시 조사할 수 없어요"
+    return "" if sf.scenes else "대본이 없어요"
+
+
 def start_research(sf: models.Shortform, change: str = "research") -> None:
-    """[다시 조사](대본 확인에서)와 다른 주제로 시작(change="topic", 승인 ①을 막 받아 조사 대기인 편). 대본이 이미 있을 때만 부른다:
+    """[다시 조사하고 대본 쓰기](대본 확인·그림·목소리 고르기·영상 확인·완성에서)와 다른 주제로 시작(change="topic", 승인 ①을 막 받아 조사 대기인 편). 대본이 이미 있을 때만 부른다:
     새 대본이 사실 확인까지 끝날 때까지 지금 대본·그림·목소리를 그대로 둔다. 할 수 없으면 StateError."""
     topic = change == "topic"
-    reason = full(sf)
+    reason = ("" if topic else research_refusal(sf)) or full(sf)
     if reason:
         raise states.StateError(reason)
     found = {"hook": "", "from": models.SF_TOPIC_WAIT if topic else sf.status, "error": "" if topic else sf.error or "", "change": change}
     if not topic:
+        undo.keep(sf)  # start와 같은 까닭(영상 확인·완성에서 떠날 때만 남는다)
         states.move(sf, models.SF_RESEARCH_QUEUED)
     _set(sf, REWRITE_KEY, found)
     sf.error = ""
@@ -148,7 +166,7 @@ def stop(session, sf: models.Shortform, error: str | None = None) -> None:
     _set(sf, REWRITE_KEY, None)
     sf.error = str(found.get("error") or "") if error is None else error
     stale, fresh = narration.on_resumed(session, sf)
-    if sf.status == models.SF_FINAL_REVIEW:  # 떠나지 않은 셈이다
+    if sf.status in FINISHED:  # 떠나지 않은 셈이다
         stale = [*stale, *undo.release(sf)]
     jobs.files_after_commit(session, stale=stale, fresh=fresh)
 

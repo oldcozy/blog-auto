@@ -25,6 +25,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from app import models, muse
 from app.ai import examples
+from app.ai import story as stories
 from app.auth import current_user
 from app.config import get_settings
 from app.db import get_session
@@ -152,6 +153,7 @@ class SceneVisualOut(BaseModel):
     # 속이 드러나는 장면(이슈 #140): 두 번째 그림에서 보일 것(없으면 빈 값), 그 그림의 상태 {asset_id, status, error, has_file}
     reveal: str = ""
     after: dict | None = None
+    change: str = ""  # 그 장면에서 달라지는 것 한 줄 "A → B"(#159, 예전 장면은 빈 값)
 
 
 class ShortformOut(BaseModel):
@@ -445,6 +447,7 @@ def approve_topic(shortform_id: int, data: TopicApprove, session: Session = Depe
         return _commit(session, sf, user, "topic_kept")
     if written:  # 지금 대본은 새 대본이 될 때까지 남고, 그 뒤 이전 대본 자리로 간다(#145)
         kept.put(sf, rewrite.TOPIC_KEY, written)
+        rewrite.set_wish(sf, "")  # 예전 주제에 넣어 달라던 이야기를 새 주제에 끼우지 않는다
     sf.topic, sf.title, sf.angle = topic, title, angle if angle in ("myth", "fact", "why", "how") else ""
     _review_call(lambda: states.approve(sf, "topic"))
     if written:
@@ -455,18 +458,23 @@ def approve_topic(shortform_id: int, data: TopicApprove, session: Session = Depe
 
 # ---------- 대본·사실(승인 ②) ----------
 
+class WishAction(Action):
+    """wish는 "꼭 넣을 이야기"(#159): 조사와 대본 지시문에 같이 들어간다. 안 보내면 적어 둔 그대로, 빈 글이면 지운다."""
+    wish: str | None = Field(default=None, max_length=stories.WISH_MAX)
+
+
 @router.post("/shortforms/{shortform_id}/research", response_model=ShortformOut)
-def request_research(shortform_id: int, data: Action, session: Session = Depends(get_session),
+def request_research(shortform_id: int, data: WishAction, session: Session = Depends(get_session),
                      user: models.User = Depends(current_user)) -> ShortformOut:
-    """[다시 조사]: 대본 확인에서 조사부터 다시(0원). 새 대본이 다 될 때까지 지금 대본·그림은 그대로 두고, 바뀐 뒤에도 이전 대본으로 남긴다."""
+    """[다시 조사하고 대본 쓰기]: 조사부터 다시(0원). 대본 확인·그림·목소리 고르기·영상 확인·완성에서(#159). 새 대본이 다 될 때까지 지금
+    대본·그림·영상·승인은 그대로 두고, 바뀐 뒤에도 대본은 이전 대본으로, 영상은 새 영상이 나올 때까지 남긴다."""
     sf = _for_action(shortform_id, data, session, user)
-    if sf.status != models.SF_SCRIPT_REVIEW:
-        raise HTTPException(409, f"지금 상태({states.label(sf.status)})에서는 다시 조사할 수 없어요")
     _review_call(lambda: rewrite.start_research(sf))
+    rewrite.set_wish(sf, data.wish)
     return _commit(session, sf, user, "research_again")
 
 
-class RewriteRequest(Action):
+class RewriteRequest(WishAction):
     """[대본만 다시 쓰기]. hook은 후보 가운데 하나나 직접 적은 첫마디(비우면 첫마디 후보부터 다시). 길이는 rewrite.start가 본다(넘으면 422)."""
     hook: str = Field(default="", max_length=limits.TEXT_MAX * 3)
 
@@ -478,6 +486,7 @@ def rewrite_script(shortform_id: int, data: RewriteRequest, session: Session = D
     새 대본이 다 될 때까지 아무것도 지우지 않는다. 완성·그만둔 편, 하는 중, 사실이 없는 편은 409."""
     sf = _for_action(shortform_id, data, session, user)
     _review_call(lambda: rewrite.start(sf, data.hook))
+    rewrite.set_wish(sf, data.wish)
     return _commit(session, sf, user, "script_rewrite")
 
 
@@ -948,7 +957,8 @@ def delete_older_script(shortform_id: int, key: str, session: Session = Depends(
                         user: models.User = Depends(current_user)) -> ShortformOut:
     """[더 예전 대본] 하나와 거기 올린 그림·조각·목소리를 지운다(#145, 사람이 누를 때만 지운다). 지금 대본이 같이 쓰는 파일은 남는다."""
     sf = _get(shortform_id, session, user)
-    _refuse_closed(sf)
+    if sf.status != models.SF_APPROVED:  # 완성한 편도 자리가 차 있으면 지워야 다시 조사할 수 있다(#159)
+        _refuse_closed(sf)
     stale: list[str] = []
     _review_call(lambda: stale.extend(rewrite.remove_older(sf, key)))
     return _commit_files(session, sf, user, "older_script_deleted", stale)
