@@ -369,6 +369,7 @@ function StyleCard({ sf, editable, busy, run }: { sf: Shortform; editable: boole
 /** 목소리 재생기 아래 빠르기 결과 한 줄(#147). 빠르기는 고르지 않고 늘 보통이다(#153). */
 function paceLine(sf: Shortform): string {
   const made = sf.voice_pace?.made;
+  if (made?.failed) return "빠르기를 맞추지 못해 받은 그대로 썼어요.";
   if (!made || made.speed !== "normal") return "[영상 만들기]를 누르면 보통 빠르기로 맞춰요.";
   const raw = `받은 소리 ${secondsLabel(made.raw_seconds)}`;
   if (made.note) return `${raw} · ${made.note}`;
@@ -408,7 +409,7 @@ function VoiceCard(props: StepProps & { editable: boolean; received: boolean; mo
       {voice.note && <p className="hint">{voice.note}</p>}
       {voice.warning && sf.status === "voice_wait" && voice.warning !== sf.error && (
         <p className="notice warn" role="alert">
-          {voice.warning} 그대로 쓰려면 [영상 만들기]를 한 번 더 누르고, 아니면 [목소리 빼기] 뒤에 다시 맡겨 주세요.
+          {voice.warning}
         </p>
       )}
       {editable && present && (
@@ -437,7 +438,10 @@ function VoiceCard(props: StepProps & { editable: boolean; received: boolean; mo
       )}
       {mode === "ai" && editable && <p className="hint">AI 음성은 돈이 들어요. 이번 달 남은 돈 안에서만 만들어요.</p>}
       {/* 영상 확인(읽기 전용)에서도 받아 둔 목소리 안내를 보이려고 원래 canEdit을 넘긴다 */}
-      {muse && <MuseNarration {...props} />}
+      {/* 방법 칩을 바꿨다 돌아와도 고르던 목소리·메모가 남게, 지우지 않고 숨긴다 */}
+      <div hidden={!muse}>
+        <MuseNarration {...props} />
+      </div>
     </section>
   );
 }

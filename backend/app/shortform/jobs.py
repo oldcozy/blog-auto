@@ -1251,7 +1251,7 @@ class VoiceStep(Step):
         except Exception as exc:  # 맞추지 못하면 올린 그대로 쓴다(목소리를 못 쓰게 되지는 않게)
             logger.warning(f"shortform voice pace skipped: {exc}", exc_info=not isinstance(exc, pace.PaceError),
                            extra={"stage": "shortform_voice"})
-            return VoiceFile(data.output, result.seconds, result.words, result.note)
+            return VoiceFile(data.output, result.seconds, result.words, result.note, pace={"failed": True})
         return VoiceFile(path, made.seconds, made.words, result.note, raw, made.info)
 
     @staticmethod
@@ -1329,6 +1329,8 @@ class VoiceStep(Step):
                 options.pop("warned_script", None)
             if not first:
                 options["heard_note"] = result.note  # 처리 때 알림(인식기 없음 등). 다시 맞출 때도 그대로 보인다
+        elif data.unpaced is not None:  # 꽂아 둔 목소리의 빠르기를 맞추지 못했다: 화면이 사실대로 말한다(다음 [영상 만들기]는 다시 해 본다)
+            options[pace.INFO] = {"failed": True}
         _set_voice_options(sf, dict(options))  # 새 원본(raw)까지 적은 뒤에 거른다. 아래에서 options를 더 고치므로 사본을 넣는다
         files_after_commit(session, stale=kept.unused(sf, stale), fresh=fresh)
         fit = voice.timing(sf.scenes, sf.voice_words, sf.voice_seconds)

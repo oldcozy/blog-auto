@@ -344,7 +344,7 @@ export type ShortformSound = {
 
 /** 목소리 빠르기 맞춘 결과(#147, 늘 보통 #153). 올린 목소리·뮤즈 목소리일 때만. 서버 app/shortform/pace.view */
 export type ShortformVoicePace = {
-  made: { speed: string; tempo?: number; rate?: number; raw_rate?: number; raw_seconds: number; limited?: "fast" | "slow"; note?: string } | null;
+  made: { speed: string; tempo?: number; rate?: number; raw_rate?: number; raw_seconds: number; limited?: "fast" | "slow"; note?: string; failed?: boolean } | null;
 };
 
 /** 완성본 검수(#147). 심한 어긋남은 스스로 한 바퀴만 고친다(#160). 서버 app/shortform/final_review·self_fix */
