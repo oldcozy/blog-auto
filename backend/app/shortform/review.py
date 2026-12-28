@@ -5,7 +5,7 @@
 빨강이 하나라도 있으면 잠금, 노랑은 사람이 하나씩 [직접 확인함](confirmed)을 눌러야, 색이 없는(검증 안 된) 사실도 잠금.
 
 API 연결은 화면 이슈(#6)가 한다(12-21 [메인]): edit_scene_text(대본 문장 고치기 → 코드 대조만 다시, 승인 ②·③ 풀기),
-confirm(노랑 [직접 확인함]). 둘 다 states.StateError(409)·ValueError(422)를 낸다. 커밋은 부르는 쪽이 한다.
+confirm(노랑 [직접 확인함]), remove_claim(빨강 사실 빼기). 모두 states.StateError(409)·ValueError(422)를 낸다. 커밋은 부르는 쪽이 한다.
 """
 
 from urllib.parse import urlsplit
@@ -40,7 +40,7 @@ def script_blockers(sf: models.Shortform) -> list[str]:
     yellow = sum(1 for c in items if c.get("color") == YELLOW and not c.get("confirmed"))
     unchecked = sum(1 for c in items if c.get("color") not in (GREEN, YELLOW, RED))
     if red:
-        reasons.append(f"빨강 사실이 {red}개 있어요. 문장을 고치거나 사실을 빼거나 다시 조사해 주세요")
+        reasons.append(f"빨강 사실이 {red}개 있어요. [이 사실 빼기]를 누르거나 다시 조사해 주세요")
     if yellow:
         reasons.append(f"노랑 사실 {yellow}개를 직접 확인해 주세요")
     if unchecked:
@@ -49,7 +49,7 @@ def script_blockers(sf: models.Shortform) -> list[str]:
     issue_red = sum(1 for i in issues if i.get("color") == RED)
     issue_yellow = sum(1 for i in issues if i.get("color") == YELLOW and not i.get("confirmed"))
     if issue_red:
-        reasons.append(f"대본에 사실 목록에 없는 숫자·이름이 {issue_red}곳 있어요. 문장을 고쳐 주세요")
+        reasons.append(f"대본에 근거 없는 곳(사실 목록에 없는 숫자·이름, 뺀 사실에 기댄 문장)이 {issue_red}곳 있어요. 문장을 고쳐 주세요")
     if issue_yellow:
         reasons.append(f"대본에서 확인할 곳 {issue_yellow}개를 직접 확인해 주세요")
     if jobs.wanted_gen_images(sf):
@@ -125,6 +125,30 @@ def choose_title(sf: models.Shortform, accept: bool) -> None:
     if accept:
         sf.title = str(story["new_title"])[:100]
     sf.research = {**sf.research, "story": {**story, "new_title": ""}}
+
+
+def remove_claim(sf: models.Shortform, claim_id: str) -> None:
+    """빨강 사실을 사실 목록에서 뺀다(대본 확인 단계에서만, AI 호출 없음). 장면에서 그 번호를 떼고, 그 사실에 기댔던 장면은
+    문장을 고칠 때까지 빨강으로 남긴다(factcheck.apply의 removed). 없는 번호는 ValueError, 빨강이 아니면 StateError."""
+    if sf.status != models.SF_SCRIPT_REVIEW:
+        raise states.StateError("대본 확인 단계에서만 사실을 뺄 수 있어요")
+    claim = next((c for c in claims(sf) if str(c.get("id")) == str(claim_id)), None)
+    if claim is None:
+        raise ValueError(f"'{claim_id}'을(를) 찾을 수 없어요")
+    if claim.get("color") != RED:
+        raise states.StateError("빨강 사실만 뺄 수 있어요")
+    seen = {str(item.get("text") or "") for item in (claim.get("model") or {}).get("scenes") or []}
+    removed, scenes = [], []
+    for scene in sf.scenes or []:
+        ids = [str(c) for c in scene.get("claim_ids") or []]
+        if str(claim_id) in ids or str(scene.get("text") or "") in seen:
+            removed.append({"id": str(claim_id), "text": str(claim.get("text") or ""), "scene_text": str(scene.get("text") or "")})
+        scenes.append({**scene, "claim_ids": [c for c in ids if c != str(claim_id)]})
+    research = dict(sf.research or {})
+    research["claims"] = [c for c in research.get("claims") or [] if c.get("id") != claim.get("id")]
+    research["removed"] = [*(research.get("removed") or []), *removed]
+    sf.research, sf.scenes = research, scenes
+    recheck(sf)
 
 
 def confirm(sf: models.Shortform, item_id: str, checked: bool = True, url: str = "") -> None:

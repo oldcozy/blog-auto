@@ -534,7 +534,7 @@ def strong_words(text: str) -> list[str]:
 class Issue:
     """장면 문제 하나(빨강은 승인 잠금, 노랑은 [직접 확인함])."""
     scene: int
-    kind: str  # number | name | strong | model
+    kind: str  # number | name | strong | model | removed
     text: str
     color: str
     message: str
@@ -782,7 +782,14 @@ def apply(research: dict, scenes: list[dict], verdicts: dict | None = None, topi
         for old in old_issues.values():
             if old.get("kind") == "model" and old.get("scene_text") == texts.get(int(old.get("scene") or 0)):
                 model_scene_issues.append(Issue(int(old["scene"]), "model", old["text"], YELLOW, old["message"]))
-    for number, issue in enumerate(comparison.issues + model_scene_issues, start=1):
+    # 뺀 사실(review.remove_claim)에 기댔던 문장은 고치기 전까지 빨강: 근거를 뺀 말이 그대로 나가지 않게
+    removed_issues = {}
+    for item in research.get("removed") or []:
+        for n, text in texts.items():
+            if isinstance(item, dict) and text == item.get("scene_text"):
+                removed_issues[n] = Issue(n, "removed", str(item.get("text") or "")[:200], RED,
+                                          f"장면 {n}은(는) 뺀 사실('{str(item.get('text') or '')[:80]}')에 기댄 문장이에요. 문장을 고쳐 주세요")
+    for number, issue in enumerate(comparison.issues + model_scene_issues + list(removed_issues.values()), start=1):
         key = issue.key()
         old = old_issues.get(key) or {}
         issues.append({
