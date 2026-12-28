@@ -345,7 +345,7 @@ export type ShortformVoicePace = {
   made: { speed: string; tempo?: number; rate?: number; raw_rate?: number; raw_seconds: number; limited?: "fast" | "slow"; note?: string } | null;
 };
 
-/** 완성본 검수(#147): 알리기만 한다. 서버 app/shortform/final_review */
+/** 완성본 검수(#147). 심한 어긋남은 스스로 한 바퀴만 고친다(#160). 서버 app/shortform/final_review·self_fix */
 export type ShortformFinalReview = {
   /** 영상은 먼저 보여 주고 검수는 뒤에서 하는 중(#145) */
   checking?: boolean;
@@ -353,8 +353,22 @@ export type ShortformFinalReview = {
   /** 글과 화면을 실제로 보았는가(false면 이번에는 못 봤다) */
   checked: boolean;
   /** 첫 3초: 첫 1초에 거의 안 바뀜(still), 넘기지 않을 까닭이 있는가(stay). 못 봤으면 null */
-  opening?: { still: boolean | null; stay: boolean | null; why: string };
+  opening?: { still: boolean | null; stay: boolean | null; why: string } | null;
+  /** 스스로 고치기: todo(고치는 중, 영상은 그대로) · making(영상 다시 만드는 중) · judge(예전 영상과 견주는 중) · done(끝) */
+  fix?: {
+    state: "todo" | "making" | "judge" | "done";
+    /** new: 고친 영상 · old: 예전 영상 그대로 · none: 고칠 수 없었음 */
+    result: "" | "new" | "old" | "none";
+    note: string;
+    why: string;
+    scenes: { n: number; how: "" | "picture" | "motion"; why: string }[];
+  };
 };
+
+/** 완성본을 보거나 고치는 중인가(사람 차례여도 화면을 새로 읽어야 한다) */
+export function finalReviewBusy(review: ShortformFinalReview | null | undefined): boolean {
+  return Boolean(review && (review.checking || (review.fix && review.fix.state !== "done")));
+}
 
 export type ShortformExamples = {
   items: { key: string; title: string; scenes: number; built_in: boolean; recorded_at: string; can_remove: boolean }[];

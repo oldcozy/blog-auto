@@ -44,9 +44,12 @@ def video_key(sf: models.Shortform) -> str:
 
 
 def keep(sf: models.Shortform, now_at: str = "") -> None:
-    """영상 확인을 떠나기 직전에 부른다(승인·상태를 바꾸기 전). now_at은 상태가 이미 다른데 떠난 곳은 영상 확인일 때(대본 다시 쓰기)."""
-    from app.shortform import motion, narration, rewrite
+    """영상 확인을 떠나기 직전에 부른다(승인·상태를 바꾸기 전). now_at은 상태가 이미 다른데 떠난 곳은 영상 확인일 때(대본 다시 쓰기).
+    AI가 고친 영상을 예전 것과 견주는 중이면(#160) 보고 있던 새 영상을 쓰는 것으로 끝내고 그것을 남긴다."""
+    from app.shortform import motion, narration, rewrite, self_fix
 
+    if sf.status == models.SF_FINAL_REVIEW and object_session(sf) is not None:
+        self_fix.accept(object_session(sf), sf)
     if not {sf.status, now_at} & set(rewrite.FINISHED) or not sf.video_path or not sf.scenes or kept.undo(sf):
         return
     options, session = sf.options or {}, object_session(sf)
@@ -127,8 +130,13 @@ def resume(session: Session, sf: models.Shortform) -> list[str]:
     return _restore(session, sf, {**kept.undo(sf), "research": sf.research or {}, "topic": rewrite.topic_of(sf)})
 
 
+def put_back(session: Session, sf: models.Shortform) -> list[str]:
+    """남겨 둔 모습으로(AI가 고친 영상이 나아지지 않았을 때, self_fix). 그사이 사람이 바꾼 것은 없다."""
+    return _restore(session, sf, kept.undo(sf))
+
+
 def _restore(session: Session, sf: models.Shortform, found: dict) -> list[str]:
-    from app.shortform import motion, rewrite
+    from app.shortform import motion, rewrite, self_fix
 
     stale = kept.voice_files(rewrite.voice_now(sf))
     wanted, paths = found["assets"], found.get("paths") or {}
@@ -139,6 +147,7 @@ def _restore(session: Session, sf: models.Shortform, found: dict) -> list[str]:
                 stale.append(asset.path)
                 asset.path = paths[key]
             asset.status = wanted[key]
+            stale.append(jobs.card_background(sf, asset))
             jobs.set_asset_meta(sf, asset.id, (found.get("meta") or {}).get(key))
         elif asset.status != models.SF_ASSET_REJECTED:
             asset.status = models.SF_ASSET_REJECTED
@@ -160,7 +169,13 @@ def _restore(session: Session, sf: models.Shortform, found: dict) -> list[str]:
     stale += motion.unmark(session, sf, found.get("motion") or {})
     states.restore(sf, models.SF_FINAL_REVIEW)
     sf.error = str(found.get("error") or "")
-    return kept.unused(sf, stale)
+    self_fix.stopped(sf)
+    return kept.unused(sf, [name for name in stale if name not in _backgrounds(sf)])
+
+
+def _backgrounds(sf: models.Shortform) -> set[str]:
+    """지금 붙은 글자 카드의 배경 그림(kept.unused는 그림 줄의 파일만 본다)."""
+    return {jobs.card_background(sf, asset) for asset in sf.assets if asset.status != models.SF_ASSET_REJECTED}
 
 
 def release(sf: models.Shortform) -> list[str]:

@@ -95,7 +95,45 @@ export function SoundCard({ sf, canEdit, busy, run }: StepProps) {
   );
 }
 
-/** 완성본 검수(#147): 첫 3초와 글·화면이 어긋난 장면(최대 3). 알리기만 하고 저절로 다시 만들지 않는다. */
+const FIX_DOING = {
+  todo: "글과 화면이 크게 어긋난 장면을 찾아 한 번 고쳐 보고 있어요. 지금 영상이 괜찮으면 그대로 승인해도 돼요.",
+  making: "어긋난 장면을 고쳐 영상을 다시 만들고 있어요. 예전 영상은 그대로 남아 있어요.",
+  judge: "고친 영상이에요. 예전 영상과 견줘 나빠졌으면 예전 것으로 돌아가요.",
+};
+
+/** 스스로 고치기(#160): 무엇을 왜 고쳤는지, 어느 영상을 쓰는지. */
+function SelfFix({ sf }: { sf: Shortform }) {
+  const fix = sf.final_review?.fix;
+  if (!fix) return null;
+  const doing = fix.state !== "done";
+  return (
+    <div className={doing || fix.result === "new" ? "notice" : "notice warn"} role="status">
+      <p>
+        {doing ? (
+          <>
+            <span className="badge generating">고치는 중</span> {FIX_DOING[fix.state as keyof typeof FIX_DOING]}
+          </>
+        ) : (
+          `${fix.note}.`
+        )}
+      </p>
+      {fix.result !== "none" && (
+        <ul>
+          {fix.scenes.map((scene) => (
+            <li key={scene.n}>
+              장면 {scene.n}
+              {scene.how && ` (${scene.how === "picture" ? "그림" : "움직임"} 다시)`}: {(fix.state === "judge" || fix.result === "new") && "고치기 전 "}
+              {scene.why}
+            </li>
+          ))}
+        </ul>
+      )}
+      {fix.why && <p className="muted small">견준 까닭: {fix.why}</p>}
+    </div>
+  );
+}
+
+/** 완성본 검수(#147): 첫 3초와 글·화면이 어긋난 장면(최대 3). 심한 것은 서버가 한 번 스스로 고치고, 나머지는 알리기만 한다. */
 export function FinalCheckCard({ sf, canEdit, busy, run, usage, go }: StepProps) {
   const review = sf.final_review;
   if (!review) return null;
@@ -110,6 +148,15 @@ export function FinalCheckCard({ sf, canEdit, busy, run, usage, go }: StepProps)
         <p className="card-sub" role="status">
           <span className="badge generating">보는 중</span> 글과 화면이 맞는지 보고 있어요. 기다리지 않고 승인해도 돼요.
         </p>
+        <SelfFix sf={sf} />
+      </section>
+    );
+  }
+  if (review.fix?.state === "making") {
+    return (
+      <section className="card" aria-labelledby="final-check-heading">
+        <h2 id="final-check-heading">AI가 본 완성본</h2>
+        <SelfFix sf={sf} />
       </section>
     );
   }
@@ -124,6 +171,7 @@ export function FinalCheckCard({ sf, canEdit, busy, run, usage, go }: StepProps)
   return (
     <section className="card" aria-labelledby="final-check-heading">
       <h2 id="final-check-heading">AI가 본 완성본</h2>
+      <SelfFix sf={sf} />
       {(first?.still || first?.stay === false) && (
         <p className="notice warn">
           첫 3초: {first.still ? "첫 1초 동안 화면이 거의 바뀌지 않아요." : ""} {first.stay === false ? first.why || "넘기지 않을 까닭이 약해요." : ""}

@@ -1330,8 +1330,9 @@ class VoiceStep(Step):
 
     def _to_render(self, session, sf) -> None:
         """장면 길이가 정해졌다: 영상 대기로 보내고, 켜져 있으면 움직임 걸음을 연다(같은 커밋, 이슈 #128)."""
-        from app.shortform import motion
+        from app.shortform import motion, self_fix
 
+        self_fix.drop(sf)
         self.done(sf, models.SF_RENDER_QUEUED)
         put_sound(sf, remix=None)
         motion.begin(session, sf)
@@ -1475,7 +1476,7 @@ class RenderStep(Step):
         return render_video(data)  # 완성본 검수는 영상을 저장해 보인 뒤에 따로 한다(final_review.process_next, #145)
 
     def save(self, session, sf, data, result):
-        from app.shortform import final_review, undo
+        from app.shortform import final_review, self_fix, undo
 
         old = sf.video_path
         sf.video_path, sf.video_seconds = result
@@ -1484,6 +1485,7 @@ class RenderStep(Step):
             put_sound(sf, remix=None, **sounds)
         remix = bool(getattr(data, "remix", ""))
         final_review.mark(sf, remix=remix)
+        judging = self_fix.rendered(sf, checking=final_review.waiting(sf))  # 검수가 고친 영상(#160): 예전 것과 견준 뒤에 놓는다
         if not remix:  # 어느 조각을 맞춘 것인지 함께 적는다: 예전 영상을 둔 채 조각을 바꾸면 그 기록은 새 조각의 것이 아니다(#145)
             fits = {str(n): {**fit.as_dict(), "path": data.visuals[n].path} for n, fit in getattr(data, "fits", {}).items()}
             options = {k: v for k, v in (sf.options or {}).items() if k != CLIP_FIT_KEY}
@@ -1502,11 +1504,11 @@ class RenderStep(Step):
 
         expired = muse.expire_shortform_voice(session, sf)
         # 새 영상이 저장되는 이때 예전 영상과 [돌아가기 취소]가 쥐고 있던 예전 그림·목소리를 놓는다(#145)
-        stale = [*undo.release(sf), *([old] if old != sf.video_path else [])]
+        stale = [*([] if judging else undo.release(sf)), *([old] if old != sf.video_path else [])]
         files_after_commit(session, stale=kept.unused(sf, stale), fresh=[sf.video_path],
                            then=(lambda: muse.remove_request_disk(expired)) if expired else None)
         if not getattr(data, "remix", ""):
-            motion.rendered(session, sf, list(getattr(result, "dropped", None) or []))
+            motion.rendered(session, sf, list(getattr(result, "dropped", None) or []), keep_old=judging)
         self.done(sf, models.SF_FINAL_REVIEW)
 
     def fail(self, session, sf, data, failure, message):
@@ -1518,7 +1520,12 @@ class RenderStep(Step):
             states.move(sf, models.SF_FINAL_REVIEW)
             sf.error = f"소리를 바꾸지 못해 예전 영상 그대로예요. {message}"
             return
+        from app.shortform import self_fix
+
         put_sound(sf, remix=None)
+        if self_fix.failed(session, sf):
+            logger.warning(f"fixed shortform video failed, keeping the old one: {message}", extra=_log(sf.id, "shortform_self_fix"))
+            return
         super().fail(session, sf, data, failure, message)
 
     def discard(self, data, result) -> None:

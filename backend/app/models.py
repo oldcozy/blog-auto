@@ -1232,6 +1232,9 @@ MOTION_RUNNING = (MOTION_PREVIEW_RUNNING, MOTION_FINAL_RUNNING)
 MOTION_ENDED = (MOTION_DONE, MOTION_FAILED, MOTION_OFF)
 MOTION_LEVEL_RECIPE = "recipe"  # Claude가 쓴 레시피 그대로
 MOTION_LEVEL_FRONT = "front"  # 뒤 그림(속)이 안 어울려 앞 그림만으로 다시 쓴 레시피
+MOTION_LEVEL_CORE = "core"  # 여러 번 고쳐도 어색해 핵심 움직임 하나만 남긴 레시피(이슈 #160)
+MOTION_LEVEL_REDRAW = "redraw"  # 그것도 안 돼 그림을 움직임에 맞게 새로 그리기를 기다림(status는 plan)
+MOTION_LEVEL_REDRAWN = "redrawn"  # 새로 그린 그림에 핵심 움직임 하나만 넣은 레시피
 MOTION_LEVEL_CAMERA = "camera"  # 효과 없이 입체감·카메라만
 
 
