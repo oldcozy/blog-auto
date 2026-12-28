@@ -143,7 +143,7 @@ function FactCard({ claim, sources, editable, busy, onConfirm, onRemove }: {
           <ConfirmButton
             label="이 사실 빼기"
             confirmLabel="빼기"
-            what="사실 목록에서 지워요. 이 사실에 기댄 문장은 고쳐야 승인할 수 있어요. 다시 조사하기 전에는 되살릴 수 없어요."
+            what="사실 목록에서 지워요. 이 사실에 기댄 문장은 고쳐야 승인할 수 있어요."
             disabled={busy}
             onConfirm={() => onRemove(claim.id)}
           />

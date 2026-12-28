@@ -5,6 +5,7 @@ import json
 import re
 import shutil
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -309,6 +310,16 @@ def test_card_background_can_be_redrawn(judge, drawn):
     root = Path(get_settings().upload_dir)
     assert jobs.card_background(sf, card).endswith("-bg-again.png") and (root / jobs.card_background(sf, card)).is_file()
     assert (root / card.path).is_file() and len(list(jobs.shortform_dir(sf_id).glob("*-bg*"))) == 1
+    with SessionLocal() as session:  # 또 고쳐 그려도 방금 만든 배경을 지우지 않는다(이슈 #152)
+        for _ in range(2):
+            sf = session.get(M.Shortform, sf_id)
+            card = jobs.live_assets(sf)[1]
+            old = jobs.card_background(sf, card)
+            data = SimpleNamespace(path=old, draw=SimpleNamespace(look="photo", style="", reveal=""))
+            picture_review._use(session, sf, card, data, providers.ImageResult(data=(root / old).read_bytes(), ext="png", provider="fake", model="fake", cost_usd=0))
+            session.commit()
+            new = jobs.card_background(sf, card)
+            assert new != old and (root / new).is_file() and not (root / old).exists()
 
 
 def test_warning_shows_on_the_scene(judge, drawn):

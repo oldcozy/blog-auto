@@ -336,7 +336,7 @@ def cancel(session: Session, sf: models.Shortform, user: models.User) -> None:
         raise HTTPException(403, "다른 사람 숏폼은 볼 수만 있어요")
     found = [item for item in active_requests(session, sf.id, lock=True) if muse_spec.is_narration(item.spec)]
     if not found:
-        raise HTTPException(409, "취소할 목소리 먼저 요청이 없어요")
+        raise HTTPException(409, "취소할 뮤즈 목소리 요청이 없어요")
     files = []
     for item in found:
         item.status = models.MUSE_CANCELLED
@@ -545,7 +545,7 @@ def place(sf: models.Shortform, item: models.MuseRequest, *, force: bool = False
     notes = (str(check.get("note") or ""), voice.length_note(seconds))
     sf.options = {**(sf.options or {}), "voice": {
         "mode": jobs.VOICE_UPLOAD, "name": f"뮤즈 목소리 · {check.get('voice_label') or ''}".rstrip(" ·"),
-        "muse_request_id": item.id, "script_key": jobs.script_key(sf.scenes),
+        "muse_request_id": item.id, "script_key": jobs.script_key(sf.scenes), jobs.VOICE_READ: jobs.read_texts(sf.scenes),
         "heard_note": str(check.get("note") or ""), "matched": fit.matched, "approx": fit.approx,
         "note": " ".join(n for n in notes if n), "warning": "", **paced}}
     if clear_error:
@@ -583,6 +583,7 @@ def _place_video_voice(sf: models.Shortform, item: models.MuseRequest) -> tuple[
     sf.voice_path, sf.voice_seconds, sf.voice_words = "", 0.0, None
     sf.options = {**(sf.options or {}), "voice": {
         "mode": jobs.VOICE_UPLOAD, "source": fresh, "muse_request_id": item.id, "script_key": jobs.script_key(sf.scenes),
+        jobs.VOICE_READ: jobs.read_texts(sf.scenes),
         "name": f"뮤즈 목소리 · {muse_spec.SHORTFORM_VOICES.get(voice_name, voice_name)}".rstrip(" ·"), **({"with_sound": True} if sounded else {})}}
     if clear_error:
         sf.error = ""

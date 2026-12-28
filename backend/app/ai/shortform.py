@@ -350,6 +350,14 @@ def _research_wish(wish: str) -> str:
 """ if wish else ""
 
 
+# 보는 사람은 한국 사람(이슈 #152: 하겐다즈 편의 "지금"이 일본 하겐다즈 가격 이야기로 나옴)
+KOREA_RESEARCH_RULE = """[보는 사람: 한국 사람]
+- 가격·제도·법·판매 방식·요즘 달라진 모습은 **한국 것**을 먼저 찾습니다(한국어로도 검색). 외국 본사·외국 시장 이야기를 한국 일처럼 올리지 않습니다.
+- 한국 것이 정말 없을 때만 외국 것을 올리고, text와 basis에 어느 나라인지 적습니다(예: "일본에서는 …", basis "일본 판매가, 2026년 기준")."""
+KOREA_SCRIPT_RULE = """- 보는 사람은 한국 사람입니다. 가격·제도·요즘 이야기는 한국 사실을 먼저 씁니다. 한국 사실이 없어 외국 사실을 쓰면 그 장면 글에
+  어느 나라인지 밝힙니다("일본에서는 …"). 나라를 밝히지 않으면 보는 사람은 한국 이야기로 듣습니다."""
+
+
 def build_research_prompt(topic: str, title: str, angle: str, wish: str = "") -> str:
     return f"""1분 안쪽 세로 해설 영상의 대본 재료가 될 **출처 있는 사실 목록**을 웹 검색으로 만들어 주세요. 대본은 쓰지 않습니다.
 
@@ -357,6 +365,8 @@ def build_research_prompt(topic: str, title: str, angle: str, wish: str = "") ->
 [제목] {_text(title, 100)}
 [유형] {ANGLE_LABELS.get(angle, angle or '~한 이유')}
 {_research_wish(wish)}
+{KOREA_RESEARCH_RULE}
+
 [할 일]
 1. 먼저 제목을 읽은 사람이 알고 싶어 하는 질문 하나를 정하고, 이야기 한 편이 될 사실을 8~14개 찾습니다. 아래를 꼭 하나씩 찾아봅니다.
    - **질문에 바로 답하는 사실**: "왜 비싼가"라면 값이 비싼 까닭을 직접 말하는 자료(원료값·만드는 값·파는 방식). 옆길 사실(맛이 진한 까닭)로
@@ -520,6 +530,7 @@ def build_script_prompt(topic: str, title: str, angle: str, research_data: dict,
 - 사실보다 센 말("최초·유일·세계에서 가장·무조건")을 쓰지 않습니다. 사실 목록이 그렇게 말할 때만, 그 기준과 같이 씁니다.
 - "~라고 알려져 있다"인 사실은 그 말투 그대로, "~수 있다"인 사실은 단정하지 않습니다. 사실 목록에 없는 이야기나 원인·결과를 지어내지
   않습니다(모르면 말하지 않습니다).
+{KOREA_SCRIPT_RULE}
 
 {story_rules}
 
@@ -1033,7 +1044,8 @@ def write_story(topic: str, title: str, research_data: dict, scenes_target: int,
 
     def look(one: tuple["Script", dict]) -> list[dict] | None:
         # 나열형 제목을 좁혔으면(new_title) 그 제목으로 본다
-        return review_story(topic, one[1]["new_title"] or title, research_data, one[0], stories.wish_of(options), ask)
+        return review_story(topic, one[1]["new_title"] or title, research_data, one[0], stories.wish_of(options), ask,
+                            hooks=None if fixed else one[1]["hooks"])
 
     def again(items: list[dict]) -> tuple["Script", dict] | None:
         answer = next(data for scenes, data in drafts if scenes is made[0])
@@ -1042,21 +1054,24 @@ def write_story(topic: str, title: str, research_data: dict, scenes_target: int,
         second = _ask_twice(prompt + note, lambda data: build(reviews.put_back(answer, data, touch, len(made[0]))), ask, what="다시 쓴 대본",
                             show_first=True)
         words = json.dumps(second[0], ensure_ascii=False)
+        if reviews.jumbled(made[0], second[0], touch):
+            return None
         return None if examples.on("script") and examples.leaked(topic, words, title, json.dumps(research_data or {}, ensure_ascii=False),
                                                                   owner=owner) else second
 
     return _reviewed(made, look, again, facts, lambda: _clock() - started > REWRITE_UNTIL)
 
 
-def review_story(topic: str, title: str, research_data: dict, scenes: list[dict], wish: str = "", ask=None) -> list[dict] | None:
+def review_story(topic: str, title: str, research_data: dict, scenes: list[dict], wish: str = "", ask=None,
+                 hooks: list[str] | None = None) -> list[dict] | None:
     """제목에 답했는지 같은 것을 Claude에게 따로 묻는다(이슈 #159, app/ai/story_review.py). 지적 목록, 검토하지 못했으면 None."""
     def finish(data: dict) -> list[dict]:
-        items = reviews.finish(data, scenes)
+        items = reviews.finish(data, scenes, hooks)
         if items is None:
             raise ShapeError("answers_title·problems가 없음")
         return items
 
-    prompt = reviews.build_prompt(_text(topic, 200), _text(title, 100), fact_lines(research_data), scenes, wish)
+    prompt = reviews.build_prompt(_text(topic, 200), _text(title, 100), fact_lines(research_data), scenes, wish, hooks)
     return _never_fails(lambda: _ask_twice(prompt, finish, ask, what="대본 검토"), "review")
 
 

@@ -906,7 +906,7 @@ class ExplainStyle(StoryStyle):
         if job.scene.video:
             return source_filter(job, frames, ("1", "0", "0"))
         if is_card(job.scene.photo, job.workdir):
-            return (f"[0:v]loop=loop={frames - 1}:size=1:start=0,setpts=N/{FPS}/TB,"
+            return (f"[0:v]loop=loop={frames - 1}:size=1:start=0,settb=1/{FPS},setpts=N/{FPS}/TB,"
                     f"scale={WIDTH}:{HEIGHT}:flags=bicubic,setsar=1,format=yuv420p[p]")
         if camera is not None:
             return camera.source()

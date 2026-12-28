@@ -1118,6 +1118,23 @@ def voice_error(sf: models.Shortform) -> bool:
     return error.startswith(VoiceStep.what) or (bool(warning) and error == warning)
 
 
+VOICE_READ = "read"  # options["voice"]: 목소리를 받은(올린) 때의 장면 글 {장면 번호: 글}. 그 뒤 바뀐 장면을 알려 준다(#152)
+
+
+def read_texts(scenes: list[dict] | None) -> dict[str, str]:
+    """장면마다 읽는 말(강조·끊는 표시·띄어쓰기·문장 부호는 세지 않는다)."""
+    return {str(scene.get("n") or index): factcheck.norm(clip_scenes.plain_text(str(scene.get("text") or "")))
+            for index, scene in enumerate(scenes or [], start=1)}
+
+
+def changed_since_voice(sf: models.Shortform) -> list[int]:
+    """목소리를 받은 뒤 문장이 바뀐(새로 생긴) 장면 번호. 목소리가 없거나 AI 음성이거나 받은 때의 글을 모르면 빈 목록."""
+    read = voice_options(sf).get(VOICE_READ)
+    if not read or not (sf.voice_path or pending_voice(sf)) or voice_mode(sf) == VOICE_AI:
+        return []
+    return [int(n) for n, text in read_texts(sf.scenes).items() if read.get(n) != text]
+
+
 def pending_voice(sf: models.Shortform) -> str:
     """올렸지만 아직 처리하지 않은 목소리 원본(업로드 폴더 기준). 없으면 빈 값."""
     return str(voice_options(sf).get("source") or "")
@@ -1234,7 +1251,7 @@ class VoiceStep(Step):
         except Exception as exc:  # 맞추지 못하면 올린 그대로 쓴다(목소리를 못 쓰게 되지는 않게)
             logger.warning(f"shortform voice pace skipped: {exc}", exc_info=not isinstance(exc, pace.PaceError),
                            extra={"stage": "shortform_voice"})
-            return VoiceFile(data.output, result.seconds, result.words, result.note)
+            return VoiceFile(data.output, result.seconds, result.words, result.note, pace={"failed": True})
         return VoiceFile(path, made.seconds, made.words, result.note, raw, made.info)
 
     @staticmethod
@@ -1283,6 +1300,7 @@ class VoiceStep(Step):
             options.pop("muse_request_id", None)  # 이제 뮤즈 목소리가 아니다(늦은 뮤즈 결과가 덮어쓰지 않게, #122)
             options.pop("script_key", None)
             options.pop("with_sound", None)
+            options.pop(VOICE_READ, None)
             sf.voice_path = _relative(path)
             sf.voice_seconds = result.seconds
             sf.voice_words = None  # AI 음성은 대본 그대로라 글자 비율로 나눈다(인식은 2단계)
@@ -1311,6 +1329,8 @@ class VoiceStep(Step):
                 options.pop("warned_script", None)
             if not first:
                 options["heard_note"] = result.note  # 처리 때 알림(인식기 없음 등). 다시 맞출 때도 그대로 보인다
+        elif data.unpaced is not None:  # 꽂아 둔 목소리의 빠르기를 맞추지 못했다: 화면이 사실대로 말한다(다음 [영상 만들기]는 다시 해 본다)
+            options[pace.INFO] = {"failed": True}
         _set_voice_options(sf, dict(options))  # 새 원본(raw)까지 적은 뒤에 거른다. 아래에서 options를 더 고치므로 사본을 넣는다
         files_after_commit(session, stale=kept.unused(sf, stale), fresh=fresh)
         fit = voice.timing(sf.scenes, sf.voice_words, sf.voice_seconds)
