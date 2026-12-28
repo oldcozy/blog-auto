@@ -336,7 +336,7 @@ def cancel(session: Session, sf: models.Shortform, user: models.User) -> None:
         raise HTTPException(403, "다른 사람 숏폼은 볼 수만 있어요")
     found = [item for item in active_requests(session, sf.id, lock=True) if muse_spec.is_narration(item.spec)]
     if not found:
-        raise HTTPException(409, "취소할 목소리 먼저 요청이 없어요")
+        raise HTTPException(409, "취소할 뮤즈 목소리 요청이 없어요")
     files = []
     for item in found:
         item.status = models.MUSE_CANCELLED
