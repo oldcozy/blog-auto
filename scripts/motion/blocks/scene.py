@@ -1,0 +1,521 @@
+"""블록 장면 설명 v1의 형식과 검사기. 표준 라이브러리만 쓴다(2단계에서 백엔드가 똑같은 파일을 쓸 수 있게).
+
+    clean = normalize(scene)                  # 틀리면 SceneError(.problems: 고칠 점 목록, Claude에게 그대로 돌려줄 수 있다)
+    clean, problems, warnings = check(scene)
+    scene_hash(clean)                         # 같은 설명·초면 다시 그리지 않아도 된다
+    describe()                                # Claude 지시문에 넣을 설명(이 파일의 표에서 만들어 어긋나지 않는다)
+
+사람이 말하듯 적는다: 누가(who) 무엇을(do) 어디로(to)·무엇을(what) 언제(start~end). 시각은 장면 길이의 비율 0~1.
+거리·걸음 수·관절·카메라 거리는 적지 않는다. 엔진이 셈한다(play.py·shots.py).
+"""
+
+import difflib
+import hashlib
+import json
+import math
+import re
+
+VERSION = 1
+BLOCKS = "1"  # 블록 엔진 번호. 프로그램이 앱에 알리고, 그림이 눈에 띄게 달라지면 올린다(해시에 들어간다)
+SECONDS = (0.3, 20.0)
+MAX_THINGS, MAX_CAST, MAX_ACTS, MAX_SHOTS, MAX_PARTS = 24, 5, 40, 4, 60
+
+COLORS = ("white", "cream", "beige", "sand", "brown", "dark brown", "black", "gray", "light gray", "dark gray", "silver", "gold", "red", "orange", "yellow",
+          "green", "dark green", "mint", "teal", "sky", "blue", "navy", "purple", "lavender", "pink", "coral")
+SETS = {"room": "거실(나무 바닥, 벽, 창)", "yard": "마당(잔디, 울타리, 나무)", "street": "길거리(찻길, 보도, 건물)", "field": "들판(풀밭, 언덕, 나무)",
+        "shop": "가게(타일 바닥, 진열장)", "studio": "배경 없는 한 색 바탕(물건·원리를 보일 때)"}
+TIMES = {"day": "낮", "evening": "저녁(노을)", "night": "밤"}
+TONES = {"warm": "따뜻하게", "clear": "맑게", "cool": "서늘하게", "pink": "분홍빛"}
+SPOTS = ("center", "left", "right", "front", "back", "front left", "front right", "back left", "back right")
+SIDES = ("front", "back", "left", "right")
+FILLS = ("none", "kibble", "water", "milk", "rice", "soup", "coffee")
+
+# 물건: 설명, 기본 빛깔(color·accent), 특징. on=위에 놓을 수 있음, seat=앉을 수 있음, in=안에 담음, small=물거나 들 수 있음, wall=벽에 붙음
+THINGS = {
+    "sofa": ("소파", "teal", "cream", "on seat"), "chair": ("의자", "brown", "cream", "on seat"), "bench": ("긴 의자", "brown", "dark gray", "on seat"),
+    "bed": ("침대", "sky", "white", "on seat"), "table": ("탁자", "brown", "brown", "on"), "low_table": ("낮은 탁자", "sand", "brown", "on"),
+    "counter": ("계산대·조리대", "cream", "brown", "on"), "shelf": ("선반장", "brown", "cream", "on"), "fridge": ("냉장고", "mint", "silver", ""),
+    "lamp": ("키 큰 전등", "cream", "brown", ""), "tv": ("텔레비전", "dark gray", "brown", ""), "plant": ("화분", "coral", "green", ""),
+    "rug": ("깔개", "yellow", "coral", "flat"), "cushion": ("방석·쿠션", "coral", "yellow", "flat"), "pet_bed": ("반려동물 침대", "lavender", "cream", "flat"),
+    "door": ("문", "brown", "gold", "wall"), "window": ("창", "white", "sky", "wall"), "picture": ("액자", "brown", "sky", "wall"),
+    "bowl": ("밥그릇·그릇", "silver", "silver", "in small"), "plate": ("접시", "white", "sky", "on small"), "cup": ("컵", "coral", "coral", "in small"),
+    "pot": ("냄비", "red", "dark gray", "in small"), "bottle": ("병", "green", "white", "small"), "can": ("깡통", "red", "silver", "small"),
+    "box": ("상자", "sand", "beige", "on in small"), "bag": ("봉지·자루", "coral", "cream", "small"), "basket": ("바구니", "sand", "brown", "in small"),
+    "gift": ("선물 상자", "red", "yellow", "small"), "kibble": ("사료 한 입", "brown", "brown", "small"), "bone": ("뼈다귀", "cream", "cream", "small"),
+    "bread": ("빵", "sand", "beige", "small"), "apple": ("사과", "red", "green", "small"), "fish": ("생선", "sky", "blue", "small"), "cake": ("케이크", "cream", "pink", "small"),
+    "ball": ("공", "red", "white", "small"), "book": ("책", "blue", "white", "small"), "phone": ("휴대폰", "dark gray", "sky", "small"),
+    "letter": ("편지·종이", "white", "red", "small"), "coin": ("동전", "gold", "gold", "small"), "clock": ("시계", "white", "red", "small"),
+    "tree": ("나무", "green", "brown", ""), "pine": ("뾰족한 나무", "dark green", "brown", ""), "bush": ("덤불", "green", "green", ""), "flower": ("꽃", "pink", "yellow", ""),
+    "rock": ("돌", "gray", "gray", "on"), "fence": ("울타리", "white", "white", ""), "house": ("집", "cream", "coral", ""), "dog_house": ("개집", "coral", "cream", ""),
+    "car": ("차", "blue", "light gray", ""), "street_lamp": ("가로등", "dark gray", "yellow", ""), "sign": ("세운 간판(글자 없음)", "yellow", "brown", ""),
+    "mailbox": ("우체통", "red", "dark gray", ""), "build": ("목록에 없는 것을 parts로 직접 지음", "sand", "sand", "on small")}
+ALIASES = {"food_bowl": "bowl", "pet_bowl": "bowl", "dish": "plate", "mug": "cup", "couch": "sofa", "carpet": "rug", "pillow": "cushion", "desk": "table", "food": "kibble",
+           "coffee_table": "low_table", "stone": "rock", "vase": "plant", "jar": "bottle", "streetlight": "street_lamp"}
+SHAPES = {"box": "둥근 상자", "ball": "공·타원", "rod": "기둥(top으로 위쪽 굵기 비율, 0이면 고깔)", "tub": "위가 열린 그릇(top으로 위쪽 굵기 비율)"}
+FINISHES = ("matte", "wood", "metal", "fur", "glow")
+
+BEASTS, PEOPLE = ("dog", "cat"), ("adult", "child")
+CAST = {"dog": "강아지", "cat": "고양이", "adult": "어른", "child": "아이"}
+CAST_ALIASES = {"puppy": "dog", "kitten": "cat", "person": "adult", "man": "adult", "woman": "adult", "mom": "adult", "dad": "adult", "kid": "child", "boy": "child", "girl": "child"}
+LOOKS = {  # 생김새: 이름 → (기본값, 고를 수 있는 것, 설명). 고를 것이 "color"면 빛깔, None이면 참거짓
+    "beast": {"color": ("orange", "color", "털"), "belly": ("cream", "color", "배·주둥이"), "socks": ("cream", "color", "발"),
+              "ears": ("", ("floppy", "pointed"), "귀 처짐·쫑긋"), "pattern": ("none", ("none", "patch", "stripes"), "얼룩·줄무늬"), "collar": ("", "color", "목걸이(인식표가 달림)")},
+    "person": {"top": ("yellow", "color", "윗옷"), "bottom": ("blue", "color", "바지"), "shoes": ("white", "color", "신"), "skin": ("#f1c7a0", "color", "살갗"),
+               "hair": ("short", ("short", "long", "bun", "tails", "cap", "none"), "머리 모양"), "hair_color": ("dark brown", "color", "머리색"), "cap": ("red", "color", "모자(hair가 cap일 때)"),
+               "apron": ("", "color", "앞치마"), "sleeves": ("long", ("long", "short"), "소매"), "glasses": (False, None, "안경")}}
+POSES = {"stand": "서기", "sit": "앉기", "lie": "엎드리기·눕기", "sleep": "잠자기"}
+
+# 행동: who(b=네 발, p=사람), 꼭 있어야 하는 것(need), 써도 되는 것(may), 몸을 다 쓰는 일인가(body: 앞의 일이 끝나야 시작), 끝을 안 적으면 걸리는 초
+ACTS = {
+    "walk": ("걸어감. 너무 멀면 저절로 뛴다", "bp", ("to",), ("via", "face"), True, None), "run": ("뛰어감", "bp", ("to",), ("via", "face"), True, None),
+    "turn": ("제자리에서 to 쪽으로 몸을 돌림", "bp", ("to",), (), True, 0.7), "stand": ("일어섬·멈춰 섬", "bp", (), (), True, 0.7),
+    "sit": ("앉음. on이 있으면 그 위에(바로 앞까지 먼저 walk)", "bp", (), ("on",), True, 0.8), "lie": ("엎드림(사람은 누움). on도 됨", "bp", (), ("on",), True, 1.0),
+    "sleep": ("엎드려 눈을 감고 잠", "bp", (), ("on",), True, 1.2),
+    "eat": ("그릇의 것이나 손·입에 든 것을 먹음", "bp", ("what",), (), True, None), "grab": ("동물은 입으로 물고 사람은 손으로 듦. 그 뒤로 계속 들고 다님", "bp", ("what",), (), True, 0.9),
+    "drop": ("든 것을 내려놓음. to가 없으면 바로 앞 바닥", "bp", (), ("what", "to"), True, 0.8), "give": ("든 것을 to에게 건넴", "bp", ("to",), ("what",), True, 1.2),
+    "reach": ("to 쪽으로 손(앞발)을 뻗음", "bp", ("to",), (), False, None), "pet": ("to를 쓰다듬음", "p", ("to",), (), False, None),
+    "wave": ("손을 흔듦", "p", (), (), False, None), "look": ("to를 바라봄. 다음 look까지 이어짐", "bp", ("to",), (), False, None),
+    "tilt": ("고개를 갸웃", "bp", (), (), False, None), "nod": ("고개를 끄덕임", "bp", (), (), False, None), "shake": ("고개를 저음", "bp", (), (), False, None),
+    "talk": ("입을 움직여 말함(짖음)", "bp", (), (), False, None), "wag": ("꼬리를 흔듦", "b", (), (), False, None),
+    "surprise": ("깜짝 놀람: 눈이 커지고 움찔", "bp", (), ("to",), False, 1.2), "joy": ("기뻐함: 웃는 눈, 들썩임", "bp", (), (), False, None),
+    "wary": ("눈치를 봄: 몸을 낮추고 귀를 눕힘", "bp", (), (), False, None)}
+ACT_ALIASES = {"stop": "stand", "pick": "grab", "pick_up": "grab", "bite": "grab", "hold": "grab", "lift": "grab", "put": "drop", "put_down": "drop", "go": "walk", "look_at": "look",
+               "happy": "joy", "drink": "eat", "hand": "give", "bark": "talk"}
+SIZES = {"all": "모두 보이게", "full": "온몸", "knee": "무릎 위", "face": "얼굴", "detail": "물건·손·입 아주 가까이"}
+FROMS = ("auto", "front", "front left", "front right", "left", "right")
+HEIGHTS = {"low": "바닥 가까이", "eye": "눈높이", "high": "조금 위", "top": "거의 위에서"}
+MOVES = {"still": "멈춤", "follow": "따라감", "in": "다가감", "out": "물러남", "orbit": "옆으로 돎"}
+NAME = re.compile(r"[a-z][a-z0-9_]{0,23}")
+
+
+class SceneError(ValueError):
+    def __init__(self, problems):
+        self.problems = list(problems)
+        super().__init__(" / ".join(self.problems))
+
+
+def _num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def looks_of(kind):
+    return LOOKS["beast" if kind in BEASTS else "person"]
+
+
+def features(thing):
+    return THINGS[thing["kind"]][3].split()
+
+
+class _Check:
+    def __init__(self):
+        self.problems, self.warnings, self.ids, self.kinds = [], [], {}, {}
+
+    def bad(self, where, text):
+        self.problems.append(f"{where}: {text}")
+
+    def note(self, where, text):
+        self.warnings.append(f"{where}: {text}")
+
+    def pick(self, where, value, options, default=None, aliases=None):
+        """목록에서 하나. 비슷한 이름이 있으면 알려 준다."""
+        if value is None and default is not None:
+            return default
+        text = value.strip().lower() if isinstance(value, str) else value
+        text = (aliases or {}).get(text, text) if isinstance(text, str) else text
+        if isinstance(text, str) and text in options:
+            return text
+        near = difflib.get_close_matches(str(text), [str(o) for o in options], 1, .6)
+        self.bad(where, f"'{str(value)[:30]}'은(는) 없어요." + (f" '{near[0]}'인가요?" if near else "") + f" 쓸 수 있는 것: {', '.join(str(o) for o in options)}")
+        return default if default is not None else next(iter(options))
+
+    def number(self, where, value, lo, hi, default):
+        if value is None:
+            return default
+        if not _num(value):
+            self.bad(where, f"숫자여야 해요({lo}~{hi})")
+            return default
+        if not lo <= value <= hi:
+            self.note(where, f"{value} → {min(max(value, lo), hi)}(범위 {lo}~{hi})")
+        return round(min(max(float(value), lo), hi), 4)
+
+    def color(self, where, value, default):
+        if value is None or value == "":
+            return default
+        text = str(value).strip().lower().replace("grey", "gray")
+        if text in COLORS or re.fullmatch(r"#[0-9a-f]{6}", text):
+            return text
+        near = difflib.get_close_matches(text, COLORS, 1, .6)
+        self.bad(where, f"모르는 빛깔 '{text[:20]}'." + (f" '{near[0]}'인가요?" if near else "") + ' "#rrggbb"나 이름으로 적어 주세요: ' + ", ".join(COLORS))
+        return default
+
+    def extra(self, where, value, known):
+        more = sorted(str(k)[:20] for k in value if k not in known)
+        if more:
+            self.note(where, f"모르는 값은 쓰지 않아요({', '.join(more)})")
+
+    def rows(self, where, value, most):
+        if value is None:
+            return []
+        if isinstance(value, dict):
+            value = [value]
+        if not isinstance(value, list):
+            self.bad(where, "목록이어야 해요")
+            return []
+        if len(value) > most:
+            self.bad(where, f"{len(value)}개예요. {most}개까지예요")
+        out = []
+        for i, row in enumerate(value[:most]):
+            if isinstance(row, dict):
+                out.append((f"{where}[{i}]", row))
+            else:
+                self.bad(f"{where}[{i}]", "{...} 꼴이어야 해요")
+        return out
+
+    def ref(self, where, value, me=None, want=None, text=""):
+        """이름 하나. want: 물건·인물이 갖춰야 할 특징."""
+        if not isinstance(value, str) or value not in self.ids:
+            near = difflib.get_close_matches(str(value), list(self.ids), 1, .5)
+            self.bad(where, f"'{str(value)[:24]}'라는 이름이 things·cast에 없어요." + (f" '{near[0]}'인가요?" if near else f" 있는 이름: {', '.join(self.ids) or '없음'}"))
+            return None
+        if value == me:
+            self.bad(where, "자기 자신은 쓸 수 없어요")
+            return None
+        if want and want not in self.ids[value].split():
+            good = [name for name, has in self.ids.items() if want in has.split()]
+            self.bad(where, f"'{value}'{text}" + (f" 되는 것: {', '.join(good)}" if good else ""))
+            return None
+        return value
+
+    def place(self, where, value, me=None, words=SPOTS):
+        """자리: 이름난 칸 · [x, z] · {"by"} · {"on"} · {"in"} · 이름만 적으면 그것의 곁."""
+        if isinstance(value, str):
+            text = value.strip().lower().replace("_", " ").replace("-", " ")
+            text = {"left back": "back left", "right back": "back right", "left front": "front left", "right front": "front right", "middle": "center"}.get(text, text)
+            if text in words:
+                return text
+            if value in self.ids:
+                return {"by": value} if self.ref(where, value, me) else None
+            self.bad(where, f"모르는 자리 '{value[:30]}'. {', '.join(words)}, things·cast의 이름, " + '{"by":이름,"side":"left"}, {"on":이름}, {"in":이름}, [x,z] 가운데 하나로 적어 주세요')
+            return None
+        if isinstance(value, (list, tuple)):
+            if len(value) == 2 and all(_num(v) for v in value):
+                return [self.number(where, v, -6, 6, 0.0) for v in value]
+            self.bad(where, "[x, z] 두 숫자여야 해요(m. x는 오른쪽, z는 화면 앞쪽이 더하기)")
+            return None
+        if isinstance(value, dict):
+            keys = [k for k in ("by", "on", "in") if k in value]
+            if len(keys) == 1:
+                key = keys[0]
+                name = self.ref(f"{where}.{key}", value[key], me, {"by": None, "on": "on|flat", "in": "in"}[key] if key != "on" else None)
+                if name and key == "on" and not {"on", "flat"} & set(self.ids[name].split()):
+                    self.bad(f"{where}.on", f"'{name}' 위에는 올릴 수 없어요")
+                    name = None
+                if name and key == "in" and "in" not in self.ids[name].split():
+                    name = None
+                if not name:
+                    return None
+                out = {key: name}
+                if value.get("side") is not None:
+                    out["side"] = self.pick(f"{where}.side", value["side"], SIDES)
+                if key == "by" and value.get("gap") is not None:
+                    out["gap"] = self.number(f"{where}.gap", value["gap"], 0, 3, 0.1)
+                self.extra(where, value, (key, "side", "gap"))
+                return out
+        self.bad(where, '자리를 "back left" · 이름 · {"by":이름} · {"on":이름} · {"in":이름} · [x,z] 가운데 하나로 적어 주세요')
+        return None
+
+    def face(self, where, value, me):
+        """바라보는 쪽: 화면의 앞뒤왼오 또는 이름."""
+        if value is None:
+            return None
+        if value in SIDES:
+            return value
+        return self.ref(where, value, me)
+
+    def name(self, where, value, kind):
+        text = value if value is not None else kind
+        if not isinstance(text, str) or not NAME.fullmatch(text) or text in SPOTS or text in SIDES:
+            self.bad(f"{where}.id", "영어 소문자·숫자·_로 된 이름이어야 해요(예: bowl, dog2). left·front 같은 자리 이름은 쓸 수 없어요")
+            text = f"{kind}{len(self.ids)}"
+        if text in self.ids:
+            self.bad(f"{where}.id", f"'{text}'가 두 번 나와요. 다르게 이름 지어 주세요")
+        return text
+
+    # ---- 부분마다
+    def setting(self, value):
+        if value is None:
+            value = {}
+        if isinstance(value, str):
+            value = {"kind": value}
+        if not isinstance(value, dict):
+            self.bad("set", '{"kind":"room", ...} 꼴이어야 해요')
+            value = {}
+        self.extra("set", value, ("kind", "time", "tone", "wall", "floor", "decor"))
+        decor = value.get("decor", True)
+        if not isinstance(decor, bool):
+            self.bad("set.decor", "true나 false여야 해요")
+        return {"kind": self.pick("set.kind", value.get("kind"), SETS, "room", {"none": "studio", "living_room": "room", "house": "room", "garden": "yard", "road": "street", "store": "shop"}),
+                "time": self.pick("set.time", value.get("time"), TIMES, "day", {"sunset": "evening", "morning": "day"}), "tone": self.pick("set.tone", value.get("tone"), TONES, "warm"),
+                "wall": self.color("set.wall", value.get("wall"), ""), "floor": self.color("set.floor", value.get("floor"), ""), "decor": decor is not False}
+
+    def thing(self, where, row, name):
+        kind = self.kinds[name]
+        _, color, accent, has = THINGS[kind]
+        out = {"id": name, "kind": kind, "at": self.place(f"{where}.at", row.get("at", "center"), name) or "center", "face": self.face(f"{where}.face", row.get("face"), name),
+               "size": self.number(f"{where}.size", row.get("size"), .3, 3, 1.0), "color": self.color(f"{where}.color", row.get("color"), color),
+               "accent": self.color(f"{where}.accent", row.get("accent"), accent)}
+        known = ("id", "kind", "at", "face", "size", "color", "accent")
+        if "in" in has.split():
+            known += ("fill",)
+            out["fill"] = self.pick(f"{where}.fill", row.get("fill"), FILLS, "none", {"food": "kibble", "empty": "none"})
+        if kind == "door":
+            known += ("open",)
+            out["open"] = self.number(f"{where}.open", row.get("open"), 0, 1, 0.0)
+        if kind == "build":
+            known += ("parts",)
+            out["parts"] = self.parts(f"{where}.parts", row.get("parts"))
+        self.extra(where, row, known)
+        return out
+
+    def parts(self, where, value):
+        out = []
+        rows = self.rows(where, value, MAX_PARTS)
+        if not rows:
+            self.bad(where, 'build에는 조각이 하나는 있어야 해요. 예: [{"shape":"box","size":[0.4,0.1,0.3],"at":[0,0.05,0],"color":"red"}]')
+        for at, row in rows:
+            self.extra(at, row, ("shape", "size", "at", "color", "round", "turn", "top", "finish"))
+            three = {}
+            for key, lo, hi, default in (("size", .005, 6, None), ("at", -6, 6, [0, 0, 0]), ("turn", -180, 180, [0, 0, 0])):
+                v = row.get(key, default)
+                if not (isinstance(v, (list, tuple)) and len(v) == 3 and all(_num(n) for n in v)):
+                    self.bad(f"{at}.{key}", {"size": "[너비(좌우), 높이, 깊이(앞뒤)] m", "at": "[오른쪽, 높이, 앞] m(조각 가운데)", "turn": "[x, y, z] 도"}[key] + " 세 숫자여야 해요")
+                    v = default or [.1, .1, .1]
+                three[key] = [self.number(f"{at}.{key}", n, lo, hi, 0) for n in v]
+            out.append({"shape": self.pick(f"{at}.shape", row.get("shape"), SHAPES, "box"), **three, "color": self.color(f"{at}.color", row.get("color"), "sand"),
+                        "round": self.number(f"{at}.round", row.get("round"), 0, 1, .3), "top": self.number(f"{at}.top", row.get("top"), 0, 3, 1.0),
+                        "finish": self.pick(f"{at}.finish", row.get("finish"), FINISHES, "matte")})
+        return out
+
+    def actor(self, where, row, name):
+        kind = self.kinds[name]
+        looks = looks_of(kind)
+        out = {"id": name, "kind": kind, "at": self.place(f"{where}.at", row.get("at", "center"), name) or "center", "face": self.face(f"{where}.face", row.get("face"), name),
+               "pose": self.pick(f"{where}.pose", row.get("pose"), POSES, "stand"), "size": self.number(f"{where}.size", row.get("size"), .5, 1.6, 1.0)}
+        for key, (default, options, _) in looks.items():
+            value = row.get(key)
+            if options == "color":
+                out[key] = self.color(f"{where}.{key}", value, default if key != "socks" else out["belly"])
+            elif options is None:
+                out[key] = bool(value) if value is not None else default
+            else:
+                out[key] = self.pick(f"{where}.{key}", value, options, default or ("floppy" if kind == "dog" else "pointed"))
+        self.extra(where, row, ("id", "kind", "at", "face", "pose", "size", *looks))
+        return out
+
+    def act(self, where, row, cast):
+        who = self.ref(f"{where}.who", row.get("who"))
+        if who and who not in cast:
+            self.bad(f"{where}.who", f"'{who}'는 물건이에요. cast의 인물만 움직일 수 있어요")
+            who = None
+        do = self.pick(f"{where}.do", row.get("do"), ACTS, None, ACT_ALIASES)
+        text, able, need, may, _, _ = ACTS[do]
+        if not who or str(row.get("do")).strip().lower() not in {*ACTS, *ACT_ALIASES}:
+            return None
+        where = f"{where}({do})"
+        if ("b" if self.kinds[who] in BEASTS else "p") not in able:
+            self.bad(where, f"{CAST[self.kinds[who]]}는 할 수 없어요({text})")
+        out = {"who": who, "do": do}
+        for key in (*need, *may):
+            value = row.get(key)
+            if value is None:
+                if key in need:
+                    self.bad(where, f"{key}가 있어야 해요({text})")
+                continue
+            if key == "what":
+                out[key] = self.ref(f"{where}.what", value, who, None)
+                if out[key] and do != "eat" and "small" not in self.ids[out[key]].split():
+                    self.bad(f"{where}.what", f"'{out[key]}'은(는) 물거나 들 수 없어요. 작은 물건만 돼요")
+            elif key == "on":
+                out[key] = (self.place(f"{where}.on", {"on": value["on"], "side": value.get("side")} if isinstance(value, dict) and "on" in value else {"on": value}, who) or {}).get("on")
+            elif key == "via":
+                spots = value if isinstance(value, list) and not (len(value) == 2 and all(_num(v) for v in value)) else [value]
+                out[key] = [p for p in (self.place(f"{where}.via[{i}]", v, who) for i, v in enumerate(spots[:4])) if p]
+            elif key == "face":
+                out[key] = self.face(f"{where}.face", value, who)
+            elif do == "give":
+                out[key] = self.ref(f"{where}.to", value, who)
+                if out[key] and out[key] not in cast:
+                    self.bad(f"{where}.to", f"'{out[key]}'는 물건이에요. 물건에 놓으려면 drop에 to를 적어 주세요")
+            else:
+                out[key] = self.place(f"{where}.to", value, who, (*SPOTS, "camera") if do in ("look", "turn") else SPOTS)
+        out["start"] = self.number(f"{where}.start", row.get("start"), 0, 1, 0.0)
+        out["end"] = self.number(f"{where}.end", row.get("end"), 0, 1, None)
+        if out["end"] is not None and out["end"] <= out["start"]:
+            self.bad(where, f"end({out['end']})가 start({out['start']})보다 뒤여야 해요")
+        self.extra(where, row, ("who", "do", *need, *may, "start", "end"))
+        return out
+
+    def shot(self, where, row):
+        look = row.get("look")
+        names = [look] if isinstance(look, str) else look
+        if look is None or not isinstance(names, list) or not names:
+            names = [name for name in self.ids if self.kinds[name] in CAST] or list(self.ids)
+            if look is not None:
+                self.bad(f"{where}.look", '찍을 것의 이름이나 이름 목록이어야 해요(예: "dog", ["dog","mom"])')
+        names = [n for n in (self.ref(f"{where}.look", n) for n in names[:5]) if n]
+        self.extra(where, row, ("start", "look", "size", "from", "height", "move"))
+        return {"start": self.number(f"{where}.start", row.get("start"), 0, 1, 0.0), "look": names, "size": self.pick(f"{where}.size", row.get("size"), SIZES, "all" if len(names) > 1 else "full"),
+                "from": self.pick(f"{where}.from", (row.get("from") or "auto").replace("_", " ").replace("-", " ") if isinstance(row.get("from") or "auto", str) else row["from"], FROMS, "auto"),
+                "height": self.pick(f"{where}.height", row.get("height"), HEIGHTS, "eye"), "move": self.pick(f"{where}.move", row.get("move"), MOVES, "in")}
+
+    def held(self, acts, cast):
+        """무엇을 들고 있는지 차례로 따라가 본다: 안 든 것을 내려놓거나, 남이 든 것을 집는 실수를 여기서 잡는다."""
+        hands, taken = {name: None for name in cast}, {}
+        for i, act in sorted(enumerate(acts), key=lambda p: (p[1]["start"], p[0])):
+            who, do, what = act["who"], act["do"], act.get("what")
+            where = f"acts[{act['n']}]({do})"
+            if do == "grab" and what:
+                if hands[who] and hands[who] != what:
+                    self.bad(where, f"{who}는 이미 '{hands[who]}'을(를) 들고 있어요. 먼저 drop이나 give를 넣어 주세요")
+                elif taken.get(what) not in (None, who):
+                    self.bad(where, f"'{what}'은(는) {taken[what]}가 들고 있어요")
+                else:
+                    hands[who], taken[what] = what, who
+            elif do in ("drop", "give"):
+                if hands[who] is None or what not in (None, hands[who]):
+                    self.bad(where, f"{who}가 {'들고 있는 것이 없어요' if hands[who] is None else f'든 것은 {hands[who]}예요'}. 먼저 grab을 넣어 주세요")
+                    continue
+                act["what"] = hands[who]
+                taken[hands[who]] = None
+                if do == "give" and act.get("to"):
+                    if hands[act["to"]]:
+                        self.bad(where, f"{act['to']}가 이미 '{hands[act['to']]}'을(를) 들고 있어요")
+                    hands[act["to"]] = hands[who]
+                    taken[hands[who]] = act["to"]
+                hands[who] = None
+
+
+def check(scene):
+    """(정리한 설명 또는 None, 고칠 점, 알림)."""
+    c = _Check()
+    if not isinstance(scene, dict):
+        return None, ["장면 설명이 JSON 객체가 아니에요"], []
+    if scene.get("version") != VERSION:
+        c.bad("version", f"{VERSION}이어야 해요")
+    things, cast = c.rows("things", scene.get("things"), MAX_THINGS), c.rows("cast", scene.get("cast"), MAX_CAST)
+    named = []
+    for rows, table, aliases, group in ((things, THINGS, ALIASES, "things"), (cast, CAST, CAST_ALIASES, "cast")):
+        for where, row in rows:
+            before = len(c.problems)
+            kind = c.pick(f"{where}.kind", row.get("kind"), table, None, aliases)
+            if len(c.problems) > before and group == "things":
+                c.problems[-1] += ". 목록에 없는 물건은 kind를 build로 하고 parts로 지어 주세요"
+            name = c.name(where, row.get("id"), row["kind"].strip().lower() if isinstance(row.get("kind"), str) and NAME.fullmatch(row["kind"].strip().lower()) else kind)
+            c.ids[name], c.kinds[name] = THINGS[kind][3] if group == "things" else "actor", kind
+            named.append((group, where, row, name))
+    out = {"version": VERSION, "set": c.setting(scene.get("set")), "things": [c.thing(w, r, n) for g, w, r, n in named if g == "things"],
+           "cast": [c.actor(w, r, n) for g, w, r, n in named if g == "cast"]}
+    if not named:
+        c.bad("things", "things와 cast가 모두 비었어요. 보여 줄 것을 하나는 넣어 주세요")
+    _loops(c, out)
+    people = [a["id"] for a in out["cast"]]
+    acts = []
+    for i, (where, row) in enumerate(c.rows("acts", scene.get("acts"), MAX_ACTS)):
+        act = c.act(where, row, people)
+        if act:
+            acts.append({**act, "n": i})
+    if not c.problems:
+        c.held(acts, people)
+    out["acts"] = [{k: v for k, v in act.items() if k != "n" and v is not None} for act in acts]
+    shots = [c.shot(where, row) for where, row in c.rows("camera", scene.get("camera") or [{}], MAX_SHOTS)]
+    shots.sort(key=lambda s: s["start"])
+    if shots:
+        shots[0]["start"] = 0.0
+    out["camera"] = shots
+    out["note"] = scene["note"][:500] if isinstance(scene.get("note"), str) else ""
+    c.extra("장면", scene, ("version", "set", "things", "cast", "acts", "camera", "note"))
+    return (None if c.problems else out), c.problems, c.warnings
+
+
+def _loops(c, out):
+    """자리가 서로를 가리켜 끝나지 않는 것(a는 b 곁, b는 a 곁)."""
+    base = {row["id"]: next((row["at"][k] for k in ("by", "on", "in") if k in row["at"]), None) if isinstance(row["at"], dict) else None for row in out["things"] + out["cast"]}
+    for name in base:
+        seen, here = {name}, base[name]
+        while here:
+            if here in seen:
+                c.bad(f"{name}.at", f"자리가 서로를 가리켜요({name} ↔ {here}). 하나는 \"center\"처럼 스스로 자리를 정해 주세요")
+                return
+            seen.add(here)
+            here = base.get(here)
+
+
+def normalize(scene):
+    clean, problems, _ = check(scene)
+    if problems:
+        raise SceneError(problems)
+    return clean
+
+
+def scene_hash(scene):
+    """정리한 설명의 해시(16자). note는 그림에 영향이 없어 뺀다."""
+    clean = {k: v for k, v in normalize(scene).items() if k != "note"}
+    return hashlib.sha256(json.dumps(["blocks", BLOCKS, clean], sort_keys=True, ensure_ascii=True, separators=(",", ":")).encode()).hexdigest()[:16]
+
+
+def frame_count(seconds, fps):
+    if not _num(seconds) or not SECONDS[0] <= seconds <= SECONDS[1]:
+        raise SceneError([f"장면 초는 {SECONDS[0]}~{SECONDS[1]}이어야 해요"])
+    return max(1, round(seconds * fps))
+
+
+EXAMPLE = {
+    "version": 1, "set": {"kind": "room", "time": "day", "tone": "warm"},
+    "things": [{"id": "bowl", "kind": "bowl", "at": "back left", "color": "silver", "fill": "kibble"}, {"id": "bite", "kind": "kibble", "at": {"in": "bowl"}},
+               {"id": "sofa", "kind": "sofa", "at": "right", "face": "left"}],
+    "cast": [{"id": "dog", "kind": "dog", "at": {"by": "bowl"}, "face": "bowl", "color": "orange", "collar": "red"},
+             {"id": "mom", "kind": "adult", "at": {"on": "sofa"}, "pose": "sit", "hair": "long"}],
+    "acts": [{"who": "dog", "do": "eat", "what": "bowl", "start": 0, "end": .16}, {"who": "dog", "do": "grab", "what": "bite", "start": .16, "end": .28},
+             {"who": "dog", "do": "walk", "to": {"by": "mom"}, "start": .3, "end": .68}, {"who": "dog", "do": "drop", "start": .7, "end": .82},
+             {"who": "dog", "do": "look", "to": "mom", "start": .82}, {"who": "dog", "do": "wag", "start": .66}, {"who": "mom", "do": "look", "to": "dog", "start": .3}],
+    "camera": [{"look": "dog", "size": "full", "move": "follow"}]}
+
+
+def describe():
+    """Claude 지시문에 그대로 넣는 설명. 위 표에서 만든다."""
+    def pairs(table):
+        return ", ".join(f"{k}({v})" for k, v in table.items())
+
+    def look(key):
+        return ", ".join(f"{k}({text}{'' if options == 'color' else ': true|false' if options is None else ': ' + '|'.join(options)})" for k, (_, options, text) in LOOKS[key].items())
+    groups = {}
+    for name, (text, _, _, has) in THINGS.items():
+        for word in has.split() or ["그 밖"]:
+            groups.setdefault(word, []).append(f"{name}({text})")
+    titles = {"seat": "앉을 수 있는 것", "on": "위에 놓을 수 있는 것", "in": "안에 담는 것(fill: " + "|".join(FILLS) + ")", "small": "물거나 들 수 있는 것", "flat": "바닥에 까는 것", "wall": "벽에 붙는 것", "그 밖": "그 밖"}
+    rows = [
+        "장면을 블록 장난감 인형극처럼 적는 JSON이다. 숫자 좌표가 아니라 이름으로 '누가 언제 어디로 가서 무엇을 한다'를 적으면 엔진이 거리·걸음·관절·카메라를 셈해 3D로 그린다.",
+        '{"version":1, "set":{...}, "things":[...], "cast":[...], "acts":[...], "camera":[...], "note":"무엇을 보이려는 장면인지 한 줄"}',
+        f"set: kind={pairs(SETS)}; time={pairs(TIMES)}; tone={pairs(TONES)}; wall·floor=빛깔(없어도 됨); decor=false면 딸린 장식을 뺀다. 창·화분 같은 장식은 세트에 이미 있으니 things에는 이야기에 필요한 것만 적는다.",
+        f"빛깔: 이름({', '.join(COLORS)}) 또는 \"#rrggbb\".",
+        f"자리(at·to): \"{'" · "'.join(SPOTS)}\"(화면에서 본 칸. back은 멀리) · {{\"by\":이름,\"side\":\"left\"}}(그 곁. side는 화면 쪽이고 없으면 그것의 앞) · "
+        "{\"on\":이름} · {\"in\":이름} · [x,z](m, x는 오른쪽·z는 화면 앞. 꼭 필요할 때만. 방은 가로·세로 약 -2~2). 이름만 적으면 그 곁이다.",
+        "things: {\"id\":영어 이름, \"kind\", \"at\", \"face\"(보는 쪽: front|back|left|right 또는 이름), \"size\"(0.3~3배), \"color\", \"accent\"(둘째 빛깔)}. 최대 " + f"{MAX_THINGS}개",
+        *(f"  - {titles[word]}: {', '.join(names)}" for word, names in groups.items()),
+        "  - build의 parts: [{\"shape\":" + "|".join(SHAPES) + ", \"size\":[너비,높이,깊이] m, \"at\":[오른쪽,가운데 높이,앞] m, \"color\", \"round\":0~1(모서리 둥글기), \"turn\":[x,y,z] 도, "
+        "\"top\":위쪽 굵기 비율(rod·tub), \"finish\":" + "|".join(FINISHES) + f"}}]. 바닥은 높이 0. 어른 키가 1.4m, 강아지 키가 0.7m다. 최대 {MAX_PARTS}조각",
+        f"cast: {{\"id\", \"kind\":{pairs(CAST)}, \"at\", \"face\", \"pose\":{pairs(POSES)}, \"size\"(0.5~1.6배)}}. 최대 {MAX_CAST}명",
+        f"  - 동물의 생김새: {look('beast')}", f"  - 사람의 생김새: {look('person')}",
+        f"acts: {{\"who\":이름, \"do\":행동, \"start\":0~1, \"end\":0~1, ...}}. 시각은 장면 길이의 비율이다. 최대 {MAX_ACTS}개. 행동:"]
+    for name, (text, able, need, may, body, _) in ACTS.items():
+        more = " · ".join([*(f"{k} 꼭" for k in need), *(f"{k} 써도 됨" for k in may)])
+        rows.append(f"  - {name}: {text}" + (f" [{more}]" if more else "") + ("" if len(able) == 2 else " (동물만)" if able == "b" else " (사람만)") + (" *" if body else ""))
+    rows += [
+        "  - *표는 몸을 다 쓰는 행동이라 한 사람 것끼리는 차례로 이어진다. 나머지(look·wag·joy·tilt…)는 걷거나 앉은 채로 겹쳐 쓴다.",
+        "  - 멀리 있는 것을 물거나 앉으려면 먼저 walk로 그 곁에 간다. 문 것은 drop·give를 할 때까지 저절로 따라다닌다. 거리에 비해 시간이 짧으면 뛰고, 그래도 모자라면 덜 간다(보통 걸음은 1초에 강아지 0.7m·어른 0.9m).",
+        "  - 5초 장면이면 큰 행동은 2~4개가 알맞다. 첫 1초 안에 눈에 띄는 움직임을 두고, 끝에는 0.5초쯤 표정을 보여 준다. 가만있는 인물에게도 look 하나는 준다.",
+        f"camera: [{{\"start\":0, \"look\":이름 또는 [이름들], \"size\":{pairs(SIZES)}, \"from\":{'|'.join(FROMS)}, \"height\":{pairs(HEIGHTS)}, \"move\":{pairs(MOVES)}}}]. "
+        f"보통 하나, 최대 {MAX_SHOTS}개(start마다 컷이 바뀐다). from은 auto면 얼굴이 보이고 가리지 않는 쪽을 엔진이 고른다. 자막은 화면 높이 50~65%에 얹히므로 엔진이 주인공을 그 위에 둔다.",
+        "하지 말 것: 글자·간판 문구·로고(그릴 수 없다), 여섯 명 넘는 무리, 화면 밖에서 벌어지는 일.",
+        "보기: " + json.dumps(EXAMPLE, ensure_ascii=False, separators=(",", ":"))]
+    return "\n".join(rows)

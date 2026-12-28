@@ -1,0 +1,147 @@
+"""조각들 + 보는 눈 + 빛 → 그림 한 장(moderngl). 프레임마다 따로 그려 앞 프레임에 기대지 않는다."""
+
+from dataclasses import dataclass
+import time
+
+import numpy as np
+
+from . import glsl, tree
+
+# rough: 빛을 재는 크기를 몇으로 나눌지, light: 한 점이 쏘는 횟수(이웃 16점이 나눠 가져 실제로는 16배), edge: 윤곽·무늬를 위해 한 점에 겹치는 횟수
+QUALITY = {"draft": {"rough": 2, "light": 4, "edge": 4}, "normal": {"rough": 2, "light": 12, "edge": 8}, "fine": {"rough": 1, "light": 12, "edge": 12}}
+DRAW_GOAL = .08  # 한 번에 그래픽에 맡기는 일의 길이(초). Windows는 2초 넘게 대답이 없으면 그래픽을 되돌린다
+DRAW_MOST = .5
+CHUNK = {"light": 4, "finish": 4}
+
+
+@dataclass
+class View:
+    """보는 눈. focal은 화면 높이의 절반을 1로 본 초점 거리, lens는 화면을 옮기는 양(대상을 자막 위로 올릴 때 y를 더한다)."""
+    eye: np.ndarray
+    right: np.ndarray
+    up: np.ndarray
+    ahead: np.ndarray
+    focal: float
+    lens: tuple = (0.0, 0.0)
+
+    @classmethod
+    def toward(cls, eye, target, focal, lens=(0.0, 0.0)):
+        eye, ahead = np.asarray(eye, float), np.asarray(target, float) - np.asarray(eye, float)
+        ahead = ahead / np.linalg.norm(ahead)
+        right = np.cross(ahead, [0.0, 1, 0])
+        right /= np.linalg.norm(right)
+        return cls(eye, right, np.cross(right, ahead), ahead, focal, tuple(lens))
+
+    def spot(self, points, shape=(9, 16)):
+        """세계의 점들 → 화면 자리(0~1, 왼쪽 위가 0,0)와 앞거리."""
+        d = np.atleast_2d(points) - self.eye
+        z = d @ self.ahead
+        safe = np.where(np.abs(z) < 1e-6, 1e-6, z)
+        x, y = d @ self.right / safe * self.focal + self.lens[0], d @ self.up / safe * self.focal + self.lens[1]
+        return np.stack([.5 + x * shape[1] / shape[0] / 2, .5 - y / 2], 1), z
+
+    def ray(self, x, y, shape=(9, 16)):
+        """화면 자리(0~1) → 광선 방향."""
+        u, v = (2 * x - 1) * shape[0] / shape[1] - self.lens[0], 1 - 2 * y - self.lens[1]
+        d = u * self.right + v * self.up + self.focal * self.ahead
+        return d / np.linalg.norm(d)
+
+
+class Painter:
+    def __init__(self, ctx, width, height, quality="normal"):
+        import moderngl
+        self.ctx, self.gl, self.w, self.h = ctx, moderngl, width, height
+        self.level = QUALITY[quality]
+        self.small = max(width // self.level["rough"], 8), max(height // self.level["rough"], 8)
+        quad = ctx.buffer(np.array([-1, -1, 1, -1, -1, 1, 1, 1], "f4"))
+        self.programs = {name: ctx.program(vertex_shader=glsl.VERTEX, fragment_shader=text) for name, text in
+                         (("surface", glsl.SURFACE), ("light", glsl.LIGHT), ("smooth", glsl.SMOOTH), ("finish", glsl.FINISH), ("show", glsl.SHOW))}
+        self.arrays = {name: ctx.simple_vertex_array(program, quad, "v") for name, program in self.programs.items()}
+        self.surface, self.light, self.spare = self._screen(self.small, "f4"), self._screen(self.small, "f4"), self._screen(self.small, "f4")
+        self.sum = self._screen((width, height), "f4")
+        self.out = ctx.framebuffer([ctx.renderbuffer((width, height), 3)])
+        self.prims = self.nodes = None
+        self.pace = {}  # 걸음마다 한 번에 맡길 줄 수(잰 시간으로 맞춘다)
+        self.slowest = 0.0
+
+    def _screen(self, size, kind):
+        tex = self.ctx.texture(size, 4, dtype=kind)
+        tex.filter = (self.gl.NEAREST, self.gl.NEAREST)
+        return self.ctx.framebuffer([tex])
+
+    def _table(self, old, width, data):
+        tall = len(data) // width
+        if old is None or old.height < tall:
+            if old is not None:
+                old.release()
+            old = self.ctx.texture((width, tall + 64), 4, dtype="f4")
+            old.filter = (self.gl.NEAREST, self.gl.NEAREST)
+        old.write(data.astype("f4").tobytes(), viewport=(0, 0, width, tall))
+        return old
+
+    def _put(self, name, **values):
+        program = self.programs[name]
+        for key, value in values.items():
+            if key in program:
+                program[key].value = tuple(float(v) for v in value) if isinstance(value, (np.ndarray, tuple, list)) else value
+
+    def _run(self, name, target, size):
+        """화면을 가로 띠로 나눠 그린다. 띠마다 끝내고 걸린 시간으로 다음 띠의 높이를 고친다."""
+        w, h = size
+        rows, y = self.pace.get(name, max(h // 64, 4)), 0
+        while y < h:
+            n = min(rows, h - y)
+            target.scissor = (0, y, w, n)
+            begun = time.perf_counter()
+            self.arrays[name].render(self.gl.TRIANGLE_STRIP)
+            self.ctx.finish()
+            took = time.perf_counter() - begun
+            self.slowest = max(self.slowest, took)
+            y += n
+            if n == rows or took > DRAW_GOAL:
+                rows = int(min(max(n * min(max(DRAW_GOAL / max(took, 1e-5), .25), 2), 1), h))
+        target.scissor = None
+        self.pace[name] = rows
+
+    def picture(self, rows, view, light, check=None):
+        """rows: Kit.array(). light: sets.LIGHTS의 한 벌. check: 띠 묶음마다 불러 멈춤을 살핀다. → RGB 배열(위가 첫 줄)."""
+        gl, ctx, small, full = self.gl, self.ctx, self.small, (self.w, self.h)
+        nodes, order = tree.build(rows)
+        self.prims = self._table(self.prims, 6, rows[order].reshape(-1, 4))
+        self.nodes = self._table(self.nodes, 2, nodes.reshape(-1, 4))
+        eye = {"eye": view.eye, "right": view.right, "up": view.up, "ahead": view.ahead, "focal": view.focal, "lens": view.lens, "count": len(nodes),
+               "prims": 0, "nodes": 1, "surface": 2, "light": 3, **light}
+        for name, size in (("surface", small), ("light", small), ("smooth", small), ("finish", full), ("show", full)):
+            self._put(name, size=size, **eye)
+        self._put("finish", rough_size=small)
+        self.prims.use(0)
+        self.nodes.use(1)
+        ctx.disable(gl.BLEND)
+        self.surface.use()
+        self._run("surface", self.surface, small)
+        self.surface.color_attachments[0].use(2)
+        ctx.blend_func = gl.ONE, gl.ONE
+
+        def gather(name, target, size, total):
+            target.use()
+            target.clear()
+            ctx.enable(gl.BLEND)
+            for first in range(0, total, CHUNK[name]):
+                self._put(name, first=first, last=min(first + CHUNK[name], total), total=total)
+                self._run(name, target, size)
+                if check:
+                    check()
+            ctx.disable(gl.BLEND)
+        gather("light", self.light, small, self.level["light"])
+        for gap, shadow in ((1, 1.0), (2, 1.0), (4, .0), (8, .0)):
+            self.light.color_attachments[0].use(3)
+            self._put("smooth", gap=gap * (2 if self.level["rough"] == 1 and gap > 2 else 1), shadow=shadow)
+            self.spare.use()
+            self._run("smooth", self.spare, small)
+            self.light, self.spare = self.spare, self.light
+        self.light.color_attachments[0].use(3)
+        gather("finish", self.sum, full, self.level["edge"])
+        self.sum.color_attachments[0].use(3)
+        self.out.use()
+        self.arrays["show"].render(gl.TRIANGLE_STRIP)
+        return np.frombuffer(self.out.read(components=3, alignment=1), np.uint8).reshape(self.h, self.w, 3)
