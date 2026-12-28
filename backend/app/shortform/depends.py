@@ -6,7 +6,7 @@
 | 바꾼 것 | 돌아가는 단계 | 목소리 | 그림 | 움직임 |
 |---|---|---|---|---|
 | none 아무것도 | 그 단계 | 그대로 | 그대로 | 그대로(영상까지, undo.unchanged) |
-| text 문장 하나 | 대본 | 전체 | 그대로(화면 설명은 안 바뀐다) | 길이가 달라진 장면 |
+| text 문장 하나 | 대본 | 전체 | 뜻이 달라진 장면(승인 뒤 화면 설명을 맞춘다, refit.py) | 새 그림·길이가 달라진 장면 |
 | script 대본만 다시 | 대본 | 전체 | 화면 설명이 달라진 장면 | 그 장면들 |
 | research·topic 다시 조사·다른 주제 | 대본 | 전체 | 글이나 화면 설명이 달라진 장면 | 그 장면들 |
 | picture 그림 한 장 | 그림·목소리 | 그대로 | 그 장면(속 그림까지) | 그 장면 |
@@ -40,7 +40,7 @@ class Change:
 
 CHANGES = {
     "none": Change("보기만 하고 돌아오기", STAGE_VISUAL, video=NOTHING),
-    "text": Change("문장 고치기", STAGE_SCRIPT, script=SCENE, voice=ALL, motion=SOME),
+    "text": Change("문장 고치기", STAGE_SCRIPT, script=SCENE, voice=ALL, pictures=SOME, motion=SOME),
     "script": Change("대본만 다시 쓰기", STAGE_SCRIPT, script=ALL, voice=ALL, pictures=SOME, motion=SOME),
     "research": Change("다시 조사하고 대본 쓰기", STAGE_SCRIPT, research=ALL, script=ALL, voice=ALL, pictures=SOME, motion=SOME, same_words=True),
     "topic": Change("다른 주제로", STAGE_SCRIPT, research=ALL, script=ALL, voice=ALL, pictures=SOME, motion=SOME, same_words=True),
@@ -107,9 +107,10 @@ def _lines(change: Change, sf: models.Shortform) -> tuple[list[str], list[str]]:
     tell(change.research, {ALL: "조사"}, "" if change.research else "찾아 둔 사실")
     tell(change.script, {ALL: "대본", SCENE: "고친 문장"}, {NOTHING: "대본", SCENE: "다른 문장"}.get(change.script, ""))
     tell(change.voice, {ALL: "목소리"} if voiced or change.label == CHANGES["voice"].label else {}, "" if change.voice or not voiced else "목소리")
-    tell(change.pictures, {SOME: "화면이 달라진 장면의 그림", SCENE: "바꾼 장면의 그림", AI: "AI 그림 전부"},
-         {NOTHING: "그림", SOME: "글과 화면이 같은 장면의 그림" if change.same_words else "화면이 같은 장면의 그림", SCENE: "다른 장면의 그림",
-          AI: "직접 올린 그림" if uploads else ""}[change.pictures])
+    words = change.script == SCENE  # 문장 고치기: 뜻이 달라진 장면만 새로 그린다(refit.py)
+    tell(change.pictures, {SOME: "뜻이 달라진 장면의 그림" if words else "화면이 달라진 장면의 그림", SCENE: "바꾼 장면의 그림", AI: "AI 그림 전부"},
+         {NOTHING: "그림", SOME: "뜻이 같은 장면의 그림" if words else "글과 화면이 같은 장면의 그림" if change.same_words else "화면이 같은 장면의 그림",
+          SCENE: "다른 장면의 그림", AI: "직접 올린 그림" if uploads else ""}[change.pictures])
     if (sf.options or {}).get("motion") is True:
         tell(change.motion, {SOME: "길이나 그림이 달라진 장면의 움직임", SCENE: "바꾼 장면의 움직임", AI: "그 그림들의 움직임"},
              "" if change.motion else "움직임")

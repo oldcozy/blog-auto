@@ -158,6 +158,10 @@ export type ShortformScene = {
   part?: string;
   /** 강조 글자(==낱말==) 색 이름(accents의 name). 예전 편도 서버가 채워 보낸다(이슈 #120) */
   accent?: string;
+  /** 문장을 고쳐 승인하면 그림 지시를 새 문장에 맞출 장면(#170) */
+  picture_stale?: boolean;
+  /** 그림 지시를 못 맞췄거나 새로 못 그린 까닭(#170) */
+  picture_note?: string;
   /** shot·setting: 장면별 샷 계획(이슈 #105, 예전 대본은 없음). change: 그 장면에서 달라지는 것 "A → B"(#159) */
   visual?: { kind?: string; action?: string; change?: string; style?: string; prompt?: string; shot?: string; setting?: string; reveal?: string };
 };

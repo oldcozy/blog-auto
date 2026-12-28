@@ -273,6 +273,12 @@ def meta_of(sf: models.Shortform, asset_id: int) -> dict:
     return dict(((sf.options or {}).get(META_KEY) or {}).get(str(asset_id)) or {})
 
 
+def _redrawn(sf: models.Shortform, numbers: list[int]) -> None:
+    from app.shortform import refit  # refit이 이 파일을 부른다(순환 피하기)
+
+    refit.redrawn(sf, numbers)
+
+
 def reject_live(sf: models.Shortform, n: int) -> list[str]:
     """그 장면의 살아 있는 줄을 버린다. 사용자가 올린 것·카드는 path를 비우고 그 파일(업로드 폴더 기준)을 돌려준다
     (커밋 뒤에 drop_files로 지운다). AI 그림은 돈 든 결과라 파일·path를 둔다. 속이 드러난 뒤 그림은 앞 그림에 딸린 것이라 파일까지
@@ -363,6 +369,7 @@ def use_card(session, sf: models.Shortform, n: int, main: str, sub: str) -> tupl
         jobs.set_card_background(sf, asset.id, background)
         asset.ai_generated = True  # 배경이 AI 그림(설명란 AI 표시)
     card_file(sf, asset)
+    _redrawn(sf, [n])  # 카드 문구를 고쳤다
     _touch(sf)
     return asset, old
 
@@ -431,6 +438,7 @@ def queue_ai(sf: models.Shortform, numbers: list[int], shot_fill: bool = False, 
         # 글자 카드 장면은 카드 그대로 배경 그림만 새로(이슈 #114, 카드 문구는 이어 쓴다), 그 밖은 AI 그림
         sf.assets.append(jobs.new_card_asset(n, live.prompt if live is not None and live.kind == models.SF_ASSET_CARD else "")
                          if card else jobs.new_ai_asset(n, scene))
+    _redrawn(sf, numbers)
     try:
         states.move(sf, models.SF_ASSETS_QUEUED)
     except states.StateError as exc:
@@ -453,6 +461,7 @@ def use_picture_only(session, sf: models.Shortform, n: int) -> list[str] | None:
     sf.assets.append(models.ShortformAsset(
         scene_no=n, kind=models.SF_ASSET_GEN_IMAGE, status=models.SF_ASSET_DONE, provider=live.provider or "sseobom",
         model=live.model, cost_usd=0, prompt=jobs.image_prompt(jobs.scene_by_no(sf, n)), path=background, ai_generated=True))
+    _redrawn(sf, [n])
     _touch(sf)
     return old
 
@@ -649,6 +658,8 @@ def scene_visuals(sf: models.Shortform) -> list[dict]:
             if asset.kind == models.SF_ASSET_CARD:
                 text = cards.card_text(scene, sf.research, asset.prompt)
                 card = {"main": text.main, "sub": text.sub}
+        if scene.get("picture_note"):  # 그림 지시를 새 문장에 못 맞춤(refit.NOTE_KEY, 이슈 #170)
+            warnings.append(f"장면 {n}: {scene['picture_note']}")
         out.append({
             "n": n, "kind": str(visual.get("kind") or models.SF_ASSET_CARD), "prompt": str(visual.get("prompt") or ""),
             "full_prompt": full_prompt(sf, scene), "scene_seconds": scene_seconds(sf, scene),

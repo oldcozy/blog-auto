@@ -424,7 +424,11 @@ export function ScriptStep({ sf, canEdit, busy, run }: StepProps) {
                     busy={busy}
                     run={run}
                   />
-                  {scene.visual?.change && <p className="muted small" style={{ margin: "6px 0 0" }}>화면: {scene.visual.change}</p>}
+                  {scene.visual?.change && (
+                    <p className="muted small" style={{ margin: "6px 0 0", overflowWrap: "anywhere" }}>그림: {scene.visual.change}</p>
+                  )}
+                  {scene.picture_stale && <p className="small" style={{ margin: "2px 0 0" }}>그림은 승인하면 새 문장에 맞춰요</p>}
+                  {scene.picture_note && <p className="small" role="note" style={{ margin: "2px 0 0", overflowWrap: "anywhere" }}>{scene.picture_note}</p>}
                   <AccentPicker sf={sf} scene={scene} editable={confirmable} busy={busy} run={run} />
                 </div>
                 <div className={css.facts}>
