@@ -29,7 +29,7 @@ export function LookCard({ sf, editable, busy, run }: { sf: Shortform; editable:
       </p>
       {why && (
         <p className="small" style={{ margin: "0 0 8px" }}>
-          추천한 까닭: {why}
+          추천한 이유: {why}
         </p>
       )}
       <div className={css.chips} role="radiogroup" aria-labelledby="look-heading">

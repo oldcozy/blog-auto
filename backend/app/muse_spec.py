@@ -459,7 +459,7 @@ NARRATION_SCENE_PAUSE = 0.4
 NARRATION_INSTRUCTIONS = (
     "영상은 없어요. script를 한 사람이 한 번에 이어 읽은 소리 파일 하나만 narration 칸으로 올려 주세요. "
     "낱말 그대로 읽고(문장을 고치거나 줄이거나 더하지 마세요), 써봄이 이 목소리 길이에 맞춰 영상을 만듭니다. "
-    "attempt가 2 이상이면 previous_issues(장면 번호와 까닭)를 고쳐 다시 읽어 주세요")
+    "attempt가 2 이상이면 previous_issues(장면 번호와 이유)를 고쳐 다시 읽어 주세요")
 NARRATION_READING = [
     "자연스러운 말 속도로 읽어 주세요. 영상 길이에 맞추려고 빨리 읽지 마세요(영상이 목소리에 맞춰집니다).",
     "장면(scenes) 사이에는 짧게 쉬어 주세요(0.3~0.6초쯤). 문장 중간에서는 길게 쉬지 마세요.",

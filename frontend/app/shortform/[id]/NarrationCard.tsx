@@ -142,7 +142,7 @@ export function MuseNarration({ sf, canEdit, busy, run, onError, accept }: StepP
           뮤즈가 연결되지 않았어요. <Link href="/account">계정 화면에서 열쇠 만들기</Link>
         </p>
       )}
-      {info.state === "retrying" && <Issues title="다시 부탁한 까닭" issues={info.issues} />}
+      {info.state === "retrying" && <Issues title="다시 부탁한 이유" issues={info.issues} />}
       {got && (
         <>
           {/* 이미 들어간 목소리는 칸 맨 위 재생기로 듣는다 */}

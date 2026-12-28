@@ -20,7 +20,7 @@ RENDER3D_STYLE = ("Clean semi-realistic 3D render in the style of a high-end Kor
 LOOK_GUIDE = """- picture_look: 한 편 전체에 쓸 그림 느낌을 하나 추천합니다(한 편 안에서 섞지 않습니다).
   photo(사진 느낌): 음식·천·피부처럼 질감이 중요한 이야기. render3d(3D 그림 느낌): 기계·건물·도로·물건 속 원리, 제도·IT 설명.
   애매하면 속(단면·부품·흐름)을 보여 줄 장면이 많을 때 render3d, 아니면 photo.
-  picture_look_why: 그렇게 고른 까닭을 쉬운 한국어 한 줄로(40자 안쪽)."""
+  picture_look_why: 그렇게 고른 이유를 쉬운 한국어 한 줄로(40자 안쪽)."""
 
 # render3d일 때 장면 글에서 빼는 사진 화풍 말. 뒤에 다른 낱말이 이어지는 것(a real photo booth, a macro photography lens)과
 # 물건으로서의 사진(an old photograph on a desk)은 건드리지 않는다
@@ -98,7 +98,7 @@ REVEAL_GUIDE = f"""- visual.reveal(선택): 물건·시설의 속 원리를 설�
   reveal을 단 장면은 shot을 {REVEAL_SHOT}로 하고, setting과 action에는 닫힌 겉모습만 적습니다(속은 reveal에만 적습니다).
   이웃한 두 장면, card 장면에는 달지 않습니다.
   첫 장면에도 달 수 있습니다(영상이 시작하자마자 겉이 열려 눈길을 끕니다). 첫마디가 바로 그 물건의 속·겉 이야기라 이야기에 맞을 때만 고르고,
-  그때 reveal에는 궁금해지는 데까지만 적고 답(열쇠가 되는 부품이나 까닭)은 다 보여 주지 않습니다. 넓은 장면으로 시작하는 편은 그대로 둡니다."""
+  그때 reveal에는 궁금해지는 데까지만 적고 답(열쇠가 되는 부품이나 이유)은 다 보여 주지 않습니다. 넓은 장면으로 시작하는 편은 그대로 둡니다."""
 # 앞 그림: 아직 속을 보이지 않아야 뒤 그림과 바뀌는 것이 보인다
 # 보통 장면의 정지 그림(이슈 #159): 다 끝난 모습이 아니라 바뀌는 순간이라야 그림만 봐도 뜻이 통하고, 움직임이 이어 받을 수 있다
 MOMENT_RULE = ("If the scene describes something changing, show the single moment just before or in the middle of that change, with both the "

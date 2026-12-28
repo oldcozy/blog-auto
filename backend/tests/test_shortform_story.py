@@ -689,7 +689,7 @@ def test_answer_place_is_counted_from_the_reviewers_scenes():
     none = writer.reviews.finish({**PASS, "answer_scenes": []}, scenes)
     assert none[0]["kind"] == "answer" and "왜 초록색인가" in none[0]["text"]
     odd = {**PASS, "problems": [3, {"kind": "모름", "why": "x"}, {"kind": "cause", "scenes": ["11", 99, "x"], "why": 5}]}
-    assert writer.reviews.finish(odd, scenes) == [{"kind": "cause", "scenes": [11], "text": "장면 11: 사실 목록이 직접 말하지 않은 까닭을 단정해요 — 5"}]
+    assert writer.reviews.finish(odd, scenes) == [{"kind": "cause", "scenes": [11], "text": "장면 11: 사실 목록이 직접 말하지 않은 이유를 단정해요 — 5"}]
     assert writer.reviews.finish({"problems": []}, scenes) is None
 
 

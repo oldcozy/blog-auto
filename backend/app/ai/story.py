@@ -17,11 +17,12 @@
 import re
 from dataclasses import dataclass
 
+from app.ai import plain_words
 from app.clips.scenes import plain_text
 
 PARTS = ("시작", "의문", "고비", "답", "지금", "맺음")
 OLD_PARTS = ("비밀", "원리", "정리", "쓸모")  # #159 전 대본에 저장된 자리(그대로 열리고 렌더된다). 새 대본에는 쓰지 않는다
-REVEAL_FIRST = '  reveal을 달 장면은 part가 "고비"나 "답"인 장면 가운데 막힌 까닭이나 답이 눈으로 드러나는 곳에서 먼저 고릅니다. 첫 장면은 그다음입니다.'  # 대본 지시문의 REVEAL_GUIDE 바로 뒤
+REVEAL_FIRST = '  reveal을 달 장면은 part가 "고비"나 "답"인 장면 가운데 막힌 이유나 답이 눈으로 드러나는 곳에서 먼저 고릅니다. 첫 장면은 그다음입니다.'  # 대본 지시문의 REVEAL_GUIDE 바로 뒤
 HOOKS = 5
 HOOK_MAX = 48  # 첫마디 = 장면 하나. shortform.SCENE_TEXT_MAX와 같은 값(시험으로 고정)
 SCENES = (12, 14)  # 바라는 장면 수. limits.SCENES_TARGET이 위쪽과 같다(시험으로 고정)
@@ -55,9 +56,9 @@ def _hook_rule(opening: str, hook: str) -> str:
         return (f"- hook: 첫마디는 이미 정해졌습니다. 정확히 \"{opening or hook}\"입니다. 한 글자도 바꾸지 않고 hook과 {where}에 그대로 씁니다.\n"
                 "  hooks는 빈 목록으로 둡니다. title_question·turns와 장면 차례는 이 첫마디에 맞춰 새로 짭니다.")
     return f"""- hooks: 첫마디 후보 다섯 개를 쓰고 가장 센 것을 hook으로 고릅니다. 하나하나 띄어쓰기 포함 {HOOK_MAX}자 이하입니다.
-  좋은 첫마디 = 사람들이 당연하다고 여긴 것(까닭·상태·쓰임)을 한 문장으로 부정하거나, 말이 안 되어 보이는 두 사실을 붙입니다.
+  좋은 첫마디 = 사람들이 당연하다고 여긴 것(이유·상태·쓰임)을 한 문장으로 부정하거나, 말이 안 되어 보이는 두 사실을 붙입니다.
   예: "활주로는 매끈하면 안 됩니다." 듣자마자 "어? 왜?"가 나와야 합니다.
-  첫마디는 expect의 짐작을 깨면서 title_question과 **바로 이어져야** 합니다(제목이 값을 물으면 첫마디도 값이 그런 까닭 쪽으로 당깁니다).
+  첫마디는 expect의 짐작을 깨면서 title_question과 **바로 이어져야** 합니다(제목이 값을 물으면 첫마디도 값이 그런 이유 쪽으로 당깁니다).
   한국에서 아무도 안 하는 짐작을 깨면 놀랍지 않습니다(예: "○○은 덴마크어가 아닙니다" ✕).
   답은 말하지 않습니다. 고른 hook의 첫 문장은 띄어쓰기 빼고 {FIRST_SYLLABLES}자 이하입니다.
   나쁜 첫마디: 누구나 아는 장면 묘사("~해 본 적 있죠?"), 그냥 질문("왜 ~할까요?"), 통계로 시작, 답을 말해 버림.
@@ -149,15 +150,15 @@ def rules(scenes_target: int, scenes_max: int, scene_max: int, seconds_low: int,
   적습니다("도로 밑에는 뭐가 있을까" → "도로 밑에 뭐가 있길래 땅이 꺼질까?"). 왜·어떻게를 묻는 제목이면 비웁니다. 새 숫자는 넣지 않습니다.
 - title_question: [제목](new_title을 적었으면 그 제목)이 던진 질문 하나. 제목을 읽은 사람이 알고 싶어 하는 바로 그것입니다.
 - answer: title_question에 곧바로 답하는 한 문장. "왜 비싼가"가 질문이면 답에 값 이야기가 들어가야 합니다. 옆길 답은 틀린 답입니다.
-  답의 "그래서·때문에"는 사실 목록이 직접 말한 것이어야 합니다. 직접 말하지 않은 까닭은 겹겹이 누그러뜨리지 말고, 사실이 말하는 데까지만 또렷하게
+  답의 "그래서·때문에"는 사실 목록이 직접 말한 것이어야 합니다. 직접 말하지 않은 이유는 겹겹이 누그러뜨리지 말고, 사실이 말하는 데까지만 또렷하게
   말해 나란히 놓습니다(예: "같은 한 통에 원료가 더 들어갑니다." + "회사가 값을 올리며 댄 이유도 원료비였죠."). "한몫합니다" 정도는 괜찮습니다.
   목록만으로 다 답할 수 없으면 아는 데까지만 답합니다.
 - expect: 보는 사람이 당연히 그럴 거라 여기는 답(빗나간 짐작). 이야기는 이 짐작이 깨지는 데서 움직입니다.
   **한국의 보통 사람이 정말 할 법한 짐작**만 적습니다. 한국에 그렇게 여기는 사람이 거의 없는 것(외국에서만 통하는 상식)은 짐작이 아닙니다.
 - turns: 고비 {TURNS[0]}~{TURNS[1]}개. 고비 하나 = {{stuck: 막힌 일(누가·무엇이 곤란한가), solved: 풀린 방법, then: 그 때문에 새로 생긴 일}}.
-  앞 고비가 풀린 바로 그 까닭으로 다음 고비가 생겨야 합니다(앞의 then이 다음의 stuck). 장면을 서로 바꿔 놓아도 말이 되면 나열입니다. 다시 짭니다.
+  앞 고비가 풀린 바로 그 이유로 다음 고비가 생겨야 합니다(앞의 then이 다음의 stuck). 장면을 서로 바꿔 놓아도 말이 되면 나열입니다. 다시 짭니다.
   이름·종류·층을 차례로 소개하는 것도 나열입니다. 가장 큰 문제가 뒤에 묻히지 않게 일찍 꺼냅니다.
-- drop: 사실마다 "이 사실이 없으면 고비나 답을 이해 못 하는가"를 묻습니다. 아니면 drop에 까닭과 함께 넣고 쓰지 않습니다.
+- drop: 사실마다 "이 사실이 없으면 고비나 답을 이해 못 하는가"를 묻습니다. 아니면 drop에 이유와 함께 넣고 쓰지 않습니다.
   사실을 다 쓰는 것은 잘못입니다. 이야기와 상관없는 숫자·규정·나라 이야기는 정확해도 버립니다. 목록 순서도 따르지 않습니다.
 {_hook_rule(opening, hook)}
 {_wish_rule(wish)}
@@ -174,7 +175,7 @@ def rules(scenes_target: int, scenes_max: int, scene_max: int, seconds_low: int,
 - 듣자마자 크기가 느껴지는 개수·기간(1억 병, 7개월 만에, 350만 병)은 이야기를 세게 만드는 숫자입니다. "많이·잔뜩"으로 바꾸지 말고 그대로 씁니다.
 - 비율이나 낯선 단위처럼 그것만 들어서는 많은지 적은지 알 수 없는 값은 견줄 사실을 나란히 붙입니다("20%"라면 보통 것은 몇 %인지). 견줄 사실이
   없으면 그 값이 무슨 뜻인지 쉬운 말로 풀어 줍니다.
-- 서로 어긋나 보이는 사실(된다/안 된다)을 까닭 없이 나란히 놓지 않습니다.
+- 서로 어긋나 보이는 사실(된다/안 된다)을 이유 없이 나란히 놓지 않습니다.
 
 [3단계: 문장]
 - 옆 사람에게 재미난 이야기를 들려주듯 자연스럽게 씁니다. 앞뒤 문장이 "그래서·그런데·그러자·문제는·덕분에"로 이어져, 소리 내어 읽었을 때 끊기지
@@ -183,6 +184,7 @@ def rules(scenes_target: int, scenes_max: int, scene_max: int, seconds_low: int,
 - 묻는 문장은 한 편에 많아야 {QUESTIONS_MAX}번입니다(첫마디 포함). 혼자 묻고 바로 답하지 않습니다("그 힘은 어디서 올까요? 바로 기름입니다" ✕).
 - 물건은 끝까지 제 이름으로 부릅니다. 비유는 한 편에 많아야 한 번이고, 그 뒤에는 다시 제 이름을 씁니다(구멍을 계속 "빨대"라고 부르지 않습니다).
   비유와 누구나 아는 일상 장면은 새 사실처럼 말하지 않습니다. 실험은 사실 목록에 나온 것까지만 말합니다.
+{plain_words.RULE}
 - 어려운 말(벤투리 효과, 다이어프램 등)은 쓰지 않고 쉬운 말로 풉니다(좁은 길을 지나며 끌어당긴다, 얇은 막).
 - "~일지도 모릅니다·~로 볼 수 있습니다·~수 있습니다"처럼 누그러뜨린 말은 한 편에 많아야 {HEDGE_MAX}번이고, 답 장면에는 쓰지 않습니다. 사실 자체가
   "~수 있다"면 그 말투를 지키고, 이 수에 넣지 않습니다.
@@ -203,7 +205,7 @@ def rules(scenes_target: int, scenes_max: int, scene_max: int, seconds_low: int,
 
 
 ANSWER_FIELDS = ('"new_title": "", "title_question": "", "answer": "", "expect": "", "turns": [{"stuck": "", "solved": "", "then": ""}], '
-                 '"hooks": ["", "", "", "", ""], "hook": "", "drop": ["c3: 버린 까닭"], "fixed": ["고친 것"]')
+                 '"hooks": ["", "", "", "", ""], "hook": "", "drop": ["c3: 버린 이유"], "fixed": ["고친 것"]')
 
 # 사실 확인(shortform.build_check_prompt)에 넣는 줄: 이야기 규칙이 해석·비유를 늘리므로 그 문장도 본다
 CHECK_RULE = """   해석하거나 빗댄 문장과 첫마디(장면 1)도 봅니다: 사실보다 단정한 문장("~수 있다"인 사실을 "~다"로, "~지도 모른다"를 "~다"로),
@@ -395,6 +397,31 @@ def style_problems(scenes: list[dict], fixed_first: bool = False) -> list[str]:
         found = [str(n) for n, text in enumerate(texts, start=1) if pattern.search(text)]
         if found:
             out.append(f"장면 {', '.join(found)}에 \"{label}\"가 있어요")
+    return out + word_problems(scenes, fixed_first)
+
+
+def word_problems(scenes: list[dict], fixed_first: bool = False) -> list[str]:
+    """글말(app/ai/plain_words)이 든 장면. fixed_first면 사용자가 정한 첫마디(장면 1)는 두고 본다."""
+    found: dict[str, list[str]] = {}
+    for n, scene in enumerate(scenes, start=1):
+        if n == 1 and fixed_first:
+            continue
+        for word in plain_words.found(plain_text(str(scene.get("text") or "")), scene.get("names")):
+            found.setdefault(word, []).append(str(n))
+    return [f"장면 {', '.join(numbers)}에 {_word_note(word)}" for word, numbers in found.items()]
+
+
+def _word_note(word: str) -> str:
+    return f"글에서만 쓰는 말이 있어요: \"{word}\"(말할 때는 {plain_words.instead(word)})"
+
+
+def line_word_problems(story: dict, fixed: str = "") -> list[str]:
+    """첫마디 후보·첫마디·좁힌 제목에 든 글말. 정해진 첫마디(fixed)는 바꿀 수 없어 보지 않는다."""
+    hooks = [] if fixed else [story["hook"], *story["hooks"]]
+    out = []
+    for label, texts in (("첫마디 후보에", hooks), ("좁힌 제목에", [story["new_title"]])):
+        for word in dict.fromkeys(word for text in texts for word in plain_words.found(text)):
+            out.append(f"{label} {_word_note(word)}")
     return out
 
 
@@ -506,6 +533,7 @@ def problems(scenes: list[dict], story: dict, first_text: str, fixed: str = "", 
     """이야기 규칙을 어긴 곳(사람이 읽는 말). scenes는 맞춘 장면, first_text는 모델이 쓴 장면 1(맞추면서 첫마디를 끼워 넣기 전)."""
     out = [] if _same(first_text, story["hook"]) else [HOOK_WARNING]
     out += style_problems(scenes, fixed_first=bool(fixed)) + hedge_problems(scenes, facts, bool(fixed)) + flow_problems(scenes)
+    out += line_word_problems(story, fixed)
     dropped = {item["id"] for item in story["drop"]}
     for n, scene in enumerate(scenes, start=1):
         used = [cid for cid in scene.get("claim_ids") or [] if cid in dropped]
@@ -529,7 +557,7 @@ def asks(scenes: list[dict], story: dict, claim_ids: set[str], fixed: str = "") 
     if blank:
         out.append(f"{'·'.join(blank)}가 비었음")
     if not TURNS[0] <= len(story["turns"]) <= TURNS[1]:
-        out.append(f"고비(turns)가 {len(story['turns'])}개임({TURNS[0]}~{TURNS[1]}개. 앞 고비가 풀린 까닭으로 다음 고비가 생기게)")
+        out.append(f"고비(turns)가 {len(story['turns'])}개임({TURNS[0]}~{TURNS[1]}개. 앞 고비가 풀린 이유로 다음 고비가 생기게)")
     out += change_asks(scenes)
     first = first_too_long(scenes, fixed)
     if first:
@@ -570,7 +598,7 @@ def keep_hooks(story: dict, before: dict) -> dict:
 
 
 # 글만 보고 아는 경고(style_problems·hedge_problems)의 꼴. 몇 번·몇까지는 규칙이 바뀌면 달라지므로 숫자는 보지 않는다
-_FROM_TEXT = re.compile(r"첫 장면이 질문으로|묻는 문장이 |\"~거든요\"가 |\"~때문입니다·|장면 [\d, ~]+(?:에서 혼자 묻고|의 말끝이 모두|에 \"[^\"]+\"가 있어요|에서 답을 흐리게|에 누그러뜨린 말이)")
+_FROM_TEXT = re.compile(r"첫 장면이 질문으로|묻는 문장이 |\"~거든요\"가 |\"~때문입니다·|장면 [\d, ~]+(?:에서 혼자 묻고|의 말끝이 모두|에 \"[^\"]+\"가 있어요|에서 답을 흐리게|에 누그러뜨린 말이|에 글에서만 쓰는 말)")
 
 
 def refresh_warnings(story: dict, before: list[dict], after: list[dict], facts: dict[str, str] | None = None) -> dict:
