@@ -834,6 +834,7 @@ def approve_final(shortform_id: int, data: Action, session: Session = Depends(ge
         raise HTTPException(409, str(exc))
     sf.error = ""
     self_fix.accept(session, sf)  # AI가 고친 영상을 예전 것과 견주는 중이었으면 보고 승인한 새 영상으로
+    self_fix.settle(sf)
     return _commit_files(session, sf, user, "final_approved", motion.drop_files(session, sf))  # 완성본은 다시 만들지 않는다
 
 

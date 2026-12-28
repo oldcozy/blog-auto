@@ -50,6 +50,8 @@ def keep(sf: models.Shortform, now_at: str = "") -> None:
 
     if sf.status == models.SF_FINAL_REVIEW and object_session(sf) is not None:
         self_fix.accept(object_session(sf), sf)
+    if sf.status == models.SF_APPROVED:  # 승인할 때 끝내지 않던 때의 편에 남은 값도(돌아왔을 때 저절로 고치지 않게)
+        self_fix.settle(sf)
     if not {sf.status, now_at} & set(rewrite.FINISHED) or not sf.video_path or not sf.scenes or kept.undo(sf):
         return
     options, session = sf.options or {}, object_session(sf)
