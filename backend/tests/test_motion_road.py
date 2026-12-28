@@ -435,13 +435,75 @@ def _trip(scene, **more):
 
 @pytest.mark.parametrize("scene,more", [
     pytest.param(_street, {}, id="옆모습"), pytest.param(_belt, {}, id="컨베이어"), pytest.param(_sea, {"road": False}, id="멀어지는 배"),
-    pytest.param(_station, {"road": False}, id="주유소"), pytest.param(_belt, {"road": True}, id="road가 true여도 옆모습")])
+    pytest.param(_station, {"road": False}, id="주유소"), pytest.param(_street, {"road": True}, id="road가 true여도 옆모습"),
+    pytest.param(_belt, {"road": True}, id="road가 true여도 컨베이어")])
 def test_nothing_to_leave_means_the_whole_trip(scene, more):
     """벗어날 길이 없는 움직임은 적은 거리를 다 간다. #169에서는 반만 가거나(배·주유소) 아예 멈췄다(옆모습·컨베이어)."""
     trips, plan = _trip(scene(), **more)
-    assert trips and not plan.warnings
+    assert trips and all(more.get("road") and "바닥색만 확인함" in w for w in plan.warnings)  # 도로라는데 못 찾았으면 말은 남긴다
     for went, asked in trips:
         assert asked > 100 and went == pytest.approx(asked, rel=.01)
+
+
+class Across(Way):
+    """화면을 가로지르는 길. bend(x) → G."""
+
+    def __init__(self, bend, half):
+        self.half, x = half, np.arange(-60, 60, .1)
+        self.c = np.stack([x, bend(x)], 1)
+        step = np.gradient(self.c, axis=0)
+        self.t = step / np.linalg.norm(step, axis=1)[:, None]
+        self.s = np.r_[0, np.cumsum(np.linalg.norm(np.diff(self.c, axis=0), axis=1))]
+
+    def at(self, x, side):
+        i = int(np.abs(self.c[:, 0] - x).argmin())
+        t = self.t[i]
+        return self.c[i] + np.array([t[1], -t[0]]) * side * self.half, math.atan2(t[0], t[1])
+
+
+def _across(tilt, high, amp, wave, field=(70, 170, 200), slant=0., road=True):
+    """비스듬히 내려다본 S자 길이 화면을 좌우로 가로지르는데 곧게 적은 레시피 → (그림의 이름, Plan)."""
+    name = tilt, high, amp, wave, field
+    if name not in _drawn:
+        camera = Camera(tilt, high, back=-high / math.tan(math.radians(tilt)))
+        way = Across(lambda x: amp * np.sin(x / wave), 3.6)
+        _drawn[name] = camera, way, *draw(camera, way, [(-2, -.5, WHITE, 1)], field=field)
+    _, _, _, shown, (car,) = picture(name)
+    x0, y0, x1, y1 = car["box"]
+    y = np.mean([f[1] for f in car["foot"]]) / H
+    move = {"type": "move", "path": [[0, y + slant, .35], [1, y - slant, .35]], "items": [{"box": [x0 / W, y0 / H, x1 / W, y1 / H]}], "distance": 1.2, "road": road}
+    return name, shader.Plan(geom.Canvas(shown, W, H), recipe.normalize({"version": 1, "effects": [move]}), 5.5, None)
+
+
+@pytest.mark.parametrize("slant", [0., .05], ids=["수평", "기운"])
+@pytest.mark.parametrize("view", [(40, 26, 7, 8), (50, 34, 8, 9), (60, 34, 7, 9), (50, 34, 8, 9, (60, 95, 75))], ids=["40도", "50도", "60도", "풀밭"])
+def test_a_bend_across_the_picture_is_followed(view, slant):
+    """[메인] 화면을 가로지르는 굽은 길을 수평 두 점으로 적으면 옆모습으로 보고 도로를 찾지 않아 차가 밭으로 나갔다. road가 true면 찾는다."""
+    name, plan = _across(*view, slant=slant)
+    assert plan.strips[0].path is not None and any("도로에 맞춤" in w for w in plan.warnings)
+    ((_, rows),) = track(plan, name)
+    assert np.abs(rows[:, :2]).max() < .9 and np.ptp(rows[:, 3]) > 3
+
+
+@pytest.mark.parametrize("floor", [None, (52, 50, 48)], ids=["바닥색을 앎", "그늘색을 바닥색으로 앎"])
+def test_an_unknown_road_is_told_and_its_colour_still_watched(monkeypatch, floor):
+    """[메인] road가 true인데 도로를 못 찾으면 거리는 줄이지 않더라도 바닥색은 확인하고 말을 남긴다. 말없이 다 가서 도로를 벗어났다."""
+    monkeypatch.setattr(roadway, "_starts", lambda *args: [])
+    if floor:
+        monkeypatch.setattr(roadway, "_floor", lambda *args: np.array(floor, "f4"))
+    name, plan = _across(60, 34, 7, 9)
+    assert plan.strips[0].path is None and any("알아보지 못해" in w for w in plan.warnings)
+    ((_, rows),) = track(plan, name)
+    assert np.abs(rows[:, :2]).max() < 1
+
+
+def test_colours_that_disagree_shorten_the_trip(monkeypatch):
+    """도로를 못 찾았고 차 양옆의 색도 갈리면 어느 쪽이 도로인지 모른다: 짧게 간다."""
+    monkeypatch.setattr(roadway, "_starts", lambda *args: [])
+    image, path, boxes = _street()
+    image[:, int(boxes[0][2] * W) + 10:] = (60, 160, 190)
+    ((went, asked),), plan = _trip((image, path, boxes), road=True)
+    assert went < .7 * asked and any("거리를 줄임" in w for w in plan.warnings)
 
 
 @pytest.mark.parametrize("scene", [_sea, _station])

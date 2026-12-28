@@ -212,7 +212,7 @@ class Strip:
     def __init__(self, path, known, eye, ground):
         self.path, self.known, self.eye, self.ground, self.h, self.w = path, known, eye, ground, eye.h, eye.w
         self.sound = -math.inf, math.inf  # 그림과 견줘 맞는 구간(prove). 이 밖으로는 한 걸음도 가지 않는다
-        self.away = True  # 적힌 길이 멀어지거나 다가오는가(steer)
+        self.away, self.road = True, False  # 적힌 길이 멀어지거나 다가오는가 · 레시피가 도로라고 적었는가(steer)
 
     def prove(self, boxes):
         """찾은 길을 그림에 도로 대어 본다: 길 안쪽은 바닥색이고 가장자리 바깥은 아니어야 한다. 물체들 자리에서 앞뒤로 맞는 데까지가 sound.
@@ -273,21 +273,36 @@ class Strip:
     def outside(self, it):
         return self.beyond(self.stand(it))
 
-    def paved(self, it, spots, size):
+    def paved(self, it, spots, size, ground):
         """물체의 바퀴 밑이 모두 바닥색인가. 하나라도 아니면 False, 가려서 모르면 None."""
-        if self.ground is None:
+        if ground is None:
             return None
-        seen = [self.eye.floor(p, size * (it["bounds"][2] - it["bounds"][0]), self.ground) for p in spots]
+        seen = [self.eye.floor(p, size * (it["bounds"][2] - it["bounds"][0]), ground) for p in spots]
         return False if False in seen else None if None in seen else True
 
+    def beside(self, it):
+        """물체가 선 자리의 바로 양옆 [((x, y), 바닥색인가)]. 화면 밖이거나 가려 모르는 쪽은 뺀다."""
+        (x0, _, x1, _), (left, _, right, _) = _around(it["bounds"]), it["bounds"]
+        far, y = .2 * (x1 - x0), foot(it["bounds"])[1]
+        ground = np.ones(3) if self.ground is None else self.ground
+        seen = [((x, y), self.eye.floor((x, y), right - left, ground)) for x in (x0 - far, x1 + far)]
+        return [(at, self.ground is not None and same) for at, same in seen if same is not None]
+
+    def stands(self, it):
+        """물체가 딛고 선 바닥색. 양옆이 같은 색이면 거기서 읽은 것(둘레에서는 그늘이나 앞쪽 풀밭의 색이 뽑히기도 한다), 갈리거나 모르면 None."""
+        sides = self.beside(it)
+        if sides and all(same for _, same in sides):  # 한쪽은 화면 밖이어도 된다
+            return self.ground
+        if len(sides) < 2:
+            return None
+        wide = it["bounds"][2] - it["bounds"][0]
+        dim, bright = sorted((self.eye.colors(np.array([[at]]), .04 * wide)[0, 0] + 1 for at, _ in sides), key=np.sum)
+        return bright if _same((dim / bright)[None])[0][0] else None
+
     def strange(self, it):
-        """물체가 선 자리의 바로 양옆부터 바닥색이 아닌가. 얇은 도로 띠 위의 큰 차는 앞쪽 보도·풀밭의 색이 바닥색으로 뽑힌다."""
-        if self.ground is None:
-            return False
-        x0, _, x1, _ = _around(it["bounds"])
-        wide, y = x1 - x0, foot(it["bounds"])[1]
-        seen = [m for m in (self.eye.floor((x, y), wide, self.ground) for x in (x0 - .2 * wide, x1 + .2 * wide)) if m is not None]
-        return bool(seen) and not any(seen)
+        """선 자리의 양옆부터 바닥색이 아닌가. 얇은 도로 띠 위의 큰 차는 앞쪽 보도·풀밭의 색이 바닥색으로 뽑힌다."""
+        seen = self.beside(it)
+        return self.ground is not None and bool(seen) and not any(same for _, same in seen)
 
 
 def _floor(eye, box):
@@ -817,10 +832,11 @@ def _abreast(path):
 
 def steer(canvas, path, effect, items):
     """적힌 길(travel_path까지 거친 것)과 물체들 → (쓸 길, 찾은 도로 또는 FREE(찾지 않음), 알릴 말 또는 '')."""
-    if effect.get("road") is False or not effect["turn"] and _abreast(path):
+    road = effect.get("road")
+    if road is False or road is None and not effect["turn"] and _abreast(path):  # 도로라고 적었으면 곧게 적은 길도 믿지 않고 찾아본다
         return path, FREE, ""
     strip = trace(canvas.image, path, [it["bounds"] for it in items])
-    strip.away = bool(path.o[:, 2].max() >= AWAY * path.o[:, 2].min())
+    strip.away, strip.road = bool(path.o[:, 2].max() >= AWAY * path.o[:, 2].min()), bool(road)
     if strip.path is None:
         return path, strip, ""
     if isinstance(strip.path, Ground):
@@ -840,7 +856,12 @@ def _clear(strip, path, it, effect, whole, limit):
         stiff = not flat and (strip.path.tilt < 60 or not effect["turn"])
         ahead = LEAP if path is strip.path else math.inf  # 적힌 길을 그대로 쓰는 곧은 길은 끝까지 곧다고 본다
     (x0, _, x1, _), (_, y0, _, y1) = it["bounds"], _around(it["bounds"])
-    blind = not found and strip.strange(it)  # 선 자리부터 바닥색이 아니면 바닥색을 잘못 안 것이다
+    ground = strip.ground
+    if not found and strip.away and strip.strange(it):  # 선 자리부터 바닥색이 아니면 바닥색을 잘못 안 것이다
+        ground = None
+    elif not found and not strip.away:  # 줄이지 않고 보내니 딛고 선 바닥색부터 바로 안다
+        stood = strip.stands(it)
+        ground = ground if stood is None else stood
     sure, wrong = 0, 0
     for n in range(1, steps + 1):
         placed = go(n / steps * limit * whole)
@@ -853,7 +874,7 @@ def _clear(strip, path, it, effect, whole, limit):
             if (max(abs(v) for _, v in seats) > room or stiff and abs(strip.path.heading(u) - at0) > BEND
                     or strip.beyond(u) > ahead or not strip.sound[0] <= u <= strip.sound[1]):
                 return (n - 1) / steps * limit
-        paved = None if blind else strip.paved(it, spots, placed[2])
+        paved = strip.paved(it, spots, placed[2], ground)
         wrong = wrong + 1 if paved is False else 0
         if wrong == 2:  # 얼룩 하나는 넘어간다. 가려서 모르던 데부터 이미 벗어났을 수 있어 확실한 데까지 물러난다
             return sure / steps * limit
@@ -867,11 +888,14 @@ def leash(strip, path, items, effect):
     앞이 막히면 그만큼 뒤에서 오게(또는 거꾸로) 구간을 옮기고, 그래도 모자라면 거리를 줄인다."""
     if strip == BROKEN:
         return [tuple(UNSURE * far for far in reach(it, effect)) for it in items], []
-    if strip == FREE or strip.path is None and not strip.away:  # 벗어날 길이 없거나, 위에서 본 것인데 도로를 못 찾음: 적은 만큼
+    if strip == FREE or strip.path is None and not (strip.away or strip.road):  # 벗어날 길이 없거나, 위에서 본 것인데 도로를 못 찾음: 적은 만큼
         return [reach(it, effect) for it in items], []
     lost = strip.path is None
     # 땅을 못 찾은 비스듬한 길도 믿음이 덜하다
     limit = UNSURE if strip.away and (lost or strip.path.oblique and not isinstance(strip.path, Ground)) else 1.
+    # 너비가 고른데 도로라고 적힌 것은 줄이지 않고 바닥색만 본다(반으로 하면 옆모습이 다시 줄어든다). 양옆의 색이 갈리면 어느 쪽이 도로인지 모른다
+    if lost and any(strip.stands(it) is None for it in items):
+        limit = UNSURE
     full = [it["dir"] * effect["distance"] * 2 * effect["speed"] for it in items]
     free = [[_clear(strip, path, it, effect, way * far, limit) for way in (-1, 1)] for it, far in zip(items, full)]
     # 도로를 모르면 줄도 모른다: 같은 쪽으로 가는 것은 모두 한 줄로 본다
@@ -886,7 +910,7 @@ def leash(strip, path, items, effect):
         if lost or not more:
             break
         held |= more  # 갈 곳이 없어 선 것도 다른 것에게는 막힌 자리다
-    notes = ["도로를 알아보지 못해 거리를 줄임"] if lost else []
+    notes = ["도로를 알아보지 못해 " + ("거리를 줄임" if limit < 1 else "적은 거리로 보내며 바닥색만 확인함")] if lost else []
     cut, still = sum(0 < a + b < .99 * limit for a, b in out), sum(a + b == 0 for a, b in out)
     if cut or limit < 1 and not lost:
         notes.append(f"도로를 벗어나기 전까지만 가게 {cut or len(items) - still}개의 거리를 줄임")
