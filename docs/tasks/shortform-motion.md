@@ -84,3 +84,63 @@
 
 ## 시험
 `backend/tests/test_shortform_motion.py`: 가짜 프로그램이 진짜 HTTP API로 맡고 파일을 올린다(엔진 없이 돈다). 끝까지(나쁜 시험 그림 → 고침 → 최종 → 합치기), 꺼짐·죽음·늦은 결과·그림 바뀜·되돌리기, 끄면 같은 영상.
+
+## 블록 장면(이슈 #177, 1단계: 노트북 엔진)
+그림 한 장을 밀고 늘려서는 동물·사람의 몸을 움직일 수 없어, 둥근 블록 장난감으로 된 3D 장면을 처음부터 그리는 엔진을 노트북 프로그램에 더했다. 앱의 동작은 아직 그대로다. 만든 방식과 파일은 `scripts/motion/README.md`의 "블록 장면".
+
+2단계(앱)에서 할 일:
+- 그림 느낌에 "블록 인형"을 더하고, 대본을 보고 장면 설명을 쓰는 지시문에 아래 글을 넣는다. 한 편 안에서 그림 장면과 섞지 않는다.
+- 검사기는 `scripts/motion/blocks/scene.py`를 `backend/app/clips/`에 똑같이 복사해 쓴다(`motion_recipe.py`와 같은 방식). 검사를 통과해도 노트북이 `recipe` 실패로 고칠 점을 돌려줄 수 있다(거리와 시간은 노트북에서만 셈한다). 그대로 Claude에게 돌려준다.
+- 일에는 `recipe`와 그림 대신 `blocks`(장면 설명)를 싣고, `heartbeat`에 `blocks`가 있는 프로그램에만 맡긴다. 장면 그림은 `kind: "still"`, 검수용은 `preview`, 영상은 `final`.
+- 장면마다 몇 분이 걸릴 수 있어 화면의 남은 시간 어림을 따로 둔다(`--selftest`의 `[블록]` 줄로 노트북에서 잰 값).
+
+### Claude에게 주는 설명
+```text
+장면을 블록 장난감 인형극처럼 적는 JSON이다. 숫자 좌표가 아니라 이름으로 '누가 언제 어디로 가서 무엇을 한다'를 적으면 엔진이 거리·걸음·관절·카메라를 셈해 3D로 그린다.
+{"version":1, "set":{...}, "things":[...], "cast":[...], "acts":[...], "camera":[...], "note":"무엇을 보이려는 장면인지 한 줄"}
+set: kind=room(거실(나무 바닥, 벽, 창)), yard(마당(잔디, 울타리, 나무)), street(길거리(찻길, 보도, 건물)), field(들판(풀밭, 언덕, 나무)), shop(가게(타일 바닥, 진열장)), studio(배경 없는 한 색 바탕(물건·원리를 보일 때)); time=day(낮), evening(저녁(노을)), night(밤); tone=warm(따뜻하게), clear(맑게), cool(서늘하게), pink(분홍빛); wall·floor=빛깔(없어도 됨); decor=false면 딸린 장식을 뺀다. 창·화분 같은 장식은 세트에 이미 있으니 things에는 이야기에 필요한 것만 적는다.
+빛깔: 이름(white, cream, beige, sand, brown, dark brown, black, gray, light gray, dark gray, silver, gold, red, orange, yellow, green, dark green, mint, teal, sky, blue, navy, purple, lavender, pink, coral) 또는 "#rrggbb".
+자리(at·to): "center" · "left" · "right" · "front" · "back" · "front left" · "front right" · "back left" · "back right"(화면에서 본 칸. back은 멀리) · {"by":이름,"side":"left"}(그 곁. side는 화면 쪽이고 없으면 그것의 앞) · {"on":이름} · {"in":이름} · [x,z](m, x는 오른쪽·z는 화면 앞. 꼭 필요할 때만. 방은 가로·세로 약 -2~2). 이름만 적으면 그 곁이다.
+things: {"id":영어 이름, "kind", "at", "face"(보는 쪽: front|back|left|right 또는 이름), "size"(0.3~3배), "color", "accent"(둘째 빛깔)}. 최대 24개
+  - 위에 놓을 수 있는 것: sofa(소파), chair(의자), bench(긴 의자), bed(침대), table(탁자), low_table(낮은 탁자), counter(계산대·조리대), shelf(선반장), plate(접시), box(상자), rock(돌), build(목록에 없는 것을 parts로 직접 지음)
+  - 앉을 수 있는 것: sofa(소파), chair(의자), bench(긴 의자), bed(침대)
+  - 그 밖: fridge(냉장고), lamp(키 큰 전등), tv(텔레비전), plant(화분), tree(나무), pine(뾰족한 나무), bush(덤불), flower(꽃), fence(울타리), house(집), dog_house(개집), car(차), street_lamp(가로등), sign(세운 간판(글자 없음)), mailbox(우체통)
+  - 바닥에 까는 것: rug(깔개), cushion(방석·쿠션), pet_bed(반려동물 침대)
+  - 벽에 붙는 것: door(문), window(창), picture(액자)
+  - 안에 담는 것(fill: none|kibble|water|milk|rice|soup|coffee): bowl(밥그릇·그릇), cup(컵), pot(냄비), box(상자), basket(바구니)
+  - 물거나 들 수 있는 것: bowl(밥그릇·그릇), plate(접시), cup(컵), pot(냄비), bottle(병), can(깡통), box(상자), bag(봉지·자루), basket(바구니), gift(선물 상자), kibble(사료 한 입), bone(뼈다귀), bread(빵), apple(사과), fish(생선), cake(케이크), ball(공), book(책), phone(휴대폰), letter(편지·종이), coin(동전), clock(시계), build(목록에 없는 것을 parts로 직접 지음)
+  - build의 parts: [{"shape":box|ball|rod|tub, "size":[너비,높이,깊이] m, "at":[오른쪽,가운데 높이,앞] m, "color", "round":0~1(모서리 둥글기), "turn":[x,y,z] 도, "top":위쪽 굵기 비율(rod·tub), "finish":matte|wood|metal|fur|glow}]. 바닥은 높이 0. 어른 키가 1.4m, 강아지 키가 0.7m다. 최대 60조각
+cast: {"id", "kind":dog(강아지), cat(고양이), adult(어른), child(아이), "at", "face", "pose":stand(서기), sit(앉기), lie(엎드리기·눕기), sleep(잠자기), "size"(0.5~1.6배)}. 최대 5명
+  - 동물의 생김새: color(털), belly(배·주둥이), socks(발), ears(귀 처짐·쫑긋: floppy|pointed), pattern(얼룩·줄무늬: none|patch|stripes), collar(목걸이(인식표가 달림))
+  - 사람의 생김새: top(윗옷), bottom(바지), shoes(신), skin(살갗), hair(머리 모양: short|long|bun|tails|cap|none), hair_color(머리색), cap(모자(hair가 cap일 때)), apron(앞치마), sleeves(소매: long|short), glasses(안경: true|false)
+acts: {"who":이름, "do":행동, "start":0~1, "end":0~1, ...}. 시각은 장면 길이의 비율이다. 최대 40개. 행동:
+  - walk: 걸어감. 너무 멀면 저절로 뛴다 [to 꼭 · via 써도 됨 · face 써도 됨] *
+  - run: 뛰어감 [to 꼭 · via 써도 됨 · face 써도 됨] *
+  - turn: 제자리에서 to 쪽으로 몸을 돌림 [to 꼭] *
+  - stand: 일어섬·멈춰 섬 *
+  - sit: 앉음. on이 있으면 그 위에(바로 앞까지 먼저 walk) [on 써도 됨] *
+  - lie: 엎드림(사람은 누움). on도 됨 [on 써도 됨] *
+  - sleep: 엎드려 눈을 감고 잠 [on 써도 됨] *
+  - eat: 그릇의 것이나 손·입에 든 것을 먹음 [what 꼭] *
+  - grab: 동물은 입으로 물고 사람은 손으로 듦. 그 뒤로 계속 들고 다님 [what 꼭] *
+  - drop: 든 것을 내려놓음. to가 없으면 바로 앞 바닥 [what 써도 됨 · to 써도 됨] *
+  - give: 든 것을 to에게 건넴 [to 꼭 · what 써도 됨] *
+  - reach: to 쪽으로 손(앞발)을 뻗음 [to 꼭]
+  - pet: to를 쓰다듬음 [to 꼭] (사람만)
+  - wave: 손을 흔듦 (사람만)
+  - look: to를 바라봄. 다음 look까지 이어짐 [to 꼭]
+  - tilt: 고개를 갸웃
+  - nod: 고개를 끄덕임
+  - shake: 고개를 저음
+  - talk: 입을 움직여 말함(짖음)
+  - wag: 꼬리를 흔듦 (동물만)
+  - surprise: 깜짝 놀람: 눈이 커지고 움찔 [to 써도 됨]
+  - joy: 기뻐함: 웃는 눈, 들썩임
+  - wary: 눈치를 봄: 몸을 낮추고 귀를 눕힘
+  - *표는 몸을 다 쓰는 행동이라 한 사람 것끼리는 차례로 이어진다. 나머지(look·wag·joy·tilt…)는 걷거나 앉은 채로 겹쳐 쓴다.
+  - 멀리 있는 것을 물거나 앉으려면 먼저 walk로 그 곁에 간다. 문 것은 drop·give를 할 때까지 저절로 따라다닌다. 거리에 비해 시간이 짧으면 뛰고, 그래도 모자라면 덜 간다(보통 걸음은 1초에 강아지 0.7m·어른 0.9m).
+  - 5초 장면이면 큰 행동은 2~4개가 알맞다. 첫 1초 안에 눈에 띄는 움직임을 두고, 끝에는 0.5초쯤 표정을 보여 준다. 가만있는 인물에게도 look 하나는 준다.
+camera: [{"start":0, "look":이름 또는 [이름들], "size":all(모두 보이게), full(온몸), knee(무릎 위), face(얼굴), detail(물건·손·입 아주 가까이), "from":auto|front|front left|front right|left|right, "height":low(바닥 가까이), eye(눈높이), high(조금 위), top(거의 위에서), "move":still(멈춤), follow(따라감), in(다가감), out(물러남), orbit(옆으로 돎)}]. 보통 하나, 최대 4개(start마다 컷이 바뀐다). from은 auto면 얼굴이 보이고 가리지 않는 쪽을 엔진이 고른다. 자막은 화면 높이 50~65%에 얹히므로 엔진이 주인공을 그 위에 둔다.
+하지 말 것: 글자·간판 문구·로고(그릴 수 없다), 여섯 명 넘는 무리, 화면 밖에서 벌어지는 일.
+보기: {"version":1,"set":{"kind":"room","time":"day","tone":"warm"},"things":[{"id":"bowl","kind":"bowl","at":"back left","color":"silver","fill":"kibble"},{"id":"bite","kind":"kibble","at":{"in":"bowl"}},{"id":"sofa","kind":"sofa","at":"right","face":"left"}],"cast":[{"id":"dog","kind":"dog","at":{"by":"bowl"},"face":"bowl","color":"orange","collar":"red"},{"id":"mom","kind":"adult","at":{"on":"sofa"},"pose":"sit","hair":"long"}],"acts":[{"who":"dog","do":"eat","what":"bowl","start":0,"end":0.16},{"who":"dog","do":"grab","what":"bite","start":0.16,"end":0.28},{"who":"dog","do":"walk","to":{"by":"mom"},"start":0.3,"end":0.68},{"who":"dog","do":"drop","start":0.7,"end":0.82},{"who":"dog","do":"look","to":"mom","start":0.82},{"who":"dog","do":"wag","start":0.66},{"who":"mom","do":"look","to":"dog","start":0.3}],"camera":[{"look":"dog","size":"full","move":"follow"}]}
+```

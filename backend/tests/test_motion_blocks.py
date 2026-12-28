@@ -1,0 +1,329 @@
+"""블록 장면(scripts/motion/blocks, 이슈 #177).
+
+앞쪽은 그래픽 없이 돈다: 형식 검사, 시간표 → 관절, 카메라, 프로그램 연결. 맨 뒤 '실제로 그리기'는 moderngl과 OpenGL이 있을 때만(CI에는 없다,
+까닭은 test_motion_engine.py 맨 위).
+"""
+
+import copy
+import json
+from pathlib import Path
+import sys
+
+import numpy as np
+import pytest
+
+SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+import motion_agent  # noqa: E402
+from motion import runner  # noqa: E402
+from motion.blocks import props, scene, shots, solid, tree  # noqa: E402
+from motion.blocks.play import Show  # noqa: E402
+
+SAMPLES = {p.stem: json.loads(p.read_text(encoding="utf-8")) for p in sorted((SCRIPTS / "motion" / "samples" / "blocks").glob("*.json"))}
+SHOWS = {}
+
+
+def show_of(name):
+    """견본의 시간표(시험마다 다시 짜지 않게 한 번만)."""
+    if name not in SHOWS:
+        sample = SAMPLES[name]
+        SHOWS[name] = Show(scene.normalize(sample["scene"]), sample["seconds"])
+    return SHOWS[name]
+
+
+def small(**changes):
+    out = {"version": 1, "set": {"kind": "room"}, "things": [{"id": "ball", "kind": "ball", "at": "right"}], "cast": [{"id": "dog", "kind": "dog", "at": "left"}],
+           "acts": [{"who": "dog", "do": "walk", "to": {"by": "ball"}, "start": 0, "end": .5}], "camera": [{"look": "dog"}]}
+    return {**out, **changes}
+
+
+# ---------------------------------------------------------------- 형식
+def test_samples_and_example_are_clean():
+    assert len(SAMPLES) == 5
+    for spec in [scene.EXAMPLE, *(s["scene"] for s in SAMPLES.values())]:
+        clean, problems, warnings = scene.check(spec)
+        assert not problems and not warnings
+        assert scene.normalize(clean) == clean and scene.scene_hash(clean) == scene.scene_hash(scene.normalize(spec))
+
+
+@pytest.mark.parametrize("changes, words", [
+    ({"set": {"kind": "moon"}}, ("set", "moon")),
+    ({"cast": [{"id": "dog", "kind": "dragon", "at": "left"}]}, ("cast[0]", "dragon")),
+    ({"acts": [{"who": "cat", "do": "walk", "to": "right", "start": 0}]}, ("acts[0]", "cat")),
+    ({"acts": [{"who": "dog", "do": "fly", "start": 0}]}, ("acts[0]", "fly")),
+    ({"acts": [{"who": "dog", "do": "walk", "start": 0}]}, ("acts[0]", "to")),
+    ({"acts": [{"who": "dog", "do": "wave", "start": 0}]}, ("acts[0]", "wave")),
+    ({"acts": [{"who": "dog", "do": "drop", "what": "ball", "start": 0}]}, ("acts[0]", "grab")),
+    ({"acts": [{"who": "dog", "do": "walk", "to": "right", "start": "일찍"}]}, ("acts[0]", "start")),
+    ({"camera": [{"look": "nobody"}]}, ("camera[0]", "nobody")),
+])
+def test_wrong_values_say_where(changes, words):
+    """어디가 왜 틀렸는지 한국어로. Claude에게 그대로 돌려줄 수 있어야 한다."""
+    clean, problems, _ = scene.check(small(**changes))
+    assert clean is None
+    assert any(all(w in p for w in words) for p in problems), problems
+    assert all(any("가" <= c <= "힣" for c in p) for p in problems)
+
+
+@pytest.mark.parametrize("bad", [None, [], "x", {}, {"version": 1, "set": 3, "cast": "dog", "acts": [None], "camera": {}}])
+def test_garbage_does_not_crash(bad):
+    assert scene.check(bad)[1]
+
+
+def test_hash_follows_the_scene():
+    a, b = small(), small(set={"kind": "yard"})
+    assert scene.scene_hash(scene.normalize(a)) != scene.scene_hash(scene.normalize(b))
+
+
+def test_every_thing_can_be_made():
+    assert set(props.MAKERS) == set(scene.THINGS)
+
+
+def test_docs_carry_the_text_for_claude():
+    """2단계 지시문이 가져다 쓸 설명은 코드에서 만든다. 문서의 것이 옛것이 되지 않게."""
+    root = SCRIPTS.parent
+    for path in (root / "docs" / "tasks" / "shortform-motion.md", SCRIPTS / "motion" / "README.md"):
+        assert scene.describe() in path.read_text(encoding="utf-8").replace("\r\n", "\n"), path.name
+
+
+# ---------------------------------------------------------------- 시간표 → 몸
+def frames(show, fps=30, start=0.0, end=None):
+    return np.arange(start, end or show.seconds, 1 / fps)
+
+
+@pytest.mark.parametrize("name", SAMPLES)
+def test_planted_feet_do_not_slide(name):
+    show, seen = show_of(name), 0
+    for role in show.roles.values():
+        for trip in role.trips:
+            for i in range(len(role.first["feet"])):
+                last = None
+                for t in np.arange(trip.t0, trip.t1, 1 / 60):
+                    x, z, _, up, _ = trip.foot(i, t)
+                    if up <= 1e-6 and last:
+                        assert np.hypot(x - last[0], z - last[1]) < 1e-6
+                        seen += 1
+                    last = (x, z) if up <= 1e-6 else None
+    assert seen or not any(r.trips for r in show.roles.values())
+
+
+@pytest.mark.parametrize("name", SAMPLES)
+def test_bodies_move_smoothly_and_stay_above_the_floor(name):
+    """이어지는 곳에서 튀지 않는다: 몸·머리의 빠르기와 빠르기의 변화에 한도를 둔다. 어느 조각도 바닥 밑으로 가지 않는다."""
+    show, before = show_of(name), {}
+    for t in frames(show):
+        kit = show.kit(t, static=False)
+        rows, owners, parts = kit.array(), np.array(kit.owners), np.array(kit.parts)
+        low, _ = solid.bounds(rows)
+        assert np.isfinite(rows).all()
+        for who in show.roles:
+            mine = owners == who
+            assert low[mine, 1].min() > -.03, (who, t)
+            root, p = show.pose(who, t)
+            size = show.roles[who].body.size
+            spots = np.array([solid.put(root, m[:3, 3] * size) for m in (show.roles[who].body.frames(p)[0], show.roles[who].body.frames(p)[2])])
+            way = show.roles[who].body.frames(p)[2][:3, 0]
+            if who in before:
+                old, speed, old_way = before[who]
+                now = (spots - old) * 30
+                assert np.linalg.norm(now, axis=1).max() < 3.5, (who, t)  # m/s
+                assert np.degrees(np.arccos(np.clip(way @ old_way, -1, 1))) < 25, (who, t)  # 한 프레임에 머리가 도는 각도
+                assert speed is None or np.linalg.norm(now - speed, axis=1).max() < 2.2, (who, t)
+                speed = now
+            else:
+                speed = None
+            before[who] = spots, speed, way
+        assert (parts != "").any()
+
+
+def test_the_bite_stays_in_the_mouth_and_then_where_it_was_dropped():
+    show = show_of("1_carry")
+    grab, drop = (at for at, _, _ in show.items["bite"].holds)
+    dog = show.roles["dog"]
+    for t in np.linspace(grab + .35, drop - .02, 25):
+        root, p = show.pose("dog", t)
+        mouth = solid.put(root, dog.body.mouth(p) * dog.body.size)
+        thing = solid.put(show.item("bite", t), (0, show.items["bite"].middle, 0))
+        assert np.linalg.norm(mouth - thing) < .02
+    rest = [show.item("bite", t)[:3, 3] for t in np.linspace(drop + .4, show.seconds, 6)]
+    assert np.ptp(rest, axis=0).max() < 1e-9
+    assert 0 <= rest[0][1] < .05  # 바닥(깔개) 위
+    mom = show.roles["mom"]
+    assert np.hypot(rest[0][0] - mom.x, rest[0][2] - mom.z) < 1.0  # 가족 발치
+    assert np.linalg.norm(show.item("bite", 0)[:3, 3] - rest[0]) > 1.2
+
+
+def test_far_walks_turn_into_runs_and_then_get_shorter():
+    def dog(seconds):
+        show = Show(scene.normalize(small(things=[], acts=[{"who": "dog", "do": "walk", "to": "right", "start": 0, "end": 1}])), seconds)
+        return show, show.roles["dog"].trips[0]
+    calm, fast, short = dog(6), dog(1.8), dog(.7)
+    assert not calm[1].run and fast[1].run
+    assert calm[0].roles["dog"].x == pytest.approx(fast[0].roles["dog"].x, abs=.02)
+    assert short[0].roles["dog"].x < fast[0].roles["dog"].x - .3
+    assert any("시간이 모자라" in w for w in short[0].warnings)
+
+
+def test_walks_around_the_furniture():
+    spec = small(things=[{"id": "table", "kind": "table", "at": "center"}], acts=[{"who": "dog", "do": "walk", "to": "right", "start": 0, "end": 1}])
+    show = Show(scene.normalize(spec), 7)
+    table = show._blocks()[0]
+    trip = show.roles["dog"].trips[0]
+    away = np.abs(trip.track[:, :2] - table[:2])
+    assert not ((away[:, 0] < min(table[3:]) * .95) & (away[:, 1] < min(table[3:]) * .95)).any()
+
+
+def test_too_far_to_bite_says_what_to_add():
+    spec = small(acts=[{"who": "dog", "do": "grab", "what": "ball", "start": 0, "end": .2}])
+    with pytest.raises(scene.SceneError) as caught:
+        Show(scene.normalize(spec), 4)
+    assert "acts[0](grab)" in str(caught.value) and "walk" in str(caught.value)
+
+
+def test_people_hand_things_over_and_sit():
+    spec = {"version": 1, "set": {"kind": "shop"}, "things": [{"id": "table", "kind": "table", "at": "back"}, {"id": "gift", "kind": "gift", "at": {"on": "table"}}, {"id": "chair", "kind": "chair", "at": "right"}],
+            "cast": [{"id": "man", "kind": "adult", "at": {"by": "table"}, "face": "table"}, {"id": "kid", "kind": "child", "at": "front left"}],
+            "acts": [{"who": "man", "do": "grab", "what": "gift", "start": 0, "end": .15}, {"who": "man", "do": "walk", "to": {"by": "kid"}, "start": .16, "end": .45},
+                     {"who": "man", "do": "give", "what": "gift", "to": "kid", "start": .46, "end": .62}, {"who": "man", "do": "walk", "to": {"by": "chair"}, "start": .63, "end": .88},
+                     {"who": "man", "do": "sit", "on": "chair", "start": .88, "end": 1}],
+            "camera": [{"look": ["man", "kid"]}]}
+    show = Show(scene.normalize(spec), 9)
+    assert [show._holder("gift", t) for t in (0, 3, 8.9)] == [None, "man", "kid"]
+    root, p = show.pose("kid", 8.9)
+    assert np.linalg.norm(show.item("gift", 8.9)[:3, 3] - root[:3, 3]) < .8
+    assert show.roles["man"].pose == "chair"
+
+
+# ---------------------------------------------------------------- 카메라
+@pytest.mark.parametrize("name", SAMPLES)
+def test_heroes_are_inside_the_screen_and_above_the_captions(name):
+    show = show_of(name)
+    camera = shots.Camera(show)
+    assert not camera.warnings
+    left, right, front, top = show.stage.limit
+    for u in np.linspace(0, 1, 13):
+        t = u * show.seconds
+        plan = [s for s in show.scene["camera"] if s["start"] * show.seconds <= t + 1e-6][-1]
+        view = camera.view(t)
+        assert left < view.eye[0] < right and view.eye[2] < front and .05 < view.eye[1] < top
+        kit = show.kit(t, static=False)
+        rows, owners, parts = kit.array(), np.array(kit.owners), np.array(kit.parts)
+        for who in plan["look"]:
+            if who not in show.roles:
+                continue
+            spot, deep = view.spot(rows[(owners == who) & (parts == "head")][:, 12:15])
+            assert deep.min() > 0
+            assert spot[:, 0].min() > -.02 and spot[:, 0].max() < 1.02, (who, t, spot.min(0), spot.max(0))
+            assert spot[:, 1].min() > 0 and spot[:, 1].max() < .5, (who, t, spot.min(0), spot.max(0))  # 자막 띠는 화면 높이 50~65%
+
+
+def test_camera_moves_away_from_what_hides_the_hero():
+    """소파가 앞을 막으면 다른 쪽이나 위에서 본다."""
+    spec = small(things=[{"id": "sofa", "kind": "sofa", "at": [0, .6], "face": "back"}], cast=[{"id": "dog", "kind": "dog", "at": [0, -.7]}], acts=[], camera=[{"look": "dog", "size": "full"}])
+    spec["acts"] = [{"who": "dog", "do": "wag", "start": 0}]
+    show = Show(scene.normalize(spec), 3)
+    view = shots.Camera(show).view(1)
+    kit = show.kit(1)
+    rows, owners = kit.array(), np.array(kit.owners)
+    aims = rows[owners == "dog"][:, 12:15]
+    hit, _ = tree.cast(rows[owners != "dog"], view.eye, aims - view.eye, ghosts=False)
+    assert (hit < .97).mean() < .35
+
+
+def test_boxes_are_found_quickly_and_rightly():
+    """나무(BVH)를 타고 찾은 것이 하나씩 다 본 것과 같다."""
+    rng, kit = np.random.default_rng(3), solid.Kit()
+    for _ in range(60):
+        m = solid.chain(solid.move(*rng.uniform(-2, 2, 3)), solid.turn("y", rng.uniform(0, 3)))
+        kit.box(m, rng.uniform(.05, .3, 3), (1, 1, 1), .02)
+    rows, eye, ways = kit.array(), np.array([0, 0, 6.0]), np.c_[rng.uniform(-2, 2, (80, 2)), np.full(80, -6.0)]
+    far, which = tree.cast(rows, eye, ways)
+    alone = np.array([tree.cast(rows[i:i + 1], eye, ways)[0] for i in range(len(rows))])
+    assert np.allclose(np.minimum(far, 1e9), np.minimum(alone.min(0), 1e9), atol=1e-3)
+    assert (which[far < 1e8] == alone.argmin(0)[far < 1e8]).mean() > .95
+
+
+# ---------------------------------------------------------------- 프로그램 연결
+def block_job(**changes):
+    return {"id": "b1", "blocks": SAMPLES["4_clink"]["scene"], "seconds": 1, "width": 108, "height": 192, "fps": 30, "kind": "still", **changes}
+
+
+def test_runner_sends_block_jobs_to_the_block_engine(monkeypatch, tmp_path):
+    sent = {}
+
+    def run(argv, limit, on_line=None, cancelled=None):
+        sent.update(json.loads(Path(argv[-1]).read_text(encoding="utf-8")), hard=limit)
+        (tmp_path / "x.mp4").write_bytes(b"v")
+        return 0, {"ok": True, "renderer": "g", "frames": 30, "seconds": 1, "fps": 9, "recipe_hash": "h", "warnings": []}, "", 300
+    monkeypatch.setattr(runner, "run", run)
+    info = runner.draw(block_job(kind="final"), None, tmp_path / "x.mp4", tmp_path, None)
+    assert info["recipe_hash"] == "h" and info["peak_mb"] == 300
+    assert sent["blocks"]["cast"][0]["id"] == "dog" and "image" not in sent
+    assert sent["hard"] > sent["limit"] + 60  # 식히느라 쉰 시간을 뺄 여유
+    assert not list(tmp_path.glob("*.job.json"))
+
+
+def test_runner_reports_what_to_fix(tmp_path):
+    bad = copy.deepcopy(SAMPLES["4_clink"]["scene"])
+    bad["acts"][0]["what"] = "plate"
+    with pytest.raises(runner.JobError) as caught:
+        runner.draw(block_job(blocks=bad), None, tmp_path / "x.jpg", tmp_path, None)
+    assert caught.value.code == "recipe" and "plate" in str(caught.value)
+
+
+def test_local_block_shows_problems(tmp_path, capsys):
+    path = tmp_path / "bad.json"
+    path.write_text(json.dumps(small(camera=[{"look": "nobody"}])), encoding="utf-8")
+    assert motion_agent.main(["--state-dir", str(tmp_path / "s"), "--local-block", str(path), "3"]) == 1
+    assert "nobody" in capsys.readouterr().out
+
+
+def test_program_tells_the_app_it_can_draw_blocks_and_restarts_for_new_code():
+    agent = motion_agent.Agent.__new__(motion_agent.Agent)
+    agent.renderer, agent.job = "", ""
+    assert agent.state()["blocks"] == scene.BLOCKS
+    assert "play.py" in {row[0] for row in motion_agent.code_stamp()}
+
+
+# ---------------------------------------------------------------- 실제로 그리기(moderngl·OpenGL이 있을 때)
+@pytest.fixture(scope="module")
+def gl():
+    pytest.importorskip("moderngl")
+    from motion import engine
+    try:
+        return engine.open_context()
+    except engine.RenderError as exc:
+        pytest.skip(str(exc))
+
+
+def test_draws_a_dog_in_a_warm_room(gl, tmp_path):
+    import cv2
+    from motion.blocks import draw
+    sample = SAMPLES["4_clink"]
+    info = draw.render(sample["scene"], sample["seconds"], 180, 320, 30, "still", tmp_path / "a.jpg", ctx=gl, quality="draft")
+    picture = cv2.imread(str(tmp_path / "a.jpg")).astype(float)
+    assert info.frames == 1 and picture.shape == (320, 180, 3)
+    blue, green, red = (picture[..., i] for i in range(3))
+    assert 90 < picture.mean() < 220 and red.mean() > blue.mean() + 15  # 밝고 따뜻하게
+    assert ((red > 170) & (green > 90) & (green < 175) & (blue < 90))[:160].mean() > .03  # 주황 털이 자막 위에
+    assert (picture.max(2) < 12).mean() < .02  # 세트 밖 빈 곳이 없다
+
+
+def test_still_things_do_not_flicker(gl):
+    """시각이 달라도 멈춘 곳의 색은 그대로다(무작위 점을 쓰지 않는다)."""
+    from motion.blocks import draw, paint
+    spec = small(things=[{"id": "box", "kind": "box", "at": "center"}], cast=[{"id": "dog", "kind": "dog", "at": "back left"}], acts=[{"who": "dog", "do": "wag", "start": 0}],
+                 camera=[{"look": "box", "size": "full", "move": "still"}])
+    _, show, camera = draw.prepare(spec, 2)
+    painter = paint.Painter(gl, 180, 320, "draft")
+    a, b = (painter.picture(show.kit(t).array(), camera.view(t), show.stage.light).astype(int) for t in (.9, .9 + 1 / 30))
+    change = np.abs(a - b).max(2)[190:]  # 아래쪽 바닥
+    assert np.percentile(change, 99) <= 2
+
+
+def test_video_through_the_real_child_process(gl, tmp_path):
+    import cv2
+    info = runner.draw(block_job(kind="final", fps=4, quality="draft"), None, tmp_path / "x.mp4", tmp_path, None)
+    video = cv2.VideoCapture(str(tmp_path / "x.mp4"))
+    assert info["frames"] == 4 and int(video.get(cv2.CAP_PROP_FRAME_COUNT)) == 4
+    video.release()
