@@ -14,6 +14,7 @@
   다시 그려 두 번(level redraw → redrawn) → 입체감·카메라만(level camera) → 지금의 확대 방식(failed). 프로그램·Claude가 멈췄거나 시간이 넘은 것은 핵심만으로
   나아질 일이 아니라 바로 카메라로 간다. 다시 그리는 장면 수는 한 편 상한(redraws)을, 시간은 걸음의 상한(_budget)을 지킨다. 걸음은 언제나 끝나고 영상은 언제나 완성된다.
 - 장면의 움직임 목표(visual.change)가 있으면 레시피·채점의 첫째 기준이고, 카메라뿐인 답은 실패로 본다.
+- 움직이는 인형 편(이슈 #179)의 줄(level이 models.MOTION_LEVELS_DOLL)은 표·맡기기·받기만 함께 쓰고 나머지는 doll.py가 한다.
 - 잠그는 차례는 언제나 숏폼 → 걸음·장면 줄(API·워커 같음).
 """
 
@@ -26,7 +27,7 @@ from datetime import timedelta
 from pathlib import Path
 
 from PIL import Image, ImageOps
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -38,7 +39,7 @@ from app.clips import motion_recipe as recipes
 from app.clips.render import FPS, HEIGHT, PORTRAIT_MAX_RATIO, WIDTH
 from app.config import get_settings
 from app.db import SessionLocal
-from app.shortform import cards, jobs
+from app.shortform import cards, jobs, look
 from app.timeutil import as_utc, now
 
 logger = logging.getLogger("worker")
@@ -130,8 +131,23 @@ def agent_state(session: Session) -> str:
 
 def _engine(session: Session) -> int:
     """지금 프로그램의 엔진 번호(모르면 0). 앱과 프로그램이 따로 다시 켜지므로 새 효과는 이것을 보고 맡긴다."""
+    return _version(session, 0)
+
+
+def blocks_version(session: Session) -> int:
+    """지금 프로그램의 블록 장면(움직이는 인형, 이슈 #179) 엔진 번호. 알리지 않는 예전 프로그램이면 0."""
+    return _version(session, 1)
+
+
+def version_text(engine: str, blocks: str) -> str:
+    """연결 줄의 version에 적는 글: "엔진" 또는 "엔진 블록"(DB 칸을 늘리지 않는다)."""
+    return " ".join(part[:19] for part in (engine.strip() or "0", blocks.strip()) if part) if blocks.strip() else engine
+
+
+def _version(session: Session, at: int) -> int:
     row = session.get(M.MotionAgentConnection, 1)
-    return int(row.version) if row is not None and row.version.isascii() and row.version.isdigit() else 0
+    parts = row.version.split() if row is not None else []
+    return int(parts[at]) if len(parts) > at and parts[at].isascii() and parts[at].isdigit() else 0
 
 
 def _unknown_effects(session: Session, row: models.ShortformMotion) -> frozenset:
@@ -160,6 +176,8 @@ def _expected(session: Session) -> bool:
 # ---------- 켜기·끄기 ----------
 
 def is_on(sf: models.Shortform) -> bool:
+    if look.is_doll(sf):  # 인형 장면은 움직임을 끌 수 없다(멈춘 그림이 따로 없다)
+        return True
     return (sf.options or {}).get(OPTION_KEY) is True
 
 
@@ -272,9 +290,12 @@ def rows_of(session: Session, run_id: int) -> list[models.ShortformMotion]:
 def waiting():
     """렌더를 아직 집으면 안 되는 편(jobs.claim_next의 조건): 움직임 걸음이 열려 있다."""
     oldest = now() - timedelta(seconds=_budget() + HARD_EXTRA_SECONDS + 600)  # sweep이 못 닫아도 영상은 언젠가 만든다
+    # 인형 편은 프로그램이 켜질 때까지 기다린다(그림으로 대신하지 않는다)
+    dolls = select(M.ShortformMotion.id).where(M.ShortformMotion.run_id == M.ShortformMotionRun.id,
+                                               M.ShortformMotion.level.in_(M.MOTION_LEVELS_DOLL)).exists()
     return select(M.ShortformMotionRun.id).where(M.ShortformMotionRun.shortform_id == M.Shortform.id,
                                                  M.ShortformMotionRun.finished_at.is_(None),
-                                                 M.ShortformMotionRun.started_at > oldest).exists()
+                                                 or_(M.ShortformMotionRun.started_at > oldest, dolls)).exists()
 
 
 def _budget() -> int:
@@ -337,6 +358,11 @@ def _settle(session: Session, run: models.ShortformMotionRun) -> None:
     if not left and run.finished_at is None:
         run.finished_at = now()
         logger.info("shortform motion finished", extra=_log(run, "shortform_motion"))
+        rows = rows_of(session, run.id)
+        if any(row.level in M.MOTION_LEVELS_DOLL for row in rows):
+            from app.shortform import doll
+
+            doll.settled(session, session.get(M.Shortform, run.shortform_id), run, rows)
 
 
 def close(session: Session, run: models.ShortformMotionRun, reason: str) -> None:
@@ -360,6 +386,10 @@ def begin(session: Session, sf: models.Shortform, only: set[int] | None = None) 
     그림과 쓰임(그림 장면인지 글자 카드 배경인지. 카드는 같은 그림을 어둡게 쓴다)이 같은 장면은 이어 쓴다: 길이(프레임 수)도 같으면 만든 영상 그대로, 길이만 바뀌었으면 통과한 레시피로 최종만 다시 그린다.
     예전 모양(LOOK)으로 그렸거나 고치다 못해 카메라만으로 끝난 장면은 처음부터 다시 정한다. 프로그램이 꺼져 있으면 다시 못 만드니 있는 것을 쓴다.
     only(영상 확인에서 고른 장면)를 주면 그 밖의 장면은 새로 시도하지 않는다(앞에서 안 된 장면은 확대 방식 그대로)."""
+    if look.is_doll(sf):
+        from app.shortform import doll
+
+        return doll.begin(session, sf)
     for old in session.scalars(select(M.ShortformMotionRun).where(
             M.ShortformMotionRun.shortform_id == sf.id, M.ShortformMotionRun.finished_at.is_(None))):
         close(session, old, "영상을 다시 만들어 그만뒀어요")
@@ -471,6 +501,12 @@ def sweep(session: Session) -> None:
         if run is None or run.finished_at is not None:
             session.commit()
             continue
+        if any(row.level in M.MOTION_LEVELS_DOLL for row in rows_of(session, run.id)):
+            from app.shortform import doll
+
+            doll.sweep_run(session, sf, run, rows_of(session, run.id))
+            session.commit()
+            continue
         if sf is None or sf.status != M.SF_RENDER_QUEUED:
             close(session, run, "그사이 숏폼이 바뀌어 그만뒀어요")
             session.commit()
@@ -508,10 +544,23 @@ def _live_job(session: Session, job_id: int, token: str) -> models.ShortformMoti
         return None
     sf = session.get(M.Shortform, shortform_id, with_for_update=True, populate_existing=True)
     row = session.get(M.ShortformMotion, job_id, populate_existing=True)
-    if sf is None or sf.status != M.SF_RENDER_QUEUED or row is None or row.claim_token != token or row.status not in M.MOTION_RUNNING:
+    if row is None or not _needed(sf, row) or row.claim_token != token or row.status not in M.MOTION_RUNNING:
         return None
     run = session.get(M.ShortformMotionRun, row.run_id, populate_existing=True)
     return row if run is not None and run.finished_at is None else None
+
+
+def _is_doll(row: models.ShortformMotion) -> bool:
+    return row.level in M.MOTION_LEVELS_DOLL
+
+
+def _needed(sf: models.Shortform | None, row: models.ShortformMotion) -> bool:
+    """이 줄의 그리기가 지금 숏폼 상태에서 필요한가(인형 편의 한 장은 그림 단계에서 그린다)."""
+    if _is_doll(row):
+        from app.shortform import doll
+
+        return doll.wants(sf, row)
+    return sf is not None and sf.status == M.SF_RENDER_QUEUED
 
 
 def _opens(recipe: dict | None) -> bool:
@@ -521,6 +570,10 @@ def _opens(recipe: dict | None) -> bool:
 def job_out(row: models.ShortformMotion) -> dict:
     """프로그램에 주는 일. width·height는 한 프레임의 크기(시험 그림은 540×960 여덟 칸을 붙인 한 장). after(뒤 그림도 받아 갈 것)와
     closeup(확대한 칸도 그릴 것)은 엔진 4부터 읽고, 예전 프로그램은 모르는 값이라 지나친다."""
+    if _is_doll(row):
+        from app.shortform import doll
+
+        return doll.job_out(row)
     preview = row.status == M.MOTION_PREVIEW_RUNNING
     return {"id": row.id, "kind": "preview" if preview else "final", "scene": row.scene_no,
             "width": WIDTH // 2 if preview else WIDTH, "height": HEIGHT // 2 if preview else HEIGHT, "fps": FPS,
@@ -551,10 +604,16 @@ def claim(session: Session, token: str) -> dict | None:
             continue
         sf = session.get(M.Shortform, shortform_id, with_for_update=True, populate_existing=True)
         row = session.get(M.ShortformMotion, row_id, populate_existing=True)
-        if sf is None or sf.status != M.SF_RENDER_QUEUED or row is None or row.status not in M.MOTION_QUEUED:
+        if row is None or not _needed(sf, row) or row.status not in M.MOTION_QUEUED:
             session.commit()
             continue
-        if recipes.needs_engine(row.recipe) > _engine(session):  # 그사이 프로그램이 예전 것으로 돌아감: 새 효과를 그릴 수 없다
+        if _is_doll(row):
+            from app.shortform import doll
+
+            if blocks_version(session) < doll.NEEDS_BLOCKS:  # 예전 프로그램: 새 것이 켜질 때까지 기다린다
+                session.commit()
+                continue
+        elif recipes.needs_engine(row.recipe) > _engine(session):  # 그사이 프로그램이 예전 것으로 돌아감: 새 효과를 그릴 수 없다
             fall(row, DRAW_NOTE)
             _settle(session, session.get(M.ShortformMotionRun, row.run_id))
             session.commit()
@@ -577,10 +636,12 @@ def renew(session: Session, job_id: int, token: str) -> bool:
     return row is not None
 
 
-def accept(session: Session, job_id: int, token: str, relative: str, skipped: tuple[str, ...] = (), notes: str = "") -> str:
+def accept(session: Session, job_id: int, token: str, relative: str, skipped: tuple[str, ...] = (), notes: str = "",
+           facts: dict | None = None) -> str:
     """받은 파일(업로드 폴더 기준)을 장면에 붙인다: "accepted" | "again"(이미 받은 결과) | "stale"(버림). 파일 지우기는 부르는 쪽이.
     skipped는 프로그램이 그 그림에서는 할 수 없어 건너뛴 효과. 최종 장면이면 레시피에서도 빼서 화면이 "속이 드러남"이라고 하지 않고,
-    소리도 그 순간에 맞추지 않는다(#145). notes는 물체를 적은 만큼 보내지 못한 까닭(#171): 시험 그림을 볼 때까지 error에 두고 Claude에게 보인다."""
+    소리도 그 순간에 맞추지 않는다(#145). notes는 물체를 적은 만큼 보내지 못한 까닭(#171): 시험 그림을 볼 때까지 error에 두고 Claude에게 보인다.
+    facts는 인형 장면을 그리는 데 걸린 시간과 알림(doll.accept)."""
     done = session.scalar(select(M.ShortformMotion.done_token).where(M.ShortformMotion.id == job_id))
     if token and done == token:
         session.commit()
@@ -590,7 +651,11 @@ def accept(session: Session, job_id: int, token: str, relative: str, skipped: tu
         session.commit()
         return "stale"
     took = max((now() - as_utc(row.claimed_at)).total_seconds(), 0.0)
-    if row.status == M.MOTION_PREVIEW_RUNNING:
+    if _is_doll(row):
+        from app.shortform import doll
+
+        doll.accept(session, session.get(M.Shortform, row.shortform_id), row, relative, took, facts or {})
+    elif row.status == M.MOTION_PREVIEW_RUNNING:
         row.status, row.preview_path, row.preview_seconds, row.error = M.MOTION_REVIEW, relative, took, notes
     else:
         row.status, row.path, row.final_seconds = M.MOTION_DONE, relative, took
@@ -614,11 +679,15 @@ def refuse(session: Session, job_id: int, token: str, message: str, program: boo
     if row is None:
         session.commit()
         return False
-    message = " ".join(str(message or "").replace("\0", " ").split())[:600] or "이유를 모르는 오류"
+    message = " ".join(str(message or "").replace("\0", " ").split())[:6000 if _is_doll(row) else 600] or "이유를 모르는 오류"
     logger.warning(f"motion job failed (scene {row.scene_no}, {row.status}, {'program' if program else 'recipe'}): {message}",
                    extra=_log(row, "shortform_motion"))
     run = session.get(M.ShortformMotionRun, row.run_id)
-    if machine and _machine_fault(session, run):
+    if _is_doll(row):  # 그림으로 대신할 수 없어 걸음째 포기하지 않는다. 장면마다의 횟수가 끝을 낸다
+        from app.shortform import doll
+
+        doll.refuse(session, row, program, message)
+    elif machine and _machine_fault(session, run):
         pass
     elif program:
         _retry(row, DRAW_NOTE)
@@ -639,6 +708,12 @@ def _pick(session: Session) -> tuple[str, int, list[int]] | None:
     for run in session.scalars(select(M.ShortformMotionRun).where(M.ShortformMotionRun.finished_at.is_(None))
                                .order_by(M.ShortformMotionRun.id)):
         rows = rows_of(session, run.id)
+        if rows and _is_doll(rows[0]):
+            from app.shortform import doll
+
+            if doll.to_write(rows):
+                return "doll", run.id, []
+            continue
         plans = [row for row in rows if row.status == M.MOTION_PLAN and row.level != M.MOTION_LEVEL_REDRAW]
         redraw = [row for row in rows if row.status == M.MOTION_PLAN and row.level == M.MOTION_LEVEL_REDRAW]
         reviews = [row for row in rows if row.status == M.MOTION_REVIEW]
@@ -772,6 +847,10 @@ def process_next(ask=None, beat=None) -> bool:
         if picked is None:
             return False
         kind, run_id, ids = picked
+        if kind == "doll":
+            from app.shortform import doll
+
+            return doll.write_next(session, run_id, beat, ask)
         if kind == "redraw":
             return _redraw(session, run_id, ids[0], beat)
         shortform_id = session.get(M.ShortformMotionRun, run_id).shortform_id
@@ -984,6 +1063,10 @@ def finished_scenes(session: Session, sf: models.Shortform) -> dict[int, tuple[s
     if run is None:
         return {}
     live = jobs.live_assets(sf)
+    if look.is_doll(sf):
+        from app.shortform import doll
+
+        return doll.finished(sf, rows_of(session, run.id))
 
     def same(row: models.ShortformMotion) -> bool:
         source, card = scene_source(sf, live.get(row.scene_no))
@@ -999,13 +1082,13 @@ def finished_recipes(session: Session, sf: models.Shortform) -> dict[int, dict]:
     """장면 번호 → 다 그린 움직임의 레시피(소리를 화면의 순간에 맞추고, 본보기로 남길 때 쓴다. 이슈 #147)."""
     run = latest_run(session, sf.id) if is_on(sf) else None
     return {row.scene_no: row.recipe for row in (rows_of(session, run.id) if run else [])
-            if row.status == M.MOTION_DONE and isinstance(row.recipe, dict)}
+            if row.status == M.MOTION_DONE and isinstance(row.recipe, dict) and not _is_doll(row)}
 
 
 def rendered(session: Session, sf: models.Shortform, dropped: list[int], keep_old: bool = False) -> None:
     """영상이 저장된 뒤: 합치다 뺀 장면을 적고, 앞의 걸음과 이제 쓰지 않는 장면 영상·시험 그림을 지운다(파일은 커밋 뒤).
     keep_old(고친 영상을 예전 것과 견주는 중, self_fix)면 지우지 않고, 고른 뒤에 다시 부른다."""
-    run = latest_run(session, sf.id) if OPTION_KEY in (getattr(sf, "options", None) or {}) else None
+    run = latest_run(session, sf.id) if OPTION_KEY in (getattr(sf, "options", None) or {}) or (getattr(sf, "assets", None) and look.has_dolls(sf)) else None
     if run is None:
         return
     if run.finished_at is None:  # sweep이 닫지 못한 채 렌더가 끝남(waiting의 마지막 안전장치)
@@ -1090,6 +1173,8 @@ def do_over(session: Session, sf: models.Shortform, problems: dict[int, str]) ->
 
 def change(session: Session, sf: models.Shortform, redo: list[int], off: list[int]) -> str:
     """영상 확인에서 [움직임 다시](redo)·[움직임 빼기](off)를 적는다. 할 수 없으면 까닭. 새 걸음은 부르는 쪽이 begin으로 연다."""
+    if look.is_doll(sf):
+        return "움직이는 인형 편이에요. 장면마다 [이 장면 다시 짜기]를 눌러 주세요"
     run = latest_run(session, sf.id)
     rows = {row.scene_no: row for row in rows_of(session, run.id)} if run is not None and is_on(sf) else {}
     if not redo and not off:
@@ -1213,12 +1298,17 @@ def _scene_view(row: models.ShortformMotion) -> dict:
 
 
 def progress(session: Session, sf: models.Shortform) -> dict | None:
-    """열린 걸음의 진행 {done, total}. 없으면 None(목록에도 쓴다)."""
-    if sf.status != M.SF_RENDER_QUEUED:
+    """열린 걸음의 진행 {done, total, label}. 없으면 None(목록에도 쓴다)."""
+    if sf.status not in (M.SF_RENDER_QUEUED, M.SF_ASSETS_QUEUED):
         return None
     run = open_run(session, sf.id)
     if run is None:
         return None
+    rows = rows_of(session, run.id) if look.is_doll(sf) else []
+    if rows:
+        from app.shortform import doll
+
+        return {"done": sum(row.status in M.MOTION_ENDED for row in rows), "total": len(rows), "label": doll.label_of(rows)}
     states = list(session.scalars(select(M.ShortformMotion.status).where(M.ShortformMotion.run_id == run.id)))
     return {"done": sum(status in M.MOTION_ENDED for status in states), "total": len(states)}
 
@@ -1227,11 +1317,14 @@ def view(session: Session, sf: models.Shortform) -> dict:
     """한 편 화면의 움직임 칸."""
     run = latest_run(session, sf.id) if is_on(sf) else None
     rows = rows_of(session, run.id) if run is not None else []
-    working = run is not None and run.finished_at is None and sf.status == M.SF_RENDER_QUEUED
+    working = run is not None and run.finished_at is None and sf.status in (M.SF_RENDER_QUEUED, M.SF_ASSETS_QUEUED)
     state = agent_state(session)
+    dolls = bool(rows) and _is_doll(rows[0])
+    from app.shortform import doll
+
     return {
         "on": default_on(session, sf), "agent_online": state == "on", "agent_state": state, "working": working,
         "done": sum(row.status in M.MOTION_ENDED for row in rows), "total": len(rows),
-        "eta_seconds": _eta(session, rows) if working else 0, "note": run.note if run is not None else "",
-        "scenes": [_scene_view(row) for row in rows],
+        "eta_seconds": (doll.eta if dolls else _eta)(session, rows) if working else 0, "note": run.note if run is not None else "",
+        "scenes": [doll.scene_view(row) if dolls else _scene_view(row) for row in rows], "doll": doll.view(session, sf),
     }

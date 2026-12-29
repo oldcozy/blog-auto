@@ -63,7 +63,7 @@ FORWARD: dict[str, tuple[str, ...]] = {
     S.SF_CHECK_QUEUED: (S.SF_CHECKING,),
     S.SF_CHECKING: (S.SF_SCRIPT_REVIEW, S.SF_CHECK_QUEUED),
     S.SF_SCRIPT_REVIEW: (S.SF_ASSETS_QUEUED, S.SF_RESEARCH_QUEUED, S.SF_SCRIPT_QUEUED),  # 승인 ② / 다시 조사 / 대본만 다시 쓰기(#142)
-    S.SF_ASSETS_QUEUED: (S.SF_ASSETS_WORKING,),
+    S.SF_ASSETS_QUEUED: (S.SF_ASSETS_WORKING, S.SF_VOICE_WAIT),  # 인형 장면의 한 장은 노트북이 그려 워커를 거치지 않고 끝난다(이슈 #179)
     S.SF_ASSETS_WORKING: (S.SF_ASSETS_QUEUED, S.SF_VOICE_WAIT),
     # [영상 만들기] / 다시 그리기(이슈 #3) / 대본만 다시 쓰기 / 다시 조사하고 대본 쓰기(#159)
     S.SF_VOICE_WAIT: (S.SF_VOICE_QUEUED, S.SF_ASSETS_QUEUED, S.SF_SCRIPT_QUEUED, S.SF_RESEARCH_QUEUED),
@@ -202,5 +202,10 @@ def approve(sf: models.Shortform, which: str, when: datetime | None = None) -> N
     }[which]
     if sf.status not in need:
         raise StateError(f"지금 상태({label(sf.status)})에서는 승인할 수 없어요")
+    if which == "final":
+        from app.shortform import finish  # 초안 → 확정 → 고화질(이슈 #179): 저화질 초안은 승인하지 못한다(순환 피하기)
+
+        if reason := finish.approval_refusal(sf):
+            raise StateError(reason)
     setattr(sf, at, when or _now())
     move(sf, nxt)

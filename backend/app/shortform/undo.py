@@ -23,7 +23,7 @@ from app.shortform import accent, jobs, kept, states
 
 APPROVALS = ("topic_approved_at", "script_approved_at")
 # 영상과 함께 되살리는 설정(없던 것은 지운다). 목소리는 따로(rewrite.aside)
-OPTION_KEYS = ("final_review", "final_check", "sound", "motion", "voice_pace", "picture_look")
+OPTION_KEYS = ("final_review", "final_check", "sound", "motion", "voice_pace", "picture_look", "finish")
 
 
 def video_key(sf: models.Shortform) -> str:
@@ -40,6 +40,8 @@ def video_key(sf: models.Shortform) -> str:
     sound = options.get(jobs.SOUND_KEY) or {}
     voice = [sf.voice_path, jobs.pending_voice(sf), jobs.voice_mode(sf)]
     look = [options.get("motion"), sound.get("on"), sound.get("bed"), sound.get("volume")]
+    if finish := options.get("finish"):  # 저화질 초안과 고화질은 다른 영상이다(이슈 #179, 예전 편의 표식은 그대로)
+        look.append(finish)
     return hashlib.sha1(json.dumps([scenes, voice, look], ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 
 

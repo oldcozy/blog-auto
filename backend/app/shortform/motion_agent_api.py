@@ -7,7 +7,9 @@
 """
 
 import hashlib
+import json
 import logging
+import math
 import subprocess
 import uuid
 from pathlib import Path
@@ -33,7 +35,7 @@ logger = logging.getLogger("app")
 router = APIRouter(prefix="/api/motion/agent", dependencies=[Depends(authenticate_agent)])
 
 NOTES_MAX = 400  # x-move-notes를 푼 글자 수
-MAX_BYTES = {"preview": 20 * 1024 * 1024, "final": 250 * 1024 * 1024}
+MAX_BYTES = {"preview": 20 * 1024 * 1024, "still": 20 * 1024 * 1024, "final": 250 * 1024 * 1024}
 GONE = "이 일은 이제 필요 없어요"
 # 같은 레시피로 다시 시켜도 같은 실패(Claude가 고칠 것). 나머지(source·memory·engine)는 프로그램 쪽이라 다시 준다
 RECIPE_FAULTS = ("recipe", "glsl", "slow", "blank")
@@ -48,9 +50,10 @@ def _short(value, limit: int) -> str:
 class Heartbeat(BaseModel):
     protocol_version: int = 1
     engine: str = ""
+    blocks: str = ""  # 블록 장면(움직이는 인형, 이슈 #179) 엔진 번호. 예전 프로그램은 보내지 않는다
     state: str = ""  # idle | working | waiting_memory
 
-    @field_validator("engine", "state", mode="before")
+    @field_validator("engine", "blocks", "state", mode="before")
     @classmethod
     def _engine(cls, value):
         return _short(value, 40)
@@ -79,7 +82,7 @@ class Failure(Claimed):
 def heartbeat(data: Heartbeat, session: Session = Depends(get_session)) -> dict:
     """노트북 메모리가 모자라 일을 받지 않고 있으면 따로 적는다: 켜져 있다고 믿고 영상이 시간 상한까지 기다리지 않게(꺼진 것과 같이 4분 뒤
     확대 방식), 화면에는 메모리 때문이라고 보인다."""
-    motion.touch(session, data.engine, waiting=data.state == "waiting_memory")
+    motion.touch(session, motion.version_text(data.engine, data.blocks), waiting=data.state == "waiting_memory")
     return {"ok": True}
 
 
@@ -132,8 +135,8 @@ def fail(job_id: int, data: Failure, session: Session = Depends(get_session)) ->
     return {"ok": True}
 
 
-def _expected(job_id: int, token: str) -> tuple[str, Path, float] | str:
-    """받기 전에: ("preview"|"final", 받을 폴더, 장면 길이) 또는 "again"·"stale"."""
+def _expected(job_id: int, token: str) -> tuple[dict, Path] | str:
+    """받기 전에: (맡긴 일(motion.job_out: kind·width·height·seconds), 받을 폴더) 또는 "again"·"stale"."""
     with SessionLocal() as session:
         motion.touch(session)
         row = session.get(models.ShortformMotion, job_id)
@@ -142,16 +145,18 @@ def _expected(job_id: int, token: str) -> tuple[str, Path, float] | str:
         if not motion.renew(session, job_id, token):
             return "stale"
         row = session.get(models.ShortformMotion, job_id)
-        return "preview" if row.status == models.MOTION_PREVIEW_RUNNING else "final", motion.folder(row.shortform_id), row.seconds
+        return motion.job_out(row), motion.folder(row.shortform_id)
 
 
-def _problem(kind: str, path: Path, seconds: float) -> str:
+def _problem(job: dict, path: Path) -> str:
     """받은 파일이 약속과 다르면 까닭."""
-    if kind == "preview":
+    kind, seconds, size = job["kind"], job["seconds"], (job["width"], job["height"])
+    if kind != "final":
+        still = kind == "still"
         try:
             with Image.open(path) as image:
-                if image.format != "JPEG" or image.size not in motion.SHEETS:
-                    return f"시험 그림이 {WIDTH * 2}×{HEIGHT} jpg가 아니에요"
+                if image.format != "JPEG" or (image.size != size if still else image.size not in motion.SHEETS):
+                    return f"장면 그림이 {size[0]}×{size[1]} jpg가 아니에요" if still else f"시험 그림이 {WIDTH * 2}×{HEIGHT} jpg가 아니에요"
                 image.load()
         except motion.PICTURE_ERRORS:
             return "시험 그림을 열 수 없어요"
@@ -160,17 +165,17 @@ def _problem(kind: str, path: Path, seconds: float) -> str:
         info = media.probe(path)
     except (media.ConvertError, OSError, ValueError, subprocess.TimeoutExpired):
         return "장면 영상을 읽을 수 없어요"
-    if info.codec != "h264" or (info.width, info.height) != (WIDTH, HEIGHT) or abs(info.fps - FPS) > 0.01:
-        return f"장면 영상이 h264 {WIDTH}×{HEIGHT} {FPS}fps가 아니에요({info.codec} {info.width}×{info.height} {info.fps}fps)"
+    if info.codec != "h264" or (info.width, info.height) != size or abs(info.fps - FPS) > 0.01:
+        return f"장면 영상이 h264 {size[0]}×{size[1]} {FPS}fps가 아니에요({info.codec} {info.width}×{info.height} {info.fps}fps)"
     frames = recipes.frame_count(seconds, FPS)
     if abs(info.seconds * FPS - frames) > 1.0:
         return f"장면 영상 길이가 달라요({info.seconds:.2f}초, {frames}프레임이어야 함)"
     return ""
 
 
-def _keep(job_id: int, token: str, kind: str, part: Path, seconds: float, skipped: tuple[str, ...] = (), notes: str = "") -> str:
+def _keep(job: dict, token: str, part: Path, skipped: tuple[str, ...] = (), notes: str = "", facts: dict | None = None) -> str:
     """검사한 뒤 제 이름으로 바꿔 장면에 붙인다. 붙지 않으면 파일을 지운다."""
-    problem = _problem(kind, part, seconds)
+    job_id, problem = job["id"], _problem(job, part)
     if problem:
         part.unlink(missing_ok=True)
         with SessionLocal() as session:
@@ -181,7 +186,7 @@ def _keep(job_id: int, token: str, kind: str, part: Path, seconds: float, skippe
     relative = path.relative_to(motion.absolute("")).as_posix()
     try:
         with SessionLocal() as session:
-            outcome = motion.accept(session, job_id, token, relative, skipped, notes)
+            outcome = motion.accept(session, job_id, token, relative, skipped, notes, facts)
     except BaseException:
         path.unlink(missing_ok=True)
         raise
@@ -196,20 +201,39 @@ def _notes(header: str) -> str:
     return " · ".join(line for line in lines if line)[:NOTES_MAX]
 
 
+def _facts(headers) -> dict:
+    """인형 장면을 그리는 데 걸린 시간(준비·그리기·한 장 평균, 초)과 장면 알림. 없거나 이상하면 0과 빈 목록."""
+    facts: dict = {}
+    for key, name in (("prepare", "x-prepare-seconds"), ("draw", "x-draw-seconds"), ("frame", "x-frame-seconds")):
+        try:
+            value = float(headers.get(name) or 0)
+        except ValueError:
+            value = 0.0
+        facts[key] = round(value, 3) if math.isfinite(value) and 0 <= value < 1e6 else 0.0
+    try:
+        notes = json.loads(unquote((headers.get("x-scene-notes") or "")[:8000]) or "[]")
+    except ValueError:
+        notes = []
+    facts["notes"] = [_short(note, 200) for note in notes[:8]] if isinstance(notes, list) else []
+    return facts
+
+
 @router.post("/result/{job_id}")
 async def result(job_id: int, request: Request, x_claim_token: str = Header(default=""),
                  x_content_sha256: str = Header(default=""), x_skipped_effects: str = Header(default=""),
                  x_move_notes: str = Header(default="")) -> dict:
     """결과 파일 그대로(preview jpg, final mp4). 같은 결과를 두 번 보내도 한 번만 붙인다. x-skipped-effects는 그 그림에서 할 수 없어
-    건너뛴 효과 이름들(쉼표), x-move-notes는 물체의 거리를 줄이거나 세운 까닭들(퍼센트로 적은 여러 줄). 예전 프로그램은 보내지 않는다."""
+    건너뛴 효과 이름들(쉼표), x-move-notes는 물체의 거리를 줄이거나 세운 까닭들(퍼센트로 적은 여러 줄). 예전 프로그램은 보내지 않는다.
+    인형 장면이면 걸린 시간과 알림도 머리에 온다(_facts)."""
     expected = await run_in_threadpool(_expected, job_id, x_claim_token)
     if expected == "again":
         return {"accepted": True}
     if expected == "stale":
         raise HTTPException(409, GONE)
-    kind, folder, seconds = expected
+    job, folder = expected
+    kind = job["kind"]
     folder.mkdir(parents=True, exist_ok=True)
-    suffix = "jpg" if kind == "preview" else "mp4"
+    suffix = "mp4" if kind == "final" else "jpg"
     part = folder / f"{kind}-{job_id}-{uuid.uuid4().hex[:12]}.{suffix}.part"
     size, digest = 0, hashlib.sha256()
     try:
@@ -225,9 +249,9 @@ async def result(job_id: int, request: Request, x_claim_token: str = Header(defa
     except BaseException:
         part.unlink(missing_ok=True)
         raise
-    outcome = await run_in_threadpool(_keep, job_id, x_claim_token, kind, part, seconds,
+    outcome = await run_in_threadpool(_keep, job, x_claim_token, part,
                                       tuple(name.strip() for name in x_skipped_effects[:200].split(",") if name.strip()),
-                                      _notes(x_move_notes))
+                                      _notes(x_move_notes), _facts(request.headers))
     if outcome in ("accepted", "again"):
         return {"accepted": True}
     if outcome == "stale":

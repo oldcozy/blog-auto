@@ -84,6 +84,8 @@ def keeps_picture(change: str, asset: models.ShortformAsset, before: dict | None
     if not before or not after:
         return False
     words = _spoken(before) == _spoken(after)
+    if asset.kind == models.SF_ASSET_DOLL:
+        return words  # 인형 장면은 그림 지시가 아니라 말에 맞춰 짰다(이슈 #179)
     shown = _shown(before) == _shown(after) if _shown(before) or _shown(after) else words
     if words and asset.kind in models.SF_ASSET_USER_KINDS:
         return True  # 직접 올린 것은 읽는 글이 그대로면 지시문이 달라져도 떼지 않는다

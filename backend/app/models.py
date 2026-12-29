@@ -1084,6 +1084,9 @@ SF_ASSET_CARD = "card"  # 써봄이 그리는 글자·숫자 카드
 # seconds(길이)가 있어야 쓸 수 있다. 영상 만들기는 clips/render.py의 영상 장면 처리(video_chain)를 다시 쓴다(이슈 #5)
 SF_ASSET_UPLOAD_VIDEO = "upload_video"
 SF_ASSET_KINDS = (SF_ASSET_UPLOAD_VIDEO, SF_ASSET_UPLOAD, SF_ASSET_CARD, SF_ASSET_GEN_IMAGE)  # 2단계: gen_video, photo(자료 사진)
+# 움직이는 인형 장면(이슈 #179): prompt는 장면 설명(블록 장면 JSON), path는 프로그램이 그린 한 장. 대본이 고르는 종류가 아니라 그림 느낌이
+# 정하는 것이라 SF_ASSET_KINDS에는 넣지 않는다
+SF_ASSET_DOLL = "doll"
 SF_ASSET_VIDEO_KINDS = (SF_ASSET_UPLOAD_VIDEO,)
 # 사용자가 올리는 것(승인 ② 때 줄을 만들지 않고, 올릴 때 생긴다)
 SF_ASSET_USER_KINDS = (SF_ASSET_UPLOAD_VIDEO, SF_ASSET_UPLOAD)
@@ -1236,6 +1239,12 @@ MOTION_LEVEL_CORE = "core"  # 여러 번 고쳐도 어색해 핵심 움직임 �
 MOTION_LEVEL_REDRAW = "redraw"  # 그것도 안 돼 그림을 움직임에 맞게 새로 그리기를 기다림(status는 plan)
 MOTION_LEVEL_REDRAWN = "redrawn"  # 새로 그린 그림에 핵심 움직임 하나만 넣은 레시피
 MOTION_LEVEL_CAMERA = "camera"  # 효과 없이 입체감·카메라만
+# 움직이는 인형(이슈 #179, app/shortform/doll.py): 한 줄이 plan(Claude가 장면 설명) → preview(한 장) → final(장면 영상). level은 어디까지 할지.
+# recipe는 {"blocks": 장면 설명, "seed": 씨앗값}, best는 걸린 시간, history는 거절된 설명과 까닭
+MOTION_LEVEL_DOLL_STILL = "doll-still"  # 그림 단계: 한 장까지만
+MOTION_LEVEL_DOLL_DRAFT = "doll-draft"  # 저화질 장면 영상
+MOTION_LEVEL_DOLL_HIGH = "doll-high"  # 고화질 장면 영상
+MOTION_LEVELS_DOLL = (MOTION_LEVEL_DOLL_STILL, MOTION_LEVEL_DOLL_DRAFT, MOTION_LEVEL_DOLL_HIGH)
 
 
 class ShortformMotionRun(Base):

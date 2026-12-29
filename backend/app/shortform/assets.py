@@ -384,7 +384,7 @@ def missing_for_ai(sf: models.Shortform) -> list[int]:
     out = []
     for n in jobs.missing_pictures(sf):
         asset = live.get(n)
-        if asset is None or (asset.kind == models.SF_ASSET_GEN_IMAGE and asset.status == models.SF_ASSET_FAILED):
+        if asset is None or (asset.kind in (models.SF_ASSET_GEN_IMAGE, models.SF_ASSET_DOLL) and asset.status == models.SF_ASSET_FAILED):
             out.append(n)
     return out
 
@@ -395,7 +395,7 @@ def ai_redrawable(sf: models.Shortform) -> list[int]:
     (빈 장면은 [AI 그림 모두 만들기]로 채운다)."""
     wanted = set(jobs.scene_numbers(sf))
     return [n for n, asset in sorted(jobs.live_assets(sf).items())
-            if n in wanted and asset.kind in (models.SF_ASSET_GEN_IMAGE, models.SF_ASSET_CARD)
+            if n in wanted and asset.kind in (models.SF_ASSET_GEN_IMAGE, models.SF_ASSET_CARD, models.SF_ASSET_DOLL)
             and asset.status in (models.SF_ASSET_DONE, models.SF_ASSET_FAILED)]
 
 
@@ -419,22 +419,30 @@ def pictures_to_draw(sf: models.Shortform, numbers: list[int], picture_only: boo
     return len(numbers) + len(jobs.wanted_afters(sf, [n for n in numbers if not _draws_card(sf, n, picture_only)]))
 
 
-def queue_ai(sf: models.Shortform, numbers: list[int], shot_fill: bool = False, picture_only: bool = False) -> list[str]:
+def queue_ai(sf: models.Shortform, numbers: list[int], shot_fill: bool = False, picture_only: bool = False, wish: str = "") -> list[str]:
     """장면들을 AI 그림 대기 줄로 바꾸고 그림 대기로 보낸다(워커가 한 장씩, 첫 AI 그림을 기준 그림으로 화풍을 맞춘다).
     예전 줄은 버린다(올린 파일·카드 파일은 커밋 뒤 지우고 AI 그림 파일은 둔다, reject_live). 영상 확인에서 하면
     '그림·목소리 고르기'를 거쳐 가므로 승인 ③만 풀리고 예전 영상을 지운다(#82 규칙, reopen).
-    커밋한 뒤 지울 파일(업로드 폴더 기준)을 돌려준다(커밋은 부르는 쪽)."""
+    커밋한 뒤 지울 파일(업로드 폴더 기준)을 돌려준다(커밋은 부르는 쪽).
+    움직이는 인형 편(또는 AI 그림을 모두 버려 인형 편이 되는 것, 이슈 #179)이면 그림 대신 인형 장면을 새로 짠다. wish는 그때 사용자가 적은 바람."""
     if not numbers:
         raise AssetError("AI 그림으로 채울 장면이 없어요", 409)
     scenes = {n: scene_of(sf, n) for n in numbers}
     old = reopen(sf)  # 남은 샷 계획 표시도 여기서 지운다
     if shot_fill:  # [AI 그림 전체 다시 그리기]만 새로 표시한다(예전 편이면)
         mark_shot_fill(sf)
-    for n, scene in scenes.items():
-        live = jobs.live_assets(sf).get(n)
-        card = _draws_card(sf, n, picture_only)
+    before, drawn_as_card = jobs.live_assets(sf), {n: _draws_card(sf, n, picture_only) for n in numbers}
+    for n in numbers:
+        live, card = before.get(n), drawn_as_card[n]
         jobs.keep_card_background(sf, n, backdrop_of(sf, live) if card else "")  # 다시 그리다 실패하면 이 그림 카드를 지킨다
         old += reject_live(sf, n)
+    if look.is_doll(sf):  # 버린 뒤에 본다: 느낌을 바꾸고 전체를 다시 그리면 이때 새 느낌이 된다
+        from app.shortform import doll  # doll이 이 파일을 부른다(순환 피하기)
+
+        doll.queue(sf, {n: before.get(n) for n in numbers}, wish)
+        scenes = {}
+    for n, scene in scenes.items():
+        live, card = before.get(n), drawn_as_card[n]
         # 글자 카드 장면은 카드 그대로 배경 그림만 새로(이슈 #114, 카드 문구는 이어 쓴다), 그 밖은 AI 그림
         sf.assets.append(jobs.new_card_asset(n, live.prompt if live is not None and live.kind == models.SF_ASSET_CARD else "")
                          if card else jobs.new_ai_asset(n, scene))

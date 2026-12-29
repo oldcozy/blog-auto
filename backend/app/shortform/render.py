@@ -223,6 +223,8 @@ def scene_inputs(data: jobs.RenderJob, workdir: Path, voice_seconds: float) -> l
             result.append(clip_render.SceneInput(photo=moving, video=True, duration=seconds[index - 1], audio=False, tall=True,
                                                  **common))
             continue
+        if visual.kind == models.SF_ASSET_DOLL:  # 멈춘 한 장으로 대신하지 않는다(이슈 #179)
+            raise AIError(f"장면 {n}의 인형 장면 영상을 쓸 수 없어요. 다시 만들어 주세요.")
         if visual.kind == models.SF_ASSET_CARD:
             photo = (picture_card_input(visual, workdir, n, index - 1, data.shortform_id)
                      or card_input(scene, visual, workdir, n))
@@ -564,7 +566,8 @@ def render_job(data: jobs.RenderJob) -> Rendered:
                     inputs = scene_inputs(data, workdir, voice_seconds)
                     continue
                 index = marks_failure(exc, workdir, written) if retries < MARK_RETRIES else None
-                if index is None and data.motions and motion_retries < 2:  # 움직임 때문일 수 있다: 빼고 다시(영상은 언제나 완성)
+                dolls = any(visual.kind == models.SF_ASSET_DOLL for visual in data.visuals.values())  # 뺄 수 없는 움직임(이슈 #179)
+                if index is None and data.motions and not dolls and motion_retries < 2:  # 움직임 때문일 수 있다: 빼고 다시(영상은 언제나 완성)
                     # 시간 초과·메모리 부족은 장면을 가려 봐야 소용없다: 한 번에 모두 빼고 한 번만 다시(워커를 오래 잡지 않게)
                     motion_retries = 2 if _whole_failure(exc) else motion_retries + 1
                     if motion_retries == 2:

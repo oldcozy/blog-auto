@@ -404,7 +404,9 @@ def _wants_ai(kind: str, fill: bool) -> bool:
 def wanted_gen_images(sf: models.Shortform) -> list[int]:
     """승인 ② 뒤 AI 그림으로 만들 장면 번호(아직 살아 있는 그림이 없는 gen_image 장면. 0원 제공자(codex)를 쓸 수 있으면
     올릴 차례인 장면도, providers.auto_fill). 글자 카드 장면도 AI 그림 제공자를 쓸 수 있으면 배경 그림을 그리므로 넣는다
-    (이슈 #114, 예상 값·월 상한에 같이 센다)."""
+    (이슈 #114, 예상 값·월 상한에 같이 센다). 움직이는 인형 편은 AI 그림을 그리지 않는다(이슈 #179)."""
+    if look.is_doll(sf):
+        return []
     live = live_assets(sf)
     wanted = [(int(scene.get("n") or index), (scene.get("visual") or {}).get("kind") or models.SF_ASSET_CARD)
               for index, scene in enumerate(sf.scenes or [], start=1)]
@@ -825,8 +827,12 @@ class AssetsStep(Step):
         session.refresh(sf, with_for_update=True)
         if sf.script_approved_at is None:  # 상태 규칙이 먼저 막지만 돈이 드는 걸음이라 한 번 더
             raise StepRefused("대본·사실 승인 전에는 그림을 만들지 않아요.")
-        from app.shortform import picture_review, refit  # 순환 피하기
+        from app.shortform import doll, picture_review, refit  # 순환 피하기
 
+        if look.is_doll(sf):  # 그림 대신 장면 설명을 쓰고 노트북 프로그램이 그린다(이슈 #179). 다 될 때까지 이 걸음은 기다린다(motion.waiting)
+            doll.plan(session, sf)
+            session.commit()
+            return None
         words = refit.prepare(sf)  # 문장을 고친 장면은 그리기 전에 그림 지시부터 맞춘다(이슈 #170)
         if words is not None:
             session.commit()
@@ -1373,9 +1379,10 @@ class VoiceStep(Step):
 
     def _to_render(self, session, sf) -> None:
         """장면 길이가 정해졌다: 영상 대기로 보내고, 켜져 있으면 움직임 걸음을 연다(같은 커밋, 이슈 #128)."""
-        from app.shortform import motion, self_fix
+        from app.shortform import finish, motion, self_fix
 
         self_fix.drop(sf)
+        finish.start(sf)  # 초안부터 볼 느낌이면 저화질로(이슈 #179)
         self.done(sf, models.SF_RENDER_QUEUED)
         put_sound(sf, remix=None)
         motion.begin(session, sf)
@@ -1495,7 +1502,13 @@ class RenderStep(Step):
             session.commit()
             raise StepRefused(f"글자 카드를 그리지 못했어요: {', '.join(map(str, blank))}번 장면. 서버 글꼴을 확인해 주세요")
         session.commit()  # 다시 그린 카드 path를 남긴다
-        return self.job_of(session, sf)
+        job = self.job_of(session, sf)
+        if not job.remix:
+            from app.shortform import doll
+
+            if lost := doll.missing_clips(sf, job.motions):
+                raise StepRefused(f"인형 장면 영상이 없어요: {', '.join(map(str, lost))}번 장면. 다시 눌러 주세요")
+        return job
 
     @staticmethod
     def job_of(session: Session, sf: models.Shortform) -> RenderJob:
@@ -1519,7 +1532,7 @@ class RenderStep(Step):
         return render_video(data)  # 완성본 검수는 영상을 저장해 보인 뒤에 따로 한다(final_review.process_next, #145)
 
     def save(self, session, sf, data, result):
-        from app.shortform import final_review, self_fix, undo
+        from app.shortform import final_review, finish, self_fix, undo
 
         old = sf.video_path
         sf.video_path, sf.video_seconds = result
@@ -1527,7 +1540,9 @@ class RenderStep(Step):
         if sounds:
             put_sound(sf, remix=None, **sounds)
         remix = bool(getattr(data, "remix", ""))
-        final_review.mark(sf, remix=remix)
+        # 확정한 것을 고화질로 만든 것이면 내용은 초안과 같다: 초안의 검수 결과를 그대로 둔다(고화질을 또 고치지 않게)
+        final_review.mark(sf, remix=remix or finish.of(sf) == finish.CONFIRMED)
+        finish.rendered(sf)
         judging = self_fix.rendered(sf, checking=final_review.waiting(sf))  # 검수가 고친 영상(#160): 예전 것과 견준 뒤에 놓는다
         if not remix:  # 어느 조각을 맞춘 것인지 함께 적는다: 예전 영상을 둔 채 조각을 바꾸면 그 기록은 새 조각의 것이 아니다(#145)
             fits = {str(n): {**fit.as_dict(), "path": data.visuals[n].path} for n, fit in getattr(data, "fits", {}).items()}
@@ -1563,11 +1578,13 @@ class RenderStep(Step):
             states.move(sf, models.SF_FINAL_REVIEW)
             sf.error = f"소리를 바꾸지 못해 예전 영상 그대로예요. {message}"
             return
-        from app.shortform import self_fix
+        from app.shortform import finish, self_fix
 
         put_sound(sf, remix=None)
         if self_fix.failed(session, sf):
             logger.warning(f"fixed shortform video failed, keeping the old one: {message}", extra=_log(sf.id, "shortform_self_fix"))
+            return
+        if finish.failed(session, sf, f"영상을 새로 만들지 못해 앞의 영상 그대로예요. {message}"):
             return
         super().fail(session, sf, data, failure, message)
 
