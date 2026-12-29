@@ -349,7 +349,7 @@ def fill_holes(image, hole, road=None, beyond=None):
             continue
         # 둘레에서 가장 흔한 바닥색과 비슷한 곳만 쓴다(차선·연석·옆 물체의 색이 번지지 않게)
         calm = cv2.GaussianBlur(roi, (0, 0), 3)
-        paved = None
+        paved, beside = None, False
         if road is not None:
             where = road[y0:y1, x0:x1]
             beside = beyond is not None and beyond[y0:y1, x0:x1][mine > 0].mean() > .5  # 도로 밖 조각
@@ -378,6 +378,8 @@ def fill_holes(image, hole, road=None, beyond=None):
         fill = cv2.resize(num / (den[..., None] + 1e-9), (roi.shape[1], roi.shape[0]), interpolation=cv2.INTER_CUBIC)
         fill += _texture(roi, ok, mine, w, h, rng)
         soft = cv2.GaussianBlur(cv2.dilate(mine, np.ones((3, 3), np.uint8)).astype("f4"), (0, 0), 1.6)[..., None]
+        if beyond is not None and not beside:  # 도로 조각의 가장자리 번짐이 연석·보도를 도로색으로 덮지 않게
+            soft[beyond[y0:y1, x0:x1] & (here == 0)] = 0
         out[y0:y1, x0:x1] = out[y0:y1, x0:x1] * (1 - soft) + fill * soft
     return np.clip(out, 0, 255).astype(np.uint8)
 

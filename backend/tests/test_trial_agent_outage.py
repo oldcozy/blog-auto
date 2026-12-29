@@ -43,11 +43,14 @@ class _App(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
-def _start_app(port=0):
+def _start_app(port=0, hang=False):
+    """hang: 처음부터 답하지 않는다. 켠 다음에 정하면 그 사이에 닿은 신호에는 답해 버린다."""
     httpd = ThreadingHTTPServer(("127.0.0.1", port), _App)
     httpd.daemon_threads = True
     httpd.beats, httpd.beat = [], threading.Event()
     httpd.hang, httpd.release = threading.Event(), threading.Event()
+    if hang:
+        httpd.hang.set()
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     return httpd
 
@@ -157,8 +160,7 @@ def test_reconnects_after_long_refusal_and_timeouts(tmp_path, quick, monkeypatch
     assert _wait(lambda: quick.slept >= 35 * 60, 60)
     assert thread.is_alive() and not ended
     # 2) 앱이 올라왔지만 답하지 않음(시간 초과)
-    httpd = _start_app(port)
-    httpd.hang.set()
+    httpd = _start_app(port, hang=True)
     before = quick.slept
     assert _wait(lambda: quick.slept >= before + 60, 30)
     assert thread.is_alive() and not ended and not httpd.beats
@@ -166,12 +168,18 @@ def test_reconnects_after_long_refusal_and_timeouts(tmp_path, quick, monkeypatch
     _answering(monkeypatch)
     httpd.hang.clear()
     httpd.release.set()
+    out = []
+
+    def logged():
+        out.append(capsys.readouterr().out)
+        return [json.loads(line) for line in "".join(out).split("\n")[:-1]]  # 마지막 조각은 아직 덜 쓴 줄
     try:
-        assert _wait(lambda: len(set(httpd.beats)) >= 1 and len(httpd.beats) >= 6)
-        assert thread.is_alive() and not ended
+        # 신호 수만 세면 한 줄이 다 채울 수 있다. 두 줄이 각각 회복을 적을 때까지 기다린다
+        assert _wait(lambda: {line["lane"] for line in logged() if line["message"] == "앱 연결 회복"} >= {"trials", "reviews"})
+        assert httpd.beats and thread.is_alive() and not ended
     finally:
         _stop_app(httpd)
-    lines = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    lines = logged()
     errors = [line for line in lines if "앱 연결 오류" in line["message"]]
     recovered = [line for line in lines if line["message"] == "앱 연결 회복"]
     assert {line["lane"] for line in errors} == {"trials", "reviews"}
