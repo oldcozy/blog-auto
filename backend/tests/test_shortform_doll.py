@@ -1,0 +1,571 @@
+"""움직이는 인형 편(이슈 #179, app/shortform/doll.py·finish.py·app/ai/doll.py): 느낌 → 장면 설명 → 저화질 초안 → 확정 → 고화질 → 승인.
+
+노트북 프로그램과 Claude는 가짜다. 프로그램은 진짜 HTTP API로 맡고 파일을 올린다."""
+
+import hashlib
+import io
+import json
+import re
+import shutil
+import subprocess
+from datetime import timedelta
+from pathlib import Path
+from types import SimpleNamespace
+from urllib.parse import quote
+
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image
+from sqlalchemy import delete
+
+from app import models, users, worker
+from app.ai import claude_code
+from app.ai import doll as writer
+from app.ai import picture_check as critic
+from app.clips import block_scene as blocks
+from app.clips import media
+from app.config import get_settings
+from app.db import SessionLocal
+from app.main import app
+from app.shortform import depends, doll, finish, jobs, look, motion, picture_review
+from app.shortform import render as sf_render
+from app.timeutil import now
+
+M = models
+TOKEN = "d" * 40
+AUTH = {"Authorization": f"Bearer {TOKEN}"}
+needs_ffmpeg = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg 없음")
+SHEET = {"places": [{"id": "home", "kind": "room", "tone": "warm", "wall": "cream", "floor": "sand"}],
+         "cast": [{"id": "dog", "kind": "dog", "color": "orange", "collar": "red"}, {"id": "mom", "kind": "adult", "top": "yellow"}],
+         "things": [{"id": "bowl", "kind": "bowl", "color": "silver"}]}
+
+
+def _scene(n: int, **more) -> dict:
+    """Claude가 쓸 법한 장면: 옷·방 색은 일부러 다르게 적는다(등장인물표가 이겨야 한다)."""
+    return {"version": 1, "set": {"kind": "yard", "wall": "blue", "time": "day"}, "things": [{"id": "bowl", "kind": "bowl", "color": "red", "at": "right"}],
+            "cast": [{"id": "dog", "kind": "dog", "color": "black", "at": "left"}],
+            "acts": [{"who": "dog", "do": "walk", "to": "bowl", "start": 0.0, "end": 0.5 + n / 100}], "camera": [{"look": "dog"}], **more}
+
+
+@pytest.fixture(autouse=True)
+def _env(monkeypatch):
+    settings = get_settings()
+    monkeypatch.setattr(settings, "trial_agent_token", TOKEN)
+    monkeypatch.setattr(settings, "shortform_image_provider", "none")  # 인형 편은 그림 제공자가 없어도 된다
+    monkeypatch.setattr(settings, "shortform_tts_provider", "none")
+    monkeypatch.setattr(motion, "_started", -1e9)
+    monkeypatch.setattr(doll, "_rest_until", 0.0)
+    monkeypatch.setattr(jobs, "unvoiced_seconds", lambda scenes, clips: [s["seconds"] for s in scenes])
+
+    def wipe():
+        with SessionLocal() as session:
+            for table in (M.ShortformMotion, M.ShortformMotionRun, M.MotionAgentConnection, M.ShortformAsset, M.Shortform, M.AiUsage):
+                session.execute(delete(table))
+            session.commit()
+        shutil.rmtree(Path(settings.upload_dir) / "shortforms", ignore_errors=True)
+
+    wipe()
+    yield
+    wipe()
+
+
+@pytest.fixture
+def client():
+    with TestClient(app) as c:
+        yield c
+
+
+class Claude:
+    def __init__(self):
+        self.asked, self.scenes, self.sheets, self.error = [], {}, [], None  # scenes: 장면 → 차례로 줄 답
+
+    def __call__(self, parts) -> str:
+        text = "\n".join(p for p in parts if isinstance(p, str))
+        self.asked.append(text)
+        if self.error:
+            raise self.error
+        if "[정할 것]" in text:
+            numbers = [int(n) for n in re.findall(r"^장면 (\d+) \(", text, re.M)]
+            sheet = self.sheets.pop(0) if self.sheets else SHEET
+            return json.dumps({**sheet, "scenes": [{"n": n, "place": "home", "beat": f"일 {n}", "after": "그대로"} for n in numbers]})
+        out = []
+        for n in map(int, re.findall(r"^\[장면 (\d+)\]", text, re.M)):
+            left = self.scenes.get(n) or []
+            out.append({"n": n, "scene": left.pop(0) if left else _scene(n)})
+        return json.dumps({"scenes": out}, ensure_ascii=False)
+
+
+@pytest.fixture
+def claude(monkeypatch):
+    made = Claude()
+    monkeypatch.setattr(writer.writer, "_fake", lambda: False)
+    monkeypatch.setattr(writer, "_ask", made)
+    return made
+
+
+_videos: dict = {}
+
+
+def _mp4(frames: int, width: int, height: int) -> bytes:
+    key = (frames, width, height)
+    if key not in _videos:
+        out = Path(get_settings().upload_dir) / f"fake-{frames}-{width}.mp4"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-f", "lavfi", "-i", f"color=0x00ff00:s={width}x{height}:r=30", "-frames:v",
+                        str(frames), "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", str(out)], check=True)
+        _videos[key] = out.read_bytes()
+        out.unlink()
+    return _videos[key]
+
+
+class Program:
+    """가짜 노트북 프로그램(scripts/motion/README.md "블록 장면"의 약속). refuse에 적은 장면은 그 까닭으로 거절한다."""
+
+    def __init__(self, client):
+        self.client, self.number, self.jobs, self.refuse = client, 0, [], {}
+
+    def post(self, path, expect=200, **kwargs):
+        response = self.client.post(f"/api/motion/agent/{path}", headers={**AUTH, **kwargs.pop("headers", {})}, **kwargs)
+        assert response.status_code == expect, response.text
+        return response
+
+    def beat(self, blocks_version: str | None = blocks.BLOCKS):
+        self.post("heartbeat", json={"protocol_version": 1, "state": "idle", "engine": "7", **({"blocks": blocks_version} if blocks_version else {})})
+
+    def claim(self):
+        self.number += 1
+        data = self.post("claim", json={"request_id": f"{self.number:032x}", "protocol_version": 1}).json()
+        return data["job"], data.get("claim_token", "")
+
+    def send(self, job, token, expect=200, size=None):
+        width, height = size or (job["width"], job["height"])
+        if job["kind"] == "still":
+            buffer = io.BytesIO()
+            Image.new("RGB", (width, height), "navy").save(buffer, "JPEG")
+            body = buffer.getvalue()
+        else:
+            body = _mp4(blocks.frame_count(job["seconds"], job["fps"]), width, height)
+        return self.post(f"result/{job['id']}", expect, content=body, headers={
+            "X-Claim-Token": token, "X-Content-Sha256": hashlib.sha256(body).hexdigest(), "X-Prepare-Seconds": "2.50", "X-Draw-Seconds": "6.00",
+            "X-Frame-Seconds": "0.200", "X-Scene-Notes": quote(json.dumps(["bowl: 자리를 조금 옮겼어요"]))})
+
+    def draw(self) -> dict | None:
+        job, token = self.claim()
+        if job is None:
+            return None
+        self.jobs.append(job)
+        if self.refuse.get(job["scene"]):
+            code, why = self.refuse[job["scene"]].pop(0)
+            self.post(f"fail/{job['id']}", json={"claim_token": token, "code": code, "detail": why})
+        else:
+            self.send(job, token)
+        return job
+
+
+@pytest.fixture
+def program(client):
+    made = Program(client)
+    made.beat()
+    return made
+
+
+@pytest.fixture
+def renders(monkeypatch):
+    """영상 합치기는 흉내만. 받은 RenderJob이 남고, fail에 적으면 그만큼 실패한다."""
+    seen = []
+
+    def fake(data):
+        seen.append(data)
+        if getattr(fake, "fail", 0):
+            fake.fail -= 1
+            raise jobs.AIError("ffmpeg 오류")
+        path = jobs.shortform_dir(data.shortform_id) / f"video-{jobs.new_stamp()}.mp4"
+        path.write_bytes(b"x")
+        return sf_render.Rendered(jobs._relative(path), 2.0)
+
+    monkeypatch.setattr(jobs, "render_video", fake)
+    fake.fail = 0
+    return SimpleNamespace(seen=seen, fake=fake)
+
+
+def _make(count: int = 3, look_: str = "doll", seconds: float = 1.0) -> int:
+    """대본 확인을 기다리는 편(추천은 인형)."""
+    with SessionLocal() as session:
+        sf = M.Shortform(owner_id=users.local_user(session).id, seed="개", topic="강아지가 그릇을 엎는 까닭", title="개", status=M.SF_SCRIPT_REVIEW,
+                         topic_approved_at=now(), options={"picture_look": {"suggested": look_, "why": "강아지가 움직임"}},
+                         scenes=[{"n": n, "text": f"강아지가\n그릇 쪽으로 가요 {'가나다라마바'[n - 1]}", "seconds": seconds,
+                                  "visual": {"kind": ("gen_image", "card", "upload_video")[(n - 1) % 3], "prompt": "p"}} for n in range(1, count + 1)])
+        session.add(sf)
+        session.commit()
+        return sf.id
+
+
+def _get(client, sf_id: int) -> dict:
+    response = client.get(f"/api/shortforms/{sf_id}")
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _act(client, sf_id: int, action: str, expect: int = 200, **data) -> dict:
+    response = client.post(f"/api/shortforms/{sf_id}/{action}", json={"base_updated_at": _get(client, sf_id)["updated_at"], **data})
+    assert response.status_code == expect, response.text
+    return response.json()
+
+
+def _pump(program, sf_id: int, limit: int = 60) -> None:
+    """프로그램과 워커를 번갈아 돌려 열린 걸음을 끝낸다."""
+    for _ in range(limit):
+        with SessionLocal() as session:
+            if motion.open_run(session, sf_id) is None:
+                return
+        while program.draw():
+            pass
+        worker.process_motion()
+    raise AssertionError("끝나지 않음")
+
+
+def _pictures(client, program, sf_id: int) -> dict:
+    """대본 승인 → 장면 설명과 한 장까지."""
+    _act(client, sf_id, "approve-script")
+    assert worker.process_shortform() is True
+    _pump(program, sf_id)
+    return _get(client, sf_id)
+
+
+def _draft(client, program, sf_id: int) -> dict:
+    """[영상 만들기] → 저화질 초안."""
+    _act(client, sf_id, "render", voice_mode="none", again=True)
+    return _finish(client, program, sf_id)
+
+
+def _finish(client, program, sf_id: int) -> dict:
+    for _ in range(4):
+        if _get(client, sf_id)["status"] in ("final_review", "voice_wait"):
+            break
+        worker.process_shortform()
+        _pump(program, sf_id)
+    return _get(client, sf_id)
+
+
+def _specs(program, kind: str, width: int = 1080) -> dict[int, tuple]:
+    return {job["scene"]: (job["blocks"], job["seed"], job["seconds"]) for job in program.jobs if job["kind"] == kind and job["width"] == width}
+
+
+def test_the_scene_checker_is_the_same_file():
+    root = Path(__file__).resolve().parents[2]
+    assert (root / "scripts/motion/blocks/scene.py").read_bytes() == (root / "backend/app/clips/block_scene.py").read_bytes()
+
+
+# ---------- 끝까지 ----------
+
+@needs_ffmpeg
+def test_whole_way(client, program, claude, renders):
+    """느낌 고르기 → 장면 설명(한 번 거절 뒤 통과) → 초안 → 한 장면 고치기 → 고화질 → 승인. 초안과 고화질의 설명·씨앗값이 같다."""
+    sf_id = _make(look_="photo")
+    assert _act(client, sf_id, "picture-look", look="doll")["picture_look"]["look"] == "doll"
+    claude.scenes[2] = [_scene(2, acts=[{"who": "cat", "do": "walk", "to": "bowl"}])]  # 없는 인물
+    program.refuse[3] = [("recipe", "dog: 그릇과 겹쳐요. 자리를 옮겨 주세요")]
+    sf = _pictures(client, program, sf_id)
+    assert sf["status"] == "voice_wait" and sf["missing_pictures"] == [] and sf["finish"]["stage"] == ""
+    assert {(v["asset_kind"], v["ready"], v["has_file"]) for v in sf["visuals"]} == {("doll", True, True)}  # 카드·올릴 장면도 인형으로
+    assert client.get(f"/api/shortforms/{sf_id}/scenes/1/file").headers["content-type"] == "image/jpeg"
+    # 거절된 까닭이 그대로 돌아갔다
+    assert any("cat" in text and "걸린 것" in text for text in claude.asked) and any("그릇과 겹쳐요" in text for text in claude.asked)
+    stills = _specs(program, "still")
+    assert len({spec[1] for spec in stills.values()}) == 1  # 한 편에 씨앗값 하나
+    for scene, _, _ in stills.values():  # 옷·방 색은 등장인물표의 것
+        assert scene["cast"][0]["color"] == "orange" and scene["set"]["kind"] == "room" and scene["set"]["wall"] == "cream"
+        assert scene["things"][0]["color"] == "silver"
+
+    sf = _draft(client, program, sf_id)
+    assert sf["status"] == "final_review"
+    assert sf["finish"] == {"stage": "draft", "label": "저화질 초안", "can_confirm": True, "can_approve": False}
+    draft = _specs(program, "final", 540)
+    assert draft == stills and {job["quality"] for job in program.jobs if job["kind"] == "final"} == {"draft"}
+    assert sf["motion"]["doll"]["times"]["draft"] == {**sf["motion"]["doll"]["times"]["draft"], "scenes": 3, "prepare": 7.5, "draw": 18.0, "frame": 0.2}
+    assert "한 장 0.20초" in sf["motion"]["scenes"][0]["note"]
+    assert "저화질 초안은" in client.post(f"/api/shortforms/{sf_id}/approve-final", json={}).json()["detail"]  # 초안은 승인하지 못한다
+    _act(client, sf_id, "approve-final", expect=409)
+
+    # 한 장면만 바람을 적어 다시: 그 장면만 새로 그리고 나머지는 이어 쓴다
+    before, program.jobs = sf, []
+    claude.scenes[2] = [_scene(2, camera=[{"look": "bowl"}])]
+    making = _act(client, sf_id, "scenes/2/remake", wish="그릇을 크게 보여 줘")
+    assert making["status"] == "render_queued" and making["has_video"] and making["undo"]
+    sf = _finish(client, program, sf_id)
+    assert sf["finish"]["stage"] == "draft" and [(job["kind"], job["scene"]) for job in program.jobs] == [("still", 2), ("final", 2)]
+    assert "그릇을 크게 보여 줘" in claude.asked[-1] and "앞에 쓴 설명" in claude.asked[-1]
+    assert sf["visuals"][1]["asset_id"] != before["visuals"][1]["asset_id"] and sf["visuals"][0]["asset_id"] == before["visuals"][0]["asset_id"]
+    draft[2] = _specs(program, "final", 540)[2]
+
+    asked, program.jobs = len(claude.asked), []
+    making = _act(client, sf_id, "high-quality")
+    assert making["finish"]["stage"] == "confirmed" and making["status_label"] == "고화질 그리는 중 0/3"
+    sf = _finish(client, program, sf_id)
+    assert _specs(program, "final") == draft and len(claude.asked) == asked  # 같은 JSON·씨앗값·길이, 새로 쓰지 않는다
+    assert {(job["width"], job["height"], job["quality"]) for job in program.jobs} == {(1080, 1920, "normal")}
+    assert sf["finish"] == {"stage": "high", "label": "고화질", "can_confirm": False, "can_approve": True}
+    assert set(sf["motion"]["doll"]["times"]) == {"draft", "high"}
+    _act(client, sf_id, "high-quality", expect=409)
+
+    # 고화질 뒤에 장면을 고치면 그 장면만 고화질로
+    program.jobs = []
+    _act(client, sf_id, "scenes/1/remake")
+    sf = _finish(client, program, sf_id)
+    assert sf["finish"]["stage"] == "high" and [(job["scene"], job["width"]) for job in program.jobs] == [(1, 1080), (1, 1080)]
+    assert _act(client, sf_id, "approve-final")["status"] == "approved"
+    assert [len(job.motions) for job in renders.seen] == [3, 3, 3, 3]
+    with SessionLocal() as session:
+        assert not session.query(M.AiUsage).count() and "motion" not in session.get(M.Shortform, sf_id).options
+
+
+# ---------- 프로그램 기다리기 ----------
+
+def test_an_old_program_gets_no_doll_work_and_the_screen_says_so(client, program, claude):
+    program.beat(None)  # blocks를 알리지 않는 예전 프로그램
+    sf_id = _make(1)
+    _act(client, sf_id, "approve-script")
+    worker.process_shortform()
+    while worker.process_motion():
+        pass
+    assert program.claim()[0] is None
+    sf = _get(client, sf_id)
+    assert sf["status"] == "assets_queued" and sf["motion"]["doll"]["waiting"] == doll.OLD_NOTE
+    with SessionLocal() as session:  # 오래 꺼져 있어도 포기하지 않고 기다린다
+        session.get(M.MotionAgentConnection, 1).last_seen_at = now() - timedelta(days=2)
+        motion.latest_run(session, sf_id).started_at = now() - timedelta(days=2)
+        session.commit()
+        motion.sweep(session)
+    assert worker.process_shortform() is False and _get(client, sf_id)["motion"]["doll"]["waiting"] == doll.OFF_NOTE
+    program.beat()
+    _pump(program, sf_id)
+    sf = _get(client, sf_id)
+    assert sf["status"] == "voice_wait" and sf["motion"]["doll"]["waiting"] == ""
+
+
+def test_engine_number_survives_next_to_blocks(client, program):
+    with SessionLocal() as session:
+        assert (motion._engine(session), motion.blocks_version(session)) == (7, int(blocks.BLOCKS))
+        program.beat(None)
+        session.expire_all()
+        assert (motion._engine(session), motion.blocks_version(session)) == (7, 0)
+
+
+# ---------- 안 될 때 ----------
+
+def test_a_scene_that_never_passes_fails_alone(client, program, claude):
+    sf_id = _make(2)
+    program.refuse[2] = [("recipe", "겹쳐요")] * 10
+    sf = _pictures(client, program, sf_id)
+    assert sf["status"] == "voice_wait" and sf["missing_pictures"] == [2]
+    row = next(a for a in sf["assets"] if a["scene_no"] == 2)
+    assert row["status"] == "failed" and "4번 써도" in row["error"] and "겹쳐요" in row["error"]
+    assert sum("[장면 2]" in text for text in claude.asked) == doll.WRITES_MAX
+    program.refuse.clear()
+    _act(client, sf_id, "images")  # 빈 장면 채우기: 그림 제공자가 없어도 인형은 된다
+    worker.process_shortform()
+    _pump(program, sf_id)
+    assert _get(client, sf_id)["missing_pictures"] == []
+
+
+@needs_ffmpeg
+def test_a_remake_that_fails_keeps_the_video_on_screen(client, program, claude, renders):
+    sf_id = _make(2)
+    _pictures(client, program, sf_id)
+    before = _draft(client, program, sf_id)
+    program.refuse[1] = [("recipe", "겹쳐요")] * 10
+    _act(client, sf_id, "scenes/1/remake", wish="다르게")
+    sf = _finish(client, program, sf_id)
+    assert sf["status"] == "final_review" and "예전 장면을 그대로" in sf["error"] and sf["finish"]["stage"] == "draft"
+    assert sf["visuals"] == before["visuals"] and len(renders.seen) == 1
+    # 다시 짜기에 성공해도 합치기가 실패하면 보던 영상 그대로
+    program.refuse.clear()
+    renders.fake.fail = 1
+    _act(client, sf_id, "scenes/1/remake", wish="다르게")
+    sf = _finish(client, program, sf_id)
+    assert sf["status"] == "final_review" and sf["visuals"] == before["visuals"] and "앞의 영상 그대로" in sf["error"]
+
+
+@needs_ffmpeg
+def test_high_quality_that_runs_out_of_time_goes_back_to_the_draft_and_continues(client, program, claude, renders, monkeypatch):
+    sf_id = _make(2)
+    _pictures(client, program, sf_id)
+    _draft(client, program, sf_id)
+    _act(client, sf_id, "high-quality")
+    program.jobs = []
+    program.draw()  # 한 장면만 그렸다
+    monkeypatch.setattr(doll, "budget", lambda level: -1)
+    with SessionLocal() as session:
+        motion.sweep(session)
+    sf = _get(client, sf_id)
+    assert sf["status"] == "final_review" and sf["finish"]["stage"] == "draft" and "1개는 그려 뒀으니" in sf["error"] and sf["undo"] is None
+    monkeypatch.undo()
+    program.jobs = []
+    get_settings().trial_agent_token, keep = TOKEN, get_settings().trial_agent_token
+    try:
+        _act(client, sf_id, "high-quality")
+        while program.draw():
+            pass
+        assert [job["scene"] for job in program.jobs] == [2]  # 남은 장면부터
+    finally:
+        get_settings().trial_agent_token = keep
+
+
+@needs_ffmpeg
+def test_cancelling_high_quality_returns_the_draft(client, program, claude, renders):
+    sf_id = _make(2)
+    _pictures(client, program, sf_id)
+    before = _draft(client, program, sf_id)
+    _act(client, sf_id, "high-quality")
+    program.draw()
+    sf = _act(client, sf_id, "back/cancel")
+    assert sf["status"] == "final_review" and sf["finish"] == before["finish"] and sf["visuals"] == before["visuals"]
+    _act(client, sf_id, "high-quality")
+    assert _finish(client, program, sf_id)["finish"]["can_approve"] is True
+
+
+def test_claude_limit_waits_without_counting(client, program, claude):
+    sf_id = _make(1)
+    _act(client, sf_id, "approve-script")
+    worker.process_shortform()
+    claude.error = claude_code.ClaudeLimitError("한도를 다 썼어요.")
+    assert worker.process_motion() is True and worker.process_motion() is False  # 쉰다
+    assert "한도" in _get(client, sf_id)["error"]
+    claude.error, doll._rest_until = None, 0.0
+    _pump(program, sf_id)
+    assert _get(client, sf_id)["status"] == "voice_wait"
+
+
+def test_a_wrong_sized_result_is_refused(client, program, claude):
+    sf_id = _make(1)
+    _act(client, sf_id, "approve-script")
+    worker.process_shortform()
+    while worker.process_motion():
+        pass
+    job, token = program.claim()
+    assert (job["kind"], job["width"], job["height"]) == ("still", 1080, 1920) and "recipe" not in job
+    assert "1080×1920" in program.send(job, token, 422, size=(540, 960)).json()["detail"]
+
+
+# ---------- 대본·느낌을 바꿀 때 ----------
+
+@needs_ffmpeg
+def test_editing_one_sentence_writes_only_that_scene_again(client, program, claude, renders):
+    sf_id = _make(3)
+    sf = _pictures(client, program, sf_id)
+    kept = {v["n"]: v["asset_id"] for v in sf["visuals"]}
+    response = client.post(f"/api/shortforms/{sf_id}/scenes/2/text", json={"text": "강아지가\n돌아서요"})
+    assert response.status_code == 200, response.text
+    program.jobs = []
+    sf = _pictures(client, program, sf_id)
+    assert [job["scene"] for job in program.jobs] == [2] and {n: v["asset_id"] == kept[n] for n, v in enumerate(sf["visuals"], 1)} == {1: True, 2: False, 3: True}
+    assert "돌아서요" in claude.asked[-1] and "[정할 것]" not in claude.asked[-1]  # 등장인물은 그대로
+
+
+def test_changing_the_look_after_pictures_needs_redraw_all(client, program, claude):
+    sf_id = _make(2)
+    _pictures(client, program, sf_id)
+    sf = _act(client, sf_id, "picture-look", look="photo")
+    assert sf["picture_look"]["stale"] is True and sf["picture_look"]["drawn"] == "doll"
+    _act(client, sf_id, "images/redraw-all", expect=409)  # 사진으로 바꾸는 것은 그림 제공자가 있어야 한다
+    _act(client, sf_id, "picture-look", look="doll")
+    assert _act(client, sf_id, "images/redraw-all")["status"] == "assets_queued"
+    with SessionLocal() as session:
+        assert look.is_doll(session.get(M.Shortform, sf_id))
+
+
+# ---------- 틀은 느낌과 상관없다 ----------
+
+def test_old_episodes_are_approved_as_before(client):
+    with SessionLocal() as session:
+        sf = M.Shortform(owner_id=users.local_user(session).id, status=M.SF_FINAL_REVIEW, video_path="shortforms/0/v.mp4", topic_approved_at=now(),
+                         script_approved_at=now(), scenes=[{"n": 1, "text": "글", "seconds": 1}])
+        session.add(sf)
+        session.commit()
+        sf_id = sf.id
+    assert _get(client, sf_id)["finish"] is None
+    _act(client, sf_id, "high-quality", expect=409)
+    _act(client, sf_id, "scenes/1/remake", expect=409)
+    assert _act(client, sf_id, "approve-final")["status"] == "approved"
+
+
+def test_another_look_can_use_the_same_road(monkeypatch):
+    """LOOKS에 더하기만 하면 사진 느낌도 초안부터 간다."""
+    monkeypatch.setattr(finish, "LOOKS", ("photo",))
+    sf = M.Shortform(status=M.SF_FINAL_REVIEW, scenes=[{"n": 1, "text": "글"}], options={}, assets=[])
+    finish.start(sf)
+    assert finish.of(sf) == "draft" and finish.approval_refusal(sf) and not finish.confirm_refusal(sf)
+    finish.confirm(sf)
+    finish.rendered(sf)
+    assert finish.of(sf) == "high" and not finish.approval_refusal(sf)
+
+
+def test_same_words_keep_the_doll_scene():
+    asset = M.ShortformAsset(kind=M.SF_ASSET_DOLL)
+    one = {"text": "강아지가 가요", "visual": {"action": "a"}}
+    assert depends.keeps_picture("script", asset, one, {**one, "visual": {"action": "b"}})
+    assert not depends.keeps_picture("script", asset, one, {**one, "text": "고양이가 가요"})
+
+
+# ---------- 검수 ----------
+
+@needs_ffmpeg
+def test_the_draft_review_fixes_scenes_once_and_high_quality_is_left_alone(client, program, claude, monkeypatch):
+    monkeypatch.setattr(picture_review, "on", lambda: True)
+    texts = []
+
+    def judge(parts):
+        text = parts[-1]
+        texts.append(text)
+        if '"stay"' in text:
+            return '{"stay": true, "why": "궁금함"}'
+        if '"mismatches"' in text:
+            return json.dumps({"mismatches": [{"n": 2, "at": 1, "why": "그릇이 몸을 뚫음", "kind": "broken", "by": "motion", "fix": "그릇을 옆으로"}]})
+        return '{"better": "after", "why": "나아짐"}'
+
+    monkeypatch.setattr(critic, "_ask", judge)
+    sf_id = _make(2)
+    _pictures(client, program, sf_id)
+    _draft(client, program, sf_id)
+    assert worker.process_final_check() and worker.process_final_check()  # 찾고, 고친다
+    assert any("인형극입니다" in text for text in texts)
+    program.jobs = []
+    sf = _finish(client, program, sf_id)
+    assert [job["scene"] for job in program.jobs] == [2, 2] and "그릇을 옆으로" in claude.asked[-1]
+    while worker.process_final_check():
+        pass
+    sf = _get(client, sf_id)
+    assert sf["final_review"]["fix"]["result"] == "new" and sf["finish"]["stage"] == "draft"
+    asked = len(texts)
+    _act(client, sf_id, "high-quality")
+    sf = _finish(client, program, sf_id)
+    assert worker.process_final_check() is False and len(texts) == asked  # 초안의 검수 결과를 이어 쓴다
+    assert sf["final_review"]["items"] and sf["finish"]["can_approve"]
+
+
+# ---------- 자막 ----------
+
+@needs_ffmpeg
+def test_captions_stay_inside_the_frame_in_both_qualities(tmp_path):
+    """540×960 초안도 1080×1920으로 키운 뒤 자막을 얹는다: 두 화질의 자막 자리가 같고 양 끝이 비어 있다."""
+    from app.clips import render as clip_render
+
+    boxes = []
+    for width, height in (doll.SIZES[doll.DRAFT], doll.SIZES[doll.HIGH]):
+        clip = tmp_path / f"{width}.mp4"
+        clip.write_bytes(_mp4(30, width, height))
+        folder = tmp_path / f"work-{width}"
+        text = "강아지가 그릇을 엎어 버리는 진짜 까닭은 이렇습니다"
+        scene = clip_render.SceneInput(photo=clip, video=True, duration=1.0, audio=False, tall=True, text=text, seconds=1.0,
+                                       chunks=((0.0, 1.0, "강아지가 그릇을 엎어 버리는\n진짜 까닭은 이렇습니다"),))
+        out = tmp_path / f"out-{width}.mp4"
+        clip_render.render([scene], None, out, folder, sf_render.look(), sound="none")
+        info = media.probe(out)
+        assert (info.width, info.height) == (1080, 1920)
+        still = tmp_path / f"{width}.png"
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-ss", "0.7", "-i", str(out), "-frames:v", "1", str(still)], check=True)
+        image = Image.open(still).convert("RGB")
+        marks = Image.eval(image.getchannel("R"), lambda v: 255 if v > 150 else 0)  # 바탕은 초록, 자막은 밝다
+        boxes.append(marks.getbbox())
+    assert boxes[0] and all(abs(a - b) <= 4 for a, b in zip(*boxes))
+    assert boxes[0][0] >= 40 and boxes[0][2] <= 1040
