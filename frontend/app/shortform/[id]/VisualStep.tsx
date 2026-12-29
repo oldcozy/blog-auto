@@ -274,7 +274,7 @@ function SceneVisual({ sf, visual, text, scene, accentEditable, editable, aiOn, 
             {w}
           </p>
         ))}
-        {visual.full_prompt && (
+        {visual.full_prompt && !doll && (
           <details>
             <summary className="small">Flow 영상 지시문</summary>
             <div className={css.prompt}>{visual.full_prompt}</div>
@@ -286,7 +286,7 @@ function SceneVisual({ sf, visual, text, scene, accentEditable, editable, aiOn, 
           </p>
         )}
         <div className="actions" style={{ marginTop: 6 }}>
-          {visual.full_prompt && (
+          {visual.full_prompt && !doll && (
             <Button small grow={false} onClick={copyPrompt}>
               {copied ? "복사했어요" : "지시문 복사"}
             </Button>

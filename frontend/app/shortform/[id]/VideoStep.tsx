@@ -77,7 +77,7 @@ export function VideoStep(props: StepProps) {
             <li>화면 속에 깨진 글자·이상한 간판·로고가 없는지 봐 주세요.</li>
             <li>
               AI 표시: Flow 영상 조각처럼 AI로 만든 장면이 있으면 설명란에 AI 표시가 들어가요. 유튜브는 &apos;변경되거나 합성된 콘텐츠&apos;를 켜요.
-              {aiImages ? ` 써봄이 만든 AI 그림 ${aiImages}장.` : ""}
+              {aiImages ? ` 써봄이 만든 ${isDoll(sf) ? `인형 장면 ${aiImages}개` : `AI 그림 ${aiImages}장`}.` : ""}
             </li>
           </ul>
           {reviewing && canEdit && (

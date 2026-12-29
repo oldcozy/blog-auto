@@ -153,6 +153,7 @@ export default function ShortformPage() {
       <div className="status-strip">
         <span className={`badge ${statusBadge(sf)}`}>{sf.status_label}</span>
         {canEdit && sf.next_action && <span className="badge draft">다음: {sf.next_action}</span>}
+        {sf.status === "final_review" && sf.finish?.label && <span className={`badge ${sf.finish.can_approve ? "approved" : "draft"}`}>{sf.finish.label}</span>}
         {sf.has_video && <span>{secondsLabel(sf.video_seconds)}</span>}
         {sf.cost_estimate_krw > 0 && <span>예상 {won(sf.cost_estimate_krw)}</span>}
       </div>

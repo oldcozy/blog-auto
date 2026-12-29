@@ -30,11 +30,11 @@ export function RemakeScene({ sf, n, busy, run }: { sf: Shortform; n: number } &
     }
   };
   return (
-    <div className="confirm neutral" style={{ flexBasis: "100%" }}>
+    <div className="confirm neutral" style={{ flexBasis: "100%", minWidth: 0, boxSizing: "border-box" }}>
       <label htmlFor={id}>
         장면 {n}에서 바라는 것 <span className="hint">비워도 돼요. 예: 강아지가 그릇을 물고 가게, 냄비를 더 크게</span>
       </label>
-      <input id={id} value={wish} maxLength={WISH_MAX} disabled={busy} onChange={(e) => setWish(e.target.value)} />
+      <input id={id} type="text" value={wish} maxLength={WISH_MAX} disabled={busy} onChange={(e) => setWish(e.target.value)} />
       <p className="hint">
         {sf.status === "final_review"
           ? "이 장면만 다시 짜서 그리고 영상을 새로 만들어요. 다른 장면과 목소리·자막은 그대로예요. 잘 안 되면 지금 영상이 그대로 남아요."
@@ -73,14 +73,14 @@ function Times({ sf }: { sf: Shortform }) {
   const shown = rows.filter(([, t]) => t);
   if (!shown.length) return null;
   return (
-    <ul className="muted small" aria-label="그리는 데 걸린 시간">
+    <div className="muted small" role="group" aria-label="그리는 데 걸린 시간">
       {shown.map(([label, t]) => (
-        <li key={label}>
+        <p key={label} style={{ margin: 0 }}>
           {label} {t!.scenes}장면 {secondsLabel(Math.round(t!.total))} · 준비 {secondsLabel(Math.round(t!.prepare))} · 그리기 {secondsLabel(Math.round(t!.draw))} · 한 장 평균{" "}
           {t!.frame.toFixed(2)}초
-        </li>
+        </p>
       ))}
-    </ul>
+    </div>
   );
 }
 
