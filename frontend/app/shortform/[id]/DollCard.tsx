@@ -102,6 +102,29 @@ export function DollWaiting({ sf }: { sf: Shortform }) {
   );
 }
 
+/** 그림을 보고 고친 것(#186·#191): 짧은 한 줄. 더 있으면 눌러서 지적을 모두 본다. */
+export function Looked({ line, more }: { line: string; more?: string[] }) {
+  if (!more?.length) {
+    return (
+      <p className="muted small" style={{ margin: "4px 0", overflowWrap: "anywhere" }}>
+        {line}
+      </p>
+    );
+  }
+  return (
+    <details>
+      <summary className="muted small" style={{ fontWeight: 400, overflowWrap: "anywhere" }}>
+        <span style={{ minWidth: 0 }}>{line}</span>
+      </summary>
+      <ul className="muted small" style={{ margin: "0 0 6px", paddingLeft: 18, overflowWrap: "anywhere" }}>
+        {more.map((text) => (
+          <li key={text}>{text}</li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
 /** 화질마다 걸린 시간 한 줄(서버 노트북의 빠르기를 보려고 남긴다). */
 function Times({ sf }: { sf: Shortform }) {
   const times = sf.motion?.doll?.times;
@@ -129,7 +152,7 @@ export function DollCard({ sf, canEdit, busy, run }: StepProps) {
   if (!isDoll(sf) || !info || info.scenes.length === 0) return null;
   const editable = canEdit && sf.status === "final_review";
   const texts = new Map(sf.scenes.map((s) => [s.n, plainText(s.text).replace(/\n/g, " ")]));
-  const looked = new Map(sf.visuals.map((v) => [v.n, v.looked]));
+  const looked = new Map(sf.visuals.map((v) => [v.n, v]));
   return (
     <section className="card" aria-labelledby="doll-heading">
       <h2 id="doll-heading">인형 장면</h2>
@@ -146,7 +169,7 @@ export function DollCard({ sf, canEdit, busy, run }: StepProps) {
               {scene.label}
               {scene.note && <span className={css.motionNote}>{scene.note}</span>}
             </p>
-            {scene.state === "done" && looked.get(scene.n) && <p className="muted small">{looked.get(scene.n)}</p>}
+            {scene.state === "done" && looked.get(scene.n)?.looked && <Looked line={looked.get(scene.n)!.looked!} more={looked.get(scene.n)!.looked_more} />}
             {editable && !ownPicture(sf, scene.n) && (
               <div className={css.motionPicks}>
                 <RemakeScene sf={sf} n={scene.n} busy={busy} run={run} />

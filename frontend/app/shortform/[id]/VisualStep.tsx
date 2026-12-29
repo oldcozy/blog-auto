@@ -13,7 +13,7 @@ import { aiFillable, aiImageApi, aiRedrawable, needsShotPlan, pendingImages, wit
 import { AccentPicker } from "./AccentPicker";
 import { ASSET_EDIT, type StepProps } from "./common";
 import { LookCard } from "./LookCard";
-import { DollWaiting, RemakeAll, RemakeScene } from "./DollCard";
+import { DollWaiting, Looked, RemakeAll, RemakeScene } from "./DollCard";
 import { MotionChoice } from "./MotionCard";
 import { MuseNarration } from "./NarrationCard";
 import { SceneViewer, thumbButtonClass, type ViewerItem } from "./SceneViewer";
@@ -246,11 +246,7 @@ function SceneVisual({ sf, visual, text, scene, accentEditable, editable, aiOn, 
           {plainText(text)}
         </p>
         {scene && <AccentPicker sf={sf} scene={scene} editable={accentEditable} busy={busy} run={run} />}
-        {looked && (
-          <p className="muted small" style={{ margin: "4px 0", overflowWrap: "anywhere" }}>
-            {looked}
-          </p>
-        )}
+        {looked && <Looked line={looked} more={visual.looked ? visual.looked_more : undefined} />}
         {visual.card && (
           <p className="muted small" style={{ margin: "4px 0" }}>
             카드: {visual.card.main}

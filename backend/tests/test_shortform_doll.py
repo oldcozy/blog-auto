@@ -1030,7 +1030,8 @@ FLOATS = {"ok": False, "problems": ["물병이 공중에 떠 있어요"], "fix":
 
 
 def _looked(sf: dict) -> dict[int, str]:
-    return {v["n"]: v["looked"] for v in sf["visuals"]}
+    """장면 칸의 짧은 한 줄과, 펼친 것의 마지막(어떻게 끝났는지)."""
+    return {v["n"]: " | ".join([v["looked"], *v["looked_more"][-1:]]) for v in sf["visuals"]}
 
 
 def test_a_scene_caught_in_its_picture_is_fixed_before_the_draft(client, program, claude, eyes):
@@ -1050,7 +1051,10 @@ def test_a_scene_caught_in_its_picture_is_fixed_before_the_draft(client, program
     assert eyes.pictures[1] == [(384, 683), (1536, 1365), (1536, 1365)] and "물병이 공중에 떠 있어요" in second and '"better"' in second
     rewrite = claude.asked[-1]
     assert "물병이 공중에 떠 있어요" in rewrite and "물병을 탁자에 올려 둔다" in rewrite and "앞에 쓴 설명" in rewrite and "[장면 1]" not in rewrite
-    assert _looked(sf) == {1: "", 2: "그림을 보고 고친 것: 물병이 공중에 떠 있어요 → 물병을 탁자에 올려 둔다", 3: ""}
+    assert _looked(sf) == {1: "", 2: "그림을 보고 1번 고쳐 봤어요: 물병이 공중에 떠 있어요", 3: ""}
+    with SessionLocal() as session:  # 저장은 고칠 방법까지 그대로
+        metas = session.get(M.Shortform, sf_id).options["asset_meta"].values()
+        assert [m["looked"] for m in metas if m.get("looked")] == ["그림을 보고 고친 것: 물병이 공중에 떠 있어요 → 물병을 탁자에 올려 둔다"]
     folder = Path(get_settings().upload_dir) / "shortforms"
     assert len(list(folder.rglob("preview-*.jpg"))) == 1  # 고른 것의 시험 그림은 치운다(고치기 전의 것은 나중에 디스크 정리가 치운다)
 
@@ -1082,7 +1086,7 @@ def test_the_programs_alarms_are_a_reason_to_fix_once(client, program, claude, e
     program.alarms = {1: [[lost], [lost]], 2: [["'bowl'은(는) 인물에게 붙어 있어 그 인물을 따라다녀요", "'cup'이(가) 받칠 곳 없이 공중에 떠 있어 바닥에 내려놓았어요. 들고 있게 하려면 grab을, 둥둥 뜬 것이면 sway float을 적어 주세요"]]}
     sf = _pictures(client, program, _make(2))
     assert [job["scene"] for job in program.sheets] == [1, 2, 1] and lost in claude.asked[-1] and lost[:20] in eyes.asked[0]
-    assert _looked(sf) == {1: "그림을 보고 고친 것: 'bowl'이(가) 화면에 한 번도 나오지 않아요", 2: ""}
+    assert _looked(sf) == {1: "그림을 보고 1번 고쳐 봤어요: 'bowl'이(가) 화면에 한 번도 나오지 않아요", 2: ""}
 
 
 @pytest.mark.parametrize("error", [claude_code.ClaudeLimitError("한도예요"), claude_code.ClaudeError("시간 초과")])

@@ -34,7 +34,7 @@ from app.ai import doll_look as critic
 from app.clips import block_scene as blocks
 from app.clips.render import FPS, HEIGHT, WIDTH
 from app.config import get_settings
-from app.shortform import assets, finish, jobs, kept, look, motion, picture_review, refit, states
+from app.shortform import assets, finish, jobs, kept, look, looked, motion, picture_review, refit, states
 from app.timeutil import now
 
 logger = logging.getLogger("worker")
@@ -378,7 +378,7 @@ def _attach(session: Session, sf: models.Shortform, asset: models.ShortformAsset
     asset.path, asset.status, asset.error = jobs._relative(path), M.SF_ASSET_DONE, ""
     asset.prompt = json.dumps(row.recipe["blocks"], ensure_ascii=False)
     notes = [*(row.best or {}).get("notes", []), *((row.best or {}).get("still") or {}).get("notes", [])]
-    jobs.set_asset_meta(sf, asset.id, {"width": WIDTH, "height": HEIGHT, "notes": list(dict.fromkeys(notes))[:8], **({LOOKED: line} if (line := looked_line(row)) else {})})
+    jobs.set_asset_meta(sf, asset.id, {"width": WIDTH, "height": HEIGHT, "notes": list(dict.fromkeys(notes))[:8], **_looked(row)})
     row.source_path = asset.path
 
 
@@ -689,7 +689,13 @@ def _keep_scene(sf: models.Shortform, row: models.ShortformMotion, made: writer.
 
 # ---------- 보고 고치기(이슈 #186) ----------
 
-LOOKED = "looked"  # 그림 줄의 덧붙임(asset_meta): 무엇이 걸려 어떻게 고쳤는지 한 줄
+LOOKED, LOOKED_FIXES, LOOKED_END = "looked", "looked_fixes", "looked_end"  # 그림 줄의 덧붙임(asset_meta): 무엇이 걸려 어떻게 고쳤는지. 화면에는 looked.view가 줄여 보인다
+
+
+def _looked(row: models.ShortformMotion) -> dict:
+    """그림 줄에 남길 것. 걸린 것이 없었으면 빈 값."""
+    fixes, end = _look(row).get("fixes") or [], _look(row).get("end") or ""
+    return {LOOKED: looked.line(fixes, end), LOOKED_FIXES: fixes, LOOKED_END: end} if fixes else {}
 
 
 def _look(row: models.ShortformMotion) -> dict:
@@ -848,17 +854,6 @@ def _picture(relative: str, cut) -> bytes | None:
         return None
 
 
-_ENDS = {"kept": "고친 것보다 처음 것이 나아 그대로 뒀어요", "unfixed": "고쳐 쓰지 못해 처음 것을 그대로 뒀어요", "left": "고쳤지만 아직 아쉬운 데가 남았어요",
-         "unseen": "고친 뒤 다시 보지 못했어요"}
-
-
-def looked_line(row: models.ShortformMotion) -> str:
-    """무엇이 걸려 어떻게 고쳤는지 한 줄. 걸린 것이 없었으면 빈 값."""
-    look_ = _look(row)
-    told = [f"{', '.join(fix['why'][:2])}{' → ' + fix['how'] if fix.get('how') else ''}".rstrip(".") for fix in look_.get("fixes") or []]
-    return ". ".join(["그림을 보고 고친 것: " + " / ".join(told), *([_ENDS[look_["end"]]] if look_.get("end") in _ENDS else [])]) if told else ""
-
-
 # ---------- 영상에 넣기·화면 ----------
 
 def finished(sf: models.Shortform, rows: list[models.ShortformMotion]) -> dict[int, tuple[str, float]]:
@@ -902,7 +897,7 @@ def scene_view(row: models.ShortformMotion) -> dict:
     elif _phase(row) == LOOKING:
         fixes = _look(row).get("fixes") or []
         label = f"보고 고치는 중({len(fixes)}번째)" if fixes else f"{'그린 그림 보는' if row.status == M.MOTION_REVIEW else '볼 그림 그리는'} 중"
-        note = looked_line(row)
+        note = looked.view("", fixes, _look(row).get("end") or "")[0]
     elif row.status == M.MOTION_PLAN and row.attempts:
         label = f"장면 다시 짜는 중({row.attempts + 1}번째)"
     return {"n": row.scene_no, "state": row.status if row.status in M.MOTION_ENDED else "working", "label": label, "note": note}

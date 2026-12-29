@@ -37,7 +37,7 @@ from app.ai import shortform as writer
 from app.clips import media as clip_media
 from app.config import get_settings
 from app.ai import shortform_picture as picture
-from app.shortform import cards, clip_fit, depends, jobs, kept, limits, look, states, thumbs
+from app.shortform import cards, clip_fit, depends, jobs, kept, limits, look, looked, states, thumbs
 from app.timeutil import now as _now
 
 logger = logging.getLogger("app")
@@ -658,6 +658,8 @@ def scene_visuals(sf: models.Shortform) -> list[dict]:
         warnings: list[str] = []
         plan = None
         card = None
+        meta = meta_of(sf, asset.id) if asset else {}
+        told, more = looked.view(meta.get("looked") or "", meta.get("looked_fixes"), meta.get("looked_end") or "")
         if asset is not None:
             warnings += list(meta_of(sf, asset.id).get("warnings") or [])
             if asset.kind in models.SF_ASSET_VIDEO_KINDS and asset.seconds > 0:
@@ -676,6 +678,6 @@ def scene_visuals(sf: models.Shortform) -> list[dict]:
             "has_file": bool(asset and asset.path), "ready": bool(asset and jobs.asset_ready(asset)),
             "clip_seconds": asset.seconds if asset else 0.0, "video_plan": {**plan.as_dict(), "notes": plan_warnings(plan, n)} if plan else None,
             "quality_warnings": warnings, "card": card, "reveal": writer.reveal_of(scene), "after": after_view(sf, n),
-            "change": str(visual.get("change") or ""), "looked": str(meta_of(sf, asset.id).get("looked") or "") if asset else "",
+            "change": str(visual.get("change") or ""), "looked": told, "looked_more": more,
         })
     return out
