@@ -147,8 +147,9 @@ def engine(scene):
 
 
 def named(value):
-    """to에 적힌 이름: 이름만 적었거나 {"in"|"on"|"by":이름}."""
-    return next((value[k] for k in ("in", "on", "by") if k in value), None) if isinstance(value, dict) else value
+    """to에 적힌 이름: 이름만 적었거나 {"in"|"on"|"by":이름}. 자리([x, z])면 None."""
+    value = next((value[k] for k in ("in", "on", "by") if k in value), None) if isinstance(value, dict) else value
+    return value if isinstance(value, str) else None
 
 
 def features(thing):
@@ -516,7 +517,7 @@ class _Check:
                 if out[key] and (out[key] not in cast or self.kinds[out[key]] in BEASTS):
                     self.bad(f"{where}.answer", f"'{out[key]}'는 문을 열고 나올 수 없어요. cast의 사람을 적어 주세요")
             elif do in ("pour", "add", "knock") or do == "stack" and named(value) in self.ids:
-                out[key] = self.target(f"{where}.to", do, named(value), who)
+                out[key] = self.target(f"{where}.to", do, named(value) or value, who)
             elif do == "give":
                 out[key] = self.ref(f"{where}.to", value, who)
                 if out[key] and out[key] not in cast:

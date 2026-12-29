@@ -255,7 +255,7 @@ class Show(Deeds):
         for act in self.scene["acts"]:
             to = act.get("to") if act["do"] in ("reach", "pet") else None
             if act["do"] in scene.HANDLES:
-                wanted.add(scene.named(act["to"]) if not isinstance(act["to"], list) else None)
+                wanted.add(scene.named(act["to"]))
             wanted |= {act.get("what"), to.get("by") or to.get("on") or to.get("in") if isinstance(to, dict) else to if isinstance(to, str) else None}
         for name, item in self.items.items():
             row, has = item.spec, scene.features(item.spec)
@@ -1070,13 +1070,17 @@ class Show(Deeds):
         at = max(lerp(t0, t1, share), min(t0 + .4, t1 - .1))
         return at, max(t1, at + .5)
 
+    def _rug(self, spot):
+        """그 자리에 깔린 것(깔개·방석)의 높이."""
+        return max((i.top for i in self.items.values() if "flat" in scene.features(i.spec) and not i.parent and math.hypot(i.rest[0, 3] - spot[0], i.rest[2, 3] - spot[2]) < i.high[2]), default=0.0)
+
     def _handle(self, do, where, role, act, t0, t1):
         what, me = act.get("what"), role.spec["id"]
         carried = self._holder(what, t0) == me
         target = act.get("to")
         target = target.get("on") or target.get("in") if isinstance(target, dict) else target
         for name in (what, target):
-            who, which = self._carrier(name, t0) if name in self.items else (None, None)
+            who, which = self._carrier(name, t0) if isinstance(name, str) and name in self.items else (None, None)
             if who == me and (which != name or name == target):
                 self.problems.append(f"{where}: {me}가 '{which}'을(를) 든 채로는 {'그 안의 ' if which != name else ''}'{name}'을(를) 다룰 수 없어요. 먼저 '{which}'을(를) drop으로 내려놓게 해 주세요")
                 return
@@ -1109,6 +1113,12 @@ class Show(Deeds):
                         spot = spot + np.array([x - spot[0], 0, z - spot[2]]) * k
                     if isinstance(to, dict) and "in" in to:  # 국물에 넣은 것은 겉에 뜬다
                         spot = spot + (0, self._buoy(self.items[name], item, 0.0), 0)
+            elif isinstance(to, list):  # 바닥의 자리: 거기까지 가서 놓는다
+                spot, name = np.array([to[0], 0.0, to[1]]), None
+                t0 = self._reach_for(where, role, None, spot, t0, t1)
+                if t0 is None:
+                    return
+                spot[1] = self._rug(spot)
             else:
                 spot = name = None
             if spot is None:
@@ -1118,9 +1128,7 @@ class Show(Deeds):
                 name = self.aboard(role) or None  # 배에서 내려놓은 것은 배에 실려 간다
                 floor = lift if name or not role.seat else 0.0
                 spot = np.array([x + far * math.cos(yaw), floor, z - far * math.sin(yaw)])
-                for flat in self.items.values():
-                    if "flat" in scene.features(flat.spec) and not flat.parent and math.hypot(flat.rest[0, 3] - spot[0], flat.rest[2, 3] - spot[2]) < flat.high[2]:
-                        spot[1] = max(spot[1], flat.top)
+                spot[1] = max(spot[1], self._rug(spot))
             at, t1 = self._contact(t0, t1, .5)
             role.overlays.append(("drop", t0, t1, {"what": what, "at": at, "spot": spot + (0, item.middle, 0)}))
             self._pass(at, "drop", where, me, what, None, (spot, name))

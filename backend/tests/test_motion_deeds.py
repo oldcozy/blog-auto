@@ -258,6 +258,30 @@ def test_steam_is_thin_and_never_hides_from_the_camera_solver():
     assert 8 < len(mist) <= 64 and (mist[:, 20] < 1).all()  # 셰이더가 받는 수(paint.PUFFS_MOST)
 
 
+# ---------------------------------------------------------------- 자리([x, z])로 적은 to
+@pytest.mark.parametrize("camera", [[], [{"look": "dad"}]])
+@pytest.mark.parametrize("do", [n for n, a in scene.ACTS.items() if "to" in (*a[2], *a[3])])
+def test_a_place_written_as_numbers_is_taken_or_answered_in_words(do, camera):
+    """좌표를 적으면 어느 행동인지도 없이 장면 전체가 거절되던 것(TypeError: unhashable type)."""
+    need = (*scene.ACTS[do][2], *scene.ACTS[do][3])
+    act = {"who": "dad", "do": do, "to": [.3, .9], "start": .3, "end": .8, **({"what": "it"} if "what" in need else {})}
+    before = [{"who": "dad", "do": "grab", "what": "it", "end": .2}] if do in ("drop", "give") else []
+    made = spec([{"id": "it", "kind": "cup", "at": {"by": "dad"}}], acts=[*before, act], camera=camera)
+    _, problems, _ = scene.check(made)
+    if do in ("pour", "add", "knock", "give", "pet"):
+        assert len(problems) == 1 and f"({do})" in problems[0] and "이름" in problems[0]
+        return
+    assert not problems
+    _, show, _ = draw.prepare(made, SECONDS)
+    if do in ("drop", "stack"):
+        assert np.hypot(*(show.item("it", SECONDS)[[0, 2], 3] - (.3, .9))) < .05 and show.item("it", SECONDS)[1, 3] < .05
+
+
+def test_a_dog_carries_a_thing_to_the_place_written_as_numbers():
+    show = play(things=[{"id": "it", "kind": "bone", "at": {"by": "dog"}}], cast=[("dog", "left", "dog")], acts=[{"who": "dog", "do": "grab", "what": "it", "end": .2}, {"who": "dog", "do": "drop", "to": [.5, .8], "start": .3, "end": .9}])
+    assert np.hypot(*(show.item("it", SECONDS)[[0, 2], 3] - (.5, .8))) < .05
+
+
 # ---------------------------------------------------------------- 알림
 @pytest.mark.parametrize("things, acts, word", [
     ([TABLE, POT, {"id": "w", "kind": "stream", "to": {"in": "pot"}, "lift": 1.5}], [], "pour"),

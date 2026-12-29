@@ -220,14 +220,15 @@ class Deeds:
         x, z, yaw, _ = self._real(role, t0)
         size, base = role.body.size, self.items.get(name)
         gap = math.hypot(spot[0] - x, spot[2] - z)
-        want = .46 * size
+        want = arm = (role.body.REACH if role.beast else .46) * size  # 짐승은 입으로 놓는다
         way = heading(x - spot[0], z - spot[2])
         if base is not None and not base.parent and "small" not in scene.features(base.spec):  # 탁자 가장자리에 선다
             c = self.item(name, t0)[:3, 3]
             if math.hypot(x - c[0], z - c[2]) > 1e-3:
                 way = heading(x - c[0], z - c[2])
             want = max(want, self._size(name, way) + .2 * size)
-        off = abs(wrap(self._shown(heading(spot[0] - x, spot[2] - z), x) - yaw))
+        shown = (lambda way, x: way) if role.beast else self._shown
+        off = abs(wrap(shown(heading(spot[0] - x, spot[2] - z), x) - yaw))
         if self.aboard(role) or role.pose in ("chair", "sit") and gap < .8 * size or want * .8 < gap < want * 1.15 and off < .5:
             return t0
         begin = self._up(role, t0, t1)
@@ -237,7 +238,7 @@ class Deeds:
         me, half = role.spec["id"], role.body.WIDTH * size
         best = None
         for turned in (0, .5, -.5, 1.0, -1.0, 1.6, -1.6, 2.3, -2.3, math.pi):
-            far = max(.46 * size, self._size(name, way + turned) + .2 * size) if want > .46 * size else want
+            far = max(arm, self._size(name, way + turned) + .2 * size) if want > arm else want
             px, pz = spot[0] + far * math.cos(way + turned), spot[2] - far * math.sin(way + turned)
             bad = self._crowd(px, pz, half, {me, name}) + self._backing(me, px, pz, spot) + .2 * abs(turned) + .1 * math.hypot(px - x, pz - z)
             if best is None or bad < best[0]:
@@ -247,7 +248,7 @@ class Deeds:
         if far > role.body.RUN * .75 * size * (split - begin) + .08:
             self._far(where, role, name or "center", name or "center", gap)
             return None
-        return min(self._go(where, role, begin, split, (px, pz, self._shown(heading(spot[0] - px, spot[2] - pz), px)), but=(name,) if name else ()).t1, split)
+        return min(self._go(where, role, begin, split, (px, pz, shown(heading(spot[0] - px, spot[2] - pz), px)), but=(name,) if name else ()).t1, split)
 
     # ---- 문
     def _behind(self, role):
