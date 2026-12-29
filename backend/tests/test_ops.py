@@ -178,6 +178,29 @@ def test_motion_scene_counts_until_the_run_is_too_old(fresh, level, setting):
     assert _blocks(fresh)["움직임 장면"] == 1
 
 
+@pytest.mark.parametrize("status", models.MOTION_RUNNING)
+def test_scene_being_drawn_counts_however_old_the_run_is(fresh, status):
+    """인형 걸음의 상한은 그린 시간만 세어, 프로그램이 꺼져 있던 걸음은 5시간 뒤에도 그리는 중일 수 있다."""
+    _motion(fresh, level=models.MOTION_LEVEL_DOLL_HIGH, status=status, started=_ago(hours=5),
+            claimed_at=_ago(minutes=10), lease_at=now(), claim_token="t")
+    assert _blocks(fresh)["움직임 장면"] == 1
+
+
+def test_old_run_whose_program_lost_contact_stops_blocking(fresh):
+    _motion(fresh, level=models.MOTION_LEVEL_DOLL_HIGH, started=_ago(hours=5),
+            claimed_at=_ago(minutes=10), lease_at=_ago(seconds=motion.LEASE_SECONDS + 60), claim_token="t")
+    assert _blocks(fresh)["움직임 장면"] == 0
+
+
+@pytest.mark.parametrize("stopped", [
+    {"sf_status": models.SF_CANCELLED}, {"sf_status": models.SF_APPROVED}, {"sf_status": models.SF_VOICE_WAIT},
+    {"finished": now()},
+])
+def test_live_contact_does_not_revive_work_no_longer_needed(fresh, stopped):
+    _motion(fresh, level=models.MOTION_LEVEL_DOLL_HIGH, started=_ago(hours=5), lease_at=now(), claim_token="t", **stopped)
+    assert _blocks(fresh)["움직임 장면"] == 0
+
+
 def test_motion_counts_unfinished_scenes_of_open_runs_only(fresh):
     for status in (models.MOTION_PLAN, models.MOTION_PREVIEW_QUEUED, models.MOTION_REVIEW, models.MOTION_FINAL_QUEUED):
         _motion(fresh, status=status)

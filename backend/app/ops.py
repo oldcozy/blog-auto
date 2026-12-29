@@ -71,10 +71,17 @@ def _motion_scenes(session: Session) -> int:
         .where(models.ShortformMotionRun.finished_at.is_(None),
                models.ShortformMotion.status.not_in(models.MOTION_ENDED)))
     # 걸음에 허락된 시간과 여유가 지나도 열려 있으면 정리가 못 닫은 것이라, 그것 때문에 계속 막지 않는다.
-    return sum(1 for row, sf, started_at in rows
-               if motion._needed(sf, row)
-               and now() - as_utc(started_at) <= timedelta(seconds=doll.budget(row.level) + motion.HARD_EXTRA_SECONDS))
+    # 다만 인형 걸음의 상한은 그린 시간만 세어(doll.spent) 나이가 넘어도 정상일 수 있으니, 지금 그리는 줄은 나이와 상관없이
+    # 센다. 연락이 LEASE_SECONDS 넘게 끊기면 빠져 영영 막지 않는다. motion._age는 켜진 지 얼마 안 된 이 명령에서는 못 쓴다.
+    def drawing_now(row) -> bool:
+        return (row.status in models.MOTION_RUNNING and row.lease_at is not None
+                and now() - as_utc(row.lease_at) <= timedelta(seconds=motion.LEASE_SECONDS))
 
+    def young(row, started_at) -> bool:
+        return now() - as_utc(started_at) <= timedelta(seconds=doll.budget(row.level) + motion.HARD_EXTRA_SECONDS)
+
+    return sum(1 for row, sf, started_at in rows
+               if motion._needed(sf, row) and (drawing_now(row) or young(row, started_at)))
 
 def restart_block_jobs(session: Session) -> dict[str, int]:
     """WSL을 껐다 켜면 끊길 일의 수(종류별). 같은 일이 두 종류에 세어질 수 있다(0인지 아닌지만 중요하다)."""
