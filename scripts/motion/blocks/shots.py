@@ -30,6 +30,7 @@ EMPTY, BARE, FRONT_TOP = .68, .58, .71  # 대상이 이보다 위에서 끝나�
 # 세트마다 앞에 걸치는 것: (물건, 빛깔, 제 키에서 화면에 보이는 몫). 첫째는 잎처럼 솟는 것, 둘째는 낮은 것
 FRONTS = {"room": (("plant", None, .62), ("ball", "mint", .8)), "shop": (("plant", None, .62), ("basket", None, .9)), "yard": (("bush", None, .8), ("flower", "yellow", .9)),
           "field": (("bush", None, .8), ("flower", "pink", .9)), "street": (("plant", None, .62),)}
+SMALL, WIDE_ENOUGH, SMALL_MOST = .3, .5, .5  # 주인공의 키가 화면 높이의 이만큼이 안 되고 너비도 절반이 안 되면 작은 것. 장면의 절반 넘게 그러면 알린다
 LEAN = .4  # 방의 끝을 넘은 카메라를 되돌리는 한도(m)
 GRID = .05  # 대상의 자리를 재는 간격(초)
 
@@ -94,18 +95,20 @@ class Camera:
         return near
 
     def _outside(self):
-        """한 번도 화면에 나오지 않거나 내내 물에 잠긴 것을 알린다(말없이 사라지지 않게)."""
+        """한 번도 화면에 나오지 않거나 내내 물에 잠긴 것, 주인공이 너무 작은 것을 알린다(말없이 넘어가지 않게)."""
         show, seen, sunk, shown = self.show, set(), set(), set()
         still = show.static.array()
         owners = np.array(show.static.owners)
         names = [*show.items, *show.roles]
-        for t in np.linspace(0, show.seconds, 13):
+        heroes, sizes, times = self._heroes(), [], np.linspace(0, show.seconds, 13)
+        for t in times:
             view, kit, water = self.view(t), show.kit(t, static=False), show.water(t) if self.flooded else -1
             rows = np.concatenate([still[np.isin(owners, names)], kit.array()])
             whose = np.array([o for o in owners if o in show.items] + kit.owners)
             spot, z = view.spot(rows[:, 12:15])
             inside = (z > .05) & (spot > 0).all(1) & (spot < 1).all(1)
             high = bounds(rows)[1][:, 1]
+            sizes.append(max((self._share(view, rows[whose == name]) for name in heroes), default=(0, 0)))
             for name in names:
                 mine = whose == name
                 if mine.any():
@@ -119,6 +122,31 @@ class Camera:
                 self.warnings.append(f"'{name}'이(가) 화면에 한 번도 나오지 않아요(화면 밖이나 카메라 뒤). 자리를 가운데 쪽으로 옮기거나 camera의 look에 넣어 주세요")
             elif name in shown and name not in sunk:
                 self.warnings.append(f"'{name}'이(가) 내내 물에 잠겨 보이지 않아요. flood의 height를 낮추거나 배·탁자 위에 올려 주세요")
+
+        tiny = [tall for tall, wide in sizes if 0 < tall < SMALL and wide < WIDE_ENOUGH]
+        if len(tiny) > len(times) * SMALL_MOST:
+            self.warnings.append(f"주인공({', '.join(heroes)})이 장면의 {len(tiny) / len(times) * 100:.0f}% 동안 너무 작아요(화면 높이의 {np.median(tiny) * 100:.0f}%). "
+                                 "camera의 look에 주인공만 넣고 size를 knee로 하거나, 여럿이면 가까이 모아 주세요")
+
+    def _heroes(self):
+        """이 장면의 주인공: 말하는 이, 없으면 무언가 하는 이(보기만 하는 것은 빼고), 없으면 나오는 이 모두."""
+        acts = [act for act in self.show.scene["acts"] if act["who"] in self.show.roles]
+        for chosen in ([a["who"] for a in acts if a["do"] == "talk"], [a["who"] for a in acts if a["do"] != "look"], self.show.roles):
+            if chosen:
+                return list(dict.fromkeys(chosen))
+        return []
+
+    @staticmethod
+    def _share(view, rows):
+        """조각들이 화면에서 차지하는 (높이, 너비)의 비율. 화면 밖으로 나간 부분은 빼고."""
+        low, high = bounds(rows)
+        corners = np.concatenate([np.stack([(low, high)[i][:, 0], (low, high)[j][:, 1], (low, high)[k][:, 2]], 1) for i in (0, 1) for j in (0, 1) for k in (0, 1)])
+        spot, z = view.spot(corners)
+        spot = np.clip(spot[z > .05], 0, 1)
+        if not len(spot):
+            return 0.0, 0.0
+        wide, tall = spot.max(0) - spot.min(0)
+        return (float(tall), float(wide)) if wide > 0 else (0.0, 0.0)
 
     def front(self, t):
         """그 시각에 화면 앞에 흐리게 걸치는 것의 조각들."""
