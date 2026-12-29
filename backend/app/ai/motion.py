@@ -17,6 +17,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 from app.ai import examples
 from app.ai import shortform as writer
+from app.ai.pictures import FINE, pack
 from app.clips import motion_recipe as recipes
 
 BATCH = 4  # 한 번에 묻는 장면 수(그림이 장면마다 두 장)
@@ -204,17 +205,11 @@ class ReviewItem:
     notes: str = ""  # 프로그램이 물체를 적은 만큼 보내지 못한 까닭(거리를 줄임·세워 둠)
 
 
-def _jpeg(image: Image.Image, quality: int = 85) -> bytes:
-    buffer = io.BytesIO()
-    image.save(buffer, "JPEG", quality=quality)
-    return buffer.getvalue()
-
-
 def shrink(data: bytes, side: int) -> bytes:
     with Image.open(io.BytesIO(data)) as opened:
         image = opened.convert("RGB")
         image.thumbnail((side, side), Image.Resampling.BICUBIC)
-    return _jpeg(image)
+    return pack(image)
 
 
 def grid_image(data: bytes) -> bytes:
@@ -236,7 +231,7 @@ def grid_image(data: bytes) -> bytes:
             label = f"{step / 20:.1f}"
             for at in ((x + 3, 2), (x + 3, h // 2 + 2), (3, y + 2), (w // 2 + 3, y + 2)):
                 draw.text(at, label, fill=(255, 255, 0, 255), font=font, stroke_width=2, stroke_fill=(0, 0, 0, 255))
-    return _jpeg(Image.alpha_composite(image.convert("RGBA"), layer).convert("RGB"))
+    return pack(Image.alpha_composite(image.convert("RGBA"), layer).convert("RGB"))
 
 
 def split_sheet(data: bytes) -> list[bytes]:
@@ -249,14 +244,14 @@ def split_sheet(data: bytes) -> list[bytes]:
         return [shrink(data, SHEET_SIDE)]
     main = sheet.crop((0, 0, sheet.width, top))
     main.thumbnail((SHEET_SIDE, SHEET_SIDE), Image.Resampling.BICUBIC)
-    out = [_jpeg(main)]
+    out = [pack(main)]
     for row in (0, 1):
         square = Image.new("RGB", (side * 2, side * 2))
         for k in range(4):
             box = (k * side, top + row * side, (k + 1) * side, top + (row + 1) * side)
             square.paste(sheet.crop(box), (k % 2 * side, k // 2 * side))
         square.thumbnail((CLOSE_SIDE, CLOSE_SIDE), Image.Resampling.BICUBIC)
-        out.append(_jpeg(square, 90))
+        out.append(pack(square, FINE))
     return out
 
 

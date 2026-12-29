@@ -14,6 +14,7 @@ import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from app import turns
 from app.ai.base import (
     AIAuthError,
     AIError,
@@ -190,17 +191,19 @@ class CodexProvider:
             cmd += ["--output-schema", str(schema_path), "-o", str(out_path), "-"]
 
             try:
-                proc = subprocess.run(
-                    cmd,
-                    input=prompt,
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    timeout=timeout,
-                    cwd=tmp,
-                    env=codex_env(),
-                )
+                with turns.CODEX:
+                    turns.send(sum(photo.stat().st_size for photo in photos if photo.is_file()))
+                    proc = subprocess.run(
+                        cmd,
+                        input=prompt,
+                        capture_output=True,
+                        text=True,
+                        encoding="utf-8",
+                        errors="replace",
+                        timeout=timeout,
+                        cwd=tmp,
+                        env=codex_env(),
+                    )
             except subprocess.TimeoutExpired:
                 raise AIError(f"Codex가 {timeout}초 안에 끝나지 않았어요. 다시 시도해 주세요.")
 

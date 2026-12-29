@@ -30,6 +30,7 @@ import wave
 from dataclasses import dataclass
 from pathlib import Path
 
+from app import turns
 from app.ai import shortform_picture as picture
 from app.ai.base import AIAuthError, AIError, AIQuotaError
 from app.config import get_settings
@@ -482,6 +483,19 @@ def _run_group(cmd: list[str], prompt: str, cwd: Path, timeout: int) -> tuple[in
     return proc.returncode, stdout or "", stderr or ""
 
 
+def _lighter(picture: Path, folder: Path) -> Path:
+    """붙일 그림을 화소는 그대로 JPEG로 담은 사본(PNG 원본은 한 장에 2~3MB라 노트북의 보내는 줄이 막힌다, 이슈 #193). 못 열거나 더 작아지지 않으면 원본."""
+    from PIL import Image
+
+    out = folder / "attached.jpg"
+    try:
+        with Image.open(picture) as opened:
+            opened.convert("RGB").save(out, "JPEG", quality=92)
+        return out if out.stat().st_size < picture.stat().st_size else picture
+    except (OSError, ValueError, Image.DecompressionBombError):
+        return picture
+
+
 def _codex_call(exe: str, text: str, attached: Path | None) -> bytes:
     """지시문(text)으로 그림 한 장. attached는 -i로 넣을 그림(색감 기준 그림, 또는 고칠 앞 그림)."""
     from app.ai.codex import classify_failure, report_login
@@ -491,6 +505,7 @@ def _codex_call(exe: str, text: str, attached: Path | None) -> bytes:
     with tempfile.TemporaryDirectory(prefix="sf-image-") as tmp:
         cmd = [exe, "exec", "--skip-git-repo-check", "--ephemeral", "-s", "read-only", "--json"]
         if attached is not None:
+            attached = _lighter(attached, Path(tmp))
             # -i는 여러 값을 받으므로 바로 뒤에 다른 옵션을 두고 지시문(-: 표준 입력)은 맨 끝에 둔다(app/ai/codex.py와 같은 규칙)
             cmd += ["-i", str(attached.resolve())]
         cmd += ["--color", "never"]
@@ -499,9 +514,11 @@ def _codex_call(exe: str, text: str, attached: Path | None) -> bytes:
         for setting in IMAGE_CONFIG:
             cmd += ["-c", setting]
         cmd.append("-")
-        before = generated_images()  # 워커는 하나지만 호출 전 목록과 비교해 이번에 생긴 것만 받는다
-        code, stdout, stderr = _run_group(cmd, text, Path(tmp), timeout)
-        found, new = find_image(stdout, before)
+        with turns.CODEX:
+            before = generated_images()  # 한 번에 하나만 돌고, 호출 전 목록과 비교해 이번에 생긴 것만 받는다
+            turns.send(attached.stat().st_size if attached is not None else 0)
+            code, stdout, stderr = _run_group(cmd, text, Path(tmp), timeout)
+            found, new = find_image(stdout, before)
         try:
             if code != 0:
                 error = classify_failure(code, f"{stdout}\n{stderr}")
