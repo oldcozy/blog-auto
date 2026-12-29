@@ -376,7 +376,7 @@ def test_the_deed_samples_are_clean_and_leave_the_camera_to_the_engine():
 
 # ---------------------------------------------------------------- 든 것으로 천장·벽·바닥 치기(이슈 #204)
 SAMPLES = SCRIPTS / "motion" / "samples"
-KEPT = json.loads((SAMPLES / "blocks_kept.json").read_text(encoding="utf-8"))
+KEPT = json.loads((Path(__file__).parent / "baselines" / "blocks_kept.json").read_text(encoding="utf-8"))
 AXIS = {"ceiling": (1, 1), "wall": (0, 1), "right wall": (0, 1), "left wall": (0, -1), "floor": (1, -1)}
 
 
@@ -565,7 +565,7 @@ def kept_scenes():
 
 
 def test_descriptions_written_before_keep_their_hash():
-    """samples/blocks_kept.json은 천장 치기를 넣기 앞의 코드로 만든 것이다(1판과 2판)."""
+    """baselines/blocks_kept.json은 천장 치기를 넣기 앞의 코드로 만든 것이다(1판과 2판)."""
     rows = kept_scenes()
     assert len(KEPT) == 90
     for key, was in KEPT.items():
