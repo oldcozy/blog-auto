@@ -12,6 +12,11 @@ from . import solid
 from .solid import CLOTH, DENIM, FUR, GLAZE, HAIR, KNIT, MATTE, METAL, SKIN, Kit, chain, move, put, rgb, rise, shade, turn
 
 DARK = "#2b1d1a"
+# 표정(scene.MOODS): brow 눈썹 올림 · frown 눈썹을 안쪽으로 모아 내림(음수면 걱정스레 안쪽이 들림) · lid 눈꺼풀 내림 · grin 입꼬리(음수면 처짐) · gape 벌린 입 · wide 커진 눈
+CALM = {"brow": 0.0, "frown": 0.0, "lid": 0.0, "grin": 0.0, "gape": 0.0, "wide": 0.0}
+MOODS = {"calm": {}, "serious": {"frown": .55, "grin": -.3, "lid": .16, "brow": -.35}, "worry": {"frown": -1.0, "grin": -.85, "brow": .25}, "surprise": {"brow": 1.3, "wide": .9, "gape": .42},
+         "sleepy": {"lid": .56, "brow": .35, "frown": -.3, "grin": -.1}, "smile": {"grin": 1.0, "brow": .25}, "angry": {"frown": 1.25, "grin": -1.0, "lid": .2, "brow": -.75}}
+FACE = {"brow": 0.0, "frown": 0.0, "lid": 0.0, "grin": 0.0}  # 자세(REST)에 들어가는 표정 값
 
 
 def joint(a, b, l1, l2, hint):
@@ -41,6 +46,9 @@ class Actor:
     def base(self, name):
         """이름난 자세의 관절 값(복사본)."""
         out = {**self.REST, **self.POSTURES[name]}
+        if self.spec.get("old") and name in ("stand", "sit", "chair"):  # 등이 조금 굽었다
+            out["pitch"] -= .1
+            out["neck"] += .06
         return {k: np.array(v, float) if isinstance(v, (list, tuple)) else v for k, v in out.items()}
 
     def draw(self, kit, m, pose):
@@ -48,16 +56,21 @@ class Actor:
         self.build(own, pose)
         kit.join(own, m, self.size)
 
-    def eye(self, kit, m, z, high, wide, pose):
-        """눈 하나. 놀라면 커지고, 기쁘면 웃는 눈(^), 감으면 줄이 된다."""
+    def eye(self, kit, m, z, high, wide, pose, skin, mat):
+        """눈 하나. 놀라면 커지고, 기쁘면 웃는 눈(^), 감으면 줄이 된다. 졸리거나 화나면 살빛 눈꺼풀이 위에서 덮는다."""
         side, happy, open_ = math.copysign(1, z), pose["happy"], pose["blink"]
         if happy > .5 or open_ < .25:
             arch = .55 * high if happy > .5 else -.25 * high
             lines(kit, [put(m, (0, -arch * .5, z - wide * 1.15)), put(m, (.004, arch, z)), put(m, (0, -arch * .5, z + wide * 1.15))], .3 * wide, rgb(DARK))
             return
-        k = 1 + .32 * pose["wide"]
+        k = 1 + .32 * min(pose["wide"], 1.2)
         kit.ball(m @ move(0, 0, z), (.014, high * open_ * k, wide * k), rgb(DARK), GLAZE)
         kit.ball(m @ move(.0115, high * .34 * open_, z - side * wide * .22), (.0055, high * .3 * open_, wide * .32), rgb("white"))
+        if pose["lid"] > .04:
+            low = high * (1 - 2 * pose["lid"])
+            lid = chain(m, move(-.001, low, z), turn("x", -side * .3 * max(pose["frown"], 0)), move(0, high * .55, 0))
+            kit.box(lid, (.0185, high * .55, wide * 1.3), skin, min(high * .3, .008), mat)
+            kit.limb(put(lid, (.0165, -high * .55, -wide)), put(lid, (.0165, -high * .55, wide)), .0032, rgb(DARK))
 
 
 # ---------------------------------------------------------------- 네 발
@@ -73,7 +86,7 @@ class Beast(Actor):
     # 발은 앞왼·앞오·뒤왼·뒤오(왼쪽 = -z). 높이는 발바닥
     REST = {"x": 0.0, "y": .375, "pitch": 0.0, "roll": 0.0, "feet": [(.17, 0, -.085), (.17, 0, .085), (-.18, 0, -.085), (-.18, 0, .085)], "toe": [0.0] * 4,
             "neck": .95, "neck_yaw": 0.0, "head": 0.0, "head_yaw": 0.0, "head_roll": 0.0, "jaw": .0, "tail": .9, "tail_yaw": 0.0, "ear": 0.0,
-            "blink": 1.0, "happy": 0.0, "wide": 0.0, "breath": 0.0, "flap": 0.0, "press": [0.0] * 4}  # flap: 귀가 뒤로 날리는 만큼, press: 발에 무게가 실린 만큼
+            "blink": 1.0, "happy": 0.0, "wide": 0.0, "breath": 0.0, "flap": 0.0, "press": [0.0] * 4, **FACE}  # flap: 귀가 뒤로 날리는 만큼, press: 발에 무게가 실린 만큼
     POSTURES = {
         "stand": {},
         "sit": {"x": -.05, "y": .285, "pitch": .72, "feet": [(.13, 0, -.075), (.13, 0, .075), (-.07, 0, -.15), (-.07, 0, .15)], "neck": 1.15, "tail": .1},
@@ -184,7 +197,9 @@ class Beast(Actor):
             kit.box(jaw @ move(mx * .82, .011, 0), (mx * .62, .009, mz * .44), rgb("coral"), .008)
         for side in (-1, 1):
             face = chain(skull, move(sx * .94, .032, side * sz * .47), turn("y", -side * .22))
-            self.eye(kit, face, 0.0, .031 if not cat else .034, .0215 if not cat else .026, p)
+            self.eye(kit, face, 0.0, .031 if not cat else .034, .0215 if not cat else .026, p, fur, FUR)
+            if abs(p["frown"]) > .2:  # 짐승의 눈썹
+                kit.box(chain(face, move(.004, .046 - .008 * p["frown"], 0), turn("x", side * (.05 - .5 * p["frown"]))), (.007, .006, .024), rgb(DARK), .005)
             if not cat:
                 kit.ball(face @ move(-.027 - .009 * p["wide"], .058 + .012 * p["wide"], 0), (.013, .011, .022), belly, FUR)
             kit.ball(skull @ move(sx * .8, -.038, side * sz * .78), (.022, .016, .024), rgb("pink"), FUR)
@@ -212,7 +227,7 @@ class Person(Actor):
     HEADS = {"adult": 1.0, "child": 1.24}
     REST = {"x": 0.0, "y": .622, "pitch": 0.0, "roll": 0.0, "twist": 0.0, "feet": [(0, 0, -.085), (0, 0, .085)], "toe": [0.0] * 2,
             "hands": [(.05, .575, -.27), (.05, .575, .27)], "neck": 0.0, "neck_yaw": 0.0, "head": 0.0, "head_yaw": 0.0, "head_roll": 0.0, "jaw": 0.0,
-            "blink": 1.0, "happy": 0.0, "wide": 0.0, "breath": 0.0, "flap": 0.0, "sway": 0.0, "press": [0.0] * 2}  # flap·sway: 머리카락이 뒤·옆으로 날리는 만큼
+            "blink": 1.0, "happy": 0.0, "wide": 0.0, "breath": 0.0, "flap": 0.0, "sway": 0.0, "press": [0.0] * 2, **FACE}  # flap·sway: 머리카락이 뒤·옆으로 날리는 만큼
     POSTURES = {
         "stand": {},
         "sit": {"y": .11, "pitch": .06, "feet": [(.5, 0, -.12), (.5, 0, .12)], "hands": [(.2, .2, -.2), (.2, .2, .2)]},
@@ -242,6 +257,8 @@ class Person(Actor):
     def build(self, kit, p):
         spec, k = self.spec, self.HEADS[self.spec["kind"]]
         skin, top, bottom, shoes, hair = (rgb(spec[n]) for n in ("skin", "top", "bottom", "shoes", "hair_color"))
+        old = spec.get("old", False)
+        brows = rgb(spec["brows"]) if spec.get("brows") else rgb("white") if old else shade(hair, .8)
         body, low, head = self.frames(p)
         kit.part = "body"
         breath = 1 + .028 * p["breath"]
@@ -250,7 +267,8 @@ class Person(Actor):
         kit.ball(body @ move(.02, .12, 0), (.118, .13, .152), top, KNIT)
         kit.rod(body @ move(0, .372, 0), .078, .066, .018, shade(top, .85), r=.012, mat=KNIT)
         if spec["apron"]:
-            kit.box(body @ move(.062, .11, 0), (.066, .17, .125), rgb(spec["apron"]), .05, CLOTH)
+            kit.box(body @ move(.079, .11, 0), (.066, .17, .125), rgb(spec["apron"]), .05, CLOTH)  # 배가 앞치마를 뚫고 나오지 않을 만큼 앞에
+        self.dressed(kit, body, top)
         for i, foot in enumerate(p["feet"]):
             side = -1 if i == 0 else 1
             hip, ankle = put(body, (0, 0, side * .078)), np.asarray(foot, float) + (0, .075, 0)
@@ -260,7 +278,7 @@ class Person(Actor):
             kit.limb(hip, knee, .076, bottom, DENIM)
             kit.limb(knee, ankle, .066, bottom, DENIM)
             kit.box(chain(move(*foot), turn("z", p["toe"][i]), move(.042, .044, 0)), (.108, .044, .062), shoes, .042)
-        kit.part = "arm"
+        kit.part, outfit = "arm", spec.get("outfit", "plain")
         for i, hand in enumerate(p["hands"]):
             side = -1 if i == 0 else 1
             shoulder, hand = self.shoulder(body, side), np.asarray(hand, float)
@@ -269,6 +287,9 @@ class Person(Actor):
             kit.limb(shoulder, elbow, .054, top, KNIT)
             cuff = elbow + (hand - elbow) * (.72 if spec["sleeves"] == "long" else .12)
             kit.limb(elbow, cuff, .05, top, KNIT)
+            if outfit in ("suit", "pajamas") and spec["sleeves"] == "long":  # 소매 끝
+                far = cuff + (hand - elbow) / max(np.linalg.norm(hand - elbow), 1e-6) * .028
+                kit.limb(cuff, far, .043, rgb("white") if outfit == "suit" else shade(top, 1.45), CLOTH)
             kit.limb(elbow, hand, .037, skin, SKIN)
             self.mitten(kit, elbow, hand, side, skin)
         # 머리
@@ -280,16 +301,28 @@ class Person(Actor):
             kit.ball(c @ move(.055 * k, -.055 * k, side * .066 * k), (.085 * k, .078 * k, .08 * k), skin, SKIN)
             kit.ball(c @ move(-.01 * k, -.02 * k, side * .158 * k), (.025 * k, .034 * k, .018 * k), skin, SKIN)
             face = chain(c, move(.139 * k, .0, side * .062 * k), turn("y", -side * .2))
-            self.eye(kit, face, 0.0, .027 * k, .0165 * k, p)
-            lift = .012 * p["wide"] + .005 * p["happy"]
-            kit.box(chain(face, move(.0, .05 * k + lift, 0), turn("x", side * .12)), (.007, .0065 * k, .023 * k), shade(hair, .8), .006)
+            self.eye(kit, face, 0.0, .027 * k, .0165 * k, p, skin, SKIN)
+            lift = .012 * p["wide"] + .005 * p["happy"] + (.009 * p["brow"] - .006 * abs(p["frown"])) * k
+            thick = 1 + .35 * min(abs(p["frown"]), 1) + (.45 if old else 0)
+            kit.box(chain(face, move(.0, .05 * k + lift, -side * .004 * k * max(p["frown"], 0)), turn("x", side * (.12 - .5 * p["frown"]))), (.007 * (1.5 if old else 1), .0065 * k * thick, .023 * k), brows, .006)
             kit.ball(c @ move(.133 * k, -.05 * k, side * .088 * k), (.012 * k, .017 * k, .023 * k), shade(rgb("coral") * .5 + skin * .5, 1.0))
         kit.ball(c @ move(.146 * k, -.022 * k, 0), (.014 * k, .013 * k, .015 * k), shade(skin, .9), SKIN)
+        # 입: 담담하면 곧은 줄, 웃으면 입꼬리가 오르고 언짢으면 처진다. 말하느라 벌려도 입꼬리는 그대로다
+        curl, red = .0055 * p["happy"] + .009 * p["grin"], rgb("#a8433c")
+        w = (.024 + .012 * max(p["happy"], .7 * abs(p["grin"]))) * k
         if p["jaw"] > .1:
-            kit.ball(c @ move(.139 * k, -.074 * k, 0), (.012 * k, (.008 + .05 * p["jaw"]) * k, .022 * k), rgb("#a8433c"))
+            kit.ball(c @ move(.139 * k, -.074 * k, 0), (.012 * k, (.008 + .05 * p["jaw"]) * k, .022 * k), red)
+            if abs(p["grin"]) > .15:
+                for side in (-1, 1):
+                    kit.limb(put(c, (.1425 * k, -.074 * k, side * .017 * k)), put(c, (.139 * k, -.074 * k + 1.9 * curl * k, side * (w + .004 * k))), .0034 * k, red)
         else:
-            w = (.024 + .012 * p["happy"]) * k
-            lines(kit, [put(c, (.141 * k, -.066 * k, -w)), put(c, (.1455 * k, -.077 * k, 0)), put(c, (.141 * k, -.066 * k, w))], .0042 * k, rgb("#a8433c"))
+            lines(kit, [put(c, (.141 * k, (-.0715 + curl) * k, -w)), put(c, (.1455 * k, (-.0715 - curl) * k, 0)), put(c, (.141 * k, (-.0715 + curl) * k, w))], .0042 * k, red)
+        if old:
+            for side in (-1, 1):  # 팔자 주름·눈가 주름·이마 주름
+                kit.limb(put(c, (.142 * k, -.034 * k, side * .037 * k)), put(c, (.133 * k, -.071 * k, side * .055 * k)), .0032 * k, shade(skin, .72), SKIN)
+                for up in (-.012, .008):
+                    kit.limb(put(c, (.128 * k, (-.004 + up * .6) * k, side * .092 * k)), put(c, (.112 * k, (-.004 + up * 1.9) * k, side * .113 * k)), .0026 * k, shade(skin, .74), SKIN)
+        self.beard(kit, c, k, hair, p)
         if spec["glasses"]:
             for side in (-1, 1):
                 m = chain(c, move(.156 * k, .0, side * .062 * k), turn("y", -side * .2))
@@ -297,7 +330,76 @@ class Person(Actor):
                 lines(kit, ring, .0045, rgb(DARK))
             kit.limb(put(c, (.158 * k, .004, -.022 * k)), put(c, (.158 * k, .004, .022 * k)), .004, rgb(DARK))
         self.flow = p["flap"], p["sway"]
+        begin = len(kit.rows)
         self.hair(kit, c, k, hair)
+        if spec.get("helmet"):
+            inside = [i for i in range(begin, len(kit.rows)) if (c[:3, 1] @ (np.array(kit.rows[i][12:15]) - c[:3, 3])) > .055 * k]  # 안전모 안의 머리카락은 뺀다
+            for i in reversed(inside):
+                del kit.rows[i], kit.owners[i], kit.parts[i]
+            hat = rgb(spec["helmet"])
+            kit.ball(c @ move(-.012 * k, .098 * k, 0), (.182 * k, .118 * k, .188 * k), hat, GLAZE)
+            kit.rod(c @ move(.006 * k, .092 * k, 0), .205 * k, .2 * k, .009 * k, shade(hat, .9), r=.008, mat=GLAZE)
+            for z in (-.05, 0, .05):
+                kit.box(c @ move(-.012 * k, .16 * k, z * k), (.115 * k, .057 * k, .009 * k), shade(hat, 1.2), .008, GLAZE)
+            for side in (-1, 1):
+                lines(kit, [put(c, (.03 * k, .08 * k, side * .168 * k)), put(c, (.045 * k, -.06 * k, side * .148 * k)), put(c, (.075 * k, -.142 * k, side * .05 * k)), put(c, (.08 * k, -.148 * k, 0))], .006 * k, rgb("dark gray"))
+
+    def beard(self, kit, c, k, hair, p):
+        """수염: 콧수염·턱수염·덥수룩한 수염."""
+        style = self.spec.get("beard", "none")
+        if style == "none":
+            return
+        color = rgb(self.spec["beard_color"]) if self.spec.get("beard_color") else shade(hair, 1.05)
+        down = -.03 * p["jaw"]
+        for side in (-1, 1):
+            m = chain(c, move(.146 * k, -.049 * k, side * .023 * k), turn("x", side * .32))
+            kit.box(m, (.014 * k, .0105 * k, .027 * k), color, .009 * k, HAIR)
+        if style in ("goatee", "full"):
+            kit.ball(c @ move(.118 * k, (-.128 + down) * k, 0), (.036 * k, .034 * k, .045 * k), color, HAIR)
+            kit.rod(chain(c, move(.112 * k, (-.17 + down) * k, 0), turn("z", .1)), .008 * k, .038 * k, .04 * k, color, r=.006, mat=HAIR)
+        if style == "full":
+            for side in (-1, 1):  # 턱에서 귀밑까지 이어진다
+                way = [(.112, -.13, .02, .04), (.092, -.122, .072, .04), (.05, -.1, .118, .037), (.012, -.05, .143, .031), (-.004, .0, .15, .024)]
+                for (x, y, z, r), (x1, y1, z1, _) in zip(way, way[1:]):
+                    kit.limb(put(c, (x * k, (y + down * .6) * k, side * z * k)), put(c, (x1 * k, (y1 + down * .3) * k, side * z1 * k)), r * k, color, HAIR)
+
+    @staticmethod
+    def belly(y, z):
+        """몸통 앞면(둥근 상자와 배)의 x."""
+        ball = 1 - ((y - .12) / .13) ** 2 - (z / .152) ** 2
+        over = math.hypot(max(abs(y - .2) - .085, 0), max(abs(z) - .055, 0))
+        return max(.02 + .118 * math.sqrt(max(ball, 0)), .015 + math.sqrt(max(.01 - over * over, 0)))
+
+    def dressed(self, kit, body, top):
+        """정장·잠옷·사원증: 몸통에 덧대는 것."""
+        spec, outfit = self.spec, self.spec.get("outfit", "plain")
+        if outfit == "suit":
+            white, tie = rgb("white"), rgb(spec.get("tie", "red"))
+            kit.box(chain(body, move(.092, .29, 0), turn("z", .1)), (.026, .085, .05), white, .02, CLOTH)
+            for side in (-1, 1):
+                kit.box(chain(body, move(.112, .262, side * .05), turn("x", side * .3), turn("z", .08)), (.013, .1, .021), np.minimum(top * 1.7 + .004, 1), .01, KNIT)  # 깃
+                kit.box(chain(body, move(.085, .372, side * .03), turn("x", side * .5)), (.022, .02, .03), white, .012, CLOTH)
+            kit.box(chain(body, move(.119, .345, 0), turn("z", .15)), (.01, .016, .016), tie, .008, CLOTH)
+            kit.rod(chain(body, move(.125, .255, 0), turn("z", .06)), .02, .011, .078, tie, r=.006, mat=CLOTH)
+            for y in (.13, .075):
+                kit.ball(body @ move(.139, y, .012), .0085, shade(top, .5), GLAZE)
+        elif outfit == "pajamas":
+            pale = shade(top, 1.45)
+            for z in (-.105, -.063, .063, .105):  # 몸의 앞면을 따라 내려오는 세로 줄무늬
+                lines(kit, [put(body, (self.belly(y, z) - .003, y, z)) for y in (.02, .1, .2, .29)], .0085, pale, KNIT)
+            for side in (-1, 1):
+                kit.box(chain(body, move(.088, .352, side * .042), turn("x", side * .62), turn("z", .3)), (.016, .017, .045), pale, .013, KNIT)
+            for y in (.09, .17, .25):
+                kit.ball(body @ move(.137, y, 0), .0105, rgb("white"), GLAZE)
+        if spec.get("badge"):
+            cord = rgb("blue")
+            for side in (-1, 1):
+                lines(kit, [put(body, (.04, .385, side * .066)), put(body, (.122, .27, side * .036)), put(body, (.142, .165, side * .006))], .0055, cord, CLOTH)
+            card = chain(body, move(.146, .115, 0), turn("z", .03))
+            kit.box(card, (.006, .052, .037), rgb("white"), .005, GLAZE)
+            kit.box(card @ move(.004, .036, 0), (.004, .011, .034), cord, .003, GLAZE)
+            kit.ball(card @ move(.006, .008, 0), (.003, .013, .011), rgb("sand"))
+            kit.box(card @ move(.004, -.017, 0), (.004, .009, .017), rgb("sky"), .004)
 
     @staticmethod
     def mitten(kit, elbow, hand, side, skin):
@@ -317,6 +419,9 @@ class Person(Actor):
         style = self.spec["hair"]
         if style == "none":
             return
+        if style in ("perm", "chignon"):
+            self.granny(kit, c, k, color, style)
+            return
         kit.box(c @ move(-.03 * k, .083 * k, 0), (.137 * k, .088 * k, .166 * k), color, .08 * k, HAIR)
         kit.box(c @ move(-.082 * k, .0, 0), (.085 * k, .138 * k, .163 * k), color, .078 * k, HAIR)
         kit.box(chain(c, move(.105 * k, .118 * k, .02 * k), turn("x", .1), turn("z", -.25)), (.05 * k, .036 * k, .13 * k), color, .034 * k, HAIR)
@@ -334,6 +439,27 @@ class Person(Actor):
         elif style == "cap":
             kit.rod(c @ move(-.01 * k, .13 * k, 0), .172 * k, .13 * k, .05 * k, rgb(self.spec["cap"]), r=.03, mat=CLOTH)
             kit.box(c @ move(.17 * k, .092 * k, 0), (.075 * k, .012 * k, .1 * k), rgb(self.spec["cap"]), .011, CLOTH)
+
+
+    @staticmethod
+    def granny(kit, c, k, color, style):
+        """뽀글 파마와 쪽진 머리."""
+        kit.box(c @ move(-.036 * k, .078 * k, 0), (.128 * k, .084 * k, .16 * k), color, .078 * k, HAIR)
+        kit.box(c @ move(-.082 * k, .0, 0), (.08 * k, .12 * k, .155 * k), color, .074 * k, HAIR)
+        if style == "chignon":
+            for side in (-1, 1):  # 가운데 가르마로 빗어 넘긴 앞머리
+                kit.ball(chain(c, move(.052 * k, .108 * k, side * .076 * k), turn("x", side * .62), turn("y", side * .3)), (.09 * k, .044 * k, .09 * k), color, HAIR)
+            kit.ball(c @ move(-.178 * k, -.052 * k, 0), (.055 * k, .062 * k, .072 * k), color, HAIR)
+            kit.limb(put(c, (-.185 * k, -.052 * k, -.16 * k)), put(c, (-.185 * k, -.044 * k, .13 * k)), .009 * k, rgb("silver"), METAL)
+            kit.ball(c @ move(-.185 * k, -.043 * k, .14 * k), .018 * k, rgb("teal"), GLAZE)
+            return
+        for i in range(30):  # 뽀글뽀글한 뭉치를 머리 둘레에 고르게(얼굴 앞은 비운다)
+            y, w = 1 - 1.42 * (i + .5) / 30, i * 2.39996
+            r = math.sqrt(max(1 - y * y, 0))
+            x, z = r * math.cos(w), r * math.sin(w)
+            if x > .45 and y < .52:
+                continue
+            kit.ball(c @ move((-.012 + .142 * x) * k, (.03 + .158 * y) * k, .162 * z * k), .054 * k * (1 + .12 * math.sin(i * 2.1)), shade(color, .93 + .05 * (i % 3)), HAIR)
 
 
 KINDS = {"dog": Beast, "cat": Beast, "adult": Person, "child": Person}

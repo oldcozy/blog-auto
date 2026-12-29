@@ -68,7 +68,8 @@ def prepare(scene, seconds, seed=0):
 def moment(show, camera, t):
     """그 시각의 (조각들, 보는 눈). 풀지 못하면 그리는 쪽 고장이 아니라 장면 설명의 고칠 점으로 알린다."""
     try:
-        return np.concatenate([show.kit(t).array(), camera.front(t)]), camera.view(t)
+        view = camera.view(t)
+        return np.concatenate([show.stage.seen(show.kit(t).array(), view.eye), camera.front(t)]), view
     except MemoryError:
         raise
     except Exception as exc:

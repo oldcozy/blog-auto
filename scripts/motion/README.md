@@ -96,6 +96,8 @@ GL 시험은 CI에서 건너뛴다(moderngl은 이 프로그램만 쓰는 패키
 | `shots.py` | 카메라: 크기·움직임으로 거리를 셈하고, 가려지거나 등을 보이는 쪽을 피하고, 자막 띠(높이 50~65%) 위에 주인공을 둔다 |
 | `actors.py` | 뼈대와 생김새: `Beast`(네 발), `Person`(두 발). 새 동물은 `SHAPES`에 치수를 더하고 `scene.CAST`에 이름을 올린다 |
 | `props.py` · `sets.py` | 물건과 세트. 새 물건은 `scene.THINGS`와 만드는 함수 하나(시험이 둘이 맞는지 본다) |
+| `wares.py` · `foods.py` | 옥상·욕실·부엌·사무실의 물건과, 담긴 음식(`fill`·`topping`)·라면 봉지·김치통·젓가락(#187) |
+| `places.py` · `bases.py` | 옥상·복도·욕실·부엌·사무실·회의실·엘리베이터·골목(#187)과 세트가 함께 쓰는 벽·바닥 |
 | `solid.py` · `tree.py` | 조각(둥근 상자·타원·기둥·그릇)과 빠르게 찾는 나무(BVH) |
 | `glsl.py` · `paint.py` · `draw.py` | 셰이더, 한 장 그리기(품질 세 단계), 그림·영상 저장 |
 
@@ -116,9 +118,16 @@ GL 시험은 CI에서 건너뛴다(moderngl은 이 프로그램만 쓰는 패키
 - **일의 모양**: `runner.draw`에 `blocks`(장면 설명)가 든 일을 주면 그림(`source`)과 레시피 없이 그린다. `kind`에 `still`(그림 한 장, 장면의 가운데 때)이 더 있다. 앱은 `heartbeat`의 `blocks`가 있는 프로그램에만 이런 일을 맡겨야 한다. 그림 장면의 `ENGINE`·`LOOK`·해시는 그대로다.
 - **틀린 설명**: 형식이 틀리거나(`check`) 할 수 없는 일(닿지 않는 것을 물기 등, `play.py`)이면 `fail.code`는 `recipe`이고 detail이 고칠 점 목록이다. detail은 8000자까지 자르지 않고 보낸다. 그리기는 했지만 적은 대로 되지 않은 것(시간이 모자라 덜 걸음, 한 번도 화면에 나오지 않음, 내내 물에 잠김, 방보다 큰 물건)은 `warnings`이고 결과 헤더 `X-Scene-Notes`(JSON 목록을 퍼센트로, 4000자 안)로 간다.
 - **생김새**: 모서리가 둥근 나무·플라스틱 장난감. 다른 블록 게임의 캐릭터·얼굴·비율·이름을 따라 하지 않는다.
-- **남은 한계**: 카메라는 컷 안에서 한 방향만 본다(돌기 `orbit`은 조금만). 인물끼리 몸이 스치는 것은 막지 않는다. 글자는 없다. 물은 한 면으로 차오를 뿐 물건에 부딪혀 튀지 않고, 물줄기·연기·불은 다른 물건에 막히지 않는다.
+- **표정**(`feel`, #187): 말하기·바라보기 위에 겹치는 얼굴 값(`actors.MOODS`). 적지 않으면 담담한 곧은 입이다(엔진 2까지는 늘 살짝 웃었다). 말하는 동안에는 입꼬리와 눈썹이 남는다.
+- **나중에 생긴 겉모습**(`old`·`beard`·`brows`·`outfit`·`tie`·`helmet`·`badge`, `scene.LATER`)과 `topping`은 적었을 때만 정리한 설명에 넣는다. 그래서 옛 설명의 해시가 그대로다.
+- **떠 있는 물건**(`play._land`): 잡거나 먹거나 손을 뻗을 작은 물건이 `lift`로 받칠 곳 없이 떠 있으면 바로 아래나 0.75m 안의 탁자, 없으면 바닥에 내려놓고 알린다. 공중에서 `turn`으로 기울여 붓던 병은 `reach`하는 동안만 적은 자리로 들었다 내려놓는다(`_pour`). 받침에는 `build`로 지은 탁자·가스레인지도 든다. 0초(0.35초까지)에 `grab`하는 것이 그 사람 손 닿는 곳에 떠 있으면 "이미 들고 있음"으로 보고 처음부터 쥐게 한다(`_in_hand`). `moves`의 to·shift로 날아오는 것, `sway`·`show`가 있는 것, 벽 가까이 있는 것(`_on_wall`), 손만 뻗는 `build`·`clock`(초인종·단추·벽시계)은 뜻한 것으로 보고 그대로 둔다.
+- **국물에 넣은 것**은 겉에 뜬다(`_buoy`). **큰 물건**(물탱크)에는 가운데로 들어가지 않고 가장자리에 선다(`_huge`).
+- **물줄기와 사람**: 인물에게 쏜 `stream`은 머리 위에서면 곧게 떨어지고 옆에서면 쏘기 시작한 때의 머리로 날아간다. 부딪히면 머리·몸 둘레로 갈라져 흘러내린다(`flow._split`). 비켜서면 그냥 떨어진다.
+- **먼 카메라의 안개**(`paint.clear`): 안개가 11m에 고정돼 있어 큰 물건을 담으려 물러난 카메라에서는 인물까지 뿌옇게 떴다(#187). 이제 찍는 것 뒤끝의 2.3배보다 가까이서 짙어지지 않는다. 밤의 `studio`는 안개와 바닥 빛깔도 어둡다.
+- **방 밖의 카메라**: 카메라가 옆벽·앞벽·천장 바깥으로 물러서면 그 벽과 거기 붙은 등은 그리지 않는다(`bases.outside`, `Stage.seen`). 천장이 낮은 욕실·복도·사무실을 위에서 찍어도 화면이 비지 않는다. 새 방에 GHOST 벽을 더하면 `outside`도 함께 부른다.
+- **남은 한계**: 카메라는 컷 안에서 한 방향만 본다(돌기 `orbit`은 조금만). 인물끼리 몸이 스치는 것은 막지 않는다. 글자는 없다. 물은 한 면으로 차오를 뿐 물건에 부딪혀 튀지 않고, 물줄기는 겨눈 인물에게만 부딪히며 연기·불은 다른 물건에 막히지 않는다. 음식은 먹어도 줄지 않는다.
 
-견본 여덟 개는 `samples/blocks/`, 앞·가운데·끝을 붙인 그림은 `samples/out/block_*.jpg`(`cd scripts && python -m motion.samples.blocks_sheet`로 다시 만든다). 밤의 방·저녁 마당·들판·길 한 장씩은 `samples/blocks/sets/sets.json` → `block_sets.jpg`.
+견본 여덟 개는 `samples/blocks/`, 앞·가운데·끝을 붙인 그림은 `samples/out/block_*.jpg`(`cd scripts && python -m motion.samples.blocks_sheet`로 다시 만든다). 밤의 방·저녁 마당·들판·길 한 장씩은 `samples/blocks/sets/sets.json` → `block_sets.jpg`. 새로 더한 곳·음식·표정은 같은 폴더의 `places.json`·`foods.json`·`faces.json` → `block_places.jpg`·`block_foods.jpg`·`block_faces.jpg`.
 
 ![국물에 잠긴 방의 배](samples/out/block_6_flood.jpg)
 
@@ -128,6 +137,12 @@ GL 시험은 CI에서 건너뛴다(moderngl은 이 프로그램만 쓰는 패키
 
 ![밤의 방, 저녁 마당, 들판, 길](samples/out/block_sets.jpg)
 
+![옥상, 복도, 욕실, 부엌, 사무실, 회의실, 엘리베이터, 골목](samples/out/block_places.jpg)
+
+![라면, 김치, 봉지, 물 붓기, 젓가락, 물탱크, 물줄기](samples/out/block_foods.jpg)
+
+![표정 일곱과 차림](samples/out/block_faces.jpg)
+
 시험은 `backend/tests/test_motion_blocks.py`.
 
 ### Claude에게 주는 설명
@@ -135,31 +150,33 @@ GL 시험은 CI에서 건너뛴다(moderngl은 이 프로그램만 쓰는 패키
 ```text
 장면을 블록 장난감 인형극처럼 적는 JSON이다. 숫자 좌표가 아니라 이름으로 '누가 언제 어디로 가서 무엇을 한다'를 적으면 엔진이 거리·걸음·관절·카메라를 셈해 3D로 그린다.
 {"version":1, "set":{...}, "things":[...], "cast":[...], "acts":[...], "camera":[...], "note":"무엇을 보이려는 장면인지 한 줄"}
-set: kind=room(거실(나무 바닥, 벽, 창)), yard(마당(잔디, 울타리, 나무)), street(길거리(찻길, 보도, 건물)), field(들판(풀밭, 언덕, 나무)), shop(가게(타일 바닥, 진열장)), studio(배경 없는 한 색 바탕(물건·원리를 보일 때)); time=day(낮), evening(저녁(노을)), night(밤); tone=warm(따뜻하게), clear(맑게), cool(서늘하게), pink(분홍빛); wall·floor=빛깔(없어도 됨); decor=false면 딸린 장식을 뺀다; flood={"height":물 높이 m(발목 0.1, 어른 무릎 0.35, 허리 0.65, 가슴 0.9), "from":처음 높이(기본 0), "start"·"end":0~1, "color", "waves":0~1}(방·마당이 물이나 국물에 잠김. 앞 장면에서 이미 찼으면 from을 height와 같게. 방을 채우는 물은 build가 아니라 이것으로). 창·화분 같은 장식은 세트에 이미 있으니 things에는 이야기에 필요한 것만 적는다.
+set: kind=room(거실(나무 바닥, 벽, 창)), yard(마당(잔디, 울타리, 나무)), street(길거리(찻길, 보도, 건물)), field(들판(풀밭, 언덕, 나무)), shop(가게(타일 바닥, 진열장)), rooftop(옥상(난간, 물탱크, 실외기, 빨랫줄, 뒤로 도시)), hallway(아파트 복도(문 여럿, 계량기, 우산, 창밖)), bathroom(욕실(타일, 세면대, 욕조, 샤워기)), kitchen(부엌(싱크대, 가스레인지, 찬장, 냉장고)), office(사무실(책상, 모니터, 의자)), meeting(회의실(긴 탁자, 의자 줄, 칠판)), elevator(엘리베이터 안(좁다. 둘셋까지)), alley(골목(벽돌 빌라, 전봇대)), studio(배경 없는 한 색 바탕(물건·원리를 보일 때)); time=day(낮), evening(저녁(노을)), night(밤); tone=warm(따뜻하게), clear(맑게), cool(서늘하게), pink(분홍빛); wall·floor=빛깔(없어도 됨); decor=false면 딸린 장식을 뺀다; flood={"height":물 높이 m(발목 0.1, 어른 무릎 0.35, 허리 0.65, 가슴 0.9), "from":처음 높이(기본 0), "start"·"end":0~1, "color", "waves":0~1}(방·마당이 물이나 국물에 잠김. 앞 장면에서 이미 찼으면 from을 height와 같게. 방을 채우는 물은 build가 아니라 이것으로). 창·화분 같은 장식은 세트에 이미 있으니 things에는 이야기에 필요한 것만 적는다.
 빛깔: 이름(white, cream, beige, sand, brown, dark brown, black, gray, light gray, dark gray, silver, gold, red, orange, yellow, green, dark green, mint, teal, sky, blue, navy, purple, lavender, pink, coral) 또는 "#rrggbb".
 자리(at·to): "center" · "left" · "right" · "front" · "back" · "front left" · "front right" · "back left" · "back right"(화면에서 본 칸. back은 멀리) · {"by":이름,"side":"left"}(그 곁. side는 화면 쪽이고 없으면 그것의 앞) · {"on":이름} · {"in":이름} · [x,z](m, x는 오른쪽·z는 화면 앞. 꼭 필요할 때만. 방은 가로·세로 약 -2~2). 이름만 적으면 그 곁이다.
 things: {"id":영어 이름, "kind", "at", "face"(보는 쪽: front|back|left|right 또는 이름), "size"(0.3~3배), "color", "accent"(둘째 빛깔)}. 최대 24개
-  - 위에 놓을 수 있는 것: sofa(소파), chair(의자), bench(긴 의자), bed(침대), table(탁자), low_table(낮은 탁자), counter(계산대·조리대), shelf(선반장), plate(접시), box(상자), rock(돌), boat(배. 위에 서거나 앉아 함께 움직인다), build(목록에 없는 것을 parts로 직접 지음)
-  - 앉을 수 있는 것: sofa(소파), chair(의자), bench(긴 의자), bed(침대)
-  - 그 밖: fridge(냉장고), lamp(키 큰 전등), tv(텔레비전), plant(화분), tree(나무), pine(뾰족한 나무), bush(덤불), flower(꽃), fence(울타리), house(집), dog_house(개집), car(차), street_lamp(가로등), sign(세운 간판(글자 없음)), mailbox(우체통)
-  - 바닥에 까는 것: rug(깔개), cushion(방석·쿠션), pet_bed(반려동물 침대)
-  - 벽에 붙는 것: door(문), window(창), picture(액자)
-  - 안에 담는 것(fill: none|kibble|water|milk|rice|soup|coffee): bowl(밥그릇·그릇), cup(컵), pot(냄비), box(상자), basket(바구니)
-  - 물거나 들 수 있는 것: bowl(밥그릇·그릇), plate(접시), cup(컵), pot(냄비), bottle(병), can(깡통), box(상자), bag(봉지·자루), basket(바구니), gift(선물 상자), kibble(사료 한 입), bone(뼈다귀), bread(빵), apple(사과), fish(생선), cake(케이크), ball(공), book(책), phone(휴대폰), letter(편지·종이), coin(동전), clock(시계), build(목록에 없는 것을 parts로 직접 지음)
+  - 위에 놓을 수 있는 것: sofa(소파), chair(의자), bench(긴 의자), bed(침대), table(탁자), low_table(낮은 탁자), counter(계산대·조리대), shelf(선반장), plate(접시), box(상자), rock(돌), boat(배. 위에 서거나 앉아 함께 움직인다), sink(싱크대), stove(가스레인지), washbasin(세면대와 거울), bathtub(욕조), office_desk(모니터 놓인 사무 책상), office_chair(사무 의자), long_table(긴 회의 탁자), water_tank(옥상 물탱크), outdoor_unit(에어컨 실외기), kimchi_box(김치통), build(목록에 없는 것을 parts로 직접 지음)
+  - 앉을 수 있는 것: sofa(소파), chair(의자), bench(긴 의자), bed(침대), office_chair(사무 의자)
+  - 그 밖: fridge(냉장고), lamp(키 큰 전등), tv(텔레비전), plant(화분), tree(나무), pine(뾰족한 나무), bush(덤불), flower(꽃), fence(울타리), house(집), dog_house(개집), car(차), street_lamp(가로등), sign(세운 간판(글자 없음)), mailbox(우체통), copier(복사기), clothesline(빨래 널린 빨랫줄), utility_pole(전봇대), bin(쓰레기통)
+  - 바닥에 까는 것: rug(깔개), cushion(방석·쿠션), pet_bed(반려동물 침대), mat(발판·매트)
+  - 벽에 붙는 것: door(문), window(창), picture(액자), cupboard(찬장), shower(벽 샤워기), towel(걸린 수건), board(흰 칠판), meter(계량기)
+  - 안에 담는 것(fill: none|kibble|water|milk|rice|soup|coffee|ramen|broth|noodles|kimchi): bowl(밥그릇·그릇), cup(컵), pot(냄비), box(상자), basket(바구니), bathtub(욕조), water_tank(옥상 물탱크), bucket(양동이)
+  - 물거나 들 수 있는 것: bowl(밥그릇·그릇), plate(접시), cup(컵), pot(냄비), bottle(병), can(깡통), box(상자), bag(봉지·자루), basket(바구니), gift(선물 상자), kibble(사료 한 입), bone(뼈다귀), bread(빵), apple(사과), fish(생선), cake(케이크), ball(공), book(책), phone(휴대폰), letter(편지·종이), coin(동전), clock(시계), umbrella(접은 우산), bucket(양동이), noodle_block(마른 라면 면 덩어리), ramen_bag(라면 봉지), soup_packet(스프 봉지), kimchi_box(김치통), chopsticks(젓가락), build(목록에 없는 것을 parts로 직접 지음)
   - 흐르는 것: stream(물줄기. at에서 to까지 자라며 흐름), smoke(연기·김. 피어오름), fire(불. 일렁임)
   - 물건에는 더 적을 수 있다: "lift"(바닥이나 놓인 곳에서 띄울 높이 m), "moves"·"sway"·"show"(시간에 따라 바뀜. build의 조각에도 하나하나 쓴다. 인물에는 못 쓴다).
+  - 음식: 그릇·냄비·양동이·욕조·물탱크의 fill에 ramen(국물 라면. 달걀·파가 얹힘)·noodles(건진 면)·broth(라면 국물)·kimchi를 쓴다. topping은 얹는 것 목록: egg(달걀), scallion(파), kimchi(김치), noodle_block(마른 면 덩어리). 예: {"id":"pot","kind":"pot","fill":"water","topping":["noodle_block"]}. 젓가락에 걸린 면은 {"kind":"chopsticks","fill":"noodles"}. 면을 build로 짓지 않는다.
+  - 손에 잡을 물건은 탁자나 바닥에 놓는다. lift로 공중에 띄워 두고 grab·reach·eat를 하면 엔진이 가까운 탁자나 바닥에 내려놓는다(물에 떠 있는 것은 sway float). 처음부터 손에 들고 있으면 "at":{"by":그 사람}, "lift":0.65에 두고 start 0에 grab한다.
     - moves: [{"start":0~1, "end":0~1, "to":가서 놓일 자리 | "shift":[오른쪽,위,앞] m(처음 자리에서), "grow":몇 배(숫자 하나나 [너비,높이,깊이], 처음 크기 기준), "hold":커질 때 붙박인 쪽(bottom|top|left|right|front|back|center. 기본 bottom), "turn":[x,y,z] 도, "pace":soft(천천히 떠나 천천히 멈춤), even(같은 빠르기), fall(점점 빨라져 떨어지고 살짝 튐)}]. 적은 것만 바뀌고 다음 줄까지 그대로 있는다. 조각에는 to 대신 shift. 최대 8줄. 스스로 움직이는 것에만 쓴다(인물이 옮기는 것은 grab·drop).
     - sway: float(물에 뜬 듯 오르내리며 기우뚱. set.flood가 있으면 차오르는 물을 타고 함께 오른다), wobble(젤리·면처럼 출렁출렁), shake(덜덜 떨림). 세기는 {"how":"float","size":0~1}.
     - show: [언제부터,언제까지]. 그 밖의 때는 없다. 나타날 때 톡 커지고 사라질 때 톡 줄어든다.
     - 움직이는 물건 위의 인물과 물건은 함께 움직인다(탈것). 배에 태우기: {"id":"boat","kind":"boat","at":"left","sway":"float","moves":[{"start":0,"end":0.9,"to":"right"}]}, 인물은 "at":{"on":"boat"}. 타고 있는 동안에는 walk를 쓰지 않는다(쓰면 내린다).
   - 흐르는 것 stream·smoke·fire는 흐름·일렁임이 저절로 나온다. at에 {"on":이름}을 쓰면 물건이나 사람 머리(stream은 입) 위에서 난다. size로 굵기·크기, show로 언제 나올지.
-    - 물줄기: {"id":"water","kind":"stream","at":"left","lift":1.2,"to":{"in":"pot"},"arc":0.2,"show":[0.2,0.8]}. at에서 나와 to까지 자라며 떨어진다. to가 없으면 바로 아래 바닥. arc는 위로 솟는 높이 m.
+    - 물줄기: {"id":"water","kind":"stream","at":"left","lift":1.2,"to":{"in":"pot"},"arc":0.2,"show":[0.2,0.8]}. at에서 나와 to까지 자라며 떨어진다. to가 없으면 바로 아래 바닥. arc는 위로 솟는 높이 m. 사람 머리·몸에 닿으면 갈라져 흘러내린다. at에 {"on":"shower"}(sink·washbasin도)를 쓰면 그 물 나오는 데서 떨어진다.
     - 냄비의 김: {"id":"steam","kind":"smoke","at":{"in":"pot"},"color":"white","size":0.6} · 불: {"id":"flame","kind":"fire","at":"right","moves":[{"start":0.2,"end":0.7,"grow":2.5}]}
     - 떨어지는 것: {"id":"apple","kind":"apple","at":"center","lift":2,"moves":[{"start":0.2,"end":0.35,"to":"center","pace":"fall"}]} · 부풀어 오르는 면 더미: build에 "sway":"wobble"과 "moves":[{"start":0,"end":0.8,"grow":[2,4,2]}]
   - build의 parts: [{"shape":box|ball|rod|tub, "size":[너비,높이,깊이] m, "at":[오른쪽,가운데 높이,앞] m, "color", "round":0~1(모서리 둥글기), "turn":[x,y,z] 도, "top":위쪽 굵기 비율(rod·tub), "finish":matte|wood|metal|fur|glow}]. 바닥은 높이 0. 어른 키가 1.4m, 강아지 키가 0.7m다. 최대 60조각
 cast: {"id", "kind":dog(강아지), cat(고양이), adult(어른), child(아이), "at", "face", "pose":stand(서기), sit(앉기), lie(엎드리기·눕기), sleep(잠자기), "size"(0.5~1.6배)}. 최대 5명
   - 동물의 생김새: color(털), belly(배·주둥이), socks(발), ears(귀 처짐·쫑긋: floppy|pointed), pattern(얼룩·줄무늬: none|patch|stripes), collar(목걸이(인식표가 달림))
-  - 사람의 생김새: top(윗옷), bottom(바지), shoes(신), skin(살갗), hair(머리 모양: short|long|bun|tails|cap|none), hair_color(머리색), cap(모자(hair가 cap일 때)), apron(앞치마), sleeves(소매: long|short), glasses(안경: true|false)
+  - 사람의 생김새: top(윗옷), bottom(바지), shoes(신), skin(살갗), hair(머리 모양. perm은 뽀글 파마, chignon은 쪽진 머리: short|long|bun|tails|cap|none|perm|chignon), hair_color(머리색), cap(모자(hair가 cap일 때)), apron(앞치마), sleeves(소매: long|short), glasses(안경: true|false), old(노인: 주름·흰 눈썹·굽은 등. 머리도 light gray나 white로: true|false), beard(콧수염·턱수염·덥수룩: none|mustache|goatee|full), beard_color(수염색. 없으면 머리색), brows(눈썹색. 없으면 머리색), outfit(정장(깃·넥타이. 빛깔은 top·bottom)·잠옷: plain|suit|pajamas), tie(넥타이), helmet(안전모), badge(목에 건 사원증: true|false)
 acts: {"who":이름, "do":행동, "start":0~1, "end":0~1, ...}. 시각은 장면 길이의 비율이다. 최대 40개. 행동:
   - walk: 걸어감. 너무 멀면 저절로 뛴다 [to 꼭 · via 써도 됨 · face 써도 됨] *
   - run: 뛰어감 [to 꼭 · via 써도 됨 · face 써도 됨] *
@@ -181,6 +198,7 @@ acts: {"who":이름, "do":행동, "start":0~1, "end":0~1, ...}. 시각은 장면
   - shake: 고개를 저음
   - talk: 입을 움직여 말함(짖음)
   - wag: 꼬리를 흔듦 (동물만)
+  - feel: mood의 표정을 지음: calm(담담함) · serious(진지함) · worry(걱정) · surprise(놀람) · sleepy(졸림) · smile(웃음) · angry(화남). 안 적으면 담담한 얼굴이고, end가 없으면 다음 feel까지 말하거나 걷는 동안에도 남는다 [mood 꼭]
   - surprise: 깜짝 놀람: 눈이 커지고 움찔 [to 써도 됨]
   - joy: 기뻐함: 웃는 눈, 들썩임
   - wary: 눈치를 봄: 몸을 낮추고 귀를 눕힘

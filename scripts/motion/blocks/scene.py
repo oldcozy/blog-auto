@@ -16,19 +16,22 @@ import math
 import re
 
 VERSION = 1
-BLOCKS = "2"  # 블록 엔진 번호. 프로그램이 앱에 알리고, 그림이 눈에 띄게 달라지면 올린다(해시에 들어간다)
+BLOCKS = "3"  # 블록 엔진 번호. 프로그램이 앱에 알리고, 그림이 눈에 띄게 달라지면 올린다(해시에 들어간다)
 SECONDS = (0.3, 20.0)
 MAX_THINGS, MAX_CAST, MAX_ACTS, MAX_SHOTS, MAX_PARTS, MAX_MOVES = 24, 5, 40, 4, 60, 8
 
 COLORS = ("white", "cream", "beige", "sand", "brown", "dark brown", "black", "gray", "light gray", "dark gray", "silver", "gold", "red", "orange", "yellow",
           "green", "dark green", "mint", "teal", "sky", "blue", "navy", "purple", "lavender", "pink", "coral")
 SETS = {"room": "거실(나무 바닥, 벽, 창)", "yard": "마당(잔디, 울타리, 나무)", "street": "길거리(찻길, 보도, 건물)", "field": "들판(풀밭, 언덕, 나무)",
-        "shop": "가게(타일 바닥, 진열장)", "studio": "배경 없는 한 색 바탕(물건·원리를 보일 때)"}
+        "shop": "가게(타일 바닥, 진열장)", "rooftop": "옥상(난간, 물탱크, 실외기, 빨랫줄, 뒤로 도시)", "hallway": "아파트 복도(문 여럿, 계량기, 우산, 창밖)", "bathroom": "욕실(타일, 세면대, 욕조, 샤워기)",
+        "kitchen": "부엌(싱크대, 가스레인지, 찬장, 냉장고)", "office": "사무실(책상, 모니터, 의자)", "meeting": "회의실(긴 탁자, 의자 줄, 칠판)", "elevator": "엘리베이터 안(좁다. 둘셋까지)", "alley": "골목(벽돌 빌라, 전봇대)", "studio": "배경 없는 한 색 바탕(물건·원리를 보일 때)"}
 TIMES = {"day": "낮", "evening": "저녁(노을)", "night": "밤"}
 TONES = {"warm": "따뜻하게", "clear": "맑게", "cool": "서늘하게", "pink": "분홍빛"}
 SPOTS = ("center", "left", "right", "front", "back", "front left", "front right", "back left", "back right")
 SIDES = ("front", "back", "left", "right")
-FILLS = ("none", "kibble", "water", "milk", "rice", "soup", "coffee")
+FILLS = ("none", "kibble", "water", "milk", "rice", "soup", "coffee", "ramen", "broth", "noodles", "kimchi")
+FILL_ALIASES = {"food": "kibble", "empty": "none", "ramyeon": "ramen", "ramyun": "ramen", "noodle": "noodles"}
+TOPPINGS = {"egg": "달걀", "scallion": "파", "kimchi": "김치", "noodle_block": "마른 면 덩어리"}
 
 # 물건: 설명, 기본 빛깔(color·accent), 특징. on=위에 놓을 수 있음, seat=앉을 수 있음, in=안에 담음, small=물거나 들 수 있음, wall=벽에 붙음, flow=스스로 흐르고 일렁임
 THINGS = {
@@ -50,10 +53,18 @@ THINGS = {
     "car": ("차", "blue", "light gray", ""), "street_lamp": ("가로등", "dark gray", "yellow", ""), "sign": ("세운 간판(글자 없음)", "yellow", "brown", ""),
     "mailbox": ("우체통", "red", "dark gray", ""),
     "boat": ("배. 위에 서거나 앉아 함께 움직인다", "brown", "cream", "on"),
+    "sink": ("싱크대", "mint", "silver", "on"), "stove": ("가스레인지", "cream", "dark gray", "on"), "cupboard": ("찬장", "mint", "silver", "wall"), "washbasin": ("세면대와 거울", "white", "silver", "on"),
+    "bathtub": ("욕조", "white", "silver", "on in"), "shower": ("벽 샤워기", "silver", "gray", "wall"), "towel": ("걸린 수건", "coral", "white", "wall"), "mat": ("발판·매트", "teal", "cream", "flat"),
+    "office_desk": ("모니터 놓인 사무 책상", "sand", "dark gray", "on"), "office_chair": ("사무 의자", "teal", "dark gray", "on seat"), "long_table": ("긴 회의 탁자", "brown", "dark gray", "on"), "copier": ("복사기", "white", "dark gray", ""), "board": ("흰 칠판", "white", "red", "wall"),
+    "water_tank": ("옥상 물탱크", "yellow", "dark gray", "on in"), "outdoor_unit": ("에어컨 실외기", "white", "dark gray", "on"), "clothesline": ("빨래 널린 빨랫줄", "white", "coral", ""), "utility_pole": ("전봇대", "gray", "dark gray", ""), "meter": ("계량기", "light gray", "gray", "wall"),
+    "umbrella": ("접은 우산", "blue", "brown", "small"), "bucket": ("양동이", "sky", "silver", "in small"), "bin": ("쓰레기통", "gray", "white", ""),
+    "noodle_block": ("마른 라면 면 덩어리", "yellow", "sand", "small"), "ramen_bag": ("라면 봉지", "red", "yellow", "small"), "soup_packet": ("스프 봉지", "silver", "red", "small"), "kimchi_box": ("김치통", "white", "red", "on small"),
+    "chopsticks": ("젓가락", "brown", "brown", "small"),
     "stream": ("물줄기. at에서 to까지 자라며 흐름", "sky", "white", "flow"), "smoke": ("연기·김. 피어오름", "light gray", "white", "flow"), "fire": ("불. 일렁임", "orange", "yellow", "flow"),
     "build": ("목록에 없는 것을 parts로 직접 지음", "sand", "sand", "on small")}
 ALIASES = {"food_bowl": "bowl", "pet_bowl": "bowl", "dish": "plate", "mug": "cup", "couch": "sofa", "carpet": "rug", "pillow": "cushion", "desk": "table", "food": "kibble",
-           "coffee_table": "low_table", "stone": "rock", "vase": "plant", "jar": "bottle", "streetlight": "street_lamp", "ship": "boat", "raft": "boat", "water": "stream", "steam": "smoke", "flame": "fire"}
+           "coffee_table": "low_table", "stone": "rock", "vase": "plant", "jar": "bottle", "streetlight": "street_lamp", "ship": "boat", "raft": "boat", "water": "stream", "steam": "smoke", "flame": "fire",
+           "kitchen_sink": "sink", "gas_stove": "stove", "tub": "bathtub", "bath": "bathtub", "tank": "water_tank", "washstand": "washbasin", "whiteboard": "board", "trash": "bin", "trash_can": "bin", "noodles": "noodle_block", "monitor": "office_desk", "pail": "bucket", "doormat": "mat"}
 SHAPES = {"box": "둥근 상자", "ball": "공·타원", "rod": "기둥(top으로 위쪽 굵기 비율, 0이면 고깔)", "tub": "위가 열린 그릇(top으로 위쪽 굵기 비율)"}
 FINISHES = ("matte", "wood", "metal", "fur", "glow")
 HOLDS = ("bottom", "top", "left", "right", "front", "back", "center")
@@ -67,8 +78,13 @@ LOOKS = {  # 생김새: 이름 → (기본값, 고를 수 있는 것, 설명). �
     "beast": {"color": ("orange", "color", "털"), "belly": ("cream", "color", "배·주둥이"), "socks": ("cream", "color", "발"),
               "ears": ("", ("floppy", "pointed"), "귀 처짐·쫑긋"), "pattern": ("none", ("none", "patch", "stripes"), "얼룩·줄무늬"), "collar": ("", "color", "목걸이(인식표가 달림)")},
     "person": {"top": ("yellow", "color", "윗옷"), "bottom": ("blue", "color", "바지"), "shoes": ("white", "color", "신"), "skin": ("#f1c7a0", "color", "살갗"),
-               "hair": ("short", ("short", "long", "bun", "tails", "cap", "none"), "머리 모양"), "hair_color": ("dark brown", "color", "머리색"), "cap": ("red", "color", "모자(hair가 cap일 때)"),
-               "apron": ("", "color", "앞치마"), "sleeves": ("long", ("long", "short"), "소매"), "glasses": (False, None, "안경")}}
+               "hair": ("short", ("short", "long", "bun", "tails", "cap", "none", "perm", "chignon"), "머리 모양. perm은 뽀글 파마, chignon은 쪽진 머리"), "hair_color": ("dark brown", "color", "머리색"), "cap": ("red", "color", "모자(hair가 cap일 때)"),
+               "apron": ("", "color", "앞치마"), "sleeves": ("long", ("long", "short"), "소매"), "glasses": (False, None, "안경"),
+               "old": (False, None, "노인: 주름·흰 눈썹·굽은 등. 머리도 light gray나 white로"), "beard": ("none", ("none", "mustache", "goatee", "full"), "콧수염·턱수염·덥수룩"), "beard_color": ("", "color", "수염색. 없으면 머리색"),
+               "brows": ("", "color", "눈썹색. 없으면 머리색"), "outfit": ("plain", ("plain", "suit", "pajamas"), "정장(깃·넥타이. 빛깔은 top·bottom)·잠옷"), "tie": ("red", "color", "넥타이"),
+               "helmet": ("", "color", "안전모"), "badge": (False, None, "목에 건 사원증")}}
+LATER = ("old", "beard", "beard_color", "brows", "outfit", "tie", "helmet", "badge")  # 나중에 더한 생김새: 적은 것만 넣는다(옛 설명의 꼴과 해시가 그대로이게)
+MOODS = {"calm": "담담함", "serious": "진지함", "worry": "걱정", "surprise": "놀람", "sleepy": "졸림", "smile": "웃음", "angry": "화남"}
 POSES = {"stand": "서기", "sit": "앉기", "lie": "엎드리기·눕기", "sleep": "잠자기"}
 
 # 행동: who(b=네 발, p=사람), 꼭 있어야 하는 것(need), 써도 되는 것(may), 몸을 다 쓰는 일인가(body: 앞의 일이 끝나야 시작), 끝을 안 적으면 걸리는 초
@@ -83,10 +99,12 @@ ACTS = {
     "wave": ("손을 흔듦", "p", (), (), False, None), "look": ("to를 바라봄. 다음 look까지 이어짐", "bp", ("to",), (), False, None),
     "tilt": ("고개를 갸웃", "bp", (), (), False, None), "nod": ("고개를 끄덕임", "bp", (), (), False, None), "shake": ("고개를 저음", "bp", (), (), False, None),
     "talk": ("입을 움직여 말함(짖음)", "bp", (), (), False, None), "wag": ("꼬리를 흔듦", "b", (), (), False, None),
+    "feel": ("mood의 표정을 지음: " + " · ".join(f"{k}({v})" for k, v in MOODS.items()) + ". 안 적으면 담담한 얼굴이고, end가 없으면 다음 feel까지 말하거나 걷는 동안에도 남는다", "bp", ("mood",), (), False, None),
     "surprise": ("깜짝 놀람: 눈이 커지고 움찔", "bp", (), ("to",), False, 1.2), "joy": ("기뻐함: 웃는 눈, 들썩임", "bp", (), (), False, None),
     "wary": ("눈치를 봄: 몸을 낮추고 귀를 눕힘", "bp", (), (), False, None)}
 ACT_ALIASES = {"stop": "stand", "pick": "grab", "pick_up": "grab", "bite": "grab", "hold": "grab", "lift": "grab", "put": "drop", "put_down": "drop", "go": "walk", "look_at": "look",
-               "happy": "joy", "drink": "eat", "hand": "give", "bark": "talk"}
+               "happy": "joy", "drink": "eat", "hand": "give", "bark": "talk", "mood": "feel", "face": "feel", "expression": "feel"}
+MOOD_ALIASES = {"neutral": "calm", "happy": "smile", "worried": "worry", "sad": "worry", "surprised": "surprise", "tired": "sleepy", "mad": "angry", "anger": "angry"}
 SIZES = {"all": "모두 보이게", "full": "온몸", "knee": "무릎 위", "face": "얼굴", "detail": "물건·손·입 아주 가까이"}
 FROMS = ("auto", "front", "front left", "front right", "left", "right")
 HEIGHTS = {"low": "바닥 가까이", "eye": "눈높이", "high": "조금 위", "top": "거의 위에서"}
@@ -267,7 +285,7 @@ class _Check:
         decor = value.get("decor", True)
         if not isinstance(decor, bool):
             self.bad("set.decor", "true나 false여야 해요")
-        return {"kind": self.pick("set.kind", value.get("kind"), SETS, "room", {"none": "studio", "living_room": "room", "house": "room", "garden": "yard", "road": "street", "store": "shop"}),
+        return {"kind": self.pick("set.kind", value.get("kind"), SETS, "room", {"none": "studio", "living_room": "room", "house": "room", "garden": "yard", "road": "street", "store": "shop", "roof": "rooftop", "corridor": "hallway", "toilet": "bathroom", "meeting_room": "meeting", "lift": "elevator"}),
                 "time": self.pick("set.time", value.get("time"), TIMES, "day", {"sunset": "evening", "morning": "day"}), "tone": self.pick("set.tone", value.get("tone"), TONES, "warm"),
                 "wall": self.color("set.wall", value.get("wall"), ""), "floor": self.color("set.floor", value.get("floor"), ""), "decor": decor is not False,
                 **({"flood": flood} if flood else {})}
@@ -364,7 +382,17 @@ class _Check:
         known = ("id", "kind", "at", "face", "size", "color", "accent")
         if "in" in has.split():
             known += ("fill",)
-            out["fill"] = self.pick(f"{where}.fill", row.get("fill"), FILLS, "none", {"food": "kibble", "empty": "none"})
+            out["fill"] = self.pick(f"{where}.fill", row.get("fill"), FILLS, "none", FILL_ALIASES)
+            if row.get("topping") is not None:
+                known += ("topping",)
+                rows = [row["topping"]] if isinstance(row["topping"], str) else row["topping"]
+                if isinstance(rows, list):
+                    out["topping"] = list(dict.fromkeys(self.pick(f"{where}.topping", v, TOPPINGS, None, {"green_onion": "scallion", "noodles": "noodle_block"}) for v in rows[:8] if v != "none"))
+                else:
+                    self.bad(f"{where}.topping", f'["egg","scallion"] 꼴의 목록이어야 해요. 쓸 수 있는 것: {", ".join(TOPPINGS)}')
+        if kind == "chopsticks":
+            known += ("fill",)
+            out["fill"] = self.pick(f"{where}.fill", row.get("fill"), ("none", "noodles"), "none", {**FILL_ALIASES, "ramen": "noodles"})
         if kind == "door":
             known += ("open",)
             out["open"] = self.number(f"{where}.open", row.get("open"), 0, 1, 0.0)
@@ -415,6 +443,8 @@ class _Check:
                "pose": self.pick(f"{where}.pose", row.get("pose"), POSES, "stand"), "size": self.number(f"{where}.size", row.get("size"), .5, 1.6, 1.0)}
         for key, (default, options, _) in looks.items():
             value = row.get(key)
+            if key in LATER and value in (None, ""):
+                continue
             if options == "color":
                 out[key] = self.color(f"{where}.{key}", value, default if key != "socks" else out["belly"])
             elif options is None:
@@ -456,6 +486,8 @@ class _Check:
                 out[key] = [p for p in (self.place(f"{where}.via[{i}]", v, who) for i, v in enumerate(spots[:4])) if p]
             elif key == "face":
                 out[key] = self.face(f"{where}.face", value, who)
+            elif key == "mood":
+                out[key] = self.pick(f"{where}.mood", value, MOODS, None, MOOD_ALIASES)
             elif do == "give":
                 out[key] = self.ref(f"{where}.to", value, who)
                 if out[key] and out[key] not in cast:
@@ -626,13 +658,16 @@ def describe():
         "things: {\"id\":영어 이름, \"kind\", \"at\", \"face\"(보는 쪽: front|back|left|right 또는 이름), \"size\"(0.3~3배), \"color\", \"accent\"(둘째 빛깔)}. 최대 " + f"{MAX_THINGS}개",
         *(f"  - {titles[word]}: {', '.join(names)}" for word, names in groups.items()),
         "  - 물건에는 더 적을 수 있다: \"lift\"(바닥이나 놓인 곳에서 띄울 높이 m), \"moves\"·\"sway\"·\"show\"(시간에 따라 바뀜. build의 조각에도 하나하나 쓴다. 인물에는 못 쓴다).",
+        f"  - 음식: 그릇·냄비·양동이·욕조·물탱크의 fill에 ramen(국물 라면. 달걀·파가 얹힘)·noodles(건진 면)·broth(라면 국물)·kimchi를 쓴다. topping은 얹는 것 목록: {pairs(TOPPINGS)}. 예: {{\"id\":\"pot\",\"kind\":\"pot\",\"fill\":\"water\",\"topping\":[\"noodle_block\"]}}. "
+        "젓가락에 걸린 면은 {\"kind\":\"chopsticks\",\"fill\":\"noodles\"}. 면을 build로 짓지 않는다.",
+        "  - 손에 잡을 물건은 탁자나 바닥에 놓는다. lift로 공중에 띄워 두고 grab·reach·eat를 하면 엔진이 가까운 탁자나 바닥에 내려놓는다(물에 떠 있는 것은 sway float). 처음부터 손에 들고 있으면 \"at\":{\"by\":그 사람}, \"lift\":0.65에 두고 start 0에 grab한다.",
         f"    - moves: [{{\"start\":0~1, \"end\":0~1, \"to\":가서 놓일 자리 | \"shift\":[오른쪽,위,앞] m(처음 자리에서), \"grow\":몇 배(숫자 하나나 [너비,높이,깊이], 처음 크기 기준), \"hold\":커질 때 붙박인 쪽({'|'.join(HOLDS)}. 기본 bottom), "
         f"\"turn\":[x,y,z] 도, \"pace\":{pairs(PACES)}}}]. 적은 것만 바뀌고 다음 줄까지 그대로 있는다. 조각에는 to 대신 shift. 최대 {MAX_MOVES}줄. 스스로 움직이는 것에만 쓴다(인물이 옮기는 것은 grab·drop).",
         f"    - sway: {pairs(SWAYS)}. 세기는 {{\"how\":\"float\",\"size\":0~1}}.",
         "    - show: [언제부터,언제까지]. 그 밖의 때는 없다. 나타날 때 톡 커지고 사라질 때 톡 줄어든다.",
         "    - 움직이는 물건 위의 인물과 물건은 함께 움직인다(탈것). 배에 태우기: {\"id\":\"boat\",\"kind\":\"boat\",\"at\":\"left\",\"sway\":\"float\",\"moves\":[{\"start\":0,\"end\":0.9,\"to\":\"right\"}]}, 인물은 \"at\":{\"on\":\"boat\"}. 타고 있는 동안에는 walk를 쓰지 않는다(쓰면 내린다).",
         "  - 흐르는 것 stream·smoke·fire는 흐름·일렁임이 저절로 나온다. at에 {\"on\":이름}을 쓰면 물건이나 사람 머리(stream은 입) 위에서 난다. size로 굵기·크기, show로 언제 나올지.",
-        "    - 물줄기: {\"id\":\"water\",\"kind\":\"stream\",\"at\":\"left\",\"lift\":1.2,\"to\":{\"in\":\"pot\"},\"arc\":0.2,\"show\":[0.2,0.8]}. at에서 나와 to까지 자라며 떨어진다. to가 없으면 바로 아래 바닥. arc는 위로 솟는 높이 m.",
+        "    - 물줄기: {\"id\":\"water\",\"kind\":\"stream\",\"at\":\"left\",\"lift\":1.2,\"to\":{\"in\":\"pot\"},\"arc\":0.2,\"show\":[0.2,0.8]}. at에서 나와 to까지 자라며 떨어진다. to가 없으면 바로 아래 바닥. arc는 위로 솟는 높이 m. 사람 머리·몸에 닿으면 갈라져 흘러내린다. at에 {\"on\":\"shower\"}(sink·washbasin도)를 쓰면 그 물 나오는 데서 떨어진다.",
         "    - 냄비의 김: {\"id\":\"steam\",\"kind\":\"smoke\",\"at\":{\"in\":\"pot\"},\"color\":\"white\",\"size\":0.6} · 불: {\"id\":\"flame\",\"kind\":\"fire\",\"at\":\"right\",\"moves\":[{\"start\":0.2,\"end\":0.7,\"grow\":2.5}]}",
         "    - 떨어지는 것: {\"id\":\"apple\",\"kind\":\"apple\",\"at\":\"center\",\"lift\":2,\"moves\":[{\"start\":0.2,\"end\":0.35,\"to\":\"center\",\"pace\":\"fall\"}]} · 부풀어 오르는 면 더미: build에 \"sway\":\"wobble\"과 \"moves\":[{\"start\":0,\"end\":0.8,\"grow\":[2,4,2]}]",
         "  - build의 parts: [{\"shape\":" + "|".join(SHAPES) + ", \"size\":[너비,높이,깊이] m, \"at\":[오른쪽,가운데 높이,앞] m, \"color\", \"round\":0~1(모서리 둥글기), \"turn\":[x,y,z] 도, "
