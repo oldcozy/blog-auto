@@ -18,7 +18,7 @@ const PLACES: { key: keyof ShortformDescription; label: string }[] = [
   { key: "naver", label: "네이버 클립" },
 ];
 
-/** 올리기(승인 ③ 뒤): [영상 내려받기], 올릴 곳마다 설명란 복사, 유튜브 합성 콘텐츠 안내. 올리기는 사용자가 각 앱에서 직접. */
+/** 올리기(최종 승인 뒤): [영상 내려받기], 올릴 곳마다 설명란 복사, 유튜브 합성 콘텐츠 안내. 올리기는 사용자가 각 앱에서 직접. */
 export function ShareStep(props: StepProps) {
   const { sf, onError, go } = props;
   const [description, setDescription] = useState<ShortformDescription | null>(null);

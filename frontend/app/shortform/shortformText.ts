@@ -1,4 +1,5 @@
-import type { FactColor, Shortform, ShortformClaim, ShortformStatus } from "@/lib/api";
+import type { FactColor, Shortform, ShortformClaim, ShortformNarration, ShortformStatus } from "@/lib/api";
+import { SHORTFORM_MUSE_VOICES } from "@/lib/api/muse";
 
 /** 한 편 화면의 단계 띠(설계 3-5): 주제 → 대본·사실 → 그림·영상 조각·목소리 → 영상 → 올리기. */
 export const STEPS = [
@@ -67,6 +68,10 @@ export const ownPicture = (sf: Shortform, n: number): boolean =>
 
 const TURN_LINE = "노트북이 다른 편을 그리고 있어 차례를 기다려요. 끝나면 저절로 이어서 해요.";
 
+/** 노트북 프로그램이 꺼져 기다리는 까닭을 맨 위 진행 칸이 이미 말하는가(#205: 같은 말을 두 번 하지 않는다). */
+export const waitingToldAbove = (sf: Shortform): boolean =>
+  sf.working && isDoll(sf) && Boolean(sf.motion?.doll?.waiting) && (sf.status.startsWith("assets_") || (sf.status === "render_queued" && Boolean(sf.motion?.working)));
+
 /** 인형 편에서 노트북이 하는 일. 멈춰 기다리면 그 까닭이 먼저. */
 function dollLine(sf: Shortform): string {
   if (sf.motion?.doll?.waiting) return `${sf.motion.doll.waiting}.`;
@@ -82,8 +87,7 @@ function dollLine(sf: Shortform): string {
 /** 지금 워커가 하는 일을 쉬운 말로(진행 카드). */
 export function workingLine(sf: Shortform): string {
   // 노트북 프로그램이 꺼져 있으면 차례가 와도 시작하지 않는다: 그 까닭이 먼저(#198)
-  const drawing = sf.status.startsWith("assets_") || (sf.status === "render_queued" && sf.motion?.working);
-  if (isDoll(sf) && drawing && sf.motion?.doll?.waiting) return dollLine(sf);
+  if (waitingToldAbove(sf)) return dollLine(sf);
   // 줄에 서 있기만 하면 일하는 것처럼 말하지 않는다(#154)
   if (sf.queue_ahead != null) {
     return sf.queue_ahead > 0 ? `차례를 기다려요(앞에 ${sf.queue_ahead}편).` : "차례를 기다려요. 곧 시작해요.";
@@ -107,7 +111,7 @@ export function workingLine(sf: Shortform): string {
       return "모은 사실 안에서만 대본을 쓰고 있어요(0원).";
     case "check_queued":
     case "checking":
-      return "다른 모델과 코드가 사실을 하나씩 확인하고 있어요(0원).";
+      return "사실을 하나씩 다시 확인하고 있어요(0원).";
     case "assets_queued":
     case "assets_working":
       if (isDoll(sf)) return dollLine(sf);
@@ -133,6 +137,27 @@ export function workingLine(sf: Shortform): string {
   }
 }
 
+/** 사람 차례면 배지 하나로 "내 차례: 대본 확인"(#205). 앱이 하는 중이거나 남의 것이면 지금 상태. */
+export const stateLabel = (sf: Shortform): string => (sf.can_edit && sf.next_action && !sf.working ? `내 차례: ${sf.next_action}` : sf.status_label);
+
+/** 서버가 남긴 글 속의 만드는 사람 말을 쉬운 말로(#205). [Codex 다시 로그인]은 블로그 화면의 버튼 이름이라 그대로 둔다. */
+export const easyWords = (text: string): string =>
+  text
+    .replaceAll("입체감·카메라만", "카메라 움직임만")
+    .replaceAll("Codex 그림", "AI 그림")
+    .replaceAll("Codex가", "AI가")
+    .replace(/\(코드 [^)]*\)/g, "");
+
+/** 왜 이 목소리가 골라져 있는지 한마디(#205). 사람이 다른 것으로 바꿔 골랐으면 말하지 않는다. */
+export function voiceWhy(info: ShortformNarration | null | undefined, voice: string): string {
+  if (!info || voice !== info.voice || info.voice_asked === undefined) return "";
+  if (info.voice_asked) return "이 편에 맡긴 목소리예요. ";
+  return SHORTFORM_MUSE_VOICES.find((v) => v.key === voice)?.credit ? "" : "처음에는 무료 목소리예요. ";
+}
+
+/** 숫자 뒤의 을/를: 장면 2, 5를 · 장면 3을 */
+export const objectParticle = (n: number): string => ([2, 4, 5, 9].includes(n % 10) ? "를" : "을");
+
 export const won = (krw: number) => `${Math.round(krw).toLocaleString("ko-KR")}원`;
 export const secondsLabel = (s: number) => (s >= 60 ? `${Math.floor(s / 60)}분 ${Math.round(s % 60)}초` : `${Math.round(s * 10) / 10}초`);
 
@@ -150,8 +175,8 @@ export const plainText = (text: string) =>
 export const visibleLength = (text: string) => plainText(text).length;
 
 export const COLOR_LABEL: Record<Exclude<FactColor, "">, string> = { green: "초록", yellow: "노랑", red: "빨강" };
-/** 사실 색 → 배지 클래스(초록 approved · 노랑 draft · 빨강 failed). */
-export const colorBadge = (color?: FactColor) => (color === "green" ? "approved" : color === "yellow" ? "draft" : color === "red" ? "failed" : "");
+/** 사실 색 → 배지 클래스(초록 published · 노랑 draft · 빨강 failed). approved는 이 테마에서 회색이라 "초록"에 쓰지 않는다(#205). */
+export const colorBadge = (color?: FactColor) => (color === "green" ? "published" : color === "yellow" ? "draft" : color === "red" ? "failed" : "");
 
 export function colorCounts(claims: ShortformClaim[]) {
   const used = claims.filter((c) => c.used !== false);

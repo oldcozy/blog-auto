@@ -1,5 +1,55 @@
 /* 숏폼 화면의 배치·간격만(색·버튼 모양은 globals.css 공용 클래스, docs/ui-rules.md). 휴대폰 우선. */
 
+/* 작은 버튼(#205): 보이는 높이 40px, 누르는 자리는 위아래 2px씩 넓혀 44px. 폭은 글자만큼만 */
+.screen :global(.btn.small) {
+  position: relative;
+  flex: 0 1 auto;
+  min-height: 40px;
+}
+
+.screen :global(.btn.small)::after {
+  content: "";
+  position: absolute;
+  inset: -3.5px 0; /* 테두리(1.5px, 화면에 따라 1px로 그려진다) 안쪽부터 잰다: 40 - 3 + 7 = 44 */
+}
+
+/* 목록: "⋯"는 제목 오른쪽 위(그림 왼쪽), 누르면 그 줄 아래에 메뉴 */
+.item {
+  position: relative;
+}
+
+.item :global(.info) {
+  padding-right: 36px;
+}
+
+.itemOpen {
+  position: absolute;
+  top: 6px;
+  right: calc(var(--gutter) + 54px);
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 20px;
+  font-weight: 800;
+  line-height: 1;
+  cursor: pointer;
+}
+
+@media (min-width: 720px) {
+  .itemOpen {
+    right: 78px;
+  }
+}
+
+.itemMenu {
+  padding: 0 var(--gutter) 14px;
+}
+
 /* 목록 위 이번 달 사용량 */
 .usage {
   display: grid;
@@ -192,8 +242,9 @@
   overflow-wrap: anywhere;
 }
 
+/* 초록은 확인된 사실에만 쓴다(#205). 이 테마의 --green은 검정이다 */
 .fact.green {
-  border-left-color: var(--green);
+  border-left-color: var(--ok-text);
 }
 
 .fact.yellow {
@@ -246,8 +297,10 @@
   display: grid;
   grid-template-columns: 72px minmax(0, 1fr);
   gap: 12px;
+  align-items: start;
   padding-top: 12px;
   border-top: 1px solid var(--border);
+  scroll-margin-top: 72px;
 }
 
 .sceneList > li:first-child.visual {
@@ -278,6 +331,22 @@
   object-fit: cover;
   border-radius: var(--radius-sm);
   background: var(--canvas);
+}
+
+/* [더보기]로 편 버튼들 */
+.more {
+  margin-top: 8px;
+}
+
+.more > :global(.actions) {
+  margin-top: 8px;
+}
+
+/* 안내 글 속 장면 번호(누르면 그 장면으로): 글줄은 그대로 두고 누르는 자리만 넓힌다 */
+.sceneLink {
+  margin: -10px -7px;
+  padding: 10px 8px;
+  color: inherit;
 }
 
 .visualEmpty {

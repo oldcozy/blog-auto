@@ -94,6 +94,11 @@ export async function open(tag = path.basename(process.argv[1], ".mjs"), { scale
   };
   const tab = (label) => phone.getByRole("tab", { name: label }).click();
   const click = (label, options = {}) => phone.getByRole("button", { name: label, exact: true, ...options }).first().click();
+  /** 장면의 버튼: [더보기] 안에 접혀 있으면 먼저 편다(#205 전 화면에는 접힌 것이 없다). */
+  const press = async (label) => {
+    if (!(await phone.getByRole("button", { name: label, exact: true }).count())) await phone.getByRole("button", { name: /^장면 \d+ 더보기$/ }).first().click();
+    await click(label);
+  };
   const api = async (method, url, data) => {
     const res = await phoneContext.request.fetch(url, { method, ...(data === undefined ? {} : { data }) });
     let body = null;
@@ -108,5 +113,5 @@ export async function open(tag = path.basename(process.argv[1], ".mjs"), { scale
     return status >= 400 ? { refused: status, why: typeof body?.detail === "string" ? body.detail : JSON.stringify(body) } : body;
   };
   const id = () => Number(phone.url().match(/shortform\/(\d+)/)?.[1]);
-  return { browser, phone, pc, shot, go, tab, click, api, get, act, id, phoneContext, close: () => browser.close() };
+  return { browser, phone, pc, shot, go, tab, click, press, api, get, act, id, phoneContext, close: () => browser.close() };
 }

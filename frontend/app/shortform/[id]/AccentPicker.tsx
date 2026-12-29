@@ -11,6 +11,9 @@ import type { StepProps } from "./common";
 /** ==낱말== 강조가 있는 장면인지(표시 모양은 그대로, 서버 clips.scenes.has_marks와 같은 뜻) */
 export const hasMarks = (text: string) => /==[^=]+==/.test(text);
 
+/** 강조 색을 고를 것이 있는 장면인지 */
+export const hasAccent = (sf: Shortform, scene: ShortformScene) => hasMarks(scene.text) && Boolean(scene.accent) && Boolean(sf.accents?.length);
+
 /**
  * 장면의 강조 글자 색(이슈 #120): 작은 색 동그라미 6개, 지금 색에 테두리. 누르면 바뀐다(AI 호출·돈 없음).
  * 영상 확인에서 바꾸면 영상을 다시 만들어야 하므로 한 번 확인을 거친다(그림·목소리는 그대로).
@@ -23,7 +26,7 @@ export function AccentPicker({ sf, scene, editable, busy, run }: {
   run: StepProps["run"];
 }) {
   const [pending, setPending] = useState<string | null>(null);
-  if (!hasMarks(scene.text) || !scene.accent || !sf.accents?.length) return null;
+  if (!hasAccent(sf, scene) || !sf.accents) return null;
   const current = sf.accents.find((a) => a.name === scene.accent) ?? sf.accents[0];
   const rebuild = sf.status === "final_review";
 
@@ -59,7 +62,7 @@ export function AccentPicker({ sf, scene, editable, busy, run }: {
       </span>
       {pending && (
         <span className="small" role="alert">
-          영상을 다시 만들어야 해요(승인 ③이 풀리고, 그림·목소리는 그대로예요).{" "}
+          영상을 다시 만들어야 해요(그림·목소리는 그대로예요).{" "}
           <Button
             kind="primary"
             small
@@ -74,7 +77,7 @@ export function AccentPicker({ sf, scene, editable, busy, run }: {
             바꾸기
           </Button>{" "}
           <Button small grow={false} disabled={busy} onClick={() => setPending(null)}>
-            그만두기
+            닫기
           </Button>
         </span>
       )}

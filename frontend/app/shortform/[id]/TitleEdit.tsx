@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/Button";
 import { shortformApi } from "@/lib/api";
 import { DraftKept, DraftNotice, useDraft, usePanelFocus } from "@/lib/draft";
 
+import { DraftClear } from "./DraftClear";
 import type { StepProps } from "./common";
 
 const STAGES = ["script_review", "voice_wait", "final_review"];
@@ -48,20 +49,18 @@ export function TitleEdit({ sf, canEdit, busy, run }: Pick<StepProps, "sf" | "ca
         {sf.script_mood === "absurd" ? "대본 다시 쓰기" : "대본만 다시 쓰기"}]를 권해요.
       </p>
       <div className="actions" style={{ marginTop: 8 }}>
-        <Button kind="primary" small type="submit" disabled={busy || !title.text.trim() || title.text.trim() === sf.title}>
+        <Button small type="submit" disabled={busy || !title.text.trim() || title.text.trim() === sf.title}>
           저장
         </Button>
         <Button
           small
           type="button"
           disabled={busy}
-          onClick={() => {
-            setOpen(false);
-            title.clear();
-          }}
+          onClick={() => setOpen(false)}
         >
-          그만두기
+          닫기
         </Button>
+        <DraftClear fields={[[title, sf.title]]} inputId="shortform-title" disabled={busy} />
       </div>
     </form>
   );

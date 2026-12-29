@@ -37,11 +37,11 @@ await step("good", async () => {
   const sf = await get(id); console.log("can_render", sf.can_render, "missing", JSON.stringify(sf.missing_scenes ?? sf.missing));
 });
 await step("fill", async () => {
-  await go(id); const all = phone.getByRole("button", { name: /AI 그림 (전체|모두)/ }).first(); console.log("전체 버튼", await all.innerText()); await all.click(); await phone.waitForTimeout(300); await shot("m10-all-confirm", { pc: false });
+  await go(id); const all = phone.getByRole("button", { name: /AI 그림 (전체|모두)|전부 다시 그리기|빈 장면/ }).first(); console.log("전체 버튼", await all.innerText()); await all.click(); await phone.waitForTimeout(300); await shot("m10-all-confirm", { pc: false });
   const ok = phone.locator("[role=alertdialog] button").first(); if (await ok.count()) await ok.click(); await phone.waitForTimeout(600); console.log(JSON.stringify(await ctl.settle(id)));
   await go(id); await shot("m11-ready");
   await phone.getByRole("button", { name: "다시 그리기", exact: true }).first().click(); await phone.waitForTimeout(200); await shot("m12-redraw-confirm", { pc: false });
-  await go(id); await phone.getByRole("button", { name: "글자 카드", exact: true }).first().click(); await phone.waitForTimeout(200); await shot("m13-card-open", { pc: false });
+  await go(id); await a.press("글자 카드"); await phone.waitForTimeout(200); await shot("m13-card-open", { pc: false });
   await go(id); await ctl.set({ render_error: "영상 합치기가 멈췄어요. 다시 시도해 주세요." }); await click("영상 만들기"); await phone.waitForTimeout(500); console.log(JSON.stringify(await ctl.settle(id)));
   await go(id); await shot("m14-render-failed", { pc: false }); await ctl.set({ render_error: "" });
   await click("영상 만들기"); await phone.waitForTimeout(500); console.log(JSON.stringify(await ctl.settle(id))); await go(id); await shot("m15-video-with-voice");

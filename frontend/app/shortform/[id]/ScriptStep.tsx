@@ -19,7 +19,8 @@ import { SHORTFORM_MUSE_VOICES } from "@/lib/api/muse";
 import { DraftKept, DraftNotice, StrayDrafts, focusOpener, useDraft, usePanelFocus } from "@/lib/draft";
 
 import css from "../shortform.module.css";
-import { COLOR_LABEL, VERDICT_LABEL, colorBadge, colorCounts, plainText, secondsLabel, shotLabel, visibleLength } from "../shortformText";
+import { COLOR_LABEL, VERDICT_LABEL, colorBadge, colorCounts, plainText, secondsLabel, shotLabel, visibleLength, voiceWhy } from "../shortformText";
+import { DraftClear } from "./DraftClear";
 import { AccentPicker } from "./AccentPicker";
 import type { StepProps } from "./common";
 import { DollWaiting } from "./DollCard";
@@ -35,7 +36,7 @@ import { reasonText } from "./ways";
 const WORKING_STATES = new Set([
   "topic_working", "researching", "scripting", "checking", "assets_working", "voice_working", "rendering",
 ]);
-/** 서버는 대본 확인과 승인 ② 뒤 사람·대기 단계에서만 받는다(주제 고르기로 되돌아간 편은 안 된다). 화면은 대기 중에도 숨긴다. */
+/** 서버는 대본 확인과 대본 승인 뒤 사람·대기 단계에서만 받는다(주제 고르기로 되돌아간 편은 안 된다). 화면은 대기 중에도 숨긴다. */
 const canEditText = (sf: Shortform) =>
   sf.scenes.length > 0 &&
   (sf.status === "script_review" ||
@@ -80,7 +81,7 @@ function ConfirmBox({ field, checked, url, disabled, onChange }: { field: string
         <input
           type="url"
           inputMode="url"
-          placeholder="확인한 출처 주소(선택, 설명란 출처에 들어가요)"
+          placeholder="확인한 출처 주소(선택)"
           aria-label="확인한 출처 주소"
           disabled={disabled}
           {...draft.input}
@@ -120,9 +121,9 @@ function FactCard({ sf, claim, sources, editable, busy, onConfirm, onRemove }: {
   return (
     <div className={`${css.fact} ${color ? css[color] : ""}`}>
       <div className={css.factHead}>
-        <span className={`badge ${colorBadge(color)}`}>{color ? COLOR_LABEL[color] : "검증 전"}</span>
+        <span className={`badge ${colorBadge(color)}`}>{color ? COLOR_LABEL[color] : "확인 전"}</span>
         <span className="muted small">
-          사실 {claim.id} · {CLAIM_KIND_LABELS[claim.kind ?? ""] ?? "그 밖"}
+          {CLAIM_KIND_LABELS[claim.kind ?? ""] ?? "그 밖"}
           {value ? ` · ${value}` : ""}
           {claim.used === false ? " · 대본에 안 씀" : ""}
         </span>
@@ -140,7 +141,7 @@ function FactCard({ sf, claim, sources, editable, busy, onConfirm, onRemove }: {
       )}
       {claim.model?.verdict && (
         <p className="small">
-          다른 모델: {VERDICT_LABEL[claim.model.verdict] ?? claim.model.verdict}
+          다른 AI가 보기에: {VERDICT_LABEL[claim.model.verdict] ?? claim.model.verdict}
           {claim.model.note ? ` — ${claim.model.note}` : ""}
         </p>
       )}
@@ -182,7 +183,7 @@ function IssueCard({ sf, issue, editable, busy, onConfirm }: {
     <div className={`${css.fact} ${color ? css[color] : ""}`}>
       <div className={css.factHead}>
         <span className={`badge ${colorBadge(color)}`}>{color ? COLOR_LABEL[color] : "확인"}</span>
-        <span className="muted small">대본 확인할 곳 {issue.id}</span>
+        <span className="muted small">대본에서 확인할 곳</span>
       </div>
       <p>{issue.message || issue.text}</p>
       {color === "yellow" && (editable || issue.confirmed) && (
@@ -270,13 +271,12 @@ function SceneText({ sf, scene, editable, cuttable, editing, setEditing, onCut, 
         <span className={`char-count${over ? " over" : ""}`}>
           {length}/{SHORTFORM_LIMITS.textMax}자
         </span>{" "}
-        · {sf.script_mood === "absurd" ? "실제 사람·가게·상표 이름을 넣으면 승인할 수 없어요." : "고치면 코드가 숫자·이름을 다시 대조해요(AI 호출 없음). 사실 목록에 없는 숫자를 넣으면 빨강이 돼요."}
+        · {sf.script_mood === "absurd" ? "실제 사람·가게·상표 이름을 넣으면 승인할 수 없어요." : "고치면 숫자와 이름을 사실 목록과 다시 맞춰 봐요(0원). 목록에 없는 숫자를 넣으면 빨강이 돼요."}
         {sf.script_approved_at ? " 저장하면 대본 확인으로 돌아가고 승인을 다시 해야 해요." : ""}
       </p>
       {(sf.has_video || sf.has_voice) && <ChangeLines sf={sf} change="text" />}
       <div className="actions" style={{ marginTop: 8 }}>
         <Button
-          kind="primary"
           small
           disabled={busy || over || !text.trim() || text === scene.text}
           onClick={async () => {
@@ -290,13 +290,11 @@ function SceneText({ sf, scene, editable, cuttable, editing, setEditing, onCut, 
         <Button
           small
           disabled={busy}
-          onClick={() => {
-            setEditing(false);
-            draft.clear();
-          }}
+          onClick={() => setEditing(false)}
         >
-          그만두기
+          닫기
         </Button>
+        <DraftClear fields={[[draft, scene.text]]} inputId={`scene-${scene.n}-text`} disabled={busy} />
       </div>
     </div>
   );
@@ -349,7 +347,7 @@ function AbsurdHead({ sf, total }: { sf: Shortform; total: number }) {
   );
 }
 
-/** 대본·사실(설계 6-4, 승인 ②): 왼쪽 장면 문장, 오른쪽 사실 카드. */
+/** 대본·사실(설계 6-4, 대본 승인): 왼쪽 장면 문장, 오른쪽 사실 카드. */
 export function ScriptStep({ sf, canEdit, busy, run, onError }: StepProps) {
   const absurd = sf.script_mood === "absurd";
   const claims = (sf.research.claims ?? []).filter(Boolean);
@@ -407,7 +405,8 @@ export function ScriptStep({ sf, canEdit, busy, run, onError }: StepProps) {
       <input type="checkbox" checked={withVoice} disabled={busy} onChange={(e) => setVoicePick(e.target.checked)} />
       {haveVoice ? "승인하면 목소리를 새로 맡기기" : "승인하면 목소리도 바로 맡기기"}
       <span className="hint">
-        {readingEstimate(sf.narration)} {voicePlan?.label}. {narrationCostNote(sf.narration, sf.narration.voice)}
+        {readingEstimate(sf.narration)} {voicePlan?.label}. {voiceWhy(sf.narration, sf.narration.voice)}
+        {narrationCostNote(sf.narration, sf.narration.voice)}
       </span>
     </label>
   );
@@ -422,7 +421,7 @@ export function ScriptStep({ sf, canEdit, busy, run, onError }: StepProps) {
         ) : (
           <p className="card-sub">
             사실 {counts.total}개: 초록 {counts.green} · 노랑 {counts.yellow} · 빨강 {counts.red}
-            {counts.unchecked ? ` · 검증 전 ${counts.unchecked}` : ""} · 예상 길이 {secondsLabel(total)}
+            {counts.unchecked ? ` · 확인 전 ${counts.unchecked}` : ""} · 예상 길이 {secondsLabel(total)}
           </p>
         )}
         {confirmable && story.new_title && (
@@ -430,7 +429,7 @@ export function ScriptStep({ sf, canEdit, busy, run, onError }: StepProps) {
             <p style={{ margin: "0 0 4px", fontWeight: 800 }}>제목을 “{story.new_title}”로 바꿀까요?</p>
             <p style={{ margin: 0 }}>{story.new_title_why === "name" ? "지금 제목에는 실제 이름이 있어서 승인할 수 없어요." : absurd ? "지은 이야기에 더 잘 맞는 제목이에요." : "지금 제목은 여러 가지를 늘어놓게 만들어서, 이 질문 하나에 답하는 대본을 썼어요."} 대본은 바뀌지 않아요.</p>
             <div className="actions">
-              <Button small kind="primary" disabled={busy} onClick={() => run(() => shortformApi.chooseTitle(sf, true))}>
+              <Button small disabled={busy} onClick={() => run(() => shortformApi.chooseTitle(sf, true))}>
                 이 제목으로 바꾸기
               </Button>
               <Button small disabled={busy} onClick={() => run(() => shortformApi.chooseTitle(sf, false))}>
@@ -567,7 +566,7 @@ export function ScriptStep({ sf, canEdit, busy, run, onError }: StepProps) {
 
       {reviewing && canEdit && (
         <section className="card" aria-labelledby="approve-script-heading">
-          <h2 id="approve-script-heading">대본 승인(승인 ②)</h2>
+          <h2 id="approve-script-heading">대본 승인</h2>
           {sf.script_blockers.length > 0 ? (
             <div className="notice warn" role="note">
               <p style={{ margin: "0 0 4px", fontWeight: 800 }}>아직 승인할 수 없어요</p>

@@ -24,7 +24,7 @@ async function onFresh(sf: Shortform, action: (sf: Shortform) => Promise<Shortfo
   }
 }
 
-/** 주제 단계: 정한 주제를 보여 주고, 아직 주제 고르기면 후보 고르기·직접 쓰기(승인 ①). */
+/** 주제 단계: 정한 주제를 보여 주고, 아직 주제 고르기면 후보 고르기·직접 쓰기. */
 export function TopicStep({ sf, canEdit, busy, run }: StepProps) {
   const choosing = sf.status === "topic_queued" || sf.status === "topic_working" || sf.status === "topic_wait";
   const draft = useDraft(`${sf.id}:topic`, sf.seed, SHORTFORM_LIMITS.seedMax);
@@ -53,7 +53,7 @@ export function TopicStep({ sf, canEdit, busy, run }: StepProps) {
         <p style={{ margin: "0 0 4px", fontWeight: 800, overflowWrap: "anywhere" }}>{sf.title || "아직 정하지 않았어요"}</p>
         {sf.topic && sf.topic !== sf.title && <p className="card-sub">{sf.topic}</p>}
         <p className="hint" style={{ margin: 0 }}>
-          {[moodLabel(sf.mood), angleLabel(sf.angle), sf.topic_approved_at ? "승인 ① 했어요" : ""].filter(Boolean).join(" · ")}
+          {[moodLabel(sf.mood), angleLabel(sf.angle), sf.topic_approved_at ? "주제를 정했어요" : ""].filter(Boolean).join(" · ")}
         </p>
         <ContinuesLine sf={sf} />
       </section>
@@ -79,7 +79,7 @@ export function TopicStep({ sf, canEdit, busy, run }: StepProps) {
             새 주제로 시작
           </Button>
           <Button disabled={busy} onClick={() => setAsking(null)}>
-            그만두기
+            닫기
           </Button>
         </div>
       </section>

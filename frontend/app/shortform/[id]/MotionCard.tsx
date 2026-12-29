@@ -7,7 +7,7 @@ import { shortformApi, type Shortform, type ShortformMotion } from "@/lib/api";
 import { usePolling } from "@/lib/poll";
 
 import css from "../shortform.module.css";
-import { plainText } from "../shortformText";
+import { easyWords, plainText } from "../shortformText";
 import type { StepProps } from "./common";
 
 const ONLINE_CHECK_MS = 15000;
@@ -89,8 +89,8 @@ export function MotionCard({ sf, canEdit, busy, run }: StepProps) {
               {scene.n}. {texts.get(scene.n)}
             </p>
             <p className={scene.state === "failed" ? "warn-text small" : "muted small"}>
-              {scene.label}
-              {scene.note && <span className={css.motionNote}>{scene.note}</span>}
+              {easyWords(scene.label)}
+              {scene.note && <span className={css.motionNote}>{easyWords(scene.note)}</span>}
             </p>
             {editable && (
               <div className={css.motionPicks}>
@@ -118,7 +118,7 @@ export function MotionCard({ sf, canEdit, busy, run }: StepProps) {
             <p className="hint">새 영상이 만들어지면 예전 목소리 판은 지워져요.</p>
           )}
           <div className="actions">
-            <Button kind="primary" disabled={busy} onClick={() => run(() => shortformApi.changeMotion(sf, redo, off))}>
+            <Button disabled={busy} onClick={() => run(() => shortformApi.changeMotion(sf, redo, off))}>
               고른 {redo.length + off.length}장면 바꿔 영상 다시 만들기
             </Button>
           </div>

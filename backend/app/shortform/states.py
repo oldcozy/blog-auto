@@ -111,7 +111,7 @@ LABELS = {
 NEXT_ACTION = {
     S.SF_TOPIC_WAIT: "주제 고르기",
     S.SF_SCRIPT_REVIEW: "대본 확인",
-    S.SF_VOICE_WAIT: "목소리 고르기",
+    S.SF_VOICE_WAIT: "그림·목소리 고르기",
     S.SF_FINAL_REVIEW: "영상 확인",
 }
 # 승인 ①(주제로 시작)을 누를 수 있는 상태: 주제 고르기, 그리고 AI 후보를 기다리는 중(직접 쓴 주제로 바로 시작)

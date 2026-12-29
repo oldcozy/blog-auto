@@ -16,7 +16,7 @@ const labelOf = (look: string) => LOOKS.find((l) => l.key === look)?.label ?? ""
 /** 고른 느낌으로 바꾸는 길(#191). 전체를 다시 그리는 버튼은 지금 단계가 그림·목소리이고 하는 일이 없을 때만 있다. 그 전이면 대본 승인을, 영상 단계면
  * 그림 탭이 읽기 전용이라 [여기로 돌아가서 고치기](StepBack)를 먼저 말한다. */
 function howToRedraw(sf: Shortform, look: ShortformLook): string {
-  const button = look === "doll" ? "[인형 장면 전체 다시 짜기]" : "[AI 그림 전체 다시 그리기]";
+  const button = look === "doll" ? "[인형 장면 전체 다시 짜기]" : "[전부 다시 그리기]";
   if (sf.status === "approved" || sf.status === "cancelled") return "";
   return `${wayToVisual(sf, true)}${button}를 눌러야 ${labelOf(look)}으로 바뀌어요.`;
 }
@@ -64,7 +64,7 @@ export function LookCard({ sf, editable, busy, run }: { sf: Shortform; editable:
       </p>
       {custom && look !== "doll" && (
         <p className="notice" role="note" style={{ marginTop: 8 }}>
-          아래 화풍 칸에 직접 적은 글이 있어 그것으로 그려요. 화풍을 비우면 여기서 고른 느낌으로 그려요.
+          아래 더보기의 화풍에 직접 적은 글이 있어 그것으로 그려요. 화풍을 비우면 여기서 고른 느낌으로 그려요.
         </p>
       )}
       {stale && (

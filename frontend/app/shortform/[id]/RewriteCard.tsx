@@ -133,7 +133,7 @@ export function RewriteCard({ sf, canEdit, busy, run }: Pick<StepProps, "sf" | "
             <span className={`char-count${over ? " over" : ""}`}>
               {length}/{SHORTFORM_LIMITS.textMax}자
             </span>{" "}
-            · 사실 목록에 없는 숫자·이름을 넣으면 검증에서 빨강이 돼요.
+            · 사실 목록에 없는 숫자·이름을 넣으면 사실 확인에서 빨강이 돼요.
           </p>
           <div className="actions" style={{ marginTop: 8 }}>
             <Button id="own-pick" small disabled={busy || over || !length || firsts.some((first) => same(own, first))} onClick={() => pick("own-pick", own.trim().replace(/\s+/g, " "))}>
@@ -181,7 +181,7 @@ export function RewriteCard({ sf, canEdit, busy, run }: Pick<StepProps, "sf" | "
               {picked ? "이 첫마디로 다시 쓰기" : "대본만 다시 쓰기"}
             </Button>
             <Button small disabled={busy} onClick={() => setPicked(null)}>
-              그만두기
+              닫기
             </Button>
           </div>
         </div>
@@ -210,7 +210,7 @@ export function RewriteCard({ sf, canEdit, busy, run }: Pick<StepProps, "sf" | "
               {switchLabel}
             </Button>
             <Button small disabled={busy} onClick={() => setSwitching(false)}>
-              그만두기
+              닫기
             </Button>
           </div>
         </div>

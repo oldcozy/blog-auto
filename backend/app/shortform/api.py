@@ -176,7 +176,7 @@ class ShortformOut(BaseModel):
     id: int
     status: str
     status_label: str
-    next_action: str  # 사람 차례면 "주제 고르기"·"대본 확인"·"목소리 고르기"·"영상 확인", 아니면 빈 값
+    next_action: str  # 사람 차례면 "주제 고르기"·"대본 확인"·"그림·목소리 고르기"·"영상 확인", 아니면 빈 값
     working: bool  # 워커 차례(대기·하는 중)
     queue_ahead: int | None = None  # 줄에 서 있을 때 앞에 있는 편 수(하는 중 포함, 이슈 #154)
     error: str
@@ -252,7 +252,7 @@ def _asset_out(sf: models.Shortform, asset: models.ShortformAsset) -> AssetOut:
     meta = assets.meta_of(sf, asset.id)
     prompt = "" if asset.kind == models.SF_ASSET_DOLL else asset.prompt  # 인형 장면의 설명(JSON 수천 자)은 화면이 쓰지 않는다
     return AssetOut(
-        id=asset.id, scene_no=asset.scene_no, kind=asset.kind, status=asset.status, error=asset.error,
+        id=asset.id, scene_no=asset.scene_no, kind=asset.kind, status=asset.status, error=doll.plain(asset.error) if asset.kind == models.SF_ASSET_DOLL else asset.error,
         provider=asset.provider, model=asset.model, prompt=prompt, has_file=bool(asset.path), seconds=asset.seconds,
         cost_usd=asset.cost_usd, ai_generated=asset.ai_generated, width=int(meta.get("width") or 0),
         height=int(meta.get("height") or 0), quality_warnings=list(meta.get("warnings") or []), created_at=asset.created_at,
@@ -268,7 +268,7 @@ def shortform_out(sf: models.Shortform, user: models.User, muse_voice: dict | No
     blockers = review.script_blockers(sf) if sf.status == models.SF_SCRIPT_REVIEW else []
     return ShortformOut(
         id=sf.id, status=sf.status, status_label=label, next_action=states.NEXT_ACTION.get(sf.status, ""),
-        working=sf.status in states.QUEUED or sf.status in states.WORKING, queue_ahead=queue_ahead, error=sf.error, seed=sf.seed,
+        working=sf.status in states.QUEUED or sf.status in states.WORKING, queue_ahead=queue_ahead, error=doll.plain(sf.error), seed=sf.seed,
         candidates=list(sf.candidates or []), topic=sf.topic, title=sf.title, angle=sf.angle,
         target_seconds=sf.target_seconds, research=dict(sf.research or {}), scenes=refit.with_stale(accent.with_accents(sf.scenes)), accents=accent.palette_out(),
         options=_shown_options(sf), assets=[_asset_out(sf, a) for a in sf.assets],
@@ -1018,7 +1018,7 @@ def change_motion(shortform_id: int, data: MotionRequest, session: Session = Dep
 def _again_from_review(session: Session, sf: models.Shortform) -> None:
     """영상 확인에서 목소리·자막은 그대로 두고 장면 영상만 다시 만들기 전에: 지금 모습을 남기고 AI가 하려던 고치기는 끝낸다."""
     if narration.only_in_video(session, sf):
-        raise HTTPException(409, "받은 목소리가 이 영상에만 들어 있어요. 영상 탭의 [그림·목소리 고치러 가기]로 가서 [여기로 돌아가서 고치기]를 누르고 영상을 한 번 다시 만든 뒤 해 주세요")
+        raise HTTPException(409, "받은 목소리가 이 영상에만 들어 있어요. 영상 탭의 [그림 고치기]로 가서 [여기로 돌아가서 고치기]를 누르고 영상을 한 번 다시 만든 뒤 해 주세요")
     undo.keep(sf)
     self_fix.settle(sf)
 

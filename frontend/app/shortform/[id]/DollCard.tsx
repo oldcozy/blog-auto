@@ -7,8 +7,9 @@ import { shortformApi, type Shortform } from "@/lib/api";
 import { DraftKept, DraftNotice, useDraft, usePanelFocus } from "@/lib/draft";
 
 import css from "../shortform.module.css";
-import { isDoll, ownPicture, plainText, secondsLabel } from "../shortformText";
+import { isDoll, ownPicture, plainText, secondsLabel, waitingToldAbove } from "../shortformText";
 import { aiImageApi } from "./aiImages";
+import { DraftClear } from "./DraftClear";
 import type { StepProps } from "./common";
 import { wayToVisual } from "./ways";
 
@@ -51,19 +52,17 @@ export function RemakeScene({ sf, n, busy, run }: { sf: Shortform; n: number } &
         등장인물의 생김새(색·옷)는 편 전체에서 같아서 여기서는 바뀌지 않아요. {wayToVisual(sf)}[{REMAKE_ALL}]에서 바꿀 수 있어요.
       </p>
       <div className="actions">
-        <Button kind="primary" small disabled={busy} onClick={send}>
+        <Button small disabled={busy} onClick={send}>
           다시 짜기
         </Button>
         <Button
           small
           disabled={busy}
-          onClick={() => {
-            setOpen(false);
-            wish.clear();
-          }}
+          onClick={() => setOpen(false)}
         >
-          그만두기
+          닫기
         </Button>
+        <DraftClear fields={[[wish, ""]]} inputId={id} disabled={busy} />
       </div>
     </div>
   );
@@ -99,28 +98,26 @@ export function RemakeAll({ sf, what, count, disabled, run }: { sf: Shortform; w
       <input id="wish-all" type="text" disabled={disabled} {...wish.input} />
       <DraftNotice draft={wish} />
       <div className="actions">
-        <Button kind="primary" small disabled={disabled} onClick={send}>
+        <Button small disabled={disabled} onClick={send}>
           {count}장면 다시 짜기
         </Button>
         <Button
           small
           disabled={disabled}
-          onClick={() => {
-            setOpen(false);
-            wish.clear();
-          }}
+          onClick={() => setOpen(false)}
         >
-          그만두기
+          닫기
         </Button>
+        <DraftClear fields={[[wish, ""]]} inputId="wish-all" disabled={disabled} />
       </div>
     </div>
   );
 }
 
-/** 노트북 프로그램이 꺼졌거나 예전 것이라 기다리는 까닭(서버 doll.agent_note). */
+/** 노트북 프로그램이 꺼졌거나 예전 것이라 기다리는 까닭(서버 doll.agent_note). 맨 위 진행 칸이 이미 말하면 또 말하지 않는다(#205). */
 export function DollWaiting({ sf }: { sf: Shortform }) {
   const waiting = sf.motion?.doll?.waiting;
-  if (!waiting) return null;
+  if (!waiting || waitingToldAbove(sf)) return null;
   return (
     <p className="notice warn" role="status">
       {waiting}
@@ -151,7 +148,7 @@ export function Looked({ line, more }: { line: string; more?: string[] }) {
   );
 }
 
-/** 화질마다 걸린 시간 한 줄(서버 노트북의 빠르기를 보려고 남긴다). */
+/** 화질마다, 장면마다 걸린 시간(서버 노트북의 빠르기를 보려고 남긴다). 만드는 데는 필요 없는 말이라 접어 둔다(#205). */
 function Times({ sf }: { sf: Shortform }) {
   const times = sf.motion?.doll?.times;
   const rows = [
@@ -159,16 +156,23 @@ function Times({ sf }: { sf: Shortform }) {
     ["고화질", times?.high],
   ] as const;
   const shown = rows.filter(([, t]) => t);
-  if (!shown.length) return null;
+  const each = sf.motion?.scenes.filter((scene) => scene.more) ?? [];
+  if (!shown.length && !each.length) return null;
   return (
-    <div className="muted small" role="group" aria-label="그리는 데 걸린 시간">
+    <details className="fold">
+      <summary>자세히: 그리는 데 걸린 시간</summary>
       {shown.map(([label, t]) => (
-        <p key={label} style={{ margin: 0 }}>
+        <p key={label} className="muted small" style={{ margin: 0 }}>
           {label} {t!.scenes}장면 {secondsLabel(Math.round(t!.total))} · 준비 {secondsLabel(Math.round(t!.prepare))} · 그리기 {secondsLabel(Math.round(t!.draw))} · 한 장 평균{" "}
           {t!.frame.toFixed(2)}초
         </p>
       ))}
-    </div>
+      {each.map((scene) => (
+        <p key={scene.n} className="muted small" style={{ margin: 0 }}>
+          장면 {scene.n} {scene.more}
+        </p>
+      ))}
+    </details>
   );
 }
 
@@ -179,6 +183,8 @@ export function DollCard({ sf, canEdit, busy, run }: StepProps) {
   const editable = canEdit && sf.status === "final_review";
   const texts = new Map(sf.scenes.map((s) => [s.n, plainText(s.text).replace(/\n/g, " ")]));
   const looked = new Map(sf.visuals.map((v) => [v.n, v]));
+  // 같은 까닭은 한 번만(#205): 맨 위 안내나 앞 장면이 말했으면 "못 그림"만
+  const told = (n: number, note: string) => sf.error.includes(note) || info.scenes.find((s) => s.state === "failed" && s.note === note)!.n !== n;
   return (
     <section className="card" aria-labelledby="doll-heading">
       <h2 id="doll-heading">인형 장면</h2>
@@ -193,7 +199,7 @@ export function DollCard({ sf, canEdit, busy, run }: StepProps) {
             </p>
             <p className={scene.state === "failed" ? "warn-text small" : "muted small"}>
               {scene.label}
-              {scene.note && <span className={css.motionNote}>{scene.note}</span>}
+              {scene.note && !(scene.state === "failed" && told(scene.n, scene.note)) && <span className={css.motionNote}>{scene.note}</span>}
             </p>
             {scene.state === "done" && looked.get(scene.n)?.looked && <Looked line={looked.get(scene.n)!.looked!} more={looked.get(scene.n)!.looked_more} />}
             {editable && !ownPicture(sf, scene.n) && (

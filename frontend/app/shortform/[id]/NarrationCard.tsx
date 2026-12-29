@@ -10,7 +10,7 @@ import { MUSE_NOTE_MAX, MUSE_OPEN_POLL_MS, SHORTFORM_MUSE_VOICES, shortformVoice
 import { DraftNotice, useDraft } from "@/lib/draft";
 import { usePolling } from "@/lib/poll";
 
-import { secondsLabel } from "../shortformText";
+import { secondsLabel, voiceWhy } from "../shortformText";
 import type { StepProps } from "./common";
 
 const CHECK_POLL_MS = 5_000;
@@ -48,6 +48,9 @@ function progressText(info: ShortformNarration): string {
       return info.note;
   }
 }
+
+/** 맡겨야 다음으로 갈 수 있는가(처음, 대본을 고쳐 낡음, 사람 확인, 취소). 이때는 [뮤즈에게 맡기기]가 이 화면의 파란 버튼이다(#205). */
+export const voiceNeeded = (info: ShortformNarration | null | undefined): boolean => Boolean(info && !info.reuse && !info.busy);
 
 /** 맡기기 전에 보이는 어림 길이(대본 승인 체크칸과 이 카드). */
 export function readingEstimate(info: ShortformNarration): string {
@@ -112,8 +115,7 @@ export function MuseNarration({ sf, canEdit, busy, run, onError, accept }: StepP
         ? "받아 둔 목소리가 있어요. 맨 위의 [여기로 돌아가서 고치기]를 누르면 그대로 넣어요."
         : "";
   const settled = info.reuse === "in_use" && (info.state === "stale" || info.state === "cancelled"); // 꽂힌 목소리와 상관없는 지난 요청
-  // 맡겨야 다음으로 갈 수 있으면(처음, 대본을 고쳐 낡음, 사람 확인, 취소) 접어 두지 않는다(#198)
-  const needed = !info.reuse && !info.busy;
+  const needed = voiceNeeded(info); // 그러면 접어 두지 않는다(#198)
   const canSend = !info.can_entrust && (!info.busy || info.status === "waiting");
   const send = async () => {
     if (await run(() => shortformApi.narration.entrust(sf, voice, note.text.trim()))) {
@@ -193,6 +195,7 @@ export function MuseNarration({ sf, canEdit, busy, run, onError, accept }: StepP
             ))}
           </select>
           <p className="hint" style={{ margin: "4px 0 0" }}>
+            {voiceWhy(info, voice)}
             {readingEstimate(info)} {narrationCostNote(info, voice)}
           </p>
           <label htmlFor="narration-note">

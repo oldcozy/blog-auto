@@ -157,7 +157,7 @@ export function UndoBar({ sf, canEdit, busy, run }: Pick<StepProps, "sf" | "canE
       </p>
       <div className="actions">
         {unchanged ? (
-          <Button small grow={false} disabled={busy} onClick={cancel}>
+          <Button small disabled={busy} onClick={cancel}>
             돌아가기 취소
           </Button>
         ) : (

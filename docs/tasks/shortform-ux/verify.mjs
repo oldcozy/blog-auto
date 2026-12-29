@@ -22,9 +22,9 @@ await step("entrust-in-video", async () => {
 await step("card-overflow", async () => {
   const w = rows.find((r) => r.status === "final_review" && r.mood !== "absurd") ?? rows[0];
   await act(w.id, "back", { to: "voice" }); await go(w.id);
-  await phone.getByRole("button", { name: "글자 카드", exact: true }).first().click(); await phone.waitForTimeout(200);
+  await a.press("글자 카드"); await phone.waitForTimeout(200);
   console.log("글자 카드 칸", JSON.stringify(await phone.evaluate(() => { const i = document.querySelector("[id^=card-main-]").getBoundingClientRect(); const b = document.querySelector("[id^=card-main-]").closest(".confirm").getBoundingClientRect(); return { 칸오른쪽: i.right, 상자오른쪽: b.right, 화면: innerWidth, 높이: i.height }; })));
 });
-await step("menu", async () => { await phone.goto("/shortform"); await phone.locator("summary.iconSummary").first().click(); await phone.waitForTimeout(200); await shot("x02-list-menu", { pc: false });
-  console.log("메뉴", JSON.stringify(await phone.evaluate(() => { const s = document.querySelector("summary.iconSummary").getBoundingClientRect(); return [s.width, s.height]; }))); });
+await step("menu", async () => { await phone.goto("/shortform"); await phone.locator('[aria-label$=" 메뉴"]').first().click(); await phone.waitForTimeout(200); await shot("x02-list-menu", { pc: false });
+  console.log("메뉴", JSON.stringify(await phone.evaluate(() => { const s = document.querySelector('[aria-label$=" 메뉴"]').getBoundingClientRect(); return [s.width, s.height]; }))); });
 await a.close();
