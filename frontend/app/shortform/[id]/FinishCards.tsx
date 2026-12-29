@@ -11,6 +11,7 @@ import { isDoll, ownPicture, plainText, secondsLabel } from "../shortformText";
 import { aiImageApi } from "./aiImages";
 import type { StepProps } from "./common";
 import { RemakeScene } from "./DollCard";
+import { jumpTo } from "./StepAction";
 
 /** 고르는 단추 한 줄(누르면 바로 바뀌지 않고 고르기만). */
 function Choices({ label, items, value, disabled, onPick }: {
@@ -209,8 +210,15 @@ export function FinalCheckCard({ sf, canEdit, busy, run, usage, go }: StepProps)
                         }}
                       />
                     ) : (
-                      <Button small grow={false} disabled={busy} onClick={() => go("visual")}>
-                        그림·목소리 탭에서 바꾸기
+                      <Button
+                        small
+                        grow={false}
+                        disabled={busy}
+                        onClick={async () => {
+                          if (await run(() => shortformApi.back(sf, "voice"))) window.setTimeout(() => jumpTo(`visual-row-${item.n}`), 0);
+                        }}
+                      >
+                        그림 고치기
                       </Button>
                     )}
                   </div>

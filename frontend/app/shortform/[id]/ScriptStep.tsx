@@ -19,16 +19,17 @@ import { SHORTFORM_MUSE_VOICES } from "@/lib/api/muse";
 import { DraftKept, DraftNotice, StrayDrafts, focusOpener, useDraft, usePanelFocus } from "@/lib/draft";
 
 import css from "../shortform.module.css";
-import { COLOR_LABEL, VERDICT_LABEL, colorBadge, colorCounts, plainText, secondsLabel, shotLabel, visibleLength, voiceWhy } from "../shortformText";
+import { COLOR_LABEL, VERDICT_LABEL, colorBadge, colorCounts, plainText, secondsLabel, shotLabel, towardParticle, visibleLength, voiceWhy } from "../shortformText";
 import { DraftClear } from "./DraftClear";
 import { AccentPicker } from "./AccentPicker";
 import type { StepProps } from "./common";
 import { DollWaiting } from "./DollCard";
 import { LoginHint } from "./LoginHint";
-import { LookCard } from "./LookCard";
+import { LookCard, lookLabel } from "./LookCard";
 import { ContinueCard, ContinuesLine } from "./ContinueCard";
 import { RewriteCard } from "./RewriteCard";
-import { ChangeLines } from "./StepBack";
+import { StepAction, jumpTo, type Blocked } from "./StepAction";
+import { ChangeFold, ChangeLines } from "./StepBack";
 import { narrationCostNote, readingEstimate } from "./NarrationCard";
 import { reasonText } from "./ways";
 
@@ -104,6 +105,14 @@ function ConfirmBox({ field, checked, url, disabled, onChange }: { field: string
   );
 }
 
+/** 이 사실이 대본 승인을 막는가(서버 review.script_blockers와 같은 조건). 막는 칸에는 data-todo를 달아 "확인할 곳으로 가기"가 찾아간다. */
+const claimStops = (c: ShortformClaim) =>
+  c.color === "red" ? c.used !== false || c.model?.verdict === "mismatch" : c.used !== false && (c.color === "yellow" ? !c.confirmed : c.color !== "green");
+const issueStops = (i: ShortformScriptIssue) => i.color === "red" || (i.color === "yellow" && !i.confirmed);
+
+/** 띠에 한 줄로 넣을 까닭: 첫 문장만, 긴 괄호 설명은 뺀다. */
+const shortReason = (text: string) => `${text.split(". ")[0].replace(/\([^)]{4,}\)/g, "")}.`;
+
 function FactCard({ sf, claim, sources, editable, busy, onConfirm, onRemove }: {
   sf: Shortform;
   claim: ShortformClaim;
@@ -119,7 +128,7 @@ function FactCard({ sf, claim, sources, editable, busy, onConfirm, onRemove }: {
     : (claim.source_ids ?? []).map((id) => ({ source_id: id, quote: undefined, found: undefined }));
   const value = [claim.value, claim.unit].filter((x) => x !== undefined && x !== null && x !== "").join(" ");
   return (
-    <div className={`${css.fact} ${color ? css[color] : ""}`}>
+    <div className={`${css.fact} ${color ? css[color] : ""}`} tabIndex={-1} data-todo={claimStops(claim) || undefined}>
       <div className={css.factHead}>
         <span className={`badge ${colorBadge(color)}`}>{color ? COLOR_LABEL[color] : "확인 전"}</span>
         <span className="muted small">
@@ -180,7 +189,7 @@ function IssueCard({ sf, issue, editable, busy, onConfirm }: {
 }) {
   const color = issue.color || "";
   return (
-    <div className={`${css.fact} ${color ? css[color] : ""}`}>
+    <div className={`${css.fact} ${color ? css[color] : ""}`} tabIndex={-1} data-todo={issueStops(issue) || undefined}>
       <div className={css.factHead}>
         <span className={`badge ${colorBadge(color)}`}>{color ? COLOR_LABEL[color] : "확인"}</span>
         <span className="muted small">대본에서 확인할 곳</span>
@@ -347,8 +356,8 @@ function AbsurdHead({ sf, total }: { sf: Shortform; total: number }) {
   );
 }
 
-/** 대본·사실(설계 6-4, 대본 승인): 왼쪽 장면 문장, 오른쪽 사실 카드. */
-export function ScriptStep({ sf, canEdit, busy, run, onError }: StepProps) {
+/** 대본·사실(설계 6-4): 지금 할 일([대본 승인], #208) → 대본(왼쪽 장면 문장, 오른쪽 사실 카드) → 그림 느낌 → 첫마디·다시 쓰기(접음). */
+export function ScriptStep({ sf, canEdit, busy, run, onError, dock }: StepProps) {
   const absurd = sf.script_mood === "absurd";
   const claims = (sf.research.claims ?? []).filter(Boolean);
   const issues = (sf.research.script_issues ?? []).filter(Boolean);
@@ -411,9 +420,91 @@ export function ScriptStep({ sf, canEdit, busy, run, onError }: StepProps) {
     </label>
   );
 
+  // 막는 까닭이 있는 곳: 사실·대본에서 확인할 곳이면 그 칸, 병맛 대본의 실제 이름·베낀 말이면 그 장면이나 제목
+  const wayOut = (): Blocked["way"] => {
+    if (claims.some(claimStops) || issues.some(issueStops)) {
+      return { label: "확인할 곳으로 가기", go: () => jumpTo(document.querySelector<HTMLElement>("[data-todo]")) };
+    }
+    for (const reason of sf.script_blockers) {
+      const words = (/“([^”]+)”/.exec(reason)?.[1] ?? "").split(/, |·/).filter(Boolean);
+      const at = sf.scenes.find((scene) => words.some((word) => plainText(scene.text).includes(word)));
+      if (at) return { label: `장면 ${at.n}${towardParticle(at.n)} 가기`, go: () => jumpTo(`scene-row-${at.n}`) };
+      if (!sf.script_topic && words.some((word) => sf.title.includes(word))) return { label: "제목 고치러 가기", go: () => jumpTo("title-open") };
+    }
+    return undefined;
+  };
+  const blocked: Blocked | undefined = sf.script_blockers.length
+    ? {
+        why: sf.script_blockers.map((reason) => (
+          <span key={reason}>
+            {reason}
+            <LoginHint text={reason} />
+          </span>
+        )),
+        short: `${shortReason(sf.script_blockers[0])}${sf.script_blockers.length > 1 ? ` (까닭 ${sf.script_blockers.length}가지)` : ""}`,
+        way: wayOut(),
+      }
+    : undefined;
+
   return (
     <>
-      <RewriteCard sf={sf} canEdit={canEdit} busy={busy} run={run} />
+      {sf.rewriting && <RewriteCard sf={sf} canEdit={canEdit} busy={busy} run={run} />}
+      {confirmable && (
+        <StepAction
+          busy={busy}
+          dock={dock}
+          todo="대본 읽고 승인하기"
+          starts={
+            blocked
+              ? "확인할 곳을 보고 나면 승인할 수 있어요."
+              : `대본을 읽고 고칠 문장이 있으면 먼저 고쳐 주세요. 승인하면: ${sf.approve_line || "그림을 만들기 시작해요."} 올린 영상 조각·그림·글자 카드만 쓰면 돈이 들지 않아요.`
+          }
+          blocked={blocked}
+          button={{
+            label: "대본 승인",
+            press: () => run(() => shortformApi.approveScript(sf, voiceCheck ? withVoice : undefined)),
+            // 띠는 문장을 고치는 중에도 보인다: 저장하지 않은 글을 두고 승인하지 않게 한 번 묻는다
+            confirm:
+              editingScene !== null
+                ? { what: `장면 ${editingScene}의 문장을 고치는 중이에요. 저장하지 않은 글은 대본에 들어가지 않아요.`, label: "저장하지 않고 승인" }
+                : undefined,
+          }}
+        >
+          <p className="hint">
+            그림 느낌: {lookLabel(sf.picture_look.look)}{" "}
+            <button type="button" className={`link-btn ${css.stepWay}`} onClick={() => jumpTo("look-heading")}>
+              바꾸기
+            </button>
+          </p>
+          {haveVoice && (
+            <p className="notice" role="status">
+              이미 받은 목소리를 그대로 써요. 읽는 말을 고치면 새로 받아야 해요.
+            </p>
+          )}
+          {coming && (
+            <p className="notice" role="status">
+              뮤즈에게 맡긴 목소리를 그대로 기다려요. 다시 맡기지 않아요.
+            </p>
+          )}
+          {voiceCheck && (haveVoice ? (
+            <details style={{ marginTop: 12 }}>
+              <summary>목소리를 새로 받고 싶을 때</summary>
+              {voiceCheck}
+            </details>
+          ) : (
+            voiceCheck
+          ))}
+          {!sf.undo?.unchanged && <DollWaiting sf={sf} />}
+          {!absurd && (
+            <div className="actions" style={{ marginTop: 12 }}>
+              <Button small grow={false} disabled={busy} onClick={() => run(() => shortformApi.recheck(sf))}>
+                다시 확인
+              </Button>
+            </div>
+          )}
+          {sf.undo && <ChangeFold sf={sf} step="script" />}
+        </StepAction>
+      )}
       <section className="card" aria-labelledby="script-heading">
         <h2 id="script-heading">{absurd ? "대본" : "대본 · 사실 확인"}</h2>
         {absurd ? (
@@ -488,7 +579,7 @@ export function ScriptStep({ sf, canEdit, busy, run, onError }: StepProps) {
             const facts = (scene.claim_ids ?? []).map((id) => byId.get(id)).filter((c): c is ShortformClaim => Boolean(c));
             const sceneIssues = issues.filter((i) => i.scene === scene.n);
             return (
-              <li key={scene.n} id={`scene-row-${scene.n}`} className={absurd ? `${css.sceneRow} ${css.sceneSolo}` : css.sceneRow}>
+              <li key={scene.n} id={`scene-row-${scene.n}`} tabIndex={-1} className={absurd ? `${css.sceneRow} ${css.sceneSolo}` : css.sceneRow}>
                 <div>
                   <div className={css.sceneHead}>
                     <strong>장면 {scene.n}</strong>
@@ -564,67 +655,7 @@ export function ScriptStep({ sf, canEdit, busy, run, onError }: StepProps) {
 
       {reviewing && canEdit && <LookCard sf={sf} editable busy={busy} run={run} />}
 
-      {reviewing && canEdit && (
-        <section className="card" aria-labelledby="approve-script-heading">
-          <h2 id="approve-script-heading">대본 승인</h2>
-          {sf.script_blockers.length > 0 ? (
-            <div className="notice warn" role="note">
-              <p style={{ margin: "0 0 4px", fontWeight: 800 }}>아직 승인할 수 없어요</p>
-              <ul style={{ margin: 0, paddingLeft: 18 }}>
-                {sf.script_blockers.map((reason) => (
-                  <li key={reason}>
-                    {reason}
-                    <LoginHint text={reason} />
-                  </li>
-                ))}
-              </ul>
-            </div>
-          ) : (
-            <p className="card-sub">대본이 괜찮으면 승인해 주세요. 올린 영상 조각·그림·글자 카드만 쓰면 돈이 들지 않아요.</p>
-          )}
-          {!absurd && (
-            <div className="actions">
-              <Button disabled={busy} onClick={() => run(() => shortformApi.recheck(sf))}>
-                다시 확인
-              </Button>
-            </div>
-          )}
-          {haveVoice && (
-            <p className="notice" role="status">
-              이미 받은 목소리를 그대로 써요. 읽는 말을 고치면 새로 받아야 해요.
-            </p>
-          )}
-          {coming && (
-            <p className="notice" role="status">
-              뮤즈에게 맡긴 목소리를 그대로 기다려요. 다시 맡기지 않아요.
-            </p>
-          )}
-          {voiceCheck && (haveVoice ? (
-            <details style={{ marginTop: 12 }}>
-              <summary>목소리를 새로 받고 싶을 때</summary>
-              {voiceCheck}
-            </details>
-          ) : (
-            voiceCheck
-          ))}
-          {sf.approve_line && (
-            <p style={{ margin: "12px 0 0" }} id="approve-line">
-              {sf.approve_line}
-            </p>
-          )}
-          {!sf.undo?.unchanged && <DollWaiting sf={sf} />}
-          <div className="actions" style={{ marginTop: 8 }}>
-            <Button
-              kind="primary"
-              aria-describedby={sf.approve_line ? "approve-line" : undefined}
-              disabled={busy || sf.script_blockers.length > 0}
-              onClick={() => run(() => shortformApi.approveScript(sf, voiceCheck ? withVoice : undefined))}
-            >
-              대본 승인
-            </Button>
-          </div>
-        </section>
-      )}
+      {!sf.rewriting && <RewriteCard sf={sf} canEdit={canEdit} busy={busy} run={run} />}
       {!sf.final_approved_at && <ContinueCard sf={sf} canEdit={canEdit} busy={busy} onError={onError} />}
     </>
   );

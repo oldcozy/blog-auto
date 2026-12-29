@@ -378,7 +378,7 @@
   display: block;
   width: 100%;
   max-width: 360px;
-  max-height: 70vh;
+  max-height: min(70vh, calc(100dvh - 180px)); /* 위 막대와 아래 띠 사이에 재생 막대까지 다 보이게(#208) */
   aspect-ratio: 9 / 16;
   margin: 0 auto 12px;
   border-radius: var(--radius-sm);
@@ -525,4 +525,53 @@
 
 .change .changeKeep {
   font-weight: 400;
+}
+
+/* 주 버튼 띠(#208, StepAction.tsx): 모양은 공용 .dock 그대로, 안을 세로로 쌓는 것만 */
+.stepDockInner {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 6px;
+}
+
+/* 초점을 받은 칸과 데려간 자리가 띠 뒤에 숨지 않게 */
+:global(html):has(.stepDock) {
+  scroll-padding-bottom: 140px;
+}
+
+/* 휴대폰 자판으로 적는 동안에는 화면에 붙이지 않는다(제자리인 맨 아래에 있다) */
+.stepDockAway.stepDockAway {
+  position: static;
+}
+
+.stepReady {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+}
+
+.stepReady:empty {
+  display: none;
+}
+
+.stepWhy {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.stepWay {
+  padding: 10px 4px;
+  margin: -10px 0;
+  font-size: 14px;
+}
+
+/* 띠에서 열린 확인 상자: 글이 길거나 화면이 낮으면 상자 안에서 넘겨 본다 */
+.stepAsk {
+  margin-top: 0;
+  max-height: calc(100dvh - 140px);
+  overflow-y: auto;
 }

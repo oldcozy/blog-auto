@@ -49,7 +49,7 @@ function progressText(info: ShortformNarration): string {
   }
 }
 
-/** 맡겨야 다음으로 갈 수 있는가(처음, 대본을 고쳐 낡음, 사람 확인, 취소). 이때는 [뮤즈에게 맡기기]가 이 화면의 파란 버튼이다(#205). */
+/** 맡겨야 다음으로 갈 수 있는가(처음, 대본을 고쳐 낡음, 사람 확인, 취소). 이때는 칸을 펴 둔다. */
 export const voiceNeeded = (info: ShortformNarration | null | undefined): boolean => Boolean(info && !info.reuse && !info.busy);
 
 /** 맡기기 전에 보이는 어림 길이(대본 승인 체크칸과 이 카드). */
@@ -204,7 +204,7 @@ export function MuseNarration({ sf, canEdit, busy, run, onError, accept }: StepP
           <textarea id="narration-note" rows={2} disabled={busy} {...note.input} />
           <DraftNotice draft={note} />
           <div className="actions" style={{ marginTop: 8 }}>
-            <Button kind={needed ? "primary" : "secondary"} disabled={busy} onClick={send}>
+            <Button disabled={busy} onClick={send}>
               뮤즈에게 맡기기
             </Button>
           </div>

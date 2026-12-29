@@ -1018,7 +1018,7 @@ def change_motion(shortform_id: int, data: MotionRequest, session: Session = Dep
 def _again_from_review(session: Session, sf: models.Shortform) -> None:
     """영상 확인에서 목소리·자막은 그대로 두고 장면 영상만 다시 만들기 전에: 지금 모습을 남기고 AI가 하려던 고치기는 끝낸다."""
     if narration.only_in_video(session, sf):
-        raise HTTPException(409, "받은 목소리가 이 영상에만 들어 있어요. 영상 탭의 [그림 고치기]로 가서 [여기로 돌아가서 고치기]를 누르고 영상을 한 번 다시 만든 뒤 해 주세요")
+        raise HTTPException(409, "받은 목소리가 이 영상에만 들어 있어요. 영상 탭의 [그림 고치기]를 누르고 영상을 한 번 다시 만든 뒤 해 주세요")
     undo.keep(sf)
     self_fix.settle(sf)
 

@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { ConfirmButton } from "@/components/ui/ConfirmButton";
 import { SHORTFORM_LIMITS, shortformApi, type Shortform } from "@/lib/api";
-import { DraftNotice, useDraft, usePanelFocus } from "@/lib/draft";
+import { DraftKept, DraftNotice, useDraft, usePanelFocus } from "@/lib/draft";
 
 import { moodLabel } from "../MoodPicker";
 import css from "../shortform.module.css";
@@ -29,6 +29,7 @@ const RESEARCH_STAGES: Shortform["status"][] = [...STAGES, "approved"];
  * 첫마디로, 그냥 누르면 새 후보부터. 어느 쪽이든 누르면 무엇이 바뀌는지 먼저 보여 주고 한 번 더 눌러야 시작한다.
  * [다시 조사하고 대본 쓰기]는 조사부터 한 번에 하고, "꼭 넣을 이야기"는 두 단추에 같이 들어간다(#159).
  * 바꾸기 전 대본은 하나 남아 [이전 대본으로 되돌리기]로 맞바꿀 수 있고, 올린 그림·목소리가 든 더 예전 대본은 사람이 지울 때까지 남는다(#145).
+ * 대본을 다 읽은 뒤에 고르는 것이라 대본 아래에 접어 둔다(#208). 접어도 적던 글은 남고 남아 있다고 보인다. 쓰는 중이면 접지 않는다.
  * 병맛 편(#180)에는 조사도 첫마디 고르기도 없어 [대본 다시 쓰기]만 있고, 어느 쪽이든 다른 분위기로 바꿔 쓸 수 있다.
  */
 export function RewriteCard({ sf, canEdit, busy, run }: Pick<StepProps, "sf" | "canEdit" | "busy" | "run">) {
@@ -83,8 +84,11 @@ export function RewriteCard({ sf, canEdit, busy, run }: Pick<StepProps, "sf" | "
   const over = length > SHORTFORM_LIMITS.textMax;
 
   return (
-    <section className="card" aria-labelledby="rewrite-heading">
-      <h2 id="rewrite-heading">{hooks.length ? "첫마디" : "대본 다시 쓰기"}</h2>
+    <details className="card">
+      <summary>
+        <span>더보기: {[hooks.length ? "첫마디" : "", researchable && !absurd ? "다시 조사" : "", "대본 다시 쓰기"].filter(Boolean).join("·")}</span>
+        {editable && (ownDraft.unsaved || ownDraft.dropped) ? <DraftKept draft={ownDraft} /> : researchable && <DraftKept draft={wish} />}
+      </summary>
       <p className="card-sub">
         {absurd
           ? "이야기를 처음부터 새로 지어요. 조사는 하지 않아요."
@@ -292,6 +296,6 @@ export function RewriteCard({ sf, canEdit, busy, run }: Pick<StepProps, "sf" | "
           </ul>
         </details>
       )}
-    </section>
+    </details>
   );
 }

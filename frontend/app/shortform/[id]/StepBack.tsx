@@ -65,6 +65,21 @@ const WAYS: Record<PastStep, [ShortformChange, string][]> = {
   ],
 };
 
+/** 무엇을 바꾸면 무엇이 다시 만들어지는지: 지난 단계 안내와 돌아온 뒤의 "지금 할 일" 칸에 접어 둔다(#208). */
+export function ChangeFold({ sf, step }: { sf: Shortform; step: PastStep }) {
+  if (!sf.changes) return null;
+  return (
+    <details className="fold">
+      <summary>무엇을 바꾸면 무엇이 다시 만들어지나요?</summary>
+      <div className={css.changes}>
+        {WAYS[step].filter(([change]) => change !== "research" || sf.script_mood !== "absurd").map(([change, title]) => (
+          <ChangeLines key={change} sf={sf} change={change} title={title} />
+        ))}
+      </div>
+    </details>
+  );
+}
+
 /** 하는 중일 때 무엇을 기다리면 고칠 수 있는지. */
 function waitLine(sf: Shortform): string {
   if (sf.rewriting || stageOf(sf) === "script") return "새 대본이 다 나오면 고칠 수 있어요. 몇 분 걸려요.";
@@ -73,8 +88,8 @@ function waitLine(sf: Shortform): string {
 }
 
 /**
- * 지난 단계를 볼 때 맨 위 안내(이슈 #145): 보기는 언제나 되고, 고치려면 [여기로 돌아가서 고치기]. 누르기 전에 무엇이 다시 만들어지고
- * 무엇이 그대로인지 보여 준다. 돌아가는 것만으로는 아무것도 지워지지 않으므로 확인을 또 묻지 않는다(하는 중이면 그 일을 버리니 묻는다).
+ * 지난 단계를 볼 때 맨 위 안내(이슈 #145): 보기는 언제나 되고, 고치려면 [여기로 돌아가서 고치기]. 무엇이 다시 만들어지고 무엇이
+ * 그대로인지는 접어 둔다(#208). 영상 확인의 [그림 고치기]·[대본 고치기]는 여기를 거치지 않고 바로 돌아간다. 돌아가는 것만으로는 아무것도 지워지지 않으므로 확인을 또 묻지 않는다(하는 중이면 그 일을 버리니 묻는다).
  */
 export function StepBack({ sf, step, canEdit, busy, run }: Pick<StepProps, "sf" | "canEdit" | "busy" | "run"> & { step: Step }) {
   if (step !== "topic" && step !== "script" && step !== "visual") return null;
@@ -83,7 +98,7 @@ export function StepBack({ sf, step, canEdit, busy, run }: Pick<StepProps, "sf" 
     return (
       <p className="notice" role="note">
         최종 승인한 편이라 보기만 할 수 있어요.
-        {step === "script" && ` 대본이 마음에 안 들면 아래 [${sf.script_mood === "absurd" ? "대본 다시 쓰기" : "다시 조사하고 대본 쓰기"}]로 새로 쓸 수 있어요.`}
+        {step === "script" && ` 대본이 마음에 안 들면 맨 아래 더보기의 [${sf.script_mood === "absurd" ? "대본 다시 쓰기" : "다시 조사하고 대본 쓰기"}]로 새로 쓸 수 있어요.`}
       </p>
     );
   }
@@ -94,11 +109,6 @@ export function StepBack({ sf, step, canEdit, busy, run }: Pick<StepProps, "sf" 
       <p className="card-sub">
         보기만 하면 아무것도 바뀌지 않아요. {sf.has_video ? "돌아가서 고쳐도 지금 영상은 새 영상이 다 만들어질 때까지 남아 있어요." : "돌아가서 고치면 바뀐 것만 다시 만들어요."}
       </p>
-      <div className={css.changes}>
-        {WAYS[step].filter(([change]) => change !== "research" || sf.script_mood !== "absurd").map(([change, title]) => (
-          <ChangeLines key={change} sf={sf} change={change} title={title} />
-        ))}
-      </div>
       {sf.working && (
         <p className="notice" role="status">
           {waitLine(sf)}
@@ -123,6 +133,7 @@ export function StepBack({ sf, step, canEdit, busy, run }: Pick<StepProps, "sf" 
           </Button>
         )}
       </div>
+      <ChangeFold sf={sf} step={step} />
     </section>
   );
 }
