@@ -19,7 +19,7 @@ import { SHORTFORM_MUSE_VOICES } from "@/lib/api/muse";
 import { DraftKept, DraftNotice, useDraft, usePanelFocus } from "@/lib/draft";
 
 import css from "../shortform.module.css";
-import { COLOR_LABEL, VERDICT_LABEL, approveLine, colorBadge, colorCounts, plainText, secondsLabel, shotLabel, visibleLength } from "../shortformText";
+import { COLOR_LABEL, VERDICT_LABEL, colorBadge, colorCounts, plainText, secondsLabel, shotLabel, visibleLength } from "../shortformText";
 import { AccentPicker } from "./AccentPicker";
 import type { StepProps } from "./common";
 import { DollWaiting } from "./DollCard";
@@ -596,16 +596,16 @@ export function ScriptStep({ sf, canEdit, busy, run, onError }: StepProps) {
           ) : (
             voiceCheck
           ))}
-          {approveLine(sf) && (
+          {sf.approve_line && (
             <p style={{ margin: "12px 0 0" }} id="approve-line">
-              {approveLine(sf)}
+              {sf.approve_line}
             </p>
           )}
           {!sf.undo?.unchanged && <DollWaiting sf={sf} />}
           <div className="actions" style={{ marginTop: 8 }}>
             <Button
               kind="primary"
-              aria-describedby={approveLine(sf) ? "approve-line" : undefined}
+              aria-describedby={sf.approve_line ? "approve-line" : undefined}
               disabled={busy || sf.script_blockers.length > 0}
               onClick={() => run(() => shortformApi.approveScript(sf, voiceCheck ? withVoice : undefined))}
             >

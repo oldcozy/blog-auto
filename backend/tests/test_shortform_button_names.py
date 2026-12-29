@@ -677,6 +677,9 @@ def test_every_name_the_server_says_is_in_the_table():
             if not any(left.file == path.name and text.startswith(left.text) for left in LEFT):
                 unknown.append(f"{path.name}: {text[:80]}")
             unknown += [f"{path.name}: 화면에 없는 이름 [{name}]" for name in NAME.findall(text) if name not in known]
+    for text in server_texts(SERVER.parent / "muse.py"):  # 뮤즈 공용 파일에서 숏폼 화면으로 보내는 글
+        if "숏폼 화면" in text:
+            unknown += [f"muse.py: 화면에 없는 이름 [{name}]" for name in NAME.findall(text) if name not in known]
     assert not unknown, "\n".join(unknown)
 
 

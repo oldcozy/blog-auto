@@ -1097,7 +1097,7 @@ def entrust_muse_voice(shortform_id: int, data: MuseVoiceRequest, session: Sessi
 @router.post("/shortforms/{shortform_id}/narration", response_model=ShortformOut)
 def entrust_narration(shortform_id: int, data: MuseVoiceRequest, session: Session = Depends(get_session),
                       user: models.User = Depends(current_user)) -> ShortformOut:
-    """[뮤즈에게 목소리 먼저 맡기기]·[다시 맡기기]: 승인한 대본만 주고 소리를 받는다. 그림을 만드는 동안에도 된다.
+    """목소리 칸의 [뮤즈에게 맡기기](처음이든 다시든): 승인한 대본만 주고 소리를 받는다. 그림을 만드는 동안에도 된다.
     대본 승인 전·영상 만든 뒤·열쇠 없음·뮤즈가 이미 가져감·예전 목소리 입히기 요청이 열려 있으면 409, 모르는 목소리 400."""
     sf = _for_action(shortform_id, data, session, user)
     narration.entrust(session, sf, user, data.voice.strip() or muse.shortform_default_voice(session, sf), data.note)

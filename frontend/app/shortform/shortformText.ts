@@ -65,9 +65,6 @@ export const isDoll = (sf: Shortform): boolean => Boolean(sf.motion?.doll);
 export const ownPicture = (sf: Shortform, n: number): boolean =>
   isDoll(sf) && sf.visuals.some((v) => v.n === n && v.asset_id !== null && v.asset_kind !== "doll");
 
-/** [대본 승인] 바로 위 한 줄: 누르면 무엇이 만들어지는지(서버 jobs.approve_line, #198). 예전 서버면 빈 값. */
-export const approveLine = (sf: Shortform): string => (sf as Shortform & { approve_line?: string }).approve_line ?? "";
-
 const TURN_LINE = "노트북이 다른 편을 그리고 있어 차례를 기다려요. 끝나면 저절로 이어서 해요.";
 
 /** 인형 편에서 노트북이 하는 일. 멈춰 기다리면 그 까닭이 먼저. */
