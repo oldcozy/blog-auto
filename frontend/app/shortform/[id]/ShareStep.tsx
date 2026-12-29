@@ -84,9 +84,9 @@ export function ShareStep(props: StepProps) {
             </a>
           )}
         </div>
-        {!museVoice && sf.can_edit && (
+        {!museVoice && !sf.has_voice && sf.can_edit && (
           <p className="hint">
-            목소리 없이 만든 영상이면 영상 탭에서 뮤즈에게 목소리를 입힐 수 있어요(기다리지 않고 이 영상을 올려도 돼요).
+            목소리 없이 만든 영상이에요. 영상 탭에서 뮤즈에게 목소리를 입힐 수 있어요(기다리지 않고 이 영상을 올려도 돼요).
           </p>
         )}
       </section>

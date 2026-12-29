@@ -29,6 +29,7 @@ import {
   museTime,
   shortformVoiceCostNote,
 } from "@/lib/api/muse";
+import { DraftNotice, useDraft } from "@/lib/draft";
 import { usePolling } from "@/lib/poll";
 
 import css from "../shortform.module.css";
@@ -55,7 +56,7 @@ export function MuseVoiceCard({ sf, canEdit, busy, run, onError, accept }: StepP
   const now = useNow();
   const [voice, setVoice] = useState<string>(last);
   const [touched, setTouched] = useState(false);
-  const [note, setNote] = useState("");
+  const note = useDraft(`${sf.id}:muse-voice-note`, "", MUSE_NOTE_MAX);
   useEffect(() => {
     if (!touched) setVoice(last);
   }, [last, touched]);
@@ -72,12 +73,12 @@ export function MuseVoiceCard({ sf, canEdit, busy, run, onError, accept }: StepP
   );
 
   if (!canEdit || !info) return null;
-  if (!sf.has_video && !request && !shown) return null;
+  if ((!sf.has_video || blocked) && !request && !shown) return null; // 지금 맡길 수 없고 맡긴 것도 없으면 할 일이 없는 칸이다(#198)
 
   const reload = () => run(() => shortformApi.get(sf.id));
   const send = async () => {
-    if (await run(() => shortformApi.museVoice(sf, voice, note.trim()))) {
-      setNote("");
+    if (await run(() => shortformApi.museVoice(sf, voice, note.text.trim()))) {
+      note.clear();
       setTouched(false);
     }
   };
@@ -187,11 +188,10 @@ export function MuseVoiceCard({ sf, canEdit, busy, run, onError, accept }: StepP
               <textarea
                 id="sf-muse-voice-note"
                 rows={2}
-                maxLength={MUSE_NOTE_MAX}
-                value={note}
                 disabled={disabled}
-                onChange={(e) => setNote(e.target.value)}
+                {...note.input}
               />
+              <DraftNotice draft={note} />
             </>
           )}
         </>

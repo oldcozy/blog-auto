@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from sqlalchemy import and_, event, func, or_, select, update
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, object_session
 
 from app import models
 from app.ai import absurd
@@ -466,6 +466,62 @@ def plan_assets(session: Session, sf: models.Shortform, fill: bool = False) -> N
     session.flush()
     for card in new_cards:
         assets.card_file(sf, card)
+
+
+def _scenes_text(numbers: list[int]) -> str:
+    return f"장면 {', '.join(map(str, numbers))}" if len(numbers) <= 6 else f"장면 {len(numbers)}개"
+
+
+def approve_line(sf: models.Shortform) -> str:
+    """승인 ② 버튼 위 한 줄(이슈 #198): 누르면 무엇이 만들어지는지. 만들 장면은 실제로 줄을 넣는 곳(doll.plan, plan_assets, refit.save)과
+    같은 조건으로 센다(tests/test_shortform_approve_line.py가 정말 승인해 보고 견준다)."""
+    from app.shortform import depends, narration, refit, undo  # 순환 피하기
+
+    edited = [n for n in scene_numbers(sf) if refit.stale(scene_by_no(sf, n))]
+    if undo.unchanged(sf) and not edited:
+        return "바뀐 것이 없어서 새로 만들지 않아요. 예전 영상 그대로 영상 확인으로 돌아가요."
+    live, every = live_assets(sf), scene_numbers(sf)
+    first = _next_queued_asset(sf) is None
+    make = [n for n in every if n in live and live[n].status == models.SF_ASSET_QUEUED]
+    maybe, inside, cards, upload = [], [], [], []  # 뜻이 달라졌으면 새로 그릴 장면, 속 그림만, 바로 만드는 글자 카드, 직접 올릴 장면
+    doll = look.is_doll(sf)
+    if doll:
+        make += [n for n in every if (n not in live and first) or (n in edited and n in live and live[n].kind == models.SF_ASSET_DOLL)]
+    else:
+        off, fill = not card_pictures_on(), first and providers.auto_fill()
+        for n in (n for n in every if n not in live):
+            kind = (scene_by_no(sf, n).get("visual") or {}).get("kind") or models.SF_ASSET_CARD
+            if kind == models.SF_ASSET_CARD:
+                (cards if off else make).append(n)
+            else:
+                (make if _wants_ai(kind, fill) else upload).append(n)
+        redrawable = {models.SF_ASSET_CARD} if off else {models.SF_ASSET_CARD, models.SF_ASSET_GEN_IMAGE}
+        maybe = [n for n in edited if n in live and n not in make and live[n].kind in redrawable]
+        inside = [n for n in wanted_afters(sf) if n not in make]
+    make = sorted(set(make))
+    what = "인형 장면" if doll else "그림"
+    lines = []
+    if make and len(make) == len(every):
+        lines.append(f"인형 장면 {len(make)}개를 만들기 시작해요." if doll else f"장면 {len(make)}개의 그림을 만들기 시작해요.")
+    elif make:
+        lines.append(f"{_scenes_text(make)}의 {what}을 새로 만들어요.")
+    if maybe:
+        lines.append(f"{_scenes_text(maybe)}의 그림은 고친 문장과 안 맞을 때만 새로 만들어요.")
+    if inside:
+        lines.append(f"{_scenes_text(inside)}의 속 그림을 만들어요.")
+    if cards:
+        lines.append(f"{_scenes_text(cards)}의 글자 카드를 만들어요.")
+    if upload:
+        lines.append(f"{_scenes_text(upload)}에는 다음 단계에서 그림이나 영상 조각을 직접 올려 주세요.")
+    if not lines:
+        lines.append("새로 만들 그림이 없어요. 지금 그림을 그대로 써요.")
+    elif set(every) - {*make, *maybe, *inside, *cards, *upload}:
+        lines.append("나머지 장면은 그대로예요.")
+    # 목소리가 문장을 따라 다시 만들 것인지는 depends 표가 정한다. 고친 대본의 목소리를 이미 받았거나 받는 중이면 그것을 쓴다
+    if ("목소리" in depends.preview(sf)["text"]["remake"] and changed_since_voice(sf)
+            and narration.reuse_state(object_session(sf), sf) in ("", narration.R_UPLOADED)):
+        lines.append("지금 목소리는 고치기 전 문장을 읽은 것이에요.")
+    return " ".join(lines)
 
 
 ASSET_HERO = "hero"  # 그림의 asset_meta: 그릴 때 넣은 주인공 물건의 모습(이슈 #142)

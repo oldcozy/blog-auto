@@ -63,7 +63,7 @@ export function SoundCard({ sf, canEdit, busy, run }: StepProps) {
             ? "소리를 넣지 않은 영상이에요."
             : "장면에서 일어나는 일에 맞춰 효과음과 잔잔한 배경음을 넣어요. 말할 때는 저절로 작아져요."}
       </p>
-      {made?.failed && <p className="notice warn">소리를 넣지 못했어요. 바꾸기를 눌러 다시 해 볼 수 있어요.</p>}
+      {made?.failed && <p className="notice warn">소리를 넣지 못했어요.{editable ? ` [${remix ? "소리만 바꾸기" : "이렇게 넣기"}]를 눌러 다시 해 볼 수 있어요.` : ""}</p>}
       {canEdit && info.locked && <p className="hint">{info.locked}</p>}
       {editable && (
         <>

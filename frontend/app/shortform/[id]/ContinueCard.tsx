@@ -6,13 +6,14 @@ import { useState } from "react";
 
 import { Button } from "@/components/ui/Button";
 import { SHORTFORM_LIMITS, shortformApi } from "@/lib/api";
+import { DraftNotice, useDraft } from "@/lib/draft";
 
 import type { StepProps } from "./common";
 
 /** [이어서 만들기](#180): 병맛 편의 등장인물과 마지막 상황을 이어받은 새 편을 만들어 그 편으로 간다. 이 편은 그대로 둔다. */
 export function ContinueCard({ sf, canEdit, busy, onError }: Pick<StepProps, "sf" | "canEdit" | "busy" | "onError">) {
   const router = useRouter();
-  const [seed, setSeed] = useState("");
+  const seed = useDraft(`${sf.id}:continue`, "", SHORTFORM_LIMITS.seedMax);
   const [making, setMaking] = useState(false);
   if (!canEdit || !sf.can_continue) return null;
 
@@ -20,7 +21,8 @@ export function ContinueCard({ sf, canEdit, busy, onError }: Pick<StepProps, "sf
     setMaking(true);
     onError("");
     try {
-      const next = await shortformApi.continueStory(sf.id, seed.trim());
+      const next = await shortformApi.continueStory(sf.id, seed.text.trim());
+      seed.clear();
       router.push(`/shortform/${next.id}`);
     } catch (e) {
       onError((e as Error).message);
@@ -36,11 +38,10 @@ export function ContinueCard({ sf, canEdit, busy, onError }: Pick<StepProps, "sf
       <input
         id="continue-seed"
         type="text"
-        value={seed}
-        maxLength={SHORTFORM_LIMITS.seedMax}
         placeholder="비워 두면 AI가 이어서 지어요"
-        onChange={(e) => setSeed(e.target.value)}
+        {...seed.input}
       />
+      <DraftNotice draft={seed} />
       <div className="actions" style={{ marginTop: 12 }}>
         <Button disabled={busy || making} onClick={make}>
           {making ? "만드는 중…" : "이어서 만들기"}

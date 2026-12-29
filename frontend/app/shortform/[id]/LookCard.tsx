@@ -3,8 +3,8 @@
 import { shortformApi, type Shortform, type ShortformLook } from "@/lib/api";
 
 import css from "../shortform.module.css";
-import { stageOf, stepIndex } from "../shortformText";
 import type { StepProps } from "./common";
+import { wayToVisual } from "./ways";
 
 const LOOKS: { key: ShortformLook; label: string; hint: string }[] = [
   { key: "photo", label: "사진 느낌", hint: "음식·천·피부처럼 질감이 중요한 이야기" },
@@ -18,11 +18,7 @@ const labelOf = (look: string) => LOOKS.find((l) => l.key === look)?.label ?? ""
 function howToRedraw(sf: Shortform, look: ShortformLook): string {
   const button = look === "doll" ? "[인형 장면 전체 다시 짜기]" : "[AI 그림 전체 다시 그리기]";
   if (sf.status === "approved" || sf.status === "cancelled") return "";
-  const past = stepIndex(stageOf(sf)) > stepIndex("visual");
-  const when = !sf.script_approved_at
-    ? "대본을 승인하면 그림·목소리 탭에서 "
-    : `${sf.working ? "지금 하는 일이 끝나면 그림·목소리 탭에서 " : ""}${past ? `${sf.working ? "" : "맨 위의 "}[여기로 돌아가서 고치기]를 누른 뒤 ` : ""}`;
-  return `${when}${button}를 눌러야 ${labelOf(look)}으로 바뀌어요.`;
+  return `${wayToVisual(sf, true)}${button}를 눌러야 ${labelOf(look)}으로 바뀌어요.`;
 }
 
 /** 그림 느낌(이슈 #140): AI 추천과 까닭을 보여 주고 한 번 눌러 바꾼다. 안 건드리면 추천대로. 한 편 안에서는 섞지 않는다. */
@@ -68,7 +64,7 @@ export function LookCard({ sf, editable, busy, run }: { sf: Shortform; editable:
       </p>
       {custom && look !== "doll" && (
         <p className="notice" role="note" style={{ marginTop: 8 }}>
-          아래 [화풍]에 직접 적은 글이 있어 그것으로 그려요. 화풍을 비우면 여기서 고른 느낌으로 그려요.
+          아래 화풍 칸에 직접 적은 글이 있어 그것으로 그려요. 화풍을 비우면 여기서 고른 느낌으로 그려요.
         </p>
       )}
       {stale && (

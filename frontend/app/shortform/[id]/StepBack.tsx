@@ -111,7 +111,7 @@ export function StepBack({ sf, step, canEdit, busy, run }: Pick<StepProps, "sf" 
             tone="cancel"
             what={
               sf.rewriting && sf.final_approved_at
-                ? "지금 쓰던 대본은 버리고 이 단계로 돌아가요. 최종 승인이 풀려서 나중에 다시 눌러야 해요. 완성한 그대로 두려면 대본 단계의 [다시 쓰기 그만두기]를 눌러 주세요."
+                ? "지금 쓰던 대본은 버리고 이 단계로 돌아가요. 최종 승인이 풀려서 나중에 다시 눌러야 해요. 완성한 그대로 두려면 대본 탭의 [다시 쓰기 그만두기]를 눌러 주세요."
                 : "지금 만들던 것은 버리고 이 단계로 돌아가요. 다 만들어 둔 것은 그대로 있어요."
             }
             disabled={busy}
