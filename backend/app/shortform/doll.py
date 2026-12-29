@@ -224,6 +224,8 @@ def _close_open(session: Session, sf: models.Shortform) -> None:
 
 
 def _row(run: models.ShortformMotionRun, sf: models.Shortform, n: int, level: str, seconds: float, **values) -> models.ShortformMotion:
+    """장면 줄. 엔진이 그릴 수 있는 길이(20초)보다 긴 장면은 20초로 그리고, 합칠 때 장면 길이만큼 늘여 튼다(stretch)."""
+    seconds = min(max(seconds, blocks.SECONDS[0]), blocks.SECONDS[1])
     text = str((_numbers(sf).get(n) or {}).get("text") or "")
     return M.ShortformMotion(run_id=run.id, shortform_id=sf.id, scene_no=n, level=level, seconds=seconds, text=text, **values)
 
@@ -247,10 +249,9 @@ def begin(session: Session, sf: models.Shortform, remake: dict[int, str] | None 
         return None
     run = _open(session, sf)
     for n, (asset, scene) in dolls.items():
-        seconds = min(max(float((_numbers(sf).get(n) or {}).get("seconds") or 0), blocks.SECONDS[0]), blocks.SECONDS[1])
         recipe = _recipe(sf, scene)
-        row = _row(run, sf, n, level, seconds, source_path=asset.path, recipe=recipe, recipe_hash=_hash(recipe), status=M.MOTION_FINAL_QUEUED)
-        old = made.get((row.recipe_hash, blocks.frame_count(seconds, FPS)))
+        row = _row(run, sf, n, level, float((_numbers(sf).get(n) or {}).get("seconds") or 0), source_path=asset.path, recipe=recipe, recipe_hash=_hash(recipe), status=M.MOTION_FINAL_QUEUED)
+        old = made.get((row.recipe_hash, blocks.frame_count(row.seconds, FPS)))
         if old:
             row.status, row.path = M.MOTION_DONE, old
         if n in remake:
@@ -637,6 +638,12 @@ def finished(sf: models.Shortform, rows: list[models.ShortformMotion]) -> dict[i
     live = jobs.live_assets(sf)
     return {row.scene_no: (row.path, row.seconds) for row in rows if row.status == M.MOTION_DONE and row.path and row.level != STILL
             and (asset := live.get(row.scene_no)) is not None and asset.kind == M.SF_ASSET_DOLL and asset.path == row.source_path}
+
+
+def stretch(drawn: float, seconds: float) -> tuple:
+    """엔진의 상한(20초)까지 그린 장면 영상을 더 긴 장면에 맞춰 천천히 트는 매듭(SceneInput.retime). 행동의 때는 장면 길이의 비율이라 말과 그대로
+    맞는다. 늘일 일이 아니면 빈 값."""
+    return ((0.0, 0.0), (drawn, seconds)) if seconds > blocks.SECONDS[1] and abs(drawn - blocks.SECONDS[1]) < 0.1 else ()
 
 
 def missing_clips(sf: models.Shortform, motions: dict) -> list[int]:

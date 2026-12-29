@@ -59,7 +59,7 @@ from app.clips import style_explain
 from app.clips import voice as clip_voice
 from app.config import get_settings
 from app import drawing
-from app.shortform import accent, cards, clip_fit, glyphs, jobs, sound, soundtrack
+from app.shortform import accent, cards, clip_fit, doll, glyphs, jobs, sound, soundtrack
 from app.shortform import limits as sf_limits
 from app.shortform import voice as sf_voice
 
@@ -220,8 +220,8 @@ def scene_inputs(data: jobs.RenderJob, workdir: Path, voice_seconds: float) -> l
                       accent=accent.rgba(accent.of_scene(scene)))  # 강조 글자 색(장면마다 한 색, 이슈 #120)
         moving = motion_input(data, visual, workdir, n, index - 1, seconds[index - 1])
         if moving is not None:
-            result.append(clip_render.SceneInput(photo=moving, video=True, duration=seconds[index - 1], audio=False, tall=True,
-                                                 **common))
+            slow = doll.stretch(data.motions[n][1], seconds[index - 1]) if visual.kind == models.SF_ASSET_DOLL else ()
+            result.append(clip_render.SceneInput(photo=moving, video=True, duration=seconds[index - 1], audio=False, tall=True, retime=slow, **common))
             continue
         if visual.kind == models.SF_ASSET_DOLL:  # 멈춘 한 장으로 대신하지 않는다(이슈 #179)
             raise AIError(f"장면 {n}의 인형 장면 영상을 쓸 수 없어요. 다시 만들어 주세요.")
@@ -272,7 +272,7 @@ def motion_input(data: jobs.RenderJob, visual, workdir: Path, n: int, index: int
         info = media.probe(path) if path.is_file() else None
         if info is None or not info.has_video:
             problem = "no file"
-        elif abs(info.seconds - seconds) > MOTION_SLACK:
+        elif abs(info.seconds - seconds) > MOTION_SLACK and not (visual.kind == models.SF_ASSET_DOLL and doll.stretch(info.seconds, seconds)):
             problem = f"{info.seconds:.2f}s for a {seconds:.2f}s scene"
         elif visual.kind == models.SF_ASSET_CARD:
             cards.text_layer(cards.CardText(*visual.card)).save(style_explain.card_text_path(workdir, index), "PNG", compress_level=1)
