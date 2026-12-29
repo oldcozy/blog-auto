@@ -49,12 +49,12 @@ class Cooler:
         self.seen = last
 
 
-def prepare(scene, seconds):
+def prepare(scene, seconds, seed=0):
     """검사 → 시간표 → 카메라. 설명이 틀리면 recipe 오류(고칠 점 목록)."""
     try:
         clean = scenes.normalize(scene)
         scenes.frame_count(seconds, 30)
-        show = Show(clean, seconds)
+        show = Show(clean, seconds, seed)
         camera = Camera(show)
     except scenes.SceneError as exc:
         raise RenderError("recipe", str(exc)) from None
@@ -75,14 +75,14 @@ def moment(show, camera, t):
         raise RenderError("recipe", scenes.trouble(exc)) from exc
 
 
-def render(scene, seconds, w, h, fps, kind, out=None, limit=None, progress=None, ctx=None, quality=None, started=None, at=None, rested=None):
-    """scene: 장면 설명. at: still에서 그릴 때(0~1). 돌려주는 값은 그림 엔진과 같은 Info."""
+def render(scene, seconds, w, h, fps, kind, out=None, limit=None, progress=None, ctx=None, quality=None, started=None, at=None, rested=None, seed=0):
+    """scene: 장면 설명. at: still에서 그릴 때(0~1). seed: 작은 흔들림의 씨앗값(초안과 고화질이 같은 값을 쓴다). 돌려주는 값은 그림 엔진과 같은 Info."""
     begin = time.monotonic()
     if kind not in DRAFT:
         raise RenderError("engine", f"모르는 일 종류: {kind}")
     if not (64 <= w <= 2160 and 64 <= h <= 3840 and w % 2 == 0 and h % 2 == 0 and 1 <= fps <= 60):
         raise RenderError("engine", f"그릴 수 없는 크기·빠르기예요({w}x{h}, {fps})")
-    clean, show, camera = prepare(scene, seconds)
+    clean, show, camera = prepare(scene, seconds, seed)
     frames = scenes.frame_count(seconds, fps)
     out = Path(out or f"scene.{'mp4' if kind == 'final' else 'jpg'}")
     ctx = ctx or engine.open_context()
@@ -96,6 +96,7 @@ def render(scene, seconds, w, h, fps, kind, out=None, limit=None, progress=None,
     if started:
         started({"renderer": engine.renderer_name(ctx), **({"watch": (encoder.pid, system.born(encoder.pid))} if encoder else {})})
     cooler, tiles, blank, drawing = Cooler(rested), [], 0, time.monotonic()
+    ready = drawing - begin
 
     def left():
         return limit + cooler.rested - (time.monotonic() - begin) if limit else math.inf
@@ -148,4 +149,4 @@ def render(scene, seconds, w, h, fps, kind, out=None, limit=None, progress=None,
             temp.unlink()
     spent = time.monotonic() - drawing - cooler.rested
     return Info(str(out), engine.renderer_name(ctx), len(times), round(time.monotonic() - begin, 2), round(len(times) / max(spent, 1e-6), 3), scenes.scene_hash(clean),
-                show.warnings + camera.warnings)
+                show.warnings + camera.warnings, prepare=round(ready, 2), draw=round(spent, 2))

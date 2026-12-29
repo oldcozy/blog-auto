@@ -39,7 +39,7 @@ def main(path):
         if job.get("blocks"):  # 그림 없이 장면 설명만으로 그리는 블록 장면
             from motion.blocks import draw
             info = draw.render(job["blocks"], *size, out=job["out"], limit=job.get("limit"), progress=progress, started=started,
-                               quality=job.get("quality"), rested=lambda seconds: say(rested=seconds))
+                               quality=job.get("quality"), seed=job.get("seed") or 0, rested=lambda seconds: say(rested=seconds))
         else:
             depth = np.load(job["depth"]) if job.get("depth") else None
             info = engine.render(job["image"], job["recipe"], *size, out=job["out"], depth=depth, limit=job.get("limit"), progress=progress,
@@ -54,7 +54,7 @@ def main(path):
         say(ok=False, code="engine", detail=f"{type(exc).__name__}: {exc}"[:600])
         return 1
     say(ok=True, renderer=info.renderer, frames=info.frames, seconds=info.seconds, fps=info.fps, recipe_hash=info.recipe_hash,
-        warnings=info.warnings)
+        warnings=info.warnings, prepare=info.prepare, draw=info.draw)
     return 0
 
 

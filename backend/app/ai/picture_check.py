@@ -18,6 +18,7 @@ WEAK_MAX = 2
 SIMILAR_MAX = 2
 MISMATCH_MAX = 3
 SEVERE = ("opposite", "missing")  # 스스로 고치는 심한 어긋남: 글과 화면이 반대, 말한 일이 안 보임
+DOLL_SEVERE = ("broken", "hidden", "cut")  # 움직이는 인형 편(이슈 #179)에서 더 고치는 것: 몸을 뚫거나 떠 있음, 가려지거나 화면 밖, 앞뒤가 안 이어짐
 FIX_MAX = 500
 
 
@@ -142,9 +143,19 @@ fix에 적습니다. 주인공 물건의 모양·색은 그대로 둡니다. 차
     return {"weak": weak, "similar": list(again.values())[:SIMILAR_MAX]}
 
 
-def mismatches(sheets: list[bytes], table: list[tuple[float, float, int, str]], numbers: list[int], ask=None) -> list[dict]:
+DOLL_RULES = """이 영상은 블록 장난감 인형극입니다. **진짜 같은지, 예쁜지는 보지 않습니다.** 보는 것은 다섯 가지입니다.
+- 말한 일이 그 장면에서 실제로 벌어지는가(kind: 안 보이면 "missing", 반대면 "opposite")
+- 물건이 몸이나 다른 물건을 뚫거나, 받치는 것 없이 떠 있거나, 몸이 이상하게 꺾였는가("broken")
+- 주인공이나 꼭 봐야 할 것이 자막에 가리거나 화면 밖으로 나가거나 다른 것 뒤에 숨는가("hidden")
+- 앞 장면에서 일어난 일이 다음 장면에 남아 있는가: 옮긴 물건, 비운 그릇, 찬 물, 인물의 옷과 방의 색("cut", n은 고칠 뒤 장면)
+- 그 밖의 가벼운 것("other")
+fix에는 장면을 다시 짤 때 무엇을 어떻게 바꿀지 한국어 한두 줄로 구체적으로 적습니다. by는 언제나 "motion"입니다."""
+
+
+def mismatches(sheets: list[bytes], table: list[tuple[float, float, int, str]], numbers: list[int], ask=None, doll: bool = False) -> list[dict]:
     """완성본에서 글과 화면이 어긋난 장면 [{n, at, why, kind, by, fix}], 최대 MISMATCH_MAX. 없으면 빈 목록. kind는 opposite·missing(SEVERE)·other,
-    by는 picture·motion(무엇을 다시 만들어야 하나), fix는 그 지시."""
+    by는 picture·motion(무엇을 다시 만들어야 하나), fix는 그 지시. doll(움직이는 인형 편)이면 인형극의 눈으로 보고 kind에 DOLL_SEVERE도 온다."""
+    severe = (*SEVERE, *DOLL_SEVERE) if doll else SEVERE
     rows = "\n".join(f"{start:.1f}~{end:.1f}초 장면 {n}: {writer._data(text, 80)}" for start, end, n, text in table)
     parts: list = [*sheets, f"""완성한 세로 영상을 1초마다 한 칸씩 붙인 것입니다(칸 왼쪽 위: 초와 장면 번호. 왼쪽 위부터 차례대로).
 
@@ -157,6 +168,7 @@ def mismatches(sheets: list[bytes], table: list[tuple[float, float, int, str]], 
 - kind: "opposite"(글과 화면이 반대) · "missing"(말하는 일·물건이 화면에 안 보임) · "other"(그 밖의 가벼운 것). 앞의 둘은 다시 만들 만큼 심할 때만 적습니다.
 - by: 그림은 맞는데 움직임이 없거나 거꾸로면 "motion", 그림 자체가 틀렸으면 "picture".
 - fix: by가 picture면 그림 모델에게 줄 영어 지시, motion이면 무엇이 어떻게 움직여야 하는지 한국어 한 줄.
+{DOLL_RULES if doll else ""}
 [답 형식] JSON 하나만: {{"mismatches": [{{"n": 5, "at": 17, "why": "말은 막힌다고 하는데 화면은 아직 열려 있음", "kind": "opposite", "by": "picture", "fix": "..."}}]}}"""]
     data = writer.parse_json((ask or _ask)(parts))
     if not isinstance(data.get("mismatches"), list):
@@ -171,7 +183,7 @@ def mismatches(sheets: list[bytes], table: list[tuple[float, float, int, str]], 
         except (TypeError, ValueError):
             at = 0.0
         if why:
-            found[item["n"]] = {"n": item["n"], "at": round(at, 1), "why": why, "kind": item.get("kind") if item.get("kind") in SEVERE else "other",
+            found[item["n"]] = {"n": item["n"], "at": round(at, 1), "why": why, "kind": item.get("kind") if item.get("kind") in severe else "other",
                                 "by": "motion" if item.get("by") == "motion" else "picture", "fix": " ".join(str(item.get("fix") or "").split())[:FIX_MAX]}
     return sorted(found.values(), key=lambda one: one["kind"] == "other")[:MISMATCH_MAX]  # 심한 것이 밀려나지 않게
 

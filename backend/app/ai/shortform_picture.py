@@ -10,8 +10,9 @@ import re
 # 비교해 보니 음식은 사진 느낌이 훨씬 낫고(3D는 면이 고무줄 같음), 기계·건물·도로·물건 속 원리는 3D 그림 느낌이 깔끔했다.
 
 PHOTO, RENDER3D = "photo", "render3d"
-LOOKS = (PHOTO, RENDER3D)
-LOOK_LABELS = {PHOTO: "사진 느낌", RENDER3D: "3D 그림 느낌"}
+DOLL = "doll"  # 움직이는 인형(이슈 #179): 그림을 그리지 않고 장면 설명(블록 장면)을 노트북 프로그램이 인형 영상으로 그린다
+LOOKS = (PHOTO, RENDER3D, DOLL)
+LOOK_LABELS = {PHOTO: "사진 느낌", RENDER3D: "3D 그림 느낌", DOLL: "움직이는 인형"}
 LOOK_WHY_MAX = 80
 RENDER3D_STYLE = ("Clean semi-realistic 3D render in the style of a high-end Korean educational architecture animation: "
                   "simple tidy shapes, smooth matte materials, soft global illumination, gentle ambient occlusion, clear "
@@ -19,7 +20,8 @@ RENDER3D_STYLE = ("Clean semi-realistic 3D render in the style of a high-end Kor
                   "cartoon, no outlines.")
 LOOK_GUIDE = """- picture_look: 한 편 전체에 쓸 그림 느낌을 하나 추천합니다(한 편 안에서 섞지 않습니다).
   photo(사진 느낌): 음식·천·피부처럼 질감이 중요한 이야기. render3d(3D 그림 느낌): 기계·건물·도로·물건 속 원리, 제도·IT 설명.
-  애매하면 속(단면·부품·흐름)을 보여 줄 장면이 많을 때 render3d, 아니면 photo.
+  doll(움직이는 인형): 동물이나 사람이 몸을 움직이는 일(걷기·물어 오기·먹기·주고받기·놀라기)이 이야기의 중심일 때. 장난감 인형극처럼 만듭니다.
+  사람이 잠깐 나오기만 하는 이야기는 doll이 아닙니다. 애매하면 속(단면·부품·흐름)을 보여 줄 장면이 많을 때 render3d, 아니면 photo.
   picture_look_why: 그렇게 고른 이유를 쉬운 한국어 한 줄로(40자 안쪽)."""
 
 # render3d일 때 장면 글에서 빼는 사진 화풍 말. 뒤에 다른 낱말이 이어지는 것(a real photo booth, a macro photography lens)과

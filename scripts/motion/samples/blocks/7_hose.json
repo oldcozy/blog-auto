@@ -1,0 +1,26 @@
+{
+ "note": "마당의 불이 자라다가 물줄기를 맞고 꺼지며 연기가 난다",
+ "seconds": 6,
+ "scene": {
+  "version": 1,
+  "set": {"kind": "yard", "time": "day", "tone": "warm"},
+  "things": [
+   {"id": "box", "kind": "box", "at": [0.75, -0.1], "size": 0.9},
+   {"id": "flame", "kind": "fire", "at": {"on": "box"}, "size": 0.7, "show": [0, 0.86], "moves": [{"start": 0, "end": 0.35, "grow": 1.8}, {"start": 0.5, "end": 0.85, "grow": 0.3}]},
+   {"id": "hose", "kind": "build", "at": {"on": "stand"}, "face": "front",
+    "parts": [{"shape": "rod", "size": [0.09, 0.34, 0.09], "at": [0, 0.06, 0], "turn": [0, 0, -75], "color": "green", "finish": "matte"}, {"shape": "rod", "size": [0.12, 0.08, 0.12], "at": [0.17, 0.1, 0], "turn": [0, 0, -75], "color": "gold", "finish": "metal"}]},
+   {"id": "stand", "kind": "build", "at": [-0.55, -0.1],
+    "parts": [{"shape": "rod", "size": [0.09, 0.75, 0.09], "at": [0, 0.375, 0], "color": "dark gray", "finish": "metal"}]},
+   {"id": "water", "kind": "stream", "at": [-0.34, -0.1], "lift": 0.88, "to": {"on": "box"}, "arc": 0.18, "size": 1.3, "show": [0.36, 0.92]},
+   {"id": "smoke", "kind": "smoke", "at": {"on": "box"}, "size": 1.1, "show": [0.5, 1]}
+  ],
+  "cast": [{"id": "kid", "kind": "child", "at": [-0.95, 0.15], "face": "box", "hair": "tails", "top": "red"}],
+  "acts": [
+   {"who": "kid", "do": "look", "to": "flame", "start": 0},
+   {"who": "kid", "do": "surprise", "start": 0.08, "end": 0.3},
+   {"who": "kid", "do": "reach", "to": "hose", "start": 0.3, "end": 0.9},
+   {"who": "kid", "do": "joy", "start": 0.86, "end": 1}
+  ],
+  "camera": [{"look": ["kid", "flame", "box"], "size": "all", "move": "in"}]
+ }
+}

@@ -8,6 +8,7 @@ import type { StepProps } from "./common";
 const LOOKS: { key: ShortformLook; label: string; hint: string }[] = [
   { key: "photo", label: "사진 느낌", hint: "음식·천·피부처럼 질감이 중요한 이야기" },
   { key: "render3d", label: "3D 그림 느낌", hint: "기계·건물·도로·물건 속 원리" },
+  { key: "doll", label: "움직이는 인형", hint: "동물이나 사람이 몸을 움직이는 이야기" },
 ];
 const labelOf = (look: string) => LOOKS.find((l) => l.key === look)?.label ?? "";
 
@@ -50,15 +51,16 @@ export function LookCard({ sf, editable, busy, run }: { sf: Shortform; editable:
       </div>
       <p className="hint" style={{ margin: "6px 0 0" }}>
         {LOOKS.find((item) => item.key === look)?.hint}에 어울려요.
+        {look === "doll" && " 장난감 인형이 장면마다 연기해요. 저화질로 먼저 보고, 괜찮으면 고화질로 다시 만들어요."}
       </p>
-      {custom && (
+      {custom && look !== "doll" && (
         <p className="notice" role="note" style={{ marginTop: 8 }}>
           아래 [화풍]에 직접 적은 글이 있어 그것으로 그려요. 화풍을 비우면 여기서 고른 느낌으로 그려요.
         </p>
       )}
       {stale && (
         <p className="notice warn" role="status" style={{ marginTop: 8 }}>
-          {drawn === "mixed" ? "지금 그림은 두 가지 느낌이 섞여 있어요." : `지금 그림은 ${labelOf(drawn) || "직접 적은 화풍"}으로 그린 것이에요.`} [AI 그림 전체 다시 그리기]를 해야 {labelOf(look)}으로 바뀌어요.
+          {drawn === "mixed" ? "지금 그림은 두 가지 느낌이 섞여 있어요." : `지금 그림은 ${labelOf(drawn) || "직접 적은 화풍"}으로 그린 것이에요.`} {look === "doll" ? "[인형 장면 전체 다시 짜기]" : "[AI 그림 전체 다시 그리기]"}를 해야 {labelOf(look)}으로 바뀌어요.
         </p>
       )}
     </section>

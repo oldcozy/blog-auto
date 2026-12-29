@@ -18,7 +18,7 @@ export const aiImageApi = {
 };
 
 /** AI가 그리는 줄: AI 그림과 글자 카드(배경 그림, #114). */
-const drawnByAi = (asset: ShortformAsset | undefined): boolean => asset?.kind === "gen_image" || asset?.kind === "card";
+const drawnByAi = (asset: ShortformAsset | undefined): boolean => asset?.kind === "gen_image" || asset?.kind === "card" || asset?.kind === "doll";
 
 /** [AI 그림 전체 다시 그리기]가 새로 그릴 장면(서버 assets.ai_redrawable): 지금 붙은 것이 AI 그림이나 글자 카드(다 됐거나 실패)인 장면. */
 export const aiRedrawable = (sf: Shortform): number[] =>
@@ -50,6 +50,6 @@ export const aiFillable = (sf: Shortform): number[] =>
     .filter((v) => {
       if (v.asset_id === null) return true;
       const asset = sf.assets.find((a) => a.id === v.asset_id);
-      return asset?.kind === "gen_image" && asset.status === "failed";
+      return (asset?.kind === "gen_image" || asset?.kind === "doll") && asset.status === "failed";
     })
     .map((v) => v.n);

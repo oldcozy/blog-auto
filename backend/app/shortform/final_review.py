@@ -112,7 +112,8 @@ def run(data, relative: str, ask=None, judging: dict | None = None) -> dict | No
             frames += clip_render.scene_frames(length)
         sheets, table = _sheets(relative, starts), table_of(data, seconds, chunks)
         judged = critic.better(_sheets(judging["before"], starts), sheets, table, judging["fixed"], ask) if judging else None
-        items = critic.mismatches(sheets, table, [n for _, n in starts], ask)
+        dolls = any(visual.kind == models.SF_ASSET_DOLL for visual in data.visuals.values())
+        items = critic.mismatches(sheets, table, [n for _, n in starts], ask, **({"doll": True} if dolls else {}))
     except Exception as exc:  # 알림은 덤이다
         logger.warning(f"shortform final check skipped: {exc}", extra=log)
         return {"items": [], "checked": False, "opening": first}

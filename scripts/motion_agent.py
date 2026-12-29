@@ -42,6 +42,8 @@ JOB_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 GONE = (404, 409, 410)
 CODE_EVERY = 20
 NOTES_MAX = 400  # 물체가 덜 간 까닭의 글자 수(퍼센트로 적으면 아홉 배)
+SCENE_NOTES_MAX = 4000  # 블록 장면 알림을 퍼센트로 적은 길이의 한도(한 줄을 자르지 않고 통째로 뺀다)
+DETAIL_MAX, DETAIL_BLOCKS = 2000, 8000  # 앱에 보내는 까닭의 길이. 블록 장면은 고칠 점 목록이 Claude에게 모두 가야 한다
 RESTART = 75  # 실행기(run_motion_agent.ps1)가 이 코드를 보면 바로 다시 켠다
 HERE = Path(__file__).resolve().parent
 
@@ -74,6 +76,22 @@ def move_notes(warnings):
     시험 그림을 보는 Claude가 까닭을 모르고 거리만 올리지 않게 앱에 알린다. 헤더에 싣게 퍼센트로 적는다."""
     found = (re.match(r"effects\[\d+\]\(move\): (.+)$", str(text)) for text in warnings or [])
     return quote("\n".join(dict.fromkeys(match.group(1) for match in found if match))[:NOTES_MAX])
+
+
+def scene_notes(warnings):
+    """블록 장면에서 적은 대로 되지 않은 것들(시간이 모자라 덜 감, 화면 밖…)의 목록. 앱이 Claude에게 돌려줄 수 있게 JSON을 퍼센트로 적는다."""
+    kept = []
+    for text in dict.fromkeys(str(w)[:300] for w in warnings or []):
+        if len(quote(json.dumps([*kept, text], ensure_ascii=False))) > SCENE_NOTES_MAX:
+            break
+        kept.append(text)
+    return quote(json.dumps(kept, ensure_ascii=False))
+
+
+def timing(info):
+    """걸린 시간: 준비(초)·그리기(초)·한 장 평균(초). 앱이 이 노트북이 얼마나 빠른지 기록한다."""
+    drawn = float(info.get("draw") or 0)
+    return {"X-Prepare-Seconds": f"{float(info.get('prepare') or 0):.2f}", "X-Draw-Seconds": f"{drawn:.2f}", "X-Frame-Seconds": f"{drawn / max(int(info.get('frames') or 1), 1):.3f}"}
 
 
 def status_of(exc):
@@ -154,13 +172,18 @@ class Agent:
                         info = runner.draw(job, source, out, self.dir, self.model, watch.update, watch.cancelled,
                                            lambda text, **extra: log("motion", job_id, text, **extra))
                     self.renderer = info["renderer"]
-                    self.deliver(job_id, token, job["kind"], out, info)
+                    self.deliver(job_id, token, job["kind"], out, info, bool(job.get("blocks")))
                     log("motion", job_id, "그림 완료", kind=job["kind"], scene=job.get("scene"), took=round(time.monotonic() - started, 1),
+                        prepare=info.get("prepare"), draw=info.get("draw"), per_frame=round(float(info.get("draw") or 0) / max(int(info["frames"] or 1), 1), 3),
+                        quality=job.get("quality"), size=f"{job.get('width')}x{job.get('height')}",
                         **{k: info[k] for k in ("frames", "fps", "peak_mb", "renderer", "warnings")})
                 except runner.Cancelled:
                     log("motion", job_id, "앱이 거둬 간 일 · 그만둠")
                 except runner.JobError as exc:
-                    self.report(job_id, token, exc.code, launch_summary(exc, secrets))
+                    if job.get("blocks") and exc.code == "recipe":  # 고칠 점마다 따로 줄인다(통째로 줄이면 뒤의 것이 잘린다)
+                        self.report(job_id, token, exc.code, " / ".join(launch_summary(part, secrets) for part in str(exc).split(" / ")), DETAIL_BLOCKS)
+                    else:
+                        self.report(job_id, token, exc.code, launch_summary(exc, secrets))
                 except Exception as exc:  # 무엇이 틀렸든 앱에 알린다. 알리지 않으면 같은 일이 끝없이 돌아온다
                     if isinstance(exc, AuthError) or transient(exc) or status_of(exc):  # 앱이 번호로 답한 것은 아래에서 가른다
                         raise
@@ -197,12 +220,14 @@ class Agent:
             raise runner.JobError("source", "그림이 비어 있어요")
         path.write_bytes(body)
 
-    def deliver(self, job_id, token, kind, path, info):
+    def deliver(self, job_id, token, kind, path, info, blocks=False):
         body = path.read_bytes()
         headers = {"X-Claim-Token": token, "Content-Type": "video/mp4" if kind == "final" else "image/jpeg",
                    "X-Content-Sha256": hashlib.sha256(body).hexdigest(), "X-Recipe-Hash": info["recipe_hash"],
                    "X-Frames": str(info["frames"]), "X-Skipped-Effects": ",".join(skipped_effects(info.get("warnings"))),
-                   "X-Move-Notes": move_notes(info.get("warnings"))}
+                   "X-Move-Notes": move_notes(info.get("warnings")), **timing(info)}
+        if blocks:
+            headers["X-Scene-Notes"] = scene_notes(info.get("warnings"))
         for attempt, delay in enumerate((*SEND_DELAYS, None), 1):
             try:
                 return self.api.send(f"result/{job_id}", body, headers)
@@ -212,9 +237,9 @@ class Agent:
                 log("motion", job_id, "결과를 다시 보냄", attempt=attempt, wait_seconds=delay)
                 time.sleep(delay)
 
-    def report(self, job_id, token, code, detail):
+    def report(self, job_id, token, code, detail, most=DETAIL_MAX):
         log("motion", job_id, "그리지 못함", code=code, detail=detail[:600])
-        post_retry(self.api, f"fail/{job_id}", {"claim_token": token, "code": code, "detail": detail[:2000]}, job_id)
+        post_retry(self.api, f"fail/{job_id}", {"claim_token": token, "code": code, "detail": detail[:most]}, job_id)
 
     # ---- 반복
     def enough_memory(self):

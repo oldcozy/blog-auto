@@ -31,7 +31,7 @@ from app.config import get_settings
 from app.db import get_session
 from app.routes_common import _check_not_stale, _scope_filter, logger
 from app.schemas import OwnerOut
-from app.shortform import accent, assets, budget, cards, cut, depends, description, example_book, final_review, jobs, kept, limits, look, mood, motion, narration, pace, providers, refit, review, rewrite, self_fix, soundtrack, states, thumbs, undo, voice
+from app.shortform import accent, assets, budget, cards, cut, depends, description, doll, example_book, final_review, finish, jobs, kept, limits, look, mood, motion, narration, pace, providers, refit, review, rewrite, self_fix, soundtrack, states, thumbs, undo, voice
 
 router = APIRouter(prefix="/api")
 
@@ -106,6 +106,11 @@ class SoundRequest(Action):
     on: bool = True
     bed: Literal["auto", "bright", "calm", "tense", "none"] = "auto"
     volume: Literal["small", "normal", "big"] = "normal"
+
+
+class RemakeRequest(Action):
+    """[이 장면 다시 짜기](이슈 #179): wish는 사용자가 적은 바람 한 줄(비워도 된다)."""
+    wish: str = Field(default="", max_length=doll.WISH_MAX)
 
 
 class MuseVoiceRequest(Action):
@@ -209,6 +214,7 @@ class ShortformOut(BaseModel):
     muse_voice: dict | None = None
     # 목소리 먼저(12-23 #122, 한 편 보기에서 주인에게만): narration.view
     narration: dict | None = None
+    finish: dict | None = None  # 초안 → 확정 → 고화질(이슈 #179): {stage, label, can_confirm, can_approve}(finish.view). 그 차례를 쓰지 않는 편은 null
     motion: dict | None = None  # 그림 움직임(이슈 #128, 한 편 보기에만): motion.view
     sound: dict | None = None  # 소리(이슈 #147): soundtrack.view
     voice_pace: dict | None = None  # 목소리 빠르기(이슈 #147): pace.view
@@ -240,9 +246,10 @@ class UsageOut(BaseModel):
 
 def _asset_out(sf: models.Shortform, asset: models.ShortformAsset) -> AssetOut:
     meta = assets.meta_of(sf, asset.id)
+    prompt = "" if asset.kind == models.SF_ASSET_DOLL else asset.prompt  # 인형 장면의 설명(JSON 수천 자)은 화면이 쓰지 않는다
     return AssetOut(
         id=asset.id, scene_no=asset.scene_no, kind=asset.kind, status=asset.status, error=asset.error,
-        provider=asset.provider, model=asset.model, prompt=asset.prompt, has_file=bool(asset.path), seconds=asset.seconds,
+        provider=asset.provider, model=asset.model, prompt=prompt, has_file=bool(asset.path), seconds=asset.seconds,
         cost_usd=asset.cost_usd, ai_generated=asset.ai_generated, width=int(meta.get("width") or 0),
         height=int(meta.get("height") or 0), quality_warnings=list(meta.get("warnings") or []), created_at=asset.created_at,
     )
@@ -252,7 +259,7 @@ def shortform_out(sf: models.Shortform, user: models.User, muse_voice: dict | No
                   narration_view: dict | None = None, motion_view: dict | None = None,
                   moving: dict | None = None, queue_ahead: int | None = None) -> ShortformOut:
     owner = sf.owner
-    label = f"움직임 만드는 중 {moving['done']}/{moving['total']}" if moving else states.label(sf.status)
+    label = (moving.get("label") or f"움직임 만드는 중 {moving['done']}/{moving['total']}") if moving else states.label(sf.status)
     mine = sf.owner_id == user.id
     return ShortformOut(
         id=sf.id, status=sf.status, status_label=label, next_action=states.NEXT_ACTION.get(sf.status, ""),
@@ -271,7 +278,7 @@ def shortform_out(sf: models.Shortform, user: models.User, muse_voice: dict | No
         cost_estimate_krw=sf.cost_estimate_krw, cost_usd=sf.cost_usd,
         owner=OwnerOut(id=owner.id, display_name=owner.display_name) if owner else None, can_edit=mine,
         created_at=sf.created_at, updated_at=sf.updated_at, muse_voice=muse_voice, narration=narration_view,
-        motion=motion_view, sound=soundtrack.view(sf), final_review=final_review.view(sf), voice_pace=pace.view(sf),
+        finish=finish.view(sf), motion=motion_view, sound=soundtrack.view(sf), final_review=final_review.view(sf), voice_pace=pace.view(sf),
         rewriting=bool(rewrite.marker(sf)), previous_script=rewrite.previous_view(sf),
         rewriting_change=str(rewrite.marker(sf).get("change") or "") if rewrite.marker(sf) else "", older_scripts=rewrite.older_view(sf),
         script_topic=rewrite.topic_of(sf) if (sf.options or {}).get(rewrite.TOPIC_KEY) else None,
@@ -332,6 +339,7 @@ def _shown_options(sf: models.Shortform) -> dict:
     options = {k: v for k, v in (sf.options or {}).items() if k not in (*rewrite.PRIVATE_KEYS, mood.CONTINUE_KEY)}
     if isinstance(options.get("voice"), dict):
         options["voice"] = {k: v for k, v in options["voice"].items() if k != pace.RAW}
+    options.pop(doll.KEY, None)  # 등장인물표와 대본 사본(이슈 #179). 걸린 시간은 motion.doll로 보낸다
     return options
 
 
@@ -341,6 +349,7 @@ def _commit_files(session: Session, sf: models.Shortform, user: models.User, sta
     파일은 업로드 폴더 기준이고 숏폼 폴더 안 것만 지운다(jobs.unlink_files). 아직 쓰는 것과 치워 둔 것이 쥔 것은 빼고(kept.unused, #145)."""
     shortform_id, old = sf.id, kept.unused(sf, old)
     try:
+        doll.close_left(session, sf)
         session.commit()
     except BaseException:
         session.rollback()
@@ -352,6 +361,7 @@ def _commit_files(session: Session, sf: models.Shortform, user: models.User, sta
 
 
 def _commit(session: Session, sf: models.Shortform, user: models.User, stage: str) -> ShortformOut:
+    doll.close_left(session, sf)
     session.commit()
     logger.info("shortform %s", stage, extra=_log(sf.id, f"shortform_{stage}"))
     return _fresh(session, sf.id, user)
@@ -795,7 +805,8 @@ def request_render(shortform_id: int, data: RenderRequest, session: Session = De
             raise HTTPException(409, f"목소리를 받은 뒤 문장이 바뀐 장면이 있어요: {', '.join(map(str, changed))}. "
                                      "그대로 쓰려면 [그래도 만들기]를 눌러 주세요")
         options["voice"][jobs.VOICE_READ] = jobs.read_texts(sf.scenes)  # 알고 정했다: 다시 묻지 않는다
-    options[motion.OPTION_KEY] = motion.default_on(session, sf) if data.motion is None else data.motion
+    if not look.is_doll(sf):  # 인형 편은 언제나 움직인다: 고른 것으로 남기면 다음 편의 처음 값이 된다
+        options[motion.OPTION_KEY] = motion.default_on(session, sf) if data.motion is None else data.motion
     sf.options = options
     if not data.again and undo.unchanged(sf):  # 돌아가서 바꾼 것이 없다: 목소리·움직임·영상 어느 것도 다시 만들지 않는다(#145)
         return _commit_files(session, sf, user, "video_kept", [*stale, *undo.resume(session, sf)], fresh)
@@ -992,6 +1003,48 @@ def change_motion(shortform_id: int, data: MotionRequest, session: Session = Dep
     return _commit(session, sf, user, "motion_changed")
 
 
+def _again_from_review(session: Session, sf: models.Shortform) -> None:
+    """영상 확인에서 목소리·자막은 그대로 두고 장면 영상만 다시 만들기 전에: 지금 모습을 남기고 AI가 하려던 고치기는 끝낸다."""
+    if narration.only_in_video(session, sf):
+        raise HTTPException(409, "받은 목소리가 이 영상에만 들어 있어요. [그림·목소리로 돌아가기]를 누르고 영상을 한 번 다시 만든 뒤 눌러 주세요")
+    undo.keep(sf)
+    self_fix.settle(sf)
+
+
+@router.post("/shortforms/{shortform_id}/high-quality", response_model=ShortformOut)
+def make_high_quality(shortform_id: int, data: Action, session: Session = Depends(get_session),
+                      user: models.User = Depends(current_user)) -> ShortformOut:
+    """[고화질로 만들기](이슈 #179): 저화질 초안을 확정하고 같은 내용을 고화질로 다시 만든다. 목소리·자막은 그대로. 초안이 아니면 409."""
+    sf = _for_action(shortform_id, data, session, user)
+    if reason := finish.confirm_refusal(sf):
+        raise HTTPException(409, reason)
+    _again_from_review(session, sf)
+    finish.confirm(sf)
+    _move(sf, models.SF_RENDER_QUEUED)
+    sf.error = ""
+    jobs.put_sound(sf, remix=None)
+    motion.begin(session, sf)
+    return _commit(session, sf, user, "high_quality")
+
+
+@router.post("/shortforms/{shortform_id}/scenes/{scene_no}/remake", response_model=ShortformOut)
+def remake_scene(shortform_id: int, scene_no: int, data: RemakeRequest, session: Session = Depends(get_session),
+                 user: models.User = Depends(current_user)) -> ShortformOut:
+    """[이 장면 다시 짜기](이슈 #179): 인형 편의 한 장면만 장면 설명부터 다시 쓴다. 영상 확인이면 지금 화질로 그 장면만 다시 그려 영상을 새로
+    만들고(못 만들면 보던 영상 그대로), 그림·목소리 고르기면 한 장만 다시 그린다."""
+    sf = _for_asset_edit(shortform_id, scene_no, data.base_updated_at, session, user)
+    if not look.is_doll(sf):
+        raise HTTPException(409, "움직이는 인형 편에서만 장면을 다시 짤 수 있어요. [다시 그리기]를 눌러 주세요")
+    if reason := doll.remake_refusal(sf, scene_no):
+        raise HTTPException(409, reason)
+    wish = " ".join(data.wish.split())
+    if sf.status != models.SF_FINAL_REVIEW:
+        return _queue_ai_images(session, sf, user, [scene_no], "doll_remake", wish=wish)
+    _again_from_review(session, sf)
+    doll.remake(session, sf, {scene_no: wish})
+    return _commit(session, sf, user, "doll_remake")
+
+
 @router.post("/shortforms/{shortform_id}/sound", response_model=ShortformOut)
 def change_sound(shortform_id: int, data: SoundRequest, session: Session = Depends(get_session),
                  user: models.User = Depends(current_user)) -> ShortformOut:
@@ -1151,8 +1204,8 @@ class StyleRequest(Action):
 
 
 class LookRequest(Action):
-    """그림 느낌(이슈 #140): photo(사진 느낌) | render3d(3D 그림 느낌)."""
-    look: Literal["photo", "render3d"]
+    """그림 느낌(이슈 #140): photo(사진 느낌) | render3d(3D 그림 느낌) | doll(움직이는 인형, 이슈 #179)."""
+    look: Literal["photo", "render3d", "doll"]
 
 
 def _asset_error(exc: assets.AssetError) -> HTTPException:
@@ -1267,17 +1320,18 @@ def use_scene_card(shortform_id: int, scene_no: int, data: CardRequest, session:
 
 
 def _queue_ai_images(session: Session, sf: models.Shortform, user: models.User, numbers: list[int],
-                     stage: str, shot_fill: bool = False, picture_only: bool = False) -> ShortformOut:
-    """AI 그림 대기 줄을 넣고 그림 대기로(이슈 #90). 제공자가 꺼졌거나 월 상한을 넘으면 409(codex는 0원)."""
-    off = providers.image_off_reason()
-    if off:
-        raise HTTPException(409, off)
-    _lock_budget(session)
-    reason = budget.spend_reason(session, assets.pictures_to_draw(sf, numbers, picture_only) * providers.image_estimate_usd())
-    if reason:
-        raise HTTPException(409, reason)
+                     stage: str, shot_fill: bool = False, picture_only: bool = False, wish: str = "") -> ShortformOut:
+    """AI 그림 대기 줄을 넣고 그림 대기로(이슈 #90). 제공자가 꺼졌거나 월 상한을 넘으면 409(codex는 0원). 인형 장면은 그림을 그리지 않는다."""
+    if not look.is_doll(sf, numbers):
+        off = providers.image_off_reason()
+        if off:
+            raise HTTPException(409, off)
+        _lock_budget(session)
+        reason = budget.spend_reason(session, assets.pictures_to_draw(sf, numbers, picture_only) * providers.image_estimate_usd())
+        if reason:
+            raise HTTPException(409, reason)
     try:
-        old = assets.queue_ai(sf, numbers, shot_fill=shot_fill, picture_only=picture_only)
+        old = assets.queue_ai(sf, numbers, shot_fill=shot_fill, picture_only=picture_only, wish=wish)
     except assets.AssetError as exc:
         raise _asset_error(exc)
     return _finish_asset_edit(session, sf, user, stage, old)

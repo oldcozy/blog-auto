@@ -132,6 +132,22 @@ export function UndoBar({ sf, canEdit, busy, run }: Pick<StepProps, "sf" | "canE
   if (!canEdit || !sf.undo) return null;
   const unchanged = sf.undo.unchanged && !sf.working;
   const cancel = () => run(() => shortformApi.cancelBack(sf));
+  if (sf.finish?.stage === "confirmed") {
+    return (
+      <div className="notice" role="note">
+        <p>고화질을 만들고 있어요. 저화질 초안은 그대로 남아 있어요.</p>
+        <div className="actions">
+          <ConfirmButton
+            label="고화질 그만두기"
+            tone="cancel"
+            what="지금 그리던 장면은 버리고 저화질 초안으로 돌아가요. 다 그린 장면은 남아서 나중에 이어서 만들어요."
+            disabled={busy}
+            onConfirm={cancel}
+          />
+        </div>
+      </div>
+    );
+  }
   return (
     <div className="notice" role="note">
       <p>

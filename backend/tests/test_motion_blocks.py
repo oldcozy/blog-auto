@@ -5,6 +5,7 @@
 """
 
 import copy
+import hashlib
 import json
 from pathlib import Path
 import sys
@@ -39,7 +40,7 @@ def small(**changes):
 
 # ---------------------------------------------------------------- 형식
 def test_samples_and_example_are_clean():
-    assert len(SAMPLES) == 5
+    assert len(SAMPLES) == 8
     for spec in [scene.EXAMPLE, *(s["scene"] for s in SAMPLES.values())]:
         clean, problems, warnings = scene.check(spec)
         assert not problems and not warnings
@@ -504,8 +505,8 @@ def test_heroes_fill_the_phone_screen(name):
     for u in (0, .5, 1):
         t = u * show.seconds
         plan = [s for s in show.scene["camera"] if s["start"] * show.seconds <= t + 1e-6][-1]
-        kit = show.kit(t, static=False)
-        low, high = solid.bounds(kit.array()[np.isin(kit.owners, [n for n in plan["look"] if n in show.roles])])
+        kit = show.kit(t)
+        low, high = solid.bounds(kit.array()[np.isin(kit.owners, plan["look"])])
         corners = np.concatenate([np.stack([(low, high)[i][:, 0], (low, high)[j][:, 1], (low, high)[k][:, 2]], 1) for i in (0, 1) for j in (0, 1) for k in (0, 1)])
         wide, tall = np.ptp(camera.view(t).spot(corners)[0], axis=0)
         assert (wide > .72) if plan["size"] == "all" else (wide > .62 or tall > .42), (t, plan["size"], wide, tall)
@@ -663,8 +664,8 @@ def test_shader_powers_never_see_a_negative():
 def test_shader_knows_every_material():
     """그림 셰이더가 번호로 고르는 겉감과 solid.py의 번호가 어긋나지 않는다."""
     import re
-    names = {n: getattr(solid, n) for n in ("MATTE", "WOOD", "METAL", "FUR", "GLOW", "GRASS", "TILE", "ROAD", "CLOTH", "PILE", "GRAIN", "SKIN", "KNIT", "DENIM", "HAIR", "GLAZE", "LEAF", "CRUMB")}
-    assert sorted(names.values()) == list(range(18))
+    names = {n: getattr(solid, n) for n in ("MATTE", "WOOD", "METAL", "FUR", "GLOW", "GRASS", "TILE", "ROAD", "CLOTH", "PILE", "GRAIN", "SKIN", "KNIT", "DENIM", "HAIR", "GLAZE", "LEAF", "CRUMB", "WATER", "PUFF")}
+    assert sorted(names.values()) == list(range(20))
     used = {int(n) for n in re.findall(r"mat==(\d+)", glsl.FINISH)}
     assert used == set(names.values())
     for sample in SAMPLES.values():
@@ -682,6 +683,262 @@ def test_program_tells_the_app_it_can_draw_blocks_and_restarts_for_new_code():
     agent.renderer, agent.job = "", ""
     assert agent.state()["blocks"] == scene.BLOCKS
     assert "play.py" in {row[0] for row in motion_agent.code_stamp()}
+
+
+# ---------------------------------------------------------------- 시간에 따라 바뀌는 것
+# 엔진 1에서 뜬 값: 견본 → (정리한 설명의 해시, 가운데 때의 [조각 수, 자리의 합, 눈 자리])
+BEFORE = {"1_carry": ("3221e9ed89c350ae", [207, 212.2299, 0.0559, 0.5552, 2.0965]),
+         "2_wary": ("dd8b29ae7f7f5841", [189, 80.6466, -0.2638, 0.5738, 1.6739]),
+         "3_together": ("0a9325130627c79b", [234, 153.0928, 0.1539, 0.6888, 3.8237]),
+         "4_clink": ("4cef45c994905bf7", [145, 60.3068, -1.3265, 0.5849, 1.7164]),
+         "5_rest": ("8652c76ba5553fc4", [124, 67.7923, 0.1237, 0.6673, 3.4418])}
+
+
+@pytest.mark.parametrize("name", BEFORE)
+def test_old_scenes_read_and_look_as_before(name):
+    """새 문법이 생겨도 옛 설명은 정리한 꼴까지 그대로고, 씨앗값이 없거나 0이면 몸짓·카메라도 그대로다."""
+    clean = scene.normalize(SAMPLES[name]["scene"])
+    assert hashlib.sha256(json.dumps(clean, sort_keys=True).encode()).hexdigest()[:16] == BEFORE[name][0]
+    seconds = SAMPLES[name]["seconds"]
+    show, t = Show(clean, seconds, 0), .55 * seconds
+    count, total, *eye = BEFORE[name][1]
+    assert len(show.kit(t)) == count
+    assert np.abs(show.kit(t, static=False).array()[:, 12:15]).sum() == pytest.approx(total, abs=.02)
+    assert shots.Camera(show).view(t).eye == pytest.approx(eye, abs=.005)
+
+
+def prop(kind="ball", **more):
+    return small(things=[{"id": "it", "kind": kind, "at": "center", **more}], cast=[{"id": "dog", "kind": "dog", "at": "back left"}], acts=[{"who": "dog", "do": "wag", "start": 0}], camera=[{"look": "dog"}])
+
+
+PART = {"shape": "rod", "size": [.1, .4, .1], "at": [0, .2, 0]}
+
+
+@pytest.mark.parametrize("spec, words", [
+    (prop(moves=[{"start": .5, "end": .2, "grow": 2}]), ("things[0].moves[0]", "end")),
+    (prop(moves=[{"start": 0, "end": 1}]), ("moves[0]", "shift")),
+    (prop(moves=[{"start": 0, "end": 1, "to": "left", "shift": [1, 0, 0]}]), ("moves[0]", "하나만")),
+    (prop(moves=[{"start": 0, "end": 1, "shift": [1, 0]}]), ("moves[0].shift", "세 숫자")),
+    (prop(moves=[{"start": 0, "end": 1, "to": "moon"}]), ("moves[0].to", "moon")),
+    (prop(moves=[{"start": 0, "end": 1, "grow": 2, "pace": "zoom"}]), ("moves[0].pace", "zoom")),
+    (prop(sway="fly"), ("sway.how", "fly")),
+    (prop(show=[.8, .2]), ("show", "뒤")),
+    (prop("build", parts=[{**PART, "moves": [{"start": 0, "end": 1, "to": "left"}]}]), ("parts[0].moves[0]", "shift")),
+    (prop("window", moves=[{"start": 0, "end": 1, "to": "left"}]), ("moves", "벽")),
+    ({**prop(), "set": {"kind": "room", "flood": {"color": "red"}}}, ("set.flood", "height")),
+    ({**prop(), "set": {"kind": "room", "flood": "deep"}}, ("set.flood",)),
+])
+def test_wrong_changes_say_where(spec, words):
+    clean, problems, _ = scene.check(spec)
+    assert clean is None and any(all(w in p for w in words) for p in problems), problems
+
+
+def test_changes_are_kept_only_when_written():
+    clean = scene.normalize(prop(moves=[{"start": .5, "end": 1, "grow": 2}, {"start": 0, "end": .4, "shift": [0, 1, 0]}], sway="float", show=[0, .9], lift=1))
+    thing = clean["things"][0]
+    assert [m["start"] for m in thing["moves"]] == [0, .5] and thing["moves"][1]["grow"] == [2, 2, 2] and thing["sway"] == {"how": "float", "size": .5}
+    assert scene.normalize(clean) == clean
+    plain = scene.normalize(prop())["things"][0]
+    assert not {"moves", "sway", "show", "lift"} & set(plain) and "flood" not in scene.normalize(prop())["set"]
+
+
+def owned(show, name, t):
+    kit = show.kit(t, static=False)
+    return kit.array()[np.array(kit.owners) == name]
+
+
+def test_things_move_grow_and_fall_as_written():
+    show = Show(scene.normalize(prop("box", lift=2, moves=[{"start": .2, "end": .5, "to": "right", "pace": "fall"}, {"start": .6, "end": .9, "grow": [1, 3, 1]}])), 5)
+    spots = np.array([show.item("it", t)[:3, 3] for t in (0, .9, 2.5, 5)])
+    assert spots[0] == pytest.approx([0, 2, 0], abs=1e-6) and spots[1] == pytest.approx(spots[0])
+    assert spots[2][1] == pytest.approx(0, abs=1e-6) and spots[2][0] > .8 and spots[3] == pytest.approx(spots[2])
+    low, high = (np.array(v) for v in zip(*[(solid.bounds(owned(show, "it", t))[0].min(0), solid.bounds(owned(show, "it", t))[1].max(0)) for t in (2.6, 5)]))
+    assert low[1][1] == pytest.approx(low[0][1], abs=.01)  # 밑은 바닥에 붙어 있고
+    assert high[1][1] == pytest.approx(3 * high[0][1], rel=.05)  # 키만 세 배
+    assert high[1][0] - low[1][0] == pytest.approx(high[0][0] - low[0][0], rel=.05)
+
+
+def test_a_part_grows_from_its_own_end():
+    """기울인 기둥이 밑을 붙인 채 제 쪽으로 길어진다(물줄기·호스)."""
+    spec = prop("build", face="front", parts=[{**PART, "turn": [0, 0, -90], "at": [0, .5, 0], "moves": [{"start": 0, "end": 1, "grow": [1, 4, 1]}]}, {"shape": "ball", "size": [.1, .1, .1]}])
+    show = Show(scene.normalize(spec), 3)
+    first, last = (owned(show, "it", t)[0] for t in (0, 3))
+    ends = [(r[12:15] - r[4:7] * r[7], r[12:15] + r[4:7] * r[7]) for r in (first, last)]
+    assert ends[1][0] == pytest.approx(ends[0][0], abs=1e-6)
+    assert np.linalg.norm(ends[1][1] - ends[1][0]) == pytest.approx(4 * np.linalg.norm(ends[0][1] - ends[0][0]))
+
+
+def test_things_appear_and_vanish():
+    show = Show(scene.normalize(prop(show=[.4, .7])), 5)
+    assert [len(owned(show, "it", t)) > 0 for t in (0, 1.9, 2.5, 3.4, 3.6, 5)] == [False, False, True, True, False, False]
+
+
+@pytest.mark.parametrize("name", ["6_flood", "7_hose", "8_noodles"])
+def test_changing_things_do_not_jump(name):
+    """프레임 사이에 조각이 튀거나 갑자기 생기지 않는다: 새로 나온 조각은 아주 작게 시작하고, 이어지는 물건의 테두리는 조금씩만 달라진다."""
+    show, before = show_of(name), {}
+    for t in np.arange(1.0, 5.5, 1 / 30):
+        kit = show.kit(t, static=False)
+        rows, owners = kit.array(), np.array(kit.owners)
+        for item in show.items:
+            mine = rows[(owners == item) & (rows[:, [3, 7, 11]].max(1) > .03)]  # 불티·물방울처럼 아주 작은 것은 뺀다
+            if not len(mine):
+                before.pop(item, None)
+                continue
+            low, high = solid.bounds(mine)
+            box = np.concatenate([low.min(0), high.max(0)])
+            if item in before:
+                fast = np.abs(box - before[item]).max() * 30
+                assert fast < (12 if show.items[item].spec["kind"] in ("stream", "can") else 3.5), (item, t, fast)
+            before[item] = box
+
+
+def test_everyone_on_the_boat_goes_with_it():
+    """물이 차오르면 배가 뜨고, 탄 사람과 고양이가 함께 오르고 함께 간다."""
+    show = show_of("6_flood")
+    for who in ("man", "cat"):
+        gaps = []
+        for t in np.linspace(0, show.seconds, 40):
+            deck = show.deck("boat", t)
+            foot = show.root_matrix(show.roles[who], t)[:3, 3]
+            gaps.append(np.linalg.inv(deck) @ [*foot, 1])
+        assert np.ptp(np.array(gaps)[:, :3], axis=0).max() < .01, who
+    way = np.array([show.root(show.roles["man"], t) [:4] for t in (0, show.seconds)])
+    assert way[1][0] - way[0][0] > .9 and way[1][3] - way[0][3] > .3
+    boat = show.item("boat", show.seconds)
+    assert boat[1, 3] == pytest.approx(show.water(show.seconds) - .11, abs=.08)
+
+
+def test_getting_off_and_on_a_moving_thing_does_not_jump():
+    spec = {"version": 1, "set": {"kind": "yard"}, "things": [{"id": "boat", "kind": "boat", "at": [-1, 0], "sway": "float", "moves": [{"start": 0, "end": 1, "shift": [1.2, 0, 0]}]}],
+            "cast": [{"id": "man", "kind": "adult", "at": {"on": "boat"}}, {"id": "kid", "kind": "child", "at": [1.2, 1.2]}],
+            "acts": [{"who": "man", "do": "turn", "to": "right", "start": .05, "end": .2}, {"who": "man", "do": "walk", "to": "front left", "start": .4, "end": .8},
+                     {"who": "kid", "do": "walk", "to": {"on": "boat"}, "start": .1, "end": .6}], "camera": [{"look": ["man", "kid"]}]}
+    show = Show(scene.normalize(spec), 8)
+    for who in ("man", "kid"):
+        way = np.array([show.root_matrix(show.roles[who], t)[:3, 3] for t in frames(show)])
+        assert np.linalg.norm(np.diff(way, axis=0), axis=1).max() * 30 < 3.2, who
+    assert show.aboard(show.roles["man"], 1) == "boat" and not show.aboard(show.roles["man"], 7)
+    assert show.aboard(show.roles["kid"], 7) == "boat"
+
+
+def test_what_is_put_down_on_the_boat_rides_along():
+    spec = {"version": 1, "set": {"kind": "yard"}, "things": [{"id": "boat", "kind": "boat", "at": [-.8, 0], "moves": [{"start": .5, "end": 1, "shift": [1.5, 0, 0]}]}, {"id": "apple", "kind": "apple", "at": {"on": "boat", "side": "left"}}],
+            "cast": [{"id": "man", "kind": "adult", "at": {"on": "boat", "side": "left"}}],
+            "acts": [{"who": "man", "do": "grab", "what": "apple", "start": 0, "end": .15}, {"who": "man", "do": "drop", "start": .2, "end": .4}], "camera": [{"look": "man"}]}
+    show = Show(scene.normalize(spec), 7)
+    assert show.aboard(show.roles["man"]) == "boat"  # 집고 놓느라 내리지 않는다
+    a, b = (show.item("apple", t)[:3, 3] for t in (3.4, 7))
+    assert b[0] - a[0] == pytest.approx(1.5, abs=.02) and b[1] == pytest.approx(a[1], abs=.02)
+
+
+# ---- 물
+@pytest.mark.parametrize("kind", scene.SETS)
+def test_water_fills_any_set_and_the_camera_stays_above(kind):
+    spec = small(set={"kind": kind, "flood": {"height": .6, "start": 0, "end": .8, "color": "red"}}, things=[], cast=[{"id": "man", "kind": "adult", "at": "center"}], acts=[{"who": "man", "do": "wave", "start": 0}], camera=[{"look": "man", "height": "low"}])
+    _, show, camera = draw.prepare(spec, 4)
+    level = [show.water(t) for t in frames(show)]
+    assert level[0] == 0 and level[-1] == pytest.approx(.6) and np.diff(level).min() >= 0 and np.diff(level).max() < .02
+    row = next(r for r in show.kit(4).array() if round(r[19]) == solid.WATER)
+    assert row[13] + row[7] == pytest.approx(.6)
+    assert all(camera.view(t).eye[1] > show.water(t) + .1 for t in np.linspace(0, 4, 20))
+
+
+def test_what_nobody_will_see_is_told():
+    """방을 채우려던 큰 물 상자가 말없이 카메라 뒤로 사라지지 않는다."""
+    water = {"id": "water", "kind": "build", "at": "center", "parts": [{"shape": "box", "size": [6, .5, 6], "at": [0, .25, z], "color": "sky"} for z in (-5, 0, 5)]}
+    show = Show(scene.normalize(small(things=[water], acts=[{"who": "dog", "do": "wag", "start": 0}])), 3)
+    assert any("water" in w and "set.flood" in w for w in show.warnings)
+    assert show.item("water", 0)[2, 3] == pytest.approx(0)  # 앞으로 밀지 않는다
+    _, show, camera = draw.prepare(small(cast=[{"id": "dog", "kind": "dog", "at": "left"}, {"id": "cat", "kind": "cat", "at": [0, 5.5]}], acts=[{"who": "dog", "do": "wag", "start": 0}]), 3)
+    assert any("'cat'" in w and "화면" in w for w in camera.warnings) and not any("'dog'" in w for w in camera.warnings)
+    deep = small(set={"kind": "room", "flood": {"height": 1.2, "from": 1.2}}, things=[], cast=[{"id": "man", "kind": "adult", "at": "center"}, {"id": "cat", "kind": "cat", "at": "left"}], acts=[], camera=[{"look": ["man", "cat"]}])
+    assert any("'cat'" in w and "물에 잠겨" in w for w in draw.prepare(deep, 3)[2].warnings)
+
+
+def test_big_things_do_not_take_the_window_down():
+    big = {"id": "sea", "kind": "build", "at": "center", "parts": [{"shape": "box", "size": [5, .3, 5], "at": [0, .15, 0], "color": "sky"}]}
+    plain, filled = (Show(scene.normalize(small(things=things, acts=[{"who": "dog", "do": "wag", "start": 0}])), 2) for things in ([], [big]))
+
+    def walls(show):
+        return sum(r[13] > 1.2 and abs(r[14] - show.stage.back) < .2 for r in show.stage.kit.rows)
+    assert walls(filled) == walls(plain)
+
+
+# ---- 흐르는 것
+def test_a_stream_reaches_what_it_is_aimed_at_and_stops():
+    spec = small(things=[{"id": "pot", "kind": "pot", "at": "right"}, {"id": "water", "kind": "stream", "at": [-.3, 0], "lift": 1.1, "to": {"in": "pot"}, "arc": .2, "show": [.2, .7]}], acts=[{"who": "dog", "do": "look", "to": "water", "start": 0}])
+    show = Show(scene.normalize(spec), 5)
+    assert [len(owned(show, "water", t)) > 0 for t in (.9, 1.2, 3, 4.95)] == [False, True, True, False]
+    reach = [np.abs(owned(show, "water", t)[:, 12] - show.item("pot", 0)[0, 3]).min() for t in (1.05, 3)]
+    assert reach[0] > .5 and reach[1] < .1
+
+
+def test_flowing_things_can_come_from_a_head():
+    spec = small(things=[{"id": "steam", "kind": "smoke", "at": {"on": "dog"}}, {"id": "spit", "kind": "stream", "at": {"on": "dog"}, "to": "right"}], acts=[{"who": "dog", "do": "wag", "start": 0}])
+    show = Show(scene.normalize(spec), 4)
+    for t in (0, 2, 4):
+        root, _ = show.pose("dog", t)
+        assert np.hypot(*(show.item("steam", t)[:3, 3] - root[:3, 3])[[0, 2]]) < .6 and show.item("steam", t)[1, 3] > .4
+        assert np.isfinite(show.kit(t).array()).all()
+
+
+# ---- 앉아 먹기·높은 곳
+def test_seated_people_eat_where_they_sit_and_keep_looking():
+    spec = {"version": 1, "set": {"kind": "room"},
+            "things": [{"id": "table", "kind": "table", "at": "center"}, {"id": "c1", "kind": "chair", "at": {"by": "table", "side": "left"}, "face": "table"}, {"id": "c2", "kind": "chair", "at": {"by": "table", "side": "right"}, "face": "table"},
+                       {"id": "bowl", "kind": "bowl", "at": {"on": "table", "side": "left"}, "fill": "rice"}, {"id": "soup", "kind": "bowl", "at": {"on": "table", "side": "right"}, "fill": "soup"}],
+            "cast": [{"id": "man", "kind": "adult", "at": {"on": "c1"}, "pose": "sit"}, {"id": "kid", "kind": "child", "at": {"on": "c2"}, "pose": "sit"}],
+            "acts": [{"who": "man", "do": "look", "to": "kid", "start": 0}, {"who": "man", "do": "eat", "what": "bowl", "start": .1, "end": .9}, {"who": "kid", "do": "eat", "what": "soup", "start": .2, "end": 1}],
+            "camera": [{"look": ["man", "kid"]}]}
+    show = Show(scene.normalize(spec), 5)
+    man, kid = show.roles["man"], show.roles["kid"]
+    assert man.pose == kid.pose == "chair" and not man.trips and not kid.trips and not show.warnings
+    for t in np.linspace(0, 5, 11):
+        root, p = show.pose("man", t)
+        face = root[:3, :3] @ man.body.frames(p)[2][:3, 0]
+        assert face @ [1, 0, 0] > .6, t  # 상대(오른쪽)를 본다
+    hands = np.array([show.pose("man", t)[1]["hands"] for t in np.linspace(1.2, 4, 30)])
+    assert np.ptp(hands[..., 1], axis=0).max() > .1  # 손이 그릇과 입 사이를 오간다
+
+
+def test_a_pot_on_the_counter_can_be_seen_touched_and_taken():
+    spec = small(things=[{"id": "counter", "kind": "counter", "at": "back"}, {"id": "pot", "kind": "pot", "at": {"on": "counter"}}], cast=[{"id": "mom", "kind": "adult", "at": {"by": "pot"}}],
+                 acts=[{"who": "mom", "do": "look", "to": "pot", "start": 0}, {"who": "mom", "do": "reach", "to": "pot", "start": .1, "end": .4}, {"who": "mom", "do": "grab", "what": "pot", "start": .5, "end": .8}], camera=[{"look": ["mom", "pot"]}])
+    _, show, camera = draw.prepare(spec, 5)
+    assert not show.warnings and not camera.warnings and show.item("pot", 0)[1, 3] == pytest.approx(.8)
+    root, p = show.pose("mom", 1.3)
+    hand = solid.put(root, p["hands"][show._hand(show.roles["mom"], root, show._centre("pot", 1.3))] * show.roles["mom"].body.size)
+    assert hand[1] > .75 and np.linalg.norm(hand - show._centre("pot", 1.3)) < .35
+    assert show._holder("pot", 4.9) == "mom"
+    for t in (0, 2.5, 5):
+        spot = camera.view(t).spot(show._centre("pot", t))[0][0]
+        assert 0 < spot[0] < 1 and 0 < spot[1] < .55
+
+
+# ---- 씨앗값·초안과 고화질
+def test_the_seed_changes_only_the_small_motions():
+    clean, seconds = scene.normalize(SAMPLES["6_flood"]["scene"]), SAMPLES["6_flood"]["seconds"]
+    a, b, c = Show(clean, seconds, 7), Show(clean, seconds, 7), Show(clean, seconds, 8)
+    for t in (0, 2.2, 5):
+        assert np.array_equal(a.kit(t).array(), b.kit(t).array())
+        far = np.abs(a.root_matrix(a.roles["man"], t)[:3, 3] - c.root_matrix(c.roles["man"], t)[:3, 3]).max()
+        assert 0 < far < .3
+    assert np.array_equal(shots.Camera(a).view(3).eye, shots.Camera(b).view(3).eye)
+
+
+def test_runner_passes_quality_and_seed_and_reports_times(monkeypatch, tmp_path):
+    sent = {}
+
+    def run(argv, limit, on_line=None, cancelled=None):
+        sent.update(json.loads(Path(argv[-1]).read_text(encoding="utf-8")))
+        (tmp_path / "x.mp4").write_bytes(b"v")
+        return 0, {"ok": True, "renderer": "g", "frames": 30, "seconds": 9, "fps": 4, "recipe_hash": "h", "warnings": [], "prepare": 1.5, "draw": 7.5}, "", 300
+    monkeypatch.setattr(runner, "run", run)
+    info = runner.draw(block_job(kind="final", quality="draft", seed=41), None, tmp_path / "x.mp4", tmp_path, None)
+    assert (sent["quality"], sent["seed"]) == ("draft", 41) and (info["prepare"], info["draw"]) == (1.5, 7.5)
+    runner.draw(block_job(kind="final"), None, tmp_path / "x.mp4", tmp_path, None)
+    assert sent["seed"] == 0
 
 
 # ---------------------------------------------------------------- 실제로 그리기(moderngl·OpenGL이 있을 때)
@@ -751,3 +1008,27 @@ def test_patterns_do_not_shimmer_when_far(gl):
     view.lens = (view.lens[0] + 2 * .5 / 320, view.lens[1])  # 반 점만큼 옆으로
     b = painter.picture(rows, view, show.stage.light).astype(int)
     assert np.abs(a - b).max(2).mean() < 6
+
+
+def test_draft_and_high_quality_show_the_same_moment(gl):
+    """크기와 품질이 달라도 같은 설명·씨앗값이면 같은 때의 구도와 동작이 같다."""
+    import cv2
+    sample = SAMPLES["6_flood"]
+    pictures = []
+    for wide, quality in ((180, "draft"), (360, "normal")):
+        _, show, camera = draw.prepare(sample["scene"], sample["seconds"], 11)
+        picture = paint.Painter(gl, wide, wide * 16 // 9, quality).picture(*draw.moment(show, camera, 3.1), show.stage.light)
+        pictures.append(cv2.GaussianBlur(cv2.resize(picture, (180, 320), interpolation=cv2.INTER_AREA), (0, 0), 2).astype(float))
+    assert np.abs(pictures[0] - pictures[1]).mean() < 5
+
+
+def test_water_smoke_and_fire_are_drawn(gl, tmp_path):
+    import cv2
+    colors = {}
+    for name, u in (("6_flood", .6), ("7_hose", .45)):
+        draw.render(SAMPLES[name]["scene"], SAMPLES[name]["seconds"], 180, 320, 30, "still", tmp_path / f"{name}.jpg", ctx=gl, quality="draft", at=u)
+        colors[name] = cv2.imread(str(tmp_path / f"{name}.jpg")).astype(int)
+    soup = colors["6_flood"][240:]
+    assert ((soup[..., 2] > soup[..., 0] + 60) & (soup[..., 2] > soup[..., 1] + 20)).mean() > .7  # 아래는 온통 국물
+    fire = colors["7_hose"]
+    assert ((fire[..., 2] > 200) & (fire[..., 1] > 130) & (fire[..., 0] < 120)).mean() > .01

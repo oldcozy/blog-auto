@@ -1,0 +1,25 @@
+{
+ "note": "방이 국물로 잠기고, 사람과 고양이가 배를 타고 건너간다",
+ "seconds": 6,
+ "scene": {
+  "version": 1,
+  "set": {"kind": "room", "time": "day", "tone": "warm", "flood": {"height": 0.7, "from": 0.05, "start": 0, "end": 0.7, "color": "#e8843c", "waves": 0.5}},
+  "things": [
+   {"id": "boat", "kind": "boat", "at": [-0.75, 0.1], "sway": "float", "moves": [{"start": 0.1, "end": 1, "shift": [1.1, 0, 0]}]},
+   {"id": "bowl", "kind": "bowl", "at": [1.45, 0.75], "color": "white", "fill": "rice", "size": 1.4, "sway": {"how": "float", "size": 0.8}},
+   {"id": "can", "kind": "can", "at": [0.2, 0.5], "lift": 2.6, "moves": [{"start": 0.3, "end": 0.42, "to": [0.3, 0.95], "pace": "fall"}], "sway": {"how": "float", "size": 0.4}}
+  ],
+  "cast": [
+   {"id": "man", "kind": "adult", "at": {"on": "boat", "side": "right"}, "face": "right", "top": "teal", "hair": "short"},
+   {"id": "cat", "kind": "cat", "at": {"on": "boat", "side": "left"}, "face": "right", "pose": "sit", "color": "gray", "size": 0.8}
+  ],
+  "acts": [
+   {"who": "man", "do": "look", "to": "bowl", "start": 0},
+   {"who": "man", "do": "surprise", "start": 0.4, "end": 0.6},
+   {"who": "man", "do": "reach", "to": "bowl", "start": 0.62, "end": 1},
+   {"who": "cat", "do": "look", "to": "can", "start": 0.25},
+   {"who": "cat", "do": "look", "to": "man", "start": 0.6}
+  ],
+  "camera": [{"look": ["man", "cat", "boat"], "size": "all", "move": "follow", "height": "eye", "from": "front"}]
+ }
+}

@@ -12,7 +12,7 @@
 | `GET source/{id}` | | 그림 바이트(png·jpg·webp, 40MB까지) |
 | `GET after/{id}` | `after`가 참인 일에서만(속이 드러나는 장면) | 뒤 그림 바이트. 앞 그림과 같은 크기·구도 |
 | `POST progress/{id}` | `{claim_token, done, total}` 5초마다. 맡음을 이어 가는 신호이기도 하다 | `{cancel: true}`면 그리기를 멈추고 버린다 |
-| `POST result/{id}` | 본문 = 파일 그대로. `Content-Type: video/mp4`(final) 또는 `image/jpeg`(preview), `X-Content-Sha256`, `X-Recipe-Hash`, `X-Frames`, `X-Skipped-Effects`(건너뛴 효과, 쉼표), `X-Move-Notes`(물체를 덜 보낸 까닭, 퍼센트로 적은 여러 줄) | 아무 JSON. 같은 결과가 두 번 와도 한 번만 저장 |
+| `POST result/{id}` | 본문 = 파일 그대로. `Content-Type: video/mp4`(final) 또는 `image/jpeg`(preview), `X-Content-Sha256`, `X-Recipe-Hash`, `X-Frames`, `X-Skipped-Effects`(건너뛴 효과, 쉼표), `X-Move-Notes`(물체를 덜 보낸 까닭, 퍼센트로 적은 여러 줄), `X-Prepare-Seconds`·`X-Draw-Seconds`·`X-Frame-Seconds`(준비·그리기·한 장 평균 초), 블록 장면이면 `X-Scene-Notes`(적은 대로 되지 않은 것의 JSON 목록, 퍼센트로) | 아무 JSON. 같은 결과가 두 번 와도 한 번만 저장 |
 | `POST fail/{id}` | `{claim_token, code, detail}` | 아무 JSON |
 
 - 409·404·410은 "이 일은 이제 네 것이 아니다"로 보고 조용히 버린다. 401·403이면 프로그램이 멈춘다.
@@ -76,7 +76,7 @@ D:\prod\motion-agent\venv\Scripts\sseobom-motion.exe scripts\motion_agent.py --l
 GL 시험은 CI에서 건너뛴다(moderngl은 이 프로그램만 쓰는 패키지라 백엔드에 없다). 리눅스에서 직접: `apt install libegl1 libegl-mesa0` → `pip install -r scripts/motion/requirements.txt pytest` → `cd backend && pytest --noconftest tests/test_motion_*.py`.
 
 ## 블록 장면 (`blocks/`, 이슈 #177)
-장면 설명(JSON) → 둥근 블록 장난감들의 3D 그림 한 장이나 영상. 그림 장면과 달리 동물과 사람의 몸이 움직인다. 1단계는 프로그램만이고, 앱에서 맡기는 일(대본 → 장면 설명 → 검수)은 2단계다.
+장면 설명(JSON) → 둥근 블록 장난감들의 3D 그림 한 장이나 영상. 그림 장면과 달리 동물과 사람의 몸이 움직인다. 앱이 맡기는 차례(대본 → 장면 설명 → 저화질 초안 → 고화질)는 `docs/tasks/shortform-doll.md`.
 
 ```
 ... scripts\motion_agent.py --local-block scripts\motion\samples\blocks\1_carry.json 6 --state-dir D:\prod\motion-agent    # 장면 옆에 1_carry.block.jpg(그림 한 장)와 1_carry.block.mp4
@@ -88,15 +88,22 @@ GL 시험은 CI에서 건너뛴다(moderngl은 이 프로그램만 쓰는 패키
 
 | 파일 | 하는 일 |
 |---|---|
-| `scene.py` | 형식·검사·해시·`describe()`(Claude에게 줄 설명). **표준 라이브러리만**: 2단계에서 백엔드가 똑같은 사본을 쓸 수 있다 |
+| `scene.py` | 형식·검사·해시·`describe()`(Claude에게 줄 설명). **표준 라이브러리만**: 백엔드가 똑같은 사본(`backend/app/clips/block_scene.py`)을 쓴다. 고치면 다시 복사한다(시험이 견준다) |
 | `play.py` | 설명 + 초 → 시각마다의 자세와 물건 자리. 자리 정하기, 이동 → 자세 → 겹치는 몸짓 |
 | `walk.py` | 길 찾기(가구 비켜 가기)와 발 디딤. 디딘 발은 땅에 박혀 있고 몸이 지나가므로 미끄러지지 않는다 |
+| `change.py` | 시간에 따라 바뀌는 물건: `moves`(옮김·커짐·돌기)·`sway`·`show`를 그 시각의 자리·크기로. 처음에 한 번 셈해 두고 시각만 넣어 꺼내므로 장면을 다시 준비하지 않는다 |
+| `flow.py` | 흐르는 것(`stream`·`smoke`·`fire`)의 조각을 시각마다 만든다 |
 | `shots.py` | 카메라: 크기·움직임으로 거리를 셈하고, 가려지거나 등을 보이는 쪽을 피하고, 자막 띠(높이 50~65%) 위에 주인공을 둔다 |
 | `actors.py` | 뼈대와 생김새: `Beast`(네 발), `Person`(두 발). 새 동물은 `SHAPES`에 치수를 더하고 `scene.CAST`에 이름을 올린다 |
 | `props.py` · `sets.py` | 물건과 세트. 새 물건은 `scene.THINGS`와 만드는 함수 하나(시험이 둘이 맞는지 본다) |
 | `solid.py` · `tree.py` | 조각(둥근 상자·타원·기둥·그릇)과 빠르게 찾는 나무(BVH) |
 | `glsl.py` · `paint.py` · `draw.py` | 셰이더, 한 장 그리기(품질 세 단계), 그림·영상 저장 |
 
+- **바뀌는 것**: `moves`·`sway`·`show`가 있거나 흐르는 물건은 멈춘 조각(`Show.static`)에 넣지 않고 매 프레임 만든다. 카메라도 그때그때의 자리와 크기를 본다. 튐이 없는지는 시험이 프레임마다 견준다.
+- **탈것**: 움직이는 물건 위에 자리 잡거나(`{"on": …}`) 그 위로 걸어가 탄 인물과, 그 위에 놓은 물건은 갑판의 틀(`Show.deck`)에 붙어 함께 간다. 걸어서 내리면 떼어 낸다.
+- **차오르는 물**(`set.flood`): 세트 바닥을 덮는 물판 하나(`sets.water`)와 물결 셰이더(`glsl.py`의 `ripple`). `sway` float인 물건은 물을 타고 오르고, 카메라는 물 위에 머문다. 물에는 앞을 채우는 화분을 놓지 않는다.
+- **씨앗값**(`seed`, 일에 적는 정수): 숨·깜박임·흔들림이 시작하는 때만 옮긴다. 같은 설명·초·씨앗값이면 초안(540×960 `draft`)과 고화질(1080×1920)의 구도와 동작이 같다. 없거나 0이면 씨앗값이 생기기 전과 같은 그림이다.
+- **걸린 시간**: 결과에 준비(검사·시간표·카메라·셰이더)와 그리기를 나눠 보낸다(위 `X-Prepare-Seconds`·`X-Draw-Seconds`·`X-Frame-Seconds`). 식히느라 쉰 시간은 그리기에 넣지 않는다.
 - **좌표**: m, x 오른쪽·y 위·z 화면 앞. 인물과 물건의 앞은 제 +x.
 - **재질**: 조각마다 겉감 번호가 있다(`solid.py`의 `FUR`·`CLOTH`·`KNIT`·`GRAIN`·`METAL`…). 털·뜨개·천·나뭇결·깔개·잔디는 그림 파일 없이 셰이더의 식으로 만들고(`glsl.py`의 `skin`), 무늬 한 칸이 화면의 점보다 잘아지면 옅어져(`seen`) 먼 곳이 지글거리지 않는다. 금속·유약·나무 바닥에는 둘레가 비친다(`mirror`). 같은 겉감의 이웃 조각은 이음새의 면과 빛깔을 섞는다(`melt`). 새 겉감은 `solid.py`의 번호와 `skin`의 갈래를 함께 더한다(시험이 견준다).
 - **빛**: 해(부드러운 그림자) + 하늘빛 + 한 번 되튄 빛을 반 크기로 셈해 테두리를 지키며 고른다. 표본의 자리가 화면 칸마다 정해져 있어(무작위 수 없음) 같은 때는 늘 같은 그림이고, 멈춘 곳이 지글거리지 않는다. 바싹 붙은 곳은 더 어둡게(발·그릇 밑), 털 가장자리에는 도는 빛, 해가 있는 방과 가게에는 창틀 모양의 햇빛 자국(`sets.BEAM`)이 든다.
@@ -107,11 +114,17 @@ GL 시험은 CI에서 건너뛴다(moderngl은 이 프로그램만 쓰는 패키
 - **잘게 나누기**: 한 번에 0.08초쯤만 그리도록 띠의 높이를 재며 맞춘다(Windows의 2초 한도).
 - **열과 시간**: 20초마다 그래픽 온도를 보고 82도를 넘으면 76도가 될 때까지(한 번에 40초까지) 쉰다. 쉰 시간은 제한에서 뺀다. 제한은 영상 120초 + 프레임당 8초(최대 30분), 그림 120초. 메모리 한도·멈춤 처리는 그림 장면과 같다(`runner.run`).
 - **일의 모양**: `runner.draw`에 `blocks`(장면 설명)가 든 일을 주면 그림(`source`)과 레시피 없이 그린다. `kind`에 `still`(그림 한 장, 장면의 가운데 때)이 더 있다. 앱은 `heartbeat`의 `blocks`가 있는 프로그램에만 이런 일을 맡겨야 한다. 그림 장면의 `ENGINE`·`LOOK`·해시는 그대로다.
-- **틀린 설명**: 형식이 틀리거나(`check`) 할 수 없는 일(닿지 않는 것을 물기 등, `play.py`)이면 `fail.code`는 `recipe`이고 detail이 고칠 점 목록이다. 시간이 모자라 덜 걸은 것은 `warnings`로 알린다.
+- **틀린 설명**: 형식이 틀리거나(`check`) 할 수 없는 일(닿지 않는 것을 물기 등, `play.py`)이면 `fail.code`는 `recipe`이고 detail이 고칠 점 목록이다. detail은 8000자까지 자르지 않고 보낸다. 그리기는 했지만 적은 대로 되지 않은 것(시간이 모자라 덜 걸음, 한 번도 화면에 나오지 않음, 내내 물에 잠김, 방보다 큰 물건)은 `warnings`이고 결과 헤더 `X-Scene-Notes`(JSON 목록을 퍼센트로, 4000자 안)로 간다.
 - **생김새**: 모서리가 둥근 나무·플라스틱 장난감. 다른 블록 게임의 캐릭터·얼굴·비율·이름을 따라 하지 않는다.
-- **남은 한계**: 카메라는 컷 안에서 한 방향만 본다(돌기 `orbit`은 조금만). 인물끼리 몸이 스치는 것은 막지 않는다. 물·연기·글자는 없다.
+- **남은 한계**: 카메라는 컷 안에서 한 방향만 본다(돌기 `orbit`은 조금만). 인물끼리 몸이 스치는 것은 막지 않는다. 글자는 없다. 물은 한 면으로 차오를 뿐 물건에 부딪혀 튀지 않고, 물줄기·연기·불은 다른 물건에 막히지 않는다.
 
-견본 다섯 개는 `samples/blocks/`, 앞·가운데·끝을 붙인 그림은 `samples/out/block_*.jpg`(`cd scripts && python -m motion.samples.blocks_sheet`로 다시 만든다). 밤의 방·저녁 마당·들판·길 한 장씩은 `samples/blocks/sets/sets.json` → `block_sets.jpg`.
+견본 여덟 개는 `samples/blocks/`, 앞·가운데·끝을 붙인 그림은 `samples/out/block_*.jpg`(`cd scripts && python -m motion.samples.blocks_sheet`로 다시 만든다). 밤의 방·저녁 마당·들판·길 한 장씩은 `samples/blocks/sets/sets.json` → `block_sets.jpg`.
+
+![국물에 잠긴 방의 배](samples/out/block_6_flood.jpg)
+
+![불을 끄는 물줄기](samples/out/block_7_hose.jpg)
+
+![부풀어 오르는 면](samples/out/block_8_noodles.jpg)
 
 ![밤의 방, 저녁 마당, 들판, 길](samples/out/block_sets.jpg)
 
@@ -122,17 +135,27 @@ GL 시험은 CI에서 건너뛴다(moderngl은 이 프로그램만 쓰는 패키
 ```text
 장면을 블록 장난감 인형극처럼 적는 JSON이다. 숫자 좌표가 아니라 이름으로 '누가 언제 어디로 가서 무엇을 한다'를 적으면 엔진이 거리·걸음·관절·카메라를 셈해 3D로 그린다.
 {"version":1, "set":{...}, "things":[...], "cast":[...], "acts":[...], "camera":[...], "note":"무엇을 보이려는 장면인지 한 줄"}
-set: kind=room(거실(나무 바닥, 벽, 창)), yard(마당(잔디, 울타리, 나무)), street(길거리(찻길, 보도, 건물)), field(들판(풀밭, 언덕, 나무)), shop(가게(타일 바닥, 진열장)), studio(배경 없는 한 색 바탕(물건·원리를 보일 때)); time=day(낮), evening(저녁(노을)), night(밤); tone=warm(따뜻하게), clear(맑게), cool(서늘하게), pink(분홍빛); wall·floor=빛깔(없어도 됨); decor=false면 딸린 장식을 뺀다. 창·화분 같은 장식은 세트에 이미 있으니 things에는 이야기에 필요한 것만 적는다.
+set: kind=room(거실(나무 바닥, 벽, 창)), yard(마당(잔디, 울타리, 나무)), street(길거리(찻길, 보도, 건물)), field(들판(풀밭, 언덕, 나무)), shop(가게(타일 바닥, 진열장)), studio(배경 없는 한 색 바탕(물건·원리를 보일 때)); time=day(낮), evening(저녁(노을)), night(밤); tone=warm(따뜻하게), clear(맑게), cool(서늘하게), pink(분홍빛); wall·floor=빛깔(없어도 됨); decor=false면 딸린 장식을 뺀다; flood={"height":물 높이 m(발목 0.1, 어른 무릎 0.35, 허리 0.65, 가슴 0.9), "from":처음 높이(기본 0), "start"·"end":0~1, "color", "waves":0~1}(방·마당이 물이나 국물에 잠김. 앞 장면에서 이미 찼으면 from을 height와 같게. 방을 채우는 물은 build가 아니라 이것으로). 창·화분 같은 장식은 세트에 이미 있으니 things에는 이야기에 필요한 것만 적는다.
 빛깔: 이름(white, cream, beige, sand, brown, dark brown, black, gray, light gray, dark gray, silver, gold, red, orange, yellow, green, dark green, mint, teal, sky, blue, navy, purple, lavender, pink, coral) 또는 "#rrggbb".
 자리(at·to): "center" · "left" · "right" · "front" · "back" · "front left" · "front right" · "back left" · "back right"(화면에서 본 칸. back은 멀리) · {"by":이름,"side":"left"}(그 곁. side는 화면 쪽이고 없으면 그것의 앞) · {"on":이름} · {"in":이름} · [x,z](m, x는 오른쪽·z는 화면 앞. 꼭 필요할 때만. 방은 가로·세로 약 -2~2). 이름만 적으면 그 곁이다.
 things: {"id":영어 이름, "kind", "at", "face"(보는 쪽: front|back|left|right 또는 이름), "size"(0.3~3배), "color", "accent"(둘째 빛깔)}. 최대 24개
-  - 위에 놓을 수 있는 것: sofa(소파), chair(의자), bench(긴 의자), bed(침대), table(탁자), low_table(낮은 탁자), counter(계산대·조리대), shelf(선반장), plate(접시), box(상자), rock(돌), build(목록에 없는 것을 parts로 직접 지음)
+  - 위에 놓을 수 있는 것: sofa(소파), chair(의자), bench(긴 의자), bed(침대), table(탁자), low_table(낮은 탁자), counter(계산대·조리대), shelf(선반장), plate(접시), box(상자), rock(돌), boat(배. 위에 서거나 앉아 함께 움직인다), build(목록에 없는 것을 parts로 직접 지음)
   - 앉을 수 있는 것: sofa(소파), chair(의자), bench(긴 의자), bed(침대)
   - 그 밖: fridge(냉장고), lamp(키 큰 전등), tv(텔레비전), plant(화분), tree(나무), pine(뾰족한 나무), bush(덤불), flower(꽃), fence(울타리), house(집), dog_house(개집), car(차), street_lamp(가로등), sign(세운 간판(글자 없음)), mailbox(우체통)
   - 바닥에 까는 것: rug(깔개), cushion(방석·쿠션), pet_bed(반려동물 침대)
   - 벽에 붙는 것: door(문), window(창), picture(액자)
   - 안에 담는 것(fill: none|kibble|water|milk|rice|soup|coffee): bowl(밥그릇·그릇), cup(컵), pot(냄비), box(상자), basket(바구니)
   - 물거나 들 수 있는 것: bowl(밥그릇·그릇), plate(접시), cup(컵), pot(냄비), bottle(병), can(깡통), box(상자), bag(봉지·자루), basket(바구니), gift(선물 상자), kibble(사료 한 입), bone(뼈다귀), bread(빵), apple(사과), fish(생선), cake(케이크), ball(공), book(책), phone(휴대폰), letter(편지·종이), coin(동전), clock(시계), build(목록에 없는 것을 parts로 직접 지음)
+  - 흐르는 것: stream(물줄기. at에서 to까지 자라며 흐름), smoke(연기·김. 피어오름), fire(불. 일렁임)
+  - 물건에는 더 적을 수 있다: "lift"(바닥이나 놓인 곳에서 띄울 높이 m), "moves"·"sway"·"show"(시간에 따라 바뀜. build의 조각에도 하나하나 쓴다. 인물에는 못 쓴다).
+    - moves: [{"start":0~1, "end":0~1, "to":가서 놓일 자리 | "shift":[오른쪽,위,앞] m(처음 자리에서), "grow":몇 배(숫자 하나나 [너비,높이,깊이], 처음 크기 기준), "hold":커질 때 붙박인 쪽(bottom|top|left|right|front|back|center. 기본 bottom), "turn":[x,y,z] 도, "pace":soft(천천히 떠나 천천히 멈춤), even(같은 빠르기), fall(점점 빨라져 떨어지고 살짝 튐)}]. 적은 것만 바뀌고 다음 줄까지 그대로 있는다. 조각에는 to 대신 shift. 최대 8줄. 스스로 움직이는 것에만 쓴다(인물이 옮기는 것은 grab·drop).
+    - sway: float(물에 뜬 듯 오르내리며 기우뚱. set.flood가 있으면 차오르는 물을 타고 함께 오른다), wobble(젤리·면처럼 출렁출렁), shake(덜덜 떨림). 세기는 {"how":"float","size":0~1}.
+    - show: [언제부터,언제까지]. 그 밖의 때는 없다. 나타날 때 톡 커지고 사라질 때 톡 줄어든다.
+    - 움직이는 물건 위의 인물과 물건은 함께 움직인다(탈것). 배에 태우기: {"id":"boat","kind":"boat","at":"left","sway":"float","moves":[{"start":0,"end":0.9,"to":"right"}]}, 인물은 "at":{"on":"boat"}. 타고 있는 동안에는 walk를 쓰지 않는다(쓰면 내린다).
+  - 흐르는 것 stream·smoke·fire는 흐름·일렁임이 저절로 나온다. at에 {"on":이름}을 쓰면 물건이나 사람 머리(stream은 입) 위에서 난다. size로 굵기·크기, show로 언제 나올지.
+    - 물줄기: {"id":"water","kind":"stream","at":"left","lift":1.2,"to":{"in":"pot"},"arc":0.2,"show":[0.2,0.8]}. at에서 나와 to까지 자라며 떨어진다. to가 없으면 바로 아래 바닥. arc는 위로 솟는 높이 m.
+    - 냄비의 김: {"id":"steam","kind":"smoke","at":{"in":"pot"},"color":"white","size":0.6} · 불: {"id":"flame","kind":"fire","at":"right","moves":[{"start":0.2,"end":0.7,"grow":2.5}]}
+    - 떨어지는 것: {"id":"apple","kind":"apple","at":"center","lift":2,"moves":[{"start":0.2,"end":0.35,"to":"center","pace":"fall"}]} · 부풀어 오르는 면 더미: build에 "sway":"wobble"과 "moves":[{"start":0,"end":0.8,"grow":[2,4,2]}]
   - build의 parts: [{"shape":box|ball|rod|tub, "size":[너비,높이,깊이] m, "at":[오른쪽,가운데 높이,앞] m, "color", "round":0~1(모서리 둥글기), "turn":[x,y,z] 도, "top":위쪽 굵기 비율(rod·tub), "finish":matte|wood|metal|fur|glow}]. 바닥은 높이 0. 어른 키가 1.4m, 강아지 키가 0.7m다. 최대 60조각
 cast: {"id", "kind":dog(강아지), cat(고양이), adult(어른), child(아이), "at", "face", "pose":stand(서기), sit(앉기), lie(엎드리기·눕기), sleep(잠자기), "size"(0.5~1.6배)}. 최대 5명
   - 동물의 생김새: color(털), belly(배·주둥이), socks(발), ears(귀 처짐·쫑긋: floppy|pointed), pattern(얼룩·줄무늬: none|patch|stripes), collar(목걸이(인식표가 달림))

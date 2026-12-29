@@ -427,12 +427,15 @@ def _slot(asset: models.ShortformAsset) -> tuple[int, bool]:
 
 def aside(sf: models.Shortform) -> dict:
     """지금 대본과 거기 딸린 것(붙은 그림의 상태·파일·표시, 그림 느낌 추천, 목소리, 주제)의 사본: 치워 둘 때와 [돌아가기 취소]가 같이 쓴다."""
+    from app.shortform import doll  # 순환 피하기
+
     now = [asset for asset in sf.assets if asset.status != models.SF_ASSET_REJECTED]
-    seen = look.view(sf)
+    seen, sheet = look.view(sf), doll.sheet_of(sf)
     return {"id": script_id(sf), "topic": topic_of(sf), "scenes": sf.scenes, "research": sf.research or {},
             "assets": {str(a.id): a.status for a in now}, "paths": {str(a.id): a.path for a in now if a.path},
             "meta": {str(a.id): meta for a in now if (meta := jobs.asset_meta(sf, a.id))},
-            "look": {key: seen[key] for key in ("suggested", "why")}, "voice": voice_now(sf), "at": _now().isoformat()}
+            "look": {key: seen[key] for key in ("suggested", "why")}, "voice": voice_now(sf), "at": _now().isoformat(),
+            **({"doll": sheet} if sheet else {})}  # 인형 편의 등장인물표(이슈 #179)
 
 
 def _swap(sf: models.Shortform, scenes: list[dict], research: dict, back: dict, change: str = "script") -> None:
@@ -442,6 +445,8 @@ def _swap(sf: models.Shortform, scenes: list[dict], research: dict, back: dict, 
     장면마다 그 대본이 쓰던 그림이 먼저다. 없으면 depends.keeps_picture가 허락하는 지금 그림을 이어 쓰고, 나머지는 비운다. 치우는 대본에는
     지금 붙은 것을 모두 적어 둔다(이어 쓰는 것도: 그 뒤 새 대본에서 바꿔도 되돌리면 돌아오게). 여기서 파일은 지우지 않는다. 만든 영상도
     새 영상이 나올 때까지 둔다."""
+    from app.shortform import doll  # 순환 피하기
+
     before, after = _by_no(sf.scenes), _by_no(scenes)
     now = [asset for asset in sf.assets if asset.status != models.SF_ASSET_REJECTED]
     fronts = jobs.live_assets(sf)
@@ -475,6 +480,7 @@ def _swap(sf: models.Shortform, scenes: list[dict], research: dict, back: dict, 
     mood.put(sf, mood.written(sf))  # 되돌린 대본의 분위기도 함께 돌아온다(#180)
     if back.get("scenes"):
         put_topic(sf, back)
+        doll.put_sheet(sf, back.get("doll") or {})
     else:
         _set(sf, TOPIC_KEY, None)  # 새 대본은 지금 주제의 것
     _set(sf, ID_KEY, str(back.get("id") or ""))

@@ -108,6 +108,8 @@ class Settings(BaseSettings):
     # 숏폼 움직임(이슈 #128, docs/tasks/shortform-motion.md): 한 편에 쓸 시간(분). 넘으면 남은 장면은 입체감·카메라만, 15분 더 넘으면
     # 지금의 확대 방식. 장면 영상 파일은 모두 합쳐 이 크기(MB)까지만 남긴다(넘으면 오래된 것부터 지움, 레시피는 남아 다시 그릴 수 있다)
     shortform_motion_budget_minutes: int = Field(default=45, ge=5, le=240)
+    # 움직이는 인형 편(이슈 #179)은 그림으로 대신할 수 없어 멈추는 상한이다. 저화질 초안은 위의 시간, 고화질은 이 시간(분). 프로그램이 실제로 그린 시간만 센다
+    shortform_doll_high_minutes: int = Field(default=180, ge=10, le=720)
     shortform_motion_disk_mb: int = Field(default=3000, ge=100)
     # 본보기(이슈 #147, app/ai/examples): on=대본·그림·움직임·소리 지시문에 짧게 끼움, off=끔, 켤 단계만 적기도 됨(script,motion)
     shortform_examples: str = "on"

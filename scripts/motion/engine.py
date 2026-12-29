@@ -55,6 +55,8 @@ class Info:
     fps: float
     recipe_hash: str
     warnings: list = field(default_factory=list)
+    prepare: float = 0.0  # 그리기 앞의 준비(초). 재지 않았으면 0
+    draw: float = 0.0  # 그리기만 걸린 시간(초)
 
 
 def ffmpeg_exe():
@@ -471,4 +473,4 @@ def render(image, recipe, seconds, w, h, fps, kind, out=None, depth=None, limit=
             temp.unlink()
     spent = time.monotonic() - drawing
     return Info(str(out), renderer_name(ctx), frames if kind == "final" else len(jobs), round(time.monotonic() - begin, 2),
-                round(len(jobs) / max(spent, 1e-6), 2), recipes.recipe_hash(clean), warnings)
+                round(len(jobs) / max(spent, 1e-6), 2), recipes.recipe_hash(clean), warnings, prepare=round(drawing - begin, 2), draw=round(spent, 2))

@@ -56,7 +56,7 @@ vec3 normal(Hit hit){ int id=hit.id; vec4 a=row(0,id),b=row(1,id),c=row(2,id),s=
     else { float e=max(s.x,1e-5),v=max(abs(p.y)-(h.y-e),0.)/e,u=clamp((l-(R-e))/e,0.,1.); bool flat_=abs(p.y)>h.y-1e-4; n=normalize(side*(flat_?u*u*.9:1.)+vec3(0.,sign(p.y),0.)*(flat_?1.:v*v*.9)); } }
   return normalize(a.xyz*n.x+b.xyz*n.y+c.xyz*n.z); }
 // 이어 붙인 조각의 이음새를 살처럼 부드럽게: 같은 겉감의 이웃 조각이 가까우면 그 면의 방향을 섞는다. near_far: 빛깔도 섞을지(무늬의 경계가 털처럼 번진다)
-bool melts(int mat){ return mat==3||mat>=11&&mat<=14; }
+bool melts(int mat){ return mat==3||mat>=11&&mat<=14||mat>=18; }
 vec3 melt(Hit hit,vec3 w,vec3 n,float ruffle,inout vec3 colour_){
   int mat=int(row(4,hit.id).w+.5); if(!melts(mat)) return n; vec4 mine=row(5,hit.id); vec3 sum=n,tint=colour_; float all=1.,own=min(row(0,hit.id).w,min(row(1,hit.id).w,row(2,hit.id).w)); int i=0;
   while(i<count){ vec4 a=texelFetch(nodes,ivec2(0,i),0),b=texelFetch(nodes,ivec2(1,i),0); if(any(lessThan(w,a.xyz-.05))||any(greaterThan(w,b.xyz+.05))){ i=int(a.w); continue; }
@@ -120,6 +120,9 @@ float hash3(vec3 p){ p=fract(p*.1031); p+=dot(p,p.zyx+31.32); return fract((p.x+
 float noise3(vec3 p){ vec3 i=floor(p),f=fract(p); f=f*f*(3.-2.*f); vec2 e=vec2(0.,1.);
   return mix(mix(mix(hash3(i),hash3(i+e.yxx),f.x),mix(hash3(i+e.xyx),hash3(i+e.yyx),f.x),f.y),mix(mix(hash3(i+e.xxy),hash3(i+e.yxy),f.x),mix(hash3(i+e.xyy),hash3(i+1.),f.x),f.y),f.z); }
 float seen(float period,float foot){ return 1.-smoothstep(.22,.6,foot/period); }  // 무늬 한 칸이 화면의 점보다 잘면 옅어진다(지글거리지 않게)
+// 물결: 여러 쪽으로 흐르는 물마루를 겹친 면의 방향. h는 물마루의 높이(-1~1)
+vec3 ripple(vec2 w,float time,float amp,float foot,out float h){ vec2 g=vec2(0.); h=0.; float k=3.1,a=.055,z=1.; for(int i=0;i<6;i++){ float t=float(i)*2.1+.4; vec2 d=vec2(cos(t),sin(t)); float x=dot(d,w)*k+time*(.9+.55*float(i))+h*.6;
+    a*=mix(1.,seen(6.2831853/k,foot),.9); g+=d*cos(x)*a*k; h+=sin(x)*z; z*=.62; k*=1.62; a*=.56; } h/=2.4; return normalize(vec3(-g.x*amp,1.,-g.y*amp)); }
 float strands(vec3 q){ return noise3(q)*.65+noise3(q*2.1+7.)*.35; }
 // 뜨개 한 코의 높이: 두 가닥이 V자로 만난다
 float stitch(vec2 q){ q/=vec2(.021,.017); float x=fract(q.x)*2.-1.,y=q.y-abs(x)*.75,b=1.-abs(abs(x)-.5)*2.; return sqrt(max(b,0.))*(.55+.45*cos(6.2831853*y)); }
@@ -167,10 +170,12 @@ vec3 film(vec3 c){ return (c*(2.51*c+.03))/(c*(2.43*c+.59)+.14); }
 vec3 colour(vec3 d,int k){ Hit h; near_=false; blur_=soft_most; if(!trace(eye,d,1e4,false,true,h)) return mix(back_low,back_high,smoothstep(-.02,.55,d.y));
   float z=h.t*dot(d,ahead); blur_=min(soft_far*max(1.-focus/z,0.),soft_most); near_=row(3,h.id).w>15.5; vec4 c=row(4,h.id); int mat=int(c.w+.5); if(mat==4) return c.rgb;
   vec4 e0=row(0,h.id),e1=row(1,h.id),e2=row(2,h.id); mat3 axes=mat3(e0.xyz,e1.xyz,e2.xyz); vec3 n0=normal(h),w=eye+d*h.t,p=h.p,big=vec3(e0.w,e1.w,e2.w); float foot=z*2./(size.y*focal);
-  vec3 tint=c.rgb,n1=melt(h,w,n0,mat==3?.008*noise3(p*90.):0.,tint),n=n1; tint=skin(tint,mat,w,p,big,transpose(axes)*n0,axes,foot,n); vec4 l=lit(w,n1);
+  vec3 tint=c.rgb,n1=melt(h,w,n0,mat==3?.008*noise3(p*90.):0.,tint),n=n1; tint=skin(tint,mat,w,p,big,transpose(axes)*n0,axes,foot,n); float crest=0.; vec4 s=row(5,h.id); if(mat==18&&s.z>0.&&n0.y>.5){ n=ripple(w.xz,s.y,s.z*2.2,foot,crest); tint*=1.+.13*crest*min(s.z*2.,1.); } vec4 l=lit(w,n1);
   float sharp=max(dot(n1,-d),0.),f=max(dot(n,sun),0.),edge=pow(max(1.-sharp,0.),3.),spec=max(dot(n,normalize(sun-d)),0.),beam_=beam.w>0.?.86+pane(w):1.; vec3 day=sun_color*l.a*beam_,out_=tint*(l.rgb+day*f);
   if(mat==2){ vec3 r=mirror(w,n,d,.1,k); out_=out_*.22+r*mix(tint,vec3(1.),.25+.5*edge)*.8+day*pow(spec,90.)*1.2; }
   else if(mat==15){ float g=.045+.6*pow(max(1.-sharp,0.),4.); out_=out_*(1.-g*.6)+mirror(w,n,d,.03,k)*g+day*pow(spec,160.)*1.3; }
+  else if(mat==18){ float g=.07+.55*pow(max(1.-max(dot(n,-d),0.),0.),4.); out_=out_*(1.-g*.7)+mirror(w,n,d,.04,k)*g+day*pow(spec,120.)*1.1+l.rgb*smoothstep(.45,.9,crest)*.05; }
+  else if(mat==19) out_=tint*(l.rgb*1.1+day*(.3+.45*f)+(l.rgb+day*.3)*edge*.25);  // 폭신한 연기: 번들거리지 않고 속까지 환하다
   else if(mat==1||mat==6){ float g=.035+.42*pow(max(1.-sharp,0.),4.); out_=out_*(1.-g*.5)+mirror(w,n1,d,.13,k)*g*.8+day*pow(spec,40.)*.12; }
   else if(mat==10) out_+=day*f*pow(spec,36.)*.22+l.rgb*edge*.08;
   else if(mat==3){ float rim=pow(max(1.-sharp,0.),2.2); out_+=(l.rgb*.42+day*.3*max(dot(n1,sun)*.5+.5,0.))*rim*mix(tint,vec3(1.),.35); }  // 털 가장자리에 도는 빛

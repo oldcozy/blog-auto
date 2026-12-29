@@ -7,10 +7,11 @@ import math
 
 import numpy as np
 
+from . import flow
 from .solid import CLOTH, CRUMB, FUR, GLAZE, GLOW, GRAIN, LEAF, MATTE, METAL, PILE, Kit, bounds, chain, move, rgb, shade, turn
 
 SURFACE = {"sofa": .41, "chair": .41, "bench": .4, "bed": .4, "table": .62, "low_table": .34, "counter": .8, "shelf": 1.32, "rug": .022, "cushion": .1, "pet_bed": .1,
-           "plate": .03, "box": .34, "rock": .3, "bowl": .085, "cup": .09, "pot": .13, "basket": .1}
+           "plate": .03, "box": .34, "rock": .3, "bowl": .085, "cup": .09, "pot": .13, "basket": .1, "boat": .24}
 FILL = {"kibble": "#9a5a2c", "water": "#a9dcf2", "milk": "#fffaf0", "rice": "#fff9ea", "soup": "#e8843c", "coffee": "#6a4128"}
 FINISH = {"matte": MATTE, "wood": GRAIN, "metal": METAL, "fur": FUR, "glow": GLOW}
 SEATS = {"sofa": (.06, .95), "chair": (.03, 0), "bench": (.03, .9), "bed": (0, 1.0)}  # 앉는 자리: 앞뒤 치우침, 여럿이 나눠 앉는 너비
@@ -450,6 +451,27 @@ def mailbox(k, c, a, t):
     k.box(move(.198, .7, 0), (.008, .012, .075), a, .004)
 
 
+def boat(k, c, a, t):
+    """옆에서 본 나무배. 앞(+x)이 배의 옆면이고 너비(z)가 길이다."""
+    k.box(move(0, .1, 0), (.34, .1, .74), c, .09, mat=GRAIN)
+    k.box(move(0, .19, 0), (.325, .05, .78), shade(a, .9), .02, mat=GRAIN)
+    for side in (-1, 1):
+        k.box(chain(move(side * .36, .2, 0), turn("z", -.16 * side)), (.035, .12, .8), c, .03, mat=GRAIN)
+        k.box(move(side * .385, .325, 0), (.04, .025, .84), a, .02, mat=GRAIN)
+        k.box(chain(move(0, .25, side * .87), turn("x", .5 * side)), (.33, .17, .05), c, .04, mat=GRAIN)
+        k.box(move(0, .39, side * .96), (.36, .03, .05), a, .025, mat=GRAIN)
+    k.box(move(0, .275, .5), (.33, .02, .09), a, .015, mat=GRAIN)
+
+
+def flowing(k, c, a, t):
+    """흐르는 것은 시각마다 play가 flow.py로 만든다. 자리를 셈할 크기만 갖는다."""
+    low, high = (np.array(v, float) for v in flow.BOX[t["kind"]])
+    k.box(move(*((low + high) / 2)), (high - low) / 2, c, .01)
+
+
+stream = smoke = fire = flowing
+
+
 def build_parts(k, c, a, t):
     for part in t["parts"]:
         # 적는 사람은 화면에서 본 너비·높이·깊이로 적는다: 너비 → z, 깊이 → x(물건의 앞이 +x)
@@ -473,7 +495,7 @@ def build_parts(k, c, a, t):
 
 MAKERS = {name: value for name, value in list(globals().items()) if callable(value) and name in SURFACE or name in (
     "fridge", "lamp", "tv", "plant", "door", "window", "picture", "bottle", "can", "bag", "gift", "kibble", "bone", "bread", "apple", "fish", "cake", "ball", "book", "phone", "letter",
-    "coin", "clock", "tree", "pine", "bush", "flower", "fence", "house", "dog_house", "car", "street_lamp", "sign", "mailbox")}
+    "coin", "clock", "tree", "pine", "bush", "flower", "fence", "house", "dog_house", "car", "street_lamp", "sign", "mailbox", "boat", "stream", "smoke", "fire")}
 MAKERS["build"] = build_parts
 
 
