@@ -391,6 +391,10 @@ def shortform_voice_refusal(sf: models.Shortform) -> str:
         return "영상을 먼저 만들어 주세요(영상 확인이나 완성 단계에서 맡길 수 있어요)"
     if sf.voice_path:
         return "목소리가 들어간 영상이에요. 목소리 없이 다시 만든 뒤 맡겨 주세요"
+    from app.shortform import finish
+
+    if finish.approval_refusal(sf):  # 고화질로 다시 만들면 버릴 영상에 크레딧을 쓰지 않는다(이슈 #179)
+        return "아직 저화질 초안이에요. 고화질로 만든 뒤에 맡겨 주세요"
     return ""
 
 

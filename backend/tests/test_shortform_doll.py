@@ -286,6 +286,7 @@ def test_whole_way(client, program, claude, renders):
     assert "한 장 0.20초" in sf["motion"]["scenes"][0]["note"]
     assert "저화질 초안은" in client.post(f"/api/shortforms/{sf_id}/approve-final", json={}).json()["detail"]  # 초안은 승인하지 못한다
     _act(client, sf_id, "approve-final", expect=409)
+    assert "저화질 초안" in sf["muse_voice"]["blocked"]  # 버릴 영상에 뮤즈 크레딧을 쓰지 않는다
 
     # 한 장면만 바람을 적어 다시: 그 장면만 새로 그리고 나머지는 이어 쓴다
     before, program.jobs = sf, []
@@ -294,7 +295,7 @@ def test_whole_way(client, program, claude, renders):
     assert making["status"] == "render_queued" and making["has_video"] and making["undo"]
     sf = _finish(client, program, sf_id)
     assert sf["finish"]["stage"] == "draft" and [(job["kind"], job["scene"]) for job in program.jobs] == [("still", 2), ("final", 2)]
-    assert "그릇을 크게 보여 줘" in claude.asked[-1] and "앞에 쓴 설명" in claude.asked[-1]
+    assert "그릇을 크게 보여 줘" in claude.asked[-1] and "앞에 쓴 설명" in claude.asked[-1] and "자리를 조금 옮겼어요" in claude.asked[-1]
     assert sf["visuals"][1]["asset_id"] != before["visuals"][1]["asset_id"] and sf["visuals"][0]["asset_id"] == before["visuals"][0]["asset_id"]
     draft[2] = _specs(program, "final", 540)[2]
 
@@ -305,7 +306,7 @@ def test_whole_way(client, program, claude, renders):
     assert _specs(program, "final") == draft and len(claude.asked) == asked  # 같은 JSON·씨앗값·길이, 새로 쓰지 않는다
     assert {(job["width"], job["height"], job["quality"]) for job in program.jobs} == {(1080, 1920, "normal")}
     assert sf["finish"] == {"stage": "high", "label": "고화질", "can_confirm": False, "can_approve": True}
-    assert set(sf["motion"]["doll"]["times"]) == {"draft", "high"}
+    assert set(sf["motion"]["doll"]["times"]) == {"draft", "high"} and sf["muse_voice"]["blocked"] == ""
     _act(client, sf_id, "high-quality", expect=409)
 
     # 고화질 뒤에 장면을 고치면 그 장면만 고화질로
@@ -317,6 +318,21 @@ def test_whole_way(client, program, claude, renders):
     assert [len(job.motions) for job in renders.seen] == [3, 3, 3, 3]
     with SessionLocal() as session:
         assert not session.query(M.AiUsage).count() and "motion" not in session.get(M.Shortform, sf_id).options
+
+
+def test_things_on_the_sheet_keep_their_looks_but_may_start_bigger_and_move_in_parts():
+    part = {"shape": "ball", "size": [0.3, 0.3, 0.3], "at": [0, 0.2, 0], "color": "yellow"}
+    sheet, problems = writer.clean_sheet({**SHEET, "things": [{"id": "heap", "kind": "build", "color": "yellow", "parts": [part, part]}],
+                                          "scenes": [{"n": 1, "place": "home", "beat": "b", "after": "a"}]}, [1])
+    assert not problems
+    grow = [{"start": 0, "end": 0.5, "grow": 2}]
+    written = writer.dress(_scene(1, set={"flood": {"height": 0.5, "from": 0.2}}, acts=[{"who": "dog", "do": "sit"}], things=[
+        {"id": "heap", "at": "right", "size": 2, "color": "blue", "sway": "wobble", "parts": [{"moves": grow, "color": "blue"}, {}]}]), sheet, 1)
+    assert not written.problems, written.problems
+    heap = written.scene["things"][0]
+    assert heap["size"] == 2 and heap["sway"]["how"] == "wobble" and [p["color"] for p in heap["parts"]] == ["yellow", "yellow"]
+    assert heap["parts"][0]["moves"][0]["grow"] == [2, 2, 2] and "moves" not in heap["parts"][1]
+    assert written.scene["set"]["wall"] == "cream" and written.scene["set"]["flood"]["from"] == 0.2
 
 
 # ---------- 프로그램 기다리기 ----------
