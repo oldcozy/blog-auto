@@ -56,7 +56,7 @@ vec3 normal(Hit hit){ int id=hit.id; vec4 a=row(0,id),b=row(1,id),c=row(2,id),s=
     else { float e=max(s.x,1e-5),v=max(abs(p.y)-(h.y-e),0.)/e,u=clamp((l-(R-e))/e,0.,1.); bool flat_=abs(p.y)>h.y-1e-4; n=normalize(side*(flat_?u*u*.9:1.)+vec3(0.,sign(p.y),0.)*(flat_?1.:v*v*.9)); } }
   return normalize(a.xyz*n.x+b.xyz*n.y+c.xyz*n.z); }
 // 이어 붙인 조각의 이음새를 살처럼 부드럽게: 같은 겉감의 이웃 조각이 가까우면 그 면의 방향을 섞는다. near_far: 빛깔도 섞을지(무늬의 경계가 털처럼 번진다)
-bool melts(int mat){ return mat==3||mat>=11&&mat<=14||mat>=18; }
+bool melts(int mat){ return mat==3||mat>=11&&mat<=14||mat==18||mat==19; }
 vec3 melt(Hit hit,vec3 w,vec3 n,float ruffle,inout vec3 colour_){
   int mat=int(row(4,hit.id).w+.5); if(!melts(mat)) return n; vec4 mine=row(5,hit.id); vec3 sum=n,tint=colour_; float all=1.,own=min(row(0,hit.id).w,min(row(1,hit.id).w,row(2,hit.id).w)); int i=0;
   while(i<count){ vec4 a=texelFetch(nodes,ivec2(0,i),0),b=texelFetch(nodes,ivec2(1,i),0); if(any(lessThan(w,a.xyz-.05))||any(greaterThan(w,b.xyz+.05))){ i=int(a.w); continue; }
@@ -128,6 +128,9 @@ float strands(vec3 q){ return noise3(q)*.65+noise3(q*2.1+7.)*.35; }
 float stitch(vec2 q){ q/=vec2(.021,.017); float x=fract(q.x)*2.-1.,y=q.y-abs(x)*.75,b=1.-abs(abs(x)-.5)*2.; return sqrt(max(b,0.))*(.55+.45*cos(6.2831853*y)); }
 float weave(vec2 q){ q/=.0075; vec2 a=abs(fract(q)-.5)*2.; float over=mod(floor(q.x)+floor(q.y),2.); return mix(sqrt(max(1.-a.x*a.x,0.)),sqrt(max(1.-a.y*a.y,0.)),over)*.8+.2*mix(1.-a.y,1.-a.x,over); }
 float wood(vec3 q){ float bend=noise(vec2(q.y*2.2,q.x*9.))*.05; return .5+.5*sin((q.x+bend)*150.+noise(q.xy*vec2(40.,3.))*5.); }
+// 라면 면발의 높이: 구불구불한 가닥이 나란히 눕는다. s가 다르면 다른 켜
+float noodle(vec2 q,float s){ vec2 w=q+.016*(vec2(noise(q*31.+s),noise(q*31.+s+17.))-.5); float u=abs(fract((w.y+.0062*sin(w.x*118.+s))/.0145)-.5)*2.; return sqrt(max(1.-u*u,0.)); }
+float noodles(vec2 q){ float k=noise(q*13.+3.); return max(noodle(q,0.)*(.72+.5*k),noodle(mat2(.42,.91,-.91,.42)*q,5.)*(1.22-.5*k)); }
 // 겉감: 빛깔을 바꾸고 면을 잘게 흔든다. p·m: 조각 안에서의 자리와 방향, foot: 화면의 한 점이 덮는 크기(m)
 vec3 skin(vec3 c,int mat,vec3 w,vec3 p,vec3 h,vec3 m,mat3 axes,float foot,inout vec3 n){
   vec3 long_=h.x>=h.y&&h.x>=h.z?vec3(1.,0.,0.):h.y>=h.z?vec3(0.,1.,0.):vec3(0.,0.,1.),a=abs(m); vec2 flat_=a.x>a.y&&a.x>a.z?p.zy:a.y>a.z?p.xz:p.xy;
@@ -149,6 +152,10 @@ vec3 skin(vec3 c,int mat,vec3 w,vec3 p,vec3 h,vec3 m,mat3 axes,float foot,inout 
   else if(mat==14){ vec3 q=p*vec3(170.,9.,170.); float s=seen(.012,foot),f=noise3(q),e=.4; vec3 d=vec3(noise3(q+vec3(e,0.,0.)),f,noise3(q+vec3(0.,0.,e)))-f; c*=mix(1.,.76+.46*f,s); n=normalize(n-axes*(d-m*dot(d,m))*(.8*s)); }
   else if(mat==17){ float s=seen(.012,foot),e=.4,f=noise3(p*130.); vec3 d=vec3(noise3(p*130.+vec3(e,0.,0.)),noise3(p*130.+vec3(0.,e,0.)),noise3(p*130.+vec3(0.,0.,e)))-f; c*=mix(1.,.7+.55*f,s); n=normalize(n-axes*(d-m*dot(d,m))*(1.1*s)); }
   else if(mat==16) c*=.92+.16*noise3(p*26.);
+  else if(mat==20){ vec2 q=flat_/vec2(.3,.3),i=floor(q),e=min(fract(q),1.-fract(q))*.3; c*=(.96+.07*hash(i))*mix(1.,mix(.74,1.,smoothstep(.003,.009,min(e.x,e.y))),seen(.05,foot)); }
+  else if(mat==21){ vec2 q=flat_/vec2(.3,.105); float r=floor(q.y); q.x+=mod(r,2.)*.5; vec2 e=min(fract(q),1.-fract(q))*vec2(.3,.105); float in_=smoothstep(.003,.01,min(e.x,e.y)); c=mix(c,mix(c*1.25+.05,c*(.82+.34*hash(vec2(floor(q.x),r)))*(.94+.12*noise(flat_*60.)),in_),seen(.08,foot)); }
+  else if(mat==23){ float s=seen(.0145,foot),e=.0013,f=noodles(flat_); vec2 d=vec2(noodles(flat_+vec2(e,0.)),noodles(flat_+vec2(0.,e)))-f; c*=mix(.86,.42+.66*f,s);
+    n=normalize(n-axes*(a.x>a.y&&a.x>a.z?vec3(0.,d.y,d.x):a.y>a.z?vec3(d.x,0.,d.y):vec3(d,0.))*(1.1*s)); }
   return c; }
 vec4 lit(vec3 w,vec3 n){ // 절반 크기로 잰 빛에서 같은 면의 이웃을 찾아 읽는다
   vec3 d=w-eye; float z=dot(d,ahead); vec2 u=vec2(dot(d,right),dot(d,up))*focal/z+lens,q=(u*rough_size.y+rough_size)*.5-.5; ivec2 b=ivec2(floor(q)),end=ivec2(rough_size)-1; vec2 f=q-vec2(b);
@@ -184,6 +191,11 @@ vec3 colour(vec3 d,int k){ Hit h; near_=false; blur_=soft_most; if(!trace(eye,d,
   else if(mat==14) out_+=day*f*pow(spec,18.)*.13+l.rgb*edge*.1;
   else if(mat==16){ out_+=tint*vec3(.9,1.,.4)*day*max(-dot(n,sun),0.)*.4+l.rgb*edge*.06; }
   else if(mat==0) out_+=day*f*pow(spec,48.)*.1+l.rgb*edge*.05;
+  else if(mat==20) out_+=day*f*pow(spec,60.)*.3+l.rgb*edge*.2;
+  else if(mat==21) out_+=l.rgb*edge*.04;
+  else if(mat==23) out_+=day*f*pow(spec,40.)*.3+l.rgb*edge*.1;
+  else if(mat==22){ vec3 m=abs(transpose(axes)*n0); if(m.y<.5){ vec2 g=m.x>m.z?p.zy:p.xy,cell=vec2(.95,1.05); g.y-=big.y-.2; vec2 i=floor(g/cell),e=abs(fract(g/cell)-.5)*cell; float b=foot+.01,in_=(1.-smoothstep(.27-b,.27+b,e.x))*(1.-smoothstep(.3-b,.3+b,e.y)),h_=hash(i+floor(row(3,h.id).xz*7.));
+    out_=mix(out_,h_<s.y?mix(vec3(1.7,1.05,.42),vec3(1.35,1.3,1.05),hash(i+31.))*(.55+.6*hash(i+9.)):(l.rgb+day*.25)*vec3(.2,.29,.36),in_); } }
   return mix(out_,haze,1.-exp(-pow(h.t/haze_far,2.))); }
 void main(){ o=vec4(0.); front=vec4(0.); for(int k=first;k<last;k++){ vec2 j=fract(vec2(.5)+float(k)*vec2(.7548776662,.5698402909));
     vec3 c=min(colour(ray(gl_FragCoord.xy-.5+j,size),k),vec3(6.))*exposure; float m=max(max(c.r,c.g),max(c.b,1e-4)); c=mix(film(c),c/m*film(vec3(m)),.72); c=clamp(c,0.,1.);  // 빛깔이 바래거나 노랗게 밀리지 않게 색조를 지켜 누른다

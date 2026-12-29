@@ -51,6 +51,14 @@ class View:
         return d / np.linalg.norm(d)
 
 
+HAZE_CLEAR = 2.3  # 찍는 것까지의 거리의 이만큼은 되어야 안개가 짙어진다(멀리서 찍는다고 인물까지 뿌예지지 않게)
+
+
+def clear(haze_far, focus):
+    """안개가 짙어지는 거리. focus: 찍는 것의 뒤끝까지의 거리(모르면 아주 큰 수)."""
+    return max(haze_far, HAZE_CLEAR * focus) if focus < 1e3 else haze_far
+
+
 class Painter:
     def __init__(self, ctx, width, height, quality="normal"):
         import moderngl
@@ -131,7 +139,7 @@ class Painter:
         self.prims = self._table(self.prims, 6, rows[order].reshape(-1, 4))
         self.nodes = self._table(self.nodes, 2, nodes.reshape(-1, 4))
         eye = {"eye": view.eye, "right": view.right, "up": view.up, "ahead": view.ahead, "focal": view.focal, "lens": view.lens, "count": len(nodes),
-               "prims": 0, "nodes": 1, "surface": 2, "light": 3, **light}
+               "prims": 0, "nodes": 1, "surface": 2, "light": 3, **light, "haze_far": clear(light["haze_far"], view.focus)}
         for name, size in (("surface", small), ("light", small), ("smooth", small), ("finish", full), ("deep", full), ("show", full)):
             self._put(name, size=size, **eye)
         self._put("finish", rough_size=small, focus=view.focus, soft_far=SOFT_FAR * self.h, soft_most=SOFT_MOST * self.h)
