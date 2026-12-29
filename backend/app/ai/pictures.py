@@ -1,6 +1,6 @@
 """Claude에게 보낼 그림 담기(이슈 #193). 노트북이 내보내는 속도가 1초 1MB쯤이라, 화소는 그대로 두고 WebP로 담아 바이트만 줄인다.
 
-같은 화질의 JPEG(85)보다 60% 작다(인형 시험 그림 1536×1365: 217KB → 92KB. 견줄 그림: docs/tasks/shortform-speed/). Claude Code CLI(2.1.332)는
+전에 쓰던 JPEG(85)보다 60%쯤 작다(인형 시험 그림 1536×1365: 217KB → 92KB). 화질은 조금 낮다(PSNR 41 → 40dB, JPEG 75쯤. 견줄 그림: docs/tasks/shortform-speed/). Claude Code CLI(2.1.332)는
 WebP를 다시 압축하지 않고 그대로 보낸다."""
 
 import io
