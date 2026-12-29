@@ -1,6 +1,6 @@
 """블록 장면 견본마다 앞·가운데·끝을 붙인 한 장: cd scripts && python -m motion.samples.blocks_sheet [이름 …]  → samples/out/block_<이름>.jpg
 
-이름 sets는 blocks/sets/sets.json의 밤·저녁·들판·길을 한 장씩 이어 붙인다."""
+이름 sets(밤·저녁·들판·길)·places(새로 더한 곳)·foods(음식과 물)·faces(표정과 차림)는 blocks/sets/<이름>.json의 장면을 한 장씩, 넷마다 줄을 바꿔 붙인다."""
 
 import json
 from pathlib import Path
@@ -14,6 +14,7 @@ from motion.blocks import draw, paint
 
 HERE = Path(__file__).parent
 AT = {"1_carry": (.19, .46, .95), "2_wary": (.1, .6, .95), "3_together": (.3, .68, .93), "4_clink": (.2, .5, .95), "5_rest": (.12, .6, .9), "6_flood": (.08, .5, .95), "7_hose": (.12, .47, .9), "8_noodles": (.08, .42, .9)}  # 이야기가 보이는 때
+LISTS = ("sets", "places", "foods", "faces")
 
 
 def tile(ctx, scene, seconds, at):
@@ -24,15 +25,16 @@ def tile(ctx, scene, seconds, at):
 
 
 def save(tiles, name):
-    cv2.imencode(".jpg", np.hstack(tiles)[:, :, ::-1], [cv2.IMWRITE_JPEG_QUALITY, 86])[1].tofile(str(HERE / "out" / f"block_{name}.jpg"))
+    sheet = np.vstack([np.hstack(tiles[i:i + 4]) for i in range(0, len(tiles), 4)])
+    cv2.imencode(".jpg", sheet[:, :, ::-1], [cv2.IMWRITE_JPEG_QUALITY, 86])[1].tofile(str(HERE / "out" / f"block_{name}.jpg"))
     print(name)
 
 
 if __name__ == "__main__":
     ctx = engine.open_context()
-    for name in sys.argv[1:] or [*AT, "sets"]:
-        if name == "sets":  # 밤·저녁·들판·길 한 장씩
-            save([tile(ctx, s["scene"], s["seconds"], [s["at"]])[0] for s in json.loads((HERE / "blocks" / "sets" / "sets.json").read_text(encoding="utf-8"))], name)
+    for name in sys.argv[1:] or [*AT, *LISTS]:
+        if name in LISTS:
+            save([tile(ctx, s["scene"], s["seconds"], [s["at"]])[0] for s in json.loads((HERE / "blocks" / "sets" / f"{name}.json").read_text(encoding="utf-8"))], name)
             continue
         sample = json.loads((HERE / "blocks" / f"{name}.json").read_text(encoding="utf-8"))
         save(tile(ctx, sample["scene"], sample["seconds"], AT.get(name, (.05, .5, .95))), name)
