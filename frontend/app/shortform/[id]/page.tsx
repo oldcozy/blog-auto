@@ -12,6 +12,7 @@ import { usePolling } from "@/lib/poll";
 
 import { STEPS, isStep, secondsLabel, shortformName, stageOf, statusBadge, stepIndex, stepLabel, won, workingLine, type Step } from "../shortformText";
 import type { StepProps } from "./common";
+import { LoginHint } from "./LoginHint";
 import { ScriptStep } from "./ScriptStep";
 import { TitleEdit } from "./TitleEdit";
 import { ShareStep } from "./ShareStep";
@@ -40,6 +41,7 @@ export default function ShortformPage() {
   const [worker, setWorker] = useState<WorkerStatus | null>(null);
   const [step, setStep] = useState<Step | null>(null);
   const lastStage = useRef<Step | null>(null);
+  const tabs = useRef<HTMLDivElement>(null);
 
   function go(next: Step) {
     setStep(next);
@@ -92,6 +94,17 @@ export default function ShortformPage() {
       .then(setUsage)
       .catch(() => setUsage(null));
   }, []);
+
+  // 휴대폰에서는 단계 띠가 옆으로 길다: 고른 탭이 보이게 띠만 옆으로 민다(#198). 화면은 움직이지 않는다
+  const status = sf?.status;
+  useEffect(() => {
+    const strip = tabs.current;
+    const tab = strip?.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (!strip || !tab) return;
+    const box = strip.getBoundingClientRect();
+    const at = tab.getBoundingClientRect();
+    strip.scrollLeft += at.left + at.width / 2 - (box.left + box.width / 2);
+  }, [step, status]);
 
   async function run(action: () => Promise<Shortform | void>): Promise<boolean> {
     setBusy(true);
@@ -160,7 +173,7 @@ export default function ShortformPage() {
       <h1 style={{ margin: "0 0 8px", overflowWrap: "anywhere" }}>{shortformName(sf)}</h1>
       <TitleEdit {...props} />
 
-      <div className="tabs" role="tablist" aria-label="숏폼 만들기 단계">
+      <div ref={tabs} className="tabs" role="tablist" aria-label="숏폼 만들기 단계">
         {STEPS.map((s) => (
           <button
             key={s.id}
@@ -186,6 +199,7 @@ export default function ShortformPage() {
       {error && (
         <p className="notice error" role="alert">
           {error}
+          <LoginHint text={error} />
         </p>
       )}
       {conflict && (
@@ -198,7 +212,12 @@ export default function ShortformPage() {
           </div>
         </div>
       )}
-      {sf.error && !sf.working && <p className="notice warn">{sf.error}</p>}
+      {sf.error && !sf.working && (
+        <p className="notice warn">
+          {sf.error}
+          <LoginHint text={sf.error} />
+        </p>
+      )}
       {sf.working && (
         <section className="card" aria-live="polite">
           <p className="card-sub" style={{ margin: 0 }}>
@@ -241,7 +260,7 @@ export default function ShortformPage() {
             />
           </div>
           {finishedRewrite ? (
-            <p className="hint">완성한 편의 대본을 다시 쓰는 중이에요. 대본 단계의 [다시 쓰기 그만두기]를 누르면 완성한 그대로 돌아가요.</p>
+            <p className="hint">완성한 편의 대본을 다시 쓰는 중이에요. 대본 탭의 [다시 쓰기 그만두기]를 누르면 완성한 그대로 돌아가요.</p>
           ) : (
             !deletable && <p className="hint">만드는 중이에요. 그만둔 뒤 지울 수 있어요.</p>
           )}

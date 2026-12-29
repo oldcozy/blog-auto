@@ -205,7 +205,7 @@ def test_plan_annotations_sends_picture_and_scene_text(tmp_path):
     assert plan["marks"] == [] and plan["focus"]["zoom"] == 1.3  # 모델이 표시를 줘도 버린다(이슈 #114)
     assert "이 주탑 높이가" in seen["prompt"] and "0~2개" not in seen["prompt"]
     with Image.open(io.BytesIO(seen["image"])) as sent:
-        assert sent.format == "JPEG" and max(sent.size) == writer.PLAN_IMAGE_SIDE  # 줄여 보낸다
+        assert sent.format == "WEBP" and max(sent.size) == writer.PLAN_IMAGE_SIDE  # 줄여 보낸다(#193: 같은 크기의 WebP)
 
 
 def test_fake_provider_plans_nothing_without_calling(tmp_path):

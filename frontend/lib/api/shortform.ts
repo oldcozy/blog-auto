@@ -450,6 +450,7 @@ export type Shortform = {
   voice_changed_scenes: number[];
   /** 승인 ②를 막는 까닭(대본 확인 단계에서만) */
   script_blockers: string[];
+  approve_line?: string; // 승인 ②를 누르면 무엇이 만들어지는지 한 줄(서버 jobs.approve_line). 예전 서버면 없다
   voice_seconds: number;
   has_voice: boolean;
   video_seconds: number;

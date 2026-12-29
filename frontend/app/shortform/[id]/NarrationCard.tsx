@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/Button";
 import { ConfirmButton } from "@/components/ui/ConfirmButton";
 import { shortformApi, type ShortformNarration } from "@/lib/api";
 import { MUSE_NOTE_MAX, MUSE_OPEN_POLL_MS, SHORTFORM_MUSE_VOICES, shortformVoiceCostNote } from "@/lib/api/muse";
+import { DraftNotice, useDraft } from "@/lib/draft";
 import { usePolling } from "@/lib/poll";
 
 import { secondsLabel } from "../shortformText";
@@ -82,7 +83,7 @@ function Issues({ title, issues }: { title: string; issues: ShortformNarration["
 export function MuseNarration({ sf, canEdit, busy, run, onError, accept }: StepProps) {
   const info = sf.narration ?? null;
   const [picked, setPicked] = useState<string | null>(null);
-  const [note, setNote] = useState("");
+  const note = useDraft(`${sf.id}:narration-note`, "", MUSE_NOTE_MAX);
   const voice = picked ?? info?.voice ?? "";
 
   usePolling(
@@ -106,16 +107,17 @@ export function MuseNarration({ sf, canEdit, busy, run, onError, accept }: StepP
   const haveNote = !have
     ? ""
     : placing
-      ? `이미 받은 목소리를 그대로 써요. ${sf.status === "voice_wait" ? "그림을 보고" : "그림이 다 되면"} [영상 만들기]를 누르면 돼요.`
+      ? `이미 받은 목소리를 그대로 써요. ${sf.status === "voice_wait" ? "그림을 보고" : "그림이 다 되면"} 영상을 만들면 돼요.`
       : info.reuse === "received" && sf.status === "final_review"
-        ? "받아 둔 목소리가 있어요. [그림·목소리로 돌아가 고치기]를 누르면 그대로 넣어요."
+        ? "받아 둔 목소리가 있어요. 맨 위의 [여기로 돌아가서 고치기]를 누르면 그대로 넣어요."
         : "";
   const settled = info.reuse === "in_use" && (info.state === "stale" || info.state === "cancelled"); // 꽂힌 목소리와 상관없는 지난 요청
-  const first = info.state === "none" && !info.reuse;
+  // 맡겨야 다음으로 갈 수 있으면(처음, 대본을 고쳐 낡음, 사람 확인, 취소) 접어 두지 않는다(#198)
+  const needed = !info.reuse && !info.busy;
   const canSend = !info.can_entrust && (!info.busy || info.status === "waiting");
   const send = async () => {
-    if (await run(() => shortformApi.narration.entrust(sf, voice, note.trim()))) {
-      setNote("");
+    if (await run(() => shortformApi.narration.entrust(sf, voice, note.text.trim()))) {
+      note.clear();
       setPicked(null);
     }
   };
@@ -180,8 +182,8 @@ export function MuseNarration({ sf, canEdit, busy, run, onError, accept }: StepP
         </div>
       )}
       {canSend && (
-        <details key={first ? "first" : "again"} open={first} style={{ marginTop: 8 }}>
-          <summary>{first ? "목소리 고르기" : have || info.reuse === "uploaded" ? "목소리를 새로 받고 싶을 때" : "목소리를 골라 다시 맡기기"}</summary>
+        <details key={needed ? "needed" : "again"} open={needed} style={{ marginTop: 8 }}>
+          <summary>{needed ? "목소리 고르기" : info.busy ? "목소리나 메모를 바꾸고 싶을 때" : "목소리를 새로 받고 싶을 때"}</summary>
           <label htmlFor="narration-voice">목소리</label>
           <select id="narration-voice" value={voice} disabled={busy} onChange={(e) => setPicked(e.target.value)}>
             {SHORTFORM_MUSE_VOICES.map((v) => (
@@ -196,10 +198,11 @@ export function MuseNarration({ sf, canEdit, busy, run, onError, accept }: StepP
           <label htmlFor="narration-note">
             뮤즈에게 남길 메모 <span className="hint">선택, {MUSE_NOTE_MAX}자까지</span>
           </label>
-          <textarea id="narration-note" rows={2} maxLength={MUSE_NOTE_MAX} value={note} disabled={busy} onChange={(e) => setNote(e.target.value)} />
+          <textarea id="narration-note" rows={2} disabled={busy} {...note.input} />
+          <DraftNotice draft={note} />
           <div className="actions" style={{ marginTop: 8 }}>
-            <Button kind={first ? "primary" : "secondary"} disabled={busy} onClick={send}>
-              {info.state === "none" ? "뮤즈에게 맡기기" : "다시 맡기기"}
+            <Button kind={needed ? "primary" : "secondary"} disabled={busy} onClick={send}>
+              뮤즈에게 맡기기
             </Button>
           </div>
         </details>

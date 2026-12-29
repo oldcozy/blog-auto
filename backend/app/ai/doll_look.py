@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from PIL import Image
 
 from app.ai import shortform as writer
+from app.ai.pictures import pack
 from app.clips import block_scene as blocks
 
 TIMEOUT = 240
@@ -66,20 +67,14 @@ class Verdict:
 def small(data: bytes) -> bytes:
     """시험 그림을 Claude에게 보일 크기로."""
     with Image.open(io.BytesIO(data)) as image:
-        return _jpeg(image.convert("RGB").resize((SHEET_WIDTH, round(image.height * SHEET_WIDTH / image.width)), Image.LANCZOS))
+        return pack(image.convert("RGB").resize((SHEET_WIDTH, round(image.height * SHEET_WIDTH / image.width)), Image.LANCZOS))
 
 
 def last_cell(data: bytes) -> bytes:
     """시험 그림의 마지막 칸: 그 장면이 끝난 모습."""
     with Image.open(io.BytesIO(data)) as image:
         width, height = image.width // COLUMNS, image.height // ROWS
-        return _jpeg(image.convert("RGB").crop((image.width - width, image.height - height, image.width, image.height)).resize((384, round(height * 384 / width)), Image.LANCZOS))
-
-
-def _jpeg(image: Image.Image) -> bytes:
-    out = io.BytesIO()
-    image.save(out, "JPEG", quality=85)
-    return out.getvalue()
+        return pack(image.convert("RGB").crop((image.width - width, image.height - height, image.width, image.height)).resize((384, round(height * 384 / width)), Image.LANCZOS))
 
 
 def _about(item: Shown) -> str:

@@ -199,6 +199,7 @@ class ShortformOut(BaseModel):
     cut_drop_note: str = ""
     cut_refusals: dict[int, str] = {}  # 대본 확인에서 [이 장면 빼기]를 할 수 없는 장면 → 까닭(#167)
     script_blockers: list[str]  # 승인 ②를 막는 까닭
+    approve_line: str = ""  # 승인 ②를 누르면 무엇이 만들어지는지 한 줄(jobs.approve_line, 이슈 #198), 대본 확인에서 주인에게만
     voice_seconds: float
     has_voice: bool
     video_seconds: float
@@ -218,7 +219,7 @@ class ShortformOut(BaseModel):
     # 목소리 먼저(12-23 #122, 한 편 보기에서 주인에게만): narration.view
     narration: dict | None = None
     finish: dict | None = None  # 초안 → 확정 → 고화질(이슈 #179): {stage, label, can_confirm, can_approve}(finish.view). 그 차례를 쓰지 않는 편은 null
-    motion: dict | None = None  # 그림 움직임(이슈 #128, 한 편 보기에만): motion.view
+    motion: dict | None = None  # 그림 움직임(이슈 #128, 한 편 보기와 목록의 일하는 인형 편에만): motion.view
     sound: dict | None = None  # 소리(이슈 #147): soundtrack.view
     voice_pace: dict | None = None  # 목소리 빠르기(이슈 #147): pace.view
     final_review: dict | None = None  # 완성본 검수(이슈 #147): {items: [{n, at, why}], checked, opening: {still, stay, why}}, 영상 확인에서만
@@ -264,6 +265,7 @@ def shortform_out(sf: models.Shortform, user: models.User, muse_voice: dict | No
     owner = sf.owner
     label = (moving.get("label") or f"움직임 만드는 중 {moving['done']}/{moving['total']}") if moving else states.label(sf.status)
     mine = sf.owner_id == user.id
+    blockers = review.script_blockers(sf) if sf.status == models.SF_SCRIPT_REVIEW else []
     return ShortformOut(
         id=sf.id, status=sf.status, status_label=label, next_action=states.NEXT_ACTION.get(sf.status, ""),
         working=sf.status in states.QUEUED or sf.status in states.WORKING, queue_ahead=queue_ahead, error=sf.error, seed=sf.seed,
@@ -274,7 +276,7 @@ def shortform_out(sf: models.Shortform, user: models.User, muse_voice: dict | No
         missing_pictures=jobs.missing_pictures(sf) if sf.scenes else [],
         voice_changed_scenes=jobs.changed_since_voice(sf),
         cut_refusals=cut.refusals(sf), cut_drop_note=cut.drop_note(sf),
-        script_blockers=review.script_blockers(sf) if sf.status == models.SF_SCRIPT_REVIEW else [],
+        script_blockers=blockers, approve_line=jobs.approve_line(sf) if mine and sf.status == models.SF_SCRIPT_REVIEW and not blockers else "",
         voice_seconds=sf.voice_seconds, has_voice=bool(sf.voice_path), video_seconds=sf.video_seconds,
         has_video=bool(sf.video_path), description=sf.description, topic_approved_at=sf.topic_approved_at,
         script_approved_at=sf.script_approved_at, final_approved_at=sf.final_approved_at,
@@ -389,8 +391,15 @@ def list_shortforms(
     session: Session = Depends(get_session), user: models.User = Depends(current_user),
 ) -> list[ShortformOut]:
     query = _query().where(_scope_filter(models.Shortform, scope, user)).order_by(models.Shortform.id.desc())
-    return [shortform_out(sf, user, moving=motion.progress(session, sf), queue_ahead=jobs.queue_ahead(session, sf))
+    return [shortform_out(sf, user, motion_view=_list_motion(session, sf), moving=motion.progress(session, sf), queue_ahead=jobs.queue_ahead(session, sf))
             for sf in session.scalars(query)]
+
+
+def _list_motion(session: Session, sf: models.Shortform) -> dict | None:
+    """목록에서도 인형 편이 무엇을 기다리는지 말한다(이슈 #198): 노트북 프로그램이 꺼져 있는데 'AI 그림을 만들고 있어요'라고 하지 않게.
+    일하는 인형 편만 읽는다(나머지 줄에는 쓸 곳이 없다)."""
+    working = sf.status in states.QUEUED or sf.status in states.WORKING
+    return motion.view(session, sf) if working and look.is_doll(sf) else None
 
 
 @router.post("/shortforms", status_code=201, response_model=ShortformOut)
@@ -1009,7 +1018,7 @@ def change_motion(shortform_id: int, data: MotionRequest, session: Session = Dep
 def _again_from_review(session: Session, sf: models.Shortform) -> None:
     """영상 확인에서 목소리·자막은 그대로 두고 장면 영상만 다시 만들기 전에: 지금 모습을 남기고 AI가 하려던 고치기는 끝낸다."""
     if narration.only_in_video(session, sf):
-        raise HTTPException(409, "받은 목소리가 이 영상에만 들어 있어요. [그림·목소리로 돌아가기]를 누르고 영상을 한 번 다시 만든 뒤 눌러 주세요")
+        raise HTTPException(409, "받은 목소리가 이 영상에만 들어 있어요. 영상 탭의 [그림·목소리 고치러 가기]로 가서 [여기로 돌아가서 고치기]를 누르고 영상을 한 번 다시 만든 뒤 해 주세요")
     undo.keep(sf)
     self_fix.settle(sf)
 
@@ -1037,7 +1046,7 @@ def remake_scene(shortform_id: int, scene_no: int, data: RemakeRequest, session:
     만들고(못 만들면 보던 영상 그대로), 그림·목소리 고르기면 한 장만 다시 그린다."""
     sf = _for_asset_edit(shortform_id, scene_no, data.base_updated_at, session, user)
     if not look.is_doll(sf):
-        raise HTTPException(409, "움직이는 인형 편에서만 장면을 다시 짤 수 있어요. [다시 그리기]를 눌러 주세요")
+        raise HTTPException(409, "움직이는 인형 편에서만 장면을 다시 짤 수 있어요")
     if reason := doll.remake_refusal(sf, scene_no):
         raise HTTPException(409, reason)
     wish = " ".join(data.wish.split())
@@ -1088,7 +1097,7 @@ def entrust_muse_voice(shortform_id: int, data: MuseVoiceRequest, session: Sessi
 @router.post("/shortforms/{shortform_id}/narration", response_model=ShortformOut)
 def entrust_narration(shortform_id: int, data: MuseVoiceRequest, session: Session = Depends(get_session),
                       user: models.User = Depends(current_user)) -> ShortformOut:
-    """[뮤즈에게 목소리 먼저 맡기기]·[다시 맡기기]: 승인한 대본만 주고 소리를 받는다. 그림을 만드는 동안에도 된다.
+    """목소리 칸의 [뮤즈에게 맡기기](처음이든 다시든): 승인한 대본만 주고 소리를 받는다. 그림을 만드는 동안에도 된다.
     대본 승인 전·영상 만든 뒤·열쇠 없음·뮤즈가 이미 가져감·예전 목소리 입히기 요청이 열려 있으면 409, 모르는 목소리 400."""
     sf = _for_action(shortform_id, data, session, user)
     narration.entrust(session, sf, user, data.voice.strip() or muse.shortform_default_voice(session, sf), data.note)
@@ -1165,7 +1174,7 @@ def cancel_shortform(shortform_id: int, data: Action, session: Session = Depends
     """그만두기. 다시 열지 않는다(지우기는 따로). 하는 중이면 워커가 끝낸 결과를 버린다."""
     sf = _for_action(shortform_id, data, session, user)
     if rewrite.marker(sf).get("from") == models.SF_APPROVED:  # 완성한 편이 영영 '그만둠'이 되지 않게(#159)
-        raise HTTPException(409, "완성한 편의 대본을 다시 쓰는 중이에요. [다시 쓰기 그만두기]를 누르면 완성한 그대로 돌아가요")
+        raise HTTPException(409, "완성한 편의 대본을 다시 쓰는 중이에요. 대본 탭의 [다시 쓰기 그만두기]를 누르면 완성한 그대로 돌아가요")
     _move(sf, models.SF_CANCELLED)
     _drop_pending_assets(sf)
     return _commit_files(session, sf, user, "cancelled", motion.drop_files(session, sf) + undo.release(sf))
