@@ -134,7 +134,13 @@ def _before(sf: models.Shortform, asset: models.ShortformAsset) -> list[dict]:
         scene = json.loads(old.prompt) if old is not None else None
     except ValueError:
         scene = None
-    return [{"recipe": scene, "problems": meta.get("wish") or AGAIN}] if isinstance(scene, dict) else []
+    return [{"recipe": scene, "problems": _asked(sf, old, str(meta.get("wish") or ""))}] if isinstance(scene, dict) else []
+
+
+def _asked(sf: models.Shortform, asset: models.ShortformAsset, wish: str) -> str:
+    """다시 짤 때 고칠 것: 바람과, 앞에 그릴 때 프로그램이 남긴 알림(화면에 안 나온 물건, 시간이 모자라 덜 간 인물)."""
+    notes = jobs.asset_meta(sf, asset.id).get("notes") or []
+    return "\n".join([wish or AGAIN, *([f"앞에 그릴 때 이런 알림이 있었어요(이야기에 필요한 것만 고치세요): {' / '.join(map(str, notes))}"] if notes else [])])
 
 
 def plan(session: Session, sf: models.Shortform) -> None:
@@ -228,7 +234,7 @@ def begin(session: Session, sf: models.Shortform, remake: dict[int, str] | None 
         if n in remake:
             row.status, row.picture = M.MOTION_PLAN, remake[n][:400]
             row.best = {"old": {"recipe": recipe, "path": row.path}}
-            row.history = [{"recipe": scene, "problems": remake[n] or AGAIN}]
+            row.history = [{"recipe": scene, "problems": _asked(sf, asset, remake[n])}]
             row.path = ""
         session.add(row)
     motion._settle(session, run)
