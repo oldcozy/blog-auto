@@ -253,6 +253,22 @@ def test_the_face_of_the_one_at_work_is_seen(more):
         assert face(show, "dad", t, camera.view(t).eye) > .1, do
 
 
+@pytest.mark.parametrize("base", ["sink", "counter", "table"])
+@pytest.mark.parametrize("side", ["left", "right"])
+def test_the_face_is_seen_when_pouring_at_the_back_wall(base, side):
+    things = [{"id": "base", "kind": base, "at": "back " + side}, {**POT, "at": {"on": "base"}}, {"id": "it", "kind": "bottle", "at": {"by": "dad"}}]
+    show, camera = filmed(things=things, cast=[("dad", side)], acts=[{"who": "dad", "do": "pour", "what": "it", "to": "pot", "start": .1, "end": .8}], kind="kitchen")
+    (_, a, b, _), = [o for o in show.roles["dad"].overlays if o[0] == "pour"]
+    assert face(show, "dad", (a + b) / 2, camera.view((a + b) / 2).eye) > 0
+
+
+def test_the_note_about_small_people_does_not_ask_for_a_size():
+    far = dict(cast=[("a", [-2.2, 0]), ("b", [2.2, 0])], acts=[{"who": "a", "do": "talk"}], camera=[{"look": ["a", "b"], "size": "all"}])
+    for version in (1, 2):
+        note, = [w for w in filmed(**far, version=version)[1].warnings if "너무 작아요" in w]
+        assert ("knee" in note) == (version == 1)
+
+
 def test_a_camera_that_was_written_is_kept():
     clean = scene.normalize(spec(cast=[("a", "left"), ("b", "right"), ("c", "center")], camera=[{"look": "a", "size": "face", "height": "high", "from": "left"}]))
     from motion.blocks.shots import Camera
@@ -331,6 +347,21 @@ def test_what_floats_before_the_one_who_grabs_it_later_is_held_from_the_start(ve
     show = play(things=[{"id": "sink", "kind": "sink", "at": [1.5, -1.2]}, {"id": "it", "kind": "kimchi_box", "at": [1.12, -.55], "lift": .7}], cast=[{"id": "nb", "kind": "adult", "at": [.8, -.6], "face": "front"}],
                 acts=[{"who": "nb", "do": "grab", "what": "it", "start": .22}], version=version)
     assert show._holder("it", 0) == "nb" and not show.roles["nb"].trips and not any("떠 있어" in w for w in show.warnings)
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_walking_up_to_what_floats_before_one_is_not_a_reason_to_put_it_away(version):
+    """장면 17의 다른 꼴: 집을 김치통 곁으로 걸어간(walk) 다음 집는다(grab)."""
+    acts = [{"who": "nb", "do": "walk", "to": {"by": "it"}, "end": .2}, {"who": "nb", "do": "grab", "what": "it", "start": .22}]
+    show = play(things=[{"id": "sink", "kind": "sink", "at": [1.5, -1.2]}, {"id": "it", "kind": "kimchi_box", "at": [1.12, -.55], "lift": .7}], cast=[{"id": "nb", "kind": "adult", "at": [.8, -.6], "face": "front"}], acts=acts, version=version)
+    assert show._holder("it", 0) == "nb" and not show.roles["nb"].trips and not show.warnings
+
+
+def test_two_things_put_down_on_one_place_stand_side_by_side():
+    things = [{"id": "sink", "kind": "sink", "at": [1.5, -1.2]}, *({"id": n, "kind": "kimchi_box", "at": at, "lift": 1.1} for n, at in (("one", [1.2, -.8]), ("two", [1.25, -.75])))]
+    show = play(things=things, cast=[{"id": "nb", "kind": "adult", "at": [.4, .3]}, ("me", "left")], acts=[{"who": "nb", "do": "reach", "to": "one", "start": .6}, {"who": "me", "do": "reach", "to": "two", "start": .6}])
+    (l0, h0), (l1, h1) = [(b[0].min(0), b[1].max(0)) for b in (solid.bounds(rows_of(show, n, 0)) for n in ("one", "two"))]
+    assert abs(l0[1] - l1[1]) < .01 and (np.minimum(h0, h1) - np.maximum(l0, l1)).min() < .02
 
 
 def test_the_deed_samples_are_clean_and_leave_the_camera_to_the_engine():

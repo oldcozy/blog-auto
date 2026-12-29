@@ -126,7 +126,7 @@ class Show(Deeds):
         self._busy, self._fixed, self._late, self._passed = set(), [], [], []
         self.fresh = clean["version"] > 1  # 1판의 설명은 예전 구도와 모양 그대로
         self._gather = {2: .7, 3: .48, 4: .54, 5: .6}.get(len(clean["cast"]), 1.0) if self.fresh else 1.0  # 여럿이면 이름난 자리를 가운데로 모은다(한 사람 한 사람이 크게 보이게)
-        self._held_first = set()  # 처음부터 쥐고 있어 집는 몸짓을 하지 않는 grab(acts의 번호)
+        self._held_first = set()  # 처음부터 쥐고 있어 하지 않는 grab과 그리로 가는 walk(acts의 번호)
         rows = {row["id"]: row for row in clean["things"] + clean["cast"]}
         self._clock = 0.0  # 지금 시간표에 끼우고 있는 행동의 때(움직이는 물건의 자리를 물을 때)
         self._slots = self._share(rows)
@@ -292,6 +292,7 @@ class Show(Deeds):
                 near = [n for n in near if n[0] < .75]
                 if near:
                     _, (x, top, z), base = min(near, key=lambda n: n[0])
+            x, z = self._aside(name, base, x, top, z)
             item.spec = {k: v for k, v in row.items() if k not in ("lift", "moves")}
             pours = self._pour(name, row.get("moves", []), m[:3, 3] - (x, top, z))
             if pours:
@@ -303,6 +304,31 @@ class Show(Deeds):
             self._memo.clear()
             self.warnings.append(f"'{name}'이(가) 받칠 곳 없이 공중에 떠 있어 {f"'{base}' 위" if base else '바닥'}에 내려놓았어요{"(reach하는 동안만 들어 기울여요)" if pours else ""}. 들고 있게 하려면 grab을, 둥둥 뜬 것이면 sway float을 적어 주세요")
 
+    def _aside(self, name, base, x, y, z):
+        """(x, y, z)에 내려놓으려는 것이 이미 놓인 것과 겹치면 받침(base, 없으면 바닥) 위에서 옆으로 비킨 자리(x, z)."""
+        wide, others = float(max(self.items[name].high[[0, 2]])), []
+        for other, item in self.items.items():
+            p = self.item(other, 0)[:3, 3]
+            if other not in (name, base) and not item.holds and "small" in scene.features(item.spec) and abs(p[1] - y) < .1:
+                others.append((p[0], p[2], .9 * (wide + float(max(item.high[[0, 2]])))))
+
+        def over(px, pz):
+            return sum(max(need - math.hypot(px - a, pz - b), 0) for a, b, need in others)
+        if over(x, z) < .02:
+            return x, z
+        spots, table = [(over(x, z), x, z)], self.items.get(base)
+        m = self.item(base, 0) if table else np.eye(4)
+        for far in np.arange(.08, .73, .08):
+            for way in np.arange(0, 2 * math.pi, math.pi / 6):
+                px, pz = x + far * math.cos(way), z + far * math.sin(way)
+                if table:
+                    local = (np.linalg.inv(m) @ (px, 0, pz, 1))[[0, 2]]
+                    high = _height(table.kit.array(), m, px, pz)
+                    if (local < table.low[[0, 2]] * .8).any() or (local > table.high[[0, 2]] * .8).any() or high is None or abs(high - y) > .03:
+                        continue
+                spots.append((over(px, pz) + .15 * far, px, pz))
+        return min(spots)[1:]
+
     def _on_wall(self, item):
         """뒤 벽이나 (방 안이면) 옆 벽에 붙어 있는가: 초인종, 엘리베이터 단추."""
         low, high = props.extent(item.kit)
@@ -312,11 +338,11 @@ class Show(Deeds):
 
     def _in_hand(self, name, later=False):
         """0초 무렵에 집는 것이 그 사람 앞에 떠 있으면(이미 들고 있다는 뜻) 처음부터 쥐게 한다. later면 나중에 집는다고 적었어도, 그때까지 다른 데로 가거나
-        다른 것을 다루지 않으면 마찬가지로 본다."""
+        다른 것을 다루지 않으면 마찬가지로 본다(그 물건 곁으로 가는 걸음은 집으러 가는 것이다)."""
         first = min((n for n, a in enumerate(self.scene["acts"]) if a.get("what") == name), key=lambda n: (self.scene["acts"][n]["start"], n), default=None)
         act = self.scene["acts"][first] if first is not None else {}
         if act.get("do") != "grab" or act["start"] * self.seconds > .35 and (not later or any(
-                a is not act and a["who"] == act["who"] and scene.ACTS[a["do"]][4] and a["do"] != "turn" and a["start"] <= act["start"] for a in self.scene["acts"])) or any(who == act["who"] for *_, who, _, _ in self._passed):
+                a is not act and a["who"] == act["who"] and scene.ACTS[a["do"]][4] and a["do"] != "turn" and not (a["do"] in ("walk", "run") and scene.named(a["to"]) == name) and a["start"] <= act["start"] for a in self.scene["acts"])) or any(who == act["who"] for *_, who, _, _ in self._passed):
             return False
         role, item = self.roles[act["who"]], self.items[name]
         c, size = self._centre(name, 0), role.body.size
@@ -325,6 +351,7 @@ class Show(Deeds):
             return False
         item.spec = {k: v for k, v in item.spec.items() if k != "lift"}
         self._held_first.add(first)
+        self._held_first |= {n for n, a in enumerate(self.scene["acts"]) if a["who"] == act["who"] and a["do"] in ("walk", "run") and scene.named(a["to"]) == name and a["start"] <= act["start"]}  # 이미 쥔 것에게 걸어가지 않는다
         self._pass(-1.0, "grab", f"acts[{first}](grab)", act["who"], name, act["who"])
         return True
 
@@ -1391,6 +1418,8 @@ class Show(Deeds):
             # 바로 뒤에서는 왼쪽·오른쪽이 뒤바뀌므로, 뒤로 갈수록 고개를 앞으로 되돌린다(홱 꺾이지 않게). 바로 위아래에 있을 때도
             seen = (1 - rise(1.9, 3.0, abs(way))) * rise(0, .15, flat)
             yaw = min(max(way, -most), most) * seen
+            if self.fresh and not role.beast:
+                yaw = self._turned(root, yaw)
             pitch = min(max(math.atan2(d[1] - .05, flat), -.32 if role.loud and not role.beast else -.75), .75 if role.beast else .55) * rise(.04, .3, flat)
             k = rise(at, at + .38 + .16 * abs(yaw - angles[0]), t)
             angles = lerp(angles[0], yaw, k), lerp(angles[1], pitch, k)
@@ -1400,6 +1429,14 @@ class Show(Deeds):
             return {**p, "neck_yaw": p["neck_yaw"] + yaw * .5, "head_yaw": p["head_yaw"] + yaw, "head": p["head"] + pitch * .8, "neck": p["neck"] + pitch * .25}
         up = 1 - actors.lying(p)
         return {**p, "head_yaw": p["head_yaw"] + yaw * .82 * up, "twist": p["twist"] + yaw * .22 * up, "head": p["head"] + pitch * (.3 + .7 * up)}
+
+    @staticmethod
+    def _turned(root, yaw):
+        """2판: 얼굴이 보이게 비껴 선 몸(_shown)에서 고개가 뒤 벽 쪽으로 몸보다 더 돌아가지 않게 막은 고개의 각도."""
+        body = wrap(math.atan2(-root[2, 0], root[0, 0]) - math.pi / 2)  # 0이면 뒤 벽을 본다
+        side, far = math.copysign(1, body), min(abs(body), 1.4)
+        kept = max(side * yaw, far - abs(body)) * side
+        return lerp(yaw, kept, rise(.6, 1.1, abs(body)))
 
     # ---- 닿는 몸짓
     def _bow(self, role, root, p, target):

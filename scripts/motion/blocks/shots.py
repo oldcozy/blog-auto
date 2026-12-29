@@ -147,7 +147,7 @@ class Camera:
         tiny = [tall for tall, wide in sizes if 0 < tall < SMALL and wide < WIDE_ENOUGH]
         if len(tiny) > len(times) * SMALL_MOST:
             self.warnings.append(f"주인공({', '.join(heroes)})이 장면의 {len(tiny) / len(times) * 100:.0f}% 동안 너무 작아요(화면 높이의 {np.median(tiny) * 100:.0f}%). "
-                                 "camera의 look에 주인공만 넣고 size를 knee로 하거나, 여럿이면 가까이 모아 주세요")
+                                 + ("camera의 size는 비워 두고 look에 주인공만 넣거나, 여럿이면 가까이 모아 주세요" if show.fresh else "camera의 look에 주인공만 넣고 size를 knee로 하거나, 여럿이면 가까이 모아 주세요"))
 
     def _heroes(self):
         """이 장면의 주인공: 말하는 이, 없으면 무언가 하는 이(보기만 하는 것은 빼고), 없으면 나오는 이 모두."""
