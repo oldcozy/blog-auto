@@ -745,6 +745,14 @@ def test_asks_setting_range(asks):
         Settings(shortform_asks=asks)
 
 
+def test_two_asks_unless_told(monkeypatch):
+    """운영 .env에 적지 않아도 2로 시작한다. 메모리를 본 뒤 SHORTFORM_ASKS로 올린다."""
+    monkeypatch.delenv("SHORTFORM_ASKS", raising=False)
+    assert Settings(_env_file=None).shortform_asks == 2
+    monkeypatch.setenv("SHORTFORM_ASKS", "3")
+    assert Settings(_env_file=None).shortform_asks == 3
+
+
 @pytest.mark.parametrize("asks, line", [(1, "process_one"), (2, "process_beside")])
 def test_one_ask_keeps_the_old_line(monkeypatch, asks, line):
     """1이면 옆 줄 없이 지금까지의 고리 그대로."""
