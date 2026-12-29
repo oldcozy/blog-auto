@@ -922,6 +922,7 @@ def _cast_colors(sf_id: int) -> list[str]:
         return [json.loads(a.prompt)["cast"][0]["color"] for _, a in sorted(jobs.live_assets(sf).items()) if a.status == M.SF_ASSET_DONE]
 
 
+@needs_ffmpeg
 def test_redrawing_everything_sets_new_looks_from_the_wish(client, program, claude, renders):
     sf_id = _make(2)
     _pictures(client, program, sf_id)
@@ -1322,6 +1323,7 @@ def _hash_before(recipe: dict) -> str:
     return hashlib.sha256(json.dumps(["3", recipe], sort_keys=True, ensure_ascii=True).encode()).hexdigest()[:16]
 
 
+@needs_ffmpeg
 def test_scenes_drawn_before_the_new_version_are_used_again(client, program, claude, renders):
     """1판으로 그려 둔 편: 목소리 단계로 돌아가 다시 [영상 만들기]를 해도 한 장면도 다시 그리지 않는다."""
     sf_id = _make(3)
