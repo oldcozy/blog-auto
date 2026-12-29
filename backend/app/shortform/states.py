@@ -150,9 +150,12 @@ def back_refusal(sf: models.Shortform) -> str:
 def back(sf: models.Shortform, to: str) -> None:
     """[되돌리기]: 앞의 사람 단계(BACK_TARGETS의 값)로. 완성·그만둔 편이면 StateError."""
     reason = back_refusal(sf)
+    target = BACK_TARGETS[to]
+    if sf.status == S.SF_SCRIPTING and target == S.SF_SCRIPT_REVIEW:  # 병맛 대본을 다 쓴 워커만 가는 길이다(#180). 쓰는 중에는 돌아갈 대본이 없다(#183)
+        reason = f"지금 상태({label(sf.status)})에서 '{label(target)}'(으)로 갈 수 없어요"
     if reason:
         raise StateError(reason)
-    move(sf, BACK_TARGETS[to])
+    move(sf, target)
 
 
 def gate_reason(sf: models.Shortform, new: str) -> str:

@@ -9,7 +9,7 @@ import { ChangeLines } from "./StepBack";
 import { MoodPicker, moodLabel } from "../MoodPicker";
 import css from "../shortform.module.css";
 import type { StepProps } from "./common";
-import { ContinuesLine } from "./ContinueCard";
+import { ContinuesLine, LinkChoice } from "./ContinueCard";
 
 const angleLabel = (angle?: string) => (angle && angle in ANGLE_LABELS ? ANGLE_LABELS[angle as keyof typeof ANGLE_LABELS] : "");
 
@@ -29,10 +29,12 @@ export function TopicStep({ sf, canEdit, busy, run }: StepProps) {
   const [topic, setTopic] = useState(sf.seed);
   const [mood, setMood] = useState<ShortformMood>(sf.mood);
   const [picked, setPicked] = useState<number | null>(null);
+  const [cut, setCut] = useState(false); // 앞 편과 끊고 새 이야기로(#183)
   // 대본이 있는 편에서 다른 주제로 시작하면 무엇이 다시 만들어지는지 먼저 보여 준다(#145)
   const [asking, setAsking] = useState<{ title: string; go: () => Promise<boolean> } | null>(null);
   const hasScript = sf.scenes.length > 0;
   const begin = (title: string, go: () => Promise<boolean>) => (hasScript ? setAsking({ title, go }) : void go());
+  const detach = cut && mood === "absurd";
   const candidates = sf.mood === mood ? sf.candidates : []; // 다른 분위기로 받은 후보는 보이지 않는다
   const now = sf.script_topic ?? { topic: sf.topic, title: sf.title, angle: sf.angle as ShortformAngle };
 
@@ -102,13 +104,14 @@ export function TopicStep({ sf, canEdit, busy, run }: StepProps) {
             setPicked(null);
           }}
         />
+        {mood === "absurd" && <LinkChoice sf={sf} cut={cut} busy={busy} onChange={setCut} />}
         <div className="actions" style={{ marginTop: 12 }}>
           <Button
             kind={hasScript ? "secondary" : "primary"}
             disabled={busy || !topic.trim()}
             onClick={() =>
               begin(topic.trim(), () =>
-                run(() => onFresh(sf, (s) => shortformApi.approveTopic(s, { topic: topic.trim(), title: topic.trim().slice(0, SHORTFORM_LIMITS.titleMax), mood }))),
+                run(() => onFresh(sf, (s) => shortformApi.approveTopic(s, { topic: topic.trim(), title: topic.trim().slice(0, SHORTFORM_LIMITS.titleMax), mood, detach }))),
               )
             }
           >
@@ -143,7 +146,7 @@ export function TopicStep({ sf, canEdit, busy, run }: StepProps) {
               <Button disabled={busy} onClick={() => run(() => shortformApi.topics(sf, { mood }))}>
                 {candidates.length ? "다른 후보 받기" : "후보 5개 받기"}
               </Button>
-              <Button disabled={busy || picked === null} onClick={() => begin(candidates[picked!].title, () => run(() => shortformApi.approveTopic(sf, { candidate: picked! + 1, mood })))}>
+              <Button disabled={busy || picked === null} onClick={() => begin(candidates[picked!].title, () => run(() => shortformApi.approveTopic(sf, { candidate: picked! + 1, mood, detach })))}>
                 이 후보로 시작
               </Button>
             </div>

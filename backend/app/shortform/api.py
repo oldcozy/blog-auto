@@ -84,6 +84,7 @@ class TopicApprove(Action):
     title: str = Field(default="", max_length=100)
     angle: Literal["", "myth", "fact", "why", "how"] = ""
     mood: Mood | None = None  # 이야기 분위기(#180). 안 보내면 이 편에 골라 둔 것
+    detach: bool = False  # 이어서 만든 편을 앞 편과 잇지 않고 새 이야기로 쓴다(#183). 이때는 주제가 같아도 새로 쓴다
 
 
 class RenderRequest(Action):
@@ -276,7 +277,7 @@ def shortform_out(sf: models.Shortform, user: models.User, muse_voice: dict | No
         script_topic=rewrite.topic_of(sf) if (sf.options or {}).get(rewrite.TOPIC_KEY) else None,
         old_video=bool(sf.video_path) and sf.status not in (models.SF_FINAL_REVIEW, models.SF_APPROVED, models.SF_CANCELLED),
         mood=mood.wanted(sf), script_mood=mood.written(sf), can_continue=mine and not mood.continue_refusal(sf),
-        continues={"id": before.get("id"), "title": before.get("title")} if (before := mood.previous_episode(sf)) and mood.ABSURD in (mood.wanted(sf), mood.written(sf)) else None,
+        continues={"id": before.get("id"), "title": before.get("title")} if (before := mood.previous_episode(sf)) else None,
         undo=undo.view(sf), changes=depends.preview(sf) if sf.scenes else {},
     )
 
@@ -471,6 +472,9 @@ def approve_topic(shortform_id: int, data: TopicApprove, session: Session = Depe
     written = rewrite.topic_of(sf) if sf.scenes else {}
     whole = wanted == mood.written(sf) and (wanted == mood.ABSURD or bool((sf.research or {}).get("claims")))
     mood.put(sf, wanted)
+    if data.detach and mood.previous_episode(sf):
+        kept.put(sf, mood.CONTINUE_KEY, None)
+        whole = False
     if written and (topic, title) == (written["topic"], written["title"]) and whole:
         # 지금 대본의 주제 그대로: 다시 만들 것이 없다. 조사부터 다시 하려면 대본 단계의 [다시 조사]
         _review_call(lambda: states.approve(sf, "topic"))
@@ -1067,6 +1071,8 @@ def go_back(shortform_id: int, data: BackRequest, session: Session = Depends(get
     except states.StateError as exc:
         raise HTTPException(409, str(exc))
     rewrite.forget(sf)  # 대본을 다시 쓰다가 주제로 돌아가면 그 결과는 버린다(#142)
+    if data.to != "topic":
+        mood.put(sf, mood.written(sf))  # 분위기를 바꿔 쓰다가 돌아왔으면 남은 대본의 분위기로(#183)
     _drop_pending_assets(sf)
     sf.error = ""
     stale, fresh = narration.reuse(session, sf)

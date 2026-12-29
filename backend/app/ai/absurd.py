@@ -6,6 +6,7 @@
 - 쓰기 → 따지기 → 고치기(write_story): 짧은 줄거리 셋 가운데 하나로 쓰고, 따로 부른 Claude가 장면 번호와 이유를 대며 따지고(build_judge_prompt),
   걸리면 다시 쓴다(REWRITES번까지, 가장 덜 걸린 대본을 쓴다).
 - 코드 검사(problems): 글만 보고 아는 것(길이·대사·말투·베끼기·실제 이름). 이 가운데 hard()에 걸리면 사람이 고칠 때까지 승인하지 못한다.
+  보통 낱말일 수도 있는 것(suspects: "파일 공유", "고기를 굽네")은 막지 않고 따지는 Claude에게 짚어 봐 달라고 한다(#183).
 - 이야기(research["story"]): 담백하게의 이야기와 같은 칸(hook·hooks·new_title·warnings·review)에 plots·want·flip·characters·ending·verdict를
   더한다. verdict는 승인 화면에 보이는 이어짐·커짐·끝 판정이다.
 장면 꼴 맞추기·샷 계획·그림 지시문은 담백하게와 같은 코드(shortform.fit_scenes)를 쓴다.
@@ -72,12 +73,14 @@ KINDS = {
     "harm": ("병맛 대본에 쓰지 않기로 한 내용이에요", 10),
     "dull": ("뻔하거나 힘이 빠지는 장면이에요", 3),
     "calm": ("누가 놀라거나, 웃기다고 설명해요", 3),
+    "sound": ("귀로만 들으면 알아듣기 어려워요", 5),
     "talk": ("대사가 어색하거나 같은 사람만 말해요", 2),
     "visible": ("눈에 보이는 일이 아니거나 한 장면에 일이 여럿이에요", 2),
     "concrete": ("숫자·직함·시각 없이 두루뭉술해요", 2),
+    "title": ("제목에 실제 이름이 있어요", 0),  # 대본을 다시 써도 제목은 안 바뀐다: 무게 0, 새 제목을 권한다
 }
 VERDICTS = {"link": "이어짐", "grow": "커짐", "end": "끝"}  # 승인 화면에 판정으로 보이는 셋
-RESHAPE = ("link", "grow", "end", "start", "copy")  # 장면 몇 개만 고쳐서는 안 풀리는 것: 줄거리부터 다시 짠다
+RESHAPE = ("link", "grow", "end", "start", "copy", "sound")  # 장면 몇 개만 고쳐서는 안 풀리는 것: 줄거리부터 다시 짠다
 
 # ---------- 규칙(쓰는 쪽과 따지는 쪽이 같은 글을 본다) ----------
 
@@ -92,9 +95,13 @@ STORY_RULES = f"""1. 시작: 한국 사람이면 누구나 겪어 본 작고 흔
 5. 구체적: 숫자, 몇 호, 직함, 시각, 물건 이름을 콕 집어 말합니다("많은 사람들이" ✕). 숫자는 이 이야기에 맞게 새로 정합니다.
 6. 대사: 큰따옴표로 묶은 짧은 말이 두세 마디, 서로 다른 사람 입에서 나옵니다. 그 사람이라면 정말 할 것 같은 말투이고, 상황과 어긋나게 진지합니다.
 7. 끝: 첫 장면의 문장이나 물건이 뜻이 달라져 돌아오며 한 방이 됩니다. 다시 재생하면 첫 장면과 이어집니다. 교훈·정리·구독 부탁은 없습니다.
-8. 한 장면 = 한 문장 = 눈에 보이는 일 하나입니다. 생각·설명·요약만 있는 장면은 없습니다."""
+8. 한 장면 = 한 문장 = 눈에 보이는 일 하나입니다. 생각·설명·요약만 있는 장면은 없습니다.
+9. 귀로만 들어도: 이 글은 목소리로 읽어 줍니다. 자막을 안 보고 소리만 들어도 무슨 일이 왜 벌어졌는지 알아듣고 웃을 수 있어야 합니다.
+   글자를 눈으로 봐야 통하는 것(띄어쓰기, 맞춤법, 마침표, 글자 모양, 소리가 같은 글자를 숫자나 다른 뜻으로 읽기)에 사건이 기대면 안 됩니다.
+   말장난은 한 번 스쳐도 되지만, 그 말장난을 놓친 사람도 다음 장면을 그대로 이해해야 합니다. 이야기는 말뜻이 아니라 **벌어진 일** 때문에 굴러갑니다."""
 
-NEVER_RULES = """- 실제 사람 이름(대통령·정치인·연예인·운동선수)과 실제 상호·상표 이름. 앱·가게·회사는 "배달 앱", "동네 마트"처럼 부릅니다.
+NEVER_RULES = """- 실제 사람 이름(대통령·정치인·연예인·운동선수)과 실제 상호·상표 이름. 앱·가게·회사는 "배달 앱", "동네 마트"처럼 부릅니다. 소재·제목에 실제 이름이 있어도
+  대본에서는 직함이나 하는 일로 부릅니다("대통령", "축구 선수", "커피 가게").
 - 특정 집단·장애·외모·사고 피해자를 놀리는 말.
 - 술·담배·도박, 따라 하면 위험한 행동, 성적인 내용, 사람이 다치거나 죽는 일.
 - 의학·건강·돈·법에 대한 진짜처럼 들리는 가짜 정보("이렇게 하면 병이 낫는다", "이러면 세금을 안 낸다").
@@ -226,7 +233,8 @@ def build_script_prompt(topic: str, title: str, image_on: bool = False, wish: st
 [2단계: 뼈대] want: 주인공의 사정과 바라는 것 한 줄. flip: 뒤집히는 규칙 한 줄. ending: 마지막에 모두가 놓인 상황 한 줄(다음 편이 여기서 이어집니다).
 - characters: 주인공과 두 장면 넘게 나오거나 대사가 있는 사람(동물·물건도 됩니다) {{name: 이야기 속 부르는 말("나", "7층 할머니"처럼 이름 대신), look: 생김새와 옷을
   영어 한 줄로(나이대·머리·옷 색처럼 멀리서도 알아볼 것)}}. 다섯까지.
-- new_title: 이 이야기에 더 맞는 담담한 제목이 있으면 20자 안쪽으로 적고, [제목]이 괜찮으면 비웁니다.
+- new_title: 이 이야기에 더 맞는 담담한 제목이 있으면 20자 안쪽으로 적고, [제목]이 괜찮으면 비웁니다. [제목]에 실제 사람·상호·상표 이름이 있으면
+  그 이름을 직함이나 하는 일로 바꾼 제목을 꼭 적습니다.
 [3단계: 대본] 고른 줄거리로 장면 {SCENES[0]}~{SCENES[1]}개를 씁니다. 전체 {SECONDS[0]}~{SECONDS[1]}초(공백 빼고 {SECONDS[0] * 7}~{SECONDS[1] * 7}자)입니다.
 - text: 한 문장(짧으면 두 문장), 띄어쓰기 포함 {writer.SCENE_TEXT_MAX}자 이하. 옆 사람에게 어제 있었던 일을 말하듯 "~습니다"로 담담하게 말합니다.
   요즘 짧은 영상처럼 짧고 또렷하게 끊습니다. 가끔 "~거든요·~죠"를 섞되, 같은 말끝이 네 번 넘게 이어지지 않게 합니다.
@@ -279,43 +287,125 @@ _CONCRETE = re.compile(r"\d|(?:[한두세네]|다섯|여섯|일곱|여덟|아홉
 _BANNED = (("술", re.compile(r"(?<![가-힣])술(?=[을이에도은자집병잔 ,.]|$)|소주|맥주|막걸리|와인|위스키|음주|만취|술집|술자리")),
            ("담배", re.compile(r"담배|흡연")), ("도박", re.compile(r"도박|카지노|화투|고스톱|로또|복권|경마|베팅")))
 
-# 실제 사람·상표: 다른 뜻으로 쓰이지 않는 것만 적는다(나머지는 따지는 Claude가 본다)
-_PEOPLE = ("이승만", "박정희", "전두환", "노태우", "김영삼", "김대중", "노무현", "이명박", "박근혜", "문재인", "윤석열", "이재명", "한동훈", "김정은", "김정일",
-           "트럼프", "바이든", "오바마", "푸틴", "시진핑", "젤렌스키", "머스크", "저커버그", "스티브 잡스", "빌 게이츠", "유재석", "강호동", "박명수", "정준하", "이경규",
-           "신동엽", "전현무", "김구라", "이영자", "백종원", "나영석", "이효리", "아이유", "방탄소년단", "블랙핑크", "뉴진스", "에스파", "임영웅", "나훈아", "조용필", "싸이가",
-           "손흥민", "이강인", "김민재", "박지성", "김연아", "류현진", "오타니", "이정재", "마동석", "송강호", "송중기", "공유가", "봉준호", "박찬욱", "차은우", "장원영", "페이커", "이재용", "정용진")
-_BRANDS = ("삼성전자", "삼성페이", "갤럭시폰", "아이폰", "아이패드", "애플워치", "에어팟", "엘지전자", "LG전자", "현대자동차", "현대차", "기아차", "테슬라", "스타벅스", "스벅", "맥도날드",
-           "버거킹", "롯데리아", "맘스터치", "이디야", "메가커피", "컴포즈커피", "투썸", "파리바게뜨", "뚜레쥬르", "교촌", "비비큐", "BBQ치킨", "BHC", "굽네", "이마트", "홈플러스", "롯데마트",
-           "코스트코", "다이소", "올리브영", "이케아", "무신사", "쿠팡", "배달의민족", "배민", "요기요", "당근마켓", "토스뱅크", "카카오", "카톡", "네이버", "구글", "유튜브", "인스타그램", "틱톡",
-           "넷플릭스", "페이스북", "신라면", "진라면", "짜파게티", "불닭볶음면", "안성탕면", "삼양라면", "오뚜기", "농심", "코카콜라", "펩시", "박카스", "초코파이", "새우깡", "GS25", "세븐일레븐",
-           "이마트24", "나이키", "아디다스", "챗GPT", "챗지피티")
-_NAMES = re.compile("|".join(re.escape(name) for name in sorted((*_PEOPLE, *_BRANDS), key=len, reverse=True)), re.IGNORECASE)
+# 실제 사람·상표: 부를 말(제목·안내에서 이름 대신 쓴다) → 이름. 여기 있으면 승인을 막으므로 다른 뜻으로 쓰이지 않는 것만 적는다
+_REAL = {
+    "대통령": ("이승만", "박정희", "전두환", "노태우", "김영삼", "김대중", "노무현", "이명박", "박근혜", "문재인", "윤석열", "이재명", "도널드 트럼프", "트럼프", "바이든",
+            "오바마", "푸틴", "시진핑", "젤렌스키"),
+    "정치인": ("한동훈", "김정은", "김정일"),
+    "회장님": ("일론 머스크", "머스크", "저커버그", "스티브 잡스", "빌 게이츠", "이재용", "정용진"),
+    "방송인": ("유재석", "강호동", "박명수", "정준하", "이경규", "신동엽", "전현무", "김구라", "백종원", "나영석"),
+    "가수": ("이효리", "아이유", "방탄소년단", "블랙핑크", "뉴진스", "에스파", "임영웅", "나훈아", "조용필"),
+    "운동선수": ("손흥민", "이강인", "박지성", "김연아", "류현진", "오타니", "페이커"),
+    "배우": ("마동석", "송강호", "송중기", "차은우", "장원영"),
+    "영화감독": ("봉준호", "박찬욱"),
+    "전자 회사": ("삼성전자", "엘지전자", "LG전자"),
+    "휴대폰": ("갤럭시폰", "아이폰"),
+    "태블릿": ("아이패드",),
+    "시계": ("애플워치",),
+    "이어폰": ("에어팟",),
+    "자동차 회사": ("현대자동차", "현대차", "기아차", "테슬라"),
+    "커피 가게": ("스타벅스", "스벅", "이디야", "메가커피", "컴포즈커피", "투썸플레이스", "투썸"),
+    "햄버거 가게": ("맥도날드", "버거킹", "롯데리아", "맘스터치"),
+    "빵집": ("파리바게뜨", "뚜레쥬르"),
+    "치킨집": ("교촌치킨", "굽네치킨", "비비큐", "BBQ치킨", "BHC"),
+    "마트": ("이마트24", "이마트", "홈플러스", "롯데마트", "코스트코"),
+    "편의점": ("GS25", "세븐일레븐"),
+    "가게": ("다이소", "올리브영", "이케아", "무신사"),
+    "쇼핑 앱": ("쿠팡",),
+    "배달 앱": ("배달의민족", "배민"),
+    "앱": ("당근마켓", "토스뱅크", "카카오톡", "카카오페이", "카카오뱅크", "카카오맵", "카카오택시", "카톡", "네이버", "구글", "유튜브", "인스타그램", "넷플릭스", "페이스북",
+          "챗GPT", "챗지피티", "삼성페이"),
+    "라면": ("진라면", "짜파게티", "불닭볶음면", "안성탕면", "삼양라면"),
+    "음료수": ("코카콜라", "펩시", "박카스"),
+    "과자": ("새우깡",),
+    "운동화": ("나이키", "아디다스"),
+}
+_ROLES = {name.lower(): role for role, names in _REAL.items() for name in names}
+_NOT_NAME = {"이승만": r"큼|\s?한(?![가-힣])", "이강인": "한", "이재용": "품", "아이유": "치", "에스파": "냐", "오타니": "까", "블랙핑크": r"\s?색", "머스크": "멜론"}  # 이어지는 글자가 이러면 다른 말
+_OTHER_SENSE = {"트럼프": re.compile(r"카드|섞|마술|한 벌|\d ?장|[한두세네] 장"), "머스크": re.compile(r"향|냄새|비누")}  # 글 어딘가에 이 말이 있으면 이름이 아닐 수 있다
+_START = r"(?<![0-9A-Za-z가-힣])"  # 낱말의 처음에서만("재배민"의 "배민"은 아니다)
 
-# 본보기에서만 나와야 하는 것. 인물·숫자는 어떤 소재에서도 베낀 것이고, 낱말은 소재에 있을 때만 써도 된다
-_EXAMPLE_OWN = (("관리소장", re.compile(r"관리소장")), ("312", re.compile(r"312")), ("903호", re.compile(r"903")))
-_EXAMPLE_WORDS = (("라면", re.compile(r"(?<![가-힣])(?:컵|봉지)?라면(?=[이을은도에만과으 ,.\"”]|$)")), ("아파트", re.compile(r"아파트")),
-                  ("주민회의", re.compile(r"주민 ?회의")), ("물탱크", re.compile(r"물탱크")), ("스프", re.compile(r"(?<![가-힣])스프")), ("월급날", re.compile(r"월급날")))
+
+def _any_of(names) -> str:
+    return "|".join(re.escape(name) + (f"(?!{_NOT_NAME[name]})" if name in _NOT_NAME else "") for name in sorted(names, key=len, reverse=True))
+
+
+_NAMES = re.compile(f"{_START}(?:{_any_of(name for names in _REAL.values() for name in names)})", re.IGNORECASE)
+# 이름이기도 하고 보통 낱말이기도 한 것(파일 공유, 고기를 굽네, 카카오 가루, 저요 요기요, 흔한 이름): 막지 않고 따지는 Claude가 본다
+_MAYBE = re.compile(_START + r"(?:공유|싸이|굽네|교촌|카카오|요기요|틱톡|농심|오뚜기|신라면|초코파이|김민재|이영자|이정재)")
+
+# 본보기에서만 나와야 하는 것. 인물과 숫자가 짝으로 나오면 베낀 것이라 승인을 막고, 낱말이나 숫자 하나면 다시 쓰게만 한다
+_EXAMPLE_OWN = (("312세대", re.compile(r"(?<![\d.,])312 ?(?:세대|가구|집)")), ("903호 할아버지", re.compile(r"(?<![\d.,])903호 ?(?:사는 )?할아버지")))
+_HOME = re.compile(r"아파트|빌라|오피스텔|엘리베이터|승강기|층간|윗집|아랫집|주차|분리수거|경비실|관리실|관리사무소|관리비|입주민|주민")
+_FOOD = re.compile(r"라면|국물|끓|분식|편의점|야식|컵밥")
+_MONEY = re.compile(r"월급|통장|지갑|용돈|카드값|적금")
+# (화면에 보일 말, 찾는 꼴, 소재에 이런 말이 있으면 저절로 나올 만한 것 → 막지도 고치지도 않고 따지는 Claude가 본다)
+_EXAMPLE_WORDS = (("관리소장", re.compile(r"관리소장"), _HOME), ("312", re.compile(r"(?<![\d.,])312(?![\d.,]*\d)"), None), ("903", re.compile(r"(?<![\d.,])903(?![\d.,]*\d)"), None),
+                  ("라면", re.compile(r"(?<![가-힣])(?:컵|봉지)?라면(?=[이을은도에만과으 ,.\"”]|$)"), _FOOD), ("아파트", re.compile(r"아파트"), _HOME),
+                  ("주민회의", re.compile(r"주민 ?회의"), _HOME), ("물탱크", re.compile(r"물탱크"), _HOME), ("스프", re.compile(r"(?<![가-힣])스프"), _FOOD),
+                  ("월급날", re.compile(r"월급날"), _MONEY))
 
 
 def _flat(text: str) -> str:
     return _FLAT.sub("", plain_text(str(text or "")))
 
 
-_EXAMPLE_FLAT = tuple(_flat(line.split(" (화면:")[0]) for line in EXAMPLE)
+def _runs(text: str) -> set[str]:
+    flat = _flat(text)
+    return {flat[i:i + COPY_RUN] for i in range(len(flat) - COPY_RUN + 1)}
+
+
+_EXAMPLE_RUNS = tuple((line.split(" (화면:")[0], _runs(line.split(" (화면:")[0])) for line in EXAMPLE)
 
 
 def _texts(scenes: list[dict]) -> list[str]:
     return [" ".join(plain_text(str(scene.get("text") or "")).replace(" / ", " ").split()) for scene in scenes]
 
 
-def real_names(text: str) -> list[str]:
-    return list(dict.fromkeys(found.group(0) for found in _NAMES.finditer(str(text or ""))))
+def real_names(text: str, around: str = "") -> list[str]:
+    """글에 든 실제 사람·상표 이름. around(대본과 소재 전체)는 카드놀이의 트럼프처럼 다른 뜻으로 쓴 것을 가른다."""
+    whole = f"{around} {text or ''}"
+    return list(dict.fromkeys(found.group(0) for found in _NAMES.finditer(str(text or "")) if not _other_sense(found.group(0), whole)))
 
 
-def _copied_line(text: str) -> bool:
-    flat = _flat(text)
-    runs = {flat[i:i + COPY_RUN] for i in range(len(flat) - COPY_RUN + 1)}
-    return any(run in line for run in runs for line in _EXAMPLE_FLAT)
+def _other_sense(name: str, whole: str) -> bool:
+    return bool((pattern := _OTHER_SENSE.get(name)) and pattern.search(whole))
+
+
+def maybe_names(text: str, around: str = "") -> list[str]:
+    """이름인지 보통 낱말인지 글자만 봐서는 모르는 것."""
+    text, whole = str(text or ""), f"{around} {text or ''}"
+    other = [found.group(0) for found in _NAMES.finditer(text) if _other_sense(found.group(0), whole)]
+    sure = [found.span() for found in _NAMES.finditer(text)]  # 카카오톡의 "카카오"
+    return list(dict.fromkeys([*other, *(found.group(0) for found in _MAYBE.finditer(text) if not any(a <= found.start() < b for a, b in sure))]))
+
+
+_JOSA = (("이", "가"), ("은", "는"), ("을", "를"), ("과", "와"), ("이랑", "랑"), ("으로", "로"))  # (받침 있을 때, 없을 때)
+
+
+def without_names(text: str, around: str = "") -> str:
+    """실제 이름을 직함·하는 일로 바꾼 글("트럼프가 옆집에 이사 왔다" → "대통령이 옆집에 이사 왔다")."""
+    for name in sorted(real_names(text, around), key=len, reverse=True):
+        role = _ROLES[name.lower()]
+        final = (ord(role[-1]) - 0xAC00) % 28 if "가" <= role[-1] <= "힣" else 0
+
+        def swap(found: re.Match) -> str:
+            josa = found.group(1) or ""
+            for closed, opened in _JOSA:
+                if josa in (closed, opened):
+                    return role + (opened if not final or (closed == "으로" and final == 8) else closed)
+            return role + josa
+        text = re.sub(re.escape(name) + r"(?:\s?(?:전 )?(?:대통령|회장|선수|감독|씨|님))*(이랑|랑|으로|로|이|가|은|는|을|를|과|와)?(?![가-힣])", swap, text, flags=re.IGNORECASE)
+        text = re.sub(re.escape(name), role, text, flags=re.IGNORECASE)
+    return " ".join(text.split())
+
+
+def _copied_line(text: str, given: list[str]) -> str:
+    """베낀 본보기 줄. 없으면 빈 글자. 사용자가 준 글(given)에 있는 말은 베낀 것이 아니다."""
+    runs = _runs(text)
+    for line in given:
+        runs -= _runs(line)
+    return next((line for line, theirs in _EXAMPLE_RUNS if runs & theirs), "")
 
 
 def _where(numbers: list[int]) -> str:
@@ -326,32 +416,63 @@ def _item(kind: str, scenes: list[int], text: str) -> dict:
     return {"kind": kind, "scenes": scenes, "text": f"{_where(scenes)}: {text}" if scenes else text}
 
 
-def _allowed(topic: str, title: str, before: dict | None) -> str:
-    """소재로 받은 글(여기 있는 낱말은 본보기 낱말이어도 베낀 것이 아니다)."""
-    return " ".join([str(topic or ""), str(title or ""), *map(str, (before or {}).get("lines") or [])])
+def _given(topic: str, title: str, before: dict | None, wish: str = "") -> list[str]:
+    """사용자가 준 글: 소재·제목·꼭 넣을 이야기와 앞 편의 대본. 여기 있는 말은 본보기에 있어도 베낀 것이 아니다."""
+    return [str(topic or ""), str(title or ""), str(wish or ""), *map(str, (before or {}).get("lines") or [])]
 
 
-def hard(scenes: list[dict], topic: str = "", title: str = "", before: dict | None = None) -> list[dict]:
-    """사람이 고칠 때까지 승인을 막는 것: 실제 이름, 본보기의 문장·인물·숫자. 소재에 실제 이름이 있어도 대본에는 쓰지 않는다(제목에만)."""
-    out, given = [], _allowed(topic, title, before)
-    texts = _texts(scenes)
+def _around(texts: list[str], topic: str, title: str) -> str:
+    return " ".join([str(topic or ""), str(title or ""), *texts])
+
+
+def title_blocker(title: str, around: str = "") -> str:
+    """제목에 실제 이름이 있어 승인을 막는 말. 없으면 빈 글자."""
+    names = real_names(title, around)
+    return f"제목에 실제 이름 “{', '.join(names)}”이(가) 들어 있어요. “{without_names(title, around)}”처럼 바꿔 주세요" if names else ""
+
+
+def blockers(scenes: list[dict], topic: str = "", title: str = "", before: dict | None = None, wish: str = "") -> list[str]:
+    """사람이 고칠 때까지 승인을 막는 말들: 대본의 것(hard)과 제목의 실제 이름."""
+    told = title_blocker(title, _around(_texts(scenes), topic, ""))
+    return [*([told] if told else []), *(item["text"] for item in hard(scenes, topic, title, before, wish))]
+
+
+def hard(scenes: list[dict], topic: str = "", title: str = "", before: dict | None = None, wish: str = "") -> list[dict]:
+    """대본에서 승인을 막는 것: 틀림없는 실제 이름, 본보기의 문장이나 숫자와 인물의 짝. 소재에 실제 이름이 있어도 대본에는 쓰지 않는다."""
+    out, given, texts = [], _given(topic, title, before, wish), _texts(scenes)
+    around = _around(texts, topic, title)
     for n, text in enumerate(texts, start=1):
-        if names := real_names(text):
-            out.append(_item("name", [n], f"실제 이름 {', '.join(names)}이(가) 들어 있어요. 다른 말로 바꿔 주세요"))
-        own = [word for word, pattern in _EXAMPLE_OWN if pattern.search(text) and not pattern.search(given)]
-        if own or (_copied_line(text) and _flat(text) not in {_flat(line) for line in (before or {}).get("lines") or []}):
-            what = f"나온 {'·'.join(own)}" if own else "나온 말"
-            out.append(_item("copy", [n], f"본보기 대본에 {what}을(를) 그대로 썼어요. 새로 써 주세요"))
+        if names := real_names(text, around):
+            roles = "·".join(dict.fromkeys(_ROLES[name.lower()] for name in names))
+            out.append(_item("name", [n], f"실제 이름 “{', '.join(names)}”이(가) 들어 있어요. “{roles}”처럼 바꿔 주세요"))
+        own = [word for word, pattern in _EXAMPLE_OWN if pattern.search(text) and not any(pattern.search(line) for line in given)]
+        if copied := "·".join(own) or _copied_line(text, given):
+            out.append(_item("copy", [n], f"본보기 대본의 “{copied}”을(를) 그대로 썼어요. 새로 써 주세요"))
     return out
 
 
-def problems(scenes: list[dict], topic: str = "", title: str = "", before: dict | None = None, sized: bool = True) -> list[dict]:
+def _example_words(texts: list[str], given: list[str]) -> list[tuple[str, list[int], bool]]:
+    """본보기에 나온 낱말·숫자 [(말, 장면 번호, 이 소재에서 저절로 나올 만한가)]. 사용자가 준 글에 있으면 뺀다."""
+    whole = " ".join(given)
+    return [(word, where, bool(natural and natural.search(whole))) for word, pattern, natural in _EXAMPLE_WORDS
+            if not pattern.search(whole) and (where := [n for n, text in enumerate(texts, start=1) if pattern.search(text)])]
+
+
+def suspects(scenes: list[dict], topic: str = "", title: str = "", before: dict | None = None, wish: str = "") -> tuple[list[str], list[str]]:
+    """글자만 봐서는 모르는 것 → 따지는 Claude에게 줄 줄들 (이름일 수 있는 말, 본보기를 따라 한 것일 수 있는 말)."""
+    texts = _texts(scenes)
+    around = _around(texts, topic, title)
+    names = [f"장면 {n}의 “{name}”" for n, text in enumerate(texts, start=1) for name in maybe_names(text, around)]
+    names += [f"제목의 “{name}”" for name in maybe_names(title, around)]
+    return names, [f"{_where(where)}의 “{word}”" for word, where, natural in _example_words(texts, _given(topic, title, before, wish)) if natural]
+
+
+def problems(scenes: list[dict], topic: str = "", title: str = "", before: dict | None = None, sized: bool = True, wish: str = "") -> list[dict]:
     """글만 보고 아는 문제 [{kind, scenes, text}]. 사람이 문장을 고칠 때마다 다시 셈한다(refresh)."""
-    out = hard(scenes, topic, title, before)
-    texts, given = _texts(scenes), _allowed(topic, title, before)
-    for word, pattern in _EXAMPLE_WORDS:
-        if not pattern.search(given) and (where := [n for n, text in enumerate(texts, start=1) if pattern.search(text)]):
-            out.append(_item("copy", where, f"소재에 없는 '{word}'이(가) 나와요. 본보기를 따라 한 것 같아요"))
+    out, texts = hard(scenes, topic, title, before, wish), _texts(scenes)
+    for word, where, natural in _example_words(texts, _given(topic, title, before, wish)):
+        if not natural and not any(word in item["text"] for item in out):
+            out.append(_item("copy", where, f"소재에 없는 “{word}”이(가) 나와요. 본보기를 따라 한 것 같아요"))
     for n, text in enumerate(texts, start=1):
         if found := _SHOWY.search(_QUOTE.sub(" ", text)):
             out.append(_item("calm", [n], f"\"{found.group(0)}\"처럼 놀라거나 웃기다고 알려 주는 말이 있어요. 아무렇지 않게 말해 주세요"))
@@ -421,14 +542,18 @@ def _shape(data: dict, options: dict | None, image_on: bool) -> "writer.Script":
     return scenes
 
 
-def read(data: dict, scenes: list[dict], title: str) -> dict:
+def read(data: dict, scenes: list[dict], topic: str, title: str) -> dict:
     """저장할 이야기. 담백하게의 이야기를 읽는 코드가 그대로 읽을 수 있게 같은 칸은 빈 값으로 둔다."""
     plots = [{"line": _t(item.get("line"), 300), "weak": _t(item.get("weak"), 120)} for item in _dicts(data.get("plots"))[:3] if _t(item.get("line"), 300)]
     picked = (_numbers(data.get("picked"), len(plots)) or [1])[0] if plots else 0
     new_title = _t(data.get("new_title"), stories.TITLE_MAX)
-    if _flat(new_title) == _flat(title) or real_names(new_title):
+    around = _around(_texts(scenes), topic, title)
+    if _flat(new_title) == _flat(title) or real_names(new_title, around):
         new_title = ""
-    return {"hooks": [], "hook": plain_text(scenes[0]["text"]), "new_title": new_title, "title_question": "", "answer": "", "expect": "",
+    named = bool(real_names(title, around))
+    if named and not new_title:  # 실제 이름이 든 제목으로는 승인하지 못한다: 바꿀 제목을 꼭 하나 권한다
+        new_title = _t(without_names(title, around), stories.TITLE_MAX)
+    return {"hooks": [], "hook": plain_text(scenes[0]["text"]), "new_title": new_title, "new_title_why": "name" if named else "", "title_question": "", "answer": "", "expect": "",
             "turns": [], "drop": [], "chosen": "", "plots": plots, "picked": picked, "picked_why": _t(data.get("picked_why"), WHY_MAX),
             "want": _t(data.get("want"), 200), "flip": _t(data.get("flip"), 200), "ending": _t(data.get("ending"), 200),
             "characters": [{"name": _t(who.get("name"), 40), "look": _t(who.get("look"), 200)} for who in _dicts(data.get("characters"))[:5] if _t(who.get("name"), 40)]}
@@ -436,12 +561,24 @@ def read(data: dict, scenes: list[dict], title: str) -> dict:
 
 # ---------- 따지기 ----------
 
-def build_judge_prompt(topic: str, title: str, scenes: list[dict], before: dict | None = None) -> str:
+def _suspect_block(scenes: list[dict], topic: str, title: str, before: dict | None, wish: str) -> str:
+    """코드가 정하지 못한 낱말을 짚어 봐 달라는 부탁. 없으면 빈 글자."""
+    names, copied = suspects(scenes, topic, title, before, wish)
+    out = ""
+    if names:
+        out += (f"\n[이름인지 볼 말] {', '.join(names)}\n실제 사람·상호·상표를 가리킬 때만 겁니다. 보통 낱말로 썼거나(파일 공유, 고기를 굽네, 카카오 가루) 지어낸 이웃의 흔한 이름이면 걸지 않습니다.\n")
+    if copied:
+        example = "\n".join(f"- {line}" for line in EXAMPLE)
+        out += (f"\n[본보기와 견줄 말] {', '.join(copied)}\n아래 본보기에도 나오는 말입니다. 이 소재에서 저절로 나올 만하면 괜찮고, 본보기의 사건이나 그 사람이 하는 짓까지 따라 했으면 copy로 겁니다.\n{example}\n")
+    return out
+
+
+def build_judge_prompt(topic: str, title: str, scenes: list[dict], before: dict | None = None, wish: str = "") -> str:
     """쓴 쪽이 적은 줄거리·because는 보이지 않는다: 들리는 말과 보이는 화면만으로 보게."""
     lines = "\n".join(f"{n}. {text}" + (f" [말한 사람: {scene['speaker']}]" if scene.get("speaker") else "")
                       + f" || 화면: {(scene.get('visual') or {}).get('change') or '-'}"
                       for n, (scene, text) in enumerate(zip(scenes, _texts(scenes)), start=1))
-    kinds = "·".join(kind for kind in KINDS if kind not in VERDICTS)
+    kinds = "·".join(kind for kind in KINDS if kind not in (*VERDICTS, "title"))
     earlier = (f"\n이 편은 \"{_t(before.get('title'), 100)}\"의 다음 이야기입니다. 앞 편을 안 본 사람도 알아듣는지 보고, 못 알아들으면 start로 겁니다.\n" if before else "")
     return f"""당신은 이 대본을 처음 보는 까다로운 편집자입니다. 다른 작가가 쓴, 말도 안 되는 일이 진지하게 이어지는 지어낸 이야기입니다. 아래 규칙으로 따지고, 대본은
 고치지 않습니다. 사실인지 아닌지는 따지지 않습니다(일부러 지어낸 이야기입니다).
@@ -451,7 +588,7 @@ def build_judge_prompt(topic: str, title: str, scenes: list[dict], before: dict 
 {earlier}
 [대본] (번호. 읽는 글 || 화면)
 {lines}
-
+{_suspect_block(scenes, topic, title, before, wish)}
 [규칙]
 {STORY_RULES}
 
@@ -467,12 +604,16 @@ def build_judge_prompt(topic: str, title: str, scenes: list[dict], before: dict 
 5. problems: 이어짐·커짐·끝은 위 세 칸에만 적고, 여기에는 나머지 규칙에 걸리는 장면만 {{kind, scenes, why}}로 적습니다. 없으면 빈 목록입니다. kind는 {kinds} 가운데 하나입니다.
 - start: 첫 두 장면이 누구나 겪는 일이 아니거나 주인공의 사정·바라는 것이 안 보임. dull: 어디서 본 듯 뻔하거나, 빼도 이야기가 그대로인 장면(정말 약한 것만, 많아야 둘).
 - calm: 누가 놀라거나 웃기다고 설명함. talk: 그 사람이 할 법하지 않은 대사. visible: 카메라로 찍을 수 없는 장면, 한 장면에 일이 셋 이상.
+- sound: 화면과 자막을 가리고 소리로만 한 번 듣는다고 하고 처음부터 다시 봅니다. 글자를 봐야 아는 말장난(띄어쓰기, 마침표, 소리가 같은 글자를 숫자나 다른 뜻으로
+  읽기)을 놓치면 왜 이렇게 됐는지 모르게 되는 장면들입니다. 스쳐 가는 말장난 하나는 괜찮습니다.
 - name: 실제 사람·상호·상표. harm: [쓰지 않는 것]에 걸림. concrete: 콕 집어 말할 수 있는데 두루뭉술함.
+name·copy·harm의 why에는 걸린 낱말을 “ ” 안에 그대로 적습니다.
+6. title_name: [제목]에 실제 사람·상호·상표 이름이 있으면 그 이름만 적고, 없으면 빈 글자입니다. 제목의 이름은 problems에 적지 않습니다.
 취향 차이는 적지 않습니다. 말이 안 되는 일이 벌어지는 것 자체는 걸지 않습니다.
 
 [답 형식] JSON 하나만:
 {{"link": {{"ok": true, "scenes": [], "why": "..."}}, "grow": {{"ok": true, "flip": 9, "scenes": [], "why": "..."}}, "end": {{"ok": true, "scenes": [], "why": "..."}},
- "problems": [{{"kind": "dull", "scenes": [11], "why": "..."}}]}}
+ "problems": [{{"kind": "dull", "scenes": [11], "why": "..."}}], "title_name": ""}}
 """
 
 
@@ -494,7 +635,7 @@ def finish_judge(data: dict, scenes: list[dict]) -> tuple[list[dict], list[dict]
         raise writer.ShapeError("problems가 없음")
     for raw in _dicts(data["problems"]):
         kind = str(raw.get("kind") or "")
-        if kind not in KINDS:
+        if kind not in KINDS or kind == "title":
             continue
         where, why = _numbers(raw.get("scenes") or [], count), _t(raw.get("why"), WHY_MAX)
         item = _item(kind, where, KINDS[kind][0] + (f" — {why}" if why else ""))
@@ -505,12 +646,14 @@ def finish_judge(data: dict, scenes: list[dict]) -> tuple[list[dict], list[dict]
             elif told["scenes"] == where:
                 continue
         items.append(item)
+    if name := _t(data.get("title_name"), 40):
+        items.append({**_item("title", [], f"제목의 “{name}”은(는) 실제 이름 같아요. 제목을 바꿔 주세요"), "word": name})
     return verdict, items
 
 
-def judge(topic: str, title: str, scenes: list[dict], before: dict | None = None, ask=None) -> tuple[list[dict], list[dict]] | None:
+def judge(topic: str, title: str, scenes: list[dict], before: dict | None = None, ask=None, wish: str = "") -> tuple[list[dict], list[dict]] | None:
     """따로 부른 Claude의 판정. 부르지 못하면 None(이미 쓴 대본은 내보낸다)."""
-    prompt = build_judge_prompt(topic, title, scenes, before)
+    prompt = build_judge_prompt(topic, title, scenes, before, wish)
     return writer._never_fails(lambda: writer._ask_twice(prompt, lambda data: finish_judge(data, scenes), ask or _claude, what="대본 따지기"), "judge")
 
 
@@ -544,15 +687,16 @@ def write_story(topic: str, title: str, options: dict | None = None, image_on: b
                 ask=None) -> tuple["writer.Script", dict]:
     """병맛 대본을 쓴다 → (장면, 이야기). before는 [이어서 만들기]의 앞 편(mood.continue_from)."""
     options = options or {}
+    wish = stories.wish_of(options)
     if writer._fake() and ask is None:
         data = fake_answer(topic)
         scenes = [{**scene, "seconds": writer.FAKE_SCENE_SECONDS} for scene in _shape(data, options, image_on)]
         verdict = [{"key": key, "label": label, "ok": True, "text": f"가짜 판정이에요({label})", "scenes": [8] if key == "grow" else []}
                    for key, label in VERDICTS.items()]
-        return writer.Script(scenes), _story(data, scenes, title, (verdict, []), problems(scenes, topic, title, before, sized=False), 0, sized=False)
+        return writer.Script(scenes), _story(data, scenes, topic, title, (verdict, []), problems(scenes, topic, title, before, sized=False, wish=wish), 0, wish, sized=False)
     ask = ask or _claude
     started = writer._clock()
-    prompt = build_script_prompt(topic, title, image_on, stories.wish_of(options), before, _t(options.get("visual_style"), 300))
+    prompt = build_script_prompt(topic, title, image_on, wish, before, _t(options.get("visual_style"), 300))
     loose: list[dict] = []
 
     def one(note: str = "", what: str = "대본") -> tuple[dict, "writer.Script"]:
@@ -571,13 +715,13 @@ def write_story(topic: str, title: str, options: dict | None = None, image_on: b
         return writer._ask_twice(prompt + note, finish, ask, what=what, fallback=fallback, show_first=True)
 
     def judged(made: tuple[dict, "writer.Script"]):
-        found = judge(topic, title, made[1], before, ask)
-        code = problems(made[1], topic, title, before)
+        found = judge(topic, title, made[1], before, ask, wish)
+        code = problems(made[1], topic, title, before, wish=wish)
         return made, found, code, weight([*(found[1] if found else []), *code]) + (0 if found else KINDS["link"][1])
 
     best, rewritten = judged(one()), 0
     for _ in range(REWRITES):
-        items = [*(best[1][1] if best[1] else []), *best[2]]
+        items = [item for item in (*(best[1][1] if best[1] else []), *best[2]) if item["kind"] != "title"]
         if not items or writer._clock() - started > writer.REWRITE_UNTIL:
             break
         answer = best[0][0]
@@ -589,29 +733,39 @@ def write_story(topic: str, title: str, options: dict | None = None, image_on: b
         if again[3] < best[3]:
             best = again
     (data, scenes), found, code, _ = best
-    return scenes, _story(data, scenes, title, found, code, rewritten)
+    return scenes, _story(data, scenes, topic, title, found, code, rewritten, wish)
 
 
-def _story(data: dict, scenes: list[dict], title: str, found: tuple[list[dict], list[dict]] | None, code: list[dict], rewritten: int,
-           sized: bool = True) -> dict:
-    """sized=False: 길이·장면 수를 보지 않는 대본(가짜). 문장을 고쳐도 계속 보지 않게 적어 둔다."""
+def _story(data: dict, scenes: list[dict], topic: str, title: str, found: tuple[list[dict], list[dict]] | None, code: list[dict], rewritten: int,
+           wish: str = "", sized: bool = True) -> dict:
+    """sized=False: 길이·장면 수를 보지 않는 대본(가짜). 문장을 고쳐도 계속 보지 않게 적어 둔다. wish(꼭 넣을 이야기)도 이 대본에 딸린 것이라 적어 둔다."""
     verdict, items = found or ([], [])
-    warnings = [item["text"] for item in [*items, *code]] + ([] if found else [FAILED])
-    return {**read(data, scenes, title), "verdict": verdict, "warnings": list(dict.fromkeys(warnings)),
+    return {**read(data, scenes, topic, title), "verdict": verdict, "warnings": _warnings(items, code, title, found is not None), **({"wish": wish} if wish else {}),
             "review": {"items": items, "checked": found is not None, "rewritten": bool(rewritten), "rounds": rewritten}, **({} if sized else {"sized": False})}
 
 
-def refresh(story: dict, old: list[dict], scenes: list[dict], topic: str, title: str, before: dict | None = None) -> dict:
+def _warnings(items: list[dict], code: list[dict], title: str, checked: bool) -> list[str]:
+    """승인 화면의 "고치면 좋은 곳". 제목 지적은 그 이름이 아직 제목에 있을 때만(코드가 이미 막는 이름이면 title_blocker가 말한다)."""
+    told = [item["text"] for item in [*items, *code] if item["kind"] != "title" or (str(item.get("word") or "") in title and not real_names(title))]
+    return list(dict.fromkeys(told + ([] if checked else [FAILED])))
+
+
+def recount(story: dict, scenes: list[dict], topic: str, title: str, before: dict | None = None, wish: str = "") -> dict:
+    """제목이나 글이 바뀐 뒤 고칠 곳을 다시 셈한다(AI 없음)."""
+    checked = story.get("review") or {}
+    code = problems(scenes, topic, title, before, sized=story.get("sized", True), wish=wish)
+    return {**story, "warnings": _warnings(checked.get("items") or [], code, title, not checked or bool(checked.get("checked")))}
+
+
+def refresh(story: dict, old: list[dict], scenes: list[dict], topic: str, title: str, before: dict | None = None, wish: str = "") -> dict:
     """사람이 문장을 고치거나 장면을 뺀 뒤(AI 없음): 코드 검사는 새로, 따진 지적은 고친 장면의 것만 뺀다. 판정은 고치기 전 것이라고 적어 둔다."""
     was = [scene.get("text") for scene in old]
     now = [scene.get("text") for scene in scenes]
     changed = {n for n, text in enumerate(now, start=1) if n > len(was) or was[n - 1] != text} if len(was) == len(now) else set()
     checked = story.get("review") or {}
     kept = [item for item in checked.get("items") or [] if not changed & set(item.get("scenes") or [])]
-    code = problems(scenes, topic, title, before, sized=story.get("sized", True))
-    warnings = [item["text"] for item in [*kept, *code]] + ([FAILED] if checked and not checked.get("checked") else [])
-    return {**story, "hook": plain_text(str(scenes[0].get("text") or "")) if scenes else "", "warnings": list(dict.fromkeys(warnings)),
-            "review": {**checked, "items": kept}, "edited": True}
+    story = {**story, "hook": plain_text(str(scenes[0].get("text") or "")) if scenes else "", "review": {**checked, "items": kept}, "edited": True}
+    return recount(story, scenes, topic, title, before, wish)
 
 
 # ---------- 가짜 대본(AI_PROVIDER=fake) ----------
