@@ -28,8 +28,10 @@ SYSTEM_PROMPT = (
 RULES = """[지킬 것]
 - **말과 장면이 맞아야 합니다.** 그 문장이 말하는 일이 그 장면 안에서 실제로 벌어집니다. 말이 나올 무렵에 일어나고, 끝날 때는 결과가 보입니다.
   눈에 안 보이는 말(생각·까닭·비유)은 그 뜻이 드러나는 몸짓과 물건으로 바꿉니다. 말과 반대이거나 상관없는 일은 넣지 않습니다.
-- **앞 장면의 결과가 남아 있습니다.** 앞 장면이 끝난 자리·자세에서 시작합니다: 옮긴 물건은 옮긴 곳에, 비운 그릇은 빈 채로, 찬 물은 찬 채로.
+- **앞 장면의 결과가 남아 있습니다.** 앞 장면이 끝난 자리·자세에서 시작합니다: 옮긴 물건은 옮긴 곳에, 비운 그릇은 빈 채로, 찬 물은 찬 채로(flood의 from),
+  커진 물건은 커진 크기(size)로.
 - 등장인물표의 인물과 물건은 표의 id를 그대로 씁니다. 생김새와 방의 빛깔은 표에서 저절로 채워지므로 장면에는 적지 않아도 됩니다. 새 인물은 만들지 않습니다.
+  표에 있는 build의 조각을 움직이려면 parts에 같은 차례·같은 수로 {"moves": ...}만 적습니다(움직이지 않는 조각은 {}).
 - 첫 1초 안에 눈에 띄는 움직임이 있습니다. 가만히 서서 말만 하는 장면은 만들지 않습니다. 큰 행동은 장면 길이에 맞게 2~4개.
 - 주인공을 화면에 크게 둡니다. 장면마다 카메라의 크기·쪽을 바꿔 이웃한 장면이 똑같아 보이지 않게 하되, 자리(왼쪽·오른쪽)는 지킵니다.
 - 물건 목록에 없는 것은 비슷한 것으로 때우지 말고 build로 짓습니다(알아볼 수 있게 조각 5~20개). 커지고 옮겨지고 차오르는 것은 moves·sway·show·flood로 적습니다.
@@ -180,11 +182,23 @@ def dress(scene, sheet: dict, n: int, is_open: bool = False) -> Written:
             cast.append(row)
         out["cast"] = cast
     if isinstance(scene.get("things"), list):
-        out["things"] = [{**{k: v for k, v in row.items() if k not in THING_KEYS}, **sheet["things"][str(row.get("id"))]}
-                         if isinstance(row, dict) and str(row.get("id")) in sheet["things"] else row for row in scene["things"]]
+        out["things"] = [_same_thing(row, sheet["things"][str(row.get("id"))]) if isinstance(row, dict) and str(row.get("id")) in sheet["things"] else row
+                         for row in scene["things"]]
     clean, bad, notes = blocks.check(out)
     ok = not problems and not bad
     return Written(clean if ok else None, scene, problems + bad, notes, new if ok else {})
+
+
+def _same_thing(row: dict, fixed: dict) -> dict:
+    """등장인물표의 물건은 생김새가 표의 것이다. 장면이 정하는 것: 자리·담긴 것·움직임, 커진 채로 시작할 크기(size), 조각마다의 움직임."""
+    out = {**{k: v for k, v in row.items() if k not in THING_KEYS}, **fixed}
+    if row.get("size") is not None:
+        out["size"] = row["size"]
+    parts = row.get("parts")
+    if fixed.get("parts") and isinstance(parts, list) and len(parts) == len(fixed["parts"]):
+        out["parts"] = [{**base, **{k: part[k] for k in ("moves", "sway", "show") if k in part}} if isinstance(part, dict) else base
+                        for base, part in zip(fixed["parts"], parts)]
+    return out
 
 
 def _shown(scene: dict | None) -> str:
