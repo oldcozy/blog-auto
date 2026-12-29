@@ -25,6 +25,7 @@ def tile(ctx, scene, seconds, at):
 
 
 def save(tiles, name):
+    tiles = [*tiles, *[np.full_like(tiles[0], 255)] * (-len(tiles) % 4 if len(tiles) > 4 else 0)]  # 마지막 줄의 빈칸
     sheet = np.vstack([np.hstack(tiles[i:i + 4]) for i in range(0, len(tiles), 4)])
     cv2.imencode(".jpg", sheet[:, :, ::-1], [cv2.IMWRITE_JPEG_QUALITY, 86])[1].tofile(str(HERE / "out" / f"block_{name}.jpg"))
     print(name)
