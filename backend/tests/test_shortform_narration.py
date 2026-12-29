@@ -238,7 +238,7 @@ def test_three_bad_attempts_keep_best_and_ask_human(sf_env, heard):
 def test_feed_item_has_script_and_no_video(sf_env):
     a, _, ids = sf_env
     _, sf_id, item = start(a, ids)
-    assert item["kind"] == "narration" and item["outputs"] == ["narration"] and item["voice"] == "shortform-3"
+    assert item["kind"] == "narration" and item["outputs"] == ["narration"] and item["voice"] == "resonant-male"
     assert "video" not in item and item["media"] == [] and item["attempt"] == 1 and item["previous_issues"] == []
     assert "==" not in item["script"] and " / " not in item["script"]
     assert [s["n"] for s in item["scenes"]] == [1, 2, 3, 4]
@@ -810,3 +810,31 @@ def test_three_unreadable_attempts_say_nothing_is_left(sf_env, monkeypatch):
         request_id = take(token)["id"] if attempt < 3 else request_id
     shown = view(a, sf_id)["narration"]
     assert shown["candidate"] is None and "쓸 수 있는 소리가 없어요" in shown["note"]
+
+
+# ---------------------------------------------------------------- 기본 목소리(#194: 처음 맡기면 무료 울림 있는 남자)
+
+def test_old_request_without_voice_is_read_as_shortform_3(sf_env):
+    """목소리 이름이 없는 옛 요청은 그때의 기본값(shortform-3)으로 읽었다: 화면·피드·다시 맡기기가 새 기본값으로 바뀌지 않는다."""
+    a, _, ids = sf_env
+    token, sf_id, item = start(a, ids)
+    assert item["voice"] == "resonant-male" and view(a, sf_id)["narration"]["voice"] == "resonant-male"
+    with SessionLocal() as session:
+        request = session.get(models.MuseRequest, item["id"])
+        request.spec = {key: value for key, value in request.spec.items() if key != "voice"}
+        session.commit()
+    assert muse_spec.narration_feed_fields(row(item["id"]).spec)["voice"] == "shortform-3"
+    assert view(a, sf_id)["narration"]["voice"] == view(a, sf_id)["muse_voice"]["last"] == "shortform-3"
+    assert a.post(f"/api/muse/requests/{item['id']}/cancel").status_code == 200
+    post(a, sf_id, "narration")  # 비우면 이 편에 맡긴 목소리
+    assert take(token)["voice"] == "shortform-3"
+
+
+def test_narration_screen_voice_is_the_one_that_would_be_sent(sf_env):
+    """목소리 먼저 뒤에 목소리 입히기로 다른 목소리를 골랐으면, 화면의 선택·크레딧 안내도 그 목소리를 따른다."""
+    a, _, ids = sf_env
+    _, sf_id, item = start(a, ids)
+    assert a.post(f"/api/muse/requests/{item['id']}/cancel").status_code == 200
+    set_sf(sf_id, status=models.SF_FINAL_REVIEW, video_seconds=10.0, video_path=video_file(sf_id))
+    post(a, sf_id, "muse-voice", voice="shortform-2")
+    assert view(a, sf_id)["narration"]["voice"] == "shortform-2"

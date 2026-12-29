@@ -669,11 +669,14 @@ def last_voice(session: Session, user_id: int) -> str:
 
 
 def shortform_default_voice(session: Session, sf: models.Shortform) -> str:
-    """숏폼 목소리 기본값: 이 편에 이미 맡긴 요청이 있으면 그 목소리, 없으면 항상 shortform-3(클립·다른 숏폼에서 고른 지난 목소리는 보지 않는다)."""
+    """숏폼 목소리 기본값: 이 편에 이미 맡긴 요청이 있으면 그 목소리(이름이 안 적힌 옛 요청은 SHORTFORM_LEGACY_VOICE),
+    없으면 SHORTFORM_DEFAULT_VOICE(클립·다른 숏폼에서 고른 지난 목소리는 보지 않는다)."""
     latest = session.scalar(select(models.MuseRequest.spec).where(models.MuseRequest.shortform_id == sf.id)
                             .order_by(models.MuseRequest.id.desc()).limit(1))
-    if isinstance(latest, dict) and latest.get("voice") in muse_spec.SHORTFORM_VOICES:
-        return latest["voice"]
+    if isinstance(latest, dict):
+        voice = latest.get("voice") or muse_spec.SHORTFORM_LEGACY_VOICE
+        if voice in muse_spec.SHORTFORM_VOICES:
+            return voice
     return muse_spec.SHORTFORM_DEFAULT_VOICE
 
 

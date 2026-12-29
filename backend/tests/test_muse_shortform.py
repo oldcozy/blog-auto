@@ -164,7 +164,7 @@ def test_entrust_rules(sf_env):
     assert response.status_code == 409 and response.json()["detail"] == blocked
     # 첫 요청은 기본 목소리, 다시 맡기면 대기 중인 요청만 바꿔 낸다
     first = entrust(a, sf_id).json()["muse_voice"]["request"]
-    assert first["voice"] == muse_spec.SHORTFORM_DEFAULT_VOICE == "shortform-3"
+    assert first["voice"] == muse_spec.SHORTFORM_DEFAULT_VOICE == "resonant-male"
     second = entrust(a, sf_id, "rough-male").json()["muse_voice"]["request"]
     assert second["id"] != first["id"] and row(first["id"]).status == models.MUSE_CANCELLED
     only_item(token)  # 뮤즈가 가져가면
@@ -324,12 +324,11 @@ def test_deleting_shortform_deletes_requests_results_and_files(sf_env, videos): 
 # ---------------------------------------------------------------- 숏폼 전용 목소리 3개(12-23 #117)
 
 
-def test_shortform_voices_default_is_shortform_3_and_feed_name(sf_env):
+def test_shortform_voices_default_is_free_and_listed_first(sf_env):
     a, _, ids = sf_env
     _, sf_id = setup(a, ids)
-    assert list(muse_spec.SHORTFORM_VOICES)[:3] == ["shortform-1", "shortform-2", "shortform-3"]
-    assert set(muse_spec.VOICES) <= set(muse_spec.SHORTFORM_VOICES)  # 나머지 8개도 숏폼에서 그대로
-    assert view(a, sf_id)["muse_voice"]["last"] == "shortform-3"
+    assert list(muse_spec.SHORTFORM_VOICES) == [*muse_spec.VOICES, "shortform-1", "shortform-2", "shortform-3"]  # 무료 먼저
+    assert view(a, sf_id)["muse_voice"]["last"] == "resonant-male"
     for name in ("shortform-1", "shortform-2", "shortform-3"):
         assert entrust(a, sf_id, name).json()["muse_voice"]["request"]["voice"] == name
 
@@ -344,12 +343,23 @@ def test_shortform_voice_feed_name_is_passed_through(sf_env):
 def test_shortform_default_ignores_clip_and_other_shortform_last_voice(sf_env):
     a, _, ids = sf_env
     _, first = setup(a, ids)
-    assert entrust(a, first, "resonant-male").status_code == 200
+    assert entrust(a, first, "shortform-1").status_code == 200
     other = make_shortform(ids[0])
-    assert view(a, other)["muse_voice"]["last"] == "shortform-3"  # 다른 편에서 고른 것이 앞서지 않는다
-    assert view(a, first)["muse_voice"]["last"] == "resonant-male"  # 이 편에 맡긴 요청이 있으면 그 목소리
-    sent = entrust(a, other).json()["muse_voice"]["request"]  # 비우면 shortform-3
-    assert sent["voice"] == "shortform-3"
+    assert view(a, other)["muse_voice"]["last"] == "resonant-male"  # 다른 편에서 고른 것이 앞서지 않는다
+    assert view(a, first)["muse_voice"]["last"] == "shortform-1"  # 이 편에 맡긴 요청이 있으면 그 목소리
+    sent = entrust(a, other).json()["muse_voice"]["request"]  # 비우면 기본값
+    assert sent["voice"] == "resonant-male"
+
+
+def test_shortform_voice_screen_list_and_cost_notes():
+    """화면(muse.ts)의 기본값·순서는 서버와 같고, 크레딧 안내는 무료·크레딧 두 가지다(#194). 프런트 시험 도구가 없어 글로 확인한다."""
+    source = Path(__file__).resolve().parents[2] / "frontend" / "lib" / "api" / "muse.ts"
+    if not source.exists():
+        pytest.skip("프런트 소스가 없는 환경(백엔드 이미지)")
+    text = source.read_text(encoding="utf-8")
+    assert f'SHORTFORM_VOICE_DEFAULT = "{muse_spec.SHORTFORM_DEFAULT_VOICE}"' in text
+    assert text.index("...MUSE_VOICES.map") < text.index('key: "shortform-1"')
+    assert '"크레딧이 들지 않아요."' in text and "크레딧 사용(1편 약 300~400). ${again}" in text
 
 
 def test_shortform_voice_does_not_leak_into_clip_last_voice(sf_env):
