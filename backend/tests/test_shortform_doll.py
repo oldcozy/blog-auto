@@ -1099,6 +1099,15 @@ def test_a_built_thing_that_looks_wrong_can_be_built_again(client, program, clau
     assert [part["color"] for part in _specs(program, "still")[4][0]["things"][1]["parts"]] == ["sand", "gold"]
 
 
+def test_a_rebuilt_thing_stays_when_the_next_fix_does_not_write_it(client, program, claude, eyes):
+    claude.sheets = [{**SHEET, "things": [*SHEET["things"], {"id": "heap", "kind": "build", "parts": [_ball("yellow")]}]}]
+    claude.scenes = {1: [_heap(1), _heap(1, "sand", "gold"), _heap(1)]}
+    eyes.verdicts[1] = [{"ok": False, "problems": ["면이 오리처럼 보여요"], "fix": "새로 짓는다"}, {**FLOATS, "better": 2}, {"ok": True, "better": 2}]
+    sf_id = _make(1)
+    _pictures(client, program, sf_id)
+    assert [part["color"] for part in _specs(program, "still")[1][0]["things"][1]["parts"]] == ["sand", "gold"]
+
+
 def test_a_rebuilt_thing_is_forgotten_when_the_first_picture_was_better(client, program, claude, eyes):
     claude.sheets = [{**SHEET, "things": [*SHEET["things"], {"id": "heap", "kind": "build", "parts": [_ball("yellow")]}]}]
     claude.scenes = {1: [_heap(1), _heap(1, "red"), _heap(1, "red")]}

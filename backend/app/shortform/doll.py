@@ -579,7 +579,7 @@ def write_next(session: Session, run_id: int, beat=None, ask=None) -> bool:
     if not batch:
         session.commit()
         return True
-    items = [_item(sf, row.scene_no, row.text, row.seconds, list(row.history or []), row.picture, _fixing(row)) for row in batch]
+    items = [_item(sf, row.scene_no, row.text, row.seconds, list(row.history or []), row.picture, _look(row)["old"].get("parts") or {} if _fixing(row) else None) for row in batch]
     ids, problems, is_open = [row.id for row in batch], str(_state(sf).get("problems") or ""), bool(_state(sf).get("open"))
     before, after = _near(sf, rows, items[0].n - 1), _near(sf, rows, items[-1].n + 1)
     shortform_id, topic, title, people, asked = sf.id, sf.topic, sf.title, _people(sf), _state(sf).get("asked")
@@ -639,7 +639,7 @@ def _change(sf: models.Shortform, n: int) -> str:
 
 
 def _item(sf: models.Shortform, n: int, text: str, seconds: float, history: list = (), wish: str = "",
-          rebuild: bool = False) -> writer.Item:
+          rebuild: dict | None = None) -> writer.Item:
     """장면 하나를 Claude에게 줄 모양으로. 말한 이와 화면 속 장난은 지어낸 이야기(병맛, 이슈 #180)의 장면에만 있다."""
     scene = _numbers(sf).get(n) or {}
     return writer.Item(n, text, seconds, _change(sf, n), list(history), wish, str(scene.get("speaker") or ""), str(scene.get("gag") or ""), rebuild)

@@ -59,7 +59,7 @@ class Item:
     wish: str = ""  # 사용자가 적은 바람 한 줄, 또는 검수가 찾은 어긋남
     speaker: str = ""  # 대사를 말한 이(지어낸 이야기에만, 이슈 #180)
     gag: str = ""  # 글로 말하지 않는 화면 속 장난(지어낸 이야기에만)
-    rebuild: bool = False  # 그린 그림을 보고 고치는 중(#186): 등장인물표의 지은 물건(build)을 알아보게 새로 지어도 된다
+    rebuild: dict | None = None  # 그린 그림을 보고 고치는 중(#186)이면 고치기 전 설명이 새로 지은 물건(id → 조각들): 등장인물표의 지은 물건(build)을 새로 지어도 된다
 
 
 def _json(value) -> str:
@@ -202,9 +202,9 @@ class Written:
     new_parts: dict = field(default_factory=dict)  # 새로 지은 물건(rebuild일 때만): id → 조각들. 이 설명을 쓰기로 하면 다음 장면부터 같게
 
 
-def dress(scene, sheet: dict, n: int, is_open: bool = False, rebuild: bool = False) -> Written:
+def dress(scene, sheet: dict, n: int, is_open: bool = False, rebuild: dict | None = None) -> Written:
     """장면 설명에 등장인물표의 생김새·곳을 입히고 검사한다. is_open(대본을 고쳤거나 사용자가 바람을 적었다)이면 표에 없는 인물을 받아 표에 더한다.
-    rebuild(Item.rebuild)면 지은 물건의 조각은 장면에 새로 적은 것을 쓴다."""
+    rebuild(Item.rebuild)가 있으면 지은 물건의 조각은 장면에 새로 적은 것 → 앞서 새로 지은 것 → 표의 것 차례로 쓴다."""
     if not isinstance(scene, dict):
         return Written(None, None, ["장면 설명이 JSON 객체가 아니에요"])
     if len(_json(scene)) > SCENE_CHARS_MAX:
@@ -228,11 +228,12 @@ def dress(scene, sheet: dict, n: int, is_open: bool = False, rebuild: bool = Fal
             cast.append(row)
         out["cast"] = cast
     if isinstance(scene.get("things"), list):
-        out["things"] = [_same_thing(row, sheet["things"][str(row.get("id"))], rebuild) if isinstance(row, dict) and str(row.get("id")) in sheet["things"] else row
+        built = {name: {**thing, "parts": (rebuild or {}).get(name) or thing.get("parts")} if thing.get("parts") else thing for name, thing in sheet["things"].items()}
+        out["things"] = [_same_thing(row, built[str(row.get("id"))], rebuild is not None) if isinstance(row, dict) and str(row.get("id")) in sheet["things"] else row
                          for row in scene["things"]]
     clean, bad, notes = blocks.check(out)
     ok = not problems and not bad
-    return Written(clean if ok else None, scene, problems + bad, notes, new if ok else {}, _rebuilt(clean, sheet) if ok and rebuild else {})
+    return Written(clean if ok else None, scene, problems + bad, notes, new if ok else {}, _rebuilt(clean, sheet) if ok and rebuild is not None else {})
 
 
 def _rebuilt(clean: dict, sheet: dict) -> dict:
