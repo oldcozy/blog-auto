@@ -1500,6 +1500,13 @@ def test_a_missing_speaker_is_a_reason_to_fix():
     assert len(doll._alarms(row)) == 1 and doll._short_alarm(doll._alarms(row)[0]) == "말한 이 'mom'이(가) 장면에 없어 누가 말하는지 알 수 없어요"
 
 
+def test_the_app_takes_a_strike_and_asks_for_the_new_engine():
+    """든 것으로 천장 치기(#204): 앱의 검사기도 받고, 이 장면만 엔진 번호 5다."""
+    sheet, _ = writer.clean_sheet({**SHEET, "scenes": [{"n": 1, "place": "home"}]}, [1])
+    made = writer.dress({"set": {}, "things": [{"id": "b", "kind": "broom"}], "cast": [{"id": "mom", "at": "center"}], "acts": [{"who": "mom", "do": "strike", "what": "b", "to": "ceiling"}]}, sheet, 1)
+    assert not made.problems and made.scene["acts"][0]["do"] == "strike" and blocks.engine(made.scene) == "5" and doll.NEEDS_BLOCKS == 5
+
+
 def test_new_scenes_are_written_in_the_new_version_and_old_ones_keep_their_hash():
     assert _said().scene["version"] == blocks.VERSION == 2  # Claude가 1이라고 적어도 새 판으로
     old = {"blocks": blocks.normalize(_scene(1)), "seed": 7}  # doll._recipe의 꼴(#191 검토: 맨 장면으로만 시험해 놓쳤다)
