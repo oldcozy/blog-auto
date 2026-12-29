@@ -357,6 +357,8 @@ def test_an_old_program_gets_no_doll_work_and_the_screen_says_so(client, program
     _pump(program, sf_id)
     sf = _get(client, sf_id)
     assert sf["status"] == "voice_wait" and sf["motion"]["doll"]["waiting"] == ""
+    program.beat(None)  # 그릴 것이 없으면 기다린다고 하지 않는다
+    assert _get(client, sf_id)["motion"]["doll"]["waiting"] == doll.IDLE_NOTES[doll.OLD_NOTE]
 
 
 def test_engine_number_survives_next_to_blocks(client, program):

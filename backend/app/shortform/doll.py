@@ -53,6 +53,9 @@ WANTS_ALL = (M.SF_ASSETS_QUEUED, M.SF_ASSETS_WORKING)
 OLD_NOTE = "노트북의 움직임 프로그램이 예전 것이라 인형 장면을 아직 그릴 수 없어요. 노트북에서 새 프로그램이 켜지면 저절로 이어서 해요"
 OFF_NOTE = "노트북의 움직임 프로그램이 꺼져 있어 기다리는 중이에요. 켜지면 저절로 이어서 해요"
 MEMORY_NOTE = "노트북 메모리가 모자라 기다리는 중이에요. 자리가 나면 저절로 이어서 해요"
+IDLE_NOTES = {OLD_NOTE: "노트북의 움직임 프로그램이 예전 것이에요. 지금 누르면 새 프로그램이 켜진 뒤에 그려요",
+              OFF_NOTE: "노트북의 움직임 프로그램이 꺼져 있어요. 지금 누르면 켜진 뒤에 그려요",
+              MEMORY_NOTE: "노트북 메모리가 모자라요. 지금 누르면 자리가 난 뒤에 그려요"}  # 그릴 것이 없을 때(기다리는 중이 아니다)
 _rest_until = 0.0  # Claude를 쉬는 때(워커를 다시 켜면 다시 묻는다)
 
 
@@ -662,7 +665,9 @@ def eta(session: Session, rows: list[models.ShortformMotion]) -> int:
 
 
 def view(session: Session, sf: models.Shortform) -> dict | None:
-    """한 편 화면의 인형 칸: {waiting(기다리는 까닭), times(화질마다 걸린 시간)}. 인형 편이 아니면 None."""
+    """한 편 화면의 인형 칸: {waiting(기다리는 까닭, 그릴 것이 없을 때는 누르면 기다리게 된다는 알림), times(화질마다 걸린 시간)}. 인형 편이 아니면 None."""
     if not look.is_doll(sf):
         return None
-    return {"waiting": agent_note(session), "times": _state(sf).get("times") or {}}
+    note = agent_note(session)
+    working = sf.status in WANTS_ALL or motion.open_run(session, sf.id) is not None
+    return {"waiting": note if working else IDLE_NOTES.get(note, ""), "times": _state(sf).get("times") or {}}
