@@ -109,7 +109,8 @@ def _recipe(sf: models.Shortform, scene: dict) -> dict:
 
 
 def _hash(recipe: dict) -> str:
-    return hashlib.sha256(json.dumps([blocks.engine(recipe), recipe], sort_keys=True, ensure_ascii=True).encode()).hexdigest()[:16]
+    """같은 것을 다시 그리지 않으려는 표시. recipe는 _recipe의 꼴이라 판은 그 안의 장면 설명(blocks)에 있다."""
+    return hashlib.sha256(json.dumps([blocks.engine(recipe["blocks"]), recipe], sort_keys=True, ensure_ascii=True).encode()).hexdigest()[:16]
 
 
 def _texts(sf: models.Shortform) -> list[str]:
