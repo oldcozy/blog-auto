@@ -425,7 +425,8 @@ class Strikes:
     @staticmethod
     def _dust(kit, spot, normal, u, n):
         """먼지: 부스러기 몇 알이 떨어지고 뿌연 것이 조금 퍼진다."""
-        wall = abs(normal[0]) > .5
+        wall, roof = abs(normal[0]) > .5, normal[1] > .5  # normal은 면을 향한다
+        grain, haze = (rgb("#7a6550"), rgb("#6b5a49")) if roof else (rgb("#d8cfc0"), rgb("#efe8dc"))  # 천장은 밝으니 먼지를 짙게
         a, b = (np.array([0, 1.0, 0]), np.array([0, 0, 1.0])) if wall else (np.array([1.0, 0, 0]), np.array([0, 0, 1.0]))
         for j in range(8):
             w, out = j * 2.4 + n * 1.3, .035 + .03 * (j % 3)
@@ -433,11 +434,11 @@ class Strikes:
             here = here + (0, (.9 * u if normal[1] < -.5 else 0) - 2.4 * u * u, 0)
             left = (1 - u / .8) ** .6
             if here[1] > .006:
-                kit.ball(move(*here), (.006 + .0035 * (j % 3)) * left, rgb("#d8cfc0"), MATTE)
+                kit.ball(move(*here), (.006 + .0035 * (j % 3)) * left, grain, MATTE)
         for j in range(4):
             w, f = j * 1.57 + n, u / .8
             r = .03 + .07 * f
             here = spot - normal * (r + .02) + (a * math.cos(w) + b * math.sin(w)) * (.04 + .13 * f)
             dense = .5 * min(f * 9, 1) * (1 - f) ** 1.3
             if dense > .02:
-                kit.add(BALL, move(*here), (r, r, r), rgb("#efe8dc"), VAPOR, (dense, (j * 13 + n * 7) % 97, 0, 0))
+                kit.add(BALL, move(*here), (r, r, r), haze, VAPOR, (dense, (j * 13 + n * 7) % 97, 0, 0))

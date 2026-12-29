@@ -482,6 +482,29 @@ def test_a_short_arm_gets_a_stool_and_a_long_tool_does_not():
     assert all(math.hypot(px - x, pz - z) > .2 or y > .02 for px, pz, _, y in path)
 
 
+@pytest.mark.parametrize("kind", scene.CEILED)
+def test_only_a_struck_ceiling_is_painted_brighter_than_the_walls(kind):
+    """벽과 같은 색이면 벽 위쪽을 치는 것으로 보인다(#204 검토). 벽·바닥을 치는 장면과 옛 장면의 천장은 그대로다."""
+    def ceiling(to):
+        stage = play(**striking(to=to, kind=kind)).stage
+        rows = stage.kit.array()
+        slab = max((i for a, b, axis, _, _ in stage.cut if axis == 1 for i in range(a, b)), key=lambda i: rows[i, 3] * rows[i, 11])
+        walls = [row for a, b, axis, _, _ in stage.cut if axis == 0 for row in rows[a:b] if row[7] > .8]
+        return rows[slab, 16:19], walls
+    ink, walls = ceiling("ceiling")
+    assert walls and all((ink > wall[16:19] * 1.5).all() for wall in walls)
+    assert not np.allclose(ceiling("wall")[0], ink) and np.allclose(ceiling("wall")[0], ceiling("floor")[0])
+
+
+def test_dust_from_the_bright_ceiling_is_dark_and_other_dust_stays_light():
+    def dust(to):
+        show = play(**striking(to=to))
+        rows = show.kit(show._hits[0][0] + .2, static=False).array()
+        return rows[rows[:, 19] == solid.VAPOR][:, 16:19]
+    dark, light = dust("ceiling"), dust("floor")
+    assert len(dark) and len(light) and dark.max() < light.min() * .4
+
+
 def test_dust_falls_and_the_lamp_sways_only_after_a_hit():
     show = play(**striking(times=2, start=.3))
     first, second = hits(show)["hits"]

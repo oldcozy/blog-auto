@@ -12,6 +12,9 @@ from .bases import FRONT, _box_room, _decor, kit_time, tint
 from .solid import BOX, GHOST, GRASS, MATTE, ROAD, TILE, WATER, WOOD, Kit, bounds, chain, move, rgb, shade, turn
 
 
+CEIL = rgb("#e9effa") * 2.4  # 치는 천장(lower): 천장은 되튄 빛만 받아 흰색 그대로는 벽과 비슷하게 어둡고 누렇다. 화면에서 벽보다 밝고 덜 누렇게 보이는 값
+
+
 @dataclass
 class Stage:
     kit: Kit
@@ -30,7 +33,7 @@ class Stage:
 
     def lower(self, tall, trim=True):
         """천장을 tall까지 낮춘다(이미 낮으면 그대로): 벽을 그만큼 줄이고, 천장과 거기 붙은 등은 내리고, 벽 높이 달린 차양·창은 그 아래로 옮긴다.
-        trim: 벽과 만나는 데에 흰 몰딩을 둘러 천장이 벽과 이어진 것이 보이게 한다."""
+        천장 판은 벽보다 밝은 흰색으로 바꾼다. trim: 벽과 만나는 데에 흰 몰딩을 둘러 천장이 벽과 이어진 것이 보이게 한다."""
         roofs = [i for i, c in enumerate(self.cut) if c[2] == 1]
         if not roofs:
             return
@@ -45,6 +48,7 @@ class Stage:
         wall = ~roof & (high > old - .12) & (low < .12)
         hung = ~roof & ~wall & (low > .5)
         rows[roof, 13] -= drop
+        rows[slab, 16:19] = CEIL  # 벽과 같은 색이면 벽 위쪽을 치는 것으로 보인다
         rows[wall, 13] -= drop / 2
         rows[wall, 7] -= drop / 2
         if hung.any():
