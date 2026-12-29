@@ -22,6 +22,7 @@ import random
 import re
 import shutil
 import time
+from dataclasses import replace
 
 import cv2
 from sqlalchemy import select
@@ -60,6 +61,7 @@ REST_SECONDS = 600  # Claude 로그인·한도 오류 뒤 쉬는 시간
 WISH_MAX = 200
 AGAIN = "사용자가 보고 다르게 다시 짜 달라고 했어요. 구도와 행동을 눈에 띄게 바꿔 주세요"
 WANTS_ALL = (M.SF_ASSETS_QUEUED, M.SF_ASSETS_WORKING)
+CHECKED = "완성본 검수:"  # 사람이 아니라 AI 검수가 적은 바람의 머리(self_fix): 화면 속 장난을 이기지 못한다(#204)
 OLD_NOTE = "노트북의 움직임 프로그램이 예전 것이라 인형 장면을 아직 그릴 수 없어요. 노트북에서 새 프로그램이 켜지면 저절로 이어서 해요"
 OFF_NOTE = "노트북의 움직임 프로그램이 꺼져 있어 기다리는 중이에요. 켜지면 저절로 이어서 해요"
 MEMORY_NOTE = "노트북 메모리가 모자라 기다리는 중이에요. 자리가 나면 저절로 이어서 해요"
@@ -170,7 +172,7 @@ def _before(sf: models.Shortform, asset: models.ShortformAsset) -> list[dict]:
 
 def _asked(sf: models.Shortform, asset: models.ShortformAsset, wish: str) -> str:
     """다시 짤 때 고칠 것: 바람과, 앞에 그릴 때 프로그램이 남긴 알림(화면에 안 나온 물건, 시간이 모자라 덜 간 인물)."""
-    notes = jobs.asset_meta(sf, asset.id).get("notes") or []
+    notes = [note for note in jobs.asset_meta(sf, asset.id).get("notes") or [] if not str(note).startswith(writer.GAG_GONE)]  # 바람대로 뺀 것은 고칠 것이 아니다
     return "\n".join([wish or AGAIN, *([f"앞에 그릴 때 이런 알림이 있었어요(이야기에 필요한 것만 고치세요): {' / '.join(map(str, notes))}"] if notes else [])])
 
 
@@ -379,7 +381,8 @@ def _attach(session: Session, sf: models.Shortform, asset: models.ShortformAsset
     asset.path, asset.status, asset.error = jobs._relative(path), M.SF_ASSET_DONE, ""
     asset.prompt = json.dumps(row.recipe["blocks"], ensure_ascii=False)
     notes = [*(row.best or {}).get("notes", []), *((row.best or {}).get("still") or {}).get("notes", [])]
-    jobs.set_asset_meta(sf, asset.id, {"width": WIDTH, "height": HEIGHT, "notes": list(dict.fromkeys(notes))[:8], **_looked(row)})
+    jobs.set_asset_meta(sf, asset.id, {"width": WIDTH, "height": HEIGHT, "notes": list(dict.fromkeys(notes))[:8], **_looked(row),
+                                      **({"warnings": gone} if (gone := _gag_notes(notes)) else {})})
     row.source_path = asset.path
 
 
@@ -580,7 +583,8 @@ def write_next(session: Session, run_id: int, beat=None, ask=None) -> bool:
     if not batch:
         session.commit()
         return True
-    items = [_item(sf, row.scene_no, row.text, row.seconds, list(row.history or []), row.picture, _look(row)["old"].get("parts") or {} if _fixing(row) else None) for row in batch]
+    items = [_item(sf, row.scene_no, row.text, row.seconds, list(row.history or []), row.picture, _look(row)["old"].get("parts") or {} if _fixing(row) else None, row) for row in batch]
+    script = [replace(line, gag=item.gag) if (item := next((i for i in items if i.n == line.n), None)) else line for line in script]
     ids, problems, is_open = [row.id for row in batch], str(_state(sf).get("problems") or ""), bool(_state(sf).get("open"))
     before, after = _near(sf, rows, items[0].n - 1), _near(sf, rows, items[-1].n + 1)
     shortform_id, topic, title, people, asked = sf.id, sf.topic, sf.title, _people(sf), _state(sf).get("asked")
@@ -640,10 +644,29 @@ def _change(sf: models.Shortform, n: int) -> str:
 
 
 def _item(sf: models.Shortform, n: int, text: str, seconds: float, history: list = (), wish: str = "",
-          rebuild: dict | None = None) -> writer.Item:
-    """장면 하나를 Claude에게 줄 모양으로. 말한 이와 화면 속 장난은 지어낸 이야기(병맛, 이슈 #180)의 장면에만 있다."""
+          rebuild: dict | None = None, row: models.ShortformMotion | None = None) -> writer.Item:
+    """장면 하나를 Claude에게 줄 모양으로. 말한 이와 화면 속 장난은 지어낸 이야기(병맛, 이슈 #180)의 장면에만 있다. wish는 사람의 것과 AI 검수의 것을 나눠 준다."""
     scene = _numbers(sf).get(n) or {}
-    return writer.Item(n, text, seconds, _change(sf, n), list(history), wish, str(scene.get("speaker") or ""), str(scene.get("gag") or ""), rebuild)
+    gag, gone, found = str(scene.get("gag") or ""), _gone(sf, n, row), wish.startswith(CHECKED)
+    return writer.Item(n, text, seconds, _change(sf, n), list(history), "" if found else wish, str(scene.get("speaker") or ""), "" if gone else gag, rebuild=rebuild,
+                       found=wish.removeprefix(CHECKED).strip() if found else "", dropped=gone)
+
+
+def _gag_notes(notes: list) -> list[str]:
+    return [str(note) for note in notes if str(note).startswith(writer.GAG_GONE)]
+
+
+def _gone(sf: models.Shortform, n: int, row: models.ShortformMotion | None = None) -> str:
+    """사용자의 바람대로 뺀 화면 속 장난: 지금 쓰는 설명 → 그림 줄(다시 짜는 중이면 앞의 것) → 등장인물표의 알림에서. 뺀 적이 없거나 대본의 장난이 바뀌었으면 빈 값."""
+    gag, asset = str((_numbers(sf).get(n) or {}).get("gag") or ""), jobs.live_assets(sf).get(n)
+    meta = jobs.asset_meta(sf, asset.id) if asset is not None else {}
+    if row is not None and "notes" in (row.best or {}):
+        notes = row.best["notes"]
+    elif "notes" in meta or meta.get("before"):
+        notes = (meta if "notes" in meta else jobs.asset_meta(sf, meta["before"])).get("notes") or []
+    else:
+        return gag if gag and ((_state(sf).get("sheet") or {}).get("scenes") or {}).get(str(n), {}).get("dropped") == gag else ""
+    return gag if gag and f"{writer.GAG_GONE}{gag}" in notes else ""
 
 
 def _script(sf: models.Shortform) -> list:
@@ -801,13 +824,13 @@ def _look_next(session: Session, sf: models.Shortform, run: models.ShortformMoti
         session.commit()
         return True
     rows, plans = motion.rows_of(session, run.id), (_state(sf).get("sheet") or {}).get("scenes") or {}
-    asked = [(_item(sf, row.scene_no, row.text, row.seconds, wish=row.picture), str((plans.get(str(row.scene_no)) or {}).get("beat") or ""),
+    asked = [(_item(sf, row.scene_no, row.text, row.seconds, wish=row.picture, row=row), str((plans.get(str(row.scene_no)) or {}).get("beat") or ""),
               _alarms(row), row.preview_path, _look(row).get("old") or {}, _ending(rows, row.scene_no - 1)) for row in batch]
     ids, run_id, shortform_id = [row.id for row in batch], run.id, sf.id
     session.commit()
     started, failure, verdicts = time.monotonic(), None, {}
     try:
-        items = [critic.Shown(i.n, i.text, i.seconds, critic.small(motion.absolute(sheet).read_bytes()), beat_, i.speaker, i.gag, i.wish, notes,
+        items = [critic.Shown(i.n, i.text, i.seconds, critic.small(motion.absolute(sheet).read_bytes()), beat_, i.speaker, i.gag, i.wish, [*notes, *([f"앞서 AI 검수가 찾은 것: {i.found}"] if i.found else [])],
                               _picture(ending, critic.last_cell), _picture(old.get("sheet", ""), critic.small),
                               [*old.get("why", []), *map(_short_alarm, old.get("alarms", []))]) for i, beat_, notes, sheet, old, ending in asked]
         with beat(f"숏폼 {shortform_id} 장면 {', '.join(str(i.n) for i in items)} 그린 그림 보는 중") if beat else motion._nothing():
