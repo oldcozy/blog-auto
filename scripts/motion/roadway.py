@@ -595,9 +595,13 @@ def _build(eye, ground, center, wide, left, right, ok, open_):
         middle, (center, sane) = w / 2, _plant(center, left, right, ok, stand, size)
         if len(center) < 8:
             return None, 0.
-        wide = wide[sane]
+        wide, both = wide[sane], ok[sane]
         keep = _forward(np.stack([center[:, 0] - middle, np.full(len(center), depth)], 1) / (center[:, 1] - horizon)[:, None], .05 * half)
-        center, wide = center[keep], wide[keep]
+        center, wide, both = center[keep], wide[keep], np.flatnonzero(both[keep])
+        # 가까운(넓은) 쪽 끝에서 가장자리를 한쪽만 본 점은 버리고 늘인다. 그 가운데는 짐작이라, 몇 px 차이가 화면 밖에서는 수백 px이 된다
+        if len(both) >= 8:
+            cut = slice(None, both[-1] + 1) if wide[-1] >= wide[0] else slice(both[0], None)
+            center, wide = center[cut], wide[cut]
         to = lambda p: np.array([(p[0] - middle) / (p[1] - horizon), depth / (p[1] - horizon)])  # noqa: E731
         for first in (True, False):
             i, j = (0, min(8, len(center) - 1)) if first else (-1, max(-9, -len(center)))

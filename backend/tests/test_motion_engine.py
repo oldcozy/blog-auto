@@ -7,6 +7,7 @@
 
 import json
 from pathlib import Path
+import platform
 import shutil
 import sys
 
@@ -16,7 +17,7 @@ import pytest
 
 SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
-from motion import camera, depth as depths, engine, geom, recipe, shader  # noqa: E402
+from motion import camera, depth as depths, engine, geom, recipe, roadway, shader  # noqa: E402
 from motion.samples import make_pictures  # noqa: E402,F401  (견본 그림을 만드는 코드가 깨지지 않았는지)
 
 SAMPLES = SCRIPTS / "motion" / "samples"
@@ -315,8 +316,17 @@ def test_car_on_a_slanted_road_leaves_the_kerb(streets):
     beside = np.zeros(paved.shape, "u1")
     cv2.fillPoly(beside, [np.int32([spin @ [x, y, 1] for x, y in ((120, 290), (196, 290), (196, 560), (120, 560))])], 1)
     beside = beside > 0
-    assert np.abs(soft(plan.plate) - soft(turned))[beside].max() < 35
-    assert plan.cutouts[0][0][beside].max() < .1
+    worst = np.abs(soft(plan.plate) - soft(turned))[beside].max()
+    assert worst < 35, (worst, why(plan))
+    assert plan.cutouts[0][0][beside].max() < .1, why(plan)
+
+
+@pytest.mark.parametrize("seed", [1, 2])
+def test_one_level_of_noise_keeps_the_slanted_kerb(seed):
+    """[이슈 200] 색이 한 단계만 달라도 차 옆 연석에 걸친 가는 빈자리 둘레로 도로색이 번져 연석이 패였다(차이 47)."""
+    _, shown, paved = street(False)
+    noisy = np.clip(shown.astype(int) + np.random.default_rng(seed).integers(-1, 2, shown.shape), 0, 255).astype("u1")
+    test_car_on_a_slanted_road_leaves_the_kerb((None, noisy, paved, None))
 
 
 def test_street_lights_and_yellow_line_leave_no_mark(streets):
@@ -436,6 +446,34 @@ def left_spot(name, plain):
     return spot & plain
 
 
+def why(plan):
+    """도로 시험의 실패 글: 적힌 길을 버렸는지(roadway.steer의 알림), 그 판단에 쓴 옆자리 어긋남(DRIFT를 넘으면 버린다), CPU."""
+    strip, path, effect, drift = plan.strips[0], plan.written[0], plan.recipe["effects"][0], []
+    for item in effect["items"] if getattr(strip, "path", None) is not None else []:
+        x0, y0, x1, y1 = bounds = plan.canvas.box(item["box"])
+        it = {"dir": item["dir"], "bounds": bounds, "center": ((x0 + x1) / 2, (y0 + y1) / 2), "ahead": (y1 - y0) / 2, "across": min(x1 - x0, y1 - y0) / 2}
+        it["angle"] = path.at(path.project(*it["center"])[0])[3]
+        plan.depart(it, path)
+        base = np.mean(roadway._seats(strip, it))
+        drift.append(round(float(max((abs(row[2] - base) for row in roadway.follow(strip, path, it, effect) if row[4]), default=0)), 3))
+    cpuinfo = Path("/proc/cpuinfo")
+    cpu = next((line.split(":", 1)[1].strip() for line in cpuinfo.read_text().splitlines() if line.startswith("model name")), "") if cpuinfo.exists() else platform.processor()
+    return (f"알림={plan.warnings} 옆자리 어긋남={drift} (DRIFT={roadway.DRIFT}) 잰 구간={getattr(strip, 'known', None)} "
+            f"CPU={cpu} [{cv2.getCPUFeaturesLine()}] IPP={cv2.ipp.useIPP()} numpy={np.__version__} cv2={cv2.__version__}")
+
+
+@pytest.mark.parametrize("seed", [6, 30])
+def test_one_level_of_noise_keeps_the_written_road(seed):
+    """[이슈 200] 색이 한 단계만 달라도(CPU마다 계산 끝자리가 다르다) 곧은 길을 버리고 잘못 찾은 길로 차를 보냈다.
+    화면 밖으로 나간 가장자리 때문에 한쪽만 본 끝의 방향을 화면 밖까지 늘인 탓이었다."""
+    clean, shown, _, plain = highway(92, .5)
+    noisy = np.clip(shown.astype(int) + np.random.default_rng(seed).integers(-1, 2, shown.shape), 0, 255).astype("u1")
+    plan = shader.Plan(geom.Canvas(noisy, 1080, 1920), highway_cars(-.05), 3, None)
+    assert not plan.warnings, why(plan)
+    left = np.abs(soft(plan.plate) - soft(clean))
+    assert max(left[left_spot(name, plain)].max() for name in HIGHWAY) < 15, why(plan)
+
+
 def test_cars_on_dark_asphalt_leave_no_patch(highways):
     """[메인] 도로 그림에서 차 밑 그림자가 네모·활 모양의 어두운 자국으로, 진회색 차의 테두리가 옅은 네모로 남았다."""
     clean, shown, _, plain, plan = highways
@@ -443,7 +481,7 @@ def test_cars_on_dark_asphalt_leave_no_patch(highways):
     for name in HIGHWAY:
         spot = left_spot(name, plain)
         assert before[spot].max() > 40, name
-        assert left[spot].max() < 15 and left[spot].mean() < 2.5, (name, left[spot].max(), left[spot].mean())  # 같은 결을 새로 뿌리기만 해도 8쯤 다르다
+        assert left[spot].max() < 15 and left[spot].mean() < 2.5, (name, left[spot].max(), left[spot].mean(), why(plan))  # 같은 결을 새로 뿌리기만 해도 8쯤 다르다
 
 
 @pytest.mark.parametrize("light,box,path", [
@@ -506,8 +544,9 @@ def test_hidden_lane_is_joined_straight(highways):
         a, b = int(at - half * .06), int(at + half * .06)
         now, true = (m[row, a:b].astype("f4").mean(1) for m in (plan.plate, clean))
         middle = (true.max() + true.min()) / 2
-        assert abs((now > middle).sum() - (true > middle).sum()) <= 5, (row, (now > middle).sum(), (true > middle).sum())
-        assert abs(np.where(now > middle)[0].mean() - np.where(true > middle)[0].mean()) < 3.5, row
+        assert abs((now > middle).sum() - (true > middle).sum()) <= 5, (row, (now > middle).sum(), (true > middle).sum(), why(plan))
+        off = abs(np.where(now > middle)[0].mean() - np.where(true > middle)[0].mean())
+        assert off < 3.5, (row, off, why(plan))
 
 
 # ---- 속이 드러남(뒤 그림)
