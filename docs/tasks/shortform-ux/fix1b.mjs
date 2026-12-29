@@ -42,7 +42,7 @@ await step("2 초점", async () => {
   say("2 아래 장면에 적던 글이 있다고 알린다", (await phone.locator("#scene-row-5").innerText()).includes("적던 글이 남아 있어요")); await shot("g02-switch-scene", { pc: false });
   await phone.locator("#scene-5-open").click(); await wait(200);
   say("2 위에서 아래로도", (await focused()) === "TEXTAREA#scene-5-text", await focused());
-  await phone.locator("#scene-row-5").getByRole("button", { name: "그만두기" }).click(); await wait(200);
+  await phone.locator("#scene-row-5").getByRole("button", { name: /^(그만두기|닫기)$/ }).click(); await wait(200);
   say("2 그냥 닫으면 연 버튼으로", (await focused()) === "BUTTON#scene-5-open", await focused());
 });
 await step("3 다른 기기에서 바뀐 제목", async () => {

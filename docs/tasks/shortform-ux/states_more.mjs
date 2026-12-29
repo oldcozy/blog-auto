@@ -27,7 +27,7 @@ if (part === "voice") {
   await step("voice-over", async () => {
     await click("뮤즈에게 목소리 입히기"); await wait(700); await shot("v04-voice-over-waiting");
     console.log(JSON.stringify(await ctl.muse(token, false))); await go(id); await shot("v05-voice-over-making", { pc: false });
-    await click("그림·목소리 고치러 가기"); await wait(300); await shot("v06-back-while-voice-over", { pc: false });
+    await phone.getByRole("button", { name: /^그림(·목소리 고치러 가기| 고치기)$/ }).first().click(); await wait(300); await shot("v06-back-while-voice-over", { pc: false });
   });
   await step("sound", async () => {
     await go(id); await phone.getByRole("radio", { name: "없음" }).click(); await wait(200); await shot("v07-sound-changed", { pc: false });
@@ -46,7 +46,7 @@ if (part === "look") {
     console.log("영상 만들기 꺼짐?", await phone.getByRole("button", { name: "영상 만들기", exact: true }).isDisabled(), JSON.stringify(await act(id, "render", { voice_mode: "none" })).slice(0, 200));
   });
   await step("lists", async () => {
-    await phone.goto("/shortform"); await wait(); await phone.getByText("…").first().click(); await wait(200); await shot("k02-list-menu", { pc: false });
+    await phone.goto("/shortform"); await wait(); await phone.locator('[aria-label$=" 메뉴"]').first().click(); await wait(200); await shot("k02-list-menu", { pc: false });
   });
   await step("contrast", async () => {
     const check = () => {
@@ -73,7 +73,7 @@ if (part === "look") {
       seen.push(await phone.evaluate(() => { const e = document.activeElement; const s = getComputedStyle(e); return `${(e.innerText || e.getAttribute("aria-label") || e.id || e.tagName).trim().slice(0, 14)}${s.outlineStyle === "none" && !s.boxShadow.includes("rgb") ? "(초점 안 보임)" : ""}`; }));
     }
     console.log("초점 차례", seen.join(" > "));
-    await phone.getByRole("button", { name: "글자 카드", exact: true }).first().click(); await wait(150);
+    await a.press("글자 카드"); await wait(150);
     console.log("칸을 연 뒤 초점", await phone.evaluate(() => document.activeElement.tagName + " " + document.activeElement.innerText.slice(0, 20)));
   });
   await step("deeplink", async () => {

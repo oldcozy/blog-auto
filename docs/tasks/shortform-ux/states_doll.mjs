@@ -54,7 +54,7 @@ await step("final-check", async () => {
   await click("이 장면 다시 짜기"); await phone.waitForTimeout(150); await shot("d12-final-remake-open", { pc: false });
 });
 await step("back", async () => {
-  await go(other); await click("그림·목소리 고치러 가기"); await phone.waitForTimeout(400); await shot("d13-back-visual-before", { pc: false });
+  await go(other); await phone.getByRole("button", { name: /^그림(·목소리 고치러 가기| 고치기)$/ }).first().click(); await phone.waitForTimeout(400); await shot("d13-back-visual-before", { pc: false });
   await click("여기로 돌아가서 고치기"); await phone.waitForTimeout(600); await shot("d14-back-visual-after");
   await act(other, "scenes/2/remake", { wish: "" }); await ctl.settle(other);
   await go(other); await shot("d15-back-changed", { pc: false });
@@ -63,7 +63,7 @@ await step("back", async () => {
   await phone.locator("[role=alertdialog] button").first().click(); await phone.waitForTimeout(700); await shot("d18-undo-done", { pc: false });
 });
 await step("back-script", async () => {
-  await go(other); await click("대본 고치러 가기"); await phone.waitForTimeout(300); await shot("d19-back-script", { pc: false });
+  await go(other); await phone.getByRole("button", { name: /^대본 고치(러 가)?기$/ }).first().click(); await phone.waitForTimeout(300); await shot("d19-back-script", { pc: false });
   await go(other); await tab(/주제/); await phone.waitForTimeout(200); await shot("d20-back-topic", { pc: false });
 });
 await step("high-fail", async () => {

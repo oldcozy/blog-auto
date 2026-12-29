@@ -60,10 +60,10 @@ await step("11 다른 계정", async () => {
 await step("8·9·37 그림·목소리", async () => {
   const id = await make("연필은 왜 육각형일까");
   await act(id, "approve-script"); await ctl.settle(id); await go(id);
-  await phone.getByRole("button", { name: "글자 카드", exact: true }).first().click(); await wait(150);
+  await a.press("글자 카드"); await wait(150);
   say("37 글자 카드를 열면 첫 칸으로", (await focused()).startsWith("INPUT#card-main"), await focused());
   const box = await phone.locator("input[id^=card-main]").first().boundingBox(); say("9 글자 카드 칸이 화면 안에", box.x + box.width <= 390 && box.height >= 40, `오른쪽 끝 ${Math.round(box.x + box.width)}, 높이 ${Math.round(box.height)}`); await shot("f06-card-form", { pc: false });
-  await phone.locator("li .confirm").getByRole("button", { name: "그만두기" }).first().click(); await wait(150);
+  await phone.locator("li .confirm").getByRole("button", { name: /^(그만두기|닫기)$/ }).first().click(); await wait(150);
   say("37 닫으면 글자 카드 버튼으로", /BUTTON#card-open/.test(await focused()), await focused());
   await go(id, "share"); await wait(200);
   const at = await phone.getByRole("tab", { name: "올리기" }).boundingBox(); say("17 고른 탭이 화면 안에", at.x >= 0 && at.x + at.width <= 390, `왼쪽 ${Math.round(at.x)} 오른쪽 ${Math.round(at.x + at.width)}`); await shot("f07-share-tab", { pc: false });
