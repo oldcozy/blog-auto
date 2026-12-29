@@ -478,6 +478,37 @@ def test_editing_one_sentence_writes_only_that_scene_again(client, program, clau
     assert "돌아서요" in claude.asked[-1] and "[정할 것]" not in claude.asked[-1]  # 등장인물은 그대로
 
 
+@needs_ffmpeg
+def test_going_back_and_changing_nothing_writes_and_draws_nothing(client, program, claude, renders):
+    sf_id = _make(2)
+    _pictures(client, program, sf_id)
+    before = _draft(client, program, sf_id)
+    _act(client, sf_id, "back", to="script")
+    asked, program.jobs = len(claude.asked), []
+    sf = _act(client, sf_id, "approve-script")
+    assert sf["status"] == "final_review" and sf["finish"] == before["finish"] and sf["visuals"] == before["visuals"]  # 보던 초안 그대로(#145)
+    assert worker.process_shortform() is False and len(claude.asked) == asked
+    _act(client, sf_id, "back", to="voice")
+    sf = _draft(client, program, sf_id)  # [그래도 다시 만들기]
+    assert sf["finish"]["stage"] == "draft" and program.jobs == [] and len(claude.asked) == asked  # 그려 둔 장면 영상을 이어 쓴다
+
+
+@needs_ffmpeg
+def test_new_words_after_high_quality_start_from_a_draft_again(client, program, claude, renders):
+    sf_id = _make(2)
+    _pictures(client, program, sf_id)
+    _draft(client, program, sf_id)
+    _act(client, sf_id, "high-quality")
+    assert _finish(client, program, sf_id)["finish"]["stage"] == "high"
+    _act(client, sf_id, "back", to="script")
+    assert client.post(f"/api/shortforms/{sf_id}/scenes/1/text", json={"text": "강아지가\n멈춰 서요"}).status_code == 200
+    _pictures(client, program, sf_id)
+    program.jobs = []
+    sf = _draft(client, program, sf_id)
+    assert sf["finish"]["stage"] == "draft" and {job["width"] for job in program.jobs} == {540}
+    _act(client, sf_id, "approve-final", expect=409)
+
+
 def test_changing_the_look_after_pictures_needs_redraw_all(client, program, claude):
     sf_id = _make(2)
     _pictures(client, program, sf_id)
