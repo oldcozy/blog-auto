@@ -29,7 +29,7 @@ HANDS = ("eat", "grab", "drop", "give", "take", "reach", "pet", "wave")
 EMPTY, BARE, FRONT_TOP = .68, .58, .71  # 대상이 이보다 위에서 끝나면 아래가 빈 것으로 보고 구석에 무언가를 걸친다(BARE보다 위면 양쪽에). 그것의 꼭대기는 자막 띠 아래
 # 세트마다 앞에 걸치는 것: (물건, 빛깔, 제 키에서 화면에 보이는 몫). 첫째는 잎처럼 솟는 것, 둘째는 낮은 것
 FRONTS = {"room": (("plant", None, .62), ("ball", "mint", .8)), "shop": (("plant", None, .62), ("basket", None, .9)), "yard": (("bush", None, .8), ("flower", "yellow", .9)),
-          "field": (("bush", None, .8), ("flower", "pink", .9)), "street": (("bush", None, .8), ("flower", "coral", .9))}
+          "field": (("bush", None, .8), ("flower", "pink", .9)), "street": (("plant", None, .62),)}
 GRID = .05  # 대상의 자리를 재는 간격(초)
 
 
@@ -44,6 +44,7 @@ class Shot:
     far: np.ndarray  # 시각마다 거리
     focal: float
     lens: np.ndarray  # 시각마다 화면 옮김
+    focus: np.ndarray  # 시각마다 또렷한 끝: 보는 점보다 이만큼(m) 뒤까지
     move: str
     swing: float
     front: np.ndarray = field(default_factory=lambda: np.zeros((0, ROW)))  # 화면 아래 구석에 흐리게 걸치는 것의 조각
@@ -55,8 +56,10 @@ class Shot:
         a = math.radians(self.turn + (self.swing * (k - .5) if self.move == "orbit" else 0))
         e = math.radians(self.raise_)
         aim = np.array([np.interp(t, self.times, self.path[:, i]) for i in range(3)])
-        return View.toward(aim + far * np.array([math.sin(a) * math.cos(e), math.sin(e), math.cos(a) * math.cos(e)]), aim, self.focal,
+        view = View.toward(aim + far * np.array([math.sin(a) * math.cos(e), math.sin(e), math.cos(a) * math.cos(e)]), aim, self.focal,
                            tuple(np.interp(t, self.times, self.lens[:, i]) for i in range(2)))
+        view.focus = far + float(np.interp(t, self.times, self.focus))
+        return view
 
 
 class Camera:
@@ -165,7 +168,7 @@ class Camera:
                 if made is None:
                     continue
                 far, lens, focal = made
-                trial = Shot(t0, t1, times, way + middle, turn, lean, np.full(len(times), far), focal, np.tile(lens, (len(times), 1)), move,
+                trial = Shot(t0, t1, times, way + middle, turn, lean, np.full(len(times), far), focal, np.tile(lens, (len(times), 1)), np.zeros(len(times)), move,
                              22.0 if roam < 1 else 14.0)
                 bad = self._trouble(shot, trial, seen) + abs(off) * (.006 if auto else .012) + up * .008 + far * (NEARER if auto else .05)
                 if best is None or bad < best[0]:
@@ -173,6 +176,9 @@ class Camera:
         if best[0] - best[1].far[0] * NEARER > 2.0:
             self.warnings.append(f"camera[{index}]: 찍을 것이 무언가에 가려질 수 있어요. from이나 자리를 바꿔 주세요")
         trial = best[1] if move == "still" else self._follow(best[1], seen, middle, shot)
+        # 찍는 것은 가장 뒤까지 또렷하게, 그 뒤부터 흐려지게
+        back = [((points - trial.view(t).eye) @ trial.view(t).ahead).max() - trial.view(t).focus for t, points, _ in seen]
+        trial.focus = self._calm(times, at, back, True) + .05
         trial.front = self._corner(trial, seen, index)
         return trial
 
@@ -237,6 +243,17 @@ class Camera:
                 return False
         return True
 
+    @staticmethod
+    def _calm(times, at, values, most):
+        """때(at)마다의 값을 촘촘한 times로 잇는다: 앞뒤 ZOOM초 가운데 가장 큰 값을 따라가게(most) 한 뒤 부드럽게."""
+        n = int(ZOOM / GRID)
+        line = np.pad(np.interp(times, at, values), 4 * n, mode="edge")
+        if most:
+            line = np.max([line[i:len(line) - 2 * n + i] for i in range(2 * n + 1)], 0)
+            line = np.pad(line, n, mode="edge")
+        weight = np.exp(-.5 * (np.arange(-3 * n, 3 * n + 1) / n * 1.6) ** 2)
+        return np.convolve(line, weight / weight.sum(), "same")[4 * n:4 * n + len(times)]
+
     def _follow(self, trial, seen, middle, shot):
         """때마다 알맞은 거리와 높이를 다시 셈해 천천히 따라간다(고개를 들면 다가가고, 멀리 걸으면 물러난다)."""
         fits, size = [], shot["size"]
@@ -245,24 +262,14 @@ class Camera:
             fits.append(self._fit(points - here + middle, keys, middle, trial.turn, trial.raise_, size, len(shot["look"]) > 1) or (trial.far[0], tuple(trial.lens[0]), trial.focal))
         at = np.array([t for t, _, _ in seen])
         far = np.minimum(np.array([f for f, _, _ in fits]), trial.far[0] * 1.15)
-        n = int(ZOOM / GRID)
-
-        def calm(values, most):
-            """앞뒤 ZOOM초 가운데 가장 큰 값을 따라가게(most) 한 뒤 부드럽게."""
-            line = np.pad(np.interp(trial.times, at, values), 4 * n, mode="edge")
-            if most:
-                line = np.max([line[i:len(line) - 2 * n + i] for i in range(2 * n + 1)], 0)
-                line = np.pad(line, n, mode="edge")
-            weight = np.exp(-.5 * (np.arange(-3 * n, 3 * n + 1) / n * 1.6) ** 2)
-            return np.convolve(line, weight / weight.sum(), "same")[4 * n:4 * n + len(trial.times)]
-        trial.far = calm(far, True)
+        trial.far = self._calm(trial.times, at, far, True)
         # 그 거리에서 다시: 얼굴과 하는 일이 자막에 걸리지 않는 가장 낮은 자리
         lens = []
         for (t, points, keys), old in zip(seen, fits):
             here = np.array([np.interp(t, trial.times, trial.path[:, i]) for i in range(3)])
             lens.append(self._lens(points - here + middle, keys, middle, trial.turn, trial.raise_, size, np.interp(t, trial.times, trial.far)) or old[1])
         lens = np.array(lens)
-        trial.lens = np.stack([calm(lens[:, 0], False), calm(lens[:, 1], True)], 1)
+        trial.lens = np.stack([self._calm(trial.times, at, lens[:, 0], False), self._calm(trial.times, at, lens[:, 1], True)], 1)
         return trial
 
     def _eyes(self, shot, t):

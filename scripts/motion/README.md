@@ -98,7 +98,12 @@ GL 시험은 CI에서 건너뛴다(moderngl은 이 프로그램만 쓰는 패키
 | `glsl.py` · `paint.py` · `draw.py` | 셰이더, 한 장 그리기(품질 세 단계), 그림·영상 저장 |
 
 - **좌표**: m, x 오른쪽·y 위·z 화면 앞. 인물과 물건의 앞은 제 +x.
-- **빛**: 해(부드러운 그림자) + 하늘빛 + 한 번 되튄 빛을 반 크기로 셈해 테두리를 지키며 고른다. 표본의 자리가 화면 칸마다 정해져 있어(무작위 수 없음) 같은 때는 늘 같은 그림이고, 멈춘 곳이 지글거리지 않는다.
+- **재질**: 조각마다 겉감 번호가 있다(`solid.py`의 `FUR`·`CLOTH`·`KNIT`·`GRAIN`·`METAL`…). 털·뜨개·천·나뭇결·깔개·잔디는 그림 파일 없이 셰이더의 식으로 만들고(`glsl.py`의 `skin`), 무늬 한 칸이 화면의 점보다 잘아지면 옅어져(`seen`) 먼 곳이 지글거리지 않는다. 금속·유약·나무 바닥에는 둘레가 비친다(`mirror`). 같은 겉감의 이웃 조각은 이음새의 면과 빛깔을 섞는다(`melt`). 새 겉감은 `solid.py`의 번호와 `skin`의 갈래를 함께 더한다(시험이 견준다).
+- **빛**: 해(부드러운 그림자) + 하늘빛 + 한 번 되튄 빛을 반 크기로 셈해 테두리를 지키며 고른다. 표본의 자리가 화면 칸마다 정해져 있어(무작위 수 없음) 같은 때는 늘 같은 그림이고, 멈춘 곳이 지글거리지 않는다. 바싹 붙은 곳은 더 어둡게(발·그릇 밑), 털 가장자리에는 도는 빛, 해가 있는 방과 가게에는 창틀 모양의 햇빛 자국(`sets.BEAM`)이 든다.
+- **깊이**: 찍는 것의 가장 뒤까지 또렷하고 그 뒤부터 흐려진다(`Shot.focus`, 얼굴만 찍을 때는 얼굴까지). 화면 앞에 걸치는 화분·공은 따로 흐려서 얹으므로 또렷한 것의 빛깔이 번지지 않는다.
+- **저절로 하는 몸짓**(`play._alive`): 숨, 눈 깜박임, 작은 흔들림. 앉거나 멈추면 한 번 눌렸다 돌아오고, 디딘 발은 살짝 퍼지며, 귀·꼬리·머리카락은 몸의 빠르기 변화를 용수철처럼 늦게 따라온다. 모두 시각만의 함수라 어느 프레임부터 그려도 같다.
+- **쓰다듬기**: 허리를 조금만 숙이고(`most`), 닿지 않으면 먼저 옮겨 앉거나 한두 걸음 다가간다(`_closer`).
+- **걸리는 시간**: GTX 1660 SUPER에서 겉감·흐림을 넣기 전 `normal` 1080×1920 한 장이 0.06~0.08초였다. 지금은 같은 그래픽 없는 기계에서 3배 가까이 걸려 0.2초 안팎으로 어림한다(실제로 재지 않음. `--selftest`의 `[블록]` 줄로 잰다).
 - **잘게 나누기**: 한 번에 0.08초쯤만 그리도록 띠의 높이를 재며 맞춘다(Windows의 2초 한도).
 - **열과 시간**: 20초마다 그래픽 온도를 보고 82도를 넘으면 76도가 될 때까지(한 번에 40초까지) 쉰다. 쉰 시간은 제한에서 뺀다. 제한은 영상 120초 + 프레임당 8초(최대 30분), 그림 120초. 메모리 한도·멈춤 처리는 그림 장면과 같다(`runner.run`).
 - **일의 모양**: `runner.draw`에 `blocks`(장면 설명)가 든 일을 주면 그림(`source`)과 레시피 없이 그린다. `kind`에 `still`(그림 한 장, 장면의 가운데 때)이 더 있다. 앱은 `heartbeat`의 `blocks`가 있는 프로그램에만 이런 일을 맡겨야 한다. 그림 장면의 `ENGINE`·`LOOK`·해시는 그대로다.
@@ -106,7 +111,11 @@ GL 시험은 CI에서 건너뛴다(moderngl은 이 프로그램만 쓰는 패키
 - **생김새**: 모서리가 둥근 나무·플라스틱 장난감. 다른 블록 게임의 캐릭터·얼굴·비율·이름을 따라 하지 않는다.
 - **남은 한계**: 카메라는 컷 안에서 한 방향만 본다(돌기 `orbit`은 조금만). 인물끼리 몸이 스치는 것은 막지 않는다. 물·연기·글자는 없다.
 
-견본 다섯 개는 `samples/blocks/`, 앞·가운데·끝을 붙인 그림은 `samples/out/block_*.jpg`(`cd scripts && python -m motion.samples.blocks_sheet`로 다시 만든다). 시험은 `backend/tests/test_motion_blocks.py`.
+견본 다섯 개는 `samples/blocks/`, 앞·가운데·끝을 붙인 그림은 `samples/out/block_*.jpg`(`cd scripts && python -m motion.samples.blocks_sheet`로 다시 만든다). 밤의 방·저녁 마당·들판·길 한 장씩은 `samples/blocks/sets/sets.json` → `block_sets.jpg`.
+
+![밤의 방, 저녁 마당, 들판, 길](samples/out/block_sets.jpg)
+
+시험은 `backend/tests/test_motion_blocks.py`.
 
 ### Claude에게 주는 설명
 `scene.describe()`가 만드는 글 그대로다(형식 전체와 보기). 코드의 표를 고치면 이 글과 `docs/tasks/shortform-motion.md`의 것도 다시 붙인다(시험이 견준다).
@@ -155,6 +164,7 @@ acts: {"who":이름, "do":행동, "start":0~1, "end":0~1, ...}. 시각은 장면
   - *표는 몸을 다 쓰는 행동이라 한 사람 것끼리는 차례로 이어진다. 나머지(look·wag·joy·tilt…)는 걷거나 앉은 채로 겹쳐 쓴다.
   - 멀리 있는 것을 물거나 앉으려면 먼저 walk로 그 곁에 간다. 문 것은 drop·give를 할 때까지 저절로 따라다닌다. 거리에 비해 시간이 짧으면 뛰고, 그래도 모자라면 덜 간다(보통 걸음은 1초에 강아지 0.7m·어른 0.9m).
   - 5초 장면이면 큰 행동은 2~4개가 알맞다. 첫 1초 안에 눈에 띄는 움직임을 두고, 끝에는 0.5초쯤 표정을 보여 준다. 가만있는 인물에게도 look 하나는 준다.
+  - 숨쉬기·눈 깜박임·작은 흔들림, 걸을 때 늦게 따라오는 귀와 머리카락은 엔진이 저절로 넣으니 적지 않는다. pet은 손이 닿지 않으면 조금 다가가서 쓰다듬는다(멀면 walk를 먼저).
 camera: [{"start":0, "look":이름 또는 [이름들], "size":all(모두 보이게), full(온몸), knee(무릎 위), face(얼굴), detail(물건·손·입 아주 가까이), "from":auto|front|front left|front right|left|right, "height":low(바닥 가까이), eye(눈높이), high(조금 위), top(거의 위에서), "move":still(멈춤), follow(따라감), in(다가감), out(물러남), orbit(옆으로 돎)}]. 보통 하나, 최대 4개(start마다 컷이 바뀐다). from은 auto면 얼굴이 보이고 가리지 않는 쪽을 엔진이 고른다. 자막은 화면 높이 50~65%에 얹히므로 엔진이 주인공을 그 위에 둔다.
 하지 말 것: 글자·간판 문구·로고(그릴 수 없다), 여섯 명 넘는 무리, 화면 밖에서 벌어지는 일.
 보기: {"version":1,"set":{"kind":"room","time":"day","tone":"warm"},"things":[{"id":"bowl","kind":"bowl","at":"back left","color":"silver","fill":"kibble"},{"id":"bite","kind":"kibble","at":{"in":"bowl"}},{"id":"sofa","kind":"sofa","at":"right","face":"left"}],"cast":[{"id":"dog","kind":"dog","at":{"by":"bowl"},"face":"bowl","color":"orange","collar":"red"},{"id":"mom","kind":"adult","at":{"on":"sofa"},"pose":"sit","hair":"long"}],"acts":[{"who":"dog","do":"eat","what":"bowl","start":0,"end":0.16},{"who":"dog","do":"grab","what":"bite","start":0.16,"end":0.28},{"who":"dog","do":"walk","to":{"by":"mom"},"start":0.3,"end":0.68},{"who":"dog","do":"drop","start":0.7,"end":0.82},{"who":"dog","do":"look","to":"mom","start":0.82},{"who":"dog","do":"wag","start":0.66},{"who":"mom","do":"look","to":"dog","start":0.3}],"camera":[{"look":"dog","size":"full","move":"follow"}]}

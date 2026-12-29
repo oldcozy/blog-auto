@@ -8,8 +8,8 @@ import math
 import numpy as np
 
 BOX, BALL, ROD, TUB = 0, 1, 2, 3
-# 겉감: 셰이더의 M_*과 같은 번호
-MATTE, WOOD, METAL, FUR, GLOW, GRASS, TILE, ROAD = range(8)
+# 겉감: 셰이더(glsl.py의 skin·colour)가 아는 번호. WOOD·GRASS·TILE·ROAD는 바닥, CLOTH 뒤는 천·깔개·나무 가구·살·뜨개옷·바지·머리카락·유약(반들반들)·잎·먹이
+MATTE, WOOD, METAL, FUR, GLOW, GRASS, TILE, ROAD, CLOTH, PILE, GRAIN, SKIN, KNIT, DENIM, HAIR, GLAZE, LEAF, CRUMB = range(18)
 GHOST, NEAR = 1, 2  # GHOST: 카메라에만 보이고 빛은 막지 않는 조각(카메라 쪽 벽·천장). NEAR: 화면 앞에 흐리게 걸치는 것
 ROW = 24  # 조각 하나를 담는 숫자 수(RGBA 여섯 칸)
 

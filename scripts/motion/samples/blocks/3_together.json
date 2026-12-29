@@ -133,9 +133,11 @@
     "start": 0.68,
     "look": [
      "dog",
-     "mom"
+     "mom",
+     "kid"
     ],
     "size": "knee",
+    "from": "front",
     "move": "in"
    }
   ]

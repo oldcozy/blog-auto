@@ -8,12 +8,13 @@ import numpy as np
 from . import glsl, tree
 
 # rough: 빛을 재는 크기를 몇으로 나눌지, light: 한 점이 쏘는 횟수(이웃 16점이 나눠 가져 실제로는 16배), edge: 윤곽·무늬를 위해 한 점에 겹치는 횟수
-QUALITY = {"draft": {"rough": 2, "light": 4, "edge": 4}, "normal": {"rough": 2, "light": 12, "edge": 8}, "fine": {"rough": 1, "light": 12, "edge": 12}}
+QUALITY = {"draft": {"rough": 2, "light": 4, "edge": 4}, "normal": {"rough": 2, "light": 28, "edge": 16}, "fine": {"rough": 1, "light": 20, "edge": 24}}
 DRAW_GOAL = .08  # 한 번에 그래픽에 맡기려는 일의 길이(초). Windows는 2초 넘게 대답이 없으면 그래픽을 되돌린다
 DRAW_MOST = .5  # 여태 본 가장 무거운 줄이 이어지더라도 이만큼은 넘지 않게
 PLACES = 64  # 화면을 위아래로 이만큼 나눠 자리마다 한 줄에 걸린 시간을 기억한다(하늘은 싸고 바닥은 비싸다)
 BLUR = .011  # 화면 앞에 걸치는 것(solid.NEAR)이 번지는 반지름(화면 높이의 비율)
 CHUNK = {"light": 4, "finish": 4}
+SOFT_FAR, SOFT_MOST = .017, .0075  # 뒤 배경이 흐려지는 세기와 한도(화면 높이의 비율)
 
 
 @dataclass
@@ -25,6 +26,7 @@ class View:
     ahead: np.ndarray
     focal: float
     lens: tuple = (0.0, 0.0)
+    focus: float = 1e4  # 이보다 먼 곳은 조금씩 흐려진다(앞거리, m)
 
     @classmethod
     def toward(cls, eye, target, focal, lens=(0.0, 0.0)):
@@ -57,10 +59,10 @@ class Painter:
         self.small = max(width // self.level["rough"], 8), max(height // self.level["rough"], 8)
         quad = ctx.buffer(np.array([-1, -1, 1, -1, -1, 1, 1, 1], "f4"))
         self.programs = {name: ctx.program(vertex_shader=glsl.VERTEX, fragment_shader=text) for name, text in
-                         (("surface", glsl.SURFACE), ("light", glsl.LIGHT), ("smooth", glsl.SMOOTH), ("finish", glsl.FINISH), ("show", glsl.SHOW))}
+                         (("surface", glsl.SURFACE), ("light", glsl.LIGHT), ("smooth", glsl.SMOOTH), ("finish", glsl.FINISH), ("deep", glsl.DEEP), ("show", glsl.SHOW))}
         self.arrays = {name: ctx.simple_vertex_array(program, quad, "v") for name, program in self.programs.items()}
         self.surface, self.light, self.spare = self._screen(self.small, "f4"), self._screen(self.small, "f4"), self._screen(self.small, "f4")
-        self.sum = self._screen((width, height), "f4", "f2")
+        self.sum, self.deep = self._screen((width, height), "f4", "f2"), self._screen((width, height), "f2")
         self.out = ctx.framebuffer([ctx.renderbuffer((width, height), 3)])
         self.prims = self.nodes = None
         self.pace = {}  # 걸음마다 자리별로 한 줄에 걸린 시간(초). 아직 모르면 nan
@@ -130,9 +132,9 @@ class Painter:
         self.nodes = self._table(self.nodes, 2, nodes.reshape(-1, 4))
         eye = {"eye": view.eye, "right": view.right, "up": view.up, "ahead": view.ahead, "focal": view.focal, "lens": view.lens, "count": len(nodes),
                "prims": 0, "nodes": 1, "surface": 2, "light": 3, **light}
-        for name, size in (("surface", small), ("light", small), ("smooth", small), ("finish", full), ("show", full)):
+        for name, size in (("surface", small), ("light", small), ("smooth", small), ("finish", full), ("deep", full), ("show", full)):
             self._put(name, size=size, **eye)
-        self._put("finish", rough_size=small)
+        self._put("finish", rough_size=small, focus=view.focus, soft_far=SOFT_FAR * self.h, soft_most=SOFT_MOST * self.h)
         self.prims.use(0)
         self.nodes.use(1)
         ctx.disable(gl.BLEND)
@@ -152,7 +154,7 @@ class Painter:
                     check()
             ctx.disable(gl.BLEND)
         gather("light", self.light, small, self.level["light"])
-        for gap, shadow in ((1, 1.0), (2, 1.0), (4, .0), (8, .0)):
+        for gap, shadow in ((1, 1.0), (2, 1.0), (4, .0)):
             self.light.color_attachments[0].use(3)
             self._put("smooth", gap=gap * (2 if self.level["rough"] == 1 and gap > 2 else 1), shadow=shadow)
             self.spare.use()
@@ -162,7 +164,11 @@ class Painter:
         gather("finish", self.sum, full, self.level["edge"])
         self.sum.color_attachments[0].use(3)
         self.sum.color_attachments[1].use(4)
-        self._put("show", front=4, blur=BLUR * self.h if (rows[:, 15] > 15).any() else 0.0)
+        for name in ("deep", "show"):
+            self._put(name, front=4, blur=BLUR * self.h if (rows[:, 15] > 15).any() else 0.0)
+        self.deep.use()
+        self._run("deep", self.deep, full)
+        self.deep.color_attachments[0].use(3)
         self.out.use()
         self.arrays["show"].render(gl.TRIANGLE_STRIP)
         return np.frombuffer(self.out.read(components=3, alignment=1), np.uint8).reshape(self.h, self.w, 3)

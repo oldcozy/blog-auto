@@ -33,12 +33,15 @@ IN = {
     "night": ((-.25, 1.2, .55), (1.25, .92, .55), .22, (.3, .28, .36), (.4, .32, .27), (.05, .07, .18), (.12, .13, .25), .62)}
 TONE = {"warm": (1.03, 1.0, .95), "clear": (1.0, 1.0, 1.02), "cool": (.93, 1.0, 1.1), "pink": (1.06, .96, 1.0)}
 
+BEAM = (-.1, 0.0, -2.0)  # 안에서 창틀 모양 햇빛이 떨어지는 바닥(뒤 벽으로 꺾여 오른다)
+
 
 def light(kind, time, tone, inside):
     way, sun, wide, high, low, back_high, back_low, exposure = (IN if inside else OUT)[time]
     way, k = np.array(way) / np.linalg.norm(way), np.array(TONE[tone])
     out = {"sun": way, "sun_color": np.array(sun) * k, "sun_wide": wide, "sky_high": np.array(high) * k, "sky_low": np.array(low) * k,
-           "back_high": np.array(back_high) * k, "back_low": np.array(back_low) * k, "haze": np.array(back_low) * k * (1 if inside else .8), "haze_far": 1e4 if inside else 38.0, "exposure": exposure}
+           "back_high": np.array(back_high) * k, "back_low": np.array(back_low) * k, "haze": np.array(back_low) * k * (1 if inside else .8), "haze_far": 1e4 if inside else 38.0, "exposure": exposure,
+           "beam": (*BEAM, {"day": .95, "evening": 1.1}.get(time, 0.0) if kind in ("room", "shop") else 0.0)}
     return out
 
 

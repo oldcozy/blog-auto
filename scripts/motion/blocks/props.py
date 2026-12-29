@@ -7,63 +7,63 @@ import math
 
 import numpy as np
 
-from .solid import FUR, GLOW, MATTE, METAL, Kit, bounds, chain, move, rgb, shade, turn
+from .solid import CLOTH, CRUMB, FUR, GLAZE, GLOW, GRAIN, LEAF, MATTE, METAL, PILE, Kit, bounds, chain, move, rgb, shade, turn
 
 SURFACE = {"sofa": .41, "chair": .41, "bench": .4, "bed": .4, "table": .62, "low_table": .34, "counter": .8, "shelf": 1.32, "rug": .022, "cushion": .1, "pet_bed": .1,
            "plate": .03, "box": .34, "rock": .3, "bowl": .085, "cup": .09, "pot": .13, "basket": .1}
 FILL = {"kibble": "#9a5a2c", "water": "#a9dcf2", "milk": "#fffaf0", "rice": "#fff9ea", "soup": "#e8843c", "coffee": "#6a4128"}
-FINISH = {"matte": MATTE, "wood": MATTE, "metal": METAL, "fur": FUR, "glow": GLOW}
+FINISH = {"matte": MATTE, "wood": GRAIN, "metal": METAL, "fur": FUR, "glow": GLOW}
 SEATS = {"sofa": (.06, .95), "chair": (.03, 0), "bench": (.03, .9), "bed": (0, 1.0)}  # 앉는 자리: 앞뒤 치우침, 여럿이 나눠 앉는 너비
 
 
 def sofa(k, c, a, t):
-    k.box(move(0, .2, 0), (.4, .13, .92), c, .07)
+    k.box(move(0, .2, 0), (.4, .13, .92), c, .07, mat=CLOTH)
     for z in (-.42, .42):
-        k.box(move(.05, .34, z), (.35, .085, .415), shade(c, 1.12), .07)
-    k.box(chain(move(-.33, .55, 0), turn("z", .12)), (.13, .34, .92), c, .11)
+        k.box(move(.05, .34, z), (.35, .085, .415), shade(c, 1.12), .07, mat=CLOTH)
+    k.box(chain(move(-.33, .55, 0), turn("z", .12)), (.13, .34, .92), c, .11, mat=CLOTH)
     for z in (-.95, .95):
-        k.box(move(0, .32, z), (.4, .23, .115), shade(c, .9), .1)
-    k.box(chain(move(-.12, .56, -.62), turn("x", .15), turn("z", .3)), (.07, .16, .17), a, .065)
+        k.box(move(0, .32, z), (.4, .23, .115), shade(c, .9), .1, mat=CLOTH)
+    k.box(chain(move(-.12, .56, -.62), turn("x", .15), turn("z", .3)), (.07, .16, .17), a, .065, mat=CLOTH)
     for x in (-.3, .3):
         for z in (-.85, .85):
-            k.rod(move(x, .04, z), .03, .035, .04, rgb("brown"))
+            k.rod(move(x, .04, z), .03, .035, .04, rgb("brown"), mat=GRAIN)
 
 
 def chair(k, c, a, t):
-    k.box(move(0, .38, 0), (.23, .03, .23), c, .028)
-    k.box(move(.01, .415, 0), (.2, .025, .2), a, .024)
+    k.box(move(0, .38, 0), (.23, .03, .23), c, .028, mat=GRAIN)
+    k.box(move(.01, .415, 0), (.2, .025, .2), a, .024, mat=CLOTH)
     for x in (-.19, .19):
         for z in (-.19, .19):
-            k.limb((x, .02, z), (x, .37, z), .024, c)
+            k.limb((x, .02, z), (x, .37, z), .024, c, mat=GRAIN)
     for z in (-.19, .19):
-        k.limb((-.2, .4, z), (-.25, .86, z), .024, c)
-    k.box(chain(move(-.24, .74, 0), turn("z", .1)), (.022, .11, .2), c, .021)
+        k.limb((-.2, .4, z), (-.25, .86, z), .024, c, mat=GRAIN)
+    k.box(chain(move(-.24, .74, 0), turn("z", .1)), (.022, .11, .2), c, .021, mat=GRAIN)
 
 
 def bench(k, c, a, t):
     for x in (-.13, 0, .13):
-        k.box(move(x, .38, 0), (.055, .024, .8), c, .02)
+        k.box(move(x, .38, 0), (.055, .024, .8), c, .02, mat=GRAIN)
     for y in (.56, .7):
-        k.box(chain(move(-.23, y, 0), turn("z", .15)), (.02, .055, .8), c, .018)
+        k.box(chain(move(-.23, y, 0), turn("z", .15)), (.02, .055, .8), c, .018, mat=GRAIN)
     for z in (-.6, .6):
-        k.box(move(0, .18, z), (.2, .18, .03), a, .025)
-        k.box(chain(move(-.22, .54, z), turn("z", .15)), (.025, .22, .03), a, .022)
+        k.box(move(0, .18, z), (.2, .18, .03), a, .025, mat=GRAIN)
+        k.box(chain(move(-.22, .54, z), turn("z", .15)), (.025, .22, .03), a, .022, mat=GRAIN)
 
 
 def bed(k, c, a, t):
-    k.box(move(0, .16, 0), (1.0, .12, .72), rgb("brown"), .05)
-    k.box(move(0, .32, 0), (.97, .1, .69), a, .09)
-    k.box(move(.24, .345, 0), (.76, .095, .73), c, .08)
-    k.box(move(-1.0, .42, 0), (.05, .4, .76), rgb("brown"), .048)
+    k.box(move(0, .16, 0), (1.0, .12, .72), rgb("brown"), .05, mat=GRAIN)
+    k.box(move(0, .32, 0), (.97, .1, .69), a, .09, mat=CLOTH)
+    k.box(move(.24, .345, 0), (.76, .095, .73), c, .08, mat=CLOTH)
+    k.box(move(-1.0, .42, 0), (.05, .4, .76), rgb("brown"), .048, mat=GRAIN)
     for z in (-.32, .32):
-        k.box(chain(move(-.68, .46, z), turn("z", .15)), (.17, .07, .27), rgb("white"), .068)
+        k.box(chain(move(-.68, .46, z), turn("z", .15)), (.17, .07, .27), rgb("white"), .068, mat=CLOTH)
 
 
 def _table(k, c, a, x, z, y):
-    k.box(move(0, y - .03, 0), (x, .03, z), c, .028)
+    k.box(move(0, y - .03, 0), (x, .03, z), c, .028, mat=GRAIN)
     for i in (-1, 1):
         for j in (-1, 1):
-            k.rod(move(i * (x - .08), (y - .05) / 2, j * (z - .08)), .024, .036, (y - .05) / 2, a)
+            k.rod(move(i * (x - .08), (y - .05) / 2, j * (z - .08)), .024, .036, (y - .05) / 2, a, mat=GRAIN)
 
 
 def table(k, c, a, t):
@@ -75,18 +75,18 @@ def low_table(k, c, a, t):
 
 
 def counter(k, c, a, t):
-    k.box(move(0, .37, 0), (.3, .37, .85), c, .04)
-    k.box(move(0, .765, 0), (.36, .035, .92), a, .03)
+    k.box(move(0, .37, 0), (.3, .37, .85), c, .04, mat=GRAIN)
+    k.box(move(0, .765, 0), (.36, .035, .92), a, .03, mat=GRAIN)
     for z in (-.56, 0, .56):
-        k.box(move(.3, .38, z), (.012, .27, .24), shade(c, .93), .01)
+        k.box(move(.3, .38, z), (.012, .27, .24), shade(c, .93), .01, mat=GRAIN)
 
 
 def shelf(k, c, a, t):
     for z in (-.55, .55):
-        k.box(move(0, .66, z), (.16, .66, .025), c, .02)
-    k.box(move(-.15, .66, 0), (.012, .65, .55), shade(c, .8), .01)
+        k.box(move(0, .66, z), (.16, .66, .025), c, .02, mat=GRAIN)
+    k.box(move(-.15, .66, 0), (.012, .65, .55), shade(c, .8), .01, mat=GRAIN)
     for y in (.04, .46, .88, 1.3):
-        k.box(move(0, y, 0), (.16, .02, .55), c, .015)
+        k.box(move(0, y, 0), (.16, .02, .55), c, .015, mat=GRAIN)
     tones = [a, rgb("coral"), rgb("teal"), rgb("yellow"), rgb("sky"), rgb("lavender")]
     for row, y in enumerate((.06, .48, .9)):
         z = -.47
@@ -98,53 +98,53 @@ def shelf(k, c, a, t):
 
 
 def fridge(k, c, a, t):
-    k.box(move(0, .8, 0), (.33, .78, .36), c, .07)
-    k.box(move(.325, 1.2, 0), (.02, .35, .34), shade(c, 1.1), .018)
-    k.box(move(.325, .44, 0), (.02, .39, .34), shade(c, 1.1), .018)
+    k.box(move(0, .8, 0), (.33, .78, .36), c, .07, mat=GLAZE)
+    k.box(move(.325, 1.2, 0), (.02, .35, .34), shade(c, 1.1), .018, mat=GLAZE)
+    k.box(move(.325, .44, 0), (.02, .39, .34), shade(c, 1.1), .018, mat=GLAZE)
     for y, h in ((1.05, .13), (.66, .13)):
         k.limb((.37, y - h, -.25), (.37, y + h, -.25), .016, a, METAL)
 
 
 def lamp(k, c, a, t):
-    k.rod(move(0, .02, 0), .15, .13, .02, a, r=.012)
-    k.limb((0, .03, 0), (0, 1.2, 0), .015, a)
+    k.rod(move(0, .02, 0), .15, .13, .02, a, r=.012, mat=GRAIN)
+    k.limb((0, .03, 0), (0, 1.2, 0), .015, a, mat=GRAIN)
     k.rod(move(0, 1.32, 0), .2, .13, .15, c if t["time"] == "day" else rgb("#ffe2a8") * 1.6, r=.01, mat=MATTE if t["time"] == "day" else GLOW)
 
 
 def tv(k, c, a, t):
-    k.box(move(0, .2, 0), (.2, .2, .7), a, .03)
+    k.box(move(0, .2, 0), (.2, .2, .7), a, .03, mat=GRAIN)
     k.box(move(0, .78, 0), (.035, .34, .58), c, .03)
-    k.box(move(.034, .78, 0), (.006, .305, .545), rgb("#28323c"), .005)
+    k.box(move(.034, .78, 0), (.006, .305, .545), rgb("#28323c"), .005, mat=GLAZE)
     k.box(move(0, .42, 0), (.1, .025, .2), c, .02)
 
 
 def plant(k, c, a, t):
-    k.rod(move(0, .13, 0), .11, .155, .13, c, r=.02)
-    k.rod(move(0, .255, 0), .165, .17, .025, shade(c, .9), r=.015)
+    k.rod(move(0, .13, 0), .11, .155, .13, c, r=.02, mat=GLAZE)
+    k.rod(move(0, .255, 0), .165, .17, .025, shade(c, .9), r=.015, mat=GLAZE)
     k.rod(move(0, .27, 0), .14, .14, .015, rgb("dark brown"))
     for i in range(9):
         way, tilt, tall = i * 2.4, .28 + .5 * (i % 3) / 2, .5 - .07 * (i % 3)
-        k.ball(chain(move(0, .27, 0), turn("y", way), turn("z", -tilt), move(0, tall * .62, 0)), (.028, tall * .62, .085), shade(a, .82 + .12 * (i % 3)))
+        k.ball(chain(move(0, .27, 0), turn("y", way), turn("z", -tilt), move(0, tall * .62, 0)), (.028, tall * .62, .085), shade(a, .82 + .12 * (i % 3)), mat=LEAF)
 
 
 def rug(k, c, a, t):
-    k.rod(move(0, .008, 0), .95, .95, .008, c, r=.006)
-    k.rod(move(0, .0125, 0), .72, .72, .0085, a, r=.004)
-    k.rod(move(0, .0155, 0), .5, .5, .0085, c, r=.004)
+    k.rod(move(0, .008, 0), .95, .95, .008, c, r=.006, mat=PILE)
+    k.rod(move(0, .0125, 0), .72, .72, .0085, a, r=.004, mat=PILE)
+    k.rod(move(0, .0155, 0), .5, .5, .0085, c, r=.004, mat=PILE)
 
 
 def cushion(k, c, a, t):
-    k.box(move(0, .06, 0), (.27, .058, .27), c, .055)
-    k.ball(move(0, .115, 0), (.03, .012, .03), a)
+    k.box(move(0, .06, 0), (.27, .058, .27), c, .055, mat=CLOTH)
+    k.ball(move(0, .115, 0), (.03, .012, .03), a, mat=CLOTH)
 
 
 def pet_bed(k, c, a, t):
-    k.rod(move(0, .045, 0), .44, .44, .045, shade(c, .9), r=.03)
+    k.rod(move(0, .045, 0), .44, .44, .045, shade(c, .9), r=.03, mat=CLOTH)
     for i in range(16):
         w = i * math.pi / 8
         if abs(math.sin(w / 2)) > .2:  # 앞은 낮게 비워 둔다
-            k.ball(move(.42 * math.cos(w), .12, .42 * math.sin(w)), (.115, .105, .115), c)
-    k.ball(move(0, .075, 0), (.35, .045, .35), a)
+            k.ball(move(.42 * math.cos(w), .12, .42 * math.sin(w)), (.115, .105, .115), c, mat=CLOTH)
+    k.ball(move(0, .075, 0), (.35, .045, .35), a, mat=CLOTH)
 
 
 def door(k, c, a, t):
@@ -177,7 +177,7 @@ def window(k, c, a, t):
 
 
 def picture(k, c, a, t):
-    k.box(move(.02, 1.62, 0), (.02, .26, .34), c, .015)
+    k.box(move(.02, 1.62, 0), (.02, .26, .34), c, .015, mat=GRAIN)
     k.box(move(.034, 1.62, 0), (.01, .21, .29), a, .004)
     k.ball(move(.042, 1.52, .08), (.006, .1, .16), rgb("green"))
     k.ball(move(.042, 1.5, -.12), (.007, .08, .15), rgb("dark green"))
@@ -194,7 +194,7 @@ def _fill(k, fill, y, r, level=1.0):
         k.ball(move(0, top - .035, 0), (r * .98, .05, r * .98), shade(c, .85))
         for i in range(26 if fill == "kibble" else 30):
             d, w = r * .9 * math.sqrt((i + .5) / 28), i * 2.4
-            k.ball(chain(move(min(d, r * .9) * math.cos(w), top + .012 - .05 * (d / r) ** 2 + .006 * (i % 3), min(d, r * .9) * math.sin(w)), turn("y", w)), (big, big * .72, big), shade(c, .88 + .14 * (i % 3)))
+            k.ball(chain(move(min(d, r * .9) * math.cos(w), top + .012 - .05 * (d / r) ** 2 + .006 * (i % 3), min(d, r * .9) * math.sin(w)), turn("y", w)), (big, big * .72, big), shade(c, .88 + .14 * (i % 3)), CRUMB)
     else:
         k.rod(move(0, y - .02 - .03 * (1 - level), 0), r, r, .008, c, r=.002)
         if fill == "soup":
@@ -203,41 +203,41 @@ def _fill(k, fill, y, r, level=1.0):
 
 
 def bowl(k, c, a, t):
-    k.tub(move(0, .065, 0), .145, .2, .065, c, wall=.016, r=.012, mat=METAL if t["color"] in ("silver", "gold") else MATTE)
-    k.rod(move(0, .012, 0), .175, .15, .012, shade(c, .8), r=.008)
+    k.tub(move(0, .065, 0), .145, .2, .065, c, wall=.016, r=.012, mat=METAL if t["color"] in ("silver", "gold") else GLAZE)
+    k.rod(move(0, .012, 0), .175, .15, .012, shade(c, .8), r=.008, mat=GLAZE)
     _fill(k, t["fill"], .098, .16, t.get("level", 1.0))
 
 
 def plate(k, c, a, t):
-    k.tub(move(0, .017, 0), .13, .2, .017, c, wall=.012, r=.006)
-    k.rod(move(0, .0075, 0), .135, .15, .0075, a, r=.004)
+    k.tub(move(0, .017, 0), .13, .2, .017, c, wall=.012, r=.006, mat=GLAZE)
+    k.rod(move(0, .0075, 0), .135, .15, .0075, a, r=.004, mat=GLAZE)
 
 
 def cup(k, c, a, t):
-    k.tub(move(0, .065, 0), .047, .058, .065, c, wall=.009, r=.006)
+    k.tub(move(0, .065, 0), .047, .058, .065, c, wall=.009, r=.006, mat=GLAZE)
     for i in range(5):
         w0, w1 = (-1.3 + .52 * i for i in (i, i + 1))
-        k.limb((.052 + .034 * math.cos(w0), .068 + .034 * math.sin(w0), 0), (.052 + .034 * math.cos(w1), .068 + .034 * math.sin(w1), 0), .009, c)
+        k.limb((.052 + .034 * math.cos(w0), .068 + .034 * math.sin(w0), 0), (.052 + .034 * math.cos(w1), .068 + .034 * math.sin(w1), 0), .009, c, mat=GLAZE)
     _fill(k, t["fill"], .115, .048)
 
 
 def pot(k, c, a, t):
-    k.tub(move(0, .1, 0), .17, .18, .1, c, wall=.014, r=.01)
+    k.tub(move(0, .1, 0), .17, .18, .1, c, wall=.014, r=.01, mat=GLAZE)
     for z in (-.2, .2):
-        k.box(move(0, .16, z), (.05, .014, .03), a, .013)
+        k.box(move(0, .16, z), (.05, .014, .03), a, .013, mat=GLAZE)
     _fill(k, t["fill"], .17, .163)
 
 
 def bottle(k, c, a, t):
-    k.rod(move(0, .11, 0), .05, .05, .11, c, r=.018)
-    k.rod(move(0, .24, 0), .048, .02, .026, c, r=.004)
-    k.rod(move(0, .285, 0), .019, .019, .03, c, r=.004)
-    k.rod(move(0, .318, 0), .024, .024, .014, rgb("white"), r=.006)
-    k.rod(move(0, .11, 0), .0515, .0515, .05, a, r=.002)
+    k.rod(move(0, .11, 0), .05, .05, .11, c, r=.018, mat=GLAZE)
+    k.rod(move(0, .24, 0), .048, .02, .026, c, r=.004, mat=GLAZE)
+    k.rod(move(0, .285, 0), .019, .019, .03, c, r=.004, mat=GLAZE)
+    k.rod(move(0, .318, 0), .024, .024, .014, rgb("white"), r=.006, mat=GLAZE)
+    k.rod(move(0, .11, 0), .0515, .0515, .05, a, r=.002, mat=GLAZE)
 
 
 def can(k, c, a, t):
-    k.rod(move(0, .07, 0), .05, .05, .066, c, r=.006)
+    k.rod(move(0, .07, 0), .05, .05, .066, c, r=.006, mat=GLAZE)
     for y in (.005, .137):
         k.rod(move(0, y, 0), .047, .047, .006, a, r=.003, mat=METAL)
 
@@ -249,18 +249,18 @@ def box(k, c, a, t):
 
 
 def bag(k, c, a, t):
-    k.box(move(0, .2, 0), (.09, .2, .15), c, .06)
-    k.box(move(0, .4, 0), (.03, .035, .145), shade(c, .85), .025)
-    k.ball(move(.075, .2, 0), (.025, .08, .09), a)
+    k.box(move(0, .2, 0), (.09, .2, .15), c, .06, mat=CLOTH)
+    k.box(move(0, .4, 0), (.03, .035, .145), shade(c, .85), .025, mat=CLOTH)
+    k.ball(move(.075, .2, 0), (.025, .08, .09), a, mat=CLOTH)
 
 
 def basket(k, c, a, t):
     for i in range(4):
         r = .15 + .014 * i
-        k.tub(move(0, .025 + .043 * i, 0), r, r + .012, .024, c if i % 2 else shade(c, .85), wall=.016, r=.008)
+        k.tub(move(0, .025 + .043 * i, 0), r, r + .012, .024, c if i % 2 else shade(c, .85), wall=.016, r=.008, mat=CLOTH)
     for i in range(8):
         w0, w1 = math.pi * i / 8, math.pi * (i + 1) / 8
-        k.limb((0, .17 + .17 * math.sin(w0), .19 * math.cos(w0)), (0, .17 + .17 * math.sin(w1), .19 * math.cos(w1)), .012, a)
+        k.limb((0, .17 + .17 * math.sin(w0), .19 * math.cos(w0)), (0, .17 + .17 * math.sin(w1), .19 * math.cos(w1)), .012, a, mat=CLOTH)
     _fill(k, t["fill"], .15, .16)
 
 
@@ -274,7 +274,7 @@ def gift(k, c, a, t):
 
 def kibble(k, c, a, t):
     for x, y, z in ((0, .026, 0), (.045, .024, .035), (-.03, .025, .045), (.02, .024, -.048), (-.045, .024, -.02), (.0, .062, .012)):
-        k.ball(chain(move(x, y, z), turn("y", x * 40)), (.034, .024, .032), shade(c, .9 + 2.5 * abs(x)))
+        k.ball(chain(move(x, y, z), turn("y", x * 40)), (.034, .024, .032), shade(c, .9 + 2.5 * abs(x)), CRUMB)
 
 
 def bone(k, c, a, t):
@@ -285,19 +285,19 @@ def bone(k, c, a, t):
 
 
 def bread(k, c, a, t):
-    k.box(move(0, .06, 0), (.07, .06, .12), c, .055)
+    k.box(move(0, .06, 0), (.07, .06, .12), c, .055, CRUMB)
     for z in (-.06, 0, .06):
         k.box(chain(move(0, .113, z), turn("y", .5)), (.045, .01, .012), a, .009)
 
 
 def apple(k, c, a, t):
-    k.ball(move(0, .055, 0), (.06, .055, .06), c)
+    k.ball(move(0, .055, 0), (.06, .055, .06), c, mat=GLAZE)
     k.limb((0, .1, 0), (.008, .13, 0), .006, rgb("brown"))
-    k.ball(chain(move(.03, .125, 0), turn("z", .4)), (.026, .006, .014), a)
+    k.ball(chain(move(.03, .125, 0), turn("z", .4)), (.026, .006, .014), a, mat=LEAF)
 
 
 def fish(k, c, a, t):
-    k.ball(move(0, .045, .02), (.028, .045, .11), c)
+    k.ball(move(0, .045, .02), (.028, .045, .11), c, mat=GLAZE)
     k.box(chain(move(0, .045, -.105), turn("x", math.pi / 4)), (.012, .034, .034), a, .01)
     k.ball(move(.022, .058, .085), (.008, .01, .01), rgb("black"))
 
@@ -312,8 +312,8 @@ def cake(k, c, a, t):
 
 
 def ball(k, c, a, t):
-    k.ball(move(0, .09, 0), .09, c)
-    k.rod(chain(move(0, .09, 0), turn("x", .5)), .0905, .0905, .014, a, r=.002)
+    k.ball(move(0, .09, 0), .09, c, mat=GLAZE)
+    k.rod(chain(move(0, .09, 0), turn("x", .5)), .0905, .0905, .014, a, r=.002, mat=GLAZE)
 
 
 def book(k, c, a, t):
@@ -322,7 +322,7 @@ def book(k, c, a, t):
 
 
 def phone(k, c, a, t):
-    k.box(move(0, .008, 0), (.08, .008, .042), c, .007)
+    k.box(move(0, .008, 0), (.08, .008, .042), c, .007, mat=GLAZE)
     k.box(move(0, .0155, 0), (.072, .001, .036), a * 1.2, .0008, GLOW)
 
 
@@ -339,7 +339,7 @@ def coin(k, c, a, t):
 def clock(k, c, a, t):
     m = chain(move(0, .12, 0), turn("z", -math.pi / 2))
     k.rod(m, .11, .11, .03, a, r=.015)
-    k.rod(m @ move(0, .003, 0), .092, .092, .03, c, r=.004)
+    k.rod(m @ move(0, .003, 0), .092, .092, .03, c, r=.004, mat=GLAZE)
     k.limb((.036, .12, 0), (.036, .18, 0), .006, rgb("black"))
     k.limb((.036, .12, 0), (.036, .135, .042), .007, rgb("black"))
     for z in (-.055, .055):
@@ -347,30 +347,30 @@ def clock(k, c, a, t):
 
 
 def tree(k, c, a, t):
-    k.rod(move(0, .5, 0), .11, .075, .5, a, r=.02)
+    k.rod(move(0, .5, 0), .11, .075, .5, a, r=.02, mat=GRAIN)
     for x, y, z, r in ((0, 1.45, 0, .52), (.32, 1.2, .2, .36), (-.3, 1.22, -.2, .38), (.05, 1.2, -.38, .34), (-.12, 1.25, .38, .35), (.1, 1.85, .05, .34)):
-        k.ball(move(x, y, z), (r, r * .88, r), shade(c, .86 + .2 * ((x * 7 + z * 5) % 1)))
+        k.ball(move(x, y, z), (r, r * .88, r), shade(c, .86 + .2 * ((x * 7 + z * 5) % 1)), mat=LEAF)
 
 
 def pine(k, c, a, t):
-    k.rod(move(0, .16, 0), .08, .07, .16, a, r=.01)
+    k.rod(move(0, .16, 0), .08, .07, .16, a, r=.01, mat=GRAIN)
     for i in range(4):
-        k.rod(move(0, .52 + .36 * i, 0), .52 - .1 * i, .12 - .035 * i, .24, shade(c, .85 + .08 * i), r=.03)
+        k.rod(move(0, .52 + .36 * i, 0), .52 - .1 * i, .12 - .035 * i, .24, shade(c, .85 + .08 * i), r=.03, mat=LEAF)
 
 
 def bush(k, c, a, t):
     for x, y, z, r in ((0, .22, 0, .28), (.1, .18, .27, .21), (-.05, .17, -.28, .2), (.17, .14, -.05, .17)):
-        k.ball(move(x, y, z), (r, r * .88, r), shade(c, .88 + .25 * (z % .5)))
+        k.ball(move(x, y, z), (r, r * .88, r), shade(c, .88 + .25 * (z % .5)), mat=LEAF)
 
 
 def flower(k, c, a, t):
     for x, z, h in ((0, 0, .3), (.09, .12, .22), (-.08, .1, .25), (.05, -.13, .24)):
-        k.limb((x, 0, z), (x, h, z), .009, rgb("green"))
+        k.limb((x, 0, z), (x, h, z), .009, rgb("green"), mat=LEAF)
         for i in range(5):
             w = i * math.tau / 5
-            k.ball(move(x + .036 * math.cos(w), h + .01, z + .036 * math.sin(w)), (.027, .013, .027), c)
-        k.ball(move(x, h + .017, z), (.021, .017, .021), a)
-        k.ball(chain(move(x + .03, h * .4, z), turn("z", .6)), (.04, .008, .015), rgb("green"))
+            k.ball(move(x + .036 * math.cos(w), h + .01, z + .036 * math.sin(w)), (.027, .013, .027), c, mat=LEAF)
+        k.ball(move(x, h + .017, z), (.021, .017, .021), a, mat=LEAF)
+        k.ball(chain(move(x + .03, h * .4, z), turn("z", .6)), (.04, .008, .015), rgb("green"), mat=LEAF)
 
 
 def rock(k, c, a, t):
@@ -380,11 +380,11 @@ def rock(k, c, a, t):
 
 def fence(k, c, a, t):
     for y in (.24, .5):
-        k.box(move(-.02, y, 0), (.014, .035, .75), c, .01)
+        k.box(move(-.02, y, 0), (.014, .035, .75), c, .01, mat=GRAIN)
     for i in range(6):
         z = -.625 + .25 * i
-        k.box(move(.01, .32, z), (.018, .32, .075), c, .016)
-        k.ball(move(.01, .64, z), (.018, .06, .073), c)
+        k.box(move(.01, .32, z), (.018, .32, .075), c, .016, mat=GRAIN)
+        k.ball(move(.01, .64, z), (.018, .06, .073), c, mat=GRAIN)
 
 
 def _roof(k, y, x, z, tall, c):
@@ -406,19 +406,19 @@ def house(k, c, a, t):
 
 
 def dog_house(k, c, a, t):
-    k.box(move(0, .27, 0), (.36, .27, .33), a, .03)
-    k.box(chain(move(0, .52, 0), turn("x", math.pi / 4)), (.355, .23, .23), a, .015)
+    k.box(move(0, .27, 0), (.36, .27, .33), a, .03, mat=GRAIN)
+    k.box(chain(move(0, .52, 0), turn("x", math.pi / 4)), (.355, .23, .23), a, .015, mat=GRAIN)
     for side in (-1, 1):
-        k.box(chain(move(0, .68, side * .2), turn("x", side * .78)), (.42, .03, .33), c, .025)
-    k.box(move(.352, .2, 0), (.012, .2, .16), rgb("#4b3a34"), .01)
-    k.rod(chain(move(.352, .4, 0), turn("z", math.pi / 2)), .16, .16, .012, rgb("#4b3a34"))
+        k.box(chain(move(0, .68, side * .2), turn("x", side * .78)), (.42, .03, .33), c, .025, mat=GRAIN)
+    k.box(move(.352, .2, 0), (.012, .2, .16), rgb("#4b3a34"), .01, mat=GRAIN)
+    k.rod(chain(move(.352, .4, 0), turn("z", math.pi / 2)), .16, .16, .012, rgb("#4b3a34"), mat=GRAIN)
 
 
 def car(k, c, a, t):
-    k.box(move(0, .36, 0), (.95, .2, .44), c, .15)
-    k.box(move(-.08, .62, 0), (.52, .19, .38), c, .15)
-    k.box(move(-.08, .635, 0), (.485, .12, .388), a, .07)
-    k.box(move(-.08, .635, 0), (.528, .12, .31), a, .07)
+    k.box(move(0, .36, 0), (.95, .2, .44), c, .15, mat=GLAZE)
+    k.box(move(-.08, .62, 0), (.52, .19, .38), c, .15, mat=GLAZE)
+    k.box(move(-.08, .635, 0), (.485, .12, .388), a, .07, mat=GLAZE)
+    k.box(move(-.08, .635, 0), (.528, .12, .31), a, .07, mat=GLAZE)
     for x in (-.56, .56):
         for z in (-.41, .41):
             m = chain(move(x, .19, z), turn("x", math.pi / 2))
@@ -431,22 +431,22 @@ def car(k, c, a, t):
 
 
 def street_lamp(k, c, a, t):
-    k.rod(move(0, .06, 0), .1, .07, .06, c, r=.02)
-    k.limb((0, .08, 0), (0, 2.3, 0), .032, c)
-    k.limb((0, 2.3, 0), (.32, 2.42, 0), .026, c)
-    k.box(move(.42, 2.4, 0), (.16, .045, .075), c, .04)
+    k.rod(move(0, .06, 0), .1, .07, .06, c, r=.02, mat=GLAZE)
+    k.limb((0, .08, 0), (0, 2.3, 0), .032, c, mat=GLAZE)
+    k.limb((0, 2.3, 0), (.32, 2.42, 0), .026, c, mat=GLAZE)
+    k.box(move(.42, 2.4, 0), (.16, .045, .075), c, .04, mat=GLAZE)
     k.box(move(.42, 2.35, 0), (.12, .02, .055), a * (1 if t["time"] == "day" else 2), .015, MATTE if t["time"] == "day" else GLOW)
 
 
 def sign(k, c, a, t):
-    k.limb((0, 0, 0), (0, .75, 0), .028, a)
-    k.box(move(.02, .85, 0), (.025, .2, .32), a, .03)
-    k.box(move(.036, .85, 0), (.016, .165, .285), c, .014)
+    k.limb((0, 0, 0), (0, .75, 0), .028, a, mat=GRAIN)
+    k.box(move(.02, .85, 0), (.025, .2, .32), a, .03, mat=GRAIN)
+    k.box(move(.036, .85, 0), (.016, .165, .285), c, .014, mat=GRAIN)
 
 
 def mailbox(k, c, a, t):
-    k.limb((0, 0, 0), (0, .55, 0), .035, a)
-    k.box(move(0, .68, 0), (.2, .13, .13), c, .1)
+    k.limb((0, 0, 0), (0, .55, 0), .035, a, mat=GRAIN)
+    k.box(move(0, .68, 0), (.2, .13, .13), c, .1, mat=GLAZE)
     k.box(move(.198, .7, 0), (.008, .012, .075), a, .004)
 
 

@@ -46,6 +46,14 @@ def test_samples_and_example_are_clean():
         assert scene.normalize(clean) == clean and scene.scene_hash(clean) == scene.scene_hash(scene.normalize(spec))
 
 
+def test_night_evening_field_and_street_samples_are_clean():
+    rows = json.loads((SCRIPTS / "motion" / "samples" / "blocks" / "sets" / "sets.json").read_text(encoding="utf-8"))
+    assert {(r["scene"]["set"]["kind"], r["scene"]["set"]["time"]) for r in rows} == {("room", "night"), ("yard", "evening"), ("field", "day"), ("street", "day")}
+    for row in rows:
+        _, show, camera = draw.prepare(row["scene"], row["seconds"])
+        assert not show.warnings and not camera.warnings, row["name"]
+
+
 @pytest.mark.parametrize("changes, words", [
     ({"set": {"kind": "moon"}}, ("set", "moon")),
     ({"cast": [{"id": "dog", "kind": "dragon", "at": "left"}]}, ("cast[0]", "dragon")),
@@ -360,6 +368,111 @@ def test_a_walk_that_is_too_short_is_told_as_such():
     assert "walk를 넣" not in said
 
 
+# ---------------------------------------------------------------- 살아 있는 몸짓
+def alone(kind, *acts, pose="stand", seconds=6, **more):
+    """혼자 있는 한 명의 시간표."""
+    who = {"id": "me", "kind": kind, "at": "center", "pose": pose, **more}
+    return Show(scene.normalize(small(things=[], cast=[who], acts=[{"who": "me", **a} for a in acts], camera=[{"look": "me"}])), seconds)
+
+
+@pytest.mark.parametrize("kind, pose", [("dog", "stand"), ("dog", "lie"), ("cat", "sit"), ("adult", "stand"), ("child", "sit"), ("dog", "sleep")])
+def test_nobody_is_ever_a_statue(kind, pose):
+    """시키는 일이 없어도 숨 쉬고 조금씩 움직인다. 그렇다고 돌아다니지는 않는다."""
+    show = alone(kind, pose=pose)
+    rows = np.array([show.kit(t, static=False).array()[:, [12, 13, 14, 3, 7, 11]] for t in np.arange(0, 6, .1)])  # 자리와 크기
+    for start in range(0, len(rows) - 5, 5):  # 어느 반 초를 봐도
+        assert np.ptp(rows[start:start + 6], axis=0).max() > .001, start
+    assert np.ptp(rows[:, 0], axis=0).max() < .03  # 몸통은 제자리
+    if pose != "sleep":
+        open_ = np.array([show.pose("me", t)[1]["blink"] for t in np.arange(0, 6, 1 / 60)])
+        assert open_.min() < .15 and (open_ > .99).mean() > .85  # 가끔 짧게 감는다
+
+
+def test_ears_and_hair_come_half_a_beat_late():
+    """걷다 멈추면 매달린 것은 앞으로 쏠렸다가 돌아온다. 걷는 동안 출렁임도 몸보다 늦다."""
+    for kind, more in (("dog", {"ears": "floppy"}), ("adult", {"hair": "long"})):
+        show = alone(kind, {"do": "walk", "to": "right", "start": 0, "end": .5}, seconds=8, **more)
+        stop = show.roles["me"].trips[0].t1
+        after = np.array([show.pose("me", stop + t)[1]["flap"] for t in np.arange(0, 2, .05)])
+        still = show.pose("me", 7.5)[1]["flap"]
+        assert np.abs(after[2:14] - still).max() > .03, kind
+        assert np.abs(after[-6:] - still).max() < .01, kind
+
+
+@pytest.mark.parametrize("kind", ["dog", "adult"])
+def test_sitting_down_presses_and_comes_back(kind):
+    show = alone(kind, {"do": "sit", "start": .1, "end": .3})
+    rest = show.roles["me"].poses[-1][2]["y"]
+    ys = np.array([show.pose("me", 1.8 + t)[1]["y"] for t in np.arange(-.1, 2.5, 1 / 30)])
+    assert .008 < rest - ys.min() < .05
+    assert abs(ys[-1] - rest) < .003
+
+
+def test_paws_flatten_when_they_land():
+    show = show_of("1_carry")
+    trip = show.roles["dog"].trips[0]
+    presses = np.array([show.pose("dog", t)[1]["press"] for t in np.arange(trip.t0, trip.t1, 1 / 60)])
+    assert (presses.max(0) > .5).all() and presses.min() >= 0 and (presses == 0).mean() > .5
+    assert not np.any(show.pose("dog", trip.t1 + .5)[1]["press"])
+
+
+@pytest.mark.parametrize("name", ["5_rest", "far", "standing"])
+def test_petting_moves_closer_instead_of_folding_sideways(name):
+    """팔이 닿지 않으면 허리를 꺾지 않고 다가가서 쓰다듬는다."""
+    if name == "5_rest":
+        show, who = show_of(name), "mom"
+    else:
+        pose, x = ("sit", .55) if name == "far" else ("stand", .8)
+        show, who = Show(scene.normalize(small(things=[], cast=[{"id": "dog", "kind": "dog", "at": [-.3, .1], "pose": "sit", "face": "front"}, {"id": "kid", "kind": "adult", "at": [x, 0], "pose": pose, "face": "front"}],
+                                                acts=[{"who": "kid", "do": "pet", "to": "dog", "start": .1, "end": 1}])), 6), "kid"
+    _, t0, t1, _ = next(o for o in show.roles[who].overlays if o[0] == "pet")
+    role, dog, near = show.roles[who], show.roles["dog"], []
+    for t in np.linspace(t0 + .7, t1 - .5, 15):
+        root, p = show.pose(who, t)
+        spine = root[:3, :3] @ role.body.frames(p)[0][:3, 1]
+        lean = np.degrees(np.arccos(np.clip(spine[1], -1, 1)))
+        assert lean < (32 if p["y"] < .3 else 50), (t, lean)
+        kit = show.kit(t, static=False)
+        rows, owners, parts = kit.array(), np.array(kit.owners), np.array(kit.parts)
+        head = rows[(owners == "dog") & (parts == "head")][:, 12:15]
+        hands = [solid.put(root, np.asarray(h) * role.body.size) for h in p["hands"]]
+        near.append(min(np.linalg.norm(head - h, axis=1).min() for h in hands))
+    assert np.median(near) < .2 * dog.body.size, near
+
+
+def test_a_seated_friend_does_not_slide_into_the_cushion():
+    show = Show(scene.normalize(small(things=[{"id": "bed", "kind": "pet_bed", "at": [-.1, .1]}], cast=[{"id": "dog", "kind": "dog", "at": {"on": "bed"}, "pose": "lie"}, {"id": "kid", "kind": "child", "at": [.75, -.05], "pose": "sit", "face": "dog"}],
+                                      acts=[{"who": "kid", "do": "pet", "to": "dog", "start": .1, "end": .9}])), 5)
+    bed, kid = show.items["bed"], show.roles["kid"]
+    here = solid.put(np.linalg.inv(bed.rest), (kid.x, 0, kid.z))
+    assert max(abs(here[0]) - bed.high[0], abs(here[2]) - bed.high[2]) > -.2
+
+
+def test_hands_are_mittens_with_a_thumb():
+    show = alone("adult")
+    kit = show.kit(1.0, static=False)
+    rows = kit.array()
+    root, p = show.pose("me", 1.0)
+    for hand in p["hands"]:
+        spot = solid.put(root, np.asarray(hand) * show.roles["me"].body.size)
+        mine = (np.linalg.norm(rows[:, 12:15] - spot, axis=1) < .09) & (np.round(rows[:, 19]) == solid.SKIN)
+        assert mine.sum() >= 2  # 손바닥과 엄지
+
+
+def test_the_bite_is_half_inside_the_mouth():
+    show = show_of("1_carry")
+    grab, drop = (at for at, _, _ in show.items["bite"].holds)
+    dog, bite = show.roles["dog"], show.items["bite"]
+    for t in np.linspace(grab + .35, drop - .02, 9):
+        root, p = show.pose("dog", t)
+        head = root @ solid.chain(dog.body.frames(p)[2])
+        ahead, lip = head[:3, 0] / np.linalg.norm(head[:3, 0]), solid.put(root, dog.body.mouth(p) * dog.body.size)
+        kit = show.kit(t, static=False)
+        crumbs = kit.array()[np.array(kit.owners) == "bite"][:, 12:15] if "bite" in kit.owners else np.array([solid.put(show.item("bite", t), (x, bite.middle, 0)) for x in (bite.low[0], bite.high[0])])
+        far = (crumbs - lip) @ ahead
+        assert far.min() < -.01 and far.max() < .09 * dog.body.size + .02, (t, far)
+
+
 # ---------------------------------------------------------------- 카메라
 @pytest.mark.parametrize("name", SAMPLES)
 def test_heroes_are_inside_the_screen_and_above_the_captions(name):
@@ -396,6 +509,23 @@ def test_heroes_fill_the_phone_screen(name):
         corners = np.concatenate([np.stack([(low, high)[i][:, 0], (low, high)[j][:, 1], (low, high)[k][:, 2]], 1) for i in (0, 1) for j in (0, 1) for k in (0, 1)])
         wide, tall = np.ptp(camera.view(t).spot(corners)[0], axis=0)
         assert (wide > .72) if plan["size"] == "all" else (wide > .62 or tall > .42), (t, plan["size"], wide, tall)
+
+
+@pytest.mark.parametrize("name", SAMPLES)
+def test_only_what_is_behind_the_heroes_blurs(name):
+    """주인공은 어느 때나 또렷하고, 방의 뒷벽은 흐리다."""
+    show = show_of(name)
+    camera = shots.Camera(show)
+    for t in np.linspace(0, show.seconds, 25):
+        plan = [s for s in show.scene["camera"] if s["start"] * show.seconds <= t + 1e-6][-1]
+        view, kit = camera.view(t), show.kit(t, static=False)
+        mine = np.isin(kit.owners, [n for n in plan["look"] if n in show.roles])
+        heroes = kit.array()[mine & (np.array(kit.parts) == "head") if plan["size"] == "face" else mine][:, 12:15]  # 얼굴만 찍을 때 엉덩이는 살짝 흐려도 된다
+        deep = ((heroes - view.eye) @ view.ahead).max()
+        soft = lambda z: min(paint.SOFT_FAR * max(1 - view.focus / z, 0), paint.SOFT_MOST) * 1920  # noqa: E731  화면의 점
+        assert soft(deep) < 1.0, (t, deep, view.focus)
+        wall = ((np.array([view.eye[0] * 0, 1.0, -2.5]) - view.eye) @ view.ahead)
+        assert soft(wall) > 1.5 or wall < deep + .6, (t, wall)
 
 
 @pytest.mark.parametrize("name", SAMPLES)
@@ -530,6 +660,23 @@ def test_shader_powers_never_see_a_negative():
     assert calls and all(c.startswith(("max(", "abs(", "length(", "spec,", "h.t/", "c,")) for c in calls), calls
 
 
+def test_shader_knows_every_material():
+    """그림 셰이더가 번호로 고르는 겉감과 solid.py의 번호가 어긋나지 않는다."""
+    import re
+    names = {n: getattr(solid, n) for n in ("MATTE", "WOOD", "METAL", "FUR", "GLOW", "GRASS", "TILE", "ROAD", "CLOTH", "PILE", "GRAIN", "SKIN", "KNIT", "DENIM", "HAIR", "GLAZE", "LEAF", "CRUMB")}
+    assert sorted(names.values()) == list(range(18))
+    used = {int(n) for n in re.findall(r"mat==(\d+)", glsl.FINISH)}
+    assert used == set(names.values())
+    for sample in SAMPLES.values():
+        show = Show(scene.normalize(sample["scene"]), sample["seconds"])
+        assert set(np.round(show.kit(0).array()[:, 19]).astype(int)) <= used
+
+
+def test_sunlight_falls_through_the_window_only_when_there_is_sun():
+    for kind, time, on in (("room", "day", True), ("room", "evening", True), ("room", "night", False), ("shop", "day", True), ("yard", "day", False), ("street", "evening", False)):
+        assert (sets.light(kind, time, "warm", kind in ("room", "shop"))["beam"][3] > 0) == on, (kind, time)
+
+
 def test_program_tells_the_app_it_can_draw_blocks_and_restarts_for_new_code():
     agent = motion_agent.Agent.__new__(motion_agent.Agent)
     agent.renderer, agent.job = "", ""
@@ -576,3 +723,31 @@ def test_video_through_the_real_child_process(gl, tmp_path):
     video = cv2.VideoCapture(str(tmp_path / "x.mp4"))
     assert info["frames"] == 4 and int(video.get(cv2.CAP_PROP_FRAME_COUNT)) == 4
     video.release()
+
+
+def test_the_background_blurs_and_the_hero_does_not(gl):
+    spec = SAMPLES["4_clink"]
+    _, show, camera = draw.prepare(spec["scene"], spec["seconds"])
+    painter = paint.Painter(gl, 360, 640, "draft")
+    rows, view = draw.moment(show, camera, 2.0)
+    soft = painter.picture(rows, view, show.stage.light).astype(int)
+    view.focus = 1e4
+    sharp = painter.picture(rows, view, show.stage.light).astype(int)
+    kit = show.kit(2.0, static=False)
+    heads = kit.array()[(np.array(kit.owners) == "dog") & (np.array(kit.parts) == "head")][:, 12:15]
+    x, y = (view.spot(heads)[0].mean(0) * (360, 640)).astype(int)
+    change = np.abs(soft - sharp).max(2)
+    assert change[y - 12:y + 12, x - 12:x + 12].max() <= 1  # 얼굴은 그대로
+    assert (change > 6).mean() > .02  # 뒤의 책장·벽은 달라진다
+
+
+def test_patterns_do_not_shimmer_when_far(gl):
+    """작은 화면(먼 것)에서는 털·천 무늬가 옅어져 카메라가 조금 움직여도 지글거리지 않는다."""
+    spec = SAMPLES["3_together"]
+    _, show, camera = draw.prepare(spec["scene"], spec["seconds"])
+    painter = paint.Painter(gl, 180, 320, "draft")
+    rows, view = draw.moment(show, camera, 1.0)
+    a = painter.picture(rows, view, show.stage.light).astype(int)
+    view.lens = (view.lens[0] + 2 * .5 / 320, view.lens[1])  # 반 점만큼 옆으로
+    b = painter.picture(rows, view, show.stage.light).astype(int)
+    assert np.abs(a - b).max(2).mean() < 6
