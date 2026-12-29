@@ -151,4 +151,10 @@ def chopsticks(k, c, a, t):
             last = here
 
 
-THINGS = (noodle_block, ramen_bag, soup_packet, kimchi_box, chopsticks)
+def noodle_pile(k, c, a, t):
+    """수북이 쌓인 익은 면 더미."""
+    from . import pools  # pools가 이 파일의 건더기를 쓴다
+    pools.pile(k, c)
+
+
+THINGS = (noodle_block, ramen_bag, soup_packet, kimchi_box, chopsticks, noodle_pile)

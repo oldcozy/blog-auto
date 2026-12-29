@@ -5,7 +5,7 @@ import time
 
 import numpy as np
 
-from . import glsl, tree
+from . import glsl, solid, tree
 
 # rough: 빛을 재는 크기를 몇으로 나눌지, light: 한 점이 쏘는 횟수(이웃 16점이 나눠 가져 실제로는 16배), edge: 윤곽·무늬를 위해 한 점에 겹치는 횟수
 QUALITY = {"draft": {"rough": 2, "light": 4, "edge": 4}, "normal": {"rough": 2, "light": 28, "edge": 16}, "fine": {"rough": 1, "light": 20, "edge": 24}}
@@ -13,6 +13,7 @@ DRAW_GOAL = .08  # 한 번에 그래픽에 맡기려는 일의 길이(초). Wind
 DRAW_MOST = .5  # 여태 본 가장 무거운 줄이 이어지더라도 이만큼은 넘지 않게
 PLACES = 64  # 화면을 위아래로 이만큼 나눠 자리마다 한 줄에 걸린 시간을 기억한다(하늘은 싸고 바닥은 비싸다)
 BLUR = .011  # 화면 앞에 걸치는 것(solid.NEAR)이 번지는 반지름(화면 높이의 비율)
+PUFFS_MOST = 64  # 한 장에 얹는 김 덩이의 한도(glsl.FINISH의 배열 크기)
 CHUNK = {"light": 4, "finish": 4}
 SOFT_FAR, SOFT_MOST = .017, .0075  # 뒤 배경이 흐려지는 세기와 한도(화면 높이의 비율)
 
@@ -132,9 +133,21 @@ class Painter:
             n, spent = n + step, spent + step * pace[place]
         return max(min(n, most), 1)
 
+    def _vapor(self, puffs, view):
+        """김 덩이를 마무리 셰이더에 준다: 자리·반지름과 빛깔·짙기. 많으면 짙은 것부터."""
+        program, puffs = self.programs["finish"], puffs[np.argsort(-puffs[:, 20], kind="stable")[:PUFFS_MOST]]
+        puffs = puffs[np.argsort((puffs[:, 12:15] - view.eye) @ view.ahead, kind="stable")]  # 가까운 것부터 얹는다
+        for name, columns in (("puffs", [12, 13, 14, 3]), ("puffs_ink", [16, 17, 18, 20])):
+            table = np.zeros((PUFFS_MOST, 4), "f4")
+            table[:len(puffs)] = puffs[:, columns]
+            program[name].write(table.tobytes())
+        program["puffs_count"].value = len(puffs)
+
     def picture(self, rows, view, light, check=None):
         """rows: Kit.array(). light: sets.LIGHTS의 한 벌. check: 띠 묶음마다 불러 멈춤을 살핀다. → RGB 배열(위가 첫 줄)."""
         gl, ctx, small, full = self.gl, self.ctx, self.small, (self.w, self.h)
+        misty = rows[:, 19] == solid.VAPOR
+        puffs, rows = rows[misty], rows[~misty]
         nodes, order = tree.build(rows)
         self.prims = self._table(self.prims, 6, rows[order].reshape(-1, 4))
         self.nodes = self._table(self.nodes, 2, nodes.reshape(-1, 4))
@@ -143,6 +156,7 @@ class Painter:
         for name, size in (("surface", small), ("light", small), ("smooth", small), ("finish", full), ("deep", full), ("show", full)):
             self._put(name, size=size, **eye)
         self._put("finish", rough_size=small, focus=view.focus, soft_far=SOFT_FAR * self.h, soft_most=SOFT_MOST * self.h)
+        self._vapor(puffs, view)
         self.prims.use(0)
         self.nodes.use(1)
         ctx.disable(gl.BLEND)

@@ -1,0 +1,294 @@
+"""행동 하나로 적는 붓기·넣기·쌓기·문 두드리기와 2판의 구도(이슈 #191). 그래픽 없이 돈다."""
+
+import itertools
+import json
+import math
+from pathlib import Path
+import sys
+
+import numpy as np
+import pytest
+
+SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+pytest.importorskip("cv2")
+
+from motion.blocks import draw, pools, scene, solid  # noqa: E402
+from motion.blocks.play import Show  # noqa: E402
+
+TABLE = {"id": "table", "kind": "table", "at": "center"}
+POT = {"id": "pot", "kind": "pot", "at": {"on": "table"}}
+SECONDS = 5
+
+
+def spec(things=(), cast=(("dad", "left"),), acts=(), version=2, camera=(), kind="room"):
+    people = [{"id": c[0], "kind": c[2] if len(c) > 2 else "adult", "at": c[1]} if isinstance(c, tuple) else c for c in cast]
+    return {"version": version, "set": {"kind": kind}, "things": list(things), "cast": people, "acts": list(acts), "camera": list(camera)}
+
+
+def play(**more):
+    return Show(scene.normalize(spec(**more)), SECONDS)
+
+
+def filmed(**more):
+    _, show, camera = draw.prepare(spec(**more), SECONDS)
+    return show, camera
+
+
+def times(a=0.0, b=SECONDS, fps=20):
+    return np.arange(a, b + 1e-9, 1 / fps)
+
+
+def rows_of(show, name, t):
+    kit = show.kit(t)
+    return kit.array()[np.array(kit.owners) == name]
+
+
+def face(show, name, t, eye):
+    """얼굴이 눈 쪽을 보는 정도(1: 똑바로, 0: 옆모습, -1: 뒤통수)."""
+    root, p = show.pose(name, t)
+    to = eye - root[:3, 3]
+    return float(root[:3, :3] @ show.roles[name].body.frames(p)[2][:3, 0] @ to / np.linalg.norm(to))
+
+
+# ---------------------------------------------------------------- 붓기
+def pouring(what="bottle", to=POT, **act):
+    return dict(things=[TABLE, to, {"id": "it", "kind": what, "at": "left"}], acts=[{"who": "dad", "do": "pour", "what": "it", "to": to["id"], "start": .1, "end": .8, **act}])
+
+
+@pytest.mark.parametrize("what", ["bottle", "cup", "bucket", "pot"])
+@pytest.mark.parametrize("to", [POT, {"id": "pot", "kind": "water_tank", "at": "center"}, {"id": "pot", "kind": "cup", "at": {"on": "table"}, "size": 1.5}])
+def test_water_runs_from_the_mouth_of_what_is_held_into_the_vessel(what, to):
+    things = pouring(what, to)
+    if to["kind"] == "water_tank":
+        things["things"] = things["things"][1:]
+    show = play(**things)
+    a, b = show._streams[0]["span"]
+    assert b - a > .5
+    for t in times(a + .5, b - .05, 8):
+        assert show._holder("it", t) == "dad"
+        mouth = solid.put(show.item("it", t), show.spout("it")[0])
+        flow = rows_of(show, "it", t)
+        flow = flow[(flow[:, 19] == solid.WATER) & (np.linalg.norm(flow[:, 12:15] - mouth, axis=1) > 0)]
+        rim, inner = show.rim("pot", t), show._inner("pot")
+        assert len(flow) > 8 and np.linalg.norm(flow[:, 12:15] - mouth, axis=1).min() < .06, t  # 입에서 나온다
+        low = flow[flow[:, 13].argmin(), 12:15]
+        assert math.hypot(low[0] - rim[0], low[2] - rim[2]) < inner and low[1] < rim[1], t  # 안으로 떨어진다
+        assert flow[:, 13].max() < mouth[1] + .75, t  # 천장에서 쏟아지지 않는다
+        # 그릇의 벽을 뚫지 않는다: 가장자리 아래의 물은 모두 안쪽에 있다
+        under = flow[flow[:, 13] < rim[1] - .02]
+        assert (np.hypot(under[:, 12] - rim[0], under[:, 14] - rim[2]) < inner * 1.06).all(), t
+
+
+@pytest.mark.parametrize("fill", [None, "water"])
+def test_the_vessel_starts_low_and_rises_while_poured_into(fill):
+    to = {**POT, **({"fill": fill} if fill else {})}
+    show = play(**pouring(to=to))
+    a, b = show._streams[0]["span"]
+    levels = [show.pool("pot", t).level for t in times()]
+    assert levels == sorted(levels) and levels[0] <= pools.LEFT and levels[-1] == pytest.approx(1)  # 처음부터 차 있다고 적었어도 차오르는 것이 보인다
+    assert show.pool("pot", a).level == levels[0] and .1 < show.pool("pot", (a + b) / 2 + .2).level - levels[0] < .9
+    tops = [rows_of(show, "pot", t) for t in (0, SECONDS)]
+    wet = [rows[rows[:, 19] == solid.WATER][:, 13] for rows in tops]
+    assert (len(wet[0]) == 0 or wet[0].max() < wet[1].max() - .05) and len(wet[1])
+
+
+def test_noodles_poured_from_the_bag_fall_as_a_block_and_the_bag_stays_in_hand():
+    show = play(**pouring("ramen_bag", {**POT, "fill": "water"}))
+    a, _ = show._streams[0]["span"]
+    assert show.pool("pot", a).solid == "" and show.pool("pot", SECONDS).solid == "noodles"
+    falling = [len(rows_of(show, "it", t)) for t in times(a - .1, a + .6)]
+    assert max(falling) > falling[0] and show._holder("it", SECONDS) == "dad"
+
+
+def test_makes_decides_what_the_vessel_ends_with():
+    show = play(**pouring(makes="ramen"))
+    end = show.pool("pot", SECONDS)
+    assert (end.liquid, end.solid) == ("broth", "noodles") and show.pool("pot", 0) == pools.Pool()
+
+
+@pytest.mark.parametrize("acts, what, words", [
+    ([{"who": "dad", "do": "pour", "what": "it", "to": "table"}], "bottle", "담을 수 없어요"),
+    ([{"who": "dad", "do": "pour", "what": "it", "to": "pot"}], "apple", "add"),
+    ([{"who": "dad", "do": "add", "what": "it", "to": "mom"}], "apple", "인물"),
+    ([{"who": "dad", "do": "knock", "to": "table"}], "apple", "문이 아니에요"),
+    ([{"who": "dad", "do": "pour", "to": "pot"}], "bottle", "들고 있는 것이 없어요"),
+    ([{"who": "dad", "do": "pour", "what": "it", "to": "it"}], "cup", "그 자신"),
+])
+def test_what_cannot_be_done_is_said_in_words(acts, what, words):
+    _, problems, _ = scene.check(spec([TABLE, POT, {"id": "it", "kind": what}], cast=[("dad", "left"), ("mom", "right")], acts=acts))
+    assert problems and any(words in p for p in problems), problems
+
+
+# ---------------------------------------------------------------- 넣기
+@pytest.mark.parametrize("to, fill, what, ends", [
+    (POT, "water", "ramen_bag", ("water", "noodles")), (POT, "broth", "noodle_block", ("broth", "noodles")), (POT, "water", "soup_packet", ("broth", "")),
+    ({"id": "pot", "kind": "water_tank", "at": "center"}, "water", "ramen_bag", ("water", "noodles")),
+])
+def test_what_is_added_goes_over_the_rim_and_changes_what_is_inside(to, fill, what, ends):
+    things = [*([TABLE] if to is POT else []), {**to, "fill": fill}, {"id": "it", "kind": what}]
+    show = play(things=things, acts=[{"who": "dad", "do": "add", "what": "it", "to": "pot", "start": .1, "end": .6}])
+    at = show._adds["it"][0]
+    before, after = show.pool("pot", at), show.pool("pot", SECONDS)
+    assert (before.liquid, before.solid) == (fill, "") and (after.liquid, after.solid) == ends
+    assert len(rows_of(show, "it", at - .05)) and not len(rows_of(show, "it", at + .6))  # 들어가 사라진다
+    rim, inner = show.rim("pot", at), show._inner("pot")
+    for t in times(at, at + .4, 60):
+        x, y, z = show.item("it", t)[:3, 3]
+        assert y > rim[1] - .12 or math.hypot(x - rim[0], z - rim[2]) < inner, t  # 벽을 뚫지 않고 넘어간다
+
+
+def test_a_plain_thing_added_stays_inside():
+    show = play(things=[TABLE, {"id": "pot", "kind": "basket", "at": {"on": "table"}}, {"id": "it", "kind": "apple"}], acts=[{"who": "dad", "do": "add", "what": "it", "to": "pot", "start": .1}])
+    assert len(rows_of(show, "it", SECONDS)) and math.hypot(*(show.item("it", SECONDS) - show.item("pot", SECONDS))[[0, 2], 3]) < .1
+
+
+def test_noodles_written_as_already_there_appear_only_after_they_are_added():
+    show = play(things=[TABLE, {**POT, "fill": "ramen"}, {"id": "it", "kind": "ramen_bag"}], acts=[{"who": "dad", "do": "add", "what": "it", "to": "pot", "start": .2}])
+    assert show.pool("pot", 0).solid == "" and show.pool("pot", SECONDS).solid == "noodles"
+
+
+# ---------------------------------------------------------------- 문 두드리기
+KNOCK = {"who": "dad", "do": "knock", "to": "door", "answer": "nb", "start": 0, "end": .65}
+DOOR = {"id": "door", "kind": "door", "at": "center"}
+
+
+@pytest.mark.parametrize("at", ["left", "right", "front"])
+def test_knocking_opens_the_door_and_the_one_inside_walks_out(at):
+    show = play(things=[DOOR], cast=[("dad", at), ("nb", "center")], acts=[KNOCK], kind="hallway")
+    opens = show._doors["door"][0]
+    m = show.items["door"].rest
+    assert show.door("door", opens) == 0 and show.door("door", SECONDS) == 1
+    assert all(not len(rows_of(show, "nb", t)) for t in times(0, opens, 6)) and len(rows_of(show, "nb", SECONDS))
+    root, _ = show.pose("nb", SECONDS)
+    assert m[2, 3] + .3 < root[2, 3] < m[2, 3] + 1.2 and abs(root[0, 3] - m[0, 3]) < .5
+    other, _ = show.pose("dad", SECONDS)
+    assert math.hypot(*(root - other)[[0, 2], 3]) > .4  # 서로 겹치지 않는다
+
+
+def test_the_knocking_hand_touches_the_door_again_and_again_and_never_goes_through():
+    show = play(things=[DOOR], cast=[("dad", "left"), ("nb", "center")], acts=[KNOCK])
+    (_, a, b, _), = [o for o in show.roles["dad"].overlays if o[0] == "knock"]
+    m, gaps = show.items["door"].rest, []
+    for t in times(a + .3, b - .4, 60):
+        root, p = show.pose("dad", t)
+        hands = [solid.put(root, np.array(h) * show.roles["dad"].body.size) for h in p["hands"]]
+        gaps.append(min(h[2] for h in hands) - m[2, 3])
+    turns = np.diff(np.sign(np.diff(gaps)))
+    assert (turns > 0).sum() >= 2 and .02 < min(gaps) < .14 and max(gaps) - min(gaps) > .04
+
+
+def test_nobody_comes_out_when_no_one_answers():
+    show = play(things=[DOOR], acts=[{"who": "dad", "do": "knock", "to": "door"}])
+    assert not show._doors
+
+
+# ---------------------------------------------------------------- 쌓기
+FOUR = ("a", "left"), ("b", "back"), ("c", "right"), ("d", "front left")
+
+
+@pytest.mark.parametrize("to", ["table", "center", "front"])
+@pytest.mark.parametrize("what", ["ramen_bag", "box"])
+def test_each_puts_theirs_on_the_next_place_of_one_heap(to, what):
+    cast = FOUR if to != "front" else FOUR[:3]
+    things = [*([TABLE] if to == "table" else []), *({"id": "it_" + c, "kind": what, **({"size": .6} if what == "box" else {})} for c, _ in cast)]
+    acts = [{"who": c, "do": "stack", "what": "it_" + c, "to": to, "start": .05 + .14 * i, "end": .4 + .14 * i} for i, (c, _) in enumerate(cast)]
+    show = play(things=things, cast=cast, acts=acts)
+    low, high = zip(*[(lambda b: (b[0].min(0), b[1].max(0)))(solid.bounds(rows_of(show, "it_" + c, SECONDS))) for c, _ in cast])
+    ground = show.items["table"].top if to == "table" else 0
+    assert min(l[1] for l in low) == pytest.approx(ground, abs=.02)
+    assert max(l[1] for l in low) > ground + .04, "한 줄로만 늘어놓았다"
+    middle = np.mean([(l + h) / 2 for l, h in zip(low, high)], 0)
+    for l, h in zip(low, high):
+        assert np.hypot(*((l + h) / 2 - middle)[[0, 2]]) < .65  # 한 더미
+    for (l0, h0), (l1, h1) in itertools.combinations(zip(low, high), 2):  # 파고들지 않는다
+        assert (np.minimum(h0, h1) - np.maximum(l0, l1)).min() < .035
+    at = [max(when for when, who, *_ in show.items["it_" + c].holds) for c, _ in cast]
+    assert at == sorted(at)
+
+
+# ---------------------------------------------------------------- 카메라의 기본값
+@pytest.mark.parametrize("n", [3, 4, 5])
+def test_a_group_fills_the_screen(n):
+    cast = [("a", "left"), ("b", "center"), ("c", "right"), ("d", "back left"), ("e", "back right")][:n]
+    show, camera = filmed(cast=cast, acts=[{"who": "b", "do": "talk"}])
+    view = camera.view(2)
+    tall = [camera._share(view, rows_of(show, c, 2))[0] for c, _ in cast]
+    assert np.mean(tall) > .3, tall
+    kit = show.kit(2, static=False)
+    feet = view.spot(kit.array()[:, 12:15])[0][:, 1].max()
+    assert feet > .58  # 아래 절반이 빈 바닥이 아니다
+
+
+@pytest.mark.parametrize("more", [pouring(), dict(things=[DOOR], cast=[("dad", "left"), ("nb", "center")], acts=[KNOCK]), dict(things=[TABLE, {"id": "it", "kind": "ramen_bag"}], acts=[{"who": "dad", "do": "stack", "what": "it", "to": "table", "end": .6}])])
+def test_the_face_of_the_one_at_work_is_seen(more):
+    show, camera = filmed(**more)
+    for do, a, b, _ in show.roles["dad"].overlays:
+        t = (a + b) / 2
+        assert face(show, "dad", t, camera.view(t).eye) > .1, do
+
+
+def test_a_camera_that_was_written_is_kept():
+    clean = scene.normalize(spec(cast=[("a", "left"), ("b", "right"), ("c", "center")], camera=[{"look": "a", "size": "face", "height": "high", "from": "left"}]))
+    from motion.blocks.shots import Camera
+    camera = Camera(Show(clean, SECONDS))
+    assert camera._chosen(clean["camera"][0], 0, SECONDS) == clean["camera"][0]
+    assert 25 < camera.shots[0].raise_ < 50 and -90 < camera.shots[0].turn < -45
+
+
+def test_the_thing_looked_at_is_framed_when_no_camera_is_written():
+    clean = scene.normalize(spec([TABLE, POT], acts=[{"who": "dad", "do": "look", "to": "pot"}]))
+    assert clean["camera"][0]["look"] == ["dad", "pot"]
+    assert scene.normalize(clean) == clean
+
+
+# ---------------------------------------------------------------- 옛 설명과 새 설명
+def test_old_scenes_keep_their_shapes_and_hash_number():
+    old, new = (spec([TABLE, {**POT, "fill": "ramen"}, {"id": "s", "kind": "smoke", "at": {"on": "pot"}}], version=v) for v in (1, 2))
+    rows = [Show(scene.normalize(s), SECONDS).kit(2).array() for s in (old, new)]
+    assert not (rows[0][:, 19] == solid.VAPOR).any() and (rows[1][:, 19] == solid.VAPOR).any()
+    assert scene.normalize(old)["camera"][0]["size"] == "full" and scene.engine(old) == scene.FIRST and scene.engine(new) == scene.BLOCKS
+    assert any("version" in p for p in scene.check({**new, "version": 3})[1])
+
+
+def test_steam_is_thin_and_never_hides_from_the_camera_solver():
+    show, camera = filmed(things=[TABLE, POT, {"id": "s", "kind": "smoke", "at": {"on": "pot"}}], camera=[{"look": "s"}])
+    rows = show.kit(3).array()
+    mist = rows[rows[:, 19] == solid.VAPOR]
+    assert 8 < len(mist) <= 64 and (mist[:, 20] < 1).all()  # 셰이더가 받는 수(paint.PUFFS_MOST)
+
+
+# ---------------------------------------------------------------- 알림
+@pytest.mark.parametrize("things, acts, word", [
+    ([TABLE, POT, {"id": "w", "kind": "stream", "to": {"in": "pot"}, "lift": 1.5}], [], "pour"),
+    ([TABLE, POT, {"id": "it", "kind": "ramen_bag", "at": {"on": "table"}}], [{"who": "dad", "do": "grab", "what": "it"}, {"who": "dad", "do": "drop", "what": "it", "to": {"in": "pot"}, "start": .5}], "add"),
+    ([DOOR], [{"who": "dad", "do": "reach", "to": "door"}], "knock"),
+])
+def test_doing_it_the_long_way_is_answered_with_the_deed(things, acts, word):
+    _, problems, notes = scene.check(spec(things, acts=acts))
+    assert not problems and any(word in n for n in notes), notes
+    assert not any(word in n for n in scene.check(spec(things, acts=acts, version=1))[2])
+
+
+def test_putting_one_by_one_in_one_place_is_answered_with_stack():
+    acts = [a for c in "ab" for a in ({"who": c, "do": "grab", "what": "it_" + c}, {"who": c, "do": "drop", "what": "it_" + c, "to": "center", "start": .5})]
+    _, problems, notes = scene.check(spec([{"id": "it_" + c, "kind": "ramen_bag", "at": {"by": c}} for c in "ab"], cast=[("a", "left"), ("b", "right")], acts=acts))
+    assert not problems and any("stack" in n for n in notes)
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_what_floats_before_the_one_who_grabs_it_later_is_held_from_the_start(version):
+    """라면 편 장면 17: 이웃 앞에 떠 있던 김치통이 옆 싱크대로 옮겨져 이웃이 거기까지 걸어갔다."""
+    show = play(things=[{"id": "sink", "kind": "sink", "at": [1.5, -1.2]}, {"id": "it", "kind": "kimchi_box", "at": [1.12, -.55], "lift": .7}], cast=[{"id": "nb", "kind": "adult", "at": [.8, -.6], "face": "front"}],
+                acts=[{"who": "nb", "do": "grab", "what": "it", "start": .22}], version=version)
+    assert show._holder("it", 0) == "nb" and not show.roles["nb"].trips and not any("떠 있어" in w for w in show.warnings)
+
+
+def test_the_deed_samples_are_clean_and_leave_the_camera_to_the_engine():
+    rows = json.loads((SCRIPTS / "motion" / "samples" / "blocks" / "sets" / "deeds.json").read_text(encoding="utf-8"))
+    assert {a["do"] for r in rows for a in r["scene"]["acts"]} >= {"pour", "add", "stack", "knock", "talk"}
+    for row in rows:
+        clean, problems, warnings = scene.check(row["scene"])
+        assert clean["version"] == 2 and "camera" not in row["scene"] and not problems and not warnings, row["name"]
+        _, show, camera = draw.prepare(row["scene"], row["seconds"])
+        assert not show.warnings and not camera.warnings, row["name"]

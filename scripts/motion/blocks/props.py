@@ -7,7 +7,7 @@ import math
 
 import numpy as np
 
-from . import flow, foods, wares
+from . import flow, foods, pools, wares
 from .solid import CLOTH, CRUMB, FUR, GLAZE, GLOW, GRAIN, LEAF, MATTE, METAL, PILE, WATER, Kit, bounds, chain, move, rgb, shade, turn
 
 SURFACE = {"sofa": .41, "chair": .41, "bench": .4, "bed": .4, "table": .62, "low_table": .34, "counter": .8, "shelf": 1.32, "rug": .022, "cushion": .1, "pet_bed": .1,
@@ -190,7 +190,7 @@ def picture(k, c, a, t):
 
 
 def _fill(k, fill, y, r, level=1.0, topping=None):
-    """그릇 안을 채운다. level이 줄면 내려간다. topping: 위에 얹는 건더기."""
+    """그릇 안을 채운다(1판 설명의 모양. 2판은 pools가 채운다). level이 줄면 내려간다. topping: 위에 얹는 건더기."""
     if level <= .02:
         return
     if fill in ("ramen", "broth", "noodles", "kimchi") or topping:
@@ -542,10 +542,15 @@ MAKERS["build"] = build_parts
 MAKERS.update({made.__name__: made for made in (*wares.THINGS, *foods.THINGS) if made.__name__ not in ("bathtub", "water_tank", "bucket")}, bathtub=bathtub, water_tank=water_tank, bucket=bucket)
 
 
-def make(thing, time="day", level=1.0, open_=None):
-    """물건 하나를 제자리에서 만든 Kit(크기까지 곱함)."""
+def make(thing, time="day", level=1.0, open_=None, pool=None, lid=True):
+    """물건 하나를 제자리에서 만든 Kit(크기까지 곱함). pool: 담긴 모습(pools.Pool). lid=False면 비어 있어도 뚜껑을 연다."""
     own, out = Kit(), Kit()
-    MAKERS[thing["kind"]](own, rgb(thing["color"]), rgb(thing["accent"]), {**thing, "time": time, "level": level, **({} if open_ is None else {"open": open_})})
+    more = {"time": time, "level": level, **({} if open_ is None else {"open": open_})}
+    if pool is not None and thing["kind"] in (*pools.INSIDE, "bathtub"):  # 담긴 것은 따로 그린다(물탱크는 뚜껑을 연다)
+        MAKERS[thing["kind"]](own, rgb(thing["color"]), rgb(thing["accent"]), {**thing, **more, "fill": "open" if thing["kind"] == "water_tank" and (pool != pools.Pool() or not lid) else "none", "topping": None})
+        pools.draw(own, thing["kind"], pool)
+    else:
+        MAKERS[thing["kind"]](own, rgb(thing["color"]), rgb(thing["accent"]), {**thing, **more})
     out.owner = thing["id"]
     out.join(own, np.eye(4), thing["size"])
     return out

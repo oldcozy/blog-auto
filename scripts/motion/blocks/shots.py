@@ -12,20 +12,24 @@ import numpy as np
 from . import props, tree
 from .paint import View
 from .scene import THINGS, SceneError
-from .solid import NEAR, ROW, Kit, bounds, chain, move, put, rise, turn
+from .solid import NEAR, ROW, VAPOR, Kit, bounds, chain, move, put, rise, turn
 
 WIDE = 9 / 16
 TOP, KEY, BODY = .075, .492, .84  # 화면 높이의 비율: 위 끝, 자막 띠의 윗선, 몸이 내려와도 되는 데
-FILL = {"all": (.84, .72), "full": (.84, .6), "knee": (.86, .8), "face": (.84, .8), "detail": (.9, .8)}  # 대상이 화면의 너비·높이에서 차지하는 몫. 먼저 닿는 쪽까지 다가간다
+FILL = {"group": (.95, .74), "all": (.84, .72), "full": (.84, .6), "knee": (.86, .8), "face": (.84, .8), "detail": (.9, .8)}  # 대상이 화면의 너비·높이에서 차지하는 몫. 먼저 닿는 쪽까지 다가간다
 TURN = {"front": 0, "front left": -36, "front right": 36, "left": -72, "right": 72}
 RAISE = {"low": 2, "eye": None, "high": 29, "top": 60}  # 내려다보는 각도. eye는 눈높이에서 셈한다
 LEVEL = 4, 13  # 눈높이일 때의 각도 한도
-FOCAL = {"all": 2.2, "full": 2.3, "knee": 2.5, "face": 2.8, "detail": 2.9}
-ROOMY = {"all": 1.0, "full": 1.0, "knee": 1.0, "face": 1.12, "detail": 1.25}  # 하나만 찍을 때 둘레에 두는 여유
+FOCAL = {"group": 2.2, "all": 2.2, "full": 2.3, "knee": 2.5, "face": 2.8, "detail": 2.9}
+ROOMY = {"group": 1.0, "all": 1.0, "full": 1.0, "knee": 1.0, "face": 1.12, "detail": 1.25}  # 하나만 찍을 때 둘레에 두는 여유
 NEAREST = .75
+MIDDLE = .5  # 여럿일 때 그 가운데가 놓이는 높이(화면 높이의 비율)
+INTO = 22  # 붓고 넣는 컷은 그릇 안이 보이게 이만큼 내려다본다
+FACED, HIDDEN = .4, 3.6  # 2판: 얼굴이 카메라 쪽으로 이만큼(cos)은 돌아와야 하고, 모자라면 이 세기로 피한다
 ZOOM = .35  # 거리와 높이를 고쳐 가는 느긋함(초)
 NEARER = .35  # 가까이 갈 수 있는 쪽을 고르는 정도
-HANDS = ("eat", "grab", "drop", "give", "take", "reach", "pet", "wave")
+WORK = ("eat", "grab", "drop", "give", "pour", "knock", "reach", "pet", "talk")
+HANDS = ("pour", "knock", "eat", "grab", "drop", "give", "take", "reach", "pet", "wave")
 EMPTY, BARE, FRONT_TOP = .68, .58, .71  # 대상이 이보다 위에서 끝나면 아래가 빈 것으로 보고 구석에 무언가를 걸친다(BARE보다 위면 양쪽에). 그것의 꼭대기는 자막 띠 아래
 # 세트마다 앞에 걸치는 것: (물건, 빛깔, 제 키에서 화면에 보이는 몫). 첫째는 잎처럼 솟는 것, 둘째는 낮은 것
 FRONTS = {"room": (("plant", None, .62), ("ball", "mint", .8)), "shop": (("plant", None, .62), ("basket", None, .9)), "yard": (("bush", None, .8), ("flower", "yellow", .9)),
@@ -70,11 +74,25 @@ class Camera:
     def __init__(self, show):
         self.show, self.warnings = show, []
         plan = show.scene["camera"]
+        if show.fresh:
+            plan = [self._chosen(shot, shot["start"] * show.seconds, after["start"] * show.seconds if after else show.seconds) for shot, after in zip(plan, [*plan[1:], None])]
         ends = [s["start"] * show.seconds for s in plan[1:]] + [show.seconds]
         flood = show.scene["set"].get("flood")
         self.flooded = bool(flood) and max(flood["height"], flood["from"]) > .02
         self.shots = [self._solve(i, shot, shot["start"] * show.seconds, end) for i, (shot, end) in enumerate(zip(plan, ends)) if end - shot["start"] * show.seconds > .05]
         self._outside()
+
+    def _chosen(self, shot, t0, t1):
+        """2판에서 비워 둔 크기와 높이를 고른다. 적은 것은 그대로 둔다."""
+        people = [n for n in shot["look"] if n in self.show.roles]
+        doing = [(do, a, b) for n in people for do, a, b, _ in self.show.roles[n].overlays if a < t1 and b > t0]
+        size, height = shot["size"], shot["height"]
+        if size == "auto":
+            walks = any(trip.t0 < t1 and trip.t1 > t0 for n in people for trip in self.show.roles[n].trips)
+            size = "group" if len(people) > 1 else "knee" if people and not walks and any(do in ("pour", "add") for do, _, _ in doing) else "all" if len(shot["look"]) > 1 else "full"
+        if height == "auto":
+            height = INTO if any(do == "pour" or do == "drop" and "into" in more for n in people for do, a, b, more in self.show.roles[n].overlays if a < t1 and b > t0) else "eye"
+        return {**shot, "size": size, "height": height}
 
     def _now(self, t):
         now = self.shots[0]
@@ -110,7 +128,8 @@ class Camera:
             spot, z = view.spot(rows[:, 12:15])
             inside = (z > .05) & (spot > 0).all(1) & (spot < 1).all(1)
             high = bounds(rows)[1][:, 1]
-            sizes.append(max((self._share(view, rows[whose == name]) for name in heroes), default=(0, 0)))
+            shares = [(self._share(view, rows[whose == name]), min(show.roles[name].body.size, 1) if show.fresh else 1) for name in heroes]
+            sizes.append(max(((tall / k, wide) for (tall, wide), k in shares), default=(0, 0)))  # 2판: 아이는 어른보다 작게 나오는 것이 맞다
             for name in names:
                 mine = whose == name
                 if mine.any():
@@ -162,6 +181,10 @@ class Camera:
             for do, t0, t1, more in show.roles[name].overlays:
                 if "what" in more and t0 - .1 <= t <= t1 + .1:
                     out.add(more["what"])
+                if "into" in more and t0 - .8 <= t and not any(t1 <= trip.t0 <= t for trip in show.roles[name].trips):  # 붓고 넣은 뒤에도 자리를 뜨기 전에는 받는 것을 함께 담는다
+                    out.add(more["into"])
+                    if show.items[more["into"]].parent in show.roles:
+                        out.discard(more["into"])
             if held:
                 out |= {n for n in show.items if show._holder(n, t) == name}
         return out
@@ -186,20 +209,28 @@ class Camera:
                 if name not in busy:
                     thing(name, len(shot["look"]) == 1)
                 continue
+            if show.unseen(name, t):  # 문 뒤에 있는 동안은 그 문을 담는다
+                thing(show._answers[name], False)
+                continue
             mine, role = owners == name, show.roles[name]
             hands = any(do in HANDS and t0 <= t <= t1 for do, t0, t1, _ in role.overlays)
             if size == "detail":
                 add(rows[mine & (parts == ("head" if role.beast or not hands else "arm"))])
             else:
                 add(rows[mine & (parts == "head")])
-            if size in ("all", "full", "knee"):
+            if size in ("group", "all", "full", "knee"):
                 add(rows[mine & (parts == "body")], False)
                 if (parts[mine] == "arm").any():
                     add(rows[mine & (parts == "arm")], hands)
                 if size != "knee" and (parts[mine] == "leg").any():
                     add(rows[mine & (parts == "leg")], False)
         for name in busy if size != "face" else self._doing(shot, t):
-            thing(name, name in self._doing(shot, t) or show._holder(name, t) is not None)
+            # 2판: 받는 큰 통이나 여럿이 들고만 있는 것까지 자막 위로 올리면 아래가 휑하다
+            low = show.fresh and (name in show._opened or size == "group" and name not in self._doing(shot, t))
+            thing(name, not low and (name in self._doing(shot, t) or show._holder(name, t) is not None))
+        if not sum(map(len, points)):  # 아직 피어오르지 않은 김처럼 조각이 없는 것
+            points.append(np.stack([show._centre(n, t) + (x, y, z) for n in shot["look"] for x in (-.15, .15) for y in (0, .5) for z in (-.15, .15)]))
+            keys.extend([False] * len(points[-1]))
         return np.concatenate(points), np.array(keys)
 
     def _doing(self, shot, t):
@@ -230,9 +261,9 @@ class Camera:
         auto = shot["from"] == "auto"
         best = None
         for most in (30.0, 120.0):  # 전봇대처럼 아주 큰 것은 그래도 담기지 않을 때만 더 물러선다
-            for off in ((0, 18, -18, 36, -36, 54, -54) if auto else (0, 12, -12, 24, -24)):
+            for off in ((0, 18, -18, 36, -36, 54, -54, *((72, -72) if self.show.fresh else ())) if auto else (0, 12, -12, 24, -24)):
                 for up in (0, 9, 20, 32) if self.flooded else (0, 9, 20):
-                    turn, made, raise_ = TURN.get(shot["from"], 0) + off, None, RAISE[shot["height"]]
+                    turn, made, raise_ = TURN.get(shot["from"], 0) + off, None, RAISE.get(shot["height"], shot["height"])
                     for _ in range(3 if raise_ is None else 1):  # 거리에 따라 눈높이의 각도가 달라진다
                         lean = raise_ if raise_ is not None else min(max(math.degrees(math.asin(min(max(level / (made[0] if made else 3.0), -.9), .9))), LEVEL[0]), LEVEL[1])
                         lean = min(lean + up, 80)
@@ -243,13 +274,14 @@ class Camera:
                     trial = Shot(t0, t1, times, way + middle, turn, lean, np.full(len(times), far), focal, np.tile(lens, (len(times), 1)), np.zeros(len(times)), move,
                                  22.0 if roam < 1 else 14.0)
                     bad = self._trouble(shot, trial, seen) + abs(off) * (.006 if auto else .012) + up * .008 + far * (NEARER if auto else .05)
-                    if best is None or bad < best[0]:
-                        best = bad, trial
+                    faces = self._faces(shot, trial, seen) if self.show.fresh else 0.0
+                    if best is None or bad + faces < best[0]:
+                        best = bad + faces, trial, faces
             if best is not None:
                 break
         else:
             raise SceneError([f"camera[{index}]: 찍을 것이 너무 커서 화면에 담을 수 없어요. size를 줄이거나 다른 것을 look에 적어 주세요"])
-        if best[0] - best[1].far[0] * NEARER - self._away(best[1], seen) > 2.0:  # 방 밖으로 물러선 것만으로는 가려지지 않는다(그쪽 벽·천장은 그리지 않는다)
+        if best[0] - best[2] - best[1].far[0] * NEARER - self._away(best[1], seen) > 2.0:  # 방 밖으로 물러선 것만으로는 가려지지 않는다(그쪽 벽·천장은 그리지 않는다)
             self.warnings.append(f"camera[{index}]: 찍을 것이 무언가에 가려질 수 있어요. from이나 자리를 바꿔 주세요")
         trial = best[1] if move == "still" else self._follow(best[1], seen, middle, shot)
         # 찍는 것은 가장 뒤까지 또렷하게, 그 뒤부터 흐려지게
@@ -370,6 +402,8 @@ class Camera:
         least = max(1 - 2 * BODY - y.min(), 1 - 2 * KEY - y[keys].min() if keys.any() else -9)  # 이보다 내리면 얼굴·하는 일이 자막에 걸린다
         if strict and (least > most or (x.max() - x.min()) / 2 > WIDE * wide or (y.max() - y.min()) / 2 > tall):
             return None
+        if size == "group":  # 여럿은 너비에 먼저 닿아 작아진다. 위아래가 고르게 남도록 가운데보다 조금 위에 둔다
+            return -(x.max() + x.min()) / 2, min(max(1 - 2 * MIDDLE - (y.max() + y.min()) / 2, least), max(most, least))
         return -(x.max() + x.min()) / 2, least + max(most - least, 0) * .1  # 되도록 내려 아래의 빈 바닥을 줄인다
 
     def _fit(self, near, keys, middle, turn, raise_, size, several=False, most=30.0):
@@ -403,7 +437,7 @@ class Camera:
             kit = show.kit(t)
             rows, owners = kit.array(), np.array(kit.owners)
             mine = set(shot["look"]) | {h for n in shot["look"] for h in self._handled(n, t)}
-            others = rows[~np.isin(owners, list(mine))]
+            others = rows[~np.isin(owners, list(mine)) & (rows[:, 19] != VAPOR)]
             low, high = bounds(others)
             solid = others[:, 15] % 16 < 8
             bad += 4.0 * bool((solid & (low - .12 < view.eye).all(1) & (high + .12 > view.eye).all(1)).any())
@@ -411,13 +445,29 @@ class Camera:
             aims = np.concatenate([rows[owners == n][:, 12:15] for n in shot["look"]])
             aims = aims[:: max(len(aims) // 24, 1)]
             ways = aims - view.eye
-            hit, _ = tree.cast(others, view.eye, ways, ghosts=False)
-            bad += 5.0 * float((hit < .97).mean()) / 3
+            if len(ways):
+                hit, _ = tree.cast(others, view.eye, ways, ghosts=False)
+                bad += 5.0 * float((hit < .97).mean()) / 3
             for name in shot["look"]:
-                if name in show.roles:
+                if name in show.roles and not show.unseen(name, t):
                     root, p = show.pose(name, t)
                     face = root[:3, :3] @ show.roles[name].body.frames(p)[2][:3, 0]
                     to = view.eye - root[:3, 3]
                     cos = float(face @ to) / max(np.linalg.norm(to), 1e-6)
                     bad += (1.6 * max(.25 - cos, 0) + .35 * max(cos - .93, 0) * 5) / 3 / len(shot["look"]) * (2 if shot["size"] in ("face", "detail") else 1)
         return bad
+
+    def _faces(self, shot, trial, seen):
+        """2판: 하는 일이 있는 사람의 얼굴이 카메라를 등진 정도. 일하는 한가운데를 가장 무겁게 본다."""
+        show, bad, people = self.show, 0.0, [n for n in shot["look"] if n in self.show.roles]
+        if not people:
+            return 0.0
+
+        def away(name, t):
+            root, p = show.pose(name, t)
+            to = trial.view(t).eye - root[:3, 3]
+            return HIDDEN * max(FACED - float((root[:3, :3] @ show.roles[name].body.frames(p)[2][:3, 0]) @ to) / max(np.linalg.norm(to), 1e-6), 0)
+        for t, _, _ in (seen[0], seen[len(seen) // 2], seen[-1]):
+            bad += sum(away(n, t) for n in people if not show.unseen(n, t)) / 3 / len(people)
+        doing = [(n, min(max((a + b) / 2, trial.t0), trial.t1)) for n in people for do, a, b, _ in show.roles[n].overlays if do in WORK and a < trial.t1 and b > trial.t0][:6]
+        return bad + sum(away(n, t) for n, t in doing) / max(len(doing), 1)
