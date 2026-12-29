@@ -9,6 +9,7 @@ import re
 from urllib.parse import urlsplit
 
 from app import models
+from app.ai import absurd
 from app.clips.scenes import plain_text
 from app.shortform import factcheck, mood
 
@@ -90,12 +91,15 @@ def key_lines(sf: models.Shortform) -> list[str]:
 
 def hashtags(sf: models.Shortform) -> list[str]:
     words = []
+    absurd_story = mood.written(sf) == mood.ABSURD
     for source in (sf.topic, sf.title, sf.seed):
         for word in re.findall(r"[0-9A-Za-z가-힣]+", plain_text(str(source or ""))):
+            if absurd_story and absurd.real_names(word):  # 지어낸 이야기에 실제 이름을 달지 않는다(#183)
+                continue
             if len(word) >= 2 and word not in STOP_WORDS and not word.isdigit() and word not in words:
                 words.append(word[:20])
     tags = words[: TAGS_MAX - 1]
-    for filler in STORY_TAGS if mood.written(sf) == mood.ABSURD else FILLER_TAGS:
+    for filler in STORY_TAGS if absurd_story else FILLER_TAGS:
         if len(tags) >= TAGS_MIN + 1:
             break
         tags.append(filler)

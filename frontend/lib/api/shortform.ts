@@ -134,6 +134,7 @@ export type ShortformStory = {
   title_question?: string;
   /** 나열형 제목을 질문 하나로 좁힌 제안. 고르면(받아들이거나 그대로 두거나) 빈 값이 된다 */
   new_title?: string;
+  new_title_why?: "" | "name"; // name: 제목에 실제 이름이 있어 직함으로 바꿔 권함(#183)
   expect?: string;
   /** 고비: 막힌 일 → 풀린 방법 → 그 때문에 새로 생긴 일 */
   turns?: { stuck: string; solved: string; then: string }[];
