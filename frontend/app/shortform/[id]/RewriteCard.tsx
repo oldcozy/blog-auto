@@ -1,10 +1,11 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { Button } from "@/components/ui/Button";
 import { ConfirmButton } from "@/components/ui/ConfirmButton";
 import { SHORTFORM_LIMITS, shortformApi, type Shortform } from "@/lib/api";
+import { DraftNotice, useDraft, usePanelFocus } from "@/lib/draft";
 
 import { moodLabel } from "../MoodPicker";
 import css from "../shortform.module.css";
@@ -34,8 +35,23 @@ export function RewriteCard({ sf, canEdit, busy, run }: Pick<StepProps, "sf" | "
   // null: 닫힘, "": 새 첫마디부터, 그 밖: 고른 첫마디
   const [picked, setPicked] = useState<string | null>(null);
   const [switching, setSwitching] = useState(false); // 다른 분위기로 바꿔 쓰기를 묻는 중
-  const [own, setOwn] = useState("");
-  const [wish, setWish] = useState(sf.options.wish ?? "");
+  const ownDraft = useDraft(`${sf.id}:own-hook`);
+  const own = ownDraft.text;
+  const [ownOpen, setOwnOpen] = useState(false);
+  useEffect(() => {
+    if (ownDraft.restored) setOwnOpen(true);
+  }, [ownDraft.restored]);
+  const wish = useDraft(`${sf.id}:wish`, sf.options.wish ?? "", SHORTFORM_LIMITS.wishMax);
+  const [opener, setOpener] = useState(""); // 확인 상자를 연 버튼: 닫으면 그리로 초점이 돌아간다
+  const pickedBox = usePanelFocus<HTMLDivElement>(picked !== null, opener);
+  const switchBox = usePanelFocus<HTMLDivElement>(switching, "rewrite-switch");
+  const pick = (from: string, hook: string) => {
+    setOpener(from);
+    setPicked(hook);
+  };
+  const sendWish = async (send: () => Promise<Shortform>) => {
+    if (await run(send)) wish.clear();
+  };
   const absurd = sf.script_mood === "absurd";
   const other = absurd ? "plain" : "absurd";
   const switchLabel = `${moodLabel(other)}${absurd ? "" : "으로"} 바꿔 쓰기`;
@@ -82,7 +98,7 @@ export function RewriteCard({ sf, canEdit, busy, run }: Pick<StepProps, "sf" | "
       </p>
       {hooks.length > 0 && (
         <ul className={css.pickList} aria-label="첫마디 후보">
-          {hooks.map((hook) => {
+          {hooks.map((hook, index) => {
             const now = firsts.some((first) => same(hook, first));
             const title = (
               <span className={css.pickTitle}>
@@ -92,7 +108,7 @@ export function RewriteCard({ sf, canEdit, busy, run }: Pick<StepProps, "sf" | "
             return (
               <li key={hook}>
                 {editable && !fixedOpening && !now ? (
-                  <button type="button" className={css.pickRow} aria-pressed={picked === hook} disabled={busy} onClick={() => setPicked(hook)}>
+                  <button id={`hook-${index}`} type="button" className={css.pickRow} aria-pressed={picked === hook} disabled={busy} onClick={() => pick(`hook-${index}`, hook)}>
                     {title}
                   </button>
                 ) : (
@@ -106,12 +122,13 @@ export function RewriteCard({ sf, canEdit, busy, run }: Pick<StepProps, "sf" | "
         </ul>
       )}
       {editable && !absurd && !fixedOpening && (
-        <details className="fold">
+        <details className="fold" open={ownOpen} onToggle={(e) => setOwnOpen(e.currentTarget.open)}>
           <summary>첫마디 직접 적기</summary>
           <label htmlFor="own-hook" className="sr-only">
             직접 적은 첫마디
           </label>
-          <textarea id="own-hook" rows={2} value={own} placeholder="당연하다고 여긴 것을 뒤집는 한 문장" onChange={(e) => setOwn(e.target.value)} />
+          <textarea id="own-hook" rows={2} placeholder="당연하다고 여긴 것을 뒤집는 한 문장" {...ownDraft.input} />
+          <DraftNotice draft={ownDraft} />
           <p className="hint" style={{ margin: "4px 0 0" }}>
             <span className={`char-count${over ? " over" : ""}`}>
               {length}/{SHORTFORM_LIMITS.textMax}자
@@ -119,7 +136,7 @@ export function RewriteCard({ sf, canEdit, busy, run }: Pick<StepProps, "sf" | "
             · 사실 목록에 없는 숫자·이름을 넣으면 검증에서 빨강이 돼요.
           </p>
           <div className="actions" style={{ marginTop: 8 }}>
-            <Button small disabled={busy || over || !length || firsts.some((first) => same(own, first))} onClick={() => setPicked(own.trim().replace(/\s+/g, " "))}>
+            <Button id="own-pick" small disabled={busy || over || !length || firsts.some((first) => same(own, first))} onClick={() => pick("own-pick", own.trim().replace(/\s+/g, " "))}>
               이 문장으로 고르기
             </Button>
           </div>
@@ -131,19 +148,18 @@ export function RewriteCard({ sf, canEdit, busy, run }: Pick<StepProps, "sf" | "
           <textarea
             id="wish"
             rows={2}
-            maxLength={SHORTFORM_LIMITS.wishMax}
-            value={wish}
             placeholder={absurd ? "예: 강아지가 회의에서 한 번 짖게 해 줘" : "예: 요즘 투명·하늘색 병 이야기를 끝에 넣어 줘"}
             aria-describedby="wish-hint"
-            onChange={(e) => setWish(e.target.value)}
+            {...wish.input}
           />
+          <DraftNotice draft={wish} />
           <p className="hint" id="wish-hint" style={{ margin: "4px 0 0" }}>
             아래 단추를 누를 때 같이 들어가요.{absurd ? "" : " 새로 찾아봐야 하는 이야기면 [다시 조사하고 대본 쓰기]를 눌러 주세요."}
           </p>
         </div>
       )}
       {editable && picked !== null && (
-        <div className="confirm neutral" role="alertdialog" aria-label="대본만 다시 쓰기" style={{ marginTop: 12 }}>
+        <div className="confirm neutral" ref={pickedBox} tabIndex={-1} role="alertdialog" aria-label="대본만 다시 쓰기" style={{ marginTop: 12 }}>
           <p style={{ fontWeight: 800 }}>{picked ? `“${picked}”` : "새 첫마디로 대본을 다시 써요"}</p>
           <ChangeLines sf={sf} change="script" />
           <p>
@@ -155,9 +171,10 @@ export function RewriteCard({ sf, canEdit, busy, run }: Pick<StepProps, "sf" | "
               small
               disabled={busy}
               onClick={async () => {
-                if (await run(() => shortformApi.rewrite(sf, picked, wish.trim()))) {
+                if (await run(() => shortformApi.rewrite(sf, picked, wish.text.trim()))) {
                   setPicked(null);
-                  setOwn("");
+                  ownDraft.clear();
+                  wish.clear();
                 }
               }}
             >
@@ -170,7 +187,7 @@ export function RewriteCard({ sf, canEdit, busy, run }: Pick<StepProps, "sf" | "
         </div>
       )}
       {researchable && switching && picked === null && (
-        <div className="confirm neutral" role="alertdialog" aria-label={switchLabel} style={{ marginTop: 12 }}>
+        <div className="confirm neutral" ref={switchBox} tabIndex={-1} role="alertdialog" aria-label={switchLabel} style={{ marginTop: 12 }}>
           <p style={{ fontWeight: 800 }}>
             {other === "absurd" ? "같은 주제로 지어낸 이야기를 써요" : "같은 주제를 조사해서 확인한 사실로 대본을 써요"}
           </p>
@@ -185,7 +202,9 @@ export function RewriteCard({ sf, canEdit, busy, run }: Pick<StepProps, "sf" | "
               small
               disabled={busy}
               onClick={async () => {
-                if (await run(() => shortformApi.rewrite(sf, "", wish.trim(), other))) setSwitching(false);
+                if (!(await run(() => shortformApi.rewrite(sf, "", wish.text.trim(), other)))) return;
+                setSwitching(false);
+                wish.clear();
               }}
             >
               {switchLabel}
@@ -206,12 +225,12 @@ export function RewriteCard({ sf, canEdit, busy, run }: Pick<StepProps, "sf" | "
                 sf.has_video ? " 지금 영상은 새 영상이 다 만들어질 때까지 남아 있어요." : ""
               }${sf.status === "approved" ? " 새 대본이 나오면 최종 승인을 다시 해야 해요." : ""}`}
               disabled={busy}
-              onConfirm={() => run(() => shortformApi.rewrite(sf, "", wish.trim()))}
+              onConfirm={() => sendWish(() => shortformApi.rewrite(sf, "", wish.text.trim()))}
             />
           ) : (
             <>
               {editable && (
-                <Button small disabled={busy} onClick={() => setPicked("")}>
+                <Button id="rewrite-open" small disabled={busy} onClick={() => pick("rewrite-open", "")}>
                   대본만 다시 쓰기
                 </Button>
               )}
@@ -222,11 +241,11 @@ export function RewriteCard({ sf, canEdit, busy, run }: Pick<StepProps, "sf" | "
                   sf.has_video ? " 지금 영상은 새 영상이 다 만들어질 때까지 남아 있어요." : ""
                 }${sf.status === "approved" ? " 새 대본이 나오면 최종 승인을 다시 해야 해요." : ""}`}
                 disabled={busy}
-                onConfirm={() => run(() => shortformApi.research(sf, wish.trim()))}
+                onConfirm={() => sendWish(() => shortformApi.research(sf, wish.text.trim()))}
               />
             </>
           )}
-          <Button small disabled={busy} onClick={() => setSwitching(true)}>
+          <Button id="rewrite-switch" small disabled={busy} onClick={() => setSwitching(true)}>
             {switchLabel}
           </Button>
           {editable && sf.previous_script && !(sf.previous_script.cut && sf.status === "script_review") && (

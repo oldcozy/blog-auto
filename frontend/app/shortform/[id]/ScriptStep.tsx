@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/Button";
 import { ConfirmButton } from "@/components/ui/ConfirmButton";
@@ -16,16 +16,20 @@ import {
 } from "@/lib/api";
 
 import { SHORTFORM_MUSE_VOICES } from "@/lib/api/muse";
+import { DraftKept, DraftNotice, useDraft, usePanelFocus } from "@/lib/draft";
 
 import css from "../shortform.module.css";
-import { COLOR_LABEL, VERDICT_LABEL, colorBadge, colorCounts, plainText, secondsLabel, shotLabel, visibleLength } from "../shortformText";
+import { COLOR_LABEL, VERDICT_LABEL, approveLine, colorBadge, colorCounts, plainText, secondsLabel, shotLabel, visibleLength } from "../shortformText";
 import { AccentPicker } from "./AccentPicker";
 import type { StepProps } from "./common";
+import { DollWaiting } from "./DollCard";
+import { LoginHint } from "./LoginHint";
 import { LookCard } from "./LookCard";
 import { ContinueCard, ContinuesLine } from "./ContinueCard";
 import { RewriteCard } from "./RewriteCard";
 import { ChangeLines } from "./StepBack";
 import { narrationCostNote, readingEstimate } from "./NarrationCard";
+import { reasonText } from "./ways";
 
 /** 하는 중(워커 차례)이면 대본을 고칠 수 없다(서버 review.edit_scene_text). 그만둔 편·완성도 막는다. */
 const WORKING_STATES = new Set([
@@ -65,8 +69,10 @@ function SourceLine({ source, quote, found }: { source: ShortformSource | undefi
   );
 }
 
-function ConfirmBox({ checked, url, disabled, onChange }: { checked: boolean; url: string; disabled: boolean; onChange: (checked: boolean, url: string) => void }) {
-  const [draftUrl, setDraftUrl] = useState(url);
+const URL_MAX = 1000;
+
+function ConfirmBox({ field, checked, url, disabled, onChange }: { field: string; checked: boolean; url: string; disabled: boolean; onChange: (checked: boolean, url: string) => void }) {
+  const draft = useDraft(field, url, URL_MAX);
   return (
     <div style={{ marginTop: 8 }}>
       {!checked && (
@@ -75,21 +81,21 @@ function ConfirmBox({ checked, url, disabled, onChange }: { checked: boolean; ur
           inputMode="url"
           placeholder="확인한 출처 주소(선택, 설명란 출처에 들어가요)"
           aria-label="확인한 출처 주소"
-          value={draftUrl}
-          maxLength={1000}
           disabled={disabled}
-          onChange={(e) => setDraftUrl(e.target.value)}
+          {...draft.input}
         />
       )}
+      {!checked && <DraftNotice draft={draft} />}
       <label className={css.check} style={{ marginTop: 6 }}>
-        <input type="checkbox" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked, e.target.checked ? draftUrl.trim() : "")} />
+        <input type="checkbox" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked, e.target.checked ? draft.text.trim() : "")} />
         직접 확인함{checked && url ? <span className="muted small"> · {url}</span> : null}
       </label>
     </div>
   );
 }
 
-function FactCard({ claim, sources, editable, busy, onConfirm, onRemove }: {
+function FactCard({ sf, claim, sources, editable, busy, onConfirm, onRemove }: {
+  sf: Shortform;
   claim: ShortformClaim;
   sources: Map<string, ShortformSource>;
   editable: boolean;
@@ -132,6 +138,7 @@ function FactCard({ claim, sources, editable, busy, onConfirm, onRemove }: {
       {claim.reasons && claim.reasons.length > 0 && color !== "green" && <p className="small muted">이유: {claim.reasons.join(" · ")}</p>}
       {color === "yellow" && (editable || claim.confirmed) && (
         <ConfirmBox
+          field={`${sf.id}:url:${claim.id}`}
           checked={Boolean(claim.confirmed)}
           url={claim.confirmed_url ?? ""}
           disabled={!editable || busy}
@@ -154,7 +161,8 @@ function FactCard({ claim, sources, editable, busy, onConfirm, onRemove }: {
   );
 }
 
-function IssueCard({ issue, editable, busy, onConfirm }: {
+function IssueCard({ sf, issue, editable, busy, onConfirm }: {
+  sf: Shortform;
   issue: ShortformScriptIssue;
   editable: boolean;
   busy: boolean;
@@ -169,7 +177,7 @@ function IssueCard({ issue, editable, busy, onConfirm }: {
       </div>
       <p>{issue.message || issue.text}</p>
       {color === "yellow" && (editable || issue.confirmed) && (
-        <ConfirmBox checked={Boolean(issue.confirmed)} url="" disabled={!editable || busy} onChange={(checked, url) => onConfirm(issue.id, checked, url)} />
+        <ConfirmBox field={`${sf.id}:url:${issue.id}`} checked={Boolean(issue.confirmed)} url="" disabled={!editable || busy} onChange={(checked, url) => onConfirm(issue.id, checked, url)} />
       )}
     </div>
   );
@@ -214,7 +222,9 @@ function SceneText({ sf, scene, editable, cuttable, editing, setEditing, onCut, 
   busy: boolean;
   run: StepProps["run"];
 }) {
-  const [text, setText] = useState(scene.text);
+  const draft = useDraft(`${sf.id}:scene:${scene.text}`, scene.text); // 번호는 장면을 빼면 당겨지므로 글로 찾는다
+  const { text } = draft;
+  const panel = usePanelFocus<HTMLDivElement>(editing, `scene-${scene.n}-open`);
   const length = visibleLength(text);
   const over = length > SHORTFORM_LIMITS.textMax;
   if (!editing) {
@@ -223,17 +233,10 @@ function SceneText({ sf, scene, editable, cuttable, editing, setEditing, onCut, 
         <p className={css.sceneText}>{plainText(scene.text)}</p>
         {editable && (
           <div className="actions" style={{ marginTop: 6 }}>
-            <Button
-              small
-              grow={false}
-              disabled={busy}
-              onClick={() => {
-                setText(scene.text);
-                setEditing(true);
-              }}
-            >
+            <Button id={`scene-${scene.n}-open`} small grow={false} disabled={busy} onClick={() => setEditing(true)}>
               문장 고치기
             </Button>
+            <DraftKept draft={draft} />
             {cuttable &&
               (sf.cut_refusals?.[scene.n] ? (
                 <span className="muted small" style={{ alignSelf: "center", flex: "1 1 140px" }}>
@@ -248,11 +251,12 @@ function SceneText({ sf, scene, editable, cuttable, editing, setEditing, onCut, 
     );
   }
   return (
-    <div>
+    <div ref={panel}>
       <label htmlFor={`scene-${scene.n}-text`} className="sr-only">
         장면 {scene.n} 문장
       </label>
-      <textarea id={`scene-${scene.n}-text`} rows={3} value={text} onChange={(e) => setText(e.target.value)} />
+      <textarea id={`scene-${scene.n}-text`} rows={3} {...draft.input} />
+      <DraftNotice draft={draft} />
       <p className="hint" style={{ margin: "4px 0 0" }}>
         <span className={`char-count${over ? " over" : ""}`}>
           {length}/{SHORTFORM_LIMITS.textMax}자
@@ -267,12 +271,21 @@ function SceneText({ sf, scene, editable, cuttable, editing, setEditing, onCut, 
           small
           disabled={busy || over || !text.trim() || text === scene.text}
           onClick={async () => {
-            if (await run(() => shortformApi.editSceneText(sf, scene.n, text))) setEditing(false);
+            if (!(await run(() => shortformApi.editSceneText(sf, scene.n, text)))) return;
+            setEditing(false);
+            draft.clear();
           }}
         >
           저장
         </Button>
-        <Button small disabled={busy} onClick={() => setEditing(false)}>
+        <Button
+          small
+          disabled={busy}
+          onClick={() => {
+            setEditing(false);
+            draft.clear();
+          }}
+        >
           그만두기
         </Button>
       </div>
@@ -338,6 +351,12 @@ export function ScriptStep({ sf, canEdit, busy, run, onError }: StepProps) {
   // "승인하면 목소리도 바로 맡기기"(#122): 건드리지 않았으면 지난 선택을 따른다
   const [voicePick, setVoicePick] = useState<boolean | null>(null);
   const [editingScene, setEditingScene] = useState<number | null>(null);
+  // 저장하면 문장이 바뀌어 그 장면 칸이 새로 그려진다(key=문장): 닫힌 뒤 초점은 여기서 [문장 고치기]로 돌려준다(#198)
+  const edited = useRef(editingScene);
+  useEffect(() => {
+    if (edited.current !== null && editingScene === null) document.getElementById(`scene-${edited.current}-open`)?.focus();
+    edited.current = editingScene;
+  }, [editingScene]);
   const reuse = sf.narration?.reuse ?? "";
   const coming = reuse === "coming"; // 뮤즈가 이미 이 대본을 읽고 있다: 두 번 맡기지 않는다(#136)
   const haveVoice = reuse === "in_use" || reuse === "received";
@@ -484,17 +503,17 @@ export function ScriptStep({ sf, canEdit, busy, run, onError }: StepProps) {
                     <p className="muted small" style={{ margin: "6px 0 0", overflowWrap: "anywhere" }}>그림: {scene.visual.change}</p>
                   )}
                   {scene.picture_stale && <p className="small" style={{ margin: "2px 0 0" }}>그림은 승인하면 새 문장에 맞춰요</p>}
-                  {scene.picture_note && <p className="small" role="note" style={{ margin: "2px 0 0", overflowWrap: "anywhere" }}>{scene.picture_note}</p>}
+                  {scene.picture_note && <p className="small" role="note" style={{ margin: "2px 0 0", overflowWrap: "anywhere" }}>{reasonText(sf, scene.picture_note, canEdit, false)}<LoginHint text={scene.picture_note} /></p>}
                   <AccentPicker sf={sf} scene={scene} editable={confirmable} busy={busy} run={run} />
                 </div>
                 {!absurd && (
                   <div className={css.facts}>
                     {facts.length === 0 && sceneIssues.length === 0 && <p className="muted small" style={{ margin: 0 }}>이 장면에 붙은 사실이 없어요.</p>}
                     {facts.map((claim) => (
-                      <FactCard key={claim.id} claim={claim} sources={sources} editable={confirmable} busy={busy} onConfirm={confirm} onRemove={removeClaim} />
+                      <FactCard key={claim.id} sf={sf} claim={claim} sources={sources} editable={confirmable} busy={busy} onConfirm={confirm} onRemove={removeClaim} />
                     ))}
                     {sceneIssues.map((issue) => (
-                      <IssueCard key={issue.id} issue={issue} editable={confirmable} busy={busy} onConfirm={confirm} />
+                      <IssueCard key={issue.id} sf={sf} issue={issue} editable={confirmable} busy={busy} onConfirm={confirm} />
                     ))}
                   </div>
                 )}
@@ -523,10 +542,10 @@ export function ScriptStep({ sf, canEdit, busy, run, onError }: StepProps) {
           <h2 id="loose-heading">장면에 안 붙은 사실</h2>
           <div className={css.facts}>
             {loose.map((claim) => (
-              <FactCard key={claim.id} claim={claim} sources={sources} editable={confirmable} busy={busy} onConfirm={confirm} onRemove={removeClaim} />
+              <FactCard key={claim.id} sf={sf} claim={claim} sources={sources} editable={confirmable} busy={busy} onConfirm={confirm} onRemove={removeClaim} />
             ))}
             {looseIssues.map((issue) => (
-              <IssueCard key={issue.id} issue={issue} editable={confirmable} busy={busy} onConfirm={confirm} />
+              <IssueCard key={issue.id} sf={sf} issue={issue} editable={confirmable} busy={busy} onConfirm={confirm} />
             ))}
           </div>
         </section>
@@ -542,14 +561,15 @@ export function ScriptStep({ sf, canEdit, busy, run, onError }: StepProps) {
               <p style={{ margin: "0 0 4px", fontWeight: 800 }}>아직 승인할 수 없어요</p>
               <ul style={{ margin: 0, paddingLeft: 18 }}>
                 {sf.script_blockers.map((reason) => (
-                  <li key={reason}>{reason}</li>
+                  <li key={reason}>
+                    {reason}
+                    <LoginHint text={reason} />
+                  </li>
                 ))}
               </ul>
             </div>
           ) : (
-            <p className="card-sub">
-              승인하면 그림·영상 조각·목소리 단계로 가요. 올린 영상 조각·그림·글자 카드만 쓰면 돈이 들지 않아요.
-            </p>
+            <p className="card-sub">대본이 괜찮으면 승인해 주세요. 올린 영상 조각·그림·글자 카드만 쓰면 돈이 들지 않아요.</p>
           )}
           {!absurd && (
             <div className="actions">
@@ -576,9 +596,16 @@ export function ScriptStep({ sf, canEdit, busy, run, onError }: StepProps) {
           ) : (
             voiceCheck
           ))}
+          {approveLine(sf) && (
+            <p style={{ margin: "12px 0 0" }} id="approve-line">
+              {approveLine(sf)}
+            </p>
+          )}
+          {!sf.undo?.unchanged && <DollWaiting sf={sf} />}
           <div className="actions" style={{ marginTop: 8 }}>
             <Button
               kind="primary"
+              aria-describedby={approveLine(sf) ? "approve-line" : undefined}
               disabled={busy || sf.script_blockers.length > 0}
               onClick={() => run(() => shortformApi.approveScript(sf, voiceCheck ? withVoice : undefined))}
             >

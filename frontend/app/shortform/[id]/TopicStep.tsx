@@ -5,9 +5,12 @@ import { useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { ANGLE_LABELS, SHORTFORM_LIMITS, isConflict, shortformApi, type Shortform, type ShortformAngle, type ShortformMood } from "@/lib/api";
 
+import { DraftNotice, useDraft } from "@/lib/draft";
+
 import { ChangeLines } from "./StepBack";
 import { MoodPicker, moodLabel } from "../MoodPicker";
 import css from "../shortform.module.css";
+import { LongTopic } from "../LongTopic";
 import type { StepProps } from "./common";
 import { ContinuesLine, LinkChoice } from "./ContinueCard";
 
@@ -26,7 +29,8 @@ async function onFresh(sf: Shortform, action: (sf: Shortform) => Promise<Shortfo
 /** 주제 단계: 정한 주제를 보여 주고, 아직 주제 고르기면 후보 고르기·직접 쓰기(승인 ①). */
 export function TopicStep({ sf, canEdit, busy, run }: StepProps) {
   const choosing = sf.status === "topic_queued" || sf.status === "topic_working" || sf.status === "topic_wait";
-  const [topic, setTopic] = useState(sf.seed);
+  const draft = useDraft(`${sf.id}:topic`, sf.seed, SHORTFORM_LIMITS.seedMax);
+  const topic = draft.text;
   const [mood, setMood] = useState<ShortformMood>(sf.mood);
   const [picked, setPicked] = useState<number | null>(null);
   const [cut, setCut] = useState(false); // 앞 편과 끊고 새 이야기로(#183)
@@ -94,7 +98,9 @@ export function TopicStep({ sf, canEdit, busy, run }: StepProps) {
       )}
       <section className="card" aria-labelledby="topic-heading">
         <h2 id="topic-heading">{hasScript ? "다른 주제로 시작" : "주제 한 줄로 시작"}</h2>
-        <textarea rows={2} aria-labelledby="topic-heading" maxLength={SHORTFORM_LIMITS.seedMax} value={topic} onChange={(e) => setTopic(e.target.value)} />
+        <textarea rows={2} aria-labelledby="topic-heading" {...draft.input} />
+        <DraftNotice draft={draft} />
+        <LongTopic topic={topic} />
         <MoodPicker
           id="topic-mood-heading"
           mood={mood}
@@ -110,9 +116,13 @@ export function TopicStep({ sf, canEdit, busy, run }: StepProps) {
             kind={hasScript ? "secondary" : "primary"}
             disabled={busy || !topic.trim()}
             onClick={() =>
-              begin(topic.trim(), () =>
-                run(() => onFresh(sf, (s) => shortformApi.approveTopic(s, { topic: topic.trim(), title: topic.trim().slice(0, SHORTFORM_LIMITS.titleMax), mood, detach }))),
-              )
+              begin(topic.trim(), async () => {
+                const done = await run(() =>
+                  onFresh(sf, (s) => shortformApi.approveTopic(s, { topic: topic.trim(), title: topic.trim().slice(0, SHORTFORM_LIMITS.titleMax), mood, detach })),
+                );
+                if (done) draft.clear();
+                return done;
+              })
             }
           >
             시작

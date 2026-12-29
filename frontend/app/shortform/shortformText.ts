@@ -58,12 +58,15 @@ export function statusBadge(sf: Shortform): string {
   return "draft";
 }
 
-/** 움직이는 인형 편인가(#179, 한 편 보기에서만 안다). */
+/** 움직이는 인형 편인가(#179). 목록에서는 일하는 편만 안다(서버 api._list_motion). */
 export const isDoll = (sf: Shortform): boolean => Boolean(sf.motion?.doll);
 
 /** 인형 편에 넣어 둔 그림·영상 조각의 장면인가. 빼야 인형 장면으로 짤 수 있다(#185, 서버 doll.remake_refusal). 인형 편이 아니면 언제나 거짓. */
 export const ownPicture = (sf: Shortform, n: number): boolean =>
   isDoll(sf) && sf.visuals.some((v) => v.n === n && v.asset_id !== null && v.asset_kind !== "doll");
+
+/** [대본 승인] 바로 위 한 줄: 누르면 무엇이 만들어지는지(서버 jobs.approve_line, #198). 예전 서버면 빈 값. */
+export const approveLine = (sf: Shortform): string => (sf as Shortform & { approve_line?: string }).approve_line ?? "";
 
 const TURN_LINE = "노트북이 다른 편을 그리고 있어 차례를 기다려요. 끝나면 저절로 이어서 해요.";
 
@@ -81,6 +84,9 @@ function dollLine(sf: Shortform): string {
 
 /** 지금 워커가 하는 일을 쉬운 말로(진행 카드). */
 export function workingLine(sf: Shortform): string {
+  // 노트북 프로그램이 꺼져 있으면 차례가 와도 시작하지 않는다: 그 까닭이 먼저(#198)
+  const drawing = sf.status.startsWith("assets_") || (sf.status === "render_queued" && sf.motion?.working);
+  if (isDoll(sf) && drawing && sf.motion?.doll?.waiting) return dollLine(sf);
   // 줄에 서 있기만 하면 일하는 것처럼 말하지 않는다(#154)
   if (sf.queue_ahead != null) {
     return sf.queue_ahead > 0 ? `차례를 기다려요(앞에 ${sf.queue_ahead}편).` : "차례를 기다려요. 곧 시작해요.";
