@@ -514,8 +514,8 @@ export function VisualStep(props: StepProps) {
           <h2>그림·영상 조각·목소리</h2>
           <p className="card-sub">
             {sf.visuals.some((v) => v.has_file)
-              ? "대본·사실을 승인하면 다시 고칠 수 있어요. 화면 설명이 그대로인 장면은 지금 그림을 이어 써요."
-              : "대본·사실을 승인하면 열려요. 그 전에는 돈이 드는 일을 하지 않아요."}
+              ? "대본을 승인하면 다시 고칠 수 있어요. 화면 설명이 그대로인 장면은 지금 그림을 이어 써요."
+              : "대본을 승인하면 열려요. 그 전에는 돈이 드는 일을 하지 않아요."}
           </p>
           {sf.visuals.some((v) => v.full_prompt && !v.has_file) && (
             <p className="hint">미리 Flow에서 만들어 두려면 아래 장면 지시문을 복사해 쓰세요(승인 뒤 올릴 수 있어요).</p>

@@ -34,6 +34,9 @@ const STAGE: Record<ShortformStatus, Step> = {
   cancelled: "topic",
 };
 
+/** 단계 이름: 병맛 편에는 사실이 없다(#180). */
+export const stepLabel = (step: (typeof STEPS)[number], sf: Shortform) => (step.id === "script" && sf.mood === "absurd" ? "대본" : step.label);
+
 /** 지금 상태가 속한 단계. 그만둔 편은 승인 시각으로 어디까지 갔는지 본다. */
 export function stageOf(sf: Shortform): Step {
   if (sf.status !== "cancelled") return STAGE[sf.status];
@@ -75,17 +78,20 @@ export function workingLine(sf: Shortform): string {
   }
   if (sf.rewriting && sf.status.startsWith("research")) return "출처가 붙은 사실을 새로 모으고 있어요(0원). 몇 분 걸려요.";
   if (sf.rewriting) {
+    if (sf.mood === "absurd") return "지어낸 이야기를 다시 쓰고 따져 보고 있어요(0원). 몇 분 걸려요.";
     return sf.status.startsWith("script") ? "찾은 사실로 대본을 다시 쓰고 있어요(0원). 몇 분 걸려요." : "새 대본을 사실과 하나씩 맞춰 보고 있어요(0원).";
   }
   switch (sf.status) {
     case "topic_queued":
     case "topic_working":
+      if (sf.mood === "absurd") return "AI가 이야기 소재 5개를 고르고 있어요. 기다리는 동안 직접 쓴 주제로 바로 시작해도 돼요.";
       return "AI가 주제 후보 5개를 고르고 있어요. 기다리는 동안 직접 쓴 주제로 바로 시작해도 돼요.";
     case "research_queued":
     case "researching":
       return "출처가 붙은 사실을 모으고 있어요(0원). 몇 분 걸려요.";
     case "script_queued":
     case "scripting":
+      if (sf.mood === "absurd") return "이야기를 짓고, 이어지는지 따져 보고, 아쉬우면 고쳐 쓰고 있어요(0원). 몇 분 걸려요.";
       return "모은 사실 안에서만 대본을 쓰고 있어요(0원).";
     case "check_queued":
     case "checking":

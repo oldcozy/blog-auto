@@ -14,11 +14,13 @@ import {
   shortformApi,
   type Shortform,
   type ShortformCandidate,
+  type ShortformMood,
   type ShortformUsage,
 } from "@/lib/api";
 import { usePolling } from "@/lib/poll";
 import { readJson, writeJson } from "@/lib/storage";
 
+import { MoodPicker } from "../MoodPicker";
 import css from "../shortform.module.css";
 import { UsageCard } from "../UsageCard";
 
@@ -37,7 +39,8 @@ export default function NewShortformPage() {
 }
 
 /**
- * 새 숏폼(이슈 #85 ②). 기본은 주제 한 줄을 적고 [시작] = 승인 ①(바로 조사로).
+ * 새 숏폼(이슈 #85 ②). 기본은 주제 한 줄을 적고 분위기를 고른 뒤(#180) [시작] = 승인 ①(바로 조사로, 병맛이면 바로 대본으로).
+ * 병맛은 주제를 비우고 누르면 소재 5개를 먼저 받는다(관심 분야는 쓰지 않는다).
  * [AI 후보 5개 받기]는 보조: 관심 분야 목록 안에서 후보를 받는다. 받는 동안 만든 숏폼 번호를 주소(?id=)에 남겨,
  * 새로 고쳐도 이어 보고, 기다리는 중에도 직접 쓴 주제로 그 숏폼을 시작한다(새로 만들지 않아 하루 편 수를 두 번 세지 않는다).
  */
@@ -46,6 +49,7 @@ function NewShortform() {
   const params = useSearchParams();
   const pendingId = Number(params.get("id")) || null;
   const [topic, setTopic] = useState("");
+  const [mood, setMood] = useState<ShortformMood>("plain");
   const [interests, setInterests] = useState<string[]>(DEFAULT_INTERESTS);
   const [newInterest, setNewInterest] = useState("");
   const [usage, setUsage] = useState<ShortformUsage | null>(null);
@@ -102,6 +106,7 @@ function NewShortform() {
         setMissing(true); // 남의 숏폼은 여기서 이어 만들 수 없다(보기는 목록에서)
         return false;
       }
+      if (pending === null) setMood(data.mood); // 새로 고친 화면은 그 편에 고른 분위기부터
       setPending(data);
       if (data.topic_approved_at) {
         router.replace(`/shortform/${data.id}`);
@@ -129,6 +134,7 @@ function NewShortform() {
   }
 
   const topicText = topic.trim();
+  const absurd = mood === "absurd";
 
   /** 후보를 받는 동안 워커가 상태를 바꾸면(updated_at이 바뀜) 409가 날 수 있다. 새로 읽어 한 번만 다시 한다. */
   async function onFresh(action: (sf: Shortform) => Promise<Shortform>): Promise<Shortform> {
@@ -146,8 +152,8 @@ function NewShortform() {
   async function start() {
     const made = await run(() =>
       pending && !pending.topic_approved_at
-        ? onFresh((sf) => shortformApi.approveTopic(sf, { topic: topicText, title: topicText.slice(0, SHORTFORM_LIMITS.titleMax) }))
-        : shortformApi.create({ seed: topicText }),
+        ? onFresh((sf) => shortformApi.approveTopic(sf, { topic: topicText, title: topicText.slice(0, SHORTFORM_LIMITS.titleMax), mood }))
+        : shortformApi.create({ seed: topicText, mood }),
     );
     if (made) router.push(`/shortform/${made.id}`);
   }
@@ -155,8 +161,8 @@ function NewShortform() {
   async function suggest() {
     const made = await run(() =>
       pending && pending.status === "topic_wait"
-        ? shortformApi.topics(pending)
-        : shortformApi.create({ seed: topicText, suggest: true, interests }),
+        ? shortformApi.topics(pending, absurd || pending.mood !== mood ? { mood, seed: topicText } : {})
+        : shortformApi.create({ seed: topicText, suggest: true, interests, mood }),
     );
     if (made) {
       setPending(made);
@@ -176,9 +182,10 @@ function NewShortform() {
               topic: candidate.summary || title,
               title,
               angle: (candidate.angle as keyof typeof ANGLE_LABELS) || "",
+              mood,
             }),
           )
-        : onFresh((sf) => shortformApi.approveTopic(sf, { candidate: picked + 1 })),
+        : onFresh((sf) => shortformApi.approveTopic(sf, { candidate: picked + 1, mood })),
     );
     if (made) router.push(`/shortform/${made.id}`);
   }
@@ -188,7 +195,8 @@ function NewShortform() {
     setPickedTitle(candidate.title);
   }
 
-  const candidates = pending?.status === "topic_wait" ? pending.candidates : [];
+  // 다른 분위기로 받은 후보는 보이지 않는다
+  const candidates = pending?.status === "topic_wait" && pending.mood === mood ? pending.candidates : [];
   // 후보를 받는(받은) 숏폼이 있으면 관심 분야는 그 숏폼에 이미 들어갔다: 바꾸면 다음 새 숏폼부터(12-21 [메인] 검토 3)
   const interestsLocked = pendingId !== null;
 
@@ -215,7 +223,7 @@ function NewShortform() {
       </Link>
       <div className="page-head">
         <h1>새 숏폼</h1>
-        <p className="page-lead">궁금한 것 한 줄이면 돼요. 조사·대본·사실 확인은 돈이 들지 않아요.</p>
+        <p className="page-lead">주제 한 줄이면 돼요. 대본까지는 돈이 들지 않아요.</p>
       </div>
       <UsageCard usage={usage} />
       {error && (
@@ -226,7 +234,9 @@ function NewShortform() {
 
       <section className="card" aria-labelledby="topic-heading">
         <h2 id="topic-heading">주제</h2>
-        <p className="card-sub">예: 엘리베이터 닫힘 버튼은 정말 작동할까? · 라면 봉지는 왜 은색일까</p>
+        <p className="card-sub">
+          {absurd ? "예: 강아지가 대신 출근했다 · 집주인이 비둘기다" : "예: 엘리베이터 닫힘 버튼은 정말 작동할까? · 라면 봉지는 왜 은색일까"}
+        </p>
         <label htmlFor="sf-topic" className="sr-only">
           주제 한 줄
         </label>
@@ -238,126 +248,152 @@ function NewShortform() {
           placeholder="주제 한 줄"
           onChange={(e) => setTopic(e.target.value)}
         />
-        <p className="hint" style={{ margin: "4px 0 0" }}>
-          [시작]을 누르면 이 주제로 승인한 거예요(승인 ①). 바로 출처 있는 사실을 모으고 대본을 써요.
+        <MoodPicker
+          id="mood-heading"
+          mood={mood}
+          disabled={busy || waiting}
+          onChange={(next) => {
+            setMood(next);
+            setPicked(null);
+          }}
+        />
+        <p className="hint" style={{ margin: "12px 0 0" }}>
+          {absurd && !topicText
+            ? "주제를 비워 두면 소재 5개를 먼저 내 드려요. 그 가운데 하나를 고르면 대본을 써요."
+            : `[시작]을 누르면 이 주제로 승인한 거예요(승인 ①). 바로 ${absurd ? "이야기를 지어 대본을 써요" : "출처 있는 사실을 모으고 대본을 써요"}.`}
         </p>
         <div className="actions" style={{ marginTop: 12 }}>
-          <Button kind="primary" disabled={busy || !topicText} onClick={start}>
-            {busy ? "시작하는 중…" : "시작"}
-          </Button>
+          {(!absurd || topicText) && (
+            <Button kind="primary" disabled={busy || !topicText} onClick={start}>
+              {busy ? "시작하는 중…" : "시작"}
+            </Button>
+          )}
+          {absurd && (
+            <Button kind={topicText || candidates.length ? "secondary" : "primary"} disabled={busy || waiting} onClick={suggest}>
+              {waiting ? "소재를 고르는 중…" : `${topicText ? "이 방향으로 " : candidates.length ? "다른 " : ""}소재 5개 받기`}
+            </Button>
+          )}
         </div>
       </section>
 
-      <details className="card" open={Boolean(pendingId)}>
-        <summary>
-          <strong>주제가 안 떠오르면: AI 후보 5개 받기</strong>
-        </summary>
-        <p className="card-sub" style={{ marginTop: 8 }}>
-          아래 관심 분야 안에서만 후보를 내요. 위에 적은 한 줄이 있으면 방향으로 써요.
-        </p>
-        <div className={css.chips} aria-label="관심 분야">
-          {interests.map((item) => (
-            <button
-              key={item}
-              type="button"
-              className="chip"
-              disabled={busy || interestsLocked || interests.length <= 1}
-              aria-label={interestsLocked ? item : `${item} 빼기`}
-              onClick={() => saveInterests(interests.filter((x) => x !== item))}
-            >
-              {item}
-              {!interestsLocked && (
-                <span className={css.chipRemove} aria-hidden="true">
-                  ×
-                </span>
-              )}
-            </button>
-          ))}
-        </div>
-        <div className={css.addRow}>
-          <label htmlFor="sf-interest" className="sr-only">
-            관심 분야 더하기
-          </label>
-          <input
-            id="sf-interest"
-            value={newInterest}
-            maxLength={SHORTFORM_LIMITS.interestMax}
-            placeholder="관심 분야 더하기"
-            disabled={interestsLocked || interests.length >= SHORTFORM_LIMITS.interestsMax}
-            onChange={(e) => setNewInterest(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.nativeEvent.isComposing) {
-                e.preventDefault();
-                addInterest();
-              }
-            }}
-          />
-          <Button small grow={false} disabled={interestsLocked || !newInterest.trim()} onClick={addInterest}>
-            더하기
-          </Button>
-        </div>
-        {interestsLocked ? (
-          <p className="hint" style={{ margin: "6px 0 0" }}>
-            이 숏폼의 후보는 처음 받을 때의 관심 분야로 받아요. 관심 분야 바꾸기는 다음 새 숏폼부터 적용돼요.
+      {(!absurd || pendingId !== null) && (
+        <details className="card" open={Boolean(pendingId)}>
+          <summary>
+            <strong>{absurd ? "이야기 소재 5개" : "주제가 안 떠오르면: AI 후보 5개 받기"}</strong>
+          </summary>
+          <p className="card-sub" style={{ marginTop: 8 }}>
+            {absurd ? "하나를 고르고 제목을 다듬은 뒤 시작해요." : "아래 관심 분야 안에서만 후보를 내요. 위에 적은 한 줄이 있으면 방향으로 써요."}
           </p>
-        ) : (
-          <p className="hint" style={{ margin: "6px 0 0" }}>
-            {interests.length}/{SHORTFORM_LIMITS.interestsMax}개 · 이 브라우저에 기억해요.{" "}
-            <button type="button" className="link-btn" style={{ padding: 0 }} onClick={() => saveInterests(DEFAULT_INTERESTS)}>
-              처음 목록으로
-            </button>
-          </p>
-        )}
-
-        {waiting ? (
-          <p className="notice" role="status">
-            <span className="badge generating">후보 만드는 중</span> 1~2분쯤 걸려요. 기다리는 동안 위에 주제를 적고 [시작]해도 돼요.
-          </p>
-        ) : (
-          <div className="actions" style={{ marginTop: 12 }}>
-            <Button disabled={busy} onClick={suggest}>
-              {candidates.length ? "다른 후보 5개 받기" : "AI 후보 5개 받기"}
-            </Button>
-          </div>
-        )}
-        {pending?.error && !waiting && <p className="notice warn">{pending.error}</p>}
-
-        {candidates.length > 0 && (
-          <>
-            <ul className={css.pickList} aria-label="주제 후보">
-              {candidates.map((c, index) => (
-                <li key={`${index}-${c.title}`}>
-                  <button type="button" className={css.pickRow} aria-pressed={picked === index} disabled={busy} onClick={() => pick(index, c)}>
-                    <span className={css.pickTitle}>
-                      {c.title} {picked === index && <span className="badge approved">✓ 고름</span>}
-                    </span>
-                    <span className={css.pickMeta}>
-                      {[angleLabel(c.angle), c.summary].filter(Boolean).join(" · ")}
-                    </span>
-                    {c.facts && c.facts.length > 0 && <span className={css.pickMeta}>확인할 사실: {c.facts.join(" · ")}</span>}
+          {!absurd && (
+            <>
+              <div className={css.chips} aria-label="관심 분야">
+                {interests.map((item) => (
+                  <button
+                    key={item}
+                    type="button"
+                    className="chip"
+                    disabled={busy || interestsLocked || interests.length <= 1}
+                    aria-label={interestsLocked ? item : `${item} 빼기`}
+                    onClick={() => saveInterests(interests.filter((x) => x !== item))}
+                  >
+                    {item}
+                    {!interestsLocked && (
+                      <span className={css.chipRemove} aria-hidden="true">
+                        ×
+                      </span>
+                    )}
                   </button>
-                </li>
-              ))}
-            </ul>
-            {picked !== null && (
-              <div style={{ marginTop: 12 }}>
-                <label htmlFor="sf-picked-title">제목 다듬기</label>
-                <input
-                  id="sf-picked-title"
-                  value={pickedTitle}
-                  maxLength={SHORTFORM_LIMITS.titleMax}
-                  onChange={(e) => setPickedTitle(e.target.value)}
-                />
-                <div className="actions" style={{ marginTop: 12 }}>
-                  <Button kind="primary" disabled={busy || !pickedTitle.trim()} onClick={startPicked}>
-                    이 주제로 시작
-                  </Button>
-                </div>
+                ))}
               </div>
-            )}
-          </>
-        )}
-      </details>
+              <div className={css.addRow}>
+                <label htmlFor="sf-interest" className="sr-only">
+                  관심 분야 더하기
+                </label>
+                <input
+                  id="sf-interest"
+                  value={newInterest}
+                  maxLength={SHORTFORM_LIMITS.interestMax}
+                  placeholder="관심 분야 더하기"
+                  disabled={interestsLocked || interests.length >= SHORTFORM_LIMITS.interestsMax}
+                  onChange={(e) => setNewInterest(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                      e.preventDefault();
+                      addInterest();
+                    }
+                  }}
+                />
+                <Button small grow={false} disabled={interestsLocked || !newInterest.trim()} onClick={addInterest}>
+                  더하기
+                </Button>
+              </div>
+              {interestsLocked ? (
+                <p className="hint" style={{ margin: "6px 0 0" }}>
+                  이 숏폼의 후보는 처음 받을 때의 관심 분야로 받아요. 관심 분야 바꾸기는 다음 새 숏폼부터 적용돼요.
+                </p>
+              ) : (
+                <p className="hint" style={{ margin: "6px 0 0" }}>
+                  {interests.length}/{SHORTFORM_LIMITS.interestsMax}개 · 이 브라우저에 기억해요.{" "}
+                  <button type="button" className="link-btn" style={{ padding: 0 }} onClick={() => saveInterests(DEFAULT_INTERESTS)}>
+                    처음 목록으로
+                  </button>
+                </p>
+              )}
+            </>
+          )}
+
+          {waiting ? (
+            <p className="notice" role="status">
+              <span className="badge generating">후보 만드는 중</span> 1~2분쯤 걸려요. 기다리는 동안 위에 주제를 적고 [시작]해도 돼요.
+            </p>
+          ) : (
+            !absurd && (
+              <div className="actions" style={{ marginTop: 12 }}>
+                <Button disabled={busy} onClick={suggest}>
+                  {candidates.length ? "다른 후보 5개 받기" : "AI 후보 5개 받기"}
+                </Button>
+              </div>
+            )
+          )}
+          {pending?.error && !waiting && <p className="notice warn">{pending.error}</p>}
+
+          {candidates.length > 0 && (
+            <>
+              <ul className={css.pickList} aria-label="주제 후보">
+                {candidates.map((c, index) => (
+                  <li key={`${index}-${c.title}`}>
+                    <button type="button" className={css.pickRow} aria-pressed={picked === index} disabled={busy} onClick={() => pick(index, c)}>
+                      <span className={css.pickTitle}>
+                        {c.title} {picked === index && <span className="badge approved">✓ 고름</span>}
+                      </span>
+                      <span className={css.pickMeta}>
+                        {[angleLabel(c.angle), c.summary].filter(Boolean).join(" · ")}
+                      </span>
+                      {c.facts && c.facts.length > 0 && <span className={css.pickMeta}>확인할 사실: {c.facts.join(" · ")}</span>}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+              {picked !== null && (
+                <div style={{ marginTop: 12 }}>
+                  <label htmlFor="sf-picked-title">제목 다듬기</label>
+                  <input
+                    id="sf-picked-title"
+                    value={pickedTitle}
+                    maxLength={SHORTFORM_LIMITS.titleMax}
+                    onChange={(e) => setPickedTitle(e.target.value)}
+                  />
+                  <div className="actions" style={{ marginTop: 12 }}>
+                    <Button kind="primary" disabled={busy || !pickedTitle.trim()} onClick={startPicked}>
+                      이 주제로 시작
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+        </details>
+      )}
     </main>
   );
 }

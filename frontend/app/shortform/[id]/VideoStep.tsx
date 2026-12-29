@@ -71,9 +71,9 @@ export function VideoStep(props: StepProps) {
           <h2 id="check-heading">확인 목록</h2>
           <ul className={css.checklist}>
             <li>
-              사실: 초록 {counts.green} · 노랑 {counts.yellow}(직접 확인 {confirmed}) · 빨강 {counts.red}
+              {sf.script_mood === "absurd" ? "지어낸 이야기라 설명란에 한 줄로 알려요." : <>사실: 초록 {counts.green} · 노랑 {counts.yellow}(직접 확인 {confirmed}) · 빨강 {counts.red}</>}
             </li>
-            <li>그림·영상 조각이 사실과 어긋나지 않는지 장면마다 봐 주세요.</li>
+            <li>그림·영상 조각이 {sf.script_mood === "absurd" ? "읽는 말과" : "사실과"} 어긋나지 않는지 장면마다 봐 주세요.</li>
             <li>화면 속에 깨진 글자·이상한 간판·로고가 없는지 봐 주세요.</li>
             <li>
               AI 표시: Flow 영상 조각처럼 AI로 만든 장면이 있으면 설명란에 AI 표시가 들어가요. 유튜브는 &apos;변경되거나 합성된 콘텐츠&apos;를 켜요.

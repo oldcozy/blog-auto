@@ -23,7 +23,7 @@ from app.ai import shortform as writer
 from app.ai import story as stories
 from app.clips.scenes import plain_text
 from app.config import get_settings
-from app.shortform import depends, jobs, kept, look, states, undo
+from app.shortform import depends, jobs, kept, look, mood, states, undo
 from app.timeutil import now as _now
 
 REWRITE_KEY = "rewrite"  # options: {"hook", "from"(돌아갈 상태), "error", "change"(depends.CHANGES), "research"(새로 조사한 것), "draft": {"scenes", "story", "look"}}
@@ -164,6 +164,29 @@ def start(sf: models.Shortform, hook: str = "") -> None:
     sf.error = ""
 
 
+def start_absurd(sf: models.Shortform, change: str = "script") -> None:
+    """병맛 대본으로 다시 쓰기(#180): 조사 없이 바로 대본 대기로. 지금 대본이 담백하게든 병맛이든, 완성한 편에서도 된다. change="topic"은
+    승인 ①을 막 받아 이미 대본 대기인 편(start_research와 같다). 할 수 없으면 StateError."""
+    topic = change == "topic"
+    reason = ""
+    if not topic and marker(sf):
+        reason = "이미 대본을 다시 쓰고 있어요"
+    elif not topic and sf.status not in RESEARCH_STAGES:
+        reason = f"지금 상태({states.label(sf.status)})에서는 대본을 다시 쓸 수 없어요. 끝난 뒤 눌러 주세요"
+    elif not sf.scenes:
+        reason = "대본이 없어요"
+    reason = reason or full(sf)
+    if reason:
+        raise states.StateError(reason)
+    found = {"hook": "", "from": models.SF_TOPIC_WAIT if topic else sf.status, "error": "" if topic else sf.error or "", "change": change}
+    if not topic:
+        undo.keep(sf)
+        states.move(sf, models.SF_SCRIPT_QUEUED)
+    mood.put(sf, mood.ABSURD)
+    _set(sf, REWRITE_KEY, found)
+    sf.error = ""
+
+
 def set_wish(sf: models.Shortform, wish: str | None) -> None:
     """"꼭 넣을 이야기"(#159)를 남긴다. None이면 적어 둔 그대로, 빈 글이면 지운다. 다시 쓰기가 실패해도 남아 또 적지 않아도 된다."""
     if wish is not None:
@@ -190,6 +213,7 @@ def start_research(sf: models.Shortform, change: str = "research") -> None:
     if not topic:
         undo.keep(sf)  # start와 같은 까닭(영상 확인·완성에서 떠날 때만 남는다)
         states.move(sf, models.SF_RESEARCH_QUEUED)
+        mood.put(sf, mood.PLAIN)  # 조사하는 길은 언제나 담백하게다(병맛에서 바꿔 올 때도, #180)
     _set(sf, REWRITE_KEY, found)
     sf.error = ""
 
@@ -206,6 +230,7 @@ def stop(session, sf: models.Shortform, error: str | None = None) -> None:
         states.move(sf, models.SF_TOPIC_WAIT)
     else:
         states.restore(sf, str(found.get("from") or ""))
+        mood.put(sf, mood.written(sf))  # 분위기를 바꿔 쓰다 그만뒀으면 남은 대본의 분위기로
     _set(sf, REWRITE_KEY, None)
     sf.error = str(found.get("error") or "") if error is None else error
     stale, fresh = narration.on_resumed(session, sf)
@@ -448,6 +473,7 @@ def _swap(sf: models.Shortform, scenes: list[dict], research: dict, back: dict, 
     elif jobs.script_key(sf.scenes) != jobs.script_key(scenes):  # 읽는 말이 같으면 지금 목소리를 그대로(#136)
         clear_voice(sf)
     sf.scenes, sf.research = scenes, research
+    mood.put(sf, mood.written(sf))  # 되돌린 대본의 분위기도 함께 돌아온다(#180)
     if back.get("scenes"):
         put_topic(sf, back)
         doll.put_sheet(sf, back.get("doll") or {})

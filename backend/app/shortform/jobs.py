@@ -27,6 +27,7 @@ from sqlalchemy import and_, event, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from app import models
+from app.ai import absurd
 from app.ai import shortform as writer
 from app.ai import shortform_picture as picture
 from app.ai import story as stories
@@ -35,7 +36,7 @@ from app.clips import scenes as clip_scenes
 from app.clips.style_explain import SLOW
 from app.config import get_settings
 from app.db import SessionLocal
-from app.shortform import after, budget, cards, factcheck, kept, limits, look, pace, providers, sources, states, thumbs, voice
+from app.shortform import after, budget, cards, factcheck, kept, limits, look, mood, pace, providers, sources, states, thumbs, voice
 from app.timeutil import now as _now
 
 logger = logging.getLogger("worker")
@@ -639,9 +640,11 @@ class TopicStep(Step):
     def prepare(self, session, sf):
         avoid = [str(c.get("title", "")) for c in (sf.candidates or []) if isinstance(c, dict)]
         # AI 후보는 관심 분야 목록 안에서(options["interests"], 없으면 처음 목록. 12-21 사용자 결정)
-        return {"seed": sf.seed, "avoid": avoid, "interests": writer.interests_of(sf.options)}
+        return {"seed": sf.seed, "avoid": avoid, "interests": writer.interests_of(sf.options), "mood": mood.wanted(sf)}
 
     def call(self, data):
+        if data["mood"] == mood.ABSURD:  # 병맛(#180)은 관심 분야가 아니라 지어낼 이야기의 소재
+            return absurd.suggest_ideas(data["seed"], data["avoid"], limits.CANDIDATES)
         return writer.suggest_topics(data["seed"], data["avoid"], limits.CANDIDATES, data["interests"])
 
     def save(self, session, sf, data, result):
@@ -672,13 +675,13 @@ class ResearchStep(Step):
             super().fail(session, sf, data, failure, message)
 
 
-def tidy_scenes(raw: list) -> list[dict]:
+def tidy_scenes(raw: list, scenes_max: int = limits.SCENES_MAX) -> list[dict]:
     """대본 단계 답을 장면 꼴로(번호 다시 매김, 그림 종류 확인, 상한). 넘침 나누기·합치기·다시 묻기는
     writer.write_script(fit_scenes, 클립 #61 방식)가 먼저 해서 여기서 넘치는 일은 없어야 한다."""
     if not raw:
         raise AIError("대본에 장면이 없어요.")
-    if len(raw) > limits.SCENES_MAX:
-        raise AIError(f"장면이 {len(raw)}개로 너무 많아요(최대 {limits.SCENES_MAX}개).")
+    if len(raw) > scenes_max:
+        raise AIError(f"장면이 {len(raw)}개로 너무 많아요(최대 {scenes_max}개).")
     scenes = []
     for n, scene in enumerate(raw, start=1):
         visual = dict(scene.get("visual") or {})
@@ -699,17 +702,25 @@ def _keep_old_script(session, sf, message: str) -> bool:
 
 
 class ScriptStep(Step):
+    """대본 한 걸음. 담백하게는 찾아 둔 사실로 써서 사실 확인으로, 병맛(#180)은 이야기를 지어 바로 대본 확인으로."""
+
     name, what = "script", "대본을 쓰지"
 
     def prepare(self, session, sf):
         from app.shortform import rewrite
 
+        if mood.wanted(sf) == mood.ABSURD:
+            return {"mood": mood.ABSURD, "topic": sf.topic, "title": sf.title, "options": rewrite.writer_options(sf),
+                    "image_on": not providers.image_off_reason(), "before": (sf.options or {}).get(mood.CONTINUE_KEY)}
         # 대본 모델에는 사실 목록만 준다(웹 근거 구절·주소는 writer.fact_lines가 빼고 넘긴다)
         return {"topic": sf.topic, "title": sf.title, "angle": sf.angle, "research": rewrite.research_of(sf),
                 "options": rewrite.writer_options(sf), "image_on": not providers.image_off_reason(), "owner": sf.owner_id,
                 "target_seconds": min(sf.target_seconds or limits.TARGET_SECONDS, limits.TARGET_SECONDS)}
 
     def call(self, data):
+        if data.get("mood") == mood.ABSURD:
+            raw, story = absurd.write_story(data["topic"], data["title"], data["options"], data["image_on"], data["before"])
+            return {"scenes": tidy_scenes(raw, mood.SCENES[1]), "look": mood.recommend_look(), "story": story}
         raw, story = writer.write_story(data["topic"], data["title"], data["research"], limits.SCENES_TARGET, limits.SCENES_MAX,
                                         options=data["options"], image_on=data["image_on"], angle=data["angle"],
                                         target_seconds=min(data["target_seconds"], int(limits.TOTAL_MAX)), owner=data["owner"])
@@ -718,6 +729,16 @@ class ScriptStep(Step):
     def save(self, session, sf, data, result):
         from app.shortform import rewrite
 
+        if data.get("mood") == mood.ABSURD:
+            research = {mood.KEY: mood.ABSURD, "story": result["story"]}  # 사실·출처가 없다
+            if rewrite.marker(sf):
+                rewrite.keep_draft(sf, **result)
+                rewrite.finish(session, sf, result["scenes"], research)
+                return
+            sf.scenes, sf.research = result["scenes"], research
+            look.suggest(sf, result["look"])
+            self.done(sf, models.SF_SCRIPT_REVIEW)
+            return
         if rewrite.marker(sf):
             rewrite.keep_draft(sf, **result)  # 사실 확인까지 끝나야 예전 대본과 바꾼다(CheckStep)
         else:

@@ -155,6 +155,7 @@ export default function ShortformListPage() {
                   <div className="excerpt">{excerpt(sf)}</div>
                   <div className="meta">
                     <span className={`badge ${statusBadge(sf)}`}>{sf.status_label}</span>
+                    {sf.mood === "absurd" && <span>병맛</span>}
                     {sf.can_edit && sf.next_action && <span className="badge draft">다음: {sf.next_action}</span>}
                     {!sf.can_edit && sf.owner && <span className="owner-tag">{sf.owner.display_name}</span>}
                     {sf.has_video && <span>영상 {secondsLabel(sf.video_seconds)}</span>}

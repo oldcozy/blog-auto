@@ -11,10 +11,11 @@ confirm(노랑 [직접 확인함]), remove_claim(빨강 사실 빼기). 모두 s
 from urllib.parse import urlsplit
 
 from app import models
+from app.ai import absurd
 from app.ai import shortform as writer
 from app.ai import story as stories
 from app.clips.scenes import text_len, tidy_breaks
-from app.shortform import budget, depends, factcheck, jobs, providers, refit, states
+from app.shortform import budget, depends, factcheck, jobs, mood, providers, refit, states
 
 GREEN, YELLOW, RED = "green", "yellow", "red"
 
@@ -52,6 +53,8 @@ def script_blockers(sf: models.Shortform) -> list[str]:
         reasons.append(f"대본에 근거 없는 곳(사실 목록에 없는 숫자·이름, 뺀 사실에 기댄 문장)이 {issue_red}곳 있어요. 문장을 고쳐 주세요")
     if issue_yellow:
         reasons.append(f"대본에서 확인할 곳 {issue_yellow}개를 직접 확인해 주세요")
+    if mood.written(sf) == mood.ABSURD:  # 사실 대신: 실제 이름과 본보기를 그대로 쓴 곳(#180)
+        reasons += [item["text"] for item in absurd.hard(sf.scenes or [], sf.topic, sf.title, mood.previous_episode(sf))]
     if jobs.wanted_gen_images(sf):
         off = providers.image_off_reason()
         if off:
@@ -75,7 +78,10 @@ def estimate_krw(sf: models.Shortform) -> int:
 # ---------- 대본 문장 고치기·직접 확인(API는 화면 이슈 #6) ----------
 
 def recheck(sf: models.Shortform) -> None:
-    """사람이 문장을 고친 뒤: AI 호출 없이 코드 대조·색만 다시(다른 모델 판정·출처 열기 결과는 지난 검증 것 그대로)."""
+    """사람이 문장을 고친 뒤: AI 호출 없이 코드 대조·색만 다시(다른 모델 판정·출처 열기 결과는 지난 검증 것 그대로).
+    지어낸 이야기(병맛, #180)에는 대조할 사실이 없다."""
+    if mood.written(sf) == mood.ABSURD:
+        return
     sf.research, sf.scenes = factcheck.apply(sf.research or {}, sf.scenes or [], None, sf.topic, sf.title,
                                              fixed=writer.fixed_phrases(sf.options))
 
@@ -110,9 +116,20 @@ def edit_scene_text(sf: models.Shortform, n: int, text: str) -> None:
     sf.final_approved_at = None
     before, sf.scenes = sf.scenes or [], scenes
     recheck(sf)
-    if stories.of(sf.research):
+    refresh_story(sf, before)
+
+
+def refresh_story(sf: models.Shortform, before: list[dict]) -> None:
+    """장면 글이 before에서 바뀐 뒤: 읽어 보고 고칠 곳을 다시 셈한다(AI 없음)."""
+    story, scenes = stories.of(sf.research), sf.scenes or []
+    if not story:
+        return
+    if mood.written(sf) == mood.ABSURD:
+        story = absurd.refresh(story, before, scenes, sf.topic, sf.title, mood.previous_episode(sf))
+    else:
         facts = {str(c.get("id")): str(c.get("text") or "") for c in sf.research.get("claims") or []}
-        sf.research = {**sf.research, "story": stories.refresh_warnings(stories.of(sf.research), before, scenes, facts)}
+        story = stories.refresh_warnings(story, before, scenes, facts)
+    sf.research = {**sf.research, "story": story}
 
 
 def choose_title(sf: models.Shortform, accept: bool) -> None:

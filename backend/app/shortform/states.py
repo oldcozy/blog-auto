@@ -14,6 +14,7 @@
 from datetime import datetime
 
 from app import models
+from app.shortform import mood
 from app.timeutil import now as _now
 
 S = models
@@ -53,13 +54,14 @@ FAIL_BACK = {
 
 # 앞으로 가는 길(되돌리기·그만두기는 아래 규칙으로 따로)
 FORWARD: dict[str, tuple[str, ...]] = {
-    S.SF_TOPIC_QUEUED: (S.SF_TOPIC_WORKING, S.SF_RESEARCH_QUEUED),  # 후보를 기다리다 직접 쓴 주제로 시작(승인 ①)
-    S.SF_TOPIC_WORKING: (S.SF_TOPIC_WAIT, S.SF_TOPIC_QUEUED, S.SF_RESEARCH_QUEUED),
-    S.SF_TOPIC_WAIT: (S.SF_TOPIC_QUEUED, S.SF_RESEARCH_QUEUED),  # 후보 다시 받기 / 승인 ①
+    # 승인 ① 뒤: 담백하게는 조사로, 병맛(#180)은 조사 없이 바로 대본으로
+    S.SF_TOPIC_QUEUED: (S.SF_TOPIC_WORKING, S.SF_RESEARCH_QUEUED, S.SF_SCRIPT_QUEUED),  # 후보를 기다리다 직접 쓴 주제로 시작(승인 ①)
+    S.SF_TOPIC_WORKING: (S.SF_TOPIC_WAIT, S.SF_TOPIC_QUEUED, S.SF_RESEARCH_QUEUED, S.SF_SCRIPT_QUEUED),
+    S.SF_TOPIC_WAIT: (S.SF_TOPIC_QUEUED, S.SF_RESEARCH_QUEUED, S.SF_SCRIPT_QUEUED),  # 후보 다시 받기 / 승인 ①
     S.SF_RESEARCH_QUEUED: (S.SF_RESEARCHING,),
     S.SF_RESEARCHING: (S.SF_SCRIPT_QUEUED, S.SF_RESEARCH_QUEUED),
     S.SF_SCRIPT_QUEUED: (S.SF_SCRIPTING,),
-    S.SF_SCRIPTING: (S.SF_CHECK_QUEUED, S.SF_SCRIPT_QUEUED),
+    S.SF_SCRIPTING: (S.SF_CHECK_QUEUED, S.SF_SCRIPT_QUEUED, S.SF_SCRIPT_REVIEW),  # 병맛은 사실 확인 없이 대본 확인으로(#180)
     S.SF_CHECK_QUEUED: (S.SF_CHECKING,),
     S.SF_CHECKING: (S.SF_SCRIPT_REVIEW, S.SF_CHECK_QUEUED),
     S.SF_SCRIPT_REVIEW: (S.SF_ASSETS_QUEUED, S.SF_RESEARCH_QUEUED, S.SF_SCRIPT_QUEUED),  # 승인 ② / 다시 조사 / 대본만 다시 쓰기(#142)
@@ -73,7 +75,8 @@ FORWARD: dict[str, tuple[str, ...]] = {
     S.SF_RENDERING: (S.SF_FINAL_REVIEW, S.SF_RENDER_QUEUED),
     # 승인 ③ / [움직임 다시]·[움직임 빼기](목소리는 그대로, 이슈 #128) / 대본만 다시 쓰기 / 다시 조사하고 대본 쓰기
     S.SF_FINAL_REVIEW: (S.SF_APPROVED, S.SF_RENDER_QUEUED, S.SF_SCRIPT_QUEUED, S.SF_RESEARCH_QUEUED),
-    S.SF_APPROVED: (S.SF_RESEARCH_QUEUED,),  # 완성한 편을 다시 여는 길은 다시 조사하고 대본 쓰기 하나(#159, 새 대본이 될 때까지 승인도 그대로)
+    # 완성한 편을 다시 여는 길은 다시 조사하고 대본 쓰기 하나(#159, 새 대본이 될 때까지 승인도 그대로). 병맛은 조사가 없어 바로 대본(#180)
+    S.SF_APPROVED: (S.SF_RESEARCH_QUEUED, S.SF_SCRIPT_QUEUED),
     S.SF_CANCELLED: (),
 }
 _ORDER = {status: index for index, status in enumerate(S.SF_STATUSES) if status != S.SF_CANCELLED}
@@ -196,7 +199,7 @@ def move(sf: models.Shortform, new: str) -> None:
 def approve(sf: models.Shortform, which: str, when: datetime | None = None) -> None:
     """승인 ①(topic) ②(script) ③(final): 시각을 남기고 다음 상태로. 상태가 맞지 않으면 StateError(시각도 남기지 않는다)."""
     at, need, nxt = {
-        "topic": ("topic_approved_at", TOPIC_STAGE, S.SF_RESEARCH_QUEUED),
+        "topic": ("topic_approved_at", TOPIC_STAGE, S.SF_SCRIPT_QUEUED if mood.wanted(sf) == mood.ABSURD else S.SF_RESEARCH_QUEUED),
         "script": ("script_approved_at", (S.SF_SCRIPT_REVIEW,), S.SF_ASSETS_QUEUED),
         "final": ("final_approved_at", (S.SF_FINAL_REVIEW,), S.SF_APPROVED),
     }[which]

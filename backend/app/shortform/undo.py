@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session, object_session
 
 from app import models
 from app.config import get_settings
-from app.shortform import accent, jobs, kept, states
+from app.shortform import accent, jobs, kept, mood, states
 
 APPROVALS = ("topic_approved_at", "script_approved_at")
 # 영상과 함께 되살리는 설정(없던 것은 지운다). 목소리는 따로(rewrite.aside)
@@ -163,6 +163,7 @@ def _restore(session: Session, sf: models.Shortform, found: dict) -> list[str]:
             asset.status = models.SF_ASSET_REJECTED
             stale += rewrite.drop_rejected(sf, [asset])
     sf.scenes, sf.research = found["scenes"], found["research"]
+    mood.put(sf, mood.written(sf))
     rewrite.put_topic(sf, found)
     doll.put_sheet(sf, found.get("doll") or {})
     kept.put(sf, rewrite.ID_KEY, found.get("id"))

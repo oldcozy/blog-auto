@@ -58,6 +58,9 @@ export const ANGLE_LABELS: Record<Exclude<ShortformAngle, "">, string> = {
   how: "방법",
 };
 
+/** 이야기 분위기(#180, 서버 shortform/mood.py): 담백하게 = 찾아 확인한 사실, 병맛 = 지어낸 이야기(조사·사실 확인 없음) */
+export type ShortformMood = "plain" | "absurd";
+
 export const CLAIM_KIND_LABELS: Record<string, string> = {
   number: "숫자",
   year: "연도",
@@ -136,6 +139,14 @@ export type ShortformStory = {
   turns?: { stuck: string; solved: string; then: string }[];
   /** 쓴 뒤 따로 한 검토: 남은 지적(warnings에도 들어 있다), 검토했는지, 그래서 다시 썼는지 */
   review?: { items: { kind: string; scenes: number[]; text: string }[]; checked: boolean; rewritten: boolean };
+  /** 병맛(#180): 짧은 줄거리 셋과 고른 것(1부터), 나오는 이들, 따져 본 결과(이어짐·커짐·끝) */
+  plots?: { line: string; weak?: string }[];
+  picked?: number;
+  picked_why?: string;
+  characters?: { name: string; look?: string }[];
+  verdict?: { key: string; label: string; ok: boolean; text: string; scenes: number[] }[];
+  /** 따져 본 뒤 사람이 문장을 고쳤다 */
+  edited?: boolean;
   /** 두 번 물어도 이야기 규칙을 어긴 곳과 검토에서 남은 지적(승인을 막지 않는다) */
   warnings?: string[];
 };
@@ -154,6 +165,9 @@ export type ShortformScene = {
   seconds?: number;
   claim_ids?: string[];
   names?: string[];
+  /** 병맛(#180): 대사를 말하는 이, 화면 구석에 넣을 작은 장난 */
+  speaker?: string;
+  gag?: string;
   /** 이야기 자리: 시작·의문·고비·답·지금·맺음(#159). 그 전 대본은 비밀·원리·정리·쓸모도 있고, #142 전은 없음 */
   part?: string;
   /** 강조 글자(==낱말==) 색 이름(accents의 name). 예전 편도 서버가 채워 보낸다(이슈 #120) */
@@ -451,6 +465,13 @@ export type Shortform = {
   sound?: ShortformSound | null;
   voice_pace?: ShortformVoicePace | null;
   final_review?: ShortformFinalReview | null;
+  /** 고른 이야기 분위기(#180). 지금 대본의 것은 script_mood: 바꿔 쓰는 동안에는 둘이 다르다 */
+  mood: ShortformMood;
+  script_mood: ShortformMood;
+  /** [이어서 만들기]로 만든 편이면 앞 편 */
+  continues?: { id: number; title: string } | null;
+  /** 병맛 대본을 승인한 뒤라 [이어서 만들기]를 할 수 있다 */
+  can_continue?: boolean;
   /** [대본만 다시 쓰기] 중(#142). scenes·research는 아직 예전 대본이다 */
   rewriting?: boolean;
   /** 되돌릴 수 있는 이전 대본(첫 장면 글·장면 수·바뀐 때). 없으면 null */
@@ -500,6 +521,8 @@ export type ShortformCreate = {
   suggest?: boolean;
   /** AI 후보를 낼 관심 분야(suggest일 때만 쓴다) */
   interests?: string[];
+  /** 이야기 분위기(안 보내면 담백하게) */
+  mood?: ShortformMood;
 };
 
 export const SHORTFORM_UPLOAD = {
@@ -523,10 +546,11 @@ export const shortformApi = {
   get: (id: number) => request<Shortform>(`/shortforms/${id}`),
   create: (data: ShortformCreate) => request<Shortform>("/shortforms", json("POST", data)),
   remove: (id: number) => request<void>(`/shortforms/${id}`, json("DELETE")),
-  /** AI 주제 후보 다시 받기(주제 고르기 단계) */
-  topics: (sf: Shortform) => request<Shortform>(`/shortforms/${sf.id}/topics`, json("POST", base(sf))),
+  /** AI 주제 후보 다시 받기(주제 고르기 단계). 분위기나 방향(seed)을 바꿔 받을 수도 있다 */
+  topics: (sf: Shortform, change: { mood?: ShortformMood; seed?: string } = {}) =>
+    request<Shortform>(`/shortforms/${sf.id}/topics`, json("POST", { ...base(sf), ...change })),
   /** 승인 ①: 후보 번호(1부터) 또는 직접 쓴 주제 */
-  approveTopic: (sf: Shortform, choice: { candidate: number } | { topic: string; title: string; angle?: ShortformAngle }) =>
+  approveTopic: (sf: Shortform, choice: ({ candidate: number } | { topic: string; title: string; angle?: ShortformAngle }) & { mood?: ShortformMood }) =>
     request<Shortform>(`/shortforms/${sf.id}/approve-topic`, json("POST", { ...base(sf), ...choice })),
   /** [다시 조사하고 대본 쓰기](조사부터, 0원). 대본 확인부터 완성한 편까지. wish는 꼭 넣을 이야기(빈 글이면 지운다) */
   research: (sf: Shortform, wish: string) => request<Shortform>(`/shortforms/${sf.id}/research`, json("POST", { ...base(sf), wish })),
@@ -534,8 +558,10 @@ export const shortformApi = {
   /** 좁힌 제목 제안을 받아들이거나(accept) 지금 제목으로 둔다. 대본 확인에서만 */
   chooseTitle: (sf: Shortform, accept: boolean) =>
     request<Shortform>(`/shortforms/${sf.id}/new-title`, json("POST", { ...base(sf), accept })),
-  rewrite: (sf: Shortform, hook: string, wish: string) =>
-    request<Shortform>(`/shortforms/${sf.id}/rewrite`, json("POST", { ...base(sf), hook, wish })),
+  rewrite: (sf: Shortform, hook: string, wish: string, mood?: ShortformMood) =>
+    request<Shortform>(`/shortforms/${sf.id}/rewrite`, json("POST", { ...base(sf), hook, wish, mood })),
+  /** [이어서 만들기](#180): 앞 편의 등장인물과 마지막 상황을 이어받은 새 편. seed는 이번에 벌어질 일(비워도 됨) */
+  continueStory: (id: number, seed: string) => request<Shortform>(`/shortforms/${id}/continue`, json("POST", { seed })),
   /** [다시 쓰기 그만두기]: 시작하기 전으로 그대로 돌아간다 */
   stopRewrite: (sf: Shortform) => request<Shortform>(`/shortforms/${sf.id}/rewrite/stop`, json("POST")),
   /** [이전 대본으로 되돌리기]: 지금 대본과 맞바꾼다(함께 치워 둔 그림·목소리도) */
