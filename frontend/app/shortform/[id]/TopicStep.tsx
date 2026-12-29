@@ -4,9 +4,7 @@ import { useState } from "react";
 
 import { Button } from "@/components/ui/Button";
 import { ANGLE_LABELS, SHORTFORM_LIMITS, isConflict, shortformApi, type Shortform, type ShortformAngle, type ShortformMood } from "@/lib/api";
-
 import { DraftNotice, useDraft } from "@/lib/draft";
-
 import { ChangeLines } from "./StepBack";
 import { MoodPicker, moodLabel } from "../MoodPicker";
 import css from "../shortform.module.css";
@@ -38,6 +36,12 @@ export function TopicStep({ sf, canEdit, busy, run }: StepProps) {
   const [asking, setAsking] = useState<{ title: string; go: () => Promise<boolean> } | null>(null);
   const hasScript = sf.scenes.length > 0;
   const begin = (title: string, go: () => Promise<boolean>) => (hasScript ? setAsking({ title, go }) : void go());
+  // 무엇으로 시작했든 직접 적던 주제는 끝난 글이다
+  const startWith = async (start: () => Promise<boolean>) => {
+    const done = await start();
+    if (done) draft.clear();
+    return done;
+  };
   const detach = cut && mood === "absurd";
   const candidates = sf.mood === mood ? sf.candidates : []; // 다른 분위기로 받은 후보는 보이지 않는다
   const now = sf.script_topic ?? { topic: sf.topic, title: sf.title, angle: sf.angle as ShortformAngle };
@@ -90,7 +94,7 @@ export function TopicStep({ sf, canEdit, busy, run }: StepProps) {
           <p style={{ margin: "0 0 4px", fontWeight: 800, overflowWrap: "anywhere" }}>{now.title || now.topic}</p>
           <p className="card-sub">주제와 분위기({moodLabel(sf.script_mood)})를 바꾸지 않으면 다시 만들지 않아요.</p>
           <div className="actions">
-            <Button kind="primary" disabled={busy} onClick={() => run(() => shortformApi.approveTopic(sf, { topic: now.topic, title: now.title, angle: now.angle, mood: sf.script_mood }))}>
+            <Button kind="primary" disabled={busy} onClick={() => startWith(() => run(() => shortformApi.approveTopic(sf, { topic: now.topic, title: now.title, angle: now.angle, mood: sf.script_mood })))}>
               지금 대본 그대로 쓰기
             </Button>
           </div>
@@ -116,13 +120,13 @@ export function TopicStep({ sf, canEdit, busy, run }: StepProps) {
             kind={hasScript ? "secondary" : "primary"}
             disabled={busy || !topic.trim()}
             onClick={() =>
-              begin(topic.trim(), async () => {
-                const done = await run(() =>
-                  onFresh(sf, (s) => shortformApi.approveTopic(s, { topic: topic.trim(), title: topic.trim().slice(0, SHORTFORM_LIMITS.titleMax), mood, detach })),
-                );
-                if (done) draft.clear();
-                return done;
-              })
+              begin(topic.trim(), () =>
+                startWith(() =>
+                  run(() =>
+                    onFresh(sf, (s) => shortformApi.approveTopic(s, { topic: topic.trim(), title: topic.trim().slice(0, SHORTFORM_LIMITS.titleMax), mood, detach })),
+                  ),
+                ),
+              )
             }
           >
             시작
@@ -156,7 +160,7 @@ export function TopicStep({ sf, canEdit, busy, run }: StepProps) {
               <Button disabled={busy} onClick={() => run(() => shortformApi.topics(sf, { mood }))}>
                 {candidates.length ? "다른 후보 받기" : "후보 5개 받기"}
               </Button>
-              <Button disabled={busy || picked === null} onClick={() => begin(candidates[picked!].title, () => run(() => shortformApi.approveTopic(sf, { candidate: picked! + 1, mood, detach })))}>
+              <Button disabled={busy || picked === null} onClick={() => begin(candidates[picked!].title, () => startWith(() => run(() => shortformApi.approveTopic(sf, { candidate: picked! + 1, mood, detach }))))}>
                 이 후보로 시작
               </Button>
             </div>

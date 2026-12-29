@@ -16,7 +16,7 @@ import {
 } from "@/lib/api";
 
 import { SHORTFORM_MUSE_VOICES } from "@/lib/api/muse";
-import { DraftKept, DraftNotice, useDraft, usePanelFocus } from "@/lib/draft";
+import { DraftKept, DraftNotice, StrayDrafts, focusOpener, useDraft, usePanelFocus } from "@/lib/draft";
 
 import css from "../shortform.module.css";
 import { COLOR_LABEL, VERDICT_LABEL, colorBadge, colorCounts, plainText, secondsLabel, shotLabel, visibleLength } from "../shortformText";
@@ -71,7 +71,8 @@ function SourceLine({ source, quote, found }: { source: ShortformSource | undefi
 
 const URL_MAX = 1000;
 
-function ConfirmBox({ field, checked, url, disabled, onChange }: { field: string; checked: boolean; url: string; disabled: boolean; onChange: (checked: boolean, url: string) => void }) {
+/** field는 번호(c3·p1)가 아니라 사실·문장의 글로: 번호는 다시 조사·확인하면 새로 매겨져 주소가 다른 사실에 붙는다. */
+function ConfirmBox({ field, checked, url, disabled, onChange }: { field: string; checked: boolean; url: string; disabled: boolean; onChange: (checked: boolean, url: string) => Promise<boolean> }) {
   const draft = useDraft(field, url, URL_MAX);
   return (
     <div style={{ marginTop: 8 }}>
@@ -87,7 +88,15 @@ function ConfirmBox({ field, checked, url, disabled, onChange }: { field: string
       )}
       {!checked && <DraftNotice draft={draft} />}
       <label className={css.check} style={{ marginTop: 6 }}>
-        <input type="checkbox" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked, e.target.checked ? draft.text.trim() : "")} />
+        <input
+          type="checkbox"
+          checked={checked}
+          disabled={disabled}
+          onChange={async (e) => {
+            const on = e.target.checked;
+            if (await onChange(on, on ? draft.text.trim() : "")) draft.clear();
+          }}
+        />
         직접 확인함{checked && url ? <span className="muted small"> · {url}</span> : null}
       </label>
     </div>
@@ -100,7 +109,7 @@ function FactCard({ sf, claim, sources, editable, busy, onConfirm, onRemove }: {
   sources: Map<string, ShortformSource>;
   editable: boolean;
   busy: boolean;
-  onConfirm: (id: string, checked: boolean, url: string) => void;
+  onConfirm: (id: string, checked: boolean, url: string) => Promise<boolean>;
   onRemove: (id: string) => void;
 }) {
   const color = claim.color || "";
@@ -138,7 +147,7 @@ function FactCard({ sf, claim, sources, editable, busy, onConfirm, onRemove }: {
       {claim.reasons && claim.reasons.length > 0 && color !== "green" && <p className="small muted">이유: {claim.reasons.join(" · ")}</p>}
       {color === "yellow" && (editable || claim.confirmed) && (
         <ConfirmBox
-          field={`${sf.id}:url:${claim.id}`}
+          field={`${sf.id}:url:${claim.text}`}
           checked={Boolean(claim.confirmed)}
           url={claim.confirmed_url ?? ""}
           disabled={!editable || busy}
@@ -166,7 +175,7 @@ function IssueCard({ sf, issue, editable, busy, onConfirm }: {
   issue: ShortformScriptIssue;
   editable: boolean;
   busy: boolean;
-  onConfirm: (id: string, checked: boolean, url: string) => void;
+  onConfirm: (id: string, checked: boolean, url: string) => Promise<boolean>;
 }) {
   const color = issue.color || "";
   return (
@@ -177,7 +186,7 @@ function IssueCard({ sf, issue, editable, busy, onConfirm }: {
       </div>
       <p>{issue.message || issue.text}</p>
       {color === "yellow" && (editable || issue.confirmed) && (
-        <ConfirmBox field={`${sf.id}:url:${issue.id}`} checked={Boolean(issue.confirmed)} url="" disabled={!editable || busy} onChange={(checked, url) => onConfirm(issue.id, checked, url)} />
+        <ConfirmBox field={`${sf.id}:url:${[issue.scene_text, issue.kind, issue.text].join("|")}`} checked={Boolean(issue.confirmed)} url="" disabled={!editable || busy} onChange={(checked, url) => onConfirm(issue.id, checked, url)} />
       )}
     </div>
   );
@@ -354,7 +363,7 @@ export function ScriptStep({ sf, canEdit, busy, run, onError }: StepProps) {
   // 저장하면 문장이 바뀌어 그 장면 칸이 새로 그려진다(key=문장): 닫힌 뒤 초점은 여기서 [문장 고치기]로 돌려준다(#198)
   const edited = useRef(editingScene);
   useEffect(() => {
-    if (edited.current !== null && editingScene === null) document.getElementById(`scene-${edited.current}-open`)?.focus();
+    if (edited.current !== null && editingScene === null) focusOpener(`scene-${edited.current}-open`);
     edited.current = editingScene;
   }, [editingScene]);
   const reuse = sf.narration?.reuse ?? "";
@@ -471,6 +480,9 @@ export function ScriptStep({ sf, canEdit, busy, run, onError }: StepProps) {
               />
             </div>
           </div>
+        )}
+        {editableText && (
+          <StrayDrafts prefix={`${sf.id}:scene:`} texts={sf.scenes.map((s) => s.text)} why="문장이 바뀌거나 빠진 장면에 적던 글이에요. 대본에 넣지 않았어요." />
         )}
         <ol className={css.sceneList}>
           {sf.scenes.map((scene) => {

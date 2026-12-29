@@ -18,7 +18,7 @@ const REMAKE_ALL = "인형 장면 전체 다시 짜기";
 /** [이 장면 다시 짜기](#179): 바람을 한 줄 적어 그 장면만 다시 짠다. 비워도 된다. 영상 확인에서는 그 장면만 다시 그려 영상을 새로 만든다. */
 export function RemakeScene({ sf, n, busy, run }: { sf: Shortform; n: number } & Pick<StepProps, "busy" | "run">) {
   const [open, setOpen] = useState(false);
-  const wish = useDraft(`${sf.id}:remake:${n}`, "", WISH_MAX);
+  const wish = useDraft(`${sf.id}:remake:${sf.scenes.find((scene) => scene.n === n)?.text ?? n}`, "", WISH_MAX);
   const id = useId();
   const panel = usePanelFocus<HTMLDivElement>(open, `${id}-open`);
   if (!open) {

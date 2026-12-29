@@ -56,9 +56,10 @@ function NewShortform() {
   const [usage, setUsage] = useState<ShortformUsage | null>(null);
   const [pending, setPending] = useState<Shortform | null>(null);
   const [picked, setPicked] = useState<number | null>(null);
+  const candidateTitle = picked === null ? "" : (pending?.candidates[picked]?.title ?? "").slice(0, SHORTFORM_LIMITS.titleMax);
   const pickedTitle = useDraft(
-    `${pendingId ?? 0}:candidate:${picked ?? ""}`,
-    picked === null ? "" : (pending?.candidates[picked]?.title ?? "").slice(0, SHORTFORM_LIMITS.titleMax),
+    `${pendingId ?? 0}:candidate:${candidateTitle}`, // 후보를 다시 받으면 같은 번호가 다른 후보다
+    candidateTitle,
     SHORTFORM_LIMITS.titleMax,
   );
   const [busy, setBusy] = useState(false);

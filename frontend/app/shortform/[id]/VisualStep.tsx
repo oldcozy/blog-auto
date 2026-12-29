@@ -194,8 +194,8 @@ function SceneVisual({ sf, visual, text, scene, accentEditable, editable, aiOn, 
   const videoInput = useRef<HTMLInputElement>(null);
   const imageInput = useRef<HTMLInputElement>(null);
   const [cardOpen, setCardOpen] = useState(false);
-  const cardMain = useDraft(`${sf.id}:card-main:${visual.n}`, visual.card?.main ?? "", SHORTFORM_LIMITS.cardMainMax);
-  const cardSub = useDraft(`${sf.id}:card-sub:${visual.n}`, visual.card?.sub ?? "", SHORTFORM_LIMITS.cardSubMax);
+  const cardMain = useDraft(`${sf.id}:card-main:${text}`, visual.card?.main ?? "", SHORTFORM_LIMITS.cardMainMax);
+  const cardSub = useDraft(`${sf.id}:card-sub:${text}`, visual.card?.sub ?? "", SHORTFORM_LIMITS.cardSubMax);
   const cardPanel = usePanelFocus<HTMLDivElement>(cardOpen, `card-open-${visual.n}`);
   const closeCard = () => {
     setCardOpen(false);
@@ -343,7 +343,7 @@ function SceneVisual({ sf, visual, text, scene, accentEditable, editable, aiOn, 
               <Button id={`card-open-${visual.n}`} small grow={false} disabled={busy} onClick={() => setCardOpen(true)}>
                 글자 카드
               </Button>
-              {!cardOpen && <DraftKept draft={cardMain.restored ? cardMain : cardSub} />}
+              {!cardOpen && <DraftKept draft={cardMain.dropped || cardMain.unsaved ? cardMain : cardSub} />}
               {(isCard || (visual.asset_id === null && visual.kind === "card")) && (
                 <ConfirmButton
                   label="글자 빼고 그림만"
