@@ -54,7 +54,7 @@ SHEET_MAX = 4  # 등장인물표를 묻는 횟수
 FIXES_MAX = 2  # 그린 그림을 보고 한 장면을 고치는 횟수(#186)
 FIX_WRITES = 2  # 한 번 고칠 때 쓰는 횟수: 이만큼 써도 그릴 수 없으면 고치기 전의 것을 쓴다
 FIX_SHARE = 0.5  # 그리는 시간 상한의 이만큼을 썼으면 더 고치지 않는다(남은 장면을 그려야 한다)
-QUIET = ("따라다녀요", "부터 시작해요", "들고 있어 넘어가요")  # 프로그램의 알림 가운데 고칠 까닭이 아닌 것
+QUIET = ("따라다녀요", "부터 시작해요", "들고 있어 넘어가요", "내려놓았어요", "타고 있어요")  # 프로그램의 알림 가운데 고칠 까닭이 아닌 것(스스로 바로잡았다)
 JOB_MAX_SECONDS = 2400  # 프로그램이 스스로 멈추는 상한(장면마다 최대 31분)보다 길게
 REST_SECONDS = 600  # Claude 로그인·한도 오류 뒤 쉬는 시간
 WISH_MAX = 200
@@ -694,7 +694,8 @@ LOOKED = "looked"  # 그림 줄의 덧붙임(asset_meta): 무엇이 걸려 어�
 
 def _look(row: models.ShortformMotion) -> dict:
     """best["look"]: {passed(따지기가 끝났다), fixes[{why, how}], warned(프로그램의 알림으로 이미 고쳤다), old(고치기 전의 것), sheet(고른 것의 시험 그림), parts(새로 지은 물건),
-    end("kept" 고친 것보다 앞의 것이 나았다 | "unfixed" 고쳐 쓰지 못했다 | "left" 고쳤지만 아직 걸리는 것이 있다 | "")}."""
+    end("kept" 고친 것보다 앞의 것이 나았다 | "unfixed" 고쳐 쓰지 못했다 | "left" 고쳤지만 아직 걸리는 것이 있다 |
+    "unseen" 고친 뒤 다시 보지 못해 앞의 것과 견주지 못했다 | "")}."""
     return dict((row.best or {}).get("look") or {})
 
 
@@ -760,7 +761,7 @@ def _judge(row: models.ShortformMotion, verdict: critic.Verdict | None, hurry: b
     look_ = _look(row)
     old, new = look_.get("old"), _version(row, *((verdict.problems, verdict.fix) if verdict else ()))
     if verdict is None:
-        _pass(row, new)
+        _pass(row, new, end="unseen" if old else "")
         return
     use, worse = (new, []) if verdict.better or not old else (old, verdict.problems)
     caught = bool(use["why"]) or bool(use["alarms"] and not look_.get("warned"))
@@ -846,7 +847,8 @@ def _picture(relative: str, cut) -> bytes | None:
         return None
 
 
-_ENDS = {"kept": "고친 것보다 처음 것이 나아 그대로 뒀어요", "unfixed": "고쳐 쓰지 못해 처음 것을 그대로 뒀어요", "left": "고쳤지만 아직 아쉬운 데가 남았어요"}
+_ENDS = {"kept": "고친 것보다 처음 것이 나아 그대로 뒀어요", "unfixed": "고쳐 쓰지 못해 처음 것을 그대로 뒀어요", "left": "고쳤지만 아직 아쉬운 데가 남았어요",
+         "unseen": "고친 뒤 다시 보지 못했어요"}
 
 
 def looked_line(row: models.ShortformMotion) -> str:

@@ -1034,7 +1034,7 @@ def test_still_caught_after_two_fixes_goes_on_with_the_last_good_one(client, pro
 def test_the_programs_alarms_are_a_reason_to_fix_once(client, program, claude, eyes):
     """화면에 안 나온다·주인공이 작다는 알림이면 Claude가 통과라 해도 한 번 고친다. 그래도 남으면 그대로 간다. 고칠 까닭이 아닌 알림은 지나친다."""
     lost = "'bowl'이(가) 화면에 한 번도 나오지 않아요(화면 밖이나 카메라 뒤). 자리를 가운데 쪽으로 옮기거나 camera의 look에 넣어 주세요"
-    program.alarms = {1: [[lost], [lost]], 2: [["'bowl'은(는) 인물에게 붙어 있어 그 인물을 따라다녀요"]]}
+    program.alarms = {1: [[lost], [lost]], 2: [["'bowl'은(는) 인물에게 붙어 있어 그 인물을 따라다녀요", "'cup'이(가) 받칠 곳 없이 공중에 떠 있어 바닥에 내려놓았어요. 들고 있게 하려면 grab을, 둥둥 뜬 것이면 sway float을 적어 주세요"]]}
     sf = _pictures(client, program, _make(2))
     assert [job["scene"] for job in program.sheets] == [1, 2, 1] and lost in claude.asked[-1] and lost[:20] in eyes.asked[0]
     assert _looked(sf) == {1: "그림을 보고 고친 것: 'bowl'이(가) 화면에 한 번도 나오지 않아요", 2: ""}
@@ -1045,6 +1045,24 @@ def test_when_claude_cannot_look_the_pictures_still_come_out(client, program, cl
     eyes.error = error
     sf = _pictures(client, program, _make(2))
     assert sf["status"] == "voice_wait" and sf["error"] == "" and len(eyes.asked) == 1 and len(program.sheets) == 2
+
+
+@pytest.mark.parametrize("error", [claude_code.ClaudeLimitError("한도예요"), claude_code.ClaudeError("시간 초과")])
+def test_when_claude_cannot_look_again_the_screen_says_so(client, program, claude, eyes, monkeypatch, error):
+    """고친 것과 고치기 전 것을 견주지 못했다: 고친 쪽을 쓰되 다시 보지 못했다고 적는다."""
+    eyes.verdicts[1] = [FLOATS]
+    fixed = _scene(1, set={"time": "night"})
+    claude.scenes[1] = [_scene(1), fixed]
+
+    def once(parts):
+        if eyes.asked:
+            raise error
+        return eyes(parts)
+
+    monkeypatch.setattr(doll_look, "_ask", once)
+    sf = _pictures(client, program, _make(1))
+    assert len(program.sheets) == 2 and _specs(program, "still")[1][0]["set"]["time"] == "night"
+    assert sf["error"] == "" and _looked(sf)[1].endswith("고친 뒤 다시 보지 못했어요")
 
 
 @pytest.mark.parametrize("error", [claude_code.ClaudeLimitError("한도예요"), claude_code.ClaudeError("시간 초과")])
