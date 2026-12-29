@@ -61,12 +61,17 @@ export function statusBadge(sf: Shortform): string {
 /** 움직이는 인형 편인가(#179, 한 편 보기에서만 안다). */
 export const isDoll = (sf: Shortform): boolean => Boolean(sf.motion?.doll);
 
+const TURN_LINE = "노트북이 다른 편을 그리고 있어 차례를 기다려요. 끝나면 저절로 이어서 해요.";
+
 /** 인형 편에서 노트북이 하는 일. 멈춰 기다리면 그 까닭이 먼저. */
 function dollLine(sf: Shortform): string {
   if (sf.motion?.doll?.waiting) return `${sf.motion.doll.waiting}.`;
+  if (sf.motion?.waiting_turn) return TURN_LINE;
   const left = sf.motion?.eta_seconds ? ` ${Math.max(1, Math.round(sf.motion.eta_seconds / 60))}분쯤 남았어요.` : "";
   if (sf.status !== "render_queued") return `장면을 짜고 한 장씩 그려 보고 있어요.${left} 다른 화면에 가도 계속 해요.`;
-  const what = sf.finish?.stage === "draft" ? "저화질 초안을 그리고 있어요." : "초안과 똑같은 장면을 고화질로 그리고 있어요.";
+  const stage = sf.finish?.stage;
+  // confirmed: 초안을 확정해 전체를 고화질로 · high: 고화질까지 본 뒤 고친 장면만(#185)
+  const what = stage === "draft" ? "저화질 초안을 그리고 있어요." : stage === "high" ? "고친 장면을 고화질로 그리고 있어요." : "초안과 똑같은 장면을 고화질로 그리고 있어요.";
   return `${what}${left} 다른 화면에 가도 계속 만들어요.`;
 }
 
@@ -108,6 +113,7 @@ export function workingLine(sf: Shortform): string {
       if (sf.motion?.working && sf.motion.agent_state === "memory") {
         return "노트북 메모리가 모자라 기다리는 중이에요. 4분 안에 자리가 나지 않으면 확대 방식으로 만들어요.";
       }
+      if (sf.motion?.working && sf.motion.waiting_turn) return TURN_LINE;
       if (sf.motion?.working) {
         const minutes = Math.max(1, Math.round(sf.motion.eta_seconds / 60));
         return `그림을 한 장면씩 움직이게 만들고 있어요. ${minutes}분쯤 남았어요. 다른 화면에 가도 계속 만들어요.`;

@@ -764,3 +764,183 @@ def test_captions_stay_inside_the_frame_in_both_qualities(tmp_path):
         boxes.append(marks.getbbox())
     assert boxes[0] and all(abs(a - b) <= 4 for a, b in zip(*boxes))
     assert boxes[0][0] >= 40 and boxes[0][2] <= 1040
+
+
+# ---------- 차례와 시간(#185) ----------
+
+def _photo_run(minutes: float) -> int:
+    """움직임을 만드는 중인 사진 편(장면 하나). 걸음을 minutes분 전에 열었다."""
+    sf_id = _make(1, look_="photo")
+    with SessionLocal() as session:
+        sf = session.get(M.Shortform, sf_id)
+        sf.status, sf.options = M.SF_RENDER_QUEUED, {"motion": True}
+        run = M.ShortformMotionRun(shortform_id=sf_id, started_at=now() - timedelta(minutes=minutes))
+        session.add(run)
+        session.flush()
+        recipe = {"effects": [{"type": "flow", "region": [0.2, 0.5, 0.8, 0.9], "direction": "left"}], "camera": {"move": "push_in"}}
+        session.add(M.ShortformMotion(run_id=run.id, shortform_id=sf_id, scene_no=1, seconds=1.0, status=M.MOTION_PREVIEW_QUEUED, recipe=recipe))
+        session.commit()
+    return sf_id
+
+
+def _claimed(sf_id: int, minutes: float) -> None:
+    """이 편이 맡긴 일을 minutes분 전에 맡긴 것으로."""
+    with SessionLocal() as session:
+        row = next(r for r in motion.rows_of(session, motion.latest_run(session, sf_id).id) if r.status in M.MOTION_RUNNING)
+        row.claimed_at = now() - timedelta(minutes=minutes)
+        session.commit()
+
+
+def _clock(sf_id: int) -> tuple[float, str, str]:
+    """(그 편이 쓴 시간(분), 첫 장면의 단계, 상태)."""
+    with SessionLocal() as session:
+        run = motion.latest_run(session, sf_id)
+        row = motion.rows_of(session, run.id)[0]
+        return motion._elapsed(session, run) / 60, row.level, row.status
+
+
+@needs_ffmpeg
+def test_time_spent_drawing_another_episode_is_not_counted(client, program, claude, renders):
+    doll_id = _make(2)
+    _pictures(client, program, doll_id)
+    _act(client, doll_id, "render", voice_mode="none", again=True)
+    worker.process_shortform()
+    job, token = program.claim()  # 인형 편의 첫 장면
+    _claimed(doll_id, 35)
+    photo_id = _photo_run(50)  # 상한은 45분이지만 그 가운데 35분은 인형 편을 그렸다
+    motion_view = _get(client, photo_id)["motion"]
+    assert motion_view["waiting_turn"] is True
+    worker.process_motion()
+    spent, level, status = _clock(photo_id)
+    assert 14 < spent < 16 and (level, status) == ("recipe", M.MOTION_PREVIEW_QUEUED)
+    program.send(job, token)  # 끝난 뒤에도 그 몫은 빠져 있다
+    worker.process_motion()
+    spent, level, status = _clock(photo_id)
+    assert 14 < spent < 16 and (level, status) == ("recipe", M.MOTION_PREVIEW_QUEUED)
+    assert _get(client, photo_id)["motion"]["waiting_turn"] is False
+    with SessionLocal() as session:
+        motion.rows_of(session, motion.latest_run(session, photo_id).id)[0].status = M.MOTION_FINAL_QUEUED
+        session.commit()
+    job, token = program.claim()  # 인형 편의 다음 장면은 먼저 연 차례라 먼저. 그 편을 지워도 시간은 남지 않는다
+    _claimed(doll_id, 10)
+    assert client.delete(f"/api/shortforms/{doll_id}").status_code == 204
+    spent, _, _ = _clock(photo_id)
+    assert 4 < spent < 6
+    job, token = program.claim()
+    assert job["kind"] == "final" and "recipe" in job  # 이제 사진 편의 차례
+
+
+def test_an_episode_still_runs_out_of_its_own_time(client, program):
+    photo_id = _photo_run(get_settings().shortform_motion_budget_minutes + 1)
+    worker.process_motion()
+    assert _clock(photo_id)[1] == "camera"  # 앞에서 그린 편이 없으면 예전과 같다
+
+
+# ---------- 검토에서 나온 것(#185) ----------
+
+def _cast_colors(sf_id: int) -> list[str]:
+    with SessionLocal() as session:
+        sf = session.get(M.Shortform, sf_id)
+        return [json.loads(a.prompt)["cast"][0]["color"] for _, a in sorted(jobs.live_assets(sf).items()) if a.status == M.SF_ASSET_DONE]
+
+
+def test_redrawing_everything_sets_new_looks_from_the_wish(client, program, claude, renders):
+    sf_id = _make(2)
+    _pictures(client, program, sf_id)
+    _draft(client, program, sf_id)
+    assert _cast_colors(sf_id) == ["orange", "orange"]
+    asked = len(claude.asked)
+    claude.sheets = [{**SHEET, "cast": [{"id": "dog", "kind": "dog", "color": "white"}]}]
+    _act(client, sf_id, "images/redraw-all", wish="  강아지를   하얀색으로 ")
+    worker.process_shortform()
+    _pump(program, sf_id)
+    sheet_prompt, *scenes = claude.asked[asked:]
+    assert "[사용자의 바람] **꼭 지킵니다**: 강아지를 하얀색으로" in sheet_prompt and '"color":"orange"' in sheet_prompt  # 앞의 생김새를 함께 보인다
+    assert scenes and not any("앞에 쓴 설명" in text or "하얀색으로" in text for text in scenes)  # 바람은 표가 담는다
+    assert _cast_colors(sf_id) == ["white", "white"]
+    with SessionLocal() as session:
+        assert "asked" not in session.get(M.Shortform, sf_id).options["doll"]
+    _act(client, sf_id, "back/cancel")  # 돌아가기 취소: 예전 인물로
+    assert _cast_colors(sf_id) == ["orange", "orange"]
+    with SessionLocal() as session:
+        assert session.get(M.Shortform, sf_id).options["doll"]["sheet"]["cast"]["dog"]["color"] == "orange"
+
+
+def test_redrawing_everything_without_a_wish_also_asks_for_a_new_sheet(client, program, claude):
+    sf_id = _make(2)
+    _pictures(client, program, sf_id)
+    asked = len(claude.asked)
+    _act(client, sf_id, "images/redraw-all")
+    worker.process_shortform()
+    _pump(program, sf_id)
+    assert "[정할 것]" in claude.asked[asked] and "[사용자의 바람]" not in claude.asked[asked]
+
+
+@pytest.mark.parametrize("group", ["places", "cast", "things"])
+def test_a_sheet_row_without_a_name_is_refused_and_asked_again(client, program, claude, group):
+    broken = {**SHEET, group: [{k: v for k, v in SHEET[group][0].items() if k != "id"}]}
+    claude.sheets = [broken]
+    sf_id = _make(1)
+    _pictures(client, program, sf_id)
+    assert f"{group}[0]: id가 없어요" in claude.asked[1]  # 까닭을 붙여 다시 물었다
+    assert _get(client, sf_id)["missing_pictures"] == []
+
+
+def test_a_sheet_with_the_same_name_twice_is_refused():
+    sheet, problems = writer.clean_sheet({**SHEET, "cast": [*SHEET["cast"], SHEET["cast"][0]], "scenes": [{"n": 1, "place": "home"}]}, [1])
+    assert sheet is None and "같은 id가 두 번" in problems[0]
+
+
+def test_a_single_character_without_a_list_still_wears_the_sheet():
+    raw = {"places": SHEET["places"][0], "cast": SHEET["cast"][0], "things": SHEET["things"][0], "scenes": [{"n": 1, "place": "home"}]}
+    sheet, problems = writer.clean_sheet(raw, [1])
+    assert problems == [] and list(sheet["cast"]) == ["dog"]
+    scene = _scene(1)
+    made = writer.dress({**scene, "cast": scene["cast"][0], "things": scene["things"][0]}, sheet, 1)
+    assert made.problems == [] and made.scene["cast"][0]["color"] == "orange" and made.scene["things"][0]["color"] == "silver"
+
+
+def test_my_own_picture_can_be_taken_out_to_make_it_a_doll(client, program, claude):
+    sf_id = _make(2)
+    with SessionLocal() as session:
+        sf = session.get(M.Shortform, sf_id)
+        path = jobs.shortform_dir(sf_id) / "mine.jpg"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        Image.new("RGB", (1080, 1920)).save(path)
+        sf.assets.append(M.ShortformAsset(scene_no=1, kind=M.SF_ASSET_UPLOAD, status=M.SF_ASSET_DONE, path=jobs._relative(path)))
+        session.commit()
+    view = _pictures(client, program, sf_id)
+    assert view["motion"]["doll"] is not None and view["visuals"][0]["asset_kind"] == "upload"  # 화면은 이 장면에 [빼기]를 보인다
+    assert "[빼기]" in _act(client, sf_id, "scenes/1/remake", 409, wish="")["detail"]
+    assert _act(client, sf_id, "scenes/1/remove")["motion"]["doll"] is not None
+    _act(client, sf_id, "scenes/1/remake", wish="")
+    worker.process_shortform()
+    _pump(program, sf_id)
+    assert _get(client, sf_id)["visuals"][0]["asset_kind"] == "doll"
+
+
+@needs_ffmpeg
+def test_a_scene_longer_than_the_engine_limit_is_played_slower(client, program, claude, renders, tmp_path):
+    sf_id = _make(2, seconds=25.0)
+    _pictures(client, program, sf_id)
+    assert _get(client, sf_id)["missing_pictures"] == []  # 한 장부터 20초로 준다
+    assert _draft(client, program, sf_id)["status"] == "final_review"
+    assert {job["seconds"] for job in program.jobs} == {20.0}
+    inputs = sf_render.scene_inputs(renders.seen[-1], tmp_path, 0.0)
+    assert [(item.video, item.seconds, item.retime) for item in inputs] == [(True, 25.0, ((0.0, 0.0), (20.0, 25.0)))] * 2
+
+
+@needs_ffmpeg
+def test_slow_playing_keeps_the_moment(tmp_path):
+    """20초 영상의 10초에 일어난 일은 25초 장면의 12.5초에(둘 다 절반)."""
+    from app.clips import render as clip_render
+
+    source, out = tmp_path / "a.mp4", tmp_path / "b.mp4"
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "color=black:s=54x96:r=30:d=10", "-f", "lavfi", "-i", "color=white:s=54x96:r=30:d=10",
+                    "-filter_complex", "[0:v][1:v]concat=n=2:v=1", "-pix_fmt", "yuv420p", str(source)], check=True)
+    chain = clip_render.video_chain(750, 54, 96, True, retime=doll.stretch(20.0, 25.0))
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-i", str(source), "-vf", chain, "-an", str(out)], check=True)
+    raw = subprocess.run(["ffmpeg", "-loglevel", "error", "-i", str(out), "-f", "rawvideo", "-pix_fmt", "gray", "-"], check=True, capture_output=True).stdout
+    light = [raw[i * 54 * 96] > 128 for i in range(len(raw) // (54 * 96))]
+    assert len(light) == 750 and abs(light.index(True) - 375) <= 2
+    assert doll.stretch(20.0, 20.0) == () and doll.stretch(4.0, 25.0) == ()  # 엉뚱하게 짧은 영상은 늘여 쓰지 않는다

@@ -359,6 +359,8 @@ export type ShortformMotion = {
   done: number;
   total: number;
   eta_seconds: number;
+  /** 노트북이 지금 다른 편을 그리고 있어 차례를 기다림(이 편의 시간에 세지 않는다, #185) */
+  waiting_turn: boolean;
   /** 확대 방식으로 만든 까닭(프로그램 꺼짐·시간 넘음 등). 없으면 빈 값 */
   note: string;
   scenes: { n: number; state: "working" | "done" | "failed" | "off"; label: string; note: string }[];

@@ -29,7 +29,7 @@ from pathlib import Path
 from PIL import Image, ImageOps
 from sqlalchemy import delete, func, or_, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, object_session
 
 from app import drawing, models
 from app.agent_common import ONLINE_SECONDS, enabled
@@ -52,6 +52,7 @@ JOB_MAX_SECONDS = 1200  # 연락은 되지만 이만큼 지나도 끝나지 않�
 GIVE_UP_SECONDS = 240  # 프로그램이 이만큼 꺼져 있으면 기다리지 않고 확대 방식으로(잠깐 다시 켜는 것은 기다린다)
 DEPLOY_SILENCE = 900  # 서버를 다시 켠 바로 뒤라도 이만큼 조용했으면 원래 꺼져 있던 것이다
 HARD_EXTRA_SECONDS = 900  # 시간 상한(config) 뒤 카메라만으로 마무리할 여유
+OTHERS_JOB_SECONDS = 2400  # 다른 편의 일 하나가 붙들 수 있는 시간(doll.JOB_MAX_SECONDS)
 ATTEMPTS_MAX = 3  # 시험 그림을 보고 고치는 횟수
 AGAIN_FROM = 1  # 한 단계 내려가 다시 정한 장면은 이만큼 본 것으로 세어 시작한다(두 번까지만 더 본다)
 REDRAW_UNTIL = 0.7  # 걸음 시간의 이만큼이 지났으면 그림을 새로 그리지 않는다(그린 뒤 움직임을 정하고 그릴 시간이 남아야 한다)
@@ -289,7 +290,7 @@ def rows_of(session: Session, run_id: int) -> list[models.ShortformMotion]:
 
 def waiting():
     """렌더를 아직 집으면 안 되는 편(jobs.claim_next의 조건): 움직임 걸음이 열려 있다."""
-    oldest = now() - timedelta(seconds=_budget() + HARD_EXTRA_SECONDS + 600)  # sweep이 못 닫아도 영상은 언젠가 만든다
+    oldest = now() - timedelta(seconds=_budget() + HARD_EXTRA_SECONDS + OTHERS_JOB_SECONDS + 600)  # sweep이 못 닫아도 영상은 언젠가 만든다
     # 인형 편은 프로그램이 켜질 때까지 기다린다(그림으로 대신하지 않는다)
     dolls = select(M.ShortformMotion.id).where(M.ShortformMotion.run_id == M.ShortformMotionRun.id,
                                                M.ShortformMotion.level.in_(M.MOTION_LEVELS_DOLL)).exists()
@@ -303,7 +304,29 @@ def _budget() -> int:
 
 
 def _release(row: models.ShortformMotion) -> None:
+    """맡긴 일을 거둔다. 프로그램은 한 번에 하나만 그리므로, 그동안 차례를 기다린 다른 편의 시계는 그만큼 뒤로 민다(#185)."""
+    session = object_session(row)
+    if row.claimed_at is not None and session is not None:
+        claimed, until = as_utc(row.claimed_at), now()
+        for other in session.scalars(select(M.ShortformMotionRun).where(
+                M.ShortformMotionRun.id != row.run_id, M.ShortformMotionRun.finished_at.is_(None)).order_by(M.ShortformMotionRun.id)
+                .with_for_update().execution_options(populate_existing=True)):
+            since = as_utc(other.started_at)
+            other.started_at = since + max(until - max(claimed, since), timedelta(0))
     row.claim_token, row.claimed_at, row.lease_at = "", None, None
+
+
+def _others_job(run_id: int):
+    """다른 편의 일을 프로그램이 맡은 때(없으면 None)를 찾는 문장."""
+    return select(func.min(M.ShortformMotion.claimed_at)).where(M.ShortformMotion.run_id != run_id, M.ShortformMotion.status.in_(M.MOTION_RUNNING))
+
+
+def _elapsed(session: Session, run: models.ShortformMotionRun) -> float:
+    """이 걸음이 쓴 시간(초). 프로그램이 다른 편을 그리던 시간은 뺀다: 끝난 일의 몫은 _release가 started_at에 더해 두었고, 지금 도는 일의 몫은
+    여기서 뺀다. 맡은 때를 먼저 읽는다(그 사이 일이 끝나도 시간을 더 세는 쪽으로 틀리지 않게)."""
+    busy = session.scalar(_others_job(run.id))
+    since = as_utc(session.scalar(select(M.ShortformMotionRun.started_at).where(M.ShortformMotionRun.id == run.id)))
+    return max(((as_utc(busy) if busy else now()) - since).total_seconds(), 0.0)
 
 
 def _fail(row: models.ShortformMotion, reason: str) -> None:
@@ -512,7 +535,7 @@ def sweep(session: Session) -> None:
             session.commit()
             continue
         silent = min(_silent_seconds(session), time.monotonic() - _started)
-        elapsed = (now() - as_utc(run.started_at)).total_seconds()
+        elapsed = _elapsed(session, run)
         for row in rows_of(session, run.id):
             if row.status in M.MOTION_ENDED:
                 continue
@@ -974,7 +997,7 @@ def _redraw(session: Session, run_id: int, row_id: int, beat=None) -> bool:
         session.commit()
         return True
     n, log = row.scene_no, _log(row, "shortform_motion_redraw")
-    late = (now() - as_utc(run.started_at)).total_seconds() > _budget() * REDRAW_UNTIL
+    late = _elapsed(session, run) > _budget() * REDRAW_UNTIL
     refused = "시간이 모자람" if late else "" if row.asks < 1 else "그리다 멈춤"
     refused = refused or redraws.refusal(session, sf, n, redraws.MOTION)
     if refused:
@@ -1137,6 +1160,7 @@ def unmark(session: Session, sf: models.Shortform, found: dict) -> list[str]:
     for row in session.scalars(select(M.ShortformMotion).where(M.ShortformMotion.shortform_id == sf.id)
                                .execution_options(populate_existing=True)):
         if row.run_id > since:
+            _release(row)
             stale |= {row.path, row.preview_path}
             continue
         if str(row.id) in states_then:
@@ -1150,6 +1174,8 @@ def unmark(session: Session, sf: models.Shortform, found: dict) -> list[str]:
 
 def forget_shortform(session: Session, shortform_id: int) -> None:
     """숏폼을 지울 때 움직임 줄도 지운다(Postgres는 외래 키가 지우지만 SQLite는 아니다). 파일은 숏폼 폴더째 지워진다."""
+    for row in session.scalars(select(M.ShortformMotion).where(M.ShortformMotion.shortform_id == shortform_id, M.ShortformMotion.claimed_at.is_not(None))):
+        _release(row)
     session.execute(delete(M.ShortformMotion).where(M.ShortformMotion.shortform_id == shortform_id))
     session.execute(delete(M.ShortformMotionRun).where(M.ShortformMotionRun.shortform_id == shortform_id))
 
@@ -1326,5 +1352,6 @@ def view(session: Session, sf: models.Shortform) -> dict:
         "on": default_on(session, sf), "agent_online": state == "on", "agent_state": state, "working": working,
         "done": sum(row.status in M.MOTION_ENDED for row in rows), "total": len(rows),
         "eta_seconds": (doll.eta if dolls else _eta)(session, rows) if working else 0, "note": run.note if run is not None else "",
+        "waiting_turn": working and not any(row.status in M.MOTION_RUNNING for row in rows) and session.scalar(_others_job(run.id)) is not None,
         "scenes": [doll.scene_view(row) if dolls else _scene_view(row) for row in rows], "doll": doll.view(session, sf),
     }

@@ -1382,11 +1382,12 @@ def picture_only(shortform_id: int, scene_no: int, data: Action, session: Sessio
 
 
 @router.post("/shortforms/{shortform_id}/images/redraw-all", response_model=ShortformOut)
-def redraw_all_images(shortform_id: int, data: Action, session: Session = Depends(get_session),
+def redraw_all_images(shortform_id: int, data: RemakeRequest, session: Session = Depends(get_session),
                       user: models.User = Depends(current_user)) -> ShortformOut:
     """[AI 그림 전체 다시 그리기](이슈 #110): AI 그림 장면(실패 포함)을 모두 새로 그린다. 올린 그림·영상 조각은 그대로, 글자 카드는 카드 문구를 두고 배경 그림만 새로 그린다(그리다 실패하면 예전 그림 카드를 지킨다).
     예전 편(샷 계획 없음)이면 첫 그림 걸음이 샷 계획만 대본 모델로 먼저 채운다(대본 글은 그대로). 기준 그림은 새로 그린 첫 그림.
-    월 상한·제공자 꺼짐은 [AI 그림 모두 만들기]와 같다. 그리는 동안(그림 대기·만드는 중) 다른 그림 바꾸기는 409."""
+    월 상한·제공자 꺼짐은 [AI 그림 모두 만들기]와 같다. 그리는 동안(그림 대기·만드는 중) 다른 그림 바꾸기는 409.
+    움직이는 인형 편이면 등장인물표부터 새로 정하고, wish(바람 한 줄)는 그때 쓴다(#185). 다른 느낌에서는 쓰지 않는다."""
     sf = _get(shortform_id, session, user)
     _check_not_stale(sf, data.base_updated_at)
     refusal = assets.edit_refusal(sf)
@@ -1395,7 +1396,7 @@ def redraw_all_images(shortform_id: int, data: Action, session: Session = Depend
     numbers = assets.ai_redrawable(sf)
     if not numbers:
         raise HTTPException(409, "다시 그릴 AI 그림 장면이 없어요")
-    return _queue_ai_images(session, sf, user, numbers, "asset_redraw_all", shot_fill=True)  # 막히면 커밋하지 않으므로 표시도 남지 않는다
+    return _queue_ai_images(session, sf, user, numbers, "asset_redraw_all", shot_fill=True, wish=" ".join(data.wish.split()))  # 막히면 커밋하지 않으므로 표시도 남지 않는다
 
 
 @router.post("/shortforms/{shortform_id}/reopen-visual", response_model=ShortformOut)

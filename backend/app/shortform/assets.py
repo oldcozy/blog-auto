@@ -439,7 +439,7 @@ def queue_ai(sf: models.Shortform, numbers: list[int], shot_fill: bool = False, 
     if look.is_doll(sf):  # 버린 뒤에 본다: 느낌을 바꾸고 전체를 다시 그리면 이때 새 느낌이 된다
         from app.shortform import doll  # doll이 이 파일을 부른다(순환 피하기)
 
-        doll.queue(sf, {n: before.get(n) for n in numbers}, wish)
+        doll.queue(sf, {n: before.get(n) for n in numbers}, wish, anew=shot_fill)
         scenes = {}
     for n, scene in scenes.items():
         live, card = before.get(n), drawn_as_card[n]
