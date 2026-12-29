@@ -730,7 +730,8 @@ export function VisualStep(props: StepProps) {
       {canRender && (
         <section className="card" aria-labelledby="render-heading">
           <h2 id="render-heading">영상 만들기</h2>
-          {sf.missing_pictures.length > 0 && <EmptyScenes sf={sf} failures={false} />}
+          {sf.missing_pictures.length > 0 &&
+            (drawing > 0 ? <p className="hint">지금 그리는 장면이 다 되면 만들 수 있어요.</p> : <EmptyScenes sf={sf} failures={false} />)}
           {!voiceReady && (
             <p className="hint">
               {sf.narration?.busy ? "뮤즈 목소리를 기다리는 중이에요. 받으면 만들 수 있어요." : "뮤즈에게 목소리를 맡기거나 [목소리 없이]를 골라 주세요."}

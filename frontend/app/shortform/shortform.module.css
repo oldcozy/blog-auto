@@ -344,7 +344,7 @@
 
 /* 안내 글 속 장면 번호(누르면 그 장면으로): 글줄은 그대로 두고 누르는 자리만 넓힌다 */
 .sceneLink {
-  margin: -10px 0;
+  margin: -10px -7px;
   padding: 10px 8px;
   color: inherit;
 }
