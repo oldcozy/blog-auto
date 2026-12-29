@@ -228,6 +228,12 @@ class Said:
     name: str  # 대본에 적힌 이름
 
 
+def said_of(sheet: dict, item: Item) -> Said | None:
+    """dress에 줄 이 장면의 대사. 말한 이가 없거나, 표의 물건(라디오 방송)이 말해 움직일 입이 없으면 None."""
+    who = speaker_id(sheet, item)
+    return Said(who, item.text, item.speaker) if item.speaker and (not who or who in sheet["cast"]) else None
+
+
 def dress(scene, sheet: dict, n: int, is_open: bool = False, rebuild: dict | None = None, said: Said | None = None) -> Written:
     """장면 설명에 등장인물표의 생김새·곳을 입히고 검사한다. is_open(대본을 고쳤거나 사용자가 바람을 적었다)이면 표에 없는 인물을 받아 표에 더한다.
     rebuild(Item.rebuild)가 있으면 지은 물건의 조각은 장면에 새로 적은 것 → 앞서 새로 지은 것 → 표의 것 차례로 쓴다.
@@ -457,10 +463,8 @@ def write_scenes(sheet: dict, script: list[Item], items: list[Item], before: tup
         return {item.n: Written(None, None, [f"답을 읽지 못했어요({exc})"]) for item in items}
     out: dict[int, Written] = {}
     for item in items:
-        who = speaker_id(sheet, item)
-        said = Said(who, item.text, item.speaker) if item.speaker and (not who or who in sheet["cast"]) else None  # 표의 물건(라디오 방송)이 말하면 움직일 입이 없다
         answer = answers.get(item.n)
-        made = dress(answer.get("scene"), sheet, item.n, is_open, item.rebuild, said) if answer else Written(None, None, ["답에 이 장면이 없어요"])
+        made = dress(answer.get("scene"), sheet, item.n, is_open, item.rebuild, said_of(sheet, item)) if answer else Written(None, None, ["답에 이 장면이 없어요"])
         made.notes = _gag_note(item, answer or {}) + made.notes
         if made.new_cast:  # 같은 답 안의 다음 장면도 같은 생김새로
             sheet = {**sheet, "cast": {**sheet["cast"], **made.new_cast}}

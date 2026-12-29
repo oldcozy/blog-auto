@@ -883,6 +883,31 @@ def test_the_notice_stays_when_another_answer_built_a_thing_meanwhile(client, pr
     assert _told(_remake(client, program, sf_id, "냄비는 텅 비어 있게")) == (True, True) and answers.during is None
 
 
+def test_the_mouth_still_moves_when_another_answer_built_a_thing_meanwhile(client, program, answers):
+    """겹쳐 묻는 동안(#197) 물건이 새로 지어져 설명을 다시 입혀도, 말한 이가 대사 동안 말한다(그때 입이 빠졌다)."""
+    sf_id = _make(1)
+    with SessionLocal() as session:
+        sf = session.get(M.Shortform, sf_id)
+        sf.scenes = [{**sf.scenes[0], "text": "엄마가 말했습니다. \"제 개입니다\"", "speaker": "엄마"}]
+        session.commit()
+    answers.sheets = [{**SHEET, "cast": [SHEET["cast"][0], {**SHEET["cast"][1], "name": "엄마"}]}]
+    answers.scenes[1] = [_scene(1, cast=[{"id": "dog", "kind": "dog", "at": "left"}, {"id": "mom", "kind": "adult", "at": "right"}])]
+
+    def build():
+        with SessionLocal() as session:
+            sf = session.get(M.Shortform, sf_id)
+            sheet = doll._state(sf)["sheet"]
+            doll._put(sf, sheet={**sheet, "things": {**sheet["things"], "bowl": {**sheet["things"]["bowl"], "color": "gold"}}})
+            session.commit()
+
+    answers.during = build
+    _pictures(client, program, sf_id)
+    made = _specs(program, "still")[1][0]
+    assert answers.during is None and made["things"][0]["color"] == "gold"  # 정말 다시 입혔다
+    talks = [act for act in made["acts"] if act["do"] == "talk"]
+    assert [act["who"] for act in talks] == ["mom"] and talks[0]["start"] > .3
+
+
 def test_a_plain_script_gets_no_story_rules(client, program, claude):
     _pictures(client, program, _make(1))
     assert not any(word in text for text in claude.asked for word in ("[이야기의 대사와 장난]", "[이야기의 등장인물]", "말한 이"))

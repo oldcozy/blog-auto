@@ -691,7 +691,8 @@ def write_next(session: Session, run_id: int, beat=None, ask=None, chosen: tuple
             for row in batch:
                 made = answer[row.scene_no]
                 if made.scene is not None and things != sheet["things"]:  # 묻는 사이 다른 장면이 물건을 새로 지었다: 지금 표의 모양으로 다시 입힌다
-                    gone, made = _gag_notes(made.notes), writer.dress(made.raw, _state(sf)["sheet"], row.scene_no, is_open, next(i.rebuild for i in items if i.n == row.scene_no))
+                    now_, item = _state(sf)["sheet"], next(i for i in items if i.n == row.scene_no)
+                    gone, made = _gag_notes(made.notes), writer.dress(made.raw, now_, row.scene_no, is_open, item.rebuild, writer.said_of(now_, item))  # 말하는 입도 다시 넣는다
                     made.notes = gone + made.notes
                 _keep_scene(sf, row, made)
     motion._settle(session, run)
