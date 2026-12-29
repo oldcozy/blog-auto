@@ -199,6 +199,7 @@ class ShortformOut(BaseModel):
     cut_drop_note: str = ""
     cut_refusals: dict[int, str] = {}  # 대본 확인에서 [이 장면 빼기]를 할 수 없는 장면 → 까닭(#167)
     script_blockers: list[str]  # 승인 ②를 막는 까닭
+    approve_line: str = ""  # 승인 ②를 누르면 무엇이 만들어지는지 한 줄(jobs.approve_line, 이슈 #198), 대본 확인에서 주인에게만
     voice_seconds: float
     has_voice: bool
     video_seconds: float
@@ -218,7 +219,7 @@ class ShortformOut(BaseModel):
     # 목소리 먼저(12-23 #122, 한 편 보기에서 주인에게만): narration.view
     narration: dict | None = None
     finish: dict | None = None  # 초안 → 확정 → 고화질(이슈 #179): {stage, label, can_confirm, can_approve}(finish.view). 그 차례를 쓰지 않는 편은 null
-    motion: dict | None = None  # 그림 움직임(이슈 #128, 한 편 보기에만): motion.view
+    motion: dict | None = None  # 그림 움직임(이슈 #128, 한 편 보기와 목록의 일하는 인형 편에만): motion.view
     sound: dict | None = None  # 소리(이슈 #147): soundtrack.view
     voice_pace: dict | None = None  # 목소리 빠르기(이슈 #147): pace.view
     final_review: dict | None = None  # 완성본 검수(이슈 #147): {items: [{n, at, why}], checked, opening: {still, stay, why}}, 영상 확인에서만
@@ -264,6 +265,7 @@ def shortform_out(sf: models.Shortform, user: models.User, muse_voice: dict | No
     owner = sf.owner
     label = (moving.get("label") or f"움직임 만드는 중 {moving['done']}/{moving['total']}") if moving else states.label(sf.status)
     mine = sf.owner_id == user.id
+    blockers = review.script_blockers(sf) if sf.status == models.SF_SCRIPT_REVIEW else []
     return ShortformOut(
         id=sf.id, status=sf.status, status_label=label, next_action=states.NEXT_ACTION.get(sf.status, ""),
         working=sf.status in states.QUEUED or sf.status in states.WORKING, queue_ahead=queue_ahead, error=sf.error, seed=sf.seed,
@@ -274,7 +276,7 @@ def shortform_out(sf: models.Shortform, user: models.User, muse_voice: dict | No
         missing_pictures=jobs.missing_pictures(sf) if sf.scenes else [],
         voice_changed_scenes=jobs.changed_since_voice(sf),
         cut_refusals=cut.refusals(sf), cut_drop_note=cut.drop_note(sf),
-        script_blockers=review.script_blockers(sf) if sf.status == models.SF_SCRIPT_REVIEW else [],
+        script_blockers=blockers, approve_line=jobs.approve_line(sf) if mine and sf.status == models.SF_SCRIPT_REVIEW and not blockers else "",
         voice_seconds=sf.voice_seconds, has_voice=bool(sf.voice_path), video_seconds=sf.video_seconds,
         has_video=bool(sf.video_path), description=sf.description, topic_approved_at=sf.topic_approved_at,
         script_approved_at=sf.script_approved_at, final_approved_at=sf.final_approved_at,
@@ -389,8 +391,15 @@ def list_shortforms(
     session: Session = Depends(get_session), user: models.User = Depends(current_user),
 ) -> list[ShortformOut]:
     query = _query().where(_scope_filter(models.Shortform, scope, user)).order_by(models.Shortform.id.desc())
-    return [shortform_out(sf, user, moving=motion.progress(session, sf), queue_ahead=jobs.queue_ahead(session, sf))
+    return [shortform_out(sf, user, motion_view=_list_motion(session, sf), moving=motion.progress(session, sf), queue_ahead=jobs.queue_ahead(session, sf))
             for sf in session.scalars(query)]
+
+
+def _list_motion(session: Session, sf: models.Shortform) -> dict | None:
+    """목록에서도 인형 편이 무엇을 기다리는지 말한다(이슈 #198): 노트북 프로그램이 꺼져 있는데 'AI 그림을 만들고 있어요'라고 하지 않게.
+    일하는 인형 편만 읽는다(나머지 줄에는 쓸 곳이 없다)."""
+    working = sf.status in states.QUEUED or sf.status in states.WORKING
+    return motion.view(session, sf) if working and look.is_doll(sf) else None
 
 
 @router.post("/shortforms", status_code=201, response_model=ShortformOut)
