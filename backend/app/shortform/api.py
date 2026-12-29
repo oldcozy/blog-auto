@@ -31,7 +31,7 @@ from app.config import get_settings
 from app.db import get_session
 from app.routes_common import _check_not_stale, _scope_filter, logger
 from app.schemas import OwnerOut
-from app.shortform import accent, assets, budget, cards, cut, depends, description, example_book, final_review, jobs, kept, limits, look, motion, narration, pace, providers, refit, review, rewrite, self_fix, soundtrack, states, thumbs, undo, voice
+from app.shortform import accent, assets, budget, cards, cut, depends, description, example_book, final_review, jobs, kept, limits, look, mood, motion, narration, pace, providers, refit, review, rewrite, self_fix, soundtrack, states, thumbs, undo, voice
 
 router = APIRouter(prefix="/api")
 
@@ -46,6 +46,9 @@ INTERESTS_MAX = 10  # ai/shortform.interests_of와 같다
 INTEREST_MAX = 60
 
 
+Mood = Literal["plain", "absurd"]  # mood.LABELS: 담백하게 / 병맛(#180)
+
+
 class ShortformCreate(BaseModel):
     """새로 만들기. 기본 길(12-21 사용자 결정)은 떠오른 주제 한 줄(seed)을 넣고 [시작] = 승인 ① → 바로 조사(research_queued).
     suggest=true면 seed를 방향으로 AI 주제 후보부터 받는다(topic_queued, 비워도 됨)."""
@@ -56,6 +59,7 @@ class ShortformCreate(BaseModel):
     # AI 후보를 낼 관심 분야(12-21 사용자 결정, 이슈 #85 [메인] 1안). suggest=true일 때만 options["interests"]에 넣는다.
     # 규칙은 ai/shortform.interests_of와 같다(최대 10개·각 60자). 비우면 처음 목록(DEFAULT_INTERESTS)
     interests: list[Annotated[str, Field(max_length=INTEREST_MAX)]] = Field(default_factory=list, max_length=INTERESTS_MAX)
+    mood: Mood = "plain"  # 이야기 분위기(#180). absurd(병맛)면 조사·사실 확인 없이 지어낸 이야기 대본을 쓴다
 
 
 def _clean_interests(items: list[str]) -> list[str]:
@@ -79,6 +83,7 @@ class TopicApprove(Action):
     topic: str = Field(default="", max_length=200)
     title: str = Field(default="", max_length=100)
     angle: Literal["", "myth", "fact", "why", "how"] = ""
+    mood: Mood | None = None  # 이야기 분위기(#180). 안 보내면 이 편에 골라 둔 것
 
 
 class RenderRequest(Action):
@@ -214,6 +219,10 @@ class ShortformOut(BaseModel):
     script_topic: dict | None = None  # 지금 대본이 다른 주제의 것이면 그 {topic, title, angle}(새 주제로 조사하는 중이거나 실패함)
     old_video: bool = False  # has_video의 영상이 예전 것이다: 돌아가 고치는 중이고 새 영상이 나오면 바뀐다(#145)
     undo: dict | None = None  # [돌아가기 취소]를 할 수 있으면 {at, unchanged}(undo.view)
+    mood: str = "plain"  # 고른 이야기 분위기 plain | absurd(#180). 지금 대본의 것은 script_mood(바꿔 쓰는 동안 다르다)
+    script_mood: str = "plain"
+    continues: dict | None = None  # [이어서 만들기]로 만든 편이면 앞 편 {id, title}
+    can_continue: bool = False  # [이어서 만들기]를 할 수 있다(병맛 대본을 승인한 뒤)
     changes: dict[str, dict] = {}  # 바꿀 것마다 {remake, keep}(depends.preview): 누르기 전에 보여 준다
 
 
@@ -266,6 +275,8 @@ def shortform_out(sf: models.Shortform, user: models.User, muse_voice: dict | No
         rewriting_change=str(rewrite.marker(sf).get("change") or "") if rewrite.marker(sf) else "", older_scripts=rewrite.older_view(sf),
         script_topic=rewrite.topic_of(sf) if (sf.options or {}).get(rewrite.TOPIC_KEY) else None,
         old_video=bool(sf.video_path) and sf.status not in (models.SF_FINAL_REVIEW, models.SF_APPROVED, models.SF_CANCELLED),
+        mood=mood.wanted(sf), script_mood=mood.written(sf), can_continue=mine and not mood.continue_refusal(sf),
+        continues={"id": before.get("id"), "title": before.get("title")} if (before := mood.previous_episode(sf)) and mood.ABSURD in (mood.wanted(sf), mood.written(sf)) else None,
         undo=undo.view(sf), changes=depends.preview(sf) if sf.scenes else {},
     )
 
@@ -317,7 +328,7 @@ def _lock_budget(session: Session) -> None:
 
 def _shown_options(sf: models.Shortform) -> dict:
     """화면에 줄 options. 다시 쓰기용 사본과 원본 목소리의 낱말 시간(수백 줄)은 뺀다."""
-    options = {k: v for k, v in (sf.options or {}).items() if k not in rewrite.PRIVATE_KEYS}
+    options = {k: v for k, v in (sf.options or {}).items() if k not in (*rewrite.PRIVATE_KEYS, mood.CONTINUE_KEY)}
     if isinstance(options.get("voice"), dict):
         options["voice"] = {k: v for k, v in options["voice"].items() if k != pace.RAW}
     return options
@@ -382,6 +393,7 @@ def create_shortform(data: ShortformCreate, session: Session = Depends(get_sessi
     interests = _clean_interests(data.interests)
     if data.suggest and interests:
         sf.options = {"interests": interests}
+    mood.put(sf, data.mood)
     if not data.suggest:  # [시작] = 승인 ①
         sf.topic, sf.title, sf.angle = seed, (data.title.strip() or seed)[:100], data.angle
         states.approve(sf, "topic")
@@ -417,13 +429,24 @@ def delete_shortform(shortform_id: int, session: Session = Depends(get_session),
 
 # ---------- 주제(승인 ①) ----------
 
+class TopicsRequest(Action):
+    mood: Mood | None = None  # 분위기를 바꿔 다시 받기(#180). 안 보내면 골라 둔 것
+    seed: str | None = Field(default=None, max_length=200)  # 방향을 바꿔 다시 받기
+
+
 @router.post("/shortforms/{shortform_id}/topics", response_model=ShortformOut)
-def request_topics(shortform_id: int, data: Action, session: Session = Depends(get_session),
+def request_topics(shortform_id: int, data: TopicsRequest, session: Session = Depends(get_session),
                    user: models.User = Depends(current_user)) -> ShortformOut:
     """주제 후보 다시 받기(지금 후보와 다른 것으로)."""
     sf = _for_action(shortform_id, data, session, user)
     if sf.status != models.SF_TOPIC_WAIT:
         raise HTTPException(409, f"지금 상태({states.label(sf.status)})에서는 주제 후보를 다시 받을 수 없어요")
+    if data.mood is not None:
+        if data.mood != mood.wanted(sf):
+            sf.candidates = []  # 다른 분위기의 후보는 섞지 않는다
+        mood.put(sf, data.mood)
+    if data.seed is not None:
+        sf.seed = data.seed.strip()
     _move(sf, models.SF_TOPIC_QUEUED)
     sf.error = ""
     return _commit(session, sf, user, "topics")
@@ -444,8 +467,11 @@ def approve_topic(shortform_id: int, data: TopicApprove, session: Session = Depe
     angle = data.angle or str(picked.get("angle") or "")
     if not topic or not title:
         raise HTTPException(422, "주제와 제목을 적어 주세요")
+    wanted = data.mood or mood.wanted(sf)
     written = rewrite.topic_of(sf) if sf.scenes else {}
-    if written and (topic, title) == (written["topic"], written["title"]) and (sf.research or {}).get("claims"):
+    whole = wanted == mood.written(sf) and (wanted == mood.ABSURD or bool((sf.research or {}).get("claims")))
+    mood.put(sf, wanted)
+    if written and (topic, title) == (written["topic"], written["title"]) and whole:
         # 지금 대본의 주제 그대로: 다시 만들 것이 없다. 조사부터 다시 하려면 대본 단계의 [다시 조사]
         _review_call(lambda: states.approve(sf, "topic"))
         rewrite.put_topic(sf, {"topic": written})
@@ -458,9 +484,35 @@ def approve_topic(shortform_id: int, data: TopicApprove, session: Session = Depe
     sf.topic, sf.title, sf.angle = topic, title, angle if angle in ("myth", "fact", "why", "how") else ""
     _review_call(lambda: states.approve(sf, "topic"))
     if written:
-        _review_call(lambda: rewrite.start_research(sf, "topic"))
+        _review_call(lambda: rewrite.start_absurd(sf, "topic") if wanted == mood.ABSURD else rewrite.start_research(sf, "topic"))
     sf.error = ""
     return _commit(session, sf, user, "topic_approved")
+
+
+class ContinueRequest(BaseModel):
+    seed: str = Field(default="", max_length=200)  # 이번에 벌어질 일(비우면 앞 편의 마지막 상황에서 알아서)
+
+
+@router.post("/shortforms/{shortform_id}/continue", status_code=201, response_model=ShortformOut)
+def continue_story(shortform_id: int, data: ContinueRequest, session: Session = Depends(get_session),
+                   user: models.User = Depends(current_user)) -> ShortformOut:
+    """[이어서 만들기](#180): 대본을 승인했거나 완성한 병맛 편의 등장인물과 마지막 상황을 이어받은 새 편. 바로 대본을 쓴다. 앞 편은 그대로."""
+    before = _get(shortform_id, session, user)
+    if reason := mood.continue_refusal(before):
+        raise HTTPException(409, reason)
+    _lock_budget(session)
+    title = (before.title or before.topic).strip()
+    seed = data.seed.strip()
+    sf = models.Shortform(owner_id=user.id, seed=seed, target_seconds=limits.TARGET_SECONDS, status=models.SF_TOPIC_WAIT,
+                          options={mood.CONTINUE_KEY: mood.continue_from(before)})
+    mood.put(sf, mood.ABSURD)
+    sf.topic = seed or f"{title} 다음 이야기"
+    sf.title = sf.topic[:100]
+    sf.angle = ""
+    states.approve(sf, "topic")
+    session.add(sf)
+    session.flush()
+    return _commit(session, sf, user, "continued")
 
 
 # ---------- 대본·사실(승인 ②) ----------
@@ -474,8 +526,11 @@ class WishAction(Action):
 def request_research(shortform_id: int, data: WishAction, session: Session = Depends(get_session),
                      user: models.User = Depends(current_user)) -> ShortformOut:
     """[다시 조사하고 대본 쓰기]: 조사부터 다시(0원). 대본 확인·그림·목소리 고르기·영상 확인·완성에서(#159). 새 대본이 다 될 때까지 지금
-    대본·그림·영상·승인은 그대로 두고, 바뀐 뒤에도 대본은 이전 대본으로, 영상은 새 영상이 나올 때까지 남긴다."""
+    대본·그림·영상·승인은 그대로 두고, 바뀐 뒤에도 대본은 이전 대본으로, 영상은 새 영상이 나올 때까지 남긴다. 지어낸 이야기(병맛)에는
+    조사가 없어 409(담백하게로 바꾸는 것은 /rewrite의 mood)."""
     sf = _for_action(shortform_id, data, session, user)
+    if sf.scenes and mood.written(sf) == mood.ABSURD:
+        raise HTTPException(409, "지어낸 이야기에는 조사할 사실이 없어요. 대본을 다시 쓰거나 담백하게로 바꿔 주세요")
     _review_call(lambda: rewrite.start_research(sf))
     rewrite.set_wish(sf, data.wish)
     return _commit(session, sf, user, "research_again")
@@ -484,15 +539,23 @@ def request_research(shortform_id: int, data: WishAction, session: Session = Dep
 class RewriteRequest(WishAction):
     """[대본만 다시 쓰기]. hook은 후보 가운데 하나나 직접 적은 첫마디(비우면 첫마디 후보부터 다시). 길이는 rewrite.start가 본다(넘으면 422)."""
     hook: str = Field(default="", max_length=limits.TEXT_MAX * 3)
+    mood: Mood | None = None  # 이야기 분위기를 바꿔 다시 쓰기(#180). 안 보내면 지금 대본의 분위기 그대로
 
 
 @router.post("/shortforms/{shortform_id}/rewrite", response_model=ShortformOut)
 def rewrite_script(shortform_id: int, data: RewriteRequest, session: Session = Depends(get_session),
                    user: models.User = Depends(current_user)) -> ShortformOut:
     """[대본만 다시 쓰기](#142, 0원): 찾아 둔 사실은 그대로 두고 대본 쓰기 → 사실 확인만 다시. 대본 확인·그림·목소리 고르기·영상 확인에서.
-    새 대본이 다 될 때까지 아무것도 지우지 않는다. 완성·그만둔 편, 하는 중, 사실이 없는 편은 409."""
+    새 대본이 다 될 때까지 아무것도 지우지 않는다. 완성·그만둔 편, 하는 중, 사실이 없는 편은 409.
+    mood(#180): absurd면 조사·사실 확인 없이 병맛 대본을(완성한 편도), 병맛 편에서 plain이면 조사부터 다시 해 담백한 대본을 쓴다."""
     sf = _for_action(shortform_id, data, session, user)
-    _review_call(lambda: rewrite.start(sf, data.hook))
+    now = mood.written(sf)
+    if (data.mood or now) == mood.ABSURD:
+        _review_call(lambda: rewrite.start_absurd(sf))
+    elif now == mood.ABSURD:
+        _review_call(lambda: rewrite.start_research(sf))
+    else:
+        _review_call(lambda: rewrite.start(sf, data.hook))
     rewrite.set_wish(sf, data.wish)
     return _commit(session, sf, user, "script_rewrite")
 

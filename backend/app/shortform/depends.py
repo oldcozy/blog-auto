@@ -19,7 +19,7 @@ from dataclasses import dataclass
 
 from app import models
 from app.clips.scenes import plain_text
-from app.shortform import states
+from app.shortform import mood, states
 
 ALL, SOME, SCENE, AI, NOTHING = "all", "some", "scene", "ai", ""
 STAGE_SCRIPT, STAGE_VISUAL = models.SF_SCRIPT_REVIEW, models.SF_VOICE_WAIT
@@ -104,7 +104,8 @@ def _lines(change: Change, sf: models.Shortform) -> tuple[list[str], list[str]]:
         if left:
             keep.append(left)
 
-    tell(change.research, {ALL: "조사"}, "" if change.research else "찾아 둔 사실")
+    if mood.wanted(sf) != mood.ABSURD:  # 병맛에는 조사가 없다(#180)
+        tell(change.research, {ALL: "조사"}, "" if change.research else "찾아 둔 사실")
     tell(change.script, {ALL: "대본", SCENE: "고친 문장"}, {NOTHING: "대본", SCENE: "다른 문장"}.get(change.script, ""))
     tell(change.voice, {ALL: "목소리"} if voiced or change.label == CHANGES["voice"].label else {}, "" if change.voice or not voiced else "목소리")
     words = change.script == SCENE  # 문장 고치기: 뜻이 달라진 장면만 새로 그린다(refit.py)

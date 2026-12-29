@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 
 from app import models
 from app.ai import story as stories
-from app.shortform import jobs, kept, limits, review, rewrite, states
+from app.shortform import jobs, kept, limits, mood, review, rewrite, states
 
 # "장면 3, 5"·"장면 2~7"과 "3장면"·"3, 5번 장면". "넓은 장면 3개"는 번호가 아니다
 _NUMBERS = r"\d+(?:\s*[,~·]\s*\d+)*"
@@ -136,7 +136,9 @@ def cut(session: Session, sf: models.Shortform, n: int) -> None:
     sf.research, sf.scenes = research, scenes
     review.recheck(sf)
     _keep_confirmed(sf, before_claims)
-    if story:
+    if story and mood.written(sf) == mood.ABSURD:
+        review.refresh_story(sf, [scene for _, scene in old])
+    elif story:
         facts = {str(c.get("id")): str(c.get("text") or "") for c in sf.research.get("claims") or []}
         refreshed = stories.refresh_warnings({**story, "review": None}, [scene for _, scene in old], scenes, facts)
         sf.research = {**sf.research, "story": {**refreshed, **({"review": story["review"]} if "review" in story else {})}}
@@ -241,7 +243,9 @@ def _renumber_story(story: dict, n: int) -> dict:
             items.append({**item, "scenes": [_shift(m, n) for m in where if m != n], "text": new})
     warnings = [new for warning in story.get("warnings") or []
                 if (new := texts[warning] if warning in texts else renumber(warning, n)) is not None]
-    return {**story, "warnings": warnings, **({"review": {**checked, "items": items}} if "review" in story else {})}
+    verdict = [{**item, "scenes": [_shift(m, n) for m in item.get("scenes") or [] if m != n], "text": shifted(item.get("text") or "", n)}
+               for item in story.get("verdict") or []]  # 병맛의 이어짐·커짐·끝(#180)
+    return {**story, "warnings": warnings, **({"verdict": verdict} if "verdict" in story else {}), **({"review": {**checked, "items": items}} if "review" in story else {})}
 
 
 def _keep_confirmed(sf: models.Shortform, before: dict) -> None:

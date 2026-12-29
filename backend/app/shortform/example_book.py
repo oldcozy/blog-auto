@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from app import models
 from app.ai import examples
 from app.clips import scenes as limits
-from app.shortform import motion, sound
+from app.shortform import mood, motion, sound
 
 _SPOT = re.compile(r"\s*\((?:[^()]*\b[xy]\s*[=:]?\s*\d[^()]*)\)")  # "(x0.27~0.8, y0.34)" 같은 자리는 그 그림에서만 맞는다
 
@@ -16,6 +16,8 @@ _SPOT = re.compile(r"\s*\((?:[^()]*\b[xy]\s*[=:]?\s*\d[^()]*)\)")  # "(x0.27~0.8
 def refusal(sf: models.Shortform) -> str:
     if sf.status != models.SF_APPROVED:
         return "영상까지 승인한 숏폼만 본보기로 기록할 수 있어요"
+    if mood.written(sf) == mood.ABSURD:  # 본보기는 사실로 쓰는 담백하게 대본의 지시문에 들어간다
+        return "지어낸 이야기(병맛)는 본보기로 기록하지 않아요"
     return "" if sf.scenes else "장면이 없어 기록할 수 없어요"
 
 

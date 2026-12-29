@@ -10,15 +10,17 @@ from urllib.parse import urlsplit
 
 from app import models
 from app.clips.scenes import plain_text
-from app.shortform import factcheck
+from app.shortform import factcheck, mood
 
 AI_NOTICE = "이 영상의 일부 장면은 AI로 만들었습니다"
+STORY_NOTICE = "웃자고 지어낸 이야기입니다. 실제 인물·사건과 관계없습니다"  # 병맛(#180)
 LIMITS = {"youtube": 5000, "instagram": 2200, "naver": 300}  # 네이버 클립은 짧게(설계값)
 SCENE_LINES = 3
 LINE_MAX = 60
 SOURCES_MAX = 8
 TAGS_MIN, TAGS_MAX = 3, 5
 FILLER_TAGS = ("상식", "잡학", "숏츠", "알아두면좋은")
+STORY_TAGS = ("지어낸이야기", "병맛", "숏츠", "웃긴영상")
 STOP_WORDS = {"이유", "정말", "진짜", "사실", "무엇", "어떻게", "왜", "그리고", "하지만", "에서", "대한", "하는", "있는"}
 
 
@@ -93,7 +95,7 @@ def hashtags(sf: models.Shortform) -> list[str]:
             if len(word) >= 2 and word not in STOP_WORDS and not word.isdigit() and word not in words:
                 words.append(word[:20])
     tags = words[: TAGS_MAX - 1]
-    for filler in FILLER_TAGS:
+    for filler in STORY_TAGS if mood.written(sf) == mood.ABSURD else FILLER_TAGS:
         if len(tags) >= TAGS_MIN + 1:
             break
         tags.append(filler)
@@ -127,7 +129,7 @@ def build(sf: models.Shortform) -> dict:
     title = _clip(_plain(sf.title or sf.topic or sf.seed), 100)
     scenes = key_lines(sf)
     sources = source_lines(sf)
-    notice = [AI_NOTICE] if ai_notice_needed(sf) else []
+    notice = ([STORY_NOTICE] if mood.written(sf) == mood.ABSURD else []) + ([AI_NOTICE] if ai_notice_needed(sf) else [])
     tags = [" ".join(hashtags(sf))]
 
     def blocks(include_scenes: int, source_title: str, src: list[str]):
