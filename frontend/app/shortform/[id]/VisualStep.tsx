@@ -10,6 +10,7 @@ import { DraftKept, DraftNotice, useDraft, usePanelFocus, type Draft } from "@/l
 
 import css from "../shortform.module.css";
 import { VISUAL_KIND_LABEL, isDoll, ownPicture, plainText, objectParticle, secondsLabel, shotLabel } from "../shortformText";
+import { DraftClear } from "./DraftClear";
 import { aiFillable, aiImageApi, aiRedrawable, needsShotPlan, pendingImages, withReveal } from "./aiImages";
 import { AccentPicker, hasAccent } from "./AccentPicker";
 import type { StepProps } from "./common";
@@ -176,6 +177,7 @@ function CardForm({ visual, main, sub, busy, onSave, onClose }: { visual: Shortf
         <Button small disabled={busy} onClick={onClose}>
           닫기
         </Button>
+        <DraftClear fields={[[main, visual.card?.main ?? ""], [sub, visual.card?.sub ?? ""]]} inputId={`card-main-${visual.n}`} disabled={busy} />
       </div>
     </>
   );
@@ -203,7 +205,8 @@ function SceneVisual({ sf, visual, text, scene, accentEditable, editable, aiOn, 
   const cardMain = useDraft(`${sf.id}:card-main:${text}`, visual.card?.main ?? "", SHORTFORM_LIMITS.cardMainMax);
   const cardSub = useDraft(`${sf.id}:card-sub:${text}`, visual.card?.sub ?? "", SHORTFORM_LIMITS.cardSubMax);
   const cardPanel = usePanelFocus<HTMLDivElement>(cardOpen, `card-open-${visual.n}`);
-  const closeCard = () => {
+  const saveCard = async () => {
+    if (!(await run(() => shortformApi.scene.card(sf, visual.n, cardMain.text.trim(), cardSub.text.trim())))) return;
     setCardOpen(false);
     cardMain.clear();
     cardSub.clear();
@@ -219,7 +222,7 @@ function SceneVisual({ sf, visual, text, scene, accentEditable, editable, aiOn, 
   const doll = isDoll(sf); // 인형 편(#179)은 그림을 그리거나 올리지 않고 장면을 다시 짠다
   const own = ownPicture(sf, visual.n);
   // 그림을 보고 고친 것(#186): 고치는 동안은 걸음의 알림, 끝난 뒤에는 그림 줄에 남은 것
-  const looked = visual.looked || (drawing && doll ? sf.motion?.scenes.find((s) => s.n === visual.n)?.note : "");
+  const looked = visual.looked || (drawing && doll ? sf.motion?.scenes.find((s) => s.n === visual.n && s.state === "working")?.note : ""); // 지난번에 실패한 까닭은 아니다
   const plan = sf.scenes.find((s) => s.n === visual.n)?.visual;
   // #114부터 글자 카드도 배경 그림의 샷이 있다
   const shot = shotLabel(plan?.shot);
@@ -399,10 +402,8 @@ function SceneVisual({ sf, visual, text, scene, accentEditable, editable, aiOn, 
                       main={cardMain}
                       sub={cardSub}
                       busy={busy}
-                      onClose={closeCard}
-                      onSave={async () => {
-                        if (await run(() => shortformApi.scene.card(sf, visual.n, cardMain.text.trim(), cardSub.text.trim()))) closeCard();
-                      }}
+                      onClose={() => setCardOpen(false)}
+                      onSave={saveCard}
                     />
                   </div>
                 )}
@@ -545,38 +546,45 @@ function VoiceCard(props: StepProps & { editable: boolean; received: boolean; mo
   );
 }
 
-/** 그림이 없어 영상을 만들 수 없는 장면(#205): 번호를 누르면 그 장면으로 간다. 못 그린 인형 장면은 까닭마다 한 번만 말한다. */
-function EmptyScenes({ sf, failures }: { sf: Shortform; failures: boolean }) {
+/** 장면 번호들. 누르면 그 장면으로 간다(#205). */
+function SceneLinks({ numbers }: { numbers: number[] }) {
   const jump = (n: number) => {
     const row = document.getElementById(`visual-row-${n}`);
     row?.scrollIntoView({ block: "center" });
     row?.focus({ preventScroll: true });
   };
-  const reasons = new Map<string, number[]>();
-  for (const n of sf.missing_pictures) {
-    const visual = sf.visuals.find((v) => v.n === n);
-    const asset = sf.assets.find((a) => a.id === visual?.asset_id);
-    const why = failures && isDoll(sf) && asset?.status === "failed" ? asset.error : "";
-    reasons.set(why, [...(reasons.get(why) ?? []), n]);
-  }
   return (
     <>
-      {[...reasons].map(([why, numbers]) => (
-        <p key={why} className="notice warn" role="note">
-          장면{" "}
-          {numbers.map((n, i) => (
-            <span key={n}>
-              {i > 0 && ", "}
-              <button type="button" className={`link-btn ${css.sceneLink}`} aria-label={`장면 ${n}로 가기`} onClick={() => jump(n)}>
-                {n}
-              </button>
-            </span>
-          ))}
-          {why ? `${objectParticle(numbers[numbers.length - 1])} 그리지 못했어요. ${reasonText(sf, why, sf.can_edit)}` : "에 그림이 없어요. 모두 채우면 영상을 만들 수 있어요. 번호를 누르면 그 장면으로 가요."}
-        </p>
+      장면{" "}
+      {numbers.map((n, i) => (
+        <span key={n}>
+          {i > 0 && ", "}
+          <button type="button" className={`link-btn ${css.sceneLink}`} aria-label={`장면 ${n}로 가기`} onClick={() => jump(n)}>
+            {n}
+          </button>
+        </span>
       ))}
     </>
   );
+}
+
+/** 못 그린 인형 장면(#205): 까닭마다 한 번만. 다른 장면을 짜는 동안에도 보인다. 고칠 수 없는 편(그만둔 편, 다른 사람의 편)에는 할 일을 말하지 않는다. */
+function FailedDolls({ sf }: { sf: Shortform }) {
+  if (!isDoll(sf)) return null;
+  const canFix = sf.can_edit && sf.status !== "cancelled";
+  const reasons = new Map<string, number[]>();
+  for (const { n, asset_id } of sf.visuals) {
+    const asset = sf.assets.find((a) => a.id === asset_id);
+    if (asset?.status !== "failed") continue;
+    const why = canFix ? asset.error : "";
+    reasons.set(why, [...(reasons.get(why) ?? []), n]);
+  }
+  return [...reasons].map(([why, numbers]) => (
+    <p key={why} className="notice warn" role="note">
+      <SceneLinks numbers={numbers} />
+      {objectParticle(numbers[numbers.length - 1])} 그리지 못했어요. {why && reasonText(sf, why, true)}
+    </p>
+  ));
 }
 
 /** [전부 다시 그리기] 확인 문구: 몇 장·걸리는 시간·올린 것은 그대로·예전 편이면 찍는 방식부터. */
@@ -646,7 +654,7 @@ export function VisualStep(props: StepProps) {
               : "대본을 승인하면 열려요. 그 전에는 돈이 드는 일을 하지 않아요."}
           </p>
           {sf.visuals.some((v) => v.full_prompt && !v.has_file) && (
-            <p className="hint">영상 조각을 미리 만들어 두려면 장면의 더보기에서 글을 복사해 영상 AI에 넣어 주세요(승인한 뒤 올릴 수 있어요).</p>
+            <p className="hint">영상 조각을 미리 만들어 두려면 {aiOn ? "장면의 더보기에서" : "장면마다"} 글을 복사해 영상 AI에 넣어 주세요(승인한 뒤 올릴 수 있어요).</p>
           )}
           <ol className={css.sceneList}>
             {sf.visuals
@@ -692,9 +700,7 @@ export function VisualStep(props: StepProps) {
             AI 그림 만드는 중이에요. {drawing}장 남았어요(한 장에 1분쯤). 다 되면 바로 고를 수 있어요.
           </p>
         )}
-        {sf.missing_pictures.length > 0 && drawing === 0 && (
-          <EmptyScenes sf={sf} failures />
-        )}
+        <FailedDolls sf={sf} />
         {editable && canDraw && (fillable > 0 || redrawable > 0) && (
           <div className="actions" style={{ marginBottom: 8 }}>
             {fillable > 0 && (
@@ -731,7 +737,13 @@ export function VisualStep(props: StepProps) {
         <section className="card" aria-labelledby="render-heading">
           <h2 id="render-heading">영상 만들기</h2>
           {sf.missing_pictures.length > 0 &&
-            (drawing > 0 ? <p className="hint">지금 그리는 장면이 다 되면 만들 수 있어요.</p> : <EmptyScenes sf={sf} failures={false} />)}
+            (drawing > 0 ? (
+              <p className="hint">지금 그리는 장면이 다 되면 만들 수 있어요.</p>
+            ) : (
+              <p className="notice warn" role="note">
+                <SceneLinks numbers={sf.missing_pictures} />에 그림이 없어요. 모두 채우면 영상을 만들 수 있어요. 번호를 누르면 그 장면으로 가요.
+              </p>
+            ))}
           {!voiceReady && (
             <p className="hint">
               {sf.narration?.busy ? "뮤즈 목소리를 기다리는 중이에요. 받으면 만들 수 있어요." : "뮤즈에게 목소리를 맡기거나 [목소리 없이]를 골라 주세요."}

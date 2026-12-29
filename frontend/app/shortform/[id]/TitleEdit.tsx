@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/Button";
 import { shortformApi } from "@/lib/api";
 import { DraftKept, DraftNotice, useDraft, usePanelFocus } from "@/lib/draft";
 
+import { DraftClear } from "./DraftClear";
 import type { StepProps } from "./common";
 
 const STAGES = ["script_review", "voice_wait", "final_review"];
@@ -55,13 +56,11 @@ export function TitleEdit({ sf, canEdit, busy, run }: Pick<StepProps, "sf" | "ca
           small
           type="button"
           disabled={busy}
-          onClick={() => {
-            setOpen(false);
-            title.clear();
-          }}
+          onClick={() => setOpen(false)}
         >
           닫기
         </Button>
+        <DraftClear fields={[[title, sf.title]]} inputId="shortform-title" disabled={busy} />
       </div>
     </form>
   );

@@ -10,7 +10,7 @@
 .screen :global(.btn.small)::after {
   content: "";
   position: absolute;
-  inset: -3px 0; /* 테두리 1px 안쪽부터 잰다 */
+  inset: -3.5px 0; /* 테두리(1.5px, 화면에 따라 1px로 그려진다) 안쪽부터 잰다: 40 - 3 + 7 = 44 */
 }
 
 /* 목록: "⋯"는 제목 오른쪽 위(그림 왼쪽), 누르면 그 줄 아래에 메뉴 */

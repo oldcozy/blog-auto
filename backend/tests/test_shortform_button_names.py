@@ -698,3 +698,24 @@ def test_a_wrong_name_is_caught():
     assert dead_ends("영상을 만든 뒤예요. 그림·목소리 탭의 [영상 만들기]를 눌러 주세요", sf, "", [back]) == ["영상 만들기"]
     assert dead_ends("그림·목소리 탭의 [영상 만들기]를 눌러 주세요", sf, "", [back]) == ["영상 만들기"]  # 먼저 돌아가야 한다는 말이 없다
     assert dead_ends("그림·목소리 탭의 [여기로 돌아가서 고치기]를 누른 뒤 [영상 만들기]", sf, "", [], lambda tab: back) == []
+
+
+def test_closing_a_form_keeps_what_was_typed():
+    """글 적는 칸의 [닫기]는 적던 글을 지우지 않는다. 저장된 글로 되돌리는 길은 [적던 글 지우기]다(#205)."""
+    forms = {"[id]/TitleEdit.tsx": 1, "[id]/ScriptStep.tsx": 1, "[id]/DollCard.tsx": 2, V: 1}
+    for file, count in forms.items():
+        source = (SCREENS / file).read_text(encoding="utf-8")
+        assert source.count("<DraftClear ") == count, file
+        closing = re.findall(r"<Button\b(?:(?!<Button\b).)*?>\s*닫기\s*</Button>", source, re.S)
+        assert len(closing) >= count and not any(".clear()" in button for button in closing), file
+    assert 'onClose={() => setCardOpen(false)}' in (SCREENS / V).read_text(encoding="utf-8")
+
+
+def test_the_screen_asks_for_pictures_only_when_a_person_can_add_them():
+    """차례를 기다리는 동안에는 모든 장면이 비어 있다. "모두 채우면"은 [영상 만들기] 칸(그림·목소리 고르기에서 주인에게만)에서 한 번만 말한다(#205)."""
+    source = flat((SCREENS / V).read_text(encoding="utf-8"))
+    assert source.count("에 그림이 없어요") == 1
+    assert source.index("{canRender && (") < source.index("에 그림이 없어요")
+    assert flat('const canRender = sf.status === "voice_wait" && canEdit;') in source
+    # 못 그린 인형 장면의 까닭은 다른 장면을 짜는 중에도 보이고, 할 일은 고칠 수 있는 편에만
+    assert flat("<FailedDolls sf={sf} />") in source and flat('const canFix = sf.can_edit && sf.status !== "cancelled";') in source

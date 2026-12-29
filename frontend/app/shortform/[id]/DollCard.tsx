@@ -9,6 +9,7 @@ import { DraftKept, DraftNotice, useDraft, usePanelFocus } from "@/lib/draft";
 import css from "../shortform.module.css";
 import { isDoll, ownPicture, plainText, secondsLabel, waitingToldAbove } from "../shortformText";
 import { aiImageApi } from "./aiImages";
+import { DraftClear } from "./DraftClear";
 import type { StepProps } from "./common";
 import { wayToVisual } from "./ways";
 
@@ -57,13 +58,11 @@ export function RemakeScene({ sf, n, busy, run }: { sf: Shortform; n: number } &
         <Button
           small
           disabled={busy}
-          onClick={() => {
-            setOpen(false);
-            wish.clear();
-          }}
+          onClick={() => setOpen(false)}
         >
           닫기
         </Button>
+        <DraftClear fields={[[wish, ""]]} inputId={id} disabled={busy} />
       </div>
     </div>
   );
@@ -105,13 +104,11 @@ export function RemakeAll({ sf, what, count, disabled, run }: { sf: Shortform; w
         <Button
           small
           disabled={disabled}
-          onClick={() => {
-            setOpen(false);
-            wish.clear();
-          }}
+          onClick={() => setOpen(false)}
         >
           닫기
         </Button>
+        <DraftClear fields={[[wish, ""]]} inputId="wish-all" disabled={disabled} />
       </div>
     </div>
   );

@@ -20,6 +20,7 @@ import { DraftKept, DraftNotice, StrayDrafts, focusOpener, useDraft, usePanelFoc
 
 import css from "../shortform.module.css";
 import { COLOR_LABEL, VERDICT_LABEL, colorBadge, colorCounts, plainText, secondsLabel, shotLabel, visibleLength, voiceWhy } from "../shortformText";
+import { DraftClear } from "./DraftClear";
 import { AccentPicker } from "./AccentPicker";
 import type { StepProps } from "./common";
 import { DollWaiting } from "./DollCard";
@@ -289,13 +290,11 @@ function SceneText({ sf, scene, editable, cuttable, editing, setEditing, onCut, 
         <Button
           small
           disabled={busy}
-          onClick={() => {
-            setEditing(false);
-            draft.clear();
-          }}
+          onClick={() => setEditing(false)}
         >
           닫기
         </Button>
+        <DraftClear fields={[[draft, scene.text]]} inputId={`scene-${scene.n}-text`} disabled={busy} />
       </div>
     </div>
   );
