@@ -76,7 +76,7 @@ D:\prod\motion-agent\venv\Scripts\sseobom-motion.exe scripts\motion_agent.py --l
 GL 시험은 CI에서 건너뛴다(moderngl은 이 프로그램만 쓰는 패키지라 백엔드에 없다). 리눅스에서 직접: `apt install libegl1 libegl-mesa0` → `pip install -r scripts/motion/requirements.txt pytest` → `cd backend && pytest --noconftest tests/test_motion_*.py`.
 
 ## 블록 장면 (`blocks/`, 이슈 #177)
-장면 설명(JSON) → 둥근 블록 장난감들의 3D 그림 한 장이나 영상. 그림 장면과 달리 동물과 사람의 몸이 움직인다. 1단계는 프로그램만이고, 앱에서 맡기는 일(대본 → 장면 설명 → 검수)은 2단계다.
+장면 설명(JSON) → 둥근 블록 장난감들의 3D 그림 한 장이나 영상. 그림 장면과 달리 동물과 사람의 몸이 움직인다. 앱이 맡기는 차례(대본 → 장면 설명 → 저화질 초안 → 고화질)는 `docs/tasks/shortform-doll.md`.
 
 ```
 ... scripts\motion_agent.py --local-block scripts\motion\samples\blocks\1_carry.json 6 --state-dir D:\prod\motion-agent    # 장면 옆에 1_carry.block.jpg(그림 한 장)와 1_carry.block.mp4
@@ -88,7 +88,7 @@ GL 시험은 CI에서 건너뛴다(moderngl은 이 프로그램만 쓰는 패키
 
 | 파일 | 하는 일 |
 |---|---|
-| `scene.py` | 형식·검사·해시·`describe()`(Claude에게 줄 설명). **표준 라이브러리만**: 2단계에서 백엔드가 똑같은 사본을 쓸 수 있다 |
+| `scene.py` | 형식·검사·해시·`describe()`(Claude에게 줄 설명). **표준 라이브러리만**: 백엔드가 똑같은 사본(`backend/app/clips/block_scene.py`)을 쓴다. 고치면 다시 복사한다(시험이 견준다) |
 | `play.py` | 설명 + 초 → 시각마다의 자세와 물건 자리. 자리 정하기, 이동 → 자세 → 겹치는 몸짓 |
 | `walk.py` | 길 찾기(가구 비켜 가기)와 발 디딤. 디딘 발은 땅에 박혀 있고 몸이 지나가므로 미끄러지지 않는다 |
 | `change.py` | 시간에 따라 바뀌는 물건: `moves`(옮김·커짐·돌기)·`sway`·`show`를 그 시각의 자리·크기로. 처음에 한 번 셈해 두고 시각만 넣어 꺼내므로 장면을 다시 준비하지 않는다 |
