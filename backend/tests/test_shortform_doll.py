@@ -316,7 +316,7 @@ def test_whole_way(client, program, claude, renders):
     draft = _specs(program, "final", 540)
     assert draft == stills and {job["quality"] for job in program.jobs if job["kind"] == "final"} == {"draft"}
     assert sf["motion"]["doll"]["times"]["draft"] == {**sf["motion"]["doll"]["times"]["draft"], "scenes": 3, "prepare": 7.5, "draw": 18.0, "frame": 0.2}
-    assert "한 장 0.20초" in sf["motion"]["scenes"][0]["note"]
+    assert "한 장 0.20초" in sf["motion"]["scenes"][0]["more"] and sf["motion"]["scenes"][0]["note"] == ""
     assert "저화질 초안은" in client.post(f"/api/shortforms/{sf_id}/approve-final", json={}).json()["detail"]  # 초안은 승인하지 못한다
     _act(client, sf_id, "approve-final", expect=409)
     assert "저화질 초안" in sf["muse_voice"]["blocked"]  # 버릴 영상에 뮤즈 크레딧을 쓰지 않는다
@@ -410,13 +410,41 @@ def test_a_scene_that_never_passes_fails_alone(client, program, claude):
     sf = _pictures(client, program, sf_id)
     assert sf["status"] == "voice_wait" and sf["missing_pictures"] == [2]
     row = next(a for a in sf["assets"] if a["scene_no"] == 2)
-    assert row["status"] == "failed" and "4번 써도" in row["error"] and "겹쳐요" in row["error"]
+    assert (row["status"], row["error"]) == ("failed", doll.REDO)
     assert sum("[장면 2]" in text for text in claude.asked) == doll.WRITES_MAX
     program.refuse.clear()
     _act(client, sf_id, "images")  # 빈 장면 채우기: 그림 제공자가 없어도 인형은 된다
     worker.process_shortform()
     _pump(program, sf_id)
     assert _get(client, sf_id)["missing_pictures"] == []
+
+
+@needs_ffmpeg
+def test_program_words_stay_in_the_log(client, program, claude, renders, caplog):
+    """못 그린 장면이 여럿이어도 "장면 1, 2를 그리지 못했어요"와 할 일은 한 번만. "slow: ..." 같은 프로그램 말은 로그에만 남는다(#205)."""
+    sf_id = _make(2)
+    _pictures(client, program, sf_id)
+    _draft(client, program, sf_id)
+    _act(client, sf_id, "high-quality")
+    program.refuse = {1: [("slow", "한 장이 너무 느려요")], 2: [("slow", "한 장이 너무 느려요")]}
+    with caplog.at_level("WARNING", logger="worker"):
+        sf = _finish(client, program, sf_id)
+    assert sf["error"] == f"장면 1, 2를 그리지 못했어요. {doll.REDO}"
+    assert [scene["note"] for scene in sf["motion"]["scenes"]] == [doll.REDO, doll.REDO]
+    assert "slow: 한 장이 너무 느려요" in caplog.text
+
+
+@pytest.mark.parametrize(("old", "new"), [
+    ("장면 설명을 4번 써도 그릴 수 없었어요. recipe: dog: 겹쳐요", doll.REDO),
+    ("노트북이 이 장면을 그리지 못했어요. program: Traceback", doll.AGAIN_LATER),
+    ("1, 3번 장면을 그리지 못했어요. 보여 드린 장면을 고화질로는 그리지 못했어요. 그 장면의 [이 장면 다시 짜기]로 바꾼 뒤 다시 만들어 주세요. recipe: 멈췄어요",
+     f"장면 1, 3을 그리지 못했어요. {doll.REDO}"),
+    ("다시 짜지 못해 예전 장면을 그대로 뒀어요. 장면 설명을 4번 써도 그릴 수 없었어요. recipe: 겹쳐요", f"다시 짜지 못해 예전 장면을 그대로 뒀어요. {doll.REDO}"),
+    (f"장면 2를 그리지 못했어요. {doll.REDO}", f"장면 2를 그리지 못했어요. {doll.REDO}"),
+    ("영상을 만들지 못했어요", "영상을 만들지 못했어요"), ("", ""),
+])
+def test_notes_saved_before_are_shown_without_program_words(old, new):
+    assert doll.plain(old) == new
 
 
 @needs_ffmpeg

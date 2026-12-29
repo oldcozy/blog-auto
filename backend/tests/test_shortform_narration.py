@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import event
+from sqlalchemy import delete, event
 
 from app import models, muse, muse_results, muse_spec, worker
 from app.clips import render as clip_render
@@ -838,3 +838,17 @@ def test_narration_screen_voice_is_the_one_that_would_be_sent(sf_env):
     set_sf(sf_id, status=models.SF_FINAL_REVIEW, video_seconds=10.0, video_path=video_file(sf_id))
     post(a, sf_id, "muse-voice", voice="shortform-2")
     assert view(a, sf_id)["narration"]["voice"] == "shortform-2"
+
+
+def test_the_screen_says_why_this_voice_is_picked(sf_env):
+    """처음에는 무료 목소리, 한 번 맡겼으면(취소했어도) 이 편에 맡긴 목소리(#205)."""
+    a, _, ids = sf_env
+    _, sf_id, item = start(a, ids)
+    assert view(a, sf_id)["narration"]["voice_asked"] is True
+    assert a.post(f"/api/muse/requests/{item['id']}/cancel").status_code == 200
+    assert view(a, sf_id)["narration"]["voice_asked"] is True
+    with SessionLocal() as session:
+        session.execute(delete(models.MuseRequest).where(models.MuseRequest.shortform_id == sf_id))
+        session.commit()
+    assert view(a, sf_id)["narration"]["voice_asked"] is False
+    assert view(a, sf_id)["narration"]["voice"] == muse_spec.SHORTFORM_DEFAULT_VOICE

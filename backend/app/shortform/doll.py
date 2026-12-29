@@ -388,12 +388,32 @@ def refuse(session: Session, row: models.ShortformMotion, code_fault: bool, mess
     if code_fault:
         _requeue(row, message)
     elif _shown(row):
-        _give_up(row, f"{_SHOWN_NOTE} {message[:300]}")
+        _give_up(row, REDO, message)
     else:
         _rewrite(row, (row.recipe or {}).get("blocks"), message)
 
 
-_SHOWN_NOTE = "보여 드린 장면을 고화질로는 그리지 못했어요. 그 장면의 [이 장면 다시 짜기]로 바꾼 뒤 다시 만들어 주세요."
+# 못 그린 까닭(줄의 error)은 할 일 한 줄만. 화면이 "장면 2, 5를 그리지 못했어요." 뒤에 까닭마다 한 번 붙인다. 프로그램 말은 로그에(#205)
+REDO = "그 장면의 [이 장면 다시 짜기]로 바꾼 뒤 다시 만들어 주세요."
+AGAIN_LATER = "노트북 프로그램에 문제가 있었어요. 잠시 뒤 다시 만들어 주세요."
+TOO_LONG = "그리는 데 너무 오래 걸렸어요"
+# 이 판 전에 남긴 까닭: 뒤에 "recipe: ..." 같은 프로그램 말이 붙어 있다(저장된 것은 그대로 두고 보일 때만 바꾼다)
+_OLD_NOTE = re.compile(r"(노트북이 이 장면을 그리지 못했어요\. )|장면 설명을 \d+번 써도 그릴 수 없었어요\. |보여 드린 장면을 고화질로는 그리지 못했어요\. ")
+_OLD_NUMBERS = re.compile(r"^((?:\d+, )*\d+)번 장면을 그리지 못했어요\. ")
+
+
+def scenes_failed(numbers: list[int]) -> str:
+    """장면 2, 5를 그리지 못했어요."""
+    return f"장면 {', '.join(map(str, numbers))}{'를' if numbers[-1] % 10 in (2, 4, 5, 9) else '을'} 그리지 못했어요."
+
+
+def plain(text: str) -> str:
+    """화면에 보일 까닭. 새로 남기는 글은 그대로다."""
+    old = _OLD_NOTE.search(text or "")
+    if old is None:
+        return text
+    head = _OLD_NUMBERS.sub(lambda found: f"{scenes_failed([int(n) for n in found[1].split(', ')])} ", text[:old.start()])
+    return head + (AGAIN_LATER if old[1] else REDO)
 
 
 def _shown(row: models.ShortformMotion) -> bool:
@@ -403,7 +423,7 @@ def _shown(row: models.ShortformMotion) -> bool:
 
 def _requeue(row: models.ShortformMotion, reason: str) -> None:
     if row.tries >= motion.TRIES_MAX:
-        _give_up(row, f"노트북이 이 장면을 그리지 못했어요. {reason[:300]}")
+        _give_up(row, AGAIN_LATER, reason)
         return
     motion._release(row)
     row.status = M.MOTION_PREVIEW_QUEUED if row.status == M.MOTION_PREVIEW_RUNNING else M.MOTION_FINAL_QUEUED
@@ -414,20 +434,22 @@ def _rewrite(row: models.ShortformMotion, scene: dict | None, problems: str) -> 
     motion._release(row)
     row.history = [*(row.history or []), {"recipe": scene, "problems": problems[:6000]}][-4:]
     if row.attempts >= (FIX_WRITES if _fixing(row) else WRITES_MAX):
-        _give_up(row, f"장면 설명을 {row.attempts}번 써도 그릴 수 없었어요. {problems[:300]}")
+        _give_up(row, REDO, f"장면 설명을 {row.attempts}번 썼다. {problems}")
         return
     row.status, row.tries, row.asks = M.MOTION_PLAN, 0, 0
     if _fixing(row):
         row.recipe = _look(row)["old"]["recipe"]  # 이웃 장면을 쓸 때 거절된 것을 보이지 않게
 
 
-def _give_up(row: models.ShortformMotion, reason: str) -> None:
-    """이 장면을 만들지 못한다. 그림을 보고 고치던 장면이면 고치기 전의 것을, 다시 짜던 장면이면 예전 장면을 그대로 쓴다."""
+def _give_up(row: models.ShortformMotion, reason: str, detail: str = "") -> None:
+    """이 장면을 만들지 못한다. 그림을 보고 고치던 장면이면 고치기 전의 것을, 다시 짜던 장면이면 예전 장면을 그대로 쓴다.
+    reason은 화면에 보일 할 일 한 줄, detail은 로그에만 남길 자세한 까닭."""
+    full = f"{reason} {detail[:6000]}".rstrip()
     if _fixing(row):
-        logger.info(f"doll scene {row.scene_no} keeps the version before the fix: {reason}", extra=_log(row))
+        logger.info(f"doll scene {row.scene_no} keeps the version before the fix: {full}", extra=_log(row))
         _pass(row, _look(row)["old"], end="unfixed")
         return
-    logger.warning(f"doll scene {row.scene_no} given up: {reason}", extra=_log(row))
+    logger.warning(f"doll scene {row.scene_no} given up: {full}", extra=_log(row))
     old, row.preview_path = (row.best or {}).get("old"), ""
     if not old:
         motion._fail(row, reason)
@@ -459,8 +481,8 @@ def settled(session: Session, sf: models.Shortform, run: models.ShortformMotionR
         return
     remade = [row for row in rows if "old" in (row.best or {})]
     if failed:
-        numbers = ", ".join(map(str, sorted(failed)))
-        stop(session, sf, f"{numbers}번 장면을 그리지 못했어요. {next(iter(failed.values()))}")
+        reasons = dict.fromkeys(failed[n] for n in sorted(failed))  # 까닭이 같으면 한 번만
+        stop(session, sf, " ".join(f"{scenes_failed([n for n in sorted(failed) if failed[n] == reason])} {reason}" for reason in reasons))
     elif remade and all(row.best.get("kept") for row in remade):  # 바뀐 것이 없으니 영상을 다시 만들지 않는다
         stop(session, sf, remade[0].error)
 
@@ -527,9 +549,9 @@ def sweep_run(session: Session, sf: models.Shortform | None, run: models.Shortfo
         if row.status not in M.MOTION_RUNNING:
             continue
         if motion._age(row.claimed_at) > JOB_MAX_SECONDS and _shown(row):
-            _give_up(row, f"{_SHOWN_NOTE} 그리는 데 너무 오래 걸렸어요")
+            _give_up(row, REDO, TOO_LONG)
         elif motion._age(row.claimed_at) > JOB_MAX_SECONDS:
-            _rewrite(row, (row.recipe or {}).get("blocks"), "그리는 데 너무 오래 걸렸어요. 물건과 조각 수를 줄이고 더 단순하게 적어 주세요")
+            _rewrite(row, (row.recipe or {}).get("blocks"), f"{TOO_LONG}. 물건과 조각 수를 줄이고 더 단순하게 적어 주세요")
         elif motion._age(row.lease_at) > motion.LEASE_SECONDS:
             logger.warning("doll job lost contact, queued again", extra=_log(row))
             _requeue(row, "움직임 프로그램의 연락이 끊겼어요")
@@ -574,7 +596,7 @@ def write_next(session: Session, run_id: int, beat=None, ask=None) -> bool:
     for row in batch:
         row.asks += 1  # 부르기 전에 센다: 부르다 워커가 죽어도 끝없이 되풀이하지 않게
         if row.asks > (ASKS_MAX if sheet else SHEET_MAX):
-            _give_up(row, "Claude가 장면 설명을 쓰지 못했어요. 잠시 뒤 [이 장면 다시 짜기]를 눌러 주세요")
+            _give_up(row, "AI가 장면을 짜지 못했어요. 잠시 뒤 그 장면의 [이 장면 다시 짜기]를 눌러 주세요.")
     batch = [row for row in batch if row.status == M.MOTION_PLAN]
     motion._settle(session, run)
     if not batch:
@@ -893,11 +915,11 @@ def _phase(row: models.ShortformMotion) -> str:
 
 def scene_view(row: models.ShortformMotion) -> dict:
     facts = (row.best or {}).get("still" if row.level == STILL else "final") or {}
-    label, note = _STEPS.get(row.status, ""), row.error
+    label, note, more = _STEPS.get(row.status, ""), plain(row.error), ""  # more: 화면이 "자세히"로 접는 것(그린 시간)
     if row.status == M.MOTION_DONE:
         label = f"{LEVEL_LABELS[row.level]} 다 됨"
         if facts.get("draw"):
-            note = ". ".join(t for t in (note, f"준비 {facts['prepare']:.0f}초 · 그리기 {facts['draw']:.0f}초 · 한 장 {facts['frame']:.2f}초") if t)
+            more = f"준비 {facts['prepare']:.0f}초 · 그리기 {facts['draw']:.0f}초 · 한 장 {facts['frame']:.2f}초"
     elif row.status == M.MOTION_FAILED:
         label = "못 그림"
     elif _phase(row) == LOOKING:
@@ -906,7 +928,7 @@ def scene_view(row: models.ShortformMotion) -> dict:
         note = looked.view("", fixes, _look(row).get("end") or "", names_of(object_session(row).get(M.Shortform, row.shortform_id), (row.recipe or {}).get("blocks")))[0]
     elif row.status == M.MOTION_PLAN and row.attempts:
         label = f"장면 다시 짜는 중({row.attempts + 1}번째)"
-    return {"n": row.scene_no, "state": row.status if row.status in M.MOTION_ENDED else "working", "label": label, "note": note}
+    return {"n": row.scene_no, "state": row.status if row.status in M.MOTION_ENDED else "working", "label": label, "note": note, "more": more}
 
 
 def label_of(rows: list[models.ShortformMotion]) -> str:

@@ -695,9 +695,15 @@ STATE_LABELS = {
     "accepted": "받음",
     "retrying": "다시 부탁함",
     "needs_human": "사람 확인 필요",
-    "stale": "낡은 요청",
+    "stale": "지난 요청",
     "cancelled": "취소함",
 }
+
+
+def _voice_asked(session: Session, sf: models.Shortform) -> bool:
+    """기본 목소리가 이 편에 이미 맡긴 요청의 것인가(muse.shortform_default_voice가 보는 바로 그 요청). 아니면 처음 고르는 목소리다."""
+    spec = session.scalar(select(models.MuseRequest.spec).where(models.MuseRequest.shortform_id == sf.id).order_by(models.MuseRequest.id.desc()).limit(1))
+    return isinstance(spec, dict) and (spec.get("voice") or muse_spec.SHORTFORM_LEGACY_VOICE) in muse_spec.SHORTFORM_VOICES
 
 
 def view(session: Session, sf: models.Shortform) -> dict:
@@ -755,6 +761,7 @@ def view(session: Session, sf: models.Shortform) -> dict:
         "request_id": item.id if item is not None else None, "status": item.status if item is not None else "",
         "attempt": attempt, "max_attempts": MAX_ATTEMPTS, "issues": issues, "note": note,
         "voice": muse.shortform_default_voice(session, sf),  # 지금 맡기면 갈 목소리(화면의 선택과 크레딧 안내가 이것을 따른다)
+        "voice_asked": _voice_asked(session, sf),
         "created_at": muse._iso(item.created_at) if item is not None else None,
         "muse_notes": item.notes if item is not None else "",
         "voice_outdated": outdated,  # 꽂혀 있는 뮤즈 목소리가 고치기 전 대본을 읽은 것
