@@ -754,7 +754,7 @@ def view(session: Session, sf: models.Shortform) -> dict:
         "state": state, "label": STATE_LABELS.get(state, ""), "busy": state in ("waiting", "making", "checking", "retrying"),
         "request_id": item.id if item is not None else None, "status": item.status if item is not None else "",
         "attempt": attempt, "max_attempts": MAX_ATTEMPTS, "issues": issues, "note": note,
-        "voice": str(spec.get("voice") or muse.shortform_default_voice(session, sf)),
+        "voice": muse.shortform_default_voice(session, sf),  # 지금 맡기면 갈 목소리(화면의 선택과 크레딧 안내가 이것을 따른다)
         "created_at": muse._iso(item.created_at) if item is not None else None,
         "muse_notes": item.notes if item is not None else "",
         "voice_outdated": outdated,  # 꽂혀 있는 뮤즈 목소리가 고치기 전 대본을 읽은 것
@@ -1004,7 +1004,7 @@ def _ask_again(session: Session, sf: models.Shortform, item: models.MuseRequest,
     """자동 다시 부탁: 같은 목소리·메모로 attempt+1 요청을 새로 낸다(앞 요청은 done으로 이미 닫혔다)."""
     spec = item.spec or {}
     built = muse_spec.build_shortform_narration(
-        sf, str(spec.get("voice") or muse_spec.SHORTFORM_DEFAULT_VOICE), script_key=jobs.script_key(sf.scenes),
+        sf, str(spec.get("voice") or muse_spec.SHORTFORM_LEGACY_VOICE), script_key=jobs.script_key(sf.scenes),
         approved=approved_stamp(sf), attempt=int(spec.get("attempt") or 1) + 1, previous_issues=issues,
         chain=_chain_of(item))
     again = models.MuseRequest(post_id=None, shortform_id=sf.id, owner_id=item.owner_id, status=models.MUSE_WAITING,

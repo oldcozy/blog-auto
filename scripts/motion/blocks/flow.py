@@ -4,7 +4,7 @@ import math
 
 import numpy as np
 
-from .solid import GLOW, PUFF, WATER, chain, move, rgb, rise, shade, turn
+from .solid import BALL, CRUMB, GLOW, PUFF, VAPOR, WATER, chain, move, rgb, rise, shade, turn
 
 BOX = {"stream": ((-.05, -.05, -.05), (.05, .05, .05)), "smoke": ((-.16, 0, -.16), (.16, 1.0, .16)), "fire": ((-.18, 0, -.18), (.18, .62, .18))}
 LIFE, PUFFS = 2.4, 13
@@ -25,6 +25,46 @@ def smoke(kit, m, size, color, accent, t, span, phase):
         away = size * (.03 + .12 * f)
         spot = m[:3, 3] + np.array([away * math.cos(w) + .1 * size * math.sin(1.6 * f * math.pi + j), size * 1.05 * f ** .85, .7 * away * math.sin(w)])
         kit.ball(move(*spot), (r, r * .9, r), rgb(accent if j % 3 == 0 else color), PUFF)
+
+
+def steam(kit, m, size, color, accent, t, span, phase):
+    """2판의 연기·김: 비쳐 보이는 부드러운 덩이가 가늘게 피어올라 넓게 흩어진다(윤곽이 없어 공이나 달걀로 보이지 않는다)."""
+    life, count = 2.6, 18
+    gap = life / count
+    for j in range(math.floor((t + phase - life) / gap) + 1, math.floor((t + phase) / gap) + 1):
+        born = j * gap - phase
+        if not span[0] <= born <= span[1]:
+            continue
+        f = (t - born) / life
+        dense = min(f * 7, 1) * (1 - f)
+        if dense < .02:
+            continue
+        r = size * (.075 + .2 * f ** .8) * (1 + .18 * math.sin(j * 1.7))
+        sway = size * (.02 + .13 * f)
+        spot = m[:3, 3] + np.array([sway * math.sin(j * 2.4 + 2.2 * f) + .06 * size * math.sin(5 * f - 1.7 * (t + phase)) * f, size * 1.15 * f ** .9 + .3 * r, .6 * sway * math.cos(j * 2.4)])
+        kit.add(BALL, move(*spot), (r, r, r), rgb(accent if j % 3 == 0 else color), VAPOR, (dense, j % 97, 0, 0))
+
+
+def grains(kit, a, b, arc, big, color, t, span):
+    """알갱이(사료·밥)가 쏟아진다."""
+    took = .2 + .24 * float(np.linalg.norm(np.subtract(b, a)))
+    for j in range(max(math.floor((t - took - span[0]) / .022), 0), math.floor((min(t, span[1]) - span[0]) / .022) + 1):
+        s = (t - span[0] - j * .022) / took
+        if 0 <= s <= 1:
+            spot = lerp_drop(np.asarray(a, float), np.asarray(b, float), s, arc) + np.array([math.sin(j * 2.4), .3 * math.sin(j * 1.3), math.cos(j * 2.4)]) * .022
+            kit.ball(move(*spot), (big, big * .75, big), shade(rgb(color), .88 + .14 * (j % 3)), CRUMB)
+
+
+def splash(kit, spot, u, size, color):
+    """담긴 것에 무엇이 떨어진 자리에서 튀는 방울. u: 떨어진 뒤의 초."""
+    life = .55
+    if not 0 <= u < life:
+        return
+    f = u / life
+    for j in range(12):
+        w, out = j * 2.4, size * (.5 + .35 * (j % 3) / 2) * f
+        drop = size * (.085 + .03 * (j % 3)) * min(5 * f, 1) * (1 - f)
+        kit.ball(move(spot[0] + out * math.cos(w), spot[1] + size * (2.6 + .9 * (j % 2)) * f * (1 - f), spot[2] + out * math.sin(w)), max(drop, 1e-3), shade(color, 1.1), WATER)
 
 
 def fire(kit, m, size, color, accent, t, seen, phase):
@@ -51,8 +91,9 @@ def fire(kit, m, size, color, accent, t, seen, phase):
             kit.ball(m @ move(0, size * (.35 + .75 * f), size * (.12 * math.cos(i * 2.4) + .07 * math.sin(5 * f + i))), r, core, GLOW)
 
 
-def stream(kit, a, b, arc, size, color, accent, t, span, phase, pool, hit=None):
+def stream(kit, a, b, arc, size, color, accent, t, span, phase, pool, hit=None, most=math.inf):
     """a에서 b까지 앞머리가 뻗어 가며 자라고, 그칠 때는 꼬리가 따라 떨어진다. pool: 바닥이면 웅덩이가 번진다.
+    most: 튀는 방울이 퍼지는 한도(그릇 안).
     hit: 중간에 인물에 부딪히면 (그때의 s, 갈라져 흘러내리는 길들). 거기까지만 흐르고 튀며 갈라진다."""
     a, b, c = np.asarray(a, float), np.asarray(b, float), rgb(color)
     stop = hit[0] if hit else 1.0
@@ -81,7 +122,7 @@ def stream(kit, a, b, arc, size, color, accent, t, span, phase, pool, hit=None):
         f, w = (t - born) / life, j * 2.4
         drop = size * (.014 + .008 * (j % 3)) * min(4 * f, 1, 5 * (1 - f))
         if drop > .001:
-            out = size * (.1 + .05 * (j % 4)) * f * 1.6
+            out = min(size * (.1 + .05 * (j % 4)) * f * 1.6, most)
             kit.ball(move(here[0] + out * math.cos(w), here[1] + size * (.9 + .25 * (j % 2)) * f * (1 - f) * .55, here[2] + out * math.sin(w)), drop, rgb(accent), WATER)
     k = rise(begun, begun + .3, t) * (1 - rise(over, over + .35, t)) if begun > -math.inf else 1 - rise(over, over + .35, t) if over < math.inf else 1.0
     for i in range(6):  # 떨어지는 자리의 거품

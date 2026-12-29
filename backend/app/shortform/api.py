@@ -114,7 +114,7 @@ class RemakeRequest(Action):
 
 
 class MuseVoiceRequest(Action):
-    """[뮤즈에게 목소리 입히기]: voice는 뮤즈 목소리 이름(muse_spec.SHORTFORM_VOICES, 비우면 이 편에 맡긴 목소리, 없으면 shortform-3), note는 뮤즈에게 남길 메모."""
+    """[뮤즈에게 목소리 입히기]: voice는 뮤즈 목소리 이름(muse_spec.SHORTFORM_VOICES, 비우면 이 편에 맡긴 목소리, 없으면 muse_spec.SHORTFORM_DEFAULT_VOICE), note는 뮤즈에게 남길 메모."""
     voice: str = Field(default="", max_length=40)
     note: str = Field(default="", max_length=muse.NOTE_MAX)
 
@@ -167,7 +167,9 @@ class SceneVisualOut(BaseModel):
     reveal: str = ""
     after: dict | None = None
     change: str = ""  # 그 장면에서 달라지는 것 한 줄 "A → B"(#159, 예전 장면은 빈 값)
-    looked: str = ""  # 인형 장면을 그림을 보고 고쳤으면 무엇이 걸려 어떻게 고쳤는지 한 줄(#186)
+    # 인형 장면을 그림을 보고 고쳤으면(#186) 짧은 한 줄과, 펼치면 보일 지적들(고칠 방법은 뺀다. #191)
+    looked: str = ""
+    looked_more: list[str] = []
 
 
 class ShortformOut(BaseModel):

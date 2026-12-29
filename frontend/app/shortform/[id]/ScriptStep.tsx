@@ -15,7 +15,7 @@ import {
   type ShortformSource,
 } from "@/lib/api";
 
-import { SHORTFORM_MUSE_VOICES, SHORTFORM_VOICE_CREDIT_NOTE } from "@/lib/api/muse";
+import { SHORTFORM_MUSE_VOICES } from "@/lib/api/muse";
 
 import css from "../shortform.module.css";
 import { COLOR_LABEL, VERDICT_LABEL, colorBadge, colorCounts, plainText, secondsLabel, shotLabel, visibleLength } from "../shortformText";
@@ -25,7 +25,7 @@ import { LookCard } from "./LookCard";
 import { ContinueCard, ContinuesLine } from "./ContinueCard";
 import { RewriteCard } from "./RewriteCard";
 import { ChangeLines } from "./StepBack";
-import { readingEstimate, retryNote } from "./NarrationCard";
+import { narrationCostNote, readingEstimate } from "./NarrationCard";
 
 /** 하는 중(워커 차례)이면 대본을 고칠 수 없다(서버 review.edit_scene_text). 그만둔 편·완성도 막는다. */
 const WORKING_STATES = new Set([
@@ -379,8 +379,7 @@ export function ScriptStep({ sf, canEdit, busy, run, onError }: StepProps) {
       <input type="checkbox" checked={withVoice} disabled={busy} onChange={(e) => setVoicePick(e.target.checked)} />
       {haveVoice ? "승인하면 목소리를 새로 맡기기" : "승인하면 목소리도 바로 맡기기"}
       <span className="hint">
-        {readingEstimate(sf.narration)} {voicePlan?.label}
-        {voicePlan?.credit ? ` · ${SHORTFORM_VOICE_CREDIT_NOTE}` : ""}. {retryNote(sf.narration)}
+        {readingEstimate(sf.narration)} {voicePlan?.label}. {narrationCostNote(sf.narration, sf.narration.voice)}
       </span>
     </label>
   );

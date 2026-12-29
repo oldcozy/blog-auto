@@ -7,7 +7,7 @@ import math
 
 import numpy as np
 
-from . import flow, foods, wares
+from . import flow, foods, pools, wares
 from .solid import CLOTH, CRUMB, FUR, GLAZE, GLOW, GRAIN, LEAF, MATTE, METAL, PILE, WATER, Kit, bounds, chain, move, rgb, shade, turn
 
 SURFACE = {"sofa": .41, "chair": .41, "bench": .4, "bed": .4, "table": .62, "low_table": .34, "counter": .8, "shelf": 1.32, "rug": .022, "cushion": .1, "pet_bed": .1,
@@ -156,7 +156,15 @@ def door(k, c, a, t):
     for z in (-.46, .46):
         k.box(move(0, .92, z), (.05, .92, .045), rgb("white"), .02)
     k.box(move(0, 1.86, 0), (.05, .05, .505), rgb("white"), .02)
-    k.box(move(-.025, .91, 0), (.012, .91, .42), rgb("#4b3a34"), .005)
+    dark, hollow = rgb("#4b3a34"), t.get("hollow")  # hollow: 사람이 나오는 문. "room"이면 뚫린 벽 뒤의 어두운 칸, "frame"이면 벽이 없어 문틀만
+    if not hollow:
+        k.box(move(-.025, .91, 0), (.012, .91, .42), dark, .005)
+    elif hollow == "room":
+        k.box(move(-1.3, .92, 0), (.02, .95, .47), dark, .004)
+        for side in (-1, 1):
+            k.box(move(-.68, .92, side * .45), (.62, .95, .02), dark, .004)
+        k.box(move(-.68, 1.85, 0), (.62, .02, .47), dark, .004)
+        k.box(move(-.68, -.016, 0), (.62, .02, .47), shade(dark, 1.1), .004)
     leaf = chain(move(.01, 0, -.41), turn("y", -1.35 * t.get("open", 0)), move(0, 0, .41))
     k.box(leaf @ move(0, .91, 0), (.025, .9, .41), c, .02)
     for y in (.5, 1.3):
@@ -190,7 +198,7 @@ def picture(k, c, a, t):
 
 
 def _fill(k, fill, y, r, level=1.0, topping=None):
-    """그릇 안을 채운다. level이 줄면 내려간다. topping: 위에 얹는 건더기."""
+    """그릇 안을 채운다(1판 설명의 모양. 2판은 pools가 채운다). level이 줄면 내려간다. topping: 위에 얹는 건더기."""
     if level <= .02:
         return
     if fill in ("ramen", "broth", "noodles", "kimchi") or topping:
@@ -542,10 +550,16 @@ MAKERS["build"] = build_parts
 MAKERS.update({made.__name__: made for made in (*wares.THINGS, *foods.THINGS) if made.__name__ not in ("bathtub", "water_tank", "bucket")}, bathtub=bathtub, water_tank=water_tank, bucket=bucket)
 
 
-def make(thing, time="day", level=1.0, open_=None):
-    """물건 하나를 제자리에서 만든 Kit(크기까지 곱함)."""
+def make(thing, time="day", level=1.0, open_=None, pool=None, lid=True, hollow=None):
+    """물건 하나를 제자리에서 만든 Kit(크기까지 곱함). pool: 담긴 모습(pools.Pool). lid=False면 비어 있어도 뚜껑을 연다.
+    hollow: 사람이 나오는 문의 뒤(door)."""
     own, out = Kit(), Kit()
-    MAKERS[thing["kind"]](own, rgb(thing["color"]), rgb(thing["accent"]), {**thing, "time": time, "level": level, **({} if open_ is None else {"open": open_})})
+    more = {"time": time, "level": level, **({} if open_ is None else {"open": open_}), **({"hollow": hollow} if hollow else {})}
+    if pool is not None and thing["kind"] in (*pools.INSIDE, "bathtub"):  # 담긴 것은 따로 그린다(물탱크는 뚜껑을 연다)
+        MAKERS[thing["kind"]](own, rgb(thing["color"]), rgb(thing["accent"]), {**thing, **more, "fill": "open" if thing["kind"] == "water_tank" and (pool != pools.Pool() or not lid) else "none", "topping": None})
+        pools.draw(own, thing["kind"], pool)
+    else:
+        MAKERS[thing["kind"]](own, rgb(thing["color"]), rgb(thing["accent"]), {**thing, **more})
     out.owner = thing["id"]
     out.join(own, np.eye(4), thing["size"])
     return out

@@ -65,8 +65,9 @@ SHORTFORM_ONLY_VOICES = {
     "shortform-2": "숏폼 목소리 2",
     "shortform-3": "숏폼 목소리 3",
 }
-SHORTFORM_VOICES = {**SHORTFORM_ONLY_VOICES, **VOICES}  # 숏폼 목록(디자인 목소리 먼저, 나머지 8개는 무료)
-SHORTFORM_DEFAULT_VOICE = "shortform-3"
+SHORTFORM_VOICES = {**VOICES, **SHORTFORM_ONLY_VOICES}  # 숏폼 목록(무료 8개 먼저, 크레딧을 쓰는 디자인 목소리는 뒤)
+SHORTFORM_DEFAULT_VOICE = "resonant-male"  # 처음 맡기는 편(#194, 무료)
+SHORTFORM_LEGACY_VOICE = "shortform-3"  # 목소리가 적혀 있지 않은 옛 숏폼 요청은 그때의 기본값으로 읽었다(#194)
 KIND_CLIP, KIND_VOICE = "clip", "voice"
 KIND_NARRATION = "narration"  # 12-23 #122: 숏폼 목소리 먼저(영상 없이 대본만 주고 소리 파일 하나를 받는다)
 VOICE_OUTPUTS = ["with_voice"]
@@ -576,7 +577,7 @@ def narration_feed_fields(spec: dict) -> dict:
         "reading": list(NARRATION_READING),
         "outputs": list(NARRATION_OUTPUTS),
         "formats": list(NARRATION_FORMATS),
-        "voice": spec.get("voice") or SHORTFORM_DEFAULT_VOICE,
+        "voice": spec.get("voice") or SHORTFORM_LEGACY_VOICE,
         "script": spec.get("script") or "",
         "scenes": scenes,
         "total_seconds": dict(spec.get("total_seconds") or {}),

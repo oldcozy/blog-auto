@@ -79,15 +79,17 @@ export const MUSE_VOICES: { key: string; label: string }[] = [
 ];
 export const MUSE_VOICE_DEFAULT = "bright-female";
 
-/** 숏폼 전용 목소리(12-23 #117): 크레딧을 쓰는 디자인 목소리 3개 + 위 8개(무료). 숏폼 화면에서만 쓴다. 기본값은 shortform-3. */
-export const SHORTFORM_VOICE_CREDIT_NOTE = "크레딧 사용(1편 약 300~400)";
+/** 숏폼 목소리(12-23 #117): 위 8개(무료) + 크레딧을 쓰는 디자인 목소리 3개. 숏폼 화면에서만 쓴다. 기본값은 resonant-male(#194, 서버와 같게). */
 export const SHORTFORM_MUSE_VOICES: { key: string; label: string; credit: boolean }[] = [
+  ...MUSE_VOICES.map((v) => ({ ...v, credit: false })),
   { key: "shortform-1", label: "숏폼 목소리 1", credit: true },
   { key: "shortform-2", label: "숏폼 목소리 2", credit: true },
   { key: "shortform-3", label: "숏폼 목소리 3", credit: true },
-  ...MUSE_VOICES.map((v) => ({ ...v, credit: false })),
 ];
-export const SHORTFORM_VOICE_DEFAULT = "shortform-3";
+export const SHORTFORM_VOICE_DEFAULT = "resonant-male";
+/** 고른 목소리의 크레딧 안내. again은 크레딧 목소리일 때만 덧붙는 "다시 부탁하면 또 든다" 문장. */
+export const shortformVoiceCostNote = (key: string, again = "다시 부탁할 때마다 또 들어요.") =>
+  SHORTFORM_MUSE_VOICES.find((v) => v.key === key)?.credit ? `크레딧 사용(1편 약 300~400). ${again}` : "크레딧이 들지 않아요.";
 export const museVoiceLabel = (key: string | undefined) => MUSE_VOICES.find((v) => v.key === key)?.label ?? key ?? "";
 
 type One = { request: MuseRequest | null };

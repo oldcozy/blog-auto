@@ -112,6 +112,7 @@ void main(){ ivec2 p=ivec2(gl_FragCoord.xy),end=ivec2(size)-1; vec4 g=texelFetch
 
 FINISH = TRACE + """
 uniform sampler2D surface,light; uniform vec2 rough_size; uniform int first,last,total; uniform vec3 back_high,back_low,haze; uniform float haze_far,exposure;
+uniform vec4 puffs[64]; uniform vec4 puffs_ink[64]; uniform int puffs_count;
 uniform vec4 beam; uniform float focus,soft_far,soft_most;  // beam: 창으로 든 햇빛이 닿는 바닥(x,y,z)과 세기. focus보다 먼 곳은 흐려진다(반지름은 점 수)
 layout(location=0) out vec4 o; layout(location=1) out vec4 front; bool near_; float blur_;  // o: 빛깔과 흐릴 만큼, front: 화면 앞에 걸치는 것만 따로
 float hash(vec2 p){ vec3 a=fract(vec3(p.xyx)*.1031); a+=dot(a,a.yzx+33.33); return fract((a.x+a.y)*a.z); }
@@ -174,8 +175,13 @@ vec3 mirror(vec3 w,vec3 n,vec3 d,float rough,int k){ vec2 u=fract(vec2(.5)+float
   Hit z; if(!trace(w+n*2e-3,r,1e3,false,true,z)) return sky(r)*1.1; vec4 c=row(4,z.id); if(int(c.w+.5)==4) return c.rgb; vec3 m=normal(z),q=w+r*z.t; Hit y; float f=max(dot(m,sun),0.);
   if(f>0.&&trace(q+m*2e-3,sun,1e3,true,false,y)) f=0.; bool wall=(int(row(3,z.id).w+.5)&8)!=0; float lamp=wall?smoothstep(.62,.72,dot(r,normalize(sun+vec3(0.,-.25,0.))))*2.2:0.; return c.rgb*(sky(m)*.55+sun_color*f*.8)+sun_color*lamp; }
 vec3 film(vec3 c){ return (c*(2.51*c+.03))/(c*(2.43*c+.59)+.14); }
-vec3 colour(vec3 d,int k){ Hit h; near_=false; blur_=soft_most; if(!trace(eye,d,1e4,false,true,h)) return mix(back_low,back_high,smoothstep(-.02,.55,d.y));
-  float z=h.t*dot(d,ahead); blur_=min(soft_far*max(1.-focus/z,0.),soft_most); near_=row(3,h.id).w>15.5; vec4 c=row(4,h.id); int mat=int(c.w+.5); if(mat==4) return c.rgb;
+// 김(solid.VAPOR): 광선이 부딪히는 면이 아니라, 지나는 두께만큼 옅게 얹히는 덩이. far: 그 뒤의 것까지의 거리(가까운 것에는 가린다)
+vec3 vapor(vec3 back,vec3 d,float far){ float clear_=1.; vec3 sum=vec3(0.),day=(sky_high+sky_low)*.62+sun_color*.5;
+  for(int i=0;i<puffs_count;i++){ vec4 puff=puffs[i]; vec3 q=puff.xyz-eye; float s=dot(q,d); if(s<.05) continue; vec3 m=d*s-q; float x=dot(m,m)/(puff.w*puff.w); if(x>=1.) continue;
+    float a=1.-x; a*=a*puffs_ink[i].a*smoothstep(-puff.w,puff.w*.5,far-s)*(.55+1.1*noise3((m/puff.w)*1.7+float(i)*3.7)); a=clamp(a*1.7,0.,.94); sum+=clear_*a*puffs_ink[i].rgb*day; clear_*=1.-a; }
+  return back*clear_+sum; }
+vec3 solid_(vec3 d,int k,out float far_){ Hit h; near_=false; blur_=soft_most; far_=1e4; if(!trace(eye,d,1e4,false,true,h)) return mix(back_low,back_high,smoothstep(-.02,.55,d.y));
+  far_=h.t; float z=h.t*dot(d,ahead); blur_=min(soft_far*max(1.-focus/z,0.),soft_most); near_=row(3,h.id).w>15.5; vec4 c=row(4,h.id); int mat=int(c.w+.5); if(mat==4) return c.rgb;
   vec4 e0=row(0,h.id),e1=row(1,h.id),e2=row(2,h.id); mat3 axes=mat3(e0.xyz,e1.xyz,e2.xyz); vec3 n0=normal(h),w=eye+d*h.t,p=h.p,big=vec3(e0.w,e1.w,e2.w); float foot=z*2./(size.y*focal);
   vec3 tint=c.rgb,n1=melt(h,w,n0,mat==3?.008*noise3(p*90.):0.,tint),n=n1; tint=skin(tint,mat,w,p,big,transpose(axes)*n0,axes,foot,n); float crest=0.; vec4 s=row(5,h.id); if(mat==18&&s.z>0.&&n0.y>.5){ n=ripple(w.xz,s.y,s.z*2.2,foot,crest); tint*=1.+.13*crest*min(s.z*2.,1.); } vec4 l=lit(w,n1);
   float sharp=max(dot(n1,-d),0.),f=max(dot(n,sun),0.),edge=pow(max(1.-sharp,0.),3.),spec=max(dot(n,normalize(sun-d)),0.),beam_=beam.w>0.?.86+pane(w):1.; vec3 day=sun_color*l.a*beam_,out_=tint*(l.rgb+day*f);
@@ -197,6 +203,7 @@ vec3 colour(vec3 d,int k){ Hit h; near_=false; blur_=soft_most; if(!trace(eye,d,
   else if(mat==22){ vec3 m=abs(transpose(axes)*n0); if(m.y<.5){ vec2 g=m.x>m.z?p.zy:p.xy,cell=vec2(.95,1.05); g.y-=big.y-.2; vec2 i=floor(g/cell),e=abs(fract(g/cell)-.5)*cell; float b=foot+.01,in_=(1.-smoothstep(.27-b,.27+b,e.x))*(1.-smoothstep(.3-b,.3+b,e.y)),h_=hash(i+floor(row(3,h.id).xz*7.));
     out_=mix(out_,h_<s.y?mix(vec3(1.7,1.05,.42),vec3(1.35,1.3,1.05),hash(i+31.))*(.55+.6*hash(i+9.)):(l.rgb+day*.25)*vec3(.2,.29,.36),in_); } }
   return mix(out_,haze,1.-exp(-pow(h.t/haze_far,2.))); }
+vec3 colour(vec3 d,int k){ float far_; vec3 c=solid_(d,k,far_); return puffs_count>0?vapor(c,d,far_):c; }
 void main(){ o=vec4(0.); front=vec4(0.); for(int k=first;k<last;k++){ vec2 j=fract(vec2(.5)+float(k)*vec2(.7548776662,.5698402909));
     vec3 c=min(colour(ray(gl_FragCoord.xy-.5+j,size),k),vec3(6.))*exposure; float m=max(max(c.r,c.g),max(c.b,1e-4)); c=mix(film(c),c/m*film(vec3(m)),.72); c=clamp(c,0.,1.);  // 빛깔이 바래거나 노랗게 밀리지 않게 색조를 지켜 누른다
     if(near_) front+=vec4(c,1.); else o+=vec4(c,blur_); }
