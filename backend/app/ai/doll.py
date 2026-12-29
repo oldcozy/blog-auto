@@ -325,19 +325,44 @@ def _shown(scene: dict | None) -> str:
 
 
 def speaker_id(sheet: dict, item: Item) -> str:
-    """대사를 말한 이의 id. 이름이 조금 달라도("7층 할머니"와 "할머니") 한 인물만 맞으면 그 인물이다. 못 찾거나 여럿이 맞으면 빈 글자."""
-    names, told = sheet.get("names") or {}, _bare(item.speaker)
-    if not told:
+    """대사를 말한 이의 id. 글자까지 같은 이름을 먼저 찾고, 조금 달라도("7층 할머니"와 "할머니") 한 인물만 맞으면 그 인물이다. 못 찾거나 여럿이 맞으면 빈 글자."""
+    told = str(item.speaker or "").strip()
+    if not _letters(told):
         return ""
-    if same := [key for key, name in names.items() if _bare(name) == told]:
-        return same[0]
-    near = [key for key, name in names.items() if key in sheet["cast"] and (bare := _bare(name)) and (told.endswith(bare) or bare.endswith(told))]
-    return near[0] if len(near) == 1 else ""
+    names = {key: str(name or "").strip() for key, name in (sheet.get("names") or {}).items()}
+    alike = {key: name for key, name in names.items() if not _other_number(name, told)}
+    for same in ([key for key, name in names.items() if name == told],
+                 [key for key, name in names.items() if _letters(name) == _letters(told)],
+                 [key for key, name in alike.items() if _bare(told) and _bare(name) == _bare(told)],
+                 [key for key, name in alike.items() if key in sheet["cast"] and (_ends_with(name, told) or _ends_with(told, name))]):
+        if same:
+            return same[0] if len(same) == 1 else ""
+    return ""
+
+
+def _letters(name: str) -> str:
+    return re.sub(r"[\W_]+", "", name).lower()
+
+
+def _outside(name: str) -> str:
+    """이름에서 괄호 속 말을 뺀 것."""
+    return re.sub(r"\([^)]*\)", " ", name)
 
 
 def _bare(name: str) -> str:
-    """이름에서 괄호 속 말과 글자 아닌 것을 뺀 것."""
-    return re.sub(r"[\W_]+", "", re.sub(r"\([^)]*\)", "", str(name or ""))).lower()
+    return _letters(_outside(name))
+
+
+def _other_number(one: str, two: str) -> bool:
+    """둘 다 숫자가 있는데 서로 다른가: "할머니(1층)"과 "7층 할머니"는 다른 사람이다."""
+    a, b = (set(re.findall(r"\d+", name)) for name in (one, two))
+    return bool(a and b) and not (a <= b or b <= a)
+
+
+def _ends_with(full: str, short: str) -> bool:
+    """full이 꾸밈말 뒤에 short로 끝나는가. 낱말 중간("누나"의 "나", "11층"의 "1층", "할아버지"의 "아버지")과 한 글자 이름은 치지 않는다."""
+    words, short = [word.lower() for word in re.split(r"[\W_]+", _outside(full)) if word], _bare(short)
+    return len(short) > 1 and any("".join(words[i:]) == short for i in range(1, len(words)))
 
 
 def scenes_prompt(sheet: dict, script: list[Item], items: list[Item], before: tuple[int, dict] | None, after: tuple[int, dict] | None) -> str:

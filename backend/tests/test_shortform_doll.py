@@ -1298,6 +1298,35 @@ def test_a_name_that_fits_no_one_or_two_is_told_unless_someone_talks():
     assert writer.speaker_id(two, writer.Item(1, "", 4.0, speaker="할머니")) == "" and writer.speaker_id(two, writer.Item(1, "", 4.0, speaker="3층 할머니")) == "dog"
 
 
+@pytest.mark.parametrize("names, speaker, who", [
+    (["할머니(1층)", "할머니(7층)"], "할머니(7층)", 1),  # 글자까지 같은 이름이 먼저
+    (["할머니(1층)", "할머니(7층)"], "할머니 (7층)", 1),
+    (["나", "언니"], "누나", None),
+    (["11층 아저씨", "언니"], "1층 아저씨", None),
+    (["할머니", "언니"], "3층 할머니", 0),
+    (["할머니(1층)", "할머니(7층)"], "할머니", None),  # 괄호를 떼면 둘이 맞는다
+    (["할머니(1층)", "언니"], "할머니(7층)", None),
+    (["할머니(1층)", "언니"], "7층 할머니", None),
+    (["할아버지", "언니"], "아버지", None),
+])
+def test_no_one_else_moves_the_mouth_when_names_are_alike(names, speaker, who):
+    """말한 이가 아닌 인물의 입이 움직이고, Claude가 맞게 적은 talk는 알림도 없이 빠지던 것(#191 재검토)."""
+    cast = ("first", "second")
+    sheet = {**STORY_SHEET, "cast": {c: {"kind": "adult"} for c in cast}, "names": dict(zip(cast, names))}
+    item = writer.Item(1, "제 개입니다", 4.0, speaker=speaker)
+
+    def written(*talks):
+        scene = _scene(1, cast=[{"id": c, "at": at} for c, at in zip(cast, ("left", "right"))], acts=[{"who": c, "do": "talk"} for c in talks], things=[], camera=[])
+        made = writer.write_scenes(sheet, [item], [item], ask=lambda _: json.dumps({"scenes": [{"n": 1, "scene": scene}]}))[1]
+        return [a["who"] for a in made.scene["acts"] if a["do"] == "talk"], made.notes
+    if who is None:
+        assert written("second") == (["second"], []) and written("first") == (["first"], [])  # Claude가 고른 인물을 그대로 둔다
+        talks, notes = written()
+        assert not talks and any(writer.UNKNOWN in note for note in notes)
+    else:
+        assert written() == written(cast[1 - who]) == ([cast[who]], [])
+
+
 def test_a_full_list_of_acts_still_has_room_for_the_mouth():
     acts = [{"who": "dog", "do": "wag", "start": i / 50, "end": i / 50 + .01} for i in range(blocks.MAX_ACTS)]
     made = _said(acts=acts)
