@@ -1071,6 +1071,8 @@ def go_back(shortform_id: int, data: BackRequest, session: Session = Depends(get
     sf.error = ""
     stale, fresh = narration.reuse(session, sf)
     return _commit_files(session, sf, user, f"back_{data.to}", stale, fresh)
+    if data.to != "topic":
+        mood.put(sf, mood.written(sf))  # 분위기를 바꿔 쓰다가 돌아왔으면 남은 대본의 분위기로(#183)
 
 
 @router.post("/shortforms/{shortform_id}/back/cancel", response_model=ShortformOut)

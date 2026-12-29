@@ -163,6 +163,7 @@ def start(sf: models.Shortform, hook: str = "") -> None:
     _set(sf, REWRITE_KEY, found)
     sf.error = ""
 
+    mood.put(sf, mood.PLAIN)  # 찾아 둔 사실로 쓰는 길은 언제나 담백하게다(#183)
 
 def start_absurd(sf: models.Shortform, change: str = "script") -> None:
     """병맛 대본으로 다시 쓰기(#180): 조사 없이 바로 대본 대기로. 지금 대본이 담백하게든 병맛이든, 완성한 편에서도 된다. change="topic"은
