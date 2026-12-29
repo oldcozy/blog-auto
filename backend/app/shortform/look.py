@@ -55,9 +55,15 @@ def has_dolls(sf: models.Shortform, without=()) -> bool:
 
 
 def is_doll(sf: models.Shortform, without=()) -> bool:
-    """움직이는 인형 편인가: 인형 장면이 붙어 있거나, 아직 AI 그림이 하나도 없고 인형으로 하기로 했다.
+    """움직이는 인형 편인가: 인형 장면이 붙어 있거나, 아직 AI 그림이 하나도 없고 인형으로 하기로 했다. 장면마다 사용자의 그림·영상이나 글자
+    카드가 이미 있으면 인형으로 만들 장면이 없으니 아니다(움직임은 예전처럼 그 그림으로).
     without(곧 새로 만들 장면 번호)을 주면 그 장면의 것을 버린 뒤에 어떤 편이 되는지 본다."""
-    return has_dolls(sf, without) or (wanted(sf) == picture.DOLL and not _drawn(sf, without))
+    return has_dolls(sf, without) or (wanted(sf) == picture.DOLL and not _drawn(sf, without) and not _filled(sf, without))
+
+
+def _filled(sf: models.Shortform, without=()) -> bool:
+    done = {a.scene_no for a in sf.assets if a.status == models.SF_ASSET_DONE and a.kind != models.SF_ASSET_GEN_AFTER and a.scene_no not in without}
+    return bool(sf.scenes) and {int(scene.get("n") or i) for i, scene in enumerate(sf.scenes, start=1)} <= done
 
 
 def _drawn(sf: models.Shortform, without=()) -> str:

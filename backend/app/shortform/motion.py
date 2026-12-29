@@ -1304,13 +1304,13 @@ def progress(session: Session, sf: models.Shortform) -> dict | None:
     run = open_run(session, sf.id)
     if run is None:
         return None
-    rows = rows_of(session, run.id) if look.is_doll(sf) else []
-    if rows:
+    found = list(session.execute(select(M.ShortformMotion.status, M.ShortformMotion.level).where(M.ShortformMotion.run_id == run.id)))
+    counts = {"done": sum(status in M.MOTION_ENDED for status, _ in found), "total": len(found)}
+    if any(level in M.MOTION_LEVELS_DOLL for _, level in found):  # 느낌은 걸음이 도는 중에도 바뀐다: 편이 아니라 줄로 가른다
         from app.shortform import doll
 
-        return {"done": sum(row.status in M.MOTION_ENDED for row in rows), "total": len(rows), "label": doll.label_of(rows)}
-    states = list(session.scalars(select(M.ShortformMotion.status).where(M.ShortformMotion.run_id == run.id)))
-    return {"done": sum(status in M.MOTION_ENDED for status in states), "total": len(states)}
+        return {**counts, "label": doll.label_of(rows_of(session, run.id))}
+    return counts
 
 
 def view(session: Session, sf: models.Shortform) -> dict:

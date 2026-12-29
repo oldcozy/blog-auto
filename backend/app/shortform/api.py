@@ -337,6 +337,7 @@ def _commit_files(session: Session, sf: models.Shortform, user: models.User, sta
     파일은 업로드 폴더 기준이고 숏폼 폴더 안 것만 지운다(jobs.unlink_files). 아직 쓰는 것과 치워 둔 것이 쥔 것은 빼고(kept.unused, #145)."""
     shortform_id, old = sf.id, kept.unused(sf, old)
     try:
+        doll.close_left(session, sf)
         session.commit()
     except BaseException:
         session.rollback()
@@ -348,6 +349,7 @@ def _commit_files(session: Session, sf: models.Shortform, user: models.User, sta
 
 
 def _commit(session: Session, sf: models.Shortform, user: models.User, stage: str) -> ShortformOut:
+    doll.close_left(session, sf)
     session.commit()
     logger.info("shortform %s", stage, extra=_log(sf.id, f"shortform_{stage}"))
     return _fresh(session, sf.id, user)

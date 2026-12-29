@@ -35,6 +35,7 @@ logger = logging.getLogger("worker")
 M = models
 
 KEY = "doll"  # shortforms.options: {sheet(등장인물표), script(그 표를 쓴 대본), open, seed, times}
+SHEET_KEYS = ("sheet", "script", "open")
 STILL, DRAFT, HIGH = M.MOTION_LEVELS_DOLL
 QUALITIES = {STILL: "normal", DRAFT: "draft", HIGH: "normal"}  # scripts/motion/blocks/paint.py QUALITY
 SIZES = {STILL: (WIDTH, HEIGHT), DRAFT: (WIDTH // 2, HEIGHT // 2), HIGH: (WIDTH, HEIGHT)}
@@ -106,6 +107,17 @@ def _numbers(sf: models.Shortform) -> dict[int, dict]:
     return {int(scene.get("n") or index): scene for index, scene in enumerate(sf.scenes or [], start=1)}
 
 
+def sheet_of(sf: models.Shortform) -> dict:
+    """대본과 함께 치워 두고 되살릴 것(rewrite.aside): 등장인물표와 그 표를 쓴 대본. 씨앗값과 시간 기록은 편의 것이라 넣지 않는다."""
+    return {key: value for key, value in _state(sf).items() if key in SHEET_KEYS}
+
+
+def put_sheet(sf: models.Shortform, found: dict) -> None:
+    """치워 둔 것으로. 그때 표가 없던 편이면 비운다."""
+    if found or sheet_of(sf):
+        _put(sf, **{key: found.get(key) for key in SHEET_KEYS})
+
+
 # ---------- 그림 단계 ----------
 
 def new_asset(n: int) -> models.ShortformAsset:
@@ -148,6 +160,13 @@ def plan(session: Session, sf: models.Shortform) -> None:
     문장을 고친 장면은 말과 맞아야 하니 새로 짠다(그림 편의 refit 자리. 예전 것은 되돌리기가 쥐고 있으면 남는다)."""
     first = not any(a.status == M.SF_ASSET_QUEUED for a in sf.assets)  # 대본 승인 뒤 첫 걸음(장면 하나만 다시 짜는 것이 아님)
     stale = []
+    for n in sorted({a.scene_no for a in sf.assets if a.status == M.SF_ASSET_QUEUED and a.kind != M.SF_ASSET_DOLL} & set(_numbers(sf))):
+        front = jobs.live_assets(sf).get(n)  # AI 그림을 기다리던 중에 느낌을 인형으로 바꿨다: 그 장면을 인형으로
+        if front is None or front.status == M.SF_ASSET_QUEUED:
+            stale += assets.reject_live(sf, n)
+            sf.assets.append(new_asset(n))
+        else:
+            stale += jobs.drop_after(sf, n)
     for n, scene in _numbers(sf).items():
         asset = jobs.live_assets(sf).get(n)
         if refit.stale(scene) and asset is not None and asset.kind == M.SF_ASSET_DOLL and asset.status != M.SF_ASSET_QUEUED:
@@ -338,8 +357,18 @@ def refuse(session: Session, row: models.ShortformMotion, code_fault: bool, mess
     """프로그램이 그리지 못했다. 장면 탓(code_fault가 아님)이면 이유를 Claude에게 돌려주고, 프로그램 탓이면 같은 일을 다시."""
     if code_fault:
         _requeue(row, message)
+    elif _shown(row):
+        _give_up(row, f"{_SHOWN_NOTE} {message[:300]}")
     else:
         _rewrite(row, (row.recipe or {}).get("blocks"), message)
+
+
+_SHOWN_NOTE = "보여 드린 장면을 고화질로는 그리지 못했어요. 그 장면을 [다시 짜기]로 바꾼 뒤 다시 만들어 주세요."
+
+
+def _shown(row: models.ShortformMotion) -> bool:
+    """이미 보여 준 장면을 고화질로 그리는 줄(지금 다시 짜는 것이 아님). 설명을 새로 쓰면 확정한 것과 다른 영상이 된다."""
+    return row.level == HIGH and not (row.best or {}).get("old")
 
 
 def _requeue(row: models.ShortformMotion, reason: str) -> None:
@@ -384,7 +413,7 @@ def settled(session: Session, sf: models.Shortform, run: models.ShortformMotionR
             asset = jobs.live_assets(sf).get(n)
             if asset is not None and asset.kind == M.SF_ASSET_DOLL and asset.status == M.SF_ASSET_QUEUED:
                 asset.status, asset.error = M.SF_ASSET_FAILED, reason
-        if sf.status == M.SF_ASSETS_QUEUED:
+        if sf.status == M.SF_ASSETS_QUEUED and not any(a.status == M.SF_ASSET_QUEUED for a in jobs.live_assets(sf).values()):
             states.move(sf, M.SF_VOICE_WAIT)
             sf.error = ""
         return
@@ -436,6 +465,16 @@ def spent(rows: list[models.ShortformMotion]) -> float:
     return sum(row.preview_seconds + row.final_seconds + (motion._age(row.claimed_at) if row.status in M.MOTION_RUNNING else 0) for row in rows)
 
 
+def close_left(session: Session, sf: models.Shortform) -> None:
+    """사용자가 숏폼을 다른 단계로 옮긴 커밋에서 부른다: 이제 필요 없는 인형 걸음을 바로 닫는다. 정리(sweep_run)를 기다리다 같은 단계로 다시
+    돌아오면 옛 걸음이 새 일을 막는다."""
+    for run in session.scalars(select(M.ShortformMotionRun).where(
+            M.ShortformMotionRun.shortform_id == sf.id, M.ShortformMotionRun.finished_at.is_(None))):
+        rows = motion.rows_of(session, run.id)
+        if is_run(rows) and sf.status not in (WANTS_ALL if rows[0].level == STILL else (M.SF_RENDER_QUEUED,)):
+            motion.close(session, run, "그사이 숏폼이 바뀌어 그만뒀어요")
+
+
 def sweep_run(session: Session, sf: models.Shortform | None, run: models.ShortformMotionRun, rows: list[models.ShortformMotion]) -> None:
     """열린 인형 걸음 하나: 숏폼이 떠났으면 닫고, 끊긴 일은 다시 대기로, 그린 시간이 상한을 넘으면 멈춘다. 프로그램이 꺼져 있어도 기다린다."""
     level = rows[0].level
@@ -450,7 +489,9 @@ def sweep_run(session: Session, sf: models.Shortform | None, run: models.Shortfo
     for row in rows:
         if row.status not in M.MOTION_RUNNING:
             continue
-        if motion._age(row.claimed_at) > JOB_MAX_SECONDS:
+        if motion._age(row.claimed_at) > JOB_MAX_SECONDS and _shown(row):
+            _give_up(row, f"{_SHOWN_NOTE} 그리는 데 너무 오래 걸렸어요")
+        elif motion._age(row.claimed_at) > JOB_MAX_SECONDS:
             _rewrite(row, (row.recipe or {}).get("blocks"), "그리는 데 너무 오래 걸렸어요. 물건과 조각 수를 줄이고 더 단순하게 적어 주세요")
         elif motion._age(row.lease_at) > motion.LEASE_SECONDS:
             logger.warning("doll job lost contact, queued again", extra=_log(row))

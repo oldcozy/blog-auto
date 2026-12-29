@@ -41,14 +41,22 @@ def _put(sf: models.Shortform, stage: str) -> None:
 
 def start(sf: models.Shortform) -> None:
     """[영상 만들기]로 장면 길이가 정해졌다: 이 차례를 쓰는 느낌이면 초안부터, 아니면(느낌을 바꿨으면) 예전처럼. 고화질까지 만든 뒤 장면 몇 개만
-    고쳤으면(글과 목소리가 그대로) 고화질에 머문다: 그 장면만 고화질로 다시 만들면 된다."""
-    _put(sf, "" if not uses(sf) else HIGH if of(sf) == HIGH and _same_words(sf) else DRAFT)
+    고쳤으면(글과 목소리가 그대로) 고화질에 머문다: 그 장면만 고화질로 다시 만들면 된다. 전체를 다시 만들었으면 본 적 없는 영상이라 초안부터."""
+    _put(sf, "" if not uses(sf) else HIGH if of(sf) == HIGH and _same_words(sf) and _some_seen(sf) else DRAFT)
 
 
 def _same_words(sf: models.Shortform) -> bool:
     before = kept.undo(sf)
     return bool(before) and str((before.get("voice") or {}).get("path") or "") == (sf.voice_path or "") \
         and [s.get("text") for s in before["scenes"]] == [s.get("text") for s in sf.scenes or []]
+
+
+def _some_seen(sf: models.Shortform) -> bool:
+    """AI가 만든 장면 가운데 보던 영상의 것이 하나라도 남아 있는가(AI가 만든 것이 없으면 참)."""
+    from app.shortform import jobs
+
+    made, before = [a for a in jobs.live_assets(sf).values() if a.ai_generated], kept.undo(sf).get("assets") or {}
+    return not made or any(str(a.id) in before for a in made)
 
 
 def high(sf: models.Shortform) -> bool:
@@ -75,15 +83,29 @@ def failed(session: Session, sf: models.Shortform, message: str) -> bool:
 
     if not sf.video_path or not (Path(get_settings().upload_dir) / sf.video_path).is_file():
         return False
-    if of(sf) == CONFIRMED:  # 바꾼 것이 없다. 그려 둔 고화질 장면은 남아 다시 누르면 이어서 만든다
-        _put(sf, DRAFT)
-        states.restore(sf, models.SF_FINAL_REVIEW)
+    if leave_high(session, sf):
         jobs.files_after_commit(session, stale=undo.release(sf))
     elif ((sf.options or {}).get(KEY) or {}).get("back") and kept.undo(sf):
         jobs.files_after_commit(session, stale=undo.put_back(session, sf))
     else:
         return False
     sf.error = message
+    return True
+
+
+def leave_high(session: Session, sf: models.Shortform) -> bool:
+    """고화질로 만들던 것을 멈추고 보던 초안의 영상 확인으로(실패했거나 사용자가 그만뒀다). 확정은 아무것도 바꾸지 않으므로 되살릴 것이 없고,
+    그려 둔 고화질 장면은 남아 다시 누르면 이어서 만든다. 고화질로 만드는 중이 아니면 False."""
+    from app.shortform import motion
+
+    if of(sf) != CONFIRMED or sf.status not in (models.SF_RENDER_QUEUED, models.SF_RENDERING):
+        return False
+    run = motion.open_run(session, sf.id)
+    if run is not None:
+        motion.close(session, run, "고화질로 만들기를 그만뒀어요")
+    _put(sf, DRAFT)
+    states.restore(sf, models.SF_FINAL_REVIEW)
+    sf.error = ""
     return True
 
 

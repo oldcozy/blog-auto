@@ -509,6 +509,124 @@ def test_new_words_after_high_quality_start_from_a_draft_again(client, program, 
     _act(client, sf_id, "approve-final", expect=409)
 
 
+def _recipes(sf_id: int) -> list[str]:
+    with SessionLocal() as session:
+        return [a.prompt for _, a in sorted(jobs.live_assets(session.get(M.Shortform, sf_id)).items())]
+
+
+@needs_ffmpeg
+def test_high_quality_never_rewrites_a_scene_the_user_saw(client, program, claude, renders):
+    sf_id = _make(2)
+    _pictures(client, program, sf_id)
+    before = _draft(client, program, sf_id)
+    seen, asked, program.jobs = _recipes(sf_id), len(claude.asked), []
+    _act(client, sf_id, "high-quality")
+    program.refuse[1] = [("slow", "한 장이 너무 느려요")]
+    sf = _finish(client, program, sf_id)
+    assert sf["status"] == "final_review" and sf["finish"]["stage"] == "draft" and "[다시 짜기]" in sf["error"]
+    assert len(claude.asked) == asked and _recipes(sf_id) == seen and sf["video_seconds"] == before["video_seconds"]
+    program.jobs = []
+    _act(client, sf_id, "high-quality")
+    sf = _finish(client, program, sf_id)
+    assert sf["finish"]["stage"] == "high" and [job["scene"] for job in program.jobs] == [1] and _recipes(sf_id) == seen
+
+
+@needs_ffmpeg
+def test_cancelling_high_quality_keeps_the_scenes_already_drawn(client, program, claude, renders):
+    sf_id = _make(2)
+    _pictures(client, program, sf_id)
+    _draft(client, program, sf_id)
+    _act(client, sf_id, "high-quality")
+    assert program.draw()["scene"] == 1
+    job, token = program.claim()
+    assert client.post(f"/api/shortforms/{sf_id}/back/cancel").json()["finish"]["stage"] == "draft"
+    program.send(job, token, expect=409)
+    program.jobs = []
+    _act(client, sf_id, "high-quality")
+    assert _finish(client, program, sf_id)["finish"]["stage"] == "high" and [j["scene"] for j in program.jobs] == [2]
+
+
+@needs_ffmpeg
+def test_redrawing_everything_after_high_quality_starts_from_a_draft(client, program, claude, renders):
+    sf_id = _make(2)
+    _pictures(client, program, sf_id)
+    _draft(client, program, sf_id)
+    _act(client, sf_id, "high-quality")
+    assert _finish(client, program, sf_id)["finish"]["stage"] == "high"
+    _act(client, sf_id, "back", to="voice")
+    _act(client, sf_id, "images/redraw-all")
+    assert worker.process_shortform() is True
+    _pump(program, sf_id)
+    assert _draft(client, program, sf_id)["finish"]["stage"] == "draft"
+
+
+def test_choosing_dolls_while_pictures_wait_turns_them_into_dolls(client, program, claude):
+    sf_id = _make(2, "photo")
+    with SessionLocal() as session:
+        sf = session.get(M.Shortform, sf_id)
+        sf.script_approved_at, sf.status = now(), M.SF_ASSETS_QUEUED
+        for n in (1, 2):
+            sf.assets.append(jobs.new_ai_asset(n, sf.scenes[n - 1]))
+        session.commit()
+    _act(client, sf_id, "picture-look", look="doll")
+    assert worker.process_shortform() is True
+    _pump(program, sf_id)
+    sf = _get(client, sf_id)
+    assert sf["status"] == "voice_wait" and [v["asset_kind"] for v in sf["visuals"]] == ["doll", "doll"]
+
+
+def test_leaving_and_coming_back_does_not_let_the_old_run_take_over(client, program, claude):
+    sf_id = _make(2)
+    _act(client, sf_id, "approve-script")
+    assert worker.process_shortform() is True  # 걸음을 열었다
+    _act(client, sf_id, "back", to="script")
+    assert client.post(f"/api/shortforms/{sf_id}/scenes/1/text", json={"text": "강아지가\n멈춰 서요"}).status_code == 200
+    _pictures(client, program, sf_id)
+    assert "멈춰 서요" in claude.asked[0]
+    # 한 장면을 다시 짜다 돌아가 다른 장면을 다시 짠다
+    _act(client, sf_id, "scenes/1/remake", wish="")
+    assert worker.process_shortform() is True
+    _act(client, sf_id, "back", to="voice")
+    _act(client, sf_id, "scenes/2/remake", wish="")
+    assert worker.process_shortform() is True
+    _pump(program, sf_id)
+    sf = _get(client, sf_id)
+    assert sf["status"] == "voice_wait" and sf["missing_pictures"] == [1]  # 2번은 다 됐고, 그만둔 1번은 그림 편처럼 빈 채
+
+
+@needs_ffmpeg
+def test_cancelling_a_new_script_brings_the_old_sheet_back(client, program, claude, renders):
+    sf_id = _make(2)
+    _pictures(client, program, sf_id)
+    _draft(client, program, sf_id)
+    _act(client, sf_id, "back", to="script")
+    for n in (1, 2):
+        assert client.post(f"/api/shortforms/{sf_id}/scenes/{n}/text", json={"text": f"고양이가\n앉아요 {'가나'[n - 1]}"}).status_code == 200
+    claude.sheets = [{**SHEET, "cast": [{**SHEET["cast"][0], "color": "white"}, SHEET["cast"][1]]}]
+    _pictures(client, program, sf_id)
+    assert all('"white"' in text for text in _recipes(sf_id))
+    assert client.post(f"/api/shortforms/{sf_id}/back/cancel").status_code == 200
+    _act(client, sf_id, "scenes/1/remake", wish="")
+    assert _finish(client, program, sf_id)["status"] == "final_review"
+    assert all('"orange"' in text and '"white"' not in text for text in _recipes(sf_id))
+
+
+def test_choosing_dolls_when_every_scene_has_my_own_picture_changes_nothing(client, program):
+    """올린 그림만 있는 편은 인형으로 만들 장면이 없다: 도는 움직임과 화면이 그대로(목록이 500이던 것)."""
+    sf_id = _make(1, "photo")
+    with SessionLocal() as session:
+        sf = session.get(M.Shortform, sf_id)
+        sf.script_approved_at, sf.status, sf.options = now(), M.SF_RENDER_QUEUED, {**sf.options, "motion": True}
+        sf.assets.append(M.ShortformAsset(scene_no=1, kind=M.SF_ASSET_UPLOAD, status=M.SF_ASSET_DONE, path="shortforms/x/a.jpg"))
+        run = M.ShortformMotionRun(shortform_id=sf_id, started_at=now())
+        session.add(run)
+        session.flush()
+        session.add(M.ShortformMotion(run_id=run.id, shortform_id=sf_id, scene_no=1, source_path="shortforms/x/a.jpg", seconds=1.0, text="", status=M.MOTION_PLAN))
+        session.commit()
+    sf = _act(client, sf_id, "picture-look", look="doll")
+    assert sf["motion"]["doll"] is None and client.get("/api/shortforms").status_code == 200
+
+
 def test_changing_the_look_after_pictures_needs_redraw_all(client, program, claude):
     sf_id = _make(2)
     _pictures(client, program, sf_id)

@@ -112,11 +112,13 @@ def _new_files(session: Session, sf: models.Shortform, one: dict, found: dict) -
 
 def cancel(session: Session, sf: models.Shortform) -> list[str]:
     """[돌아가기 취소]. sf는 잠근 행, 커밋은 부르는 쪽. 커밋한 뒤 지울 파일을 돌려준다. 할 수 없으면 StateError."""
-    from app.shortform import rewrite
+    from app.shortform import finish, rewrite
 
     reason = refusal(sf)
     if reason:
         raise states.StateError(reason)
+    if finish.leave_high(session, sf):  # 고화질로 만들던 중: 바꾼 것이 없으니 초안으로만 돌아가고 그려 둔 장면은 둔다
+        return release(sf)
     found = kept.undo(sf)
     rewrite.forget(sf)
     # 곧 지금 대본이 되므로 이전 대본 자리에서 뺀다(파일은 found가 쥐고 있다). 돌아간 뒤 올린 것이 든 것은 남긴다
@@ -144,7 +146,7 @@ def put_back(session: Session, sf: models.Shortform) -> list[str]:
 
 
 def _restore(session: Session, sf: models.Shortform, found: dict) -> list[str]:
-    from app.shortform import motion, rewrite, self_fix
+    from app.shortform import doll, motion, rewrite, self_fix
 
     stale = kept.voice_files(rewrite.voice_now(sf))
     wanted, paths = found["assets"], found.get("paths") or {}
@@ -162,6 +164,7 @@ def _restore(session: Session, sf: models.Shortform, found: dict) -> list[str]:
             stale += rewrite.drop_rejected(sf, [asset])
     sf.scenes, sf.research = found["scenes"], found["research"]
     rewrite.put_topic(sf, found)
+    doll.put_sheet(sf, found.get("doll") or {})
     kept.put(sf, rewrite.ID_KEY, found.get("id"))
     if found.get("voice"):
         rewrite.put_voice(sf, found["voice"])
