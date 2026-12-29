@@ -1018,7 +1018,7 @@ def change_motion(shortform_id: int, data: MotionRequest, session: Session = Dep
 def _again_from_review(session: Session, sf: models.Shortform) -> None:
     """영상 확인에서 목소리·자막은 그대로 두고 장면 영상만 다시 만들기 전에: 지금 모습을 남기고 AI가 하려던 고치기는 끝낸다."""
     if narration.only_in_video(session, sf):
-        raise HTTPException(409, "받은 목소리가 이 영상에만 들어 있어요. [그림·목소리로 돌아가기]를 누르고 영상을 한 번 다시 만든 뒤 눌러 주세요")
+        raise HTTPException(409, "받은 목소리가 이 영상에만 들어 있어요. 영상 탭의 [그림·목소리 고치러 가기]로 가서 [여기로 돌아가서 고치기]를 누르고 영상을 한 번 다시 만든 뒤 해 주세요")
     undo.keep(sf)
     self_fix.settle(sf)
 
@@ -1046,7 +1046,7 @@ def remake_scene(shortform_id: int, scene_no: int, data: RemakeRequest, session:
     만들고(못 만들면 보던 영상 그대로), 그림·목소리 고르기면 한 장만 다시 그린다."""
     sf = _for_asset_edit(shortform_id, scene_no, data.base_updated_at, session, user)
     if not look.is_doll(sf):
-        raise HTTPException(409, "움직이는 인형 편에서만 장면을 다시 짤 수 있어요. [다시 그리기]를 눌러 주세요")
+        raise HTTPException(409, "움직이는 인형 편에서만 장면을 다시 짤 수 있어요")
     if reason := doll.remake_refusal(sf, scene_no):
         raise HTTPException(409, reason)
     wish = " ".join(data.wish.split())
@@ -1174,7 +1174,7 @@ def cancel_shortform(shortform_id: int, data: Action, session: Session = Depends
     """그만두기. 다시 열지 않는다(지우기는 따로). 하는 중이면 워커가 끝낸 결과를 버린다."""
     sf = _for_action(shortform_id, data, session, user)
     if rewrite.marker(sf).get("from") == models.SF_APPROVED:  # 완성한 편이 영영 '그만둠'이 되지 않게(#159)
-        raise HTTPException(409, "완성한 편의 대본을 다시 쓰는 중이에요. [다시 쓰기 그만두기]를 누르면 완성한 그대로 돌아가요")
+        raise HTTPException(409, "완성한 편의 대본을 다시 쓰는 중이에요. 대본 탭의 [다시 쓰기 그만두기]를 누르면 완성한 그대로 돌아가요")
     _move(sf, models.SF_CANCELLED)
     _drop_pending_assets(sf)
     return _commit_files(session, sf, user, "cancelled", motion.drop_files(session, sf) + undo.release(sf))

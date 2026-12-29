@@ -393,7 +393,7 @@ def refuse(session: Session, row: models.ShortformMotion, code_fault: bool, mess
         _rewrite(row, (row.recipe or {}).get("blocks"), message)
 
 
-_SHOWN_NOTE = "보여 드린 장면을 고화질로는 그리지 못했어요. 그 장면을 [다시 짜기]로 바꾼 뒤 다시 만들어 주세요."
+_SHOWN_NOTE = "보여 드린 장면을 고화질로는 그리지 못했어요. 그 장면의 [이 장면 다시 짜기]로 바꾼 뒤 다시 만들어 주세요."
 
 
 def _shown(row: models.ShortformMotion) -> bool:
@@ -574,7 +574,7 @@ def write_next(session: Session, run_id: int, beat=None, ask=None) -> bool:
     for row in batch:
         row.asks += 1  # 부르기 전에 센다: 부르다 워커가 죽어도 끝없이 되풀이하지 않게
         if row.asks > (ASKS_MAX if sheet else SHEET_MAX):
-            _give_up(row, "Claude가 장면 설명을 쓰지 못했어요. 잠시 뒤 [다시 짜기]를 눌러 주세요")
+            _give_up(row, "Claude가 장면 설명을 쓰지 못했어요. 잠시 뒤 [이 장면 다시 짜기]를 눌러 주세요")
     batch = [row for row in batch if row.status == M.MOTION_PLAN]
     motion._settle(session, run)
     if not batch:
