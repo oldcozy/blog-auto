@@ -9,7 +9,7 @@ import numpy as np
 
 from . import places
 from .bases import FRONT, _box_room, _decor, kit_time, tint
-from .solid import BOX, GHOST, GRASS, MATTE, ROAD, TILE, WATER, WOOD, Kit, chain, move, rgb, shade, turn
+from .solid import BOX, GHOST, GRASS, MATTE, ROAD, TILE, WATER, WOOD, Kit, bounds, chain, move, rgb, shade, turn
 
 
 @dataclass
@@ -27,6 +27,40 @@ class Stage:
         """좁은 곳(엘리베이터)을 밖에서 들여다볼 때 앞을 막는 벽을 뺀 조각들."""
         gone = [range(a, b) for a, b, axis, side, at in self.cut if eye[axis] * side > at - .08]
         return np.delete(rows, np.concatenate(gone), 0) if gone else rows
+
+    def lower(self, tall, trim=True):
+        """천장을 tall까지 낮춘다(이미 낮으면 그대로): 벽을 그만큼 줄이고, 천장과 거기 붙은 등은 내리고, 벽 높이 달린 차양·창은 그 아래로 옮긴다.
+        trim: 벽과 만나는 데에 흰 몰딩을 둘러 천장이 벽과 이어진 것이 보이게 한다."""
+        roofs = [i for i, c in enumerate(self.cut) if c[2] == 1]
+        if not roofs:
+            return
+        rows = self.kit.array()
+        slab = max((i for r in roofs for i in range(*self.cut[r][:2])), key=lambda i: rows[i, 3] * rows[i, 11])  # 등이 아니라 천장 판
+        old = float(bounds(rows[slab:slab + 1])[0][0, 1])
+        drop = old - tall
+        if drop <= 0:
+            return
+        low, high = (v[:, 1] for v in bounds(rows))
+        roof = rows[:, 13] > old - .12
+        wall = ~roof & (high > old - .12) & (low < .12)
+        hung = ~roof & ~wall & (low > .5)
+        rows[roof, 13] -= drop
+        rows[wall, 13] -= drop / 2
+        rows[wall, 7] -= drop / 2
+        if hung.any():
+            rows[hung, 13] -= max(float(high[hung].max()) - tall + .04, 0)
+        self.kit.rows = rows.tolist()
+        self.cut = [(a, b, axis, side, at - drop if axis == 1 else at) for a, b, axis, side, at in self.cut]
+        self.limit = (*self.limit[:3], tall - .3)
+        if not trim:
+            return
+        half, front, white = self.limit[1] + .25, self.limit[2] + .3, rgb("white")
+        self.kit.owner = "set"
+        self.kit.box(move(0, tall - .045, self.back + .03), (half, .045, .03), white, .012)
+        for side in (-1, 1):
+            begin = len(self.kit.rows)
+            self.kit.box(move(side * (half - .03), tall - .045, (self.back + front) / 2), (.03, .045, (front - self.back) / 2), white, .012, flags=GHOST)
+            self.cut.append((begin, len(self.kit.rows), 0, side, half + .08))
 
 
 # 시간대: 해의 쪽, 햇빛, 해의 크기, 하늘빛(위·아래), 뒤 하늘(위·아래), 밝기. 앞의 것은 밖, 뒤의 것은 안

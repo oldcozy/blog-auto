@@ -17,8 +17,10 @@ import re
 
 VERSION = 2  # 새로 쓰는 설명의 판. 2부터 카메라의 size·height를 비우면 엔진이 고르고, 여럿을 모아 세우고, 물건을 다뤄도 얼굴을 보이고, 면·김을 새 모양으로 그린다
 VERSIONS = (1, 2)  # 옛 설명(1)은 처음 그린 때와 같은 구도와 모양으로 그린다
-BLOCKS = "4"  # 블록 엔진 번호. 프로그램이 앱에 알리고, 그림이 눈에 띄게 달라지거나 옛 프로그램이 모르는 것이 생기면 올린다(해시에 들어간다)
+BLOCKS = "5"  # 블록 엔진 번호. 프로그램이 앱에 알리고, 그림이 눈에 띄게 달라지거나 옛 프로그램이 모르는 것이 생기면 올린다(해시에 들어간다)
 FIRST = "3"  # 1판 설명의 해시에 쓰는 번호: 그림이 그대로라 이미 그려 둔 것을 다시 그리지 않게 한다
+SECOND = "4"  # 2판 설명의 해시에 쓰는 번호. 뒤에 생긴 행동(SINCE)을 쓴 설명만 그 행동이 생긴 번호를 쓴다
+SINCE = {"strike": "5"}
 SECONDS = (0.3, 20.0)
 MAX_THINGS, MAX_CAST, MAX_ACTS, MAX_SHOTS, MAX_PARTS, MAX_MOVES = 24, 5, 40, 4, 60, 8
 
@@ -62,11 +64,13 @@ THINGS = {
     "umbrella": ("접은 우산", "blue", "brown", "small"), "bucket": ("양동이", "sky", "silver", "in small"), "bin": ("쓰레기통", "gray", "white", ""),
     "noodle_block": ("마른 라면 면 덩어리", "yellow", "sand", "small"), "ramen_bag": ("라면 봉지", "red", "yellow", "small"), "soup_packet": ("스프 봉지", "silver", "red", "small"), "noodle_pile": ("수북이 쌓인 익은 면 더미. moves의 grow로 부푼다", "yellow", "sand", "small"), "kimchi_box": ("김치통", "white", "red", "on small"),
     "chopsticks": ("젓가락", "brown", "brown", "small"),
+    "broom": ("빗자루", "brown", "yellow", "small"), "stick": ("긴 막대", "brown", "brown", "small"), "back_scratcher": ("효자손", "sand", "brown", "small"), "ladle": ("국자", "silver", "dark gray", "small"), "spatula": ("뒤집개", "silver", "dark gray", "small"),
     "stream": ("물줄기. at에서 to까지 자라며 흐름", "sky", "white", "flow"), "smoke": ("연기·김. 피어오름", "light gray", "white", "flow"), "fire": ("불. 일렁임", "orange", "yellow", "flow"),
     "build": ("목록에 없는 것을 parts로 직접 지음", "sand", "sand", "on small")}
 ALIASES = {"food_bowl": "bowl", "pet_bowl": "bowl", "dish": "plate", "mug": "cup", "couch": "sofa", "carpet": "rug", "pillow": "cushion", "desk": "table", "food": "kibble",
            "coffee_table": "low_table", "stone": "rock", "vase": "plant", "jar": "bottle", "streetlight": "street_lamp", "ship": "boat", "raft": "boat", "water": "stream", "steam": "smoke", "flame": "fire",
-           "kitchen_sink": "sink", "gas_stove": "stove", "tub": "bathtub", "bath": "bathtub", "tank": "water_tank", "washstand": "washbasin", "whiteboard": "board", "trash": "bin", "trash_can": "bin", "noodles": "noodle_block", "monitor": "office_desk", "pail": "bucket", "doormat": "mat"}
+           "kitchen_sink": "sink", "gas_stove": "stove", "tub": "bathtub", "bath": "bathtub", "tank": "water_tank", "washstand": "washbasin", "whiteboard": "board", "trash": "bin", "trash_can": "bin", "noodles": "noodle_block", "monitor": "office_desk", "pail": "bucket", "doormat": "mat",
+           "broomstick": "broom", "mop": "broom", "pole": "stick", "rod": "stick", "backscratcher": "back_scratcher", "scratcher": "back_scratcher", "scoop": "ladle", "turner": "spatula"}
 SHAPES = {"box": "둥근 상자", "ball": "공·타원", "rod": "기둥(top으로 위쪽 굵기 비율, 0이면 고깔)", "tub": "위가 열린 그릇(top으로 위쪽 굵기 비율)"}
 FINISHES = ("matte", "wood", "metal", "fur", "glow")
 HOLDS = ("bottom", "top", "left", "right", "front", "back", "center")
@@ -100,7 +104,9 @@ ACTS = {
     "pour": ("든 것(what)을 to 위로 들어 기울여 부음. 물줄기가 든 것의 입에서 나와 to 안으로 떨어지고 to가 차오른다. fill은 붓는 것(안 적으면 든 것에 맞게), makes는 다 부은 뒤 to에 담긴 것(안 적으면 저절로)", "p", ("to",), ("what", "fill", "makes"), True, 2.4),
     "add": ("든 것(what)을 to 안에 넣음. 라면 봉지·면·스프·김치처럼 섞이는 것은 안으로 들어가 사라지고 to에 담긴 것이 바뀐다. makes는 넣은 뒤 to에 담긴 것(안 적으면 저절로)", "bp", ("to",), ("what", "makes"), True, 1.6),
     "stack": ("든 것(what)을 to 위의 더미에 얹음. to는 물건이나 바닥의 자리. 여럿이 같은 to에 저마다 얹으면 빈 다음 자리에 차곡차곡 쌓인다", "p", ("to",), ("what",), True, 1.6),
-    "knock": ("to(문)를 두드림. answer에 사람을 적으면 그 사람은 문 뒤에 있다가(자리는 엔진이 정함) 문이 열리고 걸어 나온다", "p", ("to",), ("answer",), True, 3.0), "give": ("든 것을 to에게 건넴", "bp", ("to",), ("what",), True, 1.2),
+    "knock": ("to(문)를 두드림. answer에 사람을 적으면 그 사람은 문 뒤에 있다가(자리는 엔진이 정함) 문이 열리고 걸어 나온다", "p", ("to",), ("answer",), True, 3.0),
+    "strike": ("든 것(what)의 끝으로 to를 쿵쿵 침. to는 ceiling(천장)·wall(벽)·floor(바닥). 닿는 자리·천장 높이·디딤대·먼지는 엔진이 맞춘다. times는 치는 횟수(안 적으면 시간에 맞게)", "p", ("to",), ("what", "times"), True, None),
+    "give": ("든 것을 to에게 건넴", "bp", ("to",), ("what",), True, 1.2),
     "reach": ("to 쪽으로 손(앞발)을 뻗음", "bp", ("to",), (), False, None), "pet": ("to를 쓰다듬음", "p", ("to",), (), False, None),
     "wave": ("손을 흔듦", "p", (), (), False, None), "look": ("to를 바라봄. 다음 look까지 이어짐", "bp", ("to",), (), False, None),
     "tilt": ("고개를 갸웃", "bp", (), (), False, None), "nod": ("고개를 끄덕임", "bp", (), (), False, None), "shake": ("고개를 저음", "bp", (), (), False, None),
@@ -109,8 +115,14 @@ ACTS = {
     "surprise": ("깜짝 놀람: 눈이 커지고 움찔", "bp", (), ("to",), False, 1.2), "joy": ("기뻐함: 웃는 눈, 들썩임", "bp", (), (), False, None),
     "wary": ("눈치를 봄: 몸을 낮추고 귀를 눕힘", "bp", (), (), False, None)}
 ACT_ALIASES = {"stop": "stand", "pick": "grab", "pick_up": "grab", "bite": "grab", "hold": "grab", "lift": "grab", "put": "drop", "put_down": "drop", "go": "walk", "look_at": "look",
-               "put_in": "add", "insert": "add", "pour_into": "pour", "pile": "stack", "pile_up": "stack", "knock_on": "knock", "happy": "joy", "drink": "eat", "hand": "give", "bark": "talk", "mood": "feel", "face": "feel", "expression": "feel"}
-HANDLES = ("pour", "add", "stack")  # 들고 하는 일. 들지 않았으면 처음부터 들고 있던 것으로 본다(grab을 따로 적지 않아도 된다)
+               "put_in": "add", "insert": "add", "pour_into": "pour", "pile": "stack", "pile_up": "stack", "knock_on": "knock", "happy": "joy", "drink": "eat", "hand": "give", "bark": "talk", "mood": "feel", "face": "feel", "expression": "feel",
+               **dict.fromkeys(("hit", "bang", "bang_on", "poke", "tap", "thump", "pound", "beat", "bump", "prod", "smack", "whack", "hammer", "hit_with"), "strike")}
+SURFACES = {"ceiling": "천장", "wall": "벽", "floor": "바닥"}  # strike로 치는 면
+STRUCK = (*SURFACES, "left wall", "right wall")
+SURFACE_ALIASES = {"roof": "ceiling", "ceil": "ceiling", "the ceiling": "ceiling", "ground": "floor", "the floor": "floor", "the wall": "wall", "side wall": "wall"}
+STRIKES_MOST = 12
+CEILED = ("room", "shop", "hallway", "bathroom", "kitchen", "office", "meeting", "elevator")  # 천장과 옆벽이 있는 곳
+HANDLES = ("pour", "add", "stack", "strike")  # 들고 하는 일. 들지 않았으면 처음부터 들고 있던 것으로 본다(grab을 따로 적지 않아도 된다)
 POURS = {"bottle": "water", "can": "coffee", "bowl": "water", "cup": "water", "pot": "water", "bucket": "water", "basket": "kibble", "box": "kibble", "bag": "kibble", "ramen_bag": "noodles", "soup_packet": "broth", "kimchi_box": "kimchi"}  # 부을 수 있는 것과 안 적었을 때 나오는 것
 MIXES = {"ramen_bag": "noodles", "noodle_block": "noodles", "noodle_pile": "noodles", "soup_packet": "broth", "kimchi_box": "kimchi", "kibble": "kibble"}  # add로 넣으면 섞여 사라지는 것과 그것이 보태는 것
 WETS = ("sink", "washbasin", "plant", "flower", "bush", "build")  # 담는 그릇은 아니지만 부어도 되는 것
@@ -142,8 +154,18 @@ def looks_of(kind):
 
 
 def engine(scene):
-    """이 설명의 해시에 쓰는 엔진 번호."""
-    return FIRST if isinstance(scene, dict) and scene.get("version") == 1 else BLOCKS
+    """이 설명의 해시에 쓰는 엔진 번호. 새 행동을 쓰지 않는 설명은 그림이 그대로라 예전 번호를 지킨다."""
+    base = FIRST if isinstance(scene, dict) and scene.get("version") == 1 else SECOND
+    acts = scene.get("acts") if isinstance(scene, dict) else None
+    return max([base, *(SINCE.get(a.get("do"), base) for a in acts or [] if isinstance(a, dict))], key=int)
+
+
+def surface(value):
+    """치는 면의 이름(천장·벽·바닥). 아니면 None."""
+    value = named(value)
+    text = value.strip().lower().replace("_", " ").replace("-", " ") if isinstance(value, str) else ""
+    text = SURFACE_ALIASES.get(text, text)
+    return text if text in STRUCK else None
 
 
 def named(value):
@@ -158,7 +180,7 @@ def features(thing):
 
 class _Check:
     def __init__(self):
-        self.problems, self.warnings, self.ids, self.kinds, self.version = [], [], {}, {}, VERSION
+        self.problems, self.warnings, self.ids, self.kinds, self.version, self.where = [], [], {}, {}, VERSION, "room"
 
     def bad(self, where, text):
         self.problems.append(f"{where}: {text}")
@@ -477,6 +499,7 @@ class _Check:
         return out
 
     def act(self, where, row, cast):
+        row = self.striking(row)
         who = self.ref(f"{where}.who", row.get("who"))
         if who and who not in cast:
             self.bad(f"{where}.who", f"'{who}'는 물건이에요. cast의 인물만 움직일 수 있어요")
@@ -516,6 +539,10 @@ class _Check:
                 out[key] = self.ref(f"{where}.answer", value, who)
                 if out[key] and (out[key] not in cast or self.kinds[out[key]] in BEASTS):
                     self.bad(f"{where}.answer", f"'{out[key]}'는 문을 열고 나올 수 없어요. cast의 사람을 적어 주세요")
+            elif key == "times":
+                out[key] = int(round(self.number(f"{where}.times", value, 1, STRIKES_MOST, 3)))
+            elif do == "strike":
+                out[key] = self.struck(f"{where}.to", value)
             elif do in ("pour", "add", "knock") or do == "stack" and named(value) in self.ids:
                 out[key] = self.target(f"{where}.to", do, named(value) or value, who)
             elif do == "give":
@@ -533,6 +560,26 @@ class _Check:
         self.extra(where, row, ("who", "do", *need, *may, "start", "end"))
         return out
 
+    def striking(self, row):
+        """치기를 다른 말로 적은 것을 strike로: knock의 to가 천장·벽·바닥이거나, 행동 이름에 면이 들어 있다(hit_ceiling, knock_on_floor)."""
+        do = row.get("do").strip().lower().replace(" ", "_").replace("-", "_") if isinstance(row.get("do"), str) else ""
+        verb, _, last = do.rpartition("_")
+        verb = verb.removesuffix("_the").removesuffix("_on").removesuffix("_at")
+        if last in SURFACES and ACT_ALIASES.get(verb, verb) in ("strike", "knock"):
+            return {**row, "do": "strike", "to": row["to"] if surface(row.get("to")) else last}
+        if ACT_ALIASES.get(do, do) == "knock" and surface(row.get("to")) and named(row["to"]) not in self.ids:
+            return {**row, "do": "strike"}
+        return row
+
+    def struck(self, where, value):
+        """칠 면. 물건이나 자리를 적었으면 무엇을 적어야 하는지 알려 준다."""
+        face, name = surface(value), named(value)
+        if face is None:
+            self.bad(where, "칠 수 있는 곳의 이름은 ceiling(천장)·wall(벽)·floor(바닥)예요" + (f". '{name}'은(는) 문이라 do를 knock으로 적어 주세요" if self.kinds.get(name) == "door" else ". 천장을 물건으로 짓지 말고 이 이름을 적어 주세요"))
+        elif face != "floor" and self.where not in CEILED:
+            self.bad(where, f"{self.where}에는 {'천장' if face == 'ceiling' else '칠 벽'}이 없어요. set의 kind를 {', '.join(CEILED)} 가운데 하나로 하거나 floor(바닥)를 쳐 주세요")
+        return face
+
     def target(self, where, do, value, who):
         """붓고 넣고 얹고 두드릴 물건 하나."""
         name = self.ref(where, value, who)
@@ -542,7 +589,7 @@ class _Check:
         if kind in CAST:
             self.bad(where, f"'{name}'은(는) 인물이에요. 물건을 적어 주세요" + (". 사람에게 쏟아지는 물은 stream으로 적어 주세요" if do == "pour" else ""))
         elif do == "knock" and kind != "door":
-            self.bad(where, f"'{name}'은(는) 문이 아니에요. things에 kind가 door인 것을 두고 그 이름을 적어 주세요")
+            self.bad(where, f"'{name}'은(는) 문이 아니에요. things에 kind가 door인 것을 두고 그 이름을 적어 주세요. 천장·벽·바닥을 치는 것이면 {{\"do\":\"strike\",\"what\":든 것,\"to\":\"ceiling\"}}으로 적어 주세요")
         elif do in ("pour", "add") and "in" not in has and not (do == "pour" and kind in WETS):
             good = [n for n, h in self.ids.items() if "in" in h.split()]
             self.bad(where, f"'{name}'에는 담을 수 없어요." + (f" 되는 것: {', '.join(good)}" if good else " 그릇·컵·냄비·양동이·물탱크 같은 것을 적어 주세요"))
@@ -600,7 +647,7 @@ class _Check:
                     self.bad(where, f"'{what}'을(를) 그 자신에게 {'부을' if do == 'pour' else '넣거나 얹을'} 수 없어요. to에 받는 것을 적어 주세요")
                 elif do == "pour" and self.kinds[what] not in (*POURS, "build"):
                     self.bad(where, f"'{what}'은(는) 부을 수 없어요. 안에 넣는 것이면 add를 써 주세요")
-                if do != "pour":
+                if do in ("add", "stack"):
                     hands[who], taken[what] = None, None
             elif do in ("drop", "give"):
                 if hands[who] is None or what not in (None, hands[who]):
@@ -625,6 +672,7 @@ class _Check:
             tap = isinstance(at, dict) and kinds.get(at.get("on")) in ("sink", "washbasin", "shower", *CAST)
             if thing["kind"] == "stream" and people and not tap and to in kinds and to not in poured and "in" in self.ids[to].split():
                 self.note(f"things[{i}]", f"사람이 '{to}'에 붓는 것이면 물줄기 '{thing['id']}'을(를) 따로 두지 말고 {{\"who\":\"{people[0]}\",\"do\":\"pour\",\"what\":든 것,\"to\":\"{to}\"}}로 적어 주세요. 물줄기와 차오르는 것은 엔진이 그려요")
+        self.slabs(out, acts, people)
         dropped = {}
         for act in acts:
             to, where = act.get("to"), f"acts[{act['n']}]({act['do']})"
@@ -638,6 +686,18 @@ class _Check:
         for rows in dropped.values():
             if len({a["who"] for _, a in rows}) > 1 and len({kinds[a["what"]] for _, a in rows}) == 1:
                 self.note(rows[-1][0], "여럿이 같은 것을 한곳에 모으는 것이면 do를 stack으로, to를 모두 같은 물건이나 자리로 적어 주세요. 빈 다음 자리에 차곡차곡 쌓여요")
+
+    def slabs(self, out, acts, people):
+        """천장을 판으로 흉내 낸 것에 strike로 적는 길을 알려 준다. 판의 끝과 도구의 끝은 아무도 맞추지 않아 떠 보인다."""
+        tools = {t["id"] for t in out["things"] if t["kind"] in ("broom", "stick", "back_scratcher", "ladle", "spatula", "umbrella", "build")}
+        busy = any(a["do"] in ("strike", "reach") or a["do"] == "grab" and a.get("what") in tools for a in acts)
+        for i, thing in enumerate(out["things"]):
+            called = re.search(r"ceil|roof|cheonjang", thing["id"]) and thing["kind"] in ("build", "box", "table", "low_table", "long_table", "mat", "rug", "shelf")
+            size, lift = thing["size"], thing.get("lift", 0)
+            flat = busy and any(p["shape"] == "box" and min(p["size"][0], p["size"][2]) * size >= .5 and max(p["size"][0], p["size"][2]) * size >= .9 and p["size"][1] * size <= .35 and p["at"][1] * size + lift >= 1.25 for p in thing.get("parts", []))
+            if called or flat:
+                who = people[0] if people else "사람"
+                self.note(f"things[{i}]", f"천장을 '{thing['id']}' 같은 판으로 흉내 내지 말고 빼 주세요. 방에는 천장이 있고, 치는 것은 {{\"who\":\"{who}\",\"do\":\"strike\",\"what\":든 것,\"to\":\"ceiling\"}} 하나로 적으면 도구의 끝이 천장에 닿게 엔진이 맞춰요")
 
 
 def check(scene):
@@ -673,6 +733,7 @@ def _check(scene):
         c.bad("things", "things와 cast가 모두 비었어요. 보여 줄 것을 하나는 넣어 주세요")
     _loops(c, out)
     people = [a["id"] for a in out["cast"]]
+    c.where = out["set"]["kind"]
     acts = []
     for i, (where, row) in enumerate(c.rows("acts", scene.get("acts"), MAX_ACTS, spare=1)):
         act = c.act(where, row, people)
@@ -784,11 +845,14 @@ def describe():
         rows.append(f"  - {name}: {text}" + (f" [{more}]" if more else "") + ("" if len(able) == 2 else " (동물만)" if able == "b" else " (사람만)") + (" *" if body else ""))
     rows += [
         "  - *표는 몸을 다 쓰는 행동이라 한 사람 것끼리는 차례로 이어진다. 나머지(look·wag·joy·tilt…)는 걷거나 앉은 채로 겹쳐 쓴다.",
-        "  - **붓기·넣기·쌓기·문 두드리기는 행동 하나로 적는다**(물줄기·차오름·열리는 문·쌓이는 자리는 엔진이 그린다. stream·show·moves로 흉내 내지 않는다). 곁까지 걸어가는 것도 2m 안이면 저절로 한다. pour·add·stack은 what에 적은 것을 처음부터 들고 있는 것으로 보므로 grab이 없어도 된다(놓여 있던 것을 집어서 하려면 grab을 먼저).",
+        "  - **붓기·넣기·쌓기·문 두드리기·치기는 행동 하나로 적는다**(물줄기·차오름·열리는 문·쌓이는 자리·닿는 천장은 엔진이 그린다. stream·show·moves로 흉내 내지 않는다). 곁까지 걸어가는 것도 2m 안이면 저절로 한다. pour·add·stack·strike는 what에 적은 것을 처음부터 들고 있는 것으로 보므로 grab이 없어도 된다(놓여 있던 것을 집어서 하려면 grab을 먼저).",
         "    - 붓기: {\"who\":\"mom\",\"do\":\"pour\",\"what\":\"bottle\",\"to\":\"pot\",\"fill\":\"water\",\"start\":0.1,\"end\":0.7}. 받는 것의 fill에는 **붓기 전에** 담겨 있던 것만 적는다(비었으면 적지 않는다).",
         "    - 넣기: {\"who\":\"mom\",\"do\":\"add\",\"what\":\"bag\",\"to\":\"pot\",\"makes\":\"ramen\",\"start\":0.2,\"end\":0.6}. 봉지를 기울여 면만 쏟으려면 라면 봉지를 pour한다.",
         "    - 문 두드리기: things에 {\"id\":\"door\",\"kind\":\"door\",\"at\":\"center\"}, {\"who\":\"dad\",\"do\":\"knock\",\"to\":\"door\",\"answer\":\"neighbor\",\"start\":0,\"end\":0.6}. 나온 사람의 talk·feel은 end 뒤에 적는다.",
         "    - 쌓기: 저마다 제 봉지를 들고 {\"who\":\"dad\",\"do\":\"stack\",\"what\":\"bag1\",\"to\":\"table\"}, {\"who\":\"mom\",\"do\":\"stack\",\"what\":\"bag2\",\"to\":\"table\"}처럼 to를 같게 적는다.",
+        "    - 치기: {\"who\":\"dad\",\"do\":\"strike\",\"what\":\"broom\",\"to\":\"ceiling\",\"times\":3,\"start\":0.1,\"end\":0.7}. what은 손에 드는 것이면 무엇이든(broom·stick·back_scratcher·ladle·spatula가 알맞다). 천장·벽은 안(" + "·".join(CEILED) + ")에만 있다. "
+        "**천장을 build의 판이나 상자로 흉내 내지 않는다**: 이 행동을 쓰면 벽과 이어진 천장이 화면에 보이고, 손이 닿지 않으면 엔진이 천장을 낮추거나 디딤대를 놓는다.",
+        "    - 문을 열었더니 안에서 치고 있는 장면: 문 밖이 아니라 **집 안**에서 보여 준다. things에 {\"id\":\"door\",\"kind\":\"door\",\"at\":\"left\",\"open\":1}, 문을 연 사람은 {\"at\":{\"by\":\"door\"}}에서 치는 사람을 look하고, 치는 사람은 \"right\"에서 start 0부터 strike한다.",
         "  - 멀리 있는 것을 물거나 앉으려면 먼저 walk로 그 곁에 간다. 문 것은 drop·give를 할 때까지 저절로 따라다닌다. 거리에 비해 시간이 짧으면 뛰고, 그래도 모자라면 덜 간다(보통 걸음은 1초에 강아지 0.7m·어른 0.9m).",
         "  - 5초 장면이면 큰 행동은 2~4개가 알맞다. 첫 1초 안에 눈에 띄는 움직임을 두고, 끝에는 0.5초쯤 표정을 보여 준다. 가만있는 인물에게도 look 하나는 준다.",
         "  - 숨쉬기·눈 깜박임·작은 흔들림, 걸을 때 늦게 따라오는 귀와 머리카락은 엔진이 저절로 넣으니 적지 않는다. pet은 손이 닿지 않으면 조금 다가가서 쓰다듬는다(멀면 walk를 먼저).",

@@ -23,6 +23,7 @@ FRONT = -math.pi / 2
 COLUMN, ROW = {"left": -1.2, "right": 1.2}, {"back": -1.3, "front": 1.0}
 WAYS = {"front": FRONT, "back": math.pi / 2, "left": math.pi, "right": 0.0}
 AROUND = (0, .7, -.7, 1.3, -1.3, 1.9, -1.9, 2.6, -2.6, math.pi)
+ONE_HAND = ("broom", "stick", "back_scratcher", "ladle", "spatula")  # 자루를 쥐는 도구
 LOW = .03  # 이보다 높은 곳(방석·침대·소파)에서는 내려오는 동작을 따로 한다(m)
 BLEND = .35  # 몸짓이 자라고 스러지는 시간(초)
 
@@ -47,6 +48,11 @@ class Item:
         if self.grip is not None:
             return self.grip
         return (self.high[1] + max(self.low[1], 0)) / 2
+
+    @property
+    def wide(self):
+        """너비의 절반. 몸보다 넓으면 두 손으로 든다. 자루가 있는 도구는 끝이 넓어도 한 손으로 쥔다."""
+        return 0.0 if self.spec["kind"] in ONE_HAND else (self.high[2] - self.low[2]) / 2
 
 
 @dataclass
@@ -131,6 +137,7 @@ class Show(Deeds):
         self._clock = 0.0  # 지금 시간표에 끼우고 있는 행동의 때(움직이는 물건의 자리를 물을 때)
         self._slots = self._share(rows)
         self._ready()
+        self._roof()
         for name in rows:
             self._place(name, rows)
         self._turn_late(rows)
@@ -716,6 +723,7 @@ class Show(Deeds):
         goals = [tuple(self._grid(v)) for a in self.scene["acts"] if a["do"] in ("walk", "run") for v in (a["to"], *a.get("via", ())) if not isinstance(v, dict) and not (isinstance(v, str) and v in {**self.items, **self.roles})]
         busy = [b for b in self._blocks()] + [(r.x, r.z, 0.0, .3 * r.body.size, .3 * r.body.size) for r in self.roles.values()] + [(x, z, 0.0, .28, .28) for x, z in goals]
         busy += [(self.items[a["to"]].rest[0, 3], self.items[a["to"]].rest[2, 3] + .5, 0.0, .8, .5) for a in self.scene["acts"] if a["do"] == "knock"]  # 두드리고 나오는 문 앞을 비운다
+        busy += [(side * self.stage.roam[2], .3, 0.0, 1.3, 1.5) for a in self.scene["acts"] if a["do"] == "strike" and "wall" in a["to"] for side in {"left wall": (-1,), "right wall": (1,)}.get(a["to"], (-1, 1))]  # 치는 벽 앞도
         walls = [(i.rest[0, 3], (i.high[2] - i.low[2]) / 2) for i in self.items.values() if not i.parent and "wall" in scene.features(i.spec)]
         flats = [(i.rest[0, 3], i.rest[2, 3], 0.0, i.high[0], i.high[2]) for i in self.items.values() if not i.parent and "flat" in scene.features(i.spec)]
         for spec, spots, yaw in self.stage.decor:
@@ -819,7 +827,7 @@ class Show(Deeds):
             role.looks.append((t0, act["to"]))
         elif do in ("eat", "grab", "drop", "give"):
             self._handle(do, where, role, act, t0, t1)
-        elif do in ("pour", "add", "stack", "knock"):
+        elif do in ("pour", "add", "stack", "knock", "strike"):
             getattr(self, "_do_" + do)(where, role, act, t0, t1)
         elif do in ("reach", "pet"):
             if do == "pet":
@@ -1511,7 +1519,7 @@ class Show(Deeds):
     def _carry(self, role, p, item, k):
         if role.beast:
             return {**p, "jaw": max(p["jaw"], min(.12 + 3.2 * (item.high[1] - item.low[1]) / role.body.size, .5) * k), "neck": p["neck"] + .06 * k}
-        half = (item.high[2] - item.low[2]) / 2 / role.body.size
+        half = item.wide / role.body.size
         y = p["y"] + .2 + .1 * actors.lying(p)
         hands = np.array(p["hands"], float)
         if half > .09:
@@ -1538,7 +1546,7 @@ class Show(Deeds):
         else:
             if not final:
                 p = self._carry(role, p, item, 1)
-            half = (item.high[2] - item.low[2]) / 2 / size
+            half = item.wide / size
             two = half > .09
             hand = (np.asarray(p["hands"][0]) + p["hands"][1]) / 2 if two else np.asarray(p["hands"][1])
             if two and self._knocking(who, t):  # 한 손으로 두드리는 동안은 다른 손에 든다
@@ -1552,6 +1560,9 @@ class Show(Deeds):
             old = math.atan2(-before[2, 0], before[0, 0])
             yaw = old + wrap(yaw - old) * k
             spot = lerp(put(before, (0, item.middle, 0)), spot, rise(at, at + .12, t))
+        wielded = None if role.beast else self._wielded(name, who, t, spot, yaw)
+        if wielded is not None:
+            return wielded
         pouring = None if role.beast else self._pouring(who, name, t)
         if pouring:  # 받는 것 쪽으로 돌려 기울인다
             tip, lift, more = pouring
@@ -1682,7 +1693,7 @@ class Show(Deeds):
 
     def _two(self, role, root, p, spot, item, w):
         """두 손으로 드는 큰 물건."""
-        half = (item.high[2] - item.low[2]) / 2 + .02 * role.body.size
+        half = item.wide + .02 * role.body.size
         side = root[:3, :3] @ np.array([0, 0, 1.0])
         p = self._arm(role, root, p, 0, spot - side * half, w, around=False)
         return self._arm(role, root, p, 1, spot + side * half, w, bend=False)
@@ -1691,7 +1702,7 @@ class Show(Deeds):
         item, at = self.items[more["what"]], more["at"]
         spot = put(self._before(more["what"], at), (0, item.middle, 0))
         w = rise(t0, at, t) if t < at else 1 - rise(at + .06, t1, t)
-        big = not role.beast and (item.high[2] - item.low[2]) / 2 / role.body.size > .09
+        big = not role.beast and item.wide / role.body.size > .09
         p = self._two(role, root, p, spot, item, w) if big else self._touch(role, root, p, spot, w, ("grab", t0))
         if role.beast and t < at + .1:
             p = {**p, "jaw": max(p["jaw"], .5 * w * (1 - rise(at - .05, at + .1, t)))}
@@ -1700,7 +1711,7 @@ class Show(Deeds):
     def _drop_pose(self, role, root, p, t, t0, t1, more):
         item, at = self.items[more["what"]], more["at"]
         w = rise(t0, at, t) if t < at else 1 - rise(at + .1, t1, t)
-        big = not role.beast and (item.high[2] - item.low[2]) / 2 / role.body.size > .09
+        big = not role.beast and item.wide / role.body.size > .09
         spot = more["spot"] + (0, .012, 0)
         p = self._two(role, root, p, spot, item, w) if big else self._touch(role, root, p, spot, w, ("drop", t0))
         if role.beast and t >= at:
@@ -1726,7 +1737,7 @@ class Show(Deeds):
         if role.beast:
             return mix(p, self._bow(role, root, p, spot), w)
         item = self.items[more["what"]]
-        big = (item.high[2] - item.low[2]) / 2 / role.body.size > .09
+        big = item.wide / role.body.size > .09
         return self._two(role, root, p, spot, item, w) if big else self._touch(role, root, p, spot, w, ("give", t0))
 
     def _take_pose(self, role, root, p, t, t0, t1, more):
@@ -1786,6 +1797,7 @@ class Show(Deeds):
         kit = Kit()
         kit.rows, kit.owners, kit.parts = (list(v) for v in (self.stage.kit.rows, self.stage.kit.owners, self.stage.kit.parts))
         self._hollow = {name: self._doorway(kit, name) for name in self._doors}
+        self._stool(kit)
         self.live = [n for n in self.items if self._moving(n)]
         for name, item in self.items.items():
             if name not in self.live:
@@ -1822,6 +1834,7 @@ class Show(Deeds):
                 made = self._changed(made, item, state, t)
             kit.join(made, self.item(name, t), left)
         self.pouring(kit, t)
+        self.shaking(kit, t)
         for kit.owner, body in bodies.items():
             kit.join(body, np.eye(4))
         kit.owner = ""
