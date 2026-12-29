@@ -121,6 +121,7 @@ class Show:
         self.time, self.warnings, self.problems = clean["set"]["time"], [], []
         self.items, self.roles, self._memo, self._kept = {}, {}, {}, {}
         self._busy, self._fixed, self._late, self._passed = set(), [], [], []
+        self._held_first = set()  # 처음부터 쥐고 있어 집는 몸짓을 하지 않는 grab(acts의 번호)
         rows = {row["id"]: row for row in clean["things"] + clean["cast"]}
         self._clock = 0.0  # 지금 시간표에 끼우고 있는 행동의 때(움직이는 물건의 자리를 물을 때)
         self._slots = self._share(rows)
@@ -238,15 +239,15 @@ class Show:
         return want - over if over < .006 else 0.0
 
     def _land(self, rows):
-        """잡거나 먹거나 손을 뻗을 물건이 받칠 곳 없이 떠 있으면 바로 아래나 가까운 탁자, 없으면 바닥에 내려놓는다.
-        스스로 날아오거나 떨어지는 것(moves의 to·shift)과 둥둥 뜬 것(sway float)은 그대로 둔다."""
-        wanted = set()
+        """잡거나 먹거나 손을 뻗을 물건이 받칠 곳 없이 떠 있으면 바로 아래나 가까운 탁자, 없으면 바닥에 내려놓는다. 0초에 잡는 것이 그 사람 앞에 떠 있으면 처음부터 쥐고 있다.
+        스스로 날아오거나 떨어지는 것(moves의 to·shift), 흔들리거나 나중에 나타나는 것(sway·show), 벽에 붙은 것과 손만 뻗는 단추·벽시계는 그대로 둔다."""
+        held, wanted = {a["what"] for a in self.scene["acts"] if a.get("what")}, set()
         for act in self.scene["acts"]:
             to = act.get("to") if act["do"] in ("reach", "pet") else None
             wanted |= {act.get("what"), to.get("by") or to.get("on") or to.get("in") if isinstance(to, dict) else to if isinstance(to, str) else None}
         for name, item in self.items.items():
             row, has = item.spec, scene.features(item.spec)
-            if name not in wanted or not row.get("lift") or "small" not in has or item.parent in self.roles or row.get("sway", {}).get("how") == "float" or any({"to", "shift"} & set(m) for m in row.get("moves", [])):
+            if name not in wanted or not row.get("lift") or "small" not in has or item.parent in self.roles or row.get("show") or any({"to", "shift"} & set(m) for m in row.get("moves", [])):
                 continue
             m = self.item(name, 0)
             x, y, z = m[:3, 3]
@@ -254,18 +255,25 @@ class Show:
             under = [(top, other) for other, base in self.items.items() if other != name and base.parent != name and "flow" not in scene.features(base.spec)
                      for top in [_height(base.kit.array(), self.item(other, 0), x, z)] if top is not None and top < y + .06]
             top, base = max(under, default=(0.0, ""))
-            if y - top < .06:  # 받치는 것이 있다
+            if y - top < .06 or self._in_hand(name):  # 받치는 것이 있다
+                continue
+            if row.get("sway") or self._on_wall(item) or name not in held and row["kind"] in ("build", "clock"):
                 continue
             if not base or top < .15:  # 바로 아래가 바닥이면 가까운 탁자를 찾는다
                 near = []
                 for other, table in self.items.items():
                     kind = scene.features(table.spec)
-                    if other == name or "on" not in kind or "small" in kind or table.parent or self._goes(other):
+                    built = table.spec["kind"] == "build"  # 지어 만든 탁자·가스레인지
+                    if other == name or "on" not in kind or "small" in kind and not built or table.parent or self._goes(other):
                         continue
                     t = self.item(other, 0)
                     local = np.linalg.inv(t) @ (x, 0, z, 1)
                     edge = np.clip(local[[0, 2]], np.maximum(table.low[[0, 2]] * .72, -9), table.high[[0, 2]] * .72)
                     spot = put(t, (edge[0], table.top, edge[1]))
+                    if built:
+                        spot[1] = _height(table.kit.array(), t, spot[0], spot[2]) or 0.0
+                        if not .25 < spot[1] < y + .06 or min(table.high[[0, 2]] - table.low[[0, 2]]) < .2:
+                            continue
                     near.append((math.hypot(spot[0] - x, spot[2] - z), spot, other))
                 near = [n for n in near if n[0] < .75]
                 if near:
@@ -280,6 +288,29 @@ class Show:
                 item.parent, item.rest = base, np.linalg.inv(self.item(base, 0)) @ item.rest
             self._memo.clear()
             self.warnings.append(f"'{name}'이(가) 받칠 곳 없이 공중에 떠 있어 {f"'{base}' 위" if base else '바닥'}에 내려놓았어요{"(reach하는 동안만 들어 기울여요)" if pours else ""}. 들고 있게 하려면 grab을, 둥둥 뜬 것이면 sway float을 적어 주세요")
+
+    def _on_wall(self, item):
+        """뒤 벽이나 (방 안이면) 옆 벽에 붙어 있는가: 초인종, 엘리베이터 단추."""
+        low, high = props.extent(item.kit)
+        corners = [put(item.rest, (x, 0, z)) for x in (low[0], high[0]) for z in (low[2], high[2])]
+        left, back, right, _ = self.stage.roam
+        return min(c[2] for c in corners) < back or self.stage.inside and (min(c[0] for c in corners) < left or max(c[0] for c in corners) > right)
+
+    def _in_hand(self, name):
+        """0초 무렵에 집는 것이 그 사람 앞에 떠 있으면(이미 들고 있다는 뜻) 처음부터 쥐게 한다."""
+        first = min((n for n, a in enumerate(self.scene["acts"]) if a.get("what") == name), key=lambda n: (self.scene["acts"][n]["start"], n), default=None)
+        act = self.scene["acts"][first] if first is not None else {}
+        if act.get("do") != "grab" or act["start"] * self.seconds > .35 or any(who == act["who"] for *_, who, _, _ in self._passed):
+            return False
+        role, item = self.roles[act["who"]], self.items[name]
+        c, size = self._centre(name, 0), role.body.size
+        gap = math.hypot(c[0] - role.x, c[2] - role.z) - max(item.high[0], item.high[2])
+        if gap > .75 * size or not .1 * size < c[1] - role.lift < 1.5 * size:
+            return False
+        item.spec = {k: v for k, v in item.spec.items() if k != "lift"}
+        self._held_first.add(first)
+        self._pass(-1.0, "grab", f"acts[{first}](grab)", act["who"], name, act["who"])
+        return True
 
     def _pour(self, name, moves, up):
         """떠 있던 자리에서 기울여 붓던 병처럼, 사람이 손을 뻗고(reach) 있고 도는(turn) 것이면 손이 닿은 동안만 그 자리(up만큼 옮긴 곳)로 들었다가
@@ -637,7 +668,7 @@ class Show:
 
     # ---------------------------------------------------------------- 행동 → 시간표
     def _act(self, acts):
-        numbered = sorted(enumerate(acts), key=lambda p: (p[1]["start"], p[0]))
+        numbered = sorted(((n, a) for n, a in enumerate(acts) if n not in self._held_first), key=lambda p: (p[1]["start"], p[0]))
         for n, act in numbered:
             role, do = self.roles[act["who"]], act["do"]
             text, _, _, _, body, usual = scene.ACTS[do]

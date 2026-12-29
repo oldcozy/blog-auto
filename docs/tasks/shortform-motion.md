@@ -105,8 +105,8 @@ things: {"id":영어 이름, "kind", "at", "face"(보는 쪽: front|back|left|ri
   - 물거나 들 수 있는 것: bowl(밥그릇·그릇), plate(접시), cup(컵), pot(냄비), bottle(병), can(깡통), box(상자), bag(봉지·자루), basket(바구니), gift(선물 상자), kibble(사료 한 입), bone(뼈다귀), bread(빵), apple(사과), fish(생선), cake(케이크), ball(공), book(책), phone(휴대폰), letter(편지·종이), coin(동전), clock(시계), umbrella(접은 우산), bucket(양동이), noodle_block(마른 라면 면 덩어리), ramen_bag(라면 봉지), soup_packet(스프 봉지), kimchi_box(김치통), chopsticks(젓가락), build(목록에 없는 것을 parts로 직접 지음)
   - 흐르는 것: stream(물줄기. at에서 to까지 자라며 흐름), smoke(연기·김. 피어오름), fire(불. 일렁임)
   - 물건에는 더 적을 수 있다: "lift"(바닥이나 놓인 곳에서 띄울 높이 m), "moves"·"sway"·"show"(시간에 따라 바뀜. build의 조각에도 하나하나 쓴다. 인물에는 못 쓴다).
-  - 음식: 그릇·냄비·욕조·물탱크의 fill에 ramen(국물 라면. 달걀·파가 얹힘)·noodles(건진 면)·broth(라면 국물)·kimchi를 쓴다. topping은 얹는 것 목록: egg(달걀), scallion(파), kimchi(김치), noodle_block(마른 면 덩어리). 예: {"id":"pot","kind":"pot","fill":"water","topping":["noodle_block"]}. 젓가락에 걸린 면은 {"kind":"chopsticks","fill":"noodles"}. 면을 build로 짓지 않는다.
-  - 손에 잡을 물건은 탁자나 바닥에 놓는다. lift로 공중에 띄워 두고 grab·reach·eat를 하면 엔진이 가까운 탁자나 바닥에 내려놓는다(물에 떠 있는 것은 sway float).
+  - 음식: 그릇·냄비·양동이·욕조·물탱크의 fill에 ramen(국물 라면. 달걀·파가 얹힘)·noodles(건진 면)·broth(라면 국물)·kimchi를 쓴다. topping은 얹는 것 목록: egg(달걀), scallion(파), kimchi(김치), noodle_block(마른 면 덩어리). 예: {"id":"pot","kind":"pot","fill":"water","topping":["noodle_block"]}. 젓가락에 걸린 면은 {"kind":"chopsticks","fill":"noodles"}. 면을 build로 짓지 않는다.
+  - 손에 잡을 물건은 탁자나 바닥에 놓는다. lift로 공중에 띄워 두고 grab·reach·eat를 하면 엔진이 가까운 탁자나 바닥에 내려놓는다(물에 떠 있는 것은 sway float). 처음부터 손에 들고 있으면 "at":{"by":그 사람}, "lift":0.65에 두고 start 0에 grab한다.
     - moves: [{"start":0~1, "end":0~1, "to":가서 놓일 자리 | "shift":[오른쪽,위,앞] m(처음 자리에서), "grow":몇 배(숫자 하나나 [너비,높이,깊이], 처음 크기 기준), "hold":커질 때 붙박인 쪽(bottom|top|left|right|front|back|center. 기본 bottom), "turn":[x,y,z] 도, "pace":soft(천천히 떠나 천천히 멈춤), even(같은 빠르기), fall(점점 빨라져 떨어지고 살짝 튐)}]. 적은 것만 바뀌고 다음 줄까지 그대로 있는다. 조각에는 to 대신 shift. 최대 8줄. 스스로 움직이는 것에만 쓴다(인물이 옮기는 것은 grab·drop).
     - sway: float(물에 뜬 듯 오르내리며 기우뚱. set.flood가 있으면 차오르는 물을 타고 함께 오른다), wobble(젤리·면처럼 출렁출렁), shake(덜덜 떨림). 세기는 {"how":"float","size":0~1}.
     - show: [언제부터,언제까지]. 그 밖의 때는 없다. 나타날 때 톡 커지고 사라질 때 톡 줄어든다.

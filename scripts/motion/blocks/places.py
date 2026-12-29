@@ -6,7 +6,7 @@
 
 import math
 
-from .bases import FRONT, _box_room, _decor, kit_time, tint
+from .bases import FRONT, _box_room, _decor, kit_time, outside, tint
 from .solid import BOX, BRICK, CITY, GHOST, GLAZE, GLOW, GRAIN, MATTE, METAL, ROAD, TILE, WALLTILE, WOOD, chain, move, rgb, shade, turn
 
 LEFT, RIGHT = math.pi, 0.0
@@ -78,11 +78,15 @@ def hallway(kit, wall, floor):
     kit.box(move(0, .55, -2.49), (3.4, .55, .012), band, .004)
     kit.box(move(0, 1.11, -2.485), (3.4, .018, .018), rgb("white"), .006)
     for side in (-1, 1):
+        begin = len(kit.rows)
         kit.box(move(side * 3.39, .55, 2.3), (.012, .55, 4.8), band, .004, flags=GHOST)
+        outside(kit, begin, 0, side, 3.4)
     for z in (-1.55, 1.75):  # 바닥의 띠
         kit.box(move(0, -.0985, z), (3.4, .1, .05), shade(ground, .68), .002)
+    begin = len(kit.rows)
     for z in (-.6, 2.0, 4.6):  # 천장 등
         kit.box(move(0, 3.28, z), (.55, .02, .12), rgb("#fff6df") * 1.5, .01, GLOW, GHOST)
+    outside(kit, begin, 1, 1, 3.3)
     return *out, [
         _decor("door", [(-2.35, None)], FRONT, color="#5f8f86", accent="silver"), _decor("door", [(1.0, None)], FRONT, color="#5f8f86", accent="silver"), _decor("door", [(2.75, None)], FRONT, color="#5f8f86", accent="silver"),
         _decor("window", [(-.75, None)], FRONT), _decor("meter", [(-1.62, None)], FRONT), _decor("meter", [(1.76, None)], FRONT),
@@ -132,9 +136,11 @@ def office(kit, wall, floor):
             kit.box(move(x + side * 1.2, 1.85, -2.46), (.035, .66, .025), rgb("white"), .01)
         for y in (1.21, 2.49):
             kit.box(move(x, y, -2.46), (1.24, .035, .035), rgb("white"), .01)
+    begin = len(kit.rows)
     for x in (-1.6, 1.6):
         for z in (-.5, 2.2, 4.9):
             kit.box(move(x, 3.38, z), (.6, .02, .3), rgb("#f4faff") * 1.4, .01, GLOW, GHOST)
+    outside(kit, begin, 1, 1, 3.4)
     more = []
     for i, x in enumerate((-2.25, -.62, 1.0)):
         more += [_decor("office_desk", [(x, -2.08)], FRONT), _decor("office_chair", [(x + .1, -1.48)], -FRONT + (.35, -.5, .2)[i], color=("navy", "teal", "coral")[i])]
@@ -151,8 +157,10 @@ def meeting(kit, wall, floor):
     for i in range(-3, 4):  # 나무 살을 댄 벽
         if abs(i) > 1:
             kit.box(move(i * 1.0, 1.7, -2.48), (.42, 1.62, .02), rgb("#b98a5b"), .008, GRAIN)
+    begin = len(kit.rows)
     for z in (-.4, 2.4, 5.0):
         kit.box(move(0, 3.38, z), (1.5, .02, .14), rgb("#fff4dc") * 1.5, .01, GLOW, GHOST)
+    outside(kit, begin, 1, 1, 3.4)
     chairs = [_decor("office_chair", [(x, -2.08)], FRONT, group="table", color="navy") for x in (-1.0, -.33, .33, 1.0)]
     chairs += [_decor("office_chair", [(-1.72, -1.42)], RIGHT, group="table", color="navy"), _decor("office_chair", [(1.72, -1.42)], LEFT, group="table", color="navy")]
     return *out, [
@@ -205,10 +213,12 @@ def elevator(kit, wall, floor):
         kit.box(move(side * (half + .14 + 2.2), 1.9, front + .02), (2.2, 1.9, .08), rgb("#efe9dc"), .004, flags=GHOST)
         kit.box(move(side * (half + .14 + 2.2), .08, front + .11), (2.2, .08, .012), rgb("dark gray"), .004, flags=GHOST)
         kit.cut.append((begin, len(kit.rows), 0, side, half - .7))
+    begin = len(kit.rows)
     kit.box(move(0, tall + 2.2, front + .02), (half + .2, 2.02, .08), rgb("#efe9dc"), .004, flags=GHOST)
     kit.box(move(0, tall + .42, front + .11), (.26, .1, .02), rgb("#33363c"), .02, GLAZE, GHOST)  # 층 표시등(글자 없이 화살표 불빛)
     for i in range(3):
         kit.ball(move(-.1 + .1 * i, tall + .42, front + .135), .025, rgb("#ff8a4a") * 1.5 if i == 1 else rgb("gray"), GLOW if i == 1 else GLAZE, GHOST)
+    kit.cut.append((begin, len(kit.rows), 1, 1, tall))  # 위에서 내려다보면 문 위의 벽도 뺀다
     begin = len(kit.rows)
     kit.box(move(0, tall + .05, middle), (half + .1, .05, deep), rgb("light gray"), .002, flags=GHOST)
     for x in (-.8, .8):

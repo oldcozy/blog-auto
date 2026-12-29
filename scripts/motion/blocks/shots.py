@@ -11,7 +11,7 @@ import numpy as np
 
 from . import props, tree
 from .paint import View
-from .scene import THINGS
+from .scene import THINGS, SceneError
 from .solid import NEAR, ROW, Kit, bounds, chain, move, put, rise, turn
 
 WIDE = 9 / 16
@@ -229,22 +229,27 @@ class Camera:
         level = np.mean([self._eyes(shot, t) for t in at]) - way[:, 1].mean() - middle[1]  # 보는 점에서 눈높이까지
         auto = shot["from"] == "auto"
         best = None
-        for off in ((0, 18, -18, 36, -36, 54, -54) if auto else (0, 12, -12, 24, -24)):
-            for up in (0, 9, 20, 32) if self.flooded else (0, 9, 20):
-                turn, made, raise_ = TURN.get(shot["from"], 0) + off, None, RAISE[shot["height"]]
-                for _ in range(3 if raise_ is None else 1):  # 거리에 따라 눈높이의 각도가 달라진다
-                    lean = raise_ if raise_ is not None else min(max(math.degrees(math.asin(min(max(level / (made[0] if made else 3.0), -.9), .9))), LEVEL[0]), LEVEL[1])
-                    lean = min(lean + up, 80)
-                    made = self._fit(near, keys, middle, turn, lean, shot["size"], len(shot["look"]) > 1) or made
-                if made is None:
-                    continue
-                far, lens, focal = made
-                trial = Shot(t0, t1, times, way + middle, turn, lean, np.full(len(times), far), focal, np.tile(lens, (len(times), 1)), np.zeros(len(times)), move,
-                             22.0 if roam < 1 else 14.0)
-                bad = self._trouble(shot, trial, seen) + abs(off) * (.006 if auto else .012) + up * .008 + far * (NEARER if auto else .05)
-                if best is None or bad < best[0]:
-                    best = bad, trial
-        if best[0] - best[1].far[0] * NEARER > 2.0:
+        for most in (30.0, 120.0):  # 전봇대처럼 아주 큰 것은 그래도 담기지 않을 때만 더 물러선다
+            for off in ((0, 18, -18, 36, -36, 54, -54) if auto else (0, 12, -12, 24, -24)):
+                for up in (0, 9, 20, 32) if self.flooded else (0, 9, 20):
+                    turn, made, raise_ = TURN.get(shot["from"], 0) + off, None, RAISE[shot["height"]]
+                    for _ in range(3 if raise_ is None else 1):  # 거리에 따라 눈높이의 각도가 달라진다
+                        lean = raise_ if raise_ is not None else min(max(math.degrees(math.asin(min(max(level / (made[0] if made else 3.0), -.9), .9))), LEVEL[0]), LEVEL[1])
+                        lean = min(lean + up, 80)
+                        made = self._fit(near, keys, middle, turn, lean, shot["size"], len(shot["look"]) > 1, most) or made
+                    if made is None:
+                        continue
+                    far, lens, focal = made
+                    trial = Shot(t0, t1, times, way + middle, turn, lean, np.full(len(times), far), focal, np.tile(lens, (len(times), 1)), np.zeros(len(times)), move,
+                                 22.0 if roam < 1 else 14.0)
+                    bad = self._trouble(shot, trial, seen) + abs(off) * (.006 if auto else .012) + up * .008 + far * (NEARER if auto else .05)
+                    if best is None or bad < best[0]:
+                        best = bad, trial
+            if best is not None:
+                break
+        else:
+            raise SceneError([f"camera[{index}]: 찍을 것이 너무 커서 화면에 담을 수 없어요. size를 줄이거나 다른 것을 look에 적어 주세요"])
+        if best[0] - best[1].far[0] * NEARER - self._away(best[1], seen) > 2.0:  # 방 밖으로 물러선 것만으로는 가려지지 않는다(그쪽 벽·천장은 그리지 않는다)
             self.warnings.append(f"camera[{index}]: 찍을 것이 무언가에 가려질 수 있어요. from이나 자리를 바꿔 주세요")
         trial = best[1] if move == "still" else self._follow(best[1], seen, middle, shot)
         # 찍는 것은 가장 뒤까지 또렷하게, 그 뒤부터 흐려지게
@@ -367,11 +372,11 @@ class Camera:
             return None
         return -(x.max() + x.min()) / 2, least + max(most - least, 0) * .1  # 되도록 내려 아래의 빈 바닥을 줄인다
 
-    def _fit(self, near, keys, middle, turn, raise_, size, several=False):
+    def _fit(self, near, keys, middle, turn, raise_, size, several=False, most=30.0):
         """대상이 화면을 알맞게 채우는 거리(FILL의 너비나 높이 가운데 먼저 닿는 쪽). (거리, 화면 옮김, 초점 거리)."""
         def lens(far):
             return self._lens(near, keys, middle, turn, raise_, size, far, True)
-        low, high = .3, 30.0
+        low, high = .3, most
         if lens(high) is None:
             return None
         for _ in range(16):
@@ -380,14 +385,21 @@ class Camera:
         far = max(high * (1.0 if several else ROOMY[size]), NEAREST)
         return far, lens(far) or lens(high), FOCAL[size]
 
+    def _away(self, trial, seen):
+        """카메라가 방 밖으로 나간 만큼."""
+        (left, right, front, top), out = self.show.stage.limit, 0.0
+        for t, _, _ in (seen[0], seen[len(seen) // 2], seen[-1]):
+            x, y, z = trial.view(t).eye
+            out += 1.5 * (max(left - x, 0) + max(x - right, 0) + max(z - front, 0) + max(y - top, 0)) / 3
+        return out
+
     def _trouble(self, shot, trial, seen):
         """이 자리가 얼마나 나쁜가: 가려짐, 등만 보임, 방 밖."""
         show, bad = self.show, 0.0
-        left, right, front, top = show.stage.limit
+        bad += self._away(trial, seen)
         for t, _, _ in (seen[0], seen[len(seen) // 2], seen[-1]):
             view = trial.view(t)
-            x, y, z = view.eye
-            bad += 1.5 * (max(left - x, 0) + max(x - right, 0) + max(z - front, 0) + max(y - top, 0) + max(.12 - y, 0) * 4) / 3
+            bad += 6.0 * max(.12 - view.eye[1], 0) / 3
             kit = show.kit(t)
             rows, owners = kit.array(), np.array(kit.owners)
             mine = set(shot["look"]) | {h for n in shot["look"] for h in self._handled(n, t)}

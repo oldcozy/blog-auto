@@ -658,9 +658,9 @@ def describe():
         "things: {\"id\":영어 이름, \"kind\", \"at\", \"face\"(보는 쪽: front|back|left|right 또는 이름), \"size\"(0.3~3배), \"color\", \"accent\"(둘째 빛깔)}. 최대 " + f"{MAX_THINGS}개",
         *(f"  - {titles[word]}: {', '.join(names)}" for word, names in groups.items()),
         "  - 물건에는 더 적을 수 있다: \"lift\"(바닥이나 놓인 곳에서 띄울 높이 m), \"moves\"·\"sway\"·\"show\"(시간에 따라 바뀜. build의 조각에도 하나하나 쓴다. 인물에는 못 쓴다).",
-        f"  - 음식: 그릇·냄비·욕조·물탱크의 fill에 ramen(국물 라면. 달걀·파가 얹힘)·noodles(건진 면)·broth(라면 국물)·kimchi를 쓴다. topping은 얹는 것 목록: {pairs(TOPPINGS)}. 예: {{\"id\":\"pot\",\"kind\":\"pot\",\"fill\":\"water\",\"topping\":[\"noodle_block\"]}}. "
+        f"  - 음식: 그릇·냄비·양동이·욕조·물탱크의 fill에 ramen(국물 라면. 달걀·파가 얹힘)·noodles(건진 면)·broth(라면 국물)·kimchi를 쓴다. topping은 얹는 것 목록: {pairs(TOPPINGS)}. 예: {{\"id\":\"pot\",\"kind\":\"pot\",\"fill\":\"water\",\"topping\":[\"noodle_block\"]}}. "
         "젓가락에 걸린 면은 {\"kind\":\"chopsticks\",\"fill\":\"noodles\"}. 면을 build로 짓지 않는다.",
-        "  - 손에 잡을 물건은 탁자나 바닥에 놓는다. lift로 공중에 띄워 두고 grab·reach·eat를 하면 엔진이 가까운 탁자나 바닥에 내려놓는다(물에 떠 있는 것은 sway float).",
+        "  - 손에 잡을 물건은 탁자나 바닥에 놓는다. lift로 공중에 띄워 두고 grab·reach·eat를 하면 엔진이 가까운 탁자나 바닥에 내려놓는다(물에 떠 있는 것은 sway float). 처음부터 손에 들고 있으면 \"at\":{\"by\":그 사람}, \"lift\":0.65에 두고 start 0에 grab한다.",
         f"    - moves: [{{\"start\":0~1, \"end\":0~1, \"to\":가서 놓일 자리 | \"shift\":[오른쪽,위,앞] m(처음 자리에서), \"grow\":몇 배(숫자 하나나 [너비,높이,깊이], 처음 크기 기준), \"hold\":커질 때 붙박인 쪽({'|'.join(HOLDS)}. 기본 bottom), "
         f"\"turn\":[x,y,z] 도, \"pace\":{pairs(PACES)}}}]. 적은 것만 바뀌고 다음 줄까지 그대로 있는다. 조각에는 to 대신 shift. 최대 {MAX_MOVES}줄. 스스로 움직이는 것에만 쓴다(인물이 옮기는 것은 grab·drop).",
         f"    - sway: {pairs(SWAYS)}. 세기는 {{\"how\":\"float\",\"size\":0~1}}.",
