@@ -139,6 +139,26 @@
   }
 }
 
+/* 사실 카드가 없는 병맛 대본(#180)은 한 줄로 */
+.sceneSolo {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* 따져 본 결과: 배지 옆에 까닭 */
+.verdict {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+}
+
+.verdict > li {
+  display: contents;
+}
+
 .sceneHead {
   display: flex;
   flex-wrap: wrap;

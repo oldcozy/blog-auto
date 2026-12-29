@@ -9,6 +9,7 @@ import { copyText } from "@/lib/clipboard";
 
 import css from "../shortform.module.css";
 import type { StepProps } from "./common";
+import { ContinueCard } from "./ContinueCard";
 import { ExampleCard } from "./FinishCards";
 
 const PLACES: { key: keyof ShortformDescription; label: string }[] = [
@@ -108,7 +109,8 @@ export function ShareStep(props: StepProps) {
             </div>
           ))}
       </section>
-      <ExampleCard {...props} />
+      <ContinueCard {...props} />
+      {sf.script_mood !== "absurd" && <ExampleCard {...props} />}
     </>
   );
 }

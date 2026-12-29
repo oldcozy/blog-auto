@@ -22,6 +22,7 @@ import { COLOR_LABEL, VERDICT_LABEL, colorBadge, colorCounts, plainText, seconds
 import { AccentPicker } from "./AccentPicker";
 import type { StepProps } from "./common";
 import { LookCard } from "./LookCard";
+import { ContinueCard, ContinuesLine } from "./ContinueCard";
 import { RewriteCard } from "./RewriteCard";
 import { ChangeLines } from "./StepBack";
 import { readingEstimate, retryNote } from "./NarrationCard";
@@ -256,7 +257,7 @@ function SceneText({ sf, scene, editable, cuttable, editing, setEditing, onCut, 
         <span className={`char-count${over ? " over" : ""}`}>
           {length}/{SHORTFORM_LIMITS.textMax}자
         </span>{" "}
-        · 고치면 코드가 숫자·이름을 다시 대조해요(AI 호출 없음). 사실 목록에 없는 숫자를 넣으면 빨강이 돼요.
+        · {sf.script_mood === "absurd" ? "실제 사람·가게·상표 이름을 넣으면 승인할 수 없어요." : "고치면 코드가 숫자·이름을 다시 대조해요(AI 호출 없음). 사실 목록에 없는 숫자를 넣으면 빨강이 돼요."}
         {sf.script_approved_at ? " 저장하면 대본 확인으로 돌아가고 승인을 다시 해야 해요." : ""}
       </p>
       {(sf.has_video || sf.has_voice) && <ChangeLines sf={sf} change="text" />}
@@ -279,8 +280,56 @@ function SceneText({ sf, scene, editable, cuttable, editing, setEditing, onCut, 
   );
 }
 
+/** 병맛 대본(#180)의 머리: 사실 확인 대신 지어낸 이야기라는 것과, 따로 부른 Claude가 따져 본 결과(이어짐·커짐·끝). */
+function AbsurdHead({ sf, total }: { sf: Shortform; total: number }) {
+  const story = sf.research.story ?? {};
+  const verdict = story.verdict ?? [];
+  const plot = story.plots?.[(story.picked ?? 1) - 1]?.line;
+  const others = (story.plots ?? []).filter((_, index) => index !== (story.picked ?? 1) - 1);
+  return (
+    <>
+      <p className="card-sub">
+        <span className="badge draft">지어낸 이야기</span> 사실이 아니라서 사실 확인은 하지 않았어요. 장면 {sf.scenes.length}개, 예상 길이 {secondsLabel(total)}
+      </p>
+      <ContinuesLine sf={sf} />
+      {verdict.length > 0 && (
+        <div style={{ margin: "12px 0" }}>
+          <h3 style={{ margin: 0 }}>이야기가 되는지 따져 봤어요</h3>
+          {story.edited && <p className="hint">문장을 고치기 전 대본을 따져 본 결과예요.</p>}
+          <ul className={css.verdict}>
+            {verdict.map((item) => (
+              <li key={item.key}>
+                <span className={`badge ${item.ok ? "approved" : "failed"}`}>
+                  {item.label} {item.ok ? "좋아요" : "아쉬워요"}
+                </span>
+                <span>{item.text}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {plot && (
+        <details className="fold">
+          <summary>고른 줄거리와 버린 줄거리</summary>
+          <p>{plot}</p>
+          {story.picked_why && <p className="card-sub">고른 이유: {story.picked_why}</p>}
+          <ul className="muted small" style={{ paddingLeft: 18 }}>
+            {others.map((one) => (
+              <li key={one.line}>
+                {one.line}
+                {one.weak ? ` (아쉬운 점: ${one.weak})` : ""}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </>
+  );
+}
+
 /** 대본·사실(설계 6-4, 승인 ②): 왼쪽 장면 문장, 오른쪽 사실 카드. */
-export function ScriptStep({ sf, canEdit, busy, run }: StepProps) {
+export function ScriptStep({ sf, canEdit, busy, run, onError }: StepProps) {
+  const absurd = sf.script_mood === "absurd";
   const claims = (sf.research.claims ?? []).filter(Boolean);
   const issues = (sf.research.script_issues ?? []).filter(Boolean);
   const sources = new Map((sf.research.sources ?? []).map((s) => [s.id, s]));
@@ -317,8 +366,9 @@ export function ScriptStep({ sf, canEdit, busy, run }: StepProps) {
   if (!sf.scenes.length) {
     return (
       <section className="card">
-        <h2>대본·사실</h2>
-        <p className="card-sub">{sf.topic_approved_at ? "대본을 쓰는 중이에요. 끝나면 여기에 장면과 사실이 나와요." : "주제를 먼저 정해 주세요."}</p>
+        <h2>{sf.mood === "absurd" ? "대본" : "대본·사실"}</h2>
+        {sf.mood === "absurd" && <ContinuesLine sf={sf} />}
+        <p className="card-sub">{sf.topic_approved_at ? `대본을 쓰는 중이에요. 끝나면 여기에 ${sf.mood === "absurd" ? "장면이" : "장면과 사실이"} 나와요.` : "주제를 먼저 정해 주세요."}</p>
       </section>
     );
   }
@@ -338,15 +388,19 @@ export function ScriptStep({ sf, canEdit, busy, run }: StepProps) {
     <>
       <RewriteCard sf={sf} canEdit={canEdit} busy={busy} run={run} />
       <section className="card" aria-labelledby="script-heading">
-        <h2 id="script-heading">대본 · 사실 확인</h2>
-        <p className="card-sub">
-          사실 {counts.total}개: 초록 {counts.green} · 노랑 {counts.yellow} · 빨강 {counts.red}
-          {counts.unchecked ? ` · 검증 전 ${counts.unchecked}` : ""} · 예상 길이 {secondsLabel(total)}
-        </p>
+        <h2 id="script-heading">{absurd ? "대본" : "대본 · 사실 확인"}</h2>
+        {absurd ? (
+          <AbsurdHead sf={sf} total={total} />
+        ) : (
+          <p className="card-sub">
+            사실 {counts.total}개: 초록 {counts.green} · 노랑 {counts.yellow} · 빨강 {counts.red}
+            {counts.unchecked ? ` · 검증 전 ${counts.unchecked}` : ""} · 예상 길이 {secondsLabel(total)}
+          </p>
+        )}
         {confirmable && story.new_title && (
           <div className="notice" role="note">
             <p style={{ margin: "0 0 4px", fontWeight: 800 }}>제목을 “{story.new_title}”로 바꿀까요?</p>
-            <p style={{ margin: 0 }}>지금 제목은 여러 가지를 늘어놓게 만들어서, 이 질문 하나에 답하는 대본을 썼어요. 대본은 바뀌지 않아요.</p>
+            <p style={{ margin: 0 }}>{absurd ? "지은 이야기에 더 잘 맞는 제목이에요." : "지금 제목은 여러 가지를 늘어놓게 만들어서, 이 질문 하나에 답하는 대본을 썼어요."} 대본은 바뀌지 않아요.</p>
             <div className="actions">
               <Button small kind="primary" disabled={busy} onClick={() => run(() => shortformApi.chooseTitle(sf, true))}>
                 이 제목으로 바꾸기
@@ -404,7 +458,7 @@ export function ScriptStep({ sf, canEdit, busy, run }: StepProps) {
             const facts = (scene.claim_ids ?? []).map((id) => byId.get(id)).filter((c): c is ShortformClaim => Boolean(c));
             const sceneIssues = issues.filter((i) => i.scene === scene.n);
             return (
-              <li key={scene.n} id={`scene-row-${scene.n}`} className={css.sceneRow}>
+              <li key={scene.n} id={`scene-row-${scene.n}`} className={absurd ? `${css.sceneRow} ${css.sceneSolo}` : css.sceneRow}>
                 <div>
                   <div className={css.sceneHead}>
                     <strong>장면 {scene.n}</strong>
@@ -424,6 +478,8 @@ export function ScriptStep({ sf, canEdit, busy, run }: StepProps) {
                     busy={busy}
                     run={run}
                   />
+                  {scene.speaker && <p className="muted small" style={{ margin: "6px 0 0" }}>말하는 이: {scene.speaker}</p>}
+                  {scene.gag && <p className="muted small" style={{ margin: "6px 0 0", overflowWrap: "anywhere" }}>화면 속 장난: {scene.gag}</p>}
                   {scene.visual?.change && (
                     <p className="muted small" style={{ margin: "6px 0 0", overflowWrap: "anywhere" }}>그림: {scene.visual.change}</p>
                   )}
@@ -431,15 +487,17 @@ export function ScriptStep({ sf, canEdit, busy, run }: StepProps) {
                   {scene.picture_note && <p className="small" role="note" style={{ margin: "2px 0 0", overflowWrap: "anywhere" }}>{scene.picture_note}</p>}
                   <AccentPicker sf={sf} scene={scene} editable={confirmable} busy={busy} run={run} />
                 </div>
-                <div className={css.facts}>
-                  {facts.length === 0 && sceneIssues.length === 0 && <p className="muted small" style={{ margin: 0 }}>이 장면에 붙은 사실이 없어요.</p>}
-                  {facts.map((claim) => (
-                    <FactCard key={claim.id} claim={claim} sources={sources} editable={confirmable} busy={busy} onConfirm={confirm} onRemove={removeClaim} />
-                  ))}
-                  {sceneIssues.map((issue) => (
-                    <IssueCard key={issue.id} issue={issue} editable={confirmable} busy={busy} onConfirm={confirm} />
-                  ))}
-                </div>
+                {!absurd && (
+                  <div className={css.facts}>
+                    {facts.length === 0 && sceneIssues.length === 0 && <p className="muted small" style={{ margin: 0 }}>이 장면에 붙은 사실이 없어요.</p>}
+                    {facts.map((claim) => (
+                      <FactCard key={claim.id} claim={claim} sources={sources} editable={confirmable} busy={busy} onConfirm={confirm} onRemove={removeClaim} />
+                    ))}
+                    {sceneIssues.map((issue) => (
+                      <IssueCard key={issue.id} issue={issue} editable={confirmable} busy={busy} onConfirm={confirm} />
+                    ))}
+                  </div>
+                )}
               </li>
             );
           })}
@@ -493,11 +551,13 @@ export function ScriptStep({ sf, canEdit, busy, run }: StepProps) {
               승인하면 그림·영상 조각·목소리 단계로 가요. 올린 영상 조각·그림·글자 카드만 쓰면 돈이 들지 않아요.
             </p>
           )}
-          <div className="actions">
-            <Button disabled={busy} onClick={() => run(() => shortformApi.recheck(sf))}>
-              다시 확인
-            </Button>
-          </div>
+          {!absurd && (
+            <div className="actions">
+              <Button disabled={busy} onClick={() => run(() => shortformApi.recheck(sf))}>
+                다시 확인
+              </Button>
+            </div>
+          )}
           {haveVoice && (
             <p className="notice" role="status">
               이미 받은 목소리를 그대로 써요. 읽는 말을 고치면 새로 받아야 해요.
@@ -527,6 +587,7 @@ export function ScriptStep({ sf, canEdit, busy, run }: StepProps) {
           </div>
         </section>
       )}
+      {!sf.final_approved_at && <ContinueCard sf={sf} canEdit={canEdit} busy={busy} onError={onError} />}
     </>
   );
 }
