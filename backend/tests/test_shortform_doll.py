@@ -764,3 +764,73 @@ def test_captions_stay_inside_the_frame_in_both_qualities(tmp_path):
         boxes.append(marks.getbbox())
     assert boxes[0] and all(abs(a - b) <= 4 for a, b in zip(*boxes))
     assert boxes[0][0] >= 40 and boxes[0][2] <= 1040
+
+
+# ---------- 차례와 시간(#185) ----------
+
+def _photo_run(minutes: float) -> int:
+    """움직임을 만드는 중인 사진 편(장면 하나). 걸음을 minutes분 전에 열었다."""
+    sf_id = _make(1, look_="photo")
+    with SessionLocal() as session:
+        sf = session.get(M.Shortform, sf_id)
+        sf.status, sf.options = M.SF_RENDER_QUEUED, {"motion": True}
+        run = M.ShortformMotionRun(shortform_id=sf_id, started_at=now() - timedelta(minutes=minutes))
+        session.add(run)
+        session.flush()
+        recipe = {"effects": [{"type": "flow", "region": [0.2, 0.5, 0.8, 0.9], "direction": "left"}], "camera": {"move": "push_in"}}
+        session.add(M.ShortformMotion(run_id=run.id, shortform_id=sf_id, scene_no=1, seconds=1.0, status=M.MOTION_PREVIEW_QUEUED, recipe=recipe))
+        session.commit()
+    return sf_id
+
+
+def _claimed(sf_id: int, minutes: float) -> None:
+    """이 편이 맡긴 일을 minutes분 전에 맡긴 것으로."""
+    with SessionLocal() as session:
+        row = next(r for r in motion.rows_of(session, motion.latest_run(session, sf_id).id) if r.status in M.MOTION_RUNNING)
+        row.claimed_at = now() - timedelta(minutes=minutes)
+        session.commit()
+
+
+def _clock(sf_id: int) -> tuple[float, str, str]:
+    """(그 편이 쓴 시간(분), 첫 장면의 단계, 상태)."""
+    with SessionLocal() as session:
+        run = motion.latest_run(session, sf_id)
+        row = motion.rows_of(session, run.id)[0]
+        return motion._elapsed(session, run) / 60, row.level, row.status
+
+
+@needs_ffmpeg
+def test_time_spent_drawing_another_episode_is_not_counted(client, program, claude, renders):
+    doll_id = _make(2)
+    _pictures(client, program, doll_id)
+    _act(client, doll_id, "render", voice_mode="none", again=True)
+    worker.process_shortform()
+    job, token = program.claim()  # 인형 편의 첫 장면
+    _claimed(doll_id, 35)
+    photo_id = _photo_run(50)  # 상한은 45분이지만 그 가운데 35분은 인형 편을 그렸다
+    motion_view = _get(client, photo_id)["motion"]
+    assert motion_view["waiting_turn"] is True
+    worker.process_motion()
+    spent, level, status = _clock(photo_id)
+    assert 14 < spent < 16 and (level, status) == ("recipe", M.MOTION_PREVIEW_QUEUED)
+    program.send(job, token)  # 끝난 뒤에도 그 몫은 빠져 있다
+    worker.process_motion()
+    spent, level, status = _clock(photo_id)
+    assert 14 < spent < 16 and (level, status) == ("recipe", M.MOTION_PREVIEW_QUEUED)
+    assert _get(client, photo_id)["motion"]["waiting_turn"] is False
+    with SessionLocal() as session:
+        motion.rows_of(session, motion.latest_run(session, photo_id).id)[0].status = M.MOTION_FINAL_QUEUED
+        session.commit()
+    job, token = program.claim()  # 인형 편의 다음 장면은 먼저 연 차례라 먼저. 그 편을 지워도 시간은 남지 않는다
+    _claimed(doll_id, 10)
+    assert client.delete(f"/api/shortforms/{doll_id}").status_code == 204
+    spent, _, _ = _clock(photo_id)
+    assert 4 < spent < 6
+    job, token = program.claim()
+    assert job["kind"] == "final" and "recipe" in job  # 이제 사진 편의 차례
+
+
+def test_an_episode_still_runs_out_of_its_own_time(client, program):
+    photo_id = _photo_run(get_settings().shortform_motion_budget_minutes + 1)
+    worker.process_motion()
+    assert _clock(photo_id)[1] == "camera"  # 앞에서 그린 편이 없으면 예전과 같다
