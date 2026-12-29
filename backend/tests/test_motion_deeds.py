@@ -288,7 +288,7 @@ def test_old_scenes_keep_their_shapes_and_hash_number():
     old, new = (spec([TABLE, {**POT, "fill": "ramen"}, {"id": "s", "kind": "smoke", "at": {"on": "pot"}}], version=v) for v in (1, 2))
     rows = [Show(scene.normalize(s), SECONDS).kit(2).array() for s in (old, new)]
     assert not (rows[0][:, 19] == solid.VAPOR).any() and (rows[1][:, 19] == solid.VAPOR).any()
-    assert scene.normalize(old)["camera"][0]["size"] == "full" and scene.engine(old) == scene.FIRST and scene.engine(new) == scene.BLOCKS
+    assert scene.normalize(old)["camera"][0]["size"] == "full" and scene.engine(old) == scene.FIRST and scene.engine(new) == scene.SECOND
     assert any("version" in p for p in scene.check({**new, "version": 3})[1])
 
 
@@ -309,7 +309,7 @@ def test_a_place_written_as_numbers_is_taken_or_answered_in_words(do, camera):
     before = [{"who": "dad", "do": "grab", "what": "it", "end": .2}] if do in ("drop", "give") else []
     made = spec([{"id": "it", "kind": "cup", "at": {"by": "dad"}}], acts=[*before, act], camera=camera)
     _, problems, _ = scene.check(made)
-    if do in ("pour", "add", "knock", "give", "pet"):
+    if do in ("pour", "add", "knock", "give", "pet", "strike"):
         assert len(problems) == 1 and f"({do})" in problems[0] and "이름" in problems[0]
         return
     assert not problems
@@ -372,3 +372,223 @@ def test_the_deed_samples_are_clean_and_leave_the_camera_to_the_engine():
         assert clean["version"] == 2 and "camera" not in row["scene"] and not problems and not warnings, row["name"]
         _, show, camera = draw.prepare(row["scene"], row["seconds"])
         assert not show.warnings and not camera.warnings, row["name"]
+
+
+# ---------------------------------------------------------------- 든 것으로 천장·벽·바닥 치기(이슈 #204)
+SAMPLES = SCRIPTS / "motion" / "samples"
+KEPT = json.loads((Path(__file__).parent / "baselines" / "blocks_kept.json").read_text(encoding="utf-8"))
+AXIS = {"ceiling": (1, 1), "wall": (0, 1), "right wall": (0, 1), "left wall": (0, -1), "floor": (1, -1)}
+
+
+def striking(what="broom", to="ceiling", who=("dad", "center"), kind="room", things=(), acts=(), **act):
+    return dict(things=[{"id": "it", "kind": what}, *things], cast=[who], kind=kind, acts=[*acts, {"who": "dad", "do": "strike", "what": "it", "to": to, "start": .1, **act}])
+
+
+def hits(show, name="dad"):
+    return next(more for do, _, _, more in show.roles[name].overlays if do == "strike")
+
+
+def far_end(rows, way):
+    """조각들의 겉에 점을 찍어 way 쪽 끝을 잰다(엔진이 닿는 자리를 푸는 셈과 따로)."""
+    ends, round_ = [], np.linspace(0, math.tau, 361)
+    for row in rows:
+        axes, half, c, kind = np.array([row[0:3], row[4:7], row[8:11]]), row[[3, 7, 11]], row[12:15], int(row[15]) % 8
+        if kind == solid.BOX:
+            ends.append(max((c + (np.array(s) * (half - row[20])) @ axes) @ way for s in itertools.product((-1, 1), repeat=3)) + row[20])
+        elif kind == solid.BALL:
+            ends.append(c @ way + np.linalg.norm(half * (axes @ way)))
+        else:
+            rings = [c + s * half[1] * axes[1] + wide * (np.cos(round_)[:, None] * axes[0] + np.sin(round_)[:, None] * axes[2]) for s, wide in ((-1, row[21]), (1, row[22]))]
+            ends.append(max((ring @ way).max() for ring in rings))
+    return max(ends)
+
+
+def surface(show, to, spot):
+    """그 면의 자리: 세트의 벽·천장·바닥을 이루는 조각에서 바로 읽는다."""
+    axis, side = AXIS[to]
+    low, high = solid.bounds(show.stage.kit.array())
+    around = [i for i in range(3) if i != axis]
+    here = (low[:, around] <= spot[around]).all(1) & (high[:, around] >= spot[around]).all(1)
+    if to == "floor":
+        return float(high[here & (high[:, 1] < .1), 1].max())
+    face = (low if side > 0 else high)[here, axis]
+    return float(side * min(side * v for v in face if side * v > (1.5 if axis == 1 else 1)))
+
+
+@pytest.mark.parametrize("who", [("dad", "center"), ("dad", "center", "child")])
+@pytest.mark.parametrize("what", ["broom", "stick", "back_scratcher", "ladle"])  # 긴 것 둘, 짧은 것 둘
+@pytest.mark.parametrize("to", ["ceiling", "wall", "left wall", "floor"])
+def test_the_tip_touches_the_surface_at_every_hit(to, what, who):
+    """칠 때마다 끝이 면에 닿고(4mm 안), 그 사이에는 떨어지며, 한 번도 면을 뚫지 않는다. 손은 도구를 쥐고 있다."""
+    show = play(**striking(what, to, who))
+    more = hits(show)
+    axis, side = AXIS[to]
+    way, face = np.eye(3)[axis] * side, surface(show, to, more["spot"])
+
+    def gap(t):
+        return side * face - far_end(rows_of(show, "it", t), way)
+    beats = [t for t in more["hits"] if t <= SECONDS]
+    assert len(beats) >= 4
+    for t in beats:
+        assert abs(gap(t)) < .004, (t, gap(t))
+    assert min(gap(t) for t in times(fps=15)) > -.004
+    assert all(gap((a + b) / 2) > .05 for a, b in zip(beats, beats[1:]))
+    size = show.roles["dad"].body.size
+    for t in beats:
+        root, p = show.pose("dad", t)
+        grip = solid.put(show.item("it", t), more["grip"])
+        assert np.linalg.norm(solid.put(root, p["hands"][1] * size) - grip) < .05 * size, t
+        assert (grip - solid.put(root, show.roles["dad"].body.shoulder(show.roles["dad"].body.frames(p)[0], 1) * size)) @ way > (-.05 if to != "floor" else 0), t  # 팔과 도구가 면 쪽으로
+
+
+@pytest.mark.parametrize("what", ["broom", "ladle"])
+@pytest.mark.parametrize("kind", scene.CEILED)
+def test_the_struck_ceiling_is_joined_to_the_walls_and_seen_with_the_face(kind, what):
+    show, camera = filmed(**striking(what, kind=kind))
+    rows, more = show.stage.kit.array(), hits(show)
+    low, high = solid.bounds(rows)
+    slab = max((i for i in range(len(rows)) if low[i, 1] > 1.8 and abs(low[i, 1] - more["spot"][1]) < .004), key=lambda i: rows[i, 3] * rows[i, 11])
+    back = max((i for i in range(len(rows)) if high[i, 2] < 0 and low[i, 1] < .05), key=lambda i: rows[i, 3] * rows[i, 7])
+    assert high[back, 1] >= low[slab, 1] - .005 and low[slab, 2] <= high[back, 2] + .02  # 천장 판이 뒤 벽까지 이어진다
+    tops = solid.bounds(rows_of(show, "dad", more["hits"][0]))[1][:, 1].max()
+    assert tops < low[slab, 1]  # 디딤대에 올라서도 머리가 천장을 뚫지 않는다
+    for t in more["hits"][:4]:
+        view = camera.view(t)
+        root, p = show.pose("dad", t)
+        head = solid.put(root, solid.put(show.roles["dad"].body.frames(p)[2], (.1, .1, 0)) * show.roles["dad"].body.size)
+        spots, deep = view.spot(np.array([more["spot"], head]))
+        assert (deep > 0).all() and (spots > .02).all() and (spots[:, 0] < .98).all() and (spots[:, 1] < .5).all(), (t, spots)  # 자막 띠(50~65%)보다 위
+        assert view.eye[1] < low[slab, 1] and slab not in {i for a, b, axis, side, at in show.stage.cut if view.eye[axis] * side > at - .08 for i in range(a, b)}
+        assert face(show, "dad", t, view.eye) > .4
+        assert camera._share(view, rows_of(show, "dad", t))[0] > .28, camera._share(view, rows_of(show, "dad", t))  # 2번 장면에서는 15%였다
+    assert not camera.warnings
+
+
+def test_the_number_of_hits_is_what_was_written_or_fits_the_time():
+    assert len(hits(play(**striking(times=3)))["hits"]) == 3
+    many = hits(play(**striking(end=.95)))["hits"]
+    assert len(many) > 5 and many[-1] < .95 * SECONDS and min(np.diff(many)) >= .3
+    show = play(**striking(times=12, start=.5))
+    assert any("시간이 모자라" in w for w in show.warnings)
+
+
+def test_a_short_arm_gets_a_stool_and_a_long_tool_does_not():
+    low, high = play(**striking("broom")), play(**striking("back_scratcher"))
+    assert low.stage.limit[3] < 2 and not low._stools and hits(low)["lift"] == 0
+    assert high._stools and abs(high.pose("dad", 2)[0][1, 3] - high._stools[0][3]) < 1e-6
+    walked = play(**striking("spatula", acts=[{"who": "dad", "do": "walk", "to": "right", "start": 0, "end": .3}], start=.32))  # 걸어온 뒤에는 디딤대 곁에서 올라선다
+    x, z, *_ = walked._stools[0]
+    path = np.array([walked.root(walked.roles["dad"], t)[:4] for t in times(0, SECONDS)])
+    assert all(math.hypot(px - x, pz - z) > .2 or y > .02 for px, pz, _, y in path)
+
+
+@pytest.mark.parametrize("kind", scene.CEILED)
+def test_only_a_struck_ceiling_is_painted_brighter_than_the_walls(kind):
+    """벽과 같은 색이면 벽 위쪽을 치는 것으로 보인다(#204 검토). 벽·바닥을 치는 장면과 옛 장면의 천장은 그대로다."""
+    def ceiling(to):
+        stage = play(**striking(to=to, kind=kind)).stage
+        rows = stage.kit.array()
+        slab = max((i for a, b, axis, _, _ in stage.cut if axis == 1 for i in range(a, b)), key=lambda i: rows[i, 3] * rows[i, 11])
+        walls = [row for a, b, axis, _, _ in stage.cut if axis == 0 for row in rows[a:b] if row[7] > .8]
+        return rows[slab, 16:19], walls
+    ink, walls = ceiling("ceiling")
+    assert walls and all((ink > wall[16:19] * 1.5).all() for wall in walls)
+    assert not np.allclose(ceiling("wall")[0], ink) and np.allclose(ceiling("wall")[0], ceiling("floor")[0])
+
+
+def test_dust_from_the_bright_ceiling_is_dark_and_other_dust_stays_light():
+    def dust(to):
+        show = play(**striking(to=to))
+        rows = show.kit(show._hits[0][0] + .2, static=False).array()
+        return rows[rows[:, 19] == solid.VAPOR][:, 16:19]
+    dark, light = dust("ceiling"), dust("floor")
+    assert len(dark) and len(light) and dark.max() < light.min() * .4
+
+
+def test_dust_falls_and_the_lamp_sways_only_after_a_hit():
+    show = play(**striking(times=2, start=.3))
+    first, second = hits(show)["hits"]
+
+    def around(t):
+        kit = show.kit(t, static=False)
+        return kit.array()[np.array(kit.owners) == "set"]
+    still, dusty = around(first - .3), around(first + .15)
+    assert len(dusty) > len(still) + 6 and not (still[:, 19] == solid.VAPOR).any()
+    lamp = [around(t)[around(t)[:, 19] == solid.GLOW][0, 12:15] for t in (first - .3, first + .2, second + 2.6)]
+    assert .01 < np.linalg.norm(lamp[1] - lamp[0]) < .1 and np.linalg.norm(lamp[2] - lamp[0]) < .01
+
+
+@pytest.mark.parametrize("act", [{"do": "strike", "to": "roof"}, {"do": "knock", "to": "ceiling"}, {"do": "knock_on ceiling"}, {"do": "hit_ceiling"}, {"do": "hit", "to": "the ceiling"}, {"do": "bang on the ceiling"}, {"do": "poke", "to": {"on": "ceiling"}}, {"do": "tap", "target": "ceiling"}])
+def test_easy_slips_of_the_name_mean_strike(act):
+    clean, problems, _ = scene.check(spec([{"id": "it", "kind": "broomstick"}], acts=[{"who": "dad", "what": "it", **act}]))
+    if "target" in act:  # 모르는 칸은 to를 적으라고 알려 준다
+        assert any("to가 있어야" in p and "ceiling" in p for p in problems)
+        return
+    assert not problems and (clean["acts"][0]["do"], clean["acts"][0]["to"], clean["things"][0]["kind"]) == ("strike", "ceiling", "broom")
+    assert scene.normalize(clean) == clean
+
+
+def test_what_cannot_be_struck_is_answered_with_the_way_to_write_it():
+    def wrong(**more):
+        return " / ".join(scene.check(spec(**more))[1])
+    assert "strike" in wrong(things=[TABLE], acts=[{"who": "dad", "do": "knock", "to": "table"}])
+    assert "knock" in wrong(**striking(to="door", things=[{"id": "door", "kind": "door"}]))
+    assert "천장이 없어요" in wrong(**striking(kind="yard")) and not wrong(**striking(to="floor", kind="yard"))
+    with pytest.raises(scene.SceneError, match="짧아서.*broom"):
+        play(**striking("cup"))
+
+
+SLAB = {"id": "slab", "kind": "build", "at": "center", "parts": [{"shape": "box", "size": [2.4, .1, 1.6], "at": [0, 2.0, 0], "color": "white"}]}
+
+
+@pytest.mark.parametrize("things,acts", [
+    ([SLAB, {"id": "it", "kind": "back_scratcher"}], [{"who": "dad", "do": "grab", "what": "it"}, {"who": "dad", "do": "reach", "to": "slab", "start": .3}]),
+    ([{**SLAB, "id": "ceiling_1"}], [{"who": "dad", "do": "look", "to": "ceiling_1"}])])
+def test_a_ceiling_faked_with_a_slab_is_answered_with_strike(things, acts):
+    _, problems, notes = scene.check(spec(things, acts=acts))
+    assert not problems and any("흉내" in n and "strike" in n and "ceiling" in n for n in notes)
+    shelf = {**SLAB, "id": "bed", "parts": [{"shape": "box", "size": [2.4, .1, 1.6], "at": [0, .4, 0]}]}
+    assert not any("흉내" in n for n in scene.check(spec([shelf, things[-1]] if len(things) > 1 else [shelf], acts=acts[:1] if len(things) > 1 else ()))[2])
+
+
+def test_only_scenes_that_strike_get_the_new_engine_number():
+    assert scene.engine(scene.normalize(spec(**striking()))) == scene.BLOCKS == "5"
+    assert scene.engine(scene.normalize(spec(**striking(), version=1))) == "5"
+    assert scene.engine(scene.normalize(spec([TABLE]))) == "4" and scene.engine(None) == "4"
+
+
+def kept_scenes():
+    out = {p.stem: json.loads(p.read_text(encoding="utf-8")) for p in (SAMPLES / "blocks").glob("*.json")}
+    for name in ("sets", "places", "foods", "faces", "deeds"):
+        out.update({f"{name}/{r['name']}": r for r in json.loads((SAMPLES / "blocks" / "sets" / f"{name}.json").read_text(encoding="utf-8"))})
+    return {**out, "example": {"scene": scene.EXAMPLE, "seconds": 5}}
+
+
+def test_descriptions_written_before_keep_their_hash():
+    """baselines/blocks_kept.json은 천장 치기를 넣기 앞의 코드로 만든 것이다(1판과 2판)."""
+    rows = kept_scenes()
+    assert len(KEPT) == 90
+    for key, was in KEPT.items():
+        name, version = key.rsplit("@", 1)
+        assert scene.scene_hash(scene.normalize({**rows[name]["scene"], "version": int(version)})) == was["hash"], key
+
+
+@pytest.mark.parametrize("key", [k for k, v in KEPT.items() if "mid" in v])
+def test_descriptions_written_before_keep_their_picture(key):
+    """그림은 조각들과 카메라로 정해진다: 가운데 때의 조각 수·자리·크기와 카메라가 그대로인가."""
+    name, version = key.rsplit("@", 1)
+    row = kept_scenes()[name]
+    _, show, camera = draw.prepare({**row["scene"], "version": int(version)}, row["seconds"])
+    t = row["seconds"] / 2
+    a, view = show.kit(t).array(), camera.view(t)
+    now = [len(a), *a[:, 12:15].mean(0), *a[:, [3, 7, 11]].mean(0), *view.eye, *view.ahead, len(camera.front(t))]
+    assert np.allclose(now, KEPT[key]["mid"], atol=2e-3), (now, KEPT[key]["mid"])
+
+
+def test_the_strike_samples_are_clean_and_leave_the_camera_to_the_engine():
+    rows = json.loads((SAMPLES / "blocks" / "sets" / "strike.json").read_text(encoding="utf-8"))
+    assert {a["to"] for r in rows for a in r["scene"]["acts"] if a["do"] == "strike"} == {"ceiling", "wall", "floor"}
+    for row in rows:
+        clean, problems, notes = scene.check(row["scene"])
+        _, show, camera = draw.prepare(row["scene"], row["seconds"])
+        assert "camera" not in row["scene"] and not problems and not notes and not show.warnings and not camera.warnings, row["name"]

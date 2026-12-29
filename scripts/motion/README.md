@@ -92,6 +92,7 @@ GL 시험은 CI에서 건너뛴다(moderngl은 이 프로그램만 쓰는 패키
 | `play.py` | 설명 + 초 → 시각마다의 자세와 물건 자리. 자리 정하기, 이동 → 자세 → 겹치는 몸짓 |
 | `walk.py` | 길 찾기(가구 비켜 가기)와 발 디딤. 디딘 발은 땅에 박혀 있고 몸이 지나가므로 미끄러지지 않는다 |
 | `deeds.py` · `pools.py` | 행동 하나로 적는 붓기(`pour`)·넣기(`add`)·쌓기(`stack`)·문 두드리기(`knock`)와, 그릇에 담긴 것(차오름·섞임·면 둥지)(#191) |
+| `strikes.py` | 든 것의 끝으로 천장·벽·바닥 치기(`strike`): 닿는 자리에서 거꾸로 푼 손과 도구, 낮춘 천장, 디딤대, 먼지와 흔들리는 등(#204) |
 | `change.py` | 시간에 따라 바뀌는 물건: `moves`(옮김·커짐·돌기)·`sway`·`show`를 그 시각의 자리·크기로. 처음에 한 번 셈해 두고 시각만 넣어 꺼내므로 장면을 다시 준비하지 않는다 |
 | `flow.py` | 흐르는 것(`stream`·`smoke`·`fire`)의 조각을 시각마다 만든다 |
 | `shots.py` | 카메라: 크기·움직임으로 거리를 셈하고, 가려지거나 등을 보이는 쪽을 피하고, 자막 띠(높이 50~65%) 위에 주인공을 둔다 |
@@ -126,6 +127,14 @@ GL 시험은 CI에서 건너뛴다(moderngl은 이 프로그램만 쓰는 패키
 - **나중에 생긴 겉모습**(`old`·`beard`·`brows`·`outfit`·`tie`·`helmet`·`badge`, `scene.LATER`)과 `topping`은 적었을 때만 정리한 설명에 넣는다. 그래서 옛 설명의 해시가 그대로다.
 - **떠 있는 물건**(`play._land`): 잡거나 먹거나 손을 뻗을 작은 물건이 `lift`로 받칠 곳 없이 떠 있으면 바로 아래나 0.75m 안의 탁자, 없으면 바닥에 내려놓고 알린다. 공중에서 `turn`으로 기울여 붓던 병은 `reach`하는 동안만 적은 자리로 들었다 내려놓는다(`_pour`). 받침에는 `build`로 지은 탁자·가스레인지도 든다. 0초(0.35초까지)에 `grab`하는 것이 그 사람 손 닿는 곳에 떠 있으면 "이미 들고 있음"으로 보고 처음부터 쥐게 한다(`_in_hand`. 그 앞에 그 물건 곁으로 가는 `walk`가 있어도 같고, 그 걸음은 하지 않는다). 내려놓을 자리에 이미 다른 물건이 있으면 옆으로 비켜 놓는다(`_aside`). `moves`의 to·shift로 날아오는 것, `sway`·`show`가 있는 것, 벽 가까이 있는 것(`_on_wall`), 손만 뻗는 `build`·`clock`(초인종·단추·벽시계)은 뜻한 것으로 보고 그대로 둔다.
 - **사람이 나오는 문**(`knock`의 `answer`, `deeds._doorway`): 문틀만큼 벽을 뚫고 뒤에 어두운 칸을 둔다(마당처럼 벽이 없으면 문틀만). 나올 사람은 안으로 열리는 문짝이 스치지 않는 뒤에 서 있다가 걸어 나온다. 두드린 사람은 한 걸음 비켜서고, 둘은 나란한 깊이에 서서 말하는 얼굴이 옆모습보다 뒤로 돌아가지 않는다.
+- **든 것으로 치기**(`strike`, `strikes.py`, #204): 닿는 자리에서 거꾸로 푼다. 도구를 칠 각도로 돌려 놓고, 쥔 손에서 면 쪽 끝까지의 길이를 조각에서 재어(`solid.support`) 손을 그만큼 떨어뜨린다. 그래서 치는 순간 끝이 면에 꼭 닿고(시험이 4mm 안인지 거리로 잰다), 사이에는 15cm쯤 물러난다. `times`를 비우면 시간에 맞는 만큼 친다.
+  - **팔과 도구를 더해도 천장에 닿지 않을 때**: 먼저 **천장을 낮춘다**. 천장을 치는 장면에서만 2.12m로 낮추고(`CEILING`, `Stage.lower`) 벽·창·천장 등도 함께 줄여 벽과 이어지게 한다. 낮춘 천장만 벽보다 밝은 흰색으로 칠한다(`sets.CEIL`, 벽과 같은 색이면 벽 위쪽을 치는 것으로 보인다). 빗자루와 긴 막대는 이것으로 닿는다. 그래도 모자라면(효자손·국자·뒤집개, 아이) 모자란 만큼만 높은 **디딤대**를 발밑에 놓는다. 하던 일이 있던 사람은 디딤대 곁까지 걸어가 올라선다. 까치발은 짧은 다리에서 표가 나지 않아 쓰지 않는다. 컵처럼 짧아서 머리가 먼저 천장에 닿는 것은 그리지 않고 다른 도구를 권한다(`recipe` 실패).
+  - 벽은 닿는 거리까지 다가서고, 바닥을 짧은 것으로 칠 때는 허리를 숙이거나 앉는다. 두 손으로 드는 큰 것도 된다.
+  - **구도**: camera를 비우면 천장(치는 자리)과 얼굴과 끝을 함께 담는 크기(`roof`)로 조금 올려다본다. 얼굴이 도구나 팔에 가리는 쪽은 피한다. 내려다보는 높이가 적혀 있으면 천장이 보이게 바꾸고 알린다.
+  - **반응**: 칠 때마다 먼지가 조금 떨어진다. 천장의 먼지는 밝은 천장에서 보이게 짙은 색이다. 천장을 치면 가까운 등이 잠깐 흔들린다(등이 없는 거실·가게·부엌·욕실에는 매단 등 하나를 더한다. `decor`가 false면 두지 않는다). 벽·바닥을 칠 때는 등이 흔들리지 않는다.
+  - **문을 열었더니 안에서 치고 있는 장면**: `knock`의 `answer`는 문 뒤의 사람이 걸어 나오는 일이라 잇지 못한다(문 뒤는 어두운 칸이라 천장도 없다). 열린 문가(`{"by":"door"}`)에 선 사람이 안에서 치는 사람을 보는 집 안 장면으로 적는다. `describe()`의 보기에 있다.
+  - 천장을 `build` 판으로 흉내 내면(`_Check.slabs`) `strike`를 쓰라고 알린다. `knock`에 천장·벽을 적으면 `strike`로 읽는다.
+- **엔진 번호**(`scene.BLOCKS`, 지금 5): 장면의 해시에 드는 번호는 그 장면에 필요한 가장 낮은 번호다(`scene.engine`). 1판은 3, 2판은 4, `scene.SINCE`에 적은 새 행동(`strike`)을 쓴 장면만 5다. 그래서 이미 만든 편의 해시와 그림은 그대로다(시험이 `backend/tests/baselines/blocks_kept.json`과 견준다).
 - **고개**(`_turned`, 2판): 뒤 벽 앞의 싱크대에서 일할 때처럼 비껴 선 몸보다 고개가 더 뒤로 돌아가지 않는다. 뒤통수만 보이던 까닭이었다.
 - **국물에 넣은 것**은 겉에 뜬다(`_buoy`). **큰 물건**(물탱크)에는 가운데로 들어가지 않고 가장자리에 선다(`_huge`).
 - **물줄기와 사람**: 인물에게 쏜 `stream`은 머리 위에서면 곧게 떨어지고 옆에서면 쏘기 시작한 때의 머리로 날아간다. 부딪히면 머리·몸 둘레로 갈라져 흘러내린다(`flow._split`). 비켜서면 그냥 떨어진다.
@@ -135,7 +144,7 @@ GL 시험은 CI에서 건너뛴다(moderngl은 이 프로그램만 쓰는 패키
 
 - **주인공이 작으면 알린다**(#186): 말하는 이(없으면 무언가 하는 이)의 키가 화면 높이의 30%보다 작고 너비도 절반이 안 되는 때가 장면의 반을 넘으면 "너무 작아요"라고 알린다. 그림은 바뀌지 않는다. 앱은 알림을 장면을 고칠 까닭으로 쓴다(`docs/tasks/shortform-doll.md` "보고 고치기"). 앱이 블록 장면의 `preview`(여덟 때를 4×2로)를 먼저 맡기는 것도 이때부터다.
 
-견본 여덟 개는 `samples/blocks/`, 앞·가운데·끝을 붙인 그림은 `samples/out/block_*.jpg`(`cd scripts && python -m motion.samples.blocks_sheet`로 다시 만든다). 밤의 방·저녁 마당·들판·길 한 장씩은 `samples/blocks/sets/sets.json` → `block_sets.jpg`. 새로 더한 곳·음식·표정은 같은 폴더의 `places.json`·`foods.json`·`faces.json` → `block_places.jpg`·`block_foods.jpg`·`block_faces.jpg`. 행동 하나로 적는 일과 2판의 구도(#191)는 `deeds.json` → `block_deeds.jpg`이고, 같은 이야기를 예전 방식으로 적어 예전 엔진으로 그린 것과 나란히 둔 그림이 `block_191_before_after.jpg`(왼쪽이 전)다.
+견본 여덟 개는 `samples/blocks/`, 앞·가운데·끝을 붙인 그림은 `samples/out/block_*.jpg`(`cd scripts && python -m motion.samples.blocks_sheet`로 다시 만든다). 밤의 방·저녁 마당·들판·길 한 장씩은 `samples/blocks/sets/sets.json` → `block_sets.jpg`. 새로 더한 곳·음식·표정은 같은 폴더의 `places.json`·`foods.json`·`faces.json`·`strike.json` → `block_places.jpg`·`block_foods.jpg`·`block_faces.jpg`·`block_strike.jpg`(#204). 행동 하나로 적는 일과 2판의 구도(#191)는 `deeds.json` → `block_deeds.jpg`이고, 같은 이야기를 예전 방식으로 적어 예전 엔진으로 그린 것과 나란히 둔 그림이 `block_191_before_after.jpg`(왼쪽이 전)다.
 
 ![국물에 잠긴 방의 배](samples/out/block_6_flood.jpg)
 
@@ -151,7 +160,9 @@ GL 시험은 CI에서 건너뛴다(moderngl은 이 프로그램만 쓰는 패키
 
 ![표정 일곱과 차림](samples/out/block_faces.jpg)
 
-시험은 `backend/tests/test_motion_blocks.py`.
+![천장·벽·바닥 치기](samples/out/block_strike.jpg)
+
+시험은 `backend/tests/test_motion_blocks.py`·`test_motion_deeds.py`.
 
 ### Claude에게 주는 설명
 `scene.describe()`가 만드는 글 그대로다(형식 전체와 보기). 코드의 표를 고치면 이 글과 `docs/tasks/shortform-motion.md`의 것도 다시 붙인다(시험이 견준다).
@@ -168,7 +179,7 @@ things: {"id":영어 이름, "kind", "at", "face"(보는 쪽: front|back|left|ri
   - 바닥에 까는 것: rug(깔개), cushion(방석·쿠션), pet_bed(반려동물 침대), mat(발판·매트)
   - 벽에 붙는 것: door(문), window(창), picture(액자), cupboard(찬장), shower(벽 샤워기), towel(걸린 수건), board(흰 칠판), meter(계량기)
   - 안에 담는 것(fill: none|kibble|water|milk|rice|soup|coffee|ramen|broth|noodles|kimchi): bowl(밥그릇·그릇), cup(컵), pot(냄비), box(상자), basket(바구니), bathtub(욕조), water_tank(옥상 물탱크), bucket(양동이)
-  - 물거나 들 수 있는 것: bowl(밥그릇·그릇), plate(접시), cup(컵), pot(냄비), bottle(병), can(깡통), box(상자), bag(봉지·자루), basket(바구니), gift(선물 상자), kibble(사료 한 입), bone(뼈다귀), bread(빵), apple(사과), fish(생선), cake(케이크), ball(공), book(책), phone(휴대폰), letter(편지·종이), coin(동전), clock(시계), umbrella(접은 우산), bucket(양동이), noodle_block(마른 라면 면 덩어리), ramen_bag(라면 봉지), soup_packet(스프 봉지), noodle_pile(수북이 쌓인 익은 면 더미. moves의 grow로 부푼다), kimchi_box(김치통), chopsticks(젓가락), build(목록에 없는 것을 parts로 직접 지음)
+  - 물거나 들 수 있는 것: bowl(밥그릇·그릇), plate(접시), cup(컵), pot(냄비), bottle(병), can(깡통), box(상자), bag(봉지·자루), basket(바구니), gift(선물 상자), kibble(사료 한 입), bone(뼈다귀), bread(빵), apple(사과), fish(생선), cake(케이크), ball(공), book(책), phone(휴대폰), letter(편지·종이), coin(동전), clock(시계), umbrella(접은 우산), bucket(양동이), noodle_block(마른 라면 면 덩어리), ramen_bag(라면 봉지), soup_packet(스프 봉지), noodle_pile(수북이 쌓인 익은 면 더미. moves의 grow로 부푼다), kimchi_box(김치통), chopsticks(젓가락), broom(빗자루), stick(긴 막대), back_scratcher(효자손), ladle(국자), spatula(뒤집개), build(목록에 없는 것을 parts로 직접 지음)
   - 흐르는 것: stream(물줄기. at에서 to까지 자라며 흐름), smoke(연기·김. 피어오름), fire(불. 일렁임)
   - 물건에는 더 적을 수 있다: "lift"(바닥이나 놓인 곳에서 띄울 높이 m), "moves"·"sway"·"show"(시간에 따라 바뀜. build의 조각에도 하나하나 쓴다. 인물에는 못 쓴다).
   - 음식: 그릇·냄비·양동이·욕조·물탱크의 fill에 ramen(국물 라면. 달걀·파가 얹힘)·noodles(건진 면)·broth(라면 국물)·kimchi를 쓴다. topping은 얹는 것 목록: egg(달걀), scallion(파), kimchi(김치), noodle_block(마른 면 덩어리). 예: {"id":"pot","kind":"pot","fill":"water","topping":["noodle_block"]}. 젓가락에 걸린 면은 {"kind":"chopsticks","fill":"noodles"}. 면을 build로 짓지 않는다.
@@ -200,6 +211,7 @@ acts: {"who":이름, "do":행동, "start":0~1, "end":0~1, ...}. 시각은 장면
   - add: 든 것(what)을 to 안에 넣음. 라면 봉지·면·스프·김치처럼 섞이는 것은 안으로 들어가 사라지고 to에 담긴 것이 바뀐다. makes는 넣은 뒤 to에 담긴 것(안 적으면 저절로) [to 꼭 · what 써도 됨 · makes 써도 됨] *
   - stack: 든 것(what)을 to 위의 더미에 얹음. to는 물건이나 바닥의 자리. 여럿이 같은 to에 저마다 얹으면 빈 다음 자리에 차곡차곡 쌓인다 [to 꼭 · what 써도 됨] (사람만) *
   - knock: to(문)를 두드림. answer에 사람을 적으면 그 사람은 문 뒤에 있다가(자리는 엔진이 정함) 문이 열리고 걸어 나온다 [to 꼭 · answer 써도 됨] (사람만) *
+  - strike: 든 것(what)의 끝으로 to를 쿵쿵 침. to는 ceiling(천장)·wall(벽)·floor(바닥). 닿는 자리·천장 높이·디딤대·먼지는 엔진이 맞춘다. times는 치는 횟수(안 적으면 시간에 맞게) [to 꼭 · what 써도 됨 · times 써도 됨] (사람만) *
   - give: 든 것을 to에게 건넴 [to 꼭 · what 써도 됨] *
   - reach: to 쪽으로 손(앞발)을 뻗음 [to 꼭]
   - pet: to를 쓰다듬음 [to 꼭] (사람만)
@@ -215,11 +227,13 @@ acts: {"who":이름, "do":행동, "start":0~1, "end":0~1, ...}. 시각은 장면
   - joy: 기뻐함: 웃는 눈, 들썩임
   - wary: 눈치를 봄: 몸을 낮추고 귀를 눕힘
   - *표는 몸을 다 쓰는 행동이라 한 사람 것끼리는 차례로 이어진다. 나머지(look·wag·joy·tilt…)는 걷거나 앉은 채로 겹쳐 쓴다.
-  - **붓기·넣기·쌓기·문 두드리기는 행동 하나로 적는다**(물줄기·차오름·열리는 문·쌓이는 자리는 엔진이 그린다. stream·show·moves로 흉내 내지 않는다). 곁까지 걸어가는 것도 2m 안이면 저절로 한다. pour·add·stack은 what에 적은 것을 처음부터 들고 있는 것으로 보므로 grab이 없어도 된다(놓여 있던 것을 집어서 하려면 grab을 먼저).
+  - **붓기·넣기·쌓기·문 두드리기·치기는 행동 하나로 적는다**(물줄기·차오름·열리는 문·쌓이는 자리·닿는 천장은 엔진이 그린다. stream·show·moves로 흉내 내지 않는다). 곁까지 걸어가는 것도 2m 안이면 저절로 한다. pour·add·stack·strike는 what에 적은 것을 처음부터 들고 있는 것으로 보므로 grab이 없어도 된다(놓여 있던 것을 집어서 하려면 grab을 먼저).
     - 붓기: {"who":"mom","do":"pour","what":"bottle","to":"pot","fill":"water","start":0.1,"end":0.7}. 받는 것의 fill에는 **붓기 전에** 담겨 있던 것만 적는다(비었으면 적지 않는다).
     - 넣기: {"who":"mom","do":"add","what":"bag","to":"pot","makes":"ramen","start":0.2,"end":0.6}. 봉지를 기울여 면만 쏟으려면 라면 봉지를 pour한다.
     - 문 두드리기: things에 {"id":"door","kind":"door","at":"center"}, {"who":"dad","do":"knock","to":"door","answer":"neighbor","start":0,"end":0.6}. 나온 사람의 talk·feel은 end 뒤에 적는다.
     - 쌓기: 저마다 제 봉지를 들고 {"who":"dad","do":"stack","what":"bag1","to":"table"}, {"who":"mom","do":"stack","what":"bag2","to":"table"}처럼 to를 같게 적는다.
+    - 치기: {"who":"dad","do":"strike","what":"broom","to":"ceiling","times":3,"start":0.1,"end":0.7}. what은 손에 드는 것이면 무엇이든(broom·stick·back_scratcher·ladle·spatula가 알맞다). 천장·벽은 안(room·shop·hallway·bathroom·kitchen·office·meeting·elevator)에만 있다. **천장을 build의 판이나 상자로 흉내 내지 않는다**: 이 행동을 쓰면 벽과 이어진 천장이 화면에 보이고, 손이 닿지 않으면 엔진이 천장을 낮추거나 디딤대를 놓는다.
+    - 문을 열었더니 안에서 치고 있는 장면: 문 밖이 아니라 **집 안**에서 보여 준다. things에 {"id":"door","kind":"door","at":"left","open":1}, 문을 연 사람은 {"at":{"by":"door"}}에서 치는 사람을 look하고, 치는 사람은 "right"에서 start 0부터 strike한다.
   - 멀리 있는 것을 물거나 앉으려면 먼저 walk로 그 곁에 간다. 문 것은 drop·give를 할 때까지 저절로 따라다닌다. 거리에 비해 시간이 짧으면 뛰고, 그래도 모자라면 덜 간다(보통 걸음은 1초에 강아지 0.7m·어른 0.9m).
   - 5초 장면이면 큰 행동은 2~4개가 알맞다. 첫 1초 안에 눈에 띄는 움직임을 두고, 끝에는 0.5초쯤 표정을 보여 준다. 가만있는 인물에게도 look 하나는 준다.
   - 숨쉬기·눈 깜박임·작은 흔들림, 걸을 때 늦게 따라오는 귀와 머리카락은 엔진이 저절로 넣으니 적지 않는다. pet은 손이 닿지 않으면 조금 다가가서 쓰다듬는다(멀면 walk를 먼저).

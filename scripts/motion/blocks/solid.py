@@ -189,3 +189,36 @@ def bounds(rows):
     reach = np.where((kind == BOX)[:, None], box, np.where((kind == BALL)[:, None], ball, rod))
     centre = rows[:, 12:15]
     return centre - reach, centre + reach
+
+
+def support(rows, way, spot=False):
+    """조각들이 원점에서 way 쪽으로 가장 멀리 나온 길이. spot이면 그 점. 기둥·그릇은 두 끝의 동그라미로 잰다(bounds보다 꼭 맞다)."""
+    best, at = -np.inf, None
+    for row in rows:
+        axes, half, c, kind, r = row[[0, 1, 2, 4, 5, 6, 8, 9, 10]].reshape(3, 3), row[[3, 7, 11]], row[12:15], int(row[15]) % 8, row[20]
+        d = axes @ way
+        if kind == BOX:
+            p = c + (np.sign(np.round(d, 9)) * (half - r)) @ axes + way * r
+        elif kind == BALL:
+            p = c + (half * half * d / max(np.linalg.norm(half * d), 1e-9)) @ axes
+        else:
+            out = way - axes[1] * d[1]
+            out = out / max(np.linalg.norm(out), 1e-9) if np.linalg.norm(out) > 1e-6 else out * 0
+            p = max((c + s * half[1] * axes[1] + out * wide for s, wide in ((-1, row[21]), (1, row[22]))), key=lambda q: q @ way)
+        if p @ way > best:
+            best, at = float(p @ way), p
+    return at if spot else best
+
+
+def swing(a, b, k):
+    """회전 a에서 b로 k만큼 돌린 회전(가장 짧은 길로)."""
+    if k >= 1:
+        return b
+    r = b @ a.T
+    angle = math.acos(min(max((np.trace(r) - 1) / 2, -1), 1))
+    axis = np.array([r[2, 1] - r[1, 2], r[0, 2] - r[2, 0], r[1, 0] - r[0, 1]])
+    if angle < 1e-6 or np.linalg.norm(axis) < 1e-9:
+        return a if k < .5 else b
+    x, y, z = axis / np.linalg.norm(axis)
+    skew, w = np.array([[0, -z, y], [z, 0, -x], [-y, x, 0]]), angle * k
+    return (np.eye(3) + math.sin(w) * skew + (1 - math.cos(w)) * skew @ skew) @ a

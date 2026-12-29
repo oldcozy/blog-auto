@@ -750,6 +750,192 @@ def test_a_made_up_story_gives_claude_the_speaker_and_the_gag(client, program, c
     assert _act(client, sf_id, "approve-final")["status"] == "approved"
 
 
+# ---------- 바람과 화면 속 장난(#204) ----------
+GAG = "국물 위에 오리가 떠 있다"
+GONE = writer.GAG_GONE + GAG
+
+
+class Answers(Claude):
+    """장면마다 gag_dropped도 답한다. dropped: 장면 → 차례로 줄 값."""
+
+    def __init__(self):
+        super().__init__()
+        self.dropped, self.sheet_dropped, self.during = {}, (), None
+
+    def __call__(self, parts) -> str:
+        made = json.loads(super().__call__(parts))
+        if self.during and "[정할 것]" not in self.asked[-1]:
+            self.during, run = None, self.during
+            run()
+        for row in made["scenes"]:
+            if "beat" in row and row["n"] in self.sheet_dropped:
+                row["gag_dropped"] = True
+            elif self.dropped.get(row["n"]) and "scene" in row:
+                row["gag_dropped"] = self.dropped[row["n"]].pop(0)
+        return json.dumps(made, ensure_ascii=False)
+
+
+@pytest.fixture
+def answers(claude, monkeypatch):
+    made = Answers()
+    monkeypatch.setattr(writer, "_ask", made)
+    return made
+
+
+def _gagged(client, program, count: int = 1) -> int:
+    """장면 1에 화면 속 장난이 있는 편을 그림까지."""
+    sf_id = _make(count)
+    with SessionLocal() as session:
+        sf = session.get(M.Shortform, sf_id)
+        sf.scenes = [{**sf.scenes[0], "gag": GAG}, *sf.scenes[1:]]
+        session.commit()
+    _pictures(client, program, sf_id)
+    return sf_id
+
+
+def _remake(client, program, sf_id: int, wish: str) -> dict:
+    _act(client, sf_id, "scenes/1/remake", wish=wish)
+    worker.process_shortform()
+    _pump(program, sf_id)
+    return _finish(client, program, sf_id) if _get(client, sf_id)["status"] == "render_queued" else _get(client, sf_id)
+
+
+def _told(sf: dict) -> tuple[bool, bool]:
+    """뺐다는 알림이 (그림 칸, 인형 장면 칸)에 있는가."""
+    return GONE in sf["visuals"][0]["quality_warnings"], GONE in sf["motion"]["scenes"][0]["note"]
+
+
+def test_a_wish_that_collides_with_the_gag_wins_and_the_scene_says_so(client, program, answers, eyes):
+    sf_id = _gagged(client, program)
+    assert _told(_get(client, sf_id)) == (False, False) and "gag_dropped" not in answers.asked[-1]
+    answers.dropped[1] = [True]
+    sf = _remake(client, program, sf_id, "냄비는 텅 비어 있게")
+    asked = answers.asked[-1]
+    assert "**이번에 꼭 바꿀 것(사용자의 바람)**: 냄비는 텅 비어 있게" in asked and writer.WISH_FIRST in asked and '"gag_dropped": false' in asked and "AI 검수가 찾은" not in asked
+    assert _told(sf) == (True, True)
+    assert GAG not in eyes.asked[-1] and "사용자의 바람(지켜져야 합니다): 냄비는 텅 비어 있게" in eyes.asked[-1]  # 그림을 보는 쪽이 뺀 장난을 다시 넣으라고 하지 않는다
+    # 바람 없이 다시 짜도 되살아나지 않고, 알림은 고칠 까닭으로 가지 않는다
+    sf = _remake(client, program, sf_id, "")
+    asked = answers.asked[-1]
+    assert f"앞서 사용자의 바람대로 뺀 장난(넣지 않습니다): {GAG}" in asked and f"화면 속 장난(화면에 꼭 보이게): {GAG}" not in asked and f"[화면 속 장난: {GAG}]" not in asked and writer.GAG_GONE not in asked
+    assert _told(sf) == (True, True)
+    # 다시 넣어 달라고 적으면 돌아온다
+    answers.dropped[1] = [False]
+    sf = _remake(client, program, sf_id, "오리를 다시 띄워 줘")
+    assert "이번 바람이 다시 넣으라고 하면 넣습니다" in answers.asked[-1] and _told(sf) == (False, False)
+    _remake(client, program, sf_id, "")
+    assert f"화면 속 장난(화면에 꼭 보이게): {GAG}" in answers.asked[-1]
+
+
+def test_the_record_of_a_dropped_gag_belongs_to_that_description(client, program, answers):
+    """되돌리기로 장난이 있던 그림이 돌아왔으면, 표에 남은 '뺐다'는 기록을 그 그림에 붙이지 않는다."""
+    sf_id = _gagged(client, program)
+    answers.dropped[1] = [True]
+    assert _told(_remake(client, program, sf_id, "냄비는 텅 비어 있게")) == (True, True)
+    with SessionLocal() as session:
+        sf = session.get(M.Shortform, sf_id)
+        sheet = doll._state(sf)["sheet"]
+        assert sheet["scenes"]["1"]["dropped"] == GAG
+        doll._put(sf, sheet={**sheet, "scenes": {"1": {**sheet["scenes"]["1"], "of": "다른 설명"}}})
+        session.commit()
+    assert _told(_remake(client, program, sf_id, "")) == (False, False) and f"화면 속 장난(화면에 꼭 보이게): {GAG}" in answers.asked[-1]
+
+
+def test_a_wish_that_does_not_collide_keeps_the_gag(client, program, answers, eyes):
+    sf_id = _gagged(client, program)
+    answers.dropped[1] = [False]
+    sf = _remake(client, program, sf_id, "냄비를 더 크게")
+    asked = answers.asked[-1]
+    assert "함께 보일 수 있으면 둘 다 살리고" in asked and f"화면 속 장난(화면에 꼭 보이게): {GAG}" in asked
+    assert _told(sf) == (False, False) and f"화면 속 장난(보여야 합니다): {GAG}" in eyes.asked[-1]
+
+
+def _found_by_ai(client, program, sf_id: int) -> dict:
+    """완성본 검수가 찾은 것으로 장면 1을 다시 짠다(self_fix가 적는 글 그대로)."""
+    from app.shortform import undo
+
+    with SessionLocal() as session:
+        sf = session.get(M.Shortform, sf_id)
+        undo.keep(sf)
+        doll.remake(session, sf, {1: "완성본 검수: 오리가 글과 상관없음 오리를 뺀다"})
+        session.commit()
+    return _finish(client, program, sf_id)
+
+
+@needs_ffmpeg
+def test_what_the_ai_found_never_beats_the_gag(client, program, answers, eyes, renders):
+    sf_id = _gagged(client, program)
+    _draft(client, program, sf_id)
+    answers.dropped[1] = [True]  # 그래도 뺐다고 답해도
+    sf = _found_by_ai(client, program, sf_id)
+    asked = answers.asked[-1]
+    assert "**이번에 고칠 것(AI 검수가 찾은 것)**: 오리가 글과 상관없음 오리를 뺀다" in asked and writer.GAG_FIRST in asked and f"화면 속 장난(화면에 꼭 보이게): {GAG}" in asked
+    assert "사용자의 바람" not in asked and '"gag_dropped"' not in asked and _told(sf) == (False, False)
+    assert f"화면 속 장난(보여야 합니다): {GAG}" in eyes.asked[-1] and "사용자의 바람" not in eyes.asked[-1] and "앞서 AI 검수가 찾은 것: 오리가" in eyes.asked[-1]
+    # 사람의 바람으로 뺀 것은 AI가 되살리지 않는다. 영상까지 만든 뒤에도 알림이 남는다
+    answers.dropped[1] = [True]
+    assert _told(_remake(client, program, sf_id, "오리는 빼 줘")) == (True, True)
+    sf = _found_by_ai(client, program, sf_id)
+    assert f"뺀 장난(넣지 않습니다): {GAG}" in answers.asked[-1] and _told(sf) == (True, True)
+
+
+def test_the_check_of_the_finished_video_writes_the_head_that_marks_it():
+    """self_fix가 적는 머리글이 바뀌면 AI가 찾은 것이 사람의 바람으로 읽힌다."""
+    from app.shortform import self_fix
+
+    assert f'f"{doll.CHECKED} ' in Path(self_fix.__file__).read_text(encoding="utf-8")
+
+
+def test_a_wish_for_the_whole_episode_also_beats_the_gag(client, program, answers, eyes):
+    sf_id = _gagged(client, program, 2)
+    answers.sheet_dropped = (1,)
+    _act(client, sf_id, "images/redraw-all", wish="국물에는 아무것도 없게")
+    worker.process_shortform()
+    _pump(program, sf_id)
+    sheet = next(text for text in reversed(answers.asked) if "[정할 것]" in text)
+    assert "화면 속 장난보다도 먼저입니다" in sheet and "앞서 사용자의 바람대로 뺀 장난" in answers.asked[-1] and _told(_get(client, sf_id)) == (True, True)
+
+
+def test_the_notice_stays_when_another_answer_built_a_thing_meanwhile(client, program, answers):
+    """겹쳐 묻는 동안(#197) 물건이 새로 지어지면 설명을 다시 입힌다. 그때도 장난을 뺐다는 알림은 남는다."""
+    sf_id = _gagged(client, program)
+
+    def build():
+        with SessionLocal() as session:
+            sf = session.get(M.Shortform, sf_id)
+            sheet = doll._state(sf)["sheet"]
+            doll._put(sf, sheet={**sheet, "things": {**sheet["things"], "bowl": {**sheet["things"]["bowl"], "color": "gold"}}})
+            session.commit()
+
+    answers.during, answers.dropped[1] = build, [True]
+    assert _told(_remake(client, program, sf_id, "냄비는 텅 비어 있게")) == (True, True) and answers.during is None
+
+
+def test_the_mouth_still_moves_when_another_answer_built_a_thing_meanwhile(client, program, answers):
+    """겹쳐 묻는 동안(#197) 물건이 새로 지어져 설명을 다시 입혀도, 말한 이가 대사 동안 말한다(그때 입이 빠졌다)."""
+    sf_id = _make(1)
+    with SessionLocal() as session:
+        sf = session.get(M.Shortform, sf_id)
+        sf.scenes = [{**sf.scenes[0], "text": "엄마가 말했습니다. \"제 개입니다\"", "speaker": "엄마"}]
+        session.commit()
+    answers.sheets = [{**SHEET, "cast": [SHEET["cast"][0], {**SHEET["cast"][1], "name": "엄마"}]}]
+    answers.scenes[1] = [_scene(1, cast=[{"id": "dog", "kind": "dog", "at": "left"}, {"id": "mom", "kind": "adult", "at": "right"}])]
+
+    def build():
+        with SessionLocal() as session:
+            sf = session.get(M.Shortform, sf_id)
+            sheet = doll._state(sf)["sheet"]
+            doll._put(sf, sheet={**sheet, "things": {**sheet["things"], "bowl": {**sheet["things"]["bowl"], "color": "gold"}}})
+            session.commit()
+
+    answers.during = build
+    _pictures(client, program, sf_id)
+    made = _specs(program, "still")[1][0]
+    assert answers.during is None and made["things"][0]["color"] == "gold"  # 정말 다시 입혔다
+    talks = [act for act in made["acts"] if act["do"] == "talk"]
+    assert [act["who"] for act in talks] == ["mom"] and talks[0]["start"] > .3
+
+
 def test_a_plain_script_gets_no_story_rules(client, program, claude):
     _pictures(client, program, _make(1))
     assert not any(word in text for text in claude.asked for word in ("[이야기의 대사와 장난]", "[이야기의 등장인물]", "말한 이"))
@@ -1365,6 +1551,13 @@ def test_a_full_list_of_acts_still_has_room_for_the_mouth():
 def test_a_missing_speaker_is_a_reason_to_fix():
     row = SimpleNamespace(best={"notes": [*_said(cast=("dog",)).notes, "그 밖의 알림"], "preview": {"notes": []}})
     assert len(doll._alarms(row)) == 1 and doll._short_alarm(doll._alarms(row)[0]) == "말한 이 'mom'이(가) 장면에 없어 누가 말하는지 알 수 없어요"
+
+
+def test_the_app_takes_a_strike_and_asks_for_the_new_engine():
+    """든 것으로 천장 치기(#204): 앱의 검사기도 받고, 이 장면만 엔진 번호 5다."""
+    sheet, _ = writer.clean_sheet({**SHEET, "scenes": [{"n": 1, "place": "home"}]}, [1])
+    made = writer.dress({"set": {}, "things": [{"id": "b", "kind": "broom"}], "cast": [{"id": "mom", "at": "center"}], "acts": [{"who": "mom", "do": "strike", "what": "b", "to": "ceiling"}]}, sheet, 1)
+    assert not made.problems and made.scene["acts"][0]["do"] == "strike" and blocks.engine(made.scene) == "5" and doll.NEEDS_BLOCKS == 5
 
 
 def test_new_scenes_are_written_in_the_new_version_and_old_ones_keep_their_hash():

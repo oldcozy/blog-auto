@@ -16,20 +16,21 @@ from .solid import NEAR, ROW, VAPOR, Kit, bounds, chain, move, put, rise, turn
 
 WIDE = 9 / 16
 TOP, KEY, BODY = .075, .492, .84  # 화면 높이의 비율: 위 끝, 자막 띠의 윗선, 몸이 내려와도 되는 데
-FILL = {"group": (.95, .74), "all": (.84, .72), "full": (.84, .6), "knee": (.86, .8), "face": (.84, .8), "detail": (.9, .8)}  # 대상이 화면의 너비·높이에서 차지하는 몫. 먼저 닿는 쪽까지 다가간다
+FILL = {"roof": (.84, .765), "group": (.95, .74), "all": (.84, .72), "full": (.84, .6), "knee": (.86, .8), "face": (.84, .8), "detail": (.9, .8)}  # 대상이 화면의 너비·높이에서 차지하는 몫. 먼저 닿는 쪽까지 다가간다
 TURN = {"front": 0, "front left": -36, "front right": 36, "left": -72, "right": 72}
 RAISE = {"low": 2, "eye": None, "high": 29, "top": 60}  # 내려다보는 각도. eye는 눈높이에서 셈한다
 LEVEL = 4, 13  # 눈높이일 때의 각도 한도
-FOCAL = {"group": 2.2, "all": 2.2, "full": 2.3, "knee": 2.5, "face": 2.8, "detail": 2.9}
-ROOMY = {"group": 1.0, "all": 1.0, "full": 1.0, "knee": 1.0, "face": 1.12, "detail": 1.25}  # 하나만 찍을 때 둘레에 두는 여유
+FOCAL = {"roof": 2.1, "group": 2.2, "all": 2.2, "full": 2.3, "knee": 2.5, "face": 2.8, "detail": 2.9}
+ROOMY = {"roof": 1.0, "group": 1.0, "all": 1.0, "full": 1.0, "knee": 1.0, "face": 1.12, "detail": 1.25}  # 하나만 찍을 때 둘레에 두는 여유
 NEAREST = .75
 MIDDLE = .5  # 여럿일 때 그 가운데가 놓이는 높이(화면 높이의 비율)
 INTO = 22  # 붓고 넣는 컷은 그릇 안이 보이게 이만큼 내려다본다
 FACED, HIDDEN = .4, 3.6  # 2판: 얼굴이 카메라 쪽으로 이만큼(cos)은 돌아와야 하고, 모자라면 이 세기로 피한다
+ROOF_UP = -4  # 천장을 치는 컷: 바닥부터 천장까지 담고, 천장이 보이게 살짝 올려다본다
 ZOOM = .35  # 거리와 높이를 고쳐 가는 느긋함(초)
 NEARER = .35  # 가까이 갈 수 있는 쪽을 고르는 정도
-WORK = ("eat", "grab", "drop", "give", "pour", "knock", "reach", "pet", "talk")
-HANDS = ("pour", "knock", "eat", "grab", "drop", "give", "take", "reach", "pet", "wave")
+WORK = ("eat", "grab", "drop", "give", "pour", "knock", "strike", "reach", "pet", "talk")
+HANDS = ("pour", "knock", "strike", "eat", "grab", "drop", "give", "take", "reach", "pet", "wave")
 EMPTY, BARE, FRONT_TOP = .68, .58, .71  # 대상이 이보다 위에서 끝나면 아래가 빈 것으로 보고 구석에 무언가를 걸친다(BARE보다 위면 양쪽에). 그것의 꼭대기는 자막 띠 아래
 # 세트마다 앞에 걸치는 것: (물건, 빛깔, 제 키에서 화면에 보이는 몫). 첫째는 잎처럼 솟는 것, 둘째는 낮은 것
 FRONTS = {"room": (("plant", None, .62), ("ball", "mint", .8)), "shop": (("plant", None, .62), ("basket", None, .9)), "yard": (("bush", None, .8), ("flower", "yellow", .9)),
@@ -87,6 +88,10 @@ class Camera:
         people = [n for n in shot["look"] if n in self.show.roles]
         doing = [(do, a, b) for n in people for do, a, b, _ in self.show.roles[n].overlays if a < t1 and b > t0]
         size, height = shot["size"], shot["height"]
+        if any(do == "strike" and more["face"] == "ceiling" and a < t1 and b > t0 for n in people for do, a, b, more in self.show.roles[n].overlays):
+            if isinstance(height, str) and height in ("high", "top") or not isinstance(height, str) and height > 12:  # 위에서 내려다보면 천장이 사라진다
+                self.warnings.append("camera: 천장을 치는 컷이라 위에서 내려다보지 않고 천장이 보이게 찍어요")
+            return {**shot, "size": "roof" if size == "auto" and len(people) < 2 else "group" if size == "auto" else size, "height": ROOF_UP}
         if size == "auto":
             walks = any(trip.t0 < t1 and trip.t1 > t0 for n in people for trip in self.show.roles[n].trips)
             size = "group" if len(people) > 1 else "knee" if people and not walks and any(do in ("pour", "add") for do, _, _ in doing) else "all" if len(shot["look"]) > 1 else "full"
@@ -218,16 +223,22 @@ class Camera:
                 add(rows[mine & (parts == ("head" if role.beast or not hands else "arm"))])
             else:
                 add(rows[mine & (parts == "head")])
-            if size in ("group", "all", "full", "knee"):
+            if size in ("group", "all", "full", "knee", "roof"):
                 add(rows[mine & (parts == "body")], False)
                 if (parts[mine] == "arm").any():
-                    add(rows[mine & (parts == "arm")], hands)
+                    add(rows[mine & (parts == "arm")], hands and size != "roof")
                 if size != "knee" and (parts[mine] == "leg").any():
                     add(rows[mine & (parts == "leg")], False)
         for name in busy if size != "face" else self._doing(shot, t):
             # 2판: 받는 큰 통이나 여럿이 들고만 있는 것까지 자막 위로 올리면 아래가 휑하다
-            low = show.fresh and (name in show._opened or size == "group" and name not in self._doing(shot, t))
+            low = size == "roof" or show.fresh and (name in show._opened or size == "group" and name not in self._doing(shot, t))
             thing(name, not low and (name in self._doing(shot, t) or show._holder(name, t) is not None))
+        for name in shot["look"]:  # 치는 자리와 그 둘레의 면
+            for do, t0, t1, more in show.roles[name].overlays if name in show.roles and size not in ("face", "detail") else ():
+                if do == "strike" and t0 <= t <= t1:
+                    near = np.array([(x, y, z) for x in (-.22, .22) for y in (-.1, .1) for z in (-.1, .1)]) * (1 - np.abs(more["normal"]))
+                    points.append(more["spot"] + near + more["normal"] * .07)
+                    keys.extend([more["face"] != "floor"] * len(points[-1]))
         if not sum(map(len, points)):  # 아직 피어오르지 않은 김처럼 조각이 없는 것
             points.append(np.stack([show._centre(n, t) + (x, y, z) for n in shot["look"] for x in (-.15, .15) for y in (0, .5) for z in (-.15, .15)]))
             keys.extend([False] * len(points[-1]))
@@ -470,4 +481,21 @@ class Camera:
         for t, _, _ in (seen[0], seen[len(seen) // 2], seen[-1]):
             bad += sum(away(n, t) for n in people if not show.unseen(n, t)) / 3 / len(people)
         doing = [(n, min(max((a + b) / 2, trial.t0), trial.t1)) for n in people for do, a, b, _ in show.roles[n].overlays if do in WORK and a < trial.t1 and b > trial.t0][:6]
-        return bad + sum(away(n, t) for n, t in doing) / max(len(doing), 1)
+        return bad + sum(away(n, t) for n, t in doing) / max(len(doing), 1) + self._behind_arm(people, trial)
+
+    def _behind_arm(self, people, trial):
+        """도구를 치켜든 팔과 도구가 제 얼굴을 가리는 정도."""
+        show, bad = self.show, 0.0
+        for name in people:
+            for do, t0, t1, more in show.roles[name].overlays:
+                if do != "strike" or t0 >= trial.t1 or t1 <= trial.t0:
+                    continue
+                t = min(max(more["hits"][0], trial.t0), trial.t1)
+                kit, (root, p), view = show.kit(t, static=False), show.pose(name, t), trial.view(t)
+                rows, owners, parts = kit.array(), np.array(kit.owners), np.array(kit.parts)
+                size, head = show.roles[name].body.size, root @ show.roles[name].body.frames(p)[2]
+                head[:3, 3] = put(root, show.roles[name].body.frames(p)[2][:3, 3] * size)
+                face = np.array([put(head, np.array([.16, y, z]) * size) for y in (.02, .12, .2) for z in (-.18, -.09, 0, .09, .18)])
+                hit, _ = tree.cast(rows[(owners == name) & (parts == "arm") | (owners == more["what"])], view.eye, face - view.eye)
+                bad += 5.0 * max(float((hit < 1).mean()) - .1, 0)  # 뺨 끝이 살짝 가리는 것은 괜찮다
+        return bad

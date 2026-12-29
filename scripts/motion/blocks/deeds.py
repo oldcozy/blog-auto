@@ -1,4 +1,4 @@
-"""행동 하나로 적는 큰 일: 붓기(pour)·넣기(add)·쌓기(stack)·문 두드리기(knock). Show가 물려받는다.
+"""행동 하나로 적는 큰 일: 붓기(pour)·넣기(add)·쌓기(stack)·문 두드리기(knock). Show가 물려받는다. 천장·벽·바닥 치기(strike)는 strikes.py.
 
 시간표를 짤 때 _do_<이름>이 몸짓(role.overlays)과 물건의 자리(holds)를 정하고, 담긴 것이 바뀌는 때(_events)와 흐르는 것(_streams)을 적어 둔다.
 그릴 때는 pool()이 그 시각에 담긴 모습을, pouring()이 떨어지는 것의 조각을 준다. 물줄기는 언제나 든 것의 입에서 나와 받는 것 안에 떨어진다.
@@ -11,6 +11,7 @@ import numpy as np
 
 from . import flow, foods, pools, scene, walk
 from .solid import BOX, Kit, chain, heading, move, put, rgb, rise, turn, wrap
+from .strikes import Strikes
 
 FRONT = -math.pi / 2
 RIM = {"bowl": .13, "cup": .13, "pot": .2, "basket": .2, "bucket": .26, "bathtub": .52, "water_tank": 1.32, "box": .35}  # 받는 것의 가장자리 높이
@@ -21,7 +22,7 @@ FALL = .42  # 놓은 것이 안으로 들어가는 데 걸리는 초
 LIES = {"ramen_bag": .15}  # 눕혀 쌓는 것: 세웠을 때의 가운데 높이
 
 
-class Deeds:
+class Deeds(Strikes):
     def _ready(self):
         """행동을 풀기 앞의 채비: 적지 않은 집기를 채우고, 뚜껑을 열 것과 문 뒤에 숨길 사람을 찾는다(자리를 정하기 전에 부른다)."""
         self._events, self._streams, self._adds, self._doors, self._rests, self._piles, self._stages = {}, [], {}, {}, {}, {}, {}
@@ -420,7 +421,7 @@ class Deeds:
         inner = self._inner(more["into"])
         spot = rim - ahead * .3 * inner + (0, .05 + .02 * item.spec["size"], 0) - away
         spot = spot + (0, .12 * float(item.high[1]) * (1 - tip), 0)
-        big = (item.high[2] - item.low[2]) / 2 / role.body.size > .09
+        big = item.wide / role.body.size > .09
         return self._two(role, root, p, spot, item, lift) if big else self._touch(role, root, p, spot, lift, ("pour", t0))
 
     def _inner(self, name):
@@ -527,7 +528,7 @@ class Deeds:
 
     def _holds_big(self, role, t):
         """두 손으로 든 물건의 이름."""
-        return next((n for n, i in self.items.items() if self._holder(n, t) == role.spec["id"] and (i.high[2] - i.low[2]) / 2 / role.body.size > .09), None)
+        return next((n for n, i in self.items.items() if self._holder(n, t) == role.spec["id"] and i.wide / role.body.size > .09), None)
 
     def _knocking(self, who, t):
         return any(do == "knock" and t0 <= t <= t1 for do, t0, t1, _ in self.roles[who].overlays)

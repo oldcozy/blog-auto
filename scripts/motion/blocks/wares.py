@@ -265,4 +265,47 @@ def bin(k, c, a, t):  # noqa: A001  물건 이름이 함수 이름이다
     k.ball(move(-.06, .41, -.05), (.07, .06, .07), shade(a, .9))
 
 
-THINGS = (towel, bucket, bin, mat, bathtub, washbasin, shower, sink, stove, cupboard, office_desk, office_chair, long_table, water_tank, outdoor_unit, clothesline, umbrella, meter, utility_pole, copier, board)
+
+def broom(k, c, a, t):
+    """빗자루: 솔이 아래, 자루가 위."""
+    k.limb((0, .2, 0), (0, 1.2, 0), .017, c, GRAIN)
+    k.rod(move(0, .245, 0), .05, .022, .03, shade(c, .8), r=.008, mat=GRAIN)
+    k.box(move(0, .12, 0), (.125, .115, .036), a, .022, CLOTH)
+    for y in (.17, .2):
+        k.box(move(0, y, 0), (.128, .006, .039), rgb("red"), .004, CLOTH)
+    for i in range(6):  # 솔의 결
+        k.box(move(-.1 + .04 * i, .085, 0), (.004, .075, .0385), shade(a, .72), .002, CLOTH)
+
+
+def stick(k, c, a, t):
+    """긴 막대."""
+    k.limb((0, .02, 0), (0, 1.2, 0), .02, c, GRAIN)
+    k.limb((0, .1, 0), (0, .16, 0), .022, shade(a, .7), GRAIN)
+
+
+def back_scratcher(k, c, a, t):
+    """효자손: 긴 자루 끝에 앞으로 굽은 손."""
+    k.limb((0, .014, 0), (0, .5, 0), .014, c, GRAIN)
+    k.limb((0, .05, 0), (0, .09, 0), .0165, a, GRAIN)
+    k.box(move(.004, .525, 0), (.013, .035, .042), c, .012, GRAIN)
+    for z in (-.032, -.011, .011, .032):
+        k.limb((.006, .55, z), (.04, .578, z), .0095, c, GRAIN)
+
+
+def ladle(k, c, a, t):
+    """국자: 자루가 아래, 앞을 보는 국자가 위."""
+    k.limb((0, .016, 0), (0, .15, 0), .016, a, GLAZE)
+    k.limb((0, .15, 0), (0, .42, 0), .01, c, METAL)
+    k.tub(chain(move(.012, .478, 0), turn("z", -math.pi / 2)), .045, .072, .034, c, wall=.008, r=.006, mat=METAL)
+
+
+def spatula(k, c, a, t):
+    """뒤집개: 자루가 아래, 넓적한 날이 위."""
+    k.limb((0, .016, 0), (0, .15, 0), .016, a, GLAZE)
+    k.limb((0, .15, 0), (0, .37, 0), .01, c, METAL)
+    k.box(move(.004, .45, 0), (.007, .09, .06), c, .006, METAL)
+    for z in (-.028, 0, .028):
+        k.box(move(.004, .455, z), (.0085, .055, .006), rgb("dark gray"), .003)
+
+
+THINGS = (broom, stick, back_scratcher, ladle, spatula, towel, bucket, bin, mat, bathtub, washbasin, shower, sink, stove, cupboard, office_desk, office_chair, long_table, water_tank, outdoor_unit, clothesline, umbrella, meter, utility_pole, copier, board)

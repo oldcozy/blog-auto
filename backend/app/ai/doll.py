@@ -36,7 +36,7 @@ RULES = """[지킬 것]
 - 등장인물표의 인물과 물건은 표의 id를 그대로 씁니다. 생김새와 방의 빛깔은 표에서 저절로 채워지므로 장면에는 적지 않아도 됩니다. 새 인물은 만들지 않습니다.
   표에 있는 build의 조각을 움직이려면 parts에 같은 차례·같은 수로 {"moves": ...}만 적습니다(움직이지 않는 조각은 {}).
 - 첫 1초 안에 눈에 띄는 움직임이 있습니다. 가만히 서서 말만 하는 장면은 만들지 않습니다. 큰 행동은 장면 길이에 맞게 2~4개.
-- **붓기·넣기·쌓기·문 두드리기는 pour·add·stack·knock 하나로 적습니다.** 물줄기(stream)·show·moves·reach로 흉내 내지 않습니다. 받는 그릇은 붓거나 넣기 **전**의 모습으로 적습니다(미리 채우지 않습니다).
+- **붓기·넣기·쌓기·문 두드리기는 pour·add·stack·knock 하나로 적습니다.** 물줄기(stream)·show·moves·reach로 흉내 내지 않습니다. 빗자루·효자손 같은 것으로 천장·벽·바닥을 치는 것은 strike 하나로 적습니다(천장을 build 판으로 짓지 않습니다). 받는 그릇은 붓거나 넣기 **전**의 모습으로 적습니다(미리 채우지 않습니다).
 - **세로 화면입니다.** camera에는 누구를 볼지(look)와 컷이 바뀌는 때(start)만 적고, size·from·height는 비워 둡니다: 엔진이 인물이 크게 차고 얼굴이 보이는 쪽을 고릅니다.
   표정만 크게(face)·물건만 크게(detail)처럼 꼭 정할 까닭이 있을 때만 적습니다. 다 나올 까닭이 없으면 한 장면의 인물을 줄입니다. 이웃한 장면에서 인물의 자리(왼쪽·오른쪽)는 지킵니다.
 - **곳은 이야기에 맞는 것을 고릅니다**(set의 kind). 옥상·복도·욕실·부엌·사무실·회의실·엘리베이터·골목이 따로 있으니 room이나 studio로 때우지 않습니다. studio는 물건이나 원리만 보일 때 씁니다.
@@ -62,10 +62,12 @@ class Item:
     seconds: float
     change: str = ""  # 대본이 정한 "A → B"
     history: list = field(default_factory=list)  # [{recipe: 거절된 설명, problems: 까닭}]
-    wish: str = ""  # 사용자가 적은 바람 한 줄, 또는 검수가 찾은 어긋남
+    wish: str = ""  # 사용자가 적은 바람 한 줄. 화면 속 장난보다 먼저다
     speaker: str = ""  # 대사를 말한 이(지어낸 이야기에만, 이슈 #180)
     gag: str = ""  # 글로 말하지 않는 화면 속 장난(지어낸 이야기에만)
     rebuild: dict | None = None  # 그린 그림을 보고 고치는 중(#186)이면 고치기 전 설명이 새로 지은 물건(id → 조각들): 등장인물표의 지은 물건(build)을 새로 지어도 된다
+    found: str = ""  # AI 검수가 찾은 어긋남. 화면 속 장난을 이기지 못한다(이슈 #204)
+    dropped: str = ""  # 앞서 사용자의 바람대로 뺀 장난(그러면 gag는 빈다)
 
 
 def _json(value) -> str:
@@ -87,6 +89,10 @@ def _story_rules(scenes: list[Item]) -> str:
 
 # ---------- 등장인물표 ----------
 
+SHEET_GAG = """
+화면 속 장난보다도 먼저입니다. 함께 보일 수 있으면 둘 다 살리고, 부딪쳐서 장난을 뺄 장면에만 scenes의 그 줄에 "gag_dropped": true를 적습니다."""
+
+
 def sheet_prompt(topic: str, title: str, scenes: list[Item], problems: str = "", people: list[dict] | None = None, asked: dict | None = None) -> str:
     """people은 이야기에 적힌 등장인물 [{name, look}](지어낸 이야기에만): 생김새를 여기에 맞추고, 대사의 말한 이와 이름으로 짝짓는다.
     asked는 전체 다시 짜기에 사용자가 적은 바람 {wish, cast(앞에 쓰던 생김새)}(#185)."""
@@ -102,7 +108,7 @@ def sheet_prompt(topic: str, title: str, scenes: list[Item], problems: str = "",
 {named}""" if named else ""}{_story_rules(scenes)}{f"""
 
 [사용자의 바람] **꼭 지킵니다**: {writer._data(asked['wish'], 400)}
-생김새(색·옷)에 대한 것은 cast·things에, 벌어지는 일에 대한 것은 scenes의 beat에 담습니다.{f"""
+생김새(색·옷)에 대한 것은 cast·things에, 벌어지는 일에 대한 것은 scenes의 beat에 담습니다.{SHEET_GAG if any(s.gag for s in scenes) else ''}{f"""
 앞에 쓰던 인물의 생김새: {_json(asked['cast'])}
 바람에서 바꾸라고 한 것만 바꾸고 다른 인물과 다른 생김새는 이어 씁니다.""" if asked.get('cast') else ""}""" if asked.get('wish') else ""}
 
@@ -192,7 +198,13 @@ def write_sheet(topic: str, title: str, scenes: list[Item], problems: str = "", 
         raw = writer.parse_json((ask or _ask)([sheet_prompt(topic, title, scenes, problems, people, asked)]))
     except writer.ShapeError as exc:
         return None, [f"답을 읽지 못했어요({exc})"]
-    return clean_sheet(_no_nul(raw), numbers)
+    sheet, problems = clean_sheet(_no_nul(raw), numbers)
+    if sheet and (asked or {}).get("wish"):  # 전체를 다시 짜는 바람도 장난보다 먼저다
+        said = {row.get("n") for row in _rows(raw.get("scenes"), 60) if row.get("gag_dropped") is True}
+        for item in scenes:
+            if item.gag and item.n in said:
+                sheet["scenes"][str(item.n)]["dropped"] = item.gag
+    return sheet, problems
 
 
 # ---------- 장면 ----------
@@ -214,6 +226,12 @@ class Said:
     who: str  # 말한 이의 id. 등장인물표에서 찾지 못했으면 빈 글자
     text: str
     name: str  # 대본에 적힌 이름
+
+
+def said_of(sheet: dict, item: Item) -> Said | None:
+    """dress에 줄 이 장면의 대사. 말한 이가 없거나, 표의 물건(라디오 방송)이 말해 움직일 입이 없으면 None."""
+    who = speaker_id(sheet, item)
+    return Said(who, item.text, item.speaker) if item.speaker and (not who or who in sheet["cast"]) else None
 
 
 def dress(scene, sheet: dict, n: int, is_open: bool = False, rebuild: dict | None = None, said: Said | None = None) -> Written:
@@ -365,6 +383,18 @@ def _ends_with(full: str, short: str) -> bool:
     return len(short) > 1 and any("".join(words[i:]) == short for i in range(1, len(words)))
 
 
+GAG_GONE = "바람대로 화면 속 장난을 뺐어요: "  # 이 알림이 곧 기록이다: 뒤에 다시 짤 때 뺀 장난을 되살리지 않는다(shortform/doll._gone)
+WISH_FIRST = ". 화면 속 장난보다도 먼저입니다: 함께 보일 수 있으면 둘 다 살리고, 부딪칠 때만 장난을 빼고 gag_dropped를 true로 적습니다"
+GAG_FIRST = ". 그러나 화면 속 장난은 빼지 않습니다: 부딪치면 장난이 보이게 둔 채로 고칩니다"
+
+
+def _gag_note(item: Item, answer: dict) -> list[str]:
+    """바람 때문에 장난을 뺀 장면의 알림. 사람이 적은 바람만 장난을 뺄 수 있고, 뺀 장난은 다음 바람이 되살릴 때까지 빠져 있다."""
+    said, gag = answer.get("gag_dropped") if item.wish else None, item.gag or item.dropped
+    gone = said if isinstance(said, bool) else bool(item.dropped)
+    return [f"{GAG_GONE}{gag}"] if gag and gone else []
+
+
 def _coming(sheet: dict, n: int) -> str:
     """바로 앞 장면을 다른 답이 쓰는 중일 때(곳이 바뀌는 자리에서만 겹쳐 쓴다, #193) 그 자리에 보일 것: 등장인물표가 정한 그 장면의 일과 끝."""
     plan = sheet["scenes"].get(str(n)) or {}
@@ -384,8 +414,12 @@ def scenes_prompt(sheet: dict, script: list[Item], items: list[Item], before: tu
             lines.append(f"말한 이: {writer._data(item.speaker, 40)}{f' (id: {who})' if who else ' (등장인물표에 같은 이름이 없음. 누구인지 골라 그 인물의 talk를 대사 동안 적습니다. 화면 밖의 목소리면 적지 않습니다)'}")
         if item.gag:
             lines.append(f"화면 속 장난(화면에 꼭 보이게): {writer._data(item.gag, 160)}")
+        if item.dropped:
+            lines.append(f"앞서 사용자의 바람대로 뺀 장난(넣지 않습니다{'. 이번 바람이 다시 넣으라고 하면 넣습니다' if item.wish else ''}): {writer._data(item.dropped, 160)}")
         if item.wish:
-            lines.append(f"**이번에 꼭 바꿀 것**: {writer._data(item.wish, 400)} (이것이 '벌어지는 일'보다 먼저입니다)")
+            lines.append(f"**이번에 꼭 바꿀 것(사용자의 바람)**: {writer._data(item.wish, 400)} (이것이 '벌어지는 일'보다 먼저입니다{WISH_FIRST if item.gag else ''})")
+        if item.found:
+            lines.append(f"**이번에 고칠 것(AI 검수가 찾은 것)**: {writer._data(item.found, 400)} (이것이 '벌어지는 일'보다 먼저입니다{GAG_FIRST if item.gag else ''})")
         for old in item.history[-2:]:
             if old.get("recipe"):
                 lines.append(f"앞에 쓴 설명: {_json(old['recipe'])[:SCENE_CHARS_MAX]}")
@@ -394,6 +428,7 @@ def scenes_prompt(sheet: dict, script: list[Item], items: list[Item], before: tu
     near = [f"[바로 앞 장면 {before[0]}의 설명(이것이 끝난 모습에서 시작합니다)]\n{_shown(before[1])}" if before else _coming(sheet, items[0].n - 1) if coming else "",
             f"[바로 뒤 장면 {after[0]}의 설명(이것의 처음과 이어지게 끝냅니다)]\n{_shown(after[1])}" if after else ""]
     near = "\n\n".join(part for part in near if part)
+    asks_gag = any(item.wish and (item.gag or item.dropped) for item in items)
     return f"""블록 장난감 인형극으로 만드는 짧은 해설 영상의 장면 설명을 쓰세요.
 
 [형식]
@@ -412,8 +447,8 @@ def scenes_prompt(sheet: dict, script: list[Item], items: list[Item], before: tu
 [쓸 장면]
 {chr(10).join(asked)}
 
-[답 형식] JSON 하나만. 쓸 장면을 모두, 차례대로:
-{{"scenes": [{{"n": {items[0].n}, "scene": {{"version": {blocks.VERSION}, "set": {{"time": "day"}}, "things": [...], "cast": [...], "acts": [...], "camera": [...], "note": "..."}}}}]}}"""
+[답 형식] JSON 하나만. 쓸 장면을 모두, 차례대로{'(gag_dropped: 화면 속 장난이 이 장면에 없으면 true, 있으면 false)' if asks_gag else ''}:
+{{"scenes": [{{"n": {items[0].n}, {'"gag_dropped": false, ' if asks_gag else ''}"scene": {{"version": {blocks.VERSION}, "set": {{"time": "day"}}, "things": [...], "cast": [...], "acts": [...], "camera": [...], "note": "..."}}}}]}}"""
 
 
 def write_scenes(sheet: dict, script: list[Item], items: list[Item], before: tuple[int, dict] | None = None,
@@ -423,14 +458,14 @@ def write_scenes(sheet: dict, script: list[Item], items: list[Item], before: tup
         return {item.n: dress(_fake_scene(), sheet, item.n) for item in items}
     try:
         raw = _no_nul(writer.parse_json((ask or _ask)([scenes_prompt(sheet, script, items, before, after, coming)])))
-        answers = {row.get("n"): row.get("scene") for row in raw.get("scenes") or [] if isinstance(row, dict) and isinstance(row.get("n"), int)}
+        answers = {row.get("n"): row for row in raw.get("scenes") or [] if isinstance(row, dict) and isinstance(row.get("n"), int)}
     except (writer.ShapeError, TypeError) as exc:
         return {item.n: Written(None, None, [f"답을 읽지 못했어요({exc})"]) for item in items}
     out: dict[int, Written] = {}
     for item in items:
-        who = speaker_id(sheet, item)
-        said = Said(who, item.text, item.speaker) if item.speaker and (not who or who in sheet["cast"]) else None  # 표의 물건(라디오 방송)이 말하면 움직일 입이 없다
-        made = dress(answers[item.n], sheet, item.n, is_open, item.rebuild, said) if item.n in answers else Written(None, None, ["답에 이 장면이 없어요"])
+        answer = answers.get(item.n)
+        made = dress(answer.get("scene"), sheet, item.n, is_open, item.rebuild, said_of(sheet, item)) if answer else Written(None, None, ["답에 이 장면이 없어요"])
+        made.notes = _gag_note(item, answer or {}) + made.notes
         if made.new_cast:  # 같은 답 안의 다음 장면도 같은 생김새로
             sheet = {**sheet, "cast": {**sheet["cast"], **made.new_cast}}
         out[item.n] = made
