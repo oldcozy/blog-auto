@@ -16,9 +16,9 @@ import math
 import re
 
 VERSION = 1
-BLOCKS = "1"  # 블록 엔진 번호. 프로그램이 앱에 알리고, 그림이 눈에 띄게 달라지면 올린다(해시에 들어간다)
+BLOCKS = "2"  # 블록 엔진 번호. 프로그램이 앱에 알리고, 그림이 눈에 띄게 달라지면 올린다(해시에 들어간다)
 SECONDS = (0.3, 20.0)
-MAX_THINGS, MAX_CAST, MAX_ACTS, MAX_SHOTS, MAX_PARTS = 24, 5, 40, 4, 60
+MAX_THINGS, MAX_CAST, MAX_ACTS, MAX_SHOTS, MAX_PARTS, MAX_MOVES = 24, 5, 40, 4, 60, 8
 
 COLORS = ("white", "cream", "beige", "sand", "brown", "dark brown", "black", "gray", "light gray", "dark gray", "silver", "gold", "red", "orange", "yellow",
           "green", "dark green", "mint", "teal", "sky", "blue", "navy", "purple", "lavender", "pink", "coral")
@@ -30,7 +30,7 @@ SPOTS = ("center", "left", "right", "front", "back", "front left", "front right"
 SIDES = ("front", "back", "left", "right")
 FILLS = ("none", "kibble", "water", "milk", "rice", "soup", "coffee")
 
-# 물건: 설명, 기본 빛깔(color·accent), 특징. on=위에 놓을 수 있음, seat=앉을 수 있음, in=안에 담음, small=물거나 들 수 있음, wall=벽에 붙음
+# 물건: 설명, 기본 빛깔(color·accent), 특징. on=위에 놓을 수 있음, seat=앉을 수 있음, in=안에 담음, small=물거나 들 수 있음, wall=벽에 붙음, flow=스스로 흐르고 일렁임
 THINGS = {
     "sofa": ("소파", "teal", "cream", "on seat"), "chair": ("의자", "brown", "cream", "on seat"), "bench": ("긴 의자", "brown", "dark gray", "on seat"),
     "bed": ("침대", "sky", "white", "on seat"), "table": ("탁자", "brown", "brown", "on"), "low_table": ("낮은 탁자", "sand", "brown", "on"),
@@ -48,11 +48,17 @@ THINGS = {
     "tree": ("나무", "green", "brown", ""), "pine": ("뾰족한 나무", "dark green", "brown", ""), "bush": ("덤불", "green", "green", ""), "flower": ("꽃", "pink", "yellow", ""),
     "rock": ("돌", "gray", "gray", "on"), "fence": ("울타리", "white", "white", ""), "house": ("집", "cream", "coral", ""), "dog_house": ("개집", "coral", "cream", ""),
     "car": ("차", "blue", "light gray", ""), "street_lamp": ("가로등", "dark gray", "yellow", ""), "sign": ("세운 간판(글자 없음)", "yellow", "brown", ""),
-    "mailbox": ("우체통", "red", "dark gray", ""), "build": ("목록에 없는 것을 parts로 직접 지음", "sand", "sand", "on small")}
+    "mailbox": ("우체통", "red", "dark gray", ""),
+    "boat": ("배. 위에 서거나 앉아 함께 움직인다", "brown", "cream", "on"),
+    "stream": ("물줄기. at에서 to까지 자라며 흐름", "sky", "white", "flow"), "smoke": ("연기·김. 피어오름", "light gray", "white", "flow"), "fire": ("불. 일렁임", "orange", "yellow", "flow"),
+    "build": ("목록에 없는 것을 parts로 직접 지음", "sand", "sand", "on small")}
 ALIASES = {"food_bowl": "bowl", "pet_bowl": "bowl", "dish": "plate", "mug": "cup", "couch": "sofa", "carpet": "rug", "pillow": "cushion", "desk": "table", "food": "kibble",
-           "coffee_table": "low_table", "stone": "rock", "vase": "plant", "jar": "bottle", "streetlight": "street_lamp"}
+           "coffee_table": "low_table", "stone": "rock", "vase": "plant", "jar": "bottle", "streetlight": "street_lamp", "ship": "boat", "raft": "boat", "water": "stream", "steam": "smoke", "flame": "fire"}
 SHAPES = {"box": "둥근 상자", "ball": "공·타원", "rod": "기둥(top으로 위쪽 굵기 비율, 0이면 고깔)", "tub": "위가 열린 그릇(top으로 위쪽 굵기 비율)"}
 FINISHES = ("matte", "wood", "metal", "fur", "glow")
+HOLDS = ("bottom", "top", "left", "right", "front", "back", "center")
+PACES = {"soft": "천천히 떠나 천천히 멈춤", "even": "같은 빠르기", "fall": "점점 빨라져 떨어지고 살짝 튐"}
+SWAYS = {"float": "물에 뜬 듯 오르내리며 기우뚱. set.flood가 있으면 차오르는 물을 타고 함께 오른다", "wobble": "젤리·면처럼 출렁출렁", "shake": "덜덜 떨림"}
 
 BEASTS, PEOPLE = ("dog", "cat"), ("adult", "child")
 CAST = {"dog": "강아지", "cat": "고양이", "adult": "어른", "child": "아이"}
@@ -212,7 +218,8 @@ class _Check:
             if len(keys) == 1:
                 key = keys[0]
                 name = self.ref(f"{where}.{key}", value[key], me, {"by": None, "on": "on|flat", "in": "in"}[key] if key != "on" else None)
-                if name and key == "on" and not {"on", "flat"} & set(self.ids[name].split()):
+                flow = me and "flow" in self.ids.get(me, "").split()  # 물줄기·연기·불은 무엇의 위에서나(사람 머리에서도) 난다
+                if name and key == "on" and not flow and not {"on", "flat"} & set(self.ids[name].split()):
                     self.bad(f"{where}.on", f"'{name}' 위에는 올릴 수 없어요")
                     name = None
                 if name and key == "in" and "in" not in self.ids[name].split():
@@ -255,13 +262,98 @@ class _Check:
         if not isinstance(value, dict):
             self.bad("set", '{"kind":"room", ...} 꼴이어야 해요')
             value = {}
-        self.extra("set", value, ("kind", "time", "tone", "wall", "floor", "decor"))
+        self.extra("set", value, ("kind", "time", "tone", "wall", "floor", "decor", "flood"))
+        flood = self.flood(value["flood"]) if value.get("flood") is not None else None
         decor = value.get("decor", True)
         if not isinstance(decor, bool):
             self.bad("set.decor", "true나 false여야 해요")
         return {"kind": self.pick("set.kind", value.get("kind"), SETS, "room", {"none": "studio", "living_room": "room", "house": "room", "garden": "yard", "road": "street", "store": "shop"}),
                 "time": self.pick("set.time", value.get("time"), TIMES, "day", {"sunset": "evening", "morning": "day"}), "tone": self.pick("set.tone", value.get("tone"), TONES, "warm"),
-                "wall": self.color("set.wall", value.get("wall"), ""), "floor": self.color("set.floor", value.get("floor"), ""), "decor": decor is not False}
+                "wall": self.color("set.wall", value.get("wall"), ""), "floor": self.color("set.floor", value.get("floor"), ""), "decor": decor is not False,
+                **({"flood": flood} if flood else {})}
+
+    def three(self, where, value, lo, hi, text):
+        """숫자 셋. 아니면 고칠 점을 남기고 None."""
+        if not (isinstance(value, (list, tuple)) and len(value) == 3 and all(_num(n) for n in value)):
+            self.bad(where, text + " 세 숫자여야 해요")
+            return None
+        return [self.number(where, n, lo, hi, 0) for n in value]
+
+    def span(self, where, value):
+        """[언제부터, 언제까지]."""
+        if not (isinstance(value, (list, tuple)) and len(value) == 2 and all(_num(n) for n in value)):
+            self.bad(where, "[언제부터, 언제까지] 두 숫자여야 해요(0~1)")
+            return None
+        out = [self.number(where, n, 0, 1, 0) for n in value]
+        if out[1] <= out[0]:
+            self.bad(where, f"끝({out[1]})이 처음({out[0]})보다 뒤여야 해요")
+        return out
+
+    def change(self, where, row, name=None):
+        """시간에 따라 바뀌는 것: moves·sway·show. 적은 것만 돌려준다(옛 설명의 꼴과 해시가 그대로이게). name이 있으면 물건, 없으면 build의 조각."""
+        out = {}
+        if row.get("moves") is not None:
+            moves = [self.step(at, one, name) for at, one in self.rows(f"{where}.moves", row["moves"], MAX_MOVES)]
+            moves = sorted((m for m in moves if m), key=lambda m: m["start"])
+            if moves:
+                out["moves"] = moves
+        sway = row.get("sway")
+        if sway is not None and sway is not False:
+            sway = {"how": sway} if isinstance(sway, str) else sway
+            if not isinstance(sway, dict):
+                self.bad(f"{where}.sway", f'{"|".join(SWAYS)} 가운데 하나이거나 {{"how":"float","size":0.5}} 꼴이어야 해요')
+            else:
+                self.extra(f"{where}.sway", sway, ("how", "size"))
+                out["sway"] = {"how": self.pick(f"{where}.sway.how", sway.get("how"), SWAYS, None, {"wave": "wobble", "bob": "float", "tremble": "shake"}), "size": self.number(f"{where}.sway.size", sway.get("size"), 0, 1, .5)}
+        if row.get("show") is not None:
+            span = self.span(f"{where}.show", row["show"])
+            if span:
+                out["show"] = span
+        return out
+
+    def step(self, where, row, name):
+        """moves의 한 줄: start~end 동안 처음 모습에서 얼마나 옮기고·커지고·도는가."""
+        self.extra(where, row, ("start", "end", "to", "shift", "grow", "turn", "hold", "pace"))
+        out = {"start": self.number(f"{where}.start", row.get("start"), 0, 1, 0.0), "end": self.number(f"{where}.end", row.get("end"), 0, 1, 1.0)}
+        if out["end"] <= out["start"]:
+            self.bad(where, f"end({out['end']})가 start({out['start']})보다 뒤여야 해요")
+        if row.get("to") is not None and row.get("shift") is not None:
+            self.bad(where, "to와 shift는 하나만 적어 주세요(to는 가서 놓일 자리, shift는 처음 자리에서 옮길 만큼)")
+        elif row.get("to") is not None and name is None:
+            self.bad(where, "build의 조각에는 to를 쓸 수 없어요. shift로 [오른쪽, 위, 앞] m를 적어 주세요")
+        elif row.get("to") is not None:
+            out["to"] = self.place(f"{where}.to", row["to"], name)
+        elif row.get("shift") is not None:
+            out["shift"] = self.three(f"{where}.shift", row["shift"], -12, 12, "[오른쪽, 위, 앞] m(처음 자리에서)")
+        if row.get("grow") is not None:
+            grow = [row["grow"]] * 3 if _num(row["grow"]) else row["grow"]
+            out["grow"] = self.three(f"{where}.grow", grow, 0, 20, "처음 크기의 몇 배인지 숫자 하나이거나 [너비, 높이, 깊이]")
+            out["hold"] = self.pick(f"{where}.hold", row.get("hold"), HOLDS, "bottom")
+        if row.get("turn") is not None:
+            turn = [0, row["turn"], 0] if _num(row["turn"]) else row["turn"]
+            out["turn"] = self.three(f"{where}.turn", turn, -1080, 1080, "[x, y, z] 도")
+        if not {"to", "shift", "grow", "turn"} & set(out):
+            self.bad(where, "to·shift(옮김)·grow(커짐)·turn(돎) 가운데 하나는 있어야 해요")
+            return None
+        out["pace"] = self.pick(f"{where}.pace", row.get("pace"), PACES, "soft", {"linear": "even", "drop": "fall", "smooth": "soft"})
+        return out
+
+    def flood(self, value):
+        """세트를 채우는 물: 높이까지 차오르거나 빠진다."""
+        if _num(value):
+            value = {"height": value}
+        if not isinstance(value, dict):
+            self.bad("set.flood", '{"height":0.8, "start":0.1, "end":0.9, "color":"sky"} 꼴이어야 해요')
+            return None
+        self.extra("set.flood", value, ("height", "from", "start", "end", "color", "waves"))
+        if value.get("height") is None:
+            self.bad("set.flood", "height(물 높이 m)가 있어야 해요. 발목 0.1, 어른 무릎 0.35, 허리 0.65, 가슴 0.9")
+        out = {"height": self.number("set.flood.height", value.get("height"), 0, 2.5, .5), "from": self.number("set.flood.from", value.get("from"), 0, 2.5, 0.0),
+               "start": self.number("set.flood.start", value.get("start"), 0, 1, 0.0), "end": self.number("set.flood.end", value.get("end"), 0, 1, 1.0),
+               "color": self.color("set.flood.color", value.get("color"), "sky"), "waves": self.number("set.flood.waves", value.get("waves"), 0, 1, .4)}
+        if out["end"] <= out["start"]:
+            self.bad("set.flood", f"end({out['end']})가 start({out['start']})보다 뒤여야 해요")
+        return out
 
     def thing(self, where, row, name):
         kind = self.kinds[name]
@@ -279,6 +371,21 @@ class _Check:
         if kind == "build":
             known += ("parts",)
             out["parts"] = self.parts(f"{where}.parts", row.get("parts"))
+        if row.get("lift") is not None:
+            out["lift"] = self.number(f"{where}.lift", row["lift"], 0, 6, 0.0)
+        flow = "flow" in has.split()
+        if kind == "stream":
+            known += ("to", "arc")
+            if row.get("to") is not None:
+                out["to"] = self.place(f"{where}.to", row["to"], name)
+            if row.get("arc") is not None:
+                out["arc"] = self.number(f"{where}.arc", row["arc"], 0, 3, .3)
+        known += ("lift", "moves", "sway", "show")
+        if flow and row.get("sway") is not None:
+            self.note(where, f"{kind}은(는) 스스로 일렁여서 sway를 쓰지 않아요")
+        out.update(self.change(where, {**row, "sway": None} if flow else row, name))
+        if "wall" in has.split() and any("to" in m for m in out.get("moves", [])):
+            self.bad(f"{where}.moves", "벽에 붙은 것은 to로 옮길 수 없어요. shift를 써 주세요")
         self.extra(where, row, known)
         return out
 
@@ -288,7 +395,7 @@ class _Check:
         if not rows:
             self.bad(where, 'build에는 조각이 하나는 있어야 해요. 예: [{"shape":"box","size":[0.4,0.1,0.3],"at":[0,0.05,0],"color":"red"}]')
         for at, row in rows:
-            self.extra(at, row, ("shape", "size", "at", "color", "round", "turn", "top", "finish"))
+            self.extra(at, row, ("shape", "size", "at", "color", "round", "turn", "top", "finish", "moves", "sway", "show"))
             three = {}
             for key, lo, hi, default in (("size", .005, 6, None), ("at", -6, 6, [0, 0, 0]), ("turn", -180, 180, [0, 0, 0])):
                 v = row.get(key, default)
@@ -298,7 +405,7 @@ class _Check:
                 three[key] = [self.number(f"{at}.{key}", n, lo, hi, 0) for n in v]
             out.append({"shape": self.pick(f"{at}.shape", row.get("shape"), SHAPES, "box"), **three, "color": self.color(f"{at}.color", row.get("color"), "sand"),
                         "round": self.number(f"{at}.round", row.get("round"), 0, 1, .3), "top": self.number(f"{at}.top", row.get("top"), 0, 3, 1.0),
-                        "finish": self.pick(f"{at}.finish", row.get("finish"), FINISHES, "matte")})
+                        "finish": self.pick(f"{at}.finish", row.get("finish"), FINISHES, "matte"), **self.change(at, row)})
         return out
 
     def actor(self, where, row, name):
@@ -508,16 +615,26 @@ def describe():
     for name, (text, _, _, has) in THINGS.items():
         for word in has.split() or ["그 밖"]:
             groups.setdefault(word, []).append(f"{name}({text})")
-    titles = {"seat": "앉을 수 있는 것", "on": "위에 놓을 수 있는 것", "in": "안에 담는 것(fill: " + "|".join(FILLS) + ")", "small": "물거나 들 수 있는 것", "flat": "바닥에 까는 것", "wall": "벽에 붙는 것", "그 밖": "그 밖"}
+    titles = {"seat": "앉을 수 있는 것", "on": "위에 놓을 수 있는 것", "in": "안에 담는 것(fill: " + "|".join(FILLS) + ")", "small": "물거나 들 수 있는 것", "flat": "바닥에 까는 것", "wall": "벽에 붙는 것", "flow": "흐르는 것", "그 밖": "그 밖"}
     rows = [
         "장면을 블록 장난감 인형극처럼 적는 JSON이다. 숫자 좌표가 아니라 이름으로 '누가 언제 어디로 가서 무엇을 한다'를 적으면 엔진이 거리·걸음·관절·카메라를 셈해 3D로 그린다.",
         '{"version":1, "set":{...}, "things":[...], "cast":[...], "acts":[...], "camera":[...], "note":"무엇을 보이려는 장면인지 한 줄"}',
-        f"set: kind={pairs(SETS)}; time={pairs(TIMES)}; tone={pairs(TONES)}; wall·floor=빛깔(없어도 됨); decor=false면 딸린 장식을 뺀다. 창·화분 같은 장식은 세트에 이미 있으니 things에는 이야기에 필요한 것만 적는다.",
+        f"set: kind={pairs(SETS)}; time={pairs(TIMES)}; tone={pairs(TONES)}; wall·floor=빛깔(없어도 됨); decor=false면 딸린 장식을 뺀다; flood={{\"height\":물 높이 m(발목 0.1, 어른 무릎 0.35, 허리 0.65, 가슴 0.9), \"from\":처음 높이(기본 0), \"start\"·\"end\":0~1, \"color\", \"waves\":0~1}}(방·마당이 물이나 국물에 잠김. 앞 장면에서 이미 찼으면 from을 height와 같게. 방을 채우는 물은 build가 아니라 이것으로). 창·화분 같은 장식은 세트에 이미 있으니 things에는 이야기에 필요한 것만 적는다.",
         f"빛깔: 이름({', '.join(COLORS)}) 또는 \"#rrggbb\".",
         f"자리(at·to): \"{'" · "'.join(SPOTS)}\"(화면에서 본 칸. back은 멀리) · {{\"by\":이름,\"side\":\"left\"}}(그 곁. side는 화면 쪽이고 없으면 그것의 앞) · "
         "{\"on\":이름} · {\"in\":이름} · [x,z](m, x는 오른쪽·z는 화면 앞. 꼭 필요할 때만. 방은 가로·세로 약 -2~2). 이름만 적으면 그 곁이다.",
         "things: {\"id\":영어 이름, \"kind\", \"at\", \"face\"(보는 쪽: front|back|left|right 또는 이름), \"size\"(0.3~3배), \"color\", \"accent\"(둘째 빛깔)}. 최대 " + f"{MAX_THINGS}개",
         *(f"  - {titles[word]}: {', '.join(names)}" for word, names in groups.items()),
+        "  - 물건에는 더 적을 수 있다: \"lift\"(바닥이나 놓인 곳에서 띄울 높이 m), \"moves\"·\"sway\"·\"show\"(시간에 따라 바뀜. build의 조각에도 하나하나 쓴다. 인물에는 못 쓴다).",
+        f"    - moves: [{{\"start\":0~1, \"end\":0~1, \"to\":가서 놓일 자리 | \"shift\":[오른쪽,위,앞] m(처음 자리에서), \"grow\":몇 배(숫자 하나나 [너비,높이,깊이], 처음 크기 기준), \"hold\":커질 때 붙박인 쪽({'|'.join(HOLDS)}. 기본 bottom), "
+        f"\"turn\":[x,y,z] 도, \"pace\":{pairs(PACES)}}}]. 적은 것만 바뀌고 다음 줄까지 그대로 있는다. 조각에는 to 대신 shift. 최대 {MAX_MOVES}줄. 스스로 움직이는 것에만 쓴다(인물이 옮기는 것은 grab·drop).",
+        f"    - sway: {pairs(SWAYS)}. 세기는 {{\"how\":\"float\",\"size\":0~1}}.",
+        "    - show: [언제부터,언제까지]. 그 밖의 때는 없다. 나타날 때 톡 커지고 사라질 때 톡 줄어든다.",
+        "    - 움직이는 물건 위의 인물과 물건은 함께 움직인다(탈것). 배에 태우기: {\"id\":\"boat\",\"kind\":\"boat\",\"at\":\"left\",\"sway\":\"float\",\"moves\":[{\"start\":0,\"end\":0.9,\"to\":\"right\"}]}, 인물은 \"at\":{\"on\":\"boat\"}. 타고 있는 동안에는 walk를 쓰지 않는다(쓰면 내린다).",
+        "  - 흐르는 것 stream·smoke·fire는 흐름·일렁임이 저절로 나온다. at에 {\"on\":이름}을 쓰면 물건이나 사람 머리(stream은 입) 위에서 난다. size로 굵기·크기, show로 언제 나올지.",
+        "    - 물줄기: {\"id\":\"water\",\"kind\":\"stream\",\"at\":\"left\",\"lift\":1.2,\"to\":{\"in\":\"pot\"},\"arc\":0.2,\"show\":[0.2,0.8]}. at에서 나와 to까지 자라며 떨어진다. to가 없으면 바로 아래 바닥. arc는 위로 솟는 높이 m.",
+        "    - 냄비의 김: {\"id\":\"steam\",\"kind\":\"smoke\",\"at\":{\"in\":\"pot\"},\"color\":\"white\",\"size\":0.6} · 불: {\"id\":\"flame\",\"kind\":\"fire\",\"at\":\"right\",\"moves\":[{\"start\":0.2,\"end\":0.7,\"grow\":2.5}]}",
+        "    - 떨어지는 것: {\"id\":\"apple\",\"kind\":\"apple\",\"at\":\"center\",\"lift\":2,\"moves\":[{\"start\":0.2,\"end\":0.35,\"to\":\"center\",\"pace\":\"fall\"}]} · 부풀어 오르는 면 더미: build에 \"sway\":\"wobble\"과 \"moves\":[{\"start\":0,\"end\":0.8,\"grow\":[2,4,2]}]",
         "  - build의 parts: [{\"shape\":" + "|".join(SHAPES) + ", \"size\":[너비,높이,깊이] m, \"at\":[오른쪽,가운데 높이,앞] m, \"color\", \"round\":0~1(모서리 둥글기), \"turn\":[x,y,z] 도, "
         "\"top\":위쪽 굵기 비율(rod·tub), \"finish\":" + "|".join(FINISHES) + f"}}]. 바닥은 높이 0. 어른 키가 1.4m, 강아지 키가 0.7m다. 최대 {MAX_PARTS}조각",
         f"cast: {{\"id\", \"kind\":{pairs(CAST)}, \"at\", \"face\", \"pose\":{pairs(POSES)}, \"size\"(0.5~1.6배)}}. 최대 {MAX_CAST}명",
