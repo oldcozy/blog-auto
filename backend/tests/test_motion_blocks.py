@@ -15,8 +15,8 @@ import pytest
 SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import motion_agent  # noqa: E402
-from motion import runner  # noqa: E402
-from motion.blocks import props, scene, shots, solid, tree  # noqa: E402
+from motion import engine, runner  # noqa: E402
+from motion.blocks import draw, glsl, paint, props, scene, sets, shots, solid, tree  # noqa: E402
 from motion.blocks.play import Show  # noqa: E402
 
 SAMPLES = {p.stem: json.loads(p.read_text(encoding="utf-8")) for p in sorted((SCRIPTS / "motion" / "samples" / "blocks").glob("*.json"))}
@@ -194,6 +194,172 @@ def test_people_hand_things_over_and_sit():
     assert show.roles["man"].pose == "chair"
 
 
+# ---- 멈추거나 죽지 않는다
+@pytest.mark.parametrize("kind", scene.SETS)
+@pytest.mark.parametrize("colors", [{"wall": "blue"}, {"floor": "green"}, {"wall": "#ddeeff", "floor": "#223344"}])
+def test_every_set_takes_wall_and_floor_colors(kind, colors):
+    show = Show(scene.normalize(small(set={"kind": kind, **colors})), 2)
+    assert np.isfinite(show.kit(1).array()).all()
+
+
+@pytest.mark.parametrize("who, do", [("dog", "look"), ("man", "look"), ("man", "reach")])
+def test_things_in_a_bowl_someone_holds_can_be_looked_at(who, do):
+    """든 그릇 속의 물건을 바라보거나 손을 뻗어도 서로의 자세를 끝없이 묻지 않는다."""
+    spec = small(things=[{"id": "bowl", "kind": "bowl", "at": [.1, 0]}, {"id": "snack", "kind": "bone", "at": {"in": "bowl"}}],
+                 cast=[{"id": "man", "kind": "adult", "at": [.1, -.45]}, {"id": "dog", "kind": "dog", "at": [1.0, 0], "face": "man"}],
+                 acts=[{"who": "man", "do": "grab", "what": "bowl", "start": 0, "end": .4}, {"who": who, "do": do, "to": "snack", "start": .5, "end": 1}], camera=[{"look": ["man", "dog"]}])
+    show = Show(scene.normalize(spec), 4)
+    assert show._carrier("snack", 3.5) == ("man", "bowl")
+    assert np.isfinite(show.kit(3.5).array()).all()
+
+
+@pytest.mark.parametrize("changes, words", [
+    ({"acts": [{"who": "dog", "do": "eat", "what": "mom", "start": 0}]}, ("acts[0]", "mom")),
+    ({"acts": [{"who": "mom", "do": "grab", "what": "dog", "start": 0}]}, ("acts[0]", "dog")),
+    ({"acts": [{"who": "mom", "do": "pet", "to": [0, 0], "start": 0}]}, ("acts[0]", "to")),
+    ({"things": [{"id": "ball", "kind": "ball", "at": [10 ** 400, 0]}]}, ("things[0]",)),
+    ({"things": [{"id": "ball", "kind": "ball", "at": "right", "size": 10 ** 400}]}, ("things[0]", "size")),
+    ({"acts": [{"who": "dog", "do": "wag", "start": 10 ** 400}]}, ("acts[0]", "start")),
+])
+def test_what_used_to_pass_and_then_crash_is_told_first(changes, words):
+    spec = small(cast=[{"id": "dog", "kind": "dog", "at": "left"}, {"id": "mom", "kind": "adult", "at": [-.5, 0]}], **{"acts": [{"who": "dog", "do": "wag", "start": 0}], **changes})
+    clean, problems, warnings = scene.check(spec)
+    said = problems or warnings
+    assert any(all(w in p for w in words) for p in said), said
+    if clean:
+        Show(scene.normalize(spec), 3)
+
+
+@pytest.mark.parametrize("where", ["_solo", "pose"])
+def test_surprises_become_something_to_fix(monkeypatch, where, tmp_path):
+    """생각 못 한 고장도 한국어 고칠 점(recipe)이 된다. 메모리가 모자란 것은 그대로 둔다."""
+    def broken(*_, **__):
+        raise ZeroDivisionError("x")
+    monkeypatch.setattr(Show, where, broken)
+    with pytest.raises(scene.SceneError) as caught:
+        Show(scene.normalize(small()), 3)
+    assert "풀지 못했어요" in str(caught.value)
+    with pytest.raises(engine.RenderError) as caught:
+        draw.prepare(small(), 3)
+    assert caught.value.code == "recipe"
+
+    def full(*_, **__):
+        raise MemoryError
+    monkeypatch.setattr(Show, where, full)
+    with pytest.raises(MemoryError):
+        draw.prepare(small(), 3)
+
+
+# ---- 걷기·눈길·앉기
+def spins(show):
+    """걸음마다 (돈 각도, 간 거리, 꼭 돌아야 하는 각도)."""
+    for role in show.roles.values():
+        for trip in role.trips:
+            x, z, yaw = trip.track[:, 0], trip.track[:, 1], np.degrees(trip.track[:, 2])
+            yield np.abs(np.diff(yaw)).sum(), np.hypot(x[-1] - x[0], z[-1] - z[0]), abs((yaw[-1] - yaw[0] + 180) % 360 - 180), np.abs(np.diff(yaw)).max() / (trip.t1 - trip.t0) * (len(yaw) - 1)
+
+
+@pytest.mark.parametrize("to", [[.07, 0], [-.07, 0], [0, .07], [0, -.07], [.2, -.2]])
+@pytest.mark.parametrize("kind", ["dog", "adult"])
+def test_a_small_step_does_not_turn_around(kind, to):
+    """7cm를 가려고 한 바퀴 돌지 않는다: 옆걸음·뒷걸음."""
+    spec = small(things=[], cast=[{"id": "dog", "kind": kind, "at": [0, 0], "face": "front"}], acts=[{"who": "dog", "do": "walk", "to": to, "start": 0, "end": 1}])
+    show = Show(scene.normalize(spec), 3)
+    (turned, gone, needed, _), = spins(show)
+    assert gone == pytest.approx(np.hypot(*to), abs=.03) and turned < needed + 5
+
+
+def test_random_walks_turn_no_more_than_they_must():
+    """무작위 장면: 짧게 옮길 때는 방향이 바뀌는 만큼만, 멀리 가도 한 바퀴를 넘게 돌지 않고, 한 프레임에 홱 돌지도 않는다."""
+    dice, seen = np.random.default_rng(7), 0
+    for _ in range(40):
+        a, b, c = dice.uniform(-1, 1, (3, 2)).round(2)
+        far = dice.uniform(.05, 1.2)
+        b = a + (b - a) / max(np.linalg.norm(b - a), .01) * far
+        faces = dice.choice(["left", "right", "front", "back"], 1)[0]
+        spec = small(things=[], cast=[{"id": "dog", "kind": str(dice.choice(["dog", "adult", "child"])), "at": a.tolist(), "face": str(faces)}],
+                     acts=[{"who": "dog", "do": "walk", "to": b.round(2).tolist(), "start": 0, "end": .5}, {"who": "dog", "do": "walk", "to": c.tolist(), "start": .5, "end": 1}])
+        for turned, gone, needed, fastest in spins(Show(scene.normalize(spec), 7)):
+            assert turned < 300 and fastest < 420, (spec, turned)
+            if gone < .25:
+                assert turned < needed + 25, (spec, turned, needed)
+            seen += 1
+    assert seen > 50
+
+
+def head_turns(show, who, start=0.0):
+    """프레임마다 머리가 도는 각도."""
+    ways = []
+    for t in frames(show, start=start):
+        root, p = show.pose(who, t)
+        ways.append(root[:3, :3] @ show.roles[who].body.frames(p)[2][:3, 0])
+    ways = np.array(ways)
+    return np.degrees(np.arccos(np.clip((ways[1:] * ways[:-1]).sum(1), -1, 1)))
+
+
+@pytest.mark.parametrize("kind", ["dog", "adult"])
+def test_the_head_does_not_snap_when_something_passes_behind(kind):
+    spec = small(things=[{"id": "bone", "kind": "bone", "at": [0, .25]}] if kind == "dog" else [], cast=[{"id": "one", "kind": kind, "at": [0, 0], "face": "front"}, {"id": "cat", "kind": "cat", "at": [-1.6, -.9]}],
+                 acts=[{"who": "one", "do": "look", "to": "cat", "start": 0}, {"who": "cat", "do": "walk", "to": [1.6, -.9], "start": .15, "end": .95}], camera=[{"look": "one"}])
+    if kind == "dog":  # 입에 문 것도 튀지 않는다
+        spec["acts"].insert(0, {"who": "one", "do": "grab", "what": "bone", "start": 0, "end": .14})
+    show = Show(scene.normalize(spec), 7)
+    assert head_turns(show, "one", 2).max() < 12
+    if kind == "dog":
+        spots = np.array([show.item("bone", t)[:3, 3] for t in frames(show, start=2)])
+        assert np.linalg.norm(np.diff(spots, axis=0), axis=1).max() < .05
+
+
+def test_getting_up_does_not_snap_the_head():
+    for kind in ("adult", "child"):
+        spec = small(things=[], cast=[{"id": "one", "kind": kind, "at": "back", "pose": "lie"}], acts=[{"who": "one", "do": "walk", "to": "right", "start": 0, "end": .7}], camera=[{"look": "one"}])
+        assert head_turns(Show(scene.normalize(spec), 6), "one").max() < 25
+
+
+@pytest.mark.parametrize("seat", ["cushion", "pet_bed"])
+@pytest.mark.parametrize("who", ["dog", "child"])
+def test_leaving_a_cushion_does_not_drop(seat, who):
+    spec = small(things=[{"id": "seat", "kind": seat, "at": "left"}], cast=[{"id": "one", "kind": who, "at": {"on": "seat"}, "pose": "sit"}],
+                 acts=[{"who": "one", "do": "walk", "to": "right", "start": .2, "end": .8}], camera=[{"look": "one"}])
+    show = Show(scene.normalize(spec), 5)
+    high = np.array([show.root(show.roles["one"], t)[3] for t in frames(show)])
+    assert high[0] > .03 and high[-1] < .005 and np.abs(np.diff(high)).max() < .04
+
+
+# ---- 물건을 들고 놓는 차례
+def crew(acts, **more):
+    return small(things=[{"id": "ball", "kind": "ball", "at": [0, .1]}], cast=[{"id": "man", "kind": "adult", "at": [-.35, .1], "face": "ball"}, {"id": "kid", "kind": "child", "at": [.35, .1], "face": "ball"}],
+                 acts=acts, camera=[{"look": ["man", "kid"]}], **more)
+
+
+def test_holds_are_kept_in_order_of_time():
+    """적은 차례가 뒤바뀌어도 시각 순서로 든다."""
+    acts = [{"who": "man", "do": "grab", "what": "ball", "start": 0, "end": .2}, {"who": "man", "do": "give", "what": "ball", "to": "kid", "start": .3, "end": .5}, {"who": "kid", "do": "drop", "what": "ball", "start": .7, "end": .9}]
+    a, b = (Show(scene.normalize(crew(rows)), 8) for rows in (acts, acts[::-1]))
+    for show in (a, b):
+        holds = [at for at, _, _ in show.items["ball"].holds]
+        assert holds == sorted(holds)
+        assert [show._holder("ball", t) for t in (0, 2, 5, 7.9)] == [None, "man", "kid", None]
+
+
+def test_two_hands_on_one_thing_is_told():
+    acts = [{"who": "man", "do": "grab", "what": "ball", "start": 0, "end": .4}, {"who": "kid", "do": "grab", "what": "ball", "start": .1, "end": .5}]
+    with pytest.raises(scene.SceneError) as caught:
+        Show(scene.normalize(crew(acts)), 6)
+    assert "ball" in str(caught.value) and "man" in str(caught.value) and "acts[1]" in str(caught.value)
+
+
+def test_a_walk_that_is_too_short_is_told_as_such():
+    """이미 walk가 있으면 'walk를 넣으라'가 아니라 늦추거나 가까이 하라고, 얼마나 가는지도 함께 말한다."""
+    spec = small(things=[{"id": "ball", "kind": "ball", "at": [1.4, 0]}], cast=[{"id": "dog", "kind": "dog", "at": [-1.4, 0]}],
+                 acts=[{"who": "dog", "do": "walk", "to": {"by": "ball"}, "start": 0, "end": .12}, {"who": "dog", "do": "grab", "what": "ball", "start": .15, "end": .4}])
+    with pytest.raises(scene.SceneError) as caught:
+        Show(scene.normalize(spec), 4)
+    said = str(caught.value)
+    assert "end를 늦추거나" in said and "가까운 곳" in said and "시간이 모자라" in said and "%만 가요" in said
+    assert "walk를 넣" not in said
+
+
 # ---------------------------------------------------------------- 카메라
 @pytest.mark.parametrize("name", SAMPLES)
 def test_heroes_are_inside_the_screen_and_above_the_captions(name):
@@ -215,6 +381,44 @@ def test_heroes_are_inside_the_screen_and_above_the_captions(name):
             assert deep.min() > 0
             assert spot[:, 0].min() > -.02 and spot[:, 0].max() < 1.02, (who, t, spot.min(0), spot.max(0))
             assert spot[:, 1].min() > 0 and spot[:, 1].max() < .5, (who, t, spot.min(0), spot.max(0))  # 자막 띠는 화면 높이 50~65%
+
+
+@pytest.mark.parametrize("name", SAMPLES)
+def test_heroes_fill_the_phone_screen(name):
+    """휴대폰으로 보는 화면이라 주인공(여럿이면 함께)이 크게 찬다. 장면의 앞·가운데·끝 모두."""
+    show = show_of(name)
+    camera = shots.Camera(show)
+    for u in (0, .5, 1):
+        t = u * show.seconds
+        plan = [s for s in show.scene["camera"] if s["start"] * show.seconds <= t + 1e-6][-1]
+        kit = show.kit(t, static=False)
+        low, high = solid.bounds(kit.array()[np.isin(kit.owners, [n for n in plan["look"] if n in show.roles])])
+        corners = np.concatenate([np.stack([(low, high)[i][:, 0], (low, high)[j][:, 1], (low, high)[k][:, 2]], 1) for i in (0, 1) for j in (0, 1) for k in (0, 1)])
+        wide, tall = np.ptp(camera.view(t).spot(corners)[0], axis=0)
+        assert (wide > .72) if plan["size"] == "all" else (wide > .62 or tall > .42), (t, plan["size"], wide, tall)
+
+
+@pytest.mark.parametrize("name", SAMPLES)
+def test_what_is_put_in_front_stays_below_the_captions(name):
+    """아래를 채우려고 앞에 둔 흐린 물건은 자막 띠(65%)와 주인공을 가리지 않는다."""
+    show = show_of(name)
+    camera = shots.Camera(show)
+    for t in np.linspace(0, show.seconds, 25):
+        rows, view = camera.front(t), camera.view(t)
+        if not len(rows):
+            continue
+        assert (rows[:, 15] >= 16).all()  # 흐리게 그리는 표시
+        spot, deep = view.spot(rows[:, 12:15])
+        inside = (deep > 0) & (np.abs(spot[:, 0] - .5) < .5)
+        assert not inside.any() or spot[inside, 1].min() > .65, (t, spot[inside].min(0))
+
+
+def test_the_front_is_filled_only_when_it_is_empty():
+    counts = {name: [len(s.front) for s in shots.Camera(show_of(name)).shots] for name in SAMPLES}
+    assert sum(any(c) for c in counts.values()) >= 3, counts
+    bare = copy.deepcopy(SAMPLES["3_together"]["scene"])
+    bare["set"]["decor"] = False
+    assert not any(len(s.front) for s in shots.Camera(Show(scene.normalize(bare), 5)).shots)
 
 
 def test_camera_moves_away_from_what_hides_the_hero():
@@ -259,7 +463,7 @@ def test_runner_sends_block_jobs_to_the_block_engine(monkeypatch, tmp_path):
     info = runner.draw(block_job(kind="final"), None, tmp_path / "x.mp4", tmp_path, None)
     assert info["recipe_hash"] == "h" and info["peak_mb"] == 300
     assert sent["blocks"]["cast"][0]["id"] == "dog" and "image" not in sent
-    assert sent["hard"] > sent["limit"] + 60  # 식히느라 쉰 시간을 뺄 여유
+    assert sent["hard"] >= sent["limit"] + 60  # 켜고 저장할 여유. 식히느라 쉰 시간은 그때그때 늘린다(아래 시험)
     assert not list(tmp_path.glob("*.job.json"))
 
 
@@ -278,6 +482,54 @@ def test_local_block_shows_problems(tmp_path, capsys):
     assert "nobody" in capsys.readouterr().out
 
 
+def test_resting_to_cool_down_extends_the_time_limit(monkeypatch):
+    """그리는 쪽이 식히느라 쉬면 지켜보는 쪽도 그만큼 기다린다."""
+    code = "import json,time\nfor _ in range(4):\n    time.sleep(.5)\n    print(json.dumps({'rested': .5}), flush=True)\nprint(json.dumps({'ok': True}))"
+    assert runner.run([sys.executable, "-c", code], 1.2)[1] == {"ok": True}
+    with pytest.raises(runner.JobError) as caught:
+        runner.run([sys.executable, "-c", code.replace("'rested'", "'done'")], 1.2)
+    assert caught.value.code == "slow"
+    clock, told = [100.0], []
+    heats = iter([90, 85, 80, 70])
+    monkeypatch.setattr(draw.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(draw.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+    monkeypatch.setattr(draw.system, "gpu_heat", lambda: next(heats))
+    cooler = draw.Cooler(told.append)
+    cooler.check()
+    assert not told
+    clock[0] += draw.HEAT_EVERY + 1
+    cooler.check()
+    assert cooler.rested == sum(told) == 12
+
+
+@pytest.mark.parametrize("cost", [
+    lambda y: 2e-6 if y < 900 else 1.5e-3,  # 하늘은 싸고 바닥은 비싸다
+    lambda y: 1.5e-3 if y < 900 else 2e-6,
+    lambda y: 2e-5,
+    lambda y: 8e-3 if 400 < y < 440 else 1e-6,
+])
+def test_no_strip_holds_the_graphics_card_for_long(cost):
+    """첫 장부터 어느 띠도 DRAW_MOST를 넘지 않는다. 화면이 멎거나 Windows가 그래픽을 껐다 켜지 않게."""
+    pace, h = np.full(paint.PLACES, np.nan), 1920
+    for picture in range(3):
+        y, before, worst, count = 0, max(h // 480, 1), 0, 0
+        while y < h:
+            n = min(paint.Painter._strip(pace, y, h, before), h - y)
+            took = sum(cost(row) for row in range(y, y + n))
+            pace[y * paint.PLACES // h:(y + n - 1) * paint.PLACES // h + 1] = took / n
+            y, before, worst, count = y + n, n, max(worst, took), count + 1
+        assert worst < paint.DRAW_MOST, picture
+        assert count < h
+
+
+def test_shader_powers_never_see_a_negative():
+    """음수의 거듭제곱은 그래픽마다 다르게 나온다(검은 점)."""
+    import re
+    source = "\n".join(v for v in vars(glsl).values() if isinstance(v, str))
+    calls = re.findall(r"pow\((.{0,12})", source)
+    assert calls and all(c.startswith(("max(", "abs(", "length(", "spec,", "h.t/", "c,")) for c in calls), calls
+
+
 def test_program_tells_the_app_it_can_draw_blocks_and_restarts_for_new_code():
     agent = motion_agent.Agent.__new__(motion_agent.Agent)
     agent.renderer, agent.job = "", ""
@@ -289,7 +541,6 @@ def test_program_tells_the_app_it_can_draw_blocks_and_restarts_for_new_code():
 @pytest.fixture(scope="module")
 def gl():
     pytest.importorskip("moderngl")
-    from motion import engine
     try:
         return engine.open_context()
     except engine.RenderError as exc:
@@ -298,7 +549,6 @@ def gl():
 
 def test_draws_a_dog_in_a_warm_room(gl, tmp_path):
     import cv2
-    from motion.blocks import draw
     sample = SAMPLES["4_clink"]
     info = draw.render(sample["scene"], sample["seconds"], 180, 320, 30, "still", tmp_path / "a.jpg", ctx=gl, quality="draft")
     picture = cv2.imread(str(tmp_path / "a.jpg")).astype(float)
@@ -311,7 +561,6 @@ def test_draws_a_dog_in_a_warm_room(gl, tmp_path):
 
 def test_still_things_do_not_flicker(gl):
     """시각이 달라도 멈춘 곳의 색은 그대로다(무작위 점을 쓰지 않는다)."""
-    from motion.blocks import draw, paint
     spec = small(things=[{"id": "box", "kind": "box", "at": "center"}], cast=[{"id": "dog", "kind": "dog", "at": "back left"}], acts=[{"who": "dog", "do": "wag", "start": 0}],
                  camera=[{"look": "box", "size": "full", "move": "still"}])
     _, show, camera = draw.prepare(spec, 2)

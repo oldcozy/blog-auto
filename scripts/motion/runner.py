@@ -107,6 +107,7 @@ def run(argv, limit, on_line=None, cancelled=None):
                     others[pid] = birth
                     if "done" not in record and "ok" not in record and len(record) == 1:
                         continue
+                limit += record.get("rested", 0)  # 식히느라 쉰 시간은 제한에서 뺀다
                 if on_line:
                     on_line(record)
             if ended:
@@ -195,7 +196,7 @@ def draw_blocks(job, out, on_progress=None, cancelled=None, note=None, limit=Non
     limit = limit or blocks_limit(job["kind"], frames)
     spec = {**{k: job[k] for k in ("seconds", "width", "height", "fps", "kind")}, "blocks": clean, "quality": job.get("quality"),
             "limit": limit, "out": str(out)}
-    return _child(spec, out, limit * 1.5 + 60, on_progress, cancelled, note)  # 그리는 쪽은 식히느라 쉰 시간을 제한에서 뺀다
+    return _child(spec, out, limit + 60, on_progress, cancelled, note)
 
 
 def _child(job, out, limit, on_progress, cancelled, note, peak=0):

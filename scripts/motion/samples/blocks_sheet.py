@@ -20,7 +20,7 @@ if __name__ == "__main__":
         seconds = sample["seconds"]
         _, show, camera = draw.prepare(sample["scene"], seconds)
         painter = paint.Painter(ctx, 540, 960, "normal")
-        tiles = [cv2.resize(painter.picture(show.kit(u * seconds).array(), camera.view(u * seconds), show.stage.light), (360, 640), interpolation=cv2.INTER_AREA)
+        tiles = [cv2.resize(painter.picture(*draw.moment(show, camera, u * seconds), show.stage.light), (360, 640), interpolation=cv2.INTER_AREA)
                  for u in AT.get(name, (.05, .5, .95))]
         cv2.imencode(".jpg", np.hstack(tiles)[:, :, ::-1], [cv2.IMWRITE_JPEG_QUALITY, 84])[1].tofile(str(HERE / "out" / f"block_{name}.jpg"))
         print(name, *show.warnings, *camera.warnings)

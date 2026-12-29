@@ -161,8 +161,8 @@ class Agent:
                     log("motion", job_id, "앱이 거둬 간 일 · 그만둠")
                 except runner.JobError as exc:
                     self.report(job_id, token, exc.code, launch_summary(exc, secrets))
-                except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as exc:
-                    if transient(exc):
+                except Exception as exc:  # 무엇이 틀렸든 앱에 알린다. 알리지 않으면 같은 일이 끝없이 돌아온다
+                    if isinstance(exc, AuthError) or transient(exc) or status_of(exc):  # 앱이 번호로 답한 것은 아래에서 가른다
                         raise
                     self.report(job_id, token, "engine", launch_summary(f"{type(exc).__name__}: {exc}", secrets))
         except AuthError:
@@ -424,8 +424,8 @@ def block_test(args, folder):
         job.update(width=270, height=480)
     try:
         info = runner.draw(job, None, folder / "block.mp4", args.state_dir, args.model, limit=args.limit or 400)
-    except runner.JobError as exc:
-        print(f"[블록]     안 됨({exc.code}): {exc}")
+    except (runner.JobError, OSError) as exc:
+        print(f"[블록]     안 됨({getattr(exc, 'code', 'engine')}): {exc}")
         return False
     print(f"[블록]     {job['width']}x{job['height']} · 5초 장면(150프레임) 하나에 약 {150 / max(info['fps'], 1e-3) / 60:.1f}분 · 최고 메모리 {info['peak_mb']}MB")
     return True
@@ -477,7 +477,8 @@ def selftest(args):
     except runner.JobError as exc:
         print(f"[그리기]   안 됨({exc.code}): {exc}")
         failed = True
-    failed |= not block_test(args, folder)
+    if not block_test(args, folder):  # 그림 장면은 되므로 알리기만 한다(여기서 실패로 끝내면 설치기가 프로그램을 꺼 둔 채 멈춘다)
+        print("           블록 장면만 안 돼요. 나머지는 그대로 쓸 수 있어요")
     nvidia = re.search(r"nvidia|geforce|quadro|rtx", name, re.I)
     if not nvidia:  # 다른 것이 안 되더라도 꼭 알린다
         if system.remote_session():

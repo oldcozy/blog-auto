@@ -9,8 +9,10 @@ from . import glsl, tree
 
 # rough: 빛을 재는 크기를 몇으로 나눌지, light: 한 점이 쏘는 횟수(이웃 16점이 나눠 가져 실제로는 16배), edge: 윤곽·무늬를 위해 한 점에 겹치는 횟수
 QUALITY = {"draft": {"rough": 2, "light": 4, "edge": 4}, "normal": {"rough": 2, "light": 12, "edge": 8}, "fine": {"rough": 1, "light": 12, "edge": 12}}
-DRAW_GOAL = .08  # 한 번에 그래픽에 맡기는 일의 길이(초). Windows는 2초 넘게 대답이 없으면 그래픽을 되돌린다
-DRAW_MOST = .5
+DRAW_GOAL = .08  # 한 번에 그래픽에 맡기려는 일의 길이(초). Windows는 2초 넘게 대답이 없으면 그래픽을 되돌린다
+DRAW_MOST = .5  # 여태 본 가장 무거운 줄이 이어지더라도 이만큼은 넘지 않게
+PLACES = 64  # 화면을 위아래로 이만큼 나눠 자리마다 한 줄에 걸린 시간을 기억한다(하늘은 싸고 바닥은 비싸다)
+BLUR = .011  # 화면 앞에 걸치는 것(solid.NEAR)이 번지는 반지름(화면 높이의 비율)
 CHUNK = {"light": 4, "finish": 4}
 
 
@@ -58,16 +60,17 @@ class Painter:
                          (("surface", glsl.SURFACE), ("light", glsl.LIGHT), ("smooth", glsl.SMOOTH), ("finish", glsl.FINISH), ("show", glsl.SHOW))}
         self.arrays = {name: ctx.simple_vertex_array(program, quad, "v") for name, program in self.programs.items()}
         self.surface, self.light, self.spare = self._screen(self.small, "f4"), self._screen(self.small, "f4"), self._screen(self.small, "f4")
-        self.sum = self._screen((width, height), "f4")
+        self.sum = self._screen((width, height), "f4", "f2")
         self.out = ctx.framebuffer([ctx.renderbuffer((width, height), 3)])
         self.prims = self.nodes = None
-        self.pace = {}  # 걸음마다 한 번에 맡길 줄 수(잰 시간으로 맞춘다)
+        self.pace = {}  # 걸음마다 자리별로 한 줄에 걸린 시간(초). 아직 모르면 nan
         self.slowest = 0.0
 
-    def _screen(self, size, kind):
-        tex = self.ctx.texture(size, 4, dtype=kind)
-        tex.filter = (self.gl.NEAREST, self.gl.NEAREST)
-        return self.ctx.framebuffer([tex])
+    def _screen(self, size, *kinds):
+        out = [self.ctx.texture(size, 4, dtype=kind) for kind in kinds]
+        for tex in out:
+            tex.filter = (self.gl.NEAREST, self.gl.NEAREST)
+        return self.ctx.framebuffer(out)
 
     def _table(self, old, width, data):
         tall = len(data) // width
@@ -86,22 +89,38 @@ class Painter:
                 program[key].value = tuple(float(v) for v in value) if isinstance(value, (np.ndarray, tuple, list)) else value
 
     def _run(self, name, target, size):
-        """화면을 가로 띠로 나눠 그린다. 띠마다 끝내고 걸린 시간으로 다음 띠의 높이를 고친다."""
+        """화면을 가로 띠로 나눠 그린다. 띠의 높이는 그 자리에서 전에 걸린 시간으로 정한다. 싼 곳에서 키운 띠로 비싼 곳을 그리지 않는다."""
         w, h = size
-        rows, y = self.pace.get(name, max(h // 64, 4)), 0
+        pace, y, before = self.pace.setdefault(name, np.full(PLACES, np.nan)), 0, max(h // 480, 1)
         while y < h:
-            n = min(rows, h - y)
+            n = min(self._strip(pace, y, h, before), h - y)
             target.scissor = (0, y, w, n)
             begun = time.perf_counter()
             self.arrays[name].render(self.gl.TRIANGLE_STRIP)
             self.ctx.finish()
             took = time.perf_counter() - begun
             self.slowest = max(self.slowest, took)
-            y += n
-            if n == rows or took > DRAW_GOAL:
-                rows = int(min(max(n * min(max(DRAW_GOAL / max(took, 1e-5), .25), 2), 1), h))
+            pace[y * PLACES // h:(y + n - 1) * PLACES // h + 1] = took / n
+            y, before = y + n, n
         target.scissor = None
-        self.pace[name] = rows
+
+    @staticmethod
+    def _strip(pace, y, h, before):
+        """y줄부터 한 번에 그릴 줄 수. 자리마다의 시간을 더해 DRAW_GOAL까지, 처음 가는 자리는 앞 띠의 두 배까지만."""
+        known = pace[~np.isnan(pace)]
+        most = max(int(DRAW_MOST / max(known.max(), 1e-9)), 1) if len(known) else before
+        n, spent = 0, 0.0
+        while y + n < h and n < most:
+            place = (y + n) * PLACES // h
+            if np.isnan(pace[place]):
+                return n or max(min(before * 2, h // PLACES, most), 1)
+            step = min(-(-(place + 1) * h // PLACES), h) - y - n  # 이 자리의 남은 줄
+            fits = int((DRAW_GOAL - spent) / max(pace[place], 1e-9))
+            if fits < step:
+                n += max(fits, 0)
+                break
+            n, spent = n + step, spent + step * pace[place]
+        return max(min(n, most), 1)
 
     def picture(self, rows, view, light, check=None):
         """rows: Kit.array(). light: sets.LIGHTS의 한 벌. check: 띠 묶음마다 불러 멈춤을 살핀다. → RGB 배열(위가 첫 줄)."""
@@ -142,6 +161,8 @@ class Painter:
         self.light.color_attachments[0].use(3)
         gather("finish", self.sum, full, self.level["edge"])
         self.sum.color_attachments[0].use(3)
+        self.sum.color_attachments[1].use(4)
+        self._put("show", front=4, blur=BLUR * self.h if (rows[:, 15] > 15).any() else 0.0)
         self.out.use()
         self.arrays["show"].render(gl.TRIANGLE_STRIP)
         return np.frombuffer(self.out.read(components=3, alignment=1), np.uint8).reshape(self.h, self.w, 3)

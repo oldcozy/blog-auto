@@ -53,7 +53,7 @@ def cast(rows, origin, ways, ghosts=True):
     ways = np.atleast_2d(np.asarray(ways, float))
     origin = np.broadcast_to(np.asarray(origin, float), ways.shape)
     if not ghosts:
-        keep = np.flatnonzero(rows[:, 15] < 8)
+        keep = np.flatnonzero(rows[:, 15].astype(int) // 8 % 2 == 0)
         t, hit = cast(rows[keep], origin, ways)
         return t, np.where(hit >= 0, keep[hit] if len(keep) else -1, -1)
     if not len(rows):

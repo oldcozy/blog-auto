@@ -42,6 +42,11 @@ def light(kind, time, tone, inside):
     return out
 
 
+def tint(own, usual):
+    """적어 둔 빛깔(배열), 없으면 늘 쓰던 것."""
+    return rgb(usual) if own is None else own
+
+
 def _decor(kind, at, yaw, **more):
     _, color, accent, _ = THINGS[kind]
     return {"id": "", "kind": kind, "size": 1.0, "color": color, "accent": accent, "fill": "none", "open": 0.0, **more}, at, yaw
@@ -64,13 +69,13 @@ def _box_room(kit, wall, floor, mat, base, half=3.4, back=-2.5, front=7.2, tall=
 
 
 def room(kit, wall, floor):
-    out = _box_room(kit, wall or rgb("#f3dfc4"), floor or rgb("#cf9a63"), WOOD, rgb("white"))
+    out = _box_room(kit, tint(wall, "#f3dfc4"), tint(floor, "#cf9a63"), WOOD, rgb("white"))
     return *out, [_decor("window", (-.75, None), FRONT), _decor("picture", (.75, None), FRONT), _decor("plant", (-2.35, -2.0), FRONT, size=1.25),
                   _decor("rug", (.1, .15), 0, size=1.25, color="#f3dba6", accent="#eeb08e"), _decor("lamp", (2.3, -2.05), FRONT), _decor("shelf", (1.7, -2.25), FRONT)]
 
 
 def shop(kit, wall, floor):
-    out = _box_room(kit, wall or rgb("#dcebdc"), floor or rgb("#efe2cc"), TILE, rgb("white"))
+    out = _box_room(kit, tint(wall, "#dcebdc"), tint(floor, "#efe2cc"), TILE, rgb("white"))
     stripes = (rgb("coral"), rgb("white"))
     for i in range(14):
         kit.box(chain(move(-3.25 + .5 * i, 2.55, -2.2), turn("x", .5)), (.25, .03, .34), stripes[i % 2], .02)
@@ -104,19 +109,19 @@ def _grass(kit, color, spots):
 
 
 def yard(kit, wall, floor):
-    grass = floor or rgb("#7fb955")
+    grass = tint(floor, "#7fb955")
     _ground(kit, grass, GRASS)
     _grass(kit, grass, 26)
     more = [_decor("fence", (x, -2.75), FRONT) for x in (-4.5, -3, -1.5, 0, 1.5, 3, 4.5)]
     more += [_decor("fence", (side * 3.7, z), math.pi if side > 0 else 0) for side in (-1, 1) for z in (-2, -.5, 1)]
-    more += [_decor("tree", (-2.4, -3.9), 0, size=1.5), _decor("tree", (2.9, -4.4), 1, size=1.7), _decor("bush", (.7, -3.4), 0, size=1.3), _decor("house", (-6.2, -7.5), FRONT + .3, size=1.8, color=("cream" if wall is None else "cream")),
+    more += [_decor("tree", (-2.4, -3.9), 0, size=1.5), _decor("tree", (2.9, -4.4), 1, size=1.7), _decor("bush", (.7, -3.4), 0, size=1.3), _decor("house", (-6.2, -7.5), FRONT + .3, size=1.8, color="cream"),
              _decor("tree", (6.5, -8), 2, size=2), _decor("tree", (.5, -9), 2.5, size=2), _decor("flower", (-2.7, -2.2), 0), _decor("flower", (2.6, -2.3), 1, color="yellow", accent="orange"), _decor("bush", (3.1, .2), 2)]
     return (-3.1, -2.2, 3.1, 2.6), -2.7, (-3.4, 3.4, 9.5, 5.0), more
 
 
 def street(kit, wall, floor):
     _ground(kit, rgb("#8f8d90"), ROAD)
-    walk = floor or rgb("#d9cdb9")
+    walk = tint(floor, "#d9cdb9")
     kit.box(move(0, -.02, -2.0), (60, .1, 1.35), walk, .02, TILE)  # 보도(뒤쪽). 찻길은 앞쪽
     kit.box(move(0, -.01, -.66), (60, .095, .06), rgb("#eee7da"), .02)
     kit.box(move(0, -.09, 5.2), (60, .1, .05), rgb("white"), .002)
@@ -143,7 +148,7 @@ def street(kit, wall, floor):
 
 
 def field_(kit, wall, floor):
-    grass = floor or rgb("#93c15c")
+    grass = tint(floor, "#93c15c")
     _ground(kit, grass, GRASS)
     _grass(kit, grass, 40)
     for x, z, w, h, k in ((-13, -26, 15, 5.2, .86), (12, -30, 18, 6.5, .8), (0, -40, 26, 8, .74)):
@@ -154,7 +159,7 @@ def field_(kit, wall, floor):
 
 
 def studio(kit, wall, floor):
-    c = floor or wall or rgb("#f0d9b8")
+    c = tint(floor if floor is not None else wall, "#f0d9b8")
     kit.box(move(0, -.5, 0), (160, .5, 160), c, .001)
     return (-3, -2.6, 3, 2.6), -2.6, (-6, 6, 10, 5.5), []
 

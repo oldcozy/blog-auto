@@ -13,8 +13,8 @@
     "id": "bowl",
     "kind": "bowl",
     "at": [
-     -0.25,
-     0.2
+     0.05,
+     0.5
     ],
     "color": "silver",
     "fill": "kibble"
@@ -23,10 +23,10 @@
   "cast": [
    {
     "id": "dog",
-    "at": {
-     "by": "bowl",
-     "side": "left"
-    },
+    "at": [
+     -0.36,
+     0.09
+    ],
     "face": "bowl",
     "kind": "dog",
     "color": "orange",
@@ -37,10 +37,10 @@
     "id": "mom",
     "kind": "adult",
     "at": [
-     0.6,
-     -0.25
+     0.28,
+     -0.6
     ],
-    "face": "dog",
+    "face": "front",
     "pose": "sit",
     "top": "yellow",
     "hair": "long"
@@ -49,8 +49,8 @@
     "id": "kid",
     "kind": "child",
     "at": [
-     -0.05,
-     -0.6
+     0.72,
+     0.0
     ],
     "face": "dog",
     "pose": "sit",
@@ -130,12 +130,13 @@
     "move": "in"
    },
    {
-    "start": 0.62,
+    "start": 0.68,
     "look": [
      "dog",
      "mom"
     ],
-    "size": "knee"
+    "size": "knee",
+    "move": "in"
    }
   ]
  }

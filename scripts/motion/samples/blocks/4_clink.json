@@ -12,7 +12,10 @@
    {
     "id": "bowl",
     "kind": "bowl",
-    "at": "center",
+    "at": [
+     0,
+     -0.4
+    ],
     "color": "silver",
     "fill": "kibble"
    }

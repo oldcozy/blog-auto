@@ -10,7 +10,7 @@ import numpy as np
 BOX, BALL, ROD, TUB = 0, 1, 2, 3
 # 겉감: 셰이더의 M_*과 같은 번호
 MATTE, WOOD, METAL, FUR, GLOW, GRASS, TILE, ROAD = range(8)
-GHOST = 1  # 카메라에만 보이고 빛은 막지 않는 조각(카메라 쪽 벽·천장)
+GHOST, NEAR = 1, 2  # GHOST: 카메라에만 보이고 빛은 막지 않는 조각(카메라 쪽 벽·천장). NEAR: 화면 앞에 흐리게 걸치는 것
 ROW = 24  # 조각 하나를 담는 숫자 수(RGBA 여섯 칸)
 
 # 이름으로 부르는 빛깔(글로 쓰기 쉽게). 그 밖은 "#rrggbb"

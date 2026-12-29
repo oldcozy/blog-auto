@@ -34,7 +34,7 @@ float tube(vec3 o,vec3 d,float h,vec4 s){
     if(open){ t=(s.w-h-o.y)/d.y; p=o.xz+d.xz*t; if(d.y<0.&&t>1e-5&&t<best&&length(p)<a-s.w+k*(s.w-h)) best=t; } }
   return best<1e8?best:-1.; }
 float meet(int id,vec3 ro,vec3 rd,bool ghosts,out vec3 at){
-  vec4 a=row(0,id),b=row(1,id),c=row(2,id),e=row(3,id); int kind=int(e.w+.5); if(kind>7){ if(!ghosts) return -1.; kind-=8; }
+  vec4 a=row(0,id),b=row(1,id),c=row(2,id),e=row(3,id); int kind=int(e.w+.5); if((kind&8)!=0&&!ghosts) return -1.; kind&=7;
   vec3 q=ro-e.xyz,o=vec3(dot(q,a.xyz),dot(q,b.xyz),dot(q,c.xyz)),d=vec3(dot(rd,a.xyz),dot(rd,b.xyz),dot(rd,c.xyz)),h=vec3(a.w,b.w,c.w);
   d+=vec3(equal(d,vec3(0.)))*1e-7; vec4 s=row(5,id);
   float t=kind==0?box(o,d,h,s.x):kind==1?ball(o,d,h):tube(o,d,h.y,s); at=o+d*t; return t; }
@@ -94,7 +94,8 @@ void main(){ ivec2 p=ivec2(gl_FragCoord.xy),end=ivec2(size)-1; vec4 g=texelFetch
   o=sum/max(all,vec4(1e-6)); }"""
 
 FINISH = TRACE + """
-uniform sampler2D surface,light; uniform vec2 rough_size; uniform int first,last,total; uniform vec3 back_high,back_low,haze; uniform float haze_far,exposure; out vec4 o;
+uniform sampler2D surface,light; uniform vec2 rough_size; uniform int first,last,total; uniform vec3 back_high,back_low,haze; uniform float haze_far,exposure;
+layout(location=0) out vec4 o; layout(location=1) out vec4 front; bool near_;  // front: 화면 앞에 걸치는 것만 따로(흐리게 할 몫)
 float hash(vec2 p){ vec3 a=fract(vec3(p.xyx)*.1031); a+=dot(a,a.yzx+33.33); return fract((a.x+a.y)*a.z); }
 float noise(vec2 p){ vec2 i=floor(p),f=fract(p); f=f*f*(3.-2.*f); return mix(mix(hash(i),hash(i+vec2(1.,0.)),f.x),mix(hash(i+vec2(0.,1.)),hash(i+1.),f.x),f.y); }
 vec3 skin(vec3 c,int mat,vec3 w,vec3 n,float far){ float near=exp(-far*.05);
@@ -110,13 +111,13 @@ vec4 lit(vec3 w,vec3 n){ // 절반 크기로 잰 빛에서 같은 면의 이웃�
   for(int pass_=0;pass_<2;pass_++){ int lo=pass_==0?0:-2,hi=pass_==0?1:3;
     for(int y=lo;y<=hi;y++) for(int x=lo;x<=hi;x++){ ivec2 r=clamp(b+ivec2(x,y),ivec2(0),end); vec4 e=texelFetch(surface,r,0); if(e.w<0.) continue;
       vec3 p=eye+ray(vec2(r)+.5,rough_size)*e.w; vec2 a=abs(vec2(x,y)-f); float k=pass_==0?(1.-a.x)*(1.-a.y):exp(-dot(a,a)*.5);
-      k*=pow(max(dot(e.xyz,n),0.),10.)*exp(-pow(dot(p-w,n)/(wide*1.2+1e-3),2.)); sum+=texelFetch(light,r,0)*k; all+=k; }
+      k*=pow(max(dot(e.xyz,n),0.),10.)*exp(-pow(abs(dot(p-w,n))/(wide*1.2+1e-3),2.)); sum+=texelFetch(light,r,0)*k; all+=k; }
     if(all>.02) return sum/all; }
   return vec4(sky(n)*.4,.5); }
 vec3 film(vec3 c){ return (c*(2.51*c+.03))/(c*(2.43*c+.59)+.14); }
-vec3 colour(vec3 d,int k){ Hit h; if(!trace(eye,d,1e4,false,true,h)) return mix(back_low,back_high,smoothstep(-.02,.55,d.y));
-  vec3 n=normal(h),w=eye+d*h.t; vec4 c=row(4,h.id); int mat=int(c.w+.5); if(mat==4) return c.rgb;
-  vec4 l=lit(w,n); vec3 base=skin(c.rgb,mat,w,n,h.t); float f=max(dot(n,sun),0.); vec3 half_=normalize(sun-d); float edge=pow(1.-max(dot(n,-d),0.),3.),spec=max(dot(n,half_),0.);
+vec3 colour(vec3 d,int k){ Hit h; near_=false; if(!trace(eye,d,1e4,false,true,h)) return mix(back_low,back_high,smoothstep(-.02,.55,d.y));
+  near_=row(3,h.id).w>15.5; vec3 n=normal(h),w=eye+d*h.t; vec4 c=row(4,h.id); int mat=int(c.w+.5); if(mat==4) return c.rgb;
+  vec4 l=lit(w,n); vec3 base=skin(c.rgb,mat,w,n,h.t); float f=max(dot(n,sun),0.); vec3 half_=normalize(sun-d); float edge=pow(max(1.-max(dot(n,-d),0.),0.),3.),spec=max(dot(n,half_),0.);
   vec3 out_=base*(l.rgb+sun_color*f*l.a);
   if(mat==2){ vec2 u=fract(vec2(.5)+float(k)*vec2(.7548776662,.5698402909))*2.-1.; vec3 r=normalize(reflect(d,n)+.16*(right*u.x+up*u.y)); if(dot(r,n)<0.) r=reflect(r,n); Hit z; vec3 seen=sky(r)*.9;
     if(trace(w+n*2e-3,r,1e3,false,false,z)){ vec3 m=normal(z); seen=row(4,z.id).rgb*(sky(m)*.55+sun_color*max(dot(m,sun),0.)*.55); }
@@ -124,11 +125,16 @@ vec3 colour(vec3 d,int k){ Hit h; if(!trace(eye,d,1e4,false,true,h)) return mix(
   else if(mat==3) out_+=(l.rgb+sun_color*l.a*.4)*edge*.13;
   else if(mat==0) out_+=sun_color*l.a*f*pow(spec,48.)*.1+l.rgb*edge*.05;
   return mix(out_,haze,1.-exp(-pow(h.t/haze_far,2.))); }
-void main(){ o=vec4(0.); for(int k=first;k<last;k++){ vec2 j=fract(vec2(.5)+float(k)*vec2(.7548776662,.5698402909));
-    vec3 c=min(colour(ray(gl_FragCoord.xy-.5+j,size),k),vec3(6.))*exposure; float m=max(max(c.r,c.g),max(c.b,1e-4)); c=mix(film(c),c/m*film(vec3(m)),.72); o.rgb+=clamp(c,0.,1.); }  // 빛깔이 바래거나 노랗게 밀리지 않게 색조를 지켜 누른다
-  o/=float(total); }"""
+void main(){ o=vec4(0.); front=vec4(0.); for(int k=first;k<last;k++){ vec2 j=fract(vec2(.5)+float(k)*vec2(.7548776662,.5698402909));
+    vec3 c=min(colour(ray(gl_FragCoord.xy-.5+j,size),k),vec3(6.))*exposure; float m=max(max(c.r,c.g),max(c.b,1e-4)); c=mix(film(c),c/m*film(vec3(m)),.72); c=clamp(c,0.,1.); o.rgb+=c; if(near_) front+=vec4(c,1.); }  // 빛깔이 바래거나 노랗게 밀리지 않게 색조를 지켜 누른다
+  o/=float(total); front/=float(total); }"""
 
 SHOW = """#version 330
-uniform sampler2D light; uniform vec2 size; out vec4 o;
-void main(){ ivec2 p=ivec2(gl_FragCoord.xy); vec2 v=gl_FragCoord.xy/size*2.-1.; vec3 c=texelFetch(light,ivec2(p.x,int(size.y)-1-p.y),0).rgb;
+uniform sampler2D light,front; uniform vec2 size; uniform float blur; out vec4 o;
+vec3 soft(ivec2 p){ // 화면 앞에 걸치는 것만 둥글게 번지게 하고, 그 뒤는 또렷하게 둔다
+  vec3 all=texelFetch(light,p,0).rgb; if(blur<=0.) return all; vec4 a=texelFetch(front,p,0),n=vec4(0.); vec3 b=vec3(0.); ivec2 end=ivec2(size)-1;
+  for(int i=0;i<48;i++){ float r=sqrt((float(i)+.5)/48.)*blur,w=float(i)*2.3999632; ivec2 q=clamp(p+ivec2(round(r*vec2(cos(w),sin(w)))),ivec2(0),end); vec4 f=texelFetch(front,q,0); n+=f; b+=texelFetch(light,q,0).rgb-f.rgb; }
+  n/=48.; b/=48.; if(n.a<=0.) return all;
+  vec3 back=mix((all-a.rgb)/max(1.-a.a,.02),b/max(1.-n.a,.02),smoothstep(.2,.8,a.a)); return n.rgb+(1.-n.a)*max(back,0.); }
+void main(){ ivec2 p=ivec2(gl_FragCoord.xy); vec2 v=gl_FragCoord.xy/size*2.-1.; vec3 c=soft(ivec2(p.x,int(size.y)-1-p.y));
   c=pow(c,vec3(1./2.2))*(1.-.1*clamp(v.x*v.x*.6+v.y*v.y*.7-.35,0.,1.)); float d=fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))))-.5; o=vec4(c+d/255.,1.); }"""

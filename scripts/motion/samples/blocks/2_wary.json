@@ -12,7 +12,10 @@
    {
     "id": "bowl",
     "kind": "bowl",
-    "at": "center",
+    "at": [
+     0,
+     0.35
+    ],
     "color": "silver",
     "fill": "kibble"
    }
@@ -20,11 +23,10 @@
   "cast": [
    {
     "id": "dog",
-    "at": {
-     "by": "bowl",
-     "side": "left",
-     "gap": 0.12
-    },
+    "at": [
+     -0.47,
+     -0.3
+    ],
     "face": "bowl",
     "kind": "dog",
     "color": "orange",
@@ -34,11 +36,10 @@
    {
     "id": "white",
     "kind": "dog",
-    "at": {
-     "by": "bowl",
-     "side": "right",
-     "gap": 0.12
-    },
+    "at": [
+     0.45,
+     -0.34
+    ],
     "face": "bowl",
     "color": "white",
     "belly": "white",

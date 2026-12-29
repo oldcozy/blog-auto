@@ -516,3 +516,31 @@ def test_selftest_shouts_when_not_nvidia(monkeypatch, tmp_path, capsys, name, br
     args = SimpleNamespace(state_dir=tmp_path, model=tmp_path / "m.onnx", small=False, limit=None)
     assert motion_agent.selftest(args) == code
     assert ("NVIDIA 그래픽이 아니라 'Intel" in capsys.readouterr().out) == (code != 0)
+
+
+@pytest.mark.parametrize("error", [runner.JobError("engine", "블록 안 됨"), OSError("디스크")])
+def test_selftest_passes_when_only_block_scenes_fail(monkeypatch, tmp_path, capsys, error):
+    """블록 장면만 안 되면 알리고 통과한다. 여기서 실패로 끝내면 설치기가 멀쩡한 프로그램을 꺼 둔다."""
+    found = json.dumps({"renderer": "NVIDIA GeForce GTX 1050", "version": "4.6", "exe": "x.exe", "ffmpeg": "ok", "ffmpeg_ok": True})
+
+    def draw(job, *_, **__):
+        if job.get("blocks"):
+            raise error
+        return {"frames": 30, "fps": 40, "peak_mb": 500}
+    monkeypatch.setattr(motion_agent.subprocess, "run", lambda args, **_: Path(args[-1]).write_bytes(b"png") and SimpleNamespace(stdout=found, stderr=""))
+    monkeypatch.setattr(motion_agent.runner, "depth_file", lambda *_: (tmp_path / "d.npy", 300))
+    monkeypatch.setattr(motion_agent.runner, "draw", draw)
+    (tmp_path / "m.onnx").write_bytes(b"x")
+    assert motion_agent.selftest(SimpleNamespace(state_dir=tmp_path, model=tmp_path / "m.onnx", small=True, limit=None)) == 0
+    said = capsys.readouterr().out
+    assert "[블록]     안 됨(engine)" in said and "블록 장면만 안 돼요" in said
+
+
+@pytest.mark.parametrize("error", [OverflowError("너무 큼"), RecursionError("끝없음"), AttributeError("없음")])
+def test_anything_that_goes_wrong_is_reported(app, agent, monkeypatch, error):
+    """생각 못 한 고장도 앱에 알린다. 알리지 않으면 같은 일이 끝없이 돌아온다."""
+    app.jobs.append(make_job())
+    drawing(monkeypatch, error)
+    agent.step()
+    body = json.loads(app.sent("fail/")[2])
+    assert body["code"] == "engine" and type(error).__name__ in body["detail"]

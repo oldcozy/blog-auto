@@ -95,7 +95,12 @@ class SceneError(ValueError):
 
 
 def _num(v):
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and abs(v) < 1e9  # 자릿수가 아주 큰 정수는 실수로 바뀌지 않는다
+
+
+def trouble(exc):
+    """예상 못 한 오류를 고칠 점 한 줄로(앱과 Claude에게 가는 말)."""
+    return f"이 장면은 몸짓으로 풀지 못했어요({type(exc).__name__}: {str(exc)[:120]}). 행동을 더 단순하게 나누거나 물건의 자리를 바꿔 주세요"
 
 
 def looks_of(kind):
@@ -333,7 +338,9 @@ class _Check:
                 continue
             if key == "what":
                 out[key] = self.ref(f"{where}.what", value, who, None)
-                if out[key] and do != "eat" and "small" not in self.ids[out[key]].split():
+                if out[key] in cast:
+                    self.bad(f"{where}.what", f"'{out[key]}'는 인물이에요. 물건의 이름을 적어 주세요" + ("(쓰다듬으려면 pet)" if do == "grab" else ""))
+                elif out[key] and do != "eat" and "small" not in self.ids[out[key]].split():
                     self.bad(f"{where}.what", f"'{out[key]}'은(는) 물거나 들 수 없어요. 작은 물건만 돼요")
             elif key == "on":
                 out[key] = (self.place(f"{where}.on", {"on": value["on"], "side": value.get("side")} if isinstance(value, dict) and "on" in value else {"on": value}, who) or {}).get("on")
@@ -346,6 +353,8 @@ class _Check:
                 out[key] = self.ref(f"{where}.to", value, who)
                 if out[key] and out[key] not in cast:
                     self.bad(f"{where}.to", f"'{out[key]}'는 물건이에요. 물건에 놓으려면 drop에 to를 적어 주세요")
+            elif do == "pet":
+                out[key] = self.ref(f"{where}.to", next((value[k] for k in ("by", "on", "in") if k in value), None) if isinstance(value, dict) else value, who)
             else:
                 out[key] = self.place(f"{where}.to", value, who, (*SPOTS, "camera") if do in ("look", "turn") else SPOTS)
         out["start"] = self.number(f"{where}.start", row.get("start"), 0, 1, 0.0)
@@ -396,7 +405,14 @@ class _Check:
 
 
 def check(scene):
-    """(정리한 설명 또는 None, 고칠 점, 알림)."""
+    """(정리한 설명 또는 None, 고칠 점, 알림). 무엇이 들어와도 예외를 내지 않는다."""
+    try:
+        return _check(scene)
+    except Exception as exc:
+        return None, [f"장면 설명을 읽지 못했어요({type(exc).__name__}: {str(exc)[:120]})"], []
+
+
+def _check(scene):
     c = _Check()
     if not isinstance(scene, dict):
         return None, ["장면 설명이 JSON 객체가 아니에요"], []

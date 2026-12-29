@@ -8,7 +8,8 @@ import numpy as np
 from .solid import ease, heading, wrap
 
 STEP = 1 / 120  # 길을 재는 시간 간격(초)
-TURN_RATE = 3.4  # 제자리에서 도는 빠르기(라디안/초)
+TURN_RATE, TURN_MOST = 3.4, 7.0  # 제자리에서 도는 빠르기와, 시간이 모자라도 넘지 않는 빠르기(라디안/초)
+SHUFFLE, BACK = .55, 1.1  # 이보다 가까우면(크기 1에서 m) 몸을 돌리지 않고 옆걸음·뒷걸음, 많이 돌아야 하면 BACK까지도
 
 
 def push_out(points, blocks, room):
@@ -101,7 +102,11 @@ def trip(actor, t0, t1, start, goal, via=(), blocks=(), roam=(-9, -9, 9, 9), run
     first, last = abs(wrap(lead - start[2])), abs(wrap(goal[2] - tail))
     before = first / TURN_RATE if first > .7 else 0.0
     after = last / TURN_RATE if last > .25 else 0.0
-    if long < .05:
+    direct = wrap(goal[2] - start[2])
+    shuffle = long >= .05 and not len(via) and (long < SHUFFLE * size or long < BACK * size and first + last > abs(direct) + 2)
+    if shuffle:
+        before = after = 0.0
+    elif long < .05:
         before, after = max(first / TURN_RATE, .3 if first > .05 else 0), 0.0
     whole = t1 - t0
     walk, most = actor.WALK * size, actor.RUN * size
@@ -110,6 +115,9 @@ def trip(actor, t0, t1, start, goal, via=(), blocks=(), roam=(-9, -9, 9, 9), run
         before, after = before * k, after * k
     rest = max(whole - before - after, STEP)
     need = long / rest * 1.18  # 출발·도착에서 느려지는 몫
+    if need > most and after:  # 다 못 갈 길이면 끝에서 돌 시간도 걷는 데 쓰고, 가던 쪽을 본 채 멈춘다
+        after, rest = 0.0, max(whole - before, STEP)
+        need = long / rest * 1.18
     if need > most:
         share = most / need
         long *= share
@@ -117,9 +125,10 @@ def trip(actor, t0, t1, start, goal, via=(), blocks=(), roam=(-9, -9, 9, 9), run
     if run:
         need = max(need, walk * 1.75)
     need = max(need, walk * .8)
-    rest = min(rest, long * 1.18 / need) if long > .05 else STEP
+    calm = max(long * 1.18 / need, abs(direct) / TURN_RATE * 1.3 if shuffle else 0)
+    rest = min(rest, calm) if long > .05 else STEP
     fast = run or need > walk * 1.45
-    stride = actor.STRIDE * size * min(max(math.sqrt(need / walk), .75), 1.75)
+    stride = actor.STRIDE * size * min(max(math.sqrt(need / walk), .75), 1.75) * (.7 if shuffle else 1)
     times = np.arange(0, before + rest + after + STEP, STEP)
     u = np.clip((times - before) / rest, 0, 1)
     soft = .18
@@ -137,13 +146,21 @@ def trip(actor, t0, t1, start, goal, via=(), blocks=(), roam=(-9, -9, 9, 9), run
         yaw = np.full(len(times), goal[2])
     base = start[2]
     yaw = base + wrap(yaw[0] - base) + (yaw - yaw[0])
-    # 처음에는 서 있던 쪽에서 길 쪽으로, 끝에는 길 쪽에서 볼 쪽으로 돈다
-    turning = before + min(.3, rest * .3)
-    k = np.array([ease(v) for v in times / max(turning, STEP)])
-    yaw = base + (yaw - base) * k
-    closing = after + min(.4, rest * .3)
-    k = np.array([ease(v) for v in (times - (times[-1] - closing)) / max(closing, STEP)])
-    yaw = yaw + wrap(goal[2] - yaw[-1]) * k
+    if shuffle:  # 길 쪽으로 돌지 않고, 보던 쪽에서 볼 쪽으로 곧장
+        yaw = base + direct * np.array([ease(v) for v in times / max(times[-1], STEP)])
+    else:
+        # 처음에는 서 있던 쪽에서 길 쪽으로, 끝에는 길 쪽에서 볼 쪽으로 돈다
+        turning = before + min(.3, rest * .3)
+        k = np.array([ease(v) for v in times / max(turning, STEP)])
+        yaw = base + (yaw - base) * k
+        closing, left = after + min(.4, rest * .3), wrap(goal[2] - yaw[-1]) if share > .97 else 0.0
+        if abs(left) > 2.7 and left * (yaw[-1] - base) > 0:  # 거의 뒤돌 때는 온 쪽으로 되돌아 돈다(한 바퀴가 되지 않게)
+            left -= math.copysign(math.tau, left)
+        k = np.array([ease(v) for v in (times - (times[-1] - closing)) / max(closing, STEP)])
+        yaw = yaw + left * k
+    if np.abs(np.diff(yaw)).max(initial=0) > TURN_MOST * STEP:
+        for i in range(1, len(yaw)):
+            yaw[i] = yaw[i - 1] + min(max(yaw[i] - yaw[i - 1], -TURN_MOST * STEP), TURN_MOST * STEP)
     moved = np.concatenate([[0], np.cumsum(np.hypot(np.diff(x), np.diff(z)) + np.abs(np.diff(yaw)) * .16 * size)])
     track = np.stack([x, z, yaw, moved / stride], 1)
     phases, duty = (actor.RUN_PHASES, .44) if fast else (actor.PHASES, .62)

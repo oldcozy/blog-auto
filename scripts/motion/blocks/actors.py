@@ -9,7 +9,7 @@ import math
 import numpy as np
 
 from . import solid
-from .solid import FUR, MATTE, METAL, Kit, chain, move, put, rgb, shade, turn
+from .solid import FUR, MATTE, METAL, Kit, chain, move, put, rgb, rise, shade, turn
 
 DARK = "#2b1d1a"
 
@@ -200,6 +200,11 @@ class Beast(Actor):
 
 
 # ---------------------------------------------------------------- 두 발
+def lying(p):
+    """얼마나 누웠는가(0~1). 눕고 일어나는 동안 머리·손의 셈이 한순간에 바뀌지 않게 이어 준다."""
+    return rise(.35, 1.45, p["pitch"])
+
+
 class Person(Actor):
     SIZE = {"adult": 1.0, "child": .7}
     HEADS = {"adult": 1.0, "child": 1.24}
@@ -220,7 +225,8 @@ class Person(Actor):
     def frames(self, p):
         body = chain(move(p["x"], p["y"], 0), turn("y", p["twist"]), turn("z", p["pitch"]), turn("x", p["roll"]))
         low = put(body, (0, .385, 0))
-        lean = p["pitch"] * .25 + p["neck"] if p["pitch"] < 1 else p["pitch"]  # 몸을 숙여도 얼굴은 앞을 본다
+        lean, flat = p["pitch"] * .25 + p["neck"], lying(p)  # 몸을 숙여도 얼굴은 앞을 본다. 누우면 몸을 따른다
+        lean += (p["pitch"] - lean) * flat
         head = chain(move(*low), turn("y", p["head_yaw"]), turn("z", lean + p["head"]), turn("x", p["head_roll"]))
         return body, low, head
 
