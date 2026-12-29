@@ -11,7 +11,7 @@ import css from "../shortform.module.css";
 import { VISUAL_KIND_LABEL, isDoll, ownPicture, plainText, secondsLabel, shotLabel } from "../shortformText";
 import { aiFillable, aiImageApi, aiRedrawable, needsShotPlan, pendingImages, withReveal } from "./aiImages";
 import { AccentPicker } from "./AccentPicker";
-import { ASSET_EDIT, type StepProps } from "./common";
+import type { StepProps } from "./common";
 import { LookCard } from "./LookCard";
 import { DollWaiting, Looked, RemakeAll, RemakeScene } from "./DollCard";
 import { MotionChoice } from "./MotionCard";
@@ -19,6 +19,8 @@ import { MuseNarration } from "./NarrationCard";
 import { SceneViewer, thumbButtonClass, type ViewerItem } from "./SceneViewer";
 import { changeLine } from "./StepBack";
 
+/** 그림·영상을 바꿀 수 있는 상태(서버 assets.EDIT_STATES). 영상 확인에서 바꾸면 그림·목소리 고르기로 돌아간다. */
+const ASSET_EDIT = new Set(["voice_wait", "final_review"]);
 /** 목소리를 바꿀 수 없는 상태(서버 api._voice_editable). */
 const VOICE_LOCKED = new Set(["voice_queued", "voice_working", "render_queued", "rendering", "approved", "cancelled"]);
 
