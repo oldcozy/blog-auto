@@ -33,7 +33,7 @@ import { DraftNotice, useDraft } from "@/lib/draft";
 import { usePolling } from "@/lib/poll";
 
 import css from "../shortform.module.css";
-import { secondsLabel } from "../shortformText";
+import { secondsLabel, voiceWhy } from "../shortformText";
 import type { StepProps } from "./common";
 
 const sizeLabel = (bytes: number) => `${(bytes / 1024 / 1024).toFixed(1)}MB`;
@@ -178,6 +178,7 @@ export function MuseVoiceCard({ sf, canEdit, busy, run, onError, accept }: StepP
             ))}
           </select>
           <p className="hint" style={{ margin: "4px 0 0" }}>
+            {voiceWhy(sf.narration, voice)}
             {shortformVoiceCostNote(voice)}
           </p>
           {!(request?.status === "taken" && !stale) && (
@@ -208,7 +209,7 @@ export function MuseVoiceCard({ sf, canEdit, busy, run, onError, accept }: StepP
               onError={onError}
             />
           ) : working && stale ? null : (
-            <Button kind="primary" disabled={disabled} onClick={send}>
+            <Button disabled={disabled} onClick={send}>
               {result ? "목소리 다시 입히기" : "뮤즈에게 목소리 입히기"}
             </Button>
           ))}

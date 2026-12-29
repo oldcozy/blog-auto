@@ -6,11 +6,11 @@ import { useEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/Button";
 import { ConfirmButton } from "@/components/ui/ConfirmButton";
-import { WorkerNotice } from "@/components/WorkerNotice";
 import { api, finalReviewBusy, isConflict, isNotFound, shortformApi, type Shortform, type ShortformUsage, type WorkerStatus } from "@/lib/api";
 import { usePolling } from "@/lib/poll";
 
-import { STEPS, isStep, secondsLabel, shortformName, stageOf, statusBadge, stepIndex, stepLabel, won, workingLine, type Step } from "../shortformText";
+import { MakerNotice } from "../MakerNotice";
+import { STEPS, easyWords, isStep, secondsLabel, shortformName, stageOf, stateLabel, statusBadge, stepIndex, stepLabel, won, workingLine, type Step } from "../shortformText";
 import type { StepProps } from "./common";
 import { LoginHint } from "./LoginHint";
 import { ScriptStep } from "./ScriptStep";
@@ -164,8 +164,7 @@ export default function ShortformPage() {
         {canEdit ? "숏폼" : "다른 사람 숏폼"}
       </Link>
       <div className="status-strip">
-        <span className={`badge ${statusBadge(sf)}`}>{sf.status_label}</span>
-        {canEdit && sf.next_action && <span className="badge draft">다음: {sf.next_action}</span>}
+        <span className={`badge ${statusBadge(sf)}`}>{stateLabel(sf)}</span>
         {sf.status === "final_review" && sf.finish?.label && <span className={`badge ${sf.finish.can_approve ? "approved" : "draft"}`}>{sf.finish.label}</span>}
         {sf.has_video && <span>{secondsLabel(sf.video_seconds)}</span>}
         {sf.cost_estimate_krw > 0 && <span>예상 {won(sf.cost_estimate_krw)}</span>}
@@ -181,7 +180,6 @@ export default function ShortformPage() {
             role="tab"
             className="tab"
             aria-selected={step === s.id}
-            style={stepIndex(s.id) > stepIndex(stage) ? { opacity: 0.5 } : undefined}
             onClick={() => go(s.id)}
           >
             {stepLabel(s, sf)}
@@ -206,7 +204,7 @@ export default function ShortformPage() {
         <div className="notice warn" role="alert">
           <p>{conflict}</p>
           <div className="actions">
-            <Button kind="primary" disabled={busy} onClick={reload}>
+            <Button disabled={busy} onClick={reload}>
               새로 불러오기
             </Button>
           </div>
@@ -214,7 +212,7 @@ export default function ShortformPage() {
       )}
       {sf.error && !sf.working && (
         <p className="notice warn">
-          {sf.error}
+          {easyWords(sf.error)}
           <LoginHint text={sf.error} />
         </p>
       )}
@@ -223,7 +221,7 @@ export default function ShortformPage() {
           <p className="card-sub" style={{ margin: 0 }}>
             <span className="badge generating">{sf.status_label}</span> {workingLine(sf)}
           </p>
-          <WorkerNotice worker={worker} />
+          <MakerNotice worker={worker} />
         </section>
       )}
 

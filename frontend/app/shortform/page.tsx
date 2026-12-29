@@ -6,11 +6,11 @@ import { useState } from "react";
 import { NewLink } from "@/components/NewLink";
 import { ScopeSwitch, useScope } from "@/components/ScopeSwitch";
 import { ConfirmButton } from "@/components/ui/ConfirmButton";
-import { WorkerNotice } from "@/components/WorkerNotice";
 import { api, isNotFound, shortformApi, type Shortform, type ShortformUsage, type WorkerStatus } from "@/lib/api";
 import { usePolling } from "@/lib/poll";
 
-import { plainText, secondsLabel, shortformName, statusBadge, workingLine } from "./shortformText";
+import { MakerNotice } from "./MakerNotice";
+import { easyWords, plainText, secondsLabel, shortformName, stateLabel, statusBadge, workingLine } from "./shortformText";
 import { UsageCard } from "./UsageCard";
 
 import css from "./shortform.module.css";
@@ -23,7 +23,7 @@ const dateLabel = (iso: string) =>
 
 function excerpt(sf: Shortform): string {
   if (sf.working) return workingLine(sf);
-  if (sf.error) return sf.error.split("\n")[0];
+  if (sf.error) return easyWords(sf.error).split("\n")[0];
   const scenes = sf.scenes.map((s) => plainText(s.text)).slice(0, 2).join(" · ");
   return scenes || sf.topic || sf.seed || "아직 주제가 없어요.";
 }
@@ -38,11 +38,14 @@ function Thumb({ sf }: { sf: Shortform }) {
 
 function ItemMenu({ sf, onDeleted, onError }: { sf: Shortform; onDeleted: (id: number) => void; onError: (message: string) => void }) {
   const busy = sf.working && !sf.status.endsWith("_queued"); // 서버는 하는 중일 때만 지우기를 막는다
+  const [open, setOpen] = useState(false);
   return (
-    <div style={{ padding: "0 16px 12px" }}>
-      <details>
-        <summary className="iconSummary" aria-label={`${shortformName(sf)} 메뉴`}>⋯</summary>
-        <div className="actions" style={{ marginTop: 8 }}>
+    <>
+      <button type="button" className={css.itemOpen} aria-label={`${shortformName(sf)} 메뉴`} aria-expanded={open} onClick={() => setOpen(!open)}>
+        ⋯
+      </button>
+      {open && (
+        <div className={`actions ${css.itemMenu}`} style={{ marginTop: 0 }}>
           <ConfirmButton
             label="숏폼 지우기"
             what="대본·사실·올린 그림·목소리·영상이 모두 지워져요. 이미 쓴 돈 기록은 남아요."
@@ -55,8 +58,8 @@ function ItemMenu({ sf, onDeleted, onError }: { sf: Shortform; onDeleted: (id: n
           />
           {busy && <p className="hint">만드는 중이에요. 그만둔 뒤 지울 수 있어요.</p>}
         </div>
-      </details>
-    </div>
+      )}
+    </>
   );
 }
 
@@ -120,7 +123,7 @@ export default function ShortformListPage() {
       </div>
       {!unsupported && <UsageCard usage={usage} />}
       {!unsupported && <ScopeSwitch scope={scope} onChange={chooseScope} labels={["전체", "내 숏폼"]} />}
-      <WorkerNotice worker={worker} />
+      <MakerNotice worker={worker} />
       {error && <p className="notice error">{error} 다시 연결하는 중…</p>}
       {!error && items === null && <p className="muted">불러오는 중…</p>}
       {unsupported && <p className="notice warn">서버가 아직 숏폼 기능을 지원하지 않아요. 서버를 새로 올린 뒤 다시 열어 주세요.</p>}
@@ -135,28 +138,24 @@ export default function ShortformListPage() {
           <p>
             아직 숏폼이 없어요.
             <br />
-            궁금한 주제 한 줄을 적으면 조사·대본·사실 확인까지 AI가 하고,
+            위의 새 숏폼에서 궁금한 주제 한 줄을 적으면 조사·대본·사실 확인까지 AI가 하고,
             <br />
             사람은 대본·영상을 확인해요.
           </p>
-          <Link href="/shortform/new" className="btn primary">
-            주제 적고 시작하기
-          </Link>
         </div>
       )}
 
       {items && items.length > 0 && (
         <ul className="post-list">
           {items.map((sf) => (
-            <li key={sf.id}>
+            <li key={sf.id} className={sf.can_edit ? css.item : undefined}>
               <Link href={`/shortform/${sf.id}`} className="post-row">
                 <div className="info">
                   <div className="title">{shortformName(sf)}</div>
                   <div className="excerpt">{excerpt(sf)}</div>
                   <div className="meta">
-                    <span className={`badge ${statusBadge(sf)}`}>{sf.status_label}</span>
+                    <span className={`badge ${statusBadge(sf)}`}>{stateLabel(sf)}</span>
                     {sf.mood === "absurd" && <span>병맛</span>}
-                    {sf.can_edit && sf.next_action && <span className="badge draft">다음: {sf.next_action}</span>}
                     {!sf.can_edit && sf.owner && <span className="owner-tag">{sf.owner.display_name}</span>}
                     {sf.has_video && <span>영상 {secondsLabel(sf.video_seconds)}</span>}
                     {!sf.has_video && sf.scenes.length > 0 && <span>장면 {sf.scenes.length}개</span>}

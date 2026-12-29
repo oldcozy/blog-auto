@@ -79,7 +79,7 @@ export function SoundCard({ sf, canEdit, busy, run }: StepProps) {
           )}
           {(changed || made?.failed) && (
             <div className="actions" style={{ marginTop: 10 }}>
-              <Button kind="primary" disabled={busy} onClick={() => run(() => shortformApi.sound(sf, { on, bed, volume }))}>
+              <Button disabled={busy} onClick={() => run(() => shortformApi.sound(sf, { on, bed, volume }))}>
                 {remix ? "소리만 바꾸기" : "이렇게 넣기"}
               </Button>
             </div>
@@ -224,7 +224,7 @@ export function FinalCheckCard({ sf, canEdit, busy, run, usage, go }: StepProps)
   );
 }
 
-/** [본보기로 기록](#147): 좋았던 편의 흐름과 솜씨를 다음 편 지시문에 짧게 보여 준다. */
+/** [본보기로 기록](#147): 좋았던 편의 흐름과 솜씨를 다음 편 지시문에 짧게 보여 준다. 가끔만 쓰므로 맨 아래에 접어 둔다(#205). */
 export function ExampleCard({ sf, canEdit, onError }: StepProps) {
   const [list, setList] = useState<ShortformExamples | null>(null);
   const [working, setWorking] = useState(false);
@@ -256,8 +256,8 @@ export function ExampleCard({ sf, canEdit, onError }: StepProps) {
   }
 
   return (
-    <section className="card" aria-labelledby="example-heading">
-      <h2 id="example-heading">본보기</h2>
+    <details className="card">
+      <summary>본보기</summary>
       <p className="card-sub">이 편이 마음에 들면 기록해 두세요. 다음 편이 흐름과 솜씨를 따라 해요(물건과 문장은 베끼지 않아요).</p>
       <div className="actions">
         <Button disabled={working || full} onClick={() => change(() => shortformApi.examples.record(sf.id))}>
@@ -265,33 +265,31 @@ export function ExampleCard({ sf, canEdit, onError }: StepProps) {
         </Button>
       </div>
       {full && <p className="hint">{list.max}편까지 기록할 수 있어요. 아래에서 하나를 빼 주세요.</p>}
-      <details className="fold" style={{ marginTop: 10 }}>
-        <summary>
-          기록한 본보기 {list.recorded}/{list.max}
-        </summary>
-        <ul className={css.motionList}>
-          {list.items.map((item) => (
-            <li key={item.key}>
-              <p className={css.motionText}>{item.title}</p>
-              <p className="muted small">
-                장면 {item.scenes}개{item.built_in ? " · 처음부터 있는 것" : ""}
-              </p>
-              {item.can_remove && (
-                <div className={css.motionPicks}>
-                  <ConfirmButton
-                    label="본보기에서 빼기"
-                    confirmLabel="빼기"
-                    tone="cancel"
-                    what="다음 편부터 이 본보기를 따르지 않아요. 숏폼은 그대로 있어요."
-                    disabled={working}
-                    onConfirm={() => change(() => shortformApi.examples.remove(item.key))}
-                  />
-                </div>
-              )}
-            </li>
-          ))}
-        </ul>
-      </details>
-    </section>
+      <h3 style={{ margin: "16px 0 0" }}>
+        기록한 본보기 {list.recorded}/{list.max}
+      </h3>
+      <ul className={css.motionList}>
+        {list.items.map((item) => (
+          <li key={item.key}>
+            <p className={css.motionText}>{item.title}</p>
+            <p className="muted small">
+              장면 {item.scenes}개{item.built_in ? " · 처음부터 있는 것" : ""}
+            </p>
+            {item.can_remove && (
+              <div className={css.motionPicks}>
+                <ConfirmButton
+                  label="본보기에서 빼기"
+                  confirmLabel="빼기"
+                  tone="cancel"
+                  what="다음 편부터 이 본보기를 따르지 않아요. 숏폼은 그대로 있어요."
+                  disabled={working}
+                  onConfirm={() => change(() => shortformApi.examples.remove(item.key))}
+                />
+              </div>
+            )}
+          </li>
+        ))}
+      </ul>
+    </details>
   );
 }

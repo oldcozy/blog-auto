@@ -150,6 +150,7 @@ BUTTONS = [
     Button("다시 조사하고 대본 쓰기", ("script",), lambda sf: research(sf) and not absurd(sf), W, ('label="다시 조사하고 대본 쓰기"',)),
     Button("더 예전 대본", ("script",), lambda sf: research(sf) and bool(sf["older_scripts"]), W, ("<summary>더 예전 대본 {older.length}개</summary>",)),
     # 그림·목소리
+    # 장면마다 보이는 버튼은 하나이고 나머지는 그 옆 [더보기]를 누르면 나온다(More.tsx, #205)
     Button("다시 그리기", ("visual",), lambda sf: picking(sf) and not is_doll(sf) and scene(lambda s, v: v["asset_id"] is not None)(sf), V,
            (*EDIT, '{failed ? "다시 그리기" : "AI 그림"}', 'label="다시 그리기"', "{editable && !doll && aiOn && (visual.asset_id === null || failed ? (")),
     Button("이 장면 다시 짜기", ("visual",), lambda sf: picking(sf) and is_doll(sf) and scene(lambda s, v: not own(s, v))(sf), V,
@@ -157,11 +158,12 @@ BUTTONS = [
     Button("이 장면 다시 짜기", ("video",), lambda sf: watching(sf) and is_doll(sf) and scene(lambda s, v: not own(s, v))(sf), "[id]/DollCard.tsx",
            ('const editable = canEdit && sf.status === "final_review";', "{editable && !ownPicture(sf, scene.n) && (", "이 장면 다시 짜기 </Button>")),
     Button("빼기", ("visual",), lambda sf: picking(sf) and scene(lambda s, v: v["asset_id"] is not None and (own(s, v) or not is_doll(s)))(sf), V,
-           ("{editable && own && (", "{visual.asset_id !== null && (", 'label="빼기"')),
+           ("{editable && own && remove(", "{visual.asset_id !== null && remove(", 'label="빼기"')),
     Button("글자 빼고 그림만", ("visual",), lambda sf: picking(sf) and not is_doll(sf) and scene(lambda s, v: v["asset_kind"] == "card" or (v["asset_id"] is None and v["kind"] == "card"))(sf), V,
-           ('{(isCard || (visual.asset_id === null && visual.kind === "card")) && (', 'label="글자 빼고 그림만"')),
-    Button("AI 그림 전체 다시 그리기", ("visual",), lambda sf: picking(sf) and sf["picture_look"]["look"] != "doll" and redrawable(sf), V,
-           ('label="AI 그림 전체 다시 그리기"', "{redrawable > 0 && !toDoll && (")),
+           ('const hasCard = isCard || (visual.asset_id === null && visual.kind === "card");', "const pictureOnly = editable && !doll && hasCard && (", 'label="글자 빼고 그림만"',
+            'said.includes("글자 빼고 그림만")', "{pictureOnlyNamed && pictureOnly}", "{!pictureOnlyNamed && pictureOnly}")),
+    Button("전부 다시 그리기", ("visual",), lambda sf: picking(sf) and sf["picture_look"]["look"] != "doll" and redrawable(sf), V,
+           ('label="전부 다시 그리기"', "{redrawable > 0 && !toDoll && (")),
     Button("인형 장면 전체 다시 짜기", ("visual",), lambda sf: picking(sf) and sf["picture_look"]["look"] == "doll" and redrawable(sf), V,
            ("{redrawable > 0 && toDoll && (", 'const toDoll = sf.picture_look.look === "doll";')),
     Button("목소리 없이", ("visual",), voice_card, V, ("editable={canEdit && !sf.rewriting && !VOICE_LOCKED.has(sf.status)}", "목소리 없이 </button>",
@@ -177,8 +179,8 @@ BUTTONS = [
            "[id]/NarrationCard.tsx", ("{got && !got.in_use && got.can_use &&", "이 목소리 쓰기 </Button>", 'label="이 목소리 쓰기"')),
     Button("뮤즈 요청 취소", ("visual",), lambda sf: bool((sf["narration"] or {}).get("busy")), "[id]/NarrationCard.tsx", ("{info.busy && (", 'label="뮤즈 요청 취소"')),
     # 영상
-    Button("그림·목소리 고치러 가기", ("video",), lambda sf: watching(sf) and not sf["old_video"], "[id]/VideoStep.tsx",
-           ("{reviewing && canEdit && (", "그림·목소리 고치러 가기 </Button>", "{sf.has_video && !sf.old_video && (")),
+    Button("그림 고치기", ("video",), lambda sf: watching(sf) and not sf["old_video"], "[id]/VideoStep.tsx",
+           ("{reviewing && canEdit && (", "그림 고치기 </Button>", "{sf.has_video && !sf.old_video && (")),
     Button("고화질로 만들기", ("video",), lambda sf: watching(sf) and drafting(sf), "[id]/VideoStep.tsx",
            ("{draft ? (", "고화질로 만들기 </Button>", 'const draft = sf.has_video && (stage === "confirmed" || (stage === "draft" && !sf.old_video));')),
     Button("소리만 바꾸기", ("video",), lambda sf: bool(sf["sound"]) and not sf["sound"]["locked"] and sf["has_video"] and not sf["old_video"], "[id]/FinishCards.tsx",
@@ -188,7 +190,7 @@ BUTTONS = [
            "[id]/MuseVoiceCard.tsx", ("const canSend = !blocked && sf.has_video;", '{result ? "목소리 다시 입히기" : "뮤즈에게 목소리 입히기"}')),
 ]
 # 그 밖에 이 시험이 기대는 줄: 속 그림 칸은 인형 편에 없고 버튼은 고칠 수 있을 때만 있다, 그림 느낌 안내는 가는 길부터 말한다
-OTHER_PINS = [(V, "if (isDoll(sf) || !visual.reveal"), (V, "{editable && (after || canMake) && ("), ("[id]/LookCard.tsx", "return `${wayToVisual(sf, true)}${button}를 눌러야")]
+OTHER_PINS = [(V, "!(isDoll(sf) || !visual.reveal"), (V, "if (!editable || !(after || canMake)) return null;"), ("[id]/LookCard.tsx", "return `${wayToVisual(sf, true)}${button}를 눌러야")]
 START = "시작"  # 새로 만들기 화면(new/page.tsx)에만 있는 버튼
 LOGIN = "Codex 다시 로그인"  # 블로그 화면의 버튼. 숏폼에서는 LoginHint가 그 화면으로 가는 링크를 붙인다
 
@@ -236,7 +238,7 @@ def reason(sf: dict, text: str, here: bool = True) -> str:
 
 
 def look_line(sf: dict) -> str:
-    button = "[인형 장면 전체 다시 짜기]" if sf["picture_look"]["look"] == "doll" else "[AI 그림 전체 다시 그리기]"
+    button = "[인형 장면 전체 다시 짜기]" if sf["picture_look"]["look"] == "doll" else "[전부 다시 그리기]"
     return way(sf, True) + button
 
 
@@ -253,7 +255,7 @@ SAYS = [
     Say("[id]/FinishCards.tsx", '{editable ? ` [${remix ? "소리만 바꾸기" : "이렇게 넣기"}]를 눌러', "video", lambda sf: bool(sf["sound"]) and not sf["sound"]["locked"] and sf["has_video"],
         lambda sf: "[이렇게 넣기]" if sf["old_video"] else "[소리만 바꾸기]"),
     Say("[id]/FinishCards.tsx", "그린 뒤 [영상 만들기]를 다시 눌러야 해요.", "video", lambda sf: watching(sf) and not is_doll(sf), lambda sf: "그린 뒤 [영상 만들기]"),
-    Say("[id]/LookCard.tsx", '"[인형 장면 전체 다시 짜기]" : "[AI 그림 전체 다시 그리기]"', "visual", lambda sf: sf["status"] not in ("approved", "cancelled") and (review(sf) or redrawable(sf)), look_line),
+    Say("[id]/LookCard.tsx", '"[인형 장면 전체 다시 짜기]" : "[전부 다시 그리기]"', "visual", lambda sf: sf["status"] not in ("approved", "cancelled") and (review(sf) or redrawable(sf)), look_line),
     Say("[id]/NarrationCard.tsx", 'info.reuse === "received" && sf.status === "final_review" ? "받아 둔 목소리가 있어요. 맨 위의 [여기로 돌아가서 고치기]를 누르면', "visual", watching,
         lambda sf: "[여기로 돌아가서 고치기]"),
     Say(W, "[다시 조사하고 대본 쓰기]를 눌러 주세요.", "script", lambda sf: research(sf) and not absurd(sf), lambda sf: "[다시 조사하고 대본 쓰기]"),
@@ -297,8 +299,8 @@ LEFT = [
     *(Left("providers.py", text, IMAGE, "그림 실패|영상 확인|완성", PHOTO) for text in ("Codex가 그림을 만들다 멈췄어요", "Codex 그림이 ", "Codex가 그림 파일을", "Codex가 만든 그림 파일을")),
     Left("refit.py", "글자 카드의 글자가 새 문장과", IMAGE, "목소리 고르기|그림 실패|영상 확인", PHOTO),
     Left("refit.py", "새 문장에 맞는 그림을", IMAGE, "목소리 고르기|그림 실패|영상 확인", PHOTO),
-    Left("doll.py", "보여 드린 장면을 고화질로는", ERROR, "초안 확인", "doll"),
-    Left("doll.py", "Claude가 장면 설명을 쓰지 못했어요", IMAGE, "그림 실패", "doll"),
+    Left("doll.py", "그 장면의 [이 장면 다시 짜기]로 바꾼 뒤", ERROR, "초안 확인|목소리 고르기|그림 실패", "doll"),
+    Left("doll.py", "AI가 장면을 짜지 못했어요", IMAGE, "그림 실패", "doll"),
     Left("doll.py", "{}번 장면에는 그림·영상이", REFUSED, "내 그림 있음", "doll"),
     Left("jobs.py", "뮤즈에게 목소리를 맡기거나 [목소리 없이]", ERROR, "목소리 고르기"),
     Left("jobs.py", "목소리 파일이 없어요", ERROR, "목소리 있음"),
@@ -377,7 +379,7 @@ def dead_ends(text: str, sf: dict, tab: str, later: list[dict], after_back: Call
         elif name in shown[here]:
             if name == "여기로 돌아가서 고치기" and after_back:
                 now = after_back(here)
-            elif name == "그림·목소리 고치러 가기":
+            elif name == "그림 고치기":
                 here = "visual"
         elif LATER.search(text[:found.start()]) and (then := next((one for one in later if name in visible(one)[here if words or stage(one) == stage(sf) else stage(one)]), None)):
             now = then  # 탭을 말하지 않았으면 그때 화면이 저절로 여는 탭에 있어야 한다(단계가 바뀔 때만 따라간다)

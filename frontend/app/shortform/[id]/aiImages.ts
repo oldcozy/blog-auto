@@ -1,4 +1,4 @@
-// 숏폼 AI 그림(이슈 #90): [AI 그림 모두 만들기]·[다시 그리기]. 서버 app/shortform/api.py make_missing_images·redraw_scene.
+// 숏폼 AI 그림(이슈 #90): [빈 장면 N개 그리기]·[다시 그리기]. 서버 app/shortform/api.py make_missing_images·redraw_scene.
 // 그림 제공자는 서버 설정(codex면 ChatGPT 구독 0원). 쓸 수 있는지는 usage.image_off가 비었는지로 본다.
 import type { Shortform, ShortformAsset } from "@/lib/api";
 import { json, request } from "@/lib/api/core";
@@ -13,14 +13,14 @@ export const aiImageApi = {
   /** [글자 빼고 그림만](#116): 카드 장면을 글자 없는 그림으로. 배경 그림이 있으면 그대로, 없으면 AI 그림을 새로 그린다 */
   pictureOnly: (sf: Shortform, n: number) =>
     request<Shortform>(`/shortforms/${sf.id}/scenes/${n}/picture-only`, json("POST", base(sf))),
-  /** [AI 그림 전체 다시 그리기](#110): AI 그림 장면(실패 포함)과 글자 카드 장면(배경 그림, #114)을 모두 새로 그린다. 올린 것은 그대로. wish는 인형 편에서 바라는 것 한 줄(#185) */
+  /** [전부 다시 그리기](#110): AI 그림 장면(실패 포함)과 글자 카드 장면(배경 그림, #114)을 모두 새로 그린다. 올린 것은 그대로. wish는 인형 편에서 바라는 것 한 줄(#185) */
   redrawAll: (sf: Shortform, wish = "") => request<Shortform>(`/shortforms/${sf.id}/images/redraw-all`, json("POST", { ...base(sf), wish })),
 };
 
 /** AI가 그리는 줄: AI 그림과 글자 카드(배경 그림, #114). */
 const drawnByAi = (asset: ShortformAsset | undefined): boolean => asset?.kind === "gen_image" || asset?.kind === "card" || asset?.kind === "doll";
 
-/** [AI 그림 전체 다시 그리기]가 새로 그릴 장면(서버 assets.ai_redrawable): 지금 붙은 것이 AI 그림이나 글자 카드(다 됐거나 실패)인 장면. */
+/** [전부 다시 그리기]가 새로 그릴 장면(서버 assets.ai_redrawable): 지금 붙은 것이 AI 그림이나 글자 카드(다 됐거나 실패)인 장면. */
 export const aiRedrawable = (sf: Shortform): number[] =>
   sf.visuals
     .filter((v) => {
@@ -44,7 +44,7 @@ export const pendingImages = (sf: Shortform): number =>
 export const withReveal = (sf: Shortform, numbers: number[]): number =>
   sf.visuals.filter((v) => numbers.includes(v.n) && v.reveal && v.asset_kind !== "card").length;
 
-/** [AI 그림 모두 만들기]가 채울 장면(서버 assets.missing_for_ai): 비었거나 AI 그림 만들기가 실패한 장면. 올린 것은 건드리지 않는다. */
+/** [빈 장면 N개 그리기]가 채울 장면(서버 assets.missing_for_ai): 비었거나 AI 그림 만들기가 실패한 장면. 올린 것은 건드리지 않는다. */
 export const aiFillable = (sf: Shortform): number[] =>
   sf.visuals
     .filter((v) => {

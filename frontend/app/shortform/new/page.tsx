@@ -40,7 +40,7 @@ export default function NewShortformPage() {
 }
 
 /**
- * 새 숏폼(이슈 #85 ②). 기본은 주제 한 줄을 적고 분위기를 고른 뒤(#180) [시작] = 승인 ①(바로 조사로, 병맛이면 바로 대본으로).
+ * 새 숏폼(이슈 #85 ②). 기본은 주제 한 줄을 적고 분위기를 고른 뒤(#180) [시작] = 주제 승인(바로 조사로, 병맛이면 바로 대본으로).
  * 병맛은 주제를 비우고 누르면 소재 5개를 먼저 받는다(관심 분야는 쓰지 않는다).
  * [AI 후보 5개 받기]는 보조: 관심 분야 목록 안에서 후보를 받는다. 받는 동안 만든 숏폼 번호를 주소(?id=)에 남겨,
  * 새로 고쳐도 이어 보고, 기다리는 중에도 직접 쓴 주제로 그 숏폼을 시작한다(새로 만들지 않아 하루 편 수를 두 번 세지 않는다).
@@ -154,7 +154,7 @@ function NewShortform() {
     }
   }
 
-  /** [시작] = 승인 ①. 후보를 받던 숏폼이 있으면 그것을 직접 쓴 주제로 시작한다(새로 만들지 않는다). */
+  /** [시작] = 주제 승인. 후보를 받던 숏폼이 있으면 그것을 직접 쓴 주제로 시작한다(새로 만들지 않는다). */
   async function start() {
     const made = await run(() =>
       pending && !pending.topic_approved_at
@@ -266,11 +266,11 @@ function NewShortform() {
         <p className="hint" style={{ margin: "12px 0 0" }}>
           {absurd && !topicText
             ? "주제를 비워 두면 소재 5개를 먼저 내 드려요. 그 가운데 하나를 고르면 대본을 써요."
-            : `[시작]을 누르면 이 주제로 승인한 거예요(승인 ①). 바로 ${absurd ? "이야기를 지어 대본을 써요" : "출처 있는 사실을 모으고 대본을 써요"}.`}
+            : `[시작]을 누르면 이 주제로 바로 ${absurd ? "이야기를 지어 대본을 써요" : "출처 있는 사실을 모으고 대본을 써요"}.`}
         </p>
         <div className="actions" style={{ marginTop: 12 }}>
           {(!absurd || topicText) && (
-            <Button kind="primary" disabled={busy || !topicText} onClick={start}>
+            <Button kind={picked === null ? "primary" : "secondary"} disabled={busy || !topicText} onClick={start}>
               {busy ? "시작하는 중…" : "시작"}
             </Button>
           )}

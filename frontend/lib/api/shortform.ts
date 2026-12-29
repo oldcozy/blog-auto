@@ -307,6 +307,8 @@ export type ShortformNarration = {
     issues: NarrationIssue[];
   } | null;
   voice_outdated: boolean;
+  /** voice가 이 편에 이미 맡긴 목소리인가. 아니면 처음 고르는 무료 목소리(#205) */
+  voice_asked?: boolean;
   connected: boolean;
   /** 맡길 수 없는 까닭. 비면 맡길 수 있다 */
   can_entrust: string;
@@ -366,7 +368,7 @@ export type ShortformMotion = {
   waiting_turn: boolean;
   /** 확대 방식으로 만든 까닭(프로그램 꺼짐·시간 넘음 등). 없으면 빈 값 */
   note: string;
-  scenes: { n: number; state: "working" | "done" | "failed" | "off"; label: string; note: string }[];
+  scenes: { n: number; state: "working" | "done" | "failed" | "off"; label: string; note: string; more?: string }[];
   /** 움직이는 인형 편(#179)이면 기다리는 까닭과 화질마다 걸린 시간. 다른 느낌이면 null */
   doll?: { waiting: string; times: { draft?: ShortformDollTimes; high?: ShortformDollTimes } } | null;
 };

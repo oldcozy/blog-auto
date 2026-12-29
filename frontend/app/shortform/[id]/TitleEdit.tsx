@@ -48,7 +48,7 @@ export function TitleEdit({ sf, canEdit, busy, run }: Pick<StepProps, "sf" | "ca
         {sf.script_mood === "absurd" ? "대본 다시 쓰기" : "대본만 다시 쓰기"}]를 권해요.
       </p>
       <div className="actions" style={{ marginTop: 8 }}>
-        <Button kind="primary" small type="submit" disabled={busy || !title.text.trim() || title.text.trim() === sf.title}>
+        <Button small type="submit" disabled={busy || !title.text.trim() || title.text.trim() === sf.title}>
           저장
         </Button>
         <Button
@@ -60,7 +60,7 @@ export function TitleEdit({ sf, canEdit, busy, run }: Pick<StepProps, "sf" | "ca
             title.clear();
           }}
         >
-          그만두기
+          닫기
         </Button>
       </div>
     </form>

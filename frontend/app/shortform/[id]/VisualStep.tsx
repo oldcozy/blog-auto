@@ -9,16 +9,17 @@ import { copyText } from "@/lib/clipboard";
 import { DraftKept, DraftNotice, useDraft, usePanelFocus, type Draft } from "@/lib/draft";
 
 import css from "../shortform.module.css";
-import { VISUAL_KIND_LABEL, isDoll, ownPicture, plainText, secondsLabel, shotLabel } from "../shortformText";
+import { VISUAL_KIND_LABEL, isDoll, ownPicture, plainText, objectParticle, secondsLabel, shotLabel } from "../shortformText";
 import { aiFillable, aiImageApi, aiRedrawable, needsShotPlan, pendingImages, withReveal } from "./aiImages";
-import { AccentPicker } from "./AccentPicker";
+import { AccentPicker, hasAccent } from "./AccentPicker";
 import type { StepProps } from "./common";
 import { reasonText } from "./ways";
 import { LoginHint } from "./LoginHint";
 import { LookCard } from "./LookCard";
 import { DollWaiting, Looked, RemakeAll, RemakeScene } from "./DollCard";
+import { More } from "./More";
 import { MotionChoice } from "./MotionCard";
-import { MuseNarration } from "./NarrationCard";
+import { MuseNarration, voiceNeeded } from "./NarrationCard";
 import { SceneViewer, thumbButtonClass, type ViewerItem } from "./SceneViewer";
 import { changeLine } from "./StepBack";
 
@@ -56,18 +57,38 @@ function viewerItems(sf: Shortform): ViewerItem[] {
 
 const afterSrc = (sf: Shortform, v: ShortformVisual, small = false) => shortformApi.scene.afterUrl(sf.id, v.n, v.after?.file_v ?? "", small);
 
-/** 속이 드러나는 장면의 두 번째 그림(#140): 작게 보여 주고, 그것만 다시 만들거나 뺄 수 있다. */
-function AfterPicture({ sf, visual, editable, aiOn, busy, run, onOpen }: {
-  sf: Shortform;
-  visual: ShortformVisual;
-  editable: boolean;
-  aiOn: boolean;
-  busy: boolean;
-  run: StepProps["run"];
-  onOpen?: (src: string) => void;
-}) {
+type AfterProps = { sf: Shortform; visual: ShortformVisual; editable: boolean; aiOn: boolean; busy: boolean; run: StepProps["run"] };
+
+const hasAfter = (sf: Shortform, visual: ShortformVisual) =>
+  !(isDoll(sf) || !visual.reveal || visual.asset_kind === "card" || visual.asset_kind.startsWith("upload"));
+
+/** 속 그림의 버튼. 할 일이 남았으면(없거나 실패) 속 그림 옆에, 다 됐으면 [더보기] 안에 둔다(#205). */
+function AfterButtons({ sf, visual, editable, aiOn, busy, run }: AfterProps) {
   const { after } = visual;
-  if (isDoll(sf) || !visual.reveal || visual.asset_kind === "card" || visual.asset_kind.startsWith("upload")) return null;
+  const canMake = aiOn && visual.ready;
+  if (!editable || !(after || canMake)) return null;
+  return (
+    <div className="actions" style={{ marginTop: 6 }}>
+      {(after ? aiOn : canMake) && (
+        <Button small grow={false} disabled={busy} onClick={() => run(() => shortformApi.scene.redrawAfter(sf, visual.n))}>
+          {after ? "속 그림 다시" : "속 그림 만들기"}
+        </Button>
+      )}
+      <ConfirmButton
+        label="속 그림 빼기"
+        what={`장면 ${visual.n}의 속 그림을 버려요. 앞 그림은 그대로 두고, 다시 그려도 속 그림은 만들지 않아요.`}
+        disabled={busy}
+        onConfirm={() => run(() => shortformApi.scene.removeAfter(sf, visual.n))}
+      />
+    </div>
+  );
+}
+
+/** 속이 드러나는 장면의 두 번째 그림(#140): 작게 보여 주고, 그것만 다시 만들거나 뺄 수 있다. */
+function AfterPicture({ onOpen, ...props }: AfterProps & { onOpen?: (src: string) => void }) {
+  const { sf, visual } = props;
+  const { after } = visual;
+  if (!hasAfter(sf, visual)) return null;
   const src = after?.has_file ? afterSrc(sf, visual) : "";
   const state =
     after?.status === "done"
@@ -79,7 +100,6 @@ function AfterPicture({ sf, visual, editable, aiOn, busy, run, onOpen }: {
           : after || !visual.ready
             ? "앞 그림을 다 그리면 속 그림도 만들어요."
             : "속 그림이 아직 없어요. 앞 그림은 그대로 두고 속 그림만 만들 수 있어요.";
-  const canMake = aiOn && visual.ready;
   return (
     <div className={css.after}>
       {src && (
@@ -92,21 +112,7 @@ function AfterPicture({ sf, visual, editable, aiOn, busy, run, onOpen }: {
         <p className="muted small" style={{ margin: 0 }} role={after?.status === "working" ? "status" : undefined}>
           {state}
         </p>
-        {editable && (after || canMake) && (
-          <div className="actions" style={{ marginTop: 6 }}>
-            {(after ? aiOn : canMake) && (
-              <Button small grow={false} disabled={busy} onClick={() => run(() => shortformApi.scene.redrawAfter(sf, visual.n))}>
-                {after ? "속 그림 다시" : "속 그림 만들기"}
-              </Button>
-            )}
-            <ConfirmButton
-              label="속 그림 빼기"
-              what={`장면 ${visual.n}의 속 그림을 버려요. 앞 그림은 그대로 두고, 다시 그려도 속 그림은 만들지 않아요.`}
-              disabled={busy}
-              onConfirm={() => run(() => shortformApi.scene.removeAfter(sf, visual.n))}
-            />
-          </div>
-        )}
+        {after?.status !== "done" && <AfterButtons {...props} />}
       </div>
     </div>
   );
@@ -164,11 +170,11 @@ function CardForm({ visual, main, sub, busy, onSave, onClose }: { visual: Shortf
       <input id={`card-sub-${visual.n}`} type="text" {...sub.input} />
       <DraftNotice draft={sub} />
       <div className="actions" style={{ marginTop: 8 }}>
-        <Button kind="primary" small disabled={busy} onClick={onSave}>
+        <Button small disabled={busy} onClick={onSave}>
           글자 카드로
         </Button>
         <Button small disabled={busy} onClick={onClose}>
-          그만두기
+          닫기
         </Button>
       </div>
     </>
@@ -220,6 +226,11 @@ function SceneVisual({ sf, visual, text, scene, accentEditable, editable, aiOn, 
   const isCard = visual.asset_kind === "card";
   // 카드 배경 그림을 못 그려 검은 바탕 카드로 넣은 경우(서버는 done + 까닭)
   const cardFallback = isCard && asset?.status === "done" && asset.error ? asset.error : "";
+  // 이 장면의 안내가 [이름]으로 시키는 버튼은 접지 않는다(#205)
+  const said = [failed ? asset?.error : "", cardFallback, ...visual.quality_warnings].join(" ");
+  const byHand = !doll && !aiOn && !visual.ready; // AI 그림을 못 쓰는 편의 빈 장면: 직접 만들어 올리는 것이 할 일이다
+  const hasCard = isCard || (visual.asset_id === null && visual.kind === "card");
+  const accent = scene && hasAccent(sf, scene) && accentEditable;
 
   async function send(file: File | undefined) {
     if (!file) return;
@@ -238,8 +249,46 @@ function SceneVisual({ sf, visual, text, scene, accentEditable, editable, aiOn, 
     }
   }
 
+  // 버튼: 장면마다 하나만 보이고 나머지는 [더보기] 안에 있다(#205)
+  const cardDraft = cardMain.dropped || cardMain.unsaved ? cardMain : cardSub;
+  const copyable = Boolean(visual.full_prompt) && !doll;
+  const copyButton = copyable && (
+    <Button small grow={false} onClick={copyPrompt}>
+      {copied ? "복사했어요" : "영상 AI에 넣을 글 복사"}
+    </Button>
+  );
+  const upload = editable && !doll && (
+    <>
+      <Button small grow={false} disabled={busy} onClick={() => videoInput.current?.click()}>
+        영상 조각 올리기
+      </Button>
+      <Button small grow={false} disabled={busy} onClick={() => imageInput.current?.click()}>
+        그림 올리기
+      </Button>
+    </>
+  );
+  const pictureOnlyNamed = said.includes("글자 빼고 그림만");
+  const pictureOnly = editable && !doll && hasCard && (
+    <ConfirmButton
+      label="글자 빼고 그림만"
+      tone="cancel"
+      what={`장면 ${visual.n}의 카드 글자를 빼고 그림만 남겨요. 이미 배경 그림이 있으면 그대로 쓰고, 없으면 AI 그림을 새로 그려요.${sf.status === "final_review" ? " 영상을 다시 만들어야 해요." : ""} 되돌릴 수 없어요.`}
+      disabled={busy}
+      onConfirm={() => run(() => aiImageApi.pictureOnly(sf, visual.n))}
+    />
+  );
+  const remove = (then: string) => (
+    <ConfirmButton
+      label="빼기"
+      what={`장면 ${visual.n}의 ${current || "그림"}을 빼요. ${then}`}
+      disabled={busy}
+      onConfirm={() => run(() => shortformApi.scene.remove(sf, visual.n))}
+    />
+  );
+  const folded = Boolean(accent || (editable && !doll) || copyable);
+
   return (
-    <li className={css.visual}>
+    <li id={`visual-row-${visual.n}`} tabIndex={-1} className={css.visual}>
       <Media sf={sf} visual={visual} asset={asset} onOpen={onOpen} />
       <div style={{ minWidth: 0 }}>
         <div className={css.sceneHead}>
@@ -259,7 +308,6 @@ function SceneVisual({ sf, visual, text, scene, accentEditable, editable, aiOn, 
         <p className={css.sceneText} style={{ fontSize: 15 }}>
           {plainText(text)}
         </p>
-        {scene && <AccentPicker sf={sf} scene={scene} editable={accentEditable} busy={busy} run={run} />}
         {looked && <Looked line={looked} more={visual.looked ? visual.looked_more : undefined} />}
         {visual.card && (
           <p className="muted small" style={{ margin: "4px 0" }}>
@@ -274,7 +322,7 @@ function SceneVisual({ sf, visual, text, scene, accentEditable, editable, aiOn, 
           </p>
         )}
         <AfterPicture sf={sf} visual={visual} editable={editable} aiOn={aiOn} busy={busy} run={run} onOpen={onOpen} />
-        {failed && asset?.error && (
+        {failed && asset?.error && !doll && (
           <p className="notice warn" style={{ margin: "6px 0" }}>
             {reasonText(sf, asset.error, canFix)}
             {canFix && <LoginHint text={asset.error} />}
@@ -294,88 +342,79 @@ function SceneVisual({ sf, visual, text, scene, accentEditable, editable, aiOn, 
             {reasonText(sf, w, canFix)}
           </p>
         ))}
-        {visual.full_prompt && !doll && (
-          <details>
-            <summary className="small">Flow 영상 지시문</summary>
-            <div className={css.prompt}>{visual.full_prompt}</div>
-          </details>
-        )}
         {progress !== null && (
           <p className="hint" role="status">
             올리는 중 {Math.round(progress * 100)}%
           </p>
         )}
-        <div className="actions" style={{ marginTop: 6 }}>
-          {visual.full_prompt && !doll && (
-            <Button small grow={false} onClick={copyPrompt}>
-              {copied ? "복사했어요" : "지시문 복사"}
-            </Button>
-          )}
-          {editable && doll && !own && <RemakeScene sf={sf} n={visual.n} busy={busy} run={run} />}
-          {editable && own && (
-            <ConfirmButton
-              label="빼기"
-              what={`장면 ${visual.n}의 ${current || "그림"}을 빼요. 빼면 이 장면도 인형 장면으로 짤 수 있어요.`}
-              disabled={busy}
-              onConfirm={() => run(() => shortformApi.scene.remove(sf, visual.n))}
-            />
-          )}
-          {editable && !doll && aiOn && (visual.asset_id === null || failed ? (
-            <Button small grow={false} disabled={busy} onClick={() => run(() => aiImageApi.redraw(sf, visual.n))}>
-              {failed ? "다시 그리기" : "AI 그림"}
-            </Button>
-          ) : (
-            <ConfirmButton
-              label="다시 그리기"
-              what={`${isCard ? `장면 ${visual.n} 카드의 배경 그림을 새로 그려요. 카드 글자는 그대로예요. 못 그리면 지금 카드를 그대로 둬요.` : `장면 ${visual.n}의 ${current || "그림"}을 버리고 AI 그림으로 새로 그려요.`}${sf.status === "final_review" ? " 영상을 다시 만들어야 해요." : ""}`}
-              disabled={busy}
-              onConfirm={() => run(() => aiImageApi.redraw(sf, visual.n))}
-            />
-          ))}
-          {editable && !doll && (
-            <>
-              <Button small grow={false} disabled={busy} onClick={() => videoInput.current?.click()}>
-                영상 조각 올리기
-              </Button>
-              <Button small grow={false} disabled={busy} onClick={() => imageInput.current?.click()}>
-                그림 올리기
-              </Button>
-              <Button id={`card-open-${visual.n}`} small grow={false} disabled={busy} onClick={() => setCardOpen(true)}>
-                글자 카드
-              </Button>
-              {!cardOpen && <DraftKept draft={cardMain.dropped || cardMain.unsaved ? cardMain : cardSub} />}
-              {(isCard || (visual.asset_id === null && visual.kind === "card")) && (
-                <ConfirmButton
-                  label="글자 빼고 그림만"
-                  what={`장면 ${visual.n}의 카드 글자를 빼고 그림만 남겨요. 이미 배경 그림이 있으면 그대로 쓰고, 없으면 AI 그림을 새로 그려요.${sf.status === "final_review" ? " 영상을 다시 만들어야 해요." : ""}`}
-                  disabled={busy}
-                  onConfirm={() => run(() => aiImageApi.pictureOnly(sf, visual.n))}
-                />
-              )}
-              {visual.asset_id !== null && (
-                <ConfirmButton
-                  label="빼기"
-                  what={`장면 ${visual.n}의 ${current || "그림"}을 빼요. 빼면 다시 채워야 영상을 만들 수 있어요.`}
-                  disabled={busy}
-                  onConfirm={() => run(() => shortformApi.scene.remove(sf, visual.n))}
-                />
-              )}
-            </>
-          )}
-        </div>
-        {editable && cardOpen && (
-          <div ref={cardPanel} className="confirm neutral" style={{ marginTop: 8 }}>
-            <CardForm
-              visual={visual}
-              main={cardMain}
-              sub={cardSub}
-              busy={busy}
-              onClose={closeCard}
-              onSave={async () => {
-                if (await run(() => shortformApi.scene.card(sf, visual.n, cardMain.text.trim(), cardSub.text.trim()))) closeCard();
-              }}
-            />
-          </div>
+        {(editable || folded) && (
+          <More
+            what={`장면 ${visual.n}`}
+            kept={editable && !doll && <DraftKept draft={cardDraft} />}
+            shown={
+              <>
+                {editable && doll && !own && <RemakeScene sf={sf} n={visual.n} busy={busy} run={run} />}
+                {editable && own && remove("빼면 이 장면도 인형 장면으로 짤 수 있어요.")}
+                {editable && !doll && aiOn && (visual.asset_id === null || failed ? (
+                  <Button small grow={false} disabled={busy} onClick={() => run(() => aiImageApi.redraw(sf, visual.n))}>
+                    {failed ? "다시 그리기" : "AI 그림"}
+                  </Button>
+                ) : (
+                  <ConfirmButton
+                    label="다시 그리기"
+                    tone="cancel"
+                    what={`${isCard ? `장면 ${visual.n} 카드의 배경 그림을 새로 그려요. 카드 글자는 그대로예요. 못 그리면 지금 카드를 그대로 둬요.` : `장면 ${visual.n}의 ${current || "그림"}을 버리고 AI 그림으로 새로 그려요.`}${sf.status === "final_review" ? " 영상을 다시 만들어야 해요." : ""} 되돌릴 수 없어요.`}
+                    disabled={busy}
+                    onConfirm={() => run(() => aiImageApi.redraw(sf, visual.n))}
+                  />
+                ))}
+                {byHand && upload}
+                {byHand && copyButton}
+                {pictureOnlyNamed && pictureOnly}
+              </>
+            }
+          >
+            {folded && (
+              <>
+                {accent && <AccentPicker sf={sf} scene={scene} editable busy={busy} run={run} />}
+                {visual.after?.status === "done" && hasAfter(sf, visual) && <AfterButtons sf={sf} visual={visual} editable={editable} aiOn={aiOn} busy={busy} run={run} />}
+                <div className="actions">
+                  {editable && !doll && (
+                    <>
+                      {!byHand && upload}
+                      <Button id={`card-open-${visual.n}`} small grow={false} disabled={busy} onClick={() => setCardOpen(true)}>
+                        글자 카드
+                      </Button>
+                      {!cardOpen && <DraftKept draft={cardDraft} />}
+                      {!pictureOnlyNamed && pictureOnly}
+                      {visual.asset_id !== null && remove("빼면 다시 채워야 영상을 만들 수 있어요.")}
+                    </>
+                  )}
+                  {!byHand && copyButton}
+                </div>
+                {editable && cardOpen && (
+                  <div ref={cardPanel} className="confirm neutral" style={{ marginTop: 8 }}>
+                    <CardForm
+                      visual={visual}
+                      main={cardMain}
+                      sub={cardSub}
+                      busy={busy}
+                      onClose={closeCard}
+                      onSave={async () => {
+                        if (await run(() => shortformApi.scene.card(sf, visual.n, cardMain.text.trim(), cardSub.text.trim()))) closeCard();
+                      }}
+                    />
+                  </div>
+                )}
+                {copyable && (
+                  <details>
+                    <summary className="small">자세히: 영상 AI에 넣을 글</summary>
+                    <div className={css.prompt}>{visual.full_prompt}</div>
+                  </details>
+                )}
+              </>
+            )}
+          </More>
         )}
         <input ref={videoInput} type="file" hidden accept={SHORTFORM_UPLOAD.videoAccept} onChange={(e) => { send(e.target.files?.[0]); e.target.value = ""; }} />
         <input ref={imageInput} type="file" hidden accept={SHORTFORM_UPLOAD.imageAccept} onChange={(e) => { send(e.target.files?.[0]); e.target.value = ""; }} />
@@ -384,12 +423,16 @@ function SceneVisual({ sf, visual, text, scene, accentEditable, editable, aiOn, 
   );
 }
 
+/** 화풍 직접 적기: 가끔만 쓰므로 접어 둔다(#205). 적던 글이 남아 있으면 접힌 채로도 알린다. */
 function StyleCard({ sf, editable, busy, run }: { sf: Shortform; editable: boolean; busy: boolean; run: StepProps["run"] }) {
   const style = useDraft(`${sf.id}:style`, sf.visual_style, SHORTFORM_LIMITS.styleMax);
   return (
-    <section className="card" aria-labelledby="style-heading">
-      <h2 id="style-heading">화풍</h2>
-      <p className="card-sub">직접 정하고 싶을 때만 적어요. 적으면 위에서 고른 그림 느낌보다 먼저 쓰고, 장면 지시문과 AI 그림에 같이 붙어요. 예: 부드러운 수채 삽화, 따뜻한 색</p>
+    <details className="card">
+      <summary>
+        <span id="style-heading">더보기: 화풍 직접 적기</span>
+        {editable ? <DraftKept draft={style} /> : null}
+      </summary>
+      <p className="card-sub">직접 정하고 싶을 때만 적어요. 적으면 위에서 고른 그림 느낌보다 먼저 쓰고, 장면 그림에 모두 같이 들어가요. 예: 부드러운 수채 삽화, 따뜻한 색</p>
       <textarea rows={2} aria-labelledby="style-heading" readOnly={!editable} {...style.input} />
       {editable && <DraftNotice draft={style} />}
       {editable && (
@@ -405,7 +448,7 @@ function StyleCard({ sf, editable, busy, run }: { sf: Shortform; editable: boole
           </Button>
         </div>
       )}
-    </section>
+    </details>
   );
 }
 
@@ -420,13 +463,13 @@ function paceLine(sf: Shortform): string {
   return `보통 빠르기로 맞췄어요 · ${raw}${limited}`;
 }
 
-/** [목소리 빼기]: 목소리 칸과, 들어 있는 목소리 때문에 영상을 만들 수 없다고 말하는 줄 옆에. */
+/** [목소리 빼기]: 목소리 칸과, 들어 있는 목소리 때문에 영상을 만들 수 없다고 말하는 줄 옆에. 되돌릴 수 있든 없든 늘 같은 모양이다(#205). */
 function RemoveVoice({ sf, busy, run }: Pick<StepProps, "sf" | "busy" | "run">) {
   return (
     <ConfirmButton
       label="목소리 빼기"
-      tone={sf.undo ? "cancel" : "danger"}
-      what={`${sf.options.voice?.muse_request_id ? "뮤즈에게 받은 목소리를 빼요." : "올린 목소리 파일을 빼요."}${sf.undo ? " 새 영상이 나오기 전에 [돌아가기 취소]를 하면 돌아와요." : ""}`}
+      tone="cancel"
+      what={`${sf.options.voice?.muse_request_id ? "뮤즈에게 받은 목소리를 빼요." : "올린 목소리 파일을 빼요."}${sf.undo ? " 새 영상이 나오기 전에 [돌아가기 취소]를 하면 돌아와요." : " 되돌릴 수 없어요."}`}
       disabled={busy}
       onConfirm={() => run(() => shortformApi.voice.remove(sf))}
     />
@@ -502,7 +545,41 @@ function VoiceCard(props: StepProps & { editable: boolean; received: boolean; mo
   );
 }
 
-/** [AI 그림 전체 다시 그리기] 확인 문구: 몇 장·걸리는 시간·올린 것은 그대로·예전 편이면 샷 계획부터. */
+/** 그림이 없어 영상을 만들 수 없는 장면(#205): 번호를 누르면 그 장면으로 간다. 못 그린 인형 장면은 까닭마다 한 번만 말한다. */
+function EmptyScenes({ sf, failures }: { sf: Shortform; failures: boolean }) {
+  const jump = (n: number) => {
+    const row = document.getElementById(`visual-row-${n}`);
+    row?.scrollIntoView({ block: "center" });
+    row?.focus({ preventScroll: true });
+  };
+  const reasons = new Map<string, number[]>();
+  for (const n of sf.missing_pictures) {
+    const visual = sf.visuals.find((v) => v.n === n);
+    const asset = sf.assets.find((a) => a.id === visual?.asset_id);
+    const why = failures && isDoll(sf) && asset?.status === "failed" ? asset.error : "";
+    reasons.set(why, [...(reasons.get(why) ?? []), n]);
+  }
+  return (
+    <>
+      {[...reasons].map(([why, numbers]) => (
+        <p key={why} className="notice warn" role="note">
+          장면{" "}
+          {numbers.map((n, i) => (
+            <span key={n}>
+              {i > 0 && ", "}
+              <button type="button" className={`link-btn ${css.sceneLink}`} aria-label={`장면 ${n}로 가기`} onClick={() => jump(n)}>
+                {n}
+              </button>
+            </span>
+          ))}
+          {why ? `${objectParticle(numbers[numbers.length - 1])} 그리지 못했어요. ${reasonText(sf, why, sf.can_edit)}` : "에 그림이 없어요. 모두 채우면 영상을 만들 수 있어요. 번호를 누르면 그 장면으로 가요."}
+        </p>
+      ))}
+    </>
+  );
+}
+
+/** [전부 다시 그리기] 확인 문구: 몇 장·걸리는 시간·올린 것은 그대로·예전 편이면 찍는 방식부터. */
 function redrawAllWhat(sf: Shortform, count: number, inside: number): string {
   if (sf.picture_look.look === "doll") {
     return `${count}장면을 모두 버리고 등장인물부터 다시 정해 움직이는 인형으로 새로 짜요. 올린 사진·영상 조각은 그대로 둬요.${sf.old_video ? " 예전 영상은 새 영상이 나올 때까지 있어요." : ""} 다 되면 [영상 만들기]를 다시 눌러 주세요.`;
@@ -511,13 +588,13 @@ function redrawAllWhat(sf: Shortform, count: number, inside: number): string {
     `AI 그림 ${count}장을 모두 버리고 새로 그려요.${inside ? ` 속 그림 ${inside}장도 다시 만들어요.` : ""} 한 장에 1분쯤, 모두 약 ${count + inside}분 걸려요.`,
     "글자 카드는 글자 그대로 배경 그림만 새로 그려요. 올린 사진·영상 조각은 그대로 둬요.",
   ];
-  if (needsShotPlan(sf)) parts.push("샷 계획이 없는 예전 편이라 장면마다 찍는 방식을 먼저 정해요(대본 글은 그대로).");
+  if (needsShotPlan(sf)) parts.push("예전 편이라 장면마다 어떻게 찍을지부터 정해요(대본 글은 그대로).");
   if (sf.old_video) parts.push("예전 영상은 새 영상이 나올 때까지 있어요.");
   parts.push("다 그리면 [영상 만들기]를 다시 눌러 주세요.");
   return parts.join(" ");
 }
 
-/** 그림·영상 조각·목소리(승인 ② 뒤): 장면마다 올리기·카드·빼기·지시문 복사, 화풍, 목소리, [영상 만들기]. */
+/** 그림·영상 조각·목소리(대본 승인 뒤): 장면마다 [다시 그리기]와 [더보기], 화풍, 목소리, [영상 만들기]. */
 export function VisualStep(props: StepProps) {
   const { sf, busy, run, onError, usage } = props;
   // 영상 확인 상태에서는 읽기 전용으로 연다(그림 크게 보기만). 고치려면 위의 [여기로 돌아가서 고치기](StepBack, #145)
@@ -569,7 +646,7 @@ export function VisualStep(props: StepProps) {
               : "대본을 승인하면 열려요. 그 전에는 돈이 드는 일을 하지 않아요."}
           </p>
           {sf.visuals.some((v) => v.full_prompt && !v.has_file) && (
-            <p className="hint">미리 Flow에서 만들어 두려면 아래 장면 지시문을 복사해 쓰세요(승인 뒤 올릴 수 있어요).</p>
+            <p className="hint">영상 조각을 미리 만들어 두려면 장면의 더보기에서 글을 복사해 영상 AI에 넣어 주세요(승인한 뒤 올릴 수 있어요).</p>
           )}
           <ol className={css.sceneList}>
             {sf.visuals
@@ -585,6 +662,8 @@ export function VisualStep(props: StepProps) {
   }
 
   const voiceReady = mode !== "upload" || sf.has_voice || Boolean(sf.options.voice?.source) || received;
+  // 목소리를 맡길 차례면 파란 버튼은 [뮤즈에게 맡기기] 하나다(#205)
+  const voiceFirst = !voiceReady || (mode === "upload" && voiceNeeded(sf.narration) && !sf.narration?.can_entrust);
   const uploaded = Boolean(sf.options.voice?.source) || (sf.has_voice && (sf.options.voice?.mode !== "ai" || Boolean(sf.options.voice?.name)));
   // 올리거나 받은 목소리는 사람이 뺀 뒤에만 다른 방식으로(서버 api.request_render와 같다)
   const blocked = (mode === "none" && sf.has_voice) || (mode !== "upload" && uploaded);
@@ -604,8 +683,8 @@ export function VisualStep(props: StepProps) {
           {doll
             ? "대본을 승인하면 AI가 등장인물을 정하고 장면마다 무엇이 벌어지는지 짜요. 노트북이 첫 모습을 한 장씩 그려 보여 줘요."
             : aiOn
-            ? `대본을 승인하면 비어 있는 장면을 AI 그림(Codex, 0원)으로 한 장씩 채워요. 글자 카드도 그 장면 그림 위에 숫자를 크게 얹어요. 첫 AI 그림을 기준으로 화풍을 맞춰요. ${editable ? "마음에 안 들면 [다시 그리기]를 누르거나, 직접 만든 영상 조각·그림을 올리거나 글자 카드로 바꿔도 돼요." : sf.working ? "다 되면 장면마다 다시 그리거나 직접 올린 것으로 바꿀 수 있어요." : ""}`
-            : "장면마다 지시문을 복사해 Flow에서 영상 조각을 만들어 올려요. 첫 장면에서 만든 그림을 기준 그림으로 넣으면 화풍이 이어져요. 모자란 장면만 그림이나 글자 카드로."}
+            ? `대본을 승인하면 비어 있는 장면을 AI 그림(0원)으로 한 장씩 채워요. 글자 카드도 그 장면 그림 위에 숫자를 크게 얹어요. 첫 AI 그림을 기준으로 화풍을 맞춰요. ${editable ? "마음에 안 들면 [다시 그리기]를 누르거나, 더보기에서 직접 만든 영상 조각·그림을 올리거나 글자 카드로 바꿔도 돼요." : sf.working ? "다 되면 장면마다 다시 그리거나 직접 올린 것으로 바꿀 수 있어요." : ""}`
+            : "장면마다 글을 복사해 영상 AI에서 조각을 만들어 올려요. 첫 장면에서 만든 그림을 기준 그림으로 넣으면 화풍이 이어져요. 모자란 장면만 그림이나 글자 카드로."}
         </p>
         {doll && drawing > 0 && <DollWaiting sf={sf} />}
         {!doll && drawing > 0 && (
@@ -614,15 +693,13 @@ export function VisualStep(props: StepProps) {
           </p>
         )}
         {sf.missing_pictures.length > 0 && drawing === 0 && (
-          <p className="notice warn" role="note">
-            비어 있는 장면: {sf.missing_pictures.join(", ")}
-          </p>
+          <EmptyScenes sf={sf} failures />
         )}
         {editable && canDraw && (fillable > 0 || redrawable > 0) && (
           <div className="actions" style={{ marginBottom: 8 }}>
             {fillable > 0 && (
               <Button small disabled={busy || drawing > 0} onClick={() => run(() => aiImageApi.missing(sf))}>
-                {doll ? "빠진 장면 짜기" : "AI 그림 모두 만들기"}
+                빈 장면 {fillable}개 {doll ? "짜기" : "그리기"}
               </Button>
             )}
             {redrawable > 0 && toDoll && (
@@ -630,7 +707,7 @@ export function VisualStep(props: StepProps) {
             )}
             {redrawable > 0 && !toDoll && (
               <ConfirmButton
-                label="AI 그림 전체 다시 그리기"
+                label="전부 다시 그리기"
                 tone="cancel"
                 confirmLabel={`${redrawable}장 다시 그리기`}
                 what={redrawAllWhat(sf, redrawable, redrawInside)}
@@ -653,7 +730,7 @@ export function VisualStep(props: StepProps) {
       {canRender && (
         <section className="card" aria-labelledby="render-heading">
           <h2 id="render-heading">영상 만들기</h2>
-          {sf.missing_pictures.length > 0 && <p className="hint">모든 장면을 채워야 만들 수 있어요.</p>}
+          {sf.missing_pictures.length > 0 && <EmptyScenes sf={sf} failures={false} />}
           {!voiceReady && (
             <p className="hint">
               {sf.narration?.busy ? "뮤즈 목소리를 기다리는 중이에요. 받으면 만들 수 있어요." : "뮤즈에게 목소리를 맡기거나 [목소리 없이]를 골라 주세요."}
@@ -691,7 +768,7 @@ export function VisualStep(props: StepProps) {
               />
             ) : (
               <Button
-                kind={same ? "secondary" : "primary"}
+                kind={same || voiceFirst ? "secondary" : "primary"}
                 disabled={busy || sf.missing_pictures.length > 0 || !voiceReady || blocked}
                 onClick={() => render(same || undefined)}
               >
