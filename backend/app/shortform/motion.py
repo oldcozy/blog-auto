@@ -329,6 +329,22 @@ def _elapsed(session: Session, run: models.ShortformMotionRun) -> float:
     return max(((as_utc(busy) if busy else now()) - since).total_seconds(), 0.0)
 
 
+def _clocks(session: Session, run_id: int) -> dict[int, float]:
+    """열려 있는 다른 걸음들이 지금까지 쓴 시간."""
+    others = session.scalars(select(M.ShortformMotionRun).where(M.ShortformMotionRun.id != run_id, M.ShortformMotionRun.finished_at.is_(None))).all()
+    return {run.id: _elapsed(session, run) for run in others}
+
+
+def _hold_clocks(session: Session, run_id: int, before: dict[int, float]) -> None:
+    """워커(Claude)도 한 번에 한 편만 본다. run_id의 편을 보는 동안 차례를 기다린 다른 편의 시계를 before에 멈춰 둔다(#186). 그새 연 걸음은 0부터.
+    프로그램이 그리던 시간은 _elapsed에서 이미 빠져 있어 두 번 빼지 않는다."""
+    for run in session.scalars(select(M.ShortformMotionRun).where(M.ShortformMotionRun.id != run_id, M.ShortformMotionRun.finished_at.is_(None))
+                               .order_by(M.ShortformMotionRun.id).with_for_update().execution_options(populate_existing=True)).all():
+        grown = _elapsed(session, run) - before.get(run.id, 0.0)
+        run.started_at = as_utc(run.started_at) + timedelta(seconds=max(grown, 0.0))
+    session.commit()
+
+
 def _fail(row: models.ShortformMotion, reason: str) -> None:
     """이 장면은 지금의 확대 방식으로."""
     _release(row)
@@ -869,7 +885,17 @@ def process_next(ask=None, beat=None) -> bool:
         picked = _pick(session)
         if picked is None:
             return False
-        kind, run_id, ids = picked
+        before = _clocks(session, picked[1])
+        session.commit()
+    _work(*picked, ask, beat)
+    with SessionLocal() as session:
+        _hold_clocks(session, picked[1], before)
+    return True
+
+
+def _work(kind: str, run_id: int, ids: list[int], ask, beat) -> bool:
+    """고른 것 하나를 한다(걸음 하나의 장면 몇 개를 Claude에게 묻거나 그림을 새로 그린다)."""
+    with SessionLocal() as session:
         if kind == "doll":
             from app.shortform import doll
 

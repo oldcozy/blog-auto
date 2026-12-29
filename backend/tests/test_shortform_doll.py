@@ -8,6 +8,7 @@ import json
 import re
 import shutil
 import subprocess
+import time
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -861,6 +862,50 @@ def test_time_spent_drawing_another_episode_is_not_counted(client, program, clau
     assert 4 < spent < 6
     job, token = program.claim()
     assert job["kind"] == "final" and "recipe" in job  # 이제 사진 편의 차례
+
+
+def test_time_claude_spends_on_another_episode_is_not_counted(client, program, claude, eyes, monkeypatch):
+    """인형 편을 쓰고 보느라 Claude가 바쁜 동안 뒤에 선 사진 편의 시계는 멈춘다. 그사이 노트북이 그린 시간과 겹쳐도 두 번 빼지 않는다(#186)."""
+    late = [0.0]
+    monkeypatch.setattr(motion, "_started", time.monotonic())  # 시계를 앞당겨도 프로그램이 꺼진 것으로 보지 않게
+    monkeypatch.setattr(motion, "now", lambda: now() + timedelta(minutes=late[0]))
+    doll_id = _make(6)
+    _act(client, doll_id, "approve-script")
+    worker.process_shortform()
+    photo_id = _photo_run(10)
+    ask, held = writer._ask, []  # held: 노트북이 지금 맡은 일
+
+    def slow(parts):
+        late[0] += 20
+        return ask(parts)
+
+    def slow_eyes(parts):
+        """노트북이 다음 그림을 4분째 그리던 중에 묻고, 묻는 동안(20분) 그 일이 6분 더 걸려 끝난 뒤 다른 일을 맡는다."""
+        late[0] += 6
+        program.send(*held.pop())
+        held.append(program.claim())
+        late[0] += 14
+        return eyes(parts)
+
+    monkeypatch.setattr(writer, "_ask", slow)
+    monkeypatch.setattr(doll_look, "_ask", slow_eyes)
+    for _ in range(3):  # 등장인물표, 장면 1~3, 4~6
+        worker.process_motion()
+    assert late[0] == 60 and 9.9 < _clock(photo_id)[0] < 10.1
+    for _ in range(3):
+        program.send(*program.claim())
+    held.append(program.claim())
+    late[0] += 4
+    assert 9.9 < _clock(photo_id)[0] < 10.1  # 지금 그리는 다른 편의 일
+    worker.process_motion()
+    assert late[0] == 84 and len(eyes.asked) == 1
+    assert 9.9 < _clock(photo_id)[0] < 10.1  # 새로 맡은 일을 14분째 그리는 중
+    late[0] += 2
+    program.send(*held.pop())
+    spent, level, status = _clock(photo_id)
+    assert 9.9 < spent < 10.1 and (level, status) == ("recipe", M.MOTION_PREVIEW_QUEUED)
+    late[0] += 3  # 아무도 다른 편을 보지 않으면 다시 간다
+    assert 12.9 < _clock(photo_id)[0] < 13.1
 
 
 def test_an_episode_still_runs_out_of_its_own_time(client, program):
