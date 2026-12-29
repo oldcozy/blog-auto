@@ -69,7 +69,9 @@ function dollLine(sf: Shortform): string {
   if (sf.motion?.waiting_turn) return TURN_LINE;
   const left = sf.motion?.eta_seconds ? ` ${Math.max(1, Math.round(sf.motion.eta_seconds / 60))}분쯤 남았어요.` : "";
   if (sf.status !== "render_queued") return `장면을 짜고 한 장씩 그려 보고 있어요.${left} 다른 화면에 가도 계속 해요.`;
-  const what = sf.finish?.stage === "draft" ? "저화질 초안을 그리고 있어요." : "초안과 똑같은 장면을 고화질로 그리고 있어요.";
+  const stage = sf.finish?.stage;
+  // confirmed: 초안을 확정해 전체를 고화질로 · high: 고화질까지 본 뒤 고친 장면만(#185)
+  const what = stage === "draft" ? "저화질 초안을 그리고 있어요." : stage === "high" ? "고친 장면을 고화질로 그리고 있어요." : "초안과 똑같은 장면을 고화질로 그리고 있어요.";
   return `${what}${left} 다른 화면에 가도 계속 만들어요.`;
 }
 

@@ -19,9 +19,9 @@ export function VideoStep(props: StepProps) {
   const aiImages = sf.assets.filter((a) => a.ai_generated && a.status !== "rejected").length;
   const clipNotes = sf.has_video && !sf.old_video ? sf.visuals.flatMap((v) => v.video_plan?.notes ?? []) : [];
   const reviewing = sf.status === "final_review";
-  // 초안 → 확정 → 고화질(#179)을 쓰는 편: 고화질을 만드는 동안 보이는 것도 초안이다
+  // 초안 → 확정 → 고화질(#179)을 쓰는 편: 고화질을 만드는 동안 보이는 것도 초안이다. 초안을 만드는 동안 보이는 것은 고치기 전의 영상(#185)
   const stage = sf.finish?.stage ?? "";
-  const draft = sf.has_video && (stage === "draft" || stage === "confirmed");
+  const draft = sf.has_video && (stage === "confirmed" || (stage === "draft" && !sf.old_video));
 
   return (
     <>
