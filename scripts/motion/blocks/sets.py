@@ -1,4 +1,4 @@
-"""세트(방·마당·길·들판·가게·빈 바탕)와 빛. 세트의 끝은 어디서도 보이지 않는다: 안은 벽 넷과 천장으로 막고(카메라 쪽은 빛이 지나가는 벽),
+"""세트(방·마당·길·들판·가게·빈 바탕, 그 밖의 곳은 places.py)와 빛. 세트의 끝은 어디서도 보이지 않는다: 안은 벽 넷과 천장으로 막고(카메라 쪽은 빛이 지나가는 벽),
 밖은 바닥이 안개 속으로 사라진다. 딸린 장식은 things·cast의 자리와 겹치면 빠진다.
 """
 
@@ -7,7 +7,8 @@ import math
 
 import numpy as np
 
-from .scene import THINGS
+from . import places
+from .bases import FRONT, _box_room, _decor, kit_time, tint
 from .solid import BOX, GHOST, GRASS, MATTE, ROAD, TILE, WATER, WOOD, Kit, chain, move, rgb, shade, turn
 
 
@@ -20,6 +21,12 @@ class Stage:
     back: float  # 뒤 벽(벽에 거는 것의 자리)
     limit: tuple  # 카메라가 있을 수 있는 네모(왼쪽, 오른쪽, 앞, 높이)
     decor: list = field(default_factory=list)  # (물건, 자리 x·z, 각도)
+    cut: list = field(default_factory=list)  # 카메라가 그 바깥에 있으면 그리지 않는 벽: (첫 조각, 끝 조각, 축, 쪽, 자리)
+
+    def seen(self, rows, eye):
+        """좁은 곳(엘리베이터)을 밖에서 들여다볼 때 앞을 막는 벽을 뺀 조각들."""
+        gone = [range(a, b) for a, b, axis, side, at in self.cut if eye[axis] * side > at - .08]
+        return np.delete(rows, np.concatenate(gone), 0) if gone else rows
 
 
 # 시간대: 해의 쪽, 햇빛, 해의 크기, 하늘빛(위·아래), 뒤 하늘(위·아래), 밝기. 앞의 것은 밖, 뒤의 것은 안
@@ -41,34 +48,8 @@ def light(kind, time, tone, inside):
     way, k = np.array(way) / np.linalg.norm(way), np.array(TONE[tone])
     out = {"sun": way, "sun_color": np.array(sun) * k, "sun_wide": wide, "sky_high": np.array(high) * k, "sky_low": np.array(low) * k,
            "back_high": np.array(back_high) * k, "back_low": np.array(back_low) * k, "haze": np.array(back_low) * k * (1 if inside else .8), "haze_far": 1e4 if inside else 38.0, "exposure": exposure,
-           "beam": (*BEAM, {"day": .95, "evening": 1.1}.get(time, 0.0) if kind in ("room", "shop") else 0.0)}
+           "beam": (*BEAM, {"day": .95, "evening": 1.1}.get(time, 0.0) if kind in ("room", "shop", *places.SUNNY) else 0.0)}
     return out
-
-
-def tint(own, usual):
-    """적어 둔 빛깔(배열), 없으면 늘 쓰던 것."""
-    return rgb(usual) if own is None else own
-
-
-def _decor(kind, at, yaw, **more):
-    _, color, accent, _ = THINGS[kind]
-    return {"id": "", "kind": kind, "size": 1.0, "color": color, "accent": accent, "fill": "none", "open": 0.0, **more}, at, yaw
-
-
-FRONT = -math.pi / 2  # 화면 앞(카메라)을 보는 각도
-
-
-def _box_room(kit, wall, floor, mat, base, half=3.4, back=-2.5, front=7.2, tall=4.6):
-    middle, deep = (back + front) / 2, (front - back) / 2
-    kit.box(move(0, -.1, middle), (half + .3, .1, deep + .3), floor, .001, mat)
-    kit.box(move(0, tall / 2, back - .1), (half + .3, tall / 2 + .1, .1), wall, .001)
-    for side in (-1, 1):  # 옆벽·앞벽·천장은 카메라에만 보인다(빛이 옆에서 들어와 장난감 상자처럼 환하다)
-        kit.box(move(side * (half + .1), tall / 2, middle), (.1, tall / 2 + .1, deep + .3), wall, .001, flags=GHOST)
-        kit.box(move(side * (half - .02), .07, middle), (.02, .07, deep), base, .006, flags=GHOST)
-    kit.box(move(0, tall / 2, front + .1), (half + .3, tall / 2 + .1, .1), wall, .001, flags=GHOST)
-    kit.box(move(0, tall + .1, middle), (half + .3, .1, deep + .3), rgb("white"), .001, flags=GHOST)
-    kit.box(move(0, .07, back + .02), (half, .07, .02), base, .008)
-    return (-half + .5, back + .45, half - .5, 2.6), back, (-half + .25, half - .25, front - .3, tall - .3)
 
 
 def room(kit, wall, floor):
@@ -163,6 +144,10 @@ def field_(kit, wall, floor):
 
 def studio(kit, wall, floor):
     c = tint(floor if floor is not None else wall, "#f0d9b8")
+    if kit.time == "night" and floor is None:
+        c = shade(c, .8) if wall is not None else rgb("#56607f")
+    elif kit.time == "night":
+        c = shade(c, .5)
     kit.box(move(0, -.5, 0), (160, .5, 160), c, .001)
     return (-3, -2.6, 3, 2.6), -2.6, (-6, 6, 10, 5.5), []
 
@@ -173,24 +158,28 @@ def water(kit, level, flood, t):
         kit.add(BOX, move(0, (level - .4) / 2, 0), (160, (level + .4) / 2, 160), rgb(flood["color"]), WATER, (.001, t, flood["waves"], 0))
 
 
-def kit_time(kit):
-    return kit.time
-
-
-MAKERS = {"room": room, "shop": shop, "yard": yard, "street": street, "field": field_, "studio": studio}
+MAKERS = {"room": room, "shop": shop, "yard": yard, "street": street, "field": field_, "studio": studio, **places.MAKERS}
 
 
 def make(setting):
     kit, kind = Kit(), setting["kind"]
     kit.owner, kit.time = "set", setting["time"]
-    inside = kind in ("room", "shop")
+    kit.cut = []
+    inside = kind in ("room", "shop") or kind in places.INSIDE
     wall, floor = (rgb(setting[n]) if setting[n] else None for n in ("wall", "floor"))
+    kit.wall = wall
     roam, back, limit, decor = MAKERS[kind](kit, wall, floor)
     rays = light(kind, setting["time"], setting["tone"], inside or kind == "studio")
-    if kind == "studio":  # 바닥이 같은 빛깔의 뒤 배경으로 이어진다
+    if kind == "studio" and setting["time"] == "night":  # 밤: 바닥은 제 빛깔 그대로 두고, 멀리는 바탕(wall)의 어두운 빛깔로 잦아든다
+        moon = light(kind, "night", setting["tone"], False)
+        rays.update({n: rays[n] * .45 + moon[n] * .55 for n in ("sun_color", "sky_high", "sky_low")})
+        far = wall if wall is not None else shade(floor, .3) if floor is not None else rgb("#1d2540")
+        glow = np.minimum(far * (rays["sky_high"] + rays["sky_low"]) * .9, .12 + .25 * far)
+        rays.update(back_high=glow * .55, back_low=glow * 1.25, haze=glow * 1.25, haze_far=13.0)
+    elif kind == "studio":  # 바닥이 같은 빛깔의 뒤 배경으로 이어진다
         c = floor if floor is not None else wall if wall is not None else rgb("#f0d9b8")
         glow = c * (rays["sun_color"] * rays["sun"][1] + (rays["sky_high"] + rays["sky_low"]) * .5)
         rays.update(back_high=glow * .86, back_low=glow, haze=glow, haze_far=11.0)
     elif not inside:
         _clouds(kit, setting["time"])
-    return Stage(kit, rays, inside, roam, back, limit, decor if setting["decor"] else [])
+    return Stage(kit, rays, inside, roam, back, limit, decor if setting["decor"] else [], kit.cut)

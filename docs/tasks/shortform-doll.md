@@ -52,7 +52,7 @@
 API: `POST /api/shortforms/{id}/high-quality`, `POST /api/shortforms/{id}/scenes/{n}/remake`(`wish` 200자), `POST /api/shortforms/{id}/images/redraw-all`(`wish` 200자, 인형 편에서만 씀), 한 편 응답의 `finish`와 `motion.doll`.
 
 ## 노트북 프로그램과의 약속
-- `heartbeat`에 `blocks`(엔진 번호)를 보낸 프로그램에만 준다. 예전 프로그램이 켜져 있거나 꺼져 있으면 까닭을 화면에 쉬운 말로 보이고 **포기하지 않고 기다린다**(멈춘 그림으로 대신할 수 없다).
+- `heartbeat`에 `blocks`(엔진 번호)를 보낸 프로그램에만 준다. 엔진 번호가 앱의 것(`block_scene.BLOCKS`)보다 낮은 예전 프로그램이 켜져 있거나 꺼져 있으면 까닭을 화면에 쉬운 말로 보이고 **포기하지 않고 기다린다**(멈춘 그림으로 대신할 수 없다).
 - 일: `{"id","kind":"preview"|"still"|"final","scene","width","height","fps","seconds","blocks":{…},"seed","quality":"draft"|"normal"}`. `recipe`와 원본 그림은 없다. `preview`는 여덟 때를 4×2로 붙인 한 장이고 `width`·`height`는 한 칸의 크기다(#186).
 - 결과 머리: `X-Prepare-Seconds`·`X-Draw-Seconds`·`X-Frame-Seconds`(걸린 시간), `X-Scene-Notes`(장면 알림, 퍼센트로 적은 JSON 목록).
 - 실패 `recipe`의 `detail`이 고칠 까닭이다.

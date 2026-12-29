@@ -29,7 +29,9 @@ HANDS = ("eat", "grab", "drop", "give", "take", "reach", "pet", "wave")
 EMPTY, BARE, FRONT_TOP = .68, .58, .71  # 대상이 이보다 위에서 끝나면 아래가 빈 것으로 보고 구석에 무언가를 걸친다(BARE보다 위면 양쪽에). 그것의 꼭대기는 자막 띠 아래
 # 세트마다 앞에 걸치는 것: (물건, 빛깔, 제 키에서 화면에 보이는 몫). 첫째는 잎처럼 솟는 것, 둘째는 낮은 것
 FRONTS = {"room": (("plant", None, .62), ("ball", "mint", .8)), "shop": (("plant", None, .62), ("basket", None, .9)), "yard": (("bush", None, .8), ("flower", "yellow", .9)),
-          "field": (("bush", None, .8), ("flower", "pink", .9)), "street": (("plant", None, .62),)}
+          "field": (("bush", None, .8), ("flower", "pink", .9)), "street": (("plant", None, .62),),
+          "rooftop": (("plant", "#b8542f", .62), ("bucket", None, .9)), "hallway": (("plant", None, .62), ("umbrella", "yellow", .4)), "bathroom": (("plant", "white", .62), ("bucket", "sky", .9)), "kitchen": (("plant", None, .62), ("basket", None, .9)),
+          "office": (("plant", "white", .62), ("box", None, .8)), "meeting": (("plant", "white", .62),), "alley": (("plant", "#b8542f", .62), ("box", None, .8))}
 SMALL, WIDE_ENOUGH, SMALL_MOST = .3, .5, .5  # 주인공의 키가 화면 높이의 이만큼이 안 되고 너비도 절반이 안 되면 작은 것. 장면의 절반 넘게 그러면 알린다
 LEAN = .4  # 방의 끝을 넘은 카메라를 되돌리는 한도(m)
 GRID = .05  # 대상의 자리를 재는 간격(초)

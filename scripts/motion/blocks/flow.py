@@ -51,10 +51,12 @@ def fire(kit, m, size, color, accent, t, seen, phase):
             kit.ball(m @ move(0, size * (.35 + .75 * f), size * (.12 * math.cos(i * 2.4) + .07 * math.sin(5 * f + i))), r, core, GLOW)
 
 
-def stream(kit, a, b, arc, size, color, accent, t, span, phase, pool):
-    """a에서 b까지 앞머리가 뻗어 가며 자라고, 그칠 때는 꼬리가 따라 떨어진다. pool: 바닥이면 웅덩이가 번진다."""
+def stream(kit, a, b, arc, size, color, accent, t, span, phase, pool, hit=None):
+    """a에서 b까지 앞머리가 뻗어 가며 자라고, 그칠 때는 꼬리가 따라 떨어진다. pool: 바닥이면 웅덩이가 번진다.
+    hit: 중간에 인물에 부딪히면 (그때의 s, 갈라져 흘러내리는 길들). 거기까지만 흐르고 튀며 갈라진다."""
     a, b, c = np.asarray(a, float), np.asarray(b, float), rgb(color)
-    far = float(np.linalg.norm(b - a))
+    stop = hit[0] if hit else 1.0
+    far = float(np.linalg.norm(b - a)) * stop
     took = .18 + .24 * far
     head = 1.0 if span[0] == -math.inf else min(max((t - span[0]) / took, 0), 1) ** 1.3
     tail = 0.0 if span[1] == math.inf else min(max((t - span[1]) / took, 0), 1) ** 1.3
@@ -64,13 +66,13 @@ def stream(kit, a, b, arc, size, color, accent, t, span, phase, pool):
         d = lerp_drop(a, b, s, arc)
         return d + np.array([.012 * math.sin(9 * s - 7 * u), 0, .012 * math.cos(7 * s - 6 * u)]) * size * min(s * 3, 1)
     if head - tail > .01:
-        way = [spot(tail + (head - tail) * i / PARTS) for i in range(PARTS + 1)]
+        way = [spot((tail + (head - tail) * i / PARTS) * stop) for i in range(PARTS + 1)]
         for i, (p, q) in enumerate(zip(way, way[1:])):
             s = tail + (head - tail) * (i + .5) / PARTS
             thick = r * (1 + .13 * math.sin(13 * s - 13 * u) + .07 * math.sin(23 * s - 19 * u)) * (1 - .12 * s)
             kit.limb(p, q, thick * min((head - tail) * 6, 1), shade(c, 1.09 + .09 * math.sin(19 * s - 17 * u)), WATER)
     begun, over = (span[0] + took if span[0] > -math.inf else -math.inf), span[1] + took * .9
-    here = lerp_drop(a, b, 1, arc)
+    here = lerp_drop(a, b, stop, arc)
     life = .5
     for j in range(math.floor((u - life) / .06) + 1, math.floor(u / .06) + 1):  # 튀는 방울
         born = j * .06 - phase
@@ -87,11 +89,48 @@ def stream(kit, a, b, arc, size, color, accent, t, span, phase, pool):
             w = i * 1.05 + .2 * math.sin(3 * u + i)
             foam = size * .035 * k * (1 + .25 * math.sin(8 * u + i * 2))
             kit.ball(move(here[0] + 1.3 * r * math.cos(w), here[1] + .3 * foam, here[2] + 1.3 * r * math.sin(w)), (foam, foam * .7, foam), rgb(accent), WATER)
+    if hit:
+        _split(kit, hit[1], .62 * r, c, accent, size, t, (begun, over), u)
+        here = np.array([here[0], b[1], here[2]])
     if pool:
         since = min(t, over) - max(begun, 0)
         wide = size * .5 * (1 - math.exp(-max(since, 0) / 1.4)) if begun > -math.inf else size * .5
         if wide > .01:
             kit.ball(move(here[0], here[1] + .002, here[2]), (wide, .014, wide * .8), c, WATER)
+
+
+def _split(kit, ways, r, c, accent, size, t, span, u):
+    """부딪힌 자리에서 갈라진 가닥: 몸을 타고 내려가다 끝에서 방울로 떨어진다."""
+    for i, way in enumerate(ways):
+        took = .3 + .05 * i
+        head = 1.0 if span[0] == -math.inf else rise(span[0], span[0] + took, t)
+        tail = 0.0 if span[1] == math.inf else rise(span[1], span[1] + took, t)
+        if head - tail < .01:
+            continue
+        spots = [np.array([np.interp(tail + (head - tail) * j / 7, np.linspace(0, 1, len(way)), [p[k] for p in way]) for k in range(3)]) for j in range(8)]
+        for j, spot in enumerate(spots[2:], 2):  # 가닥마다 조금씩 굽이친다
+            spot += size * .009 * np.array([math.sin(1.9 * j - 5 * u + 2 * i), 0, math.cos(2.3 * j - 4 * u + i)])
+        for j, (p, q) in enumerate(zip(spots, spots[1:])):
+            thick = r * (1.05 - .07 * j) * (1 + .22 * math.sin(2.1 * j - 12 * u + i))
+            kit.limb(p, q, thick, shade(c, 1.08 + .08 * math.sin(3 * j - 15 * u + i)), WATER)
+        last = way[-1]
+        for j in range(3):  # 끝에서 떨어지는 방울
+            f = (u * 2.6 + j / 3 + i * .37) % 1
+            k = min((head - tail) * 2, 1) * (1.0 if head > .98 else 0) * min(5 * f, 1, 6 * (1 - f))
+            if k > .05:
+                kit.ball(move(last[0], last[1] * (1 - f * f), last[2]), (r * .75 * k, r * 1.25 * k, r * .75 * k), rgb(accent) if j == 0 else c, WATER)
+
+
+def crash(a, b, arc, rows):
+    """물줄기가 rows(인물의 조각)에 처음 닿는 s. 닿지 않으면 None."""
+    if not len(rows):
+        return None
+    s = np.linspace(0, 1, 97)
+    way = np.array([lerp_drop(a, b, v, arc) for v in s])
+    axes, half = rows[:, [0, 1, 2, 4, 5, 6, 8, 9, 10]].reshape(-1, 3, 3), rows[:, [3, 7, 11]]
+    local = np.abs(np.einsum("nij,pnj->pni", axes, way[:, None] - rows[None, :, 12:15])) / half
+    inside = np.where(rows[:, 15] % 8 == 1, (local ** 2).sum(2) < 1, (local ** 4).sum(2) < 1).any(1)
+    return float(s[np.argmax(inside)]) if inside.any() and not inside[0] else None
 
 
 def lerp_drop(a, b, s, arc):
