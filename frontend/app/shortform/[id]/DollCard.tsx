@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/Button";
 import { shortformApi, type Shortform } from "@/lib/api";
 
 import css from "../shortform.module.css";
-import { isDoll, plainText, secondsLabel } from "../shortformText";
+import { isDoll, ownPicture, plainText, secondsLabel } from "../shortformText";
 import { aiImageApi } from "./aiImages";
 import type { StepProps } from "./common";
 
@@ -129,6 +129,7 @@ export function DollCard({ sf, canEdit, busy, run }: StepProps) {
   if (!isDoll(sf) || !info || info.scenes.length === 0) return null;
   const editable = canEdit && sf.status === "final_review";
   const texts = new Map(sf.scenes.map((s) => [s.n, plainText(s.text).replace(/\n/g, " ")]));
+  const looked = new Map(sf.visuals.map((v) => [v.n, v.looked]));
   return (
     <section className="card" aria-labelledby="doll-heading">
       <h2 id="doll-heading">인형 장면</h2>
@@ -145,7 +146,8 @@ export function DollCard({ sf, canEdit, busy, run }: StepProps) {
               {scene.label}
               {scene.note && <span className={css.motionNote}>{scene.note}</span>}
             </p>
-            {editable && (
+            {scene.state === "done" && looked.get(scene.n) && <p className="muted small">{looked.get(scene.n)}</p>}
+            {editable && !ownPicture(sf, scene.n) && (
               <div className={css.motionPicks}>
                 <RemakeScene sf={sf} n={scene.n} busy={busy} run={run} />
               </div>

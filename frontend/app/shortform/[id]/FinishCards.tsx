@@ -7,7 +7,7 @@ import { ConfirmButton } from "@/components/ui/ConfirmButton";
 import { shortformApi, type Shortform, type ShortformExamples } from "@/lib/api";
 
 import css from "../shortform.module.css";
-import { isDoll, plainText, secondsLabel } from "../shortformText";
+import { isDoll, ownPicture, plainText, secondsLabel } from "../shortformText";
 import { aiImageApi } from "./aiImages";
 import type { StepProps } from "./common";
 import { RemakeScene } from "./DollCard";
@@ -141,6 +141,7 @@ export function FinalCheckCard({ sf, canEdit, busy, run, usage, go }: StepProps)
   const first = review.opening;
   const texts = new Map(sf.scenes.map((s) => [s.n, plainText(s.text).replace(/\n/g, " ")]));
   const kinds = new Map(sf.visuals.map((v) => [v.n, v.kind]));
+  const own = (n: number) => ownPicture(sf, n); // 직접 넣은 그림의 장면은 여기서 다시 짤 수 없다. [빼기]가 있는 그림·목소리 탭으로 보낸다(#186)
   const drawn = (n: number) => usage?.image_off === "" && (kinds.get(n) === "gen_image" || kinds.get(n) === "card");
   if (review.checking) {
     return (
@@ -195,9 +196,9 @@ export function FinalCheckCard({ sf, canEdit, busy, run, usage, go }: StepProps)
                 </p>
                 {canEdit && sf.status === "final_review" && (
                   <div className={css.motionPicks}>
-                    {isDoll(sf) ? (
+                    {isDoll(sf) && !own(item.n) ? (
                       <RemakeScene sf={sf} n={item.n} busy={busy} run={run} />
-                    ) : drawn(item.n) ? (
+                    ) : drawn(item.n) && !own(item.n) ? (
                       <ConfirmButton
                         label="이 장면 다시"
                         tone="cancel"
