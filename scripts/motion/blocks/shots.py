@@ -1,0 +1,340 @@
+"""카메라: "강아지를 온몸, 따라가며" → 시각마다 보는 눈(View). 대상의 실제 크기와 움직임으로 거리를 셈하고, 가려지거나 등을 보이는 쪽은 피한다.
+
+휴대폰으로 보는 세로 화면이라 주인공이 크게 차도록 다가간다(FILL). 자막 띠(화면 높이 50~65%)에는 얼굴과 지금 하는 일(입·손·물건)만 걸리지 않으면
+되고(KEY), 몸통·다리·바닥에 놓인 것은 띠 뒤로 내려와도 된다(BODY). 카메라는 인물의 눈높이쯤에 둔다.
+"""
+
+from dataclasses import dataclass, field
+import math
+
+import numpy as np
+
+from . import props, tree
+from .paint import View
+from .scene import THINGS
+from .solid import NEAR, ROW, Kit, bounds, chain, move, put, rise, turn
+
+WIDE = 9 / 16
+TOP, KEY, BODY = .075, .492, .84  # 화면 높이의 비율: 위 끝, 자막 띠의 윗선, 몸이 내려와도 되는 데
+FILL = {"all": (.84, .72), "full": (.84, .6), "knee": (.86, .8), "face": (.84, .8), "detail": (.9, .8)}  # 대상이 화면의 너비·높이에서 차지하는 몫. 먼저 닿는 쪽까지 다가간다
+TURN = {"front": 0, "front left": -36, "front right": 36, "left": -72, "right": 72}
+RAISE = {"low": 2, "eye": None, "high": 29, "top": 60}  # 내려다보는 각도. eye는 눈높이에서 셈한다
+LEVEL = 4, 13  # 눈높이일 때의 각도 한도
+FOCAL = {"all": 2.2, "full": 2.3, "knee": 2.5, "face": 2.8, "detail": 2.9}
+ROOMY = {"all": 1.0, "full": 1.0, "knee": 1.0, "face": 1.12, "detail": 1.25}  # 하나만 찍을 때 둘레에 두는 여유
+NEAREST = .75
+ZOOM = .35  # 거리와 높이를 고쳐 가는 느긋함(초)
+NEARER = .35  # 가까이 갈 수 있는 쪽을 고르는 정도
+HANDS = ("eat", "grab", "drop", "give", "take", "reach", "pet", "wave")
+EMPTY, BARE, FRONT_TOP = .68, .58, .71  # 대상이 이보다 위에서 끝나면 아래가 빈 것으로 보고 구석에 무언가를 걸친다(BARE보다 위면 양쪽에). 그것의 꼭대기는 자막 띠 아래
+# 세트마다 앞에 걸치는 것: (물건, 빛깔, 제 키에서 화면에 보이는 몫). 첫째는 잎처럼 솟는 것, 둘째는 낮은 것
+FRONTS = {"room": (("plant", None, .62), ("ball", "mint", .8)), "shop": (("plant", None, .62), ("basket", None, .9)), "yard": (("bush", None, .8), ("flower", "yellow", .9)),
+          "field": (("bush", None, .8), ("flower", "pink", .9)), "street": (("plant", None, .62),)}
+GRID = .05  # 대상의 자리를 재는 간격(초)
+
+
+@dataclass
+class Shot:
+    t0: float
+    t1: float
+    times: np.ndarray
+    path: np.ndarray  # 시각마다 보는 점
+    turn: float
+    raise_: float
+    far: np.ndarray  # 시각마다 거리
+    focal: float
+    lens: np.ndarray  # 시각마다 화면 옮김
+    focus: np.ndarray  # 시각마다 또렷한 끝: 보는 점보다 이만큼(m) 뒤까지
+    move: str
+    swing: float
+    front: np.ndarray = field(default_factory=lambda: np.zeros((0, ROW)))  # 화면 아래 구석에 흐리게 걸치는 것의 조각
+
+    def view(self, t):
+        u = min(max((t - self.t0) / max(self.t1 - self.t0, 1e-6), 0), 1)
+        k = u * .7 + .3 * rise(0, 1, u)
+        far = np.interp(t, self.times, self.far) * {"in": 1.06 - .06 * k, "out": 1 + .12 * k}.get(self.move, 1.0)
+        a = math.radians(self.turn + (self.swing * (k - .5) if self.move == "orbit" else 0))
+        e = math.radians(self.raise_)
+        aim = np.array([np.interp(t, self.times, self.path[:, i]) for i in range(3)])
+        view = View.toward(aim + far * np.array([math.sin(a) * math.cos(e), math.sin(e), math.cos(a) * math.cos(e)]), aim, self.focal,
+                           tuple(np.interp(t, self.times, self.lens[:, i]) for i in range(2)))
+        view.focus = far + float(np.interp(t, self.times, self.focus))
+        return view
+
+
+class Camera:
+    def __init__(self, show):
+        self.show, self.warnings = show, []
+        plan = show.scene["camera"]
+        ends = [s["start"] * show.seconds for s in plan[1:]] + [show.seconds]
+        self.shots = [self._solve(i, shot, shot["start"] * show.seconds, end) for i, (shot, end) in enumerate(zip(plan, ends)) if end - shot["start"] * show.seconds > .05]
+
+    def _now(self, t):
+        now = self.shots[0]
+        for shot in self.shots:
+            if t >= shot.t0 - 1e-6:
+                now = shot
+        return now
+
+    def view(self, t):
+        return self._now(t).view(t)
+
+    def front(self, t):
+        """그 시각에 화면 앞에 흐리게 걸치는 것의 조각들."""
+        return self._now(t).front
+
+    # ---- 대상
+    def _handled(self, name, t, held=True):
+        """그 인물이 지금 다루거나(held=True면 들고만 있어도) 있는 물건."""
+        show, out = self.show, set()
+        if name in show.roles:
+            for do, t0, t1, more in show.roles[name].overlays:
+                if "what" in more and t0 - .1 <= t <= t1 + .1:
+                    out.add(more["what"])
+            if held:
+                out |= {n for n in show.items if show._holder(n, t) == name}
+        return out
+
+    def _points(self, shot, t):
+        """찍을 것의 점들과, 저마다 자막 띠에 걸리면 안 되는 것(얼굴·하는 일)인지."""
+        show, size = self.show, shot["size"]
+        kit = show.kit(t, static=False)
+        rows, owners, parts = kit.array(), np.array(kit.owners), np.array(kit.parts)
+        points, keys, still = [], [], show.static
+
+        def add(chosen, key=True):
+            low, high = bounds(chosen)
+            points.append(np.stack([np.stack([(low, high)[i][:, 0], (low, high)[j][:, 1], (low, high)[k][:, 2]], 1) for i in (0, 1) for j in (0, 1) for k in (0, 1)]).reshape(-1, 3))
+            keys.extend([key] * len(points[-1]))
+
+        def thing(name, key):
+            add(rows[owners == name] if name in show.live else np.array([r for r, o in zip(still.rows, still.owners) if o == name]), key)
+        busy = {n for who in shot["look"] for n in self._handled(who, t)}
+        for name in shot["look"]:
+            if name in show.items:
+                if name not in busy:
+                    thing(name, len(shot["look"]) == 1)
+                continue
+            mine, role = owners == name, show.roles[name]
+            hands = any(do in HANDS and t0 <= t <= t1 for do, t0, t1, _ in role.overlays)
+            if size == "detail":
+                add(rows[mine & (parts == ("head" if role.beast or not hands else "arm"))])
+            else:
+                add(rows[mine & (parts == "head")])
+            if size in ("all", "full", "knee"):
+                add(rows[mine & (parts == "body")], False)
+                if (parts[mine] == "arm").any():
+                    add(rows[mine & (parts == "arm")], hands)
+                if size != "knee" and (parts[mine] == "leg").any():
+                    add(rows[mine & (parts == "leg")], False)
+        for name in busy if size != "face" else self._doing(shot, t):
+            thing(name, name in self._doing(shot, t) or show._holder(name, t) is not None)
+        return np.concatenate(points), np.array(keys)
+
+    def _doing(self, shot, t):
+        return {n for who in shot["look"] for n in self._handled(who, t, False)}
+
+    # ---- 자리 잡기
+    def _solve(self, index, shot, t0, t1):
+        times = np.arange(t0, t1 + GRID, GRID)
+        seen = [(t, *self._points(shot, t)) for t in np.linspace(t0, t1, max(9, int((t1 - t0) / .25)))]
+        at = np.array([t for t, _, _ in seen])
+        spots = np.array([(p.min(0) + p.max(0)) / 2 for _, p, _ in seen])  # 때마다 찍을 것의 가운데
+        close = shot["size"] in ("face", "detail")
+        if not close:  # 온몸은 위아래로 따라다니지 않는다(뛸 때 화면이 출렁이지 않게)
+            spots[:, 1] = spots[:, 1].mean()
+        roam = float(np.linalg.norm(spots.max(0) - spots.min(0)))
+        move = shot["move"]
+        if roam > (.08 if close else .35) and move != "still":
+            way, n = np.stack([np.interp(times, at, spots[:, i]) for i in range(3)], 1), int((.18 if close else .35) / GRID)
+            pad = np.pad(way, ((3 * n, 3 * n), (0, 0)), mode="edge")
+            weight = np.exp(-.5 * (np.arange(-3 * n, 3 * n + 1) / n) ** 2)
+            way = np.stack([np.convolve(pad[:, i], weight / weight.sum(), "valid") for i in range(3)], 1)
+        else:
+            way = np.repeat(((spots.min(0) + spots.max(0)) / 2)[None], len(times), 0)
+        near = np.concatenate([p - [np.interp(t, times, way[:, i]) for i in range(3)] for t, p, _ in seen])
+        keys = np.concatenate([k for _, _, k in seen])
+        middle = (near.min(0) + near.max(0)) / 2
+        level = np.mean([self._eyes(shot, t) for t in at]) - way[:, 1].mean() - middle[1]  # 보는 점에서 눈높이까지
+        auto = shot["from"] == "auto"
+        best = None
+        for off in ((0, 18, -18, 36, -36, 54, -54) if auto else (0, 12, -12, 24, -24)):
+            for up in (0, 9, 20):
+                turn, made, raise_ = TURN.get(shot["from"], 0) + off, None, RAISE[shot["height"]]
+                for _ in range(3 if raise_ is None else 1):  # 거리에 따라 눈높이의 각도가 달라진다
+                    lean = raise_ if raise_ is not None else min(max(math.degrees(math.asin(min(max(level / (made[0] if made else 3.0), -.9), .9))), LEVEL[0]), LEVEL[1])
+                    lean = min(lean + up, 80)
+                    made = self._fit(near, keys, middle, turn, lean, shot["size"], len(shot["look"]) > 1) or made
+                if made is None:
+                    continue
+                far, lens, focal = made
+                trial = Shot(t0, t1, times, way + middle, turn, lean, np.full(len(times), far), focal, np.tile(lens, (len(times), 1)), np.zeros(len(times)), move,
+                             22.0 if roam < 1 else 14.0)
+                bad = self._trouble(shot, trial, seen) + abs(off) * (.006 if auto else .012) + up * .008 + far * (NEARER if auto else .05)
+                if best is None or bad < best[0]:
+                    best = bad, trial
+        if best[0] - best[1].far[0] * NEARER > 2.0:
+            self.warnings.append(f"camera[{index}]: 찍을 것이 무언가에 가려질 수 있어요. from이나 자리를 바꿔 주세요")
+        trial = best[1] if move == "still" else self._follow(best[1], seen, middle, shot)
+        # 찍는 것은 가장 뒤까지 또렷하게, 그 뒤부터 흐려지게
+        back = [((points - trial.view(t).eye) @ trial.view(t).ahead).max() - trial.view(t).focus for t, points, _ in seen]
+        trial.focus = self._calm(times, at, back, True) + .05
+        trial.front = self._corner(trial, seen, index)
+        return trial
+
+    def _corner(self, trial, seen, index):
+        """아래쪽이 비면 카메라 가까운 바닥에 화분 잎 같은 것을 놓아 구석을 채운다. 자막이나 대상을 가리면 놓지 않는다."""
+        show, kit = self.show, Kit()
+        kinds = FRONTS.get(show.scene["set"]["kind"]) if show.scene["set"]["decor"] else None
+        lows = [trial.view(t).spot(points)[0][:, 1].max() for t, points, _ in seen]
+        if not kinds or max(lows) > EMPTY:
+            return kit.array()
+        highest = float(trial.times[np.argmax(trial.lens[:, 1])])  # 화면이 가장 아래를 볼 때
+        used = {i.spec["kind"] for i in show.items.values()}
+        way = np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(trial.path, axis=0), axis=1))])
+        spots = np.interp(np.linspace(0, way[-1], 1 + int(way[-1] / .8)), way, trial.times) if way[-1] > .4 else [(trial.t0 + trial.t1) / 2]
+        for n, t in enumerate(spots):
+            for side, one in zip((-1, 1) if (index + n) % 2 == 0 else (1, -1), kinds[:2 if min(lows) < BARE else 1]):
+                if one[0] in used:
+                    continue
+                # 카메라가 다가가거나 고개를 숙이면 화면에서 올라오므로, 컷 내내 자막 아래에 머무는 때와 크기를 찾는다
+                tries = ((self._stand(trial.view(when), side, one, smaller, index + n) for smaller in (1, .8, .62) for when in (t, highest, trial.t0, trial.t1)))
+                rows = next((rows for rows in tries if rows is not None and self._clear(trial, seen, rows, one is kinds[0], kit)), None)
+                if rows is not None:
+                    rows[:, 15] += 8 * NEAR
+                    kit.rows.extend(rows.tolist())
+        return kit.array()
+
+    def _stand(self, view, side, what, smaller, turned):
+        """그 눈으로 볼 때 화면 아래 구석(side: -1 왼쪽, 1 오른쪽)에 걸치게 바닥에 세운 물건의 조각들."""
+        kind, color, part = what
+        spec = {"id": "", "kind": kind, "size": 1.0, "color": color or THINGS[kind][1], "accent": THINGS[kind][2], "fill": "none", "open": 0.0}
+        low, high = props.extent(props.make(spec, self.show.time))
+        ray = view.ray(.5 + side * .42, 1.0)
+        flat = math.hypot(ray[0], ray[2])
+        if ray[1] > -.05:
+            return None
+        spot = view.eye - ray * view.eye[1] / ray[1]  # 화면 맨 아래가 닿는 바닥
+        deep = float((spot - view.eye) @ view.ahead)
+        tall, wide = (1 - FRONT_TOP) * 2 * deep / view.focal, .5 * WIDE * 2 * deep / view.focal  # 화면에서 차지할 높이와 너비의 한도(m)
+        size = min(tall / (high[1] * part), wide / (high[2] - low[2]))
+        # 밑동은 화면 밖(아래)으로 조금 내려가게 카메라 쪽으로 당긴다
+        spot = spot - np.array([ray[0], 0, ray[2]]) / flat * min(high[1] * size * (1 - part) * flat / -ray[1], deep * .45)
+        spec["size"] = float(np.clip(size * smaller, .2, 1.6))
+        kit = Kit()
+        kit.join(props.make(spec, self.show.time), chain(move(spot[0], 0, spot[2]), turn("y", 1.0 + 2.1 * turned)))
+        return kit.array()
+
+    @staticmethod
+    def _clear(trial, seen, rows, rooted, kit):
+        """컷이 이어지는 내내 자막 띠 아래에만 보이고, 대상이나 먼저 놓은 것(kit)과 부딪히지 않는가. rooted: 밑동(화분)은 화면에 나오면 안 된다."""
+        low, high = bounds(rows)
+        middle, wide = (low.min(0) + high.max(0)) / 2, float((high.max(0) - low.min(0))[[0, 2]].max()) / 2
+        corners = np.concatenate([low, high, np.stack([low[:, 0], high[:, 1], high[:, 2]], 1), np.stack([high[:, 0], high[:, 1], low[:, 2]], 1)])
+        if kit.rows and np.hypot(*(kit.array()[:, [12, 14]] - middle[[0, 2]]).T).min() < wide * 1.6:
+            return False
+        for t, points, _ in seen:
+            view = trial.view(t)
+            spot, z = view.spot(corners)
+            inside = (z > .05) & (spot[:, 0] > -.1) & (spot[:, 0] < 1.1)
+            if inside.any() and (spot[inside, 1].min() < EMPTY or rooted and spot[inside, 1].max() < 1.1) or z.max() > 0 and z.min() < .12:
+                return False
+            if np.hypot(*(points[:, [0, 2]] - middle[[0, 2]]).T).min() < wide + .05:
+                return False
+        return True
+
+    @staticmethod
+    def _calm(times, at, values, most):
+        """때(at)마다의 값을 촘촘한 times로 잇는다: 앞뒤 ZOOM초 가운데 가장 큰 값을 따라가게(most) 한 뒤 부드럽게."""
+        n = int(ZOOM / GRID)
+        line = np.pad(np.interp(times, at, values), 4 * n, mode="edge")
+        if most:
+            line = np.max([line[i:len(line) - 2 * n + i] for i in range(2 * n + 1)], 0)
+            line = np.pad(line, n, mode="edge")
+        weight = np.exp(-.5 * (np.arange(-3 * n, 3 * n + 1) / n * 1.6) ** 2)
+        return np.convolve(line, weight / weight.sum(), "same")[4 * n:4 * n + len(times)]
+
+    def _follow(self, trial, seen, middle, shot):
+        """때마다 알맞은 거리와 높이를 다시 셈해 천천히 따라간다(고개를 들면 다가가고, 멀리 걸으면 물러난다)."""
+        fits, size = [], shot["size"]
+        for t, points, keys in seen:
+            here = np.array([np.interp(t, trial.times, trial.path[:, i]) for i in range(3)])
+            fits.append(self._fit(points - here + middle, keys, middle, trial.turn, trial.raise_, size, len(shot["look"]) > 1) or (trial.far[0], tuple(trial.lens[0]), trial.focal))
+        at = np.array([t for t, _, _ in seen])
+        far = np.minimum(np.array([f for f, _, _ in fits]), trial.far[0] * 1.15)
+        trial.far = self._calm(trial.times, at, far, True)
+        # 그 거리에서 다시: 얼굴과 하는 일이 자막에 걸리지 않는 가장 낮은 자리
+        lens = []
+        for (t, points, keys), old in zip(seen, fits):
+            here = np.array([np.interp(t, trial.times, trial.path[:, i]) for i in range(3)])
+            lens.append(self._lens(points - here + middle, keys, middle, trial.turn, trial.raise_, size, np.interp(t, trial.times, trial.far)) or old[1])
+        lens = np.array(lens)
+        trial.lens = np.stack([self._calm(trial.times, at, lens[:, 0], False), self._calm(trial.times, at, lens[:, 1], True)], 1)
+        return trial
+
+    def _eyes(self, shot, t):
+        """찍는 인물들의 눈높이(인물이 없으면 물건의 가운데)."""
+        show = self.show
+        out = []
+        for name in shot["look"]:
+            if name in show.roles:
+                root, p = show.pose(name, t)
+                out.append(put(root, show.roles[name].body.frames(p)[2][:3, 3] * show.roles[name].body.size)[1])
+        return np.mean(out) if out else np.mean([show._centre(n, t)[1] for n in shot["look"]]) + .3
+
+    def _lens(self, near, keys, middle, turn, raise_, size, far, strict=False):
+        """그 거리에서 화면을 옮길 만큼(x, y). strict면 대상이 FILL보다 크거나 다 담기지 않을 때 None."""
+        focal, a, e, (wide, tall) = FOCAL[size], math.radians(turn), math.radians(raise_), FILL[size]
+        view = View.toward(middle + far * np.array([math.sin(a) * math.cos(e), math.sin(e), math.cos(a) * math.cos(e)]), middle, focal)
+        spot, z = view.spot(near)
+        if z.min() < .25:
+            return None
+        x, y = (spot[:, 0] - .5) * 2 * WIDE, (.5 - spot[:, 1]) * 2
+        most = 1 - 2 * TOP - y.max()  # 이보다 올리면 위가 잘린다
+        least = max(1 - 2 * BODY - y.min(), 1 - 2 * KEY - y[keys].min() if keys.any() else -9)  # 이보다 내리면 얼굴·하는 일이 자막에 걸린다
+        if strict and (least > most or (x.max() - x.min()) / 2 > WIDE * wide or (y.max() - y.min()) / 2 > tall):
+            return None
+        return -(x.max() + x.min()) / 2, least + max(most - least, 0) * .1  # 되도록 내려 아래의 빈 바닥을 줄인다
+
+    def _fit(self, near, keys, middle, turn, raise_, size, several=False):
+        """대상이 화면을 알맞게 채우는 거리(FILL의 너비나 높이 가운데 먼저 닿는 쪽). (거리, 화면 옮김, 초점 거리)."""
+        def lens(far):
+            return self._lens(near, keys, middle, turn, raise_, size, far, True)
+        low, high = .3, 30.0
+        if lens(high) is None:
+            return None
+        for _ in range(16):
+            mid = (low + high) / 2
+            low, high = (low, mid) if lens(mid) else (mid, high)
+        far = max(high * (1.0 if several else ROOMY[size]), NEAREST)
+        return far, lens(far) or lens(high), FOCAL[size]
+
+    def _trouble(self, shot, trial, seen):
+        """이 자리가 얼마나 나쁜가: 가려짐, 등만 보임, 방 밖."""
+        show, bad = self.show, 0.0
+        left, right, front, top = show.stage.limit
+        for t, _, _ in (seen[0], seen[len(seen) // 2], seen[-1]):
+            view = trial.view(t)
+            x, y, z = view.eye
+            bad += 1.5 * (max(left - x, 0) + max(x - right, 0) + max(z - front, 0) + max(y - top, 0) + max(.12 - y, 0) * 4) / 3
+            kit = show.kit(t)
+            rows, owners = kit.array(), np.array(kit.owners)
+            mine = set(shot["look"]) | {h for n in shot["look"] for h in self._handled(n, t)}
+            others = rows[~np.isin(owners, list(mine))]
+            low, high = bounds(others)
+            solid = others[:, 15] % 16 < 8
+            bad += 4.0 * bool((solid & (low - .12 < view.eye).all(1) & (high + .12 > view.eye).all(1)).any())
+            # 몸의 조각들 가운데로 광선을 쏜다
+            aims = np.concatenate([rows[owners == n][:, 12:15] for n in shot["look"]])
+            aims = aims[:: max(len(aims) // 24, 1)]
+            ways = aims - view.eye
+            hit, _ = tree.cast(others, view.eye, ways, ghosts=False)
+            bad += 5.0 * float((hit < .97).mean()) / 3
+            for name in shot["look"]:
+                if name in show.roles:
+                    root, p = show.pose(name, t)
+                    face = root[:3, :3] @ show.roles[name].body.frames(p)[2][:3, 0]
+                    to = view.eye - root[:3, 3]
+                    cos = float(face @ to) / max(np.linalg.norm(to), 1e-6)
+                    bad += (1.6 * max(.25 - cos, 0) + .35 * max(cos - .93, 0) * 5) / 3 / len(shot["look"]) * (2 if shot["size"] in ("face", "detail") else 1)
+        return bad

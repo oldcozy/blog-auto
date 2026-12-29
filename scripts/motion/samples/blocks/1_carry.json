@@ -1,0 +1,133 @@
+{
+ "note": "밥을 입에 물고 가족에게 걸어와 발치에 내려놓고 올려다본다",
+ "seconds": 6,
+ "scene": {
+  "version": 1,
+  "set": {
+   "kind": "room",
+   "time": "day",
+   "tone": "warm"
+  },
+  "things": [
+   {
+    "id": "bowl",
+    "kind": "bowl",
+    "at": "back left",
+    "color": "silver",
+    "fill": "kibble"
+   },
+   {
+    "id": "bite",
+    "kind": "kibble",
+    "at": {
+     "in": "bowl"
+    }
+   },
+   {
+    "id": "sofa",
+    "kind": "sofa",
+    "at": "right",
+    "face": "left",
+    "color": "teal"
+   }
+  ],
+  "cast": [
+   {
+    "id": "dog",
+    "at": {
+     "by": "bowl"
+    },
+    "face": "bowl",
+    "kind": "dog",
+    "color": "orange",
+    "ears": "floppy",
+    "collar": "red"
+   },
+   {
+    "id": "mom",
+    "kind": "adult",
+    "at": {
+     "on": "sofa"
+    },
+    "pose": "sit",
+    "top": "yellow",
+    "hair": "long"
+   }
+  ],
+  "acts": [
+   {
+    "who": "dog",
+    "do": "eat",
+    "what": "bowl",
+    "start": 0,
+    "end": 0.14
+   },
+   {
+    "who": "dog",
+    "do": "grab",
+    "what": "bite",
+    "start": 0.14,
+    "end": 0.27
+   },
+   {
+    "who": "dog",
+    "do": "walk",
+    "to": {
+     "by": "mom"
+    },
+    "start": 0.28,
+    "end": 0.64
+   },
+   {
+    "who": "dog",
+    "do": "drop",
+    "what": "bite",
+    "start": 0.66,
+    "end": 0.78
+   },
+   {
+    "who": "dog",
+    "do": "look",
+    "to": "mom",
+    "start": 0.78
+   },
+   {
+    "who": "dog",
+    "do": "wag",
+    "start": 0.62
+   },
+   {
+    "who": "dog",
+    "do": "joy",
+    "start": 0.84
+   },
+   {
+    "who": "mom",
+    "do": "look",
+    "to": "dog",
+    "start": 0.2
+   },
+   {
+    "who": "mom",
+    "do": "joy",
+    "start": 0.8
+   }
+  ],
+  "camera": [
+   {
+    "look": "dog",
+    "size": "full",
+    "move": "follow"
+   },
+   {
+    "start": 0.6,
+    "look": [
+     "dog",
+     "mom"
+    ],
+    "size": "all",
+    "move": "in"
+   }
+  ]
+ }
+}

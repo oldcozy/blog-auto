@@ -7,7 +7,7 @@
 
 | 요청 | 보내는 것 | 돌려받는 것 |
 |---|---|---|
-| `POST heartbeat` | `{protocol_version:1, state:"idle"\|"working"\|"waiting_memory", engine, renderer, free_mb, job}` | 아무 JSON |
+| `POST heartbeat` | `{protocol_version:1, state:"idle"\|"working"\|"waiting_memory", engine, blocks, renderer, free_mb, job}`. `blocks`는 블록 엔진 번호(없으면 블록 장면을 못 그리는 옛 프로그램) | 아무 JSON |
 | `POST claim` | `{request_id, protocol_version:1}` 대답을 잃으면 같은 `request_id`로 다시 온다(같은 일을 다시 줄 것) | `{job: null}` 또는 `{job: {id, kind, scene, width, height, fps, seconds, recipe, after, closeup}, claim_token}`. `after`(뒤 그림도 받아 갈 것)·`closeup`(확대한 칸도 그릴 것)은 엔진 4부터 있고, 없으면 거짓으로 본다 |
 | `GET source/{id}` | | 그림 바이트(png·jpg·webp, 40MB까지) |
 | `GET after/{id}` | `after`가 참인 일에서만(속이 드러나는 장면) | 뒤 그림 바이트. 앞 그림과 같은 크기·구도 |
@@ -32,6 +32,7 @@
 | `depth.py` · `model.json` | 깊이 계산(따로 띄운 프로세스), 모델의 출처·크기·sha256 |
 | `child.py` · `runner.py` | 장면마다 새 프로세스, 시간·메모리 한도, 멈추면 ffmpeg까지 끔 |
 | `probe.py` | `--selftest`의 그래픽·ffmpeg 확인 |
+| `blocks/` | **블록 장면**(#177): 그림 없이 설명만으로 그리는 3D 엔진. 아래 "블록 장면" |
 | `samples/` | 장면 견본(`road_rain` 장면 4 · `asphalt` 5 · `seep` 9 · `drain` 11 · `cars` · 속이 드러나는 `pump`), 효과별 견본 `effects.json`, 결과 그림 `out/` |
 
 ## 정한 것과 까닭
@@ -73,3 +74,98 @@ D:\prod\motion-agent\venv\Scripts\sseobom-motion.exe scripts\motion_agent.py --l
 견본 그림은 저장소에 두지 않고 코드로 만든다: `cd scripts && python -m motion.samples.make_pictures <폴더>`, 효과를 한 장으로: `python -m motion.samples.sheet <폴더> <결과.jpg>`, 장면 하나를 0.1초마다: `... <결과.jpg> --steps pump 0.9 3.2`.
 
 GL 시험은 CI에서 건너뛴다(moderngl은 이 프로그램만 쓰는 패키지라 백엔드에 없다). 리눅스에서 직접: `apt install libegl1 libegl-mesa0` → `pip install -r scripts/motion/requirements.txt pytest` → `cd backend && pytest --noconftest tests/test_motion_*.py`.
+
+## 블록 장면 (`blocks/`, 이슈 #177)
+장면 설명(JSON) → 둥근 블록 장난감들의 3D 그림 한 장이나 영상. 그림 장면과 달리 동물과 사람의 몸이 움직인다. 1단계는 프로그램만이고, 앱에서 맡기는 일(대본 → 장면 설명 → 검수)은 2단계다.
+
+```
+... scripts\motion_agent.py --local-block scripts\motion\samples\blocks\1_carry.json 6 --state-dir D:\prod\motion-agent    # 장면 옆에 1_carry.block.jpg(그림 한 장)와 1_carry.block.mp4
+... --kind still|final|preview    # 하나만. preview는 여덟 때를 4×2로 붙인 시험 그림
+... --quality draft|normal|fine   # 기본: 영상 normal, 그림 한 장 fine
+... --small                       # 270×480으로(그래픽카드 없는 곳)
+```
+`--selftest`의 `[블록]` 줄이 1080×1920 5초 장면 하나에 몇 분이 걸리는지 어림한다(30프레임만 그려 재서 곱한다).
+
+| 파일 | 하는 일 |
+|---|---|
+| `scene.py` | 형식·검사·해시·`describe()`(Claude에게 줄 설명). **표준 라이브러리만**: 2단계에서 백엔드가 똑같은 사본을 쓸 수 있다 |
+| `play.py` | 설명 + 초 → 시각마다의 자세와 물건 자리. 자리 정하기, 이동 → 자세 → 겹치는 몸짓 |
+| `walk.py` | 길 찾기(가구 비켜 가기)와 발 디딤. 디딘 발은 땅에 박혀 있고 몸이 지나가므로 미끄러지지 않는다 |
+| `shots.py` | 카메라: 크기·움직임으로 거리를 셈하고, 가려지거나 등을 보이는 쪽을 피하고, 자막 띠(높이 50~65%) 위에 주인공을 둔다 |
+| `actors.py` | 뼈대와 생김새: `Beast`(네 발), `Person`(두 발). 새 동물은 `SHAPES`에 치수를 더하고 `scene.CAST`에 이름을 올린다 |
+| `props.py` · `sets.py` | 물건과 세트. 새 물건은 `scene.THINGS`와 만드는 함수 하나(시험이 둘이 맞는지 본다) |
+| `solid.py` · `tree.py` | 조각(둥근 상자·타원·기둥·그릇)과 빠르게 찾는 나무(BVH) |
+| `glsl.py` · `paint.py` · `draw.py` | 셰이더, 한 장 그리기(품질 세 단계), 그림·영상 저장 |
+
+- **좌표**: m, x 오른쪽·y 위·z 화면 앞. 인물과 물건의 앞은 제 +x.
+- **재질**: 조각마다 겉감 번호가 있다(`solid.py`의 `FUR`·`CLOTH`·`KNIT`·`GRAIN`·`METAL`…). 털·뜨개·천·나뭇결·깔개·잔디는 그림 파일 없이 셰이더의 식으로 만들고(`glsl.py`의 `skin`), 무늬 한 칸이 화면의 점보다 잘아지면 옅어져(`seen`) 먼 곳이 지글거리지 않는다. 금속·유약·나무 바닥에는 둘레가 비친다(`mirror`). 같은 겉감의 이웃 조각은 이음새의 면과 빛깔을 섞는다(`melt`). 새 겉감은 `solid.py`의 번호와 `skin`의 갈래를 함께 더한다(시험이 견준다).
+- **빛**: 해(부드러운 그림자) + 하늘빛 + 한 번 되튄 빛을 반 크기로 셈해 테두리를 지키며 고른다. 표본의 자리가 화면 칸마다 정해져 있어(무작위 수 없음) 같은 때는 늘 같은 그림이고, 멈춘 곳이 지글거리지 않는다. 바싹 붙은 곳은 더 어둡게(발·그릇 밑), 털 가장자리에는 도는 빛, 해가 있는 방과 가게에는 창틀 모양의 햇빛 자국(`sets.BEAM`)이 든다.
+- **깊이**: 찍는 것의 가장 뒤까지 또렷하고 그 뒤부터 흐려진다(`Shot.focus`, 얼굴만 찍을 때는 얼굴까지). 화면 앞에 걸치는 화분·공은 따로 흐려서 얹으므로 또렷한 것의 빛깔이 번지지 않는다.
+- **저절로 하는 몸짓**(`play._alive`): 숨, 눈 깜박임, 작은 흔들림. 앉거나 멈추면 한 번 눌렸다 돌아오고, 디딘 발은 살짝 퍼지며, 귀·꼬리·머리카락은 몸의 빠르기 변화를 용수철처럼 늦게 따라온다. 모두 시각만의 함수라 어느 프레임부터 그려도 같다.
+- **쓰다듬기**: 허리를 조금만 숙이고(`most`), 닿지 않으면 먼저 옮겨 앉거나 한두 걸음 다가간다(`_closer`).
+- **걸리는 시간**: GTX 1660 SUPER에서 겉감·흐림을 넣기 전 `normal` 1080×1920 한 장이 0.06~0.08초였다. 지금은 같은 그래픽 없는 기계에서 3배 가까이 걸려 0.2초 안팎으로 어림한다(실제로 재지 않음. `--selftest`의 `[블록]` 줄로 잰다).
+- **잘게 나누기**: 한 번에 0.08초쯤만 그리도록 띠의 높이를 재며 맞춘다(Windows의 2초 한도).
+- **열과 시간**: 20초마다 그래픽 온도를 보고 82도를 넘으면 76도가 될 때까지(한 번에 40초까지) 쉰다. 쉰 시간은 제한에서 뺀다. 제한은 영상 120초 + 프레임당 8초(최대 30분), 그림 120초. 메모리 한도·멈춤 처리는 그림 장면과 같다(`runner.run`).
+- **일의 모양**: `runner.draw`에 `blocks`(장면 설명)가 든 일을 주면 그림(`source`)과 레시피 없이 그린다. `kind`에 `still`(그림 한 장, 장면의 가운데 때)이 더 있다. 앱은 `heartbeat`의 `blocks`가 있는 프로그램에만 이런 일을 맡겨야 한다. 그림 장면의 `ENGINE`·`LOOK`·해시는 그대로다.
+- **틀린 설명**: 형식이 틀리거나(`check`) 할 수 없는 일(닿지 않는 것을 물기 등, `play.py`)이면 `fail.code`는 `recipe`이고 detail이 고칠 점 목록이다. 시간이 모자라 덜 걸은 것은 `warnings`로 알린다.
+- **생김새**: 모서리가 둥근 나무·플라스틱 장난감. 다른 블록 게임의 캐릭터·얼굴·비율·이름을 따라 하지 않는다.
+- **남은 한계**: 카메라는 컷 안에서 한 방향만 본다(돌기 `orbit`은 조금만). 인물끼리 몸이 스치는 것은 막지 않는다. 물·연기·글자는 없다.
+
+견본 다섯 개는 `samples/blocks/`, 앞·가운데·끝을 붙인 그림은 `samples/out/block_*.jpg`(`cd scripts && python -m motion.samples.blocks_sheet`로 다시 만든다). 밤의 방·저녁 마당·들판·길 한 장씩은 `samples/blocks/sets/sets.json` → `block_sets.jpg`.
+
+![밤의 방, 저녁 마당, 들판, 길](samples/out/block_sets.jpg)
+
+시험은 `backend/tests/test_motion_blocks.py`.
+
+### Claude에게 주는 설명
+`scene.describe()`가 만드는 글 그대로다(형식 전체와 보기). 코드의 표를 고치면 이 글과 `docs/tasks/shortform-motion.md`의 것도 다시 붙인다(시험이 견준다).
+```text
+장면을 블록 장난감 인형극처럼 적는 JSON이다. 숫자 좌표가 아니라 이름으로 '누가 언제 어디로 가서 무엇을 한다'를 적으면 엔진이 거리·걸음·관절·카메라를 셈해 3D로 그린다.
+{"version":1, "set":{...}, "things":[...], "cast":[...], "acts":[...], "camera":[...], "note":"무엇을 보이려는 장면인지 한 줄"}
+set: kind=room(거실(나무 바닥, 벽, 창)), yard(마당(잔디, 울타리, 나무)), street(길거리(찻길, 보도, 건물)), field(들판(풀밭, 언덕, 나무)), shop(가게(타일 바닥, 진열장)), studio(배경 없는 한 색 바탕(물건·원리를 보일 때)); time=day(낮), evening(저녁(노을)), night(밤); tone=warm(따뜻하게), clear(맑게), cool(서늘하게), pink(분홍빛); wall·floor=빛깔(없어도 됨); decor=false면 딸린 장식을 뺀다. 창·화분 같은 장식은 세트에 이미 있으니 things에는 이야기에 필요한 것만 적는다.
+빛깔: 이름(white, cream, beige, sand, brown, dark brown, black, gray, light gray, dark gray, silver, gold, red, orange, yellow, green, dark green, mint, teal, sky, blue, navy, purple, lavender, pink, coral) 또는 "#rrggbb".
+자리(at·to): "center" · "left" · "right" · "front" · "back" · "front left" · "front right" · "back left" · "back right"(화면에서 본 칸. back은 멀리) · {"by":이름,"side":"left"}(그 곁. side는 화면 쪽이고 없으면 그것의 앞) · {"on":이름} · {"in":이름} · [x,z](m, x는 오른쪽·z는 화면 앞. 꼭 필요할 때만. 방은 가로·세로 약 -2~2). 이름만 적으면 그 곁이다.
+things: {"id":영어 이름, "kind", "at", "face"(보는 쪽: front|back|left|right 또는 이름), "size"(0.3~3배), "color", "accent"(둘째 빛깔)}. 최대 24개
+  - 위에 놓을 수 있는 것: sofa(소파), chair(의자), bench(긴 의자), bed(침대), table(탁자), low_table(낮은 탁자), counter(계산대·조리대), shelf(선반장), plate(접시), box(상자), rock(돌), build(목록에 없는 것을 parts로 직접 지음)
+  - 앉을 수 있는 것: sofa(소파), chair(의자), bench(긴 의자), bed(침대)
+  - 그 밖: fridge(냉장고), lamp(키 큰 전등), tv(텔레비전), plant(화분), tree(나무), pine(뾰족한 나무), bush(덤불), flower(꽃), fence(울타리), house(집), dog_house(개집), car(차), street_lamp(가로등), sign(세운 간판(글자 없음)), mailbox(우체통)
+  - 바닥에 까는 것: rug(깔개), cushion(방석·쿠션), pet_bed(반려동물 침대)
+  - 벽에 붙는 것: door(문), window(창), picture(액자)
+  - 안에 담는 것(fill: none|kibble|water|milk|rice|soup|coffee): bowl(밥그릇·그릇), cup(컵), pot(냄비), box(상자), basket(바구니)
+  - 물거나 들 수 있는 것: bowl(밥그릇·그릇), plate(접시), cup(컵), pot(냄비), bottle(병), can(깡통), box(상자), bag(봉지·자루), basket(바구니), gift(선물 상자), kibble(사료 한 입), bone(뼈다귀), bread(빵), apple(사과), fish(생선), cake(케이크), ball(공), book(책), phone(휴대폰), letter(편지·종이), coin(동전), clock(시계), build(목록에 없는 것을 parts로 직접 지음)
+  - build의 parts: [{"shape":box|ball|rod|tub, "size":[너비,높이,깊이] m, "at":[오른쪽,가운데 높이,앞] m, "color", "round":0~1(모서리 둥글기), "turn":[x,y,z] 도, "top":위쪽 굵기 비율(rod·tub), "finish":matte|wood|metal|fur|glow}]. 바닥은 높이 0. 어른 키가 1.4m, 강아지 키가 0.7m다. 최대 60조각
+cast: {"id", "kind":dog(강아지), cat(고양이), adult(어른), child(아이), "at", "face", "pose":stand(서기), sit(앉기), lie(엎드리기·눕기), sleep(잠자기), "size"(0.5~1.6배)}. 최대 5명
+  - 동물의 생김새: color(털), belly(배·주둥이), socks(발), ears(귀 처짐·쫑긋: floppy|pointed), pattern(얼룩·줄무늬: none|patch|stripes), collar(목걸이(인식표가 달림))
+  - 사람의 생김새: top(윗옷), bottom(바지), shoes(신), skin(살갗), hair(머리 모양: short|long|bun|tails|cap|none), hair_color(머리색), cap(모자(hair가 cap일 때)), apron(앞치마), sleeves(소매: long|short), glasses(안경: true|false)
+acts: {"who":이름, "do":행동, "start":0~1, "end":0~1, ...}. 시각은 장면 길이의 비율이다. 최대 40개. 행동:
+  - walk: 걸어감. 너무 멀면 저절로 뛴다 [to 꼭 · via 써도 됨 · face 써도 됨] *
+  - run: 뛰어감 [to 꼭 · via 써도 됨 · face 써도 됨] *
+  - turn: 제자리에서 to 쪽으로 몸을 돌림 [to 꼭] *
+  - stand: 일어섬·멈춰 섬 *
+  - sit: 앉음. on이 있으면 그 위에(바로 앞까지 먼저 walk) [on 써도 됨] *
+  - lie: 엎드림(사람은 누움). on도 됨 [on 써도 됨] *
+  - sleep: 엎드려 눈을 감고 잠 [on 써도 됨] *
+  - eat: 그릇의 것이나 손·입에 든 것을 먹음 [what 꼭] *
+  - grab: 동물은 입으로 물고 사람은 손으로 듦. 그 뒤로 계속 들고 다님 [what 꼭] *
+  - drop: 든 것을 내려놓음. to가 없으면 바로 앞 바닥 [what 써도 됨 · to 써도 됨] *
+  - give: 든 것을 to에게 건넴 [to 꼭 · what 써도 됨] *
+  - reach: to 쪽으로 손(앞발)을 뻗음 [to 꼭]
+  - pet: to를 쓰다듬음 [to 꼭] (사람만)
+  - wave: 손을 흔듦 (사람만)
+  - look: to를 바라봄. 다음 look까지 이어짐 [to 꼭]
+  - tilt: 고개를 갸웃
+  - nod: 고개를 끄덕임
+  - shake: 고개를 저음
+  - talk: 입을 움직여 말함(짖음)
+  - wag: 꼬리를 흔듦 (동물만)
+  - surprise: 깜짝 놀람: 눈이 커지고 움찔 [to 써도 됨]
+  - joy: 기뻐함: 웃는 눈, 들썩임
+  - wary: 눈치를 봄: 몸을 낮추고 귀를 눕힘
+  - *표는 몸을 다 쓰는 행동이라 한 사람 것끼리는 차례로 이어진다. 나머지(look·wag·joy·tilt…)는 걷거나 앉은 채로 겹쳐 쓴다.
+  - 멀리 있는 것을 물거나 앉으려면 먼저 walk로 그 곁에 간다. 문 것은 drop·give를 할 때까지 저절로 따라다닌다. 거리에 비해 시간이 짧으면 뛰고, 그래도 모자라면 덜 간다(보통 걸음은 1초에 강아지 0.7m·어른 0.9m).
+  - 5초 장면이면 큰 행동은 2~4개가 알맞다. 첫 1초 안에 눈에 띄는 움직임을 두고, 끝에는 0.5초쯤 표정을 보여 준다. 가만있는 인물에게도 look 하나는 준다.
+  - 숨쉬기·눈 깜박임·작은 흔들림, 걸을 때 늦게 따라오는 귀와 머리카락은 엔진이 저절로 넣으니 적지 않는다. pet은 손이 닿지 않으면 조금 다가가서 쓰다듬는다(멀면 walk를 먼저).
+camera: [{"start":0, "look":이름 또는 [이름들], "size":all(모두 보이게), full(온몸), knee(무릎 위), face(얼굴), detail(물건·손·입 아주 가까이), "from":auto|front|front left|front right|left|right, "height":low(바닥 가까이), eye(눈높이), high(조금 위), top(거의 위에서), "move":still(멈춤), follow(따라감), in(다가감), out(물러남), orbit(옆으로 돎)}]. 보통 하나, 최대 4개(start마다 컷이 바뀐다). from은 auto면 얼굴이 보이고 가리지 않는 쪽을 엔진이 고른다. 자막은 화면 높이 50~65%에 얹히므로 엔진이 주인공을 그 위에 둔다.
+하지 말 것: 글자·간판 문구·로고(그릴 수 없다), 여섯 명 넘는 무리, 화면 밖에서 벌어지는 일.
+보기: {"version":1,"set":{"kind":"room","time":"day","tone":"warm"},"things":[{"id":"bowl","kind":"bowl","at":"back left","color":"silver","fill":"kibble"},{"id":"bite","kind":"kibble","at":{"in":"bowl"}},{"id":"sofa","kind":"sofa","at":"right","face":"left"}],"cast":[{"id":"dog","kind":"dog","at":{"by":"bowl"},"face":"bowl","color":"orange","collar":"red"},{"id":"mom","kind":"adult","at":{"on":"sofa"},"pose":"sit","hair":"long"}],"acts":[{"who":"dog","do":"eat","what":"bowl","start":0,"end":0.16},{"who":"dog","do":"grab","what":"bite","start":0.16,"end":0.28},{"who":"dog","do":"walk","to":{"by":"mom"},"start":0.3,"end":0.68},{"who":"dog","do":"drop","start":0.7,"end":0.82},{"who":"dog","do":"look","to":"mom","start":0.82},{"who":"dog","do":"wag","start":0.66},{"who":"mom","do":"look","to":"dog","start":0.3}],"camera":[{"look":"dog","size":"full","move":"follow"}]}
+```

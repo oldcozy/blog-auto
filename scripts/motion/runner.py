@@ -45,6 +45,11 @@ def time_limit(kind, frames):
     return 90 if kind == "preview" else min(60 + frames * 1.2, 420)
 
 
+def blocks_limit(kind, frames):
+    """블록 장면의 제한(초). 픽셀마다 빛을 셈해 그림 장면보다 오래 걸린다."""
+    return min(120 + frames * 8, 1800) if kind == "final" else 120
+
+
 def _env():
     env = dict(os.environ, PYTHONPATH=str(SCRIPTS), PYTHONIOENCODING="utf-8", PYTHONDONTWRITEBYTECODE="1")
     env.update(OMP_NUM_THREADS="3", OPENBLAS_NUM_THREADS="2")  # numpy·OpenCV가 스레드마다 메모리를 잡지 않게
@@ -102,6 +107,7 @@ def run(argv, limit, on_line=None, cancelled=None):
                     others[pid] = birth
                     if "done" not in record and "ok" not in record and len(record) == 1:
                         continue
+                limit += record.get("rested", 0)  # 식히느라 쉰 시간은 제한에서 뺀다
                 if on_line:
                     on_line(record)
             if ended:
@@ -157,6 +163,8 @@ def depth_file(image, folder, model, note=None):
 
 def draw(job, image, out, state, model, on_progress=None, cancelled=None, note=None, limit=None):
     """일 하나를 끝까지: 깊이(앞 그림 것 하나로 뒤 그림까지) → 그리기. job["after_file"]은 받아 둔 뒤 그림. 결과 dict(renderer·frames·fps·recipe_hash·warnings·peak_mb)."""
+    if job.get("blocks"):
+        return draw_blocks(job, out, on_progress, cancelled, note, limit)
     from . import recipe
     try:
         clean = recipe.normalize(job["recipe"])
@@ -169,16 +177,38 @@ def draw(job, image, out, state, model, on_progress=None, cancelled=None, note=N
     if cancelled and cancelled():
         raise Cancelled()
     limit = limit or time_limit(job["kind"], frames)
+    spec = {**{k: job[k] for k in ("seconds", "width", "height", "fps", "kind")}, "recipe": clean, "limit": limit,
+            "image": str(image), "after": str(job["after_file"]) if job.get("after_file") else None,
+            "closeup": bool(job.get("closeup")), "out": str(out), "depth": str(depth) if depth else None}
+    return _child(spec, out, limit + 30, on_progress, cancelled, note, peak)
+
+
+def draw_blocks(job, out, on_progress=None, cancelled=None, note=None, limit=None):
+    """블록 장면(그림 없이 설명만으로). job["blocks"]가 장면 설명이고 kind에는 still(그림 한 장)도 된다. 돌려주는 값은 draw와 같다."""
+    from .blocks import scene
+    try:
+        clean = scene.normalize(job["blocks"])
+        frames = scene.frame_count(job["seconds"], job["fps"])
+    except scene.SceneError as exc:
+        raise JobError("recipe", str(exc)) from None
+    if cancelled and cancelled():
+        raise Cancelled()
+    limit = limit or blocks_limit(job["kind"], frames)
+    spec = {**{k: job[k] for k in ("seconds", "width", "height", "fps", "kind")}, "blocks": clean, "quality": job.get("quality"),
+            "limit": limit, "out": str(out)}
+    return _child(spec, out, limit + 60, on_progress, cancelled, note)
+
+
+def _child(job, out, limit, on_progress, cancelled, note, peak=0):
+    """그리는 프로세스를 띄워 끝까지 지켜본다."""
     spec = Path(str(out) + ".job.json")
-    spec.write_text(json.dumps({**{k: job[k] for k in ("seconds", "width", "height", "fps", "kind")}, "recipe": clean, "limit": limit,
-                                "image": str(image), "after": str(job["after_file"]) if job.get("after_file") else None,
-                                "closeup": bool(job.get("closeup")), "out": str(out), "depth": str(depth) if depth else None}), encoding="utf-8")
+    spec.write_text(json.dumps(job), encoding="utf-8")
 
     def on_line(record):
         if on_progress and "done" in record:
             on_progress(record["done"], record["total"])
     try:
-        code, last, tail, used = run([sys.executable, "-m", "motion.child", str(spec)], limit + 30, on_line, cancelled)
+        code, last, tail, used = run([sys.executable, "-m", "motion.child", str(spec)], limit, on_line, cancelled)
     finally:
         for left in (spec, Path(str(out) + ".part")):
             try:
