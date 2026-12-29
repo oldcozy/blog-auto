@@ -1,0 +1,120 @@
+"use client";
+
+import { useState } from "react";
+
+import { Button } from "@/components/ui/Button";
+import { shortformApi, type Shortform } from "@/lib/api";
+
+import css from "../shortform.module.css";
+import { isDoll, plainText, secondsLabel } from "../shortformText";
+import type { StepProps } from "./common";
+
+const WISH_MAX = 200; // 서버 doll.WISH_MAX
+
+/** [이 장면 다시 짜기](#179): 바람을 한 줄 적어 그 장면만 다시 짠다. 비워도 된다. 영상 확인에서는 그 장면만 다시 그려 영상을 새로 만든다. */
+export function RemakeScene({ sf, n, busy, run }: { sf: Shortform; n: number } & Pick<StepProps, "busy" | "run">) {
+  const [open, setOpen] = useState(false);
+  const [wish, setWish] = useState("");
+  if (!open) {
+    return (
+      <Button small grow={false} disabled={busy} onClick={() => setOpen(true)}>
+        이 장면 다시 짜기
+      </Button>
+    );
+  }
+  const id = `wish-${sf.status}-${n}`;
+  const send = async () => {
+    if (await run(() => shortformApi.scene.remake(sf, n, wish.trim()))) {
+      setOpen(false);
+      setWish("");
+    }
+  };
+  return (
+    <div className="confirm neutral" style={{ flexBasis: "100%" }}>
+      <label htmlFor={id}>
+        장면 {n}에서 바라는 것 <span className="hint">비워도 돼요. 예: 강아지가 그릇을 물고 가게, 냄비를 더 크게</span>
+      </label>
+      <input id={id} value={wish} maxLength={WISH_MAX} disabled={busy} onChange={(e) => setWish(e.target.value)} />
+      <p className="hint">
+        {sf.status === "final_review"
+          ? "이 장면만 다시 짜서 그리고 영상을 새로 만들어요. 다른 장면과 목소리·자막은 그대로예요. 잘 안 되면 지금 영상이 그대로 남아요."
+          : "이 장면만 다시 짜서 한 장을 새로 그려요."}
+      </p>
+      <div className="actions">
+        <Button kind="primary" small disabled={busy} onClick={send}>
+          다시 짜기
+        </Button>
+        <Button small disabled={busy} onClick={() => setOpen(false)}>
+          그만두기
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/** 노트북 프로그램이 꺼졌거나 예전 것이라 기다리는 까닭(서버 doll.agent_note). */
+export function DollWaiting({ sf }: { sf: Shortform }) {
+  const waiting = sf.motion?.doll?.waiting;
+  if (!waiting) return null;
+  return (
+    <p className="notice warn" role="status">
+      {waiting}
+    </p>
+  );
+}
+
+/** 화질마다 걸린 시간 한 줄(서버 노트북의 빠르기를 보려고 남긴다). */
+function Times({ sf }: { sf: Shortform }) {
+  const times = sf.motion?.doll?.times;
+  const rows = [
+    ["저화질", times?.draft],
+    ["고화질", times?.high],
+  ] as const;
+  const shown = rows.filter(([, t]) => t);
+  if (!shown.length) return null;
+  return (
+    <ul className="muted small" aria-label="그리는 데 걸린 시간">
+      {shown.map(([label, t]) => (
+        <li key={label}>
+          {label} {t!.scenes}장면 {secondsLabel(Math.round(t!.total))} · 준비 {secondsLabel(Math.round(t!.prepare))} · 그리기 {secondsLabel(Math.round(t!.draw))} · 한 장 평균{" "}
+          {t!.frame.toFixed(2)}초
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** 영상 탭의 인형 장면 칸(#179): 장면마다 어디까지 그렸는지·걸린 시간, 영상 확인에서는 한 장면만 다시 짜기. */
+export function DollCard({ sf, canEdit, busy, run }: StepProps) {
+  const info = sf.motion;
+  if (!isDoll(sf) || !info || info.scenes.length === 0) return null;
+  const editable = canEdit && sf.status === "final_review";
+  const texts = new Map(sf.scenes.map((s) => [s.n, plainText(s.text).replace(/\n/g, " ")]));
+  return (
+    <section className="card" aria-labelledby="doll-heading">
+      <h2 id="doll-heading">인형 장면</h2>
+      {info.note && <p className="notice warn">{info.note}</p>}
+      <DollWaiting sf={sf} />
+      {editable && <p className="card-sub">마음에 안 드는 장면만 다시 짤 수 있어요.</p>}
+      <ol className={css.motionList}>
+        {info.scenes.map((scene) => (
+          <li key={scene.n}>
+            <p className={css.motionText}>
+              {scene.n}. {texts.get(scene.n)}
+            </p>
+            <p className={scene.state === "failed" ? "warn-text small" : "muted small"}>
+              {scene.label}
+              {scene.note && <span className={css.motionNote}>{scene.note}</span>}
+            </p>
+            {editable && (
+              <div className={css.motionPicks}>
+                <RemakeScene sf={sf} n={scene.n} busy={busy} run={run} />
+              </div>
+            )}
+          </li>
+        ))}
+      </ol>
+      <Times sf={sf} />
+    </section>
+  );
+}

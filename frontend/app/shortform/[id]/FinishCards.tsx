@@ -7,9 +7,10 @@ import { ConfirmButton } from "@/components/ui/ConfirmButton";
 import { shortformApi, type Shortform, type ShortformExamples } from "@/lib/api";
 
 import css from "../shortform.module.css";
-import { plainText, secondsLabel } from "../shortformText";
+import { isDoll, plainText, secondsLabel } from "../shortformText";
 import { aiImageApi } from "./aiImages";
 import type { StepProps } from "./common";
+import { RemakeScene } from "./DollCard";
 
 /** 고르는 단추 한 줄(누르면 바로 바뀌지 않고 고르기만). */
 function Choices({ label, items, value, disabled, onPick }: {
@@ -96,7 +97,7 @@ export function SoundCard({ sf, canEdit, busy, run }: StepProps) {
 }
 
 const FIX_DOING = {
-  todo: "글과 화면이 크게 어긋난 장면을 찾아 한 번 고쳐 보고 있어요. 지금 영상이 괜찮으면 그대로 승인해도 돼요.",
+  todo: "글과 화면이 크게 어긋난 장면을 찾아 한 번 고쳐 보고 있어요. 지금 영상이 괜찮으면 기다리지 않아도 돼요.",
   making: "어긋난 장면을 고쳐 영상을 다시 만들고 있어요. 예전 영상은 그대로 남아 있어요.",
   judge: "고친 영상이에요. 예전 영상과 견줘 나빠졌으면 예전 것으로 돌아가요.",
 };
@@ -122,7 +123,7 @@ function SelfFix({ sf }: { sf: Shortform }) {
           {fix.scenes.map((scene) => (
             <li key={scene.n}>
               장면 {scene.n}
-              {scene.how && ` (${scene.how === "picture" ? "그림" : "움직임"} 다시)`}: {(fix.state === "judge" || fix.result === "new") && "고치기 전 "}
+              {scene.how && ` (${scene.how === "picture" ? "그림" : scene.how === "scene" ? "장면" : "움직임"} 다시)`}: {(fix.state === "judge" || fix.result === "new") && "고치기 전 "}
               {scene.why}
             </li>
           ))}
@@ -146,7 +147,7 @@ export function FinalCheckCard({ sf, canEdit, busy, run, usage, go }: StepProps)
       <section className="card" aria-labelledby="final-check-heading">
         <h2 id="final-check-heading">AI가 본 완성본</h2>
         <p className="card-sub" role="status">
-          <span className="badge generating">보는 중</span> 글과 화면이 맞는지 보고 있어요. 기다리지 않고 승인해도 돼요.
+          <span className="badge generating">보는 중</span> 글과 화면이 맞는지 보고 있어요. 기다리지 않고 다음으로 넘어가도 돼요.
         </p>
         <SelfFix sf={sf} />
       </section>
@@ -194,7 +195,9 @@ export function FinalCheckCard({ sf, canEdit, busy, run, usage, go }: StepProps)
                 </p>
                 {canEdit && sf.status === "final_review" && (
                   <div className={css.motionPicks}>
-                    {drawn(item.n) ? (
+                    {isDoll(sf) ? (
+                      <RemakeScene sf={sf} n={item.n} busy={busy} run={run} />
+                    ) : drawn(item.n) ? (
                       <ConfirmButton
                         label="이 장면 다시"
                         tone="cancel"

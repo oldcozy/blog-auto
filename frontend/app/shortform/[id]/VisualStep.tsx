@@ -8,11 +8,12 @@ import { SHORTFORM_LIMITS, SHORTFORM_UPLOAD, shortformApi, type Shortform, type 
 import { copyText } from "@/lib/clipboard";
 
 import css from "../shortform.module.css";
-import { VISUAL_KIND_LABEL, plainText, secondsLabel, shotLabel } from "../shortformText";
+import { VISUAL_KIND_LABEL, isDoll, plainText, secondsLabel, shotLabel } from "../shortformText";
 import { aiFillable, aiImageApi, aiRedrawable, needsShotPlan, pendingImages, withReveal } from "./aiImages";
 import { AccentPicker } from "./AccentPicker";
 import type { StepProps } from "./common";
 import { LookCard } from "./LookCard";
+import { DollWaiting, RemakeScene } from "./DollCard";
 import { MotionChoice } from "./MotionCard";
 import { MuseNarration } from "./NarrationCard";
 import { SceneViewer, thumbButtonClass, type ViewerItem } from "./SceneViewer";
@@ -27,6 +28,7 @@ type VoiceMode = "upload" | "ai" | "none";
 
 /** AI 그림 줄의 상태 문구(대기·만드는 중). 그 밖이면 빈 값. */
 function drawingLabel(asset: ShortformAsset | undefined): string {
+  if (asset?.kind === "doll" && (asset.status === "queued" || asset.status === "working")) return "장면 짜는 중";
   if (asset?.status === "queued") return "AI 그림 차례 기다리는 중";
   if (asset?.status === "working") return "AI 그림 그리는 중";
   return "";
@@ -194,6 +196,7 @@ function SceneVisual({ sf, visual, text, scene, accentEditable, editable, aiOn, 
   const asset = visual.asset_id === null ? undefined : sf.assets.find((a) => a.id === visual.asset_id);
   const drawing = drawingLabel(asset);
   const failed = asset?.status === "failed";
+  const doll = isDoll(sf); // 인형 편(#179)은 그림을 그리거나 올리지 않고 장면을 다시 짠다
   const plan = sf.scenes.find((s) => s.n === visual.n)?.visual;
   // #114부터 글자 카드도 배경 그림의 샷이 있다
   const shot = shotLabel(plan?.shot);
@@ -234,7 +237,7 @@ function SceneVisual({ sf, visual, text, scene, accentEditable, editable, aiOn, 
           ) : (
             <span className="badge draft">{drawing || (failed ? `${current} 실패` : current ? `${current} 준비 중` : "비어 있음")}</span>
           )}
-          {visual.kind !== visual.asset_kind && <span>대본은 {wanted}</span>}
+          {visual.kind !== visual.asset_kind && !doll && <span>대본은 {wanted}</span>}
         </div>
         <p className={css.sceneText} style={{ fontSize: 15 }}>
           {plainText(text)}
@@ -288,7 +291,8 @@ function SceneVisual({ sf, visual, text, scene, accentEditable, editable, aiOn, 
               {copied ? "복사했어요" : "지시문 복사"}
             </Button>
           )}
-          {editable && aiOn && (visual.asset_id === null || failed ? (
+          {editable && doll && <RemakeScene sf={sf} n={visual.n} busy={busy} run={run} />}
+          {editable && !doll && aiOn && (visual.asset_id === null || failed ? (
             <Button small grow={false} disabled={busy} onClick={() => run(() => aiImageApi.redraw(sf, visual.n))}>
               {failed ? "AI 그림 다시" : "AI 그림"}
             </Button>
@@ -300,7 +304,7 @@ function SceneVisual({ sf, visual, text, scene, accentEditable, editable, aiOn, 
               onConfirm={() => run(() => aiImageApi.redraw(sf, visual.n))}
             />
           ))}
-          {editable && (
+          {editable && !doll && (
             <>
               <Button small grow={false} disabled={busy} onClick={() => videoInput.current?.click()}>
                 영상 조각 올리기
@@ -448,6 +452,9 @@ function VoiceCard(props: StepProps & { editable: boolean; received: boolean; mo
 
 /** [AI 그림 전체 다시 그리기] 확인 문구: 몇 장·걸리는 시간·올린 것은 그대로·예전 편이면 샷 계획부터. */
 function redrawAllWhat(sf: Shortform, count: number, inside: number): string {
+  if (sf.picture_look.look === "doll") {
+    return `${count}장면을 모두 버리고 등장인물부터 다시 정해 움직이는 인형으로 새로 짜요. 올린 사진·영상 조각은 그대로 둬요.${sf.old_video ? " 예전 영상은 새 영상이 나올 때까지 있어요." : ""} 다 되면 [영상 만들기]를 다시 눌러 주세요.`;
+  }
   const parts = [
     `AI 그림 ${count}장을 모두 버리고 새로 그려요.${inside ? ` 속 그림 ${inside}장도 다시 만들어요.` : ""} 한 장에 1분쯤, 모두 약 ${count + inside}분 걸려요.`,
     "글자 카드는 글자 그대로 배경 그림만 새로 그려요. 올린 사진·영상 조각은 그대로 둬요.",
@@ -473,6 +480,10 @@ export function VisualStep(props: StepProps) {
   useEffect(() => setMoving(savedMotion), [savedMotion]);
   const editable = canEdit && ASSET_EDIT.has(sf.status);
   const aiOn = usage ? !usage.image_off : false;
+  const doll = isDoll(sf); // 움직이는 인형 편(#179)
+  const canDraw = aiOn || sf.picture_look.look === "doll"; // 인형 장면은 그림 제공자 없이 노트북이 그린다
+  const toDoll = sf.picture_look.look === "doll"; // 전체 다시: 지금 고른 느낌으로 새로 만든다
+  const all = toDoll ? "인형 장면 전체 다시 짜기" : "AI 그림 전체 다시 그리기";
   const drawing = pendingImages(sf);
   const fillable = aiFillable(sf).length;
   const redrawable = aiRedrawable(sf).length;
@@ -537,13 +548,16 @@ export function VisualStep(props: StepProps) {
     <>
       <VoiceCard {...props} editable={canEdit && !sf.rewriting && !VOICE_LOCKED.has(sf.status)} received={received} mode={mode} setMode={setMode} />
       <section className="card" aria-labelledby="visuals-heading">
-        <h2 id="visuals-heading">장면 그림·영상 조각</h2>
+        <h2 id="visuals-heading">{doll ? "인형 장면" : "장면 그림·영상 조각"}</h2>
         <p className="card-sub">
-          {aiOn
+          {doll
+            ? "대본을 승인하면 AI가 등장인물을 정하고 장면마다 무엇이 벌어지는지 짜요. 노트북이 첫 모습을 한 장씩 그려 보여 줘요."
+            : aiOn
             ? "대본을 승인하면 비어 있는 장면을 AI 그림(Codex, 0원)으로 한 장씩 채워요. 글자 카드도 그 장면 그림 위에 숫자를 크게 얹어요. 첫 AI 그림을 기준으로 화풍을 맞춰요. 마음에 안 들면 [다시 그리기], 직접 만든 영상 조각·그림을 올리거나 글자 카드로 바꿔도 돼요."
             : "장면마다 [지시문 복사]로 Flow에서 영상 조각을 만들어 올려요. 첫 장면에서 만든 그림을 기준 그림으로 넣으면 화풍이 이어져요. 모자란 장면만 그림이나 글자 카드로."}
         </p>
-        {drawing > 0 && (
+        {doll && drawing > 0 && <DollWaiting sf={sf} />}
+        {!doll && drawing > 0 && (
           <p className="notice" role="status">
             AI 그림 만드는 중이에요. {drawing}장 남았어요(한 장에 1분쯤). 다 되면 바로 고를 수 있어요.
           </p>
@@ -553,18 +567,18 @@ export function VisualStep(props: StepProps) {
             비어 있는 장면: {sf.missing_pictures.join(", ")}
           </p>
         )}
-        {editable && aiOn && (fillable > 0 || redrawable > 0) && (
+        {editable && canDraw && (fillable > 0 || redrawable > 0) && (
           <div className="actions" style={{ marginBottom: 8 }}>
             {fillable > 0 && (
               <Button small disabled={busy || drawing > 0} onClick={() => run(() => aiImageApi.missing(sf))}>
-                AI 그림 모두 만들기
+                {doll ? "빠진 장면 짜기" : "AI 그림 모두 만들기"}
               </Button>
             )}
             {redrawable > 0 && (
               <ConfirmButton
-                label="AI 그림 전체 다시 그리기"
+                label={all}
                 tone="cancel"
-                confirmLabel={`${redrawable}장 다시 그리기`}
+                confirmLabel={toDoll ? `${redrawable}장면 다시 짜기` : `${redrawable}장 다시 그리기`}
                 what={redrawAllWhat(sf, redrawable, redrawInside)}
                 disabled={busy || drawing > 0}
                 onConfirm={() => run(() => aiImageApi.redrawAll(sf))}
@@ -581,7 +595,7 @@ export function VisualStep(props: StepProps) {
         {viewer}
       </section>
       <LookCard sf={sf} editable={canEdit && sf.status !== "cancelled"} busy={busy} run={run} />
-      <StyleCard sf={sf} editable={canEdit && sf.status !== "cancelled"} busy={busy} run={run} />
+      {!doll && <StyleCard sf={sf} editable={canEdit && sf.status !== "cancelled"} busy={busy} run={run} />}
       {canRender && (
         <section className="card" aria-labelledby="render-heading">
           <h2 id="render-heading">영상 만들기</h2>
@@ -592,7 +606,9 @@ export function VisualStep(props: StepProps) {
             </p>
           )}
           {blocked && <p className="hint">{mode === "ai" ? "AI 음성으로" : "목소리 없이"} 만들려면 지금 들어 있는 목소리를 먼저 빼 주세요.</p>}
-          {sf.motion && <MotionChoice sf={sf} checked={moving} onChange={setMoving} disabled={busy} />}
+          {sf.motion && !doll && <MotionChoice sf={sf} checked={moving} onChange={setMoving} disabled={busy} />}
+          {sf.finish && <p className="card-sub">저화질 초안을 먼저 만들어요. 보고 괜찮으면 영상 탭에서 고화질로 다시 만들어요.</p>}
+          {doll && <DollWaiting sf={sf} />}
           {sf.muse_voice?.result?.results.some((r) => r.variant === "with_voice") && (
             <p className="hint">새 영상이 만들어지면 예전 목소리 판은 지워져요.</p>
           )}

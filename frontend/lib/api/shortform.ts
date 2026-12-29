@@ -226,7 +226,7 @@ export type ShortformVisual = {
 };
 
 /** 그림 느낌(이슈 #140, 편마다 하나). 서버 app/shortform/look.view */
-export type ShortformLook = "photo" | "render3d";
+export type ShortformLook = "photo" | "render3d" | "doll";
 export type ShortformPictureLook = {
   /** 이 편에 쓰기로 한 느낌(고른 것 → 추천 → 사진 느낌) */
   look: ShortformLook;
@@ -317,6 +317,20 @@ export type ShortformMuseVoice = {
   last: string;
 };
 
+/** 인형 장면을 그리는 데 걸린 시간(초, frame은 한 장 평균). 서버 app/shortform/doll._record */
+export type ShortformDollTimes = { scenes: number; total: number; prepare: number; draw: number; frame: number; at: string };
+
+/** 초안 → 확정 → 고화질(이슈 #179). 그림 느낌과 상관없는 틀이고, 이 차례를 쓰지 않는 편은 null. 서버 app/shortform/finish.view */
+export type ShortformFinish = {
+  /** 지금 만들고 있거나 보고 있는 영상의 단계. 영상 전이면 빈 값 */
+  stage: "" | "draft" | "confirmed" | "high";
+  label: string;
+  /** [고화질로 만들기]를 누를 수 있다 */
+  can_confirm: boolean;
+  /** 최종 승인할 수 있다(고화질만) */
+  can_approve: boolean;
+};
+
 /** 그림 움직임(이슈 #128, 한 편 보기에만). 서버 app/shortform/motion.view */
 export type ShortformMotion = {
   /** [그림에 움직임 넣기]: 이 편에서 고른 값, 없으면 지난 선택(처음은 켬) */
@@ -333,6 +347,8 @@ export type ShortformMotion = {
   /** 확대 방식으로 만든 까닭(프로그램 꺼짐·시간 넘음 등). 없으면 빈 값 */
   note: string;
   scenes: { n: number; state: "working" | "done" | "failed" | "off"; label: string; note: string }[];
+  /** 움직이는 인형 편(#179)이면 기다리는 까닭과 화질마다 걸린 시간. 다른 느낌이면 null */
+  doll?: { waiting: string; times: { draft?: ShortformDollTimes; high?: ShortformDollTimes } } | null;
 };
 
 /** 소리(#147). 서버 app/shortform/soundtrack.view */
@@ -369,7 +385,7 @@ export type ShortformFinalReview = {
     result: "" | "new" | "old" | "none";
     note: string;
     why: string;
-    scenes: { n: number; how: "" | "picture" | "motion"; why: string }[];
+    scenes: { n: number; how: "" | "picture" | "motion" | "scene"; why: string }[];
   };
 };
 
@@ -431,6 +447,7 @@ export type Shortform = {
   muse_voice?: ShortformMuseVoice | null;
   narration?: ShortformNarration | null;
   motion?: ShortformMotion | null;
+  finish?: ShortformFinish | null;
   sound?: ShortformSound | null;
   voice_pace?: ShortformVoicePace | null;
   final_review?: ShortformFinalReview | null;
@@ -560,6 +577,8 @@ export const shortformApi = {
     use: (sf: Shortform) => request<Shortform>(`/shortforms/${sf.id}/narration/use`, json("POST", base(sf))),
     audioUrl: (got: { result_id: number | null; seconds: number }) => `/api/muse/results/${got.result_id}/file?v=${got.seconds}`,
   },
+  /** [고화질로 만들기](#179): 저화질 초안을 확정하고 같은 내용을 고화질로 다시 만든다 */
+  highQuality: (sf: Shortform) => request<Shortform>(`/shortforms/${sf.id}/high-quality`, json("POST", base(sf))),
   /** 승인 ③ */
   approveFinal: (sf: Shortform) => request<Shortform>(`/shortforms/${sf.id}/approve-final`, json("POST", base(sf))),
   /** [돌아가기 취소]: 영상 확인에서 떠나기 직전 그대로. 만드는 동안 시각이 계속 바뀌어 견주지 않는다 */
@@ -570,6 +589,9 @@ export const shortformApi = {
   scene: {
     upload: (sf: Shortform, n: number, file: File, onProgress?: (ratio: number) => void) =>
       upload<Shortform>(`/shortforms/${sf.id}/scenes/${n}/upload`, uploadForm(file, sf.updated_at), onProgress),
+    /** [이 장면 다시 짜기](#179, 인형 편): wish는 바라는 것 한 줄(비워도 된다) */
+    remake: (sf: Shortform, n: number, wish: string) =>
+      request<Shortform>(`/shortforms/${sf.id}/scenes/${n}/remake`, json("POST", { ...base(sf), wish })),
     remove: (sf: Shortform, n: number) => request<Shortform>(`/shortforms/${sf.id}/scenes/${n}/remove`, json("POST", base(sf))),
     /** 장면 강조 색 바꾸기(AI 호출·돈 없음). 영상 확인에서 바꾸면 그림·목소리 고르기로 돌아가 영상을 다시 만들어야 한다 */
     accent: (sf: Shortform, n: number, accent: string) =>
