@@ -52,7 +52,8 @@ def test_night_evening_field_and_street_samples_are_clean():
     assert {(r["scene"]["set"]["kind"], r["scene"]["set"]["time"]) for r in rows} == {("room", "night"), ("yard", "evening"), ("field", "day"), ("street", "day")}
     for row in rows:
         _, show, camera = draw.prepare(row["scene"], row["seconds"])
-        assert not show.warnings and not camera.warnings, row["name"]
+        assert not show.warnings and all("너무 작아요" in w for w in camera.warnings), row["name"]
+        assert bool(camera.warnings) == (row["name"] in ("night", "field")), row["name"]  # 멀리서 잡은 견본(#186)
 
 
 def listed(name):
@@ -496,11 +497,28 @@ def test_the_bite_is_half_inside_the_mouth():
 
 
 # ---------------------------------------------------------------- 카메라
+def test_a_hero_too_small_for_most_of_the_scene_is_told():
+    """메인이 본 장면들(#186): 인물이 화면 높이의 4분의 1뿐이고 아래는 빈 바닥이었다."""
+    def told(camera, acts=({"who": "man", "do": "talk"}, {"who": "far", "do": "wave"})):
+        spec = {"version": 1, "set": {"kind": "room"}, "cast": [{"id": "man", "kind": "adult", "at": [-1.6, 0]}, {"id": "far", "kind": "adult", "at": [1.6, 0]}],
+                "acts": list(acts), "camera": camera}
+        return [w for w in draw.prepare(spec, 4)[2].warnings if "너무 작아요" in w]
+
+    wide, close = {"look": ["man", "far"], "size": "all"}, {"look": "man", "size": "knee"}
+    small = told([wide])
+    assert len(small) == 1 and "주인공(man)" in small[0] and "100%" in small[0]  # 말하는 이가 주인공이다
+    assert not told([close])
+    assert not told([wide, {**close, "start": .3}])  # 멀리서 시작했어도 곧 다가가면 된다
+    late = told([wide, {**close, "start": .8}])
+    assert late and "77%" in late[0]
+    assert "주인공(man)" in told([wide], [{"who": "man", "do": "nod"}, {"who": "far", "do": "look", "to": "front"}])[0]  # 보기만 하는 이는 주인공이 아니다
+
+
 @pytest.mark.parametrize("name", SAMPLES)
 def test_heroes_are_inside_the_screen_and_above_the_captions(name):
     show = show_of(name)
     camera = shots.Camera(show)
-    assert not camera.warnings
+    assert all("너무 작아요" in w for w in camera.warnings) and bool(camera.warnings) == (name in ("3_together", "7_hose"))  # 멀리서 잡은 견본(#186)
     left, right, front, top = show.stage.limit
     for u in np.linspace(0, 1, 13):
         t = u * show.seconds

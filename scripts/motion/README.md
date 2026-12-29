@@ -127,6 +127,8 @@ GL 시험은 CI에서 건너뛴다(moderngl은 이 프로그램만 쓰는 패키
 - **방 밖의 카메라**: 카메라가 옆벽·앞벽·천장 바깥으로 물러서면 그 벽과 거기 붙은 등은 그리지 않는다(`bases.outside`, `Stage.seen`). 천장이 낮은 욕실·복도·사무실을 위에서 찍어도 화면이 비지 않는다. 새 방에 GHOST 벽을 더하면 `outside`도 함께 부른다.
 - **남은 한계**: 카메라는 컷 안에서 한 방향만 본다(돌기 `orbit`은 조금만). 인물끼리 몸이 스치는 것은 막지 않는다. 글자는 없다. 물은 한 면으로 차오를 뿐 물건에 부딪혀 튀지 않고, 물줄기는 겨눈 인물에게만 부딪히며 연기·불은 다른 물건에 막히지 않는다. 음식은 먹어도 줄지 않는다.
 
+- **주인공이 작으면 알린다**(#186): 말하는 이(없으면 무언가 하는 이)의 키가 화면 높이의 30%보다 작고 너비도 절반이 안 되는 때가 장면의 반을 넘으면 "너무 작아요"라고 알린다. 그림은 바뀌지 않는다. 앱은 알림을 장면을 고칠 까닭으로 쓴다(`docs/tasks/shortform-doll.md` "보고 고치기"). 앱이 블록 장면의 `preview`(여덟 때를 4×2로)를 먼저 맡기는 것도 이때부터다.
+
 견본 여덟 개는 `samples/blocks/`, 앞·가운데·끝을 붙인 그림은 `samples/out/block_*.jpg`(`cd scripts && python -m motion.samples.blocks_sheet`로 다시 만든다). 밤의 방·저녁 마당·들판·길 한 장씩은 `samples/blocks/sets/sets.json` → `block_sets.jpg`. 새로 더한 곳·음식·표정은 같은 폴더의 `places.json`·`foods.json`·`faces.json` → `block_places.jpg`·`block_foods.jpg`·`block_faces.jpg`.
 
 ![국물에 잠긴 방의 배](samples/out/block_6_flood.jpg)

@@ -8,6 +8,7 @@ import json
 import re
 import shutil
 import subprocess
+import time
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -21,6 +22,7 @@ from sqlalchemy import delete
 from app import models, users, worker
 from app.ai import claude_code
 from app.ai import doll as writer
+from app.ai import doll_look
 from app.ai import picture_check as critic
 from app.clips import block_scene as blocks
 from app.clips import media
@@ -123,6 +125,7 @@ class Program:
 
     def __init__(self, client):
         self.client, self.number, self.jobs, self.refuse = client, 0, [], {}
+        self.sheets, self.alarms = [], {}  # 보고 고칠 시험 그림의 일(jobs에는 넣지 않는다), 장면 → 시험 그림마다 차례로 알릴 것
 
     def post(self, path, expect=200, **kwargs):
         response = self.client.post(f"/api/motion/agent/{path}", headers={**AUTH, **kwargs.pop("headers", {})}, **kwargs)
@@ -138,8 +141,11 @@ class Program:
         return data["job"], data.get("claim_token", "")
 
     def send(self, job, token, expect=200, size=None):
-        width, height = size or (job["width"], job["height"])
-        if job["kind"] == "still":
+        width, height = size or ((job["width"] * 4, job["height"] * 2) if job["kind"] == "preview" else (job["width"], job["height"]))
+        notes = ["bowl: 자리를 조금 옮겼어요"]
+        if job["kind"] == "preview":
+            notes = self.alarms[job["scene"]].pop(0) if self.alarms.get(job["scene"]) else []
+        if job["kind"] != "final":
             buffer = io.BytesIO()
             Image.new("RGB", (width, height), "navy").save(buffer, "JPEG")
             body = buffer.getvalue()
@@ -147,19 +153,46 @@ class Program:
             body = _mp4(blocks.frame_count(job["seconds"], job["fps"]), width, height)
         return self.post(f"result/{job['id']}", expect, content=body, headers={
             "X-Claim-Token": token, "X-Content-Sha256": hashlib.sha256(body).hexdigest(), "X-Prepare-Seconds": "2.50", "X-Draw-Seconds": "6.00",
-            "X-Frame-Seconds": "0.200", "X-Scene-Notes": quote(json.dumps(["bowl: 자리를 조금 옮겼어요"]))})
+            "X-Frame-Seconds": "0.200", "X-Scene-Notes": quote(json.dumps(notes))})
 
     def draw(self) -> dict | None:
         job, token = self.claim()
         if job is None:
             return None
-        self.jobs.append(job)
+        (self.sheets if job["kind"] == "preview" else self.jobs).append(job)
         if self.refuse.get(job["scene"]):
             code, why = self.refuse[job["scene"]].pop(0)
             self.post(f"fail/{job['id']}", json={"claim_token": token, "code": code, "detail": why})
         else:
             self.send(job, token)
         return job
+
+
+class Eyes:
+    """그린 그림을 보는 Claude. verdicts에 적은 장면은 그 판정을 차례로, 나머지는 통과."""
+
+    def __init__(self):
+        self.asked, self.pictures, self.verdicts, self.error = [], [], {}, None
+
+    def __call__(self, parts) -> str:
+        text = "\n".join(p for p in parts if isinstance(p, str))
+        self.asked.append(text)
+        self.pictures.append([Image.open(io.BytesIO(p)).size for p in parts if isinstance(p, bytes)])
+        if self.error:
+            raise self.error
+        out = []
+        for n in map(int, re.findall(r"^\[볼 장면 (\d+)\]", text, re.M)):
+            left = self.verdicts.get(n) or []
+            out.append({"n": n, **(left.pop(0) if left else {"ok": True, "problems": [], "fix": "", "better": 2})})
+        return json.dumps({"scenes": out}, ensure_ascii=False)
+
+
+@pytest.fixture
+def eyes(claude, monkeypatch):
+    made = Eyes()
+    monkeypatch.setattr(picture_review, "on", lambda: True)
+    monkeypatch.setattr(doll_look, "_ask", made)
+    return made
 
 
 @pytest.fixture
@@ -719,6 +752,7 @@ def test_the_draft_review_fixes_scenes_once_and_high_quality_is_left_alone(clien
         return '{"better": "after", "why": "나아짐"}'
 
     monkeypatch.setattr(critic, "_ask", judge)
+    monkeypatch.setattr(doll_look, "_ask", Eyes())
     sf_id = _make(2)
     _pictures(client, program, sf_id)
     _draft(client, program, sf_id)
@@ -828,6 +862,50 @@ def test_time_spent_drawing_another_episode_is_not_counted(client, program, clau
     assert 4 < spent < 6
     job, token = program.claim()
     assert job["kind"] == "final" and "recipe" in job  # 이제 사진 편의 차례
+
+
+def test_time_claude_spends_on_another_episode_is_not_counted(client, program, claude, eyes, monkeypatch):
+    """인형 편을 쓰고 보느라 Claude가 바쁜 동안 뒤에 선 사진 편의 시계는 멈춘다. 그사이 노트북이 그린 시간과 겹쳐도 두 번 빼지 않는다(#186)."""
+    late = [0.0]
+    monkeypatch.setattr(motion, "_started", time.monotonic())  # 시계를 앞당겨도 프로그램이 꺼진 것으로 보지 않게
+    monkeypatch.setattr(motion, "now", lambda: now() + timedelta(minutes=late[0]))
+    doll_id = _make(6)
+    _act(client, doll_id, "approve-script")
+    worker.process_shortform()
+    photo_id = _photo_run(10)
+    ask, held = writer._ask, []  # held: 노트북이 지금 맡은 일
+
+    def slow(parts):
+        late[0] += 20
+        return ask(parts)
+
+    def slow_eyes(parts):
+        """노트북이 다음 그림을 4분째 그리던 중에 묻고, 묻는 동안(20분) 그 일이 6분 더 걸려 끝난 뒤 다른 일을 맡는다."""
+        late[0] += 6
+        program.send(*held.pop())
+        held.append(program.claim())
+        late[0] += 14
+        return eyes(parts)
+
+    monkeypatch.setattr(writer, "_ask", slow)
+    monkeypatch.setattr(doll_look, "_ask", slow_eyes)
+    for _ in range(3):  # 등장인물표, 장면 1~3, 4~6
+        worker.process_motion()
+    assert late[0] == 60 and 9.9 < _clock(photo_id)[0] < 10.1
+    for _ in range(3):
+        program.send(*program.claim())
+    held.append(program.claim())
+    late[0] += 4
+    assert 9.9 < _clock(photo_id)[0] < 10.1  # 지금 그리는 다른 편의 일
+    worker.process_motion()
+    assert late[0] == 84 and len(eyes.asked) == 1
+    assert 9.9 < _clock(photo_id)[0] < 10.1  # 새로 맡은 일을 14분째 그리는 중
+    late[0] += 2
+    program.send(*held.pop())
+    spent, level, status = _clock(photo_id)
+    assert 9.9 < spent < 10.1 and (level, status) == ("recipe", M.MOTION_PREVIEW_QUEUED)
+    late[0] += 3  # 아무도 다른 편을 보지 않으면 다시 간다
+    assert 12.9 < _clock(photo_id)[0] < 13.1
 
 
 def test_an_episode_still_runs_out_of_its_own_time(client, program):
@@ -944,3 +1022,225 @@ def test_slow_playing_keeps_the_moment(tmp_path):
     light = [raw[i * 54 * 96] > 128 for i in range(len(raw) // (54 * 96))]
     assert len(light) == 750 and abs(light.index(True) - 375) <= 2
     assert doll.stretch(20.0, 20.0) == () and doll.stretch(4.0, 25.0) == ()  # 엉뚱하게 짧은 영상은 늘여 쓰지 않는다
+
+
+# ---------- 보고 고치기(이슈 #186) ----------
+
+FLOATS = {"ok": False, "problems": ["물병이 공중에 떠 있어요"], "fix": "물병을 탁자에 올려 둔다."}
+
+
+def _looked(sf: dict) -> dict[int, str]:
+    return {v["n"]: v["looked"] for v in sf["visuals"]}
+
+
+def test_a_scene_caught_in_its_picture_is_fixed_before_the_draft(client, program, claude, eyes):
+    """설명 → 시험 그림 → 따지기 → 고쳐 쓰기 → 다시 보기 → 그 뒤에야 한 장. 걸리지 않은 장면은 그대로 간다."""
+    eyes.verdicts[2] = [FLOATS]
+    fixed = _scene(2, camera=[{"look": "bowl"}])
+    claude.scenes[2] = [_scene(2), fixed]
+    sf_id = _make()
+    sf = _pictures(client, program, sf_id)
+    assert sf["status"] == "voice_wait" and sf["missing_pictures"] == []
+    assert [job["scene"] for job in program.sheets] == [1, 2, 3, 2] and sorted(job["scene"] for job in program.jobs) == [1, 2, 3]
+    assert {(job["width"], job["height"], job["quality"], job["kind"]) for job in program.sheets} == {(540, 960, "draft", "preview")}
+    assert _specs(program, "still")[2][0]["camera"][0]["look"] == ["bowl"]  # 고친 것으로 그렸다
+    first, second = eyes.asked
+    assert "일 2" in first and "[볼 장면 1]" in first and "[볼 장면 3]" in first and "better" not in first.split("[답 형식]")[1]
+    assert eyes.pictures[0] == [(1536, 1365), (384, 683), (1536, 1365), (384, 683), (1536, 1365)]  # 2·3번은 앞 장면의 끝 그림과 함께
+    assert eyes.pictures[1] == [(384, 683), (1536, 1365), (1536, 1365)] and "물병이 공중에 떠 있어요" in second and '"better"' in second
+    rewrite = claude.asked[-1]
+    assert "물병이 공중에 떠 있어요" in rewrite and "물병을 탁자에 올려 둔다" in rewrite and "앞에 쓴 설명" in rewrite and "[장면 1]" not in rewrite
+    assert _looked(sf) == {1: "", 2: "그림을 보고 고친 것: 물병이 공중에 떠 있어요 → 물병을 탁자에 올려 둔다", 3: ""}
+    folder = Path(get_settings().upload_dir) / "shortforms"
+    assert len(list(folder.rglob("preview-*.jpg"))) == 1  # 고른 것의 시험 그림은 치운다(고치기 전의 것은 나중에 디스크 정리가 치운다)
+
+
+def test_two_fixes_at_most_and_the_better_picture_wins(client, program, claude, eyes):
+    """두 번째 것이 첫 번째보다 나쁘고 세 번째도 나쁘면 처음 것을 쓴다. 다시 고칠 때는 나은 쪽을 고친다."""
+    worse = {"ok": False, "problems": ["강아지가 사라졌어요"], "fix": "강아지를 다시 넣는다", "better": 1}
+    eyes.verdicts[1] = [FLOATS, worse, worse]
+    claude.scenes[1] = [_scene(1), _scene(1, camera=[{"look": "bowl"}]), _scene(1, camera=[{"look": "bowl", "size": "detail"}])]
+    sf = _pictures(client, program, _make(1))
+    assert len(program.sheets) == 3 and len(eyes.asked) == 3
+    assert _specs(program, "still")[1][0]["camera"][0]["look"] == ["dog"]
+    assert "강아지가 사라졌어요" in claude.asked[-1] and "더 나빠졌어요" in claude.asked[-1]
+    shown = json.loads(re.search(r"^앞에 쓴 설명: (.*)$", claude.asked[-1], re.M).group(1))
+    assert shown["camera"][0]["look"] == ["dog"]
+    assert _looked(sf)[1].endswith("고친 것보다 처음 것이 나아 그대로 뒀어요")
+
+
+def test_still_caught_after_two_fixes_goes_on_with_the_last_good_one(client, program, claude, eyes):
+    again = {**FLOATS, "better": 2}
+    eyes.verdicts[1] = [FLOATS, again, again, again]
+    sf = _pictures(client, program, _make(1))
+    assert len(program.sheets) == 3 and sf["status"] == "voice_wait" and _looked(sf)[1].endswith("아직 아쉬운 데가 남았어요")
+
+
+def test_the_programs_alarms_are_a_reason_to_fix_once(client, program, claude, eyes):
+    """화면에 안 나온다·주인공이 작다는 알림이면 Claude가 통과라 해도 한 번 고친다. 그래도 남으면 그대로 간다. 고칠 까닭이 아닌 알림은 지나친다."""
+    lost = "'bowl'이(가) 화면에 한 번도 나오지 않아요(화면 밖이나 카메라 뒤). 자리를 가운데 쪽으로 옮기거나 camera의 look에 넣어 주세요"
+    program.alarms = {1: [[lost], [lost]], 2: [["'bowl'은(는) 인물에게 붙어 있어 그 인물을 따라다녀요", "'cup'이(가) 받칠 곳 없이 공중에 떠 있어 바닥에 내려놓았어요. 들고 있게 하려면 grab을, 둥둥 뜬 것이면 sway float을 적어 주세요"]]}
+    sf = _pictures(client, program, _make(2))
+    assert [job["scene"] for job in program.sheets] == [1, 2, 1] and lost in claude.asked[-1] and lost[:20] in eyes.asked[0]
+    assert _looked(sf) == {1: "그림을 보고 고친 것: 'bowl'이(가) 화면에 한 번도 나오지 않아요", 2: ""}
+
+
+@pytest.mark.parametrize("error", [claude_code.ClaudeLimitError("한도예요"), claude_code.ClaudeError("시간 초과")])
+def test_when_claude_cannot_look_the_pictures_still_come_out(client, program, claude, eyes, error):
+    eyes.error = error
+    sf = _pictures(client, program, _make(2))
+    assert sf["status"] == "voice_wait" and sf["error"] == "" and len(eyes.asked) == 1 and len(program.sheets) == 2
+
+
+@pytest.mark.parametrize("error", [claude_code.ClaudeLimitError("한도예요"), claude_code.ClaudeError("시간 초과")])
+def test_when_claude_cannot_look_again_the_screen_says_so(client, program, claude, eyes, monkeypatch, error):
+    """고친 것과 고치기 전 것을 견주지 못했다: 고친 쪽을 쓰되 다시 보지 못했다고 적는다."""
+    eyes.verdicts[1] = [FLOATS]
+    fixed = _scene(1, set={"time": "night"})
+    claude.scenes[1] = [_scene(1), fixed]
+
+    def once(parts):
+        if eyes.asked:
+            raise error
+        return eyes(parts)
+
+    monkeypatch.setattr(doll_look, "_ask", once)
+    sf = _pictures(client, program, _make(1))
+    assert len(program.sheets) == 2 and _specs(program, "still")[1][0]["set"]["time"] == "night"
+    assert sf["error"] == "" and _looked(sf)[1].endswith("고친 뒤 다시 보지 못했어요")
+
+
+@pytest.mark.parametrize("error", [claude_code.ClaudeLimitError("한도예요"), claude_code.ClaudeError("시간 초과")])
+def test_when_a_fix_cannot_be_written_the_first_picture_is_used(client, program, claude, eyes, error):
+    eyes.verdicts[1] = [FLOATS]
+
+    def after(parts, ask=eyes.__call__):
+        claude.error = error
+        return ask(parts)
+
+    doll_look._ask = after  # eyes의 monkeypatch가 되돌린다
+    sf = _pictures(client, program, _make(1))
+    assert sf["status"] == "voice_wait" and sf["error"] == "" and len(claude.asked) == 3
+    assert _looked(sf)[1].endswith("고쳐 쓰지 못해 처음 것을 그대로 뒀어요")
+
+
+def test_a_fix_the_checker_keeps_refusing_falls_back(client, program, claude, eyes):
+    eyes.verdicts[1] = [FLOATS]
+    bad = _scene(1, acts=[{"who": "cat", "do": "walk", "to": "bowl"}])
+    claude.scenes[1] = [_scene(1), bad, bad, bad]
+    sf = _pictures(client, program, _make(1))
+    assert len(claude.asked) == 1 + 1 + doll.FIX_WRITES and sf["visuals"][0]["ready"] and "그대로 뒀어요" in _looked(sf)[1]
+
+
+def _ball(color: str) -> dict:
+    return {"shape": "ball", "size": [0.3, 0.3, 0.3], "at": [0, 0.2, 0], "color": color}
+
+
+def _heap(n: int, *colors) -> dict:
+    parts = {"parts": [_ball(color) for color in colors]} if colors else {}
+    return _scene(n, things=[{"id": "bowl", "kind": "bowl", "at": "right"}, {"id": "heap", "at": "left", **parts}])
+
+
+def test_a_built_thing_that_looks_wrong_can_be_built_again(client, program, claude, eyes):
+    """면이 오리처럼 보였다: 등장인물표의 지은 물건도 그림을 보고 고칠 때는 새로 짓고, 그것을 쓰기로 하면 다음에 쓰는 장면부터 같은 모양이다.
+    처음 쓸 때는 장면이 표의 모양을 바꾸지 못한다."""
+    claude.sheets = [{**SHEET, "things": [*SHEET["things"], {"id": "heap", "kind": "build", "parts": [_ball("yellow")]}]}]
+    claude.scenes = {1: [_heap(1, "red"), _heap(1, "sand", "gold")], 4: [_heap(4)]}
+    eyes.verdicts[1] = [{"ok": False, "problems": ["면이 오리처럼 보여요"], "fix": "가는 막대로 새로 짓는다"}]
+    sf_id = _make(4)
+    _pictures(client, program, sf_id)
+    drawn = {n: next((thing["parts"] for thing in spec[0]["things"] if thing["id"] == "heap"), None) for n, spec in _specs(program, "still").items()}
+    first = next(job for job in program.sheets if job["scene"] == 1)["blocks"]["things"][1]["parts"]
+    assert [part["color"] for part in first] == ["yellow"] and [part["color"] for part in drawn[1]] == ["sand", "gold"]
+    with SessionLocal() as session:
+        assert [part["color"] for part in session.get(M.Shortform, sf_id).options["doll"]["sheet"]["things"]["heap"]["parts"]] == ["sand", "gold"]
+    program.jobs = []
+    claude.scenes[4] = [_heap(4)]
+    _act(client, sf_id, "scenes/4/remake")
+    worker.process_shortform()
+    _pump(program, sf_id)
+    assert [part["color"] for part in _specs(program, "still")[4][0]["things"][1]["parts"]] == ["sand", "gold"]
+
+
+def test_a_rebuilt_thing_stays_when_the_next_fix_does_not_write_it(client, program, claude, eyes):
+    claude.sheets = [{**SHEET, "things": [*SHEET["things"], {"id": "heap", "kind": "build", "parts": [_ball("yellow")]}]}]
+    claude.scenes = {1: [_heap(1), _heap(1, "sand", "gold"), _heap(1)]}
+    eyes.verdicts[1] = [{"ok": False, "problems": ["면이 오리처럼 보여요"], "fix": "새로 짓는다"}, {**FLOATS, "better": 2}, {"ok": True, "better": 2}]
+    sf_id = _make(1)
+    _pictures(client, program, sf_id)
+    assert [part["color"] for part in _specs(program, "still")[1][0]["things"][1]["parts"]] == ["sand", "gold"]
+
+
+def test_a_rebuilt_thing_is_forgotten_when_the_first_picture_was_better(client, program, claude, eyes):
+    claude.sheets = [{**SHEET, "things": [*SHEET["things"], {"id": "heap", "kind": "build", "parts": [_ball("yellow")]}]}]
+    claude.scenes = {1: [_heap(1), _heap(1, "red"), _heap(1, "red")]}
+    eyes.verdicts[1] = [FLOATS, {**FLOATS, "better": 1}, {**FLOATS, "better": 1}]
+    sf_id = _make(1)
+    _pictures(client, program, sf_id)
+    with SessionLocal() as session:
+        assert session.get(M.Shortform, sf_id).options["doll"]["sheet"]["things"]["heap"]["parts"] == [_ball("yellow")]
+
+
+def test_no_more_fixing_when_half_the_drawing_time_is_gone(client, program, claude, eyes, monkeypatch):
+    eyes.verdicts[1] = [FLOATS]
+    monkeypatch.setattr(doll, "spent", lambda rows: doll.budget(doll.STILL) * 0.6)
+    sf = _pictures(client, program, _make(1))
+    assert len(program.sheets) == 1 and sf["visuals"][0]["ready"]
+
+
+@pytest.mark.parametrize("alarm, short", [
+    ("주인공(me)이 장면의 69% 동안 너무 작아요(화면 높이의 19%). camera의 look에 주인공만", "주인공(me)이 장면의 69% 동안 너무 작아요"),
+    ("acts[1](walk): 시간이 모자라 40%만 가요. end를 늦추거나 더 가까운 곳으로 보내 주세요", "시간이 모자라 40%만 가요")])
+def test_the_screen_shows_only_what_was_wrong(alarm, short):
+    assert doll._short_alarm(alarm) == short
+
+
+def test_the_screen_says_which_step_each_scene_is_in(client, program, claude, eyes):
+    eyes.verdicts[1] = [FLOATS]
+    sf_id = _make(1)
+    _act(client, sf_id, "approve-script")
+    worker.process_shortform()
+    assert _get(client, sf_id)["status_label"] == "인형 장면 짜는 중 0/1"
+    worker.process_motion(), worker.process_motion()  # 등장인물표, 장면
+    sf = _get(client, sf_id)
+    assert sf["status_label"] == "보고 고치는 중 0/1" and sf["motion"]["scenes"][0]["label"] == "볼 그림 그리는 중"
+    program.draw()
+    assert _get(client, sf_id)["motion"]["scenes"][0]["label"] == "그린 그림 보는 중"
+    worker.process_motion()
+    scene = _get(client, sf_id)["motion"]["scenes"][0]
+    assert scene["label"] == "보고 고치는 중(1번째)" and "물병이 공중에 떠 있어요" in scene["note"]
+    worker.process_motion(), program.draw(), worker.process_motion()
+    assert _get(client, sf_id)["status_label"] == "그리는 중 0/1"
+
+
+@needs_ffmpeg
+def test_a_scene_remade_from_the_video_is_also_looked_at(client, program, claude, eyes, renders):
+    """영상 확인에서 다시 짠 장면도 본다. 앞 장면의 끝은 이어 쓰는 장면 영상에서 가져온다. 고화질로 그리는 것은 본 그대로라 다시 보지 않는다."""
+    sf_id = _make(2)
+    _pictures(client, program, sf_id)
+    _draft(client, program, sf_id)
+    program.sheets, program.jobs, eyes.asked, eyes.pictures = [], [], [], []
+    eyes.verdicts[2] = [FLOATS]
+    _act(client, sf_id, "scenes/2/remake", wish="그릇을 크게")
+    sf = _finish(client, program, sf_id)
+    assert sf["status"] == "final_review" and [job["scene"] for job in program.sheets] == [2, 2]
+    assert [(job["kind"], job["scene"]) for job in program.jobs] == [("still", 2), ("final", 2)]
+    assert eyes.pictures[0] == [(540, 960), (1536, 1365)] and "그릇을 크게" in eyes.asked[0] and "물병이" in _looked(sf)[2]
+    _act(client, sf_id, "high-quality")
+    _finish(client, program, sf_id)
+    assert len(eyes.asked) == 2 and len(program.sheets) == 2
+
+
+def test_an_answer_that_cannot_be_used_leaves_the_scene_as_it_is():
+    def look(row, **more):
+        item = doll_look.Shown(1, "말", 2.0, b"new", **more)
+        return doll_look.look([item], lambda parts: json.dumps({"scenes": [row]}))
+
+    assert look({"n": 1, "ok": False}) == {} == look({"n": 2, "ok": True}) == look({"n": 1, "ok": "no"})
+    assert look({"n": 1, "ok": True}, old=b"old") == {}  # 둘을 견주지 않았다
+    assert look({"n": 1, "ok": False, "problems": "작아요", "fix": ""})[1].problems == ["작아요"]
+    assert look({"n": 1, "ok": True, "problems": ["조금"], "better": 1}, old=b"old")[1] == doll_look.Verdict(True, [], "", False)
+
+
+def test_the_writer_is_told_to_fill_the_tall_screen():
+    assert "세로 화면입니다" in writer.RULES and "knee" in writer.RULES

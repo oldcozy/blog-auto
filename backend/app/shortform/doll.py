@@ -7,6 +7,9 @@
   장면 설명은 그림 줄(ShortformAsset, kind doll)의 prompt에, 한 장은 path에 둔다. 그래서 그림 바꾸기·되돌리기·이전 대본의 규칙이 그대로 통한다.
 - 저화질(doll-draft)·고화질(doll-high, 숏폼은 render_queued): 그림 줄의 설명 그대로 final(프로그램: 장면 영상) → done. 설명과 씨앗값(한 편에 하나)이
   같아 저화질과 고화질의 구도와 동작이 같다. 장면을 다시 짤 때(remake)만 plan부터 하고, 다 그린 뒤에야 그림 줄을 새것으로 바꾼다.
+- 보고 고치기(이슈 #186): 설명을 쓸 때마다 먼저 여덟 때의 시험 그림을 그려(preview → review) Claude에게 보이고, 걸리면 까닭을 붙여 다시 쓴다
+  (FIXES_MAX번, 나아지지 않으면 나은 쪽). 통과한 뒤에야 한 장과 장면 영상을 그린다. 어디까지 했는지는 줄의 best["look"]에 있다(_look).
+  고치기는 덤이다: Claude 오류·한도나 시간이 모자라면 건너뛰고 있는 것으로 그린다.
 - 거절: 검사기(clips/block_scene.py)나 프로그램의 자리 풀기가 거절하면 한국어 이유를 그대로 Claude에게 돌려주고 다시 쓴다(WRITES_MAX번).
 - 기다림: 그림으로 대신할 수 없으니 프로그램이 꺼져 있거나 예전 것이면 켜질 때까지 기다린다(화면에 알린다). 확대 방식으로 물러나지 않는다.
 - 시간: 저화질·고화질마다 따로, 프로그램이 실제로 그린 시간만 센다(꺼져 있던 시간은 빼고). 넘으면 멈추고, 그려 둔 장면은 남아 다시 누르면 이어서 한다.
@@ -16,19 +19,22 @@ import hashlib
 import json
 import logging
 import random
+import re
 import shutil
 import time
 
+import cv2
 from sqlalchemy import select
 from sqlalchemy.orm import Session, object_session
 
 from app import models
 from app.ai import claude_code
 from app.ai import doll as writer
+from app.ai import doll_look as critic
 from app.clips import block_scene as blocks
 from app.clips.render import FPS, HEIGHT, WIDTH
 from app.config import get_settings
-from app.shortform import assets, finish, jobs, kept, look, motion, refit, states
+from app.shortform import assets, finish, jobs, kept, look, motion, picture_review, refit, states
 from app.timeutil import now
 
 logger = logging.getLogger("worker")
@@ -45,6 +51,10 @@ NEEDS_BLOCKS = int(blocks.BLOCKS)  # 프로그램이 적어도 이 블록 엔진
 WRITES_MAX = 4  # 한 장면을 이만큼 써도 그릴 수 없으면 그만둔다
 ASKS_MAX = 3  # Claude가 답하지 못했을 때(시간 초과 등) 같은 것을 다시 묻는 횟수
 SHEET_MAX = 4  # 등장인물표를 묻는 횟수
+FIXES_MAX = 2  # 그린 그림을 보고 한 장면을 고치는 횟수(#186)
+FIX_WRITES = 2  # 한 번 고칠 때 쓰는 횟수: 이만큼 써도 그릴 수 없으면 고치기 전의 것을 쓴다
+FIX_SHARE = 0.5  # 그리는 시간 상한의 이만큼을 썼으면 더 고치지 않는다(남은 장면을 그려야 한다)
+QUIET = ("따라다녀요", "부터 시작해요", "들고 있어 넘어가요", "내려놓았어요", "타고 있어요")  # 프로그램의 알림 가운데 고칠 까닭이 아닌 것(스스로 바로잡았다)
 JOB_MAX_SECONDS = 2400  # 프로그램이 스스로 멈추는 상한(장면마다 최대 31분)보다 길게
 REST_SECONDS = 600  # Claude 로그인·한도 오류 뒤 쉬는 시간
 WISH_MAX = 200
@@ -311,19 +321,29 @@ def wants(sf: models.Shortform | None, row: models.ShortformMotion) -> bool:
 
 def job_out(row: models.ShortformMotion) -> dict:
     """프로그램에 주는 일(scripts/motion/README.md "블록 장면"): recipe 대신 blocks·seed·quality."""
-    still = row.status == M.MOTION_PREVIEW_RUNNING
-    level = STILL if still else row.level
+    kind = _kind(row)
+    level = {"still": STILL, "preview": DRAFT}.get(kind, row.level)
     width, height = SIZES[level]
-    return {"id": row.id, "kind": "still" if still else "final", "scene": row.scene_no, "width": width, "height": height, "fps": FPS,
+    return {"id": row.id, "kind": kind, "scene": row.scene_no, "width": width, "height": height, "fps": FPS,
             "seconds": row.seconds, "blocks": row.recipe["blocks"], "seed": row.recipe["seed"], "quality": QUALITIES[level]}
+
+
+def _kind(row: models.ShortformMotion) -> str:
+    """맡긴 일의 종류: preview(보고 고칠 여덟 때, 칸마다 540×960) → still(한 장) → final(장면 영상)."""
+    if row.status != M.MOTION_PREVIEW_RUNNING:
+        return "final"
+    return "still" if _look(row).get("passed", True) else "preview"
 
 
 def accept(session: Session, sf: models.Shortform, row: models.ShortformMotion, relative: str, took: float, facts: dict) -> None:
     """받은 한 장이나 장면 영상을 붙인다. facts는 프로그램이 잰 시간(prepare·draw·frame 초)과 알림(notes)."""
-    kind = "still" if row.status == M.MOTION_PREVIEW_RUNNING else "final"
+    kind = _kind(row)
     row.best = {**(row.best or {}), kind: facts}
-    if kind == "still":
-        row.preview_seconds = took
+    if kind != "final":
+        row.preview_seconds += took
+    if kind == "preview":
+        row.preview_path, row.status, row.asks = relative, M.MOTION_REVIEW, 0
+    elif kind == "still":
         if row.level == STILL:
             asset = jobs.live_assets(sf).get(row.scene_no)
             if asset is None or asset.kind != M.SF_ASSET_DOLL or asset.status != M.SF_ASSET_QUEUED:  # 그사이 그림을 올렸다
@@ -358,7 +378,7 @@ def _attach(session: Session, sf: models.Shortform, asset: models.ShortformAsset
     asset.path, asset.status, asset.error = jobs._relative(path), M.SF_ASSET_DONE, ""
     asset.prompt = json.dumps(row.recipe["blocks"], ensure_ascii=False)
     notes = [*(row.best or {}).get("notes", []), *((row.best or {}).get("still") or {}).get("notes", [])]
-    jobs.set_asset_meta(sf, asset.id, {"width": WIDTH, "height": HEIGHT, "notes": list(dict.fromkeys(notes))[:8]})
+    jobs.set_asset_meta(sf, asset.id, {"width": WIDTH, "height": HEIGHT, "notes": list(dict.fromkeys(notes))[:8], **({LOOKED: line} if (line := looked_line(row)) else {})})
     row.source_path = asset.path
 
 
@@ -392,14 +412,20 @@ def _rewrite(row: models.ShortformMotion, scene: dict | None, problems: str) -> 
     """이유를 붙여 다시 쓰게 한다. WRITES_MAX번 썼으면 그만둔다."""
     motion._release(row)
     row.history = [*(row.history or []), {"recipe": scene, "problems": problems[:6000]}][-4:]
-    if row.attempts >= WRITES_MAX:
-        _give_up(row, f"장면 설명을 {WRITES_MAX}번 써도 그릴 수 없었어요. {problems[:300]}")
+    if row.attempts >= (FIX_WRITES if _fixing(row) else WRITES_MAX):
+        _give_up(row, f"장면 설명을 {row.attempts}번 써도 그릴 수 없었어요. {problems[:300]}")
         return
     row.status, row.tries, row.asks = M.MOTION_PLAN, 0, 0
+    if _fixing(row):
+        row.recipe = _look(row)["old"]["recipe"]  # 이웃 장면을 쓸 때 거절된 것을 보이지 않게
 
 
 def _give_up(row: models.ShortformMotion, reason: str) -> None:
-    """이 장면을 만들지 못한다. 다시 짜던 장면이면 예전 장면을 그대로 쓴다."""
+    """이 장면을 만들지 못한다. 그림을 보고 고치던 장면이면 고치기 전의 것을, 다시 짜던 장면이면 예전 장면을 그대로 쓴다."""
+    if _fixing(row):
+        logger.info(f"doll scene {row.scene_no} keeps the version before the fix: {reason}", extra=_log(row))
+        _pass(row, _look(row)["old"], end="unfixed")
+        return
     logger.warning(f"doll scene {row.scene_no} given up: {reason}", extra=_log(row))
     old, row.preview_path = (row.best or {}).get("old"), ""
     if not old:
@@ -417,6 +443,7 @@ def _give_up(row: models.ShortformMotion, reason: str) -> None:
 def settled(session: Session, sf: models.Shortform, run: models.ShortformMotionRun, rows: list[models.ShortformMotion]) -> None:
     """모든 장면이 끝났다(motion._settle이 걸음을 닫은 뒤 부른다). sf는 잠근 행."""
     failed = {row.scene_no: row.error for row in rows if row.status == M.MOTION_FAILED}
+    jobs.files_after_commit(session, stale=[path for row in rows if (path := _look(row).get("sheet"))])  # 이웃 장면을 따질 때까지만 두는 그림
     if rows[0].level == STILL:
         for n, reason in failed.items():
             asset = jobs.live_assets(sf).get(n)
@@ -510,12 +537,27 @@ def sweep_run(session: Session, sf: models.Shortform | None, run: models.Shortfo
 
 # ---------- 장면 설명 쓰기(워커) ----------
 
+def _todo(rows: list[models.ShortformMotion]) -> tuple[str, list[models.ShortformMotion]]:
+    """워커가 지금 할 것: ("look" 시험 그림 따지기 | "skip" 따지지 않고 넘기기 | "write" 설명 쓰기 | "" 없음, 줄들).
+    따질 것이 묶음만큼 모이면 먼저 따지고(고친 장면을 보고 다음 장면을 쓰게), 아니면 설명을 써서 프로그램이 그릴 것을 만든다."""
+    plans, reviews = ([row for row in rows if row.status == status] for status in (M.MOTION_PLAN, M.MOTION_REVIEW))
+    if time.monotonic() < _rest_until:  # Claude를 쉬는 동안: 덤인 고치기는 기다리지 않는다
+        stuck = reviews + [row for row in plans if _fixing(row)]
+        return ("skip", stuck) if stuck else ("", [])
+    if len(reviews) < writer.BATCH and plans:
+        return "write", plans
+    if reviews and (len(reviews) >= writer.BATCH or not any(row.status in (M.MOTION_PREVIEW_QUEUED, M.MOTION_PREVIEW_RUNNING) and not _look(row).get("passed", True) for row in rows)
+                    or max(motion._age(row.updated_at) for row in reviews) > motion.REVIEW_WAIT_SECONDS):
+        return "look", reviews[: writer.BATCH]
+    return "", []
+
+
 def to_write(rows: list[models.ShortformMotion]) -> bool:
-    return time.monotonic() >= _rest_until and any(row.status == M.MOTION_PLAN for row in rows)
+    return bool(_todo(rows)[0])
 
 
 def write_next(session: Session, run_id: int, beat=None, ask=None) -> bool:
-    """이 걸음에서 Claude에게 한 번 묻는다: 등장인물표가 없으면 그것부터, 있으면 이어진 장면 몇 개. 언제나 True(할 일을 했다).
+    """이 걸음에서 Claude에게 한 번 묻는다: 등장인물표가 없으면 그것부터, 있으면 이어진 장면 몇 개. 그린 시험 그림이 모였으면 그것을 따진다. 언제나 True(할 일을 했다).
     묻는 동안은 숏폼을 잠그지 않는다. ask(parts) → 답(시험용)."""
     global _rest_until
 
@@ -523,8 +565,10 @@ def write_next(session: Session, run_id: int, beat=None, ask=None) -> bool:
     if sf is None:
         session.commit()
         return True
+    what, plans = _todo(rows)
+    if what in ("look", "skip"):
+        return _look_next(session, sf, run, plans, beat, ask, skip=what == "skip")
     script, sheet = _script(sf), _state(sf).get("sheet")
-    plans = [row for row in rows if row.status == M.MOTION_PLAN]
     batch = [row for i, row in enumerate(plans[: writer.BATCH]) if row.scene_no == plans[0].scene_no + i] if sheet else plans
     for row in batch:
         row.asks += 1  # 부르기 전에 센다: 부르다 워커가 죽어도 끝없이 되풀이하지 않게
@@ -535,7 +579,7 @@ def write_next(session: Session, run_id: int, beat=None, ask=None) -> bool:
     if not batch:
         session.commit()
         return True
-    items = [_item(sf, row.scene_no, row.text, row.seconds, list(row.history or []), row.picture) for row in batch]
+    items = [_item(sf, row.scene_no, row.text, row.seconds, list(row.history or []), row.picture, _look(row)["old"].get("parts") or {} if _fixing(row) else None) for row in batch]
     ids, problems, is_open = [row.id for row in batch], str(_state(sf).get("problems") or ""), bool(_state(sf).get("open"))
     before, after = _near(sf, rows, items[0].n - 1), _near(sf, rows, items[-1].n + 1)
     shortform_id, topic, title, people, asked = sf.id, sf.topic, sf.title, _people(sf), _state(sf).get("asked")
@@ -555,7 +599,11 @@ def write_next(session: Session, run_id: int, beat=None, ask=None) -> bool:
         logger.info("shortform changed while writing doll scenes, result dropped", extra=_log(shortform_id))
         return True
     batch = [row for row in rows if row.id in ids and row.status == M.MOTION_PLAN]
-    if isinstance(failure, (claude_code.ClaudeLoginError, claude_code.ClaudeLimitError)):  # 이 편 탓이 아니다: 쉬었다가 처음부터
+    for row in batch if failure is not None else []:
+        if _fixing(row):  # 고치기는 덤이라 기다리거나 다시 묻지 않는다
+            _give_up(row, f"{type(failure).__name__}")
+    batch = [row for row in batch if row.status == M.MOTION_PLAN]
+    if batch and isinstance(failure, (claude_code.ClaudeLoginError, claude_code.ClaudeLimitError)):  # 이 편 탓이 아니다: 쉬었다가 처음부터
         _rest_until = time.monotonic() + REST_SECONDS
         sf.error = f"{failure} 잠시 뒤 저절로 다시 해 봐요."
         for row in batch:
@@ -590,10 +638,11 @@ def _change(sf: models.Shortform, n: int) -> str:
     return motion.goal_of((_numbers(sf).get(n) or {}).get("visual"))
 
 
-def _item(sf: models.Shortform, n: int, text: str, seconds: float, history: list = (), wish: str = "") -> writer.Item:
+def _item(sf: models.Shortform, n: int, text: str, seconds: float, history: list = (), wish: str = "",
+          rebuild: dict | None = None) -> writer.Item:
     """장면 하나를 Claude에게 줄 모양으로. 말한 이와 화면 속 장난은 지어낸 이야기(병맛, 이슈 #180)의 장면에만 있다."""
     scene = _numbers(sf).get(n) or {}
-    return writer.Item(n, text, seconds, _change(sf, n), list(history), wish, str(scene.get("speaker") or ""), str(scene.get("gag") or ""))
+    return writer.Item(n, text, seconds, _change(sf, n), list(history), wish, str(scene.get("speaker") or ""), str(scene.get("gag") or ""), rebuild)
 
 
 def _script(sf: models.Shortform) -> list:
@@ -609,7 +658,7 @@ def _people(sf: models.Shortform) -> list[dict]:
 def _near(sf: models.Shortform, rows: list[models.ShortformMotion], n: int) -> tuple[int, dict] | None:
     """이웃 장면의 지금 설명: 이번 걸음에서 쓴 것 → 그림 줄의 것."""
     for row in rows:
-        if row.scene_no == n and row.recipe and row.status != M.MOTION_PLAN:
+        if row.scene_no == n and row.recipe and (row.status != M.MOTION_PLAN or _fixing(row)):
             return n, row.recipe["blocks"]
     scene = scene_of(jobs.live_assets(sf).get(n))
     return (n, scene) if scene else None
@@ -635,6 +684,178 @@ def _keep_scene(sf: models.Shortform, row: models.ShortformMotion, made: writer.
     row.recipe = _recipe(sf, made.scene)
     row.recipe_hash, row.status, row.tries, row.error = _hash(row.recipe), M.MOTION_PREVIEW_QUEUED, 0, ""
     row.best = {**(row.best or {}), "notes": made.notes[:8]}
+    _put_look(row, passed=not picture_review.on(), parts=made.new_parts or None)
+
+
+# ---------- 보고 고치기(이슈 #186) ----------
+
+LOOKED = "looked"  # 그림 줄의 덧붙임(asset_meta): 무엇이 걸려 어떻게 고쳤는지 한 줄
+
+
+def _look(row: models.ShortformMotion) -> dict:
+    """best["look"]: {passed(따지기가 끝났다), fixes[{why, how}], warned(프로그램의 알림으로 이미 고쳤다), old(고치기 전의 것), sheet(고른 것의 시험 그림), parts(새로 지은 물건),
+    end("kept" 고친 것보다 앞의 것이 나았다 | "unfixed" 고쳐 쓰지 못했다 | "left" 고쳤지만 아직 걸리는 것이 있다 |
+    "unseen" 고친 뒤 다시 보지 못해 앞의 것과 견주지 못했다 | "")}."""
+    return dict((row.best or {}).get("look") or {})
+
+
+def _put_look(row: models.ShortformMotion, **values) -> None:
+    row.best = {**(row.best or {}), "look": {key: value for key, value in {**_look(row), **values}.items() if value is not None}}
+
+
+def _fixing(row: models.ShortformMotion) -> bool:
+    """시험 그림을 보고 고치는 중인가(돌아갈 앞의 것이 있다)."""
+    return bool(_look(row).get("old"))
+
+
+def _version(row: models.ShortformMotion, why: list = (), fix: str = "") -> dict:
+    best = row.best or {}
+    return {"recipe": row.recipe, "notes": best.get("notes") or [], "sheet": row.preview_path, "why": list(why), "fix": fix, "alarms": _alarms(row),
+            "parts": _look(row).get("parts") or {}}
+
+
+def _alarms(row: models.ShortformMotion) -> list[str]:
+    """프로그램이 시험 그림을 그리며 알린 것 가운데 고칠 까닭(화면에 안 나온다, 시간이 모자라 덜 간다, 주인공이 작다…)."""
+    notes = ((row.best or {}).get("preview") or {}).get("notes") or []
+    return [str(note) for note in notes if not any(quiet in str(note) for quiet in QUIET)]
+
+
+def _pass(row: models.ShortformMotion, version: dict, end: str = "") -> None:
+    """이 설명으로 정했다: 한 장과 장면 영상을 그리러 보낸다. 새로 지은 물건이 있으면 등장인물표에도 적어 다음에 쓰는 장면부터 같은 모양이게 한다."""
+    motion._release(row)
+    sf = object_session(row).get(M.Shortform, row.shortform_id)
+    sheet = _state(sf).get("sheet")
+    if version["parts"] and sheet:
+        _put(sf, sheet={**sheet, "things": {name: {**thing, "parts": version["parts"][name]} if name in version["parts"] else thing
+                                            for name, thing in sheet["things"].items()}})
+    row.recipe, row.recipe_hash = version["recipe"], _hash(version["recipe"])
+    row.preview_path, row.status, row.tries, row.asks, row.error = "", M.MOTION_PREVIEW_QUEUED, 0, 0, ""
+    row.best = {**(row.best or {}), "notes": version["notes"]}
+    _put_look(row, passed=True, old=None, parts=None, sheet=version["sheet"] or None, end=end or None)
+
+
+def _fix(row: models.ShortformMotion, version: dict, worse: list = ()) -> None:
+    """version을 고쳐 쓰게 한다. worse는 앞서 고쳐 봤지만 더 나빴던 까닭."""
+    look_, alarms = _look(row), [] if _look(row).get("warned") else version["alarms"]
+    why = [*version["why"], *(_short_alarm(a) for a in alarms)]
+    problems = "\n".join([
+        "이 설명대로 그린 그림을 보고 걸린 것이에요. 걸리지 않은 것(행동·물건·자리)은 그대로 두고 이것만 고치세요. "
+        "지은 물건(build)이 알아보기 어렵다고 걸렸으면 등장인물표의 것이라도 parts를 새로 지어 조각마다 모두 적으세요(이번에는 적은 대로 그려요).",
+        *(f"- {text}" for text in version["why"]), *([f"고칠 방향: {version['fix']}"] if version["fix"] else []),
+        *(f"- 프로그램의 알림: {text}" for text in alarms),
+        *([f"앞서 이렇게 고쳐 봤더니 더 나빠졌어요(다른 길로 고치세요): {' / '.join(worse)}"] if worse else [])])
+    row.history = [{"recipe": version["recipe"]["blocks"], "problems": problems[:6000]}]  # 앞의 거절들은 이 설명에서 이미 풀렸다
+    row.recipe, row.recipe_hash = version["recipe"], _hash(version["recipe"])  # 이웃 장면을 쓸 때 보일 것
+    row.preview_path, row.status, row.tries, row.asks, row.attempts = "", M.MOTION_PLAN, 0, 0, 0
+    _put_look(row, passed=False, old=version, warned=bool(look_.get("warned") or alarms) or None,
+              fixes=[*(look_.get("fixes") or []), {"why": why[:4], "how": version["fix"]}])
+
+
+def _short_alarm(text: str) -> str:
+    """프로그램의 알림에서 무엇이 걸렸는지만(뒤는 고치는 법이다)."""
+    return re.split(r"(?<=요)[(.]", re.sub(r"^\w+\[\d+\](\(\w+\))?: ", "", text))[0].strip()[:critic.WHY_MAX]
+
+
+def _judge(row: models.ShortformMotion, verdict: critic.Verdict | None, hurry: bool) -> None:
+    """시험 그림의 판정대로: 그대로 쓰거나, 고치거나, 고치기 전의 것으로. verdict가 없으면(답을 못 받음) 방금 그린 것을 쓴다."""
+    look_ = _look(row)
+    old, new = look_.get("old"), _version(row, *((verdict.problems, verdict.fix) if verdict else ()))
+    if verdict is None:
+        _pass(row, new, end="unseen" if old else "")
+        return
+    use, worse = (new, []) if verdict.better or not old else (old, verdict.problems)
+    caught = bool(use["why"]) or bool(use["alarms"] and not look_.get("warned"))
+    logger.info(f"doll scene {row.scene_no} looked at: ok={verdict.ok} better={verdict.better} problems={verdict.problems} alarms={new['alarms']}", extra=_log(row))
+    if caught and len(look_.get("fixes") or []) < FIXES_MAX and not hurry:
+        _fix(row, use, worse)
+    else:
+        _pass(row, use, end="kept" if use is old else "left" if use["why"] and old else "")
+
+
+def _look_next(session: Session, sf: models.Shortform, run: models.ShortformMotionRun, batch: list[models.ShortformMotion], beat, ask, skip: bool) -> bool:
+    """시험 그림들을 Claude에게 한 번 보이고 판정대로 한다. 못 물으면(오류·한도) 넘긴다: 초안은 나와야 한다. sf는 잠근 행, 커밋은 여기서."""
+    global _rest_until
+
+    for row in batch:
+        row.asks += 1  # 부르기 전에 센다: 부르다 워커가 죽어도 끝없이 되풀이하지 않게
+        if skip and _fixing(row) and row.status == M.MOTION_PLAN:
+            _pass(row, _look(row)["old"], end="unfixed")
+        elif skip or row.asks > ASKS_MAX:
+            _judge(row, None, True)
+    batch = [row for row in batch if row.status == M.MOTION_REVIEW]
+    if not batch:
+        motion._settle(session, run)
+        session.commit()
+        return True
+    rows, plans = motion.rows_of(session, run.id), (_state(sf).get("sheet") or {}).get("scenes") or {}
+    asked = [(_item(sf, row.scene_no, row.text, row.seconds, wish=row.picture), str((plans.get(str(row.scene_no)) or {}).get("beat") or ""),
+              _alarms(row), row.preview_path, _look(row).get("old") or {}, _ending(rows, row.scene_no - 1)) for row in batch]
+    ids, run_id, shortform_id = [row.id for row in batch], run.id, sf.id
+    session.commit()
+    started, failure, verdicts = time.monotonic(), None, {}
+    try:
+        items = [critic.Shown(i.n, i.text, i.seconds, critic.small(motion.absolute(sheet).read_bytes()), beat_, i.speaker, i.gag, i.wish, notes,
+                              _picture(ending, critic.last_cell), _picture(old.get("sheet", ""), critic.small),
+                              [*old.get("why", []), *map(_short_alarm, old.get("alarms", []))]) for i, beat_, notes, sheet, old, ending in asked]
+        with beat(f"숏폼 {shortform_id} 장면 {', '.join(str(i.n) for i in items)} 그린 그림 보는 중") if beat else motion._nothing():
+            verdicts = critic.look(items, ask)
+    except Exception as exc:  # 어떤 오류든 대기열을 멈추지 않는다
+        failure = exc
+        logger.warning(f"doll look skipped: {type(exc).__name__}: {exc}", extra=_log(shortform_id))
+    sf, run, rows = _locked(session, run_id)
+    if sf is None:
+        session.commit()
+        return True
+    if isinstance(failure, (claude_code.ClaudeLoginError, claude_code.ClaudeLimitError)):
+        _rest_until = time.monotonic() + REST_SECONDS
+        if any(row.status == M.MOTION_PLAN and not _fixing(row) for row in rows):  # 아직 쓸 장면이 있어 기다려야 한다
+            sf.error = f"{failure} 잠시 뒤 저절로 다시 해 봐요."
+    hurry = spent(rows) > budget(rows[0].level) * FIX_SHARE
+    for row in rows:
+        if row.id in ids and row.status == M.MOTION_REVIEW:
+            _judge(row, verdicts.get(row.scene_no), hurry)
+    motion._settle(session, run)
+    session.commit()
+    logger.info(f"doll scenes {[i.n for i, *_ in asked]} looked at in {time.monotonic() - started:.0f}s", extra=_log(shortform_id))
+    return True
+
+
+def _ending(rows: list[models.ShortformMotion], n: int) -> str:
+    """그 장면이 끝난 모습이 담긴 파일: 이번 걸음의 시험 그림(고치는 중이면 고치기 전의 것) → 이어 쓰는 장면 영상. 없으면 빈 값."""
+    row = next((row for row in rows if row.scene_no == n), None)
+    if row is None:
+        return ""
+    look_ = _look(row)
+    sheet = row.preview_path if row.status == M.MOTION_REVIEW else look_.get("sheet") or (look_.get("old") or {}).get("sheet")
+    return sheet or (row.path if row.status == M.MOTION_DONE else "")
+
+
+def _picture(relative: str, cut) -> bytes | None:
+    """견줄 그림: 시험 그림이면 cut으로 다듬고, 장면 영상이면 마지막 때. 없거나 못 열면(오래돼 치웠다) 없이 묻는다."""
+    try:
+        if not relative.endswith(".mp4"):
+            return cut(motion.absolute(relative).read_bytes()) if relative else None
+        video = cv2.VideoCapture(str(motion.absolute(relative)))
+        try:
+            video.set(cv2.CAP_PROP_POS_FRAMES, max(video.get(cv2.CAP_PROP_FRAME_COUNT) - 1, 0))
+            ok, frame = video.read()
+        finally:
+            video.release()
+        return cv2.imencode(".jpg", frame)[1].tobytes() if ok else None
+    except (OSError, ValueError, cv2.error) as exc:
+        logger.warning(f"doll picture unreadable, looking without it: {type(exc).__name__}: {exc}")
+        return None
+
+
+_ENDS = {"kept": "고친 것보다 처음 것이 나아 그대로 뒀어요", "unfixed": "고쳐 쓰지 못해 처음 것을 그대로 뒀어요", "left": "고쳤지만 아직 아쉬운 데가 남았어요",
+         "unseen": "고친 뒤 다시 보지 못했어요"}
+
+
+def looked_line(row: models.ShortformMotion) -> str:
+    """무엇이 걸려 어떻게 고쳤는지 한 줄. 걸린 것이 없었으면 빈 값."""
+    look_ = _look(row)
+    told = [f"{', '.join(fix['why'][:2])}{' → ' + fix['how'] if fix.get('how') else ''}".rstrip(".") for fix in look_.get("fixes") or []]
+    return ". ".join(["그림을 보고 고친 것: " + " / ".join(told), *([_ENDS[look_["end"]]] if look_.get("end") in _ENDS else [])]) if told else ""
 
 
 # ---------- 영상에 넣기·화면 ----------
@@ -657,7 +878,15 @@ def missing_clips(sf: models.Shortform, motions: dict) -> list[int]:
 
 
 _STEPS = {M.MOTION_PLAN: "장면 짜는 중", M.MOTION_PREVIEW_QUEUED: "한 장 그릴 차례 기다림", M.MOTION_PREVIEW_RUNNING: "한 장 그리는 중",
-          M.MOTION_FINAL_QUEUED: "장면 영상 차례 기다림", M.MOTION_FINAL_RUNNING: "장면 영상 그리는 중"}
+          M.MOTION_REVIEW: "그린 그림 보는 중", M.MOTION_FINAL_QUEUED: "장면 영상 차례 기다림", M.MOTION_FINAL_RUNNING: "장면 영상 그리는 중"}
+WRITING, LOOKING, DRAWING = "장면 짜는", "보고 고치는", "그리는"
+
+
+def _phase(row: models.ShortformMotion) -> str:
+    """이 장면이 지금 어느 때인가: 짜는 중 → 보고 고치는 중 → 그리는 중."""
+    if not _look(row).get("passed", True) or _fixing(row):
+        return LOOKING
+    return WRITING if row.status == M.MOTION_PLAN else DRAWING
 
 
 def scene_view(row: models.ShortformMotion) -> dict:
@@ -669,14 +898,20 @@ def scene_view(row: models.ShortformMotion) -> dict:
             note = ". ".join(t for t in (note, f"준비 {facts['prepare']:.0f}초 · 그리기 {facts['draw']:.0f}초 · 한 장 {facts['frame']:.2f}초") if t)
     elif row.status == M.MOTION_FAILED:
         label = "못 그림"
+    elif _phase(row) == LOOKING:
+        fixes = _look(row).get("fixes") or []
+        label = f"보고 고치는 중({len(fixes)}번째)" if fixes else f"{'그린 그림 보는' if row.status == M.MOTION_REVIEW else '볼 그림 그리는'} 중"
+        note = looked_line(row)
     elif row.status == M.MOTION_PLAN and row.attempts:
         label = f"장면 다시 짜는 중({row.attempts + 1}번째)"
     return {"n": row.scene_no, "state": row.status if row.status in M.MOTION_ENDED else "working", "label": label, "note": note}
 
 
 def label_of(rows: list[models.ShortformMotion]) -> str:
-    done = sum(row.status in M.MOTION_ENDED for row in rows)
-    return f"{'인형 장면 만드는' if rows[0].level == STILL else f'{LEVEL_LABELS[rows[0].level]} 그리는'} 중 {done}/{len(rows)}"
+    """지금 하는 것과 끝난 장면 수. 여러 장면이 저마다 다른 때이면 앞선 때를 적는다."""
+    done, phases = sum(row.status in M.MOTION_ENDED for row in rows), {_phase(row) for row in rows if row.status not in M.MOTION_ENDED}
+    doing = next((phase for phase in (WRITING, LOOKING) if phase in phases), DRAWING if rows[0].level == STILL else f"{LEVEL_LABELS[rows[0].level]} {DRAWING}")
+    return f"{'인형 ' if doing == WRITING else ''}{doing} 중 {done}/{len(rows)}"
 
 
 def eta(session: Session, rows: list[models.ShortformMotion]) -> int:

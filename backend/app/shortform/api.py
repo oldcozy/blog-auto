@@ -167,6 +167,7 @@ class SceneVisualOut(BaseModel):
     reveal: str = ""
     after: dict | None = None
     change: str = ""  # 그 장면에서 달라지는 것 한 줄 "A → B"(#159, 예전 장면은 빈 값)
+    looked: str = ""  # 인형 장면을 그림을 보고 고쳤으면 무엇이 걸려 어떻게 고쳤는지 한 줄(#186)
 
 
 class ShortformOut(BaseModel):
