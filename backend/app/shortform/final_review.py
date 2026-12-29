@@ -9,7 +9,6 @@
 새 영상이 나오면 결과를 버린다."""
 
 import contextlib
-import io
 import logging
 import shutil
 import tempfile
@@ -22,6 +21,7 @@ from sqlalchemy.orm import Session
 
 from app import models
 from app.ai import picture_check as critic
+from app.ai.pictures import pack
 from app.clips import media
 from app.clips import render as clip_render
 from app.config import get_settings
@@ -48,7 +48,7 @@ def table_of(data, seconds: list[float], chunks: list) -> list[tuple[float, floa
 
 
 def sheets_of(video: Path, starts: list[tuple[float, int]], workdir: Path, timeout: float = 120) -> list[bytes]:
-    """1초 간격 그림표들(JPEG). 칸 왼쪽 위에 초와 장면 번호를 적는다. starts는 (장면 시작 초, 장면 번호) 차례대로."""
+    """1초 간격 그림표들. 칸 왼쪽 위에 초와 장면 번호를 적는다. starts는 (장면 시작 초, 장면 번호) 차례대로."""
     ffmpeg = shutil.which(get_settings().ffmpeg_bin)
     if ffmpeg is None:
         raise sound.SoundError("no ffmpeg")
@@ -71,9 +71,7 @@ def sheets_of(video: Path, starts: list[tuple[float, int]], workdir: Path, timeo
             n = next((number for start, number in reversed(starts) if start <= at + 0.02), starts[0][1])
             draw.text(((cell % COLUMNS) * CELL[0] + 8, (cell // COLUMNS) * CELL[1] + 6), f"{at}s #{n}", font=font, fill=(255, 255, 255),
                       stroke_width=3, stroke_fill=(0, 0, 0))
-        out = io.BytesIO()
-        image.save(out, "JPEG", quality=82)
-        made.append(out.getvalue())
+        made.append(pack(image))
     if not made:
         raise OSError("no frames")
     return made

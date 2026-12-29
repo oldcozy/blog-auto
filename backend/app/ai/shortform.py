@@ -40,6 +40,7 @@ from app.ai import shortform_picture as picture
 from app.ai import story as stories
 from app.ai import story_review as reviews
 from app.ai.base import AIAuthError, AIError, AIQuotaError
+from app.ai.pictures import media_type, pack
 from app.clips.scenes import (
     TOO_LONG_HEAD, SceneFitError, ends_sentence, limit_keywords, merge_pieces, plain_text, split_scene_text, tidy_breaks,
 )
@@ -1584,15 +1585,10 @@ def finish_annotations(data: dict, seconds: float, kind: str = "", scene_text: s
 
 
 def plan_image_bytes(path) -> bytes:
-    """Claude에 보낼 그림(JPEG, 방향 바로잡음, 긴 변 PLAN_IMAGE_SIDE). 렌더가 쓰는 방향과 같다(drawing.open_photo)."""
-    import io
-
+    """Claude에 보낼 그림(WebP, 방향 바로잡음, 긴 변 PLAN_IMAGE_SIDE). 렌더가 쓰는 방향과 같다(drawing.open_photo)."""
     from app import drawing
 
-    image = drawing.open_photo(path, PLAN_IMAGE_SIDE)
-    buffer = io.BytesIO()
-    image.save(buffer, "JPEG", quality=85)
-    return buffer.getvalue()
+    return pack(drawing.open_photo(path, PLAN_IMAGE_SIDE))
 
 
 def _claude_with_image(prompt: str, image: bytes, timeout: float | None = None) -> str:
@@ -1601,7 +1597,7 @@ def _claude_with_image(prompt: str, image: bytes, timeout: float | None = None) 
 
 
 def claude_parts(parts: list, system_prompt: str, timeout: float) -> str:
-    """글(str)과 그림(JPEG bytes)을 적힌 차례대로 한 메시지에 담아 Claude Code CLI로 보낸다. 도구는 그대로 끈 채(파일을 읽게 하지
+    """글(str)과 그림(JPEG·WebP bytes)을 적힌 차례대로 한 메시지에 담아 Claude Code CLI로 보낸다. 도구는 그대로 끈 채(파일을 읽게 하지
     않고) 그림을 base64로 넣는다(--input-format stream-json). 답 글자만 돌려준다. 실패는 claude_code.ClaudeError 계열."""
     import base64
     import shutil
@@ -1623,7 +1619,7 @@ def claude_parts(parts: list, system_prompt: str, timeout: float) -> str:
     cmd += ["--input-format", "stream-json", "--verbose"]
     content = [
         {"type": "text", "text": part} if isinstance(part, str) else
-        {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": base64.b64encode(part).decode("ascii")}}
+        {"type": "image", "source": {"type": "base64", "media_type": media_type(part), "data": base64.b64encode(part).decode("ascii")}}
         for part in parts
     ]
     message = {"type": "user", "message": {"role": "user", "content": content}}
