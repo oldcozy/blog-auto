@@ -38,7 +38,29 @@ def test_how_it_ended_is_in_the_fold(end):
 
 def test_words_of_the_format_are_left_out():
     why = f'{SMALL}. camera의 look에 주인공만 넣고 size를 knee로 하세요. {{"by": "table"}}에 두세요'
-    assert both([{"why": [why, "'cup'이(가) 화면에 안 나와요"], "how": ""}]) == (f"그림을 보고 1번 고쳐 봤어요: {SMALL} 외 1가지", [SMALL, "'cup'이(가) 화면에 안 나와요"])
+    assert both([{"why": [why, "'cup'이(가) 화면에 안 나와요"], "how": ""}]) == (f"그림을 보고 1번 고쳐 봤어요: {SMALL} 외 1가지", [SMALL, "컵이 화면에 안 나와요"])
+
+
+SHEET = {"cast": {"gran": {"kind": "adult"}, "me": {"kind": "child"}, "pup": {"kind": "dog"}}, "things": {"heap": {"kind": "build"}, "p1": {"kind": "pot"}}, "names": {"gran": "7층 할머니", "me": "나"}}
+
+
+@pytest.mark.parametrize("why,shown", [
+    ("gran이 me를 보지 않아요", "7층 할머니가 나를 보지 않아요"),
+    ("'pup'은(는) p1에 가려요", "강아지는 냄비에 가려요"),
+    ("'heap'이(가) 화면에 한 번도 나오지 않아요", "물건이 화면에 한 번도 나오지 않아요"),
+    ("'extra'을(를) 알아볼 수 없어요", "컵을 알아볼 수 없어요"),
+    ("gran의 feel이 안 보이고 p1의 fill이 비었고 topping이 없어요", "7층 할머니의 표정이 안 보이고 냄비의 담긴 것이 비었고 고명이 없어요"),
+    ("면이 3cm쯤 떠 있고 TV가 가려요", "면이 3cm쯤 떠 있고 TV가 가려요"),
+])
+def test_ids_and_words_of_the_format_are_told_in_korean(why, shown):
+    known = looked.names(SHEET, {"things": [{"id": "extra", "kind": "cup"}]})
+    assert looked.view("", [{"why": [why], "how": HOW}], known=known) == (f"그림을 보고 1번 고쳐 봤어요: {shown}", [])
+
+
+def test_values_of_the_format_and_orders_are_left_out():
+    known = looked.names(SHEET)
+    for why in ("gran의 feel이 angry가 아니에요", "gran을 앞으로 옮겨 주세요", "camera가 멀어요"):
+        assert looked.view("", [{"why": [f"{FLOAT}. {why}"], "how": HOW}], known=known) == (f"그림을 보고 1번 고쳐 봤어요: {FLOAT}", [])
 
 
 def test_an_alarm_without_a_way_to_fix_after_a_fix_is_still_a_round():

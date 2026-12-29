@@ -650,6 +650,7 @@ def render_plans(sf: models.Shortform) -> dict[int, VideoPlan]:
 def scene_visuals(sf: models.Shortform) -> list[dict]:
     """장면마다: 바라는 종류·지시문·완성 지시문, 지금 붙은 그림·영상, 경고, 영상 조각 길이 계획, 카드 문구."""
     live = jobs.live_assets(sf)
+    sheet = ((sf.options or {}).get("doll") or {}).get("sheet") or {}
     out = []
     for index, scene in enumerate(sf.scenes or [], start=1):
         n = int(scene.get("n") or index)
@@ -659,7 +660,7 @@ def scene_visuals(sf: models.Shortform) -> list[dict]:
         plan = None
         card = None
         meta = meta_of(sf, asset.id) if asset else {}
-        told, more = looked.view(meta.get("looked") or "", meta.get("looked_fixes"), meta.get("looked_end") or "")
+        told, more = looked.view(meta.get("looked") or "", meta.get("looked_fixes"), meta.get("looked_end") or "", looked.names_for(sheet, asset.prompt) if meta.get("looked") else None)
         if asset is not None:
             warnings += list(meta_of(sf, asset.id).get("warnings") or [])
             if asset.kind in models.SF_ASSET_VIDEO_KINDS and asset.seconds > 0:

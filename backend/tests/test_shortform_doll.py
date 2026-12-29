@@ -1086,7 +1086,7 @@ def test_the_programs_alarms_are_a_reason_to_fix_once(client, program, claude, e
     program.alarms = {1: [[lost], [lost]], 2: [["'bowl'은(는) 인물에게 붙어 있어 그 인물을 따라다녀요", "'cup'이(가) 받칠 곳 없이 공중에 떠 있어 바닥에 내려놓았어요. 들고 있게 하려면 grab을, 둥둥 뜬 것이면 sway float을 적어 주세요"]]}
     sf = _pictures(client, program, _make(2))
     assert [job["scene"] for job in program.sheets] == [1, 2, 1] and lost in claude.asked[-1] and lost[:20] in eyes.asked[0]
-    assert _looked(sf) == {1: "그림을 보고 1번 고쳐 봤어요: 'bowl'이(가) 화면에 한 번도 나오지 않아요", 2: ""}
+    assert _looked(sf) == {1: "그림을 보고 1번 고쳐 봤어요: 밥그릇이 화면에 한 번도 나오지 않아요", 2: ""}
 
 
 @pytest.mark.parametrize("error", [claude_code.ClaudeLimitError("한도예요"), claude_code.ClaudeError("시간 초과")])
@@ -1282,6 +1282,28 @@ def test_a_speaker_who_is_not_in_the_scene_is_told():
     assert not _said(speaker="방송").notes and not _said(speaker="").scene["acts"]  # 인물이 아니거나(방송) 말한 이가 없으면 그대로
 
 
+@pytest.mark.parametrize("speaker", ["할머니", "7층할머니", "옆집 7층 할머니", "7층 할머니(속으로)"])
+def test_a_slightly_different_name_is_the_same_person(speaker):
+    made = _said(speaker=speaker)
+    assert [a["who"] for a in made.scene["acts"] if a["do"] == "talk"] == ["mom"] and not made.notes
+
+
+def test_a_name_that_fits_no_one_or_two_is_told_unless_someone_talks():
+    row = lambda made: SimpleNamespace(best={"notes": made.notes, "preview": {"notes": []}})  # noqa: E731
+    made = _said(speaker="경비 아저씨")
+    assert not made.scene["acts"] and doll._short_alarm(doll._alarms(row(made))[0]) == "말한 이 '경비 아저씨'이(가) 등장인물표의 누구인지 몰라 입이 움직이지 않아요"
+    assert not _said(speaker="경비 아저씨", acts=[{"who": "mom", "do": "talk"}]).notes  # Claude가 골라 적었다
+    two = {**STORY_SHEET, "names": {"mom": "7층 할머니", "dog": "3층 할머니"}}
+    assert writer.speaker_id(two, writer.Item(1, "", 4.0, speaker="할머니")) == "" and writer.speaker_id(two, writer.Item(1, "", 4.0, speaker="3층 할머니")) == "dog"
+
+
+def test_a_full_list_of_acts_still_has_room_for_the_mouth():
+    acts = [{"who": "dog", "do": "wag", "start": i / 50, "end": i / 50 + .01} for i in range(blocks.MAX_ACTS)]
+    made = _said(acts=acts)
+    assert not made.problems and len(made.scene["acts"]) == blocks.MAX_ACTS + 1
+    assert any("40개까지" in text for text in _said(acts=[*acts, acts[0]]).problems)
+
+
 def test_a_missing_speaker_is_a_reason_to_fix():
     row = SimpleNamespace(best={"notes": [*_said(cast=("dog",)).notes, "그 밖의 알림"], "preview": {"notes": []}})
     assert len(doll._alarms(row)) == 1 and doll._short_alarm(doll._alarms(row)[0]) == "말한 이 'mom'이(가) 장면에 없어 누가 말하는지 알 수 없어요"
@@ -1289,5 +1311,29 @@ def test_a_missing_speaker_is_a_reason_to_fix():
 
 def test_new_scenes_are_written_in_the_new_version_and_old_ones_keep_their_hash():
     assert _said().scene["version"] == blocks.VERSION == 2  # Claude가 1이라고 적어도 새 판으로
-    old = blocks.normalize(_scene(1))
-    assert doll._hash(old) == hashlib.sha256(json.dumps(["3", old], sort_keys=True, ensure_ascii=True).encode()).hexdigest()[:16]  # 그려 둔 장면을 다시 그리지 않는다
+    old = {"blocks": blocks.normalize(_scene(1)), "seed": 7}  # doll._recipe의 꼴(#191 검토: 맨 장면으로만 시험해 놓쳤다)
+    assert doll._hash(old) == _hash_before(old)
+    new = {"blocks": blocks.normalize({**_scene(1), "version": 2}), "seed": 7}
+    assert doll._hash(new) != hashlib.sha256(json.dumps(["3", new], sort_keys=True, ensure_ascii=True).encode()).hexdigest()[:16]
+
+
+def _hash_before(recipe: dict) -> str:
+    """엔진 3 때(#191 전)의 해시."""
+    return hashlib.sha256(json.dumps(["3", recipe], sort_keys=True, ensure_ascii=True).encode()).hexdigest()[:16]
+
+
+def test_scenes_drawn_before_the_new_version_are_used_again(client, program, claude, renders):
+    """1판으로 그려 둔 편: 목소리 단계로 돌아가 다시 [영상 만들기]를 해도 한 장면도 다시 그리지 않는다."""
+    sf_id = _make(3)
+    _pictures(client, program, sf_id)
+    _draft(client, program, sf_id)
+    with SessionLocal() as session:  # 배포 전에 만든 편처럼: 설명은 1판, 해시는 엔진 3의 것
+        for asset in session.query(M.ShortformAsset).filter_by(shortform_id=sf_id, kind=M.SF_ASSET_DOLL):
+            asset.prompt = json.dumps({**json.loads(asset.prompt), "version": 1}, ensure_ascii=False)
+        for row in session.query(M.ShortformMotion).filter_by(shortform_id=sf_id):
+            row.recipe = {**row.recipe, "blocks": {**row.recipe["blocks"], "version": 1}}
+            row.recipe_hash = _hash_before(row.recipe)
+        session.commit()
+    program.jobs.clear()
+    _act(client, sf_id, "back", to="voice")
+    assert _draft(client, program, sf_id)["finish"]["stage"] == "draft" and program.jobs == []

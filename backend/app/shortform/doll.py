@@ -690,6 +690,11 @@ def _keep_scene(sf: models.Shortform, row: models.ShortformMotion, made: writer.
 
 # ---------- 보고 고치기(이슈 #186) ----------
 
+def names_of(sf: models.Shortform, scene: dict | None = None) -> dict[str, str]:
+    """화면에 보일 때 쓰는 이름: 인물·물건의 id → 등장인물표의 이름, 이름이 없으면 종류(어른·냄비)."""
+    return looked.names(_state(sf).get("sheet") or {}, scene or {})
+
+
 LOOKED, LOOKED_FIXES, LOOKED_END = "looked", "looked_fixes", "looked_end"  # 그림 줄의 덧붙임(asset_meta): 무엇이 걸려 어떻게 고쳤는지. 화면에는 looked.view가 줄여 보인다
 
 
@@ -724,7 +729,7 @@ def _version(row: models.ShortformMotion, why: list = (), fix: str = "") -> dict
 def _alarms(row: models.ShortformMotion) -> list[str]:
     """프로그램이 시험 그림을 그리며 알린 것 가운데 고칠 까닭(화면에 안 나온다, 시간이 모자라 덜 간다, 주인공이 작다…)과, 말한 이가 장면에 없다는 것(#191)."""
     best = row.best or {}
-    notes = [*(note for note in best.get("notes") or [] if writer.UNSEEN in str(note)), *((best.get("preview") or {}).get("notes") or [])]
+    notes = [*(note for note in best.get("notes") or [] if any(mark in str(note) for mark in (writer.UNSEEN, writer.UNKNOWN))), *((best.get("preview") or {}).get("notes") or [])]
     return [str(note) for note in notes if not any(quiet in str(note) for quiet in QUIET)]
 
 
@@ -898,7 +903,7 @@ def scene_view(row: models.ShortformMotion) -> dict:
     elif _phase(row) == LOOKING:
         fixes = _look(row).get("fixes") or []
         label = f"보고 고치는 중({len(fixes)}번째)" if fixes else f"{'그린 그림 보는' if row.status == M.MOTION_REVIEW else '볼 그림 그리는'} 중"
-        note = looked.view("", fixes, _look(row).get("end") or "")[0]
+        note = looked.view("", fixes, _look(row).get("end") or "", names_of(object_session(row).get(M.Shortform, row.shortform_id), (row.recipe or {}).get("blocks")))[0]
     elif row.status == M.MOTION_PLAN and row.attempts:
         label = f"장면 다시 짜는 중({row.attempts + 1}번째)"
     return {"n": row.scene_no, "state": row.status if row.status in M.MOTION_ENDED else "working", "label": label, "note": note}
