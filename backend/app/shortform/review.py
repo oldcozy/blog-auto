@@ -54,7 +54,7 @@ def script_blockers(sf: models.Shortform) -> list[str]:
     if issue_yellow:
         reasons.append(f"대본에서 확인할 곳 {issue_yellow}개를 직접 확인해 주세요")
     if mood.written(sf) == mood.ABSURD:  # 사실 대신: 실제 이름과 본보기를 그대로 쓴 곳(#180)
-        reasons += [item["text"] for item in absurd.hard(sf.scenes or [], sf.topic, sf.title, mood.previous_episode(sf))]
+        reasons += absurd.blockers(sf.scenes or [], sf.topic, sf.title, mood.previous_episode(sf), _wished(sf))
     if jobs.wanted_gen_images(sf):
         off = providers.image_off_reason()
         if off:
@@ -77,10 +77,17 @@ def estimate_krw(sf: models.Shortform) -> int:
 
 # ---------- 대본 문장 고치기·직접 확인(API는 화면 이슈 #6) ----------
 
+def _wished(sf: models.Shortform) -> str:
+    """병맛 대본에 사용자가 넣어 달라고 한 이야기: 이 대본을 쓸 때 것과 지금 적어 둔 것(#183)."""
+    return "\n".join(dict.fromkeys(filter(None, (str(stories.of(sf.research).get("wish") or ""), stories.wish_of(sf.options)))))
+
+
 def recheck(sf: models.Shortform) -> None:
     """사람이 문장을 고친 뒤: AI 호출 없이 코드 대조·색만 다시(다른 모델 판정·출처 열기 결과는 지난 검증 것 그대로).
-    지어낸 이야기(병맛, #180)에는 대조할 사실이 없다."""
+    지어낸 이야기(병맛, #180)에는 대조할 사실이 없다. 바뀐 글과 제목으로 고칠 곳만 다시 셈한다."""
     if mood.written(sf) == mood.ABSURD:
+        if story := stories.of(sf.research):
+            sf.research = {**sf.research, "story": absurd.recount(story, sf.scenes or [], sf.topic, sf.title, mood.previous_episode(sf), _wished(sf))}
         return
     sf.research, sf.scenes = factcheck.apply(sf.research or {}, sf.scenes or [], None, sf.topic, sf.title,
                                              fixed=writer.fixed_phrases(sf.options))
@@ -125,7 +132,7 @@ def refresh_story(sf: models.Shortform, before: list[dict]) -> None:
     if not story:
         return
     if mood.written(sf) == mood.ABSURD:
-        story = absurd.refresh(story, before, scenes, sf.topic, sf.title, mood.previous_episode(sf))
+        story = absurd.refresh(story, before, scenes, sf.topic, sf.title, mood.previous_episode(sf), _wished(sf))
     else:
         facts = {str(c.get("id")): str(c.get("text") or "") for c in sf.research.get("claims") or []}
         story = stories.refresh_warnings(story, before, scenes, facts)

@@ -351,6 +351,7 @@ export function ScriptStep({ sf, canEdit, busy, run, onError }: StepProps) {
   const loose = claims.filter((c) => !linked.has(c.id) && (c.used !== false || c.color === "red" || c.detached));
   const looseIssues = issues.filter((i) => !sf.scenes.some((s) => s.n === i.scene));
   const story = sf.research.story ?? {};
+  const warnings = (story.warnings ?? []).filter((w) => !sf.script_blockers.includes(w)); // 승인을 막는 것은 승인 칸에만 보인다(#183)
   const dropped = (story.drop ?? []).filter((d) => byId.has(d.id) && !linked.has(d.id));
   const confirm = (id: string, checked: boolean, url: string) => run(() => shortformApi.confirm(sf, id, checked, url));
 
@@ -400,7 +401,7 @@ export function ScriptStep({ sf, canEdit, busy, run, onError }: StepProps) {
         {confirmable && story.new_title && (
           <div className="notice" role="note">
             <p style={{ margin: "0 0 4px", fontWeight: 800 }}>제목을 “{story.new_title}”로 바꿀까요?</p>
-            <p style={{ margin: 0 }}>{absurd ? "지은 이야기에 더 잘 맞는 제목이에요." : "지금 제목은 여러 가지를 늘어놓게 만들어서, 이 질문 하나에 답하는 대본을 썼어요."} 대본은 바뀌지 않아요.</p>
+            <p style={{ margin: 0 }}>{story.new_title_why === "name" ? "지금 제목에는 실제 이름이 있어서 승인할 수 없어요." : absurd ? "지은 이야기에 더 잘 맞는 제목이에요." : "지금 제목은 여러 가지를 늘어놓게 만들어서, 이 질문 하나에 답하는 대본을 썼어요."} 대본은 바뀌지 않아요.</p>
             <div className="actions">
               <Button small kind="primary" disabled={busy} onClick={() => run(() => shortformApi.chooseTitle(sf, true))}>
                 이 제목으로 바꾸기
@@ -411,11 +412,11 @@ export function ScriptStep({ sf, canEdit, busy, run, onError }: StepProps) {
             </div>
           </div>
         )}
-        {story.warnings && story.warnings.length > 0 && (
+        {warnings.length > 0 && (
           <div className="notice warn" role="note">
             <p style={{ margin: "0 0 4px", fontWeight: 800 }}>읽어 보고 고치면 좋은 곳(승인은 할 수 있어요)</p>
             <ul style={{ margin: 0, paddingLeft: 18 }}>
-              {story.warnings.map((warning) => (
+              {warnings.map((warning) => (
                 <li key={warning}>
                   {warning}
                   {confirmable && skips.has(warning) && (

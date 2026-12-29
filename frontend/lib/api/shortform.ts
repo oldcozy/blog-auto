@@ -134,6 +134,7 @@ export type ShortformStory = {
   title_question?: string;
   /** 나열형 제목을 질문 하나로 좁힌 제안. 고르면(받아들이거나 그대로 두거나) 빈 값이 된다 */
   new_title?: string;
+  new_title_why?: "" | "name"; // name: 제목에 실제 이름이 있어 직함으로 바꿔 권함(#183)
   expect?: string;
   /** 고비: 막힌 일 → 풀린 방법 → 그 때문에 새로 생긴 일 */
   turns?: { stuck: string; solved: string; then: string }[];
@@ -549,8 +550,8 @@ export const shortformApi = {
   /** AI 주제 후보 다시 받기(주제 고르기 단계). 분위기나 방향(seed)을 바꿔 받을 수도 있다 */
   topics: (sf: Shortform, change: { mood?: ShortformMood; seed?: string } = {}) =>
     request<Shortform>(`/shortforms/${sf.id}/topics`, json("POST", { ...base(sf), ...change })),
-  /** 승인 ①: 후보 번호(1부터) 또는 직접 쓴 주제 */
-  approveTopic: (sf: Shortform, choice: ({ candidate: number } | { topic: string; title: string; angle?: ShortformAngle }) & { mood?: ShortformMood }) =>
+  /** 승인 ①: 후보 번호(1부터) 또는 직접 쓴 주제. detach는 앞 편과 잇지 않고 새 이야기로(#183) */
+  approveTopic: (sf: Shortform, choice: ({ candidate: number } | { topic: string; title: string; angle?: ShortformAngle }) & { mood?: ShortformMood; detach?: boolean }) =>
     request<Shortform>(`/shortforms/${sf.id}/approve-topic`, json("POST", { ...base(sf), ...choice })),
   /** [다시 조사하고 대본 쓰기](조사부터, 0원). 대본 확인부터 완성한 편까지. wish는 꼭 넣을 이야기(빈 글이면 지운다) */
   research: (sf: Shortform, wish: string) => request<Shortform>(`/shortforms/${sf.id}/research`, json("POST", { ...base(sf), wish })),

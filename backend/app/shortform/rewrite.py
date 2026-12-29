@@ -19,6 +19,7 @@ import uuid
 from pathlib import Path
 
 from app import models
+from app.ai import absurd
 from app.ai import shortform as writer
 from app.ai import story as stories
 from app.clips.scenes import plain_text
@@ -125,6 +126,8 @@ def set_title(sf: models.Shortform, title: str) -> bool:
     old = sf.title
     if title == old:
         return False
+    if sf.scenes and mood.written(sf) == mood.ABSURD and (reason := absurd.title_blocker(title, sf.topic)):  # 승인한 뒤에 넣는 것도 막는다(#183)
+        raise ValueError(reason)
 
     def renamed(one: dict) -> dict:
         topic = one.get("topic") or {}
@@ -160,6 +163,7 @@ def start(sf: models.Shortform, hook: str = "") -> None:
     undo.keep(sf)  # 쓰는 중에 주제로 돌아가도 마지막 영상으로 돌아올 수 있게 지금 남긴다(그만두면 stop이 놓는다)
     found = {"hook": hook, "from": sf.status, "error": sf.error or "", "change": "script"}
     states.move(sf, models.SF_SCRIPT_QUEUED)
+    mood.put(sf, mood.PLAIN)  # 찾아 둔 사실로 쓰는 길은 언제나 담백하게다(#183)
     _set(sf, REWRITE_KEY, found)
     sf.error = ""
 

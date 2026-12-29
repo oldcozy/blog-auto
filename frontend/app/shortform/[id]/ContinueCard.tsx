@@ -50,9 +50,30 @@ export function ContinueCard({ sf, canEdit, busy, onError }: Pick<StepProps, "sf
   );
 }
 
+/** 주제를 새로 정할 때(#183): 앞 편과 이어 쓸지. 끊어도 [시작]을 누르기 전에는 바뀌지 않는다. */
+export function LinkChoice({ sf, cut, busy, onChange }: Pick<StepProps, "sf" | "busy"> & { cut: boolean; onChange: (cut: boolean) => void }) {
+  if (!sf.continues) return null;
+  return (
+    <div className="actions" style={{ marginTop: 12, alignItems: "center" }}>
+      <span style={{ overflowWrap: "anywhere" }} role="status">
+        {cut ? (
+          "앞 편과 잇지 않고 새 이야기로 써요."
+        ) : (
+          <>
+            앞 편과 이어짐: <Link href={`/shortform/${sf.continues.id}`}>“{sf.continues.title}”</Link>
+          </>
+        )}
+      </span>
+      <Button small disabled={busy} onClick={() => onChange(!cut)}>
+        {cut ? "다시 잇기" : "앞 편과 끊기"}
+      </Button>
+    </div>
+  );
+}
+
 /** 이어서 만든 편이면 앞 편으로 가는 한 줄. */
 export function ContinuesLine({ sf }: Pick<StepProps, "sf">) {
-  if (!sf.continues) return null;
+  if (!sf.continues || (sf.mood !== "absurd" && sf.script_mood !== "absurd")) return null;
   return (
     <p className="hint">
       <Link href={`/shortform/${sf.continues.id}`}>“{sf.continues.title}”</Link>에서 이어지는 이야기예요.

@@ -79,10 +79,10 @@ def test_absurd_skips_research_and_fact_check(client, calls):  # noqa: F811
 
 
 def test_absurd_goes_on_to_pictures_and_voice(client):  # noqa: F811
-    """사실 확인이 있다고 여기는 뒤 단계가 막지 않는다. 추천은 인형이라 노트북 프로그램을 기다리므로(#179, test_shortform_doll.py) 3D로 바꿔 본다."""
-    sf = _absurd_review(client)
-    assert sf["picture_look"]["look"] == "doll"
-    sf = _act(client, _act(client, sf, "picture-look", look="render3d"), "approve-script")
+    """사실 확인이 있다고 여기는 뒤 단계가 막지 않는다. 그림 느낌은 여기서 고른다: 권하는 느낌이 노트북 프로그램을 기다리는 것(움직이는 인형,
+    #179)이어도 이 시험은 AI 그림의 길을 본다(#183)."""
+    sf = _act(client, _absurd_review(client), "picture-look", look=picture.RENDER3D)
+    sf = _act(client, sf, "approve-script")
     assert sf["status"] == models.SF_ASSETS_QUEUED and _run(sf["id"]) == models.SF_VOICE_WAIT
     sf = _get(client, sf["id"])
     assert sf["missing_pictures"] and sf["can_continue"]
@@ -269,6 +269,98 @@ def test_absurd_is_not_recorded_as_an_example():
     assert example_book.refusal(sf) == ""
 
 
+# ---------- 쓰는 중에 돌아가기·앞 편과 끊기(#183) ----------
+
+def _working(sf_id: int, status: str = models.SF_SCRIPTING) -> None:
+    """워커가 대본을 쓰는 한가운데."""
+    _set(sf_id, status=status)
+
+
+def test_back_to_script_is_refused_while_writing(client):  # noqa: F811
+    first = _create(client, seed="알람 소리", mood="absurd")  # 처음 쓰는 편: 장면이 없는 대본 확인으로 들어가지 않는다
+    _working(first["id"])
+    _act(client, _get(client, first["id"]), "back", 409, to="script")
+    assert _row(first["id"]).status == models.SF_SCRIPTING
+
+    plain = _create(client)
+    _run(plain["id"])
+    _act(client, _get(client, plain["id"]), "rewrite", mood="absurd")
+    _working(plain["id"])
+    _act(client, _get(client, plain["id"]), "back", 409, to="script")
+    sf = _act(client, _get(client, plain["id"]), "back", to="topic")  # 주제로는 전처럼 돌아간다
+    assert sf["status"] == models.SF_TOPIC_WAIT and sf["script_mood"] == "plain"
+
+
+def test_plain_rewrite_is_plain_whatever_was_left_behind(client, calls):  # noqa: F811
+    sf = _create(client)
+    _run(sf["id"])
+    _set(sf["id"], options={**_row(sf["id"]).options, "mood": "absurd"})  # 예전에 남은 표시
+    sf = _act(client, _get(client, sf["id"]), "rewrite", mood="plain")
+    assert sf["mood"] == "plain" and "mood" not in _row(sf["id"]).options
+    assert _run(sf["id"]) == REVIEW and "absurd" not in calls and _get(client, sf["id"])["script_mood"] == "plain"
+
+
+def test_back_from_the_fact_check_keeps_the_mood_of_the_script_that_stays(client):  # noqa: F811
+    sf = _act(client, _absurd_review(client), "rewrite", mood="plain")
+    _working(sf["id"], models.SF_CHECKING)
+    sf = _act(client, _get(client, sf["id"]), "back", to="script")
+    assert sf["script_mood"] == sf["mood"] == "absurd"
+
+
+def test_next_episode_can_be_cut_from_the_one_before(client, monkeypatch):  # noqa: F811
+    seen = []
+    real = absurd.write_story
+    monkeypatch.setattr(absurd, "write_story", lambda *args, **kwargs: (seen.append(args[4]), real(*args, **kwargs))[1])
+    first = _approved(client)
+    sf = client.post(f"/api/shortforms/{first['id']}/continue", json={"seed": "점심시간"}).json()
+    _run(sf["id"])
+    sf = _act(client, _get(client, sf["id"]), "back", to="topic")
+    assert sf["continues"]["id"] == first["id"]
+    kept = _act(client, sf, "approve-topic", topic=sf["topic"], title=sf["title"])  # 끊지 않으면 전과 같다: 다시 쓰지 않는다
+    assert kept["status"] == REVIEW and kept["continues"]
+    sf = _act(client, _act(client, kept, "back", to="topic"), "approve-topic", topic=sf["topic"], title=sf["title"], detach=True)
+    assert sf["status"] == models.SF_SCRIPT_QUEUED and sf["continues"] is None
+    assert _run(sf["id"]) == REVIEW and [bool(before) for before in seen] == [False, True, False]
+    plain = _create(client, suggest=True)  # 이어 만든 편이 아니면 아무 일도 없다
+    _run(plain["id"])
+    assert _act(client, _get(client, plain["id"]), "approve-topic", topic="육교", title="육교", detach=True)["status"] == models.SF_RESEARCH_QUEUED
+
+
+# ---------- 제목(#183) ----------
+
+def test_real_name_in_the_title_blocks_and_offers_a_plain_title(client):  # noqa: F811
+    sf = _absurd_review(client, seed="트럼프가 옆집에 이사 왔다")
+    for n, scene in enumerate(sf["scenes"], start=1):  # 가짜 대본은 소재를 그대로 옮긴다
+        if "트럼프" in scene["text"]:
+            sf = _act(client, sf, f"scenes/{n}/text", text=scene["text"].replace("트럼프", "대통령"))
+    assert len(sf["script_blockers"]) == 1 and "제목" in sf["script_blockers"][0] and "트럼프" in sf["script_blockers"][0]
+    assert (sf["research"]["story"]["new_title"], sf["research"]["story"]["new_title_why"]) == ("대통령이 옆집에 이사 왔다", "name")
+    assert "트럼프" in _act(client, sf, "approve-script", 409)["detail"]
+    sf = _act(client, _get(client, sf["id"]), "new-title", accept=True)
+    assert sf["title"] == "대통령이 옆집에 이사 왔다" and sf["script_blockers"] == []
+    sf = _act(client, sf, "approve-script")
+    _set(sf["id"], status=models.SF_VOICE_WAIT)
+    assert "쿠팡" in _act(client, _get(client, sf["id"]), "title", 422, title="쿠팡이 늦었다")["detail"]  # 승인한 뒤에도
+    assert not any("트럼프" in tag for tag in description.hashtags(_row(sf["id"])))
+
+
+def test_names_become_what_they_do():
+    for title, plain in {"트럼프가 옆집에 이사 왔다": "대통령이 옆집에 이사 왔다", "도널드 트럼프 대통령은 바빴다": "대통령은 바빴다", "손흥민 선수와 산다": "운동선수와 산다",
+                         "스타벅스에서 졸았다": "커피 가게에서 졸았다", "아이폰으로 못을 박았다": "휴대폰으로 못을 박았다"}.items():
+        assert absurd.without_names(title) == plain
+    assert all("가" <= role[-1] <= "힣" and not absurd.real_names(role) for role in absurd._REAL)
+
+
+def test_title_name_the_judge_found_does_not_rewrite_the_script(loose):
+    title = "공유가 옆집에 산다"
+    ask = Asker(json.dumps({**json.loads(_verdict()), "title_name": "공유"}, ensure_ascii=False))
+    scenes, story = absurd.write_story(title, title, ask=ask)
+    assert len(ask.scripts) == 1 and any("제목의 “공유”" in w for w in story["warnings"]) and absurd.blockers(scenes, title, title) == []
+    assert not any("공유" in w for w in absurd.recount(story, scenes, title, "배우가 옆집에 산다")["warnings"])
+    ask = Asker(json.dumps({**json.loads(_verdict()), "title_name": "트럼프"}, ensure_ascii=False))
+    assert not any("트럼프" in w for w in absurd.write_story(TOPIC, "트럼프가 왔다", ask=ask)[1]["warnings"])  # 코드가 이미 막는다
+
+
 # ---------- 고칠 때 ----------
 
 def test_real_name_blocks_approval_until_edited(client):  # noqa: F811
@@ -322,6 +414,48 @@ def test_copying_the_example_fails():
     scenes = [*GOOD[:3], {"n": 4, "text": "라면이 불었습니다."}, *GOOD[4:]]
     assert "copy" not in _kinds(scenes, topic="라면을 끓이다 잠들었다")
     assert absurd.hard([{"n": 1, "text": absurd.EXAMPLE[1]}], "라면을 끓이다 잠들었다", "")
+
+
+def test_the_message_tells_which_words():
+    told = [item["text"] for line in ("관리소장님이 왔습니다.", "그래서 물을 조금 많이 넣었습니다.", "네이버에 올렸습니다.", "903호 할아버지가 왔습니다.")
+            for item in absurd.problems([{"n": 1, "text": line}], TOPIC, TOPIC, sized=False) if item["kind"] in ("copy", "name")]
+    assert len(told) == 4 and all(word in text for word, text in zip(("관리소장", "물을 조금 많이", "네이버", "903호 할아버지"), told))
+
+
+def _all(text: str, topic: str = TOPIC, **kwargs) -> list[dict]:
+    scenes = [{"n": 1, "text": text}]
+    return [*absurd.hard(scenes, topic, topic, **kwargs), *(i for i in absurd.problems(scenes, topic, topic, sized=False, **kwargs) if i["kind"] in ("name", "copy"))]
+
+
+@pytest.mark.parametrize("text", [
+    "파일 공유가 안 됩니다.", "아버지가 고기를 굽네요.", "우유에 카카오 가루를 탔습니다.", "3120원을 냈습니다.", "1903년에 지은 집입니다.", "1,312원이 남았습니다.", "강아지를 아이유치원에 보냈습니다.",
+    "그건 오타니까 고쳐 주세요.", "이승만큼 좋은 데가 없답니다.", "저요, 요기요.", "트럼프 카드를 섞었습니다.", "상추를 재배민이 키웠습니다.",
+])
+def test_everyday_words_do_not_block(text):
+    assert _all(text) == []
+
+
+def test_unclear_words_go_to_the_judge_only():
+    scenes = [{"n": 1, "text": "파일 공유가 안 됩니다."}, {"n": 2, "text": "관리소장님이 오셨습니다."}]
+    topic = "아파트 엘리베이터"
+    assert not [i for i in absurd.problems(scenes, topic, topic, sized=False) if i["kind"] in ("name", "copy")]
+    prompt = absurd.build_judge_prompt(topic, topic, scenes)
+    assert "장면 1의 “공유”" in prompt and "장면 2의 “관리소장”" in prompt and absurd.EXAMPLE[11] in prompt
+    plain = absurd.build_judge_prompt(TOPIC, TOPIC, GOOD)
+    assert "[이름인지 볼 말]" not in plain and absurd.EXAMPLE[11] not in plain
+
+
+def test_words_the_user_asked_for_are_not_copied(client):  # noqa: F811
+    wish = "관리소장이 나와서 물을 조금 많이 넣었습니다"
+    for text in ("관리소장이 나왔습니다.", "그래서 물을 조금 많이 넣었습니다."):
+        assert _all(text) and _all(text, wish=wish) == []
+    assert _all("네이버에 올렸습니다.", wish="네이버 이야기를 넣어 줘")  # 실제 이름은 부탁해도 쓰지 않는다
+    sf = _act(client, _absurd_review(client), "rewrite", wish=wish)
+    _run(sf["id"])
+    sf = _act(client, _get(client, sf["id"]), "scenes/4/text", text="그래서 물을 조금 많이 넣었습니다.")
+    assert sf["script_blockers"] == [] and not any("본보기" in w for w in sf["research"]["story"]["warnings"])
+    _set(sf["id"], options={k: v for k, v in _row(sf["id"]).options.items() if k != "wish"})  # 다음 것을 위해 지워도 이 대본의 부탁은 남는다
+    assert _get(client, sf["id"])["script_blockers"] == []
 
 
 def test_real_people_and_brands_fail():
@@ -469,3 +603,10 @@ def test_tidy_scenes_keeps_the_longer_cap_only_for_absurd(monkeypatch):
     if limits.SCENES_MAX < mood.SCENES[1]:
         with pytest.raises(AIError):
             jobs.tidy_scenes(raw)
+
+
+def test_a_joke_that_needs_eyes_is_rewritten_from_the_plot(loose):
+    ask = Asker(_verdict(problems=[{"kind": "sound", "scenes": [4, 11], "why": "띄어쓰기를 봐야 알아요"}]), _verdict())
+    absurd.write_story(TOPIC, TOPIC, ask=ask)
+    assert len(ask.scripts) == 2 and "띄어쓰기를 봐야 알아요" in ask.scripts[1] and "줄거리를 다시" in ask.scripts[1]
+    assert "귀로만 들어도" in absurd.STORY_RULES and "- sound:" in absurd.build_judge_prompt(TOPIC, TOPIC, GOOD)
