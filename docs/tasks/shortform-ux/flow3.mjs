@@ -221,11 +221,21 @@ if (part !== "재기") {
     // 바꾼 것 없이 대본을 다시 승인하면 곧바로 같은 자리에 [최종 승인]이 나오는 편: 빠르게 두 번 눌러도 최종 승인까지 가지 않는다
     const id = ids["plain-video"]; await act(id, "back", { to: "script" }); await go(id); await settle(); await main.click();
     const next = phone.locator(".dock").getByRole("button", { name: "최종 승인", exact: true }); await next.click(); await phone.waitForTimeout(500);
-    const first = (await get(id)).status; await phone.waitForTimeout(300); await next.click(); await phone.waitForTimeout(600);
+    const first = !(await phone.locator(".dock [role=alertdialog]").count()) && (await get(id)).status; await phone.waitForTimeout(300); await next.click(); await settle();
+    await phone.getByRole("button", { name: "최종 승인하기" }).click(); await phone.waitForTimeout(600);
     say("막 바뀐 자리를 바로 또 눌러도 다음 일이 시작되지 않고, 조금 뒤에는 눌림", first === "final_review" && (await get(id)).status === "approved", `${first} → ${(await get(id)).status}`);
   });
   await step("최종 승인", async () => {
-    const id = ids["doll-high"]; await go(id); await settle(); await main.click(); await phone.waitForTimeout(600); const s = await state();
+    const id = ids["doll-high"]; await go(id); await settle();
+    const ask = phone.locator(".dock [role=alertdialog]"); const yes = ask.getByRole("button", { name: "최종 승인하기", exact: true });
+    await main.click(); const box = await yes.boundingBox(); await phone.mouse.click(box.x + box.width / 2, box.y + box.height / 2); await phone.waitForTimeout(500);
+    say("[최종 승인]은 먼저 묻고, 상자가 열린 직후의 누름은 받지 않음", (await ask.isVisible()) && (await get(id)).status === "final_review", (await ask.locator("p").innerText()));
+    await ask.getByRole("button", { name: "닫기" }).click(); await phone.waitForTimeout(200);
+    say("[닫기]를 누르면 승인되지 않음", !(await ask.count()) && (await get(id)).status === "final_review");
+    const at = await main.boundingBox(); await settle(); await phone.mouse.dblclick(at.x + at.width / 2, at.y + at.height / 2); await phone.waitForTimeout(500);
+    const twice = (await get(id)).status; say("띠를 빠르게 두 번 눌러도 승인되지 않음", twice === "final_review", twice);
+    if ((await get(id)).status === "final_review") { if (!(await ask.count())) { await settle(); await main.click(); } await settle(); await yes.click(); }
+    await phone.waitForTimeout(600); const s = await state();
     say("[최종 승인]하면 올리기로, 띠 없음", (await get(id)).status === "approved" && !s.dock);
     await phone.getByRole("tab", { name: "대본" }).click(); await phone.waitForTimeout(150);
     say("완성한 편의 대본 탭: 띠 없음, 다시 쓰기는 접힌 칸 안에", !(await state()).dock && (await phone.locator("summary", { hasText: "대본 다시 쓰기" }).count()) === 1);

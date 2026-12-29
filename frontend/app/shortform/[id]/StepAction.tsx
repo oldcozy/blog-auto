@@ -12,7 +12,7 @@ import type { StepProps } from "./common";
 /** 주 버튼 자리(#208). "dock": 화면 아래에 늘 보이는 띠(안 2, 지금 정한 것), "top": 맨 위 "지금 할 일" 칸 안(안 1). 이 값 하나만 바꾸면 네 화면이 같이 바뀐다. */
 const PLACE: "dock" | "top" = "dock";
 
-/** 화면이 막 바뀌어 같은 자리에 다른 주 버튼이 나왔을 때, 앞 버튼을 두 번 누른 것이 새 버튼에 들어가지 않게 잠깐 받지 않는다. */
+/** 같은 자리에 다른 주 버튼이나 확인 상자가 막 나왔을 때, 앞 버튼을 두 번 누른 것이 새 버튼에 들어가지 않게 잠깐 받지 않는다. */
 const SETTLE_MS = 600;
 /** 글 칸을 떠난 뒤 띠를 다시 붙이기까지. 바로 붙이면 [저장]을 누르는 손가락 밑으로 띠가 들어와 누른 것이 사라진다. */
 const RETURN_MS = 400;
@@ -86,6 +86,7 @@ function Main({ button, disabled, describedBy }: { button: MainButton; disabled:
   }, []);
   const open = asking && Boolean(button.confirm);
   const panel = usePanelFocus<HTMLDivElement>(open, "step-main");
+  const settling = () => performance.now() - since.current < SETTLE_MS;
   const send = async () => {
     setWorking(true);
     const done = await button.press();
@@ -99,7 +100,7 @@ function Main({ button, disabled, describedBy }: { button: MainButton; disabled:
       <div ref={panel} tabIndex={-1} className={`confirm neutral ${css.stepAsk}`} role="alertdialog" aria-label={button.label}>
         <p>{button.confirm.what}</p>
         <div className="actions">
-          <Button kind="primary" small disabled={disabled || working} onClick={send}>
+          <Button kind="primary" small disabled={disabled || working} onClick={() => !settling() && send()}>
             {working ? "하는 중…" : button.confirm.label}
           </Button>
           <Button small disabled={working} onClick={() => setAsking(false)}>
@@ -116,9 +117,11 @@ function Main({ button, disabled, describedBy }: { button: MainButton; disabled:
       disabled={disabled || working}
       aria-describedby={describedBy}
       onClick={() => {
-        if (performance.now() - since.current < SETTLE_MS) return;
-        if (button.confirm) setAsking(true);
-        else send();
+        if (settling()) return;
+        if (button.confirm) {
+          since.current = performance.now();
+          setAsking(true);
+        } else send();
       }}
     >
       {button.label}

@@ -193,6 +193,8 @@ BUTTONS = [
            ("{deciding ? ( <StepAction", '<Button disabled={busy} onClick={() => run(() => shortformApi.back(sf, "script"))}> 대본 고치기 </Button>')),
     Button("고화질로 만들기", ("video",), lambda sf: watching(sf) and drafting(sf), "[id]/VideoStep.tsx",
            ('button={ draft ? { label: "고화질로 만들기"', 'const draft = sf.has_video && (stage === "confirmed" || (stage === "draft" && !sf.old_video));')),
+    Button("최종 승인", ("video",), lambda sf: watching(sf) and not sf["old_video"] and not drafting(sf), "[id]/VideoStep.tsx",
+           (': { label: "최종 승인"', 'confirm: { what: "이 영상을 완성본으로 정할까요? 승인하면 그림과 문장을 고칠 수 없어요.", label: "최종 승인하기" }')),
     Button("소리만 바꾸기", ("video",), lambda sf: bool(sf["sound"]) and not sf["sound"]["locked"] and sf["has_video"] and not sf["old_video"], "[id]/FinishCards.tsx",
            ("const editable = canEdit && !info.locked;", "const remix = sf.has_video && !sf.old_video;", '{remix ? "소리만 바꾸기" : "이렇게 넣기"} </Button>', "{(changed || made?.failed) && (")),
     Button("이렇게 넣기", ("video",), lambda sf: bool(sf["sound"]) and not sf["sound"]["locked"] and sf["has_video"] and bool(sf["old_video"]), "[id]/FinishCards.tsx", ()),

@@ -49,6 +49,16 @@ def test_final_approval_is_not_offered_on_a_draft():
     assert "const ready = draft ? Boolean(sf.finish?.can_confirm) : (sf.finish?.can_approve ?? true);" in text
 
 
+def test_final_approval_asks_first_and_the_box_ignores_a_second_tap():
+    """최종 승인은 되돌리기 어렵고 띠는 늘 손가락 밑에 있다: 누르면 묻고, 상자가 열린 직후의 누름은 승인으로 받지 않는다."""
+    video = source("VideoStep.tsx")
+    final = video[video.index('label: "최종 승인"'):]
+    assert final.index("confirm: {") < final.index("press: async () =>") and video.count("approveFinal(") == 1
+    text = source("StepAction.tsx")
+    assert "if (button.confirm) { since.current = performance.now(); setAsking(true); } else send();" in text
+    assert "onClick={() => !settling() && send()}" in text and "onClick={send}" not in text
+
+
 def test_a_draft_is_promised_only_to_episodes_that_have_one():
     """직접 올린 영상만으로 만든 편은 초안 차례가 없다(sf.finish가 비어 있다)."""
     text = source("VisualStep.tsx")

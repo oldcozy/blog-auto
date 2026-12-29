@@ -71,6 +71,8 @@ export function VideoStep(props: StepProps) {
               ? { label: "고화질로 만들기", press: () => run(() => shortformApi.highQuality(sf)) }
               : {
                   label: "최종 승인",
+                  // 띠는 늘 손가락 밑에 있고 승인은 되돌리기 어렵다(장면 자료를 정리한다): 스친 것으로 승인되지 않게 묻는다
+                  confirm: { what: "이 영상을 완성본으로 정할까요? 승인하면 그림과 문장을 고칠 수 없어요.", label: "최종 승인하기" },
                   press: async () => {
                     const done = await run(() => shortformApi.approveFinal(sf));
                     if (done) go("share");
