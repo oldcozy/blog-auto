@@ -316,8 +316,17 @@ def test_car_on_a_slanted_road_leaves_the_kerb(streets):
     beside = np.zeros(paved.shape, "u1")
     cv2.fillPoly(beside, [np.int32([spin @ [x, y, 1] for x, y in ((120, 290), (196, 290), (196, 560), (120, 560))])], 1)
     beside = beside > 0
-    assert np.abs(soft(plan.plate) - soft(turned))[beside].max() < 35
-    assert plan.cutouts[0][0][beside].max() < .1
+    worst = np.abs(soft(plan.plate) - soft(turned))[beside].max()
+    assert worst < 35, (worst, why(plan))
+    assert plan.cutouts[0][0][beside].max() < .1, why(plan)
+
+
+@pytest.mark.parametrize("seed", [1, 2])
+def test_one_level_of_noise_keeps_the_slanted_kerb(seed):
+    """[이슈 200] 색이 한 단계만 달라도 차 옆 연석에 걸친 가는 빈자리 둘레로 도로색이 번져 연석이 패였다(차이 47)."""
+    _, shown, paved = street(False)
+    noisy = np.clip(shown.astype(int) + np.random.default_rng(seed).integers(-1, 2, shown.shape), 0, 255).astype("u1")
+    test_car_on_a_slanted_road_leaves_the_kerb((None, noisy, paved, None))
 
 
 def test_street_lights_and_yellow_line_leave_no_mark(streets):
