@@ -61,6 +61,10 @@ export function statusBadge(sf: Shortform): string {
 /** 움직이는 인형 편인가(#179, 한 편 보기에서만 안다). */
 export const isDoll = (sf: Shortform): boolean => Boolean(sf.motion?.doll);
 
+/** 인형 편에 넣어 둔 그림·영상 조각의 장면인가. 빼야 인형 장면으로 짤 수 있다(#185, 서버 doll.remake_refusal). 인형 편이 아니면 언제나 거짓. */
+export const ownPicture = (sf: Shortform, n: number): boolean =>
+  isDoll(sf) && sf.visuals.some((v) => v.n === n && v.asset_id !== null && v.asset_kind !== "doll");
+
 const TURN_LINE = "노트북이 다른 편을 그리고 있어 차례를 기다려요. 끝나면 저절로 이어서 해요.";
 
 /** 인형 편에서 노트북이 하는 일. 멈춰 기다리면 그 까닭이 먼저. */
@@ -68,7 +72,7 @@ function dollLine(sf: Shortform): string {
   if (sf.motion?.doll?.waiting) return `${sf.motion.doll.waiting}.`;
   if (sf.motion?.waiting_turn) return TURN_LINE;
   const left = sf.motion?.eta_seconds ? ` ${Math.max(1, Math.round(sf.motion.eta_seconds / 60))}분쯤 남았어요.` : "";
-  if (sf.status !== "render_queued") return `장면을 짜고 한 장씩 그려 보고 있어요.${left} 다른 화면에 가도 계속 해요.`;
+  if (sf.status !== "render_queued") return `장면을 짜고, 그려 본 그림을 보며 고치고 있어요.${left} 다른 화면에 가도 계속 해요.`;
   const stage = sf.finish?.stage;
   // confirmed: 초안을 확정해 전체를 고화질로 · high: 고화질까지 본 뒤 고친 장면만(#185)
   const what = stage === "draft" ? "저화질 초안을 그리고 있어요." : stage === "high" ? "고친 장면을 고화질로 그리고 있어요." : "초안과 똑같은 장면을 고화질로 그리고 있어요.";

@@ -8,7 +8,7 @@ import { SHORTFORM_LIMITS, SHORTFORM_UPLOAD, shortformApi, type Shortform, type 
 import { copyText } from "@/lib/clipboard";
 
 import css from "../shortform.module.css";
-import { VISUAL_KIND_LABEL, isDoll, plainText, secondsLabel, shotLabel } from "../shortformText";
+import { VISUAL_KIND_LABEL, isDoll, ownPicture, plainText, secondsLabel, shotLabel } from "../shortformText";
 import { aiFillable, aiImageApi, aiRedrawable, needsShotPlan, pendingImages, withReveal } from "./aiImages";
 import { AccentPicker } from "./AccentPicker";
 import type { StepProps } from "./common";
@@ -26,9 +26,11 @@ const VOICE_LOCKED = new Set(["voice_queued", "voice_working", "render_queued", 
 
 type VoiceMode = "upload" | "ai" | "none";
 
-/** AI 그림 줄의 상태 문구(대기·만드는 중). 그 밖이면 빈 값. */
-function drawingLabel(asset: ShortformAsset | undefined): string {
-  if (asset?.kind === "doll" && (asset.status === "queued" || asset.status === "working")) return "장면 짜는 중";
+/** AI 그림 줄의 상태 문구(대기·만드는 중). 그 밖이면 빈 값. 인형 장면은 짜는 중 → 보고 고치는 중 → 그리는 중(서버 doll.scene_view, #186). */
+function drawingLabel(sf: Shortform, asset: ShortformAsset | undefined): string {
+  if (asset?.kind === "doll" && (asset.status === "queued" || asset.status === "working")) {
+    return sf.motion?.scenes.find((s) => s.n === asset.scene_no && s.state === "working")?.label || "장면 짜는 중";
+  }
   if (asset?.status === "queued") return "AI 그림 차례 기다리는 중";
   if (asset?.status === "working") return "AI 그림 그리는 중";
   return "";
@@ -109,7 +111,7 @@ function AfterPicture({ sf, visual, editable, aiOn, busy, run, onOpen }: {
 
 function Media({ sf, visual, asset, onOpen }: { sf: Shortform; visual: ShortformVisual; asset?: ShortformAsset; onOpen?: (src: string) => void }) {
   if (!visual.has_file) {
-    const drawing = drawingLabel(asset);
+    const drawing = drawingLabel(sf, asset);
     return (
       <span className={css.visualEmpty} role={drawing ? "status" : undefined}>
         {drawing || (visual.asset_kind === "card" ? "카드 그리는 중" : "비어 있음")}
@@ -194,10 +196,12 @@ function SceneVisual({ sf, visual, text, scene, accentEditable, editable, aiOn, 
   const wanted = VISUAL_KIND_LABEL[visual.kind] ?? visual.kind;
   const current = visual.asset_kind ? (VISUAL_KIND_LABEL[visual.asset_kind] ?? visual.asset_kind) : "";
   const asset = visual.asset_id === null ? undefined : sf.assets.find((a) => a.id === visual.asset_id);
-  const drawing = drawingLabel(asset);
+  const drawing = drawingLabel(sf, asset);
   const failed = asset?.status === "failed";
   const doll = isDoll(sf); // 인형 편(#179)은 그림을 그리거나 올리지 않고 장면을 다시 짠다
-  const ownPicture = doll && visual.asset_id !== null && visual.asset_kind !== "doll"; // 인형 편에 남은 그림·영상 조각: 빼야 인형으로 짤 수 있다(#185)
+  const own = ownPicture(sf, visual.n);
+  // 그림을 보고 고친 것(#186): 고치는 동안은 걸음의 알림, 끝난 뒤에는 그림 줄에 남은 것
+  const looked = visual.looked || (drawing && doll ? sf.motion?.scenes.find((s) => s.n === visual.n)?.note : "");
   const plan = sf.scenes.find((s) => s.n === visual.n)?.visual;
   // #114부터 글자 카드도 배경 그림의 샷이 있다
   const shot = shotLabel(plan?.shot);
@@ -244,6 +248,11 @@ function SceneVisual({ sf, visual, text, scene, accentEditable, editable, aiOn, 
           {plainText(text)}
         </p>
         {scene && <AccentPicker sf={sf} scene={scene} editable={accentEditable} busy={busy} run={run} />}
+        {looked && (
+          <p className="muted small" style={{ margin: "4px 0", overflowWrap: "anywhere" }}>
+            {looked}
+          </p>
+        )}
         {visual.card && (
           <p className="muted small" style={{ margin: "4px 0" }}>
             카드: {visual.card.main}
@@ -292,8 +301,8 @@ function SceneVisual({ sf, visual, text, scene, accentEditable, editable, aiOn, 
               {copied ? "복사했어요" : "지시문 복사"}
             </Button>
           )}
-          {editable && doll && !ownPicture && <RemakeScene sf={sf} n={visual.n} busy={busy} run={run} />}
-          {editable && ownPicture && (
+          {editable && doll && !own && <RemakeScene sf={sf} n={visual.n} busy={busy} run={run} />}
+          {editable && own && (
             <ConfirmButton
               label="빼기"
               what={`장면 ${visual.n}의 ${current || "그림"}을 빼요. 빼면 이 장면도 인형 장면으로 짤 수 있어요.`}

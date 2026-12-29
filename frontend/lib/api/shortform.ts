@@ -238,6 +238,8 @@ export type ShortformVisual = {
   /** 속이 드러나는 장면(이슈 #140): 두 번째 그림에서 보일 것(없으면 빈 값)과 그 그림의 상태 */
   reveal: string;
   after: { asset_id: number; status: string; error: string; has_file: boolean; file_v: string } | null;
+  /** 인형 장면을 그린 그림을 보고 고쳤으면 무엇이 걸려 어떻게 고쳤는지 한 줄(#186) */
+  looked?: string;
 };
 
 /** 그림 느낌(이슈 #140, 편마다 하나). 서버 app/shortform/look.view */
