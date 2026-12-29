@@ -3,6 +3,7 @@
 차례(options["self_fix"]["state"]):
 - todo: 검수(final_review)가 찾았다. 워커가 그 장면의 그림을 한 번 고쳐 그리거나 움직임을 다시 정하게 하고 영상을 다시 만든다. 그동안 상태는 영상
   확인이라 사람이 승인하거나 돌아가면 그만둔다(승인하면 settle이 끝낸다).
+- (움직이는 인형 편, 이슈 #179) 그림 대신 장면 설명을 다시 쓰게 한다(doll.remake). 저화질 초안에서만 하고 고화질은 알리기만 한다.
 - making: 고친 것으로 영상을 만드는 중(render_queued·rendering). 예전 영상과 그림은 [돌아가기 취소](undo)가 그대로 쥐고 있어, 누르면 예전 것으로 끝난다.
 - judge: 새 영상이 보인다. 검수가 예전 영상과 견준다. 나아졌으면 예전 것을 놓고, 아니면(견주지 못했을 때도) 예전 것으로 되돌린다.
 - done: 끝. result는 new(고친 영상) · old(예전 영상 그대로) · none(고칠 수 없었음).
@@ -19,7 +20,7 @@ from sqlalchemy.orm import Session
 from app import models
 from app.ai import picture_check as critic
 from app.db import SessionLocal
-from app.shortform import jobs, kept, motion, narration, picture_review, redraws, states, undo
+from app.shortform import doll, finish as stages, jobs, kept, look, motion, narration, picture_review, redraws, states, undo
 
 logger = logging.getLogger("worker")
 
@@ -28,7 +29,8 @@ TODO, MAKING, JUDGE, DONE = "todo", "making", "judge", "done"
 NEW, OLD, NONE = "new", "old", "none"
 SCENES_MAX = 2
 TRIES_MAX = 2
-PICTURE, MOTION = "picture", "motion"
+PICTURE, MOTION, SCENE = "picture", "motion", "scene"  # scene: 인형 장면을 다시 짠다(이슈 #179)
+SEVERE = (*critic.SEVERE, *critic.DOLL_SEVERE)
 RESULT_NOTES = {NEW: "글과 화면이 어긋난 장면을 AI가 한 번 고쳐 영상을 다시 만들었어요", OLD: "AI가 고쳐 봤지만 나아지지 않아 예전 영상을 그대로 뒀어요"}
 STOPPED = "고치던 것을 그만두고 예전 영상을 그대로 뒀어요"
 FAILED = "고친 영상을 만들지 못해 예전 영상을 그대로 뒀어요"
@@ -57,8 +59,8 @@ def _end(sf: models.Shortform, result: str, note: str, **more) -> None:
 
 def plan(sf: models.Shortform, items: list[dict]) -> dict | None:
     """검수 결과에서 스스로 고칠 것. 심한 것이 없거나 이 대본에서 이미 한 바퀴 돌았으면 None. options에 넣을 값을 돌려준다."""
-    severe = [item for item in items if item.get("kind") in critic.SEVERE]
-    if not severe or of(sf):
+    severe = [item for item in items if item.get("kind") in SEVERE]
+    if not severe or of(sf) or stages.of(sf) == stages.HIGH:  # 고화질은 사람이 초안을 보고 확정한 것이다
         return None
     scenes = [{key: item.get(key) for key in ("n", "why", "by", "fix")} for item in severe[:SCENES_MAX]]
     return {"script": redraws.script_of(sf), "state": TODO, "video": sf.video_path, "tries": 0, "severe": len(severe), "scenes": scenes}
@@ -72,6 +74,8 @@ def _used(session: Session, sf: models.Shortform) -> bool:
 
 def _choose(session: Session, sf: models.Shortform, scenes: list[dict]) -> list[dict]:
     """장면마다 무엇을 다시 만들지(how). 손대면 안 되거나 고칠 길이 없는 장면은 뺀다."""
+    if look.is_doll(sf):
+        return [] if doll.agent_note(session) else [{**scene, "how": SCENE} for scene in scenes if not doll.remake_refusal(sf, int(scene["n"]))]
     moving = motion.is_on(sf)
     if moving and not motion.online(session):
         return []  # 움직임 프로그램이 꺼져 있으면 고친 장면만 멈춘 그림이 된다
@@ -138,12 +142,18 @@ def process_next(beat=None, ask=None) -> bool:
             _end(sf, NONE, CANNOT)
             session.commit()
             return True
-        fixed = [s for s in chosen if s["how"] == MOTION or (
+        fixed = [s for s in chosen if s["how"] in (MOTION, SCENE) or (
             drawn[s["n"]].use_new and picture_review.save(session, sf, drawing[s["n"]], drawn[s["n"]]))]
         if not fixed:
             kept.put(sf, kept.UNDO_KEY, None)
             _end(sf, NONE, CANNOT)
             session.commit()
+            return True
+        if scenes := [s for s in fixed if s["how"] == SCENE]:
+            _put(sf, state=MAKING, scenes=fixed)
+            doll.remake(session, sf, {s["n"]: f"완성본 검수: {s['why']} {s.get('fix') or ''}".strip() for s in scenes})
+            session.commit()
+            logger.info(f"shortform video made again with doll scenes {[s['n'] for s in scenes]} written again", extra=_log(shortform_id))
             return True
         motion.do_over(session, sf, {s["n"]: f"완성본 검수: {s['why']} {s.get('fix') or ''}".strip() for s in fixed if s["how"] == MOTION})
         _put(sf, state=MAKING, scenes=fixed)
@@ -188,7 +198,7 @@ def judging(sf: models.Shortform) -> dict:
 def finish(session: Session, sf: models.Shortform, judged: dict | None, items: list[dict]) -> str:
     """견준 결과대로 끝낸다(커밋은 부르는 쪽): NEW면 예전 것을 놓고, OLD면 예전 영상·그림·움직임으로 되돌린다. judged가 None이면 견주지 못한 것."""
     state = of(sf)
-    worse = sum(item.get("kind") in critic.SEVERE for item in items) > int(state.get("severe") or 0)
+    worse = sum(item.get("kind") in SEVERE for item in items) > int(state.get("severe") or 0)
     if _used(session, sf) or (judged and judged["new"] and not worse):
         accept(session, sf)
         return NEW
