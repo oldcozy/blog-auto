@@ -68,10 +68,10 @@ Claude Code 2.1.332를 가짜 API에 붙여 잰 가장 큰 값(MB, 실행 파일
 
 | | 전 | 후 | 견줄 그림(`shortform-speed/`) |
 |---|---|---|---|
-| 인형 시험 그림 한 장(1536×1365) | 217KB | 90KB | `doll-before.jpg` · `doll-after.webp` |
-| 3D 시험 그림의 확대한 네 칸(1080×1080) | 279KB | 190KB | `close-before.jpg` · `close-after.webp` |
-| 인형 14장면 한 편 | 13.0MB | 5.3MB | |
-| 3D 13장면 한 편 | 32.8MB | 17.5MB | |
+| 인형 시험 그림 한 장(1536×1365) | 217KB | 92KB | `doll-before.jpg` · `doll-after.webp` |
+| 3D 시험 그림의 확대한 네 칸(1080×1080) | 279KB | 195KB | `close-before.jpg` · `close-after.webp` |
+| 인형 14장면 한 편 | 13.0MB | 5.5MB | |
+| 3D 13장면 한 편 | 32.8MB | 18.2MB | |
 
 (한 편의 값은 실제로 나가는 base64 크기. 위 모의 실험에서 진짜 엔진으로 그린 견본 그림을 돌려 쓰고 셌다.)
 - 확대한 칸은 가장자리의 흠을 보는 그림이라 품질을 덜 낮췄다(88, 나머지 80).
