@@ -178,6 +178,31 @@ def test_the_knocking_hand_touches_the_door_again_and_again_and_never_goes_throu
     assert (turns > 0).sum() >= 2 and .02 < min(gaps) < .14 and max(gaps) - min(gaps) > .04
 
 
+@pytest.mark.parametrize("kind, back", [("hallway", "room"), ("kitchen", "room"), ("yard", "frame")])
+def test_the_way_through_the_open_door_is_clear(kind, back):
+    """문 안쪽의 검은 판과 벽의 띠가 나오는 사람을 가로막아 눈·신발만 허공에 떠 보였다."""
+    show = play(things=[DOOR], cast=[("dad", "left"), ("nb", "center")], acts=[KNOCK], kind=kind)
+    assert show._hollow == {"door": back}
+    opens, (x, _, z) = show._doors["door"][0], show.items["door"].rest[:3, 3]
+    kit = show.kit(opens + .5)
+    low, high = solid.bounds(kit.array()[~np.isin(kit.owners, ["dad", "nb"])])
+    inside = (low < (x + .1, 1.7, z - .06)).all(1) & (high > (x - .3, .1, z - 1.2)).all(1)  # 문짝은 안쪽 오른편으로 열려 있다
+    assert not inside.any()
+    behind = (low < (x + .1, 1.7, z - 1.2)).all(1) & (high > (x - .3, .1, z - 1.4)).all(1)
+    assert behind.any() == (back == "room")  # 방 안에서는 문 뒤가 어두운 칸으로 막혀 있다
+    for t in times(opens + .02, opens + .6):  # 열리는 문짝이 사람을 뚫고 지나가지 않는다
+        leaf = max(rows_of(show, "door", t), key=lambda r: r[7] if r[3] < .03 and r[11] > .3 and r[14] > z - .7 else 0)
+        body = rows_of(show, "nb", t)[:, 12:15]
+        local = (body - leaf[12:15]) @ np.stack([leaf[0:3], leaf[4:7], leaf[8:11]], 1)
+        assert not (np.abs(local) < leaf[[3, 7, 11]] + (.03, 0, 0)).all(1).any(), t
+
+
+@pytest.mark.parametrize("who, other", [("adult", "adult"), ("child", "adult"), ("adult", "child")])
+def test_the_one_who_opens_the_door_shows_the_face_while_talking(who, other):
+    show, camera = filmed(things=[DOOR], cast=[("dad", "right", who), ("nb", "center", other)], acts=[{**KNOCK, "end": .5}, {"who": "nb", "do": "talk", "start": .65}], kind="hallway")
+    assert min(face(show, "nb", t, camera.view(t).eye) for t in (3.8, 4.4, 4.9)) > -.1
+
+
 def test_nobody_comes_out_when_no_one_answers():
     show = play(things=[DOOR], acts=[{"who": "dad", "do": "knock", "to": "door"}])
     assert not show._doors

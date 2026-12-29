@@ -10,7 +10,7 @@ import math
 import numpy as np
 
 from . import flow, foods, pools, scene, walk
-from .solid import Kit, chain, heading, move, put, rgb, rise, turn, wrap
+from .solid import BOX, Kit, chain, heading, move, put, rgb, rise, turn, wrap
 
 FRONT = -math.pi / 2
 RIM = {"bowl": .13, "cup": .13, "pot": .2, "basket": .2, "bucket": .26, "bathtub": .52, "water_tank": 1.32, "box": .35}  # 받는 것의 가장자리 높이
@@ -252,9 +252,9 @@ class Deeds:
 
     # ---- 문
     def _behind(self, role):
-        """문을 열어 줄 사람의 처음 자리: 문 뒤. 문이 열릴 때까지 보이지 않는다."""
+        """문을 열어 줄 사람의 처음 자리: 안으로 열리는 문짝(경첩은 화면 오른쪽)이 스치지 않을 만큼 뒤. 문이 열릴 때까지 보이지 않는다."""
         m = self.items[self._answers[role.spec["id"]]].rest
-        role.x, role.z, role.yaw, role.pose, role.hid = float(m[0, 3]), float(m[2, 3]) - .34, FRONT, "stand", math.inf
+        role.x, role.z, role.yaw, role.pose, role.hid = float(m[0, 3]) - .16, float(m[2, 3]) - .86, FRONT, "stand", math.inf
         act = next(a for a in self.scene["acts"] if a["do"] == "knock" and a.get("answer") == role.spec["id"])
         role.free = (act.get("end") or min(act["start"] + scene.ACTS["knock"][5] / self.seconds, 1.0)) * self.seconds
 
@@ -296,21 +296,51 @@ class Deeds:
         opens = end + .05
         self._in_time(where, opens + .3)
         self._doors[door] = (opens, opens + .45)
-        other.hid = opens + .06
-        out = (float(m[0, 3]) - side * .08, float(m[2, 3]) + .2 + .44 * other.body.size, FRONT + side * .8)
-        made, _ = walk.trip(other.body, opens + .15, max(t1, opens + .75), (other.x, other.z, other.yaw), out, roam=(-99, -99, 99, 99))
+        other.hid = opens
+        # 마주 볼 때 얼굴이 뒤로 돌아가지 않게, 나온 사람은 두드린 사람보다 앞으로 나오지 않고 두드린 사람은 옆으로 한 걸음 비켜 준다
+        out = (float(m[0, 3]) - side * .04, min(float(m[2, 3]) + .2 + .44 * other.body.size, max(role.z, float(m[2, 3]) + .42) - .08), FRONT + side * .8)
+        left, _, right, _ = self.stage.roam
+        aside = min(max(role.x + side * .14, left), right), max(role.z, float(m[2, 3]) + .42)
+        made, _ = walk.trip(other.body, opens + .28, max(t1, opens + 1.0), (other.x, other.z, other.yaw), out, roam=(-99, -99, 99, 99))
         other.trips.append(made)
         other.x, other.z, other.yaw = out
         other.free = max(made.t1, t1)
         other.looks.append((opens, me))
         role.looks.append((opens + .1, act["answer"]))
-        self._go(where, role, opens + .25, opens + .85, (role.x, role.z, self._shown(heading(out[0] - role.x, out[1] - role.z), role.x, side, 1.62)), but=(door, act["answer"]))
+        self._go(where, role, opens + .25, opens + .85, (*aside, self._shown(heading(out[0] - aside[0], out[1] - aside[1]), aside[0], side, 1.62)), but=(door, act["answer"]))
 
     def door(self, name, t):
         """문이 열린 정도(0~1). 두드려 여는 문이 아니면 None."""
         if name not in self._doors:
             return None
         return max(rise(*self._doors[name], t), float(self.items[name].spec.get("open", 0)))
+
+    def _doorway(self, kit, name):
+        """사람이 나올 문 뒤의 벽을 문틀만큼 뚫는다(조각의 차례는 그대로 두고 남는 토막은 뒤에 붙인다). 문보다 높은 벽이 있었으면 "room"(뒤에 어두운 칸), 아니면 "frame"."""
+        m, size = self.items[name].rest, self.items[name].spec["size"]
+        x, z, half, tall, wall = float(m[0, 3]), float(m[2, 3]), .43 * size, 1.84 * size, False
+        for i in range(len(self.stage.kit.rows)):
+            row = np.array(kit.rows[i])
+            c, h, turned = row[12:15], row[[3, 7, 11]], row[[0, 1, 2, 4, 5, 6, 8, 9, 10]]
+            if int(row[15]) % 8 != BOX or np.abs(turned - np.eye(3).ravel()).max() > 1e-6:
+                continue
+            low, high = c - h, c + h
+            if high[1] < .01 or low[1] > tall or high[0] < x - half or low[0] > x + half or high[2] < z - 1.3 * size or low[2] > z - .005:
+                continue
+            wall = wall or high[1] > tall and low[0] < x - half and high[0] > x + half
+            pieces = [((low[0], low[1]), (x - half, high[1])), ((x + half, low[1]), (high[0], high[1])), ((max(low[0], x - half), max(tall, low[1])), (min(high[0], x + half), high[1]))]
+            made = []
+            for (x0, y0), (x1, y1) in pieces:
+                if x1 - x0 > .004 and y1 - y0 > .004:
+                    one = row.copy()
+                    one[[12, 13]], one[[3, 7]] = ((x0 + x1) / 2, (y0 + y1) / 2), ((x1 - x0) / 2, (y1 - y0) / 2)
+                    one[20] = min(one[20], one[[3, 7, 11]].min() * .999)
+                    made.append(tuple(one))
+            kit.rows[i] = made[0] if made else tuple(np.where(np.arange(len(row)) == 13, -50.0, row))  # 다 뚫렸으면 땅 밑으로
+            kit.rows += made[1:]
+            kit.owners += [kit.owners[i]] * len(made[1:])
+            kit.parts += [kit.parts[i]] * len(made[1:])
+        return "room" if wall else "frame"
 
     def unseen(self, name, t):
         """문 뒤에 있어 아직 보이지 않는가(그 사람이 든 물건도)."""

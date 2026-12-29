@@ -1748,6 +1748,7 @@ class Show(Deeds):
     def _static(self):
         kit = Kit()
         kit.rows, kit.owners, kit.parts = (list(v) for v in (self.stage.kit.rows, self.stage.kit.owners, self.stage.kit.parts))
+        self._hollow = {name: self._doorway(kit, name) for name in self._doors}
         self.live = [n for n in self.items if self._moving(n)]
         for name, item in self.items.items():
             if name not in self.live:
@@ -1797,7 +1798,7 @@ class Show(Deeds):
     def _made(self, name, item, level, t):
         """그 시각의 모습으로 제자리에서 만든 것: 먹은 만큼 줄고, 담긴 것이 바뀌고, 문이 열린다."""
         if name in self._doors:
-            return props.make(item.spec, self.time, open_=self.door(name, t))
+            return props.make(item.spec, self.time, open_=self.door(name, t), hollow=self._hollow.get(name))
         if name in self._stages or level != 1 and self.fresh and "in" in scene.features(item.spec):
             return props.make(item.spec, self.time, pool=self.pool(name, t), lid=name not in self._opened)
         return item.kit if level == 1 else props.make(item.spec, self.time, level)
