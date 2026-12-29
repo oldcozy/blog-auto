@@ -30,6 +30,7 @@ import wave
 from dataclasses import dataclass
 from pathlib import Path
 
+from app import turns
 from app.ai import shortform_picture as picture
 from app.ai.base import AIAuthError, AIError, AIQuotaError
 from app.config import get_settings
@@ -513,9 +514,11 @@ def _codex_call(exe: str, text: str, attached: Path | None) -> bytes:
         for setting in IMAGE_CONFIG:
             cmd += ["-c", setting]
         cmd.append("-")
-        before = generated_images()  # 워커는 하나지만 호출 전 목록과 비교해 이번에 생긴 것만 받는다
-        code, stdout, stderr = _run_group(cmd, text, Path(tmp), timeout)
-        found, new = find_image(stdout, before)
+        with turns.CODEX:
+            before = generated_images()  # 한 번에 하나만 돌고, 호출 전 목록과 비교해 이번에 생긴 것만 받는다
+            turns.send(attached.stat().st_size if attached is not None else 0)
+            code, stdout, stderr = _run_group(cmd, text, Path(tmp), timeout)
+            found, new = find_image(stdout, before)
         try:
             if code != 0:
                 error = classify_failure(code, f"{stdout}\n{stderr}")

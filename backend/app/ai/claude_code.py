@@ -19,6 +19,7 @@ import shutil
 import subprocess
 import tempfile
 
+from app import turns
 from app.ai.base import AIError
 from app.config import get_settings
 
@@ -128,7 +129,7 @@ def run_text(
     model = settings.clip_claude_model if model is None else model
     timeout = timeout or settings.clip_claude_timeout_seconds
 
-    with tempfile.TemporaryDirectory(prefix="claude-") as tmp:
+    with turns.HEAVY.let_go(), tempfile.TemporaryDirectory(prefix="claude-") as tmp:
         try:
             proc = subprocess.run(
                 command(exe, model, system_prompt),

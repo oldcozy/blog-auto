@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
 from app import models
@@ -152,6 +152,16 @@ def _write(session: Session, sf: models.Shortform, **values) -> None:
     session.execute(update(models.Shortform).where(models.Shortform.id == sf.id)
                     .values(options=options, updated_at=models.Shortform.updated_at).execution_options(synchronize_session=False))
     session.commit()
+
+
+def anything() -> bool:
+    """볼 것이나 스스로 고칠 것이 있는가(옆 줄이 스레드를 띄우기 전에 본다)."""
+    from app.shortform import self_fix
+
+    with SessionLocal() as session:
+        return session.scalar(select(models.Shortform.id).where(models.Shortform.status == models.SF_FINAL_REVIEW, or_(
+            models.Shortform.options[(TODO_KEY, "video")].as_string().is_not(None),
+            models.Shortform.options[(self_fix.KEY, "state")].as_string() == self_fix.TODO)).limit(1)) is not None
 
 
 def process_next(beat=None, ask=None) -> bool:

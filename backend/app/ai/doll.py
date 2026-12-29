@@ -270,7 +270,15 @@ def _shown(scene: dict | None) -> str:
     return _json({k: v for k, v in scene.items() if k != "version"}) if scene else ""
 
 
-def scenes_prompt(sheet: dict, script: list[Item], items: list[Item], before: tuple[int, dict] | None, after: tuple[int, dict] | None) -> str:
+def _coming(sheet: dict, n: int) -> str:
+    """바로 앞 장면을 다른 답이 쓰는 중일 때(곳이 바뀌는 자리에서만 겹쳐 쓴다, #193) 그 자리에 보일 것: 등장인물표가 정한 그 장면의 일과 끝."""
+    plan = sheet["scenes"].get(str(n)) or {}
+    return (f"[바로 앞 장면 {n}은 아직 쓰는 중이고, 다른 곳({plan.get('place') or ''})에서 벌어집니다]\n"
+            f"벌어지는 일: {plan.get('beat') or ''} · 끝난 뒤: {plan.get('after') or ''}\n들고 있던 것과 때(time)가 이것과 어긋나지 않게 시작합니다.")
+
+
+def scenes_prompt(sheet: dict, script: list[Item], items: list[Item], before: tuple[int, dict] | None, after: tuple[int, dict] | None,
+                  coming: bool = False) -> str:
     asked = []
     for item in items:
         plan = sheet["scenes"].get(str(item.n)) or {}
@@ -288,7 +296,7 @@ def scenes_prompt(sheet: dict, script: list[Item], items: list[Item], before: tu
                 lines.append(f"앞에 쓴 설명: {_json(old['recipe'])[:SCENE_CHARS_MAX]}")
             lines.append(f"그 설명에서 걸린 것(모두 고치세요): {old.get('problems') or ''}")
         asked.append("\n".join(lines))
-    near = [f"[바로 앞 장면 {before[0]}의 설명(이것이 끝난 모습에서 시작합니다)]\n{_shown(before[1])}" if before else "",
+    near = [f"[바로 앞 장면 {before[0]}의 설명(이것이 끝난 모습에서 시작합니다)]\n{_shown(before[1])}" if before else _coming(sheet, items[0].n - 1) if coming else "",
             f"[바로 뒤 장면 {after[0]}의 설명(이것의 처음과 이어지게 끝냅니다)]\n{_shown(after[1])}" if after else ""]
     near = "\n\n".join(part for part in near if part)
     return f"""블록 장난감 인형극으로 만드는 짧은 해설 영상의 장면 설명을 쓰세요.
@@ -314,12 +322,12 @@ def scenes_prompt(sheet: dict, script: list[Item], items: list[Item], before: tu
 
 
 def write_scenes(sheet: dict, script: list[Item], items: list[Item], before: tuple[int, dict] | None = None,
-                 after: tuple[int, dict] | None = None, ask=None, is_open: bool = False) -> dict[int, Written]:
-    """장면 번호 → Written. Claude 오류는 그대로 올린다."""
+                 after: tuple[int, dict] | None = None, ask=None, is_open: bool = False, coming: bool = False) -> dict[int, Written]:
+    """장면 번호 → Written. Claude 오류는 그대로 올린다. coming: 바로 앞 장면은 다른 답이 쓰는 중이다(before가 없다)."""
     if ask is None and writer._fake():
         return {item.n: dress(_fake_scene(), sheet, item.n) for item in items}
     try:
-        raw = _no_nul(writer.parse_json((ask or _ask)([scenes_prompt(sheet, script, items, before, after)])))
+        raw = _no_nul(writer.parse_json((ask or _ask)([scenes_prompt(sheet, script, items, before, after, coming)])))
         answers = {row.get("n"): row.get("scene") for row in raw.get("scenes") or [] if isinstance(row, dict) and isinstance(row.get("n"), int)}
     except (writer.ShapeError, TypeError) as exc:
         return {item.n: Written(None, None, [f"답을 읽지 못했어요({exc})"]) for item in items}

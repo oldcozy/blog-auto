@@ -34,6 +34,7 @@ import logging
 import re
 import time
 
+from app import turns
 from app.ai import examples
 from app.ai import plain_words
 from app.ai import shortform_picture as picture
@@ -1622,11 +1623,12 @@ def claude_parts(parts: list, system_prompt: str, timeout: float) -> str:
         {"type": "image", "source": {"type": "base64", "media_type": media_type(part), "data": base64.b64encode(part).decode("ascii")}}
         for part in parts
     ]
-    message = {"type": "user", "message": {"role": "user", "content": content}}
+    message = json.dumps({"type": "user", "message": {"role": "user", "content": content}}, ensure_ascii=False) + "\n"
     timeout = max(1, round(min(settings.clip_claude_timeout_seconds, timeout)))
-    with tempfile.TemporaryDirectory(prefix="claude-") as tmp:
+    with turns.HEAVY.let_go(), tempfile.TemporaryDirectory(prefix="claude-") as tmp:
+        turns.send(len(message))  # 기다린 시간은 시간 제한에 넣지 않는다
         try:
-            proc = subprocess.run(cmd, input=json.dumps(message, ensure_ascii=False) + "\n", capture_output=True,
+            proc = subprocess.run(cmd, input=message, capture_output=True,
                                   text=True, encoding="utf-8", errors="replace", timeout=timeout, cwd=tmp,
                                   env=claude_code._env(token, tmp))
         except subprocess.TimeoutExpired:

@@ -1,17 +1,19 @@
 """백그라운드 워커: 대기 중인 글을 하나씩 꺼내 AI 초안을 만든다. 대기 글이 없으면 대기 모음의 카드 문구를 만든다.
 
 별도 큐 서버 없이 posts, collections 테이블의 status 를 대기열로 쓴다.
+숏폼이 Claude에게 묻는 것은 옆 줄(app/shortform/side.py)에서 겹친다. SHORTFORM_ASKS=1이면 모두 한 줄(process_one)이다.
 """
 
 import logging
 import threading
 import time
+from contextlib import nullcontext
 from dataclasses import replace
 from datetime import datetime, timezone
 
 from sqlalchemy import func, select, update
 
-from app import images, logins, models, worker_state
+from app import images, logins, models, turns, worker_state
 from app.ai import (
     AIAuthError,
     AIError,
@@ -44,8 +46,9 @@ settings = get_settings()
 logger = logging.getLogger("worker")
 
 
-def recover_interrupted() -> None:
-    """워커가 작성 도중 죽었던 글과 모음을 다시 대기열로 돌린다. (워커는 1개만 실행한다)"""
+def recover_interrupted(shortforms: bool = True) -> None:
+    """워커가 작성 도중 죽었던 글과 모음을 다시 대기열로 돌린다. (워커는 1개만 실행한다)
+    shortforms=False: 옆 줄(app/shortform/side.py)이 숏폼을 하는 중일 수 있어 숏폼은 두고."""
     with SessionLocal() as session:
         for model, name in ((models.Post, "post"), (models.Collection, "collection")):
             result = session.execute(
@@ -68,7 +71,8 @@ def recover_interrupted() -> None:
         if result.rowcount:
             logger.info("requeued %d interrupted store lookup(s)", result.rowcount)
         _recover_clips(session)
-        _recover_shortforms(session)
+        if shortforms:
+            _recover_shortforms(session)
         session.commit()
 
 
@@ -179,7 +183,13 @@ def _still_generating(session, post_id: int, log: dict) -> models.Post | None:
 
 
 class _Heartbeat:
-    """긴 AI 호출 동안 별도 스레드에서 주기적으로 '작성 중'을 기록해 워커가 살아 있는 것으로 보이게 한다."""
+    """긴 AI 호출 동안 별도 스레드에서 주기적으로 '작성 중'을 기록해 워커가 살아 있는 것으로 보이게 한다.
+
+    숏폼이 Claude에게 겹쳐 묻는 동안(#193)은 여럿이 함께 켜져 있다: 하는 일을 한 줄로 모아 적고, 하나라도 켜져 있으면 '대기'나 '일시 정지'로
+    적지 않는다(배포가 이 기록을 보고 기다린다. app/ops.py)."""
+
+    _lock = threading.Lock()
+    _live: "list[_Heartbeat]" = []  # 켜진 차례대로
 
     def __init__(self, post_id: int | None, message: str = "", job: "_AIJob | None" = None):
         self.post_id = post_id
@@ -192,16 +202,34 @@ class _Heartbeat:
     def message(self) -> str:
         return (self._job.progress if self._job is not None else "") or self._message
 
+    @classmethod
+    def _beat(cls) -> None:
+        with cls._lock:
+            if cls._live:
+                worker_state.beat(models.WORKER_WORKING, " · ".join(dict.fromkeys(one.message for one in cls._live if one.message)),
+                                  post_id=next((one.post_id for one in cls._live if one.post_id is not None), None))
+
+    @classmethod
+    def rest(cls, state: str, message: str = "") -> None:
+        """하는 일이 없을 때의 상태(대기·일시 정지)를 적는다. 켜진 것이 있으면 적지 않는다."""
+        with cls._lock:
+            if not cls._live:
+                worker_state.beat(state, message)
+
     def _run(self) -> None:
         while not self._stop.wait(BEAT_SECONDS):
-            worker_state.beat(models.WORKER_WORKING, self.message, post_id=self.post_id)
+            self._beat()
 
     def __enter__(self) -> "_Heartbeat":
-        worker_state.beat(models.WORKER_WORKING, self.message, post_id=self.post_id)
+        with self._lock:
+            self._live.append(self)
+        self._beat()
         self._thread.start()
         return self
 
     def __exit__(self, *exc) -> None:
+        with self._lock:
+            self._live.remove(self)
         self._stop.set()
         self._thread.join(timeout=BEAT_SECONDS)
 
@@ -231,25 +259,30 @@ def _send_due_reminders() -> None:
         logins.send_reminders(session)
 
 
+_rested = float("-inf")  # 마지막으로 쉬고 난 때(time.monotonic)
+
+
 def _pause(seconds: float, message: str) -> None:
     """대기열을 잠시 멈춘다. 기다리는 동안에도 상태를 기록해 화면에 '일시 정지'로 보이게 한다.
 
     관리자가 앱 화면에서 Codex에 다시 로그인하면(codex_login.LOGIN_DONE) 바로 깨어나 이어 간다.
     """
+    global _rested
     deadline = time.monotonic() + seconds
     codex_login.LOGIN_DONE.clear()
     while True:
-        worker_state.beat(models.WORKER_PAUSED, message)
+        _Heartbeat.rest(models.WORKER_PAUSED, message)
         try:
             # 한도 초과로 며칠을 쉬어도 무신사·쿠팡 로그인 풀림 재알림은 계속 돈다(리팩토링 점검 7번)
             _send_due_reminders()
         except Exception:
             logger.exception("reminder failed while paused", extra={"stage": "pause"})
-        remaining = deadline - time.monotonic()
+        remaining, _rested = deadline - time.monotonic(), time.monotonic()
         if remaining <= 0:
             return
         if codex_login.LOGIN_DONE.wait(min(BEAT_SECONDS, remaining)):
             codex_login.LOGIN_DONE.clear()
+            _rested = time.monotonic()
             logger.info("pause ended early: codex login renewed", extra={"stage": "codex_login"})
             return
 
@@ -276,6 +309,9 @@ class _AIJob:
         self.failure: Exception | None = None
         # 작업이 AI 호출 안에서 단계를 바꿀 때 워커 상태 문구(예: "가게 정보 찾는 중…"). 비면 heartbeat 문구
         self.progress = ""
+        self.outcome: Exception | None = None  # AI 호출이 어떻게 끝났나(성공이면 None)
+        self.on_pause = None  # 로그인·한도로 쉬어야 할 때 부를 것(없으면 여기서 바로 쉰다). 옆 줄의 작업은 본 줄에 부탁한다
+        self.memory = 0  # 호출하는 동안 쓰는 메모리(MB, turns.room). 0이면 맡지 않는다
 
     def prepare(self, session) -> bool:
         """AI 호출에 필요한 값만 읽어 둔다. 대상이 없어졌으면 False(할 일 없음)."""
@@ -325,11 +361,12 @@ def _run_ai_job(job: _AIJob) -> bool:
     result = None
     failure = job.failure
     if failure is None:
-        with _Heartbeat(*job.heartbeat, job=job):
+        with _Heartbeat(*job.heartbeat, job=job), turns.room(job.memory) if job.memory else nullcontext():
             try:
                 result = job.call()
             except Exception as exc:
                 failure = exc
+    job.outcome = failure
 
     # 3) 결과 쓰기
     pause: tuple[float, str] | None = None
@@ -357,7 +394,7 @@ def _run_ai_job(job: _AIJob) -> bool:
         session.commit()
 
     if pause:
-        _pause(*pause)
+        (job.on_pause or _pause)(*pause)
     elif failure is None:
         logger.info(job.finished_message(time.monotonic() - started, result), extra=log)
     return True
@@ -550,6 +587,12 @@ def process_post() -> bool:
     if post_id is None:
         return False
     return _run_guarded(_PostJob(post_id))
+
+
+def process_first() -> bool:
+    """숏폼이 아닌 일 하나(블로그 글이 맨 앞). 없으면 False."""
+    return (process_post() or process_proofread() or process_store_lookup() or process_review() or process_collection()
+            or process_clip())
 
 
 def process_one() -> bool:
@@ -1047,6 +1090,7 @@ class _ClipRenderJob(_ClipJob):
 
     def __init__(self, clip_id: int):
         super().__init__(clip_id)
+        self.memory = 580
         self.output = None
         self.workdir = None
         self.sound = models.CLIP_SOUND_MUSIC
@@ -1223,6 +1267,7 @@ class _ClipMediaJob(_AIJob):
 
     def __init__(self, media_id: int):
         super().__init__(media_id, f"clip-media-{media_id}")
+        self.memory = 580
         self.source = self.output = self.thumb = None
 
     def prepare(self, session) -> bool:
@@ -1315,6 +1360,7 @@ class _ClipVoiceJob(_AIJob):
 
     def __init__(self, clip_id: int):
         super().__init__(clip_id, f"clip-{clip_id}")
+        self.memory = 420
         self.source = self.output = None
         self.source_rel = ""
 
@@ -1426,6 +1472,7 @@ class _ShortformJob(_AIJob):
         super().__init__(shortform_id, f"shortform-{shortform_id}")
         self.running = running
         self.step = shortform_jobs.STEPS[running]
+        self.memory = self.step.memory
         self.log["stage"] = f"shortform_{self.step.name}"
         self.data = None
         self.result = None
@@ -1499,7 +1546,9 @@ def process_narration() -> bool:
     request_id = narration.claim_next()
     if request_id is None:
         return False
-    with _Heartbeat(None, "숏폼 뮤즈 목소리 검사 중"):
+    from app.shortform import jobs as shortform_jobs
+
+    with _Heartbeat(None, "숏폼 뮤즈 목소리 검사 중"), turns.room(shortform_jobs.VoiceStep.memory):
         narration.check_request(request_id)
     return True
 
@@ -1537,6 +1586,45 @@ def process_final_check() -> bool:
         return False
 
 
+# ---------- 숏폼이 Claude에게 겹쳐 물을 때의 본 줄(이슈 #193, app/shortform/side.py) ----------
+
+def _side_step(claimed: tuple[int, str], on_pause) -> Exception | None:
+    """옆 줄에서 숏폼 걸음 하나. AI 호출의 실패를 돌려준다(성공이면 None)."""
+    job = _ShortformJob(*claimed)
+    job.on_pause = on_pause
+    _run_guarded(job)
+    return job.outcome
+
+
+def new_side(limit: int, **options):
+    from app.shortform import side
+
+    return side.Side(limit, beat=lambda message: _Heartbeat(None, message), run_step=_side_step, **options)
+
+
+def process_beside(side) -> bool:
+    """본 줄이 할 것 하나: 숏폼이 아닌 일(차례 그대로) → 뮤즈 목소리 검사 → 목소리 맞추기 → 영상 묶기. 없으면 False."""
+    from app.shortform import jobs as shortform_jobs
+
+    wanted = side.wanted_pause(_rested)
+    if wanted:
+        _pause(*wanted)
+        return True
+    with side.first():
+        if process_first():
+            return True
+    with turns.HEAVY:
+        if process_narration():
+            return True
+        claimed = shortform_jobs.claim_next(only=(models.SF_VOICE_QUEUED,))
+        if claimed:
+            return _run_guarded(_ShortformJob(*claimed))
+    claimed = None if side.rendering else shortform_jobs.claim_next(only=(models.SF_RENDER_QUEUED,))
+    if claimed:
+        side.start_render(lambda: _side_step(claimed, side.want_pause))
+    return bool(claimed)
+
+
 def finish_collection_draft(draft: CollectionDraft, request: CollectionRequest) -> CollectionDraft:
     """어떤 제공자가 돌려주든 계약 형식과 글자 수를 한 번 더 맞춘다."""
     raw = {"cards": draft.cards, "caption": draft.caption, "hashtags": draft.hashtags}
@@ -1555,19 +1643,21 @@ def main() -> None:
     recover_interrupted()
     # 앱 화면에서 Codex 다시 로그인(기기 코드). 글쓰기·쉬는 시간과 따로 돈다
     codex_login.LoginRunner(on_success=_codex_login_renewed).start()
-    logger.info("worker started (provider=%s)", settings.ai_provider)
+    side = new_side(settings.shortform_asks).start() if settings.shortform_asks > 1 else None
+    logger.info("worker started (provider=%s, shortform asks=%d)", settings.ai_provider, settings.shortform_asks)
     last_idle_beat = float("-inf")
     while True:
         try:
             _send_due_reminders()
-            if process_one():
+            if process_one() if side is None else process_beside(side):
                 last_idle_beat = float("-inf")  # 일을 마치면 다음 빈 차례에 바로 '대기 중'을 기록한다
                 continue
             if time.monotonic() - last_idle_beat >= BEAT_SECONDS:
                 # 할 일이 없는데 '작성 중'으로 남은 것은 갇힌 것이다(워커는 1개): 저장 순간 DB가 끊겨 실패로도
                 # 못 닫은 경우. 시작할 때처럼 대기열로 돌려 다시 한다
-                recover_interrupted()
-                worker_state.beat(models.WORKER_IDLE)
+                if side is None or not side.when_quiet(recover_interrupted):
+                    recover_interrupted(shortforms=side is None)
+                _Heartbeat.rest(models.WORKER_IDLE)
                 last_idle_beat = time.monotonic()
             time.sleep(POLL_SECONDS)
         except Exception:
