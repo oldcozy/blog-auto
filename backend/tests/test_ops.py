@@ -1,11 +1,17 @@
-"""운영 명령 `python -m app.ops busy`: 배포 스크립트가 기다릴 '진행 중 작업'을 빠짐없이 세는지."""
+"""운영 명령 `python -m app.ops busy`(배포가 기다릴 '진행 중 작업')와 `restart-block`(WSL을 껐다 켜면 끊길 일)."""
 
 import uuid
+from datetime import timedelta
 
 import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
 
-from app import models, ops, worker_state
+from app import db, models, ops, worker_state
+from app.config import get_settings
 from app.db import SessionLocal
+from app.shortform import motion
+from app.timeutil import now
 from app.trials.executions import IN_AGENT
 
 
@@ -96,3 +102,134 @@ def test_shortform_left_working_does_not_block_deploy(rows):
     assert _busy() == before
     worker_state.beat(models.WORKER_WORKING, "숏폼 1 영상 만드는 중")
     assert _busy()["워커"] == 1
+
+
+# ---------- restart-block ----------
+
+@pytest.fixture
+def fresh(tmp_path, monkeypatch):
+    """빈 DB. '아무 일도 없으면 0'을 다른 테스트가 남긴 줄 없이 본다."""
+    engine = create_engine(f"sqlite:///{tmp_path / 'ops.db'}")
+    models.Base.metadata.create_all(engine)
+    made = sessionmaker(bind=engine, expire_on_commit=False)
+    monkeypatch.setattr(db, "SessionLocal", made)
+    yield made
+    engine.dispose()
+
+
+def _put(fresh, row):
+    with fresh() as session:
+        session.add(row)
+        session.commit()
+    return row
+
+
+def _run_cli(capsys, *args) -> list[str]:
+    assert ops.main([*args]) == 0
+    return capsys.readouterr().out.strip().splitlines()
+
+
+def _blocks(fresh) -> dict[str, int]:
+    with fresh() as session:
+        return ops.restart_block_jobs(session)
+
+
+def _ago(**delta):
+    return now() - timedelta(**delta)
+
+
+def _motion(fresh, sf_status=models.SF_RENDER_QUEUED, level=models.MOTION_LEVEL_RECIPE,
+            status=models.MOTION_FINAL_RUNNING, started=None, finished=None, **row):
+    """숏폼 한 편과 걸음, 장면 한 줄. 대기 걸음으로는 세지 않게 queued_at은 오래전으로."""
+    sf = _put(fresh, models.Shortform(status=sf_status, options={}, queued_at=_ago(days=1)))
+    run = _put(fresh, models.ShortformMotionRun(shortform_id=sf.id, started_at=started or now(), finished_at=finished))
+    return _put(fresh, models.ShortformMotion(run_id=run.id, shortform_id=sf.id, scene_no=1, level=level, status=status, **row))
+
+
+def test_restart_block_is_zero_when_nothing_runs(fresh, capsys):
+    assert _run_cli(capsys, "restart-block") == ["0"]
+    lines = _run_cli(capsys, "restart-block", "--detail")
+    assert lines == ["0", "진행 중: 0", "움직임 장면: 0", "대기 걸음: 0", "뮤즈 목소리: 0"]
+
+
+def test_restart_block_includes_busy_jobs(fresh):
+    _put(fresh, models.TrialCheck(status="running"))
+    _put(fresh, models.ReviewSync(status="running"))
+    assert _blocks(fresh)["진행 중"] == 2
+
+
+def test_doll_high_drawing_for_two_hours_blocks_restart_but_not_deploy(fresh, capsys):
+    """워커는 쉬고 노트북 프로그램만 그리는 중: busy는 0(배포는 진행), restart-block은 1 이상."""
+    _put(fresh, models.WorkerState(id=worker_state.ROW_ID, state=models.WORKER_IDLE, message="", last_seen_at=now()))
+    _motion(fresh, level=models.MOTION_LEVEL_DOLL_HIGH, started=_ago(hours=2))
+    assert _run_cli(capsys, "busy") == ["0"]
+    assert int(_run_cli(capsys, "restart-block")[0]) >= 1
+
+
+@pytest.mark.parametrize("level,setting", [
+    (models.MOTION_LEVEL_RECIPE, "shortform_motion_budget_minutes"),
+    (models.MOTION_LEVEL_DOLL_DRAFT, "shortform_motion_budget_minutes"),
+    (models.MOTION_LEVEL_DOLL_HIGH, "shortform_doll_high_minutes"),
+])
+def test_motion_scene_counts_until_the_run_is_too_old(fresh, level, setting):
+    limit = getattr(get_settings(), setting) * 60 + motion.HARD_EXTRA_SECONDS
+    _motion(fresh, level=level, started=_ago(seconds=limit - 60))
+    _motion(fresh, level=level, started=_ago(seconds=limit + 60))
+    assert _blocks(fresh)["움직임 장면"] == 1
+
+
+def test_motion_counts_unfinished_scenes_of_open_runs_only(fresh):
+    for status in (models.MOTION_PLAN, models.MOTION_PREVIEW_QUEUED, models.MOTION_REVIEW, models.MOTION_FINAL_QUEUED):
+        _motion(fresh, status=status)
+    for status in models.MOTION_ENDED:
+        _motion(fresh, status=status)
+    _motion(fresh, finished=now())
+    assert _blocks(fresh)["움직임 장면"] == 4
+
+
+def test_doll_still_is_drawn_in_the_picture_step(fresh):
+    _motion(fresh, sf_status=models.SF_ASSETS_QUEUED, level=models.MOTION_LEVEL_DOLL_STILL)
+    assert _blocks(fresh)["움직임 장면"] == 1
+
+
+@pytest.mark.parametrize("sf_status,level", [
+    (models.SF_CANCELLED, models.MOTION_LEVEL_RECIPE),
+    (models.SF_APPROVED, models.MOTION_LEVEL_RECIPE),
+    (models.SF_CANCELLED, models.MOTION_LEVEL_DOLL_HIGH),
+    (models.SF_APPROVED, models.MOTION_LEVEL_DOLL_HIGH),
+    (models.SF_SCRIPT_REVIEW, models.MOTION_LEVEL_RECIPE),  # 대본을 고치러 돌아갔다
+    (models.SF_VOICE_WAIT, models.MOTION_LEVEL_DOLL_DRAFT),
+    (models.SF_RENDER_QUEUED, models.MOTION_LEVEL_DOLL_STILL),  # 그림 단계를 떠났다
+])
+def test_motion_the_user_stopped_does_not_block(fresh, sf_status, level):
+    _motion(fresh, sf_status=sf_status, level=level)
+    assert sum(_blocks(fresh).values()) == 0
+
+
+def test_queued_step_counts_for_thirty_minutes(fresh):
+    for status in models.SF_QUEUED_STATUSES:
+        _put(fresh, models.Shortform(status=status, options={}, queued_at=_ago(minutes=29)))
+        _put(fresh, models.Shortform(status=status, options={}, queued_at=_ago(minutes=31)))
+    _put(fresh, models.Shortform(status=models.SF_SCRIPT_REVIEW, options={}))  # 사람 차례
+    assert _blocks(fresh)["대기 걸음"] == len(models.SF_QUEUED_STATUSES)
+
+
+def test_muse_voice_counts_for_an_hour(fresh):
+    old, young = _ago(minutes=61), _ago(minutes=59)
+    _put(fresh, models.MuseRequest(status=models.MUSE_TAKEN, taken_at=young, updated_at=old))
+    _put(fresh, models.MuseRequest(status=models.MUSE_TAKEN, taken_at=old, updated_at=young))  # 버린 요청
+    for status in (models.MUSE_RECEIVED, models.MUSE_CHECKING):
+        _put(fresh, models.MuseRequest(status=status, updated_at=young))
+        _put(fresh, models.MuseRequest(status=status, updated_at=old))
+    for status in (models.MUSE_WAITING, models.MUSE_DONE, models.MUSE_CANCELLED):
+        _put(fresh, models.MuseRequest(status=status, taken_at=young, updated_at=young))
+    assert _blocks(fresh)["뮤즈 목소리"] == 3
+
+
+def test_restart_block_prints_no_number_when_db_is_unreadable(tmp_path, monkeypatch, capsys):
+    engine = create_engine(f"sqlite:///{tmp_path / 'empty.db'}")  # 표가 없다
+    monkeypatch.setattr(db, "SessionLocal", sessionmaker(bind=engine))
+    assert ops.main(["restart-block", "--detail"]) != 0
+    out = capsys.readouterr()
+    assert out.out == "" and out.err
+    engine.dispose()

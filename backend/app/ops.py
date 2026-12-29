@@ -2,6 +2,7 @@
 
     python -m app.ops busy            지금 Aside·워커가 하고 있는 일의 수를 한 줄로 출력
     python -m app.ops busy --detail   종류별 수도 함께 출력
+    python -m app.ops restart-block   WSL을 껐다 켜면 끊길 일의 수. 0이면 껐다 켜도 된다(--detail 가능)
 
 `agent_status`는 `GET /health/agent.txt`(main.py)가 쓴다: 노트북 감시(infra 저장소 laptop/watchdog)가 연결기가 서버에
 붙어 있는지 로그인 없이 숫자로 본다(2026-12-03, 12-02에 작업은 '실행 중'인데 서버에 안 붙어 있던 일).
@@ -9,12 +10,17 @@
 `scripts/server/deploy.ps1`이 반영 전에 '진행 중 작업이 끝나길 기다릴 때' 쓴다(2026-12-02). 예전에는 PowerShell 안의
 SQL이 상태 이름을 따로 적어 두어 틀리거나 빠졌다(신청의 'starting' 빠짐, 카드뉴스·검토·후기 첨삭 빠짐).
 새 작업 종류를 만들면 `busy_jobs`에 더하고 `tests/test_ops.py`에 넣는다.
+
+`restart-block`은 노트북 감시(watchdog)가 WSL을 미리 껐다 켜기 전에 읽는다. `busy`는 워커·Aside가 지금 하는 일만 세어
+장면을 그리는 노트북 프로그램, 숏폼 걸음 사이, 뮤즈를 놓친다. `busy`에 더하면 배포가 몇 시간씩 막히므로 따로 센다.
+DB를 못 읽으면 숫자 없이 0이 아닌 종료 코드로 끝난다(0으로 잘못 읽지 않게).
 """
 
 import argparse
 import sys
+from datetime import timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from app import agent_common, logins, models, worker_state
@@ -45,6 +51,48 @@ def busy_jobs(session: Session) -> dict[str, int]:
     worker = worker_state.read(session)
     jobs["워커"] = 1 if worker["alive"] and worker["state"] == models.WORKER_WORKING else 0
     return jobs
+
+
+# 대기는 DB에 남아 껐다 켜도 이어진다. 곧 시작할 일만 지킨다(30분 넘게 안 집어 간 것은 AI 한도나 앞의 일을 기다리는 것).
+QUEUED_BLOCK = timedelta(minutes=30)
+# 뮤즈가 버린 요청은 스스로 닫히지 않아, 오래된 것을 빼지 않으면 영영 껐다 켜지 못한다.
+MUSE_BLOCK = timedelta(minutes=60)
+
+
+def _motion_scenes(session: Session) -> int:
+    """열린 움직임 걸음의 끝나지 않은 장면 가운데 지금도 필요한 것. 그만둔·완성한 편과 대본을 고쳐 필요 없어진 줄은
+    motion._needed(인형 편은 doll.wants)가 뺀다."""
+    from app.shortform import doll, motion  # 이 명령에서만 쓴다
+
+    rows = session.execute(
+        select(models.ShortformMotion, models.Shortform, models.ShortformMotionRun.started_at)
+        .join(models.ShortformMotionRun, models.ShortformMotionRun.id == models.ShortformMotion.run_id)
+        .join(models.Shortform, models.Shortform.id == models.ShortformMotion.shortform_id)
+        .where(models.ShortformMotionRun.finished_at.is_(None),
+               models.ShortformMotion.status.not_in(models.MOTION_ENDED)))
+    # 걸음에 허락된 시간과 여유가 지나도 열려 있으면 정리가 못 닫은 것이라, 그것 때문에 계속 막지 않는다.
+    return sum(1 for row, sf, started_at in rows
+               if motion._needed(sf, row)
+               and now() - as_utc(started_at) <= timedelta(seconds=doll.budget(row.level) + motion.HARD_EXTRA_SECONDS))
+
+
+def restart_block_jobs(session: Session) -> dict[str, int]:
+    """WSL을 껐다 켜면 끊길 일의 수(종류별). 같은 일이 두 종류에 세어질 수 있다(0인지 아닌지만 중요하다)."""
+
+    def count(model, *where) -> int:
+        return session.scalar(select(func.count()).select_from(model).where(*where)) or 0
+
+    muse = models.MuseRequest
+    muse_since = now() - MUSE_BLOCK
+    return {
+        "진행 중": sum(busy_jobs(session).values()),
+        "움직임 장면": _motion_scenes(session),
+        "대기 걸음": count(models.Shortform, models.Shortform.status.in_(models.SF_QUEUED_STATUSES),
+                       models.Shortform.queued_at >= now() - QUEUED_BLOCK),
+        "뮤즈 목소리": count(muse, or_(
+            and_(muse.status == models.MUSE_TAKEN, muse.taken_at >= muse_since),
+            and_(muse.status.in_((models.MUSE_RECEIVED, models.MUSE_CHECKING)), muse.updated_at >= muse_since))),
+    }
 
 
 AGENT_STATUS_HELP = "붙음(1/0) 연결기수 마지막응답뒤초 진행중작업수 로그인풀린서비스수(무신사·쿠팡) Codex로그인(1/0/-1모름)"
@@ -85,12 +133,21 @@ def main(argv=None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     busy = sub.add_parser("busy", help="지금 하고 있는 일의 수")
     busy.add_argument("--detail", action="store_true", help="종류별 수도 출력")
+    block = sub.add_parser("restart-block", help="WSL을 껐다 켜면 끊길 일의 수(0이면 껐다 켜도 된다)")
+    block.add_argument("--detail", action="store_true", help="종류별 수도 출력")
     args = parser.parse_args(argv)
 
     from app.db import SessionLocal
 
-    with SessionLocal() as session:
-        jobs = busy_jobs(session)
+    count = busy_jobs if args.command == "busy" else restart_block_jobs
+    try:
+        with SessionLocal() as session:
+            jobs = count(session)
+    except Exception as exc:  # 감시가 0으로 읽지 않게 숫자를 쓰지 않는다
+        if args.command == "busy":
+            raise
+        print(f"DB를 읽지 못했어요: {type(exc).__name__}", file=sys.stderr)
+        return 1
     print(sum(jobs.values()))
     if args.detail:
         for name, value in jobs.items():
