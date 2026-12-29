@@ -202,7 +202,8 @@ class _Check:
         if more:
             self.note(where, f"모르는 값은 쓰지 않아요({', '.join(more)})")
 
-    def rows(self, where, value, most):
+    def rows(self, where, value, most, spare=0):
+        """목록의 줄들. spare는 앱이 저절로 더하는 것의 자리(알리는 한도에는 넣지 않는다)."""
         if value is None:
             return []
         if isinstance(value, dict):
@@ -210,10 +211,10 @@ class _Check:
         if not isinstance(value, list):
             self.bad(where, "목록이어야 해요")
             return []
-        if len(value) > most:
+        if len(value) > most + spare:
             self.bad(where, f"{len(value)}개예요. {most}개까지예요")
         out = []
-        for i, row in enumerate(value[:most]):
+        for i, row in enumerate(value[:most + spare]):
             if isinstance(row, dict):
                 out.append((f"{where}[{i}]", row))
             else:
@@ -672,7 +673,7 @@ def _check(scene):
     _loops(c, out)
     people = [a["id"] for a in out["cast"]]
     acts = []
-    for i, (where, row) in enumerate(c.rows("acts", scene.get("acts"), MAX_ACTS)):
+    for i, (where, row) in enumerate(c.rows("acts", scene.get("acts"), MAX_ACTS, spare=1)):
         act = c.act(where, row, people)
         if act:
             acts.append({**act, "n": i})

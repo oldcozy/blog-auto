@@ -208,10 +208,18 @@ class Written:
     new_parts: dict = field(default_factory=dict)  # 새로 지은 물건(rebuild일 때만): id → 조각들. 이 설명을 쓰기로 하면 다음 장면부터 같게
 
 
-def dress(scene, sheet: dict, n: int, is_open: bool = False, rebuild: dict | None = None, said: tuple[str, str] | None = None) -> Written:
+@dataclass
+class Said:
+    """이 장면의 대사."""
+    who: str  # 말한 이의 id. 등장인물표에서 찾지 못했으면 빈 글자
+    text: str
+    name: str  # 대본에 적힌 이름
+
+
+def dress(scene, sheet: dict, n: int, is_open: bool = False, rebuild: dict | None = None, said: Said | None = None) -> Written:
     """장면 설명에 등장인물표의 생김새·곳을 입히고 검사한다. is_open(대본을 고쳤거나 사용자가 바람을 적었다)이면 표에 없는 인물을 받아 표에 더한다.
     rebuild(Item.rebuild)가 있으면 지은 물건의 조각은 장면에 새로 적은 것 → 앞서 새로 지은 것 → 표의 것 차례로 쓴다.
-    said는 (말한 이의 id, 대사): 그 인물의 입이 대사 동안 움직이게 한다."""
+    said가 있으면 말한 이의 입이 대사 동안 움직이게 한다."""
     if not isinstance(scene, dict):
         return Written(None, None, ["장면 설명이 JSON 객체가 아니에요"])
     if len(_json(scene)) > SCENE_CHARS_MAX:
@@ -257,16 +265,17 @@ def speech(text: str) -> tuple[float, float]:
     return round(found[0].start() / len(text), 3), round(found[-1].end() / len(text), 3)
 
 
-UNSEEN = "장면에 없어 누가 말하는지 알 수 없어요"  # 이 알림은 고칠 까닭이다(shortform/doll._alarms)
+UNSEEN = "장면에 없어 누가 말하는지 알 수 없어요"  # 이 알림 둘은 고칠 까닭이다(shortform/doll._alarms)
+UNKNOWN = "등장인물표의 누구인지 몰라 입이 움직이지 않아요"
 
 
-def _speak(scene: dict, said: tuple[str, str]) -> list[str]:
-    """말한 이가 대사 동안 말하게(talk) 고치고, 같은 때에 다른 인물이 말하던 것은 뺀다. 돌려주는 값은 알림: 말한 이가 화면에 없으면 고치게 한다."""
-    who, text = said
+def _speak(scene: dict, said: Said) -> list[str]:
+    """말한 이가 대사 동안 말하게(talk) 고치고, 같은 때에 다른 인물이 말하던 것은 뺀다. 돌려주는 값은 알림: 말한 이가 화면에 없거나, 누구인지
+    모르는데 대사 동안 말하는 인물도 없으면 고치게 한다."""
+    who, (start, end) = said.who, speech(said.text)
     cast = scene.get("cast") if isinstance(scene.get("cast"), list) else []
-    if who not in {str(row.get("id")) for row in cast if isinstance(row, dict)}:
+    if who and who not in {str(row.get("id")) for row in cast if isinstance(row, dict)}:
         return [f"말한 이 '{who}'이(가) {UNSEEN}. cast에 넣고 얼굴이 보이게 해 주세요"]
-    start, end = speech(text)
     acts = [scene["acts"]] if isinstance(scene.get("acts"), dict) else scene.get("acts") if isinstance(scene.get("acts"), list) else []
 
     def during(act):
@@ -275,6 +284,10 @@ def _speak(scene: dict, said: tuple[str, str]) -> list[str]:
 
     def talks(act):
         return isinstance(act, dict) and str(act.get("do") or "").strip().lower() in TALKS
+    if not who:
+        if any(talks(act) and during(act) for act in acts):
+            return []
+        return [f"말한 이 '{writer._text(said.name, 40)}'이(가) {UNKNOWN}. 그 인물이 {start}~{end}에 talk를 하게 적어 주세요. 화면 밖의 목소리면 그대로 두세요"]
     kept = [act for act in acts if not (talks(act) and (act.get("who") == who or during(act)))]
     scene["acts"] = [*kept, {"who": who, "do": "talk", "start": start, "end": end}]
     return []
@@ -312,8 +325,19 @@ def _shown(scene: dict | None) -> str:
 
 
 def speaker_id(sheet: dict, item: Item) -> str:
-    """대사를 말한 이의 id(등장인물표에 없으면 빈 글자)."""
-    return next((key for key, name in (sheet.get("names") or {}).items() if item.speaker and name == item.speaker), "")
+    """대사를 말한 이의 id. 이름이 조금 달라도("7층 할머니"와 "할머니") 한 인물만 맞으면 그 인물이다. 못 찾거나 여럿이 맞으면 빈 글자."""
+    names, told = sheet.get("names") or {}, _bare(item.speaker)
+    if not told:
+        return ""
+    if same := [key for key, name in names.items() if _bare(name) == told]:
+        return same[0]
+    near = [key for key, name in names.items() if key in sheet["cast"] and (bare := _bare(name)) and (told.endswith(bare) or bare.endswith(told))]
+    return near[0] if len(near) == 1 else ""
+
+
+def _bare(name: str) -> str:
+    """이름에서 괄호 속 말과 글자 아닌 것을 뺀 것."""
+    return re.sub(r"[\W_]+", "", re.sub(r"\([^)]*\)", "", str(name or ""))).lower()
 
 
 def scenes_prompt(sheet: dict, script: list[Item], items: list[Item], before: tuple[int, dict] | None, after: tuple[int, dict] | None) -> str:
@@ -324,7 +348,7 @@ def scenes_prompt(sheet: dict, script: list[Item], items: list[Item], before: tu
                  f"곳: {plan.get('place') or ''} · 벌어지는 일: {plan.get('beat') or ''} · 끝난 뒤: {plan.get('after') or ''}"]
         if item.speaker:
             who = speaker_id(sheet, item)
-            lines.append(f"말한 이: {writer._data(item.speaker, 40)}{f' (id: {who})' if who else ''}")
+            lines.append(f"말한 이: {writer._data(item.speaker, 40)}{f' (id: {who})' if who else ' (등장인물표에 같은 이름이 없음. 누구인지 골라 그 인물의 talk를 대사 동안 적습니다. 화면 밖의 목소리면 적지 않습니다)'}")
         if item.gag:
             lines.append(f"화면 속 장난(화면에 꼭 보이게): {writer._data(item.gag, 160)}")
         if item.wish:
@@ -371,7 +395,9 @@ def write_scenes(sheet: dict, script: list[Item], items: list[Item], before: tup
         return {item.n: Written(None, None, [f"답을 읽지 못했어요({exc})"]) for item in items}
     out: dict[int, Written] = {}
     for item in items:
-        made = dress(answers[item.n], sheet, item.n, is_open, item.rebuild, (speaker_id(sheet, item), item.text) if speaker_id(sheet, item) in sheet["cast"] else None) if item.n in answers else Written(None, None, ["답에 이 장면이 없어요"])
+        who = speaker_id(sheet, item)
+        said = Said(who, item.text, item.speaker) if item.speaker and (not who or who in sheet["cast"]) else None  # 표의 물건(라디오 방송)이 말하면 움직일 입이 없다
+        made = dress(answers[item.n], sheet, item.n, is_open, item.rebuild, said) if item.n in answers else Written(None, None, ["답에 이 장면이 없어요"])
         if made.new_cast:  # 같은 답 안의 다음 장면도 같은 생김새로
             sheet = {**sheet, "cast": {**sheet["cast"], **made.new_cast}}
         out[item.n] = made
