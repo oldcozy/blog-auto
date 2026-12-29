@@ -111,6 +111,7 @@ def sheet_prompt(topic: str, title: str, scenes: list[Item], problems: str = "",
 
 
 def _rows(value, most: int) -> list[dict]:
+    value = [value] if isinstance(value, dict) else value  # 하나뿐이면 목록 없이 적기도 한다(장면 검사기도 받아 준다)
     return [row for row in value if isinstance(row, dict)][:most] if isinstance(value, list) else []
 
 
@@ -134,6 +135,12 @@ def clean_sheet(raw: dict, numbers: list[int]) -> tuple[dict | None, list[str]]:
         _, bad, _ = blocks.check({"version": 1, "things": [{**thing, "id": row.get("id")}]})
         problems += [f"things {row.get('id')}: {text}" for text in bad]
         things[str(row.get("id") or "")] = thing
+    for group in ("places", "cast", "things"):  # 이름이 없거나 겹치면 장면에서 부를 수 없다
+        ids = [str(row.get("id") or "") for row in _rows(raw.get(group), 60)]
+        if "" in ids:
+            problems.append(f"{group}[{ids.index('')}]: id가 없어요. 장면에서 부를 영어 이름을 적어 주세요(예: dog)")
+        if twice := sorted({name for name in ids if name and ids.count(name) > 1}):
+            problems.append(f"{group}: 같은 id가 두 번 나와요({', '.join(twice)[:60]}). 다르게 이름 지어 주세요")
     if not places:
         problems.append("places: 이야기가 벌어지는 곳을 하나는 정해 주세요")
     if set(cast) & set(things):
@@ -192,6 +199,7 @@ def dress(scene, sheet: dict, n: int, is_open: bool = False) -> Written:
     problems, new = [], {}
     place = sheet["places"].get((sheet["scenes"].get(str(n)) or {}).get("place")) or next(iter(sheet["places"].values()))
     setting = scene.get("set") if isinstance(scene.get("set"), dict) else {}
+    scene = {**scene, **{key: [scene[key]] for key in ("cast", "things") if isinstance(scene.get(key), dict)}}  # 하나뿐이면 목록 없이 적기도 한다
     out = {**scene, "version": scene.get("version", 1), "set": {**{k: v for k, v in setting.items() if k not in PLACE_KEYS}, **place}}
     if isinstance(scene.get("cast"), list):
         cast = []
