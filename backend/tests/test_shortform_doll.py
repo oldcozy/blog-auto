@@ -834,3 +834,113 @@ def test_an_episode_still_runs_out_of_its_own_time(client, program):
     photo_id = _photo_run(get_settings().shortform_motion_budget_minutes + 1)
     worker.process_motion()
     assert _clock(photo_id)[1] == "camera"  # 앞에서 그린 편이 없으면 예전과 같다
+
+
+# ---------- 검토에서 나온 것(#185) ----------
+
+def _cast_colors(sf_id: int) -> list[str]:
+    with SessionLocal() as session:
+        sf = session.get(M.Shortform, sf_id)
+        return [json.loads(a.prompt)["cast"][0]["color"] for _, a in sorted(jobs.live_assets(sf).items()) if a.status == M.SF_ASSET_DONE]
+
+
+def test_redrawing_everything_sets_new_looks_from_the_wish(client, program, claude, renders):
+    sf_id = _make(2)
+    _pictures(client, program, sf_id)
+    _draft(client, program, sf_id)
+    assert _cast_colors(sf_id) == ["orange", "orange"]
+    asked = len(claude.asked)
+    claude.sheets = [{**SHEET, "cast": [{"id": "dog", "kind": "dog", "color": "white"}]}]
+    _act(client, sf_id, "images/redraw-all", wish="  강아지를   하얀색으로 ")
+    worker.process_shortform()
+    _pump(program, sf_id)
+    sheet_prompt, *scenes = claude.asked[asked:]
+    assert "[사용자의 바람] **꼭 지킵니다**: 강아지를 하얀색으로" in sheet_prompt and '"color":"orange"' in sheet_prompt  # 앞의 생김새를 함께 보인다
+    assert scenes and not any("앞에 쓴 설명" in text or "하얀색으로" in text for text in scenes)  # 바람은 표가 담는다
+    assert _cast_colors(sf_id) == ["white", "white"]
+    with SessionLocal() as session:
+        assert "asked" not in session.get(M.Shortform, sf_id).options["doll"]
+    _act(client, sf_id, "back/cancel")  # 돌아가기 취소: 예전 인물로
+    assert _cast_colors(sf_id) == ["orange", "orange"]
+    with SessionLocal() as session:
+        assert session.get(M.Shortform, sf_id).options["doll"]["sheet"]["cast"]["dog"]["color"] == "orange"
+
+
+def test_redrawing_everything_without_a_wish_also_asks_for_a_new_sheet(client, program, claude):
+    sf_id = _make(2)
+    _pictures(client, program, sf_id)
+    asked = len(claude.asked)
+    _act(client, sf_id, "images/redraw-all")
+    worker.process_shortform()
+    _pump(program, sf_id)
+    assert "[정할 것]" in claude.asked[asked] and "[사용자의 바람]" not in claude.asked[asked]
+
+
+@pytest.mark.parametrize("group", ["places", "cast", "things"])
+def test_a_sheet_row_without_a_name_is_refused_and_asked_again(client, program, claude, group):
+    broken = {**SHEET, group: [{k: v for k, v in SHEET[group][0].items() if k != "id"}]}
+    claude.sheets = [broken]
+    sf_id = _make(1)
+    _pictures(client, program, sf_id)
+    assert f"{group}[0]: id가 없어요" in claude.asked[1]  # 까닭을 붙여 다시 물었다
+    assert _get(client, sf_id)["missing_pictures"] == []
+
+
+def test_a_sheet_with_the_same_name_twice_is_refused():
+    sheet, problems = writer.clean_sheet({**SHEET, "cast": [*SHEET["cast"], SHEET["cast"][0]], "scenes": [{"n": 1, "place": "home"}]}, [1])
+    assert sheet is None and "같은 id가 두 번" in problems[0]
+
+
+def test_a_single_character_without_a_list_still_wears_the_sheet():
+    raw = {"places": SHEET["places"][0], "cast": SHEET["cast"][0], "things": SHEET["things"][0], "scenes": [{"n": 1, "place": "home"}]}
+    sheet, problems = writer.clean_sheet(raw, [1])
+    assert problems == [] and list(sheet["cast"]) == ["dog"]
+    scene = _scene(1)
+    made = writer.dress({**scene, "cast": scene["cast"][0], "things": scene["things"][0]}, sheet, 1)
+    assert made.problems == [] and made.scene["cast"][0]["color"] == "orange" and made.scene["things"][0]["color"] == "silver"
+
+
+def test_my_own_picture_can_be_taken_out_to_make_it_a_doll(client, program, claude):
+    sf_id = _make(2)
+    with SessionLocal() as session:
+        sf = session.get(M.Shortform, sf_id)
+        path = jobs.shortform_dir(sf_id) / "mine.jpg"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        Image.new("RGB", (1080, 1920)).save(path)
+        sf.assets.append(M.ShortformAsset(scene_no=1, kind=M.SF_ASSET_UPLOAD, status=M.SF_ASSET_DONE, path=jobs._relative(path)))
+        session.commit()
+    view = _pictures(client, program, sf_id)
+    assert view["motion"]["doll"] is not None and view["visuals"][0]["asset_kind"] == "upload"  # 화면은 이 장면에 [빼기]를 보인다
+    assert "[빼기]" in _act(client, sf_id, "scenes/1/remake", 409, wish="")["detail"]
+    assert _act(client, sf_id, "scenes/1/remove")["motion"]["doll"] is not None
+    _act(client, sf_id, "scenes/1/remake", wish="")
+    worker.process_shortform()
+    _pump(program, sf_id)
+    assert _get(client, sf_id)["visuals"][0]["asset_kind"] == "doll"
+
+
+@needs_ffmpeg
+def test_a_scene_longer_than_the_engine_limit_is_played_slower(client, program, claude, renders, tmp_path):
+    sf_id = _make(2, seconds=25.0)
+    _pictures(client, program, sf_id)
+    assert _get(client, sf_id)["missing_pictures"] == []  # 한 장부터 20초로 준다
+    assert _draft(client, program, sf_id)["status"] == "final_review"
+    assert {job["seconds"] for job in program.jobs} == {20.0}
+    inputs = sf_render.scene_inputs(renders.seen[-1], tmp_path, 0.0)
+    assert [(item.video, item.seconds, item.retime) for item in inputs] == [(True, 25.0, ((0.0, 0.0), (20.0, 25.0)))] * 2
+
+
+@needs_ffmpeg
+def test_slow_playing_keeps_the_moment(tmp_path):
+    """20초 영상의 10초에 일어난 일은 25초 장면의 12.5초에(둘 다 절반)."""
+    from app.clips import render as clip_render
+
+    source, out = tmp_path / "a.mp4", tmp_path / "b.mp4"
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "color=black:s=54x96:r=30:d=10", "-f", "lavfi", "-i", "color=white:s=54x96:r=30:d=10",
+                    "-filter_complex", "[0:v][1:v]concat=n=2:v=1", "-pix_fmt", "yuv420p", str(source)], check=True)
+    chain = clip_render.video_chain(750, 54, 96, True, retime=doll.stretch(20.0, 25.0))
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-i", str(source), "-vf", chain, "-an", str(out)], check=True)
+    raw = subprocess.run(["ffmpeg", "-loglevel", "error", "-i", str(out), "-f", "rawvideo", "-pix_fmt", "gray", "-"], check=True, capture_output=True).stdout
+    light = [raw[i * 54 * 96] > 128 for i in range(len(raw) // (54 * 96))]
+    assert len(light) == 750 and abs(light.index(True) - 375) <= 2
+    assert doll.stretch(20.0, 20.0) == () and doll.stretch(4.0, 25.0) == ()  # 엉뚱하게 짧은 영상은 늘여 쓰지 않는다
