@@ -106,6 +106,21 @@ def test_nothing_changed_makes_nothing(done, to):
     assert out["undo"] is None and not out["old_video"]
 
 
+@pytest.mark.parametrize("to", ["voice", "script"])
+def test_a_look_chosen_before_approving_again_is_kept(done, to):
+    """영상 확인에서 돌아가 그림 느낌만 바꾸고 승인하면 고른 느낌이 예전 것으로 되돌아갔다(#191). 그림은 저절로 다시 그리지 않는다."""
+    client, _, sf_id, calls = done
+    before = snap(sf_id)
+    post(client, sf_id, "back", to=to)
+    chosen = "render3d" if view(client, sf_id)["picture_look"]["look"] != "render3d" else "photo"
+    out = post(client, sf_id, "picture-look", look=chosen)
+    assert out["picture_look"]["look"] == chosen and out["undo"]["unchanged"]
+    forward(client, sf_id)
+    out = view(client, sf_id)
+    assert out["status"] == FINAL and out["picture_look"]["look"] == chosen and out["picture_look"]["stale"]
+    assert snap(sf_id)["video"] == before["video"] and spent(calls) == (0, 0, 0, 0)
+
+
 def test_topic_and_back_makes_nothing(done):
     """주제까지 갔다가 그대로 다시 시작해도 조사·대본을 다시 하지 않는다."""
     client, _, sf_id, calls = done
