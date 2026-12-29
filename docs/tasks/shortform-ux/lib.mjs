@@ -50,7 +50,7 @@ const measure = () => {
     overflow: document.documentElement.scrollWidth - innerWidth, notices: [...main.querySelectorAll(".notice")].filter(shown).map((n) => n.innerText.replace(/\s+/g, " ")) };
 };
 
-export async function open(tag = path.basename(process.argv[1], ".mjs")) {
+export async function open(tag = path.basename(process.argv[1], ".mjs"), { scale = 1 } = {}) {
   const { password } = JSON.parse(fs.readFileSync(path.join(DIR, "login.json"), "utf8"));
   const browser = await chromium.launch();
   const make = async (width, height, more = {}) => {
@@ -60,7 +60,7 @@ export async function open(tag = path.basename(process.argv[1], ".mjs")) {
     if (!res.ok()) throw new Error(`login ${res.status()} ${await res.text()}`);
     return context;
   };
-  const phoneContext = await make(390, 844, { deviceScaleFactor: 1, isMobile: true, hasTouch: true });
+  const phoneContext = await make(390, 844, { deviceScaleFactor: scale, isMobile: true, hasTouch: true });
   const pcContext = await make(1280, 900);
   const phone = await phoneContext.newPage();
   const pc = await pcContext.newPage();
