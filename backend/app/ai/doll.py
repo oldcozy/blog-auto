@@ -7,6 +7,7 @@
 거절(검사기 clips/block_scene.py, 노트북의 자리 풀기)은 한국어 이유를 그대로 돌려주고 다시 쓰게 한다. 몇 번까지인지는 app/shortform/doll.py가 센다."""
 
 import json
+import re
 from dataclasses import dataclass, field
 
 from app.ai import shortform as writer
@@ -18,6 +19,7 @@ SCENE_CHARS_MAX = 20000  # 장면 설명 하나의 글자 상한(엉뚱하게 �
 PLACES_MAX, CAST_MAX, THINGS_MAX = 4, 8, 16
 PLACE_KEYS = ("kind", "tone", "wall", "floor")  # 같은 곳이면 장면마다 같아야 하는 것(때·물에 잠김·장식은 장면이 정한다)
 THING_KEYS = ("kind", "color", "accent", "size", "parts")
+TALKS = ("talk", *(name for name, do in blocks.ACT_ALIASES.items() if do == "talk"))
 PART_MOVES = ("moves", "sway", "show")  # 조각에서 장면마다 다른 것
 
 SYSTEM_PROMPT = (
@@ -34,18 +36,19 @@ RULES = """[지킬 것]
 - 등장인물표의 인물과 물건은 표의 id를 그대로 씁니다. 생김새와 방의 빛깔은 표에서 저절로 채워지므로 장면에는 적지 않아도 됩니다. 새 인물은 만들지 않습니다.
   표에 있는 build의 조각을 움직이려면 parts에 같은 차례·같은 수로 {"moves": ...}만 적습니다(움직이지 않는 조각은 {}).
 - 첫 1초 안에 눈에 띄는 움직임이 있습니다. 가만히 서서 말만 하는 장면은 만들지 않습니다. 큰 행동은 장면 길이에 맞게 2~4개.
-- **세로 화면입니다.** 인물은 대개 무릎 위로 크게(camera의 size는 knee나 face) 잡고, 온몸이나 여럿이 다 보여야 뜻이 통하는 장면에서만 멀리(full·all) 잡습니다.
-  멀리서 시작했으면 곧 다가갑니다. 여럿이면 가까이 모아 세웁니다. 화면의 절반이 빈 바닥이나 빈 벽이 되지 않게 합니다. 장면마다 카메라의 크기·쪽을 바꿔 이웃한 장면이 똑같아 보이지 않게 하되, 자리(왼쪽·오른쪽)는 지킵니다.
+- **붓기·넣기·쌓기·문 두드리기는 pour·add·stack·knock 하나로 적습니다.** 물줄기(stream)·show·moves·reach로 흉내 내지 않습니다. 받는 그릇은 붓거나 넣기 **전**의 모습으로 적습니다(미리 채우지 않습니다).
+- **세로 화면입니다.** camera에는 누구를 볼지(look)와 컷이 바뀌는 때(start)만 적고, size·from·height는 비워 둡니다: 엔진이 인물이 크게 차고 얼굴이 보이는 쪽을 고릅니다.
+  표정만 크게(face)·물건만 크게(detail)처럼 꼭 정할 까닭이 있을 때만 적습니다. 다 나올 까닭이 없으면 한 장면의 인물을 줄입니다. 이웃한 장면에서 인물의 자리(왼쪽·오른쪽)는 지킵니다.
 - **곳은 이야기에 맞는 것을 고릅니다**(set의 kind). 옥상·복도·욕실·부엌·사무실·회의실·엘리베이터·골목이 따로 있으니 room이나 studio로 때우지 않습니다. studio는 물건이나 원리만 보일 때 씁니다.
 - **표정은 feel로 정합니다.** 나오는 인물마다 그 장면의 분위기에 맞는 mood를 하나 주고(심각하면 serious, 곤란하면 worry), 마음이 바뀌는 때에 새 feel을 적습니다. 안 적으면 담담한 얼굴입니다.
-- 음식은 fill(ramen·noodles·broth·kimchi)과 topping으로 담습니다. 늘어나거나 차오르는 것은 **처음에는 적게** 시작해야 달라진 것이 보입니다.
+- 음식은 fill(ramen·noodles·broth·kimchi)과 topping으로 담고, 수북한 면은 noodle_pile을 씁니다(면을 build로 짓지 않습니다). 늘어나거나 차오르는 것은 **처음에는 적게** 시작해야 달라진 것이 보입니다.
 - 물건 목록에 없는 것은 비슷한 것으로 때우지 말고 build로 짓습니다(알아볼 수 있게 조각 5~20개). 커지고 옮겨지고 차오르는 것은 moves·sway·show·flood로 적습니다.
 - 글자·숫자·간판·로고는 그릴 수 없습니다. 숫자는 자막이 말하고, 화면은 개수·크기·길이의 차이로 보여 줍니다."""
 
 # 지어낸 이야기(병맛, 이슈 #180)의 대본에만 붙인다: 대사마다 말한 이, 글로 말하지 않는 화면 속 장난
 STORY_RULES = """[이야기의 대사와 장난]
 - 지어낸 이야기입니다. 말도 안 되는 일도 인물들은 진지하게 합니다. 웃거나 놀라는 몸짓으로 웃기려 하지 않습니다.
-- [말한 이]가 있는 장면에서는 **그 인물이 화면에 있고, 대사가 나오는 동안 그 인물만 말합니다**(do: talk). 듣는 인물은 말하는 쪽을 봅니다.
+- [말한 이]가 있는 장면에서는 **그 인물이 화면에 있어야 합니다.** 대사 동안의 입(talk)은 코드가 넣으니 적지 않아도 되고, 다른 인물에게 talk를 주지 않습니다. 듣는 인물은 말하는 쪽을 봅니다.
   등장인물표에 없는 말한 이(방송·전화 너머의 목소리)면 그 소리가 나오는 물건이나 듣는 인물을 보여 줍니다.
 - [화면 속 장난]이 있으면 **화면에 실제로 보이게** 그립니다: 카메라에 들어오고 자막(가운데 조금 아래)에 가리지 않는 곳에, 물건(없으면 build)과 행동으로 넣습니다.
   그래도 작은 장난이라 그 문장의 일보다 눈에 띄면 안 됩니다."""
@@ -136,16 +139,16 @@ def clean_sheet(raw: dict, numbers: list[int]) -> tuple[dict | None, list[str]]:
              if (name := writer._text(row.get("name"), 40))}
     for row in _rows(raw.get("places"), PLACES_MAX):
         place = {key: row[key] for key in PLACE_KEYS if row.get(key)}
-        _, bad, _ = blocks.check({"version": 1, "set": place, "cast": [{"id": "x", "kind": "dog"}]})
+        _, bad, _ = blocks.check({"version": blocks.VERSION, "set": place, "cast": [{"id": "x", "kind": "dog"}]})
         problems += [f"places {row.get('id')}: {text}" for text in bad]
         places[str(row.get("id") or "")] = place
     for row in _rows(raw.get("cast"), CAST_MAX):
-        _, bad, _ = blocks.check({"version": 1, "cast": [{**_looks(row), "id": row.get("id")}]})
+        _, bad, _ = blocks.check({"version": blocks.VERSION, "cast": [{**_looks(row), "id": row.get("id")}]})
         problems += [f"cast {row.get('id')}: {text}" for text in bad]
         cast[str(row.get("id") or "")] = _looks(row)
     for row in _rows(raw.get("things"), THINGS_MAX):
         thing = {key: row[key] for key in THING_KEYS if row.get(key) is not None}
-        _, bad, _ = blocks.check({"version": 1, "things": [{**thing, "id": row.get("id")}]})
+        _, bad, _ = blocks.check({"version": blocks.VERSION, "things": [{**thing, "id": row.get("id")}]})
         problems += [f"things {row.get('id')}: {text}" for text in bad]
         things[str(row.get("id") or "")] = thing
     for group in ("places", "cast", "things"):  # 이름이 없거나 겹치면 장면에서 부를 수 없다
@@ -205,9 +208,10 @@ class Written:
     new_parts: dict = field(default_factory=dict)  # 새로 지은 물건(rebuild일 때만): id → 조각들. 이 설명을 쓰기로 하면 다음 장면부터 같게
 
 
-def dress(scene, sheet: dict, n: int, is_open: bool = False, rebuild: dict | None = None) -> Written:
+def dress(scene, sheet: dict, n: int, is_open: bool = False, rebuild: dict | None = None, said: tuple[str, str] | None = None) -> Written:
     """장면 설명에 등장인물표의 생김새·곳을 입히고 검사한다. is_open(대본을 고쳤거나 사용자가 바람을 적었다)이면 표에 없는 인물을 받아 표에 더한다.
-    rebuild(Item.rebuild)가 있으면 지은 물건의 조각은 장면에 새로 적은 것 → 앞서 새로 지은 것 → 표의 것 차례로 쓴다."""
+    rebuild(Item.rebuild)가 있으면 지은 물건의 조각은 장면에 새로 적은 것 → 앞서 새로 지은 것 → 표의 것 차례로 쓴다.
+    said는 (말한 이의 id, 대사): 그 인물의 입이 대사 동안 움직이게 한다."""
     if not isinstance(scene, dict):
         return Written(None, None, ["장면 설명이 JSON 객체가 아니에요"])
     if len(_json(scene)) > SCENE_CHARS_MAX:
@@ -216,7 +220,7 @@ def dress(scene, sheet: dict, n: int, is_open: bool = False, rebuild: dict | Non
     place = sheet["places"].get((sheet["scenes"].get(str(n)) or {}).get("place")) or next(iter(sheet["places"].values()))
     setting = scene.get("set") if isinstance(scene.get("set"), dict) else {}
     scene = {**scene, **{key: [scene[key]] for key in ("cast", "things") if isinstance(scene.get(key), dict)}}  # 하나뿐이면 목록 없이 적기도 한다
-    out = {**scene, "version": scene.get("version", 1), "set": {**{k: v for k, v in setting.items() if k not in PLACE_KEYS}, **place}}
+    out = {**scene, "version": blocks.VERSION, "set": {**{k: v for k, v in setting.items() if k not in PLACE_KEYS}, **place}}
     if isinstance(scene.get("cast"), list):
         cast = []
         for row in scene["cast"]:
@@ -234,9 +238,46 @@ def dress(scene, sheet: dict, n: int, is_open: bool = False, rebuild: dict | Non
         built = {name: {**thing, "parts": (rebuild or {}).get(name) or thing.get("parts")} if thing.get("parts") else thing for name, thing in sheet["things"].items()}
         out["things"] = [_same_thing(row, built[str(row.get("id"))], rebuild is not None) if isinstance(row, dict) and str(row.get("id")) in sheet["things"] else row
                          for row in scene["things"]]
+    spoken = _speak(out, said) if said else []
     clean, bad, notes = blocks.check(out)
+    notes = notes + spoken
     ok = not problems and not bad
     return Written(clean if ok else None, scene, problems + bad, notes, new if ok else {}, _rebuilt(clean, sheet) if ok and rebuild is not None else {})
+
+
+QUOTED = re.compile(r'"[^"]+"|“[^”]+”|「[^」]+」')
+
+
+def speech(text: str) -> tuple[float, float]:
+    """장면의 말 가운데 대사가 나오는 동안(0~1). 따옴표가 있으면 그 글자들의 자리로, 없으면 전부가 대사다."""
+    text = " ".join(str(text or "").replace("==", "").split())
+    found = list(QUOTED.finditer(text))
+    if not found or not text:
+        return 0.0, 1.0
+    return round(found[0].start() / len(text), 3), round(found[-1].end() / len(text), 3)
+
+
+UNSEEN = "장면에 없어 누가 말하는지 알 수 없어요"  # 이 알림은 고칠 까닭이다(shortform/doll._alarms)
+
+
+def _speak(scene: dict, said: tuple[str, str]) -> list[str]:
+    """말한 이가 대사 동안 말하게(talk) 고치고, 같은 때에 다른 인물이 말하던 것은 뺀다. 돌려주는 값은 알림: 말한 이가 화면에 없으면 고치게 한다."""
+    who, text = said
+    cast = scene.get("cast") if isinstance(scene.get("cast"), list) else []
+    if who not in {str(row.get("id")) for row in cast if isinstance(row, dict)}:
+        return [f"말한 이 '{who}'이(가) {UNSEEN}. cast에 넣고 얼굴이 보이게 해 주세요"]
+    start, end = speech(text)
+    acts = [scene["acts"]] if isinstance(scene.get("acts"), dict) else scene.get("acts") if isinstance(scene.get("acts"), list) else []
+
+    def during(act):
+        a, b = ((value if isinstance(value, (int, float)) else usual) for value, usual in ((act.get("start"), 0), (act.get("end"), 1)))
+        return a < end and b > start
+
+    def talks(act):
+        return isinstance(act, dict) and str(act.get("do") or "").strip().lower() in TALKS
+    kept = [act for act in acts if not (talks(act) and (act.get("who") == who or during(act)))]
+    scene["acts"] = [*kept, {"who": who, "do": "talk", "start": start, "end": end}]
+    return []
 
 
 def _rebuilt(clean: dict, sheet: dict) -> dict:
@@ -245,7 +286,7 @@ def _rebuilt(clean: dict, sheet: dict) -> dict:
     for row in clean["things"]:
         fixed = sheet["things"].get(row["id"]) or {}
         if row.get("parts") and fixed.get("parts"):
-            before, _, _ = blocks.check({"version": 1, "things": [{**fixed, "id": row["id"]}]})
+            before, _, _ = blocks.check({"version": blocks.VERSION, "things": [{**fixed, "id": row["id"]}]})
             parts, old = ([{k: v for k, v in part.items() if k not in PART_MOVES} for part in one] for one in (row["parts"], before["things"][0]["parts"]))
             if parts != old:
                 out[row["id"]] = parts
@@ -270,6 +311,11 @@ def _shown(scene: dict | None) -> str:
     return _json({k: v for k, v in scene.items() if k != "version"}) if scene else ""
 
 
+def speaker_id(sheet: dict, item: Item) -> str:
+    """대사를 말한 이의 id(등장인물표에 없으면 빈 글자)."""
+    return next((key for key, name in (sheet.get("names") or {}).items() if item.speaker and name == item.speaker), "")
+
+
 def scenes_prompt(sheet: dict, script: list[Item], items: list[Item], before: tuple[int, dict] | None, after: tuple[int, dict] | None) -> str:
     asked = []
     for item in items:
@@ -277,7 +323,7 @@ def scenes_prompt(sheet: dict, script: list[Item], items: list[Item], before: tu
         lines = [f"[장면 {item.n}] {item.seconds:.1f}초", f"말: {writer._data(item.text.replace('==', ''), 300)}",
                  f"곳: {plan.get('place') or ''} · 벌어지는 일: {plan.get('beat') or ''} · 끝난 뒤: {plan.get('after') or ''}"]
         if item.speaker:
-            who = next((key for key, name in (sheet.get("names") or {}).items() if name == item.speaker), "")
+            who = speaker_id(sheet, item)
             lines.append(f"말한 이: {writer._data(item.speaker, 40)}{f' (id: {who})' if who else ''}")
         if item.gag:
             lines.append(f"화면 속 장난(화면에 꼭 보이게): {writer._data(item.gag, 160)}")
@@ -310,7 +356,7 @@ def scenes_prompt(sheet: dict, script: list[Item], items: list[Item], before: tu
 {chr(10).join(asked)}
 
 [답 형식] JSON 하나만. 쓸 장면을 모두, 차례대로:
-{{"scenes": [{{"n": {items[0].n}, "scene": {{"version": 1, "set": {{"time": "day"}}, "things": [...], "cast": [...], "acts": [...], "camera": [...], "note": "..."}}}}]}}"""
+{{"scenes": [{{"n": {items[0].n}, "scene": {{"version": {blocks.VERSION}, "set": {{"time": "day"}}, "things": [...], "cast": [...], "acts": [...], "camera": [...], "note": "..."}}}}]}}"""
 
 
 def write_scenes(sheet: dict, script: list[Item], items: list[Item], before: tuple[int, dict] | None = None,
@@ -325,7 +371,7 @@ def write_scenes(sheet: dict, script: list[Item], items: list[Item], before: tup
         return {item.n: Written(None, None, [f"답을 읽지 못했어요({exc})"]) for item in items}
     out: dict[int, Written] = {}
     for item in items:
-        made = dress(answers[item.n], sheet, item.n, is_open, item.rebuild) if item.n in answers else Written(None, None, ["답에 이 장면이 없어요"])
+        made = dress(answers[item.n], sheet, item.n, is_open, item.rebuild, (speaker_id(sheet, item), item.text) if speaker_id(sheet, item) in sheet["cast"] else None) if item.n in answers else Written(None, None, ["답에 이 장면이 없어요"])
         if made.new_cast:  # 같은 답 안의 다음 장면도 같은 생김새로
             sheet = {**sheet, "cast": {**sheet["cast"], **made.new_cast}}
         out[item.n] = made

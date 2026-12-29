@@ -109,7 +109,7 @@ def _recipe(sf: models.Shortform, scene: dict) -> dict:
 
 
 def _hash(recipe: dict) -> str:
-    return hashlib.sha256(json.dumps([blocks.BLOCKS, recipe], sort_keys=True, ensure_ascii=True).encode()).hexdigest()[:16]
+    return hashlib.sha256(json.dumps([blocks.engine(recipe), recipe], sort_keys=True, ensure_ascii=True).encode()).hexdigest()[:16]
 
 
 def _texts(sf: models.Shortform) -> list[str]:
@@ -715,8 +715,9 @@ def _version(row: models.ShortformMotion, why: list = (), fix: str = "") -> dict
 
 
 def _alarms(row: models.ShortformMotion) -> list[str]:
-    """프로그램이 시험 그림을 그리며 알린 것 가운데 고칠 까닭(화면에 안 나온다, 시간이 모자라 덜 간다, 주인공이 작다…)."""
-    notes = ((row.best or {}).get("preview") or {}).get("notes") or []
+    """프로그램이 시험 그림을 그리며 알린 것 가운데 고칠 까닭(화면에 안 나온다, 시간이 모자라 덜 간다, 주인공이 작다…)과, 말한 이가 장면에 없다는 것(#191)."""
+    best = row.best or {}
+    notes = [*(note for note in best.get("notes") or [] if writer.UNSEEN in str(note)), *((best.get("preview") or {}).get("notes") or [])]
     return [str(note) for note in notes if not any(quiet in str(note) for quiet in QUIET)]
 
 

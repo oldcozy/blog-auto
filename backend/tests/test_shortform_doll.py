@@ -1243,4 +1243,47 @@ def test_an_answer_that_cannot_be_used_leaves_the_scene_as_it_is():
 
 
 def test_the_writer_is_told_to_fill_the_tall_screen():
-    assert "세로 화면입니다" in writer.RULES and "knee" in writer.RULES
+    """크기와 쪽은 엔진이 고른다(#191). 적으면 그대로 따르므로 비워 두라고 한다."""
+    assert "세로 화면입니다" in writer.RULES and "size·from·height는 비워 둡니다" in writer.RULES
+    assert all(word in writer.RULES for word in ("pour", "add", "stack", "knock", "noodle_pile"))
+    assert "pour·add·stack·knock" in doll_look.RULES
+
+
+# ---------- 말하는 입(#191) ----------
+
+STORY_SHEET = {"places": {"home": {"kind": "room"}}, "cast": {"dog": {"kind": "dog"}, "mom": {"kind": "adult"}}, "things": {}, "scenes": {}, "names": {"mom": "7층 할머니", "radio": "방송"}}
+
+
+def _said(text="할머니가 말했습니다. \"제 개입니다\"", speaker="7층 할머니", cast=("dog", "mom"), acts=()):
+    scene = _scene(1, cast=[{"id": c, "at": at} for c, at in zip(cast, ("left", "right"))], acts=list(acts), things=[])
+    item = writer.Item(1, text, 4.0, speaker=speaker)
+    return writer.write_scenes(STORY_SHEET, [item], [item], ask=lambda _: json.dumps({"scenes": [{"n": 1, "scene": scene}]}))[1]
+
+
+def test_the_one_who_speaks_moves_the_mouth_while_the_line_is_said():
+    made = _said(acts=[{"who": "dog", "do": "bark", "start": 0, "end": 1}, {"who": "dog", "do": "sit", "start": 0}])
+    talks = [a for a in made.scene["acts"] if a["do"] == "talk"]
+    assert [a["who"] for a in talks] == ["mom"] and talks[0]["start"] == pytest.approx(12 / 21, abs=.03) and talks[0]["end"] == 1
+    assert any(a["do"] == "sit" for a in made.scene["acts"]) and not made.problems and not made.notes
+    assert [(a["start"], a["end"]) for a in _said("제 개입니다").scene["acts"]] == [(0, 1)]  # 따옴표가 없으면 전부가 대사
+
+
+def test_talk_that_was_written_before_the_line_is_kept():
+    acts = [{"who": "dog", "do": "talk", "start": 0, "end": .3}, {"who": "mom", "do": "talk", "start": 0, "end": 1}]
+    assert [(a["who"], a["end"]) for a in _said(acts=acts).scene["acts"]] == [("dog", .3), ("mom", 1)]
+
+
+def test_a_speaker_who_is_not_in_the_scene_is_told():
+    assert any("말한 이 'mom'" in note for note in _said(cast=("dog",)).notes)
+    assert not _said(speaker="방송").notes and not _said(speaker="").scene["acts"]  # 인물이 아니거나(방송) 말한 이가 없으면 그대로
+
+
+def test_a_missing_speaker_is_a_reason_to_fix():
+    row = SimpleNamespace(best={"notes": [*_said(cast=("dog",)).notes, "그 밖의 알림"], "preview": {"notes": []}})
+    assert len(doll._alarms(row)) == 1 and doll._short_alarm(doll._alarms(row)[0]) == "말한 이 'mom'이(가) 장면에 없어 누가 말하는지 알 수 없어요"
+
+
+def test_new_scenes_are_written_in_the_new_version_and_old_ones_keep_their_hash():
+    assert _said().scene["version"] == blocks.VERSION == 2  # Claude가 1이라고 적어도 새 판으로
+    old = blocks.normalize(_scene(1))
+    assert doll._hash(old) == hashlib.sha256(json.dumps(["3", old], sort_keys=True, ensure_ascii=True).encode()).hexdigest()[:16]  # 그려 둔 장면을 다시 그리지 않는다
