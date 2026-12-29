@@ -35,6 +35,7 @@ import re
 import time
 
 from app import turns
+from app.ai import claude_code
 from app.ai import examples
 from app.ai import plain_words
 from app.ai import shortform_picture as picture
@@ -177,8 +178,6 @@ def _fake() -> bool:
 
 
 def _claude(prompt: str) -> str:
-    from app.ai import claude_code
-
     return claude_code.run_text(prompt, system_prompt=SYSTEM_PROMPT)
 
 
@@ -1597,6 +1596,7 @@ def _claude_with_image(prompt: str, image: bytes, timeout: float | None = None) 
     return claude_parts([image, prompt], ANNOTATION_SYSTEM_PROMPT, min(ANNOTATION_TIMEOUT, timeout or ANNOTATION_TIMEOUT))
 
 
+@claude_code.telling
 def claude_parts(parts: list, system_prompt: str, timeout: float) -> str:
     """글(str)과 그림(JPEG·WebP bytes)을 적힌 차례대로 한 메시지에 담아 Claude Code CLI로 보낸다. 도구는 그대로 끈 채(파일을 읽게 하지
     않고) 그림을 base64로 넣는다(--input-format stream-json). 답 글자만 돌려준다. 실패는 claude_code.ClaudeError 계열."""
@@ -1604,8 +1604,6 @@ def claude_parts(parts: list, system_prompt: str, timeout: float) -> str:
     import shutil
     import subprocess
     import tempfile
-
-    from app.ai import claude_code
 
     settings = get_settings()
     token = settings.claude_code_oauth_token.strip()
@@ -1625,7 +1623,7 @@ def claude_parts(parts: list, system_prompt: str, timeout: float) -> str:
     ]
     message = json.dumps({"type": "user", "message": {"role": "user", "content": content}}, ensure_ascii=False) + "\n"
     timeout = max(1, round(min(settings.clip_claude_timeout_seconds, timeout)))
-    with turns.HEAVY.let_go(), tempfile.TemporaryDirectory(prefix="claude-") as tmp:
+    with turns.claude(), tempfile.TemporaryDirectory(prefix="claude-") as tmp:
         turns.send(len(message))  # 기다린 시간은 시간 제한에 넣지 않는다
         try:
             proc = subprocess.run(cmd, input=message, capture_output=True,

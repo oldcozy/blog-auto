@@ -571,11 +571,12 @@ def todo_beside(sf: models.Shortform, rows: list[models.ShortformMotion], busy) 
     """겹쳐 물을 때(이슈 #193) 지금 더 물을 수 있는 것 하나(_todo와 같은 이름). busy는 답을 기다리는 줄이다. 장면 사이의 이어짐을 지키려고:
     - 등장인물표는 혼자 먼저. 새 인물을 받는 동안(open)에는 설명 쓰기도 하나씩(두 답이 같은 인물을 다르게 지어내지 않게).
     - 설명은 이어진 장면끼리 앞에서부터 쓴다. 바로 앞 장면이 아직 안 써졌거나, 바로 앞뒤 장면의 답을 기다리는 중이면 그 답을 보고 쓴다.
-      떨어진 장면을 고쳐 쓰는 것과 시험 그림을 보는 것은 겹친다. 처음 쓰는 장면은 곳(place)이 바뀌는 데서만 앞을 기다리지 않고 시작한다(_strand)."""
+    - 시험 그림은 앞 장면이 끝난 모습과 나란히 본다. 앞 장면이 아직 안 그려졌으면(곳이 바뀌는 데서 뒤쪽이 먼저 온 것) 그려진 뒤에 본다.
+    - 떨어진 장면을 고쳐 쓰는 것과 시험 그림을 보는 것은 겹친다. 처음 쓰는 장면은 곳(place)이 바뀌는 데서만 앞을 기다리지 않고 시작한다(_strand)."""
     if resting():
         what, stuck = _todo([row for row in rows if row.id not in busy])
         return what, stuck
-    reviews = [row for row in rows if row.status == M.MOTION_REVIEW and row.id not in busy]
+    reviews = [row for row in rows if row.status == M.MOTION_REVIEW and row.id not in busy and not _ending_comes(rows, row.scene_no - 1)]
     plans = [row for row in rows if row.status == M.MOTION_PLAN]
     coming = any(row.status in (M.MOTION_PREVIEW_QUEUED, M.MOTION_PREVIEW_RUNNING) and not _look(row).get("passed", True) for row in rows)
     if reviews and (len(reviews) >= writer.BATCH or not (coming or plans)
@@ -663,9 +664,10 @@ def write_next(session: Session, run_id: int, beat=None, ask=None, chosen: tuple
         if _fixing(row):  # 고치기는 덤이라 기다리거나 다시 묻지 않는다
             _give_up(row, f"{type(failure).__name__}")
     batch = [row for row in batch if row.status == M.MOTION_PLAN]
-    if batch and isinstance(failure, (claude_code.ClaudeLoginError, claude_code.ClaudeLimitError)):  # 이 편 탓이 아니다: 쉬었다가 처음부터
+    if isinstance(failure, (claude_code.ClaudeLoginError, claude_code.ClaudeLimitError)):  # 이 편 탓이 아니다: 쉬었다가 처음부터
         rest()
-        sf.error = f"{failure} 잠시 뒤 저절로 다시 해 봐요."
+        if batch:  # 고치던 장면뿐이면 예전 것으로 갔으니 기다릴 것이 없다
+            sf.error = f"{failure} 잠시 뒤 저절로 다시 해 봐요."
         for row in batch:
             row.asks = 0
     elif failure is None:
@@ -881,6 +883,11 @@ def _look_next(session: Session, sf: models.Shortform, run: models.ShortformMoti
     session.commit()
     logger.info(f"doll scenes {[i.n for i, *_ in asked]} looked at in {time.monotonic() - started:.0f}s", extra=_log(shortform_id))
     return True
+
+
+def _ending_comes(rows: list[models.ShortformMotion], n: int) -> bool:
+    """그 장면이 끝난 모습이 아직 없지만 곧 그려지는가."""
+    return any(row.scene_no == n and row.status in (M.MOTION_PLAN, M.MOTION_PREVIEW_QUEUED, M.MOTION_PREVIEW_RUNNING) for row in rows) and not _ending(rows, n)
 
 
 def _ending(rows: list[models.ShortformMotion], n: int) -> str:

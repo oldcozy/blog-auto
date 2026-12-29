@@ -8,6 +8,7 @@ import re
 import threading
 import time
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from types import SimpleNamespace
 
@@ -20,6 +21,8 @@ from app import models, ops, turns, worker, worker_state
 from app.ai import claude_code, doll_look, pictures
 from app.ai import doll as writer
 from app.ai import motion as motion_writer
+from app.ai import shortform as ai_shortform
+from app.ai.base import AIQuotaError
 from app.config import Settings, get_settings
 from app.db import SessionLocal
 from app.shortform import doll, final_review, jobs, motion, picture_review, providers
@@ -269,6 +272,23 @@ def test_things_built_meanwhile_are_worn_when_saving(client, gate, program, monk
     assert colors == {4: "blue", 5: "blue", 6: "blue"}
 
 
+def test_picture_after_a_place_change_waits_for_the_ending_before_it(client, gate, program):  # noqa: F811
+    """곳이 바뀌는 데서 뒤 묶음(4~6)이 먼저 와도, 4의 그림은 3이 끝난 모습이 그려진 뒤에 나란히 본다."""
+    _doll(client, 6)
+    gate.places = {4: "yard", 5: "yard", 6: "yard"}
+    line = Line(gate)
+    line.step(), line.let(), line.step()
+    line.let("write", [4, 5, 6])
+    program.draw()
+    assert line.step() == []
+    line.let("write", [1, 2, 3])
+    assert line.step() == []  # 써졌지만 아직 안 그려졌다
+    program.draw()
+    assert line.step() == [("look", [1, 2, 3]), ("look", [4, 5, 6])]
+    line.let("look", [4, 5, 6])
+    assert len(gate.eyes.pictures[-1]) == 6  # 장면마다 제 그림과 앞 장면이 끝난 모습
+
+
 def test_photo_scenes_next_to_an_open_question_wait(client, gate, program):  # noqa: F811
     """사진 편: 이웃 장면의 카메라를 보고 정하므로 묻는 중인 장면의 바로 옆(5)은 나중에, 떨어진 것(6)은 함께."""
     _photo(client, 6)
@@ -430,6 +450,102 @@ def test_photo_refusal_rests_too(client, gate, program):  # noqa: F811
     assert doll.resting() and line.step() == [] and len(gate.calls) == 2
 
 
+def test_refusal_while_only_fixing_rests_too(client, gate, program):  # noqa: F811
+    """고쳐 쓰던 장면뿐이라 모두 예전 것으로 가더라도, 한도에 걸렸으면 다른 편까지 쉰다."""
+    doll_id = _doll(client, 3)
+    line = Line(gate)
+    line.step(), line.let(), line.step(), line.let()
+    gate.eyes.verdicts = {2: [{"ok": False, "problems": ["작아요"], "fix": "크게", "better": 2}]}
+    program.draw()
+    line.step(), line.let()
+    assert line.step() == [("write", [2])]
+    _photo(client, 4)
+    line.let(error=LIMIT)
+    assert doll.resting() and line.step() == [] and photos._rows(doll_id)[2].recipe
+
+
+@pytest.mark.parametrize("ask", [lambda: ai_shortform.claude_parts(["글"], "지시", 5), lambda: claude_code.run_text("글")])
+def test_swallowed_refusal_is_still_heard(gate, monkeypatch, tmp_path, ask):
+    """완성본 검수·주석·소리처럼 오류를 삼키고 가는 곳에서 난 한도도 옆 줄이 듣는다: 부르는 자리에서 알린다."""
+    fake = tmp_path / "claude"
+    fake.write_text("#!/bin/sh\ncat >/dev/null\necho 'usage limit reached' >&2\nexit 1\n")
+    fake.chmod(0o755)
+    monkeypatch.setattr(get_settings(), "claude_bin", str(fake))
+    monkeypatch.setattr(get_settings(), "claude_code_oauth_token", "test-token")
+    side = worker.new_side(2, gap=0.0, free=lambda: None).start()
+    try:
+        with pytest.raises(claude_code.ClaudeLimitError):
+            ask()
+        assert doll.resting()
+    finally:
+        side.stop()
+    monkeypatch.setattr(doll, "_rest_until", 0.0)
+    with pytest.raises(claude_code.ClaudeLimitError):
+        ask()
+    assert not doll.resting()  # 옆 줄이 없으면(값 1) 예전 그대로
+
+
+def test_final_check_refusal_rests(client, gate, program, renders, monkeypatch, tmp_path):  # noqa: F811
+    """완성본 검수가 한도에 걸리면 검수는 '못 봄'으로 넘기고 모두 쉰다."""
+    sf_id = photos._make(client, 1)
+    photos._act(client, sf_id, "render", voice_mode="none", again=True, motion=False)
+    assert worker.process_shortform() and worker.process_shortform()
+    fake = tmp_path / "claude"
+    fake.write_text("#!/bin/sh\ncat >/dev/null\necho 'usage limit reached' >&2\nexit 1\n")
+    fake.chmod(0o755)
+    monkeypatch.setattr(get_settings(), "claude_bin", str(fake))
+    monkeypatch.setattr(get_settings(), "claude_code_oauth_token", "test-token")
+    monkeypatch.setattr(final_review.opening, "change", lambda video: 99.0)
+    monkeypatch.setattr(final_review.opening, "sheet", lambda video: b"x")
+    line = Line(gate)
+    monkeypatch.setattr(claude_code, "on_refused", line.side._refused)
+    monkeypatch.setattr(final_review, "anything", lambda: True)
+    line.side.step()
+    _until(lambda: not line.side.asking)
+    assert doll.resting()
+
+
+def test_main_line_rests_without_holding_the_heavy_lock(client, gate, program, monkeypatch):  # noqa: F811
+    """블로그 글이 한도에 걸려 워커가 쉬는 동안에도 영상 묶기는 turns.HEAVY를 다시 잡아 끝난다(배포가 기다리지 않게)."""
+    line, free = Line(gate), []
+
+    def pause(seconds, message):
+        with ThreadPoolExecutor(1) as pool:  # 다른 스레드(묶기)가 잡을 수 있는가
+            free.append((seconds, message, pool.submit(turns.HEAVY._lock.acquire, timeout=0.5).result()))
+        turns.HEAVY._lock.release()
+        assert line.step() == []  # 쉬는 동안 새로 묻지 않는다
+        monkeypatch.setattr(worker, "_rested", time.monotonic())
+
+    class Job(worker._AIJob):
+        name, stage = "글", "draft"
+        started_message, heartbeat = "", (None, "글 쓰는 중")
+
+        def prepare(self, session):
+            return True
+
+        def call(self):
+            raise AIQuotaError("한도")
+
+        def locked(self, session, log):
+            return object()
+
+        def is_stale(self, session, row):
+            return False
+
+        def requeue(self, row, failure):
+            pass
+
+    _photo(client, 4)
+    jobs_left = [Job(1, "post-1")]
+    monkeypatch.setattr(worker, "_pause", pause)
+    monkeypatch.setattr(worker, "process_post", lambda: bool(jobs_left) and worker._run_guarded(jobs_left.pop()))
+    assert worker.process_beside(line.side) is True and line.step() == []
+    assert worker.process_beside(line.side) is True
+    assert free == [(worker.QUOTA_PAUSE_SECONDS, "한도", True)]
+    worker.process_beside(line.side)
+    assert len(free) == 1 and len(line.step()) == 1
+
+
 def test_codex_refusal_rests_the_worker_once(client, gate, program, monkeypatch):  # noqa: F811
     """옆 줄의 Codex 한도·로그인은 본 줄이 한 번만 쉰다. 같은 까닭으로 늦게 온 부탁은 지운다."""
     rested = []
@@ -483,7 +599,60 @@ def test_time_limit_still_ends_an_episode_while_asking(client, gate, program, mo
     assert photos._states(sf_id) == ended
 
 
+def test_clock_reading_failure_does_not_stop_the_line(client, gate, program, monkeypatch):  # noqa: F811
+    """시계를 읽다 DB가 끊겨도 다음 차례에 이어 간다."""
+    _photo(client, 4), _photo(client, 4)
+    line = Line(gate, limit=1)
+
+    def broken(session, run_id):
+        raise OSError("DB 끊김")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(motion, "elapsed", broken)
+        with pytest.raises(OSError):
+            line.side.step()
+    _until(lambda: gate.calls)
+    line.let()
+    assert len(line.step()) == 1
+
+
 # ---------- 메모리·보내기·자물쇠 ----------
+
+def test_asks_outside_the_line_take_a_seat(client, gate, program):  # noqa: F811
+    """묶기 안의 소리·주석과 클립 대본도 함께 세어 SHORTFORM_ASKS를 넘지 않는다. 기다리는 동안 옆 줄이 먼저 앉지 않는다."""
+    _photo(client, 6), _photo(client, 4)
+    line = Line(gate, limit=2)
+    line.step()
+    seated, leave = threading.Event(), threading.Event()
+
+    def outside():
+        with line.side.seat():
+            seated.set()
+            leave.wait(10)
+
+    thread = threading.Thread(target=outside)
+    thread.start()
+    assert not seated.wait(0.3) and line.step() == []
+    line.let()
+    assert seated.wait(5) and line.step() == [] and line.side.most == 2
+    leave.set()
+    thread.join()
+    assert len(line.step()) == 1
+
+
+def test_asking_thread_does_not_take_a_second_seat(client, gate, program, monkeypatch):  # noqa: F811
+    """옆 줄의 물음은 이미 제 자리가 있다: 하나뿐인 자리를 두 번 기다리다 멈추지 않는다."""
+    _photo(client, 1)
+    line, real = Line(gate, limit=1), gate.photo
+
+    def photo(parts):
+        with line.side.seat():
+            return real(parts)
+
+    monkeypatch.setattr(motion_writer, "_ask", photo)
+    assert line.step() == [("plan", [1])]
+    line.let()
+
 
 def test_low_memory_asks_one_at_a_time(client, gate, program):  # noqa: F811
     _photo(client, 6)

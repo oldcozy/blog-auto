@@ -11,6 +11,7 @@
 Codex의 AIAuthError·AIQuotaError와 달리 워커 대기열 전체를 쉬게 하지 않는다(블로그 초안은 Codex라 막을 이유가 없음).
 """
 
+import functools
 import json
 import logging
 import os
@@ -112,6 +113,23 @@ def _hide(text: str, token: str) -> str:
     return re.sub(r"sk-ant-[A-Za-z0-9_\-]{8,}", "[토큰]", text)
 
 
+on_refused = None  # 숏폼이 겹쳐 묻는 동안(app/shortform/side.py) 한도·로그인 거절을 들을 것
+
+
+def telling(call):
+    """한도·로그인 거절을 on_refused에도 알린다: 덤으로 묻는 곳(검수·주석·소리)은 오류를 삼키고 가므로 부른 자리에서 알린다."""
+    @functools.wraps(call)
+    def told(*args, **kwargs):
+        try:
+            return call(*args, **kwargs)
+        except (ClaudeLoginError, ClaudeLimitError):
+            if on_refused is not None:
+                on_refused()
+            raise
+    return told
+
+
+@telling
 def run_text(
     prompt: str, *, model: str | None = None, timeout: int | None = None, system_prompt: str | None = None,
 ) -> str:
@@ -129,7 +147,7 @@ def run_text(
     model = settings.clip_claude_model if model is None else model
     timeout = timeout or settings.clip_claude_timeout_seconds
 
-    with turns.HEAVY.let_go(), tempfile.TemporaryDirectory(prefix="claude-") as tmp:
+    with turns.claude(), tempfile.TemporaryDirectory(prefix="claude-") as tmp:
         try:
             proc = subprocess.run(
                 command(exe, model, system_prompt),

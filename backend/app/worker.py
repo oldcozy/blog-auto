@@ -259,6 +259,7 @@ def _send_due_reminders() -> None:
         logins.send_reminders(session)
 
 
+_on_pause = None  # 본 줄의 작업이 쉬어야 할 때 바로 쉬지 않고 부를 것(process_beside가 도는 동안)
 _rested = float("-inf")  # 마지막으로 쉬고 난 때(time.monotonic)
 
 
@@ -394,7 +395,7 @@ def _run_ai_job(job: _AIJob) -> bool:
         session.commit()
 
     if pause:
-        (job.on_pause or _pause)(*pause)
+        (job.on_pause or _on_pause or _pause)(*pause)
     elif failure is None:
         logger.info(job.finished_message(time.monotonic() - started, result), extra=log)
     return True
@@ -1604,12 +1605,22 @@ def new_side(limit: int, **options):
 
 def process_beside(side) -> bool:
     """본 줄이 할 것 하나: 숏폼이 아닌 일(차례 그대로) → 뮤즈 목소리 검사 → 목소리 맞추기 → 영상 묶기. 없으면 False."""
-    from app.shortform import jobs as shortform_jobs
+    global _on_pause
 
     wanted = side.wanted_pause(_rested)
     if wanted:
         _pause(*wanted)
         return True
+    _on_pause = side.want_pause  # turns.HEAVY를 쥔 채 쉬면 묶기가 그동안 멈추고 배포도 기다린다: 놓은 뒤 다음 차례에 쉰다
+    try:
+        return _beside(side)
+    finally:
+        _on_pause = None
+
+
+def _beside(side) -> bool:
+    from app.shortform import jobs as shortform_jobs
+
     with side.first():
         if process_first():
             return True

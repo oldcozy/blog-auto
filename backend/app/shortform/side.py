@@ -38,6 +38,7 @@ class Asking:
     run_id: int | None = None
     rows: tuple = ()
     alone: bool = False
+    thread: threading.Thread | None = None
 
 
 @dataclass(eq=False)
@@ -86,6 +87,7 @@ class Side:
         self._pause_asked = float("-inf")
         self._held: list[_Held] = []
         self._making_room = False
+        self._outside, self._waiting_seats = 0, 0  # 옆 줄 밖에서 Claude에게 묻는 수, 자리를 기다리는 수
         self._idle: tuple[float | None, int] = (None, 0)  # 무거운 일을 시작할 때 남은 메모리와 묻던 수
         self._last_start = float("-inf")
         self._clocks: dict[int, float] = {}  # 사진·3D 편의 걸음이 쓴 시간
@@ -96,7 +98,7 @@ class Side:
     # ---------- 켜고 끄기 ----------
 
     def start(self) -> "Side":
-        turns.room = self.room
+        turns.room, turns.seat, claude_code.on_refused = self.room, self.seat, self._refused
         self._thread = threading.Thread(target=self._loop, name="shortform-side", daemon=True)
         self._thread.start()
         return self
@@ -105,7 +107,7 @@ class Side:
         with self._cond:
             self._stopped = True
             self._cond.notify_all()
-        turns.room = turns.no_room
+        turns.room, turns.seat, claude_code.on_refused = turns.no_room, turns.no_seat, None
         until = time.monotonic() + wait
         if self._thread is not None:
             self._thread.join(wait)
@@ -144,6 +146,37 @@ class Side:
                     self._first -= 1
                     self._woken = True
                     self._cond.notify_all()
+
+    @contextmanager
+    def seat(self):
+        """Claude 하나를 부르는 동안: 옆 줄의 물음은 이미 자리를 받았고, 그 밖의 것(묶기 안의 소리·주석, 클립 대본)은 빈자리를 기다린다.
+        기다리는 동안 새로 묻지 않아 길어야 답 하나를 기다린다. 고르는 도중에 끼어들어 상한을 넘지 않게 _picking도 잡고 본다."""
+        me = threading.current_thread()
+        with self._cond:
+            seated = any(one.thread is me and one.name != "render" for one in self.asking)
+            self._waiting_seats += not seated
+        if seated:
+            yield
+            return
+        got = False
+        try:
+            while not got:
+                with self._picking, self._cond:
+                    if got := self._claudes() < self.limit or self._stopped:
+                        self._outside += 1
+                        self.most = max(self.most, self._claudes())
+                if not got:
+                    with self._cond:
+                        self._cond.wait(0.2)
+        finally:
+            with self._cond:
+                self._waiting_seats -= 1
+        try:
+            yield
+        finally:
+            with self._cond:
+                self._outside -= 1
+            self._wake()
 
     @contextmanager
     def room(self, mb: int):
@@ -191,7 +224,7 @@ class Side:
             return True
 
     def want_pause(self, seconds: float, message: str) -> None:
-        """옆 줄에서 Codex가 거절했다: 본 줄이 다음 차례에 워커를 쉬게 한다. 그때까지 새로 묻지 않는다."""
+        """AI가 거절해 쉬어야 한다(옆 줄·본 줄 어디서든): 본 줄이 다음 차례에, turns.HEAVY를 놓은 채 워커를 쉬게 한다. 그때까지 새로 묻지 않는다."""
         with self._cond:
             if self._pause is None or seconds > self._pause[0]:
                 self._pause = (seconds, message)
@@ -209,7 +242,8 @@ class Side:
     # ---------- 고르기 ----------
 
     def _claudes(self) -> int:
-        return sum(one.name != "render" for one in self.asking)
+        """지금 Claude(또는 Codex)에게 묻는 수. 옆 줄 밖의 것까지."""
+        return sum(one.name != "render" for one in self.asking) + self._outside
 
     def _full(self) -> str:
         """지금 새로 묻지 않는 까닭. 비면 물어도 된다."""
@@ -217,7 +251,7 @@ class Side:
             count = self._claudes()
             if self._stopped or self._first or self._pause is not None:
                 return "held"
-            if self._making_room:
+            if self._making_room or self._waiting_seats:
                 return "room"
             if count >= self.limit:
                 return "full"
@@ -306,7 +340,8 @@ class Side:
             if one.name != "render":
                 self._last_start = time.monotonic()
                 self.most = max(self.most, self._claudes())
-        threading.Thread(target=run, name=f"shortform-{one.name}", daemon=True).start()
+            one.thread = threading.Thread(target=run, name=f"shortform-{one.name}", daemon=True)
+        one.thread.start()
 
     # ---------- 시계 ----------
 
@@ -319,6 +354,7 @@ class Side:
     def _mark_clocks(self, picks: list) -> None:
         """물을 것이 남았는데 자리가 없고, 제 것도 묻는 중이 아닌 사진·3D 편을 적어 둔다."""
         _, loads, _ = self._busy()
-        self._stalled = {pick.run_id for pick in picks if pick.kind != "doll" and not loads.get(pick.run_id)}
+        stalled = {pick.run_id for pick in picks if pick.kind != "doll" and not loads.get(pick.run_id)}
         with SessionLocal() as session:
-            self._clocks = {run_id: motion.elapsed(session, run_id) for run_id in self._stalled}
+            clocks = {run_id: motion.elapsed(session, run_id) for run_id in stalled}
+        self._stalled, self._clocks = stalled, clocks  # 다 읽은 뒤 함께 바꾼다(읽다 DB가 끊기면 앞의 짝을 그대로)
