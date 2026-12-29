@@ -29,7 +29,7 @@ export function VideoStep(props: StepProps) {
         <h2 id="video-heading">{draft ? "저화질 초안" : sf.old_video ? "예전 영상" : "완성 영상"}</h2>
         {draft && (
           <p className="card-sub">
-            {stage === "confirmed" ? "고화질을 만드는 동안 볼 수 있어요." : "장면과 말이 맞는지 보는 영상이에요. 괜찮으면 아래 [고화질로 만들기]를 눌러요."}
+            {stage === "confirmed" ? "고화질을 만드는 동안 볼 수 있어요." : `장면과 말이 맞는지 보는 영상이에요.${reviewing && canEdit ? " 괜찮으면 아래 [고화질로 만들기]를 눌러요." : ""}`}
           </p>
         )}
         {sf.old_video && stage !== "confirmed" && <p className="card-sub">고치기 전에 만든 영상이에요. 새 영상이 다 만들어지면 바뀌어요.</p>}
@@ -45,7 +45,7 @@ export function VideoStep(props: StepProps) {
             아직 없어요.{" "}
             {sf.status === "voice_wait" && canEdit && (
               <button type="button" className="link-btn" style={{ padding: 0 }} onClick={() => go("visual")}>
-                그림·목소리 탭에서 [영상 만들기]
+                그림·목소리 탭에서 만들기
               </button>
             )}
           </p>
@@ -107,7 +107,7 @@ export function VideoStep(props: StepProps) {
                   </Button>
                 )}
               </div>
-              {draft && <p className="hint">초안과 똑같은 장면을 고화질로 다시 그려요. 목소리와 자막은 그대로예요. 최종 승인은 고화질 영상에서 해요.</p>}
+              {draft && <p className="hint">초안과 똑같은 장면을 고화질로 다시 그려요. 목소리와 자막은 그대로예요. 최종 승인{sf.has_voice ? "은" : "과 뮤즈 목소리 입히기는"} 고화질 영상에서 해요.</p>}
             </>
           )}
           {sf.final_approved_at && <p className="hint">최종 승인했어요. 올리기 탭에서 내려받고 설명란을 복사해요.</p>}

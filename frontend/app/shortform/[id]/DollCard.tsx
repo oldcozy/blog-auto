@@ -1,14 +1,16 @@
 "use client";
 
-import { useState } from "react";
+import { useId, useState } from "react";
 
 import { Button } from "@/components/ui/Button";
 import { shortformApi, type Shortform } from "@/lib/api";
+import { DraftKept, DraftNotice, useDraft, usePanelFocus } from "@/lib/draft";
 
 import css from "../shortform.module.css";
 import { isDoll, ownPicture, plainText, secondsLabel } from "../shortformText";
 import { aiImageApi } from "./aiImages";
 import type { StepProps } from "./common";
+import { wayToVisual } from "./ways";
 
 const WISH_MAX = 200; // 서버 doll.WISH_MAX
 const REMAKE_ALL = "인형 장면 전체 다시 짜기";
@@ -16,38 +18,50 @@ const REMAKE_ALL = "인형 장면 전체 다시 짜기";
 /** [이 장면 다시 짜기](#179): 바람을 한 줄 적어 그 장면만 다시 짠다. 비워도 된다. 영상 확인에서는 그 장면만 다시 그려 영상을 새로 만든다. */
 export function RemakeScene({ sf, n, busy, run }: { sf: Shortform; n: number } & Pick<StepProps, "busy" | "run">) {
   const [open, setOpen] = useState(false);
-  const [wish, setWish] = useState("");
+  const wish = useDraft(`${sf.id}:remake:${sf.scenes.find((scene) => scene.n === n)?.text ?? n}`, "", WISH_MAX);
+  const id = useId();
+  const panel = usePanelFocus<HTMLDivElement>(open, `${id}-open`);
   if (!open) {
     return (
-      <Button small grow={false} disabled={busy} onClick={() => setOpen(true)}>
-        이 장면 다시 짜기
-      </Button>
+      <>
+        <Button id={`${id}-open`} small grow={false} disabled={busy} onClick={() => setOpen(true)}>
+          이 장면 다시 짜기
+        </Button>
+        <DraftKept draft={wish} />
+      </>
     );
   }
-  const id = `wish-${sf.status}-${n}`;
   const send = async () => {
-    if (await run(() => shortformApi.scene.remake(sf, n, wish.trim()))) {
+    if (await run(() => shortformApi.scene.remake(sf, n, wish.text.trim()))) {
       setOpen(false);
-      setWish("");
+      wish.clear();
     }
   };
   return (
-    <div className="confirm neutral" style={{ flexBasis: "100%", minWidth: 0, boxSizing: "border-box" }}>
+    <div ref={panel} className="confirm neutral" style={{ flexBasis: "100%", minWidth: 0, boxSizing: "border-box" }}>
       <label htmlFor={id}>
         장면 {n}에서 바라는 것 <span className="hint">비워도 돼요. 예: 강아지가 그릇을 물고 가게, 냄비를 더 크게</span>
       </label>
-      <input id={id} type="text" value={wish} maxLength={WISH_MAX} disabled={busy} onChange={(e) => setWish(e.target.value)} />
+      <input id={id} type="text" disabled={busy} {...wish.input} />
+      <DraftNotice draft={wish} />
       <p className="hint">
         {sf.status === "final_review"
           ? "이 장면만 다시 짜서 그리고 영상을 새로 만들어요. 다른 장면과 목소리·자막은 그대로예요. 잘 안 되면 지금 영상이 그대로 남아요."
           : "이 장면만 다시 짜서 한 장을 새로 그려요."}{" "}
-        등장인물의 생김새(색·옷)는 편 전체에서 같아서 여기서는 바뀌지 않아요. 그림·목소리 탭의 [{REMAKE_ALL}]에서 바꿀 수 있어요.
+        등장인물의 생김새(색·옷)는 편 전체에서 같아서 여기서는 바뀌지 않아요. {wayToVisual(sf)}[{REMAKE_ALL}]에서 바꿀 수 있어요.
       </p>
       <div className="actions">
         <Button kind="primary" small disabled={busy} onClick={send}>
           다시 짜기
         </Button>
-        <Button small disabled={busy} onClick={() => setOpen(false)}>
+        <Button
+          small
+          disabled={busy}
+          onClick={() => {
+            setOpen(false);
+            wish.clear();
+          }}
+        >
           그만두기
         </Button>
       </div>
@@ -58,32 +72,44 @@ export function RemakeScene({ sf, n, busy, run }: { sf: Shortform; n: number } &
 /** [인형 장면 전체 다시 짜기](#185): 등장인물부터 새로 정한다. 생김새를 바꾸는 길은 이것뿐이라 바람을 한 줄 받는다. */
 export function RemakeAll({ sf, what, count, disabled, run }: { sf: Shortform; what: string; count: number; disabled: boolean } & Pick<StepProps, "run">) {
   const [open, setOpen] = useState(false);
-  const [wish, setWish] = useState("");
+  const wish = useDraft(`${sf.id}:remake-all`, "", WISH_MAX);
+  const panel = usePanelFocus<HTMLDivElement>(open, "wish-all-open");
   if (!open) {
     return (
-      <Button small disabled={disabled} onClick={() => setOpen(true)}>
-        {REMAKE_ALL}
-      </Button>
+      <>
+        <Button id="wish-all-open" small disabled={disabled} onClick={() => setOpen(true)}>
+          {REMAKE_ALL}
+        </Button>
+        <DraftKept draft={wish} />
+      </>
     );
   }
   const send = async () => {
-    if (await run(() => aiImageApi.redrawAll(sf, wish.trim()))) {
+    if (await run(() => aiImageApi.redrawAll(sf, wish.text.trim()))) {
       setOpen(false);
-      setWish("");
+      wish.clear();
     }
   };
   return (
-    <div className="confirm neutral" style={{ flexBasis: "100%", minWidth: 0, boxSizing: "border-box" }}>
+    <div ref={panel} className="confirm neutral" style={{ flexBasis: "100%", minWidth: 0, boxSizing: "border-box" }}>
       <p>{what}</p>
       <label htmlFor="wish-all">
         바라는 것 <span className="hint">비워도 돼요. 예: 강아지를 하얀색으로, 엄마는 파란 옷</span>
       </label>
-      <input id="wish-all" type="text" value={wish} maxLength={WISH_MAX} disabled={disabled} onChange={(e) => setWish(e.target.value)} />
+      <input id="wish-all" type="text" disabled={disabled} {...wish.input} />
+      <DraftNotice draft={wish} />
       <div className="actions">
         <Button kind="primary" small disabled={disabled} onClick={send}>
           {count}장면 다시 짜기
         </Button>
-        <Button small disabled={disabled} onClick={() => setOpen(false)}>
+        <Button
+          small
+          disabled={disabled}
+          onClick={() => {
+            setOpen(false);
+            wish.clear();
+          }}
+        >
           그만두기
         </Button>
       </div>

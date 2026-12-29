@@ -13,13 +13,14 @@ import {
   isConflict,
   shortformApi,
   type Shortform,
-  type ShortformCandidate,
   type ShortformMood,
   type ShortformUsage,
 } from "@/lib/api";
+import { DraftNotice, useDraft } from "@/lib/draft";
 import { usePolling } from "@/lib/poll";
 import { readJson, writeJson } from "@/lib/storage";
 
+import { LongTopic } from "../LongTopic";
 import { MoodPicker } from "../MoodPicker";
 import css from "../shortform.module.css";
 import { UsageCard } from "../UsageCard";
@@ -48,14 +49,19 @@ function NewShortform() {
   const router = useRouter();
   const params = useSearchParams();
   const pendingId = Number(params.get("id")) || null;
-  const [topic, setTopic] = useState("");
+  const topic = useDraft("new:topic", "", SHORTFORM_LIMITS.seedMax);
   const [mood, setMood] = useState<ShortformMood>("plain");
   const [interests, setInterests] = useState<string[]>(DEFAULT_INTERESTS);
-  const [newInterest, setNewInterest] = useState("");
+  const newInterest = useDraft("new:interest", "", SHORTFORM_LIMITS.interestMax);
   const [usage, setUsage] = useState<ShortformUsage | null>(null);
   const [pending, setPending] = useState<Shortform | null>(null);
   const [picked, setPicked] = useState<number | null>(null);
-  const [pickedTitle, setPickedTitle] = useState("");
+  const candidateTitle = picked === null ? "" : (pending?.candidates[picked]?.title ?? "").slice(0, SHORTFORM_LIMITS.titleMax);
+  const pickedTitle = useDraft(
+    `${pendingId ?? 0}:candidate:${candidateTitle}`, // 후보를 다시 받으면 같은 번호가 다른 후보다
+    candidateTitle,
+    SHORTFORM_LIMITS.titleMax,
+  );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [missing, setMissing] = useState(false); // ?id=의 숏폼이 없거나 남의 것
@@ -75,14 +81,14 @@ function NewShortform() {
   }
 
   function addInterest() {
-    const text = newInterest.split(/\s+/).filter(Boolean).join(" ");
+    const text = newInterest.text.split(/\s+/).filter(Boolean).join(" ");
     if (!text) return;
     if (text.length > SHORTFORM_LIMITS.interestMax) {
       setError(`관심 분야는 ${SHORTFORM_LIMITS.interestMax}자까지예요.`);
       return;
     }
     if (!interests.includes(text)) saveInterests([...interests, text].slice(0, SHORTFORM_LIMITS.interestsMax));
-    setNewInterest("");
+    newInterest.clear();
     setError("");
   }
 
@@ -133,7 +139,7 @@ function NewShortform() {
     }
   }
 
-  const topicText = topic.trim();
+  const topicText = topic.text.trim();
   const absurd = mood === "absurd";
 
   /** 후보를 받는 동안 워커가 상태를 바꾸면(updated_at이 바뀜) 409가 날 수 있다. 새로 읽어 한 번만 다시 한다. */
@@ -155,6 +161,7 @@ function NewShortform() {
         ? onFresh((sf) => shortformApi.approveTopic(sf, { topic: topicText, title: topicText.slice(0, SHORTFORM_LIMITS.titleMax), mood }))
         : shortformApi.create({ seed: topicText, mood }),
     );
+    if (made) topic.clear();
     if (made) router.push(`/shortform/${made.id}`);
   }
 
@@ -174,7 +181,7 @@ function NewShortform() {
   async function startPicked() {
     if (!pending || picked === null) return;
     const candidate = pending.candidates[picked];
-    const title = pickedTitle.trim();
+    const title = pickedTitle.text.trim();
     const made = await run(() =>
       title && title !== candidate.title
         ? onFresh((sf) =>
@@ -187,12 +194,11 @@ function NewShortform() {
           )
         : onFresh((sf) => shortformApi.approveTopic(sf, { candidate: picked + 1, mood })),
     );
+    if (made) {
+      topic.clear();
+      pickedTitle.clear();
+    }
     if (made) router.push(`/shortform/${made.id}`);
-  }
-
-  function pick(index: number, candidate: ShortformCandidate) {
-    setPicked(index);
-    setPickedTitle(candidate.title);
   }
 
   // 다른 분위기로 받은 후보는 보이지 않는다
@@ -243,11 +249,11 @@ function NewShortform() {
         <textarea
           id="sf-topic"
           rows={2}
-          maxLength={SHORTFORM_LIMITS.seedMax}
-          value={topic}
           placeholder="주제 한 줄"
-          onChange={(e) => setTopic(e.target.value)}
+          {...topic.input}
         />
+        <DraftNotice draft={topic} />
+        <LongTopic topic={topic.text} />
         <MoodPicker
           id="mood-heading"
           mood={mood}
@@ -311,11 +317,10 @@ function NewShortform() {
                 </label>
                 <input
                   id="sf-interest"
-                  value={newInterest}
-                  maxLength={SHORTFORM_LIMITS.interestMax}
+                  type="text"
+                  {...newInterest.input}
                   placeholder="관심 분야 더하기"
                   disabled={interestsLocked || interests.length >= SHORTFORM_LIMITS.interestsMax}
-                  onChange={(e) => setNewInterest(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.key === "Enter" && !e.nativeEvent.isComposing) {
                       e.preventDefault();
@@ -323,10 +328,11 @@ function NewShortform() {
                     }
                   }}
                 />
-                <Button small grow={false} disabled={interestsLocked || !newInterest.trim()} onClick={addInterest}>
+                <Button small grow={false} disabled={interestsLocked || !newInterest.text.trim()} onClick={addInterest}>
                   더하기
                 </Button>
               </div>
+              <DraftNotice draft={newInterest} />
               {interestsLocked ? (
                 <p className="hint" style={{ margin: "6px 0 0" }}>
                   이 숏폼의 후보는 처음 받을 때의 관심 분야로 받아요. 관심 분야 바꾸기는 다음 새 숏폼부터 적용돼요.
@@ -362,7 +368,7 @@ function NewShortform() {
               <ul className={css.pickList} aria-label="주제 후보">
                 {candidates.map((c, index) => (
                   <li key={`${index}-${c.title}`}>
-                    <button type="button" className={css.pickRow} aria-pressed={picked === index} disabled={busy} onClick={() => pick(index, c)}>
+                    <button type="button" className={css.pickRow} aria-pressed={picked === index} disabled={busy} onClick={() => setPicked(index)}>
                       <span className={css.pickTitle}>
                         {c.title} {picked === index && <span className="badge approved">✓ 고름</span>}
                       </span>
@@ -379,12 +385,12 @@ function NewShortform() {
                   <label htmlFor="sf-picked-title">제목 다듬기</label>
                   <input
                     id="sf-picked-title"
-                    value={pickedTitle}
-                    maxLength={SHORTFORM_LIMITS.titleMax}
-                    onChange={(e) => setPickedTitle(e.target.value)}
+                    type="text"
+                    {...pickedTitle.input}
                   />
+                  <DraftNotice draft={pickedTitle} />
                   <div className="actions" style={{ marginTop: 12 }}>
-                    <Button kind="primary" disabled={busy || !pickedTitle.trim()} onClick={startPicked}>
+                    <Button kind="primary" disabled={busy || !pickedTitle.text.trim()} onClick={startPicked}>
                       이 주제로 시작
                     </Button>
                   </div>

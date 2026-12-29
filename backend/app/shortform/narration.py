@@ -273,7 +273,7 @@ def entrust_refusal(sf: models.Shortform) -> str:
     if sf.script_approved_at is None or sf.status not in states.AFTER_SCRIPT:
         return "대본·사실을 승인한 뒤에 맡길 수 있어요"
     if sf.status == models.SF_FINAL_REVIEW:
-        return "영상을 만든 뒤예요. [그림·목소리로 돌아가 고치기]를 누른 뒤 맡겨 주세요"
+        return "영상을 만든 뒤예요. 그림·목소리 탭의 [여기로 돌아가서 고치기]를 누른 뒤 맡겨 주세요"
     if sf.status not in ENTRUST_STATES:
         return "영상을 만드는 중이에요. 끝난 뒤 맡겨 주세요"
     if not sf.scenes:
@@ -306,7 +306,7 @@ def entrust(session: Session, sf: models.Shortform, user: models.User, voice_nam
         if not muse_spec.is_narration(current.spec):
             raise HTTPException(409, "목소리 입히기 요청이 열려 있어요. 영상 탭에서 취소한 뒤 맡겨 주세요")
         if current.status != models.MUSE_WAITING:
-            raise HTTPException(409, "뮤즈가 이 숏폼 목소리를 만들거나 검사하는 중이에요. [취소]한 뒤 다시 맡겨 주세요")
+            raise HTTPException(409, "뮤즈가 이 숏폼 목소리를 만들거나 검사하는 중이에요. [뮤즈 요청 취소]를 누른 뒤 다시 맡겨 주세요")
         current.status = models.MUSE_CANCELLED
     try:
         spec = muse_spec.build_shortform_narration(sf, voice_name, script_key=jobs.script_key(sf.scenes),
@@ -497,11 +497,11 @@ def place_refusal(sf: models.Shortform) -> str:
     if rewrite.marker(sf):
         return "대본을 다시 쓰는 중이라 꽂지 않았어요"
     if sf.status == models.SF_FINAL_REVIEW:
-        return "영상을 만든 뒤라 꽂지 않았어요. [그림·목소리로 돌아가 고치기]를 누르면 쓸 수 있어요"
+        return "영상을 만든 뒤라 꽂지 않았어요. 그림·목소리 탭의 [여기로 돌아가서 고치기]를 누르면 쓸 수 있어요"
     if sf.status in (models.SF_APPROVED, models.SF_CANCELLED):
         return "완성했거나 그만둔 편이라 꽂지 않았어요"
     if sf.status not in PLACE_STATES:
-        return "영상을 만드는 중이라 꽂지 않았어요. 끝난 뒤 [이 목소리 쓰기]를 눌러 주세요"
+        return "영상을 만드는 중이라 꽂지 않았어요. 끝난 뒤 그림·목소리 탭의 [여기로 돌아가서 고치기]를 누르면 쓸 수 있어요"
     return ""
 
 

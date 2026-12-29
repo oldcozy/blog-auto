@@ -558,7 +558,7 @@ def test_high_quality_never_rewrites_a_scene_the_user_saw(client, program, claud
     _act(client, sf_id, "high-quality")
     program.refuse[1] = [("slow", "한 장이 너무 느려요")]
     sf = _finish(client, program, sf_id)
-    assert sf["status"] == "final_review" and sf["finish"]["stage"] == "draft" and "[다시 짜기]" in sf["error"]
+    assert sf["status"] == "final_review" and sf["finish"]["stage"] == "draft" and "[이 장면 다시 짜기]" in sf["error"]
     assert len(claude.asked) == asked and _recipes(sf_id) == seen and sf["video_seconds"] == before["video_seconds"]
     program.jobs = []
     _act(client, sf_id, "high-quality")
