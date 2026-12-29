@@ -29,7 +29,7 @@ class Picture:
     n: int
     text: str
     image: bytes
-    before: list = field(default_factory=list)  # [(장면 번호, JPEG)]: 앞서 그린 그림(물건 모양 견주기)
+    before: list = field(default_factory=list)  # [(장면 번호, 그림)]: 앞서 그린 그림(물건 모양 견주기)
     hero: str = ""
     closed: str = ""  # 속이 드러나는 장면의 앞 그림이면 나중에 드러날 것(앞 그림에서는 닫혀 있어야 맞다)
     card: bool = False  # 글자 카드의 배경

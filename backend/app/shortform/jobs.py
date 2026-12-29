@@ -1,7 +1,7 @@
 """숏폼 워커 걸음(설계 3-6). app/worker.py의 process_shortform()이 줄 맨 끝에서 부른다.
 
 한 번에 한 걸음만 한다(주제 후보 한 번, 조사 한 번, 대본 한 번, 검증 한 번, 그림 한 장, 목소리 한 번, 영상 한 편). 걸음 사이에
-블로그 초안이 끼어들 수 있다. 걸음마다 Step이 prepare(세션 안에서 입력 읽기) → call(세션 없이 AI·제공자 호출) →
+블로그 초안이 끼어들 수 있다. 움직임을 Claude에게 묻는 것과 서버가 하는 걸음(목소리·묶기)은 겹친다(이슈 #193, side.py). 걸음마다 Step이 prepare(세션 안에서 입력 읽기) → call(세션 없이 AI·제공자 호출) →
 save/fail(잠근 행에 쓰기)을 채우고, 순서·로그인/한도 오류 쉬기·결과 버리기는 worker._run_ai_job이 맡는다.
 
 - 실패하면 바로 앞의 사람 단계로 돌아가고 error에 까닭을 적는다(states.FAIL_BACK). 그림 한 장 실패는 그 장만 failed로 두고 계속.
@@ -598,14 +598,26 @@ def queue_ahead(session: Session, sf: models.Shortform) -> int | None:
     if since is None:
         return None
     earlier = or_(_queued_since() < since, and_(_queued_since() == since, models.Shortform.id < sf.id))
+    queued = _line_of(sf.status)
     return session.scalar(select(func.count()).select_from(models.Shortform).where(or_(
-        models.Shortform.status.in_(states.WORKING),
-        and_(models.Shortform.status.in_(states.QUEUED), ~motion.waiting(), earlier),
+        models.Shortform.status.in_([states.QUEUED_TO_WORKING[status] for status in queued]),
+        and_(models.Shortform.status.in_(queued), ~motion.waiting(), earlier),
     )))
 
 
-def claim_next() -> tuple[int, str] | None:
-    """가장 먼저 줄 선(queued_at) 대기 숏폼을 '하는 중'으로 바꾸고 (id, 새 상태)를 돌려준다. 없으면 None.
+HERE_QUEUED = (models.SF_VOICE_QUEUED, models.SF_RENDER_QUEUED)  # AI를 기다리지 않고 서버가 하는 걸음의 대기
+ASK_QUEUED = tuple(status for status in states.QUEUED if status not in HERE_QUEUED)
+
+
+def _line_of(status: str) -> list[str]:
+    """이 대기 상태와 같은 줄에 서는 대기 상태들. 겹쳐 묻는 동안은 AI를 부르는 걸음과 서버가 하는 걸음의 줄이 따로다(이슈 #193)."""
+    if get_settings().shortform_asks == 1:
+        return list(states.QUEUED)
+    return list(HERE_QUEUED if status in HERE_QUEUED else ASK_QUEUED)
+
+
+def claim_next(only=states.QUEUED) -> tuple[int, str] | None:
+    """가장 먼저 줄 선(queued_at) 대기 숏폼을 '하는 중'으로 바꾸고 (id, 새 상태)를 돌려준다. 없으면 None. only는 집을 대기 상태들.
 
     승인이 모자란 채 대기에 있으면(손으로 DB를 고친 경우 등) 하지 않고 사람 단계로 돌려놓는다."""
     from app.shortform import motion
@@ -614,7 +626,7 @@ def claim_next() -> tuple[int, str] | None:
         with SessionLocal() as session:
             sf = session.scalars(
                 select(models.Shortform)
-                .where(models.Shortform.status.in_(list(states.QUEUED)), ~motion.waiting())  # 움직임을 만드는 편은 아직(#128)
+                .where(models.Shortform.status.in_(list(only)), ~motion.waiting())  # 움직임을 만드는 편은 아직(#128)
                 .order_by(_queued_since(), models.Shortform.id)
                 .limit(1)
                 .with_for_update(skip_locked=True)
@@ -657,6 +669,7 @@ def recover(session: Session) -> None:
 # ---------- 걸음 ----------
 
 class Step:
+    memory = 0  # 이 걸음이 가장 많이 쓰는 메모리(MB). 0이면 따로 자리를 맡지 않는다(app/shortform/side.py)
     name = ""
     what = ""  # 실패 문구 "<what>하지 못했어요"
 
@@ -1306,6 +1319,7 @@ class VoiceStep(Step):
     """목소리 한 번 + 자막 시간 맞추기. upload: 올린 원본이 있으면 소리 뽑기·인식(app/shortform/voice.py), 이미 처리했으면 맞추기만.
     ai: providers.make_voice(꺼져 있으면 까닭). none: 목소리 없이 장면 길이를 글자 수로. 끝나면 장면 길이(scenes[].seconds)를 적고
     render_queued. 녹음이 대본과 많이 다르면 한 번 voice_wait로 돌아가 경고한다(다시 누르면 그대로 만든다)."""
+    memory = 420  # faster-whisper base(clip_whisper_model, 12-06 실측)
 
     name, what = "voice", "목소리를 준비하지"
 
@@ -1562,7 +1576,7 @@ def render_video(data: RenderJob) -> tuple[str, float]:
 
 
 class RenderStep(Step):
-    name, what = "render", "영상을 만들지"
+    name, what, memory = "render", "영상을 만들지", 580  # ffmpeg(움직임 실측의 가장 큰 값)
 
     def prepare(self, session, sf):
         missing = missing_pictures(sf)

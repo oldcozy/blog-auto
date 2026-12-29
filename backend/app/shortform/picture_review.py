@@ -24,6 +24,7 @@ from app import drawing, models
 from app.ai import claude_code, examples
 from app.ai import picture_check as critic
 from app.ai import shortform as writer
+from app.ai.pictures import pack
 from app.config import get_settings
 from app.shortform import jobs, kept, look, providers, redraws
 
@@ -180,19 +181,15 @@ def _file(relative: str) -> Path:
 
 
 def _bytes(data: bytes) -> bytes:
-    """그림 결과(PNG 등)를 Claude에 보낼 JPEG로."""
+    """그림 결과(PNG 등)를 Claude에 보낼 것으로."""
     with Image.open(io.BytesIO(data)) as opened:
         image = opened.convert("RGB")
     image.thumbnail((writer.PLAN_IMAGE_SIDE, writer.PLAN_IMAGE_SIDE))
-    out = io.BytesIO()
-    image.save(out, "JPEG", quality=85)
-    return out.getvalue()
+    return pack(image)
 
 
 def _small(path: Path) -> bytes:
-    out = io.BytesIO()
-    drawing.open_photo(path, SMALL_SIDE).save(out, "JPEG", quality=80)
-    return out.getvalue()
+    return pack(drawing.open_photo(path, SMALL_SIDE))
 
 
 def sheet_of(pictures: dict) -> bytes:
@@ -206,9 +203,7 @@ def sheet_of(pictures: dict) -> bytes:
         x, y = (index % COLUMNS) * CELL[0], (index // COLUMNS) * CELL[1]
         canvas.paste(image, (x + (CELL[0] - image.width) // 2, y + (CELL[1] - image.height) // 2))
         ImageDraw.Draw(canvas).text((x + 10, y + 6), str(n), font=font, fill=(255, 255, 255), stroke_width=4, stroke_fill=(0, 0, 0))
-    out = io.BytesIO()
-    canvas.save(out, "JPEG", quality=85)
-    return out.getvalue()
+    return pack(canvas)
 
 
 NEAR = 2  # 이만큼 안에 있는 장면끼리만 견준다
