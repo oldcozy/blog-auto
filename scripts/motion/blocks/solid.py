@@ -9,8 +9,8 @@ import numpy as np
 
 BOX, BALL, ROD, TUB = 0, 1, 2, 3
 # 겉감: 셰이더(glsl.py의 skin·colour)가 아는 번호. WOOD·GRASS·TILE·ROAD는 바닥, CLOTH 뒤는 천·깔개·나무 가구·살·뜨개옷·바지·머리카락·유약(반들반들)·잎·먹이·물결치는 물·연기.
-# WALLTILE 뒤는 욕실 벽 타일·벽돌·먼 건물(창문이 줄지어 있고 extra의 둘째 값만큼 불이 켜진다)·라면 면발
-MATTE, WOOD, METAL, FUR, GLOW, GRASS, TILE, ROAD, CLOTH, PILE, GRAIN, SKIN, KNIT, DENIM, HAIR, GLAZE, LEAF, CRUMB, WATER, PUFF, WALLTILE, BRICK, CITY, NOODLE = range(24)
+# WALLTILE 뒤는 욕실 벽 타일·벽돌·먼 건물(창문이 줄지어 있고 extra의 둘째 값만큼 불이 켜진다)·라면 면발·비쳐 보이는 김(VAPOR: 광선이 부딪히지 않고 마무리에서 얹는다. extra의 첫 값이 짙기)
+MATTE, WOOD, METAL, FUR, GLOW, GRASS, TILE, ROAD, CLOTH, PILE, GRAIN, SKIN, KNIT, DENIM, HAIR, GLAZE, LEAF, CRUMB, WATER, PUFF, WALLTILE, BRICK, CITY, NOODLE, VAPOR = range(25)
 GHOST, NEAR = 1, 2  # GHOST: 카메라에만 보이고 빛은 막지 않는 조각(카메라 쪽 벽·천장). NEAR: 화면 앞에 흐리게 걸치는 것
 ROW = 24  # 조각 하나를 담는 숫자 수(RGBA 여섯 칸)
 
