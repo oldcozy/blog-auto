@@ -112,6 +112,46 @@ def drawing(monkeypatch, error=None, wait=None):
     monkeypatch.setattr(runner, "draw", draw)
 
 
+def test_block_jobs_tell_how_long_they_took_and_what_went_differently(app, agent, monkeypatch):
+    from urllib.parse import unquote
+    notes = [f"acts[{i}](walk): 시간이 모자라 {i}0%만 가요. end를 늦춰 주세요" for i in range(30)]
+
+    def draw(job, image, out, state, model, on_progress=None, cancelled=None, note=None, limit=None):
+        assert job["seed"] == 5 and job["quality"] == "draft"
+        Path(out).write_bytes(b"finished video")
+        return {**INFO, "frames": 60, "prepare": 3.5, "draw": 90.0, "warnings": notes}
+    monkeypatch.setattr(runner, "draw", draw)
+    app.jobs.append({**make_job(), "recipe": None, "blocks": {"version": 1}, "seed": 5, "quality": "draft"})
+    agent.step()
+    headers = app.sent("result/")[1]
+    assert (headers["X-Prepare-Seconds"], headers["X-Draw-Seconds"], headers["X-Frame-Seconds"]) == ("3.50", "90.00", "1.500")
+    assert len(headers["X-Scene-Notes"]) <= 4000
+    told = json.loads(unquote(headers["X-Scene-Notes"]))
+    assert len(told) > 3 and told == notes[:len(told)]
+    assert not app.paths("source/")
+
+
+def test_picture_jobs_still_deliver_without_times(app, agent, monkeypatch):
+    app.jobs.append(make_job())
+    drawing(monkeypatch)
+    agent.step()
+    headers = app.sent("result/")[1]
+    assert headers["X-Draw-Seconds"] == "0.00" and "X-Scene-Notes" not in headers
+
+
+def test_every_fault_of_a_block_scene_reaches_the_app(app, agent, monkeypatch):
+    """고칠 점 목록은 Claude에게 가므로 1600자에서 자르지 않는다. 토큰은 여전히 가린다."""
+    faults = [f"acts[{i}](grab): dog가 'bowl'에서 {i}.0m 떨어져 있어요. 앞에 walk를 넣어 주세요 {TOKEN if i == 3 else ''}" for i in range(60)]
+
+    def draw(*_, **__):
+        raise runner.JobError("recipe", " / ".join(faults))
+    monkeypatch.setattr(runner, "draw", draw)
+    app.jobs.append({**make_job(), "blocks": {"version": 1}})
+    agent.step()
+    said = json.loads(app.sent("fail/")[2])
+    assert said["code"] == "recipe" and "acts[59](grab)" in said["detail"] and TOKEN not in said["detail"] and len(said["detail"]) <= 8000
+
+
 def test_one_job_from_claim_to_result(app, agent, monkeypatch):
     app.jobs.append(make_job())
     drawing(monkeypatch)

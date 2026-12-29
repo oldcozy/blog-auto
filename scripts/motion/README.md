@@ -12,7 +12,7 @@
 | `GET source/{id}` | | 그림 바이트(png·jpg·webp, 40MB까지) |
 | `GET after/{id}` | `after`가 참인 일에서만(속이 드러나는 장면) | 뒤 그림 바이트. 앞 그림과 같은 크기·구도 |
 | `POST progress/{id}` | `{claim_token, done, total}` 5초마다. 맡음을 이어 가는 신호이기도 하다 | `{cancel: true}`면 그리기를 멈추고 버린다 |
-| `POST result/{id}` | 본문 = 파일 그대로. `Content-Type: video/mp4`(final) 또는 `image/jpeg`(preview), `X-Content-Sha256`, `X-Recipe-Hash`, `X-Frames`, `X-Skipped-Effects`(건너뛴 효과, 쉼표), `X-Move-Notes`(물체를 덜 보낸 까닭, 퍼센트로 적은 여러 줄) | 아무 JSON. 같은 결과가 두 번 와도 한 번만 저장 |
+| `POST result/{id}` | 본문 = 파일 그대로. `Content-Type: video/mp4`(final) 또는 `image/jpeg`(preview), `X-Content-Sha256`, `X-Recipe-Hash`, `X-Frames`, `X-Skipped-Effects`(건너뛴 효과, 쉼표), `X-Move-Notes`(물체를 덜 보낸 까닭, 퍼센트로 적은 여러 줄), `X-Prepare-Seconds`·`X-Draw-Seconds`·`X-Frame-Seconds`(준비·그리기·한 장 평균 초), 블록 장면이면 `X-Scene-Notes`(적은 대로 되지 않은 것의 JSON 목록, 퍼센트로) | 아무 JSON. 같은 결과가 두 번 와도 한 번만 저장 |
 | `POST fail/{id}` | `{claim_token, code, detail}` | 아무 JSON |
 
 - 409·404·410은 "이 일은 이제 네 것이 아니다"로 보고 조용히 버린다. 401·403이면 프로그램이 멈춘다.
@@ -91,12 +91,19 @@ GL 시험은 CI에서 건너뛴다(moderngl은 이 프로그램만 쓰는 패키
 | `scene.py` | 형식·검사·해시·`describe()`(Claude에게 줄 설명). **표준 라이브러리만**: 2단계에서 백엔드가 똑같은 사본을 쓸 수 있다 |
 | `play.py` | 설명 + 초 → 시각마다의 자세와 물건 자리. 자리 정하기, 이동 → 자세 → 겹치는 몸짓 |
 | `walk.py` | 길 찾기(가구 비켜 가기)와 발 디딤. 디딘 발은 땅에 박혀 있고 몸이 지나가므로 미끄러지지 않는다 |
+| `change.py` | 시간에 따라 바뀌는 물건: `moves`(옮김·커짐·돌기)·`sway`·`show`를 그 시각의 자리·크기로. 처음에 한 번 셈해 두고 시각만 넣어 꺼내므로 장면을 다시 준비하지 않는다 |
+| `flow.py` | 흐르는 것(`stream`·`smoke`·`fire`)의 조각을 시각마다 만든다 |
 | `shots.py` | 카메라: 크기·움직임으로 거리를 셈하고, 가려지거나 등을 보이는 쪽을 피하고, 자막 띠(높이 50~65%) 위에 주인공을 둔다 |
 | `actors.py` | 뼈대와 생김새: `Beast`(네 발), `Person`(두 발). 새 동물은 `SHAPES`에 치수를 더하고 `scene.CAST`에 이름을 올린다 |
 | `props.py` · `sets.py` | 물건과 세트. 새 물건은 `scene.THINGS`와 만드는 함수 하나(시험이 둘이 맞는지 본다) |
 | `solid.py` · `tree.py` | 조각(둥근 상자·타원·기둥·그릇)과 빠르게 찾는 나무(BVH) |
 | `glsl.py` · `paint.py` · `draw.py` | 셰이더, 한 장 그리기(품질 세 단계), 그림·영상 저장 |
 
+- **바뀌는 것**: `moves`·`sway`·`show`가 있거나 흐르는 물건은 멈춘 조각(`Show.static`)에 넣지 않고 매 프레임 만든다. 카메라도 그때그때의 자리와 크기를 본다. 튐이 없는지는 시험이 프레임마다 견준다.
+- **탈것**: 움직이는 물건 위에 자리 잡거나(`{"on": …}`) 그 위로 걸어가 탄 인물과, 그 위에 놓은 물건은 갑판의 틀(`Show.deck`)에 붙어 함께 간다. 걸어서 내리면 떼어 낸다.
+- **차오르는 물**(`set.flood`): 세트 바닥을 덮는 물판 하나(`sets.water`)와 물결 셰이더(`glsl.py`의 `ripple`). `sway` float인 물건은 물을 타고 오르고, 카메라는 물 위에 머문다. 물에는 앞을 채우는 화분을 놓지 않는다.
+- **씨앗값**(`seed`, 일에 적는 정수): 숨·깜박임·흔들림이 시작하는 때만 옮긴다. 같은 설명·초·씨앗값이면 초안(540×960 `draft`)과 고화질(1080×1920)의 구도와 동작이 같다. 없거나 0이면 씨앗값이 생기기 전과 같은 그림이다.
+- **걸린 시간**: 결과에 준비(검사·시간표·카메라·셰이더)와 그리기를 나눠 보낸다(위 `X-Prepare-Seconds`·`X-Draw-Seconds`·`X-Frame-Seconds`). 식히느라 쉰 시간은 그리기에 넣지 않는다.
 - **좌표**: m, x 오른쪽·y 위·z 화면 앞. 인물과 물건의 앞은 제 +x.
 - **재질**: 조각마다 겉감 번호가 있다(`solid.py`의 `FUR`·`CLOTH`·`KNIT`·`GRAIN`·`METAL`…). 털·뜨개·천·나뭇결·깔개·잔디는 그림 파일 없이 셰이더의 식으로 만들고(`glsl.py`의 `skin`), 무늬 한 칸이 화면의 점보다 잘아지면 옅어져(`seen`) 먼 곳이 지글거리지 않는다. 금속·유약·나무 바닥에는 둘레가 비친다(`mirror`). 같은 겉감의 이웃 조각은 이음새의 면과 빛깔을 섞는다(`melt`). 새 겉감은 `solid.py`의 번호와 `skin`의 갈래를 함께 더한다(시험이 견준다).
 - **빛**: 해(부드러운 그림자) + 하늘빛 + 한 번 되튄 빛을 반 크기로 셈해 테두리를 지키며 고른다. 표본의 자리가 화면 칸마다 정해져 있어(무작위 수 없음) 같은 때는 늘 같은 그림이고, 멈춘 곳이 지글거리지 않는다. 바싹 붙은 곳은 더 어둡게(발·그릇 밑), 털 가장자리에는 도는 빛, 해가 있는 방과 가게에는 창틀 모양의 햇빛 자국(`sets.BEAM`)이 든다.
@@ -107,11 +114,17 @@ GL 시험은 CI에서 건너뛴다(moderngl은 이 프로그램만 쓰는 패키
 - **잘게 나누기**: 한 번에 0.08초쯤만 그리도록 띠의 높이를 재며 맞춘다(Windows의 2초 한도).
 - **열과 시간**: 20초마다 그래픽 온도를 보고 82도를 넘으면 76도가 될 때까지(한 번에 40초까지) 쉰다. 쉰 시간은 제한에서 뺀다. 제한은 영상 120초 + 프레임당 8초(최대 30분), 그림 120초. 메모리 한도·멈춤 처리는 그림 장면과 같다(`runner.run`).
 - **일의 모양**: `runner.draw`에 `blocks`(장면 설명)가 든 일을 주면 그림(`source`)과 레시피 없이 그린다. `kind`에 `still`(그림 한 장, 장면의 가운데 때)이 더 있다. 앱은 `heartbeat`의 `blocks`가 있는 프로그램에만 이런 일을 맡겨야 한다. 그림 장면의 `ENGINE`·`LOOK`·해시는 그대로다.
-- **틀린 설명**: 형식이 틀리거나(`check`) 할 수 없는 일(닿지 않는 것을 물기 등, `play.py`)이면 `fail.code`는 `recipe`이고 detail이 고칠 점 목록이다. 시간이 모자라 덜 걸은 것은 `warnings`로 알린다.
+- **틀린 설명**: 형식이 틀리거나(`check`) 할 수 없는 일(닿지 않는 것을 물기 등, `play.py`)이면 `fail.code`는 `recipe`이고 detail이 고칠 점 목록이다. detail은 8000자까지 자르지 않고 보낸다. 그리기는 했지만 적은 대로 되지 않은 것(시간이 모자라 덜 걸음, 한 번도 화면에 나오지 않음, 내내 물에 잠김, 방보다 큰 물건)은 `warnings`이고 결과 헤더 `X-Scene-Notes`(JSON 목록을 퍼센트로, 4000자 안)로 간다.
 - **생김새**: 모서리가 둥근 나무·플라스틱 장난감. 다른 블록 게임의 캐릭터·얼굴·비율·이름을 따라 하지 않는다.
-- **남은 한계**: 카메라는 컷 안에서 한 방향만 본다(돌기 `orbit`은 조금만). 인물끼리 몸이 스치는 것은 막지 않는다. 물·연기·글자는 없다.
+- **남은 한계**: 카메라는 컷 안에서 한 방향만 본다(돌기 `orbit`은 조금만). 인물끼리 몸이 스치는 것은 막지 않는다. 글자는 없다. 물은 한 면으로 차오를 뿐 물건에 부딪혀 튀지 않고, 물줄기·연기·불은 다른 물건에 막히지 않는다.
 
-견본 다섯 개는 `samples/blocks/`, 앞·가운데·끝을 붙인 그림은 `samples/out/block_*.jpg`(`cd scripts && python -m motion.samples.blocks_sheet`로 다시 만든다). 밤의 방·저녁 마당·들판·길 한 장씩은 `samples/blocks/sets/sets.json` → `block_sets.jpg`.
+견본 여덟 개는 `samples/blocks/`, 앞·가운데·끝을 붙인 그림은 `samples/out/block_*.jpg`(`cd scripts && python -m motion.samples.blocks_sheet`로 다시 만든다). 밤의 방·저녁 마당·들판·길 한 장씩은 `samples/blocks/sets/sets.json` → `block_sets.jpg`.
+
+![국물에 잠긴 방의 배](samples/out/block_6_flood.jpg)
+
+![불을 끄는 물줄기](samples/out/block_7_hose.jpg)
+
+![부풀어 오르는 면](samples/out/block_8_noodles.jpg)
 
 ![밤의 방, 저녁 마당, 들판, 길](samples/out/block_sets.jpg)
 

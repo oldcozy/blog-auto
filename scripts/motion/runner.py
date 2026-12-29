@@ -162,7 +162,7 @@ def depth_file(image, folder, model, note=None):
 
 
 def draw(job, image, out, state, model, on_progress=None, cancelled=None, note=None, limit=None):
-    """일 하나를 끝까지: 깊이(앞 그림 것 하나로 뒤 그림까지) → 그리기. job["after_file"]은 받아 둔 뒤 그림. 결과 dict(renderer·frames·fps·recipe_hash·warnings·peak_mb)."""
+    """일 하나를 끝까지: 깊이(앞 그림 것 하나로 뒤 그림까지) → 그리기. job["after_file"]은 받아 둔 뒤 그림. 결과 dict(renderer·frames·fps·recipe_hash·warnings·prepare·draw·peak_mb)."""
     if job.get("blocks"):
         return draw_blocks(job, out, on_progress, cancelled, note, limit)
     from . import recipe
@@ -184,7 +184,8 @@ def draw(job, image, out, state, model, on_progress=None, cancelled=None, note=N
 
 
 def draw_blocks(job, out, on_progress=None, cancelled=None, note=None, limit=None):
-    """블록 장면(그림 없이 설명만으로). job["blocks"]가 장면 설명이고 kind에는 still(그림 한 장)도 된다. 돌려주는 값은 draw와 같다."""
+    """블록 장면(그림 없이 설명만으로). job["blocks"]가 장면 설명이고 kind에는 still(그림 한 장)도 된다. 
+    quality(draft·normal·fine)와 seed(작은 흔들림의 씨앗값)는 앱이 정한다. 같은 설명·초·seed면 크기와 품질이 달라도 같은 순간의 구도가 같다. 돌려주는 값은 draw와 같다."""
     from .blocks import scene
     try:
         clean = scene.normalize(job["blocks"])
@@ -194,7 +195,7 @@ def draw_blocks(job, out, on_progress=None, cancelled=None, note=None, limit=Non
     if cancelled and cancelled():
         raise Cancelled()
     limit = limit or blocks_limit(job["kind"], frames)
-    spec = {**{k: job[k] for k in ("seconds", "width", "height", "fps", "kind")}, "blocks": clean, "quality": job.get("quality"),
+    spec = {**{k: job[k] for k in ("seconds", "width", "height", "fps", "kind")}, "blocks": clean, "quality": job.get("quality"), "seed": job.get("seed") or 0,
             "limit": limit, "out": str(out)}
     return _child(spec, out, limit + 60, on_progress, cancelled, note)
 
@@ -222,4 +223,4 @@ def _child(job, out, limit, on_progress, cancelled, note, peak=0):
         raise JobError("engine", f"그리는 프로세스가 갑자기 끝났어요(코드 {code}) {tail}")
     if peak > MEMORY_GOAL and note:
         note("메모리를 목표보다 많이 씀", peak_mb=peak, goal_mb=MEMORY_GOAL)
-    return {**{k: last[k] for k in ("renderer", "frames", "seconds", "fps", "recipe_hash", "warnings")}, "peak_mb": peak}
+    return {**{k: last[k] for k in ("renderer", "frames", "seconds", "fps", "recipe_hash", "warnings")}, "prepare": last.get("prepare", 0), "draw": last.get("draw", 0), "peak_mb": peak}
