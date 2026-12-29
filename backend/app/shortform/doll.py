@@ -381,9 +381,13 @@ def _attach(session: Session, sf: models.Shortform, asset: models.ShortformAsset
     asset.path, asset.status, asset.error = jobs._relative(path), M.SF_ASSET_DONE, ""
     asset.prompt = json.dumps(row.recipe["blocks"], ensure_ascii=False)
     notes = [*(row.best or {}).get("notes", []), *((row.best or {}).get("still") or {}).get("notes", [])]
-    jobs.set_asset_meta(sf, asset.id, {"width": WIDTH, "height": HEIGHT, "notes": list(dict.fromkeys(notes))[:8], **_looked(row),
-                                      **({"warnings": gone} if (gone := _gag_notes(notes)) else {})})
+    gone = _gag_notes(notes)
+    jobs.set_asset_meta(sf, asset.id, {"width": WIDTH, "height": HEIGHT, "notes": list(dict.fromkeys(notes))[:8], **_looked(row), **({"warnings": gone} if gone else {})})
     row.source_path = asset.path
+    sheet, n = _state(sf).get("sheet"), str(row.scene_no)
+    if sheet and n in sheet["scenes"]:  # 그림 줄의 기록은 그 줄을 버릴 때 지워진다: 다시 짤 때 볼 것을 표에도
+        plan_ = {key: value for key, value in sheet["scenes"][n].items() if key not in ("dropped", "of")}
+        _put(sf, sheet={**sheet, "scenes": {**sheet["scenes"], n: {**plan_, **({"dropped": gone[0].removeprefix(writer.GAG_GONE), "of": row.recipe_hash} if gone else {})}}})
 
 
 def refuse(session: Session, row: models.ShortformMotion, code_fault: bool, message: str) -> None:
@@ -725,16 +729,16 @@ def _gag_notes(notes: list) -> list[str]:
 
 
 def _gone(sf: models.Shortform, n: int, row: models.ShortformMotion | None = None) -> str:
-    """사용자의 바람대로 뺀 화면 속 장난: 지금 쓰는 설명 → 그림 줄(다시 짜는 중이면 앞의 것) → 등장인물표의 알림에서. 뺀 적이 없거나 대본의 장난이 바뀌었으면 빈 값."""
+    """사용자의 바람대로 뺀 화면 속 장난: 지금 쓰는 설명 → 그림 줄 → 등장인물표의 기록에서(다시 짜는 중이면 앞의 설명을 두고 적은 것일 때만). 뺀 적이 없거나 대본의 장난이 바뀌었으면 빈 값."""
     gag, asset = str((_numbers(sf).get(n) or {}).get("gag") or ""), jobs.live_assets(sf).get(n)
     meta = jobs.asset_meta(sf, asset.id) if asset is not None else {}
-    if row is not None and "notes" in (row.best or {}):
-        notes = row.best["notes"]
-    elif "notes" in meta or meta.get("before"):
-        notes = (meta if "notes" in meta else jobs.asset_meta(sf, meta["before"])).get("notes") or []
-    else:
-        return gag if gag and ((_state(sf).get("sheet") or {}).get("scenes") or {}).get(str(n), {}).get("dropped") == gag else ""
-    return gag if gag and f"{writer.GAG_GONE}{gag}" in notes else ""
+    notes = (row.best or {}).get("notes") if row is not None else None
+    notes = meta.get("notes") if notes is None else notes
+    if not gag or notes is not None:
+        return gag if gag and f"{writer.GAG_GONE}{gag}" in notes else ""
+    plan_ = ((_state(sf).get("sheet") or {}).get("scenes") or {}).get(str(n)) or {}
+    old = next((a.prompt for a in sf.assets if a.id == meta.get("before")), "")  # 버린 줄에도 설명은 남아 있다
+    return gag if plan_.get("dropped") == gag and (not old or _hash(_recipe(sf, json.loads(old))) == plan_.get("of")) else ""
 
 
 def _script(sf: models.Shortform) -> list:
