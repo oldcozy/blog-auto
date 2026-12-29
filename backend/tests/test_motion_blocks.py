@@ -966,6 +966,26 @@ def test_things_put_in_broth_stay_in_sight():
     assert (dry[:, 13] + dry[:, 7]).max() > (water[:, 13] + water[:, 7]).max() + .01
 
 
+def test_every_vessel_shows_its_fill_and_its_topping():
+    """물탱크에 물과 건더기를 함께 적으면 물이 사라지고, 양동이는 비고, 욕조는 건더기를 버리던 것(이슈 #187 검토 4)."""
+    def made(kind, **more):
+        return props.make(scene.normalize(prop(kind, **more))["things"][0]).array()
+
+    def color(rows, name):
+        return rows[np.abs(rows[:, 16:19] - solid.rgb(name)).max(1) < 1e-6]
+    for kind in ("bowl", "pot", "bucket", "bathtub", "water_tank"):
+        empty = made(kind)
+        for fill in ("water", "broth", "ramen", "kimchi"):
+            plain, topped = made(kind, fill=fill), made(kind, fill=fill, topping=["kimchi", "noodle_block"])
+            assert not np.array_equal(plain, empty) and len(topped) > len(plain), (kind, fill)
+            assert (topped[:, 19] == solid.NOODLE).sum() > 1, (kind, fill)
+        level = [color(made(kind, fill="water", **more), props.FILL["water"])[:, 13].max() for more in ({}, {"topping": ["noodle_block"]})]
+        assert level[0] == level[1], kind
+        dry = made(kind, fill="water", topping=["noodle_block"])
+        dry = dry[dry[:, 19] == solid.NOODLE]
+        assert (dry[:, 13] + dry[:, 7]).max() > level[0] + .01, kind
+
+
 # ---- 받칠 곳 없이 떠 있는 것
 def floating(what="bottle", acts=(), **more):
     return Show(scene.normalize(small(things=[{"id": "table", "kind": "table", "at": [.9, 0]}, {"id": "it", "kind": what, "at": [.6, .1], "lift": 1.2, **more}], cast=[{"id": "man", "kind": "adult", "at": [0, .1], "face": "right"}], acts=list(acts), camera=[{"look": "man"}])), 5)
@@ -1017,6 +1037,49 @@ def test_a_thing_put_in_a_basket_goes_with_the_basket():
     show = Show(scene.normalize(spec), 8)
     away = [np.linalg.norm(show.item("apple", t)[:3, 3] - show.item("basket", t)[:3, 3]) for t in (4, 5, 6, 7.5)]
     assert max(away) < .3 and show.item("basket", 7.5)[1, 3] > .3
+
+
+DOORBELL = {"kind": "build", "parts": [{"shape": "box", "size": [.12, .18, .04], "at": [0, .09, 0]}, {"shape": "ball", "size": [.05, .05, .03], "at": [0, .1, .02], "color": "red"}]}
+
+
+@pytest.mark.parametrize("place, thing, high", [
+    ("hallway", {**DOORBELL, "at": [.4, -2.4]}, 1.2), ("room", {**DOORBELL, "at": "back"}, 1.2), ("elevator", {**DOORBELL, "at": [1.65, .2], "face": "left"}, 1.1),
+    ("room", {"kind": "clock", "at": "back"}, 1.4), ("room", {"kind": "phone", "at": [.4, -2.45]}, 1.2),
+    ("room", {"kind": "apple", "at": [.4, .2], "sway": "wobble"}, 1.2), ("room", {"kind": "apple", "at": [.4, .2], "sway": "shake"}, 1.2), ("room", {"kind": "gift", "at": [.4, .2], "show": [.3, 1]}, 1.2),
+])
+def test_things_on_a_wall_or_meant_to_hover_are_not_dropped(place, thing, high):
+    """초인종·엘리베이터 단추·벽시계에 손을 뻗는다고 그것이 바닥에 떨어지지 않는다(이슈 #187 검토 1)."""
+    spec = small(set={"kind": place}, things=[{"id": "it", "lift": high, **thing}], cast=[{"id": "man", "kind": "adult", "at": {"by": "it"}}], acts=[{"who": "man", "do": "reach", "to": {"by": "it"}, "start": .2, "end": .7}], camera=[{"look": "man"}])
+    show = Show(scene.normalize(spec), 4)
+    assert abs(show.item("it", 2)[1, 3] - high) < .1 and not any("떠 있어" in w for w in show.warnings)
+
+
+@pytest.mark.parametrize("who, thing, lift", [("adult", "ramen_bag", .65), ("adult", "pot", .65), ("child", "cup", .5), ("dog", "bone", .4)])
+def test_a_thing_grabbed_at_once_in_front_of_someone_is_in_hand_from_the_start(who, thing, lift):
+    """"이미 들고 있음"을 at 곁 + lift + 0초 grab으로 적은 것(이슈 #187 검토 2): 바닥에서 주워 올리지 않는다."""
+    spec = small(things=[{"id": "it", "kind": thing, "at": {"by": "me"}, "lift": lift}], cast=[{"id": "me", "kind": who, "at": "left", "face": "right"}],
+                 acts=[{"who": "me", "do": "walk", "to": "right", "start": 0, "end": .5}, {"who": "me", "do": "grab", "what": "it", "start": 0, "end": .1}, {"who": "me", "do": "drop", "start": .6, "end": .8}], camera=[{"look": "me"}])
+    show = Show(scene.normalize(spec), 6)
+    role = show.roles["me"]
+    for t in np.linspace(0, 3.4, 18):
+        x, z = show.root(role, t)[:2]
+        spot = show.item("it", t)[:3, 3]
+        assert spot[1] > .2 * role.body.size and np.hypot(spot[0] - x, spot[2] - z) < .75 * role.body.size, t
+    assert show.root(role, 3)[0] > .8 and show.item("it", 6)[1, 3] < .05  # 걸음도 밀리지 않고, 내려놓으면 바닥에 있다
+    assert not show.warnings
+
+
+def test_a_floating_thing_far_from_the_hand_is_still_put_down():
+    show = floating(acts=[{**GRAB, "start": 0, "end": .4}], at=[1.6, .1])
+    assert show.item("it", 0)[1, 3] == pytest.approx(show.items["table"].top)
+
+
+def test_a_built_stove_holds_what_was_floating_behind_it():
+    """build로 지은 가스레인지·탁자도 받침이다: 봉지가 그 뒤 바닥으로 떨어지지 않는다(이슈 #187 검토 2)."""
+    stove = {"id": "stove", "kind": "build", "at": [1.0, -.8], "parts": [{"shape": "box", "size": [1.0, .8, .6], "at": [0, .4, 0]}, {"shape": "box", "size": [1.04, .04, .64], "at": [0, .82, 0], "color": "dark gray"}]}
+    spec = small(things=[stove, {"id": "it", "kind": "ramen_bag", "at": [1.0, -1.35], "lift": 1.2}], cast=[{"id": "man", "kind": "adult", "at": [.2, -.8], "face": "right"}], acts=[{**GRAB, "start": .3, "end": .7}], camera=[{"look": "man"}])
+    show = Show(scene.normalize(spec), 5)
+    assert show.item("it", 0)[1, 3] == pytest.approx(.84, abs=.01) and any("stove" in w for w in show.warnings)
 
 
 def test_people_stand_beside_a_huge_tank_not_in_it():
@@ -1099,7 +1162,39 @@ def test_one_wall_of_the_elevator_is_left_out_when_the_camera_is_behind_it():
     rows = stage.kit.array()
     front, side, inside = (len(stage.seen(rows, np.array(eye))) for eye in ((0, 1.2, 5), (4, 1.2, 4), (0, 1.2, 0)))
     assert front == inside == len(rows) and side < len(rows) - 10
-    assert sets.make(scene.normalize(small())["set"]).cut == []
+
+
+def wide_open(show, camera, t, name):
+    """카메라에서 그 인물까지, 카메라에만 보이는 벽·천장(GHOST)에 막히지 않은 몫."""
+    kit, view = show.kit(t), camera.view(t)
+    mine = kit.array()[np.array(kit.owners) == name]
+    rows = show.stage.seen(kit.array(), view.eye)
+    walls = rows[rows[:, 15].astype(int) // 8 % 2 == solid.GHOST]
+    hit, _ = tree.cast(walls[walls[:, [3, 7, 11]].max(1) > .4], view.eye, mine[:, 12:15] - view.eye)
+    return float((hit > .97).mean())
+
+
+@pytest.mark.parametrize("kind", ["room", "shop", *(k for k in NEW_PLACES if k not in ("rooftop", "alley"))])
+def test_no_wall_or_ceiling_hides_the_people_from_any_height(kind):
+    """욕실·복도·사무실을 위(top)에서 찍으면 카메라가 천장 밖으로 나가 빈 화면이 되던 것(이슈 #187 검토 3)."""
+    for look, size, height, side in ((["man", "pal"], "all", "top", "auto"), (["man", "pal"], "all", "high", "right"), ("man", "full", "top", "left"), (["man", "pal"], "all", "eye", "left")):
+        spec = small(set={"kind": kind}, things=[], cast=[{"id": "man", "kind": "adult", "at": "left"}, {"id": "pal", "kind": "adult", "at": "right"}], acts=[], camera=[{"look": look, "size": size, "height": height, "from": side}])
+        _, show, camera = draw.prepare(spec, 2)
+        assert wide_open(show, camera, 1, "man") > .95 and not any("가려질" in w for w in camera.warnings), (size, height, side)
+
+
+def test_inside_the_room_every_wall_is_still_there():
+    for kind in ("room", "hallway", "office"):
+        stage = sets.make(scene.normalize(small(set={"kind": kind}))["set"])
+        rows, tall = stage.kit.array(), stage.limit[3] + .3
+        assert len(stage.seen(rows, np.array([0, tall - .02, 5]))) == len(rows) > len(stage.seen(rows, np.array([0, tall + .1, 5]))), kind
+
+
+def test_a_very_tall_thing_can_be_filmed():
+    for size in ("knee", "full", "detail"):
+        spec = small(set={"kind": "alley"}, things=[{"id": "pole", "kind": "utility_pole", "at": "center", "size": 1.98}], cast=[], acts=[], camera=[{"look": "pole", "size": size, "height": "top"}])
+        _, show, camera = draw.prepare(spec, 2)
+        assert np.isfinite(camera.view(1).eye).all()
 
 
 def test_a_night_studio_is_dark_and_far_cameras_do_not_fade_people():
@@ -1197,7 +1292,7 @@ def test_scenes_of_engine_2_are_drawn_the_same(gl):
         _, show, camera = draw.prepare(sample["scene"], sample["seconds"])
         new = painter.picture(*draw.moment(show, camera, .55 * sample["seconds"]), show.stage.light).astype(int)
         was = old[n // 6 * 320:n // 6 * 320 + 320, n % 6 * 180:n % 6 * 180 + 180]
-        assert (np.abs(new - was).max(2) > 12).mean() < .004, n
+        assert (np.abs(new - was).max(2) > 12).mean() < .008, n  # 앞치마 견본이 그래픽카드에 따라 .003~.0055
 
 
 def test_draws_a_dog_in_a_warm_room(gl, tmp_path):

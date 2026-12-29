@@ -14,7 +14,7 @@ SURFACE = {"sofa": .41, "chair": .41, "bench": .4, "bed": .4, "table": .62, "low
            "plate": .03, "box": .34, "rock": .3, "bowl": .085, "cup": .09, "pot": .13, "basket": .1, "boat": .24,
            "mat": .02, "bathtub": .1, "washbasin": .72, "sink": .8, "stove": .83, "office_desk": .62, "office_chair": .435, "long_table": .622, "water_tank": .3, "kimchi_box": .12}
 FILL = {"kibble": "#9a5a2c", "water": "#a9dcf2", "milk": "#fffaf0", "rice": "#fff9ea", "soup": "#e8843c", "coffee": "#6a4128", "broth": foods.BROTH, "ramen": foods.BROTH, "noodles": foods.WET, "kimchi": "#cf3413"}
-LIQUID_TOP = {"bowl": .086, "cup": .103, "pot": .158, "basket": .138, "bathtub": .4, "water_tank": 1.02}  # 국물·물을 담았을 때 그 겉의 높이
+LIQUID_TOP = {"bowl": .086, "cup": .103, "pot": .158, "basket": .138, "bucket": .205, "bathtub": .4, "water_tank": 1.02}  # 국물·물을 담았을 때 그 겉의 높이
 SPOUT = {"shower": (.36, 1.82, 0), "sink": (-.04, 1.0, -.2), "washbasin": (-.04, .86, 0)}  # 물줄기(stream)를 여기에 놓으면 물이 나오는 자리
 GRIP = {"chopsticks": foods.HANG}  # 면이 걸린 젓가락은 가운데가 아니라 젓가락 높이를 쥔다
 FINISH = {"matte": MATTE, "wood": GRAIN, "metal": METAL, "fur": FUR, "glow": GLOW}
@@ -279,13 +279,24 @@ def bathtub(k, c, a, t):
         k.box(move(0, .37, 0), (.36, .03, .76), rgb(FILL[t["fill"]]), .01, mat=WATER)
         if t["fill"] == "ramen":
             _tub_noodles(k, .39, .3)
+    if t.get("topping"):
+        wet = t["fill"] == "ramen"  # 라면에는 달걀·파가 이미 얹혀 있다
+        for i, name in enumerate(n for n in t["topping"] if not (wet and n in foods.PLAIN)):  # 긴 욕조를 따라 늘어놓는다
+            one = Kit()
+            foods.fill(one, "none", (.425 if wet else .41) if t["fill"] in FILL else .14, .3, 1.0, [name])
+            k.join(one, move(0, 0, (0, .42, -.42, .2)[i]))
+
+
+def bucket(k, c, a, t):
+    wares.bucket(k, c, a, t)
+    _fill(k, t["fill"], .215, .128, topping=t.get("topping"))
 
 
 def water_tank(k, c, a, t):
     wares.water_tank(k, c, a, t)
     if t["fill"] in ("ramen", "noodles", "kimchi", "broth") or t.get("topping"):
-        foods.fill(k, t["fill"], 1.032, .55, t.get("level", 1.0), foods.PLAIN if t.get("topping") is None and t["fill"] == "ramen" else t.get("topping") or ())
-    elif t["fill"] in FILL:
+        foods.fill(k, t["fill"], 1.032 if t["fill"] in FILL else .35, .55, t.get("level", 1.0), foods.PLAIN if t.get("topping") is None and t["fill"] == "ramen" else t.get("topping") or ())
+    if t["fill"] in FILL and t["fill"] not in ("ramen", "noodles", "kimchi", "broth"):
         k.rod(move(0, 1.0, 0), .55, .55, .02, rgb(FILL[t["fill"]]), r=.004, mat=GLAZE)
 
 
@@ -528,7 +539,7 @@ MAKERS = {name: value for name, value in list(globals().items()) if callable(val
     "fridge", "lamp", "tv", "plant", "door", "window", "picture", "bottle", "can", "bag", "gift", "kibble", "bone", "bread", "apple", "fish", "cake", "ball", "book", "phone", "letter",
     "coin", "clock", "tree", "pine", "bush", "flower", "fence", "house", "dog_house", "car", "street_lamp", "sign", "mailbox", "boat", "stream", "smoke", "fire")}
 MAKERS["build"] = build_parts
-MAKERS.update({made.__name__: made for made in (*wares.THINGS, *foods.THINGS) if made.__name__ not in ("bathtub", "water_tank")}, bathtub=bathtub, water_tank=water_tank)
+MAKERS.update({made.__name__: made for made in (*wares.THINGS, *foods.THINGS) if made.__name__ not in ("bathtub", "water_tank", "bucket")}, bathtub=bathtub, water_tank=water_tank, bucket=bucket)
 
 
 def make(thing, time="day", level=1.0, open_=None):
@@ -549,4 +560,6 @@ def surface(thing, high):
     """위에 놓는 높이(안에 담는 것은 그 안의 높이). 모르는 것은 꼭대기."""
     if thing["kind"] == "bowl" and thing.get("fill", "none") == "none":
         return .02 * thing["size"]
+    if thing["kind"] == "bucket":  # 손잡이 위가 아니라 안에
+        return (.03 if thing.get("fill", "none") in ("none", *foods.LIQUID) else .18) * thing["size"]
     return SURFACE[thing["kind"]] * thing["size"] if thing["kind"] in SURFACE else float(high[1])
