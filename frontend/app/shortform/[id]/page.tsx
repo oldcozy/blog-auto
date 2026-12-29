@@ -10,7 +10,7 @@ import { WorkerNotice } from "@/components/WorkerNotice";
 import { api, finalReviewBusy, isConflict, isNotFound, shortformApi, type Shortform, type ShortformUsage, type WorkerStatus } from "@/lib/api";
 import { usePolling } from "@/lib/poll";
 
-import { STEPS, isStep, secondsLabel, shortformName, stageOf, statusBadge, stepIndex, won, workingLine, type Step } from "../shortformText";
+import { STEPS, isStep, secondsLabel, shortformName, stageOf, statusBadge, stepIndex, stepLabel, won, workingLine, type Step } from "../shortformText";
 import type { StepProps } from "./common";
 import { ScriptStep } from "./ScriptStep";
 import { TitleEdit } from "./TitleEdit";
@@ -170,7 +170,7 @@ export default function ShortformPage() {
             style={stepIndex(s.id) > stepIndex(stage) ? { opacity: 0.5 } : undefined}
             onClick={() => go(s.id)}
           >
-            {s.label}
+            {stepLabel(s, sf)}
             {stepIndex(s.id) < stepIndex(stage) && <span className="count">✓</span>}
           </button>
         ))}

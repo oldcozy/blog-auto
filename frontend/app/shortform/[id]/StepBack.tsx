@@ -2,7 +2,7 @@
 
 import { Button } from "@/components/ui/Button";
 import { ConfirmButton } from "@/components/ui/ConfirmButton";
-import { shortformApi, type Shortform, type ShortformChange } from "@/lib/api";
+import { shortformApi, type Shortform, type ShortformChange, type ShortformMood } from "@/lib/api";
 
 import css from "../shortform.module.css";
 import { stageOf, stepIndex, type Step } from "../shortformText";
@@ -23,10 +23,18 @@ export function changeLine(sf: Shortform, key: ShortformChange): string {
     .join(" ");
 }
 
-/** 다시 만들 것 / 그대로 둘 것 두 줄. title을 주면 그 위에 무엇을 바꿀 때인지 적는다. */
-export function ChangeLines({ sf, change, title }: { sf: Shortform; change: ShortformChange; title?: string }) {
-  const lines = changeOf(sf, change);
-  if (!lines) return null;
+/** 조사에 딸린 줄(서버 depends._lines): 새 대본이 병맛이면 조사가 없고, 병맛에서 담백하게로 오면 조사부터 한다(#180). */
+const RESEARCH = "조사";
+const FACTS = "찾아 둔 사실";
+
+/** 다시 만들 것 / 그대로 둘 것 두 줄. title을 주면 그 위에 무엇을 바꿀 때인지, mood를 주면 그 분위기로 새로 쓸 때의 줄. */
+export function ChangeLines({ sf, change, title, mood }: { sf: Shortform; change: ShortformChange; title?: string; mood?: ShortformMood }) {
+  const found = changeOf(sf, change);
+  if (!found) return null;
+  const lines = {
+    remake: mood ? [...(mood === "plain" ? [RESEARCH] : []), ...found.remake.filter((x) => x !== RESEARCH)] : found.remake,
+    keep: mood ? found.keep.filter((x) => x !== FACTS) : found.keep,
+  };
   return (
     <div className={css.change}>
       {title && <p className={css.changeTitle}>{title}</p>}
@@ -75,7 +83,7 @@ export function StepBack({ sf, step, canEdit, busy, run }: Pick<StepProps, "sf" 
     return (
       <p className="notice" role="note">
         최종 승인한 편이라 보기만 할 수 있어요.
-        {step === "script" && " 대본이 마음에 안 들면 아래 [다시 조사하고 대본 쓰기]로 새로 쓸 수 있어요."}
+        {step === "script" && ` 대본이 마음에 안 들면 아래 [${sf.script_mood === "absurd" ? "대본 다시 쓰기" : "다시 조사하고 대본 쓰기"}]로 새로 쓸 수 있어요.`}
       </p>
     );
   }
@@ -87,7 +95,7 @@ export function StepBack({ sf, step, canEdit, busy, run }: Pick<StepProps, "sf" 
         보기만 하면 아무것도 바뀌지 않아요. {sf.has_video ? "돌아가서 고쳐도 지금 영상은 새 영상이 다 만들어질 때까지 남아 있어요." : "돌아가서 고치면 바뀐 것만 다시 만들어요."}
       </p>
       <div className={css.changes}>
-        {WAYS[step].map(([change, title]) => (
+        {WAYS[step].filter(([change]) => change !== "research" || sf.script_mood !== "absurd").map(([change, title]) => (
           <ChangeLines key={change} sf={sf} change={change} title={title} />
         ))}
       </div>

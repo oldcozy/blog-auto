@@ -894,7 +894,7 @@ def picked_hook(options: dict | None) -> str:
 
 
 def fit_scenes(data: dict, claim_ids: set[str], scenes_max: int, options: dict | None = None, image_on: bool = False,
-               target_seconds: int = 60, strict_shots: bool = False) -> "Script":
+               target_seconds: int = 60, strict_shots: bool = False, extras: tuple[str, ...] = ()) -> "Script":
     """AI 대본을 장면 꼴로 맞춘다(클립 해설형 #61과 같은 방식: 자르지 않는다).
 
     긴 장면 글은 같은 화면의 여러 장면으로 나누고(split_scene_text), 상한을 넘으면 같은 화면의 이웃 조각을 합치고(merge_pieces),
@@ -902,7 +902,8 @@ def fit_scenes(data: dict, claim_ids: set[str], scenes_max: int, options: dict |
     따로 장면으로 넣는다(고정 문구라 지어낸 말이 아니다).
 
     샷 계획(이슈 #105): strict_shots(첫 답)면 모델이 정한 계획이 규칙(shot_problems)을 어길 때 ShapeError로 한 번 다시 묻는다.
-    마지막에는 언제나 plan_shots로 고쳐 맞춘다(다시 물은 답·나눈 조각·첫마디 장면도 규칙을 지키게)."""
+    마지막에는 언제나 plan_shots로 고쳐 맞춘다(다시 물은 답·나눈 조각·첫마디 장면도 규칙을 지키게).
+    extras: 그대로 장면에 옮길 글 칸(병맛의 말한 사람 등, app/ai/absurd.EXTRAS). 담백하게는 비운다."""
     options = options or {}
     raw = data.get("scenes")
     if not isinstance(raw, list) or len(raw) < 3:
@@ -929,7 +930,8 @@ def fit_scenes(data: dict, claim_ids: set[str], scenes_max: int, options: dict |
         if hero and visual.get("hero") is True:
             plan["hero"] = hero  # 나오는 장면마다 같은 글(그리는 쪽은 이것이 같은 장면끼리 참고 그림을 쓴다)
         scenes.append({"text": tidy_breaks(" ".join(scene["text"].split())), "claim_ids": list(dict.fromkeys(ids)),
-                       "names": names[:6], "accent": accents.clean(scene.get("accent")), "part": stories.part_of(scene), "visual": plan})
+                       "names": names[:6], "accent": accents.clean(scene.get("accent")), "part": stories.part_of(scene), "visual": plan,
+                       "extra": {key: value for key in extras if (value := _text(scene.get(key), 120))}})
     _join_first(scenes, fixed_phrases(options)[0], picked_hook(options))
     fit_reveals(scenes)
     look = pick_look(data, scenes)
@@ -981,7 +983,7 @@ def fit_scenes(data: dict, claim_ids: set[str], scenes_max: int, options: dict |
                                         visual.get("setting") or "", bool(visual.get("shot_auto")), hero=hero_of(visual))
         result.append({"n": n, "text": text, "claim_ids": scene["claim_ids"], "names": scene["names"], "visual": visual,
                        "seconds": scene_seconds(text), "accent": accents.resolve(scene.get("accent"), text),
-                       **({"part": scene["part"]} if scene["part"] else {})})
+                       **({"part": scene["part"]} if scene["part"] else {}), **scene["extra"]})
     return Script(result, look)
 
 
