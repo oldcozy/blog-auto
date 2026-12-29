@@ -1752,7 +1752,7 @@ details[open] > summary::after {
   --canvas: #f4f4f4;
   --surface: #ffffff;
   --text: #111111;
-  --muted: #8a8a8a;
+  --muted: #6b6b6b; /* 흰 바탕 5.3:1, 옅은 바탕(회색·파랑·빨강·노랑)에서도 4.7:1 이상(#205) */
   --faint: #b2b2b2;
   --border: #ececec;
   --border-strong: #d6d6d6;
