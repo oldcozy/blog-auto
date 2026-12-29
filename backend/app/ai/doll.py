@@ -37,6 +37,14 @@ RULES = """[지킬 것]
 - 물건 목록에 없는 것은 비슷한 것으로 때우지 말고 build로 짓습니다(알아볼 수 있게 조각 5~20개). 커지고 옮겨지고 차오르는 것은 moves·sway·show·flood로 적습니다.
 - 글자·숫자·간판·로고는 그릴 수 없습니다. 숫자는 자막이 말하고, 화면은 개수·크기·길이의 차이로 보여 줍니다."""
 
+# 지어낸 이야기(병맛, 이슈 #180)의 대본에만 붙인다: 대사마다 말한 이, 글로 말하지 않는 화면 속 장난
+STORY_RULES = """[이야기의 대사와 장난]
+- 지어낸 이야기입니다. 말도 안 되는 일도 인물들은 진지하게 합니다. 웃거나 놀라는 몸짓으로 웃기려 하지 않습니다.
+- [말한 이]가 있는 장면에서는 **그 인물이 화면에 있고, 대사가 나오는 동안 그 인물만 말합니다**(do: talk). 듣는 인물은 말하는 쪽을 봅니다.
+  등장인물표에 없는 말한 이(방송·전화 너머의 목소리)면 그 소리가 나오는 물건이나 듣는 인물을 보여 줍니다.
+- [화면 속 장난]이 있으면 **화면에 실제로 보이게** 그립니다: 카메라에 들어오고 자막(가운데 조금 아래)에 가리지 않는 곳에, 물건(없으면 build)과 행동으로 넣습니다.
+  그래도 작은 장난이라 그 문장의 일보다 눈에 띄면 안 됩니다."""
+
 
 @dataclass
 class Item:
@@ -47,6 +55,8 @@ class Item:
     change: str = ""  # 대본이 정한 "A → B"
     history: list = field(default_factory=list)  # [{recipe: 거절된 설명, problems: 까닭}]
     wish: str = ""  # 사용자가 적은 바람 한 줄, 또는 검수가 찾은 어긋남
+    speaker: str = ""  # 대사를 말한 이(지어낸 이야기에만, 이슈 #180)
+    gag: str = ""  # 글로 말하지 않는 화면 속 장난(지어낸 이야기에만)
 
 
 def _json(value) -> str:
@@ -55,17 +65,30 @@ def _json(value) -> str:
 
 def _script_lines(scenes: list[Item]) -> str:
     return "\n".join(f"장면 {s.n} ({s.seconds:.1f}초): {writer._data(s.text.replace('==', ''), 300)}"
-                     + (f" [달라지는 것: {writer._data(s.change, 160)}]" if s.change else "") for s in scenes)
+                     + (f" [달라지는 것: {writer._data(s.change, 160)}]" if s.change else "") + _extras(s) for s in scenes)
+
+
+def _extras(item: Item) -> str:
+    return (f" [말한 이: {writer._data(item.speaker, 40)}]" if item.speaker else "") + (f" [화면 속 장난: {writer._data(item.gag, 160)}]" if item.gag else "")
+
+
+def _story_rules(scenes: list[Item]) -> str:
+    return f"\n\n{STORY_RULES}" if any(s.speaker or s.gag for s in scenes) else ""
 
 
 # ---------- 등장인물표 ----------
 
-def sheet_prompt(topic: str, title: str, scenes: list[Item], problems: str = "") -> str:
+def sheet_prompt(topic: str, title: str, scenes: list[Item], problems: str = "", people: list[dict] | None = None) -> str:
+    """people은 이야기에 적힌 등장인물 [{name, look}](지어낸 이야기에만): 생김새를 여기에 맞추고, 대사의 말한 이와 이름으로 짝짓는다."""
+    named = "\n".join(f"- {writer._data(who.get('name'), 40)}: {writer._data(who.get('look'), 200)}" for who in people or [])
     return f"""짧은 세로 해설 영상 한 편을 블록 장난감 인형극으로 만듭니다. 장면을 쓰기 전에, 한 편 내내 똑같아야 하는 것부터 정하세요.
 
 [주제] {writer._data(topic, 200)}  [제목] {writer._data(title, 100)}
 [대본]
-{_script_lines(scenes)}
+{_script_lines(scenes)}{f"""
+
+[이야기의 등장인물] 생김새를 여기에 맞추고, cast(물건이면 things)에 name으로 이 이름을 그대로 적습니다.
+{named}""" if named else ""}{_story_rules(scenes)}
 
 [장면 형식 설명]
 {blocks.describe()}
@@ -95,6 +118,8 @@ def clean_sheet(raw: dict, numbers: list[int]) -> tuple[dict | None, list[str]]:
     """(정리한 등장인물표 또는 None, 고칠 점). 생김새·빛깔은 장면 검사기로 하나씩 본다."""
     problems: list[str] = []
     places, cast, things = {}, {}, {}
+    names = {str(row.get("id") or ""): name for row in (*_rows(raw.get("cast"), CAST_MAX), *_rows(raw.get("things"), THINGS_MAX))
+             if (name := writer._text(row.get("name"), 40))}
     for row in _rows(raw.get("places"), PLACES_MAX):
         place = {key: row[key] for key in PLACE_KEYS if row.get(key)}
         _, bad, _ = blocks.check({"version": 1, "set": place, "cast": [{"id": "x", "kind": "dog"}]})
@@ -123,7 +148,7 @@ def clean_sheet(raw: dict, numbers: list[int]) -> tuple[dict | None, list[str]]:
     missing = [n for n in numbers if str(n) not in plans]
     if missing:
         problems.append(f"scenes: 빠진 장면이 있어요({', '.join(map(str, missing))})")
-    return (None if problems else {"places": places, "cast": cast, "things": things, "scenes": plans}), problems
+    return (None if problems else {"places": places, "cast": cast, "things": things, "scenes": plans, **({"names": names} if names else {})}), problems
 
 
 def _looks(row: dict) -> dict:
@@ -134,13 +159,13 @@ def _looks(row: dict) -> dict:
     return {"kind": row.get("kind"), **{key: row[key] for key in ("size", *names) if row.get(key) is not None}}
 
 
-def write_sheet(topic: str, title: str, scenes: list[Item], problems: str = "", ask=None) -> tuple[dict | None, list[str]]:
+def write_sheet(topic: str, title: str, scenes: list[Item], problems: str = "", ask=None, people: list[dict] | None = None) -> tuple[dict | None, list[str]]:
     """등장인물표를 묻는다. (표 또는 None, 고칠 점). Claude 오류(로그인·한도 등)는 그대로 올린다."""
     numbers = [s.n for s in scenes]
     if ask is None and writer._fake():
         return _fake_sheet(numbers), []
     try:
-        raw = writer.parse_json((ask or _ask)([sheet_prompt(topic, title, scenes, problems)]))
+        raw = writer.parse_json((ask or _ask)([sheet_prompt(topic, title, scenes, problems, people)]))
     except writer.ShapeError as exc:
         return None, [f"답을 읽지 못했어요({exc})"]
     return clean_sheet(_no_nul(raw), numbers)
@@ -211,6 +236,11 @@ def scenes_prompt(sheet: dict, script: list[Item], items: list[Item], before: tu
         plan = sheet["scenes"].get(str(item.n)) or {}
         lines = [f"[장면 {item.n}] {item.seconds:.1f}초", f"말: {writer._data(item.text.replace('==', ''), 300)}",
                  f"곳: {plan.get('place') or ''} · 벌어지는 일: {plan.get('beat') or ''} · 끝난 뒤: {plan.get('after') or ''}"]
+        if item.speaker:
+            who = next((key for key, name in (sheet.get("names") or {}).items() if name == item.speaker), "")
+            lines.append(f"말한 이: {writer._data(item.speaker, 40)}{f' (id: {who})' if who else ''}")
+        if item.gag:
+            lines.append(f"화면 속 장난(화면에 꼭 보이게): {writer._data(item.gag, 160)}")
         if item.wish:
             lines.append(f"**이번에 꼭 바꿀 것**: {writer._data(item.wish, 400)} (이것이 '벌어지는 일'보다 먼저입니다)")
         for old in item.history[-2:]:
@@ -226,13 +256,13 @@ def scenes_prompt(sheet: dict, script: list[Item], items: list[Item], before: tu
 [형식]
 {blocks.describe()}
 
-{RULES}
+{RULES}{_story_rules(script)}
 
 [대본 전체]
 {_script_lines(script)}
 
 [등장인물표]
-{_json({key: sheet[key] for key in ("places", "cast", "things")})}
+{_json({key: sheet[key] for key in ("places", "cast", "things", "names") if key in sheet})}
 
 {near}
 

@@ -529,16 +529,16 @@ def write_next(session: Session, run_id: int, beat=None, ask=None) -> bool:
     if not batch:
         session.commit()
         return True
-    items = [writer.Item(row.scene_no, row.text, row.seconds, _change(sf, row.scene_no), list(row.history or []), row.picture) for row in batch]
+    items = [_item(sf, row.scene_no, row.text, row.seconds, list(row.history or []), row.picture) for row in batch]
     ids, problems, is_open = [row.id for row in batch], str(_state(sf).get("problems") or ""), bool(_state(sf).get("open"))
     before, after = _near(sf, rows, items[0].n - 1), _near(sf, rows, items[-1].n + 1)
-    shortform_id, topic, title = sf.id, sf.topic, sf.title
+    shortform_id, topic, title, people = sf.id, sf.topic, sf.title, _people(sf)
     session.commit()
     what = "등장인물 정하는" if sheet is None else f"장면 {', '.join(str(i.n) for i in items)} 짜는"
     started, failure, answer = time.monotonic(), None, None
     try:
         with beat(f"숏폼 {shortform_id} {what} 중") if beat else motion._nothing():
-            answer = writer.write_sheet(topic, title, script, problems, ask) if sheet is None else writer.write_scenes(
+            answer = writer.write_sheet(topic, title, script, problems, ask, people) if sheet is None else writer.write_scenes(
                 sheet, script, items, before, after, ask, is_open)
     except Exception as exc:  # 어떤 오류든 대기열을 멈추지 않는다
         failure = exc
@@ -584,8 +584,20 @@ def _change(sf: models.Shortform, n: int) -> str:
     return motion.goal_of((_numbers(sf).get(n) or {}).get("visual"))
 
 
+def _item(sf: models.Shortform, n: int, text: str, seconds: float, history: list = (), wish: str = "") -> writer.Item:
+    """장면 하나를 Claude에게 줄 모양으로. 말한 이와 화면 속 장난은 지어낸 이야기(병맛, 이슈 #180)의 장면에만 있다."""
+    scene = _numbers(sf).get(n) or {}
+    return writer.Item(n, text, seconds, _change(sf, n), list(history), wish, str(scene.get("speaker") or ""), str(scene.get("gag") or ""))
+
+
 def _script(sf: models.Shortform) -> list:
-    return [writer.Item(n, str(scene.get("text") or ""), assets.scene_seconds(sf, scene), _change(sf, n)) for n, scene in _numbers(sf).items()]
+    return [_item(sf, n, str(scene.get("text") or ""), assets.scene_seconds(sf, scene)) for n, scene in _numbers(sf).items()]
+
+
+def _people(sf: models.Shortform) -> list[dict]:
+    """이야기에 적힌 등장인물 [{name, look}](병맛 대본에만)."""
+    found = ((sf.research or {}).get("story") or {}).get("characters")
+    return [who for who in found if isinstance(who, dict) and who.get("name")] if isinstance(found, list) else []
 
 
 def _near(sf: models.Shortform, rows: list[models.ShortformMotion], n: int) -> tuple[int, dict] | None:

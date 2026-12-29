@@ -667,11 +667,39 @@ def test_another_look_can_use_the_same_road(monkeypatch):
     assert finish.of(sf) == "high" and not finish.approval_refusal(sf)
 
 
+@needs_ffmpeg
+def test_a_made_up_story_gives_claude_the_speaker_and_the_gag(client, program, claude, renders):
+    """병맛 대본(#180): 등장인물의 생김새, 대사를 말한 이, 화면 속 장난이 등장인물표와 장면 지시문에 모두 간다. 고화질과 승인까지 그대로."""
+    sf_id = _make(2)
+    with SessionLocal() as session:
+        sf = session.get(M.Shortform, sf_id)
+        sf.research = {"mood": "absurd", "story": {"characters": [{"name": "7층 할머니", "look": "an old woman in a yellow cardigan"}]}}
+        sf.scenes = [{**sf.scenes[0], "text": "할머니가 말했습니다. \"제 개입니다\"", "speaker": "7층 할머니", "gag": ""},
+                     {**sf.scenes[1], "speaker": "", "gag": "국물 위에 오리가 떠 있다"}]
+        session.commit()
+    claude.sheets = [{**SHEET, "cast": [SHEET["cast"][0], {**SHEET["cast"][1], "name": "7층 할머니"}]}]
+    assert _pictures(client, program, sf_id)["status"] == "voice_wait"
+    sheet, scenes = claude.asked[0], claude.asked[1]
+    assert "7층 할머니: an old woman in a yellow cardigan" in sheet and writer.STORY_RULES in sheet and writer.STORY_RULES in scenes
+    assert all("[말한 이: 7층 할머니]" in text and "[화면 속 장난: 국물 위에 오리가 떠 있다]" in text for text in (sheet, scenes))
+    assert "말한 이: 7층 할머니 (id: mom)" in scenes and "화면 속 장난(화면에 꼭 보이게): 국물 위에 오리가 떠 있다" in scenes
+    assert _draft(client, program, sf_id)["finish"]["stage"] == "draft"
+    _act(client, sf_id, "high-quality")
+    assert _finish(client, program, sf_id)["finish"]["stage"] == "high"
+    assert _act(client, sf_id, "approve-final")["status"] == "approved"
+
+
+def test_a_plain_script_gets_no_story_rules(client, program, claude):
+    _pictures(client, program, _make(1))
+    assert not any(word in text for text in claude.asked for word in ("[이야기의 대사와 장난]", "[이야기의 등장인물]", "말한 이"))
+
+
 def test_same_words_keep_the_doll_scene():
     asset = M.ShortformAsset(kind=M.SF_ASSET_DOLL)
     one = {"text": "강아지가 가요", "visual": {"action": "a"}}
     assert depends.keeps_picture("script", asset, one, {**one, "visual": {"action": "b"}})
     assert not depends.keeps_picture("script", asset, one, {**one, "text": "고양이가 가요"})
+    assert not depends.keeps_picture("script", asset, one, {**one, "gag": "국물 위에 오리가 떠 있다"})  # 새 장난은 새로 짜야 보인다
 
 
 # ---------- 검수 ----------
