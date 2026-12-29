@@ -274,6 +274,24 @@ def test_undo_brings_everything_back(done, change):
     post(client, sf_id, "approve-final")
 
 
+@pytest.mark.parametrize("to, status, edit", [("voice", VOICE, "scenes/2/redraw"), ("script", REVIEW, "scenes/1/text")])
+def test_one_press_goes_back_ready_to_edit_and_cancel_returns_the_video(done, to, status, edit):
+    """[그림 고치기]·[대본 고치기]는 back 한 번이다: 바로 고칠 수 있고, [돌아가기 취소]로 영상까지 그대로 돌아온다(#208)."""
+    client, _, sf_id, calls = done
+    before = snap(sf_id)
+    out = post(client, sf_id, "back", to=to)
+    assert out["status"] == status and out["can_edit"] and out["undo"]["unchanged"] and out["old_video"]
+    out = cancel_back(client, sf_id)
+    assert out["status"] == FINAL and out["undo"] is None and not out["old_video"] and snap(sf_id) == before
+    post(client, sf_id, "back", to=to)
+    post(client, sf_id, edit, **({"text": "새 문장이에요"} if edit.endswith("text") else {}))
+    assert not view(client, sf_id)["undo"]["unchanged"]
+    out = cancel_back(client, sf_id)
+    after = snap(sf_id)
+    assert out["status"] == FINAL and after["video"] == before["video"] and after["voice"] == before["voice"] and after["scenes"] == before["scenes"]
+    assert spent(calls)[2:] == (0, 0)
+
+
 def test_undo_keeps_what_was_uploaded_meanwhile(done):
     """취소해도 그사이 올린 그림은 이전 대본으로 남는다(사람이 지우지 않는 한 잃지 않는다)."""
     client, _, sf_id, _ = done

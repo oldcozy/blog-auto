@@ -158,6 +158,9 @@ export function voiceWhy(info: ShortformNarration | null | undefined, voice: str
 /** 숫자 뒤의 을/를: 장면 2, 5를 · 장면 3을 */
 export const objectParticle = (n: number): string => ([2, 4, 5, 9].includes(n % 10) ? "를" : "을");
 
+/** 숫자 뒤의 로/으로: 장면 2로 · 장면 3으로 */
+export const towardParticle = (n: number): string => ([0, 3, 6].includes(n % 10) ? "으로" : "로");
+
 export const won = (krw: number) => `${Math.round(krw).toLocaleString("ko-KR")}원`;
 export const secondsLabel = (s: number) => (s >= 60 ? `${Math.floor(s / 60)}분 ${Math.round(s % 60)}초` : `${Math.round(s * 10) / 10}초`);
 

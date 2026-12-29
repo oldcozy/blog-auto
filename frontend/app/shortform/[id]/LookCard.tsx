@@ -11,14 +11,14 @@ const LOOKS: { key: ShortformLook; label: string; hint: string }[] = [
   { key: "render3d", label: "3D 그림 느낌", hint: "기계·건물·도로·물건 속 원리" },
   { key: "doll", label: "움직이는 인형", hint: "동물이나 사람이 몸을 움직이는 이야기" },
 ];
-const labelOf = (look: string) => LOOKS.find((l) => l.key === look)?.label ?? "";
+export const lookLabel = (look: string) => LOOKS.find((l) => l.key === look)?.label ?? "";
 
 /** 고른 느낌으로 바꾸는 길(#191). 전체를 다시 그리는 버튼은 지금 단계가 그림·목소리이고 하는 일이 없을 때만 있다. 그 전이면 대본 승인을, 영상 단계면
  * 그림 탭이 읽기 전용이라 [여기로 돌아가서 고치기](StepBack)를 먼저 말한다. */
 function howToRedraw(sf: Shortform, look: ShortformLook): string {
   const button = look === "doll" ? "[인형 장면 전체 다시 짜기]" : "[전부 다시 그리기]";
   if (sf.status === "approved" || sf.status === "cancelled") return "";
-  return `${wayToVisual(sf, true)}${button}를 눌러야 ${labelOf(look)}으로 바뀌어요.`;
+  return `${wayToVisual(sf, true)}${button}를 눌러야 ${lookLabel(look)}으로 바뀌어요.`;
 }
 
 /** 그림 느낌(이슈 #140): AI 추천과 까닭을 보여 주고 한 번 눌러 바꾼다. 안 건드리면 추천대로. 한 편 안에서는 섞지 않는다. */
@@ -26,11 +26,11 @@ export function LookCard({ sf, editable, busy, run }: { sf: Shortform; editable:
   const { look, suggested, why, drawn, stale, custom } = sf.picture_look;
   return (
     <section className="card" aria-labelledby="look-heading">
-      <h2 id="look-heading">그림 느낌</h2>
+      <h2 id="look-heading" tabIndex={-1}>그림 느낌</h2>
       <p className="card-sub">
         {suggested ? (
           <>
-            AI 추천은 <strong>{labelOf(suggested)}</strong>이에요.
+            AI 추천은 <strong>{lookLabel(suggested)}</strong>이에요.
           </>
         ) : (
           "추천이 없는 편이라 사진 느낌으로 그려요."
@@ -69,7 +69,7 @@ export function LookCard({ sf, editable, busy, run }: { sf: Shortform; editable:
       )}
       {stale && (
         <p className="notice warn" role="status" style={{ marginTop: 8 }}>
-          {drawn === "mixed" ? "지금 그림은 두 가지 느낌이 섞여 있어요." : `지금 그림은 ${labelOf(drawn) || "직접 적은 화풍"}으로 그린 것이에요.`} {howToRedraw(sf, look)}
+          {drawn === "mixed" ? "지금 그림은 두 가지 느낌이 섞여 있어요." : `지금 그림은 ${lookLabel(drawn) || "직접 적은 화풍"}으로 그린 것이에요.`} {howToRedraw(sf, look)}
         </p>
       )}
     </section>

@@ -94,6 +94,11 @@ def nothing_new(sf: dict) -> bool:
     return bool((sf["undo"] or {}).get("unchanged"))
 
 
+def awaiting_muse(sf: dict) -> bool:
+    """뮤즈 목소리만 기다리는 때: 주 버튼이 없다([목소리 없이]를 고르면 나온다)."""
+    return bool((sf["narration"] or {}).get("busy")) and not sf["has_voice"] and not (sf["options"].get("voice") or {}).get("source")
+
+
 def drafting(sf: dict) -> bool:
     stage_ = (sf["finish"] or {}).get("stage") or ""
     return sf["has_video"] and (stage_ == "confirmed" or (stage_ == "draft" and not sf["old_video"]))
@@ -139,7 +144,7 @@ BUTTONS = [
     Button("돌아가기 취소", (), lambda sf: bool(sf["undo"]) and (sf["finish"] or {}).get("stage") != "confirmed", "[id]/StepBack.tsx",
            ("if (!canEdit || !sf.undo) return null;", "돌아가기 취소 </Button>", 'label="돌아가기 취소"')),
     # 대본
-    Button("대본 승인", ("script",), review, S, ("{reviewing && canEdit && (", "대본 승인 </Button>")),
+    Button("대본 승인", ("script",), review, S, ("{confirmable && ( <StepAction", 'label: "대본 승인"', "const confirmable = canEdit && reviewing;")),
     Button("이 사실 빼기", ("script",), lambda sf: review(sf) and any(c.get("color") == "red" for c in sf["research"].get("claims") or []), S,
            ('{color === "red" && editable && (', 'label="이 사실 빼기"')),
     Button("뺀 장면 되살리기", ("script",), lambda sf: review(sf) and bool((sf["previous_script"] or {}).get("cut")), S,
@@ -170,9 +175,12 @@ BUTTONS = [
            'const VOICE_LOCKED = new Set(["voice_queued", "voice_working", "render_queued", "rendering", "approved", "cancelled"]);')),
     Button("목소리 빼기", ("visual",), lambda sf: voice_card(sf) and (sf["has_voice"] or bool((sf["options"].get("voice") or {}).get("source"))), V,
            ("{editable && present && (", 'label="목소리 빼기"')),
-    Button("영상 만들기", ("visual",), lambda sf: picking(sf) and not nothing_new(sf), V,
-           ('const canRender = sf.status === "voice_wait" && canEdit;', '{same ? "그래도 다시 만들기" : "영상 만들기"}', 'label="영상 만들기"')),
-    Button("그래도 만들기", ("visual",), lambda sf: picking(sf) and bool(sf["voice_changed_scenes"]), V, ('confirmLabel="그래도 만들기"', "{voiceChanged.length > 0 ? (")),
+    Button("영상 만들기", ("visual",), lambda sf: picking(sf) and not nothing_new(sf) and not awaiting_muse(sf), V,
+           ('const canRender = sf.status === "voice_wait" && canEdit;', "{canRender && ( <StepAction", ': stopped || !waits.length ? { label: "영상 만들기"', "const waitingVoice = !voiceReady && Boolean(sf.narration?.busy);")),
+    Button("예전 영상 그대로 쓰기", ("visual",), lambda sf: picking(sf) and nothing_new(sf), V, ('same ? { label: "예전 영상 그대로 쓰기", press: () => run(() => shortformApi.cancelBack(sf)) }',)),
+    Button("그래도 다시 만들기", ("visual",), lambda sf: picking(sf) and nothing_new(sf), V, ("{same && ( <details", '<ConfirmButton label="그래도 다시 만들기"')),
+    Button("그래도 만들기", ("visual",), lambda sf: picking(sf) and not nothing_new(sf) and bool(sf["voice_changed_scenes"]), V,
+           ('confirm: changedLine ? { what: changedLine, label: "그래도 만들기" } : undefined', "const changedLine = voiceChanged.length ?")),
     Button("뮤즈에게 맡기기", ("visual",), can_send, "[id]/NarrationCard.tsx",
            ('const canSend = !info.can_entrust && (!info.busy || info.status === "waiting");', "뮤즈에게 맡기기 </Button>")),
     Button("이 목소리 쓰기", ("visual",), lambda sf: bool(((sf["narration"] or {}).get("candidate") or {}).get("can_use")) and not sf["narration"]["candidate"]["in_use"],
@@ -180,9 +188,13 @@ BUTTONS = [
     Button("뮤즈 요청 취소", ("visual",), lambda sf: bool((sf["narration"] or {}).get("busy")), "[id]/NarrationCard.tsx", ("{info.busy && (", 'label="뮤즈 요청 취소"')),
     # 영상
     Button("그림 고치기", ("video",), lambda sf: watching(sf) and not sf["old_video"], "[id]/VideoStep.tsx",
-           ("{reviewing && canEdit && (", "그림 고치기 </Button>", "{sf.has_video && !sf.old_video && (")),
+           ("const deciding = reviewing && canEdit && sf.has_video && !sf.old_video;", '<Button disabled={busy} onClick={() => run(() => shortformApi.back(sf, "voice"))}> 그림 고치기 </Button>')),
+    Button("대본 고치기", ("video",), lambda sf: watching(sf) and not sf["old_video"], "[id]/VideoStep.tsx",
+           ("{deciding ? ( <StepAction", '<Button disabled={busy} onClick={() => run(() => shortformApi.back(sf, "script"))}> 대본 고치기 </Button>')),
     Button("고화질로 만들기", ("video",), lambda sf: watching(sf) and drafting(sf), "[id]/VideoStep.tsx",
-           ("{draft ? (", "고화질로 만들기 </Button>", 'const draft = sf.has_video && (stage === "confirmed" || (stage === "draft" && !sf.old_video));')),
+           ('button={ draft ? { label: "고화질로 만들기"', 'const draft = sf.has_video && (stage === "confirmed" || (stage === "draft" && !sf.old_video));')),
+    Button("최종 승인", ("video",), lambda sf: watching(sf) and not sf["old_video"] and not drafting(sf), "[id]/VideoStep.tsx",
+           (': { label: "최종 승인"', 'confirm: { what: "이 영상을 완성본으로 정할까요? 승인하면 그림과 문장을 고칠 수 없어요.", label: "최종 승인하기" }')),
     Button("소리만 바꾸기", ("video",), lambda sf: bool(sf["sound"]) and not sf["sound"]["locked"] and sf["has_video"] and not sf["old_video"], "[id]/FinishCards.tsx",
            ("const editable = canEdit && !info.locked;", "const remix = sf.has_video && !sf.old_video;", '{remix ? "소리만 바꾸기" : "이렇게 넣기"} </Button>', "{(changed || made?.failed) && (")),
     Button("이렇게 넣기", ("video",), lambda sf: bool(sf["sound"]) and not sf["sound"]["locked"] and sf["has_video"] and bool(sf["old_video"]), "[id]/FinishCards.tsx", ()),
@@ -260,12 +272,12 @@ SAYS = [
         lambda sf: "[여기로 돌아가서 고치기]"),
     Say(W, "[다시 조사하고 대본 쓰기]를 눌러 주세요.", "script", lambda sf: research(sf) and not absurd(sf), lambda sf: "[다시 조사하고 대본 쓰기]"),
     Say(S, "승인하기 전에는 [뺀 장면 되살리기]로 돌아올 수 있어요.", "script", lambda sf: review(sf) and bool((sf["previous_script"] or {}).get("cut")), lambda sf: "[뺀 장면 되살리기]"),
-    Say("[id]/StepBack.tsx", '아래 [${sf.script_mood === "absurd" ? "대본 다시 쓰기" : "다시 조사하고 대본 쓰기"}]로 새로 쓸 수 있어요.', "script", lambda sf: sf["status"] == "approved",
+    Say("[id]/StepBack.tsx", '맨 아래 더보기의 [${sf.script_mood === "absurd" ? "대본 다시 쓰기" : "다시 조사하고 대본 쓰기"}]로 새로 쓸 수 있어요.', "script", lambda sf: sf["status"] == "approved",
         lambda sf: "[대본 다시 쓰기]" if absurd(sf) else "[다시 조사하고 대본 쓰기]"),
     Say("[id]/StepBack.tsx", "완성한 그대로 두려면 대본 탭의 [다시 쓰기 그만두기]를 눌러 주세요.", "topic", lambda sf: bool(sf["rewriting"] and sf["final_approved_at"]), lambda sf: "대본 탭의 [다시 쓰기 그만두기]"),
     Say("[id]/TitleEdit.tsx", '대본 탭의 [ {sf.script_mood === "absurd" ? "대본 다시 쓰기" : "대본만 다시 쓰기"}]를 권해요.', "", rewritable,
         lambda sf: "대본 탭의 [대본 다시 쓰기]" if absurd(sf) else "대본 탭의 [대본만 다시 쓰기]"),
-    Say("[id]/VideoStep.tsx", '${reviewing && canEdit ? " 괜찮으면 아래 [고화질로 만들기]를 눌러요." : ""}', "video", lambda sf: watching(sf) and drafting(sf), lambda sf: "[고화질로 만들기]"),
+    Say("[id]/VideoStep.tsx", '고치러 가도 이 영상은 남아 있어요. 거기서 [돌아가기 취소]를 누르면', "video", lambda sf: watching(sf) and not sf["old_video"], lambda sf: "[그림 고치기] 거기서 [돌아가기 취소]"),
     Say(V, "새 영상이 나오기 전에 [돌아가기 취소]를 하면 돌아와요.", "visual", lambda sf: voice_card(sf) and bool(sf["undo"]), lambda sf: "[돌아가기 취소]"),
     Say(V, "영상 탭의 [뮤즈에게 목소리 입히기]로", "visual", lambda sf: voice_card(sf) and not sf["has_voice"], lambda sf: "만든 뒤 영상 탭의 [뮤즈에게 목소리 입히기]"),
     Say(V, "다 되면 [영상 만들기]를 다시 눌러 주세요.", "visual", lambda sf: picking(sf) and is_doll(sf), lambda sf: "다 되면 [영상 만들기]"),
@@ -361,6 +373,7 @@ def found_text(left: Left) -> str:
 # ---------- 길 찾기 ----------
 
 TAB_WORDS = {"영상 탭": "video", "그림·목소리 탭": "visual", "대본 탭": "script", "대본 단계": "script", "올리기 탭": "share", "주제 탭": "topic"}
+ONE_TAP = {"그림 고치기": "visual", "대본 고치기": "script"}
 LATER = re.compile(r"승인하면|다 되면|끝나면|끝난 뒤|그린 뒤|그리면|만든 뒤(?!예요|라)|바꾼 뒤|지운 뒤|돌아온 뒤")
 
 
@@ -379,8 +392,9 @@ def dead_ends(text: str, sf: dict, tab: str, later: list[dict], after_back: Call
         elif name in shown[here]:
             if name == "여기로 돌아가서 고치기" and after_back:
                 now = after_back(here)
-            elif name == "그림 고치기":
-                here = "visual"
+            elif name in ONE_TAP:  # 누르면 그 단계로 바로 돌아간다(#208)
+                here = ONE_TAP[name]
+                now = after_back(here) if after_back else now
         elif LATER.search(text[:found.start()]) and (then := next((one for one in later if name in visible(one)[here if words or stage(one) == stage(sf) else stage(one)]), None)):
             now = then  # 탭을 말하지 않았으면 그때 화면이 저절로 여는 탭에 있어야 한다(단계가 바뀔 때만 따라간다)
             if name == "여기로 돌아가서 고치기" and returned:
@@ -712,10 +726,12 @@ def test_closing_a_form_keeps_what_was_typed():
 
 
 def test_the_screen_asks_for_pictures_only_when_a_person_can_add_them():
-    """차례를 기다리는 동안에는 모든 장면이 비어 있다. "모두 채우면"은 [영상 만들기] 칸(그림·목소리 고르기에서 주인에게만)에서 한 번만 말한다(#205)."""
+    """차례를 기다리는 동안에는 모든 장면이 비어 있다. "모두 채우면"은 지금 할 일 칸(그림·목소리 고르기에서 주인에게만, #208)에서만 말한다(#205)."""
     source = flat((SCREENS / V).read_text(encoding="utf-8"))
-    assert source.count("에 그림이 없어요") == 1
-    assert source.index("{canRender && (") < source.index("에 그림이 없어요")
+    said = source[source.index("if (missing.length > 0 && !waitingPictures) {"):source.index("const toVoice =")]
+    assert source.count("에 그림이 없어요") == said.count("에 그림이 없어요") == 2  # 칸의 글과 띠의 한 줄
+    card = source[source.index("{canRender && ( <StepAction"):]
+    assert "blocked={same ? undefined : stopped}" in card and source.count("missing_pictures") == 1
     assert flat('const canRender = sf.status === "voice_wait" && canEdit;') in source
     # 못 그린 인형 장면의 까닭은 다른 장면을 짜는 중에도 보이고, 할 일은 고칠 수 있는 편에만
     assert flat("<FailedDolls sf={sf} />") in source and flat('const canFix = sf.can_edit && sf.status !== "cancelled";') in source

@@ -42,6 +42,7 @@ export default function ShortformPage() {
   const [step, setStep] = useState<Step | null>(null);
   const lastStage = useRef<Step | null>(null);
   const tabs = useRef<HTMLDivElement>(null);
+  const [dock, setDock] = useState<HTMLDivElement | null>(null);
 
   function go(next: Step) {
     setStep(next);
@@ -152,7 +153,7 @@ export default function ShortformPage() {
   const canEdit = sf.can_edit;
   const stage = stageOf(sf);
 
-  const props: StepProps = { sf, canEdit, busy, run, onError: setError, usage, go, accept };
+  const props: StepProps = { sf, canEdit, busy, run, onError: setError, usage, go, dock, accept };
   const ended = sf.status === "approved" || sf.status === "cancelled";
   // 완성한 편을 다시 조사하는 중: 그만두면 완성으로 돌아가야 하므로 [숏폼 그만두기]를 보이지 않는다(서버도 막는다)
   const finishedRewrite = Boolean(sf.rewriting && sf.final_approved_at);
@@ -194,20 +195,24 @@ export default function ShortformPage() {
           있어요.
         </p>
       )}
-      {error && (
-        <p className="notice error" role="alert">
-          {error}
-          <LoginHint text={error} />
-        </p>
-      )}
-      {conflict && (
-        <div className="notice warn" role="alert">
-          <p>{conflict}</p>
-          <div className="actions">
-            <Button disabled={busy} onClick={reload}>
-              새로 불러오기
-            </Button>
-          </div>
+      {(error || conflict) && (
+        <div id="step-alert" tabIndex={-1}>
+          {error && (
+            <p className="notice error" role="alert">
+              {error}
+              <LoginHint text={error} />
+            </p>
+          )}
+          {conflict && (
+            <div className="notice warn" role="alert">
+              <p>{conflict}</p>
+              <div className="actions">
+                <Button disabled={busy} onClick={reload}>
+                  새로 불러오기
+                </Button>
+              </div>
+            </div>
+          )}
         </div>
       )}
       {sf.error && !sf.working && (
@@ -264,6 +269,8 @@ export default function ShortformPage() {
           )}
         </section>
       )}
+      {/* 주 버튼 띠는 화면 맨 끝에 있어야 어디로 내려도 아래에 붙어 있다(StepAction) */}
+      <div ref={setDock} style={{ display: "contents" }} />
     </main>
   );
 }
