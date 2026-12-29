@@ -922,6 +922,7 @@ def _cast_colors(sf_id: int) -> list[str]:
         return [json.loads(a.prompt)["cast"][0]["color"] for _, a in sorted(jobs.live_assets(sf).items()) if a.status == M.SF_ASSET_DONE]
 
 
+@needs_ffmpeg
 def test_redrawing_everything_sets_new_looks_from_the_wish(client, program, claude, renders):
     sf_id = _make(2)
     _pictures(client, program, sf_id)
@@ -1030,7 +1031,8 @@ FLOATS = {"ok": False, "problems": ["물병이 공중에 떠 있어요"], "fix":
 
 
 def _looked(sf: dict) -> dict[int, str]:
-    return {v["n"]: v["looked"] for v in sf["visuals"]}
+    """장면 칸의 짧은 한 줄과, 펼친 것의 마지막(어떻게 끝났는지)."""
+    return {v["n"]: " | ".join([v["looked"], *v["looked_more"][-1:]]) for v in sf["visuals"]}
 
 
 def test_a_scene_caught_in_its_picture_is_fixed_before_the_draft(client, program, claude, eyes):
@@ -1050,7 +1052,10 @@ def test_a_scene_caught_in_its_picture_is_fixed_before_the_draft(client, program
     assert eyes.pictures[1] == [(384, 683), (1536, 1365), (1536, 1365)] and "물병이 공중에 떠 있어요" in second and '"better"' in second
     rewrite = claude.asked[-1]
     assert "물병이 공중에 떠 있어요" in rewrite and "물병을 탁자에 올려 둔다" in rewrite and "앞에 쓴 설명" in rewrite and "[장면 1]" not in rewrite
-    assert _looked(sf) == {1: "", 2: "그림을 보고 고친 것: 물병이 공중에 떠 있어요 → 물병을 탁자에 올려 둔다", 3: ""}
+    assert _looked(sf) == {1: "", 2: "그림을 보고 1번 고쳐 봤어요: 물병이 공중에 떠 있어요", 3: ""}
+    with SessionLocal() as session:  # 저장은 고칠 방법까지 그대로
+        metas = session.get(M.Shortform, sf_id).options["asset_meta"].values()
+        assert [m["looked"] for m in metas if m.get("looked")] == ["그림을 보고 고친 것: 물병이 공중에 떠 있어요 → 물병을 탁자에 올려 둔다"]
     folder = Path(get_settings().upload_dir) / "shortforms"
     assert len(list(folder.rglob("preview-*.jpg"))) == 1  # 고른 것의 시험 그림은 치운다(고치기 전의 것은 나중에 디스크 정리가 치운다)
 
@@ -1082,7 +1087,7 @@ def test_the_programs_alarms_are_a_reason_to_fix_once(client, program, claude, e
     program.alarms = {1: [[lost], [lost]], 2: [["'bowl'은(는) 인물에게 붙어 있어 그 인물을 따라다녀요", "'cup'이(가) 받칠 곳 없이 공중에 떠 있어 바닥에 내려놓았어요. 들고 있게 하려면 grab을, 둥둥 뜬 것이면 sway float을 적어 주세요"]]}
     sf = _pictures(client, program, _make(2))
     assert [job["scene"] for job in program.sheets] == [1, 2, 1] and lost in claude.asked[-1] and lost[:20] in eyes.asked[0]
-    assert _looked(sf) == {1: "그림을 보고 고친 것: 'bowl'이(가) 화면에 한 번도 나오지 않아요", 2: ""}
+    assert _looked(sf) == {1: "그림을 보고 1번 고쳐 봤어요: 밥그릇이 화면에 한 번도 나오지 않아요", 2: ""}
 
 
 @pytest.mark.parametrize("error", [claude_code.ClaudeLimitError("한도예요"), claude_code.ClaudeError("시간 초과")])
@@ -1243,4 +1248,123 @@ def test_an_answer_that_cannot_be_used_leaves_the_scene_as_it_is():
 
 
 def test_the_writer_is_told_to_fill_the_tall_screen():
-    assert "세로 화면입니다" in writer.RULES and "knee" in writer.RULES
+    """크기와 쪽은 엔진이 고른다(#191). 적으면 그대로 따르므로 비워 두라고 한다."""
+    assert "세로 화면입니다" in writer.RULES and "size·from·height는 비워 둡니다" in writer.RULES
+    assert all(word in writer.RULES for word in ("pour", "add", "stack", "knock", "noodle_pile"))
+    assert "pour·add·stack·knock" in doll_look.RULES
+
+
+# ---------- 말하는 입(#191) ----------
+
+STORY_SHEET = {"places": {"home": {"kind": "room"}}, "cast": {"dog": {"kind": "dog"}, "mom": {"kind": "adult"}}, "things": {}, "scenes": {}, "names": {"mom": "7층 할머니", "radio": "방송"}}
+
+
+def _said(text="할머니가 말했습니다. \"제 개입니다\"", speaker="7층 할머니", cast=("dog", "mom"), acts=()):
+    scene = _scene(1, cast=[{"id": c, "at": at} for c, at in zip(cast, ("left", "right"))], acts=list(acts), things=[])
+    item = writer.Item(1, text, 4.0, speaker=speaker)
+    return writer.write_scenes(STORY_SHEET, [item], [item], ask=lambda _: json.dumps({"scenes": [{"n": 1, "scene": scene}]}))[1]
+
+
+def test_the_one_who_speaks_moves_the_mouth_while_the_line_is_said():
+    made = _said(acts=[{"who": "dog", "do": "bark", "start": 0, "end": 1}, {"who": "dog", "do": "sit", "start": 0}])
+    talks = [a for a in made.scene["acts"] if a["do"] == "talk"]
+    assert [a["who"] for a in talks] == ["mom"] and talks[0]["start"] == pytest.approx(12 / 21, abs=.03) and talks[0]["end"] == 1
+    assert any(a["do"] == "sit" for a in made.scene["acts"]) and not made.problems and not made.notes
+    assert [(a["start"], a["end"]) for a in _said("제 개입니다").scene["acts"]] == [(0, 1)]  # 따옴표가 없으면 전부가 대사
+
+
+def test_talk_that_was_written_before_the_line_is_kept():
+    acts = [{"who": "dog", "do": "talk", "start": 0, "end": .3}, {"who": "mom", "do": "talk", "start": 0, "end": 1}]
+    assert [(a["who"], a["end"]) for a in _said(acts=acts).scene["acts"]] == [("dog", .3), ("mom", 1)]
+
+
+def test_a_speaker_who_is_not_in_the_scene_is_told():
+    assert any("말한 이 'mom'" in note for note in _said(cast=("dog",)).notes)
+    assert not _said(speaker="방송").notes and not _said(speaker="").scene["acts"]  # 인물이 아니거나(방송) 말한 이가 없으면 그대로
+
+
+@pytest.mark.parametrize("speaker", ["할머니", "7층할머니", "옆집 7층 할머니", "7층 할머니(속으로)"])
+def test_a_slightly_different_name_is_the_same_person(speaker):
+    made = _said(speaker=speaker)
+    assert [a["who"] for a in made.scene["acts"] if a["do"] == "talk"] == ["mom"] and not made.notes
+
+
+def test_a_name_that_fits_no_one_or_two_is_told_unless_someone_talks():
+    row = lambda made: SimpleNamespace(best={"notes": made.notes, "preview": {"notes": []}})  # noqa: E731
+    made = _said(speaker="경비 아저씨")
+    assert not made.scene["acts"] and doll._short_alarm(doll._alarms(row(made))[0]) == "말한 이 '경비 아저씨'이(가) 등장인물표의 누구인지 몰라 입이 움직이지 않아요"
+    assert not _said(speaker="경비 아저씨", acts=[{"who": "mom", "do": "talk"}]).notes  # Claude가 골라 적었다
+    two = {**STORY_SHEET, "names": {"mom": "7층 할머니", "dog": "3층 할머니"}}
+    assert writer.speaker_id(two, writer.Item(1, "", 4.0, speaker="할머니")) == "" and writer.speaker_id(two, writer.Item(1, "", 4.0, speaker="3층 할머니")) == "dog"
+
+
+@pytest.mark.parametrize("names, speaker, who", [
+    (["할머니(1층)", "할머니(7층)"], "할머니(7층)", 1),  # 글자까지 같은 이름이 먼저
+    (["할머니(1층)", "할머니(7층)"], "할머니 (7층)", 1),
+    (["나", "언니"], "누나", None),
+    (["11층 아저씨", "언니"], "1층 아저씨", None),
+    (["할머니", "언니"], "3층 할머니", 0),
+    (["할머니(1층)", "할머니(7층)"], "할머니", None),  # 괄호를 떼면 둘이 맞는다
+    (["할머니(1층)", "언니"], "할머니(7층)", None),
+    (["할머니(1층)", "언니"], "7층 할머니", None),
+    (["할아버지", "언니"], "아버지", None),
+])
+def test_no_one_else_moves_the_mouth_when_names_are_alike(names, speaker, who):
+    """말한 이가 아닌 인물의 입이 움직이고, Claude가 맞게 적은 talk는 알림도 없이 빠지던 것(#191 재검토)."""
+    cast = ("first", "second")
+    sheet = {**STORY_SHEET, "cast": {c: {"kind": "adult"} for c in cast}, "names": dict(zip(cast, names))}
+    item = writer.Item(1, "제 개입니다", 4.0, speaker=speaker)
+
+    def written(*talks):
+        scene = _scene(1, cast=[{"id": c, "at": at} for c, at in zip(cast, ("left", "right"))], acts=[{"who": c, "do": "talk"} for c in talks], things=[], camera=[])
+        made = writer.write_scenes(sheet, [item], [item], ask=lambda _: json.dumps({"scenes": [{"n": 1, "scene": scene}]}))[1]
+        return [a["who"] for a in made.scene["acts"] if a["do"] == "talk"], made.notes
+    if who is None:
+        assert written("second") == (["second"], []) and written("first") == (["first"], [])  # Claude가 고른 인물을 그대로 둔다
+        talks, notes = written()
+        assert not talks and any(writer.UNKNOWN in note for note in notes)
+    else:
+        assert written() == written(cast[1 - who]) == ([cast[who]], [])
+
+
+def test_a_full_list_of_acts_still_has_room_for_the_mouth():
+    acts = [{"who": "dog", "do": "wag", "start": i / 50, "end": i / 50 + .01} for i in range(blocks.MAX_ACTS)]
+    made = _said(acts=acts)
+    assert not made.problems and len(made.scene["acts"]) == blocks.MAX_ACTS + 1
+    assert any("40개까지" in text for text in _said(acts=[*acts, acts[0]]).problems)
+
+
+def test_a_missing_speaker_is_a_reason_to_fix():
+    row = SimpleNamespace(best={"notes": [*_said(cast=("dog",)).notes, "그 밖의 알림"], "preview": {"notes": []}})
+    assert len(doll._alarms(row)) == 1 and doll._short_alarm(doll._alarms(row)[0]) == "말한 이 'mom'이(가) 장면에 없어 누가 말하는지 알 수 없어요"
+
+
+def test_new_scenes_are_written_in_the_new_version_and_old_ones_keep_their_hash():
+    assert _said().scene["version"] == blocks.VERSION == 2  # Claude가 1이라고 적어도 새 판으로
+    old = {"blocks": blocks.normalize(_scene(1)), "seed": 7}  # doll._recipe의 꼴(#191 검토: 맨 장면으로만 시험해 놓쳤다)
+    assert doll._hash(old) == _hash_before(old)
+    new = {"blocks": blocks.normalize({**_scene(1), "version": 2}), "seed": 7}
+    assert doll._hash(new) != hashlib.sha256(json.dumps(["3", new], sort_keys=True, ensure_ascii=True).encode()).hexdigest()[:16]
+
+
+def _hash_before(recipe: dict) -> str:
+    """엔진 3 때(#191 전)의 해시."""
+    return hashlib.sha256(json.dumps(["3", recipe], sort_keys=True, ensure_ascii=True).encode()).hexdigest()[:16]
+
+
+@needs_ffmpeg
+def test_scenes_drawn_before_the_new_version_are_used_again(client, program, claude, renders):
+    """1판으로 그려 둔 편: 목소리 단계로 돌아가 다시 [영상 만들기]를 해도 한 장면도 다시 그리지 않는다."""
+    sf_id = _make(3)
+    _pictures(client, program, sf_id)
+    _draft(client, program, sf_id)
+    with SessionLocal() as session:  # 배포 전에 만든 편처럼: 설명은 1판, 해시는 엔진 3의 것
+        for asset in session.query(M.ShortformAsset).filter_by(shortform_id=sf_id, kind=M.SF_ASSET_DOLL):
+            asset.prompt = json.dumps({**json.loads(asset.prompt), "version": 1}, ensure_ascii=False)
+        for row in session.query(M.ShortformMotion).filter_by(shortform_id=sf_id):
+            row.recipe = {**row.recipe, "blocks": {**row.recipe["blocks"], "version": 1}}
+            row.recipe_hash = _hash_before(row.recipe)
+        session.commit()
+    program.jobs.clear()
+    _act(client, sf_id, "back", to="voice")
+    assert _draft(client, program, sf_id)["finish"]["stage"] == "draft" and program.jobs == []

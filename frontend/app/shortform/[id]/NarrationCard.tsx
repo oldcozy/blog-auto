@@ -6,7 +6,7 @@ import { useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { ConfirmButton } from "@/components/ui/ConfirmButton";
 import { shortformApi, type ShortformNarration } from "@/lib/api";
-import { MUSE_NOTE_MAX, MUSE_OPEN_POLL_MS, SHORTFORM_MUSE_VOICES, SHORTFORM_VOICE_CREDIT_NOTE } from "@/lib/api/muse";
+import { MUSE_NOTE_MAX, MUSE_OPEN_POLL_MS, SHORTFORM_MUSE_VOICES, shortformVoiceCostNote } from "@/lib/api/muse";
 import { usePolling } from "@/lib/poll";
 
 import { secondsLabel } from "../shortformText";
@@ -54,8 +54,9 @@ export function readingEstimate(info: ShortformNarration): string {
   return `자연스럽게 읽으면 약 ${Math.round(info.estimate_seconds)}초예요.${over ? ` ${info.target_seconds}초를 넘어요. 줄이려면 대본을 줄여 주세요.` : ""}`;
 }
 
-export const retryNote = (info: ShortformNarration) =>
-  `문제가 있으면 최대 ${info.max_attempts - 1}번 더 자동으로 부탁하고, 숏폼 목소리 1~3은 그때마다 크레딧을 써요.`;
+/** 목소리 먼저 맡기기의 크레딧 안내(이 카드와 대본 승인 체크칸). */
+export const narrationCostNote = (info: ShortformNarration, voice: string) =>
+  shortformVoiceCostNote(voice, `문제가 있으면 최대 ${info.max_attempts - 1}번 더 자동으로 부탁하고, 그때마다 또 들어요.`);
 
 function Issues({ title, issues }: { title: string; issues: ShortformNarration["issues"] }) {
   if (issues.length === 0) return null;
@@ -118,7 +119,6 @@ export function MuseNarration({ sf, canEdit, busy, run, onError, accept }: StepP
       setPicked(null);
     }
   };
-  const credit = SHORTFORM_MUSE_VOICES.find((v) => v.key === voice)?.credit;
 
   return (
     <div style={{ marginTop: 12 }}>
@@ -191,8 +191,7 @@ export function MuseNarration({ sf, canEdit, busy, run, onError, accept }: StepP
             ))}
           </select>
           <p className="hint" style={{ margin: "4px 0 0" }}>
-            {readingEstimate(info)} {credit ? `${SHORTFORM_VOICE_CREDIT_NOTE}. ` : ""}
-            {retryNote(info)}
+            {readingEstimate(info)} {narrationCostNote(info, voice)}
           </p>
           <label htmlFor="narration-note">
             뮤즈에게 남길 메모 <span className="hint">선택, {MUSE_NOTE_MAX}자까지</span>

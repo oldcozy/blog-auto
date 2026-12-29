@@ -21,13 +21,13 @@ import {
   MUSE_OPEN_POLL_MS,
   MUSE_VARIANT_LABEL,
   SHORTFORM_MUSE_VOICES,
-  SHORTFORM_VOICE_CREDIT_NOTE,
   SHORTFORM_VOICE_DEFAULT,
   museApi,
   museOpen,
   museResultUrl,
   museSince,
   museTime,
+  shortformVoiceCostNote,
 } from "@/lib/api/muse";
 import { usePolling } from "@/lib/poll";
 
@@ -176,11 +176,9 @@ export function MuseVoiceCard({ sf, canEdit, busy, run, onError, accept }: StepP
               </option>
             ))}
           </select>
-          {SHORTFORM_MUSE_VOICES.find((v) => v.key === voice)?.credit && (
-            <p className="hint" style={{ margin: "4px 0 0" }}>
-              {SHORTFORM_VOICE_CREDIT_NOTE}
-            </p>
-          )}
+          <p className="hint" style={{ margin: "4px 0 0" }}>
+            {shortformVoiceCostNote(voice)}
+          </p>
           {!(request?.status === "taken" && !stale) && (
             <>
               <label htmlFor="sf-muse-voice-note">

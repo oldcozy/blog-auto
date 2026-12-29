@@ -134,7 +134,10 @@ def resume(session: Session, sf: models.Shortform) -> list[str]:
     """바뀐 것 없이 앞으로 간다: 영상까지 그대로 영상 확인으로. 대본 확인에서 켠 [직접 확인함] 등 research와 거기서 고른 제목은 지금 것을 둔다."""
     from app.shortform import rewrite
 
-    return _restore(session, sf, {**kept.undo(sf), "research": sf.research or {}, "topic": rewrite.topic_of(sf)})
+    look = (sf.options or {}).get("picture_look")  # 대본 확인에서 고른 그림 느낌은 지킨다(새 느낌으로 다시 그리는 것은 사람이 버튼으로)
+    done = _restore(session, sf, {**kept.undo(sf), "research": sf.research or {}, "topic": rewrite.topic_of(sf)})
+    kept.put(sf, "picture_look", look)
+    return done
 
 
 def put_back(session: Session, sf: models.Shortform) -> list[str]:
