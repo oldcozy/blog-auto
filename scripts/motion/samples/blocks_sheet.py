@@ -13,7 +13,7 @@ from motion import engine
 from motion.blocks import draw, paint
 
 HERE = Path(__file__).parent
-AT = {"1_carry": (.19, .46, .95), "2_wary": (.1, .6, .95), "3_together": (.3, .68, .93), "4_clink": (.2, .5, .95), "5_rest": (.12, .6, .9)}  # 이야기가 보이는 때
+AT = {"1_carry": (.19, .46, .95), "2_wary": (.1, .6, .95), "3_together": (.3, .68, .93), "4_clink": (.2, .5, .95), "5_rest": (.12, .6, .9), "6_flood": (.08, .5, .95), "7_hose": (.12, .47, .9), "8_noodles": (.08, .42, .9)}  # 이야기가 보이는 때
 
 
 def tile(ctx, scene, seconds, at):

@@ -8,7 +8,7 @@ import math
 import numpy as np
 
 from .scene import THINGS
-from .solid import GHOST, GRASS, MATTE, ROAD, TILE, WOOD, Kit, chain, move, rgb, shade, turn
+from .solid import BOX, GHOST, GRASS, MATTE, ROAD, TILE, WATER, WOOD, Kit, chain, move, rgb, shade, turn
 
 
 @dataclass
@@ -165,6 +165,12 @@ def studio(kit, wall, floor):
     c = tint(floor if floor is not None else wall, "#f0d9b8")
     kit.box(move(0, -.5, 0), (160, .5, 160), c, .001)
     return (-3, -2.6, 3, 2.6), -2.6, (-6, 6, 10, 5.5), []
+
+
+def water(kit, level, flood, t):
+    """세트를 채운 물. 겉이 물결치는 큰 상자라 어느 세트에서나 끝이 보이지 않는다."""
+    if level > .004:
+        kit.add(BOX, move(0, (level - .4) / 2, 0), (160, (level + .4) / 2, 160), rgb(flood["color"]), WATER, (.001, t, flood["waves"], 0))
 
 
 def kit_time(kit):

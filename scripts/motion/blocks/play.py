@@ -13,7 +13,8 @@ import math
 
 import numpy as np
 
-from . import actors, props, scene, sets, walk
+from . import actors, flow, props, scene, sets, solid, walk
+from .change import ONE, ZERO, Change, climb
 from .scene import BEASTS, SceneError
 from .solid import Kit, chain, ease, heading, move, put, rise, turn, wrap
 
@@ -36,6 +37,8 @@ class Item:
     parent: str = ""
     rest: np.ndarray = None
     holds: list = field(default_factory=list)
+    change: Change = None  # 시간에 따라 바뀌는 것
+    parts: list = field(default_factory=list)  # build의 조각마다의 Change 또는 None(바뀌는 조각이 하나라도 있을 때만)
 
     @property
     def middle(self):
@@ -64,6 +67,7 @@ class Role:
     seed: int = 0
     last: str = ""  # 바로 앞의 몸 쓰는 행동
     went: tuple = ("", 1.0)  # 마지막 walk의 자리(acts[n])와 간 비율
+    rides: list = field(default_factory=list)  # [탄 때, 내린 때, 탄 것, 그것의 처음 자리의 역행렬]. 타고 있는 동안 자리는 그것을 따라간다
 
     @property
     def beast(self):
@@ -87,9 +91,11 @@ def envelope(t, t0, t1, grow=BLEND, fade=BLEND):
 
 
 class Show:
-    def __init__(self, clean, seconds):
-        """풀 수 없으면 까닭이 무엇이든 SceneError로 알린다(그리다가 죽지 않게 여러 때를 미리 풀어 본다)."""
+    def __init__(self, clean, seconds, seed=0):
+        """seed: 숨·눈 깜박임·물결의 어느 때에서 시작할지. 같은 설명이라도 씨앗값이 다르면 작은 흔들림만 달라진다.
+        풀 수 없으면 까닭이 무엇이든 SceneError로 알린다(그리다가 죽지 않게 여러 때를 미리 풀어 본다)."""
         try:
+            self.drift = (int(seed) * .7548776662) % 1 * 40 if seed else 0.0
             self._build(clean, seconds)
             for t in self._moments():
                 self.kit(t, static=False)
@@ -112,10 +118,13 @@ class Show:
         self.items, self.roles, self._memo, self._kept = {}, {}, {}, {}
         self._busy, self._fixed, self._late, self._passed = set(), [], [], []
         rows = {row["id"]: row for row in clean["things"] + clean["cast"]}
+        self._clock = 0.0  # 지금 시간표에 끼우고 있는 행동의 때(움직이는 물건의 자리를 물을 때)
         self._slots = self._share(rows)
         for name in rows:
             self._place(name, rows)
         self._turn_late(rows)
+        self._changes(rows)
+        self._board()
         self._decorate()
         self._act(clean["acts"])
         self._check_hands()
@@ -139,7 +148,8 @@ class Show:
         for group in groups.values():
             group.sort(key=lambda g: {"left": -1, "right": 1}.get(g[1], 0))
             for i, (name, side) in enumerate(group):
-                out[name] = {"left": -.75, "right": .75}.get(side, 0.0) if len(group) == 1 else 2 * (i + .5) / len(group) - 1
+                apart = len(group) == 1 or [s for _, s in group] == ["left", "right"]  # 저마다 쪽을 적었으면 그 끝에 놓는다
+                out[name] = {"left": -.75, "right": .75}.get(side, 0.0) if apart else 2 * (i + .5) / len(group) - 1
         return out
 
     def _place(self, name, rows):
@@ -166,9 +176,13 @@ class Show:
         low, high = props.extent(kit)
         item = Item(row, kit, low, high, props.surface(row, high))
         at, has = row["at"], scene.features(row)
-        y, parent = 0.0, ""
+        y, parent = row.get("lift", 0.0), ""
         if isinstance(at, dict) and ("on" in at or "in" in at):
             parent = at.get("on") or at.get("in")
+            if parent in self.roles:  # 머리에서 나는 김처럼 사람에게 붙은 흐르는 것
+                item.parent, item.rest = parent, move(0, y, 0)
+                self.items[row["id"]] = item
+                return
             base, slot = self.items[parent], self._slots.get(row["id"], 0.0)
             wide = (base.high[2] - base.low[2]) / 2 * (.62 if "on" in at else .3)
             m = base.rest if not base.parent else self.item(parent, 0)
@@ -177,7 +191,7 @@ class Show:
             # 화면의 왼쪽·오른쪽 차례로 놓이게
             flip = 1 if (m[:3, :3] @ [0, 0, 1])[0] >= 0 else -1
             turned = 0.0 if yaw is None else wrap(yaw - math.atan2(-m[2, 0], m[0, 0]))
-            item.parent, item.rest = parent, chain(move(deep, base.top, slot * wide * flip), turn("y", turned))
+            item.parent, item.rest = parent, chain(move(deep, base.top + y, slot * wide * flip), turn("y", turned))
             self.items[row["id"]] = item
             return
         if "wall" in has:
@@ -196,7 +210,10 @@ class Show:
                 yaw = FRONT if abs(x) < .3 or "seat" not in has else FRONT - math.copysign(.6, x)
         if self.stage.inside and "wall" not in has:  # 벽을 뚫지 않게
             half = max(abs(high[0]), abs(low[0])) * abs(math.sin(yaw)) + high[2] * abs(math.cos(yaw))
-            z = max(z, self.stage.back + .04 + half)
+            if half < 1.8:
+                z = max(z, self.stage.back + .04 + half)
+            else:  # 방보다 깊은 것을 앞으로 밀면 카메라 뒤로 넘어간다
+                self.warnings.append(f"'{row['id']}'이(가) 방보다 깊어요({half * 2:.1f}m). 방을 채우는 물이나 국물은 set.flood로 적어 주세요")
         item.rest = chain(move(x, y, z), turn("y", yaw))
         self.items[row["id"]] = item
 
@@ -223,11 +240,105 @@ class Show:
                 x, _, z = item.rest[:3, 3]
                 item.rest = chain(move(*item.rest[:3, 3]), turn("y", self._face(rows[name], x, z)))
 
+    def _when(self, name):
+        """자리를 물을 때: 스스로 움직이는 물건은 지금 끼우고 있는 행동의 때, 나머지는 처음."""
+        return self._clock if self._goes(name) else 0
+
+    def _goes(self, name):
+        """스스로(또는 받치는 것이) 움직이는 물건인가."""
+        while name in self.items:
+            if self.items[name].change:
+                return True
+            name = self.items[name].parent
+        return False
+
+    def _changes(self, rows):
+        """시간에 따라 바뀌는 물건과 조각의 Change를 만든다. moves의 to는 옮길 만큼으로 푼다."""
+        made = {}
+        for name, item in self.items.items():
+            row = item.spec
+            if row.get("moves") or row.get("sway") or row.get("show") and "flow" not in scene.features(row):
+                goals = {i: self._goal(name, m["to"]) for i, m in enumerate(row.get("moves", [])) if "to" in m}
+                made[name] = Change(row, self.seconds, item.low, item.high, self.drift + 1.7 * len(made), goals.items())
+            if any(k in part for part in row.get("parts", []) for k in ("moves", "sway", "show")):
+                halves = item.kit.array()[:, [3, 7, 11]]  # 조각 하나가 한 줄이다
+                item.parts = [Change(part, self.seconds, -half, half, self.drift + .9 * i) if {"moves", "sway", "show"} & set(part) else None for i, (part, half) in enumerate(zip(row["parts"], halves))]
+        for name, change in made.items():  # 다 풀고 나서 단다(자리를 묻는 동안은 모두 처음 자리에 있게)
+            self.items[name].change = change
+            if self.items[name].spec.get("moves") and self.items[name].parent in self.roles:
+                self.warnings.append(f"'{name}'은(는) 인물에게 붙어 있어 그 인물을 따라다녀요")
+
+    def _goal(self, name, to):
+        """moves의 to → 처음 자리에서 옮길 만큼(오른쪽·위·앞)."""
+        item, start = self.items[name], self.item(name, 0)[:3, 3]
+        if isinstance(to, dict) and ("on" in to or "in" in to):
+            base = to.get("on") or to.get("in")
+            return put(self.item(base, 0), (0, self.items[base].top, 0)) - start if base in self.items else put(self.root_matrix(self.roles[base], 0), (0, 0, 0)) - start
+        if isinstance(to, dict):
+            x, z, _ = self._beside(to, (item.high[0], (item.high[2] - item.low[2]) / 2), name)
+        else:
+            x, z = self._grid(to, 1.15)
+        return np.array([x, 0, z]) - start
+
+    def water(self, t):
+        """그 시각의 물 높이(없으면 0)."""
+        flood = self.scene["set"].get("flood")
+        if not flood:
+            return 0.0
+        return lerp(flood["from"], flood["height"], rise(flood["start"] * self.seconds, flood["end"] * self.seconds, t))
+
+    def _board(self):
+        """움직이는 물건 위의 인물은 그것을 타고 있다."""
+        for role in self.roles.values():
+            at = role.spec["at"]
+            name = (at.get("on") or at.get("in")) if isinstance(at, dict) else None
+            if name in self.items and self._goes(name):
+                self._ride(role, -math.inf, name, 0.0)
+
+    def _ride(self, role, start, name, at):
+        """at때의 자리에 맞춰 탄다. 처음부터 탄 것은 기울지 않은 갑판에 선 것으로 본다."""
+        deck = self.deck(name, at)
+        if start == -math.inf:
+            deck = chain(move(*deck[:3, 3]), turn("y", math.atan2(-deck[2, 0], deck[0, 0])))
+        role.rides.append([start, math.inf, name, np.linalg.inv(deck)])
+
+    def aboard(self, role, t=math.inf):
+        """그때 타고 있는 것의 이름. 없으면 빈 말. t를 안 주면 시간표를 짜는 지금."""
+        return next((name for a, b, name, _ in role.rides if (b == math.inf if t == math.inf else a <= t < b)), "")
+
+    def deck(self, name, t):
+        """그 물건의 윗면을 따라가는 자리(부풀면 함께 오른다)."""
+        item, m = self.items[name], self.item(name, t)
+        state = self._state(name, t)
+        return m if state is None else m @ move(0, float(item.top * (state.grow[1] - 1) + state.off[1]), 0)
+
+    def _state(self, name, t):
+        """그 시각의 변화(Change.State). 바뀌지 않는 물건이면 None."""
+        item = self.items[name]
+        if item.change is None:
+            return None
+        key = ("state", name, round(t, 5))
+        if key not in self._memo:
+            calm = 1.0
+            if item.holds:
+                calm = 1 - rise(item.holds[0][0] - .3, item.holds[0][0], t)
+            if item.change.sway[0] == "float" and "flood" in self.scene["set"] and not item.parent:
+                calm *= .15 + .85 * rise(-.02, .08, self.water(t) - self._draft(item) - item.rest[1, 3])
+            self._memo[key] = item.change.at(t, calm)
+        return self._memo[key]
+
+    @staticmethod
+    def _draft(item):
+        """물에 떴을 때 잠기는 깊이."""
+        return (.11 if item.spec["kind"] == "boat" else min(.3 * float(item.high[1]), .12)) * (item.spec["size"] if item.spec["kind"] == "boat" else 1)
+
     def _centre(self, name, t=None):
         """그것의 가운데(세계 좌표)."""
         if name in self.items:
             item = self.items[name]
-            return put(self.item(name, t if t is not None else 0), (0, item.middle, 0))
+            t = t if t is not None else self._when(name)
+            state = self._state(name, t)
+            return put(self.item(name, t), (0, item.middle, 0) if state is None else np.array([0, item.middle, 0]) * state.grow + state.off)
         role = self.roles[name]
         return np.array([role.x, role.lift + role.body.size * .4, role.z])
 
@@ -235,7 +346,7 @@ class Show:
         """그것의 가운데에서 way(세계 각도) 쪽으로 몸이 뻗은 길이."""
         if name in self.items:
             item = self.items[name]
-            m = self.item(name, 0)
+            m = self.item(name, self._when(name))
             local = wrap(way - math.atan2(-m[2, 0], m[0, 0]))
             hx, hz = max(item.high[0], -item.low[0]), max(item.high[2], -item.low[2])
             c, s = abs(math.cos(local)), abs(math.sin(local))
@@ -258,7 +369,7 @@ class Show:
                 right = (mine.x if mine and mine.begin else self._hint(me, c[0])) >= c[0]
                 base = FRONT + (1.05 if right else -1.05)
         else:
-            m = self.item(name, 0)
+            m = self.item(name, self._when(name))
             base = math.atan2(-m[2, 0], m[0, 0]) if "seat" in scene.features(self.items[name].spec) or self.items[name].high[2] > .4 else None
             if base is None:  # 작은 물건은 방 가운데 쪽에서, 몸이 옆으로 보이게
                 base = 0.0 if c[0] <= .3 else math.pi
@@ -294,9 +405,9 @@ class Show:
         out = []
         for name, item in self.items.items():
             has = scene.features(item.spec)
-            if name in but or item.parent or "flat" in has or "wall" in has or item.holds:
+            if name in but or item.parent or {"flat", "wall", "flow"} & set(has) or item.holds or item.spec.get("lift", 0) > 1.5:
                 continue
-            m = item.rest
+            m = item.rest if item.change is None else self.item(name, self._clock)
             c = put(m, ((item.high[0] + item.low[0]) / 2, 0, (item.high[2] + item.low[2]) / 2))
             half = (item.high - item.low) / 2
             if item.spec["kind"] in ("tree", "street_lamp", "lamp", "pine"):
@@ -337,14 +448,15 @@ class Show:
     def _seat(self, role, name, ask):
         """앉거나 엎드릴 자리: (x, z, 각도, 바닥 높이, 자세 이름)."""
         item, size = self.items[name], role.body.size
-        m = self.item(name, 0)
+        m = self.item(name, self._when(name))
         yaw, slot = math.atan2(-m[2, 0], m[0, 0]), self._slots.get(role.spec["id"], 0.0)
         flip = 1 if (m[:3, :3] @ [0, 0, 1])[0] >= 0 else -1
+        ground = m[1, 3] if self._goes(name) or item.spec.get("lift") else 0.0
         back, wide = props.SEATS.get(item.spec["kind"], (0, (item.high[2] - item.low[2]) * .6))
         spot = [back, item.top, slot * wide / 2 * item.spec["size"] * flip]
-        pose, lift = ask, item.top
+        pose, lift = ask, item.top + ground
         if not role.beast and ask == "sit" and "seat" in scene.features(item.spec):
-            pose, lift = "chair", 0.0
+            pose, lift = "chair", ground
             spot[0] = back - .02
             if item.spec["kind"] == "bed":  # 침대는 옆에 걸터앉는다
                 spot, yaw = [.2, item.top, .5 * item.spec["size"]], yaw - math.pi / 2
@@ -371,6 +483,8 @@ class Show:
     def _decorate(self):
         """딸린 장식: 이야기의 물건·인물과 겹치면 뺀다."""
         taken = [(b[0], b[1], math.hypot(b[3], b[4])) for b in self._blocks()] + [(r.x, r.z, .35 * r.body.size) for r in self.roles.values()]
+        big = [b for b in self._blocks() if max(b[3], b[4]) > 1.6]  # 방을 채우는 것까지 동그라미로 보면 벽 장식이 모두 빠진다
+        taken = [(b[0], b[1], math.hypot(b[3], b[4])) for b in self._blocks() if b not in big] + taken[len(self._blocks()):]
         taken += [(i.rest[0, 3], i.rest[2, 3], .55) for i in self.items.values() if not i.parent and "wall" in scene.features(i.spec)]
         flat = any("flat" in scene.features(i.spec) for i in self.items.values())
         self._fixed, fixed = [], []
@@ -383,7 +497,8 @@ class Show:
             if "flat" in has:
                 if flat:
                     continue
-            elif "wall" in has and any(abs(x - a) < c + .5 and b < self.stage.back + 1 and c > .75 for a, b, c in taken) or any(math.hypot(x - a, z - b) < r + c for a, b, c in taken):
+            elif "wall" in has and any(abs(x - a) < c + .5 and b < self.stage.back + 1 and c > .75 for a, b, c in taken) or any(math.hypot(x - a, z - b) < r + c for a, b, c in taken) or "wall" not in has and any(
+                    float(np.hypot(*(walk.push_out(np.array([[x, z]]), [b], r)[0] - (x, z)))) > .05 for b in big):
                 continue
             m = chain(move(x, 0, z), turn("y", yaw))
             kit.owner = "set"
@@ -415,9 +530,11 @@ class Show:
                 role.free = t1
             self._memo.clear()
             self._kept.clear()
+            self._clock = min(t1 if do in ("walk", "run", "sit", "lie", "sleep") else t0, self.seconds)
             self._do(do, where, role, act, t0, t1, [a for _, a in numbered if a["who"] == act["who"] and scene.ACTS[a["do"]][4] and a["start"] >= act["start"] and a is not act])
             if body:
                 role.last = do
+        self._clock = 0.0
         self._memo.clear()
         self._kept.clear()
 
@@ -452,6 +569,12 @@ class Show:
         if do in ("walk", "run"):
             self._travel(where, role, act, t0, t1, later, do == "run")
         elif do == "turn":
+            if self.aboard(role):  # 타고 있으면 내리지 않고 그 자리에서 돈다
+                yaw = self._real(role, t0)[2]
+                here = (role.x, role.z, role.yaw, role.lift)
+                role.yaw = wrap(role.yaw + wrap(self._way(role, act["to"], t0) - yaw))
+                role.slides.append((t0, t1, here, (role.x, role.z, role.yaw, role.lift), 0.0))
+                return
             begin = self._up(role, t0, t1)
             goal = self._way(role, act["to"], t0)
             self._go(where, role, begin, t1, (role.x, role.z, goal))
@@ -479,7 +602,12 @@ class Show:
         if isinstance(to, str) and to in WAYS:
             return WAYS[to]
         aim = self._aim(to, t, role.spec["id"])
-        return role.yaw if aim is None else heading(aim[0] - role.x, aim[2] - role.z)
+        x, z, yaw, _ = self._real(role, t)
+        return yaw if aim is None else heading(aim[0] - x, aim[2] - z)
+
+    def _real(self, role, t):
+        """시간표를 짜는 지금의 (x, z, 각도, 높이). 타고 있으면 그때의 세계 자리."""
+        return self.root(role, t)[:4] if self.aboard(role) else (role.x, role.z, role.yaw, role.lift)
 
     def _pose_to(self, role, name, t0, t1, seat=None):
         role.poses.append((t0, t1, self._posture(role, name, seat)))
@@ -491,9 +619,14 @@ class Show:
 
     def _up(self, role, t0, t1):
         """걷거나 돌기 전에 일어선다. 올라앉아 있었으면 먼저 내려온다. 돌려주는 값: 움직이기 시작할 수 있는 시각."""
+        seat = self.aboard(role)
+        if seat:  # 내린다: 여기부터는 세계의 자리로 셈한다
+            role.x, role.z, role.yaw, role.lift = self.root(role, t0)[:4]
+            role.rides[-1][1] = t0
+            role.seat = role.seat or seat
         if role.seat:
             item = self.items[role.seat]
-            m = self.item(role.seat, 0)
+            m = self.item(role.seat, self._when(role.seat) and t0)
             front = math.atan2(-m[2, 0], m[0, 0]) if role.beast else role.yaw
             far = .36 * role.body.size if role.pose == "chair" else item.high[0] + .3 * role.body.size
             end = min(t0 + .55, lerp(t0, t1, .45))
@@ -542,6 +675,15 @@ class Show:
         if seat and (name in (seat, None)):
             goal = self._before_seat(role, seat)
             but = (seat,)
+        elif name and "on" in to and self._goes(name) and self.aboard(role) == name:
+            self.warnings.append(f"{where}: {me}는 이미 '{name}'에 타고 있어요")
+            return
+        elif name and "on" in to and self._goes(name):  # 탈것에 오른다
+            goal = self._before_seat(role, name)
+            split = lerp(begin, t1, .7)
+            self._go(where, role, begin, split, goal, run=run, but=(name,))
+            self._get_on(role, name, "stand", split, t1)
+            return
         elif name and "on" in to and "flat" in scene.features(self.items[name].spec):
             c = self._centre(name)
             goal, but = (c[0], c[2], self._way(role, name, t0)), (name,)
@@ -567,9 +709,13 @@ class Show:
 
     def _settle(self, where, role, ask, on, t0, t1):
         if ask == "stand":
+            boat = self.aboard(role)
+            if boat and "seat" not in scene.features(self.items[boat].spec):  # 배에서는 내리지 않고 그 자리에서 일어선다
+                self._pose_to(role, "stand", t0, t1)
+                return
             self._up(role, t0, t1)
             return
-        if on and on != role.seat:
+        if on and on != role.seat and on != self.aboard(role):
             begin = self._up(role, t0, t1)
             ready = self._before_seat(role, on)
             gap = math.hypot(ready[0] - role.x, ready[1] - role.z)
@@ -580,13 +726,19 @@ class Show:
                     self._far(where, role, on, on, gap)
                     return
                 begin = min(self._go(where, role, begin, split, ready, but=(on,)).t1, split)
-            x, z, yaw, lift, pose = self._seat(role, on, ask)
-            here = (role.x, role.z, role.yaw, role.lift)
-            role.slides.append((begin, t1, here, (x, z, role.yaw + wrap(yaw - role.yaw), lift), self._hop(lift)))
-            role.x, role.z, role.yaw, role.lift, role.seat = x, z, yaw, lift, on
-            self._pose_to(role, pose, begin, t1, on)
+            self._get_on(role, on, ask, begin, t1)
             return
         self._pose_to(role, "chair" if ask == "sit" and role.pose == "chair" else ask, t0, t1, role.seat)
+
+    def _get_on(self, role, on, ask, t0, t1):
+        """t0~t1 동안 on 위로 올라간다. 움직이는 것이면 그때부터 타고 간다."""
+        x, z, yaw, lift, pose = self._seat(role, on, ask)
+        here = (role.x, role.z, role.yaw, role.lift)
+        role.slides.append((t0, t1, here, (x, z, role.yaw + wrap(yaw - role.yaw), lift), self._hop(lift)))
+        role.x, role.z, role.yaw, role.lift, role.seat = x, z, yaw, lift, on
+        self._pose_to(role, pose, t0, t1, on)
+        if self._goes(on):
+            self._ride(role, t1, on, min(t1, self.seconds))
 
     # ---- 물건 다루기
     def _reach(self, role, name):
@@ -602,7 +754,7 @@ class Show:
         return max(half + .2 * size, .36 * size)
 
     def _root(self, name):
-        while self.items[name].parent and not self.items[name].holds:  # 집어 옮긴 것은 이제 담겨 있지 않다
+        while self.items[name].parent in self.items and not self.items[name].holds:  # 집어 옮긴 것은 이제 담겨 있지 않다
             name = self.items[name].parent
         return name
 
@@ -618,11 +770,18 @@ class Show:
             text += f"앞에 {{\"who\":\"{me}\",\"do\":\"walk\",\"to\":{{\"by\":\"{base}\"}}}}를 넣어 주세요"
         self.problems.append(text)
 
-    def _near(self, where, role, name, t0, t1):
+    def _near(self, where, role, name, t0, t1, eat=False):
         """다룰 것이 닿는 곳에 서게 한다. 조금 모자라면 다가서고, 멀면 고칠 점으로 알린다."""
         c = self._centre(name, t0)
-        want, gap = self._reach(role, name), math.hypot(c[0] - role.x, c[2] - role.z)
-        off = abs(wrap(heading(c[0] - role.x, c[2] - role.z) - role.yaw))
+        x, z, yaw, _ = self._real(role, t0)
+        want, gap = self._reach(role, name), math.hypot(c[0] - x, c[2] - z)
+        off = abs(wrap(heading(c[0] - x, c[2] - z) - yaw))
+        if eat and not role.beast and role.pose in ("chair", "sit"):  # 앉아 먹던 사람은 앉은 채로, 보던 쪽을 보고 먹는다
+            if gap > 1.15 * role.body.size:
+                self.warnings.append(f"{where}: {role.spec['id']}가 앉은 자리에서 '{name}'까지 {gap:.1f}m라 손이 닿지 않아요. 바로 앞 탁자에 놓아 주세요")
+            return t0
+        if self.aboard(role) and gap < want * 1.6:
+            return t0
         if role.pose in ("chair", "sit", "lie") and gap < want * 1.5 and (not role.beast or gap > want * .7) or want * .82 < gap < want * 1.14 and off < .45:
             return t0
         base = name if name in self.roles else self._root(name)
@@ -641,7 +800,7 @@ class Show:
     def _closer(self, where, role, name, t0, t1):
         """쓰다듬을 것이 팔에 편히 닿게 먼저 다가간다: 바닥에 앉았으면 몸을 돌려 옮겨 앉고, 서 있으면 걸어간다. 쓰다듬기 시작할 때를 돌려준다."""
         size, aim = role.body.size, self._aim(name, min(t0 + .5, self.seconds), role.spec["id"])
-        if aim is None or role.seat or role.pose in ("lie", "sleep"):
+        if aim is None or role.seat or self.aboard(role) or role.pose in ("lie", "sleep"):
             return t0
         dx, dz = aim[0] - role.x, aim[2] - role.z
         gap, off = max(math.hypot(dx, dz), 1e-6), wrap(heading(dx, dz) - role.yaw)
@@ -695,8 +854,9 @@ class Show:
                 return
         if do == "eat":
             if not carried:
-                t0 = self._near(where, role, what, t0, t1)
-            role.overlays.append(("eat", t0, t1, {"what": what, "held": bool(carried)}))
+                t0 = self._near(where, role, what, t0, t1, True)
+            seated = not role.beast and role.pose in ("chair", "sit")
+            role.overlays.append(("eat", t0, t1, {"what": what, "held": bool(carried), "seated": seated}))
         elif do == "grab" and carried:
             self.warnings.append(f"{where}: {me}가 이미 '{what}'을(를) 들고 있어 넘어가요")
         elif do == "grab":
@@ -719,8 +879,10 @@ class Show:
             if spot is None:
                 size = role.body.size
                 far = {"chair": .62, "sit": .62}.get(role.pose, role.body.REACH if role.beast else .36) * size
-                floor = role.lift if not role.seat else 0.0
-                spot = np.array([role.x + far * math.cos(role.yaw), floor, role.z - far * math.sin(role.yaw)])
+                x, z, yaw, lift = self._real(role, self._contact(t0, t1, .5)[0])
+                name = self.aboard(role) or None  # 배에서 내려놓은 것은 배에 실려 간다
+                floor = lift if name or not role.seat else 0.0
+                spot = np.array([x + far * math.cos(yaw), floor, z - far * math.sin(yaw)])
                 for flat in self.items.values():
                     if "flat" in scene.features(flat.spec) and not flat.parent and math.hypot(flat.rest[0, 3] - spot[0], flat.rest[2, 3] - spot[2]) < flat.high[2]:
                         spot[1] = max(spot[1], flat.top)
@@ -739,6 +901,14 @@ class Show:
     # ---------------------------------------------------------------- 시각마다
     def root(self, role, t):
         """몸의 자리: (x, z, 각도, 높이, 지금의 이동 또는 None)."""
+        now = self._planned(role, t)
+        if role.rides and self.aboard(role, t):
+            m = self._carried(role, t, now)
+            return m[0, 3], m[2, 3], now[2] + wrap(math.atan2(-m[2, 0], m[0, 0]) - now[2]), m[1, 3], now[4]
+        return now
+
+    def _planned(self, role, t):
+        """타고 있는 것을 셈하기 앞의 자리."""
         now = (*role.begin, None)
         for t0, move_ in sorted([(m.t0, m) for m in role.trips] + [(m[0], m) for m in role.slides], key=lambda m: m[0]):
             if t < t0:
@@ -752,6 +922,26 @@ class Show:
             y = lerp(a[3], b[3], ease(min(k * 1.5, 1)) if b[3] > a[3] else ease(max(k * 1.5 - .5, 0))) + hop * math.sin(math.pi * k)
             now = lerp(a[0], b[0], k), lerp(a[1], b[1], k), a[2] + wrap(b[2] - a[2]) * k, y, None
         return now
+
+    def _carried(self, role, t, now):
+        """타고 있는 인물의 뿌리 행렬: 갑판을 따라가며 함께 기운다. 내리기 앞에는 기울기를 편다."""
+        _, end, name, back = next(r for r in role.rides if r[0] <= t < r[1])
+        m = chain(self.deck(name, min(max(t, 0.0), self.seconds)), back, move(now[0], now[3], now[1]), turn("y", now[2]))
+        k = rise(end - .3, end, t) if end < math.inf else 0.0
+        if k > 0:
+            up = lerp(m[:3, 1], np.array([0.0, 1, 0]), k)
+            up = up / np.linalg.norm(up)
+            side = np.cross(m[:3, 0], up)
+            side /= np.linalg.norm(side)
+            m[:3, 0], m[:3, 1], m[:3, 2] = np.cross(up, side), up, side
+        return m
+
+    def root_matrix(self, role, t):
+        """몸의 뿌리 행렬."""
+        x, z, yaw, lift, _ = self.root(role, t)
+        if role.rides and self.aboard(role, t):
+            return self._carried(role, t, self._planned(role, t))
+        return chain(move(x, lift, z), turn("y", yaw))
 
     def _solo(self, role, t):
         """바라보기·닿기 앞까지의 자세(남의 몸에 기대지 않는 것). (뿌리 행렬, 관절 값, 이동)."""
@@ -769,7 +959,7 @@ class Show:
             if k < 1:  # 발을 끌지 않고 살짝 들어 옮긴다
                 far = np.linalg.norm(goal["feet"] - old, axis=1)
                 p["feet"] = p["feet"] + np.stack([far * 0, np.minimum(far * .35, .05) * math.sin(math.pi * k), far * 0], 1)
-        root = chain(move(x, lift, z), turn("y", yaw))
+        root = self.root_matrix(role, t)
         if trip:
             w = trip.pace(t) * rise(trip.t0, trip.t0 + .12, t) * (1 - rise(trip.t1 - .12, trip.t1, t))
             phase = trip.at(t)[3] * math.tau
@@ -809,7 +999,8 @@ class Show:
 
     def _alive(self, role, p, t):
         """가만히 있어도 살아 있게: 숨, 눈 깜박임, 작은 흔들림, 멈추고 앉을 때 눌렸다 돌아오기, 늦게 따라오는 귀·꼬리·머리카락."""
-        s, size, asleep = role.seed, role.body.size, p["blink"] == 0
+        s, size, asleep, now = role.seed, role.body.size, p["blink"] == 0, t
+        t = t + self.drift
         p["breath"] = p["breath"] + (2.2 * math.sin(t * 1.7 + s) if asleep else math.sin(t * 2.4 + s))
         beat = (t + s * .83) % (2.6 + .37 * s)
         if beat < .16:
@@ -817,6 +1008,7 @@ class Show:
         elif s % 2 and .3 < beat < .44:  # 가끔 두 번 깜박인다
             p["blink"] = p["blink"] * abs(1 - 2 * (beat - .3) / .14)
         # 자리 잡은 뒤 한 번 눌렸다 돌아온다
+        t = now
         ends = [(b, min(abs(goal["y"] - before) / .15, 1)) for (_, b, goal), before in zip(role.poses, [role.first["y"], *(g["y"] for _, _, g in role.poses)])]
         ends += [(m.t1, .4) for m in role.trips] + [(m[1], min(m[4] * 12, 1)) for m in role.slides]
         press = sum(k * math.exp(-6.5 * (t - b + .1)) * math.sin(13 * (t - b + .1)) for b, k in ends if 0 < t - b + .1 < 1)
@@ -835,7 +1027,7 @@ class Show:
             ahead, side, spin, up = ahead + k * (x * c - z * n), side + k * (x * n + z * c), spin + k * (a[2] - b[2]), up + k * (a[3] - b[3])
         ahead, side, up = (min(max(v, -1.2), 1.2) for v in (ahead, side, up))
         spin = min(max(spin, -2.5), 2.5)
-        calm = .4 if asleep else 1.0
+        calm, t = .4 if asleep else 1.0, now + self.drift
         p["flap"] += min(max(.6 * ahead - .25 * up, -.45), .5)
         if role.beast:
             dog = role.spec["kind"] == "dog"
@@ -894,7 +1086,7 @@ class Show:
             who, item = self._holder(name, t), self.items[name]
             if who:
                 return who, name
-            name = "" if any(at <= t for at, _, _ in item.holds) else item.parent
+            name = "" if any(at <= t for at, _, _ in item.holds) or item.parent in self.roles else item.parent
         return None, None
 
     def pose(self, name, t):
@@ -923,7 +1115,7 @@ class Show:
 
     def _gaze(self, role, root, p, t):
         angles, keys = (0.0, 0.0), [k for k in role.looks if k[0] <= t]
-        busy = max((envelope(t, a, b) for do, a, b, _ in role.overlays if do in ("eat", "grab", "drop") and a <= t <= b), default=0.0)
+        busy = max((envelope(t, a, b) * (.35 if more.get("seated") else 1) for do, a, b, more in role.overlays if do in ("eat", "grab", "drop") and a <= t <= b), default=0.0)
         keys = sorted(keys, key=lambda k: k[0])[-5:]
         for i, (at, to) in enumerate(keys):
             if i + 1 < len(keys) and keys[i + 1][0] + .9 < t:
@@ -1080,7 +1272,7 @@ class Show:
                 break
             now = (at, who, down)
         if now is None:
-            out = self.item(item.parent, t) @ item.rest if item.parent else item.rest
+            out = self._resting(name, item, t)
         elif now[1]:
             out = self._held(name, now[1], t)
         else:
@@ -1091,8 +1283,32 @@ class Show:
             y = max(spot[1], start[1, 3] - 4.9 * u * u)
             out = start.copy()
             out[:3, 3] = lerp(start[0, 3], spot[0], k), y, lerp(start[2, 3], spot[2], k)
+            if onto and self._goes(onto):  # 움직이는 것 위에 놓았으면 실려 간다
+                out = self.deck(onto, t) @ np.linalg.inv(self.deck(onto, at)) @ out
         self._memo[key] = out
         return out
+
+    def _resting(self, name, item, t):
+        """아무도 들지 않은 물건의 자리: 받치는 것을 따라가고, 적힌 대로 옮기고 돌고 흔들린다."""
+        if item.parent in self.roles:
+            role = self.roles[item.parent]
+            root, p, _ = self._solo(role, t)
+            head = role.body.frames(p)[2]
+            spot = role.body.mouth(p) if item.spec["kind"] == "stream" else put(head, (.02, .2, 0) if role.beast else (0, .34, 0))
+            out = chain(move(*put(root, spot * role.body.size)), turn("y", self.root(role, t)[2]), item.rest)
+        elif item.parent:
+            state, rest = self._state(item.parent, t), item.rest
+            if state is not None and not state.plain:
+                rest = rest.copy()
+                rest[:3, 3] = rest[:3, 3] * state.grow + state.off
+            out = self.item(item.parent, t) @ rest
+        else:
+            out = item.rest
+        state = self._state(name, t)
+        if state is None:
+            return out
+        up = climb(self.water(t), self._draft(item) + item.rest[1, 3] + state.shift[1]) if item.change.sway[0] == "float" and "flood" in self.scene["set"] and not item.parent else 0.0
+        return chain(move(state.shift[0], state.shift[1] + up + state.bob, state.shift[2]), out, state.turn)
 
     def _eat_pose(self, role, root, p, t, t0, t1, more):
         w, u = envelope(t, t0, t1, .4, .4), t - t0
@@ -1115,7 +1331,7 @@ class Show:
         i = self._hand(role, root, top)
         cycle = .5 - .5 * math.cos(u * math.tau / 1.4)
         mouth = put(root, role.body.mouth(p) * role.body.size) - root[:3, :3] @ np.array([.0, .04, 0]) * role.body.size
-        p = self._arm(role, root, p, i, lerp(top + (0, .06, 0), mouth, cycle), w)
+        p = self._arm(role, root, p, i, lerp(top + (0, .06, 0), mouth, cycle), w, most=.5 if more["seated"] else 1.0)
         return {**p, "jaw": p["jaw"] + w * .3 * max(cycle - .6, 0) * 2.5 + w * .12 * chew * (cycle < .6), "head": p["head"] - .15 * w}
 
     def _touch(self, role, root, p, spot, w, tag):
@@ -1221,6 +1437,8 @@ class Show:
 
     def _moving(self, name):
         item = self.items[name]
+        if item.change or item.parts or item.parent in self.roles or "flow" in scene.features(item.spec):
+            return True
         return bool(item.holds) or bool(item.parent and self._moving(item.parent)) or any(do == "eat" and more["what"] == name for r in self.roles.values() for do, _, _, more in r.overlays)
 
     def _static(self):
@@ -1241,13 +1459,79 @@ class Show:
             kit.rows, kit.owners, kit.parts = list(self.static.rows), list(self.static.owners), list(self.static.parts)
         for name in self.live:
             item, level = self.items[name], self._level(name, t)
-            kit.join(item.kit if level == 1 else props.make(item.spec, self.time, level), self.item(name, t))
+            if "flow" in scene.features(item.spec):
+                self._flow(kit, name, item, t)
+                continue
+            made, state = item.kit if level == 1 else props.make(item.spec, self.time, level), self._state(name, t)
+            if state is not None and state.seen < .01:
+                continue
+            if item.parts or state is not None and not state.plain:
+                made = self._changed(made, item, state, t)
+            kit.join(made, self.item(name, t))
         for name, role in self.roles.items():
             root, p = self.pose(name, t)
             kit.owner = name
             role.body.draw(kit, root, p)
         kit.owner = ""
+        flood = self.scene["set"].get("flood")
+        if flood:
+            kit.owner = "set"
+            sets.water(kit, self.water(t), flood, t + self.drift)
+            kit.owner = ""
         return kit
+
+    def _changed(self, made, item, state, t):
+        """제자리에서 커지고 바뀐 조각들."""
+        rows, out = made.array(), Kit()
+        keep = np.ones(len(rows), bool)
+        for i, change in enumerate(item.parts):
+            if change is None:
+                continue
+            now = change.at(t)
+            keep[i] = now.seen >= .01
+            if keep[i]:
+                rows[i] = solid.changed(rows[i], now, item.spec["size"])
+        if state is not None and not state.plain:
+            rows = solid.stretch(rows, state.grow, state.off)
+        out.rows = rows[keep].tolist()
+        out.owners, out.parts = [o for o, k in zip(made.owners, keep) if k], [p for p, k in zip(made.parts, keep) if k]
+        return out
+
+    def _flow(self, kit, name, item, t):
+        """물줄기·연기·불의 그 시각 조각들."""
+        spec, state, m = item.spec, self._state(name, t), self.item(name, t)
+        size = spec["size"] * (1.0 if state is None else float(state.grow.mean()))
+        a, b = spec.get("show", (0, 1))
+        span = (a * self.seconds if a > 0 else -math.inf, b * self.seconds if b < 1 else math.inf)
+        phase = self.drift + 3.1 * list(self.items).index(name)
+        kit.owner = name
+        if spec["kind"] == "smoke":
+            flow.smoke(kit, m, size, spec["color"], spec["accent"], t, span, phase)
+        elif spec["kind"] == "fire":
+            flow.fire(kit, m, size, spec["color"], spec["accent"], t, Change(spec, self.seconds, item.low, item.high).there(t), phase)
+        else:
+            end, floor = self._landing(spec, m[:3, 3], t)
+            flat = math.hypot(end[0] - m[0, 3], end[2] - m[2, 3])
+            flow.stream(kit, m[:3, 3], end, spec.get("arc", .18 * flat), size, spec["color"], spec["accent"], t, span, phase, floor)
+
+    def _landing(self, spec, start, t):
+        """물줄기가 떨어지는 점과 그곳이 마른 바닥인지."""
+        to, water = spec.get("to"), self.water(t)
+        if isinstance(to, dict):
+            key = next(k for k in ("on", "in", "by") if k in to)
+            name = to[key]
+            if name in self.roles:
+                return self._aim(name, t), False
+            if key != "by":
+                item = self.items[name]
+                return put(self.deck(name, t), (0, item.top, 0)), False
+            c = self._centre(name, t)
+            x, z = c[0] + {"left": -.4, "right": .4}.get(to.get("side"), 0), c[2] + {"front": .4, "back": -.4}.get(to.get("side"), 0)
+        elif to is None:
+            x, z = start[0], start[2]
+        else:
+            x, z = self._grid(to)
+        return np.array([x, max(water, .004), z]), water < .01
 
 
 def role_pose(role, t):

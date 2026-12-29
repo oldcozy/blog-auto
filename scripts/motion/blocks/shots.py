@@ -30,6 +30,7 @@ EMPTY, BARE, FRONT_TOP = .68, .58, .71  # 대상이 이보다 위에서 끝나�
 # 세트마다 앞에 걸치는 것: (물건, 빛깔, 제 키에서 화면에 보이는 몫). 첫째는 잎처럼 솟는 것, 둘째는 낮은 것
 FRONTS = {"room": (("plant", None, .62), ("ball", "mint", .8)), "shop": (("plant", None, .62), ("basket", None, .9)), "yard": (("bush", None, .8), ("flower", "yellow", .9)),
           "field": (("bush", None, .8), ("flower", "pink", .9)), "street": (("plant", None, .62),)}
+LEAN = .4  # 방의 끝을 넘은 카메라를 되돌리는 한도(m)
 GRID = .05  # 대상의 자리를 재는 간격(초)
 
 
@@ -67,7 +68,10 @@ class Camera:
         self.show, self.warnings = show, []
         plan = show.scene["camera"]
         ends = [s["start"] * show.seconds for s in plan[1:]] + [show.seconds]
+        flood = show.scene["set"].get("flood")
+        self.flooded = bool(flood) and max(flood["height"], flood["from"]) > .02
         self.shots = [self._solve(i, shot, shot["start"] * show.seconds, end) for i, (shot, end) in enumerate(zip(plan, ends)) if end - shot["start"] * show.seconds > .05]
+        self._outside()
 
     def _now(self, t):
         now = self.shots[0]
@@ -77,7 +81,44 @@ class Camera:
         return now
 
     def view(self, t):
-        return self._now(t).view(t)
+        view = self._now(t).view(t)
+        left, right, front, top = self.show.stage.limit
+        eye = np.clip(view.eye, [left + .02, -9, -9], [right - .02, top - .02, front - .02])  # 대상을 따라가다 벽을 넘지 않게 조금(LEAN) 당긴다
+        eye = view.eye + np.clip(eye - view.eye, -LEAN, LEAN)
+        if self.flooded:
+            eye[1] = max(eye[1], self.show.water(t) + .12)  # 물속으로 들어가지 않게
+        if np.array_equal(eye, view.eye):
+            return view
+        near = View.toward(eye, view.eye + view.ahead * (view.focus or 1), view.focal, view.lens)
+        near.focus = view.focus
+        return near
+
+    def _outside(self):
+        """한 번도 화면에 나오지 않거나 내내 물에 잠긴 것을 알린다(말없이 사라지지 않게)."""
+        show, seen, sunk, shown = self.show, set(), set(), set()
+        still = show.static.array()
+        owners = np.array(show.static.owners)
+        names = [*show.items, *show.roles]
+        for t in np.linspace(0, show.seconds, 13):
+            view, kit, water = self.view(t), show.kit(t, static=False), show.water(t) if self.flooded else -1
+            rows = np.concatenate([still[np.isin(owners, names)], kit.array()])
+            whose = np.array([o for o in owners if o in show.items] + kit.owners)
+            spot, z = view.spot(rows[:, 12:15])
+            inside = (z > .05) & (spot > 0).all(1) & (spot < 1).all(1)
+            high = bounds(rows)[1][:, 1]
+            for name in names:
+                mine = whose == name
+                if mine.any():
+                    shown.add(name)
+                    if high[mine].max() > water:
+                        sunk.add(name)
+                    if inside[mine].any():
+                        seen.add(name)
+        for name in names:
+            if name in shown and name not in seen:
+                self.warnings.append(f"'{name}'이(가) 화면에 한 번도 나오지 않아요(화면 밖이나 카메라 뒤). 자리를 가운데 쪽으로 옮기거나 camera의 look에 넣어 주세요")
+            elif name in shown and name not in sunk:
+                self.warnings.append(f"'{name}'이(가) 내내 물에 잠겨 보이지 않아요. flood의 height를 낮추거나 배·탁자 위에 올려 주세요")
 
     def front(self, t):
         """그 시각에 화면 앞에 흐리게 걸치는 것의 조각들."""
@@ -159,7 +200,7 @@ class Camera:
         auto = shot["from"] == "auto"
         best = None
         for off in ((0, 18, -18, 36, -36, 54, -54) if auto else (0, 12, -12, 24, -24)):
-            for up in (0, 9, 20):
+            for up in (0, 9, 20, 32) if self.flooded else (0, 9, 20):
                 turn, made, raise_ = TURN.get(shot["from"], 0) + off, None, RAISE[shot["height"]]
                 for _ in range(3 if raise_ is None else 1):  # 거리에 따라 눈높이의 각도가 달라진다
                     lean = raise_ if raise_ is not None else min(max(math.degrees(math.asin(min(max(level / (made[0] if made else 3.0), -.9), .9))), LEVEL[0]), LEVEL[1])
@@ -187,7 +228,7 @@ class Camera:
         show, kit = self.show, Kit()
         kinds = FRONTS.get(show.scene["set"]["kind"]) if show.scene["set"]["decor"] else None
         lows = [trial.view(t).spot(points)[0][:, 1].max() for t, points, _ in seen]
-        if not kinds or max(lows) > EMPTY:
+        if not kinds or self.flooded or max(lows) > EMPTY:
             return kit.array()
         highest = float(trial.times[np.argmax(trial.lens[:, 1])])  # 화면이 가장 아래를 볼 때
         used = {i.spec["kind"] for i in show.items.values()}

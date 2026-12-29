@@ -8,8 +8,8 @@ import math
 import numpy as np
 
 BOX, BALL, ROD, TUB = 0, 1, 2, 3
-# 겉감: 셰이더(glsl.py의 skin·colour)가 아는 번호. WOOD·GRASS·TILE·ROAD는 바닥, CLOTH 뒤는 천·깔개·나무 가구·살·뜨개옷·바지·머리카락·유약(반들반들)·잎·먹이
-MATTE, WOOD, METAL, FUR, GLOW, GRASS, TILE, ROAD, CLOTH, PILE, GRAIN, SKIN, KNIT, DENIM, HAIR, GLAZE, LEAF, CRUMB = range(18)
+# 겉감: 셰이더(glsl.py의 skin·colour)가 아는 번호. WOOD·GRASS·TILE·ROAD는 바닥, CLOTH 뒤는 천·깔개·나무 가구·살·뜨개옷·바지·머리카락·유약(반들반들)·잎·먹이·물결치는 물·연기
+MATTE, WOOD, METAL, FUR, GLOW, GRASS, TILE, ROAD, CLOTH, PILE, GRAIN, SKIN, KNIT, DENIM, HAIR, GLAZE, LEAF, CRUMB, WATER, PUFF = range(20)
 GHOST, NEAR = 1, 2  # GHOST: 카메라에만 보이고 빛은 막지 않는 조각(카메라 쪽 벽·천장). NEAR: 화면 앞에 흐리게 걸치는 것
 ROW = 24  # 조각 하나를 담는 숫자 수(RGBA 여섯 칸)
 
@@ -145,6 +145,36 @@ class Kit:
 
     def __len__(self):
         return len(self.rows)
+
+
+def stretch(rows, grow, off):
+    """제자리에서 축마다 grow배로 늘이고 off만큼 옮긴다. 비스듬한 조각은 제 축의 길이만 바뀐다(찌그러지지 않는다)."""
+    out = np.array(rows, float)
+    long_ = np.stack([np.linalg.norm(out[:, a:a + 3] * grow, axis=1) for a in (0, 4, 8)], 1)
+    round_ = np.isin(out[:, 15].astype(int) % 8, (ROD, TUB))
+    wide = long_[:, [0, 2]].mean(1)
+    long_[round_, 0] = long_[round_, 2] = wide[round_]
+    out[:, 12:15] = out[:, 12:15] * grow + off
+    out[:, [3, 7, 11]] *= long_
+    out[:, 20] *= long_.min(1)
+    out[:, 21:23] *= wide[:, None]
+    out[:, 23] *= long_.min(1)
+    return out
+
+
+def changed(row, state, size=1.0):
+    """조각 하나에 변화(change.State)를 준다: 조각의 제 축에서 늘이고, 제 가운데에서 돌리고, 옮긴다. size: 물건의 크기."""
+    out = np.array(row, float)
+    axes = out[[0, 1, 2, 4, 5, 6, 8, 9, 10]].reshape(3, 3).T  # 세로줄이 조각의 축
+    kind, grow = int(out[15]) % 8, np.array(state.grow, float)
+    if kind in (ROD, TUB):
+        grow[0] = grow[2] = (grow[0] + grow[2]) / 2
+    out[12:15] += axes @ state.off + size * np.array([state.shift[2], state.shift[1] + state.bob, -state.shift[0]])
+    out[[0, 1, 2, 4, 5, 6, 8, 9, 10]] = (axes @ state.turn[:3, :3]).T.reshape(-1)
+    out[[3, 7, 11]] *= grow
+    out[21:23] *= grow[0]
+    out[[20, 23]] *= grow.min()
+    return out
 
 
 def bounds(rows):
