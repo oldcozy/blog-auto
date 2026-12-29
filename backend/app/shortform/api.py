@@ -114,7 +114,7 @@ class RemakeRequest(Action):
 
 
 class MuseVoiceRequest(Action):
-    """[뮤즈에게 목소리 입히기]: voice는 뮤즈 목소리 이름(muse_spec.SHORTFORM_VOICES, 비우면 이 편에 맡긴 목소리, 없으면 shortform-3), note는 뮤즈에게 남길 메모."""
+    """[뮤즈에게 목소리 입히기]: voice는 뮤즈 목소리 이름(muse_spec.SHORTFORM_VOICES, 비우면 이 편에 맡긴 목소리, 없으면 muse_spec.SHORTFORM_DEFAULT_VOICE), note는 뮤즈에게 남길 메모."""
     voice: str = Field(default="", max_length=40)
     note: str = Field(default="", max_length=muse.NOTE_MAX)
 
