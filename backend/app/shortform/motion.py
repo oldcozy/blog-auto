@@ -23,6 +23,7 @@ import io
 import logging
 import re
 import time
+from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
 
@@ -308,12 +309,21 @@ def _release(row: models.ShortformMotion) -> None:
     session = object_session(row)
     if row.claimed_at is not None and session is not None:
         claimed, until = as_utc(row.claimed_at), now()
+        _lock_clocks(session)
         for other in session.scalars(select(M.ShortformMotionRun).where(
                 M.ShortformMotionRun.id != row.run_id, M.ShortformMotionRun.finished_at.is_(None)).order_by(M.ShortformMotionRun.id)
                 .with_for_update().execution_options(populate_existing=True)):
             since = as_utc(other.started_at)
             other.started_at = since + max(until - max(claimed, since), timedelta(0))
     row.claim_token, row.claimed_at, row.lease_at = "", None, None
+
+
+def _lock_clocks(session: Session) -> None:
+    """열린 걸음의 줄을 모두 번호 순서로 잠근다. 남의 시계를 미는 곳은 여러 줄을 잠그므로, 제 걸음을 먼저 고쳐 쥔 채 앞 번호를 기다리면
+    서로 물린다(#193). 그래서 아직 적지 않은 변경을 내보내지 않고(no_autoflush) 잠그기부터 한다."""
+    with session.no_autoflush:
+        session.execute(select(M.ShortformMotionRun.id).where(M.ShortformMotionRun.finished_at.is_(None))
+                        .order_by(M.ShortformMotionRun.id).with_for_update()).all()
 
 
 def _others_job(run_id: int):
@@ -343,6 +353,24 @@ def _hold_clocks(session: Session, run_id: int, before: dict[int, float]) -> Non
         grown = _elapsed(session, run) - before.get(run.id, 0.0)
         run.started_at = as_utc(run.started_at) + timedelta(seconds=max(grown, 0.0))
     session.commit()
+
+
+def hold_clock(session: Session, run_id: int, before: float) -> float:
+    """물을 것이 있는데 차례가 오지 않은 걸음 하나의 시계를 before에 멈춰 둔다(#193, 겹쳐 물을 때의 _hold_clocks). 지금까지 쓴 시간을 돌려준다.
+    걸음마다 따로 커밋해 한 번에 한 줄만 잠근다."""
+    run = session.get(M.ShortformMotionRun, run_id, with_for_update=True, populate_existing=True)
+    if run is None or run.finished_at is not None:
+        session.commit()
+        return before
+    grown = max(_elapsed(session, run) - before, 0.0)
+    run.started_at = as_utc(run.started_at) + timedelta(seconds=grown)
+    session.commit()
+    return before
+
+
+def elapsed(session: Session, run_id: int) -> float:
+    run = session.get(M.ShortformMotionRun, run_id)
+    return _elapsed(session, run) if run is not None else 0.0
 
 
 def _fail(row: models.ShortformMotion, reason: str) -> None:
@@ -516,6 +544,7 @@ def _retry(row: models.ShortformMotion, reason: str) -> None:
 def _machine_fault(session: Session, run: models.ShortformMotionRun) -> bool:
     """프로그램 탓 실패를 하나 센다. 받은 결과가 하나도 없이 FAULTS_MAX번이면 그래픽 고장으로 보고 남은 장면을 바로 확대 방식으로(True).
     하나라도 그렸으면 장면마다의 횟수 제한에 맡긴다."""
+    _lock_clocks(session)
     run.faults += 1
     rows = rows_of(session, run.id)
     if run.faults < FAULTS_MAX or any(row.done_token for row in rows):
@@ -753,18 +782,64 @@ def _pick(session: Session) -> tuple[str, int, list[int]] | None:
             if doll.to_write(rows):
                 return "doll", run.id, []
             continue
-        plans = [row for row in rows if row.status == M.MOTION_PLAN and row.level != M.MOTION_LEVEL_REDRAW]
-        redraw = [row for row in rows if row.status == M.MOTION_PLAN and row.level == M.MOTION_LEVEL_REDRAW]
-        reviews = [row for row in rows if row.status == M.MOTION_REVIEW]
-        if len(reviews) < writer.BATCH and plans:
-            return "plan", run.id, [row.id for row in plans[: writer.BATCH]]
-        if reviews and (len(reviews) >= writer.BATCH
-                        or not any(row.status in (M.MOTION_PREVIEW_QUEUED, M.MOTION_PREVIEW_RUNNING) for row in rows)
-                        or max((now() - as_utc(row.updated_at)).total_seconds() for row in reviews) > REVIEW_WAIT_SECONDS):
-            return "review", run.id, [row.id for row in _review_batch(reviews)]
-        if redraw:  # 다른 장면이 프로그램을 기다리게 하지 않게 맨 뒤에. 한 번에 한 장
-            return "redraw", run.id, [redraw[0].id]
+        picked = _pick_from(rows, any(row.status in (M.MOTION_PREVIEW_QUEUED, M.MOTION_PREVIEW_RUNNING) for row in rows))
+        if picked:
+            return picked[0], run.id, [row.id for row in picked[1]]
     return None
+
+
+def _pick_from(rows: list[models.ShortformMotion], coming: bool) -> tuple[str, list[models.ShortformMotion]] | None:
+    """사진·3D 편 하나에서 다음에 할 것. coming: 볼 시험 그림이 더 올 것이다."""
+    plans = [row for row in rows if row.status == M.MOTION_PLAN and row.level != M.MOTION_LEVEL_REDRAW]
+    redraw = [row for row in rows if row.status == M.MOTION_PLAN and row.level == M.MOTION_LEVEL_REDRAW]
+    reviews = [row for row in rows if row.status == M.MOTION_REVIEW]
+    if len(reviews) < writer.BATCH and plans:
+        return "plan", plans[: writer.BATCH]
+    if reviews and (len(reviews) >= writer.BATCH or not coming
+                    or max((now() - as_utc(row.updated_at)).total_seconds() for row in reviews) > REVIEW_WAIT_SECONDS):
+        return "review", _review_batch(reviews)
+    if redraw:  # 다른 장면이 프로그램을 기다리게 하지 않게 맨 뒤에. 한 번에 한 장
+        return "redraw", redraw[:1]
+    return None
+
+
+# ---------- 겹쳐 묻기(이슈 #193, app/shortform/side.py) ----------
+
+@dataclass(frozen=True)
+class Pick:
+    """지금 물을 수 있는 것 하나. what은 인형 편에서 할 일(doll._todo의 이름)."""
+    kind: str  # "plan" | "review" | "redraw" | "doll"
+    run_id: int
+    shortform_id: int
+    ids: tuple[int, ...]
+    what: str = ""
+
+
+def picks_beside(session: Session, busy: frozenset | set) -> list[Pick]:
+    """열린 걸음마다 지금 물을 수 있는 것 하나씩. busy는 답을 기다리는 장면 줄이다.
+
+    사진·3D 편: 이웃 장면의 카메라를 보고 다른 쪽으로 움직이게 정하므로(_item의 near), 답을 기다리는 장면의 바로 앞뒤는 그 답이 온 뒤에
+    묻는다. 그래서 이웃한 두 장면은 지금처럼 언제나 같이 묻거나 나중 것이 앞의 것을 본다."""
+    found = []
+    for run in session.scalars(select(M.ShortformMotionRun).where(M.ShortformMotionRun.finished_at.is_(None))
+                               .order_by(M.ShortformMotionRun.id)).all():
+        rows = rows_of(session, run.id)
+        if rows and _is_doll(rows[0]):
+            from app.shortform import doll
+
+            sf = session.get(M.Shortform, run.shortform_id, populate_existing=True)
+            what, chosen = doll.todo_beside(sf, rows, busy) if doll.wants(sf, rows[0]) else ("", [])
+            if what:
+                found.append(Pick("doll", run.id, run.shortform_id, tuple(row.id for row in chosen), what))
+            continue
+        waiting_ = {row.scene_no for row in rows if row.id in busy}
+        free = [row for row in rows if row.id not in busy and not {row.scene_no - 1, row.scene_no + 1} & waiting_]
+        coming = any(row.status in (M.MOTION_PREVIEW_QUEUED, M.MOTION_PREVIEW_RUNNING) or row.id in busy and row.status == M.MOTION_PLAN
+                     and row.level != M.MOTION_LEVEL_REDRAW for row in rows)
+        picked = _pick_from(free, coming)
+        if picked:
+            found.append(Pick(picked[0], run.id, run.shortform_id, tuple(row.id for row in picked[1])))
+    return found
 
 
 AFTER_BATCH = 2
@@ -893,13 +968,18 @@ def process_next(ask=None, beat=None) -> bool:
     return True
 
 
-def _work(kind: str, run_id: int, ids: list[int], ask, beat) -> bool:
+def work_beside(pick: Pick, ask=None, beat=None, refused=None) -> None:
+    """picks_beside가 고른 것 하나를 한다. refused()는 Claude가 한도·로그인으로 거절했을 때 부른다(겹쳐 묻던 것이 모두 쉬게)."""
+    _work(pick.kind, pick.run_id, list(pick.ids), ask, beat, pick.what, refused)
+
+
+def _work(kind: str, run_id: int, ids: list[int], ask, beat, what: str = "", refused=None) -> bool:
     """고른 것 하나를 한다(걸음 하나의 장면 몇 개를 Claude에게 묻거나 그림을 새로 그린다)."""
     with SessionLocal() as session:
         if kind == "doll":
             from app.shortform import doll
 
-            return doll.write_next(session, run_id, beat, ask)
+            return doll.write_next(session, run_id, beat, ask, (what, ids) if what else None)
         if kind == "redraw":
             return _redraw(session, run_id, ids[0], beat)
         shortform_id = session.get(M.ShortformMotionRun, run_id).shortform_id
@@ -939,6 +1019,8 @@ def _work(kind: str, run_id: int, ids: list[int], ask, beat) -> bool:
     except Exception as exc:  # 어떤 오류든 대기열을 멈추지 않는다
         failure = exc
         logger.warning(f"motion {kind} call failed: {type(exc).__name__}: {exc}", extra=log)
+    if refused is not None and isinstance(failure, (claude_code.ClaudeLoginError, claude_code.ClaudeLimitError)):
+        refused()
     if kind == "review":
         _time_review(items, time.monotonic() - started)
     _save(kind, run_id, shortform_id, [item.n for item in items], results, failure)

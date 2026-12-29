@@ -545,7 +545,7 @@ def _todo(rows: list[models.ShortformMotion]) -> tuple[str, list[models.Shortfor
     """워커가 지금 할 것: ("look" 시험 그림 따지기 | "skip" 따지지 않고 넘기기 | "write" 설명 쓰기 | "" 없음, 줄들).
     따질 것이 묶음만큼 모이면 먼저 따지고(고친 장면을 보고 다음 장면을 쓰게), 아니면 설명을 써서 프로그램이 그릴 것을 만든다."""
     plans, reviews = ([row for row in rows if row.status == status] for status in (M.MOTION_PLAN, M.MOTION_REVIEW))
-    if time.monotonic() < _rest_until:  # Claude를 쉬는 동안: 덤인 고치기는 기다리지 않는다
+    if resting():  # Claude를 쉬는 동안: 덤인 고치기는 기다리지 않는다
         stuck = reviews + [row for row in plans if _fixing(row)]
         return ("skip", stuck) if stuck else ("", [])
     if len(reviews) < writer.BATCH and plans:
@@ -556,20 +556,80 @@ def _todo(rows: list[models.ShortformMotion]) -> tuple[str, list[models.Shortfor
     return "", []
 
 
+def rest() -> None:
+    """Claude가 한도·로그인으로 거절했다: 한동안 묻지 않는다(겹쳐 묻는 동안은 숏폼 전부, app/shortform/side.py)."""
+    global _rest_until
+
+    _rest_until = time.monotonic() + REST_SECONDS
+
+
+def resting() -> bool:
+    return time.monotonic() < _rest_until
+
+
 def to_write(rows: list[models.ShortformMotion]) -> bool:
     return bool(_todo(rows)[0])
 
 
-def write_next(session: Session, run_id: int, beat=None, ask=None) -> bool:
-    """이 걸음에서 Claude에게 한 번 묻는다: 등장인물표가 없으면 그것부터, 있으면 이어진 장면 몇 개. 그린 시험 그림이 모였으면 그것을 따진다. 언제나 True(할 일을 했다).
-    묻는 동안은 숏폼을 잠그지 않는다. ask(parts) → 답(시험용)."""
-    global _rest_until
+def todo_beside(sf: models.Shortform, rows: list[models.ShortformMotion], busy) -> tuple[str, list[models.ShortformMotion]]:
+    """겹쳐 물을 때(이슈 #193) 지금 더 물을 수 있는 것 하나(_todo와 같은 이름). busy는 답을 기다리는 줄이다. 장면 사이의 이어짐을 지키려고:
+    - 등장인물표는 혼자 먼저. 새 인물을 받는 동안(open)에는 설명 쓰기도 하나씩(두 답이 같은 인물을 다르게 지어내지 않게).
+    - 설명은 이어진 장면끼리 앞에서부터 쓴다. 바로 앞 장면이 아직 안 써졌거나, 바로 앞뒤 장면의 답을 기다리는 중이면 그 답을 보고 쓴다.
+    - 시험 그림은 앞 장면이 끝난 모습과 나란히 본다. 앞 장면이 아직 안 그려졌으면(곳이 바뀌는 데서 뒤쪽이 먼저 온 것) 그려진 뒤에 본다.
+    - 떨어진 장면을 고쳐 쓰는 것과 시험 그림을 보는 것은 겹친다. 처음 쓰는 장면은 곳(place)이 바뀌는 데서만 앞을 기다리지 않고 시작한다(_strand)."""
+    if resting():
+        what, stuck = _todo([row for row in rows if row.id not in busy])
+        return what, stuck
+    reviews = [row for row in rows if row.status == M.MOTION_REVIEW and row.id not in busy and not _ending_comes(rows, row.scene_no - 1)]
+    plans = [row for row in rows if row.status == M.MOTION_PLAN]
+    coming = any(row.status in (M.MOTION_PREVIEW_QUEUED, M.MOTION_PREVIEW_RUNNING) and not _look(row).get("passed", True) for row in rows)
+    if reviews and (len(reviews) >= writer.BATCH or not (coming or plans)
+                    or max(motion._age(row.updated_at) for row in reviews) > motion.REVIEW_WAIT_SECONDS):
+        return "look", reviews[: writer.BATCH]
+    writing = [row for row in plans if row.id in busy]
+    sheet = _state(sf).get("sheet")
+    if not plans or writing and (not sheet or _state(sf).get("open")):
+        return "", []
+    return ("write", plans) if not sheet else ("write", batch) if (batch := _strand(rows, plans, busy, sheet)) else ("", [])
 
+
+def _strand(rows: list[models.ShortformMotion], plans: list[models.ShortformMotion], busy, sheet: dict) -> list[models.ShortformMotion]:
+    """이어 쓸 장면들(BATCH개까지). 처음 쓰는 것이 고쳐 쓰는 것보다 먼저. 쓸 수 있는 것이 없으면 빈 목록."""
+    at, asked = {row.scene_no: row for row in rows}, {row.scene_no for row in rows if row.id in busy}
+    unwritten = {row.scene_no for row in plans}
+    places = {n: (sheet["scenes"].get(str(n)) or {}).get("place") for n in at}
+
+    def cut(n: int) -> bool:
+        """n이 앞 장면을 기다리지 않아도 되는 자리인가: 둘 다 처음 쓰는 장면이고 곳이 바뀐다. 어긋나면 시험 그림을 볼 때 걸리므로(critic의 6번) 그것이 켜져 있을 때만."""
+        return picture_review.on() and {n - 1, n} <= unwritten and not _fixing(at[n - 1]) and not _fixing(at[n]) \
+            and bool(places[n - 1] and places[n]) and places[n - 1] != places[n]
+
+    found = []
+    for start in sorted(unwritten - asked):
+        if start - 1 in unwritten | asked and not cut(start):
+            continue
+        batch = [start]
+        while len(batch) < writer.BATCH and batch[-1] + 1 in unwritten - asked:
+            batch.append(batch[-1] + 1)
+        if batch[-1] + 1 in asked and not cut(batch[-1] + 1):  # 바로 뒤 장면의 답을 기다리는 중이다: 닿은 장면은 그것을 보고 쓴다
+            batch.pop()
+        if batch:
+            found.append([at[n] for n in batch])
+    return min(found, key=lambda batch: (all(_fixing(row) for row in batch), batch[0].scene_no), default=[])
+
+
+def write_next(session: Session, run_id: int, beat=None, ask=None, chosen: tuple | None = None) -> bool:
+    """이 걸음에서 Claude에게 한 번 묻는다: 등장인물표가 없으면 그것부터, 있으면 이어진 장면 몇 개. 그린 시험 그림이 모였으면 그것을 따진다. 언제나 True(할 일을 했다).
+    묻는 동안은 숏폼을 잠그지 않는다. ask(parts) → 답(시험용). chosen은 겹쳐 물을 때 고른 것 (todo_beside의 이름, 줄 번호들)."""
     sf, run, rows = _locked(session, run_id)
     if sf is None:
         session.commit()
         return True
-    what, plans = _todo(rows)
+    if chosen is None:
+        what, plans = _todo(rows)
+    else:  # 고른 뒤 바뀐 줄은 뺀다
+        what, wanted = chosen[0], {"look": (M.MOTION_REVIEW,), "write": (M.MOTION_PLAN,), "skip": (M.MOTION_REVIEW, M.MOTION_PLAN)}[chosen[0]]
+        plans = [row for row in rows if row.id in chosen[1] and row.status in wanted]
     if what in ("look", "skip"):
         return _look_next(session, sf, run, plans, beat, ask, skip=what == "skip")
     script, sheet = _script(sf), _state(sf).get("sheet")
@@ -587,6 +647,7 @@ def write_next(session: Session, run_id: int, beat=None, ask=None) -> bool:
     script = [replace(line, gag=item.gag) if (item := next((i for i in items if i.n == line.n), None)) else line for line in script]
     ids, problems, is_open = [row.id for row in batch], str(_state(sf).get("problems") or ""), bool(_state(sf).get("open"))
     before, after = _near(sf, rows, items[0].n - 1), _near(sf, rows, items[-1].n + 1)
+    coming = before is None and any(row.scene_no == items[0].n - 1 and row.status == M.MOTION_PLAN for row in rows)
     shortform_id, topic, title, people, asked = sf.id, sf.topic, sf.title, _people(sf), _state(sf).get("asked")
     session.commit()
     what = "등장인물 정하는" if sheet is None else f"장면 {', '.join(str(i.n) for i in items)} 짜는"
@@ -594,7 +655,7 @@ def write_next(session: Session, run_id: int, beat=None, ask=None) -> bool:
     try:
         with beat(f"숏폼 {shortform_id} {what} 중") if beat else motion._nothing():
             answer = writer.write_sheet(topic, title, script, problems, ask, people, asked) if sheet is None else writer.write_scenes(
-                sheet, script, items, before, after, ask, is_open)
+                sheet, script, items, before, after, ask, is_open, coming)
     except Exception as exc:  # 어떤 오류든 대기열을 멈추지 않는다
         failure = exc
         logger.warning(f"doll writing failed: {type(exc).__name__}: {exc}", extra=_log(shortform_id))
@@ -608,20 +669,27 @@ def write_next(session: Session, run_id: int, beat=None, ask=None) -> bool:
         if _fixing(row):  # 고치기는 덤이라 기다리거나 다시 묻지 않는다
             _give_up(row, f"{type(failure).__name__}")
     batch = [row for row in batch if row.status == M.MOTION_PLAN]
-    if batch and isinstance(failure, (claude_code.ClaudeLoginError, claude_code.ClaudeLimitError)):  # 이 편 탓이 아니다: 쉬었다가 처음부터
-        _rest_until = time.monotonic() + REST_SECONDS
-        sf.error = f"{failure} 잠시 뒤 저절로 다시 해 봐요."
+    if isinstance(failure, (claude_code.ClaudeLoginError, claude_code.ClaudeLimitError)):  # 이 편 탓이 아니다: 쉬었다가 처음부터
+        rest()
+        if batch:  # 고치던 장면뿐이면 예전 것으로 갔으니 기다릴 것이 없다
+            sf.error = f"{failure} 잠시 뒤 저절로 다시 해 봐요."
         for row in batch:
             row.asks = 0
     elif failure is None:
-        sf.error = ""
+        if not resting():  # 함께 묻던 다른 것이 한도에 걸렸으면 그 알림을 남긴다
+            sf.error = ""
         if sheet is None:
             _keep_sheet(sf, *answer)
             for row in batch if answer[0] else []:
                 row.asks = 0
         else:
+            things = (_state(sf).get("sheet") or sheet)["things"]
             for row in batch:
-                _keep_scene(sf, row, answer[row.scene_no])
+                made = answer[row.scene_no]
+                if made.scene is not None and things != sheet["things"]:  # 묻는 사이 다른 장면이 물건을 새로 지었다: 지금 표의 모양으로 다시 입힌다
+                    gone, made = _gag_notes(made.notes), writer.dress(made.raw, _state(sf)["sheet"], row.scene_no, is_open, next(i.rebuild for i in items if i.n == row.scene_no))
+                    made.notes = gone + made.notes
+                _keep_scene(sf, row, made)
     motion._settle(session, run)
     session.commit()
     logger.info(f"doll {'sheet' if sheet is None else f'scenes {[i.n for i in items]}'} written in {time.monotonic() - started:.0f}s", extra=_log(shortform_id))
@@ -648,7 +716,7 @@ def _item(sf: models.Shortform, n: int, text: str, seconds: float, history: list
     """장면 하나를 Claude에게 줄 모양으로. 말한 이와 화면 속 장난은 지어낸 이야기(병맛, 이슈 #180)의 장면에만 있다. wish는 사람의 것과 AI 검수의 것을 나눠 준다."""
     scene = _numbers(sf).get(n) or {}
     gag, gone, found = str(scene.get("gag") or ""), _gone(sf, n, row), wish.startswith(CHECKED)
-    return writer.Item(n, text, seconds, _change(sf, n), list(history), "" if found else wish, str(scene.get("speaker") or ""), "" if gone else gag, rebuild=rebuild,
+    return writer.Item(n, text, seconds, _change(sf, n), list(history), "" if found else wish, str(scene.get("speaker") or ""), "" if gone else gag, rebuild,
                        found=wish.removeprefix(CHECKED).strip() if found else "", dropped=gone)
 
 
@@ -810,8 +878,6 @@ def _judge(row: models.ShortformMotion, verdict: critic.Verdict | None, hurry: b
 
 def _look_next(session: Session, sf: models.Shortform, run: models.ShortformMotionRun, batch: list[models.ShortformMotion], beat, ask, skip: bool) -> bool:
     """시험 그림들을 Claude에게 한 번 보이고 판정대로 한다. 못 물으면(오류·한도) 넘긴다: 초안은 나와야 한다. sf는 잠근 행, 커밋은 여기서."""
-    global _rest_until
-
     for row in batch:
         row.asks += 1  # 부르기 전에 센다: 부르다 워커가 죽어도 끝없이 되풀이하지 않게
         if skip and _fixing(row) and row.status == M.MOTION_PLAN:
@@ -843,7 +909,7 @@ def _look_next(session: Session, sf: models.Shortform, run: models.ShortformMoti
         session.commit()
         return True
     if isinstance(failure, (claude_code.ClaudeLoginError, claude_code.ClaudeLimitError)):
-        _rest_until = time.monotonic() + REST_SECONDS
+        rest()
         if any(row.status == M.MOTION_PLAN and not _fixing(row) for row in rows):  # 아직 쓸 장면이 있어 기다려야 한다
             sf.error = f"{failure} 잠시 뒤 저절로 다시 해 봐요."
     hurry = spent(rows) > budget(rows[0].level) * FIX_SHARE
@@ -854,6 +920,11 @@ def _look_next(session: Session, sf: models.Shortform, run: models.ShortformMoti
     session.commit()
     logger.info(f"doll scenes {[i.n for i, *_ in asked]} looked at in {time.monotonic() - started:.0f}s", extra=_log(shortform_id))
     return True
+
+
+def _ending_comes(rows: list[models.ShortformMotion], n: int) -> bool:
+    """그 장면이 끝난 모습이 아직 없지만 곧 그려지는가."""
+    return any(row.scene_no == n and row.status in (M.MOTION_PLAN, M.MOTION_PREVIEW_QUEUED, M.MOTION_PREVIEW_RUNNING) for row in rows) and not _ending(rows, n)
 
 
 def _ending(rows: list[models.ShortformMotion], n: int) -> str:
@@ -919,6 +990,8 @@ def scene_view(row: models.ShortformMotion) -> dict:
     label, note = _STEPS.get(row.status, ""), row.error
     if row.status == M.MOTION_DONE:
         label = f"{LEVEL_LABELS[row.level]} 다 됨"
+        gone = _gone(object_session(row).get(M.Shortform, row.shortform_id), row.scene_no, row)
+        note = ". ".join(t for t in (f"{writer.GAG_GONE}{gone}" if gone else "", note) if t)
         if facts.get("draw"):
             note = ". ".join(t for t in (note, f"준비 {facts['prepare']:.0f}초 · 그리기 {facts['draw']:.0f}초 · 한 장 {facts['frame']:.2f}초") if t)
     elif row.status == M.MOTION_FAILED:
