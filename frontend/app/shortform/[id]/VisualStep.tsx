@@ -13,7 +13,7 @@ import { aiFillable, aiImageApi, aiRedrawable, needsShotPlan, pendingImages, wit
 import { AccentPicker } from "./AccentPicker";
 import type { StepProps } from "./common";
 import { LookCard } from "./LookCard";
-import { DollWaiting, RemakeScene } from "./DollCard";
+import { DollWaiting, RemakeAll, RemakeScene } from "./DollCard";
 import { MotionChoice } from "./MotionCard";
 import { MuseNarration } from "./NarrationCard";
 import { SceneViewer, thumbButtonClass, type ViewerItem } from "./SceneViewer";
@@ -197,6 +197,7 @@ function SceneVisual({ sf, visual, text, scene, accentEditable, editable, aiOn, 
   const drawing = drawingLabel(asset);
   const failed = asset?.status === "failed";
   const doll = isDoll(sf); // 인형 편(#179)은 그림을 그리거나 올리지 않고 장면을 다시 짠다
+  const ownPicture = doll && visual.asset_id !== null && visual.asset_kind !== "doll"; // 인형 편에 남은 그림·영상 조각: 빼야 인형으로 짤 수 있다(#185)
   const plan = sf.scenes.find((s) => s.n === visual.n)?.visual;
   // #114부터 글자 카드도 배경 그림의 샷이 있다
   const shot = shotLabel(plan?.shot);
@@ -291,7 +292,15 @@ function SceneVisual({ sf, visual, text, scene, accentEditable, editable, aiOn, 
               {copied ? "복사했어요" : "지시문 복사"}
             </Button>
           )}
-          {editable && doll && <RemakeScene sf={sf} n={visual.n} busy={busy} run={run} />}
+          {editable && doll && !ownPicture && <RemakeScene sf={sf} n={visual.n} busy={busy} run={run} />}
+          {editable && ownPicture && (
+            <ConfirmButton
+              label="빼기"
+              what={`장면 ${visual.n}의 ${current || "그림"}을 빼요. 빼면 이 장면도 인형 장면으로 짤 수 있어요.`}
+              disabled={busy}
+              onConfirm={() => run(() => shortformApi.scene.remove(sf, visual.n))}
+            />
+          )}
           {editable && !doll && aiOn && (visual.asset_id === null || failed ? (
             <Button small grow={false} disabled={busy} onClick={() => run(() => aiImageApi.redraw(sf, visual.n))}>
               {failed ? "AI 그림 다시" : "AI 그림"}
@@ -483,7 +492,6 @@ export function VisualStep(props: StepProps) {
   const doll = isDoll(sf); // 움직이는 인형 편(#179)
   const canDraw = aiOn || sf.picture_look.look === "doll"; // 인형 장면은 그림 제공자 없이 노트북이 그린다
   const toDoll = sf.picture_look.look === "doll"; // 전체 다시: 지금 고른 느낌으로 새로 만든다
-  const all = toDoll ? "인형 장면 전체 다시 짜기" : "AI 그림 전체 다시 그리기";
   const drawing = pendingImages(sf);
   const fillable = aiFillable(sf).length;
   const redrawable = aiRedrawable(sf).length;
@@ -574,11 +582,14 @@ export function VisualStep(props: StepProps) {
                 {doll ? "빠진 장면 짜기" : "AI 그림 모두 만들기"}
               </Button>
             )}
-            {redrawable > 0 && (
+            {redrawable > 0 && toDoll && (
+              <RemakeAll sf={sf} what={redrawAllWhat(sf, redrawable, redrawInside)} count={redrawable} disabled={busy || drawing > 0} run={run} />
+            )}
+            {redrawable > 0 && !toDoll && (
               <ConfirmButton
-                label={all}
+                label="AI 그림 전체 다시 그리기"
                 tone="cancel"
-                confirmLabel={toDoll ? `${redrawable}장면 다시 짜기` : `${redrawable}장 다시 그리기`}
+                confirmLabel={`${redrawable}장 다시 그리기`}
                 what={redrawAllWhat(sf, redrawable, redrawInside)}
                 disabled={busy || drawing > 0}
                 onConfirm={() => run(() => aiImageApi.redrawAll(sf))}

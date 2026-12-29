@@ -34,8 +34,8 @@ from app.timeutil import now
 logger = logging.getLogger("worker")
 M = models
 
-KEY = "doll"  # shortforms.options: {sheet(등장인물표), script(그 표를 쓴 대본), open, seed, times}
-SHEET_KEYS = ("sheet", "script", "open")
+KEY = "doll"  # shortforms.options: {sheet(등장인물표), script(그 표를 쓴 대본), open, asked(전체 다시 짜기의 바람), seed, times}
+SHEET_KEYS = ("sheet", "script", "open", "asked")
 STILL, DRAFT, HIGH = M.MOTION_LEVELS_DOLL
 QUALITIES = {STILL: "normal", DRAFT: "draft", HIGH: "normal"}  # scripts/motion/blocks/paint.py QUALITY
 SIZES = {STILL: (WIDTH, HEIGHT), DRAFT: (WIDTH // 2, HEIGHT // 2), HIGH: (WIDTH, HEIGHT)}
@@ -128,8 +128,13 @@ def new_asset(n: int) -> models.ShortformAsset:
     return M.ShortformAsset(scene_no=n, kind=M.SF_ASSET_DOLL, status=M.SF_ASSET_QUEUED, provider="sseobom", ai_generated=True)
 
 
-def queue(sf: models.Shortform, before: dict[int, models.ShortformAsset | None], wish: str = "") -> None:
-    """이 장면들을 새로 짜게 줄을 넣는다(그림 걸음이 plan으로 이어서 한다). before는 방금 버린 줄: 인형 장면이었으면 그 설명을 보며 다르게 짠다."""
+def queue(sf: models.Shortform, before: dict[int, models.ShortformAsset | None], wish: str = "", anew: bool = False) -> None:
+    """이 장면들을 새로 짜게 줄을 넣는다(그림 걸음이 plan으로 이어서 한다). before는 방금 버린 줄: 인형 장면이었으면 그 설명을 보며 다르게 짠다.
+    anew([전체 다시 짜기])면 등장인물표부터 새로 정한다: 생김새는 여기서만 바꿀 수 있다. 바람은 표를 정할 때 준다(#185)."""
+    if anew:
+        cast = (_state(sf).get("sheet") or {}).get("cast")
+        _put(sf, sheet=None, script=None, open=None, problems=None, asked={"wish": wish[:WISH_MAX], **({"cast": cast} if cast else {})} if wish else None)
+        before, wish = dict.fromkeys(before), ""  # 앞 장면의 설명은 예전 인물의 것이라 보이지 않는다
     session = object_session(sf)
     for n, old in before.items():
         asset = new_asset(n)
@@ -281,7 +286,7 @@ def remake_refusal(sf: models.Shortform, n: int) -> str:
         return f"{n}번 장면이 없어요"
     asset = jobs.live_assets(sf).get(n)
     if asset is not None and asset.kind != M.SF_ASSET_DOLL:
-        return f"{n}번 장면은 직접 넣은 그림·영상이에요. 그것을 빼면 인형 장면으로 만들 수 있어요"
+        return f"{n}번 장면에는 그림·영상이 들어 있어요. 그 장면의 [빼기]를 누르면 인형 장면으로 만들 수 있어요"
     return ""
 
 
@@ -533,13 +538,13 @@ def write_next(session: Session, run_id: int, beat=None, ask=None) -> bool:
     items = [_item(sf, row.scene_no, row.text, row.seconds, list(row.history or []), row.picture) for row in batch]
     ids, problems, is_open = [row.id for row in batch], str(_state(sf).get("problems") or ""), bool(_state(sf).get("open"))
     before, after = _near(sf, rows, items[0].n - 1), _near(sf, rows, items[-1].n + 1)
-    shortform_id, topic, title, people = sf.id, sf.topic, sf.title, _people(sf)
+    shortform_id, topic, title, people, asked = sf.id, sf.topic, sf.title, _people(sf), _state(sf).get("asked")
     session.commit()
     what = "등장인물 정하는" if sheet is None else f"장면 {', '.join(str(i.n) for i in items)} 짜는"
     started, failure, answer = time.monotonic(), None, None
     try:
         with beat(f"숏폼 {shortform_id} {what} 중") if beat else motion._nothing():
-            answer = writer.write_sheet(topic, title, script, problems, ask, people) if sheet is None else writer.write_scenes(
+            answer = writer.write_sheet(topic, title, script, problems, ask, people, asked) if sheet is None else writer.write_scenes(
                 sheet, script, items, before, after, ask, is_open)
     except Exception as exc:  # 어떤 오류든 대기열을 멈추지 않는다
         failure = exc
@@ -615,7 +620,7 @@ def _keep_sheet(sf: models.Shortform, sheet: dict | None, problems: list[str]) -
         logger.info(f"doll sheet refused: {problems}", extra=_log(sf.id))
         _put(sf, problems="\n".join(problems)[:4000])
     else:
-        _put(sf, sheet=sheet, script=_texts(sf), open=None, problems=None)
+        _put(sf, sheet=sheet, script=_texts(sf), open=None, problems=None, asked=None)
 
 
 def _keep_scene(sf: models.Shortform, row: models.ShortformMotion, made: writer.Written) -> None:

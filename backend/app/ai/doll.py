@@ -78,8 +78,10 @@ def _story_rules(scenes: list[Item]) -> str:
 
 # ---------- 등장인물표 ----------
 
-def sheet_prompt(topic: str, title: str, scenes: list[Item], problems: str = "", people: list[dict] | None = None) -> str:
-    """people은 이야기에 적힌 등장인물 [{name, look}](지어낸 이야기에만): 생김새를 여기에 맞추고, 대사의 말한 이와 이름으로 짝짓는다."""
+def sheet_prompt(topic: str, title: str, scenes: list[Item], problems: str = "", people: list[dict] | None = None, asked: dict | None = None) -> str:
+    """people은 이야기에 적힌 등장인물 [{name, look}](지어낸 이야기에만): 생김새를 여기에 맞추고, 대사의 말한 이와 이름으로 짝짓는다.
+    asked는 전체 다시 짜기에 사용자가 적은 바람 {wish, cast(앞에 쓰던 생김새)}(#185)."""
+    asked = asked or {}
     named = "\n".join(f"- {writer._data(who.get('name'), 40)}: {writer._data(who.get('look'), 200)}" for who in people or [])
     return f"""짧은 세로 해설 영상 한 편을 블록 장난감 인형극으로 만듭니다. 장면을 쓰기 전에, 한 편 내내 똑같아야 하는 것부터 정하세요.
 
@@ -88,7 +90,12 @@ def sheet_prompt(topic: str, title: str, scenes: list[Item], problems: str = "",
 {_script_lines(scenes)}{f"""
 
 [이야기의 등장인물] 생김새를 여기에 맞추고, cast(물건이면 things)에 name으로 이 이름을 그대로 적습니다.
-{named}""" if named else ""}{_story_rules(scenes)}
+{named}""" if named else ""}{_story_rules(scenes)}{f"""
+
+[사용자의 바람] **꼭 지킵니다**: {writer._data(asked['wish'], 400)}
+생김새(색·옷)에 대한 것은 cast·things에, 벌어지는 일에 대한 것은 scenes의 beat에 담습니다.{f"""
+앞에 쓰던 인물의 생김새: {_json(asked['cast'])}
+바람에서 바꾸라고 한 것만 바꾸고 다른 인물과 다른 생김새는 이어 씁니다.""" if asked.get('cast') else ""}""" if asked.get('wish') else ""}
 
 [장면 형식 설명]
 {blocks.describe()}
@@ -166,13 +173,14 @@ def _looks(row: dict) -> dict:
     return {"kind": row.get("kind"), **{key: row[key] for key in ("size", *names) if row.get(key) is not None}}
 
 
-def write_sheet(topic: str, title: str, scenes: list[Item], problems: str = "", ask=None, people: list[dict] | None = None) -> tuple[dict | None, list[str]]:
+def write_sheet(topic: str, title: str, scenes: list[Item], problems: str = "", ask=None, people: list[dict] | None = None,
+                asked: dict | None = None) -> tuple[dict | None, list[str]]:
     """등장인물표를 묻는다. (표 또는 None, 고칠 점). Claude 오류(로그인·한도 등)는 그대로 올린다."""
     numbers = [s.n for s in scenes]
     if ask is None and writer._fake():
         return _fake_sheet(numbers), []
     try:
-        raw = writer.parse_json((ask or _ask)([sheet_prompt(topic, title, scenes, problems, people)]))
+        raw = writer.parse_json((ask or _ask)([sheet_prompt(topic, title, scenes, problems, people, asked)]))
     except writer.ShapeError as exc:
         return None, [f"답을 읽지 못했어요({exc})"]
     return clean_sheet(_no_nul(raw), numbers)

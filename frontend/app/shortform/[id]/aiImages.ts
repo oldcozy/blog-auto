@@ -13,8 +13,8 @@ export const aiImageApi = {
   /** [글자 빼고 그림만](#116): 카드 장면을 글자 없는 그림으로. 배경 그림이 있으면 그대로, 없으면 AI 그림을 새로 그린다 */
   pictureOnly: (sf: Shortform, n: number) =>
     request<Shortform>(`/shortforms/${sf.id}/scenes/${n}/picture-only`, json("POST", base(sf))),
-  /** [AI 그림 전체 다시 그리기](#110): AI 그림 장면(실패 포함)과 글자 카드 장면(배경 그림, #114)을 모두 새로 그린다. 올린 것은 그대로 */
-  redrawAll: (sf: Shortform) => request<Shortform>(`/shortforms/${sf.id}/images/redraw-all`, json("POST", base(sf))),
+  /** [AI 그림 전체 다시 그리기](#110): AI 그림 장면(실패 포함)과 글자 카드 장면(배경 그림, #114)을 모두 새로 그린다. 올린 것은 그대로. wish는 인형 편에서 바라는 것 한 줄(#185) */
+  redrawAll: (sf: Shortform, wish = "") => request<Shortform>(`/shortforms/${sf.id}/images/redraw-all`, json("POST", { ...base(sf), wish })),
 };
 
 /** AI가 그리는 줄: AI 그림과 글자 카드(배경 그림, #114). */

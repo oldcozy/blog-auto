@@ -7,9 +7,11 @@ import { shortformApi, type Shortform } from "@/lib/api";
 
 import css from "../shortform.module.css";
 import { isDoll, plainText, secondsLabel } from "../shortformText";
+import { aiImageApi } from "./aiImages";
 import type { StepProps } from "./common";
 
 const WISH_MAX = 200; // 서버 doll.WISH_MAX
+const REMAKE_ALL = "인형 장면 전체 다시 짜기";
 
 /** [이 장면 다시 짜기](#179): 바람을 한 줄 적어 그 장면만 다시 짠다. 비워도 된다. 영상 확인에서는 그 장면만 다시 그려 영상을 새로 만든다. */
 export function RemakeScene({ sf, n, busy, run }: { sf: Shortform; n: number } & Pick<StepProps, "busy" | "run">) {
@@ -38,13 +40,50 @@ export function RemakeScene({ sf, n, busy, run }: { sf: Shortform; n: number } &
       <p className="hint">
         {sf.status === "final_review"
           ? "이 장면만 다시 짜서 그리고 영상을 새로 만들어요. 다른 장면과 목소리·자막은 그대로예요. 잘 안 되면 지금 영상이 그대로 남아요."
-          : "이 장면만 다시 짜서 한 장을 새로 그려요."}
+          : "이 장면만 다시 짜서 한 장을 새로 그려요."}{" "}
+        등장인물의 생김새(색·옷)는 편 전체에서 같아서 여기서는 바뀌지 않아요. 그림·목소리 탭의 [{REMAKE_ALL}]에서 바꿀 수 있어요.
       </p>
       <div className="actions">
         <Button kind="primary" small disabled={busy} onClick={send}>
           다시 짜기
         </Button>
         <Button small disabled={busy} onClick={() => setOpen(false)}>
+          그만두기
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/** [인형 장면 전체 다시 짜기](#185): 등장인물부터 새로 정한다. 생김새를 바꾸는 길은 이것뿐이라 바람을 한 줄 받는다. */
+export function RemakeAll({ sf, what, count, disabled, run }: { sf: Shortform; what: string; count: number; disabled: boolean } & Pick<StepProps, "run">) {
+  const [open, setOpen] = useState(false);
+  const [wish, setWish] = useState("");
+  if (!open) {
+    return (
+      <Button small disabled={disabled} onClick={() => setOpen(true)}>
+        {REMAKE_ALL}
+      </Button>
+    );
+  }
+  const send = async () => {
+    if (await run(() => aiImageApi.redrawAll(sf, wish.trim()))) {
+      setOpen(false);
+      setWish("");
+    }
+  };
+  return (
+    <div className="confirm neutral" style={{ flexBasis: "100%", minWidth: 0, boxSizing: "border-box" }}>
+      <p>{what}</p>
+      <label htmlFor="wish-all">
+        바라는 것 <span className="hint">비워도 돼요. 예: 강아지를 하얀색으로, 엄마는 파란 옷</span>
+      </label>
+      <input id="wish-all" type="text" value={wish} maxLength={WISH_MAX} disabled={disabled} onChange={(e) => setWish(e.target.value)} />
+      <div className="actions">
+        <Button kind="primary" small disabled={disabled} onClick={send}>
+          {count}장면 다시 짜기
+        </Button>
+        <Button small disabled={disabled} onClick={() => setOpen(false)}>
           그만두기
         </Button>
       </div>
