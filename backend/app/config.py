@@ -112,7 +112,7 @@ class Settings(BaseSettings):
     shortform_doll_high_minutes: int = Field(default=180, ge=10, le=720)
     shortform_motion_disk_mb: int = Field(default=3000, ge=100)
     # 숏폼이 Claude에게 동시에 묻는 수(이슈 #193, app/shortform/side.py). 1이면 예전처럼 한 번에 하나. 메모리가 모자라면 이보다 적게 묻는다
-    shortform_asks: int = Field(default=2, ge=1, le=6)
+    shortform_asks: int = Field(default=3, ge=1, le=6)
     # 본보기(이슈 #147, app/ai/examples): on=대본·그림·움직임·소리 지시문에 짧게 끼움, off=끔, 켤 단계만 적기도 됨(script,motion)
     shortform_examples: str = "on"
     # 그림 검수·완성본 검수(이슈 #147): Claude가 그린 그림과 완성본을 보고 고칠 점을 찾는다. off면 보지 않는다
