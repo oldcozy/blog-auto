@@ -29,7 +29,7 @@ from app.clips import media
 from app.config import get_settings
 from app.db import SessionLocal
 from app.main import app
-from app.shortform import depends, doll, finish, jobs, look, motion, picture_review
+from app.shortform import depends, doll, finish, jobs, look, looked, motion, picture_review
 from app.shortform import render as sf_render
 from app.timeutil import now
 
@@ -1653,6 +1653,35 @@ def test_the_moon_rabbit_script_goes_from_the_sheet_to_every_scene():
     assert [made[n].scene["set"]["kind"] for n in (1, 4, 6, 7, 10)] == ["room", "hallway", "rooftop", "moon", "alley"]
     for n, who in ((3, "man"), (9, "bunny"), (11, "man"), (15, "bunny")):  # 말한 이의 입이 움직인다
         assert {act["who"] for act in made[n].scene["acts"] if act["do"] == "talk"} == {who}
+
+
+def test_why_the_sheet_was_refused_is_told_and_logged(client, program, claude, caplog):
+    """네 번 다 거절되면 마지막 까닭을 로그에 그대로, 화면에는 우리말 한마디로. 다시 짤 때는 그 까닭을 잊고 시작한다."""
+    sf_id = _make(2)
+    claude.sheets = [{**SHEET, "places": []}, *[{**SHEET, "things": [{"id": "blimp", "kind": "zeppelin"}]}] * (doll.SHEET_MAX - 1)]
+    with caplog.at_level("WARNING", logger="worker"):
+        sf = _pictures(client, program, sf_id)
+    told = "AI가 장면을 짜지 못했어요. 까닭: 물건의 모양이 맞지 않았어요. 잠시 뒤 그 장면의 [이 장면 다시 짜기]를 눌러 주세요."
+    assert [(a["status"], a["error"]) for a in sf["assets"]] == [("failed", told)] * 2
+    assert caplog.text.count("doll sheet given up") == 1 and "zeppelin" in caplog.text
+    asked = len(claude.asked)
+    _act(client, sf_id, "images")
+    worker.process_shortform()
+    _pump(program, sf_id)
+    assert "[앞의 답에서 걸린 것]" in claude.asked[asked - 1] and "[앞의 답에서 걸린 것]" not in claude.asked[asked]
+    assert _get(client, sf_id)["missing_pictures"] == []
+
+
+@pytest.mark.parametrize(("problems", "told"), [
+    ("things ladder: things[0]: 긴 사다리는 천장이 없는 곳에만 세울 수 있어요. set의 kind를 yard, street 가운데 하나로 해 주세요", "긴 사다리는 천장이 없는 곳에만 세울 수 있어요"),
+    ("scenes 1: 'x'라는 곳이 places에 없어요\nscenes: 빠진 장면이 있어요(3, 4)", "빠진 장면이 있어요"),
+    ("답을 읽지 못했어요(JSON이 없음)", "답을 읽지 못했어요"),
+    ("cast a: cast[0].kind: 'robot'은(는) 없어요. 쓸 수 있는 것: dog, cat", "인물의 생김새가 맞지 않았어요"),
+    ("things t: things[0].color: 모르는 빛깔 'zz'. \"#rrggbb\"나 이름으로 적어 주세요: white, cream", "물건의 모양이 맞지 않았어요"),
+    ("", ""),
+])
+def test_the_reason_on_screen_has_no_program_words(problems, told):
+    assert looked.refused(problems) == told
 
 
 def test_new_scenes_are_written_in_the_new_version_and_old_ones_keep_their_hash():
