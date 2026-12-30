@@ -60,7 +60,9 @@ export function LookCard({ sf, editable, busy, run }: { sf: Shortform; editable:
       </div>
       <p className="hint" style={{ margin: "6px 0 0" }}>
         {LOOKS.find((item) => item.key === look)?.hint}에 어울려요.
-        {look === "doll" && " 장난감 인형이 장면마다 연기해요. 저화질로 먼저 보고, 괜찮으면 고화질로 다시 만들어요."}
+        {look === "doll" && " 장난감 인형이 장면마다 연기해요."}
+        {/* 모든 장면을 직접 올린 편에는 저화질·고화질 구분이 없다(sf.finish가 비어 있다, #216) */}
+        {look === "doll" && (sf.finish || !sf.script_approved_at) && " 저화질로 먼저 보고, 괜찮으면 고화질로 다시 만들어요."}
       </p>
       {custom && look !== "doll" && (
         <p className="notice" role="note" style={{ marginTop: 8 }}>

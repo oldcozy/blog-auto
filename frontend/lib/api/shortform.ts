@@ -456,6 +456,7 @@ export type Shortform = {
   voice_changed_scenes: number[];
   /** 승인 ②를 막는 까닭(대본 확인 단계에서만) */
   script_blockers: string[];
+  approve_line_own?: string; // "내가 올리기"를 골랐을 때의 한 줄(서버 jobs.approve_line_own, #216)
   approve_line?: string; // 승인 ②를 누르면 무엇이 만들어지는지 한 줄(서버 jobs.approve_line). 예전 서버면 없다
   voice_seconds: number;
   has_voice: boolean;
@@ -593,8 +594,9 @@ export const shortformApi = {
   removeOlderScript: (sf: Shortform, key: string) =>
     request<Shortform>(`/shortforms/${sf.id}/older-scripts/${encodeURIComponent(key)}`, { method: "DELETE" }),
   /** 승인 ②. museNarration은 "승인하면 목소리도 바로 맡기기"(체크가 숨겨졌으면 보내지 않는다) */
-  approveScript: (sf: Shortform, museNarration?: boolean) =>
-    request<Shortform>(`/shortforms/${sf.id}/approve-script`, json("POST", { ...base(sf), muse_narration: museNarration })),
+  /** pictures가 own이면 아무것도 만들지 않고 그림·목소리 고르기로 간다(#216) */
+  approveScript: (sf: Shortform, museNarration?: boolean, pictures: "ai" | "own" = "ai") =>
+    request<Shortform>(`/shortforms/${sf.id}/approve-script`, json("POST", { ...base(sf), muse_narration: museNarration, pictures })),
   /** [문장 고치기]: 코드 대조만 다시(AI 호출 없음). 승인 ② 뒤면 대본 확인으로 돌아간다 */
   editSceneText: (sf: Shortform, n: number, text: string) =>
     request<Shortform>(`/shortforms/${sf.id}/scenes/${n}/text`, json("POST", { ...base(sf), text })),
@@ -641,6 +643,8 @@ export const shortformApi = {
     /** [이 장면 다시 짜기](#179, 인형 편): wish는 바라는 것 한 줄(비워도 된다) */
     remake: (sf: Shortform, n: number, wish: string) =>
       request<Shortform>(`/shortforms/${sf.id}/scenes/${n}/remake`, json("POST", { ...base(sf), wish })),
+    /** [순서 고치기](#216): 두 장면에 올린 것을 서로 바꾼다. 한쪽이 비었으면 그리로 옮긴다 */
+    swap: (sf: Shortform, n: number, other: number) => request<Shortform>(`/shortforms/${sf.id}/scenes/${n}/swap`, json("POST", { ...base(sf), other })),
     remove: (sf: Shortform, n: number) => request<Shortform>(`/shortforms/${sf.id}/scenes/${n}/remove`, json("POST", base(sf))),
     /** 장면 강조 색 바꾸기(AI 호출·돈 없음). 영상 확인에서 바꾸면 그림·목소리 고르기로 돌아가 영상을 다시 만들어야 한다 */
     accent: (sf: Shortform, n: number, accent: string) =>

@@ -95,6 +95,22 @@ def redrawable(sf: dict) -> bool:
     return any(a["ai_generated"] and a["status"] in ("done", "failed") for a in sf["assets"])
 
 
+def blanks(sf: dict) -> int:
+    """화면의 aiFillable: 비었거나 AI 그림 만들기가 실패한 장면 수."""
+    failed = {a["id"] for a in sf["assets"] if a["kind"] in ("gen_image", "doll") and a["status"] == "failed"}
+    return sum(v["asset_id"] is None or v["asset_id"] in failed for v in sf["visuals"])
+
+
+def by_me(sf: dict) -> bool:
+    """대본을 "내가 올리기"로 승인한 편(#216)."""
+    return sf["options"].get("own_pictures") is True
+
+
+def filling(sf: dict) -> bool:
+    """내가 올리기로 한 편의 빈 장면을 채울 차례: 주 버튼이 [영상 만들기]가 아니다. 파일을 고른 동안은 화면에만 있어 여기 없다."""
+    return picking(sf) and by_me(sf) and blanks(sf) > 0
+
+
 def nothing_new(sf: dict) -> bool:
     return bool((sf["undo"] or {}).get("unchanged"))
 
@@ -136,7 +152,7 @@ class Button:
     pins: tuple[str, ...]  # 그 파일에 이대로 있어야 하는 줄(이름과 조건). 빈칸·줄바꿈은 하나로 본다
 
 
-V, S, W, P = "[id]/VisualStep.tsx", "[id]/ScriptStep.tsx", "[id]/RewriteCard.tsx", "[id]/page.tsx"
+V, S, W, P, U = "[id]/VisualStep.tsx", "[id]/ScriptStep.tsx", "[id]/RewriteCard.tsx", "[id]/page.tsx", "[id]/BulkUpload.tsx"
 EDIT = ('const ASSET_EDIT = new Set(["voice_wait", "final_review"]);', 'const lookOnly = sf.status === "final_review";',
         "const canEdit = props.canEdit && !lookOnly;", "const editable = canEdit && ASSET_EDIT.has(sf.status);")
 STAGES = ('["script_review", "voice_wait", "final_review"]', '[...STAGES, "approved"]')
@@ -177,15 +193,23 @@ BUTTONS = [
            ('const hasCard = isCard || (visual.asset_id === null && visual.kind === "card");', "const pictureOnly = editable && !doll && hasCard && (", 'label="글자 빼고 그림만"',
             'said.includes("글자 빼고 그림만")', "{pictureOnlyNamed && pictureOnly}", "{!pictureOnlyNamed && pictureOnly}")),
     Button("전부 다시 그리기", ("visual",), lambda sf: picking(sf) and sf["picture_look"]["look"] != "doll" and redrawable(sf), V,
-           ('label="전부 다시 그리기"', "{redrawable > 0 && !toDoll && (")),
+           ('label="전부 다시 그리기"', "{canDraw && redrawable > 0 && !toDoll && (")),
     Button("인형 장면 전체 다시 짜기", ("visual",), lambda sf: picking(sf) and sf["picture_look"]["look"] == "doll" and redrawable(sf), V,
-           ("{redrawable > 0 && toDoll && (", 'const toDoll = sf.picture_look.look === "doll";')),
+           ("{canDraw && redrawable > 0 && toDoll && (", 'const toDoll = sf.picture_look.look === "doll";')),
     Button("목소리 없이", ("visual",), voice_card, V, ("editable={canEdit && !sf.rewriting && !VOICE_LOCKED.has(sf.status)}", "목소리 없이 </button>",
            'const VOICE_LOCKED = new Set(["voice_queued", "voice_working", "render_queued", "rendering", "approved", "cancelled"]);')),
     Button("목소리 빼기", ("visual",), lambda sf: voice_card(sf) and (sf["has_voice"] or bool((sf["options"].get("voice") or {}).get("source"))), V,
            ("{editable && present && (", 'label="목소리 빼기"')),
-    Button("영상 만들기", ("visual",), lambda sf: picking(sf) and not nothing_new(sf) and not awaiting_muse(sf), V,
-           ('const canRender = sf.status === "voice_wait" && canEdit;', "{canRender && ( <StepAction", ': stopped || !waits.length ? { label: "영상 만들기"', "const waitingVoice = !voiceReady && Boolean(sf.narration?.busy);")),
+    # 여러 개 올리기(#216). 파일을 고르면 [올릴 파일 고르기] 자리에 "올릴 순서" 목록이 나오고 주 버튼은 [영상 N개 올리기]가 된다
+    Button("올릴 파일 고르기", ("visual",), lambda sf: picking(sf) and blanks(sf) > 0, V,
+           ("{fillable > 0 && !picked && !asking && (", "올릴 파일 고르기 </Button>", "const asking = own && fillable > 0 && drawing === 0;",
+            "const filling = editable && (bulk.ready > 0 || Boolean(bulk.going) || asking);", "{canRender && filling && ( <FillAction")),
+    Button("올릴 파일 고르기", ("visual",), filling, U,
+           ('label: "올릴 파일 고르기"', "{pick.label} </Button>", "button={byAi ? { label: `빈 장면 ${count}개는 AI가 만들기`, press: () => run(() => aiImageApi.missing(sf)) } : pick}")),
+    Button("순서 고치기", ("visual",), lambda sf: picking(sf) and blanks(sf) > 0 and scene(lambda s, v: v["asset_kind"].startswith("upload") and v["has_file"])(sf), U,
+           ("if (rows.length < 2 || !rows.some((row) => row.uploaded)) return null;", "순서 고치기 </Button>")),
+    Button("영상 만들기", ("visual",), lambda sf: picking(sf) and not filling(sf) and not nothing_new(sf) and not awaiting_muse(sf), V,
+           ('const canRender = sf.status === "voice_wait" && canEdit;', "{canRender && !filling && ( <StepAction", ': stopped || !waits.length ? { label: "영상 만들기"', "const waitingVoice = !voiceReady && Boolean(sf.narration?.busy);")),
     Button("예전 영상 그대로 쓰기", ("visual",), lambda sf: picking(sf) and nothing_new(sf), V, ('same ? { label: "예전 영상 그대로 쓰기", press: () => run(() => shortformApi.cancelBack(sf)) }',)),
     Button("그래도 다시 만들기", ("visual",), lambda sf: picking(sf) and nothing_new(sf), V, ("{same && ( <details", '<ConfirmButton label="그래도 다시 만들기"')),
     Button("그래도 만들기", ("visual",), lambda sf: picking(sf) and not nothing_new(sf) and bool(sf["voice_changed_scenes"]), V,
@@ -211,7 +235,7 @@ BUTTONS = [
            "[id]/MuseVoiceCard.tsx", ("const canSend = !blocked && sf.has_video;", '{result ? "목소리 다시 입히기" : "뮤즈에게 목소리 입히기"}')),
 ]
 # 그 밖에 이 시험이 기대는 줄: 속 그림 칸은 인형 편에 없고 버튼은 고칠 수 있을 때만 있다, 그림 느낌 안내는 가는 길부터 말한다
-OTHER_PINS = [(V, "!(isDoll(sf) || !visual.reveal"), (V, "if (!editable || !(after || canMake)) return null;"), ("[id]/LookCard.tsx", "return `${wayToVisual(sf, true)}${button}를 눌러야")]
+OTHER_PINS = [(V, "!(isDoll(sf) || !visual.reveal"), (V, "if (!editable || !(after || canMake)) return null;"), (V, "const canMake = aiOn && visual.ready;"), ("[id]/LookCard.tsx", "return `${wayToVisual(sf, true)}${button}를 눌러야")]
 START = "시작"  # 새로 만들기 화면(new/page.tsx)에만 있는 버튼
 LOGIN = "Codex 다시 로그인"  # 블로그 화면의 버튼. 숏폼에서는 LoginHint가 그 화면으로 가는 링크를 붙인다
 
@@ -271,7 +295,7 @@ WAY_PINS = ("[id]/ways.ts", (
     'return way ? `${way}고쳐 주세요. ${text}` : text;'))
 
 SAYS = [
-    Say("[id]/DollCard.tsx", "{wayToVisual(sf)}[{REMAKE_ALL}]에서 바꿀 수 있어요.", "visual", lambda sf: picking(sf) and is_doll(sf), lambda sf: way(sf, False) + "[인형 장면 전체 다시 짜기]"),
+    Say("[id]/DollCard.tsx", "{aiRedrawable(sf).length > 0 && <>{wayToVisual(sf)}[{REMAKE_ALL}]에서 바꿀 수 있어요.</>}", "visual", lambda sf: picking(sf) and is_doll(sf) and redrawable(sf), lambda sf: way(sf, False) + "[인형 장면 전체 다시 짜기]"),
     Say("[id]/DollCard.tsx", 'const REMAKE_ALL = "인형 장면 전체 다시 짜기";', "video", lambda sf: watching(sf) and is_doll(sf), lambda sf: way(sf, False) + "[인형 장면 전체 다시 짜기]"),
     Say("[id]/FinishCards.tsx", '{editable ? ` [${remix ? "소리만 바꾸기" : "이렇게 넣기"}]를 눌러', "video", lambda sf: bool(sf["sound"]) and not sf["sound"]["locked"] and sf["has_video"],
         lambda sf: "[이렇게 넣기]" if sf["old_video"] else "[소리만 바꾸기]"),
@@ -291,7 +315,7 @@ SAYS = [
     Say(V, "영상 탭의 [뮤즈에게 목소리 입히기]로", "visual", lambda sf: voice_card(sf) and not sf["has_voice"], lambda sf: "만든 뒤 영상 탭의 [뮤즈에게 목소리 입히기]"),
     Say(V, "다 되면 [영상 만들기]를 다시 눌러 주세요.", "visual", lambda sf: picking(sf) and is_doll(sf), lambda sf: "다 되면 [영상 만들기]"),
     Say(V, "다 그리면 [영상 만들기]를 다시 눌러 주세요.", "visual", lambda sf: picking(sf) and not is_doll(sf), lambda sf: "다 그리면 [영상 만들기]"),
-    Say(V, '${editable ? "마음에 안 들면 [다시 그리기]를 누르거나', "visual", lambda sf: picking(sf) and not is_doll(sf), lambda sf: "[다시 그리기]"),
+    Say(V, '${editable ? "마음에 안 들면 [다시 그리기]를 누르거나', "visual", lambda sf: picking(sf) and not is_doll(sf) and not by_me(sf), lambda sf: "[다시 그리기]"),
     Say(V, '"뮤즈에게 목소리를 맡기거나 [목소리 없이]를 골라 주세요."', "visual", picking, lambda sf: "[목소리 없이]"),
     Say(P, "대본 탭의 [다시 쓰기 그만두기]를 누르면 완성한 그대로 돌아가요.", "", lambda sf: bool(sf["rewriting"] and sf["final_approved_at"]), lambda sf: "대본 탭의 [다시 쓰기 그만두기]"),
 ]
@@ -507,6 +531,18 @@ def walk(client, program, story: Story, look: str, absurd_: bool) -> None:
     act("picture-look", look=look)  # 새 대본에는 느낌을 새로 추천한다: 이 이야기의 느낌으로 이어 간다
     assert mark("붙여 넣은 대본")[1]["pasted"]["filled"]
     story.restore(start)
+    act("approve-script", pictures="own")
+    mark("내가 올리기")
+
+    def one(sf):
+        path = jobs.shortform_dir(sf.id) / "mine.png"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"x")
+        sf.assets.append(M.ShortformAsset(scene_no=1, kind=M.SF_ASSET_UPLOAD, status=M.SF_ASSET_DONE, path=jobs._relative(path)))
+
+    story.patch(one)
+    mark("하나 올린 뒤")
+    story.restore(start)
     act("approve-script")
     mark("그림 만드는 중(줄)")
     worker.process_shortform()
@@ -586,7 +622,7 @@ def walk(client, program, story: Story, look: str, absurd_: bool) -> None:
 
 
 # 그 상태에서 눌러 보는 것 전부. 화면에 없는 버튼이라도(다른 창에서 상태가 바뀐 사이) 까닭은 읽힌다
-ACTIONS = [("approve-script", {}), ("research", {}), ("rewrite", {}), ("rewrite", {"mood": "absurd"}), ("render", {}), ("render", {"voice_mode": "none"}),
+ACTIONS = [("approve-script", {}), ("approve-script", {"pictures": "own"}), ("scenes/1/swap", {"other": 2}), ("scenes/2/swap", {"other": 3}), ("research", {}), ("rewrite", {}), ("rewrite", {"mood": "absurd"}), ("render", {}), ("render", {"voice_mode": "none"}),
            ("render", {"voice_mode": "ai"}), ("narration", {}), ("narration/use", {}), ("muse-voice", {}), ("approve-final", {}), ("high-quality", {}),
            ("motion", {"redo": [1]}), ("motion", {"off": [1]}), ("sound", {}), ("scenes/1/remake", {}), ("scenes/1/redraw", {}), ("scenes/1/after/redraw", {}),
            ("scenes/1/picture-only", {}), ("scenes/1/remove", {}), ("scenes/1/card", {}), ("scenes/1/cut", {}), ("scenes/1/text", {"text": "강아지가 가요"}),
@@ -653,8 +689,8 @@ def test_every_named_button_can_be_reached(client, program, claude, renders, pic
                 look_at(left.file, reason(sf, text) if left.where == IMAGE else text, "visual" if left.where == IMAGE else "")
         story.restore(stop)
         for action, data in ACTIONS:
-            if action == "scenes/1/after/redraw" and (look == "doll" or not picking(sf)):
-                continue  # 속 그림 칸의 버튼은 그림을 고칠 때만 있다(OTHER_PINS)
+            if action == "scenes/1/after/redraw" and (look == "doll" or not picking(sf) or not sf["visuals"][0]["ready"]):
+                continue  # 속 그림 칸의 버튼은 그림을 고칠 때, 앞 그림이 있는 장면에만 있다(OTHER_PINS)
             response = client.post(f"/api/shortforms/{story.sf_id}/{action}", json={"base_updated_at": sf["updated_at"], **data})
             if response.status_code < 400:
                 story.restore(stop)
@@ -752,7 +788,7 @@ def test_the_screen_asks_for_pictures_only_when_a_person_can_add_them():
     source = flat((SCREENS / V).read_text(encoding="utf-8"))
     said = source[source.index("if (missing.length > 0 && !waitingPictures) {"):source.index("const toVoice =")]
     assert source.count("에 그림이 없어요") == said.count("에 그림이 없어요") == 2  # 칸의 글과 띠의 한 줄
-    card = source[source.index("{canRender && ( <StepAction"):]
+    card = source[source.index("{canRender && !filling && ( <StepAction"):]
     assert "blocked={same ? undefined : stopped}" in card and source.count("missing_pictures") == 1
     assert flat('const canRender = sf.status === "voice_wait" && canEdit;') in source
     # 못 그린 인형 장면의 까닭은 다른 장면을 짜는 중에도 보이고, 할 일은 고칠 수 있는 편에만

@@ -13,6 +13,7 @@ import { VISUAL_KIND_LABEL, isDoll, ownPicture, plainText, objectParticle, secon
 import { DraftClear } from "./DraftClear";
 import { aiFillable, aiImageApi, aiRedrawable, needsShotPlan, pendingImages, withReveal } from "./aiImages";
 import { AccentPicker, hasAccent } from "./AccentPicker";
+import { BulkList, FillAction, OrderEditor } from "./BulkUpload";
 import type { StepProps } from "./common";
 import { reasonText } from "./ways";
 import { LoginHint } from "./LoginHint";
@@ -220,7 +221,7 @@ function SceneVisual({ sf, visual, text, scene, accentEditable, editable, aiOn, 
   const asset = visual.asset_id === null ? undefined : sf.assets.find((a) => a.id === visual.asset_id);
   const drawing = drawingLabel(sf, asset);
   const failed = asset?.status === "failed";
-  const doll = isDoll(sf); // 인형 편(#179)은 그림을 그리거나 올리지 않고 장면을 다시 짠다
+  const doll = isDoll(sf); // 인형 편(#179)은 그림을 그리지 않고 장면을 다시 짠다. 올리는 것은 된다(#216)
   const own = ownPicture(sf, visual.n);
   // 그림을 보고 고친 것(#186): 고치는 동안은 걸음의 알림, 끝난 뒤에는 그림 줄에 남은 것
   const looked = visual.looked || (drawing && doll ? sf.motion?.scenes.find((s) => s.n === visual.n && s.state === "working")?.note : ""); // 지난번에 실패한 까닭은 아니다
@@ -261,7 +262,7 @@ function SceneVisual({ sf, visual, text, scene, accentEditable, editable, aiOn, 
       {copied ? "복사했어요" : "영상 AI에 넣을 글 복사"}
     </Button>
   );
-  const upload = editable && !doll && (
+  const upload = editable && (
     <>
       <Button small grow={false} disabled={busy} onClick={() => videoInput.current?.click()}>
         영상 조각 올리기
@@ -289,7 +290,7 @@ function SceneVisual({ sf, visual, text, scene, accentEditable, editable, aiOn, 
       onConfirm={() => run(() => shortformApi.scene.remove(sf, visual.n))}
     />
   );
-  const folded = Boolean(accent || (editable && !doll) || copyable);
+  const folded = Boolean(accent || editable || copyable);
 
   return (
     <li id={`visual-row-${visual.n}`} tabIndex={-1} className={css.visual}>
@@ -383,9 +384,9 @@ function SceneVisual({ sf, visual, text, scene, accentEditable, editable, aiOn, 
                 {accent && <AccentPicker sf={sf} scene={scene} editable busy={busy} run={run} />}
                 {visual.after?.status === "done" && hasAfter(sf, visual) && <AfterButtons sf={sf} visual={visual} editable={editable} aiOn={aiOn} busy={busy} run={run} />}
                 <div className="actions">
+                  {!byHand && upload}
                   {editable && !doll && (
                     <>
-                      {!byHand && upload}
                       <Button id={`card-open-${visual.n}`} small grow={false} disabled={busy} onClick={() => setCardOpen(true)}>
                         글자 카드
                       </Button>
@@ -600,7 +601,7 @@ function redrawAllWhat(sf: Shortform, count: number, inside: number): string {
 
 /** 그림·영상 조각·목소리(대본 승인 뒤): 지금 할 일([영상 만들기], #208), 목소리, 장면마다 [다시 그리기]와 [더보기], 화풍. */
 export function VisualStep(props: StepProps) {
-  const { sf, busy, run, onError, usage, dock } = props;
+  const { sf, busy, run, onError, usage, dock, bulk } = props;
   // 영상 확인 상태에서는 읽기 전용으로 연다(그림 크게 보기만). 고치려면 위의 [여기로 돌아가서 고치기](StepBack, #145)
   const lookOnly = sf.status === "final_review";
   const canEdit = props.canEdit && !lookOnly;
@@ -618,6 +619,8 @@ export function VisualStep(props: StepProps) {
   const toDoll = sf.picture_look.look === "doll"; // 전체 다시: 지금 고른 느낌으로 새로 만든다
   const drawing = pendingImages(sf);
   const fillable = aiFillable(sf).length;
+  const own = sf.options.own_pictures === true; // 대본을 "내가 올리기"로 승인한 편(#216)
+  const picked = editable && (bulk.rows.some((row) => row.item) || Boolean(bulk.going));
   const redrawable = aiRedrawable(sf).length;
   const redrawInside = usage?.image_off ? 0 : withReveal(sf, aiRedrawable(sf));
   const texts = new Map(sf.scenes.map((s) => [s.n, s.text]));
@@ -676,6 +679,11 @@ export function VisualStep(props: StepProps) {
   const voiceChanged = mode === "upload" ? sf.voice_changed_scenes ?? [] : []; // 한 번 멈춰 묻는다(#152)
   const canRender = sf.status === "voice_wait" && canEdit;
 
+  // 파일을 골랐거나 내가 올리기로 한 편에 빈 장면이 있으면, [영상 만들기]보다 그것이 먼저다(#216)
+  const asking = own && fillable > 0 && drawing === 0;
+  const filling = editable && (bulk.ready > 0 || Boolean(bulk.going) || asking);
+  const askedAi = asking && !picked && canDraw && fillable < sf.visuals.length; // 맨 위에서 [빈 장면 N개는 AI가 만들기]를 이미 권한다
+
   const missing = sf.missing_pictures;
   const waitingPictures = missing.length > 0 && drawing > 0;
   const waitingVoice = !voiceReady && Boolean(sf.narration?.busy);
@@ -710,7 +718,12 @@ export function VisualStep(props: StepProps) {
 
   return (
     <>
-      {canRender && (
+      {canRender && filling && (
+        <FillAction sf={sf} bulk={bulk} busy={busy} dock={dock} run={run} canDraw={canDraw} empty={<SceneLinks numbers={aiFillable(sf)} />}>
+          {doll && <DollWaiting sf={sf} />}
+        </FillAction>
+      )}
+      {canRender && !filling && (
         <StepAction
           busy={busy}
           dock={dock}
@@ -784,11 +797,14 @@ export function VisualStep(props: StepProps) {
           {sf.undo && <ChangeFold sf={sf} step="visual" />}
         </StepAction>
       )}
+      {picked && <BulkList sf={sf} bulk={bulk} busy={busy} />}
       <VoiceCard {...props} editable={canEdit && !sf.rewriting && !VOICE_LOCKED.has(sf.status)} received={received} mode={mode} setMode={setMode} />
       <section className="card" aria-labelledby="visuals-heading">
         <h2 id="visuals-heading">{doll ? "인형 장면" : "장면 그림·영상 조각"}</h2>
         <p className="card-sub">
-          {doll
+          {own
+            ? `장면마다 넣을 영상이나 그림을 올려요. 올리지 않은 장면은 ${canDraw ? "AI에게 맡길 수도 있어요." : "글자 카드로 채워도 돼요."}`
+            : doll
             ? "대본을 승인하면 AI가 등장인물을 정하고 장면마다 무엇이 벌어지는지 짜요. 노트북이 첫 모습을 한 장씩 그려 보여 줘요."
             : aiOn
             ? `대본을 승인하면 비어 있는 장면을 AI 그림(0원)으로 한 장씩 채워요. 글자 카드도 그 장면 그림 위에 숫자를 크게 얹어요. 첫 AI 그림을 기준으로 화풍을 맞춰요. ${editable ? "마음에 안 들면 [다시 그리기]를 누르거나, 더보기에서 직접 만든 영상 조각·그림을 올리거나 글자 카드로 바꿔도 돼요." : sf.working ? "다 되면 장면마다 다시 그리거나 직접 올린 것으로 바꿀 수 있어요." : ""}`
@@ -801,17 +817,22 @@ export function VisualStep(props: StepProps) {
           </p>
         )}
         <FailedDolls sf={sf} />
-        {editable && canDraw && (fillable > 0 || redrawable > 0) && (
-          <div className="actions" style={{ marginBottom: 8 }}>
-            {fillable > 0 && (
+        {editable && (
+          <div className={`actions ${css.toolRow}`}>
+            {fillable > 0 && !picked && !asking && (
+              <Button small grow={false} disabled={busy || drawing > 0} onClick={() => bulk.pick()}>
+                올릴 파일 고르기
+              </Button>
+            )}
+            {canDraw && fillable > 0 && !picked && !askedAi && (
               <Button small disabled={busy || drawing > 0} onClick={() => run(() => aiImageApi.missing(sf))}>
                 빈 장면 {fillable}개 {doll ? "짜기" : "그리기"}
               </Button>
             )}
-            {redrawable > 0 && toDoll && (
+            {canDraw && redrawable > 0 && toDoll && (
               <RemakeAll sf={sf} what={redrawAllWhat(sf, redrawable, redrawInside)} count={redrawable} disabled={busy || drawing > 0} run={run} />
             )}
-            {redrawable > 0 && !toDoll && (
+            {canDraw && redrawable > 0 && !toDoll && (
               <ConfirmButton
                 label="전부 다시 그리기"
                 tone="cancel"
@@ -821,6 +842,7 @@ export function VisualStep(props: StepProps) {
                 onConfirm={() => run(() => aiImageApi.redrawAll(sf))}
               />
             )}
+            {!picked && <OrderEditor sf={sf} busy={busy} run={run} />}
           </div>
         )}
         {items.length > 0 && <p className="hint">그림을 누르면 크게 볼 수 있어요.</p>}

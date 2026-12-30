@@ -575,3 +575,69 @@
   max-height: calc(100dvh - 140px);
   overflow-y: auto;
 }
+
+/* 장면 목록 위의 버튼 줄: 낼 버튼이 없으면 자리도 없다 */
+.toolRow {
+  margin-bottom: 8px;
+}
+
+.toolRow:empty {
+  display: none;
+}
+
+/* 여러 개 올리기와 순서 고치기(#216, BulkUpload.tsx): 장면 줄보다 작은 그림, 파일 이름은 한 줄로 */
+.orderRow {
+  display: grid;
+  grid-template-columns: 54px minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.sceneList > li:first-child.orderRow {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.orderMedia,
+.orderEmpty {
+  box-sizing: border-box;
+  width: 54px;
+  height: 96px;
+  border-radius: var(--radius-sm);
+}
+
+.orderMedia {
+  object-fit: cover;
+  background: var(--canvas);
+}
+
+.orderEmpty {
+  display: grid;
+  place-items: center;
+  border: 1px dashed var(--border-strong);
+  color: var(--muted);
+  font-size: 13px;
+  text-align: center;
+}
+
+.orderText {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.orderWhy {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+.fileName {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

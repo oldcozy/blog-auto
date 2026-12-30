@@ -11,6 +11,7 @@ import { usePolling } from "@/lib/poll";
 
 import { MakerNotice } from "../MakerNotice";
 import { STEPS, easyWords, isStep, secondsLabel, shortformName, stageOf, stateLabel, statusBadge, stepIndex, stepLabel, won, workingLine, type Step } from "../shortformText";
+import { useBulkUpload } from "./BulkUpload";
 import type { StepProps } from "./common";
 import { LoginHint } from "./LoginHint";
 import { ScriptStep } from "./ScriptStep";
@@ -124,6 +125,8 @@ export default function ShortformPage() {
     }
   }
 
+  const bulk = useBulkUpload(sf, { run, accept });
+
   async function reload() {
     setConflict("");
     await run(() => shortformApi.get(id));
@@ -153,7 +156,7 @@ export default function ShortformPage() {
   const canEdit = sf.can_edit;
   const stage = stageOf(sf);
 
-  const props: StepProps = { sf, canEdit, busy, run, onError: setError, usage, go, dock, accept };
+  const props: StepProps = { sf, canEdit, busy, run, onError: setError, usage, go, dock, accept, bulk };
   const ended = sf.status === "approved" || sf.status === "cancelled";
   // 완성한 편을 다시 조사하는 중: 그만두면 완성으로 돌아가야 하므로 [숏폼 그만두기]를 보이지 않는다(서버도 막는다)
   const finishedRewrite = Boolean(sf.rewriting && sf.final_approved_at);
@@ -269,6 +272,7 @@ export default function ShortformPage() {
           )}
         </section>
       )}
+      {bulk.input}
       {/* 주 버튼 띠는 화면 맨 끝에 있어야 어디로 내려도 아래에 붙어 있다(StepAction) */}
       <div ref={setDock} style={{ display: "contents" }} />
     </main>
