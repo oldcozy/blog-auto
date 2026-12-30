@@ -1,4 +1,4 @@
-"""블로그 초안 구성(이슈 #157): 맨 앞 요약 → [가게정보], 구획·비교·한눈에 정리 규칙, 새 메모 칸(방문·아쉬운 점·주차·결제)."""
+"""블로그 초안 구성(이슈 #157): 맨 앞 요약 → [가게정보], 구획·비교·끝맺음 규칙, 새 메모 칸(방문·아쉬운 점·주차·결제)."""
 import io
 
 import pytest
@@ -38,14 +38,14 @@ def test_summary_comes_before_store_box_in_every_style(style):
     assert "`[가게정보]`는 그 요약 바로 뒤에 넣어" in prompt
     assert "맨 앞 요약 바로 뒤(첫 사진과 첫 소제목보다 앞)에 딱 한 번" in prompt
     assert "첫 사진 바로 뒤" not in prompt  # 예전 자리 규칙이 남아 서로 어긋나지 않게
-    assert "도입, 요약, 총평에서 같은 말을 다시 하지 마" not in prompt and "맨 앞 요약과 '한눈에 정리'만 예외" in prompt
+    assert "도입, 요약, 총평에서 같은 말을 다시 하지 마" not in prompt and "맨 앞 요약만 예외" in prompt
 
 
 @pytest.mark.parametrize("style", STYLES)
-def test_wrap_up_never_invents_missing_items(style):
+def test_post_ends_with_impression_not_a_fact_list(style):
     prompt = build_prompt(STYLES[style], 2)
-    assert "'한눈에 정리'에는 메모, 가게 정보, 사진에 있는 것만 적어" in prompt
-    assert "지어내거나 '정보 없음'으로 적지 말고 줄째 빼" in prompt
+    assert "한눈에 정리" not in prompt  # 2026-12-31 사용자 결정으로 뺌
+    assert "마지막 감상 한두 문장으로 자연스럽게 끝내" in prompt and "정리 구획은 만들지 마" in prompt
     assert "비교를 한곳에 모아" in prompt
 
 
@@ -101,7 +101,7 @@ def test_revise_does_not_bolt_on_new_sections(target):
     current = Draft("제목", "예전 글 문단", [], [])
     prompt = build_revise_prompt(Memo("카페", "", "", "", payment="own"), 1, [], Revision("더 짧게", current, target), True)
     task = prompt[prompt.index("[이번 작업"):]
-    assert "'한눈에 정리'" in task and "바꾸라고 하지 않는 한 새로 덧붙이지 말고" in task
+    assert "[현재 초안]에 있으면 그대로 두고 없으면 덧붙이지 마" in task and "바꾸라고 하지 않는 한 새로 덧붙이지 말고" in task
     assert "바꾸라고 하지 않는 한 새로 덧붙이지" not in build_prompt(Memo("카페", "", "", ""), 1)
 
 
