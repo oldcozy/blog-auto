@@ -6,7 +6,6 @@ import { Suspense, useEffect, useState } from "react";
 
 import { Button } from "@/components/ui/Button";
 import {
-  ANGLE_LABELS,
   ApiError,
   DEFAULT_INTERESTS,
   SHORTFORM_LIMITS,
@@ -21,6 +20,7 @@ import { usePolling } from "@/lib/poll";
 import { readJson, writeJson } from "@/lib/storage";
 
 import { StepAction } from "../[id]/StepAction";
+import { CandidateList, candidateChoice, usePickedTitle } from "../CandidateList";
 import { LongTopic } from "../LongTopic";
 import { MoodPicker } from "../MoodPicker";
 import { PasteFields } from "../PasteFields";
@@ -35,8 +35,6 @@ const FROM = [
   { key: "topic", label: "주제 한 줄" },
   { key: "script", label: "써 둔 대본" },
 ] as const;
-
-const angleLabel = (angle?: string) => (angle && angle in ANGLE_LABELS ? ANGLE_LABELS[angle as keyof typeof ANGLE_LABELS] : "");
 
 /** useSearchParams는 Suspense 안에서 읽어야 한다(Next). */
 export default function NewShortformPage() {
@@ -65,12 +63,7 @@ function NewShortform() {
   const [usage, setUsage] = useState<ShortformUsage | null>(null);
   const [pending, setPending] = useState<Shortform | null>(null);
   const [picked, setPicked] = useState<number | null>(null);
-  const candidateTitle = picked === null ? "" : (pending?.candidates[picked]?.title ?? "").slice(0, SHORTFORM_LIMITS.titleMax);
-  const pickedTitle = useDraft(
-    `${pendingId ?? 0}:candidate:${candidateTitle}`, // 후보를 다시 받으면 같은 번호가 다른 후보다
-    candidateTitle,
-    SHORTFORM_LIMITS.titleMax,
-  );
+  const pickedTitle = usePickedTitle(pendingId ?? 0, picked === null ? undefined : pending?.candidates[picked]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [from, setFrom] = useState<"topic" | "script">("topic"); // 무엇으로 시작하나
@@ -208,20 +201,8 @@ function NewShortform() {
 
   async function startPicked() {
     if (!pending || picked === null) return;
-    const candidate = pending.candidates[picked];
-    const title = pickedTitle.text.trim();
-    const made = await run(() =>
-      title && title !== candidate.title
-        ? onFresh((sf) =>
-            shortformApi.approveTopic(sf, {
-              topic: candidate.summary || title,
-              title,
-              angle: (candidate.angle as keyof typeof ANGLE_LABELS) || "",
-              mood,
-            }),
-          )
-        : onFresh((sf) => shortformApi.approveTopic(sf, { candidate: picked + 1, mood })),
-    );
+    const choice = candidateChoice(pending.candidates[picked], picked, pickedTitle.text);
+    const made = await run(() => onFresh((sf) => shortformApi.approveTopic(sf, { ...choice, mood })));
     if (made) {
       topic.clear();
       pickedTitle.clear();
@@ -410,51 +391,10 @@ function NewShortform() {
               <span className="badge generating">후보 만드는 중</span> 1~2분쯤 걸려요. 기다리는 동안 위에 주제를 적고 [시작]해도 돼요.
             </p>
           ) : (
-            !absurd && (
-              <div className="actions" style={{ marginTop: 12 }}>
-                <Button disabled={busy} onClick={suggest}>
-                  {candidates.length ? "다른 후보 5개 받기" : "AI 후보 5개 받기"}
-                </Button>
-              </div>
-            )
+            <CandidateList candidates={candidates} picked={picked} onPick={setPicked} title={pickedTitle} busy={busy} main onAgain={suggest} onStart={startPicked} />
           )}
           {pending?.error && !waiting && <p className="notice warn">{pending.error}</p>}
 
-          {candidates.length > 0 && (
-            <>
-              <ul className={css.pickList} aria-label="주제 후보">
-                {candidates.map((c, index) => (
-                  <li key={`${index}-${c.title}`}>
-                    <button type="button" className={css.pickRow} aria-pressed={picked === index} disabled={busy} onClick={() => setPicked(index)}>
-                      <span className={css.pickTitle}>
-                        {c.title} {picked === index && <span className="badge approved">✓ 고름</span>}
-                      </span>
-                      <span className={css.pickMeta}>
-                        {[angleLabel(c.angle), c.summary].filter(Boolean).join(" · ")}
-                      </span>
-                      {c.facts && c.facts.length > 0 && <span className={css.pickMeta}>확인할 사실: {c.facts.join(" · ")}</span>}
-                    </button>
-                  </li>
-                ))}
-              </ul>
-              {picked !== null && (
-                <div style={{ marginTop: 12 }}>
-                  <label htmlFor="sf-picked-title">제목 다듬기</label>
-                  <input
-                    id="sf-picked-title"
-                    type="text"
-                    {...pickedTitle.input}
-                  />
-                  <DraftNotice draft={pickedTitle} />
-                  <div className="actions" style={{ marginTop: 12 }}>
-                    <Button kind="primary" disabled={busy || !pickedTitle.text.trim()} onClick={startPicked}>
-                      이 주제로 시작
-                    </Button>
-                  </div>
-                </div>
-              )}
-            </>
-          )}
         </details>
       )}
       {/* 주 버튼 띠는 화면 맨 끝에(StepAction) */}
