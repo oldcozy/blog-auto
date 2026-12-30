@@ -36,7 +36,7 @@ from app.clips import scenes as clip_scenes
 from app.clips.style_explain import SLOW
 from app.config import get_settings
 from app.db import SessionLocal
-from app.shortform import after, budget, cards, factcheck, kept, limits, look, mood, pace, providers, sources, states, thumbs, voice
+from app.shortform import after, budget, cards, factcheck, kept, limits, look, mood, pace, paste_fill, providers, sources, states, thumbs, voice
 from app.timeutil import now as _now
 
 logger = logging.getLogger("worker")
@@ -771,13 +771,16 @@ def _keep_old_script(session, sf, message: str) -> bool:
 
 
 class ScriptStep(Step):
-    """대본 한 걸음. 담백하게는 찾아 둔 사실로 써서 사실 확인으로, 병맛(#180)은 이야기를 지어 바로 대본 확인으로."""
+    """대본 한 걸음. 담백하게는 찾아 둔 사실로 써서 사실 확인으로, 병맛(#180)은 이야기를 지어 바로 대본 확인으로. 사람이 붙여 넣은
+    대본(#211)은 쓰지 않고 그림 지시 같은 것만 채운다(data가 paste_fill.FillJob): 못 하면 로그인·한도 오류여도 까닭과 함께 대본 확인으로."""
 
     name, what = "script", "대본을 쓰지"
 
     def prepare(self, session, sf):
-        from app.shortform import rewrite
+        from app.shortform import paste, rewrite
 
+        if paste.filling(sf):
+            return paste.job(sf)
         if mood.wanted(sf) == mood.ABSURD:
             return {"mood": mood.ABSURD, "topic": sf.topic, "title": sf.title, "options": rewrite.writer_options(sf),
                     "image_on": not providers.image_off_reason(), "before": (sf.options or {}).get(mood.CONTINUE_KEY)}
@@ -787,6 +790,8 @@ class ScriptStep(Step):
                 "target_seconds": min(sf.target_seconds or limits.TARGET_SECONDS, limits.TARGET_SECONDS)}
 
     def call(self, data):
+        if isinstance(data, paste_fill.FillJob):
+            return paste_fill.run(data)
         if data.get("mood") == mood.ABSURD:
             raw, story = absurd.write_story(data["topic"], data["title"], data["options"], data["image_on"], data["before"])
             return {"scenes": tidy_scenes(raw, mood.SCENES[1]), "look": mood.recommend_look(), "story": story}
@@ -796,8 +801,12 @@ class ScriptStep(Step):
         return {"scenes": tidy_scenes(raw), "look": raw.look, "story": story}
 
     def save(self, session, sf, data, result):
-        from app.shortform import rewrite
+        from app.shortform import paste, rewrite
 
+        if isinstance(data, paste_fill.FillJob) or paste.filling(sf):
+            if paste.current(sf, data):  # 아니면 그만두고 다시 시작한 뒤에 온 예전 일의 답이다: 사람이 쓴 글을 덮지 않게 버린다
+                paste.save(sf, result)
+            return
         if data.get("mood") == mood.ABSURD:
             research = {mood.KEY: mood.ABSURD, "story": result["story"]}  # 사실·출처가 없다
             if rewrite.marker(sf):
@@ -816,8 +825,22 @@ class ScriptStep(Step):
         self.done(sf, models.SF_CHECK_QUEUED)
 
     def fail(self, session, sf, data, failure, message):
-        if not _keep_old_script(session, sf, message):
+        if not self._halt(session, sf, data, message) and not _keep_old_script(session, sf, message):
             super().fail(session, sf, data, failure, message)
+
+    def requeue(self, session, sf, data, failure):
+        if not self._halt(session, sf, data, str(failure)):
+            super().requeue(session, sf, data, failure)
+
+    def _halt(self, session, sf, data, message: str) -> bool:
+        """붙여 넣은 대본을 채우던 일이면 멈추고 True. 그만두고 다시 시작한 뒤에 온 예전 일의 실패는 버린다."""
+        from app.shortform import paste
+
+        if not isinstance(data, paste_fill.FillJob) and not paste.filling(sf):
+            return False
+        if data is None or paste.current(sf, data):
+            paste.halt(session, sf, message)
+        return True
 
 
 class CheckStep(Step):

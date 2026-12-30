@@ -10,7 +10,14 @@ export const MOODS: { key: ShortformMood; label: string; hint: string }[] = [
 export const moodLabel = (mood: ShortformMood) => MOODS.find((m) => m.key === mood)?.label ?? "";
 
 /** 이야기 분위기 고르기: 주제를 적은 다음, 대본을 쓰기 전. id는 한 화면에 하나뿐이게 부르는 쪽이 정한다. */
-export function MoodPicker({ id, mood, disabled, onChange }: { id: string; mood: ShortformMood; disabled: boolean; onChange: (mood: ShortformMood) => void }) {
+export function MoodPicker({ id, mood, hints, disabled, onChange }: {
+  id: string;
+  mood: ShortformMood;
+  /** 고른 분위기 아래의 설명을 바꿔 말할 때(써 둔 대본은 조사하지 않는다, #211) */
+  hints?: Record<ShortformMood, string>;
+  disabled: boolean;
+  onChange: (mood: ShortformMood) => void;
+}) {
   return (
     <div style={{ marginTop: 16 }}>
       <h3 id={id} style={{ margin: 0 }}>
@@ -24,7 +31,7 @@ export function MoodPicker({ id, mood, disabled, onChange }: { id: string; mood:
         ))}
       </div>
       <p className="hint" style={{ margin: 0 }}>
-        {MOODS.find((item) => item.key === mood)?.hint}
+        {hints?.[mood] ?? MOODS.find((item) => item.key === mood)?.hint}
       </p>
     </div>
   );

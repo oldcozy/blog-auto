@@ -40,6 +40,10 @@ export const SHORTFORM_LIMITS = {
   /** 꼭 넣을 이야기(서버 ai/story.WISH_MAX) */
   wishMax: 300,
   candidates: 5,
+  /** 써 둔 대본의 줄 수(서버 shortform/paste.scenes_range) */
+  pasteLines: { plain: [6, 16], absurd: [6, 18] },
+  /** 넘으면 길다고 알리기만 한다(서버 limits.TOTAL_MAX) */
+  secondsMax: 60,
 } as const;
 
 /** AI 후보의 처음 관심 분야(ai/shortform.DEFAULT_INTERESTS와 같다, 12-21 사용자 결정). */
@@ -489,8 +493,10 @@ export type Shortform = {
   cut_refusals?: Record<string, string>;
   /** 빼면 사라지는 이전 대본이 있을 때 확인 문구에 붙일 한 줄 */
   cut_drop_note?: string;
-  /** 다시 쓰는 까닭: script | research | topic(rewriting일 때만) */
+  /** 다시 쓰는 까닭: script | research | topic, 붙여 넣은 대본을 채우는 중이면 fill(rewriting일 때만) */
   rewriting_change?: string;
+  /** 직접 써서 붙여 넣은 대본이면(#211). filled: 말하는 이·그림 지시까지 채웠다, filling: 채우는 중, error: 못 채운 까닭 */
+  pasted?: { filled: boolean; filling: boolean; error: string } | null;
   /** 올린 그림·조각이나 목소리가 들어 있어 남겨 둔 더 예전 대본들. 지우기는 사람만(#145) */
   older_scripts?: ShortformOlderScript[];
   /** 지금 대본이 정한 주제와 다른 주제의 것이면 그 주제 */
@@ -521,6 +527,8 @@ export type ShortformUsage = {
 
 /** 올릴 곳마다 설명란(#7, GET /shortforms/{id}/description). 아직 없으면 404. */
 export type ShortformDescription = { youtube: string; instagram: string; naver: string };
+
+export type ShortformPaste = { text: string; title: string; mood: ShortformMood };
 
 export type ShortformCreate = {
   seed: string;
@@ -569,6 +577,12 @@ export const shortformApi = {
     request<Shortform>(`/shortforms/${sf.id}/new-title`, json("POST", { ...base(sf), accept })),
   rewrite: (sf: Shortform, hook: string, wish: string, mood?: ShortformMood) =>
     request<Shortform>(`/shortforms/${sf.id}/rewrite`, json("POST", { ...base(sf), hook, wish, mood })),
+  /** 써 둔 대본으로 새 편(#211). 한 줄이 장면 하나, 문장은 그대로. title을 비우면 첫 줄 */
+  createPasted: (data: ShortformPaste) => request<Shortform>("/shortforms/paste", json("POST", data)),
+  /** 이미 있는 편의 대본을 써 둔 것으로(지금 대본은 이전 대본으로 남는다) */
+  paste: (sf: Shortform, data: ShortformPaste) => request<Shortform>(`/shortforms/${sf.id}/paste`, json("POST", { ...base(sf), ...data })),
+  /** 붙여 넣은 대본에 그림 지시·말하는 이를 다시 채우기(0원) */
+  fillPasted: (sf: Shortform) => request<Shortform>(`/shortforms/${sf.id}/paste/fill`, json("POST", base(sf))),
   /** [이어서 만들기](#180): 앞 편의 등장인물과 마지막 상황을 이어받은 새 편. seed는 이번에 벌어질 일(비워도 됨) */
   continueStory: (id: number, seed: string) => request<Shortform>(`/shortforms/${id}/continue`, json("POST", { seed })),
   /** [다시 쓰기 그만두기]: 시작하기 전으로 그대로 돌아간다 */

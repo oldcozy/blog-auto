@@ -93,6 +93,7 @@ export function workingLine(sf: Shortform): string {
     return sf.queue_ahead > 0 ? `차례를 기다려요(앞에 ${sf.queue_ahead}편).` : "차례를 기다려요. 곧 시작해요.";
   }
   if (sf.rewriting && sf.status.startsWith("research")) return "출처가 붙은 사실을 새로 모으고 있어요(0원). 몇 분 걸려요.";
+  if (sf.pasted?.filling) return "문장은 그대로 두고 말하는 이와 그림 지시를 채우고 있어요(0원). 몇 분 걸려요.";
   if (sf.rewriting) {
     if (sf.mood === "absurd") return "지어낸 이야기를 다시 쓰고 따져 보고 있어요(0원). 몇 분 걸려요.";
     return sf.status.startsWith("script") ? "찾은 사실로 대본을 다시 쓰고 있어요(0원). 몇 분 걸려요." : "새 대본을 사실과 하나씩 맞춰 보고 있어요(0원).";

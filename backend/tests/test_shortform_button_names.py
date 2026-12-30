@@ -62,6 +62,11 @@ def review(sf: dict) -> bool:
     return sf["status"] == "script_review"
 
 
+def unfilled(sf: dict) -> bool:
+    """붙여 넣은 대본(#211)에 그림 지시를 아직 못 채웠다: 승인 대신 [다시 하기]."""
+    return bool(sf["pasted"]) and not sf["pasted"]["filled"]
+
+
 def picking(sf: dict) -> bool:
     return sf["status"] == "voice_wait"
 
@@ -144,15 +149,19 @@ BUTTONS = [
     Button("돌아가기 취소", (), lambda sf: bool(sf["undo"]) and (sf["finish"] or {}).get("stage") != "confirmed", "[id]/StepBack.tsx",
            ("if (!canEdit || !sf.undo) return null;", "돌아가기 취소 </Button>", 'label="돌아가기 취소"')),
     # 대본
-    Button("대본 승인", ("script",), review, S, ("{confirmable && ( <StepAction", 'label: "대본 승인"', "const confirmable = canEdit && reviewing;")),
+    Button("대본 승인", ("script",), lambda sf: review(sf) and not unfilled(sf), S, ("{confirmable && !unfilled && ( <StepAction", 'label: "대본 승인"', "const confirmable = canEdit && reviewing;")),
+    Button("다시 하기", ("script",), lambda sf: review(sf) and unfilled(sf), S,
+           ("{confirmable && unfilled && ( <StepAction", 'label: "다시 하기"', "const unfilled = Boolean(sf.pasted && !sf.pasted.filled);")),
     Button("이 사실 빼기", ("script",), lambda sf: review(sf) and any(c.get("color") == "red" for c in sf["research"].get("claims") or []), S,
            ('{color === "red" && editable && (', 'label="이 사실 빼기"')),
     Button("뺀 장면 되살리기", ("script",), lambda sf: review(sf) and bool((sf["previous_script"] or {}).get("cut")), S,
            ("{confirmable && sf.previous_script?.cut && (", 'label="뺀 장면 되살리기"')),
-    Button("다시 쓰기 그만두기", ("script",), lambda sf: bool(sf["rewriting"]), W, ("if (sf.rewriting) {", "다시 쓰기 그만두기 </Button>")),
+    Button("다시 쓰기 그만두기", ("script",), lambda sf: bool(sf["rewriting"]) and not (sf["pasted"] or {}).get("filling"), W, ("if (sf.rewriting) { if (!canEdit) return null; if (sf.pasted?.filling) {", "다시 쓰기 그만두기 </Button>")),
     Button("대본만 다시 쓰기", ("script",), lambda sf: rewritable(sf) and not absurd(sf), W, ("{editable && ( <Button id=\"rewrite-open\"", "대본만 다시 쓰기 </Button>", *STAGES)),
     Button("대본 다시 쓰기", ("script",), lambda sf: research(sf) and absurd(sf), W, ('{absurd ? ( <ConfirmButton label="대본 다시 쓰기"',)),
     Button("다시 조사하고 대본 쓰기", ("script",), lambda sf: research(sf) and not absurd(sf), W, ('label="다시 조사하고 대본 쓰기"',)),
+    Button("써 둔 대본 붙여 넣기", ("script",), lambda sf: research(sf) and sf["status"] != "approved", W,
+           ("const swappable = canEdit && STAGES.includes(sf.status);", '{swappable && ( <Button id="paste-open"', "써 둔 대본 붙여 넣기 </Button>")),
     Button("더 예전 대본", ("script",), lambda sf: research(sf) and bool(sf["older_scripts"]), W, ("<summary>더 예전 대본 {older.length}개</summary>",)),
     # 그림·목소리
     # 장면마다 보이는 버튼은 하나이고 나머지는 그 옆 [더보기]를 누르면 나온다(More.tsx, #205)
@@ -337,7 +346,7 @@ LEFT = [
 ]
 # 화면에 보이지 않는 것: 잘라 내는 표시, 명령줄 도구의 제목
 NOT_SHOWN = {("after.py", "[다시 그리기]")}
-NOT_SCREENS = ("try_script.py", "factcheck.py", "looked.py", "sources.py")
+NOT_SCREENS = ("try_script.py", "factcheck.py", "looked.py", "sources.py", "paste_fill.py")  # paste_fill은 Claude에게 주는 지시문
 
 
 @cache
@@ -486,6 +495,18 @@ def walk(client, program, story: Story, look: str, absurd_: bool) -> None:
         story.patch(lambda sf: setattr(sf, "research", {**sf.research, "claims": [{**CLAIMS[0], "color": "red"}]}))
         mark("빨강 사실")
         story.restore(start)
+    pasted = {"text": "\n".join(f"강아지가 {n}번 갑니다." for n in range(1, 8)), "title": "강아지", "mood": "absurd" if absurd_ else "plain"}
+    act("paste", **pasted)
+    mark("붙여 넣은 대본 채우는 중")
+    act("rewrite/stop")
+    mark("붙여 넣고 못 채운 대본")
+    act("paste/fill")
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(jobs.paste_fill.writer, "_fake", lambda: True)  # 채우기만 가짜 답으로(Claude를 부르지 않는다)
+        worker.process_shortform()
+    act("picture-look", look=look)  # 새 대본에는 느낌을 새로 추천한다: 이 이야기의 느낌으로 이어 간다
+    assert mark("붙여 넣은 대본")[1]["pasted"]["filled"]
+    story.restore(start)
     act("approve-script")
     mark("그림 만드는 중(줄)")
     worker.process_shortform()
@@ -570,7 +591,8 @@ ACTIONS = [("approve-script", {}), ("research", {}), ("rewrite", {}), ("rewrite"
            ("motion", {"redo": [1]}), ("motion", {"off": [1]}), ("sound", {}), ("scenes/1/remake", {}), ("scenes/1/redraw", {}), ("scenes/1/after/redraw", {}),
            ("scenes/1/picture-only", {}), ("scenes/1/remove", {}), ("scenes/1/card", {}), ("scenes/1/cut", {}), ("scenes/1/text", {"text": "강아지가 가요"}),
            ("images", {}), ("images/redraw-all", {}), ("back", {"to": "topic"}), ("back", {"to": "script"}), ("back", {"to": "voice"}), ("back/cancel", {}),
-           ("cancel", {}), ("title", {"title": "새 제목"}), ("picture-look", {"look": "photo"}), ("visual-style", {"text": "수채"}), ("previous-script", {}), ("recheck", {})]
+           ("cancel", {}), ("title", {"title": "새 제목"}), ("picture-look", {"look": "photo"}), ("visual-style", {"text": "수채"}), ("previous-script", {}), ("recheck", {}),
+           ("paste", {"text": "한 줄"}), ("paste", {"text": "\n".join("가나다라마바사")}), ("paste/fill", {}), ("rewrite/stop", {})]
 
 
 def told(value, path: str = "") -> list[tuple[str, str]]:

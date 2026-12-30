@@ -894,6 +894,31 @@ def picked_hook(options: dict | None) -> str:
     return stories.clean_hook((options or {}).get(stories.HOOK_KEY))[:SCENE_TEXT_MAX]
 
 
+def read_visual(visual: dict, allowed: set[str], hero: str) -> dict:
+    """AI가 답한 장면 하나의 그림 지시 → 저장할 꼴(샷 계획과 지시문은 plan_shots·write_prompts가 붙인다)."""
+    shot = str(visual.get("shot") or "").strip().lower()
+    plan = {"kind": visual.get("kind") if visual.get("kind") in allowed else "upload_video", "action": _text(visual.get("action"), 400),
+            "shot": shot if shot in SHOT_PHRASES else "", "setting": _text(visual.get("setting"), SETTING_MAX),
+            "change": stories.clean_change(visual.get("change"))}
+    if label := _text(visual.get("label"), LABEL_KEEP):
+        plan["label"] = label
+    if reveal := picture.reveal_text(visual.get("reveal")):
+        plan["reveal"] = reveal
+    if hero and visual.get("hero") is True:
+        plan["hero"] = hero  # 나오는 장면마다 같은 글(그리는 쪽은 이것이 같은 장면끼리 참고 그림을 쓴다)
+    return plan
+
+
+def write_prompts(visuals: list[dict], style: str, context: str) -> None:
+    """한 편 공통 화풍·맥락과 장면 지시문을 붙인다(샷 계획을 맞춘 뒤에)."""
+    for visual in visuals:
+        visual["style"] = style
+        if context:
+            visual["context"] = context
+        visual["prompt"] = video_prompt(style, visual.get("action") or "", context, visual.get("shot") or "",
+                                        visual.get("setting") or "", bool(visual.get("shot_auto")), hero=hero_of(visual))
+
+
 def fit_scenes(data: dict, claim_ids: set[str], scenes_max: int, options: dict | None = None, image_on: bool = False,
                target_seconds: int = 60, strict_shots: bool = False, extras: tuple[str, ...] = ()) -> "Script":
     """AI 대본을 장면 꼴로 맞춘다(클립 해설형 #61과 같은 방식: 자르지 않는다).
@@ -918,18 +943,9 @@ def fit_scenes(data: dict, claim_ids: set[str], scenes_max: int, options: dict |
         if not isinstance(scene, dict) or not isinstance(scene.get("text"), str) or not scene["text"].strip():
             raise ShapeError(f"{index}번째 장면의 text가 비었음")
         visual = scene.get("visual") if isinstance(scene.get("visual"), dict) else {}
-        kind = visual.get("kind") if visual.get("kind") in allowed else "upload_video"
         ids = [str(c) for c in (scene.get("claim_ids") or []) if str(c) in claim_ids] if isinstance(scene.get("claim_ids"), list) else []
         names = [_text(x, 60) for x in (scene.get("names") or []) if _text(x, 60)] if isinstance(scene.get("names"), list) else []
-        shot = str(visual.get("shot") or "").strip().lower()
-        plan = {"kind": kind, "action": _text(visual.get("action"), 400), "shot": shot if shot in SHOT_PHRASES else "",
-                "setting": _text(visual.get("setting"), SETTING_MAX), "change": stories.clean_change(visual.get("change"))}
-        if label := _text(visual.get("label"), LABEL_KEEP):
-            plan["label"] = label
-        if reveal := picture.reveal_text(visual.get("reveal")):
-            plan["reveal"] = reveal
-        if hero and visual.get("hero") is True:
-            plan["hero"] = hero  # 나오는 장면마다 같은 글(그리는 쪽은 이것이 같은 장면끼리 참고 그림을 쓴다)
+        plan = read_visual(visual, allowed, hero)
         scenes.append({"text": tidy_breaks(" ".join(scene["text"].split())), "claim_ids": list(dict.fromkeys(ids)),
                        "names": names[:6], "accent": accents.clean(scene.get("accent")), "part": stories.part_of(scene), "visual": plan,
                        "extra": {key: value for key in extras if (value := _text(scene.get(key), 120))}})
@@ -973,15 +989,11 @@ def fit_scenes(data: dict, claim_ids: set[str], scenes_max: int, options: dict |
     fit_reveals(cut)  # 긴 글을 나눈 조각·첫마디·맺음말 장면은 같은 화면을 이어받는다: 속 그림은 한 장면에만
     visuals = [scene["visual"] for scene in cut]
     plan_shots(visuals)
+    write_prompts(visuals, style, context)
     left = KEYWORDS_MAX
     result = []
     for n, (scene, visual) in enumerate(zip(cut, visuals), start=1):
         text, left = limit_keywords(scene["text"], left)
-        visual["style"] = style
-        if context:
-            visual["context"] = context
-        visual["prompt"] = video_prompt(style, visual.get("action") or "", context, visual.get("shot") or "",
-                                        visual.get("setting") or "", bool(visual.get("shot_auto")), hero=hero_of(visual))
         result.append({"n": n, "text": text, "claim_ids": scene["claim_ids"], "names": scene["names"], "visual": visual,
                        "seconds": scene_seconds(text), "accent": accents.resolve(scene.get("accent"), text),
                        **({"part": scene["part"]} if scene["part"] else {}), **scene["extra"]})

@@ -121,6 +121,8 @@ def gate(monkeypatch):
     monkeypatch.setattr(picture_review, "on", lambda: True)
     monkeypatch.setattr(final_review, "anything", lambda: False)
     monkeypatch.setattr(motion, "_last_clean", float("-inf"))
+    for name in ("process_post", "process_proofread", "process_store_lookup", "process_review", "process_collection", "process_clip"):
+        monkeypatch.setattr(worker, name, lambda: False)  # 다른 시험 파일이 대기 줄에 남긴 글이 먼저 나가지 않게. 필요한 시험은 제 것으로 바꾼다
     made = Gate()
     for module, answer in ((writer, made.write), (doll_look, made.look), (motion_writer, made.photo)):
         monkeypatch.setattr(module, "_ask", answer)

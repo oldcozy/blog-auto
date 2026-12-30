@@ -18,6 +18,8 @@ def refusal(sf: models.Shortform) -> str:
         return "영상까지 승인한 숏폼만 본보기로 기록할 수 있어요"
     if mood.written(sf) == mood.ABSURD:  # 본보기는 사실로 쓰는 담백하게 대본의 지시문에 들어간다
         return "지어낸 이야기(병맛)는 본보기로 기록하지 않아요"
+    if (sf.research or {}).get("pasted"):  # 확인한 사실이 딸려 있지 않다(#211)
+        return "직접 써서 붙여 넣은 대본은 본보기로 기록하지 않아요"
     return "" if sf.scenes else "장면이 없어 기록할 수 없어요"
 
 

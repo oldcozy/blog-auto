@@ -568,11 +568,15 @@ def _without(text: str, fixed: list[str]) -> str:
 
 
 def compare(scenes: list[dict], claims: list[dict], topic: str = "", title: str = "",
-            fixed: list[str] | None = None) -> Comparison:
+            fixed: list[str] | None = None, own_script: bool = False) -> Comparison:
     """대본의 숫자·연도·이름·센 표현을 사실 목록과 글자로 대조한다(AI 호출 없음).
 
     가리킨 사실 밖의 값: 단위까지 같은 다른 사실의 값이면 그 사실 번호를 장면에 이어 준다(사람이 번호를 고칠 수 없어서).
-    단위 없는 수는 잇지 않고 빨강(어느 사실의 '3'인지 알 수 없다)."""
+    단위 없는 수는 잇지 않고 빨강(어느 사실의 '3'인지 알 수 없다).
+    own_script: 사람이 직접 써서 붙여 넣은 대본(#211). 조사한 사실이 없으니 숫자·이름마다 노랑으로 띄워 쓴 사람이 확인한다. 제목은 첫 줄에서
+    저절로 온 것일 수 있어 제목에 있는 값도 봐주지 않는다."""
+    if own_script:
+        topic = title = ""
     result = Comparison()
     by_id = {str(c.get("id")): c for c in claims if c.get("id")}
     all_q = {cid: claim_quantities(c) for cid, c in by_id.items()}
@@ -598,12 +602,18 @@ def compare(scenes: list[dict], claims: list[dict], topic: str = "", title: str 
                 own_q += all_q[other]
                 result.used.add(other)
                 continue
+            if own_script:
+                result.issues.append(Issue(n, "number", q.raw, YELLOW, f"장면 {n}의 '{q.raw}'이(가) 맞는지 직접 확인해 주세요"))
+                continue
             where = "이 장면이 가리킨 사실" if own else "사실 목록"
             result.issues.append(Issue(n, "number", q.raw, RED, f"장면 {n}의 '{q.raw}'는 {where}에 없는 값이에요"))
         names = [str(x) for x in (scene.get("names") or []) if str(x).strip()]
         for name in dict.fromkeys(names + latin_names(text)):
             key = norm(name)
             if not key or key in GENERIC_NAMES or key in corpus:
+                continue
+            if own_script:
+                result.issues.append(Issue(n, "name", name, YELLOW, f"장면 {n}의 이름 '{name}'이(가) 맞는지 직접 확인해 주세요"))
                 continue
             result.issues.append(Issue(n, "name", name, RED, f"장면 {n}의 이름 '{name}'이(가) 사실 목록에 없어요"))
         for word in dict.fromkeys(strong_words(text)):
@@ -735,7 +745,7 @@ def apply(research: dict, scenes: list[dict], verdicts: dict | None = None, topi
     sources = {str(s.get("id")): s for s in (research.get("sources") or []) if isinstance(s, dict)}
     claims = [dict(c) for c in (research.get("claims") or []) if isinstance(c, dict)]
     scenes = [dict(s) for s in scenes or []]
-    comparison = compare(scenes, claims, topic, title, fixed)
+    comparison = compare(scenes, claims, topic, title, fixed, own_script=bool(research.get("pasted")))
     for index, scene in enumerate(scenes, start=1):
         n = int(scene.get("n") or index)
         if comparison.links.get(n):
