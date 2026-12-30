@@ -1557,7 +1557,26 @@ def test_the_app_takes_a_strike_and_asks_for_the_new_engine():
     """든 것으로 천장 치기(#204): 앱의 검사기도 받고, 이 장면만 엔진 번호 5다."""
     sheet, _ = writer.clean_sheet({**SHEET, "scenes": [{"n": 1, "place": "home"}]}, [1])
     made = writer.dress({"set": {}, "things": [{"id": "b", "kind": "broom"}], "cast": [{"id": "mom", "at": "center"}], "acts": [{"who": "mom", "do": "strike", "what": "b", "to": "ceiling"}]}, sheet, 1)
-    assert not made.problems and made.scene["acts"][0]["do"] == "strike" and blocks.engine(made.scene) == "5" and doll.NEEDS_BLOCKS == 5
+    assert not made.problems and made.scene["acts"][0]["do"] == "strike" and blocks.engine(made.scene) == "5" and doll.NEEDS_BLOCKS == 6
+
+
+def test_the_app_takes_the_moon_rabbit_and_moves_its_mouth():
+    """달 토끼 편(#210): 새 인물·곳·물건·행동이 지시문과 검사기에 저절로 들어가고, 말한 이가 토끼여도 대사 동안 입이 움직인다."""
+    item = writer.Item(n=1, text='6층 토끼였습니다. "잠을 못 자겠어요."', seconds=5, speaker="토끼")
+    prompt = writer.sheet_prompt("달 토끼", "달 토끼", [item])
+    assert all(word in prompt for word in ("rabbit", "moon", "mortar", "pestle", "ladder", "doorbell", "pound", "climb"))
+    sheet, problems = writer.clean_sheet({
+        "places": [{"id": "moon", "kind": "moon"}], "cast": [{"id": "bunny", "kind": "bunny", "name": "토끼", "apron": "sky", "headband": "red"}],
+        "things": [{"id": "mortar", "kind": "mortar"}, {"id": "pestle", "kind": "pestle"}], "scenes": [{"n": 1, "place": "moon"}]}, [1])
+    assert not problems and sheet["cast"]["bunny"]["apron"] == "sky"
+    raw = {"set": {}, "things": [{"id": "mortar", "at": "center"}, {"id": "pestle"}], "cast": [{"id": "bunny", "at": "left"}], "acts": [{"who": "bunny", "do": "pound", "what": "pestle", "to": "mortar"}]}
+    made = writer.dress(raw, sheet, 1, said=writer.said_of(sheet, item))
+    assert not made.problems and not made.notes and blocks.engine(made.scene) == "6"
+    talk = next(a for a in made.scene["acts"] if a["do"] == "talk")
+    assert talk["who"] == "bunny" and talk["start"] > .3  # 따옴표 안의 말 동안
+    # 큰 달은 곳이 아니라 장면의 것이라 등장인물표에 막히지 않는다
+    roof = {**sheet, "places": {"roof": {"kind": "rooftop"}}, "scenes": {"1": {"place": "roof"}}}
+    assert writer.dress({"set": {"moon": "big"}, "cast": [{"id": "bunny", "at": "left"}], "acts": []}, roof, 1).scene["set"]["moon"] == "big"
 
 
 def test_new_scenes_are_written_in_the_new_version_and_old_ones_keep_their_hash():
