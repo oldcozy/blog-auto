@@ -313,6 +313,7 @@ def attach_upload(session, sf: models.Shortform, n: int, saved: Saved) -> tuple[
     session.flush()
     _set_meta(sf, asset.id, {"width": saved.width, "height": saved.height,
                              "warnings": quality_warnings(saved.kind, saved.width, saved.height), **saved.extra})
+    _redrawn(sf, [n])
     _touch(sf)
     return asset, old
 
@@ -323,8 +324,48 @@ def remove(sf: models.Shortform, n: int) -> list:
     if n not in jobs.live_assets(sf):
         raise AssetError(f"{n}번 장면에는 뺄 그림·영상이 없어요", 409)
     old = reopen(sf) + reject_live(sf, n)
+    _redrawn(sf, [n])
     _touch(sf)
     return old
+
+
+def _movable(sf: models.Shortform, n: int) -> models.ShortformAsset | None:
+    """장면 n에서 옮길 올린 것. 비었거나 AI가 만들다 실패한 장면이면 None. AI가 만든 것이 있으면 AssetError."""
+    scene_of(sf, n)
+    asset = jobs.live_assets(sf).get(n)
+    if asset is None or asset.kind in models.SF_ASSET_USER_KINDS:
+        return asset
+    if asset.status == models.SF_ASSET_FAILED:
+        return None
+    raise AssetError(f"{n}번 장면에는 직접 올린 것이 아닌 그림이 있어요. 직접 올린 영상과 그림만 자리를 바꿀 수 있어요", 409)
+
+
+def swap(session, sf: models.Shortform, a: int, b: int) -> list[str]:
+    """두 장면에 올린 것을 서로 바꾼다(이슈 #216). 한쪽이 비었으면 그 장면으로 옮긴다. 이전 대본과 [돌아가기 취소]가 줄을 id로 쥐므로 번호를
+    고치지 않고 새 줄로 옮긴다(cut._move_assets와 같다). 커밋한 뒤 지울 파일을 돌려준다(옮긴 파일은 지우지 않는다)."""
+    if a == b:
+        raise AssetError("서로 다른 두 장면을 골라 주세요", 409)
+    moving = {b: _movable(sf, a), a: _movable(sf, b)}  # 갈 장면 → 옮길 줄
+    if not any(moving.values()):
+        raise AssetError(f"{a}번과 {b}번 장면에는 올린 것이 없어요", 409)
+    old = reopen(sf)
+    metas = {n: meta_of(sf, asset.id) for n, asset in moving.items() if asset}
+    copies = {}
+    for n, asset in moving.items():
+        if asset is None:
+            continue
+        copies[n] = models.ShortformAsset(
+            scene_no=n, kind=asset.kind, status=asset.status, provider=asset.provider, model=asset.model, error=asset.error, path=asset.path,
+            prompt=str((scene_of(sf, n).get("visual") or {}).get("prompt") or "")[:4000], seconds=asset.seconds, ai_generated=asset.ai_generated,
+            created_at=asset.created_at)
+    old += reject_live(sf, a) + reject_live(sf, b)
+    sf.assets.extend(copies.values())
+    session.flush()
+    for n, copy in copies.items():
+        _set_meta(sf, copy.id, metas[n])
+    _redrawn(sf, [a, b])
+    _touch(sf)
+    return kept.unused(sf, old)
 
 
 def card_file(sf: models.Shortform, asset: models.ShortformAsset) -> None:

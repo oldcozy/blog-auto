@@ -27,6 +27,7 @@ TEXT_KEY = "pictured_text"  # 장면: 지금 그림 지시가 쓰인 문장(지�
 NOTE_KEY = "picture_note"  # 장면: 맞추지 못했거나 새로 그리지 못한 까닭 한 줄
 CARD_NOTE = "글자 카드의 글자가 새 문장과 맞지 않는데 그림으로 바꾸지 못했어요. 카드 문구를 고치거나 [글자 빼고 그림만]을 눌러 주세요."
 FAILED_NOTE = "그림 지시를 새 문장에 맞추지 못해 예전 지시를 그대로 뒀어요. 그림이 문장과 맞는지 확인해 주세요."
+OWN_NOTE = "문장을 고쳤지만 그림은 고치기 전 것 그대로예요. 문장과 맞는지 확인해 주세요."
 NOT_DRAWN_NOTE = "새 문장에 맞는 그림을 새로 그리지 못해 예전 그림을 그대로 뒀어요. [다시 그리기]를 눌러 주세요."
 
 
@@ -62,12 +63,19 @@ def clear_notes(sf: models.Shortform) -> None:
         sf.scenes = [{key: value for key, value in scene.items() if key != NOTE_KEY} for scene in sf.scenes]
 
 
+def leave_pictures(sf: models.Shortform) -> None:
+    """"내가 올리기"로 승인했다(이슈 #216): 문장을 고친 장면의 AI 그림과 글자 카드를 새로 만들지 않고 그대로 둔다고 적는다. 사용자가 그 장면을 다시
+    그리거나 바꾸면 지워진다(redrawn). 비어 있는 장면에는 적지 않는다: 나중에 AI로 채울 때 새 문장에 맞춘다."""
+    live = jobs.live_assets(sf)
+    _add_note(sf, [n for n in jobs.scene_numbers(sf) if n in live and live[n].kind not in models.SF_ASSET_USER_KINDS and stale(jobs.scene_by_no(sf, n))], OWN_NOTE)
+
+
 def redrawn(sf: models.Shortform, numbers: list[int]) -> None:
     """사람이 그 장면의 그림을 새로 만들었다: '못 그렸다'는 알림은 지운다. 지시를 못 맞췄다는 알림은 둔다(지시는 예전 것 그대로)."""
     scenes = []
     for index, scene in enumerate(sf.scenes or [], start=1):
         note = str(scene.get(NOTE_KEY) or "")
-        cut = min((at for text in (NOT_DRAWN_NOTE, CARD_NOTE) if (at := note.find(text)) >= 0), default=-1)
+        cut = min((at for text in (NOT_DRAWN_NOTE, CARD_NOTE, OWN_NOTE) if (at := note.find(text)) >= 0), default=-1)
         if cut >= 0 and int(scene.get("n") or index) in numbers:
             scene = {key: value for key, value in scene.items() if key != NOTE_KEY}
             if rest := note[:cut].strip():

@@ -122,6 +122,7 @@ class MuseVoiceRequest(Action):
 class ScriptApprove(Action):
     """[대본 승인]: muse_narration은 "승인하면 목소리도 바로 맡기기" 체크(#122). 안 보내면(체크가 숨겨짐) 고른 것으로 세지 않는다."""
     muse_narration: bool | None = None
+    pictures: Literal["ai", "own"] = "ai"  # 장면 영상·그림을 AI가 만들기 / 내가 올리기(이슈 #216)
 
 
 class BackRequest(Action):
@@ -199,6 +200,7 @@ class ShortformOut(BaseModel):
     cut_drop_note: str = ""
     cut_refusals: dict[int, str] = {}  # 대본 확인에서 [이 장면 빼기]를 할 수 없는 장면 → 까닭(#167)
     script_blockers: list[str]  # 승인 ②를 막는 까닭
+    approve_line_own: str = ""  # "내가 올리기"를 골랐을 때의 한 줄(jobs.approve_line_own, 이슈 #216)
     approve_line: str = ""  # 승인 ②를 누르면 무엇이 만들어지는지 한 줄(jobs.approve_line, 이슈 #198), 대본 확인에서 주인에게만
     voice_seconds: float
     has_voice: bool
@@ -278,6 +280,7 @@ def shortform_out(sf: models.Shortform, user: models.User, muse_voice: dict | No
         voice_changed_scenes=jobs.changed_since_voice(sf),
         cut_refusals=cut.refusals(sf), cut_drop_note=cut.drop_note(sf),
         script_blockers=blockers, approve_line=jobs.approve_line(sf) if mine and sf.status == models.SF_SCRIPT_REVIEW and not blockers else "",
+        approve_line_own=jobs.approve_line_own(sf) if mine and sf.status == models.SF_SCRIPT_REVIEW and not blockers else "",
         voice_seconds=sf.voice_seconds, has_voice=bool(sf.voice_path), video_seconds=sf.video_seconds,
         has_video=bool(sf.video_path), description=sf.description, topic_approved_at=sf.topic_approved_at,
         script_approved_at=sf.script_approved_at, final_approved_at=sf.final_approved_at,
@@ -689,7 +692,8 @@ def restore_previous_script(shortform_id: int, data: PreviousScript, session: Se
 def approve_script(shortform_id: int, data: ScriptApprove, session: Session = Depends(get_session),
                    user: models.User = Depends(current_user)) -> ShortformOut:
     """승인 ②: 빨강·확인 안 한 노랑·검증 안 한 사실이 있거나, AI 그림 장면이 있는데 그림 제공자가 꺼져 있거나,
-    예상 값이 월 상한을 넘으면 409. 승인하면 그림 단계로(올린 그림·글자 카드뿐이면 0원으로 바로 그림·목소리 고르기)."""
+    예상 값이 월 상한을 넘으면 409. 승인하면 그림 단계로(올린 그림·글자 카드뿐이면 0원으로 바로 그림·목소리 고르기).
+    pictures가 own이면(이슈 #216) 아무것도 만들지 않고 바로 그림·목소리 고르기로 간다. 승인을 막는 조건은 같다."""
     sf = _for_action(shortform_id, data, session, user)
     if sf.status != models.SF_SCRIPT_REVIEW:
         raise HTTPException(409, f"지금 상태({states.label(sf.status)})에서는 승인할 수 없어요")
@@ -711,6 +715,11 @@ def approve_script(shortform_id: int, data: ScriptApprove, session: Session = De
     except states.StateError as exc:
         raise HTTPException(409, str(exc))
     sf.error = ""
+    kept.put(sf, jobs.OWN_PICTURES_KEY, data.pictures == "own")
+    if data.pictures == "own":
+        _drop_pending_assets(sf)
+        refit.leave_pictures(sf)
+        _move(sf, models.SF_VOICE_WAIT)
     # 고른 것을 남긴다(다음 편의 기본값). 이미 목소리가 있어 저절로 꺼 둔 체크를 그대로 둔 것은 고른 것으로 세지 않는다
     if data.muse_narration is not None and (data.muse_narration or not narration.voice_ready(session, sf)):
         sf.options = {**(sf.options or {}), narration.AUTO_KEY: data.muse_narration}
@@ -1341,6 +1350,23 @@ def remove_scene_asset(shortform_id: int, scene_no: int, data: Action, session: 
     except assets.AssetError as exc:
         raise _asset_error(exc)
     return _finish_asset_edit(session, sf, user, "asset_removed", old)
+
+
+class SwapRequest(Action):
+    other: int
+
+
+@router.post("/shortforms/{shortform_id}/scenes/{scene_no}/swap", response_model=ShortformOut)
+def swap_scene_assets(shortform_id: int, scene_no: int, data: SwapRequest, session: Session = Depends(get_session),
+                      user: models.User = Depends(current_user)) -> ShortformOut:
+    """[순서 고치기](이슈 #216): 두 장면에 올린 영상·그림을 서로 바꾼다. 한쪽이 비었으면 그리로 옮긴다. AI가 만든 그림이 있는 장면이나 만드는
+    중이면 409, 이 편에 없는 장면이면 404."""
+    sf = _for_asset_edit(shortform_id, scene_no, data.base_updated_at, session, user)
+    try:
+        old = assets.swap(session, sf, scene_no, data.other)
+    except assets.AssetError as exc:
+        raise _asset_error(exc)
+    return _finish_asset_edit(session, sf, user, "asset_swapped", old)
 
 
 class AccentRequest(Action):

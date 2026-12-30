@@ -3,16 +3,15 @@
 import { useState } from "react";
 
 import { Button } from "@/components/ui/Button";
-import { ANGLE_LABELS, SHORTFORM_LIMITS, isConflict, shortformApi, type Shortform, type ShortformAngle, type ShortformMood } from "@/lib/api";
+import { SHORTFORM_LIMITS, isConflict, shortformApi, type Shortform, type ShortformAngle, type ShortformMood } from "@/lib/api";
 import { DraftNotice, useDraft } from "@/lib/draft";
+import { CandidateList, angleLabel, candidateChoice, usePickedTitle } from "../CandidateList";
 import { ChangeLines } from "./StepBack";
 import { MoodPicker, moodLabel } from "../MoodPicker";
 import css from "../shortform.module.css";
 import { LongTopic } from "../LongTopic";
 import type { StepProps } from "./common";
 import { ContinuesLine, LinkChoice } from "./ContinueCard";
-
-const angleLabel = (angle?: string) => (angle && angle in ANGLE_LABELS ? ANGLE_LABELS[angle as keyof typeof ANGLE_LABELS] : "");
 
 /** 후보를 기다리는 동안 워커가 상태를 바꾸면 409가 날 수 있다. 새로 읽어 한 번만 다시 한다. */
 async function onFresh(sf: Shortform, action: (sf: Shortform) => Promise<Shortform>): Promise<Shortform> {
@@ -44,6 +43,7 @@ export function TopicStep({ sf, canEdit, busy, run }: StepProps) {
   };
   const detach = cut && mood === "absurd";
   const candidates = sf.mood === mood ? sf.candidates : []; // 다른 분위기로 받은 후보는 보이지 않는다
+  const pickedTitle = usePickedTitle(sf.id, picked === null ? undefined : candidates[picked]);
   const now = sf.script_topic ?? { topic: sf.topic, title: sf.title, angle: sf.angle as ShortformAngle };
 
   if (!choosing || !canEdit) {
@@ -117,7 +117,7 @@ export function TopicStep({ sf, canEdit, busy, run }: StepProps) {
         {mood === "absurd" && <LinkChoice sf={sf} cut={cut} busy={busy} onChange={setCut} />}
         <div className="actions" style={{ marginTop: 12 }}>
           <Button
-            kind={hasScript ? "secondary" : "primary"}
+            kind={hasScript || picked !== null ? "secondary" : "primary"}
             disabled={busy || !topic.trim()}
             onClick={() =>
               begin(topic.trim(), () =>
@@ -142,28 +142,25 @@ export function TopicStep({ sf, canEdit, busy, run }: StepProps) {
         ) : (
           <>
             {candidates.length === 0 && <p className="card-sub">{moodLabel(mood)}에 맞는 후보를 아직 받지 않았어요.</p>}
-            {candidates.length > 0 && (
-              <ul className={css.pickList} aria-label="주제 후보">
-                {candidates.map((c, index) => (
-                  <li key={`${index}-${c.title}`}>
-                    <button type="button" className={css.pickRow} aria-pressed={picked === index} disabled={busy} onClick={() => setPicked(index)}>
-                      <span className={css.pickTitle}>
-                        {c.title} {picked === index && <span className="badge approved">✓ 고름</span>}
-                      </span>
-                      <span className={css.pickMeta}>{[angleLabel(c.angle), c.summary].filter(Boolean).join(" · ")}</span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-            <div className="actions" style={{ marginTop: 12 }}>
-              <Button disabled={busy} onClick={() => run(() => shortformApi.topics(sf, { mood }))}>
-                {candidates.length ? "다른 후보 받기" : "후보 5개 받기"}
-              </Button>
-              <Button disabled={busy || picked === null} onClick={() => begin(candidates[picked!].title, () => startWith(() => run(() => shortformApi.approveTopic(sf, { candidate: picked! + 1, mood, detach }))))}>
-                이 후보로 시작
-              </Button>
-            </div>
+            <CandidateList
+              candidates={candidates}
+              picked={picked}
+              onPick={setPicked}
+              title={pickedTitle}
+              busy={busy}
+              main={!hasScript}
+              onAgain={async () => {
+                if (await run(() => shortformApi.topics(sf, { mood }))) setPicked(null);
+              }}
+              onStart={() => {
+                const choice = candidateChoice(candidates[picked!], picked!, pickedTitle.text);
+                begin(pickedTitle.text.trim(), async () => {
+                  const done = await startWith(() => run(() => shortformApi.approveTopic(sf, { ...choice, mood, detach })));
+                  if (done) pickedTitle.clear();
+                  return done;
+                });
+              }}
+            />
           </>
         )}
       </section>

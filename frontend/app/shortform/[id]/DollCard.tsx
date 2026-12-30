@@ -8,7 +8,7 @@ import { DraftKept, DraftNotice, useDraft, usePanelFocus } from "@/lib/draft";
 
 import css from "../shortform.module.css";
 import { isDoll, ownPicture, plainText, secondsLabel, waitingToldAbove } from "../shortformText";
-import { aiImageApi } from "./aiImages";
+import { aiImageApi, aiRedrawable } from "./aiImages";
 import { DraftClear } from "./DraftClear";
 import type { StepProps } from "./common";
 import { wayToVisual } from "./ways";
@@ -49,7 +49,8 @@ export function RemakeScene({ sf, n, busy, run }: { sf: Shortform; n: number } &
         {sf.status === "final_review"
           ? "이 장면만 다시 짜서 그리고 영상을 새로 만들어요. 다른 장면과 목소리·자막은 그대로예요. 잘 안 되면 지금 영상이 그대로 남아요."
           : "이 장면만 다시 짜서 한 장을 새로 그려요."}{" "}
-        등장인물의 생김새(색·옷)는 편 전체에서 같아서 여기서는 바뀌지 않아요. {wayToVisual(sf)}[{REMAKE_ALL}]에서 바꿀 수 있어요.
+        등장인물의 생김새(색·옷)는 편 전체에서 같아서 여기서는 바뀌지 않아요.{" "}
+        {aiRedrawable(sf).length > 0 && <>{wayToVisual(sf)}[{REMAKE_ALL}]에서 바꿀 수 있어요.</>}
       </p>
       <div className="actions">
         <Button small disabled={busy} onClick={send}>

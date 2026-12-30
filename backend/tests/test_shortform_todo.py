@@ -26,7 +26,7 @@ def test_each_step_has_one_main_button_and_only_when_a_person_can_press_it():
         "ScriptStep.tsx": ('const reviewing = sf.status === "script_review";', "const confirmable = canEdit && reviewing;",
                           # 붙여 넣은 대본(#211)을 아직 못 채웠으면 [대본 승인] 대신 [다시 하기]: 둘은 같이 나오지 않는다
                           "{confirmable && unfilled && ( <StepAction", "{confirmable && !unfilled && ( <StepAction"),
-        "VisualStep.tsx": ('const canRender = sf.status === "voice_wait" && canEdit;', "{canRender && ( <StepAction"),
+        "VisualStep.tsx": ('const canRender = sf.status === "voice_wait" && canEdit;', "{canRender && !filling && ( <StepAction"),
         "VideoStep.tsx": ('const reviewing = sf.status === "final_review";', "const deciding = reviewing && canEdit && sf.has_video && !sf.old_video;", "{deciding ? ( <StepAction"),
     }
     for name, lines in conditions.items():

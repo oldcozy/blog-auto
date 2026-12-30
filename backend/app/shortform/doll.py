@@ -179,7 +179,10 @@ def _asked(sf: models.Shortform, asset: models.ShortformAsset, wish: str) -> str
 def plan(session: Session, sf: models.Shortform) -> None:
     """그림 걸음(jobs.AssetsStep)이 부른다: 만들 장면을 줄로 넣고 장면마다 '설명 쓰기 → 한 장'을 연다. sf는 잠근 행, 커밋은 부르는 쪽.
     문장을 고친 장면은 말과 맞아야 하니 새로 짠다(그림 편의 refit 자리. 예전 것은 되돌리기가 쥐고 있으면 남는다)."""
-    first = not any(a.status == M.SF_ASSET_QUEUED for a in sf.assets)  # 대본 승인 뒤 첫 걸음(장면 하나만 다시 짜는 것이 아님)
+    own = jobs.own_pictures(sf)  # 사용자가 올리기로 한 편(#216): 시킨 장면만 짠다
+    first = not own and not any(a.status == M.SF_ASSET_QUEUED for a in sf.assets)  # 대본 승인 뒤 첫 걸음(장면 하나만 다시 짜는 것이 아님)
+    done = {n for n, a in jobs.live_assets(sf).items() if a.status == M.SF_ASSET_DONE}
+    left = {n for n, scene in _numbers(sf).items() if own and n in done and scene.get(refit.NOTE_KEY)}  # 문장을 고쳤어도 그대로 두기로 한 장면
     stale = []
     for n in sorted({a.scene_no for a in sf.assets if a.status == M.SF_ASSET_QUEUED and a.kind != M.SF_ASSET_DOLL} & set(_numbers(sf))):
         front = jobs.live_assets(sf).get(n)  # AI 그림을 기다리던 중에 느낌을 인형으로 바꿨다: 그 장면을 인형으로
@@ -190,12 +193,12 @@ def plan(session: Session, sf: models.Shortform) -> None:
             stale += jobs.drop_after(sf, n)
     for n, scene in _numbers(sf).items():
         asset = jobs.live_assets(sf).get(n)
-        if refit.stale(scene) and asset is not None and asset.kind == M.SF_ASSET_DOLL and asset.status != M.SF_ASSET_QUEUED:
+        if refit.stale(scene) and n not in left and asset is not None and asset.kind == M.SF_ASSET_DOLL and asset.status != M.SF_ASSET_QUEUED:
             stale += assets.reject_live(sf, n)
             sf.assets.append(new_asset(n))
         elif asset is None and first:
             sf.assets.append(new_asset(n))
-    sf.scenes = [{k: v for k, v in scene.items() if k not in (refit.TEXT_KEY, refit.NOTE_KEY)} for scene in sf.scenes or []]
+    sf.scenes = [scene if n in left else {k: v for k, v in scene.items() if k not in (refit.TEXT_KEY, refit.NOTE_KEY)} for n, scene in _numbers(sf).items()]
     session.flush()
     jobs.files_after_commit(session, stale=kept.unused(sf, stale))
     _fit_sheet(sf)

@@ -72,6 +72,11 @@ function SourceLine({ source, quote, found }: { source: ShortformSource | undefi
 }
 
 const URL_MAX = 1000;
+/** 장면 영상·그림을 누가 넣나(#216). 기본은 AI, 다시 승인할 때는 지난번에 고른 것. */
+const PICTURES = [
+  { own: false, label: "AI가 만들기" },
+  { own: true, label: "내가 올리기" },
+];
 
 /** field는 번호(c3·p1)가 아니라 사실·문장의 글로: 번호는 다시 조사·확인하면 새로 매겨져 주소가 다른 사실에 붙는다. */
 function ConfirmBox({ field, checked, url, disabled, onChange }: { field: string; checked: boolean; url: string; disabled: boolean; onChange: (checked: boolean, url: string) => Promise<boolean> }) {
@@ -391,6 +396,8 @@ export function ScriptStep({ sf, canEdit, busy, run, onError, dock }: StepProps)
   const reuse = sf.narration?.reuse ?? "";
   const coming = reuse === "coming"; // 뮤즈가 이미 이 대본을 읽고 있다: 두 번 맡기지 않는다(#136)
   const haveVoice = reuse === "in_use" || reuse === "received";
+  const [ownPick, setOwnPick] = useState<boolean | null>(null);
+  const own = ownPick ?? sf.options.own_pictures === true;
   const withVoice = !coming && (voicePick ?? sf.narration?.auto_default ?? false);
   const voicePlan = SHORTFORM_MUSE_VOICES.find((v) => v.key === sf.narration?.voice);
   const editableText = canEdit && canEditText(sf);
@@ -488,12 +495,14 @@ export function ScriptStep({ sf, canEdit, busy, run, onError, dock }: StepProps)
           starts={
             blocked
               ? "확인할 곳을 보고 나면 승인할 수 있어요."
-              : `대본을 읽고 고칠 문장이 있으면 먼저 고쳐 주세요. 승인하면: ${sf.approve_line || "그림을 만들기 시작해요."} 올린 영상 조각·그림·글자 카드만 쓰면 돈이 들지 않아요.`
+              : `대본을 읽고 고칠 문장이 있으면 먼저 고쳐 주세요. 승인하면: ${
+                  own ? sf.approve_line_own || "AI가 만들기 시작하지 않아요." : `${sf.approve_line || "그림을 만들기 시작해요."} 올린 영상 조각·그림·글자 카드만 쓰면 돈이 들지 않아요.`
+                }`
           }
           blocked={blocked}
           button={{
             label: "대본 승인",
-            press: () => run(() => shortformApi.approveScript(sf, voiceCheck ? withVoice : undefined)),
+            press: () => run(() => shortformApi.approveScript(sf, voiceCheck ? withVoice : undefined, own ? "own" : "ai")),
             // 띠는 문장을 고치는 중에도 보인다: 저장하지 않은 글을 두고 승인하지 않게 한 번 묻는다
             confirm:
               editingScene !== null
@@ -501,6 +510,16 @@ export function ScriptStep({ sf, canEdit, busy, run, onError, dock }: StepProps)
                 : undefined,
           }}
         >
+          <h3 id="pictures-heading" style={{ margin: "12px 0 0" }}>
+            장면 영상은 누가 넣을까요?
+          </h3>
+          <div className={css.chips} role="radiogroup" aria-labelledby="pictures-heading">
+            {PICTURES.map((item) => (
+              <button key={item.label} type="button" className="chip" role="radio" aria-checked={own === item.own} disabled={busy} onClick={() => setOwnPick(item.own)}>
+                {item.label}
+              </button>
+            ))}
+          </div>
           <p className="hint">
             그림 느낌: {lookLabel(sf.picture_look.look)}{" "}
             <button type="button" className={`link-btn ${css.stepWay}`} onClick={() => jumpTo("look-heading")}>
@@ -525,7 +544,7 @@ export function ScriptStep({ sf, canEdit, busy, run, onError, dock }: StepProps)
           ) : (
             voiceCheck
           ))}
-          {!sf.undo?.unchanged && <DollWaiting sf={sf} />}
+          {!own && !sf.undo?.unchanged && <DollWaiting sf={sf} />}
           {!absurd && !sf.pasted && (
             <div className="actions" style={{ marginTop: 12 }}>
               <Button small grow={false} disabled={busy} onClick={() => run(() => shortformApi.recheck(sf))}>
