@@ -314,11 +314,12 @@ def test_the_moon_sits_on_the_villa_like_a_sixth_floor():
     assert low[1] < moon.TOP + .1 and high[1] > moon.TOP + 1.7 * moon.SEAT  # 옥상 바닥부터 달 꼭대기 가까이
 
 
-def test_a_man_gives_the_rabbit_a_broom_on_the_moon():
+def test_things_are_handed_over_and_laid_down_on_the_moon():
     show, _, seconds = sample("11_broom")
     assert [show._holder("broom", t) for t in (.3 * seconds, .85 * seconds)] == ["man", "bunny"]
     show, _, seconds = sample("12_mats")
-    assert all(show.item(f"mat{i}", seconds)[1, 3] < .03 for i in (1, 2, 3))  # 매트가 땅에 깔렸다
+    for i, who in enumerate(("me", "bunny", "man"), 1):  # 손에 들고 있다가 땅에 깐다
+        assert show._holder(f"mat{i}", .05) == who and show.item(f"mat{i}", .05)[1, 3] > .3 and show.item(f"mat{i}", seconds)[1, 3] < .03
 
 
 # ---------------------------------------------------------------- 견본과 번호
@@ -332,13 +333,14 @@ def test_the_samples_are_clean():
 
 @pytest.mark.parametrize("name", [n for n in SAMPLES if n not in ("6_ladder", "10_sixth_floor")])
 def test_people_are_big_and_faces_are_above_the_subtitles(name):
+    """10번을 멀리서 본 것만 예외(빌라와 달을 다 담는 현장 전체 컷)."""
     show, camera, seconds = sample(name)
     for who in show.roles:
         if show.roles[who].hid and name == "7_doorbell":
             continue
         t = .85 * seconds
         top, foot = seen(show, camera, who, t)
-        assert foot - top > .3 and top + .25 * (foot - top) < .5, (who, top, foot)
+        assert foot - top > (.3 if name == "10_seen_from_below" else 1 / 3) and top + .25 * (foot - top) < .5, (who, top, foot)
 
 
 def test_only_scenes_with_the_new_things_ask_for_the_new_engine():
