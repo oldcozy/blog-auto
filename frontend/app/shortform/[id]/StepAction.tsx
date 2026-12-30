@@ -132,10 +132,11 @@ function Main({ button, disabled, describedBy }: { button: MainButton; disabled:
 /**
  * 단계 맨 위의 "지금 할 일" 칸과 주 버튼(#208). 단계는 할 일·누르면 시작되는 것·버튼·누를 수 없는 까닭만 넘기고, 버튼 자리는 PLACE가 정한다.
  * 사람이 할 일이 있는 단계에서만 그린다: 하는 중·다른 사람의 편·그만둔 편·지난 단계를 보는 중에는 부르지 않는다(빈 띠도 없다).
- * 기다리기만 하면 되는 때(button 없음)에는 칸만 있고 띠는 없다. children은 버튼에 딸린 고르기(목소리 맡기기, 움직임)와 접어 둔 설명.
+ * 기다리기만 하면 되는 때(button 없음)에는 칸만 있고 띠는 없다. bare는 칸 없이 띠만(새 숏폼 화면, #211). children은 버튼에 딸린 고르기(목소리 맡기기, 움직임)와 접어 둔 설명.
  */
-export function StepAction({ todo, starts, button, blocked, busy, dock, children }: Pick<StepProps, "busy" | "dock"> & {
-  todo: string;
+export function StepAction({ todo = "", starts, button, blocked, busy, dock, bare = false, children }: Pick<StepProps, "busy" | "dock"> & {
+  todo?: string;
+  bare?: boolean;
   starts?: ReactNode;
   button?: MainButton;
   blocked?: Blocked;
@@ -148,38 +149,40 @@ export function StepAction({ todo, starts, button, blocked, busy, dock, children
     </button>
   );
   const main = button && (
-    <Main key={button.label} button={button} disabled={busy || Boolean(blocked)} describedBy={blocked ? "step-why" : starts ? "step-starts" : undefined} />
+    <Main key={button.label} button={button} disabled={busy || Boolean(blocked)} describedBy={blocked ? "step-why" : starts && !bare ? "step-starts" : undefined} />
   );
   return (
     <>
-      <section className="card" aria-labelledby="todo-heading">
-        <h2 id="todo-heading">{button ? `지금 할 일: ${todo}` : todo}</h2>
-        {blocked && (
-          <div className="notice warn" role="note" id={PLACE === "top" ? "step-why" : undefined}>
-            {blocked.why.length > 1 ? (
-              <ul style={{ margin: 0, paddingLeft: 18 }}>
-                {blocked.why.map((why, i) => (
-                  <li key={i}>{why}</li>
-                ))}
-              </ul>
-            ) : (
-              blocked.why[0]
-            )}
-            {way && <div>{way}</div>}
-          </div>
-        )}
-        {starts && (
-          <p className="card-sub" id="step-starts">
-            {starts}
-          </p>
-        )}
-        {children}
-        {PLACE === "top" && main && (
-          <div className="actions" style={{ marginTop: 12 }}>
-            {main}
-          </div>
-        )}
-      </section>
+      {!bare && (
+        <section className="card" aria-labelledby="todo-heading">
+          <h2 id="todo-heading">{button ? `지금 할 일: ${todo}` : todo}</h2>
+          {blocked && (
+            <div className="notice warn" role="note" id={PLACE === "top" ? "step-why" : undefined}>
+              {blocked.why.length > 1 ? (
+                <ul style={{ margin: 0, paddingLeft: 18 }}>
+                  {blocked.why.map((why, i) => (
+                    <li key={i}>{why}</li>
+                  ))}
+                </ul>
+              ) : (
+                blocked.why[0]
+              )}
+              {way && <div>{way}</div>}
+            </div>
+          )}
+          {starts && (
+            <p className="card-sub" id="step-starts">
+              {starts}
+            </p>
+          )}
+          {children}
+          {PLACE === "top" && main && (
+            <div className="actions" style={{ marginTop: 12 }}>
+              {main}
+            </div>
+          )}
+        </section>
+      )}
       {PLACE === "dock" &&
         main &&
         dock &&

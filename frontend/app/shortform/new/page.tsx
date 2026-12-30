@@ -20,13 +20,21 @@ import { DraftNotice, useDraft } from "@/lib/draft";
 import { usePolling } from "@/lib/poll";
 import { readJson, writeJson } from "@/lib/storage";
 
+import { StepAction } from "../[id]/StepAction";
 import { LongTopic } from "../LongTopic";
 import { MoodPicker } from "../MoodPicker";
+import { PasteFields } from "../PasteFields";
+import { checkPaste } from "../pasteText";
 import css from "../shortform.module.css";
 import { UsageCard } from "../UsageCard";
 
 /** 지난번 관심 분야(이 브라우저에만 기억한다. 12-21 [메인]: 기본 4개에서 시작). */
 const INTERESTS_KEY = "blog-auto:shortform-interests";
+
+const FROM = [
+  { key: "topic", label: "주제 한 줄" },
+  { key: "script", label: "써 둔 대본" },
+] as const;
 
 const angleLabel = (angle?: string) => (angle && angle in ANGLE_LABELS ? ANGLE_LABELS[angle as keyof typeof ANGLE_LABELS] : "");
 
@@ -42,6 +50,7 @@ export default function NewShortformPage() {
 /**
  * 새 숏폼(이슈 #85 ②). 기본은 주제 한 줄을 적고 분위기를 고른 뒤(#180) [시작] = 주제 승인(바로 조사로, 병맛이면 바로 대본으로).
  * 병맛은 주제를 비우고 누르면 소재 5개를 먼저 받는다(관심 분야는 쓰지 않는다).
+ * 써 둔 대본이 있으면(#211) 주제 대신 대본을 붙여 넣는다: 한 줄이 장면 하나, 문장은 그대로, 바로 대본 확인으로.
  * [AI 후보 5개 받기]는 보조: 관심 분야 목록 안에서 후보를 받는다. 받는 동안 만든 숏폼 번호를 주소(?id=)에 남겨,
  * 새로 고쳐도 이어 보고, 기다리는 중에도 직접 쓴 주제로 그 숏폼을 시작한다(새로 만들지 않아 하루 편 수를 두 번 세지 않는다).
  */
@@ -64,6 +73,14 @@ function NewShortform() {
   );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [from, setFrom] = useState<"topic" | "script">("topic"); // 무엇으로 시작하나
+  const script = useDraft("new:paste");
+  const scriptTitle = useDraft("new:paste-title", "", SHORTFORM_LIMITS.titleMax);
+  const [scriptMood, setScriptMood] = useState<ShortformMood>("plain");
+  const [dock, setDock] = useState<HTMLElement | null>(null);
+  useEffect(() => {
+    if (script.restored) setFrom("script"); // 붙여 넣다 만 대본이 있으면 그 칸부터
+  }, [script.restored]);
   const [missing, setMissing] = useState(false); // ?id=의 숏폼이 없거나 남의 것
 
   useEffect(() => {
@@ -165,6 +182,17 @@ function NewShortform() {
     if (made) router.push(`/shortform/${made.id}`);
   }
 
+  const check = checkPaste(script.text, scriptMood);
+  async function startPasted(): Promise<boolean> {
+    const data = { text: script.text, title: scriptTitle.text.trim(), mood: scriptMood };
+    const made = await run(() => (pending && !pending.topic_approved_at ? onFresh((sf) => shortformApi.paste(sf, data)) : shortformApi.createPasted(data)));
+    if (!made) return false;
+    script.clear();
+    scriptTitle.clear();
+    router.push(`/shortform/${made.id}`);
+    return true;
+  }
+
   async function suggest() {
     const made = await run(() =>
       pending && pending.status === "topic_wait"
@@ -229,60 +257,89 @@ function NewShortform() {
       </Link>
       <div className="page-head">
         <h1>새 숏폼</h1>
-        <p className="page-lead">주제 한 줄이면 돼요. 대본까지는 돈이 들지 않아요.</p>
+        <p className="page-lead">주제만 적어도 되고, 써 둔 대본을 넣어도 돼요. 대본까지는 돈이 들지 않아요.</p>
       </div>
       <UsageCard usage={usage} />
       {error && (
-        <p className="notice error" role="alert">
+        <p className="notice error" role="alert" id="step-alert" tabIndex={-1}>
           {error}
         </p>
       )}
 
-      <section className="card" aria-labelledby="topic-heading">
-        <h2 id="topic-heading">주제</h2>
-        <p className="card-sub">
-          {absurd ? "예: 강아지가 대신 출근했다 · 집주인이 비둘기다" : "예: 엘리베이터 닫힘 버튼은 정말 작동할까? · 라면 봉지는 왜 은색일까"}
-        </p>
-        <label htmlFor="sf-topic" className="sr-only">
-          주제 한 줄
-        </label>
-        <textarea
-          id="sf-topic"
-          rows={2}
-          placeholder="주제 한 줄"
-          {...topic.input}
-        />
-        <DraftNotice draft={topic} />
-        <LongTopic topic={topic.text} />
-        <MoodPicker
-          id="mood-heading"
-          mood={mood}
-          disabled={busy || waiting}
-          onChange={(next) => {
-            setMood(next);
-            setPicked(null);
-          }}
-        />
-        <p className="hint" style={{ margin: "12px 0 0" }}>
-          {absurd && !topicText
-            ? "주제를 비워 두면 소재 5개를 먼저 내 드려요. 그 가운데 하나를 고르면 대본을 써요."
-            : `[시작]을 누르면 이 주제로 바로 ${absurd ? "이야기를 지어 대본을 써요" : "출처 있는 사실을 모으고 대본을 써요"}.`}
-        </p>
-        <div className="actions" style={{ marginTop: 12 }}>
-          {(!absurd || topicText) && (
-            <Button kind={picked === null ? "primary" : "secondary"} disabled={busy || !topicText} onClick={start}>
-              {busy ? "시작하는 중…" : "시작"}
-            </Button>
-          )}
-          {absurd && (
-            <Button kind={topicText || candidates.length ? "secondary" : "primary"} disabled={busy || waiting} onClick={suggest}>
-              {waiting ? "소재를 고르는 중…" : `${topicText ? "이 방향으로 " : candidates.length ? "다른 " : ""}소재 5개 받기`}
-            </Button>
-          )}
+      <section className="card" aria-labelledby="from-heading">
+        <h2 id="from-heading">무엇으로 시작할까요?</h2>
+        <div className={css.chips} role="radiogroup" aria-labelledby="from-heading">
+          {FROM.map((item) => (
+            <button key={item.key} type="button" className="chip" role="radio" aria-checked={from === item.key} disabled={busy} onClick={() => setFrom(item.key)}>
+              {item.label}
+            </button>
+          ))}
         </div>
+        {from === "script" ? (
+          <>
+            <PasteFields id="sf-script" script={script} title={scriptTitle} mood={scriptMood} check={check} disabled={busy} onMood={setScriptMood} />
+            <p className="hint" style={{ margin: "12px 0 0" }}>
+              문장은 바꾸지 않아요. 바로 대본 확인으로 가고, 거기서 고치거나 승인해요.
+            </p>
+            <StepAction
+              bare
+              busy={busy}
+              dock={dock}
+              blocked={
+                !check.count || check.problems.length
+                  ? { why: [], short: check.problems[0] ?? "대본을 붙여 넣으면 시작할 수 있어요." }
+                  : undefined
+              }
+              button={{ label: "이 대본으로 시작", press: startPasted }}
+            />
+          </>
+        ) : (
+          <>
+            <p className="card-sub">
+              {absurd ? "예: 강아지가 대신 출근했다 · 집주인이 비둘기다" : "예: 엘리베이터 닫힘 버튼은 정말 작동할까? · 라면 봉지는 왜 은색일까"}
+            </p>
+            <label htmlFor="sf-topic" className="sr-only">
+              주제 한 줄
+            </label>
+            <textarea
+              id="sf-topic"
+              rows={2}
+              placeholder="주제 한 줄"
+              {...topic.input}
+            />
+            <DraftNotice draft={topic} />
+            <LongTopic topic={topic.text} />
+            <MoodPicker
+              id="mood-heading"
+              mood={mood}
+              disabled={busy || waiting}
+              onChange={(next) => {
+                setMood(next);
+                setPicked(null);
+              }}
+            />
+            <p className="hint" style={{ margin: "12px 0 0" }}>
+              {absurd && !topicText
+                ? "주제를 비워 두면 소재 5개를 먼저 내 드려요. 그 가운데 하나를 고르면 대본을 써요."
+                : `[시작]을 누르면 이 주제로 바로 ${absurd ? "이야기를 지어 대본을 써요" : "출처 있는 사실을 모으고 대본을 써요"}.`}
+            </p>
+            <div className="actions" style={{ marginTop: 12 }}>
+              {(!absurd || topicText) && (
+                <Button kind={picked === null ? "primary" : "secondary"} disabled={busy || !topicText} onClick={start}>
+                  {busy ? "시작하는 중…" : "시작"}
+                </Button>
+              )}
+              {absurd && (
+                <Button kind={topicText || candidates.length ? "secondary" : "primary"} disabled={busy || waiting} onClick={suggest}>
+                  {waiting ? "소재를 고르는 중…" : `${topicText ? "이 방향으로 " : candidates.length ? "다른 " : ""}소재 5개 받기`}
+                </Button>
+              )}
+            </div>
+          </>
+        )}
       </section>
 
-      {(!absurd || pendingId !== null) && (
+      {from === "topic" && (!absurd || pendingId !== null) && (
         <details className="card" open={Boolean(pendingId)}>
           <summary>
             <strong>{absurd ? "이야기 소재 5개" : "주제가 안 떠오르면: AI 후보 5개 받기"}</strong>
@@ -400,6 +457,8 @@ function NewShortform() {
           )}
         </details>
       )}
+      {/* 주 버튼 띠는 화면 맨 끝에(StepAction) */}
+      <div ref={setDock} style={{ display: "contents" }} />
     </main>
   );
 }

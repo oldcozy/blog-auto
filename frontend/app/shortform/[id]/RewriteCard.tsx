@@ -4,13 +4,16 @@ import { useEffect, useState } from "react";
 
 import { Button } from "@/components/ui/Button";
 import { ConfirmButton } from "@/components/ui/ConfirmButton";
-import { SHORTFORM_LIMITS, shortformApi, type Shortform } from "@/lib/api";
+import { SHORTFORM_LIMITS, shortformApi, type Shortform, type ShortformMood } from "@/lib/api";
 import { DraftKept, DraftNotice, useDraft, usePanelFocus } from "@/lib/draft";
 
 import { moodLabel } from "../MoodPicker";
+import { PasteFields } from "../PasteFields";
+import { checkPaste } from "../pasteText";
 import css from "../shortform.module.css";
 import { plainText, visibleLength } from "../shortformText";
 import type { StepProps } from "./common";
+import { DraftClear } from "./DraftClear";
 import { ChangeLines, changeLine } from "./StepBack";
 
 /** 띄어쓰기와 끝의 마침표만 다르면 같은 첫마디(서버 ai/story._same과 같다). */
@@ -30,6 +33,7 @@ const RESEARCH_STAGES: Shortform["status"][] = [...STAGES, "approved"];
  * [다시 조사하고 대본 쓰기]는 조사부터 한 번에 하고, "꼭 넣을 이야기"는 두 단추에 같이 들어간다(#159).
  * 바꾸기 전 대본은 하나 남아 [이전 대본으로 되돌리기]로 맞바꿀 수 있고, 올린 그림·목소리가 든 더 예전 대본은 사람이 지울 때까지 남는다(#145).
  * 대본을 다 읽은 뒤에 고르는 것이라 대본 아래에 접어 둔다(#208). 접어도 적던 글은 남고 남아 있다고 보인다. 쓰는 중이면 접지 않는다.
+ * 직접 쓴 대본이 있으면 [써 둔 대본 붙여 넣기]로 글자 그대로 바꿔 넣는다(#211).
  * 병맛 편(#180)에는 조사도 첫마디 고르기도 없어 [대본 다시 쓰기]만 있고, 어느 쪽이든 다른 분위기로 바꿔 쓸 수 있다.
  */
 export function RewriteCard({ sf, canEdit, busy, run }: Pick<StepProps, "sf" | "canEdit" | "busy" | "run">) {
@@ -44,6 +48,12 @@ export function RewriteCard({ sf, canEdit, busy, run }: Pick<StepProps, "sf" | "
   }, [ownDraft.restored]);
   const wish = useDraft(`${sf.id}:wish`, sf.options.wish ?? "", SHORTFORM_LIMITS.wishMax);
   const [opener, setOpener] = useState(""); // 확인 상자를 연 버튼: 닫으면 그리로 초점이 돌아간다
+  const [pasting, setPasting] = useState(false); // 써 둔 대본을 붙여 넣는 칸(#211). 닫아도 적던 글은 남는다
+  const script = useDraft(`${sf.id}:paste`);
+  const scriptTitle = useDraft(`${sf.id}:paste-title`, sf.title, SHORTFORM_LIMITS.titleMax);
+  const [scriptMood, setScriptMood] = useState<ShortformMood>(sf.script_mood);
+  const check = checkPaste(script.text, scriptMood);
+  const pasteBox = usePanelFocus<HTMLDivElement>(pasting, "paste-open");
   const pickedBox = usePanelFocus<HTMLDivElement>(picked !== null, opener);
   const switchBox = usePanelFocus<HTMLDivElement>(switching, "rewrite-switch");
   const pick = (from: string, hook: string) => {
@@ -57,11 +67,23 @@ export function RewriteCard({ sf, canEdit, busy, run }: Pick<StepProps, "sf" | "
   const other = absurd ? "plain" : "absurd";
   const switchLabel = `${moodLabel(other)}${absurd ? "" : "으로"} 바꿔 쓰기`;
   const hooks = (absurd ? undefined : sf.research.story?.hooks) ?? [];
-  const editable = canEdit && STAGES.includes(sf.status) && (absurd || (sf.research.claims ?? []).length > 0);
+  const swappable = canEdit && STAGES.includes(sf.status); // 붙여 넣기·되돌리기는 찾아 둔 사실이 없어도 된다
+  const editable = swappable && (absurd || (sf.research.claims ?? []).length > 0);
   const fixedOpening = Boolean(sf.options.opening);
 
   if (sf.rewriting) {
     if (!canEdit) return null;
+    if (sf.pasted?.filling) {
+      return (
+        <section className="card" aria-labelledby="rewrite-heading">
+          <h2 id="rewrite-heading">붙여 넣은 대본을 채우고 있어요</h2>
+          <p className="card-sub">문장은 바꾸지 않아요. 장면마다 말하는 이와 그림 지시를 넣고 강조할 낱말만 골라요.</p>
+          <Button small disabled={busy} onClick={() => run(() => shortformApi.stopRewrite(sf))}>
+            그만 채우기
+          </Button>
+        </section>
+      );
+    }
     return (
       <section className="card" aria-labelledby="rewrite-heading">
         <h2 id="rewrite-heading">{sf.rewriting_change === "topic" ? "새 주제로 대본을 쓰고 있어요" : "대본을 다시 쓰고 있어요"}</h2>
@@ -87,7 +109,7 @@ export function RewriteCard({ sf, canEdit, busy, run }: Pick<StepProps, "sf" | "
     <details className="card">
       <summary>
         <span>더보기: {[hooks.length ? "첫마디" : "", researchable && !absurd ? "다시 조사" : "", "대본 다시 쓰기"].filter(Boolean).join("·")}</span>
-        {editable && (ownDraft.unsaved || ownDraft.dropped) ? <DraftKept draft={ownDraft} /> : researchable && <DraftKept draft={wish} />}
+        {editable && (ownDraft.unsaved || ownDraft.dropped) ? <DraftKept draft={ownDraft} /> : swappable && (script.unsaved || script.dropped) ? <DraftKept draft={script} /> : researchable && <DraftKept draft={wish} />}
       </summary>
       <p className="card-sub">
         {absurd
@@ -146,7 +168,7 @@ export function RewriteCard({ sf, canEdit, busy, run }: Pick<StepProps, "sf" | "
           </div>
         </details>
       )}
-      {researchable && (
+      {researchable && !pasting && (
         <div style={{ marginTop: 12 }}>
           <label htmlFor="wish">꼭 넣을 이야기(선택)</label>
           <textarea
@@ -190,6 +212,34 @@ export function RewriteCard({ sf, canEdit, busy, run }: Pick<StepProps, "sf" | "
           </div>
         </div>
       )}
+      {swappable && pasting && picked === null && !switching && (
+        <div className="confirm neutral" ref={pasteBox} tabIndex={-1} role="group" aria-label="써 둔 대본 붙여 넣기" style={{ marginTop: 12 }}>
+          <PasteFields id="paste-script" script={script} title={scriptTitle} mood={scriptMood} check={check} disabled={busy} onMood={setScriptMood} />
+          <div style={{ marginTop: 12 }}>
+            <ChangeLines sf={sf} change="script" />
+          </div>
+          <p>문장은 바꾸지 않아요. 지금 대본은 이전 대본으로 남아서 되돌릴 수 있어요. 대본 승인은 다시 해야 해요(0원).</p>
+          <div className="actions">
+            <Button
+              kind="primary"
+              small
+              disabled={busy || !check.count || check.problems.length > 0}
+              onClick={async () => {
+                if (!(await run(() => shortformApi.paste(sf, { text: script.text, title: scriptTitle.text.trim(), mood: scriptMood })))) return;
+                setPasting(false);
+                script.clear();
+                scriptTitle.clear();
+              }}
+            >
+              이 대본으로 바꾸기
+            </Button>
+            <Button small disabled={busy} onClick={() => setPasting(false)}>
+              닫기
+            </Button>
+            <DraftClear fields={[[script, ""], [scriptTitle, sf.title]]} inputId="paste-script" disabled={busy} />
+          </div>
+        </div>
+      )}
       {researchable && switching && picked === null && (
         <div className="confirm neutral" ref={switchBox} tabIndex={-1} role="alertdialog" aria-label={switchLabel} style={{ marginTop: 12 }}>
           <p style={{ fontWeight: 800 }}>
@@ -219,7 +269,7 @@ export function RewriteCard({ sf, canEdit, busy, run }: Pick<StepProps, "sf" | "
           </div>
         </div>
       )}
-      {researchable && picked === null && !switching && (
+      {researchable && picked === null && !switching && !pasting && (
         <div className="actions" style={{ marginTop: 12 }}>
           {absurd ? (
             <ConfirmButton
@@ -252,7 +302,12 @@ export function RewriteCard({ sf, canEdit, busy, run }: Pick<StepProps, "sf" | "
           <Button id="rewrite-switch" small disabled={busy} onClick={() => setSwitching(true)}>
             {switchLabel}
           </Button>
-          {editable && sf.previous_script && !(sf.previous_script.cut && sf.status === "script_review") && (
+          {swappable && (
+            <Button id="paste-open" small disabled={busy} onClick={() => setPasting(true)}>
+              써 둔 대본 붙여 넣기
+            </Button>
+          )}
+          {swappable && sf.previous_script && !(sf.previous_script.cut && sf.status === "script_review") && (
             <ConfirmButton
               label="이전 대본으로 되돌리기"
               tone="cancel"
@@ -263,7 +318,7 @@ export function RewriteCard({ sf, canEdit, busy, run }: Pick<StepProps, "sf" | "
           )}
         </div>
       )}
-      {researchable && picked === null && !switching && older.length > 0 && (
+      {researchable && picked === null && !switching && !pasting && older.length > 0 && (
         <details className="fold">
           <summary>더 예전 대본 {older.length}개</summary>
           <p className="card-sub">올린 그림이나 목소리가 들어 있어 남겨 뒀어요. 직접 지울 때까지 그대로 있어요.</p>
@@ -275,7 +330,7 @@ export function RewriteCard({ sf, canEdit, busy, run }: Pick<StepProps, "sf" | "
                   {[one.topic, `장면 ${one.scenes}개`, one.uploads ? `올린 그림·조각 ${one.uploads}개` : "", one.voice ? "목소리 있음" : ""].filter(Boolean).join(", ")}
                 </p>
                 <div className={css.motionPicks}>
-                  {editable && (
+                  {swappable && (
                     <ConfirmButton
                       label="이 대본으로 되돌리기"
                       tone="cancel"

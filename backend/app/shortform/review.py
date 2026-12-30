@@ -15,7 +15,7 @@ from app.ai import absurd
 from app.ai import shortform as writer
 from app.ai import story as stories
 from app.clips.scenes import text_len, tidy_breaks
-from app.shortform import budget, depends, factcheck, jobs, mood, providers, refit, states
+from app.shortform import budget, depends, factcheck, jobs, mood, paste, providers, refit, states
 
 GREEN, YELLOW, RED = "green", "yellow", "red"
 
@@ -33,6 +33,8 @@ def script_blockers(sf: models.Shortform) -> list[str]:
     reasons = []
     if not sf.scenes:
         reasons.append("대본이 없어요")
+    if unfilled := paste.blocker(sf):
+        reasons.append(unfilled)
     every = claims(sf)
     items = [c for c in every if c.get("used") is not False]  # 대본이 쓰지 않는 사실은 막지 않는다
     # 다른 모델이 '불일치'로 본 빨강은 쓰든 안 쓰든 막는다(12-21 [메인] 검토 3)
@@ -78,8 +80,10 @@ def estimate_krw(sf: models.Shortform) -> int:
 # ---------- 대본 문장 고치기·직접 확인(API는 화면 이슈 #6) ----------
 
 def _wished(sf: models.Shortform) -> str:
-    """병맛 대본에 사용자가 넣어 달라고 한 이야기: 이 대본을 쓸 때 것과 지금 적어 둔 것(#183)."""
-    return "\n".join(dict.fromkeys(filter(None, (str(stories.of(sf.research).get("wish") or ""), stories.wish_of(sf.options)))))
+    """병맛 대본에 사용자가 넣어 달라고 한 이야기: 이 대본을 쓸 때 것과 지금 적어 둔 것(#183). 직접 써서 붙여 넣은 대본이면 그 글 전부
+    (#211): 사람이 쓴 말은 본보기를 베낀 것으로 보지 않는다. 실제 이름은 이것과 상관없이 막는다."""
+    own = [str(scene.get("text") or "") for scene in sf.scenes or []] if paste.of(sf) else []
+    return "\n".join(dict.fromkeys(filter(None, (str(stories.of(sf.research).get("wish") or ""), stories.wish_of(sf.options), *own))))
 
 
 def recheck(sf: models.Shortform) -> None:

@@ -31,7 +31,7 @@ from app.config import get_settings
 from app.db import get_session
 from app.routes_common import _check_not_stale, _scope_filter, logger
 from app.schemas import OwnerOut
-from app.shortform import accent, assets, budget, cards, cut, depends, description, doll, example_book, final_review, finish, jobs, kept, limits, look, mood, motion, narration, pace, providers, refit, review, rewrite, self_fix, soundtrack, states, thumbs, undo, voice
+from app.shortform import accent, assets, budget, cards, cut, depends, description, doll, example_book, final_review, finish, jobs, kept, limits, look, mood, motion, narration, pace, paste, providers, refit, review, rewrite, self_fix, soundtrack, states, thumbs, undo, voice
 
 router = APIRouter(prefix="/api")
 
@@ -225,6 +225,7 @@ class ShortformOut(BaseModel):
     final_review: dict | None = None  # 완성본 검수(이슈 #147): {items: [{n, at, why}], checked, opening: {still, stay, why}}, 영상 확인에서만
     rewriting: bool = False  # [대본만 다시 쓰기] 중(#142). scenes·research는 아직 예전 대본
     rewriting_change: str = ""  # 다시 쓰는 까닭: script | research | topic(depends.CHANGES)
+    pasted: dict | None = None  # 직접 써서 붙여 넣은 대본이면(#211) {filled, filling, error}(paste.view)
     previous_script: dict | None = None  # 되돌릴 수 있는 이전 대본 {first, scenes, at}(rewrite.previous_view)
     older_scripts: list[dict] = []  # 올린 파일·목소리가 들어 남겨 둔 더 예전 대본 [{key, first, scenes, at, topic, uploads, voice}](rewrite.older_view)
     script_topic: dict | None = None  # 지금 대본이 다른 주제의 것이면 그 {topic, title, angle}(새 주제로 조사하는 중이거나 실패함)
@@ -263,7 +264,7 @@ def shortform_out(sf: models.Shortform, user: models.User, muse_voice: dict | No
                   narration_view: dict | None = None, motion_view: dict | None = None,
                   moving: dict | None = None, queue_ahead: int | None = None) -> ShortformOut:
     owner = sf.owner
-    label = (moving.get("label") or f"움직임 만드는 중 {moving['done']}/{moving['total']}") if moving else states.label(sf.status)
+    label = (moving.get("label") or f"움직임 만드는 중 {moving['done']}/{moving['total']}") if moving else paste.FILLING if paste.filling(sf) else states.label(sf.status)
     mine = sf.owner_id == user.id
     blockers = review.script_blockers(sf) if sf.status == models.SF_SCRIPT_REVIEW else []
     return ShortformOut(
@@ -284,7 +285,7 @@ def shortform_out(sf: models.Shortform, user: models.User, muse_voice: dict | No
         owner=OwnerOut(id=owner.id, display_name=owner.display_name) if owner else None, can_edit=mine,
         created_at=sf.created_at, updated_at=sf.updated_at, muse_voice=muse_voice, narration=narration_view,
         finish=finish.view(sf), motion=motion_view, sound=soundtrack.view(sf), final_review=final_review.view(sf), voice_pace=pace.view(sf),
-        rewriting=bool(rewrite.marker(sf)), previous_script=rewrite.previous_view(sf),
+        rewriting=bool(rewrite.marker(sf)), pasted=paste.view(sf), previous_script=rewrite.previous_view(sf),
         rewriting_change=str(rewrite.marker(sf).get("change") or "") if rewrite.marker(sf) else "", older_scripts=rewrite.older_view(sf),
         script_topic=rewrite.topic_of(sf) if (sf.options or {}).get(rewrite.TOPIC_KEY) else None,
         old_video=bool(sf.video_path) and sf.status not in (models.SF_FINAL_REVIEW, models.SF_APPROVED, models.SF_CANCELLED),
@@ -492,7 +493,7 @@ def approve_topic(shortform_id: int, data: TopicApprove, session: Session = Depe
         raise HTTPException(422, "주제와 제목을 적어 주세요")
     wanted = data.mood or mood.wanted(sf)
     written = rewrite.topic_of(sf) if sf.scenes else {}
-    whole = wanted == mood.written(sf) and (wanted == mood.ABSURD or bool((sf.research or {}).get("claims")))
+    whole = wanted == mood.written(sf) and (wanted == mood.ABSURD or bool((sf.research or {}).get("claims") or paste.of(sf)))
     mood.put(sf, wanted)
     if data.detach and mood.previous_episode(sf):
         kept.put(sf, mood.CONTINUE_KEY, None)
@@ -590,10 +591,54 @@ def rewrite_script(shortform_id: int, data: RewriteRequest, session: Session = D
 def stop_rewrite(shortform_id: int, session: Session = Depends(get_session),
                  user: models.User = Depends(current_user)) -> ShortformOut:
     """[다시 쓰기 그만두기]: 시작한 단계로 그대로 돌아간다(워커가 쓰던 결과는 버린다). 다시 쓰는 중이 아니면 409.
+    붙여 넣은 대본을 채우던 중이면(#211) 채우기만 멈추고 대본은 그대로 둔다.
     워커가 걸음마다 시각을 바꾸므로 base_updated_at은 보지 않는다."""
     sf = _get(shortform_id, session, user)
-    _review_call(lambda: rewrite.stop(session, sf))
+    _review_call(lambda: paste.halt(session, sf) if paste.filling(sf) else rewrite.stop(session, sf))
     return _commit(session, sf, user, "script_rewrite_stopped")
+
+
+class PasteRequest(BaseModel):
+    """써 둔 대본 붙여 넣기(#211). 한 줄이 장면 하나. 줄 길이·줄 수·제목 길이는 paste.parse가 줄 번호와 함께 말한다(422, 자르지 않는다)."""
+    text: str = Field(max_length=paste.TEXT_LIMIT)
+    title: str = Field(default="", max_length=paste.TEXT_LIMIT)  # 비우면 첫 줄
+    mood: Mood = "plain"
+
+
+class PasteOver(PasteRequest, Action):
+    pass
+
+
+@router.post("/shortforms/paste", status_code=201, response_model=ShortformOut)
+def create_pasted(data: PasteRequest, session: Session = Depends(get_session),
+                  user: models.User = Depends(current_user)) -> ShortformOut:
+    """써 둔 대본으로 새 편(#211): 주제 고르기·조사·대본 쓰기 없이 붙여 넣은 줄이 그대로 대본이 된다. 이어서 워커가 그림 지시만 채운다."""
+    _lock_budget(session)
+    sf = models.Shortform(owner_id=user.id, seed="", target_seconds=limits.TARGET_SECONDS, status=models.SF_TOPIC_WAIT, options={})
+    _review_call(lambda: paste.put(session, sf, data.text, data.title, data.mood))
+    session.add(sf)
+    session.flush()
+    return _commit(session, sf, user, "pasted")
+
+
+@router.post("/shortforms/{shortform_id}/paste", response_model=ShortformOut)
+def paste_script(shortform_id: int, data: PasteOver, session: Session = Depends(get_session),
+                 user: models.User = Depends(current_user)) -> ShortformOut:
+    """이미 있는 편의 대본을 써 둔 것으로 바꾼다(#211). 주제를 고르던 편이면 그 편의 첫 대본이 된다. 지금 대본은 이전 대본으로 남는다."""
+    sf = _for_action(shortform_id, data, session, user)
+    _refuse_closed(sf)
+    _review_call(lambda: paste.put(session, sf, data.text, data.title, data.mood))
+    return _commit(session, sf, user, "pasted")
+
+
+@router.post("/shortforms/{shortform_id}/paste/fill", response_model=ShortformOut)
+def fill_pasted(shortform_id: int, data: Action, session: Session = Depends(get_session),
+                user: models.User = Depends(current_user)) -> ShortformOut:
+    """[다시 하기](#211): 붙여 넣은 대본에 그림 지시·말하는 이를 다시 채운다(0원). 문장은 바꾸지 않는다."""
+    sf = _for_action(shortform_id, data, session, user)
+    _refuse_closed(sf)
+    _review_call(lambda: paste.again(sf))
+    return _commit(session, sf, user, "paste_fill")
 
 
 class TitleChoice(Action):

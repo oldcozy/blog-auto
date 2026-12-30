@@ -280,7 +280,7 @@ function SceneText({ sf, scene, editable, cuttable, editing, setEditing, onCut, 
         <span className={`char-count${over ? " over" : ""}`}>
           {length}/{SHORTFORM_LIMITS.textMax}자
         </span>{" "}
-        · {sf.script_mood === "absurd" ? "실제 사람·가게·상표 이름을 넣으면 승인할 수 없어요." : "고치면 숫자와 이름을 사실 목록과 다시 맞춰 봐요(0원). 목록에 없는 숫자를 넣으면 빨강이 돼요."}
+        · {sf.script_mood === "absurd" ? "실제 사람·가게·상표 이름을 넣으면 승인할 수 없어요." : sf.pasted ? "숫자를 넣으면 노랑이 돼요. 직접 확인해야 승인할 수 있어요." : "고치면 숫자와 이름을 사실 목록과 다시 맞춰 봐요(0원). 목록에 없는 숫자를 넣으면 빨강이 돼요."}
         {sf.script_approved_at ? " 저장하면 대본 확인으로 돌아가고 승인을 다시 해야 해요." : ""}
       </p>
       {(sf.has_video || sf.has_voice) && <ChangeLines sf={sf} change="text" />}
@@ -309,6 +309,15 @@ function SceneText({ sf, scene, editable, cuttable, editing, setEditing, onCut, 
   );
 }
 
+/** 직접 써서 붙여 넣은 대본(#211)의 첫 줄. */
+function PastedLine({ sf, total }: { sf: Shortform; total: number }) {
+  return (
+    <p className="card-sub">
+      <span className="badge draft">직접 쓴 대본</span> 문장은 직접 쓴 그대로예요. 장면 {sf.scenes.length}개, 예상 길이 {secondsLabel(total)}
+    </p>
+  );
+}
+
 /** 병맛 대본(#180)의 머리: 사실 확인 대신 지어낸 이야기라는 것과, 따로 부른 Claude가 따져 본 결과(이어짐·커짐·끝). */
 function AbsurdHead({ sf, total }: { sf: Shortform; total: number }) {
   const story = sf.research.story ?? {};
@@ -317,13 +326,18 @@ function AbsurdHead({ sf, total }: { sf: Shortform; total: number }) {
   const others = (story.plots ?? []).filter((_, index) => index !== (story.picked ?? 1) - 1);
   return (
     <>
-      <p className="card-sub">
-        <span className="badge draft">지어낸 이야기</span> 사실이 아니라서 사실 확인은 하지 않았어요. 장면 {sf.scenes.length}개, 예상 길이 {secondsLabel(total)}
-      </p>
+      {sf.pasted ? (
+        <PastedLine sf={sf} total={total} />
+      ) : (
+        <p className="card-sub">
+          <span className="badge draft">지어낸 이야기</span> 사실이 아니라서 사실 확인은 하지 않았어요. 장면 {sf.scenes.length}개, 예상 길이 {secondsLabel(total)}
+        </p>
+      )}
       <ContinuesLine sf={sf} />
       {verdict.length > 0 && (
         <div style={{ margin: "12px 0" }}>
           <h3 style={{ margin: 0 }}>이야기가 되는지 따져 봤어요</h3>
+          {sf.pasted && <p className="hint">참고로만 보세요. 문장은 저절로 바뀌지 않아요.</p>}
           {story.edited && <p className="hint">문장을 고치기 전 대본을 따져 본 결과예요.</p>}
           <ul className={css.verdict}>
             {verdict.map((item) => (
@@ -364,6 +378,7 @@ export function ScriptStep({ sf, canEdit, busy, run, onError, dock }: StepProps)
   const sources = new Map((sf.research.sources ?? []).map((s) => [s.id, s]));
   const byId = new Map(claims.map((c) => [c.id, c]));
   const reviewing = sf.status === "script_review";
+  const unfilled = Boolean(sf.pasted && !sf.pasted.filled); // 붙여 넣은 대본에 그림 지시를 아직 못 채웠다(#211): 승인 대신 [다시 하기]
   // "승인하면 목소리도 바로 맡기기"(#122): 건드리지 않았으면 지난 선택을 따른다
   const [voicePick, setVoicePick] = useState<boolean | null>(null);
   const [editingScene, setEditingScene] = useState<number | null>(null);
@@ -449,7 +464,23 @@ export function ScriptStep({ sf, canEdit, busy, run, onError, dock }: StepProps)
   return (
     <>
       {sf.rewriting && <RewriteCard sf={sf} canEdit={canEdit} busy={busy} run={run} />}
-      {confirmable && (
+      {confirmable && unfilled && (
+        <StepAction
+          busy={busy}
+          dock={dock}
+          todo="그림 지시 채우기"
+          starts="문장은 직접 쓴 그대로 있어요. 말하는 이와 그림 지시를 채우면 승인할 수 있어요(0원, 몇 분 걸려요)."
+          button={{ label: "다시 하기", press: () => run(() => shortformApi.fillPasted(sf)) }}
+        >
+          {sf.pasted?.error && (
+            <p className="notice warn" role="note">
+              {sf.pasted.error}
+              <LoginHint text={sf.pasted.error} />
+            </p>
+          )}
+        </StepAction>
+      )}
+      {confirmable && !unfilled && (
         <StepAction
           busy={busy}
           dock={dock}
@@ -495,7 +526,7 @@ export function ScriptStep({ sf, canEdit, busy, run, onError, dock }: StepProps)
             voiceCheck
           ))}
           {!sf.undo?.unchanged && <DollWaiting sf={sf} />}
-          {!absurd && (
+          {!absurd && !sf.pasted && (
             <div className="actions" style={{ marginTop: 12 }}>
               <Button small grow={false} disabled={busy} onClick={() => run(() => shortformApi.recheck(sf))}>
                 다시 확인
@@ -506,9 +537,18 @@ export function ScriptStep({ sf, canEdit, busy, run, onError, dock }: StepProps)
         </StepAction>
       )}
       <section className="card" aria-labelledby="script-heading">
-        <h2 id="script-heading">{absurd ? "대본" : "대본 · 사실 확인"}</h2>
+        <h2 id="script-heading">{absurd || sf.pasted ? "대본" : "대본 · 사실 확인"}</h2>
         {absurd ? (
           <AbsurdHead sf={sf} total={total} />
+        ) : sf.pasted ? (
+          <>
+            <PastedLine sf={sf} total={total} />
+            {issues.length > 0 && (
+              <p className="card-sub">
+                조사하지 않은 대본이라 숫자와 이름을 직접 확인해 주세요. 확인할 곳 {issues.length}개 가운데 {issues.filter((i) => !issueStops(i)).length}개를 확인했어요.
+              </p>
+            )}
+          </>
         ) : (
           <p className="card-sub">
             사실 {counts.total}개: 초록 {counts.green} · 노랑 {counts.yellow} · 빨강 {counts.red}
@@ -610,7 +650,7 @@ export function ScriptStep({ sf, canEdit, busy, run, onError, dock }: StepProps)
                 </div>
                 {!absurd && (
                   <div className={css.facts}>
-                    {facts.length === 0 && sceneIssues.length === 0 && <p className="muted small" style={{ margin: 0 }}>이 장면에 붙은 사실이 없어요.</p>}
+                    {facts.length === 0 && sceneIssues.length === 0 && <p className="muted small" style={{ margin: 0 }}>{sf.pasted ? "확인할 숫자나 이름이 없어요." : "이 장면에 붙은 사실이 없어요."}</p>}
                     {facts.map((claim) => (
                       <FactCard key={claim.id} sf={sf} claim={claim} sources={sources} editable={confirmable} busy={busy} onConfirm={confirm} onRemove={removeClaim} />
                     ))}
