@@ -397,6 +397,14 @@ def scene_by_no(sf: models.Shortform, n: int) -> dict:
     return {}
 
 
+OWN_PICTURES_KEY = "own_pictures"  # options: 대본을 "내가 올리기"로 승인한 편(이슈 #216)
+
+
+def own_pictures(sf: models.Shortform) -> bool:
+    """장면 영상·그림을 사용자가 올리기로 한 편인가. 빈 장면은 사용자가 시킨 것만 만든다(plan_assets·doll.plan이 저절로 채우지 않는다)."""
+    return bool((sf.options or {}).get(OWN_PICTURES_KEY))
+
+
 def _wants_ai(kind: str, fill: bool) -> bool:
     """이 종류의 장면을 AI 그림으로 만들지: gen_image는 언제나, 올릴 차례인 장면(upload·upload_video)은 fill일 때만."""
     return kind == models.SF_ASSET_GEN_IMAGE or (fill and kind in models.SF_ASSET_USER_KINDS)
@@ -440,8 +448,11 @@ def plan_assets(session: Session, sf: models.Shortform, fill: bool = False) -> N
     이슈 #114), 아니면 바로 done이고 그 자리에서 그린다(실패하면 path가 비고 영상 만들 때 다시 그릴 수 있다,
     app/shortform/assets.py card_file), AI 그림은 queued, 사용자가 올리는 것(영상 조각
     upload_video·그림 upload)은 올릴 때 줄이 생긴다(app/shortform/assets.py). fill이면(승인 ② 뒤 첫 걸음, 0원 제공자)
-    올릴 차례인 장면도 AI 그림 대기 줄로 채운다(이슈 #90)."""
+    올릴 차례인 장면도 AI 그림 대기 줄로 채운다(이슈 #90). 사용자가 올리기로 한 편(own_pictures)이면 아무 줄도 넣지 않는다."""
     from app.shortform import assets  # assets가 이 파일을 부른다(순환 피하기)
+
+    if own_pictures(sf):
+        return
 
     live = live_assets(sf)
     new_cards: list[models.ShortformAsset] = []
@@ -472,14 +483,17 @@ def _scenes_text(numbers: list[int]) -> str:
     return f"장면 {', '.join(map(str, numbers))}" if len(numbers) <= 6 else f"장면 {len(numbers)}개"
 
 
+UNCHANGED_LINE = "바뀐 것이 없어서 새로 만들지 않아요. 예전 영상 그대로 영상 확인으로 돌아가요."
+
+
 def approve_line(sf: models.Shortform) -> str:
     """승인 ② 버튼 위 한 줄(이슈 #198): 누르면 무엇이 만들어지는지. 만들 장면은 실제로 줄을 넣는 곳(doll.plan, plan_assets, refit.save)과
     같은 조건으로 센다(tests/test_shortform_approve_line.py가 정말 승인해 보고 견준다)."""
-    from app.shortform import depends, narration, refit, undo  # 순환 피하기
+    from app.shortform import refit, undo  # 순환 피하기
 
     edited = [n for n in scene_numbers(sf) if refit.stale(scene_by_no(sf, n))]
     if undo.unchanged(sf) and not edited:
-        return "바뀐 것이 없어서 새로 만들지 않아요. 예전 영상 그대로 영상 확인으로 돌아가요."
+        return UNCHANGED_LINE
     live, every = live_assets(sf), scene_numbers(sf)
     first = _next_queued_asset(sf) is None
     make = [n for n in every if n in live and live[n].status == models.SF_ASSET_QUEUED]
@@ -517,11 +531,38 @@ def approve_line(sf: models.Shortform) -> str:
         lines.append("새로 만들 그림이 없어요. 지금 그림을 그대로 써요.")
     elif set(every) - {*make, *maybe, *inside, *cards, *upload}:
         lines.append("나머지 장면은 그대로예요.")
+    return " ".join([*lines, *_old_voice_line(sf)])
+
+
+def _old_voice_line(sf: models.Shortform) -> list[str]:
+    from app.shortform import depends, narration  # 순환 피하기
+
     # 목소리가 문장을 따라 다시 만들 것인지는 depends 표가 정한다. 고친 대본의 목소리를 이미 받았거나 받는 중이면 그것을 쓴다
-    if ("목소리" in depends.preview(sf)["text"]["remake"] and changed_since_voice(sf)
-            and narration.reuse_state(object_session(sf), sf) in ("", narration.R_UPLOADED)):
-        lines.append("지금 목소리는 고치기 전 문장을 읽은 것이에요.")
-    return " ".join(lines)
+    old = ("목소리" in depends.preview(sf)["text"]["remake"] and changed_since_voice(sf)
+           and narration.reuse_state(object_session(sf), sf) in ("", narration.R_UPLOADED))
+    return ["지금 목소리는 고치기 전 문장을 읽은 것이에요."] if old else []
+
+
+def approve_line_own(sf: models.Shortform) -> str:
+    """"내가 올리기"를 골랐을 때의 승인 버튼 위 한 줄(이슈 #216). 만들던 것은 버리므로(api.approve_script) 그 장면도 비어 있다고 센다."""
+    from app.shortform import refit, undo  # 순환 피하기
+
+    live, every = live_assets(sf), scene_numbers(sf)
+    edited = [n for n in every if refit.stale(scene_by_no(sf, n))]
+    if undo.unchanged(sf) and not edited:
+        return UNCHANGED_LINE
+    empty = [n for n in every if n not in live or (live[n].status in (models.SF_ASSET_QUEUED, models.SF_ASSET_WORKING)
+                                                   and not (live[n].kind == models.SF_ASSET_CARD and live[n].prompt.strip()))]
+    lines = ["AI가 만들기 시작하지 않아요."]
+    if len(empty) == len(every):
+        lines.append("다음 화면에서 장면마다 영상이나 그림을 올려요.")
+    elif empty:
+        lines.append(f"{_scenes_text(empty)}에 넣을 영상이나 그림을 다음 화면에서 올려요. 나머지 장면은 그대로예요.")
+    else:
+        lines.append("지금 있는 그림과 영상을 그대로 써요.")
+    if left := [n for n in edited if n in live and n not in empty and live[n].kind not in models.SF_ASSET_USER_KINDS]:
+        lines.append(f"{_scenes_text(left)}의 그림은 문장을 고치기 전 것 그대로예요.")
+    return " ".join([*lines, *_old_voice_line(sf)])
 
 
 ASSET_HERO = "hero"  # 그림의 asset_meta: 그릴 때 넣은 주인공 물건의 모습(이슈 #142)
