@@ -29,7 +29,7 @@ from app.clips import media
 from app.config import get_settings
 from app.db import SessionLocal
 from app.main import app
-from app.shortform import depends, doll, finish, jobs, look, motion, picture_review
+from app.shortform import depends, doll, finish, jobs, look, looked, motion, picture_review
 from app.shortform import render as sf_render
 from app.timeutil import now
 
@@ -1577,6 +1577,111 @@ def test_the_app_takes_the_moon_rabbit_and_moves_its_mouth():
     # 큰 달은 곳이 아니라 장면의 것이라 등장인물표에 막히지 않는다
     roof = {**sheet, "places": {"roof": {"kind": "rooftop"}}, "scenes": {"1": {"place": "roof"}}}
     assert writer.dress({"set": {"moon": "big"}, "cast": [{"id": "bunny", "at": "left"}], "acts": []}, roof, 1).scene["set"]["moon"] == "big"
+
+
+# ---------- 등장인물표가 받는 것(이슈 #214) ----------
+
+KINDS = [*(("places", kind) for kind in blocks.SETS), *(("cast", kind) for kind in blocks.CAST), *(("things", kind) for kind in blocks.THINGS)]
+
+
+@pytest.mark.parametrize(("group", "kind"), KINDS)
+def test_every_kind_can_be_in_the_sheet(group, kind):
+    """지시문이 고르라고 보여 준 것은 모두 등장인물표에 적을 수 있다. 새 종류를 더하면 저절로 여기에 걸린다."""
+    row = {"id": "it", "kind": kind, **({"parts": [{"shape": "box", "size": [0.4, 0.2, 0.3], "at": [0, 0.1, 0]}]} if kind == "build" else {})}
+    raw = {"places": [{"id": "home", "kind": "room"}], "scenes": [{"n": 1, "place": "it" if group == "places" else "home"}], group: [row]}
+    sheet, problems = writer.clean_sheet(raw, [1])
+    assert problems == [] and "it" in sheet[group]
+
+
+def test_where_a_ladder_stands_is_checked_in_the_scene():
+    sheet, _ = writer.clean_sheet({"places": [{"id": "home", "kind": "room"}, {"id": "top", "kind": "rooftop"}], "things": [{"id": "ladder", "kind": "ladder"}],
+                                   "scenes": [{"n": 1, "place": "home"}, {"n": 2, "place": "top"}]}, [1, 2])
+    inside, outside = (writer.dress({"things": [{"id": "ladder", "at": "center"}]}, sheet, n) for n in (1, 2))
+    assert inside.scene is None and "천장이 없는 곳" in inside.problems[0]
+    assert not outside.problems and outside.scene["things"][0]["kind"] == "ladder"
+
+
+MOON_LINES = [  # (말, 말한 이, 곳): #210의 대본 그대로
+    ("새벽 1시, 윗집이 또 쿵쿵거립니다.", "", "home"), ("참다못해 올라갔더니, 윗집도 천장을 치고 있었습니다.", "", "upstairs"),
+    ("\"저도 윗집 때문에 못 자요.\"", "윗집 아저씨", "upstairs"), ("그 윗집도, 꼭대기 층 할머니도 말없이 위를 가리켰죠.", "", "hall"),
+    ("옥상 문을 여니, 쿵쿵 소리는 하늘에서 나고 있었습니다.", "", "top"), ("그래서 주민 열 명이 사다리를 이어 붙였습니다.", "", "top"),
+    ("사흘을 올라가, 달의 초인종을 눌렀습니다.", "", "moon"), ("문을 연 건 떡방아를 찧던 토끼였습니다.", "", "moon"),
+    ("\"죄송해요. 추석 물량이라서요.\"", "토끼", "moon"), ("사다리를 그대로 뒀더니, 달은 우리 빌라 6층이 됐습니다.", "", "alley"),
+    ("윗집 아저씨가 말했죠. \"6층이면 계단 청소 당번이에요.\"", "윗집 아저씨", "moon"), ("우리는 달에 층간소음 매트를 깔아 줬습니다.", "", "moon"),
+    ("그날 밤, 드디어 조용해졌습니다.", "", "home"), ("그런데 새벽 1시, 초인종이 울렸습니다.", "", "home"),
+    ("6층 토끼였습니다. \"아랫집 코 고는 소리 때문에 잠을 못 자겠어요.\"", "토끼", "home")]
+MOON_SHEET = {
+    "places": [{"id": "home", "kind": "room", "tone": "cool"}, {"id": "upstairs", "kind": "room", "wall": "beige"}, {"id": "hall", "kind": "hallway"},
+               {"id": "top", "kind": "rooftop"}, {"id": "moon", "kind": "moon"}, {"id": "alley", "kind": "alley"}],
+    "cast": [{"id": "me", "kind": "adult", "name": "나", "hair": "long", "top": "mint"}, {"id": "man", "kind": "adult", "name": "윗집 아저씨", "top": "navy"},
+             {"id": "granny", "kind": "adult", "name": "할머니", "hair": "perm", "old": True}, {"id": "bunny", "kind": "rabbit", "name": "토끼", "apron": "sky"}],
+    "things": [{"id": key, "kind": key} for key in ("ladder", "mortar", "pestle", "doorbell", "broom")],
+    "scenes": [{"n": n, "place": place, "beat": text, "after": "그대로"} for n, (text, _, place) in enumerate(MOON_LINES, start=1)]}
+ME, MAN, GRANNY, BUNNY = ({"id": key, "at": at} for key, at in (("me", "left"), ("man", "right"), ("granny", "center"), ("bunny", "center")))
+DOOR = {"id": "door", "kind": "door", "at": "center"}
+MOON_SCENES = {  # 장면마다 Claude가 쓸 법한 답(생김새와 곳은 등장인물표가 입힌다)
+    1: {"cast": [ME], "acts": [{"who": "me", "do": "surprise"}]},
+    2: {"things": [{"id": "broom"}], "cast": [ME, MAN], "acts": [{"who": "man", "do": "strike", "what": "broom", "to": "ceiling"}]},
+    3: {"cast": [ME, MAN]},
+    4: {"cast": [GRANNY, MAN], "acts": [{"who": "granny", "do": "look", "to": "man"}]},
+    5: {"set": {"time": "night", "moon": "big"}, "cast": [ME, MAN], "acts": [{"who": "me", "do": "look", "to": "moon"}]},
+    6: {"set": {"time": "night", "moon": "big"}, "things": [{"id": "ladder", "at": "center"}], "cast": [ME, MAN, GRANNY],
+        "acts": [{"who": "me", "do": "climb", "to": "ladder"}, {"who": "man", "do": "climb", "to": "ladder"}, {"who": "granny", "do": "steady", "to": "ladder"}]},
+    7: {"things": [DOOR, {"id": "doorbell", "at": {"by": "door"}}], "cast": [ME], "acts": [{"who": "me", "do": "knock", "to": "doorbell"}]},
+    8: {"things": [DOOR, {"id": "doorbell", "at": {"by": "door"}}], "cast": [ME, BUNNY], "acts": [{"who": "me", "do": "knock", "to": "doorbell", "answer": "bunny"}]},
+    9: {"things": [{"id": "mortar", "at": "center"}, {"id": "pestle"}], "cast": [{"id": "bunny", "at": "left"}], "acts": [{"who": "bunny", "do": "pound", "what": "pestle", "to": "mortar"}]},
+    10: {"set": {"time": "night", "moon": "roof"}, "cast": [], "camera": [{"look": "moon"}]},
+    11: {"things": [{"id": "broom", "at": {"by": "man"}}], "cast": [MAN, BUNNY], "acts": [{"who": "man", "do": "grab", "what": "broom", "start": 0}, {"who": "man", "do": "give", "what": "broom", "to": "bunny"}]},
+    12: {"cast": [ME, BUNNY], "acts": [{"who": "bunny", "do": "joy"}]},
+    13: {"cast": [ME], "acts": [{"who": "me", "do": "sleep"}]},
+    14: {"cast": [ME], "acts": [{"who": "me", "do": "surprise"}]},
+    15: {"things": [DOOR], "cast": [ME, BUNNY]}}
+
+
+def test_the_moon_rabbit_script_goes_from_the_sheet_to_every_scene():
+    """달 토끼 대본의 등장인물표 → 열다섯 장면(#214). 견본 장면만 그려 보면 등장인물표의 검사를 거치지 않아, 사다리가 늘 거절되는 것을 놓쳤다."""
+    script = [writer.Item(n, text, 4.0, speaker=who) for n, (text, who, _) in enumerate(MOON_LINES, start=1)]
+    sheet, problems = writer.write_sheet("달 토끼", "윗집의 윗집", script, ask=lambda _: json.dumps(MOON_SHEET))
+    assert problems == [] and len(sheet["places"]) == 6
+    made = {}
+    for at in range(0, len(script), writer.BATCH):
+        items = script[at:at + writer.BATCH]
+        answer = json.dumps({"scenes": [{"n": item.n, "scene": {"version": blocks.VERSION, **MOON_SCENES[item.n]}} for item in items]})
+        before = (at, made[at].scene) if at else None
+        made.update(writer.write_scenes(sheet, script, items, before, ask=lambda _, answer=answer: answer))
+    assert {n: one.problems for n, one in made.items() if one.problems} == {} and len(made) == 15
+    assert [made[n].scene["set"]["kind"] for n in (1, 4, 6, 7, 10)] == ["room", "hallway", "rooftop", "moon", "alley"]
+    for n, who in ((3, "man"), (9, "bunny"), (11, "man"), (15, "bunny")):  # 말한 이의 입이 움직인다
+        assert {act["who"] for act in made[n].scene["acts"] if act["do"] == "talk"} == {who}
+
+
+def test_why_the_sheet_was_refused_is_told_and_logged(client, program, claude, caplog):
+    """네 번 다 거절되면 마지막 까닭을 로그에 그대로, 화면에는 우리말 한마디로. 다시 짤 때는 그 까닭을 잊고 시작한다."""
+    sf_id = _make(2)
+    claude.sheets = [{**SHEET, "places": []}, *[{**SHEET, "things": [{"id": "blimp", "kind": "zeppelin"}]}] * (doll.SHEET_MAX - 1)]
+    with caplog.at_level("WARNING", logger="worker"):
+        sf = _pictures(client, program, sf_id)
+    told = "AI가 장면을 짜지 못했어요. 까닭: 물건의 모양이 맞지 않았어요. 잠시 뒤 그 장면의 [이 장면 다시 짜기]를 눌러 주세요."
+    assert [(a["status"], a["error"]) for a in sf["assets"]] == [("failed", told)] * 2
+    assert caplog.text.count("doll sheet given up") == 1 and "zeppelin" in caplog.text
+    asked = len(claude.asked)
+    _act(client, sf_id, "images")
+    worker.process_shortform()
+    _pump(program, sf_id)
+    assert "[앞의 답에서 걸린 것]" in claude.asked[asked - 1] and "[앞의 답에서 걸린 것]" not in claude.asked[asked]
+    assert _get(client, sf_id)["missing_pictures"] == []
+
+
+@pytest.mark.parametrize(("problems", "told"), [
+    ("things ladder: things[0]: 긴 사다리는 천장이 없는 곳에만 세울 수 있어요. set의 kind를 yard, street 가운데 하나로 해 주세요", "긴 사다리는 천장이 없는 곳에만 세울 수 있어요"),
+    ("scenes 1: 'x'라는 곳이 places에 없어요\nscenes: 빠진 장면이 있어요(3, 4)", "빠진 장면이 있어요"),
+    ("답을 읽지 못했어요(JSON이 없음)", "답을 읽지 못했어요"),
+    ("cast a: cast[0].kind: 'robot'은(는) 없어요. 쓸 수 있는 것: dog, cat", "인물의 생김새가 맞지 않았어요"),
+    ("things t: things[0].color: 모르는 빛깔 'zz'. \"#rrggbb\"나 이름으로 적어 주세요: white, cream", "물건의 모양이 맞지 않았어요"),
+    ("", ""),
+])
+def test_the_reason_on_screen_has_no_program_words(problems, told):
+    assert looked.refused(problems) == told
 
 
 def test_new_scenes_are_written_in_the_new_version_and_old_ones_keep_their_hash():

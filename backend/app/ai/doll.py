@@ -16,7 +16,7 @@ from app.clips import block_scene as blocks
 BATCH = 3  # 한 번에 쓰는 장면 수(장면 하나가 2천 글자쯤이다)
 TIMEOUT = 300
 SCENE_CHARS_MAX = 20000  # 장면 설명 하나의 글자 상한(엉뚱하게 긴 답이 대기열과 지시문을 채우지 않게)
-PLACES_MAX, CAST_MAX, THINGS_MAX = 4, 8, 16
+PLACES_MAX, CAST_MAX, THINGS_MAX = 6, 8, 16
 PLACE_KEYS = ("kind", "tone", "wall", "floor")  # 같은 곳이면 장면마다 같아야 하는 것(때·물에 잠김·장식은 장면이 정한다)
 THING_KEYS = ("kind", "color", "accent", "size", "parts")
 TALKS = ("talk", *(name for name, do in blocks.ACT_ALIASES.items() if do == "talk"))
@@ -137,6 +137,12 @@ def _rows(value, most: int) -> list[dict]:
     return [row for row in value if isinstance(row, dict)][:most] if isinstance(value, list) else []
 
 
+def _alone(group: str, row: dict) -> tuple[dict | None, list[str], list[str]]:
+    """인물·물건 하나를 곳과 상관없이 검사한다(생김새·크기·조각만). 곳을 비우면 방으로 보아, 방에 못 세우는 물건(긴 사다리)을 늘 거절한다(#214).
+    어느 곳에 둘 수 있는지는 장면을 검사할 때(dress) 본다."""
+    return blocks.check({"version": blocks.VERSION, "set": {"kind": "studio"}, group: [row]})
+
+
 def clean_sheet(raw: dict, numbers: list[int]) -> tuple[dict | None, list[str]]:
     """(정리한 등장인물표 또는 None, 고칠 점). 생김새·빛깔은 장면 검사기로 하나씩 본다."""
     problems: list[str] = []
@@ -149,12 +155,12 @@ def clean_sheet(raw: dict, numbers: list[int]) -> tuple[dict | None, list[str]]:
         problems += [f"places {row.get('id')}: {text}" for text in bad]
         places[str(row.get("id") or "")] = place
     for row in _rows(raw.get("cast"), CAST_MAX):
-        _, bad, _ = blocks.check({"version": blocks.VERSION, "cast": [{**_looks(row), "id": row.get("id")}]})
+        _, bad, _ = _alone("cast", {**_looks(row), "id": row.get("id")})
         problems += [f"cast {row.get('id')}: {text}" for text in bad]
         cast[str(row.get("id") or "")] = _looks(row)
     for row in _rows(raw.get("things"), THINGS_MAX):
         thing = {key: row[key] for key in THING_KEYS if row.get(key) is not None}
-        _, bad, _ = blocks.check({"version": blocks.VERSION, "things": [{**thing, "id": row.get("id")}]})
+        _, bad, _ = _alone("things", {**thing, "id": row.get("id")})
         problems += [f"things {row.get('id')}: {text}" for text in bad]
         things[str(row.get("id") or "")] = thing
     for group in ("places", "cast", "things"):  # 이름이 없거나 겹치면 장면에서 부를 수 없다
@@ -317,7 +323,7 @@ def _rebuilt(clean: dict, sheet: dict) -> dict:
     for row in clean["things"]:
         fixed = sheet["things"].get(row["id"]) or {}
         if row.get("parts") and fixed.get("parts"):
-            before, _, _ = blocks.check({"version": blocks.VERSION, "things": [{**fixed, "id": row["id"]}]})
+            before, _, _ = _alone("things", {**fixed, "id": row["id"]})
             parts, old = ([{k: v for k, v in part.items() if k not in PART_MOVES} for part in one] for one in (row["parts"], before["things"][0]["parts"]))
             if parts != old:
                 out[row["id"]] = parts

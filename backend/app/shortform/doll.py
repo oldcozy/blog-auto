@@ -215,6 +215,8 @@ def _fit_sheet(sf: models.Shortform) -> None:
     """등장인물표를 지금 대본에 맞춘다. 이어 쓰는 인형 장면이 없으면 새로 정하고(표를 비운다), 있으면 생김새는 그대로 두고 장면 줄거리만 문장으로 짝짓는다."""
     state = _state(sf)
     sheet, texts = state.get("sheet"), _texts(sf)
+    if not sheet and state.get("problems"):  # 앞의 걸음에서 거절된 까닭으로 새 걸음을 시작하지 않는다(그사이 규칙이 바뀌었을 수 있다, #214)
+        _put(sf, problems=None)
     if not sheet or state.get("script") == texts:
         return
     if not any(a.kind == M.SF_ASSET_DOLL and a.status == M.SF_ASSET_DONE for a in jobs.live_assets(sf).values()):
@@ -660,10 +662,14 @@ def write_next(session: Session, run_id: int, beat=None, ask=None, chosen: tuple
         return _look_next(session, sf, run, plans, beat, ask, skip=what == "skip")
     script, sheet = _script(sf), _state(sf).get("sheet")
     batch = [row for i, row in enumerate(plans[: writer.BATCH]) if row.scene_no == plans[0].scene_no + i] if sheet else plans
+    refused = "" if sheet else str(_state(sf).get("problems") or "")  # 등장인물표가 마지막에 거절된 까닭
+    if refused and any(row.asks >= SHEET_MAX for row in batch):
+        logger.warning(f"doll sheet given up after {SHEET_MAX} asks, last refused: {refused}", extra=_log(sf.id))
+    why = f"까닭: {said}. " if (said := looked.refused(refused)) else ""
     for row in batch:
         row.asks += 1  # 부르기 전에 센다: 부르다 워커가 죽어도 끝없이 되풀이하지 않게
         if row.asks > (ASKS_MAX if sheet else SHEET_MAX):
-            _give_up(row, "AI가 장면을 짜지 못했어요. 잠시 뒤 그 장면의 [이 장면 다시 짜기]를 눌러 주세요.")
+            _give_up(row, f"AI가 장면을 짜지 못했어요. {why}잠시 뒤 그 장면의 [이 장면 다시 짜기]를 눌러 주세요.")
     batch = [row for row in batch if row.status == M.MOTION_PLAN]
     motion._settle(session, run)
     if not batch:

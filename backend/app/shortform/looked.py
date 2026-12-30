@@ -12,6 +12,7 @@ ENDS = {"kept": "고친 것보다 처음 것이 나아 그대로 뒀어요", "un
         "unseen": "고친 뒤 다시 보지 못했어요"}
 HEAD = "그림을 보고 고친 것: "  # 저장하는 한 줄의 머리
 SHORT_MAX = 60
+_REFUSED = {"places": "곳이", "cast": "인물의 생김새가", "things": "물건의 모양이", "scenes": "장면마다의 줄거리가"}
 _WORDS = {"feel": "표정", "fill": "담긴 것", "topping": "고명"}  # 지적에 자주 섞이는 형식의 말
 # 이름을 우리말로 바꾼 뒤에도 영어 소문자 낱말(moves·knee·angry)이나 JSON이 남은 문장은 형식 이야기이고, "…세요"는 고치는 법이다
 _FORMAT = re.compile(r"[{}\[\]`]|(?<![A-Za-z0-9])(?!(?:cm|mm|km|kg)(?![A-Za-z]))[a-z][a-z0-9_]+|세요$")
@@ -51,6 +52,16 @@ def _korean(text: str, known: dict[str, str]) -> str:
         return name + josa
     return re.sub(r"(?P<q>')?(?<![A-Za-z0-9_])(?P<id>[a-z][a-z0-9_]*)(?![A-Za-z0-9_])(?(q)')"
                   r"(?P<josa>이\(가\)|가\(이\)|은\(는\)|는\(은\)|을\(를\)|를\(을\)|과\(와\)|와\(과\)|(?:으로|이|가|은|는|을|를|과|와|로)(?=[\s,.!?]|$))?", swap, text)
+
+
+def refused(problems: str) -> str:
+    """등장인물표가 거절된 까닭(한 줄에 하나, "things ladder: things[0]: …")을 화면에 보일 짧은 한마디로. 형식 이야기뿐이면 무엇이 맞지 않았는지만 말한다(#214)."""
+    lines = [one for one in str(problems or "").splitlines() if one.strip()]
+    for one in lines:
+        for said in _sentences(re.sub(r"\([^)]*\)", "", one.rsplit(": ", 1)[-1])):
+            if len(said) <= SHORT_MAX and not _FORMAT.search(said):
+                return said
+    return next((f"{what} 맞지 않았어요" for one in lines for group, what in _REFUSED.items() if one.startswith(group)), "")
 
 
 def line(fixes: list[dict], end: str = "") -> str:
