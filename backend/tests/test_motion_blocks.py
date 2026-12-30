@@ -78,7 +78,7 @@ def test_new_samples_are_clean(name):
 
 
 @pytest.mark.parametrize("changes, words", [
-    ({"set": {"kind": "moon"}}, ("set", "moon")),
+    ({"set": {"kind": "cave"}}, ("set", "cave")),
     ({"cast": [{"id": "dog", "kind": "dragon", "at": "left"}]}, ("cast[0]", "dragon")),
     ({"acts": [{"who": "cat", "do": "walk", "to": "right", "start": 0}]}, ("acts[0]", "cat")),
     ({"acts": [{"who": "dog", "do": "fly", "start": 0}]}, ("acts[0]", "fly")),

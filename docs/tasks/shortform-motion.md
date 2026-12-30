@@ -94,17 +94,17 @@
 ```text
 장면을 블록 장난감 인형극처럼 적는 JSON이다. 숫자 좌표가 아니라 이름으로 '누가 언제 어디로 가서 무엇을 한다'를 적으면 엔진이 거리·걸음·관절·카메라를 셈해 3D로 그린다.
 {"version":2, "set":{...}, "things":[...], "cast":[...], "acts":[...], "camera":[...], "note":"무엇을 보이려는 장면인지 한 줄"}
-set: kind=room(거실(나무 바닥, 벽, 창)), yard(마당(잔디, 울타리, 나무)), street(길거리(찻길, 보도, 건물)), field(들판(풀밭, 언덕, 나무)), shop(가게(타일 바닥, 진열장)), rooftop(옥상(난간, 물탱크, 실외기, 빨랫줄, 뒤로 도시)), hallway(아파트 복도(문 여럿, 계량기, 우산, 창밖)), bathroom(욕실(타일, 세면대, 욕조, 샤워기)), kitchen(부엌(싱크대, 가스레인지, 찬장, 냉장고)), office(사무실(책상, 모니터, 의자)), meeting(회의실(긴 탁자, 의자 줄, 칠판)), elevator(엘리베이터 안(좁다. 둘셋까지)), alley(골목(벽돌 빌라, 전봇대)), studio(배경 없는 한 색 바탕(물건·원리를 보일 때)); time=day(낮), evening(저녁(노을)), night(밤); tone=warm(따뜻하게), clear(맑게), cool(서늘하게), pink(분홍빛); wall·floor=빛깔(없어도 됨); decor=false면 딸린 장식을 뺀다; flood={"height":물 높이 m(발목 0.1, 어른 무릎 0.35, 허리 0.65, 가슴 0.9), "from":처음 높이(기본 0), "start"·"end":0~1, "color", "waves":0~1}(방·마당이 물이나 국물에 잠김. 앞 장면에서 이미 찼으면 from을 height와 같게. 방을 채우는 물은 build가 아니라 이것으로). 창·화분 같은 장식은 세트에 이미 있으니 things에는 이야기에 필요한 것만 적는다.
+set: kind=room(거실(나무 바닥, 벽, 창)), yard(마당(잔디, 울타리, 나무)), street(길거리(찻길, 보도, 건물)), field(들판(풀밭, 언덕, 나무)), shop(가게(타일 바닥, 진열장)), rooftop(옥상(난간, 물탱크, 실외기, 빨랫줄, 뒤로 도시)), hallway(아파트 복도(문 여럿, 계량기, 우산, 창밖)), bathroom(욕실(타일, 세면대, 욕조, 샤워기)), kitchen(부엌(싱크대, 가스레인지, 찬장, 냉장고)), office(사무실(책상, 모니터, 의자)), meeting(회의실(긴 탁자, 의자 줄, 칠판)), elevator(엘리베이터 안(좁다. 둘셋까지)), alley(골목(벽돌 빌라, 전봇대)), moon(달 위(잿빛 땅과 구덩이, 둥근 지평선, 검은 하늘의 별과 작은 지구. door를 두면 달 위의 작은 집이 함께 선다)), studio(배경 없는 한 색 바탕(물건·원리를 보일 때)); time=day(낮), evening(저녁(노을)), night(밤); tone=warm(따뜻하게), clear(맑게), cool(서늘하게), pink(분홍빛); wall·floor=빛깔(없어도 됨); decor=false면 딸린 장식을 뺀다; flood={"height":물 높이 m(발목 0.1, 어른 무릎 0.35, 허리 0.65, 가슴 0.9), "from":처음 높이(기본 0), "start"·"end":0~1, "color", "waves":0~1}(방·마당이 물이나 국물에 잠김. 앞 장면에서 이미 찼으면 from을 height와 같게. 방을 채우는 물은 build가 아니라 이것으로); moon=big(하늘에 크게 뜬 보름달(yard·street·field·rooftop·alley의 밤이나 저녁)), roof(5층 빌라 옥상에 6층처럼 얹힌 큰 달과 옥상에서 달까지 이은 사다리(alley·street의 밤)). 창·화분 같은 장식은 세트에 이미 있으니 things에는 이야기에 필요한 것만 적는다.
 빛깔: 이름(white, cream, beige, sand, brown, dark brown, black, gray, light gray, dark gray, silver, gold, red, orange, yellow, green, dark green, mint, teal, sky, blue, navy, purple, lavender, pink, coral) 또는 "#rrggbb".
 자리(at·to): "center" · "left" · "right" · "front" · "back" · "front left" · "front right" · "back left" · "back right"(화면에서 본 칸. back은 멀리) · {"by":이름,"side":"left"}(그 곁. side는 화면 쪽이고 없으면 그것의 앞) · {"on":이름} · {"in":이름} · [x,z](m, x는 오른쪽·z는 화면 앞. 꼭 필요할 때만. 방은 가로·세로 약 -2~2). 이름만 적으면 그 곁이다.
 things: {"id":영어 이름, "kind", "at", "face"(보는 쪽: front|back|left|right 또는 이름), "size"(0.3~3배), "color", "accent"(둘째 빛깔)}. 최대 24개
   - 위에 놓을 수 있는 것: sofa(소파), chair(의자), bench(긴 의자), bed(침대), table(탁자), low_table(낮은 탁자), counter(계산대·조리대), shelf(선반장), plate(접시), box(상자), rock(돌), boat(배. 위에 서거나 앉아 함께 움직인다), sink(싱크대), stove(가스레인지), washbasin(세면대와 거울), bathtub(욕조), office_desk(모니터 놓인 사무 책상), office_chair(사무 의자), long_table(긴 회의 탁자), water_tank(옥상 물탱크), outdoor_unit(에어컨 실외기), kimchi_box(김치통), build(목록에 없는 것을 parts로 직접 지음)
   - 앉을 수 있는 것: sofa(소파), chair(의자), bench(긴 의자), bed(침대), office_chair(사무 의자)
-  - 그 밖: fridge(냉장고), lamp(키 큰 전등), tv(텔레비전), plant(화분), tree(나무), pine(뾰족한 나무), bush(덤불), flower(꽃), fence(울타리), house(집), dog_house(개집), car(차), street_lamp(가로등), sign(세운 간판(글자 없음)), mailbox(우체통), copier(복사기), clothesline(빨래 널린 빨랫줄), utility_pole(전봇대), bin(쓰레기통)
+  - 그 밖: fridge(냉장고), lamp(키 큰 전등), tv(텔레비전), plant(화분), tree(나무), pine(뾰족한 나무), bush(덤불), flower(꽃), fence(울타리), house(집), dog_house(개집), car(차), street_lamp(가로등), sign(세운 간판(글자 없음)), mailbox(우체통), copier(복사기), clothesline(빨래 널린 빨랫줄), utility_pole(전봇대), bin(쓰레기통), ladder(이어 붙인 아주 긴 사다리. 바닥에 서서 화면 위로 끝없이 올라간다(밖에서만))
   - 바닥에 까는 것: rug(깔개), cushion(방석·쿠션), pet_bed(반려동물 침대), mat(발판·매트)
-  - 벽에 붙는 것: door(문), window(창), picture(액자), cupboard(찬장), shower(벽 샤워기), towel(걸린 수건), board(흰 칠판), meter(계량기)
-  - 안에 담는 것(fill: none|kibble|water|milk|rice|soup|coffee|ramen|broth|noodles|kimchi): bowl(밥그릇·그릇), cup(컵), pot(냄비), box(상자), basket(바구니), bathtub(욕조), water_tank(옥상 물탱크), bucket(양동이)
-  - 물거나 들 수 있는 것: bowl(밥그릇·그릇), plate(접시), cup(컵), pot(냄비), bottle(병), can(깡통), box(상자), bag(봉지·자루), basket(바구니), gift(선물 상자), kibble(사료 한 입), bone(뼈다귀), bread(빵), apple(사과), fish(생선), cake(케이크), ball(공), book(책), phone(휴대폰), letter(편지·종이), coin(동전), clock(시계), umbrella(접은 우산), bucket(양동이), noodle_block(마른 라면 면 덩어리), ramen_bag(라면 봉지), soup_packet(스프 봉지), noodle_pile(수북이 쌓인 익은 면 더미. moves의 grow로 부푼다), kimchi_box(김치통), chopsticks(젓가락), broom(빗자루), stick(긴 막대), back_scratcher(효자손), ladle(국자), spatula(뒤집개), build(목록에 없는 것을 parts로 직접 지음)
+  - 벽에 붙는 것: door(문), window(창), picture(액자), cupboard(찬장), shower(벽 샤워기), towel(걸린 수건), board(흰 칠판), meter(계량기), doorbell(초인종. at을 {"by":문}으로 하면 문 옆에 붙는다)
+  - 안에 담는 것(fill: none|kibble|water|milk|rice|soup|coffee|ramen|broth|noodles|kimchi): bowl(밥그릇·그릇), cup(컵), pot(냄비), box(상자), basket(바구니), bathtub(욕조), water_tank(옥상 물탱크), bucket(양동이), mortar(절구. 하얀 떡 반죽이 담겨 있다)
+  - 물거나 들 수 있는 것: bowl(밥그릇·그릇), plate(접시), cup(컵), pot(냄비), bottle(병), can(깡통), box(상자), bag(봉지·자루), basket(바구니), gift(선물 상자), kibble(사료 한 입), bone(뼈다귀), bread(빵), apple(사과), fish(생선), cake(케이크), ball(공), book(책), phone(휴대폰), letter(편지·종이), coin(동전), clock(시계), umbrella(접은 우산), bucket(양동이), noodle_block(마른 라면 면 덩어리), ramen_bag(라면 봉지), soup_packet(스프 봉지), noodle_pile(수북이 쌓인 익은 면 더미. moves의 grow로 부푼다), kimchi_box(김치통), chopsticks(젓가락), broom(빗자루), stick(긴 막대), back_scratcher(효자손), ladle(국자), spatula(뒤집개), pestle(절굿공이), rice_cake(하얀 떡), build(목록에 없는 것을 parts로 직접 지음)
   - 흐르는 것: stream(물줄기. at에서 to까지 자라며 흐름), smoke(연기·김. 피어오름), fire(불. 일렁임)
   - 물건에는 더 적을 수 있다: "lift"(바닥이나 놓인 곳에서 띄울 높이 m), "moves"·"sway"·"show"(시간에 따라 바뀜. build의 조각에도 하나하나 쓴다. 인물에는 못 쓴다).
   - 음식: 그릇·냄비·양동이·욕조·물탱크의 fill에 ramen(국물 라면. 달걀·파가 얹힘)·noodles(건진 면)·broth(라면 국물)·kimchi를 쓴다. topping은 얹는 것 목록: egg(달걀), scallion(파), kimchi(김치), noodle_block(마른 면 덩어리). 예: {"id":"pot","kind":"pot","fill":"water","topping":["noodle_block"]}. 젓가락에 걸린 면은 {"kind":"chopsticks","fill":"noodles"}. 면을 build로 짓지 않는다.
@@ -118,9 +118,10 @@ things: {"id":영어 이름, "kind", "at", "face"(보는 쪽: front|back|left|ri
     - 냄비의 김: {"id":"steam","kind":"smoke","at":{"in":"pot"},"color":"white","size":0.6} · 불: {"id":"flame","kind":"fire","at":"right","moves":[{"start":0.2,"end":0.7,"grow":2.5}]}
     - 떨어지는 것: {"id":"apple","kind":"apple","at":"center","lift":2,"moves":[{"start":0.2,"end":0.35,"to":"center","pace":"fall"}]} · 부풀어 넘치는 면: {"id":"heap","kind":"noodle_pile","at":{"in":"pot"},"sway":"wobble","moves":[{"start":0,"end":0.8,"grow":[1.4,2.2,1.4]}]}
   - build의 parts: [{"shape":box|ball|rod|tub, "size":[너비,높이,깊이] m, "at":[오른쪽,가운데 높이,앞] m, "color", "round":0~1(모서리 둥글기), "turn":[x,y,z] 도, "top":위쪽 굵기 비율(rod·tub), "finish":matte|wood|metal|fur|glow}]. 바닥은 높이 0. 어른 키가 1.4m, 강아지 키가 0.7m다. 최대 60조각
-cast: {"id", "kind":dog(강아지), cat(고양이), adult(어른), child(아이), "at", "face", "pose":stand(서기), sit(앉기), lie(엎드리기·눕기), sleep(잠자기), "size"(0.5~1.6배)}. 최대 5명
+cast: {"id", "kind":dog(강아지), cat(고양이), adult(어른), child(아이), rabbit(토끼(두 발로 서서 손을 쓰고, 사람이 하는 행동을 모두 한다)), "at", "face", "pose":stand(서기), sit(앉기), lie(엎드리기·눕기), sleep(잠자기), "size"(0.5~1.6배)}. 최대 5명
   - 동물의 생김새: color(털), belly(배·주둥이), socks(발), ears(귀 처짐·쫑긋: floppy|pointed), pattern(얼룩·줄무늬: none|patch|stripes), collar(목걸이(인식표가 달림))
   - 사람의 생김새: top(윗옷), bottom(바지), shoes(신), skin(살갗), hair(머리 모양. perm은 뽀글 파마, chignon은 쪽진 머리: short|long|bun|tails|cap|none|perm|chignon), hair_color(머리색), cap(모자(hair가 cap일 때)), apron(앞치마), sleeves(소매: long|short), glasses(안경: true|false), old(노인: 주름·흰 눈썹·굽은 등. 머리도 light gray나 white로: true|false), beard(콧수염·턱수염·덥수룩: none|mustache|goatee|full), beard_color(수염색. 없으면 머리색), brows(눈썹색. 없으면 머리색), outfit(정장(깃·넥타이. 빛깔은 top·bottom)·잠옷: plain|suit|pajamas), tie(넥타이), helmet(안전모), badge(목에 건 사원증: true|false)
+  - 토끼의 생김새: color(털), ears(귀 쫑긋·한쪽이 접힘: up|bent), top(조끼), apron(앞치마), headband(머리띠), glasses(안경: true|false)
 acts: {"who":이름, "do":행동, "start":0~1, "end":0~1, ...}. 시각은 장면 길이의 비율이다. 최대 40개. 행동:
   - walk: 걸어감. 너무 멀면 저절로 뛴다 [to 꼭 · via 써도 됨 · face 써도 됨] *
   - run: 뛰어감 [to 꼭 · via 써도 됨 · face 써도 됨] *
@@ -132,15 +133,18 @@ acts: {"who":이름, "do":행동, "start":0~1, "end":0~1, ...}. 시각은 장면
   - eat: 그릇의 것이나 손·입에 든 것을 먹음 [what 꼭] *
   - grab: 동물은 입으로 물고 사람은 손으로 듦. 그 뒤로 계속 들고 다님 [what 꼭] *
   - drop: 든 것을 내려놓음. to가 없으면 바로 앞 바닥 [what 써도 됨 · to 써도 됨] *
-  - pour: 든 것(what)을 to 위로 들어 기울여 부음. 물줄기가 든 것의 입에서 나와 to 안으로 떨어지고 to가 차오른다. fill은 붓는 것(안 적으면 든 것에 맞게), makes는 다 부은 뒤 to에 담긴 것(안 적으면 저절로) [to 꼭 · what 써도 됨 · fill 써도 됨 · makes 써도 됨] (사람만) *
+  - pour: 든 것(what)을 to 위로 들어 기울여 부음. 물줄기가 든 것의 입에서 나와 to 안으로 떨어지고 to가 차오른다. fill은 붓는 것(안 적으면 든 것에 맞게), makes는 다 부은 뒤 to에 담긴 것(안 적으면 저절로) [to 꼭 · what 써도 됨 · fill 써도 됨 · makes 써도 됨] (사람·토끼만) *
   - add: 든 것(what)을 to 안에 넣음. 라면 봉지·면·스프·김치처럼 섞이는 것은 안으로 들어가 사라지고 to에 담긴 것이 바뀐다. makes는 넣은 뒤 to에 담긴 것(안 적으면 저절로) [to 꼭 · what 써도 됨 · makes 써도 됨] *
-  - stack: 든 것(what)을 to 위의 더미에 얹음. to는 물건이나 바닥의 자리. 여럿이 같은 to에 저마다 얹으면 빈 다음 자리에 차곡차곡 쌓인다 [to 꼭 · what 써도 됨] (사람만) *
-  - knock: to(문)를 두드림. answer에 사람을 적으면 그 사람은 문 뒤에 있다가(자리는 엔진이 정함) 문이 열리고 걸어 나온다 [to 꼭 · answer 써도 됨] (사람만) *
-  - strike: 든 것(what)의 끝으로 to를 쿵쿵 침. to는 ceiling(천장)·wall(벽)·floor(바닥). 닿는 자리·천장 높이·디딤대·먼지는 엔진이 맞춘다. times는 치는 횟수(안 적으면 시간에 맞게) [to 꼭 · what 써도 됨 · times 써도 됨] (사람만) *
+  - stack: 든 것(what)을 to 위의 더미에 얹음. to는 물건이나 바닥의 자리. 여럿이 같은 to에 저마다 얹으면 빈 다음 자리에 차곡차곡 쌓인다 [to 꼭 · what 써도 됨] (사람·토끼만) *
+  - knock: to(문)를 두드림. to가 초인종(doorbell)이면 손끝으로 누름. answer에 사람을 적으면 그 사람은 문 뒤에 있다가(자리는 엔진이 정함) 문이 열리고 걸어 나온다 [to 꼭 · answer 써도 됨] (사람·토끼만) *
+  - pound: 절굿공이(what)를 두 손으로 들어 to(절구) 안의 떡 반죽을 쿵쿵 찧음. 끝이 반죽에 닿고 반죽이 눌리는 것은 엔진이 맞춘다. times는 찧는 횟수(안 적으면 시간에 맞게) [to 꼭 · what 써도 됨 · times 써도 됨] (사람·토끼만) *
+  - climb: to(사다리)를 두 손과 두 발로 한 칸씩 올라감. 여럿이 같은 사다리를 오르면 줄지어 오른다(먼저 적은 사람이 위). start가 0이면 이미 오르는 중이다. 그 뒤로는 사다리에 남는다 [to 꼭] (사람·토끼만) *
+  - steady: to(사다리) 곁에 서서 두 손으로 붙잡아 줌 [to 꼭] (사람·토끼만) *
+  - strike: 든 것(what)의 끝으로 to를 쿵쿵 침. to는 ceiling(천장)·wall(벽)·floor(바닥). 닿는 자리·천장 높이·디딤대·먼지는 엔진이 맞춘다. times는 치는 횟수(안 적으면 시간에 맞게) [to 꼭 · what 써도 됨 · times 써도 됨] (사람·토끼만) *
   - give: 든 것을 to에게 건넴 [to 꼭 · what 써도 됨] *
   - reach: to 쪽으로 손(앞발)을 뻗음 [to 꼭]
-  - pet: to를 쓰다듬음 [to 꼭] (사람만)
-  - wave: 손을 흔듦 (사람만)
+  - pet: to를 쓰다듬음 [to 꼭] (사람·토끼만)
+  - wave: 손을 흔듦 (사람·토끼만)
   - look: to를 바라봄. 다음 look까지 이어짐 [to 꼭]
   - tilt: 고개를 갸웃
   - nod: 고개를 끄덕임
@@ -152,10 +156,14 @@ acts: {"who":이름, "do":행동, "start":0~1, "end":0~1, ...}. 시각은 장면
   - joy: 기뻐함: 웃는 눈, 들썩임
   - wary: 눈치를 봄: 몸을 낮추고 귀를 눕힘
   - *표는 몸을 다 쓰는 행동이라 한 사람 것끼리는 차례로 이어진다. 나머지(look·wag·joy·tilt…)는 걷거나 앉은 채로 겹쳐 쓴다.
-  - **붓기·넣기·쌓기·문 두드리기·치기는 행동 하나로 적는다**(물줄기·차오름·열리는 문·쌓이는 자리·닿는 천장은 엔진이 그린다. stream·show·moves로 흉내 내지 않는다). 곁까지 걸어가는 것도 2m 안이면 저절로 한다. pour·add·stack·strike는 what에 적은 것을 처음부터 들고 있는 것으로 보므로 grab이 없어도 된다(놓여 있던 것을 집어서 하려면 grab을 먼저).
+  - **붓기·넣기·쌓기·문 두드리기·치기·찧기·사다리 오르기는 행동 하나로 적는다**(물줄기·차오름·열리는 문·쌓이는 자리·닿는 천장과 반죽·짚는 사다리 칸은 엔진이 그린다. stream·show·moves로 흉내 내지 않는다). 곁까지 걸어가는 것도 2m 안이면 저절로 한다. pour·add·stack·strike·pound는 what에 적은 것을 처음부터 들고 있는 것으로 보므로 grab이 없어도 된다(놓여 있던 것을 집어서 하려면 grab을 먼저).
     - 붓기: {"who":"mom","do":"pour","what":"bottle","to":"pot","fill":"water","start":0.1,"end":0.7}. 받는 것의 fill에는 **붓기 전에** 담겨 있던 것만 적는다(비었으면 적지 않는다).
     - 넣기: {"who":"mom","do":"add","what":"bag","to":"pot","makes":"ramen","start":0.2,"end":0.6}. 봉지를 기울여 면만 쏟으려면 라면 봉지를 pour한다.
     - 문 두드리기: things에 {"id":"door","kind":"door","at":"center"}, {"who":"dad","do":"knock","to":"door","answer":"neighbor","start":0,"end":0.6}. 나온 사람의 talk·feel은 end 뒤에 적는다.
+    - 초인종 누르기: things에 {"id":"door","kind":"door","at":"center"}, {"id":"bell","kind":"doorbell","at":{"by":"door"}}, {"who":"dad","do":"knock","to":"bell","answer":"bunny","start":0,"end":0.6}. 달 위(set moon)에서도 똑같이 적는다.
+    - 떡 찧기: things에 {"id":"mortar","kind":"mortar","at":"center"}, {"id":"pestle","kind":"pestle"}, {"who":"bunny","do":"pound","what":"pestle","to":"mortar","start":0}. 찧으면서 talk도 된다.
+    - 사다리 오르기: set에 "moon":"big", things에 {"id":"ladder","kind":"ladder","at":"center"}, 오를 사람마다 {"who":"dad","do":"climb","to":"ladder","start":0}, 붙잡아 줄 사람은 {"who":"mom","do":"steady","to":"ladder","start":0}. 화면에서 크게 보이게 오르는 사람은 둘까지가 알맞다.
+    - 큰 달: set에 "moon"을 적으면 look의 to와 camera의 look에 "moon"을 쓸 수 있고(달을 올려다봄), camera를 비워 두면 사람과 달을 함께 담는다. 빌라에 얹힌 달만 보이려면 {"set":{"kind":"alley","moon":"roof"},"camera":[{"look":"moon"}]}.
     - 쌓기: 저마다 제 봉지를 들고 {"who":"dad","do":"stack","what":"bag1","to":"table"}, {"who":"mom","do":"stack","what":"bag2","to":"table"}처럼 to를 같게 적는다.
     - 치기: {"who":"dad","do":"strike","what":"broom","to":"ceiling","times":3,"start":0.1,"end":0.7}. what은 손에 드는 것이면 무엇이든(broom·stick·back_scratcher·ladle·spatula가 알맞다). 천장·벽은 안(room·shop·hallway·bathroom·kitchen·office·meeting·elevator)에만 있다. **천장을 build의 판이나 상자로 흉내 내지 않는다**: 이 행동을 쓰면 벽과 이어진 천장이 화면에 보이고, 손이 닿지 않으면 엔진이 천장을 낮추거나 디딤대를 놓는다.
     - 문을 열었더니 안에서 치고 있는 장면: 문 밖이 아니라 **집 안**에서 보여 준다. things에 {"id":"door","kind":"door","at":"left","open":1}, 문을 연 사람은 {"at":{"by":"door"}}에서 치는 사람을 look하고, 치는 사람은 "right"에서 start 0부터 strike한다.

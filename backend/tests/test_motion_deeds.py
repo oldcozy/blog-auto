@@ -309,8 +309,9 @@ def test_a_place_written_as_numbers_is_taken_or_answered_in_words(do, camera):
     before = [{"who": "dad", "do": "grab", "what": "it", "end": .2}] if do in ("drop", "give") else []
     made = spec([{"id": "it", "kind": "cup", "at": {"by": "dad"}}], acts=[*before, act], camera=camera)
     _, problems, _ = scene.check(made)
-    if do in ("pour", "add", "knock", "give", "pet", "strike"):
-        assert len(problems) == 1 and f"({do})" in problems[0] and "이름" in problems[0]
+    if do in ("pour", "add", "knock", "give", "pet", "strike", "pound", "climb", "steady"):
+        said = "strike" if do == "pound" else do  # 절구가 아닌 데를 찧는 것은 치기로 읽는다
+        assert len(problems) == 1 and f"({said})" in problems[0] and "이름" in problems[0]
         return
     assert not problems
     _, show, _ = draw.prepare(made, SECONDS)
@@ -552,7 +553,7 @@ def test_a_ceiling_faked_with_a_slab_is_answered_with_strike(things, acts):
 
 
 def test_only_scenes_that_strike_get_the_new_engine_number():
-    assert scene.engine(scene.normalize(spec(**striking()))) == scene.BLOCKS == "5"
+    assert scene.engine(scene.normalize(spec(**striking()))) == "5" and scene.BLOCKS == "6"
     assert scene.engine(scene.normalize(spec(**striking(), version=1))) == "5"
     assert scene.engine(scene.normalize(spec([TABLE]))) == "4" and scene.engine(None) == "4"
 

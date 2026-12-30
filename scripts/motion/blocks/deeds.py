@@ -31,7 +31,7 @@ class Deeds(Strikes):
         self._answers = {}
         for act in acts:
             if act["do"] == "knock" and act.get("answer"):
-                self._answers.setdefault(act["answer"], act["to"])
+                self._answers.setdefault(act["answer"], self._bells.get(act["to"], act["to"]))
 
     def _take(self):
         """붓고 넣고 쌓을 것을 집었다고 적지 않았으면 처음부터 들고 있다(scene.held와 같은 규칙)."""
@@ -260,8 +260,12 @@ class Deeds(Strikes):
         role.free = (act.get("end") or min(act["start"] + scene.ACTS["knock"][5] / self.seconds, 1.0)) * self.seconds
 
     def _doorstep(self, role, door):
-        """두드리는 사람이 설 자리(x, z, 각도)와 쪽: 문 옆으로 비켜서서 얼굴이 보이게."""
+        """두드리는 사람이 설 자리(x, z, 각도)와 쪽: 문 옆으로 비켜서서 얼굴이 보이게. 초인종이면 문에서 먼 쪽에 선다."""
         m, size = self.items[door].rest, role.body.size
+        if self._bells.get(door):
+            side = 1 if m[0, 3] >= self.items[self._bells[door]].rest[0, 3] else -1
+            x, z = float(m[0, 3]) + side * (.06 + .2 * size), float(m[2, 3]) + .1 + .36 * size
+            return (x, z, self._shown(heading(m[0, 3] - x, m[2, 3] - z), x, side, 1.62)), side
         side = 1 if role.x >= m[0, 3] else -1
         if not self.stage.roam[0] <= m[0, 3] + side * .6 <= self.stage.roam[2]:
             side = -side
@@ -270,11 +274,12 @@ class Deeds(Strikes):
 
     def _do_knock(self, where, role, act, t0, t1):
         door, me = act["to"], role.spec["id"]
+        bell = door if door in self._bells else None
         (goal, side), size = self._doorstep(role, door), role.body.size
         begin = self._up(role, t0, t1)
         self._start_near(where, role, goal[0], goal[1], max(role.body.RUN * .6 * size * (self.seconds - 1.9 - begin), .3))
         far = math.hypot(goal[0] - role.x, goal[1] - role.z)
-        split = max(begin + (t1 - begin) * .42, min(begin + .35 + far / (role.body.RUN * .6 * role.body.size), self.seconds - 1.9))  # 멀면 걷는 데 더 쓴다
+        split = max(begin + (t1 - begin) * .42, min(begin + max(.35 + far / (role.body.RUN * .6 * role.body.size), 1.3 if bell else 0), self.seconds - 1.9))  # 멀면 걷는 데 더 쓴다
         if far > .1 or abs(wrap(goal[2] - role.yaw)) > .3:
             if far > role.body.RUN * .75 * role.body.size * (split - begin) + .08:
                 self._far(where, role, door, door, far)
@@ -289,11 +294,19 @@ class Deeds(Strikes):
             other = None
         long_ = t1 - begin
         end = begin + max(.5 * long_, 1.25) if other is not None else t1
-        role.overlays.append(("knock", begin, end + .15, {"spot": spot, "side": side}))
+        if bell:
+            hits = [begin + .62] if long_ < 2.6 or other is not None else [begin + .62, begin + 1.25]
+            root = self.root_matrix(role, begin)
+            role.overlays.append(("press", begin, end + .15, {"bell": bell, "hits": hits, "hand": self._hand(role, root, self._button(bell, begin))}))
+            self._pushes[bell] = self._pushes.get(bell, []) + hits
+        else:
+            role.overlays.append(("knock", begin, end + .15, {"spot": spot, "side": side}))
         role.looks.append((begin, door))
         role.free = max(role.free, t1)
         if other is None:
             return
+        door = self._bells.get(door, door)
+        m = self.items[door].rest
         opens = end + .05
         self._in_time(where, opens + .3)
         self._doors[door] = (opens, opens + .45)
@@ -308,7 +321,7 @@ class Deeds(Strikes):
         other.free = max(made.t1, t1)
         other.looks.append((opens, me))
         role.looks.append((opens + .1, act["answer"]))
-        self._go(where, role, opens + .25, opens + .85, (*aside, self._shown(heading(out[0] - aside[0], out[1] - aside[1]), aside[0], side, 1.62)), but=(door, act["answer"]))
+        self._go(where, role, opens + .25, opens + .85, (*aside, self._shown(heading(out[0] - aside[0], out[1] - aside[1]), aside[0], side, 2.0 if bell else 1.62)), but=(door, act["answer"]))
 
     def door(self, name, t):
         """문이 열린 정도(0~1). 두드려 여는 문이 아니면 None."""
@@ -531,4 +544,4 @@ class Deeds(Strikes):
         return next((n for n, i in self.items.items() if self._holder(n, t) == role.spec["id"] and i.wide / role.body.size > .09), None)
 
     def _knocking(self, who, t):
-        return any(do == "knock" and t0 <= t <= t1 for do, t0, t1, _ in self.roles[who].overlays)
+        return any(do in ("knock", "press") and t0 <= t <= t1 for do, t0, t1, _ in self.roles[who].overlays)

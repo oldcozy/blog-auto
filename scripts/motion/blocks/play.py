@@ -13,7 +13,7 @@ import math
 
 import numpy as np
 
-from . import actors, deeds, flow, foods, pools, props, scene, sets, solid, walk
+from . import actors, deeds, flow, foods, moon, pools, props, scene, sets, solid, walk
 from .change import ONE, ZERO, Change, climb
 from .deeds import Deeds
 from .scene import BEASTS, SceneError
@@ -23,7 +23,7 @@ FRONT = -math.pi / 2
 COLUMN, ROW = {"left": -1.2, "right": 1.2}, {"back": -1.3, "front": 1.0}
 WAYS = {"front": FRONT, "back": math.pi / 2, "left": math.pi, "right": 0.0}
 AROUND = (0, .7, -.7, 1.3, -1.3, 1.9, -1.9, 2.6, -2.6, math.pi)
-ONE_HAND = ("broom", "stick", "back_scratcher", "ladle", "spatula")  # 자루를 쥐는 도구
+ONE_HAND = ("broom", "stick", "back_scratcher", "ladle", "spatula", "pestle")  # 자루를 쥐는 도구
 LOW = .03  # 이보다 높은 곳(방석·침대·소파)에서는 내려오는 동작을 따로 한다(m)
 BLEND = .35  # 몸짓이 자라고 스러지는 시간(초)
 
@@ -80,6 +80,7 @@ class Role:
     went: tuple = ("", 1.0)  # 마지막 walk의 자리(acts[n])와 간 비율
     hid: float = 0.0  # 이때까지 문 뒤에 있어 보이지 않는다
     loud: bool = False  # 2판: 말할 때 입을 크게 벌린다
+    climb: tuple = ()  # 사다리에 오른 (때, 처음 높이, 옮겨 타는 시간, 사다리)
     rides: list = field(default_factory=list)  # [탄 때, 내린 때, 탄 것, 그것의 처음 자리의 역행렬]. 타고 있는 동안 자리는 그것을 따라간다
 
     @property
@@ -136,6 +137,7 @@ class Show(Deeds):
         rows = {row["id"]: row for row in clean["things"] + clean["cast"]}
         self._clock = 0.0  # 지금 시간표에 끼우고 있는 행동의 때(움직이는 물건의 자리를 물을 때)
         self._slots = self._share(rows)
+        self._prepare()
         self._ready()
         self._roof()
         for name in rows:
@@ -195,10 +197,12 @@ class Show(Deeds):
         return np.array([sum(COLUMN.get(w, 0) for w in words) * wide, sum(ROW.get(w, 0) for w in words)])
 
     def _thing(self, row):
+        if row["kind"] == "ladder" and self.scene["set"]["kind"] == "moon":  # 달 위에는 다 올라온 윗끝만 솟아 있다
+            row = {**row, "tall": 1.0}
         kit = props.make(row, self.time, pool=pools.of(row.get("fill"), row.get("topping")) if self.fresh and "in" in scene.features(row) else None, lid=row["id"] not in self._opened)
         low, high = props.extent(kit)
         item = Item(row, kit, low, high, props.surface(row, high))
-        if row["kind"] in props.GRIP and row.get("fill") == "noodles":
+        if row["kind"] == "pestle" or row["kind"] in props.GRIP and row.get("fill") == "noodles":
             item.grip = props.GRIP[row["kind"]] * row["size"]
         at, has = row["at"], scene.features(row)
         y, parent = row.get("lift", 0.0), ""
@@ -226,15 +230,23 @@ class Show(Deeds):
         if "wall" in has:
             x = self._grid(at)[0] if not isinstance(at, dict) else self._centre(at["by"])[0] + {"left": -1, "right": 1}.get(at.get("side"), 0) * 1.1
             z, yaw = self.stage.back + .045, FRONT
+            if self._bells.get(row["id"]) and isinstance(at, dict):  # 초인종은 문틀 바로 옆
+                x, z = self._centre(at["by"])[0] + {"left": -1, "right": 1}.get(at.get("side"), 1) * .66, self.stage.back
+            elif row["id"] in self._bells:
+                z = self.stage.back
+            if row["id"] in self._bells:
+                y += self._low_bell(row)
+            elif row["kind"] == "door":
+                self._shelter(float(x))
         elif isinstance(at, dict):
             x, z, facing = self._beside(at, (high[0], (high[2] - low[2]) / 2), row["id"])
-            yaw = self._face(row, x, z)
+            yaw = self._face(row, x, z) if row["kind"] != "ladder" else self._stand_ladder(x)
             yaw = yaw if yaw is not None else facing if "flat" not in has else FRONT
         else:
             x, z = self._grid(at, 1.15)
             if "seat" in has or row["kind"] in ("shelf", "fridge", "counter", "tv"):
                 z -= .35 if z < 0 else 0  # 큰 가구는 벽 쪽으로
-            yaw = self._face(row, x, z)
+            yaw = self._face(row, x, z) if row["kind"] != "ladder" else self._stand_ladder(x)
             if yaw is None:
                 yaw = FRONT if abs(x) < .3 or "seat" not in has else FRONT - math.copysign(.6, x)
         if self.stage.inside and "wall" not in has:  # 벽을 뚫지 않게
@@ -258,6 +270,7 @@ class Show(Deeds):
     def _land(self, rows):
         """잡거나 먹거나 손을 뻗을 물건이 받칠 곳 없이 떠 있으면 바로 아래나 가까운 탁자, 없으면 바닥에 내려놓는다. 0초에 잡는 것이 그 사람 앞에 떠 있으면 처음부터 쥐고 있다.
         스스로 날아오거나 떨어지는 것(moves의 to·shift), 흔들리거나 나중에 나타나는 것(sway·show), 벽에 붙은 것과 손만 뻗는 단추·벽시계는 그대로 둔다."""
+        self._bring()
         held, wanted = {a["what"] for a in self.scene["acts"] if a.get("what")}, set()
         for act in self.scene["acts"]:
             to = act.get("to") if act["do"] in ("reach", "pet") else None
@@ -593,7 +606,7 @@ class Show(Deeds):
             if item.spec["kind"] in ("tree", "street_lamp", "lamp", "pine"):
                 half = np.minimum(half, .18)
             out.append((c[0], c[2], math.atan2(-m[2, 0], m[0, 0]), half[0], half[2]))
-        return out + self._fixed
+        return out + self._fixed + ([self._hut] if self._hut else [])
 
     def _actor(self, row):
         body = actors.make(row)
@@ -619,9 +632,12 @@ class Show(Deeds):
         else:
             role.x, role.z = self._stand_at(at, row["id"], half[1])
             role.yaw = FRONT + (.5 if role.x <= 0 else -.5)
+        self._line_up(role)
         face = self._face(row, role.x, role.z)
         if face is not None:
             role.yaw = face
+        elif self.new and any(a["who"] == row["id"] and a["do"] in ("look", "surprise") and a.get("to") == "moon" for a in self.scene["acts"]):  # 뒤에 뜬 달을 올려다볼 사람은 옆으로 선다
+            role.yaw = FRONT + (1.5 if role.x <= 0 else -1.5)
         if row["id"] in self._answers:
             self._behind(role)
         role.begin = (role.x, role.z, role.yaw, role.lift)
@@ -827,7 +843,7 @@ class Show(Deeds):
             role.looks.append((t0, act["to"]))
         elif do in ("eat", "grab", "drop", "give"):
             self._handle(do, where, role, act, t0, t1)
-        elif do in ("pour", "add", "stack", "knock", "strike"):
+        elif do in ("pour", "add", "stack", "knock", "strike", "pound", "climb", "steady"):
             getattr(self, "_do_" + do)(where, role, act, t0, t1)
         elif do in ("reach", "pet"):
             if do == "pet":
@@ -1180,6 +1196,9 @@ class Show(Deeds):
     def root(self, role, t):
         """몸의 자리: (x, z, 각도, 높이, 지금의 이동 또는 None)."""
         now = self._planned(role, t)
+        high = self.climbed(role, t)
+        if high is not None:
+            return *now[:3], high, None
         if role.rides and self.aboard(role, t):
             m = self._carried(role, t, now)
             return m[0, 3], m[2, 3], now[2] + wrap(math.atan2(-m[2, 0], m[0, 0]) - now[2]), m[1, 3], now[4]
@@ -1350,6 +1369,11 @@ class Show(Deeds):
         """바라보거나 손을 뻗을 점(세계 좌표). 인물은 얼굴, 물건은 가운데."""
         if to == "camera":
             return np.array([0.0, 1.1, 6.0])
+        if to == "ahead":  # 사다리를 오르는 사람의 눈길: 가는 쪽 위
+            root = self.root_matrix(self.roles[me], t)
+            return put(root, np.array([1.0, 1.75, 0]) * self.roles[me].body.size)
+        if to == "moon" and "moon" not in self.items and "moon" not in self.roles:
+            return np.mean(moon.bounds(self.scene["set"]["moon"])[:12], 0)
         name = to if isinstance(to, str) and (to in self.items or to in self.roles) else next((to[k] for k in ("by", "on", "in") if k in to), None) if isinstance(to, dict) else None
         if name is None:
             x, z = self._grid(to, 2.0)
@@ -1789,7 +1813,7 @@ class Show(Deeds):
 
     def _moving(self, name):
         item = self.items[name]
-        if item.change or item.parts or name in self._stages or name in self._doors or item.parent in self.roles or "flow" in scene.features(item.spec):
+        if item.change or item.parts or name in self._stages or name in self._doors or name in self._pounds or name in self._pushes or item.parent in self.roles or "flow" in scene.features(item.spec):
             return True
         return bool(item.holds) or bool(item.parent and self._moving(item.parent)) or any(do == "eat" and more["what"] == name for r in self.roles.values() for do, _, _, more in r.overlays)
 
@@ -1849,6 +1873,8 @@ class Show(Deeds):
         """그 시각의 모습으로 제자리에서 만든 것: 먹은 만큼 줄고, 담긴 것이 바뀌고, 문이 열린다."""
         if name in self._doors:
             return props.make(item.spec, self.time, open_=self.door(name, t), hollow=self._hollow.get(name))
+        if name in self._pounds or name in self._pushes:
+            return props.make(item.spec, self.time, press=self._press_of(name, t))
         if name in self._stages or level != 1 and self.fresh and "in" in scene.features(item.spec):
             return props.make(item.spec, self.time, pool=self.pool(name, t), lid=name not in self._opened)
         return item.kit if level == 1 else props.make(item.spec, self.time, level)
