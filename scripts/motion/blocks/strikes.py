@@ -9,7 +9,8 @@ import math
 
 import numpy as np
 
-from . import props, scene, tree
+from . import props, scene, tree, wares
+from .chores import Chores
 from .solid import CLOTH, GLOW, GRAIN, MATTE, METAL, VAPOR, BALL, Kit, chain, heading, move, put, rgb, rise, shade, support, swing, turn, wrap
 
 FRONT = -math.pi / 2
@@ -18,7 +19,7 @@ HIGHEST = 1.23  # 크기 1인 사람이 팔을 들어 쥔 손의 가장 높은 �
 HEAD = 1.4  # 크기 1인 사람의 키
 # 도구의 꼬리와 치는 끝(제자리 좌표), 쥘 수 있는 몫(꼬리 0 ~ 끝 1)
 TOOLS = {"broom": ((0, 0, 0), (0, 1.217, 0), (.24, .8)), "stick": ((0, 0, 0), (0, 1.22, 0), (.12, .8)), "back_scratcher": ((0, 0, 0), (.01, .585, 0), (.14, .6)),
-         "ladle": ((0, 0, 0), (.012, .55, 0), (.13, .55)), "spatula": ((0, 0, 0), (.004, .54, 0), (.13, .55)), "umbrella": ((-.17, .87, 0), (-.05, .01, 0), (.1, .4))}
+         "ladle": ((0, 0, 0), (.012, .55, 0), (.13, .55)), "spatula": ((0, 0, 0), (.004, .54, 0), (.13, .55)), "pestle": ((0, 0, 0), (0, wares.PESTLE, 0), (.3, .7)), "umbrella": ((-.17, .87, 0), (-.05, .01, 0), (.1, .4))}
 SHIFTS = ((0, 0), (.35, 0), (-.35, 0), (0, .4), (.4, .4), (-.4, .4), (.55, 0), (-.55, 0), (.75, .2), (-.75, .2), (0, .8), (.8, .7), (-.8, .7), (1.2, .3), (-1.2, .3))  # 비켜서 볼 자리(m)
 LONG = .8  # 이보다 긴 것은 두 손으로 쥐고, 바닥은 세워 쥔 채 아래 끝으로 친다
 AWAY = {"ceiling": .14, "wall": .15, "floor": .16}  # 치려고 물러나는 거리(m)
@@ -52,7 +53,7 @@ def mix(p, q, k):
     return q if k >= 1 else {**p, **{n: p[n] + (np.asarray(v) - p[n]) * k for n, v in q.items() if v is not p[n]}}
 
 
-class Strikes:
+class Strikes(Chores):
     def _roof(self):
         """천장을 치는 장면이면 천장을 손이 닿을 높이로 낮춘다. 키 큰 사람이나 세워 둔 것보다 낮아지지는 않는다."""
         self._stools, self._hits, self._lamp = [], [], None
@@ -107,7 +108,7 @@ class Strikes:
         begin = t0 if new else self._up(role, t0, t1)
         rows = self._around(begin)
         x, z, yaw, _ = self._real(role, begin)
-        if face == "ceiling" and max(self._plan(item, grip, axis, (0, 1, 0), (1, 0, 0), np.array([0, 1.0, 0]))[1] for grips, axis, _ in [self._grips(item, face, size)] for grip in grips) < (HEAD + .04 - HIGHEST) * size:
+        if face == "ceiling" and max(self._plan(item, grip, axis, (0, 1, 0), (1, 0, 0), np.array([0, 1.0, 0]))[1] for grips, axis, _ in [self._grips(item, face, size)] for grip in grips) < (role.body.HEIGHT + .04 - HIGHEST) * size:
             self.problems.append(f"{where}: '{act['what']}'은(는) 짧아서 머리가 먼저 천장에 닿아요. what을 broom(빗자루)·stick(긴 막대)·back_scratcher(효자손)·ladle(국자)·spatula(뒤집개)처럼 긴 것으로 바꿔 주세요")
             return
         found = None
@@ -228,15 +229,15 @@ class Strikes:
             way = up + ahead * a + side * b
             way /= np.linalg.norm(way)
             here = np.array([x, 0, z]) + (ahead * (.24 if big else .16) + side * across) * size
-            top = self._flat(rows, here + (0, HEAD * size * .9, 0) + way * .6 * [1, 0, 1], up)
+            top = self._flat(rows, here + (0, role.body.HEIGHT * size * .9, 0) + way * .6 * [1, 0, 1], up)
             if top is None:
                 continue
-            top += HEAD * size * .9
+            top += role.body.HEIGHT * size * .9
             plans = [(grip, *self._plan(item, grip, axis, way, ahead, up)) for grip in grips]
             fit = [p for p in plans if top - p[2] <= reach * size]
             grip, turned_, tall = min(fit, key=lambda p: abs(top - p[2] - easy * size)) if fit else max(plans, key=lambda p: p[2])
             hand = top - tall
-            lift = 0.0 if fit else min(max(hand - easy * size, .1), max(top - (HEAD + .03) * size, hand - reach * size))
+            lift = 0.0 if fit else min(max(hand - easy * size, .1), max(top - (role.body.HEIGHT + .03) * size, hand - reach * size))
             if best is not None and lift > best[1] - .03:
                 continue
             spot = here + (0, hand, 0)
@@ -366,6 +367,13 @@ class Strikes:
 
     def _wielded(self, name, who, t, spot, yaw):
         """치는 동안 든 도구의 자리. 치는 중이 아니면 None."""
+        pounding = self._pounding(who, name, t)
+        if pounding and pounding[0] > 0:
+            k, made = pounding[0], self._pestle(pounding[1], t)
+            out, middle = np.eye(4), np.array([0, self.items[name].middle, 0])
+            out[:3, :3] = swing(turn("y", yaw)[:3, :3], made[:3, :3], k)
+            out[:3, 3] = spot * (1 - k) + put(made, middle) * k - out[:3, :3] @ middle
+            return out
         now = self._striking(who, name, t)
         if not now or now[0] <= 0:
             return None

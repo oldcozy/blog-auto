@@ -1,4 +1,4 @@
-"""인물의 뼈대와 생김새. 네 발(Beast: 강아지·고양이)과 두 발(Person: 어른·아이)로 나눈다.
+"""인물의 뼈대와 생김새. 네 발(Beast: 강아지·고양이)과 두 발(Person: 어른·아이, 그 뼈대를 물려받은 Rabbit: 토끼)로 나눈다.
 
 모두 제 자리(발밑 가운데가 0, 앞이 +x)에서 크기 1로 그리고 마지막에 크기와 자리를 준다. 자세 하나는 관절 값의 사전(pose)이고,
 이름난 자세(서기·앉기·눕기)는 POSTURES에, 시간에 따라 섞는 일은 play.py에 있다. 다른 네 발 동물은 SHAPES에 치수 한 벌을 더하면 된다.
@@ -16,6 +16,7 @@ DARK = "#2b1d1a"
 CALM = {"brow": 0.0, "frown": 0.0, "lid": 0.0, "grin": 0.0, "gape": 0.0, "wide": 0.0}
 MOODS = {"calm": {}, "serious": {"frown": .55, "grin": -.3, "lid": .16, "brow": -.35}, "worry": {"frown": -1.0, "grin": -.85, "brow": .25}, "surprise": {"brow": 1.3, "wide": .9, "gape": .42},
          "sleepy": {"lid": .56, "brow": .35, "frown": -.3, "grin": -.1}, "smile": {"grin": 1.0, "brow": .25}, "angry": {"frown": 1.25, "grin": -1.0, "lid": .2, "brow": -.75}}
+FINGER = .125  # 편 집게손가락의 끝이 손 가운데에서 떨어진 거리(크기 1에서)
 FACE = {"brow": 0.0, "frown": 0.0, "lid": 0.0, "grin": 0.0}  # 자세(REST)에 들어가는 표정 값
 
 
@@ -225,6 +226,7 @@ def lying(p):
 class Person(Actor):
     SIZE = {"adult": 1.0, "child": .7}
     HEADS = {"adult": 1.0, "child": 1.24}
+    HEIGHT = 1.4  # 크기 1일 때 바닥에서 머리끝까지
     REST = {"x": 0.0, "y": .622, "pitch": 0.0, "roll": 0.0, "twist": 0.0, "feet": [(0, 0, -.085), (0, 0, .085)], "toe": [0.0] * 2,
             "hands": [(.05, .575, -.27), (.05, .575, .27)], "neck": 0.0, "neck_yaw": 0.0, "head": 0.0, "head_yaw": 0.0, "head_roll": 0.0, "jaw": 0.0,
             "blink": 1.0, "happy": 0.0, "wide": 0.0, "breath": 0.0, "flap": 0.0, "sway": 0.0, "press": [0.0] * 2, **FACE}  # flap·sway: 머리카락이 뒤·옆으로 날리는 만큼
@@ -272,7 +274,7 @@ class Person(Actor):
         for i, foot in enumerate(p["feet"]):
             side = -1 if i == 0 else 1
             hip, ankle = put(body, (0, 0, side * .078)), np.asarray(foot, float) + (0, .075, 0)
-            knee = joint(hip, ankle, self.THIGH, self.SHIN, (1, .35, side * .08))
+            knee = self.knee(p, hip, ankle, side)
             knee[1] = max(knee[1], .08)
             kit.part = "leg"
             kit.limb(hip, knee, .076, bottom, DENIM)
@@ -292,6 +294,7 @@ class Person(Actor):
                 kit.limb(cuff, far, .043, rgb("white") if outfit == "suit" else shade(top, 1.45), CLOTH)
             kit.limb(elbow, hand, .037, skin, SKIN)
             self.mitten(kit, elbow, hand, side, skin)
+            self.finger(kit, p, i, elbow, hand, skin, SKIN)
         # 머리
         kit.part = "head"
         kit.limb(put(body, (0, .35, 0)), put(head, (0, .05, 0)), .05, skin, SKIN)
@@ -343,6 +346,24 @@ class Person(Actor):
                 kit.box(c @ move(-.012 * k, .16 * k, z * k), (.115 * k, .057 * k, .009 * k), shade(hat, 1.2), .008, GLAZE)
             for side in (-1, 1):
                 lines(kit, [put(c, (.03 * k, .08 * k, side * .168 * k)), put(c, (.045 * k, -.06 * k, side * .148 * k)), put(c, (.075 * k, -.142 * k, side * .05 * k)), put(c, (.08 * k, -.148 * k, 0))], .006 * k, rgb("dark gray"))
+
+    def knee(self, p, hip, ankle, side):
+        """무릎의 자리. 사다리에서는(p["splay"]) 앞이 아니라 옆으로 벌려 가로대를 뚫지 않는다."""
+        wide = p.get("splay", 0.0)
+        return joint(hip, ankle, self.THIGH, self.SHIN, (1 - 1.35 * wide, .35, side * (.08 + .92 * wide)) if wide else (1, .35, side * .08))
+
+    def elbow(self, body, hand, side):
+        shoulder = self.shoulder(body, side)
+        return joint(shoulder, np.asarray(hand, float), self.UPPER, self.FORE, (-.7, -.5, side * .6))
+
+    @staticmethod
+    def finger(kit, p, i, elbow, hand, skin, mat):
+        """누르느라 편 집게손가락(p["point"]: (어느 손, 편 정도)). 끝은 팔을 따라 손에서 FINGER만큼 앞이다."""
+        which, out = p.get("point", (None, 0))
+        if which != i or out < .05:
+            return
+        along = (hand - elbow) / max(np.linalg.norm(hand - elbow), 1e-6)
+        kit.limb(hand + along * .03, hand + along * (.03 + (FINGER - .03 - .0155) * out), .0155, skin, mat)
 
     def beard(self, kit, c, k, hair, p):
         """수염: 콧수염·턱수염·덥수룩한 수염."""
@@ -402,7 +423,7 @@ class Person(Actor):
             kit.box(card @ move(.004, -.017, 0), (.004, .009, .017), rgb("sky"), .004)
 
     @staticmethod
-    def mitten(kit, elbow, hand, side, skin):
+    def mitten(kit, elbow, hand, side, skin, mat=SKIN):
         """엄지가 보이는 벙어리장갑 손. 손바닥은 팔을 따라 뻗고 엄지는 앞·위·안쪽으로 벌어진다."""
         along = (hand - elbow) / max(np.linalg.norm(hand - elbow), 1e-6)
         out = np.array([.75, .55, -.45 * side])
@@ -412,8 +433,8 @@ class Person(Actor):
         out /= np.linalg.norm(out)
         m = np.eye(4)
         m[:3, 0], m[:3, 1], m[:3, 2], m[:3, 3] = out, along, np.cross(out, along), hand
-        kit.box(m @ move(0, .008, 0), (.045, .058, .034), skin, .0335, SKIN)
-        kit.limb(put(m, (.02, -.018, 0)), put(m, (.062, .022, 0)), .0195, skin, SKIN)
+        kit.box(m @ move(0, .008, 0), (.045, .058, .034), skin, .0335, mat)
+        kit.limb(put(m, (.02, -.018, 0)), put(m, (.062, .022, 0)), .0195, skin, mat)
 
     def hair(self, kit, c, k, color):
         style = self.spec["hair"]
@@ -462,7 +483,110 @@ class Person(Actor):
             kit.ball(c @ move((-.012 + .142 * x) * k, (.03 + .158 * y) * k, .162 * z * k), .054 * k * (1 + .12 * math.sin(i * 2.1)), shade(color, .93 + .05 * (i % 3)), HAIR)
 
 
-KINDS = {"dog": Beast, "cat": Beast, "adult": Person, "child": Person}
+class Rabbit(Person):
+    """두 발로 서서 손을 쓰는 토끼. 뼈대와 자세·걸음은 사람과 같아 사람이 하는 일을 모두 한다. 귀는 머리(part "head")에 들어 카메라가 자르지 않는다."""
+    SIZE, HEADS, HEIGHT = {"rabbit": .86}, {"rabbit": 1.2}, 1.8
+    EAR = .29  # 귀 길이
+
+    def build(self, kit, p):
+        spec, k = self.spec, self.HEADS["rabbit"]
+        fur = rgb(spec["color"])
+        pale, deep, pink = np.minimum(fur * .45 + rgb("white") * .6, 1), shade(fur, .8), rgb("pink")
+        body, low, head = self.frames(p)
+        kit.part = "body"
+        breath = 1 + .028 * p["breath"]
+        kit.box(body @ move(0, .02, 0), (.118, .1, .15), fur, .095, FUR)
+        kit.box(body @ move(0, .2, 0), (.112 * breath, .185, .148), fur, .1, FUR)
+        kit.ball(body @ move(.028, .1, 0), (.122, .14, .15), fur, FUR)
+        kit.ball(body @ move(.052, .13, 0), (.106, .13, .105), pale, FUR)
+        kit.ball(body @ move(-.135, .015, 0), (.068, .064, .066), pale, FUR)  # 짧은 꼬리
+        if spec["top"]:
+            top = rgb(spec["top"])
+            kit.box(body @ move(-.012, .235, 0), (.118 * breath, .14, .162), top, .095, KNIT)  # 앞이 트인 조끼
+            for side in (-1, 1):
+                kit.box(chain(body, move(.092, .225, side * .098), turn("x", side * .1)), (.034, .13, .05), top, .03, KNIT)
+        if spec["apron"]:
+            cloth = rgb(spec["apron"])
+            kit.box(body @ move(.064, .08, 0), (.1, .165, .142), cloth, .085, CLOTH)
+            kit.box(body @ move(.082, .255, 0), (.05, .085, .085), cloth, .045, CLOTH)
+            for side in (-1, 1):
+                kit.limb(put(body, (.12, .325, side * .062)), put(body, (.03, .375, side * .07)), .011, shade(cloth, .85), CLOTH)
+            kit.rod(body @ move(0, .15, 0), .163, .16, .014, shade(cloth, .85), r=.01, mat=CLOTH)
+        for i, foot in enumerate(p["feet"]):
+            side = -1 if i == 0 else 1
+            hip, ankle = put(body, (0, 0, side * .078)), np.asarray(foot, float) + (0, .07, 0)
+            knee = self.knee(p, hip, ankle, side)
+            knee[1] = max(knee[1], .08)
+            kit.part = "leg"
+            kit.limb(hip, knee, .082, fur, FUR)
+            kit.limb(knee, ankle, .062, fur, FUR)
+            pad = chain(move(*foot), turn("z", p["toe"][i]))
+            kit.box(pad @ move(.052, .04, 0), (.128, .04, .06), pale, .039, FUR)  # 길쭉한 발
+            for z in (-.022, .022):
+                kit.limb(put(pad, (.15, .055, z)), put(pad, (.172, .036, z)), .0045, deep, FUR)
+        kit.part = "arm"
+        for i, hand in enumerate(p["hands"]):
+            side = -1 if i == 0 else 1
+            shoulder, hand = self.shoulder(body, side), np.asarray(hand, float)
+            elbow = self.elbow(body, hand, side)
+            kit.limb(put(body, (0, .285, side * .075)), shoulder, .064, fur, FUR)
+            kit.limb(shoulder, elbow, .052, fur, FUR)
+            kit.limb(elbow, hand, .044, fur, FUR)
+            self.mitten(kit, elbow, hand, side, pale, FUR)
+            self.finger(kit, p, i, elbow, hand, pale, FUR)
+        kit.part = "head"
+        kit.limb(put(body, (0, .35, 0)), put(head, (0, .05, 0)), .078, fur, FUR)
+        c = chain(head, move(.012 * k, .168 * k, 0))
+        kit.box(c, (.136 * k, .138 * k, .15 * k), fur, .125 * k, FUR)
+        curl = .0055 * p["happy"] + .009 * p["grin"]
+        for side in (-1, 1):
+            kit.ball(c @ move(.045 * k, -.06 * k, side * .075 * k), (.09 * k, .078 * k, .085 * k), fur, FUR)
+            face = chain(c, move(.131 * k, .012 * k, side * .07 * k), turn("y", -side * .26))
+            self.eye(kit, face, 0.0, .033 * k, .022 * k, p, fur, FUR)
+            lift = .012 * p["wide"] + .005 * p["happy"] + (.009 * p["brow"] - .006 * abs(p["frown"])) * k
+            kit.box(chain(face, move(.004, .062 * k + lift, -side * .004 * k * max(p["frown"], 0)), turn("x", side * (.12 - .5 * p["frown"]))), (.008, .0065 * k * (1 + .35 * min(abs(p["frown"]), 1)), .021 * k), rgb(DARK) * .6 + deep * .3, .006)
+            kit.ball(c @ move(.112 * k, -.045 * k, side * .108 * k), (.016 * k, .018 * k, .024 * k), pink * .7 + fur * .3, FUR)
+            kit.ball(c @ move(.136 * k, (-.052 + .5 * curl) * k, side * .029 * k), (.034 * k, .028 * k, .036 * k), pale, FUR)  # 볼록한 윗입술
+            for up in (-.008, .012):  # 수염
+                kit.limb(put(c, (.15 * k, (-.05 + up) * k, side * .056 * k)), put(c, (.128 * k, (-.052 + 2.6 * up + 2 * curl) * k, side * .165 * k)), .0022 * k, shade(fur, .55))
+        kit.ball(c @ move(.168 * k, -.026 * k, 0), (.013 * k, .012 * k, .018 * k), rgb("#e8788a"), GLAZE)
+        open_ = max(p["jaw"], 0)
+        # 아래턱은 말하는 만큼 내려가고, 앞니 둘은 늘 보인다
+        kit.ball(c @ move(.112 * k, (-.09 - .05 * open_) * k, 0), (.04 * k, .026 * k, .046 * k), pale, FUR)
+        if open_ > .06:
+            kit.ball(c @ move(.136 * k, (-.08 - .026 * open_) * k, 0), (.018 * k, (.012 + .042 * open_) * k, .03 * k), rgb("#a8433c"))
+        for side in (-1, 1):
+            kit.box(c @ move(.16 * k, -.088 * k, side * .0105 * k), (.006 * k, .0165 * k, .0095 * k), rgb("white") * 1.05, .004 * k, GLAZE)
+        self.flow = p["flap"], p["sway"]
+        perk = .16 * p["wide"] + .12 * p["happy"] - .3 * max(p["lid"], 0) - .25 * max(-p["grin"], 0)
+        for side in (-1, 1):
+            m = chain(c, move(-.03 * k, .105 * k, side * .066 * k), turn("x", side * (.17 - .3 * perk) + 1.1 * self.flow[1]), turn("z", .16 - .5 * perk - 1.1 * self.flow[0]))
+            self.ear(kit, m, side, fur, pink)
+        if spec["headband"]:
+            band = rgb(spec["headband"])
+            kit.rod(chain(c, move(0, .1 * k, 0), turn("z", .04)), .141 * k, .12 * k, .019 * k, band, r=.012, mat=CLOTH)
+            knot = put(c, (-.138 * k, .095 * k, .02 * k))  # 뒤로 묶은 매듭과 끈
+            kit.ball(move(*knot), .026 * k, shade(band, .9), CLOTH)
+            for z in (-.03, .035):
+                kit.limb(knot, put(c, ((-.215 - .1 * p["flap"]) * k, (.0 + .02 * (z > 0)) * k, (.02 + 1.6 * z) * k)), .0125 * k, band, CLOTH)
+        if spec["glasses"]:
+            for side in (-1, 1):
+                m = chain(c, move(.158 * k, .012 * k, side * .07 * k), turn("y", -side * .26))
+                lines(kit, [put(m, (0, .046 * k * math.sin(w * math.pi / 5), .046 * k * math.cos(w * math.pi / 5))) for w in range(11)], .0045, rgb(DARK))
+
+    def ear(self, kit, m, side, fur, pink):
+        """긴 귀 하나. bent면 화면의 오른쪽 귀가 가운데에서 앞으로 접힌다."""
+        half, k = self.EAR / 2, self.HEADS["rabbit"]
+        bent = self.spec["ears"] == "bent" and side < 0
+        reach = half * (.66 if bent else 1)
+        for color, wide, x, deep in ((fur, .058, 0, .03), (pink * .85 + fur * .15, .036, .0125, .021)):
+            kit.ball(m @ move(x * k, reach * k, 0), (deep * k, reach * 1.08 * k * (1 if not x else .86), wide * k), color, FUR)
+            if bent:
+                fold = chain(m, move(.012 * k, 1.9 * reach * k, 0), turn("z", -2.35), move(0, (half - .5 * reach) * k, 0))
+                kit.ball(fold @ move(-x * k, 0, 0), (deep * k, (half - .3 * reach) * k * (1 if not x else .82), wide * k), color, FUR)
+
+
+KINDS = {"dog": Beast, "cat": Beast, "adult": Person, "child": Person, "rabbit": Rabbit}
 
 
 def make(spec):

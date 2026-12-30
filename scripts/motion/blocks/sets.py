@@ -1,4 +1,4 @@
-"""세트(방·마당·길·들판·가게·빈 바탕, 그 밖의 곳은 places.py)와 빛. 세트의 끝은 어디서도 보이지 않는다: 안은 벽 넷과 천장으로 막고(카메라 쪽은 빛이 지나가는 벽),
+"""세트(방·마당·길·들판·가게·빈 바탕, 그 밖의 곳은 places.py, 달은 moon.py)와 빛. 세트의 끝은 어디서도 보이지 않는다: 안은 벽 넷과 천장으로 막고(카메라 쪽은 빛이 지나가는 벽),
 밖은 바닥이 안개 속으로 사라진다. 딸린 장식은 things·cast의 자리와 겹치면 빠진다.
 """
 
@@ -7,7 +7,7 @@ import math
 
 import numpy as np
 
-from . import places
+from . import moon, places
 from .bases import FRONT, _box_room, _decor, kit_time, tint
 from .solid import BOX, GHOST, GRASS, MATTE, ROAD, TILE, WATER, WOOD, Kit, bounds, chain, move, rgb, shade, turn
 
@@ -76,13 +76,14 @@ IN = {
     "day": ((-.6, 1.0, .72), (2.0, 1.72, 1.34), .08, (.58, .67, .82), (.76, .69, .61), (.6, .8, 1.0), (.98, .9, .8), .5),
     "evening": ((-.8, .72, .66), (1.95, 1.18, .66), .1, (.62, .52, .6), (.84, .62, .48), (.6, .5, .7), (1.0, .7, .5), .52),
     "night": ((-.25, 1.2, .55), (1.25, .92, .55), .22, (.3, .28, .36), (.4, .32, .27), (.05, .07, .18), (.12, .13, .25), .62)}
+LUNAR = ((-.55, .95, .75), (1.75, 1.7, 1.62), .05, (.2, .22, .32), (.2, .2, .22), (.004, .005, .012), (.012, .013, .024), .56)  # 달 위: 하늘은 검지만 햇빛을 받아 얼굴이 환하다
 TONE = {"warm": (1.03, 1.0, .95), "clear": (1.0, 1.0, 1.02), "cool": (.93, 1.0, 1.1), "pink": (1.06, .96, 1.0)}
 
 BEAM = (-.1, 0.0, -2.0)  # 안에서 창틀 모양 햇빛이 떨어지는 바닥(뒤 벽으로 꺾여 오른다)
 
 
 def light(kind, time, tone, inside):
-    way, sun, wide, high, low, back_high, back_low, exposure = (IN if inside else OUT)[time]
+    way, sun, wide, high, low, back_high, back_low, exposure = LUNAR if kind == "moon" else (IN if inside else OUT)[time]
     way, k = np.array(way) / np.linalg.norm(way), np.array(TONE[tone])
     out = {"sun": way, "sun_color": np.array(sun) * k, "sun_wide": wide, "sky_high": np.array(high) * k, "sky_low": np.array(low) * k,
            "back_high": np.array(back_high) * k, "back_low": np.array(back_low) * k, "haze": np.array(back_low) * k * (1 if inside else .8), "haze_far": 1e4 if inside else 38.0, "exposure": exposure,
@@ -196,7 +197,7 @@ def water(kit, level, flood, t):
         kit.add(BOX, move(0, (level - .4) / 2, 0), (160, (level + .4) / 2, 160), rgb(flood["color"]), WATER, (.001, t, flood["waves"], 0))
 
 
-MAKERS = {"room": room, "shop": shop, "yard": yard, "street": street, "field": field_, "studio": studio, **places.MAKERS}
+MAKERS = {"room": room, "shop": shop, "yard": yard, "street": street, "field": field_, "studio": studio, "moon": moon.moon, **places.MAKERS}
 
 
 def make(setting):
@@ -206,11 +207,11 @@ def make(setting):
     inside = kind in ("room", "shop") or kind in places.INSIDE
     wall, floor = (rgb(setting[n]) if setting[n] else None for n in ("wall", "floor"))
     kit.wall = wall
-    roam, back, limit, decor = MAKERS[kind](kit, wall, floor)
+    roam, back, limit, decor = (moon.village if setting.get("moon") == "roof" else MAKERS[kind])(kit, wall, floor)
     rays = light(kind, setting["time"], setting["tone"], inside or kind == "studio")
     if kind == "studio" and setting["time"] == "night":  # 밤: 바닥은 제 빛깔 그대로 두고, 멀리는 바탕(wall)의 어두운 빛깔로 잦아든다
-        moon = light(kind, "night", setting["tone"], False)
-        rays.update({n: rays[n] * .45 + moon[n] * .55 for n in ("sun_color", "sky_high", "sky_low")})
+        dark = light(kind, "night", setting["tone"], False)
+        rays.update({n: rays[n] * .45 + dark[n] * .55 for n in ("sun_color", "sky_high", "sky_low")})
         far = wall if wall is not None else shade(floor, .3) if floor is not None else rgb("#1d2540")
         glow = np.minimum(far * (rays["sky_high"] + rays["sky_low"]) * .9, .12 + .25 * far)
         rays.update(back_high=glow * .55, back_low=glow * 1.25, haze=glow * 1.25, haze_far=13.0)
@@ -218,6 +219,8 @@ def make(setting):
         c = floor if floor is not None else wall if wall is not None else rgb("#f0d9b8")
         glow = c * (rays["sun_color"] * rays["sun"][1] + (rays["sky_high"] + rays["sky_low"]) * .5)
         rays.update(back_high=glow * .86, back_low=glow, haze=glow, haze_far=11.0)
-    elif not inside:
+    elif setting.get("moon") == "big":
+        moon.sky(kit)
+    elif not inside and kind != "moon" and not setting.get("moon"):
         _clouds(kit, setting["time"])
     return Stage(kit, rays, inside, roam, back, limit, decor if setting["decor"] else [], kit.cut)

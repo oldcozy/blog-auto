@@ -5,6 +5,11 @@ import math
 from .solid import CLOTH, GLAZE, GLOW, GRAIN, METAL, PILE, chain, move, rgb, shade, turn
 
 STEEL = rgb("silver")
+DOUGH, SQUASH = .44, .055  # 절구에 담긴 떡 반죽의 꼭대기 높이와, 찧을 때 눌려 내려가는 깊이
+LUMP = .33, .17  # 반죽 덩이의 가운데 높이와 반 너비
+PESTLE = .7  # 절굿공이의 길이
+RUNG, RAIL, LADDER = .18, .19, 11.0  # 사다리: 가로대 사이, 기둥까지의 반 너비, 길이. 가로대 n의 가운데는 (0, n*RUNG, 0)이고 오르는 사람은 +x 쪽에 있다
+BUTTON = .052, 1.02  # 초인종 단추의 겉: 벽에서 나온 거리, 높이
 
 
 def _tap(k, x, y, z, reach=.17, tall=.2):
@@ -308,4 +313,55 @@ def spatula(k, c, a, t):
         k.box(move(.004, .455, z), (.0085, .055, .006), rgb("dark gray"), .003)
 
 
-THINGS = (broom, stick, back_scratcher, ladle, spatula, towel, bucket, bin, mat, bathtub, washbasin, shower, sink, stove, cupboard, office_desk, office_chair, long_table, water_tank, outdoor_unit, clothesline, umbrella, meter, utility_pole, copier, board)
+def mortar(k, c, a, t):
+    """절구: 허리가 잘록한 통에 하얀 반죽이 수북하다. press(0~1)만큼 반죽이 눌려 퍼진다."""
+    k.rod(move(0, .045, 0), .195, .12, .045, shade(c, .82), r=.014, mat=GRAIN)
+    k.tub(move(0, .245, 0), .125, .225, .165, c, wall=.045, r=.016, mat=GRAIN)
+    k.rod(move(0, .32, 0), .211, .218, .012, shade(c, .7), r=.005, mat=GRAIN)
+    press = t.get("press", 0.0)
+    k.ball(move(0, LUMP[0], 0), (LUMP[1], DOUGH - SQUASH * press - LUMP[0], LUMP[1]), a)
+    k.tub(move(0, .358 + .03 * press, 0), .168, .15, .035, a, wall=.075, r=.034)  # 눌리면 공이 둘레로 밀려 올라오는 반죽
+
+
+def pestle(k, c, a, t):
+    """절굿공이: 양 끝이 굵고 가운데가 가늘다."""
+    for low, high, y, half in ((.05, .054, .06, .06), (.054, .025, .145, .03), (.025, .044, PESTLE - .16, .03), (.044, .04, PESTLE - .065, .065)):
+        k.rod(move(0, y, 0), low, high, half, c, r=.016, mat=GRAIN)
+    k.limb((0, .13, 0), (0, PESTLE - .15, 0), .026, shade(c, 1.05), GRAIN)
+    k.rod(move(0, .1, 0), .057, .057, .011, a, r=.004, mat=GRAIN)
+
+
+def rice_cake(k, c, a, t):
+    """하얀 떡 세 덩이."""
+    for x, y, z in ((0, .034, -.052), (0, .034, .052), (.004, .092, 0)):
+        k.box(move(x, y, z), (.06, .034, .048), c, .032, GLAZE)
+
+
+def ladder(k, c, a, t):
+    """이어 붙인 긴 사다리. tall만큼 솟고, 마디마다 빛깔이 다르고 이은 데를 끈으로 묶었다."""
+    tall, part = t.get("tall", LADDER), 2.0
+    tones = (c, STEEL, shade(c, .72))
+    for n in range(math.ceil(tall / part)):
+        low, high = n * part, min((n + 1) * part, tall)
+        color, mat = tones[n % 3], METAL if n % 3 == 1 else GRAIN
+        for z in (-RAIL, RAIL):
+            k.box(move(0, (low + high) / 2, z), (.026, (high - low) / 2 + .1 * (high < tall), .02), color, .012, mat)
+            if n:
+                k.box(move(0, low, z), (.034, .07, .028), a, .012, CLOTH)
+    for n in range(1, int((tall - .04) / RUNG) + 1):
+        at = min(int(n * RUNG / part), 2 ** 9)
+        k.rod(chain(move(0, n * RUNG, 0), turn("x", math.pi / 2)), .0145, .0145, RAIL, tones[at % 3], r=.004, mat=METAL if at % 3 == 1 else GRAIN)
+
+
+def doorbell(k, c, a, t):
+    """벽의 초인종. 누르면(press 0~1) 단추가 들어가고 불이 켜진다."""
+    out, y = BUTTON
+    press = t.get("press", 0.0)
+    k.box(move(.014, y + .012, 0), (.014, .088, .056), c, .013, GLAZE)
+    k.box(move(.028, y + .066, 0), (.004, .009, .03), rgb("#ffcf6b") * 1.5 if press > .3 else rgb("dark gray"), .003, GLOW if press > .3 else GLAZE)
+    k.rod(chain(move(.026, y, 0), turn("z", -math.pi / 2)), .036, .036, .006, rgb("dark gray"), r=.003, mat=GLAZE)
+    half = (out - .02) / 2
+    k.rod(chain(move(.02 + half - .011 * press, y, 0), turn("z", -math.pi / 2)), .027, .027, half, a if press < .3 else rgb("#ffb347") * 1.2, r=.006, mat=GLAZE)
+
+
+THINGS = (mortar, pestle, rice_cake, ladder, doorbell, broom, stick, back_scratcher, ladle, spatula, towel, bucket, bin, mat, bathtub, washbasin, shower, sink, stove, cupboard, office_desk, office_chair, long_table, water_tank, outdoor_unit, clothesline, umbrella, meter, utility_pole, copier, board)

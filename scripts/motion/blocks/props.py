@@ -12,11 +12,11 @@ from .solid import CLOTH, CRUMB, FUR, GLAZE, GLOW, GRAIN, LEAF, MATTE, METAL, PI
 
 SURFACE = {"sofa": .41, "chair": .41, "bench": .4, "bed": .4, "table": .62, "low_table": .34, "counter": .8, "shelf": 1.32, "rug": .022, "cushion": .1, "pet_bed": .1,
            "plate": .03, "box": .34, "rock": .3, "bowl": .085, "cup": .09, "pot": .13, "basket": .1, "boat": .24,
-           "mat": .02, "bathtub": .1, "washbasin": .72, "sink": .8, "stove": .83, "office_desk": .62, "office_chair": .435, "long_table": .622, "water_tank": .3, "kimchi_box": .12}
+           "mat": .02, "bathtub": .1, "washbasin": .72, "sink": .8, "stove": .83, "office_desk": .62, "office_chair": .435, "long_table": .622, "water_tank": .3, "kimchi_box": .12, "mortar": wares.DOUGH - .01}
 FILL = {"kibble": "#9a5a2c", "water": "#a9dcf2", "milk": "#fffaf0", "rice": "#fff9ea", "soup": "#e8843c", "coffee": "#6a4128", "broth": foods.BROTH, "ramen": foods.BROTH, "noodles": foods.WET, "kimchi": "#cf3413"}
 LIQUID_TOP = {"bowl": .086, "cup": .103, "pot": .158, "basket": .138, "bucket": .205, "bathtub": .4, "water_tank": 1.02}  # 국물·물을 담았을 때 그 겉의 높이
 SPOUT = {"shower": (.36, 1.82, 0), "sink": (-.04, 1.0, -.2), "washbasin": (-.04, .86, 0)}  # 물줄기(stream)를 여기에 놓으면 물이 나오는 자리
-GRIP = {"chopsticks": foods.HANG}  # 면이 걸린 젓가락은 가운데가 아니라 젓가락 높이를 쥔다
+GRIP = {"chopsticks": foods.HANG, "pestle": .52}  # 가운데가 아닌 데를 쥐는 것: 면이 걸린 젓가락은 젓가락 높이, 절굿공이는 얼굴을 가리지 않게 위쪽
 FINISH = {"matte": MATTE, "wood": GRAIN, "metal": METAL, "fur": FUR, "glow": GLOW}
 SEATS = {"sofa": (.06, .95), "chair": (.03, 0), "bench": (.03, .9), "bed": (0, 1.0), "office_chair": (.02, 0)}  # 앉는 자리: 앞뒤 치우침, 여럿이 나눠 앉는 너비
 
@@ -550,11 +550,11 @@ MAKERS["build"] = build_parts
 MAKERS.update({made.__name__: made for made in (*wares.THINGS, *foods.THINGS) if made.__name__ not in ("bathtub", "water_tank", "bucket")}, bathtub=bathtub, water_tank=water_tank, bucket=bucket)
 
 
-def make(thing, time="day", level=1.0, open_=None, pool=None, lid=True, hollow=None):
+def make(thing, time="day", level=1.0, open_=None, pool=None, lid=True, hollow=None, press=None):
     """물건 하나를 제자리에서 만든 Kit(크기까지 곱함). pool: 담긴 모습(pools.Pool). lid=False면 비어 있어도 뚜껑을 연다.
-    hollow: 사람이 나오는 문의 뒤(door)."""
+    hollow: 사람이 나오는 문의 뒤(door). press: 눌린 정도(mortar의 반죽, doorbell의 단추)."""
     own, out = Kit(), Kit()
-    more = {"time": time, "level": level, **({} if open_ is None else {"open": open_}), **({"hollow": hollow} if hollow else {})}
+    more = {"time": time, "level": level, **({} if open_ is None else {"open": open_}), **({"hollow": hollow} if hollow else {}), **({"press": press} if press else {})}
     if pool is not None and thing["kind"] in (*pools.INSIDE, "bathtub"):  # 담긴 것은 따로 그린다(물탱크는 뚜껑을 연다)
         MAKERS[thing["kind"]](own, rgb(thing["color"]), rgb(thing["accent"]), {**thing, **more, "fill": "open" if thing["kind"] == "water_tank" and (pool != pools.Pool() or not lid) else "none", "topping": None})
         pools.draw(own, thing["kind"], pool)
