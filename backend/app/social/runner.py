@@ -1,6 +1,6 @@
-"""워커 안에서 따로 도는 올리기 줄(글·영상 만드는 줄과 상관없다). 한 번에 한 편.
+"""워커 안에서 따로 도는 올리기 줄(글·영상 만드는 줄과 상관없다)과 유튜브의 걸음(인스타의 걸음은 ig_runner.py). 한 번에 한 편.
 
-두 번 올리지 않는 근거:
+유튜브에 두 번 올리지 않는 근거:
 1. queued → uploading은 상태를 조건으로 한 번에 바꾼 쪽만 시작한다.
 2. 이어 올리기 주소를 저장한 뒤에야 파일을 보낸다. 주소 하나는 영상 하나만 만들므로, 끊기면 같은 주소에 묻고 이어 보낸다.
 3. 마지막 조각을 보내기 직전에 final_sent를 적고, 한 번 적으면 이번 올리기가 끝날 때까지 지우지 않는다. 적히기 전에는 영상이 생겼을 수 없다.
@@ -13,25 +13,22 @@
 import logging
 import threading
 import time
+from collections import deque
 from datetime import datetime, timedelta
-from pathlib import Path
 
-from sqlalchemy import or_, select, update
-from sqlalchemy.orm import Session
+from sqlalchemy import or_, select
 
 from app import models
 from app.db import SessionLocal
-from app.social import accounts, google, instagram, uploads, vault
+from app.social import accounts, google, ig_runner, instagram, uploads, vault
+from app.social.line import CHECK_LIMIT, CHECK_WAITS, QUEUE_LIMIT, RESUME_LIMIT, Upload, first
+from app.social.line import change as _update
 from app.timeutil import as_utc, now
 
 CHUNK = 4 * 1024 * 1024  # 256KB의 배수여야 한다
-QUEUE_LIMIT = timedelta(minutes=30)  # 누른 뒤 이보다 늦으면 올리지 않는다(워커가 꺼져 있다가 뜻밖의 때 공개되지 않게)
-RESUME_LIMIT = timedelta(hours=2)  # 누른 뒤 이 안에만 이어 보낸다
-CHECK_LIMIT = timedelta(hours=2)  # 이만큼 확인해도 모르면 unknown
 LIST_WAIT = timedelta(minutes=30)  # 마지막으로 보낸 뒤 이만큼은 내 업로드 목록에 뜨기를 기다린다. 그래도 없으면 unknown
 SEND_SETTLED = timedelta(minutes=10)  # 끊긴 마지막 조각이 뒤늦게 닿을 수 있는 동안(보내기 한 번은 길어야 몇 분)
 LIST_PAGES = 4
-CHECK_WAITS = (5, 10, 20, 40, 60, 120, 300)  # 확인 사이(초). 끝까지 가면 마지막 값을 되풀이
 VERIFY_WAITS = (5, 60, 300, 900, 3600)  # 올린 뒤 공개 상태를 읽는 사이(초)
 START_TRIES = 3
 ACCOUNT_EVERY = timedelta(days=1)
@@ -55,57 +52,8 @@ ABOUT_VIDEO = {"uploadLimitExceeded", "invalidTitle", "invalidDescription"}  # �
 logger = logging.getLogger("worker")
 
 
-def _update(row_id: int, expected: tuple[str, ...], **values) -> bool:
-    """상태가 expected일 때만 바꾼다. 바뀌었으면 True."""
-    with SessionLocal() as session:
-        done = session.execute(update(models.ShortformUpload).where(
-            models.ShortformUpload.id == row_id, models.ShortformUpload.status.in_(expected))
-            .values(updated_at=now(), **values).execution_options(synchronize_session=False))
-        session.commit()
-        return done.rowcount == 1
-
-
-class _Upload:
-    """줄 하나를 다루는 동안의 값(세션을 닫고 쓴다)."""
-
-    def __init__(self, session: Session, row: models.ShortformUpload):
-        self.id, self.shortform_id = row.id, row.shortform_id
-        sf = session.get(models.Shortform, row.shortform_id)
-        self.owner_id = sf.owner_id if sf else None
-        owner = session.get(models.User, self.owner_id) if self.owner_id else None
-        self.problem = "" if sf and owner and not owner.disabled else "숏폼이나 계정을 찾지 못했어요."
-        self.not_ready = uploads.not_ready(sf) if sf else ""
-        # 누른 뒤에 새로 승인했으면 그사이 다시 만든 편이다(파일 이름은 같다)
-        self.same_video = bool(sf and row.queued_at and sf.final_approved_at and sf.video_path == row.video_path
-                               and as_utc(sf.final_approved_at) <= as_utc(row.queued_at))
-        self.path: Path | None = uploads.video_file(sf, row.video_path) if sf else None
-        self.size = row.video_size
-        self.title, self.synthetic = row.title.strip(), row.synthetic
-        self.text = uploads.full_text(row.description, row.hashtags)
-        self.channel_id, self.final_sent, self.checks = row.channel_id, row.final_sent, row.checks
-        self.queued_at, self.beat_at, self.checking_since = as_utc(row.queued_at), as_utc(row.beat_at), as_utc(row.checking_since)
-        self.remote_id = row.remote_id
-        self.look_only = row.action == uploads.LOOK_ONLY
-        self.token = ""
-        self.url = ""
-        if row.session_enc:
-            try:
-                self.url = vault.unseal(row.session_enc, self.purpose)
-            except vault.Locked:
-                self.url = ""
-        self.had_url = bool(row.session_enc)
-
-    @property
-    def purpose(self) -> str:
-        return f"upload:{self.id}"
-
-    def stop(self) -> tuple[str, str] | None:
-        """더 보내면 안 되는 까닭(말, 기록용 이름). 처음 보낼 때, 조각마다, 이어 보낼 때 모두 이것을 본다."""
-        if self.problem or self.not_ready:
-            return self.problem or f"{self.not_ready}.", "not_ready"
-        if not self.same_video or self.path is None or not self.path.is_file() or self.path.stat().st_size != self.size:
-            return "누른 뒤 영상이 바뀌었어요. 바뀐 영상을 보고 다시 올려 주세요.", "video_changed"
-        return None
+class _Upload(Upload):
+    token = ""
 
     def sign_in(self) -> None:
         """누를 때와 같은 채널의 열쇠를 받는다. google.GoogleError를 던질 수 있다."""
@@ -137,11 +85,14 @@ class _Upload:
         _update(self.id, models.UPLOAD_ACTIVE, status=models.UPLOAD_UNKNOWN, error=message, action=action, next_check_at=None)
         logger.warning("upload result unknown", extra=uploads.log(self.shortform_id, "unknown"))
 
-    def done(self, video_id: str) -> None:
+    def done(self, video_id: str, answer: dict | None = None) -> None:
+        """answer: 올린 직후의 답. AI 표시(containsSyntheticMedia)는 이 답에만 오고 나중에는 읽을 수 없어 여기서 기록한다."""
         _update(self.id, models.UPLOAD_ACTIVE, status=models.UPLOAD_DONE, remote_id=video_id,
                 url=f"https://www.youtube.com/shorts/{video_id}", uploaded_at=now(), sent_bytes=self.size, session_enc="",
                 error="", action="", checks=0, checking_since=None, visibility="", next_check_at=now())
         logger.info("upload done", extra=uploads.log(self.shortform_id, "done"))
+        status = (answer or {}).get("status")
+        uploads.log_ai_label(self.shortform_id, status.get("containsSyntheticMedia") if isinstance(status, dict) else None)
 
     def to_checking(self, reason: str = "") -> None:
         """응답을 못 받았다: 다시 올리지 않고 올라갔는지부터 확인한다."""
@@ -159,9 +110,7 @@ class _Upload:
         _update(self.id, (models.UPLOAD_CHECKING,), checks=self.checks + 1, next_check_at=now() + timedelta(seconds=wait))
 
 
-def _load(row_id: int) -> _Upload:
-    with SessionLocal() as session:
-        return _Upload(session, session.get(models.ShortformUpload, row_id))
+_load = _Upload.load
 
 
 # ---------- 새로 올리기 ----------
@@ -170,7 +119,7 @@ def start(row_id: int) -> None:
     if not _update(row_id, (models.UPLOAD_QUEUED,), status=models.UPLOAD_UPLOADING, beat_at=now()):
         return
     up = _load(row_id)
-    if up.queued_at is None or now() - up.queued_at > QUEUE_LIMIT:
+    if up.late(QUEUE_LIMIT):
         return up.failed("차례를 너무 오래 기다려 올리지 않았어요.", reason="too_late")
     if stop := up.stop():
         return up.failed(stop[0], reason=stop[1])
@@ -187,7 +136,7 @@ def start(row_id: int) -> None:
     # 주소를 저장하지 못하면 여기서 멈춘다(예외): 보낸 것이 없으므로 다음 차례에 실패로 닫힌다
     if not _update(row_id, (models.UPLOAD_UPLOADING,), session_enc=vault.seal(url, up.purpose)):
         return
-    up.url = url
+    up.session = url
     logger.info("upload started", extra=uploads.log(up.shortform_id, "uploading"))
     _send(up, 0)
 
@@ -223,9 +172,9 @@ def _send(up: _Upload, offset: int) -> None:
             # 보내기 전에 적는다: 여기서 꺼져도 "마지막 조각을 보냈을 수 있다"가 남는다
             if not _update(up.id, (models.UPLOAD_UPLOADING,), beat_at=now(), sent_bytes=offset, final_sent=up.final_sent):
                 return
-            got = google.send(up.token, up.url, data, offset, up.size)
+            got = google.send(up.token, up.session, data, offset, up.size)
             if got.kind == "done":
-                return up.done(got.video["id"])
+                return up.done(got.video["id"], got.video)
             if got.kind == "refused" and (not up.final_sent or got.reason in ABOUT_VIDEO):
                 return up.refused(got.reason)
             if got.kind != "more" or got.offset >= up.size:
@@ -250,16 +199,16 @@ def check(row_id: int) -> None:
     up = _load(row_id)
     if up.problem:
         return up.unknown() if up.final_sent else up.failed(up.problem, reason="no_owner")
-    if not up.had_url and not up.final_sent:
+    if not up.had_session and not up.final_sent:
         return up.failed("올리기 전에 멈췄어요.", reason="no_session")
     try:
         up.sign_in()
-        if up.url:
-            got = google.ask_session(up.token, up.url, up.size)
+        if up.session:
+            got = google.ask_session(up.token, up.session, up.size)
         else:  # 주소를 풀 수 없다: 목록으로만 확인한다
             got = google.Outcome("gone")
         if got.kind == "done":
-            return up.done(got.video["id"])
+            return up.done(got.video["id"], got.video)
         if got.kind == "refused" and not up.final_sent:
             return up.refused(got.reason)
         if got.kind == "more" and got.offset < up.size:
@@ -279,8 +228,7 @@ def check(row_id: int) -> None:
 
 def _resume(up: _Upload, offset: int) -> None:
     """유튜브가 아직 다 받지 못했다고 했다(영상 없음): 같은 주소에 이어 보낸다. 보내면 안 되게 됐으면 주소를 버리고 끝낸다."""
-    late = up.queued_at is None or now() - up.queued_at > RESUME_LIMIT
-    if stop := up.stop() or (("올리다가 멈춘 지 오래됐어요.", "too_late") if late else None):
+    if stop := up.stop() or (("올리다가 멈춘 지 오래됐어요.", "too_late") if up.late(RESUME_LIMIT) else None):
         if up.final_sent and (up.beat_at is None or now() - up.beat_at < SEND_SETTLED):
             return up.later()  # 끊긴 마지막 조각이 아직 가는 중일 수 있다: 조금 뒤에도 "덜 받음"인지 다시 묻는다
         return up.failed(stop[0], reason=stop[1])
@@ -353,28 +301,34 @@ def verify(row_id: int) -> None:
 
 # ---------- 차례 ----------
 
-def _first(*where, order=models.ShortformUpload.id) -> int | None:
-    with SessionLocal() as session:
-        return session.scalar(select(models.ShortformUpload.id).where(
-            models.ShortformUpload.platform == models.SOCIAL_YOUTUBE, *where).order_by(order).limit(1))
+def _youtube() -> bool:
+    """유튜브 일 하나를 한다. 없으면 False. 부르는 곳은 하나뿐이라, 여기서 보이는 uploading은 도중에 꺼진 것이다."""
+    row = models.ShortformUpload
+    due = row.next_check_at <= now()
+    if row_id := first(uploads.PLATFORM, row.status == models.UPLOAD_UPLOADING):
+        _load(row_id).to_checking("interrupted")
+        return True
+    if row_id := first(uploads.PLATFORM, row.status == models.UPLOAD_CHECKING, or_(row.next_check_at.is_(None), due)):
+        check(row_id)
+        return True
+    if row_id := first(uploads.PLATFORM, row.status == models.UPLOAD_QUEUED, order=row.queued_at):
+        start(row_id)
+        return True
+    if row_id := first(uploads.PLATFORM, row.status == models.UPLOAD_DONE, due):
+        verify(row_id)
+        return True
+    return False
+
+
+_places = deque((_youtube, ig_runner.tick))
 
 
 def tick() -> bool:
-    """할 일 하나를 한다. 없으면 False. 부르는 곳은 하나뿐이라, 여기서 보이는 uploading은 도중에 꺼진 것이다."""
-    row = models.ShortformUpload
-    due = row.next_check_at <= now()
-    if row_id := _first(row.status == models.UPLOAD_UPLOADING):
-        _load(row_id).to_checking("interrupted")
-        return True
-    if row_id := _first(row.status == models.UPLOAD_CHECKING, or_(row.next_check_at.is_(None), due)):
-        check(row_id)
-        return True
-    if row_id := _first(row.status == models.UPLOAD_QUEUED, order=row.queued_at):
-        start(row_id)
-        return True
-    if row_id := _first(row.status == models.UPLOAD_DONE, due):
-        verify(row_id)
-        return True
+    """할 일 하나를 한다. 없으면 False. 곳을 번갈아 보고, 하다가 예외가 나도 다음에는 다른 곳부터 본다."""
+    for _ in range(len(_places)):
+        _places.rotate(-1)
+        if _places[-1]():
+            return True
     return False
 
 

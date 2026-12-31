@@ -11,6 +11,7 @@ import css from "../shortform.module.css";
 import type { StepProps } from "./common";
 import { ContinueCard } from "./ContinueCard";
 import { ExampleCard } from "./FinishCards";
+import { InstagramUpload } from "./InstagramUpload";
 import { YoutubeUpload } from "./YoutubeUpload";
 
 const PLACES: { key: keyof ShortformDescription; label: string }[] = [
@@ -19,7 +20,7 @@ const PLACES: { key: keyof ShortformDescription; label: string }[] = [
   { key: "naver", label: "네이버 클립" },
 ];
 
-/** 올리기(최종 승인 뒤): 유튜브는 앱에서 바로(YoutubeUpload, 주인만), 다른 곳은 [영상 내려받기]와 설명란 복사로 직접. */
+/** 올리기(최종 승인 뒤): 유튜브와 인스타는 앱에서 바로(YoutubeUpload·InstagramUpload, 주인만), 직접 올릴 때는 [영상 내려받기]와 설명란 복사. */
 export function ShareStep(props: StepProps) {
   const { sf, onError, go } = props;
   const [description, setDescription] = useState<ShortformDescription | null>(null);
@@ -70,7 +71,8 @@ export function ShareStep(props: StepProps) {
 
   return (
     <>
-      {sf.can_edit && <YoutubeUpload key={sf.id} sf={sf} />}
+      {sf.can_edit && <YoutubeUpload key={`youtube-${sf.id}`} sf={sf} />}
+      {sf.can_edit && <InstagramUpload key={`instagram-${sf.id}`} sf={sf} />}
       <section className="card" aria-labelledby="download-heading">
         <h2 id="download-heading">영상 내려받기</h2>
         <p className="notice warn" role="note" style={{ marginTop: 0 }}>

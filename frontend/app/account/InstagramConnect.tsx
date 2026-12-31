@@ -85,7 +85,7 @@ export function InstagramConnect() {
   return (
     <section className="card" id="instagram" aria-labelledby="instagram-heading" style={{ scrollMarginTop: 72 }}>
       <h2 id="instagram-heading">인스타 연결</h2>
-      <p className="card-sub">완성한 숏폼을 내 인스타 릴스에 올릴 때 쓸 연결이에요. 앱에서 바로 올리는 버튼은 준비하고 있어요.</p>
+      <p className="card-sub">완성한 숏폼을 내 인스타 릴스에 올릴 때 쓰는 연결이에요. 올리기는 숏폼의 [올리기] 탭에서 해요.</p>
       {message && (
         <p className={`notice ${message.tone}`} role={message.tone === "error" ? "alert" : "status"}>
           {message.text}

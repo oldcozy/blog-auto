@@ -1,10 +1,11 @@
 """메타 앱 값(관리자)과 인스타 연결(사용자마다 하나). 유튜브(accounts.py)와 같은 표·같은 규칙이고, 메타에 묻는 일은 meta_login.py가 한다.
 
-여기에는 올리는 코드가 없다. 메타에는 연결할 때, 하루 한 번(읽기만), 끊을 때만 간다.
+여기에는 올리는 코드가 없다(ig_runner.py). 메타에는 연결할 때, 하루 한 번(읽기만), 끊을 때만 간다.
 """
 
 import logging
 import re
+from dataclasses import dataclass, field
 
 from sqlalchemy import update
 from sqlalchemy.orm import Session
@@ -16,6 +17,7 @@ from app.social.accounts import AccountError
 from app.timeutil import as_utc, now
 
 PLATFORM = models.SOCIAL_INSTAGRAM
+RECONNECT = "인스타 연결이 풀렸어요. 다시 연결해 주세요"
 logger = logging.getLogger("app")
 
 
@@ -140,6 +142,34 @@ def disconnect(session: Session, user_id: int) -> bool:
     return revoked
 
 
+def mark_lost(session: Session, user_id: int, row_id: int, same, reason: str) -> None:
+    """메타가 연결이 끝났다고 했다: 쓸모없어진 열쇠도 지운다. same(물을 때 쓴 열쇠)과 다르면 그사이 다시 연결한 것이라 두고 간다."""
+    if _change(session, row_id, same, status=models.SOCIAL_LOST, token_enc="", token_expires_at=None):
+        logger.warning("social connection lost", extra=_log("lost", user_id, error=reason))
+
+
+@dataclass
+class Key:
+    """올리는 동안 쓰는 연결 하나. 토큰은 저장하지도 찍지도 않는다."""
+
+    account_id: str
+    token: str = field(repr=False)
+    row_id: int
+    sealed: str = field(repr=False)
+
+
+def key(session: Session, user_id: int) -> Key:
+    """지금 연결의 열쇠. 연결이 없거나 풀렸으면 ConnectionLost(메타에 묻지 않는다)."""
+    row = accounts.account(session, user_id, PLATFORM)
+    if accounts.state_of(session, row) != models.SOCIAL_CONNECTED:
+        raise meta.ConnectionLost("no_token")
+    return Key(row.channel_id, login.posting_token(accounts.refresh_token(row)), row.id, row.token_enc)
+
+
+def key_lost(session: Session, user_id: int, used: Key, reason: str) -> None:
+    mark_lost(session, user_id, used.row_id, models.SocialAccount.token_enc == used.sealed, reason)
+
+
 def check(session: Session, user_id: int) -> None:
     """하루 한 번: 연결이 살아 있는지, 이름과 끝나는 날이 무엇인지 읽기만 한다. 끝나는 날은 사용자가 다시 연결해야만 늘어난다."""
     row, app = accounts.account(session, user_id, PLATFORM), app_values(session)
@@ -153,8 +183,7 @@ def check(session: Session, user_id: int) -> None:
             raise meta.ConnectionLost("no_token")
         name, expires_at = login.look(app, secret, row.channel_id)
     except meta.ConnectionLost as exc:
-        if _change(session, row_id, same, status=models.SOCIAL_LOST, token_enc="", token_expires_at=None):
-            logger.warning("social connection lost", extra=_log("lost", user_id, error=exc.reason))
+        mark_lost(session, user_id, row_id, same, exc.reason)
     except meta.MetaError as exc:
         logger.info("social check postponed", extra=_log("check", user_id, error=exc.reason))
     else:
