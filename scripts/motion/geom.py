@@ -829,7 +829,8 @@ def halo(image, items, bodies, road):
         if close.sum() > .01 * b.sum() / len(bodies):
             depth = float(np.median(light[close]))
             dark &= cv2.dilate((dark & (light < (1 + depth) / 2)).astype(np.uint8), ball(max(.12 * s, 7))) > 0
-            black = min(black, .75 * depth)  # 고르게 짙은 그림자는 걷어 내면 된다. 메우면 그 위의 선까지 지워진다
+            if depth > .25:  # 고르게 짙은 그림자는 걷어 내면 된다. 메우면 그 위의 선까지 지워진다. 검정에 가까우면 결이 없어 메운다
+                black = min(black, .75 * depth)
     # 차선에 끊긴 그림자·빛은 이어 준다
     span = ball(max(.2 * s, 7))
     glow, dark = (m | ((cv2.morphologyEx((m | b).astype(np.uint8), cv2.MORPH_CLOSE, span) > 0) & lines) for m in (glow, dark))
@@ -972,7 +973,7 @@ def _spill(img, calm, ground, paved, b, lines, shade, light, far, s, area):
         # 풀밭에는 거의 닿지 않고 갓길에만 걸쳤다: 풀밭에서 잰 것은 번진 테두리뿐이라 도로 위 그림자의 세기를 쓴다
         if dark.sum() < .02 * area:
             return None
-        deep = float(np.median(light[dark]))
+        deep = max(float(np.median(light[dark])), .02)  # 완전한 검정이면 0이다: 아래에서 이 값으로 나눈다
     elif dark.sum() > .02 * area and not same():
         return None
     lit = off & ~rim & ~lines & Road.alike(calm + 1, best[1])
