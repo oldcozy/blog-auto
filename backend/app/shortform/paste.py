@@ -124,7 +124,7 @@ def put(session: Session, sf: models.Shortform, text: str, title: str, mood_: st
         raise states.StateError(reason)
     lines = parse(text, mood_)
     title = _title(title, lines)
-    research = {KEY: {"filled": False, "error": ""}, **({mood.KEY: mood_} if mood_ == mood.ABSURD else {})}
+    research = {KEY: {"filled": False, "error": ""}, kept.HAND_KEY: True, **({mood.KEY: mood_} if mood_ == mood.ABSURD else {})}
     if first:
         sf.scenes, sf.research, sf.candidates = _scenes(lines), research, []
         sf.seed = sf.topic = sf.title = title

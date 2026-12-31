@@ -7,8 +7,9 @@
 - 끝(finish): 사실 확인까지 끝나야 한 번에 바꾼다(_swap). 문장을 고쳤을 때처럼 승인 ②·③이 풀린다. 만든 영상은 새 영상이 나올 때까지 둔다.
   어느 그림을 이어 쓰는지는 depends.keeps_picture가 정한다. 나머지 그림과 목소리는 예전 대본과 함께 치워 둔다. 읽는 말이 한 편 모두
   같으면 목소리도 그대로다(#136).
-- 치워 둔 대본(kept.py): 바로 앞 것 하나(previous_script)와, 그보다 앞의 것 가운데 사람이 올린 파일이나 목소리가 든 것(older_scripts, 상한
-  kept.OLDER_MAX). 올린 파일이 없는 것만 밀려날 때 저절로 지운다(AI 그림 파일은 둔다). 상한이 차면 새로 쓰기 전에 하나를 지워 달라고 한다.
+- 치워 둔 대본(kept.py): 바로 앞 것 하나(previous_script)와, 그보다 앞의 것(older_scripts, 상한 kept.OLDER_MAX) 가운데 사람이 올린 파일이나
+  목소리가 든 것, 사람이 글을 고쳤거나 붙여 넣은 것(kept.HAND_KEY, #286). 나머지는 밀려날 때 저절로 지운다(AI 그림 파일은 둔다). 올린 파일·
+  목소리가 든 것만으로 상한이 차면 새로 쓰기 전에 하나를 지워 달라고 한다. 글만 고친 것은 자리가 모자라면 오래된 것부터 저절로 버린다.
   되돌리기(revert)는 지금 대본과 맞바꾸는 것이라 다시 누르면 새 대본으로 온다.
 - 뮤즈 목소리 요청: 쓰는 동안은 대본 확인 단계로 돌아간 것과 같다(narration.stale_reason·feed_entry). 아직 안 가져간 요청은 내보내지 않고
   붙들고, 가져간 요청의 결과는 받아 검사까지 하되 꽂지 않는다. 새 대본으로 바뀌면 읽은 말이 달라 낡은 요청이 되어 붙지 않고, 실패·그만두기면
@@ -79,16 +80,31 @@ def uploads(sf: models.Shortform, found: dict) -> list[models.ShortformAsset]:
     return [a for a in sf.assets if str(a.id) in (found.get("assets") or {}) and a.kind in models.SF_ASSET_USER_KINDS and a.path]
 
 
-def precious(sf: models.Shortform, found: dict) -> bool:
+def _has_files(sf: models.Shortform, found: dict) -> bool:
     """사람이 올린 조각·그림이나 목소리가 든 대본인가: 저절로 지우지 않는다."""
     return bool(uploads(sf, found) or kept.voice_files(found.get("voice")))
 
 
+def _text_only(sf: models.Shortform, found: dict) -> bool:
+    """글만 고친(붙여 넣은) 대본: 남기되 자리가 모자라면 버려도 된다."""
+    return bool((found.get("research") or {}).get(kept.HAND_KEY)) and not _has_files(sf, found)
+
+
+def _held(sf: models.Shortform) -> int:
+    """[더 예전 대본]에서 저절로 비울 수 없는 자리 수."""
+    return sum(1 for one in kept.older(sf) if not _text_only(sf, one))
+
+
+def precious(sf: models.Shortform, found: dict) -> bool:
+    """이전 대본 자리에서 밀려날 때 남기는 대본인가."""
+    return _has_files(sf, found) or (_text_only(sf, found) and _held(sf) < kept.OLDER_MAX)
+
+
 def full(sf: models.Shortform) -> str:
     """대본을 새로 쓰면 올린 파일이 든 대본을 남길 자리가 없는가. 그 까닭(비면 자리가 있다)."""
-    if len(kept.older(sf)) < kept.OLDER_MAX or not previous(sf) or not precious(sf, previous(sf)):
+    if _held(sf) < kept.OLDER_MAX or not previous(sf) or not _has_files(sf, previous(sf)):
         return ""
-    extra = len(kept.older(sf)) - kept.OLDER_MAX + 1  # [돌아가기 취소]는 막지 않으므로 넘쳐 있을 수 있다(undo.cancel)
+    extra = _held(sf) - kept.OLDER_MAX + 1  # [돌아가기 취소]는 막지 않으므로 넘쳐 있을 수 있다(undo.cancel)
     return (f"올린 그림·목소리가 든 예전 대본을 {kept.OLDER_MAX}개까지 남겨요. 대본 단계의 [더 예전 대본]에서 안 쓰는 것을 "
             f"{'하나' if extra == 1 else f'{extra}개'} 지운 뒤 다시 눌러 주세요")
 
@@ -292,6 +308,7 @@ def finish(session, sf: models.Shortform, scenes: list[dict], research: dict) ->
     stale, fresh = narration.gather(session, sf, scenes)
     pushed = previous(sf)
     _set(sf, REWRITE_KEY, None)
+    research = {k: v for k, v in research.items() if k != kept.HAND_KEY}  # 새로 쓴 대본은 손댄 것이 아니다
     _swap(sf, scenes, research, {"look": (found.get("draft") or {}).get("look"), "id": uuid.uuid4().hex[:12]}, change)
     if change == "topic":
         look.forget_choice(sf)  # 예전 주제에 고른 그림 느낌은 새 추천을 가리지 않는다
@@ -338,13 +355,21 @@ def _keyed(found: dict) -> dict:
 
 
 def push_out(sf: models.Shortform, found: dict) -> list[str]:
-    """이전 대본 자리에서 밀려난 대본: 올린 파일이나 목소리가 들었으면 남기고, 아니면 버린다(커밋한 뒤 지울 파일)."""
+    """이전 대본 자리에서 밀려난 대본: 남길 것(precious)이면 남기고, 아니면 버린다(커밋한 뒤 지울 파일)."""
     if not found:
         return []
-    if precious(sf, found):
-        _set(sf, kept.OLDER_KEY, [_keyed(found), *kept.older(sf)])
-        return []
-    return drop_parked(sf, found)
+    return _keep_older(sf, found) if precious(sf, found) else drop_parked(sf, found)
+
+
+def _keep_older(sf: models.Shortform, found: dict) -> list[str]:
+    """[더 예전 대본] 맨 앞에 남긴다. 상한을 넘으면 글만 고친 것 가운데 오래된 것부터 버린다(커밋한 뒤 지울 파일)."""
+    _set(sf, kept.OLDER_KEY, [_keyed(found), *kept.older(sf)])
+    stale = []
+    while len(kept.older(sf)) > kept.OLDER_MAX and (spare := [one for one in kept.older(sf) if _text_only(sf, one)]):
+        gone = min(spare, key=lambda one: str(one.get("at") or ""))
+        _set(sf, kept.OLDER_KEY, [one for one in kept.older(sf) if one is not gone])
+        stale += drop_parked(sf, gone)
+    return stale
 
 
 def park(sf: models.Shortform) -> list[str]:
@@ -360,8 +385,7 @@ def park_files(sf: models.Shortform) -> list[str]:
     """대본은 같고 새로 올린 파일만 다른 것을 남긴다: 이전 대본 자리에 다른 대본이 있으면 밀어내지 않고 그 뒤에. 커밋한 뒤 지울 파일."""
     if not previous(sf):
         return park(sf)
-    _set(sf, kept.OLDER_KEY, [_keyed(aside(sf)), *kept.older(sf)])
-    return []
+    return _keep_older(sf, aside(sf))
 
 
 def take_out(sf: models.Shortform, found: dict, extra) -> list[str]:

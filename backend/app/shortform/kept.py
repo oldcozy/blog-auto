@@ -14,6 +14,8 @@ OLDER_KEY = "older_scripts"
 UNDO_KEY = "before_back"
 KEYS = (PREVIOUS_KEY, OLDER_KEY, UNDO_KEY)
 OLDER_MAX = 3
+# research에 두는 표시: 사람이 장면 글을 고쳤거나 붙여 넣은 대본(#286). research는 대본과 함께 치워지고 되살아나서 저절로 따라간다
+HAND_KEY = "by_hand"
 
 
 def put(sf: models.Shortform, key: str, value) -> None:
