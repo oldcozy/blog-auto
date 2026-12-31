@@ -103,3 +103,32 @@ def test_revise_prompt_first_sentence_is_fixed():
         )
         assert rest_attached == rest_detached
         assert attached.startswith(build_prompt(memo, 2, ["샘플 글"]))
+
+
+def test_undo_keeps_direct_edit_in_versions(client: TestClient):
+    """AI 수정 → 직접 고쳐 저장 → 되돌리기. 직접 쓴 글은 버전 기록에 남아야 한다(#277 2번)."""
+    post = _draft(client)
+    client.post(f"/api/posts/{post['id']}/revise", json={"instruction": "더 짧게"})
+    revised = _drain(client, post["id"])
+    mine = revised["body"] + "\n\n직접 쓴 문단"
+    saved = client.patch(f"/api/posts/{post['id']}", json={"body": mine, "base_updated_at": revised["updated_at"]}).json()
+
+    undone = client.post(f"/api/posts/{post['id']}/undo", json={"base_updated_at": saved["updated_at"]}).json()
+    assert undone["body"] == post["body"]
+    client.post(f"/api/posts/{post['id']}/revise", json={"instruction": "또 고쳐"})
+    _drain(client, post["id"])
+
+    versions = client.get(f"/api/posts/{post['id']}/versions").json()
+    bodies = [client.get(f"/api/posts/{post['id']}/versions/{v['id']}").json()["body"] for v in versions]
+    assert mine in bodies
+    assert next(v for v in versions if v["reason"] == "되돌리기 전")
+
+
+def test_undo_rejects_stale_screen(client: TestClient):
+    post = _draft(client)
+    client.post(f"/api/posts/{post['id']}/revise", json={"instruction": "더 짧게"})
+    revised = _drain(client, post["id"])
+    client.patch(f"/api/posts/{post['id']}", json={"title": "다른 곳에서 고침", "base_updated_at": revised["updated_at"]})
+    stale = client.post(f"/api/posts/{post['id']}/undo", json={"base_updated_at": post["created_at"]})
+    assert stale.status_code == 409
+    assert client.get(f"/api/posts/{post['id']}").json()["title"] == "다른 곳에서 고침"

@@ -359,12 +359,19 @@ def revise(post_id: int, request: RevisionIn, session: Session = Depends(get_ses
 
 
 @router.post("/posts/{post_id}/undo", response_model=PostOut)
-def undo(post_id: int, session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> models.Post:
-    """바로 앞 버전으로 되돌린다. 한 번 더 누르면 되돌리기 전으로 돌아간다(서로 바꾼다)."""
-    post = _get_post(post_id, session, user)
+def undo(
+    post_id: int, request: RestoreIn | None = None, session: Session = Depends(get_session), user: models.User = Depends(current_user)
+) -> models.Post:
+    """AI가 바꾸기 전 글(prev_*)로 되돌린다. 한 번 더 누르면 되돌리기 전으로 돌아간다(서로 바꾼다).
+
+    그 사이 직접 고친 글이 없어지지 않게 지금 내용은 '되돌리기 전' 버전으로 남긴다.
+    """
+    post = _get_post(post_id, session, user, lock=True)
     _require_status(post, models.DRAFT)
+    _check_not_stale(post, request.base_updated_at if request else None)
     if not post.prev_body:
         raise HTTPException(409, "되돌릴 이전 버전이 없습니다")
+    _record_version(session, post, VERSION_RESTORE)
     post.title, post.prev_title = post.prev_title, post.title
     post.body, post.prev_body = post.prev_body, post.body
     post.tags, post.prev_tags = list(post.prev_tags or []), list(post.tags or [])

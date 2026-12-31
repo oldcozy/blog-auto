@@ -51,3 +51,28 @@ export function readStash(postId: number): EditStash | null {
 
 export const writeStash = (postId: number, stash: EditStash) => writeJson(stashKey(postId), stash);
 export const clearStash = (postId: number) => removeKey(stashKey(postId));
+
+/**
+ * 저장하지 못한 채 편집 칸에서 밀려난 내용(다른 곳의 수정과 겹침, 이어서 고치기 대신 새로 고치기).
+ * 위의 임시 보관은 지금 고치는 내용이 덮어쓰므로 따로 둔다. 저장 성공(다시 채워 저장)·버리기 때만 지운다.
+ */
+export type KeptDraft = Pick<EditStash, "title" | "body" | "tags" | "saved_at">;
+
+const KEPT_MAX = 5;
+const keptKey = (postId: number) => `blog-auto:edit-kept:${postId}`;
+
+export const sameKept = (a: Omit<KeptDraft, "saved_at">, b: Omit<KeptDraft, "saved_at">) =>
+  a.title === b.title && a.body === b.body && a.tags === b.tags;
+
+/** 새 것이 앞. 같은 내용은 한 번만 남긴다. */
+export const addKept = (list: KeptDraft[], item: KeptDraft) =>
+  [item, ...list.filter((other) => !sameKept(other, item))].slice(0, KEPT_MAX);
+
+export function readKept(postId: number): KeptDraft[] {
+  const list = readJson<KeptDraft[]>(keptKey(postId));
+  if (!Array.isArray(list)) return [];
+  return list.filter((item) => typeof item?.body === "string" && Date.now() - item.saved_at <= STASH_DAYS * 86400000);
+}
+
+export const writeKept = (postId: number, list: KeptDraft[]) =>
+  list.length > 0 ? writeJson(keptKey(postId), list) : removeKey(keptKey(postId));

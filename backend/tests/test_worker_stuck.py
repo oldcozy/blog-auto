@@ -1,6 +1,7 @@
 """이슈 #274: 후기 하나의 저장 실패가 뒤의 일을 다 막던 것, 클립 영상 저장이 끊기면 예전 영상까지 지워지던 것,
 화면에 영어 SQL 오류가 보이던 것."""
 
+import shutil
 import threading
 import types
 
@@ -140,7 +141,9 @@ def test_clip_save_failure_keeps_previous_video(client, monkeypatch, mode):
     monkeypatch.setattr(render, "render", _fake_render)
     clip = _ready_clip(client)
     folder = clip_api.clip_dir(clip["id"])
-    folder.mkdir(parents=True, exist_ok=True)
+    # 업로드 폴더는 시험끼리 같이 쓴다. 지워진 클립과 같은 번호를 받으면 다른 시험이 남긴 영상이 섞인다
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir(parents=True)
     old, old_capcut = folder / "clip-1.mp4", folder / "capcut-1.mp4"
     old.write_bytes(b"old video")
     old_capcut.write_bytes(b"old capcut")

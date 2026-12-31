@@ -357,7 +357,7 @@ export const api = {
   /** 사진 얼굴 가리기 켜고 끄기. 켜면 서버가 그때 모자이크를 만든다. */
   setPhotoBlur: (id: number, photoId: number, blurFaces: boolean) =>
     request<Photo>(`/posts/${id}/photos/${photoId}`, json("PATCH", { blur_faces: blurFaces })),
-  undo: (id: number) => request<Post>(`/posts/${id}/undo`, json("POST")),
+  undo: (id: number, base?: string) => request<Post>(`/posts/${id}/undo`, json("POST", { base_updated_at: base })),
   /** 맞춤법·표현 검토: 마지막 결과(없으면 null), 맡기기, 고른 제안 반영. */
   getProofread: (id: number) => request<Proofread | null>(`/posts/${id}/proofread`, { cache: "no-store" }),
   startProofread: (id: number) => request<Proofread>(`/posts/${id}/proofread`, json("POST")),

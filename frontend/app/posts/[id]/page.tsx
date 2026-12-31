@@ -10,7 +10,7 @@ import { PhotoBlurPanel } from "@/components/PhotoBlurPanel";
 import { MemoFields } from "@/components/MemoFields";
 import { PublishSteps } from "@/components/PublishSteps";
 import { ProofreadPanel } from "@/components/ProofreadPanel";
-import { RevisionPanel } from "@/components/RevisionPanel";
+import { RevisionPanel, type FailedRevision } from "@/components/RevisionPanel";
 import { VersionHistory } from "@/components/VersionHistory";
 import { WorkerNotice, workerStuck } from "@/components/WorkerNotice";
 
@@ -32,7 +32,8 @@ import {
 import { copyText } from "@/lib/clipboard";
 import { EMPTY_MEMO } from "@/lib/memo";
 import { startPolling } from "@/lib/poll";
-import { clearStash, readStash, writeStash, type EditStash } from "@/lib/storage";
+import { reveal } from "@/lib/reveal";
+import { addKept, clearStash, readKept, readStash, sameKept, writeKept, writeStash, type EditStash, type KeptDraft } from "@/lib/storage";
 import { useLeaveGuard } from "@/lib/useLeaveGuard";
 
 const REFRESH_MS = 3000;
@@ -47,7 +48,6 @@ const textToTags = (text: string) =>
     .split(/[,#\n]/)
     .map((tag) => tag.trim())
     .filter(Boolean);
-const sameDraft = (a: Draft, b: Draft) => a.title === b.title && a.body === b.body && a.tags === b.tags;
 const draftOf = (post: Post): Draft => ({ title: post.title, body: post.body, tags: tagsToText(post.tags) });
 
 const FORMAT_HELP: [string, string][] = [
@@ -129,14 +129,27 @@ export default function PostPage() {
   const [draft, setDraft] = useState<Draft>({ title: "", body: "", tags: "" });
   const [original, setOriginal] = useState<Draft>({ title: "", body: "", tags: "" });
   const [editBase, setEditBase] = useState(""); // 고치기 시작할 때 글의 updated_at
-  const dirty = editing && !sameDraft(draft, original);
+  const dirty = editing && !sameKept(draft, original);
 
   // 다른 곳에서 먼저 고쳐 저장이 거절됨(409). kept는 그때 내가 고치던 내용
   const [conflict, setConflict] = useState<{ message: string; kept: Draft | null } | null>(null);
-  const [kept, setKept] = useState<Draft | null>(null); // 새로 불러온 뒤에도 복사할 수 있게 남겨 둔 내 내용
+  const [kept, setKept] = useState<KeptDraft[]>([]); // 저장하지 못해 남겨 둔 내 내용(이 기기에도 보관)
   const [keptMessage, setKeptMessage] = useState("");
+  const usedKept = useRef<KeptDraft[]>([]); // 지금 편집 칸에 다시 채운 것(저장에 성공하면 지운다)
   const [stashOffer, setStashOffer] = useState<EditStash | null>(null); // 저장 못 하고 남은 편집 내용
   const stashChecked = useRef(false);
+  const keptLoaded = useRef(false);
+
+  // 결과 안내가 화면 밖에 뜨지 않게 그 자리로 옮긴다
+  const errorRef = useRef<HTMLParagraphElement>(null);
+  const conflictRef = useRef<HTMLDivElement>(null);
+  const publishedRef = useRef<HTMLDivElement>(null);
+  const publishRef = useRef<HTMLDivElement>(null);
+  const justPublished = useRef(false);
+
+  // 처리 중인 AI 수정 요청. 실패하면 적었던 글을 다시 채운다
+  const asked = useRef<Omit<FailedRevision, "message"> | null>(null);
+  const [failedRevision, setFailedRevision] = useState<FailedRevision | null>(null);
 
   // 처음부터 다시 쓰기(메모 고쳐서)
   const [editingMemo, setEditingMemo] = useState(false);
@@ -181,6 +194,35 @@ export default function PostPage() {
     return () => clearInterval(timer);
   }, [working]);
 
+  useEffect(() => {
+    if (error) reveal(errorRef.current);
+  }, [error]);
+  useEffect(() => {
+    if (conflict) reveal(conflictRef.current);
+  }, [conflict]);
+  useEffect(() => {
+    if (post?.status !== "published" || !justPublished.current) return;
+    justPublished.current = false;
+    reveal(publishedRef.current, "start");
+  }, [post?.status]);
+
+  useEffect(() => {
+    if (!post) return;
+    if (post.revision_instruction) {
+      asked.current = { instruction: post.revision_instruction, target: post.revision_target };
+      setFailedRevision(null);
+    } else if (asked.current && !isWorking(post.status)) {
+      if (post.error) setFailedRevision({ ...asked.current, message: post.error });
+      asked.current = null;
+    }
+  }, [post]);
+
+  useEffect(() => {
+    if (!post || keptLoaded.current) return;
+    keptLoaded.current = true;
+    setKept(readKept(id));
+  }, [post, id]);
+
   // 처음 불러왔을 때 저장하지 못한 편집 내용(로그인 풀림, 새로고침, 화면 이탈)이 남아 있으면 이어서 고칠지 묻는다
   useEffect(() => {
     // 쓰는 중(queued/generating)이면 끝난 뒤에 확인한다
@@ -189,16 +231,9 @@ export default function PostPage() {
     if (post.can_edit === false) return; // 다른 사람 글은 고칠 수 없다
     const stash = readStash(id);
     if (!stash) return;
-    if (sameDraft(stash, draftOf(post))) clearStash(id);
+    if (sameKept(stash, draftOf(post))) clearStash(id);
     else if (post.status === "draft" || post.status === "approved") setStashOffer(stash);
   }, [post, id]);
-
-  // 고치는 동안 내용을 이 기기에 임시 보관한다(저장에 성공하거나 취소하면 지운다)
-  useEffect(() => {
-    if (!editing) return;
-    if (dirty) writeStash(id, { ...draft, base: editBase, saved_at: Date.now() });
-    else clearStash(id);
-  }, [editing, dirty, draft, editBase, id]);
 
   // 저장하지 않은 수정이 있으면 창 닫기/새로고침과 앱 안 이동 전에 묻는다
   useLeaveGuard(dirty, "저장하지 않은 수정이 있어요. 나가도 이 기기에 임시로 남아서 다음에 이어서 고칠 수 있어요. 나갈까요?");
@@ -225,8 +260,38 @@ export default function PostPage() {
   );
   const run = useCallback(async (action: () => Promise<Post>) => (await call(action)) !== null, [call]);
 
+  /** 편집 칸 밖으로 밀려나는 내용을 남겨 둔다. 이 기기에 남았으면 true. */
+  function keep(item: Draft): boolean {
+    const entry = { title: item.title, body: item.body, tags: item.tags, saved_at: Date.now() };
+    const next = addKept(readKept(id), entry);
+    writeKept(id, next);
+    setKept((current) => addKept(current, entry));
+    setKeptMessage("");
+    return readKept(id).some((other) => sameKept(other, entry));
+  }
+
+  function dropKept(items: KeptDraft[]) {
+    const gone = (entry: KeptDraft) => items.some((item) => sameKept(item, entry));
+    writeKept(id, readKept(id).filter((entry) => !gone(entry)));
+    setKept((current) => current.filter((entry) => !gone(entry)));
+  }
+
+  /**
+   * 고치는 내용을 화면에 넣고 이 기기에 임시 보관한다. 임시 보관은 저장 성공·취소·버리기 때만 지우므로,
+   * 사용자가 내용을 바꿀 때만 쓴다(편집 칸을 열거나 새로 불러올 때 덮어쓰지 않는다).
+   */
+  function change(next: Draft, base = editBase) {
+    setDraft(next);
+    writeStash(id, { ...next, base, saved_at: Date.now() });
+  }
+
   function openEditor(values: Draft, base: string) {
     if (!post) return;
+    // 이어서 고치기 대신 다른 내용으로 열면, 남아 있던 임시 보관은 따로 옮겨 둔다
+    const left = readStash(id);
+    if (left && !sameKept(left, values) && !sameKept(left, draftOf(post)) && keep(left)) clearStash(id);
+    setStashOffer(null);
+    usedKept.current = [];
     setOriginal(draftOf(post));
     setDraft(values);
     setEditBase(base);
@@ -239,7 +304,23 @@ export default function PostPage() {
   function cancelEditing() {
     if (dirty && !window.confirm("고친 내용을 버릴까요?")) return;
     clearStash(id);
+    usedKept.current = [];
     setEditing(false);
+  }
+
+  /** 남겨 둔 내용을 편집 칸에 다시 채운다. 지금 고치던 것이 있으면 그것도 남긴다. */
+  function refill(item: KeptDraft) {
+    if (!post) return;
+    const values = { title: item.title, body: item.body, tags: item.tags };
+    if (!editing) {
+      openEditor(values, post.updated_at);
+      writeStash(id, { ...values, base: post.updated_at, saved_at: Date.now() });
+    } else {
+      if (dirty && !sameKept(draft, values)) keep(draft);
+      change(values);
+    }
+    usedKept.current.push(item);
+    setKeptMessage("편집 칸에 다시 채웠어요. 확인하고 저장해 주세요.");
   }
 
   /** 고친 내용을 저장한다. 성공하면 저장된 글, 실패하면 null. */
@@ -251,7 +332,9 @@ export default function PostPage() {
     if (saved) {
       clearStash(id);
       setEditing(false);
-      setKept(null);
+      dropKept([...usedKept.current, { ...draft, saved_at: 0 }]);
+      usedKept.current = [];
+      setKeptMessage("");
     }
     return saved;
   }
@@ -268,6 +351,7 @@ export default function PostPage() {
   }
 
   async function sendRevision(instruction: string, target: string) {
+    setFailedRevision(null);
     const base = await saveIfDirty();
     if (!base) return false;
     return run(() => api.revise(id, instruction, target, base.updated_at));
@@ -275,11 +359,12 @@ export default function PostPage() {
 
   /** 다른 곳에서 바뀐 글을 새로 읽는다. 고치던 내용은 지우지 않고 따로 남긴다. */
   async function reload() {
-    const keptDraft = conflict?.kept ?? null;
+    const mine = editing && dirty ? draft : (conflict?.kept ?? null);
     const fresh = await call(() => api.getPost(id));
     if (!fresh) return;
     setConflict(null);
-    if (keptDraft) setKept(keptDraft);
+    // 남겨 둔 쪽으로 옮겼으면 임시 보관은 비운다(새로고침하면 '내가 고치던 내용'으로 다시 보인다)
+    if (mine && !sameKept(mine, draftOf(fresh)) && keep(mine)) clearStash(id);
     if (editing) {
       setOriginal(draftOf(fresh));
       setDraft(draftOf(fresh));
@@ -292,6 +377,7 @@ export default function PostPage() {
     try {
       await api.deletePost(id);
       clearStash(id);
+      writeKept(id, []);
       router.push("/blog");
     } catch (e) {
       setError((e as Error).message);
@@ -344,11 +430,15 @@ export default function PostPage() {
   async function copyKept(label: string, text: string) {
     try {
       await copyText(text);
-      setError("");
       setKeptMessage(`${label}을(를) 복사했어요.`);
     } catch {
-      setError("복사하지 못했어요. 글자를 길게 눌러 직접 복사해 주세요.");
+      setKeptMessage("복사하지 못했어요. 글자를 길게 눌러 직접 복사해 주세요.");
     }
+  }
+
+  async function publish() {
+    justPublished.current = true;
+    if (!(await run(() => api.markPublished(id)))) justPublished.current = false;
   }
 
   if (!post) {
@@ -395,15 +485,15 @@ export default function PostPage() {
       )}
 
       {error && (
-        <p className="notice error" role="alert">
+        <p className="notice error" role="alert" ref={errorRef} tabIndex={-1}>
           {error}
         </p>
       )}
 
       {conflict && (
-        <div className="notice warn" role="alert">
+        <div className="notice warn" role="alert" ref={conflictRef} tabIndex={-1}>
           <p>{conflict.message}</p>
-          {conflict.kept && <p style={{ marginTop: 4 }}>고치던 내용은 지우지 않고 남겨 둘게요. 새로 불러온 뒤 복사해서 다시 넣을 수 있어요.</p>}
+          {(conflict.kept || dirty) && <p style={{ marginTop: 4 }}>고치던 내용은 지우지 않고 남겨 둘게요. 새로 불러온 뒤 다시 채울 수 있어요.</p>}
           <div className="actions">
             <button type="button" className="btn primary grow" disabled={busy} onClick={reload}>
               새로 불러오기
@@ -441,35 +531,54 @@ export default function PostPage() {
         </div>
       )}
 
-      {kept && (
-        <details className="card kept-draft" open>
-          <summary>
-            내가 고치던 내용
-            <span className="hint">다른 곳의 수정과 겹쳐 저장하지 못한 내용이에요</span>
-          </summary>
-          <label htmlFor="kept-body" style={{ marginTop: 8 }}>
-            본문
-          </label>
-          <textarea id="kept-body" readOnly rows={6} value={kept.body} />
-          <div className="actions">
-            <button type="button" className="btn grow" onClick={() => copyKept("본문", kept.body)}>
-              본문 복사
-            </button>
-            {editing && editable && (
-              <button type="button" className="btn grow" onClick={() => setDraft(kept)}>
-                내 내용으로 다시 채우기
+      {!readOnly &&
+        kept.map((item, index) => (
+          <details key={`${item.saved_at}-${index}`} className="card kept-draft" open>
+            <summary>
+              내가 고치던 내용
+              <span className="hint">
+                저장하지 못한 내용이에요 · {new Date(item.saved_at).toLocaleString("ko-KR", { month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit" })}
+              </span>
+            </summary>
+            <label htmlFor={`kept-title-${index}`} style={{ marginTop: 8 }}>
+              제목
+            </label>
+            <input id={`kept-title-${index}`} type="text" readOnly value={item.title} />
+            <label htmlFor={`kept-body-${index}`}>본문</label>
+            <textarea id={`kept-body-${index}`} readOnly rows={6} value={item.body} />
+            <label htmlFor={`kept-tags-${index}`}>태그</label>
+            <input id={`kept-tags-${index}`} type="text" readOnly value={item.tags} />
+            <div className="actions">
+              <button type="button" className="btn grow" onClick={() => copyKept("제목", item.title)}>
+                제목 복사
               </button>
-            )}
-            <button type="button" className="link-btn" onClick={() => setKept(null)}>
-              닫기
-            </button>
-          </div>
-          {keptMessage && (
-            <p className="muted small" role="status">
-              {keptMessage}
-            </p>
-          )}
-        </details>
+              <button type="button" className="btn grow" onClick={() => copyKept("본문", item.body)}>
+                본문 복사
+              </button>
+              <button type="button" className="btn grow" onClick={() => copyKept("태그", item.tags)}>
+                태그 복사
+              </button>
+            </div>
+            <div className="actions">
+              {editable && (
+                <button type="button" className="btn grow" disabled={busy} onClick={() => refill(item)}>
+                  내 내용으로 다시 채우기
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn danger grow"
+                onClick={() => window.confirm("남겨 둔 내용을 버릴까요? 되돌릴 수 없어요.") && dropKept([item])}
+              >
+                버리기
+              </button>
+            </div>
+          </details>
+        ))}
+      {!readOnly && kept.length > 0 && keptMessage && (
+        <p className="notice" role="status">
+          {keptMessage}
+        </p>
       )}
 
       {working && (
@@ -593,7 +702,7 @@ export default function PostPage() {
         </section>
       )}
 
-      {!readOnly && post.status === "draft" && post.error && post.error !== dismissedError && (
+      {!readOnly && post.status === "draft" && post.error && post.error !== dismissedError && post.error !== failedRevision?.message && (
         <div className="notice warn notice-row" role="status">
           <p>{post.error}</p>
           <button type="button" className="notice-close" onClick={() => setDismissedError(post.error)}>
@@ -606,6 +715,9 @@ export default function PostPage() {
         <div className="notice ok">
           <p>승인했어요. 아래 순서대로 네이버에 올리세요. AI에게 고치게 하거나 처음부터 다시 쓰려면 먼저 승인을 취소하세요.</p>
           <div className="actions">
+            <button type="button" className="btn grow" onClick={() => reveal(publishRef.current, "start")}>
+              복사하는 곳으로
+            </button>
             <button type="button" className="btn grow" disabled={busy} onClick={() => run(() => api.unapprove(id))}>
               승인 취소 (다시 초안으로)
             </button>
@@ -614,7 +726,7 @@ export default function PostPage() {
       )}
 
       {!readOnly && post.status === "published" && (
-        <div className="notice ok">
+        <div className="notice ok reveal-target" ref={publishedRef} tabIndex={-1}>
           <p>네이버에 올린 글이에요.</p>
           <label htmlFor="blog-url" style={{ display: "block", marginTop: 8 }}>
             네이버 글 주소
@@ -723,12 +835,12 @@ export default function PostPage() {
           <label htmlFor="title" style={{ marginTop: 8 }}>
             제목
           </label>
-          <input id="title" type="text" value={draft.title} onChange={(e) => setDraft({ ...draft, title: e.target.value })} />
+          <input id="title" type="text" value={draft.title} onChange={(e) => change({ ...draft, title: e.target.value })} />
           <label htmlFor="body">
             본문
             <span className="hint">빈 줄로 문단을 나눠요. 아래 기호를 쓰면 네이버에 붙여넣을 때 서식이 돼요.</span>
           </label>
-          <textarea id="body" rows={18} value={draft.body} onChange={(e) => setDraft({ ...draft, body: e.target.value })} />
+          <textarea id="body" rows={18} value={draft.body} onChange={(e) => change({ ...draft, body: e.target.value })} />
           <details style={{ marginTop: 4 }}>
             <summary className="muted small" style={{ fontWeight: 700 }}>
               서식 기호 보기
@@ -748,7 +860,7 @@ export default function PostPage() {
             태그
             <span className="hint">쉼표로 나눠요. 예: 수원맛집, 행궁동카페</span>
           </label>
-          <input id="tags" type="text" value={draft.tags} onChange={(e) => setDraft({ ...draft, tags: e.target.value })} />
+          <input id="tags" type="text" value={draft.tags} onChange={(e) => change({ ...draft, tags: e.target.value })} />
           <p className="muted small" style={{ margin: "10px 0 0" }}>
             저장 전 글은 버전 기록에 남아요. 저장하지 않고 나가도 이 기기에 임시로 남아요.
           </p>
@@ -795,14 +907,14 @@ export default function PostPage() {
           <button className="btn" disabled={busy} onClick={startEditing}>
             직접 고치기
           </button>
-          <button className="btn primary" disabled={busy} onClick={() => run(() => api.markPublished(id))}>
+          <button className="btn primary" disabled={busy} onClick={publish}>
             네이버에 올렸어요
           </button>
         </div>
       )}
 
       {!readOnly && post.status === "draft" && !editingMemo && (
-        <RevisionPanel post={editing ? { ...post, body: draft.body } : post} busy={busy} dirty={dirty} send={sendRevision} />
+        <RevisionPanel post={editing ? { ...post, body: draft.body } : post} busy={busy} dirty={dirty} send={sendRevision} failed={failedRevision} />
       )}
 
       {!readOnly && (post.status === "draft" || post.status === "approved") && !editingMemo && (
@@ -835,7 +947,11 @@ export default function PostPage() {
         </p>
       )}
 
-      {!readOnly && shared && !editing && <PublishSteps post={post} />}
+      {!readOnly && shared && !editing && (
+        <div className="reveal-target" ref={publishRef} tabIndex={-1}>
+          <PublishSteps post={post} />
+        </div>
+      )}
       {/* 다른 사람 글은 초안이어도 복사할 수 있게 연다(대표 이미지 만들기와 진행 체크는 빼고) */}
       {readOnly && hasDraft && <PublishSteps post={post} readOnly />}
 
