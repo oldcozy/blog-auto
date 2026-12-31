@@ -1,20 +1,25 @@
 "use client";
 
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 
 import { DecorFields } from "@/components/DecorFields";
 import { MemoFields } from "@/components/MemoFields";
 import { PhotoPicker, type PickedPhoto } from "@/components/PhotoPicker";
-import { api, ApiError, EMPTY_DECOR, isRedirectingToLogin, refIds, trialApi, type Decor, type Trial } from "@/lib/api";
+import { Button, buttonClass } from "@/components/ui/Button";
+import { api, ApiError, EMPTY_DECOR, isRedirectingToLogin, refIds, trialApi, type Decor, type PostListItem, type Trial } from "@/lib/api";
 import {
   clearDraft,
+  findSentPost,
   loadPhotos,
+  newestPostId,
   prunePhotos,
   readDraft,
   savePhotos,
   writeDraft,
   type NewDraft,
+  type SentMark,
 } from "@/lib/draftStore";
 import { EMPTY_MEMO, lastPayment, MANY_PHOTOS, rememberPayment, SHORT_MEMO_CHARS, type MemoText } from "@/lib/memo";
 import { shrinkPhotos } from "@/lib/photoPrep";
@@ -24,6 +29,20 @@ const MAX_PHOTOS = 20;
 const SAVE_DELAY_MS = 500;
 
 type Progress = { kind: "prep"; done: number; total: number } | { kind: "upload"; ratio: number };
+
+/** 이미 만들어진 글을 찾는 요청을 기다리는 가장 긴 시간. */
+const CHECK_TIMEOUT_MS = 15_000;
+
+/** 앞선 올리기가 글을 만들었는지 확인한 결과. */
+type SentCheck = { kind: "found"; post: PostListItem } | { kind: "unknown" } | { kind: "none" };
+
+/** 내 글 목록. 못 읽었거나 너무 늦으면 null. */
+function readMyPosts(): Promise<PostListItem[] | null> {
+  return Promise.race([
+    api.listPosts("mine").catch(() => null),
+    new Promise<null>((resolve) => window.setTimeout(() => resolve(null), CHECK_TIMEOUT_MS)),
+  ]);
+}
 
 /** 적은 것이 하나라도 있는지(빈 화면은 임시 저장하지 않는다). */
 function hasContent(memo: MemoText, decor: Decor, photoCount: number): boolean {
@@ -89,6 +108,12 @@ export default function NewPost() {
   const placeFilledFor = useRef<number | null>(null);
   const nextKey = useRef(1);
   const done = useRef(false); // 올리기에 성공하면 더 저장하지 않는다
+  // 올리기가 끊긴 뒤 같은 글이 또 생기지 않게: 앞선 올리기 기록과, 그 글이 있는지 본 결과
+  const sent = useRef<SentMark | null>(null);
+  const seenNewest = useRef<number | null>(null); // 화면을 열 때 본 가장 새 글 번호(올리기 직전에 못 읽었을 때 쓴다)
+  const [sentCheck, setSentCheck] = useState<SentCheck | null>(null);
+  const [checking, setChecking] = useState(false);
+  const sentNotice = useRef<HTMLDivElement>(null);
 
   useLeaveGuard(submitting, "사진을 올리는 중이에요. 지금 나가면 올리기가 멈춰요. 적은 내용은 이 기기에 임시 저장돼 있어요.");
 
@@ -114,6 +139,7 @@ export default function NewPost() {
       decor,
       photos: photos.map((photo) => ({ key: photo.key, note: photo.note, name: photo.file.name, blur_faces: photo.blurFaces })),
       trial_id: trialId,
+      sent: sent.current,
     });
     void prunePhotos(photos.map((photo) => photo.key));
   }, []);
@@ -131,6 +157,27 @@ export default function NewPost() {
       setPhase("editing");
     }
   }, []);
+
+  useEffect(() => {
+    void readMyPosts().then((posts) => {
+      if (posts) seenNewest.current = newestPostId(posts);
+    });
+  }, []);
+
+  // 확인 결과는 버튼 자리에 뜬다. 이어 쓰기 직후처럼 화면 위에 있으면 그 자리로 내려간다
+  useEffect(() => {
+    if (sentCheck) sentNotice.current?.scrollIntoView({ block: "center" });
+  }, [sentCheck]);
+
+  /** 앞선 올리기의 글이 있는지 내 글 목록에서 본다. 못 읽으면 없다고 하지 않는다. */
+  async function checkSent(mark: SentMark, { sayNone = true } = {}) {
+    setChecking(true);
+    const posts = await readMyPosts();
+    const post = posts && findSentPost(posts, mark);
+    const result: SentCheck = post ? { kind: "found", post } : posts ? { kind: "none" } : { kind: "unknown" };
+    setSentCheck(result.kind === "none" && !sayNone ? null : result);
+    setChecking(false);
+  }
 
   // 입력이 멈추면 잠시 뒤 저장
   useEffect(() => {
@@ -188,9 +235,11 @@ export default function NewPost() {
     setPhotos(restored);
     const missing = offer.photos.length - restored.length;
     setRestoreNote(missing > 0 ? `사진 ${missing}장은 불러오지 못했어요. 그 사진은 다시 골라 주세요.` : "");
+    sent.current = offer.sent ?? null;
     setOffer(null);
     setRestoring(false);
     setPhase("editing");
+    if (sent.current) void checkSent(sent.current, { sayNone: false }); // 없으면 아무 말 없이 이어 쓴다
   }
 
   async function discardDraft() {
@@ -267,14 +316,33 @@ export default function NewPost() {
     });
   }
 
-  async function submit(event: FormEvent<HTMLFormElement>) {
+  function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (photos.length === 0 || tooMany || submitting) return;
+    void send(false);
+  }
+
+  /** anyway: 이미 만들어진 글 안내를 보고도 [새로 만들기]를 누른 것. */
+  async function send(anyway: boolean) {
+    if (photos.length === 0 || tooMany || submitting || checking) return;
     saveNow(); // 실패하거나 화면이 꺼져도 이어서 쓸 수 있게 먼저 저장
 
     setSubmitting(true);
     setError("");
+    setSentCheck(null);
+    let sentNow = false; // 요청을 보내기 시작했는지
     try {
+      // 앞선 올리기가 남아 있으면 먼저 그 글이 있는지 본다
+      const posts = await readMyPosts();
+      if (isRedirectingToLogin()) return;
+      if (sent.current && !anyway) {
+        const post = posts && findSentPost(posts, sent.current);
+        if (post || !posts) {
+          setSentCheck(post ? { kind: "found", post } : { kind: "unknown" });
+          setSubmitting(false);
+          return;
+        }
+      }
+
       // 큰 사진은 브라우저에서 줄여서 보낸다(못 여는 형식은 원본 그대로)
       const files = await shrinkPhotos(
         photos.map((photo) => photo.file),
@@ -293,6 +361,16 @@ export default function NewPost() {
       Object.entries(decor).forEach(([field, value]) => form.append(field, String(value).trim()));
       if (trialId !== null) form.append("trial_id", String(trialId));
 
+      // 올리기 시작을 남긴다. 목록을 못 읽은 채 [새로 만들기]면 앞 번호를 그대로 둔다
+      sent.current = {
+        at: Date.now(),
+        after_id: posts ? newestPostId(posts) : (sent.current?.after_id ?? seenNewest.current),
+        store_name: String(decor.store_name).trim(),
+        place,
+      };
+      saveNow();
+      sentNow = true;
+
       setProgress({ kind: "upload", ratio: 0 });
       const post = await api.createPost(form, (ratio) => setProgress({ kind: "upload", ratio }));
       done.current = true;
@@ -302,8 +380,16 @@ export default function NewPost() {
       if (isRedirectingToLogin()) return; // 로그인 화면으로 넘어가는 중. 입력은 임시 저장돼 있다
       setError((e as Error).message || "알 수 없는 오류가 났어요.");
       setErrorIsNetwork(!(e instanceof ApiError) || e.status === 0 || e.status >= 500);
-      setSubmitting(false);
       setProgress(null);
+      // 서버가 거절한 것(4xx)은 글이 없다. 그 밖에는 답만 끊겼을 수 있어 확인한다
+      const rejected = e instanceof ApiError && e.status >= 400 && e.status < 500;
+      if (sentNow && rejected) {
+        sent.current = null;
+        saveNow();
+      } else if (sentNow && sent.current) {
+        await checkSent(sent.current);
+      }
+      setSubmitting(false);
     }
   }
 
@@ -466,7 +552,51 @@ export default function NewPost() {
             />
           </section>
 
-          {error && (
+          {sentCheck && sentCheck.kind !== "none" && (
+            <div className="notice warn" role="alert" ref={sentNotice}>
+              {sentCheck.kind === "found" ? (
+                <>
+                  <p>
+                    <strong>이미 만들어진 글이 있어요.</strong>
+                  </p>
+                  <p className="small" style={{ marginTop: 6 }}>
+                    {sentCheck.post.store_name || sentCheck.post.place || sentCheck.post.title || "제목 없는 글"} ·{" "}
+                    {savedAtLabel(Date.parse(sentCheck.post.created_at))}. 앞서 올린 것이 만들어졌어요.
+                  </p>
+                </>
+              ) : (
+                <>
+                  <p>
+                    <strong>올라갔는지 확인하지 못했어요.</strong>
+                  </p>
+                  <p className="small" style={{ marginTop: 6 }}>
+                    인터넷 연결을 확인하고 [다시 확인]을 눌러 주세요. 적은 내용과 사진은 그대로 있어요.
+                  </p>
+                </>
+              )}
+              <div className="actions">
+                {sentCheck.kind === "found" ? (
+                  <Link className={buttonClass("primary")} href={`/posts/${sentCheck.post.id}`}>
+                    그 글 열기
+                  </Link>
+                ) : (
+                  <Button kind="primary" grow disabled={checking || submitting} onClick={() => sent.current && void checkSent(sent.current)}>
+                    {checking ? "확인 중…" : "다시 확인"}
+                  </Button>
+                )}
+                <Button grow disabled={checking || submitting || photos.length === 0 || tooMany} onClick={() => void send(true)}>
+                  새로 만들기
+                </Button>
+              </div>
+            </div>
+          )}
+          {sentCheck?.kind === "none" && !error && !submitting && (
+            <div className="notice" role="status" ref={sentNotice}>
+              <p>앞서 올린 글은 아직 없어요. [초안 만들기]를 눌러 주세요.</p>
+            </div>
+          )}
+
+          {error && (!sentCheck || sentCheck.kind === "none") && !checking && (
             <div className="notice error" role="alert">
               <p>올리지 못했어요. {error}</p>
               <p className="small" style={{ marginTop: 6 }}>
@@ -493,12 +623,14 @@ export default function NewPost() {
             </p>
           )}
 
-          {/* 주 버튼은 하나(docs/ui-rules.md: 만들기는 아래 고정 바가 아니라 그 일을 하는 자리에) */}
-          <div className="actions" style={{ marginTop: 0 }}>
-            <button type="submit" className="btn primary grow" disabled={photos.length === 0 || tooMany || submitting}>
-              {submitting ? busyLabel : photos.length === 0 ? "사진을 먼저 골라 주세요" : error ? "다시 초안 만들기" : "초안 만들기"}
-            </button>
-          </div>
+          {/* 주 버튼은 하나(docs/ui-rules.md: 만들기는 아래 고정 바가 아니라 그 일을 하는 자리에). 확인 안내가 떠 있으면 안내 안의 것만 */}
+          {(!sentCheck || sentCheck.kind === "none") && (
+            <div className="actions" style={{ marginTop: 0 }}>
+              <button type="submit" className="btn primary grow" disabled={photos.length === 0 || tooMany || submitting || checking}>
+                {checking ? "올라갔는지 확인 중…" : submitting ? busyLabel : photos.length === 0 ? "사진을 먼저 골라 주세요" : error ? "다시 초안 만들기" : "초안 만들기"}
+              </button>
+            </div>
+          )}
         </form>
       )}
     </main>

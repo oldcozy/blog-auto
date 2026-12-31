@@ -16,7 +16,35 @@ export type NewDraft = {
   photos: { key: number; note: string; name: string; blur_faces?: boolean }[];
   /** 체험단 후기로 쓰는 글이면 그 체험단 id(체험단 화면의 [블로그 글 쓰기]로 들어온 경우). */
   trial_id?: number | null;
+  /** 올리기를 눌렀는데 글이 만들어졌는지 아직 모르면 남는다. 다시 올리기 전에 내 글 목록에서 찾는다. */
+  sent?: SentMark | null;
 };
+
+/** 올리기를 시작한 때의 기록. 기기 시계가 틀려도 되게 글 번호(after_id)를 먼저 본다. */
+export type SentMark = {
+  at: number; // 이 기기 시각. after_id를 못 읽었을 때만 쓴다
+  after_id: number | null; // 올리기 직전 내 글 중 가장 새 번호(글이 없었으면 0, 목록을 못 읽었으면 null)
+  store_name: string;
+  place: string;
+};
+
+const CLOCK_SLACK_MS = 5 * 60_000;
+
+/** 그 올리기로 만들어졌을 수 있는 글: 그 뒤에 생겼고 가게 이름(과 장소)이 같은 내 글 중 가장 새 것. */
+export function findSentPost<T extends { id: number; store_name: string; place: string; created_at: string }>(
+  posts: T[],
+  sent: SentMark,
+): T | null {
+  const found = posts.filter(
+    (post) =>
+      (sent.after_id === null ? Date.parse(post.created_at) >= sent.at - CLOCK_SLACK_MS : post.id > sent.after_id) &&
+      post.store_name.trim() === sent.store_name &&
+      post.place.trim() === sent.place,
+  );
+  return found.sort((a, b) => b.id - a.id)[0] ?? null;
+}
+
+export const newestPostId = (posts: { id: number }[]) => posts.reduce((max, post) => Math.max(max, post.id), 0);
 
 const DRAFT_KEY = "blog-auto:new-draft";
 const KEEP_DAYS = 7;
