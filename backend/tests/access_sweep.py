@@ -19,7 +19,11 @@ AGENT_DETAIL = "PC 실행기 인증이 필요해요"
 
 
 def routes(app) -> list[tuple[str, str]]:
-    """앱의 모든 (방법, 주소). include_in_schema=False인 것도 들어온다."""
+    """앱의 모든 (방법, 주소). include_in_schema=False인 것도 들어온다.
+
+    같은 것은 한 번만 센다. 몇몇 시험 파일이 후기·홈 라우터를 앱에 한 번 더 붙여, 전체 시험에서는 겹쳐 나온다.
+    실제 요청은 먼저 붙은 것이 받으므로 두 번 부르면 지우기가 두 번째에 404가 될 뿐이다.
+    """
     found = []
     for context in iter_route_contexts(app.router.routes):
         original = context.original_route
@@ -29,7 +33,7 @@ def routes(app) -> list[tuple[str, str]]:
                 "tests/access_sweep.py의 routes()에 부르는 법을 더해 주세요")
         path = context.path or original.path
         found += [(method, path) for method in sorted((context.methods or original.methods) - {"HEAD", "OPTIONS"})]
-    return found
+    return list(dict.fromkeys(found))
 
 
 def is_agent(path: str) -> bool:

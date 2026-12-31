@@ -87,3 +87,11 @@ def test_sweep_catches_a_route_without_login_check(outside):
         assert set(added) <= set(sweep.routes(app))
         assert len(open_routes(outside, added)) == 2
     assert not set(added) & set(sweep.routes(app))
+
+
+def test_route_added_twice_is_swept_once():
+    def twice() -> dict:
+        return {}
+
+    with fake_routes(("DELETE", "/api/fake/twice", twice), ("DELETE", "/api/fake/twice", twice)):
+        assert sweep.routes(app).count(("DELETE", "/api/fake/twice")) == 1
