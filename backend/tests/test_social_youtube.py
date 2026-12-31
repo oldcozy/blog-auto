@@ -1038,3 +1038,38 @@ def test_parts_fit_the_limit():
     parts = description.youtube_parts(sf)
     assert not uploads.problems(parts["title"], parts["description"], parts["hashtags"])
     assert social_accounts.PLATFORM == "youtube"
+
+
+def _new_tags(sid: int, words: list[str]) -> None:
+    """대본을 다시 써서 해시태그가 바뀐 것처럼."""
+    with SessionLocal() as session:
+        sf = session.get(models.Shortform, sid)
+        sf.research = {**(sf.research or {}), "story": {"tags": words}}
+        session.commit()
+
+
+def test_new_hashtags_leave_saved_text_alone_and_ask_to_confirm_again(ready, fake):
+    """#259: 저장한 적 없는 편만 새 해시태그로 보인다. 마지막 확인 뒤에 바뀌면 다시 확인하게 한다."""
+    alice, _, _, sid = ready
+    seen = alice.get(_url(sid, "/preview")).json()["seen"]
+    _new_tags(sid, ["다리", "건축", "교량", "토목"])
+    assert _view(alice, sid)["hashtags"] == "#다리 #건축 #교량 #토목"
+    assert alice.post(_url(sid, "/start"), json={"seen": seen}).status_code == 409 and not fake.calls["open"]
+
+    _save(alice, sid, hashtags="#내가고친말")
+    _new_tags(sid, ["새말", "다른말", "또다른말", "마지막말"])
+    assert _view(alice, sid)["hashtags"] == "#내가고친말" and _row(sid).hashtags == "#내가고친말"
+
+
+def test_new_hashtags_never_reach_an_uploaded_episode(ready, fake):
+    """#259 [메인]: 이미 올라간 편은 앱의 올린 기록도 유튜브의 글도 그대로다."""
+    alice, _, _, sid = ready
+    _press(alice, sid)
+    assert _run(sid)["status"] == "done"
+    saved, puts = _row(sid).hashtags, fake.calls["put"]
+    (one,) = fake.sessions.values()
+    sent = dict(one["meta"]["snippet"])
+    _new_tags(sid, ["새말", "다른말", "또다른말", "마지막말"])
+    runner.tick()
+    assert _row(sid).hashtags == saved and _view(alice, sid)["hashtags"] == saved
+    assert one["meta"]["snippet"] == sent and fake.calls["put"] == puts and len(fake.videos) == 1
