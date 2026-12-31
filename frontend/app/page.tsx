@@ -42,6 +42,9 @@ const AREAS: { id: HomeArea; title: string; href: string; action: React.ReactNod
   },
 ];
 
+// 할 일을 가져오는 곳: 카드가 있는 영역 + 숏폼(카드 없음)
+const TODO_AREAS: HomeArea[] = [...AREAS.map((a) => a.id), "shortforms"];
+
 const MAX_TODOS = 6;
 const EMPTY: AreaState = { data: null, error: false, loaded: false };
 
@@ -58,9 +61,9 @@ function dueLabel(days: number | null) {
   return { text: `D-${days}`, tone: days <= 3 ? styles.dueSoon : "" };
 }
 
-/** 세 기능의 할 일을 합쳐 급한 순서로: priority → 마감 남은 날(없으면 뒤). */
+/** 기능들의 할 일을 합쳐 급한 순서로: priority → 마감 남은 날(없으면 뒤). */
 function mergeTodos(states: Record<HomeArea, AreaState>): HomeTodo[] {
-  const all = AREAS.flatMap((a) => states[a.id].data?.todos ?? []);
+  const all = TODO_AREAS.flatMap((id) => states[id].data?.todos ?? []);
   return all
     .sort((x, y) => x.priority - y.priority || (x.due_days ?? 999) - (y.due_days ?? 999))
     .slice(0, MAX_TODOS);
@@ -68,7 +71,13 @@ function mergeTodos(states: Record<HomeArea, AreaState>): HomeTodo[] {
 
 export default function HomePage() {
   const session = useSession();
-  const [states, setStates] = useState<Record<HomeArea, AreaState>>({ trials: EMPTY, blog: EMPTY, clips: EMPTY, cards: EMPTY });
+  const [states, setStates] = useState<Record<HomeArea, AreaState>>({
+    trials: EMPTY,
+    blog: EMPTY,
+    clips: EMPTY,
+    cards: EMPTY,
+    shortforms: EMPTY,
+  });
   // 풀린 로그인(무신사·쿠팡·Codex). 못 읽으면 조용히 넘어간다
   const [lostLogins, setLostLogins] = useState<ServiceLoginView[]>([]);
 
@@ -82,10 +91,10 @@ export default function HomePage() {
       (data) => !cancelled && setLostLogins(data.items.filter((item) => item.state === "lost")),
       () => {},
     );
-    for (const area of AREAS) {
-      homeApi.summary(area.id).then(
-        (data) => !cancelled && setStates((cur) => ({ ...cur, [area.id]: { data, error: false, loaded: true } })),
-        () => !cancelled && setStates((cur) => ({ ...cur, [area.id]: { data: null, error: true, loaded: true } })),
+    for (const id of TODO_AREAS) {
+      homeApi.summary(id).then(
+        (data) => !cancelled && setStates((cur) => ({ ...cur, [id]: { data, error: false, loaded: true } })),
+        () => !cancelled && setStates((cur) => ({ ...cur, [id]: { data: null, error: true, loaded: true } })),
       );
     }
     return () => {
@@ -99,7 +108,7 @@ export default function HomePage() {
   useEffect(() => {
     if (session) setGreeting(pickGreeting(name));
   }, [session, name]);
-  const loaded = AREAS.every((a) => states[a.id].loaded);
+  const loaded = TODO_AREAS.every((id) => states[id].loaded);
   const todos = mergeTodos(states);
 
   return (
