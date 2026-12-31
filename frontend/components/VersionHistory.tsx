@@ -11,7 +11,7 @@ const when = (iso: string) =>
 /**
  * 버전 기록: 직접 수정, 다시 쓰기, 수정 요청, 되돌리기 전의 글을 서버가 보관한다. 펼쳤을 때만 불러온다.
  * 되돌리기는 초안(draft)에서만 된다. 지금 내용은 "되돌리기 전" 버전으로 남는다.
- * 서버에 버전 기록이 아직 없으면(404) 예전 1단계 되돌리기만 보여준다.
+ * 서버에 버전 기록이 아직 없으면(404) AI가 바꾸기 전으로 되돌리기만 보여준다.
  */
 export function VersionHistory({
   post,
@@ -85,8 +85,8 @@ export function VersionHistory({
 
       {post.can_undo && canRestore && (
         <div className="actions" style={{ marginTop: 8 }}>
-          <button type="button" className="btn grow" disabled={busy} onClick={() => run(() => api.undo(post.id))}>
-            방금 바뀐 것 되돌리기
+          <button type="button" className="btn grow" disabled={busy} onClick={() => run(() => api.undo(post.id, post.updated_at))}>
+            AI가 바꾸기 전으로 되돌리기
           </button>
         </div>
       )}
