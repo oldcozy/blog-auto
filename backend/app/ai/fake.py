@@ -119,7 +119,7 @@ def _basic_body(memo: Memo, subject: str, photo_count: int, naver: bool) -> list
         parts += [f"[사진{i}]", f"사진 {i}에 대한 **설명** 문단입니다."]
     if naver:
         parts += ["---", "> 또 오고 싶은 곳이에요"]
-    return parts + _summary(memo, "## 한눈에 정리")
+    return parts
 
 
 def _review_body(memo: Memo, subject: str, photo_count: int) -> list[str]:
@@ -130,14 +130,7 @@ def _review_body(memo: Memo, subject: str, photo_count: int) -> list[str]:
     for i in range(1, photo_count + 1):
         parts += [f"[사진{i}]", f"{{파랑:사진 {i} 이야기}}\n짧은 줄로 쓴 설명이에요.\n{{분홍:놓치면 안 될 점!}}"]
     parts.append("솔직한 총평 문단이에요.")
-    return parts + _summary(memo, "{파랑:한눈에 정리}")
-
-
-def _summary(memo: Memo, heading: str) -> list[str]:
-    """메모에 적은 것만 한 줄씩. 두 줄이 안 되면 넣지 않는다(실제 지시문과 같은 규칙)."""
-    pairs = [("방문", memo.visit), ("아쉬운 점", memo.downside), ("주차", memo.parking or memo.store.parking)]
-    lines = [f"{label}: {value}" for label, value in pairs if value]
-    return [heading, "\n".join(lines)] if len(lines) >= 2 else []
+    return parts
 
 
 def _title(memo: Memo, subject: str) -> str:
