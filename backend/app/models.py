@@ -23,7 +23,6 @@ DECOR_STYLES = (STYLE_NAVER, STYLE_PLAIN, STYLE_REVIEW)
 # 참고 블로그 컨셉: "ref:<reference_styles.id>", 여러 개 중 글마다 하나를 고르는 "ref:<id>,<id>,..."(2~5개),
 # 예전 글의 "ref:auto"(등록된 참고 글 전체에서 하나)
 REF_AUTO = "ref:auto"
-MAX_REF_IDS = 5
 DECOR_STYLE_PATTERN = r"ref:(auto|\d{1,9}(,\d{1,9}){0,4})"
 DECOR_STYLE_ERROR = (
     "컨셉은 naver, plain, review, 참고 글 ref:<번호> 또는 ref:<번호>,<번호>,...(2~5개, 중복 없이), ref:auto 중 하나입니다"
@@ -797,24 +796,18 @@ CLIP_RENDER_QUEUED = "render_queued"  # 영상 만들기 대기
 CLIP_RENDERING = "rendering"  # 워커가 ffmpeg로 영상을 만드는 중
 CLIP_DONE = "done"  # 지금 장면 표·음악으로 만든 영상 있음
 CLIP_FAILED = "failed"  # 첫 대본 만들기 실패(장면 표 없음)
-CLIP_STATUSES = (
-    CLIP_NEW, CLIP_SCRIPT_QUEUED, CLIP_SCRIPTING, CLIP_READY, CLIP_RENDER_QUEUED, CLIP_RENDERING, CLIP_DONE, CLIP_FAILED,
-)
 CLIP_WORKING = (CLIP_SCRIPT_QUEUED, CLIP_SCRIPTING, CLIP_RENDER_QUEUED, CLIP_RENDERING)
 # 영상 스타일(2026-12-04 사용자 결정). 1단계 영상은 basic, 예전 클립도 basic
 CLIP_STYLE_BASIC = "basic"  # 기본: 천천히 확대·이동, 아래쪽 자막 상자
 CLIP_STYLE_SHORTS = "shorts"  # 숏폼 자막형: 빠른 컷·펀치인, 크고 굵은 자막이 구절씩, 강조 단어 색
 CLIP_STYLE_INFO = "info"  # 정보형: 위 제목 띠 고정, 가운데 사진, 아래 자막, 마지막은 가게 정보 카드
 CLIP_STYLE_STORY = "story"  # 해설형(6단계): 인트로 카드 + 해설에 맞춘 짧은 자막 + 가게 정보 아우트로. 화면이 새 클립에 먼저 고른다
-CLIP_STYLES = (CLIP_STYLE_BASIC, CLIP_STYLE_SHORTS, CLIP_STYLE_INFO, CLIP_STYLE_STORY)
 # 소리(5단계, 2026-12-04 사용자 결정): 클립마다 고른다. 나중에 '해설 음성'이 층으로 더해질 수 있다(render.final_command)
 CLIP_SOUND_MUSIC = "music"  # 음악만(음악을 안 골랐으면 무음)
 CLIP_SOUND_MIX = "mix"  # 현장 소리 + 음악(음악은 작게)
 CLIP_SOUND_LIVE = "live"  # 현장 소리만
-CLIP_SOUNDS = (CLIP_SOUND_MUSIC, CLIP_SOUND_MIX, CLIP_SOUND_LIVE)
 # 클립에 직접 올린 소재(영상·세로 원본 사진, app/clips/media.py)
 MEDIA_VIDEO = "video"
-MEDIA_PHOTO = "photo"
 MEDIA_QUEUED = "queued"  # 영상: 워커 변환 대기(원본 파일이 source에 있음)
 MEDIA_CONVERTING = "converting"  # 워커가 ffmpeg로 바꾸는 중
 MEDIA_READY = "ready"  # 장면에 쓸 수 있음(사진은 올리자마자)
@@ -839,7 +832,6 @@ class ClipMusic(Base):
 
 CLIP_MAKER_SSEOBOM = "sseobom"
 CLIP_MAKER_MUSE = "muse"
-CLIP_MAKERS = (CLIP_MAKER_SSEOBOM, CLIP_MAKER_MUSE)
 
 
 class Clip(Base):

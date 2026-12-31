@@ -73,10 +73,6 @@ def estimate_usd(sf: models.Shortform) -> float:
     return round(usd, 6)
 
 
-def estimate_krw(sf: models.Shortform) -> int:
-    return budget.usd_to_krw(estimate_usd(sf))
-
-
 # ---------- 대본 문장 고치기·직접 확인(API는 화면 이슈 #6) ----------
 
 def _wished(sf: models.Shortform) -> str:

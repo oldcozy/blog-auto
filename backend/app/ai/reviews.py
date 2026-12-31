@@ -183,11 +183,6 @@ def _rules(request: "ReviewRequest | None") -> ReviewRules:
     return rules_for(request.platform, request.kind) if request is not None else DEFAULT_RULES
 
 
-def notice_for(platform: str, kind: str) -> str:
-    """끝에 붙이는 무상 제공 문구. 체험단이 아니면 빈 값."""
-    return rules_for(platform, kind).notice
-
-
 def _without_notices(text: str) -> str:
     for notice in NOTICES:
         text = text.replace(notice, "")

@@ -13,6 +13,7 @@ from app import models, muse_spec, worker
 from app.config import get_settings
 from app.db import SessionLocal
 from app.shortform import jobs, motion, narration, providers, voice
+from tests.shortform_reuse import reused
 from tests.test_accounts import accounts  # noqa: F401
 from tests.test_muse_feed import feed, make_token, muse_env  # noqa: F401
 from tests.test_muse_results import env, needs_ffmpeg  # noqa: F401
@@ -79,22 +80,24 @@ def answer(token: str, state: dict, speed: float = 1.0) -> int:
 def finished(client, ids, state, motion_on: bool = False) -> tuple[str, int]:
     """목소리 먼저로 만든 '영상 확인' 편."""
     token, sf_id = make_token(client), make(ids[0], status=models.SF_ASSETS_QUEUED)
-    run_until(sf_id, models.SF_VOICE_WAIT)
-    post(client, sf_id, "narration")
-    answer(token, state)
-    post(client, sf_id, "render", voice_mode="upload", motion=motion_on)
-    run_until(sf_id, models.SF_FINAL_REVIEW)
+    with reused():
+        run_until(sf_id, models.SF_VOICE_WAIT)
+        post(client, sf_id, "narration")
+        answer(token, state)
+        post(client, sf_id, "render", voice_mode="upload", motion=motion_on)
+        run_until(sf_id, models.SF_FINAL_REVIEW)
     return token, sf_id
 
 
 def finished_old_way(client, ids, state, tmp_path, motion_on: bool = False) -> tuple[str, int]:
     """목소리 없이 만든 영상에 뮤즈가 목소리를 입혀 준(kind=voice, with_voice) '영상 확인' 편."""
     token, sf_id = make_token(client), make(ids[0], status=models.SF_ASSETS_QUEUED)
-    run_until(sf_id, models.SF_VOICE_WAIT)
-    post(client, sf_id, "render", voice_mode="none", motion=motion_on)
-    run_until(sf_id, models.SF_FINAL_REVIEW)
-    post(client, sf_id, "muse-voice")
-    give_old_voice(token, state, tmp_path)
+    with reused():
+        run_until(sf_id, models.SF_VOICE_WAIT)
+        post(client, sf_id, "render", voice_mode="none", motion=motion_on)
+        run_until(sf_id, models.SF_FINAL_REVIEW)
+        post(client, sf_id, "muse-voice")
+        give_old_voice(token, state, tmp_path)
     return token, sf_id
 
 

@@ -21,6 +21,7 @@ from app.ai import shortform as writer
 from app.ai import shortform_picture as picture
 from app.ai import story as stories
 from app.clips.scenes import plain_text, text_len
+from app.shortform import tags as hashtags
 
 logger = logging.getLogger(__name__)
 
@@ -264,9 +265,12 @@ def build_script_prompt(topic: str, title: str, image_on: bool = False, wish: st
 [강조 색] 장면마다 accent를 하나 고릅니다(그 장면의 ==핵심어== 자막 색).
 {writer.ACCENT_RULE}
 
+[검색 해시태그] tags에 올릴 때 붙일 말을 4~6개 적습니다. 사람들이 검색창에 칠 이름말(이야기의 소재·장소·분야)이고
+'#'·띄어쓰기·조사·서술어·실제 사람이나 상표 이름 없이 씁니다.
+
 [답 형식] JSON 하나만:
 {{"plots": [{{"line": "...", "weak": "..."}}, {{"line": "...", "weak": "..."}}, {{"line": "...", "weak": "..."}}], "picked": 1, "picked_why": "...",
- "want": "...", "flip": "...", "ending": "...", "characters": [{{"name": "나", "look": "..."}}], "new_title": "",
+ "want": "...", "flip": "...", "ending": "...", "characters": [{{"name": "나", "look": "..."}}], "new_title": "", "tags": ["", "", "", ""],
  "visual_style": "...", "visual_context": "...", "hero": "...",
  "scenes": [{{"text": "...", "speaker": "", "because": "", "gag": "", "accent": "key",
  "visual": {{"kind": "upload_video", "shot": "wide", "setting": "...", "change": "A → B", "action": "..."}}}}]}}
@@ -554,7 +558,7 @@ def read(data: dict, scenes: list[dict], topic: str, title: str) -> dict:
     if named and not new_title:  # 실제 이름이 든 제목으로는 승인하지 못한다: 바꿀 제목을 꼭 하나 권한다
         new_title = _t(without_names(title, around), stories.TITLE_MAX)
     return {"hooks": [], "hook": plain_text(scenes[0]["text"]), "new_title": new_title, "new_title_why": "name" if named else "", "title_question": "", "answer": "", "expect": "",
-            "turns": [], "drop": [], "chosen": "", "plots": plots, "picked": picked, "picked_why": _t(data.get("picked_why"), WHY_MAX),
+            "turns": [], "drop": [], "chosen": "", "tags": hashtags.clean(data.get("tags")), "plots": plots, "picked": picked, "picked_why": _t(data.get("picked_why"), WHY_MAX),
             "want": _t(data.get("want"), 200), "flip": _t(data.get("flip"), 200), "ending": _t(data.get("ending"), 200),
             "characters": [{"name": _t(who.get("name"), 40), "look": _t(who.get("look"), 200)} for who in _dicts(data.get("characters"))[:5] if _t(who.get("name"), 40)]}
 

@@ -29,7 +29,6 @@ DAILY_MAX_COUNT = 150  # 자동 고르기 최대 후보 수(수동 기본값과 
 MAX_SCANNED_IDS = 1000  # 고르기 결과 하나에서 받는 본 번호 수 상한
 MAX_DAYS = 31
 NO_PROMPT = "취향 문구를 한 번 적고 고르기를 돌리면 매일 소식이 시작돼요"
-ACTIVE = ("queued", "running")
 # 자동 고르기가 로그인 풀림이 아닌 이유(시간 초과·Aside 실행 실패 등)로 실패하면 그날 한 번만 이만큼 뒤에 다시 한다(2026-11-18 사용자 결정)
 DAILY_RETRY_AFTER = timedelta(hours=1)
 # 다시 하지 않는 실패: 로그인 풀림(로그인·본인 인증)과 프로필 없음
@@ -75,10 +74,6 @@ def _manual_today(session: Session, owner_id: int, current: datetime) -> bool:
         models.TrialPick.owner_id == owner_id, models.TrialPick.trigger != "daily",
         models.TrialPick.created_at >= day_start(kst_day(current)), models.TrialPick.status.in_(MANUAL_COUNTS),
     ).limit(1)) is not None
-
-
-def _made_daily_today(session: Session, owner_id: int, current: datetime) -> bool:
-    return bool(_daily_today(session, owner_id, current))
 
 
 def retry_at(session: Session, picks: list[models.TrialPick]) -> datetime | None:

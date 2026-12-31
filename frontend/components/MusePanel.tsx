@@ -93,7 +93,6 @@ export function MuseNotes({ notes }: { notes: string }) {
 
 /** 뮤즈 지우기·취소 확인 문구(상세·목록이 같은 말을 쓴다, docs/tasks/clips-ux-audit.md 5절). */
 export const MUSE_DELETE_LABEL = "뮤즈 영상 지우기";
-export const MUSE_DELETE_WHAT = "뮤즈 영상과 요청 메모가 지워져요.";
 
 /** 뮤즈 영상 지우기 확인 문구: 어느 요청(받은·보낸 시각)의 무엇이 지워지는지, 진행 중이면 먼저 취소된다는 것, 따로 진행 중인 새 요청은 그대로라는 것. */
 export function museDeleteWhat(request: MuseRequest, newer?: MuseRequest | null): string {
@@ -139,7 +138,7 @@ function CompactResult({ result }: { result: MuseResult }) {
     <div style={{ margin: "8px 0 0" }}>
       <button type="button" className={css.museThumb} onClick={() => setOpen(true)} aria-label={`${MUSE_VARIANT_LABEL[result.variant]} 영상 펼치기`}>
         <video src={`${museResultUrl(result)}#t=0.1`} muted playsInline preload="metadata" aria-hidden="true" tabIndex={-1} />
-        <span className="play" aria-hidden="true">▶</span>
+        <span className={css.play} aria-hidden="true">▶</span>
         <span className="small">
           {MUSE_VARIANT_LABEL[result.variant]} · {secondsLabel(result.seconds)}
         </span>

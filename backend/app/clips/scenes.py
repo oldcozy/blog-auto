@@ -2,7 +2,7 @@
 
 장면 하나: {"photo": 사진 번호(글의 [사진N], 1부터), "text": 자막, "seconds": 길이(초)}.
 직접 올린 소재(5단계)를 쓰는 장면은 "photo" 대신 {"media": clip_media.id, "start": 영상 시작 초}(사진 소재는 start 0).
-나중에 인트로·아우트로처럼 사진도 소재도 아닌 장면이 생기면 같은 자리에 다른 키(예: "kind")를 더한다(scene_source).
+나중에 인트로·아우트로처럼 사진도 소재도 아닌 장면이 생기면 같은 자리에 다른 키(예: "kind")를 더한다.
 첫 장면은 멈추게 하는 한 문장(크게), 마지막 장면은 가게 이름·지역(+ 영상이 '자세한 후기는 블로그에서'를 붙인다).
 
 자막 표시(2026-12-04, 스타일): `==단어==`는 강조 색(블로그 본문과 같은 꼴). 정보형만 남기고, 기본·쇼츠 자막형은
@@ -284,12 +284,6 @@ def scene_media(scene: dict) -> int | None:
     """장면이 직접 올린 소재를 가리키면 그 id, 글 사진이면 None."""
     media = scene.get("media")
     return media if isinstance(media, int) and not isinstance(media, bool) else None
-
-
-def scene_source(scene: dict) -> tuple[str, int]:
-    """('media', id) | ('photo', 번호)."""
-    media = scene_media(scene)
-    return ("media", media) if media is not None else ("photo", int(scene.get("photo") or 0))
 
 
 def clean_start(value, media: MediaRef | None, seconds: float) -> float:

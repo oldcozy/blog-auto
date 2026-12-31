@@ -64,6 +64,7 @@ infra 표준 "작업자 맡기기" 흐름을 따른다(긴 설명은 복사하�
 - **회귀 막기**(작업자는 지난 대화를 모른다):
   - 파일을 고치기 전에 그 파일의 과거 수정을 본다: `git log --oneline -i --grep=fix -- <파일>`과 배정서 "과거 결함". 관련된 것이 있으면 그 커밋·시험을 읽고, PR에 "관련 과거 수정 확인함: <커밋들>"(없으면 "없음")을 적는다.
   - 버그를 고치면 그 버그를 다시 잡는 시험을 같이 넣는다.
+  - **새 주소(라우트)를 더하면** `pytest tests/test_access_login.py tests/test_access_accounts.py`(약 15초)를 돌린다. 로그인·주인 확인 누락을 잡고, 새 번호 칸이면 채우는 법을 더하라고 알려 준다.
   - 하위 에이전트를 쓰면 배정서 전문(이슈 링크)을 그대로 넘기고 범위를 넓히지 않는다.
 - **맡음 확인**(infra `7da44d5`, 시작하자마자 코드를 보기 전에): 무작위 표식(`date +%s%N | sha256sum | cut -c1-8`)으로 이슈에 `[작업자 맡음] <배정 키> <표식>` 댓글을 달고, 20초 뒤 다시 읽어 최근 15분 안의 `[작업자 맡음]` 중 가장 먼저 달린 것이 내 것이 아니면 아무것도 하지 않고 끝낸다(12-12 #6에서 라벨 하나에 작업자 둘이 떠 `-dup` 브랜치가 생김).
 - **댓글 다시 읽기**: PR을 열기 직전과 `[작업자 보고]`를 달기 직전에 이슈 댓글을 다시 읽고, 새 `[메인]` 댓글이 있으면 반영한 뒤 끝낸다(12-12 #6: 작업 중 달린 [메인] 댓글 둘을 못 읽음).
@@ -106,6 +107,6 @@ infra 표준 "작업자 맡기기" 흐름을 따른다(긴 설명은 복사하�
 
 ## 확인 명령 (클라우드 리눅스, 준비는 `.github/workflows/ci.yml`과 같게)
 - **시험은 고친 부분만**(12-14 사용자 지적 "클라우드 세션이 더 오래 걸린다", infra `cloud-workers.md`): 작업자는 고친 영역의 시험 파일(`pytest tests/<고친 영역>.py`)과 `tsc`만 돌리고 바로 PR을 연다. **전체 pytest는 돌리지 않는다**. 전체 시험은 PR CI가 한 번만 돌리고, CI가 빨가면 그 실패만 고친다. 배정서 "끝낼 때"에 전체 명령이 적혀 있어도 이 규칙이 먼저다.
-- 백엔드(전체는 CI에서): `cd backend && python -m pip install -q -r requirements-dev.txt && python -m pytest -q -p no:cacheprovider`(Python 3.12, 전체 약 6분). 하나만: `... -m pytest tests/<파일> -q`. CI는 한글 글꼴 `fonts-nanum`을 깔고 돈다. 클라우드 환경(Default)은 네 저장소가 같이 써서 앱 전용 패키지가 없으므로, 배정서 "준비:" 줄의 설치를 먼저 한다(infra 표준 "클라우드 작업 환경", 12-10). 설치가 안 되면 PR에 "못 함"과 글꼴 탓으로 실패한 시험 수를 적고 PR CI로 대신한다(첫 작업 PR #1은 글꼴이 없어 347개 실패). ffmpeg가 없으면 영상 그리기 시험은 건너뛴다(메인이 Docker로 돌린다).
-- 전체를 빨리 돌릴 때(병렬, 4코어 약 2분 40초): `cd backend && python -m pytest -q -p no:cacheprovider -n auto`(`pytest-xdist`는 `requirements-dev.txt`에 있다).
+- 백엔드(전체는 CI에서): `cd backend && python -m pip install -q -r requirements-dev.txt && python -m pytest -q -p no:cacheprovider`(Python 3.12, 시험 4600여 개라 한 줄로 돌리면 훨씬 오래 걸린다). 하나만: `... -m pytest tests/<파일> -q`. CI는 한글 글꼴 `fonts-nanum`을 깔고 돈다. 클라우드 환경(Default)은 네 저장소가 같이 써서 앱 전용 패키지가 없으므로, 배정서 "준비:" 줄의 설치를 먼저 한다(infra 표준 "클라우드 작업 환경", 12-10). 설치가 안 되면 PR에 "못 함"과 글꼴 탓으로 실패한 시험 수를 적고 PR CI로 대신한다(첫 작업 PR #1은 글꼴이 없어 347개 실패). ffmpeg가 없으면 영상 그리기 시험은 건너뛴다(메인이 Docker로 돌린다).
+- 전체를 빨리 돌릴 때(병렬, 4코어 약 12분 30초. 2026-12-31 #256에서 잼, GitHub CI는 13~22분에 제한 30분): `cd backend && python -m pytest -q -p no:cacheprovider -n auto`(`pytest-xdist`는 `requirements-dev.txt`에 있다).
 - 프런트: `cd frontend && npm ci && npx tsc --noEmit`(Node 24). 린트 스크립트는 없다.
