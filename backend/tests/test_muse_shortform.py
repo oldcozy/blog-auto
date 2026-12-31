@@ -186,7 +186,7 @@ def test_others_do_not_see_muse_fields(sf_env):
     entrust(a, sf_id, note="메모")
     assert view(b, sf_id)["muse_voice"] is None
     listed = a.get("/api/shortforms").json()
-    assert listed and all(item["muse_voice"] is None for item in listed)
+    assert listed and all("muse_voice" not in item for item in listed)  # 목록에는 칸이 없다(#223)
 
 
 def test_rerender_makes_request_stale_and_video_404(sf_env):

@@ -470,8 +470,9 @@ def test_others_can_read_visuals(client):
     sf = _voice_wait(client, {2: models.SF_ASSET_UPLOAD_VIDEO})
     _set(sf["id"], owner_id=_other_user_id())
     listed = client.get("/api/shortforms", params={"scope": "others"}).json()
-    mine = next(item for item in listed if item["id"] == sf["id"])
-    assert _visual(mine, 2)["full_prompt"] and not mine["can_edit"]
+    assert [(item["id"], item["can_edit"]) for item in listed] == [(sf["id"], False)]
+    seen = _get(client, sf["id"])
+    assert _visual(seen, 2)["full_prompt"] and not seen["can_edit"]
 
 
 def test_state_change_while_receiving_drops_the_file(client, monkeypatch):

@@ -21,7 +21,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, defer, selectinload
 
 from app import models, muse
 from app.ai import examples
@@ -216,12 +216,12 @@ class ShortformOut(BaseModel):
     can_edit: bool
     created_at: datetime
     updated_at: datetime
-    # 뮤즈 목소리(12-21 #95, 한 편 보기에만, 목록은 null): {request, result, stale, blocked, last}(muse.shortform_voice_view)
+    # 뮤즈 목소리(12-21 #95, 한 편 보기에만): {request, result, stale, blocked, last}(muse.shortform_voice_view)
     muse_voice: dict | None = None
     # 목소리 먼저(12-23 #122, 한 편 보기에서 주인에게만): narration.view
     narration: dict | None = None
     finish: dict | None = None  # 초안 → 확정 → 고화질(이슈 #179): {stage, label, can_confirm, can_approve}(finish.view). 그 차례를 쓰지 않는 편은 null
-    motion: dict | None = None  # 그림 움직임(이슈 #128, 한 편 보기와 목록의 일하는 인형 편에만): motion.view
+    motion: dict | None = None  # 그림 움직임(이슈 #128, 한 편 보기에만): motion.view
     sound: dict | None = None  # 소리(이슈 #147): soundtrack.view
     voice_pace: dict | None = None  # 목소리 빠르기(이슈 #147): pace.view
     final_review: dict | None = None  # 완성본 검수(이슈 #147): {items: [{n, at, why}], checked, opening: {still, stay, why}}, 영상 확인에서만
@@ -238,6 +238,63 @@ class ShortformOut(BaseModel):
     continues: dict | None = None  # [이어서 만들기]로 만든 편이면 앞 편 {id, title}
     can_continue: bool = False  # [이어서 만들기]를 할 수 있다(병맛 대본을 승인한 뒤)
     changes: dict[str, dict] = {}  # 바꿀 것마다 {remake, keep}(depends.preview): 누르기 전에 보여 준다
+
+
+class ListThumb(BaseModel):
+    """목록 줄의 작은 그림: 그림 파일이 있는 첫 장면(올린 영상 조각은 빼고). 주소는 /scenes/{n}/file?v={file_v}."""
+    n: int
+    file_v: str
+
+
+class ListDollWaiting(BaseModel):
+    waiting: str
+
+
+class ListMotion(BaseModel):
+    """motion.view에서 목록의 '지금 하는 일' 한 줄이 읽는 것만."""
+    working: bool
+    waiting_turn: bool
+    eta_seconds: float
+    agent_state: str
+    doll: ListDollWaiting | None
+
+
+class ListFinish(BaseModel):
+    stage: str
+
+
+class ListPasted(BaseModel):
+    filling: bool
+
+
+class ShortformListItem(BaseModel):
+    """목록 한 줄: 목록 화면(frontend/app/shortform/page.tsx)이 읽는 칸만(이슈 #223). 대본·그림 칸·조사 자료는 한 편 보기에서만 보낸다."""
+    id: int
+    status: str
+    status_label: str
+    next_action: str
+    working: bool
+    queue_ahead: int | None
+    error: str  # 앞 LIST_ERROR_MAX자(화면은 첫 줄을 두 줄까지만 보인다)
+    seed: str
+    topic: str
+    title: str
+    mood: str
+    rewriting: bool
+    pasted: ListPasted | None
+    scene_count: int
+    scene_texts: list[str]  # 앞 두 장면의 글
+    thumb: ListThumb | None
+    video_seconds: float
+    has_video: bool
+    motion: ListMotion | None  # 일하는 인형 편에만
+    finish: ListFinish | None
+    owner: OwnerOut | None
+    can_edit: bool
+    created_at: datetime
+
+
+LIST_ERROR_MAX = 300
 
 
 class UsageOut(BaseModel):
@@ -262,16 +319,25 @@ def _asset_out(sf: models.Shortform, asset: models.ShortformAsset) -> AssetOut:
     )
 
 
+def _status_label(sf: models.Shortform, moving: dict | None) -> str:
+    if moving:
+        return moving.get("label") or f"움직임 만드는 중 {moving['done']}/{moving['total']}"
+    return paste.FILLING if paste.filling(sf) else states.label(sf.status)
+
+
+def _working(sf: models.Shortform) -> bool:
+    return sf.status in states.QUEUED or sf.status in states.WORKING
+
+
 def shortform_out(sf: models.Shortform, user: models.User, muse_voice: dict | None = None,
                   narration_view: dict | None = None, motion_view: dict | None = None,
                   moving: dict | None = None, queue_ahead: int | None = None) -> ShortformOut:
     owner = sf.owner
-    label = (moving.get("label") or f"움직임 만드는 중 {moving['done']}/{moving['total']}") if moving else paste.FILLING if paste.filling(sf) else states.label(sf.status)
     mine = sf.owner_id == user.id
     blockers = review.script_blockers(sf) if sf.status == models.SF_SCRIPT_REVIEW else []
     return ShortformOut(
-        id=sf.id, status=sf.status, status_label=label, next_action=states.NEXT_ACTION.get(sf.status, ""),
-        working=sf.status in states.QUEUED or sf.status in states.WORKING, queue_ahead=queue_ahead, error=doll.plain(sf.error), seed=sf.seed,
+        id=sf.id, status=sf.status, status_label=_status_label(sf, moving), next_action=states.NEXT_ACTION.get(sf.status, ""),
+        working=_working(sf), queue_ahead=queue_ahead, error=doll.plain(sf.error), seed=sf.seed,
         candidates=list(sf.candidates or []), topic=sf.topic, title=sf.title, angle=sf.angle,
         target_seconds=sf.target_seconds, research=dict(sf.research or {}), scenes=refit.with_stale(accent.with_accents(sf.scenes)), accents=accent.palette_out(),
         options=_shown_options(sf), assets=[_asset_out(sf, a) for a in sf.assets],
@@ -389,21 +455,51 @@ def shortform_usage(session: Session = Depends(get_session), user: models.User =
     )
 
 
-@router.get("/shortforms", response_model=list[ShortformOut])
+@router.get("/shortforms", response_model=list[ShortformListItem])
 def list_shortforms(
     scope: Literal["all", "mine", "others"] = "mine",
     session: Session = Depends(get_session), user: models.User = Depends(current_user),
-) -> list[ShortformOut]:
+) -> list[ShortformListItem]:
     query = _query().where(_scope_filter(models.Shortform, scope, user)).order_by(models.Shortform.id.desc())
-    return [shortform_out(sf, user, motion_view=_list_motion(session, sf), moving=motion.progress(session, sf), queue_ahead=jobs.queue_ahead(session, sf))
-            for sf in session.scalars(query)]
+    # 목록이 안 쓰는 큰 칸은 DB에서 읽지 않는다
+    query = query.options(defer(models.Shortform.research), defer(models.Shortform.candidates), defer(models.Shortform.description))
+    return [_list_item(session, sf, user) for sf in session.scalars(query)]
 
 
-def _list_motion(session: Session, sf: models.Shortform) -> dict | None:
+def _list_item(session: Session, sf: models.Shortform, user: models.User) -> ShortformListItem:
+    owner = sf.owner
+    moving = motion.progress(session, sf)
+    scenes = sf.scenes or []
+    return ShortformListItem(
+        id=sf.id, status=sf.status, status_label=_status_label(sf, moving), next_action=states.NEXT_ACTION.get(sf.status, ""),
+        working=_working(sf), queue_ahead=jobs.queue_ahead(session, sf), error=doll.plain(sf.error)[:LIST_ERROR_MAX],
+        seed=sf.seed, topic=sf.topic, title=sf.title, mood=mood.wanted(sf), rewriting=bool(rewrite.marker(sf)),
+        pasted=ListPasted(filling=True) if paste.filling(sf) else None,
+        scene_count=len(scenes), scene_texts=[str(scene.get("text") or "") for scene in scenes[:2]], thumb=_list_thumb(sf),
+        video_seconds=sf.video_seconds, has_video=bool(sf.video_path), motion=_list_motion(session, sf),
+        finish=ListFinish(stage=finish.of(sf)) if sf.status in finish.SHOWN and finish.of(sf) else None,
+        owner=OwnerOut(id=owner.id, display_name=owner.display_name) if owner else None, can_edit=sf.owner_id == user.id,
+        created_at=sf.created_at,
+    )
+
+
+def _list_thumb(sf: models.Shortform) -> ListThumb | None:
+    """장면 순서로 첫 그림 파일. 고르는 법은 assets.scene_visuals의 has_file·asset_kind·file_v와 같다(파일은 열지 않는다)."""
+    live = jobs.live_assets(sf)
+    for index, scene in enumerate(sf.scenes or [], start=1):
+        n = int(scene.get("n") or index)
+        asset = live.get(n)
+        if asset is not None and asset.path and asset.kind != models.SF_ASSET_UPLOAD_VIDEO:
+            return ListThumb(n=n, file_v=thumbs.version(asset.id, asset.path))
+    return None
+
+
+def _list_motion(session: Session, sf: models.Shortform) -> ListMotion | None:
     """목록에서도 인형 편이 무엇을 기다리는지 말한다(이슈 #198): 노트북 프로그램이 꺼져 있는데 'AI 그림을 만들고 있어요'라고 하지 않게.
     일하는 인형 편만 읽는다(나머지 줄에는 쓸 곳이 없다)."""
-    working = sf.status in states.QUEUED or sf.status in states.WORKING
-    return motion.view(session, sf) if working and look.is_doll(sf) else None
+    if not (_working(sf) and look.is_doll(sf)):
+        return None
+    return ListMotion.model_validate(motion.view(session, sf))  # 모르는 칸(장면별 진행 등)은 버린다
 
 
 @router.post("/shortforms", status_code=201, response_model=ShortformOut)

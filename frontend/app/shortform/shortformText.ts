@@ -1,4 +1,4 @@
-import type { FactColor, Shortform, ShortformClaim, ShortformNarration, ShortformStatus } from "@/lib/api";
+import type { FactColor, Shortform, ShortformClaim, ShortformListItem, ShortformNarration, ShortformProgress, ShortformStatus } from "@/lib/api";
 import { SHORTFORM_MUSE_VOICES } from "@/lib/api/muse";
 
 /** 한 편 화면의 단계 띠(설계 3-5): 주제 → 대본·사실 → 그림·영상 조각·목소리 → 영상 → 올리기. */
@@ -52,7 +52,7 @@ export const stepIndex = (step: Step) => STEPS.findIndex((s) => s.id === step);
 const QUEUED: ShortformStatus[] = ["topic_queued", "research_queued", "script_queued", "check_queued", "assets_queued", "voice_queued", "render_queued"];
 
 /** 목록·머리의 상태 배지 색(globals.css .badge). */
-export function statusBadge(sf: Shortform): string {
+export function statusBadge(sf: Pick<Shortform, "status" | "working">): string {
   if (sf.status === "approved") return "approved";
   if (sf.status === "cancelled") return "failed";
   if (sf.working) return QUEUED.includes(sf.status) ? "queued" : "generating";
@@ -60,7 +60,7 @@ export function statusBadge(sf: Shortform): string {
 }
 
 /** 움직이는 인형 편인가(#179). 목록에서는 일하는 편만 안다(서버 api._list_motion). */
-export const isDoll = (sf: Shortform): boolean => Boolean(sf.motion?.doll);
+export const isDoll = (sf: Pick<ShortformProgress, "motion">): boolean => Boolean(sf.motion?.doll);
 
 /** 인형 편에 넣어 둔 그림·영상 조각의 장면인가. 빼야 인형 장면으로 짤 수 있다(#185, 서버 doll.remake_refusal). 인형 편이 아니면 언제나 거짓. */
 export const ownPicture = (sf: Shortform, n: number): boolean =>
@@ -69,11 +69,11 @@ export const ownPicture = (sf: Shortform, n: number): boolean =>
 const TURN_LINE = "노트북이 다른 편을 그리고 있어 차례를 기다려요. 끝나면 저절로 이어서 해요.";
 
 /** 노트북 프로그램이 꺼져 기다리는 까닭을 맨 위 진행 칸이 이미 말하는가(#205: 같은 말을 두 번 하지 않는다). */
-export const waitingToldAbove = (sf: Shortform): boolean =>
+export const waitingToldAbove = (sf: ShortformProgress): boolean =>
   sf.working && isDoll(sf) && Boolean(sf.motion?.doll?.waiting) && (sf.status.startsWith("assets_") || (sf.status === "render_queued" && Boolean(sf.motion?.working)));
 
 /** 인형 편에서 노트북이 하는 일. 멈춰 기다리면 그 까닭이 먼저. */
-function dollLine(sf: Shortform): string {
+function dollLine(sf: ShortformProgress): string {
   if (sf.motion?.doll?.waiting) return `${sf.motion.doll.waiting}.`;
   if (sf.motion?.waiting_turn) return TURN_LINE;
   const left = sf.motion?.eta_seconds ? ` ${Math.max(1, Math.round(sf.motion.eta_seconds / 60))}분쯤 남았어요.` : "";
@@ -85,7 +85,7 @@ function dollLine(sf: Shortform): string {
 }
 
 /** 지금 워커가 하는 일을 쉬운 말로(진행 카드). */
-export function workingLine(sf: Shortform): string {
+export function workingLine(sf: ShortformProgress): string {
   // 노트북 프로그램이 꺼져 있으면 차례가 와도 시작하지 않는다: 그 까닭이 먼저(#198)
   if (waitingToldAbove(sf)) return dollLine(sf);
   // 줄에 서 있기만 하면 일하는 것처럼 말하지 않는다(#154)
@@ -139,7 +139,7 @@ export function workingLine(sf: Shortform): string {
 }
 
 /** 사람 차례면 배지 하나로 "내 차례: 대본 확인"(#205). 앱이 하는 중이거나 남의 것이면 지금 상태. */
-export const stateLabel = (sf: Shortform): string => (sf.can_edit && sf.next_action && !sf.working ? `내 차례: ${sf.next_action}` : sf.status_label);
+export const stateLabel = (sf: Pick<ShortformListItem, "can_edit" | "next_action" | "working" | "status_label">): string => (sf.can_edit && sf.next_action && !sf.working ? `내 차례: ${sf.next_action}` : sf.status_label);
 
 /** 서버가 남긴 글 속의 만드는 사람 말을 쉬운 말로(#205). [Codex 다시 로그인]은 블로그 화면의 버튼 이름이라 그대로 둔다. */
 export const easyWords = (text: string): string =>
@@ -165,7 +165,7 @@ export const towardParticle = (n: number): string => ([0, 3, 6].includes(n % 10)
 export const won = (krw: number) => `${Math.round(krw).toLocaleString("ko-KR")}원`;
 export const secondsLabel = (s: number) => (s >= 60 ? `${Math.floor(s / 60)}분 ${Math.round(s % 60)}초` : `${Math.round(s * 10) / 10}초`);
 
-export const shortformName = (sf: Shortform) => sf.title || sf.topic || sf.seed || `숏폼 ${sf.id}`;
+export const shortformName = (sf: Pick<Shortform, "id" | "title" | "topic" | "seed">) => sf.title || sf.topic || sf.seed || `숏폼 ${sf.id}`;
 
 /** 화면에 보일 장면 글: 강조 표시(==)를 빼고 끊는 표시(숫자 사이가 아닌 '/')를 띄어쓰기로(서버 clips/scenes.plain_text와 같다). */
 export const plainText = (text: string) =>
