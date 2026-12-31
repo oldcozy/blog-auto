@@ -153,6 +153,20 @@ def youtube_parts(sf: models.Shortform) -> dict:
             for key, value in (("title", title), ("description", text), ("hashtags", tags))}
 
 
+def instagram_parts(sf: models.Shortform) -> dict:
+    """앱에서 인스타에 올릴 때(#266) 먼저 채울 설명과 해시태그. build의 인스타 글에서 해시태그만 따로 뺀 것이다."""
+    title, sources, tags = _title(sf), source_lines(sf), " ".join(hashtags(sf))
+    limit = LIMITS["instagram"] - len(tags) - 2
+
+    def text(size: int) -> str:
+        return _fit([("title", [title] if title else []), ("scenes", key_lines(sf)), ("ai", _notices(sf)),
+                     ("sources", ["출처", *sources] if sources else [])], size)
+
+    # 올릴 때의 글자 수(uploads.length)는 그림 글자를 둘로 센다: 그만큼 더 줄인다
+    wide = sum(ord(c) > 0xFFFF for c in text(limit) + tags)
+    return {"description": text(limit - wide), "hashtags": tags}
+
+
 def build(sf: models.Shortform) -> dict:
     title = _title(sf)
     scenes = key_lines(sf)

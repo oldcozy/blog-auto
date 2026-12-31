@@ -1321,7 +1321,7 @@ class MotionAgentConnection(Base):
 
 # ---------- 바깥에 올리기(이슈 #226, docs/tasks/shortform-upload.md) ----------
 SOCIAL_YOUTUBE = "youtube"  # 올릴 곳
-SOCIAL_INSTAGRAM = "instagram"  # 연결만(이슈 #262, docs/tasks/instagram-upload.md). 올리기는 다음 배정
+SOCIAL_INSTAGRAM = "instagram"  # docs/tasks/instagram-upload.md
 SOCIAL_CONNECTED = "connected"
 SOCIAL_LOST = "lost"  # 연결이 풀림: 사용자가 다시 연결해야 한다
 SOCIAL_NONE = "none"  # 연결한 적이 없거나(연결하러 간 동안) 끊은 것
@@ -1329,11 +1329,12 @@ SOCIAL_NONE = "none"  # 연결한 적이 없거나(연결하러 간 동안) 끊�
 UPLOAD_DRAFT = "draft"  # 올릴 글만 고쳐 둠
 UPLOAD_QUEUED = "queued"  # 사용자가 마지막 확인에서 눌렀다
 UPLOAD_UPLOADING = "uploading"  # 워커가 보내는 중
+UPLOAD_PROCESSING = "processing"  # 다 보냈고 인스타가 영상을 처리하는 중(아직 공개 전, 인스타만)
 UPLOAD_CHECKING = "checking"  # 응답을 못 받아 올라갔는지 확인하는 중(다시 올리지 않는다)
-UPLOAD_UNKNOWN = "unknown"  # 끝내 알 수 없음: 사용자가 유튜브를 본다(앱은 다시 올리지 않는다)
+UPLOAD_UNKNOWN = "unknown"  # 끝내 알 수 없음: 사용자가 유튜브·인스타를 본다(앱은 다시 올리지 않는다)
 UPLOAD_DONE = "done"
 UPLOAD_FAILED = "failed"  # 올라간 것이 없다고 확인된 것만 여기로 온다
-UPLOAD_ACTIVE = (UPLOAD_QUEUED, UPLOAD_UPLOADING, UPLOAD_CHECKING)
+UPLOAD_ACTIVE = (UPLOAD_QUEUED, UPLOAD_UPLOADING, UPLOAD_PROCESSING, UPLOAD_CHECKING)
 UPLOAD_EDITABLE = (UPLOAD_DRAFT, UPLOAD_FAILED)
 
 
@@ -1395,12 +1396,12 @@ class ShortformUpload(Base):
     video_size: Mapped[int] = mapped_column(default=0)
     channel_id: Mapped[str] = mapped_column(String(100), default="")
     channel_title: Mapped[str] = mapped_column(String(200), default="")
-    session_enc: Mapped[str] = mapped_column(Text, default="")  # 이어 올리기 주소(암호화). 끝나면 지운다
+    session_enc: Mapped[str] = mapped_column(Text, default="")  # 유튜브 이어 올리기 주소, 인스타 컨테이너 번호(암호화). 올라가면 지운다
     sent_bytes: Mapped[int] = mapped_column(default=0)
-    final_sent: Mapped[bool] = mapped_column(Boolean, default=False, server_default=sa_false())  # 마지막 조각을 보냈다(보내기 직전에 적는다)
+    final_sent: Mapped[bool] = mapped_column(Boolean, default=False, server_default=sa_false())  # 공개될 수 있는 호출을 했다(유튜브 마지막 조각, 인스타 게시). 부르기 직전에 적는다
     remote_id: Mapped[str] = mapped_column(String(100), default="")
     url: Mapped[str] = mapped_column(String(300), default="")
-    visibility: Mapped[str] = mapped_column(String(20), default="")  # 올린 뒤 유튜브에서 읽은 공개 상태(비면 아직 모름)
+    visibility: Mapped[str] = mapped_column(String(20), default="")  # 올린 뒤 그곳에서 읽은 상태(비면 아직 모름)
     error: Mapped[str] = mapped_column(Text, default="")
     action: Mapped[str] = mapped_column(String(20), default="")  # 실패 뒤 할 일: reconnect | retry
     checks: Mapped[int] = mapped_column(default=0)

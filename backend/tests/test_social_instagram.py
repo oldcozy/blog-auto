@@ -1,4 +1,4 @@
-"""인스타 연결(이슈 #262). 가짜 메타(tests/fake_meta.py)만 부른다. 올리는 코드는 아직 없다.
+"""인스타 연결(이슈 #262). 가짜 메타(tests/fake_meta.py)만 부른다. 올리기는 test_social_instagram_upload.py.
 
 막는 것: 남의 연결·지난 연결·두 번 쓴 연결, 계정을 정할 수 없는 연결, 살아 있는 연결을 끊긴 것으로 보기, 비밀값 새기, 유튜브 연결이 바뀌기.
 """
@@ -7,6 +7,7 @@ import io
 import json
 import logging
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -508,8 +509,8 @@ def test_link_does_not_print_its_secret():
 
 def test_only_the_login_file_knows_the_login_way():
     """C(통합 로그인)로 바꿀 때 고칠 곳은 meta_login.py뿐이다: 다른 파일은 페이지·토큰 종류를 모른다."""
-    folder = yt.runner.Path(ig.__file__).parent
-    for name in ("instagram.py", "meta.py", "accounts.py", "api.py", "runner.py"):
+    folder = Path(ig.__file__).parent
+    for name in ("instagram.py", "meta.py", "accounts.py", "api.py", "runner.py", "ig_runner.py", "reels.py", "uploads.py", "line.py"):
         code = (folder / name).read_text(encoding="utf-8")
         for word in ("me/accounts", "debug_token", "fb_exchange_token", "instagram_business_account", "config_id=", "pages_show_list"):
             assert word not in code, (name, word)

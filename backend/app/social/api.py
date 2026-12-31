@@ -1,4 +1,4 @@
-"""유튜브·인스타 연결(/api/social/youtube, /api/social/instagram)과 숏폼 올리기(/api/shortforms/{id}/uploads/youtube).
+"""유튜브·인스타 연결(/api/social/youtube, /api/social/instagram)과 숏폼 올리기(/api/shortforms/{id}/uploads/youtube·instagram).
 
 규칙은 docs/tasks/shortform-upload.md, 인스타는 docs/tasks/instagram-upload.md.
 - 구글·메타 앱 값은 관리자만 넣고, 연결은 사용자마다 자기 것만 본다(주소에 사용자 번호가 없다). 숏폼은 주인만(남의 편은 보기도 403).
@@ -189,52 +189,56 @@ def _mine(shortform_id: int, session: Session, user: models.User, *, lock: bool 
     return sf
 
 
-@router.get("/shortforms/{shortform_id}/uploads/youtube")
-def get_upload(shortform_id: int, session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> dict:
-    return uploads.view(session, _mine(shortform_id, session, user), user)
+def _upload_routes(platform: str) -> None:
+    """올릴 곳마다 같은 주소 다섯을 만든다(/uploads/youtube, /uploads/instagram)."""
+    base = f"/shortforms/{{shortform_id}}/uploads/{platform}"
+
+    @router.get(base)
+    def get_upload(shortform_id: int, session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> dict:
+        return uploads.view(session, _mine(shortform_id, session, user), user, platform)
+
+    @router.put(base)
+    def save_upload(shortform_id: int, data: UploadText, session: Session = Depends(get_session),
+                    user: models.User = Depends(current_user)) -> dict:
+        """올릴 글 저장. 한도를 넘겨도 저장은 한다(올릴 수는 없다)."""
+        sf = _mine(shortform_id, session, user)
+        try:
+            uploads.save(session, sf, data.version, title=data.title, text=data.description, hashtags=data.hashtags,
+                         synthetic=data.synthetic, platform=platform)
+        except uploads.UploadError as exc:
+            raise HTTPException(409, str(exc)) from None
+        return uploads.view(session, sf, user, platform)
+
+    @router.get(base + "/preview")
+    def preview_upload(shortform_id: int, session: Session = Depends(get_session),
+                       user: models.User = Depends(current_user)) -> dict:
+        """[올리기 전에 확인]: 보낼 그대로. 올릴 수 없으면 409와 까닭."""
+        try:
+            return uploads.preview(session, _mine(shortform_id, session, user), user, platform)
+        except uploads.UploadError as exc:
+            raise HTTPException(409, str(exc)) from None
+
+    @router.post(base + "/start")
+    def start_upload(shortform_id: int, data: UploadStart, session: Session = Depends(get_session),
+                     user: models.User = Depends(current_user)) -> dict:
+        """[○○에 공개로 올리기]. 새 올리기를 줄에 세우는 길은 이것뿐이다."""
+        sf = _mine(shortform_id, session, user, lock=True)
+        try:
+            uploads.start(session, sf, user, data.seen, platform)
+        except uploads.UploadError as exc:
+            raise HTTPException(409, str(exc)) from None
+        return uploads.view(session, sf, user, platform)
+
+    @router.post(base + "/check")
+    def check_upload(shortform_id: int, session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> dict:
+        """[다시 확인하기]: 올린 곳에서 읽기만 한다."""
+        sf = _mine(shortform_id, session, user)
+        try:
+            uploads.look_again(session, sf, user, platform)
+        except uploads.UploadError as exc:
+            raise HTTPException(409, str(exc)) from None
+        return uploads.view(session, sf, user, platform)
 
 
-@router.put("/shortforms/{shortform_id}/uploads/youtube")
-def save_upload(shortform_id: int, data: UploadText, session: Session = Depends(get_session),
-                user: models.User = Depends(current_user)) -> dict:
-    """올릴 글 저장. 한도를 넘겨도 저장은 한다(올릴 수는 없다)."""
-    sf = _mine(shortform_id, session, user)
-    try:
-        uploads.save(session, sf, data.version, title=data.title, text=data.description, hashtags=data.hashtags,
-                     synthetic=data.synthetic)
-    except uploads.UploadError as exc:
-        raise HTTPException(409, str(exc)) from None
-    return uploads.view(session, sf, user)
-
-
-@router.get("/shortforms/{shortform_id}/uploads/youtube/preview")
-def preview_upload(shortform_id: int, session: Session = Depends(get_session),
-                   user: models.User = Depends(current_user)) -> dict:
-    """[올리기 전에 확인]: 보낼 그대로. 올릴 수 없으면 409와 까닭."""
-    try:
-        return uploads.preview(session, _mine(shortform_id, session, user), user)
-    except uploads.UploadError as exc:
-        raise HTTPException(409, str(exc)) from None
-
-
-@router.post("/shortforms/{shortform_id}/uploads/youtube/start")
-def start_upload(shortform_id: int, data: UploadStart, session: Session = Depends(get_session),
-                 user: models.User = Depends(current_user)) -> dict:
-    """[유튜브에 공개로 올리기]. 새 올리기를 줄에 세우는 길은 이것뿐이다."""
-    sf = _mine(shortform_id, session, user, lock=True)
-    try:
-        uploads.start(session, sf, user, data.seen)
-    except uploads.UploadError as exc:
-        raise HTTPException(409, str(exc)) from None
-    return uploads.view(session, sf, user)
-
-
-@router.post("/shortforms/{shortform_id}/uploads/youtube/check")
-def check_upload(shortform_id: int, session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> dict:
-    """[다시 확인하기]: 유튜브에서 읽기만 한다."""
-    sf = _mine(shortform_id, session, user)
-    try:
-        uploads.look_again(session, sf, user)
-    except uploads.UploadError as exc:
-        raise HTTPException(409, str(exc)) from None
-    return uploads.view(session, sf, user)
+for _platform in uploads.PLACES:
+    _upload_routes(_platform)

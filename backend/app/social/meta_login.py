@@ -1,7 +1,7 @@
 """메타 로그인 방식: 로그인 주소, code→토큰, 토큰 살피기, 계정 찾기, 끊기. **로그인 방식을 바꿀 때 이 파일만 갈아 끼운다.**
 
 지금 방식은 A: 페이스북 로그인(Facebook Login for Business) + 인스타 계정에 연결한 페이스북 페이지 하나.
-막히면 C(통합 로그인)로 바꾼다. instagram.py가 부르는 것은 App·Link·NotLinked와 consent_url·link·look·revoke뿐이고,
+막히면 C(통합 로그인)로 바꾼다. 바깥이 부르는 것은 App·Link·NotLinked와 consent_url·link·look·revoke·posting_token뿐이고,
 secret은 이 파일만 아는 글자 덩어리다(바깥에서는 암호화해 저장했다가 그대로 돌려준다).
 
 근거(2026-12-31 확인, developers.facebook.com): facebook-login/guides/advanced/manual-flow(06-30), facebook-login-for-business(11-19),
@@ -155,6 +155,11 @@ def look(app: App, secret: str, account_id: str) -> tuple[str, datetime | None]:
     if not isinstance(name, str) or not name:
         raise meta.Unreachable("bad_body")
     return f"@{name}"[:200], expires_at
+
+
+def posting_token(secret: str) -> str:
+    """올릴 때 쓸 토큰. 지금 방식은 저장해 둔 페이지 토큰 그대로다. 쓸 수 없으면 ConnectionLost."""
+    return _open(secret)["token"]
 
 
 def revoke(app: App, secret: str) -> bool:
