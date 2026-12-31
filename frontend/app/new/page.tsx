@@ -23,6 +23,7 @@ import {
 } from "@/lib/draftStore";
 import { EMPTY_MEMO, lastPayment, MANY_PHOTOS, rememberPayment, SHORT_MEMO_CHARS, type MemoText } from "@/lib/memo";
 import { shrinkPhotos } from "@/lib/photoPrep";
+import { newRequestId } from "@/lib/requestId";
 import { useLeaveGuard } from "@/lib/useLeaveGuard";
 
 const MAX_PHOTOS = 20;
@@ -101,6 +102,7 @@ export default function NewPost() {
   const [progress, setProgress] = useState<Progress | null>(null);
   const [error, setError] = useState("");
   const [errorIsNetwork, setErrorIsNetwork] = useState(false); // 연결 문제(다시 해 보면 될 수 있음)
+  const [stillProcessing, setStillProcessing] = useState(false); // 앞 요청이 아직 처리 중(고칠 것 없음)
   // 체험단 후기 글(체험단 화면의 [블로그 글 쓰기]로 들어옴): 위에 띠를 보이고 글 만들기 요청에 trial_id를 보낸다
   const [trialId, setTrialId] = useState<number | null>(null);
   const [trial, setTrial] = useState<Trial | null>(null);
@@ -360,6 +362,8 @@ export default function NewPost() {
       });
       Object.entries(decor).forEach(([field, value]) => form.append(field, String(value).trim()));
       if (trialId !== null) form.append("trial_id", String(trialId));
+      // 누를 때마다 새 번호. 브라우저가 저절로 다시 보내면 본문이 같아 서버가 같은 글을 돌려준다
+      form.append("request_id", newRequestId());
 
       // 올리기 시작을 남긴다. 목록을 못 읽은 채 [새로 만들기]면 앞 번호를 그대로 둔다
       sent.current = {
@@ -380,9 +384,10 @@ export default function NewPost() {
       if (isRedirectingToLogin()) return; // 로그인 화면으로 넘어가는 중. 입력은 임시 저장돼 있다
       setError((e as Error).message || "알 수 없는 오류가 났어요.");
       setErrorIsNetwork(!(e instanceof ApiError) || e.status === 0 || e.status >= 500);
+      setStillProcessing(e instanceof ApiError && e.status === 409);
       setProgress(null);
-      // 서버가 거절한 것(4xx)은 글이 없다. 그 밖에는 답만 끊겼을 수 있어 확인한다
-      const rejected = e instanceof ApiError && e.status >= 400 && e.status < 500;
+      // 서버가 거절한 것(4xx)은 글이 없다. 그 밖에는(409 = 앞 요청이 아직 처리 중) 생겼을 수 있어 확인한다
+      const rejected = e instanceof ApiError && e.status >= 400 && e.status < 500 && e.status !== 409;
       if (sentNow && rejected) {
         sent.current = null;
         saveNow();
@@ -601,7 +606,7 @@ export default function NewPost() {
               <p>올리지 못했어요. {error}</p>
               <p className="small" style={{ marginTop: 6 }}>
                 적은 내용과 사진은 그대로 있어요.
-                {errorIsNetwork ? " 인터넷 연결을 확인하고 다시 올려 주세요." : " 내용을 고친 뒤 다시 올려 주세요."}
+                {stillProcessing ? "" : errorIsNetwork ? " 인터넷 연결을 확인하고 다시 올려 주세요." : " 내용을 고친 뒤 다시 올려 주세요."}
               </p>
             </div>
           )}
