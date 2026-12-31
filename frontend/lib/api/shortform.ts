@@ -515,6 +515,30 @@ export type ShortformChange = "none" | "text" | "script" | "research" | "topic" 
 
 export type ShortformOlderScript = { key: string; first: string; scenes: number; at: string; topic: string; uploads: number; voice: boolean };
 
+/** 목록 한 줄(서버 ShortformListItem, 이슈 #223): 목록 화면이 읽는 칸만. 나머지는 한 편 보기(Shortform)에만 있다. */
+export type ShortformListItem = Pick<
+  Shortform,
+  "id" | "status" | "status_label" | "next_action" | "working" | "queue_ahead" | "error" | "seed" | "topic" | "title" | "mood" | "video_seconds" | "has_video" | "owner" | "can_edit" | "created_at"
+> & {
+  rewriting: boolean;
+  pasted: { filling: boolean } | null;
+  scene_count: number;
+  /** 앞 두 장면의 글 */
+  scene_texts: string[];
+  /** 그림 파일이 있는 첫 장면. 영상 조각만 있거나 아직 없으면 null */
+  thumb: { n: number; file_v: string } | null;
+  /** 일하는 인형 편에만 */
+  motion: (Pick<ShortformMotion, "working" | "waiting_turn" | "eta_seconds" | "agent_state"> & { doll: { waiting: string } | null }) | null;
+  finish: Pick<ShortformFinish, "stage"> | null;
+};
+
+/** '지금 하는 일' 한 줄이 읽는 칸. 한 편(Shortform)과 목록 한 줄(ShortformListItem) 모두 여기에 맞는다. */
+export type ShortformProgress = Pick<Shortform, "status" | "working" | "queue_ahead" | "mood" | "rewriting"> & {
+  pasted?: { filling: boolean } | null;
+  motion?: (Omit<NonNullable<ShortformListItem["motion"]>, "doll"> & { doll?: { waiting: string } | null }) | null;
+  finish?: ShortformListItem["finish"];
+};
+
 export type ShortformUsage = {
   month_spent_krw: number;
   month_spent_mine_krw: number;
@@ -559,7 +583,7 @@ function uploadForm(file: File, baseUpdatedAt: string): FormData {
 }
 
 export const shortformApi = {
-  list: (scope?: Scope) => request<Shortform[]>(`/shortforms${scopeQuery(scope)}`),
+  list: (scope?: Scope) => request<ShortformListItem[]>(`/shortforms${scopeQuery(scope)}`),
   usage: () => request<ShortformUsage>("/shortforms/usage"),
   get: (id: number) => request<Shortform>(`/shortforms/${id}`),
   create: (data: ShortformCreate) => request<Shortform>("/shortforms", json("POST", data)),

@@ -6,7 +6,7 @@ import { useState } from "react";
 import { NewLink } from "@/components/NewLink";
 import { ScopeSwitch, useScope } from "@/components/ScopeSwitch";
 import { ConfirmButton } from "@/components/ui/ConfirmButton";
-import { api, isNotFound, shortformApi, type Shortform, type ShortformUsage, type WorkerStatus } from "@/lib/api";
+import { api, isNotFound, shortformApi, type ShortformListItem, type ShortformUsage, type WorkerStatus } from "@/lib/api";
 import { usePolling } from "@/lib/poll";
 
 import { MakerNotice } from "./MakerNotice";
@@ -21,22 +21,22 @@ const SCOPE_KEY = "blog-auto:shortform-scope";
 const dateLabel = (iso: string) =>
   new Date(iso).toLocaleString("ko-KR", { month: "long", day: "numeric", hour: "numeric", minute: "2-digit" });
 
-function excerpt(sf: Shortform): string {
+function excerpt(sf: ShortformListItem): string {
   if (sf.working) return workingLine(sf);
   if (sf.error) return easyWords(sf.error).split("\n")[0];
-  const scenes = sf.scenes.map((s) => plainText(s.text)).slice(0, 2).join(" · ");
+  const scenes = sf.scene_texts.map(plainText).join(" · ");
   return scenes || sf.topic || sf.seed || "아직 주제가 없어요.";
 }
 
 /** 그림 장면의 첫 파일(영상 조각만 있으면 빈 칸). */
-function Thumb({ sf }: { sf: Shortform }) {
-  const first = sf.visuals.find((v) => v.has_file && v.asset_kind !== "upload_video");
+function Thumb({ sf }: { sf: ShortformListItem }) {
+  const first = sf.thumb;
   if (!first) return <span className={css.thumb} aria-hidden="true" />;
   // eslint-disable-next-line @next/next/no-img-element
   return <img className={css.thumb} src={shortformApi.scene.fileUrl(sf.id, first.n, first.file_v, true)} alt="" loading="lazy" />;
 }
 
-function ItemMenu({ sf, onDeleted, onError }: { sf: Shortform; onDeleted: (id: number) => void; onError: (message: string) => void }) {
+function ItemMenu({ sf, onDeleted, onError }: { sf: ShortformListItem; onDeleted: (id: number) => void; onError: (message: string) => void }) {
   const busy = sf.working && !sf.status.endsWith("_queued"); // 서버는 하는 중일 때만 지우기를 막는다
   const [open, setOpen] = useState(false);
   return (
@@ -64,7 +64,7 @@ function ItemMenu({ sf, onDeleted, onError }: { sf: Shortform; onDeleted: (id: n
 }
 
 export default function ShortformListPage() {
-  const [items, setItems] = useState<Shortform[] | null>(null);
+  const [items, setItems] = useState<ShortformListItem[] | null>(null);
   const [usage, setUsage] = useState<ShortformUsage | null>(null);
   const [error, setError] = useState("");
   const [menuError, setMenuError] = useState("");
@@ -74,7 +74,7 @@ export default function ShortformListPage() {
 
   usePolling(
     async (live) => {
-      let data: Shortform[];
+      let data: ShortformListItem[];
       // 사용량이 실패해도 목록은 보이게(사용량 칸만 "불러오지 못함")
       const usageRead = shortformApi.usage().then(
         (value) => value,
@@ -158,7 +158,7 @@ export default function ShortformListPage() {
                     {sf.mood === "absurd" && <span>병맛</span>}
                     {!sf.can_edit && sf.owner && <span className="owner-tag">{sf.owner.display_name}</span>}
                     {sf.has_video && <span>영상 {secondsLabel(sf.video_seconds)}</span>}
-                    {!sf.has_video && sf.scenes.length > 0 && <span>장면 {sf.scenes.length}개</span>}
+                    {!sf.has_video && sf.scene_count > 0 && <span>장면 {sf.scene_count}개</span>}
                     <span>{dateLabel(sf.created_at)}</span>
                   </div>
                 </div>
