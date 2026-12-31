@@ -20,7 +20,7 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
-from sqlalchemy import select
+from sqlalchemy import Integer, func, select
 
 from app import auth, models
 from app.ai import examples
@@ -97,6 +97,7 @@ CHILD_PARAMS = {"version_id", "photo_id", "media_id"}
 REF_FIELDS = {
     "post_id": "post", "post_ids": "post", "trial_id": "trial", "photo_ids": "photo", "photo_id": "photo",
     "extra_photo_ids": "photo", "music_id": "music", "retry_ids": "trial",
+    ("/api/reviews/", "photo_ids"): "review_photo",
     ("/api/trials/", "ids"): "trial",
     ("/api/clips/{clip_id}", "media"): "media",  # 장면의 직접 올린 소재 번호
 }
@@ -134,11 +135,19 @@ def _write(relative: str, data: bytes) -> str:
     return relative
 
 
+def _next_id(session, model) -> int:
+    """표마다 번호대를 따로 쓴다. 다른 표의 번호를 잘못 넣어도 우연히 같아 통과하지 않고, 앞선 시험이 남긴 번호와도 겹치지 않는다."""
+    base = (list(Base.metadata.tables).index(model.__tablename__) + 1) * 100_000
+    return max(base, session.scalar(select(func.max(model.id))) or 0) + 1
+
+
 def seed(owner_id: int, mark: str) -> dict:
     """한 사람의 자료를 종류마다 하나씩. 모든 글자에 mark를 넣는다."""
     ids = {"user": owner_id, "card_index": 0, "scene_no": 1, "claim": "c1", "older_key": "older-1"}
     with SessionLocal() as session:
         def add(name, row):
+            if isinstance(row.__class__.__table__.c.id.type, Integer):
+                row.id = _next_id(session, row.__class__)
             session.add(row)
             session.flush()
             if name:
@@ -167,7 +176,8 @@ def seed(owner_id: int, mark: str) -> dict:
         add(None, models.TrialSettings(owner_id=owner_id, option_criteria=mark, apply_consent=True,
                                        delivery_request=models.DEFAULT_DELIVERY_REQUEST))
         ids["execution"] = uuid4().hex
-        add(None, models.TrialExecution(id=ids["execution"], owner_id=owner_id, items=[], status="completed"))
+        add(None, models.TrialExecution(id=ids["execution"], owner_id=owner_id, status="completed", items=[
+            {"trial_id": ids["trial"], "title": mark, "status": "failed"}]))  # 다시 시도할 수 있는 상품 하나
         add("pick", models.TrialPick(owner_id=owner_id, prompt=f"{mark} 취향"))
         add("check", models.TrialCheck(owner_id=owner_id))
 
@@ -377,10 +387,15 @@ def _owned_params(path: str) -> list[str]:
 
 def account_routes(route_list) -> list[tuple[str, str]]:
     """로그인 없이 여는 주소와 연결기 주소(계정이 아니라 연결기 열쇠로 지킨다)는 test_access_login이 본다.
-    지우기는 맨 뒤에, 깊은 것부터."""
+    지우기(DELETE와 목록 비우기)는 맨 뒤에, 깊은 것부터. 먼저 지우면 뒤의 확인이 헛돈다."""
     found = [(m, p) for m, p in route_list if (m, p) not in PUBLIC and not sweep.is_agent(p)]
-    order = {"GET": 0, "DELETE": 2}
-    return sorted(found, key=lambda r: (order.get(r[0], 1), -r[1].count("/") if r[0] == "DELETE" else 0))
+    def order(route):
+        method, path = route
+        if method == "DELETE" or path.endswith("/clear"):
+            return 2, -path.count("/")
+        return (0 if method == "GET" else 1), 0
+
+    return sorted(found, key=order)
 
 
 def intrude(client, calls, route_list, guard, owner: dict, mine: dict, admin: bool) -> list[str]:
@@ -424,6 +439,11 @@ def intrude(client, calls, route_list, guard, owner: dict, mine: dict, admin: bo
                 response.status_code in (403, 404))
             if not rejected:
                 problems.append(label)
+                continue
+            # 거절이 남의 번호 때문이 맞는지: 같은 요청을 B 자기 번호로만 부르면 그 거절이 나오면 안 된다
+            response, label = send(f"섞지 않고 {child or field}", method, path, lambda name: mine, mine, swap=(field, mine))
+            if (words in response.text) if words else response.status_code in (403, 404):
+                problems.append(f"{label}\n    자기 번호인데도 거절돼 확인이 안 됨. 그 칸에 넣는 번호가 맞는지 보세요")
     return problems
 
 
