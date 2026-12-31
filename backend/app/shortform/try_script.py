@@ -85,14 +85,14 @@ def review(topic: str, title: str, facts: dict, scenes: list[dict], wish: str, a
     if items is None:
         return None
     try:
-        rows = reviews.read_lines(writer.parse_json(given[-1]), len(scenes))
+        data = writer.parse_json(given[-1])
     except writer.ShapeError:  # 다시 물은 답을 못 읽어 첫 답의 지적을 썼다
-        rows = {}
-    lines = ["[줄마다: 앞 줄에서 받은 것]"]
+        data = {}
+    rows, about = reviews.read_lines(data, len(scenes)), reviews.read_about(data, len(scenes))
+    lines = [f"[주인공] {stories.line(data.get('lead')) or '-'}", "[줄마다: 무엇 이야기인가 ← 앞 줄에서 받은 것]"]
     for n, scene in enumerate(scenes, start=1):
-        link, need = rows.get(n, ("", True))
         lines.append(f"{n:>2} {plain_text(str(scene['text']))}")
-        lines += [f"     ← {link or '없음'}{'' if need else '  [없어도 됨]'}"] if n in rows else []
+        lines += [f"     {about.get(n) or '-'} ← {rows[n] or '없음'}"] if n in rows else []
     lines += ["", f"[지적] 무게 {reviews.weight(items)}{' · 뼈대부터 다시 쓸 대본' if items and reviews.plan(items, [])[1] is None else ''}"]
     return "\n".join([*lines, *([f"- {item['text']}" for item in items] or ["- 없음"])])
 
@@ -100,7 +100,7 @@ def review(topic: str, title: str, facts: dict, scenes: list[dict], wish: str, a
 def report(scenes: list[dict], story: dict, claims: list[dict]) -> str:
     texts = {claim["id"]: claim["text"] for claim in claims}
     lines = ["[첫마디 후보]", *(f"{'*' if hook == story['hook'] else ' '} {hook}" for hook in story["hooks"] or [story["hook"]]), ""]
-    lines += [f"{name}: {story[key] or '-'}" for name, key in (("제목의 질문", "title_question"), ("답", "answer"), ("빗나간 짐작", "expect"))]
+    lines += [f"{name}: {story[key] or '-'}" for name, key in (("제목의 질문", "title_question"), ("주인공", "lead"), ("답", "answer"), ("빗나간 짐작", "expect"))]
     lines += [f"줄기 {n}: {step}" for n, step in enumerate(story["steps"], start=1)]
     lines += ["", "[대본]"]
     for scene in scenes:

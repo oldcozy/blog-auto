@@ -1158,7 +1158,7 @@ def _reviewed(made: tuple["Script", dict], look, again, facts: dict[str, str], l
     if second is None:
         return keep(made, items, False)
     left = None if late() else look(second)
-    untangled = left is not None and reviews.tangled(items) and not reviews.tangled(left)
+    untangled = left is not None and reviews.knotted(items) and not reviews.knotted(left)
     lost, worst = reviews.blander(made[0], second[0], items, facts, untangled)
     answered = left is not None and any(item["kind"] == "answer" for item in items) and not any(item["kind"] == "answer" for item in left)
     if worst or (lost and not answered):  # 제목에 답하지 않던 대본이 답하게 됐으면 숫자가 빠져도 그쪽이 낫다
@@ -1192,7 +1192,7 @@ def fake_script(topic: str, research_data: dict, hook: str = "") -> str:
     unused = ids[2:]
     return json.dumps({"picture_look": "photo", "picture_look_why": "가짜 추천이에요", "visual_style": "Soft pastel illustration look.",
                        "hooks": [] if hook else [first_line, *(f"{head}, {tail}" for tail in ("알고 보면 정반대입니다.", "그 쓰임이 아닙니다.", "사실 필요 없을지도 모릅니다.", "보이는 게 다가 아니죠."))],
-                       "hook": hook or first_line, "title_question": f"{head}은(는) 왜 그럴까?", "answer": "쓰임새 때문이다.",
+                       "hook": hook or first_line, "title_question": f"{head}은(는) 왜 그럴까?", "lead": head, "answer": "쓰임새 때문이다.",
                        "expect": "그냥 그런 줄 안다.", "steps": [f"이어지는 일 {i}" for i in (1, 2)],
                        "drop": [f"{cid}: 답과 상관없음" for cid in unused],
                        "scenes": [{"text": t, "part": parts[i - 1], "claim_ids": c, "names": [],

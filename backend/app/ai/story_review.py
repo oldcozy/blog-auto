@@ -1,7 +1,8 @@
 """대본을 쓴 뒤 따로 묻는 짧은 검토(이슈 #159): 제목이 던진 질문에 정말 답했는지, 이야기 줄기 하나로 이어지는지(#291).
 
-코드로는 못 보는 것(제목에 답하는가·앞 줄과 이어지는가·곁가지·뒤섞인 차례·풀이한 인과·처지는 장면)을 Claude가 새 눈으로 본다. 줄마다 앞 줄과
-무엇으로 이어지는지(link)와 이 자리에 있어야 하는지(need)를 적어 내게 하고, 비었거나 아니라고 한 줄은 지적으로 적지 않았어도 코드가 건다.
+코드로는 못 보는 것(제목에 답하는가·앞 줄과 이어지는가·곁가지·바뀐 주인공·뒤섞인 차례·풀이한 인과·처지는 장면)을 Claude가 새 눈으로 본다. 줄마다 앞 줄과
+무엇으로 이어지는지(link)를 적어 내게 하고, 비워 둔 줄은 지적으로 적지 않았어도 코드가 건다. 줄기 문제가 한 군데뿐이면 그 줄만 고치거나 빼고,
+되돌아가거나 차례가 뒤섞였거나 두 군데 이상이면 뼈대부터 다시 쓴다(knotted).
 짧은 답의 자리는 검토가 짚은 답 장면으로 코드가 셈한다. 부르고 다시 쓰게 하는 순서는 app/ai/shortform.write_story에 있다. 이 파일은 지시문과
 답 읽기만 한다(shortform.py를 불러오지 않는다).
 
@@ -26,15 +27,17 @@ KINDS = {
     "jump": ("앞 줄과 이어지지 않아요", 4),
     "back": ("이미 한 이야기로 되돌아가요", 4),
     "side": ("이야기 줄기에서 벗어난 곁가지예요", 4),
+    "lead": ("이야기의 주인공이 바뀌었어요", 4),
     "order": ("일어난 차례가 뒤섞였어요", 4),
     "list": ("순서를 바꿔도 말이 되는 나열이에요", 3),
     "cause": ("사실 목록이 직접 말하지 않은 이유를 단정해요", 3),
     "wish": ("꼭 넣을 이야기가 빠졌어요", 3),
     "number": ("많은지 적은지 알 수 없는 숫자예요. 견줄 사실을 붙이거나 뜻을 풀어 주세요", 1),
     "skip": ("넘기고 싶은 장면이에요", 1),
+    "flat": ("답 뒤가 같은 말의 되풀이뿐이에요. 아직 말하지 않은 것 하나를 넣어 주세요", 1),
 }
-THREAD = ("jump", "back", "side", "order")  # 이야기 줄기가 하나가 아닌 것(#291)
-RESHAPE = ("answer", "timing", "list", *THREAD)  # 장면 몇 개만 고쳐서는 안 풀리는 것: 뼈대부터 다시 짠다
+THREAD = ("jump", "back", "side", "lead", "order")  # 이야기 줄기가 하나가 아닌 것(#291)
+RESHAPE = ("answer", "timing", "list", "back", "order")  # 장면 몇 개만 고쳐서는 안 풀리는 것: 뼈대부터 다시 짠다. jump·side·lead는 두 군데부터(knotted)
 WHY_MAX = 160
 ITEMS_MAX = 8
 FAILED = "제목에 답했는지 따로 검토하지 못했어요. 한번 읽어 보고 승인해 주세요"
@@ -44,7 +47,7 @@ def build_prompt(topic: str, title: str, facts: str, scenes: list[dict], wish: s
     """대본을 쓴 쪽이 적은 질문·답(title_question·answer)은 보이지 않는다: 그럴듯한 풀이에 끌려가지 않고 들리는 말만으로 보게."""
     lines = "\n".join(f"{n}. {plain_text(str(scene.get('text') or ''))} (사실: {', '.join(scene.get('claim_ids') or []) or '없음'})"
                       for n, scene in enumerate(scenes, start=1))
-    wished = f"\n[꼭 넣을 이야기] 사용자가 넣어 달라고 한 것: \"{wish}\". 이것을 말하는 줄은 need를 true로 하고 곁가지로 걸지 않습니다.\n" if wish else ""
+    wished = f"\n[꼭 넣을 이야기] 사용자가 넣어 달라고 한 것: \"{wish}\". 이것을 말하는 줄은 곁가지나 바뀐 주인공으로 걸지 않습니다.\n" if wish else ""
     wish_rule = "\n- wish: [꼭 넣을 이야기]가 대본에 없음. 사실 목록에도 없으면 why에 \"찾아 둔 사실에 없음\"이라고 적습니다." if wish else ""
     # hooks가 None이면 첫마디를 사용자가 정했다: 첫마디는 걸지 않는다
     candidates = "" if not hooks else f"\n[첫마디 후보] {' / '.join(hooks)}\n"
@@ -67,28 +70,36 @@ def build_prompt(topic: str, title: str, facts: str, scenes: list[dict], wish: s
 2. 대본에서 그 질문에 처음으로 곧바로 답하는 장면 번호를 answer_scenes에 적습니다(한두 개). 비슷한 다른 질문의 답("왜 비쌀까"에 "그래서 진하다")은 답이
    아닙니다. 답하는 장면이 없으면 빈 목록입니다. 이유를 다 푼 뒤 답을 다시 말하는 곳은 적지 않습니다.
 3. answers_title: 그 장면들이 질문에 곧바로 답하면 true, 옆길로 새거나 돌려 말하거나 답이 없으면 false.
-4. lines: 2번 줄부터 끝까지 한 줄도 빠짐없이 {{n, link, need}}를 적습니다.
-   - link: 바로 앞 줄의 어떤 말이나 일을 받아 이어지는지 짧게. "그런데·하지만·그래서"만 있고 딴 이야기를 꺼내면 받은 것이 없으므로 빈 글자.
-   - need: 앞 줄에 같은 물건이 나왔다는 것 말고도, 제목의 질문과 짧은 답을 이해하려면 이 줄이 이 자리에 있어야 하면 true. 빼도 이해되면 false.
+4. lead에 이 이야기의 주인공 하나(질문이 묻는 그 물건·사람·일)를 적고, lines에 2번 줄부터 끝까지 한 줄도 빠짐없이 {{n, about, link}}를 적습니다.
+   - about: 그 줄이 이야기하는 물건·사람·일. 이름이 비슷해도 다른 것이면 다르게 적습니다.
+   - link: 바로 앞 줄의 어떤 말이나 일을 받아 이어지는지 짧게. 앞 줄을 듣고 생기는 "왜?"를 풀어 주는 것도 받은 것입니다. "그런데·하지만·그래서"만 있고 딴
+     이야기를 꺼내거나, 앞말을 부정하거나 되불러 딴 이야기를 끼운 억지 이음말("○○가 아니라 △△는")이면 받은 것이 없으므로 빈 글자.
 5. problems: 4에서 드러난 것과 아래에 걸리는 것만 {{kind, scenes(장면 번호), why(무엇이 문제이고 어떻게 고치면 되는지 한 문장)}}로 적습니다. 없으면 빈 목록입니다.
 - jump: 앞 줄에서 받은 말이나 일이 없음(link가 빈 줄).
 - back: 이미 끝낸 이야기나 지나온 때로 되돌아감.
-- side: 없어도 제목의 답을 이해하는 데 상관없는 이야기(need가 false인 줄). 재미있거나 숫자가 커도 곁가지입니다.
+- side: 새 인물·장소·시대·물건을 꺼내 놓고 그 뒤 어느 줄도 받아 쓰지 않는 이야기. 재미있거나 숫자가 커도 곁가지입니다.
+  없어도 답을 이해할 수 있다는 것만으로는 곁가지가 아닙니다.
+- lead: 주인공이 아닌 다른 것의 이야기로 넘어감(about이 lead와 다름). 시간 차례에 맞고 앞뒤 말이 이어져도 겁니다. 이어진 줄은 모두 적습니다.
+  주인공이 왜 그렇게 됐는지 풀어 주려고 잠깐 나오는 것은 바뀐 것이 아닙니다.
 - order: 일어난 차례나 원인→결과가 앞뒤로 뒤섞임(시대를 오감).
-  짧은 답을 먼저 말하고 맨 처음 일로 **한 번** 돌아가 차례로 풀다가 그 답에 다시 닿는 것, 맺음이 첫 장면의 물건으로 돌아오는 것은 일부러 그런 것이라
-  위 넷으로 걸지 않습니다. why에는 뺄지, 어디로 옮길지를 적습니다.
+  아래는 위 다섯으로 걸지 않습니다. why에는 뺄지, 어디로 옮길지를 적습니다.
+  · 바로 앞 줄을 듣고 생기는 "왜?"를 한두 문장으로 풀어 주는 줄
+  · 줄기에서 나온 결과가 보는 사람의 생활에 닿는 맺음, 첫 장면의 물건으로 돌아오는 맺음
+  · 짧은 답을 먼저 말하고 맨 처음 일로 **한 번** 돌아가 차례로 풀다가 그 답에 다시 닿는 것
+- flat: 짧은 답이 나온 뒤로 끝까지 답을 말만 바꿔 되풀이할 뿐, 새로 알게 되는 것이 하나도 없음. 하나라도 있으면 걸지 않습니다.
 - answer: answers_title이 false인 이유.
 - list: 앞 일이 풀린 이유로 다음 일이 생기는 것이 아니라, 장면 순서를 바꿔 놓아도 말이 되는 나열(종류·층·이름을 차례로 소개).
 - cause: "그래서·때문에·~니"로 이은 이유나 결과를 사실 목록이 직접 말하지 않음(두 사실을 이어 만든 풀이).
   "한몫합니다"·"맞물려 있습니다"처럼 이미 누그러뜨린 말과, 이유라고 하지 않고 두 사실을 나란히 놓은 것은 걸지 않습니다. why에는 더 누그러뜨리라고
   적지 말고, 사실 목록이 어디까지 말하는지를 적습니다.
 - number: 비율이나 낯선 단위처럼 견줄 것 없이는 많은지 적은지 알 수 없는 값(예: "오버런 20%"). 듣자마자 크기가 느껴지는 개수·기간·돈(1억 병, 7개월 만에,
-  350만 병)과 연도는 걸지 않습니다. why에는 숫자를 빼라고 적지 말고, 붙일 만한 견줄 사실이나 쉽게 푼 뜻을 적습니다.
+  350만 병)과 연도는 걸지 않습니다. 다만 정해진 횟수·번호처럼 왜 그 수인지, 무슨 뜻인지 알 수 없는데 앞뒤 줄이 풀어 주지 않으면 겁니다. why에는 숫자를 빼라고 적지 말고, 붙일 만한 견줄 사실이나 쉽게 푼 뜻을 적습니다.
 - skip: 앞 말을 되풀이하거나 늘어져 넘기고 싶은 장면. 정말 넘길 것 같은 것만, 많아야 두 개.{wish_rule}{hook_rule}
 취향 차이는 적지 않습니다. 첫 장면이 답을 말하지 않는 것, 마지막 장면이 짧은 것은 일부러 그런 것입니다.
 
 [답 형식] JSON 하나만:
-{{"title_question": "...", "answer_scenes": [2], "answers_title": true, "lines": [{{"n": 2, "link": "...", "need": true}}, {{"n": 3, "link": "...", "need": true}}],
+{{"title_question": "...", "answer_scenes": [2], "answers_title": true, "lead": "...",
+ "lines": [{{"n": 2, "about": "...", "link": "..."}}, {{"n": 3, "about": "...", "link": "..."}}],
  "problems": [{{"kind": "skip", "scenes": [5], "why": "..."}}]}}
 """
 
@@ -125,8 +136,8 @@ def _spoken(scene: dict) -> str:
 def _mild(kind: str, numbers: list[int], scenes: list[dict]) -> bool:
     """기준보다 넓게 건 지적인가: 느껴지는 개수·기간뿐인 숫자, 이미 "한몫합니다"로 누그러뜨린 까닭."""
     texts = [_spoken(scenes[n - 1]) for n in numbers] or [_spoken(scene) for scene in scenes]
-    if kind == "number":
-        return all(all(_values(text).values()) for text in texts)
+    if kind == "number":  # 횟수는 크기가 느껴져도 무슨 뜻인지 모를 수 있다(#291: 28번·33번)
+        return all(all(_values(text).values()) and not re.search(r"\d\s*[번회](?!째)", text) for text in texts)
     return kind == "cause" and bool(numbers) and all(re.search(r"한몫|맞물", text) for text in texts)
 
 
@@ -135,13 +146,19 @@ def _item(kind: str, scenes: list[int], why: str) -> dict:
     return {"kind": kind, "scenes": scenes, "text": f"{head}{KINDS[kind][0]}{f' — {why}' if why else ''}"}
 
 
-def read_lines(data: dict, count: int) -> dict[int, tuple[str, bool]]:
-    """줄마다 적어 낸 것 {번호: (앞 줄에서 받은 것, 이 자리에 있어야 하는가)}. 첫 줄은 앞 줄이 없어 보지 않는다."""
+def read_lines(data: dict, count: int) -> dict[int, str]:
+    """줄마다 적어 낸 것 {번호: 앞 줄에서 받은 것}. 첫 줄은 앞 줄이 없어 보지 않는다."""
     out = {}
     for raw in data.get("lines") if isinstance(data.get("lines"), list) else []:
         if isinstance(raw, dict) and (where := _numbers(raw.get("n"), count)) and where[0] > 1:
-            out[where[0]] = (stories.line(raw.get("link"), WHY_MAX), raw.get("need") is not False)
+            out[where[0]] = stories.line(raw.get("link"), WHY_MAX)
     return out
+
+
+def read_about(data: dict, count: int) -> dict[int, str]:
+    """줄마다 적어 낸 이야기의 대상(try_script에서 보기만 한다)."""
+    rows = data.get("lines") if isinstance(data.get("lines"), list) else []
+    return {where[0]: stories.line(raw.get("about"), WHY_MAX) for raw in rows if isinstance(raw, dict) and (where := _numbers(raw.get("n"), count))}
 
 
 def missing_lines(data: dict, count: int) -> list[int]:
@@ -167,13 +184,13 @@ def finish(data: dict, scenes: list[dict], hooks: list[str] | None = None, given
             if where and not (where := [n for n in where if n not in given]):
                 continue
             caught |= set(where)
+        if kind == "flat" and not where:
+            where = [n for n in (count - 1, count) if n > 0]  # 마지막 두 줄 안에 새것 하나를 넣게
         if kind in KINDS and kind not in ("answer", "timing") and not _mild(kind, where, scenes):
             found.append(_item(kind, where, stories.line(raw.get("why"), WHY_MAX)))
     # 줄마다 적은 것과 지적이 어긋나면(받은 것이 없다면서 걸지 않음) 줄마다 적은 것을 믿는다. 맺음은 짧은 마무리라 빼고 본다
-    lines = {n: line for n, line in read_lines(data, count).items() if n < count and n not in caught | given}
-    loose = [n for n, (link, _) in lines.items() if not link and n - 1 not in given]
-    needless = [n for n, (_, need) in lines.items() if not need and n not in loose]
-    found += [_item(kind, sorted(where), "") for kind, where in (("jump", loose), ("side", needless)) if where]
+    loose = sorted(n for n, link in read_lines(data, count).items() if not link and n < count and n not in caught | given and n - 1 not in given)
+    found += [_item("jump", loose, "")] if loose else []
     if data["answers_title"] is False or not answers:
         why = next((stories.line(raw.get("why"), WHY_MAX) for raw in data["problems"]
                     if isinstance(raw, dict) and raw.get("kind") == "answer"), "")
@@ -184,8 +201,12 @@ def finish(data: dict, scenes: list[dict], hooks: list[str] | None = None, given
     return found[:ITEMS_MAX]
 
 
-def tangled(items: list[dict] | None) -> bool:
-    return any(item["kind"] in THREAD for item in items or [])
+def knotted(items: list[dict] | None) -> bool:
+    """이야기 줄기가 뼈대부터 뒤섞였나: 되돌아가거나 차례가 뒤섞였거나, 이어지지 않는 줄·곁가지가 두 군데 이상(붙은 줄은 한 군데). 한 군데뿐이면
+    그 줄만 고치거나 뺀다: 이야기를 이야기답게 하는 줄이 하나 걸렸다고 멀쩡한 대본을 새로 쓰지 않게(#291, 사용자가 "괜찮다"고 한 대본이 걸렸다)."""
+    kinds = {item["kind"] for item in items or []}
+    where = {n for item in items or [] if item["kind"] in THREAD for n in item["scenes"]}
+    return bool(kinds & {"back", "order"}) or sum(n - 1 not in where for n in where) > 1
 
 
 def weight(items: list[dict] | None) -> int:
@@ -213,7 +234,7 @@ def plan(items: list[dict], warnings: list[str]) -> tuple[list[str], set[int] | 
     """다시 쓰게 할 때 보일 말과 고쳐도 되는 장면. 짜임부터 다시 짜야 하면(제목에 답 안 함·줄기에서 벗어남·나열·답의 자리·넣을 이야기 빠짐) 장면은 None.
     장면 몇 개만 고칠 때는 편 전체의 경고(길이 등)를 붙이지 않는다: 그것까지 고치려다 멀쩡한 장면을 새로 쓴다."""
     notes = [item["text"] for item in items]
-    if any(item["kind"] in RESHAPE or not item["scenes"] for item in items) or any(w.startswith(stories.FLOW_HEADS) for w in warnings):
+    if knotted(items) or any(item["kind"] in RESHAPE or not item["scenes"] for item in items) or any(w.startswith(stories.FLOW_HEADS) for w in warnings):
         return [*notes, *warnings], None
     placed = [(w, where) for w in warnings if (where := _located(w))]
     return [*notes, *(w for w, _ in placed)], {n for item in items for n in item["scenes"]}.union(*(where for _, where in placed))
@@ -223,10 +244,10 @@ def rewrite_note(notes: list[str], answer: str, touch: set[int] | None = None) -
     """다시 쓰게 할 때 대본 지시문 뒤에 붙이는 말. answer는 앞의 대본(JSON), touch는 고쳐도 되는 장면(plan)."""
     listed = "\n".join(f"- {note}" for note in notes)
     if touch is None:
-        how = ("문장만 손보지 말고 title_question·answer·steps부터 다시 짭니다. 곁가지·되돌아간 문장은 새 짜임에 옮기지 말고 뺍니다(짧아져도 좋습니다). 새 짜임에서도 그대로 쓸 수 있는 장면은 글자까지 그대로 옮깁니다.")
+        how = ("문장만 손보지 말고 title_question·lead·answer·steps부터 다시 짭니다. 곁가지·되돌아간 문장·주인공이 바뀐 문장은 새 짜임에 옮기지 말고 뺍니다(짧아져도 좋습니다). 새 짜임에서도 그대로 쓸 수 있는 장면은 글자까지 그대로 옮깁니다.")
     else:
         how = (f"고칠 장면은 {', '.join(map(str, sorted(touch)))}번뿐입니다. 나머지 장면은 글·part·visual을 글자 하나 바꾸지 말고 그대로 옮기고, "
-               "고친 장면이 그 앞뒤와 자연스럽게 이어지게 씁니다. 장면을 지우지 않습니다(되풀이라 걸린 장면만 옆의 걸린 장면과 합쳐도 됩니다).")
+               "고친 장면이 그 앞뒤와 자연스럽게 이어지게 씁니다. 장면을 지우지 않습니다(곁가지나 주인공이 바뀐 것으로 걸린 장면은 빼도 되고, 되풀이라 걸린 장면은 옆의 걸린 장면과 합쳐도 됩니다).")
     return f"""
 
 [편집자 검토] 앞의 대본을 다른 사람이 읽고 짚은 것입니다.
@@ -263,7 +284,7 @@ def put_back(first: dict, second: dict, touch: set[int] | None, count: int) -> d
         if a + 1 not in touch:
             fixed[b] = old[a]
     # 몇 장면만 고칠 때는 뼈대도 앞의 것이다(#152). 첫 장면을 그대로 두면 hook도 그대로여야 서로 맞는다
-    keys = ("new_title", "title_question", "answer", "expect", "steps", "tags", *(() if 1 in touch else ("hook", "hooks")))
+    keys = ("new_title", "title_question", "lead", "answer", "expect", "steps", "tags", *(() if 1 in touch else ("hook", "hooks")))
     return {**second, **{key: first[key] for key in keys if key in first}, "scenes": fixed}
 
 

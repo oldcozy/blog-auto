@@ -87,15 +87,15 @@ def _write(answers: list[str], topic: str = TOPIC):
 
 def test_example_things_do_not_leak_into_another_topic():
     made, asked = _write([_script("노즐"), _script("안전장치")])
-    assert "주유기" not in asked[0] and asked[0].count("소주병은 원래 초록색이") == 1  # 본보기는 story.EXAMPLES 하나만(#159)
+    assert "주유기" not in asked[0] and asked[0].count("보신각 종은 원래 새해") == 1  # 본보기는 story.EXAMPLES 하나만(#159)
     assert "옮겨 왔어요: 노즐" in asked[1]
     assert not examples.leaked(TOPIC, " ".join(scene["text"] for scene in made))
     assert any("안전장치" in scene["text"] for scene in made)
 
 
 def test_prompt_sample_does_not_leak_either():
-    made, asked = _write([_script("소주"), _script("안전장치")])  # 대본 지시문에 든 본보기(소주병)의 물건도 같다
-    assert "옮겨 왔어요: 소주" in asked[1] and any("안전장치" in scene["text"] for scene in made)
+    made, asked = _write([_script("보신각"), _script("안전장치")])  # 대본 지시문에 든 본보기(보신각 종)의 물건도 같다
+    assert "옮겨 왔어요: 보신각" in asked[1] and any("안전장치" in scene["text"] for scene in made)
 
 
 def test_recorded_old_script_does_not_bring_back_the_old_order(monkeypatch):
