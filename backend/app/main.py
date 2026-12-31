@@ -7,6 +7,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 
 from starlette.concurrency import run_in_threadpool
 
+from app import worker_watch
 from app.auth import request_user_id, router as auth_router, via_cloudflare
 from app.config import get_settings
 from app.db import init_db
@@ -41,8 +42,10 @@ async def lifespan(app: FastAPI):
         # DB가 잠시 내려가 있어도 /health 는 응답해야 하므로 기동은 계속한다.
         logger.exception("init_db failed")
     clear_muse_incoming()  # 지난번에 받다가 꺼져 남은 뮤즈 결과 임시 파일(.part)을 비운다
+    stop_worker_watch = worker_watch.start()  # 워커가 멈추면 메일로(이슈 #273)
     logger.info("backend started")
     yield
+    stop_worker_watch()
 
 
 _docs = settings.api_docs  # 서버에서는 API_DOCS=false로 /docs·/redoc·/openapi.json을 닫는다

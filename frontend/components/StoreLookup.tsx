@@ -2,7 +2,8 @@
 
 import { useEffect, useState } from "react";
 
-import { api, type StoreFields, type StoreFind, type StorePasteParsed, type StorePlace } from "@/lib/api";
+import { WorkerNotice, workerStuck } from "@/components/WorkerNotice";
+import { api, type StoreFields, type StoreFind, type StorePasteParsed, type StorePlace, type WorkerStatus } from "@/lib/api";
 import { startPolling } from "@/lib/poll";
 
 const errorText = (e: unknown) => (e instanceof Error ? e.message : "잠시 뒤 다시 해 보세요");
@@ -43,6 +44,7 @@ export function StoreLookup({
   const [finding, setFinding] = useState(false);
   const [findError, setFindError] = useState("");
   const [findPicked, setFindPicked] = useState<Record<string, boolean>>({});
+  const [worker, setWorker] = useState<WorkerStatus | null>(null); // 찾는 동안만 읽는다
   // 네이버 검색 키가 없으면 [가게 찾기] 검색칸을 숨긴다(키가 생기면 다시 보임). 모를 때(확인 전·실패)는 숨긴다
   const [naverEnabled, setNaverEnabled] = useState(false);
   useEffect(() => {
@@ -61,9 +63,13 @@ export function StoreLookup({
     return startPolling(async () => {
       const next = await api.getStoreFind(findId);
       setFind(next);
-      return next.status === "queued" || next.status === "running";
+      const again = next.status === "queued" || next.status === "running";
+      setWorker(again ? await api.workerStatus() : null);
+      return again;
     }, 3000);
   }, [findId, findActive]);
+
+  const stuck = findActive && workerStuck(worker);
 
   async function startFind() {
     const name = value.store_name.trim();
@@ -224,12 +230,13 @@ export function StoreLookup({
 
       <div style={{ marginTop: naverEnabled ? 14 : 0 }}>
         <button type="button" className="btn" disabled={disabled || finding || findActive || !value.store_name.trim()} onClick={startFind}>
-          {finding || findActive ? "AI가 찾는 중… (1~2분)" : "가게 정보 AI로 찾기"}
+          {stuck ? "기다리는 중…" : finding || findActive ? "AI가 찾는 중… (1~2분)" : "가게 정보 AI로 찾기"}
         </button>
         <span className="muted small" style={{ display: "block", marginTop: 4 }}>
           아래 가게 이름 칸의 가게를 웹에서 찾아요. 출처가 있는 것만 보여 주고, 체크한 것만 넣어요.
         </span>
       </div>
+      {stuck && <WorkerNotice worker={worker} />}
       {(findError || find?.status === "failed") && (
         <p className="muted small" role="alert" style={{ margin: "6px 0 0" }}>
           {findError || find?.error}
