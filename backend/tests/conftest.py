@@ -1,5 +1,6 @@
 import os
 import tempfile
+import threading
 
 # app 모듈을 불러오기 전에 설정해야 한다 (설정과 DB 연결이 import 시점에 만들어진다).
 _tmp = tempfile.mkdtemp(prefix="blog-auto-test-")
@@ -22,6 +23,20 @@ import pytest  # noqa: E402
 
 _db_ready = False
 TEST_ASIDE_PROFILE = "test-profile"
+# 앱이 고리로 돌리는 스레드. 시험 뒤에 남으면 같은 프로세스의 다음 시험 줄을 가로챈다(#256)
+APP_LOOP_THREADS = ("social-upload", "codex-login", "shortform-side", "heartbeat")
+
+
+@pytest.fixture(autouse=True)
+def no_app_thread_left():
+    """시험이 띄운 앱 스레드가 남으면 그 시험을 실패시킨다. 맨 먼저 둬서 다른 정리가 끝난 뒤에 본다."""
+    before = set(threading.enumerate())
+    yield
+    left = [t for t in threading.enumerate() if t not in before and t.name in APP_LOOP_THREADS]
+    for thread in left:
+        thread.join(1)  # 멈추라고 한 스레드가 끝나는 틈
+    names = sorted(t.name for t in left if t.is_alive())
+    assert not names, f"시험이 끝났는데 앱 스레드가 남았다: {names}"
 
 
 @pytest.fixture(autouse=True)

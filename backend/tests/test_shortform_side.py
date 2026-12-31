@@ -757,20 +757,27 @@ def test_three_asks_unless_told(monkeypatch):
 
 @pytest.mark.parametrize("asks, line", [(1, "process_one"), (2, "process_beside")])
 def test_one_ask_keeps_the_old_line(monkeypatch, asks, line):
-    """1이면 옆 줄 없이 지금까지의 고리 그대로."""
+    """1이면 옆 줄 없이 지금까지의 고리 그대로. 로그인·올리기 줄은 늘 함께 켠다."""
     class Stop(BaseException):
         pass
 
     def stop(*_args):
         raise Stop
 
-    started = []
+    started, runners = [], []
+
+    def runner(name):  # 진짜 스레드는 띄우지 않는다: 남으면 뒤에 도는 시험의 'uploading' 줄을 가로챈다
+        return lambda *a, **k: SimpleNamespace(start=lambda: runners.append(name))
+
+    monkeypatch.setattr(worker.codex_login, "LoginRunner", runner("login"))
+    monkeypatch.setattr(worker, "UploadRunner", runner("upload"))
     monkeypatch.setattr(get_settings(), "shortform_asks", asks)
     monkeypatch.setattr(worker, "new_side", lambda limit: SimpleNamespace(start=lambda: started.append(limit) or "side"))
     monkeypatch.setattr(worker, line, stop)
     with pytest.raises(Stop):
         worker.main()
     assert started == ([] if asks == 1 else [asks])
+    assert runners == ["login", "upload"]
 
 
 # ---------- 보내는 그림 ----------
