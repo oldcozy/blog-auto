@@ -30,6 +30,7 @@ export function MediaPanel({
   const [error, setError] = useState("");
   const [notes, setNotes] = useState<Record<number, string>>({});
   const [removing, setRemoving] = useState<number | null>(null);
+  const [keepOpen, setKeepOpen] = useState(false); // 올리는 동안과 그 뒤에는 접지 않는다(까닭이 안 보이지 않게)
   const input = useRef<HTMLInputElement>(null);
   const media = clip.media ?? [];
   const full = media.length >= clip.media_max_files;
@@ -42,6 +43,7 @@ export function MediaPanel({
     if (input.current) input.current.value = "";
     if (!files.length) return;
     setError("");
+    setKeepOpen(true);
     let current = media;
     const skipped: string[] = [];
     const refused: string[] = []; // 그 파일만 못 받은 까닭. 나머지는 이어서 올린다
@@ -95,7 +97,7 @@ export function MediaPanel({
 
   return (
     // 소재가 있으면 접어 둔다(영상 대여섯 개면 편집 단계가 너무 길어진다). 없으면 펼쳐서 올리기를 보인다.
-    <details className="card" open={media.length === 0 || undefined}>
+    <details className="card" open={media.length === 0 || keepOpen || undefined}>
       <summary>
         <strong>찍은 영상·사진</strong>
         {media.length > 0 && <span className="muted"> · {media.length}개</span>}
