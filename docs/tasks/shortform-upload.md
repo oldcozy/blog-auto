@@ -1,7 +1,7 @@
 # 숏폼을 앱에서 유튜브에 공개로 올리기 (#226, #221의 1단계)
 
-최종 승인한 숏폼을 사용자가 마지막 확인에서 누르면 유튜브 쇼츠에 **공개로** 올린다. 인스타는 다음 단계(표의 `platform` 칸만 미리 두었다).
-코드: `backend/app/social/`, 화면 `frontend/app/shortform/[id]/YoutubeUpload.tsx`·`frontend/app/account/YoutubeConnect.tsx`, 시험 `backend/tests/test_social_youtube.py`(가짜 구글 `tests/fake_google.py`).
+최종 승인한 숏폼을 사용자가 마지막 확인에서 누르면 유튜브 쇼츠에 **공개로** 올린다. 인스타는 같은 표와 화면 부품을 쓰고 규칙은 `instagram-upload.md`에 있다.
+코드: `backend/app/social/`, 화면 `frontend/app/shortform/[id]/UploadCard.tsx`(인스타와 같이 쓰는 카드)·`YoutubeUpload.tsx`·`frontend/app/account/YoutubeConnect.tsx`, 시험 `backend/tests/test_social_youtube.py`(가짜 구글 `tests/fake_google.py`).
 
 ## 처음 한 번
 1. 서버 `.env`에 `SESSION_SECRET`(32바이트 이상)과 `PUBLIC_BASE_URL`(https 주소)이 있어야 한다. 없으면 화면이 까닭을 말하고 막는다. 새 환경변수는 없다.
@@ -14,7 +14,7 @@
 |---|---|---|
 | `social_apps` | 올릴 곳마다 구글 앱 값 | `client_secret_enc` |
 | `social_accounts` | 사용자·올릴 곳마다 연결 | `token_enc`, `verifier_enc`(연결하는 10분만) |
-| `shortform_uploads` | 편·올릴 곳마다 올린 기록 | `session_enc`(올리는 동안만) |
+| `shortform_uploads` | 편·올릴 곳마다 올린 기록 | `session_enc`(올리는 동안만. 인스타는 올라갈 때까지) |
 
 되돌리기: 코드를 되돌리기 **전에** `alembic downgrade 0051`.
 
@@ -56,6 +56,7 @@
 ## 유튜브에 보내는 것
 `privacyStatus=public`, `selfDeclaredMadeForKids=false`, `containsSyntheticMedia`(화면의 체크, 기본 켬), `hasPaidProductPlacement=false`. 해시태그는 설명 끝에 붙인다.
 한도: 제목 100자, 설명 5,000자(해시태그까지), 해시태그 60개(설명에 적은 것까지. 넘으면 유튜브가 모두 무시), `< >` 못 씀. 글자 수는 JS와 같은 UTF-16 단위.
+올린 직후의 답에서 `status.containsSyntheticMedia`를 읽어 로그 `upload_ai_label`의 `state`에 `on`·`off`·`none`(답에 없음)으로 남긴다(#266). 이 값은 올린 직후의 답에만 오고 `videos.list`로는 읽을 수 없다.
 올린 뒤 실제 공개 상태를 한 시간까지 몇 번 읽어, 비공개·일부 공개·거절이면 그렇게 알린다.
 
 비공개일 때 화면은 먼저 스튜디오에서 공개로 바꾸라고 하고, 안 바뀌면 유튜브가 잠근 것이라고 알린다. 도움말 7300965(12-31 확인): 잠긴 영상은 항소가 받아들여지기 전에는 공개로 못 바꾸고, 받아들여져도 직접 바꿔야 하며, 항소할 수 없는 것은 유튜브 앱·사이트에서 다시 올려야 한다.
