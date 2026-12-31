@@ -11,7 +11,8 @@ from contextlib import nullcontext
 from dataclasses import replace
 from datetime import datetime, timezone
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select, text, update
+from sqlalchemy.exc import DBAPIError
 
 from app import images, logins, models, turns, worker_state
 from app.ai import (
@@ -162,10 +163,16 @@ def _finish_revision(post: models.Post, status: str, error: str) -> None:
     post.revision_target = ""
 
 
+# DB 오류의 원문(영어 SQL)은 화면에 보이지 않는다. 원문은 작업이 터진 것을 적는 로그(exc_info)에 남는다
+DB_ERROR_MESSAGE = "저장하다가 끊겼어요. 다시 시도해 주세요."
+
+
 def _friendly(exc: Exception) -> str:
     """화면에 보일 오류 문구. AIError는 이미 쉬운 문구로 만들어져 있다."""
     if isinstance(exc, AIError):
         return str(exc)
+    if isinstance(exc, DBAPIError):
+        return DB_ERROR_MESSAGE
     return f"예상하지 못한 오류로 글을 쓰지 못했어요. 다시 시도해 주세요. (원문: {exc})"
 
 
@@ -343,6 +350,9 @@ class _AIJob:
     def save(self, session, row, result) -> None:
         raise NotImplementedError
 
+    def committed(self) -> None:
+        """save한 것이 DB에 확정된 뒤에 할 일. 저장이 실패하면 되돌릴 수 없는 일(예전 파일 지우기)은 여기서 한다."""
+
     def finished_message(self, seconds: float, result) -> str:
         return f"{self.log['stage']} finished in {seconds:.0f}s"
 
@@ -373,6 +383,7 @@ def _run_ai_job(job: _AIJob) -> bool:
 
     # 3) 결과 쓰기
     pause: tuple[float, str] | None = None
+    saved = False
     with SessionLocal() as session:
         row = job.locked(session, log)
         if row is None:
@@ -394,7 +405,10 @@ def _run_ai_job(job: _AIJob) -> bool:
                 logger.error("%s crashed", stage, exc_info=failure, extra=log)
         else:
             job.save(session, row, result)
+            saved = True
         session.commit()
+    if saved:
+        job.committed()
 
     if pause:
         (job.on_pause or _on_pause or _pause)(*pause)
@@ -432,6 +446,8 @@ def _close_crashed(job: _AIJob, exc: Exception) -> None:
 
 def _unexpected(failure: Exception) -> str:
     """검토·후기 첨삭의 오류 문구 뒷부분. AIError는 이미 쉬운 문구로 만들어져 있다."""
+    if isinstance(failure, DBAPIError):
+        return DB_ERROR_MESSAGE
     return str(failure) if isinstance(failure, AIError) else f"예상하지 못한 오류예요. (원문: {failure})"
 
 
@@ -961,13 +977,60 @@ class _ReviewJob(_AIJob):
         review.error = ""
 
 
+REVIEW_CRASH_LIMIT = 3
+# 후기 id → (준비·저장이 연달아 터진 횟수, 마지막 오류). 메모리에만 둔다: 워커가 다시 뜨면 처음부터 센다
+_review_crashes: dict[int, tuple[int, Exception]] = {}
+
+
+def _db_alive() -> bool:
+    try:
+        with SessionLocal() as session:
+            session.execute(text("SELECT 1"))
+        return True
+    except Exception:
+        return False
+
+
 def process_review() -> bool:
-    """첨삭 대기 후기 하나를 첨삭한다. 없으면 False."""
+    """첨삭 대기 후기 하나를 첨삭한다. 없으면 False.
+
+    준비·저장 단계 오류는 바로 닫지 않는다: polishing으로 남아 다음 차례에 다시 처리된다(잠깐 끊긴 것).
+    같은 후기가 연달아 REVIEW_CRASH_LIMIT번 터지면 '실패'로 닫아 뒤의 일을 막지 않게 한다. DB가 내려가 있는 동안은 세지 않는다."""
     review_id = _next_polishing_review()
     if review_id is None:
         return False
-    # 후기는 준비·저장 단계 오류를 따로 닫지 않는다: polishing으로 남아 다음 차례에 다시 처리된다
-    return _run_ai_job(_ReviewJob(review_id))
+    job = _ReviewJob(review_id)
+    count = _review_crashes[review_id][0] if review_id in _review_crashes else 0
+    if count < REVIEW_CRASH_LIMIT:
+        try:
+            _run_ai_job(job)
+        except Exception as exc:
+            if not _db_alive():
+                raise
+            _review_crashes[review_id] = (count + 1, exc)
+            if count + 1 < REVIEW_CRASH_LIMIT:
+                raise
+        else:
+            _review_crashes.pop(review_id, None)
+            return True
+    return _give_up_review(job, _review_crashes[review_id][1])
+
+
+def _give_up_review(job: _ReviewJob, exc: Exception) -> bool:
+    """계속 터지는 후기를 '실패'로 닫는다. 닫는 것마저 못 하면 False(AI는 다시 부르지 않고 뒤의 일로 넘어간다. 다음 차례에 다시 닫아 본다)."""
+    log = {"job_id": job.log["job_id"], "stage": job.stage}
+    logger.error("%s job crashed %d times, closing", job.name, REVIEW_CRASH_LIMIT, exc_info=exc, extra=log)
+    try:
+        with SessionLocal() as session:
+            row = job.locked(session, log)
+            if row is not None:
+                job.fail(row, exc)
+                session.commit()
+    except Exception:
+        logger.exception("could not close crashed %s", job.name, extra=log)
+        return False
+    _review_crashes.pop(job.row_id, None)
+    return True
 
 
 # ---------- 클립: 대본(Claude)·영상(ffmpeg) (docs/tasks/clips.md) ----------
@@ -1096,6 +1159,7 @@ class _ClipRenderJob(_ClipJob):
         self.memory = 580
         self.output = None
         self.workdir = None
+        self.final = self.final_capcut = None  # save가 정한 이번 영상
         self.sound = models.CLIP_SOUND_MUSIC
         self.scenes: list = []
         self.voice = None
@@ -1221,10 +1285,7 @@ class _ClipRenderJob(_ClipJob):
         capcut = self.capcut.with_suffix("") if self.capcut.is_file() else None
         if capcut is not None:
             os.replace(self.capcut, capcut)
-        for pattern, keep in (("clip-*.mp4", final), ("capcut-*.mp4", capcut)):
-            for old in final.parent.glob(pattern):
-                if old != keep:
-                    old.unlink(missing_ok=True)  # 클립마다 마지막 영상 하나만 남긴다(CapCut용은 해설형만)
+        self.final, self.final_capcut = final, capcut
         from app.clips.api import CLIPS_DIR
 
         clip.video_path = f"{CLIPS_DIR}/{clip.id}/{final.name}"
@@ -1233,6 +1294,16 @@ class _ClipRenderJob(_ClipJob):
         clip.rendered_at = datetime.now(timezone.utc)
         clip.status = models.CLIP_DONE
         clip.error = ""
+
+    def committed(self) -> None:
+        # 클립마다 마지막 영상 하나만 남긴다(CapCut용은 해설형만). 확정 전에 지우면 저장이 끊겼을 때 예전 영상까지 잃는다
+        for pattern, keep in (("clip-*.mp4", self.final), ("capcut-*.mp4", self.final_capcut)):
+            for old in self.final.parent.glob(pattern):
+                if old != keep:
+                    try:
+                        old.unlink(missing_ok=True)
+                    except OSError:  # 저장은 끝났다: 다음에 완성될 때 치운다
+                        logger.warning("old clip video not removed", exc_info=True, extra=self.log)
 
     def finished_message(self, seconds: float, result) -> str:
         style = self.look.style if self.look is not None else "basic"
