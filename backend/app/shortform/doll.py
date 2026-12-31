@@ -178,11 +178,10 @@ def _asked(sf: models.Shortform, asset: models.ShortformAsset, wish: str) -> str
 
 def plan(session: Session, sf: models.Shortform) -> None:
     """그림 걸음(jobs.AssetsStep)이 부른다: 만들 장면을 줄로 넣고 장면마다 '설명 쓰기 → 한 장'을 연다. sf는 잠근 행, 커밋은 부르는 쪽.
-    문장을 고친 장면은 말과 맞아야 하니 새로 짠다(그림 편의 refit 자리. 예전 것은 되돌리기가 쥐고 있으면 남는다)."""
+    문장을 고친 장면은 말과 맞아야 하니 새로 짠다(그림 지시는 앞서 refit이 새 문장에 맞췄거나 버렸다, #293. 예전 것은 되돌리기가 쥐고 있으면 남는다)."""
     own = jobs.own_pictures(sf)  # 사용자가 올리기로 한 편(#216): 시킨 장면만 짠다
     first = not own and not any(a.status == M.SF_ASSET_QUEUED for a in sf.assets)  # 대본 승인 뒤 첫 걸음(장면 하나만 다시 짜는 것이 아님)
-    done = {n for n, a in jobs.live_assets(sf).items() if a.status == M.SF_ASSET_DONE}
-    left = {n for n, scene in _numbers(sf).items() if own and n in done and scene.get(refit.NOTE_KEY)}  # 문장을 고쳤어도 그대로 두기로 한 장면
+    left = refit.left_alone(sf)
     stale = []
     for n in sorted({a.scene_no for a in sf.assets if a.status == M.SF_ASSET_QUEUED and a.kind != M.SF_ASSET_DOLL} & set(_numbers(sf))):
         front = jobs.live_assets(sf).get(n)  # AI 그림을 기다리던 중에 느낌을 인형으로 바꿨다: 그 장면을 인형으로
@@ -215,7 +214,9 @@ def plan(session: Session, sf: models.Shortform) -> None:
 
 
 def _fit_sheet(sf: models.Shortform) -> None:
-    """등장인물표를 지금 대본에 맞춘다. 이어 쓰는 인형 장면이 없으면 새로 정하고(표를 비운다), 있으면 생김새는 그대로 두고 장면 줄거리만 문장으로 짝짓는다."""
+    """등장인물표를 지금 대본에 맞춘다. 이어 쓰는 인형 장면이 없으면 새로 정하고(표를 비운다), 있으면 생김새는 그대로 두고 장면 줄거리만 문장으로 짝짓는다.
+    문장이 바뀐 장면과, 바로 앞이나 뒤가 바뀌거나 빠진 장면의 줄거리는 대본의 그림 지시로 바꾼다: 예전 줄거리는 사라진 일을 잇는다(#293).
+    이어 쓰는 줄거리에는 대본을 고치기 전 것이라고 적어 둔다(old, 지시문이 알린다. 그 장면을 새로 그리면 지워진다: _attach)."""
     state = _state(sf)
     sheet, texts = state.get("sheet"), _texts(sf)
     if not sheet and state.get("problems"):  # 앞의 걸음에서 거절된 까닭으로 새 걸음을 시작하지 않는다(그사이 규칙이 바뀌었을 수 있다, #214)
@@ -225,12 +226,19 @@ def _fit_sheet(sf: models.Shortform) -> None:
     if not any(a.kind == M.SF_ASSET_DOLL and a.status == M.SF_ASSET_DONE for a in jobs.live_assets(sf).values()):
         _put(sf, sheet=None, script=None, open=None)
         return
-    before = {text: sheet["scenes"].get(str(i)) for i, text in enumerate(state.get("script") or [], start=1)}
+    script = state.get("script") or []
+    before = {text: (i, plan_) for i, text in enumerate(script) if (plan_ := sheet["scenes"].get(str(i + 1)))}
     plans, place = {}, next(iter(sheet["places"]))
-    for n, text in zip(_numbers(sf), texts):
-        found = before.get(text) or {"place": place, "beat": "", "after": ""}
-        plans[str(n)], place = found, found["place"]
+    for i, (n, text) in enumerate(zip(_numbers(sf), texts)):
+        was, found = before.get(text) or (None, {"place": place})
+        if was is None or _beside(script, was) != _beside(texts, i):
+            found = {**found, "beat": _change(sf, n), "after": ""}
+        plans[str(n)], place = found if was is None else {**found, "old": True}, found["place"]
     _put(sf, sheet={**sheet, "scenes": plans}, script=texts, open=True)
+
+
+def _beside(texts: list[str], i: int) -> tuple:
+    return texts[i - 1] if i else None, texts[i + 1] if i + 1 < len(texts) else None
 
 
 def _open(session: Session, sf: models.Shortform) -> models.ShortformMotionRun:
@@ -280,7 +288,8 @@ def begin(session: Session, sf: models.Shortform, remake: dict[int, str] | None 
         if n in remake:
             row.status, row.picture = M.MOTION_PLAN, remake[n][:400]
             row.best = {"old": {"recipe": recipe, "path": row.path}}
-            row.history = [{"recipe": scene, "problems": _asked(sf, asset, remake[n])}]
+            if not refit.stale(_numbers(sf).get(n) or {}):  # 문장을 고치고도 그대로 둔 장면(#216)이면 앞의 설명은 예전 문장의 일이다
+                row.history = [{"recipe": scene, "problems": _asked(sf, asset, remake[n])}]
             row.path = ""
         session.add(row)
     motion._settle(session, run)
@@ -391,7 +400,7 @@ def _attach(session: Session, sf: models.Shortform, asset: models.ShortformAsset
     row.source_path = asset.path
     sheet, n = _state(sf).get("sheet"), str(row.scene_no)
     if sheet and n in sheet["scenes"]:  # 그림 줄의 기록은 그 줄을 버릴 때 지워진다: 다시 짤 때 볼 것을 표에도
-        plan_ = {key: value for key, value in sheet["scenes"][n].items() if key not in ("dropped", "of")}
+        plan_ = {key: value for key, value in sheet["scenes"][n].items() if key not in ("dropped", "of", "old")}
         _put(sf, sheet={**sheet, "scenes": {**sheet["scenes"], n: {**plan_, **({"dropped": gone[0].removeprefix(writer.GAG_GONE), "of": row.recipe_hash} if gone else {})}}})
 
 
@@ -744,7 +753,9 @@ def _locked(session: Session, run_id: int) -> tuple:
 
 
 def _change(sf: models.Shortform, n: int) -> str:
-    return motion.goal_of((_numbers(sf).get(n) or {}).get("visual"))
+    """대본이 정한 "A → B". 지시가 예전 문장 것이면(고치고도 그대로 둔 장면) 빈 값."""
+    scene = _numbers(sf).get(n) or {}
+    return "" if refit.stale(scene) else motion.goal_of(scene.get("visual"))
 
 
 def _item(sf: models.Shortform, n: int, text: str, seconds: float, history: list = (), wish: str = "",

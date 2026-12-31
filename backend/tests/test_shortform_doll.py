@@ -80,6 +80,7 @@ def client():
 class Claude:
     def __init__(self):
         self.asked, self.scenes, self.sheets, self.error = [], {}, [], None  # scenes: 장면 → 차례로 줄 답
+        self.refits, self.new_change = [], lambda n: f"새 앞 {n} → 새 뒤 {n}"  # 고친 문장에 맞추는 물음(#293). new_change가 None을 주면 keep
 
     def __call__(self, parts) -> str:
         text = "\n".join(p for p in parts if isinstance(p, str))
@@ -97,9 +98,21 @@ class Claude:
         return json.dumps({"scenes": out}, ensure_ascii=False)
 
 
+    def refit(self, prompt: str) -> str:
+        self.refits.append(prompt)
+        if self.error:
+            raise self.error
+        out = []
+        for n in map(int, re.findall(r"^## 장면 (\d+)$", prompt, re.M)):
+            change = self.new_change(n)
+            out.append({"n": n, "keep": True} if change is None else {"n": n, "keep": False, "action": f"new action {n}", "change": change})
+        return json.dumps({"scenes": out}, ensure_ascii=False)
+
+
 @pytest.fixture
 def claude(monkeypatch):
     made = Claude()
+    monkeypatch.setattr(writer.writer, "_claude", made.refit)
     monkeypatch.setattr(writer.writer, "_fake", lambda: False)
     monkeypatch.setattr(writer, "_ask", made)
     return made
@@ -539,6 +552,107 @@ def test_editing_one_sentence_writes_only_that_scene_again(client, program, clau
     sf = _pictures(client, program, sf_id)
     assert [job["scene"] for job in program.jobs] == [2] and {n: v["asset_id"] == kept[n] for n, v in enumerate(sf["visuals"], 1)} == {1: True, 2: False, 3: True}
     assert "돌아서요" in claude.asked[-1] and "[정할 것]" not in claude.asked[-1]  # 등장인물은 그대로
+
+
+CRACK = "매끈한 가장자리 → 가는 금이 번져 나감"  # 앞 대본의 그림 지시(제야의 종 편, 이슈 #293)
+EDITED = "그 새벽 종에서 이어진 거예요"
+
+
+def _bell(client, monkeypatch, near: str = "") -> int:
+    """장면 8개. 4번의 그림 지시가 CRACK이고 near는 5번의 것."""
+    monkeypatch.setattr("app.shortform.review.recheck", lambda sf: None)  # 사실 대조는 여기서 볼 것이 아니다
+    sf_id = _make(6)
+    with SessionLocal() as session:
+        sf = session.get(M.Shortform, sf_id)
+        sf.scenes = [{"n": n, "text": f"종 이야기 {'가나다라마바사아'[n - 1]} 말이에요", "seconds": 1.0, "visual": {
+            "kind": "gen_image", "prompt": "p", "action": "old action", "change": {4: CRACK, 5: near or "일 5"}.get(n, f"일 {n}")}} for n in range(1, 9)]
+        session.commit()
+    return sf_id
+
+
+def _edit(client, sf_id: int, n: int, text: str = EDITED) -> None:
+    response = client.post(f"/api/shortforms/{sf_id}/scenes/{n}/text", json={"text": text})
+    assert response.status_code == 200, response.text
+
+
+def _visual(sf_id: int, n: int) -> dict:
+    with SessionLocal() as session:
+        return jobs.scene_by_no(session.get(M.Shortform, sf_id), n)["visual"]
+
+
+@pytest.mark.parametrize("fits", [True, False])
+def test_the_old_direction_never_reaches_the_doll_writer(client, program, claude, monkeypatch, fits):
+    """문장을 고치고 장면을 뺀 편을 승인하면, 인형 지시문(등장인물표와 장면) 어디에도 앞 대본의 change가 없다. 못 맞추면 새 문장만으로 쓴다."""
+    sf_id = _bell(client, monkeypatch)
+    _edit(client, sf_id, 4)
+    _act(client, sf_id, "scenes/6/cut")
+    if not fits:
+        monkeypatch.setattr(writer.writer, "_claude", lambda prompt: "JSON이 아님")
+    sf = _pictures(client, program, sf_id)
+    assert sf["status"] == "voice_wait" and len(claude.refits) == (1 if fits else 0)
+    assert [("[정할 것]" in text) for text in claude.asked] == [True, False, False, False]
+    assert all(EDITED in text and CRACK not in text for text in claude.asked)
+    assert all(("새 앞 4 → 새 뒤 4" in text) is fits for text in claude.asked)
+    visual = _visual(sf_id, 4)
+    assert visual.get("change") == ("새 앞 4 → 새 뒤 4" if fits else None) and "old action" not in json.dumps(visual)  # 뒤에 사진 느낌으로 바꿔도 앞 지시로 그리지 않는다
+
+
+@needs_ffmpeg
+def test_editing_and_cutting_after_the_pictures_leaves_nothing_of_the_old_script(client, program, claude, renders, monkeypatch):
+    """그림이 있는 편: 고친 장면만 새로 쓴다. 앞 대본의 지시와 이웃의 옛 줄거리는 보이지 않고, 이웃 설명은 고치기 전 것이라고 알린다. 다시 짜기도 같다."""
+    sf_id = _bell(client, monkeypatch)
+    claude.scenes[5] = [_scene(5, note=CRACK)]
+    sf = _pictures(client, program, sf_id)
+    assert any(CRACK in text for text in claude.asked) and not claude.refits and not any("[대본을 고쳤습니다]" in text for text in claude.asked)
+    files = {v["n"]: v["asset_id"] for v in sf["visuals"]}
+    _edit(client, sf_id, 4)
+    _act(client, sf_id, "scenes/7/cut")
+    claude.asked, program.jobs = [], []
+    sf = _pictures(client, program, sf_id)
+    assert [job["scene"] for job in program.jobs] == [4] and len(claude.asked) == len(claude.refits) == 1
+    assert re.findall(r"^## 장면 (\d+)$", claude.refits[0], re.M) == ["4"]  # 다 만든 이웃은 묻지 않는다
+    assert CRACK not in claude.asked[0] and "벌어지는 일: 새 앞 4 → 새 뒤 4 · 끝난 뒤: \n" in claude.asked[0] and "[대본을 고쳤습니다]" in claude.asked[0]
+    with SessionLocal() as session:
+        plans = doll._state(session.get(M.Shortform, sf_id))["sheet"]["scenes"]
+    assert {n: plan["beat"] for n, plan in plans.items()} == {"1": "일 1", "2": "일 2", "3": "일 3", "4": "새 앞 4 → 새 뒤 4", "5": "일 5", "6": "일 6", "7": "일 8"}
+    assert {n for n, plan in plans.items() if plan["after"]} == {"1", "2"} and {n for n, plan in plans.items() if "old" not in plan} == {"4"}
+    assert {v["n"] for v in sf["visuals"] if v["asset_id"] in files.values()} == {1, 2, 3, 5, 6}  # 7은 번호가 당겨진 8번의 사본
+
+    claude.asked = []
+    _act(client, sf_id, "scenes/4/remake", wish="종을 크게")  # 그림 고르기에서
+    worker.process_shortform()
+    _pump(program, sf_id)
+    assert _draft(client, program, sf_id)["status"] == "final_review"
+    _act(client, sf_id, "scenes/4/remake", wish="종을 더 크게")  # 영상 확인에서
+    assert _finish(client, program, sf_id)["status"] == "final_review"
+    assert len(claude.asked) == 2 and not any(CRACK in text for text in claude.asked) and len(claude.refits) == 1
+
+
+def test_a_neighbour_to_be_written_is_fitted_in_the_same_question(client, program, claude, monkeypatch):
+    """아직 안 그린 바로 앞뒤 장면의 지시에 사라진 금이 남아 있으면 같은 물음에서 함께 고친다(더 부르지 않는다)."""
+    sf_id = _bell(client, monkeypatch, near="금 간 종 → 받침틀에 얹힘")
+    _edit(client, sf_id, 4)
+    claude.new_change = lambda n: None if n == 3 else f"새 앞 {n} → 새 뒤 {n}"
+    _pictures(client, program, sf_id)
+    assert len(claude.refits) == 1 and re.findall(r"^## 장면 (\d+)$", claude.refits[0], re.M) == ["3", "4", "5"]
+    assert claude.refits[0].count("옆 장면의 문장이 바뀜") == 2 and claude.refits[0].count(CRACK) == 1  # 이웃 칸에는 예전 지시를 보이지 않는다
+    assert not any("받침틀" in text or CRACK in text for text in claude.asked) and _visual(sf_id, 3)["change"] == "일 3"
+
+
+@needs_ffmpeg
+def test_a_scene_kept_after_editing_is_remade_from_its_new_words(client, program, claude, renders, monkeypatch):
+    """"내가 올리기"로 문장을 고치고도 그림을 그대로 둔 장면(#216)을 영상 확인에서 다시 짠다: 앞의 지시와 설명은 예전 문장 것이다."""
+    sf_id = _bell(client, monkeypatch)
+    claude.scenes[4] = [_scene(4, note=CRACK)]
+    _pictures(client, program, sf_id)
+    _edit(client, sf_id, 4)
+    _act(client, sf_id, "approve-script", pictures="own")
+    worker.process_shortform()
+    assert _draft(client, program, sf_id)["status"] == "final_review" and not claude.refits
+    claude.asked = []
+    _act(client, sf_id, "scenes/4/remake", wish="")
+    assert _finish(client, program, sf_id)["status"] == "final_review"
+    assert len(claude.asked) == 1 and EDITED in claude.asked[0] and CRACK not in claude.asked[0]
 
 
 @needs_ffmpeg

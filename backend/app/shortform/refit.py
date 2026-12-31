@@ -6,7 +6,9 @@
   새로 그린다. 새 그림이 생기면 움직임도 새로 정해진다(motion.begin은 같은 그림만 이어 쓴다). 사람이 올린 그림·조각은 건드리지 않는다.
 - 글자 카드([메인]): 고친 문장에 숫자·연도가 없거나, 카드의 큰·작은 글자가 새 문장과 그 장면의 사실에 없으면 카드를 빼고 그림만 쓴다
   (코드 대조, AI 없음). 소주병 편: 문장에서 숫자를 뺐더니 카드가 다른 사실의 연도를 크게 보였다.
-- 실패: 예전 지시로 두고 장면에 한 줄(picture_note)을 적는다. 문장을 다시 고치거나 대본을 다시 승인하면 다시 해 본다."""
+- 움직이는 인형 편(이슈 #293)도 같은 물음으로 맞춘 뒤 장면 설명을 쓴다(save_doll). 새로 쓸 바로 앞뒤 장면도 같은 물음에 넣어, 사라진 물건·상태가
+  남은 지시를 고친다. 맞추지 못하면 예전 지시를 버리고 새 문장만으로 쓴다: 장면을 통째로 새로 쓰므로 예전 지시를 두면 그 일을 그대로 연기한다.
+- 실패(인형 편이 아닐 때): 예전 지시로 두고 장면에 한 줄(picture_note)을 적는다. 문장을 다시 고치거나 대본을 다시 승인하면 다시 해 본다."""
 
 import copy
 import logging
@@ -19,7 +21,7 @@ from app import models
 from app.ai import shortform as writer
 from app.ai import shortform_refit as ai
 from app.clips.scenes import plain_text
-from app.shortform import assets, cards, jobs, kept, providers
+from app.shortform import assets, cards, jobs, kept, look, providers
 
 logger = logging.getLogger("worker")
 
@@ -95,15 +97,44 @@ class RefitJob:
     topic: str
     title: str
     hero: str
-    items: list  # [{n, old, scene, before, after}]
+    items: list  # [{n, old, scene, before, after, near}]
+
+
+def left_alone(sf: models.Shortform) -> set[int]:
+    """사용자가 올리기로 한 편(#216)에서 문장을 고쳤어도 그림을 그대로 두기로 한 장면."""
+    if not jobs.own_pictures(sf):
+        return set()
+    done = {n for n, asset in jobs.live_assets(sf).items() if asset.status == models.SF_ASSET_DONE}
+    return {n for n in done & set(jobs.scene_numbers(sf)) if jobs.scene_by_no(sf, n).get(NOTE_KEY)}
+
+
+def _doll_scenes(sf: models.Shortform, scenes: list[dict]) -> tuple[set[int], set[int]]:
+    """인형 편에서 (문장이 바뀌어 지시를 맞출 장면, 문장은 그대로지만 바로 옆이 바뀌었고 이번에 새로 쓸 장면) 번호. 다 만든 옆 장면은 다시 만들지
+    않으므로 묻지 않는다. 사진 느낌일 때 못 맞췄다는 알림(NOTE_KEY)이 남아 있어도 맞춘다: 장면을 새로 쓸 참이다."""
+    numbers = [int(scene.get("n") or index) for index, scene in enumerate(scenes, start=1)]
+    edited = {n for n, scene in zip(numbers, scenes) if stale(scene)} - left_alone(sf)
+    live, own, near = jobs.live_assets(sf), jobs.own_pictures(sf), set()
+    for index, (n, scene) in enumerate(zip(numbers, scenes)):
+        beside = {*numbers[max(index - 1, 0):index], *numbers[index + 1:index + 2]}
+        coming = live[n].status == models.SF_ASSET_QUEUED if n in live else not own
+        if beside & edited and not stale(scene) and coming and (scene.get("visual") or {}).get("change"):
+            near.add(n)
+    return edited, near
 
 
 def prepare(sf: models.Shortform) -> RefitJob | None:
-    scenes = copy.deepcopy(list(sf.scenes or []))
-    items = [{"n": int(scene.get("n") or index), "old": scene[TEXT_KEY], "scene": scene,
-              "before": scenes[index - 2] if index > 1 else None, "after": scenes[index] if index < len(scenes) else None}
-             for index, scene in enumerate(scenes, start=1) if _waiting(scene)]
-    return RefitJob(sf.id, sf.topic, sf.title, _hero(scenes), items) if items else None
+    scenes, near = copy.deepcopy(list(sf.scenes or [])), set()
+    if look.is_doll(sf):
+        edited, near = _doll_scenes(sf, scenes)
+    else:
+        edited = {int(scene.get("n") or index) for index, scene in enumerate(scenes, start=1) if _waiting(scene)}
+    if not edited:
+        return None
+    beside = [{**scene, "visual": {}} if stale(scene) else scene for scene in scenes]  # 이웃도 고쳤으면 그 지시는 예전 문장 것이라 보이지 않는다
+    items = [{"n": n, "old": scene.get(TEXT_KEY, scene.get("text")), "scene": scene, "near": n in near,
+              "before": beside[index - 2] if index > 1 else None, "after": beside[index] if index < len(scenes) else None}
+             for index, scene in enumerate(scenes, start=1) if (n := int(scene.get("n") or index)) in edited | near]
+    return RefitJob(sf.id, sf.topic, sf.title, _hero(scenes), items)
 
 
 def run(job: RefitJob) -> dict | None:
@@ -114,6 +145,20 @@ def run(job: RefitJob) -> dict | None:
         logger.warning("shortform picture directions not refit", exc_info=True,
                        extra={"job_id": f"shortform-{job.shortform_id}", "stage": "shortform_refit"})
         return None
+
+
+def save_doll(sf: models.Shortform, job: RefitJob, plans: dict | None) -> None:
+    """인형 편: 새 지시를 입힌다. 맞추지 못했으면(plans가 None) 고친 장면의 예전 지시를 버린다. 어느 장면을 새로 쓸지는 이어서 doll.plan이 표시
+    (TEXT_KEY)를 보고 정하고 그때 지우므로 여기서는 표시를 남긴다."""
+    near, scenes = {item["n"]: item["near"] for item in job.items}, []
+    for index, scene in enumerate(sf.scenes or [], start=1):
+        n, visual = int(scene.get("n") or index), scene.get("visual") or {}
+        if n in near and plans is None and not near[n]:
+            scene = {**scene, "visual": ai.forget(visual)}
+        elif n in near and plans and plans[n]:
+            scene = {**scene, "visual": ai.apply(visual, plans[n], job.hero) or visual}
+        scenes.append(scene)
+    sf.scenes = scenes
 
 
 def _redrawable(sf: models.Shortform, asset: models.ShortformAsset | None) -> bool:

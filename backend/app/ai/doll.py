@@ -344,8 +344,11 @@ def _same_thing(row: dict, fixed: dict, rebuild: bool = False) -> dict:
     return out
 
 
-def _shown(scene: dict | None) -> str:
-    return _json({k: v for k, v in scene.items() if k != "version"}) if scene else ""
+def _shown(near: tuple[int, dict], sheet: dict) -> str:
+    """이웃 장면의 설명. 대본을 고치기 전에 쓴 것이면 무엇을 보이려는지 적은 말(note)은 뺀다: 사라진 일이 적혀 있을 수 있다(#293)."""
+    n, scene = near
+    hide = ("version", "note") if (sheet["scenes"].get(str(n)) or {}).get("old") else ("version",)
+    return _json({k: v for k, v in scene.items() if k not in hide})
 
 
 def speaker_id(sheet: dict, item: Item) -> str:
@@ -408,6 +411,11 @@ def _coming(sheet: dict, n: int) -> str:
             f"벌어지는 일: {plan.get('beat') or ''} · 끝난 뒤: {plan.get('after') or ''}\n들고 있던 것과 때(time)가 이것과 어긋나지 않게 시작합니다.")
 
 
+OLD_SCRIPT = """
+[대본을 고쳤습니다] 등장인물표와 앞뒤·앞에 쓴 설명에는 대본을 고치기 전에 쓴 것이 섞여 있습니다. 지금 [대본 전체]에 없는 일이 남긴 물건·상태(부서진 자국, 받침대 같은 것)는 이어받지 않습니다. 이웃 장면과는 인물·자리·때만 잇습니다.
+"""
+
+
 def scenes_prompt(sheet: dict, script: list[Item], items: list[Item], before: tuple[int, dict] | None, after: tuple[int, dict] | None,
                   coming: bool = False) -> str:
     asked = []
@@ -431,9 +439,9 @@ def scenes_prompt(sheet: dict, script: list[Item], items: list[Item], before: tu
                 lines.append(f"앞에 쓴 설명: {_json(old['recipe'])[:SCENE_CHARS_MAX]}")
             lines.append(f"그 설명에서 걸린 것(모두 고치세요): {old.get('problems') or ''}")
         asked.append("\n".join(lines))
-    near = [f"[바로 앞 장면 {before[0]}의 설명(이것이 끝난 모습에서 시작합니다)]\n{_shown(before[1])}" if before else _coming(sheet, items[0].n - 1) if coming else "",
-            f"[바로 뒤 장면 {after[0]}의 설명(이것의 처음과 이어지게 끝냅니다)]\n{_shown(after[1])}" if after else ""]
-    near = "\n\n".join(part for part in near if part)
+    near = [f"[바로 앞 장면 {before[0]}의 설명(이것이 끝난 모습에서 시작합니다)]\n{_shown(before, sheet)}" if before else _coming(sheet, items[0].n - 1) if coming else "",
+            f"[바로 뒤 장면 {after[0]}의 설명(이것의 처음과 이어지게 끝냅니다)]\n{_shown(after, sheet)}" if after else ""]
+    near = "\n\n".join(part for part in near if part) + (f"\n{OLD_SCRIPT}" if any(plan.get("old") for plan in sheet["scenes"].values()) else "")
     asks_gag = any(item.wish and (item.gag or item.dropped) for item in items)
     return f"""블록 장난감 인형극으로 만드는 짧은 해설 영상의 장면 설명을 쓰세요.
 
