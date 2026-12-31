@@ -900,6 +900,12 @@ def steer(canvas, path, effect, items):
     return strip.path, strip, "적힌 길이 그림의 도로와 달라 도로에 맞춤"
 
 
+def _sideways(path, it):
+    """적힌 길이 물체가 선 자리에서 화면의 위아래보다 옆으로 가는가."""
+    turned = path.at(path.project(*foot(it["bounds"]))[0])[3]
+    return abs(math.cos(turned)) > abs(math.sin(turned))
+
+
 def _clear(strip, path, it, effect, whole, limit, floor=None):
     """원래 자리에서 whole까지 가는 길 가운데 도로 안인 몫(0~limit). floor: 바닥색을 이것으로 보고 잰다."""
     go, steps, found = ride(path, it, effect["turn"]), 32, strip.path is not None
@@ -913,12 +919,14 @@ def _clear(strip, path, it, effect, whole, limit, floor=None):
         inside = [abs(v) <= 1 for v in _seats(strip, it)] if path is strip.path and not flat else [True]
     (x0, _, x1, _), (_, y0, _, y1) = it["bounds"], _around(it["bounds"])
     ground = strip.ground
+    # 양옆의 색이 갈리면 어느 쪽이 도로인지 모른다: 어느 쪽이 도로여도 벗어나지 않는 데까지만.
+    # 멀어지거나 다가오는 길을 위아래로 가면 양옆은 차선 밖이라 바깥 차로에서는 갈리는 것이 당연하다. 가로로 갈 때만(양옆이 곧 앞뒤) 본다
+    if not found and floor is None and (not strip.away or _sideways(path, it)) and (sides := strip.split(it)):
+        return min(_clear(strip, path, it, effect, whole, limit, one) for one in sides)
     if not found and strip.away and strip.strange(it):  # 선 자리부터 바닥색이 아니면 바닥색을 잘못 안 것이다
         ground = None
     elif not found and not strip.away:  # 줄이지 않고 보내니 딛고 선 바닥색부터 바로 안다
         ground = strip.stands(it)  # 모르면 None: 둘레에서 잘못 뽑힌 색으로 세우지 않는다
-        if ground is None and floor is None and (sides := strip.split(it)):  # 어느 쪽이 도로인지 모른다: 어느 쪽이 도로여도 벗어나지 않는 데까지만
-            return min(_clear(strip, path, it, effect, whole, limit, one) for one in sides)
     ground = ground if floor is None else floor
     sure, wrong = 0, 0
     for n in range(1, steps + 1):

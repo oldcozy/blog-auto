@@ -483,8 +483,8 @@ class Across(Way):
         return self.c[i] + np.array([t[1], -t[0]]) * side * self.half, math.atan2(t[0], t[1])
 
 
-def _across(tilt, high, amp, wave, field=(70, 170, 200), slant=0., road=True, stand=(-2, -.5)):
-    """비스듬히 내려다본 S자 길이 화면을 좌우로 가로지르는데 곧게 적은 레시피 → (그림의 이름, Plan). stand: 차가 선 (X, 옆자리)."""
+def _across(tilt, high, amp, wave, field=(70, 170, 200), slant=0., road=True, stand=(-2, -.5), wide=(.35, .35)):
+    """비스듬히 내려다본 S자 길이 화면을 좌우로 가로지르는데 곧게 적은 레시피 → (그림의 이름, Plan). stand: 차가 선 (X, 옆자리), wide: 양 끝에 적은 너비."""
     name = tilt, high, amp, wave, field, stand
     if name not in _drawn:
         camera = Camera(tilt, high, back=-high / math.tan(math.radians(tilt)))
@@ -493,7 +493,7 @@ def _across(tilt, high, amp, wave, field=(70, 170, 200), slant=0., road=True, st
     _, _, _, shown, (car,) = picture(name)
     x0, y0, x1, y1 = car["box"]
     y = np.mean([f[1] for f in car["foot"]]) / H
-    move = {"type": "move", "path": [[0, y + slant, .35], [1, y - slant, .35]], "items": [{"box": [x0 / W, y0 / H, x1 / W, y1 / H]}], "distance": 1.2, "road": road}
+    move = {"type": "move", "path": [[0, y + slant, wide[0]], [1, y - slant, wide[1]]], "items": [{"box": [x0 / W, y0 / H, x1 / W, y1 / H]}], "distance": 1.2, "road": road}
     return name, shader.Plan(geom.Canvas(shown, W, H), recipe.normalize({"version": 1, "effects": [move]}), 5.5, None)
 
 
@@ -522,10 +522,10 @@ def test_a_car_in_the_outer_lane_stays_on_the_road(view, x):
 
 
 @pytest.mark.parametrize("view", OUTER, ids=["40도", "50도", "60도", "풀밭"])
-def test_a_car_in_the_outer_lane_barely_moves_when_the_road_is_unknown(monkeypatch, view):
+def test_a_car_in_the_outer_lane_barely_moves_when_the_road_is_unknown(monkeypatch, view, wide):
     """둘째로 흔한 색으로도 도로를 못 찾고 양옆의 색이 갈리면, 어느 쪽이 도로여도 벗어나지 않는 데까지만 가고 말을 남긴다."""
     monkeypatch.setattr(roadway, "_starts", lambda *args: [])
-    name, plan = _across(*view, stand=(-2, .5))
+    name, plan = _across(*view, stand=(-2, .5), wide=wide)
     ((_, rows),) = track(plan, name)
     print(f"벗어남 {np.abs(rows[:, :2]).max():.2f} · 간 거리 {np.ptp(rows[:, 3]):.1f}m · {plan.warnings}")
     assert np.abs(rows[:, :2]).max() < 1 and any("알아보지 못해" in w for w in plan.warnings)
@@ -555,6 +555,7 @@ def test_colours_that_disagree_shorten_the_trip(monkeypatch):
 @pytest.mark.parametrize("scene", [_sea, _station])
 def test_receding_without_a_word_is_still_short(monkeypatch, scene):
     """road를 적지 않은 예전 레시피가 멀어지는데 도로를 못 알아보면 전처럼 짧게 간다."""
+@pytest.mark.parametrize("wide", [(.35, .35), (.28, .42), (.42, .28)], ids=["고른 너비", "넓어짐", "좁아짐"])
     monkeypatch.setattr(roadway, "_starts", lambda *args: [])
     ((went, asked),), plan = _trip(scene())
     assert .3 * asked < went < .7 * asked and any("알아보지 못해" in w for w in plan.warnings)
@@ -565,6 +566,23 @@ def test_receding_without_a_word_is_still_short(monkeypatch, scene):
     ((150, 260), (430, 260), (710, 260)), ((150, 220), (430, 220), (710, 220)), ((150, 220), (490, 220), (830, 220))],
     ids=["600px", "700px", "480px 왼쪽", "600px 왼쪽", "700px 왼쪽", "세 대 20px", "세 대 60px", "세 대 120px"])
 def test_a_big_or_crowded_side_view_goes_the_whole_trip(cars):
+@pytest.mark.parametrize("tilt,high", [(12, 5), (28, 14)])
+@pytest.mark.parametrize("side", [.72, -.6])
+def test_an_unknown_straight_road_ahead_still_lets_the_outer_lane_drive(monkeypatch, tilt, high, side):
+    """멀어지는 곧은 길에서는 양옆이 차선 밖이라 바깥 차로 차의 양옆 색이 갈리는 것이 당연하다. 그것으로 세우지 않고 전처럼 반만 간다."""
+    monkeypatch.setattr(roadway, "_starts", lambda *args: [])
+    camera, name = Camera(tilt, high, back=-6), ("멀어지는 곧은 길", tilt, side)
+    _drawn[name] = camera, Way(lambda g: 0 * g), *draw(camera, Way(lambda g: 0 * g), [(12, side, WHITE, 1)])
+    _, _, _, shown, (car,) = picture(name)
+    (x0, y0, x1, y1), far = car["box"], float(camera.project(0, 60)[1])
+    broad = lambda y: float(np.ptp(camera.project([-5.5, 5.5], camera.ground(W / 2, y)[1])[:, 0])) / W  # noqa: E731
+    move = {"type": "move", "path": [[.5, 1, broad(H)], [.5, far / H, broad(far)]], "items": [{"box": [x0 / W, y0 / H, x1 / W, y1 / H]}], "distance": 1.2, "road": True}
+    plan = shader.Plan(geom.Canvas(shown, W, H), recipe.normalize({"version": 1, "effects": [move]}), 5.5, None)
+    (it,), ((_, rows),) = plan.sprites[0]["items"], track(plan, name)
+    assert plan.strips[0].path is None and plan.strips[0].split(it)
+    assert np.abs(rows[:, :2]).max() < 1 and np.ptp(rows[:, 3]) > 4 and not any("세워" in w for w in plan.warnings)
+
+
     """[메인] road가 true인 옆모습에서 차 양옆이 화면 밖이거나 옆 차에 가리면 다시 서거나 반만 갔다. 모르는 것은 갈리는 것이 아니다."""
     trips, plan = _trip(_street(cars=cars), road=True)
     assert len(trips) == len(cars) and not any("세워" in w or "줄임" in w for w in plan.warnings)
