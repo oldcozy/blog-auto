@@ -237,7 +237,7 @@ function CreateUser({ onCreated }: { onCreated: (user: AdminUser) => void }) {
   return (
     <section className="card" aria-labelledby="create-heading">
       <h2 id="create-heading">사용자 만들기</h2>
-      <p className="card-sub">만든 사람은 {SHOW_TRIALS ? "자기 글, 카드뉴스, 체험단, 문체만" : "자기 글, 카드뉴스, 문체만"} 고칠 수 있어요. 다른 사람 글은 보기만 해요.</p>
+      <p className="card-sub">만든 사람은 {SHOW_TRIALS ? "자기 글, 카드뉴스, 체험단, 말투 샘플만" : "자기 글, 카드뉴스, 말투 샘플만"} 고칠 수 있어요. 다른 사람 글은 보기만 해요.</p>
       <form onSubmit={submit}>
         <label htmlFor="new-username" style={{ marginTop: 0 }}>
           아이디

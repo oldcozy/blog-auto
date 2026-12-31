@@ -3,7 +3,7 @@ import hashlib
 import json
 import shutil
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Literal
 from pathlib import Path
 
@@ -231,6 +231,7 @@ def list_collections(
 
 
 HOME_CARDS_TODO_LIMIT = 5
+HOME_STALE_DAYS = 14
 
 
 def _collection_name(collection: models.Collection) -> str:
@@ -242,7 +243,7 @@ def home_cards(session: Session = Depends(get_session), user: models.User = Depe
     """홈 '카드뉴스' 요약(docs/tasks/home.md). 로그인한 사용자 자기 것만.
 
     stats: 완성(draft) · 올림 완료(published) · 쓰는 중(queued/generating), 누르면 그 탭을 연 목록.
-    todos: 실패(priority 15, 다시 만들기)가 먼저, 완성됐는데 아직 안 올린 것(priority 25), 각각 최근 것부터, 합쳐 최대 5개.
+    todos: 실패(priority 15, 다시 만들기)가 먼저, 완성됐는데 아직 안 올렸고 14일 안에 손댄 것(priority 25), 각각 최근 것부터, 합쳐 최대 5개.
     """
     rows = session.execute(
         select(models.Collection.status, func.count())
@@ -257,10 +258,13 @@ def home_cards(session: Session = Depends(get_session), user: models.User = Depe
                  value=counts.get(models.QUEUED, 0) + counts.get(models.GENERATING, 0), href="/collections?tab=working"),
     ]
     todos: list[HomeTodo] = []
+    stale_before = datetime.now(timezone.utc) - timedelta(days=HOME_STALE_DAYS)
     for status in (models.FAILED, models.DRAFT):
         query = (
             select(models.Collection)
-            .where(models.Collection.owner_id == user.id, models.Collection.status == status)
+            .where(models.Collection.owner_id == user.id, models.Collection.status == status,
+                   # 실패는 그대로, 올리기는 14일 넘게 손대지 않았으면 뺀다
+                   *([models.Collection.updated_at >= stale_before] if status == models.DRAFT else []))
             .order_by(models.Collection.updated_at.desc(), models.Collection.id.desc())
             .limit(HOME_CARDS_TODO_LIMIT - len(todos))
         )

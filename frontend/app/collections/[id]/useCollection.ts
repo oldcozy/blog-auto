@@ -157,6 +157,7 @@ export function useCollection(id: number) {
 
   function discard() {
     if (!window.confirm("고친 내용을 버릴까요?")) return;
+    setError("");
     if (original) setDraft(original);
   }
 
@@ -212,12 +213,12 @@ export function useCollection(id: number) {
     try {
       apply(await collectionApi.publish(id));
       setConflict("");
+      // 올림 완료 안내는 화면 위쪽에 보인다(실패한 까닭은 아래 띠)
+      window.scrollTo({ top: 0, behavior: "smooth" });
     } catch (e) {
       setError(isNotFound(e) ? "서버가 아직 올림 완료 표시를 지원하지 않아요. 서버를 새로 올린 뒤 다시 해 주세요." : (e as Error).message);
     } finally {
       setBusy(false);
-      // 결과(올림 완료 안내나 오류)는 화면 위쪽에 보인다
-      window.scrollTo({ top: 0, behavior: "smooth" });
     }
   }
 
@@ -228,6 +229,7 @@ export function useCollection(id: number) {
 
   async function remove() {
     setBusy(true);
+    setError("");
     try {
       await collectionApi.remove(id);
       removeKey(legacyRenderKey(id));

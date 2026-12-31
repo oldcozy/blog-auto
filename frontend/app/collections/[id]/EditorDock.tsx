@@ -1,5 +1,10 @@
+import type { ReactNode } from "react";
+
+import { DockBar } from "@/components/ui/DockBar";
+
 /** 주요 동작: 휴대폰에서 아래에 붙는다. 고친 게 있으면 버리기·저장, 없으면 카드 만들기 또는 올림 완료. */
 export function EditorDock({
+  error,
   dirty,
   busy,
   locked,
@@ -11,6 +16,7 @@ export function EditorDock({
   onMakeCards,
   onPublish,
 }: {
+  error?: ReactNode;
   dirty: boolean;
   busy: boolean;
   locked: boolean;
@@ -24,18 +30,18 @@ export function EditorDock({
 }) {
   if (dirty) {
     return (
-      <div className="dock">
+      <DockBar error={error}>
         <button className="btn" disabled={locked} onClick={onDiscard}>
           버리기
         </button>
         <button className="btn primary" disabled={locked} onClick={onSave}>
           {busy ? "저장 중…" : "저장"}
         </button>
-      </div>
+      </DockBar>
     );
   }
   return (
-    <div className="dock">
+    <DockBar error={error}>
       {cardsReady ? (
         <>
           <a className="btn" href="#insta-steps">
@@ -50,6 +56,6 @@ export function EditorDock({
           {rendering ? "카드 만드는 중…" : hasCards ? "카드 다시 만들기" : "카드 만들기"}
         </button>
       )}
-    </div>
+    </DockBar>
   );
 }

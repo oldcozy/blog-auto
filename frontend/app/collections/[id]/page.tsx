@@ -5,6 +5,7 @@ import { useParams } from "next/navigation";
 
 import { CodexLoginNotice, useCodexLost } from "@/components/CodexLoginNotice";
 import { InstaSteps } from "@/components/InstaSteps";
+import { ConflictNote, DockBar } from "@/components/ui/DockBar";
 import { COLLECTION_STATUS_LABEL } from "@/lib/api";
 import { captionTextOf, serverCards, signatureOf } from "@/lib/collectionDraft";
 import { useLeaveGuard } from "@/lib/useLeaveGuard";
@@ -80,6 +81,8 @@ export default function CollectionPage() {
   const cardsReady = Boolean(shownCards?.length) && !stale;
   const flowAt = isPublished ? 2 : cardsReady ? 1 : 0;
   const variantStyle = variantStyleOf(cardStyles.style, collection.card_style);
+  // 실패한 까닭은 아래 띠에(#237). 누른 버튼이 어디든 스크롤 없이 보인다
+  const dockError = state.error || (state.conflict && <ConflictNote message={state.conflict} />);
 
   return (
     <main>
@@ -103,14 +106,8 @@ export default function CollectionPage() {
         </p>
       )}
 
-      {state.error && (
-        <p className="notice error" role="alert">
-          {state.error}
-        </p>
-      )}
-
       {state.conflict && (
-        <div className="notice warn" role="alert">
+        <div className="notice warn">
           <p>{state.conflict}</p>
           <p style={{ marginTop: 4 }}>새로 불러오면 여기서 고친 내용은 사라져요. 캡션이 아깝다면 먼저 복사해 두세요.</p>
           <div className="actions">
@@ -209,8 +206,11 @@ export default function CollectionPage() {
 
       {!readOnly && collection.status !== "generating" && <DeleteSection busy={busy} locked={locked} onRemove={state.remove} />}
 
+      {!isDraft && <DockBar error={dockError} />}
+
       {isDraft && (
         <EditorDock
+          error={dockError}
           dirty={dirty}
           busy={busy}
           locked={locked}

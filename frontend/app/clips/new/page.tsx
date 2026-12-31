@@ -6,6 +6,7 @@ import { Suspense, useEffect, useRef, useState } from "react";
 
 import { CLIP_MEDIA, clipApi, isNotFound, STATUS_LABEL, type ClipCandidate, type ClipMaker, type ClipStyle } from "@/lib/api";
 import { museApi } from "@/lib/api/muse";
+import { useLeaveGuard } from "@/lib/useLeaveGuard";
 
 import css from "../clips.module.css";
 import { MakerPicker, museBlockReason } from "../MakerPicker";
@@ -57,6 +58,8 @@ function NewClip() {
   const input = useRef<HTMLInputElement>(null);
   const filesRef = useRef(files);
   filesRef.current = files;
+  // 고른 파일·메모는 올리기 전에는 이 화면에만 있다. 다 올려 클립 화면으로 넘어갈 때(router.push)는 묻지 않는다
+  useLeaveGuard(files.length > 0, "고른 파일과 메모가 아직 올라가지 않았어요. 나갈까요?");
 
   useEffect(() => {
     let cancelled = false;
