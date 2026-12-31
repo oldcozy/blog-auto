@@ -1496,6 +1496,14 @@ details[open] > summary::after {
   overflow: hidden;
 }
 
+/* 목록의 미리보기는 줄 단위로 자른다(참고 글 뼈대 보기 pre는 전부 보인다) */
+p.sample-body {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  max-height: none;
+}
+
 .item-list {
   list-style: none;
   margin: 0;
