@@ -983,14 +983,14 @@ class AssetsStep(Step):
             raise StepRefused("대본·사실 승인 전에는 그림을 만들지 않아요.")
         from app.shortform import doll, picture_review, refit  # 순환 피하기
 
+        words = refit.prepare(sf)  # 문장을 고친 장면은 그리기 전에 그림 지시부터 맞춘다(이슈 #170, 인형 편은 #293)
+        if words is not None:
+            session.commit()
+            return words
         if look.is_doll(sf):  # 그림 대신 장면 설명을 쓰고 노트북 프로그램이 그린다(이슈 #179). 다 될 때까지 이 걸음은 기다린다(motion.waiting)
             doll.plan(session, sf)
             session.commit()
             return None
-        words = refit.prepare(sf)  # 문장을 고친 장면은 그리기 전에 그림 지시부터 맞춘다(이슈 #170)
-        if words is not None:
-            session.commit()
-            return words
         check = picture_review.prepare(session, sf)  # 방금 그린 그림을 먼저 본다(이슈 #147)
         if check is not None:
             session.commit()
@@ -1097,6 +1097,18 @@ class AssetsStep(Step):
         more = _next_queued_asset(sf) or picture_review.pending(sf)
         self.done(sf, models.SF_ASSETS_QUEUED if more else models.SF_VOICE_WAIT)
 
+    def _save_refit(self, session: Session, sf: models.Shortform, data, plans: dict | None) -> None:
+        """맞춘 그림 지시를 남긴다(plans가 None이면 못 맞췄다). 그리기(또는 그림·목소리 고르기)는 다음 걸음."""
+        from app.shortform import doll, refit
+
+        if look.is_doll(sf):  # 이어서 바로 장면을 연다: 무엇을 새로 쓸지 정하는 '고친 문장' 표시를 doll.plan이 지운다
+            refit.save_doll(sf, data, plans)
+            doll.plan(session, sf)
+            self._after(sf)
+            return
+        refit.save(session, sf, data, plans)
+        self.done(sf, models.SF_ASSETS_QUEUED)
+
     @staticmethod
     def _keep_shot_plan(sf: models.Shortform, data: AssetJob | None) -> None:
         """채운 샷 계획을 장면에 남긴다(그림이 실패해도: 다음 장면들이 쓰게). 묻는 사이 대본 글이 바뀌었으면 버린다.
@@ -1127,8 +1139,7 @@ class AssetsStep(Step):
         from app.shortform import picture_review, refit
 
         if isinstance(data, refit.RefitJob):
-            refit.save(session, sf, data, result)
-            self.done(sf, models.SF_ASSETS_QUEUED)  # 그리기(또는 그림·목소리 고르기)는 다음 걸음
+            self._save_refit(session, sf, data, result)
             return
         if data is not None and not isinstance(data, AssetJob):  # 그림 검수(이슈 #147)
             picture_review.save(session, sf, data, result)
@@ -1208,9 +1219,8 @@ class AssetsStep(Step):
     def fail(self, session, sf, data: AssetJob | None, failure, message):
         from app.shortform import refit
 
-        if isinstance(data, refit.RefitJob):  # 맞추다 뜻밖에 터짐: 예전 지시로 간다
-            refit.save(session, sf, data, None)
-            self.done(sf, models.SF_ASSETS_QUEUED)
+        if isinstance(data, refit.RefitJob):  # 맞추다 뜻밖에 터짐: 예전 지시로 간다(인형 편은 버린다)
+            self._save_refit(session, sf, data, None)
             return
         if data is not None and not isinstance(data, AssetJob):  # 검수가 뜻밖에 터짐: 처음 그림으로 간다
             from app.shortform import picture_review
