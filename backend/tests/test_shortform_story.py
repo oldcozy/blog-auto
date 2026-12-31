@@ -45,14 +45,18 @@ RESEARCH = {"claims": [{"id": f"c{n}", "text": f"사실 {n}", "kind": "principle
 SHOTS = ("macro", "wide", "cutaway", "process")
 
 
+def _formed(hooks) -> list:
+    return [{"form": stories.HOOK_FORMS[n % 5], "text": hook} for n, hook in enumerate(hooks)] if isinstance(hooks, list) else hooks
+
+
 def _answer(rows=SOJU, **extra) -> dict:
     scenes = [{"part": part, "text": text, "claim_ids": ids, "names": [],
                "visual": {"kind": "upload_video", "shot": SHOTS[i % 4], "setting": f"place {i}", "action": f"move {i}",
                           "change": f"빈 상자 {i} → 상자에 병이 참"}}
               for i, (part, text, ids) in enumerate(rows)]
-    return {"hooks": HOOKS, "hook": rows[0][1], "title_question": "왜 다 초록색일까?", "lead": "초록 소주병", "answer": "한 회사의 초록을 따라 쓰고 나눠 써서.",
+    return {"hook": rows[0][1], "title_question": "왜 다 초록색일까?", "lead": "초록 소주병", "answer": "한 회사의 초록을 따라 쓰고 나눠 써서.",
             "expect": "초록이 햇빛을 막아 줘서", "ending": "맑은 병이 다시 옆에 섰다", "steps": STEPS, "drop": ["c6: 도수 이야기라 답과 상관없음"], "fixed": ["x"], "visual_style": "Real photo.",
-            "scenes": scenes, **extra}
+            "scenes": scenes, **extra, "hooks": _formed(extra.get("hooks", HOOKS))}
 
 
 def _asker(*answers, reviews=()):
@@ -97,10 +101,10 @@ def test_prompt_has_story_rules_and_no_old_ones():
                   "주인공도 이야기 줄기도 하나", "시간 차례에 맞아도", "왜 하필 그렇게?", "그 이야기를 빼야 한다는 신호", "한 장면 안에서 끝냅니다", "그 수가 무슨 뜻이었는지", "서로 바꿔 놓아도 말이 되면 나열", "15초 안쪽", "새 사실은 하나만", "앞 문장이 꺼낸 말을 다음 문장이", "시대를 오가면", "처음 나온 그 자리에서", "새 궁금증을 남깁니다", "마지막 두 줄 안에", "뒤에서 받아 쓰지 않는 문장(곁가지)",
                   "견줄 사실을 나란히", "그대로 씁니다", "사실이 말하는 데까지만 또렷하게", "단정해서 말할 수 있는 다른 사실로 후보를", "질문 하나로 좁힌 제목", "사실 목록이 직접 말한 것이어야", "소리를 끄고 그것만 봐도", "카메라가 다가가거나",
                   "재미보다 먼저", "많아야 1번입니다(첫마디 포함)", "혼자 묻고 바로 답하지 않습니다", "끝까지 제 이름으로",
-                  "사막 한가운데에", "문어는 심장이", "부정으로 끝나는 후보는 2개까지", "남은 사실이나 앞말의 되풀이로 끝내지 않습니다", "떠올려 보세요\" 같은 빈 권유", "세운 어긋남", "정말 뒤집힐 때만", "앞 줄의 이유를 말할 때만", "\"그전에는\"처럼 말로",
+                  "form(물음·숫자·장면·어긋남·뒤집기)", "제목을 그대로 되묻지 않습니다", "크기가 느껴지는 숫자만", "정말 그렇게 여길 때", "가장 잘 맞는 꼴", "로 받지 말고", "사막 한가운데에", "문어는 심장이", "부정으로 끝나는 후보는 2개까지", "남은 사실이나 앞말의 되풀이로 끝내지 않습니다", "떠올려 보세요\" 같은 빈 권유", "세운 어긋남", "정말 뒤집힐 때만", "앞 줄의 이유를 말할 때만", "\"그전에는\"처럼 말로",
                   "주어를 빼지 않습니다", "누가 그렇게 말했는지", "무엇에 쓰던 것인지", "9 [맺음] 하루를 열던 종이", "lead: 보신각 종", "베끼지 않습니다"):
         assert words in prompt, words
-    for old in ("를 섞어 말하듯", "짧은 질문이나 뜻밖의 사실", "약 432자", "35~40자", "뒤집기", "시청자가 스스로 묻게", "하나를 골라 끝까지",
+    for old in ("를 섞어 말하듯", "짧은 질문이나 뜻밖의 사실", "약 432자", "35~40자", "당연한 것 깨기", "시청자가 스스로 묻게", "하나를 골라 끝까지",
                 "아주 짧은 문장을 두세 번", "비밀(", "쓸모(", "원리(", "정리(",
                 "3분의 2", "4분의 1", "고비", "의문", "40~55초", "12~14개", "그 전에는 답을", "\"지금\"", "이야기를 세게 만드는", "turns", "두 장면에 걸쳐도", "라디오", "일본 사찰", "경성"):
         assert old not in prompt, old
@@ -158,7 +162,7 @@ def test_missing_story_fields_do_not_lose_the_script():
 # ---------- 코드 검사: 한 번 다시 묻고, 두 번째도 어기면 경고만 ----------
 
 @pytest.mark.parametrize("rows, words", [
-    (_swap(SOJU, 0, "소주병은 왜 다 초록색일까요?"), "질문으로 끝나요"),
+    (_swap(SOJU, 0, "소주병은 왜 다 초록색일까요?"), "제목을 그대로 되물어요"),
     (_swap(_swap(_swap(SOJU, 3, "새 소주는 깨끗해 보여야 했거든요."), 5, "경쟁 회사들도 따라 썼거든요."), 7, "그래서 초록병을 함께 쓰기로 했거든요."), "\"~거든요\"가 3번"),
     (_swap(SOJU, 6, "그런데 병 규격이 다르면 빈 병을 골라내느라 돈이 듭니다."), "장면 6~8의 말끝이 모두 \"~니다\""),
     (_swap(SOJU, 10, "참고로 한 곳에는 350만 병 넘게 쌓였다는 보도도 나왔죠."), "장면 11에 \"참고로\""),
@@ -213,7 +217,7 @@ def test_shot_and_story_problems_go_in_one_retry():
     for scene in bad["scenes"]:
         scene["visual"]["shot"] = "wide"
     _, _, prompts = _write(bad, _answer())
-    assert len(prompts) == 2 and "샷 계획" in prompts[1] and "질문으로 끝나요" in prompts[1]
+    assert len(prompts) == 2 and "샷 계획" in prompts[1] and "제목을 그대로 되물어요" in prompts[1]
 
 
 SIDE = "참고로 한 곳에는 350만 병 넘게 쌓였다는 보도도 나왔죠."
@@ -415,12 +419,13 @@ def test_old_script_without_story_still_works(client):
 
 
 def test_editing_a_scene_refreshes_warnings():
-    story = {"hooks": [], "chosen": False, "warnings": [stories.HOOK_WARNING, "첫 장면이 질문으로 끝나요", "장면 2이 버리기로 한 사실(c6)을 써요"]}
+    story = {"hooks": [], "chosen": False, "warnings": [stories.HOOK_WARNING, stories.ECHO_WARNING, "장면 2이 버리기로 한 사실(c6)을 써요"]}
     before = [{"text": "왜일까요?"}, {"text": "이렇습니다."}]
     after = stories.refresh_warnings(story, before, [{"text": "당연하지 않습니다."}, before[1]])
     assert after["warnings"] == ["장면 2이 버리기로 한 사실(c6)을 써요"]
     worse = stories.refresh_warnings(after, before, [before[0], {"text": "참고로 이렇습니다."}])
-    assert "첫 장면이 질문으로 끝나요" in worse["warnings"] and any("참고로" in w for w in worse["warnings"])
+    assert stories.refresh_warnings({**story, "warnings": ["첫 장면이 질문으로 끝나요"]}, before, before)["warnings"] == []  # 이제 짚지 않는 예전 경고는 사라진다
+    assert any("참고로" in w for w in worse["warnings"])
 
 
 def test_edit_scene_text_updates_story_warnings(client):
@@ -443,7 +448,7 @@ def test_try_script_reads_files_and_prints(tmp_path, capsys):
     ask, prompts = _asker(_answer(), {"claims": [{"id": "c1", "verdict": "match"}], "scenes": [{"n": 3, "problem": "단정"}]})
     assert try_script.main([str(facts), "--check"], ask=ask) == 0
     out = capsys.readouterr().out
-    assert f"* {SOJU[0][1]}" in out and " 1 [시작]" in out and "c6 사실 6 — 도수 이야기" in out and "제목의 질문: 왜 다 초록색일까?" in out and "화면: 빈 상자 0 → " in out and "장면 3: 단정" in out
+    assert f"* [물음] {SOJU[0][1]}" in out and " 1 [시작]" in out and "c6 사실 6 — 도수 이야기" in out and "제목의 질문: 왜 다 초록색일까?" in out and "화면: 빈 상자 0 → " in out and "장면 3: 단정" in out
     assert len(prompts) == 2
     assert try_script.main([str(facts), "--prompt"]) == 0 and "[1단계" in capsys.readouterr().out
     assert try_script.main([str(plain)]) == 2 and try_script.main([str(tmp_path / "none"), "--topic", "x"]) == 2
@@ -1241,6 +1246,39 @@ def test_first_lines_are_not_all_denials():
     _, _, prompts = _write(many, hook=HOOKS[0])  # 사용자가 고른 첫마디면 묻지 않는다
     assert len(prompts) == 1
     assert [stories.is_denial(sample.scenes[0][1]) for sample in stories.EXAMPLES] == [False, True]  # 본보기의 첫 줄도 서로 다른 꼴
+
+
+def test_hook_candidates_come_in_different_forms(capsys):
+    same_form = [{"form": "뒤집기", "text": hook} for hook in HOOKS]
+    first = {**_answer(), "hooks": same_form}
+    _, story, prompts = _write(first, _answer())
+    assert "첫마디 후보의 꼴(form)이 1가지임(물음·숫자·장면·어긋남·뒤집기 가운데 4가지 이상" in prompts[1]
+    assert story["hooks"] == HOOKS and [stories.form_of(story, hook) for hook in story["hooks"]] == list(stories.HOOK_FORMS)
+    shown = try_script.report([{**scene, "n": n} for n, scene in enumerate(_write(_answer())[0], start=1)], story, [])
+    assert f"* [물음] {HOOKS[0]}" in shown and "[고른 꼴] 물음" in shown and f"  [숫자] {HOOKS[1]}" in shown
+    again = stories.keep_hooks({**story, "hooks": [], "hook": HOOKS[2], "forms": {}}, story)  # 다른 후보를 골라 다시 써도 꼴이 남는다
+    assert stories.form_of(again, again["hook"]) == "장면"
+    assert stories.form_of({"hooks": ["가"]}, "가") == ""  # 예전 편
+
+
+def test_first_line_may_be_a_question():
+    """강아지 편처럼 물음으로 열어도 된다. 제목을 그대로 되묻거나, 둘째 줄이 "바로 ~"로 받는 것만 짚는다."""
+    asks = "초록 병은 누가 먼저 골랐을까요?"
+    scenes, story, prompts = _write(_answer(_swap(SOJU, 0, asks), hook=asks))
+    assert len(prompts) == 1 and scenes[0]["text"] == asks and story["warnings"] == []
+    blunt = _swap(_swap(SOJU, 0, asks), 1, "바로 새로 나온 한 소주 회사입니다.")
+    _, story, prompts = _write(_answer(blunt, hook=asks), _answer(blunt, hook=asks))
+    assert "장면 2에서 첫 물음에 \"바로 ~\"로 답해요" in prompts[1] and any("첫 물음에" in w for w in story["warnings"])
+    fixed = stories.refresh_warnings(story, scenes_of(blunt), scenes_of(_swap(SOJU, 0, asks)))
+    assert not any("첫 물음에" in w for w in fixed["warnings"])
+    assert stories.style_problems([{"text": asks}, {"text": "한 회사였습니다."}]) == []
+    for title in ("소주병은 왜 다 초록색일까", "소주병은 왜 다 초록색일까요?", "소주병은 왜 다 초록색인가"):
+        assert stories.echoes("소주병은 왜 다 초록색일까요?", title), title
+    assert not stories.echoes(asks, "소주병은 왜 다 초록색일까") and not stories.echoes("소주병은 왜 다 초록색입니다.", "소주병은 왜 다 초록색일까")
+
+
+def scenes_of(rows) -> list[dict]:
+    return [{"text": text, "part": part, "seconds": 3.0, "claim_ids": ids} for part, text, ids in rows]
 
 
 def test_weak_ending_is_fixed_alone():

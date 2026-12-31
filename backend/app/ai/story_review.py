@@ -54,7 +54,7 @@ def build_prompt(topic: str, title: str, facts: str, scenes: list[dict], wish: s
     # hooks가 None이면 첫마디를 사용자가 정했다: 첫마디는 걸지 않는다
     candidates = "" if not hooks else f"\n[첫마디 후보] {' / '.join(hooks)}\n"
     hook_rule = "" if hooks is None else (
-        "\n- hook: 첫 장면이 제목의 질문과 바로 이어지지 않거나, 한국의 보통 사람이 하지도 않는 짐작을 깸(외국어·외국 상식 뒤집기). "
+        "\n- hook: 첫 장면이 제목의 질문과 바로 이어지지 않거나, 제목을 그대로 되묻거나, 한국의 보통 사람이 하지도 않는 짐작을 깸(외국어·외국 상식 뒤집기). "
         "scenes는 [1], why에는 [첫마디 후보] 가운데 더 나은 것을 골라 적습니다(없으면 어떻게 바꿀지).")
     return f"""당신은 이 대본을 처음 보는 까다로운 편집자입니다. 다른 작가가 쓴 세로 해설 영상 대본을 읽고, 아래에 걸리는 곳만 짚어 주세요. 대본은 고치지 않습니다.
 

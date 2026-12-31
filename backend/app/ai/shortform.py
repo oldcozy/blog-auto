@@ -1044,7 +1044,7 @@ def write_story(topic: str, title: str, research_data: dict, scenes_target: int,
         if opening and _starts_with(first, opening):
             first = opening  # 고정 첫마디는 그 말로 시작하기만 하면 된다
         story = stories.read(data, claim_ids, first, fixed, title)
-        warnings = stories.problems(scenes, story, first, fixed, facts)
+        warnings = stories.problems(scenes, story, first, fixed, facts, title)
         if sized:
             warnings += stories.size_problems(scenes, (stories.SECONDS[0], target_seconds))
         if strict or count is not None:
