@@ -22,6 +22,14 @@ SOURCES_MAX = 8
 TAGS_MIN, TAGS_MAX = 3, 5
 FILLER_TAGS = ("생활상식", "궁금증", "상식", "잡학")
 STORY_TAGS = ("지어낸이야기", "병맛", "숏츠", "웃긴영상")
+# 설명 줄 고르기(#294). 떼어도 말이 되는 이음말
+_JOINERS = "그래서|그런데|근데|하지만|그러나|그러니까|그러니|게다가|그리고|그래도"
+_CONJUNCTION = re.compile(rf"^(?:{_JOINERS})(?![가-힣])[,\s]*")
+# 앞 줄에 기대는 말로 시작하는 줄
+_LEANS = re.compile(rf"^(?:(?:{_JOINERS}|그러다|그러자|그러면|그럼|그전|그때|그중|그렇게|이렇게|이때|반면|오히려|왜냐"
+                    r"|이건|그건|이게|그게|이것|그것|여기|거기|이곳|그곳)|왜\s[^.?!]*?냐(?:면|하면))")
+_POINTS_BACK = re.compile(r"(?<![0-9A-Za-z가-힣])(?:이|그)\s(?=[가-힣])")
+_LEAD_NUMBER = re.compile(r"^(\d+)[가-힣]{0,2}(?:은|는|도)(?![가-힣])")
 
 
 def _clip(text: str, size: int) -> str:
@@ -79,13 +87,37 @@ def ai_notice_needed(sf: models.Shortform) -> bool:
     return not live or any(a.ai_generated or a.kind == "gen_image" for a in live)
 
 
+def _refers_back(text: str, before: str) -> bool:
+    """앞 줄을 가리키는 말("이 종", "그게", 앞 줄에 나온 수 "28번은")이 있는지."""
+    number = _LEAD_NUMBER.match(text)
+    return bool(_POINTS_BACK.search(text) or (number and re.search(rf"(?<!\d){number[1]}(?!\d)", before)))
+
+
+def _leans(texts: list[str], i: int) -> bool:
+    """이 줄만 따로 읽으면 말이 안 되는지. 첫 장면은 앞 줄이 없어 그대로 둔다."""
+    return i > 0 and bool(_LEANS.match(texts[i]) or _refers_back(texts[i], " ".join(texts[:i])))
+
+
 def key_lines(sf: models.Shortform) -> list[str]:
-    texts = [_clip(_plain(s.get("text")), LINE_MAX) for s in (sf.scenes or []) if isinstance(s, dict)]
+    """처음·가운데·끝 장면. 앞 줄에 기대는 줄 대신 가까운 홀로 읽히는 줄을 고르고, 그런 줄이 없으면 이음말만 떼거나 줄인다."""
+    texts = [_plain(s.get("text")) for s in (sf.scenes or []) if isinstance(s, dict)]
     texts = [t for t in texts if t]
-    if len(texts) <= SCENE_LINES:
-        return texts
-    picks = [0, len(texts) // 2, len(texts) - 1]
-    return [texts[i] for i in picks]
+    if len(texts) <= SCENE_LINES:  # 모두 차례로 담으니 앞 줄이 함께 있다
+        return [_clip(t, LINE_MAX) for t in texts]
+    targets = [0, len(texts) // 2, len(texts) - 1]
+    picks = {i: texts[i] for i in targets if not _leans(texts, i)}
+    for target in (t for t in targets if t not in picks):
+        near = sorted((i for i in range(len(texts)) if i not in picks), key=lambda i: (abs(i - target), i))
+        found = next((i for i in near if not _leans(texts, i)), None)
+        if found is not None:
+            picks[found] = texts[found]
+            continue
+        for i in near:
+            rest = _CONJUNCTION.sub("", texts[i])
+            if rest != texts[i] and not _LEANS.match(rest) and not _refers_back(rest, " ".join(texts[:i])):
+                picks[i] = rest
+                break
+    return [_clip(picks[i], LINE_MAX) for i in sorted(picks)]
 
 
 def hashtags(sf: models.Shortform) -> list[str]:
@@ -103,6 +135,8 @@ def hashtags(sf: models.Shortform) -> list[str]:
 
     words = allowed(tags.clean(story.get("tags") if isinstance(story, dict) else None))[:TAGS_MAX]
     if len(words) <= TAGS_MIN:
+        first = allowed(tags.of_phrase(head, [*scenes, *claims]))
+        words = list({w.casefold(): w for w in [*first, *words]}.values())[:TAGS_MAX]
         found = allowed(tags.nouns(head, [*scenes, *claims]))
         for word in [*found, *tags.broader(found)[:1], *(STORY_TAGS if absurd_story else FILLER_TAGS)]:
             if len(words) > TAGS_MIN:

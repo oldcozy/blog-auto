@@ -36,8 +36,12 @@ STOP = frozenset("""
 생각 서로 시작 실제 아래 아무 앞서 어느 어디 언제 얼마 여기 여러 여전 오늘 올해 왜 요즘 우리 원래 이것 이곳 이때 이런 이렇게
 이번 이상 이야기 이유 이제 이후 자기 자리 자체 저것 저기 저절로 정도 정말 제대 지금 진짜 처음 최근 통해 특히 하나 하지만 한번
 함께 항상 혼자 결과 내용 관련 주제 영상 장면 해당 만약 일단 마음대 마음 속으 앞으 뒤로 위로 아래로 옆으 쪽으 하기 보기 먹기 만들기
-머무 서두 있는 하는
+머무 서두 있는 하는 시대 시간 시각 하루 내일 어제
 """.split())
+# "A의 B"의 A가 이름말이 아닌 꼴
+_LOOSE_OWNER = frozenset("우리 최고 최초 최대 대부분 하나 각자 서로 나만 그들 만약 뜻밖 절반".split())
+_OF = re.compile(r"(?<![가-힣])([가-힣]{2,})의\s+([가-힣]+)")
+NAME_MIN = 3  # 한 번만 나와도 이름으로 보는 글자 수
 _VERB_END = ("하", "되", "했", "었", "았", "겠", "였", "없", "있", "같", "싶", "스러", "스럽", "에", "에서", "에게", "으로", "부터", "까지")
 _SENTENCE_END = re.compile(r"(까요|나요|니다|는지|할까|을까|세요|어요|아요|해요|네요|거든요)$")
 
@@ -123,6 +127,29 @@ def nouns(head: list[str], body: list[str]) -> list[str]:
             rest.append(stem)
     rest.sort(key=lambda s: (s not in emphasized, -count[s]))
     return out + rest[: min(BODY_NOUNS, TITLE_NOUNS - len(out))]
+
+
+def of_phrase(head: list[str], body: list[str]) -> list[str]:
+    """제목의 "A의 B"(#294): 붙여 쓴 한 낱말("제야의종소리")과, 글에서 B 앞에 붙어 B를 꾸미는 이름("보신각 종").
+
+    이름은 조사 없이 세 글자 넘는 말만 본다. 자신 없으면 빈 목록이다."""
+    found = next((m for text in head for m in _OF.finditer(text)), None)
+    if not found:
+        return []
+    owner, thing = found[1], found[2]
+    thing = min((stem for stem, josa in _splits(thing) if josa), key=len, default=thing)
+    if owner in STOP or owner in _LOOSE_OWNER or thing in STOP or len(compound := f"{owner}의{thing}") > MODEL_MAX:
+        return []
+    names: Counter = Counter()
+    for text in body:
+        tokens = _WORD.findall(_KEYWORD.sub(r"\1", text))
+        for name, after in zip(tokens, tokens[1:]):
+            stems = {after, *(after[: -len(j)] for j in JOSA if after.endswith(j))}
+            bare = [josa for _, josa in _splits(name)] == [""]
+            if (bare and len(name) >= NAME_MIN and _usable(name) and name[-1] not in "는은을를던운한할인"
+                    and any(x and thing.startswith(x) for x in stems)):
+                names[name] += 1
+    return [compound, *(name for name, _ in names.most_common(1))]
 
 
 def broader(words: list[str]) -> list[str]:
