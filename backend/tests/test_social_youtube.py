@@ -673,6 +673,76 @@ def test_connection_lost_after_last_piece_is_unknown(ready, fake):
     assert _run(sid)["status"] == "done" and len(fake.videos) == 1
 
 
+def _unknown_with_a_piece_missing(alice, fake, sid):
+    """마지막 조각이 가다 끊기고 연결도 풀려 "모름"으로 끝났다. 다시 연결했고, 유튜브는 아직 덜 받은 채다(이어 보내면 공개된다)."""
+    fake.put_script = ["ok", "ok", "drop_before"]
+    _press(alice, sid)
+    runner.tick()
+    fake.revoked = True
+    assert _run(sid)["status"] == "unknown" and fake.calls["put"] == 3 and not fake.videos
+    _connect(alice, fake)
+
+
+def _look(alice, sid) -> None:
+    response = alice.post(_url(sid, "/check"))
+    assert response.status_code == 200 and response.json()["status"] == "checking" and response.json()["action"] == ""
+
+
+def test_look_again_never_sends_the_rest(ready, fake):
+    """[다시 확인하기]는 읽기만 한다: 유튜브가 덜 받았다고 해도 이어 보내지 않고, 앱에서 다시 올리는 길도 열지 않는다."""
+    alice, _, _, sid = ready
+    _unknown_with_a_piece_missing(alice, fake, sid)
+    _look(alice, sid)
+    runner.tick()
+    assert _row(sid).status == "checking"  # 끊긴 조각이 뒤늦게 닿을 수 있어 조금 더 본다
+    _set(sid, beat_at=now() - timedelta(minutes=11))
+    for _ in range(2):  # 몇 번을 눌러도 같다
+        result = _run(sid)
+        assert result["status"] == "unknown" and runner.NOTHING not in result["error"]
+        assert "끝까지 받지 못했다" in result["error"] and "내 영상 목록" in result["error"] and "직접 올려" in result["error"]
+        assert alice.get(_url(sid, "/preview")).status_code == 409
+        assert alice.post(_url(sid, "/start"), json={"seen": "x"}).status_code == 409
+        _look(alice, sid)
+    assert fake.calls["put"] == 3 and fake.calls["open"] == 1 and not fake.videos
+
+
+def test_look_again_finds_what_the_user_uploaded(ready, fake):
+    """그사이 유튜브 앱에서 직접 올렸다: 그 영상을 찾아 "올라감"으로 끝내고, 두 번째 영상은 생기지 않는다."""
+    alice, _, _, sid = ready
+    _unknown_with_a_piece_missing(alice, fake, sid)
+    sent = next(iter(fake.sessions.values()))["meta"]["snippet"]
+    mine = fake.add_video(sent["title"], sent["description"])
+    _look(alice, sid)
+    result = _run(sid)
+    assert result["status"] == "done" and result["url"].endswith(mine)
+    assert list(fake.videos) == [mine] and fake.calls["put"] == 3
+
+
+def test_look_again_sees_a_piece_that_arrived_late(ready, fake):
+    alice, _, _, sid = ready
+    _unknown_with_a_piece_missing(alice, fake, sid)
+    _look(alice, sid)
+    runner.tick()
+    one = next(iter(fake.sessions.values()))
+    one["video"] = fake.add_video(one["meta"]["snippet"]["title"], one["meta"]["snippet"]["description"])
+    assert _run(sid)["status"] == "done" and len(fake.videos) == 1 and fake.calls["put"] == 3
+
+
+@pytest.mark.parametrize("answer", ["ok", "gone", "down", (400, "badRequest"), (403, "uploadLimitExceeded"), (401, "authError"), (503, "backendError")])
+@pytest.mark.parametrize("change", [{}, REOPENED, REMADE])
+def test_nothing_is_sent_after_unknown(ready, fake, answer, change):
+    """모름이 된 뒤에는 유튜브가 무엇이라 답하든, 편이 어떻게 바뀌었든 보내지 않고 실패(다시 올리기 가능)로도 가지 않는다."""
+    alice, _, _, sid = ready
+    _unknown_with_a_piece_missing(alice, fake, sid)
+    _change(sid, change)
+    fake.query_script = [answer] * 50
+    _look(alice, sid)
+    runner.tick()
+    _set(sid, beat_at=now() - timedelta(minutes=31), checking_since=now() - timedelta(hours=3))
+    assert _run(sid)["status"] == "unknown"
+    assert fake.calls["put"] == 3 and fake.calls["open"] == 1 and not fake.videos
+
+
 def test_wrong_secret_is_told_apart_from_lost_connection(ready, fake):
     alice, _, _, sid = ready
     fake.secret = "changed"

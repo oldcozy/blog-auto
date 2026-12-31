@@ -6,6 +6,7 @@
 3. 마지막 조각을 보내기 직전에 final_sent를 적고, 한 번 적으면 이번 올리기가 끝날 때까지 지우지 않는다. 적히기 전에는 영상이 생겼을 수 없다.
 4. final_sent 뒤에는 유튜브가 "이 영상은 안 된다"거나 "다 받지 못했다"고 답한 때만 실패(다시 올리기 가능)로 끝낸다. 주소가 만료되면 내 업로드
    목록에서 찾되, 목록에 없다는 것은 증거로 보지 않는다(늦게 뜸, 제목이 바뀜, 시계 차이): unknown으로 끝내고 다시 올리지 않는다.
+5. unknown이 된 편에는 다시는 보내지 않는다(그사이 사용자가 직접 올렸을 수 있다). [다시 확인하기]는 읽기만 하고 done이나 unknown으로만 끝난다.
 새 올리기를 스스로 시작하는 길은 없다: 여기서는 사용자가 줄에 세운 것(queued)만 집고, 오래 기다린 것은 올리지 않고 되돌린다.
 """
 
@@ -37,8 +38,10 @@ ACCOUNT_EVERY = timedelta(days=1)
 ACCOUNT_LOOK_SECONDS = 3600
 
 NOTHING = "유튜브에 올라간 것은 없어요."
-UNKNOWN = ("올라갔는지 끝내 확인하지 못했어요. 두 번 올라가지 않게 앱에서는 다시 올리지 않아요. 유튜브에서 내 영상 목록을 봐 주세요. "
+BY_HAND = ("두 번 올라가지 않게 앱에서는 다시 올리지 않아요. 유튜브에서 내 영상 목록을 봐 주세요. "
            "정말 없으면 영상을 내려받아 유튜브 앱에서 직접 올려 주세요.")
+UNKNOWN = f"올라갔는지 끝내 확인하지 못했어요. {BY_HAND}"
+CUT_OFF = f"유튜브가 이 영상을 끝까지 받지 못했다고 답했어요. {BY_HAND}"  # 직접 올렸을 수 있어 "올라간 것은 없어요"라고는 하지 않는다
 REASONS = {
     "quotaExceeded": "앱에서 하루에 올릴 수 있는 수를 다 썼어요. 내일 다시 올려 주세요.",
     "uploadLimitExceeded": "이 채널이 지금 올릴 수 있는 영상 수를 다 썼어요. 하루쯤 지난 뒤 다시 올려 주세요.",
@@ -82,6 +85,7 @@ class _Upload:
         self.channel_id, self.final_sent, self.checks = row.channel_id, row.final_sent, row.checks
         self.queued_at, self.beat_at, self.checking_since = as_utc(row.queued_at), as_utc(row.beat_at), as_utc(row.checking_since)
         self.remote_id = row.remote_id
+        self.look_only = row.action == uploads.LOOK_ONLY
         self.token = ""
         self.url = ""
         if row.session_enc:
@@ -259,6 +263,8 @@ def check(row_id: int) -> None:
         if got.kind == "refused" and not up.final_sent:
             return up.refused(got.reason)
         if got.kind == "more" and got.offset < up.size:
+            if up.look_only:  # 모름이었던 편은 이어 보내지 않는다. 사용자가 직접 올린 것이 있는지만 본다
+                return _compare(up, CUT_OFF, SEND_SETTLED)
             return _resume(up, got.offset)
         if got.kind in ("gone", "refused"):  # 묻는 말에 온 거절은 영상이 없다는 뜻이 아니다: 목록을 본다
             return _compare(up)
@@ -293,8 +299,9 @@ def _when(text: str) -> datetime | None:
         return None
 
 
-def _compare(up: _Upload) -> None:
-    """이어 올리기 주소가 만료됐다: 마지막 조각을 보냈다면 내 업로드 목록에서 제목·설명·시각으로 찾는다. 못 찾아도 실패로 정하지 않는다."""
+def _compare(up: _Upload, message: str = UNKNOWN, wait: timedelta = LIST_WAIT) -> None:
+    """이어 올리기 주소로는 알 수 없다: 마지막 조각을 보냈다면 내 업로드 목록에서 제목·설명·시각으로 찾는다. 못 찾아도 실패로 정하지 않는다.
+    마지막으로 보낸 지 wait가 지나도 없으면 message를 적고 unknown으로 끝낸다."""
     if not up.final_sent:
         return up.failed("다 보내기 전에 올리기가 끊겼어요.", reason="session_gone")
     channel = google.my_channel(up.token)
@@ -313,8 +320,8 @@ def _compare(up: _Upload) -> None:
             break
     if len(same) == 1:
         return up.done(same[0])
-    if same or alike or up.beat_at is None or now() - up.beat_at > LIST_WAIT:  # 비슷한 것뿐이거나, 기다려도 없다
-        return up.unknown()
+    if same or alike or up.beat_at is None or now() - up.beat_at > wait:  # 비슷한 것뿐이거나, 기다려도 없다
+        return up.unknown(message)
     up.later()
 
 
