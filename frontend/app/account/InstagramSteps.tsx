@@ -31,7 +31,7 @@ export function InstagramSteps({ admin }: { admin: boolean }) {
         <li>
           <Out href="https://www.facebook.com/">페이스북</Out>에서 <strong>페이스북 계정 만들기</strong>. 2단계 인증도 켜 두세요.
         </li>
-        <li>인스타 앱에서 내 계정이 프로페셔널 계정(크리에이터나 비즈니스)인지 확인하기.</li>
+        <li>인스타 앱에서 내 계정이 프로페셔널 계정(크리에이터나 비즈니스)인지 확인하기. 아니면 인스타 앱 설정에서 프로페셔널 계정으로 바꾸기.</li>
         <li>페이스북에서 페이지 하나 만들기. 이름만 있으면 되고 글은 올리지 않아도 돼요.</li>
         <li>
           그 페이지에 인스타 계정 연결하기. 페이지 설정의 <Name means="연결된 계정">Linked accounts</Name>에 있어요.

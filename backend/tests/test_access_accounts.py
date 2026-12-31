@@ -211,7 +211,9 @@ def seed(owner_id: int, mark: str) -> dict:
         # 속 그림은 앞 그림과 짝이 맞아야 내준다(shortform/assets.after_picture)
         sf.options = {**sf.options, "asset_meta": {str(front.id): {"reveal": mark}, str(after.id): {"front": front.id}}}
         add(None, models.ShortformUpload(shortform_id=sf.id, platform="youtube", title=f"{mark} 올릴 제목"))
-        add(None, models.SocialAccount(user_id=owner_id, platform="youtube", channel_title=f"{mark} 채널"))
+        for platform in ("youtube", "instagram"):  # 연결한 적이 없으면(none) 이름을 가리므로, 이름이 보이는 풀림으로 심는다
+            add(None, models.SocialAccount(user_id=owner_id, platform=platform, status=models.SOCIAL_LOST,
+                                           channel_title=f"{mark} 채널"))
         session.commit()
     ids["example_key"] = examples.save(ids["shortform"], {"owner_id": owner_id, "title": f"{mark} 본보기"})
     return ids

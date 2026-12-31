@@ -15,8 +15,8 @@ for _key in ("NOTIFY_EMAIL_USER", "NOTIFY_EMAIL_APP_PASSWORD", "SLACK_BOT_TOKEN"
 os.environ.setdefault("TRIAL_WEB_APPLY", "false")  # 운영과 같게 꺼짐. 웹 신청을 시험하는 테스트만 web_apply_on으로 켠다
 # 체험단 잠시 멈춤(운영 기본값은 켬)은 꺼 두고 기존 흐름을 시험한다. 멈춤을 시험하는 테스트만 trials_paused_on으로 켠다
 os.environ.setdefault("TRIALS_PAUSED", "false")
-# 진짜 구글·유튜브를 부르지 않는다(#226). 부르는 시험은 tests/fake_google.py의 가짜 서버로 바꾼다
-for _key in ("GOOGLE_AUTH_URL", "GOOGLE_TOKEN_URL", "GOOGLE_REVOKE_URL", "YOUTUBE_API_BASE"):
+# 진짜 구글·유튜브(#226)와 메타(#262)를 부르지 않는다. 부르는 시험은 tests/fake_google.py·fake_meta.py의 가짜 서버로 바꾼다
+for _key in ("GOOGLE_AUTH_URL", "GOOGLE_TOKEN_URL", "GOOGLE_REVOKE_URL", "YOUTUBE_API_BASE", "META_AUTH_URL", "META_GRAPH_BASE"):
     os.environ[_key] = "http://127.0.0.1:9"
 
 import pytest  # noqa: E402
