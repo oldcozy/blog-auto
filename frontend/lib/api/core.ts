@@ -94,7 +94,9 @@ function validationMessage(items: unknown[]): string {
   return [...new Set(lines)].join(" ") || "입력한 내용을 확인해 주세요.";
 }
 
-const CONNECT_FAILED = "서버에 연결할 수 없습니다.";
+/** 서버가 까닭을 주지 않은 실패에 붙이는 다음 할 일. */
+const RETRY_HINT = "잠시 뒤 다시 눌러 주세요.";
+const CONNECT_FAILED = `서버에 연결할 수 없습니다. ${RETRY_HINT}`;
 
 /** 실패한 응답을 ApiError로 바꾼다. 401이면 로그인 화면으로 보낸다(fetch, XMLHttpRequest 공용). */
 function failure(path: string, status: number, text: string): ApiError {
@@ -104,9 +106,9 @@ function failure(path: string, status: number, text: string): ApiError {
     window.dispatchEvent(new Event("blog-auto:logged-out"));
     window.location.replace(loginDestination());
   }
-  let detail = `요청 실패 (${status})`;
+  let detail = `요청 실패 (${status}). ${RETRY_HINT}`;
   if (status === 413) detail = "보내는 사진 용량이 너무 커요. 사진 수를 줄여서 다시 올려 주세요.";
-  else if (status === 502 || status === 503 || status === 504) detail = "서버가 잠시 응답하지 않아요. 잠시 뒤 다시 해 주세요.";
+  else if (status === 502 || status === 503 || status === 504) detail = "서버가 잠시 응답하지 않아요. 잠시 뒤 다시 눌러 주세요.";
   try {
     const data = JSON.parse(text);
     if (typeof data.detail === "string") detail = data.detail;
@@ -133,7 +135,7 @@ export function upload<T>(path: string, form: FormData, onProgress?: (ratio: num
         try {
           resolve(xhr.status === 204 || !xhr.responseText ? (undefined as T) : (JSON.parse(xhr.responseText) as T));
         } catch {
-          reject(new ApiError("서버 응답을 읽지 못했어요.", xhr.status));
+          reject(new ApiError(`서버 응답을 읽지 못했어요. ${RETRY_HINT}`, xhr.status));
         }
       } else {
         reject(failure(path, xhr.status, xhr.responseText));
@@ -149,7 +151,7 @@ export function upload<T>(path: string, form: FormData, onProgress?: (ratio: num
  * 카드·대표 이미지 그리기처럼 오래 걸릴 수 있는 요청은 부르는 쪽이 더 길게 준다(LONG_REQUEST_MS). */
 export const REQUEST_TIMEOUT_MS = 60_000;
 export const LONG_REQUEST_MS = 300_000;
-const TIMED_OUT = "서버 응답이 너무 늦어요. 잠시 뒤 다시 해 주세요.";
+const TIMED_OUT = "서버 응답이 너무 늦어요. 잠시 뒤 다시 눌러 주세요.";
 
 export async function request<T>(path: string, init?: RequestInit, timeoutMs: number = REQUEST_TIMEOUT_MS): Promise<T> {
   const controller = new AbortController();
