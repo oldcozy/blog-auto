@@ -8,6 +8,7 @@ import { SHOW_TRIALS } from "@/lib/features";
 import { meApi, PASSWORD_MIN } from "@/lib/api";
 import { refreshSession, useSession } from "@/lib/session";
 
+import { InstagramConnect } from "./InstagramConnect";
 import { YoutubeConnect } from "./YoutubeConnect";
 
 /** 내 계정: 이름 바꾸기, 비밀번호 바꾸기, Aside 프로필 연결 상태. */
@@ -248,6 +249,7 @@ export default function AccountPage() {
           )}
 
           <YoutubeConnect />
+          <InstagramConnect />
           <MuseConnect />
         </>
       )}

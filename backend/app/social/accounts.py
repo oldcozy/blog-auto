@@ -1,4 +1,7 @@
-"""구글 앱 값(관리자)과 유튜브 연결(사용자마다 하나). 비밀값은 vault로 암호화해 DB에만 두고 화면에는 "저장됨"만 알린다."""
+"""구글 앱 값(관리자)과 유튜브 연결(사용자마다 하나). 비밀값은 vault로 암호화해 DB에만 두고 화면에는 "저장됨"만 알린다.
+
+platform을 받는 함수는 DB만 다루며 인스타(instagram.py)도 함께 쓴다. 적지 않으면 유튜브다.
+"""
 
 import hashlib
 import hmac
@@ -18,7 +21,6 @@ from app.timeutil import as_utc, now
 
 PLATFORM = models.SOCIAL_YOUTUBE
 STATE_TTL = timedelta(minutes=10)
-CALLBACK_PATH = "/api/social/youtube/callback"
 RECONNECT = "유튜브 연결이 풀렸어요. 다시 연결해 주세요"
 APP_WRONG = "구글이 Client ID나 Client secret을 받아 주지 않아요. 관리자가 계정 연결 화면에서 다시 넣어 주세요"
 logger = logging.getLogger("app")
@@ -28,8 +30,8 @@ class AccountError(Exception):
     """할 수 없는 까닭(사람이 읽는 말)."""
 
 
-def _log(stage: str, user_id: int | None = None) -> dict:
-    return {"stage": f"social_{stage}", "service": PLATFORM, "owner_id": user_id}
+def log(stage: str, user_id: int | None = None, platform: str = PLATFORM) -> dict:
+    return {"stage": f"social_{stage}", "service": platform, "owner_id": user_id}
 
 
 # ---------- 돌아올 주소 ----------
@@ -43,9 +45,9 @@ def public_origin() -> str:
     return f"{url.scheme}://{url.netloc}"
 
 
-def redirect_uri() -> str:
+def redirect_uri(platform: str = PLATFORM) -> str:
     origin = public_origin()
-    return origin + CALLBACK_PATH if origin else ""
+    return f"{origin}/api/social/{platform}/callback" if origin else ""
 
 
 def server_problem() -> str:
@@ -56,19 +58,19 @@ def server_problem() -> str:
     return ""
 
 
-# ---------- 구글 앱 값 ----------
+# ---------- 앱 값 ----------
 
-def _app_row(session: Session) -> models.SocialApp | None:
-    return session.scalar(select(models.SocialApp).where(models.SocialApp.platform == PLATFORM))
+def app_row(session: Session, platform: str = PLATFORM) -> models.SocialApp | None:
+    return session.scalar(select(models.SocialApp).where(models.SocialApp.platform == platform))
 
 
-def app_values(session: Session) -> tuple[str, str] | None:
+def app_values(session: Session, platform: str = PLATFORM) -> tuple[str, str] | None:
     """(Client ID, Client secret). 없거나 풀 수 없으면 None."""
-    row = _app_row(session)
+    row = app_row(session, platform)
     if row is None or not row.client_id or not row.client_secret_enc:
         return None
     try:
-        return row.client_id, vault.unseal(row.client_secret_enc, f"app:{PLATFORM}")
+        return row.client_id, vault.unseal(row.client_secret_enc, f"app:{platform}")
     except vault.Locked:
         return None
 
@@ -82,33 +84,33 @@ def clean_app(client_id, client_secret) -> tuple[str, str]:
     return client_id, client_secret
 
 
-def save_app(session: Session, client_id: str, client_secret: str) -> None:
+def save_app(session: Session, client_id: str, client_secret: str, config_id: str = "", platform: str = PLATFORM) -> None:
     if problem := server_problem():
         raise AccountError(problem)
-    if busy_uploads(session):
+    if busy_uploads(session, platform=platform):
         raise AccountError("올리는 중인 영상이 있어요. 끝난 뒤 바꿔 주세요")
-    row = _app_row(session)
+    row = app_row(session, platform)
     if row is None:
-        row = models.SocialApp(platform=PLATFORM)
+        row = models.SocialApp(platform=platform)
         session.add(row)
     elif row.client_id != client_id:  # 다른 앱의 연결 열쇠는 쓸 수 없다
-        session.execute(update(models.SocialAccount).where(models.SocialAccount.platform == PLATFORM,
+        session.execute(update(models.SocialAccount).where(models.SocialAccount.platform == platform,
                                                            models.SocialAccount.status == models.SOCIAL_CONNECTED)
                         .values(status=models.SOCIAL_LOST))
-    row.client_id, row.client_secret_enc = client_id, vault.seal(client_secret, f"app:{PLATFORM}")
+    row.client_id, row.client_secret_enc, row.config_id = client_id, vault.seal(client_secret, f"app:{platform}"), config_id
     session.commit()
-    logger.info("social app saved", extra=_log("app"))
+    logger.info("social app saved", extra=log("app", platform=platform))
 
 
 # ---------- 연결 ----------
 
-def account(session: Session, user_id: int) -> models.SocialAccount | None:
+def account(session: Session, user_id: int, platform: str = PLATFORM) -> models.SocialAccount | None:
     return session.scalar(select(models.SocialAccount).where(models.SocialAccount.user_id == user_id,
-                                                             models.SocialAccount.platform == PLATFORM))
+                                                             models.SocialAccount.platform == platform))
 
 
-def busy_uploads(session: Session, user_id: int | None = None) -> bool:
-    query = select(models.ShortformUpload.id).where(models.ShortformUpload.platform == PLATFORM,
+def busy_uploads(session: Session, user_id: int | None = None, platform: str = PLATFORM) -> bool:
+    query = select(models.ShortformUpload.id).where(models.ShortformUpload.platform == platform,
                                                     models.ShortformUpload.status.in_(models.UPLOAD_ACTIVE))
     if user_id is not None:
         query = query.join(models.Shortform, models.Shortform.id == models.ShortformUpload.shortform_id).where(
@@ -116,7 +118,7 @@ def busy_uploads(session: Session, user_id: int | None = None) -> bool:
     return session.scalar(query.limit(1)) is not None
 
 
-def _purpose(row: models.SocialAccount, what: str) -> str:
+def purpose(row: models.SocialAccount, what: str) -> str:
     return f"{what}:{row.user_id}:{row.platform}"
 
 
@@ -125,7 +127,7 @@ def refresh_token(row: models.SocialAccount) -> str:
     if not row.token_enc:
         return ""
     try:
-        return vault.unseal(row.token_enc, _purpose(row, "token"))
+        return vault.unseal(row.token_enc, purpose(row, "token"))
     except vault.Locked:
         return ""
 
@@ -141,7 +143,7 @@ def state_of(session: Session, row: models.SocialAccount | None) -> str:
 
 def view(session: Session, user: models.User) -> dict:
     row = account(session, user.id)
-    app = _app_row(session)
+    app = app_row(session)
     ready = app_values(session) is not None
     state = state_of(session, row)
     problem = server_problem()
@@ -162,6 +164,19 @@ def _hash(state: str) -> str:
     return hashlib.sha256(state.encode()).hexdigest()
 
 
+def open_state(session: Session, user_id: int, verifier: str = "", platform: str = PLATFORM) -> str:
+    """연결을 시작한 표시를 남기고 그 값(state)을 돌려준다. 새로 누르면 예전 것은 못 쓴다."""
+    row = account(session, user_id, platform)
+    if row is None:
+        row = models.SocialAccount(user_id=user_id, platform=platform)
+        session.add(row)
+    state = secrets.token_urlsafe(32)
+    row.state_hash, row.state_expires_at = _hash(state), now() + STATE_TTL
+    row.verifier_enc = vault.seal(verifier, purpose(row, "verifier")) if verifier else ""
+    session.commit()
+    return state
+
+
 def begin(session: Session, user_id: int) -> str:
     """구글로 보낼 주소를 만든다. state는 이 사용자의 줄에 해시로만 남기고, 새로 누르면 예전 것은 못 쓴다."""
     if problem := server_problem():
@@ -171,24 +186,18 @@ def begin(session: Session, user_id: int) -> str:
         raise AccountError("구글 앱 값을 먼저 넣어 주세요")
     if busy_uploads(session, user_id):
         raise AccountError("올리는 중인 영상이 있어요. 끝난 뒤 다시 연결해 주세요")
-    row = account(session, user_id)
-    if row is None:
-        row = models.SocialAccount(user_id=user_id, platform=PLATFORM)
-        session.add(row)
-    state, verifier = secrets.token_urlsafe(32), secrets.token_urlsafe(64)
-    row.state_hash, row.state_expires_at = _hash(state), now() + STATE_TTL
-    row.verifier_enc = vault.seal(verifier, _purpose(row, "verifier"))
-    session.commit()
+    verifier = secrets.token_urlsafe(64)
+    state = open_state(session, user_id, verifier)
     return google.consent_url(values[0], redirect_uri(), state, verifier)
 
 
-def _take_state(session: Session, user_id: int, state: str) -> str | None:
-    """이 사용자가 방금 시작한 연결이 맞으면 PKCE 값을 돌려주고 표시를 지운다(한 번만). 아니면 None."""
-    row = account(session, user_id)
+def take_state(session: Session, user_id: int, state: str, platform: str = PLATFORM) -> str | None:
+    """이 사용자가 방금 시작한 연결이 맞으면 PKCE 값(쓰지 않는 곳은 빈 문자열)을 돌려주고 표시를 지운다(한 번만). 아니면 None."""
+    row = account(session, user_id, platform)
     if row is None or not state or not row.state_hash or not hmac.compare_digest(row.state_hash, _hash(state)):
         return None
     fresh = row.state_expires_at is not None and now() <= as_utc(row.state_expires_at)
-    sealed, purpose = row.verifier_enc, _purpose(row, "verifier")
+    sealed, place = row.verifier_enc, purpose(row, "verifier")
     taken = session.execute(
         update(models.SocialAccount).where(models.SocialAccount.id == row.id, models.SocialAccount.state_hash == row.state_hash)
         .values(state_hash="", verifier_enc="", state_expires_at=None).execution_options(synchronize_session=False))
@@ -196,15 +205,17 @@ def _take_state(session: Session, user_id: int, state: str) -> str | None:
     session.expire_all()
     if taken.rowcount != 1 or not fresh:  # 같은 것이 동시에 두 번 오면 하나만 이긴다
         return None
+    if not sealed:
+        return ""
     try:
-        return vault.unseal(sealed, purpose)
+        return vault.unseal(sealed, place)
     except vault.Locked:
         return None
 
 
 def finish(session: Session, user_id: int, state: str, code: str, error: str) -> str:
     """구글이 돌려보낸 것을 받아 연결을 저장한다. 화면에 알릴 결과 이름을 돌려준다(code·state는 어디에도 남기지 않는다)."""
-    verifier = _take_state(session, user_id, state)
+    verifier = take_state(session, user_id, state)
     if verifier is None:
         return "expired"
     if error or not code:
@@ -231,7 +242,7 @@ def finish(session: Session, user_id: int, state: str, code: str, error: str) ->
     except google.Unreachable:
         return "network"
     except google.GoogleError as exc:
-        logger.warning("social connect refused", extra={**_log("connect", user_id), "error": exc.reason})
+        logger.warning("social connect refused", extra={**log("connect", user_id), "error": exc.reason})
         return "nochannel" if exc.reason == "youtubeSignupRequired" else "failed"
     if channel is None:
         if not keep:
@@ -239,11 +250,11 @@ def finish(session: Session, user_id: int, state: str, code: str, error: str) ->
         return "nochannel"
     if row is None:
         return "failed"
-    row.token_enc, row.scopes = vault.seal(token, _purpose(row, "token")), " ".join(sorted(granted))
+    row.token_enc, row.scopes = vault.seal(token, purpose(row, "token")), " ".join(sorted(granted))
     row.channel_id, row.channel_title, row.status = channel["id"][:100], channel["title"], models.SOCIAL_CONNECTED
     row.connected_at = row.checked_at = now()
     session.commit()
-    logger.info("social connected", extra=_log("connect", user_id))
+    logger.info("social connected", extra=log("connect", user_id))
     return "connected"
 
 
@@ -263,7 +274,7 @@ def disconnect(session: Session, user_id: int) -> bool:
                     .values(session_enc="").execution_options(synchronize_session=False))
     session.commit()
     revoked = google.revoke(token) if token else not had
-    logger.info("social disconnected", extra={**_log("disconnect", user_id), "state": "revoked" if revoked else "local_only"})
+    logger.info("social disconnected", extra={**log("disconnect", user_id), "state": "revoked" if revoked else "local_only"})
     return revoked
 
 
@@ -273,7 +284,7 @@ def mark_lost(session: Session, user_id: int) -> None:
     if row is not None and row.status != models.SOCIAL_NONE:
         row.status, row.token_enc = models.SOCIAL_LOST, ""
         session.commit()
-        logger.warning("social connection lost", extra=_log("lost", user_id))
+        logger.warning("social connection lost", extra=log("lost", user_id))
 
 
 def access(session: Session, user_id: int) -> str:
@@ -298,7 +309,7 @@ def check(session: Session, user_id: int) -> None:
     except google.ConnectionLost:
         return mark_lost(session, user_id)
     except google.GoogleError as exc:
-        logger.info("social check postponed", extra={**_log("check", user_id), "error": exc.reason})
+        logger.info("social check postponed", extra={**log("check", user_id), "error": exc.reason})
         return
     row = account(session, user_id)
     if row is None or channel is None:

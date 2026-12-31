@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session
 
 from app import models
 from app.db import SessionLocal
-from app.social import accounts, google, uploads, vault
+from app.social import accounts, google, instagram, uploads, vault
 from app.timeutil import as_utc, now
 
 CHUNK = 4 * 1024 * 1024  # 256KB의 배수여야 한다
@@ -381,11 +381,12 @@ def tick() -> bool:
 def check_accounts() -> None:
     """하루에 한 번 연결이 살아 있는지 본다(읽기만)."""
     with SessionLocal() as session:
-        old = select(models.SocialAccount.user_id).where(
-            models.SocialAccount.platform == models.SOCIAL_YOUTUBE, models.SocialAccount.status == models.SOCIAL_CONNECTED,
-            or_(models.SocialAccount.checked_at.is_(None), models.SocialAccount.checked_at < now() - ACCOUNT_EVERY))
-        for user_id in list(session.scalars(old)):
-            accounts.check(session, user_id)
+        for place in (accounts, instagram):
+            old = select(models.SocialAccount.user_id).where(
+                models.SocialAccount.platform == place.PLATFORM, models.SocialAccount.status == models.SOCIAL_CONNECTED,
+                or_(models.SocialAccount.checked_at.is_(None), models.SocialAccount.checked_at < now() - ACCOUNT_EVERY))
+            for user_id in list(session.scalars(old)):
+                place.check(session, user_id)
 
 
 class UploadRunner:
