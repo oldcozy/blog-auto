@@ -57,13 +57,21 @@ def test_empty_state(two_users):
     assert summary.stats == [] and summary.todos == []
 
 
+DETAILS = {
+    models.SF_TOPIC_WAIT: "주제를 고를 차례예요",
+    models.SF_SCRIPT_REVIEW: "대본을 확인할 차례예요",
+    models.SF_VOICE_WAIT: "그림과 목소리를 고를 차례예요",
+    models.SF_FINAL_REVIEW: "영상이 다 됐어요, 확인해 주세요",
+}
+
+
 @pytest.mark.parametrize("status", list(states.NEXT_ACTION))
 def test_each_human_state(two_users, status):
     me, _ = two_users
     sf = _sf(me, status, title="바다 이야기")
     [todo] = _summary(home_shortforms, me).todos
-    assert (todo.key, todo.href, todo.action, todo.detail) == (f"shortform-{sf}", f"/shortform/{sf}", "확인하기", "")
-    assert todo.title == f"바다 이야기 {states.NEXT_ACTION[status]}"
+    assert (todo.key, todo.href, todo.action, todo.detail) == (f"shortform-{sf}", f"/shortform/{sf}", "확인하기", DETAILS[status])
+    assert todo.title == "바다 이야기"
     assert todo.priority == (13 if status == models.SF_FINAL_REVIEW else 18)
 
 
@@ -80,7 +88,7 @@ def test_error_episode(two_users):
     me, _ = two_users
     _sf(me, models.SF_SCRIPT_REVIEW, seed="주제만", error="대본을 다시 쓰지 못했어요\n자세한 까닭")
     [todo] = _summary(home_shortforms, me).todos
-    assert (todo.priority, todo.detail, todo.title) == (15, "대본을 다시 쓰지 못했어요", "주제만 대본 확인")
+    assert (todo.priority, todo.detail, todo.title) == (15, "대본을 다시 쓰지 못했어요", "주제만")
 
 
 def test_four_most_recent_mixed(two_users):

@@ -504,6 +504,12 @@ def _list_motion(session: Session, sf: models.Shortform) -> ListMotion | None:
 
 
 HOME_SHORTFORMS_TODO_LIMIT = 4
+HOME_SHORTFORM_DETAILS = {
+    models.SF_TOPIC_WAIT: "주제를 고를 차례예요",
+    models.SF_SCRIPT_REVIEW: "대본을 확인할 차례예요",
+    models.SF_VOICE_WAIT: "그림과 목소리를 고를 차례예요",
+    models.SF_FINAL_REVIEW: "영상이 다 됐어요, 확인해 주세요",
+}
 
 
 @router.get("/home/shortforms", response_model=HomeSummary)
@@ -522,12 +528,11 @@ def home_shortforms(session: Session = Depends(get_session), user: models.User =
     )
     todos: list[HomeTodo] = []
     for row in session.scalars(query):
-        action = states.NEXT_ACTION[row.status]
         error = doll.plain(row.error).strip()
         name = (row.title or row.topic or row.seed).strip() or f"숏폼 {row.id}번"
         priority = 15 if error else 13 if row.status == models.SF_FINAL_REVIEW else 18
-        todos.append(HomeTodo(key=f"shortform-{row.id}", title=f"{name} {action}",
-                              detail=error.splitlines()[0][:60] if error else "", href=f"/shortform/{row.id}",
+        todos.append(HomeTodo(key=f"shortform-{row.id}", title=name,
+                              detail=error.splitlines()[0][:60] if error else HOME_SHORTFORM_DETAILS[row.status], href=f"/shortform/{row.id}",
                               action="확인하기", priority=priority))
     return HomeSummary(todos=todos, updated_at=now())
 
