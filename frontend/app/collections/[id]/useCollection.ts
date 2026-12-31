@@ -14,8 +14,9 @@ import {
 } from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
 import { captionTextOf, draftOf, sameDraft, savePayloadOf, type Draft } from "@/lib/collectionDraft";
+import { applyLeft, useLeftEdits } from "@/lib/draft";
 import { usePolling } from "@/lib/poll";
-import { removeKey } from "@/lib/storage";
+import { removeKey, type LeftEdit } from "@/lib/storage";
 
 const REFRESH_MS = 3000;
 
@@ -80,6 +81,26 @@ export function useCollection(id: number) {
   const [renderVersion, setRenderVersion] = useState<RenderVersion | null>(null);
 
   const working = collection ? isCollectionWorking(collection.status) : false;
+
+  // 저장하지 않은 고침은 이 기기에 남긴다(뒤로 가기, 새로고침)
+  const stash = useLeftEdits<Draft>({
+    scope: "collection",
+    id,
+    ready: Boolean(collection && collection.can_edit !== false && collection.status === "draft"),
+    server: original,
+    draft,
+    orig: () => original,
+    same: sameDraft,
+  });
+
+  /** 남겨 둔 고침을 편집 칸에. 지금 고치던 것이 있으면 그것도 남긴다. */
+  function resume(item: LeftEdit<Draft>) {
+    if (!original) return;
+    stash.drop(item);
+    if (dirty && draft) stash.keep(draft, original);
+    // 가게 순서·사진(items)과 가게 문구(cards)는 짝이라 함께 옮긴다
+    setDraft(applyLeft(original, item, [["cards", "items"]]));
+  }
 
   /** 서버에서 받은 모음으로 화면과 편집 내용을 맞춘다. */
   const apply = useCallback((data: Collection) => {
@@ -147,7 +168,12 @@ export function useCollection(id: number) {
 
   async function save(): Promise<Collection | null> {
     if (!draft || !collection) return null;
-    return call(() => collectionApi.update(id, savePayloadOf(draft, collection.title), collection.updated_at));
+    const sent = draft;
+    return call(async () => {
+      const result = await collectionApi.update(id, savePayloadOf(sent, collection.title), collection.updated_at);
+      stash.saved(sent);
+      return result;
+    });
   }
 
   async function reload() {
@@ -203,7 +229,9 @@ export function useCollection(id: number) {
   /** AI에게 처음부터 다시 쓰기. 성공하면 true. */
   async function regenerate(): Promise<boolean> {
     if (!collection) return false;
-    return Boolean(await call(() => collectionApi.regenerate(id, collection.updated_at)));
+    const done = Boolean(await call(() => collectionApi.regenerate(id, collection.updated_at)));
+    if (done) stash.clear(); // 확인 창에서 버리기로 했다
+    return done;
   }
 
   /** 인스타에 올렸다고 표시. 카드가 없으면 서버가 409로 거절한다(문구는 서버 것을 그대로 보여 준다). */
@@ -265,6 +293,9 @@ export function useCollection(id: number) {
     setDraft,
     original,
     dirty,
+    left: stash.left,
+    resume,
+    dropLeft: stash.drop,
     rendering,
     renderMode,
     renderVersion,

@@ -9,6 +9,7 @@ import {
   fullText, uploadApi, uploadMoving, whenLabel,
   type Upload, type UploadField, type UploadPlatform, type UploadPreview, type UploadProblem, type UploadText,
 } from "@/lib/api/social";
+import { applyLeft, LeftEdits, useLeftEdits } from "@/lib/draft";
 import { usePolling } from "@/lib/poll";
 import { useLeaveGuard } from "@/lib/useLeaveGuard";
 
@@ -22,6 +23,14 @@ const same = (a: UploadText, b: UploadText) =>
   a.title === b.title && a.description === b.description && a.hashtags === b.hashtags && a.synthetic === b.synthetic;
 
 /** 올릴 곳마다 다른 것(YoutubeUpload·InstagramUpload가 채운다) */
+/** 남겨 둔 것에서 내가 고친 칸의 글(복사해 쓸 수 있게). */
+function leftFields(value: UploadText, orig: UploadText): [string, string][] {
+  const rows: [keyof UploadText, string][] = [["title", "제목"], ["description", "설명"], ["hashtags", "해시태그"], ["synthetic", "AI 표시"]];
+  return rows
+    .filter(([key]) => value[key] !== orig[key])
+    .map(([key, label]) => [label, typeof value[key] === "boolean" ? (value[key] ? "켬" : "끔") : String(value[key])]);
+}
+
 export type UploadPlace = {
   key: UploadPlatform;
   /** 카드 제목 */
@@ -61,6 +70,19 @@ export function UploadCard({ sf, place }: Pick<StepProps, "sf"> & { place: Uploa
   const saving = useRef<Promise<boolean> | null>(null);
   const confirmBox = useRef<HTMLElement>(null);
 
+  // 저절로 저장이 안 된 채 나가면 이 기기에 남긴다
+  const stash = useLeftEdits<UploadText>({
+    scope: `upload-${place.key}`,
+    id: sf.id,
+    ready: Boolean(upload?.editable),
+    server: upload ? pick(upload) : null,
+    draft: text,
+    orig: () => (saved.current ? pick(saved.current) : null),
+    same,
+  });
+  const forget = useRef(stash.saved); // flush가 새로 만들어지지 않게(만들어지면 그때마다 저장한다)
+  forget.current = stash.saved;
+
   const accept = useCallback((next: Upload, keepText = false) => {
     saved.current = next;
     setUpload(next);
@@ -76,7 +98,9 @@ export function UploadCard({ sf, place }: Pick<StepProps, "sf"> & { place: Uploa
     const job = (async () => {
       while (saved.current && writing.current && saved.current.editable && !same(saved.current, writing.current)) {
         try {
-          accept(await api.save(sf.id, saved.current.version, writing.current), true);
+          const sent = writing.current;
+          accept(await api.save(sf.id, saved.current.version, sent), true);
+          forget.current(sent);
           setError("");
         } catch (e) {
           if (isConflict(e)) setStale(true);
@@ -121,6 +145,15 @@ export function UploadCard({ sf, place }: Pick<StepProps, "sf"> & { place: Uploa
   useEffect(() => {
     if (preview) confirmBox.current?.focus();
   }, [preview]);
+
+  /** 남겨 둔 고침을 칸에. 지금 고치던 것이 있으면 그것도 남긴다. */
+  function resume(item: Parameters<typeof stash.drop>[0]) {
+    const server = saved.current && pick(saved.current);
+    if (!server) return;
+    stash.drop(item);
+    if (writing.current && !same(writing.current, server)) stash.keep(writing.current, server);
+    edit(applyLeft(server, item));
+  }
 
   function edit(change: Partial<UploadText>) {
     if (!writing.current) return;
@@ -304,6 +337,7 @@ export function UploadCard({ sf, place }: Pick<StepProps, "sf"> & { place: Uploa
       )}
       {place.notice?.(upload)}
       {alert}
+      <LeftEdits items={stash.left} server={pick(upload)} same={same} fields={leftFields} onResume={resume} onDrop={stash.drop} disabled={busy} />
       {place.noTitle && <p className="hint">{place.noTitle}</p>}
       {fields.map(({ field, label, hint, count, rows }) => {
         const problem = describe(field);

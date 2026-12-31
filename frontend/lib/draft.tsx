@@ -5,7 +5,18 @@ import { useEffect, useRef, useState, type ChangeEvent, type ClipboardEvent } fr
 import { Button } from "@/components/ui/Button";
 import { copyText } from "@/lib/clipboard";
 import { useSession } from "@/lib/session";
-import { readJson, removeKey, writeJson } from "@/lib/storage";
+import {
+  clearLive,
+  readJson,
+  readLeft,
+  readLive,
+  removeKey,
+  sweepLeft,
+  writeJson,
+  writeLeft,
+  writeLive,
+  type LeftEdit,
+} from "@/lib/storage";
 
 /**
  * 글 칸 하나의 적던 글(이슈 #198). 두 가지를 한다.
@@ -274,4 +285,190 @@ export function usePanelFocus<T extends HTMLElement>(open: boolean, openerId: st
     first?.focus();
   }, [open, openerId]);
   return panel;
+}
+
+// ───────── 여러 칸을 한 번에 저장하는 화면(클립·카드뉴스·올리기 글) ─────────
+
+/**
+ * 저장하지 않은 고침을 이 브라우저에 적어 두고(블로그 임시 보관과 같은 방식), 다시 열면 되살릴 수 있게 한다.
+ * - 고치는 동안: draft가 server와 다르면 적는다. 같아지면(저장·되돌리기·새로 불러오기) 지운다.
+ * - 다시 열 때: 남아 있던 것을 left로 옮긴다(지금 고치는 것이 덮어쓰지 않게). 화면은 LeftEdits로 보여 준다.
+ * ready는 고칠 수 있는 화면일 때. server는 지금 서버 값, orig는 고치기 시작할 때의 서버 값.
+ */
+export function useLeftEdits<T>({
+  scope,
+  id,
+  ready,
+  server,
+  draft,
+  orig,
+  same,
+}: {
+  scope: string;
+  id: number;
+  ready: boolean;
+  server: T | null;
+  draft: T | null;
+  orig: () => T | null;
+  same: (a: T, b: T) => boolean;
+}) {
+  const user = useSession()?.user?.id ?? null;
+  const where = user === null ? "" : `${scope}:${user}:${id}`;
+  const [held, setHeld] = useState<{ where: string; list: LeftEdit<T>[] }>({ where: "", list: [] });
+  /** 이 화면이 지금 임시 보관을 적었는가(안 적었으면 지우지 않는다). */
+  const wrote = useRef(false);
+  const loaded = useRef("");
+
+  const show = (list: LeftEdit<T>[]) => {
+    writeLeft(where, list);
+    setHeld({ where, list });
+  };
+  const sameEdit = (a: T) => (item: LeftEdit<T>) => same(item.value, a);
+
+  /** 편집 칸에서 밀려나는 고침을 남긴다. */
+  function keep(value: T, before: T) {
+    if (!where) return;
+    const rest = readLeft<T>(where).filter((item) => !sameEdit(value)(item));
+    show([{ value, orig: before, saved_at: Date.now() }, ...rest]);
+    clearLive(where);
+    wrote.current = false;
+  }
+
+  useEffect(() => {
+    if (!where || !ready || loaded.current === where) return;
+    loaded.current = where;
+    sweepLeft();
+    const live = readLive<T>(where);
+    const list = readLeft<T>(where);
+    const all = live ? [live, ...list.filter((item) => !sameEdit(live.value)(item))] : list;
+    // 서버 값과 같은 것은 저장된 것이다: 두면 나중에 서버가 바뀌었을 때 '저장하지 못한 내용'으로 뜬다
+    show(all.filter((item) => !server || !same(item.value, server)));
+    clearLive(where);
+  }, [where, ready]);
+
+  const snapshot = JSON.stringify([draft, server]);
+  useEffect(() => {
+    if (!where || !ready || !draft || !server) return;
+    if (!same(draft, server)) {
+      writeLive(where, { value: draft, orig: orig() ?? server, saved_at: Date.now() });
+      wrote.current = true;
+    } else if (wrote.current) {
+      clearLive(where);
+      wrote.current = false;
+    }
+  }, [where, ready, snapshot]);
+
+  return {
+    /** 되살릴 수 있는 것(서버 값과 같은 것은 벌써 저장된 것이라 뺀다). */
+    left: held.where === where && server ? held.list.filter((item) => !same(item.value, server)) : [],
+    keep,
+    /** 사람이 버렸다(버리고 다시 쓰기 등). 화면이 고칠 수 없게 바뀌는 길에서도 남지 않게. */
+    clear() {
+      if (where) clearLive(where);
+      wrote.current = false;
+    },
+    drop(item: LeftEdit<T>) {
+      show(readLeft<T>(where).filter((other) => !sameEdit(item.value)(other)));
+    },
+    /** 저장에 성공했다. 화면을 벗어난 뒤에 끝난 저장도 지운다. */
+    saved(sent: T) {
+      const live = where ? readLive<T>(where) : null;
+      if (live && same(live.value, sent)) clearLive(where);
+    },
+  };
+}
+
+const whenKept = (at: number) =>
+  new Date(at).toLocaleString("ko-KR", { month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit" });
+
+/**
+ * 남아 있는 고침. 서버 값이 그때와 같으면 '이어서 고치기'를 묻고, 그사이 바뀌었으면 덮지 않고 따로 보여 준다
+ * (말과 모양은 블로그 글 화면과 같다).
+ */
+export function LeftEdits<T>({
+  items,
+  server,
+  same,
+  fields,
+  onResume,
+  onDrop,
+  disabled,
+}: {
+  items: LeftEdit<T>[];
+  server: T;
+  same: (a: T, b: T) => boolean;
+  /** 고친 칸만 [이름, 글]로 */
+  fields: (value: T, orig: T) => [string, string][];
+  onResume: (item: LeftEdit<T>) => void;
+  onDrop: (item: LeftEdit<T>) => void;
+  disabled?: boolean;
+}) {
+  const [copied, setCopied] = useState("");
+  async function copy(label: string, text: string) {
+    try {
+      await copyText(text);
+      setCopied(`${label}을(를) 복사했어요.`);
+    } catch {
+      setCopied("복사하지 못했어요. 글을 길게 눌러 복사해 주세요.");
+    }
+  }
+  return items.map((item, index) =>
+    same(item.orig, server) ? (
+      <div key={`${item.saved_at}-${index}`} className="notice warn" role="status">
+        <p>저장하지 못한 수정 내용이 이 기기에 남아 있어요({whenKept(item.saved_at)}).</p>
+        <div className="actions">
+          <Button kind="primary" disabled={disabled} onClick={() => onResume(item)}>
+            이어서 고치기
+          </Button>
+          <Button disabled={disabled} onClick={() => onDrop(item)}>
+            버리기
+          </Button>
+        </div>
+      </div>
+    ) : (
+      <details key={`${item.saved_at}-${index}`} className="card kept-draft" open>
+        <summary>
+          내가 고치던 내용
+          <span className="hint">저장하지 못한 내용이에요 · {whenKept(item.saved_at)}</span>
+        </summary>
+        {fields(item.value, item.orig).map(([label, text]) => (
+          <div key={label}>
+            <label style={{ marginTop: 8 }}>
+              {label}
+              <textarea readOnly rows={Math.min(6, text.split("\n").length + 1)} value={text} />
+            </label>
+            <div className="actions">
+              <Button small onClick={() => copy(label, text)}>
+                {label} 복사
+              </Button>
+            </div>
+          </div>
+        ))}
+        <div className="actions">
+          <Button disabled={disabled} onClick={() => onResume(item)}>
+            내 내용으로 다시 채우기
+          </Button>
+          <Button kind="danger" onClick={() => window.confirm("남겨 둔 내용을 버릴까요? 되돌릴 수 없어요.") && onDrop(item)}>
+            버리기
+          </Button>
+        </div>
+        {copied && (
+          <p className="hint" role="status">
+            {copied}
+          </p>
+        )}
+      </details>
+    ),
+  );
+}
+
+/** 남겨 둔 것에서 내가 고친 칸만 지금 값 위에 얹는다(다른 곳에서 고친 다른 칸은 그대로). 함께 가야 하는 칸은 groups로. */
+export function applyLeft<T extends object>(now: T, item: LeftEdit<T>, groups: (keyof T)[][] = []): T {
+  const changed = (key: keyof T) => JSON.stringify(item.value[key]) !== JSON.stringify(item.orig[key]);
+  const next = { ...now };
+  for (const key of Object.keys(item.value) as (keyof T)[]) {
+    const group = groups.find((keys) => keys.includes(key)) ?? [key];
+    if (group.some(changed)) next[key] = item.value[key];
+  }
+  return next;
 }

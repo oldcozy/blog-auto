@@ -76,3 +76,44 @@ export function readKept(postId: number): KeptDraft[] {
 
 export const writeKept = (postId: number, list: KeptDraft[]) =>
   list.length > 0 ? writeJson(keptKey(postId), list) : removeKey(keptKey(postId));
+
+/**
+ * 블로그 밖의 편집 화면(클립·카드뉴스·올리기 글)의 임시 보관. 글과 고른 값만 둔다(사진·파일은 넣지 않는다).
+ * 블로그와 같은 기한(7일)이고 계정별이다. orig는 고치기 시작할 때 서버에 있던 값: 그사이 서버가 바뀌었는지 이것으로 본다.
+ */
+export type LeftEdit<T> = { value: T; orig: T; saved_at: number };
+
+const LEFT_PREFIX = /^blog-auto:edit(-kept)?:(clip|collection|upload-[a-z]+):/;
+const liveKey = (where: string) => `blog-auto:edit:${where}`;
+const leftKey = (where: string) => `blog-auto:edit-kept:${where}`;
+const fresh = (item: LeftEdit<unknown> | null | undefined) =>
+  Boolean(item?.value && item.orig && Date.now() - item.saved_at <= STASH_DAYS * 86400000);
+
+export const writeLive = <T>(where: string, edit: LeftEdit<T>) => writeJson(liveKey(where), edit);
+export const clearLive = (where: string) => removeKey(liveKey(where));
+
+export function readLive<T>(where: string): LeftEdit<T> | null {
+  const edit = readJson<LeftEdit<T>>(liveKey(where));
+  return fresh(edit) ? edit : null;
+}
+
+export function readLeft<T>(where: string): LeftEdit<T>[] {
+  const list = readJson<LeftEdit<T>[]>(leftKey(where));
+  return Array.isArray(list) ? list.filter(fresh) : [];
+}
+
+export const writeLeft = <T>(where: string, list: LeftEdit<T>[]) =>
+  list.length > 0 ? writeJson(leftKey(where), list.slice(0, KEPT_MAX)) : removeKey(leftKey(where));
+
+/** 지운 클립·카드뉴스처럼 다시 열 일이 없는 보관도 기한이 지나면 치운다. */
+export function sweepLeft(): void {
+  try {
+    for (const key of Object.keys(window.localStorage)) {
+      if (!LEFT_PREFIX.test(key)) continue;
+      const value = readJson<LeftEdit<unknown> | LeftEdit<unknown>[]>(key);
+      if (!(Array.isArray(value) ? value.some(fresh) : fresh(value))) removeKey(key);
+    }
+  } catch {
+    // 저장소를 못 쓰면 그냥 넘어간다
+  }
+}
