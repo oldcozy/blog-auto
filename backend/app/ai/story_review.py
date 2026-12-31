@@ -2,7 +2,7 @@
 
 코드로는 못 보는 것(제목에 답하는가·앞 줄과 이어지는가·곁가지·바뀐 주인공·뒤섞인 차례·풀이한 인과·처지는 장면)을 Claude가 새 눈으로 본다. 줄마다 앞 줄과
 무엇으로 이어지는지(link)를 적어 내게 하고, 비워 둔 줄은 지적으로 적지 않았어도 코드가 건다. 줄기 문제가 한 군데뿐이면 그 줄만 고치거나 빼고,
-되돌아가거나 차례가 뒤섞였거나 두 군데 이상이면 뼈대부터 다시 쓴다(knotted).
+되돌아가거나 차례가 뒤섞였거나 두 군데 이상이면 뼈대부터 다시 쓴다(knotted). 다시 쓴 뒤에도 남은 것은 그 장면만 한 번 더 고친다(plan_spots).
 짧은 답의 자리는 검토가 짚은 답 장면으로 코드가 셈한다. 부르고 다시 쓰게 하는 순서는 app/ai/shortform.write_story에 있다. 이 파일은 지시문과
 답 읽기만 한다(shortform.py를 불러오지 않는다).
 
@@ -33,7 +33,7 @@ KINDS = {
     "cause": ("사실 목록이 직접 말하지 않은 이유를 단정해요", 3),
     "wish": ("꼭 넣을 이야기가 빠졌어요", 3),
     "open": ("스스로 낸 물음을 풀지 않고 끝나요", 3),
-    "ending": ("맺음이 약해요. 줄기의 결론이나, 줄기에서 나와 보는 사람의 생활에 닿는 말로 끝내 주세요", 2),
+    "ending": ("맺음이 약해요. 앞에서 아직 말하지 않은 것(그래서 지금 어떻게 됐는지)으로 끝내 주세요", 2),
     "number": ("많은지 적은지 알 수 없는 숫자예요. 견줄 사실을 붙이거나 뜻을 풀어 주세요", 1),
     "skip": ("넘기고 싶은 장면이에요", 1),
     "flat": ("답 뒤가 같은 말의 되풀이뿐이에요. 아직 말하지 않은 것 하나를 넣어 주세요", 1),
@@ -86,12 +86,13 @@ def build_prompt(topic: str, title: str, facts: str, scenes: list[dict], wish: s
 - order: 일어난 차례나 원인→결과가 앞뒤로 뒤섞임(시대를 오감).
   아래는 위 다섯으로 걸지 않습니다. why에는 뺄지, 어디로 옮길지를 적습니다.
   · 바로 앞 줄을 듣고 생기는 "왜?"를 한두 문장으로 풀어 주는 줄
-  · 줄기에서 나온 결과가 보는 사람의 생활에 닿는 맺음, 첫 장면의 물건으로 돌아오는 맺음
+  · 그 일 때문에 지금 어떻게 됐는지, 그것이 보는 사람의 생활에 어떻게 닿는지 말하는 줄(제목에 직접 답하지 않아도), 첫 장면의 물건으로 돌아오는 맺음
   · 짧은 답을 먼저 말하고 맨 처음 일로 **한 번** 돌아가 차례로 풀다가 그 답에 다시 닿는 것
 - flat: 짧은 답이 나온 뒤로 끝까지 답을 말만 바꿔 되풀이할 뿐, 새로 알게 되는 것이 하나도 없음. 하나라도 있으면 걸지 않습니다.
 - open: 첫 장면이나 답이 "○○인데 △△"처럼 어긋남이나 물음을 세워 놓고 뒤에서 풀지 않음. scenes는 그것을 세운 줄, why에는 풀어 줄 사실 번호(없으면 그 말을 빼라고).
-- ending: 마지막 줄이 줄기에 들지 않는 남은 사실을 붙이거나, 앞 줄·답을 되풀이하거나, "들여다보세요·떠올려 보세요" 같은 빈 권유나 멋 부린 말로 끝남.
-  줄기의 결론, 줄기의 결과가 보는 사람의 생활에 닿는 말, 앞에서 풀어 준 것을 콕 집어 해 보라는 말이면 걸지 않습니다.
+- ending: 끝 두 줄이 답이나 앞 줄에서 이미 한 말뿐이거나(말만 바꾼 결론도), 마지막 줄이 줄기에 들지 않는 남은 사실, "들여다보세요·떠올려 보세요" 같은 빈 권유나
+  멋 부린 말로 끝남. scenes는 끝 두 줄 가운데 고칠 줄, why에는 끝으로 삼을 사실 번호("그 일 때문에 지금 어떻게 됐는지"를 말하는 것). 끝 두 줄에 새로 알게 되는
+  것이 하나라도 있으면 되풀이가 아니고, 앞에서 풀어 준 것을 콕 집어 해 보라는 말도 걸지 않습니다. 결과가 될 사실이 목록에 정말 없으면 결론으로 끝나도 됩니다.
 - answer: answers_title이 false인 이유.
 - list: 앞 일이 풀린 이유로 다음 일이 생기는 것이 아니라, 장면 순서를 바꿔 놓아도 말이 되는 나열(종류·층·이름을 차례로 소개).
 - cause: "그래서·때문에·~니"로 이은 이유나 결과를 사실 목록이 직접 말하지 않음(두 사실을 이어 만든 풀이). 누구의 설명("~라고 했다")일 뿐인 이유를 단정한 것도.
@@ -194,7 +195,7 @@ def finish(data: dict, scenes: list[dict], hooks: list[str] | None = None, given
         if kind == "ending":  # 사용자가 정한 맺는 말은 바꿀 수 없다
             if count in given:
                 continue
-            where = [count]
+            where = [n for n in (count - 1, count) if n == count or (n in where and n not in given)]
         if kind in KINDS and kind not in ("answer", "timing") and not _mild(kind, where, scenes):
             found.append(_item(kind, where, stories.line(raw.get("why"), WHY_MAX)))
     # 줄마다 적은 것과 지적이 어긋나면(받은 것이 없다면서 걸지 않음) 줄마다 적은 것을 믿는다. 맺음은 짧은 마무리라 빼고 본다
@@ -249,6 +250,12 @@ def plan(items: list[dict], warnings: list[str]) -> tuple[list[str], set[int] | 
     return [*notes, *(w for w, _ in placed)], {n for item in items for n in item["scenes"]}.union(*(where for _, where in placed))
 
 
+def plan_spots(items: list[dict]) -> tuple[list[str], set[int]]:
+    """다시 쓴 대본에 남은 줄기 문제·풀지 않은 물음·약한 맺음만 그 자리에서 고칠 때 보일 말과 장면. 뼈대는 다시 짜지 않는다."""
+    left = [item for item in items if item["kind"] in (*THREAD, "open", "ending") and item["scenes"]]
+    return [item["text"] for item in left], {n for item in left for n in item["scenes"]}
+
+
 def rewrite_note(notes: list[str], answer: str, touch: set[int] | None = None) -> str:
     """다시 쓰게 할 때 대본 지시문 뒤에 붙이는 말. answer는 앞의 대본(JSON), touch는 고쳐도 되는 장면(plan)."""
     listed = "\n".join(f"- {note}" for note in notes)
@@ -256,7 +263,7 @@ def rewrite_note(notes: list[str], answer: str, touch: set[int] | None = None) -
         how = ("문장만 손보지 말고 title_question·lead·answer·ending·steps부터 다시 짭니다. 곁가지·되돌아간 문장·주인공이 바뀐 문장은 새 짜임에 옮기지 말고 뺍니다(짧아져도 좋습니다). 새 짜임에서도 그대로 쓸 수 있는 장면은 글자까지 그대로 옮깁니다.")
     else:
         how = (f"고칠 장면은 {', '.join(map(str, sorted(touch)))}번뿐입니다. 나머지 장면은 글·part·visual을 글자 하나 바꾸지 말고 그대로 옮기고, "
-               "고친 장면이 그 앞뒤와 자연스럽게 이어지게 씁니다. 장면을 지우지 않습니다(곁가지나 주인공이 바뀐 것으로 걸린 장면은 빼도 되고, 되풀이라 걸린 장면은 옆의 걸린 장면과 합쳐도 됩니다. 풀지 않은 물음으로 걸렸으면 그것을 푸는 장면 하나를 뒤에 더해도 됩니다).")
+               "고친 장면이 그 앞뒤와 자연스럽게 이어지게 씁니다. 장면을 지우지 않습니다(줄기에서 벗어났다고 걸린 장면은 빼도 되고, 되풀이라 걸린 장면은 옆의 걸린 장면과 합쳐도 됩니다. 풀지 않은 물음이나 맺음으로 걸렸으면 새로 말할 장면 하나를 더해도 됩니다).")
     return f"""
 
 [편집자 검토] 앞의 대본을 다른 사람이 읽고 짚은 것입니다.
@@ -265,7 +272,7 @@ def rewrite_note(notes: list[str], answer: str, touch: set[int] | None = None) -
 지적한 이유가 사라지게 고치되 앞의 대본보다 밋밋해지면 안 됩니다. {how}
 - 이야기 줄기에 드는 개수·기간·이름(1억 병, 7개월 만에)은 빼거나 "많이·잔뜩"으로 바꾸지 않습니다. 곁가지에 딸린 것은 그 문장과 함께 뺍니다. 알기 어려운 숫자는 견줄 사실을 붙이거나 뜻을 풉니다.
 - 사실 목록에 근거가 없는 이유는 "~수 있습니다·~로 볼 수 있습니다"를 덧대지 말고, 사실이 말하는 데까지 또렷하게 말해 나란히 놓습니다.
-- 맺음을 고치라고 했으면 ending도 다시 정합니다. 줄기에 들지 않는 사실은 다른 말로 바꾸지 말고 버립니다.
+- 맺음을 고치라고 했으면 ending도 다시 정합니다. 이미 한 말이나 줄기에 들지 않는 사실은 다른 말로 바꾸지 말고 버립니다.
 - 첫마디(장면 1)를 고치라고 했으면 hook도 같이 바꾸고 expect의 짐작도 거기에 맞춥니다.
 - 네 자리(part)는 모두 남깁니다.
 위 규칙은 모두 그대로 지키고, [답 형식]의 JSON 하나만 처음부터 끝까지 다시 답해 주세요.
@@ -327,7 +334,10 @@ def blander(first: list[dict], second: list[dict], items: list[dict], facts: dic
     if len(_VAGUE.findall(after)) > len(_VAGUE.findall(before)):
         lost.append("두루뭉술한 말이 늘어남")
     was, now = stories.hedges(first, facts), stories.hedges(second, facts)
-    if sum(now.values()) > sum(was.values()):
+    # 맺음의 "~일지도 모릅니다"와 약한 맺음을 고치며 새로 쓴 끝("다시 쓸 수 있으니까요")은 세지 않는다: 사용자가 고른 끝이 그 꼴이다(#291)
+    tail = min((n for item in items if item["kind"] == "ending" for n in item["scenes"]), default=len(first) + len(second))
+    loud = lambda found, scenes: sum(count for n, count in found.items() if n < tail and stories.part_of(scenes[n - 1]) != "맺음")  # noqa: E731
+    if loud(now, second) > loud(was, first):
         lost.append("누그러뜨린 말이 늘어남")
     dim = lambda found, scenes: sum(count for n, count in found.items() if n in stories.answer_scenes(scenes))  # noqa: E731
     worst = ["답을 흐리게 말함"] if dim(now, second) > dim(was, first) else []

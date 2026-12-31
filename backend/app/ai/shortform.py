@@ -1090,14 +1090,15 @@ def write_story(topic: str, title: str, research_data: dict, scenes_target: int,
         return review_story(topic, one[1]["new_title"] or title, research_data, one[0], stories.wish_of(options), ask,
                             hooks=None if fixed else one[1]["hooks"], phrases=fixed_phrases(options))
 
-    def again(items: list[dict]) -> tuple["Script", dict] | None:
-        answer = next(data for scenes, data in drafts if scenes is made[0])
-        notes, touch = reviews.plan(items, made[1]["warnings"])
+    def again(one: tuple["Script", dict], items: list[dict], spots: bool = False) -> tuple["Script", dict] | None:
+        # spots면 뼈대는 두고 남은 지적이 걸린 장면만 고치거나 뺀다
+        answer = next(data for scenes, data in drafts if scenes is one[0])
+        notes, touch = reviews.plan_spots(items) if spots else reviews.plan(items, one[1]["warnings"])
         note = reviews.rewrite_note(notes, json.dumps(answer, ensure_ascii=False), touch)
-        second = _ask_twice(prompt + note, lambda data: build(reviews.put_back(answer, data, touch, len(made[0]))), ask, what="다시 쓴 대본",
+        second = _ask_twice(prompt + note, lambda data: build(reviews.put_back(answer, data, touch, len(one[0]))), ask, what="다시 쓴 대본",
                             show_first=True)
         words = json.dumps(second[0], ensure_ascii=False)
-        if reviews.jumbled(made[0], second[0], touch):
+        if reviews.jumbled(one[0], second[0], touch):
             return None
         return None if examples.on("script") and examples.leaked(topic, words, title, json.dumps(research_data or {}, ensure_ascii=False),
                                                                   owner=owner) else second
@@ -1142,8 +1143,8 @@ def _never_fails(call, what: str):
 
 
 def _reviewed(made: tuple["Script", dict], look, again, facts: dict[str, str], late) -> tuple["Script", dict]:
-    """검토에 걸리면 지적을 붙여 한 번 다시 쓰게 하고 나은 쪽을 고른다. 고른 쪽에 남은 지적은 경고로 보인다. 다시 쓴 대본이 밋밋해졌으면
-    (센 숫자·이름이 사라짐, 말이 흐려짐) 첫 대본을 쓴다. 곁가지를 빼며 빠진 숫자·이름은 빼고 본다(#291).
+    """검토에 걸리면 지적을 붙여 한 번 다시 쓰게 하고 나은 쪽을 고른다. 고른 쪽에 줄기·맺음 문제가 남았으면 그 장면만 한 번 더 고치거나 빼게
+    한다(#291: 고치는 법까지 짚고도 그대로 내보냈다). 끝까지 남은 지적은 경고로 보인다.
     late()면(시작한 지 오래됨) 다시 쓰기나 다시 검토를 건너뛴다."""
     def keep(chosen: tuple["Script", dict], items: list[dict] | None, rewritten: bool) -> tuple["Script", dict]:
         scenes, story = chosen
@@ -1154,19 +1155,31 @@ def _reviewed(made: tuple["Script", dict], look, again, facts: dict[str, str], l
     items = look(made)
     if not items or late():
         return keep(made, items, False)
-    second = _never_fails(lambda: again(items), "rewrite")
+    second = _never_fails(lambda: again(made, items), "rewrite")
     if second is None:
         return keep(made, items, False)
+    best, rewritten = made, False
     left = None if late() else look(second)
+    if _no_worse(made, items, second, left, facts):
+        best, items, rewritten = second, left, True
+    if items and reviews.plan_spots(items)[1] and not late():
+        third = _never_fails(lambda: again(best, items, True), "rewrite")
+        rest = None if third is None or late() else look(third)
+        if rest is not None and _no_worse(best, items, third, rest, facts):  # 검토하지 못한 것으로 바꾸지 않는다
+            best, items, rewritten = third, rest, True
+    return keep(best, items, rewritten)
+
+
+def _no_worse(one: tuple["Script", dict], items: list[dict], other: tuple["Script", dict], left: list[dict] | None, facts: dict[str, str]) -> bool:
+    """다시 쓴 other를 받을까. 밋밋해졌으면(센 숫자·이름이 사라짐, 말이 흐려짐) 받지 않는다. 곁가지를 빼며 빠진 숫자·이름은 빼고 본다(#291).
+    left는 other의 검토(못 했으면 None)."""
     untangled = left is not None and reviews.knotted(items) and not reviews.knotted(left)
-    lost, worst = reviews.blander(made[0], second[0], items, facts, untangled)
+    lost, worst = reviews.blander(one[0], other[0], items, facts, untangled)
     answered = left is not None and any(item["kind"] == "answer" for item in items) and not any(item["kind"] == "answer" for item in left)
     if worst or (lost and not answered):  # 제목에 답하지 않던 대본이 답하게 됐으면 숫자가 빠져도 그쪽이 낫다
-        logger.info("shortform rewrite is blander, first script kept: %s", "; ".join([*lost, *worst]), extra={"stage": "shortform_story_review"})
-        return keep(made, items, False)
-    if left is not None and reviews.weight(left) + len(second[1]["warnings"]) > reviews.weight(items) + len(made[1]["warnings"]):
-        return keep(made, items, False)
-    return keep(second, left, True)
+        logger.info("shortform rewrite is blander, earlier script kept: %s", "; ".join([*lost, *worst]), extra={"stage": "shortform_story_review"})
+        return False
+    return left is None or reviews.weight(left) + len(other[1]["warnings"]) <= reviews.weight(items) + len(one[1]["warnings"])
 
 
 FAKE_SCENE_SECONDS = 4.0
