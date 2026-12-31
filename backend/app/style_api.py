@@ -1,4 +1,6 @@
 """말투 샘플(코드 이름은 style sample)·참고 블로그 API."""
+import re
+
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -10,6 +12,7 @@ from app.db import get_session
 from app.posts_api import OTHERS_READ_ONLY
 from app.routes_common import logger
 from app.schemas import PostStyleSampleOut, ReferenceIn, ReferenceOut, StyleSampleIn, StyleSampleOut
+from app.trials.post_link import SPONSOR_NOTICE_KEY, TRIAL_NOTICE_KEY
 
 
 MAX_STYLE_SAMPLES = 5
@@ -18,6 +21,11 @@ STYLE_SAMPLES_FULL = f"말투 샘플은 {MAX_STYLE_SAMPLES}편까지예요. 하�
 
 
 router = APIRouter(prefix="/api")
+
+# trials/post_link.py의 notice_for_post가 글 끝에 붙이는 줄 그대로만. 사용자가 적거나 고친 문장은 남긴다
+_APP_NOTICE = re.compile(
+    rf"> 이 글은 (?:(?:무신사 )?체험단으로 {TRIAL_NOTICE_KEY} 직접 사용해 보고|{SPONSOR_NOTICE_KEY}) 솔직하게 작성한 후기입니다\."
+)
 
 
 @router.get("/style-samples", response_model=list[StyleSampleOut])
@@ -64,16 +72,20 @@ def _own_post(post_id: int, session: Session, user: models.User, *, lock: bool =
 
 
 def _sample_text(post: models.Post) -> str:
-    """저장된 글에서 서식·사진·가게 정보 표시를 뺀 글자 전부."""
-    body = post.body or ""
-    return plain_body(body, len(body))  # 기본 limit은 카드뉴스용이라 글 길이를 준다
+    """저장된 글에서 서식·사진·가게 정보 표시와 앱이 붙인 제공 안내를 뺀 글자 전부. 문단 사이에는 빈 줄 하나를 남긴다."""
+    lines = (raw.strip() for raw in (post.body or "").splitlines())
+    paragraphs = "\n".join(line for line in lines if not _APP_NOTICE.fullmatch(line)).split("\n\n")
+    plain = (plain_body(part, len(part)) for part in paragraphs)  # 기본 limit은 카드뉴스용이라 글 길이를 준다
+    return "\n\n".join(part for part in plain if part)
 
 
 def _post_sample_state(session: Session, user: models.User, post: models.Post) -> PostStyleSampleOut:
     """넣었는지는 내 샘플 가운데 내용이 같은 것이 있는지로 안다(따로 적어 두지 않음)."""
     text = _sample_text(post)
+    body = post.body or ""
+    # 빈 줄과 제공 안내를 함께 넣던 때(2026-12-31, PR #242)의 샘플도 넣은 것으로 본다
     sample_id = session.scalars(select(models.StyleSample.id).where(
-        models.StyleSample.owner_id == user.id, models.StyleSample.body == text
+        models.StyleSample.owner_id == user.id, models.StyleSample.body.in_([text, plain_body(body, len(body))])
     ).order_by(models.StyleSample.id)).first()
     blocked = ""
     if sample_id is None:

@@ -1,9 +1,11 @@
-"""올린 글을 말투 샘플로 넣고 빼기(이슈 #239)."""
+"""올린 글을 말투 샘플로 넣고 빼기(이슈 #239, #252)."""
 import pytest
 from fastapi.testclient import TestClient
 
 from app import models
+from app.ai.base import Memo, build_prompt, plain_body
 from app.db import SessionLocal
+from app.trials.post_link import notice_for_post
 from tests.test_accounts import _post, accounts  # noqa: F401  (accounts는 fixture)
 
 LINE = "주말에 다녀왔는데요, 진짜 좋았음. "
@@ -52,7 +54,7 @@ def test_marks_are_removed_and_long_body_is_not_cut(mine):
     _set(post_id, body, title="가" * 300)
     assert a.post(_url(post_id)).status_code == 200
     sample = _samples(a)[0]
-    assert sample["body"] == "\n".join(["소제목", "가운데 굵게 형광 파란 글", "강조", (LINE * 300).strip(), "맨 끝 문장"])
+    assert sample["body"] == "\n\n".join(["소제목", "가운데 굵게 형광 파란 글", "강조", (LINE * 300).strip(), "맨 끝 문장"])
     assert len(sample["title"]) == 200
 
 
@@ -88,3 +90,54 @@ def test_others_post_is_forbidden(mine):
     assert b.post(_url(post_id)).status_code == 403
     assert _samples(a) == [] and _samples(b) == []
     assert a.post(_url(999999)).status_code == 404
+
+
+PARAGRAPHS = "\n\n\n".join(["## 첫 소제목", LINE * 3 + "\n" + LINE, "[사진1]", "  ", LINE * 3])
+
+
+def test_paragraphs_stay_and_reach_the_prompt(mine):
+    a, _, post_id = mine
+    _set(post_id, PARAGRAPHS.replace("\n", "\r\n"))
+    a.post(_url(post_id))
+    body = _samples(a)[0]["body"]
+    assert body == "\n\n".join(["첫 소제목", (LINE * 3).strip() + "\n" + LINE.strip(), (LINE * 3).strip()])
+    assert body in build_prompt(Memo("", "", "", ""), 1, [body])
+
+
+@pytest.mark.parametrize("source", [None, models.TRIAL_SOURCE_MUSINSA, "other"])
+def test_app_notice_is_left_out(mine, source):
+    """post_link가 실제로 붙이는 줄이 빠지는지 본다(문구를 바꾸면 여기서 걸린다)."""
+    a, _, post_id = mine
+    with SessionLocal() as session:
+        post = session.get(models.Post, post_id)
+        post.payment = models.PAYMENT_SPONSORED
+        if source is not None:
+            session.add(models.Trial(owner_id=post.owner_id, url="https://example.com/1", source=source, source_key="1", post_id=post_id))
+        session.flush()
+        body = notice_for_post(session, post_id, LINE * 10)
+        session.commit()
+    assert "무상으로 제공받아" in body
+    _set(post_id, body)
+    a.post(_url(post_id))
+    assert _samples(a)[0]["body"] == (LINE * 10).strip()
+
+
+def test_users_own_similar_sentences_stay(mine):
+    a, _, post_id = mine
+    own = [
+        "이 글은 업체로부터 무상으로 제공받아 솔직하게 작성한 후기입니다.",  # 인용이 아닌 사용자의 문장
+        "> 이 글은 업체로부터 무상으로 제공받아 원고료와 함께 작성한 후기입니다.",  # 고친 문구
+    ]
+    _set(post_id, "\n\n".join([LINE * 10, *own]))
+    a.post(_url(post_id))
+    assert _samples(a)[0]["body"] == "\n\n".join([(LINE * 10).strip(), own[0], own[1][2:]])
+
+
+def test_sample_added_the_old_way_is_not_added_twice(mine):
+    a, _, post_id = mine
+    body = PARAGRAPHS + "\n\n---\n\n> 이 글은 업체로부터 무상으로 제공받아 솔직하게 작성한 후기입니다."
+    _set(post_id, body)
+    old = a.post("/api/style-samples", json={"body": plain_body(body, len(body))}).json()["id"]
+    assert a.get(_url(post_id)).json() == {"sample_id": old, "blocked": ""}
+    assert a.post(_url(post_id)).json()["sample_id"] == old
+    assert [s["id"] for s in _samples(a)] == [old]
