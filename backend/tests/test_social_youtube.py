@@ -375,20 +375,34 @@ def test_session_expired_found_in_my_uploads(ready, fake):
     assert _run(sid)["status"] == "done" and fake.calls["list"] and len(fake.videos) == 1
 
 
-def test_session_expired_and_surely_not_uploaded(ready, fake):
+@pytest.mark.parametrize("why", ["late", "title", "clock", "none"])
+def test_not_in_my_uploads_is_not_proof(ready, fake, monkeypatch, why):
+    """목록에서 못 찾았다고 "안 올라감"으로 정하지 않는다: 늦게 뜸·유튜브 쪽 제목이 조금 다름·서버 시계가 빠름·정말 없음."""
     alice, _, _, sid = ready
+    if why == "clock":
+        monkeypatch.setattr(uploads, "now", lambda: now() + timedelta(minutes=10))
     _lost_last_answer(alice, fake, sid)
-    fake.videos.clear()
-    fake.add_video("다리가 안 무너지는 이유", "예전에 직접 올린 같은 제목", at=now() - timedelta(days=3))
+    (video,) = fake.videos.values()
+    if why == "late":
+        fake.listed = False
+    elif why == "title":
+        video["title"] += "."
+    elif why == "none":
+        fake.videos.clear()
     _set(sid, next_check_at=now() - timedelta(seconds=1))
     runner.tick()
-    assert _row(sid).status == "checking"  # 방금 보낸 것은 목록에 늦게 보일 수 있어 더 기다린다
+    assert _row(sid).status == "checking"  # 목록에 늦게 보일 수 있어 더 기다린다
     _set(sid, beat_at=now() - timedelta(minutes=31))
     result = _run(sid)
-    assert result["status"] == "failed" and runner.NOTHING in result["error"]
-    fake.query_script, fake.put_script = [], []
-    _press(alice, sid)  # 이제 다시 올릴 수 있다
-    assert _run(sid)["status"] == "done"
+    assert result["status"] == "unknown" and runner.NOTHING not in result["error"]
+    assert "내 영상 목록" in result["error"] and "직접 올려" in result["error"]
+    assert alice.get(_url(sid, "/preview")).status_code == 409  # 앱에서 다시 올리는 길은 없다
+    assert alice.post(_url(sid, "/start"), json={"seen": "x"}).status_code == 409
+    if why == "late":  # 뒤늦게 뜨면 [다시 확인하기]가 찾는다
+        fake.listed = True
+        assert alice.post(_url(sid, "/check")).status_code == 200
+        assert _run(sid)["status"] == "done"
+    assert fake.calls["open"] == 1
 
 
 def test_session_expired_and_cannot_tell(ready, fake):
@@ -429,6 +443,129 @@ def test_strange_refusal_while_checking_is_not_trusted(ready, fake):
     fake.put_script, fake.query_script = ["ok", "ok", "drop_after"], [(400, "badRequest")]
     _press(alice, sid)
     assert _run(sid)["status"] == "done"  # 거절 응답이 와도 목록에서 찾았다
+
+
+@pytest.mark.parametrize("reason", ["badRequest", "accessNotConfigured"])
+def test_strange_refusal_of_last_piece_is_not_trusted(ready, fake, reason):
+    """유튜브가 다 받고도 모르는 거절로 답했다: 실패로 정하지 않고 같은 주소에 묻는다."""
+    alice, _, _, sid = ready
+    fake.put_script = ["ok", "ok", ("after", 400, reason)]
+    _press(alice, sid)
+    runner.tick()
+    assert _row(sid).status == "checking"
+    assert _run(sid)["status"] == "done" and len(fake.videos) == 1
+
+
+@pytest.mark.parametrize("reason", ["accessNotConfigured", "uploadLimitExceeded"])
+def test_refused_question_is_not_proof(ready, fake, reason):
+    """확인하려고 물었는데 거절당한 것은 영상이 없다는 뜻이 아니다."""
+    alice, _, _, sid = ready
+    fake.listed = False
+    fake.put_script, fake.query_script = ["ok", "ok", "drop_after"], [(403, reason)] * 20
+    _press(alice, sid)
+    runner.tick()
+    _set(sid, beat_at=now() - timedelta(minutes=31))
+    assert _run(sid)["status"] == "unknown"
+
+
+def test_last_piece_sent_is_never_forgotten(ready, fake, monkeypatch):
+    """마지막 조각을 보낸 적이 있으면, 이어 보내다 중간 조각에서 끊기고 주소가 만료돼도 실패로 정하지 않는다."""
+    alice, _, _, sid = ready
+    fake.put_script, fake.query_script = ["ok", "ok", "drop_before", "drop_before"], ["ok", "gone"]
+    _press(alice, sid)
+    runner.tick()
+    assert _row(sid).final_sent
+    monkeypatch.setattr(runner, "CHUNK", 100)  # 이어 보낼 때는 마지막이 아닌 조각부터
+    _set(sid, next_check_at=now() - timedelta(seconds=1))
+    runner.tick()
+    assert fake.calls["put"] == 4 and _row(sid).status == "checking"
+    _set(sid, beat_at=now() - timedelta(minutes=31))
+    assert _run(sid)["status"] == "unknown"
+
+
+# ---------- 누른 뒤 승인·영상·채널이 바뀜(워커 쪽 확인) ----------
+
+REOPENED = {"status": models.SF_RESEARCH_QUEUED}  # 완성한 편을 다시 조사하는 중(승인 시각은 남아 있다)
+REMADE = {"final_approved_at": "again"}  # 누른 뒤 새로 만들어 다시 승인(_change가 지금 시각을 넣는다)
+
+
+def _change(sid, fields) -> None:
+    with SessionLocal() as session:
+        sf = session.get(models.Shortform, sid)
+        for key, value in fields.items():
+            setattr(sf, key, now() if value == "again" else value)
+        session.commit()
+
+
+@pytest.mark.parametrize("fields", [REOPENED, REMADE])
+def test_worker_checks_approval_before_starting(ready, fake, fields):
+    alice, _, _, sid = ready
+    _press(alice, sid)
+    _change(sid, fields)
+    result = _run(sid)
+    assert result["status"] == "failed" and runner.NOTHING in result["error"] and not fake.calls["open"]
+
+
+@pytest.mark.parametrize("fields", [REOPENED, REMADE])
+def test_reopened_episode_is_not_resumed(ready, fake, fields):
+    """올리다 끊긴 사이 승인이 풀렸다: 이어 보내지 않는다. 마지막 조각 전이라 바로 실패로 끝난다."""
+    alice, _, _, sid = ready
+    fake.put_script = ["ok", "drop_before"]
+    _press(alice, sid)
+    runner.tick()
+    _change(sid, fields)
+    result = _run(sid)
+    assert result["status"] == "failed" and runner.NOTHING in result["error"]
+    assert not fake.videos and fake.calls["put"] == 2
+
+
+def test_reopened_after_last_piece_waits_for_a_settled_answer(ready, fake):
+    """마지막 조각을 보냈는데 "덜 받음"이라고 한다: 끊긴 조각이 뒤늦게 닿을 수 있어, 조금 뒤에도 그런지 보고 끝낸다."""
+    alice, _, _, sid = ready
+    fake.put_script = ["ok", "ok", "drop_before"]
+    _press(alice, sid)
+    runner.tick()
+    _change(sid, REOPENED)
+    _set(sid, next_check_at=now() - timedelta(seconds=1))
+    runner.tick()
+    assert _row(sid).status == "checking" and fake.calls["put"] == 3
+    _set(sid, beat_at=now() - timedelta(minutes=11))
+    assert _run(sid)["status"] == "failed" and not fake.videos and fake.calls["put"] == 3
+
+
+def test_reopened_after_everything_arrived_is_done(ready, fake):
+    alice, _, _, sid = ready
+    fake.put_script = ["ok", "ok", "drop_after"]
+    _press(alice, sid)
+    runner.tick()
+    _change(sid, REOPENED)
+    assert _run(sid)["status"] == "done"  # 이미 공개된 것은 있는 그대로 알린다
+
+
+def test_reopened_while_sending_stops_before_the_next_piece(ready, fake):
+    alice, _, _, sid = ready
+    fake.on_put = lambda: _change(sid, REOPENED)
+    _press(alice, sid)
+    assert _run(sid)["status"] == "failed" and fake.calls["put"] == 1 and not fake.videos
+
+
+@pytest.mark.parametrize("sent, end", [(None, "failed"), ("drop_before", "failed"), ("drop_after", "unknown")])
+def test_worker_checks_the_channel(ready, fake, sent, end):
+    """구글 화면을 열어 둔 채 누르고 다른 채널로 연결했다: 그 채널에는 올리지도, 이어 보내지도 않는다."""
+    alice, _, _, sid = ready
+    state = _to_google(alice, fake)["state"]
+    if sent:
+        fake.put_script = ["ok", sent] if sent == "drop_before" else ["ok", "ok", sent]
+    _press(alice, sid)
+    if sent:
+        runner.tick()
+    puts = fake.calls["put"]
+    fake.channel = {"id": "UCother", "title": "다른 채널"}
+    assert _back(alice, state=state, code=fg.CODE) == "connected"
+    result = _run(sid)
+    assert (result["status"], result["action"]) == (end, "reconnect")
+    assert fake.calls["open"] == (1 if sent else 0) and fake.calls["put"] == puts
+    assert alice.get("/api/social/youtube").json()["state"] == "connected"  # 새로 한 연결은 그대로
 
 
 # ---------- 워커가 꺼졌다 켜짐 ----------

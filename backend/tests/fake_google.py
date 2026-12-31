@@ -33,7 +33,7 @@ class FakeGoogle:
         self.upload_status = "processed"
         self.listed = True  # 업로드 목록에 새 영상이 보이는가
         self.start_error: tuple[int, str] | None = None
-        self.put_script: list = []  # 조각을 받을 때마다 하나씩: "ok" | "drop_before" | "drop_after" | "half" | (코드, 까닭)
+        self.put_script: list = []  # 조각을 받을 때마다 하나씩: "ok" | "drop_before" | "drop_after" | "half" | (코드, 까닭) | ("after", 코드, 까닭)
         self.query_script: list = []  # 어디까지 받았는지 물을 때마다: "ok" | "gone" | "down" | (코드, 까닭)
         self.list_down = False
         self.on_put = None
@@ -170,7 +170,7 @@ class FakeGoogle:
         step = self.put_script.pop(0) if self.put_script else "ok"
         if step == "drop_before":
             return self.drop(handler)
-        if isinstance(step, tuple):
+        if isinstance(step, tuple) and step[0] != "after":
             return self.error(handler, *step)
         first, last, total = map(int, re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", spot).groups())
         assert first == len(one["data"]) and last - first + 1 == len(body) and total == one["size"], "이어지지 않는 조각"
@@ -179,4 +179,6 @@ class FakeGoogle:
             one["video"] = self.add_video(one["meta"]["snippet"]["title"], one["meta"]["snippet"]["description"])
         if step == "drop_after":
             return self.drop(handler)
+        if isinstance(step, tuple):  # 다 받고도 거절로 답한다
+            return self.error(handler, *step[1:])
         self.finished(handler, one) if one["video"] else self.progress(handler, one)

@@ -3,8 +3,9 @@
 두 번 올리지 않는 근거:
 1. queued → uploading은 상태를 조건으로 한 번에 바꾼 쪽만 시작한다.
 2. 이어 올리기 주소를 저장한 뒤에야 파일을 보낸다. 주소 하나는 영상 하나만 만들므로, 끊기면 같은 주소에 묻고 이어 보낸다.
-3. 마지막 조각을 보내기 직전에 final_sent를 적는다. 그 전에 끊겼으면 영상이 생겼을 수 없다.
-4. 주소가 만료됐는데 마지막 조각을 보냈었다면 내 업로드 목록과 대조한다. 확실할 때만 실패(다시 올리기 가능)로, 모르면 unknown으로 둔다.
+3. 마지막 조각을 보내기 직전에 final_sent를 적고, 한 번 적으면 이번 올리기가 끝날 때까지 지우지 않는다. 적히기 전에는 영상이 생겼을 수 없다.
+4. final_sent 뒤에는 유튜브가 "이 영상은 안 된다"거나 "다 받지 못했다"고 답한 때만 실패(다시 올리기 가능)로 끝낸다. 주소가 만료되면 내 업로드
+   목록에서 찾되, 목록에 없다는 것은 증거로 보지 않는다(늦게 뜸, 제목이 바뀜, 시계 차이): unknown으로 끝내고 다시 올리지 않는다.
 새 올리기를 스스로 시작하는 길은 없다: 여기서는 사용자가 줄에 세운 것(queued)만 집고, 오래 기다린 것은 올리지 않고 되돌린다.
 """
 
@@ -26,7 +27,8 @@ CHUNK = 4 * 1024 * 1024  # 256KB의 배수여야 한다
 QUEUE_LIMIT = timedelta(minutes=30)  # 누른 뒤 이보다 늦으면 올리지 않는다(워커가 꺼져 있다가 뜻밖의 때 공개되지 않게)
 RESUME_LIMIT = timedelta(hours=2)  # 누른 뒤 이 안에만 이어 보낸다
 CHECK_LIMIT = timedelta(hours=2)  # 이만큼 확인해도 모르면 unknown
-LIST_SETTLED = timedelta(minutes=30)  # 마지막으로 보낸 뒤 이만큼 지나도 내 업로드 목록에 없으면 올라가지 않은 것
+LIST_WAIT = timedelta(minutes=30)  # 마지막으로 보낸 뒤 이만큼은 내 업로드 목록에 뜨기를 기다린다. 그래도 없으면 unknown
+SEND_SETTLED = timedelta(minutes=10)  # 끊긴 마지막 조각이 뒤늦게 닿을 수 있는 동안(보내기 한 번은 길어야 몇 분)
 LIST_PAGES = 4
 CHECK_WAITS = (5, 10, 20, 40, 60, 120, 300)  # 확인 사이(초). 끝까지 가면 마지막 값을 되풀이
 VERIFY_WAITS = (5, 60, 300, 900, 3600)  # 올린 뒤 공개 상태를 읽는 사이(초)
@@ -35,7 +37,8 @@ ACCOUNT_EVERY = timedelta(days=1)
 ACCOUNT_LOOK_SECONDS = 3600
 
 NOTHING = "유튜브에 올라간 것은 없어요."
-UNKNOWN = "올라갔는지 끝내 확인하지 못했어요. 두 번 올라가지 않게 앱에서는 다시 올리지 않아요. 유튜브에서 내 영상 목록을 봐 주세요."
+UNKNOWN = ("올라갔는지 끝내 확인하지 못했어요. 두 번 올라가지 않게 앱에서는 다시 올리지 않아요. 유튜브에서 내 영상 목록을 봐 주세요. "
+           "정말 없으면 영상을 내려받아 유튜브 앱에서 직접 올려 주세요.")
 REASONS = {
     "quotaExceeded": "앱에서 하루에 올릴 수 있는 수를 다 썼어요. 내일 다시 올려 주세요.",
     "uploadLimitExceeded": "이 채널이 지금 올릴 수 있는 영상 수를 다 썼어요. 하루쯤 지난 뒤 다시 올려 주세요.",
@@ -45,6 +48,7 @@ REASONS = {
     "accessNotConfigured": "구글 앱에서 YouTube Data API v3이 꺼져 있어요. 관리자가 구글 화면에서 켠 뒤 다시 올려 주세요.",
     "SERVICE_DISABLED": "구글 앱에서 YouTube Data API v3이 꺼져 있어요. 관리자가 구글 화면에서 켠 뒤 다시 올려 주세요.",
 }
+ABOUT_VIDEO = {"uploadLimitExceeded", "invalidTitle", "invalidDescription"}  # 이 영상을 받지 않겠다는 분명한 답(마지막 조각에 와도 믿는다)
 logger = logging.getLogger("worker")
 
 
@@ -68,7 +72,9 @@ class _Upload:
         owner = session.get(models.User, self.owner_id) if self.owner_id else None
         self.problem = "" if sf and owner and not owner.disabled else "숏폼이나 계정을 찾지 못했어요."
         self.not_ready = uploads.not_ready(sf) if sf else ""
-        self.same_video = bool(sf) and sf.video_path == row.video_path
+        # 누른 뒤에 새로 승인했으면 그사이 다시 만든 편이다(파일 이름은 같다)
+        self.same_video = bool(sf and row.queued_at and sf.final_approved_at and sf.video_path == row.video_path
+                               and as_utc(sf.final_approved_at) <= as_utc(row.queued_at))
         self.path: Path | None = uploads.video_file(sf, row.video_path) if sf else None
         self.size = row.video_size
         self.title, self.synthetic = row.title.strip(), row.synthetic
@@ -89,8 +95,13 @@ class _Upload:
     def purpose(self) -> str:
         return f"upload:{self.id}"
 
-    def file_same(self) -> bool:
-        return self.path is not None and self.path.is_file() and self.path.stat().st_size == self.size
+    def stop(self) -> tuple[str, str] | None:
+        """더 보내면 안 되는 까닭(말, 기록용 이름). 처음 보낼 때, 조각마다, 이어 보낼 때 모두 이것을 본다."""
+        if self.problem or self.not_ready:
+            return self.problem or f"{self.not_ready}.", "not_ready"
+        if not self.same_video or self.path is None or not self.path.is_file() or self.path.stat().st_size != self.size:
+            return "누른 뒤 영상이 바뀌었어요. 바뀐 영상을 보고 다시 올려 주세요.", "video_changed"
+        return None
 
     def sign_in(self) -> None:
         """누를 때와 같은 채널의 열쇠를 받는다. google.GoogleError를 던질 수 있다."""
@@ -157,10 +168,8 @@ def start(row_id: int) -> None:
     up = _load(row_id)
     if up.queued_at is None or now() - up.queued_at > QUEUE_LIMIT:
         return up.failed("차례를 너무 오래 기다려 올리지 않았어요.", reason="too_late")
-    if up.problem or up.not_ready:
-        return up.failed(up.problem or f"{up.not_ready}.", reason="not_ready")
-    if not up.same_video or not up.file_same():
-        return up.failed("누른 뒤 영상이 바뀌었어요. 바뀐 영상을 보고 다시 올려 주세요.", reason="video_changed")
+    if stop := up.stop():
+        return up.failed(stop[0], reason=stop[1])
     try:
         url = _open(up)
     except google.ConnectionLost:
@@ -198,22 +207,22 @@ def _send(up: _Upload, offset: int) -> None:
     try:
         source = up.path.open("rb")
     except OSError:
-        return up.failed("올리던 영상 파일이 없어졌어요.", reason="no_file")
+        return _stopped(up, "올리던 영상 파일이 없어졌어요.", "no_file")
     with source:
         while True:
             source.seek(offset)
             data = source.read(min(CHUNK, up.size - offset))
-            if not data or not up.file_same():
-                return up.failed("올리는 도중에 영상 파일이 바뀌었어요.", reason="video_changed")
+            if stop := _load(up.id).stop() or (None if data else ("올리는 도중에 영상 파일이 바뀌었어요.", "video_changed")):
+                return _stopped(up, *stop)  # 보내는 사이 승인이 풀렸거나 영상이 바뀌었다
             last = offset + len(data) >= up.size
+            up.final_sent = up.final_sent or last
             # 보내기 전에 적는다: 여기서 꺼져도 "마지막 조각을 보냈을 수 있다"가 남는다
-            if not _update(up.id, (models.UPLOAD_UPLOADING,), beat_at=now(), sent_bytes=offset, final_sent=last):
+            if not _update(up.id, (models.UPLOAD_UPLOADING,), beat_at=now(), sent_bytes=offset, final_sent=up.final_sent):
                 return
-            up.final_sent = last
             got = google.send(up.token, up.url, data, offset, up.size)
             if got.kind == "done":
                 return up.done(got.video["id"])
-            if got.kind == "refused":
+            if got.kind == "refused" and (not up.final_sent or got.reason in ABOUT_VIDEO):
                 return up.refused(got.reason)
             if got.kind != "more" or got.offset >= up.size:
                 return up.to_checking(got.reason)
@@ -221,6 +230,11 @@ def _send(up: _Upload, offset: int) -> None:
             if stuck >= 3:
                 return up.to_checking("no_progress")
             offset = got.offset
+
+
+def _stopped(up: _Upload, message: str, reason: str) -> None:
+    """보내다 말았다. 마지막 조각을 보낸 적이 있으면 실패로 정하지 않고 유튜브에 먼저 묻는다."""
+    return up.to_checking(reason) if up.final_sent else up.failed(message, reason=reason)
 
 
 # ---------- 올라갔는지 확인 ----------
@@ -242,11 +256,11 @@ def check(row_id: int) -> None:
             got = google.Outcome("gone")
         if got.kind == "done":
             return up.done(got.video["id"])
-        if got.kind == "refused" and (got.reason in REASONS or not up.final_sent):
+        if got.kind == "refused" and not up.final_sent:
             return up.refused(got.reason)
         if got.kind == "more" and got.offset < up.size:
             return _resume(up, got.offset)
-        if got.kind in ("gone", "refused"):  # 모르는 거절이면 올라가지 않았다고 믿지 않고 목록을 본다
+        if got.kind in ("gone", "refused"):  # 묻는 말에 온 거절은 영상이 없다는 뜻이 아니다: 목록을 본다
             return _compare(up)
         return up.later()
     except google.ConnectionLost:
@@ -258,12 +272,13 @@ def check(row_id: int) -> None:
 
 
 def _resume(up: _Upload, offset: int) -> None:
-    """유튜브가 아직 다 받지 못했다고 했다(영상 없음): 같은 주소에 이어 보낸다."""
-    if up.queued_at is None or now() - up.queued_at > RESUME_LIMIT:
-        return up.failed("올리다가 멈춘 지 오래됐어요.", reason="too_late")
-    if not up.file_same():
-        return up.failed("올리다가 멈춘 사이 영상 파일이 바뀌었어요.", reason="video_changed")
-    if _update(up.id, (models.UPLOAD_CHECKING,), status=models.UPLOAD_UPLOADING, beat_at=now(), final_sent=False, next_check_at=None):
+    """유튜브가 아직 다 받지 못했다고 했다(영상 없음): 같은 주소에 이어 보낸다. 보내면 안 되게 됐으면 주소를 버리고 끝낸다."""
+    late = up.queued_at is None or now() - up.queued_at > RESUME_LIMIT
+    if stop := up.stop() or (("올리다가 멈춘 지 오래됐어요.", "too_late") if late else None):
+        if up.final_sent and (up.beat_at is None or now() - up.beat_at < SEND_SETTLED):
+            return up.later()  # 끊긴 마지막 조각이 아직 가는 중일 수 있다: 조금 뒤에도 "덜 받음"인지 다시 묻는다
+        return up.failed(stop[0], reason=stop[1])
+    if _update(up.id, (models.UPLOAD_CHECKING,), status=models.UPLOAD_UPLOADING, beat_at=now(), next_check_at=None):
         _send(up, offset)
 
 
@@ -279,14 +294,14 @@ def _when(text: str) -> datetime | None:
 
 
 def _compare(up: _Upload) -> None:
-    """이어 올리기 주소가 만료됐다: 마지막 조각을 보냈다면 내 업로드 목록에서 제목·설명·시각으로 찾는다."""
+    """이어 올리기 주소가 만료됐다: 마지막 조각을 보냈다면 내 업로드 목록에서 제목·설명·시각으로 찾는다. 못 찾아도 실패로 정하지 않는다."""
     if not up.final_sent:
         return up.failed("다 보내기 전에 올리기가 끊겼어요.", reason="session_gone")
     channel = google.my_channel(up.token)
     if channel is None or channel["id"] != up.channel_id or not channel["uploads"]:
         return up.later()
     since = (up.queued_at or now()) - timedelta(minutes=5)
-    same, alike, page, all_seen = [], [], "", False
+    same, alike, page = [], [], ""
     for _ in range(LIST_PAGES):
         items, page = google.recent_uploads(up.token, channel["uploads"], page)
         for item in items:
@@ -295,14 +310,11 @@ def _compare(up: _Upload) -> None:
                 (same if _plain(item["description"]) == _plain(up.text) else alike).append(item["id"])
         times = [t for t in (_when(item["at"]) for item in items) if t]
         if not page or (times and max(times) < since):
-            all_seen = True
             break
     if len(same) == 1:
         return up.done(same[0])
-    if same or alike:  # 비슷한 것이 있는데 이것인지 모른다
+    if same or alike or up.beat_at is None or now() - up.beat_at > LIST_WAIT:  # 비슷한 것뿐이거나, 기다려도 없다
         return up.unknown()
-    if all_seen and up.beat_at and now() - up.beat_at > LIST_SETTLED:
-        return up.failed("올리기가 끊겼고, 유튜브의 내 영상 목록에도 없는 것을 확인했어요.", reason="not_listed")
     up.later()
 
 
