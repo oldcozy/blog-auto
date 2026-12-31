@@ -17,7 +17,6 @@ logger = logging.getLogger("worker")
 ROW_ID = 1
 # 마지막 기록이 이 시간(초) 안이면 워커가 살아 있다고 본다. 워커는 이보다 자주 beat()를 불러야 한다
 ALIVE_SECONDS = 30
-STATES = (models.WORKER_IDLE, models.WORKER_WORKING, models.WORKER_PAUSED)
 
 
 def beat(state: str, message: str = "", post_id: int | None = None) -> None:

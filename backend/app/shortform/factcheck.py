@@ -26,7 +26,6 @@ GREEN, YELLOW, RED = "green", "yellow", "red"
 
 # 출처 종류(ai/shortform.SOURCE_KINDS와 같다). 1차 자료 / 2차 자료(백과·언론) / 단독 근거로 인정하지 않는 것
 PRIMARY_KINDS = ("public", "academic", "official")
-SECONDARY_KINDS = ("news", "encyclopedia", "other")
 WEAK_KINDS = ("wiki", "blog")
 # 도메인으로 본 '단독 근거로 인정하지 않는 곳'(AI가 종류를 잘못 적어도 코드가 내린다, 설계 6-2 출처 규칙)
 WEAK_DOMAINS = (

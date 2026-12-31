@@ -383,7 +383,6 @@ def recipe_moments(recipe: dict | None, start: float, seconds: float) -> list[Mo
 
 
 SNAP_MOMENT, SNAP_WORD = 0.4, 0.15  # 화면의 순간·낱말 시작이 이만큼 가까우면 거기에 맞춘다(초)
-TRANSITION_LEVEL = 0.6
 
 
 def _snap(scene: SceneTime, at: float) -> float:

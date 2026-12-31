@@ -441,7 +441,6 @@ def style_renderer(look: "Look"):
     return BasicStyle(look)
 
 
-SOUNDS = ("music", "mix", "live")
 MIX_MUSIC_VOLUME = 0.3  # 현장 소리 + 음악일 때 음악 크기(현장 소리가 들리게)
 LIVE_FADE = 0.06  # 장면 사이 소리가 툭 끊기지 않게 장면 끝을 아주 짧게 줄였다 키운다
 

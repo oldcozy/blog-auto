@@ -47,12 +47,6 @@ def month_start(when: datetime | None = None) -> datetime:
     return _kst_start(local.date().replace(day=1)).astimezone(timezone.utc)
 
 
-def day_start(when: datetime | None = None) -> datetime:
-    """그 시각이 속한 한국 날짜의 0시(UTC로)."""
-    local = as_utc(when or _now()).astimezone(KST)
-    return _kst_start(local.date()).astimezone(timezone.utc)
-
-
 def usd_to_krw(usd: float) -> int:
     return int(round(usd * get_settings().shortform_usd_krw))
 

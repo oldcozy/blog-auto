@@ -290,4 +290,3 @@ def alley(kit, wall, floor):
 MAKERS = {"rooftop": rooftop, "hallway": hallway, "bathroom": bathroom, "kitchen": kitchen, "office": office, "meeting": meeting, "elevator": elevator, "alley": alley}
 INSIDE = {"hallway", "bathroom", "kitchen", "office", "meeting", "elevator"}
 SUNNY = {"kitchen", "hallway", "office"}  # 창으로 햇빛이 드는 곳
-OPEN = {"rooftop", "alley"}  # 하늘이 보이는 곳

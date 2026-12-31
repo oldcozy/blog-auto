@@ -19,11 +19,9 @@ from dataclasses import dataclass, replace
 from app.clips import captions
 
 PRESETS = ("light", "normal", "strong")
-PRESET_LABELS = {"base": "기본", "off": "효과 없음", "light": "담백", "normal": "보통", "strong": "강하게"}
 BASE = "base"  # 묶음을 저장하지 않은 클립(7단계부터 화면에서 고르지 않는다)
 TOGGLES = ("beat", "speed", "transitions", "motion", "karaoke")
 COLORS = ("none", "warm", "clean", "film")
-COLOR_LABELS = {"none": "없음", "warm": "따뜻하게", "clean": "깨끗하게", "film": "필름 느낌"}
 
 # 묶음마다 켜지는 효과(사용자가 '자세히'에서 하나씩 바꿀 수 있다)
 _DEFAULTS = {
