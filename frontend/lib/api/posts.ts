@@ -207,6 +207,9 @@ export type StyleSample = {
   created_at: string;
 };
 
+/** 올린 글 하나가 말투 샘플에 들어 있는지. blocked는 넣을 수 없는 까닭(너무 짧음, 5편 참). */
+export type PostStyleSample = { sample_id: number | null; blocked: "" | "short" | "full" };
+
 export const STATUS_LABEL: Record<PostStatus, string> = {
   queued: "대기 중",
   generating: "작성 중",
@@ -397,4 +400,6 @@ export const api = {
   createStyleSample: (sample: { title: string; body: string }) =>
     request<StyleSample>("/style-samples", json("POST", sample)),
   deleteStyleSample: (id: number) => request<void>(`/style-samples/${id}`, json("DELETE")),
+  getPostStyleSample: (postId: number) => request<PostStyleSample>(`/style-samples/post/${postId}`, { cache: "no-store" }),
+  addPostStyleSample: (postId: number) => request<PostStyleSample>(`/style-samples/post/${postId}`, json("POST")),
 };
