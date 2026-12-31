@@ -22,17 +22,29 @@ def _neighbor(label: str, scene: dict | None) -> str:
     if not scene:
         return f"[{label}] (없음)"
     visual = scene.get("visual") or {}
+    if not visual:  # 그 장면도 문장을 고쳐 지금 지시가 예전 문장 것이다(refit.prepare가 뺐다)
+        return f"[{label}] 글: {writer._data(scene.get('text'), 200)}"
     return (f"[{label}] 글: {writer._data(scene.get('text'), 200)}\n"
             f"shot: {writer._text(visual.get('shot'), 40)} / setting: {writer._text(visual.get('setting'), writer.SETTING_MAX)} / "
             f"change: {writer._text(visual.get('change'), 200)}")
 
 
+def _sentences(item: dict) -> str:
+    text = writer._data(item["scene"].get("text"), 200)
+    if item.get("near"):
+        return f"[문장(그대로, 옆 장면의 문장이 바뀜)] {text}\n[지금 그림 지시(옆 장면이 바뀌기 전에 쓴 것)]"
+    return f"[예전 문장] {writer._data(item['old'], 200)}\n[새 문장] {text}\n[지금 그림 지시(예전 문장에 맞춘 것)]"
+
+
+NEAR_GUIDE = """
+- 문장이 그대로인 장면은 옆 장면의 [예전 문장]·예전 지시에서 이어받은 물건·상태(예: 앞 장면에서 간 금, 그때 놓은 받침대)가 지금 지시에 있고 새 문장들에는 없을 때만 keep을 false로 하고 그것을 뺀 지시를 씁니다. 아니면 keep입니다."""
+
+
 def build_prompt(topic: str, title: str, hero: str, items: list[dict]) -> str:
-    """items: [{n, old, scene, before, after}]. old는 지금 그림 지시가 쓰인 문장."""
+    """items: [{n, old, scene, before, after, near}]. old는 지금 그림 지시가 쓰인 문장. near는 문장은 그대로이고 바로 앞이나 뒤 장면의 문장이 바뀐
+    장면(인형 편에만, 이슈 #293)."""
     blocks = "\n\n".join(f"""## 장면 {item['n']}
-[예전 문장] {writer._data(item['old'], 200)}
-[새 문장] {writer._data(item['scene'].get('text'), 200)}
-[지금 그림 지시(예전 문장에 맞춘 것)]
+{_sentences(item)}
 {_visual_lines(item['scene'].get('visual') or {})}
 {_neighbor('앞 장면', item['before'])}
 {_neighbor('뒤 장면', item['after'])}""" for item in items)
@@ -47,7 +59,7 @@ def build_prompt(topic: str, title: str, hero: str, items: list[dict]) -> str:
 {blocks}
 
 [정하는 법]
-- 새 문장의 뜻이 예전과 거의 같아 지금 지시로 그려도 말과 화면이 맞으면 {{"n": 번호, "keep": true}}만 답합니다. 낱말·말투만 다듬은 것은 keep입니다.
+- 새 문장의 뜻이 예전과 거의 같아 지금 지시로 그려도 말과 화면이 맞으면 {{"n": 번호, "keep": true}}만 답합니다. 낱말·말투만 다듬은 것은 keep입니다.{NEAR_GUIDE if any(item.get('near') for item in items) else ''}
 - 뜻이 달라졌으면 keep을 false로 하고 지시를 새로 씁니다. 말하는 물건이 장면 끝까지 화면에 남아야 합니다(말하는 동안 사라져 빈 화면만 남지 않게).
 - 앞뒤 장면과 같은 화면이 되풀이되지 않게 setting·shot·change를 고릅니다. shot은 {shots} 가운데 하나.
 - setting: 어디에서 무엇을 보여 주는지 영어 한 문장. action: 무엇이 보이고 어떻게 움직이는지 영어 1~2문장(화풍 말 없이, 화면 속 글자·숫자·간판·로고 없이).
@@ -100,9 +112,10 @@ def ask(topic: str, title: str, hero: str, items: list[dict]) -> dict[int, dict 
 
 
 def apply(visual: dict, plan: dict, hero: str) -> dict | None:
-    """지금 지시(visual)에 새 지시를 입힌 것. 달라진 것이 없으면 None. kind·화풍·실제 맥락은 그대로."""
-    new = dict(visual)
-    for key in ("action", "setting", "change"):
+    """지금 지시(visual)에 새 지시를 입힌 것. 달라진 것이 없으면 None. kind·화풍·실제 맥락은 그대로. 새 change가 비면 비워 둔다: 예전 문장의
+    움직임을 남기지 않는다(#293, 없으면 자막과 action으로 정한다)."""
+    new = {**visual, "change": plan["change"]}
+    for key in ("action", "setting"):
         new[key] = plan[key] or new.get(key, "")
     if plan["shot"] and plan["shot"] != new.get("shot"):
         new["shot"] = plan["shot"]
@@ -125,3 +138,8 @@ def apply(visual: dict, plan: dict, hero: str) -> dict | None:
     new["prompt"] = writer.video_prompt(new.get("style") or "", new.get("action") or "", new.get("context") or "", new.get("shot") or "",
                                         new.get("setting") or "", bool(new.get("shot_auto")), hero=writer.hero_of(new))
     return new
+
+
+def forget(visual: dict) -> dict:
+    """새 문장에 맞추지 못한 지시를 버린 것(이슈 #293): 인형 장면은 문장만으로 쓰고, 뒤에 사진 느낌으로 바꾸면 그림도 문장으로 그린다(jobs.image_prompt)."""
+    return {key: value for key, value in visual.items() if key not in ("change", "action", "setting", "reveal", "prompt")}

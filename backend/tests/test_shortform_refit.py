@@ -257,6 +257,13 @@ def test_reveal_is_only_rewritten_where_it_was():
     assert had["reveal"] == "the pump inside" and had["shot"] == "front"
 
 
+def test_an_old_movement_does_not_stay_with_a_new_direction():
+    """새 지시에 change가 없으면 비운다: 예전 문장의 움직임을 새 그림에 시키지 않는다(#293)."""
+    visual = {"kind": "gen_image", "action": "old", "setting": "a tower", "change": "매끈함 → 금이 번짐", "shot": "wide"}
+    new = ai.apply(visual, {**PLAN, "change": "", "reveal": "", "label": ""}, "")
+    assert new["change"] == "" and new["action"] == PLAN["action"]
+
+
 def test_missing_scene_in_answer_is_not_accepted():
     with pytest.raises(writer.ShapeError):
         ai.finish({"scenes": [{"n": 1, "keep": True}]}, [1, 2])
