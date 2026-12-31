@@ -45,15 +45,14 @@ function readMyPosts(): Promise<PostListItem[] | null> {
   ]);
 }
 
-/** 적은 것이 하나라도 있는지(빈 화면은 임시 저장하지 않는다). */
+/**
+ * 적은 것이 하나라도 있는지(빈 화면은 임시 저장하지 않는다). 화면이 저절로 채우는 칸은 적은 것으로 세지 않는다:
+ * 결제(지난번 값), 꾸미기(지난번에 고른 것), 장소(체험단 이름, 새 글 화면에는 입력 칸이 없다). 다른 내용이 있으면 함께 저장·복원된다.
+ */
 function hasContent(memo: MemoText, decor: Decor, photoCount: number): boolean {
   if (photoCount > 0) return true;
-  // 결제는 지난번 값으로 미리 골라 두므로 적은 것으로 세지 않는다
-  if (Object.entries(memo).some(([field, value]) => field !== "payment" && value.trim())) return true;
-  return (Object.keys(EMPTY_DECOR) as (keyof Decor)[]).some((key) => {
-    const value = decor[key];
-    return typeof value === "string" ? value.trim() !== String(EMPTY_DECOR[key]).trim() : value !== EMPTY_DECOR[key];
-  });
+  if (Object.entries(memo).some(([field, value]) => field !== "payment" && field !== "place" && value.trim())) return true;
+  return Object.entries(decor).some(([field, value]) => field !== "decor_style" && value.trim());
 }
 
 /**
