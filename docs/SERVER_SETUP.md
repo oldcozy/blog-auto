@@ -120,12 +120,27 @@
 같은 계정 작업을 두 PC가 동시에 집지 않도록 **집 PC를 먼저 멈춘다.** 1~3은 집 PC의 Claude가 한다(사용자가 집 PC에서 요청).
 1. 집 PC: 작업 스케줄러 "blog-auto 체험단 연결기"를 사용 안 함으로 바꾼다. 진행 중인 Aside 작업이 있으면 끝난 뒤 멈춘다. 집 PC의 `tailscale serve`도 끈다.
 2. 집 PC 저장소 루트(Git Bash)에서 `sh scripts/server/export-data.sh`를 실행한다. `D:\dev\blog-auto-backup\server-move-<시각>\`에 `db.dump`·`uploads.tgz`·`SHA256SUMS`가 생긴다(11-18 시험 기준 DB 0.2MB, 사진 16MB).
+   - 내보낼 폴더는 **없거나 비어 있어야** 한다. 뜨는 동안 backend·worker를 멈췄다가 켜져 있던 것만 다시 켠다. 진행 중인 일이 있으면 아무것도 멈추지 않고 그만둔다.
+   - `SHA256SUMS`가 없는 폴더는 반쪽이니 쓰지 않는다.
+   - 서버 노트북에서 돌릴 때는 감시가 WSL을 다시 켜지 않게 10절 '비상용 손 배포'처럼 `deploying` 파일을 만들고, 끝나면 지운다. 배포가 도는 중에는 돌리지 않는다.
 3. 사용자가 그 폴더를 USB로 노트북에 복사한다(예: `D:\prod\server-move`).
-4. 노트북 WSL에서 `cd <WSL 저장소> && sh scripts/server/import-data.sh /mnt/d/prod/server-move`를 실행한다. 순서는 해시 확인 → DB 넣기 → 사진 넣기 → 계정·체험단 수 출력이다. **백엔드를 한 번도 띄우지 않은 새 서버에서만** 쓴다(DB를 덮어쓴다).
+4. 노트북 WSL에서 `cd <WSL 저장소> && sh scripts/server/import-data.sh /mnt/d/prod/server-move`를 실행한다. 순서는 해시 확인 → 비어 있는지 확인 → DB 넣기 → 사진 넣기 → 계정·체험단 수 출력이다. 대상 DB에 표가 있거나 업로드 볼륨에 파일이 있으면 **아무것도 바꾸지 않고 멈춘다**(덮어쓰기 옵션 없음). DB는 한 번에 다 들어가거나 하나도 안 들어간다.
 5. `docker compose up -d --build`. `docker compose ps`가 모두 healthy이고 `curl localhost:8000/health`가 ok인지 확인한다.
 6. Codex 로그인: `docker compose exec worker codex login --device-auth`. 코드 입력은 사용자가 한다.
-- **11-19 노트북 상태(데이터 넣기 전)**: 08:08에 Claude가 `docker compose up -d --build`를 실행하다 사용자가 중단했는데 컨테이너는 이미 떠서 9시간 돌았다(백엔드가 빈 DB에 표를 만듦, 리비전 0031, 계정·글·체험단 0건, 사진·Codex 볼륨 파일 0개, 워커는 안 뜸). 16:58에 `docker compose stop`으로 멈춤. **넣기 전에 메인에 알리고 확인받은 뒤** `docker compose down` → `docker volume rm blog-auto_pgdata blog-auto_uploads`로 빈 볼륨을 지워 '한 번도 안 띄운' 상태로 만든 다음 4번을 한다(`codex_home`도 비었으니 같이 지워도 된다).
+- **import가 "이미 있어요"로 멈추면** 볼륨을 지우지 않는다. 아래처럼 새 이름의 곳에 넣는다.
 - 시험 기록(11-18 집 PC): 두 스크립트로 별도 프로젝트(`PROJECT=blog-auto-srvtest`, 포트 18000/13000)에 넣고 운영 빌드로 띄워, /health·로그인 화면·사진 16MB를 확인했다. 대기 상태 메모리는 약 190MB.
+
+### 옛 덤프를 되살릴 때 (지금 자료는 그대로 두고 새 곳에)
+쓰고 있는 DB에는 `pg_restore`를 하지 않는다. 그 뒤에 쌓인 자료가 사라지고, 표가 늘기 전 덤프면 앱이 뜨지 않는다. 저장소 루트(WSL)에서 새 이름 `blog-auto-restore`에 넣는다(운영 컨테이너·볼륨은 그대로다).
+- **내보낸 폴더**(`db.dump`·`uploads.tgz`): `PROJECT=blog-auto-restore sh scripts/server/import-data.sh <폴더>`
+- **배포 때 덤프**(`D:\prod\backups\before-*.dump`, DB만):
+  ```
+  docker compose -p blog-auto-restore up -d postgres
+  docker compose -p blog-auto-restore exec -T postgres sh -c 'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" -1 --no-owner --no-privileges' < ../backups/before-<이름>.dump
+  ```
+  DB가 뜨기 전이라 실패하면 잠시 뒤 다시 친다. "already exists" 오류면 그 이름을 전에 쓴 것이니(아무것도 안 바뀜) 다른 이름으로 한다.
+- 보기: `docker compose -p blog-auto-restore up -d postgres` 뒤 `docker compose -p blog-auto-restore exec postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'`. 다 보면 `docker compose -p blog-auto-restore stop`(지우지 않는다).
+- **새 곳의 앱(backend·worker)은 띄우지 않는다.** 옛 대기 작업(글 쓰기·체험단 신청)이 실제로 돌 수 있다. 앱까지 띄우거나 지금 것과 바꿔야 하면 연결기를 멈춘 상태에서 메인과 순서를 정한다.
 
 ## 5. 휴대폰·외부 접속
 - `tailscale serve --bg 3000` → `https://<노트북 이름>.<tailnet>.ts.net`. 휴대폰에서 로그인, 글 목록, 사진이 보이는지 확인한다.
