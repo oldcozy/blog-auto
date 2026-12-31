@@ -25,6 +25,7 @@ from app.cover import MOVES as COVER_MOVES
 from app.cover import CoverError, CoverFontError, render_cover
 from app.db import get_session
 from app import muse_results, store_lookup
+from app.once import Attempt, Once
 from app.trials import post_link as trial_post_link
 from app.images import FaceBlurError, ImageTooLarge, InvalidImage, display_path, ensure_blurred, make_blurred, process_image
 from app.routes_common import (
@@ -62,6 +63,11 @@ from app.schemas import (
 MAX_PHOTOS = 20
 MAX_PHOTO_BYTES = 25 * 1024 * 1024
 MAX_PHOTO_NOTE_CHARS = 300
+MAX_REQUEST_ID_CHARS = 64
+# 앞선 같은 요청을 기다리는 가장 긴 시간. 프런트가 백엔드를 기다리는 30초보다 짧아야 409가 화면에 닿는다
+SAME_REQUEST_WAIT_SECONDS = 25
+STILL_PROCESSING = "앞서 올린 것을 아직 처리하고 있어요. 잠시 뒤 다시 눌러 주세요."
+_uploads = Once()  # (사용자 id, 요청 번호) → (글 번호, 만든 시각)
 
 
 router = APIRouter(prefix="/api")
@@ -134,6 +140,7 @@ def create_post(
     notes: list[str] | None = Form(None),
     blur_faces: list[str] | None = Form(None),
     trial_id: str | None = Form(None, max_length=20),
+    request_id: str | None = Form(None, max_length=MAX_REQUEST_ID_CHARS),
     session: Session = Depends(get_session), user: models.User = Depends(current_user),
 ) -> models.Post:
     """사진과 메모를 받아 글을 만들고 초안 생성을 대기열에 넣는다. 가게 정보는 비워도 된다(나중에 PUT /posts/{id}/store).
@@ -142,6 +149,8 @@ def create_post(
 
     notes는 사진별 한 줄 메모로, photos와 같은 순서·같은 개수로 보낸다. 빠지면 전부 빈 메모로 본다.
     blur_faces는 사진별 얼굴 모자이크 여부("0"/"1")로, notes와 같은 방식이다. 빠지면 전부 끔.
+    request_id는 화면이 누를 때마다 새로 만드는 번호다. 같은 사람의 같은 번호를 또 받으면(브라우저의
+    자동 다시 보내기) 새로 만들지 않고 처음 만든 글을 돌려준다.
     """
     if not models.is_valid_decor_style(memo.decor_style):
         raise HTTPException(422, models.DECOR_STYLE_ERROR)
@@ -161,6 +170,49 @@ def create_post(
     if any(flag.strip() not in ("0", "1") for flag in blur_faces):
         raise HTTPException(422, "얼굴 모자이크는 사진마다 0 또는 1로 보내 주세요")
     blur_flags = [flag.strip() == "1" for flag in blur_faces]
+
+    def create() -> models.Post:
+        return _save_post(memo, photos, notes, blur_flags, trial_id, session, user)
+
+    if not request_id:
+        return create()
+    key = (user.id, request_id)
+    while True:
+        attempt, mine = _uploads.claim(key)
+        if mine:
+            break
+        post = _post_of(key, attempt, session, user)
+        if post is not None:
+            return post
+    try:
+        post = create()
+    except BaseException:
+        _uploads.release(key, attempt)
+        raise
+    _uploads.finish(attempt, (post.id, _aware(post.created_at)))
+    return post
+
+
+def _post_of(key: tuple[int, str], attempt: Attempt, session: Session, user: models.User) -> models.Post | None:
+    """같은 번호의 앞 요청이 만든 글. 앞 요청이 실패했거나 그 글을 지웠으면 번호를 풀고 None."""
+    session.rollback()  # 기다리는 동안 DB 연결을 잡지 않고, 그 뒤에는 새로 읽는다
+    if not attempt.done.wait(SAME_REQUEST_WAIT_SECONDS):
+        raise HTTPException(409, STILL_PROCESSING)
+    if attempt.result is not None:
+        post_id, created_at = attempt.result
+        post = session.get(models.Post, post_id)
+        # 지운 번호를 새 글이 다시 쓰는 DB(SQLite)가 있어 만든 시각도 본다
+        if post is not None and post.owner_id == user.id and _aware(post.created_at) == created_at:
+            return _get_post(post_id, session, user)
+    _uploads.release(key, attempt)
+    return None
+
+
+def _save_post(
+    memo: MemoFields, photos: list[UploadFile], notes: list[str], blur_flags: list[bool],
+    trial_id: str | None, session: Session, user: models.User,
+) -> models.Post:
+    """확인이 끝난 입력으로 글을 만든다."""
     trial = trial_post_link.trial_for_upload(session, trial_id, user.id)
 
     post = models.Post(owner_id=user.id, status=models.QUEUED, **memo.post_values())
