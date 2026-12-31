@@ -1,0 +1,109 @@
+// 유튜브 연결과 숏폼 올리기(docs/tasks/shortform-upload.md, #226).
+import { json, request } from "./core";
+
+export type YoutubeConnection = {
+  state: "none" | "connected" | "lost";
+  channel_title: string;
+  connected_at: string | null;
+  checked_at: string | null;
+  /** 지금 연결할 수 없는 까닭(비면 할 수 있다) */
+  problem: string;
+  app_saved: boolean;
+  can_edit_app: boolean;
+  client_id: string;
+  /** 구글에 적을 돌아올 주소(관리자에게만) */
+  redirect_uri: string;
+  /** 구글에서 돌아오는 앱 주소. 지금 연 주소와 다르면 그 주소로 열어야 연결된다 */
+  public_origin: string;
+};
+
+export type UploadStatus = "draft" | "queued" | "uploading" | "checking" | "unknown" | "done" | "failed";
+export type UploadField = "title" | "description" | "hashtags";
+export type UploadProblem = { field: UploadField; message: string };
+export type UploadText = Record<UploadField, string> & { synthetic: boolean };
+export type YoutubeUpload = UploadText & {
+  status: UploadStatus;
+  version: number;
+  limits: Record<UploadField, number>;
+  problems: UploadProblem[];
+  editable: boolean;
+  /** 이 편을 지금 올릴 수 없는 까닭(승인 전, 다시 만드는 중 등) */
+  blocked: string;
+  connection: { state: YoutubeConnection["state"]; problem: string; channel_title: string };
+  progress: number;
+  channel_title: string;
+  error: string;
+  action: "" | "retry" | "reconnect";
+  url: string;
+  uploaded_at: string | null;
+  /** 유튜브에서 실제로 읽은 상태. 아직 못 읽었으면 빈 값 */
+  visibility: "" | "public" | "private" | "unlisted" | "rejected" | "missing";
+  verifying: boolean;
+};
+export type UploadPreview = {
+  seen: string;
+  channel_title: string;
+  title: string;
+  description: string;
+  hashtags: string[];
+  synthetic: boolean;
+  video_seconds: number;
+};
+
+export const youtubeApi = {
+  get: () => request<YoutubeConnection>("/social/youtube"),
+  saveApp: (client_id: string, client_secret: string) =>
+    request<YoutubeConnection>("/social/youtube/app", json("PUT", { client_id, client_secret })),
+  /** 구글 화면 주소. 받으면 그 주소로 옮겨 간다 */
+  connect: () => request<{ url: string }>("/social/youtube/connect", json("POST")),
+  disconnect: () => request<YoutubeConnection & { revoked: boolean }>("/social/youtube", { method: "DELETE" }),
+};
+
+const at = (id: number, action = "") => `/shortforms/${id}/uploads/youtube${action}`;
+
+export const uploadApi = {
+  get: (id: number) => request<YoutubeUpload>(at(id)),
+  save: (id: number, version: number, text: UploadText) => request<YoutubeUpload>(at(id), json("PUT", { version, ...text })),
+  preview: (id: number) => request<UploadPreview>(at(id, "/preview")),
+  start: (id: number, seen: string) => request<YoutubeUpload>(at(id, "/start"), json("POST", { seen })),
+  check: (id: number) => request<YoutubeUpload>(at(id, "/check"), json("POST")),
+};
+
+/** 줄에 섰거나 보내거나 확인하는 중: 다시 읽는다 */
+export const uploadMoving = (u: YoutubeUpload) =>
+  u.status === "queued" || u.status === "uploading" || u.status === "checking" || u.verifying;
+
+// 아래 셋은 서버 app/social/uploads.py(tag_list·full_text·problems)와 같은 규칙이다. 막는 것은 서버이고, 여기서는 적는 동안 바로 보여 준다.
+export function tagList(raw: string): string[] {
+  const seen = new Set<string>();
+  return raw.split(/[\s,#]+/).flatMap((word) => {
+    const key = word.toLowerCase();
+    if (!word || seen.has(key)) return [];
+    seen.add(key);
+    return [`#${word}`];
+  });
+}
+
+export const fullText = (text: UploadText) => [text.description.trim(), tagList(text.hashtags).join(" ")].filter(Boolean).join("\n\n");
+
+export const tagCount = (text: UploadText) => (fullText(text).match(/(?:^|\s)#[^\s#]+/g) ?? []).length;
+
+export function uploadProblems(text: UploadText, limits: YoutubeUpload["limits"]): UploadProblem[] {
+  const found: UploadProblem[] = [];
+  const add = (field: UploadField, message: string) => found.push({ field, message });
+  if (!text.title.trim()) add("title", "제목을 적어 주세요.");
+  const title = text.title.trim().length - limits.title;
+  if (title > 0) add("title", `제목을 ${title}자 줄여 주세요.`);
+  if (/[<>]/.test(text.title)) add("title", "제목에는 < >를 쓸 수 없어요.");
+  const body = fullText(text).length - limits.description;
+  if (body > 0) add("description", `해시태그까지 더해 ${body.toLocaleString("ko-KR")}자 줄여 주세요.`);
+  if (/[<>]/.test(text.description)) add("description", "설명에는 < >를 쓸 수 없어요.");
+  const tags = tagCount(text) - limits.hashtags;
+  if (tags > 0)
+    add("hashtags", `해시태그를 ${tags}개 줄여 주세요. 설명에 적은 것까지 ${limits.hashtags}개를 넘으면 유튜브가 모두 무시해요.`);
+  if (/[<>]/.test(text.hashtags)) add("hashtags", "해시태그에는 < >를 쓸 수 없어요.");
+  return found;
+}
+
+export const whenLabel = (iso: string) =>
+  new Date(iso).toLocaleString("ko-KR", { month: "long", day: "numeric", hour: "numeric", minute: "2-digit" });

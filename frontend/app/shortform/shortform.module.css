@@ -641,3 +641,41 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* 유튜브 올리기(#226): 칸 이름 오른쪽에 글자 수, 마지막 확인 목록, 올리는 중 막대 */
+.countLabel {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.countOver {
+  color: var(--danger);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.confirmList {
+  margin: 12px 0 0;
+}
+
+.confirmList dt {
+  margin-top: 10px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.confirmList dd {
+  margin: 2px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.uploadBar {
+  display: block;
+  width: 100%;
+  height: 8px;
+  margin: 10px 0;
+  accent-color: var(--accent);
+}
