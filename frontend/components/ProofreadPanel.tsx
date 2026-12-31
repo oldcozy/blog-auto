@@ -2,8 +2,9 @@
 
 import { useEffect, useState } from "react";
 
+import { WorkerNotice, workerStuck } from "@/components/WorkerNotice";
 import { usePolling } from "@/lib/poll";
-import { api, type Post, type Proofread, type ProofSuggestion } from "@/lib/api";
+import { api, type Post, type Proofread, type ProofSuggestion, type WorkerStatus } from "@/lib/api";
 
 const POLL_MS = 3000;
 // 처음에 골라 두는 종류. 표현·추천은 말투를 바꾸므로 사용자가 직접 고른다
@@ -50,7 +51,9 @@ export function ProofreadPanel({
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [error, setError] = useState("");
   const [working, setWorking] = useState(false);
+  const [worker, setWorker] = useState<WorkerStatus | null>(null);
   const pending = job?.status === "queued" || job?.status === "running";
+  const stuck = pending && workerStuck(worker);
 
   const textOf = (s: ProofSuggestion) => (s.field === "title" ? post.title : post.body);
   const usable = (s: ProofSuggestion) => !s.applied && textOf(s).includes(s.original);
@@ -77,7 +80,11 @@ export function ProofreadPanel({
       const data = await api.getProofread(post.id);
       if (!live()) return false;
       setJob(data);
-      return data?.status === "queued" || data?.status === "running";
+      const again = data?.status === "queued" || data?.status === "running";
+      const status = again ? await api.workerStatus() : null;
+      if (!live()) return false;
+      setWorker(status);
+      return again;
     },
     POLL_MS,
     { enabled: pending, key: post.id },
@@ -148,7 +155,8 @@ export function ProofreadPanel({
         </p>
       )}
 
-      {pending && (
+      {stuck && <WorkerNotice worker={worker} />}
+      {pending && !stuck && (
         <p className="notice" role="status" aria-live="polite">
           {job?.status === "queued" && job.error ? `검토가 잠시 멈춰 있어요: ${job.error}` : "검토하고 있어요. 보통 1분 안에 끝나요. 이 화면은 자동으로 바뀌어요."}
         </p>
@@ -235,7 +243,7 @@ export function ProofreadPanel({
           </button>
         )}
         <button type="button" className="btn soft grow" disabled={disabled || pending || !loaded} onClick={start}>
-          {pending ? "검토 중…" : `${editing && dirty ? "저장하고 " : ""}${job ? "다시 검토" : "검토 받기"}`}
+          {pending ? (stuck ? "기다리는 중…" : "검토 중…") : `${editing && dirty ? "저장하고 " : ""}${job ? "다시 검토" : "검토 받기"}`}
         </button>
       </div>
       {open.length > 0 && editing && (

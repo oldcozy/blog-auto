@@ -2,6 +2,7 @@
 
 import threading
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -11,6 +12,7 @@ from app.db import SessionLocal
 from app.main import app
 
 T0 = datetime(2026, 12, 31, 7, 0, tzinfo=timezone.utc)  # 한국 16:00
+FRONT = Path(__file__).resolve().parents[2] / "frontend"
 
 
 def minutes(n: float) -> datetime:
@@ -164,3 +166,10 @@ def test_check_error_keeps_running_and_stop_ends_thread(monkeypatch):
         assert called.wait(5)
         assert client.get("/health").status_code == 200
     assert not [t for t in threading.enumerate() if t.name == worker_watch.THREAD_NAME]
+
+
+@pytest.mark.parametrize("path", ["components/ProofreadPanel.tsx", "components/StoreLookup.tsx"])
+def test_waiting_screens_show_the_shared_worker_notice(path):
+    source = (FRONT / path).read_text(encoding="utf-8")
+    assert 'from "@/components/WorkerNotice"' in source
+    assert "<WorkerNotice worker={worker} />" in source and "api.workerStatus()" in source
