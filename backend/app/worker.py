@@ -1450,6 +1450,8 @@ class _ClipVoiceJob(_AIJob):
         root = Path(settings.upload_dir)
         self.source_rel = clip.voice_source
         self.source = root / clip.voice_source if clip.voice_source else None
+        # 다시 올린 것이면 새 파일 이름은 확정될 때까지 원본 옆에 있다(voice_name은 앞 목소리 것)
+        self.new_name = voice.pending_name(root, self.source_rel)
         self.relative = f"{voice.voice_dir(clip.id)}/voice-{int(time.time() * 1000)}.m4a"
         self.output = root / self.relative
         if self.source is None or not self.source.is_file():
@@ -1465,12 +1467,13 @@ class _ClipVoiceJob(_AIJob):
             raise AIError(str(exc)) from exc
         finally:
             self.source.unlink(missing_ok=True)  # 원본은 지운다(소리만 남김)
+            voice.name_file(self.source).unlink(missing_ok=True)
 
     def locked(self, session, log: dict):
         clip = session.get(models.Clip, self.row_id, with_for_update=True, populate_existing=True)
         if clip is None or clip.voice_status != "working" or clip.voice_source != self.source_rel:
             logger.info("clip voice changed while working, result dropped", extra=log)
-            if self.output is not None:
+            if self.output is not None and (clip is None or clip.voice_file != self.relative):
                 self.output.unlink(missing_ok=True)
             return None
         return clip
@@ -1479,16 +1482,23 @@ class _ClipVoiceJob(_AIJob):
         clip.voice_status = "queued"
 
     def fail(self, clip, failure: Exception) -> None:
-        if self.output is not None:
-            self.output.unlink(missing_ok=True)
-        clip.voice_status = "failed"
-        clip.voice_source = ""
-        clip.voice_error = f"목소리를 쓰지 못했어요. {_unexpected(failure)}"
-
-    def save(self, session, clip, result) -> None:
         from pathlib import Path
 
-        old = clip.voice_file
+        from app.clips import voice
+
+        if self.output is not None:
+            self.output.unlink(missing_ok=True)
+        clip.voice_source = ""
+        if clip.voice_file and (Path(settings.upload_dir) / clip.voice_file).is_file():
+            clip.voice_status = "ready"  # 앞 목소리의 이름·길이·낱말 시간은 손대지 않았다
+            clip.voice_error = f"{voice.KEPT_OLD}: {_unexpected(failure)}"
+        else:
+            clip.voice_status = "failed"
+            clip.voice_error = f"목소리를 쓰지 못했어요. {_unexpected(failure)}"
+
+    def save(self, session, clip, result) -> None:
+        self.old = clip.voice_file
+        clip.voice_name = self.new_name or clip.voice_name
         clip.voice_file = self.relative
         clip.voice_source = ""
         clip.voice_seconds = result.seconds
@@ -1497,9 +1507,16 @@ class _ClipVoiceJob(_AIJob):
         clip.voice_status = "ready"
         if clip.status == models.CLIP_DONE:  # 7단계: 영상을 바로 다시 만들지 않는다. 만든 영상은 목소리 전 것(예전 영상)
             clip.status = models.CLIP_READY
-        if old and old != self.relative:
-            (Path(settings.upload_dir) / old).unlink(missing_ok=True)
         self.result = result
+
+    def committed(self) -> None:
+        from pathlib import Path
+
+        if self.old and self.old != self.relative:  # 확정 전에 지우면 저장이 끊겼을 때 앞 목소리를 잃는다
+            try:
+                (Path(settings.upload_dir) / self.old).unlink(missing_ok=True)
+            except OSError:
+                logger.warning("old clip voice not removed", exc_info=True, extra=self.log)
 
     def finished_message(self, seconds: float, result) -> str:
         words = len(result.words) if result.words is not None else "none"

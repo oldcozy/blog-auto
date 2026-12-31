@@ -231,6 +231,7 @@
 ### 목소리 올리기(Alembic 0039, `app/clips/voice.py`·`whisper_words.py`)
 - `clips`에 `voice_status`(''·queued·working·ready·failed), `voice_source`(받은 원본, 끝나면 지움), `voice_file`(m4a 48kHz 스테레오), `voice_name`, `voice_seconds`, `voice_words`(인식한 낱말 `[글자, 시작, 끝]`), `voice_error`(대략 맞춤 안내도 여기).
 - `POST /api/clips/{id}/voice`(form `file`, mp4·m4a·mp3·wav, 95MB, 있으면 바꿈, 영상 만드는 중이면 409), `DELETE`(목소리 빼기, '예전 영상'), `GET .../voice/file`. 맞추는 중에는 [영상 만들기] 422.
+- 다시 올리기가 실패해도 앞 목소리가 남는다(이슈 #286): 앞 파일은 새 목소리가 DB에 확정된 뒤에 지우고(지우기 실패는 성공), 실패하면 `ready`로 돌리고 `voice_error`에 "새 목소리를 쓰지 못해 앞 목소리를 그대로 써요: 까닭"을 남긴다. 화면은 `voice_error`를 실패일 때만 보여 줘서 `ClipOut.error`에도 같은 글을 싣는다([영상 만들기]를 누르면 접는다). 새 파일 이름은 확정될 때까지 원본 옆 `.name` 파일에 둬 앞 목소리의 이름·길이와 섞이지 않는다.
 - 워커(클립 대기열에서 소재 → 목소리 → 대본·영상 순): ffmpeg로 m4a와 16kHz 모노 wav를 뽑고, **따로 띄운 프로세스**(`python -m app.clips.whisper_words`)에서 faster-whisper(CPU, int8, 스레드 2, ko, 낱말 시간, beam 1)로 인식한다. 프로세스가 끝나야 영상 만들기(ffmpeg)가 시작돼 인식과 ffmpeg가 함께 돌지 않는다(모델 메모리는 프로세스와 함께 사라짐).
 - 맞추기(`voice.align`): 대본 글자와 인식 글자를 글자 단위로 맞대어(difflib) 낱말마다 시간을 찾는다. 못 찾은 낱말은 앞뒤 사이로 채운다. 맞은 글자가 40% 아래거나 인식을 못 하면 글자 수 비율로 나누고 화면에 '타이밍을 대략 맞췄어요'. **자막 글자는 늘 대본 글자**(인식 글자는 시간만).
 - 장면 길이는 목소리를 따른다: 다음 장면 첫 낱말 0.08초 앞에서 자르고(장면 0.5초 이상), 마지막 장면은 목소리 끝까지. 영상 길이가 목소리에 맞춰진다.
