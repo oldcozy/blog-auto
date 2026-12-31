@@ -23,6 +23,7 @@ from app.timeutil import as_utc, now
 
 PLATFORM = models.SOCIAL_YOUTUBE
 TITLE_MAX, TEXT_MAX, TAGS_MAX = 100, 5000, 60  # 유튜브 한도(해시태그가 60개를 넘으면 모두 무시된다)
+LOOK_ONLY = "look"  # 확인 중(checking)의 action 칸에 적는 표시: 모름(unknown)이었던 편이라 읽기만 하고 아무것도 보내지 않는다
 KEEP_MAX = 20000  # 한도를 넘긴 글도 저장은 한다(잃지 않게). 이보다 길면 받지 않는다
 CHANGED = "그사이 글이나 영상, 채널이 바뀌었어요. 바뀐 것을 보고 다시 확인해 주세요"
 STALE = "다른 곳에서 먼저 고쳤어요. 새로 불러온 글을 보고 다시 고쳐 주세요"
@@ -134,7 +135,7 @@ def view(session: Session, sf: models.Shortform, user: models.User) -> dict:
                        "channel_title": account.channel_title if account else ""},
         "progress": round(min(row.sent_bytes / size, 1.0), 2) if row and size else 0.0,
         "channel_title": row.channel_title if row else "",
-        "error": row.error if row else "", "action": row.action if row else "",
+        "error": row.error if row else "", "action": row.action if row and row.action != LOOK_ONLY else "",
         "url": row.url if row else "", "uploaded_at": as_utc(row.uploaded_at) if row else None,
         "visibility": row.visibility if row else "", "verifying": bool(row and status == models.UPLOAD_DONE and row.next_check_at),
     }
@@ -232,7 +233,9 @@ def start(session: Session, sf: models.Shortform, user: models.User, seen: str) 
 
 
 def look_again(session: Session, sf: models.Shortform, user: models.User) -> None:
-    """[다시 확인하기]: 유튜브에서 읽기만 한다. 끝내 몰랐던 것은 올라갔는지, 올라간 것은 공개인지."""
+    """[다시 확인하기]: 유튜브에서 읽기만 한다. 끝내 몰랐던 것은 올라갔는지, 올라간 것은 공개인지.
+
+    모름에서 나가는 길은 여기뿐이라, 여기서 LOOK_ONLY를 적으면 그 뒤로 워커가 이어 보내지 않는다."""
     row = find(session, sf.id)
     if row is None or row.status not in (models.UPLOAD_UNKNOWN, models.UPLOAD_DONE):
         raise UploadError("지금은 확인할 것이 없어요")
@@ -243,7 +246,7 @@ def look_again(session: Session, sf: models.Shortform, user: models.User) -> Non
         raise UploadError(f"올릴 때 쓴 채널({row.channel_title})로 다시 연결한 뒤 확인해 주세요")
     values = {"next_check_at": now(), "checks": 0, "updated_at": now()}
     if row.status == models.UPLOAD_UNKNOWN:
-        values |= {"status": models.UPLOAD_CHECKING, "checking_since": now(), "error": "", "action": ""}
+        values |= {"status": models.UPLOAD_CHECKING, "checking_since": now(), "error": "", "action": LOOK_ONLY}
     session.execute(update(models.ShortformUpload).where(models.ShortformUpload.id == row.id, models.ShortformUpload.status == row.status)
                     .values(**values).execution_options(synchronize_session=False))
     session.commit()
