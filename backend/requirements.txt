@@ -10,3 +10,6 @@ alembic>=1.14
 opencv-python-headless==4.14.0.94
 # 클립 목소리 낱말 시간(6단계, app/clips/whisper_words.py). 모델은 처음 쓸 때 업로드 볼륨 models/whisper에 받는다
 faster-whisper==1.2.1
+# 유튜브 올리기(이슈 #226, app/social): 구글 호출, 비밀값 암호화
+httpx==0.29.0
+cryptography==51.0.1

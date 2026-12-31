@@ -32,6 +32,8 @@ from app.config import get_settings
 from app.db import SessionLocal, init_db
 from app.insta_brand import BRAND_HASHTAGS_MAX, CAPTION_LIMIT, apply_brand, get_brand  # noqa: F401 (worker.apply_brand 이름 유지)
 from app.logging_config import setup_logging
+from app.social import logs as social_logs
+from app.social.runner import UploadRunner
 from app.trials.post_link import TRIAL_NOTICE_KEY, notice_for_post, payment_for_post  # noqa: F401 (worker.TRIAL_NOTICE_KEY 이름 유지)
 
 POLL_SECONDS = 3
@@ -1654,6 +1656,9 @@ def main() -> None:
     recover_interrupted()
     # 앱 화면에서 Codex 다시 로그인(기기 코드). 글쓰기·쉬는 시간과 따로 돈다
     codex_login.LoginRunner(on_success=_codex_login_renewed).start()
+    # 유튜브 올리기(#226). 사용자가 누른 것만 보내고, 글·영상 만드는 줄을 막지 않게 따로 돈다
+    social_logs.install()
+    UploadRunner().start()
     side = new_side(settings.shortform_asks).start() if settings.shortform_asks > 1 else None
     logger.info("worker started (provider=%s, shortform asks=%d)", settings.ai_provider, settings.shortform_asks)
     last_idle_beat = float("-inf")

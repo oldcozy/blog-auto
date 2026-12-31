@@ -27,6 +27,9 @@ from app import agent_common, logins, models, worker_state
 from app.timeutil import as_utc, now
 
 
+UPLOAD_FRESH = timedelta(minutes=5)  # 조각(4MB) 하나를 보내는 데 이보다 오래 걸리지 않는다고 본다
+
+
 def busy_jobs(session: Session) -> dict[str, int]:
     """지금 하고 있어서 중간에 끊기면 다시 해야 하는 일의 수(종류별). 기다리는 일(queued)은 세지 않는다.
 
@@ -48,6 +51,10 @@ def busy_jobs(session: Session) -> dict[str, int]:
         "후기 등록": count(models.ProductReview, models.ProductReview.status == "posting",
                        models.ProductReview.claim_token != ""),
     }
+    # 유튜브 올리기(#226)는 워커의 다른 줄에서 돌아 워커 칸이 덮지 않는다. 지금 보내는 것만 센다: 올라갔는지 확인하는 중(checking)은
+    # 껐다 켜도 이어지므로 배포를 막지 않고, 도중에 죽은 것은 UPLOAD_FRESH가 지나면 빠진다
+    jobs["유튜브 올리기"] = count(models.ShortformUpload, models.ShortformUpload.status == models.UPLOAD_UPLOADING,
+                             models.ShortformUpload.beat_at >= now() - UPLOAD_FRESH)
     worker = worker_state.read(session)
     jobs["워커"] = 1 if worker["alive"] and worker["state"] == models.WORKER_WORKING else 0
     return jobs

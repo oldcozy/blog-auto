@@ -1327,6 +1327,97 @@ class MotionAgentConnection(Base):
     version: Mapped[str] = mapped_column(String(40), default="")
 
 
+# ---------- 바깥에 올리기(이슈 #226, docs/tasks/shortform-upload.md) ----------
+SOCIAL_YOUTUBE = "youtube"  # 올릴 곳. 인스타는 다음 배정에서 더한다(표는 그대로 쓴다)
+SOCIAL_CONNECTED = "connected"
+SOCIAL_LOST = "lost"  # 연결이 풀림: 사용자가 다시 연결해야 한다
+SOCIAL_NONE = "none"  # 연결한 적이 없거나(연결하러 간 동안) 끊은 것
+
+UPLOAD_DRAFT = "draft"  # 올릴 글만 고쳐 둠
+UPLOAD_QUEUED = "queued"  # 사용자가 마지막 확인에서 눌렀다
+UPLOAD_UPLOADING = "uploading"  # 워커가 보내는 중
+UPLOAD_CHECKING = "checking"  # 응답을 못 받아 올라갔는지 확인하는 중(다시 올리지 않는다)
+UPLOAD_UNKNOWN = "unknown"  # 끝내 알 수 없음: 사용자가 유튜브를 본다(앱은 다시 올리지 않는다)
+UPLOAD_DONE = "done"
+UPLOAD_FAILED = "failed"  # 올라간 것이 없다고 확인된 것만 여기로 온다
+UPLOAD_ACTIVE = (UPLOAD_QUEUED, UPLOAD_UPLOADING, UPLOAD_CHECKING)
+UPLOAD_EDITABLE = (UPLOAD_DRAFT, UPLOAD_FAILED)
+
+
+class SocialApp(Base):
+    """올릴 곳의 앱 값(구글 앱의 Client ID·Client secret). 앱 전체에 올릴 곳마다 하나, 관리자만 바꾼다."""
+
+    __tablename__ = "social_apps"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    platform: Mapped[str] = mapped_column(String(20), unique=True)
+    client_id: Mapped[str] = mapped_column(String(300), default="")
+    client_secret_enc: Mapped[str] = mapped_column(Text, default="")  # 암호화(app/social/vault.py)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+
+class SocialAccount(Base):
+    """계정 연결: 사용자마다, 올릴 곳마다 하나. 이름이 _enc로 끝나는 칸은 암호화한 값이다."""
+
+    __tablename__ = "social_accounts"
+    __table_args__ = (UniqueConstraint("user_id", "platform", name="uq_social_accounts_user_platform"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", name="fk_social_accounts_user_id", ondelete="CASCADE"))
+    platform: Mapped[str] = mapped_column(String(20))
+    status: Mapped[str] = mapped_column(String(20), default=SOCIAL_NONE)
+    channel_id: Mapped[str] = mapped_column(String(100), default="")
+    channel_title: Mapped[str] = mapped_column(String(200), default="")
+    token_enc: Mapped[str] = mapped_column(Text, default="")
+    scopes: Mapped[str] = mapped_column(Text, default="")
+    connected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)  # 연결이 살아 있다고 마지막으로 확인한 때
+    # 연결하러 간 동안의 표시(한 번만 쓰고 지운다). state는 해시만 둔다
+    state_hash: Mapped[str] = mapped_column(String(64), default="")
+    verifier_enc: Mapped[str] = mapped_column(Text, default="")
+    state_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class ShortformUpload(Base):
+    """숏폼 한 편을 한 곳에 올린 기록(편마다, 올릴 곳마다 하나: 같은 편이 두 번 올라가지 않게)."""
+
+    __tablename__ = "shortform_uploads"
+    __table_args__ = (UniqueConstraint("shortform_id", "platform", name="uq_shortform_uploads_shortform_platform"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    shortform_id: Mapped[int] = mapped_column(
+        ForeignKey("shortforms.id", name="fk_shortform_uploads_shortform_id", ondelete="CASCADE")
+    )
+    platform: Mapped[str] = mapped_column(String(20))
+    status: Mapped[str] = mapped_column(String(20), default=UPLOAD_DRAFT, index=True)
+    version: Mapped[int] = mapped_column(default=1)  # 올릴 글을 고칠 때마다 1씩(다른 탭이 먼저 고쳤는지)
+    title: Mapped[str] = mapped_column(Text, default="")  # 한도를 넘긴 글도 잃지 않게 그대로 둔다(올릴 때 막는다)
+    description: Mapped[str] = mapped_column(Text, default="")
+    hashtags: Mapped[str] = mapped_column(Text, default="")  # 적은 그대로
+    synthetic: Mapped[bool] = mapped_column(Boolean, default=True, server_default=sa_true())  # AI로 만든 영상 표시
+    # 누른 순간에 굳힌 것: 이 영상을 이 채널에만 올린다
+    video_path: Mapped[str] = mapped_column(String(300), default="")
+    video_size: Mapped[int] = mapped_column(default=0)
+    channel_id: Mapped[str] = mapped_column(String(100), default="")
+    channel_title: Mapped[str] = mapped_column(String(200), default="")
+    session_enc: Mapped[str] = mapped_column(Text, default="")  # 이어 올리기 주소(암호화). 끝나면 지운다
+    sent_bytes: Mapped[int] = mapped_column(default=0)
+    final_sent: Mapped[bool] = mapped_column(Boolean, default=False, server_default=sa_false())  # 마지막 조각을 보냈다(보내기 직전에 적는다)
+    remote_id: Mapped[str] = mapped_column(String(100), default="")
+    url: Mapped[str] = mapped_column(String(300), default="")
+    visibility: Mapped[str] = mapped_column(String(20), default="")  # 올린 뒤 유튜브에서 읽은 공개 상태(비면 아직 모름)
+    error: Mapped[str] = mapped_column(Text, default="")
+    action: Mapped[str] = mapped_column(String(20), default="")  # 실패 뒤 할 일: reconnect | retry
+    checks: Mapped[int] = mapped_column(default=0)
+    checking_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    next_check_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    queued_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    beat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)  # 마지막으로 조각을 보낸 때
+    uploaded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+
 OWNED_MODELS = (
     Post, StyleSample, ReferenceStyle, Collection, InstaBrand, Trial, TrialSettings, TrialPick, TrialExecution,
     TrialCheck, TrialSeen, ProductReview, ReviewSettings, ReviewSync, ClipMusic, Clip, MuseRequest,

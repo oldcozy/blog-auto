@@ -31,6 +31,7 @@ from app.config import get_settings
 from app.db import get_session
 from app.routes_common import _check_not_stale, _scope_filter, logger
 from app.schemas import OwnerOut
+from app.social import uploads as social_uploads
 from app.shortform import accent, assets, budget, cards, cut, depends, description, doll, example_book, final_review, finish, jobs, kept, limits, look, mood, motion, narration, pace, paste, providers, refit, review, rewrite, self_fix, soundtrack, states, thumbs, undo, voice
 
 router = APIRouter(prefix="/api")
@@ -540,8 +541,11 @@ def delete_shortform(shortform_id: int, session: Session = Depends(get_session),
     sf = _get(shortform_id, session, user)
     if sf.status in states.WORKING:
         raise HTTPException(409, f"지금 상태({states.label(sf.status)})에서는 지울 수 없어요. 그만둔 뒤 지워 주세요")
+    if reason := social_uploads.refuse_delete(session, sf.id):
+        raise HTTPException(409, reason)
     budget.record_deleted(session, sf)
     motion.forget_shortform(session, sf.id)
+    social_uploads.forget(session, sf.id)
     muse_ids = muse.drop_requests(session, muse.shortform_requests(session, sf.id), user.id)  # 뮤즈 목소리 요청·결과도
     session.delete(sf)
     session.commit()

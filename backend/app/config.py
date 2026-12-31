@@ -118,6 +118,13 @@ class Settings(BaseSettings):
     # 그림 검수·완성본 검수(이슈 #147): Claude가 그린 그림과 완성본을 보고 고칠 점을 찾는다. off면 보지 않는다
     shortform_check: Literal["on", "off"] = "on"
 
+    # 유튜브 올리기(이슈 #226, app/social). 구글 앱 값은 여기가 아니라 앱 화면에서 받아 암호화해 DB에 둔다.
+    # 주소는 시험에서 가짜 서버로 바꾸려고 설정으로 둔다(운영에서는 바꾸지 않는다)
+    google_auth_url: str = "https://accounts.google.com/o/oauth2/v2/auth"
+    google_token_url: str = "https://oauth2.googleapis.com/token"
+    google_revoke_url: str = "https://oauth2.googleapis.com/revoke"
+    youtube_api_base: str = "https://www.googleapis.com"
+
 
 @lru_cache
 def get_settings() -> Settings:

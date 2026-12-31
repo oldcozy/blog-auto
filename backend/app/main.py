@@ -19,6 +19,8 @@ from app.reviews import router as reviews_router
 from app.routes import router
 from app.shortform.api import router as shortform_router
 from app.shortform.motion_agent_api import router as motion_agent_router
+from app.social import logs as social_logs
+from app.social.api import router as social_router
 from app.trials.routes import home_router as trial_home_router, router as trials_router
 from app.trials.executions import router as trial_execution_router, agent_router as trial_agent_router
 from app.trials.picks import router as trial_pick_router, agent_router as trial_pick_agent_router
@@ -32,6 +34,7 @@ logger = logging.getLogger("app")
 async def lifespan(app: FastAPI):
     # uvicorn이 자기 로그 설정을 끝낸 뒤에 덮어써야 형식이 통일된다.
     setup_logging(settings.log_level)
+    social_logs.install()  # 구글이 돌려보낸 code가 접속 기록에 남지 않게
     try:
         init_db()
     except Exception:
@@ -64,6 +67,7 @@ app.include_router(reviews_router)
 # 숏폼(docs/tasks/shortform-design.md). 블로그 클립(/api/clips)과 따로
 app.include_router(shortform_router)
 app.include_router(motion_agent_router)  # 노트북 움직임 프로그램용(이슈 #128)
+app.include_router(social_router)  # 유튜브 연결·올리기(이슈 #226)
 
 
 # 로그인 잠금을 거치지 않는 PC 실행기 경로(목록과 인증은 app/agent_common.py)
