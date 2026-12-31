@@ -195,3 +195,113 @@ def test_real_voice_extract_from_video(tmp_path, monkeypatch):
     result = voice.process(src, tmp_path / "voice.m4a", 60)  # 가짜 제공자: 인식은 건너뜀
     assert abs(result.seconds - 2) < 0.2 and result.words is None and (tmp_path / "voice.m4a").is_file()
     assert not (tmp_path / "voice.wav").exists()
+
+
+# ---------- 다시 올리기가 실패해도 앞 목소리가 남는다(이슈 #286) ----------
+
+def _voice_ok(monkeypatch, seconds=12.0, note=""):
+    def fake(src, m4a, timeout):
+        m4a.parent.mkdir(parents=True, exist_ok=True)
+        m4a.write_bytes(b"\x00\x00\x00\x18ftypM4A ")
+        return voice.VoiceResult(seconds=seconds, words=[["가", 0.1, 0.4]], note=note, elapsed_extract=0.1,
+                                 elapsed_recognize=1.0, peak_mb=1, model="base")
+
+    monkeypatch.setattr(voice, "process", fake)
+
+
+def _with_voice(client, monkeypatch, name="앞.wav"):
+    """목소리 하나를 맞춘 클립. (클립 id, 앞 목소리 파일)"""
+    clip = _clip(client)
+    _voice_ok(monkeypatch)
+    client.post(f"/api/clips/{clip['id']}/voice", files={"file": (name, _wav_bytes())})
+    assert worker.process_one()
+    with SessionLocal() as session:
+        row = session.get(models.Clip, clip["id"])
+        return clip["id"], Path(get_settings().upload_dir) / row.voice_file
+
+
+def _silent(monkeypatch):
+    def broken(src, m4a, timeout):
+        raise voice.VoiceError("올린 파일에 소리가 없어요.")
+
+    monkeypatch.setattr(voice, "process", broken)
+
+
+def _kept_old(client, clip_id, old: Path):
+    out = client.get(f"/api/clips/{clip_id}").json()
+    assert out["voice_status"] == "ready" and out["voice_url"]
+    assert out["voice_name"] == "앞.wav" and out["voice_seconds"] == 12.0
+    assert "앞 목소리를 그대로 써요" in out["voice_error"] and "앞 목소리를 그대로 써요" in out["error"]
+    assert old.is_file() and list(old.parent.iterdir()) == [old]
+    with SessionLocal() as session:
+        row = session.get(models.Clip, clip_id)
+        assert row.voice_words == [["가", 0.1, 0.4]] and row.voice_source == ""
+    return out
+
+
+def test_new_voice_name_shows_while_matching_without_old_length(client, monkeypatch):
+    clip_id, old = _with_voice(client, monkeypatch)
+    out = client.post(f"/api/clips/{clip_id}/voice", files={"file": ("새.wav", _wav_bytes())}).json()
+    assert out["voice_status"] == "queued" and out["voice_name"] == "새.wav" and out["voice_seconds"] == 0
+    assert worker.process_one()
+    out = client.get(f"/api/clips/{clip_id}").json()
+    assert out["voice_status"] == "ready" and out["voice_name"] == "새.wav" and not out["error"]
+    assert not old.exists() and len(list(old.parent.iterdir())) == 1
+
+
+def test_silent_file_keeps_previous_voice(client, monkeypatch):
+    clip_id, old = _with_voice(client, monkeypatch)
+    _silent(monkeypatch)
+    client.post(f"/api/clips/{clip_id}/voice", files={"file": ("새.wav", _wav_bytes())})
+    assert worker.process_one()
+    out = _kept_old(client, clip_id, old)
+    assert "소리가 없어요" in out["voice_error"]
+
+    seen = []
+
+    def fake_render(scenes, music, output, workdir, look=None, sound="music", voice=None):
+        seen.append(voice)
+        output.write_bytes(b"\x00\x00\x00\x18ftypmp42")
+        return render.RenderResult(path=output, seconds=8.0, bytes=10, elapsed=0.1, peak_mb=0)
+
+    monkeypatch.setattr(render, "render", fake_render)
+    queued = client.post(f"/api/clips/{clip_id}/render", json={}).json()
+    assert not queued["error"] and not queued["voice_error"]  # 앞 목소리로 가기로 했으니 안내는 접는다
+    assert worker.process_one()
+    assert seen[0] == old
+
+
+def test_save_failure_keeps_previous_voice(client, monkeypatch):
+    from sqlalchemy.exc import OperationalError
+
+    clip_id, old = _with_voice(client, monkeypatch)
+    client.post(f"/api/clips/{clip_id}/voice", files={"file": ("새.wav", _wav_bytes())})
+    real = worker._ClipVoiceJob.save
+
+    def save_then_lose_commit(self, session, row, result):
+        real(self, session, row, result)
+
+        def lost():
+            raise OperationalError("UPDATE", {}, Exception("lost"))
+
+        session.commit = lost
+
+    monkeypatch.setattr(worker._ClipVoiceJob, "save", save_then_lose_commit)
+    assert worker.process_one()
+    _kept_old(client, clip_id, old)
+
+
+def test_failing_to_remove_old_voice_is_still_success(client, monkeypatch):
+    clip_id, old = _with_voice(client, monkeypatch)
+    real = Path.unlink
+
+    def stuck(self, *args, **kwargs):
+        if self == old:
+            raise PermissionError("busy")
+        return real(self, *args, **kwargs)
+
+    client.post(f"/api/clips/{clip_id}/voice", files={"file": ("새.wav", _wav_bytes())})
+    monkeypatch.setattr(Path, "unlink", stuck)
+    assert worker.process_one()
+    out = client.get(f"/api/clips/{clip_id}").json()
+    assert out["voice_status"] == "ready" and out["voice_name"] == "새.wav" and not out["voice_error"]

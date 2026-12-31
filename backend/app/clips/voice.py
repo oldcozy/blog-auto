@@ -31,6 +31,7 @@ MAX_SECONDS = 90.0
 MATCH_MIN = 0.4  # 대본 글자 가운데 이만큼 이상 맞아야 인식 시간을 쓴다
 DEFAULT_MODEL = "base"  # base(약 150MB) / small(약 500MB). 설정 clip_whisper_model이 있으면 그 값
 CHUNK = 1024 * 1024
+KEPT_OLD = "새 목소리를 쓰지 못해 앞 목소리를 그대로 써요"  # voice_error의 앞머리(ready인데 다시 올리기가 실패함)
 SCENE_LEAD = 0.08  # 장면은 첫 낱말보다 조금 먼저 바뀐다
 MIN_SCENE = 0.5
 
@@ -81,6 +82,27 @@ def save(stream, original_name: str, clip_id: int, root: Path, max_bytes: int) -
         target.unlink(missing_ok=True)
         raise
     return relative, size
+
+
+def name_file(source: Path) -> Path:
+    """다시 올린 파일의 이름을 처리될 때까지 적어 두는 곳(원본 옆). voice_name은 그동안 앞 목소리 것이다."""
+    return source.with_name(source.name + ".name")
+
+
+def pending_name(root: Path, source_relative: str) -> str:
+    """처리를 기다리는 새 파일의 이름. 없으면 빈 값(처음 올린 것은 voice_name이 곧 그 이름)."""
+    if not source_relative:
+        return ""
+    try:
+        return name_file(root / source_relative).read_text(encoding="utf-8")
+    except OSError:
+        return ""
+
+
+def drop_source(root: Path, source_relative: str) -> None:
+    if source_relative:
+        (root / source_relative).unlink(missing_ok=True)
+        name_file(root / source_relative).unlink(missing_ok=True)
 
 
 # ---------- 워커: 소리 뽑기와 인식 ----------

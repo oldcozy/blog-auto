@@ -321,7 +321,7 @@ export function RewriteCard({ sf, canEdit, busy, run }: Pick<StepProps, "sf" | "
       {researchable && picked === null && !switching && !pasting && older.length > 0 && (
         <details className="fold">
           <summary>더 예전 대본 {older.length}개</summary>
-          <p className="card-sub">올린 그림이나 목소리가 들어 있어 남겨 뒀어요. 직접 지울 때까지 그대로 있어요.</p>
+          <p className="card-sub">손본 대본이나 올린 그림·목소리가 든 대본을 남겨 뒀어요. 손본 글만 있는 것은 3개가 차면 오래된 것부터 지워져요.</p>
           <ul className={css.motionList}>
             {older.map((one) => (
               <li key={one.key}>

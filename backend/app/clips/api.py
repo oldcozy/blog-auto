@@ -316,6 +316,18 @@ def voice_timing(clip: models.Clip):
     return voice_files.align(texts, clip.voice_words, float(clip.voice_seconds or 0))
 
 
+def _voice_kept(clip: models.Clip) -> bool:
+    """다시 올린 목소리를 못 써서 앞 목소리를 그대로 쓰는 중인가."""
+    return clip.voice_status == "ready" and (clip.voice_error or "").startswith(voice_files.KEPT_OLD)
+
+
+def _voice_shown(clip: models.Clip) -> tuple[str, float]:
+    """화면에 보일 목소리 이름과 길이. 다시 올린 것을 맞추는 동안은 새 이름만(길이는 아직 모른다)."""
+    if clip.voice_status in ("queued", "working") and (name := voice_files.pending_name(_upload_root(), clip.voice_source)):
+        return name, 0
+    return clip.voice_name or "", clip.voice_seconds or 0
+
+
 def script_text(scenes: list[dict]) -> str:
     """대본 전체(장면마다 한 줄: 읽기 쉽고 CapCut 글자→음성이 줄마다 쉰다)."""
     return "\n".join(" ".join(limits.plain_text(str(s.get("text") or "")).split()) for s in scenes if s.get("text")).strip()
@@ -354,12 +366,14 @@ def clip_out(clip: models.Clip, user: models.User, muse: dict | None = None, con
         capcut_url=(_video_url(clip) + "&variant=capcut") if capcut_path(clip) else "",
         srt_url=f"/api/clips/{clip.id}/captions.srt" if clip.scenes else "",
         script_text=script_text(list(clip.scenes or [])),
-        voice_status=clip.voice_status or "", voice_name=clip.voice_name or "", voice_seconds=clip.voice_seconds or 0,
+        voice_status=clip.voice_status or "", voice_name=_voice_shown(clip)[0], voice_seconds=_voice_shown(clip)[1],
         voice_error=clip.voice_error or "",
         voice_url=f"/api/clips/{clip.id}/voice/file" if clip.voice_file and clip.voice_status == "ready" else "",
         voice_approx=bool(timing.approx) if (timing := voice_timing(clip)) else False,
         effects=fx_rules.resolve(clip.effects, clip.style or models.CLIP_STYLE_BASIC).as_dict(),
-        rendered_at=clip.rendered_at, error=clip.error or "",
+        rendered_at=clip.rendered_at,
+        # 화면은 voice_error를 실패일 때만 보여 준다: 앞 목소리를 남긴 까닭은 위 알림 자리에도 싣는다
+        error=clip.error or (clip.voice_error if _voice_kept(clip) else ""),
         created_at=clip.created_at, updated_at=clip.updated_at,
         owner=OwnerOut(id=owner.id, display_name=owner.display_name) if owner else None,
         can_edit=clip.owner_id == user.id,
@@ -783,6 +797,8 @@ def request_render(
         raise HTTPException(422, "목소리를 맞추는 중이에요. 끝난 뒤 영상을 만들어 주세요")
     clip.status = models.CLIP_RENDER_QUEUED
     clip.error = ""
+    if _voice_kept(clip):  # 앞 목소리로 만들기로 한 것: 안내를 접는다
+        clip.voice_error = ""
     session.commit()
     logger.info("clip render requested", extra=_log(clip_id, "render"))
     return _fresh(session, clip_id, user)
@@ -1034,10 +1050,12 @@ def upload_voice(
         source, _ = voice_files.save(file.file, original, clip.id, root, voice_files.MAX_MB * 1024 * 1024)
     except voice_files.VoiceError as exc:
         raise HTTPException(exc.status, str(exc))
-    if clip.voice_source:
-        (root / clip.voice_source).unlink(missing_ok=True)
+    voice_files.drop_source(root, clip.voice_source)
     clip.voice_source = source
-    clip.voice_name = original
+    if clip.voice_file and (root / clip.voice_file).is_file():  # 실패해도 앞 목소리의 이름이 남게
+        voice_files.name_file(root / source).write_text(original, encoding="utf-8")
+    else:
+        clip.voice_name = original
     clip.voice_status = "queued"
     clip.voice_error = ""
     session.commit()
@@ -1052,9 +1070,9 @@ def delete_voice(clip_id: int, session: Session = Depends(get_session), user: mo
     if clip.status in (models.CLIP_RENDER_QUEUED, models.CLIP_RENDERING):
         raise HTTPException(409, "영상을 만드는 중이에요. 끝난 뒤 빼 주세요")
     root = _upload_root()
-    for relative in (clip.voice_source, clip.voice_file):
-        if relative:
-            (root / relative).unlink(missing_ok=True)
+    voice_files.drop_source(root, clip.voice_source)
+    if clip.voice_file:
+        (root / clip.voice_file).unlink(missing_ok=True)
     had = bool(clip.voice_file)
     clip.voice_source = clip.voice_file = clip.voice_name = clip.voice_error = ""
     clip.voice_status = ""

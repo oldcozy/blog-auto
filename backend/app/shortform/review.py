@@ -15,7 +15,7 @@ from app.ai import absurd
 from app.ai import shortform as writer
 from app.ai import story as stories
 from app.clips.scenes import text_len, tidy_breaks
-from app.shortform import budget, depends, factcheck, jobs, mood, paste, providers, refit, states
+from app.shortform import budget, depends, factcheck, jobs, kept, mood, paste, providers, refit, states
 
 GREEN, YELLOW, RED = "green", "yellow", "red"
 
@@ -122,6 +122,7 @@ def edit_scene_text(sf: models.Shortform, n: int, text: str) -> None:
     sf.script_approved_at = None
     sf.final_approved_at = None
     before, sf.scenes = sf.scenes or [], scenes
+    sf.research = {**(sf.research or {}), kept.HAND_KEY: True}  # 밀려나도 버리지 않는다(#286)
     recheck(sf)
     refresh_story(sf, before)
 
