@@ -361,6 +361,13 @@ class StyleSampleOut(BaseModel):
         return _as_utc_iso(value)
 
 
+class PostStyleSampleOut(BaseModel):
+    """올린 글 하나가 말투 샘플에 들어 있는지. blocked는 아직 안 넣었고 넣을 수 없는 까닭."""
+
+    sample_id: int | None
+    blocked: Literal["", "short", "full"]
+
+
 # ---- 인스타 카드뉴스 모음 (docs/tasks/insta-cards.md) ----
 
 MAX_COLLECTION_POSTS = 8

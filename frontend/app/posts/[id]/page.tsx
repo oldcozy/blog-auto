@@ -15,6 +15,7 @@ import { VersionHistory } from "@/components/VersionHistory";
 import { WorkerNotice, workerStuck } from "@/components/WorkerNotice";
 
 import { StoreCard } from "./StoreCard";
+import { StyleSampleCard } from "./StyleSampleCard";
 import {
   api,
   EMPTY_DECOR,
@@ -676,6 +677,8 @@ export default function PostPage() {
           )}
         </div>
       )}
+
+      {!readOnly && post.status === "published" && <StyleSampleCard key={post.updated_at} postId={post.id} />}
 
       {(readOnly || post.status !== "published") && post.blog_url && (
         <p className="hint">
