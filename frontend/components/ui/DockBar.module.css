@@ -1,0 +1,12 @@
+.bar {
+  flex-wrap: wrap;
+}
+
+/* 까닭은 버튼 윗줄 전체. 긴 말은 띠가 화면을 덮지 않게 안에서 넘긴다 */
+.bar > .error {
+  flex: 1 0 100%;
+  min-width: 0;
+  max-height: 30vh;
+  margin: 0;
+  overflow-y: auto;
+}
