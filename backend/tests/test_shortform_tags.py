@@ -189,3 +189,46 @@ def test_absurd_script_call_count_does_not_change():
     plain_count, plain_story = run({})
     count, story = run({"tags": ["알람", "늦잠"]})
     assert count == plain_count and plain_story["tags"] == [] and story["tags"] == ["알람", "늦잠"]
+
+
+# 제야의 종 편(#294)
+BELL_TITLE = "제야의 종소리는 언제부터 시작된 걸까?"
+BELL = ["자정에 울리는 보신각 종, 원래는 ==새해 종==이 아니었습니다.",
+        "이 종으로 새해를 알리기 시작한 건 ==1953년==이에요.",
+        "그전에는 조선 시대에 서울 성문을 여닫는 시간을 알리던 종이었죠.",
+        "왜 종이었냐면, 시각을 알리는 북소리는 모두에게 들리지 않았거든요.",
+        "그래서 통행금지를 알릴 땐 종을 쳤습니다. 밤에 28번, 새벽에 33번.",
+        "28번은 이제 나오지 마라, 33번은 이제 나와도 된다는 뜻이었죠.",
+        "그러다 1953년부터, 이 종이 새해가 온 것도 알리게 됩니다.",
+        "그래서 지금 자정에 치는 ==33번==도, 그 새벽 종에서 이어진 거예요.",
+        "하루를 열던 종이 한 해를 여는 종이 된 거죠. 자정에 33번, 세어 보세요."]
+
+
+@pytest.mark.parametrize("story", [None, {"tags": ["종소리", "새해", "시대"]}])
+def test_title_phrase_and_name_come_first(story):
+    claims = ["조선 시대에는 시간을 종으로 알렸다", "하루의 시작과 끝을 알리던 시대의 종이다"]
+    found = description.hashtags(_sf(BELL_TITLE, BELL, claims, **({"story": story} if story else {})))
+    assert found[:2] == ["#제야의종소리", "#보신각"]
+    assert not {"#시대", "#시간", "#지금", "#하루"} & set(found)
+
+
+def test_loose_of_phrases_are_not_joined():
+    assert tags.of_phrase(["우리의 밤은 왜 길까"], []) == []
+    assert tags.of_phrase(["회의 시간은 왜 길까"], []) == []
+
+
+def test_description_lines_read_alone():
+    assert description.key_lines(_sf(BELL_TITLE, BELL)) == [
+        "자정에 울리는 보신각 종, 원래는 새해 종이 아니었습니다.",
+        "통행금지를 알릴 땐 종을 쳤습니다. 밤에 28번, 새벽에 33번.",
+        "하루를 열던 종이 한 해를 여는 종이 된 거죠. 자정에 33번, 세어 보세요."]
+
+
+def test_description_prefers_a_line_that_stands_alone():
+    lines = ["다리는 흔들립니다.", "바람이 붑니다.", "그래서 흔들립니다.", "그 구멍으로 바람이 빠집니다.", "다음에 건널 때 보세요."]
+    assert description.key_lines(_sf("다리", lines)) == ["다리는 흔들립니다.", "바람이 붑니다.", "다음에 건널 때 보세요."]
+
+
+def test_description_gets_shorter_when_nothing_stands_alone():
+    lines = ["다리는 흔들립니다.", "그러다 멈춥니다.", "이 구멍 때문이죠.", "그러자 조용해졌어요.", "다음에 건널 때 보세요."]
+    assert description.key_lines(_sf("다리", lines)) == ["다리는 흔들립니다.", "다음에 건널 때 보세요."]
