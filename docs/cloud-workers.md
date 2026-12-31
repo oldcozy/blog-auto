@@ -110,3 +110,7 @@ infra 표준 "작업자 맡기기" 흐름을 따른다(긴 설명은 복사하�
 - 백엔드(전체는 CI에서): `cd backend && python -m pip install -q -r requirements-dev.txt && python -m pytest -q -p no:cacheprovider`(Python 3.12, 시험 4600여 개라 한 줄로 돌리면 훨씬 오래 걸린다). 하나만: `... -m pytest tests/<파일> -q`. CI는 한글 글꼴 `fonts-nanum`을 깔고 돈다. 클라우드 환경(Default)은 네 저장소가 같이 써서 앱 전용 패키지가 없으므로, 배정서 "준비:" 줄의 설치를 먼저 한다(infra 표준 "클라우드 작업 환경", 12-10). 설치가 안 되면 PR에 "못 함"과 글꼴 탓으로 실패한 시험 수를 적고 PR CI로 대신한다(첫 작업 PR #1은 글꼴이 없어 347개 실패). ffmpeg가 없으면 영상 그리기 시험은 건너뛴다(메인이 Docker로 돌린다).
 - 전체를 빨리 돌릴 때(병렬, 4코어 약 12분 30초. 2026-12-31 #256에서 잼, GitHub CI는 13~22분에 제한 30분): `cd backend && python -m pytest -q -p no:cacheprovider -n auto`(`pytest-xdist`는 `requirements-dev.txt`에 있다).
 - 프런트: `cd frontend && npm ci && npx tsc --noEmit`(Node 24). 린트 스크립트는 없다.
+
+## 파이썬 부품 더하기·올리기
+`backend/requirements*.in`만 손으로 고치고 `requirements*.txt`(잠금 파일)는 `backend`에서 명령으로 다시 만든다(`pip install uv`). 명령은 두 잠금 파일 맨 위에 있고, `requirements.txt` → `requirements-dev.txt` 순서로 둘 다 돌린다.
+있던 버전은 그대로 두고 더한 것만 새로 정해진다. 하나를 올릴 때는 `requirements.txt` 명령에 `--upgrade-package <이름>`을 붙인다(시험용 부품이면 `requirements-dev.txt` 명령에). 어긋나면 `tests/test_requirements_lock.py`가 알려 준다.
