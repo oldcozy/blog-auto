@@ -16,7 +16,7 @@ from app.ai import story_review as reviews
 from app.ai.base import AIError, AIQuotaError
 from app.db import SessionLocal
 from app.main import app
-from app.shortform import limits, try_script
+from app.shortform import limits, mood, paste, try_script
 
 # 검사에 하나도 걸리지 않는 대본. 센 숫자(1억 병·350만 병)가 든 장면까지 이어진다
 SOJU = [
@@ -51,7 +51,7 @@ def _answer(rows=SOJU, **extra) -> dict:
                           "change": f"빈 상자 {i} → 상자에 병이 참"}}
               for i, (part, text, ids) in enumerate(rows)]
     return {"hooks": HOOKS, "hook": rows[0][1], "title_question": "왜 다 초록색일까?", "lead": "초록 소주병", "answer": "한 회사의 초록을 따라 쓰고 나눠 써서.",
-            "expect": "초록이 햇빛을 막아 줘서", "steps": STEPS, "drop": ["c6: 도수 이야기라 답과 상관없음"], "fixed": ["x"], "visual_style": "Real photo.",
+            "expect": "초록이 햇빛을 막아 줘서", "ending": "맑은 병이 다시 옆에 섰다", "steps": STEPS, "drop": ["c6: 도수 이야기라 답과 상관없음"], "fixed": ["x"], "visual_style": "Real photo.",
             "scenes": scenes, **extra}
 
 
@@ -95,15 +95,16 @@ def test_prompt_has_story_rules_and_no_old_ones():
     for words in ("[1단계: 이야기 줄기부터 정합니다]", "사실을 다 쓰는 것은 잘못입니다", "활주로는 매끈하면 안 됩니다", "첫마디 후보 다섯 개",
                   "55초(공백 빼고 385자)", "채우려고 사실을 끼우지 않습니다", "장면 14개(많아도 16개)", "9장면·40초 아래로", "[4단계",
                   "주인공도 이야기 줄기도 하나", "시간 차례에 맞아도", "왜 하필 그렇게?", "그 이야기를 빼야 한다는 신호", "한 장면 안에서 끝냅니다", "그 수가 무슨 뜻이었는지", "서로 바꿔 놓아도 말이 되면 나열", "15초 안쪽", "새 사실은 하나만", "앞 문장이 꺼낸 말을 다음 문장이", "시대를 오가면", "처음 나온 그 자리에서", "새 궁금증을 남깁니다", "마지막 두 줄 안에", "뒤에서 받아 쓰지 않는 문장(곁가지)",
-                  "견줄 사실을 나란히", "그대로 씁니다", "사실이 말하는 데까지만 또렷하게", "단정해서 말할 수 있는 후보", "질문 하나로 좁힌 제목", "사실 목록이 직접 말한 것이어야", "소리를 끄고 그것만 봐도", "카메라가 다가가거나",
+                  "견줄 사실을 나란히", "그대로 씁니다", "사실이 말하는 데까지만 또렷하게", "단정해서 말할 수 있는 다른 사실로 후보를", "질문 하나로 좁힌 제목", "사실 목록이 직접 말한 것이어야", "소리를 끄고 그것만 봐도", "카메라가 다가가거나",
                   "재미보다 먼저", "많아야 1번입니다(첫마디 포함)", "혼자 묻고 바로 답하지 않습니다", "끝까지 제 이름으로",
-                  "9 [맺음] 하루를 열던 종이", "lead: 보신각 종", "베끼지 않습니다"):
+                  "사막 한가운데에", "문어는 심장이", "부정으로 끝나는 후보는 2개까지", "남은 사실이나 앞말의 되풀이로 끝내지 않습니다", "떠올려 보세요\" 같은 빈 권유", "세운 어긋남", "정말 뒤집힐 때만", "앞 줄의 이유를 말할 때만", "\"그전에는\"처럼 말로",
+                  "주어를 빼지 않습니다", "누가 그렇게 말했는지", "무엇에 쓰던 것인지", "9 [맺음] 하루를 열던 종이", "lead: 보신각 종", "베끼지 않습니다"):
         assert words in prompt, words
     for old in ("를 섞어 말하듯", "짧은 질문이나 뜻밖의 사실", "약 432자", "35~40자", "뒤집기", "시청자가 스스로 묻게", "하나를 골라 끝까지",
                 "아주 짧은 문장을 두세 번", "비밀(", "쓸모(", "원리(", "정리(",
                 "3분의 2", "4분의 1", "고비", "의문", "40~55초", "12~14개", "그 전에는 답을", "\"지금\"", "이야기를 세게 만드는", "turns", "두 장면에 걸쳐도", "라디오", "일본 사찰", "경성"):
         assert old not in prompt, old
-    for field in ("hooks", "hook", "title_question", "lead", "answer", "expect", "steps", "link", "drop", "part", "hero", "change"):
+    for field in ("hooks", "hook", "title_question", "lead", "answer", "expect", "ending", "steps", "link", "drop", "part", "hero", "change"):
         assert f'"{field}"' in prompt.split("[답 형식]")[1]
 
 
@@ -123,8 +124,8 @@ def test_check_prompt_looks_at_interpretation_and_hook():
 
 def test_limits_agree():
     assert stories.HOOK_MAX == writer.SCENE_TEXT_MAX == limits.TEXT_MAX
-    assert stories.SCENES[1] == limits.SCENES_TARGET and stories.SECONDS[1] == limits.TARGET_SECONDS
-    assert stories.SHORT_SCENES == (limits.SCENES_MIN, limits.SCENES_TARGET) and stories.SHORT_SECONDS[1] == limits.TARGET_SECONDS
+    assert stories.SCENES == (limits.SCENES_MIN, limits.SCENES_TARGET) and stories.SECONDS == (0, limits.TARGET_SECONDS)
+    assert stories.PASTED_SCENES == paste.scenes_range(mood.PLAIN)
 
 
 def test_chosen_example_passes_every_check():
@@ -479,10 +480,10 @@ def test_questions_are_counted_by_sentence():
 def test_editing_a_line_updates_length_warnings():
     def rows(seconds, first="가."):
         return [{"text": first if n == 1 else f"{n}번입니다" if n % 2 else f"{n}번이죠", "seconds": seconds} for n in range(1, 13)]
-    story = {"chosen": False, "warnings": ["길이가 약 60초예요(40~55초)", "장면 3이 버리기로 한 사실(c1)을 써요"]}
+    story = {"chosen": False, "warnings": ["길이가 약 60초예요(55초까지)", "장면 3이 버리기로 한 사실(c1)을 써요"]}
     kept = stories.refresh_warnings(story, rows(5.0), rows(4.0))
     assert kept["warnings"] == ["장면 3이 버리기로 한 사실(c1)을 써요"]
-    assert stories.refresh_warnings(kept, rows(4.0), rows(5.0))["warnings"][-1] == "길이가 약 60초예요(40~55초)"
+    assert stories.refresh_warnings(kept, rows(4.0), rows(5.0))["warnings"][-1] == "길이가 약 60초예요(55초까지)"
     # 목소리를 꽂아 장면 길이가 달라진 뒤에도 예전 길이 경고가 남거나 둘로 늘지 않는다
     assert stories.refresh_warnings(story, rows(4.0), rows(4.0))["warnings"] == ["장면 3이 버리기로 한 사실(c1)을 써요"]
     short = [{"text": "가죠.", "seconds": 4.0}]  # 원래부터 짧던 편(가짜 대본)은 글을 고쳐도 새 경고를 달지 않는다
@@ -627,7 +628,7 @@ def test_fixed_first_line_is_never_split_or_doubled():
 def test_examples_follow_their_own_rules(sample):
     scenes = [{"text": text, "part": part, "seconds": writer.scene_seconds(text), "visual": {"change": change}} for part, text, change in sample.scenes]
     assert not (stories.style_problems(scenes) + stories.carry_problems(scenes) + stories.flow_problems(scenes) + stories.change_asks(scenes)
-                + stories.size_problems(scenes, stories.SHORT_SECONDS, stories.SHORT_SCENES))
+                + stories.size_problems(scenes))
     assert all(18 <= len(scene["text"]) <= 40 for scene in scenes)
     assert stories.STEPS[0] <= len(sample.steps) <= stories.STEPS[1]
 
@@ -644,7 +645,7 @@ def test_example_is_about_another_thing():
 
 
 # 메인이 본 세 편 가운데 제목에 답하지 않은 것(하겐다즈: "왜 비쌀까"에 "그래서 진하다")
-CREAM = [("시작", "이 아이스크림은 나라 이름이 없습니다.", ["c1"]), ("답", "공기를 덜 섞어서 맛이 이렇게 진한 겁니다.", ["c5"]), *SOJU[2:]]
+CREAM = [("시작", "이 아이스크림 이름은 지어낸 말입니다.", ["c1"]), ("답", "공기를 덜 섞어서 맛이 이렇게 진한 겁니다.", ["c5"]), *SOJU[2:]]
 MISS = {"title_question": "왜 값이 비싼가", "answers_title": False, "answer_scenes": [2], "lines": PASS["lines"], "problems": [
     {"kind": "answer", "scenes": [2], "why": "진한 까닭만 말하고 값이 비싼 까닭은 말하지 않음"},
     {"kind": "list", "scenes": [5, 6, 7], "why": "순서를 바꿔도 말이 됨"}]}
@@ -1044,7 +1045,7 @@ def _texts(rows) -> list[str]:
 
 def _bell_answer(rows, **extra) -> dict:
     hooks = [rows[0][1], *(f"그 종은 새해와 상관없던 종입니다, 후보 {n}." for n in range(4))]
-    return _answer(rows, **{"hooks": hooks, "steps": ["성문을 여닫던 종이었다", "통행금지도 알렸다", "1953년부터 새해도 알렸다"], "drop": ["c13: 줄기에 없음"], "title_question": "언제부터?", "lead": "보신각 종", "answer": "1953년부터", **extra})
+    return _answer(rows, **{"hooks": hooks, "steps": ["성문을 여닫던 종이었다", "통행금지도 알렸다", "1953년부터 새해도 알렸다"], "drop": ["c13: 줄기에 없음"], "title_question": "언제부터?", "lead": "보신각 종", "ending": "하루를 열던 종이 한 해를 연다", "answer": "1953년부터", **extra})
 
 
 @pytest.mark.parametrize("found", [ASIDE, [ASIDE[0], ASIDE[2]]], ids=["모두 짚음", "일부만 짚음"])
@@ -1094,7 +1095,7 @@ def test_each_line_is_read_against_the_one_before():
     assert [(item["kind"], item["scenes"]) for item in noted] == [("side", [6, 7]), ("jump", [11])]  # 같은 줄을 두 번 걸지 않는다
     assert reviews.weight(ASIDE) >= 3 * reviews.KINDS["list"][1]
     prompt = reviews.build_prompt("종", "제목", "", scenes, wish="성금 이야기")
-    for words in ("바로 앞 줄의 어떤 말이나 일을", "한 줄도 빠짐없이", "- jump:", "- back:", "- side:", "- lead:", "- order:", "- flat:", "이것을 말하는 줄은 곁가지나 바뀐 주인공으로 걸지 않습니다", "시간 차례에 맞고 앞뒤 말이 이어져도", "억지 이음말", "무슨 뜻인지 알 수 없는데", '"lines"',
+    for words in ("바로 앞 줄의 어떤 말이나 일을", "한 줄도 빠짐없이", "- jump:", "- back:", "- side:", "- lead:", "- order:", "- flat:", "- open:", "- ending:", "누구의 설명", "이것을 말하는 줄은 곁가지나 바뀐 주인공으로 걸지 않습니다", "시간 차례에 맞고 앞뒤 말이 이어져도", "억지 이음말", "무슨 뜻인지 알 수 없는데", '"lines"',
                   "그 뒤 어느 줄도 받아 쓰지 않는", "없어도 답을 이해할 수 있다는 것만으로는 곁가지가 아닙니다", "앞 줄을 듣고 생기는", "생활에 닿는 맺음"):
         assert words in prompt, words
     assert "need" not in prompt
@@ -1211,18 +1212,54 @@ def test_words_the_user_fixed_need_not_connect():
     assert len(prompts) == 1 and story["review"]["items"] == []
 
 
-def test_short_scripts_are_fine_but_pasted_and_old_ones_are_read_as_before():
+def test_short_scripts_have_no_size_warnings_wherever_they_came_from():
+    """새 대본·예전 대본·직접 써 붙인 대본 모두(#291·#295). 붙여 넣기는 받는 줄 수(6~16)와 같다. 너무 긴 것은 그대로 알린다."""
     from app.shortform import paste_fill
 
-    def rows(parts):
-        return [{"text": f"{n}번입니다" if n % 2 else f"{n}번이죠", "seconds": 4.0, **({"part": part} if part else {})} for n, part in enumerate(parts, start=1)]
-    new, old, pasted = rows([part for part, _, _ in ONE_THREAD]), rows(["시작", "의문", *["고비"] * 5, "답", "지금", "맺음"]), rows([""] * 9)
+    def rows(parts, seconds=4.0):
+        return [{"text": f"{n}번입니다" if n % 2 else f"{n}번이죠", "seconds": seconds, **({"part": part} if part else {})} for n, part in enumerate(parts, start=1)]
+    new, old = rows([part for part, _, _ in ONE_THREAD]), rows(["시작", "의문", *["고비"] * 5, "답", "지금", "맺음"])
     long = [{**scene, "seconds": 8.0} for scene in new]
     assert stories.refresh_warnings({"warnings": ["길이가 약 72초예요(55초까지)"]}, long, new)["warnings"] == []
     assert stories.refresh_warnings({"warnings": []}, new, new)["warnings"] == [] == stories.flow_problems(old)
-    said = ["장면이 10개예요(12~14개)"]
-    assert stories.refresh_warnings({"warnings": said}, old, old)["warnings"] == said
-    assert "장면이 9개예요(12~14개)" in paste_fill._plain_story({}, pasted)["warnings"] and "길이가 약 36초예요(40~55초)" in paste_fill._plain_story({}, pasted)["warnings"]
+    assert stories.refresh_warnings({"warnings": ["장면이 10개예요(12~14개)"]}, old, old)["warnings"] == []  # 예전 경고도 고치면 사라진다
+    for count in (6, 7, 9, 13, 16):
+        pasted = rows([""] * count, 3.0)
+        assert paste_fill._plain_story({}, pasted)["warnings"] == [] == stories.refresh_warnings({"warnings": ["장면이 9개예요(12~14개)"]}, pasted, pasted)["warnings"], count
+    assert paste_fill._plain_story({}, rows([""] * 16))["warnings"] == ["길이가 약 64초예요(55초까지)"]
+
+
+def test_first_lines_are_not_all_denials():
+    """새 방식 16편 가운데 13편의 첫 줄이 "~가 아닙니다"였다(12-31)."""
+    for text in ("그건 소금이 아닙니다.", "활주로는 매끈하면 안 됩니다.", "소주와 상관없습니다.", "끝까지 차지 않아요.", "아무도 못 봅니다."):
+        assert stories.is_denial(text), text
+    for text in ("문어는 심장이 세 개입니다.", "역에서 길을 안내합니다.", "벽에 못을 박습니다.", "아무도 없는 섬에 우체통이 있습니다."):
+        assert not stories.is_denial(text), text
+    many = _answer(hooks=[HOOKS[0], HOOKS[1], "소주병은 안 바뀝니다.", *HOOKS[3:]])
+    _, story, prompts = _write(many, _answer())
+    assert "부정으로 끝나는 첫마디 후보가 3개임(2개까지" in prompts[1] and story["warnings"] == []
+    _, _, prompts = _write(many, hook=HOOKS[0])  # 사용자가 고른 첫마디면 묻지 않는다
+    assert len(prompts) == 1
+    assert [stories.is_denial(sample.scenes[0][1]) for sample in stories.EXAMPLES] == [False, True]  # 본보기의 첫 줄도 서로 다른 꼴
+
+
+def test_weak_ending_is_fixed_alone():
+    """줄기 밖의 남은 사실로 끝난 대본(12-31 시험): 맺음만 고치고, 그 사실에 딸린 숫자가 빠져도 새것을 받는다."""
+    weak = [*ONE_THREAD[:8], ("맺음", "지금 걸린 종은 1985년에 새로 만든 종이에요.", ["c10"])]
+    noted = {**PASS, "problems": [{"kind": "ending", "scenes": [], "why": "남은 사실로 끝남"}]}
+    texts, story, prompts, _ = _bell(_bell_answer(weak), _bell_answer(ONE_THREAD), reviews=[noted, PASS], hook=ONE_THREAD[0][1])
+    assert "고칠 장면은 9번뿐입니다" in prompts[1] and "장면 9: 맺음이 약해요" in prompts[1] and "ending도 다시 정합니다" in prompts[1]
+    assert texts == _texts(ONE_THREAD) and story["warnings"] == []
+    scenes = [{"text": text} for text in _texts(ONE_THREAD)]
+    assert reviews.finish(noted, scenes, given=frozenset({9})) == []  # 사용자가 정한 맺는 말
+
+
+def test_question_the_script_raised_is_answered_by_one_more_scene():
+    short = [*ONE_THREAD[:3], *ONE_THREAD[4:]]
+    noted = {**PASS, "problems": [{"kind": "open", "scenes": [3], "why": "왜 종이었는지 c4로 풀 것"}]}
+    texts, story, prompts, _ = _bell(_bell_answer(short), _bell_answer(ONE_THREAD), reviews=[noted, PASS], hook=ONE_THREAD[0][1])
+    assert "스스로 낸 물음을 풀지 않고 끝나요" in prompts[1] and "장면 하나를 뒤에 더해도" in prompts[1]
+    assert texts == _texts(ONE_THREAD) and story["review"]["rewritten"]
 
 
 def test_try_script_can_only_review_a_saved_script(tmp_path, capsys):

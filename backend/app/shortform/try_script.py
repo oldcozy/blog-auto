@@ -100,7 +100,7 @@ def review(topic: str, title: str, facts: dict, scenes: list[dict], wish: str, a
 def report(scenes: list[dict], story: dict, claims: list[dict]) -> str:
     texts = {claim["id"]: claim["text"] for claim in claims}
     lines = ["[첫마디 후보]", *(f"{'*' if hook == story['hook'] else ' '} {hook}" for hook in story["hooks"] or [story["hook"]]), ""]
-    lines += [f"{name}: {story[key] or '-'}" for name, key in (("제목의 질문", "title_question"), ("주인공", "lead"), ("답", "answer"), ("빗나간 짐작", "expect"))]
+    lines += [f"{name}: {story[key] or '-'}" for name, key in (("제목의 질문", "title_question"), ("주인공", "lead"), ("답", "answer"), ("빗나간 짐작", "expect"), ("맺음", "ending"))]
     lines += [f"줄기 {n}: {step}" for n, step in enumerate(story["steps"], start=1)]
     lines += ["", "[대본]"]
     for scene in scenes:

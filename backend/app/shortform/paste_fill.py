@@ -182,7 +182,7 @@ def _plain_story(data: dict, scenes: list[dict]) -> dict:
     people = [{"name": writer._text(who.get("name"), 40), "look": writer._text(who.get("look"), 200)}
               for who in absurd._dicts(data.get("characters"))[:PEOPLE_MAX] if writer._text(who.get("name"), 40)]
     return {"hooks": [], "hook": plain_text(scenes[0]["text"]), "new_title": "", "drop": [], "chosen": "", "characters": people,
-            "warnings": stories.style_problems(scenes) + stories.size_problems(scenes)}
+            "warnings": stories.style_problems(scenes) + stories.size_problems(scenes, count=stories.PASTED_SCENES)}
 
 
 def fake_answer(job: FillJob) -> dict:

@@ -66,7 +66,7 @@ DEFAULT_INTERESTS = (
 )
 
 # 대본 꼴(이슈 #67 레퍼런스 실측): 말 속도 약 7.2자/초(공백 제외) → 60초 ≈ 430자, 장면 12~15개(컷 4~5초)였다.
-# 이슈 #142부터 55초까지(약 400자, 60초를 채우려고 이야기와 상관없는 사실을 넣지 않게), #291부터 줄기가 짧으면 더 짧아도 된다(stories.SHORT_SECONDS·SHORT_SCENES)
+# 이슈 #142부터 55초까지(약 400자, 60초를 채우려고 이야기와 상관없는 사실을 넣지 않게), #291부터 줄기가 짧으면 더 짧아도 된다(stories.SECONDS·SCENES)
 CHARS_PER_SECOND = 7.2
 # 장면(컷 하나) 글 상한, 띄어쓰기 포함·강조 표시 빼고. 430자를 장면 14개에 나누면 장면마다 공백 빼고 약 31자(띄어쓰기 넣어 약 38자,
 # 4~5초)라 여유를 둔다. limits.TEXT_MAX(26, 클립 해설형 값)로는 16장면에 약 340자(47초)밖에 못 담는다
@@ -1046,7 +1046,7 @@ def write_story(topic: str, title: str, research_data: dict, scenes_target: int,
         story = stories.read(data, claim_ids, first, fixed, title)
         warnings = stories.problems(scenes, story, first, fixed, facts)
         if sized:
-            warnings += stories.size_problems(scenes, (stories.SHORT_SECONDS[0], target_seconds), stories.SHORT_SCENES)
+            warnings += stories.size_problems(scenes, (stories.SECONDS[0], target_seconds))
         if strict or count is not None:
             asks += [*warnings, *stories.asks(scenes, story, claim_ids, fixed)]
         if count is not None:
@@ -1193,7 +1193,7 @@ def fake_script(topic: str, research_data: dict, hook: str = "") -> str:
     return json.dumps({"picture_look": "photo", "picture_look_why": "가짜 추천이에요", "visual_style": "Soft pastel illustration look.",
                        "hooks": [] if hook else [first_line, *(f"{head}, {tail}" for tail in ("알고 보면 정반대입니다.", "그 쓰임이 아닙니다.", "사실 필요 없을지도 모릅니다.", "보이는 게 다가 아니죠."))],
                        "hook": hook or first_line, "title_question": f"{head}은(는) 왜 그럴까?", "lead": head, "answer": "쓰임새 때문이다.",
-                       "expect": "그냥 그런 줄 안다.", "steps": [f"이어지는 일 {i}" for i in (1, 2)],
+                       "expect": "그냥 그런 줄 안다.", "ending": "오늘도 그렇게 쓴다.", "steps": [f"이어지는 일 {i}" for i in (1, 2)],
                        "drop": [f"{cid}: 답과 상관없음" for cid in unused],
                        "scenes": [{"text": t, "part": parts[i - 1], "claim_ids": c, "names": [],
                                    "visual": {"kind": "card", "shot": shot, "setting": f"Setting {i}", "change": f"빈 접시 {i} → 접시에 과일이 놓임",

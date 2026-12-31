@@ -87,7 +87,7 @@ def _write(answers: list[str], topic: str = TOPIC):
 
 def test_example_things_do_not_leak_into_another_topic():
     made, asked = _write([_script("노즐"), _script("안전장치")])
-    assert "주유기" not in asked[0] and asked[0].count("보신각 종은 원래 새해") == 1  # 본보기는 story.EXAMPLES 하나만(#159)
+    assert "주유기" not in asked[0] and asked[0].count("보신각 종은 꼭 33번 울립니다") == 1  # 본보기는 story.EXAMPLES 하나만(#159)
     assert "옮겨 왔어요: 노즐" in asked[1]
     assert not examples.leaked(TOPIC, " ".join(scene["text"] for scene in made))
     assert any("안전장치" in scene["text"] for scene in made)
