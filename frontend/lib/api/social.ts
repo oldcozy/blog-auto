@@ -1,4 +1,4 @@
-// 유튜브 연결과 숏폼 올리기(docs/tasks/shortform-upload.md, #226).
+// 유튜브·인스타 연결과 숏폼 올리기(docs/tasks/shortform-upload.md, #226 · instagram-upload.md, #262).
 import { json, request } from "./core";
 
 export type YoutubeConnection = {
@@ -15,6 +15,13 @@ export type YoutubeConnection = {
   redirect_uri: string;
   /** 구글에서 돌아오는 앱 주소. 지금 연 주소와 다르면 그 주소로 열어야 연결된다 */
   public_origin: string;
+};
+
+/** 인스타 연결(docs/tasks/instagram-upload.md, #262). channel_title은 @이름, client_id는 메타 앱 ID */
+export type InstagramConnection = YoutubeConnection & {
+  config_id: string;
+  /** 연결이 끝나는 날. 메타가 알려 주지 않으면 null */
+  expires_at: string | null;
 };
 
 export type UploadStatus = "draft" | "queued" | "uploading" | "checking" | "unknown" | "done" | "failed";
@@ -57,6 +64,15 @@ export const youtubeApi = {
   /** 구글 화면 주소. 받으면 그 주소로 옮겨 간다 */
   connect: () => request<{ url: string }>("/social/youtube/connect", json("POST")),
   disconnect: () => request<YoutubeConnection & { revoked: boolean }>("/social/youtube", { method: "DELETE" }),
+};
+
+export const instagramApi = {
+  get: () => request<InstagramConnection>("/social/instagram"),
+  saveApp: (client_id: string, client_secret: string, config_id: string) =>
+    request<InstagramConnection>("/social/instagram/app", json("PUT", { client_id, client_secret, config_id })),
+  /** 페이스북 화면 주소. 받으면 그 주소로 옮겨 간다 */
+  connect: () => request<{ url: string }>("/social/instagram/connect", json("POST")),
+  disconnect: () => request<InstagramConnection & { revoked: boolean }>("/social/instagram", { method: "DELETE" }),
 };
 
 const at = (id: number, action = "") => `/shortforms/${id}/uploads/youtube${action}`;
@@ -107,3 +123,5 @@ export function uploadProblems(text: UploadText, limits: YoutubeUpload["limits"]
 
 export const whenLabel = (iso: string) =>
   new Date(iso).toLocaleString("ko-KR", { month: "long", day: "numeric", hour: "numeric", minute: "2-digit" });
+
+export const dayLabel = (iso: string) => new Date(iso).toLocaleDateString("ko-KR", { month: "long", day: "numeric" });

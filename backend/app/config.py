@@ -124,6 +124,9 @@ class Settings(BaseSettings):
     google_token_url: str = "https://oauth2.googleapis.com/token"
     google_revoke_url: str = "https://oauth2.googleapis.com/revoke"
     youtube_api_base: str = "https://www.googleapis.com"
+    # 인스타 연결(이슈 #262): 페이스북 로그인 화면과 그래프 API. 위와 같은 까닭으로 설정으로 둔다
+    meta_auth_url: str = "https://www.facebook.com/v27.0/dialog/oauth"
+    meta_graph_base: str = "https://graph.facebook.com/v27.0"
 
 
 @lru_cache

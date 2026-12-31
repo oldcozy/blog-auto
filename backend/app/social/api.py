@@ -1,6 +1,7 @@
-"""유튜브 연결(/api/social/youtube)과 숏폼 올리기(/api/shortforms/{id}/uploads/youtube). 규칙은 docs/tasks/shortform-upload.md.
+"""유튜브·인스타 연결(/api/social/youtube, /api/social/instagram)과 숏폼 올리기(/api/shortforms/{id}/uploads/youtube).
 
-- 구글 앱 값은 관리자만 넣고, 연결은 사용자마다 자기 것만 본다(주소에 사용자 번호가 없다). 숏폼은 주인만(남의 편은 보기도 403).
+규칙은 docs/tasks/shortform-upload.md, 인스타는 docs/tasks/instagram-upload.md.
+- 구글·메타 앱 값은 관리자만 넣고, 연결은 사용자마다 자기 것만 본다(주소에 사용자 번호가 없다). 숏폼은 주인만(남의 편은 보기도 403).
 - 비밀값은 어떤 응답에도 넣지 않는다. 틀린 입력을 되돌려 보내는 FastAPI의 422에도 실리지 않게 앱 값은 직접 읽는다.
 """
 
@@ -14,7 +15,7 @@ from sqlalchemy.orm import Session
 from app import models
 from app.auth import admin_user, current_user
 from app.db import get_session
-from app.social import accounts, uploads
+from app.social import accounts, instagram, uploads
 
 router = APIRouter(prefix="/api")
 
@@ -32,12 +33,21 @@ class ConnectionOut(BaseModel):
     public_origin: str
 
 
+class InstagramOut(ConnectionOut):
+    config_id: str  # 관리자에게만(client_id는 메타 앱 ID)
+    expires_at: datetime | None  # 연결이 끝나는 날. 없으면 null
+
+
 class ConnectOut(BaseModel):
     url: str
 
 
 class DisconnectOut(ConnectionOut):
     revoked: bool  # False면 구글 쪽 권한이 거둬졌는지 확인하지 못했다
+
+
+class InstagramDisconnectOut(InstagramOut):
+    revoked: bool
 
 
 class UploadText(BaseModel):
@@ -59,12 +69,17 @@ def get_connection(session: Session = Depends(get_session), user: models.User = 
     return accounts.view(session, user)
 
 
-async def _app_values(request: Request, _: models.User = Depends(admin_user)) -> tuple[str, str]:
+async def _json(request: Request) -> dict | None:
     try:
         data = await request.json()
     except ValueError:
-        data = None
-    if not isinstance(data, dict):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+async def _app_values(request: Request, _: models.User = Depends(admin_user)) -> tuple[str, str]:
+    data = await _json(request)
+    if data is None:
         raise HTTPException(422, "Client ID와 Client secret을 확인해 주세요")
     try:
         return accounts.clean_app(data.get("client_id"), data.get("client_secret"))
@@ -107,6 +122,60 @@ def disconnect(session: Session = Depends(get_session), user: models.User = Depe
     except accounts.AccountError as exc:
         raise HTTPException(409, str(exc)) from None
     return {**accounts.view(session, user), "revoked": revoked}
+
+
+# ---------- 인스타 연결 ----------
+
+@router.get("/social/instagram", response_model=InstagramOut)
+def get_instagram(session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> dict:
+    return instagram.view(session, user)
+
+
+async def _meta_values(request: Request, _: models.User = Depends(admin_user)) -> tuple[str, str, str]:
+    data = await _json(request)
+    if data is None:
+        raise HTTPException(422, "앱 ID, 앱 시크릿, 구성 ID를 확인해 주세요")
+    try:
+        return instagram.clean_app(data.get("client_id"), data.get("client_secret"), data.get("config_id"))
+    except accounts.AccountError as exc:
+        raise HTTPException(422, str(exc)) from None
+
+
+@router.put("/social/instagram/app", response_model=InstagramOut)
+def save_meta_app(values: tuple[str, str, str] = Depends(_meta_values), session: Session = Depends(get_session),
+                  user: models.User = Depends(admin_user)) -> dict:
+    try:
+        instagram.save_app(session, *values)
+    except accounts.AccountError as exc:
+        raise HTTPException(409, str(exc)) from None
+    return instagram.view(session, user)
+
+
+@router.post("/social/instagram/connect", response_model=ConnectOut)
+def connect_instagram(session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> dict:
+    """페이스북 화면 주소를 돌려준다. 화면이 그 주소로 옮겨 간다."""
+    try:
+        return {"url": instagram.begin(session, user.id)}
+    except accounts.AccountError as exc:
+        raise HTTPException(409, str(exc)) from None
+
+
+@router.get("/social/instagram/callback", include_in_schema=False)
+def instagram_callback(state: str = "", code: str = "", error: str = "", session: Session = Depends(get_session),
+                       user: models.User = Depends(current_user)) -> RedirectResponse:
+    """페이스북이 사용자의 브라우저를 돌려보내는 곳. #instagram은 그 카드로 내려가고, 페이스북이 주소 끝에 붙이는 #_=_도 지운다."""
+    result = instagram.finish(session, user.id, state, code, error)
+    return RedirectResponse(f"/account?instagram={result}#instagram", status_code=303,
+                            headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+
+
+@router.delete("/social/instagram", response_model=InstagramDisconnectOut)
+def disconnect_instagram(session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> dict:
+    try:
+        revoked = instagram.disconnect(session, user.id)
+    except accounts.AccountError as exc:
+        raise HTTPException(409, str(exc)) from None
+    return {**instagram.view(session, user), "revoked": revoked}
 
 
 # ---------- 올리기 ----------

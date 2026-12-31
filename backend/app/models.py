@@ -1328,7 +1328,8 @@ class MotionAgentConnection(Base):
 
 
 # ---------- 바깥에 올리기(이슈 #226, docs/tasks/shortform-upload.md) ----------
-SOCIAL_YOUTUBE = "youtube"  # 올릴 곳. 인스타는 다음 배정에서 더한다(표는 그대로 쓴다)
+SOCIAL_YOUTUBE = "youtube"  # 올릴 곳
+SOCIAL_INSTAGRAM = "instagram"  # 연결만(이슈 #262, docs/tasks/instagram-upload.md). 올리기는 다음 배정
 SOCIAL_CONNECTED = "connected"
 SOCIAL_LOST = "lost"  # 연결이 풀림: 사용자가 다시 연결해야 한다
 SOCIAL_NONE = "none"  # 연결한 적이 없거나(연결하러 간 동안) 끊은 것
@@ -1345,7 +1346,7 @@ UPLOAD_EDITABLE = (UPLOAD_DRAFT, UPLOAD_FAILED)
 
 
 class SocialApp(Base):
-    """올릴 곳의 앱 값(구글 앱의 Client ID·Client secret). 앱 전체에 올릴 곳마다 하나, 관리자만 바꾼다."""
+    """올릴 곳의 앱 값(구글 앱의 Client ID·Client secret, 메타 앱의 앱 ID·앱 시크릿). 앱 전체에 올릴 곳마다 하나, 관리자만 바꾼다."""
 
     __tablename__ = "social_apps"
 
@@ -1353,6 +1354,7 @@ class SocialApp(Base):
     platform: Mapped[str] = mapped_column(String(20), unique=True)
     client_id: Mapped[str] = mapped_column(String(300), default="")
     client_secret_enc: Mapped[str] = mapped_column(Text, default="")  # 암호화(app/social/vault.py)
+    config_id: Mapped[str] = mapped_column(String(100), default="", server_default="")  # 메타 로그인의 구성 ID(비밀 아님)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
 
 
@@ -1372,6 +1374,7 @@ class SocialAccount(Base):
     scopes: Mapped[str] = mapped_column(Text, default="")
     connected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)  # 연결이 살아 있다고 마지막으로 확인한 때
+    token_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)  # 연결이 끝나는 날(인스타). 없으면 null
     # 연결하러 간 동안의 표시(한 번만 쓰고 지운다). state는 해시만 둔다
     state_hash: Mapped[str] = mapped_column(String(64), default="")
     verifier_enc: Mapped[str] = mapped_column(Text, default="")
