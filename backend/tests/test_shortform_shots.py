@@ -13,7 +13,8 @@ from app.ai import shortform as writer
 from app.shortform import providers
 
 
-REVIEW_PASS = json.dumps({"answers_title": True, "answer_scenes": list(range(1, 17)), "problems": []})  # 대본 검토(#159)에 걸리지 않음
+REVIEW_PASS = json.dumps({"answers_title": True, "answer_scenes": [2], "problems": [],
+                          "lines": [{"n": n, "link": "앞 줄의 말"} for n in range(2, 17)]})  # 대본 검토(#159)에 걸리지 않음
 
 
 def _visuals(*plan):
