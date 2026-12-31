@@ -2,7 +2,7 @@
 
 import { useRef, useState } from "react";
 
-import { CLIP_MEDIA, clipApi, type Clip, type ClipMedia } from "@/lib/api";
+import { ApiError, CLIP_MEDIA, clipApi, type Clip, type ClipMedia } from "@/lib/api";
 
 import css from "../clips.module.css";
 import { splitClipError } from "../clipText";
@@ -44,6 +44,7 @@ export function MediaPanel({
     setError("");
     let current = media;
     const skipped: string[] = [];
+    const refused: string[] = []; // 그 파일만 못 받은 까닭. 나머지는 이어서 올린다
     for (const [index, file] of files.entries()) {
       if (file.size > clip.media_max_mb * 1024 * 1024) {
         skipped.push(file.name);
@@ -57,13 +58,15 @@ export function MediaPanel({
         onChange(current);
         onUploaded?.(item);
       } catch (e) {
-        setError((e as Error).message);
-        break;
+        const fileProblem = e instanceof ApiError && [400, 413, 415].includes(e.status);
+        refused.push(`${file.name}: ${(e as Error).message}`);
+        if (!fileProblem) break;
       } finally {
         setProgress(null);
       }
     }
-    if (skipped.length) setError(`${clip.media_max_mb}MB가 넘어 뺐어요: ${skipped.join(", ")}. 휴대폰 사진 앱에서 짧게 잘라 올려 주세요.`);
+    if (skipped.length) refused.push(`${clip.media_max_mb}MB가 넘어 뺐어요: ${skipped.join(", ")}. 휴대폰 사진 앱에서 짧게 잘라 올려 주세요.`);
+    setError(refused.join("\n"));
   }
 
   async function saveNote(item: ClipMedia) {
@@ -104,11 +107,6 @@ export function MediaPanel({
       <p className="hint" role="note">
         올린 영상·사진 속 얼굴은 가려지지 않아요.
       </p>
-      {error && (
-        <p className="notice error" role="alert">
-          {error}
-        </p>
-      )}
 
       {media.length === 0 && <p className="muted small">아직 올린 영상·사진이 없어요.</p>}
       {media.map((item, index) => {
@@ -181,6 +179,11 @@ export function MediaPanel({
             accept={`${CLIP_MEDIA.videoAccept},${CLIP_MEDIA.photoAccept}`}
             onChange={(e) => send(e.target.files)}
           />
+          {error && (
+            <p className="notice error" role="alert" style={{ whiteSpace: "pre-line" }}>
+              {error}
+            </p>
+          )}
           <div className="actions" style={{ marginTop: 12 }}>
             <button type="button" className="btn grow" disabled={uploading || full} onClick={() => input.current?.click()}>
               {uploading ? `${label}올리는 중 ${Math.round((progress ?? 0) * 100)}%` : full ? "더 올릴 수 없어요" : "영상·사진 올리기"}

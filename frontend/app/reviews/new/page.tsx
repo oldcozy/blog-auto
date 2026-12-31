@@ -118,7 +118,10 @@ export default function NewReviewPage() {
       router.replace(`/reviews/${review.id}`);
     } catch (err) {
       if (isRedirectingToLogin()) return;
-      setError(err instanceof ApiError ? err.message : "올리지 못했어요.");
+      const message = err instanceof ApiError ? err.message : "올리지 못했어요.";
+      // 고른 칸에는 번호만 보이므로 몇 번 사진인지도 알려 준다
+      const bad = photos.findIndex((p) => message.startsWith(`${p.file.name.replace(/\.[^.]+$/, "")}.`));
+      setError(bad < 0 ? message : `사진 ${bad + 1} · ${message}`);
       setSubmitting(false);
       setProgress("");
     }
