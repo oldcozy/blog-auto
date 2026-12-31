@@ -256,3 +256,13 @@ def test_restart_block_prints_no_number_when_db_is_unreadable(tmp_path, monkeypa
     out = capsys.readouterr()
     assert out.out == "" and out.err
     engine.dispose()
+
+
+def test_upload_name_follows_where_it_goes(rows):
+    before = _busy()
+    _add(rows, models.ShortformUpload(shortform_id=987654, platform=models.SOCIAL_INSTAGRAM,
+                                      status=models.UPLOAD_UPLOADING, beat_at=now()))
+    after = _busy()
+    assert after["인스타 올리기"] - before["인스타 올리기"] == 1
+    assert after["유튜브 올리기"] == before["유튜브 올리기"]
+    assert sum(after.values()) - sum(before.values()) == 1
