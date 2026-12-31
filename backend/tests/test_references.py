@@ -1,6 +1,9 @@
 """참고 블로그: 주소 정규화, 구성 뼈대 추출(문장 미저장), 등록 API, 컨셉 반영."""
 
 import io
+import re
+import urllib.error
+import urllib.request
 
 import pytest
 from fastapi.testclient import TestClient
@@ -94,3 +97,18 @@ def test_reference_prompt_uses_skeleton():
     # 뼈대가 없으면(참고 글이 지워짐) 담백하게로(2026-12-14 사용자 결정, 전에는 네이버 감성)
     fallback = build_prompt(Memo("시험", "", "", "", decor_style="ref:1"), 1)
     assert "[꾸미기: 담백하게]" in fallback and "[참고 구성]" not in fallback
+
+
+@pytest.mark.parametrize(("error", "expected"), [
+    (urllib.error.HTTPError("u", 404, "Not Found", None, None), "주소와 공개 글인지 확인"),
+    (urllib.error.HTTPError("u", 503, "Unavailable", None, None), "잠시 뒤 다시"),
+    (TimeoutError("timed out"), "잠시 뒤 다시"),
+])
+def test_fetch_failure_says_what_to_do_in_korean(monkeypatch, error, expected):
+    def fail(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(urllib.request, "urlopen", fail)
+    with pytest.raises(references.ReferenceError_) as caught:
+        references.fetch("https://m.blog.naver.com/tester/123456789")
+    assert expected in str(caught.value) and not re.search("[A-Za-z]", str(caught.value))

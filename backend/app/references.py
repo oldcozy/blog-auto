@@ -6,13 +6,16 @@
 """
 
 import html
+import http.client
 import re
+import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 
 FETCH_TIMEOUT_SECONDS = 15
 MAX_HTML_BYTES = 3 * 1024 * 1024
+RETRY_LATER = "글을 불러오지 못했어요. 잠시 뒤 다시 등록해 주세요"
 USER_AGENT = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130 Mobile Safari/537.36"
 
 # 참고 글에서 자주 쓰는 강조 색을 지시문의 색 이름으로 바꾼다. 나머지 색은 '색'으로만 남긴다.
@@ -56,8 +59,12 @@ def fetch(raw_url: str) -> Reference:
     try:
         with urllib.request.urlopen(request, timeout=FETCH_TIMEOUT_SECONDS) as response:
             page = response.read(MAX_HTML_BYTES).decode("utf-8", errors="replace")
-    except OSError as exc:
-        raise ReferenceError_(f"글을 불러오지 못했습니다: {exc}") from exc
+    except urllib.error.HTTPError as exc:
+        if exc.code in (400, 403, 404, 410):
+            raise ReferenceError_("글을 찾지 못했어요. 주소와 공개 글인지 확인하고 다시 등록해 주세요") from exc
+        raise ReferenceError_(RETRY_LATER) from exc
+    except (OSError, http.client.HTTPException) as exc:
+        raise ReferenceError_(RETRY_LATER) from exc
     skeleton = extract_skeleton(page)
     if not skeleton:
         raise ReferenceError_("글 본문을 찾지 못했습니다. 공개 글인지, 스마트에디터로 쓴 글인지 확인해 주세요")

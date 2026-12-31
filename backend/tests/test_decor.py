@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from app import worker
-from app.ai.base import Memo, StoreInfo, build_prompt
+from app.ai.base import SAMPLE_REFERENCE_NOTE, Memo, StoreInfo, build_prompt
 from app.main import app
 
 
@@ -98,6 +98,16 @@ def test_missing_reference_falls_back_to_plain():
     for style in ("ref:999", "ref:1,2", "ref:auto"):
         prompt = build_prompt(Memo("대게", "", "", "", decor_style=style), 1)
         assert "[꾸미기: 담백하게]" in prompt and "[꾸미기: 네이버 감성]" not in prompt
+
+
+def test_shape_from_reference_and_tone_from_samples_only_when_both():
+    sample = ["제가 쓴 글입니다. " * 10]
+    ref = Memo("대게", "", "", "", decor_style="ref:1", reference_skeleton="[가운데] 2줄 (줄당 약 15자)")
+    both = build_prompt(ref, 1, sample)
+    assert SAMPLE_REFERENCE_NOTE + "\n" in both
+    for one in (build_prompt(ref, 1), build_prompt(ref, 1, []), build_prompt(Memo("대게", "", "", ""), 1, sample),
+                build_prompt(Memo("대게", "", "", "", decor_style="ref:1"), 1, sample)):  # 참고 글이 지워짐
+        assert SAMPLE_REFERENCE_NOTE not in one
 
 
 def test_samples_take_priority_for_emoji_amount():

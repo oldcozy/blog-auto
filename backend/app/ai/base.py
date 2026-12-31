@@ -235,6 +235,10 @@ LENGTH_MIN = 400
 LENGTH_MAX = {"naver": 1200, "plain": 1200, "review": 1600, "ref": 1600}
 
 SAMPLE_DECOR_NOTE = "- [문체 샘플]이 있으면 이모지와 'ㅎㅎ' 같은 표현을 쓰는 양은 꾸미기 규칙보다 샘플을 우선해."
+SAMPLE_REFERENCE_NOTE = (
+    "- [문체 샘플]과 [참고 구성]이 함께 있으니 줄 길이, 정렬, 색, 문단 모양은 [참고 구성]을 따르고, "
+    "[문체 샘플]에서는 어미, 표현, 이모지만 가져와(문장 길이와 문단 호흡은 따르지 마)."
+)
 
 
 def _style_section(style_samples: list[str]) -> str:
@@ -457,6 +461,8 @@ def build_prompt(
         # 참고 글을 못 찾았거나(지워짐) 고르지 않았으면 담백하게(2026-12-14 사용자 결정). naver·review는 예전 글만
         decor_rules = STYLE_RULES.get(memo.decor_style, PLAIN_STYLE_RULES)
     sample_decor_note = SAMPLE_DECOR_NOTE + "\n" if style_section else ""
+    if style_section and use_reference:
+        sample_decor_note += SAMPLE_REFERENCE_NOTE + "\n"
     if use_reference:
         concept, heading_rule, section_rule = "ref", "소제목(##)은 [참고 구성]에 있을 때만 써.", SECTION_REFERENCE
     elif memo.decor_style == "review":

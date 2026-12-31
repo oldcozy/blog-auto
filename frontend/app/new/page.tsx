@@ -77,6 +77,7 @@ export default function NewPost() {
   const [photos, setPhotos] = useState<PickedPhoto[]>([]);
   const [decor, setDecor] = useState<Decor>(EMPTY_DECOR);
   const decorTouched = useRef(false); // 사용자가 꾸미기를 직접 고르거나 임시 저장을 불러왔으면 기본값으로 덮지 않는다
+  const [decorFromLast, setDecorFromLast] = useState(false); // 지난번 값이 그대로 골라져 있는지
   const [submitting, setSubmitting] = useState(false);
   const [progress, setProgress] = useState<Progress | null>(null);
   const [error, setError] = useState("");
@@ -161,6 +162,7 @@ export default function NewPost() {
       ({ decor_style }) => {
         if (stopped || decorTouched.current || refIds(decor_style).length === 0) return;
         setDecor((current) => (current.decor_style === "plain" ? { ...current, decor_style } : current));
+        setDecorFromLast(true);
       },
       () => {}, // 못 불러오면 담백하게로 둔다
     );
@@ -451,12 +453,13 @@ export default function NewPost() {
           <section className="card" aria-labelledby="options-heading">
             <h2 id="options-heading">참고 블로그 선택</h2>
             <p className="card-sub">
-              {refIds(decor.decor_style).length ? `참고 블로그 ${refIds(decor.decor_style).length}개 · 지난번처럼 골라져 있어요. ` : ""}안 고르면 담백하게 써요.
+              {decorFromLast && refIds(decor.decor_style).length ? `참고 블로그 ${refIds(decor.decor_style).length}개 · 지난번처럼 골라져 있어요. ` : ""}안 고르면 담백하게 써요.
             </p>
             <DecorFields
               value={decor}
               onChange={(style) => {
                 decorTouched.current = true;
+                setDecorFromLast(false);
                 setDecor((current) => ({ ...current, decor_style: style }));
               }}
               disabled={submitting}

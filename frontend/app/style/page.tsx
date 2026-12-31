@@ -1,11 +1,12 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 
 import { CodexLoginPanel } from "@/components/CodexLoginPanel";
 import { ReferenceManager } from "@/components/ReferenceManager";
 import { api, type StyleSample } from "@/lib/api";
+import { DraftNotice, useDraft } from "@/lib/draft";
 
 const MAX_SAMPLES = 5;
 const MIN_CHARS = 100;
@@ -14,10 +15,15 @@ const USED_CHARS = 2000;
 
 export default function StylePage() {
   const [samples, setSamples] = useState<StyleSample[] | null>(null);
-  const [title, setTitle] = useState("");
-  const [body, setBody] = useState("");
+  // 적던 샘플은 이 기기에 계정별로 남고 저장하면 지운다
+  const title = useDraft("style-sample:title", "", 200);
+  const body = useDraft("style-sample:body", "", 20000);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState(""); // 목록을 못 읽음
+  const [saveError, setSaveError] = useState("");
+  const [removeError, setRemoveError] = useState("");
+  const [saved, setSaved] = useState(false);
+  const result = useRef<HTMLParagraphElement>(null);
   const [confirming, setConfirming] = useState<number | null>(null);
 
   useEffect(() => {
@@ -27,21 +33,28 @@ export default function StylePage() {
       .catch((e: Error) => setError(e.message));
   }, []);
 
-  const length = body.trim().length;
+  // 새 항목이 위에 끼면 버튼 자리가 밀릴 수 있어 결과가 보이게 맞춘다
+  useEffect(() => {
+    if (saved || saveError) result.current?.scrollIntoView({ block: "nearest" });
+  }, [saved, saveError]);
+
+  const length = body.text.trim().length;
   const count = samples?.length ?? 0;
   const full = count >= MAX_SAMPLES;
 
   async function add(event: FormEvent) {
     event.preventDefault();
     setBusy(true);
-    setError("");
+    setSaveError("");
+    setSaved(false);
     try {
-      const created = await api.createStyleSample({ title, body });
+      const created = await api.createStyleSample({ title: title.text, body: body.text });
       setSamples((current) => [...(current ?? []), created]);
-      setTitle("");
-      setBody("");
+      title.clear();
+      body.clear();
+      setSaved(true);
     } catch (e) {
-      setError((e as Error).message);
+      setSaveError((e as Error).message);
     } finally {
       setBusy(false);
     }
@@ -49,13 +62,14 @@ export default function StylePage() {
 
   async function remove(id: number) {
     setBusy(true);
-    setError("");
+    setRemoveError("");
+    setSaved(false);
     try {
       await api.deleteStyleSample(id);
       setSamples((current) => (current ?? []).filter((sample) => sample.id !== id));
       setConfirming(null);
     } catch (e) {
-      setError((e as Error).message);
+      setRemoveError((e as Error).message);
     } finally {
       setBusy(false);
     }
@@ -96,9 +110,15 @@ export default function StylePage() {
                   </span>
                 </div>
                 <p className="sample-body">{sample.body.slice(0, 300)}</p>
+                {[...sample.body].length > USED_CHARS && (
+                  <p className="muted small" style={{ margin: "4px 0 0" }}>
+                    긴 글이라 앞의 {USED_CHARS.toLocaleString("ko-KR")}자까지만 참고해요.
+                  </p>
+                )}
                 {confirming === sample.id ? (
                   <div className="confirm" role="alert">
                     <p>이 샘플을 뺄까요? 다음 초안부터 이 글의 말투는 참고하지 않아요.</p>
+                    {removeError && <p className="notice error">{removeError}</p>}
                     <div className="actions">
                       <button className="btn danger solid grow" disabled={busy} onClick={() => remove(sample.id)}>
                         빼기
@@ -109,7 +129,16 @@ export default function StylePage() {
                     </div>
                   </div>
                 ) : (
-                  <button type="button" className="link-btn danger" disabled={busy} onClick={() => setConfirming(sample.id)}>
+                  <button
+                    type="button"
+                    className="link-btn danger"
+                    style={{ minHeight: 40, minWidth: 40 }}
+                    disabled={busy}
+                    onClick={() => {
+                      setRemoveError("");
+                      setConfirming(sample.id);
+                    }}
+                  >
                     빼기
                   </button>
                 )}
@@ -129,17 +158,24 @@ export default function StylePage() {
                 이름
                 <span className="hint">구분용이에요. 비워도 돼요</span>
               </label>
-              <input id="sample-title" type="text" maxLength={200} value={title} onChange={(e) => setTitle(e.target.value)} />
+              <input id="sample-title" type="text" {...title.input} />
+              <DraftNotice draft={title} />
               <label htmlFor="sample-body">
                 글 본문
                 <span className="hint">내가 쓴 블로그 글을 그대로 붙여넣으세요. 평소 말투가 잘 드러난 글일수록 좋아요</span>
               </label>
-              <textarea id="sample-body" rows={10} maxLength={20000} value={body} onChange={(e) => setBody(e.target.value)} />
+              <textarea id="sample-body" rows={10} {...body.input} />
+              <DraftNotice draft={body} />
               <p className="muted small" style={{ margin: "6px 0 0" }}>
                 {length.toLocaleString("ko-KR")}자
                 {length > USED_CHARS && ` · 앞의 ${USED_CHARS.toLocaleString("ko-KR")}자까지만 참고해요`}
                 {length > 0 && length < MIN_CHARS && ` · ${MIN_CHARS}자 이상 넣어 주세요`}
               </p>
+              {saveError && (
+                <p ref={result} className="notice error" role="alert">
+                  {saveError}
+                </p>
+              )}
               <div className="actions">
                 <button type="submit" className="btn primary grow" disabled={busy || length < MIN_CHARS}>
                   샘플 저장
@@ -147,6 +183,11 @@ export default function StylePage() {
               </div>
             </form>
           ))}
+        {saved && (
+          <p ref={result} className="notice ok" role="status">
+            넣었어요. 다음에 만드는 초안부터 반영돼요.
+          </p>
+        )}
       </section>
 
       <ReferenceManager />
