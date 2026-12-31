@@ -372,7 +372,7 @@ function Progress({ upload }: { upload: Upload }) {
             </p>
           ) : (
             <p className="notice" role="status">
-              {upload.verifying ? "공개로 되었는지 유튜브에서 확인하고 있어요." : "올라갔어요. 공개로 되었는지는 확인하지 못했어요. [유튜브에서 보기]로 봐 주세요."}
+              {upload.verifying ? "공개로 되었는지 유튜브에서 확인하고 있어요." : "올라갔어요. 공개로 되었는지는 확인하지 못했어요. 유튜브에서 직접 봐 주세요."}
             </p>
           )}
         </>
