@@ -75,7 +75,7 @@ def test_built_in_examples_pass():
 
 
 def test_prompt_has_the_rule_and_no_written_words_elsewhere():
-    prompt = stories.rules(14, 14, 48, 40, 55, topic="주유기")
+    prompt = stories.rules(14, 14, 48, 55, topic="주유기")
     assert plain_words.RULE in prompt
     assert "까닭" not in prompt.replace(plain_words.RULE, "")
 

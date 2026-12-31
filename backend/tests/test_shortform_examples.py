@@ -103,9 +103,11 @@ def test_recorded_old_script_does_not_bring_back_the_old_order(monkeypatch):
         data = {"title": TOPIC, "scenes": [{"text": f"글 {part}"} for part in parts], "flow": parts}
         monkeypatch.setattr(examples, "recorded", lambda owner: [examples.Example("x", data, False)])
         return examples.script_block(TOPIC)
-    old, new = block(["시작", "비밀", "원리", "정리", "쓸모", "맺음"]), block(["시작", "의문", "고비", "답", "지금", "맺음"])
+    old, new = block(["시작", "비밀", "원리", "정리", "쓸모", "맺음"]), block(["시작", "답", "이유", "이유", "이유", "맺음"])
     assert "비밀: " not in old and "[2단계: 차례]를 따릅니다" in old
-    assert "의문: " in new and "[2단계: 차례]" not in new
+    assert "답: " in new and "[2단계: 차례]" not in new
+    middle = block(["시작", "의문", "고비", "답", "지금", "맺음"])  # 답을 뒤로 미루던 짜임(#291 전)도 되살리지 않는다
+    assert "고비: " not in middle and "[2단계: 차례]를 따릅니다" in middle
 
 
 def test_leak_never_makes_the_script_fail():

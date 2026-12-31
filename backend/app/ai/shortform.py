@@ -66,12 +66,11 @@ DEFAULT_INTERESTS = (
 )
 
 # 대본 꼴(이슈 #67 레퍼런스 실측): 말 속도 약 7.2자/초(공백 제외) → 60초 ≈ 430자, 장면 12~15개(컷 4~5초)였다.
-# 이슈 #142부터 40~55초(약 300~400자), #159부터 장면 12~14개(stories.SECONDS·SCENES): 60초를 채우려고 이야기와 상관없는 사실을 넣지 않게
+# 이슈 #142부터 55초까지(약 400자, 60초를 채우려고 이야기와 상관없는 사실을 넣지 않게), #291부터 줄기가 짧으면 더 짧아도 된다(stories.SHORT_SECONDS·SHORT_SCENES)
 CHARS_PER_SECOND = 7.2
 # 장면(컷 하나) 글 상한, 띄어쓰기 포함·강조 표시 빼고. 430자를 장면 14개에 나누면 장면마다 공백 빼고 약 31자(띄어쓰기 넣어 약 38자,
 # 4~5초)라 여유를 둔다. limits.TEXT_MAX(26, 클립 해설형 값)로는 16장면에 약 340자(47초)밖에 못 담는다
 SCENE_TEXT_MAX = 48
-SECONDS_LOW = stories.SECONDS[0] / stories.SECONDS[1]  # 목표 길이의 이만큼(55초면 40초)부터 괜찮다
 KEYWORDS_MAX = 4  # ==핵심어== 영상 전체에서
 LENGTH_SLACK = 1.1  # 목표 길이의 10%까지는 받아 준다
 SOURCES_MAX = 12
@@ -134,11 +133,18 @@ SHOT_WIDE = ("aerial", "wide", "scale")
 SHOT_CLOSE = ("macro", "cutaway", "diagram", "front")
 WIDE_MIN = 2  # 한 편에 넓은 장면(장면이 8개보다 적으면 4개에 하나꼴)
 CLOSE_RUN_MAX = 4  # 가까운 장면이 이어지는 수
-WIDE_RULE = f"""- 넓은 장면(전경, shot은 {'·'.join(SHOT_WIDE)})을 한 편에 {WIDE_MIN}~3개 둡니다. 알맞은 자리: 첫 장면(그 물건이 있는 곳 전체를 압도적으로),
-  가운데 새 고비가 시작되는 장면(다음에 막히는 일이 어디서 벌어지는지), 마지막 장면(물러나며 끝).
+
+
+def _wide_rule(middle: str) -> str:
+    return f"""- 넓은 장면(전경, shot은 {'·'.join(SHOT_WIDE)})을 한 편에 {WIDE_MIN}~3개 둡니다. 알맞은 자리: 첫 장면(그 물건이 있는 곳 전체를 압도적으로),
+  가운데 {middle}, 마지막 장면(물러나며 끝).
   넓은 장면 바로 다음은 가까운 장면으로 해 크기 차이를 크게 하고, 가까운 장면은 {CLOSE_RUN_MAX}번 넘게 잇지 않습니다.
   속을 들여다보는 장면이 길면 그 사이에 한 걸음 물러난 장면을 하나 넣습니다(process: 물건이 쓰이며 일이 일어나는 모습, 또는 scale).
   음식·생활 물건처럼 전경이 어색하면 그 물건이 놓인 방·가게·거리 전체를 넓은 장면으로 봅니다."""
+
+
+WIDE_RULE = _wide_rule("새 고비가 시작되는 장면(다음에 막히는 일이 어디서 벌어지는지)")  # 병맛·붙여 넣은 대본·샷 계획만 다시
+WIDE_SCRIPT_RULE = _wide_rule("일이 벌어지는 곳이 바뀌는 장면")  # 담백한 대본(#291부터 고비가 없다)
 SHOT_MIN_KINDS = 4  # 한 편에 쓰는 샷 종류 최소 수(장면이 그보다 적으면 장면 수)
 # 고쳐 넣을 때 고르는 차례. archive(옛날·연도 장면)·diagram(도식)은 장면 글에 기대므로 코드가 고쳐 넣지 않는다(억지 금지)
 SHOT_FILL_ORDER = ("wide", "macro", "aerial", "process", "cutaway", "scale")
@@ -371,7 +377,7 @@ KOREA_RESEARCH_RULE = """[보는 사람: 한국 사람]
 - "지금"의 모습은 최근에 달라진 것이 있는지까지 찾아 가장 최근 것으로 올립니다."""
 KOREA_SCRIPT_RULE = """- 보는 사람은 한국 사람입니다. 가격·제도·요즘 이야기는 한국 사실을 먼저 씁니다. 한국 사실이 없어 외국 사실을 쓰면 그 장면 글에
   어느 나라인지 밝힙니다("일본에서는 …"). 나라를 밝히지 않으면 보는 사람은 한국 이야기로 듣습니다.
-- "지금"의 모습은 가장 최근 사실에 맞춥니다. 사실 목록에 최근 변화가 있으면 앞부분에서도 예전 상태를 지금 일처럼("이제는 …") 말하지 않습니다."""
+- 요즘 모습은 가장 최근 사실에 맞춥니다. 사실 목록에 최근 변화가 있으면 앞부분에서도 예전 상태를 지금 일처럼("이제는 …") 말하지 않습니다."""
 
 
 def build_research_prompt(topic: str, title: str, angle: str, wish: str = "") -> str:
@@ -510,7 +516,7 @@ def fact_lines(research_data: dict) -> str:
         if claim.get("basis"):
             head += f"·{_text(claim.get('basis'), 80)}"
         if claim.get("useful") is True:
-            head += "·\"지금\"에 쓸 만함"
+            head += "·요즘 모습이나 쓸모"
         lines.append(f"{claim.get('id')} [{head}]{' ' + value if value else ''} — {_text(claim.get('text'), 200)}")
     return "\n".join(lines) or "(사실 없음)"
 
@@ -519,8 +525,8 @@ def build_script_prompt(topic: str, title: str, angle: str, research_data: dict,
                         options: dict | None = None, image_on: bool = False, target_seconds: int = 60) -> str:
     options = options or {}
     opening, closing = fixed_phrases(options)
-    story_rules = stories.rules(scenes_target, scenes_max, SCENE_TEXT_MAX, round(target_seconds * SECONDS_LOW), target_seconds, opening,
-                                picked_hook(options), closing, topic=f"{topic} {title}", wish=stories.wish_of(options))
+    story_rules = stories.rules(scenes_target, scenes_max, SCENE_TEXT_MAX, target_seconds, opening, picked_hook(options), closing,
+                                topic=f"{topic} {title}", wish=stories.wish_of(options))
     kinds = ("upload_video(기본: 사용자가 Flow에서 만든 영상 조각), card(글자·숫자 카드: 숫자·연도·이름을 크게 보여 줄 때. "
              "그 장면 그림 위에 숫자를 크게 얹습니다), upload(사용자가 올릴 사진·그림)")
     if image_on:
@@ -531,7 +537,7 @@ def build_script_prompt(topic: str, title: str, angle: str, research_data: dict,
                   "visual_style: 사진 느낌(photo)으로 그릴 때 한 편 전체에 쓸 화풍 고정 문구를 영어 한두 문장으로(색감·빛·질감·사진 톤만. "
                   "구도·시점·장소는 넣지 않습니다(장면마다 shot·setting이 정합니다). 글자·브랜드 없음). picture_look이 render3d여도 "
                   "적습니다(사용자가 사진 느낌으로 바꿀 수 있습니다).")
-    return f"""아래 [사실 목록]만으로 {round(target_seconds * SECONDS_LOW)}~{target_seconds}초 세로 해설 영상 대본을 써 주세요. 목표는 처음 보는 사람이 끝까지 보는 것입니다.
+    return f"""아래 [사실 목록]만으로 {target_seconds}초를 넘지 않는 세로 해설 영상 대본을 써 주세요. 목표는 처음 보는 사람이 한 번에 알아듣고 끝까지 보는 것입니다.
 
 [주제] {_text(topic, 200)}
 [제목] {_text(title, 100)}  [유형] {ANGLE_LABELS.get(angle, angle or '~한 이유')}
@@ -568,7 +574,7 @@ def build_script_prompt(topic: str, title: str, angle: str, research_data: dict,
 - card 장면도 shot·setting·action을 정합니다. 그 그림 위에 숫자를 크게 얹으므로, 숫자와 어울리는 실제 장면을 고릅니다
   (예: LP 판매량 → 레코드 가게 진열대, 다리 길이 → 강 위로 길게 뻗은 다리). 그림 속에는 글자·숫자를 넣지 않습니다.
 {FIRST_SCENE_RULE}
-{'' if opening else SPLIT_FIRST_RULE}{WIDE_RULE}
+{'' if opening else SPLIT_FIRST_RULE}{WIDE_SCRIPT_RULE}
 - card 장면에는 visual.label(카드의 큰 숫자 밑에 붙일 이름표, {CARD_LABEL_GUIDE}자 안팎)을 답니다. 예: "영국 LP 판매량". 자막 문장을 되풀이하지
   않고, 장면 글이나 그 장면 사실 문장에 나온 낱말만 씁니다. 붙일 말이 없으면 비웁니다.
 - visual.shot: 장면마다 그림의 시점·크기를 하나 고릅니다(레퍼런스 해설 채널처럼 장면마다 장소·크기·시점이 크게 바뀌게).
@@ -597,7 +603,7 @@ def build_script_prompt(topic: str, title: str, angle: str, research_data: dict,
 [답 형식] JSON 하나만:
 {{{stories.ANSWER_FIELDS}, "tags": ["", "", "", ""],
  "picture_look": "photo", "picture_look_why": "...", "visual_style": "...", "visual_context": "...", "hero": "...",
- "scenes": [{{"part": "시작", "text": "장면 글", "claim_ids": ["c1"], "names": ["장면에 나온 고유 이름(없으면 빈 목록)"], "accent": "key",
+ "scenes": [{{"part": "시작", "text": "장면 글", "link": "앞 장면에서 받은 말", "claim_ids": ["c1"], "names": ["장면에 나온 고유 이름(없으면 빈 목록)"], "accent": "key",
  "visual": {{"kind": "upload_video", "shot": "aerial", "setting": "...", "change": "A → B", "action": "..."}}}}]}}
 (reveal을 단 장면만 visual에 "reveal": "..."을, 주인공 물건이 나오는 장면만 "hero": true를 더합니다.)
 """
@@ -880,7 +886,11 @@ _SENTENCE_END = re.compile(r"(?<=[.!?…])\s+")
 
 def _put_first(scenes: list[dict], opening: str, hook) -> None:
     """화면에서 고른 첫마디를 장면 1로 끼워 넣는다. 모델이 쓴 첫 문장은 뺀다(#145): 남기면 첫마디가 장면 2에서 한 번 더 들린다.
-    모델의 첫마디(hook)를 장면 1·2에 나눠 썼으면 둘 다 빼고, 첫 문장 뒤에 이어진 말은 장면 2로 남긴다."""
+    모델의 첫마디(hook)를 장면 1·2에 나눠 썼으면 둘 다 빼고, 첫 문장 뒤에 이어진 말은 장면 2로 남긴다.
+    첫마디 없이 곧바로 답부터 썼으면 뺄 첫 문장이 없다: 짧은 답이 사라지지 않게 앞에 넣기만 한다(#291)."""
+    if scenes[0].get("part") in stories.PARTS[1:]:
+        scenes.insert(0, {**scenes[0], "text": opening, "claim_ids": [], "names": [], "part": stories.PARTS[0]})
+        return
     whole = stories.first_words(scenes, hook) != scenes[0]["text"]
     parts = _SENTENCE_END.split(scenes[0]["text"], maxsplit=1)
     rest = [] if whole else [{**scenes[0], "text": parts[1]}] if len(parts) > 1 else []
@@ -1036,7 +1046,7 @@ def write_story(topic: str, title: str, research_data: dict, scenes_target: int,
         story = stories.read(data, claim_ids, first, fixed, title)
         warnings = stories.problems(scenes, story, first, fixed, facts)
         if sized:
-            warnings += stories.size_problems(scenes, (round(target_seconds * SECONDS_LOW), target_seconds))
+            warnings += stories.size_problems(scenes, (stories.SHORT_SECONDS[0], target_seconds), stories.SHORT_SCENES)
         if strict or count is not None:
             asks += [*warnings, *stories.asks(scenes, story, claim_ids, fixed)]
         if count is not None:
@@ -1078,7 +1088,7 @@ def write_story(topic: str, title: str, research_data: dict, scenes_target: int,
     def look(one: tuple["Script", dict]) -> list[dict] | None:
         # 나열형 제목을 좁혔으면(new_title) 그 제목으로 본다
         return review_story(topic, one[1]["new_title"] or title, research_data, one[0], stories.wish_of(options), ask,
-                            hooks=None if fixed else one[1]["hooks"])
+                            hooks=None if fixed else one[1]["hooks"], phrases=fixed_phrases(options))
 
     def again(items: list[dict]) -> tuple["Script", dict] | None:
         answer = next(data for scenes, data in drafts if scenes is made[0])
@@ -1096,16 +1106,24 @@ def write_story(topic: str, title: str, research_data: dict, scenes_target: int,
 
 
 def review_story(topic: str, title: str, research_data: dict, scenes: list[dict], wish: str = "", ask=None,
-                 hooks: list[str] | None = None) -> list[dict] | None:
-    """제목에 답했는지 같은 것을 Claude에게 따로 묻는다(이슈 #159, app/ai/story_review.py). 지적 목록, 검토하지 못했으면 None."""
+                 hooks: list[str] | None = None, phrases: list[str] | tuple = ()) -> list[dict] | None:
+    """제목에 답했는지, 줄기 하나로 이어지는지를 Claude에게 따로 묻는다(이슈 #159·#291, app/ai/story_review.py). 지적 목록, 검토하지 못했으면 None.
+    phrases는 사용자가 정한 여는 말·맺는 말: 그 말뿐인 장면은 이야기와 이어지지 않아도 걸지 않는다."""
+    given = frozenset(n for n, scene in enumerate(scenes, start=1) if any(p and stories.same(str(scene.get("text") or ""), p) for p in phrases))
+    partial: list[list[dict]] = []  # 줄을 빠뜨린 첫 답에서 읽은 것
+
     def finish(data: dict) -> list[dict]:
-        items = reviews.finish(data, scenes, hooks)
+        items = reviews.finish(data, scenes, hooks, given)
         if items is None:
             raise ShapeError("answers_title·problems가 없음")
+        missing = reviews.missing_lines(data, len(scenes))
+        if missing and not partial:  # 한 번만 되묻는다
+            partial.append(items)
+            raise ShapeError(f"lines에 {', '.join(map(str, missing))}번 줄이 빠졌음(2번부터 끝까지 한 줄씩)")
         return items
 
     prompt = reviews.build_prompt(_text(topic, 200), _text(title, 100), fact_lines(research_data), scenes, wish, hooks)
-    return _never_fails(lambda: _ask_twice(prompt, finish, ask, what="대본 검토"), "review")
+    return _never_fails(lambda: _ask_twice(prompt, finish, ask, what="대본 검토", fallback=lambda: partial[0] if partial else None), "review")
 
 
 _clock = time.monotonic
@@ -1125,7 +1143,8 @@ def _never_fails(call, what: str):
 
 def _reviewed(made: tuple["Script", dict], look, again, facts: dict[str, str], late) -> tuple["Script", dict]:
     """검토에 걸리면 지적을 붙여 한 번 다시 쓰게 하고 나은 쪽을 고른다. 고른 쪽에 남은 지적은 경고로 보인다. 다시 쓴 대본이 밋밋해졌으면
-    (센 숫자·이름이 사라짐, 말이 흐려짐) 첫 대본을 쓴다. late()면(시작한 지 오래됨) 다시 쓰기나 다시 검토를 건너뛴다."""
+    (센 숫자·이름이 사라짐, 말이 흐려짐) 첫 대본을 쓴다. 곁가지를 빼며 빠진 숫자·이름은 빼고 본다(#291).
+    late()면(시작한 지 오래됨) 다시 쓰기나 다시 검토를 건너뛴다."""
     def keep(chosen: tuple["Script", dict], items: list[dict] | None, rewritten: bool) -> tuple["Script", dict]:
         scenes, story = chosen
         found = [item["text"] for item in items] if items is not None else [reviews.FAILED]
@@ -1139,7 +1158,8 @@ def _reviewed(made: tuple["Script", dict], look, again, facts: dict[str, str], l
     if second is None:
         return keep(made, items, False)
     left = None if late() else look(second)
-    lost, worst = reviews.blander(made[0], second[0], items, facts)
+    untangled = left is not None and reviews.tangled(items) and not reviews.tangled(left)
+    lost, worst = reviews.blander(made[0], second[0], items, facts, untangled)
     answered = left is not None and any(item["kind"] == "answer" for item in items) and not any(item["kind"] == "answer" for item in left)
     if worst or (lost and not answered):  # 제목에 답하지 않던 대본이 답하게 됐으면 숫자가 빠져도 그쪽이 낫다
         logger.info("shortform rewrite is blander, first script kept: %s", "; ".join([*lost, *worst]), extra={"stage": "shortform_story_review"})
@@ -1168,12 +1188,12 @@ def fake_script(topic: str, research_data: dict, hook: str = "") -> str:
         ("오늘은 여기까지입니다.", []),
     ]
     shots = ("aerial", "macro", "wide", "process", "cutaway", "scale", "macro", "aerial")  # 샷 계획 규칙을 지키는 가짜 계획
-    parts = ("시작", "의문", "고비", "고비", "고비", "답", "지금", "맺음")
+    parts = ("시작", "답", "이유", "이유", "이유", "이유", "이유", "맺음")
     unused = ids[2:]
     return json.dumps({"picture_look": "photo", "picture_look_why": "가짜 추천이에요", "visual_style": "Soft pastel illustration look.",
                        "hooks": [] if hook else [first_line, *(f"{head}, {tail}" for tail in ("알고 보면 정반대입니다.", "그 쓰임이 아닙니다.", "사실 필요 없을지도 모릅니다.", "보이는 게 다가 아니죠."))],
                        "hook": hook or first_line, "title_question": f"{head}은(는) 왜 그럴까?", "answer": "쓰임새 때문이다.",
-                       "expect": "그냥 그런 줄 안다.", "turns": [{"stuck": f"막힌 일 {i}", "solved": f"푼 방법 {i}", "then": f"새로 생긴 일 {i}"} for i in (1, 2)],
+                       "expect": "그냥 그런 줄 안다.", "steps": [f"이어지는 일 {i}" for i in (1, 2)],
                        "drop": [f"{cid}: 답과 상관없음" for cid in unused],
                        "scenes": [{"text": t, "part": parts[i - 1], "claim_ids": c, "names": [],
                                    "visual": {"kind": "card", "shot": shot, "setting": f"Setting {i}", "change": f"빈 접시 {i} → 접시에 과일이 놓임",
