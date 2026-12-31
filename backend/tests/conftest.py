@@ -24,7 +24,7 @@ import pytest  # noqa: E402
 _db_ready = False
 TEST_ASIDE_PROFILE = "test-profile"
 # 앱이 고리로 돌리는 스레드. 시험 뒤에 남으면 같은 프로세스의 다음 시험 줄을 가로챈다(#256)
-APP_LOOP_THREADS = ("social-upload", "codex-login", "shortform-side", "heartbeat")
+APP_LOOP_THREADS = ("social-upload", "codex-login", "shortform-side", "heartbeat", "worker-watch")
 
 
 @pytest.fixture(autouse=True)
