@@ -18,7 +18,7 @@
 ## 블로그 담당: 후기 API·첨삭·화면
 - 새 모듈 `backend/app/reviews.py`(라우터 `/api/reviews`, 메인이 main.py에 연결; 연결이 필요하면 보고). 계정 규칙: 자기 것만(남의 것 404).
   - `GET /api/reviews?status=` 목록, `GET /{id}`, `POST`(multipart: platform, kind, product_url, product_name, option_text, purchased_at, rating, answers JSON, draft, photos[], trial_id), `PATCH /{id}`(posting·posted 중에는 막음), `DELETE /{id}`, 사진 GET(얼굴 가리기 규칙은 블로그 사진과 같게), 사진 추가·빼기·순서.
-  - `POST /{id}/polish` → status `polishing`, 워커가 첨삭 → `polished`(실패면 `failed`+error, 초안 유지).
+  - `POST /{id}/polish` → status `polishing`, 워커가 첨삭 → `polished`(실패면 `failed`+error, 초안 유지). 첨삭의 준비·저장이 같은 후기에서 연달아 3번 터지면 `failed`로 닫고 다음 일로 넘어간다(DB가 내려가 있던 동안은 세지 않음, 횟수는 워커 메모리, 이슈 #274).
   - `POST /{id}/approve {final_text, title?}` → `approved`(등록 대기). `POST /{id}/cancel`(approved이고 아직 claim 전이면 polished로).
   - `GET/PUT /api/reviews/settings`(체형 정보).
 - 첨삭(워커, `backend/app/ai/`): 입력은 초안·별점·answers·플랫폼·(무신사면) 체형 정보. 규칙: 사용자의 사실만 쓰고 새 경험·수치를 지어내지 않음, 맞춤법·문장 다듬기, 쇼핑몰 형식(쿠팡: 사용 기간·장단점·추천 대상, 사진 순서와 맞는 짧은 문단, 너무 길지 않게 / 무신사: 사이즈·착용감·색감, 체형 정보), kind=trial이면 무상 제공 문구. fake 제공자로 테스트.
