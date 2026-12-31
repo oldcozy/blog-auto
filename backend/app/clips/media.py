@@ -117,6 +117,8 @@ def save_photo(stream, clip_id: int, root: Path, max_bytes: int) -> tuple[str, s
     thumb = f"{media_dir(clip_id)}/{name}.thumb.jpg"
     try:
         width, height = images.process_image(data, root / relative, PHOTO_MAX_PX)
+    except images.ImageTooLarge as exc:
+        raise MediaError(str(exc), 400)
     except images.InvalidImage:
         raise MediaError("사진 파일을 열 수 없어요. jpg, png, heic, webp 사진을 올려 주세요.", 415)
     with Image.open(root / relative) as photo:

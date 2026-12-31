@@ -24,7 +24,7 @@ from app import models
 from app.auth import current_user
 from app.config import get_settings
 from app.db import get_session
-from app.images import FaceBlurError, InvalidImage, blur_relative, process_image
+from app.images import FaceBlurError, ImageTooLarge, InvalidImage, blur_relative, process_image
 from app.reviews import rules as review_rules
 from app.reviews.daily import DAILY_SYNC_HOUR
 from app.reviews.photos import photo_path  # 워커도 app.reviews.api.photo_path로 쓴다
@@ -351,6 +351,8 @@ def _save_photos(review: models.ProductReview, uploads: list[UploadFile], blur: 
             written.append(relative)
         try:
             width, height = process_image(data, root / relative, get_settings().max_image_px)
+        except ImageTooLarge as exc:
+            raise HTTPException(400, f"{upload.filename}: {exc}")
         except InvalidImage:
             raise HTTPException(400, f"{upload.filename}: 이미지 파일이 아니거나 열 수 없어요.")
         photo = models.ProductReviewPhoto(position=next_position, filename=relative,

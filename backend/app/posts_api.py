@@ -26,7 +26,7 @@ from app.cover import CoverError, CoverFontError, render_cover
 from app.db import get_session
 from app import muse_results, store_lookup
 from app.trials import post_link as trial_post_link
-from app.images import FaceBlurError, InvalidImage, display_path, ensure_blurred, make_blurred, process_image
+from app.images import FaceBlurError, ImageTooLarge, InvalidImage, display_path, ensure_blurred, make_blurred, process_image
 from app.routes_common import (
     CANCELLED_MESSAGE,
     COVER_RANDOM,
@@ -178,6 +178,8 @@ def create_post(
             relative = f"{post.id}/{position}.jpg"
             try:
                 width, height = process_image(data, _upload_root() / relative, settings.max_image_px)
+            except ImageTooLarge as exc:
+                raise HTTPException(400, f"{upload.filename}: {exc}")
             except InvalidImage:
                 raise HTTPException(400, f"{upload.filename}: 이미지 파일이 아니거나 열 수 없습니다")
             post.photos.append(
@@ -985,6 +987,8 @@ def make_cover_with_photos(
             path = Path(folder) / f"{index}.jpg"
             try:
                 process_image(data, path, settings.max_image_px)
+            except ImageTooLarge as exc:
+                raise HTTPException(400, f"{upload.filename}: {exc}")
             except InvalidImage:
                 raise HTTPException(400, f"{upload.filename}: 이미지 파일이 아니거나 열 수 없습니다")
             if blur:
