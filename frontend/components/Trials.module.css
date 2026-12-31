@@ -306,18 +306,6 @@
   color: var(--warn-text);
 }
 
-/* 목록 위 줄: 전체 선택 · 뺀 후보 보기 · 후보 비우기 */
-.listBar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 4px 12px;
-  min-height: 36px;
-  margin: 0 0 4px;
-  font-size: 14px;
-}
-
 /* 아래 막대: 선택 개수 + 신청하기 */
 .dockRow {
   display: flex;
@@ -347,14 +335,6 @@
 .ruleGroup > p:global(.hint) {
   display: block;
   margin: 2px 0 0;
-}
-
-/* 목록 위 줄 왼쪽(선택 버튼)이 남는 폭을 차지하고, 나머지는 오른쪽에 모은다 */
-.barLeft {
-  display: inline-flex;
-  flex-wrap: wrap;
-  gap: 4px 12px;
-  margin-right: auto;
 }
 
 /* 목록 위 줄 안에서 한 줄을 다 쓰는 확인 상자·안내 */
@@ -449,16 +429,6 @@
 .delayRow input {
   width: 100%;
   min-width: 0;
-}
-
-.applyBox {
-  margin-top: 16px;
-  padding-top: 12px;
-  border-top: 1px solid var(--border);
-}
-
-.applyBox > label {
-  margin: 0;
 }
 
 /* 체험단 카드의 마지막 신청 결과(한두 줄) */
