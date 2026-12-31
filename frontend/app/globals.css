@@ -2112,3 +2112,8 @@ h3 {
 .video-card-folded[open] > summary {
   margin-bottom: 12px;
 }
+
+/* 눌러서 옮겨 가는 곳이 위에 붙은 앱 줄에 가리지 않게(lib/reveal.ts) */
+.reveal-target {
+  scroll-margin-top: 112px;
+}
