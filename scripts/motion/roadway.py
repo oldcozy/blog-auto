@@ -337,14 +337,22 @@ class Strip:
         dim, bright = sorted((self.eye.colors(np.array([[at]]), .04 * wide)[0, 0] + 1 for at, _ in sides), key=np.sum)
         return bright if _same((dim / bright)[None])[0][0] else None
 
+    def split(self, it):
+        """양옆이 다 보이는데 색이 갈리면 그 두 색, 아니면 []."""
+        sides = self.beside(it)
+        if len(sides) < 2 or self.stands(it) is not None:
+            return []
+        wide = it["bounds"][2] - it["bounds"][0]
+        return [self.eye.colors(np.array([[at]]), .04 * wide)[0, 0] + 1 for at, _ in sides]
+
     def strange(self, it):
         """선 자리의 양옆부터 바닥색이 아닌가. 얇은 도로 띠 위의 큰 차는 앞쪽 보도·풀밭의 색이 바닥색으로 뽑힌다."""
         seen = self.beside(it)
         return self.ground is not None and bool(seen) and not any(same for _, same in seen)
 
 
-def _floor(eye, box):
-    """물체 아래쪽 둘레에서 가장 흔한 색 = 바닥색."""
+def _floor(eye, box, other=None):
+    """물체 아래쪽 둘레에서 가장 흔한 색 = 바닥색. other: 이 색 말고 그다음으로 흔한 색(바깥 차로에 선 차의 둘레에는 도로보다 밭이 넓다)."""
     x0, y0, x1, y1 = box
     unit = max(min(x1 - x0, y1 - y0), 6.)
     ring = [(x, y) for x in np.linspace(x0 - .5 * unit, x1 + .5 * unit, 25) for y in np.linspace((y0 + y1) / 2, y1 + .6 * unit, 13)
@@ -356,15 +364,17 @@ def _floor(eye, box):
     ratio = some[:, None] / some[None]
     level = ratio.mean(2)
     alike = (np.abs(level - 1) < .16) & (np.abs(ratio - level[..., None]).max(2) < .1)
-    votes = alike.sum(0)
-    return np.median(some[alike[:, votes.argmax()]], axis=0) if votes.max() >= .3 * len(some) else None
+    votes = alike.sum(0) if other is None else np.where(_same(some / other)[0], 0, alike.sum(0))
+    return np.median(some[alike[:, votes.argmax()]], axis=0) if votes.max() >= (.3 if other is None else .15) * len(some) else None
 
 
-def _starts(eye, path, box):
+def _starts(eye, path, box, second=False):
     """물체 둘레에서 길의 (가운데, 방향, 반너비, 좁아지는 정도, 바닥색) 짐작 몇 가지. 바닥을 가장 짧게 가로지르는 쪽이 길의 옆이다.
-    물체 바로 곁은 그림자·전조등 빛·물체 자신이 가장자리를 가려, 앞뒤로 떨어진 자리에서도 재 본다."""
+    물체 바로 곁은 그림자·전조등 빛·물체 자신이 가장자리를 가려, 앞뒤로 떨어진 자리에서도 재 본다. second: 둘레에서 두 번째로 흔한 색을 바닥으로 본다."""
     x0, y0, x1, y1 = box
     ground = _floor(eye, box)
+    if second and ground is not None:
+        ground = _floor(eye, box, ground)
     if ground is None:
         return []
     unit = max(min(x1 - x0, y1 - y0), 6.)
@@ -697,8 +707,10 @@ def trace(image, path, boxes):
     best = None
     order = sorted(boxes, key=lambda b: (b[0] < 2 or b[2] > eye.w - 2 or b[3] > eye.h - 2, -(b[2] - b[0]) * (b[3] - b[1])))
     tried = []
-    for box in order[:5]:
-        for center, t, wide, rate, ground in _starts(eye, path, box):
+    for second, box in [(k, b) for k in (False, True) for b in order[:5]]:
+        if second and best and best[2] > .7 * len(boxes):  # 가장 흔한 둘레색으로 찾았다
+            break
+        for center, t, wide, rate, ground in _starts(eye, path, box, second):
             # 앞서 따라가 본 길의 가운데에서 다시 시작하는 것은 건너뛴다
             if any((np.hypot(*(line - center).T) < .2 * wide).any() for line in tried):
                 continue
@@ -888,8 +900,8 @@ def steer(canvas, path, effect, items):
     return strip.path, strip, "적힌 길이 그림의 도로와 달라 도로에 맞춤"
 
 
-def _clear(strip, path, it, effect, whole, limit):
-    """원래 자리에서 whole까지 가는 길 가운데 도로 안인 몫(0~limit)."""
+def _clear(strip, path, it, effect, whole, limit, floor=None):
+    """원래 자리에서 whole까지 가는 길 가운데 도로 안인 몫(0~limit). floor: 바닥색을 이것으로 보고 잰다."""
     go, steps, found = ride(path, it, effect["turn"]), 32, strip.path is not None
     flat = found and not strip.path.oblique
     if found:
@@ -897,12 +909,17 @@ def _clear(strip, path, it, effect, whole, limit):
         at0 = strip.path.heading(seat(strip.path, it["center"] if flat else foot(it["bounds"]))[0])
         stiff = not flat and (strip.path.tilt < 60 or not effect["turn"])
         ahead = LEAP if path is strip.path else math.inf  # 적힌 길을 그대로 쓰는 곧은 길은 끝까지 곧다고 본다
+        # 화면을 비스듬히 가로지르는 차는 상자의 한 모서리가 차 밖, 도로 밖에 놓인다: 거기 색은 처음부터 바닥색이 아니다. 다른 쪽으로 본다
+        inside = [abs(v) <= 1 for v in _seats(strip, it)] if path is strip.path and not flat else [True]
     (x0, _, x1, _), (_, y0, _, y1) = it["bounds"], _around(it["bounds"])
     ground = strip.ground
     if not found and strip.away and strip.strange(it):  # 선 자리부터 바닥색이 아니면 바닥색을 잘못 안 것이다
         ground = None
     elif not found and not strip.away:  # 줄이지 않고 보내니 딛고 선 바닥색부터 바로 안다
         ground = strip.stands(it)  # 모르면 None: 둘레에서 잘못 뽑힌 색으로 세우지 않는다
+        if ground is None and floor is None and (sides := strip.split(it)):  # 어느 쪽이 도로인지 모른다: 어느 쪽이 도로여도 벗어나지 않는 데까지만
+            return min(_clear(strip, path, it, effect, whole, limit, one) for one in sides)
+    ground = ground if floor is None else floor
     sure, wrong = 0, 0
     for n in range(1, steps + 1):
         placed = go(n / steps * limit * whole)
@@ -915,6 +932,8 @@ def _clear(strip, path, it, effect, whole, limit):
             if (max(abs(v) for _, v in seats) > room or stiff and abs(strip.path.heading(u) - at0) > BEND
                     or strip.beyond(u) > ahead or not strip.sound[0] <= u <= strip.sound[1]):
                 return (n - 1) / steps * limit
+        if found and any(inside) and not all(inside):
+            spots = [p for p, on in zip(spots, inside) if on]
         paved = strip.paved(it, spots, placed[2], ground)
         wrong = wrong + 1 if paved is False else 0
         if wrong == 2:  # 얼룩 하나는 넘어간다. 가려서 모르던 데부터 이미 벗어났을 수 있어 확실한 데까지 물러난다
@@ -935,7 +954,7 @@ def leash(strip, path, items, effect):
     # 땅을 못 찾은 비스듬한 길도 믿음이 덜하다
     limit = UNSURE if strip.away and (lost or strip.path.oblique and not isinstance(strip.path, Ground)) else 1.
     # 너비가 고른데 도로라고 적힌 것은 줄이지 않고 바닥색만 본다(반으로 하면 옆모습이 다시 줄어든다). 양옆이 다 보이는데 색이 갈리면 어느 쪽이 도로인지 모른다
-    if lost and any(strip.stands(it) is None and len(strip.beside(it)) == 2 for it in items):
+    if lost and any(strip.split(it) for it in items):
         limit = UNSURE
     full = [it["dir"] * effect["distance"] * 2 * effect["speed"] for it in items]
     free = [[_clear(strip, path, it, effect, way * far, limit) for way in (-1, 1)] for it, far in zip(items, full)]

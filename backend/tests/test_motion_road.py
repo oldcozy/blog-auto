@@ -483,13 +483,13 @@ class Across(Way):
         return self.c[i] + np.array([t[1], -t[0]]) * side * self.half, math.atan2(t[0], t[1])
 
 
-def _across(tilt, high, amp, wave, field=(70, 170, 200), slant=0., road=True):
-    """비스듬히 내려다본 S자 길이 화면을 좌우로 가로지르는데 곧게 적은 레시피 → (그림의 이름, Plan)."""
-    name = tilt, high, amp, wave, field
+def _across(tilt, high, amp, wave, field=(70, 170, 200), slant=0., road=True, stand=(-2, -.5)):
+    """비스듬히 내려다본 S자 길이 화면을 좌우로 가로지르는데 곧게 적은 레시피 → (그림의 이름, Plan). stand: 차가 선 (X, 옆자리)."""
+    name = tilt, high, amp, wave, field, stand
     if name not in _drawn:
         camera = Camera(tilt, high, back=-high / math.tan(math.radians(tilt)))
         way = Across(lambda x: amp * np.sin(x / wave), 3.6)
-        _drawn[name] = camera, way, *draw(camera, way, [(-2, -.5, WHITE, 1)], field=field)
+        _drawn[name] = camera, way, *draw(camera, way, [(*stand, WHITE, 1)], field=field)
     _, _, _, shown, (car,) = picture(name)
     x0, y0, x1, y1 = car["box"]
     y = np.mean([f[1] for f in car["foot"]]) / H
@@ -505,6 +505,30 @@ def test_a_bend_across_the_picture_is_followed(view, slant):
     assert plan.strips[0].path is not None and any("도로에 맞춤" in w for w in plan.warnings)
     ((_, rows),) = track(plan, name)
     assert np.abs(rows[:, :2]).max() < .9 and np.ptp(rows[:, 3]) > 3
+
+
+OUTER = [(40, 26, 7, 8), (50, 34, 8, 9), (60, 34, 7, 9), (50, 34, 8, 9, (60, 95, 75))]
+
+
+@pytest.mark.parametrize("x", [-7, -2, 4])
+@pytest.mark.parametrize("view", OUTER, ids=["40도", "50도", "60도", "풀밭"])
+def test_a_car_in_the_outer_lane_stays_on_the_road(view, x):
+    """이슈 #174: 바깥 차로에 선 차는 둘레에 도로보다 밭이 넓어 밭 색을 바닥색으로 알았다. 도로를 못 찾고 반만 가면서도 밭으로 나갔다."""
+    name, plan = _across(*view, stand=(x, .5))
+    ((_, rows),) = track(plan, name)
+    print(f"벗어남 {np.abs(rows[:, :2]).max():.2f} · 간 거리 {np.ptp(rows[:, 3]):.1f}m")
+    assert np.abs(rows[:, :2]).max() < .95
+    assert plan.strips[0].path is not None and np.abs(plan.strips[0].ground - (97, 94, 91)).max() < 8 and np.ptp(rows[:, 3]) > 1
+
+
+@pytest.mark.parametrize("view", OUTER, ids=["40도", "50도", "60도", "풀밭"])
+def test_a_car_in_the_outer_lane_barely_moves_when_the_road_is_unknown(monkeypatch, view):
+    """둘째로 흔한 색으로도 도로를 못 찾고 양옆의 색이 갈리면, 어느 쪽이 도로여도 벗어나지 않는 데까지만 가고 말을 남긴다."""
+    monkeypatch.setattr(roadway, "_starts", lambda *args: [])
+    name, plan = _across(*view, stand=(-2, .5))
+    ((_, rows),) = track(plan, name)
+    print(f"벗어남 {np.abs(rows[:, :2]).max():.2f} · 간 거리 {np.ptp(rows[:, 3]):.1f}m · {plan.warnings}")
+    assert np.abs(rows[:, :2]).max() < 1 and any("알아보지 못해" in w for w in plan.warnings)
 
 
 @pytest.mark.parametrize("floor", [None, (52, 50, 48)], ids=["바닥색을 앎", "그늘색을 바닥색으로 앎"])
