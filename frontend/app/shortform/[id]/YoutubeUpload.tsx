@@ -333,6 +333,14 @@ function Progress({ upload }: { upload: Upload }) {
   const channel = upload.channel_title && ` · ${upload.channel_title}`;
   switch (upload.status) {
     case "queued":
+      return (
+        <div role="status">
+          <p style={{ margin: 0 }}>
+            <span className="badge queued">기다리는 중</span> 올릴 차례를 기다리고 있어요{channel}
+          </p>
+          <p className="hint" style={{ margin: "8px 0 0" }}>이 화면을 닫아도 차례가 되면 올라가요.</p>
+        </div>
+      );
     case "uploading": {
       const percent = Math.round(upload.progress * 100);
       return (
