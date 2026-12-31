@@ -361,9 +361,12 @@ def test_login_error_waits_and_can_be_stopped(done, monkeypatch):
     def logged_out(*args, **kwargs):
         raise AIAuthError("다시 로그인해 주세요")
 
+    paused = []
     monkeypatch.setattr(writer, "write_story", logged_out)
+    monkeypatch.setattr(worker, "_pause", lambda seconds, message: paused.append(seconds))  # 진짜로 60초를 쉬지 않는다
     post(client, sf_id, "rewrite")
     worker.process_shortform()
+    assert paused == [worker.AUTH_PAUSE_SECONDS]
     assert view(client, sf_id)["rewriting"]
     post(client, sf_id, "rewrite/stop")
     assert snap(sf_id) == before

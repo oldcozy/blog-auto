@@ -57,8 +57,6 @@ REQUEST_ID_MAX = 2 ** 31 - 1  # 이보다 큰 id는 없다(Postgres integer). �
 RECEIVABLE = (models.MUSE_TAKEN, models.MUSE_DONE)
 TOO_LARGE = "파일을 하나씩 올려 주세요(요청 한 번에 95MB까지)"
 VIDEO_FORMATS = {"mov", "mp4", "m4a", "3gp", "3g2", "mj2"}  # ffprobe format_name "mov,mp4,m4a,3gp,3g2,mj2"
-VARIANT_LABELS = {"with_subs": "뮤즈 영상", "no_subs": "예전 자막 없는 판", "with_voice": "목소리 입힌 영상",
-                  "narration": "뮤즈에게 맡긴 목소리"}
 AUDIO_VARIANTS = ("narration",)  # 영상이 아니라 소리 파일을 받는 칸(#122)
 # ffprobe format_name → 저장할 확장자. mov 계열(m4a·mp4)은 영상 트랙이 있으면 mp4, 없으면 m4a로 둔다
 AUDIO_FORMATS = {"mp3": "mp3", "wav": "wav"}

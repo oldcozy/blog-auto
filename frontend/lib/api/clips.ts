@@ -14,17 +14,6 @@ export type ClipStatus =
   | "done"
   | "failed";
 
-export const CLIP_STATUS_LABEL: Record<ClipStatus, string> = {
-  new: "대본 전",
-  script_queued: "대본 대기",
-  scripting: "대본 쓰는 중",
-  ready: "영상 전",
-  render_queued: "영상 대기",
-  rendering: "영상 만드는 중",
-  done: "완성",
-  failed: "실패",
-};
-
 export const isClipWorking = (status: ClipStatus) =>
   status === "script_queued" || status === "scripting" || status === "render_queued" || status === "rendering";
 
@@ -55,8 +44,6 @@ export const CLIP_STYLES: { key: ClipStyle; label: string; summary: string }[] =
   { key: "info", label: "정보형", summary: "위에 큰 제목이 내내 고정, 가운데 사진, 마지막에 가게 정보 카드" },
   { key: "basic", label: "기본", summary: "사진이 천천히 움직이고 아래에 자막 상자(처음 만든 영상과 같아요)" },
 ];
-
-export const clipStyleLabel = (style: ClipStyle) => CLIP_STYLES.find((s) => s.key === style)?.label ?? "기본";
 
 /** 장면 하나. photo는 글의 사진 번호([사진N], 1부터), media는 직접 올린 영상·사진(id, 영상은 start초부터). 둘 중 하나. */
 export type ClipScene = { photo?: number; media?: number; start?: number; text: string; seconds: number };
@@ -227,8 +214,6 @@ export const CLIP_MAKERS: { key: ClipMaker; label: string; summary: string }[] =
   { key: "sseobom", label: "써봄", summary: "써봄이 바로 영상을 만들어요. 1~2분이면 돼요." },
   { key: "muse", label: "뮤즈", summary: "장면표·자막 모양·글꼴을 그대로 뮤즈에게 맡겨요. 10분~1시간 걸려요." },
 ];
-/** 뮤즈에게 맡길 수 있는 스타일(서버 muse_spec.STYLES: 자막 모양을 고르는 스타일). */
-export const MUSE_STYLES: ClipStyle[] = ["story", "shorts"];
 /** 뮤즈를 고르면 미리 골라 두는 자막 모양(서버 clips/api.py MUSE_CAPTION). */
 export const MUSE_CAPTION: ClipCaption = "hand";
 
