@@ -7,7 +7,8 @@ import { CodexLoginNotice, useCodexLost } from "@/components/CodexLoginNotice";
 import { InstaSteps } from "@/components/InstaSteps";
 import { ConflictNote, DockBar } from "@/components/ui/DockBar";
 import { COLLECTION_STATUS_LABEL } from "@/lib/api";
-import { captionTextOf, serverCards, signatureOf } from "@/lib/collectionDraft";
+import { captionTextOf, sameDraft, serverCards, signatureOf, type Draft } from "@/lib/collectionDraft";
+import { LeftEdits } from "@/lib/draft";
 import { useLeaveGuard } from "@/lib/useLeaveGuard";
 
 import { CaptionSection } from "./CaptionSection";
@@ -19,6 +20,27 @@ import { useCardStyles, useCollection } from "./useCollection";
 import { useCollectionDraft } from "./useCollectionDraft";
 import { WordsSection } from "./WordsSection";
 import { FailedPanel, WorkingPanel } from "./WorkingPanel";
+
+/** 남겨 둔 것에서 내가 고친 칸의 글(복사해 쓸 수 있게). */
+function leftFields(value: Draft, orig: Draft): [string, string][] {
+  const lines = (...parts: (string | undefined)[]) => parts.filter(Boolean).join("\n");
+  const stores = (draft: Draft) => draft.cards.items.map((item) => lines(item.line, item.menu, ...(item.menu_labels ?? [])));
+  const rows: [string, unknown, unknown, () => string][] = [
+    ["회차 번호", value.issue, orig.issue, () => value.issue || "없음"],
+    [
+      "표지",
+      value.cards.cover,
+      orig.cards.cover,
+      () => lines(value.cards.cover.kicker, value.cards.cover.title, value.cards.cover.subtitle),
+    ],
+    ["가게 문구", stores(value), stores(orig), () => stores(value).join("\n\n")],
+    ["마무리", value.cards.outro, orig.cards.outro, () => (value.cards.outro.show ? value.cards.outro.line : "마무리 카드 끔")],
+    ["캡션", value.caption, orig.caption, () => value.caption],
+    ["해시태그", value.hashtags, orig.hashtags, () => value.hashtags],
+    ["가게 순서·사진", value.items, orig.items, () => "바꿨어요"],
+  ];
+  return rows.filter(([, a, b]) => JSON.stringify(a) !== JSON.stringify(b)).map(([label, , , text]) => [label, text()]);
+}
 
 /** 문구 확인 → 카드 만들기 → 인스타에 올림 중 지금 어디인지(글 화면의 단계 표시와 같은 모양). at: 0~2 */
 function Flow({ at }: { at: number }) {
@@ -42,7 +64,7 @@ export default function CollectionPage() {
   const edit = useCollectionDraft(state.setDraft);
   const codexLost = useCodexLost();
 
-  useLeaveGuard(dirty, "저장하지 않은 수정이 있어요. 나가면 고친 내용이 사라져요. 나갈까요?");
+  useLeaveGuard(dirty, "저장하지 않은 수정이 있어요. 나가도 이 기기에 임시로 남아서 다음에 이어서 고칠 수 있어요. 나갈까요?");
 
   if (state.missing) {
     return (
@@ -119,6 +141,18 @@ export default function CollectionPage() {
             </button>
           </div>
         </div>
+      )}
+
+      {isDraft && original && (
+        <LeftEdits
+          items={state.left}
+          server={original}
+          same={sameDraft}
+          fields={leftFields}
+          onResume={state.resume}
+          onDrop={state.dropLeft}
+          disabled={locked}
+        />
       )}
 
       {!readOnly && <CodexLoginNotice login={codexLost} />}

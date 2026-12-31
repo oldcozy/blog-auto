@@ -67,6 +67,7 @@ import {
   museStale,
   museTime,
 } from "@/lib/api/muse";
+import { applyLeft, LeftEdits, useLeftEdits } from "@/lib/draft";
 import { usePolling } from "@/lib/poll";
 import { useLeaveGuard } from "@/lib/useLeaveGuard";
 
@@ -147,6 +148,25 @@ const visibleLength = (text: string) => text.replaceAll("==", "").length;
 const sameDraft = (a: Draft, b: Draft) =>
   JSON.stringify({ ...a, hashtags: clipHashtags(a.hashtags) }) === JSON.stringify({ ...b, hashtags: clipHashtags(b.hashtags) });
 
+/** 남겨 둔 것에서 내가 고친 칸의 글(복사해 쓸 수 있게). */
+function leftFields(value: Draft, orig: Draft): [string, string][] {
+  const rows: [keyof Draft, string, () => string][] = [
+    ["headline", "위 제목", () => value.headline],
+    ["scenes", "장면 자막", () => value.scenes.map((s, i) => `${i + 1}. ${s.text} (${s.seconds}초)`).join("\n")],
+    ["caption", "설명글", () => value.caption],
+    ["hashtags", "해시태그", () => value.hashtags],
+    ["style", "스타일", () => CLIP_STYLES.find((s) => s.key === value.style)?.label ?? value.style],
+    ["captionLook", "자막 모양", () => CLIP_CAPTIONS.find((c) => c.key === value.captionLook)?.label ?? "기본"],
+    ["blogTag", "끝의 블로그 안내", () => (value.blogTag ? "켬" : "끔")],
+    ["sound", "소리", () => CLIP_SOUNDS.find((s) => s.key === value.sound)?.label ?? value.sound],
+    ["music_id", "음악", () => (value.music_id === null ? "음악 없음" : "다른 음악을 골랐어요")],
+    ["maker", "만들 곳", () => (value.maker === "muse" ? "뮤즈" : "써봄")],
+  ];
+  return rows
+    .filter(([key]) => JSON.stringify(value[key]) !== JSON.stringify(orig[key]))
+    .map(([, label, text]) => [label, text()]);
+}
+
 type Confirm = "script" | "feel" | "restyle" | null;
 
 const sizeLabel = (bytes: number) => (bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)}MB` : `${Math.round(bytes / 1024)}KB`);
@@ -188,11 +208,46 @@ export default function ClipPage() {
   }
 
   const dirty = Boolean(clip && draft && !sameDraft(draft, draftOf(clip)));
-  useLeaveGuard(dirty, "저장하지 않은 수정이 있어요. 나가면 고친 내용이 사라져요. 나갈까요?");
+  useLeaveGuard(dirty, "저장하지 않은 수정이 있어요. 나가도 이 기기에 임시로 남아서 다음에 이어서 고칠 수 있어요. 나갈까요?");
 
+  /** 고치기 시작할 때의 서버: 저장의 덮어쓰기 방지 값과 고칠 수 있는 칸. */
+  const base = useRef<{ at: string; values: Draft } | null>(null);
+  const stash = useLeftEdits<Draft>({
+    scope: "clip",
+    id,
+    ready: Boolean(clip?.can_edit && clip.post && !isClipWorking(clip.status)),
+    server: clip ? draftOf(clip) : null,
+    draft,
+    orig: () => base.current?.values ?? null,
+    same: sameDraft,
+  });
+
+  /**
+   * keepDraft: 고치던 것이 있으면 둔다. 그때의 updated_at은 고칠 수 있는 칸이 그대로일 때(내 목소리 올리기 등)만
+   * 새것으로 바꾼다. 다른 곳에서 글을 고쳤으면 옛 값이 남아 저장이 409가 된다.
+   * 고치던 것은 렌더 때의 값이 아니라 지금 값으로 본다(올리기는 오래 걸려 그사이에도 고친다).
+   */
   function accept(next: Clip, keepDraft = false) {
     setClip(next);
-    if (!keepDraft) setDraft(draftOf(next));
+    const values = draftOf(next);
+    const current = draftRef.current;
+    if (keepDraft && current && base.current && !sameDraft(current, base.current.values)) {
+      if (sameDraft(values, base.current.values)) base.current = { at: next.updated_at, values };
+      return;
+    }
+    // 고치던 것을 덮는 것은 사람이 저장·버리기를 고른 길뿐이다(다시 읽기는 위에서 옮겨 둔다)
+    if (current && base.current && !sameDraft(current, base.current.values)) stash.clear();
+    base.current = { at: next.updated_at, values };
+    draftRef.current = values;
+    setDraft(values);
+  }
+
+  /** 남겨 둔 고침을 편집 칸에. 지금 고치던 것이 있으면 그것도 남긴다. */
+  function resume(item: Parameters<typeof stash.drop>[0]) {
+    stash.drop(item);
+    if (dirty && draft && base.current) stash.keep(draft, base.current.values);
+    base.current = { at: clip!.updated_at, values: draftOf(clip!) };
+    setDraft(applyLeft(draftOf(clip!), item));
   }
 
   // 처음 불러오기와 만드는 중(영상 변환 중 포함) 다시 읽기
@@ -217,8 +272,10 @@ export default function ClipPage() {
       if (!live()) return false;
       setLoadError("");
       setWorker(workerStatus);
-      // 고치던 내용이 있으면 덮지 않는다(만드는 중에는 고칠 수 없어 늘 덮어도 된다)
-      accept(data, Boolean(clip) && dirty && !stillWorking);
+      // 고치던 내용이 있으면 덮지 않는다. 다른 곳에서 만들기를 시작했으면 칸은 바꾸되 고치던 것은 남겨 둔다
+      const mine = draftRef.current;
+      if (stillWorking && mine && base.current && !sameDraft(mine, base.current.values)) stash.keep(mine, base.current.values);
+      accept(data, !stillWorking);
       return stillWorking || mediaWorking(data);
     },
     3000,
@@ -306,8 +363,9 @@ export default function ClipPage() {
       ...(caption && caption !== (clip!.effects?.caption || captionDefault(clip!.style ?? "basic", clip!.maker)) ? { caption } : {}),
       ...(draft!.blogTag !== (clip!.effects?.blog_tag ?? true) ? { blog_tag: draft!.blogTag } : {}),
     };
+    const sent = draft!;
     return clipApi.update(id, {
-      base_updated_at: clip!.updated_at,
+      base_updated_at: dirty && base.current ? base.current.at : clip!.updated_at,
       scenes: draft!.scenes.map((s) => ({ ...s, seconds: Number(s.seconds) })),
       caption: draft!.caption,
       hashtags: clipHashtags(draft!.hashtags),
@@ -317,6 +375,9 @@ export default function ClipPage() {
       sound: draft!.sound,
       ...(draft!.maker !== clip!.maker ? { maker: draft!.maker } : {}),
       ...(Object.keys(effects).length ? { effects } : {}),
+    }).then((saved) => {
+      stash.saved(sent);
+      return saved;
     });
   };
 
@@ -422,7 +483,7 @@ export default function ClipPage() {
   const cancelMuse = () =>
     run(async () => {
       await museApi.cancel(clip!.muse!.id);
-      return clipApi.get(id);
+      accept(await clipApi.get(id), true);
     });
 
   // 오래 걸리는 요청(점검 3번): 만드는 중인 요청을 취소하고 지금 장면표로 새로 맡긴다(대기 중이면 서버가 취소하고 새로 낸다)
@@ -455,14 +516,14 @@ export default function ClipPage() {
   // 써봄 영상만 지우기·뮤즈 영상 지우기: 고치던 장면 표는 그대로 둔다(덮어쓰기 방지 값만 새로)
   const removeVideo = () =>
     run(async () => {
-      accept(await clipApi.removeVideo(id), dirty);
+      accept(await clipApi.removeVideo(id), true);
     });
 
   // 확인 창을 열 때 보이던 요청 id만 지운다(검토 1번). 창이 열린 동안 다시 읽기로 대상이 바뀌면 확인 창은 닫힌다(아래 museDeleteKey).
   const removeMuse = (requestId: number) =>
     run(async () => {
       await museApi.remove(requestId);
-      accept(await clipApi.get(id), dirty);
+      accept(await clipApi.get(id), true);
     });
 
   const cancel = () => run(() => clipApi.cancel(id));
@@ -702,7 +763,7 @@ export default function ClipPage() {
       now={now}
       busy={busy}
       blockedNote={dirty ? "저장하지 않은 고침이 있어요. 저장한 뒤 맡겨 주세요." : undefined}
-      onClip={(next) => accept(next, dirty)}
+      onClip={(next) => accept(next, true)}
       onError={setError}
     />
   );
@@ -887,6 +948,17 @@ export default function ClipPage() {
             />
           )}
         </div>
+      )}
+      {editable && draft && (
+        <LeftEdits
+          items={stash.left}
+          server={draftOf(clip)}
+          same={sameDraft}
+          fields={leftFields}
+          onResume={resume}
+          onDrop={stash.drop}
+          disabled={locked}
+        />
       )}
       {clip.error && !working && <ClipError text={clip.error} tone={clip.status === "failed" ? "error" : "warn"} />}
 
@@ -1243,7 +1315,7 @@ export default function ClipPage() {
           locked={locked}
           muse={draft.maker === "muse"}
           next={nextButton}
-          onClip={(next) => accept(next, dirty)}
+          onClip={(next) => accept(next, true)}
         />
       )}
 
@@ -1263,7 +1335,7 @@ export default function ClipPage() {
           onError={setError}
           onVideoStep={() => go("video")}
           videoStepLabel={draft.maker === "muse" ? "맡기기" : "영상"}
-          onSaved={editable ? (next) => accept(next, dirty) : undefined}
+          onSaved={editable ? (next) => accept(next, true) : undefined}
         >
           {editable ? (
             <details className="card" open={!clip.caption}>
@@ -1323,7 +1395,7 @@ export default function ClipPage() {
               disabled={busy}
               onClick={() => {
                 setError("");
-                setDraft(draftOf(clip));
+                accept(clip);
               }}
             >
               되돌리기
