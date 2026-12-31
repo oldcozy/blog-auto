@@ -540,7 +540,7 @@ vec2 splt(vec2 q,out float gp,out float ed,out float ln){{ float G[{n}]=float[{n
                         self.warnings.append(f"effects[{i}](move): 물체를 못 오림")
                         continue
                     ys, xs = np.where(a)
-                    it = {"dir": item["dir"], "center": ((box[0] + box[2]) / 2, (box[1] + box[3]) / 2), "halo": None}
+                    it = {"dir": item["dir"], "center": ((box[0] + box[2]) / 2, (box[1] + box[3]) / 2), "bounds": box, "halo": None}
                     # 가는 방향으로 본 물체의 반길이·반너비
                     it["angle"] = path.at(path.project(*it["center"])[0])[3]
                     it["ahead"], it["across"] = (max(float(np.percentile(np.abs(m), 98)), 2.0) for m in
@@ -558,7 +558,8 @@ vec2 splt(vec2 q,out float gp,out float ed,out float ln){{ float G[{n}]=float[{n
             lit, every, roads = plate.astype("f4"), np.maximum.reduce([a for *_, a, _ in bodies]), {}
             for i in sorted({i for i, *_ in bodies}):
                 mine, kept = [(it, a, h) for n, it, a, h in bodies if n == i], []
-                road = roads[i] = geom.Road(c.image, self.ways[i], [it for it, *_ in mine], every)
+                trust = self.strips[i].trust if self.ways[i] is not self.written[i] else None
+                road = roads[i] = geom.Road(c.image, self.ways[i], [it for it, *_ in mine], every, trust)
                 for it, a, h in mine:
                     fit = road.trim(c.image, a)
                     if not fit.any():  # 남은 것이 없으면 그 물체만 그대로 둔다
@@ -592,6 +593,9 @@ vec2 splt(vec2 q,out float gp,out float ed,out float ln){{ float G[{n}]=float[{n
             plate = np.clip(lit, 0, 255).astype(np.uint8)
             self.paved = {i: road.mask(plate, hole) for i, road in roads.items() if road.color is not None}
             known = [road.beyond() for road in roads.values() if road.color is not None]
+            for off, road in zip(known, (road for road in roads.values() if road.color is not None)):
+                if road.traced:
+                    road.mend(off, plate, hole)
             beyond = np.logical_and.reduce(known) if known else None
             for cut in self.cutouts.values():
                 if cut[1] is not None:
@@ -602,7 +606,14 @@ vec2 splt(vec2 q,out float gp,out float ed,out float ln){{ float G[{n}]=float[{n
             if self.paved:
                 geom.settle(self.plate, c.image, paved, np.logical_or.reduce([roads[i].likely() for i in self.paved]))
             if bodies:
-                geom.join_lines(self.plate, hole, paved, next((roads[i].way for i in self.paved), None))
+                # 그림에서 찾은 길로 바꾼 것은 그 길이 휜 대로 잇는다. 곧게 이으면 굽은 가장자리 선 곁에 선이 하나 더 생긴다
+                found = [i for i in self.paved if self.ways[i] is not self.written[i]]
+                for i in found:
+                    geom.join_along(self.plate, geom.touching(hole, self.cutouts[i][0] > .5), self.paved[i], self.ways[i])
+                rest = [i for i in self.paved if i not in found]
+                if rest or not found:
+                    some = np.logical_or.reduce([self.cutouts[i][0] > .5 for i in rest]) if found else None
+                    geom.join_lines(self.plate, hole if some is None else geom.touching(hole, some), paved, next((roads[i].way for i in rest), None))
 
     def halos(self, items, index, paved):
         """물체마다의 그림자·빛 배율을 길 텍스처 한 장에 네 개씩 나눠 담고, 물체를 그리기 전에 바닥에 곱한다.

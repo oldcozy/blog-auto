@@ -65,8 +65,8 @@ class Way:
         return self.c[i] + np.array([t[1], -t[0]]) * side * self.half, math.atan2(t[0], t[1])
 
 
-def draw(camera, way, cars, field=(70, 170, 200), lanes=2, seed=1, sky=(225, 200, 170), shoulder=.94):
-    """(차 없는 그림, 차 있는 그림, 차마다 dict). cars: (앞 거리 G, 옆자리, 색, 방향)."""
+def draw(camera, way, cars, field=(70, 170, 200), lanes=2, seed=1, sky=(225, 200, 170), shoulder=.94, sun=0.):
+    """(차 없는 그림, 차 있는 그림, 차마다 dict). cars: (앞 거리 G, 옆자리, 색, 방향). sun: 햇빛 그림자가 오른쪽으로 뻗은 만큼(차 반너비의 배수)."""
     rng = np.random.default_rng(seed)
     grain = lambda size, much: cv2.GaussianBlur(rng.normal(0, much * size, (H, W)).astype("f4"), (0, 0), size)[..., None]  # noqa: E731
     yy, xx = np.mgrid[0:H:4, 0:W:4].astype("f4") + 1.5
@@ -94,7 +94,7 @@ def draw(camera, way, cars, field=(70, 170, 200), lanes=2, seed=1, sky=(225, 200
         ahead, right = np.array([math.sin(heading), math.cos(heading)]), np.array([math.cos(heading), -math.sin(heading)])
         corner = lambda a, b, up: camera.project(*(np.array([cx, cg]) + ahead * a * 2.1 + right * b * .9), up)  # noqa: E731
         shade = np.zeros((H, W), "f4")
-        cv2.fillPoly(shade, [np.int32([corner(a, b, 0) for a, b in ((-1.07, -1.15), (-1.07, 1.15), (1.07, 1.15), (1.07, -1.15))])], 1)
+        cv2.fillPoly(shade, [np.int32([corner(a, b, 0) for a, b in ((-1.07, -1.15), (-1.07, 1.15 + sun), (1.07, 1.15 + sun), (1.07, -1.15))])], 1)
         size = float(np.linalg.norm(corner(-1, 1, 0) - corner(-1, -1, 0)))
         image = image * (1 - .55 * cv2.GaussianBlur(shade, (0, 0), max(.03 * size, .8)))[..., None]
         parts, paint = [], np.float32(color)
@@ -289,6 +289,28 @@ def test_other_views_of_an_s_bend(tilt, high, focal, back, bend, half, field, se
     assert widest(plan, "다른 S자") < 1.02
     for car, rows in track(plan, "다른 S자"):
         assert np.abs(rows[:, :2].mean(1) - car["side"]).max() < .7, car["g"]  # 한 차로의 폭이 1: 옆 차로로 넘어가지 않는다
+
+
+@pytest.mark.parametrize("view,path,cars,field,shoulder,sun", [
+    ("S자", "두 점", None, (70, 170, 200), .94, 2), ("S자", "두 점", None, (60, 95, 75), .82, 2),
+    ("반대", "두 점", None, (60, 95, 75), .94, 2), ("양방향", "두 점", None, (60, 95, 75), .82, 2),
+    ("S자", "눈대중", [(22, .5, DARK, 1)], (70, 170, 200), .8, 3), ("S자", "눈대중", [(22, .7, DARK, 1)], (70, 170, 200), .94, 3),
+], ids=["밭", "풀밭", "반대로 굽음", "양방향", "어두운 차 한 대", "가장자리에 붙은 차"])
+def test_nothing_is_left_where_the_cars_stood(view, path, cars, field, shoulder, sun):
+    """이슈 #174: 그림자가 가장자리 선·갓길에 걸친 차를 굽은 길에서 들어내면 흰 선이 한 번 더 그려지고 그림자가 네모난 조각으로 남았다."""
+    camera, bend, usual, _ = VIEWS[view]
+    clean, shown, found = draw(camera, Way(bend), cars or usual, field=field, shoulder=shoulder, sun=sun)
+    plate = drive(view, path, image=shown, cars=found).plate
+    near = np.zeros((H, W), bool)  # 차와 그 그림자가 있던 둘레
+    for car in found:
+        x0, y0, x1, y1 = (int(v) for v in car["box"])
+        near[max(y0 - (y1 - y0) // 2, 0):y1 + (y1 - y0) // 2, max(2 * x0 - x1, 0):x1 + int(1.6 * (x1 - x0))] = True
+    was, now = (cv2.GaussianBlur(m, (0, 0), 2).astype("f4") for m in (clean, plate))
+    line = near & (was.min(2) > 150)
+    wrong = float((np.abs(now - was).max(2)[near] > 20).mean())
+    lost, twice = float((now.min(2)[line] < was.min(2)[line] - 40).mean()), float((now.min(2) > was.min(2) + 25)[near].mean())
+    print(f"틀린 넓이 {wrong:.4f} · 끊긴 선 {lost:.3f} · 두 겹인 선 {twice:.5f}")
+    assert wrong < .012 and lost < .06 and twice < .003
 
 
 def _road_ahead(known):

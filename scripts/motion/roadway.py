@@ -185,6 +185,39 @@ class Ground(geom.Path):
         d, a = p - self.c[i], self.turned[i]
         return float(self.s[i] + (d[0] * math.cos(a) + d[1] * math.sin(a)) / self.half), float((d[0] * math.sin(a) - d[1] * math.cos(a)) / self.half)
 
+    def lanes(self, x, y):
+        """땅 위에서 잰다. 비스듬히 본 굽이에서는 화면에서 잰 옆자리가 자리마다 달라, 같은 가장자리가 도로 안이었다 밖이었다 한다."""
+        x, y = np.asarray(x, "f8"), np.asarray(y, "f8")
+        p = self.ground(np.stack([x, y], -1)).astype("f4")
+        i = geom.nearest(self.c[:, 0], self.c[:, 1], p[..., 0], p[..., 1])
+        d, a = p - self.c[i], self.turned[i]
+        u = self.s[i] + (d[..., 0] * np.cos(a) + d[..., 1] * np.sin(a)) / self.half
+        c = np.clip(u, 0, self.s[-1])
+        gx, gy, a = (np.interp(c, self.s, m) for m in (self.c[:, 0], self.c[:, 1], self.turned))
+        v = ((p[..., 0] - gx) * np.sin(a) - (p[..., 1] - gy) * np.cos(a)) / self.half
+        sky = y < self.horizon + 1
+        return np.where(sky, -9., np.clip(u, -9, self.s[-1] + 9)).astype("f4"), np.where(sky, 9., np.clip(v, -9, 9)).astype("f4")
+
+    def places(self, u, v):
+        c = np.clip(u, 0, self.s[-1])
+        gx, gy, a = (np.interp(c, self.s, m) for m in (self.c[:, 0], self.c[:, 1], self.turned))
+        gx = gx + self.half * (np.cos(a) * (u - c) + np.sin(a) * v)
+        gy = gy + self.half * (np.sin(a) * (u - c) - np.cos(a) * v)
+        down = self.depth / np.maximum(gy, 1e-6)
+        return self.middle + gx * down, self.horizon + down
+
+    def lane_field(self, width, height, step):
+        y, x = np.mgrid[0:height:step, 0:width:step] + (step - 1) / 2
+        return self.lanes(x, y)
+
+    def lane(self, it):
+        u, v = self.seat(*foot(it["bounds"]))
+        return u, v, self.spot(u, v)[2] * self.half
+
+    @property
+    def span(self):
+        return self.s[-1]
+
     def match(self, points):
         """비스듬히 보면 앞뒤가 눌려 보인다. 레시피의 거리는 화면에서 본 길 너비의 배수라, 물체들이 선 자리에서 눌린 만큼 늘려 센다."""
         self.pace = min(max(float(np.median([self.depth / max(y - self.horizon, 1) for _, y in points])), 1.), 2.5)
@@ -254,6 +287,11 @@ class Strip:
             ends.append(end)
         self.sound = tuple(ends)
         return float(np.mean([ends[0] <= u <= ends[1] for u in stands]))
+
+    @property
+    def trust(self):
+        """가장자리를 쟀고 그림과도 맞는 구간."""
+        return max(self.known[0], self.sound[0]), min(self.known[1], self.sound[1])
 
     def _point(self, u, v):
         if isinstance(self.path, Ground):
