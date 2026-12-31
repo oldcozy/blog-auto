@@ -1,0 +1,5 @@
+"""완성한 숏폼을 바깥(유튜브)에 올리기. 규칙과 비밀값이 지나가는 길은 docs/tasks/shortform-upload.md.
+
+- vault.py: 비밀값 암호화 · google.py: 구글 호출 · accounts.py: 앱 값과 계정 연결
+- uploads.py: 올릴 글과 마지막 확인 · runner.py: 워커에서 따로 도는 올리기 줄 · api.py: /api/social, /api/shortforms/{id}/uploads
+"""

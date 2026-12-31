@@ -11,6 +11,7 @@ import css from "../shortform.module.css";
 import type { StepProps } from "./common";
 import { ContinueCard } from "./ContinueCard";
 import { ExampleCard } from "./FinishCards";
+import { YoutubeUpload } from "./YoutubeUpload";
 
 const PLACES: { key: keyof ShortformDescription; label: string }[] = [
   { key: "youtube", label: "유튜브 쇼츠" },
@@ -18,7 +19,7 @@ const PLACES: { key: keyof ShortformDescription; label: string }[] = [
   { key: "naver", label: "네이버 클립" },
 ];
 
-/** 올리기(최종 승인 뒤): [영상 내려받기], 올릴 곳마다 설명란 복사, 유튜브 합성 콘텐츠 안내. 올리기는 사용자가 각 앱에서 직접. */
+/** 올리기(최종 승인 뒤): 유튜브는 앱에서 바로(YoutubeUpload, 주인만), 다른 곳은 [영상 내려받기]와 설명란 복사로 직접. */
 export function ShareStep(props: StepProps) {
   const { sf, onError, go } = props;
   const [description, setDescription] = useState<ShortformDescription | null>(null);
@@ -69,13 +70,14 @@ export function ShareStep(props: StepProps) {
 
   return (
     <>
+      {sf.can_edit && <YoutubeUpload key={sf.id} sf={sf} />}
       <section className="card" aria-labelledby="download-heading">
         <h2 id="download-heading">영상 내려받기</h2>
         <p className="notice warn" role="note" style={{ marginTop: 0 }}>
-          유튜브에 올릴 때 &apos;변경되거나 합성된 콘텐츠&apos;를 켜 주세요.
+          유튜브에 직접 올릴 때는 &apos;변경되거나 합성된 콘텐츠&apos;를 켜 주세요.
         </p>
         <div className="actions">
-          <a className={buttonClass("primary")} href={shortformApi.downloadUrl(sf.id)} download>
+          <a className={buttonClass(sf.can_edit ? "secondary" : "primary")} href={shortformApi.downloadUrl(sf.id)} download>
             영상 내려받기
           </a>
           {museVoice && (

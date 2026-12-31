@@ -129,11 +129,29 @@ def _fit(blocks: list[tuple[str, list[str]]], limit: int) -> str:
     return text[:limit]
 
 
+def _title(sf: models.Shortform) -> str:
+    return _clip(_plain(sf.title or sf.topic or sf.seed), 100)
+
+
+def _notices(sf: models.Shortform) -> list[str]:
+    return ([STORY_NOTICE] if mood.written(sf) == mood.ABSURD else []) + ([AI_NOTICE] if ai_notice_needed(sf) else [])
+
+
+def youtube_parts(sf: models.Shortform) -> dict:
+    """앱에서 유튜브에 올릴 때(#226) 칸마다 먼저 채울 값. 설명은 build의 유튜브 글에서 해시태그만 따로 뺀 것이다.
+    유튜브 제목·설명에는 < >를 쓸 수 없어 뺀다."""
+    title, sources, tags = _title(sf), source_lines(sf), " ".join(hashtags(sf))
+    text = _fit([("title", [title] if title else []), ("scenes", key_lines(sf)), ("ai", _notices(sf)),
+                 ("sources", ["출처", *sources] if sources else [])], LIMITS["youtube"] - len(tags) - 2)
+    return {key: value.translate({ord("<"): None, ord(">"): None})
+            for key, value in (("title", title), ("description", text), ("hashtags", tags))}
+
+
 def build(sf: models.Shortform) -> dict:
-    title = _clip(_plain(sf.title or sf.topic or sf.seed), 100)
+    title = _title(sf)
     scenes = key_lines(sf)
     sources = source_lines(sf)
-    notice = ([STORY_NOTICE] if mood.written(sf) == mood.ABSURD else []) + ([AI_NOTICE] if ai_notice_needed(sf) else [])
+    notice = _notices(sf)
     tags = [" ".join(hashtags(sf))]
 
     def blocks(include_scenes: int, source_title: str, src: list[str]):
