@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 from app import models
 from app.ai import absurd
 from app.clips.scenes import plain_text
-from app.shortform import factcheck, mood
+from app.shortform import factcheck, mood, tags
 
 AI_NOTICE = "이 영상의 일부 장면은 AI로 만들었습니다"
 STORY_NOTICE = "웃자고 지어낸 이야기입니다. 실제 인물·사건과 관계없습니다"  # 병맛(#180)
@@ -20,9 +20,8 @@ SCENE_LINES = 3
 LINE_MAX = 60
 SOURCES_MAX = 8
 TAGS_MIN, TAGS_MAX = 3, 5
-FILLER_TAGS = ("상식", "잡학", "숏츠", "알아두면좋은")
+FILLER_TAGS = ("생활상식", "궁금증", "상식", "잡학")
 STORY_TAGS = ("지어낸이야기", "병맛", "숏츠", "웃긴영상")
-STOP_WORDS = {"이유", "정말", "진짜", "사실", "무엇", "어떻게", "왜", "그리고", "하지만", "에서", "대한", "하는", "있는"}
 
 
 def _clip(text: str, size: int) -> str:
@@ -90,20 +89,27 @@ def key_lines(sf: models.Shortform) -> list[str]:
 
 
 def hashtags(sf: models.Shortform) -> list[str]:
-    words = []
+    """검색할 만한 말(#259). 대본 답에 함께 받은 것이 있으면 그것을, 모자라면 저장된 글에서 규칙(tags.py)으로 뽑고 넓은 말로 채운다."""
     absurd_story = mood.written(sf) == mood.ABSURD
-    for source in (sf.topic, sf.title, sf.seed):
-        for word in re.findall(r"[0-9A-Za-z가-힣]+", plain_text(str(source or ""))):
-            if absurd_story and absurd.real_names(word):  # 지어낸 이야기에 실제 이름을 달지 않는다(#183)
-                continue
-            if len(word) >= 2 and word not in STOP_WORDS and not word.isdigit() and word not in words:
+    story = (sf.research if isinstance(sf.research, dict) else {}).get("story")
+    head = [_plain(x) for x in (sf.title, sf.topic, sf.seed) if x]
+    scenes = [str(s.get("text") or "").replace(" / ", " ") for s in (sf.scenes or []) if isinstance(s, dict)]
+    claims = [str(c.get("text") or "") for c in used_claims(sf)]
+    around = " ".join([*head, *scenes])
+
+    def allowed(words: list[str]) -> list[str]:
+        # 지어낸 이야기에 실제 이름을 달지 않는다(#183)
+        return [w for w in words if not (absurd_story and absurd.real_names(w, around))]
+
+    words = allowed(tags.clean(story.get("tags") if isinstance(story, dict) else None))[:TAGS_MAX]
+    if len(words) <= TAGS_MIN:
+        found = allowed(tags.nouns(head, [*scenes, *claims]))
+        for word in [*found, *tags.broader(found)[:1], *(STORY_TAGS if absurd_story else FILLER_TAGS)]:
+            if len(words) > TAGS_MIN:
+                break
+            if word.casefold() not in {w.casefold() for w in words}:
                 words.append(word[:20])
-    tags = words[: TAGS_MAX - 1]
-    for filler in STORY_TAGS if absurd_story else FILLER_TAGS:
-        if len(tags) >= TAGS_MIN + 1:
-            break
-        tags.append(filler)
-    return [f"#{t}" for t in tags[:TAGS_MAX]]
+    return [f"#{t}" for t in words]
 
 
 def _fit(blocks: list[tuple[str, list[str]]], limit: int) -> str:

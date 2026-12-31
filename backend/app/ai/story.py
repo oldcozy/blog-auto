@@ -19,6 +19,7 @@ from dataclasses import dataclass
 
 from app.ai import plain_words
 from app.clips.scenes import plain_text
+from app.shortform import tags as hashtags
 
 PARTS = ("시작", "의문", "고비", "답", "지금", "맺음")
 OLD_PARTS = ("비밀", "원리", "정리", "쓸모")  # #159 전 대본에 저장된 자리(그대로 열리고 렌더된다). 새 대본에는 쓰지 않는다
@@ -306,7 +307,7 @@ def read(data: dict, claim_ids: set[str], first_text: str, fixed: str = "", titl
         hooks.insert(0, hook)
     return {"hooks": hooks[:HOOKS], "hook": hook, "new_title": new_title(data.get("new_title"), title), **{key: line(data.get(key)) for key in ("title_question", "answer", "expect")},
             "turns": _turns(data.get("turns")),
-            "drop": _drops(data.get("drop"), claim_ids), "chosen": bool(fixed), "warnings": []}
+            "drop": _drops(data.get("drop"), claim_ids), "chosen": bool(fixed), "warnings": [], "tags": hashtags.clean(data.get("tags"))}
 
 
 def part_of(scene: dict) -> str:

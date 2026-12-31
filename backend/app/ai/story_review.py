@@ -221,7 +221,7 @@ def put_back(first: dict, second: dict, touch: set[int] | None, count: int) -> d
         if a + 1 not in touch:
             fixed[b] = old[a]
     # 몇 장면만 고칠 때는 뼈대도 앞의 것이다(#152). 첫 장면을 그대로 두면 hook도 그대로여야 서로 맞는다
-    keys = ("new_title", "title_question", "answer", "expect", "turns", *(() if 1 in touch else ("hook", "hooks")))
+    keys = ("new_title", "title_question", "answer", "expect", "turns", "tags", *(() if 1 in touch else ("hook", "hooks")))
     return {**second, **{key: first[key] for key in keys if key in first}, "scenes": fixed}
 
 

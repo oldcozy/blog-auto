@@ -591,8 +591,11 @@ def build_script_prompt(topic: str, title: str, angle: str, research_data: dict,
   "Korean instant ramyeon: red and orange plastic packet with a silver inner lining, a square block of wavy dried noodles, separate
   soup powder and vegetable flakes sachets"). 특정 상표 이름·로고·실제 회사 이름은 넣지 않습니다.
 
+[검색 해시태그] tags에 올릴 때 붙일 말을 4~6개 적습니다. 사람들이 검색창에 칠 이름말(주제의 대상과 그 분야)이고
+'#'·띄어쓰기·조사·서술어 없이 씁니다.
+
 [답 형식] JSON 하나만:
-{{{stories.ANSWER_FIELDS},
+{{{stories.ANSWER_FIELDS}, "tags": ["", "", "", ""],
  "picture_look": "photo", "picture_look_why": "...", "visual_style": "...", "visual_context": "...", "hero": "...",
  "scenes": [{{"part": "시작", "text": "장면 글", "claim_ids": ["c1"], "names": ["장면에 나온 고유 이름(없으면 빈 목록)"], "accent": "key",
  "visual": {{"kind": "upload_video", "shot": "aerial", "setting": "...", "change": "A → B", "action": "..."}}}}]}}
