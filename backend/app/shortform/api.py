@@ -21,7 +21,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
-from sqlalchemy.orm import Session, defer, selectinload
+from sqlalchemy.orm import Session, defer, load_only, selectinload
 
 from app import models, muse
 from app.ai import examples
@@ -30,8 +30,9 @@ from app.auth import current_user
 from app.config import get_settings
 from app.db import get_session
 from app.routes_common import _check_not_stale, _scope_filter, logger
-from app.schemas import OwnerOut
+from app.schemas import HomeSummary, HomeTodo, OwnerOut
 from app.shortform import accent, assets, budget, cards, cut, depends, description, doll, example_book, final_review, finish, jobs, kept, limits, look, mood, motion, narration, pace, paste, providers, refit, review, rewrite, self_fix, soundtrack, states, thumbs, undo, voice
+from app.timeutil import now
 
 router = APIRouter(prefix="/api")
 
@@ -500,6 +501,40 @@ def _list_motion(session: Session, sf: models.Shortform) -> ListMotion | None:
     if not (_working(sf) and look.is_doll(sf)):
         return None
     return ListMotion.model_validate(motion.view(session, sf))  # 모르는 칸(장면별 진행 등)은 버린다
+
+
+HOME_SHORTFORMS_TODO_LIMIT = 4
+HOME_SHORTFORM_DETAILS = {
+    models.SF_TOPIC_WAIT: "주제를 고를 차례예요",
+    models.SF_SCRIPT_REVIEW: "대본을 확인할 차례예요",
+    models.SF_VOICE_WAIT: "그림과 목소리를 고를 차례예요",
+    models.SF_FINAL_REVIEW: "영상이 다 됐어요, 확인해 주세요",
+}
+
+
+@router.get("/home/shortforms", response_model=HomeSummary)
+def home_shortforms(session: Session = Depends(get_session), user: models.User = Depends(current_user)) -> HomeSummary:
+    """홈 '오늘 할 일'의 숏폼(docs/tasks/home.md). 로그인한 사용자 자기 편만, 요약 카드는 없어 stats는 비운다.
+
+    todos: 사람 차례(states.NEXT_ACTION)인 편을 최근 것부터 합쳐 최대 4개. 영상 확인 13, 오류가 남은 편 15, 나머지 18.
+    """
+    sf = models.Shortform
+    query = (
+        select(sf)
+        .options(load_only(sf.status, sf.title, sf.topic, sf.seed, sf.error, raiseload=True))  # 큰 칸은 읽지 않는다
+        .where(sf.owner_id == user.id, sf.status.in_(list(states.NEXT_ACTION)))
+        .order_by(sf.updated_at.desc(), sf.id.desc())
+        .limit(HOME_SHORTFORMS_TODO_LIMIT)
+    )
+    todos: list[HomeTodo] = []
+    for row in session.scalars(query):
+        error = doll.plain(row.error).strip()
+        name = (row.title or row.topic or row.seed).strip() or f"숏폼 {row.id}번"
+        priority = 15 if error else 13 if row.status == models.SF_FINAL_REVIEW else 18
+        todos.append(HomeTodo(key=f"shortform-{row.id}", title=name,
+                              detail=error.splitlines()[0][:60] if error else HOME_SHORTFORM_DETAILS[row.status], href=f"/shortform/{row.id}",
+                              action="확인하기", priority=priority))
+    return HomeSummary(todos=todos, updated_at=now())
 
 
 @router.post("/shortforms", status_code=201, response_model=ShortformOut)

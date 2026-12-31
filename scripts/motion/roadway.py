@@ -73,6 +73,12 @@ def _around(box):
     return x0 - dx, y0 - 2, x1 + dx, y1 + dy
 
 
+def _beyond(gap, step):
+    """step 간격으로 잰 거리가 gap보다 긴지 견줄 값. 그런 거리는 언제나 step의 배수라, gap도 배수면(네 칸 = .11) 계산 끝자리가 답을 정한다.
+    끝자리는 CPU마다 달라 같은 그림에서 다른 길이 나온다. 두 칸 사이의 한가운데로 옮긴다: 딱 gap인 것은 언제나 길지 않은 것이고, 나머지는 그대로다."""
+    return (math.floor(gap / step + 1e-6) + .5) * step
+
+
 class _Eye:
     """그림을 여러 크기로 들고, 길을 가로지르는 줄에서 바닥인 곳을 읽는다."""
 
@@ -132,7 +138,7 @@ class _Eye:
             elif s == 0 and last == n - 1:
                 rest = np.flatnonzero(line[n:] != 0)
                 out.append(((far[n - 1] + far[n]) / 2, (far[n + rest[0]] if len(rest) else far[-1] * 9) - far[n - 1]))
-        return out if gap is None else next((at for at, wide in out if wide > gap), None)
+        return out if gap is None else next((at for at, wide in out if wide > _beyond(gap, k[1] - k[0])), None)
 
 
 def _even(center, wide):
@@ -403,7 +409,7 @@ def _starts(eye, path, box, second=False):
             total, at, t, left, right = rows[i]
             if math.isfinite(total):
                 out.append(_settle(eye, at + _side(t) * (right - left) / 2, t, total / 2, ground, unit))
-    return sorted(out, key=lambda s: -s[2])  # 가려서 좁게 잰 것이 넓게 잰 것보다 흔하다
+    return sorted(out, key=lambda s: -round(s[2], 6))  # 가려서 좁게 잰 것이 넓게 잰 것보다 흔하다. 너비가 같으면 물체에서 가까운 것부터(끝자리로 고르지 않는다)
 
 
 def _settle(eye, center, t, wide, ground, unit):
@@ -428,9 +434,10 @@ def _measure(eye, center, t, wide, ground, slack=.15):
     """가로줄 하나: ((왼쪽 거리, 오른쪽 거리), 그 자리가 보이는가 둘, 바닥색). 짐작한 너비와 어긋나는 가장자리는 못 잰 것으로(None)."""
     k, state, seen = eye.across(center, t, SPAN * wide, COUNT, ground, max(.14 * wide, 3.))
     allow = slack * wide + 1.5
-    left, right = ([at for at, gone in eye.ends(k, state, side, None) if gone > .11 * wide] for side in (-1, 1))
+    least = _beyond(.11 * wide, k[1] - k[0])
+    left, right = ([at for at, gone in eye.ends(k, state, side, None) if gone > least] for side in (-1, 1))
     # 가운데가 조금 틀어져 있어도 두 끝의 간격이 맞으면 그 둘이 가장자리다
-    pairs = [(abs(a + b - 2 * wide) / 2 + .3 * abs(b - a) / 2, a, b) for a in left for b in right
+    pairs = [(round(abs(a + b - 2 * wide) / 2 + .3 * abs(b - a) / 2, 6), a, b) for a in left for b in right
              if abs(a + b - 2 * wide) / 2 < allow and abs(b - a) / 2 < .6 * wide]
     shown = [bool((state[np.abs(k * side - wide) < allow] >= 0).mean() > .7) for side in (-1, 1)]
     if pairs:
@@ -465,7 +472,7 @@ def _march(eye, center, t, wide, rate, ground, way):
             got = _measure(eye, center, _turned(t, angle), wide, ground, slack)
             left, right = got[0]
             cost = (left + right + .25 * abs(right - left)) / wide + .2 * abs(angle) if left and right else 9 + abs(angle)
-            if best is None or cost < best[0]:
+            if best is None or cost < best[0] - 1e-6:  # 양쪽으로 똑같이 돌려 똑같이 잰 것은 끝자리로 고르지 않는다
                 best = cost, angle, got
         _, angle, ((left, right), shown, color) = best
         angle = .7 * angle if left and right else 0.
