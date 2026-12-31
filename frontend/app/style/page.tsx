@@ -68,19 +68,19 @@ export default function StylePage() {
       </Link>
       <div className="page-head">
         <h1>블로그 설정</h1>
-        <p className="page-lead">AI가 블로그 초안을 쓸 때 따를 내 말투(문체 샘플)와 따라 하고 싶은 블로그의 꾸밈(참고 블로그)을 정해 두는 곳이에요.</p>
+        <p className="page-lead">AI가 블로그 초안을 쓸 때 따를 내 말투(말투 샘플)와 따라 하고 싶은 블로그의 꾸밈(참고 블로그)을 정해 두는 곳이에요.</p>
       </div>
 
       <section className="card" aria-labelledby="samples-heading">
         <div className="card-head">
-          <h2 id="samples-heading">문체 샘플</h2>
+          <h2 id="samples-heading">말투 샘플</h2>
           <span className="muted small">
             {count}/{MAX_SAMPLES}편
           </span>
         </div>
         <p className="card-sub">
           직접 쓴 블로그 글을 두세 편 넣어 두면 AI가 그 말투를 따라 써요. 내용은 가져오지 않고 말투만 참고해요. 저장한 뒤에 만드는
-          초안부터 반영돼요.
+          초안부터 반영돼요. 네이버에 올린 내 글은 글 화면에서 [이 글을 말투 샘플로]를 눌러 넣을 수도 있어요.
         </p>
         {error && <p className="notice error">{error}</p>}
         {!error && samples === null && <p className="muted">불러오는 중…</p>}
@@ -98,10 +98,10 @@ export default function StylePage() {
                 <p className="sample-body">{sample.body.slice(0, 300)}</p>
                 {confirming === sample.id ? (
                   <div className="confirm" role="alert">
-                    <p>이 샘플을 지울까요? 다음 초안부터 이 글의 말투는 참고하지 않아요.</p>
+                    <p>이 샘플을 뺄까요? 다음 초안부터 이 글의 말투는 참고하지 않아요.</p>
                     <div className="actions">
                       <button className="btn danger solid grow" disabled={busy} onClick={() => remove(sample.id)}>
-                        삭제하기
+                        빼기
                       </button>
                       <button className="btn grow" disabled={busy} onClick={() => setConfirming(null)}>
                         그만두기
@@ -110,7 +110,7 @@ export default function StylePage() {
                   </div>
                 ) : (
                   <button type="button" className="link-btn danger" disabled={busy} onClick={() => setConfirming(sample.id)}>
-                    삭제
+                    빼기
                   </button>
                 )}
               </li>
@@ -120,7 +120,7 @@ export default function StylePage() {
 
         {samples !== null &&
           (full ? (
-            <p className="notice">샘플은 {MAX_SAMPLES}편까지 저장할 수 있어요. 새로 넣으려면 하나를 지우세요.</p>
+            <p className="notice">샘플은 {MAX_SAMPLES}편까지 저장할 수 있어요. 새로 넣으려면 하나를 빼세요.</p>
           ) : (
             <form onSubmit={add}>
               <hr className="divide" />

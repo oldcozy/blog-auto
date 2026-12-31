@@ -5,11 +5,13 @@
 직접 돌리기: apt install libegl1 libegl-mesa0 → pip install -r scripts/motion/requirements.txt -r backend/requirements-dev.txt
 """
 
+import ctypes
 import json
 from pathlib import Path
 import platform
 import shutil
 import sys
+from types import SimpleNamespace
 
 import cv2
 import numpy as np
@@ -300,9 +302,8 @@ def test_pavement_and_trees_beside_the_cars_stay(streets):
     assert where[inside(paved, 21)].mean() > .95
 
 
-def test_car_on_a_slanted_road_leaves_the_kerb(streets):
-    """비스듬한 길에서는 상자에 보도가 함께 들어가, 연석 조각이 차에 딸려 가고 그 자리가 도로색으로 패였다."""
-    _, shown, paved, _ = streets
+def slanted(shown):
+    """길을 35도 돌려 줄인 그림과 레시피, 돌린 행렬."""
     spin = cv2.getRotationMatrix2D((540, 900), 35, .62)
     turned = cv2.warpAffine(shown, spin, (1080, 1920), borderMode=cv2.BORDER_REFLECT)
     at = lambda x, y: (spin @ [x, y, 1]) / [1080, 1920]  # noqa: E731
@@ -311,7 +312,14 @@ def test_car_on_a_slanted_road_leaves_the_kerb(streets):
         corners = np.array([at(x + a, y + b) for a in (-92, 92) for b in (-112, 112)])
         boxes.append({"box": [round(float(v), 4) for v in (*corners.min(0), *corners.max(0))]})
     move = {**STREET_CARS["effects"][0], "items": boxes, "path": [[*map(float, at(560, y)), .37] for y in (40, 1880)]}
-    plan = shader.Plan(geom.Canvas(turned, 1080, 1920), recipe.normalize({**STREET_CARS, "effects": [move]}), 3, None)
+    return turned, recipe.normalize({**STREET_CARS, "effects": [move]}), spin
+
+
+def test_car_on_a_slanted_road_leaves_the_kerb(streets):
+    """비스듬한 길에서는 상자에 보도가 함께 들어가, 연석 조각이 차에 딸려 가고 그 자리가 도로색으로 패였다."""
+    _, shown, paved, _ = streets
+    turned, sheet, spin = slanted(shown)
+    plan = shader.Plan(geom.Canvas(turned, 1080, 1920), sheet, 3, None)
     # 빨간 차 왼쪽의 보도(차 몸체 밖): 판에서도 그대로이고 차가 들고 가지 않는다
     beside = np.zeros(paved.shape, "u1")
     cv2.fillPoly(beside, [np.int32([spin @ [x, y, 1] for x, y in ((120, 290), (196, 290), (196, 560), (120, 560))])], 1)
@@ -327,6 +335,46 @@ def test_one_level_of_noise_keeps_the_slanted_kerb(seed):
     _, shown, paved = street(False)
     noisy = np.clip(shown.astype(int) + np.random.default_rng(seed).integers(-1, 2, shown.shape), 0, 255).astype("u1")
     test_car_on_a_slanted_road_leaves_the_kerb((None, noisy, paved, None))
+
+
+def test_a_stripe_of_just_the_limit_is_never_the_road_edge():
+    """[이슈 238] 세 칸짜리 줄(차선)의 틈이 도로 끝으로 볼 문턱(반너비의 .11)과 똑같아, 너비의 끝자리에 따라 도로 끝이 되기도 하고 안 되기도 했다."""
+    middle = roadway.COUNT // 2
+
+    def edge(wide, stripe):
+        k, state = np.linspace(-roadway.SPAN * wide, roadway.SPAN * wide, roadway.COUNT), np.zeros(roadway.COUNT, int)
+        state[middle - 40:middle + 41] = 1
+        state[middle + 34:middle + 34 + stripe] = 0
+        eye = SimpleNamespace(across=lambda *a: (k, state, np.ones((roadway.COUNT, 3))), ends=lambda *a: roadway._Eye.ends(None, *a))
+        return roadway._measure(eye, None, None, wide, np.ones(3))[0][1] / wide
+    wides = np.random.default_rng(1).uniform(20, 900, 300)
+    assert {round(edge(w, 3), 6) for w in wides} == {round(40.5 * .0275, 6)}  # 차선 너머의 진짜 끝
+    assert {round(edge(w, 4), 6) for w in wides} == {round(33.5 * .0275, 6)}
+
+
+@pytest.mark.parametrize("scene", ["비스듬한 길", "위에서 본 길"])
+def test_last_digits_do_not_choose_the_road(scene, monkeypatch):
+    """[이슈 238] CPU마다 행렬 계산의 끝자리(1e-15쯤)가 달라, 같은 그림에서 다른 길을 찾았다. 비스듬한 길에서는 맞게 적힌 길을 버려
+    연석이 차에 딸려 갔다(CI의 AMD에서 차이 86.6. OPENBLAS_CORETYPE=Haswell이면 어디서나 같은 값). 끝자리를 흔들어도 같은 길이어야 한다."""
+    if scene == "비스듬한 길":
+        image, sheet, _ = slanted(street(False)[1])
+    else:
+        _, image, found = drive("위")
+        sheet = drive_recipe("위", found)
+    canvas, effect = geom.Canvas(image, 1080, 1920), sheet["effects"][0]
+    soften, polyfit, seen = roadway._soften, np.polyfit, []
+    for seed in range(7):
+        rng = np.random.default_rng(1000 + seed)
+        shake = lambda m, rng=rng: m * (1 + (1e-14 * rng.uniform(-1, 1, np.shape(m)) if seed else 0))  # noqa: E731
+        monkeypatch.setattr(roadway, "_soften", lambda *a, shake=shake: shake(soften(*a)))
+        monkeypatch.setattr(np, "polyfit", lambda *a, shake=shake: shake(polyfit(*a)))
+        path = geom.travel_path(canvas, effect["path"])
+        strip = roadway.trace(canvas.image, path, [canvas.box(it["box"]) for it in effect["items"]])
+        seen.append((type(strip.path).__name__, strip.path.o if strip.path else np.zeros((1, 3)), strip.known))
+    kinds, paths, known = zip(*seen)
+    assert len(set(kinds)) == 1 and kinds[0] != "NoneType", (kinds, blas())
+    assert len({p.shape for p in paths}) == 1, ([p.shape for p in paths], blas())
+    assert max(np.abs(p - paths[0]).max() for p in paths) < .01 and np.allclose(known, known[0]), blas()
 
 
 def test_street_lights_and_yellow_line_leave_no_mark(streets):
@@ -446,6 +494,18 @@ def left_spot(name, plain):
     return spot & plain
 
 
+def blas():
+    """NumPy의 행렬 계산(OpenBLAS)이 고른 CPU 종류. 같은 값을 OPENBLAS_CORETYPE에 주면 그 기계의 끝자리가 다른 기계에서도 나온다."""
+    for lib in (Path(np.__file__).parents[1] / "numpy.libs").glob("*openblas*"):
+        try:
+            name = ctypes.CDLL(str(lib)).scipy_openblas_get_corename64_
+        except (OSError, AttributeError):
+            continue
+        name.restype = ctypes.c_char_p
+        return name().decode()
+    return "모름"
+
+
 def why(plan):
     """도로 시험의 실패 글: 적힌 길을 버렸는지(roadway.steer의 알림), 그 판단에 쓴 옆자리 어긋남(DRIFT를 넘으면 버린다), CPU."""
     strip, path, effect, drift = plan.strips[0], plan.written[0], plan.recipe["effects"][0], []
@@ -459,7 +519,7 @@ def why(plan):
     cpuinfo = Path("/proc/cpuinfo")
     cpu = next((line.split(":", 1)[1].strip() for line in cpuinfo.read_text().splitlines() if line.startswith("model name")), "") if cpuinfo.exists() else platform.processor()
     return (f"알림={plan.warnings} 옆자리 어긋남={drift} (DRIFT={roadway.DRIFT}) 잰 구간={getattr(strip, 'known', None)} "
-            f"CPU={cpu} [{cv2.getCPUFeaturesLine()}] IPP={cv2.ipp.useIPP()} numpy={np.__version__} cv2={cv2.__version__}")
+            f"CPU={cpu} OpenBLAS={blas()} [{cv2.getCPUFeaturesLine()}] IPP={cv2.ipp.useIPP()} numpy={np.__version__} cv2={cv2.__version__}")
 
 
 @pytest.mark.parametrize("seed", [6, 30])
@@ -666,11 +726,15 @@ class Drive(shader.Plan):
         super().halos(items, index, paved)
 
 
-def drive_plan(view, depth=None, path=None, cars=None):
-    clean, shown, found = drive(view)
+def drive_recipe(view, found, path=None):
     items = [{"box": [(x - .54 * w) / 1080, (y - .54 * h) / 1920, (x + .54 * w) / 1080, (y + .54 * h) / 1920], "dir": way} for (x, y), w, h, way in found]
     spec = {"version": 1, "camera": {"push": .14}, "parallax": .6, "effects": [{"type": "move", "path": path or GUESSED[view], "items": items}]}
-    return clean, shown, found, Drive(geom.Canvas(shown, 1080, 1920), recipe.normalize(spec), 4, depth)
+    return recipe.normalize(spec)
+
+
+def drive_plan(view, depth=None, path=None, cars=None):
+    clean, shown, found = drive(view)
+    return clean, shown, found, Drive(geom.Canvas(shown, 1080, 1920), drive_recipe(view, found, path), 4, depth)
 
 
 @pytest.fixture(scope="module", params=list(ROAD))

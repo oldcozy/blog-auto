@@ -21,6 +21,7 @@ import {
 } from "@/components/MusePanel";
 import { Button } from "@/components/ui/Button";
 import { ConfirmButton } from "@/components/ui/ConfirmButton";
+import { ConflictNote, DockBar } from "@/components/ui/DockBar";
 import { StepNext } from "@/components/ui/StepNext";
 import { VideoCard } from "@/components/ui/VideoCard";
 import { WorkerNotice } from "@/components/WorkerNotice";
@@ -288,6 +289,7 @@ export default function ClipPage() {
     try {
       const next = await action();
       if (next) accept(next);
+      setConflict("");
       return true;
     } catch (e) {
       if (isConflict(e)) setConflict((e as Error).message);
@@ -474,6 +476,7 @@ export default function ClipPage() {
   async function reload() {
     setReloadAsk(false);
     setConflict("");
+    setError("");
     try {
       accept(await clipApi.get(id));
     } catch (e) {
@@ -607,16 +610,16 @@ export default function ClipPage() {
     step === "edit"
       ? draft.style === "story"
         ? { id: "voice", label: "목소리" }
-        : { id: "video", label: draft.maker === "muse" ? "뮤즈에게 맡기기" : "영상 만들기" }
+        : { id: "video", label: draft.maker === "muse" ? "맡기기" : "영상" }
       : step === "voice"
         ? {
             id: "video",
             label:
               draft.maker === "muse"
-                ? "뮤즈에게 맡기기"
+                ? "맡기기"
                 : draft.style === "story" && clip.voice_status !== "ready"
-                  ? "목소리 없이 영상 만들기"
-                  : "영상 만들기",
+                  ? "목소리 없이 영상"
+                  : "영상",
           }
         : step === "video" && primaryVideo
           ? { id: "share", label: "올리기" }
@@ -864,13 +867,8 @@ export default function ClipPage() {
         </p>
       )}
       {!clip.post && <p className="notice warn">글이 지워져서 대본이나 영상을 새로 만들 수 없어요. 지금 영상은 내려받을 수 있어요.</p>}
-      {error && (
-        <p className="notice error" role="alert">
-          {error}
-        </p>
-      )}
       {conflict && (
-        <div className="notice warn" role="alert">
+        <div className="notice warn">
           <p>{conflict}</p>
           <div className="actions">
             {!reloadAsk && (
@@ -1315,23 +1313,33 @@ export default function ClipPage() {
         </section>
       )}
 
-      {/* 아래 고정 바는 저장 계열만(되돌리기·저장). 영상 만들기·맡기기는 각 영상 카드 안 */}
-      {editable && dirty && (
-        <div className="dock">
-          <button type="button" className="btn" disabled={busy} onClick={() => setDraft(draftOf(clip))}>
-            되돌리기
-          </button>
-          {/* 영상 단계에는 카드 안 [저장하고 영상 만들기]·[저장하고 뮤즈에게 맡기기]가 주 버튼이라 저장은 보조로(주 버튼은 하나) */}
-          <button
-            type="button"
-            className={step === "video" ? "btn" : "btn primary"}
-            disabled={busy || total > CLIP_LIMITS.totalMax || headlineOver}
-            onClick={save}
-          >
-            {busy ? "저장 중…" : "저장"}
-          </button>
-        </div>
-      )}
+      {/* 아래 고정 바는 저장 계열(되돌리기·저장)과 실패한 까닭. 영상 만들기·맡기기 버튼은 각 영상 카드 안 */}
+      <DockBar error={error || (conflict && <ConflictNote message={conflict} />)}>
+        {editable && dirty && (
+          <>
+            <button
+              type="button"
+              className="btn"
+              disabled={busy}
+              onClick={() => {
+                setError("");
+                setDraft(draftOf(clip));
+              }}
+            >
+              되돌리기
+            </button>
+            {/* 영상 단계에는 카드 안 [저장하고 영상 만들기]·[저장하고 뮤즈에게 맡기기]가 주 버튼이라 저장은 보조로(주 버튼은 하나) */}
+            <button
+              type="button"
+              className={step === "video" ? "btn" : "btn primary"}
+              disabled={busy || total > CLIP_LIMITS.totalMax || headlineOver}
+              onClick={save}
+            >
+              {busy ? "저장 중…" : "저장"}
+            </button>
+          </>
+        )}
+      </DockBar>
     </main>
   );
 }
