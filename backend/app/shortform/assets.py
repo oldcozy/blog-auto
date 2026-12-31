@@ -158,6 +158,9 @@ def _save_image(stream: BinaryIO, folder: Path, n: int) -> Saved:
     target = folder / _new_name(n, ".jpg")
     try:
         width, height = images.process_image(data, target, IMAGE_MAX_PX)  # 회전 바로잡기, 촬영 정보(GPS) 지우기
+    except images.ImageTooLarge as exc:
+        target.unlink(missing_ok=True)
+        raise AssetError(str(exc), 400)
     except images.InvalidImage:
         target.unlink(missing_ok=True)
         raise AssetError("그림 파일을 열 수 없어요", 415)

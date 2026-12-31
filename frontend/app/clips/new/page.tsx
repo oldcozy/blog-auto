@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useRef, useState } from "react";
 
-import { CLIP_MEDIA, clipApi, isNotFound, STATUS_LABEL, type ClipCandidate, type ClipMaker, type ClipStyle } from "@/lib/api";
+import { ApiError, CLIP_MEDIA, clipApi, isNotFound, STATUS_LABEL, type ClipCandidate, type ClipMaker, type ClipStyle } from "@/lib/api";
 import { museApi } from "@/lib/api/muse";
 import { useLeaveGuard } from "@/lib/useLeaveGuard";
 
@@ -123,9 +123,14 @@ function NewClip() {
       for (const [index, item] of files.entries()) {
         const label = `${isVideo(item.file) ? "영상" : "사진"} ${index + 1}/${files.length}`;
         setProgress(`${label} 올리는 중`);
-        await clipApi.media.upload(clipId, item.file, item.note.trim(), (ratio) =>
-          setProgress(`${label} 올리는 중 ${Math.round(ratio * 100)}%`),
-        );
+        try {
+          await clipApi.media.upload(clipId, item.file, item.note.trim(), (ratio) =>
+            setProgress(`${label} 올리는 중 ${Math.round(ratio * 100)}%`),
+          );
+        } catch (e) {
+          if (e instanceof ApiError) throw new ApiError(`${item.file.name}: ${e.message}`, e.status); // 어느 파일인지
+          throw e;
+        }
         setFiles((current) => current.filter((f) => f.key !== item.key)); // 다시 누르면 남은 것만 올린다
       }
       setProgress("");

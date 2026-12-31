@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/Button";
 import { ConfirmButton } from "@/components/ui/ConfirmButton";
-import { SHORTFORM_LIMITS, SHORTFORM_UPLOAD, shortformApi, type Shortform, type ShortformAsset, type ShortformScene, type ShortformVisual } from "@/lib/api";
+import { ApiError, SHORTFORM_LIMITS, SHORTFORM_UPLOAD, shortformApi, type Shortform, type ShortformAsset, type ShortformScene, type ShortformVisual } from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
 import { DraftKept, DraftNotice, useDraft, usePanelFocus, type Draft } from "@/lib/draft";
 
@@ -214,6 +214,7 @@ function SceneVisual({ sf, visual, text, scene, accentEditable, editable, aiOn, 
     cardSub.clear();
   };
   const [progress, setProgress] = useState<number | null>(null);
+  const [fileError, setFileError] = useState(""); // 고른 파일을 못 받은 까닭(그 장면에 보인다)
   const [copied, setCopied] = useState(false);
   const canFix = sf.can_edit && (aiOn || isDoll(sf)); // 이 장면을 다시 그릴 수 있는 편인가(지금이 아니어도)
   const wanted = VISUAL_KIND_LABEL[visual.kind] ?? visual.kind;
@@ -240,7 +241,15 @@ function SceneVisual({ sf, visual, text, scene, accentEditable, editable, aiOn, 
   async function send(file: File | undefined) {
     if (!file) return;
     setProgress(0);
-    await run(() => shortformApi.scene.upload(sf, visual.n, file, setProgress));
+    setFileError("");
+    await run(async () => {
+      try {
+        return await shortformApi.scene.upload(sf, visual.n, file, setProgress);
+      } catch (e) {
+        if (!(e instanceof ApiError) || ![400, 413, 415].includes(e.status)) throw e;
+        setFileError(`${file.name}: ${e.message}`);
+      }
+    });
     setProgress(null);
   }
 
@@ -350,6 +359,11 @@ function SceneVisual({ sf, visual, text, scene, accentEditable, editable, aiOn, 
         {progress !== null && (
           <p className="hint" role="status">
             올리는 중 {Math.round(progress * 100)}%
+          </p>
+        )}
+        {fileError && (
+          <p className="notice error" role="alert" style={{ margin: "6px 0" }}>
+            {fileError}
           </p>
         )}
         {(editable || folded) && (

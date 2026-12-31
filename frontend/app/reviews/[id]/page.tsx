@@ -454,6 +454,11 @@ export default function ReviewPage() {
               사진 더하기
             </label>
             <input id="add-photos" type="file" accept="image/*,.heic,.heif" multiple disabled={disabled} onChange={addPhotos} />
+            {editor.photoError && (
+              <p className="notice error" role="alert">
+                {editor.photoError}
+              </p>
+            )}
           </>
         )}
         <PhotoGrid

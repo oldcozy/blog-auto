@@ -3,7 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "react";
 
-import { api, isNotFound, isRedirectingToLogin, loginsApi, reviewApi, type Review, type WorkerStatus } from "@/lib/api";
+import { api, ApiError, isNotFound, isRedirectingToLogin, loginsApi, reviewApi, type Review, type WorkerStatus } from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
 import { shrinkPhotos } from "@/lib/photoPrep";
 import { startPolling } from "@/lib/poll";
@@ -60,6 +60,7 @@ export function useReviewEditor(id: number) {
   const [title, setTitle] = useState("");
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
+  const [photoError, setPhotoError] = useState("");
   const [peerNote, setPeerNote] = useState("");
   const [copied, setCopied] = useState("");
   const [pollKey, setPollKey] = useState(0);
@@ -199,14 +200,21 @@ export function useReviewEditor(id: number) {
       const picked = Array.from(e.target.files ?? []);
       e.target.value = "";
       if (!picked.length) return;
-      await refresh("사진 올리는 중", async () => {
+      setPhotoError("");
+      await run("사진 올리는 중", async () => {
         const files = await shrinkPhotos(picked);
         const form = new FormData();
         files.forEach((file) => {
           form.append("photos", file);
           form.append("photo_blur", "0");
         });
-        return reviewApi.addPhotos(id, form);
+        try {
+          receive(await reviewApi.addPhotos(id, form), false);
+        } catch (err) {
+          // 사진 때문에 못 받은 까닭은 고르기 칸 옆에 보인다(#246)
+          if (!(err instanceof ApiError) || ![400, 413, 422].includes(err.status)) throw err;
+          setPhotoError(picked.length > 1 ? `${err.message} (이번에 고른 사진은 모두 안 들어갔어요. 그 사진을 빼고 다시 골라 주세요.)` : err.message);
+        }
       });
     },
     reorderPhotos: (ids: number[]) => refresh("사진 고치는 중", () => reviewApi.reorderPhotos(id, ids)),
@@ -231,6 +239,7 @@ export function useReviewEditor(id: number) {
     setTitle,
     busy,
     error,
+    photoError,
     peerNote,
     copied,
     inputsDirty,
